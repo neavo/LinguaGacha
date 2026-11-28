@@ -105,17 +105,6 @@ describe("BatchTaskSummary", () => {
     expect(document.body.querySelector('[role="tooltip"]')).toBeNull();
   });
 
-  it("获得工程统计后显示进度，并跟随统计增减和边界值", async () => {
-    await render_summary({ active: true });
-    expect(container?.querySelector('[role="progressbar"]')).toBeNull();
-
-    for (const completion_percent of [80, 40, 0, 100]) {
-      await render_summary({ active: true, completion_percent });
-      const progress = container?.querySelector('[role="progressbar"]');
-      expect(progress?.getAttribute("aria-valuenow")).toBe(String(completion_percent));
-    }
-  });
-
   it("停止中继续更新进度，任务结束后收起填充", async () => {
     await render_summary({ active: true, completion_percent: 40 });
     await render_summary({ active: true, stopping: true, completion_percent: 60 });

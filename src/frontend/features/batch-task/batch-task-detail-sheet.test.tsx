@@ -7,7 +7,7 @@ import { LocaleContext } from "@frontend/app/locale/locale-context";
 import { create_text_resolver } from "@shared/i18n";
 import { BatchTaskDetailSheet } from "./batch-task-detail-sheet";
 
-it("空闲时保留同一侧栏轮廓，运行时显示共享速度并可请求停止", async () => {
+it("空闲时保留同一侧栏轮廓，运行时显示平均速度并可请求停止", async () => {
   const root = createRoot(document.createElement("div"));
   const stop = vi.fn();
   const t = create_text_resolver("zh-CN");
@@ -29,9 +29,7 @@ it("空闲时保留同一侧栏轮廓，运行时显示共享速度并可请求�
             open
             summary={{
               status_text: active ? "正在处理批量任务" : "无任务",
-              speed_text: active ? "77.00 T/s" : null,
               tone: active ? "success" : "neutral",
-              detail_tooltip_text: "",
             }}
             metrics={{
               ...metrics,
@@ -56,7 +54,6 @@ it("空闲时保留同一侧栏轮廓，运行时显示共享速度并可请求�
     )!;
     const title = document.getElementById(sheet.getAttribute("aria-labelledby")!);
     expect(title?.textContent).toBe("无任务");
-    expect(sheet.textContent).toContain("实时速度0.00 T/s");
     const statistics = () =>
       Object.fromEntries(
         [...sheet.querySelectorAll("dt")].map((term) => [
@@ -78,7 +75,6 @@ it("空闲时保留同一侧栏轮廓，运行时显示共享速度并可请求�
     expect(current_endpoint()).toBe(primary_info);
     await render([primary, secondary]);
     expect(title?.textContent).toBe("正在处理批量任务");
-    expect(sheet.textContent).toContain("77.00 T/s");
     expect(statistics()).toMatchObject({
       平均速度: "24.00 T/s",
       实时任务数: "4 Task",

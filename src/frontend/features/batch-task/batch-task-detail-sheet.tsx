@@ -14,24 +14,20 @@ import {
   SheetHeader,
   SheetTitle,
 } from "@frontend/shadcn/sheet";
-import {
-  build_batch_task_cards,
-  format_batch_task_speed,
-  type BatchTaskSummaryDisplay,
-} from "./batch-task-display";
+import { build_batch_task_cards, type BatchTaskSummaryDisplay } from "./batch-task-display";
 import { BatchTaskWaveform } from "./batch-task-waveform";
 import "./batch-task.css";
 
 type BatchTaskDetailSheetProps = {
   open: boolean;
-  summary: BatchTaskSummaryDisplay;
+  summary: Pick<BatchTaskSummaryDisplay, "status_text" | "tone">;
   metrics: BatchTaskMetrics;
   waveform_history: readonly number[];
   on_close: () => void;
   on_request_stop_confirmation: () => void;
 };
 
-/** 侧栏从实时速度开始，任务状态继续作为对话框名称。 */
+/** 侧栏展示波形与统计指标，任务状态作为对话框无障碍名称。 */
 export function BatchTaskDetailSheet(props: BatchTaskDetailSheetProps): JSX.Element {
   const { t } = useI18n();
   const title_ref = useRef<HTMLHeadingElement>(null);
@@ -55,12 +51,9 @@ export function BatchTaskDetailSheet(props: BatchTaskDetailSheetProps): JSX.Elem
           <Card variant="group" className="batch-translation__section">
             <div className="batch-translation__section-head">
               <h3 className="batch-translation__section-title">{waveform_title}</h3>
-              <div className="batch-translation__waveform-values">
-                <span>{props.summary.speed_text ?? format_batch_task_speed(0)}</span>
-                {completion_percent === null ? null : (
-                  <Badge tone={props.summary.tone}>{completion_percent.toFixed(2)}%</Badge>
-                )}
-              </div>
+              {completion_percent === null ? null : (
+                <Badge tone={props.summary.tone}>{completion_percent.toFixed(2)}%</Badge>
+              )}
             </div>
             <BatchTaskWaveform history={props.waveform_history} />
           </Card>
@@ -97,11 +90,7 @@ export function BatchTaskDetailSheet(props: BatchTaskDetailSheetProps): JSX.Elem
             onClick={props.on_request_stop_confirmation}
           >
             <CircleStop data-icon="inline-start" />
-            {t(
-              props.summary.tone === "warning"
-                ? "batch_translation.summary.stopping"
-                : "batch_translation.action.stop",
-            )}
+            {t(stopping ? "batch_translation.summary.stopping" : "batch_translation.action.stop")}
           </AppButton>
         </div>
       </SheetContent>

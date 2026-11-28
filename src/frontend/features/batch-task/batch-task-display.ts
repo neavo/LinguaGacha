@@ -19,12 +19,6 @@ function format_quantity(value: number, unit: string, fraction_digits = 0) {
   return { value: (value / METRIC_SCALE ** 2).toFixed(2), unit: "M" + unit };
 }
 
-/** 两处任务入口和波形标题共用速度格式。 */
-export function format_batch_task_speed(speed: number): string {
-  const { value, unit } = format_quantity(speed, "T/s", 2);
-  return value + " " + unit;
-}
-
 /** 预计和累计时长都用时分秒，超过一天继续累加小时。 */
 function format_duration(seconds: number): string {
   const time = Math.floor(seconds);
@@ -60,10 +54,9 @@ export function build_batch_task_cards(metrics: BatchTaskMetrics, t: TextResolve
   }));
 }
 
-/** 活跃任务按类别选用状态文案，空闲入口省略实时速度。 */
+/** 活跃任务按类别选用状态文案并复用累计平均速度，空闲入口省略速度。 */
 export function build_batch_task_summary_display(
-  metrics: Pick<BatchTaskMetrics, "kind" | "stopping">,
-  speed: number,
+  metrics: Pick<BatchTaskMetrics, "kind" | "stopping" | "average_speed">,
   t: TextResolver,
 ): BatchTaskSummaryDisplay {
   const { kind, stopping } = metrics;
@@ -72,9 +65,14 @@ export function build_batch_task_summary_display(
     kind === null
       ? "batch_translation.summary.empty"
       : (`batch_translation.summary.${kind}.${status}` as const);
+  let speed_text: string | null = null;
+  if (kind !== null) {
+    const { value, unit } = format_quantity(metrics.average_speed, "T/s", 2);
+    speed_text = `${value} ${unit}`;
+  }
   return {
     status_text: t(status_key),
-    speed_text: kind === null ? null : format_batch_task_speed(speed),
+    speed_text,
     tone: kind === null ? "neutral" : stopping ? "warning" : "success",
     detail_tooltip_text: t("batch_translation.summary.detail_tooltip"),
   };
