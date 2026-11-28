@@ -169,6 +169,7 @@ describe("ProjectWorkspace 双功能块与预过滤确认框", () => {
       projectId: id,
       path: `E:/${id}.lg`,
       name: `${id}.lg`,
+      temporary: false,
       loaded: true,
       file_count: 3,
       settings: DEFAULT_PROJECT_SETTINGS,

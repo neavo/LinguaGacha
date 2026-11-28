@@ -2,6 +2,7 @@ import { zh_cn_project } from "../zh-CN/project";
 import type { LocaleMessageSchema } from "../../types";
 
 export const pt_br_project = {
+  temporary: { name: "Sem título" },
   language: {
     short: {
       ALL: "ALL",

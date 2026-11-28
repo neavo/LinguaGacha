@@ -40,7 +40,13 @@ import {
   type SettingsSnapshotPayload,
 } from "./desktop-state-context";
 
-const EMPTY_PROJECT: ProjectSnapshot = { path: "", loaded: false, file_count: 0, settings: null };
+const EMPTY_PROJECT: ProjectSnapshot = {
+  path: "",
+  temporary: false,
+  loaded: false,
+  file_count: 0,
+  settings: null,
+};
 
 /** 全局状态和工程注册表共用一次连接，工程事件永远发给原工程。 */
 export function DesktopStateProvider({ children }: { children: ReactNode }): JSX.Element {
@@ -72,7 +78,7 @@ export function DesktopStateProvider({ children }: { children: ReactNode }): JSX
   const [language_updating, set_language_updating] = useState(false);
   const initial_request = useRef(0);
   const projects_request = useRef(0);
-  const pending_project_rename = useRef<Promise<void> | null>(null);
+  const pending_project_relocation = useRef<Promise<ProjectStore> | null>(null);
   useEffect(
     () => () => {
       projects_request.current++;
@@ -110,9 +116,9 @@ export function DesktopStateProvider({ children }: { children: ReactNode }): JSX
   }, []);
 
   const refresh_projects = useCallback(async () => {
-    // 等改名交接保住旧 Store 的草稿。改名错误由操作发起方反馈。
-    const rename = pending_project_rename.current;
-    if (rename !== null) await rename.catch(() => {});
+    // 等工程搬迁交接保住旧 Store 的草稿。失败由操作发起方反馈。
+    const relocation = pending_project_relocation.current;
+    if (relocation !== null) await relocation.catch(() => {});
     const token = ++projects_request.current;
     const payload = await api_get<unknown>("/api/session/projects");
     if (token !== projects_request.current) return registry.values();
@@ -185,7 +191,7 @@ export function DesktopStateProvider({ children }: { children: ReactNode }): JSX
 
   /** 生命周期回执已包含权威快照，任务列表可稍后补读。 */
   const publish_project_receipt = useCallback(
-    (project: ProjectStore, reason: "project_load" | "project_rename") => {
+    (project: ProjectStore, reason: "project_load" | "project_relocation") => {
       notify();
       void refresh_tasks(project).catch((error: unknown) => {
         report_state_error(error, {
@@ -209,36 +215,27 @@ export function DesktopStateProvider({ children }: { children: ReactNode }): JSX
     [registry, publish_project_receipt],
   );
 
-  /** 写入回执交接打开周期，写入结果不确定时补读工程和设置。 */
-  const rename_project = useCallback(
-    async (target: ProjectRenameTarget, new_name: string): Promise<void> => {
-      const request = api_fetch<SettingsSnapshotPayload>("/api/session/project/rename", {
-        ...target,
-        new_name,
-      });
-      if (!("projectId" in target)) {
-        apply_settings_snapshot(await request);
-        return;
-      }
-
-      const { projectId } = target;
+  /** 改名与临时工程转正共用打开周期交接，结果不确定时补读工程和设置。 */
+  const commit_project_relocation = useCallback(
+    async (projectId: string, request: Promise<SettingsSnapshotPayload>): Promise<ProjectStore> => {
       projects_request.current++; // 使已在途的旧工程列表失效。
       const pending = request
         .then((response) => {
-          const project = registry.replace_renamed_project(projectId, response);
-          if (project === undefined) throw new TypeError("Invalid project rename response.");
+          const project = registry.replace_relocated_project(projectId, response);
+          if (project === undefined) throw new TypeError("Invalid project relocation response.");
           set_active_id((current) =>
             current === projectId ? project.snapshot.projectId : current,
           );
-          publish_project_receipt(project, "project_rename");
+          publish_project_receipt(project, "project_relocation");
           apply_settings_snapshot(response);
+          return project;
         })
         .finally(() => {
-          pending_project_rename.current = null;
+          pending_project_relocation.current = null;
         });
-      pending_project_rename.current = pending;
+      pending_project_relocation.current = pending;
       try {
-        await pending;
+        return await pending;
       } catch (error) {
         if (
           !(
@@ -252,7 +249,7 @@ export function DesktopStateProvider({ children }: { children: ReactNode }): JSX
             if (result.status === "rejected")
               report_state_error(result.reason, {
                 source: "state-recovery",
-                context: { reason: "project_rename" },
+                context: { reason: "project_relocation" },
               });
           }
         }
@@ -267,6 +264,40 @@ export function DesktopStateProvider({ children }: { children: ReactNode }): JSX
       refresh_settings,
       report_state_error,
     ],
+  );
+
+  const rename_project = useCallback(
+    async (target: ProjectRenameTarget, new_name: string): Promise<void> => {
+      const request = api_fetch<SettingsSnapshotPayload>("/api/session/project/rename", {
+        ...target,
+        new_name,
+      });
+      if (!("projectId" in target)) {
+        apply_settings_snapshot(await request);
+        return;
+      }
+      await commit_project_relocation(target.projectId, request);
+    },
+    [apply_settings_snapshot, commit_project_relocation],
+  );
+
+  /** 临时工程转正返回新的打开周期，供首条消息和工作台继续提交。 */
+  const save_temporary_project = useCallback(
+    async (args: {
+      projectId: string;
+      path: string;
+      allow_conflict_suffix: boolean;
+    }): Promise<ProjectStore> => {
+      const { projectId, ...request_body } = args;
+      return commit_project_relocation(
+        projectId,
+        api_fetch<SettingsSnapshotPayload>("/api/session/project/save-temporary", {
+          projectId,
+          ...request_body,
+        }),
+      );
+    },
+    [commit_project_relocation],
   );
 
   const apply_changes = useCallback(
@@ -431,6 +462,7 @@ export function DesktopStateProvider({ children }: { children: ReactNode }): JSX
           select_project,
           apply_project_load,
           rename_project,
+          save_temporary_project,
           refresh_projects,
         }}
       >

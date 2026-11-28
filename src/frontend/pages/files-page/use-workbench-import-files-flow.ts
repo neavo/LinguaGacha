@@ -7,8 +7,12 @@ import { push_error_toast } from "@frontend/app/feedback/desktop-toast";
 import { useCallback, useEffect, useState, type Dispatch, type SetStateAction } from "react";
 
 import { useProjectFetch } from "@frontend/app/state/use-project-fetch";
+import { createProjectFetch } from "@frontend/app/desktop/scoped-api";
 import { DesktopApiError } from "@frontend/app/desktop/desktop-api";
-import type { ProjectWriteResultPayload } from "@frontend/app/state/desktop-project-write";
+import type {
+  ProjectWriteCommitter,
+  ProjectWriteResultPayload,
+} from "@frontend/app/state/desktop-project-write";
 import type { LocaleKey } from "@frontend/app/locale/locale-context";
 import { normalize_source_paths } from "@frontend/app/desktop/source-paths";
 import {
@@ -29,10 +33,16 @@ type PendingImportFilesRequest = {
 };
 
 type WorkbenchImportFlowToastKind = "info" | "success" | "warning";
+/** 导入流程只消费转正判断和请求寻址所需的工程身份。 */
+type WorkbenchImportProject = Readonly<{
+  projectId: string;
+  path: string;
+  temporary: boolean;
+}>;
 
 type WorkbenchImportFilesFlowOptions = {
   readonly: boolean;
-  project_identity: string;
+  project: WorkbenchImportProject | undefined;
   dialog_state: WorkbenchDialogState;
   get_planning_state: () => WorkbenchCommandPlanningState;
   run_modal_progress_toast: <T>(args: {
@@ -44,6 +54,11 @@ type WorkbenchImportFilesFlowOptions = {
     plan: WorkbenchCommandPlan,
     request: (body: Record<string, unknown>) => Promise<ProjectWriteResultPayload>,
   ) => Promise<ProjectWriteResultPayload>;
+  commit_project_write: ProjectWriteCommitter;
+  save_temporary_project: (options: {
+    projectId: string;
+    anchor_paths: readonly string[];
+  }) => Promise<{ snapshot: Readonly<{ projectId: string }> } | null>;
   set_dialog_state: Dispatch<SetStateAction<WorkbenchDialogState>>;
   set_dialog_submitting: (next_submitting: boolean) => void;
   push_toast: (kind: WorkbenchImportFlowToastKind, message: string) => unknown;
@@ -113,7 +128,7 @@ export function useWorkbenchImportFilesFlow(
     set_pending_import_files_request(null);
     game_backup_confirm.finish(false);
     godot_pack_order.finish(null);
-  }, [options.project_identity, game_backup_confirm.finish, godot_pack_order.finish]);
+  }, [options.project?.path, game_backup_confirm.finish, godot_pack_order.finish]);
 
   /**
    * 打开译文继承确认对话框，按冲突策略筛出本次真正会导入的文件。
@@ -261,18 +276,40 @@ export function useWorkbenchImportFilesFlow(
         selected_paths.has(game.game_root.replaceAll("\\", "/").toLowerCase()),
       );
       try {
-        await options.run_modal_progress_toast({
+        const committed = await options.run_modal_progress_toast({
           message: options.t("app.feedback.operation_running"),
-          task: () =>
-            options.run_project_file_write(import_plan, (body) =>
-              api_fetch<ProjectWriteResultPayload>("/api/workbench/files/import", {
-                ...body,
-                source_paths: pending_request.source_paths,
-                ...(godot_pack_orders.length ? { godot_pack_orders } : {}),
-              }),
-            ),
+          task: async () => {
+            const request_body = {
+              ...import_plan.requestBody,
+              source_paths: pending_request.source_paths,
+              ...(godot_pack_orders.length ? { godot_pack_orders } : {}),
+            };
+            if (options.project?.temporary) {
+              const saved_project = await options.save_temporary_project({
+                projectId: options.project.projectId,
+                anchor_paths: pending_request.source_paths,
+              });
+              if (saved_project === null) return false;
+              const request = createProjectFetch(saved_project.snapshot.projectId);
+              await options.commit_project_write({
+                operation: "workbench.file_write",
+                run: () =>
+                  request<ProjectWriteResultPayload>("/api/workbench/files/import", request_body),
+              });
+              return true;
+            }
+            await options.run_project_file_write(import_plan, () =>
+              api_fetch<ProjectWriteResultPayload>("/api/workbench/files/import", request_body),
+            );
+            return true;
+          },
         });
+        if (!committed) {
+          options.set_dialog_submitting(false);
+          return;
+        }
       } catch (error) {
+        if (options.project?.temporary) throw error;
         if (
           !(error instanceof DesktopApiError) ||
           (error.code !== "data.revision_conflict" &&
@@ -283,6 +320,7 @@ export function useWorkbenchImportFilesFlow(
         return;
       }
       options.push_toast("success", options.t("app.feedback.operation_success"));
+      if (options.project?.temporary) return;
       set_pending_import_files_request(null);
       options.set_dialog_state(close_dialog_state());
     },

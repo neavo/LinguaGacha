@@ -44,12 +44,16 @@ export function useProjectLoad(
         show_project(projectId, agent_input_request);
 
         // 最近记录维护失败时，用户仍可继续使用已交接的工程。
-        try {
-          apply_settings_snapshot(
-            await api_fetch<SettingsSnapshotPayload>("/api/settings/recent-projects/add", { path }),
-          );
-        } catch (error) {
-          push_error_toast(t("app.feedback.update_failed"), error);
+        if (!project.snapshot.temporary) {
+          try {
+            apply_settings_snapshot(
+              await api_fetch<SettingsSnapshotPayload>("/api/settings/recent-projects/add", {
+                path,
+              }),
+            );
+          } catch (error) {
+            push_error_toast(t("app.feedback.update_failed"), error);
+          }
         }
         return project;
       },

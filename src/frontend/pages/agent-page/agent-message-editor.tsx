@@ -594,8 +594,7 @@ export function AgentMessageEditor(props: AgentMessageEditorProps): JSX.Element 
     const existing_image_count = props.input_state.draft.read().attachments.filter((attachment) => {
       if (attachment.kind === "file") return attachment.imageMimeType !== null;
       return (
-        (attachment.kind === "staged_file" || attachment.kind === "upload") &&
-        resolve_raster_image_extension(attachment.name) !== null
+        attachment.kind === "upload" && resolve_raster_image_extension(attachment.name) !== null
       );
     }).length;
     const { paths, skipped } = read_file_paths(other_files);
@@ -683,9 +682,7 @@ export function AgentMessageEditor(props: AgentMessageEditorProps): JSX.Element 
     if (draft.attachments.some((attachment) => attachment.kind === "upload")) return;
     props.on_submit({
       text: draft.text.trim(),
-      attachments: draft.attachments.filter(
-        (attachment) => attachment.kind !== "upload" && attachment.kind !== "staged_file",
-      ),
+      attachments: draft.attachments.filter((attachment) => attachment.kind !== "upload"),
     });
   };
   submit_ref.current = submit;

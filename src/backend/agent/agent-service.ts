@@ -859,8 +859,8 @@ export class AgentService {
     this.cancel_execution(chat, execution, "user");
     return this.ack();
   }
-  /** 停止接收命令，等对话交接与收尾完成后释放数据库入口。 */
-  public async dispose(): Promise<void> {
+  /** 停止接收命令并释放数据库入口；丢弃未命名工程时同时删除工作区。 */
+  public async dispose(options: { remove_workspace?: boolean } = {}): Promise<void> {
     if (this.disposed) return;
     this.disposed = true;
     this.unsubscribe_skills();
@@ -870,8 +870,15 @@ export class AgentService {
       await Promise.allSettled([this.resetting, this.recovering]);
       await this.close_chat("shutdown");
     } finally {
-      if (this.record !== null) this.options.protectedChatIds.delete(this.record.id);
-      await this.store.close();
+      const chat_id = this.record?.id;
+      if (chat_id !== undefined) this.options.protectedChatIds.delete(chat_id);
+      try {
+        await this.store.close();
+      } finally {
+        if (options.remove_workspace === true && chat_id !== undefined) {
+          await this.options.directories.remove(chat_id);
+        }
+      }
     }
   }
 

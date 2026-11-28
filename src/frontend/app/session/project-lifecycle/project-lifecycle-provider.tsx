@@ -1,8 +1,6 @@
 import { useRef, useState, type JSX, type ReactNode } from "react";
-import type { ProjectLanguageSettings } from "@domain/project-settings";
 import { push_error_toast, push_toast } from "@frontend/app/feedback/desktop-toast";
 import { useI18n } from "@frontend/app/locale/locale-context";
-import { format_agent_translation_request } from "@frontend/app/navigation/agent-input-steps";
 import { AppConfirmDialog } from "@frontend/widgets/app-alert-dialog";
 import {
   useProjectLoad,
@@ -11,8 +9,6 @@ import {
 import { useProjectCreateFlow } from "@frontend/features/project-lifecycle/use-project-create-flow";
 import { useProjectOpenFlow } from "@frontend/features/project-lifecycle/use-project-open-flow";
 import { useProjectCloseFlow } from "@frontend/features/project-lifecycle/use-project-close-flow";
-import { ProjectLanguageDialog } from "@frontend/features/project-language/project-language-dialog";
-import { read_project_language_preference } from "@frontend/features/project-lifecycle/project-language-preference";
 import { ProjectOpenConfirmations } from "@frontend/features/project-lifecycle/project-open-confirmations";
 import { useDesktopState, useRuntimeSnapshot } from "@frontend/app/state/use-desktop-state";
 import type { ProjectRenameTarget } from "@frontend/app/state/desktop-state-context";
@@ -37,17 +33,20 @@ export function ProjectLifecycleProvider(props: {
 }): JSX.Element {
   const run_project_load = useProjectLoad(props.before_open, props.show_project);
   const { t } = useI18n();
-  const { open_projects, rename_project } = useDesktopState();
+  const {
+    open_projects,
+    rename_project,
+    save_temporary_project: commit_temporary_project,
+  } = useDesktopState();
   const { prepare_page_leave } = usePageLeave();
   const runtime = useRuntimeSnapshot();
-  const [languages, set_languages] = useState<ProjectLanguageSettings | null>(null);
   const [rename_target, set_rename_target] = useState<{
     target: ProjectRenameTarget;
     name: string;
   } | null>(null);
   const [busy, set_busy] = useState(false);
   const running = useRef(false);
-  const create_empty_project = useProjectCreateFlow(run_project_load);
+  const create_flow = useProjectCreateFlow(run_project_load);
   const open = useProjectOpenFlow(run_project_load);
   const close = useProjectCloseFlow(open.handle_recent_project_remove);
 
@@ -68,10 +67,36 @@ export function ProjectLifecycleProvider(props: {
   const projectId = target !== undefined && "projectId" in target ? target.projectId : undefined;
   const rename_target_busy =
     projectId !== undefined && is_project_busy(runtime.projects?.[projectId]);
-  // 列表补读可能发现旧周期已结束，此时确认框随目标失效。
-  const rename_target_available =
-    projectId === undefined ||
-    open_projects.some((project) => project.snapshot.projectId === projectId);
+  // 打开列表同时决定弹窗目标是否仍有效，以及是否需要走未命名工程转正。
+  const rename_target_project =
+    projectId === undefined
+      ? undefined
+      : open_projects.find((project) => project.snapshot.projectId === projectId);
+  const rename_target_available = projectId === undefined || rename_target_project !== undefined;
+  const rename_target_temporary = rename_target_project?.snapshot.temporary === true;
+
+  /** 路径选择取消不改变临时工程，其余失败由当前生命周期入口统一反馈。 */
+  async function save_temporary(options: {
+    projectId: string;
+    anchor_paths?: readonly string[];
+    custom_name?: string;
+  }) {
+    try {
+      const target_path = await create_flow.resolve_project_save_path(options);
+      if (target_path === null) return null;
+      const path = target_path.toLowerCase().endsWith(PROJECT_FILE_EXTENSION)
+        ? target_path
+        : target_path + PROJECT_FILE_EXTENSION;
+      return await commit_temporary_project({
+        projectId: options.projectId,
+        path,
+        allow_conflict_suffix: options.custom_name === undefined,
+      });
+    } catch (error) {
+      push_error_toast(t("app.feedback.save_failed"), error);
+      return null;
+    }
+  }
 
   /** 保存的作用域跟随被改名的工程，后台改名也走同一入口。 */
   async function confirm_rename(target: ProjectRenameTarget, new_name: string): Promise<void> {
@@ -82,8 +107,15 @@ export function ProjectLifecycleProvider(props: {
           !(await prepare_page_leave({ kind: "project", projectId: target.projectId }))
         )
           return;
-        await rename_project(target, new_name);
-        set_rename_target(null);
+        if ("projectId" in target && rename_target_temporary) {
+          if (
+            (await save_temporary({ projectId: target.projectId, custom_name: new_name })) !== null
+          )
+            set_rename_target(null);
+        } else {
+          await rename_project(target, new_name);
+          set_rename_target(null);
+        }
       } catch (error) {
         push_error_toast(t("app.feedback.rename_failed"), error);
       }
@@ -94,11 +126,15 @@ export function ProjectLifecycleProvider(props: {
     <ProjectLifecycleContext.Provider
       value={{
         busy,
-        request_create: () => {
-          if (!running.current) set_languages(read_project_language_preference());
+        request_create: (options) => {
+          void run_operation(async () => {
+            const project = await create_flow.create_temporary_project();
+            if (project !== null && options?.silent !== true)
+              push_toast("success", t("project.create.success"));
+          });
         },
-        create_for_agent: async (options) =>
-          (await run_operation(() => create_empty_project(options))) ?? null,
+        save_temporary_project: async (options) =>
+          (await run_operation(() => save_temporary(options))) ?? null,
         request_open: (path) => {
           void run_operation(() => open.open_project(path));
         },
@@ -117,25 +153,6 @@ export function ProjectLifecycleProvider(props: {
       }}
     >
       {props.children}
-      {languages !== null ? (
-        <ProjectLanguageDialog
-          title={t("project.create.title")}
-          languages={languages}
-          disabled={busy}
-          on_change={set_languages}
-          on_close={() => set_languages(null)}
-          on_confirm={async () => {
-            set_languages(null);
-            const project = await run_operation(() =>
-              create_empty_project({
-                languages,
-                agent_input_request: format_agent_translation_request(t, []),
-              }),
-            );
-            if (project) push_toast("success", t("project.create.success"));
-          }}
-        />
-      ) : null}
       <ProjectOpenConfirmations
         flow={open}
         on_confirm={async () => {
@@ -157,6 +174,7 @@ export function ProjectLifecycleProvider(props: {
               : rename_target.target.path
           }
           name={rename_target.name}
+          temporary={rename_target_temporary}
           submitting={busy}
           confirm_disabled={rename_target_busy}
           on_close={() => set_rename_target(null)}
@@ -170,6 +188,7 @@ export function ProjectLifecycleProvider(props: {
 /** 工程改名只编辑主干，扩展名固定由工程格式决定。 */
 function ProjectRenameDialog(props: {
   name: string;
+  temporary: boolean;
   submitting: boolean;
   confirm_disabled: boolean;
   on_close: () => void;
@@ -181,11 +200,15 @@ function ProjectRenameDialog(props: {
   const original_name = props.name.toLowerCase().endsWith(PROJECT_FILE_EXTENSION)
     ? props.name.slice(0, -PROJECT_FILE_EXTENSION.length)
     : props.name;
-  const [name, set_name] = useState(original_name);
+  const [name, set_name] = useState(props.temporary ? "" : original_name);
 
   /** 原样确认直接关闭，允许保留旧工程已有的名称。 */
   function submit(): void | Promise<void> {
     const trimmed = name.trim();
+    if (trimmed === "") {
+      push_toast("warning", t("app.feedback.invalid_file_name"));
+      return;
+    }
     if (name === original_name || trimmed === original_name) return props.on_close();
     if (!is_portable_file_name(trimmed)) {
       push_toast("warning", t("app.feedback.invalid_file_name"));

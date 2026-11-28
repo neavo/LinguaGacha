@@ -70,12 +70,15 @@ export function ProjectSidebar({
   const { t } = useI18n();
   const { settings_snapshot, open_projects, active_project } = useDesktopState();
   const { projects } = useRuntimeSnapshot();
-  // 未开始过新轮次的工程排在最后，同序时沿用打开顺序。
-  const ordered_open_projects = open_projects.toSorted(
-    (left, right) =>
+  // 未命名工程固定置顶；其余工程按最近轮次排序，同序时沿用打开顺序。
+  const ordered_open_projects = open_projects.toSorted((left, right) => {
+    const temporary_order = Number(right.snapshot.temporary) - Number(left.snapshot.temporary);
+    if (temporary_order !== 0) return temporary_order;
+    return (
       (projects?.[right.snapshot.projectId]?.lastAgentRoundStartedAt ?? -1) -
-      (projects?.[left.snapshot.projectId]?.lastAgentRoundStartedAt ?? -1),
-  );
+      (projects?.[left.snapshot.projectId]?.lastAgentRoundStartedAt ?? -1)
+    );
+  });
   const lifecycle = useProjectLifecycle();
   const [opening_path, set_opening_path] = useState<string | null>(null);
   const paths = new Set(open_projects.map(({ snapshot }) => path_key(snapshot.path))); // 重复路径保留已打开项。
@@ -102,7 +105,7 @@ export function ProjectSidebar({
                     className="inline-action-button"
                     aria-label={t("project.create.title")}
                     disabled={lifecycle.busy}
-                    onClick={lifecycle.request_create}
+                    onClick={() => lifecycle.request_create()}
                   >
                     <FilePlus aria-hidden="true" />
                   </button>
@@ -137,7 +140,9 @@ export function ProjectSidebar({
             {ordered_open_projects.map((project) => (
               <ProjectRow
                 key={path_key(project.snapshot.path)}
-                name={project.snapshot.name}
+                name={
+                  project.snapshot.temporary ? t("project.temporary.name") : project.snapshot.name
+                }
                 path={project.snapshot.path}
                 project={project}
                 busy={is_project_busy(projects?.[project.snapshot.projectId])}
@@ -196,7 +201,9 @@ function ProjectRow({
   const lifecycle = useProjectLifecycle();
   const [menu_open, set_menu_open] = useState(false);
   const projectId = project?.snapshot.projectId;
+  const temporary = project?.snapshot.temporary === true;
   const disabled = busy || lifecycle.busy;
+  // 临时工程会在运行任务前转正，状态位只需呈现未命名身份。
 
   /** 未打开的最近工程也可直接定位磁盘文件。 */
   function reveal(): void {
@@ -220,14 +227,18 @@ function ProjectRow({
             />
           }
         >
-          {project === undefined ? (
+          {temporary ? (
+            <svg className="project-status-mark--temporary" viewBox="0 0 10 10" aria-hidden="true">
+              <circle cx="5" cy="5" r="3.75" />
+            </svg>
+          ) : project === undefined ? (
             <span className="status-mark" data-status="closed" aria-hidden="true" />
           ) : (
             <OpenProjectStatusMark store={project.agentChat} busy={busy} />
           )}
           <span className="sidebar-row__label">{name}</span>
         </TooltipTrigger>
-        <TooltipContent side="right">{path}</TooltipContent>
+        <TooltipContent side="right">{temporary ? name : path}</TooltipContent>
       </Tooltip>
       <div className="sidebar-project-item__actions">
         <AppDropdownMenu open={menu_open} onOpenChange={set_menu_open}>
@@ -260,7 +271,7 @@ function ProjectRow({
               {t("project.close.action")}
             </AppDropdownMenuItem>
             <AppDropdownMenuItem
-              disabled={disabled}
+              disabled={disabled || temporary}
               onClick={() =>
                 projectId === undefined
                   ? lifecycle.remove_recent_project(path)
@@ -279,7 +290,7 @@ function ProjectRow({
               <Pencil aria-hidden="true" />
               {t("project.rename")}
             </AppDropdownMenuItem>
-            <AppDropdownMenuItem onClick={reveal}>
+            <AppDropdownMenuItem disabled={temporary} onClick={reveal}>
               <FolderOpen aria-hidden="true" />
               {t("app.workspace.reveal_path")}
             </AppDropdownMenuItem>

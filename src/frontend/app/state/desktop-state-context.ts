@@ -17,6 +17,7 @@ export type QualityRuleCounts = Readonly<Record<QualityRuleKind, number>>;
 export type ProjectSnapshot = {
   path: string;
   projectId?: string;
+  temporary: boolean; // 未命名工程只在当前打开周期存在，转正后变为 false。
   loaded: boolean;
   file_count: number; // 统计工程资产，包含零条目资产。
   quality_rule_counts?: QualityRuleCounts; // 列表型质量规则条数，供工作区功能菜单直接展示。
@@ -43,6 +44,11 @@ export type DesktopStateContextValue = {
     payload: unknown,
   ) => import("./project-store-registry").ProjectStore | undefined;
   rename_project: (target: ProjectRenameTarget, new_name: string) => Promise<void>;
+  save_temporary_project: (args: {
+    projectId: string;
+    path: string;
+    allow_conflict_suffix: boolean; // 自动落盘允许递增序号，手动命名严格拒绝重名。
+  }) => Promise<import("./project-store-registry").ProjectStore>;
   refresh_projects: () => Promise<readonly import("./project-store-registry").ProjectStore[]>;
   refresh_project_snapshot: () => Promise<ProjectSnapshot>;
   refresh_project_state: () => Promise<void>;

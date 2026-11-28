@@ -2,6 +2,7 @@ import { en_us_project } from "../en-US/project";
 import type { zh_cn_project } from "../zh-CN/project";
 import type { LocaleMessageSchema } from "../../types";
 export const ko_kr_project = {
+  temporary: { name: "제목 없음" },
   language: {
     short: en_us_project.language.short,
     title: "프로젝트 언어",

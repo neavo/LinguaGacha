@@ -61,7 +61,7 @@ describe("ProjectLifecycleService", () => {
   const signal = new AbortController().signal;
   const cleanup_paths: string[] = []; // 生命周期测试会创建真实临时文件，统一登记清理避免污染用户工作区
 
-  it("默认工程名支持文件、目录和多路径，根目录与空来源使用空名", () => {
+  it("默认工程名支持文件、目录和多路径，根目录多文件回退首文件名", () => {
     const root = create_temp_dir();
     const folder = path.join(root, "Game.v1.2");
     fs.mkdirSync(folder);
@@ -78,7 +78,7 @@ describe("ProjectLifecycleService", () => {
           path.join(path.parse(root).root, "missing-a.txt"),
           path.join(path.parse(root).root, "missing-b.txt"),
         ],
-        "",
+        "missing-a",
       ],
       [[], ""],
     ] as const) {
@@ -479,20 +479,22 @@ describe("ProjectLifecycleService", () => {
     }
   });
 
-  it("create-commit 目标工程已存在时追加时间戳写入新路径", async () => {
-    vi.useFakeTimers();
-    vi.setSystemTime(new Date(2026, 5, 2, 3, 4, 5));
+  it("create-commit 目标工程重名时使用首个可用递增序号", async () => {
     const database = new ProjectDatabase("1.0.0");
     try {
       const app_root = create_temp_dir();
       const project_path = write_file(path.join(app_root, "created.lg"), "old-project");
-      const resolved_project_path = path.join(app_root, "created_20260602_030405.lg");
+      const second_project_path = path.join(app_root, "created_2.lg");
+      const third_project_path = path.join(app_root, "created_3.lg");
       const source_path = write_file(path.join(app_root, "source", "script.txt"), "こんにちは");
       const service = create_service({
         app_root,
         database,
       });
 
+      expect(service.resolve_create_project_path(project_path)).toBe(second_project_path);
+      write_file(second_project_path, "old-second-project");
+      expect(service.resolve_create_project_path(project_path)).toBe(third_project_path);
       await expect(
         service.create_project_commit(
           {
@@ -502,53 +504,14 @@ describe("ProjectLifecycleService", () => {
           signal,
         ),
       ).resolves.toMatchObject({
-        path: resolved_project_path,
+        path: third_project_path,
       });
 
       expect(fs.readFileSync(project_path, "utf-8")).toBe("old-project");
-      expect(fs.existsSync(resolved_project_path)).toBe(true);
+      expect(fs.readFileSync(second_project_path, "utf-8")).toBe("old-second-project");
+      expect(fs.existsSync(third_project_path)).toBe(true);
     } finally {
       await database.close();
-      vi.useRealTimers();
-    }
-  });
-
-  it("create-commit 时间戳路径也存在时追加递增序号", async () => {
-    vi.useFakeTimers();
-    vi.setSystemTime(new Date(2026, 5, 2, 3, 4, 5));
-    const database = new ProjectDatabase("1.0.0");
-    try {
-      const app_root = create_temp_dir();
-      const project_path = write_file(path.join(app_root, "created.lg"), "old-project");
-      const timestamped_project_path = write_file(
-        path.join(app_root, "created_20260602_030405.lg"),
-        "old-timestamp",
-      );
-      const resolved_project_path = path.join(app_root, "created_20260602_030405_2.lg");
-      const source_path = write_file(path.join(app_root, "source", "script.txt"), "こんにちは");
-      const service = create_service({
-        app_root,
-        database,
-      });
-
-      await expect(
-        service.create_project_commit(
-          {
-            source_paths: [path.dirname(source_path)],
-            path: project_path,
-          },
-          signal,
-        ),
-      ).resolves.toMatchObject({
-        path: resolved_project_path,
-      });
-
-      expect(fs.readFileSync(project_path, "utf-8")).toBe("old-project");
-      expect(fs.readFileSync(timestamped_project_path, "utf-8")).toBe("old-timestamp");
-      expect(fs.existsSync(resolved_project_path)).toBe(true);
-    } finally {
-      await database.close();
-      vi.useRealTimers();
     }
   });
 

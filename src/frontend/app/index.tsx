@@ -1,14 +1,13 @@
-import { EmptyAgentConversation } from "@frontend/pages/agent-page/agent-conversation";
 import { ProjectWorkspace } from "./shell/project-workspace";
 import type { ProjectStore } from "./state/project-store-registry";
-import { AgentInputDraft } from "./session/agent/agent-input-draft";
-import { read_project_language_preference } from "@frontend/features/project-lifecycle/project-language-preference";
 import { ProjectLifecycleProvider } from "@frontend/app/session/project-lifecycle/project-lifecycle-provider";
+import { useProjectLifecycle } from "@frontend/app/session/project-lifecycle/project-lifecycle-context";
 import { push_error_toast } from "@frontend/app/feedback/desktop-toast";
 import { PageLeaveProvider } from "@frontend/app/navigation/page-leave-provider";
 import { usePageLeave } from "@frontend/app/navigation/page-leave-context";
 import { ProjectScopeContext } from "@frontend/app/navigation/project-scope-context";
 import { AppContentState } from "@frontend/widgets/app-content-state";
+import { AppButton } from "@frontend/widgets/app-button";
 import {
   type JSX,
   useEffect,
@@ -61,6 +60,7 @@ import {
   resolve_app_locale,
   type AppLanguage,
 } from "@domain/app-language";
+import { FilePlus, FolderOpen, PackageOpen } from "lucide-react";
 
 const LOG_WINDOW_APP_LANGUAGE_STORAGE_KEY = "lg-log-window-app-language"; // 日志窗口不启动主运行态，首屏语言用独立缓存兜底
 const GET_DEFAULT_PROJECT_ROUTE = (): RouteId => "agent";
@@ -101,16 +101,6 @@ function AppContent(): JSX.Element {
     active_project?.get_active_route ?? GET_DEFAULT_PROJECT_ROUTE,
   );
   const selected_route = global_route ?? project_route;
-  // 新建草稿属于主窗口，进入全局页或打开其它工程时仍由窗口持有。
-  const [new_project_input] = useState(() => ({
-    revision: 0,
-    draft: new AgentInputDraft(null),
-    read_history: (): readonly string[] => [],
-    replace_history: () => {},
-  }));
-  const [new_project_languages, set_new_project_languages] = useState(
-    read_project_language_preference,
-  );
   // 请求只交给指定工程或无工程草稿，离开目标流程时清除。
   const [pending_agent_input, set_pending_agent_input] = useState<{
     projectId: string | null;
@@ -482,11 +472,7 @@ function AppContent(): JSX.Element {
                   </ProjectSessionProvider>
                 </ProjectScopeContext>
               ) : (
-                <EmptyAgentConversation
-                  input_state={new_project_input}
-                  languages={new_project_languages}
-                  on_languages_change={set_new_project_languages}
-                />
+                <EmptyWorkspaceState />
               )
             ) : initial_state_status === "error" ? (
               <AppContentState
@@ -532,10 +518,50 @@ function AppContent(): JSX.Element {
         before_open={() => prepare_page_leave(view_scope())}
         show_project={show_project}
       >
+        <EnsureTemporaryProject />
         <OpenProjectAttention />
         {shell}
       </ProjectLifecycleProvider>
     </AppNavigationProvider>
+  );
+}
+
+/** 每次进入零工程阶段只尝试创建一次；失败后由空态保留人工恢复入口。 */
+function EnsureTemporaryProject(): null {
+  const { open_projects } = useDesktopState();
+  const lifecycle = useProjectLifecycle();
+  const attempted_empty_state = useRef(false); // 同一零工程阶段失败后等待用户手动恢复。
+  useEffect(() => {
+    if (open_projects.length > 0) {
+      attempted_empty_state.current = false;
+      return;
+    }
+    if (lifecycle.busy || attempted_empty_state.current) return;
+    attempted_empty_state.current = true;
+    lifecycle.request_create({ silent: true });
+  }, [lifecycle, open_projects.length]);
+  return null;
+}
+
+/** 自动创建失败时保留两个生命周期入口，不维护第二套草稿。 */
+function EmptyWorkspaceState(): JSX.Element {
+  const { t } = useI18n();
+  const lifecycle = useProjectLifecycle();
+  return (
+    <div className="flex h-full flex-col items-center justify-center gap-4 p-6 text-center text-muted-foreground">
+      <PackageOpen className="size-8" aria-hidden="true" />
+      <p>{t("app.workspace.projects_empty")}</p>
+      <div className="flex gap-2">
+        <AppButton variant="outline" onClick={() => lifecycle.request_create()}>
+          <FilePlus aria-hidden="true" />
+          {t("project.create.title")}
+        </AppButton>
+        <AppButton variant="outline" onClick={() => lifecycle.request_open()}>
+          <FolderOpen aria-hidden="true" />
+          {t("project.open.title")}
+        </AppButton>
+      </div>
+    </div>
   );
 }
 

@@ -49,6 +49,7 @@ function read_open_project_snapshot(payload: unknown): OpenProjectSnapshot | und
   return {
     projectId: project.projectId,
     path: project.path,
+    temporary: project.temporary === true,
     name: typeof project.name === "string" ? project.name : project.path,
     loaded: true,
     file_count: typeof project.file_count === "number" ? project.file_count : 0,
@@ -172,8 +173,11 @@ export class ProjectStoreRegistry {
     if (snapshot !== undefined) return this.apply_snapshot(snapshot);
   }
 
-  /** 改名沿用列表位置和用户输入。缓存及上传任务归旧周期释放。 */
-  public replace_renamed_project(previous_id: string, payload: unknown): ProjectStore | undefined {
+  /** 工程搬迁沿用列表位置和用户输入。缓存及上传任务归旧周期释放。 */
+  public replace_relocated_project(
+    previous_id: string,
+    payload: unknown,
+  ): ProjectStore | undefined {
     const snapshot = read_open_project_snapshot(payload);
     if (snapshot === undefined) return;
     const previous = this.stores.get(previous_id);
@@ -182,8 +186,8 @@ export class ProjectStoreRegistry {
 
     const store = new ProjectStore(snapshot, this.on_agent_error);
     store.select_route(previous.get_active_route());
-    previous.agentChat.dispose(); // 清除在途上传，剩余草稿可交给新周期。
-    store.agentChat.get_input().draft.write(previous.agentChat.get_input().draft.read());
+    previous.agentChat.get_input().draft.copy_to(store.agentChat.get_input().draft);
+    previous.agentChat.dispose(); // 清除在途上传，已完成附件和来源路径已交给新周期。
     this.stores = new Map(
       [...this.stores].map(([id, current]) =>
         id === previous_id ? [snapshot.projectId, store] : [id, current],

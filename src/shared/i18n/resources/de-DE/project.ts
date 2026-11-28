@@ -3,6 +3,7 @@ import { zh_cn_project } from "../zh-CN/project";
 import type { LocaleMessageSchema } from "../../types";
 
 export const de_de_project = {
+  temporary: { name: "Unbenannt" },
   language: {
     short: en_us_project.language.short,
     title: "Projektsprachen",

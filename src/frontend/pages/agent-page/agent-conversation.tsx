@@ -5,17 +5,16 @@ import {
 } from "@frontend/app/desktop/source-paths";
 import { useProjectLifecycle } from "@frontend/app/session/project-lifecycle/project-lifecycle-context";
 import { ProjectOpenPreviewDialog } from "@frontend/features/project-lifecycle/project-open-preview-dialog";
-import type { AgentDraft, AgentStagedFile } from "@frontend/app/session/agent/agent-input-draft";
-import { save_project_language_preference } from "@frontend/features/project-lifecycle/project-language-preference";
+import type { AgentInputDraft } from "@frontend/app/session/agent/agent-input-draft";
 import { useDesktopState } from "@frontend/app/state/use-desktop-state";
 import { FileDropTarget } from "@frontend/widgets/interactions/file-drop-target";
 import { AppContentState } from "@frontend/widgets/app-content-state";
-import { push_error_toast, push_toast } from "@frontend/app/feedback/desktop-toast";
+import { push_error_toast } from "@frontend/app/feedback/desktop-toast";
 import type { AgentApprovalMode } from "@domain/setting";
-import type { ProjectLanguageSettings } from "@domain/project-settings";
 import { find_agent_reference_ranges, format_agent_reference } from "@shared/agent-reference";
 import { local_path_to_file_url } from "@shared/agent-workspace-file";
 import { PROJECT_FILE_EXTENSION } from "@shared/project/project-file";
+import { resolve_raster_image_extension } from "@shared/image-formats";
 import {
   type JSX,
   type RefObject,
@@ -42,12 +41,9 @@ import {
 import type { ModelSelectionInput } from "@shared/model-selection";
 import {
   AGENT_INPUT_QUEUE_LIMIT,
-  type AgentContextSnapshot,
   type AgentEntry,
   type AgentMessageInput,
   type AgentQueuedInput,
-  type AgentSkillSnapshot,
-  type AgentUsageSnapshot,
 } from "@shared/agent";
 import { useI18n, type LocaleKey } from "@frontend/app/locale/locale-context";
 import {
@@ -75,10 +71,9 @@ import {
   useAgentChatActions,
   useAgentSkills,
   useAgentTimeline,
-  type AgentInputState,
 } from "@frontend/app/session/agent/agent-chat-context";
 import { AgentDecision } from "./agent-decision";
-import { AgentLanguageButton, AgentLanguageControl } from "./agent-language-control";
+import { AgentLanguageControl } from "./agent-language-control";
 import { AgentComposer, type AgentComposerHandle } from "./agent-composer";
 import { AgentInlineEditor, type AgentInlineEditTarget } from "./agent-inline-editor";
 import { AgentInputQueue } from "./agent-input-queue";
@@ -119,18 +114,6 @@ type PendingThinkingOffAction =
   | { kind: "send"; message: AgentMessageInput }
   | { kind: "select_model"; change: ModelSelectionInput };
 
-const EMPTY_CONTEXT: AgentContextSnapshot = Object.freeze({
-  tokens: null,
-  limits: null,
-  compactable: false,
-});
-const EMPTY_USAGE: AgentUsageSnapshot = Object.freeze({
-  input: 0,
-  output: 0,
-  cacheRead: 0,
-  cacheWrite: 0,
-});
-const NOOP_STOP = async (): Promise<void> => {};
 const AGENT_ROUND_JUMP_TOP_OFFSET_PX = 24; // 与消息流顶内边距齐平，跳转后保留呼吸距
 
 /** 审批偏好属于应用设置，空态与已打开工程共用同一条写入链路。 */
@@ -253,19 +236,23 @@ function useAgentInputRequest(
   }, [agent_input_request, clear_agent_input_request, composer_ref, enabled]);
 }
 
-/** 建项保存目录取自当前正文中的本机绝对路径和暂存图片。 */
+/** 转正目录取自正文中的本机绝对路径和已上传附件来源。 */
 function collect_effective_anchor_paths(
-  draft: AgentDraft,
-  staged_files: readonly AgentStagedFile[],
+  message: AgentMessageInput,
+  draft: AgentInputDraft,
 ): string[] {
-  const paths_in_text = find_agent_reference_ranges(draft.text).flatMap(({ reference }) =>
+  const paths_in_text = find_agent_reference_ranges(message.text).flatMap(({ reference }) =>
     reference.kind === "file" && local_path_to_file_url(reference.path) !== null
       ? [reference.path]
       : [],
   );
   return normalize_source_paths([
     ...paths_in_text,
-    ...staged_files.flatMap(({ sourcePath }) => (sourcePath === null ? [] : [sourcePath])),
+    ...message.attachments.flatMap((attachment) => {
+      if (attachment.kind !== "file") return [];
+      const source_path = draft.read_source_path(attachment.uploadId);
+      return source_path === null ? [] : [source_path];
+    }),
   ]);
 }
 
@@ -277,181 +264,7 @@ function read_dropped_project(files: readonly File[]): string | null {
     : null;
 }
 
-/** 无工程时编辑主窗口草稿，发送后交给新工程所属的 AgentChatStore。 */
-export function EmptyAgentConversation({
-  input_state,
-  languages,
-  on_languages_change,
-}: {
-  input_state: AgentInputState;
-  languages: ProjectLanguageSettings;
-  on_languages_change: (languages: ProjectLanguageSettings) => void;
-}): JSX.Element {
-  const { t } = useI18n();
-  const lifecycle = useProjectLifecycle();
-  const model_selection = useModelSelection();
-  const approval = useAgentApprovalMode();
-  const page_ref = useRef<HTMLDivElement>(null);
-  const composer_ref = useRef<AgentComposerHandle>(null);
-  const [dropped_project, set_dropped_project] = useState<string | null>(null);
-  const [skills, set_skills] = useState<readonly AgentSkillSnapshot[]>([]);
-  const [confirm_thinking_off, set_confirm_thinking_off] = useState(false);
-  const locked = lifecycle.busy || confirm_thinking_off || dropped_project !== null;
-  useAgentInputRequest(composer_ref, !locked);
-
-  useEffect(() => {
-    const controller = new AbortController();
-    void api_fetch<AgentSkillSnapshot[]>("/api/agent/skills", {}, controller.signal)
-      .then((skills) => {
-        if (!controller.signal.aborted) set_skills(skills);
-      })
-      .catch(() => {
-        // 空态技能列表属于输入补全增强，加载失败静默降级为空菜单。
-      });
-    return () => controller.abort();
-  }, []);
-
-  /** 页面可能随建项卸载，首条消息交给目标 Store 后才释放窗口草稿。 */
-  async function create_and_send(): Promise<void> {
-    const draft = input_state.draft.read();
-    const staged_files = draft.attachments.filter(
-      (attachment) => attachment.kind === "staged_file",
-    );
-    const project = await lifecycle.create_for_agent({
-      languages,
-      anchor_paths: collect_effective_anchor_paths(draft, staged_files),
-    });
-    if (project === null) return;
-    const sending = project.agentChat.send_initial_draft({
-      text: draft.text.trim(),
-      files: staged_files.map(({ file }) => file),
-    });
-    input_state.draft.clear();
-    try {
-      await sending;
-    } catch (error) {
-      push_error_toast(t("agent_page.error.send"), error);
-    }
-  }
-
-  /** 单个工程文件进入打开预览，翻译素材以路径进入待建项草稿。 */
-  function handle_file_drop(files: readonly File[]): void {
-    const project = read_dropped_project(files);
-    if (project !== null) {
-      set_dropped_project(project);
-      return;
-    }
-    const { paths, skipped } = read_file_paths(files);
-    const source_paths = normalize_source_paths(paths);
-    if (source_paths.length > 0) {
-      if (input_state.draft.read().text.trim() === "") {
-        composer_ref.current?.append_draft(format_agent_translation_request(t, source_paths).text);
-      } else {
-        composer_ref.current?.insert_file_references(source_paths);
-      }
-    }
-    if (skipped.length > 0) {
-      push_toast("warning", t("agent_page.error.invalid_file_path"), {
-        description: skipped.join("\n"),
-      });
-    }
-  }
-
-  const instructions = build_agent_instructions({
-    t,
-    compactable: null,
-    append_draft: (text, selection) => composer_ref.current?.append_draft(text, selection),
-    on_compact: () => {},
-  });
-
-  return (
-    <div ref={page_ref} className="agent-page">
-      <FileDropTarget
-        target_ref={page_ref}
-        enabled={!locked}
-        label={t("app.drop.release")}
-        on_files={handle_file_drop}
-      />
-      {dropped_project !== null ? (
-        <ProjectOpenPreviewDialog
-          path={dropped_project}
-          on_close={() => set_dropped_project(null)}
-        />
-      ) : null}
-      <section className="agent-page__conversation" aria-label={t("agent_page.title")}>
-        <div className="agent-page__conversation-content">
-          <AgentEmptySuggestions
-            append_draft={(text) => composer_ref.current?.append_draft(text)}
-          />
-        </div>
-      </section>
-      <div className="agent-page__bottom-region">
-        <div className="agent-page__input-area">
-          <div className="agent-page__operation-zone">
-            <div className="agent-page__composer-slot">
-              <AgentComposer
-                ref={composer_ref}
-                placeholder={t("agent_page.input.no_project_placeholder")}
-                locked={locked}
-                language_control={
-                  <AgentLanguageButton
-                    languages={languages}
-                    locked={locked}
-                    disabled={locked}
-                    on_confirm={(next) => {
-                      on_languages_change(next);
-                      save_project_language_preference(next);
-                      return true;
-                    }}
-                  />
-                }
-                skills={skills}
-                instructions={instructions}
-                state="idle"
-                stop_disabled={false}
-                compacting={false}
-                unavailable_reason={null}
-                command={null}
-                can_continue_queue={false}
-                queue_full={false}
-                context={EMPTY_CONTEXT}
-                usage={EMPTY_USAGE}
-                approval_mode={approval.mode}
-                approval_disabled={approval.updating}
-                model_selection={model_selection}
-                input_state={input_state}
-                on_send={() => {
-                  if (should_confirm_thinking_off(read_selected_model(model_selection, "agent"))) {
-                    set_confirm_thinking_off(true);
-                  } else {
-                    void create_and_send();
-                  }
-                }}
-                on_agent_model_select={(change) => {
-                  void model_selection.select_model({ target: "agent", ...change });
-                  return false;
-                }}
-                on_approval_mode_change={(mode) => void approval.change(mode)}
-                on_stop={NOOP_STOP}
-              />
-            </div>
-          </div>
-        </div>
-      </div>
-      <AppConfirmDialog
-        open={confirm_thinking_off}
-        description={t("agent_page.confirm.thinking_off")}
-        onConfirm={() => {
-          set_confirm_thinking_off(false);
-          void create_and_send();
-        }}
-        onClose={() => set_confirm_thinking_off(false)}
-      />
-    </div>
-  );
-}
-
-/** 空白对话和未打开工程时使用同一份建议。 */
+/** 空白对话使用统一工程会话中的任务建议。 */
 function AgentEmptySuggestions({
   append_draft,
 }: {
@@ -503,6 +316,7 @@ function AgentEmptySuggestions({
 /** 会话事实由跨路由 Chat Store 提供，页面组合交互入口并持有原位编辑状态。 */
 export function AgentConversation({ active = true }: { active?: boolean }): JSX.Element {
   const { t } = useI18n();
+  const { active_project } = useDesktopState();
 
   const timeline = useAgentTimeline();
   const controls = useAgentControls();
@@ -645,6 +459,10 @@ export function AgentConversation({ active = true }: { active?: boolean }): JSX.
   const selected_agent_model = read_selected_model(model_selection, "agent");
   // 公开时间线出现条目才表示用户已经开始当前对话。隐藏会话种子不参与 UI 判断。
   const conversation_started = timeline.entryIds.length > 0;
+  const show_empty_project_placeholder =
+    active_project?.snapshot.temporary === true &&
+    active_project.snapshot.file_count === 0 &&
+    !conversation_started; // 空工程首条消息优先提示拖入翻译素材。
   const thinking_off_confirmation_required =
     !can_continue_queue &&
     !conversation_started &&
@@ -653,13 +471,21 @@ export function AgentConversation({ active = true }: { active?: boolean }): JSX.
   /** 页面内所有普通发送共用同一条实际提交出口，确认框只延迟调用它。 */
   const send_message = useCallback(
     async (message: AgentMessageInput): Promise<boolean> => {
-      const request = can_continue_queue
-        ? agent_actions.continue(
-            message.text === "" && message.attachments.length === 0 ? undefined : message,
-          )
-        : agent_actions.send(message);
       try {
-        await request;
+        if (active_project?.snapshot.temporary && !can_continue_queue) {
+          const saved = await lifecycle.save_temporary_project({
+            projectId: active_project.snapshot.projectId,
+            anchor_paths: collect_effective_anchor_paths(message, input.draft),
+          });
+          if (saved === null) return false;
+          await saved.agentChat.send_after_ready(message);
+        } else if (can_continue_queue) {
+          await agent_actions.continue(
+            message.text === "" && message.attachments.length === 0 ? undefined : message,
+          );
+        } else {
+          await agent_actions.send(message);
+        }
         return true;
       } catch (error: unknown) {
         show_command_error(
@@ -669,7 +495,7 @@ export function AgentConversation({ active = true }: { active?: boolean }): JSX.
         return false;
       }
     },
-    [agent_actions, can_continue_queue, show_command_error],
+    [active_project, agent_actions, can_continue_queue, input.draft, lifecycle, show_command_error],
   );
 
   /** 普通发送继续使用底部 Composer。历史修订已由消息原位编辑器独立承接。 */
@@ -929,9 +755,22 @@ export function AgentConversation({ active = true }: { active?: boolean }): JSX.
     const project = read_dropped_project(files);
     if (project !== null) {
       set_dropped_project(project);
-    } else {
-      composer_ref.current?.insert_files(files);
+      return;
     }
+    const can_prefill_translation =
+      active_project?.snapshot.temporary === true &&
+      !conversation_started &&
+      input.draft.read().text.trim() === "" &&
+      files.length > 0 &&
+      files.every((file) => resolve_raster_image_extension(file.name) === null);
+    if (can_prefill_translation) {
+      const source_paths = normalize_source_paths(read_file_paths(files).paths);
+      if (source_paths.length === files.length) {
+        composer_ref.current?.append_draft(format_agent_translation_request(t, source_paths).text);
+        return;
+      }
+    }
+    composer_ref.current?.insert_files(files);
   }
 
   return (
@@ -1073,7 +912,11 @@ export function AgentConversation({ active = true }: { active?: boolean }): JSX.
               inert={input_transition.locked || undefined}
             >
               <AgentComposer
-                placeholder={t("agent_page.input.placeholder")}
+                placeholder={t(
+                  show_empty_project_placeholder
+                    ? "agent_page.input.empty_project_placeholder"
+                    : "agent_page.input.placeholder",
+                )}
                 language_control={
                   <AgentLanguageControl
                     locked={composer_locked}

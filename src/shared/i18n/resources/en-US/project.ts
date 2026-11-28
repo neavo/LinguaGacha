@@ -2,6 +2,7 @@ import { zh_cn_project } from "../zh-CN/project";
 import type { LocaleMessageSchema } from "../../types";
 
 export const en_us_project = {
+  temporary: { name: "Untitled" },
   language: {
     // 非中文界面共用语言码，新增语言只需维护这一份映射。
     short: {

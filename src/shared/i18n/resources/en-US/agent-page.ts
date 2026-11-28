@@ -50,8 +50,8 @@ export const en_us_agent_page = {
     },
   },
   input: {
-    no_project_placeholder: "Drop the files or folders you want to translate here …",
     placeholder: "Describe a task, or type @ to select a skill or instruction …",
+    empty_project_placeholder: "Drop the files or folders you want to translate here …",
     edit_assistant_placeholder: "Edit the model response …",
     newline: "New line",
   },

@@ -13,7 +13,10 @@ import { ProjectLifecycleProvider } from "./project-lifecycle-provider";
 
 const desktop = vi.hoisted(() => ({
   rename_project: vi.fn(),
-  open_projects: [] as Array<{ snapshot: { projectId: string } }>,
+  save_temporary_project: vi.fn(),
+  settings_snapshot: { project_save_mode: "FIXED", project_fixed_path: "E:/saved" },
+  refresh_settings: vi.fn(),
+  open_projects: [] as Array<{ snapshot: { projectId: string; temporary: boolean } }>,
   projects: {} as Record<string, ProjectActivity>,
 }));
 vi.mock("@frontend/app/state/use-desktop-state", () => ({
@@ -29,8 +32,31 @@ const t = create_text_resolver("zh-CN");
 
 beforeEach(() => {
   desktop.rename_project.mockReset();
+  desktop.save_temporary_project.mockReset();
   desktop.open_projects = [];
   desktop.projects = {};
+});
+
+it("临时工程改名从空输入开始并以显式名称转正", async () => {
+  const target = { projectId: "temporary-project" };
+  desktop.open_projects = [{ snapshot: { ...target, temporary: true } }];
+  desktop.save_temporary_project.mockResolvedValue({});
+  const dialog = rename_dialog(target);
+  try {
+    await dialog.open();
+    expect(dialog.read()?.querySelector("input")?.value).toBe("");
+    await dialog.change_name("新工程");
+    await dialog.confirm();
+    expect(desktop.save_temporary_project).toHaveBeenCalledExactlyOnceWith({
+      projectId: target.projectId,
+      path: "E:/saved/新工程.lg",
+      allow_conflict_suffix: false,
+    });
+    expect(desktop.rename_project).not.toHaveBeenCalled();
+    expect(dialog.read()).toBeNull();
+  } finally {
+    await dialog.dispose();
+  }
 });
 
 it("最近工程改名校验并提交文件名主干", async () => {
@@ -55,7 +81,7 @@ it("已打开工程只在空闲且页面保存成功时提交，确认框随打�
   const target = { projectId: "open-project" };
   const save = vi.fn<BeforePageLeave>().mockResolvedValueOnce(false).mockResolvedValue(true);
   const dialog = rename_dialog(target, save);
-  desktop.open_projects = [{ snapshot: target }];
+  desktop.open_projects = [{ snapshot: { ...target, temporary: false } }];
   try {
     await dialog.open();
     await dialog.change_name("新名");

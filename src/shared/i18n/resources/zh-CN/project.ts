@@ -1,4 +1,5 @@
 export const zh_cn_project = {
+  temporary: { name: "未命名" },
   language: {
     short: {
       ALL: "任意",

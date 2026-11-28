@@ -9,6 +9,7 @@ import {
   read_progress_toast,
 } from "@frontend/app/feedback/desktop-toast";
 import type { ProjectWriteResultPayload } from "@frontend/app/state/desktop-project-write";
+import type { ProjectWriteCommitter } from "@frontend/app/state/desktop-project-write";
 import type {
   WorkbenchCommandPlanningState,
   WorkbenchCommandPlan,
@@ -546,10 +547,55 @@ describe("useWorkbenchImportFilesFlow", () => {
     },
   );
 
+  it("临时工程最终确认后先转正，再用新 projectId 导入", async () => {
+    api_fetch_mock
+      .mockResolvedValueOnce({
+        files_revision: 1,
+        files: [{ source_path: "C:/source/new.txt", target_rel_path: "new.txt", conflict: false }],
+      })
+      .mockResolvedValueOnce({ accepted: true, changes: [] });
+    const saved = { snapshot: { projectId: "saved-project" } };
+    const save_temporary_project = vi.fn(async () => saved);
+    const commit_started = vi.fn();
+    const commit_project_write: ProjectWriteCommitter = async ({ run }) => {
+      commit_started();
+      return {
+        payload: await run(),
+        write_result: { accepted: true, changes: [] },
+      };
+    };
+    const snapshots = await mount_hook({
+      temporary: true,
+      save_temporary_project,
+      commit_project_write,
+    });
+
+    await act(async () =>
+      latest_snapshot(snapshots).flow.request_add_files_from_paths(["C:/source/new.txt"]),
+    );
+    await act(async () => latest_snapshot(snapshots).flow.confirm_dialog());
+
+    expect(save_temporary_project).toHaveBeenCalledExactlyOnceWith({
+      projectId: "project",
+      anchor_paths: ["C:/source/new.txt"],
+    });
+    expect(commit_started).toHaveBeenCalledOnce();
+    expect(save_temporary_project.mock.invocationCallOrder[0]).toBeLessThan(
+      commit_started.mock.invocationCallOrder[0]!,
+    );
+    expect(api_fetch_mock).toHaveBeenLastCalledWith(
+      "/api/workbench/files/import",
+      expect.objectContaining({ projectId: "saved-project" }),
+    );
+  });
+
   /** 挂载导入流程并记录每次对话框和请求状态。 */
   async function mount_hook(
     options: {
       state?: WorkbenchCommandPlanningState;
+      temporary?: boolean;
+      save_temporary_project?: Parameters<typeof HookProbe>[0]["save_temporary_project"];
+      commit_project_write?: ProjectWriteCommitter;
       run_project_file_write?: (
         plan: WorkbenchCommandPlan,
         request: (body: Record<string, unknown>) => Promise<ProjectWriteResultPayload>,
@@ -566,10 +612,11 @@ describe("useWorkbenchImportFilesFlow", () => {
       root?.render(
         <HookProbe
           state={options.state ?? create_project_store_state()}
-          {...(options.run_project_file_write === undefined
-            ? {}
-            : { run_project_file_write: options.run_project_file_write })}
-          {...(options.push_toast === undefined ? {} : { push_toast: options.push_toast })}
+          temporary={options.temporary ?? false}
+          save_temporary_project={options.save_temporary_project}
+          commit_project_write={options.commit_project_write}
+          run_project_file_write={options.run_project_file_write}
+          push_toast={options.push_toast}
           onSnapshot={(snapshot) => {
             snapshots.push(snapshot);
           }}
@@ -584,17 +631,33 @@ describe("useWorkbenchImportFilesFlow", () => {
 /** 连接真实 Hook 与本地对话框状态，按用例注入写入结果。 */
 function HookProbe(props: {
   state: WorkbenchCommandPlanningState;
-  run_project_file_write?: (
-    plan: WorkbenchCommandPlan,
-    request: (body: Record<string, unknown>) => Promise<ProjectWriteResultPayload>,
-  ) => Promise<ProjectWriteResultPayload>;
-  push_toast?: (kind: "info" | "success" | "warning" | "error", message: string) => unknown;
+  temporary: boolean;
+  save_temporary_project:
+    | ((options: {
+        projectId: string;
+        anchor_paths: readonly string[];
+      }) => Promise<{ snapshot: Readonly<{ projectId: string }> } | null>)
+    | undefined;
+  commit_project_write: ProjectWriteCommitter | undefined;
+  run_project_file_write:
+    | ((
+        plan: WorkbenchCommandPlan,
+        request: (body: Record<string, unknown>) => Promise<ProjectWriteResultPayload>,
+      ) => Promise<ProjectWriteResultPayload>)
+    | undefined;
+  push_toast:
+    | ((kind: "info" | "success" | "warning" | "error", message: string) => unknown)
+    | undefined;
   onSnapshot: (snapshot: HookSnapshot) => void;
 }): null {
   const [dialog_state, set_dialog_state] = useState<WorkbenchDialogState>(close_dialog_state());
   const flow = useWorkbenchImportFilesFlow({
     readonly: false,
-    project_identity: "E:/demo/project.lg",
+    project: {
+      projectId: "project",
+      path: "E:/demo/project.lg",
+      temporary: props.temporary,
+    },
     dialog_state,
     get_planning_state: () => props.state,
     run_modal_progress_toast,
@@ -603,6 +666,13 @@ function HookProbe(props: {
       (async (plan, request) => {
         return await request(plan.requestBody);
       }),
+    commit_project_write:
+      props.commit_project_write ??
+      (async ({ run }) => ({
+        payload: await run(),
+        write_result: { accepted: true, changes: [] },
+      })),
+    save_temporary_project: props.save_temporary_project ?? vi.fn(async () => null),
     set_dialog_state,
     set_dialog_submitting: (next_submitting) => {
       set_dialog_state((previous_state) => {

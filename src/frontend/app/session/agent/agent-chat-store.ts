@@ -733,22 +733,15 @@ export class AgentChatStore {
     await this.execute_command("send", () => this.submit_message(normalized));
   };
 
-  /** 已确认的首条消息由目标工程持有。发送命令占用期间，输入区只展示交接中的草稿。 */
-  public async send_initial_draft(input: { text: string; files: readonly File[] }): Promise<void> {
+  /** 转正后的新周期先恢复会话，再提交已经完成上传的原消息。 */
+  public async send_after_ready(message: AgentMessageInput): Promise<void> {
     await this.execute_command("send", async () => {
-      this.draft.write({ text: input.text, attachments: [] });
       if (!(await this.wait_for_ready())) {
-        // 恢复流程负责连接错误和重试入口，交接只保留可重试的草稿。
-        await this.draft.append(input.files, "failed");
         return;
       }
-      const failure = await this.draft.append(input.files);
-      if (failure !== undefined) throw failure.error;
-      // 上传期间可能发生断线。正式提交仍以恢复完成的对话身份为准。
-      if (!(await this.wait_for_ready())) return;
-      const message = normalize_agent_message_input(this.draft.read());
-      if (message === null) throw new AppError("runtime.cancelled");
-      return this.submit_message(message);
+      const normalized = normalize_agent_message_input(message);
+      if (normalized === null) throw new AppError("runtime.cancelled");
+      return this.submit_message(normalized);
     });
   }
 
