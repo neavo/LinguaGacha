@@ -2,6 +2,7 @@ import { en_us_project } from "../en-US/project";
 import type { zh_cn_project } from "../zh-CN/project";
 import type { LocaleMessageSchema } from "../../types";
 export const ja_jp_project = {
+  temporary: { name: "無題" },
   language: {
     short: en_us_project.language.short,
     title: "プロジェクトの言語",

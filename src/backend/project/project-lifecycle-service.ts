@@ -381,44 +381,31 @@ export class ProjectLifecycleService {
   private build_default_project_name(source_paths: string[]): string {
     const first = source_paths[0];
     if (first === undefined) return "";
-    if (source_paths.length > 1) return path.basename(path.dirname(first));
+    if (source_paths.length > 1) {
+      const parent_name = path.basename(path.dirname(first));
+      return parent_name === "" ? path.parse(first).name : parent_name;
+    }
     return this.native_fs.stat(first).isDirectory() ? path.basename(first) : path.parse(first).name;
   }
 
   /**
-   * 新建工程默认路径若已存在，则追加时间戳生成旁路文件，避免覆盖已有 .lg。
+   * 新建工程默认路径若已存在，则从 `_2` 开始寻找首个空位，避免覆盖已有 `.lg`。
    */
-  private resolve_create_project_path(project_path: string): string {
+  public resolve_create_project_path(project_path: string): string {
     if (!this.native_fs.exists(project_path)) {
       return project_path;
     }
     const parsed_path = path.parse(project_path);
     const extension = parsed_path.ext === "" ? ".lg" : parsed_path.ext;
-    const timestamp_suffix = this.build_file_timestamp_suffix();
-    const timestamped_path = path.join(
-      parsed_path.dir,
-      `${parsed_path.name}_${timestamp_suffix}${extension}`,
-    );
-    if (!this.native_fs.exists(timestamped_path)) {
-      return timestamped_path;
-    }
     let sequence = 2;
-    let sequence_path = this.build_project_sequence_path(
-      parsed_path,
-      timestamp_suffix,
-      extension,
-      sequence,
-    );
-    while (this.native_fs.exists(sequence_path)) {
-      sequence += 1;
-      sequence_path = this.build_project_sequence_path(
-        parsed_path,
-        timestamp_suffix,
-        extension,
-        sequence,
+    for (;;) {
+      const sequence_path = path.join(
+        parsed_path.dir,
+        `${parsed_path.name}_${sequence.toString()}${extension}`,
       );
+      if (!this.native_fs.exists(sequence_path)) return sequence_path;
+      sequence += 1;
     }
-    return sequence_path;
   }
 
   /** 新文件可能连父目录都尚未创建，沿最近的现存目录解析真实路径。 */
@@ -431,32 +418,6 @@ export class ProjectLifecycleService {
       directory = parent;
     }
     return path.join(this.native_fs.real_path(directory), path.relative(directory, absolute));
-  }
-
-  /**
-   * 项目文件撞名后缀使用和前端展示一致的本地时间格式。
-   */
-  private build_file_timestamp_suffix(): string {
-    const now = new Date();
-    const pad = (value: number): string => value.toString().padStart(2, "0");
-    return `${now.getFullYear().toString()}${pad(now.getMonth() + 1)}${pad(now.getDate())}_${pad(
-      now.getHours(),
-    )}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
-  }
-
-  /**
-   * 同秒撞名时追加递增序号，保证自动路径不会覆盖已有工程。
-   */
-  private build_project_sequence_path(
-    parsed_path: path.ParsedPath,
-    timestamp_suffix: string,
-    extension: string,
-    sequence: number,
-  ): string {
-    return path.join(
-      parsed_path.dir,
-      `${parsed_path.name}_${timestamp_suffix}_${sequence.toString()}${extension}`,
-    );
   }
 
   /**

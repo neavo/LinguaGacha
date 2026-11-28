@@ -20,6 +20,7 @@ const USER_DATA_DIR_NAME = "userdata";
 const BERSERKER_DIR_NAME = "berserker";
 const SKILLS_DIR_NAME = "skills";
 const AGENT_WORKSPACE_DIR_NAME = "workspace";
+const TEMP_DIR_NAME = "temp";
 const LOG_DIR_NAME = "log";
 const TEMPLATE_DIR_NAME = "template";
 const PRESET_DIR_NAME = "preset";
@@ -170,6 +171,11 @@ export class AppPathService {
   /** 返回 Agent 工作区父目录。会话材料按持久化身份独立保存。 */
   public get_agent_workspace_root_dir(): string {
     return this.get_user_data_path(AGENT_WORKSPACE_DIR_NAME);
+  }
+
+  /** 返回不跨 GUI Backend 启动保留的临时数据根。 */
+  public get_temp_dir(): string {
+    return this.get_user_data_path(TEMP_DIR_NAME);
   }
 
   /** 所有工程共用普通 npm 工程，系统锁文件位于工程目录之外。 */

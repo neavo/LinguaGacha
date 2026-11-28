@@ -221,6 +221,94 @@ describe("GuiBackendBootstrap 集成", () => {
     }
   });
 
+  it("GUI 启动时递归清理上次遗留的临时数据", async () => {
+    using root = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-temporary-data-"));
+    const options = create_options(root.path);
+    const stale_file = path.join(new AppPathService(options).get_temp_dir(), "stale", "nested.bin");
+    fs.mkdirSync(path.dirname(stale_file), { recursive: true });
+    fs.writeFileSync(stale_file, "stale");
+    const bootstrap = new GuiBackendBootstrap(options);
+    try {
+      await bootstrap.start();
+      expect(fs.existsSync(stale_file)).toBe(false);
+    } finally {
+      await bootstrap.stop();
+    }
+  });
+
+  it("未命名工程唯一复用，转正保留对话材料，关闭未转正工程彻底清理", async () => {
+    using temp = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-temporary-project-"));
+    const bootstrap = new GuiBackendBootstrap(create_options(temp.path));
+    try {
+      const { apiBaseUrl, backendServices: services } = await bootstrap.start();
+      const post = project_api(apiBaseUrl);
+      const created = await post("/api/session/project/create-temporary", {
+        languages: { target_language: "EN" },
+      });
+      expect(created).toMatchObject({
+        ok: true,
+        data: { project: { temporary: true, file_count: 0 } },
+      });
+      const temporary = created.data.project;
+      expect(path.dirname(temporary.path)).toBe(services.app.paths.get_temp_dir());
+      expect(
+        await post("/api/session/project/create-temporary", {
+          languages: { target_language: "JA" },
+        }),
+      ).toMatchObject({ data: { project: { projectId: temporary.projectId } } });
+      expect(await post("/api/settings/app", {})).toMatchObject({
+        data: { settings: { recent_projects: [] } },
+      });
+
+      const snapshot = async (projectId: string) =>
+        (await fetch(`${apiBaseUrl}/api/agent/snapshot?projectId=${projectId}`)).json();
+      const {
+        data: { chatId },
+      } = await snapshot(temporary.projectId);
+      const workspace = path.join(services.app.paths.get_agent_workspace_root_dir(), chatId);
+      const upload = await fetch(
+        `${apiBaseUrl}/api/agent/uploads?name=proof.txt&projectId=${temporary.projectId}`,
+        { method: "POST", body: "attachment" },
+      );
+      const { data: attachment } = await upload.json();
+      const saved_path = path.join(temp.path, "saved.lg");
+      const saved = await post("/api/session/project/save-temporary", {
+        projectId: temporary.projectId,
+        path: saved_path,
+        allow_conflict_suffix: true,
+      });
+      expect(saved).toMatchObject({
+        ok: true,
+        data: {
+          project: { path: saved_path, temporary: false },
+          settings: { recent_projects: [{ path: saved_path, name: "saved.lg" }] },
+        },
+      });
+      const saved_id = saved.data.project.projectId;
+      expect(await snapshot(saved_id)).toMatchObject({ data: { chatId } });
+      expect(fs.existsSync(temporary.path)).toBe(false);
+      expect(fs.existsSync(workspace)).toBe(true);
+      const downloaded = await fetch(
+        `${apiBaseUrl}/api/agent/uploads/${attachment.uploadId}?projectId=${saved_id}`,
+      );
+      expect(await downloaded.text()).toBe("attachment");
+
+      const next = await post("/api/session/project/create-temporary", {});
+      const next_temporary = next.data.project;
+      const next_snapshot = await snapshot(next_temporary.projectId);
+      const next_workspace = path.join(
+        services.app.paths.get_agent_workspace_root_dir(),
+        next_snapshot.data.chatId,
+      );
+      await post("/api/session/project/close", { projectId: next_temporary.projectId });
+      expect(fs.existsSync(next_temporary.path)).toBe(false);
+      expect(fs.existsSync(next_workspace)).toBe(false);
+      expect(fs.existsSync(saved_path)).toBe(true);
+    } finally {
+      await bootstrap.stop();
+    }
+  });
+
   it("已打开工程按预检、提交与重装阶段处理失败", async () => {
     using temp = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-rename-recovery-"));
     const bootstrap = new GuiBackendBootstrap(create_options(temp.path));

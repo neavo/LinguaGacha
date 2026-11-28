@@ -161,8 +161,8 @@ export class ProjectDatabase {
     });
   }
 
-  /** 已关闭的工程也可能留有 WAL。读取一次并让 SQLite 在最后一个连接关闭时收尾。 */
-  public rename_project_file(source_path: string, target_path: string): Promise<void> {
+  /** 已关闭的工程也可能留有 WAL；搬迁在收尾后兼容跨文件系统。 */
+  public move_project_file(source_path: string, target_path: string): Promise<void> {
     return this.schedule(source_path, async () => {
       const record = this.connection_records.get(this.native_fs.to_identity_path(source_path));
       if (record) this.close_connection_record(record);
@@ -178,7 +178,7 @@ export class ProjectDatabase {
         if (SQLITE_SIDECAR_SUFFIXES.some((suffix) => this.native_fs.exists(source_path + suffix)))
           throw new AppErrors.AppError("database.busy");
       }
-      this.rename_project_file_entry(source_path, target_path);
+      this.move_project_file_entry(source_path, target_path);
     });
   }
 
@@ -209,8 +209,8 @@ export class ProjectDatabase {
     return "vacant";
   }
 
-  /** 大小写变更可指向同一目录项，其余改名先排他占用空目标。 */
-  private rename_project_file_entry(source_path: string, target_path: string): void {
+  /** 大小写变更可指向同一目录项；跨卷时完整复制目标后再删除源文件。 */
+  private move_project_file_entry(source_path: string, target_path: string): void {
     let reserved = false;
     try {
       if (this.check_rename_project_target(source_path, target_path) === "vacant") {
@@ -219,17 +219,41 @@ export class ProjectDatabase {
       }
       this.native_fs.rename(source_path, target_path);
     } catch (cause) {
+      let failure = cause;
+      if (cause instanceof Error && "code" in cause && cause.code === "EXDEV") {
+        try {
+          if (reserved) {
+            this.native_fs.unlink(target_path);
+            reserved = false;
+          }
+          this.native_fs.copy_file_atomic(source_path, target_path);
+          try {
+            this.native_fs.unlink(source_path, { force: true });
+          } catch (error) {
+            // 源文件仍在原位时删除目标副本，让调用方继续按失败前路径恢复。
+            try {
+              this.native_fs.unlink(target_path, { force: true });
+            } catch (cleanup) {
+              throw database_cleanup_error(error, cleanup);
+            }
+            throw error;
+          }
+          return;
+        } catch (copy_error) {
+          failure = copy_error;
+        }
+      }
       if (reserved) {
         try {
           this.native_fs.unlink(target_path);
         } catch (cleanup) {
-          throw database_cleanup_error(cause, cleanup);
+          throw database_cleanup_error(failure, cleanup);
         }
       }
-      if (AppErrors.is_app_error(cause)) throw cause;
-      if (cause instanceof Error && "code" in cause && cause.code === "EEXIST")
-        throw new AppErrors.AppError("project.already_exists", { cause });
-      throw new AppErrors.AppError("file.io_failed", { cause });
+      if (AppErrors.is_app_error(failure)) throw failure;
+      if (failure instanceof Error && "code" in failure && failure.code === "EEXIST")
+        throw new AppErrors.AppError("project.already_exists", { cause: failure });
+      throw new AppErrors.AppError("file.io_failed", { cause: failure });
     }
   }
 

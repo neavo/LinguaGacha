@@ -1,12 +1,15 @@
 import { createContext, useContext } from "react";
-import type { CreateEmptyProjectOptions } from "@frontend/features/project-lifecycle/use-project-create-flow";
 import type { ProjectStore } from "@frontend/app/state/project-store-registry";
 import type { ProjectRenameTarget } from "@frontend/app/state/desktop-state-context";
 
 export type ProjectLifecycle = Readonly<{
   busy: boolean;
-  request_create: () => void;
-  create_for_agent: (options: CreateEmptyProjectOptions) => Promise<ProjectStore | null>;
+  request_create: (options?: { silent?: boolean }) => void;
+  save_temporary_project: (options: {
+    projectId: string;
+    anchor_paths?: readonly string[];
+    custom_name?: string;
+  }) => Promise<ProjectStore | null>;
   request_open: (path?: string) => void;
   open_recent_project: (path: string) => void;
   remove_recent_project: (path: string) => void;

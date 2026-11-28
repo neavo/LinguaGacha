@@ -1,6 +1,7 @@
 import { useProjectRuntimeSnapshot } from "@frontend/app/state/use-project-runtime";
 import { DesktopApiError } from "@frontend/app/desktop/desktop-api";
 import { useProjectFetch } from "@frontend/app/state/use-project-fetch";
+import { useProjectLifecycle } from "@frontend/app/session/project-lifecycle/project-lifecycle-context";
 import {
   push_error_toast,
   push_toast,
@@ -240,7 +241,8 @@ export function useWorkbenchPageState(): UseWorkbenchPageStateResult {
   const api_fetch = useProjectFetch();
   const { t } = useI18n();
 
-  const { project_snapshot, commit_project_write } = useDesktopState();
+  const { project_snapshot, active_project, commit_project_write } = useDesktopState();
+  const lifecycle = useProjectLifecycle();
   const project_change_signal = useProjectChangeSignal();
   const runtime_snapshot = useProjectRuntimeSnapshot();
   const [snapshot, set_snapshot] = useState<WorkbenchSnapshot>(EMPTY_SNAPSHOT);
@@ -523,11 +525,13 @@ export function useWorkbenchPageState(): UseWorkbenchPageStateResult {
 
   const import_files_flow = useWorkbenchImportFilesFlow({
     readonly,
-    project_identity: project_snapshot.loaded ? project_snapshot.path : "",
+    project: active_project?.snapshot,
     dialog_state,
     get_planning_state: get_workbench_planning_state,
     run_modal_progress_toast,
     run_project_file_write,
+    commit_project_write,
+    save_temporary_project: lifecycle.save_temporary_project,
     set_dialog_state: set_dialog_state,
     set_dialog_submitting,
     push_toast,

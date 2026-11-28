@@ -261,8 +261,22 @@
 }
 
 .sidebar-project-item .status-mark,
-.sidebar-project-item .countdown-ring {
+.sidebar-project-item .countdown-ring,
+.sidebar-project-item .project-status-mark--temporary {
   justify-self: center;
+}
+
+/* SVG 短线段在 Windows 高 DPI 下仍保持均匀的未命名工程轮廓。 */
+.project-status-mark--temporary {
+  width: 10px;
+  height: 10px;
+  overflow: visible;
+  fill: none;
+  stroke: var(--muted-foreground);
+  stroke-width: 1.25;
+  stroke-dasharray: 1.4 2.2;
+  stroke-linecap: round;
+  pointer-events: none;
 }
 
 .sidebar-project-item .status-mark[data-status="closed"] {

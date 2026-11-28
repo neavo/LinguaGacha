@@ -103,6 +103,7 @@ export class GuiBackendBootstrap {
     try {
       const resources = await BackendResources.start(this.options);
       this.resources = resources;
+      await clear_temporary_data(resources);
       const event_stream = new ApiStreamHub();
       this.event_stream = event_stream;
       const services = new BackendServices<AgentService>({
@@ -297,6 +298,20 @@ export class GuiBackendBootstrap {
     this.resources = null;
     await collect_failure(failures, async () => await resources?.dispose());
     this.state = "stopped";
+  }
+}
+
+/** GUI Backend 装配业务服务前清除上次启动遗留的可丢弃数据。 */
+async function clear_temporary_data(resources: BackendResources): Promise<void> {
+  const directory = resources.paths.get_temp_dir();
+  try {
+    await default_native_fs.remove_async(directory, { recursive: true, force: true });
+  } catch (error) {
+    resources.logManager.warning("临时数据清理失败。", {
+      source: "temporary_data_cleanup",
+      context: { directory },
+      error,
+    });
   }
 }
 

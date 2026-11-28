@@ -68,6 +68,8 @@ const POST_PATHS = new Set([
   "/api/session/project/default-name",
   "/api/session/project/open",
   "/api/session/project/create",
+  "/api/session/project/create-temporary",
+  "/api/session/project/save-temporary",
   "/api/workbench/snapshot",
   "/api/project/translation-stats",
   "/api/project/knowledge/read",

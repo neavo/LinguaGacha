@@ -21,7 +21,7 @@ vi.mock("@frontend/app/feedback/desktop-toast", () => ({
   run_modal_progress_toast: ({ task }: { task: () => Promise<unknown> }) => task(),
 }));
 
-const opened_project = { projectId: "opened", path: "E:/renamed.lg" };
+const opened_project = { projectId: "opened", path: "E:/renamed.lg", temporary: false };
 const store = { snapshot: opened_project };
 let root: Root;
 let load: ReturnType<typeof useProjectLoad>;
@@ -64,6 +64,24 @@ it("安装回执中的工程，返回同一 Store 并更新最近记录", async 
     path: opened_project.path,
   });
   expect(mocks.state.apply_settings_snapshot).toHaveBeenCalledWith(snapshot);
+});
+
+it("临时工程交接前台但不进入最近记录", async () => {
+  const temporary = {
+    projectId: "temporary",
+    path: "E:/userdata/temp/project.lg",
+    temporary: true,
+  };
+  const temporary_store = { snapshot: temporary };
+  mocks.state.apply_project_load.mockReturnValueOnce(temporary_store);
+
+  await expect(
+    load({ message: "loading", request: async () => ({ project: temporary }) }),
+  ).resolves.toBe(temporary_store);
+
+  expect(mocks.show_project).toHaveBeenCalledWith(temporary.projectId, undefined);
+  expect(mocks.api).not.toHaveBeenCalled();
+  expect(mocks.state.apply_settings_snapshot).not.toHaveBeenCalled();
 });
 
 it("离页保存被拒绝时结束加载意图", async () => {

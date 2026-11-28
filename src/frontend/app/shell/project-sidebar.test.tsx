@@ -35,7 +35,7 @@ vi.mock("@frontend/app/state/use-desktop-state", () => ({
 const lifecycle: ProjectLifecycle = {
   busy: false,
   request_create: vi.fn(),
-  create_for_agent: vi.fn(async () => null),
+  save_temporary_project: vi.fn(async () => null),
   request_open: vi.fn(),
   open_recent_project: vi.fn(),
   remove_recent_project: vi.fn(),
@@ -80,11 +80,15 @@ describe("ProjectSidebar", () => {
   }
 
   it.each([
-    ["打开空闲", true, false, [false, false, false]],
-    ["打开忙碌", true, true, [true, true, true]],
-    ["关闭", false, false, [true, false, false]],
-  ])("工程菜单在%s时按工程状态限制操作", async (_label, opened, busy, disabled) => {
-    if (opened) project_state.open_projects = [opened_project("first", "翻译.lg")];
+    ["正式工程空闲", "opened", [false, false, false, false]],
+    ["正式工程忙碌", "busy", [true, true, true, false]],
+    ["最近工程关闭", "closed", [true, false, false, false]],
+    ["临时工程空闲", "temporary", [false, true, false, true]],
+  ] as const)("工程菜单在%s时保持统一结构并限制无效操作", async (_label, state, disabled) => {
+    const opened = state !== "closed";
+    const busy = state === "busy";
+    const temporary = state === "temporary";
+    if (opened) project_state.open_projects = [opened_project("first", "翻译.lg", temporary)];
     else project_state.settings_snapshot.recent_projects = [recent_project];
     if (busy)
       project_state.activity.first = { agent: true, batchTranslation: false, projectWrite: false };
@@ -94,20 +98,20 @@ describe("ProjectSidebar", () => {
     await act(async () => trigger.click());
     const items = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')];
     const t = create_text_resolver("zh-CN");
-    const menu_item = (key: Parameters<typeof t>[0]) =>
-      items.find((item) => item.textContent === t(key))!;
-    const rename = menu_item("project.rename");
-    expect(
-      [menu_item("project.close.action"), menu_item("app.workspace.remove_recent"), rename].map(
-        (item) => item.getAttribute("aria-disabled") === "true",
-      ),
-    ).toEqual(disabled);
+    const keys = [
+      "project.close.action",
+      "app.workspace.remove_recent",
+      "project.rename",
+      "app.workspace.reveal_path",
+    ] as const;
+    expect(items.map((item) => item.textContent)).toEqual(keys.map((key) => t(key)));
+    expect(items.map((item) => item.getAttribute("aria-disabled") === "true")).toEqual(disabled);
     if (!busy) {
       const project = project_state.open_projects[0]?.snapshot ?? recent_project;
-      await act(async () => rename.click());
+      await act(async () => items[2]?.click());
       expect(lifecycle.request_rename).toHaveBeenCalledWith(
         opened ? { projectId: "first" } : { path: project.path },
-        project.name,
+        temporary ? t("project.temporary.name") : project.name,
       );
     }
   });
@@ -143,6 +147,20 @@ describe("ProjectSidebar", () => {
 
     await render_project_sidebar();
     expect(container.querySelector('[aria-current="page"]')).toBeNull();
+  });
+
+  it("临时工程置顶并以单一虚线标记显示未命名身份", async () => {
+    const formal = opened_project("formal", "翻译.lg");
+    const temporary = opened_project("temporary", "internal-id.lg", true);
+    project_state.open_projects = [formal, temporary];
+    await render_project_sidebar();
+
+    const rows = [...container.querySelectorAll<HTMLElement>(".sidebar-project-item")];
+    expect(rows[0]?.textContent).toContain("未命名");
+    expect(rows[1]?.textContent).toContain("翻译.lg");
+    expect(rows[0]?.querySelector(".project-status-mark--temporary")).not.toBeNull();
+    expect(rows[0]?.querySelector('.status-mark[data-status="open"]')).toBeNull();
+    expect(rows[1]?.querySelector(".project-status-mark--temporary")).toBeNull();
   });
 
   it("侧栏按钮发起新建与打开工程流程", async () => {
@@ -233,11 +251,12 @@ describe("ProjectSidebar", () => {
 });
 
 /** 以同一份最小工程数据构造独立会话。 */
-function opened_project(projectId: string, name: string): ProjectStore {
+function opened_project(projectId: string, name: string, temporary = false): ProjectStore {
   return new ProjectStore({
     projectId,
     name,
     path: `E:/${name}`,
+    temporary,
     loaded: true,
     file_count: 0,
     quality_rule_counts: { glossary: 0, text_preserve: 0, pre_replacement: 0, post_replacement: 0 },

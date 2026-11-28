@@ -52,8 +52,8 @@ export const ja_jp_agent_page = {
     },
   },
   input: {
-    no_project_placeholder: "翻訳したいファイルやフォルダーをここにドロップ …",
     placeholder: "タスクを入力するか、@ でスキルや指示を選択 …",
+    empty_project_placeholder: "翻訳したいファイルやフォルダーをここにドロップ …",
     edit_assistant_placeholder: "モデルの返信を編集 …",
     newline: "改行",
   },

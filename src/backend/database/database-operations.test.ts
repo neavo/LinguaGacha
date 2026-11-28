@@ -531,11 +531,57 @@ describe("ProjectDatabase", () => {
     const source_path = create_crashed_project(lg_path, "rename-crashed.lg");
     const target_path = project_path("renamed.lg");
 
-    await database.rename_project_file(source_path, target_path);
+    await database.move_project_file(source_path, target_path);
 
     expect(await read_meta(database, target_path, "wal_probe", null)).toBe("wal");
     expect(fs.existsSync(source_path)).toBe(false);
     expect(has_project_sidecar(source_path)).toBe(false);
+  });
+
+  it("跨文件系统移动在目标目录原子复制后删除源工程", async () => {
+    const { lg_path: source_path } = await create_database_project("move-cross-volume");
+    const target_path = project_path("moved-cross-volume.lg");
+    const native = new NativeFs();
+    const rename = native.rename.bind(native);
+    vi.spyOn(native, "rename").mockImplementation((source, destination) => {
+      if (source === source_path && destination === target_path) {
+        throw Object.assign(new Error("cross-device link"), { code: "EXDEV" });
+      }
+      rename(source, destination);
+    });
+    const database = new ProjectDatabase("1.0.0", native);
+    cleanup_databases.push(database);
+
+    await database.move_project_file(source_path, target_path);
+
+    expect(fs.existsSync(source_path)).toBe(false);
+    expect(await read_meta(database, target_path, "probe", null)).toBe("move-cross-volume");
+  });
+
+  it("跨文件系统复制完成但源文件无法删除时移除目标副本", async () => {
+    const { lg_path: source_path } = await create_database_project("move-source-locked");
+    const target_path = project_path("move-source-locked-target.lg");
+    const native = new NativeFs();
+    const rename = native.rename.bind(native);
+    const unlink = native.unlink.bind(native);
+    vi.spyOn(native, "rename").mockImplementation((source, destination) => {
+      if (source === source_path && destination === target_path)
+        throw Object.assign(new Error("cross-device link"), { code: "EXDEV" });
+      rename(source, destination);
+    });
+    vi.spyOn(native, "unlink").mockImplementation((target, options) => {
+      if (target === source_path) throw new Error("source locked");
+      unlink(target, options);
+    });
+    const database = new ProjectDatabase("1.0.0", native);
+    cleanup_databases.push(database);
+
+    await expect(database.move_project_file(source_path, target_path)).rejects.toMatchObject({
+      code: "file.io_failed",
+    });
+
+    expect(fs.existsSync(source_path)).toBe(true);
+    expect(fs.existsSync(target_path)).toBe(false);
   });
 
   it("改名预检区分目标副文件与源工程自己的 WAL", async () => {
@@ -552,7 +598,7 @@ describe("ProjectDatabase", () => {
       const target = project_path("RENAME-WAL.lg");
       expect(fs.existsSync(source + "-wal")).toBe(true);
       expect(() => database.check_rename_project_target(source, target)).not.toThrow();
-      await database.rename_project_file(source, target);
+      await database.move_project_file(source, target);
       expect(await read_meta(database, target, "wal_probe", null)).toBe("wal");
     }
   });
