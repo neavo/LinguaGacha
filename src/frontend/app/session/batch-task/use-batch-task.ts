@@ -13,9 +13,9 @@ import type {
 } from "@frontend/app/state/desktop-project-write";
 import { build_batch_task_summary_display } from "@frontend/features/batch-task/batch-task-display";
 import {
-  sample_batch_task_speed,
+  sample_batch_task_waveform,
   TASK_WAVEFORM_SAMPLE_INTERVAL_MS,
-  type BatchTaskSpeed,
+  type BatchTaskWaveformState,
 } from "./batch-task-waveform-state";
 
 const WORKBENCH_TRANSLATION_WRITE: ProjectWriteOperation = "workbench.translation_write";
@@ -27,7 +27,7 @@ type TaskConfirmation = { submitting: boolean } & (
   | { kind: "stop"; run_ids: readonly string[] }
 );
 
-/** 同一工程的入口和侧栏共用速度，确认框只持有打开时的操作范围。 */
+/** 同一工程的入口和侧栏共用累计均速，确认框只持有打开时的操作范围。 */
 export function useBatchTask({ onRequestExport }: { onRequestExport: () => void }) {
   const api_fetch = useProjectFetch();
   const { t } = useI18n();
@@ -37,18 +37,18 @@ export function useBatchTask({ onRequestExport }: { onRequestExport: () => void 
   const runtime_snapshot = useProjectRuntimeSnapshot();
   const [task_detail_sheet_open, set_task_detail_sheet_open] = useState(false);
   const [task_confirm_state, set_task_confirm_state] = useState<TaskConfirmation | null>(null);
-  const [speed_sample, set_speed_sample] = useState<{
+  const [waveform_sample, set_waveform_sample] = useState<{
     activity_id: string;
-    data: BatchTaskSpeed;
+    data: BatchTaskWaveformState;
     now_seconds: number;
   } | null>(null);
 
-  const current_sample = speed_sample?.activity_id === activity_id ? speed_sample : null; // 新一轮渲染先于采样时钟重启。
+  const current_sample = waveform_sample?.activity_id === activity_id ? waveform_sample : null; // 新一轮渲染先于采样时钟重启。
   const metrics = batch_task_metrics(
     snapshot,
     current_sample?.now_seconds ?? snapshot.activity?.start_time ?? 0,
   );
-  const summary = build_batch_task_summary_display(metrics, current_sample?.data.speed ?? 0, t);
+  const summary = build_batch_task_summary_display(metrics, t);
   const translation_active = runtime_snapshot.owner === "batch_translation";
   const translation_action_blocked =
     !project_snapshot.loaded ||
@@ -56,8 +56,8 @@ export function useBatchTask({ onRequestExport }: { onRequestExport: () => void 
     runtime_snapshot.owner === "project_write" ||
     task_confirm_state !== null;
 
-  /** 共用一个采样时钟，速度按单调时钟计算，累计时间沿用后端时间戳。 */
-  const sample_speed = useEffectEvent((id: string) => {
+  /** 共用一个采样时钟，波形按单调时钟采样，均速与累计时间沿用后端时间戳。 */
+  const sample_waveform = useEffectEvent((id: string) => {
     const { activity } = snapshot;
     if (activity?.id !== id) return;
     const now_seconds = Date.now() / 1000;
@@ -65,10 +65,10 @@ export function useBatchTask({ onRequestExport }: { onRequestExport: () => void 
       time: performance.now(),
       tokens: generated_batch_task_tokens(activity.usage),
     };
-    set_speed_sample((previous) => ({
+    set_waveform_sample((previous) => ({
       activity_id: id,
       now_seconds,
-      data: sample_batch_task_speed(
+      data: sample_batch_task_waveform(
         previous?.activity_id === id ? previous.data : undefined,
         observation,
       ),
@@ -77,12 +77,12 @@ export function useBatchTask({ onRequestExport }: { onRequestExport: () => void 
 
   useEffect(() => {
     if (activity_id === null) {
-      set_speed_sample(null);
+      set_waveform_sample(null);
       return;
     }
-    sample_speed(activity_id);
+    sample_waveform(activity_id);
     const timer = window.setInterval(
-      () => sample_speed(activity_id),
+      () => sample_waveform(activity_id),
       TASK_WAVEFORM_SAMPLE_INTERVAL_MS,
     );
     return () => window.clearInterval(timer);
@@ -93,7 +93,7 @@ export function useBatchTask({ onRequestExport }: { onRequestExport: () => void 
     if (project_snapshot.loaded) set_task_detail_sheet_open(true);
   }
 
-  /** 关闭侧栏，采样仍服务于工作台和 Agent 入口。 */
+  /** 关闭侧栏，时钟仍持续推进均速与波形历史。 */
   function close_task_detail_sheet(): void {
     set_task_detail_sheet_open(false);
   }

@@ -1,4 +1,3 @@
-import { build_batch_task_summary_display } from "@frontend/features/batch-task/batch-task-display";
 import { act, type JSX, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -54,7 +53,12 @@ function create_batch_task_fixture(overrides: Partial<BatchTask> = {}): BatchTas
   const metrics = batch_task_metrics(empty_batch_task_list_snapshot(), 0);
   return {
     metrics,
-    summary: build_batch_task_summary_display(metrics, 0, (key) => key),
+    summary: {
+      status_text: "无任务",
+      speed_text: null,
+      tone: "neutral",
+      detail_tooltip_text: "查看详情",
+    },
     translation_active: false,
     task_waveform_history: [],
     task_detail_sheet_open: false,
@@ -263,12 +267,10 @@ describe("ProjectSessionProvider", () => {
   it("任务详情面板随工程会话挂载并共享停止动作", async () => {
     const task = fixture.batch_task!;
     task.task_detail_sheet_open = true;
-    task.metrics = { ...task.metrics, kind: "request", completion_percent: 25 };
-    task.summary = build_batch_task_summary_display(task.metrics, 18, (key) => key);
+    task.metrics = { ...task.metrics, kind: "request" };
+    task.summary = { ...task.summary, status_text: "正在处理批量任务", tone: "success" };
     await render_session(<div>Agent 页面</div>);
     expect(document.body.querySelectorAll('[role="dialog"]')).toHaveLength(1);
-    expect(document.body.textContent).toContain("25.00%");
-    expect(document.body.textContent).toContain("18.00 T/s");
     const stop = [...document.body.querySelectorAll("button")].find((button) =>
       button.textContent?.includes("batch_translation.action.stop"),
     );

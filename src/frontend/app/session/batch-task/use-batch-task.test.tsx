@@ -91,8 +91,9 @@ afterEach(async () => {
   vi.useRealTimers();
 });
 
-it("请求期间仍可启动翻译，并行采样连续，空闲和新一轮清空速度", async () => {
+it("请求期间仍可启动翻译，波形归零时累计均速平滑衰减", async () => {
   vi.useFakeTimers();
+  vi.setSystemTime(new Date(0));
   await act(async () => store.applySnapshot(snapshot([request])));
   expect(state.translation_action_blocked).toBe(false);
   const mixed = snapshot([request, translation], (50 * TASK_WAVEFORM_SAMPLE_INTERVAL_MS) / 1_000);
@@ -103,9 +104,12 @@ it("请求期间仍可启动翻译，并行采样连续，空闲和新一轮清�
     scope: { kind: "all" },
   });
   await act(async () => vi.advanceTimersByTimeAsync(TASK_WAVEFORM_SAMPLE_INTERVAL_MS));
-  expect(state.summary).toMatchObject({ status_text: "正在处理批量任务", speed_text: "50.00 T/s" });
+  expect(state.summary.status_text).toBe("正在处理批量任务");
   expect(state.metrics.completion_percent).toBeNull();
   expect(state.task_waveform_history.at(-1)).toBe(50);
+  await act(async () => vi.advanceTimersByTimeAsync(2_000));
+  expect(state.task_waveform_history.at(-1)).toBe(0);
+  expect(state.summary.speed_text).toBe("10.00 T/s");
   await act(async () => store.applySnapshot(snapshot([])));
   expect(state.summary).toMatchObject({ status_text: "无任务", speed_text: null });
   expect(state.task_waveform_history).toEqual([]);

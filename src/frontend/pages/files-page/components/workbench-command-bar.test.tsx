@@ -1,4 +1,3 @@
-import { build_batch_task_summary_display } from "@frontend/features/batch-task/batch-task-display";
 vi.mock("@frontend/app/state/use-desktop-state", () => ({
   useRuntimeSnapshot: () => ({ owner: null }),
 }));
@@ -23,7 +22,12 @@ function create_workbench_command_bar_props(): ComponentProps<typeof WorkbenchCo
     on_request_start_translation: vi.fn(),
     batch_task: {
       metrics,
-      summary: build_batch_task_summary_display(metrics, 0, (key) => key),
+      summary: {
+        status_text: "无任务",
+        speed_text: null,
+        tone: "neutral",
+        detail_tooltip_text: "查看详情",
+      },
       translation_active: false,
       task_waveform_history: [],
       task_detail_sheet_open: false,
@@ -127,8 +131,7 @@ describe("WorkbenchCommandBar", () => {
   it("运行摘要使用同一批量任务的类型与完成率", async () => {
     const props = create_workbench_command_bar_props();
     const snapshot = {
-      ...create_batch_task_snapshot("fixture", "translation", "standalone"),
-      kind: "request" as const,
+      ...create_batch_task_snapshot("fixture", "request", "agent"),
       status: "running" as const,
       progress: { ...empty_batch_task_progress("request", 10), succeeded: 3 },
     };
@@ -139,15 +142,16 @@ describe("WorkbenchCommandBar", () => {
       },
       0,
     );
-    props.batch_task.summary = build_batch_task_summary_display(
-      props.batch_task.metrics,
-      18,
-      (key) => key,
-    );
+    props.batch_task.summary = {
+      status_text: "请求运行摘要",
+      speed_text: "18.00 T/s",
+      tone: "success",
+      detail_tooltip_text: "查看详情",
+    };
     await render_command_bar(props);
 
     expect(find_button("app.action.reset").disabled).toBe(false);
-    expect(find_button("batch_translation.summary.request.running")).toBeDefined();
+    expect(find_button("请求运行摘要")).toBeDefined();
     expect(container?.querySelector('[role="progressbar"]')?.getAttribute("aria-valuenow")).toBe(
       "30",
     );
