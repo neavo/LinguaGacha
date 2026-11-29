@@ -1,4 +1,3 @@
-import JSZip from "jszip";
 import { deflateSync } from "node:zlib";
 import { expect, it } from "vitest";
 import {
@@ -14,6 +13,7 @@ import { read_rgss_json, read_rgss_projections } from "./readable";
 import { read_game_container } from "../shared/game/format";
 import { write_text } from "./value";
 import { RGSS_VERSIONS } from "./source";
+import { write_zip } from "../../../test/zip-fixture";
 
 it("事件保留类、字段、指令顺序和参数，共享对象及循环使用可解析的位置引用", () => {
   const shared = s("选择");
@@ -114,13 +114,15 @@ it.each(Object.values(RGSS_VERSIONS))(
       a([n(10), s("../重复"), { t: '"', data: Buffer.from("broken") }]),
       a([n(11), s(""), good]),
     ]);
-    const zip = new JSZip()
-      .file("Game.ini", `[Game]\nScripts=Custom\\SCRIPTS${extension}\n`)
-      .file(`Data/System${extension}`, encode(o("RPG::System", { "@game_title": s("标题") })))
-      .file(`Custom/Scripts${extension}`, encode(scripts))
-      .file(`Data/Broken${extension}`, Buffer.from("broken"));
-    const { members: files } = await read_game_container(
-      await zip.generateAsync({ type: "uint8array" }),
+    const { members: files } = read_game_container(
+      write_zip(
+        new Map<string, string | Uint8Array>([
+          ["Game.ini", `[Game]\nScripts=Custom\\SCRIPTS${extension}\n`],
+          [`Data/System${extension}`, encode(o("RPG::System", { "@game_title": s("标题") }))],
+          [`Custom/Scripts${extension}`, encode(scripts)],
+          [`Data/Broken${extension}`, Buffer.from("broken")],
+        ]),
+      ),
       "fixture",
     );
     const output = new Map<string, Uint8Array>();
@@ -148,12 +150,9 @@ it.each(Object.values(RGSS_VERSIONS))(
 
 it.each([false, true])("配置存在=%s 时，报告缺失的配置或脚本位置", async (has_ini) => {
   const content = encode(a([]));
-  const zip = new JSZip().file("Data/System.rvdata2", content);
-  if (has_ini) zip.file("Game.ini", "[Game]\n");
-  const { members: files } = await read_game_container(
-    await zip.generateAsync({ type: "uint8array" }),
-    "fixture",
-  );
+  const entries = new Map<string, string | Uint8Array>([["Data/System.rvdata2", content]]);
+  if (has_ini) entries.set("Game.ini", "[Game]\n");
+  const { members: files } = read_game_container(write_zip(entries), "fixture");
   const output = new Map<string, Uint8Array>();
   const errors: string[] = [];
   for await (const [name, bytes] of read_rgss_projections(files, (name) => errors.push(name)))

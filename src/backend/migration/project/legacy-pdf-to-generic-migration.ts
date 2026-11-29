@@ -1,4 +1,4 @@
-import JSZip from "jszip";
+import { createZipArchiveSync, ZipEntry } from "node:zlib";
 import { is_json_record, type JsonRecord } from "../../../domain/json";
 import type {
   ProjectDatabaseAccess,
@@ -61,24 +61,23 @@ export async function legacy_pdf_to_generic_migration(
     const raw_pages: typeof pages = [];
     for (const row of pages) {
       const record = read_record(row.data);
-      if (record?.["page"] === row.page) records.push(record);
+      if (record !== null && record["page"] === row.page) records.push(record);
       else raw_pages.push(row);
     }
-    const zip = new JSZip();
-    zip.file("items.json", "[]");
-    zip.file("source.pdf", source);
-    zip.file(
-      "legacy-pdf.json",
-      JSON.stringify({
-        original_file_path: file_path,
-        digest: typeof metadata?.["digest"] === "string" ? metadata["digest"] : null,
-        pages: records,
-        ...(document !== undefined && metadata === null ? { raw_document: document } : {}),
-        ...(raw_pages.length ? { raw_pages } : {}),
-      }),
-    );
-    zip.file("README.md", ARCHIVE_README);
-    const bytes = await zip.generateAsync({ type: "uint8array", compression: "STORE" });
+    const legacy_metadata = JSON.stringify({
+      original_file_path: file_path,
+      digest: typeof metadata?.["digest"] === "string" ? metadata["digest"] : null,
+      pages: records,
+      ...(document !== undefined && metadata === null ? { raw_document: document } : {}),
+      ...(raw_pages.length ? { raw_pages } : {}),
+    });
+    const entries = [
+      ZipEntry.createSync("items.json", Buffer.from("[]"), { method: "store" }),
+      ZipEntry.createSync("source.pdf", source, { method: "store" }),
+      ZipEntry.createSync("legacy-pdf.json", Buffer.from(legacy_metadata), { method: "store" }),
+      ZipEntry.createSync("README.md", Buffer.from(ARCHIVE_README), { method: "store" }),
+    ];
+    const bytes = Buffer.concat([...createZipArchiveSync(entries)]);
     writes.push((writer) => {
       // 保留资产 ID，排序位相同的旧资产仍按原导入顺序显示。
       writer.delete_asset_items(project_path, file_path);

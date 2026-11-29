@@ -1,5 +1,4 @@
 import { ipcRenderer, contextBridge, webUtils } from "electron";
-import path from "node:path";
 import { resolve_app_version_from_argv } from "../bridge/app-version";
 
 import {
@@ -203,10 +202,25 @@ async function invoke_path_picker(intent: DesktopPathPickIntent): Promise<Deskto
   const selected_path = result.paths[0];
   if (!result.canceled && selected_path !== undefined && selected_path !== "") {
     write_last_dialog_directory(
-      is_directory_pick(intent) ? selected_path : path.dirname(selected_path),
+      is_directory_pick(intent) ? selected_path : parent_directory(selected_path),
     );
   }
   return result;
+}
+
+/** preload 沙箱内按两类分隔符取父目录，并保留 POSIX、盘符与 UNC 根语义。 */
+function parent_directory(file_path: string): string {
+  let end = file_path.length;
+  while (end > 1 && (file_path[end - 1] === "/" || file_path[end - 1] === "\\")) end -= 1;
+  const trimmed = file_path.slice(0, end);
+  if (trimmed.length === 2 && trimmed[1] === ":" && file_path.length >= 3)
+    return file_path.slice(0, 3);
+  if (/^\\\\[^\\/]+[\\/][^\\/]+$/u.test(trimmed)) return trimmed;
+  const separator = Math.max(trimmed.lastIndexOf("/"), trimmed.lastIndexOf("\\"));
+  if (separator < 0) return ".";
+  if (separator === 0) return trimmed[0]!;
+  if (separator === 2 && trimmed[1] === ":") return trimmed.slice(0, 3);
+  return trimmed.slice(0, separator);
 }
 
 /** 目录选择结果直接保存，文件选择结果取其父目录。 */

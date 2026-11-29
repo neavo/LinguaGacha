@@ -45,7 +45,8 @@ export default defineConfig(({ command }) => {
             preload: project_path("src/gui/preload/index.ts"),
           },
           output: {
-            entryFileNames: "preload.mjs",
+            format: "cjs",
+            entryFileNames: "preload.cjs",
           },
         },
       },

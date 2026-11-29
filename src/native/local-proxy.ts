@@ -2,10 +2,9 @@ import http, { type IncomingMessage } from "node:http";
 import https from "node:https";
 import net from "node:net";
 import type { Duplex } from "node:stream";
-import { HttpProxyAgent } from "http-proxy-agent";
-import { HttpsProxyAgent } from "https-proxy-agent";
-import { SocksProxyAgent } from "socks-proxy-agent";
+import { pipeline } from "node:stream/promises";
 import { SocksClient } from "socks";
+import { ProxyDispatcher } from "./proxy-dispatcher";
 import { resolve_proxy_route, type ProxyResolver } from "./proxy-route";
 
 /** 外部子进程只看到本次本机代理，不继承宿主可能冲突的代理与直连例外。 */
@@ -32,11 +31,13 @@ export class LocalProxyServer {
   private readonly sockets = new Set<Duplex>(); // CONNECT 建立后，隧道独立于 HTTP 请求存活。
   private readonly operations = new Set<Promise<void>>(); // 路由解析可能还没有创建连接，也必须排空。
   private readonly controller = new AbortController();
+  private readonly dispatcher: ProxyDispatcher;
   private endpoint = "";
   private closing: Promise<void> | null = null;
 
   /** 两类代理请求共享路由解析、失败响应与生命周期。 */
   private constructor(private readonly resolver: ProxyResolver) {
+    this.dispatcher = new ProxyDispatcher(resolver);
     this.server.on("connection", (socket) => this.track(socket));
     this.server.on("request", (request, response) => {
       this.execute(
@@ -58,111 +59,120 @@ export class LocalProxyServer {
   /** HTTP 转发保留原始载荷，避免自动解压改变响应头与内容的对应关系。 */
   private async forward(request: IncomingMessage, response: http.ServerResponse): Promise<void> {
     const target = new URL(request.url ?? "");
-    const route = await resolve_proxy_route(this.resolver, target.href, this.controller.signal);
-    this.controller.signal.throwIfAborted();
-    const secure = target.protocol === "https:";
-    if (!secure && target.protocol !== "http:")
+    if (target.protocol !== "http:" && target.protocol !== "https:")
       throw new Error("Unsupported proxy target protocol.");
-    const agent =
-      route.kind === "direct"
-        ? undefined
-        : route.kind === "socks5"
-          ? new SocksProxyAgent(route.uri)
-          : secure
-            ? new HttpsProxyAgent(route.uri)
-            : new HttpProxyAgent(route.uri);
     const headers: http.OutgoingHttpHeaders = { ...request.headers, host: target.host };
     delete headers["proxy-authorization"];
     delete headers["proxy-connection"];
-    await new Promise<void>((resolve, reject) => {
-      const outgoing = (secure ? https : http).request(
-        target,
-        { method: request.method, headers, agent, signal: this.controller.signal },
-        (incoming) => {
-          response.writeHead(incoming.statusCode ?? 502, incoming.headers);
-          incoming.on("error", reject);
-          incoming.pipe(response);
-          incoming.on("end", resolve);
-        },
-      );
-      outgoing.once("close", () => {
-        agent?.destroy();
+    const disconnected = new AbortController();
+    const on_close = (): void => {
+      if (!response.writableFinished)
+        disconnected.abort(new Error("Local proxy client disconnected."));
+    };
+    response.once("close", on_close);
+    try {
+      const method = request.method ?? "GET";
+      const incoming = await this.dispatcher.request({
+        origin: target.origin,
+        path: target.pathname + target.search,
+        method,
+        headers,
+        body: method === "GET" || method === "HEAD" ? null : request,
+        signal: AbortSignal.any([this.controller.signal, disconnected.signal]),
       });
-      outgoing.on("error", reject);
-      response.once("close", () => outgoing.destroy());
-      request.pipe(outgoing);
-    });
+      try {
+        response.writeHead(incoming.statusCode, incoming.headers);
+        await pipeline(incoming.body, response);
+      } catch (error) {
+        // 写响应头或流转发提前失败时主动销毁上游响应体，及时归还连接池槽位。
+        incoming.body.destroy();
+        throw error;
+      }
+    } finally {
+      response.removeListener("close", on_close);
+    }
   }
 
   /** CONNECT 转发原始字节，目标 TLS 仍由调用方与目标端完成。 */
   private async tunnel(request: IncomingMessage, socket: Duplex, head: Buffer): Promise<void> {
     const target = new URL(`https://${request.url}`);
-    const route = await resolve_proxy_route(this.resolver, target.href, this.controller.signal);
-    this.controller.signal.throwIfAborted();
-    const hostname = target.hostname.replace(/^\[|\]$/gu, "");
-    const port = Number(target.port || 443);
-    let upstream: Duplex;
-    let initial: Buffer = Buffer.alloc(0);
-    if (route.kind === "direct") {
-      upstream = await this.connect(hostname, port);
-    } else if (route.kind === "socks5") {
-      const proxy = new URL(route.uri);
-      const transport = await this.connect(proxy.hostname, Number(proxy.port || 1080));
-      upstream = (
-        await SocksClient.createConnection({
-          command: "connect",
-          destination: { host: hostname, port },
-          existing_socket: transport,
-          proxy: {
-            host: proxy.hostname,
-            port: Number(proxy.port || 1080),
-            type: 5,
-            userId: decodeURIComponent(proxy.username),
-            password: decodeURIComponent(proxy.password),
-          },
-        })
-      ).socket;
-    } else {
-      const proxy = new URL(route.uri);
-      const authority = `${target.hostname}:${port}`;
-      const headers: http.OutgoingHttpHeaders = { host: authority };
-      if (proxy.username || proxy.password)
-        headers["proxy-authorization"] =
-          `Basic ${Buffer.from(`${decodeURIComponent(proxy.username)}:${decodeURIComponent(proxy.password)}`).toString("base64")}`;
-      proxy.username = "";
-      proxy.password = "";
-      const tunnel = await new Promise<{ socket: Duplex; head: Buffer }>((resolve, reject) => {
-        const outgoing = (proxy.protocol === "https:" ? https : http).request(proxy, {
-          method: "CONNECT",
-          path: authority,
-          headers,
-          // CONNECT 的 Host 是目标，TLS 证书仍须核对上游代理身份。
-          servername: net.isIP(proxy.hostname.replace(/^\[|\]$/gu, "")) ? "" : proxy.hostname,
-          signal: this.controller.signal,
+    const disconnected = new AbortController();
+    const on_disconnect = (): void => disconnected.abort(new Error("Proxy client disconnected."));
+    // CONNECT 升级后的套接字保留半开语义：客户端发 FIN 先触发 end，连接销毁才触发 close。
+    socket.once("end", on_disconnect);
+    socket.once("close", on_disconnect);
+    try {
+      const signal = AbortSignal.any([this.controller.signal, disconnected.signal]);
+      const route = await resolve_proxy_route(this.resolver, target.href, signal);
+      signal.throwIfAborted();
+      const hostname = target.hostname.replace(/^\[|\]$/gu, "");
+      const port = Number(target.port || 443);
+      let upstream: Duplex;
+      let initial: Buffer = Buffer.alloc(0);
+      if (route.kind === "direct") {
+        upstream = await this.connect(hostname, port, signal);
+      } else if (route.kind === "socks5") {
+        const proxy = new URL(route.uri);
+        const transport = await this.connect(proxy.hostname, Number(proxy.port || 1080), signal);
+        upstream = (
+          await SocksClient.createConnection({
+            command: "connect",
+            destination: { host: hostname, port },
+            existing_socket: transport,
+            proxy: {
+              host: proxy.hostname,
+              port: Number(proxy.port || 1080),
+              type: 5,
+              userId: decodeURIComponent(proxy.username),
+              password: decodeURIComponent(proxy.password),
+            },
+          })
+        ).socket;
+      } else {
+        const proxy = new URL(route.uri);
+        const authority = `${target.hostname}:${port}`;
+        const headers: http.OutgoingHttpHeaders = { host: authority };
+        if (proxy.username || proxy.password)
+          headers["proxy-authorization"] =
+            `Basic ${Buffer.from(`${decodeURIComponent(proxy.username)}:${decodeURIComponent(proxy.password)}`).toString("base64")}`;
+        proxy.username = "";
+        proxy.password = "";
+        const tunnel = await new Promise<{ socket: Duplex; head: Buffer }>((resolve, reject) => {
+          const outgoing = (proxy.protocol === "https:" ? https : http).request(proxy, {
+            method: "CONNECT",
+            path: authority,
+            headers,
+            // CONNECT 的 Host 是目标，TLS 证书仍须核对上游代理身份。
+            servername: net.isIP(proxy.hostname.replace(/^\[|\]$/gu, "")) ? "" : proxy.hostname,
+            signal,
+          });
+          outgoing.once("error", reject);
+          outgoing.once("connect", (response, connected, head) => {
+            this.track(connected);
+            if (response.statusCode !== 200) {
+              connected.destroy();
+              reject(new Error(`Upstream CONNECT failed: ${response.statusCode}`));
+            } else resolve({ socket: connected, head });
+          });
+          outgoing.end();
         });
-        outgoing.once("error", reject);
-        outgoing.once("connect", (response, connected, head) => {
-          this.track(connected);
-          if (response.statusCode !== 200) {
-            connected.destroy();
-            reject(new Error(`Upstream CONNECT failed: ${response.statusCode}`));
-          } else resolve({ socket: connected, head });
-        });
-        outgoing.end();
-      });
-      upstream = tunnel.socket;
-      initial = tunnel.head;
+        upstream = tunnel.socket;
+        initial = tunnel.head;
+      }
+      this.track(upstream);
+      signal.throwIfAborted();
+      socket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+      if (head.length) upstream.write(head);
+      if (initial.length) socket.write(initial);
+      upstream.on("error", () => socket.destroy());
+      socket.on("error", () => upstream.destroy());
+      socket.once("close", () => upstream.destroy());
+      upstream.once("close", () => socket.destroy());
+      upstream.pipe(socket).pipe(upstream);
+    } finally {
+      socket.removeListener("end", on_disconnect);
+      socket.removeListener("close", on_disconnect);
     }
-    this.track(upstream);
-    this.controller.signal.throwIfAborted();
-    socket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
-    if (head.length) upstream.write(head);
-    if (initial.length) socket.write(initial);
-    upstream.on("error", () => socket.destroy());
-    socket.on("error", () => upstream.destroy());
-    socket.once("close", () => upstream.destroy());
-    upstream.once("close", () => socket.destroy());
-    upstream.pipe(socket).pipe(upstream);
   }
 
   /** 监听成功后才向子进程提供本次独占的回环端点。 */
@@ -220,8 +230,8 @@ export class LocalProxyServer {
   }
 
   /** 建连期间也接受统一取消，避免握手失败留下未登记的套接字。 */
-  private async connect(host: string, port: number): Promise<net.Socket> {
-    const socket = net.createConnection({ host, port, signal: this.controller.signal });
+  private async connect(host: string, port: number, signal: AbortSignal): Promise<net.Socket> {
+    const socket = net.createConnection({ host, port, signal });
     this.track(socket);
     await new Promise<void>((resolve, reject) => {
       socket.once("connect", resolve);
@@ -246,7 +256,9 @@ export class LocalProxyServer {
   }
 
   private async close_once(): Promise<void> {
-    this.controller.abort(new Error("Local proxy closed."));
+    const reason = new Error("Local proxy closed.");
+    this.controller.abort(reason);
+    const dispatcher_closed = this.dispatcher.destroy(reason);
     const closed = new Promise<void>((resolve, reject) =>
       this.server.close((error) => (error ? reject(error) : resolve())),
     );
@@ -257,6 +269,6 @@ export class LocalProxyServer {
           socket.destroy();
         }),
     );
-    await Promise.all([closed, ...sockets_closed, ...this.operations]);
+    await Promise.all([closed, dispatcher_closed, ...sockets_closed, ...this.operations]);
   }
 }

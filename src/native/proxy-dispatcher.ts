@@ -1,5 +1,5 @@
 import { Agent, Dispatcher, ProxyAgent, Socks5ProxyAgent, errors } from "undici";
-import { resolve_proxy_route, type ProxyResolver, type ProxyRoute } from "../../native/proxy-route";
+import { resolve_proxy_route, type ProxyResolver, type ProxyRoute } from "./proxy-route";
 
 type CloseCallback = (error?: Error | null) => void;
 

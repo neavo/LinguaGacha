@@ -3,7 +3,7 @@ import { run_item_error_status_migration } from "./database/item-error-status-mi
 import { update_project_file_version } from "../database/project-file-version";
 import { run_asset_file_type_migration } from "./database/asset-file-type-migration";
 import { run_renpy_rpy_file_type_migration } from "./database/renpy-rpy-file-type-migration";
-import type { DatabaseSync } from "node:sqlite";
+import type { Database } from "node:sqlite";
 import type { DatabaseWritebackMigration } from "./migration-types";
 import { JsonTool } from "../../shared/utils/json-tool";
 import { row_text } from "./migration-row";
@@ -31,7 +31,7 @@ export const PROJECT_DATABASE_APPLIED_WRITEBACK_MIGRATIONS_META_KEY =
 
 /** 创建或打开准备先补结构，再执行逐项原子写回。完成标记与数据在同一事务保存。 */
 export function run_project_database_migrations(
-  db: DatabaseSync,
+  db: Database,
   current_app_version: string,
   writeback_migrations: readonly DatabaseWritebackMigration[] = DATABASE_WRITEBACK_MIGRATIONS,
 ): void {
@@ -55,7 +55,7 @@ export function run_project_database_migrations(
 /**
  * 读取已完成迁移 id。损坏或旧格式值视为未执行，让幂等迁移重新修正项目事实。
  */
-function read_applied_writeback_migration_ids(db: DatabaseSync): Set<string> {
+function read_applied_writeback_migration_ids(db: Database): Set<string> {
   const row = db
     .prepare("SELECT value FROM meta WHERE key = ?")
     .get(PROJECT_DATABASE_APPLIED_WRITEBACK_MIGRATIONS_META_KEY);
@@ -76,7 +76,7 @@ function read_applied_writeback_migration_ids(db: DatabaseSync): Set<string> {
  * 按执行顺序保存迁移 ID，便于核对持久化标记。
  */
 function write_applied_writeback_migration_ids(
-  db: DatabaseSync,
+  db: Database,
   applied_ids: Set<string>,
   writeback_ids: readonly string[],
 ): void {
@@ -90,7 +90,7 @@ function write_applied_writeback_migration_ids(
 /**
  * 单项结构迁移或数据写回原子提交，失败时回滚并保留原始异常。
  */
-function run_in_transaction(db: DatabaseSync, callback: () => void): void {
+function run_in_transaction(db: Database, callback: () => void): void {
   db.exec("BEGIN IMMEDIATE");
   try {
     callback();

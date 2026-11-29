@@ -4,7 +4,7 @@ import { compare_app_version, parse_app_version } from "../../shared/app-version
 import type { ProjectPreview } from "../../shared/project-preview";
 import { read_project_file_version } from "./project-file-version";
 import { read_project_preview } from "./project-preview";
-import { DatabaseSync } from "node:sqlite";
+import { Database } from "node:sqlite";
 import { NodeSqliteDatabase } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { NativeFs, default_native_fs } from "../../native/native-fs";
 import * as AppErrors from "../../shared/error";
@@ -34,7 +34,7 @@ type ProjectConnectionMode = "write" | "query" | "read_only";
 interface ProjectDatabaseConnectionRecord {
   readonly identity_path: string;
   readonly normalized_path: string;
-  readonly db: DatabaseSync;
+  readonly db: Database;
   readonly access: NodeSqliteDatabase;
 }
 /** 工程队列独立于物理连接，等待中的工作不会提前打开 SQLite。 */
@@ -510,7 +510,7 @@ export class ProjectDatabase {
     let record: ProjectDatabaseConnectionRecord | undefined;
     try {
       this.native_fs.make_dir(path.dirname(normalized_path));
-      const db = new DatabaseSync(this.native_fs.to_native_path(normalized_path), {
+      const db = new Database(this.native_fs.to_native_path(normalized_path), {
         timeout: SQLITE_BUSY_TIMEOUT_MS,
         readOnly: read_only,
       });
@@ -553,7 +553,7 @@ export class ProjectDatabase {
   /**
    * 将 .lg 物理回收模式统一为 FULL。整理暂缓不影响数据库事实读取，由后续实例重新尝试。
    */
-  private apply_project_storage_mode(normalized_path: string, db: DatabaseSync): void {
+  private apply_project_storage_mode(normalized_path: string, db: Database): void {
     const identity = this.native_fs.to_identity_path(normalized_path);
     if (this.storage_maintenance_deferred_paths.has(identity)) {
       return;

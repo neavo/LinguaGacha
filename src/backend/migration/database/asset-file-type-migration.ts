@@ -1,5 +1,5 @@
 import { is_json_record } from "../../../domain/json";
-import type { DatabaseSync } from "node:sqlite";
+import type { Database } from "node:sqlite";
 import { normalize_migration_file_type, write_item_migration } from "./item-migration";
 
 /**
@@ -15,7 +15,7 @@ import { normalize_migration_file_type, write_item_migration } from "./item-migr
  * 无法确定类型的资产保留为 `NONE`。空 JSON 和 XLSX 的内容识别由打开期迁移负责。
  * 损坏的条目 JSON 保留原文。
  */
-export function run_asset_file_type_migration(db: DatabaseSync): void {
+export function run_asset_file_type_migration(db: Database): void {
   const rows = db.prepare("SELECT data FROM items WHERE json_valid(data) ORDER BY id").iterate();
   const types = new Map<string, string>();
   for (const row of rows) {

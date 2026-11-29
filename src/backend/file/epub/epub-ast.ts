@@ -1,4 +1,4 @@
-import JSZip from "jszip";
+import { ZipBuffer } from "node:zlib";
 import crypto from "node:crypto";
 import posix from "node:path/posix";
 
@@ -384,9 +384,9 @@ export class EpubAst {
    * 读取 EPUB 包并按 OPF spine/nav/ncx 顺序生成可写回的翻译条目
    */
   public async read_from_stream(content: Uint8Array, rel_path: string): Promise<Item[]> {
-    const zip_reader = await JSZip.loadAsync(content);
-    const opf_path = await this.parse_container_opf_path(zip_reader);
-    const pkg = await this.parse_opf(zip_reader, opf_path);
+    const zip_reader = new ZipBuffer(content);
+    const opf_path = this.parse_container_opf_path(zip_reader);
+    const pkg = this.parse_opf(zip_reader, opf_path);
     const items: Item[] = [];
 
     const opf_title_item = this.extract_item_from_opf_title(rel_path, pkg);
@@ -399,7 +399,7 @@ export class EpubAst {
       if (!this.is_html_document_path(doc_path)) {
         continue;
       }
-      const raw = await this.read_zip_bytes(zip_reader, doc_path);
+      const raw = this.read_zip_bytes(zip_reader, doc_path);
       if (raw === null) {
         continue;
       }
@@ -417,7 +417,7 @@ export class EpubAst {
 
     if (pkg.nav_path !== null && !processed_paths.has(pkg.nav_path)) {
       if (this.is_html_document_path(pkg.nav_path)) {
-        const raw = await this.read_zip_bytes(zip_reader, pkg.nav_path);
+        const raw = this.read_zip_bytes(zip_reader, pkg.nav_path);
         if (raw !== null) {
           items.push(
             ...this.extract_items_from_document(
@@ -434,7 +434,7 @@ export class EpubAst {
     }
 
     if (pkg.ncx_path !== null) {
-      const raw = await this.read_zip_bytes(zip_reader, pkg.ncx_path);
+      const raw = this.read_zip_bytes(zip_reader, pkg.ncx_path);
       if (raw !== null) {
         items.push(...this.extract_items_from_ncx(pkg.ncx_path, raw, rel_path));
       }
@@ -446,8 +446,8 @@ export class EpubAst {
   /**
    * container.xml 是 EPUB 入口，缺失 OPF rootfile 直接视为坏包
    */
-  public async parse_container_opf_path(zip_reader: JSZip): Promise<string> {
-    const data = await this.require_zip_text(zip_reader, "META-INF/container.xml");
+  public parse_container_opf_path(zip_reader: ZipBuffer): string {
+    const data = this.require_zip_text(zip_reader, "META-INF/container.xml");
     const root = this.parse_xml_document(data);
     const rootfiles = this.find_descendants(root, "rootfile");
     for (const rootfile of rootfiles) {
@@ -465,8 +465,8 @@ export class EpubAst {
   /**
    * 解析 OPF manifest/spine/nav/ncx/title，后续读取只依赖该包级结构
    */
-  public async parse_opf(zip_reader: JSZip, opf_path: string): Promise<EpubPackageInfo> {
-    const opf_text = await this.require_zip_text(zip_reader, opf_path);
+  public parse_opf(zip_reader: ZipBuffer, opf_path: string): EpubPackageInfo {
+    const opf_text = this.require_zip_text(zip_reader, opf_path);
     const opf_root = this.parse_xml_document(opf_text);
     const version = opf_root.attribs["version"] ?? "2.0";
     const major = Number.parseInt(version.split(".", 1)[0] ?? "2", 10);
@@ -1132,25 +1132,26 @@ export class EpubAst {
   }
 
   /**
-   * 读取必需 zip 文本资源，缺文件时抛出带路径的错误方便定位坏包
+   * 读取必需 zip 文本资源，缺文件或非普通文件时抛出带路径的错误方便定位坏包
    */
-  private async require_zip_text(zip_reader: JSZip, file_path: string): Promise<string> {
-    const file = (await zip_reader.file(file_path)?.async("uint8array")) ?? null;
-    if (file === null) {
+  private require_zip_text(zip_reader: ZipBuffer, file_path: string): string {
+    const bytes = this.read_zip_bytes(zip_reader, file_path);
+    if (bytes === null) {
       throw new AppError("file.invalid_structure", {
         public_details: { format: "EPUB" },
         diagnostic_context: { entry: file_path, reason: "missing_required_zip_entry" },
       });
     }
-    return this.decode_bytes(file);
+    return this.decode_bytes(bytes);
   }
 
   /**
-   * 读取可选 zip 资源，缺失时返回 null 让上层按 EPUB 容错策略跳过
+   * 读取可选 zip 普通文件资源，缺失、目录或符号链接返回 null 让上层按 EPUB 容错策略跳过
    */
-  private async read_zip_bytes(zip_reader: JSZip, file_path: string): Promise<Uint8Array | null> {
-    const file = (await zip_reader.file(file_path)?.async("uint8array")) ?? null;
-    return file;
+  private read_zip_bytes(zip_reader: ZipBuffer, file_path: string): Uint8Array | null {
+    if (!zip_reader.has(file_path)) return null;
+    const entry = zip_reader.get(file_path);
+    return entry.isFile ? entry.contentSync() : null;
   }
 
   /**

@@ -12,7 +12,7 @@ export type ImageTextCapture = { width: number; height: number };
 
 /** helper 输出 little-endian Float32 距离场，浏览器按原字节读取。 */
 function decode_distance(value: string): Float32Array {
-  const bytes = Uint8Array.from(atob(value), (character) => character.charCodeAt(0));
+  const bytes = Uint8Array.fromBase64(value);
   return new Float32Array(bytes.buffer);
 }
 

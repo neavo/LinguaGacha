@@ -1,4 +1,4 @@
-import type { DatabaseSync } from "node:sqlite";
+import type { Database } from "node:sqlite";
 import { is_json_record } from "../../../domain/json";
 import { JsonTool } from "../../../shared/utils/json-tool";
 import { row_number, row_text } from "../migration-row";
@@ -28,7 +28,7 @@ export type ItemMigrationPayload = Record<string, unknown>;
  * 转换、序列化和写入错误交给调度入口回滚本项事务。
  */
 export function write_item_migration(
-  db: DatabaseSync,
+  db: Database,
   normalize: (
     item: ItemMigrationPayload,
     id: number,

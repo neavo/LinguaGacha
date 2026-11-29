@@ -5,6 +5,9 @@ import {
   ProjectAssetPathIndex,
 } from "../../../shared/project/project-asset-paths";
 import path from "node:path";
+import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
+import type { ZipEntry } from "node:zlib";
 import { GAME_FILES_MEMBER, read_game_container } from "../../file/shared/game/format";
 import { read_zip_members } from "../../file/shared/zip-members";
 import type { NativeFs } from "../../../native/native-fs";
@@ -58,6 +61,15 @@ export async function write_agent_workspace_sources(args: {
       });
     };
     /** 写入失败须隔离半成品，后续脚本只能读取完整文件。 */
+    const isolate_incomplete = async (name: string, error: unknown) => {
+      try {
+        await args.nativeFs.remove_async(name, { force: true });
+      } catch (cleanup) {
+        throw new WorkspaceSourceCleanupError("Cannot isolate incomplete source file", {
+          cause: new AggregateError([error, cleanup]),
+        });
+      }
+    };
     const write = async (name: string, bytes: Uint8Array) => {
       signal?.throwIfAborted();
       try {
@@ -65,13 +77,42 @@ export async function write_agent_workspace_sources(args: {
       } catch (error) {
         retry = true;
         report("write", error, path.relative(target, name) || undefined); // 普通资产本身没有成员路径。
-        try {
-          await args.nativeFs.remove_async(name, { force: true });
-        } catch (cleanup) {
-          throw new WorkspaceSourceCleanupError("Cannot isolate incomplete source file", {
-            cause: new AggregateError([error, cleanup]),
-          });
+        await isolate_incomplete(name, error);
+      }
+    };
+    /** 归档成员按块流式落盘，绕开 `contentSync` 256 MB 单条上限并避免大媒体峰值拷贝。 */
+    const write_member = async (destination: string, member: ZipEntry, member_name: string) => {
+      signal?.throwIfAborted();
+      let stage: "archive" | "write" = "archive";
+      let created = false;
+      const iterator = member.contentIterator();
+      const next_chunk = async () => {
+        stage = "archive";
+        return await iterator.next();
+      };
+      try {
+        const first = await next_chunk();
+        stage = "write";
+        const stream = args.nativeFs.create_write_stream(destination);
+        created = true;
+        async function* chunks() {
+          if (!first.done) {
+            stage = "write";
+            yield first.value;
+          }
+          for (;;) {
+            const next = await next_chunk();
+            if (next.done) break;
+            stage = "write";
+            yield next.value;
+          }
         }
+        await pipeline(Readable.from(chunks()), stream, ...(signal ? [{ signal }] : []));
+      } catch (error) {
+        if (created) await isolate_incomplete(destination, error);
+        signal?.throwIfAborted();
+        if (stage === "write") retry = true;
+        report(stage, error, member_name);
       }
     };
     let content: Buffer | null;
@@ -95,33 +136,23 @@ export async function write_agent_workspace_sources(args: {
       ) {
         const engine = is_game_file_type(file.file_type) ? GAME_ENGINES[file.file_type] : null;
         const container = engine
-          ? await read_game_container(content, file.file_path, engine.create_adapter().has_metadata)
+          ? read_game_container(content, file.file_path, engine.create_adapter().has_metadata)
           : null;
-        const originals = container
-          ? container.input
-          : await read_zip_members(content, file.file_path);
+        const originals = container ? container.input : read_zip_members(content, file.file_path);
         const names = new ProjectAssetPathIndex();
         for (const name of originals.keys()) names.add(name); // 失败成员仍占据原稿路径。
         for (const [name, member] of originals) {
-          signal?.throwIfAborted();
-          let bytes: Uint8Array;
-          try {
-            bytes = await member.async("uint8array");
-          } catch (error) {
-            signal?.throwIfAborted();
-            report("archive", error, name);
-            continue;
-          }
-          await write(path.join(target, name), bytes);
+          await write_member(path.join(target, name), member, name);
         }
         if (container?.game_files) {
           if (names.find_conflict(GAME_FILES_MEMBER) !== null)
             report("reference", new Error("File list conflicts with original"), GAME_FILES_MEMBER);
           else {
             names.add(GAME_FILES_MEMBER);
-            await write(
+            await write_member(
               path.join(target, GAME_FILES_MEMBER),
-              await container.game_files.async("uint8array"),
+              container.game_files,
+              GAME_FILES_MEMBER,
             );
           }
         }

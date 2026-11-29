@@ -1,20 +1,19 @@
-import JSZip from "jszip";
+import { ZipBuffer } from "node:zlib";
 import { expect, it } from "vitest";
 
 import { image_fixture } from "../../../test/image-fixture";
 import { read_image_package } from "./image-package";
 
 it("入库要求补丁掩码存在且没有额外文件", async () => {
-  const archive = await JSZip.loadAsync(await image_fixture(["page"]).pack());
+  const archive = new ZipBuffer(await image_fixture(["page"]).pack());
   const mask = "patch-masks/page/text.png";
-  const bytes = await archive.file(mask)!.async("uint8array");
-  const read = async () =>
-    read_image_package(await archive.generateAsync({ type: "uint8array" }), "book.image");
-  archive.remove(mask);
-  await expect(read()).rejects.toThrow(mask);
-  archive.file(mask, bytes);
-  archive.file("extra.png", bytes);
-  await expect(read()).rejects.toThrow("extra.png");
+  const bytes = archive.get(mask).contentSync();
+  const read = () => read_image_package(archive.toBufferSync(), "book.image");
+  archive.delete(mask);
+  expect(read).toThrow(mask);
+  archive.addSync(mask, bytes);
+  archive.addSync("extra.png", bytes);
+  expect(read).toThrow("extra.png");
 });
 
 it("入库读取 AVIF 原图清单，像素解码由工作区负责", async () => {
@@ -23,7 +22,7 @@ it("入库读取 AVIF 原图清单，像素解码由工作区负责", async () =
     original: "originals/page.avif",
     relativePath: "page.avif",
   });
-  await expect(read_image_package(await fixture.pack(), "book.image")).resolves.toEqual({
+  expect(read_image_package(await fixture.pack(), "book.image")).toEqual({
     book: fixture.book,
     records: fixture.records,
   });

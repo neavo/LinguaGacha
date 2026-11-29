@@ -35,7 +35,7 @@ const PYTHON_PERCENT_TOKEN =
 async function read_metadata(input: GameFiles) {
   const member = input.get(GAME_METADATA_MEMBER);
   assert(member, "Missing Ren'Py format metadata; import the game again");
-  const bytes = await member.async("uint8array");
+  const bytes = member.contentSync();
   return { bytes, metadata: read_renpy_format_metadata(bytes) };
 }
 
@@ -52,7 +52,7 @@ export function create_renpy_adapter(): GameAssetAdapter {
       using session = await PythonSession.create();
       const scripts = await read_scripts(
         [...input.keys()].filter((name) => RENPY_SCRIPT_MEMBER.test(name)),
-        (name) => input.get(name)!.async("uint8array"),
+        (name) => input.get(name)!.content(),
         metadata.python_major === 2,
         session,
         signal,
@@ -114,7 +114,7 @@ async function* export_renpy(
       let strings = fragments.get(name);
       if (!strings) {
         try {
-          strings = await read_strings(await entry.async("uint8array"), signal);
+          strings = await read_strings(entry.contentSync(), signal);
         } catch (cause) {
           signal.throwIfAborted();
           throw member_error(name, cause);
@@ -206,7 +206,7 @@ async function* export_renpy(
 
   for (const [name, entry] of members) {
     signal.throwIfAborted();
-    const bytes = await entry.async("uint8array");
+    const bytes = entry.contentSync();
     const group = groups.get(name);
     if (!group) {
       yield { name, bytes, kind: "original" };

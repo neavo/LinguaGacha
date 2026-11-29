@@ -1,4 +1,4 @@
-import { DatabaseSync } from "node:sqlite";
+import { Database } from "node:sqlite";
 
 import { describe, expect, it } from "vitest";
 
@@ -7,7 +7,7 @@ import { run_project_rule_storage_migration } from "./project-rule-storage-migra
 
 describe("run_project_rule_storage_migration", () => {
   it("把旧规则槽位和 payload 写回当前单行形状", () => {
-    using db = new DatabaseSync(":memory:");
+    using db = new Database(":memory:");
     db.exec(`
       CREATE TABLE rules (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -40,7 +40,7 @@ describe("run_project_rule_storage_migration", () => {
   });
 
   it("停用的语言提示词槽位保留全部原始记录，不归一载荷或合并重复行", () => {
-    using db = new DatabaseSync(":memory:");
+    using db = new Database(":memory:");
     db.exec("CREATE TABLE rules (id INTEGER PRIMARY KEY, type TEXT NOT NULL, data TEXT NOT NULL)");
     const insert = db.prepare("INSERT INTO rules (type, data) VALUES (?, ?)");
     insert.run("CUSTOM_PROMPT_ZH", '"旧中文提示词"');
@@ -57,7 +57,7 @@ describe("run_project_rule_storage_migration", () => {
 /**
  * 规则 payload 按当前 JSON 形状反序列化后断言，避免测试绑定原始字符串顺序。
  */
-function read_rule_rows(db: DatabaseSync): Array<{ type: string; data: unknown }> {
+function read_rule_rows(db: Database): Array<{ type: string; data: unknown }> {
   return db
     .prepare("SELECT type, data FROM rules ORDER BY id")
     .all()

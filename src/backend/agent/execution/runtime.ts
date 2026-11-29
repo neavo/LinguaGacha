@@ -331,6 +331,7 @@ export class AgentExecutionRuntime {
         env[path_key] ?? "",
       ].join(path.delimiter),
       ELECTRON_RUN_AS_NODE: "1",
+      NODE_USE_ENV_PROXY: "1",
       NODE_OPTIONS: "",
       LG_NODE_ROOT: this.nodeRoot,
       LG_NODE_EXECUTABLE: this.nodeExecutable,

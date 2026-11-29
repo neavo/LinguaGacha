@@ -36,7 +36,6 @@ it.runIf(process.env.LINGUAGACHA_VISUALIZE_REPORT)(
     });
     const runner = new AgentWorkspaceRunner({
       execution,
-      proxyResolver: { resolveProxy: async () => "DIRECT" },
       paths: {
         get_agent_user_skill_dir: () => path.join(root, "skills"),
         get_agent_builtin_skill_dir: () => path.join(root, "builtin"),

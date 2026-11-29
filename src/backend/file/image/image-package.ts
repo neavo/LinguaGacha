@@ -14,17 +14,17 @@ import { read_zip_members } from "../shared/zip-members";
 export const IMAGE_STATE_MEMBER = "image.json"; // 编辑与归档共用同一个清单成员。
 
 /** 入库时核对成员集合，已入库资产只读取清单。 */
-export async function read_image_package(
+export function read_image_package(
   content: Uint8Array,
   file: string,
   { stored = false }: { stored?: boolean } = {},
 ) {
-  const members = await read_zip_members(content, file);
+  const members = read_zip_members(content, file);
   try {
     const stateMember = members.get(IMAGE_STATE_MEMBER);
     if (!stateMember) throw new Error("Missing image.json");
-    const records = read_image_records(await read_package_items(members));
-    const book = read_image_book(JSON.parse(await stateMember.async("string")), records);
+    const records = read_image_records(read_package_items(members));
+    const book = read_image_book(JSON.parse(stateMember.contentSync().toString("utf8")), records);
     if (!stored) validate_image_members(book, members.keys());
     return { book, records };
   } catch (cause) {

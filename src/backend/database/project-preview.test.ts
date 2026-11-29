@@ -1,9 +1,9 @@
-import { DatabaseSync } from "node:sqlite";
+import { Database } from "node:sqlite";
 import { expect, it } from "vitest";
 import { read_project_preview } from "./project-preview";
 
 it("旧表摘要按 id 排序，只读取概览字段并解释历史完成状态", () => {
-  using db = new DatabaseSync(":memory:");
+  using db = new Database(":memory:");
   db.exec(`
     CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT);
     INSERT INTO meta VALUES ('created_at', '"2020-01-01"'), ('updated_at', '"2020-02-02"'), ('unrelated', 'invalid-json');

@@ -3,7 +3,6 @@ import { expect, it } from "vitest";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import JSZip from "jszip";
 import { NativeFs } from "../../../native/native-fs";
 import { wolf_command, wolf_common, wolf_files } from "../../../test/wolf-fixture";
 import { wolf_archive_fixture } from "../../../test/wolf-archive-fixture";
@@ -12,6 +11,8 @@ import { read_wolf_common } from "./common-events";
 import { read_wolf_map } from "./map";
 import { read_wolf_metadata } from "./item";
 import { create_wolf_context } from "./wolf-format";
+import { write_zip } from "../../../test/zip-fixture";
+import { read_game_container } from "../shared/game/format";
 
 it("游戏根目录、EXE 和 Data 去重为一个资产，解包覆盖散装文件并可离线重建和导出", async () => {
   using temp = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-wolf-format-"));
@@ -93,7 +94,7 @@ it.each([
     ]),
   );
   const context = await create_wolf_context(
-    new Map([...files].map(([name, bytes]) => [name, { async: async () => bytes }])),
+    read_game_container(write_zip(new Map<string, string | Uint8Array>(files)), "game.zip").members,
   );
   const system = await context.read(
     "Data/BasicData/SysDatabase.dat",
@@ -106,19 +107,22 @@ it.each([
 });
 
 it("缺少核心配对保留独立成员条目，损坏地图报告局部失败", async () => {
-  const service = new FileFormatService(new GameDirectoryOperations(), { target_language: "ZH" }),
-    zip = new JSZip();
-  for (const [name, bytes] of wolf_files()) zip.file(name, bytes);
-  zip.file("Data/MapData/Broken.mps", Buffer.from([1]));
+  const service = new FileFormatService(new GameDirectoryOperations(), { target_language: "ZH" });
+  const files = wolf_files();
+  files.set("Data/MapData/Broken.mps", Buffer.from([1]));
   const parsed = await service.parse_asset(
     "game.zip",
-    await zip.generateAsync({ type: "uint8array" }),
+    write_zip(new Map<string, string | Uint8Array>(files)),
     "WOLFRPG",
   );
   expect(parsed.warnings).toMatchObject([{ internal_file_path: "Data/MapData/Broken.mps" }]);
-  zip.remove("Data/BasicData/SysDatabase.project");
+  files.delete("Data/BasicData/SysDatabase.project");
   await expect(
-    service.parse_asset("game.zip", await zip.generateAsync({ type: "uint8array" }), "WOLFRPG"),
+    service.parse_asset(
+      "game.zip",
+      write_zip(new Map<string, string | Uint8Array>(files)),
+      "WOLFRPG",
+    ),
   ).resolves.toMatchObject({
     warnings: expect.arrayContaining([
       expect.objectContaining({ code: "internal_file_parse_failed" }),

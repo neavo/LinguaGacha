@@ -388,7 +388,7 @@ it("仓库外真实 Electron 加载部署准备线程并等待退出", async () 
     logLevel: "silent",
     build: {
       ssr: entry,
-      target: "node24",
+      target: "node26",
       outDir: path.join(temp.path, "bundle"),
       rolldownOptions: { output: { entryFileNames: "smoke.mjs" } },
     },

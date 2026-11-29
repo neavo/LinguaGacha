@@ -1,4 +1,4 @@
-import type { DatabaseSync } from "node:sqlite";
+import type { Database } from "node:sqlite";
 
 import { is_json_record, type JsonValue } from "../../../domain/json";
 import { QualityRule } from "../../../domain/quality";
@@ -17,7 +17,7 @@ import { row_text } from "../migration-row";
  * 不处理范围：
  * 保留合法身份、条目内容及未变化类型的修订号。载荷违约或写回失败由外层事务回滚。
  */
-export function run_quality_rule_entry_identity_migration(db: DatabaseSync): void {
+export function run_quality_rule_entry_identity_migration(db: Database): void {
   const read_rule_row = db.prepare("SELECT data FROM rules WHERE type = ?");
   const update_rule_row = db.prepare("UPDATE rules SET data = ? WHERE type = ?");
   const changed_rules: QualityRule[] = []; // 只推进真实变化 kind 的 revision。
@@ -77,7 +77,7 @@ function read_entry_id(value: unknown): string {
 }
 
 /** 多个 kind 的同批身份变化共用一个 aggregate quality revision。 */
-function bump_changed_rule_revisions(db: DatabaseSync, changed_rules: QualityRule[]): void {
+function bump_changed_rule_revisions(db: Database, changed_rules: QualityRule[]): void {
   const next_revision =
     Math.max(...QualityRule.all().map((rule) => read_revision(db, rule.revision_meta_key)), 0) + 1;
   const write = db.prepare("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)");
@@ -87,7 +87,7 @@ function bump_changed_rule_revisions(db: DatabaseSync, changed_rules: QualityRul
 }
 
 /** 对齐项目读取边界，把缺失、非有限或负数 revision 收窄为稳定基线。 */
-function read_revision(db: DatabaseSync, key: string): number {
+function read_revision(db: Database, key: string): number {
   const row = db.prepare("SELECT value FROM meta WHERE key = ?").get(key);
   return read_project_revision(
     row === undefined ? undefined : JsonTool.parseStrict(row_text(row, "value")),

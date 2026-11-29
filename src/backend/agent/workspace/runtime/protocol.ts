@@ -33,7 +33,6 @@ export type WorkspaceOperations = {
     response: null;
   };
   search: { request: WorkspaceSearchRequest; response: SearchResponse };
-  resolve_proxy: { request: { kind: "resolve_proxy"; url: string }; response: string };
   resolve_package_source: {
     request: { kind: "resolve_package_source" };
     response: "official" | "mirror";

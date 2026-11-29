@@ -142,7 +142,7 @@ it("部署目录的 Prism WASM 在仓库外 Electron 主线程和 worker 中解�
     logLevel: "silent",
     build: {
       ssr: entry,
-      target: "node24",
+      target: "node26",
       outDir: path.join(temp.path, "bundle"),
       rolldownOptions: { output: { entryFileNames: "smoke.mjs" } },
     },

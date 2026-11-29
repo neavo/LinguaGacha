@@ -1,5 +1,5 @@
 import type { ItemMigrationPayload } from "./item-migration";
-import type { DatabaseSync } from "node:sqlite";
+import type { Database } from "node:sqlite";
 
 import { read_json_integer } from "../../../domain/json";
 import { write_item_migration, normalize_migration_file_type } from "./item-migration";
@@ -31,7 +31,7 @@ const LEGACY_ITEM_STATUSES = new Set([
  * TRANS 私有定位字段和 `aqua` 强制翻译语义由 `trans-item-metadata-migration` 处理。
  * 损坏 JSON 保留原文，避免迁移阶段静默丢失无法解析的用户数据。
  */
-export function run_project_item_stable_metadata_migration(db: DatabaseSync): void {
+export function run_project_item_stable_metadata_migration(db: Database): void {
   write_item_migration(db, normalize_item_payload);
 }
 

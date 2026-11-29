@@ -9,22 +9,22 @@ describe("AgentWorkspaceRequestChannel", () => {
     const channel = new AgentWorkspaceRequestChannel(async (message) => {
       sent.push(message);
     }, pending);
-    const first = channel.call({ kind: "resolve_proxy", url: "https://example.com/first" });
+    const first = channel.call({ kind: "resolve_package_source" });
     const controller = new AbortController();
     const second = channel.call({ kind: "print_pdf", html: "<p>second</p>" }, controller.signal);
     channel.accept({
       type: "response",
       id: 1,
-      result: { ok: true, value: "PROXY proxy.example:8080" },
+      result: { ok: true, value: "official" },
     });
-    await expect(first).resolves.toBe("PROXY proxy.example:8080");
+    await expect(first).resolves.toBe("official");
     expect(pending).toHaveBeenLastCalledWith(true);
     const reason = new Error("stop");
     controller.abort(reason);
     await expect(second).rejects.toBe(reason);
     expect(pending).toHaveBeenLastCalledWith(false);
     expect(sent).toContainEqual({ type: "cancel", id: 2 });
-    channel.accept({ type: "response", id: 2, result: { ok: true, value: "DIRECT" } });
+    channel.accept({ type: "response", id: 2, result: { ok: true, value: null } });
   });
 
   it("发送失败结算原请求", async () => {
@@ -34,9 +34,7 @@ describe("AgentWorkspaceRequestChannel", () => {
       },
       () => undefined,
     );
-    await expect(
-      failed.call({ kind: "resolve_proxy", url: "https://example.com" }),
-    ).rejects.toThrow("IPC closed");
+    await expect(failed.call({ kind: "resolve_package_source" })).rejects.toThrow("IPC closed");
   });
 
   it("恢复宿主应用错误的 code 与公开详情", async () => {
@@ -44,7 +42,7 @@ describe("AgentWorkspaceRequestChannel", () => {
       async () => undefined,
       () => undefined,
     );
-    const pending = channel.call({ kind: "resolve_proxy", url: "https://example.com" });
+    const pending = channel.call({ kind: "resolve_package_source" });
     channel.accept({
       type: "response",
       id: 1,

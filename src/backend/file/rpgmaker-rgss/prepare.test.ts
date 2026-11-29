@@ -58,11 +58,9 @@ it.each(["xp", "vx", "ace"] as const)(
     const prepared = await service.prepare_source(
       (await service.collect_source_file_entries([temp.path]))[0]!,
     );
-    const { members } = await read_game_container(prepared.content, "game.zip");
+    const { members } = read_game_container(prepared.content, "game.zip");
     for (const [name, member] of members)
-      expect(
-        fs.readFileSync(path.join(temp.path, name)).equals(await member.async("nodebuffer")),
-      ).toBe(true);
+      expect(fs.readFileSync(path.join(temp.path, name)).equals(member.contentSync())).toBe(true);
     expect(fs.existsSync(path.join(temp.path, ".lg-original"))).toBe(false);
     expect(fs.existsSync(path.join(temp.path, ".tmp"))).toBe(false);
     expect(fs.existsSync(archive)).toBe(false);

@@ -41,8 +41,9 @@ export class InferenceClient {
       const exited = new Promise<number>((resolve) => worker.once("exit", resolve));
       worker.on("message", (reply: WorkerReply) => this.settle(reply));
       worker.on("error", (error) => {
-        if (this.closing) this.shutdown_error ??= error;
-        this.fail(this.attribute(lane, error));
+        const failure = error instanceof Error ? error : new Error(String(error));
+        if (this.closing) this.shutdown_error ??= failure;
+        this.fail(this.attribute(lane, failure));
       });
       void exited.then((code) => {
         if (

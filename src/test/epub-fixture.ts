@@ -44,6 +44,6 @@ export async function read_epub_entry_text(
   epub_content: Buffer | Uint8Array,
   entry_path = "OPS/chapter.xhtml",
 ): Promise<string> {
-  const zip = await read_zip_fixture(epub_content);
+  const zip = read_zip_fixture(epub_content);
   return zip_text(zip, entry_path);
 }

@@ -6,7 +6,7 @@ import { Model } from "../../domain/model";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { DatabaseSync } from "node:sqlite";
+import { Database } from "node:sqlite";
 import { ProjectDatabase } from "../database/database-operations";
 import { ProjectWriteStore } from "../project/project-write-store";
 import { ProjectCache } from "../cache/project-cache";
@@ -484,7 +484,7 @@ it("历史工程批量翻译保留旧分析物理数据、正式术语与资产�
   );
   await database.close();
   {
-    using raw = new DatabaseSync(project_path);
+    using raw = new Database(project_path);
     raw.exec(
       "CREATE TABLE analysis_item_checkpoint (item_id INTEGER PRIMARY KEY, status TEXT, updated_at TEXT, error_count INTEGER); CREATE TABLE analysis_candidate_aggregate (src TEXT PRIMARY KEY, dst_votes TEXT, info_votes TEXT, observation_count INTEGER, first_seen_index INTEGER); CREATE INDEX idx_analysis_item_checkpoint_status ON analysis_item_checkpoint(status);",
     );
@@ -597,7 +597,7 @@ it("历史工程批量翻译保留旧分析物理数据、正式术语与资产�
 
 /** 直接读取历史物理表，核对正式翻译前后的数据保全。 */
 function read_history(project_path: string) {
-  using raw = new DatabaseSync(project_path);
+  using raw = new Database(project_path);
   return {
     checkpoints: raw.prepare("SELECT * FROM analysis_item_checkpoint").all(),
     candidates: raw.prepare("SELECT * FROM analysis_candidate_aggregate").all(),

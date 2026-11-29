@@ -71,8 +71,8 @@ it.each([
   expect(() => script_path(Buffer.from("[Game]\nScripts=" + value), "ace")).toThrow();
 });
 it("容器按当前系统确定代际，附带旧代际资源仍可保留", async () => {
-  const { members: files } = await read_game_container(
-    await write_zip(
+  const { members: files } = read_game_container(
+    write_zip(
       new Map([
         ["Game.ini", "[Game]"],
         ["Data/System.rvdata2", ""],

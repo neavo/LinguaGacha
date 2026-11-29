@@ -24,7 +24,7 @@ const DEVTOOLS_TOGGLE_KEY = "F12"; // 主窗口隐藏菜单栏后，开发态仍
 const DEVTOOLS_TOGGLE_WITH_MODIFIER_KEY = "i";
 // 与 Ctrl/Cmd + Shift 组合，触发 Chromium 元素检查。
 const DEVTOOLS_INSPECT_WITH_MODIFIER_KEY = "c";
-const PRELOAD_ENTRY_FILE_NAME = "preload.mjs"; // preload 产物名必须与 electron-vite 开发态和发布态输出一致，否则 window.desktopApp 不会注入
+const PRELOAD_ENTRY_FILE_NAME = "preload.cjs"; // 沙箱 preload 使用 CJS，产物名须与开发态和发布态输出一致。
 const DEVTOOLS_ENTER_INSPECT_MODE_SCRIPT = `
 (() => {
   const devtools_api = window.DevToolsAPI
@@ -433,7 +433,7 @@ function create_window_options(
         build_backend_api_base_url_argument(backend_api_base_url),
         build_app_version_argument(app_version),
       ],
-      sandbox: false, // electron-vite 产出的预加载脚本默认是 ESM，关闭 sandbox 才能让 Electron 按模块语义正确执行
+      sandbox: true,
     },
   };
 

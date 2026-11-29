@@ -1,10 +1,9 @@
 import { createServer } from "node:http";
 import { gzipSync } from "node:zlib";
 import { afterEach, expect, it, vi } from "vitest";
-import { Request, Response, Headers, FormData } from "undici";
 import { ProxyHttpClient } from "./proxy-http-client";
 import { to_log_error } from "../../shared/error/log-error";
-import { listen } from "./proxy-test-support";
+import { listen } from "../../test/proxy-test-support";
 
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => {
@@ -97,7 +96,7 @@ it("关闭先结束代理等待，迟到路由不能再发送请求", async () =
   expect(received).not.toHaveBeenCalled();
 });
 
-it("安装和关闭统一恢复 fetch 及同版本构造器", async () => {
+it("安装和关闭只替换 fetch 并保留原生构造器", async () => {
   const original = {
     fetch: globalThis.fetch,
     Request: globalThis.Request,
@@ -109,10 +108,10 @@ it("安装和关闭统一恢复 fetch 及同版本构造器", async () => {
   transport.install_as_global_fetch();
   expect(globalThis).toMatchObject({
     fetch: transport.fetch,
-    Request,
-    Response,
-    Headers,
-    FormData,
+    Request: original.Request,
+    Response: original.Response,
+    Headers: original.Headers,
+    FormData: original.FormData,
   });
   expect(() => transport.install_as_global_fetch()).toThrow();
   const closing = transport.dispose();
@@ -135,14 +134,10 @@ it("后端禁止跳转，工作区遵循 Request 和调用选项", async () => {
   await expect(client().fetch(`${root}/redirect`, { redirect: "follow" })).rejects.toThrow();
   const transport = client(undefined, "request");
   const request = new Request(`${root}/redirect`, { redirect: "manual" });
-  const manual = await transport.fetch(request as unknown as globalThis.Request);
+  const manual = await transport.fetch(request);
   expect(manual.status).toBe(302);
   await manual.text();
-  expect(
-    await (
-      await transport.fetch(request as unknown as globalThis.Request, { redirect: "follow" })
-    ).text(),
-  ).toBe("ok");
+  expect(await (await transport.fetch(request, { redirect: "follow" })).text()).toBe("ok");
   await expect(transport.fetch(`${root}/redirect`, { redirect: "error" })).rejects.toThrow();
   expect(received).toEqual(["/redirect", "/redirect", "/redirect", "/end", "/redirect"]);
 });

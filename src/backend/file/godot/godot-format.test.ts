@@ -1,5 +1,4 @@
 import { GameDirectoryOperations } from "../shared/game/game-directory-operations";
-import JSZip from "jszip";
 import { expect, it } from "vitest";
 import {
   create_godot_fixture,
@@ -19,27 +18,29 @@ import { read_scene, scene_strings } from "./scene";
 import { read_po } from "./po";
 import { variant_strings } from "./variant";
 import { u32 } from "./binary";
+import { write_zip } from "../../../test/zip-fixture";
+import { read_game_container } from "../shared/game/format";
 
 /** 用真实 ZIP 成员创建本次容器操作的处理器。 */
 async function handler_for(files: ReadonlyMap<string, Buffer>) {
-  const zip = new JSZip();
-  for (const [name, bytes] of files) zip.file(name, bytes);
-  return create_godot_adapter().create_members(new Map(Object.entries(zip.files)));
+  const container = read_game_container(
+    write_zip(new Map<string, string | Uint8Array>(files)),
+    "game.zip",
+  );
+  return create_godot_adapter().create_members(container.members);
 }
 
 it.each(["4.3", "4.6"])(
   "%s 容器读取→条目→译文渲染，project.binary 在零条目时改写 fallback",
   async (engine) => {
-    const files = create_godot_fixture(engine),
-      zip = new JSZip();
-    for (const [name, bytes] of files) zip.file(name, bytes);
+    const files = create_godot_fixture(engine);
     const format = new GameFormat(
       new GameDirectoryOperations(),
       create_godot_adapter(),
       new NativeFs(),
     );
     const result = await format.read_from_stream(
-      await zip.generateAsync({ type: "uint8array" }),
+      write_zip(new Map<string, string | Uint8Array>(files)),
       "game.zip",
     );
     expect(result.warnings).toEqual([]);
@@ -123,15 +124,13 @@ it.each(["broken", "empty-hash"])("语言表 %s 独立处理，正常成员仍�
     ],
     ["main.gd", Buffer.from('var text = "Hello world"\n')],
   ]);
-  const zip = new JSZip();
-  for (const [name, bytes] of files) zip.file(name, bytes);
   const format = new GameFormat(
     new GameDirectoryOperations(),
     create_godot_adapter(),
     new NativeFs(),
   );
   const parsed = await format.read_from_stream(
-    await zip.generateAsync({ type: "uint8array" }),
+    write_zip(new Map<string, string | Uint8Array>(files)),
     "game.zip",
   );
   expect(parsed.warnings.map((warning) => warning.internal_file_path)).toEqual(

@@ -131,7 +131,6 @@ export class GuiBackendBootstrap {
       const runner = new AgentWorkspaceRunner({
         execution,
         paths: resources.paths,
-        proxyResolver: this.options.proxyResolver,
       });
       const package_sources = new AgentPackageSources({
         t: t_main_log,

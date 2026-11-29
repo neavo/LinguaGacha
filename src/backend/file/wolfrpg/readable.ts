@@ -19,7 +19,7 @@ export async function* read_wolf_projections(
     yield* write_projection(
       file,
       async () => {
-        const content = await member.async("uint8array");
+        const content = member.contentSync();
         signal?.throwIfAborted();
         let doc;
         try {

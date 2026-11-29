@@ -43,7 +43,7 @@ export async function* read_renpy_projections(
 ): AsyncGenerator<ReadableFile> {
   const member = files.get(GAME_METADATA_MEMBER);
   assert(member, "Missing Ren'Py format metadata; import the game again");
-  const metadata = read_renpy_format_metadata(await member.async("uint8array"));
+  const metadata = read_renpy_format_metadata(member.contentSync());
   using session = await PythonSession.create();
   for (const [file, entry] of files) {
     signal?.throwIfAborted();
@@ -51,11 +51,7 @@ export async function* read_renpy_projections(
     yield* write_projection(
       file,
       async () => {
-        const member = await read_member(
-          await entry.async("uint8array"),
-          metadata.python_major === 2,
-          signal,
-        );
+        const member = await read_member(entry.contentSync(), metadata.python_major === 2, signal);
         const script = await extract_script(member, session, signal);
         for (const warning of script.warnings) report?.(file, new Error(warning.message));
         const slot = member.slots[0]!;

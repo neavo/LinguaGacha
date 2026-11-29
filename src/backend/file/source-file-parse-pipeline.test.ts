@@ -42,8 +42,8 @@ it("MV/MZ 配置解析失败仍保留原稿和其他有效条目", async () => {
   expect(result.directory_changes).toEqual([]);
   expect(result.file_drafts).toHaveLength(1);
   expect(result.file_drafts[0]!.parsed_items.some((item) => item.src === "可靠原文")).toBe(true);
-  const container = await read_game_container(result.file_drafts[0]!.content, "game.rpgmaker");
-  expect(await container.members.get("data/System.json")!.async("string")).toBe("{");
+  const container = read_game_container(result.file_drafts[0]!.content, "game.rpgmaker");
+  expect(container.members.get("data/System.json")!.contentSync().toString("utf8")).toBe("{");
 });
 
 it.each(["RPGMAKER_MV_MZ", "RPGMAKER_RGSS", "WOLFRPG", "GODOT", "RENPY"])(
@@ -97,8 +97,8 @@ it.each(["RPGMAKER_MV_MZ", "RPGMAKER_RGSS", "WOLFRPG", "GODOT", "RENPY"])(
     expect(draft.files).toHaveLength(1);
     const file = draft.files[0]!;
     expect(file.file_type).toBe(engine);
-    const container = await read_game_container(file.content, file.rel_path, engine === "RENPY");
-    const list = await container.game_files!.async("string");
+    const container = read_game_container(file.content, file.rel_path, engine === "RENPY");
+    const list = container.game_files!.contentSync().toString("utf8");
     for (const name of extra.keys()) {
       expect(container.members.has(name)).toBe(false);
       expect(list.split("\n")).toContain(name);

@@ -1,7 +1,7 @@
 import { PROJECT_KNOWLEDGE_DOCUMENT } from "../../shared/project-knowledge";
 import { database_error } from "./database-error";
 import { read_project_revision } from "../../domain/project-revision";
-import { DatabaseSync } from "node:sqlite";
+import { Database } from "node:sqlite";
 import type { NativeFs } from "../../native/native-fs";
 
 import { ZstdTool } from "./zstd-tool";
@@ -60,39 +60,30 @@ function json_parse(raw_value: unknown): JsonValue {
   return JsonTool.parseStrict<JsonValue>(raw_value);
 }
 
+/** 将 SQLite 文本值收窄为稳定文本。 */
+function text_value(value: unknown): string {
+  return typeof value === "string" ? value : String(value ?? "");
+}
+
+/** 将 SQLite number、bigint 或文本数字统一为 JavaScript number。 */
+function number_value(value: unknown): number {
+  if (typeof value === "number") return value;
+  if (typeof value === "bigint") return Number(value);
+  return Number(value ?? 0);
+}
+
 /**
  * 将 SQLite 行字段收窄为稳定文本。
  */
 function row_text(row: DatabaseRow, key: string): string {
-  const value = row[key];
-  return typeof value === "string" ? value : String(value ?? "");
+  return text_value(row[key]);
 }
 
 /**
  * 将 SQLite number、bigint 或文本数字统一为 JavaScript number。
  */
 function row_number(row: DatabaseRow, key: string): number {
-  const value = row[key];
-  if (typeof value === "number") {
-    return value;
-  }
-  if (typeof value === "bigint") {
-    return Number(value);
-  }
-  return Number(value ?? 0);
-}
-
-/**
- * 将 SQLite blob 复制为 Buffer，异常值返回空字节。
- */
-function bytes_from_blob(value: unknown): Buffer {
-  if (Buffer.isBuffer(value)) {
-    return value;
-  }
-  if (value instanceof Uint8Array) {
-    return Buffer.from(value);
-  }
-  return Buffer.alloc(0);
+  return number_value(row[key]);
 }
 
 /** 单次数据库批次的同步读写对象，结束后失效。 */
@@ -102,13 +93,13 @@ export class ProjectDatabaseAccess {
   /** 绑定本批工程路径与连接。 */
   public constructor(
     project_path: string,
-    private readonly db: DatabaseSync,
+    private readonly db: Database,
     private readonly native_fs: NativeFs,
   ) {
     this.identity_path = native_fs.to_identity_path(project_path);
   }
   /** 同步读写只接受仍有效且属于本工程的作用域。 */
-  private with_project_connection<T>(project_path: string, callback: (db: DatabaseSync) => T): T {
+  private with_project_connection<T>(project_path: string, callback: (db: Database) => T): T {
     if (!this.active || this.native_fs.to_identity_path(project_path) !== this.identity_path)
       throw new AppErrors.AppError("runtime.cancelled");
     try {
@@ -306,7 +297,9 @@ export class ProjectDatabaseAccess {
       if (row === undefined) {
         return null;
       }
-      return ZstdTool.decompress(bytes_from_blob(row["data"]));
+      const data = row["data"];
+      if (!(data instanceof Uint8Array)) throw new TypeError("SQLite BLOB is not a byte array.");
+      return ZstdTool.decompress(data);
     });
   }
 
@@ -349,7 +342,7 @@ export class ProjectDatabaseAccess {
   /**
    * 在既有事务连接内写入 meta，避免事务中重新取句柄
    */
-  private upsert_meta_entries_with_db(db: DatabaseSync, meta: DatabaseRow): void {
+  private upsert_meta_entries_with_db(db: Database, meta: DatabaseRow): void {
     const statement = db.prepare("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)");
     for (const [key, value] of Object.entries(meta)) {
       statement.run(key, JsonTool.stringifyStrict(value));
@@ -359,10 +352,12 @@ export class ProjectDatabaseAccess {
   /**
    * 读取完整 meta 快照，供运行态编码一次性构建事实
    */
-  private read_all_meta(db: DatabaseSync): JsonRecord {
+  private read_all_meta(db: Database): JsonRecord {
     const result: MutableJsonRecord = {};
-    for (const row of db.prepare("SELECT key, value FROM meta").all()) {
-      result[row_text(row, "key")] = json_parse(row["value"]);
+    const statement = db.prepare("SELECT key, value FROM meta");
+    statement.setReturnArrays(true);
+    for (const [key, value] of statement.all() as unknown as [unknown, unknown][]) {
+      result[text_value(key)] = json_parse(value);
     }
     return result;
   }
@@ -370,7 +365,7 @@ export class ProjectDatabaseAccess {
   /**
    * 由内部任务数据路由调用的窄 revision 推进入口。公开读取和 ack 仍由 项目域计算
    */
-  private advance_section_revisions(db: DatabaseSync, sections: string[]): JsonRecord {
+  private advance_section_revisions(db: Database, sections: string[]): JsonRecord {
     const supported_sections = new Set(["files", "items"]);
     const next_revisions: Record<string, number> = {};
     for (const section of sections) {
@@ -389,7 +384,7 @@ export class ProjectDatabaseAccess {
   /**
    * 在调用方已持有的事务连接内读取单个 meta，避免重新取得 scoped 连接。
    */
-  private get_meta_from_db(db: DatabaseSync, key: string, default_value: JsonValue): JsonValue {
+  private get_meta_from_db(db: Database, key: string, default_value: JsonValue): JsonValue {
     const row = db.prepare("SELECT value FROM meta WHERE key = ?").get(key);
     return row === undefined ? default_value : json_parse(row["value"]);
   }
@@ -397,7 +392,7 @@ export class ProjectDatabaseAccess {
   /**
    * 计算下一个 asset 排序位，保持文件列表顺序稳定
    */
-  private get_next_asset_sort_order(db: DatabaseSync): number {
+  private get_next_asset_sort_order(db: Database): number {
     const row = db
       .prepare("SELECT COALESCE(MAX(sort_order), -1) + 1 AS next_sort_order FROM assets")
       .get();
@@ -408,7 +403,7 @@ export class ProjectDatabaseAccess {
    * 将解析时固定的原始字节压缩后写入资产，保持定位与原稿一致
    */
   private insert_asset(
-    db: DatabaseSync,
+    db: Database,
     asset_path: string,
     source: Uint8Array,
     file_type: string,
@@ -418,9 +413,7 @@ export class ProjectDatabaseAccess {
     if (source.byteLength >= SQLITE_MAX_BLOB_BYTES)
       throw new AppErrors.AppError("file.asset_too_large");
     const original_data =
-      source.buffer instanceof SharedArrayBuffer
-        ? Buffer.from(source)
-        : Buffer.from(source.buffer, source.byteOffset, source.byteLength);
+      source.buffer instanceof SharedArrayBuffer ? new Uint8Array(source) : source;
     const compressed = ZstdTool.compress(original_data);
     const effective_sort_order = sort_order ?? this.get_next_asset_sort_order(db);
     db.prepare(
@@ -440,7 +433,7 @@ export class ProjectDatabaseAccess {
    * 更新资产内容与格式身份，保持已有路径和顺序
    */
   private replace_asset(
-    db: DatabaseSync,
+    db: Database,
     asset_path: string,
     source: Uint8Array,
     file_type: string,
@@ -449,9 +442,7 @@ export class ProjectDatabaseAccess {
     if (source.byteLength >= SQLITE_MAX_BLOB_BYTES)
       throw new AppErrors.AppError("file.asset_too_large");
     const original_data =
-      source.buffer instanceof SharedArrayBuffer
-        ? Buffer.from(source)
-        : Buffer.from(source.buffer, source.byteOffset, source.byteLength);
+      source.buffer instanceof SharedArrayBuffer ? new Uint8Array(source) : source;
     const compressed = ZstdTool.compress(original_data);
     const result = db
       .prepare(
@@ -470,28 +461,31 @@ export class ProjectDatabaseAccess {
   /**
    * 删除 asset 记录，保持文件移除只走存储入口
    */
-  private remove_asset(db: DatabaseSync, asset_path: string): void {
+  private remove_asset(db: Database, asset_path: string): void {
     db.prepare("DELETE FROM assets WHERE path = ?").run(asset_path);
   }
 
   /**
    * 读取 asset 记录快照，供运行态排序与导出使用
    */
-  private read_all_asset_records(db: DatabaseSync): ProjectAssetRecord[] {
-    return db
-      .prepare("SELECT path, sort_order, file_type FROM assets ORDER BY sort_order ASC, id ASC")
-      .all()
-      .map((row) => ({
-        path: row_text(row, "path"),
-        sort_order: row_number(row, "sort_order"),
-        file_type: row_text(row, "file_type"),
-      }));
+  private read_all_asset_records(db: Database): ProjectAssetRecord[] {
+    const statement = db.prepare(
+      "SELECT path, sort_order, file_type FROM assets ORDER BY sort_order ASC, id ASC",
+    );
+    statement.setReturnArrays(true);
+    return (statement.all() as unknown as [unknown, unknown, unknown][]).map(
+      ([path, sort_order, file_type]) => ({
+        path: text_value(path),
+        sort_order: number_value(sort_order),
+        file_type: text_value(file_type),
+      }),
+    );
   }
 
   /**
    * 文件数量直接由 SQL 聚合读取，manifest 不为计数预热 files section
    */
-  private read_asset_count(db: DatabaseSync): number {
+  private read_asset_count(db: Database): number {
     const row = db.prepare("SELECT COUNT(*) AS count FROM assets").get();
     return row === undefined ? 0 : row_number(row, "count");
   }
@@ -499,7 +493,7 @@ export class ProjectDatabaseAccess {
   /**
    * 批量更新 asset 顺序，保证文件重排一次事务完成
    */
-  private write_asset_sort_orders(db: DatabaseSync, ordered_paths: string[]): void {
+  private write_asset_sort_orders(db: Database, ordered_paths: string[]): void {
     const statement = db.prepare("UPDATE assets SET sort_order = ? WHERE path = ?");
     for (const [sort_order, asset_path] of ordered_paths.entries()) {
       statement.run(sort_order, asset_path);
@@ -509,20 +503,21 @@ export class ProjectDatabaseAccess {
   /**
    * 读取全部条目事实，供项目数据读取和任务快照重建
    */
-  private read_all_items(db: DatabaseSync): JsonRecord[] {
+  private read_all_items(db: Database): JsonRecord[] {
     const file_types = new Map(
       this.read_all_asset_records(db).map((asset) => [asset.path, asset.file_type]),
     );
-    return db
-      .prepare("SELECT id, data FROM items ORDER BY id")
-      .all()
-      .map((row) => this.read_item_record(row, file_types));
+    const statement = db.prepare("SELECT id, data FROM items ORDER BY id");
+    statement.setReturnArrays(true);
+    return (statement.all() as unknown as [unknown, unknown][]).map(([id, data]) =>
+      this.read_item_record(id, data, file_types),
+    );
   }
 
   /**
    * 条目数量直接由 SQL 聚合读取，manifest 不为计数扫描完整 item payload
    */
-  private read_item_count(db: DatabaseSync): number {
+  private read_item_count(db: Database): number {
     const row = db.prepare("SELECT COUNT(*) AS count FROM items").get();
     return row === undefined ? 0 : row_number(row, "count");
   }
@@ -530,7 +525,7 @@ export class ProjectDatabaseAccess {
   /**
    * 按 id 读取条目，减少校对和任务提交后的回查范围
    */
-  private read_items_by_ids(db: DatabaseSync, item_ids: number[]): JsonRecord[] {
+  private read_items_by_ids(db: Database, item_ids: number[]): JsonRecord[] {
     const normalized_ids = [
       ...new Set(
         item_ids.map((item_id) => Number(item_id)).filter((item_id) => Number.isFinite(item_id)),
@@ -545,11 +540,11 @@ export class ProjectDatabaseAccess {
     const rows_by_id = new Map<number, JsonRecord>();
     for_each_sqlite_in_clause_chunk(normalized_ids, (chunk) => {
       const placeholders = chunk.map(() => "?").join(",");
-      for (const row of db
-        .prepare(`SELECT id, data FROM items WHERE id IN (${placeholders})`)
-        .all(...chunk)) {
-        const item_id = row_number(row, "id");
-        rows_by_id.set(item_id, this.read_item_record(row, file_types));
+      const statement = db.prepare(`SELECT id, data FROM items WHERE id IN (${placeholders})`);
+      statement.setReturnArrays(true);
+      for (const [id, data] of statement.all(...chunk) as unknown as [unknown, unknown][]) {
+        const item_id = number_value(id);
+        rows_by_id.set(item_id, this.read_item_record(id, data, file_types));
       }
     });
     return normalized_ids
@@ -560,13 +555,13 @@ export class ProjectDatabaseAccess {
   /**
    * 批量写入条目事实，确保导入和重置链路高效落盘
    */
-  private replace_items(db: DatabaseSync, items: JsonValue[]): number[] {
+  private replace_items(db: Database, items: JsonValue[]): number[] {
     db.prepare("DELETE FROM items").run();
     return this.insert_item_records(db, items);
   }
 
   /** 替换与追加共用插入规则，保留显式主键并为缺省主键分配身份。 */
-  private insert_item_records(db: DatabaseSync, items: JsonValue[]): number[] {
+  private insert_item_records(db: Database, items: JsonValue[]): number[] {
     const insert_with_id = db.prepare("INSERT INTO items (id, data) VALUES (?, ?)");
     const insert = db.prepare("INSERT INTO items (data) VALUES (?)");
     const ids: number[] = [];
@@ -589,7 +584,7 @@ export class ProjectDatabaseAccess {
 
   /** 事务提供最终译文字段，固定语句保留格式私有 JSON。 */
   private write_item_translation_fields(
-    db: DatabaseSync,
+    db: Database,
     patches: readonly ProjectItemTranslationWrite[],
   ): void {
     const statement = db.prepare(
@@ -630,7 +625,7 @@ export class ProjectDatabaseAccess {
   /**
    * 读取指定规则集合，保持质量规则运行时只看数据库事实
    */
-  private read_rules(db: DatabaseSync, rule_type: string): JsonValue[] {
+  private read_rules(db: Database, rule_type: string): JsonValue[] {
     const row = db.prepare("SELECT data FROM rules WHERE type = ? ORDER BY id").get(rule_type);
     if (row === undefined) {
       return [];
@@ -646,7 +641,7 @@ export class ProjectDatabaseAccess {
   /**
    * 在既有事务连接内写入规则，避免规则和 meta 分离提交
    */
-  private set_rules_with_db(db: DatabaseSync, rule_type: string, rules: JsonValue[]): void {
+  private set_rules_with_db(db: Database, rule_type: string, rules: JsonValue[]): void {
     db.prepare("DELETE FROM rules WHERE type = ?").run(rule_type);
     db.prepare("INSERT INTO rules (type, data) VALUES (?, ?)").run(
       rule_type,
@@ -657,7 +652,7 @@ export class ProjectDatabaseAccess {
   /**
    * 读取提示词或规则文本，统一文本规则落点
    */
-  private read_rule_text(db: DatabaseSync, rule_type: string): string | null {
+  private read_rule_text(db: Database, rule_type: string): string | null {
     const row = db.prepare("SELECT data FROM rules WHERE type = ? LIMIT 1").get(rule_type);
     if (row === undefined) {
       return null;
@@ -668,7 +663,7 @@ export class ProjectDatabaseAccess {
   /**
    * 保存文本规则内容，保持 prompt 与规则文本写入一致
    */
-  private write_rule_text(db: DatabaseSync, rule_type: string, text: string | null): void {
+  private write_rule_text(db: Database, rule_type: string, text: string | null): void {
     db.prepare("DELETE FROM rules WHERE type = ?").run(rule_type);
     if (text === null) return;
     db.prepare("INSERT INTO rules (type, data) VALUES (?, ?)").run(
@@ -707,11 +702,15 @@ export class ProjectDatabaseAccess {
   }
 
   /** 解析正文一次后补齐资产身份，避免大工程逐行重复解析 JSON 做关联。 */
-  private read_item_record(row: DatabaseRow, file_types: ReadonlyMap<string, string>): JsonRecord {
-    const item = this.value_record(json_parse(row["data"]));
+  private read_item_record(
+    id: unknown,
+    data: unknown,
+    file_types: ReadonlyMap<string, string>,
+  ): JsonRecord {
+    const item = this.value_record(json_parse(data));
     return {
       ...item,
-      id: row_number(row, "id"),
+      id: number_value(id),
       file_type: file_types.get(String(item["file_path"] ?? "")) ?? "NONE",
     };
   }

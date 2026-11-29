@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import JSZip from "jszip";
+import { ZipBuffer } from "node:zlib";
 import { expect, it } from "vitest";
 import { create_item } from "../../../domain/item";
 import { ProjectDatabase } from "../../database/database-operations";
@@ -126,10 +126,10 @@ it("迁移保留条目和原稿，避让其他迁移包及游戏输出目录", a
       ],
     ] as const) {
       const bytes = (await database.read_asset_content(project_path, file))!;
-      const zip = await JSZip.loadAsync(bytes);
-      expect(await zip.file(member)!.async("nodebuffer")).toEqual(source);
-      expect(JSON.parse(await zip.file("items.json")!.async("string"))).toEqual(messages);
-      const readme = await zip.file("README.md")!.async("string");
+      const zip = new ZipBuffer(bytes);
+      expect(zip.get(member).contentSync()).toEqual(source);
+      expect(JSON.parse(zip.get("items.json").contentSync().toString("utf8"))).toEqual(messages);
+      const readme = zip.get("README.md").contentSync().toString("utf8");
       for (const marker of readme_markers) expect(readme).toContain(marker);
     }
     const book_bytes = (await database.read_asset_content(project_path, book))!;
@@ -171,10 +171,10 @@ it("无条目的历史 NONE 资产按后缀封存为空通用包", async () => {
       ["empty.TRANS.generic", "source.trans", "`source.trans`"],
     ] as const) {
       const bytes = (await database.read_asset_content(project_path, file))!;
-      const zip = await JSZip.loadAsync(bytes);
-      expect(await zip.file(member)!.async("nodebuffer")).toEqual(source);
-      expect(await zip.file("items.json")!.async("string")).toBe("[]");
-      expect(await zip.file("README.md")!.async("string")).toContain(marker);
+      const zip = new ZipBuffer(bytes);
+      expect(zip.get(member).contentSync()).toEqual(source);
+      expect(zip.get("items.json").contentSync().toString("utf8")).toBe("[]");
+      expect(zip.get("README.md").contentSync().toString("utf8")).toContain(marker);
     }
     expect(await database.get_all_items(project_path)).toEqual([]);
   } finally {

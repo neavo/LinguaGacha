@@ -147,7 +147,7 @@ export async function* read_rgss_projections(
     )
       continue;
     try {
-      const content = await member.async("uint8array");
+      const content = member.contentSync();
       signal?.throwIfAborted();
       const root = decode(content);
       if (name.toLowerCase() === game?.scripts.toLowerCase()) {

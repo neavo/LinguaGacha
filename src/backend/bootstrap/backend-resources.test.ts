@@ -8,7 +8,7 @@ import { DEFAULT_SETTING } from "../../domain/setting";
 import { ProjectDatabase } from "../database/database-operations";
 import { LogManager } from "../log/log-manager";
 import { ProxyHttpClient } from "../network/proxy-http-client";
-import { ProxyDispatcher } from "../network/proxy-dispatcher";
+import { ProxyDispatcher } from "../../native/proxy-dispatcher";
 import { BackendResources } from "./backend-resources";
 
 let app_root = "";

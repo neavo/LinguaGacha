@@ -1,4 +1,4 @@
-import { DatabaseSync } from "node:sqlite";
+import { Database } from "node:sqlite";
 
 import { describe, expect, it } from "vitest";
 
@@ -10,7 +10,7 @@ import {
 
 describe("run_project_item_public_contract_migration", () => {
   it("补齐完整公开 DTO 依赖字段并保留格式私有字段", () => {
-    using db = new DatabaseSync(":memory:");
+    using db = new Database(":memory:");
     db.exec(`
       CREATE TABLE items (id INTEGER PRIMARY KEY AUTOINCREMENT, data TEXT NOT NULL);
       INSERT INTO items (data) VALUES ('{"src":"@12 A","name_src":["A",1],"row_number":"7","file_type":"XLSX","status":"BAD","retry_count":"2","skip_internal_filter":"yes","legacy_private":{"keep":true}}');

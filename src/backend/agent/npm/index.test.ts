@@ -102,7 +102,6 @@ async function create_fixture(
   });
   const runner = new AgentWorkspaceRunner({
     execution,
-    proxyResolver: { resolveProxy },
     paths: {
       get_agent_user_skill_dir: () => path.join(root, name, "skills"),
       get_agent_builtin_skill_dir: () => path.join(root, name, "builtin"),

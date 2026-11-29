@@ -60,7 +60,7 @@ export async function read_archive(
     if (!members.has(name)) paths.add(name);
     const list = resolve_node(root.children[i + 1]!);
     assert(list.kind === "list" && list.children.length > 0, "Invalid RPA member: " + name);
-    const parts = list.children.map((entry) => {
+    const parts: ArchivePart[] = list.children.map((entry): ArchivePart => {
       const tuple = resolve_node(entry),
         values = tuple.children;
       assert(
@@ -85,7 +85,10 @@ export async function read_archive(
       );
       return { offset: start, size: length - prefix.length, prefix };
     });
-    const member_size = parts.reduce((total, part) => total + part.size + part.prefix.length, 0);
+    const member_size = parts.reduce(
+      (total: number, part: ArchivePart) => total + part.size + part.prefix.length,
+      0,
+    );
     assert(Number.isSafeInteger(member_size), "RPA member size overflow");
     members.set(name, { name, parts, size: member_size });
   }

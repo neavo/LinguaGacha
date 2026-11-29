@@ -8,7 +8,6 @@ import { project_agent_workspace_warning } from "./service";
 import { Check } from "typebox/value";
 import { AGENT_WORKSPACE_PROJECT_META_SCHEMA, AGENT_WORKSPACE_WARNING_SCHEMA } from "./schema";
 import type { ProofreadingWarning } from "../../../shared/proofreading/proofreading-types";
-import JSZip from "jszip";
 import { encode } from "../../file/rpgmaker-rgss/marshal";
 import { ruby_array } from "../../../test/rgss-fixture";
 import { create_empty_quality_rule_block } from "../../project/project-data-reader";
@@ -18,6 +17,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { write_zip } from "../../../test/zip-fixture";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -965,18 +965,20 @@ describe("AgentWorkspaceService", () => {
     ]);
     const empty = encode(ruby_array([]));
     // 两份原稿仅改变成员名，用于观察可读视图的清理和发布。
-    const archive = async (name: string) =>
-      new JSZip()
-        .file("Game.ini", "[Game]\n")
-        .file("Data/System.rvdata2", empty)
-        .file("Data/Scripts.rvdata2", empty)
-        .file(`Data/${name}.rvdata2`, empty)
-        .generateAsync({ type: "nodebuffer" });
-    fixture.read_asset_content.mockResolvedValue(await archive("Old"));
+    const archive = (name: string) =>
+      write_zip(
+        new Map<string, string | Uint8Array>([
+          ["Game.ini", "[Game]\n"],
+          ["Data/System.rvdata2", empty],
+          ["Data/Scripts.rvdata2", empty],
+          [`Data/${name}.rvdata2`, empty],
+        ]),
+      );
+    fixture.read_asset_content.mockResolvedValue(archive("Old"));
     await run_workspace(fixture);
 
     fixture.revisions.files = 2;
-    fixture.read_asset_content.mockResolvedValue(await archive("New"));
+    fixture.read_asset_content.mockResolvedValue(archive("New"));
     await run_workspace(fixture);
     const game = path.join(fixture.workspace_root, "sources", file_path);
     const new_file = path.join(game, "Data/New.rvdata2.reference.json");

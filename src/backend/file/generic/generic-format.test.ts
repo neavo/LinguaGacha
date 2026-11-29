@@ -8,7 +8,7 @@ it("通用包固定数组坐标，保留私有字段，姓名独立写回", asyn
     { message: "開始", locator: ["menu", 2], names: ["private"] },
     { message: "続行" },
   ];
-  const content = await write_zip(new Map([["items.json", JSON.stringify(records)]]));
+  const content = write_zip(new Map([["items.json", JSON.stringify(records)]]));
   const format = new GenericFormat();
   const items = await format.read_from_stream(content, "abc.generic");
   expect(
@@ -40,7 +40,7 @@ it("通用包固定数组坐标，保留私有字段，姓名独立写回", asyn
 it.each([{}, [null], [{ message: 3 }], [{ message: "valid" }, { message: "bad", name: null }]])(
   "坏记录使整个解析失败：%j",
   async (records) => {
-    const content = await write_zip(new Map([["items.json", JSON.stringify(records)]]));
+    const content = write_zip(new Map([["items.json", JSON.stringify(records)]]));
     await expect(
       new GenericFormat().read_from_stream(content, "bad.generic"),
     ).rejects.toMatchObject({ code: "file.invalid_structure" });
@@ -49,12 +49,12 @@ it.each([{}, [null], [{ message: 3 }], [{ message: "valid" }, { message: "bad", 
 
 it("空数组合法，固定入口缺失或 UTF-8 损坏时失败", async () => {
   const format = new GenericFormat();
-  const empty = await write_zip(new Map([["items.json", "[]"]]));
+  const empty = write_zip(new Map([["items.json", "[]"]]));
   expect(await format.read_from_stream(empty, "empty.generic")).toEqual([]);
   expect(await format.render_text(empty, [], "empty.generic")).toBe("[]");
   for (const content of [
-    await write_zip(new Map([["nested/items.json", "[]"]])),
-    await write_zip(new Map([["items.json", new Uint8Array([0xff])]])),
+    write_zip(new Map([["nested/items.json", "[]"]])),
+    write_zip(new Map([["items.json", new Uint8Array([0xff])]])),
   ])
     await expect(format.read_from_stream(content, "bad.generic")).rejects.toMatchObject({
       code: "file.invalid_structure",

@@ -1,9 +1,9 @@
-import { DatabaseSync } from "node:sqlite";
+import { Database } from "node:sqlite";
 import { expect, it } from "vitest";
 import { run_item_name_text_migration } from "./item-name-text-migration";
 
 it("只收敛历史姓名数组，保留空字符串、条目身份、未知字段和损坏 JSON", () => {
-  using db = new DatabaseSync(":memory:");
+  using db = new Database(":memory:");
   db.exec("CREATE TABLE items (id INTEGER PRIMARY KEY, data TEXT NOT NULL)");
   const originals = [
     { name_src: [123, "Alice", "tail"], name_dst: ["艾丽丝", "备注"] },

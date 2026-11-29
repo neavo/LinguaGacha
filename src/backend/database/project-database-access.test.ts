@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { DatabaseSync } from "node:sqlite";
+import { Database } from "node:sqlite";
 import { beforeEach, afterEach, it, expect } from "vitest";
 import { ProjectDatabase } from "./database-operations";
 import { ZstdTool } from "./zstd-tool";
@@ -243,7 +243,7 @@ it("patchItemTranslationFields 只更新译文字段并保留条目持久事实"
 
 it("兼容读取旧压缩 asset bytes", async () => {
   const lg_path = project_path("legacy-asset.lg");
-  const db = new DatabaseSync(lg_path);
+  const db = new Database(lg_path);
   const compressed = ZstdTool.compress(Buffer.from("legacy"));
   db.exec(`
       CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);

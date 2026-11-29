@@ -80,7 +80,7 @@ describe("EpubRubyBlockTextMigration", () => {
   });
 
   it("正文扩展改变提取序号时仅转换旧 ruby 条目，保留同文件其它记录", async () => {
-    const zip = await read_zip_fixture(await create_epub_fixture("正文"));
+    const zip = read_zip_fixture(await create_epub_fixture("正文"));
     zip.set(
       "OPS/chapter.xhtml",
       "<html><body>新增正文<p>既有段落</p><p><ruby>漢<rt>かん</rt></ruby></p></body></html>",
@@ -115,7 +115,7 @@ describe("EpubRubyBlockTextMigration", () => {
     };
     const { database, migration, items } = create_migration({
       items: [plain, ruby],
-      asset_content_by_path: { "book.epub": await write_zip(zip) },
+      asset_content_by_path: { "book.epub": write_zip(zip) },
     });
     for (const write of await migration.build_writes("demo.lg", items))
       write(database as unknown as ProjectDatabaseAccess);

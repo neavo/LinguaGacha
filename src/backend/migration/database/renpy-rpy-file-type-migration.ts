@@ -1,4 +1,4 @@
-import type { DatabaseSync } from "node:sqlite";
+import type { Database } from "node:sqlite";
 import { is_json_record } from "../../../domain/json";
 import { write_item_migration } from "./item-migration";
 
@@ -14,7 +14,7 @@ import { write_item_migration } from "./item-migration";
  * 不处理范围：
  * 历史字符串 `extra_field` 保留原值，由 `.rpy` 写回兼容入口恢复译文。
  */
-export function run_renpy_rpy_file_type_migration(db: DatabaseSync): void {
+export function run_renpy_rpy_file_type_migration(db: Database): void {
   // 改名后无法再查询旧类型，先保存路径以限定条目迁移范围。
   const paths = new Set(
     db

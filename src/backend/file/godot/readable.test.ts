@@ -1,5 +1,4 @@
 import { expect, it } from "vitest";
-import JSZip from "jszip";
 import {
   godot_reference_fixture,
   create_godot_fixture,
@@ -9,6 +8,7 @@ import { read_game_container } from "../shared/game/format";
 import { create_godot_adapter } from "./godot-format";
 import { read_godot_metadata } from "./item";
 import { read_godot_projections } from "./readable";
+import { write_zip } from "../../../test/zip-fixture";
 
 type Projection = {
   error?: string;
@@ -21,12 +21,10 @@ type Projection = {
 
 /** 夹具游戏加一个坏场景，按适配器与视图各自读取同一容器。 */
 async function read_fixture(engine: string, extra: ReadonlyMap<string, Buffer> = new Map()) {
-  const files = new Map([...create_godot_fixture(engine), ...extra]),
-    zip = new JSZip();
+  const files = new Map([...create_godot_fixture(engine), ...extra]);
   files.set("broken.scn", Buffer.from("RSRCbroken"));
-  for (const [name, content] of files) zip.file(name, content);
-  const { members } = await read_game_container(
-    await zip.generateAsync({ type: "uint8array" }),
+  const { members } = read_game_container(
+    write_zip(new Map<string, string | Uint8Array>(files)),
     "game.zip",
   );
   const outputs = new Map<string, Buffer>();

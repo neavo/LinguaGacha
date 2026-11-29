@@ -31,7 +31,7 @@ export function image_record_identities(book: ImageBook, records: readonly Image
 export class ImageFormat {
   /** 一次读取同时交付条目和已验证身份，替换流程复用这份解析结果。 */
   public async read(content: Uint8Array, file: string) {
-    const { book, records } = await read_image_package(content, file);
+    const { book, records } = read_image_package(content, file);
     const regions = select_image_regions(book);
     return {
       items: records.flatMap((record, row) => {
@@ -59,7 +59,7 @@ export class ImageFormat {
     items: readonly Item[],
     file: string,
   ): Promise<string> {
-    const { book, records } = await read_image_package(content, file, {
+    const { book, records } = read_image_package(content, file, {
       stored: true,
     });
     const byRow = index_message_items(records, items, file);

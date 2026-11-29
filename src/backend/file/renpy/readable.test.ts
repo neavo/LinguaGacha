@@ -83,7 +83,7 @@ it("可读视图按原行号还原脚本，字符串的视图行与原稿行分�
     undefined,
     await import_metadata(game, data, native),
   );
-  const { input } = await read_game_container(container, "demo.renpy", true);
+  const { input } = read_game_container(container, "demo.renpy", true);
   const outputs = new Map<string, string>();
   for await (const [name, bytes] of read_renpy_projections(input))
     outputs.set(name, Buffer.from(bytes).toString());

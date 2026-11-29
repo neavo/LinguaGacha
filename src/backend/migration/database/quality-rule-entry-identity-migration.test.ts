@@ -1,4 +1,4 @@
-import { DatabaseSync } from "node:sqlite";
+import { Database } from "node:sqlite";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -9,7 +9,7 @@ afterEach(() => vi.restoreAllMocks());
 
 describe("run_quality_rule_entry_identity_migration", () => {
   it("身份迁移从历史小数修订的整数基线推进", () => {
-    using db = new DatabaseSync(":memory:");
+    using db = new Database(":memory:");
     create_schema(db);
     write_meta(db, "quality_rule_revision.glossary", "1.8");
     write_rules(db, "glossary", [{ src: "用語", dst: "term" }]);
@@ -17,7 +17,7 @@ describe("run_quality_rule_entry_identity_migration", () => {
     expect(read_meta(db, "quality_rule_revision.glossary")).toBe(2);
   });
   it("预留已有身份、避开碰撞并保持迁移重放稳定", () => {
-    using db = new DatabaseSync(":memory:");
+    using db = new Database(":memory:");
     create_schema(db);
     const current_quality_revision = 7; // 未变化 kind 持有迁移前的 aggregate 最大值。
     write_meta(db, "quality_rule_revision.glossary", 4);
@@ -79,7 +79,7 @@ describe("run_quality_rule_entry_identity_migration", () => {
 });
 
 /** 建立迁移需要的最小真实 SQLite 结构。 */
-function create_schema(db: DatabaseSync): void {
+function create_schema(db: Database): void {
   db.exec(`
     CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
     CREATE TABLE rules (
@@ -91,7 +91,7 @@ function create_schema(db: DatabaseSync): void {
 }
 
 /** 按项目 JSON 存储格式写入 meta。 */
-function write_meta(db: DatabaseSync, key: string, value: unknown): void {
+function write_meta(db: Database, key: string, value: unknown): void {
   db.prepare("INSERT INTO meta (key, value) VALUES (?, ?)").run(
     key,
     JsonTool.stringifyStrict(value),
@@ -99,13 +99,13 @@ function write_meta(db: DatabaseSync, key: string, value: unknown): void {
 }
 
 /** 按项目 JSON 存储格式读取 meta。 */
-function read_meta(db: DatabaseSync, key: string): unknown {
+function read_meta(db: Database, key: string): unknown {
   const row = db.prepare("SELECT value FROM meta WHERE key = ?").get(key);
   return row === undefined ? null : JsonTool.parseStrict(String(row["value"]));
 }
 
 /** 为指定物理规则槽位写入测试条目。 */
-function write_rules(db: DatabaseSync, type: string, entries: unknown[]): void {
+function write_rules(db: Database, type: string, entries: unknown[]): void {
   db.prepare("INSERT INTO rules (type, data) VALUES (?, ?)").run(
     type,
     JsonTool.stringifyStrict(entries),
@@ -113,13 +113,13 @@ function write_rules(db: DatabaseSync, type: string, entries: unknown[]): void {
 }
 
 /** 读取夹具已插入的规则行，缺行直接暴露迁移异常。 */
-function read_rules(db: DatabaseSync, type: string): Array<Record<string, unknown>> {
+function read_rules(db: Database, type: string): Array<Record<string, unknown>> {
   const row = db.prepare("SELECT data FROM rules WHERE type = ?").get(type)!;
   return JsonTool.parseStrict<Array<Record<string, unknown>>>(String(row["data"]));
 }
 
 /** 读取完整规则行，用于证明重复执行不会继续改写持久事实。 */
-function read_rule_rows(db: DatabaseSync): Array<{ type: string; data: unknown }> {
+function read_rule_rows(db: Database): Array<{ type: string; data: unknown }> {
   return db
     .prepare("SELECT type, data FROM rules ORDER BY id")
     .all()
