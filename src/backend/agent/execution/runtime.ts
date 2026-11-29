@@ -14,8 +14,6 @@ import type { WorkspaceResource } from "../workspace/runtime/protocol";
 import { wait_for_operation } from "../wait-for-operation";
 import { WorkspaceResourceLeases } from "./resource-leases";
 
-const MODEL_ARIA2_SERVER_STAT_FILE = "models.server-stat";
-
 /** 本次执行的两路日志与时限，日志路径相对于工作区。 */
 export type AgentExecutionRequest = Readonly<{
   workspacePath: string; // 日志属于当前对话，Node 环境仍是共享工程。
@@ -75,7 +73,6 @@ export class AgentExecutionRuntime {
         | "get_agent_python_root_dir"
         | "get_agent_models_dir"
         | "get_agent_media_cache_dir"
-        | "get_aria2_cache_dir"
       >;
       proxyResolver: ProxyResolver;
     },
@@ -90,10 +87,6 @@ export class AgentExecutionRuntime {
     this.inference = Object.freeze({
       modelsDirectory: path.resolve(options.paths.get_agent_models_dir()),
       cacheDirectory: path.resolve(options.paths.get_agent_media_cache_dir()),
-      aria2ServerStatPath: path.resolve(
-        options.paths.get_aria2_cache_dir(),
-        MODEL_ARIA2_SERVER_STAT_FILE,
-      ),
       binDirectory: this.binDirectory,
       agentRuntimeDirectory: this.agentRuntimeDirectory,
     });

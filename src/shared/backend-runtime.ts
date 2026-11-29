@@ -9,7 +9,6 @@ export type BackendRuntimeReady = Readonly<{
   apiBaseUrl: string;
   appVersion: string; // 后端启动时读取的应用版本，随 ready 交付桌面窗口
   berserkerUpdateRootDir: string;
-  aria2CacheDirectory: string;
 }>;
 
 /** 所有控制请求和宿主回调共用的成功/失败信封。 */

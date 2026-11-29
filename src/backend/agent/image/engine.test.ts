@@ -53,7 +53,6 @@ beforeEach(async () => {
   bind_inference({
     modelsDirectory: "/models",
     cacheDirectory: "/cache",
-    aria2ServerStatPath: "/cache/aria2/models.server-stat",
     binDirectory: "/bin",
     agentRuntimeDirectory: "/agent-runtime",
   });

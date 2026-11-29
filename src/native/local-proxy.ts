@@ -1,3 +1,4 @@
+import { once } from "node:events";
 import http, { type IncomingMessage } from "node:http";
 import https from "node:https";
 import net from "node:net";
@@ -6,6 +7,8 @@ import { pipeline } from "node:stream/promises";
 import { SocksClient } from "socks";
 import { ProxyDispatcher } from "./proxy-dispatcher";
 import { resolve_proxy_route, type ProxyResolver } from "./proxy-route";
+
+const UPSTREAM_CONNECT_TIMEOUT_MS = 10_000; // 子进程连上代理桥后，上游仍可能没有完成握手。
 
 /** 外部子进程只看到本次本机代理，不继承宿主可能冲突的代理与直连例外。 */
 export function apply_local_proxy_env(
@@ -97,14 +100,25 @@ export class LocalProxyServer {
   private async tunnel(request: IncomingMessage, socket: Duplex, head: Buffer): Promise<void> {
     const target = new URL(`https://${request.url}`);
     const disconnected = new AbortController();
+    const handshake = new AbortController();
     const on_disconnect = (): void => disconnected.abort(new Error("Proxy client disconnected."));
+    let timeout: ReturnType<typeof setTimeout> | undefined;
     // CONNECT 升级后的套接字保留半开语义：客户端发 FIN 先触发 end，连接销毁才触发 close。
     socket.once("end", on_disconnect);
     socket.once("close", on_disconnect);
     try {
-      const signal = AbortSignal.any([this.controller.signal, disconnected.signal]);
+      const signal = AbortSignal.any([
+        this.controller.signal,
+        disconnected.signal,
+        handshake.signal,
+      ]);
       const route = await resolve_proxy_route(this.resolver, target.href, signal);
       signal.throwIfAborted();
+      // TCP、代理 TLS 和代理协商共用一段时限，建立的隧道由所属操作关闭。
+      timeout = setTimeout(
+        () => handshake.abort(new Error(`Upstream CONNECT timed out: ${target.host}`)),
+        UPSTREAM_CONNECT_TIMEOUT_MS,
+      );
       const hostname = target.hostname.replace(/^\[|\]$/gu, "");
       const port = Number(target.port || 443);
       let upstream: Duplex;
@@ -159,7 +173,6 @@ export class LocalProxyServer {
         upstream = tunnel.socket;
         initial = tunnel.head;
       }
-      this.track(upstream);
       signal.throwIfAborted();
       socket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
       if (head.length) upstream.write(head);
@@ -170,6 +183,7 @@ export class LocalProxyServer {
       upstream.once("close", () => socket.destroy());
       upstream.pipe(socket).pipe(upstream);
     } finally {
+      clearTimeout(timeout);
       socket.removeListener("end", on_disconnect);
       socket.removeListener("close", on_disconnect);
     }
@@ -233,10 +247,7 @@ export class LocalProxyServer {
   private async connect(host: string, port: number, signal: AbortSignal): Promise<net.Socket> {
     const socket = net.createConnection({ host, port, signal });
     this.track(socket);
-    await new Promise<void>((resolve, reject) => {
-      socket.once("connect", resolve);
-      socket.once("error", reject);
-    });
+    await once(socket, "connect", { signal });
     return socket;
   }
 
@@ -255,6 +266,7 @@ export class LocalProxyServer {
     return this.closing;
   }
 
+  /** 等已登记的连接与仍在建立连接的操作收尾。 */
   private async close_once(): Promise<void> {
     const reason = new Error("Local proxy closed.");
     this.controller.abort(reason);

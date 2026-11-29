@@ -13,7 +13,6 @@ const mocks = vi.hoisted(() => {
   const ready: BackendRuntimeReady = {
     apiBaseUrl: "http://127.0.0.1:4567",
     berserkerUpdateRootDir: "E:/userdata/berserker",
-    aria2CacheDirectory: "E:/userdata/cache/aria2",
     appVersion: "1.2.3",
   };
   const backend_start = vi.fn(async () => ready);
@@ -214,7 +213,6 @@ describe("run_gui_entry", () => {
       {
         appRoot: process.cwd(),
         updateRootDir: "E:/userdata/berserker",
-        aria2CacheDirectory: "E:/userdata/cache/aria2",
         runtime: {
           fetch: expect.any(Function),
           resolveProxy: expect.any(Function),

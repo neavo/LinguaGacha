@@ -42,7 +42,6 @@ describe("AppPathService", () => {
     expect(service.get_agent_python_root_dir()).toBe(path.join(app_root, "userdata/python"));
     expect(service.get_agent_models_dir()).toBe(path.join(app_root, "userdata/models"));
     expect(service.get_agent_media_cache_dir()).toBe(path.join(app_root, "userdata/cache/media"));
-    expect(service.get_aria2_cache_dir()).toBe(path.join(app_root, "userdata/cache/aria2"));
     expect(service.get_agent_preparation_lock_path()).toBe(
       path.join(app_root, "userdata/node.lock"),
     );

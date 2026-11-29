@@ -124,9 +124,9 @@ Chromium 宿主通过临时文件交接字层，避免大块 PNG 进入工作区
 
 ### Windows 应用更新
 
-Electron main 统一负责双源发布检查、下载快照与更新包落盘。检查优先读取 R2 的 `latest.json`，响应失败或非法时顺序读取 GitHub Release 中同一份 `latest.json`；Windows 更新与模型准备复用共享的随包 `aria2c` 下载能力，更新下载经应用代理桥完成多源续传与 SHA-256 校验。renderer 只接收展示信息和进度，不持有下载地址或摘要。
+Electron main 优先读取 R2 的 `latest.json`，请求失败或清单无效时回退到 GitHub Release。下载地址与摘要由 main 的发布快照持有，renderer 只接收展示信息和进度。
 
-`aria2` 测速记录统一属于 `userdata/cache/aria2` 可重建缓存。模型与更新下载分别写入 `models.server-stat` 和 `updates.server-stat`，避免两个独立进程并发回写同一文件。
+Windows 更新和模型准备共用镜像探测与下载流程，两步都沿用应用代理规则。单次下载只用一个镜像，避免慢源持有最后的分片。换源可沿用断点，文件通过 SHA-256 校验后发布。
 
 更新按顺序执行：
 

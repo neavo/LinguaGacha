@@ -3,7 +3,6 @@ import { acquire_workspace_resource } from "../workspace/runtime/request-channel
 export type InferenceConfiguration = Readonly<{
   modelsDirectory: string; // 跨版本保留的模型目录。
   cacheDirectory: string; // 推理准备过程的可重建缓存。
-  aria2ServerStatPath: string; // 模型下载独占的镜像测速记录。
   binDirectory: string; // `aria2c` 所在的随包工具目录。
   agentRuntimeDirectory: string; // 图片与媒体推理 Worker 入口目录。
 }>;

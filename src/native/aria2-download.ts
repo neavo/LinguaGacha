@@ -3,26 +3,26 @@ import path from "node:path";
 
 import { default_native_fs } from "./native-fs";
 
-export type Aria2Spawn = typeof child_process.spawn;
+type MirrorFetch = (url: string, init?: RequestInit) => Promise<Response>;
 
-export type Aria2DownloadProgress = Readonly<{
+type Aria2DownloadProgress = Readonly<{
   downloaded_bytes: number;
   total_bytes: number | null;
   progress_percent: number;
 }>;
 
-export type Aria2DownloadOptions = Readonly<{
+type Aria2DownloadOptions = Readonly<{
   target_path: string;
-  temporary_path?: string;
+  temporary_name?: string; // 断点留在目标目录，校验通过后可原子发布。
   urls: readonly string[];
-  sha256?: string | null;
-  server_stat_path: string;
-  executable_path?: string;
+  sha256: string;
+  fetch?: MirrorFetch;
+  executable_path: string;
   env?: NodeJS.ProcessEnv;
   signal?: AbortSignal;
   on_progress?: (progress: Aria2DownloadProgress) => void;
   on_output?: (stream: "stdout" | "stderr", chunk: Buffer) => void;
-  spawn?: Aria2Spawn;
+  spawn?: typeof child_process.spawn;
 }>;
 
 const ARIA2_OPTIONS = Object.freeze([
@@ -31,17 +31,14 @@ const ARIA2_OPTIONS = Object.freeze([
   "--auto-file-renaming=false",
   "--allow-overwrite=true",
   "--file-allocation=none",
-  "--check-integrity=true",
-  "--uri-selector=adaptive",
-  "--split=8",
+  "--split=4",
   "--max-connection-per-server=4",
   "--min-split-size=4M",
   "--connect-timeout=5",
   "--timeout=15",
   "--lowest-speed-limit=32K",
-  "--max-tries=5",
+  "--max-tries=2",
   "--retry-wait=1",
-  "--server-stat-timeout=86400",
   "--human-readable=false",
   "--summary-interval=1",
   "--show-console-readout=true",
@@ -50,6 +47,8 @@ const ARIA2_OPTIONS = Object.freeze([
   "--enable-color=false",
 ]);
 const ARIA2_CHECKSUM_FAILED = 32;
+const MIRROR_PROBE_BYTES = 256 * 1024; // 选源同时考虑建连和首段下行速度。
+const MIRROR_PROBE_TIMEOUT_MS = 5_000; // 限制选源给下载增加的等待。
 const OUTPUT_TAIL_LENGTH = 16 * 1024;
 const ARIA2_PROGRESS = /(\d+)B\/(\d+)B\(\d+%\)/u;
 
@@ -62,97 +61,121 @@ export function resolve_aria2_executable(bin_directory: string): string {
 }
 
 /**
- * 以同一任务编排多个镜像，校验失败时逐源重试；只有成功结果才发布到目标路径。
- * 普通网络失败保留断点文件，摘要失败清理已确认错误的内容。
+ * 优先从当前网络下最先读完探针的镜像下载。
+ * 网络失败时换源续传，只有摘要校验通过的文件才能发布。
  */
 export async function download_with_aria2(options: Aria2DownloadOptions): Promise<void> {
   if (options.urls.length === 0) throw new Error("aria2 download requires at least one URL.");
   options.signal?.throwIfAborted();
 
-  const temporary_path = options.temporary_path ?? `${options.target_path}.part`;
-  await Promise.all([
-    default_native_fs.make_dir_async(path.dirname(options.target_path)),
-    default_native_fs.make_dir_async(path.dirname(temporary_path)),
-  ]);
-  if (!default_native_fs.exists(options.server_stat_path))
-    await default_native_fs.write_file(options.server_stat_path, "");
-
-  const run = (urls: readonly string[]): Promise<void> => run_aria2(options, temporary_path, urls);
-  try {
-    await run(options.urls);
-  } catch (error) {
-    if (!(error instanceof Aria2ChecksumError)) throw error;
+  const directory = path.dirname(options.target_path);
+  const temporary_path = path.join(
+    directory,
+    options.temporary_name ?? `${path.basename(options.target_path)}.part`,
+  );
+  await default_native_fs.make_dir_async(directory);
+  const urls = await order_mirror_urls(
+    options.urls,
+    options.fetch ?? globalThis.fetch,
+    options.signal,
+  );
+  let failure: unknown;
+  next_mirror: for (const url of urls) {
     options.signal?.throwIfAborted();
-    if (options.urls.length <= 1) {
-      remove_download_parts(temporary_path);
-      throw error;
-    }
-
-    let failure: unknown = error;
-    for (const url of options.urls) {
-      options.signal?.throwIfAborted();
-      remove_download_parts(temporary_path);
+    let resumed = default_native_fs.exists(temporary_path);
+    for (;;) {
       try {
-        await run([url]);
-        failure = undefined;
-        break;
-      } catch (retry_error) {
+        await run_aria2(options, temporary_path, url);
+      } catch (error) {
         options.signal?.throwIfAborted();
-        failure = retry_error;
+        failure = error;
+        if (!(error instanceof Aria2ChecksumError)) continue next_mirror;
+        remove_download_parts(temporary_path);
+        // 旧断点可能混入其它镜像的数据，当前镜像可从零再试一次。
+        if (!resumed) continue next_mirror;
+        resumed = false;
+        continue;
       }
-    }
-    if (failure !== undefined) {
-      remove_download_parts(temporary_path);
-      throw failure;
+      options.signal?.throwIfAborted();
+      default_native_fs.rename(temporary_path, options.target_path);
+      return;
     }
   }
-
-  options.signal?.throwIfAborted();
-  default_native_fs.rename(temporary_path, options.target_path);
+  throw failure;
 }
 
-/** 每次尝试使用独立输入文件；下载残件的生命周期由上层重试语义决定。 */
-async function run_aria2(
+/** 各镜像用同一次有界 GET 测量首段读取耗时，探测失败时由 aria2 按原序尝试。 */
+async function order_mirror_urls(
+  urls: readonly string[],
+  fetch_fn: MirrorFetch,
+  signal?: AbortSignal,
+): Promise<readonly string[]> {
+  if (urls.length === 1) return urls;
+  signal?.throwIfAborted();
+  const race = new AbortController();
+  const signals = [race.signal, AbortSignal.timeout(MIRROR_PROBE_TIMEOUT_MS)];
+  if (signal !== undefined) signals.push(signal);
+  const probe_signal = AbortSignal.any(signals);
+  const winner = await Promise.any(urls.map((url) => probe_mirror(url, fetch_fn, probe_signal)))
+    .catch(() => undefined) // 探针只决定顺序，下载错误由 aria2 报告。
+    .finally(() => race.abort());
+  return winner === undefined ? urls : [winner, ...urls.filter((url) => url !== winner)];
+}
+
+/** 镜像可能忽略 Range，读满首段后立即取消，避免探针继续下载整包。 */
+async function probe_mirror(
+  url: string,
+  fetch_fn: MirrorFetch,
+  signal: AbortSignal,
+): Promise<string> {
+  const response = await fetch_fn(url, {
+    cache: "no-store",
+    headers: { Range: `bytes=0-${MIRROR_PROBE_BYTES - 1}` },
+    signal,
+  });
+  if (!response.ok || response.body === null) {
+    void response.body?.cancel().catch(() => undefined);
+    throw new Error(`Mirror probe returned no usable response: ${response.status}`);
+  }
+
+  const reader = response.body.getReader();
+  try {
+    let received = 0;
+    while (received < MIRROR_PROBE_BYTES) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      received += value.byteLength;
+    }
+    if (received === 0) throw new Error("Mirror probe returned an empty body.");
+    return url;
+  } finally {
+    // 取消可能与流关闭或信号中止竞争，无需等待取消完成才选出胜者。
+    void reader.cancel().catch(() => undefined);
+  }
+}
+
+/** 单镜像直接传给 aria2，由它检查摘要并在进程退出后交回断点文件。 */
+function run_aria2(
   options: Aria2DownloadOptions,
   temporary_path: string,
-  urls: readonly string[],
-): Promise<void> {
-  const input_path = `${temporary_path}.input`;
-  const checksum = options.sha256 ? `  checksum=sha-256=${options.sha256}\n` : "";
-  await default_native_fs.write_file(
-    input_path,
-    `${urls.join("\t")}\n  dir=${path.dirname(temporary_path)}\n  out=${path.basename(temporary_path)}\n${checksum}`,
-  );
-
-  try {
-    options.signal?.throwIfAborted();
-    await spawn_aria2(options, input_path, urls);
-  } finally {
-    default_native_fs.unlink(input_path, { force: true });
-  }
-}
-
-/** 统一处理输出转发、进度解析、取消和退出码映射。 */
-function spawn_aria2(
-  options: Aria2DownloadOptions,
-  input_path: string,
-  urls: readonly string[],
+  url: string,
 ): Promise<void> {
   return new Promise<void>((resolve, reject) => {
     let output_tail = "";
     let progress_buffer = "";
-    let settled = false;
+    let process_error: Error | undefined;
     const child = (options.spawn ?? child_process.spawn)(
-      options.executable_path ?? "aria2c",
+      options.executable_path,
       [
         ...ARIA2_OPTIONS,
-        `--server-stat-if=${options.server_stat_path}`,
-        `--server-stat-of=${options.server_stat_path}`,
-        `--input-file=${input_path}`,
+        `--dir=${path.dirname(temporary_path)}`,
+        `--out=${path.basename(temporary_path)}`,
+        `--checksum=sha-256=${options.sha256}`,
+        "--",
+        url,
       ],
       {
         env: options.env,
-        shell: false,
         windowsHide: true,
         stdio: ["ignore", "pipe", "pipe"],
       },
@@ -160,9 +183,10 @@ function spawn_aria2(
 
     const append_output = (stream: "stdout" | "stderr", chunk: Buffer): void => {
       options.on_output?.(stream, chunk);
-      output_tail = (output_tail + chunk.toString("utf8")).slice(-OUTPUT_TAIL_LENGTH);
-      if (stream !== "stdout") return;
-      progress_buffer += chunk.toString("utf8");
+      const output = chunk.toString("utf8");
+      output_tail = (output_tail + output).slice(-OUTPUT_TAIL_LENGTH);
+      if (stream !== "stdout" || options.on_progress === undefined) return;
+      progress_buffer += output;
       const lines = progress_buffer.split(/[\r\n]/u);
       progress_buffer = lines.pop() ?? "";
       for (const line of lines) report_progress(line, options.on_progress);
@@ -174,28 +198,27 @@ function spawn_aria2(
       child.kill();
     };
     options.signal?.addEventListener("abort", on_abort, { once: true });
-    const finish = (error?: unknown): void => {
-      if (settled) return;
-      settled = true;
-      options.signal?.removeEventListener("abort", on_abort);
-      if (error === undefined) resolve();
-      else reject(error);
-    };
-    child.once("error", (cause) => finish(new Error("aria2c could not start.", { cause })));
+    // 等 close 确认输出管道已关闭，再换源或交付取消。
+    child.on("error", (error) => {
+      process_error = error;
+    });
     child.once("close", (exit_code) => {
+      options.signal?.removeEventListener("abort", on_abort);
       report_progress(progress_buffer, options.on_progress);
-      if (options.signal?.aborted) finish(options.signal.reason);
-      else if (exit_code === 0) finish();
+      if (options.signal?.aborted) reject(options.signal.reason);
+      else if (process_error !== undefined)
+        reject(new Error("aria2c process failed.", { cause: process_error }));
+      else if (exit_code === 0) resolve();
       else if (exit_code === ARIA2_CHECKSUM_FAILED)
-        finish(
+        reject(
           new Aria2ChecksumError(
-            `Checksum mismatch for ${path.basename(options.target_path)}: ${urls.join(" | ")}`,
+            `Checksum mismatch for ${path.basename(options.target_path)}: ${url}`,
           ),
         );
       else
-        finish(
+        reject(
           new Error(
-            `Download of ${path.basename(options.target_path)} failed (aria2 ${String(exit_code)}): ${urls.join(" | ")}\n${output_tail}`,
+            `Download of ${path.basename(options.target_path)} failed (aria2 ${String(exit_code)}): ${url}\n${output_tail}`,
           ),
         );
     });

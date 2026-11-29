@@ -1,3 +1,4 @@
+import { once } from "node:events";
 import http from "node:http";
 import net from "node:net";
 import type { Duplex } from "node:stream";
@@ -175,6 +176,40 @@ it("CONNECT 支持回环直连、HTTP 上游认证和取消中的隧道关闭", 
   } catch (error) {
     await local.close();
     throw error;
+  }
+});
+
+it("上游 CONNECT 握手超时会关闭连接，已建立的隧道继续传输", async () => {
+  const stalled = Promise.withResolvers<Duplex>();
+  const upstream = http.createServer();
+  upstream.on("connect", (request, socket) => {
+    if (request.url === "stalled.example:443") {
+      stalled.resolve(socket);
+      socket.once("end", () => socket.end());
+      socket.resume();
+      return;
+    }
+    socket.write("HTTP/1.1 200 OK\r\n\r\n");
+    socket.pipe(socket);
+  });
+  const port = await listen(upstream);
+  const local = await proxy(async () => `PROXY 127.0.0.1:${port}`);
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    const failed = expect(tunnel(local, "stalled.example:443")).rejects.toThrow();
+    const closed = once(await stalled.promise, "close");
+    const socket = await tunnel(local, "ready.example:443");
+    await vi.runOnlyPendingTimersAsync();
+    await failed;
+    await closed;
+
+    const reply = once(socket, "data");
+    socket.write("still connected");
+    const [data] = await reply;
+    expect(String(data)).toBe("still connected");
+    socket.destroy();
+  } finally {
+    vi.useRealTimers();
   }
 });
 
