@@ -35,7 +35,7 @@ function build_migration_readme(is_trans: boolean, file_type: string): string {
   if (is_trans) {
     return `# 旧版 Translator++ 迁移包
 
-适用技能：\`generic-package\`
+适用技能：\`translatorpp\`、\`generic-package\`
 
 - 底稿成员：\`source.trans\`（原资产类型：\`${file_type}\`）。
 - 条目定位：\`items.json\` 按新行号顺序存储，\`trans_ref\` 对应 \`project.files[file_key].data[row_index]\`；\`trans_ref\` 为 \`null\` 时结合 \`tag\`、\`legacy_row\` 与底稿复核。

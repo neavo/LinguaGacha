@@ -105,7 +105,13 @@ it("迁移保留条目和原稿，避让其他迁移包及游戏输出目录", a
       [
         game,
         "source.trans",
-        ["`generic-package`", "`source.trans`", "`trans_ref`", "`project.indexTranslation`"],
+        [
+          "`translatorpp`",
+          "`generic-package`",
+          "`source.trans`",
+          "`trans_ref`",
+          "`project.indexTranslation`",
+        ],
         [
           {
             message: "原文",
