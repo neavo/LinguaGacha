@@ -1,15 +1,10 @@
 .agent-page {
   /* 工作区拥有外边界；页面根节点只管理尺寸、滚动和页内节奏。 */
-  /* 输入区是宽度基准；信息流在其内侧固定收窄 24px/侧，滚动条落在右缘内侧与输入框对齐。 */
-  --agent-composer-max-width: 1120px;
+  /* 输入区与信息流共用阅读栏基准，正文在其内侧各收窄 24px；滚动视口满宽使滚动条贴齐窗口右缘。 */
   --agent-decision-max-width: 720px;
   --agent-stream-width-offset: 48px;
-  --agent-scrollbar-width: 9px;
   --agent-operation-surface-border-width: 1px;
   --agent-composer-padding-inline-end: 6px;
-  --agent-stream-max-width: calc(
-    var(--agent-composer-max-width) - var(--agent-stream-width-offset)
-  );
 
   position: relative;
   box-sizing: border-box;
@@ -20,28 +15,24 @@
   flex: 1;
   flex-direction: column;
   gap: 0;
-  /* 宽态展开右侧功能卡片时，仅用超过输入区满宽后的富余空间补齐左侧对称留白，使对话与输入器保持工作区居中。 */
-  padding-right: var(--workspace-tools-inset, 0px);
-  padding-left: clamp(
-    0px,
-    calc(100% - var(--agent-composer-max-width) - 32px - var(--workspace-tools-inset, 0px)),
-    var(--workspace-tools-inset, 0px)
-  );
-  transition: var(--workspace-tools-inset-transition, none);
   overflow: hidden;
 }
 
 .agent-page__conversation {
+  box-sizing: border-box;
   display: flex;
-  width: min(calc(100% - 32px), var(--agent-composer-max-width));
-  margin: 0 auto;
+  width: 100%;
   min-height: 0;
   flex: 1;
   flex-direction: column;
+  /* 右侧 16px 页边距由满宽纵向滚动条槽直接承接，只需再避让停靠卡片轨。 */
+  padding-right: var(--workspace-tools-inset, 0px);
+  padding-left: var(--agent-reading-pad-left);
   overflow-y: auto;
   /* 阅读态交给浏览器被动锚定；跟随态由 Hook 显式归底。 */
   overflow-anchor: auto;
   scrollbar-gutter: stable;
+  transition: var(--workspace-tools-inset-transition, none);
 }
 
 .agent-page__conversation[data-following="true"] {
@@ -50,7 +41,9 @@
 
 .agent-page__conversation-content {
   display: flex;
+  width: min(100%, var(--agent-reading-max-width));
   min-height: 100%;
+  margin: 0 auto;
   flex: 0 0 auto;
   flex-direction: column;
 }
@@ -179,9 +172,7 @@
   display: flex;
   width: 100%;
   flex-direction: column;
-  /* 右侧扣除 9px 滚动条槽，使正文两侧相对 1120px 输入区严格各缩进 24px。 */
-  padding: 24px calc(var(--agent-stream-width-offset) / 2 - var(--agent-scrollbar-width)) 16px
-    calc(var(--agent-stream-width-offset) / 2);
+  padding: 24px calc(var(--agent-stream-width-offset) / 2) 16px;
 }
 
 .agent-page__messages > * + * {
@@ -823,7 +814,9 @@
   flex: 0 0 auto;
   flex-direction: column;
   justify-content: flex-end;
-  padding: var(--ui-page-gap) 0 var(--ui-page-pad-bottom);
+  padding: var(--ui-page-gap) var(--agent-reading-pad-right) var(--ui-page-pad-bottom)
+    var(--agent-reading-pad-left);
+  transition: var(--workspace-tools-inset-transition, none);
 }
 
 .agent-page__bottom-region[data-transitioning] {
@@ -831,13 +824,13 @@
 }
 
 .agent-page__input-area {
-  width: min(calc(100% - 32px), var(--agent-composer-max-width));
+  width: min(100%, var(--agent-reading-max-width));
   flex: 0 0 auto;
   margin: 0 auto;
 }
 
 .agent-page__bottom-region[data-decision="true"] .agent-page__input-area {
-  width: min(calc(100% - 32px), var(--agent-decision-max-width));
+  width: min(100%, var(--agent-decision-max-width));
 }
 
 .agent-page__status-zone {
@@ -1822,7 +1815,7 @@ button.agent-mention-token {
   position: absolute;
   /* 锚定整页稳定高度，不随底部消息队列、进度条或输入框增高而跳动。 */
   top: max(120px, 40%);
-  /* 相对 .agent-page 的 padding-box 贴齐工作区左缘，不受宽态对称左内边距与过渡动画影响。 */
+  /* 贴齐工作区左缘，避开左侧栏拖拽热区且不随宽态阅读栏留白移动。 */
   left: 8px;
   z-index: 10;
   display: flex;
@@ -1962,7 +1955,8 @@ button.agent-mention-token {
     box-shadow: 0 0 0 3px color-mix(in srgb, var(--status-mark-color) 35%, transparent);
   }
 
-  .agent-page,
+  .agent-page__conversation,
+  .agent-page__bottom-region,
   .agent-thinking-entry__toggle::before,
   .agent-thinking-entry__toggle,
   .agent-thinking-entry__content,
