@@ -4,7 +4,6 @@
 
 - 设计意图从 [ARCHITECTURE](ARCHITECTURE.md) 进入对应专题。
 - 行动规则见 [AGENTS.md](../AGENTS.md)。
-- 测试设计与诊断方法见 [project-test](../.codex/skills/project-test/SKILL.md)。
 
 ## 🧭 定位实现
 
