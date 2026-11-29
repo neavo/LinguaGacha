@@ -1,7 +1,6 @@
 import { GameDirectoryOperations } from "../shared/game/game-directory-operations";
 import { GameFormat } from "../shared/game/format";
 import { NativeFs } from "../../../native/native-fs";
-import JSZip from "jszip";
 import { create_item } from "../../../domain/item";
 import { expect, it, vi } from "vitest";
 import fs from "node:fs";
@@ -20,6 +19,7 @@ import { decode, encode, field } from "./marshal";
 import { array, text, bytes } from "./value";
 import * as source from "./source";
 import { create_rpgmaker_rgss_adapter } from "./rpgmaker-format";
+import { write_zip } from "../../../test/zip-fixture";
 
 it.each([
   ["xp", ".rxdata"],
@@ -151,14 +151,15 @@ it.each([false, true])(
   "容器身份只解析一次，失败=%s 时保留成员诊断与未修改原稿",
   async (invalid) => {
     using temp = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-rgss-context-"));
-    const zip = new JSZip();
-    zip.file(
-      "Game.ini",
-      invalid ? "[Game]\nScripts=wrong.rxdata" : "[Game]\nScripts=Data/Scripts.rvdata2",
-    );
     const original = encode(o("RPG::System", { "@currency_unit": s("gold") }));
-    for (const name of ["System", "Map001", "Scripts"]) zip.file(`Data/${name}.rvdata2`, original);
-    const content = await zip.generateAsync({ type: "uint8array" });
+    const files = new Map<string, string | Uint8Array>([
+      [
+        "Game.ini",
+        invalid ? "[Game]\nScripts=wrong.rxdata" : "[Game]\nScripts=Data/Scripts.rvdata2",
+      ],
+    ]);
+    for (const name of ["System", "Map001", "Scripts"]) files.set(`Data/${name}.rvdata2`, original);
+    const content = write_zip(files);
     const read = vi.spyOn(source, "read_rgss_game");
     try {
       const format = new GameFormat(
@@ -188,11 +189,13 @@ it.each([false, true])(
         fs.readFileSync(path.join(temp.path, "game/Data/System.rvdata2")).equals(original),
       ).toBe(true);
       if (invalid) {
-        const valid = new JSZip();
-        valid.file("Game.ini", "[Game]\nScripts=Data/Scripts.rvdata2");
-        valid.file("Data/System.rvdata2", original);
         const result = await format.read_from_stream(
-          await valid.generateAsync({ type: "uint8array" }),
+          write_zip(
+            new Map<string, string | Uint8Array>([
+              ["Game.ini", "[Game]\nScripts=Data/Scripts.rvdata2"],
+              ["Data/System.rvdata2", original],
+            ]),
+          ),
           "game.zip",
         );
         read.mockClear();

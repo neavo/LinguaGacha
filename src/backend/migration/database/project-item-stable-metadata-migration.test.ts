@@ -1,4 +1,4 @@
-import { DatabaseSync } from "node:sqlite";
+import { Database } from "node:sqlite";
 
 import { describe, expect, it } from "vitest";
 
@@ -7,7 +7,7 @@ import { run_project_item_stable_metadata_migration } from "./project-item-stabl
 
 describe("run_project_item_stable_metadata_migration", () => {
   it("把旧 item payload 写回当前稳定字段和值域", () => {
-    using db = new DatabaseSync(":memory:");
+    using db = new Database(":memory:");
     db.exec(`
       CREATE TABLE items (id INTEGER PRIMARY KEY AUTOINCREMENT, data TEXT NOT NULL);
       INSERT INTO items (data) VALUES ('{"src":"@12 A","status":"PROCESSED_IN_PAST","file_type":"XLSX","row_number":"7"}');

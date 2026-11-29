@@ -1,4 +1,4 @@
-import type { DatabaseSync } from "node:sqlite";
+import type { Database } from "node:sqlite";
 
 import { read_json_record } from "../../../domain/json";
 import { JsonTool } from "../../../shared/utils/json-tool";
@@ -86,7 +86,7 @@ export class TransItemMetadataAssetIndex {
  * 缺失或损坏资产、原文已变和定位不符时保留原定位事实。
  * 导出入口负责报告缺失引用。
  */
-export function run_trans_item_metadata_migration(db: DatabaseSync): void {
+export function run_trans_item_metadata_migration(db: Database): void {
   const asset_index = build_trans_item_metadata_asset_index(db);
   write_item_migration(db, (item) => {
     const file_type = typeof item["file_type"] === "string" ? item["file_type"] : "NONE";
@@ -97,7 +97,7 @@ export function run_trans_item_metadata_migration(db: DatabaseSync): void {
 /**
  * 按 asset 稳定顺序构建 TRANS 行索引。单个损坏资源不阻塞其它文件迁移。
  */
-function build_trans_item_metadata_asset_index(db: DatabaseSync): TransItemMetadataAssetIndex {
+function build_trans_item_metadata_asset_index(db: Database): TransItemMetadataAssetIndex {
   const refs_by_asset_path = new Map<string, TransAssetRowReference[]>();
   const rows = db
     .prepare(
@@ -107,7 +107,9 @@ function build_trans_item_metadata_asset_index(db: DatabaseSync): TransItemMetad
   for (const row of rows) {
     const asset_path = row_text(row, "path");
     try {
-      const original = ZstdTool.decompress(bytes_from_blob(row["data"]));
+      const data = row["data"];
+      if (!(data instanceof Uint8Array)) throw new TypeError("SQLite BLOB is not a byte array.");
+      const original = ZstdTool.decompress(data);
       refs_by_asset_path.set(asset_path, read_asset_row_refs(original));
     } catch {
       // 单个损坏 asset 不阻塞工程打开。对应旧 item 会保持缺失 trans_ref 并在导出时暴露明确错误
@@ -219,17 +221,4 @@ function has_valid_trans_ref(value: unknown): boolean {
  */
 function non_negative_index(value: unknown, fallback: number): number {
   return typeof value === "number" && Number.isInteger(value) && value >= 0 ? value : fallback;
-}
-
-/**
- * node:sqlite BLOB 在不同运行时可能是 Buffer 或 Uint8Array，统一转 Buffer 给 Zstd。
- */
-function bytes_from_blob(value: unknown): Buffer {
-  if (Buffer.isBuffer(value)) {
-    return value;
-  }
-  if (value instanceof Uint8Array) {
-    return Buffer.from(value);
-  }
-  return Buffer.alloc(0);
 }

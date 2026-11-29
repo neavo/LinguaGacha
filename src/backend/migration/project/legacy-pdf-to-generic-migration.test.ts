@@ -1,8 +1,8 @@
-import { DatabaseSync } from "node:sqlite";
+import { Database } from "node:sqlite";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import JSZip from "jszip";
+import { ZipBuffer } from "node:zlib";
 import { expect, it } from "vitest";
 import { ProjectDatabase } from "../../database/database-operations";
 import { ZstdTool } from "../../database/zstd-tool";
@@ -23,7 +23,7 @@ it("旧工程打开时封存 PDF 字节和历史页数据，清理旧表后重�
     notes: "已并入下一页",
   };
   {
-    using old = new DatabaseSync(project_path);
+    using old = new Database(project_path);
     old.exec(`
       CREATE TABLE assets (
         id INTEGER PRIMARY KEY AUTOINCREMENT, path TEXT NOT NULL UNIQUE, sort_order INTEGER NOT NULL,
@@ -68,21 +68,20 @@ it("旧工程打开时封存 PDF 字节和历史页数据，清理旧表后重�
       { path: "missing.pdf.generic", sort_order: 8, file_type: "GENERIC" },
     ]);
     const bytes = await database.read_asset_content(project_path, "book.pdf_2.generic");
-    const zip = await JSZip.loadAsync(bytes!);
-    expect(await zip.file("source.pdf")!.async("nodebuffer")).toEqual(source);
-    expect(await zip.file("items.json")!.async("string")).toBe("[]");
-    expect(JSON.parse(await zip.file("legacy-pdf.json")!.async("string"))).toEqual({
+    const zip = new ZipBuffer(bytes!);
+    expect(zip.get("source.pdf").contentSync()).toEqual(source);
+    expect(zip.get("items.json").contentSync().toString("utf8")).toBe("[]");
+    expect(JSON.parse(zip.get("legacy-pdf.json").contentSync().toString("utf8"))).toEqual({
       original_file_path: "book.pdf",
       digest: "old",
       pages: [page],
       raw_pages: [{ page: 2, data: "{broken" }],
     });
     const missing = await database.read_asset_content(project_path, "missing.pdf.generic");
-    const missing_zip = await JSZip.loadAsync(missing!);
-    expect(JSON.parse(await missing_zip.file("legacy-pdf.json")!.async("string"))).toMatchObject({
-      digest: null,
-      pages: [],
-    });
+    const missing_zip = new ZipBuffer(missing!);
+    expect(
+      JSON.parse(missing_zip.get("legacy-pdf.json").contentSync().toString("utf8")),
+    ).toMatchObject({ digest: null, pages: [] });
     expect(await database.get_all_meta(project_path)).not.toHaveProperty([
       "project_runtime_revision.pdf",
     ]);

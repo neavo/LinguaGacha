@@ -1,4 +1,4 @@
-import JSZip from "jszip";
+import { ZipBuffer } from "node:zlib";
 import { type Item, create_item } from "../../../domain/item";
 import { read_json_record, type JsonValue } from "../../../domain/json";
 import type { ProjectDatabase, ProjectDatabaseWrite } from "../../database/database-operations";
@@ -87,7 +87,7 @@ export class EpubRubyBlockTextMigration {
 
   /** 直接定位历史块，整份文件核验完成后才提交候选替换。 */
   private async merge_file_items(content: Uint8Array, old_items: Item[]): Promise<Item[] | null> {
-    const zip = await JSZip.loadAsync(content);
+    const zip = new ZipBuffer(content);
     const documents = new Map<string, ReturnType<EpubAst["parse_xhtml_or_html"]>>(); // 同文件的候选共用原稿解析结果。
     const matched = new Set<string>(); // 同一历史块只能继承一份译文。
     const merged: Item[] = [];
@@ -105,8 +105,8 @@ export class EpubRubyBlockTextMigration {
       if (matched.has(key)) return null;
       let root = documents.get(doc_path);
       if (root === undefined) {
-        const raw = await zip.file(doc_path)?.async("uint8array");
-        if (raw === undefined) return null;
+        if (!zip.has(doc_path)) return null;
+        const raw = zip.get(doc_path).contentSync();
         root = this.ast.parse_xhtml_or_html(raw);
         documents.set(doc_path, root);
       }

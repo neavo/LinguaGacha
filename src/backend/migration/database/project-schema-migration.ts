@@ -1,4 +1,4 @@
-import type { DatabaseSync } from "node:sqlite";
+import type { Database } from "node:sqlite";
 
 import { row_number, row_text } from "../migration-row";
 
@@ -13,7 +13,7 @@ import { row_number, row_text } from "../migration-row";
  * 不处理范围：
  * 本文件只补物理结构，不写业务版本标记。规则和 Item 的数据写回由后续独立 Case 处理。
  */
-export function run_project_schema_migration(db: DatabaseSync): void {
+export function run_project_schema_migration(db: Database): void {
   ensure_current_schema(db);
   ensure_asset_sort_order_column(db);
   const columns = db.prepare("PRAGMA table_info(assets)").all();
@@ -24,7 +24,7 @@ export function run_project_schema_migration(db: DatabaseSync): void {
 /**
  * 当前 `.lg` 所有表和索引集中幂等创建，避免物理结构规则散落到业务写入口。
  */
-function ensure_current_schema(db: DatabaseSync): void {
+function ensure_current_schema(db: Database): void {
   db.exec(`
       CREATE TABLE IF NOT EXISTS knowledge (
         path TEXT PRIMARY KEY,
@@ -64,7 +64,7 @@ function ensure_current_schema(db: DatabaseSync): void {
 /**
  * 旧 assets 表缺少 sort_order 时，用自增 id 顺序还原稳定导入顺序。
  */
-function ensure_asset_sort_order_column(db: DatabaseSync): void {
+function ensure_asset_sort_order_column(db: Database): void {
   const columns = db
     .prepare("PRAGMA table_info(assets)")
     .all()

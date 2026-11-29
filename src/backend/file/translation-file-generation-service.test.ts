@@ -323,7 +323,7 @@ describe("TranslationFileGenerationService", () => {
     const project_path = path.join(temp_dir, "mixed.lg");
     const records = [{ message: "こんにちは", locator: { offset: 2 } }];
     const content = Buffer.from(
-      await write_zip(
+      write_zip(
         new Map([
           ["items.json", JSON.stringify(records)],
           ["tools/run.mjs", "throw new Error('must not execute')"],
@@ -332,7 +332,7 @@ describe("TranslationFileGenerationService", () => {
     );
     const media_records = [{ ...records[0], start: 0, end: 2, kind: "dialogue" }];
     const media_content = Buffer.from(
-      await write_zip(
+      write_zip(
         new Map([
           [
             "media.json",
@@ -377,7 +377,7 @@ describe("TranslationFileGenerationService", () => {
           "data.generic": { content, file_type: "GENERIC" },
           "movie.media": { content: media_content, file_type: "MEDIA" },
           "empty.generic": {
-            content: Buffer.from(await write_zip(new Map([["items.json", "[]"]]))),
+            content: Buffer.from(write_zip(new Map([["items.json", "[]"]]))),
             file_type: "GENERIC",
           },
           "native.txt": { content: Buffer.from("原文"), file_type: "TXT" },
@@ -649,7 +649,7 @@ describe("TranslationFileGenerationService", () => {
     const patch = path.join(output, "game/custom/a.json");
     fs.mkdirSync(path.dirname(patch), { recursive: true });
     fs.writeFileSync(patch, "installed patch");
-    const content = Buffer.from(await write_zip(new Map([["data/System.json", "{}"]])));
+    const content = Buffer.from(write_zip(new Map([["data/System.json", "{}"]])));
     const service = new TranslationFileGenerationService(
       create_generation_gate(),
       { check_section_revisions: async () => {} },

@@ -33,7 +33,6 @@ import { read_agent_process_output } from "../../process-output";
 import type { AgentImageOptions } from "../../../../shared/agent-image";
 import { default_native_fs } from "../../../../native/native-fs";
 import { resolve_workspace_runtime_entry } from "../../../../native/workspace-runtime";
-import type { ProxyResolver } from "../../../../native/proxy-route";
 import type { AppPathService } from "../../../app/app-path-service";
 import type { PackageSource } from "../../package-source";
 import {
@@ -80,20 +79,17 @@ export class AgentWorkspaceRunError extends Error {
 /** 父进程拥有执行、取消与回收。Node 自身拥有程序及其异步任务的完成语义。 */
 export class AgentWorkspaceRunner {
   private readonly execution: AgentExecutionRuntime;
-  private readonly proxy_resolver: ProxyResolver; // 经宿主查询当前 Session，子进程共用同一代理策略。
   private readonly paths: Pick<
     AppPathService,
     "get_agent_user_skill_dir" | "get_agent_builtin_skill_dir"
   >;
 
-  /** 保存当前应用版本的启动资源与宿主代理端口。 */
+  /** 保存当前应用版本的共享执行环境与技能目录入口。 */
   public constructor(options: {
     execution: AgentExecutionRuntime;
-    proxyResolver: ProxyResolver;
     paths: Pick<AppPathService, "get_agent_user_skill_dir" | "get_agent_builtin_skill_dir">;
   }) {
     this.execution = options.execution;
-    this.proxy_resolver = options.proxyResolver;
     this.paths = options.paths;
   }
 
@@ -163,6 +159,7 @@ export class AgentWorkspaceRunner {
         // 保留工作材料与技能的逻辑入口，模块解析钩子同时匹配逻辑位置和真实位置。
         "--preserve-symlinks",
         "--preserve-symlinks-main",
+        "--disable-warning=ExperimentalWarning",
         "--import",
         pathToFileURL(bootstrap_path).href,
       ],
@@ -271,9 +268,6 @@ export class AgentWorkspaceRunner {
             return execute_doing_request(request, controller.signal, run_request.doing);
           if (request.kind === "emit_image")
             return await execute_image_request(request, controller.signal, run_request.emitImage);
-          if (request.kind === "resolve_proxy" && typeof request.url === "string") {
-            return this.proxy_resolver.resolveProxy(request.url, controller.signal);
-          }
           if (request.kind === "resolve_package_source") {
             if (!run_request.packageSource) throw new Error("Package source unavailable.");
             return run_request.packageSource(controller.signal);

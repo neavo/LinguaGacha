@@ -1,4 +1,4 @@
-import type { DatabaseSync } from "node:sqlite";
+import type { Database } from "node:sqlite";
 import { write_item_migration } from "./item-migration";
 
 /**
@@ -11,7 +11,7 @@ import { write_item_migration } from "./item-migration";
  * 不处理范围：
  * 非数组姓名和其它条目字段保留原值。
  */
-export function run_item_name_text_migration(db: DatabaseSync): void {
+export function run_item_name_text_migration(db: Database): void {
   write_item_migration(db, (data) => {
     let changed = false;
     for (const field of ["name_src", "name_dst"] as const) {

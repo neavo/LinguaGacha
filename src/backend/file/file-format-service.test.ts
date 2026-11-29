@@ -52,10 +52,8 @@ it.each(["script", "unselected"])("Ren’Py %s 读取失败按真实依赖保留
     );
   else expect(prepared.diagnostics).toEqual([]);
   fs.renameSync(root, path.join(temp.path, "offline"));
-  const { input } = await read_game_container(prepared.content, entry.rel_path, true);
-  const metadata = read_renpy_format_metadata(
-    await input.get(GAME_METADATA_MEMBER)!.async("uint8array"),
-  );
+  const { input } = read_game_container(prepared.content, entry.rel_path, true);
+  const metadata = read_renpy_format_metadata(input.get(GAME_METADATA_MEMBER)!.contentSync());
   const parsed = await service.parse_asset(entry.rel_path, prepared.content, "RENPY");
   expect(prepared.read).toEqual({ ok: true, result: parsed });
   expect(parsed.items.some((item) => read_renpy_metadata(item.extra_field).usage === "say")).toBe(
@@ -131,7 +129,7 @@ it.each(["member", "commit"])("Godot %s 失败仍归档可靠原稿，胜出资�
   );
   expect(prepared.directory_changed).toBe(false);
   expect(native.read_file(pack)).toEqual(original);
-  const container = await read_game_container(prepared.content, "game.godot");
+  const container = read_game_container(prepared.content, "game.godot");
   expect(container.members.has("project.binary")).toBe(true);
   expect(container.members.has("main.gdc")).toBe(failure === "commit");
 });
@@ -213,7 +211,7 @@ describe("FileFormatService", () => {
       { target_language: "ZH" },
       native,
     );
-    const bytes = await write_zip(new Map([["data/Actors.json", "[]"]]));
+    const bytes = write_zip(new Map([["data/Actors.json", "[]"]]));
     await expect(
       service.write_items([], {
         paths: { translated_path: "out", bilingual_path: "bilingual" },
@@ -469,19 +467,19 @@ it("正式导入容器使用当前数据，不在游戏目录生成备份", asyn
   for (const [name, text] of files) native.write_file_sync(path.join(temp.path, name), text);
   const entry = (await service.collect_source_file_entries([temp.path]))[0]!;
   const asset = await service.prepare_source(entry);
-  const { members, game_files } = await read_game_container(asset.content, "game.zip");
-  const names = (await game_files!.async("string")).split("\n");
+  const { members, game_files } = read_game_container(asset.content, "game.zip");
+  const names = game_files!.contentSync().toString("utf8").split("\n");
   expect(names).toContain("www/img/a.png");
   expect(names).not.toContain("www/img/a.png_");
-  expect(await members.get("www/data/System.json")!.async("string")).toContain(
+  expect(members.get("www/data/System.json")!.contentSync().toString("utf8")).toContain(
     '"hasEncryptedImages":false',
   );
   expect([...members.keys()].some((name) => name.includes("fonts/"))).toBe(false);
   native.write_file_sync(path.join(temp.path, "www/data/System.json"), '{"gameTitle":"changed"}');
   const changed = await service.prepare_source(entry);
   expect(fs.existsSync(path.join(temp.path, "backup_lg"))).toBe(false);
-  const current = await read_game_container(changed.content, "game.zip");
-  expect(await current.members.get("www/data/System.json")!.async("string")).toBe(
+  const current = read_game_container(changed.content, "game.zip");
+  expect(current.members.get("www/data/System.json")!.contentSync().toString("utf8")).toBe(
     '{"gameTitle":"changed"}',
   );
 });
@@ -621,7 +619,7 @@ it.each([false, true])("视频资产只输出写回输入，空记录=%s", async
   using temp = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-video-export-"));
   const service = create_service();
   const records = empty ? [] : [{ message: "原文", start: 0, end: 2, kind: "dialogue" }];
-  const content = await write_zip(
+  const content = write_zip(
     new Map([
       [
         "media.json",

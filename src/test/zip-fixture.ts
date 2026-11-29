@@ -1,15 +1,15 @@
 import assert from "node:assert/strict";
-import JSZip from "jszip";
+import { ZipBuffer } from "node:zlib";
 import { write_zip, type ZipContents } from "../backend/file/epub/epub-zip";
 
 export { write_zip };
 
 /** 测试编辑夹具使用普通 Map，生产读取仍按需解压。 */
-export async function read_zip_fixture(bytes: Uint8Array): Promise<ZipContents> {
-  const archive = await JSZip.loadAsync(bytes);
+export function read_zip_fixture(bytes: Uint8Array): ZipContents {
+  const archive = new ZipBuffer(bytes);
   const files: ZipContents = new Map();
-  for (const entry of Object.values(archive.files))
-    if (!entry.dir) files.set(entry.name, await entry.async("uint8array"));
+  for (const entry of archive.values())
+    if (entry.isFile) files.set(entry.name, entry.contentSync());
   return files;
 }
 

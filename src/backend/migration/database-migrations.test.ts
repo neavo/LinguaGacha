@@ -1,4 +1,4 @@
-import { DatabaseSync } from "node:sqlite";
+import { Database } from "node:sqlite";
 import { zstdCompressSync } from "node:zlib";
 import { expect, it } from "vitest";
 import { JsonTool } from "../../shared/utils/json-tool";
@@ -9,13 +9,13 @@ import {
   PROJECT_DATABASE_APPLIED_WRITEBACK_MIGRATIONS_META_KEY,
 } from "./database-migrations";
 /** 按持久化 JSON 读取迁移完成标记。 */
-function read_meta(db: DatabaseSync, key: string): unknown {
+function read_meta(db: Database, key: string): unknown {
   const row = db.prepare("SELECT value FROM meta WHERE key = ?").get(key);
   return row === undefined ? null : JsonTool.parseStrict(String(row["value"]));
 }
 
 it("Ren’Py 条目写入失败回滚资产、全部条目和标记，保留前项并支持重试", () => {
-  using db = new DatabaseSync(":memory:");
+  using db = new Database(":memory:");
   run_project_database_migrations(db, "1.0.0", []);
   // 第二条更新失败，使第一条已执行的更新也必须随资产改名一起回滚。
   db.exec(`
@@ -74,7 +74,7 @@ it("Ren’Py 条目写入失败回滚资产、全部条目和标记，保留前�
 });
 
 it("早期迁移已完成的工程仍独立升级姓名字段", () => {
-  using db = new DatabaseSync(":memory:");
+  using db = new Database(":memory:");
   run_project_database_migrations(db, "1.0.0");
   const key = PROJECT_DATABASE_APPLIED_WRITEBACK_MIGRATIONS_META_KEY;
   const applied = read_meta(db, key) as string[];
@@ -98,7 +98,7 @@ it("早期迁移已完成的工程仍独立升级姓名字段", () => {
 });
 
 it("版本维护失败回滚本项数据和迁移标记，保留前项已提交事实", () => {
-  using db = new DatabaseSync(":memory:");
+  using db = new Database(":memory:");
   db.exec("CREATE TABLE records (name TEXT)");
   expect(() =>
     run_project_database_migrations(db, "2.0.0", [
@@ -127,7 +127,7 @@ it("版本维护失败回滚本项数据和迁移标记，保留前项已提交�
 });
 
 it("无数据迁移仍升级版本，结构事务失败时版本与结构一起回滚", () => {
-  using db = new DatabaseSync(":memory:");
+  using db = new Database(":memory:");
   run_project_database_migrations(db, "1.0.0", []);
   db.exec(`
     ALTER TABLE assets DROP COLUMN sort_order;
@@ -154,7 +154,7 @@ it("无数据迁移仍升级版本，结构事务失败时版本与结构一起�
 });
 
 it.each([false, true])("真实旧工程完整升级及早期步骤已完成：%s", (partial) => {
-  using db = new DatabaseSync(":memory:");
+  using db = new Database(":memory:");
   db.exec(`
     CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
     CREATE TABLE items (id INTEGER PRIMARY KEY, data TEXT NOT NULL);
@@ -282,7 +282,7 @@ it.each([false, true])("真实旧工程完整升级及早期步骤已完成：%s
 });
 
 it("空库完成迁移后新增的原生 Ren’Py 资产在重新打开时保留身份", () => {
-  using db = new DatabaseSync(":memory:");
+  using db = new Database(":memory:");
   run_project_database_migrations(db, "1.0.0");
   db.exec(
     "INSERT INTO assets (path, file_type, data, original_size, compressed_size) VALUES ('game.renpy', 'RENPY', X'', 0, 0)",

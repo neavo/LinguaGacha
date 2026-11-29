@@ -8,9 +8,9 @@ import { write_message_records } from "../shared/message-records";
 /** 通用包只解释记录结构，底稿和私有定位由产品 Agent 维护。 */
 export class GenericFormat {
   /** 完整验证后才建立条目，坏记录不能被过滤后改变后续坐标。 */
-  private async read_records(content: Uint8Array, file: string): Promise<GenericItems> {
+  private read_records(content: Uint8Array, file: string): GenericItems {
     try {
-      return read_generic_items(await read_package_items(await read_zip_members(content, file)));
+      return read_generic_items(read_package_items(read_zip_members(content, file)));
     } catch (cause) {
       throw new AppError("file.invalid_structure", { cause, public_details: { file } });
     }
@@ -18,7 +18,7 @@ export class GenericFormat {
 
   /** 数组下标直接成为条目坐标，空正文也保留其位置。 */
   public async read_from_stream(content: Uint8Array, file: string): Promise<Item[]> {
-    return (await this.read_records(content, file)).map((record, row) =>
+    return this.read_records(content, file).map((record, row) =>
       create_item({
         src: record.message,
         name_src: record.name ?? null,
@@ -35,7 +35,7 @@ export class GenericFormat {
     items: readonly Item[],
     file: string,
   ): Promise<string> {
-    const records = await this.read_records(content, file);
+    const records = this.read_records(content, file);
     write_message_records(records, items, file);
     return JSON.stringify(records, null, 4);
   }

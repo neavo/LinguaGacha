@@ -307,7 +307,7 @@ async function validate_wolf_source(
       .map((name) => [
         name,
         {
-          async: async (): Promise<Uint8Array> => {
+          content: async (): Promise<Uint8Array> => {
             signal?.throwIfAborted();
             try {
               return fs.read_file(files.get(name)!);
@@ -331,7 +331,7 @@ async function validate_wolf_source(
   for (const [name, member] of members) {
     signal?.throwIfAborted();
     try {
-      await context.read(name, await member.async());
+      await context.read(name, await member.content());
     } catch (cause) {
       signal?.throwIfAborted();
       if (

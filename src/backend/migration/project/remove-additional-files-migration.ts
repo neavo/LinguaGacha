@@ -1,4 +1,4 @@
-import JSZip from "jszip";
+import { ZipBuffer } from "node:zlib";
 import { is_json_record } from "../../../domain/json";
 import { is_game_file_type } from "../../../shared/project/project-asset-paths";
 import { GAME_ENGINES } from "../../file/shared/game/engines";
@@ -30,12 +30,12 @@ export async function remove_additional_files_migration(
       try {
         const content = await context.database.read_asset_content(context.project_path, asset.path);
         if (content === null) continue;
-        const zip = await JSZip.loadAsync(content);
+        const zip = new ZipBuffer(content);
         // 只删清单明确登记的确切名称，避免目录删除连带移除未登记成员。
-        for (const name of names) delete zip.files[name];
-        const bytes = await zip.generateAsync({ type: "uint8array", compression: "STORE" });
+        for (const name of names) zip.delete(name);
+        const bytes = zip.toBufferSync();
         try {
-          await read_game_container(
+          read_game_container(
             bytes,
             asset.path,
             GAME_ENGINES[asset.file_type].create_adapter().has_metadata,

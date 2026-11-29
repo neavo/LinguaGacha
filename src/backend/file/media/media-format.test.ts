@@ -16,7 +16,7 @@ it("媒体包读取正式清单并保留记录私有字段", async () => {
   const records = [
     { message: "原文", start: 0, end: 2, kind: "dialogue", private_locator: { cue: 1 } },
   ];
-  const content = await write_zip(
+  const content = write_zip(
     new Map([
       ["media.json", JSON.stringify(manifest)],
       ["items.json", JSON.stringify(records)],
@@ -37,7 +37,7 @@ it("媒体包读取正式清单并保留记录私有字段", async () => {
 });
 
 it("媒体格式把清单错误归入文件结构错误", async () => {
-  const content = await write_zip(
+  const content = write_zip(
     new Map([
       ["media.json", JSON.stringify({ ...manifest, text: undefined })],
       ["items.json", "[]"],

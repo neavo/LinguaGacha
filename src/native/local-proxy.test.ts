@@ -189,7 +189,7 @@ it("SOCKS5 上游经公开客户端完成 CONNECT 并随操作关闭", async () 
         socket.write(chunk);
         return;
       }
-      buffer = Buffer.concat([buffer, chunk]);
+      buffer = Buffer.concat([buffer, Buffer.from(chunk)]);
       if (!greeted) {
         if (buffer.length < 2 || buffer.length < buffer[1]! + 2) return;
         buffer = buffer.subarray(buffer[1]! + 2);
@@ -212,4 +212,25 @@ it("SOCKS5 上游经公开客户端完成 CONNECT 并随操作关闭", async () 
   expect(await reply).toBe("socks upstream");
   expect(destinations).toEqual(["npm.example"]);
   socket.destroy();
+});
+
+it("客户端在代理选路期间断开时，立即中止宿主的路由等待", async () => {
+  const started = Promise.withResolvers<void>();
+  let route_signal: AbortSignal | undefined;
+  const local = await LocalProxyServer.start({
+    resolveProxy: async (_url, signal) => {
+      route_signal = signal;
+      started.resolve();
+      return await new Promise<string>((_resolve, reject) => {
+        signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+      });
+    },
+  });
+  cleanups.push(() => local.close());
+  const outgoing = http.request(local.url, { method: "CONNECT", path: "example.invalid:443" });
+  outgoing.on("error", () => {});
+  outgoing.end();
+  await started.promise;
+  outgoing.destroy();
+  await vi.waitFor(() => expect(route_signal?.aborted).toBe(true));
 });

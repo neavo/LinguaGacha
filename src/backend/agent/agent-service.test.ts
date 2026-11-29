@@ -1,5 +1,5 @@
 import { AgentDatabaseAccess } from "../database/agent-database-access";
-import { DatabaseSync } from "node:sqlite";
+import { Database } from "node:sqlite";
 import { NodeSqliteDatabase } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { SqliteStorage } from "@earendil-works/pi-durable/storage/sqlite";
 import { AgentChatStorage } from "../database/agent-chat-storage";
@@ -560,7 +560,7 @@ function wait_for_summary_release(signal: AbortSignal | undefined): Promise<Assi
 
 describe("AgentService", () => {
   const services: AgentService[] = [];
-  const databases: DatabaseSync[] = [];
+  const databases: Database[] = [];
 
   beforeEach(() => {
     fake_agent_state.batch_mode = false;
@@ -3396,7 +3396,7 @@ describe("AgentService", () => {
       open_agent_store: (project: string) => {
         let connection = connections.get(project);
         if (connection === undefined) {
-          const sqlite = new DatabaseSync(":memory:");
+          const sqlite = new Database(":memory:");
           sqlite.exec(
             "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT); CREATE TABLE agent_chats (id TEXT PRIMARY KEY, data TEXT)",
           );

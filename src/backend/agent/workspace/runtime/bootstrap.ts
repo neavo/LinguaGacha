@@ -5,7 +5,6 @@ import { bind_npm } from "../../npm/runtime";
 import { bind_inference } from "../../inference/runtime";
 import { install_workspace_module_resolution } from "./module-resolution";
 
-import { ProxyHttpClient } from "../../../network/proxy-http-client";
 import { create_agent_workspace_runtime_api } from "./api";
 import {
   AGENT_WORKSPACE_ENTRY_ENV,
@@ -20,7 +19,7 @@ delete process.env[AGENT_WORKSPACE_ENTRY_ENV];
 // --import 的顶层 await 保证宿主初始化完成后，Node 才开始执行真实程序入口。
 if (entry) await start_workspace_runtime();
 
-/** 等待宿主 start，再安装模块解析、宿主通道、代理与 `ws`。 */
+/** 等待宿主 start，再安装模块解析、宿主通道与 `ws`。 */
 async function start_workspace_runtime(): Promise<void> {
   const start = await new Promise<Extract<AgentWorkspaceRuntimeParentMessage, { type: "start" }>>(
     (resolve, reject) => {
@@ -45,17 +44,6 @@ async function start_workspace_runtime(): Promise<void> {
   process.on("message", (message: AgentWorkspaceRuntimeParentMessage) => {
     if (message.type === "response") request_channel.accept(message);
   });
-  const client = new ProxyHttpClient(
-    {
-      resolveProxy: async (url, signal) => {
-        const result = await request_channel.call({ kind: "resolve_proxy", url }, signal);
-        if (typeof result !== "string") throw new Error("Invalid proxy response.");
-        return result;
-      },
-    },
-    { redirects: "request" },
-  );
-  client.install_as_global_fetch();
   Object.defineProperty(globalThis, "ws", {
     value: create_agent_workspace_runtime_api({
       userSkillDirectory: start.userSkillDirectory,

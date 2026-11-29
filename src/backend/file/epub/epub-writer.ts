@@ -1,5 +1,5 @@
 import { read_translation_for_generation } from "../shared/translation-generation-text";
-import JSZip from "jszip";
+import { ZipBuffer } from "node:zlib";
 import render from "dom-serializer";
 import { Element, isTag, Text, type ChildNode } from "domhandler";
 import { write_zip, type ZipContents } from "./epub-zip";
@@ -126,30 +126,29 @@ export class EpubWriter {
       doc_items.sort((left, right) => left.row - right.row);
     }
 
-    const source_zip = await JSZip.loadAsync(original_epub_bytes);
+    const source_zip = new ZipBuffer(original_epub_bytes);
     const output_zip: ZipContents = new Map();
     // OPF 先写一次，只有实际写入的标题才用于后续 XHTML 同步。
     let opf_title_sync_pair: [string, string] | null = null;
-    for (const [name, file] of Object.entries(source_zip.files)) {
-      if (!name.toLowerCase().endsWith(".opf") || file.dir) continue;
+    for (const file of source_zip.values()) {
+      const name = file.name;
+      if (!name.toLowerCase().endsWith(".opf") || !file.isFile) continue;
       const pair = await this.write_opf_doc(
         output_zip,
         name,
-        await file.async("uint8array"),
+        file.contentSync(),
         by_doc.get(name) ?? [],
         bilingual,
       );
       opf_title_sync_pair ??= pair;
     }
 
-    for (const name of Object.keys(source_zip.files)) {
+    for (const entry of source_zip.values()) {
+      if (!entry.isFile) continue;
+      const name = entry.name;
       // OPF 已在前一轮写出，跳过解压和重复处理。
       if (name.toLowerCase().endsWith(".opf")) continue;
-      const file = (await source_zip.file(name)?.async("uint8array")) ?? null;
-      if (file === null) {
-        continue;
-      }
-      const raw = file;
+      const raw = entry.contentSync();
       const lower = name.toLowerCase();
       const is_html_document = this.ast.is_html_document_path(name);
 
@@ -531,14 +530,12 @@ export class EpubWriter {
       tag_group.set(item.tag, bucket);
     }
 
-    const source_zip = await JSZip.loadAsync(original_epub_bytes);
+    const source_zip = new ZipBuffer(original_epub_bytes);
     const output_zip: ZipContents = new Map();
-    for (const name of Object.keys(source_zip.files)) {
-      const file = (await source_zip.file(name)?.async("uint8array")) ?? null;
-      if (file === null) {
-        continue;
-      }
-      const raw = file;
+    for (const file of source_zip.values()) {
+      if (!file.isFile) continue;
+      const name = file.name;
+      const raw = file.contentSync();
       const lower = name.toLowerCase();
       if (lower.endsWith(".css")) {
         output_zip.set(name, this.sanitize_css(this.ast.decode_bytes(raw)));
@@ -825,7 +822,6 @@ export class EpubWriter {
    * EPUB 输出沿用 STORE 压缩，避免重压缩带来不必要的二进制差异
    */
   private async write_zip_file(zip_file: ZipContents, out_path: string): Promise<void> {
-    const content = await write_zip(zip_file);
-    await write_binary_file(out_path, content);
+    await write_binary_file(out_path, write_zip(zip_file));
   }
 }

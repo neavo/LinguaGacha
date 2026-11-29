@@ -12,7 +12,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { DatabaseSync } from "node:sqlite";
+import { Database } from "node:sqlite";
 import { ProjectDatabase } from "../database/database-operations";
 import type { MutableJsonRecord } from "../../domain/json";
 import { LogWriter } from "../log/log-manager";
@@ -277,7 +277,7 @@ describe("ProjectLifecycleService", () => {
     vi.spyOn(database, "transaction").mockImplementation((project, callback) =>
       transaction(project, (writer) => {
         const result = callback(writer);
-        vi.spyOn(DatabaseSync.prototype, "close").mockImplementationOnce(() => {
+        vi.spyOn(Database.prototype, "close").mockImplementationOnce(() => {
           throw failure;
         });
         return result;
@@ -737,7 +737,7 @@ describe("ProjectLifecycleService", () => {
         signal,
       );
       expect(result["source_operation"]).toEqual({ saved_assets: 1, directory_changes: [] });
-      const archive = await read_zip_fixture(
+      const archive = read_zip_fixture(
         (await database.read_asset_content(project_path, "game.rpgmaker"))!,
       );
       expect(zip_text(archive, "js/plugins/bad.js")).toEqual(fs.readFileSync(source, "utf8"));

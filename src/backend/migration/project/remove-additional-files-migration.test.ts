@@ -14,7 +14,7 @@ it("打开事务只删除登记成员，保留字节与译文，异常资产不�
   const project = path.join(temp.path, "old.lg");
   const database = new ProjectDatabase("1.0.0");
   const native = Buffer.from('{"text":"原文"}');
-  const mixed = await write_zip(
+  const mixed = write_zip(
     new Map<string, string | Uint8Array>([
       ["data/System.json", "{}"],
       ["data/Text.json", native],
@@ -23,7 +23,7 @@ it("打开事务只删除登记成员，保留字节与译文，异常资产不�
       ["game_files.reference.txt", "list"],
     ]),
   );
-  const empty = await write_zip(
+  const empty = write_zip(
     new Map([
       ["note.txt", "removed"],
       ["game_files.reference.txt", "list"],
@@ -66,10 +66,10 @@ it("打开事务只删除登记成员，保留字节与译文，异常资产不�
     ]);
     expect(await database.read_asset_content(project, "bad.rpgmaker")).toEqual(corrupt);
     const saved = (await database.read_asset_content(project, "game.rpgmaker"))!;
-    const members = await read_zip_fixture(saved);
+    const members = read_zip_fixture(saved);
     expect([...members.keys()]).not.toContain("custom/a.json");
-    expect(members.get("data/Text.json")).toEqual(new Uint8Array(native));
-    expect(members.get("custom/b.bin")).toEqual(new Uint8Array([255, 128, 0]));
+    expect(members.get("data/Text.json")).toEqual(Buffer.from(native));
+    expect(members.get("custom/b.bin")).toEqual(Buffer.from([255, 128, 0]));
     const format = new FileFormatService(new GameDirectoryOperations(), { target_language: "ZH" });
     const parsed = await format.parse_asset("game.rpgmaker", saved, "RPGMAKER_MV_MZ");
     await format.write_items(

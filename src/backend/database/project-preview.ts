@@ -1,10 +1,10 @@
-import type { DatabaseSync } from "node:sqlite";
+import type { Database } from "node:sqlite";
 import type { ProjectPreview } from "../../shared/project-preview";
 import { build_project_translation_stats } from "../../shared/project-translation-stats";
 import { JsonTool } from "../../shared/utils/json-tool";
 
 /** 只查询概览所需事实，旧状态仅在统计中解释，不触发结构或数据迁移。 */
-export function read_project_preview(db: DatabaseSync): ProjectPreview {
+export function read_project_preview(db: Database): ProjectPreview {
   const meta = Object.fromEntries(
     db
       .prepare("SELECT key, value FROM meta WHERE key IN ('created_at', 'updated_at')")

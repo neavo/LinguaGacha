@@ -1,9 +1,9 @@
-import { DatabaseSync } from "node:sqlite";
+import { Database } from "node:sqlite";
 import { expect, it } from "vitest";
 import { run_renpy_rpy_file_type_migration } from "./renpy-rpy-file-type-migration";
 
 it("只迁移旧 Ren’Py 资产及其对象元数据，保留译文、字符串和其他资产", () => {
-  using db = new DatabaseSync(":memory:");
+  using db = new Database(":memory:");
   db.exec(`
     CREATE TABLE assets (path TEXT PRIMARY KEY, file_type TEXT);
     CREATE TABLE items (id INTEGER PRIMARY KEY, data TEXT);

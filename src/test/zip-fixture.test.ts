@@ -16,7 +16,7 @@ it("ZIP 缺失成员报错并包含成员路径", () => {
 });
 
 it("EPUB 读取默认和指定成员，空成员成功、缺失成员失败", async () => {
-  const archive = await write_zip(
+  const archive = write_zip(
     new Map<string, string | Uint8Array>([
       ["OPS/chapter.xhtml", "默认正文"],
       ["OPS/other.xhtml", new TextEncoder().encode("指定正文")],

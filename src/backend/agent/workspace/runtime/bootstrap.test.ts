@@ -19,7 +19,7 @@ import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import JSZip from "jszip";
+import { createZipArchiveSync, ZipEntry } from "node:zlib";
 import { inject, afterAll, beforeAll, expect, it, onTestFinished, vi } from "vitest";
 import { AGENT_WORKSPACE_CONTRACT } from "../contract";
 import { AgentWorkspaceRunner, AgentWorkspaceRunError } from "./runner";
@@ -35,8 +35,9 @@ import { create_image_text_renderer } from "../../tools/render-image-text";
 import { default_native_fs } from "../../../../native/native-fs";
 import { image_fixture } from "../../../../test/image-fixture";
 
-const electron_path =
-  process.env.LINGUAGACHA_TEST_ELECTRON ?? (createRequire(import.meta.url)("electron") as string);
+const require = createRequire(import.meta.url);
+const electron_path = process.env.LINGUAGACHA_TEST_ELECTRON ?? (require("electron") as string);
+const electron_version = (require("electron/package.json") as { version: string }).version;
 const RUN_TIMEOUT_MS = 15_000; // 早于测试超时回收子进程，失败后目录清理也能完成
 const EXECUTION_TIMEOUT_MS = 60_000; // 晚于外部取消信号，测试失败沿取消路径收尾
 let root = "";
@@ -68,7 +69,6 @@ it("一个工作区的脚本等待期间，另一个工作区先完成；取消�
   const runner = new AgentWorkspaceRunner({
     paths: skill_paths,
     execution: create_execution_runtime(),
-    proxyResolver: { resolveProxy: async () => "DIRECT" },
   });
   const started = Promise.withResolvers<void>();
   const abort = new AbortController();
@@ -555,7 +555,7 @@ it.each(["user", "builtin"])(
   },
 );
 
-it("网页流、重定向与代理等待在真实子进程中工作", async () => {
+it("fetch、node:http、重定向与环境代理等待在真实子进程中工作", async () => {
   const server = createServer((request, response) => {
     if (request.url === "/redirect") {
       response.writeHead(302, { location: "/page" });
@@ -583,7 +583,29 @@ it("网页流、重定向与代理等待在真实子进程中工作", async () =
       html: '<article><h1>Hello</h1><p><a href="/target">世界</a></p></article>',
       url: `http://127.0.0.1:${address.port}/page`,
     });
-    // 先收到代理请求，再返回错误。等待宿主期间 IPC 必须维持子进程存活。
+    const routes: string[] = [];
+    const node_http = await run(
+      `
+      import http from 'node:http';
+      const body = await new Promise((resolve, reject) => {
+        http.get('http://remote.invalid/node-http', response => {
+          let text = '';
+          response.setEncoding('utf8');
+          response.on('data', chunk => text += chunk);
+          response.on('end', () => resolve(text));
+        }).on('error', reject);
+      });
+      console.log(body);
+    `,
+      undefined,
+      async (target) => {
+        routes.push(target);
+        return `PROXY 127.0.0.1:${address.port}`;
+      },
+    );
+    expect(output_content(node_http.stdout)).toContain("<article><h1>Hello</h1>");
+    expect(routes).toContain("http://remote.invalid/node-http");
+    // 本机代理桥等待宿主路由后返回标准 502，子进程不接触宿主错误细节。
     const ready = Promise.withResolvers<void>();
     const proxy = Promise.withResolvers<never>();
     const pending = run(
@@ -596,7 +618,7 @@ it("网页流、重定向与代理等待在真实子进程中工作", async () =
     );
     await ready.promise;
     proxy.reject(new Error("fixture proxy failure"));
-    expect(output_content((await pending).stdout)).toContain("fixture proxy failure");
+    expect(output_content((await pending).stdout)).toContain("Proxy Connection failed");
   } finally {
     server.closeAllConnections();
     await new Promise<void>((resolve, reject) =>
@@ -674,49 +696,6 @@ it("取消在途代理等待后回收进程，并解除宿主请求", async () =
   ).toBe("before wait\n");
 });
 
-it("脚本主动取消代理等待后解除 IPC 保活并自然退出", async () => {
-  const started = Promise.withResolvers<void>();
-  let proxy_signal: AbortSignal | undefined;
-  const server = createServer((_request, response) => {
-    void started.promise.then(() => response.end("ready"));
-  });
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const address = server.address();
-  if (address === null || typeof address === "string") throw new Error("Missing server address");
-  try {
-    const result = await run(
-      `
-      const controller = new AbortController();
-      const reason = new Error('script stop');
-      const pending = fetch('https://example.invalid/pending', { signal: controller.signal }).catch(error => {
-        if (error !== reason) throw error;
-        console.log(error.message);
-      });
-      await (await fetch('http://127.0.0.1:${address.port}/ready')).text();
-      controller.abort(reason);
-      await pending;
-      console.log('finished');
-    `,
-      undefined,
-      async (_url, signal) => {
-        proxy_signal = signal;
-        started.resolve();
-        return await new Promise<string>((_resolve, reject) => {
-          signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
-        });
-      },
-    );
-    expect(result).toMatchObject({ exitCode: 0, signal: null });
-    expect(output_content(result.stdout)).toBe("script stop\nfinished\n");
-    expect(proxy_signal?.aborted).toBe(true);
-  } finally {
-    server.closeAllConnections();
-    await new Promise<void>((resolve, reject) =>
-      server.close((error) => (error ? reject(error) : resolve())),
-    );
-  }
-});
-
 it.each([false, true])(
   "工作区祖先、部署目录和工作材料目录支持链接（work 本身链接：%s）",
   async (mount_work) => {
@@ -755,7 +734,6 @@ it.each([false, true])(
       const result = await new AgentWorkspaceRunner({
         paths: skill_paths,
         execution: create_execution_runtime(runtime_link),
-        proxyResolver: { resolveProxy: async () => "DIRECT" },
       }).run(
         {
           workspacePath: logical_workspace,
@@ -1011,7 +989,6 @@ it("真实 uv 安装本地 wheel，搬移后恢复并取消后代", async () => 
   await cp(installation, path.join(python_root, "interpreters", path.basename(installation)), {
     recursive: true,
   });
-  const wheel = new JSZip();
   const metadata = "lg_python_fixture-1.0.0.dist-info";
   const files = {
     "lg_python_fixture.py": "value = '搭档的 Python'\n",
@@ -1019,13 +996,19 @@ it("真实 uv 安装本地 wheel，搬移后恢复并取消后代", async () => 
     [`${metadata}/WHEEL`]:
       "Wheel-Version: 1.0\nGenerator: test\nRoot-Is-Purelib: true\nTag: py3-none-any\n",
   };
-  for (const [name, content] of Object.entries(files)) wheel.file(name, content);
-  wheel.file(
-    `${metadata}/RECORD`,
-    [...Object.keys(files), `${metadata}/RECORD`].map((name) => `${name},,`).join("\n"),
-  );
+  const record = [...Object.keys(files), `${metadata}/RECORD`]
+    .map((name) => `${name},,`)
+    .join("\n");
+  const wheel_files = { ...files, [`${metadata}/RECORD`]: record };
+  const wheel = Buffer.concat([
+    ...createZipArchiveSync(
+      Object.entries(wheel_files).map(([name, content]) =>
+        ZipEntry.createSync(name, Buffer.from(content), { method: "deflate" }),
+      ),
+    ),
+  ]);
   const wheel_path = path.join(workspace, "work/lg_python_fixture-1.0.0-py3-none-any.whl");
-  await writeFile(wheel_path, await wheel.generateAsync({ type: "nodebuffer" }));
+  await writeFile(wheel_path, wheel);
   const initial = await run(
     `
     import { uv } from '@lg/uv';
@@ -1110,7 +1093,6 @@ async function run(
   return await new AgentWorkspaceRunner({
     paths: skill_paths,
     execution: create_execution_runtime(directory, resolveProxy),
-    proxyResolver: { resolveProxy },
   }).run(
     {
       workspacePath: workspace,
@@ -1139,7 +1121,7 @@ function create_execution_runtime(
     runtimeDirectory: directory,
     fontsDirectory: path.join(root, "fonts"),
     executablePath: electron_path,
-    electronVersion: "45.0.0",
+    electronVersion: electron_version,
     paths: {
       get_agent_node_root_dir: () => path.join(root, "shared node"),
       get_agent_models_dir: () => path.join(root, "media storage/models"),

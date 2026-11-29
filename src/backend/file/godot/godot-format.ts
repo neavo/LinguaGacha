@@ -35,7 +35,7 @@ export function create_godot_adapter(): GameMemberAdapter {
         failures = new Map<string, unknown>();
       for (const [name, member] of files) {
         try {
-          const bytes = Buffer.from(await member.async("uint8array"));
+          const bytes = member.contentSync();
           assert(
             bytes.length <= GODOT_RESOURCE_MAX_BYTES,
             "Godot member exceeds format processing limit: " + name,

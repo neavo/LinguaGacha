@@ -2,7 +2,7 @@ import type { GameDirectoryOperations } from "./game-directory-operations";
 import { write_game_directory } from "./directory";
 import { validate_game_path, assert_game_path_spellings } from "../../source-file-paths";
 import path from "node:path";
-import JSZip from "jszip";
+import { createZipArchiveSync, ZipEntry } from "node:zlib";
 import type { NativeFs } from "../../../../native/native-fs";
 import type { Item } from "../../../../domain/item";
 import { AppError, to_log_error } from "../../../../shared/error";
@@ -24,21 +24,21 @@ export const GAME_FILES_MEMBER = "game_files.reference.txt";
 const LEGACY_GAME_FILES_MEMBER = "game_files.txt"; // 旧容器的清单名称，读取时仍需识别。
 export const GAME_METADATA_MEMBER = "__metadata__.json";
 
-export type GameFiles = ReadonlyMap<string, JSZip.JSZipObject>;
+export type GameFiles = ReadonlyMap<string, ZipEntry>;
 /** 原稿与解析输入分开返回：导出只写出原稿，适配器与可读视图解析同一份输入。 */
 export type GameContainer = Readonly<{
   members: GameFiles; // 参与常规导出的翻译原稿。
   input: GameFiles; // 翻译原稿加格式元数据，`create_members` 与 `workspace_projections` 共用，保证视图与条目同源。
-  game_files: JSZip.JSZipObject | null; // 早于清单的容器没有该成员。
+  game_files: ZipEntry | null; // 早于清单的容器没有该成员。
 }>;
 
 /** 格式元数据和文件清单不能单独构成游戏资产。 */
-export async function read_game_container(
+export function read_game_container(
   content: Uint8Array,
   file: string,
   has_metadata = false,
-): Promise<GameContainer> {
-  const input = new Map(await read_zip_members(content, file));
+): GameContainer {
+  const input = new Map(read_zip_members(content, file));
   const game_files = input.get(GAME_FILES_MEMBER) ?? input.get(LEGACY_GAME_FILES_MEMBER) ?? null;
   input.delete(GAME_FILES_MEMBER);
   input.delete(LEGACY_GAME_FILES_MEMBER);
@@ -114,7 +114,7 @@ export class GameFormat {
   ): Promise<Uint8Array> {
     signal?.throwIfAborted();
     assert_game_path_spellings([...files.keys()]); // 在固化边界统一检查原稿成员的目录拼写。
-    const zip = new JSZip();
+    const entries: ZipEntry[] = [];
     const member_paths = new ProjectAssetPathIndex();
     member_paths.add(GAME_FILES_MEMBER);
     if (this.adapter.has_metadata) member_paths.add(GAME_METADATA_MEMBER);
@@ -122,18 +122,19 @@ export class GameFormat {
       signal?.throwIfAborted();
       validate_game_path(internal);
       member_paths.add(internal);
-      zip.file(internal, bytes, { createFolders: false });
+      entries.push(ZipEntry.createSync(internal, bytes, { method: "store" }));
     }
-    if (Object.keys(zip.files).length === 0)
-      throw new AppError("file.parse_failed", { public_details: { file } });
+    if (files.size === 0) throw new AppError("file.parse_failed", { public_details: { file } });
     if (metadata !== undefined) {
       if (!this.adapter.has_metadata) throw new Error("Unexpected game metadata: " + file);
-      zip.file(GAME_METADATA_MEMBER, metadata, { createFolders: false });
+      entries.push(ZipEntry.createSync(GAME_METADATA_MEMBER, metadata, { method: "store" }));
     }
     // 准备流程已解包归档并解密媒体，此时的目录即游戏运行时可见的文件集合。
-    zip.file(GAME_FILES_MEMBER, game_files);
+    entries.push(
+      ZipEntry.createSync(GAME_FILES_MEMBER, Buffer.from(game_files), { method: "store" }),
+    );
     // 资产存储层统一使用 Zstd 压缩，容器只保存结构和字节，避免重复压缩。
-    const content = await zip.generateAsync({ type: "uint8array", compression: "STORE" });
+    const content = Buffer.concat([...createZipArchiveSync(entries)]);
     signal?.throwIfAborted();
     return content;
   }
@@ -144,7 +145,7 @@ export class GameFormat {
     file: string,
     signal?: AbortSignal,
   ): Promise<GameRead> {
-    const { input } = await read_game_container(content, file, this.adapter.has_metadata);
+    const { input } = read_game_container(content, file, this.adapter.has_metadata);
     if (this.adapter.scope === "asset")
       return this.collect_read(await this.adapter.read_asset(input, signal), file);
     const handler = await this.adapter.create_members(input);
@@ -155,7 +156,7 @@ export class GameFormat {
         results.push({
           name,
           ok: true,
-          read: await handler.read_file(await member.async("uint8array"), name),
+          read: await handler.read_file(member.contentSync(), name),
         });
       } catch (error) {
         signal?.throwIfAborted();
@@ -210,7 +211,7 @@ export class GameFormat {
           const content = await context.asset_reader(file.path);
           if (content === null)
             throw new AppError("file.not_found", { public_details: { file: file.path } });
-          const { members, input } = await read_game_container(
+          const { members, input } = read_game_container(
             content,
             file.path,
             this.adapter.has_metadata,
@@ -262,7 +263,7 @@ export class GameFormat {
   ): AsyncGenerator<GameOutput> {
     for (const [name, member] of members) {
       signal.throwIfAborted();
-      const content = await member.async("uint8array");
+      const content = member.contentSync();
       yield {
         name,
         bytes: await handler.render(content, name, items.get(name) ?? []),

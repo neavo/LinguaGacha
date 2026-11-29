@@ -92,7 +92,7 @@ it("仓库外 Electron 从部署目录加载原生绑定并生成可解析的字
     logLevel: "silent",
     build: {
       ssr: entry,
-      target: "node24",
+      target: "node26",
       outDir: path.join(temp.path, "bundle"),
       rolldownOptions: { output: { entryFileNames: "smoke.mjs" } },
     },

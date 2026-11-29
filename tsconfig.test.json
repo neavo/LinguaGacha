@@ -2,7 +2,7 @@
   "extends": "./tsconfig.base.json",
   "compilerOptions": {
     "jsx": "react-jsx",
-    "lib": ["ES2025", "DOM", "DOM.Iterable"],
+    "lib": ["ESNext", "DOM", "DOM.Iterable"],
     "types": ["node", "vite/client", "electron-vite/node"],
     "tsBuildInfoFile": "./build/tsconfig.test.tsbuildinfo"
   },

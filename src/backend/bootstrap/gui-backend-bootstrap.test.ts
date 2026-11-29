@@ -11,7 +11,7 @@ import { create_workspace_runtime_fixture } from "../../test/agent-workspace-fix
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { DatabaseSync } from "node:sqlite";
+import { Database } from "node:sqlite";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -145,7 +145,7 @@ describe("GuiBackendBootstrap 集成", () => {
       await post("/api/session/project/close", { projectId: data.project.projectId });
       const version = "99.0.0";
       {
-        using db = new DatabaseSync(original_path);
+        using db = new Database(original_path);
         db.prepare("UPDATE meta SET value = ? WHERE key = 'target_app_version'").run(
           JSON.stringify(version),
         );

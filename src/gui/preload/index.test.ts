@@ -154,6 +154,20 @@ describe("preload desktop bridge", () => {
     expect(localStorage.getItem(LAST_DIALOG_DIRECTORY_STORAGE_KEY)).toBe("F:/games/demo");
   });
 
+  it.each([
+    ["C:\\folder\\book.lg", "C:\\folder"],
+    ["C:\\folder\\", "C:\\"],
+    ["C:\\book.lg", "C:\\"],
+    ["C:\\", "C:\\"],
+    ["\\\\server\\share\\book.lg", "\\\\server\\share"],
+    ["\\\\server\\share\\", "\\\\server\\share"],
+  ])("文件选择在沙箱中保留跨平台父目录：%s", async (selected, expected) => {
+    await import_preload_with_startup_args();
+    electron_mock.invoke.mockResolvedValueOnce({ canceled: false, paths: [selected] });
+    await electron_mock.exposed_api!.pickProjectFilePath();
+    expect(localStorage.getItem(LAST_DIALOG_DIRECTORY_STORAGE_KEY)).toBe(expected);
+  });
+
   it("浏览器本地存储不可用时仍正常完成路径选择", async () => {
     await import_preload_with_startup_args();
     const bridge = electron_mock.exposed_api;

@@ -2,7 +2,7 @@ import { NodeSqliteDatabase } from "@earendil-works/pi-durable/storage/sqlite/no
 import type { SqliteExecutor } from "@earendil-works/pi-durable/storage/sqlite";
 import { afterEach, expect, it, vi } from "vitest";
 import fs from "node:fs";
-import { DatabaseSync } from "node:sqlite";
+import { Database } from "node:sqlite";
 import { ACTIVE_AGENT_CHAT_KEY } from "./agent-chat-storage";
 import os from "node:os";
 import path from "node:path";
@@ -26,7 +26,7 @@ it("读取批次中的写入已提交后关闭失败，保留已提交错误", a
   await database.create_project(file);
   const store = database.open_agent_store(file);
   const failure = new Error("close failed");
-  vi.spyOn(DatabaseSync.prototype, "close").mockImplementationOnce(() => {
+  vi.spyOn(Database.prototype, "close").mockImplementationOnce(() => {
     throw failure;
   });
   await expect(store.read_batch(() => store.create("test0001"))).rejects.toMatchObject({

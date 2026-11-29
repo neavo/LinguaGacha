@@ -1,7 +1,7 @@
 import process from "node:process";
 import { execFileSync } from "node:child_process";
+import { styleText } from "node:util";
 
-import { Ansis } from "ansis";
 import wrapAnsi from "wrap-ansi";
 
 import { format_log_readable_text, type LogContent, type LogLevel } from "../../shared/log";
@@ -15,13 +15,15 @@ const CONSOLE_COLUMNS_CACHE_TTL_MS = 1000;
 const ANSI_SEQUENCE_PREFIX = "\x1b[";
 const CONSOLE_MESSAGE_TOKEN_PATTERN =
   /\b(?:https?|wss?):\/\/[^\s"'<>]+|"[^"\\]*(?:\\.[^"\\]*)*"|'[^'\\]*(?:\\.[^'\\]*)*'|\bv\d+(?:\.\d+)+(?:[-+][0-9A-Za-z.-]+)?\b|\b(?:true|false|True|False|null|None|undefined|def|class|return|yield|try|except|for|while|if|else|elif|in|from|import|async|await|const|let|var|function)\b|\b\d+(?:\.\d+)?\b|->|=>|[=:]/g;
-const console_style = new Ansis(3);
+// 日志文件和管道也必须保留控制台颜色，不能依赖 TTY 检测。
+const style = (format: Parameters<typeof styleText>[0]) => (text: string) =>
+  styleText(format, text, { validateStream: false });
 const CONSOLE_LEVEL_FORMATTERS: Record<LogLevel, (text: string) => string> = {
-  debug: console_style.gray,
-  info: console_style.cyan,
-  warning: console_style.yellow,
-  error: console_style.red,
-  fatal: console_style.red.bold,
+  debug: style("gray"),
+  info: style("cyan"),
+  warning: style("yellow"),
+  error: style("red"),
+  fatal: style(["red", "bold"]),
 };
 
 interface ConsoleLogFormatOptions {
@@ -171,31 +173,43 @@ function read_posix_console_columns(): number | null {
   }
 }
 
+const CONSOLE_TIME_FORMATTER = style(["dim", "cyan"]);
+const CONSOLE_TOKEN_FORMATTERS = {
+  link: style("blueBright"),
+  boolean_true: style(["green", "italic"]),
+  boolean_false: style(["red", "italic"]),
+  nullish: style(["magenta", "italic"]),
+  operator: style("magenta"),
+  string: style("green"),
+  number: style("blueBright"),
+  keyword: style("cyan"),
+};
+
 function build_console_prefix(time_text: string, level: LogLevel, level_text: string): string {
-  return `${console_style.dim.cyan(`[${time_text}]`)}  ${CONSOLE_LEVEL_FORMATTERS[level](level_text)}  `;
+  return `${CONSOLE_TIME_FORMATTER(`[${time_text}]`)}  ${CONSOLE_LEVEL_FORMATTERS[level](level_text)}  `;
 }
 
 function resolve_console_message_token_formatter(token: string): (text: string) => string {
   if (/^(?:https?|wss?):\/\//.test(token)) {
-    return console_style.blueBright;
+    return CONSOLE_TOKEN_FORMATTERS.link;
   }
   if (token === "true" || token === "True") {
-    return console_style.green.italic;
+    return CONSOLE_TOKEN_FORMATTERS.boolean_true;
   }
   if (token === "false" || token === "False") {
-    return console_style.red.italic;
+    return CONSOLE_TOKEN_FORMATTERS.boolean_false;
   }
   if (token === "null" || token === "None" || token === "undefined") {
-    return console_style.magenta.italic;
+    return CONSOLE_TOKEN_FORMATTERS.nullish;
   }
   if (token === "->" || token === "=>" || token === "=" || token === ":") {
-    return console_style.magenta;
+    return CONSOLE_TOKEN_FORMATTERS.operator;
   }
   if (token.startsWith('"') || token.startsWith("'")) {
-    return console_style.green;
+    return CONSOLE_TOKEN_FORMATTERS.string;
   }
   if (/^(?:\d|v\d)/.test(token)) {
-    return console_style.blueBright;
+    return CONSOLE_TOKEN_FORMATTERS.number;
   }
-  return console_style.cyan;
+  return CONSOLE_TOKEN_FORMATTERS.keyword;
 }

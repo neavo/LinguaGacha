@@ -42,7 +42,7 @@ export async function* read_godot_projections(
   for (const [name, member] of files) {
     signal?.throwIfAborted();
     try {
-      const bytes = Buffer.from(await member.async("uint8array"));
+      const bytes = member.contentSync();
       signal?.throwIfAborted();
       assert(
         bytes.length <= GODOT_RESOURCE_MAX_BYTES,

@@ -1,5 +1,5 @@
 import type { ItemMigrationPayload } from "./item-migration";
-import type { DatabaseSync } from "node:sqlite";
+import type { Database } from "node:sqlite";
 
 import { normalize_item_status } from "../../../domain/item";
 import { JsonTool } from "../../../shared/utils/json-tool";
@@ -16,7 +16,7 @@ import { write_item_migration, normalize_migration_file_type } from "./item-migr
  * 不处理范围：
  * 格式私有字段和未知字段保留原值。
  */
-export function run_project_item_public_contract_migration(db: DatabaseSync): void {
+export function run_project_item_public_contract_migration(db: Database): void {
   write_item_migration(db, normalize_item_public_contract_payload);
 }
 

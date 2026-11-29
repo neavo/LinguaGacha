@@ -1,6 +1,5 @@
 import { GameDirectoryOperations } from "./game-directory-operations";
 import { read_zip_fixture, zip_text, write_zip } from "../../../../test/zip-fixture";
-import JSZip from "jszip";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -12,13 +11,13 @@ import { GameFormat, read_game_container, GAME_FILES_MEMBER, GAME_METADATA_MEMBE
 
 it("旧清单兼容且常规导出保留目录中已有补丁", async () => {
   using temp = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-native-export-"));
-  const bytes = await write_zip(
+  const bytes = write_zip(
     new Map([
       ["data/System.json", "{}"],
       ["game_files.reference.txt", "data/System.json\ncustom/broken.json\ngame_files.txt"],
     ]),
   );
-  const container = await read_game_container(bytes, "game.rpgmaker", false);
+  const container = read_game_container(bytes, "game.rpgmaker", false);
   expect([...container.input.keys()]).toEqual(["data/System.json"]);
   const native = new NativeFs();
   const format = new GameFormat(
@@ -39,8 +38,8 @@ it("旧清单兼容且常规导出保留目录中已有补丁", async () => {
   expect(native.read_text_file(path.join(temp.path, "game/custom/broken.json"))).toBe(
     "installed patch",
   );
-  const old = await read_game_container(
-    await write_zip(
+  const old = read_game_container(
+    write_zip(
       new Map([
         ["data/System.json", "{}"],
         ["game_files.txt", "legacy list"],
@@ -48,7 +47,7 @@ it("旧清单兼容且常规导出保留目录中已有补丁", async () => {
     ),
     "old.zip",
   );
-  expect(await old.game_files!.async("string")).toBe("legacy list");
+  expect(old.game_files!.contentSync().toString("utf8")).toBe("legacy list");
   expect([...old.members.keys()]).toEqual(["data/System.json"]);
 });
 
@@ -67,7 +66,7 @@ it("输出占用持续到取消清理完成，取消后保留原目录", async (
     await write(file, bytes);
   });
   const format = new GameFormat(operations, create_rpgmaker_mv_mz_adapter(), native);
-  const bytes = await write_zip(new Map([["data/System.json", "{}"]]));
+  const bytes = write_zip(new Map([["data/System.json", "{}"]]));
   const job = format.write_to_path([], {
     paths: { translated_path: temp.path, bilingual_path: temp.path },
     source_files: [{ path: "game.rpgmaker", file_type: "RPGMAKER_MV_MZ" }],
@@ -94,11 +93,11 @@ it("输出占用持续到取消清理完成，取消后保留原目录", async (
   }
 });
 
-it("游戏 拒绝没有原稿文件的容器", async () => {
-  const zip = new JSZip().folder("data")!;
-  await expect(
-    read_game_container(await zip.generateAsync({ type: "uint8array" }), "game.zip"),
-  ).rejects.toMatchObject({ code: "file.invalid_structure" });
+it("游戏 拒绝没有原稿文件的容器", () => {
+  const archive = write_zip(new Map([["data/", ""]]));
+  expect(() => read_game_container(archive, "game.zip")).toThrow(
+    expect.objectContaining({ code: "file.invalid_structure" }),
+  );
 });
 it.each([{ names: ["game_files.reference.txt/child"] }, { names: ["data/a.json", "DATA/b.json"] }])(
   "固化时拒绝保留路径冲突或目录拼写冲突：$names",
@@ -118,17 +117,17 @@ it.each([{ names: ["game_files.reference.txt/child"] }, { names: ["data/a.json",
   },
 );
 it("旧容器的保留路径同名普通文件仍作为原稿读取", async () => {
-  const bytes = await write_zip(
+  const bytes = write_zip(
     new Map([
       [GAME_METADATA_MEMBER, "ordinary"],
       ["data/file", "data"],
     ]),
   );
-  const legacy = await read_game_container(bytes, "game.zip");
+  const legacy = read_game_container(bytes, "game.zip");
   expect(legacy.members.has(GAME_METADATA_MEMBER)).toBe(true);
-  const declared = await read_game_container(bytes, "game.zip", true);
+  const declared = read_game_container(bytes, "game.zip", true);
   expect(declared.members.has(GAME_METADATA_MEMBER)).toBe(false);
-  expect(await declared.input.get(GAME_METADATA_MEMBER)!.async("string")).toBe("ordinary");
+  expect(declared.input.get(GAME_METADATA_MEMBER)!.contentSync().toString("utf8")).toBe("ordinary");
 });
 const ORIGINAL = ["data/file", "original"] as const;
 it.each([
@@ -155,7 +154,7 @@ it.each([
     },
     new NativeFs(),
   );
-  const bytes = await write_zip(new Map([["data/file", "original"]]));
+  const bytes = write_zip(new Map([["data/file", "original"]]));
   const output = path.join(temp.path, "out");
   await expect(
     format.write_to_path([], {
@@ -183,14 +182,12 @@ it("容器只固化调用方提供的数据字节，字体保留在游戏文件�
     "game.zip",
     "data/System.json\nfonts/main.ttf",
   );
-  const { members, game_files } = await read_game_container(prepared, "game.zip");
+  const { members, game_files } = read_game_container(prepared, "game.zip");
   expect([...members.keys()]).toEqual(["data/System.json"]);
-  expect(
-    (await members.get("data/System.json")!.async("nodebuffer")).equals(
-      data.get("data/System.json")!,
-    ),
-  ).toBe(true);
-  expect(await game_files!.async("string")).toContain("fonts/main.ttf");
+  expect(members.get("data/System.json")!.contentSync().equals(data.get("data/System.json")!)).toBe(
+    true,
+  );
+  expect(game_files!.contentSync().toString("utf8")).toContain("fonts/main.ttf");
   expect(fs.existsSync(path.join(temp.path, "backup_lg"))).toBe(false);
 });
 
@@ -200,7 +197,7 @@ it("游戏 解析通过共享容器入口拒绝越界成员", async () => {
     create_rpgmaker_mv_mz_adapter(),
     new NativeFs(),
   );
-  const bytes = await write_zip(new Map([["../outside.json", "{}"]]));
+  const bytes = write_zip(new Map([["../outside.json", "{}"]]));
   await expect(format.read_from_stream(bytes, "game.zip")).rejects.toMatchObject({
     code: "file.invalid_structure",
   });
@@ -214,7 +211,7 @@ it("导出要求条目准确匹配原稿中的成员键", async () => {
     new NativeFs(),
   );
   const file = { path: "game.rpgmaker", file_type: "RPGMAKER_MV_MZ" } as const;
-  const bytes = await write_zip(new Map([["data/System.json", "{}"]]));
+  const bytes = write_zip(new Map([["data/System.json", "{}"]]));
   const item = create_item({
     file_path: file.path,
     file_type: file.file_type,
@@ -247,7 +244,7 @@ it("成员解析失败保留异常链与堆栈", async () => {
     render: async (content) => content,
   });
   const format = new GameFormat(new GameDirectoryOperations(), adapter, new NativeFs());
-  const bytes = await write_zip(new Map([["data/Broken.json", "{}"]]));
+  const bytes = write_zip(new Map([["data/Broken.json", "{}"]]));
   const parsed = await format.read_from_stream(bytes, "game.zip");
   expect(parsed.warnings).toMatchObject([
     {
@@ -292,7 +289,7 @@ it("解析失败保留原始字节，零条目导出仍包含该文件", async (
     { code: "internal_file_parse_failed", internal_file_path: "data/Broken.json" },
   ]);
   expect(Buffer.from(prepared).readUInt16LE(8)).toBe(0); // ZIP STORE 是原稿存储协议。
-  const archive = await read_zip_fixture(prepared);
+  const archive = read_zip_fixture(prepared);
   expect([...archive.keys()]).toEqual([
     "data/Broken.json",
     "data/System.json",
@@ -337,9 +334,9 @@ it("按游戏资产提交，后续资产暂存失败保留此前成功输出与�
     native,
   );
   const assets = new Map([
-    ["first.rpgmaker", await write_zip(new Map([["data/file", "first output"]]))],
-    ["second.rpgmaker", await write_zip(new Map([["data/file", "fail"]]))],
-    ["third.rpgmaker", await write_zip(new Map([["data/file", "third output"]]))],
+    ["first.rpgmaker", write_zip(new Map([["data/file", "first output"]]))],
+    ["second.rpgmaker", write_zip(new Map([["data/file", "fail"]]))],
+    ["third.rpgmaker", write_zip(new Map([["data/file", "third output"]]))],
   ]);
   native.write_file_sync(path.join(temp.path, "second/keep.txt"), "keep");
   await expect(
@@ -365,7 +362,7 @@ it("关闭发生在资产提交后时，保留已提交文件且不读取后续�
     stopping = operations.stop(); // 已提交资产的清理结束，下一资产尚未取得占用。
   });
   const format = new GameFormat(operations, create_rpgmaker_mv_mz_adapter(), native);
-  const bytes = await write_zip(new Map([["data/System.json", "{}"]]));
+  const bytes = write_zip(new Map([["data/System.json", "{}"]]));
   const reads: string[] = [];
   await expect(
     format.write_to_path([], {

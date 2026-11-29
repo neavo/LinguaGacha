@@ -23,7 +23,7 @@ export class ZstdTool {
   /**
    * 使用固定参数压缩 asset bytes，保持 .lg 物理格式稳定
    */
-  public static compress(data: Buffer): Buffer {
+  public static compress(data: Uint8Array): Buffer {
     return zstdCompressSync(data, {
       params: {
         [constants.ZSTD_c_compressionLevel]: COMPRESSION_LEVEL,
@@ -34,7 +34,7 @@ export class ZstdTool {
   /**
    * 解压 asset bytes，隐藏调用方对 Zstd 细节的感知
    */
-  public static decompress(data: Buffer): Buffer {
+  public static decompress(data: Uint8Array): Buffer {
     return zstdDecompressSync(data);
   }
 }

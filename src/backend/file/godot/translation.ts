@@ -79,8 +79,8 @@ export function read_translation(doc: ResourceDocument) {
         compressed = buckets.readUInt32LE((index + 2) * 4),
         size = buckets.readUInt32LE((index + 3) * 4);
       assert(at + compressed <= strings.value.length);
-      const b = strings.value.subarray(at, at + compressed),
-        decoded = compressed === size ? b : smaz_decode(b, size);
+      const b: Buffer = strings.value.subarray(at, at + compressed),
+        decoded: Buffer = compressed === size ? b : smaz_decode(b, size);
       assert(decoded.length > 0 && decoded.at(-1) === 0);
       slots.push({
         index,

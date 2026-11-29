@@ -1,4 +1,4 @@
-import type { DatabaseSync } from "node:sqlite";
+import type { Database } from "node:sqlite";
 
 import { JsonTool } from "../../../shared/utils/json-tool";
 import { is_json_record, read_json_record } from "../../../domain/json";
@@ -35,7 +35,7 @@ const CURRENT_RULE_TEXT_TYPE = "translation_prompt"; // 当前文本规则统一
  * 不处理范围：
  * 停用槽位保留原始记录，供历史数据恢复。当前读取只消费现行槽位。
  */
-export function run_project_rule_storage_migration(db: DatabaseSync): void {
+export function run_project_rule_storage_migration(db: Database): void {
   migrate_rule_types(db);
   migrate_rule_payloads(db);
 }
@@ -43,7 +43,7 @@ export function run_project_rule_storage_migration(db: DatabaseSync): void {
 /**
  * 旧类型与当前类型冲突时保留当前事实，删除旧槽位残留。
  */
-function migrate_rule_types(db: DatabaseSync): void {
+function migrate_rule_types(db: Database): void {
   const target_exists = db.prepare("SELECT 1 FROM rules WHERE type = ? LIMIT 1");
   const update_legacy = db.prepare("UPDATE rules SET type = ? WHERE type = ?");
   const delete_legacy = db.prepare("DELETE FROM rules WHERE type = ?");
@@ -59,7 +59,7 @@ function migrate_rule_types(db: DatabaseSync): void {
 /**
  * 同类型规则压成一行：条目规则为数组，文本规则为 `{ text }`。
  */
-function migrate_rule_payloads(db: DatabaseSync): void {
+function migrate_rule_payloads(db: Database): void {
   const rows = db.prepare("SELECT id, type, data FROM rules ORDER BY id").iterate();
   const rows_by_type = new Map<string, RuleMigrationRow[]>();
   for (const row of rows) {

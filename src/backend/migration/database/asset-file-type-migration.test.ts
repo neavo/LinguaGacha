@@ -1,9 +1,9 @@
-import { DatabaseSync } from "node:sqlite";
+import { Database } from "node:sqlite";
 import { expect, it } from "vitest";
 import { run_asset_file_type_migration } from "./asset-file-type-migration";
 
 it("迁移优先保留 PDF 和首个有效条目身份，未知空资产等待内容识别", () => {
-  using db = new DatabaseSync(":memory:");
+  using db = new Database(":memory:");
   db.exec(`
     CREATE TABLE assets (path TEXT PRIMARY KEY, file_type TEXT DEFAULT 'NONE');
     CREATE TABLE items (id INTEGER PRIMARY KEY, data TEXT);

@@ -193,7 +193,7 @@ describe("ProjectContentService", () => {
     const { database, service, lg_path } = await create_service();
     const source = project_path("replacement.generic");
     const extra = project_path("extra.txt");
-    const content = await write_zip(
+    const content = write_zip(
       new Map([
         [
           "items.json",
@@ -370,8 +370,8 @@ describe("ProjectContentService", () => {
       ]);
       expect(updated.every((item) => !items.some((old) => old["id"] === item["id"]))).toBe(true);
       const saved = await database.read_asset_content(lg_path, "data.generic");
-      expect((await read_zip_fixture(saved!)).get("originals/data.bin")).toEqual(binary);
-      fs.writeFileSync(source, await write_zip(new Map([["items.json", '[{"message":3}]']])));
+      expect(read_zip_fixture(saved!).get("originals/data.bin")).toEqual(Buffer.from(binary));
+      fs.writeFileSync(source, write_zip(new Map([["items.json", '[{"message":3}]']])));
       expect(
         await service.apply_file_changes({
           ...request,
@@ -944,7 +944,7 @@ describe("ProjectContentService", () => {
   it("同批同名游戏只分配一次，已有 game_2 保持不变且提交沿用预览名称", async () => {
     const { database, service, lg_path } = await create_service();
     try {
-      const old = await write_zip(new Map([["data/System.json", "{}"]]));
+      const old = write_zip(new Map([["data/System.json", "{}"]]));
       await database.transaction(lg_path, (writer) =>
         writer.add_asset(lg_path, "game_2.zip", old, "RPGMAKER_MV_MZ"),
       );
@@ -987,9 +987,7 @@ describe("ProjectContentService", () => {
         "game_3.rpgmaker",
       ]);
       const saved = await database.read_asset_content(lg_path, "game.rpgmaker");
-      expect(zip_text(await read_zip_fixture(saved!), "data/System.json")).toBe(
-        '{"gameTitle":"更新"}',
-      );
+      expect(zip_text(read_zip_fixture(saved!), "data/System.json")).toBe('{"gameTitle":"更新"}');
     } finally {
       await database.close();
     }
@@ -1222,7 +1220,7 @@ describe("ProjectContentService", () => {
       expect(await database.get_all_meta(lg_path)).toEqual(old_meta);
       await service.import_files(await request());
       const saved = (await database.read_asset_content(lg_path, "game.zip"))!;
-      expect([...(await read_zip_fixture(saved)).keys()]).not.toContain("data/Old.json");
+      expect([...read_zip_fixture(saved).keys()]).not.toContain("data/Old.json");
       expect(await database.get_all_items(lg_path)).toMatchObject([
         { src: "新文", file_path: "game.zip" },
       ]);

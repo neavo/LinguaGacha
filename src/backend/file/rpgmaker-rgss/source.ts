@@ -137,7 +137,7 @@ export async function read_rgss_game(
 ): Promise<{ version: RGSSVersion; scripts: string }> {
   const ini = [...files].find(([name]) => name.toLowerCase() === "game.ini")?.[1];
   if (!ini) throw new Error("Missing Game.ini");
-  const content = await ini.async("uint8array");
+  const content = ini.contentSync();
   const configured = read_ini_value(decode_ini(content), "Scripts");
   const versions = (Object.keys(RGSS_VERSIONS) as RGSSVersion[]).filter((version) =>
     configured

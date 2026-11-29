@@ -71,38 +71,80 @@ describe("AgentWorkspaceRunner", () => {
     expect(handles.map((handle) => handle.fd)).toEqual([-1, -1]);
   });
 
-  it("并发代理请求传回宿主规则，取消后丢弃迟到响应", async () => {
+  it("并发宿主请求独立结算，取消后丢弃迟到响应", async () => {
     let pending_signal: AbortSignal | undefined;
-    let finish_pending: (value: string) => void = () => undefined;
-    const { child, result } = await start_run(async (url, signal) => {
-      if (url.endsWith("/ready")) return "PROXY proxy.example:8080";
-      pending_signal = signal;
-      return await new Promise<string>((resolve) => {
-        finish_pending = resolve;
-      });
-    });
+    let finish_pending: (value: "mirror") => void = () => undefined;
+    let calls = 0;
+    request = {
+      ...request,
+      packageSource: async (signal) => {
+        if (++calls === 1) return "official";
+        pending_signal = signal;
+        return await new Promise<"mirror">((resolve) => {
+          finish_pending = resolve;
+        });
+      },
+    };
+    const { child, result } = await start_run();
     child.emit("message", {
       type: "request",
       id: 1,
-      request: { kind: "resolve_proxy", url: "https://example.com/ready" },
+      request: { kind: "resolve_package_source" },
     });
     await vi.waitFor(() =>
       expect(child.send).toHaveBeenCalledWith(
-        { type: "response", id: 1, result: { ok: true, value: "PROXY proxy.example:8080" } },
+        { type: "response", id: 1, result: { ok: true, value: "official" } },
         expect.any(Function),
       ),
     );
     child.emit("message", {
       type: "request",
       id: 2,
-      request: { kind: "resolve_proxy", url: "https://example.com/pending" },
+      request: { kind: "resolve_package_source" },
     });
     child.emit("message", { type: "cancel", id: 2 });
     expect(pending_signal?.aborted).toBe(true);
-    finish_pending("DIRECT");
+    finish_pending("mirror");
     child.emit("close", 0);
     await result;
     expect(child.send).toHaveBeenCalledTimes(2);
+  });
+
+  it("宿主应用错误保留 code 与公开详情", async () => {
+    request = {
+      ...request,
+      packageSource: async () => {
+        throw new AppError("data.revision_conflict", {
+          message: "revision changed",
+          public_details: { expected_revision: 2, current_revision: 3 },
+        });
+      },
+    };
+    const { child, result } = await start_run();
+    child.emit("message", {
+      type: "request",
+      id: 1,
+      request: { kind: "resolve_package_source" },
+    });
+    await vi.waitFor(() =>
+      expect(child.send).toHaveBeenCalledWith(
+        {
+          type: "response",
+          id: 1,
+          result: {
+            ok: false,
+            error: {
+              code: "data.revision_conflict",
+              message: "revision changed",
+              public_details: { expected_revision: 2, current_revision: 3 },
+            },
+          },
+        },
+        expect.any(Function),
+      ),
+    );
+    child.emit("close", 0);
+    await result;
   });
 
   it("父进程拒绝专用工程导出请求，不调用打印宿主", async () => {
@@ -128,39 +170,6 @@ describe("AgentWorkspaceRunner", () => {
       ),
     );
     expect(host).not.toHaveBeenCalled();
-    child.emit("close", 0);
-    await result;
-  });
-
-  it("宿主应用错误保留 code 与公开详情", async () => {
-    const { child, result } = await start_run(async () => {
-      throw new AppError("data.revision_conflict", {
-        message: "revision changed",
-        public_details: { expected_revision: 2, current_revision: 3 },
-      });
-    });
-    child.emit("message", {
-      type: "request",
-      id: 1,
-      request: { kind: "resolve_proxy", url: "https://example.com" },
-    });
-    await vi.waitFor(() =>
-      expect(child.send).toHaveBeenCalledWith(
-        {
-          type: "response",
-          id: 1,
-          result: {
-            ok: false,
-            error: {
-              code: "data.revision_conflict",
-              message: "revision changed",
-              public_details: { expected_revision: 2, current_revision: 3 },
-            },
-          },
-        },
-        expect.any(Function),
-      ),
-    );
     child.emit("close", 0);
     await result;
   });
@@ -200,16 +209,20 @@ describe("AgentWorkspaceRunner", () => {
   it("监管失败也等待在途宿主请求实际结算", async () => {
     const supervision = Promise.withResolvers<{ exitCode: number | null; signal: string | null }>();
     settle = () => supervision.promise;
-    const operation = Promise.withResolvers<string>();
+    const operation = Promise.withResolvers<"official">();
     const started = Promise.withResolvers<void>();
-    const { child, result } = await start_run(async () => {
-      started.resolve();
-      return await operation.promise;
-    });
+    request = {
+      ...request,
+      packageSource: async () => {
+        started.resolve();
+        return await operation.promise;
+      },
+    };
+    const { child, result } = await start_run();
     child.emit("message", {
       type: "request",
       id: 1,
-      request: { kind: "resolve_proxy", url: "https://example.com/pending" },
+      request: { kind: "resolve_package_source" },
     });
     await started.promise;
     let settled = false;
@@ -223,7 +236,7 @@ describe("AgentWorkspaceRunner", () => {
     await Promise.resolve();
     await Promise.resolve();
     expect(settled).toBe(false);
-    operation.resolve("DIRECT");
+    operation.resolve("official");
     expect(await outcome).toBe(failure);
     expect(handles.map((handle) => handle.fd)).toEqual([-1, -1]);
   });
@@ -239,7 +252,7 @@ describe("AgentWorkspaceRunner", () => {
     };
     const controller = new AbortController();
     const stopped = new Error("stop while registering");
-    const { child, result } = await start_run(undefined, controller.signal);
+    const { child, result } = await start_run(controller.signal);
     const outcome = result.catch((error: unknown) => error);
     controller.abort(stopped);
     registered.resolve();
@@ -267,7 +280,7 @@ describe("AgentWorkspaceRunner", () => {
 
   it("取消等 close 后结算，保留输出并关闭句柄", async () => {
     const controller = new AbortController();
-    const { child, result } = await start_run(undefined, controller.signal);
+    const { child, result } = await start_run(controller.signal);
     child.write_stdout("已完成部分");
     let settled = false;
     void result.catch(() => {
@@ -301,10 +314,7 @@ describe("AgentWorkspaceRunner", () => {
 });
 
 /** 等文件句柄就绪后再模拟子进程行为，输出通过生产 stdio 中的真实描述符写入。 */
-async function start_run(
-  resolveProxy?: (url: string, signal?: AbortSignal) => Promise<string>,
-  signal = new AbortController().signal,
-) {
+async function start_run(signal = new AbortController().signal) {
   let child!: ReturnType<typeof fake_process>;
   let started!: () => void;
   const ready = new Promise<void>((resolve) => {
@@ -319,7 +329,7 @@ async function start_run(
     started();
     return child;
   });
-  const result = build_runner(resolveProxy).run(request, signal);
+  const result = build_runner().run(request, signal);
   await Promise.race([ready, result]);
   return { child, result };
 }
@@ -344,9 +354,7 @@ function output_path(channel: "stdout" | "stderr") {
 }
 
 /** 隔离租约与进程监管，用真实日志句柄验证 runner 的 IPC 和收尾。 */
-function build_runner(
-  resolveProxy: (url: string, signal?: AbortSignal) => Promise<string> = async () => "DIRECT",
-) {
+function build_runner() {
   const owner = {
     attach: (...args: Parameters<Supervisor["attach"]>) => attach(...args),
     settle: (...args: Parameters<Supervisor["settle"]>) => settle(...args),
@@ -378,6 +386,5 @@ function build_runner(
       get_agent_user_skill_dir: () => path.join(directory, "user-skills"),
       get_agent_builtin_skill_dir: () => path.join(directory, "builtin-skills"),
     },
-    proxyResolver: { resolveProxy },
   });
 }

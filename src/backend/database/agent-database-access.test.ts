@@ -1,10 +1,10 @@
-import { DatabaseSync } from "node:sqlite";
+import { Database } from "node:sqlite";
 import { NodeSqliteDatabase } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { expect, it } from "vitest";
 import { AgentDatabaseAccess } from "./agent-database-access";
 
 it("关闭等待已受理批次，拒绝新访问及作用域结束后逃逸的异步访问", async () => {
-  using connection = new DatabaseSync(":memory:");
+  using connection = new Database(":memory:");
   connection.exec("CREATE TABLE records (value TEXT)");
   const sqlite = new NodeSqliteDatabase(connection);
   const access = new AgentDatabaseAccess((callback) => callback(sqlite));

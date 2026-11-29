@@ -67,7 +67,7 @@ export async function build_workspace_resources({ root, output, manifest }) {
     resolve: { conditions: ["node"], mainFields: ["module", "main"] },
     publicDir: false,
     build: {
-      target: "node24",
+      target: "node26",
       outDir: output,
       emptyOutDir: false,
       minify: false,
@@ -97,7 +97,7 @@ export async function build_workspace_resources({ root, output, manifest }) {
     configFile: false,
     publicDir: false,
     build: {
-      target: "chrome156",
+      target: "chrome160",
       outDir: path.join(output, "runtime"),
       emptyOutDir: false,
       lib: {

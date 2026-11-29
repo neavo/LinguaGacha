@@ -17,7 +17,9 @@ export function create_tyrano_adapter(): GameMemberAdapter {
     async create_members(files) {
       const member = files.get(GAME_METADATA_MEMBER);
       assert(member, "Missing TyranoScript format metadata; import the game again");
-      const metadata = read_json_record(JSON.parse(await member.async("string")) as unknown);
+      const metadata = read_json_record(
+        JSON.parse(member.contentSync().toString("utf8")) as unknown,
+      );
       assert(
         TYRANO_PARSERS.includes(metadata["parser"] as TyranoParser) &&
           typeof metadata["keep_space"] === "string",

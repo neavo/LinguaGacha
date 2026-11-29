@@ -475,13 +475,13 @@ describe("EPUB manifest 路径写回", () => {
     ["one+two.xhtml", "one+two.xhtml"],
   ])("按 manifest href %s 读取并写回原 ZIP 文件名", async (href, file_name) => {
     using temp = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "epub-href-"));
-    const zip = await read_zip_fixture(await create_epub_fixture("正文"));
+    const zip = read_zip_fixture(await create_epub_fixture("正文"));
     const chapter = zip_text(zip, "OPS/chapter.xhtml");
     const opf = zip_text(zip, "OPS/package.opf");
     zip.delete("OPS/chapter.xhtml");
     zip.set(`OPS/${file_name}`, chapter);
     zip.set("OPS/package.opf", opf.replace('href="chapter.xhtml"', `href="${href}"`));
-    const bytes = await write_zip(zip);
+    const bytes = write_zip(zip);
     const items = await new EpubAst().read_from_stream(bytes, "book.epub");
     expect(items).toHaveLength(1);
     expect(items[0]).toMatchObject({ src: "正文", tag: `OPS/${file_name}` });
@@ -491,7 +491,7 @@ describe("EPUB manifest 路径写回", () => {
     for (const bilingual of [false, true]) {
       const out = path.join(temp.path, `${bilingual}.epub`);
       await create_writer().build_epub(bytes, items, out, bilingual);
-      const output = await read_zip_fixture(fs.readFileSync(out));
+      const output = read_zip_fixture(fs.readFileSync(out));
       const text = zip_text(output, `OPS/${file_name}`);
       expect(text).toContain("译文");
       expect(text.includes("正文")).toBe(bilingual);
@@ -505,7 +505,7 @@ describe("EPUB 正文片段写回", () => {
   it.each([false, true])("连续片段与旧块共同写回，双语=%s 时保留资源和锚点", async (bilingual) => {
     using temp = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "epub-runs-"));
     const ast = new EpubAst();
-    const zip = await read_zip_fixture(await create_epub_fixture("旧段落"));
+    const zip = read_zip_fixture(await create_epub_fixture("旧段落"));
     zip.set(
       "OPS/chapter.xhtml",
       `<html xmlns="http://www.w3.org/1999/xhtml"><body>
@@ -514,7 +514,7 @@ describe("EPUB 正文片段写回", () => {
       <blockquote><span>引文</span>尾文</blockquote><p>旧段落</p><br/>结尾
     </body></html>`,
     );
-    const bytes = await write_zip(zip);
+    const bytes = write_zip(zip);
     const items = await ast.read_from_stream(bytes, "book.epub");
     const expected_sources = ["第一片段", "前漢后", "锚点", "链接", "引文尾文", "旧段落", "结尾"];
     expect(items.map((item) => item.src.trim())).toEqual(expected_sources);
@@ -543,13 +543,13 @@ describe("EPUB 正文片段写回", () => {
   it("旧定位继续写回，片段摘要不匹配时保留源文，未译片段保留内联排版", async () => {
     using temp = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "epub-runs-"));
     const ast = new EpubAst();
-    const zip = await read_zip_fixture(await create_epub_fixture("旧段落"));
-    const [old] = await ast.read_from_stream(await write_zip(zip), "book.epub");
+    const zip = read_zip_fixture(await create_epub_fixture("旧段落"));
+    const [old] = await ast.read_from_stream(write_zip(zip), "book.epub");
     zip.set(
       "OPS/chapter.xhtml",
       '<html><body><span class="italic">新片段</span><p>旧段落</p>尾文</body></html>',
     );
-    const bytes = await write_zip(zip);
+    const bytes = write_zip(zip);
     const runs = (await ast.read_from_stream(bytes, "book.epub")).filter(
       (item) => read_epub_extra(item)?.["mode"] === "text_run",
     );
@@ -593,14 +593,14 @@ it("EPUB 空目录标签回退源文本且正常导出", async () => {
   nav.dst = "";
   const out = path.join(dir.path, "x.epub");
   await create_writer().build_epub(asset, items, out, false);
-  const zip = await read_zip_fixture(fs.readFileSync(out));
+  const zip = read_zip_fixture(fs.readFileSync(out));
   expect(zip_text(zip, String(read_epub_extra(nav)!["doc_path"]))).toContain(nav.src);
   expect(nav.dst).toBe("");
 });
 
 it("OPF 实际标题同步 XHTML，空书名回退原稿", async () => {
   using dir = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-epub-title-"));
-  const zip = await read_zip_fixture(await create_epub_fixture("正文"));
+  const zip = read_zip_fixture(await create_epub_fixture("正文"));
   zip.set(
     "OPS/package.opf",
     zip_text(zip, "OPS/package.opf").replace(
@@ -612,7 +612,7 @@ it("OPF 实际标题同步 XHTML，空书名回退原稿", async () => {
     "OPS/chapter.xhtml",
     zip_text(zip, "OPS/chapter.xhtml").replace("<body>", "<head><title>Book</title></head><body>"),
   );
-  const asset = await write_zip(zip);
+  const asset = write_zip(zip);
   const items = await new EpubAst().read_from_stream(asset, "book.epub");
   const title = items.find((i) => read_epub_extra(i)?.["is_opf_metadata"] === true)!;
   title.status = "PROCESSED";
@@ -717,7 +717,7 @@ it.each(["block_text", "text_run", "legacy"])(
   "%s 双语同文只输出一次并保留内联排版",
   async (mode) => {
     using dir = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-epub-identical-"));
-    const zip = await read_zip_fixture(await create_epub_fixture("正文"));
+    const zip = read_zip_fixture(await create_epub_fixture("正文"));
     const content =
       mode === "block_text"
         ? '<ruby class="italic">同文<rt>どうぶん</rt></ruby>'
@@ -726,7 +726,7 @@ it.each(["block_text", "text_run", "legacy"])(
       "OPS/chapter.xhtml",
       `<html><body>${mode === "text_run" ? content : `<p>${content}</p>`}</body></html>`,
     );
-    const asset = await write_zip(zip);
+    const asset = write_zip(zip);
     const ast = new EpubAst();
     const items = await ast.read_from_stream(asset, "book.epub");
     expect(items).toHaveLength(1);

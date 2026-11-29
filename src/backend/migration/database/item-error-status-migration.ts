@@ -1,4 +1,4 @@
-import type { DatabaseSync } from "node:sqlite";
+import type { Database } from "node:sqlite";
 import { is_item_status } from "../../../domain/item";
 import { read_project_settings } from "../../../domain/project-settings";
 import {
@@ -13,7 +13,7 @@ import { row_text } from "../migration-row";
  * 历史 `ERROR` 归回待翻译，原条目的译文与私有字段保留。
  * 重建重复代表，迁移调度器在同一事务提交数据和完成标记。
  */
-export function run_item_error_status_migration(db: DatabaseSync): void {
+export function run_item_error_status_migration(db: Database): void {
   const meta = Object.fromEntries(
     db
       .prepare(

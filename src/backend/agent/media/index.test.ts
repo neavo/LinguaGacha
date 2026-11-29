@@ -93,7 +93,6 @@ it.runIf(process.env.LINGUAGACHA_MEDIA_SOURCE)(
           get_agent_builtin_skill_dir: () => path.join(root, "builtin"),
         },
         execution,
-        proxyResolver: { resolveProxy: async () => "DIRECT" },
       });
       const result = await runner.run(
         {

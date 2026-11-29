@@ -1,4 +1,4 @@
-import { DatabaseSync } from "node:sqlite";
+import { Database } from "node:sqlite";
 
 import { describe, expect, it } from "vitest";
 
@@ -6,7 +6,7 @@ import { run_project_schema_migration } from "./project-schema-migration";
 
 describe("run_project_schema_migration", () => {
   it("旧工程补建知识表，重复打开保留正文", () => {
-    using db = new DatabaseSync(":memory:");
+    using db = new Database(":memory:");
     run_project_schema_migration(db);
     db.exec("DROP TABLE knowledge");
     run_project_schema_migration(db);
@@ -17,7 +17,7 @@ describe("run_project_schema_migration", () => {
     ]);
   });
   it("新库提供默认资产类型，不创建旧 PDF 表", () => {
-    using db = new DatabaseSync(":memory:");
+    using db = new Database(":memory:");
 
     run_project_schema_migration(db);
 
@@ -37,7 +37,7 @@ describe("run_project_schema_migration", () => {
   });
 
   it("旧 assets 缺少 sort_order 时按 id 顺序补齐稳定文件顺序", () => {
-    using db = new DatabaseSync(":memory:");
+    using db = new Database(":memory:");
     db.exec(`
       CREATE TABLE assets (
         id INTEGER PRIMARY KEY AUTOINCREMENT,

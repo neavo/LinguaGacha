@@ -1,4 +1,4 @@
-import JSZip from "jszip";
+import { ZipBuffer } from "node:zlib";
 import { describe, expect, it } from "vitest";
 import { write_zip } from "../../../test/zip-fixture";
 
@@ -142,7 +142,7 @@ describe("EpubAst", () => {
       "OPS/toc.ncx",
       "<ncx><navMap><navPoint><navLabel><text>A&B</text></navLabel></navPoint></navMap></ncx>",
     );
-    const epub_asset = await write_zip(zip);
+    const epub_asset = write_zip(zip);
 
     const items = await ast.read_from_stream(epub_asset, "book.epub");
 
@@ -179,7 +179,7 @@ describe("EpubAst", () => {
     zip.set("OPS/intro.xhtml", "<html><body><p>前言</p></body></html>");
     zip.set("OPS/chapter.xhtml", "<html><body><p>正文</p><p>第二段</p></body></html>");
     zip.set("OPS/tail.xhtml", "<html><body><p>尾声</p></body></html>");
-    const epub_asset = await write_zip(zip);
+    const epub_asset = write_zip(zip);
 
     const items = await ast.read_from_stream(epub_asset, "book.epub");
 
@@ -311,9 +311,9 @@ describe("EpubAst", () => {
     const zip = new Map<string, string | Uint8Array>();
     zip.set("META-INF/container.xml", "<container><rootfiles></rootfiles></container>");
 
-    const archive = await JSZip.loadAsync(await write_zip(zip));
-    await expect(ast.parse_container_opf_path(archive)).rejects.toMatchObject({
-      code: "file.invalid_structure",
-    });
+    const archive = new ZipBuffer(write_zip(zip));
+    expect(() => ast.parse_container_opf_path(archive)).toThrow(
+      expect.objectContaining({ code: "file.invalid_structure" }),
+    );
   });
 });

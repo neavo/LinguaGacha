@@ -1,6 +1,5 @@
 import { GameDirectoryOperations } from "../shared/game/game-directory-operations";
 import { expect, it } from "vitest";
-import JSZip from "jszip";
 import { wolf_files, wolf_common, wolf_command } from "../../../test/wolf-fixture";
 import { FileFormatService } from "../file-format-service";
 import { read_game_container } from "../shared/game/format";
@@ -9,16 +8,15 @@ import { read_wolf_common } from "./common-events";
 import { read_wolf_map } from "./map";
 import { read_wolf_metadata, wolf_location_key } from "./item";
 import type { WolfSlot } from "./binary";
+import { write_zip } from "../../../test/zip-fixture";
 
 it("地图登记资格在条目和 Agent 投影中一致", async () => {
-  const files = wolf_files(),
-    zip = new JSZip();
+  const files = wolf_files();
   const common_path = "Data/BasicData/CommonEvent.dat",
     registered = "Data/MapData/Map001.mps",
     unregistered = "Data/MapData/Unregistered.mps";
   files.set(common_path, wolf_common(0x91, [wolf_command(101, ["原文"]), wolf_command(101, [""])]));
-  for (const [name, content] of files) zip.file(name, content);
-  const content = await zip.generateAsync({ type: "uint8array" });
+  const content = write_zip(new Map<string, string | Uint8Array>(files));
   const service = new FileFormatService(new GameDirectoryOperations(), { target_language: "ZH" });
   const parsed = await service.parse_asset("game.zip", content, "WOLFRPG");
   const projections = new Map<
@@ -26,7 +24,7 @@ it("地图登记资格在条目和 Agent 投影中一致", async () => {
     Pick<WolfSlot, "text" | "location" | "usage" | "context">[]
   >();
   for await (const [name, bytes] of read_wolf_projections(
-    (await read_game_container(content, "game.zip")).members,
+    read_game_container(content, "game.zip").members,
   )) {
     expect(files.has(name)).toBe(false);
     if ([registered, unregistered, common_path].some((file) => name === file + ".reference.json"))
@@ -77,6 +75,6 @@ it("地图登记资格在条目和 Agent 投影中一致", async () => {
     projections.get(registered)!.find((slot) => slot.location.kind === "map_graphic")!.usage,
   ).toBe("metadata");
   expect(projections.get(common_path)!.some((slot) => slot.text === "")).toBe(true);
-  for (const [name, member] of (await read_game_container(content, "game.zip")).members)
-    expect((await member.async("nodebuffer")).equals(files.get(name)!)).toBe(true);
+  for (const [name, member] of read_game_container(content, "game.zip").members)
+    expect(member.contentSync().equals(files.get(name)!)).toBe(true);
 });

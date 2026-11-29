@@ -4,7 +4,6 @@ import path from "node:path";
 import { expect, it, vi } from "vitest";
 import { NativeFs } from "../../../native/native-fs";
 import { write_agent_workspace_sources } from "./sources";
-import JSZip from "jszip";
 import { encode } from "../../file/rpgmaker-rgss/marshal";
 import { ruby_array } from "../../../test/rgss-fixture";
 import { wolf_files } from "../../../test/wolf-fixture";
@@ -15,6 +14,7 @@ import {
   IMAGE_PATCH_FIXTURE,
   IMAGE_PATCH_MASK_FIXTURE,
 } from "../../../test/image-fixture";
+import { write_zip } from "../../../test/zip-fixture";
 
 it("普通原稿按资产相对路径保留原始字节", async () => {
   using root = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-sources-"));
@@ -36,15 +36,13 @@ it.each([
   ["MEDIA", "movie.media"],
 ])("%s 按资产相对路径展开并保留所有成员字节", async (file_type, file_path) => {
   using root = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-sources-rm-"));
-  const zip = new JSZip();
   const members = new Map([
     ["data/Broken.json", Buffer.from("{")],
     ["data/Empty.json", Buffer.from("[]")],
     ["js/plugins/Test.js", Buffer.from([0, 128, 255, 254, 65, 0])],
     ["game_files.txt", Buffer.from("data/Broken.json\nimg/pictures/Actor1.png")], // 游戏容器的文件清单单独写出。
   ]);
-  for (const [name, bytes] of members) zip.file(name, bytes);
-  const content = await zip.generateAsync({ type: "nodebuffer" });
+  const content = write_zip(new Map<string, string | Uint8Array>(members));
   await write_agent_workspace_sources({
     nativeFs: new NativeFs(),
     sourceRoot: path.join(root.path, "sources"),
@@ -72,18 +70,21 @@ it.each(["Data/System.rvdata2.reference.json", "game_files.reference.txt/real.js
   "原稿 %s 与可读视图或清单冲突时失败",
   async (original) => {
     using root = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-sources-rgss-"));
-    const zip = new JSZip()
-      .file("Game.ini", "[Game]\n")
-      .file("Data/System.rvdata2", encode(ruby_array([])))
-      .file("Data/Scripts.rvdata2", encode(ruby_array([])))
-      .file("game_files.txt", "Game.ini\n", { createFolders: false })
-      .file(original, "original", { createFolders: false });
+    const content = write_zip(
+      new Map<string, string | Uint8Array>([
+        ["Game.ini", "[Game]\n"],
+        ["Data/System.rvdata2", encode(ruby_array([]))],
+        ["Data/Scripts.rvdata2", encode(ruby_array([]))],
+        ["game_files.txt", "Game.ini\n"],
+        [original, "original"],
+      ]),
+    );
     await expect(
       write_agent_workspace_sources({
         nativeFs: new NativeFs(),
         sourceRoot: root.path,
         files: [{ file_path: "game.zip", file_type: "RPGMAKER_RGSS" }],
-        readAsset: () => zip.generateAsync({ type: "nodebuffer" }),
+        readAsset: () => content,
       }),
     ).resolves.toMatchObject([
       { retry: false, issues: [expect.objectContaining({ stage: "reference" })] },
@@ -96,8 +97,7 @@ it.each(["GODOT", "EPUB", "GENERIC", "MEDIA"])(
   "%s 拒绝越界容器成员，外部路径没有写入",
   async (file_type) => {
     using root = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-sources-rm-"));
-    const zip = new JSZip().file("../../outside.json", "{}", { createFolders: false });
-    const content = await zip.generateAsync({ type: "nodebuffer" });
+    const content = write_zip(new Map([["../../outside.json", "{}"]]));
     await expect(
       write_agent_workspace_sources({
         nativeFs: new NativeFs(),
@@ -155,13 +155,12 @@ it.each([
   "$file_type 原件与失败成员保留原字节，生成对应可读视图与诊断",
   async ({ file_type, file_path, members, broken, projection, expected }) => {
     using root = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-sources-wolf-"));
-    const zip = new JSZip();
-    for (const [name, bytes] of members) zip.file(name, bytes);
+    const content = write_zip(new Map<string, string | Uint8Array>(members));
     const args = {
       nativeFs: new NativeFs(),
       sourceRoot: root.path,
       files: [{ file_path, file_type }],
-      readAsset: () => zip.generateAsync({ type: "nodebuffer" }),
+      readAsset: () => content,
     };
     const report = vi.fn();
     const results = await write_agent_workspace_sources({ ...args, report });

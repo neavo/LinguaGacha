@@ -1,7 +1,8 @@
 import { pipeline } from "node:stream/promises";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
-import JSZip from "jszip";
+import { Readable } from "node:stream";
+import { createZipArchive, ZipEntry } from "node:zlib";
 
 import { read_zip_members } from "../../file/shared/zip-members";
 import { ProjectAssetPathIndex } from "../../../shared/project/project-asset-paths";
@@ -17,10 +18,10 @@ export async function unpack(source: string, directory: string): Promise<{ membe
   const temporary = `${directory}.${randomUUID()}.tmp`;
   try {
     await fs.make_dir_exclusive(temporary);
-    const members = await read_zip_members(fs.read_file(source), source);
+    const members = read_zip_members(fs.read_file(source), source);
     for (const [name, member] of members) {
       const output = path.join(temporary, name);
-      await fs.write_file(output, await member.async("uint8array"));
+      await pipeline(Readable.from(member.contentIterator()), fs.create_write_stream(output));
     }
     fs.rename(temporary, directory);
     return { members: [...members.keys()] };
@@ -43,22 +44,21 @@ export async function pack(
   await fs.make_dir_async(path.dirname(output));
   const temporary = `${output}.${randomUUID()}.tmp`;
   try {
-    const zip = new JSZip();
-    for (const file of files)
-      zip.file(file.member, fs.create_read_stream(file.path), {
-        binary: true,
-        createFolders: false,
-      });
-    await pipeline(
-      zip.generateNodeStream({ streamFiles: true, compression: "STORE", platform: "UNIX" }),
-      fs.create_write_stream(temporary),
-    );
+    await pipeline(createZipArchive(stream_entries(files)), fs.create_write_stream(temporary));
     if (fs.exists(output)) throw new Error("Package output already exists");
     fs.rename(temporary, output);
     return { output_path: output, members: files.length };
   } finally {
     await fs.remove_async(temporary, { force: true });
   }
+}
+
+/** 条目轮到序列化时才打开源文件，避免大包同时占用全部文件句柄。 */
+function* stream_entries(files: readonly { member: string; path: string }[]): Generator<ZipEntry> {
+  for (const file of files)
+    yield ZipEntry.createStream(file.member, fs.create_read_stream(file.path), {
+      method: "store",
+    });
 }
 
 /** 只收录真实普通文件；链接和设备文件不能把包目录扩到外部。 */

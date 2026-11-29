@@ -1,4 +1,4 @@
-import { DatabaseSync } from "node:sqlite";
+import { Database } from "node:sqlite";
 import { expect, it } from "vitest";
 import { run_item_error_status_migration } from "./item-error-status-migration";
 import {
@@ -7,7 +7,7 @@ import {
 } from "../database-migrations";
 
 it.each([false, true])("升级保留原条目和旧统计，协调重复代表且幂等：%s", (enabled) => {
-  using db = new DatabaseSync(":memory:");
+  using db = new Database(":memory:");
   run_project_database_migrations(db, "1.0.0", []);
   const originals = [
     { status: "ERROR", src: "A" },
@@ -79,7 +79,7 @@ it.each([false, true])("升级保留原条目和旧统计，协调重复代表�
 });
 
 it("已完成早期迁移的工程独立升级，条目迁移失败回滚标记后可重试", () => {
-  using db = new DatabaseSync(":memory:");
+  using db = new Database(":memory:");
   run_project_database_migrations(db, "1.0.0");
   const key = PROJECT_DATABASE_APPLIED_WRITEBACK_MIGRATIONS_META_KEY;
   const read_marker = () =>

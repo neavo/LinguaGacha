@@ -1,4 +1,4 @@
-import JSZip from "jszip";
+import { createZipArchiveSync, ZipEntry } from "node:zlib";
 import { create_item } from "../../../domain/item";
 import { read_json_record, type JsonRecord, type JsonValue } from "../../../domain/json";
 import type { GenericItem } from "../../../shared/generic-package";
@@ -122,12 +122,21 @@ export async function legacy_xlsx_trans_to_generic_migration(
       });
       return item;
     });
-    const zip = new JSZip();
-    zip.file(is_trans ? "source.trans" : "source.xlsx", source);
-    zip.file("items.json", JSON.stringify(generic_items));
-    zip.file("README.md", build_migration_readme(is_trans, asset.file_type));
+    const entries = [
+      ZipEntry.createSync(is_trans ? "source.trans" : "source.xlsx", source, {
+        method: "store",
+      }),
+      ZipEntry.createSync("items.json", Buffer.from(JSON.stringify(generic_items)), {
+        method: "store",
+      }),
+      ZipEntry.createSync(
+        "README.md",
+        Buffer.from(build_migration_readme(is_trans, asset.file_type)),
+        { method: "store" },
+      ),
+    ];
     // 资产写入时已有 Zstd 压缩，ZIP 只存储成员。
-    const bytes = await zip.generateAsync({ type: "uint8array", compression: "STORE" });
+    const bytes = Buffer.concat([...createZipArchiveSync(entries)]);
     writes.push((writer) => {
       writer.delete_asset_items(project_path, asset.path);
       writer.rename_asset(project_path, asset.path, next_path);

@@ -1,4 +1,4 @@
-import { DatabaseSync } from "node:sqlite";
+import { Database } from "node:sqlite";
 import { expect, it } from "vitest";
 import { normalize_migration_file_type, write_item_migration } from "./item-migration";
 
@@ -39,7 +39,7 @@ it("未发布条目类型和非法值不进入历史迁移值域", () => {
 });
 
 it("逐行跳过损坏及非对象载荷，只写回发生变化的对象", () => {
-  using db = new DatabaseSync(":memory:");
+  using db = new Database(":memory:");
   db.exec("CREATE TABLE items (id INTEGER PRIMARY KEY, data TEXT NOT NULL)");
   const originals = ["broken-json", "[]", "null", '{"src":"keep"}', '{"src":"old","private":true}'];
   const insert = db.prepare("INSERT INTO items VALUES (?, ?)");
@@ -62,7 +62,7 @@ it("逐行跳过损坏及非对象载荷，只写回发生变化的对象", () =
 });
 
 it.each(["转换", "序列化"])("%s失败时向调用方传播原始错误", (stage) => {
-  using db = new DatabaseSync(":memory:");
+  using db = new Database(":memory:");
   db.exec("CREATE TABLE items (id INTEGER PRIMARY KEY, data TEXT NOT NULL)");
   db.prepare("INSERT INTO items VALUES (1, ?)").run('{"src":"old"}');
   const failure = new Error("item migration failed");

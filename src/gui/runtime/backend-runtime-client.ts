@@ -91,7 +91,7 @@ export class BackendRuntimeClient {
       worker.on("message", on_start_message);
     });
     worker.on("message", (message: BackendRuntimeWorkerMessage) => this.handle_message(message));
-    worker.on("error", (error) => this.handle_exit(error));
+    worker.on("error", (error) => this.handle_exit(to_error(error)));
     worker.on("exit", (code) => {
       // 主动 stop 期间也必须拒绝尚未收到 response 的请求，否则退出流程会永久等待。
       this.handle_exit(new Error(`Backend runtime worker exited: ${code.toString()}.`));

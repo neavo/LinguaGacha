@@ -20,14 +20,14 @@ export type WolfContext = Readonly<{
 
 /** 按成员的真实依赖读取上下文，结构参考独立于游戏用途。 */
 export async function create_wolf_context(
-  files: ReadonlyMap<string, { async(type: "uint8array"): Promise<Uint8Array> }>,
+  files: ReadonlyMap<string, { content(): Promise<Uint8Array> }>,
 ): Promise<WolfContext> {
   const names = new Map([...files.keys()].map((file) => [file.toLowerCase(), file]));
   /** 配套文件按容器中的实际拼写读取，缺失时报告请求路径。 */
   const bytes = async (name: string): Promise<Uint8Array> => {
     const actual = names.get(name.toLowerCase());
     assert(actual, "Missing WOLF companion: " + name);
-    return files.get(actual)!.async("uint8array");
+    return files.get(actual)!.content();
   };
   let common: Promise<ReturnType<typeof read_wolf_common>> | undefined;
   const read_common = () => (common ??= bytes(COMMON_FILE).then(read_wolf_common));

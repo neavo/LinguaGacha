@@ -2,8 +2,8 @@ import { createServer } from "node:http";
 import { Agent, Dispatcher, ProxyAgent, Socks5ProxyAgent, fetch, Request } from "undici";
 import { afterEach, expect, it, vi } from "vitest";
 import { ProxyDispatcher } from "./proxy-dispatcher";
-import { listen } from "./proxy-test-support";
-import type { ProxyResolver } from "../../native/proxy-route";
+import { listen } from "../test/proxy-test-support";
+import type { ProxyResolver } from "./proxy-route";
 
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => {

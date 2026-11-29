@@ -159,14 +159,14 @@ describe("桌面窗口宿主", () => {
       backgroundColor: resolve_title_bar_overlay_theme("dark").color,
       show: false,
       webPreferences: {
-        preload: path.join(desktop_bundle_dir, "preload.mjs"),
+        preload: path.join(desktop_bundle_dir, "preload.cjs"),
         contextIsolation: true,
         nodeIntegration: false,
         additionalArguments: [
           build_backend_api_base_url_argument("http://127.0.0.1:4567"),
           "--app-version=1.2.3",
         ],
-        sandbox: false,
+        sandbox: true,
       },
     });
     expect(main_window.load_file_calls[0]?.file_path).toBe(
