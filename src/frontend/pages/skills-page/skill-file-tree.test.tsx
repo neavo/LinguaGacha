@@ -21,6 +21,7 @@ describe("技能文件树", () => {
   afterEach(async () => {
     await act(async () => root.unmount());
     host.remove();
+    vi.useRealTimers();
   });
 
   /** 用真实按钮与表单观察文件操作意图，磁盘结果由文件服务测试负责。 */
@@ -126,14 +127,19 @@ describe("技能文件树", () => {
       destination: "renamed.md",
     });
     change.mockClear();
+    vi.useFakeTimers();
     await row_action(t("knowledge_page.editor.delete"));
     expect(change).not.toHaveBeenCalled();
     const dialog = document.querySelector('[role="alertdialog"]')!;
+    const confirm = dialog.querySelector<HTMLButtonElement>(
+      '[data-slot="alert-dialog-primary-action"]',
+    )!;
+    await act(async () => confirm.click());
+    expect(change).not.toHaveBeenCalled();
     await act(async () =>
-      [...dialog.querySelectorAll("button")]
-        .find((button) => button.textContent?.startsWith(t("app.action.confirm")))!
-        .click(),
+      vi.advanceTimersByTimeAsync(Number.parseInt(confirm.textContent!) * 1_000),
     );
+    await act(async () => confirm.click());
     expect(change).toHaveBeenCalledExactlyOnceWith({ operation: "delete", path: "note.md" });
     expect(open).not.toHaveBeenCalled();
     await render(true);

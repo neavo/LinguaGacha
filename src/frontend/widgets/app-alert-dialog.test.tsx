@@ -214,7 +214,7 @@ describe("应用模态窗", () => {
     );
 
     const countdown = Array.from(document.querySelectorAll<HTMLButtonElement>("button")).find(
-      (button) => /^\d+s/.test(button.textContent ?? ""),
+      (button) => button.textContent?.startsWith("3s"),
     )!;
     expect(countdown.disabled).toBe(true);
     expect(countdown.getAttribute("aria-keyshortcuts")).toBe("Enter");

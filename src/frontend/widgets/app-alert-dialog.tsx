@@ -1,5 +1,5 @@
 import { AlertDialog as AlertDialogPrimitive } from "@base-ui/react/alert-dialog";
-import { type JSX, useLayoutEffect, useRef, type ReactNode } from "react";
+import { type JSX, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 
 import { useI18n } from "@frontend/app/locale/locale-context";
 import { cn } from "@frontend/shadcn/classnames";
@@ -10,16 +10,39 @@ import {
   is_dialog_primary_shortcut_event,
 } from "@frontend/widgets/interactions/keyboard-shortcuts";
 import { ShortcutKbd } from "@frontend/widgets/interactions/shortcut-kbd";
-import { useConfirmDelay } from "@frontend/widgets/interactions/use-confirm-delay";
+
+// 延迟确认采用统一时长，业务层只判断动作是否需要保护。
+const CONFIRM_DELAY_SECONDS = 3;
+
+/** 弹窗打开时倒数主操作的剩余秒数，归零即可执行。 */
+function useConfirmDelay(open: boolean, delayed: boolean): number {
+  const [remaining_seconds, set_remaining_seconds] = useState(0); // 当前弹窗的瞬时倒计时，不进入业务状态
+  useLayoutEffect(() => {
+    if (!open || !delayed) {
+      set_remaining_seconds(0);
+      return;
+    }
+
+    set_remaining_seconds(CONFIRM_DELAY_SECONDS); // 绘制前锁定主操作，避免打开瞬间暴露提交状态
+    const timer_id = window.setInterval(() => {
+      set_remaining_seconds((previous_seconds) => {
+        if (previous_seconds <= 1) {
+          window.clearInterval(timer_id);
+          return 0;
+        }
+        return previous_seconds - 1;
+      });
+    }, 1_000);
+
+    return () => window.clearInterval(timer_id);
+  }, [delayed, open]);
+  return open ? remaining_seconds : 0;
+}
 
 type AppDialogAction = {
   label: string;
   onSelect: () => void | Promise<void>;
   disabled?: boolean; // 动作自身的可用性独立于提交互斥
-};
-
-type AppDialogPrimaryAction = AppDialogAction & {
-  delayed?: boolean; // 危险动作在开放确认前启用统一倒计时
 };
 
 type AppDialogActionPosition = "primary" | "secondary";
@@ -47,8 +70,9 @@ type AppConfirmDialogProps = Omit<
 
 type AppActionDialogProps = AppDialogBaseProps & {
   contentClassName?: string;
-  primaryAction: AppDialogPrimaryAction;
+  primaryAction: AppDialogAction;
   secondaryAction?: AppDialogAction | undefined;
+  confirmDelay?: boolean; // 危险动作在开放确认前启用统一倒计时
 };
 
 /** 固定承载取消/确认语义，危险动作沿用 `useConfirmDelay` 的统一倒计时。 */
@@ -60,11 +84,11 @@ export function AppConfirmDialog(props: AppConfirmDialogProps): JSX.Element {
       hideTitle={props.hideTitle}
       description={props.description}
       submitting={props.submitting}
+      confirmDelay={props.confirmDelay === true}
       primaryAction={{
         label: t("app.action.confirm"),
         onSelect: props.onConfirm,
         disabled: props.confirmDisabled === true,
-        delayed: props.confirmDelay === true,
       }}
       onClose={props.onClose}
     />
@@ -79,7 +103,7 @@ export function AppActionDialog(props: AppActionDialogProps): JSX.Element {
   const title = props.hideTitle ? null : t("app.action.confirm");
   const has_header = title !== null || props.description != null;
   const submitting_action = submitting ? (props.submittingAction ?? "primary") : null;
-  const remaining_seconds = useConfirmDelay(props.open, props.primaryAction.delayed === true);
+  const remaining_seconds = useConfirmDelay(props.open, props.confirmDelay === true);
   const primary_enabled =
     !submitting && remaining_seconds === 0 && props.primaryAction.disabled !== true;
   const popup_ref = useRef<HTMLDivElement>(null);
