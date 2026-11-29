@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import type { GithubReleaseUpdate } from "@frontend/app/desktop/desktop-api";
+import type { DesktopUpdateInfo } from "@gui/bridge-types";
 import {
   format_update_progress_label,
   is_update_dialog_open,
@@ -10,11 +10,10 @@ import {
   type UpdateDialogState,
 } from "@frontend/app/app-shell-state";
 
-const release: GithubReleaseUpdate = {
+const release: DesktopUpdateInfo = {
   latest_version: "1.2.4",
   release_url: "https://github.com/neavo/LinguaGacha/releases/tag/v1.2.4",
   release_notes: "",
-  windows_zip_urls: { x64: "https://example.com/update.zip" },
 };
 const t = (key: string): string => key;
 

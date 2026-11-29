@@ -12,6 +12,7 @@ import {
   IPC_CHANNEL_REQUEST_USER_ATTENTION,
   IPC_CHANNEL_RENDERER_DIAGNOSTICS,
   IPC_CHANNEL_TITLE_BAR_THEME,
+  IPC_CHANNEL_UPDATE_CHECK_RELEASE,
   IPC_CHANNEL_UPDATE_DOWNLOAD_PROGRESS,
   IPC_CHANNEL_UPDATE_DOWNLOAD_RELEASE,
   IPC_CHANNEL_UPDATE_LAUNCH_BERSERKER,
@@ -176,6 +177,11 @@ describe("桌面 IPC 宿主", () => {
 
   it("更新下载 IPC 通过更新服务执行并向当前 renderer 推送进度", async () => {
     const sender = { send: vi.fn() };
+    const check_update = vi.fn(async () => ({
+      latest_version: "1.2.4",
+      release_notes: "notes",
+      release_url: "release",
+    }));
     const download_release = vi.fn(async (_request, report_progress) => {
       report_progress({
         request_id: "download-1",
@@ -192,9 +198,17 @@ describe("桌面 IPC 宿主", () => {
     });
     await register_handlers({
       updateService: {
+        check_update,
         download_release,
       },
     });
+
+    await expect(invoke(IPC_CHANNEL_UPDATE_CHECK_RELEASE)).resolves.toEqual({
+      latest_version: "1.2.4",
+      release_notes: "notes",
+      release_url: "release",
+    });
+    expect(check_update).toHaveBeenCalledOnce();
 
     await expect(
       invoke(
@@ -202,10 +216,6 @@ describe("桌面 IPC 宿主", () => {
         {
           request_id: "download-1",
           latest_version: "1.2.4",
-          release_url: "release",
-          windows_zip_urls: {
-            x64: "zip-url",
-          },
         },
         sender,
       ),
@@ -220,10 +230,6 @@ describe("桌面 IPC 宿主", () => {
       {
         request_id: "download-1",
         latest_version: "1.2.4",
-        release_url: "release",
-        windows_zip_urls: {
-          x64: "zip-url",
-        },
       },
       expect.any(Function),
     );
@@ -464,6 +470,7 @@ async function register_handlers(
     recordRendererDiagnostics?: (sender: unknown, payload: unknown) => void;
     readAppLanguage?: () => Promise<unknown>;
     updateService?: {
+      check_update?: () => Promise<unknown>;
       download_release?: (
         request: unknown,
         report_progress: (progress: unknown) => void,
@@ -480,6 +487,7 @@ async function register_handlers(
     recordRendererDiagnostics: (options.recordRendererDiagnostics ?? vi.fn()) as never,
     readAppLanguage: options.readAppLanguage ?? (async () => "ZH"),
     updateService: {
+      check_update: options.updateService?.check_update ?? vi.fn(async () => null),
       download_release:
         options.updateService?.download_release ?? vi.fn(async () => ({ status: "downloaded" })),
       launch_berserker:

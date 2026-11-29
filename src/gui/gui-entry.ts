@@ -1,6 +1,7 @@
 import { resolve_system_app_language } from "../domain/app-language";
 import { resolve_app_resources } from "../native/app-resources";
 import { configure_app_proxy } from "../native/app-proxy";
+import { resolve_aria2_executable } from "../native/aria2-download";
 import { app, BrowserWindow, session, shell } from "electron";
 import path from "node:path";
 
@@ -166,6 +167,7 @@ export function run_gui_entry(options: GuiEntryOptions): void {
       recordRendererDiagnostics: renderer_process_diagnostics.recordRendererDiagnostics,
       readAppLanguage: () => backend_runtime.readAppLanguage(),
       updateService: {
+        check_update: () => update_service.check_update(require_backend_ready().appVersion),
         download_release: update_service.download_release.bind(update_service),
         launch_berserker: async (request) => {
           const launch = await update_service.prepare_berserker(request);
@@ -200,6 +202,11 @@ export function run_gui_entry(options: GuiEntryOptions): void {
         }
         try {
           await image_text_host.dispose();
+        } catch (error) {
+          failures.push(error);
+        }
+        try {
+          await desktop_update_service?.dispose();
         } catch (error) {
           failures.push(error);
         }
@@ -248,9 +255,12 @@ export function run_gui_entry(options: GuiEntryOptions): void {
       desktop_update_service = new DesktopUpdateService({
         appRoot: app_root,
         updateRootDir: backend_start_result.berserkerUpdateRootDir,
-        // 更新包必须复用默认 session 的 Chromium 网络栈，不能回退到 Node fetch。
+        aria2CacheDirectory: backend_start_result.aria2CacheDirectory,
+        // 元数据请求和 aria2 代理路由共同复用默认 Session 的应用网络事实。
         runtime: {
           fetch: (url, init) => session.defaultSession.fetch(url, init),
+          resolveProxy: (url) => session.defaultSession.resolveProxy(url),
+          aria2ExecutablePath: resolve_aria2_executable(app_resources.workspaceRuntimeDirectory),
         },
       });
       await desktop_update_service.cleanup_berserker_version_dirs();

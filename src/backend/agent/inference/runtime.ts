@@ -3,6 +3,7 @@ import { acquire_workspace_resource } from "../workspace/runtime/request-channel
 export type InferenceConfiguration = Readonly<{
   modelsDirectory: string;
   cacheDirectory: string;
+  aria2ServerStatPath: string;
   runtimeDirectory: string;
 }>;
 

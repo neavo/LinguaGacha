@@ -17,8 +17,7 @@ export function missing_models(): string[] {
  * 准备锁同时保护各模型共用的 aria2 服务器速度记录。
  */
 export async function prepare_models(): Promise<void> {
-  const { modelsDirectory, cacheDirectory } = inference_configuration();
-  await prepare_model_files(modelsDirectory, cacheDirectory, Object.values(MEDIA_MODELS));
+  await prepare_model_files(inference_configuration(), Object.values(MEDIA_MODELS));
 }
 
 /**

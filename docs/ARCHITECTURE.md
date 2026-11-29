@@ -122,11 +122,15 @@ Chromium 宿主通过临时文件交接字层，避免大块 PNG 进入工作区
 
 ### Windows 应用更新
 
+Electron main 统一负责双源发布检查、下载快照与更新包落盘。检查优先读取 R2 的 `latest.json`，响应失败或非法时顺序读取 GitHub Release 中同一份 `latest.json`；Windows 更新与模型准备复用共享的随包 `aria2c` 下载能力，更新下载经应用代理桥完成多源续传与 SHA-256 校验。renderer 只接收展示信息和进度，不持有下载地址或摘要。
+
+`aria2` 测速记录统一属于 `userdata/cache/aria2` 可重建缓存。模型与更新下载分别写入 `models.server-stat` 和 `updates.server-stat`，避免两个独立进程并发回写同一文件。
+
 更新按顺序执行：
 
 1. 等待页面保存。
 2. 准备更新器。
-3. 关闭 Backend Runtime 与 PDF 宿主。
+3. 关闭 Backend Runtime、Chromium 宿主与更新服务，终止仍在运行的 `aria2c`。
 4. 启动 `berserker`。
 
 关闭完成后才覆盖安装文件，避免覆盖仍被使用的资源。

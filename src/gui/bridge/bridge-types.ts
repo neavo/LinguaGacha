@@ -1,5 +1,5 @@
 import type { RendererDiagnosticsPayload } from "../../shared/error";
-import type { WindowsReleaseZipUrls } from "../../shared/update/windows-update-target";
+export type { DesktopUpdateInfo } from "../../shared/update/release-update";
 
 // 宿主只消费 renderer 已解析完成的明暗主题，不接触 system 等用户偏好
 export type ResolvedThemeMode = "light" | "dark";
@@ -57,9 +57,7 @@ export type DesktopPathPickIpcRequest = DesktopPathPickIntent & {
 };
 
 export type DesktopUpdateDownloadRequest = {
-  latest_version: string; // GitHub release 解析出的三段式版本号
-  release_url: string; // 自动更新不可用时回退打开的发布页
-  windows_zip_urls: WindowsReleaseZipUrls; // Windows 各架构 zip asset 下载地址，目标架构由 main 判定
+  latest_version: string; // main 检查后交给 renderer 展示的三段式版本号
 };
 
 export type DesktopUpdateDownloadIpcRequest = DesktopUpdateDownloadRequest & {

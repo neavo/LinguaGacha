@@ -39,6 +39,5 @@ export function missing_models(): ImageResourceKind[] {
 
 /** 用同一准备锁下载当前缺失的模型与字典。 */
 export async function prepare_models(): Promise<void> {
-  const { modelsDirectory, cacheDirectory } = inference_configuration();
-  await prepare_model_files(modelsDirectory, cacheDirectory, Object.values(IMAGE_RESOURCES));
+  await prepare_model_files(inference_configuration(), Object.values(IMAGE_RESOURCES));
 }

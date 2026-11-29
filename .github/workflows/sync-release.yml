@@ -1,0 +1,213 @@
+name: Sync Release
+
+on:
+  release:
+    types: [published, edited]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "目标正式发布标签，默认取最新版本"
+        required: true
+        type: string
+        default: "latest"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sync-release
+  cancel-in-progress: false
+
+env:
+  R2_BUCKET_NAME: lg-gh
+  R2_PUBLIC_BASE_URL: https://lg-gh.neavo.me
+
+jobs:
+  workflow:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.release.draft == false && github.event.release.prerelease == false)
+    runs-on: ubuntu-24.04
+    env:
+      GH_TOKEN: ${{ github.token }}
+      CF_ACCOUNT_ID: ${{ vars.CF_ACCOUNT_ID }}
+      CF_ZONE_ID: ${{ vars.CF_ZONE_ID }}
+      CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
+      AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+      AWS_DEFAULT_REGION: auto
+
+    steps:
+      - name: Resolve Formal Release
+        id: release
+        shell: bash
+        env:
+          DISPATCH_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          work_dir="$RUNNER_TEMP/r2-sync"
+          mkdir -p "$work_dir"
+
+          gh api "repos/$GITHUB_REPOSITORY/releases/latest" > "$work_dir/latest-release.json"
+          latest_tag="$(jq -er '.tag_name' "$work_dir/latest-release.json")"
+
+          if [[ "$GITHUB_EVENT_NAME" == "release" ]]; then
+            target_tag="$(jq -er '.release.tag_name' "$GITHUB_EVENT_PATH")"
+            gh api "repos/$GITHUB_REPOSITORY/releases/tags/$target_tag" > "$work_dir/release.json"
+          elif [[ "$DISPATCH_TAG" == "latest" ]]; then
+            target_tag="$latest_tag"
+            cp "$work_dir/latest-release.json" "$work_dir/release.json"
+          else
+            target_tag="$DISPATCH_TAG"
+            gh api "repos/$GITHUB_REPOSITORY/releases/tags/$target_tag" > "$work_dir/release.json"
+          fi
+
+          jq -e '.draft == false and .prerelease == false' "$work_dir/release.json" > /dev/null
+          echo "target_tag=$target_tag" >> "$GITHUB_OUTPUT"
+          echo "latest_tag=$latest_tag" >> "$GITHUB_OUTPUT"
+          echo "work_dir=$work_dir" >> "$GITHUB_OUTPUT"
+
+      - name: Ensure Immutable Release Assets
+        shell: bash
+        env:
+          TARGET_TAG: ${{ steps.release.outputs.target_tag }}
+          WORK_DIR: ${{ steps.release.outputs.work_dir }}
+        run: |
+          set -euo pipefail
+          : "${CF_ACCOUNT_ID:?Missing CF_ACCOUNT_ID}"
+          : "${AWS_ACCESS_KEY_ID:?Missing R2_ACCESS_KEY_ID}"
+          : "${AWS_SECRET_ACCESS_KEY:?Missing R2_SECRET_ACCESS_KEY}"
+          endpoint="https://${CF_ACCOUNT_ID}.r2.cloudflarestorage.com"
+          assets_dir="$WORK_DIR/assets"
+          mkdir -p "$assets_dir"
+          : > "$WORK_DIR/purge-urls.txt"
+
+          # GitHub 为正式资产提供 SHA-256；直接消费独立摘要，避免为生成清单重复读取约 1.2 GB 文件。
+          jq --arg tag "$TARGET_TAG" --arg base "$R2_PUBLIC_BASE_URL" '
+            [.assets[]
+              | select(.name | test("^LinguaGacha_v[0-9]+\\.[0-9]+\\.[0-9]+_(Windows_(x64|arm64)\\.zip|macOS_(x64|arm64)\\.dmg|Linux_(x64|arm64)\\.AppImage)$"))
+              | select((.digest | type) == "string" and (.digest | test("^sha256:[a-f0-9]{64}$"; "i")))
+              | {
+                  name,
+                  download_urls: [
+                    ($base + "/releases/" + $tag + "/" + .name),
+                    .browser_download_url
+                  ],
+                  digest: (.digest | ascii_downcase)
+                }]
+          ' "$WORK_DIR/release.json" > "$WORK_DIR/manifest-assets.json"
+          test "$(jq 'length' "$WORK_DIR/manifest-assets.json")" -eq 6
+
+          # 版本化对象设置了 immutable 缓存，同一 tag 下不允许覆盖；重跑只补齐缺失对象。
+          while IFS=$'\t' read -r name r2_url; do
+            object_key="releases/$TARGET_TAG/$name"
+            if aws s3api head-object \
+              --bucket "$R2_BUCKET_NAME" \
+              --key "$object_key" \
+              --endpoint-url "$endpoint" > /dev/null 2>&1; then
+              continue
+            fi
+
+            gh release download "$TARGET_TAG" \
+              --repo "$GITHUB_REPOSITORY" \
+              --dir "$assets_dir" \
+              --pattern "$name"
+            asset_path="$assets_dir/$name"
+            aws s3 cp "$asset_path" "s3://$R2_BUCKET_NAME/$object_key" \
+              --endpoint-url "$endpoint" \
+              --cache-control "public, max-age=31536000, immutable"
+            rm "$asset_path"
+            printf '%s\n' "$r2_url" >> "$WORK_DIR/purge-urls.txt"
+          done < <(jq -r '.[] | [.name, .download_urls[0]] | @tsv' "$WORK_DIR/manifest-assets.json")
+
+      - name: Publish Release Manifest
+        shell: bash
+        env:
+          TARGET_TAG: ${{ steps.release.outputs.target_tag }}
+          WORK_DIR: ${{ steps.release.outputs.work_dir }}
+        run: |
+          set -euo pipefail
+          jq \
+            --slurpfile assets "$WORK_DIR/manifest-assets.json" \
+            '{tag_name, html_url, body: (.body // ""), assets: $assets[0]}' \
+            "$WORK_DIR/release.json" > "$WORK_DIR/latest.json"
+          gh release upload "$TARGET_TAG" "$WORK_DIR/latest.json" \
+            --repo "$GITHUB_REPOSITORY" \
+            --clobber
+
+      - name: Publish Latest Manifest Without Version Rollback
+        if: steps.release.outputs.target_tag == steps.release.outputs.latest_tag
+        shell: bash
+        env:
+          WORK_DIR: ${{ steps.release.outputs.work_dir }}
+        run: |
+          set -euo pipefail
+          endpoint="https://${CF_ACCOUNT_ID}.r2.cloudflarestorage.com"
+          aws s3 cp "$WORK_DIR/latest.json" "s3://$R2_BUCKET_NAME/latest.json" \
+            --endpoint-url "$endpoint" \
+            --content-type "application/json; charset=utf-8" \
+            --cache-control "public, max-age=300"
+          printf '%s\n' "$R2_PUBLIC_BASE_URL/latest.json" >> "$WORK_DIR/purge-urls.txt"
+
+      - name: Purge Updated Cloudflare URLs
+        shell: bash
+        env:
+          WORK_DIR: ${{ steps.release.outputs.work_dir }}
+        run: |
+          set -euo pipefail
+          : "${CF_ZONE_ID:?Missing CF_ZONE_ID}"
+          : "${CF_API_TOKEN:?Missing CF_API_TOKEN}"
+          # 只清理本次新建对象与可变根清单；资产未变化时不调用 Cloudflare。
+          if [[ ! -s "$WORK_DIR/purge-urls.txt" ]]; then
+            exit 0
+          fi
+          jq -Rn '{files: [inputs | select(length > 0)]}' \
+            < "$WORK_DIR/purge-urls.txt" > "$WORK_DIR/purge-request.json"
+          curl --fail-with-body --silent --show-error \
+            -X POST "https://api.cloudflare.com/client/v4/zones/$CF_ZONE_ID/purge_cache" \
+            -H "Authorization: Bearer $CF_API_TOKEN" \
+            -H "Content-Type: application/json" \
+            --data-binary "@$WORK_DIR/purge-request.json" \
+            --output "$WORK_DIR/purge-response.json"
+          jq -e '.success == true' "$WORK_DIR/purge-response.json" > /dev/null
+
+      - name: Retain Recent Release Directories
+        shell: bash
+        env:
+          LATEST_TAG: ${{ steps.release.outputs.latest_tag }}
+          WORK_DIR: ${{ steps.release.outputs.work_dir }}
+        run: |
+          set -euo pipefail
+          endpoint="https://${CF_ACCOUNT_ID}.r2.cloudflarestorage.com"
+          aws s3api list-objects-v2 \
+            --bucket "$R2_BUCKET_NAME" \
+            --prefix "releases/" \
+            --endpoint-url "$endpoint" > "$WORK_DIR/r2-objects.json"
+
+          # 上传时间会被旧版本重跑改变，不能代表产品新旧；保留 latest，再按三段版本补足两个名额。
+          jq -r --arg latest "$LATEST_TAG" '
+            [.Contents[]?.Key | capture("^releases/(?<tag>[^/]+)/").tag]
+            | unique
+            | map(
+                . as $tag
+                | capture("(?<major>[0-9]+)\\.(?<minor>[0-9]+)\\.(?<patch>[0-9]+)$")
+                | {
+                    tag: $tag,
+                    version: ([.major, .minor, .patch] | map(tonumber))
+                  }
+              )
+            | sort_by(.version)
+            | reverse
+            | map(.tag) as $tags
+            | (if $tags | index($latest) then
+                 [$latest] + [$tags[] | select(. != $latest)][0:2]
+               else
+                 $tags[0:3]
+               end) as $keep
+            | $tags[]
+            | select(. as $tag | $keep | index($tag) | not)
+          ' "$WORK_DIR/r2-objects.json" | while IFS= read -r old_tag; do
+            aws s3 rm "s3://$R2_BUCKET_NAME/releases/$old_tag/" \
+              --recursive \
+              --endpoint-url "$endpoint"
+          done

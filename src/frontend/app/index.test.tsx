@@ -17,7 +17,6 @@ const desktop = vi.hoisted(() => ({
   api_get: vi.fn(),
   api_fetch: vi.fn(),
   open_event_stream: vi.fn(),
-  check_github_release_update: vi.fn(),
 }));
 const save = vi.hoisted(() => vi.fn<() => Promise<boolean>>());
 
@@ -45,7 +44,6 @@ let stream: { onopen: () => void; addEventListener: () => void; close: () => voi
 beforeEach(() => {
   vi.resetAllMocks();
   desktop.api_fetch.mockResolvedValue({});
-  desktop.check_github_release_update.mockResolvedValue(null);
   stream = { onopen: () => {}, addEventListener: () => {}, close: () => {} };
   desktop.open_event_stream.mockReturnValue(stream);
   container = document.body.appendChild(document.createElement("div"));
@@ -68,19 +66,18 @@ it("更新重启等待页面保存，保存失败后允许重试", async () => {
   const saved = Promise.withResolvers<boolean>();
   save.mockReturnValueOnce(saved.promise).mockResolvedValueOnce(true);
   desktop.api_get.mockReturnValue(new Promise(() => {})); // 保持启动占位，使保存回调在更新期间保持挂载。
-  desktop.check_github_release_update.mockResolvedValue({
-    latest_version: "1.2.4",
-    release_url: "https://example.com/release",
-    release_notes: "",
-    windows_zip_urls: {},
-  });
   const launchUpdate = vi.fn(async () => ({ status: "launched" as const }));
   await render_app({
     methods: {
-      downloadUpdate: async ({ latest_version, release_url }) => ({
+      checkUpdate: async () => ({
+        latest_version: "1.2.4",
+        release_url: "https://example.com/release",
+        release_notes: "",
+      }),
+      downloadUpdate: async ({ latest_version }) => ({
         status: "downloaded",
         latest_version,
-        release_url,
+        release_url: "https://example.com/release",
         zip_path: "update.zip",
       }),
       launchUpdate,

@@ -27,13 +27,8 @@ import { AppNavigationProvider } from "@frontend/app/navigation/navigation-provi
 import { DesktopStateProvider } from "@frontend/app/state/desktop-state-provider";
 import { OpenProjectAttention } from "@frontend/app/feedback/agent-attention";
 import { ProjectSessionProvider } from "@frontend/app/session/project-session-provider";
-import {
-  api_fetch,
-  check_github_release_update,
-  GITHUB_REPOSITORY_URL,
-  open_external_url,
-  type GithubReleaseUpdate,
-} from "@frontend/app/desktop/desktop-api";
+import { api_fetch, open_external_url } from "@frontend/app/desktop/desktop-api";
+import { GITHUB_REPOSITORY_URL } from "@shared/update/release-update";
 import {
   summarize_project_state_for_diagnostics,
   summarize_task_snapshot_for_diagnostics,
@@ -53,7 +48,11 @@ import { AppTitlebar } from "@frontend/app/shell/app-titlebar";
 import { AppConfirmDialog } from "@frontend/widgets/app-alert-dialog";
 import { LogWindowPage } from "@frontend/pages/log-window-page/page";
 import { read_update_release, type UpdateDialogState } from "@frontend/app/app-shell-state";
-import type { DesktopUpdateDownloadProgress, DesktopUpdateDownloadResult } from "@gui/bridge-types";
+import type {
+  DesktopUpdateDownloadProgress,
+  DesktopUpdateDownloadResult,
+  DesktopUpdateInfo,
+} from "@gui/bridge-types";
 import {
   normalize_app_language,
   resolve_system_app_language,
@@ -111,7 +110,6 @@ function AppContent(): JSX.Element {
     pending_agent_input !== null && pending_agent_input.projectId === (active_project_id ?? null)
       ? pending_agent_input.request
       : null;
-  const app_version = window.desktopApp.appVersion;
   const [update_dialog_state, set_update_dialog_state] = useState<UpdateDialogState>({
     phase: "idle",
   });
@@ -128,7 +126,7 @@ function AppContent(): JSX.Element {
   useEffect(() => {
     let is_disposed = false;
 
-    void check_github_release_update(app_version).then((release_update) => {
+    void window.desktopApp.checkUpdate().then((release_update) => {
       if (!is_disposed && release_update !== null) {
         set_update_dialog_state({
           phase: "confirming",
@@ -140,7 +138,7 @@ function AppContent(): JSX.Element {
     return () => {
       is_disposed = true;
     };
-  }, [app_version]);
+  }, []);
 
   useEffect(() => {
     document.title = app_title;
@@ -306,11 +304,7 @@ function AppContent(): JSX.Element {
       });
       try {
         const result = await window.desktopApp.downloadUpdate(
-          {
-            latest_version: release.latest_version,
-            release_url: release.release_url,
-            windows_zip_urls: release.windows_zip_urls,
-          },
+          { latest_version: release.latest_version },
           handle_update_download_progress,
         );
         handle_update_download_result(release, result);
@@ -358,7 +352,7 @@ function AppContent(): JSX.Element {
    * 把 main 返回的下载结果转换为 renderer 弹窗状态或发布页回退。
    */
   function handle_update_download_result(
-    release: GithubReleaseUpdate,
+    release: DesktopUpdateInfo,
     result: DesktopUpdateDownloadResult,
   ): void {
     if (result.status === "fallback_to_release_page") {

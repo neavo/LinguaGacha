@@ -1,7 +1,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { GITHUB_REPOSITORY_URL } from "@frontend/app/desktop/desktop-api";
+import { GITHUB_REPOSITORY_URL } from "@shared/update/release-update";
 import { LocaleProvider } from "@frontend/app/locale/locale-provider";
 import { create_desktop_bridge_api_mock } from "../../../test/desktop-bridge-mock";
 import { AgentStarPrompt } from "./agent-star-prompt";

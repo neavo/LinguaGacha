@@ -10,6 +10,7 @@ import {
   IPC_CHANNEL_RENDERER_DIAGNOSTICS,
   IPC_CHANNEL_OPEN_LOG_WINDOW,
   IPC_CHANNEL_TITLE_BAR_THEME,
+  IPC_CHANNEL_UPDATE_CHECK_RELEASE,
   IPC_CHANNEL_UPDATE_DOWNLOAD_PROGRESS,
   IPC_CHANNEL_UPDATE_DOWNLOAD_RELEASE,
   IPC_CHANNEL_UPDATE_LAUNCH_BERSERKER,
@@ -30,6 +31,7 @@ import type {
   DesktopUpdateDownloadResult,
   DesktopUpdateLaunchRequest,
   DesktopUpdateLaunchResult,
+  DesktopUpdateInfo,
   ResolvedThemeMode,
 } from "../bridge/bridge-types";
 
@@ -107,6 +109,9 @@ const DESKTOP_BRIDGE_API: DesktopBridgeApi = {
   },
   async openExternalUrl(url: string): Promise<void> {
     await ipcRenderer.invoke(IPC_CHANNEL_OPEN_EXTERNAL_URL, url);
+  },
+  async checkUpdate(): Promise<DesktopUpdateInfo | null> {
+    return ipcRenderer.invoke(IPC_CHANNEL_UPDATE_CHECK_RELEASE);
   },
   /**
    * 下载更新包并把 main 进度事件收口成单次回调

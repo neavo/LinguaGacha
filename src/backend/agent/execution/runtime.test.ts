@@ -35,9 +35,9 @@ it("独立脚本共享一次环境准备，取消一条执行不影响另一条"
       get_agent_node_root_dir: () => path.join(root.path, "node"),
       get_agent_models_dir: () => path.join(root.path, "models"),
       get_agent_media_cache_dir: () => path.join(root.path, "cache/media"),
+      get_aria2_cache_dir: () => path.join(root.path, "cache/aria2"),
       get_agent_python_root_dir: () => path.join(root.path, "python"),
       get_agent_preparation_lock_path: () => path.join(root.path, "node.lock"),
-      get_user_data_path: (...parts) => path.join(root.path, "userdata", ...parts),
     },
     proxyResolver: { resolveProxy: async () => "DIRECT" },
   });
@@ -50,6 +50,8 @@ it("独立脚本共享一次环境准备，取消一条执行不影响另一条"
     .mockReturnValueOnce(other_deadline.signal);
   const first_started = Promise.withResolvers<void>();
   const other_completed = Promise.withResolvers<void>();
+  vi.stubEnv("ALL_PROXY", "socks://host-proxy");
+  vi.stubEnv("NO_PROXY", "localhost");
   try {
     const pending = execution.with_environment(
       {
@@ -59,8 +61,14 @@ it("独立脚本共享一次环境准备，取消一条执行不影响另一条"
         timeoutMs: 45_000,
       },
       new AbortController().signal,
-      async (owner, _env, signal) => {
+      async (owner, env, signal) => {
         expect(owner.launch).not.toHaveBeenCalled();
+        const path_key = Object.keys(env).find((name) => name.toLowerCase() === "path") ?? "PATH";
+        expect(env[path_key]?.split(path.delimiter)[0]).toBe(aria2);
+        expect(new URL(env.HTTP_PROXY ?? "").hostname).toBe("127.0.0.1");
+        expect(env.HTTPS_PROXY).toBe(env.HTTP_PROXY);
+        expect(env.ALL_PROXY).toBeUndefined();
+        expect(env.NO_PROXY).toBeUndefined();
         await writeFile(path.join(workspace, "deadline.out"), "before deadline");
         const silent_since = new Date(Date.now() - 120_000); // 两路日志最后一次写入在 120 秒前
         for (const log of ["deadline.out", "deadline.err"])
@@ -108,6 +116,7 @@ it("独立脚本共享一次环境准备，取消一条执行不影响另一条"
     expect(owners.every((owner) => vi.mocked(owner.close).mock.calls.length === 1)).toBe(true);
   } finally {
     other_completed.resolve();
+    vi.unstubAllEnvs();
     timeout.mockRestore();
     await execution.close();
   }

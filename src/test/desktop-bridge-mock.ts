@@ -39,6 +39,7 @@ export function create_desktop_bridge_api_mock(
     reportRendererDiagnostics: () => {},
     revealPath: async () => {},
     openExternalUrl: async () => {},
+    checkUpdate: async () => null,
     downloadUpdate: async () => ({
       status: "fallback_to_release_page",
       release_url: "https://github.com/neavo/LinguaGacha/releases",

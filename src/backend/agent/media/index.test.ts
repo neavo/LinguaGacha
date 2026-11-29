@@ -30,9 +30,9 @@ it.runIf(process.env.LINGUAGACHA_MEDIA_SOURCE)(
         get_agent_node_root_dir: () => path.join(root, "node"),
         get_agent_models_dir: () => path.join(root, "models"),
         get_agent_media_cache_dir: () => path.join(root, "cache/media"),
+        get_aria2_cache_dir: () => path.join(root, "cache/aria2"),
         get_agent_python_root_dir: () => path.join(root, "python"),
         get_agent_preparation_lock_path: () => path.join(root, "node.lock"),
-        get_user_data_path: (...parts) => path.join(root, "userdata", ...parts),
       },
       proxyResolver: { resolveProxy: async () => "DIRECT" },
     });

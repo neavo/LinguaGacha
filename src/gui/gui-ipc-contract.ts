@@ -7,6 +7,7 @@ export const IPC_CHANNEL_WINDOW_CLOSE_REQUEST = "window:close-request";
 export const IPC_CHANNEL_OPEN_LOG_WINDOW = "window:open-log-window";
 export const IPC_CHANNEL_REVEAL_PATH = "window:reveal-path";
 export const IPC_CHANNEL_OPEN_EXTERNAL_URL = "window:open-external-url";
+export const IPC_CHANNEL_UPDATE_CHECK_RELEASE = "update:check-release";
 export const IPC_CHANNEL_UPDATE_DOWNLOAD_RELEASE = "update:download-release";
 export const IPC_CHANNEL_UPDATE_DOWNLOAD_PROGRESS = "update:download-progress";
 export const IPC_CHANNEL_UPDATE_LAUNCH_BERSERKER = "update:launch-berserker";
