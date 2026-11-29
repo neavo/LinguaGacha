@@ -137,7 +137,7 @@ export async function deploy_workspace_dependencies({ root, output, names, runNp
       recursive: true,
       filter: (entry) => {
         const relative = path.relative(source, entry).split(path.sep).join("/");
-        return relative !== "node_modules" && keep_workspace_package_path(pkg.name, relative);
+        return relative !== "node_modules" && keep_workspace_package_path(relative);
       },
     });
   }

@@ -180,7 +180,7 @@ function build_glossary_import_file_filters(t: TextResolver): Electron.FileFilte
 }
 
 /**
- * 术语导出沿用导入格式集合，调用方再决定具体后缀。
+ * 保存对话框只选择共享基名，不决定最终导出格式。
  */
 function build_glossary_export_file_filters(t: TextResolver): Electron.FileFilter[] {
   return [

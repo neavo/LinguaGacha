@@ -59,7 +59,6 @@
     "electron-builder": "^26.18.0",
     "electron-vite": "^6.0.0",
     "entities": "^9.0.0",
-    "exceljs": "^4.4.0",
     "execa": "^10.2.1",
     "gpt-tokenizer": "^4.1.2",
     "hono": "^4.13.23",
@@ -78,6 +77,7 @@
     "proper-lockfile": "^4.1.2",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
+    "read-excel-file": "^9.3.20",
     "remark-frontmatter": "^5.0.0",
     "remark-gfm": "^4.0.1",
     "remark-github-blockquote-alert": "^2.1.1",
@@ -99,17 +99,12 @@
     "vitest": "^5.1.2",
     "web-tree-sitter": "^0.27.2",
     "wrap-ansi": "^10.0.2",
+    "write-excel-file": "^4.1.1",
     "yaml": "^2.9.1"
-  },
-  "overrides": {
-    "exceljs": {
-      "uuid": "^14.0.3"
-    }
   },
   "workspaceRuntimePackages": {
     "agent": [
       "chardet",
-      "exceljs",
       "iconv-lite",
       "remark-gfm",
       "remark-parse",

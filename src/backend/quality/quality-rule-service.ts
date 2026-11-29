@@ -133,13 +133,14 @@ export class QualityRuleService {
   }
 
   /**
-   * 导出规则到用户选择路径，避免页面处理文件格式细节
+   * 用用户选择的基名导出 JSON 与 XLSX，并返回 JSON 路径。
    */
   public async export_rules(request: JsonRecord): Promise<QualityRuleExportResponse> {
     const file_path = String(request["path"] ?? "");
     const rule_type = QualityRule.from_json(request["rule_type"]).kind;
     const entries = this.normalize_rule_entries(rule_type, request["entries"]);
-    const base_path = this.without_extension(file_path);
+    const parsed_path = path.parse(file_path);
+    const base_path = path.join(parsed_path.dir, parsed_path.name);
     await export_quality_rule_entries_to_files(base_path, entries, this.native_fs);
     return { path: `${base_path}.json`.replace(/\\/g, "/") };
   }
@@ -423,13 +424,5 @@ export class QualityRuleService {
       },
       this.native_fs,
     );
-  }
-
-  /**
-   * 移除文件扩展名，保持预设显示名生成一致
-   */
-  private without_extension(file_path: string): string {
-    const parsed = path.parse(file_path);
-    return path.join(parsed.dir, parsed.name);
   }
 }
