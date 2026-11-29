@@ -115,8 +115,6 @@ description: 翻译、审校、分析、修改 Tyrano（TyranoScript、TyranoBui
 
 # 字体
 
-本引擎在百宝箱「修改游戏字体」的支持范围内。修改字体前用 `ask_user` 建议用户改用百宝箱。用户接受时结束本次修改。
-
 - 新增字体文件和声明 `@font-face` 的样式表，在主样式表 `tyrano/tyrano.css` 开头 `@import` 该样式表。
 - 主样式表开头有 BOM 时，`@import` 放在 BOM 之后。
 - 字体规则作用于 `#tyrano_base` 下的 `p`、`.message_inner`、`.glink_button` 和 `.text_box`，并使用 `!important`。

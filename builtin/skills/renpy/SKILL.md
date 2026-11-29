@@ -173,8 +173,6 @@ f-string 产生 `write_mode` 为 `source` 的 `code` 条目，例如 `f"Hello {n
 
 # 字体
 
-本引擎在百宝箱「修改游戏字体」的支持范围内。修改字体前用 `ask_user` 建议用户改用百宝箱。用户接受时结束本次修改。
-
 - 在 `game/` 下放置 `DejaVuSans.ttf` 和 `DejaVuSans-Bold.ttf`，替换引擎的默认正文字体和粗体。
 - 游戏自带的 `.ttf`、`.otf` 字体按原路径覆盖，不改样式中的引用。
 - `language` 为 `western` 的样式只在空格处断行，中日韩文本不会换行。在 `init 1999 python` 中把这些样式改为 `unicode`。

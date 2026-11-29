@@ -200,8 +200,6 @@ locale 精确比较，`en` 和 `en_US` 不算匹配。`project.binary.reference.
 
 # 字体
 
-本引擎在百宝箱「修改游戏字体」的支持范围内。修改字体前用 `ask_user` 建议用户改用百宝箱。用户接受时结束本次修改。
-
 - 资源仍在 PCK 或 EXE 内嵌包中时，先展开为散装目录再修改。
 - `.import` 文件的 `[remap]` 节为 `type="FontFile"` 时，只把该节的 `path` 指向新字体资源，其余内容不变。
 - 新字体资源是只设置 `data` 属性的二进制 `FontFile` 资源。
