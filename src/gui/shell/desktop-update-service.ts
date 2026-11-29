@@ -29,12 +29,9 @@ import { random_id } from "../../shared/utils/identifier";
 const BERSERKER_EXECUTABLE_NAME = "berserker.exe";
 const WINDOWS_PLATFORM: NodeJS.Platform = "win32";
 const UPDATE_VERSION_DIR_PREFIX = "v";
-const DOWNLOAD_PART_SUFFIX = ".part";
-const UPDATE_ARIA2_SERVER_STAT_FILE = "updates.server-stat";
 const RELEASE_REQUEST_TIMEOUT_MS = 8_000;
 
 type DesktopUpdateProgressReporter = (progress: DesktopUpdateDownloadProgress) => void;
-type DesktopUpdateFetch = (url: string, init?: RequestInit) => Promise<Response>;
 type DesktopUpdateSpawn = typeof child_process.spawn;
 type DesktopUpdateDownloadTarget = {
   arch: WindowsReleaseArch;
@@ -50,7 +47,7 @@ export type DesktopUpdateRuntime = {
   platform: NodeJS.Platform;
   arch: NodeJS.Architecture;
   execPath: string;
-  fetch: DesktopUpdateFetch;
+  fetch: (url: string, init?: RequestInit) => Promise<Response>;
   spawn: DesktopUpdateSpawn;
   resolveProxy: (url: string, signal?: AbortSignal) => Promise<string>;
   aria2ExecutablePath: string;
@@ -59,7 +56,6 @@ export type DesktopUpdateRuntime = {
 export type DesktopUpdateServiceOptions = {
   appRoot: string;
   updateRootDir: string;
-  aria2CacheDirectory: string;
   runtime: Partial<DesktopUpdateRuntime> &
     Pick<DesktopUpdateRuntime, "fetch" | "resolveProxy" | "aria2ExecutablePath">;
 };
@@ -68,7 +64,6 @@ export type DesktopUpdateServiceOptions = {
 export class DesktopUpdateService {
   private readonly app_root: string;
   private readonly update_root_dir: string;
-  private readonly aria2_cache_directory: string;
   private readonly runtime: DesktopUpdateRuntime;
   private latest_release: ParsedReleaseSnapshot | null = null;
   private active_check: Promise<DesktopUpdateInfo | null> | null = null;
@@ -79,7 +74,6 @@ export class DesktopUpdateService {
   public constructor(options: DesktopUpdateServiceOptions) {
     this.app_root = options.appRoot;
     this.update_root_dir = options.updateRootDir;
-    this.aria2_cache_directory = options.aria2CacheDirectory;
     this.runtime = {
       platform: options.runtime.platform ?? process.platform,
       arch: options.runtime.arch ?? process.arch,
@@ -174,6 +168,7 @@ export class DesktopUpdateService {
     });
   }
 
+  /** 下载与探测沿用默认 Session 的代理规则，文件发布后才上报完成。 */
   private async perform_download(
     request: DesktopUpdateDownloadIpcRequest,
     report_progress: DesktopUpdateProgressReporter,
@@ -188,25 +183,21 @@ export class DesktopUpdateService {
       download_target.arch,
     );
     const zip_path = path.join(version_dir, zip_file_name);
-    const temporary_path = `${zip_path}${DOWNLOAD_PART_SUFFIX}`;
-    const stats_path = path.join(this.aria2_cache_directory, UPDATE_ARIA2_SERVER_STAT_FILE);
     await LocalProxyServer.with_server(
       { resolveProxy: this.runtime.resolveProxy },
-      async (proxy) => {
-        await download_with_aria2({
+      (proxy) =>
+        download_with_aria2({
           target_path: zip_path,
-          temporary_path,
           urls: download_target.asset.urls,
           sha256: download_target.asset.sha256,
-          server_stat_path: stats_path,
+          fetch: this.runtime.fetch,
           executable_path: this.runtime.aria2ExecutablePath,
           env: apply_local_proxy_env(process.env, proxy.url),
           signal,
           spawn: this.runtime.spawn,
           on_progress: (progress) =>
             report_progress({ request_id: request.request_id, ...progress }),
-        });
-      },
+        }),
       signal,
     );
     const downloaded_bytes = (await fs.stat(zip_path)).size;

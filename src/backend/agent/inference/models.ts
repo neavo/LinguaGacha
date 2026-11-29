@@ -17,7 +17,7 @@ const LOCK_RETRY = Object.freeze({ retries: 1e6, minTimeout: 500, maxTimeout: 50
 const METADATA_TIMEOUT_MS = 15_000; // 缺失模型读取远端哈希的单次时限。
 const SHA256 = /^[a-f\d]{64}$/iu; // ModelScope `X-Linked-Etag` 的内容格式。
 
-/** 同一准备锁保护整批模型和 aria2 速度记录，中断保留单文件续传材料。 */
+/** 缺失模型共用准备锁。获得锁后重新检查，复用等待期间已发布的文件。 */
 export async function prepare_model_files(
   configuration: InferenceConfiguration,
   models: readonly InferenceModel[],
@@ -34,8 +34,18 @@ export async function prepare_model_files(
   });
   try {
     for (const model of missing) {
-      if (!model_exists(directory, model)) console.log(`模型准备：下载 ${model.file}`);
-      await download_model(directory, configuration.aria2ServerStatPath, aria2_executable, model);
+      if (model_exists(directory, model)) continue;
+      console.log(`模型准备：下载 ${model.file}`);
+      const sha256 = await read_remote_sha256(model);
+      await download_with_aria2({
+        target_path: path.join(directory, model.file),
+        temporary_name: `${path.basename(model.file)}.${sha256.slice(0, 16)}.part`, // 同一远端版本的断点才可复用。
+        urls: model.urls,
+        sha256,
+        executable_path: aria2_executable,
+        on_output: (stream, chunk) =>
+          (stream === "stdout" ? process.stdout : process.stderr).write(chunk),
+      });
     }
   } finally {
     await release();
@@ -45,33 +55,6 @@ export async function prepare_model_files(
 /** 目标文件只由校验成功的临时文件原子发布，存在即可沿用。 */
 export function model_exists(directory: string, model: InferenceModel): boolean {
   return fs.exists(path.join(directory, model.file));
-}
-
-/**
- * 在整批准备锁内下载并发布单个模型，开始前重新检查目标文件。
- * 仅缺失文件读取主分支哈希；临时文件按哈希命名，中断后可续传同一远端版本。
- */
-async function download_model(
-  directory: string,
-  stats: string,
-  aria2_executable: string,
-  model: InferenceModel,
-): Promise<void> {
-  const target = path.join(directory, model.file);
-  await fs.make_dir_async(path.dirname(target));
-  if (model_exists(directory, model)) return;
-  const sha256 = await read_remote_sha256(model);
-  const temporary = `${target}.${sha256.slice(0, 16)}.part`;
-  await download_with_aria2({
-    target_path: target,
-    temporary_path: temporary,
-    urls: model.urls,
-    sha256,
-    server_stat_path: stats,
-    executable_path: aria2_executable,
-    on_output: (stream, chunk) =>
-      (stream === "stdout" ? process.stdout : process.stderr).write(chunk),
-  });
 }
 
 /** 首个镜像提供本次缺失文件的 SHA-256，已有文件不会访问远端。 */

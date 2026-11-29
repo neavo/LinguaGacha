@@ -1139,7 +1139,6 @@ function create_execution_runtime(
       get_agent_node_root_dir: () => path.join(root, "shared node"),
       get_agent_models_dir: () => path.join(root, "media storage/models"),
       get_agent_media_cache_dir: () => path.join(root, "cache/media"),
-      get_aria2_cache_dir: () => path.join(root, "cache/aria2"),
       get_agent_python_root_dir: () => python_root,
       get_agent_preparation_lock_path: () => path.join(root, "node.lock"),
     },

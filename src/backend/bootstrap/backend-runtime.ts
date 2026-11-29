@@ -188,7 +188,6 @@ export async function run_backend_runtime(args: {
       appVersion: start_result.backendServices.app.metadata.read_version(),
       berserkerUpdateRootDir:
         start_result.backendServices.app.paths.get_berserker_update_root_dir(),
-      aria2CacheDirectory: start_result.backendServices.app.paths.get_aria2_cache_dir(),
     };
     args.port.postMessage({ type: "ready", data: ready });
   } catch (error) {

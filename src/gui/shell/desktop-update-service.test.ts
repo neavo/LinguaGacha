@@ -4,11 +4,10 @@ import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
-import { PassThrough } from "node:stream";
 
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, inject, it, vi } from "vitest";
 
-import { AppPathService } from "../../backend/app/app-path-service";
+import { resolve_aria2_executable } from "../../native/aria2-download";
 import {
   GITHUB_LATEST_RELEASE_URL,
   R2_LATEST_RELEASE_URL,
@@ -29,7 +28,7 @@ describe("DesktopUpdateService", () => {
     ["current", "1.2.4", false],
   ] as const)("R2 返回合法 $0 版本时不请求 GitHub", async (_case, current, available) => {
     using temporary = create_app_root("check-r2");
-    const fetch = vi.fn(async () => json_response(release_payload()));
+    const fetch = vi.fn(async (_url: string) => json_response(release_payload()));
     const service = create_service(temporary.path, { fetch });
 
     const result = await service.check_update(current);
@@ -43,14 +42,7 @@ describe("DesktopUpdateService", () => {
           }
         : null,
     );
-    expect(fetch).toHaveBeenCalledOnce();
-    expect(fetch).toHaveBeenCalledWith(
-      R2_LATEST_RELEASE_URL,
-      expect.objectContaining({
-        cache: "no-store",
-        headers: { Accept: "application/json" },
-      }),
-    );
+    expect(fetch.mock.calls.map(([url]) => url)).toEqual([R2_LATEST_RELEASE_URL]);
   });
 
   it("R2 网络失败时降级，GitHub 清单非法时返回 null", async () => {
@@ -78,7 +70,7 @@ describe("DesktopUpdateService", () => {
     const service = create_service(temporary.path, { fetch });
     const checking = service.check_update("1.2.3");
 
-    await vi.advanceTimersByTimeAsync(8_000);
+    await vi.runOnlyPendingTimersAsync();
 
     await expect(checking).resolves.toMatchObject({ latest_version: "1.2.4" });
     expect(fetch.mock.calls.map(([url]) => url)).toEqual([
@@ -87,86 +79,64 @@ describe("DesktopUpdateService", () => {
     ]);
   });
 
-  it("真实 aria2 经本机代理从故障 R2 切到 GitHub 源并校验发布", async () => {
+  it("使用 Session 探测，胜出镜像校验失败后发布备用镜像的更新包", async () => {
     using temporary = create_app_root("download-real");
-    const content = Buffer.alloc(5 * 1024 * 1024, "LinguaGacha");
+    const content = Buffer.from("valid release");
+    const invalid = Buffer.alloc(content.length);
     const sha256 = createHash("sha256").update(content).digest("hex");
-    const requests: string[] = [];
-    const server = http.createServer((request, response) => {
-      requests.push(request.url ?? "");
-      if (request.url === "/r2.zip") {
-        response.writeHead(503).end();
-        return;
-      }
-      serve_buffer(request, response, content);
+    const downloads: string[] = [];
+    await using server = http.createServer((request, response) => {
+      downloads.push(request.url!);
+      response.setHeader("content-length", content.length);
+      response.end(request.url === "/invalid.zip" ? invalid : content);
     });
     const port = await listen(server);
-    try {
-      const service = create_service(temporary.path, {
-        fetch: async () =>
-          json_response(
-            release_payload({
-              urls: [`http://127.0.0.1:${port}/r2.zip`, `http://127.0.0.1:${port}/gh.zip`],
-              digest: sha256,
-            }),
-          ),
-      });
-      await service.check_update("1.2.3");
-      const progress: number[] = [];
+    const valid_url = `http://127.0.0.1:${port}/valid.zip`;
+    const invalid_url = `http://127.0.0.1:${port}/invalid.zip`;
+    const probes: string[] = [];
+    const service = create_service(temporary.path, {
+      fetch: async (url) => {
+        if (url === R2_LATEST_RELEASE_URL)
+          return json_response(release_payload({ urls: [valid_url, invalid_url], digest: sha256 }));
+        probes.push(url);
+        return url === invalid_url ? new Response(invalid) : new Response(null, { status: 503 });
+      },
+    });
+    await service.check_update("1.2.3");
+    const progress = vi.fn();
 
-      const result = await service.download_release(download_request(), (value) => {
-        progress.push(value.progress_percent);
-      });
+    const result = await service.download_release(download_request(), progress);
 
-      expect(result.status).toBe("downloaded");
-      if (result.status !== "downloaded") throw new Error("更新包未下载。");
-      expect(fs.readFileSync(result.zip_path)).toEqual(content);
-      expect(requests.some((url) => url.startsWith("/r2.zip"))).toBe(true);
-      expect(requests.some((url) => url.startsWith("/gh.zip"))).toBe(true);
-      expect(progress.at(-1)).toBe(100);
-      expect(fs.existsSync(`${result.zip_path}.part`)).toBe(false);
-      expect(
-        fs.existsSync(path.join(temporary.path, "userdata/cache/aria2/updates.server-stat")),
-      ).toBe(true);
-    } finally {
-      await close(server);
-    }
+    if (result.status !== "downloaded") throw new Error("更新包未下载。");
+    expect(probes).toEqual([valid_url, invalid_url]);
+    expect(downloads).toEqual(["/invalid.zip", "/valid.zip"]);
+    expect(fs.readFileSync(result.zip_path)).toEqual(content);
+    expect(progress).toHaveBeenLastCalledWith(expect.objectContaining({ progress_percent: 100 }));
   }, 20_000);
 
   it("dispose 终止在途 aria2 并等待下载收尾", async () => {
     using temporary = create_app_root("download-dispose");
     const started = Promise.withResolvers<void>();
-    const kills: number[] = [];
-    const spawn = fake_aria2_spawn(({ inputPath, child }) => {
-      write_aria2_output(inputPath, "partial");
-      child.kill = () => {
-        kills.push(1);
-        queueMicrotask(() => child.emit("close", null));
-        return true;
-      };
+    const kill = vi.fn(() => true);
+    const child = Object.assign(new EventEmitter(), { kill });
+    const spawn = (() => {
       started.resolve();
-    });
+      return child;
+    }) as unknown as DesktopUpdateRuntime["spawn"];
     const service = create_service(temporary.path, {
       spawn,
-      fetch: async () => json_response(release_payload()),
     });
     await service.check_update("1.2.3");
     const downloading = service.download_release(download_request(), vi.fn());
     const failed = expect(downloading).rejects.toThrow("disposed");
     await started.promise;
 
-    await service.dispose();
+    const disposing = service.dispose();
+    expect(kill).toHaveBeenCalledOnce();
+    child.emit("close", null);
 
+    await disposing;
     await failed;
-    expect(kills.length).toBeGreaterThan(0);
-    expect(
-      fs.existsSync(
-        path.join(
-          temporary.path,
-          "userdata/berserker/v1.2.4/LinguaGacha_v1.2.4_Windows_x64.zip.part",
-        ),
-      ),
-    ).toBe(true);
   });
 
   it("不支持的环境从 main 快照返回发布页回退", async () => {
@@ -265,27 +235,16 @@ function create_service(
   app_root: string,
   runtime: Partial<DesktopUpdateRuntime> = {},
 ): DesktopUpdateService {
-  const paths = new AppPathService({
-    appRoot: app_root,
-    builtinRoot: path.join(app_root, "builtin"),
-    env: {},
-    platform: "win32",
-  });
   return new DesktopUpdateService({
     appRoot: app_root,
-    updateRootDir: paths.get_berserker_update_root_dir(),
-    aria2CacheDirectory: paths.get_aria2_cache_dir(),
+    updateRootDir: path.join(app_root, "userdata/berserker"),
     runtime: {
       platform: "win32",
       arch: "x64",
       execPath: path.join(app_root, "app.exe"),
       fetch: async () => json_response(release_payload()),
       resolveProxy: async () => "DIRECT",
-      aria2ExecutablePath: path.join(
-        process.cwd(),
-        "build/dev/resources/bin",
-        process.platform === "win32" ? "aria2c.exe" : "aria2c",
-      ),
+      aria2ExecutablePath: resolve_aria2_executable(inject("appResources").binDirectory),
       ...runtime,
     },
   });
@@ -297,10 +256,7 @@ function release_payload(
     digest?: string;
   } = {},
 ): Record<string, unknown> {
-  const urls = options.urls ?? [
-    "https://r2.example/update.zip",
-    "https://github.example/update.zip",
-  ];
+  const urls = options.urls ?? ["https://r2.example/update.zip"];
   return {
     tag_name: "v1.2.4",
     html_url: "https://example.com/releases/v1.2.4",
@@ -329,36 +285,6 @@ function download_request() {
   return { request_id: "download-1", latest_version: "1.2.4" };
 }
 
-function fake_aria2_spawn(
-  run: (args: { inputPath: string; child: EventEmitter & FakeChild }) => void,
-): DesktopUpdateRuntime["spawn"] {
-  return ((_command: string, args?: readonly string[]) => {
-    const child = Object.assign(new EventEmitter(), {
-      stdout: new PassThrough(),
-      stderr: new PassThrough(),
-      kill: () => true,
-    }) as EventEmitter & FakeChild;
-    const input_path = args?.find((value) => value.startsWith("--input-file="))?.slice(13);
-    if (input_path === undefined) throw new Error("缺少 aria2 input file。");
-    queueMicrotask(() => run({ inputPath: input_path, child }));
-    return child;
-  }) as unknown as DesktopUpdateRuntime["spawn"];
-}
-
-type FakeChild = {
-  stdout: PassThrough;
-  stderr: PassThrough;
-  kill: () => boolean;
-};
-
-function write_aria2_output(input_path: string, content: string): void {
-  const input = fs.readFileSync(input_path, "utf8");
-  const directory = input.match(/^  dir=(.+)$/mu)?.[1];
-  const output = input.match(/^  out=(.+)$/mu)?.[1];
-  if (directory === undefined || output === undefined) throw new Error("无效 aria2 input file。");
-  fs.writeFileSync(path.join(directory, output), content);
-}
-
 async function listen(server: http.Server): Promise<number> {
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject);
@@ -367,30 +293,4 @@ async function listen(server: http.Server): Promise<number> {
   const address = server.address();
   if (address === null || typeof address === "string") throw new Error("无效测试地址。");
   return address.port;
-}
-
-async function close(server: http.Server): Promise<void> {
-  await new Promise<void>((resolve) => server.close(() => resolve()));
-}
-
-function serve_buffer(
-  request: http.IncomingMessage,
-  response: http.ServerResponse,
-  content: Buffer,
-): void {
-  const range = request.headers.range?.match(/^bytes=(\d+)-(\d*)$/u);
-  if (range === undefined || range === null) {
-    response.writeHead(200, { "content-length": content.length, "accept-ranges": "bytes" });
-    response.end(content);
-    return;
-  }
-  const start = Number(range[1]);
-  const end = range[2] === "" ? content.length - 1 : Number(range[2]);
-  const chunk = content.subarray(start, end + 1);
-  response.writeHead(206, {
-    "content-length": chunk.length,
-    "content-range": `bytes ${start}-${end}/${content.length}`,
-    "accept-ranges": "bytes",
-  });
-  response.end(chunk);
 }

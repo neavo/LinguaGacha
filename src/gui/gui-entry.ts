@@ -258,8 +258,7 @@ export function run_gui_entry(options: GuiEntryOptions): void {
       desktop_update_service = new DesktopUpdateService({
         appRoot: app_root,
         updateRootDir: backend_start_result.berserkerUpdateRootDir,
-        aria2CacheDirectory: backend_start_result.aria2CacheDirectory,
-        // 元数据请求和 aria2 代理路由共同复用默认 Session 的应用网络事实。
+        // 发布检查、镜像探测和 aria2 代理路由共用默认 Session 的代理规则。
         runtime: {
           fetch: (url, init) => session.defaultSession.fetch(url, init),
           resolveProxy: (url) => session.defaultSession.resolveProxy(url),

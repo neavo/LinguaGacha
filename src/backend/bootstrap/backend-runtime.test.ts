@@ -154,7 +154,6 @@ describe("run_backend_runtime", () => {
           metadata: { read_version: () => "1.2.3" },
           paths: {
             get_berserker_update_root_dir: () => "E:/userdata/berserker",
-            get_aria2_cache_dir: () => "E:/userdata/cache/aria2",
           },
         },
         logManager: runtime_mocks.log_manager,
@@ -177,7 +176,6 @@ describe("run_backend_runtime", () => {
       data: {
         apiBaseUrl: "http://127.0.0.1:4567",
         berserkerUpdateRootDir: "E:/userdata/berserker",
-        aria2CacheDirectory: "E:/userdata/cache/aria2",
         appVersion: "1.2.3",
       },
     });

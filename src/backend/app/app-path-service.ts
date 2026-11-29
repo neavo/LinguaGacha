@@ -198,11 +198,6 @@ export class AppPathService {
     return this.get_user_data_path("cache", "media");
   }
 
-  /** aria2 测速记录可随时重建，按下载用途分文件统一放在缓存目录。 */
-  public get_aria2_cache_dir(): string {
-    return this.get_user_data_path("cache", "aria2");
-  }
-
   /** 保留 node.lock 的物理身份，让不同应用版本继续共享同一租约与 Windows Job。 */
   public get_agent_preparation_lock_path(): string {
     return this.get_user_data_path("node.lock");
