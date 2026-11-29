@@ -105,6 +105,7 @@ export function DocumentEditorToolbar(props: {
       {props.action && props.on_action && (
         <AppConfirmDialog
           open={confirming}
+          confirmDelay
           confirmDisabled={props.locked}
           submitting={props.busy}
           description={props.confirm_description}

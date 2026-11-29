@@ -121,12 +121,17 @@ describe("工程知识编辑器", () => {
     await act(async () => vi.advanceTimersByTimeAsync(DOCUMENT_AUTOSAVE_DELAY_MS));
   }
 
-  /** 在确认窗内定位提交动作。 */
+  /** 在确认窗内定位主操作，倒计时期间其可见文本只有剩余秒数。 */
   function confirmation() {
-    const dialog = document.querySelector('[role="alertdialog"]')!;
-    return [...dialog.querySelectorAll<HTMLButtonElement>("button")].find((button) =>
-      button.textContent?.startsWith("确认"),
+    return document.querySelector<HTMLButtonElement>(
+      '[role="alertdialog"] [data-slot="alert-dialog-primary-action"]',
     )!;
+  }
+  /** 按按钮展示的剩余秒数推进统一确认延迟。 */
+  async function finish_confirm_delay() {
+    await act(async () =>
+      vi.advanceTimersByTimeAsync(Number.parseInt(confirmation().textContent!) * 1_000),
+    );
   }
 
   it("自动保存贯通统一写入入口，成功后可返回", async () => {
@@ -166,6 +171,8 @@ describe("工程知识编辑器", () => {
 
   it("运行占用时编辑器只读、重置不可提交，解除后 Ctrl+S 可立即保存", async () => {
     await click("重置");
+    await finish_confirm_delay();
+    expect(confirmation().disabled).toBe(false);
     mocks.owner = "batch_translation";
     await render();
     expect(host.querySelector(".cm-content")?.getAttribute("contenteditable")).toBe("false");
@@ -197,6 +204,7 @@ describe("工程知识编辑器", () => {
     await save();
     await edit("待放弃草稿");
     await click("重置");
+    await finish_confirm_delay();
     await act(async () => confirmation().click());
     expect(mocks.api.mock.calls.filter(([url]) => url === save_url)).toEqual([
       [save_url, { fp: "1", text: "正在保存" }],

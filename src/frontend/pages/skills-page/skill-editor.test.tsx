@@ -120,9 +120,14 @@ describe("技能编辑工作面", () => {
     await act(async () => button.click());
     const dialog = document.querySelector('[role="alertdialog"]')!;
     expect(mocks.api.mock.calls.some(([url]) => url === "/api/skills/delete")).toBe(false);
-    const confirm = [...dialog.querySelectorAll("button")].find((item) =>
-      item.textContent?.startsWith("确认"),
+    const confirm = dialog.querySelector<HTMLButtonElement>(
+      '[data-slot="alert-dialog-primary-action"]',
     )!;
+    await act(async () => confirm.click());
+    expect(mocks.api.mock.calls.some(([url]) => url === "/api/skills/delete")).toBe(false);
+    await act(async () =>
+      vi.advanceTimersByTimeAsync(Number.parseInt(confirm.textContent!) * 1_000),
+    );
     await act(async () => confirm.click());
     expect(mocks.api).toHaveBeenCalledWith("/api/skills/delete", {
       source: "user",

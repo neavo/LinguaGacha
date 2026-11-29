@@ -114,11 +114,17 @@ describe("角色设定编辑", () => {
         .click(),
     );
   }
-  /** 定位确认动作，允许按钮同时展示快捷键提示。 */
+  /** 定位确认主操作，倒计时期间其可见文本只有剩余秒数。 */
   function confirmation() {
-    return [...document.querySelectorAll<HTMLButtonElement>('[role="alertdialog"] button')].find(
-      (button) => button.textContent?.startsWith("确认"),
+    return document.querySelector<HTMLButtonElement>(
+      '[role="alertdialog"] [data-slot="alert-dialog-primary-action"]',
     )!;
+  }
+  /** 按按钮展示的剩余秒数推进统一确认延迟。 */
+  async function finish_confirm_delay() {
+    await act(async () =>
+      vi.advanceTimersByTimeAsync(Number.parseInt(confirmation().textContent!) * 1_000),
+    );
   }
   it("角色仅首尾空白变化时，自动保存、显式保存与返回均不提交正文", async () => {
     await edit(" \nCustom role\t ");
@@ -204,6 +210,7 @@ describe("角色设定编辑", () => {
     await edit("Discarded draft");
     expect(status()).toBe(t("knowledge_page.editor.modified"));
     await open_reset();
+    await finish_confirm_delay();
     await act(async () => confirmation().click());
     expect(mocks.api.mock.calls.some(([, body]) => body.body === null)).toBe(false);
     await act(async () => release());
@@ -216,6 +223,8 @@ describe("角色设定编辑", () => {
   });
   it("确认窗口打开后出现运行占用，确认按钮仍受互斥约束", async () => {
     await open_reset();
+    await finish_confirm_delay();
+    expect(confirmation().disabled).toBe(false);
     mocks.owner = "agent";
     await render();
     expect(confirmation().disabled).toBe(true);

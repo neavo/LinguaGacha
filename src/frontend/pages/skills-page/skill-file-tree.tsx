@@ -310,6 +310,7 @@ export function SkillFileTree(props: Props): JSX.Element {
       </nav>
       <AppConfirmDialog
         open={deleting !== null}
+        confirmDelay
         description={t(
           deleting?.kind === "directory"
             ? "knowledge_page.editor.delete_directory_confirm"
