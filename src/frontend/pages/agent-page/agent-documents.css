@@ -1,9 +1,32 @@
 .agent-pages {
+  /* 对话与文档预览共用阅读栏基准；宽态展开右侧卡片时仅用富余宽度对称补齐左留白。 */
+  --agent-reading-max-width: 1120px;
+  --agent-reading-pad-left: clamp(
+    var(--ui-page-pad-x),
+    calc(
+      100% - var(--agent-reading-max-width) - var(--ui-page-pad-x) -
+        var(--workspace-tools-inset, 0px)
+    ),
+    calc(var(--ui-page-pad-x) + var(--workspace-tools-inset, 0px))
+  );
+  --agent-reading-pad-right: calc(var(--ui-page-pad-x) + var(--workspace-tools-inset, 0px));
+
   min-width: 0;
   min-height: 0;
   height: 100%;
   overflow: hidden;
   gap: 0;
+}
+
+/* 满宽阅读视口的纵向滚动条占满右侧页边距通道，滑块居中且视觉宽 6px 与左侧定位点对称。 */
+.agent-page__conversation::-webkit-scrollbar:vertical,
+.agent-document::-webkit-scrollbar:vertical {
+  width: var(--ui-page-pad-x);
+}
+
+.agent-page__conversation::-webkit-scrollbar-thumb:vertical,
+.agent-document::-webkit-scrollbar-thumb:vertical {
+  border-width: 5px;
 }
 
 .agent-pages__tabs {
@@ -130,20 +153,18 @@
 .agent-document {
   box-sizing: border-box;
   height: 100%;
+  /* 右侧 16px 页边距由满宽纵向滚动条槽直接承接，只需再避让停靠卡片轨。 */
   padding-right: var(--workspace-tools-inset, 0px);
-  padding-left: clamp(
-    0px,
-    calc(100% - 1120px - var(--workspace-tools-inset, 0px)),
-    var(--workspace-tools-inset, 0px)
-  );
+  padding-left: var(--agent-reading-pad-left);
   overflow: auto;
   scrollbar-gutter: stable;
   transition: var(--workspace-tools-inset-transition, none);
 }
 
 .agent-document__body {
+  box-sizing: border-box;
   width: 100%;
-  max-width: 1120px;
+  max-width: var(--agent-reading-max-width);
   margin: 0 auto;
   padding: 20px 24px 40px;
 }

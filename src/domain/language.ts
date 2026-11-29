@@ -16,7 +16,7 @@ type WritingSystemDefinition = {
   matches_auxiliary_character: CharacterMatcher;
 };
 
-export const ALL_LANGUAGE_CODE = "ALL"; // 特殊值：表示“任意原文语言”（关闭语言过滤）
+export const ALL_LANGUAGE_CODE = "ALL"; // 特殊值：表示“全部原文语言”（关闭语言过滤）
 
 // 源语言列表不包含繁中变体，避免预过滤把简繁当成可精确区分的源语言
 export const SOURCE_LANGUAGE_CODES = [

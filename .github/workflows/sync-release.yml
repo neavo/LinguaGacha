@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "目标正式发布标签，默认取最新版本"
+        description: "目标标签"
         required: true
         type: string
         default: "latest"

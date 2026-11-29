@@ -1,30 +1,11 @@
-import { zh_cn_project } from "../zh-CN/project";
+import { en_us_project } from "../en-US/project";
+import type { zh_cn_project } from "../zh-CN/project";
 import type { LocaleMessageSchema } from "../../types";
 
 export const pt_br_project = {
   temporary: { name: "Sem título" },
   language: {
-    short: {
-      ALL: "ALL",
-      ZH: "ZH",
-      "ZH-HANT": "ZH-HANT",
-      EN: "EN",
-      JA: "JA",
-      KO: "KO",
-      RU: "RU",
-      AR: "AR",
-      DE: "DE",
-      FR: "FR",
-      PL: "PL",
-      ES: "ES",
-      IT: "IT",
-      PT: "PT",
-      HU: "HU",
-      TR: "TR",
-      TH: "TH",
-      ID: "ID",
-      VI: "VI",
-    },
+    short: en_us_project.language.short,
     title: "Idiomas do projeto",
     source_description: "Define o idioma do texto original",
     target_description: "Define o idioma do texto traduzido",

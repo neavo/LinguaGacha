@@ -220,7 +220,7 @@ describe("AgentLanguageControl", () => {
       target_language: "ZH-HANT",
     };
     await render();
-    expect(trigger().textContent).toBe("任意->繁");
+    expect(trigger().textContent).toBe("全部->繁");
     await render("de-DE");
     expect(trigger().textContent).toBe("ALL->ZH-HANT");
     mocks.project.settings = {
