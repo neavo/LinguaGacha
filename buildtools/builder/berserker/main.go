@@ -22,12 +22,13 @@ const (
 	maxProcessPathLength                         = 32768
 	invalidParameter               syscall.Errno = 87
 	processWait                                  = 5 * time.Second
-	sharingWait                                  = 10 * time.Second
 	pollInterval                                 = 250 * time.Millisecond
 	processQueryLimitedInformation               = 0x1000
 	sharingViolation               syscall.Errno = 32
 	lockViolation                  syscall.Errno = 33
 )
+
+var sharingWait = 10 * time.Second // 文件或目录短暂占用共用等待预算；测试可缩短。
 
 // 安装目录同时确定进程清理目标和文件覆盖位置。
 type berserkerPlan struct {
@@ -85,6 +86,18 @@ func runBerserker(args []string, stdin io.Reader, output io.Writer, start func(s
 	bilingual(output, "正在更新 …", "Updating …")
 	budget := retryBudget{remaining: sharingWait}
 	changed := false
+	if err := probeAppWritable(plan.appPath, &budget, output); err != nil {
+		return fail(fmt.Errorf("主程序仍被占用\nThe application is still in use: %w", err), false)
+	}
+	resourcesDir := filepath.Join(plan.targetDir, "resources")
+	if _, err := os.Stat(resourcesDir); err == nil {
+		changed = true // RemoveAll 可能删除一部分后失败，进入此阶段即需要修复提示。
+		if err := budget.run(func() error { return os.RemoveAll(resourcesDir) }, output); err != nil {
+			return fail(fmt.Errorf("无法替换资源目录\nCannot replace resources directory: %w", err), changed)
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return fail(fmt.Errorf("无法检查资源目录\nCannot inspect resources directory: %w", err), false)
+	}
 	for _, file := range files {
 		destination := filepath.Join(plan.targetDir, file.Name) // 全部路径已在覆盖前校验。
 		if file.FileInfo().IsDir() {
@@ -129,9 +142,10 @@ func parseBerserkerPlan(args []string) (berserkerPlan, error) {
 	return plan, nil
 }
 
-// 检查完整目录后把 app.exe 提到最前，避免其它文件先被覆盖。
+// 校验发行包恒定入口后把 app.exe 提到最前，避免其它文件先被覆盖。
 func orderedFiles(files []*zip.File, plan berserkerPlan) ([]*zip.File, error) {
 	appIndex := -1
+	hasResources := false
 	for index, file := range files {
 		destination, err := resolveArchiveDestination(plan.targetDir, file.Name)
 		if err != nil {
@@ -140,9 +154,15 @@ func orderedFiles(files []*zip.File, plan berserkerPlan) ([]*zip.File, error) {
 		if !file.FileInfo().IsDir() && strings.EqualFold(destination, plan.appPath) {
 			appIndex = index
 		}
+		if !file.FileInfo().IsDir() && strings.EqualFold(destination, filepath.Join(plan.targetDir, "resources", "app.asar")) {
+			hasResources = true
+		}
 	}
 	if appIndex < 0 {
 		return nil, errors.New("更新包缺少 app.exe\nUpdate package is missing app.exe")
+	}
+	if !hasResources {
+		return nil, errors.New("更新包缺少 resources/app.asar\nUpdate package is missing resources/app.asar")
 	}
 	ordered := make([]*zip.File, 0, len(files))
 	ordered = append(ordered, files[appIndex])
@@ -164,12 +184,12 @@ type retryBudget struct {
 	remaining time.Duration // 多个文件累计剩余的占用等待时间
 }
 
-// 仅共享冲突消耗等待预算，每次等待按剩余时间输出倒计时。
+// Windows 文件和目录短暂占用共用等待预算，每次等待按剩余时间输出倒计时。
 func (budget *retryBudget) run(operation func() error, output io.Writer) error {
 	lastSecond := 0
 	for {
 		err := operation()
-		if err == nil || (!errors.Is(err, sharingViolation) && !errors.Is(err, lockViolation)) {
+		if err == nil || !isRetryableFileError(err) {
 			return err
 		}
 		if budget.remaining <= 0 {
@@ -188,6 +208,28 @@ func (budget *retryBudget) run(operation func() error, output io.Writer) error {
 		time.Sleep(min(pollInterval, budget.remaining))
 		budget.remaining -= time.Since(before)
 	}
+}
+
+// 只重试 Windows 退出进程与扫描程序可能造成的短暂文件占用。
+func isRetryableFileError(err error) bool {
+	return errors.Is(err, sharingViolation) ||
+		errors.Is(err, lockViolation) ||
+		errors.Is(err, syscall.ERROR_ACCESS_DENIED) ||
+		errors.Is(err, syscall.ERROR_DIR_NOT_EMPTY)
+}
+
+// 先确认主程序可写再删除资源；半损坏安装缺少 app.exe 时允许修复继续。
+func probeAppWritable(appPath string, budget *retryBudget, output io.Writer) error {
+	return budget.run(func() error {
+		file, err := os.OpenFile(appPath, os.O_WRONLY, 0)
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		return file.Close()
+	}, output)
 }
 
 // 成功打开目标即视为已改动；写入和关闭错误共同决定该文件是否成功。

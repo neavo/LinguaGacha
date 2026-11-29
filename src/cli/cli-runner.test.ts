@@ -136,7 +136,7 @@ describe("run_cli_command", () => {
       database: backend_resources.database,
       logManager: backend_resources.logManager,
       workerExecution: { kind: "in_process" } satisfies BackendWorkerExecution,
-      workspaceRuntimeDirectory: path.join("E:/App", "build/dev/resources/workspace"),
+      backendParsersDirectory: path.join("E:/App", "build/dev/resources/backend-parsers"),
     });
     expect(mocks.run_cli_job).toHaveBeenCalledWith(backend_services, command, expect.any(Object));
   });

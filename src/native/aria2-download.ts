@@ -56,17 +56,9 @@ const ARIA2_PROGRESS = /(\d+)B\/(\d+)B\(\d+%\)/u;
 /** aria2 退出码 32 表示下载完成但摘要校验失败。 */
 class Aria2ChecksumError extends Error {}
 
-/** 返回随包、只读的 aria2 命令目录。 */
-export function resolve_aria2_directory(runtime_directory: string): string {
-  return path.join(runtime_directory, "bin", `${process.platform}-${process.arch}`, "aria2");
-}
-
 /** 返回当前宿主平台随包的 aria2c 可执行文件。 */
-export function resolve_aria2_executable(runtime_directory: string): string {
-  return path.join(
-    resolve_aria2_directory(runtime_directory),
-    process.platform === "win32" ? "aria2c.exe" : "aria2c",
-  );
+export function resolve_aria2_executable(bin_directory: string): string {
+  return path.join(bin_directory, process.platform === "win32" ? "aria2c.exe" : "aria2c");
 }
 
 /**

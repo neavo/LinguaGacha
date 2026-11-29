@@ -87,4 +87,4 @@ function extract(lines: string[]): Promise<Item[]> {
   return new RenpyExtractor().extract(parse_document(lines), "script.rpy");
 }
 
-configure_python_parser(inject("workspaceRuntimeDirectory"));
+configure_python_parser(inject("appResources").backendParsersDirectory);

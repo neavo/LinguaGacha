@@ -25,7 +25,7 @@ export async function prepare_model_files(
   const { modelsDirectory: directory, cacheDirectory: cache } = configuration;
   const missing = models.filter((model) => !model_exists(directory, model));
   if (missing.length === 0) return;
-  const aria2_executable = resolve_aria2_executable(configuration.runtimeDirectory);
+  const aria2_executable = resolve_aria2_executable(configuration.binDirectory);
   await fs.make_dir_async(cache);
   console.log("模型准备：等待准备锁");
   const release = await lockfile.lock(path.join(cache, "prepare"), {

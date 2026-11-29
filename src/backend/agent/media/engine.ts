@@ -32,7 +32,7 @@ export async function operate<T>(
   return run_inference_operation(device, async () => {
     const engine = new Engine(
       worker_config(device === "gpu" ? "webgpu" : "cpu"),
-      path.join(inference_configuration().runtimeDirectory, "runtime", "media-worker.mjs"),
+      path.join(inference_configuration().agentRuntimeDirectory, "media-worker.mjs"),
     );
     try {
       return await action(engine);

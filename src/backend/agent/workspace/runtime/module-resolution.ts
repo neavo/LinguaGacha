@@ -4,11 +4,11 @@ import { pathToFileURL } from "node:url";
 
 /** 应用保留 @lg 命名空间，工作材料与技能的第三方包归用户工程，包内依赖沿用 Node 解析。 */
 export function install_workspace_module_resolution(
-  runtime_directory: string,
+  agent_runtime_directory: string,
   shared_root: string,
   roots: readonly string[],
 ): void {
-  const application = pathToFileURL(path.join(runtime_directory, "package.json")).href;
+  const application = pathToFileURL(path.join(agent_runtime_directory, "package.json")).href;
   const shared = pathToFileURL(path.join(shared_root, "package.json")).href;
   const application_require = createRequire(application);
   const shared_require = createRequire(shared);
@@ -32,7 +32,7 @@ export function install_workspace_module_resolution(
       const base = sdk ? application : shared;
       // createRequire.resolve 会重入同步钩子。锚点自身交给 Node，避免递归。
       if (parent === base) return nextResolve(specifier, context);
-      const root = sdk ? runtime_directory : shared_root;
+      const root = sdk ? agent_runtime_directory : shared_root;
       const require = sdk ? application_require : shared_require;
       const commonjs = context.conditions.includes("require");
       const resolved = commonjs

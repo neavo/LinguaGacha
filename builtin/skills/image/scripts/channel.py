@@ -1,4 +1,8 @@
-"""宿主与 Python helper 共用的二进制推理通道。"""
+"""宿主与 Python helper 共用的二进制推理通道。
+
+与另一内置技能的 `channel.py` 共用同一帧协议（见 `src/backend/agent/inference/channel.ts`），
+修改协议时须同步核对两端实现。
+"""
 
 import json
 import math
@@ -8,8 +12,8 @@ import threading
 from concurrent.futures import Future
 import numpy as np
 
-HEADER_MAX = 64 * 1024
-PAYLOAD_MAX = 64 * 1024 * 1024
+HEADER_MAX = 64 * 1024  # JSON 帧头上限。
+PAYLOAD_MAX = 64 * 1024 * 1024  # 单次张量载荷上限。
 
 
 class Channel:

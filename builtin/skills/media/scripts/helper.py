@@ -21,8 +21,11 @@ from pathlib import Path
 from typing import NamedTuple
 
 import numpy as np
-from lg.inference import ocr
-from lg.inference.channel import Channel, tensor
+
+# 隔离模式不含脚本目录，所有 Python 辅助模块随技能自包含分发。
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import ocr
+from channel import Channel, tensor
 
 IN_FLIGHT = 2  # 每条处理分支的在途请求上限，前后处理与推理重叠一帧即可。
 
@@ -65,8 +68,6 @@ def initialize(command):
     """按命令导入依赖。各用途只准备自己的 Python 包，纯音频识别不能因缺少图像依赖而失败。"""
     global cv2, pyclipper, knf, fsmn_vad
     if command == "speech":
-        # 隔离模式不含脚本目录，语音命令从当前技能包加载 FSMN。
-        sys.path.insert(0, str(Path(__file__).resolve().parent))
         import fsmn_vad
         import kaldi_native_fbank as knf
     else:

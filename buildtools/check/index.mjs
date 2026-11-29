@@ -2,7 +2,7 @@ import path from "node:path";
 
 import {
   create_backend_boundary_rules,
-  create_workspace_runtime_package_boundary_rule,
+  create_backend_parser_package_boundary_rule,
 } from "./backend-rules.mjs";
 import { create_error_contract_rules } from "./error-rules.mjs";
 import { create_frontend_boundary_rules } from "./frontend-rules.mjs";
@@ -17,7 +17,7 @@ run_check_cli([
     title: "基础层、迁移与工作区边界检查",
     project_root,
     roots: [path.join(project_root, "src")],
-    rules: [...create_shared_boundary_rules(), create_workspace_runtime_package_boundary_rule()],
+    rules: [...create_shared_boundary_rules(), create_backend_parser_package_boundary_rule()],
   },
   {
     title: "错误契约检查",

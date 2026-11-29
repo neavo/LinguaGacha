@@ -1,4 +1,7 @@
-export type NpmConfiguration = Readonly<{ runtimeDirectory: string; nodeRoot: string }>; // 应用运行目录与共享 npm 工程。
+export type NpmConfiguration = Readonly<{
+  agentNpmCliDirectory: string; // 随包 npm 实现。
+  nodeRoot: string; // 跨版本保留的用户 npm 工程。
+}>;
 
 // 自动默认源只替换 npm 内建的 registry 默认值，地区判定见 `package-source`。
 export const NPM_REGISTRIES = Object.freeze({

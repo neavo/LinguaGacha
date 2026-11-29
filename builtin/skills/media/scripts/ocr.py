@@ -1,22 +1,17 @@
-"""图片与媒体共用的 PP-OCRv6-Manga 前后处理。
+"""PP-OCRv6-Manga 前后处理。
 
-DB 后处理来自 RapidOCR 3.10.0 `ch_ppocr_det/utils.py`（Apache-2.0），按需懒加载
-`cv2` 与 `pyclipper`，避免媒体纯音频命令在未装视觉依赖的环境提前失败。
+DB 后处理来自 RapidOCR 3.10.0 `ch_ppocr_det/utils.py`（Apache-2.0），
+按需懒加载 `cv2` 与 `pyclipper`。
 """
 
 import math
 
 import numpy as np
 
-_IMAGE_SIDE = 1280  # 单页检测优先召回。
-_MEDIA_SIDE = 640  # 连续视频采样优先吞吐。
 _DETECTION_MEAN = np.array([0.485, 0.456, 0.406], np.float32)  # Manga 模型归一化。
 _DETECTION_STD = np.array([0.229, 0.224, 0.225], np.float32)
 _DETECTION_MIN_SIZE = 3  # DB 候选短边下限。
 _DETECTION_CANDIDATES = 1000  # 单张概率图最多处理的轮廓数。
-# 图片每页一次追求召回；媒体持续采样优先限制纹理误检与吞吐。
-_IMAGE_THRESHOLD, _IMAGE_BOX_THRESHOLD, _IMAGE_UNCLIP = 0.15, 0.25, 1.4
-_MEDIA_THRESHOLD, _MEDIA_BOX_THRESHOLD, _MEDIA_UNCLIP = 0.3, 0.5, 1.6
 _RECOGNITION_HEIGHT = 48  # Manga 识别模型固定输入高度。
 
 
@@ -32,20 +27,30 @@ def _detection_input(image, ratio):
     return np.ascontiguousarray(normalized.transpose(2, 0, 1)[None])
 
 
-def image_detection_input(image):
-    """按页面比例控制 1280 像素预算；超长页面不放大。"""
-    height, width = image.shape[:2]
-    if max(height, width) / min(height, width) > 2:
-        ratio = min(1.0, math.sqrt(0.75 * _IMAGE_SIDE * _IMAGE_SIDE / (height * width)))
-    else:
-        ratio = _IMAGE_SIDE / max(height, width)
-    return _detection_input(image, ratio)
+_MEDIA_SIDE = 640  # 连续视频采样优先吞吐。
+# 媒体持续采样使用高阈值限制纹理误检。
+_MEDIA_THRESHOLD, _MEDIA_BOX_THRESHOLD, _MEDIA_UNCLIP = 0.3, 0.5, 1.6
 
 
 def media_detection_input(frame):
     """视频帧长边不超过 640 像素，不放大小画面。"""
     height, width = frame.shape[:2]
     return _detection_input(frame, min(1.0, _MEDIA_SIDE / max(height, width)))
+
+
+def media_detection_boxes(prediction, height, width):
+    """媒体检测使用高阈值，只返回区间分组消费的外扩框。"""
+    return [
+        record["box"]
+        for record in _detection_records(
+            prediction,
+            height,
+            width,
+            threshold=_MEDIA_THRESHOLD,
+            box_threshold=_MEDIA_BOX_THRESHOLD,
+            unclip_ratio=_MEDIA_UNCLIP,
+        )
+    ]
 
 
 def _mini_box(contour):
@@ -77,13 +82,7 @@ def _sort_boxes(boxes):
 
 
 def _detection_records(
-    prediction,
-    height,
-    width,
-    *,
-    threshold,
-    box_threshold,
-    unclip_ratio,
+    prediction, height, width, *, threshold, box_threshold, unclip_ratio
 ):
     """DB 后处理同时保留文字主体框与外扩框。"""
     import cv2
@@ -146,33 +145,6 @@ def _detection_records(
     ordered = _sort_boxes([record["box"] for record in records])
     by_box = {record["box"].tobytes(): record for record in records}
     return [by_box[box.tobytes()] for box in ordered]
-
-
-def image_detection_records(prediction, height, width):
-    """图片检测保留低阈值的主体框与外扩框。"""
-    return _detection_records(
-        prediction,
-        height,
-        width,
-        threshold=_IMAGE_THRESHOLD,
-        box_threshold=_IMAGE_BOX_THRESHOLD,
-        unclip_ratio=_IMAGE_UNCLIP,
-    )
-
-
-def media_detection_boxes(prediction, height, width):
-    """媒体检测使用高阈值，只返回区间分组消费的外扩框。"""
-    return [
-        record["box"]
-        for record in _detection_records(
-            prediction,
-            height,
-            width,
-            threshold=_MEDIA_THRESHOLD,
-            box_threshold=_MEDIA_BOX_THRESHOLD,
-            unclip_ratio=_MEDIA_UNCLIP,
-        )
-    ]
 
 
 def recognition_input(image):

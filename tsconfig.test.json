@@ -11,6 +11,7 @@
     "src/**/*.test.tsx",
     "src/test",
     "src/electron-env.d.ts",
-    "src/frontend/vite-env.d.ts"
+    "src/frontend/vite-env.d.ts",
+    "src/virtual-modules.d.ts"
   ]
 }

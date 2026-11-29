@@ -20,6 +20,7 @@ import type {
   BackendRuntimeResult,
   BackendRuntimeWorkerMessage,
 } from "../../shared/backend-runtime";
+import type { AppResources } from "../../native/app-resources";
 
 type PendingRequest = {
   resolve: (value: unknown) => void;
@@ -44,9 +45,7 @@ export class BackendRuntimeClient {
       workerEntryUrl: URL;
       defaultAppLanguage: AppLanguage;
       appRoot: string; // 安装根与便携 userdata 语义原样交给 Backend
-      builtinRoot: string; // 真实内置资源根必须显式跨线程传递
-      workspaceRuntimeDirectory: string; // 当前版本的工作区包与只读资源根
-      fontsDirectory: string; // 应用随附字体，Agent 工作区只读引用
+      resources: AppResources; // 当前版本的完整只读资源快照
       pdfHost?: PDFHost;
       imageTextHost?: ImageTextHost;
       imageHost: AgentImageHost;
@@ -67,9 +66,7 @@ export class BackendRuntimeClient {
       workerData: {
         appRoot: this.options.appRoot,
         defaultAppLanguage: this.options.defaultAppLanguage,
-        builtinRoot: this.options.builtinRoot,
-        workspaceRuntimeDirectory: this.options.workspaceRuntimeDirectory,
-        fontsDirectory: this.options.fontsDirectory,
+        resources: this.options.resources,
       },
     });
     this.worker = worker;

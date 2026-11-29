@@ -283,9 +283,7 @@ function create_service(
       resolveProxy: async () => "DIRECT",
       aria2ExecutablePath: path.join(
         process.cwd(),
-        "build/dev/resources/workspace/bin",
-        `${process.platform}-${process.arch}`,
-        "aria2",
+        "build/dev/resources/bin",
         process.platform === "win32" ? "aria2c.exe" : "aria2c",
       ),
       ...runtime,

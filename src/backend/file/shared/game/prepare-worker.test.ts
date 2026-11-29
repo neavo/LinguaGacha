@@ -39,7 +39,7 @@ it("RenPy 通过正式准备线程展开并释放归档句柄", async () => {
     pathToFileURL(path.join(runtime, "main/game-prepare-worker-entry.js")),
     undefined,
     undefined,
-    inject("workspaceRuntimeDirectory"),
+    inject("appResources").backendParsersDirectory,
   );
   try {
     const result = await worker.run({ kind: "game", file_type: "RENPY", game, staging });
@@ -402,7 +402,11 @@ it("仓库外真实 Electron 加载部署准备线程并等待退出", async () 
     path.join(runtime, "main/game-prepare-worker-entry.js");
   const result = await promisify(execFile)(
     electron,
-    [path.join(temp.path, "bundle/smoke.mjs"), worker_entry, inject("workspaceRuntimeDirectory")],
+    [
+      path.join(temp.path, "bundle/smoke.mjs"),
+      worker_entry,
+      inject("appResources").backendParsersDirectory,
+    ],
     {
       cwd: temp.path,
       windowsHide: true,

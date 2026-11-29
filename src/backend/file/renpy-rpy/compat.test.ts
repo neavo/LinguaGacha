@@ -189,4 +189,4 @@ it("重建历史项目条目保留空正文、空姓名与人工状态", async (
   expect(item).toMatchObject({ dst: "", name_dst: null, status: "PROCESSED" });
 });
 
-configure_python_parser(inject("workspaceRuntimeDirectory"));
+configure_python_parser(inject("appResources").backendParsersDirectory);

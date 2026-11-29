@@ -102,21 +102,19 @@
     "write-excel-file": "^4.1.1",
     "yaml": "^2.9.1"
   },
-  "workspaceRuntimePackages": {
-    "agent": [
-      "chardet",
-      "iconv-lite",
-      "remark-gfm",
-      "remark-parse",
-      "unified"
-    ],
-    "backend": [
-      "@ruby/prism",
-      "oxc-parser",
-      "web-tree-sitter"
-    ]
-  },
-  "workspaceRuntimeTools": {
+  "agentNodeSeedPackages": [
+    "chardet",
+    "iconv-lite",
+    "remark-gfm",
+    "remark-parse",
+    "unified"
+  ],
+  "backendParserPackages": [
+    "@ruby/prism",
+    "oxc-parser",
+    "web-tree-sitter"
+  ],
+  "bundledTools": {
     "uv": "0.13.10",
     "aria2": "1.37.0"
   }

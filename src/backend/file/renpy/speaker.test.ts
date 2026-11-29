@@ -1,7 +1,7 @@
 import { inject, expect, it } from "vitest";
 import { configure_python_parser, PythonSession } from "./python-syntax";
 
-configure_python_parser(inject("workspaceRuntimeDirectory"));
+configure_python_parser(inject("appResources").backendParsersDirectory);
 
 it.each([
   ["'Alice'", "Alice", undefined],

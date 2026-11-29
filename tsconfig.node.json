@@ -14,7 +14,8 @@
     "src/gui",
     "src/index.ts",
     "src/native",
-    "src/shared"
+    "src/shared",
+    "src/virtual-modules.d.ts"
   ],
   "exclude": ["**/*.test.ts", "**/*.test.tsx", "src/test"]
 }

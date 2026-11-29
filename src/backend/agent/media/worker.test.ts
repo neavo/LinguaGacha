@@ -44,7 +44,7 @@ export const InferenceSession={ create:async()=>({
   };
   const engine = new Engine(
     config,
-    path.join(inject("workspaceRuntimeDirectory"), "runtime/media-worker.mjs"),
+    path.join(inject("appResources").agentRuntimeDirectory, "media-worker.mjs"),
   );
   const request = async (value = 0) => {
     const input = new Float32Array(800).fill(value);
@@ -101,7 +101,7 @@ it("deployed ASR worker decodes output and rejects nonfinite values", async () =
       tokens,
       models: { vad: model, asr: model, detection: model, recognition: model },
     },
-    path.join(inject("workspaceRuntimeDirectory"), "runtime/media-worker.mjs"),
+    path.join(inject("appResources").agentRuntimeDirectory, "media-worker.mjs"),
   );
   const request = (invalid = false) => {
     const input = new Float32Array(2 * 560);
@@ -149,7 +149,7 @@ it("deployed OCR worker returns shared token ids", async () => {
       tokens: "unused",
       models: { vad: model, asr: model, detection: model, recognition: model },
     },
-    path.join(inject("workspaceRuntimeDirectory"), "runtime/media-worker.mjs"),
+    path.join(inject("appResources").agentRuntimeDirectory, "media-worker.mjs"),
   );
   try {
     const input = new Float32Array(3 * 48 * 32);

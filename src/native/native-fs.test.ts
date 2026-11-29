@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { createRequire } from "node:module";
+import { builtinModules, createRequire } from "node:module";
 import { pathToFileURL } from "node:url";
 import { build } from "vite";
 import { createPackage } from "@electron/asar";
@@ -48,7 +48,7 @@ it("Electron 主进程、后端线程与 Node 子进程把 ASAR 档案按普通�
         formats: ["es"],
         fileName: (_format, name) => `${name}.mjs`,
       },
-      rolldownOptions: { external: [/^node:/u], platform: "node" },
+      rolldownOptions: { external: [...builtinModules, /^node:/u], platform: "node" },
       minify: false,
     },
   });
@@ -287,7 +287,7 @@ it.skipIf(process.platform !== "win32")(
           formats: ["es"],
           fileName: () => "native-fs.mjs",
         },
-        rolldownOptions: { external: [/^node:/u], platform: "node" },
+        rolldownOptions: { external: [...builtinModules, /^node:/u], platform: "node" },
         minify: false,
       },
     });

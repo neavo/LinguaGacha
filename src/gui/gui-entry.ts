@@ -27,6 +27,7 @@ import {
 } from "./shell/renderer-process-diagnostics";
 import { DesktopUpdateService } from "./shell/desktop-update-service";
 import { BackendRuntimeClient } from "./runtime/backend-runtime-client";
+import { default_native_fs } from "../native/native-fs";
 
 export interface GuiEntryOptions {
   desktopBundleDir: string; // 产品入口解析出的桌面 bundle 根目录
@@ -69,15 +70,17 @@ export function run_gui_entry(options: GuiEntryOptions): void {
     resourcesPath: process.resourcesPath,
     projectRoot: app_root,
   });
+  if (app.isPackaged)
+    void default_native_fs
+      .remove_async(path.join(process.resourcesPath, "workspace"), { recursive: true, force: true })
+      .catch((error: unknown) => console.warn("旧发行资源目录清理失败。", error));
   const pdf_host = create_pdf_host(app_resources);
   const image_text_host = create_image_text_host(app_resources);
   const backend_runtime = new BackendRuntimeClient({
     workerEntryUrl: options.backendRuntimeWorkerEntryUrl,
     appRoot: app_root,
     defaultAppLanguage: resolve_system_app_language(app.getPreferredSystemLanguages()),
-    builtinRoot: app_resources.builtinRoot,
-    workspaceRuntimeDirectory: app_resources.workspaceRuntimeDirectory,
-    fontsDirectory: app_resources.fontsDirectory,
+    resources: app_resources,
     pdfHost: pdf_host,
     imageTextHost: image_text_host,
     imageHost: prepare_agent_image,
@@ -260,7 +263,7 @@ export function run_gui_entry(options: GuiEntryOptions): void {
         runtime: {
           fetch: (url, init) => session.defaultSession.fetch(url, init),
           resolveProxy: (url) => session.defaultSession.resolveProxy(url),
-          aria2ExecutablePath: resolve_aria2_executable(app_resources.workspaceRuntimeDirectory),
+          aria2ExecutablePath: resolve_aria2_executable(app_resources.binDirectory),
         },
       });
       await desktop_update_service.cleanup_berserker_version_dirs();

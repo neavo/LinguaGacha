@@ -7,7 +7,7 @@ export default async function after_pack(context) {
   await deploy_packaged_tools({
     root: context.packager.projectDir,
     appDirectory: context.appOutDir,
-    workspaceDirectory: path.join(context.packager.getResourcesDir(context.appOutDir), "workspace"),
+    binDirectory: path.join(context.packager.getResourcesDir(context.appOutDir), "bin"),
     platform: context.electronPlatformName,
     arch: resolve_builder_arch(context.arch),
   });

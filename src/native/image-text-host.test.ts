@@ -7,6 +7,7 @@ import { createRequire } from "node:module";
 import { pathToFileURL } from "node:url";
 import { build } from "vite";
 import { expect, inject, it } from "vitest";
+import { image_text_renderer_plugin } from "../../buildtools/vite/image-text-renderer-plugin";
 
 it("真实 Chromium 保持排版、像素门禁和取消回收", async () => {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), "lg-image-text-host-"));
@@ -15,6 +16,7 @@ it("真实 Chromium 保持排版、像素门禁和取消回收", async () => {
       configFile: false,
       logLevel: "silent",
       publicDir: false,
+      plugins: [image_text_renderer_plugin()],
       build: {
         outDir: path.join(directory, "bundle"),
         minify: false,
@@ -41,8 +43,7 @@ it("真实 Chromium 保持排版、像素门禁和取消回收", async () => {
       void (async () => {
         await app.whenReady(); app.on('window-all-closed', () => {});
         const host = create_image_text_host(${JSON.stringify({
-          fontsDirectory: path.resolve("public/fonts"),
-          workspaceRuntimeDirectory: inject("workspaceRuntimeDirectory"),
+          fontsDirectory: inject("appResources").fontsDirectory,
         })});
         try {
           function page(direction, text, color = [255,255,255], width = 64, height = 76,

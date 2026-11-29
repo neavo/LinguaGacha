@@ -15,7 +15,8 @@ const requests: string[] = []; // 已有模型不得发出 HEAD 或下载请求�
 let server: http.Server;
 let base = "";
 let root = "";
-let runtime_directory = "";
+let bin_directory = "";
+let agent_runtime_directory = "";
 
 /** 首个镜像只提供元数据，下载时由 aria2 自动采用可达镜像。 */
 beforeAll(async () => {
@@ -44,7 +45,8 @@ afterAll(() => new Promise<void>((resolve) => server.close(() => resolve())));
 beforeEach(async () => {
   root = await mkdtemp(path.join(os.tmpdir(), "lg-media-models-"));
   requests.length = 0;
-  runtime_directory = inject("workspaceRuntimeDirectory");
+  ({ binDirectory: bin_directory, agentRuntimeDirectory: agent_runtime_directory } =
+    inject("appResources"));
   for (const name of [
     "HTTP_PROXY",
     "HTTPS_PROXY",
@@ -70,7 +72,8 @@ const download = (value: InferenceModel) =>
       modelsDirectory: path.join(root, "models"),
       cacheDirectory: path.join(root, "cache", "media"),
       aria2ServerStatPath: stats(),
-      runtimeDirectory: runtime_directory,
+      binDirectory: bin_directory,
+      agentRuntimeDirectory: agent_runtime_directory,
     },
     [value],
   );

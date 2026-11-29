@@ -10,7 +10,7 @@ import {
 const API_GATEWAY_RELATIVE_PATH = "src/backend/api/api-gateway-server.ts";
 const API_ROUTES_RELATIVE_PATH = "src/backend/api/api-routes.ts";
 const NATIVE_FS_RELATIVE_PATH = "src/native/native-fs.ts";
-const WORKSPACE_RUNTIME_BOOTSTRAP_PATH = "src/backend/agent/workspace/runtime/bootstrap.ts";
+const AGENT_RUNTIME_BOOTSTRAP_PATH = "src/backend/agent/workspace/runtime/bootstrap.ts";
 const PROXY_HTTP_CLIENT_RELATIVE_PATH = "src/backend/network/proxy-http-client.ts";
 const PROXY_DISPATCHER_RELATIVE_PATH = "src/native/proxy-dispatcher.ts";
 const BACKEND_SERVICES_RELATIVE_PATH = "src/backend/bootstrap/backend-services.ts";
@@ -239,16 +239,16 @@ function create_backend_services_dependency_rule() {
   };
 }
 
-/** 运行目录依赖只从独立工作区入口或显式配置的运行目录加载。 */
-export function create_workspace_runtime_package_boundary_rule() {
+/** Backend 解析器只能通过部署目录的标准包解析动态加载。 */
+export function create_backend_parser_package_boundary_rule() {
   return {
-    name: "工作区运行目录依赖边界",
+    name: "Backend 解析器依赖边界",
     /** 扫描所有产品源码，包含桌面与工作区共同消费的基础层。 */
     check(context) {
       const manifest = JSON.parse(
         context.read_file(path.join(context.project_root, "package.json")),
       );
-      const packages = new Set(manifest.workspaceRuntimePackages.backend);
+      const packages = new Set([...manifest.backendParserPackages, "tree-sitter-python"]);
       const errors = [];
       for (const file_path of context.files) {
         if (!is_typescript_source(file_path) || is_test_file(file_path)) continue;
@@ -261,7 +261,7 @@ export function create_workspace_runtime_package_boundary_rule() {
             errors.push({
               line,
               relative_path,
-              message: `不得直接导入 ${specifier}，请从 workspaceRuntimeDirectory 加载或交由独立工作区入口执行`,
+              message: `不得直接导入 ${specifier}，请从 backendParsersDirectory 动态加载`,
             });
           }
         }
@@ -373,7 +373,7 @@ function create_native_fs_boundary_rule() {
           // 独立工作区进程直接使用 Node IO，宿主通过 NativeFs 处理 ASAR 和平台差异。
           if (
             relative_path === NATIVE_FS_RELATIVE_PATH ||
-            relative_path === WORKSPACE_RUNTIME_BOOTSTRAP_PATH ||
+            relative_path === AGENT_RUNTIME_BOOTSTRAP_PATH ||
             relative_path === "src/backend/agent/node/prepare.ts"
           ) {
             continue;

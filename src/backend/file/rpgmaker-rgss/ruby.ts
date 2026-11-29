@@ -31,9 +31,9 @@ const range = (location: Prism.Location): RubyLocation => ({
 /** 容器只能消费完整落在自身范围内的编辑。 */
 const contains = (outer: RubyLocation, inner: RubyLocation) =>
   inner.start >= outer.start && inner.end <= outer.end;
-let parser_require = createRequire(import.meta.url); // 由运行目录配置入口切换解析器来源。
+let parser_require = createRequire(import.meta.url); // 由 Backend 解析器目录切换解析器来源。
 let parser: Promise<{ parse: Parser; prism: typeof Prism }> | undefined;
-/** WASM 与解析器 JS 必须从同一发行运行目录加载。 */
+/** WASM 与解析器 JS 必须从同一 Backend 解析器目录加载。 */
 export function configure_rgss_parser(directory: string): void {
   parser_require = createRequire(path.join(directory, "package.json"));
   parser = undefined;

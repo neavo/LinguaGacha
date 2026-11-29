@@ -183,11 +183,7 @@ GUI、preload、native 或 Backend Runtime worker 变化时，先运行相关目
 - 整册计算或设备变化运行 `agent/image/{index,engine,worker}.test.ts`。涉及共享推理时追加媒体检测与 `inference/models.test.ts`。
 - 绘字变化运行 `shared/image-text.test.ts` 与真实 Electron 测试 `native/image-text-host.test.ts`。通过 `LINGUAGACHA_IMAGE_TEXT_QA_DIR` 保存字层。协议与取消变化运行 Backend Runtime 与工作区 bootstrap 的对应测试。
 
-共享 OCR 前后处理变化可在已准备的共享 Python 环境验证：
-
-```powershell
-uv run --project '<共享 Python 工程目录>' python -I -B -X utf8 src/python/tests/inference/ocr.test.py
-```
+共享 OCR 前后处理变化运行图片与媒体 Worker 集成测试，并用对应技能的代表性输入验收形状、阈值与识别结果。
 
 图片技能变更时，在独立工作目录使用代表性漫画，按变化核对扫描、消字、译图和整页 QA。涉及容量时记录吞吐、区域结果与峰值资源。
 
@@ -290,9 +286,9 @@ Windows 启动器或更新器变化时，在对应的 `cli` 或 `berserker` Go m
 
 - 使用 `npm exec -- asar list <app.asar 路径>` 检查应用入口、前端资源及文件范围。用户数据、项目源码和原始应用依赖树应排除。
 - Electron 语言资源与 `LOCALES` 一致。
-- `builtin/`、`fonts/` 和 `workspace/` 位于发行 `resources/`。`app.asar` 不含 `builtin/` 和字体。
-- 工作区包含应用依赖清单、标准 `node_modules`、公开 `@lg/*`、共享 `chunks/` 和私有 `runtime/`。`runtime/python/` 包含 `lg-runtime` 的项目声明和包源码，不发布测试。bootstrap 与准备程序属于私有入口。
-- `seed/` 只包含用户第三方依赖，清单、锁文件和安装树均排除 `@lg/*` 与应用包归档。
+- `resources/` 顶层由 `app.asar`、`builtin/`、`fonts/`、`bin/`、`backend-parsers/`、`agent-node-seed/`、`agent-npm-cli/`、`agent-runtime/` 组成，不存在发行 `workspace/`。
+- `bin/` 直接平铺目标平台工具；`backend-parsers/` 只含 Backend/CLI 动态解析器；`agent-runtime/` 只含一次 Vite 构建生成的入口、平铺共享 chunk 与公开 `@lg/*`。
+- `agent-node-seed/` 只包含用户第三方依赖模板，排除 `@lg/*`；`agent-npm-cli/` 保存随包 npm 实现。`app.asar` 不含 `builtin/` 和字体。
 - `runAsNode` fuse 保持开启，供工作区启动 Electron Node 子进程。
 - Windows 启动器和更新器完成对应 Go module 的测试与构建。
 
@@ -310,8 +306,7 @@ npm 直接依赖使用 `^` 范围，Pi 同仓库包使用精确版本。其它�
 
 |变化|验证入口|
 |---|---|
-|工作区依赖部署|统一资源入口，以及 [npm SDK](../src/backend/agent/npm/index.test.ts) 与 [bootstrap](../src/backend/agent/workspace/runtime/bootstrap.test.ts) 的仓库外集成测试|
-|工作区入口定位|[workspace-runtime.test.ts](../src/native/workspace-runtime.test.ts)|
+|Agent 资源部署|统一资源入口，以及 [npm SDK](../src/backend/agent/npm/index.test.ts) 与 [bootstrap](../src/backend/agent/workspace/runtime/bootstrap.test.ts) 的仓库外集成测试|
 |应用入口与合并后的 SDK|[index.test.ts](../src/index.test.ts) 的仓库外 ASAR 集成测试|
 |部署后的工作区执行|仓库外 Electron bootstrap 集成测试|
 
@@ -323,25 +318,24 @@ npm 直接依赖使用 `^` 范围，Pi 同仓库包使用精确版本。其它�
 
 |变量|指向|使用的测试|
 |---|---|---|
-|`LINGUAGACHA_TEST_RESOURCES`|发行包 `resources` 目录|`app-resources.test.ts`|
+|`LINGUAGACHA_TEST_RESOURCES`|发行包 `resources` 目录|全部需要发行资源的集成测试|
 |`LINGUAGACHA_TEST_ELECTRON`|发行包可执行文件|`bootstrap.test.ts`、`javascript.test.ts`、`ruby.test.ts`、`prepare-worker.test.ts`|
-|`LINGUAGACHA_TEST_WORKSPACE_RUNTIME`|发行包工作区运行目录|`bootstrap.test.ts`、`javascript.test.ts`、`ruby.test.ts`、`pdf-host.test.ts`、`prepare-worker.test.ts`|
 |`LINGUAGACHA_TEST_GAME_WORKER`|发行 ASAR 内的 `build/dist-electron/game-prepare-worker-entry.js`|`prepare-worker.test.ts`|
 
-- `pdf-host.test.ts` 只设置工作区运行目录，使用默认开发 Electron。
+- `pdf-host.test.ts` 可只设置发行资源目录，使用默认开发 Electron。
 - 资源部署或字体路径变化时，按上表指向发行包运行 `app-resources.test.ts` 与 `pdf-host.test.ts`。两者分别验证界面与 PDF 加载同一份字体。
-- 脚本解析器部署还须核对发行工作区中的 `oxc-parser` 平台绑定与 `@ruby/prism` WASM，以及 `web-tree-sitter` 和 `python/tree-sitter-python.wasm`。Python 语法包的原生 addon 不部署。
+- 脚本解析器部署还须核对 `backend-parsers/` 中的 `oxc-parser` 平台绑定与 `@ruby/prism` WASM，以及 `web-tree-sitter` 和 `tree-sitter-python/tree-sitter-python.wasm`。Python 语法包的原生 addon 不部署。
 
 ### Agent 共享执行环境
 
 - 环境准备、执行时限与错误回执：`npm test -- src/backend/agent/execution src/backend/agent/node`。
 - npm SDK 与模型声明：`npm test -- src/backend/agent/npm`。
 - uv SDK 与模型声明：`npm test -- src/backend/agent/uv src/backend/agent/workspace/runtime/command.test.ts`。
-- SDK 加载、原生 IPC 与 uv 发布链：`npm test -- src/backend/agent/workspace/runtime/bootstrap.test.ts`。Python 验收自动准备并缓存解释器，首次运行需要联网。用例验证随附 `lg-runtime` 的 editable 来源、本地 wheel、环境搬移和后代进程取消。
+- SDK 加载、原生 IPC 与 uv 发布链：`npm test -- src/backend/agent/workspace/runtime/bootstrap.test.ts`。Python 验收自动准备并缓存解释器，首次运行需要联网。用例验证本地 wheel、环境搬移和后代进程取消。
 - 默认代理与连接关闭：`npm test -- src/native/local-proxy.test.ts`。
 - 进程监管器 `supervisor`：在 `buildtools/builder/supervisor/` 执行 `go test ./...`，Windows 覆盖租约、正常退出后的后代回收和保留旧 Job 句柄的接管。
 - Windows Node 启动器：在 `buildtools/builder/node/` 执行 `go test ./...`，验证 Unicode、空参数、stdio 和退出码。
-- 构建变化执行 `npm run build`，再设置上表的发行可执行文件与工作区目录，运行 `npm/index.test.ts` 和 `bootstrap.test.ts`。检查 npm 运行文件、可搬移种子及目标架构的辅助程序。
-- uv 部署通过资源构建与上述 uv 集成测试验证。发行工作区 `bin/<platform>-<arch>/uv[.exe] --version` 应与 `workspaceRuntimeTools.uv` 一致。Windows 发行验收运行上述工作区集成测试。
-- aria2 部署通过资源构建验证；共享下载与代理桥运行 `src/native/aria2-download.test.ts`、`src/native/local-proxy.test.ts`，工作区 `PATH` 与环境注入运行 `src/backend/agent/execution/runtime.test.ts`。`bootstrap.test.ts` 验证命令与应用代理的接入。发行验收通过工作区执行 `aria2c --version`，版本应与 `workspaceRuntimeTools.aria2` 一致。
+- 构建变化执行 `npm run build`，再设置上表的发行可执行文件与资源目录，运行 `npm/index.test.ts` 和 `bootstrap.test.ts`。检查 npm 运行文件、可搬移种子及目标架构的辅助程序。
+- uv 部署通过资源构建与上述 uv 集成测试验证。发行 `bin/uv[.exe] --version` 应与 `bundledTools.uv` 一致。Windows 发行验收运行上述工作区集成测试。
+- aria2 部署通过资源构建验证；共享下载与代理桥运行 `src/native/aria2-download.test.ts`、`src/native/local-proxy.test.ts`，`PATH` 与环境注入运行 `src/backend/agent/execution/runtime.test.ts`。`bootstrap.test.ts` 验证命令与应用代理的接入。发行验收通过 `bin/aria2c[.exe] --version`，版本应与 `bundledTools.aria2` 一致。
 - macOS/Linux 须在对应平台验收共享锁描述符、进程组启动门、正常收尾、停止及监管程序退出。跨平台编译只能证明代码可构建，不能替代平台生命周期实测。

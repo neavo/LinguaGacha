@@ -7,7 +7,7 @@ import { DEFAULT_PYTHON_VERSION, UV_INDEXES, uv_configuration } from "./runtime"
 import type { UvApi } from "./types";
 
 const enqueue = create_command_queue(); // 初始化与命令共用队列，避免并发创建共享工程。
-let runtime_ready = false; // 当前根脚本首次成功声明后不再重复启动 uv。
+let legacy_runtime_checked = false; // 当前根脚本只检查一次老用户残留声明。
 // 显式来源策略，出现后不再追加默认索引，避免混合两种来源。
 const INDEX_OPTIONS = new Set([
   "--default-index",
@@ -191,26 +191,28 @@ async function initialize(directory: string): Promise<void> {
   fs.rename(staging, directory);
 }
 
-/** 只维护应用拥有的 editable 来源，其它依赖、配置与锁文件继续交给用户和 uv。 */
-async function prepare_runtime(
+/** 旧版曾向 dependencies 写入 `"lg-runtime"`；忽略注释与仅剩 source 的手工修改残留。 */
+function has_legacy_runtime(directory: string): boolean {
+  const manifest = path.join(directory, "pyproject.toml");
+  if (!fs.exists(manifest)) return false;
+  return fs
+    .read_text_file(manifest)
+    .split(/\r?\n/u)
+    .some((line) => /["']lg-runtime(?:[\s[=<>!~;,"']|$)/u.test(line.replace(/#.*$/u, "")));
+}
+
+/** 在写锁内二次核对后交给 uv 保格式摘除旧 editable 声明。 */
+async function remove_legacy_runtime(
   uvExecutable: string,
-  runtimeDirectory: string,
+  directory: string,
   env: NodeJS.ProcessEnv,
 ): Promise<void> {
-  if (runtime_ready) return;
-  await run_command(
-    "uv",
-    uvExecutable,
-    [
-      "--no-config",
-      "add",
-      "--frozen",
-      "--editable",
-      path.join(runtimeDirectory, "runtime", "python"),
-    ],
-    { cwd: process.cwd(), env },
-  );
-  runtime_ready = true;
+  if (has_legacy_runtime(directory))
+    await run_command("uv", uvExecutable, ["--no-config", "remove", "--frozen", "lg-runtime"], {
+      cwd: process.cwd(),
+      env,
+    });
+  legacy_runtime_checked = true;
 }
 
 /** `@lg/uv` 的公开入口，只在完成绑定的根进程中可用。依赖声明、虚拟环境与恢复均由 uv 负责。 */
@@ -222,16 +224,26 @@ export const uv: UvApi = Object.freeze({
   /** 受理时固定参数与路径，初始化成功后再启动 uv。 */
   async run(args: readonly string[]): Promise<void> {
     const argv = command_arguments(args, "uv");
-    const { pythonRoot, runtimeDirectory, uvExecutable } = uv_configuration();
+    const { pythonRoot, uvExecutable } = uv_configuration();
     const directory = uv.directory;
     await enqueue(async () => {
       const env = environment(pythonRoot, directory);
       const { defaultIndex, writes } = inspect_command(argv);
-      if (!fs.exists(directory)) runtime_ready = false;
-      let release = writes || !runtime_ready ? await acquire_workspace_resource("uv") : undefined;
+      const directory_exists = fs.exists(directory);
+      if (!directory_exists) legacy_runtime_checked = false;
+      const needs_cleanup =
+        directory_exists && !legacy_runtime_checked && has_legacy_runtime(directory);
+      if (directory_exists && !needs_cleanup) legacy_runtime_checked = true;
+      let release =
+        writes || !directory_exists || needs_cleanup
+          ? await acquire_workspace_resource("uv")
+          : undefined;
       try {
-        await initialize(directory);
-        await prepare_runtime(uvExecutable, runtimeDirectory, env);
+        if (!directory_exists) {
+          await initialize(directory);
+          legacy_runtime_checked = true;
+        }
+        if (needs_cleanup) await remove_legacy_runtime(uvExecutable, directory, env);
         if (!writes && release) {
           await release();
           release = undefined;

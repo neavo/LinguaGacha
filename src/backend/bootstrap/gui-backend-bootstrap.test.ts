@@ -7,7 +7,6 @@ import { png_fixture, encrypted_media, MEDIA_KEY } from "../../test/media-fixtur
 import { NativeFs } from "../../native/native-fs";
 import { Model } from "../../domain/model";
 import http from "node:http";
-import { create_workspace_runtime_fixture } from "../../test/agent-workspace-fixture";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -1053,13 +1052,20 @@ function create_options(app_root: string) {
     appRoot: app_root,
     defaultAppLanguage: "ZH" as const,
     builtinRoot: builtin_root,
+    resources: {
+      builtinRoot: builtin_root,
+      fontsDirectory: path.join(app_root, "fonts"),
+      binDirectory: path.join(app_root, "bin"),
+      backendParsersDirectory: path.join(app_root, "backend-parsers"),
+      agentNodeSeedDirectory: path.join(app_root, "agent-node-seed"),
+      agentNpmCliDirectory: path.join(app_root, "agent-npm-cli"),
+      agentRuntimeDirectory: path.join(app_root, "agent-runtime"),
+    },
     logTargets: { console: false, window: false },
     imageHost: async (): Promise<never> => {
       throw new Error("Unexpected image request");
     },
     proxyResolver: { resolveProxy: async () => "DIRECT" },
-    workspaceRuntimeDirectory: create_workspace_runtime_fixture(app_root),
-    fontsDirectory: path.join(app_root, "fonts"),
     openDirectory: async () => undefined,
     pickSavePath: async () => null,
     workerExecution: { kind: "in_process" as const },

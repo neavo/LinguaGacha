@@ -67,7 +67,7 @@ import {
 const BATCH_TASK_SNAPSHOT_EVENT_TOPIC = "batch_task.snapshot_changed";
 
 export interface BackendServicesOptions {
-  workspaceRuntimeDirectory?: string; // 入口注入的工作区运行目录
+  backendParsersDirectory?: string; // 入口注入的 Backend 解析器目录
 
   paths: AppPathService; // 启动阶段解析出的应用根与数据根权威
   metadata: AppMetadataService; // 只读应用版本和 User-Agent，不参与运行态写入
@@ -151,10 +151,10 @@ export class BackendServices<Agent extends ProjectAgentLifecycle = ProjectAgentL
   public openAgent?: (project: OpenProject<Agent>) => Promise<Agent>;
 
   public constructor(private readonly options: BackendServicesOptions) {
-    if (options.workspaceRuntimeDirectory) {
-      configure_javascript_parser(options.workspaceRuntimeDirectory);
-      configure_rgss_parser(options.workspaceRuntimeDirectory);
-      configure_python_parser(options.workspaceRuntimeDirectory);
+    if (options.backendParsersDirectory) {
+      configure_javascript_parser(options.backendParsersDirectory);
+      configure_rgss_parser(options.backendParsersDirectory);
+      configure_python_parser(options.backendParsersDirectory);
     }
     this.publish_event = options.publishEvent;
     const { paths, metadata, database, appSettingService, workerExecution } = options;
@@ -171,7 +171,7 @@ export class BackendServices<Agent extends ProjectAgentLifecycle = ProjectAgentL
       workerExecution.kind === "in_process" ? null : workerExecution.gamePrepareWorkerEntryUrl,
       undefined,
       this.logManager,
-      options.workspaceRuntimeDirectory,
+      options.backendParsersDirectory,
     );
     this.compute_worker_client = new ComputeWorkerClient({ execution: workerExecution });
     this.work_unit_worker_pool = new TranslationWorkerPool({

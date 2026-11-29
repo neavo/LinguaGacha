@@ -70,8 +70,7 @@ export const npm: NpmApi = Object.freeze({
   /** 入队前固定参数，取包命令缺省 `registry` 时使用应用默认源。 */
   async run(args: readonly string[]): Promise<void> {
     const argv = command_arguments(args, "npm");
-    const { runtimeDirectory, nodeRoot } = npm_configuration();
-    const npm_path = path.join(runtimeDirectory, "npm");
+    const { agentNpmCliDirectory: npm_path, nodeRoot } = npm_configuration();
     await enqueue(async () => {
       // 只在没有任何配置层设置 registry 时注入，环境变量因此不会压过用户声明。
       const { defaultRegistry, writes } = await inspect_command(npm_path, argv, nodeRoot);

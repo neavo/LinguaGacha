@@ -5,13 +5,13 @@ import { setTimeout } from "node:timers/promises";
 const FILE_RETRY = Object.freeze({ maxRetries: 5, retryDelay: 200 });
 
 /** 在系统租约内初始化用户工程。种子只复制一次，后续准备保留用户事实。 */
-export async function prepare_node_environment(runtime: string, root: string): Promise<void> {
+export async function prepare_node_environment(seed: string, root: string): Promise<void> {
   await mkdir(path.dirname(root), { recursive: true });
   // 租约内只在准备开始时回收残留，失败保留暂存材料及原始错误。
   const staging = `${path.resolve(root)}.prepare`;
   await rm(staging, { recursive: true, force: true, ...FILE_RETRY });
   if (!(await exists(root))) {
-    await cp(path.join(runtime, "seed"), staging, { recursive: true, verbatimSymlinks: true });
+    await cp(seed, staging, { recursive: true, verbatimSymlinks: true });
     await rename_prepared_directory(staging, root);
   }
   // 当前目录缺清单时仍锚定 npm 本地工程，保留 npm init 等恢复入口。
@@ -60,7 +60,7 @@ async function exists(target: string): Promise<boolean> {
 }
 
 if (import.meta.main) {
-  const [runtime, root] = process.argv.slice(2);
-  if (!runtime || !root) throw new Error("Invalid Node preparation arguments.");
-  await prepare_node_environment(runtime, root);
+  const [seed, root] = process.argv.slice(2);
+  if (!seed || !root) throw new Error("Invalid Node preparation arguments.");
+  await prepare_node_environment(seed, root);
 }

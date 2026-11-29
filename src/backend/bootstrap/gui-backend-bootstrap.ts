@@ -22,6 +22,7 @@ import type { LogTargets } from "../../shared/log";
 import { write_bootstrap_error } from "./bootstrap-log";
 import { BackendResources } from "./backend-resources";
 import { BackendServices } from "./backend-services";
+import type { AppResources } from "../../native/app-resources";
 
 type GuiBackendBootstrapState = "idle" | "starting" | "ready" | "stopping" | "stopped" | "failed";
 
@@ -31,11 +32,9 @@ export interface GuiBackendBootstrapOptions {
   imageTextHost?: ImageTextHost;
   imageHost: AgentImageHost;
   appRoot: string; // 安装根与便携数据位置
-  builtinRoot: string; // 当前版本只读内置资产根
+  resources: AppResources; // 当前版本完整只读资源快照
   logTargets?: Partial<LogTargets>; // GUI Backend 日志出口
   proxyResolver: ProxyResolver; // Electron main 提供的代理解析端口
-  workspaceRuntimeDirectory: string; // 与 runner 同版本的标准 npm 环境
-  fontsDirectory: string; // 应用随附字体，Agent 工作区只读引用
   openDirectory: (path: string) => Promise<void>; // Electron main 副作用端口
   pickSavePath: (defaultName: string) => Promise<string | null>; // 原生保存选择，取消返回 null
   workerExecution: BackendWorkerExecution; // 正式 worker_threads 与测试执行策略
@@ -101,7 +100,13 @@ export class GuiBackendBootstrap {
   private async start_runtime(): Promise<GuiBackendBootstrapStartResult> {
     this.state = "starting";
     try {
-      const resources = await BackendResources.start(this.options);
+      const resources = await BackendResources.start({
+        defaultAppLanguage: this.options.defaultAppLanguage,
+        appRoot: this.options.appRoot,
+        builtinRoot: this.options.resources.builtinRoot,
+        ...(this.options.logTargets === undefined ? {} : { logTargets: this.options.logTargets }),
+        proxyResolver: this.options.proxyResolver,
+      });
       this.resources = resources;
       await clear_temporary_data(resources);
       const event_stream = new ApiStreamHub();
@@ -114,7 +119,7 @@ export class GuiBackendBootstrap {
         logManager: resources.logManager,
         publishEvent: (topic, payload) => event_stream.publish(topic, payload),
         openOutputFolder: this.options.openDirectory,
-        workspaceRuntimeDirectory: this.options.workspaceRuntimeDirectory,
+        backendParsersDirectory: this.options.resources.backendParsersDirectory,
         workerExecution: this.options.workerExecution,
       });
       this.services = services;
@@ -123,8 +128,11 @@ export class GuiBackendBootstrap {
       // runner 与 catalog 共用同一 AppPathService，避免重复维护可写数据根的选择。
       const execution = new AgentExecutionRuntime({
         paths: resources.paths,
-        runtimeDirectory: this.options.workspaceRuntimeDirectory,
-        fontsDirectory: this.options.fontsDirectory,
+        binDirectory: this.options.resources.binDirectory,
+        fontsDirectory: this.options.resources.fontsDirectory,
+        agentRuntimeDirectory: this.options.resources.agentRuntimeDirectory,
+        agentNodeSeedDirectory: this.options.resources.agentNodeSeedDirectory,
+        agentNpmCliDirectory: this.options.resources.agentNpmCliDirectory,
         proxyResolver: this.options.proxyResolver,
       });
       this.execution = execution;

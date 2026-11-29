@@ -16,13 +16,7 @@ export function resolve_builder_arch(arch) {
 }
 
 /** afterPack 只负责目标平台产物，共享 npm 与种子在资源生成阶段完成。 */
-export async function deploy_packaged_tools({
-  root,
-  appDirectory,
-  workspaceDirectory,
-  platform,
-  arch,
-}) {
+export async function deploy_packaged_tools({ root, appDirectory, binDirectory, platform, arch }) {
   if (platform === "win32") {
     for (const name of ["cli", "berserker"]) {
       await build_native_tool({
@@ -34,43 +28,42 @@ export async function deploy_packaged_tools({
       });
     }
   }
-  await deploy_workspace_tools({ root, workspaceDirectory, platform, arch });
+  await deploy_bundled_tools({ root, binDirectory, platform, arch });
 }
 
 /** 开发与测试补齐宿主工具，发行调用方显式提供目标平台与架构。 */
-export async function deploy_workspace_tools({ root, workspaceDirectory, platform, arch }) {
-  const directory = path.join(workspaceDirectory, "bin", `${platform}-${arch}`);
+export async function deploy_bundled_tools({ root, binDirectory, platform, arch }) {
   await build_native_tool({
     root,
     name: "supervisor",
     platform,
     arch,
-    binary: path.join(directory, platform === "win32" ? "supervisor.exe" : "supervisor"),
+    binary: path.join(binDirectory, platform === "win32" ? "supervisor.exe" : "supervisor"),
   });
-  await deploy_uv({ root, workspaceDirectory, platform, arch });
-  await deploy_aria2({ root, workspaceDirectory, platform, arch });
+  await deploy_uv({ root, binDirectory, platform, arch });
+  await deploy_aria2({ root, binDirectory, platform, arch });
   if (platform === "win32") {
     await build_native_tool({
       root,
       name: "node",
       platform,
       arch,
-      binary: path.join(directory, "node.exe"),
+      binary: path.join(binDirectory, "node.exe"),
     });
     for (const name of ["npm", "npx"])
       await writeFile(
-        path.join(directory, `${name}.cmd`),
+        path.join(binDirectory, `${name}.cmd`),
         `@ECHO OFF\r\nSETLOCAL\r\nSET ELECTRON_RUN_AS_NODE=1\r\n"%LG_NODE_EXECUTABLE%" "%LG_NPM_CLI_ROOT%\\${name}-cli.js" %*\r\nEXIT /B %ERRORLEVEL%\r\n`,
       );
   } else {
     await writeFile(
-      path.join(directory, "node"),
+      path.join(binDirectory, "node"),
       '#!/bin/sh\nexport ELECTRON_RUN_AS_NODE=1\nexec "$LG_NODE_EXECUTABLE" "$@"\n',
       { mode: 0o755 },
     );
     for (const name of ["npm", "npx"])
       await writeFile(
-        path.join(directory, name),
+        path.join(binDirectory, name),
         `#!/bin/sh\nexport ELECTRON_RUN_AS_NODE=1\nexec "$LG_NODE_EXECUTABLE" "$LG_NPM_CLI_ROOT/${name}-cli.js" "$@"\n`,
         { mode: 0o755 },
       );

@@ -32,7 +32,6 @@ import type { Supervisor } from "../../../../native/supervisor";
 import { read_agent_process_output } from "../../process-output";
 import type { AgentImageOptions } from "../../../../shared/agent-image";
 import { default_native_fs } from "../../../../native/native-fs";
-import { resolve_workspace_runtime_entry } from "../../../../native/workspace-runtime";
 import type { AppPathService } from "../../../app/app-path-service";
 import type { PackageSource } from "../../package-source";
 import {
@@ -125,8 +124,10 @@ export class AgentWorkspaceRunner {
     signal.throwIfAborted();
     // 宿主先解析祖先链接，cwd、预加载与模块根使用同一真实位置。
     const workspace_path = default_native_fs.real_path(request.workspacePath);
-    const runtime_directory = default_native_fs.real_path(this.execution.runtimeDirectory);
-    const bootstrap_path = resolve_workspace_runtime_entry(runtime_directory, "bootstrap");
+    const agent_runtime_directory = default_native_fs.real_path(
+      this.execution.agentRuntimeDirectory,
+    );
+    const bootstrap_path = path.join(agent_runtime_directory, "bootstrap.mjs");
     const user_skill_directory = this.paths.get_agent_user_skill_dir();
     default_native_fs.make_dir(user_skill_directory); // `ws.userSkillDirectory` 承诺目录存在
     // 技能模块可能经逻辑入口或真实位置加载，npm 依赖解析按两者匹配，每次 run 都重新解析。
@@ -174,7 +175,7 @@ export class AgentWorkspaceRunner {
 
     const process_result = await this.run_process(
       path.resolve(workspace_path, request.scriptPath),
-      runtime_directory,
+      agent_runtime_directory,
       user_skill_directory,
       [...new Set(skill_module_roots.map((entry) => pathToFileURL(entry + path.sep).href))],
       launch_options,
@@ -197,7 +198,7 @@ export class AgentWorkspaceRunner {
   /** 子进程直接写入日志文件。父进程只处理 IPC 和生命周期，close 后再读取结果。 */
   private run_process(
     script_path: string,
-    runtime_directory: string,
+    agent_runtime_directory: string,
     user_skill_directory: string,
     skill_roots: readonly string[],
     launch_options: ForkOptions,
@@ -382,7 +383,8 @@ export class AgentWorkspaceRunner {
             userSkillDirectory: user_skill_directory,
             fontsDirectory: this.execution.fontsDirectory,
             nodeRoot: this.execution.nodeRoot,
-            runtimeDirectory: runtime_directory,
+            agentRuntimeDirectory: agent_runtime_directory,
+            agentNpmCliDirectory: this.execution.agentNpmCliDirectory,
             moduleRoots: skill_roots,
             uv: this.execution.uv,
             inference: this.execution.inference,

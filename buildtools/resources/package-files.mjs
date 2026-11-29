@@ -2,12 +2,12 @@ import { readdir, rm } from "node:fs/promises";
 import path from "node:path";
 
 /** 资源规则同时用于复制和安装树裁剪，避免两种产物保留不同文件。 */
-export function keep_workspace_package_path(relative) {
+export function keep_deployed_package_path(relative) {
   return !relative.endsWith(".map");
 }
 
 /** 仅处理构建拥有的安装树，让发布依赖与第三方种子采用同一资源规则。 */
-export async function prune_workspace_package_files(project) {
+export async function prune_deployed_package_files(project) {
   await prune_modules(path.join(project, "node_modules"));
 }
 
@@ -26,7 +26,7 @@ async function prune_package(directory, relative = "") {
   for (const entry of await readdir(directory, { withFileTypes: true })) {
     const target = path.join(directory, entry.name);
     const entry_path = path.posix.join(relative, entry.name);
-    if (!keep_workspace_package_path(entry_path)) {
+    if (!keep_deployed_package_path(entry_path)) {
       await rm(target, { recursive: entry.isDirectory() });
     } else if (entry.isDirectory()) {
       if (entry.name === "node_modules") await prune_modules(target);
