@@ -3,7 +3,15 @@ name: xlsx
 description: 翻译、审校、分析、修改或生成 XLSX 工作簿前必须加载
 ---
 
-内置解析器不识别 XLSX 工作簿，工程原稿经 `generic-package` 封装为 `.generic` 资产进入工程。处理 XLSX 通用包时同时加载 `generic-package`。工作区已预置 `exceljs`，无需额外安装，接口细节查 `node_modules/exceljs/` 的 `README.md` 或 `index.d.ts`。
+工程内 XLSX 原稿通过 `generic-package` 封装为 `.generic` 资产，处理 XLSX 通用包时同时加载 `generic-package`。
+
+工作区不预置 `exceljs`，缺少时先安装依赖：
+
+```js
+import { npm } from '@lg/npm';
+
+await npm.run(['install', 'exceljs@^4.4.0']);
+```
 
 # 来源调查
 
@@ -28,7 +36,7 @@ description: 翻译、审校、分析、修改或生成 XLSX 工作簿前必须�
 
 1. **冻结底稿**：保存原始工作簿（如 `source.xlsx`），提取结果严格对应这份底稿。
 2. **生成 `items.json`**：每条记录保留 `message` 与可选字符串 `name`（无姓名时省略该键，不写 `null`），并附带写回所需的私有定位，至少包含工作表名与单元格坐标。
-3. **随包保存恢复材料**：放入可复用的写回脚本、依赖声明（注明使用预置 `exceljs`）及 `README.md`，说明适用技能（`xlsx`、`generic-package`）、目标工作表、列语义、定位字段与写回约束。
+3. **随包保存恢复材料**：放入可复用的写回脚本、相同版本的 `exceljs` 依赖声明及 `README.md`，说明适用技能（`xlsx`、`generic-package`）、目标工作表、列语义、定位字段与写回约束。
 4. **校验与封包**：按 `generic-package` 用代表样本确认未改动往返与真实译文写回，调用 `@lg/generic` 的 `read_generic_items()` 校验记录并用 `pack()` 封包，再交回 `project-operation` 识别与提交。
 
 # 原稿与条目

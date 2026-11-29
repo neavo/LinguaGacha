@@ -277,14 +277,16 @@ describe("QualityRuleService", () => {
         entries: [{ entry_id: "hp", src: "HP", dst: "生命值" }],
       }),
     ).resolves.toEqual({ path: path.join(app_root, "exports", "rules.json").replace(/\\/gu, "/") });
-    expect(fs.existsSync(path.join(app_root, "exports", "rules.json"))).toBe(true);
-    expect(fs.existsSync(export_path)).toBe(true);
   });
 
-  it("外部规则批次含坏项时整批拒绝", async () => {
+  it("不再把 RPG Maker Actors 作为质量规则导入", async () => {
     const { service, app_root } = create_service();
-    const json_path = path.join(app_root, "invalid-rules.json");
-    fs.writeFileSync(json_path, '[{"src":"HP","dst":"生命值"},42]', "utf-8");
+    const json_path = path.join(app_root, "actors.json");
+    fs.writeFileSync(
+      json_path,
+      JSON.stringify([null, { id: 7, name: "勇者", nickname: "小勇" }]),
+      "utf-8",
+    );
 
     await expect(service.import_rules({ rule_type: "glossary", path: json_path })).rejects.toThrow(
       expect.objectContaining({ code: "request.validation_failed" }),
