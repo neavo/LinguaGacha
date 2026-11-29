@@ -1,5 +1,5 @@
 import { useState, type JSX } from "react";
-import { GITHUB_REPOSITORY_URL } from "@frontend/app/desktop/desktop-api";
+import { GITHUB_REPOSITORY_URL } from "@shared/update/release-update";
 import { useExternalLink } from "@frontend/app/desktop/use-external-link";
 import { useI18n } from "@frontend/app/locale/locale-context";
 import { AppActionDialog } from "@frontend/widgets/app-alert-dialog";

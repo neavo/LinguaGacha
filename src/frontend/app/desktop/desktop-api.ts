@@ -1,4 +1,3 @@
-import { parse_app_version, compare_app_version, type AppVersion } from "@shared/app-version";
 import { JsonTool } from "../../../shared/utils/json-tool";
 import { normalize_backend_api_base_url } from "@shared/backend-api";
 import {
@@ -21,10 +20,6 @@ import {
   type AppErrorCode,
   type RendererErrorReport,
 } from "@shared/error";
-import {
-  select_windows_release_zip_urls,
-  type WindowsReleaseZipUrls,
-} from "@shared/update/windows-update-target";
 
 export type { LogDetail, LogEntry, LogLevel };
 
@@ -32,20 +27,6 @@ type ApiEnvelope<data_type> = {
   ok: boolean;
   data?: data_type;
   error?: Partial<ApiErrorPayload>;
-};
-
-type GithubReleasePayload = {
-  tag_name?: unknown;
-  html_url?: unknown;
-  body?: unknown;
-  assets?: unknown;
-};
-
-export type GithubReleaseUpdate = {
-  latest_version: string; // GitHub release tag 归一出的三段式版本号
-  release_notes: string;
-  release_url: string; // 自动更新不可用时交给 renderer 打开的发布页
-  windows_zip_urls: WindowsReleaseZipUrls; // renderer 只保存 release 解析结果，目标架构由 main 判定
 };
 
 export type DesktopLocalErrorCode =
@@ -60,9 +41,6 @@ const DESKTOP_ERROR_MESSAGES: Record<DesktopLocalErrorCode, string> = {
   http_error: "The server returned an invalid response.",
   network_failed: "The network request failed.",
 };
-
-export const GITHUB_REPOSITORY_URL = "https://github.com/neavo/LinguaGacha";
-const GITHUB_LATEST_RELEASE_URL = "https://api.github.com/repos/neavo/LinguaGacha/releases/latest";
 
 /**
  * 携带 Backend API 错误码，保持渲染层错误分支可判定
@@ -161,68 +139,6 @@ function read_backend_api_base_url(): string {
 function build_api_url(base_url: string, path: string): string {
   const normalized_path = path.startsWith("/") ? path : `/${path}`;
   return `${base_url}${normalized_path}`;
-}
-
-/** 提取三段版本用于更新比较，不参与展示文案。 */
-function parse_semantic_version(value: string): AppVersion | null {
-  return parse_app_version(value.match(/([0-9]+)\.([0-9]+)\.([0-9]+)/u)?.[0]);
-}
-
-/** 收窄发布元数据，保留下载选择所需的有效资产。 */
-function normalize_github_release_update(
-  payload: GithubReleasePayload,
-  current_version: string,
-): GithubReleaseUpdate | null {
-  const current_semantic_version = parse_semantic_version(current_version);
-  if (current_semantic_version === null) {
-    return null;
-  }
-
-  if (typeof payload.tag_name !== "string" || typeof payload.html_url !== "string") {
-    return null;
-  }
-
-  const latest_semantic_version = parse_semantic_version(payload.tag_name);
-  const release_url = payload.html_url.trim();
-  if (latest_semantic_version === null || release_url === "") {
-    return null;
-  }
-
-  if (compare_app_version(latest_semantic_version, current_semantic_version) <= 0) {
-    return null;
-  }
-
-  return {
-    latest_version: latest_semantic_version.value,
-    release_url,
-    release_notes: typeof payload.body === "string" ? payload.body : "",
-    windows_zip_urls: select_windows_release_zip_urls(
-      payload.assets,
-      latest_semantic_version.value,
-    ),
-  };
-}
-
-/** 通过现有网络入口读取并比较最新发布版本。 */
-export async function check_github_release_update(
-  current_version: string,
-): Promise<GithubReleaseUpdate | null> {
-  try {
-    const response = await fetch(GITHUB_LATEST_RELEASE_URL, {
-      method: "GET",
-      headers: {
-        Accept: "application/vnd.github+json",
-      },
-    });
-    if (!response.ok) {
-      return null;
-    }
-
-    const payload = (await response.json()) as GithubReleasePayload;
-    return normalize_github_release_update(payload, current_version);
-  } catch {
-    return null;
-  }
 }
 
 /**

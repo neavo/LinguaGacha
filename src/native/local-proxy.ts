@@ -1,34 +1,44 @@
-import http, { type ClientRequest, type IncomingMessage } from "node:http";
+import http, { type IncomingMessage } from "node:http";
 import https from "node:https";
 import net from "node:net";
 import type { Duplex } from "node:stream";
-import { randomBytes } from "node:crypto";
 import { HttpProxyAgent } from "http-proxy-agent";
 import { HttpsProxyAgent } from "https-proxy-agent";
 import { SocksProxyAgent } from "socks-proxy-agent";
 import { SocksClient } from "socks";
 import { resolve_proxy_route, type ProxyResolver } from "./proxy-route";
 
-/** 工作区进程的默认代理桥接应用路由，连接与共享执行一起收尾。 */
-export class WorkspaceProxy {
-  private readonly token = randomBytes(24).toString("hex");
+/** 外部子进程只看到本次本机代理，不继承宿主可能冲突的代理与直连例外。 */
+export function apply_local_proxy_env(
+  source: NodeJS.ProcessEnv,
+  proxy_url: string,
+): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {};
+  for (const [name, value] of Object.entries(source)) {
+    if (!/^(?:http|https|all|no)_proxy$/iu.test(name)) env[name] = value;
+  }
+  return {
+    ...env,
+    HTTP_PROXY: proxy_url,
+    http_proxy: proxy_url,
+    HTTPS_PROXY: proxy_url,
+    https_proxy: proxy_url,
+  };
+}
+
+/** 本机子进程的 HTTP 代理桥接应用路由，连接随所属操作一起收尾。 */
+export class LocalProxyServer {
   private readonly server = http.createServer();
   private readonly sockets = new Set<Duplex>(); // CONNECT 建立后，隧道独立于 HTTP 请求存活。
-  private readonly requests = new Set<ClientRequest>(); // 关闭时也要中断尚未完成的上游握手。
-  private readonly agents = new Set<http.Agent>();
   private readonly operations = new Set<Promise<void>>(); // 路由解析可能还没有创建连接，也必须排空。
   private readonly controller = new AbortController();
   private endpoint = "";
+  private closing: Promise<void> | null = null;
 
-  /** 认证通过后才启动转发，失败响应归各协议入口处理。 */
+  /** 两类代理请求共享路由解析、失败响应与生命周期。 */
   private constructor(private readonly resolver: ProxyResolver) {
     this.server.on("connection", (socket) => this.track(socket));
     this.server.on("request", (request, response) => {
-      if (!this.authenticate(request)) {
-        response.writeHead(407);
-        response.end();
-        return;
-      }
       this.execute(
         () => this.forward(request, response),
         () => {
@@ -38,10 +48,6 @@ export class WorkspaceProxy {
       );
     });
     this.server.on("connect", (request, socket, head) => {
-      if (!this.authenticate(request)) {
-        socket.end("HTTP/1.1 407 Proxy Authentication Required\r\n\r\n");
-        return;
-      }
       this.execute(
         () => this.tunnel(request, socket, head),
         () => socket.destroy(),
@@ -65,7 +71,6 @@ export class WorkspaceProxy {
           : secure
             ? new HttpsProxyAgent(route.uri)
             : new HttpProxyAgent(route.uri);
-    if (agent) this.agents.add(agent);
     const headers: http.OutgoingHttpHeaders = { ...request.headers, host: target.host };
     delete headers["proxy-authorization"];
     delete headers["proxy-connection"];
@@ -80,13 +85,8 @@ export class WorkspaceProxy {
           incoming.on("end", resolve);
         },
       );
-      this.requests.add(outgoing);
       outgoing.once("close", () => {
-        this.requests.delete(outgoing);
-        if (agent) {
-          agent.destroy();
-          this.agents.delete(agent);
-        }
+        agent?.destroy();
       });
       outgoing.on("error", reject);
       response.once("close", () => outgoing.destroy());
@@ -140,8 +140,6 @@ export class WorkspaceProxy {
           servername: net.isIP(proxy.hostname.replace(/^\[|\]$/gu, "")) ? "" : proxy.hostname,
           signal: this.controller.signal,
         });
-        this.requests.add(outgoing);
-        outgoing.once("close", () => this.requests.delete(outgoing));
         outgoing.once("error", reject);
         outgoing.once("connect", (response, connected, head) => {
           this.track(connected);
@@ -168,8 +166,8 @@ export class WorkspaceProxy {
   }
 
   /** 监听成功后才向子进程提供本次独占的回环端点。 */
-  public static async start(resolver: ProxyResolver): Promise<WorkspaceProxy> {
-    const proxy = new WorkspaceProxy(resolver);
+  public static async start(resolver: ProxyResolver): Promise<LocalProxyServer> {
+    const proxy = new LocalProxyServer(resolver);
     await new Promise<void>((resolve, reject) => {
       proxy.server.once("error", reject);
       proxy.server.listen(0, "127.0.0.1", () => {
@@ -179,22 +177,37 @@ export class WorkspaceProxy {
     });
     const address = proxy.server.address();
     if (address === null || typeof address === "string")
-      throw new Error("Invalid workspace proxy address.");
-    proxy.endpoint = `http://lg:${proxy.token}@127.0.0.1:${address.port}`;
+      throw new Error("Invalid local proxy address.");
+    proxy.endpoint = `http://127.0.0.1:${address.port}`;
     return proxy;
   }
 
-  /** 地址携带本次凭证，只用于子进程环境。 */
-  public get url(): string {
-    return this.endpoint;
+  /** 让桥接代理与单次子进程操作共享取消和收尾边界。 */
+  public static async with_server<T>(
+    resolver: ProxyResolver,
+    action: (proxy: LocalProxyServer) => Promise<T>,
+    signal?: AbortSignal,
+  ): Promise<T> {
+    signal?.throwIfAborted();
+    const proxy = await LocalProxyServer.start(resolver);
+    const on_abort = (): void => {
+      void proxy.close().catch(() => undefined);
+    };
+    signal?.addEventListener("abort", on_abort, { once: true });
+    try {
+      signal?.throwIfAborted();
+      const value = await action(proxy);
+      signal?.throwIfAborted();
+      return value;
+    } finally {
+      signal?.removeEventListener("abort", on_abort);
+      await proxy.close();
+    }
   }
 
-  /** 本机凭证仅在当前执行有效，不复用应用或目标站点的认证。 */
-  private authenticate(request: IncomingMessage): boolean {
-    return (
-      request.headers["proxy-authorization"] ===
-      `Basic ${Buffer.from(`lg:${this.token}`).toString("base64")}`
-    );
+  /** 端点只监听回环地址，并仅在所属子进程操作期间存活。 */
+  public get url(): string {
+    return this.endpoint;
   }
 
   /** 收尾期间才建立的连接也必须纳入当前执行并立即关闭。 */
@@ -226,13 +239,17 @@ export class WorkspaceProxy {
   }
 
   /** 先中断再排空，防止监听器关闭后仍有异步转发创建连接。 */
-  public async close(): Promise<void> {
-    this.controller.abort(new Error("Workspace proxy closed."));
+  public close(): Promise<void> {
+    if (this.closing !== null) return this.closing;
+    this.closing = this.close_once();
+    return this.closing;
+  }
+
+  private async close_once(): Promise<void> {
+    this.controller.abort(new Error("Local proxy closed."));
     const closed = new Promise<void>((resolve, reject) =>
       this.server.close((error) => (error ? reject(error) : resolve())),
     );
-    for (const request of this.requests) request.destroy();
-    for (const agent of this.agents) agent.destroy();
     const sockets_closed = [...this.sockets].map(
       (socket) =>
         new Promise<void>((resolve) => {

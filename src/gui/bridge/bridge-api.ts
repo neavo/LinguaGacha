@@ -6,6 +6,7 @@ import type {
   DesktopUpdateDownloadProgress,
   DesktopUpdateDownloadRequest,
   DesktopUpdateDownloadResult,
+  DesktopUpdateInfo,
   DesktopUpdateLaunchRequest,
   DesktopUpdateLaunchResult,
   ResolvedThemeMode,
@@ -26,6 +27,7 @@ export interface DesktopBridgeApi {
   reportRendererDiagnostics: (payload: DesktopRendererDiagnosticsPayload) => void; // renderer 崩溃前的轻量黑匣子面包屑留在 main，避免依赖崩溃瞬间 HTTP 上报
   revealPath: (targetPath: string) => Promise<void>;
   openExternalUrl: (url: string) => Promise<void>; // 外链统一交给 main，再由系统外部处理程序处理
+  checkUpdate: () => Promise<DesktopUpdateInfo | null>; // main 独占双源检查和内部下载快照
   downloadUpdate: (
     request: DesktopUpdateDownloadRequest,
     on_progress: (progress: DesktopUpdateDownloadProgress) => void,

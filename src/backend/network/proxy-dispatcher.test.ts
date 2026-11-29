@@ -3,7 +3,7 @@ import { Agent, Dispatcher, ProxyAgent, Socks5ProxyAgent, fetch, Request } from 
 import { afterEach, expect, it, vi } from "vitest";
 import { ProxyDispatcher } from "./proxy-dispatcher";
 import { listen } from "./proxy-test-support";
-import type { ProxyResolver } from "./proxy-route";
+import type { ProxyResolver } from "../../native/proxy-route";
 
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => {

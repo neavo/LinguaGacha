@@ -13,6 +13,7 @@ const mocks = vi.hoisted(() => {
   const ready: BackendRuntimeReady = {
     apiBaseUrl: "http://127.0.0.1:4567",
     berserkerUpdateRootDir: "E:/userdata/berserker",
+    aria2CacheDirectory: "E:/userdata/cache/aria2",
     appVersion: "1.2.3",
   };
   const backend_start = vi.fn(async () => ready);
@@ -36,6 +37,7 @@ const mocks = vi.hoisted(() => {
   const launch_update = vi.fn(async () => undefined);
   const prepare_update = vi.fn(async () => launch_update);
   const dispose_pdf = vi.fn(async () => undefined);
+  const dispose_update = vi.fn(async () => undefined);
   const cleanup_updates = vi.fn(async () => undefined);
   const update_options: DesktopUpdateServiceOptions[] = [];
   /** 隔离更新下载和清理，只验证当前 GUI 的宿主装配。 */
@@ -46,6 +48,8 @@ const mocks = vi.hoisted(() => {
     }
 
     cleanup_berserker_version_dirs = cleanup_updates;
+    check_update = vi.fn();
+    dispose = dispose_update;
     prepare_berserker = prepare_update;
     download_release = vi.fn();
   }
@@ -66,6 +70,7 @@ const mocks = vi.hoisted(() => {
     launch_update,
     prepare_update,
     dispose_pdf,
+    dispose_update,
     app_exit: vi.fn(),
     app_quit: vi.fn(),
     configure_proxy: vi.fn(async (): Promise<void> => undefined),
@@ -144,6 +149,7 @@ describe("run_gui_entry", () => {
     mocks.backend_start.mockResolvedValue(mocks.ready);
     mocks.backend_stop.mockResolvedValue(undefined);
     mocks.dispose_pdf.mockResolvedValue(undefined);
+    mocks.dispose_update.mockResolvedValue(undefined);
     mocks.configure_proxy.mockReset().mockResolvedValue(undefined);
   });
 
@@ -202,7 +208,18 @@ describe("run_gui_entry", () => {
       {
         appRoot: process.cwd(),
         updateRootDir: "E:/userdata/berserker",
-        runtime: { fetch: expect.any(Function) },
+        aria2CacheDirectory: "E:/userdata/cache/aria2",
+        runtime: {
+          fetch: expect.any(Function),
+          resolveProxy: expect.any(Function),
+          aria2ExecutablePath: path.join(
+            process.cwd(),
+            "build/dev/resources/workspace/bin",
+            `${process.platform}-${process.arch}`,
+            "aria2",
+            process.platform === "win32" ? "aria2c.exe" : "aria2c",
+          ),
+        },
       },
     ]);
     const update_fetch = mocks.update_options[0]?.runtime.fetch;
@@ -315,6 +332,9 @@ describe("run_gui_entry", () => {
     await updating;
     expect(mocks.backend_stop).toHaveBeenCalledOnce();
     expect(mocks.dispose_pdf.mock.invocationCallOrder[0]).toBeLessThan(
+      mocks.launch_update.mock.invocationCallOrder[0]!,
+    );
+    expect(mocks.dispose_update.mock.invocationCallOrder[0]).toBeLessThan(
       mocks.launch_update.mock.invocationCallOrder[0]!,
     );
     expect(mocks.launch_update.mock.invocationCallOrder[0]).toBeLessThan(

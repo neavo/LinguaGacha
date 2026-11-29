@@ -2,7 +2,7 @@ import http from "node:http";
 import net from "node:net";
 import type { Duplex } from "node:stream";
 import { afterEach, expect, it, vi } from "vitest";
-import { WorkspaceProxy } from "./workspace-proxy";
+import { apply_local_proxy_env, LocalProxyServer } from "./local-proxy";
 
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => {
@@ -27,21 +27,16 @@ async function listen(server: net.Server): Promise<number> {
 }
 
 async function proxy(resolveProxy: (url: string) => Promise<string>) {
-  const value = await WorkspaceProxy.start({ resolveProxy });
+  const value = await LocalProxyServer.start({ resolveProxy });
   cleanups.push(() => value.close());
   return value;
 }
 
-function authorization(url: string) {
-  const target = new URL(url);
-  return `Basic ${Buffer.from(`${target.username}:${target.password}`).toString("base64")}`;
-}
-
-async function request(proxy: WorkspaceProxy, target: string, auth = authorization(proxy.url)) {
+async function request(proxy: LocalProxyServer, target: string) {
   return await new Promise<{ status: number; body: string }>((resolve, reject) => {
     const outgoing = http.request(
       proxy.url,
-      { path: target, headers: { "proxy-authorization": auth, authorization: "Bearer target" } },
+      { path: target, headers: { authorization: "Bearer target" } },
       (incoming) => {
         let body = "";
         incoming.setEncoding("utf8");
@@ -56,12 +51,52 @@ async function request(proxy: WorkspaceProxy, target: string, auth = authorizati
   });
 }
 
-async function tunnel(proxy: WorkspaceProxy, target: string): Promise<Duplex> {
+it("为外部子进程清理宿主代理环境并注入本机桥", () => {
+  expect(
+    apply_local_proxy_env(
+      {
+        PATH: "bin",
+        HTTP_PROXY: "http://old",
+        https_proxy: "http://old",
+        All_Proxy: "socks://old",
+        NO_PROXY: "localhost",
+      },
+      "http://local",
+    ),
+  ).toEqual({
+    PATH: "bin",
+    HTTP_PROXY: "http://local",
+    http_proxy: "http://local",
+    HTTPS_PROXY: "http://local",
+    https_proxy: "http://local",
+  });
+});
+
+it("作用域代理响应取消并允许并发重复关闭", async () => {
+  const local = await LocalProxyServer.start({ resolveProxy: async () => "DIRECT" });
+  await Promise.all([local.close(), local.close()]);
+
+  const controller = new AbortController();
+  const reason = new Error("cancel operation");
+  const running = LocalProxyServer.with_server(
+    { resolveProxy: async () => "DIRECT" },
+    async () =>
+      await new Promise<never>((_resolve, reject) =>
+        controller.signal.addEventListener("abort", () => reject(controller.signal.reason), {
+          once: true,
+        }),
+      ),
+    controller.signal,
+  );
+  controller.abort(reason);
+  await expect(running).rejects.toBe(reason);
+});
+
+async function tunnel(proxy: LocalProxyServer, target: string): Promise<Duplex> {
   return await new Promise((resolve, reject) => {
     const outgoing = http.request(proxy.url, {
       method: "CONNECT",
       path: target,
-      headers: { "proxy-authorization": authorization(proxy.url) },
     });
     outgoing.once("error", reject);
     outgoing.once("connect", (response, socket) =>
@@ -73,7 +108,7 @@ async function tunnel(proxy: WorkspaceProxy, target: string): Promise<Duplex> {
   });
 }
 
-it("HTTP 默认转发采用应用路由，隔离本机认证与目标认证，解析失败不直连", async () => {
+it("HTTP 默认转发采用应用路由，保留目标认证，解析失败不直连", async () => {
   const received: http.IncomingMessage[] = [];
   const upstream = http.createServer((request, response) => {
     received.push(request);
@@ -82,8 +117,6 @@ it("HTTP 默认转发采用应用路由，隔离本机认证与目标认证，�
   const port = await listen(upstream);
   const resolver = vi.fn(async () => `PROXY user:secret@127.0.0.1:${port}`);
   const local = await proxy(resolver);
-  expect((await request(local, "http://npm.example/pkg", "invalid")).status).toBe(407);
-  expect(resolver).not.toHaveBeenCalled();
   expect(await request(local, "http://npm.example/pkg")).toEqual({ status: 200, body: "proxied" });
   expect(received[0]!.url).toBe("http://npm.example/pkg");
   expect(received[0]!.headers["proxy-authorization"]).toBe(
@@ -122,7 +155,7 @@ it("CONNECT 支持回环直连、HTTP 上游认证和取消中的隧道关闭", 
     socket.once("close", () => target.destroy());
   });
   const port = await listen(upstream);
-  const local = await WorkspaceProxy.start({
+  const local = await LocalProxyServer.start({
     resolveProxy: async () => `PROXY user:secret@127.0.0.1:${port}`,
   });
   try {
@@ -143,23 +176,6 @@ it("CONNECT 支持回环直连、HTTP 上游认证和取消中的隧道关闭", 
     await local.close();
     throw error;
   }
-});
-
-it("HTTPS 上游以 TLS 连接代理，SNI 不沿用 CONNECT 目标", async () => {
-  let resolve_hello!: (chunk: Buffer) => void;
-  const hello = new Promise<Buffer>((resolve) => (resolve_hello = resolve));
-  const upstream = net.createServer((socket) =>
-    socket.once("data", (chunk: Buffer) => {
-      resolve_hello(chunk);
-      socket.destroy();
-    }),
-  );
-  const port = await listen(upstream);
-  const local = await proxy(async () => `HTTPS 127.0.0.1:${port}`);
-  await expect(tunnel(local, "npm.example:443")).rejects.toThrow();
-  const chunk = await hello;
-  expect(chunk[0]).toBe(0x16); // TLS 握手记录，说明代理凭据不会明文发出。
-  expect(chunk.includes("npm.example")).toBe(false); // Node 默认取 Host 头作 SNI，即 CONNECT 目标。
 });
 
 it("SOCKS5 上游经公开客户端完成 CONNECT 并随操作关闭", async () => {

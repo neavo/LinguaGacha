@@ -3,90 +3,184 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import type { Dirent } from "node:fs";
 
+import { download_with_aria2 } from "../../native/aria2-download";
+import { apply_local_proxy_env, LocalProxyServer } from "../../native/local-proxy";
 import {
+  RELEASE_MANIFEST_URLS,
   build_windows_release_zip_name,
-  is_windows_release_zip_name_for_arch,
+  is_newer_release,
   normalize_windows_release_arch,
-  select_windows_release_zip_url,
+  parse_release_snapshot,
+  type DesktopUpdateInfo,
+  type ParsedReleaseSnapshot,
   type WindowsReleaseArch,
-} from "../../shared/update/windows-update-target";
+  type WindowsReleaseDownloadAsset,
+} from "../../shared/update/release-update";
 import type {
   DesktopUpdateDownloadIpcRequest,
   DesktopUpdateDownloadProgress,
   DesktopUpdateDownloadResult,
+  DesktopUpdateFallbackReason,
   DesktopUpdateLaunchRequest,
 } from "../bridge/bridge-types";
+import { parse_app_version } from "../../shared/app-version";
 import { random_id } from "../../shared/utils/identifier";
-import { is_portable_file_name } from "../../shared/utils/file-name";
 
 const BERSERKER_EXECUTABLE_NAME = "berserker.exe";
-const DOWNLOAD_TEMP_SUFFIX = ".download";
 const WINDOWS_PLATFORM: NodeJS.Platform = "win32";
 const UPDATE_VERSION_DIR_PREFIX = "v";
+const DOWNLOAD_PART_SUFFIX = ".part";
+const UPDATE_ARIA2_SERVER_STAT_FILE = "updates.server-stat";
+const RELEASE_REQUEST_TIMEOUT_MS = 8_000;
 
 type DesktopUpdateProgressReporter = (progress: DesktopUpdateDownloadProgress) => void;
 type DesktopUpdateFetch = (url: string, init?: RequestInit) => Promise<Response>;
 type DesktopUpdateSpawn = typeof child_process.spawn;
 type DesktopUpdateDownloadTarget = {
-  arch: WindowsReleaseArch; // main 根据当前进程架构归一后的更新目标
-  zip_url: string; // 当前架构对应的 release zip 下载地址
+  arch: WindowsReleaseArch;
+  asset: WindowsReleaseDownloadAsset;
+  release_url: string;
+};
+type ActiveDownload = {
+  controller: AbortController;
+  completion: Promise<void>;
 };
 
 export type DesktopUpdateRuntime = {
   platform: NodeJS.Platform;
-  arch: NodeJS.Architecture; // 当前运行包架构，自动更新只能覆盖同架构包
+  arch: NodeJS.Architecture;
   execPath: string;
   fetch: DesktopUpdateFetch;
   spawn: DesktopUpdateSpawn;
+  resolveProxy: (url: string, signal?: AbortSignal) => Promise<string>;
+  aria2ExecutablePath: string;
 };
 
 export type DesktopUpdateServiceOptions = {
   appRoot: string;
   updateRootDir: string;
-  runtime: Partial<DesktopUpdateRuntime> & { fetch: DesktopUpdateFetch };
+  aria2CacheDirectory: string;
+  runtime: Partial<DesktopUpdateRuntime> &
+    Pick<DesktopUpdateRuntime, "fetch" | "resolveProxy" | "aria2ExecutablePath">;
 };
 
-/**
- * Electron main 自动更新副作用入口，renderer 只能通过 preload 的窄桥接调用它。
- */
+/** Electron main 独占更新检查、下载状态和更新器启动。 */
 export class DesktopUpdateService {
   private readonly app_root: string;
   private readonly update_root_dir: string;
+  private readonly aria2_cache_directory: string;
   private readonly runtime: DesktopUpdateRuntime;
+  private latest_release: ParsedReleaseSnapshot | null = null;
+  private active_check: Promise<DesktopUpdateInfo | null> | null = null;
+  private check_controller: AbortController | null = null;
+  private active_download: ActiveDownload | null = null;
+  private disposed = false;
 
-  /**
-   * 初始化自动更新服务依赖；网络栈由组合根选择，测试可替换运行时副作用边界。
-   */
   public constructor(options: DesktopUpdateServiceOptions) {
     this.app_root = options.appRoot;
     this.update_root_dir = options.updateRootDir;
+    this.aria2_cache_directory = options.aria2CacheDirectory;
     this.runtime = {
       platform: options.runtime.platform ?? process.platform,
       arch: options.runtime.arch ?? process.arch,
       execPath: options.runtime.execPath ?? process.execPath,
       fetch: options.runtime.fetch,
       spawn: options.runtime.spawn ?? child_process.spawn,
+      resolveProxy: options.runtime.resolveProxy,
+      aria2ExecutablePath: options.runtime.aria2ExecutablePath,
     };
   }
 
-  /**
-   * 启动期只清理版本目录，保留可复用的 berserker.exe。
-   */
+  /** 启动期只清理版本目录，保留跨版本复用的更新器。 */
   public async cleanup_berserker_version_dirs(): Promise<void> {
     await cleanup_berserker_version_dirs(this.update_root_dir);
   }
 
-  /**
-   * 下载当前 Windows 运行架构的 release zip，环境不满足时返回发布页回退结果。
-   */
-  public async download_release(
+  /** R2 返回非法响应时才顺序降级 GitHub；合法旧版本不会额外请求 GitHub。 */
+  public check_update(current_version: string): Promise<DesktopUpdateInfo | null> {
+    if (this.disposed) return Promise.resolve(null);
+    if (this.active_check !== null) return this.active_check;
+    const operation = this.read_latest_release(current_version);
+    this.active_check = operation;
+    const clear = (): void => {
+      if (this.active_check === operation) this.active_check = null;
+    };
+    void operation.then(clear, clear);
+    return operation;
+  }
+
+  private async read_latest_release(current_version: string): Promise<DesktopUpdateInfo | null> {
+    let snapshot: ParsedReleaseSnapshot | null = null;
+    for (const url of RELEASE_MANIFEST_URLS) {
+      if (this.disposed) break;
+      snapshot = await this.fetch_release_snapshot(url);
+      if (snapshot !== null) break;
+    }
+    if (snapshot === null || !is_newer_release(snapshot.latest_version, current_version)) {
+      this.latest_release = null;
+      return null;
+    }
+    this.latest_release = snapshot;
+    const { latest_version, release_notes, release_url } = snapshot;
+    return { latest_version, release_notes, release_url };
+  }
+
+  /** 单个清单源的网络、JSON 或结构错误统一交给下一来源恢复。 */
+  private async fetch_release_snapshot(url: string): Promise<ParsedReleaseSnapshot | null> {
+    const controller = new AbortController();
+    this.check_controller = controller;
+    const timeout = setTimeout(
+      () => controller.abort(new Error("Release request timed out.")),
+      RELEASE_REQUEST_TIMEOUT_MS,
+    );
+    try {
+      const response = await this.runtime.fetch(url, {
+        method: "GET",
+        cache: "no-store",
+        headers: { Accept: "application/json" },
+        signal: controller.signal,
+      });
+      if (!response.ok) return null;
+      return parse_release_snapshot(await response.json());
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(timeout);
+      if (this.check_controller === controller) this.check_controller = null;
+    }
+  }
+
+  /** 下载请求只携带已展示的版本，下载源与摘要必须来自 main 缓存的发布快照。 */
+  public download_release(
     request: DesktopUpdateDownloadIpcRequest,
     report_progress: DesktopUpdateProgressReporter,
   ): Promise<DesktopUpdateDownloadResult> {
+    if (this.disposed) return Promise.reject(new Error("Desktop update service is disposed."));
+    if (this.active_download !== null)
+      return Promise.reject(new Error("An update download is already in progress."));
+
+    const controller = new AbortController();
+    const result = this.perform_download(request, report_progress, controller.signal);
+    const operation: ActiveDownload = {
+      controller,
+      completion: result.then(
+        () => undefined,
+        () => undefined,
+      ),
+    };
+    this.active_download = operation;
+    return result.finally(() => {
+      if (this.active_download === operation) this.active_download = null;
+    });
+  }
+
+  private async perform_download(
+    request: DesktopUpdateDownloadIpcRequest,
+    report_progress: DesktopUpdateProgressReporter,
+    signal: AbortSignal,
+  ): Promise<DesktopUpdateDownloadResult> {
     const download_target = await this.resolve_download_target(request);
-    if ("status" in download_target) {
-      return download_target;
-    }
+    if ("status" in download_target) return download_target;
 
     const version_dir = this.get_version_dir(request.latest_version);
     const zip_file_name = build_windows_release_zip_name(
@@ -94,148 +188,114 @@ export class DesktopUpdateService {
       download_target.arch,
     );
     const zip_path = path.join(version_dir, zip_file_name);
-    const temp_zip_path = `${zip_path}${DOWNLOAD_TEMP_SUFFIX}`;
-
-    await fs.mkdir(version_dir, { recursive: true });
-    await fs.rm(temp_zip_path, { force: true });
-
-    try {
-      const response = await this.runtime.fetch(download_target.zip_url, { method: "GET" });
-      if (!response.ok) {
-        throw new Error(`Failed to download update package: HTTP ${response.status.toString()}.`);
-      }
-      if (response.body === null) {
-        throw new Error("Failed to download update package: response body is empty.");
-      }
-
-      const downloaded_bytes = await write_response_body_to_file({
-        requestId: request.request_id,
-        response,
-        targetPath: temp_zip_path,
-        reportProgress: report_progress,
-      });
-      await fs.rm(zip_path, { force: true });
-      await fs.rename(temp_zip_path, zip_path);
-      report_progress({
-        request_id: request.request_id,
-        progress_percent: 100,
-        downloaded_bytes,
-        total_bytes: read_content_length(response.headers),
-      });
-
-      return {
-        status: "downloaded",
-        latest_version: request.latest_version,
-        release_url: request.release_url,
-        zip_path,
-      };
-    } catch (error) {
-      await fs.rm(temp_zip_path, { force: true });
-      throw error;
-    }
+    const temporary_path = `${zip_path}${DOWNLOAD_PART_SUFFIX}`;
+    const stats_path = path.join(this.aria2_cache_directory, UPDATE_ARIA2_SERVER_STAT_FILE);
+    await LocalProxyServer.with_server(
+      { resolveProxy: this.runtime.resolveProxy },
+      async (proxy) => {
+        await download_with_aria2({
+          target_path: zip_path,
+          temporary_path,
+          urls: download_target.asset.urls,
+          sha256: download_target.asset.sha256,
+          server_stat_path: stats_path,
+          executable_path: this.runtime.aria2ExecutablePath,
+          env: apply_local_proxy_env(process.env, proxy.url),
+          signal,
+          spawn: this.runtime.spawn,
+          on_progress: (progress) =>
+            report_progress({ request_id: request.request_id, ...progress }),
+        });
+      },
+      signal,
+    );
+    const downloaded_bytes = (await fs.stat(zip_path)).size;
+    report_progress({
+      request_id: request.request_id,
+      progress_percent: 100,
+      downloaded_bytes,
+      total_bytes: downloaded_bytes,
+    });
+    return {
+      status: "downloaded",
+      latest_version: request.latest_version,
+      release_url: download_target.release_url,
+      zip_path,
+    };
   }
 
-  /**
-   * 先准备更新器，返回的启动动作只在应用完成业务收尾后执行。
-   */
+  /** 退出时先阻止新工作，再沿下载信号统一结束 aria2 与临时代理。 */
+  public async dispose(): Promise<void> {
+    if (this.disposed) return;
+    this.disposed = true;
+    this.check_controller?.abort(new Error("Desktop update service disposed."));
+    const download = this.active_download;
+    download?.controller.abort(new Error("Desktop update service disposed."));
+    await Promise.all([
+      ...(this.active_check === null ? [] : [this.active_check]),
+      ...(download === null ? [] : [download.completion]),
+    ]);
+  }
+
+  /** 只接受当前架构的规范更新包，复制更新器后返回延迟启动动作。 */
   public async prepare_berserker(
     request: DesktopUpdateLaunchRequest,
   ): Promise<() => Promise<void>> {
-    const version_dir = this.get_version_dir(request.latest_version);
-    const resolved_zip_path = path.resolve(request.zip_path);
-    if (!is_path_inside(resolved_zip_path, version_dir)) {
-      throw new Error("Update package path is outside the current version directory.");
-    }
     const target_arch = normalize_windows_release_arch(this.runtime.arch);
-    if (
-      target_arch === null ||
-      !is_windows_release_zip_name_for_arch(
-        path.basename(resolved_zip_path),
-        request.latest_version,
-        target_arch,
-      )
-    ) {
+    if (target_arch === null) {
       throw new Error("Update package architecture does not match the current application.");
     }
-
+    const expected_zip_path = path.join(
+      this.get_version_dir(request.latest_version),
+      build_windows_release_zip_name(request.latest_version, target_arch),
+    );
+    const resolved_zip_path = path.resolve(request.zip_path);
+    if (resolved_zip_path !== path.resolve(expected_zip_path))
+      throw new Error("Update package does not match the current version and architecture.");
     await fs.access(resolved_zip_path);
     await fs.mkdir(this.update_root_dir, { recursive: true });
     const packaged_berserker_path = path.join(this.app_root, BERSERKER_EXECUTABLE_NAME);
     const user_berserker_path = path.join(this.update_root_dir, BERSERKER_EXECUTABLE_NAME);
     await fs.copyFile(packaged_berserker_path, user_berserker_path);
-
     const args = ["--zip", resolved_zip_path, "--target", this.app_root];
     return () => spawn_berserker(this.runtime.spawn, user_berserker_path, args);
   }
 
-  /**
-   * 统一判定当前运行环境能否自动下载，并返回当前架构对应的 release zip。
-   */
   private async resolve_download_target(
     request: DesktopUpdateDownloadIpcRequest,
   ): Promise<DesktopUpdateDownloadTarget | DesktopUpdateDownloadResult> {
+    const release = this.latest_release;
+    if (release === null || release.latest_version !== request.latest_version) {
+      throw new Error("No matching checked release is available for download.");
+    }
     if (this.runtime.platform !== WINDOWS_PLATFORM) {
-      return {
-        status: "fallback_to_release_page",
-        release_url: request.release_url,
-        reason: "unsupported_platform",
-      };
+      return fallback(release.release_url, "unsupported_platform");
     }
     const target_arch = normalize_windows_release_arch(this.runtime.arch);
-    if (target_arch === null) {
-      return {
-        status: "fallback_to_release_page",
-        release_url: request.release_url,
-        reason: "unsupported_arch",
-      };
-    }
-    const zip_url = select_windows_release_zip_url(request.windows_zip_urls, target_arch);
-    if (zip_url === null) {
-      return {
-        status: "fallback_to_release_page",
-        release_url: request.release_url,
-        reason: "missing_windows_zip_url",
-      };
-    }
+    if (target_arch === null) return fallback(release.release_url, "unsupported_arch");
+    const asset = release.windows_assets[target_arch];
+    if (asset === undefined) return fallback(release.release_url, "missing_windows_zip_url");
     if (!(await can_write_directory(path.dirname(this.runtime.execPath)))) {
-      return {
-        status: "fallback_to_release_page",
-        release_url: request.release_url,
-        reason: "target_dir_not_writable",
-      };
+      return fallback(release.release_url, "target_dir_not_writable");
     }
-
-    return {
-      arch: target_arch,
-      zip_url,
-    };
+    return { arch: target_arch, asset, release_url: release.release_url };
   }
 
-  /**
-   * 把 release 版本映射到独立下载目录。
-   */
+  /** 版本目录只接受规范三段版本，避免 IPC 输入参与路径拼接。 */
   private get_version_dir(version: string): string {
-    // IPC 传入的版本同时组成下载目录和包名，必须是单段名称。
-    if (typeof version !== "string" || !is_portable_file_name(version))
-      throw new Error("Invalid update version.");
+    if (parse_app_version(version)?.value !== version) throw new Error("Invalid update version.");
     return path.join(this.update_root_dir, `${UPDATE_VERSION_DIR_PREFIX}${version}`);
   }
 }
 
-/**
- * 清理 userdata/berserker 下的 v* 目录，避免旧更新包长期滞留。
- */
 export async function cleanup_berserker_version_dirs(update_root_dir: string): Promise<void> {
   let entries: Dirent[];
   try {
     entries = await fs.readdir(update_root_dir, { withFileTypes: true });
   } catch (error) {
-    if (is_node_error_code(error, "ENOENT")) {
-      return;
-    }
+    if (is_node_error_code(error, "ENOENT")) return;
     throw error;
   }
-
   await Promise.all(
     entries
       .filter((entry) => entry.isDirectory() && entry.name.startsWith(UPDATE_VERSION_DIR_PREFIX))
@@ -245,79 +305,15 @@ export async function cleanup_berserker_version_dirs(update_root_dir: string): P
   );
 }
 
-/**
- * 流式写入下载响应体，并把累计字节数报告给 renderer。
- */
-async function write_response_body_to_file(args: {
-  requestId: string;
-  response: Response;
-  targetPath: string;
-  reportProgress: DesktopUpdateProgressReporter;
-}): Promise<number> {
-  const body = args.response.body;
-  if (body === null) {
-    throw new Error("Failed to download update package: response body is empty.");
-  }
-
-  const total_bytes = read_content_length(args.response.headers);
-  const reader = body.getReader();
-  const file = await fs.open(args.targetPath, "w");
-  let downloaded_bytes = 0;
-
-  try {
-    while (true) {
-      const result = await reader.read();
-      if (result.done) {
-        break;
-      }
-      const chunk = result.value;
-      downloaded_bytes += chunk.byteLength;
-      await file.write(chunk);
-      args.reportProgress({
-        request_id: args.requestId,
-        progress_percent: calculate_progress_percent(downloaded_bytes, total_bytes),
-        downloaded_bytes,
-        total_bytes,
-      });
-    }
-  } finally {
-    await file.close();
-    reader.releaseLock();
-  }
-
-  return downloaded_bytes;
+function fallback(
+  release_url: string,
+  reason: DesktopUpdateFallbackReason,
+): DesktopUpdateDownloadResult {
+  return { status: "fallback_to_release_page", release_url, reason };
 }
 
-/**
- * 计算保守下载进度，完成前最高只报告到 99.99。
- */
-function calculate_progress_percent(downloaded_bytes: number, total_bytes: number | null): number {
-  if (total_bytes === null || total_bytes <= 0) {
-    return 0;
-  }
-
-  return Math.min(99.99, Math.max(0, (downloaded_bytes / total_bytes) * 100));
-}
-
-/**
- * 读取可信的 Content-Length，缺失或非法时交给未知总长分支处理。
- */
-function read_content_length(headers: Headers): number | null {
-  const raw_value = headers.get("content-length");
-  if (raw_value === null) {
-    return null;
-  }
-
-  const parsed_value = Number(raw_value);
-  return Number.isFinite(parsed_value) && parsed_value > 0 ? parsed_value : null;
-}
-
-/**
- * 通过临时探针确认安装目录可写，失败时允许 renderer 回退发布页。
- */
 async function can_write_directory(directory: string): Promise<boolean> {
   try {
-    await fs.mkdir(directory, { recursive: true });
     const probe_path = path.join(directory, `.linguagacha_update_probe_${random_id()}`);
     await fs.writeFile(probe_path, "");
     await fs.rm(probe_path, { force: true });
@@ -327,19 +323,7 @@ async function can_write_directory(directory: string): Promise<boolean> {
   }
 }
 
-/**
- * 判断子路径是否仍位于父目录内部，防止 renderer 传入越界 zip。
- */
-function is_path_inside(child_path: string, parent_path: string): boolean {
-  const relative_path = path.relative(path.resolve(parent_path), path.resolve(child_path));
-  return (
-    relative_path === "" || (!relative_path.startsWith("..") && !path.isAbsolute(relative_path))
-  );
-}
-
-/**
- * 以脱离主进程的方式启动外部更新器，等待 spawn 成功后再返回。
- */
+/** 更新器确认启动后才解除 main 对其生命周期的持有。 */
 async function spawn_berserker(
   spawn: DesktopUpdateSpawn,
   executable_path: string,
@@ -350,7 +334,6 @@ async function spawn_berserker(
     stdio: "ignore",
     windowsHide: false,
   });
-
   await new Promise<void>((resolve, reject) => {
     child.once("error", reject);
     child.once("spawn", resolve);
@@ -358,9 +341,6 @@ async function spawn_berserker(
   child.unref();
 }
 
-/**
- * 收窄 Node.js 错误码，避免 catch 分支依赖 any。
- */
 function is_node_error_code(error: unknown, code: string): boolean {
   return (
     error !== null &&

@@ -366,6 +366,7 @@ function build_runner(
       inference: {
         modelsDirectory: path.join(directory, "models"),
         cacheDirectory: path.join(directory, "cache/media"),
+        aria2ServerStatPath: path.join(directory, "cache/aria2/models.server-stat"),
         runtimeDirectory: directory,
       },
       runtimeDirectory: directory,

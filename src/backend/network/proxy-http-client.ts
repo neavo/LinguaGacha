@@ -6,7 +6,7 @@ import {
   FormData as UndiciFormData,
 } from "undici";
 import { ProxyDispatcher } from "./proxy-dispatcher";
-import type { ProxyResolver } from "./proxy-route";
+import type { ProxyResolver } from "../../native/proxy-route";
 
 type FetchGlobals = Pick<
   typeof globalThis,

@@ -1,19 +1,19 @@
-import type { GithubReleaseUpdate } from "@frontend/app/desktop/desktop-api";
+import type { DesktopUpdateInfo } from "@gui/bridge-types";
 
 export type UpdateDialogState =
   | { phase: "idle" }
-  | { phase: "available"; release: GithubReleaseUpdate; zip_path: string | null }
-  | { phase: "confirming"; release: GithubReleaseUpdate }
-  | { phase: "downloading"; release: GithubReleaseUpdate; progress_percent: number }
-  | { phase: "ready_to_restart"; release: GithubReleaseUpdate; zip_path: string }
-  | { phase: "launching"; release: GithubReleaseUpdate; zip_path: string };
+  | { phase: "available"; release: DesktopUpdateInfo; zip_path: string | null }
+  | { phase: "confirming"; release: DesktopUpdateInfo }
+  | { phase: "downloading"; release: DesktopUpdateInfo; progress_percent: number }
+  | { phase: "ready_to_restart"; release: DesktopUpdateInfo; zip_path: string }
+  | { phase: "launching"; release: DesktopUpdateInfo; zip_path: string };
 
 type AppTranslator = (
   key: "app.update.action" | "app.update.launching" | "app.update.restart_confirm",
 ) => string;
 
 /** 从更新流程当前阶段读取发行信息。 */
-export function read_update_release(state: UpdateDialogState): GithubReleaseUpdate | null {
+export function read_update_release(state: UpdateDialogState): DesktopUpdateInfo | null {
   return state.phase === "idle" ? null : state.release;
 }
 
