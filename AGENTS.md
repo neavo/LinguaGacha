@@ -60,7 +60,7 @@
 - 加载、解析、选择与回退等机制使用测试自有资源验证。
 - 产品指令变化按行为目标和已有评估入口选择验证方式。机器契约变化按对应行为验证。
 
-验证方法与命令见 [project-test](.codex/skills/project-test/SKILL.md) 和 [WORKFLOW](docs/WORKFLOW.md)。
+验证方法与命令见 [WORKFLOW](docs/WORKFLOW.md)。
 
 ### 长期工程文档维护
 
