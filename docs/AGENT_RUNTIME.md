@@ -226,15 +226,15 @@ SDK 会话队列必须先于数据库队列取得执行权，避免恢复历史�
 
 `workspace_run` 统一拥有脚本、npm 和 uv 的执行生命周期。因此环境管理也依赖工程快照准备成功。
 
-所有工程共用 `userdata/node/` 与 `userdata/python/`。种子只负责首次初始化。应用维护共享 Python 工程中的 `lg-runtime` 依赖及其 editable 来源，其它声明与配置归用户管理。npm 与 uv 负责各自的依赖解析、安装和环境恢复，应用不维护第二套恢复状态。
+所有工程共用 `userdata/node/` 与 `userdata/python/`。`agent-node-seed/` 只负责首次初始化 Node 环境；此后两个共享工程的声明、依赖与配置都归用户管理。npm 与 uv 负责各自的依赖解析、安装和环境恢复，应用不维护第二套恢复状态。
 
 宿主在应用内缓存默认包源判定，供 npm 和 uv 共用。单条脚本取消只结束自己的等待，共享查询继续完成。显式来源遵循各包管理器的配置优先级。安装失败后的换源与修复由产品 Agent 决定。
 
-应用拥有 Node `@lg/*` 与 Python `lg-runtime` 的源码。Node SDK 只向根脚本及其加载的模块注入，子进程和 worker 保留 Node 标准行为。uv 将随应用部署的 `lg-runtime` 以 editable 方式安装到共享环境，Python 子进程通过标准导入访问共享推理底座 `lg.inference`。历史用户工程中的旧 SDK 和归档由用户处理。
+应用拥有 Node `@lg/*` 的源码。`agent-runtime/` 中的 bootstrap 与 SDK 由同一次构建生成并共享进程绑定状态；SDK 只向根脚本及其加载的模块注入，子进程和 worker 保留 Node 标准行为。
 
-`image` 和 `media` 的领域 Python 脚本随技能包分发。技能入口从当前包选取脚本并将文件 URL 交给 SDK，用户技能可一并覆盖 Python 实现。
+`image` 和 `media` 的 Python helper、推理通道与 OCR 前后处理随各自技能包自包含分发。技能入口从当前包选取脚本并将文件 URL 交给 SDK，用户技能可一并覆盖 Python 实现。
 
-根脚本首次调用 `uv.run` 时更新 `lg-runtime` 的应用来源。调用者通过 `uv sync --inexact` 等命令同步共享环境，再用准备好的解释器启动模块或技能脚本。
+根脚本调用 `uv.run` 时直接使用用户共享工程，应用不再发布或安装 Python SDK。
 
 第三方包缺失时直接失败，避免应用或开发目录掩盖用户的卸载结果。
 

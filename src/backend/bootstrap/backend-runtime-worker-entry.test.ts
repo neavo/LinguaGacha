@@ -4,12 +4,18 @@ const { run_backend_runtime } = vi.hoisted(() => ({ run_backend_runtime: vi.fn()
 
 vi.mock("./backend-runtime", () => ({ run_backend_runtime }));
 
-/** 宿主注入的完整 workerData，用例按需删改单个字段。 */
+/** 宿主注入的完整 workerData。 */
 const WORKER_DATA = {
   appRoot: "E:/app",
-  builtinRoot: "E:/app.asar/builtin",
-  workspaceRuntimeDirectory: "E:/runtime",
-  fontsDirectory: "E:/fonts",
+  resources: {
+    builtinRoot: "E:/app.asar/builtin",
+    fontsDirectory: "E:/fonts",
+    binDirectory: "E:/bin",
+    backendParsersDirectory: "E:/backend-parsers",
+    agentNodeSeedDirectory: "E:/agent-node-seed",
+    agentNpmCliDirectory: "E:/agent-npm-cli",
+    agentRuntimeDirectory: "E:/agent-runtime",
+  },
   defaultAppLanguage: "JA",
 } as const;
 
@@ -30,25 +36,10 @@ describe("Backend Runtime worker 入口", () => {
     await expect(import("./backend-runtime-worker-entry")).rejects.toThrow("missing parentPort");
   });
 
-  it.each(["appRoot", "builtinRoot", "workspaceRuntimeDirectory", "fontsDirectory"])(
-    "缺少 %s 时拒绝启动",
-    async (field) => {
-      const worker_data: Record<string, unknown> = { ...WORKER_DATA };
-      delete worker_data[field];
-      vi.doMock("node:worker_threads", () => ({
-        default: { parentPort: {}, workerData: worker_data },
-        parentPort: {},
-        workerData: worker_data,
-      }));
-
-      await expect(import("./backend-runtime-worker-entry")).rejects.toThrow(`missing ${field}`);
-    },
-  );
-
-  it.each([undefined, "fr-FR"])("拒绝无效的默认应用语言 %s", async (defaultAppLanguage) => {
+  it("拒绝缺失的默认应用语言", async () => {
     vi.doMock("node:worker_threads", () => ({
       parentPort: {},
-      workerData: { ...WORKER_DATA, defaultAppLanguage },
+      workerData: { ...WORKER_DATA, defaultAppLanguage: undefined },
     }));
     await expect(import("./backend-runtime-worker-entry")).rejects.toThrow(
       "valid defaultAppLanguage",

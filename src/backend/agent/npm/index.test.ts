@@ -11,17 +11,18 @@ import type { AgentProcessOutput } from "../process-output";
 import { AgentExecutionRuntime } from "../execution/runtime";
 import { AgentWorkspaceRunner, type AgentWorkspaceRunRequest } from "../workspace/runtime/runner";
 import { AGENT_WORKSPACE_RUN_ROOT } from "../workspace/runtime/policy";
+import type { AppResources } from "../../../native/app-resources";
 
 const electron =
   process.env.LINGUAGACHA_TEST_ELECTRON ?? (createRequire(import.meta.url)("electron") as string);
 let root = "";
-let runtime = "";
+let resources: AppResources;
 let tarball = "";
 let sequence = 0;
 
 beforeAll(async () => {
   root = await mkdtemp(path.join(os.tmpdir(), "lg-npm-中文 空格-"));
-  runtime = inject("workspaceRuntimeDirectory");
+  resources = inject("appResources");
   const pkg = path.join(root, "fixture");
   await mkdir(pkg);
   await writeFile(
@@ -62,7 +63,12 @@ if(mode==='wait') {
   const packed = JSON.parse(
     execFileSync(
       electron,
-      [path.join(runtime, "npm/bin/npm-cli.js"), "pack", "--json", "--ignore-scripts"],
+      [
+        path.join(resources.agentNpmCliDirectory, "bin/npm-cli.js"),
+        "pack",
+        "--json",
+        "--ignore-scripts",
+      ],
       {
         cwd: pkg,
         env: { ...process.env, ELECTRON_RUN_AS_NODE: "1", NODE_OPTIONS: "" },
@@ -86,8 +92,11 @@ async function create_fixture(
   const workspace = path.join(root, name, "workspace");
   await mkdir(path.join(workspace, AGENT_WORKSPACE_RUN_ROOT), { recursive: true });
   const execution = new AgentExecutionRuntime({
-    runtimeDirectory: runtime,
-    fontsDirectory: path.join(runtime, "fonts"),
+    binDirectory: resources.binDirectory,
+    agentRuntimeDirectory: resources.agentRuntimeDirectory,
+    agentNodeSeedDirectory: resources.agentNodeSeedDirectory,
+    agentNpmCliDirectory: resources.agentNpmCliDirectory,
+    fontsDirectory: resources.fontsDirectory,
     executablePath: electron,
     electronVersion: "45.0.0",
     paths: {

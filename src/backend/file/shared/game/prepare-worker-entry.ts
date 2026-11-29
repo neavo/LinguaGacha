@@ -9,8 +9,8 @@ const port = parentPort!;
 const controller = new AbortController();
 port.on("message", () => controller.abort());
 try {
-  const data = workerData as { task: GamePrepareTask; workspaceRuntimeDirectory?: string };
-  if (data.workspaceRuntimeDirectory) configure_python_parser(data.workspaceRuntimeDirectory);
+  const data = workerData as { task: GamePrepareTask; backendParsersDirectory?: string };
+  if (data.backendParsersDirectory) configure_python_parser(data.backendParsersDirectory);
   const result = await stage_game_source(data.task, default_native_fs, controller.signal);
   port.postMessage({ result } satisfies GamePrepareResponse);
 } catch (error) {

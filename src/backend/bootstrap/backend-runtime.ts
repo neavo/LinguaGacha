@@ -17,6 +17,7 @@ import {
   resolve_desktop_bundle_dir_from_module_url,
 } from "../worker/worker-execution";
 import { GuiBackendBootstrap } from "./gui-backend-bootstrap";
+import type { AppResources } from "../../native/app-resources";
 
 /** runtime 只依赖 parentPort 的消息能力，不把完整 MessagePort API 泄漏进生命周期实现。 */
 export type BackendRuntimePort = {
@@ -36,10 +37,8 @@ type PendingHostRequest = {
 export async function run_backend_runtime(args: {
   defaultAppLanguage: AppLanguage;
   appRoot: string; // 安装根继续决定版本与便携数据位置
-  builtinRoot: string; // 当前版本只读内置资产根
+  resources: AppResources;
   moduleUrl: string;
-  workspaceRuntimeDirectory: string;
-  fontsDirectory: string; // 应用随附字体，Agent 工作区只读引用
   port: BackendRuntimePort;
 }): Promise<void> {
   const pending_host_requests = new Map<string, PendingHostRequest>(); // requestId 隔离并发宿主回调
@@ -112,7 +111,7 @@ export async function run_backend_runtime(args: {
     },
     appRoot: args.appRoot,
     defaultAppLanguage: args.defaultAppLanguage,
-    builtinRoot: args.builtinRoot,
+    resources: args.resources,
     proxyResolver: proxy_resolver,
     openDirectory: async (path) => {
       await call_host({ kind: "open_directory", path });
@@ -124,8 +123,6 @@ export async function run_backend_runtime(args: {
       }
       return result;
     },
-    workspaceRuntimeDirectory: args.workspaceRuntimeDirectory,
-    fontsDirectory: args.fontsDirectory,
     workerExecution:
       build_worker_threads_backend_worker_execution_from_desktop_bundle_dir(desktop_bundle_dir),
   });

@@ -26,7 +26,8 @@ beforeEach(async () => {
     modelsDirectory: "/models",
     cacheDirectory: "/cache/media",
     aria2ServerStatPath: "/cache/aria2/models.server-stat",
-    runtimeDirectory: "/runtime",
+    binDirectory: "/bin",
+    agentRuntimeDirectory: "/agent-runtime",
   });
   fake.created.mockClear();
   fake.close.mockReset().mockResolvedValue(undefined);

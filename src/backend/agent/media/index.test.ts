@@ -17,12 +17,15 @@ it.runIf(process.env.LINGUAGACHA_MEDIA_SOURCE)(
     const workspace = path.join(root, "workspace");
     await mkdir(path.join(workspace, AGENT_WORKSPACE_RUN_ROOT), { recursive: true });
     await writeFile(path.join(workspace, "package.json"), '{"type":"module"}');
-    const runtime = inject("workspaceRuntimeDirectory");
+    const resources = inject("appResources");
     const executable =
       process.env.LINGUAGACHA_TEST_ELECTRON ??
       (createRequire(import.meta.url)("electron") as string);
     const execution = new AgentExecutionRuntime({
-      runtimeDirectory: runtime,
+      binDirectory: resources.binDirectory,
+      agentRuntimeDirectory: resources.agentRuntimeDirectory,
+      agentNodeSeedDirectory: resources.agentNodeSeedDirectory,
+      agentNpmCliDirectory: resources.agentNpmCliDirectory,
       fontsDirectory: path.resolve("public/fonts"),
       executablePath: executable,
       electronVersion: createRequire(import.meta.url)("electron/package.json").version as string,

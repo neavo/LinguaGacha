@@ -10,7 +10,7 @@ import { deflateSync } from "node:zlib";
 import { pickle_string } from "../backend/file/renpy/pickle";
 import { NativeFs } from "../native/native-fs";
 
-configure_python_parser(inject("workspaceRuntimeDirectory"));
+configure_python_parser(inject("appResources").backendParsersDirectory);
 
 /** 测试从字节建立成员分析并完整提取，`member` 供写回测试使用。 */
 export async function extract_fixture(bytes: Uint8Array, python2 = false) {

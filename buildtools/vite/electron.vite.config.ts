@@ -4,6 +4,7 @@ import react from "@vitejs/plugin-react";
 
 import { frontend_resolve_alias, project_path } from "./project-paths";
 import { renderer_runtime_reload } from "./renderer-runtime-reload";
+import { image_text_renderer_plugin } from "./image-text-renderer-plugin";
 
 export default defineConfig(({ command }) => {
   // 开发进程持续读取这些产物，发行构建必须使用独立输出。
@@ -11,6 +12,7 @@ export default defineConfig(({ command }) => {
   const desktop_dist_dir = project_path(output_root, "dist-electron");
   return {
     main: {
+      plugins: [image_text_renderer_plugin()],
       build: {
         outDir: desktop_dist_dir,
         rolldownOptions: {

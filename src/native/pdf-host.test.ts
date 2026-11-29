@@ -11,7 +11,7 @@ import { inject, expect, it } from "vitest";
 it("真实打印嵌入共享字体、隔离脚本并在取消后继续调度", async () => {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), "linguagacha-pdf-host-"));
   try {
-    const runtime = inject("workspaceRuntimeDirectory");
+    const fonts_directory = inject("appResources").fontsDirectory;
     await build({
       configFile: false,
       logLevel: "silent",
@@ -43,9 +43,7 @@ it("真实打印嵌入共享字体、隔离脚本并在取消后继续调度", a
       await app.whenReady();
       app.on('window-all-closed', () => {});
       try {
-        const host = create_pdf_host(${JSON.stringify({
-          fontsDirectory: path.resolve(runtime, "..", "fonts"),
-        })});
+        const host = create_pdf_host(${JSON.stringify({ fontsDirectory: fonts_directory })});
         const html = \`<style>body { font-family: LGBaseFont } .second { break-before: page }</style><p>中文报告</p><p class="second">Second page</p><script>document.body.replaceChildren()</script>\`;
         const output = await host({kind:"print_pdf", html});
         await fs.writeFile(${JSON.stringify(path.join(directory, "host.pdf"))}, output);

@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 
 /** 获取目标二进制归档，避开 `npm install` 的宿主架构检查。 */
-export async function deploy_aria2({ root, workspaceDirectory, platform, arch }) {
+export async function deploy_aria2({ root, binDirectory, platform, arch }) {
   if (!["win32", "darwin", "linux"].includes(platform) || !["x64", "arm64"].includes(arch))
     throw new Error(`Unsupported aria2 target: ${platform}-${arch}`);
   const manifest = JSON.parse(await readFile(path.join(root, "package.json"), "utf8"));
@@ -19,7 +19,7 @@ export async function deploy_aria2({ root, workspaceDirectory, platform, arch })
         "--pack-destination",
         temporary,
         "--ignore-scripts",
-        `${name}@${manifest.workspaceRuntimeTools.aria2}`,
+        `${name}@${manifest.bundledTools.aria2}`,
       ],
       {
         cwd: root,
@@ -28,7 +28,6 @@ export async function deploy_aria2({ root, workspaceDirectory, platform, arch })
         stderr: "inherit",
       },
     );
-    const directory = path.join(workspaceDirectory, "bin", `${platform}-${arch}`, "aria2");
     const executable = platform === "win32" ? "aria2c.exe" : "aria2c";
     // 使用相对归档路径，避免 GNU tar 将 Windows 盘符解释为远程主机。
     await execa("tar", ["-xzf", filename, `package/bin/${executable}`], {
@@ -36,12 +35,12 @@ export async function deploy_aria2({ root, workspaceDirectory, platform, arch })
       windowsHide: true,
       stdio: "inherit",
     });
-    await mkdir(directory, { recursive: true });
+    await mkdir(binDirectory, { recursive: true });
     await copyFile(
       path.join(temporary, "package", "bin", executable),
-      path.join(directory, executable),
+      path.join(binDirectory, executable),
     );
-    if (platform !== "win32") await chmod(path.join(directory, executable), 0o755);
+    if (platform !== "win32") await chmod(path.join(binDirectory, executable), 0o755);
   } finally {
     await rm(temporary, { recursive: true, force: true });
   }

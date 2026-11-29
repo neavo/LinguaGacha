@@ -2,7 +2,7 @@ import { inject, expect, it } from "vitest";
 import { encode_python, decode_python, paragraph_text } from "./python";
 import { configure_python_parser, PythonSession } from "./python-syntax";
 
-configure_python_parser(inject("workspaceRuntimeDirectory"));
+configure_python_parser(inject("appResources").backendParsersDirectory);
 
 it.each([
   ["A  B", "A  B"],

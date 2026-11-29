@@ -17,17 +17,18 @@ vi.mock("../../../native/supervisor", () => ({
 
 it("独立脚本共享一次环境准备，取消一条执行不影响另一条", async () => {
   using root = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-execution-deadline-"));
-  await mkdir(path.join(root.path, "runtime"));
-  await writeFile(path.join(root.path, "runtime/prepare.mjs"), "");
-  const aria2 = path.join(root.path, "bin", `${process.platform}-${process.arch}`, "aria2");
-  await mkdir(aria2, { recursive: true });
+  const bin = path.join(root.path, "bin");
+  await mkdir(bin, { recursive: true });
   await writeFile(
-    path.join(aria2, process.platform === "win32" ? "aria2c.exe" : "aria2c"),
+    path.join(bin, process.platform === "win32" ? "aria2c.exe" : "aria2c"),
     "fixture",
   );
   const workspace = path.join(root.path, "workspace");
   const execution = new AgentExecutionRuntime({
-    runtimeDirectory: root.path,
+    binDirectory: bin,
+    agentRuntimeDirectory: path.join(root.path, "runtime"),
+    agentNodeSeedDirectory: path.join(root.path, "seed"),
+    agentNpmCliDirectory: path.join(root.path, "npm"),
     fontsDirectory: path.join(root.path, "fonts"),
     executablePath: process.execPath,
     electronVersion: "45.0.0",
@@ -64,7 +65,7 @@ it("独立脚本共享一次环境准备，取消一条执行不影响另一条"
       async (owner, env, signal) => {
         expect(owner.launch).not.toHaveBeenCalled();
         const path_key = Object.keys(env).find((name) => name.toLowerCase() === "path") ?? "PATH";
-        expect(env[path_key]?.split(path.delimiter)[0]).toBe(aria2);
+        expect(env[path_key]?.split(path.delimiter)[0]).toBe(bin);
         expect(new URL(env.HTTP_PROXY ?? "").hostname).toBe("127.0.0.1");
         expect(env.HTTPS_PROXY).toBe(env.HTTP_PROXY);
         expect(env.ALL_PROXY).toBeUndefined();

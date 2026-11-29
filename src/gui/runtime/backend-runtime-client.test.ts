@@ -132,9 +132,15 @@ describe("BackendRuntimeClient", () => {
     expect(worker.worker_data).toEqual({
       appRoot: "E:/app",
       defaultAppLanguage: "JA",
-      builtinRoot: "E:/app.asar/builtin",
-      workspaceRuntimeDirectory: "E:/runtime",
-      fontsDirectory: "E:/fonts",
+      resources: {
+        builtinRoot: "E:/app.asar/builtin",
+        fontsDirectory: "E:/fonts",
+        binDirectory: "E:/bin",
+        backendParsersDirectory: "E:/backend-parsers",
+        agentNodeSeedDirectory: "E:/agent-node-seed",
+        agentNpmCliDirectory: "E:/agent-npm-cli",
+        agentRuntimeDirectory: "E:/agent-runtime",
+      },
     });
 
     const language = client.readAppLanguage();
@@ -335,9 +341,15 @@ function create_client(
       workerEntryUrl: new URL("file:///backend-runtime-worker-entry.js"),
       appRoot: "E:/app",
       defaultAppLanguage: "JA",
-      builtinRoot: "E:/app.asar/builtin",
-      workspaceRuntimeDirectory: "E:/runtime",
-      fontsDirectory: "E:/fonts",
+      resources: {
+        builtinRoot: "E:/app.asar/builtin",
+        fontsDirectory: "E:/fonts",
+        binDirectory: "E:/bin",
+        backendParsersDirectory: "E:/backend-parsers",
+        agentNodeSeedDirectory: "E:/agent-node-seed",
+        agentNpmCliDirectory: "E:/agent-npm-cli",
+        agentRuntimeDirectory: "E:/agent-runtime",
+      },
       resolveProxy: resolve_proxy,
       openDirectory: open_directory,
       pickSavePath: pick_save_path,

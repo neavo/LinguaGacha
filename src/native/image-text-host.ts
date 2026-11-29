@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { BrowserWindow, session, type Session } from "electron";
+import IMAGE_TEXT_RENDERER_SCRIPT from "virtual:image-text-renderer";
 import { default_native_fs as fs } from "./native-fs";
 import { run_window_task } from "./window-task";
 import type { ImageTextCapture } from "./image-text-renderer";
@@ -12,26 +13,19 @@ const CSP =
 /** 单页独占隔离窗口；排队取消立即结算，活动取消等待窗口实际回收。 */
 export function create_image_text_host(resources: {
   fontsDirectory: string;
-  workspaceRuntimeDirectory: string;
 }): ImageTextHost & { dispose: () => Promise<void> } {
   let tail: Promise<unknown> = Promise.resolve();
   let browserSession: Session | undefined;
-  let assets: { fontCss: string; script: string } | undefined;
+  let fontCss: string | undefined;
   const lifetime = new AbortController();
   const host: ImageTextHost = async (operation, signal) => {
     const combined = signal ? AbortSignal.any([signal, lifetime.signal]) : lifetime.signal;
     combined.throwIfAborted();
-    if (!assets) {
+    if (!fontCss) {
       const font = fs.read_file(path.join(resources.fontsDirectory, IMAGE_TEXT_RULES.fontFile));
-      const script = fs.read_text_file(
-        path.join(resources.workspaceRuntimeDirectory, "runtime/image-text-renderer.js"),
-      );
-      assets = {
-        fontCss: `@font-face{font-family:ImageText;src:url(data:font/ttf;base64,${font.toString("base64")}) format('truetype');font-weight:400;font-style:normal}`,
-        script,
-      };
+      fontCss = `@font-face{font-family:ImageText;src:url(data:font/ttf;base64,${font.toString("base64")}) format('truetype');font-weight:400;font-style:normal}`;
     }
-    const fixed = assets;
+    const fixedFontCss = fontCss;
     const cancelled = Promise.withResolvers<never>();
     const cancelQueued = () => cancelled.reject(combined.reason);
     combined.addEventListener("abort", cancelQueued, { once: true });
@@ -77,7 +71,7 @@ export function create_image_text_host(resources: {
         );
         await step("renderer", () =>
           window.webContents.executeJavaScript(
-            `${fixed.script}\nglobalThis.imageTextTask = ImageTextRenderer.render_page(${JSON.stringify(operation.page)}, ${JSON.stringify(fixed.fontCss)}); true;`,
+            `${IMAGE_TEXT_RENDERER_SCRIPT}\nglobalThis.imageTextTask = ImageTextRenderer.render_page(${JSON.stringify(operation.page)}, ${JSON.stringify(fixedFontCss)}); true;`,
           ),
         );
         let screenshot: string | undefined;

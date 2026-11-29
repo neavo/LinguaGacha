@@ -3,10 +3,8 @@ import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import type { AppPathService } from "../../app/app-path-service";
 import type { InferenceConfiguration } from "../inference/runtime";
-import { resolve_aria2_directory } from "../../../native/aria2-download";
 import { default_native_fs } from "../../../native/native-fs";
 import { Supervisor, type SupervisedProcessResult } from "../../../native/supervisor";
-import { resolve_workspace_runtime_entry } from "../../../native/workspace-runtime";
 import { apply_local_proxy_env, LocalProxyServer } from "../../../native/local-proxy";
 import type { ProxyResolver } from "../../../native/proxy-route";
 import { AppError } from "../../../shared/error";
@@ -44,7 +42,10 @@ export class AgentExecutionError extends Error {
 /** 共享环境准备只执行一次，每次运行分别拥有代理和进程树。 */
 export class AgentExecutionRuntime {
   public readonly nodeExecutable: string;
-  public readonly runtimeDirectory: string; // 随应用版本固定的运行资源。
+  public readonly binDirectory: string; // 随包原生工具与命令包装器。
+  public readonly agentRuntimeDirectory: string; // bootstrap、Worker 与公开 `@lg/*`。
+  public readonly agentNodeSeedDirectory: string; // 首次初始化用户 Node 环境的模板。
+  public readonly agentNpmCliDirectory: string; // 随应用固定版本的 npm 实现。
   public readonly fontsDirectory: string; // 应用随附字体，Agent 工作区只读引用。
   public readonly nodeRoot: string; // 跨应用更新保留的用户 npm 工程。
   public readonly inference: InferenceConfiguration; // 宿主固定媒体路径，根脚本通过 IPC 接收。
@@ -60,7 +61,10 @@ export class AgentExecutionRuntime {
   /** 冻结本实例的发布目录和数据根，执行期间不重新选择环境。 */
   public constructor(
     private readonly options: {
-      runtimeDirectory: string;
+      binDirectory: string;
+      agentRuntimeDirectory: string;
+      agentNodeSeedDirectory: string;
+      agentNpmCliDirectory: string;
       fontsDirectory: string;
       executablePath?: string;
       electronVersion?: string;
@@ -77,7 +81,10 @@ export class AgentExecutionRuntime {
     },
   ) {
     this.nodeExecutable = path.resolve(options.executablePath ?? process.execPath);
-    this.runtimeDirectory = path.resolve(options.runtimeDirectory);
+    this.binDirectory = path.resolve(options.binDirectory);
+    this.agentRuntimeDirectory = path.resolve(options.agentRuntimeDirectory);
+    this.agentNodeSeedDirectory = path.resolve(options.agentNodeSeedDirectory);
+    this.agentNpmCliDirectory = path.resolve(options.agentNpmCliDirectory);
     this.fontsDirectory = path.resolve(options.fontsDirectory);
     this.nodeRoot = path.resolve(options.paths.get_agent_node_root_dir());
     this.inference = Object.freeze({
@@ -87,17 +94,13 @@ export class AgentExecutionRuntime {
         options.paths.get_aria2_cache_dir(),
         MODEL_ARIA2_SERVER_STAT_FILE,
       ),
-      runtimeDirectory: this.runtimeDirectory,
+      binDirectory: this.binDirectory,
+      agentRuntimeDirectory: this.agentRuntimeDirectory,
     });
     this.preparation_lock = options.paths.get_agent_preparation_lock_path();
     this.uv = Object.freeze({
       pythonRoot: path.resolve(options.paths.get_agent_python_root_dir()),
-      uvExecutable: path.join(
-        this.runtimeDirectory,
-        "bin",
-        `${process.platform}-${process.arch}`,
-        process.platform === "win32" ? "uv.exe" : "uv",
-      ),
+      uvExecutable: path.join(this.binDirectory, process.platform === "win32" ? "uv.exe" : "uv"),
     });
   }
 
@@ -162,7 +165,7 @@ export class AgentExecutionRuntime {
         { cause: error },
       );
     }
-    const owner = await Supervisor.acquire(this.runtimeDirectory, undefined, signal);
+    const owner = await Supervisor.acquire(this.binDirectory, undefined, signal);
     return await this.with_supervisor(owner, async (env) => {
       signal.throwIfAborted();
       return await action(owner, env, signal);
@@ -212,11 +215,11 @@ export class AgentExecutionRuntime {
           {
             executable: this.nodeExecutable,
             args: [
-              resolve_workspace_runtime_entry(this.runtimeDirectory, "prepare"),
-              this.runtimeDirectory,
+              path.join(this.agentRuntimeDirectory, "prepare.mjs"),
+              this.agentNodeSeedDirectory,
               this.nodeRoot,
             ],
-            cwd: this.runtimeDirectory,
+            cwd: this.agentRuntimeDirectory,
             env,
             stdout: path.join(logs, request.stdoutPath),
             stderr: path.join(logs, request.stderrPath),
@@ -239,7 +242,7 @@ export class AgentExecutionRuntime {
     const retry_interval_ms = 250;
     for (;;) {
       try {
-        return await Supervisor.acquire(this.runtimeDirectory, this.preparation_lock, signal);
+        return await Supervisor.acquire(this.binDirectory, this.preparation_lock, signal);
       } catch (error) {
         if (!(error instanceof AppError) || error.code !== "runtime.busy") throw error;
         try {
@@ -315,7 +318,6 @@ export class AgentExecutionRuntime {
     }
     const version = this.options.electronVersion ?? process.versions.electron;
     if (!version) throw new Error("Electron version is required for the Agent Node environment.");
-    const bin = path.join(this.runtimeDirectory, "bin", `${process.platform}-${process.arch}`);
     const global_bin = path.join(
       this.nodeRoot,
       "global",
@@ -324,18 +326,13 @@ export class AgentExecutionRuntime {
     const path_key = Object.keys(env).find((name) => name.toLowerCase() === "path") ?? "PATH";
     return {
       ...env,
-      [path_key]: [
-        resolve_aria2_directory(this.runtimeDirectory),
-        bin,
-        global_bin,
-        env[path_key] ?? "",
-      ].join(path.delimiter),
+      [path_key]: [this.binDirectory, global_bin, env[path_key] ?? ""].join(path.delimiter),
       ELECTRON_RUN_AS_NODE: "1",
       NODE_USE_ENV_PROXY: "1",
       NODE_OPTIONS: "",
       LG_NODE_ROOT: this.nodeRoot,
       LG_NODE_EXECUTABLE: this.nodeExecutable,
-      LG_NPM_CLI_ROOT: path.join(this.runtimeDirectory, "npm/bin"),
+      LG_NPM_CLI_ROOT: path.join(this.agentNpmCliDirectory, "bin"),
       npm_config_userconfig: path.join(this.nodeRoot, "npmrc"),
       npm_config_globalconfig: path.join(this.nodeRoot, "global.npmrc"),
       npm_package_config_node_gyp_target: version,

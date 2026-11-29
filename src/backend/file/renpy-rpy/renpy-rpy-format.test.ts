@@ -21,7 +21,7 @@ it("原始资产缺失时拒绝导出 Ren’Py 脚本", async () => {
   expect(fs.readdirSync(temp_dir.path)).toEqual([]);
 });
 
-configure_python_parser(inject("workspaceRuntimeDirectory"));
+configure_python_parser(inject("appResources").backendParsersDirectory);
 
 it.each([
   ['"Alice" happy -sad', " happy -sad"],

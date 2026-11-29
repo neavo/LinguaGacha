@@ -1,11 +1,12 @@
 import { execa } from "execa";
-import { cp, mkdir, readFile, rm } from "node:fs/promises";
+import { mkdir, readFile, rm } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { deploy_workspace_tools } from "../builder/native-tools.mjs";
+import { deploy_bundled_tools } from "../builder/native-tools.mjs";
 import lockfile from "proper-lockfile";
-import { build_workspace_resources, deploy_workspace_dependencies } from "./workspace.mjs";
-import { build_node_resources } from "./node.mjs";
+import { build_agent_runtime } from "./agent-runtime.mjs";
+import { deploy_backend_parsers } from "./backend-parsers.mjs";
+import { build_agent_node_seed, deploy_agent_npm_cli } from "./agent-node.mjs";
 import { remove_license_files } from "./license-files.mjs";
 import { prepare_development_resources, read_development_inputs } from "./development-cache.mjs";
 
@@ -40,27 +41,29 @@ export async function build_resources({ root = PROJECT_ROOT, development = false
   // 锁位于输出目录旁，清理资源时仍保护唯一写入口。
   const release = await lockfile.lock(output, { realpath: false });
   try {
-    const workspace = path.join(output, "workspace");
     // 缓存失效或发行构建时整体重建静态资源。
     const prepare = async () => {
       await rm(output, { recursive: true, force: true });
       await mkdir(output, { recursive: true });
-      await deploy_workspace_dependencies({
+      await deploy_backend_parsers({
         root,
-        output: workspace,
-        names: manifest.workspaceRuntimePackages.backend,
+        output: path.join(output, "backend-parsers"),
+        names: manifest.backendParserPackages,
         runNpm,
       });
-      await mkdir(path.join(workspace, "python"), { recursive: true });
-      await cp(
-        path.join(root, "node_modules/tree-sitter-python/tree-sitter-python.wasm"),
-        path.join(workspace, "python/tree-sitter-python.wasm"),
-      );
-      await build_node_resources({ root, output: workspace, manifest, lock, runNpm });
+      await deploy_agent_npm_cli({ root, output: path.join(output, "agent-npm-cli") });
+      await build_agent_node_seed({
+        root,
+        output: path.join(output, "agent-node-seed"),
+        names: manifest.agentNodeSeedPackages,
+        manifest,
+        lock,
+        runNpm,
+      });
       if (development)
-        await deploy_workspace_tools({
+        await deploy_bundled_tools({
           root,
-          workspaceDirectory: workspace,
+          binDirectory: path.join(output, "bin"),
           platform: process.platform,
           arch: process.arch,
         });
@@ -73,7 +76,7 @@ export async function build_resources({ root = PROJECT_ROOT, development = false
         prepare,
       });
     else await prepare();
-    await build_workspace_resources({ root, output: workspace, manifest });
+    await build_agent_runtime({ root, output: path.join(output, "agent-runtime") });
   } finally {
     await release();
   }

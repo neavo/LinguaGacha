@@ -13,12 +13,15 @@ it.runIf(process.env.LINGUAGACHA_VISUALIZE_REPORT)(
   async () => {
     const root = path.resolve(process.env.LINGUAGACHA_VISUALIZE_REPORT!);
     const workspace = path.join(root, "workspace");
-    const runtime = inject("workspaceRuntimeDirectory");
+    const resources = inject("appResources");
     await mkdir(path.join(workspace, AGENT_WORKSPACE_RUN_ROOT), { recursive: true });
     await writeFile(path.join(workspace, "package.json"), '{"type":"module"}');
     await cp(path.resolve("public/fonts"), path.join(root, "fonts"), { recursive: true });
     const execution = new AgentExecutionRuntime({
-      runtimeDirectory: runtime,
+      binDirectory: resources.binDirectory,
+      agentRuntimeDirectory: resources.agentRuntimeDirectory,
+      agentNodeSeedDirectory: resources.agentNodeSeedDirectory,
+      agentNpmCliDirectory: resources.agentNpmCliDirectory,
       fontsDirectory: path.join(root, "fonts"),
       executablePath:
         process.env.LINGUAGACHA_TEST_ELECTRON ??

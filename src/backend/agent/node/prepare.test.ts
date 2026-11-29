@@ -20,11 +20,11 @@ beforeEach(async () => {
   vi.resetAllMocks();
   vi.stubGlobal("process", { ...process, platform: "win32" });
   directory = await mkdtemp(path.join(os.tmpdir(), "lg-node-prepare-"));
-  runtime = path.join(directory, "runtime");
+  runtime = path.join(directory, "seed");
   root = path.join(directory, "userdata/node");
-  await mkdir(path.join(runtime, "seed/node_modules/fixture"), { recursive: true });
-  await writeFile(path.join(runtime, "seed/package.json"), manifest);
-  await writeFile(path.join(runtime, "seed/node_modules/fixture/index.js"), "export default 42;");
+  await mkdir(path.join(runtime, "node_modules/fixture"), { recursive: true });
+  await writeFile(path.join(runtime, "package.json"), manifest);
+  await writeFile(path.join(runtime, "node_modules/fixture/index.js"), "export default 42;");
 });
 
 afterEach(async () => {

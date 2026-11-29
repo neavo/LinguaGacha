@@ -51,25 +51,29 @@ export type PythonFacts = Readonly<{
 }>;
 const PARSE_SLICE_MS = 8;
 const WALK_SLICE_NODES = 512;
-let runtime_directory: string | undefined;
+let backend_parsers_directory: string | undefined;
 let language:
   | Promise<{
       module: typeof import("web-tree-sitter");
       language: import("web-tree-sitter").Language;
     }>
   | undefined;
-/** 宿主和准备线程显式注入同一运行目录，资源路径不进入工程。 */
+/** 宿主和准备线程显式注入同一 Backend 解析器目录。 */
 export function configure_python_parser(directory: string): void {
-  runtime_directory = directory;
+  backend_parsers_directory = directory;
   language = undefined;
 }
-/** 按宿主注入的工作区加载解析资源，失败包含实际资源路径。 */
+/** 按宿主注入目录用标准包解析加载 JS 与 WASM。 */
 async function load_language() {
   language ??= (async () => {
-    assert(runtime_directory, "Python parser workspace runtime directory is required");
-    const require = createRequire(path.join(runtime_directory, "package.json"));
-    const wasm = path.join(runtime_directory, "python/tree-sitter-python.wasm");
+    assert(backend_parsers_directory, "Backend parser directory is required");
+    const require = createRequire(path.join(backend_parsers_directory, "package.json"));
+    let wasm = path.join(
+      backend_parsers_directory,
+      "node_modules/tree-sitter-python/tree-sitter-python.wasm",
+    );
     try {
+      wasm = require.resolve("tree-sitter-python/tree-sitter-python.wasm");
       const module: typeof import("web-tree-sitter") = await import(
         /* @vite-ignore */ pathToFileURL(require.resolve("web-tree-sitter")).href
       );

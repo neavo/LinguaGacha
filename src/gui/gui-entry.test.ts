@@ -200,9 +200,15 @@ describe("run_gui_entry", () => {
       defaultAppLanguage: "JA",
       workerEntryUrl: worker_url,
       appRoot: process.cwd(),
-      builtinRoot: path.join(process.cwd(), "builtin"),
-      workspaceRuntimeDirectory: path.join(process.cwd(), "build/dev/resources/workspace"),
-      fontsDirectory: path.join(process.cwd(), "public/fonts"),
+      resources: {
+        builtinRoot: path.join(process.cwd(), "builtin"),
+        fontsDirectory: path.join(process.cwd(), "public/fonts"),
+        binDirectory: path.join(process.cwd(), "build/dev/resources/bin"),
+        backendParsersDirectory: path.join(process.cwd(), "build/dev/resources/backend-parsers"),
+        agentNodeSeedDirectory: path.join(process.cwd(), "build/dev/resources/agent-node-seed"),
+        agentNpmCliDirectory: path.join(process.cwd(), "build/dev/resources/agent-npm-cli"),
+        agentRuntimeDirectory: path.join(process.cwd(), "build/dev/resources/agent-runtime"),
+      },
     });
     expect(mocks.update_options).toEqual([
       {
@@ -214,9 +220,7 @@ describe("run_gui_entry", () => {
           resolveProxy: expect.any(Function),
           aria2ExecutablePath: path.join(
             process.cwd(),
-            "build/dev/resources/workspace/bin",
-            `${process.platform}-${process.arch}`,
-            "aria2",
+            "build/dev/resources/bin",
             process.platform === "win32" ? "aria2c.exe" : "aria2c",
           ),
         },

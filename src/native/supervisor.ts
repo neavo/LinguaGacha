@@ -88,7 +88,7 @@ export class Supervisor {
 
   /** POSIX 两端持有同一锁描述，单端退出不会提前释放租约。 */
   public static async acquire(
-    runtime: string,
+    binDirectory: string,
     lock?: string,
     signal?: AbortSignal,
   ): Promise<Supervisor> {
@@ -99,9 +99,7 @@ export class Supervisor {
         ? undefined
         : await default_native_fs.open_file(lock, "a+");
     const executable = path.join(
-      runtime,
-      "bin",
-      `${process.platform}-${process.arch}`,
+      binDirectory,
       process.platform === "win32" ? "supervisor.exe" : "supervisor",
     );
     const owner = new Supervisor(executable, lock, handle);

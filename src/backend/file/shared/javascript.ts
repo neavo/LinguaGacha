@@ -17,7 +17,7 @@ export type JavascriptReadResult =
   | { ok: false; diagnostics: ScriptDiagnostic[] };
 let parser_require = createRequire(import.meta.url); // 发行目录拥有原生解析器绑定。
 
-/** 组合根提供发行运行目录，原生绑定按标准 Node 规则加载。 */
+/** 组合根提供 Backend 解析器目录，原生绑定按标准 Node 规则加载。 */
 export function configure_javascript_parser(directory: string): void {
   parser_require = createRequire(path.join(directory, "package.json"));
 }

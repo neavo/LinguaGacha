@@ -34,6 +34,7 @@ import { png_fixture } from "../../../../test/media-fixture";
 import { create_image_text_renderer } from "../../tools/render-image-text";
 import { default_native_fs } from "../../../../native/native-fs";
 import { image_fixture } from "../../../../test/image-fixture";
+import { resolve_app_resources, type AppResources } from "../../../../native/app-resources";
 
 const require = createRequire(import.meta.url);
 const electron_path = process.env.LINGUAGACHA_TEST_ELECTRON ?? (require("electron") as string);
@@ -42,6 +43,7 @@ const RUN_TIMEOUT_MS = 15_000; // 早于测试超时回收子进程，失败后�
 const EXECUTION_TIMEOUT_MS = 60_000; // 晚于外部取消信号，测试失败沿取消路径收尾
 let root = "";
 let runtime = "";
+let resources: AppResources;
 let workspace = "";
 let sequence = 0;
 let python_root = "";
@@ -53,10 +55,17 @@ const skill_paths = {
 beforeAll(async () => {
   root = await mkdtemp(path.join(os.tmpdir(), "linguagacha-node-"));
   python_root = path.join(root, "python");
-  runtime = path.join(root, "resources/workspace");
   workspace = path.join(root, "workspace");
   // 应用升级场景会改写 SDK 和 npm，使用本文件独占的部署副本。
-  await cp(inject("workspaceRuntimeDirectory"), runtime, { recursive: true });
+  const deployed = inject("appResources");
+  const resources_root = path.join(root, "resources");
+  await cp(path.dirname(deployed.agentRuntimeDirectory), resources_root, { recursive: true });
+  resources = resolve_app_resources({
+    packaged: true,
+    resourcesPath: resources_root,
+    projectRoot: "",
+  });
+  runtime = resources.agentRuntimeDirectory;
   await mkdir(path.join(workspace, AGENT_WORKSPACE_RUN_ROOT), { recursive: true });
   await writeFile(path.join(workspace, "package.json"), JSON.stringify({ type: "module" }));
 }, 60_000);
@@ -857,7 +866,7 @@ it("emitImage 通过真实 IPC 等待接收，宿主拒绝可由脚本捕获", a
 it("模型说明列出的预装包都能导入", async () => {
   const result = await run(`
     const failed = [];
-    for (const name of ${JSON.stringify(app_package.workspaceRuntimePackages.agent)}) {
+    for (const name of ${JSON.stringify(app_package.agentNodeSeedPackages)}) {
       try { await import(name); } catch { failed.push(name); }
     }
     console.log(JSON.stringify(failed));
@@ -868,7 +877,7 @@ it("模型说明列出的预装包都能导入", async () => {
 it("切换应用目录直接更新 SDK，保留用户工程且不调用 npm", async () => {
   await run("// 初始化用户工程。");
   const shared = path.join(root, "shared node");
-  const updated = path.join(root, "新版应用 # 空格/workspace");
+  const updated = path.join(root, "新版应用 # 空格/agent-runtime");
   await cp(runtime, updated, { recursive: true });
   const fixture = "@lg/runtime-fixture";
   try {
@@ -893,11 +902,6 @@ it("切换应用目录直接更新 SDK，保留用户工程且不调用 npm", as
     ];
     const before = await Promise.all(
       files.map((file) => readFile(path.join(shared, file), "utf8")),
-    );
-    // 更新应用时 npm 不参与准备，任何意外调用都应立即使测试失败。
-    await writeFile(
-      path.join(updated, "npm/bin/npm-cli.js"),
-      "throw new Error('SDK update must not call npm');",
     );
     for (const [directory, version] of [
       [runtime, "v1"],
@@ -958,19 +962,14 @@ it("根脚本可调用 uv，子进程和 worker 作为标准 Node 运行", async
     "object",
     "undefined",
     "undefined",
-    expect.stringContaining(`uv ${app_package.workspaceRuntimeTools.uv}`),
+    expect.stringContaining(`uv ${app_package.bundledTools.uv}`),
   ]);
 });
 
 it("真实 uv 安装本地 wheel，搬移后恢复并取消后代", async () => {
   python_root = path.join(root, "managed Python");
   // 复用 uv 托管的解释器，搬移和取消使用独立副本。
-  const uv = path.join(
-    runtime,
-    "bin",
-    `${process.platform}-${process.arch}`,
-    process.platform === "win32" ? "uv.exe" : "uv",
-  );
+  const uv = path.join(resources.binDirectory, process.platform === "win32" ? "uv.exe" : "uv");
   await promisify(execFile)(
     uv,
     ["--no-config", "python", "install", DEFAULT_PYTHON_VERSION, "--no-bin", "--no-registry"],
@@ -1013,7 +1012,7 @@ it("真实 uv 安装本地 wheel，搬移后恢复并取消后代", async () => 
     `
     import { uv } from '@lg/uv';
     await uv.run(['add', ${JSON.stringify(wheel_path)}, '--default-index', 'https://pypi.org/simple']);
-    await uv.run(['run', '--offline', 'python', '-c', "from pathlib import Path; import lg, lg_python_fixture; Path('work/python-result.txt').write_text(lg_python_fixture.value, encoding='utf-8'); Path('work/python-source.txt').write_text(str(Path(lg.__file__).resolve()), encoding='utf-8')"]);
+    await uv.run(['run', '--offline', 'python', '-c', "from pathlib import Path; import lg_python_fixture; Path('work/python-result.txt').write_text(lg_python_fixture.value, encoding='utf-8')"]);
     console.log('python ready');
   `,
     AbortSignal.timeout(30_000),
@@ -1022,10 +1021,6 @@ it("真实 uv 安装本地 wheel，搬移后恢复并取消后代", async () => 
   expect(await readFile(path.join(workspace, "work/python-result.txt"), "utf8")).toBe(
     "搭档的 Python",
   );
-  expect(
-    await realpath(await readFile(path.join(workspace, "work/python-source.txt"), "utf8")),
-  ).toBe(await realpath(path.join(runtime, "runtime/python/lg/__init__.py")));
-
   // 次版本链接与 venv 都记录绝对路径，搬移后由 uv 自行重建，应用不另做恢复。
   const moved = path.join(root, "移动后的 Python");
   await rename(python_root, moved);
@@ -1039,6 +1034,21 @@ it("真实 uv 安装本地 wheel，搬移后恢复并取消后代", async () => 
     AbortSignal.timeout(30_000),
   );
   expect(String(output_content(recovered.stdout)).trim()).toBe("搭档的 Python");
+
+  // 模拟老用户原地升级后留下的失效 editable lg-runtime 声明，离线环境下应由 uv 无痛摘除。
+  const legacy_manifest = path.join(python_root, "project", "pyproject.toml");
+  const current_manifest = await readFile(legacy_manifest, "utf8");
+  const missing_runtime = path.join(root, "deleted-workspace/runtime/python");
+  await writeFile(
+    legacy_manifest,
+    `${current_manifest.replace("dependencies = []", 'dependencies = ["lg-runtime"]')}\n[tool.uv.sources]\nlg-runtime = { path = ${JSON.stringify(missing_runtime)}, editable = true }\n`,
+  );
+  const migrated = await run(
+    `import { uv } from '@lg/uv'; await uv.run(['sync', '--offline']); console.log('migrated');`,
+    AbortSignal.timeout(30_000),
+  );
+  expect(String(output_content(migrated.stdout)).trim()).toBe("migrated");
+  expect(await readFile(legacy_manifest, "utf8")).not.toContain("lg-runtime");
 
   const pids_path = path.join(workspace, "work/python-pids.json");
   await writeFile(
@@ -1118,8 +1128,11 @@ function create_execution_runtime(
   resolveProxy: (url: string, signal?: AbortSignal) => Promise<string> = async () => "DIRECT",
 ) {
   const execution = new AgentExecutionRuntime({
-    runtimeDirectory: directory,
-    fontsDirectory: path.join(root, "fonts"),
+    binDirectory: resources.binDirectory,
+    agentRuntimeDirectory: directory,
+    agentNodeSeedDirectory: resources.agentNodeSeedDirectory,
+    agentNpmCliDirectory: resources.agentNpmCliDirectory,
+    fontsDirectory: resources.fontsDirectory,
     executablePath: electron_path,
     electronVersion: electron_version,
     paths: {

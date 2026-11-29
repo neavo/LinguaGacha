@@ -48,7 +48,7 @@ it("部署后的单图片 Worker 按需复用气泡与文字会话，并在失�
         },
         dictionary,
       } satisfies ImageWorkerConfig,
-      path.join(inject("workspaceRuntimeDirectory"), "runtime/image-worker.mjs"),
+      path.join(inject("appResources").agentRuntimeDirectory, "image-worker.mjs"),
     );
     const request = (value: number, kind = "bubble") =>
       client.request(
@@ -113,7 +113,7 @@ it("部署后的单图片 Worker 按需复用气泡与文字会话，并在失�
         },
         dictionary,
       } satisfies ImageWorkerConfig,
-      path.join(inject("workspaceRuntimeDirectory"), "runtime/image-worker.mjs"),
+      path.join(inject("appResources").agentRuntimeDirectory, "image-worker.mjs"),
     );
     try {
       await expect(

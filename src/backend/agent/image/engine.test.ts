@@ -54,7 +54,8 @@ beforeEach(async () => {
     modelsDirectory: "/models",
     cacheDirectory: "/cache",
     aria2ServerStatPath: "/cache/aria2/models.server-stat",
-    runtimeDirectory: "/runtime",
+    binDirectory: "/bin",
+    agentRuntimeDirectory: "/agent-runtime",
   });
 });
 

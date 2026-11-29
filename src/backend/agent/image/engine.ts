@@ -73,7 +73,7 @@ export function pixels<K extends ImageHelperOperation>(
                   },
                   dictionary: path.join(config.modelsDirectory, IMAGE_RESOURCES.dictionary.file),
                 } satisfies ImageWorkerConfig,
-                path.join(config.runtimeDirectory, "runtime", "image-worker.mjs"),
+                path.join(config.agentRuntimeDirectory, "image-worker.mjs"),
               );
               return await client.request(lane, { kind }, header, payload);
             }),

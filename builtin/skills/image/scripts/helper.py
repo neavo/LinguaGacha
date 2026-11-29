@@ -15,11 +15,10 @@ import cv2
 import numpy as np
 from PIL import Image
 
-from lg.inference import ocr
-from lg.inference.channel import Channel
-
 # 隔离模式不含脚本目录，从技能目录导入同包模块。
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import ocr
+from channel import Channel
 import fill
 import repair
 
