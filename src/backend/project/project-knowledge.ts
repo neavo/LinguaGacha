@@ -8,7 +8,7 @@ import { agent_workspace_fingerprint } from "./agent-workspace-fingerprint";
 /** 导入时选择的来源路径，旧工程首次补记时按界面语言生成模板。 */
 export type KnowledgeSourceRecord = Readonly<{ paths: readonly string[]; locale: Locale }>;
 
-/** 模板章节的固定顺序，与 `knowledge` 技能的章节表一一对应。 */
+/** 默认模板的章节顺序，末节固定为本地路径以承接导入时追加的来源。 */
 const PROJECT_KNOWLEDGE_SECTIONS = ["decisions", "materials", "paths"] as const;
 
 /**
@@ -40,7 +40,7 @@ export function project_knowledge_text_too_large(text: string): boolean {
 }
 
 /**
- * 把文中尚未出现的路径追加到文末，每行一个，尚未保存时先补模板。
+ * 把文中尚未按行出现的路径追加到文末，每行一个，尚未保存时先补模板。
  * 路径只是参考信息，超过上限时跳过，让资产导入照常提交。
  */
 export function record_source_paths(
@@ -48,8 +48,9 @@ export function record_source_paths(
   record: KnowledgeSourceRecord,
 ): string | null {
   const base = stored ?? project_knowledge_template(record.locale);
+  const existing = new Set(base.split(/\r?\n/u).map((line) => line.trim().replace(/^-\s+/u, "")));
   const missing = [...new Set(record.paths.map((value) => value.trim()))].filter(
-    (value) => value && !base.includes(value),
+    (value) => value && !existing.has(value),
   );
   if (!missing.length) return null;
   const separator = base === "" || base.endsWith("\n") ? "" : "\n";
