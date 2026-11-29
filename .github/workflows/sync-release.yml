@@ -1,8 +1,9 @@
 name: Sync Release
+run-name: Sync Release
 
 on:
   release:
-    types: [published, edited]
+    types: [published]
   workflow_dispatch:
     inputs:
       tag:

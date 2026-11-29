@@ -82,6 +82,9 @@
 - You can find more details on each feature in the [Wiki](https://github.com/neavo/LinguaGacha/wiki)
 
 ## 📅 Recent Updates
+- 20261130 v0.143.2
+  - Fixes and improvements [#1145](../../issues/1145) [#1147](../../issues/1147) [#1148](../../issues/1148) [#1149](../../issues/1149) [#1150](../../issues/1150)
+
 - 20261127 v0.143.1
   - Added the `SRPG Studio` format skill [#1139](../../issues/1139)
   - Fixes and improvements [#1136](../../issues/1136) [#1137](../../issues/1137) [#1138](../../issues/1138) [#1140](../../issues/1140) [#1141](../../issues/1141) [#1142](../../issues/1142)
