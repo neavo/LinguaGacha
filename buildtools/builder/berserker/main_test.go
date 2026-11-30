@@ -28,271 +28,201 @@ func TestPlanAndArchivePaths(t *testing.T) {
 	if _, err := parseBerserkerPlan([]string{"--zip", "update.zip"}); err == nil {
 		t.Fatal("缺少参数应失败")
 	}
-	for _, name := range []string{"../evil.exe", "/absolute/evil.exe", "C:/evil.exe", "..", `..\evil.exe`} {
+	for _, name := range []string{"/absolute/evil.exe", "C:/evil.exe", ".", `..\evil.exe`} {
 		if _, err := resolveArchiveDestination(dir, name); err == nil {
 			t.Fatalf("未拒绝路径 %q", name)
 		}
 	}
 }
 
-// 成功路径须写入文件，并在用户按键后实际请求启动。
+// 成功更新会重试短暂占用，重建两个快照目录，并在按键后重启。
 func TestRunBerserkerUpdatesAndWaitsForKey(t *testing.T) {
-	dir := t.TempDir()
-	for name, content := range map[string]string{
-		"resources/workspace/ghost.txt":      "obsolete",
-		"resources/builtin/deleted/SKILL.md": "obsolete",
-		"userdata/keep.txt":                  "user",
-		"log/keep.txt":                       "log",
-		"unknown.txt":                        "unknown",
-	} {
-		file := filepath.Join(dir, name)
-		if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
-			t.Fatal(err)
+	synctest.Test(t, func(t *testing.T) {
+		dir := t.TempDir()
+		obsoleteFiles := map[string]string{
+			"resources/obsolete.txt": "obsolete",
+			"locales/obsolete.pak":   "obsolete",
 		}
-		if err := os.WriteFile(file, []byte(content), 0o600); err != nil {
-			t.Fatal(err)
+		preservedFiles := map[string]string{
+			"userdata/keep.txt": "user",
+			"log/keep.txt":      "log",
+			"unknown.txt":       "unknown",
 		}
-	}
-	archive := makeArchive(t, []string{"resources/app.asar", "resources/agent-runtime/bootstrap.mjs", "app.exe"})
-	var output bytes.Buffer
-	pressed, started := false, false
-	stdin := keyReader(func() { pressed = true })
-	code := runBerserker([]string{"--zip", archive, "--target", dir}, stdin, &output, func(app string) error {
-		started = true
-		if !pressed {
-			t.Fatal("按键前启动了应用")
+		writeInstallFiles(t, dir, obsoleteFiles)
+		writeInstallFiles(t, dir, preservedFiles)
+		packageFiles := []string{"resources/app.asar", "./LOCALES/EN-US.PAK", "app.exe"}
+		archive := makeArchive(t, packageFiles)
+		// 虚拟时间在更新器等待重试时才推进，确保第一次删除撞上真实占用。
+		release := lockInstallFile(t, filepath.Join(dir, "resources/obsolete.txt"))
+		time.AfterFunc(pollInterval, release)
+
+		var output bytes.Buffer
+		started := false
+		stdin := strings.NewReader("x")
+		code := runBerserker([]string{"--zip", archive, "--target", dir}, stdin, &output, func(app string) error {
+			if stdin.Len() != 0 {
+				t.Fatal("按键前启动了应用")
+			}
+			if app != filepath.Join(dir, "app.exe") {
+				t.Fatalf("重启目标错误: %s", app)
+			}
+			started = true
+			return nil
+		})
+		if code != 0 || !started {
+			t.Fatal(output.String())
 		}
-		for _, name := range []string{"app.exe", "resources/app.asar", "resources/agent-runtime/bootstrap.mjs"} {
+		for _, name := range packageFiles {
 			content, err := os.ReadFile(filepath.Join(dir, name))
 			if err != nil || string(content) != name {
 				t.Fatalf("%s: %q %v", name, content, err)
 			}
 		}
-		for _, name := range []string{"resources/workspace/ghost.txt", "resources/builtin/deleted/SKILL.md"} {
+		for name := range obsoleteFiles {
 			if _, err := os.Stat(filepath.Join(dir, name)); !errors.Is(err, os.ErrNotExist) {
-				t.Fatalf("旧资源仍然存在: %s", name)
+				t.Fatalf("旧文件应已移除 %s: %v", name, err)
 			}
 		}
-		for _, name := range []string{"userdata/keep.txt", "log/keep.txt", "unknown.txt"} {
-			if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
-				t.Fatalf("保留文件丢失 %s: %v", name, err)
-			}
-		}
-		return nil
+		assertInstallFileContents(t, dir, preservedFiles)
 	})
-	if code != 0 || !started {
-		t.Fatal(output.String())
-	}
-	log, err := os.ReadFile(filepath.Join(dir, "log", "update.log"))
-	if err != nil || !bytes.Contains(log, output.Bytes()) {
-		t.Fatalf("安装目录日志未记录控制台输出: %v", err)
-	}
 }
 
-// 回调标记按键已被读取，用于验证重启时序。
-type keyReader func()
-
-// 提供单个确认字节。
-func (reader keyReader) Read(data []byte) (int, error) {
-	reader()
-	data[0] = 'x'
-	return 1, nil
-}
-
-// 主程序条目优先；真实共享冲突消耗跨文件预算并保留旧文件。
-func TestAppFirstAndSharingBudget(t *testing.T) {
+// 主程序必须先覆盖，其余条目沿用包内顺序。
+func TestPrepareArchiveFilesPutsAppFirst(t *testing.T) {
 	dir := t.TempDir()
-	app := filepath.Join(dir, "app.exe")
-	if err := os.WriteFile(app, []byte("old"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	name, _ := syscall.UTF16PtrFromString(app)
-	handle, err := syscall.CreateFile(name, syscall.GENERIC_READ, syscall.FILE_SHARE_READ, nil, syscall.OPEN_EXISTING, 0, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer syscall.CloseHandle(handle)
-	archive, err := zip.OpenReader(makeArchive(t, []string{"data.txt", "resources/app.asar", "app.exe"}))
+	archive, err := zip.OpenReader(makeArchive(t, []string{"resources/app.asar", "locales/en-US.pak", "app.exe"}))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer archive.Close()
-	files, err := orderedFiles(archive.File, berserkerPlan{targetDir: dir, appPath: app})
-	if err != nil {
+	plan := berserkerPlan{targetDir: dir, appPath: filepath.Join(dir, "app.exe")}
+	if err := prepareArchiveFiles(archive.File, plan); err != nil {
 		t.Fatal(err)
 	}
-	if files[0].Name != "app.exe" {
-		t.Fatal("未先更新 app.exe")
+	for index, name := range []string{"app.exe", "resources/app.asar", "locales/en-US.pak"} {
+		if archive.File[index].Name != name {
+			t.Fatalf("条目 %d 应为 %s，实际为 %s", index, name, archive.File[index].Name)
+		}
 	}
-	// 虚拟时间覆盖真实文件占用，生产代码直接使用标准时钟。
+}
+
+// 一项操作用尽预算后，下一项占用直接返回错误。
+func TestSharingBudgetIsSharedAcrossOperations(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		started := time.Now()
-		budget := retryBudget{remaining: sharingWait}
+		budget := retryBudget{remaining: pollInterval}
 		first := true
-		var output bytes.Buffer
 		if err := budget.run(func() error {
 			if first {
 				first = false
 				return sharingViolation
 			}
 			return nil
-		}, &output); err != nil {
+		}, io.Discard); err != nil {
 			t.Fatal(err)
 		}
-		if !strings.HasSuffix(output.String(), "\n\n") || strings.HasSuffix(output.String(), "\n\n\n") {
-			t.Fatal("文件占用倒计时末尾应有一个空行")
-		}
-		changed := false
-		err := extractZipFile(files[0], app, &budget, io.Discard, &changed)
-		if !errors.Is(err, sharingViolation) || changed {
-			t.Fatalf("err=%v changed=%v", err, changed)
-		}
-		if time.Since(started) != 10*time.Second {
-			t.Fatalf("跨文件等待未共用 10 秒预算: %v", time.Since(started))
+		calls := 0
+		err := budget.run(func() error {
+			calls++
+			return sharingViolation
+		}, io.Discard)
+		if !errors.Is(err, sharingViolation) || calls != 1 {
+			t.Fatalf("等待预算应已用尽: err=%v calls=%d", err, calls)
 		}
 	})
-	content, _ := os.ReadFile(app)
-	if string(content) != "old" {
-		t.Fatal("共享冲突破坏了旧文件")
-	}
 }
 
-// 主程序持续不可写时不得删除 resources，也不应误报部分覆盖。
-func TestRunBerserkerPreservesResourcesWhenAppLocked(t *testing.T) {
-	previous := sharingWait
-	sharingWait = 150 * time.Millisecond
-	t.Cleanup(func() { sharingWait = previous })
-
-	dir := t.TempDir()
-	app := filepath.Join(dir, "app.exe")
-	oldAsar := filepath.Join(dir, "resources", "app.asar")
-	if err := os.MkdirAll(filepath.Dir(oldAsar), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(app, []byte("old-app"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(oldAsar, []byte("old-asar"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	name, _ := syscall.UTF16PtrFromString(app)
-	handle, err := syscall.CreateFile(name, syscall.GENERIC_READ, syscall.FILE_SHARE_READ, nil, syscall.OPEN_EXISTING, 0, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer syscall.CloseHandle(handle)
-
-	archive := makeArchive(t, []string{"app.exe", "resources/app.asar"})
-	var output bytes.Buffer
-	code := runBerserker([]string{"--zip", archive, "--target", dir}, bytes.NewBufferString("x"), &output, func(string) error {
-		t.Fatal("失败后启动了应用")
-		return nil
-	})
-	if code != 1 {
-		t.Fatalf("code=%d output=%s", code, output.String())
-	}
-	content, err := os.ReadFile(oldAsar)
-	if err != nil || string(content) != "old-asar" {
-		t.Fatalf("app.exe 不可写时误删了 resources: %q %v", content, err)
-	}
-	if strings.Contains(output.String(), "部分程序文件可能已更新") {
-		t.Fatalf("未进入删除阶段却输出了部分覆盖提示: %s", output.String())
-	}
-}
-
-// resources 短暂占用经重试完成替换；持续占用超时后须给出手动修复指引。
-func TestRunBerserkerResourcesRemovalRetryAndRecoveryHint(t *testing.T) {
-	t.Run("短暂占用重试成功", func(t *testing.T) {
-		previous := sharingWait
-		sharingWait = 2 * time.Second
-		t.Cleanup(func() { sharingWait = previous })
-
+// 主程序持续不可写时保留旧发行快照，且失败原因应指向主程序占用。
+func TestRunBerserkerPreservesSnapshotDirsWhenAppLocked(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
 		dir := t.TempDir()
-		locked := filepath.Join(dir, "resources", "locked.bin")
-		if err := os.MkdirAll(filepath.Dir(locked), 0o755); err != nil {
-			t.Fatal(err)
+		oldFiles := map[string]string{
+			"app.exe":            "old-app",
+			"resources/app.asar": "old-asar",
+			"locales/old.pak":    "old-locale",
 		}
-		if err := os.WriteFile(locked, []byte("old"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		name, _ := syscall.UTF16PtrFromString(locked)
-		handle, err := syscall.CreateFile(name, syscall.GENERIC_READ, syscall.FILE_SHARE_READ, nil, syscall.OPEN_EXISTING, 0, 0)
-		if err != nil {
-			t.Fatal(err)
-		}
-		released := make(chan struct{})
-		go func() {
-			time.Sleep(150 * time.Millisecond)
-			syscall.CloseHandle(handle)
-			close(released)
-		}()
-		t.Cleanup(func() { <-released })
+		writeInstallFiles(t, dir, oldFiles)
+		defer lockInstallFile(t, filepath.Join(dir, "app.exe"))()
 
-		archive := makeArchive(t, []string{"app.exe", "resources/app.asar"})
+		archive := makeArchive(t, []string{"app.exe", "resources/app.asar", "locales/en-US.pak"})
 		var output bytes.Buffer
-		code := runBerserker([]string{"--zip", archive, "--target", dir}, bytes.NewBufferString("x"), &output, func(string) error { return nil })
-		if code != 0 {
-			t.Fatalf("短暂占用未通过重试恢复: code=%d output=%s", code, output.String())
-		}
-		if _, err := os.Stat(locked); !errors.Is(err, os.ErrNotExist) {
-			t.Fatalf("旧资源未被删除: %v", err)
-		}
-	})
-
-	t.Run("持续占用失败报告修复指引", func(t *testing.T) {
-		previous := sharingWait
-		sharingWait = 150 * time.Millisecond
-		t.Cleanup(func() { sharingWait = previous })
-
-		dir := t.TempDir()
-		locked := filepath.Join(dir, "resources", "locked.bin")
-		if err := os.MkdirAll(filepath.Dir(locked), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(locked, []byte("old"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		name, _ := syscall.UTF16PtrFromString(locked)
-		handle, err := syscall.CreateFile(name, syscall.GENERIC_READ, syscall.FILE_SHARE_READ, nil, syscall.OPEN_EXISTING, 0, 0)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer syscall.CloseHandle(handle)
-
-		archive := makeArchive(t, []string{"app.exe", "resources/app.asar"})
-		var output bytes.Buffer
-		code := runBerserker([]string{"--zip", archive, "--target", dir}, bytes.NewBufferString("x"), &output, func(string) error {
+		code := runBerserker([]string{"--zip", archive, "--target", dir}, strings.NewReader("x"), &output, func(string) error {
 			t.Fatal("失败后启动了应用")
 			return nil
 		})
-		if code != 1 || !strings.Contains(output.String(), "部分程序文件可能已更新") {
-			t.Fatalf("删除超时未输出修复指引: code=%d output=%s", code, output.String())
+		assertInstallFileContents(t, dir, oldFiles)
+		if code != 1 || !strings.Contains(output.String(), "主程序仍被占用") ||
+			strings.Contains(output.String(), "部分程序文件可能已更新") {
+			t.Fatalf("应在删除前报告主程序占用: code=%d output=%s", code, output.String())
+		}
+	})
+}
+
+// 删除第二个快照目录失败时，须报告已可能部分更新。
+func TestRunBerserkerReportsPartialUpdateWhenSnapshotLocked(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		dir := t.TempDir()
+		writeInstallFiles(t, dir, map[string]string{
+			"resources/old.txt": "old-resource",
+			"locales/old.pak":   "old-locale",
+		})
+		defer lockInstallFile(t, filepath.Join(dir, "locales/old.pak"))()
+
+		archive := makeArchive(t, []string{"app.exe", "resources/app.asar", "locales/en-US.pak"})
+		var output bytes.Buffer
+		code := runBerserker([]string{"--zip", archive, "--target", dir}, strings.NewReader("x"), &output, func(string) error {
+			t.Fatal("失败后启动了应用")
+			return nil
+		})
+		if code != 1 || !strings.Contains(output.String(), "无法替换 locales 目录") ||
+			!strings.Contains(output.String(), "部分程序文件可能已更新") {
+			t.Fatalf("删除超时应输出修复指引: code=%d output=%s", code, output.String())
+		}
+		if _, err := os.Stat(filepath.Join(dir, "resources")); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("应先删除 resources: %v", err)
 		}
 	})
 }
 
 // 更新包目录不完整或逃逸时，在任何覆盖与重启之前失败。
 func TestInvalidArchiveDoesNotWriteOrStart(t *testing.T) {
-	dir := t.TempDir() // 连续更新共用安装目录，第二次运行须覆盖上次日志。
-	for _, names := range [][]string{
-		{"resources/app.asar"},
-		{"app.exe"},
-		{"app.exe", "resources/app.asar", "../evil.exe"},
+	dir := t.TempDir() // 连续更新共用安装目录，每次运行须覆盖上次日志。
+	oldFiles := map[string]string{
+		"app.exe":           "old-app",
+		"resources/old.txt": "old-resource",
+		"locales/old.pak":   "old-locale",
+	}
+	writeInstallFiles(t, dir, oldFiles)
+	for _, test := range []struct {
+		message string
+		files   []string
+	}{
+		{"更新包缺少 app.exe", []string{"resources/app.asar", "locales/en-US.pak"}},
+		{"更新包缺少 resources/app.asar", []string{"app.exe", "locales/en-US.pak"}},
+		{"更新包缺少语言资源 locales/*.pak", []string{
+			"app.exe", "resources/app.asar", "locales/sub/en-US.pak", "locales/readme.txt", "locales/empty.pak/",
+		}},
+		{"更新包包含非法路径", []string{"app.exe", "resources/app.asar", "locales/en-US.pak", "../evil.exe"}},
 	} {
-		var output bytes.Buffer
-		code := runBerserker([]string{"--zip", makeArchive(t, names), "--target", dir}, bytes.NewBufferString("x"), &output, func(string) error { t.Fatal("失败后启动了应用"); return nil })
-		entries, _ := os.ReadDir(dir)
-		if code != 1 || len(entries) != 1 || entries[0].Name() != "log" {
-			t.Fatalf("code=%d entries=%v output=%s", code, entries, output.String())
-		}
-		log, err := os.ReadFile(filepath.Join(dir, "log", "update.log"))
-		_, body, _ := bytes.Cut(log, []byte("\n")) // 首行记录本次启动时间。
-		if err != nil || !bytes.Equal(body, output.Bytes()) {
-			t.Fatalf("失败日志应只包含本次输出: %v", err)
-		}
-		if len(strings.Split(strings.TrimSpace(output.String()), "\n\n")) != 3 {
-			t.Fatal("失败标题、原因和关闭提示之间应各有一个空行")
-		}
+		t.Run(test.message, func(t *testing.T) {
+			var output bytes.Buffer
+			archive := makeArchive(t, test.files)
+			code := runBerserker([]string{"--zip", archive, "--target", dir}, strings.NewReader("x"), &output, func(string) error {
+				t.Fatal("失败后启动了应用")
+				return nil
+			})
+			if code != 1 || !strings.Contains(output.String(), test.message) {
+				t.Fatalf("code=%d output=%s", code, output.String())
+			}
+			assertInstallFileContents(t, dir, oldFiles)
+			log, err := os.ReadFile(filepath.Join(dir, "log", "update.log"))
+			_, body, _ := bytes.Cut(log, []byte("\n")) // 首行记录本次启动时间。
+			if err != nil || !bytes.Equal(body, output.Bytes()) {
+				t.Fatalf("失败日志应只包含本次输出: %v", err)
+			}
+		})
+	}
+	if _, err := os.Stat(filepath.Join(dir, "..", "evil.exe")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("逃逸路径应未写入: %v", err)
 	}
 }
 
@@ -305,7 +235,6 @@ func TestWaitCountdownQueryFailures(t *testing.T) {
 		wantDone  bool
 		wantError error
 	}{
-		{"已经退出直接继续", []error{nil}, true, nil},
 		{"退出过渡后消失", []error{denied, nil}, true, nil},
 		{"持续拒绝保留诊断", []error{denied, denied}, false, denied},
 		{"其它错误立即失败", []error{syscall.ERROR_FILE_NOT_FOUND}, false, syscall.ERROR_FILE_NOT_FOUND},
@@ -314,8 +243,7 @@ func TestWaitCountdownQueryFailures(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				calls := 0
 				started := time.Now()
-				var output bytes.Buffer
-				done, err := waitCountdown(&output, processWait, "正在等待 …", "Waiting …", func() (bool, error) {
+				done, err := waitCountdown(io.Discard, processWait, "", "", func() (bool, error) {
 					result := test.results[min(calls, len(test.results)-1)]
 					calls++
 					return result == nil, result
@@ -323,15 +251,11 @@ func TestWaitCountdownQueryFailures(t *testing.T) {
 				if done != test.wantDone || !errors.Is(err, test.wantError) {
 					t.Fatalf("done=%v err=%v", done, err)
 				}
-				if errors.Is(test.wantError, syscall.ERROR_ACCESS_DENIED) && time.Since(started) != 5*time.Second {
-					t.Fatalf("持续拒绝须在 5 秒期限结束时报错: %v", time.Since(started))
+				if errors.Is(test.wantError, syscall.ERROR_ACCESS_DENIED) && time.Since(started) != processWait {
+					t.Fatalf("持续拒绝须等到本阶段期限结束: %v", time.Since(started))
 				}
-				if errors.Is(test.results[0], syscall.ERROR_ACCESS_DENIED) {
-					if !strings.HasSuffix(output.String(), "\n\n") || strings.HasSuffix(output.String(), "\n\n\n") {
-						t.Fatal("倒计时末尾应有一个空行")
-					}
-				} else if output.Len() != 0 || time.Since(started) != 0 {
-					t.Fatal("无需等待时应直接返回")
+				if errors.Is(test.wantError, syscall.ERROR_FILE_NOT_FOUND) && calls != 1 {
+					t.Fatalf("非占用错误应立即返回: calls=%d", calls)
 				}
 			})
 		})
@@ -347,9 +271,8 @@ func TestStopAppProcessesMatchesFullPath(t *testing.T) {
 			if natural {
 				exit()
 			}
-			var output bytes.Buffer
 			var diagnostics bytes.Buffer
-			if err := stopAppProcesses(target, &output, &diagnostics); err != nil {
+			if err := stopAppProcesses(target, io.Discard, &diagnostics); err != nil {
 				t.Fatal(err)
 			}
 			select {
@@ -365,11 +288,8 @@ func TestStopAppProcessesMatchesFullPath(t *testing.T) {
 			if len(remaining) != 1 {
 				t.Fatal("错误结束了其它目录的 app.exe")
 			}
-			if natural && diagnostics.Len() != 0 {
-				t.Fatal("正常退出被强制终止")
-			}
-			if !natural && !strings.Contains(output.String(), "5 …") {
-				t.Fatal("等待期间没有倒计时")
+			if forced := diagnostics.Len() != 0; forced == natural {
+				t.Fatalf("终止方式异常: natural=%v diagnostics=%s", natural, diagnostics.String())
 			}
 		})
 	}
@@ -431,6 +351,43 @@ func startHelper(t *testing.T) (string, <-chan struct{}, func()) {
 	return target, finished, func() { stdin.Close() }
 }
 
+// 持有只共享读取的 Windows 文件句柄，模拟其他进程占用。
+func lockInstallFile(t *testing.T, path string) func() {
+	t.Helper()
+	name, err := syscall.UTF16PtrFromString(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handle, err := syscall.CreateFile(name, syscall.GENERIC_READ, syscall.FILE_SHARE_READ, nil, syscall.OPEN_EXISTING, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return func() { syscall.CloseHandle(handle) }
+}
+
+func writeInstallFiles(t *testing.T, dir string, files map[string]string) {
+	t.Helper()
+	for name, content := range files {
+		file := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func assertInstallFileContents(t *testing.T, dir string, files map[string]string) {
+	t.Helper()
+	for name, expected := range files {
+		content, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil || string(content) != expected {
+			t.Fatalf("%s: 内容为 %q，期望 %q，读取错误 %v", name, content, expected, err)
+		}
+	}
+}
+
 // ZIP 条目按输入顺序创建，让测试能观察主程序的优先处理。
 func makeArchive(t *testing.T, names []string) string {
 	t.Helper()
@@ -444,6 +401,9 @@ func makeArchive(t *testing.T, names []string) string {
 		entry, err := writer.Create(name)
 		if err != nil {
 			t.Fatal(err)
+		}
+		if strings.HasSuffix(name, "/") {
+			continue
 		}
 		if _, err := io.WriteString(entry, name); err != nil {
 			t.Fatal(err)

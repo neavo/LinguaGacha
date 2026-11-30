@@ -106,7 +106,7 @@ GUI 与 CLI 在各自环境中实例化共享后端，让翻译、工程写入�
 
 ### Chromium 宿主
 
-Chromium 启动语言与界面的 `app_language` 设置各自独立。覆盖安装可能残留旧版语言资源，因此产品入口须在 Chromium 加载资源前将启动语言限定为随包支持的语言。
+Chromium 启动语言独立于界面的 `app_language` 设置。启动时只从发行包支持的语言中匹配系统偏好，避免手动覆盖安装残留的语言包被选中。
 
 Agent 图片转码、漫画绘字和 HTML 打印由 main 持有的 Chromium 隐藏窗口执行。
 
@@ -135,7 +135,7 @@ Windows 更新和模型准备共用镜像探测与下载流程，两步都沿用
 3. 关闭 Backend Runtime、Chromium 宿主与更新服务，终止仍在运行的 `aria2c`。
 4. 启动 `berserker`。
 
-关闭完成后，`berserker` 校验更新包恒定入口、确认 `app.exe` 可写，再整体替换 `resources/` 并覆盖安装文件。`userdata/`、`log/` 与安装根未知文件跨版本保留；删除阶段开始后的部分失败需要手动解压完整包恢复。
+发行包独占 `resources/` 和 `locales/`，更新时整体替换。`userdata/`、`log/` 和安装根未知文件跨版本保留。删除开始后若更新失败，需手动解压完整包恢复。
 
 失败处理分为两个阶段：
 
