@@ -69,6 +69,10 @@ it("独立语言包输出明文 UTF-8、并入静态代码字符串、按高频�
       'renpy.notify("Journal updated: %s" % quest_name)',
       'narrator.add_history(kind="nvl", who=None, what="History entry")',
       'custom1 = "Assigned story"',
+      'notice = "Saved %s" % slot_name',
+      's_notify("Sound: " + desc)',
+      'ui.textbutton("Shared key", action=None)',
+      'alt_label = "Shared key"',
       'tooltip_text = f"Move to {slot}"',
     ].join("\n"),
   );
@@ -103,6 +107,7 @@ it("独立语言包输出明文 UTF-8、并入静态代码字符串、按高频�
   const { items, warnings } = await format.read_from_stream(asset, file);
   expect(warnings).toEqual([]);
   let raw_caption_seen = 0;
+  let shared_key_seen = 0;
   for (const item of items) {
     switch (item.src) {
       case "Legacy line":
@@ -138,6 +143,16 @@ it("独立语言包输出明文 UTF-8、并入静态代码字符串、按高频�
         break;
       case "Assigned story":
         item.dst = "变量剧情";
+        break;
+      case "Saved %s":
+        item.dst = "已保存 %s";
+        break;
+      case "Sound: ":
+        item.dst = "音效：";
+        break;
+      case "Shared key":
+        // 第 1 处来自标准 display（ui.textbutton），第 2 处来自静态 code（alt_label）。
+        item.dst = shared_key_seen++ === 0 ? "标准按钮译文" : "代码异译";
         break;
       case 'f"Move to {slot}"':
         item.dst = 'f"移动至 {slot}"';
@@ -179,6 +194,8 @@ it("独立语言包输出明文 UTF-8、并入静态代码字符串、按高频�
   expect(strings).toContain('old "Assigned story"\n    new "变量剧情"');
   expect(strings).toContain('old "Journal updated: %s"\n    new "日志已更新：%s"');
   expect(strings).toContain('old "History entry"\n    new "历史记录条目"');
+  // 标准来源与静态 code 同键异译时，基线保留标准来源译文，同时在 conflicts 中完整暴露。
+  expect(strings).toContain('old "Shared key"\n    new "标准按钮译文"');
 
   const report = reports[0]!;
   expect(report).toEqual({
@@ -189,11 +206,22 @@ it("独立语言包输出明文 UTF-8、并入静态代码字符串、按高频�
   expect(parsed).toMatchObject({
     stats: {
       say_blocks: 3,
-      conflicts: 1,
+      conflicts: 2,
       source_items: 1,
       missing_say_identifiers: 1,
     },
-    conflicts: [{ key: "Raw Caption", kind: "string", selected: "常用标题" }],
+    conflicts: [
+      { key: "Raw Caption", kind: "string", selected: "常用标题" },
+      {
+        key: "Shared key",
+        kind: "string",
+        selected: "标准按钮译文",
+        candidates: expect.arrayContaining([
+          expect.objectContaining({ dst: "标准按钮译文", count: 1 }),
+          expect.objectContaining({ dst: "代码异译", count: 1 }),
+        ]),
+      },
+    ],
     skipped_say: [{ file: "game/standalone.rpyc", reason: "missing_identifier" }],
     source_items: [{ file: "game/dynamic.rpyc", src: 'f"Move to {slot}"' }],
   });
@@ -213,6 +241,18 @@ it("独立语言包输出明文 UTF-8、并入静态代码字符串、按高频�
       }),
       expect.objectContaining({
         pattern: "assign:custom1",
+        kind: "code_in_strings",
+        in_strings: true,
+        count: 1,
+      }),
+      expect.objectContaining({
+        pattern: "assign:notice(%)",
+        kind: "code_in_strings",
+        in_strings: true,
+        count: 1,
+      }),
+      expect.objectContaining({
+        pattern: "call:s_notify(+)",
         kind: "code_in_strings",
         in_strings: true,
         count: 1,

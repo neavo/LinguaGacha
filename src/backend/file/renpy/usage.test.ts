@@ -12,6 +12,9 @@ it.each([
   ['Text(unknown(text="Nested"))', { Nested: "code" }],
   ['_p("Long  text")', { "Long  text": "paragraph" }],
   ['log(what="Hi %s" % name)', { "Hi %s": "display" }],
+  ['ui.textbutton("Load", action=ShowMenu("load"))', { Load: "display", load: "code" }],
+  ['ui.text(text="Caption", style="s")', { Caption: "display", s: "code" }],
+  ['ui.label(label="Title", style="s")', { Title: "display", s: "code" }],
 ])("显示调用按实际参数绑定分类：%s", async (source, expected) => {
   using session = await PythonSession.create();
   const facts = await session.analyze({ source, mode: "exec" });

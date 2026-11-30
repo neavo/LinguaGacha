@@ -12,6 +12,9 @@ export const DISPLAY_CALLS: Readonly<Record<string, readonly string[]>> = Object
   Confirm: ["prompt"],
   "renpy.notify": ["message"],
   "renpy.input": ["prompt"],
+  "ui.text": ["text"],
+  "ui.textbutton": ["label"],
+  "ui.label": ["label"],
 });
 /** 任意调用中这些关键字参数都按显示处理，例如 `narrator.add_history(what=…)`。 */
 export const DISPLAY_KEYWORDS: readonly string[] = Object.freeze([
