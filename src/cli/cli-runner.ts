@@ -47,6 +47,7 @@ export async function run_cli_command(
       publishEvent: () => undefined,
       openOutputFolder: async () => undefined,
       backendParsersDirectory: app_resources.backendParsersDirectory,
+      fontsDirectory: app_resources.fontsDirectory,
       workerExecution: worker_execution,
     });
     await run_cli_job(

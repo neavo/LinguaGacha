@@ -145,11 +145,12 @@ it.each([
     {
       scope: "asset",
       file_type: "RPGMAKER_MV_MZ",
-      internal_path: () => "data/file",
       read_asset: async () => [],
-      async *export_files(_input, items) {
-        expect(items).toEqual([]);
-        for (const [name, kind] of outputs) yield { name, kind, bytes: Buffer.from(kind) };
+      export_files() {
+        return {
+          kind: "overwrite",
+          outputs: outputs.map(([name, kind]) => ({ name, kind, bytes: Buffer.from(kind) })),
+        };
       },
     },
     new NativeFs(),

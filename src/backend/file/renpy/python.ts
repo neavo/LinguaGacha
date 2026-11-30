@@ -100,3 +100,11 @@ export function encode_python(text: string): string {
     '"'
   );
 }
+
+/** 旧式替换接受命名记号和已转义的百分号，其余百分号按字面文本写入。 */
+export function escape_renpy_percent(text: string): string {
+  return text.replace(
+    /%%|%(?:\([^)]+\))?[#0 +-]*(?:\d+|\*)?(?:\.(?:\d+|\*))?[diouxXeEfFgGcrs]|%/gu,
+    (token) => (token === "%%" || token.startsWith("%(") ? token : "%" + token),
+  );
+}

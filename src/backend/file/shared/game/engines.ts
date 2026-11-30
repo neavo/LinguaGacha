@@ -1,4 +1,5 @@
 import path from "node:path";
+import type { FileFormatServiceConfig } from "../../file-format-types";
 import {
   discover_renpy_source,
   is_renpy_root,
@@ -123,7 +124,7 @@ interface EngineDefinition<G> {
     signal?: AbortSignal,
     prepared?: PreparedGameFiles,
   ): GameSourceData | Promise<GameSourceData>;
-  create_adapter(): GameFormatAdapter; // 每次容器操作独享格式上下文。
+  create_adapter(config?: FileFormatServiceConfig): GameFormatAdapter; // 每次容器操作独享格式上下文。
   read_metadata(extra: Item["extra_field"]): { internal_file_path: string }; // 从条目定位容器成员。
   default_status(item: Pick<Item, "extra_field">): ItemStatus; // 按引擎用途规则确定默认翻译资格。
   /** 只生成可读视图，原件由工作区共享层展开。 */
@@ -224,7 +225,7 @@ export const GAME_ENGINES: Record<GameFileType, GameEngine> = {
     workspace_projections: read_renpy_projections,
     font: {
       collect: collect_renpy_fonts,
-      outputs: (_game, files, font) => renpy_font_outputs(files.fonts, font),
+      outputs: (_game, files, font) => renpy_font_outputs(files.fonts.keys(), font),
     },
   }),
   WOLFRPG: register("WOLFRPG", {

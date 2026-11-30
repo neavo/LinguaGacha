@@ -4,6 +4,7 @@ import { PACKAGE_ITEMS_MEMBER } from "./shared/package-items";
 import { ImageFormat } from "./image/image-format";
 import { group_items } from "./shared/file-format-helpers";
 import { collect_game_file_list } from "./shared/game/source-files";
+import type { GenerationReport } from "../../shared/translation-generation";
 import { resolve_game_source_input } from "./shared/game/source-input";
 import { GameDirectoryOperations } from "./shared/game/game-directory-operations";
 import { assert_game_directory_ready } from "./shared/game/directory";
@@ -91,7 +92,7 @@ export class FileFormatService {
     this.games = Object.fromEntries(
       Object.entries(GAME_ENGINES).map(([type, engine]) => [
         type,
-        new GameFormat(this.game_directory_operations, engine.create_adapter(), native_fs),
+        new GameFormat(this.game_directory_operations, engine.create_adapter(config), native_fs),
       ]),
     ) as Record<GameFileType, GameFormat>;
     this.txt = new TXTFormat();
@@ -442,13 +443,13 @@ export class FileFormatService {
   public async write_items(
     items: Item[],
     context: FileFormatServiceWriteContext,
-    writeback_path?: string, // 调用方指定独立目录时才生成 Agent 写回输入。
-  ): Promise<void> {
-    const { paths, asset_reader } = context;
+  ): Promise<GenerationReport[]> {
+    const { paths, asset_reader, writeback_path } = context;
     const failures: unknown[] = [];
+    const reports: GenerationReport[] = [];
     for (const game of Object.values(this.games)) {
       try {
-        await game.write_to_path(items, context);
+        reports.push(...(await game.write_to_path(items, context)));
       } catch (error) {
         if (error instanceof AppError && error.code === "runtime.disposed") throw error;
         failures.push(error);
@@ -484,6 +485,7 @@ export class FileFormatService {
     await this.epub.write_to_path(items, paths, asset_reader);
     if (failures.length === 1) throw failures[0];
     if (failures.length) throw new AggregateError(failures, "Game assets could not be exported");
+    return reports;
   }
 
   /** 资产集合驱动 MESSAGEJSON 导出，零条目文件也完整保留源结构。 */

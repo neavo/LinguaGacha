@@ -1,37 +1,40 @@
 import { PythonSession } from "./python-syntax";
-import { resolve_output_item_name } from "../../../shared/item-name";
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
-import type { Item } from "../../../domain/item";
+import type { FileFormatServiceConfig } from "../file-format-types";
 import {
   GAME_METADATA_MEMBER,
   type GameFiles,
   type GameAssetAdapter,
   type GameOutput,
 } from "../shared/game/format";
-import { extract_script, type RenpyCandidate, type RenpyString } from "./extract";
-import { read_renpy_metadata, type RenpyMetadata } from "./item";
-import { member_digest, read_member, RENPY_SCRIPT_MEMBER } from "./member";
+import type { RenpyCandidate, RenpyString } from "./extract";
+import { RENPY_SCRIPT_MEMBER } from "./member";
 import { patch_script, type RenpyChange } from "./patch";
 import { read_renpy_format_metadata } from "./profile";
 import {
+  group_export_items,
   lookup_text,
   member_error,
   merge_strings,
+  read_export_member,
   read_scripts,
   read_strings,
   renpy_read_results,
   table_key,
 } from "./read";
-import { RENPY_LANGUAGE_FILE, RENPY_STRINGS_FILE, RENPY_GENERATED_MARKER } from "./generated";
-import { encode_python } from "./python";
+import {
+  renpy_language_script,
+  renpy_string_entry,
+  RENPY_LANGUAGE_FILE,
+  RENPY_STRINGS_FILE,
+  RENPY_GENERATED_MARKER,
+} from "./generated";
+import { escape_renpy_percent } from "./python";
+import { read_export_font, renpy_font_outputs, renpy_game_fonts } from "./font";
+import { export_renpy_tl } from "./tl";
 
-/** Python `%` 格式记号：`%%`、`%(name)` 与位置转换说明，以及无法构成说明的单独 `%`。 */
-const PYTHON_PERCENT_TOKEN =
-  /%%|%(?:\([^)]+\))?[#0 +-]*(?:\d+|\*)?(?:\.(?:\d+|\*))?[diouxXeEfFgGcrs]|%/gu;
-
-/** 资产读取与导出都从同一份元数据原始字节开始，公共条目摘要绑定原始字节。 */
-async function read_metadata(input: GameFiles) {
+/** 统一检查离线资产的格式元数据。读取时保留其原字节供公共条目记录身份。 */
+function read_metadata(input: GameFiles) {
   const member = input.get(GAME_METADATA_MEMBER);
   assert(member, "Missing Ren'Py format metadata; import the game again");
   const bytes = member.contentSync();
@@ -39,15 +42,14 @@ async function read_metadata(input: GameFiles) {
 }
 
 /** 一个适配器服务全部 Ren’Py 资产，每次读写操作独享自己的语义状态。 */
-export function create_renpy_adapter(): GameAssetAdapter {
+export function create_renpy_adapter(config?: FileFormatServiceConfig): GameAssetAdapter {
   return {
     scope: "asset",
     file_type: "RENPY",
     has_metadata: true,
-    internal_path: (item) => read_renpy_metadata(item.extra_field).internal_file_path,
     /** 离线读取复用导入的成员分析与条目组装。 */
     async read_asset(input, signal) {
-      const { bytes, metadata } = await read_metadata(input);
+      const { bytes, metadata } = read_metadata(input);
       using session = await PythonSession.create();
       const scripts = await read_scripts(
         input.keys(),
@@ -58,7 +60,17 @@ export function create_renpy_adapter(): GameAssetAdapter {
       );
       return renpy_read_results(scripts, metadata, bytes);
     },
-    export_files: export_renpy,
+    /** 先确认条目归属，两种导出再各自应用引擎的写回规则。 */
+    export_files(input, items, signal, context) {
+      const { metadata } = read_metadata(input);
+      const grouped = group_export_items(input, context.file_path, items, metadata.common);
+      if (config?.renpy?.mode === "tl")
+        return export_renpy_tl(input, grouped, metadata, config, context, signal);
+      return {
+        kind: "overwrite",
+        outputs: export_overwrite(input, grouped, metadata, signal, context.game_files, config),
+      };
+    },
   };
 }
 
@@ -66,40 +78,17 @@ export function create_renpy_adapter(): GameAssetAdapter {
  * 先验证身份并确定实际改动，只有改动需要时才读取全局字符串表。
  * 只有含已完成条目的成员完整分析，其余成员按原字节输出。
  */
-async function* export_renpy(
+async function* export_overwrite(
   input: GameFiles,
-  items: readonly Item[],
+  { groups, commons }: ReturnType<typeof group_export_items>,
+  metadata: ReturnType<typeof read_renpy_format_metadata>,
   signal: AbortSignal,
+  game_files: readonly string[],
+  config?: FileFormatServiceConfig,
 ): AsyncGenerator<GameOutput> {
-  const { bytes: metadata_bytes, metadata } = await read_metadata(input);
-  const { old_substitutions, common, scripts_incomplete } = metadata;
+  const { old_substitutions, scripts_incomplete } = metadata;
   const python2 = metadata.python_major === 2;
-  let common_digest: string | undefined; // 有已完成的公共条目时才验证元数据摘要。
   const members = [...input].filter(([name]) => name !== GAME_METADATA_MEMBER);
-  const groups = new Map<string, { item: Item; location: RenpyMetadata }[]>();
-  const commons: Item[] = [];
-  const seen = new Set<string>();
-  for (const item of items) {
-    if (item.status !== "PROCESSED") continue;
-    const location = read_renpy_metadata(item.extra_field);
-    const file = location.internal_file_path;
-    const key = JSON.stringify([file, location.key]);
-    assert(!seen.has(key), "Duplicate Ren'Py translation coordinate");
-    seen.add(key);
-    if (file === GAME_METADATA_MEMBER) {
-      assert(
-        location.digest === (common_digest ??= member_digest(metadata_bytes)) &&
-          location.key === item.src &&
-          common?.includes(item.src),
-        "Ren'Py common original changed",
-      );
-      if (item.dst !== item.src) commons.push(item);
-      continue;
-    }
-    const group = groups.get(file) ?? [];
-    group.push({ item, location });
-    groups.set(file, group);
-  }
 
   // 原稿表只读取一次：已分析成员贡献片段，其余成员只读取字符串表节点。
   const fragments = new Map<string, readonly RenpyString[]>();
@@ -146,15 +135,17 @@ async function* export_renpy(
   const write_member = async (
     name: string,
     bytes: Uint8Array,
-    group: readonly { item: Item; location: RenpyMetadata }[],
+    group: Parameters<typeof read_export_member>[2],
   ): Promise<Uint8Array> => {
-    const digest = member_digest(bytes);
-    for (const { location } of group)
-      assert(location.digest === digest, "Ren'Py original digest changed: " + name);
-    const member = await read_member(bytes, python2, signal);
-    const script = await extract_script(member, session, signal);
+    const { member, script, translations } = await read_export_member(
+      name,
+      bytes,
+      group,
+      python2,
+      session,
+      signal,
+    );
     if (!table_read) fragments.set(name, script.strings);
-    const candidates = new Map(script.candidates.map((candidate) => [candidate.key, candidate]));
     const changes: RenpyChange[] = [];
     // 相等比较先于百分号处理与映射登记，原文未变时不会被二次转义。
     const plan = async (candidate: RenpyCandidate, dst: string) => {
@@ -162,9 +153,7 @@ async function* export_renpy(
       // 旧式替换以整个 store 为映射，只有 `%%` 与命名记号成立，其余 `%` 须转义。
       const text =
         old_substitutions && (candidate.usage === "say" || candidate.usage === "menu")
-          ? dst.replace(PYTHON_PERCENT_TOKEN, (token) =>
-              token === "%%" || token.startsWith("%(") ? token : "%" + token,
-            )
+          ? escape_renpy_percent(dst)
           : dst;
       if (text === candidate.text) return;
       changes.push({ candidate, text });
@@ -184,21 +173,9 @@ async function* export_renpy(
       for (const string of languages.get(original_key) ?? [])
         await add_string({ language: string.language, old: new_key, text: string.text }, name);
     };
-    for (const { item, location } of group) {
-      // 条目只按候选身份找回，用途取本次解析结果。提取归属规则不否决已有条目的合法写回。
-      const candidate = candidates.get(location.key);
-      assert(
-        candidate && candidate.text === item.src,
-        "Ren'Py candidate changed; reparse the original asset",
-      );
+    for (const { item, candidate, speaker } of translations) {
       await plan(candidate, item.dst);
-      // 旧项目没有姓名字段时只写原有正文。姓名位置按当前成员的原始姓名关系恢复。
-      const name_src = item.name_src;
-      if (!name_src) continue;
-      const name_key = script.names.get(candidate.key);
-      const speaker = name_key === undefined ? undefined : candidates.get(name_key);
-      assert(speaker && speaker.text === name_src, "Ren'Py speaker original changed");
-      await plan(speaker, resolve_output_item_name(item)!);
+      if (speaker) await plan(speaker.candidate, speaker.text);
     }
     return patch_script(member, changes, [], session, signal);
   };
@@ -223,16 +200,25 @@ async function* export_renpy(
     await add_string({ language: null, old: item.src, text: item.dst }, GAME_METADATA_MEMBER);
 
   let strings = RENPY_GENERATED_MARKER + "\n";
-  // old/new 已使用 Unicode 语义，6.x 还会自动添加 u 前缀，因此生成时去掉 Python 前缀。
   for (const entry of additions.values()) {
     assert(
       entry.language === null || /^[A-Za-z_]\w*$/u.test(entry.language),
       "Invalid Ren'Py language identifier",
     );
-    strings += `\ntranslate ${entry.language ?? "None"} strings:\n    old ${encode_python(entry.old).slice(1)}\n    new ${encode_python(entry.text).slice(1)}\n`;
+    strings += `\ntranslate ${entry.language ?? "None"} strings:\n${renpy_string_entry(entry.old, entry.text)}\n`;
   }
-  const id = randomUUID();
-  const language = `${RENPY_GENERATED_MARKER}\ninit 1999 python:\n    if getattr(persistent, '_linguagacha_base_language', None) != '${id}':\n        persistent._linguagacha_base_language = '${id}'\n        _preferences.language = None\n    config.language = None\n`;
-  yield { name: RENPY_LANGUAGE_FILE, bytes: Buffer.from(language), kind: "generated" };
+  yield {
+    name: RENPY_LANGUAGE_FILE,
+    bytes: Buffer.from(renpy_language_script(null)),
+    kind: "generated",
+  };
   yield { name: RENPY_STRINGS_FILE, bytes: Buffer.from(strings), kind: "generated" };
+  const font = await read_export_font(config, signal);
+  if (font)
+    for (const [name, bytes] of renpy_font_outputs(
+      renpy_game_fonts(game_files),
+      font,
+      font.unicode_linebreak,
+    ))
+      yield { name, bytes, kind: "generated" };
 }

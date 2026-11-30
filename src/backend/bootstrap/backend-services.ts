@@ -68,6 +68,7 @@ const BATCH_TASK_SNAPSHOT_EVENT_TOPIC = "batch_task.snapshot_changed";
 
 export interface BackendServicesOptions {
   backendParsersDirectory?: string; // 入口注入的 Backend 解析器目录
+  fontsDirectory: string;
 
   paths: AppPathService; // 启动阶段解析出的应用根与数据根权威
   metadata: AppMetadataService; // 只读应用版本和 User-Agent，不参与运行态写入
@@ -649,6 +650,7 @@ export class BackendServices<Agent extends ProjectAgentLifecycle = ProjectAgentL
         database,
         settings,
         project_path,
+        this.options.fontsDirectory,
         openOutputFolder,
         project_log,
       ),

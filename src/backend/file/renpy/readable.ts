@@ -21,6 +21,7 @@ import {
   node_children as children,
   node_text,
   node_value as value,
+  renpy_arguments,
   statement_line,
 } from "./script";
 
@@ -430,23 +431,15 @@ async function render_block(
 
 /** `ArgumentInfo` 写作调用参数列表，缺失时为空。 */
 function argument_parts(edge: PickleNode | undefined): Part[] {
-  if (!edge || resolve_node(edge).kind !== "object") return [];
-  const fields = attributes(edge);
-  const indexes = (name: string) =>
-    new Set(children(fields.get(name)).map((entry) => Number(value(entry))));
-  const starred = indexes("starred_indexes"),
-    doublestarred = indexes("doublestarred_indexes");
+  const args = renpy_arguments(edge);
+  if (!args) return [];
   return [
     "(",
-    ...children(fields.get("arguments")).flatMap((pair, index) => {
-      const [name, expression] = children(pair);
-      const prefix = starred.has(index)
-        ? "*"
-        : doublestarred.has(index)
-          ? "**"
-          : text(name) && text(name) + "=";
-      return [index ? ", " : "", prefix, code_of(expression)];
-    }),
+    ...args.flatMap(([prefix, expression], index) => [
+      index ? ", " : "",
+      prefix,
+      code_of(expression),
+    ]),
     ")",
   ];
 }

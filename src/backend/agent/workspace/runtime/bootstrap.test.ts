@@ -151,6 +151,12 @@ it("领域 SDK 通过绑定通道识别来源和生成文件，失败原因传�
     bilingual_output_path: path.join(workspace, "work/output/bilingual"),
     excluded_files: [],
     writeback: { input_path: path.join(workspace, "work/output/writeback"), files: [] },
+    renpy_tl_reports: [
+      {
+        file_path: "game.renpy",
+        report_path: path.join(workspace, "work/output/writeback/game.renpy/renpy_tl_report.json"),
+      },
+    ],
   };
   const generateFiles = vi
     .fn(async () => generated)
@@ -170,7 +176,7 @@ it("领域 SDK 通过绑定通道识别来源和生成文件，失败原因传�
     import assert from 'node:assert/strict';
     assert.match(describe_package(), /GenericItems/);
     await assert.rejects(generateFiles(), /fixture generation failed/);
-    console.log(JSON.stringify({ sources: await inspectSources(['work/input.txt']), generated: await generateFiles(), paths: await getOutputPaths(), selected: await getOutputPaths(${JSON.stringify(workspace)}) }));
+    console.log(JSON.stringify({ sources: await inspectSources(['work/input.txt']), generated: await generateFiles({ renpy: { mode: 'tl', font: 'none' } }), paths: await getOutputPaths(), selected: await getOutputPaths(${JSON.stringify(workspace)}) }));
   `,
     undefined,
     undefined,
@@ -198,6 +204,10 @@ it("领域 SDK 通过绑定通道识别来源和生成文件，失败原因传�
     ],
   });
   expect(inspectSources).toHaveBeenCalledOnce();
+  expect(generateFiles.mock.calls).toEqual([
+    [undefined],
+    [{ renpy: { mode: "tl", font: "none" } }],
+  ]);
 });
 
 it(

@@ -13,7 +13,7 @@ import {
 import { font_fixture } from "../../../test/font-fixture";
 import { GameFontService } from "../game-font-service";
 import { GamePrepareWorker } from "../shared/game/prepare-worker";
-import { GameFormat } from "../shared/game/format";
+import { GameFormat, read_game_container } from "../shared/game/format";
 import { create_renpy_adapter } from "./renpy-format";
 import { collect_renpy_files, discover_renpy_source } from "./source";
 import {
@@ -21,6 +21,8 @@ import {
   RENPY_LANGUAGE_FILE,
   RENPY_STRINGS_FILE,
   RENPY_GENERATED_MARKER,
+  RENPY_APP_FONT_REGULAR,
+  RENPY_APP_FONT_BOLD,
 } from "./generated";
 import { renpy_font_outputs, RENPY_DEFAULT_FONT, RENPY_DEFAULT_BOLD_FONT } from "./font";
 
@@ -31,11 +33,7 @@ it("原路径整文件替换包含 Type 1 和 OTF，目标内容不参与筛选"
     families: ["Selected"],
   };
   const outputs = renpy_font_outputs(
-    new Map([
-      ["game/munro.ttf", Buffer.from("%!PS-AdobeFont")],
-      ["game/custom.OTF", Buffer.from("OTTO")],
-      ["game/renamed.ttf", Buffer.from("ttcf")],
-    ]),
+    ["game/munro.ttf", "game/custom.OTF", "game/renamed.ttf"],
     font,
   );
   for (const name of [
@@ -46,6 +44,63 @@ it("原路径整文件替换包含 Type 1 和 OTF，目标内容不参与筛选"
     RENPY_DEFAULT_BOLD_FONT,
   ])
     expect(outputs.get(name)).toEqual(font.bytes);
+});
+
+it.each([
+  ["RU", {}],
+  ["JA", { mode: "tl" }],
+  ["EN", {}],
+  ["ZH", { font: "none" }],
+] as const)("自动字体在 %s 导出中按语言和选择生效", async (language, renpy) => {
+  using temp = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-renpy-auto-font-"));
+  const native = create_renpy_fixture(temp.path);
+  const regular = Buffer.from("regular");
+  const bold = Buffer.from("bold");
+  native.write_file_sync(path.join(temp.path, RENPY_APP_FONT_REGULAR), regular);
+  native.write_file_sync(path.join(temp.path, RENPY_APP_FONT_BOLD), bold);
+  const game = (await discover_renpy_source(temp.path, native))!;
+  const data = collect_renpy_files(game, native);
+  const adapter = create_renpy_adapter({
+    target_language: language,
+    fonts_directory: temp.path,
+    renpy,
+  });
+  const format = new GameFormat(new GameDirectoryOperations(), adapter, native);
+  const asset = await format.create_container(
+    data,
+    "demo.renpy",
+    "",
+    undefined,
+    await import_metadata(game, data, native),
+  );
+  const { input } = read_game_container(asset, "demo.renpy", true);
+  const exported = await adapter.export_files(input, [], new AbortController().signal, {
+    file_path: "demo.renpy",
+    output_directory: "demo",
+    game_files: [
+      "game/fonts/dialogue-Bold.otf",
+      "game/tl/another/other.ttf",
+      "game/cache/ignored.ttf",
+    ],
+  });
+  const outputs = new Map<string, Uint8Array>();
+  for await (const { name, bytes } of exported.outputs) outputs.set(name, bytes);
+  if (language === "JA") {
+    const pack = "game/tl/japanese/";
+    const script = Buffer.from(outputs.get(pack + "zz_lg_font.rpy")!).toString();
+    expect(outputs.get(pack + "fonts/" + RENPY_APP_FONT_REGULAR)).toEqual(regular);
+    expect(outputs.get(pack + "fonts/" + RENPY_APP_FONT_BOLD)).toEqual(bold);
+    expect(script).toContain('(u"fonts/dialogue-Bold.otf", True)');
+    expect(script).toContain('language "unicode"');
+    expect(script).not.toMatch(/other\.ttf|ignored\.ttf/u);
+  } else if (language === "RU") {
+    expect(outputs.get(RENPY_DEFAULT_FONT)).toEqual(regular);
+    expect(outputs.get(RENPY_DEFAULT_BOLD_FONT)).toEqual(bold);
+    expect(outputs.get("game/fonts/dialogue-Bold.otf")).toEqual(bold);
+    expect(outputs.has(RENPY_FONT_FILE)).toBe(false);
+  } else {
+    expect([...outputs.keys()].some((name) => name.endsWith(".ttf"))).toBe(false);
+  }
 });
 
 it.each([false, true])("产品入口合并归档与字体事务，译文先写=%s", async (translation_first) => {

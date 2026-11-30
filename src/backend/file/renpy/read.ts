@@ -1,6 +1,9 @@
+import assert from "node:assert/strict";
 import { create_checkpoint } from "./checkpoint";
-import { create_item } from "../../../domain/item";
-import { GAME_METADATA_MEMBER, type GameReadResult } from "../shared/game/format";
+import { create_item, type Item } from "../../../domain/item";
+import { AppError } from "../../../shared/error";
+import { resolve_output_item_name } from "../../../shared/item-name";
+import { GAME_METADATA_MEMBER, type GameFiles, type GameReadResult } from "../shared/game/format";
 import { read_compiled_values } from "./compiled";
 import {
   extract_script,
@@ -10,6 +13,7 @@ import {
   type RenpyString,
 } from "./extract";
 import { member_digest, read_member, RENPY_SCRIPT_MEMBER, type RenpyMember } from "./member";
+import { read_renpy_metadata } from "./item";
 import { class_name } from "./pickle";
 import type { RenpyFormatMetadata } from "./profile";
 import { paragraph_text } from "./python";
@@ -202,7 +206,7 @@ export function renpy_read_results(
       },
     };
   });
-  const common_digest = member_digest(metadata_bytes); // 公共条目绑定元数据原始字节，不随读取归一化变化。
+  let common_digest: string | undefined; // 仍写入已有的条目摘要字段，没有公共条目时无需计算。
   results.push({
     name: GAME_METADATA_MEMBER,
     ok: true,
@@ -219,7 +223,7 @@ export function renpy_read_results(
             extra_field: {
               renpy: {
                 internal_file_path: GAME_METADATA_MEMBER,
-                digest: common_digest,
+                digest: (common_digest ??= member_digest(metadata_bytes)),
                 usage: "common",
                 key: original,
               },
@@ -229,4 +233,73 @@ export function renpy_read_results(
     },
   });
   return results;
+}
+
+type LocatedItem = { item: Item; digest: string };
+
+/** 用同一次元数据读取确认条目归属，并按固化成员组织已完成的译文。 */
+export function group_export_items(
+  input: GameFiles,
+  file_path: string,
+  items: readonly Item[],
+  common: RenpyFormatMetadata["common"],
+) {
+  const groups = new Map<string, Map<string, LocatedItem>>();
+  const commons: Item[] = [];
+  const common_keys = new Set(common);
+  const seen_common = new Set<string>();
+  for (const item of items) {
+    const location = read_renpy_metadata(item.extra_field);
+    const { internal_file_path: file, key } = location;
+    if (!input.has(file))
+      throw new AppError("file.invalid_structure", { public_details: { file: file_path } });
+    if (item.status !== "PROCESSED") continue;
+    if (file === GAME_METADATA_MEMBER) {
+      // 公共条目用原文直接查表，整份元数据的字节变化不影响已确认的查询键。
+      assert(key === item.src && common_keys.has(key), "Ren'Py common original changed");
+      assert(!seen_common.has(key), "Duplicate Ren'Py translation coordinate");
+      seen_common.add(key);
+      if (item.dst !== item.src) commons.push(item);
+    } else {
+      const group = groups.get(file) ?? new Map<string, LocatedItem>();
+      assert(!group.has(key), "Duplicate Ren'Py translation coordinate");
+      group.set(key, { item, digest: location.digest });
+      groups.set(file, group);
+    }
+  }
+  return { groups, commons };
+}
+
+/** 字节摘要绑定编译语句身份。正文与姓名复用同一轮原稿提取。 */
+export async function read_export_member(
+  file: string,
+  bytes: Uint8Array,
+  group: ReadonlyMap<string, LocatedItem>,
+  python2: boolean,
+  session: PythonSession,
+  signal: AbortSignal,
+) {
+  const digest = member_digest(bytes);
+  for (const entry of group.values())
+    assert(entry.digest === digest, "Ren'Py original digest changed: " + file);
+  const member = await read_member(bytes, python2, signal);
+  const script = await extract_script(member, session, signal);
+  const candidates = new Map(script.candidates.map((candidate) => [candidate.key, candidate]));
+  const translations = Array.from(group, ([key, { item }]) => {
+    const candidate = candidates.get(key);
+    assert(
+      candidate && candidate.text === item.src,
+      "Ren'Py candidate changed; reparse the original asset",
+    );
+    if (!item.name_src) return { item, candidate };
+    // 历史工程可能没有姓名字段，只有已记录的姓名随正文写回。
+    const speaker = candidates.get(script.names.get(candidate.key) ?? "");
+    assert(speaker && speaker.text === item.name_src, "Ren'Py speaker original changed");
+    return {
+      item,
+      candidate,
+      speaker: { candidate: speaker, text: resolve_output_item_name(item)! },
+    };
+  });
+  return { member, script, translations };
 }

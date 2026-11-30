@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { Readable } from "node:stream";
 
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, inject, it, vi } from "vitest";
 
 import { AppMetadataService } from "../app/app-metadata-service";
 import { AppPathService } from "../app/app-path-service";
@@ -357,6 +357,7 @@ describe("ApiGatewayServer", () => {
     });
     const backend_services = new BackendServices<AgentService>({
       paths,
+      fontsDirectory: inject("appResources").fontsDirectory,
       metadata: new AppMetadataService(paths),
       appSettingService: new AppSettingService(paths),
       database,
