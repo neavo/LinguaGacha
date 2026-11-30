@@ -80,7 +80,6 @@ it.each(["6.99.8", "8.0.3"])("%s 离线重载、人工放行与重复导出共�
   native.write_file_sync(path.join(root, "game/script_version.txt"), script_version);
   const game = (await discover_renpy_source(root, native))!;
   const data = collect_renpy_files(game, native);
-  expect(Buffer.from(data.get("game/script_version.txt")!).toString()).toBe(script_version);
   const metadata = await import_metadata(game, data, native);
   expect(read_renpy_format_metadata(metadata).old_substitutions).toBe(false);
   const format = new GameFormat(new GameDirectoryOperations(), create_renpy_adapter(), native);

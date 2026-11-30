@@ -21,15 +21,17 @@ import {
 } from "./profile";
 import { analyze_code } from "./script";
 import { generated_members } from "./generated";
-import type { RenpyMember } from "./member";
+import { RENPY_SCRIPT_MEMBER, type RenpyMember } from "./member";
 import { PythonDecodeError } from "./python";
-import { RENPY_SCRIPT_MEMBER, read_scripts, renpy_read_results } from "./read";
+import { read_scripts, renpy_read_results } from "./read";
 import {
   order_initialization,
   RENPY_COMPAT_PRIORITY,
   RENPY_COMPAT_SCRIPT,
   type RenpyInitPosition,
 } from "./initialization";
+
+const RENPY_SCRIPT_VERSION_MEMBER = "game/script_version.txt";
 
 export type RenpySource = Readonly<{ root: string; profile: RenpyProfile }>;
 /** 目录扫描先识别游戏边界，避免把引擎脚本当成普通来源导入。 */
@@ -57,7 +59,7 @@ export async function discover_renpy_source(
   using session = await PythonSession.create();
   return { root, profile: await read_profile(root, fs, signal, session) };
 }
-/** 编译脚本与兼容版本文件共同固化，离线重置沿用同一份兼容事实。 */
+/** 从准备后的游戏文件中保留编译脚本与确定百分号语义的兼容版本文件。 */
 export function collect_renpy_files(
   game: RenpySource,
   fs: NativeFs,
@@ -72,8 +74,7 @@ export function collect_renpy_files(
       return [...files.keys()]
         .filter(
           (name) =>
-            name.startsWith("game/") &&
-            (/\.rpym?c$/u.test(name) || name === "game/script_version.txt") &&
+            (RENPY_SCRIPT_MEMBER.test(name) || name === RENPY_SCRIPT_VERSION_MEMBER) &&
             !/^game\/(?:cache|saves)\//u.test(name) &&
             !generated.has(name),
         )
@@ -197,7 +198,7 @@ export async function prepare_renpy_import(
   let reliable = sources.complete,
     include_layout = false;
   const scripts = await read_scripts(
-    [...sources.data.keys()].filter((name) => RENPY_SCRIPT_MEMBER.test(name)),
+    sources.data.keys(),
     async (name) => sources.data.get(name)!,
     game.profile.python_major === 2,
     session,
@@ -212,7 +213,7 @@ export async function prepare_renpy_import(
   if (scripts.some((entry) => !entry.ok)) reliable = false;
   // 兼容设置在 `init -1000` 读取版本文件，与游戏声明按初始化顺序共同决定最终值。
   const compat = compat_disables_substitutions(
-    await read_script_version(sources.data.get("game/script_version.txt"), session, signal),
+    await read_script_version(sources.data.get(RENPY_SCRIPT_VERSION_MEMBER), session, signal),
   );
   const fallback = compat ? false : game.profile.old_substitutions;
   let old_substitutions = fallback;

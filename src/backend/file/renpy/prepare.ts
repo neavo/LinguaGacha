@@ -22,7 +22,7 @@ import {
   type ArchiveMember,
 } from "./archive";
 import { source_digest } from "./compiled";
-import { read_member } from "./member";
+import { read_member, RENPY_SCRIPT_MEMBER } from "./member";
 import { patch_script } from "./patch";
 import { read_loading, resolve_loading } from "./loading";
 import type { RenpySource } from "./source";
@@ -116,7 +116,6 @@ export async function stage_renpy_source(
     for (const name of new Set(spellings)) paths.add(name);
     const is_source = (name: string) =>
       /\.rpym?$/u.test(name) || (game.profile.ren_python && name.endsWith("_ren.py"));
-    const is_script = (name: string) => /\.rpym?c$/u.test(name);
     const snapshots = new Map<string, ReturnType<NativeFs["stat"]>>(); // 提交前复核本次实际读取的散装文件。
     /** 散装文件优先，准备期间只读取本轮选定的来源。 */
     const read = async (name: string): Promise<Buffer> => {
@@ -214,12 +213,13 @@ export async function stage_renpy_source(
         const name = "game/" + member.name;
         if (!runtime.has(name)) runtime.set(name, { input, member });
       }
-    // 每个输出路径在此选定一次来源。后续写入和字体收集直接消费展开结果。
+    // 编译脚本沿用初始化前的来源顺序，其他资源服从初始化后的归档顺序。
     const writes: string[] = [];
-    for (const name of packed.keys()) {
+    for (const [name, original] of packed) {
       if (is_source(name) || /^game\/(?:cache|saves)\//u.test(name)) continue;
-      const selected = is_script(name) ? packed.get(name) : runtime.get(name);
-      if (!selected || (loose.has(name) && (is_script(name) || !loading.force))) continue;
+      const is_script = RENPY_SCRIPT_MEMBER.test(name);
+      const selected = is_script ? original : runtime.get(name);
+      if (!selected || (loose.has(name) && (is_script || !loading.force))) continue;
       const { input, member } = selected;
       signal?.throwIfAborted();
       const target = path.join(staging, name);

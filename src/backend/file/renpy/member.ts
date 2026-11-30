@@ -10,6 +10,8 @@ import {
   type RenpyConsumers,
 } from "./script";
 
+export const RENPY_SCRIPT_MEMBER = /^game\/.*\.rpym?c$/u; // 只匹配游戏编译脚本，辅助文件保留原字节。
+
 /** 条目身份绑定的成员摘要。导出在建立编译图之前即可核对。 */
 export const member_digest = (bytes: Uint8Array): string =>
   createHash("sha256").update(bytes).digest("hex");

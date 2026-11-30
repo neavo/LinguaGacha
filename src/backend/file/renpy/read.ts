@@ -1,5 +1,4 @@
 import { create_checkpoint } from "./checkpoint";
-import assert from "node:assert/strict";
 import { create_item } from "../../../domain/item";
 import { GAME_METADATA_MEMBER, type GameReadResult } from "../shared/game/format";
 import { read_compiled_values } from "./compiled";
@@ -10,14 +9,12 @@ import {
   type RenpyScript,
   type RenpyString,
 } from "./extract";
-import { member_digest, read_member, type RenpyMember } from "./member";
+import { member_digest, read_member, RENPY_SCRIPT_MEMBER, type RenpyMember } from "./member";
 import { class_name } from "./pickle";
 import type { RenpyFormatMetadata } from "./profile";
 import { paragraph_text } from "./python";
 import type { PythonSession } from "./python-syntax";
 import { script_excluded } from "./script";
-
-export const RENPY_SCRIPT_MEMBER = /^game\/.*\.rpym?c$/u; // 版本文件与元数据不参与编译分析。
 
 /** 跨成员保留的纯值摘要。完整编译图、代码上下文和写回坐标随成员释放。 */
 export type RenpySummary = Readonly<
@@ -60,11 +57,10 @@ export const member_error = (name: string, cause: unknown): Error =>
   });
 
 /**
- * 按成员顺序完整提取并只保留纯值摘要。`inspect` 在同一成员图存活期间读取额外事实。
- * 新建导入与离线读取共用此入口。
+ * 新建导入和离线读取按成员顺序提取编译脚本。`inspect` 在释放成员图之前读取导入所需信息。
  */
 export async function read_scripts(
-  names: readonly string[],
+  names: Iterable<string>,
   read_bytes: (name: string) => Promise<Uint8Array>,
   python2: boolean,
   session: PythonSession,
@@ -74,8 +70,8 @@ export async function read_scripts(
   const result: RenpyScriptRead[] = [];
   for (const name of names) {
     signal?.throwIfAborted();
+    if (!RENPY_SCRIPT_MEMBER.test(name)) continue;
     try {
-      assert(RENPY_SCRIPT_MEMBER.test(name), "Invalid Ren'Py compiled member: " + name);
       const member = await read_member(await read_bytes(name), python2, signal);
       const script = await extract_script(member, session, signal);
       await inspect?.(name, member);
