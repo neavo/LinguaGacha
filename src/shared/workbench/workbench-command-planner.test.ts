@@ -14,7 +14,7 @@ function create_state(): WorkbenchCommandPlanningState {
   return {
     files: [
       {
-        rel_path: "old.txt",
+        file_path: "old.txt",
       },
     ],
     section_revisions: {
@@ -28,7 +28,7 @@ function create_state(): WorkbenchCommandPlanningState {
 function create_candidate(): WorkbenchImportFileCandidate {
   return {
     source_path: "E:/demo/new.txt",
-    target_rel_path: "new.txt",
+    file_path: "new.txt",
     conflict: false,
   };
 }
@@ -37,28 +37,28 @@ describe("workbench command planner", () => {
   it("重排只接受当前文件完整集合并提交 files revision", () => {
     const state = {
       ...create_state(),
-      files: [{ rel_path: "old.txt" }, { rel_path: "new.txt" }],
+      files: [{ file_path: "old.txt" }, { file_path: "new.txt" }],
     };
 
     expect(
       create_workbench_reorder_plan({
         state,
-        ordered_rel_paths: ["new.txt", "old.txt"],
+        ordered_file_paths: ["new.txt", "old.txt"],
       }),
     ).toEqual({
       updatedSections: ["files"],
       requestBody: {
-        ordered_rel_paths: ["new.txt", "old.txt"],
+        ordered_file_paths: ["new.txt", "old.txt"],
         expected_section_revisions: { files: 1 },
       },
     });
     expect(() => {
-      create_workbench_reorder_plan({ state, ordered_rel_paths: ["old.txt"] });
+      create_workbench_reorder_plan({ state, ordered_file_paths: ["old.txt"] });
     }).toThrow();
     expect(() => {
       create_workbench_reorder_plan({
         state,
-        ordered_rel_paths: ["old.txt", "unknown.txt"],
+        ordered_file_paths: ["old.txt", "unknown.txt"],
       });
     }).toThrow();
   });
@@ -75,7 +75,7 @@ describe("workbench command planner", () => {
       files: [
         {
           source_path: "E:/demo/new.txt",
-          target_rel_path: "new.txt",
+          file_path: "new.txt",
         },
       ],
       conflict_action: "skip",
@@ -92,7 +92,7 @@ describe("workbench command planner", () => {
       create_candidate(),
       {
         source_path: "E:/demo/old-copy.txt",
-        target_rel_path: "old.txt",
+        file_path: "old.txt",
         conflict: true,
       },
     ];
@@ -101,20 +101,20 @@ describe("workbench command planner", () => {
       preview: { files, files_revision: 1, contains_game: false },
       conflict_action,
     });
-    const expected = [{ source_path: "E:/demo/new.txt", target_rel_path: "new.txt" }];
+    const expected = [{ source_path: "E:/demo/new.txt", file_path: "new.txt" }];
     if (conflict_action === "replace")
-      expected.push({ source_path: "E:/demo/old-copy.txt", target_rel_path: "old.txt" });
+      expected.push({ source_path: "E:/demo/old-copy.txt", file_path: "old.txt" });
     expect(plan.requestBody).toMatchObject({ files: expected, conflict_action });
   });
 
-  it("重置单文件只提交 rel_paths 和受影响 section revision", () => {
+  it("重置单文件只提交 file_paths 和受影响 section revision", () => {
     const plan = create_workbench_reset_file_plan({
       state: create_state(),
-      rel_path: "old.txt",
+      file_path: "old.txt",
     });
 
     expect(plan.requestBody).toEqual({
-      rel_paths: ["old.txt"],
+      file_paths: ["old.txt"],
       expected_section_revisions: {
         files: 1,
         items: 2,
@@ -122,14 +122,14 @@ describe("workbench command planner", () => {
     });
   });
 
-  it("删除文件只提交 rel_paths 和受影响 section revision", () => {
+  it("删除文件只提交 file_paths 和受影响 section revision", () => {
     const plan = create_workbench_delete_files_plan({
       state: create_state(),
-      rel_paths: ["old.txt"],
+      file_paths: ["old.txt"],
     });
 
     expect(plan.requestBody).toEqual({
-      rel_paths: ["old.txt"],
+      file_paths: ["old.txt"],
       expected_section_revisions: {
         files: 1,
         items: 2,

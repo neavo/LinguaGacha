@@ -1,9 +1,10 @@
 import { expect, it } from "vitest";
 import {
   assert_source_file_paths,
+  collect_source_file_path_conflicts,
+  describe_source_file_path_conflicts,
   ProjectAssetPathIndex,
   source_file_output_path,
-  SourceFilePathIndex,
 } from "./project-asset-paths";
 
 it.each([
@@ -56,11 +57,21 @@ it.each([
   );
 });
 
-it("新旧后缀的不同资产不能共享输出目录，也不能借同名替换豁免冲突", () => {
-  const index = new SourceFilePathIndex();
-  index.add("game.zip", "GODOT");
-  expect(index.find_conflict("game.godot", "GODOT", true)).toBe("game");
-  expect(() => index.add("game.godot", "GODOT")).toThrow();
+it("同批一次列出全部冲突点及各组的具体来源", () => {
+  const entries = [
+    { file_path: "game.godot", file_type: "GODOT", source_path: "a/game" },
+    { file_path: "game/readme.txt", source_path: "b/game/readme.txt" },
+    { file_path: "GAME/sub/note.txt", source_path: "b/game/sub/note.txt" },
+    { file_path: "tl/Script.rpy", source_path: "a/Script.rpy" },
+    { file_path: "TL\\script.rpy", source_path: "b/script.rpy" },
+  ];
+  const { conflicts } = describe_source_file_path_conflicts(
+    collect_source_file_path_conflicts(entries),
+  );
+  expect(Object.fromEntries(conflicts.map(({ conflict, files }) => [conflict, files]))).toEqual({
+    game: ["a/game", "b/game/readme.txt", "b/game/sub/note.txt"],
+    "tl/script.rpy": ["a/Script.rpy", "b/script.rpy"],
+  });
 });
 
 it.each(["game/readme.txt", "GAME", "game.zip/child.txt"])(
@@ -76,9 +87,23 @@ it.each(["game/readme.txt", "GAME", "game.zip/child.txt"])(
   },
 );
 
-it("同名替换只允许同一资产，拒绝借用游戏的输出目录", () => {
-  const index = new SourceFilePathIndex();
-  index.add("game.zip", "RPGMAKER_MV_MZ");
-  expect(index.find_conflict("GAME.zip", "RPGMAKER_MV_MZ", true)).toBeNull();
-  expect(index.find_conflict("game", "TXT", true)).toBe("game");
+it("同名替换要求同一资产及输出，旧后缀仍独占原目录", () => {
+  const existing = [{ file_path: "game.zip", file_type: "GODOT" }];
+  const replacement = { file_path: "GAME.zip", file_type: "GODOT" };
+  expect(
+    collect_source_file_path_conflicts([replacement], { existing, allow_replacement: true }),
+  ).toEqual([]);
+  const { conflicts } = describe_source_file_path_conflicts(
+    collect_source_file_path_conflicts(
+      [
+        { file_path: "game.godot", file_type: "GODOT", source_path: "a/game" },
+        { file_path: "GAME.zip", file_type: "TXT", source_path: "a/game.zip" },
+      ],
+      { existing, allow_replacement: true },
+    ),
+  );
+  expect(conflicts).toEqual([
+    { conflict: "game.zip", files: ["a/game.zip", "game.zip"] },
+    { conflict: "game", files: ["a/game", "game.zip"] },
+  ]);
 });

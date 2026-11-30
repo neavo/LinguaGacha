@@ -7,15 +7,15 @@ import { read_translation_for_generation } from "./translation-generation-text";
 export function index_message_items(
   messages: readonly { message: string }[],
   items: readonly Item[],
-  rel_path: string,
+  file_path: string,
 ) {
   const byRow = new Map<number, Item>();
   for (const item of items) {
     const record = messages[item.row];
-    if (!record) throw invalid_structure(rel_path, "message_row_not_found", item.row);
-    if (byRow.has(item.row)) throw invalid_structure(rel_path, "duplicate_message_row", item.row);
+    if (!record) throw invalid_structure(file_path, "message_row_not_found", item.row);
+    if (byRow.has(item.row)) throw invalid_structure(file_path, "duplicate_message_row", item.row);
     if (record.message !== item.src)
-      throw invalid_structure(rel_path, "message_source_mismatch", item.row);
+      throw invalid_structure(file_path, "message_source_mismatch", item.row);
     byRow.set(item.row, item);
   }
   return byRow;
@@ -25,10 +25,10 @@ export function index_message_items(
 export function write_message_records(
   messages: (JsonRecord & { message: string })[],
   items: readonly Item[],
-  rel_path: string,
+  file_path: string,
   allow_names_array = false, // 仅 MESSAGEJSON 解释 `names`，通用记录的同名字段属于私有数据。
 ): void {
-  for (const [row, item] of index_message_items(messages, items, rel_path)) {
+  for (const [row, item] of index_message_items(messages, items, file_path)) {
     const record = messages[row]!;
     record.message = read_translation_for_generation(item) ?? item.src;
     // 姓名独立于正文状态。双字段沿用 `name` 优先规则。

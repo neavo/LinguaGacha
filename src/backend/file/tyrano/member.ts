@@ -90,7 +90,7 @@ function read_targets(
     if (!result.ok) {
       warnings.push({
         code: "script_syntax_error",
-        rel_path: file,
+        file_path: file,
         location: "line " + (line + 1),
         diagnostics: result.diagnostics,
       });

@@ -19,7 +19,7 @@ it("一个游戏一个资产，离线重建条目，常规导出只写翻译原�
   const service = new FileFormatService(new GameDirectoryOperations(), { target_language: "ZH" });
   const [entry, ...rest] = await service.collect_source_file_entries([temp.path]);
   expect(rest).toEqual([]);
-  expect([entry!.rel_path, entry!.file_type]).toEqual(["Game.tyrano", "TYRANO"]);
+  expect([entry!.file_path, entry!.file_type]).toEqual(["Game.tyrano", "TYRANO"]);
   const prepared = await service.prepare_source(entry!);
   const parsed = await service.parse_asset("Game.tyrano", prepared.content, "TYRANO");
   expect(parsed.items.map((item) => [item.src, item.status])).toEqual([

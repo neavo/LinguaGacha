@@ -1,10 +1,10 @@
 import { AppError } from "../../shared/error";
 import {
+  assert_no_source_file_path_conflicts,
   assert_source_file_paths,
   normalize_project_asset_path,
-  project_asset_extension,
+  validate_project_asset_target_path,
 } from "../../shared/project/project-asset-paths";
-import { is_portable_relative_path } from "../../shared/utils/file-name";
 import { insert_by_sort } from "./insert-by-sort";
 
 /** 更新只调整资产身份与位置，内容变化通过独立替换操作完成。 */
@@ -15,7 +15,7 @@ export type ProjectFileUpdate = {
   line: number; // 同一插入位置按原始记录行号排序。
 };
 
-/** 预演、来源命名与事务共用布局，禁止依赖执行顺序的交换和链式改名。 */
+/** 预演与事务共用布局，禁止依赖执行顺序的交换和链式改名。 */
 export function resolve_project_file_layout(
   current: readonly { path: string; file_type: string }[],
   deletes: readonly string[],
@@ -23,56 +23,53 @@ export function resolve_project_file_layout(
 ): { path: string; previous_path: string; file_type: string }[] {
   const deleted = new Set(deletes);
   const targets = [...deletes, ...updates.map((update) => update.file_path)];
+  const current_paths = new Set(current.map((file) => file.path));
   if (
     new Set(targets).size !== targets.length ||
-    targets.some((target) => !current.some((file) => file.path === target))
+    targets.some((target) => !current_paths.has(target))
   )
     throw new AppError("request.validation_failed");
   const remaining = current.filter((file) => !deleted.has(file.path));
+  const updates_by_path = new Map(updates.map((update) => [update.file_path, update]));
   const layout = remaining.map((file) => {
-    const update = updates.find((entry) => entry.file_path === file.path);
+    const update = updates_by_path.get(file.path);
     const target =
       update?.new_file_path === undefined
         ? file.path
-        : normalize_project_asset_path(update.new_file_path);
-    // 扩展名决定格式与游戏输出目录。未改名的已有路径按磁盘事实保留。
-    if (target !== file.path) {
-      if (project_asset_extension(target) !== project_asset_extension(file.path))
-        throw new AppError("request.validation_failed", {
-          message: `Renaming "${file.path}" to "${target}" would change the file extension.`,
-          public_details: { file_path: file.path },
-        });
-      const basename_start = target.lastIndexOf("/") + 1;
-      const target_dir = target.slice(0, basename_start);
-      const previous_dir = file.path.slice(0, file.path.lastIndexOf("/") + 1);
-      // 同目录改名只创建文件名，导入时接受的已有目录名仍可使用。
-      if (
-        !is_portable_relative_path(
-          previous_dir === target_dir ? target.slice(basename_start) : target,
-        )
-      )
-        throw new AppError("request.validation_failed", {
-          message: `Invalid file name in "${target}": names must not contain reserved characters, end with a dot or space, or use a reserved device name.`,
-          public_details: { file_path: file.path },
-        });
-      // 最终集合校验无法发现交换和链式改名，目标还须避开当前占用。
-      if (
-        remaining.some(
-          (other) =>
-            other.path !== file.path &&
-            normalize_project_asset_path(other.path).toLowerCase() === target.toLowerCase(),
-        )
-      )
-        throw new AppError("request.validation_failed", {
-          message: `"${target}" conflicts with an existing file or directory at "${target}".`,
-          public_details: { file_path: file.path, conflict: target },
-        });
-    }
+        : validate_project_asset_target_path({
+            current_path: file.path,
+            target_path: update.new_file_path,
+            allow_existing_directory: true,
+          });
     if (update?.sort !== undefined && (!Number.isInteger(update.sort) || update.sort < -1))
       throw new AppError("request.validation_failed");
     return { path: target, previous_path: file.path, file_type: file.file_type };
   });
   assert_source_file_paths(layout);
+  const renamed = layout.filter((file) => file.path !== file.previous_path);
+  if (renamed.length) {
+    // 即使最终集合能共存，交换和链式改名仍会依赖写入顺序。
+    const occupied = Map.groupBy(remaining, (file) =>
+      normalize_project_asset_path(file.path).toLowerCase(),
+    );
+    assert_no_source_file_path_conflicts(
+      renamed.flatMap(({ path, previous_path }) => {
+        const conflict = path.toLowerCase();
+        const blockers = occupied.get(conflict)?.filter((file) => file.path !== previous_path);
+        return blockers?.length
+          ? [
+              {
+                conflict,
+                entries: [
+                  { file_path: previous_path },
+                  ...blockers.map((file) => ({ file_path: file.path })),
+                ],
+              },
+            ]
+          : [];
+      }),
+    );
+  }
   const sorted = updates.flatMap((update) =>
     update.sort === undefined
       ? []
@@ -85,8 +82,9 @@ export function resolve_project_file_layout(
           },
         ],
   );
+  const positioned = new Set(sorted.map((entry) => entry.value));
   return insert_by_sort(
-    layout.filter((file) => !sorted.some((entry) => entry.value === file)),
+    layout.filter((file) => !positioned.has(file)),
     sorted,
   );
 }

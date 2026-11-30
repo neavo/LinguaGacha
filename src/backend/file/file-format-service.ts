@@ -23,12 +23,7 @@ import {
   type DiscoveredSource,
 } from "./source-discovery";
 import type { GamePrepareExecution } from "./shared/game/prepare-worker";
-import {
-  is_game_file_type,
-  type GameFileType,
-  normalize_project_asset_path,
-  SourceFilePathIndex,
-} from "../../shared/project/project-asset-paths";
+import { is_game_file_type, type GameFileType } from "../../shared/project/project-asset-paths";
 import path from "node:path";
 
 import { type Item, type ItemFileType, type ItemStatus } from "../../domain/item";
@@ -111,7 +106,7 @@ export class FileFormatService {
    * 保存身份优先分发，新来源的 JSON 按内容识别。
    */
   public async parse_asset(
-    rel_path: string,
+    file_path: string,
     content: Uint8Array,
     file_type?: string,
     signal?: AbortSignal,
@@ -119,9 +114,9 @@ export class FileFormatService {
     if (is_game_file_type(file_type))
       return {
         file_type,
-        ...(await this.games[file_type].read_from_stream(content, rel_path, signal)),
+        ...(await this.games[file_type].read_from_stream(content, file_path, signal)),
       };
-    const extension = path.extname(rel_path).toLowerCase();
+    const extension = path.extname(file_path).toLowerCase();
     const type =
       (file_type === "NONE" ? undefined : file_type) ??
       SOURCE_FILE_TYPES.get(extension) ??
@@ -143,14 +138,14 @@ export class FileFormatService {
         file_type: json_type,
         items:
           json_type === "KVJSON"
-            ? this.kvjson.read_items(data, rel_path)
+            ? this.kvjson.read_items(data, file_path)
             : json_type === "MESSAGEJSON"
-              ? this.messagejson.read_items(data, rel_path)
+              ? this.messagejson.read_items(data, file_path)
               : [],
       };
     }
     if (type === "IMAGE")
-      return { file_type: "IMAGE", ...(await this.image.read(content, rel_path)) };
+      return { file_type: "IMAGE", ...(await this.image.read(content, file_path)) };
     const formats = {
       GENERIC: this.generic,
       MEDIA: this.media,
@@ -167,7 +162,7 @@ export class FileFormatService {
     const format_type = type as keyof typeof formats;
     return {
       file_type: format_type,
-      items: await formats[format_type].read_from_stream(content, rel_path),
+      items: await formats[format_type].read_from_stream(content, file_path),
     };
   }
 
@@ -209,7 +204,6 @@ export class FileFormatService {
     const result: DiscoveredSource[] = [];
     for (const entry of entries) {
       const resolved = await discover_source(entry.source_path, this.native_fs, signal);
-      const file_type = entry.file_type ?? resolved.file_type;
       // 正式提交与预览使用同一来源格式范围，避免直接提交时把未知文件保存为 NONE。
       const unsupported_file =
         resolved.source.kind === "file" &&
@@ -217,17 +211,18 @@ export class FileFormatService {
       // 游戏容器只能由同一引擎的来源形成，身份不符时来源无法交付目标资产的原稿。
       const mismatched =
         resolved.source.kind !== "failure" &&
-        file_type !== resolved.file_type &&
-        (is_game_file_type(file_type) || resolved.source.kind === "game");
+        entry.file_type !== undefined &&
+        entry.file_type !== resolved.file_type &&
+        (is_game_file_type(entry.file_type) || resolved.source.kind === "game");
       result.push({
         ...resolved,
-        rel_path: entry.rel_path,
-        file_type,
+        file_path: entry.file_path,
+        file_type: resolved.source.kind === "failure" ? entry.file_type : resolved.file_type,
         ...((mismatched || unsupported_file) && {
           source: {
             kind: "failure",
             error: new AppError("file.invalid_structure", {
-              public_details: { file: entry.rel_path },
+              public_details: { file: entry.file_path },
             }),
           },
         }),
@@ -260,84 +255,13 @@ export class FileFormatService {
     return result;
   }
 
-  /** 在冲突层级分配数字后缀，工作台预览可显式保留同名替换。 */
-  public assign_source_file_paths<T extends ProjectSourceFileEntry>(
-    entries: readonly T[],
-    existing_files: readonly { path: string; file_type: string }[] = [],
-    replace_same_path = false,
-  ): T[] {
-    const existing = new SourceFilePathIndex();
-    for (const file of existing_files) existing.add(file.path, file.file_type);
-    const original = new SourceFilePathIndex(); // 自动名称不能抢占尚未分配的原始候选。
-    for (const entry of entries) original.reserve(entry.rel_path, entry.file_type);
-    const assigned = new SourceFilePathIndex();
-    const result: T[] = [...entries];
-    const directories = new Map<string, string>(); // 同一准备操作中的目录前缀只改名一次，子文件共同迁移。
-    // 普通目录先占位，游戏避让。结果仍按用户输入顺序返回。
-    const order = entries
-      .map((entry, index) => ({ entry, index }))
-      .sort(
-        (left, right) =>
-          Number(is_game_file_type(left.entry.file_type)) -
-          Number(is_game_file_type(right.entry.file_type)),
-      );
-    for (const { entry, index } of order) {
-      const parts = normalize_project_asset_path(entry.rel_path).split("/");
-      for (let length = 1; length < parts.length; length += 1) {
-        const renamed = directories.get(parts.slice(0, length).join("/").toLowerCase());
-        if (renamed !== undefined) {
-          parts.splice(0, length, ...renamed.split("/"));
-          break;
-        }
-      }
-      let candidate = path.join(...parts);
-      const unchanged =
-        normalize_project_asset_path(candidate) === normalize_project_asset_path(entry.rel_path);
-      const conflict =
-        existing.find_conflict(candidate, entry.file_type, unchanged && replace_same_path) ??
-        assigned.find_conflict(candidate, entry.file_type);
-      if (conflict !== null) {
-        const component = conflict.split("/").length - 1;
-        const prefix = parts.slice(0, component + 1);
-        const is_directory = component < parts.length - 1;
-        const parsed = !is_directory
-          ? path.parse(prefix[component]!)
-          : { name: prefix[component]!, ext: "" };
-        let suffix = 2;
-        let renamed: string;
-        do {
-          prefix[component] = parsed.name + "_" + suffix + parsed.ext;
-          renamed = prefix.join("/");
-          suffix += 1;
-        } while (
-          existing.find_conflict(renamed, is_directory ? undefined : entry.file_type) !== null ||
-          assigned.find_conflict(renamed, is_directory ? undefined : entry.file_type) !== null ||
-          original.find_conflict(renamed, is_directory ? undefined : entry.file_type) !== null
-        );
-        if (is_directory)
-          directories.set(
-            parts
-              .slice(0, component + 1)
-              .join("/")
-              .toLowerCase(),
-            renamed,
-          );
-        parts.splice(0, component + 1, ...prefix);
-        candidate = path.join(...parts);
-      }
-      assigned.add(candidate, entry.file_type);
-      result[index] = { ...entry, rel_path: candidate };
-    }
-    return result;
-  }
-
   /** 正式导入准备游戏并固化容器后返回原稿。 */
   public async prepare_source(
     entry: DiscoveredSource,
     signal?: AbortSignal,
   ): Promise<PreparedSource> {
     signal?.throwIfAborted();
-    const { source, rel_path } = entry;
+    const { source, file_path } = entry;
     if (source.kind === "failure") throw source.error;
     if (source.kind !== "file") {
       assert_game_directory_ready(source.game.root, this.native_fs);
@@ -395,7 +319,7 @@ export class FileFormatService {
               }
               const content = await format.create_container(
                 translation,
-                rel_path,
+                file_path,
                 file_list.join("\n"),
                 signal,
                 imported?.metadata,
@@ -405,7 +329,7 @@ export class FileFormatService {
                   ok: true,
                   result: {
                     file_type: source.file_type,
-                    ...format.collect_read(imported.read, rel_path),
+                    ...format.collect_read(imported.read, file_path),
                   },
                 };
               captured = {

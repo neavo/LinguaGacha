@@ -4,6 +4,11 @@ import { GameDirectoryOperations } from "../file/shared/game/game-directory-oper
 import { read_godot_pack_orders } from "../file/godot/source";
 import type { GamePrepareExecution } from "../file/shared/game/prepare-worker";
 import { coordinate_project_duplicate_statuses } from "../../shared/project/project-item-duplicates";
+import {
+  assert_no_source_file_path_conflicts,
+  collect_source_file_path_conflicts,
+  normalize_project_asset_path,
+} from "../../shared/project/project-asset-paths";
 import type { ProjectDatabaseAccess } from "../database/database-operations";
 import type { ProjectPreviewResponse } from "../../shared/project-preview";
 import path from "node:path";
@@ -146,13 +151,14 @@ export class ProjectLifecycleService {
     const parsed_draft = await format_service.with_source_directories(
       source_paths,
       async (signal) => {
-        const entries = format_service.assign_source_file_paths(
+        const entries = (
           await format_service.collect_source_file_entries(
             source_paths,
             signal,
             read_godot_pack_orders(body["godot_pack_orders"]),
-          ),
-        );
+          )
+        ).map((entry) => ({ ...entry, file_path: normalize_project_asset_path(entry.file_path) }));
+        assert_no_source_file_path_conflicts(collect_source_file_path_conflicts(entries));
         // CLI 备份提示必须先于本批全部准备操作，通知失败时也不能开始改写来源。
         if (entries.some((entry) => entry.source.kind === "game")) on_game_sources_detected?.();
         return new SourceFileParsePipeline(format_service).build_project_draft(entries, signal);
@@ -186,7 +192,7 @@ export class ProjectLifecycleService {
         for (const file of parsed_draft.files) {
           writer.add_asset(
             project_path,
-            file.rel_path,
+            file.file_path,
             file.content,
             file.file_type,
             file.sort_index,
@@ -317,7 +323,7 @@ export class ProjectLifecycleService {
   ): Record<string, ProjectItemPublicRecord> {
     return compute_project_prefilter_items({
       state: {
-        files: Object.fromEntries(draft.files.map((file) => [file.rel_path, file])),
+        files: Object.fromEntries(draft.files.map((file) => [file.file_path, file])),
         items: Object.fromEntries(
           draft.items.map((item) => {
             const record = this.normalize_public_item(item);

@@ -7,7 +7,7 @@ import { RENPY_EXTRA_VERSION, type RenpyAstKey } from "./types";
 
 /** 导出时从原稿恢复历史项目条目的定位信息。 */
 export async function build_items_for_writeback(
-  rel_path: string,
+  file_path: string,
   lines: string[],
   items: Item[],
 ): Promise<Item[]> {
@@ -15,7 +15,7 @@ export async function build_items_for_writeback(
     return [...items]; // 写回入口会排序数组，条目及其元数据只读。
   }
 
-  const parsed_items = await new RenpyExtractor().extract(parse_document(lines), rel_path);
+  const parsed_items = await new RenpyExtractor().extract(parse_document(lines), file_path);
   const ast_written_target_lines = transfer_ast_translations(items, parsed_items);
   transfer_legacy_translations(items, parsed_items, ast_written_target_lines);
   return parsed_items;

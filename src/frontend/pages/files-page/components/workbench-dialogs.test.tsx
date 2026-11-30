@@ -31,7 +31,7 @@ describe("WorkbenchDialogs", () => {
     render_dialog(
       {
         kind,
-        target_rel_paths: ["demo.txt"],
+        file_paths: ["demo.txt"],
         pending_path: null,
         submitting: false,
       },
@@ -57,7 +57,7 @@ describe("WorkbenchDialogs", () => {
     render_dialog(
       {
         kind: "inherit-import-files",
-        target_rel_paths: ["demo.txt"],
+        file_paths: ["demo.txt"],
         pending_path: "E:/demo.txt",
         submitting: false,
       },

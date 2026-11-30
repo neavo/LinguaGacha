@@ -7,13 +7,12 @@ import { FileFormatService } from "./file-format-service";
 import type { PreparedRead, SourceFileParseWarning } from "./file-format-types";
 import type { ItemFileType } from "../../domain/item";
 import { is_app_error } from "../../shared/error";
-
-export type SourceFileParseCommand = import("./source-discovery").DiscoveredSource;
+import type { DiscoveredSource } from "./source-discovery";
 
 /** 已取得原稿的资产。外部来源由准备流程交付，重置读取工程保存的原稿。 */
 export type SourceFileAsset = Readonly<{
   source_path: string; // 失败诊断定位，重置时即资产路径。
-  rel_path: string;
+  file_path: string;
   file_type?: string | undefined;
   content: Uint8Array;
   read?: PreparedRead; // 准备阶段已解析同一快照时直接消费。
@@ -21,7 +20,7 @@ export type SourceFileAsset = Readonly<{
 
 /** 取得原稿即形成可提交草稿，解析失败时条目为空。 */
 export type SourceFileParsedDraft = {
-  rel_path: string;
+  file_path: string;
   file_type: ItemFileType; // 解析器提供文件身份，零条目字幕也保留类型
   content: Uint8Array;
   image?: {
@@ -49,7 +48,7 @@ export type SourceFileProjectDraft = {
   directory_changes: string[];
   warnings: SourceFileParseWarning[]; // 本次解析的局部遗漏，仅供后端操作日志使用。
   files: Array<{
-    rel_path: string;
+    file_path: string;
     file_type: ItemFileType;
     sort_index: number;
     content: Uint8Array;
@@ -75,17 +74,17 @@ export class SourceFileParsePipeline {
    * 新建工程按来源顺序分配条目身份并准备资产写入。
    */
   public async build_project_draft(
-    entries: readonly SourceFileParseCommand[],
+    entries: readonly DiscoveredSource[],
     signal?: AbortSignal,
   ): Promise<SourceFileProjectDraft> {
-    const parse_result = await this.parse_source_entries(entries, signal);
+    const parse_result = await this.parse_sources(entries, signal);
     const files: SourceFileProjectDraft["files"] = [];
     const items: SourceFileProjectDraft["items"] = [];
     let next_item_id = 1; // 由后端顺序分配，避免 renderer 伪造数据库主键
 
     for (const [sort_index, draft] of parse_result.file_drafts.entries()) {
       files.push({
-        rel_path: draft.rel_path,
+        file_path: draft.file_path,
         file_type: draft.file_type,
         sort_index,
         content: draft.content,
@@ -94,7 +93,7 @@ export class SourceFileParsePipeline {
         const item_payload = {
           ...parsed_item,
           id: next_item_id,
-          file_path: parsed_item.file_path || draft.rel_path,
+          file_path: parsed_item.file_path || draft.file_path,
         };
         items.push(item_payload);
         next_item_id += 1;
@@ -111,25 +110,6 @@ export class SourceFileParsePipeline {
   }
 
   /**
-   * 项目文件导入消费已准备的路径和格式身份；解析失败不阻断同批成功文件。
-   */
-  public async parse_import_commands(
-    commands: SourceFileParseCommand[],
-    signal?: AbortSignal,
-  ): Promise<SourceFileParseResult> {
-    // 异步解析前固定目标路径，避免调用方修改命令影响本次导入。
-    return this.parse_source_entries(
-      commands.map((command) => ({
-        source: command.source,
-        source_path: command.source_path,
-        file_type: command.file_type,
-        rel_path: command.rel_path,
-      })),
-      signal,
-    );
-  }
-
-  /**
    * 新建、导入与重置共用的接纳规则：取得原稿即形成草稿，解析失败只清空条目。
    */
   public async parse_asset_draft(
@@ -137,7 +117,7 @@ export class SourceFileParsePipeline {
     signal?: AbortSignal,
   ): Promise<SourceFileAssetParse> {
     const draft: SourceFileParsedDraft = {
-      rel_path: asset.rel_path,
+      file_path: asset.file_path,
       file_type: (asset.file_type ?? "NONE") as ItemFileType,
       content: asset.content,
       parsed_items: [],
@@ -149,7 +129,7 @@ export class SourceFileParsePipeline {
       const parsed = read
         ? read.result
         : await this.format_service.parse_asset(
-            asset.rel_path,
+            asset.file_path,
             asset.content,
             asset.file_type,
             signal,
@@ -167,7 +147,7 @@ export class SourceFileParsePipeline {
       return {
         draft,
         warnings: [],
-        failure: { source_path: asset.source_path, rel_path: asset.rel_path, error },
+        failure: { source_path: asset.source_path, file_path: asset.file_path, error },
       };
     }
   }
@@ -175,8 +155,8 @@ export class SourceFileParsePipeline {
   /**
    * 准备外部来源取得原稿，再交给共用的资产解析。未取得原稿的来源只记录失败。
    */
-  private async parse_source_entries(
-    entries: readonly SourceFileParseCommand[],
+  public async parse_sources(
+    entries: readonly DiscoveredSource[],
     signal?: AbortSignal,
   ): Promise<SourceFileParseResult> {
     const file_drafts: SourceFileParsedDraft[] = [];
@@ -193,14 +173,14 @@ export class SourceFileParsePipeline {
           if (signal?.aborted) throw error; // 保留取消收尾中的恢复失败及恢复材料位置。
           if (is_app_error(error) && error.public_details?.directory_changed === true)
             directory_changes.push(entry.source_path);
-          failures.push({ source_path: entry.source_path, rel_path: entry.rel_path, error });
+          failures.push({ source_path: entry.source_path, file_path: entry.file_path, error });
           continue;
         }
         if (prepared.directory_changed) directory_changes.push(entry.source_path);
         for (const diagnostic of prepared.diagnostics)
           warnings.push({
             code: "source_preparation_failed",
-            rel_path: entry.rel_path,
+            file_path: entry.file_path,
             ...(diagnostic.member === undefined ? {} : { internal_file_path: diagnostic.member }),
             stage: diagnostic.stage,
             error: diagnostic.error,
@@ -209,7 +189,7 @@ export class SourceFileParsePipeline {
         const parsed = await this.parse_asset_draft(
           {
             source_path: entry.source_path,
-            rel_path: entry.rel_path,
+            file_path: entry.file_path,
             file_type: entry.file_type,
             content: prepared.content,
             ...(prepared.read && { read: prepared.read }),
@@ -219,7 +199,7 @@ export class SourceFileParsePipeline {
         // 图片的结构就是运行契约，坏包不能以 NONE 身份进入工程后绕过校验。
         const invalid_image =
           parsed.failure &&
-          (entry.file_type === "IMAGE" || entry.rel_path.toLowerCase().endsWith(".image"));
+          (entry.file_type === "IMAGE" || entry.file_path.toLowerCase().endsWith(".image"));
         if (!invalid_image) file_drafts.push(parsed.draft);
         warnings.push(...parsed.warnings);
         if (parsed.failure) failures.push(parsed.failure);

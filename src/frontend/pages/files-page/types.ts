@@ -7,7 +7,7 @@ type WorkbenchActionKind =
 
 export type WorkbenchDialogState = {
   kind: WorkbenchActionKind | null;
-  target_rel_paths: string[];
+  file_paths: string[];
   pending_path: string | null;
   submitting: boolean;
 };

@@ -46,14 +46,14 @@ function sort_workbench_entries(
     let compare_result = 0;
 
     if (sort_state.column_id === "file") {
-      compare_result = collator.compare(left_entry.rel_path, right_entry.rel_path);
+      compare_result = collator.compare(left_entry.file_path, right_entry.file_path);
     } else if (sort_state.column_id === "progress") {
       compare_result =
         left_entry.progress.completion_percent - right_entry.progress.completion_percent;
     }
 
     if (compare_result === 0) {
-      compare_result = collator.compare(left_entry.rel_path, right_entry.rel_path);
+      compare_result = collator.compare(left_entry.file_path, right_entry.file_path);
     }
 
     if (sort_state.direction === "descending") {
@@ -95,9 +95,9 @@ export function WorkbenchFileTable(props: WorkbenchFileTableProps): JSX.Element 
                   />
                 }
               >
-                {payload.row.rel_path}
+                {payload.row.file_path}
               </TooltipTrigger>
-              <TooltipContent>{payload.row.rel_path}</TooltipContent>
+              <TooltipContent>{payload.row.file_path}</TooltipContent>
             </Tooltip>
           );
         },
@@ -137,7 +137,7 @@ export function WorkbenchFileTable(props: WorkbenchFileTableProps): JSX.Element 
           active_row_id={props.active_entry_id}
           anchor_row_id={props.anchor_entry_id}
           sort_state={sort_state}
-          get_row_id={(entry) => entry.rel_path}
+          get_row_id={(entry) => entry.file_path}
           on_selection_change={props.on_selection_change}
           on_sort_change={set_sort_state}
           on_reorder={props.on_reorder}

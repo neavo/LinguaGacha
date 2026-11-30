@@ -11,7 +11,7 @@ import {
 } from "./types";
 
 /** 普通入口完整保存字符串，结构化入口解码 JSON 容器后逐个叶子调用普通入口。 */
-export function create_rpgmaker_extractor(rel_path: string) {
+export function create_rpgmaker_extractor(internal_file_path: string) {
   const items: Item[] = [];
   const warnings: SourceFileParseWarning[] = [];
 
@@ -22,12 +22,12 @@ export function create_rpgmaker_extractor(rel_path: string) {
     name_src: string | null = null,
   ): void {
     if (src === "" && !name_src) return;
-    const extra_field = { rpgmaker_mv_mz: { internal_file_path: rel_path, ...metadata } };
+    const extra_field = { rpgmaker_mv_mz: { internal_file_path, ...metadata } };
     items.push(
       create_item({
         src,
         name_src,
-        file_path: rel_path,
+        file_path: internal_file_path,
         file_type: "RPGMAKER_MV_MZ",
         row: items.length,
         status: rpgmaker_default_status({ extra_field }),
@@ -65,7 +65,7 @@ export function create_rpgmaker_extractor(rel_path: string) {
     if (!result.ok) {
       warnings.push({
         code: "script_syntax_error",
-        rel_path,
+        file_path: internal_file_path,
         ...(container.path.length === 0 ? {} : { json_path: container.path }),
         diagnostics: result.diagnostics,
       });

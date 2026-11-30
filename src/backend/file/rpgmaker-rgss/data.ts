@@ -236,7 +236,7 @@ export async function read_rgss_data(
       if (!parsed.ok) {
         warnings.push({
           code: "script_syntax_error",
-          rel_path: file,
+          file_path: file,
           location: JSON.stringify(container),
           diagnostics: parsed.diagnostics,
         });
@@ -247,7 +247,7 @@ export async function read_rgss_data(
     } catch (error) {
       warnings.push({
         code: "internal_file_parse_failed",
-        rel_path: file,
+        file_path: file,
         location: JSON.stringify(container),
         diagnostics: [
           {

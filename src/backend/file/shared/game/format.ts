@@ -195,7 +195,7 @@ export class GameFormat {
       warnings.push(
         ...result.read.warnings.map((warning) => ({
           ...warning,
-          rel_path: file,
+          file_path: file,
           internal_file_path: result.name,
         })),
       );
@@ -314,9 +314,11 @@ export class GameFormat {
     signal: AbortSignal,
   ): Promise<{ writes: string[] }> {
     // 生成资源不能冒充原稿、元数据或文件清单。
-    const occupied = new ProjectAssetPathIndex();
-    for (const name of [...members.keys(), GAME_FILES_MEMBER]) occupied.reserve(name);
-    if (this.adapter.has_metadata) occupied.reserve(GAME_METADATA_MEMBER);
+    const occupied = new ProjectAssetPathIndex([
+      ...members.keys(),
+      GAME_FILES_MEMBER,
+      ...(this.adapter.has_metadata ? [GAME_METADATA_MEMBER] : []),
+    ]);
     const pending = new Set(result.kind === "overwrite" ? members.keys() : []);
     const written = new ProjectAssetPathIndex(); // 重复输出、大小写冲突与文件目录前缀冲突。
     const writes: string[] = [];
@@ -346,7 +348,7 @@ export class GameFormat {
   ): SourceFileParseWarning {
     return {
       code,
-      rel_path: file,
+      file_path: file,
       internal_file_path: internal,
       error: to_log_error(error),
       diagnostics: [

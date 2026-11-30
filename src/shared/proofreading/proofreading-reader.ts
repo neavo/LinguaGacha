@@ -701,9 +701,9 @@ export function createProofreadingReader() {
 
   return {
     /** 文件修订只更新排列和候选，旧视图失效后由调用方重新查询。 */
-    sync_files(files: readonly { rel_path: string }[], revision: number): ProofreadingSyncState {
+    sync_files(files: readonly { file_path: string }[], revision: number): ProofreadingSyncState {
       if (state === null) throw new AppError("runtime.internal_invariant");
-      state.file_order = new Map(files.map((file, index) => [file.rel_path, index]));
+      state.file_order = new Map(files.map((file, index) => [file.file_path, index]));
       state.revisions = { ...state.revisions, files: revision };
       state.natural_row_ids = null;
       refresh_files(state);

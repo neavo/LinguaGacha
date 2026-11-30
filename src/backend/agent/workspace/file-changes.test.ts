@@ -9,6 +9,7 @@ it.each([
   ["mixed", ["invalid_change"]],
   ["knowledge", ["invalid_change"]],
   ["duplicate", ["merge_conflict", "merge_conflict"]],
+  ["duplicate-path", ["merge_conflict", "merge_conflict"]],
   ["source", ["source_failed"]],
   ["orders", ["invalid_change"]],
   ["rename", ["invalid_change"]],
@@ -22,7 +23,15 @@ it.each([
     },
     files: {
       replaces: [],
-      creates: kind === "duplicate" ? [create, { ...create, line: 2 }] : [create],
+      creates:
+        kind === "duplicate"
+          ? [create, { ...create, line: 2 }]
+          : kind === "duplicate-path"
+            ? [
+                { ...create, file_path: "folder/input.txt" },
+                { source_path: "work/other.txt", file_path: "FOLDER\\INPUT.TXT", line: 2 },
+              ]
+            : [create],
       updates:
         kind === "rename"
           ? [{ file_path: "script.txt", new_file_path: "../bad.txt", line: 1 }]
@@ -31,24 +40,20 @@ it.each([
     },
     rejected: [],
   };
-  const inspect: ProjectContentService["inspect_sources"] = async ([source_path]) => {
+  const inspect_create: ProjectContentService["inspect_file_create"] = async ({ source_path }) => {
     if (kind === "orders") throw new AppError("request.validation_failed");
-    return [
-      {
-        source_path: source_path!,
-        files: kind === "source" ? [] : [{ path: source_path!, kind: "file" }],
-        godot_packs: [],
-        failures: [],
-      },
-    ];
+    return kind === "source"
+      ? []
+      : [{ source_path, file_path: "input.txt", source: { kind: "file" } }];
   };
   const result = await preview_file_changes({
     parsed,
     current: [{ path: "script.txt", file_type: "TXT" }],
     stale: false,
     resolve: (source) => source,
-    inspect,
+    inspect: async () => [],
+    inspect_create,
   });
   expect(result.rejected.map((row) => row.reason)).toEqual(reasons);
-  expect(result.rejected.map((row) => row.line)).toEqual(kind === "duplicate" ? [1, 2] : [1]);
+  expect(result.rejected.map((row) => row.line)).toEqual(reasons.length === 2 ? [1, 2] : [1]);
 });

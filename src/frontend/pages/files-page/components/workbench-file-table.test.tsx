@@ -28,9 +28,9 @@ vi.mock("@tanstack/react-virtual", () => ({
 }));
 
 /** 文件排序场景只调整路径与后端提供的完成率。 */
-function create_entry(rel_path: string, completion_percent = 33): WorkbenchFileEntry {
+function create_entry(file_path: string, completion_percent = 33): WorkbenchFileEntry {
   return {
-    rel_path,
+    file_path,
     file_type: "TXT",
     sort_index: 0,
     progress: {

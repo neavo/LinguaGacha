@@ -55,7 +55,7 @@ function create_cache_read_port(options: {
       },
     },
     files: {
-      readFileEntries: () => [{ rel_path: "script.txt", file_type: "TXT", sort_index: 0 }],
+      readFileEntries: () => [{ file_path: "script.txt", file_type: "TXT", sort_index: 0 }],
     },
     quality: {
       readBlock: () => ({
@@ -310,7 +310,7 @@ describe("ProofreadingCache", () => {
       ];
       const cache_port = create_cache_read_port({ items });
       cache_port.files.readFileEntries = () => [
-        { rel_path: "game.epub", file_type, sort_index: 0 },
+        { file_path: "game.epub", file_type, sort_index: 0 },
       ];
       const cache = new ProofreadingCache({
         cache: cache_port,
@@ -540,8 +540,8 @@ it.each(["files", "items"] as const)(
       ],
     });
     const files = vi.fn(() => [
-      { rel_path: "a.txt", file_type: "TXT", sort_index: 0 },
-      { rel_path: "b.txt", file_type: "TXT", sort_index: 1 },
+      { file_path: "a.txt", file_type: "TXT", sort_index: 0 },
+      { file_path: "b.txt", file_type: "TXT", sort_index: 1 },
     ]);
     cache.files.readFileEntries = files;
     const worker = create_worker(() => pending);
@@ -555,8 +555,8 @@ it.each(["files", "items"] as const)(
     const rejected = section === "items" ? expect(sync).rejects.toThrow() : null;
     revisions[section]++;
     files.mockReturnValue([
-      { rel_path: "b.txt", file_type: "TXT", sort_index: 0 },
-      { rel_path: "a.txt", file_type: "TXT", sort_index: 1 },
+      { file_path: "b.txt", file_type: "TXT", sort_index: 0 },
+      { file_path: "a.txt", file_type: "TXT", sort_index: 1 },
     ]);
     await service.applyChange({
       ...(section === "items"

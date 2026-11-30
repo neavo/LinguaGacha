@@ -19,12 +19,12 @@ type MarkdownV2ItemMetadata = {
  */
 export class MDV2Format {
   /** 把 Markdown AST 块转换为通用 Item，并只持久化重建布局需要的 metadata。 */
-  public async read_from_stream(content: Uint8Array, rel_path: string): Promise<Item[]> {
-    return this.read_text(await decode_text_content(content), rel_path);
+  public async read_from_stream(content: Uint8Array, file_path: string): Promise<Item[]> {
+    return this.read_text(await decode_text_content(content), file_path);
   }
 
   /** 把已解码 Markdown 文本转换为通用块 Item。 */
-  public read_text(text: string, rel_path: string): Item[] {
+  public read_text(text: string, file_path: string): Item[] {
     const document = parse_markdown_v2_document(text);
     return document.units.map((unit) =>
       create_item({
@@ -32,7 +32,7 @@ export class MDV2Format {
         dst: "",
         row: unit.start_line,
         file_type: "MD_V2",
-        file_path: rel_path,
+        file_path,
         status: unit.rule_skipped ? "RULE_SKIPPED" : "NONE",
         extra_field: {
           markdown: {
@@ -46,9 +46,9 @@ export class MDV2Format {
 
   /** 按块起始行恢复原布局并写出当前块文本。 */
   public async write_to_path(items: Item[], paths: GeneratedFilePaths): Promise<void> {
-    for (const [rel_path, file_items] of group_items(items, "MD_V2")) {
+    for (const [file_path, file_items] of group_items(items, "MD_V2")) {
       const content = this.write_text(file_items);
-      await write_text_file(path.join(paths.translated_path, rel_path), content);
+      await write_text_file(path.join(paths.translated_path, file_path), content);
     }
   }
 

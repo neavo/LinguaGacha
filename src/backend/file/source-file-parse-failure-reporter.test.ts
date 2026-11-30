@@ -28,7 +28,7 @@ describe("source-file-parse-failure-reporter", () => {
         Object.assign(new Error("missing"), { code: "ENOENT" }),
         new Error(),
         new AppError("file.parse_failed"),
-      ].map((error) => ({ source_path: "source.txt", rel_path: "", error })),
+      ].map((error) => ({ source_path: "source.txt", file_path: "", error })),
       warnings: [],
     });
 
@@ -48,20 +48,20 @@ describe("source-file-parse-failure-reporter", () => {
       source: "project-import",
       log_manager: { warning },
       failures: [
-        { source_path: "E:/input/broken.json", rel_path: "broken.json", error: first },
-        { source_path: "E:/input/locked.txt", rel_path: "locked.txt", error: new Error("locked") },
+        { source_path: "E:/input/broken.json", file_path: "broken.json", error: first },
+        { source_path: "E:/input/locked.txt", file_path: "locked.txt", error: new Error("locked") },
       ],
       warnings: [
         {
           code: "script_syntax_error",
-          rel_path: "game",
+          file_path: "game",
           internal_file_path: "data/CommonEvents.json",
           json_path: [1, "list", 0, "parameters", 0],
           diagnostics: [{ message: "Unexpected token", line: 2, column: 4 }],
         },
         {
           code: "source_preparation_failed",
-          rel_path: "game",
+          file_path: "game",
           internal_file_path: "data/Locked.json",
           stage: "read",
           error: member_error,
@@ -76,7 +76,7 @@ describe("source-file-parse-failure-reporter", () => {
       error: first,
       context: {
         source_path: "E:/input/broken.json",
-        rel_path: "broken.json",
+        file_path: "broken.json",
         code: "file.parse_failed",
       },
     });

@@ -75,8 +75,8 @@ function create_database(
         sort_order,
         file_type: asset.file_type,
       })),
-    read_asset_content: (_project_path: string, rel_path: string) =>
-      assets[rel_path]?.content ?? null,
+    read_asset_content: (_project_path: string, file_path: string) =>
+      assets[file_path]?.content ?? null,
   } as unknown as ProjectDatabase;
 }
 

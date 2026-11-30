@@ -96,30 +96,30 @@ function are_workbench_entry_ids_equal(
 function select_after_snapshot(
   previous_entries: WorkbenchFileEntry[],
   next_entries: WorkbenchFileEntry[],
-  selected_rel_path: string | null,
+  selected_file_path: string | null,
 ): string | null {
   if (next_entries.length === 0) {
     return null;
   }
 
   if (
-    selected_rel_path !== null &&
-    next_entries.some((entry) => entry.rel_path === selected_rel_path)
+    selected_file_path !== null &&
+    next_entries.some((entry) => entry.file_path === selected_file_path)
   ) {
-    return selected_rel_path;
+    return selected_file_path;
   }
 
-  if (selected_rel_path !== null) {
+  if (selected_file_path !== null) {
     const previous_index = previous_entries.findIndex(
-      (entry) => entry.rel_path === selected_rel_path,
+      (entry) => entry.file_path === selected_file_path,
     );
     if (previous_index >= 0) {
       const safe_index = Math.min(previous_index, next_entries.length - 1);
-      return next_entries[safe_index]?.rel_path ?? null;
+      return next_entries[safe_index]?.file_path ?? null;
     }
   }
 
-  return next_entries[0]?.rel_path ?? null;
+  return next_entries[0]?.file_path ?? null;
 }
 
 /**
@@ -129,7 +129,7 @@ function normalize_workbench_selection_state(
   selection_state: WorkbenchSelectionState,
   entries: WorkbenchFileEntry[],
 ): WorkbenchSelectionState {
-  const visible_entry_id_set = new Set(entries.map((entry) => entry.rel_path));
+  const visible_entry_id_set = new Set(entries.map((entry) => entry.file_path));
   const selected_entry_ids = dedupe_workbench_entry_ids(selection_state.selected_entry_ids).filter(
     (entry_id) => {
       return visible_entry_id_set.has(entry_id);
@@ -231,7 +231,7 @@ export type UseWorkbenchPageStateResult = {
   request_delete_selected_files: () => void;
   request_reorder_entries: (ordered_entry_ids: string[]) => Promise<void>;
   confirm_dialog: () => Promise<void>;
-  confirm_rename_file: (new_rel_path: string) => Promise<void>;
+  confirm_rename_file: (new_file_path: string) => Promise<void>;
   secondary_dialog: () => Promise<void>;
   close_dialog: () => void;
 };
@@ -317,7 +317,7 @@ export function useWorkbenchPageState(): UseWorkbenchPageStateResult {
   const get_workbench_planning_state = useCallback((): WorkbenchCommandPlanningState => {
     return {
       files: entries_ref.current.map((entry) => ({
-        rel_path: entry.rel_path,
+        file_path: entry.file_path,
       })),
       section_revisions: consumed_revisions,
     };
@@ -481,7 +481,7 @@ export function useWorkbenchPageState(): UseWorkbenchPageStateResult {
   const can_edit_files = !readonly;
   const can_delete_selected_files =
     can_edit_files &&
-    selected_entry_ids.some((entry_id) => entries.some((entry) => entry.rel_path === entry_id));
+    selected_entry_ids.some((entry_id) => entries.some((entry) => entry.file_path === entry_id));
 
   const set_dialog_submitting = useCallback((next_submitting: boolean): void => {
     set_dialog_state((previous_state) => {
@@ -555,18 +555,18 @@ export function useWorkbenchPageState(): UseWorkbenchPageStateResult {
         return;
       }
 
-      const visible_entry_id_set = new Set(entries.map((entry) => entry.rel_path));
-      const target_rel_paths = dedupe_workbench_entry_ids(entry_ids).filter((entry_id) => {
+      const visible_entry_id_set = new Set(entries.map((entry) => entry.file_path));
+      const file_paths = dedupe_workbench_entry_ids(entry_ids).filter((entry_id) => {
         return visible_entry_id_set.has(entry_id);
       });
 
-      if (target_rel_paths.length === 0) {
+      if (file_paths.length === 0) {
         return;
       }
 
       set_dialog_state({
         kind: "delete-file",
-        target_rel_paths,
+        file_paths,
         pending_path: null,
         submitting: false,
       });
@@ -601,16 +601,16 @@ export function useWorkbenchPageState(): UseWorkbenchPageStateResult {
   function request_rename_file(entry_id: string): void {
     set_dialog_state({
       kind: "rename-file",
-      target_rel_paths: [entry_id],
+      file_paths: [entry_id],
       pending_path: null,
       submitting: false,
     });
   }
 
   /** 提交改名，失败保留弹窗供修改或重试。 */
-  async function confirm_rename_file(new_rel_path: string): Promise<void> {
-    const rel_path = dialog_state.target_rel_paths[0];
-    if (dialog_state.kind !== "rename-file" || dialog_state.submitting || rel_path === undefined) {
+  async function confirm_rename_file(new_file_path: string): Promise<void> {
+    const file_path = dialog_state.file_paths[0];
+    if (dialog_state.kind !== "rename-file" || dialog_state.submitting || file_path === undefined) {
       return;
     }
 
@@ -618,8 +618,8 @@ export function useWorkbenchPageState(): UseWorkbenchPageStateResult {
     try {
       const rename_plan = create_workbench_rename_file_plan({
         state: get_workbench_planning_state(),
-        rel_path,
-        new_rel_path,
+        file_path,
+        new_file_path,
       });
       await run_project_file_write(rename_plan, async (body) => {
         return await api_fetch<ProjectWriteResultPayload>("/api/workbench/file/rename", body);
@@ -629,7 +629,7 @@ export function useWorkbenchPageState(): UseWorkbenchPageStateResult {
       if (
         error instanceof DesktopApiError &&
         error.code === "request.validation_failed" &&
-        typeof error.details.conflict === "string"
+        Array.isArray(error.details.conflicts)
       )
         push_toast("warning", t("workbench_page.dialog.rename.exists"));
       else push_error_toast(t("app.feedback.operation_failed"), error);
@@ -641,7 +641,7 @@ export function useWorkbenchPageState(): UseWorkbenchPageStateResult {
   function request_reset_file(entry_id: string): void {
     set_dialog_state({
       kind: "reset-file",
-      target_rel_paths: [entry_id],
+      file_paths: [entry_id],
       pending_path: null,
       submitting: false,
     });
@@ -668,7 +668,7 @@ export function useWorkbenchPageState(): UseWorkbenchPageStateResult {
       try {
         const reorder_plan = create_workbench_reorder_plan({
           state: get_workbench_planning_state(),
-          ordered_rel_paths: ordered_entry_ids,
+          ordered_file_paths: ordered_entry_ids,
         });
         await run_project_file_write(reorder_plan, async (body) => {
           return await api_fetch<ProjectWriteResultPayload>("/api/workbench/files/reorder", body);
@@ -691,18 +691,18 @@ export function useWorkbenchPageState(): UseWorkbenchPageStateResult {
       return;
     }
 
-    const target_rel_path = current_dialog_state.target_rel_paths[0] ?? null;
+    const file_path = current_dialog_state.file_paths[0] ?? null;
     set_dialog_submitting(true);
     try {
       if (current_dialog_state.kind === "reset-file") {
-        if (target_rel_path === null) {
+        if (file_path === null) {
           set_dialog_submitting(false);
           return;
         }
 
         const reset_plan = create_workbench_reset_file_plan({
           state: get_workbench_planning_state(),
-          rel_path: target_rel_path,
+          file_path,
         });
         await run_project_file_write(reset_plan, async (body) => {
           return await api_fetch<ProjectWriteResultPayload>("/api/workbench/file/reset", body);
@@ -713,14 +713,14 @@ export function useWorkbenchPageState(): UseWorkbenchPageStateResult {
       }
 
       if (current_dialog_state.kind === "delete-file") {
-        if (current_dialog_state.target_rel_paths.length === 0) {
+        if (current_dialog_state.file_paths.length === 0) {
           set_dialog_submitting(false);
           return;
         }
 
         const delete_plan = create_workbench_delete_files_plan({
           state: get_workbench_planning_state(),
-          rel_paths: current_dialog_state.target_rel_paths,
+          file_paths: current_dialog_state.file_paths,
         });
         await run_project_file_write(delete_plan, async (body) => {
           return await api_fetch<ProjectWriteResultPayload>("/api/workbench/file/delete", body);

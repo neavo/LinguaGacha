@@ -18,7 +18,7 @@ export class RenpyExtractor {
   /**
    * 遍历 translate 块并保持按文件路径、行号排序的用户可见条目顺序。
    */
-  public async extract(document: RenpyDocument, rel_path: string): Promise<Item[]> {
+  public async extract(document: RenpyDocument, file_path: string): Promise<Item[]> {
     using session = await PythonSession.create();
     const items: Item[] = [];
     for (const block of document.blocks) {
@@ -39,7 +39,7 @@ export class RenpyExtractor {
         if (template_stmt === undefined || target_stmt === undefined) {
           continue;
         }
-        const item = await this.build_item(block, template_stmt, target_stmt, rel_path, session);
+        const item = await this.build_item(block, template_stmt, target_stmt, file_path, session);
         if (item !== null) {
           items.push(item);
         }
@@ -59,7 +59,7 @@ export class RenpyExtractor {
     block: RenpyTranslateBlock,
     template_stmt: RenpyStatementNode,
     target_stmt: RenpyStatementNode,
-    rel_path: string,
+    file_path: string,
     session: PythonSession,
   ): Promise<Item | null> {
     const name = block.kind === "LABEL" ? await this.read_name(template_stmt, session) : undefined;
@@ -88,7 +88,7 @@ export class RenpyExtractor {
       name_dst,
       row: template_stmt.line_no,
       file_type: "RENPY_RPY",
-      file_path: rel_path,
+      file_path,
 
       // 源文件已保存的正文或姓名译文变化表示接受整条结果，同名可能是有意保留。
       status: (dst !== "" && src !== dst) || name_dst !== null ? "PROCESSED" : "NONE",

@@ -10,7 +10,11 @@ export type SourceIdentity =
   | Readonly<{ kind: "file" }>
   | GameSource
   | Readonly<{ kind: "failure"; error: unknown }>;
-export type DiscoveredSource = ProjectSourceFileEntry & Readonly<{ source: SourceIdentity }>;
+export type DiscoveredSource = ProjectSourceFileEntry &
+  Readonly<{
+    source: SourceIdentity;
+    from_container?: true; // 单资产目标只接受直接选中的文件或已识别的游戏入口。
+  }>;
 
 /** 目录发现和原稿解析共用扩展名。JSON 的具体格式由内容决定。 */
 export const SOURCE_FILE_TYPES: ReadonlyMap<string, ItemFileType | null> = new Map([
@@ -66,7 +70,7 @@ export async function discover_source(
     signal?.throwIfAborted();
     return {
       source_path,
-      rel_path: path.basename(source_path),
+      file_path: path.basename(source_path),
       source: { kind: "failure", error },
     };
   }
@@ -79,7 +83,7 @@ async function read_source(
   fs: NativeFs,
   signal?: AbortSignal,
 ): Promise<DiscoveredSource> {
-  const rel_path = path.basename(source_path); // 识别失败时保留真实来源名称。
+  const file_path = path.basename(source_path); // 识别失败时保留真实来源名称。
   try {
     signal?.throwIfAborted();
     if (!fs.exists(source_path))
@@ -89,20 +93,20 @@ async function read_source(
       if (source)
         return {
           source_path: engine.source_path(source, source_path),
-          rel_path: path.basename(source.game.root) + GAME_ASSET_EXTENSIONS[source.file_type],
+          file_path: path.basename(source.game.root) + GAME_ASSET_EXTENSIONS[source.file_type],
           file_type: source.file_type,
           source,
         };
     }
     return {
       source_path,
-      rel_path,
+      file_path,
       source: { kind: "file" },
     };
   } catch (error) {
     signal?.throwIfAborted();
     if (error instanceof GameSourceConflictError) throw error;
-    return { source_path, rel_path, source: { kind: "failure", error } };
+    return { source_path, file_path, source: { kind: "failure", error } };
   }
 }
 
@@ -143,7 +147,7 @@ export async function discover_sources(
       signal?.throwIfAborted();
       entries.push({
         source_path,
-        rel_path: path.basename(source_path),
+        file_path: path.basename(source_path),
         source: { kind: "failure", error },
       });
       return;
@@ -170,9 +174,8 @@ export async function discover_sources(
       }
       if (entry.source.kind === "file") {
         if (!SOURCE_FILE_TYPES.has(path.extname(source_path).toLowerCase())) return;
-        entry.rel_path = fs.stat(source_root).isDirectory()
-          ? path.relative(path.dirname(source_root), source_path)
-          : path.basename(source_path);
+        // 只有普通目录才会递归到子项，沿用入口目录名及其下的路径。
+        if (!explicit) entry.file_path = path.relative(path.dirname(source_root), source_path);
       }
     } catch (error) {
       signal?.throwIfAborted();
@@ -182,7 +185,7 @@ export async function discover_sources(
       );
       return;
     }
-    entries.push(entry);
+    entries.push(explicit ? entry : { ...entry, from_container: true });
   }
   for (const source of source_paths) if (source.trim()) await visit(source, source);
   assert_source_identities(entries, fs);

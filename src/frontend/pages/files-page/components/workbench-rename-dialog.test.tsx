@@ -27,12 +27,12 @@ describe("工作台改名弹窗", () => {
     host.remove();
   });
   /** 挂载指定路径的改名弹窗。 */
-  async function render(rel_path: string) {
+  async function render(file_path: string) {
     await act(async () =>
       root.render(
         <LocaleProvider locale="zh-CN">
           <WorkbenchRenameDialog
-            rel_path={rel_path}
+            file_path={file_path}
             submitting={false}
             on_submit={submit}
             on_close={close}
@@ -54,8 +54,8 @@ describe("工作台改名弹窗", () => {
     await act(async () => confirm.click());
   }
 
-  it("主干去除首尾空白，保留内部空格、目录与扩展名提交", async () => {
-    await render(" book/chapter.txt");
+  it("改名保留旧工程目录与扩展名，去除主干首尾空白", async () => {
+    await render(" book\\chapter.txt");
     expect(document.querySelector("input")?.value).toBe("chapter");
     await confirm_name("　 第一 章  ");
     expect(submit).toHaveBeenCalledExactlyOnceWith(" book/第一 章.txt");

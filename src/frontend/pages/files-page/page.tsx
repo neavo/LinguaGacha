@@ -117,8 +117,8 @@ export function FilesPage(): JSX.Element {
         on_confirm={() => {
           void workbench_state.confirm_dialog();
         }}
-        on_rename={(new_rel_path) => {
-          void workbench_state.confirm_rename_file(new_rel_path);
+        on_rename={(new_file_path) => {
+          void workbench_state.confirm_rename_file(new_file_path);
         }}
         on_secondary={() => {
           void workbench_state.secondary_dialog();

@@ -164,7 +164,14 @@ it("领域 SDK 通过绑定通道识别来源和生成文件，失败原因传�
   const inspectSources = vi.fn(async (sources: string[]) =>
     sources.map((source_path) => ({
       source_path,
-      files: [{ path: source_path, kind: "file" as const }],
+      files: [
+        {
+          path: source_path,
+          file_path: "input.txt",
+          kind: "file" as const,
+          file_type: "TXT" as const,
+        },
+      ],
       godot_packs: [],
       failures: [],
     })),
@@ -197,7 +204,7 @@ it("领域 SDK 通过绑定通道识别来源和生成文件，失败原因传�
     sources: [
       {
         source_path: "work/input.txt",
-        files: [{ path: "work/input.txt", kind: "file" }],
+        files: [{ path: "work/input.txt", file_path: "input.txt", kind: "file", file_type: "TXT" }],
         godot_packs: [],
         failures: [],
       },

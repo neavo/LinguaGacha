@@ -1,6 +1,6 @@
 /** 资产拥有文件集合、格式身份和顺序。 */
 export type ProjectFileRecord = {
-  rel_path: string;
+  file_path: string;
   file_type: string;
   sort_index: number;
 };
@@ -15,7 +15,7 @@ export function build_project_file_records(
       .map((asset) => [
         asset.path,
         {
-          rel_path: asset.path,
+          file_path: asset.path,
           file_type: asset.file_type,
           sort_index: asset.sort_order,
         },
