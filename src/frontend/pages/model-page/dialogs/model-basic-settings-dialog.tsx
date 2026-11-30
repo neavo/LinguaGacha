@@ -90,8 +90,7 @@ export function ModelBasicSettingsDialog(props: ModelBasicSettingsDialogProps): 
     <>
       <AppPageDialog
         open={props.open}
-        title={t("model_page.action.basic_settings")}
-        size="lg"
+        size="viewport"
         onClose={props.onClose}
         bodyClassName="overflow-hidden p-0"
       >
@@ -343,7 +342,6 @@ export function ModelBasicSettingsDialog(props: ModelBasicSettingsDialogProps): 
 
       <AppPageDialog
         open={model_id_editor === "input"}
-        title={t("model_page.fields.model_id.title")}
         size="sm"
         submitting={is_model_id_submitting}
         onClose={() => {

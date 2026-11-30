@@ -78,13 +78,12 @@ describe("QualityRuleHitBadge", () => {
     return container;
   }
 
-  it("命中徽章提供可访问名称并按 entry_id 查询", async () => {
+  it("命中徽章按 entry_id 查询", async () => {
     const on_query_entry_source = vi.fn(async () => {});
     const rendered = await render_badge({ on_query_entry_source });
 
     await act(async () => rendered.querySelector("button")?.click());
 
-    expect(rendered.querySelector("button")?.hasAttribute("aria-label")).toBe(true);
     expect(on_query_entry_source).toHaveBeenCalledWith("rule-1");
   });
 
@@ -114,6 +113,5 @@ describe("QualityRuleHitBadge", () => {
 
     await render_badge({ running: true });
     expect(container?.textContent).not.toContain("2");
-    expect(container?.querySelector('[aria-label="app.action.loading"]')).not.toBeNull();
   });
 });

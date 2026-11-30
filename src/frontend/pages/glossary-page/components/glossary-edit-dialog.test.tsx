@@ -31,7 +31,6 @@ describe("GlossaryEditDialog", () => {
       root.render(
         <GlossaryEditDialog
           open
-          mode="edit"
           entry={{ src: "hero", dst: "勇者", info: "主角", case_sensitive: false }}
           saving={false}
           readonly={false}
@@ -67,7 +66,6 @@ describe("GlossaryEditDialog", () => {
         root.render(
           <GlossaryEditDialog
             open
-            mode="create"
             entry={{ src: "hero", dst: "勇者", info: "主角", case_sensitive: false }}
             saving={false}
             readonly={readonly}

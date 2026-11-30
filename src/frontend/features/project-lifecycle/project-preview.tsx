@@ -15,7 +15,11 @@ export function ProjectPreviewSummary(props: { preview: ProjectPreview | null })
         <div className="project-lifecycle__preview-row">
           <dt className="project-lifecycle__preview-label">{t("project.preview.file_count")}</dt>
           <dd className="project-lifecycle__preview-value">
-            <Badge tone="brand">
+            <Badge
+              tone="brand"
+              role={preview === null ? "status" : undefined}
+              aria-label={preview === null ? t("app.action.loading") : undefined}
+            >
               {preview === null ? (
                 <Spinner />
               ) : (

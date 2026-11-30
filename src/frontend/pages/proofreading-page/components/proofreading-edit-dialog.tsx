@@ -395,13 +395,6 @@ export function ProofreadingEditDialog(props: ProofreadingEditDialogProps): JSX.
   return (
     <AppPageDialog
       open={open}
-      title={t(
-        view.kind === "context"
-          ? "proofreading_page.action.view_context"
-          : view.kind === "raw-data"
-            ? "proofreading_page.action.raw_data"
-            : "app.action.edit",
-      )}
       size="viewport"
       dismissBehavior={viewer_open ? "default" : "escape-only"}
       submitting={pending}

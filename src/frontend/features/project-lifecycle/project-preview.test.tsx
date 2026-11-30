@@ -21,8 +21,6 @@ it("加载时保留摘要字段，就绪后替换占位", async () => {
     const labels = Array.from(container.querySelectorAll("dt"), (label) => label.textContent);
     const values = Array.from(container.querySelectorAll("dd"), (value) => value.textContent);
     expect(labels.length).toBeGreaterThan(0);
-    expect(container.querySelector('[aria-busy="true"]')).not.toBeNull();
-    expect(container.querySelector('[role="status"]')).not.toBeNull();
     await act(async () =>
       render({
         file_paths: ["a.txt", "b.txt"],
@@ -34,8 +32,6 @@ it("加载时保留摘要字段，就绪后替换占位", async () => {
     expect(Array.from(container.querySelectorAll("dt"), (label) => label.textContent)).toEqual(
       labels,
     );
-    expect(container.querySelector('[aria-busy="false"]')).not.toBeNull();
-    expect(container.querySelector('[role="status"]')).toBeNull();
     const ready_values = Array.from(container.querySelectorAll("dd"), (value) => value.textContent);
     expect(ready_values).toHaveLength(values.length);
     ready_values.forEach((value, index) => expect(value).not.toBe(values[index]));

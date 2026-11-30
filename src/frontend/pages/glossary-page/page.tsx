@@ -142,7 +142,6 @@ export function GlossaryPage(): JSX.Element {
       />
       <GlossaryEditDialog
         open={glossary_page_state.editing.dialog_state.open}
-        mode={glossary_page_state.editing.dialog_state.mode}
         entry={glossary_page_state.editing.dialog_state.draft_entry}
         saving={glossary_page_state.editing.dialog_state.saving}
         readonly={glossary_page_state.readonly}

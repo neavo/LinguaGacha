@@ -409,8 +409,8 @@ LinguaGacha 是一台面向长时间文本翻译与校对的本地桌面工作�
 
 ### Dialogs, Overlays & Toasts
 
-- **确认与动作决策弹窗** (`AppConfirmDialog` / `AppActionDialog`)：`popover` 底面、`6px` 圆角、最大宽 `480px`，顶部统一标题（或隐藏后以主操作提供无障碍名），底栏使用 `muted` 50% 浅底与顶分割线。主按钮统一主题色；高风险确认支持统一的 3 秒延迟倒计时。
-- **页面级内容对话框** (`AppPageDialog`)：提供 `sm` (`560px`)、`md` (`720px`)、`lg` (`960 × 640px`)、`xl` (`1120 × 640px`)、`viewport` (`80vw × 80vh`) 五档规格，主体 `24px` 内边距、底栏 `muted` 50% 浅底。
+- **确认与动作决策弹窗** (`AppConfirmDialog` / `AppActionDialog`)：`popover` 底面、`6px` 圆角、最大宽 `480px`，底栏使用 `muted` 50% 浅底与顶分割线。主按钮统一主题色；高风险确认支持统一的 3 秒延迟倒计时。
+- **页面级内容对话框** (`AppPageDialog`)：提供 `sm` (`560px`)、`md` (`720px`)、`lg` (`960 × 640px`) 与 `viewport` (`80vw × 80vh`) 四档规格，主体 `24px` 内边距、底栏 `muted` 50% 浅底。
 - **快捷键约定**：普通弹窗支持 `Enter` 提交主操作，含多行输入的弹窗改用 `Ctrl+S` / `⌘S`，可关闭弹窗统一支持 `Esc`；表单保护态可通过 `escape-only` 屏蔽点击遮罩关闭。
 - **Toast 与拖放覆盖层**：Sonner Toast 位于顶部居中（`top: 56px`），使用 `popover` 面、`4px` 圆角与可选取正文，错误明细在 `max-height: min(40vh, 320px)` 内可滚动。全页拖放（`.file-drop-zone__overlay`）激活时允许 `1px` 虚线暖橙边框、低透明渐变、微缩放到位与 `4px` 背景模糊；局部组件拖放（`.file-drop-overlay`）仅覆盖目标内部且不使用模糊。
 

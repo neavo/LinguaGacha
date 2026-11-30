@@ -525,7 +525,7 @@ describe("AppTable", () => {
             on_selection_change: set_selection,
             on_row_activate: () => set_open(true),
           })}
-          <AppPageDialog open={open} title="编辑" onClose={() => set_open(false)}>
+          <AppPageDialog open={open} size="sm" onClose={() => set_open(false)}>
             <input />
           </AppPageDialog>
         </>

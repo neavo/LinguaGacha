@@ -47,8 +47,7 @@ export function ModelTaskSettingsDialog(props: ModelTaskSettingsDialogProps): JS
   return (
     <AppPageDialog
       open={props.open}
-      title={t("model_page.action.task_settings")}
-      size="lg"
+      size="viewport"
       onClose={props.onClose}
       bodyClassName="overflow-hidden p-0"
     >

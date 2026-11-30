@@ -6,8 +6,6 @@ export type GlossaryEntryId = string;
 export type GlossaryEntryDraft =
   import("@frontend/features/quality-rule-editor/use-quality-rule-editing").QualityRuleDraft<GlossaryEntry>;
 
-export type GlossaryDialogMode = "create" | "edit";
-
 export type GlossaryFilterScope = "all" | "src" | "dst" | "info";
 
 export type GlossaryFilterState = {

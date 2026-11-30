@@ -22,7 +22,6 @@ import { SettingCardRow } from "@frontend/widgets/setting-card-row/setting-card-
 const PROJECT_SOURCE_LANGUAGES = [ALL_LANGUAGE_CODE, ...SOURCE_LANGUAGE_CODES] as const;
 
 type ProjectLanguageDialogProps = {
-  title?: string | undefined;
   languages: ProjectLanguageSettings;
   disabled?: boolean;
   submitting?: boolean;
@@ -38,7 +37,6 @@ export function ProjectLanguageDialog(props: ProjectLanguageDialogProps): JSX.El
   return (
     <AppPageDialog
       open
-      title={props.title ?? t("project.language.title")}
       size="sm"
       onClose={props.on_close}
       submitting={props.submitting === true}

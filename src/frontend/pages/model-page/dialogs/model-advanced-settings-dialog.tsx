@@ -295,8 +295,7 @@ export function ModelAdvancedSettingsDialog(
   return (
     <AppPageDialog
       open={props.open}
-      title={t("model_page.action.advanced_settings")}
-      size="lg"
+      size="viewport"
       onClose={props.onClose}
       bodyClassName="overflow-hidden p-0"
     >

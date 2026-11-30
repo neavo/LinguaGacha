@@ -43,7 +43,6 @@ export function WorkbenchRenameDialog(props: WorkbenchRenameDialogProps): JSX.El
   return (
     <AppPageDialog
       open
-      title={title}
       size="sm"
       submitting={props.submitting}
       onClose={props.on_close}

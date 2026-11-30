@@ -177,7 +177,6 @@ export const en_us_agent_page = {
   },
   doing: { current: "Working on" },
   tool: {
-    details: "{tool} tool call details",
     input: "Input",
     output: "Output",
   },

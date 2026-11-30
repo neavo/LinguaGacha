@@ -13,7 +13,7 @@ import {
 } from "@frontend/widgets/interactions/keyboard-shortcuts";
 import { ShortcutKbd } from "@frontend/widgets/interactions/shortcut-kbd";
 
-type AppPageDialogSize = "sm" | "md" | "lg" | "xl" | "viewport";
+type AppPageDialogSize = "sm" | "md" | "lg" | "viewport";
 type AppPageDialogDismissBehavior = "default" | "escape-only";
 
 type AppPageDialogPrimaryAction = {
@@ -26,9 +26,8 @@ type AppPageDialogPrimaryAction = {
 
 type AppPageDialogProps = {
   open: boolean;
-  title: string;
   initialFocus?: RefObject<HTMLElement | null>;
-  size?: AppPageDialogSize;
+  size: AppPageDialogSize;
   onClose: () => void | Promise<void>;
   dismissBehavior?: AppPageDialogDismissBehavior; // `escape-only` 禁止点击遮罩关闭，保护编辑中的草稿
   submitting?: boolean; // 锁定关闭与主操作，并在主操作上显示进度
@@ -45,7 +44,6 @@ const SIZE_CLASS_NAME_BY_VALUE: Record<AppPageDialogSize, string> = {
   sm: "sm:max-w-[560px]",
   md: "sm:max-w-[720px]",
   lg: "h-[640px] sm:max-w-[960px]",
-  xl: "h-[640px] sm:max-w-[1120px]",
   viewport: "h-[80vh] w-[80vw]",
 };
 
@@ -54,7 +52,6 @@ const SIZE_CLASS_NAME_BY_VALUE: Record<AppPageDialogSize, string> = {
  */
 export function AppPageDialog(props: AppPageDialogProps): JSX.Element {
   const { t } = useI18n();
-  const size = props.size ?? "md";
   const submitting = props.submitting ?? false;
   const primary_action = props.primaryAction;
   const primary_enabled =
@@ -107,6 +104,7 @@ export function AppPageDialog(props: AppPageDialogProps): JSX.Element {
             props.initialFocus ?? (primary_action?.shortcut === "submit" ? popup_ref : undefined)
           }
           data-slot="dialog-content"
+          aria-label={primary_action?.label ?? close_label}
           onKeyDown={(event) => {
             if (
               primary_enabled &&
@@ -122,17 +120,10 @@ export function AppPageDialog(props: AppPageDialogProps): JSX.Element {
           }}
           className={cn(
             "fixed top-1/2 left-1/2 z-(--ui-layer-overlay) flex max-h-[calc(100vh-48px)] w-[calc(100vw-48px)] max-w-[calc(100vw-48px)] -translate-x-1/2 -translate-y-1/2 flex-col gap-0 overflow-hidden rounded-xl bg-popover p-0 text-sm text-foreground ring-1 ring-foreground/10 duration-100 outline-none data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95",
-            SIZE_CLASS_NAME_BY_VALUE[size],
+            SIZE_CLASS_NAME_BY_VALUE[props.size],
             props.contentClassName,
           )}
         >
-          <DialogPrimitive.Title
-            data-slot="dialog-title"
-            className="font-heading sr-only text-base leading-none font-medium"
-          >
-            {props.title}
-          </DialogPrimitive.Title>
-
           <div
             className={cn(
               "flex min-h-0 flex-1 flex-col overflow-auto px-6 py-6",

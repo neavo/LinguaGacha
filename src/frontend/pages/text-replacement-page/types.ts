@@ -6,8 +6,6 @@ export type TextReplacementEntryId = string;
 export type TextReplacementEntryDraft =
   import("@frontend/features/quality-rule-editor/use-quality-rule-editing").QualityRuleDraft<TextReplacementEntry>;
 
-export type TextReplacementDialogMode = "create" | "edit";
-
 export type TextReplacementFilterScope = "all" | "src" | "dst";
 
 export type TextReplacementFilterState = {

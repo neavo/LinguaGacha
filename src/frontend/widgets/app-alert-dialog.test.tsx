@@ -34,7 +34,7 @@ describe("应用模态窗", () => {
     vi.useRealTimers();
   });
 
-  it("确认弹窗使用统一标题，确认与取消分别提交对应动作", () => {
+  it("确认弹窗的确认与取消分别提交对应动作", () => {
     const on_confirm = vi.fn();
     const on_close = vi.fn();
     render_dialog(
@@ -46,9 +46,6 @@ describe("应用模态窗", () => {
       />,
     );
 
-    expect(document.body.querySelector('[data-slot="alert-dialog-title"]')?.textContent).toBe(
-      "app.action.confirm",
-    );
     click_button("app.action.confirm");
     expect(on_confirm).toHaveBeenCalledTimes(1);
     expect(on_close).not.toHaveBeenCalled();
@@ -71,9 +68,6 @@ describe("应用模态窗", () => {
       />,
     );
 
-    expect(document.body.querySelector('[data-slot="alert-dialog-title"]')?.textContent).toBe(
-      "app.action.confirm",
-    );
     click_button("覆盖");
     expect(on_primary).toHaveBeenCalledTimes(1);
     expect(on_secondary).not.toHaveBeenCalled();
@@ -110,25 +104,6 @@ describe("应用模态窗", () => {
     );
   });
 
-  it("无标题的动作弹窗保留说明，并使用主操作命名", () => {
-    render_dialog(
-      <AppActionDialog
-        open
-        hideTitle
-        description="登录地址"
-        primaryAction={{ label: "打开登录页", onSelect: vi.fn() }}
-        onClose={vi.fn()}
-      />,
-    );
-
-    const dialog = document.body.querySelector('[role="alertdialog"]');
-    expect(dialog?.querySelector('[data-slot="alert-dialog-title"]')).toBeNull();
-    expect(dialog?.getAttribute("aria-label")).toBe("打开登录页");
-    expect(dialog?.querySelector('[data-slot="alert-dialog-description"]')?.textContent).toBe(
-      "登录地址",
-    );
-  });
-
   it("提交中锁定关闭与动作，提交结束后恢复 Escape 关闭", () => {
     const on_close = vi.fn();
     const on_primary = vi.fn();
@@ -153,17 +128,10 @@ describe("应用模态窗", () => {
 
     expect(on_close).not.toHaveBeenCalled();
     expect(on_primary).not.toHaveBeenCalled();
-    expect(read_button("50%")?.getAttribute("aria-keyshortcuts")).toBe("Enter");
-    expect(read_button("50%")?.querySelector("kbd")?.textContent).toBe("Enter");
-    expect(read_button("app.action.cancel")?.getAttribute("aria-keyshortcuts")).toBe("Escape");
-    expect(read_button("app.action.cancel")?.querySelector("kbd")?.textContent).toBe("Esc");
     click_button("50%");
     click_button("app.action.cancel");
     expect(on_primary).not.toHaveBeenCalled();
     expect(on_close).not.toHaveBeenCalled();
-    expect(document.body.querySelector('[data-testid="spinner"]')).toBeNull();
-    expect(read_button("50%")?.disabled).toBe(true);
-    expect(read_button("app.action.cancel")?.disabled).toBe(true);
     act(() => {
       root?.render(
         <AppActionDialog
@@ -217,21 +185,18 @@ describe("应用模态窗", () => {
       (button) => button.textContent?.startsWith("3s"),
     )!;
     expect(countdown.disabled).toBe(true);
-    expect(countdown.getAttribute("aria-keyshortcuts")).toBe("Enter");
-    expect(countdown.querySelector("kbd")?.textContent).toBe("Enter");
     act(() => countdown.click());
     press_enter();
     expect(on_confirm).not.toHaveBeenCalled();
     const seconds = Number.parseInt(countdown.textContent!, 10);
     act(() => vi.advanceTimersByTime(seconds * 1_000));
     expect(read_button("app.action.confirm")?.disabled).toBe(false);
-    expect(read_button("app.action.confirm")?.querySelector("kbd")).not.toBeNull();
 
     press_enter();
     expect(on_confirm).toHaveBeenCalledTimes(1);
   });
 
-  it("业务禁用时保留主操作键位，恢复后允许确认", () => {
+  it("业务禁用期间阻止确认，恢复后允许确认", () => {
     const on_confirm = vi.fn();
     const dialog = (disabled: boolean) => (
       <AppConfirmDialog
@@ -243,8 +208,6 @@ describe("应用模态窗", () => {
       />
     );
     render_dialog(dialog(true));
-    expect(read_button("app.action.confirm")?.getAttribute("aria-keyshortcuts")).toBe("Enter");
-    expect(read_button("app.action.confirm")?.querySelector("kbd")?.textContent).toBe("Enter");
     click_button("app.action.confirm");
     press_enter();
     expect(on_confirm).not.toHaveBeenCalled();

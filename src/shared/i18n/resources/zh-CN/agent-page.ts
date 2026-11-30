@@ -164,7 +164,6 @@ export const zh_cn_agent_page = {
   status: { running: "正在处理", success: "已完成", error: "失败", stopped: "已停止" },
   doing: { current: "正在处理" },
   tool: {
-    details: "{tool} 工具调用详情",
     input: "输入",
     output: "输出",
   },

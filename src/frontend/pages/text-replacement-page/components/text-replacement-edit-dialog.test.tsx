@@ -31,7 +31,6 @@ describe("TextReplacementEditDialog", () => {
       root.render(
         <TextReplacementEditDialog
           open
-          mode="edit"
           entry={{ src: "hero", dst: "勇者", regex: false, case_sensitive: true }}
           saving={false}
           readonly={false}
@@ -68,7 +67,6 @@ describe("TextReplacementEditDialog", () => {
       root.render(
         <TextReplacementEditDialog
           open
-          mode="edit"
           entry={{ src: "hero", dst: "勇者", regex: false, case_sensitive: true }}
           saving={false}
           readonly={false}

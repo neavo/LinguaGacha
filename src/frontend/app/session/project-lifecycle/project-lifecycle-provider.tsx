@@ -220,7 +220,6 @@ function ProjectRenameDialog(props: {
   return (
     <AppPageDialog
       open
-      title={title}
       initialFocus={input_ref}
       size="sm"
       submitting={props.submitting}

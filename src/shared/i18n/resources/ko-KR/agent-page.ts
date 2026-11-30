@@ -172,7 +172,6 @@ export const ko_kr_agent_page = {
   status: { running: "처리 중", success: "완료", error: "실패", stopped: "중지됨" },
   doing: { current: "처리 중" },
   tool: {
-    details: "{tool} 도구 호출 상세 정보",
     input: "입력",
     output: "출력",
   },

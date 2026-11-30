@@ -28,7 +28,6 @@ export function AgentStarPrompt(): JSX.Element | null {
       </button>
       <AppActionDialog
         open={state === "open"}
-        hideTitle
         description={t("agent_page.star_prompt.description")}
         secondaryAction={{
           label: t("agent_page.star_prompt.never_remind"),

@@ -105,6 +105,7 @@ export function GameFontPage(): JSX.Element {
               variant="ghost"
               size="toolbar"
               disabled={!state.can_apply}
+              aria-busy={state.loading || undefined}
               onClick={state.request_apply}
             >
               {state.loading ? (

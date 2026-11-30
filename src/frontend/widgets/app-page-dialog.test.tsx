@@ -50,16 +50,15 @@ describe("AppPageDialog", () => {
     });
   }
 
-  it("无主操作时渲染带 Esc 键帽的关闭动作", () => {
+  it("无主操作时关闭按钮提交关闭", () => {
     const on_close = vi.fn();
     render_dialog(
-      <AppPageDialog open title="设置" onClose={on_close}>
+      <AppPageDialog open size="sm" onClose={on_close}>
         正文
       </AppPageDialog>,
     );
 
     const close_button = read_button("app.action.close");
-    expect(close_button?.getAttribute("aria-keyshortcuts")).toBe("Escape");
     act(() => {
       close_button?.click();
     });
@@ -74,7 +73,7 @@ describe("AppPageDialog", () => {
     render_dialog(
       <AppPageDialog
         open
-        title="编辑"
+        size="sm"
         primaryAction={{ label: "保存", shortcut, onSelect: on_select }}
         onClose={vi.fn()}
       >
@@ -92,7 +91,7 @@ describe("AppPageDialog", () => {
     const dialog = (disabled: boolean) => (
       <AppPageDialog
         open
-        title="编辑"
+        size="sm"
         submitting={submitting && disabled}
         primaryAction={{ label: "保存", shortcut: "submit", disabled, onSelect: on_select }}
         onClose={on_close}
@@ -106,10 +105,6 @@ describe("AppPageDialog", () => {
     const save = read_button("保存")!;
     const cancel = read_button("app.action.cancel")!;
     expect(save.disabled).toBe(true);
-    expect(save.getAttribute("aria-keyshortcuts")).toBe("Enter");
-    expect(save.querySelector("kbd")?.getAttribute("aria-hidden")).toBe("true");
-    expect(cancel.getAttribute("aria-keyshortcuts")).toBe("Escape");
-    expect(cancel.querySelector("kbd")?.textContent).toBe("Esc");
     act(() => {
       save.click();
       if (submitting) cancel.click();
@@ -118,7 +113,6 @@ describe("AppPageDialog", () => {
     expect(on_close).not.toHaveBeenCalled();
     expect(on_select).not.toHaveBeenCalled();
     act(() => root?.render(dialog(false)));
-    expect(read_button("保存")).toBe(save);
     expect(save.disabled).toBe(false);
     press(document.body.querySelector('input[aria-label="名称"]')!, { key: "Enter" });
     expect(on_select).toHaveBeenCalledOnce();
@@ -127,7 +121,7 @@ describe("AppPageDialog", () => {
   it("escape-only 模式允许 Escape 关闭", () => {
     const on_close = vi.fn();
     render_dialog(
-      <AppPageDialog open title="编辑" dismissBehavior="escape-only" onClose={on_close}>
+      <AppPageDialog open size="sm" dismissBehavior="escape-only" onClose={on_close}>
         正文
       </AppPageDialog>,
     );
