@@ -183,7 +183,6 @@ export class ProjectLifecycleService {
           record_source_paths(null, { paths: source_paths, locale }) ??
             project_knowledge_template(locale),
         );
-        writer.bump_section_revisions(project_path, ["knowledge"]);
         for (const file of parsed_draft.files) {
           writer.add_asset(
             project_path,

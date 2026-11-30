@@ -4,6 +4,7 @@ import { parse_app_version } from "./app-version";
 export type ProjectOpenRequest = {
   path: string;
   confirmed_target_app_version?: string; // 确认绑定具体版本，重试仍需重新检查工程。
+  discard_temporary_project_id?: string; // 前端确认该打开周期的未命名工程草稿为空。
 };
 
 export type ProjectVersionConfirmation = {

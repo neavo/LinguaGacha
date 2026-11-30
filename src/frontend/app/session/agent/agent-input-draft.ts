@@ -37,6 +37,12 @@ export class AgentInputDraft {
 
   /** 返回稳定快照，订阅者据引用变化更新界面。 */
   public readonly read = (): AgentDraft => this.value;
+
+  /** 上传中的附件占位也属于草稿。 */
+  public is_empty(): boolean {
+    return this.value.text.trim() === "" && this.value.attachments.length === 0;
+  }
+
   /** 组件卸载只移除监听，草稿继续拥有上传任务。 */
   public readonly subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener);

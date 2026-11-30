@@ -308,6 +308,85 @@ describe("GuiBackendBootstrap 集成", () => {
     }
   });
 
+  it("打开其他工程时仅回收已获授权、空闲且未写过的未命名工程", async () => {
+    using temp = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-temporary-cleanup-"));
+    const bootstrap = new GuiBackendBootstrap(create_options(temp.path));
+    try {
+      const { apiBaseUrl, backendServices: services } = await bootstrap.start();
+      const post = project_api(apiBaseUrl);
+      const saved_path = path.join(temp.path, "saved.lg");
+      const { data: saved } = await post("/api/session/project/create", {
+        path: saved_path,
+        source_paths: [],
+      });
+      const create_temporary = async () => {
+        const { data } = await post("/api/session/project/create-temporary", {});
+        return services.projects.require(data.project.projectId);
+      };
+      const open_saved = (discard_temporary_project_id?: string) =>
+        post("/api/session/project/open", { path: saved_path, discard_temporary_project_id });
+      const temporary = await create_temporary();
+      const workspace = path.join(
+        services.app.paths.get_agent_workspace_root_dir(),
+        temporary.agent!.get_snapshot().chatId,
+      );
+      expect(fs.existsSync(workspace)).toBe(true);
+
+      expect(await open_saved()).toMatchObject({ ok: true });
+      expect(fs.existsSync(temporary.path)).toBe(true);
+      expect(
+        await post("/api/session/project/open", {
+          path: temporary.path,
+          discard_temporary_project_id: temporary.id,
+        }),
+      ).toMatchObject({ ok: true });
+      expect(fs.existsSync(temporary.path)).toBe(true);
+
+      const lease = temporary.gate.begin_runtime("agent");
+      try {
+        expect(await open_saved(temporary.id)).toMatchObject({ ok: true });
+        expect(fs.existsSync(temporary.path)).toBe(true);
+      } finally {
+        temporary.gate.finish_runtime(lease);
+      }
+      await post("/api/session/project/close", { projectId: saved.project.projectId });
+
+      expect(await open_saved(temporary.id)).toMatchObject({
+        ok: true,
+        data: { project: { path: saved_path } },
+      });
+      expect(services.list_projects()).toMatchObject({
+        projects: [{ project: { path: saved_path } }],
+      });
+      expect(fs.existsSync(temporary.path)).toBe(false);
+      expect(fs.existsSync(workspace)).toBe(false);
+
+      const updated = await create_temporary();
+      expect(
+        await post("/api/project/settings/update", {
+          projectId: updated.id,
+          target_language: "EN",
+        }),
+      ).toMatchObject({ ok: true });
+
+      vi.spyOn(services.app.settings, "add_recent_project").mockImplementationOnce(() => {
+        throw new Error("Cannot add the recent project.");
+      });
+      expect(
+        await post("/api/session/project/save-temporary", {
+          projectId: updated.id,
+          path: path.join(temp.path, "promoted.lg"),
+        }),
+      ).toMatchObject({ ok: false });
+      const restored = services.projects.find(updated.path)!; // 转正失败后已重开，授权使用新周期。
+      expect(restored.id).not.toBe(updated.id);
+      expect(await open_saved(restored.id)).toMatchObject({ ok: true });
+      expect(fs.existsSync(updated.path)).toBe(true);
+    } finally {
+      await bootstrap.stop();
+    }
+  });
+
   it("已打开工程按预检、提交与重装阶段处理失败", async () => {
     using temp = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-rename-recovery-"));
     const bootstrap = new GuiBackendBootstrap(create_options(temp.path));
