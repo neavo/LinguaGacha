@@ -19,16 +19,20 @@ import (
 
 const (
 	appExecutableName                            = "app.exe"
+	resourcesDirName                             = "resources"
+	localesDirName                               = "locales"
 	maxProcessPathLength                         = 32768
 	invalidParameter               syscall.Errno = 87
 	processWait                                  = 5 * time.Second
+	sharingWait                                  = 10 * time.Second // 单次更新的文件占用等待预算。
 	pollInterval                                 = 250 * time.Millisecond
 	processQueryLimitedInformation               = 0x1000
 	sharingViolation               syscall.Errno = 32
 	lockViolation                  syscall.Errno = 33
 )
 
-var sharingWait = 10 * time.Second // 文件或目录短暂占用共用等待预算；测试可缩短。
+// 发行包独占的只读快照目录，更新时整体删除并从更新包重建。
+var releaseSnapshotDirs = [...]string{resourcesDirName, localesDirName}
 
 // 安装目录同时确定进程清理目标和文件覆盖位置。
 type berserkerPlan struct {
@@ -76,8 +80,7 @@ func runBerserker(args []string, stdin io.Reader, output io.Writer, start func(s
 		return fail(fmt.Errorf("无法打开更新包\nCannot open update package: %w", err), false)
 	}
 	defer reader.Close()
-	files, err := orderedFiles(reader.File, plan)
-	if err != nil {
+	if err := prepareArchiveFiles(reader.File, plan); err != nil {
 		return fail(err, false)
 	}
 	if err := stopAppProcesses(plan.appPath, output, logFile); err != nil {
@@ -89,16 +92,10 @@ func runBerserker(args []string, stdin io.Reader, output io.Writer, start func(s
 	if err := probeAppWritable(plan.appPath, &budget, output); err != nil {
 		return fail(fmt.Errorf("主程序仍被占用\nThe application is still in use: %w", err), false)
 	}
-	resourcesDir := filepath.Join(plan.targetDir, "resources")
-	if _, err := os.Stat(resourcesDir); err == nil {
-		changed = true // RemoveAll 可能删除一部分后失败，进入此阶段即需要修复提示。
-		if err := budget.run(func() error { return os.RemoveAll(resourcesDir) }, output); err != nil {
-			return fail(fmt.Errorf("无法替换资源目录\nCannot replace resources directory: %w", err), changed)
-		}
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return fail(fmt.Errorf("无法检查资源目录\nCannot inspect resources directory: %w", err), false)
+	if err := removeReleaseSnapshotDirs(plan.targetDir, &budget, output, &changed); err != nil {
+		return fail(err, changed)
 	}
-	for _, file := range files {
+	for _, file := range reader.File {
 		destination := filepath.Join(plan.targetDir, file.Name) // 全部路径已在覆盖前校验。
 		if file.FileInfo().IsDir() {
 			err = os.MkdirAll(destination, 0o755)
@@ -142,33 +139,42 @@ func parseBerserkerPlan(args []string) (berserkerPlan, error) {
 	return plan, nil
 }
 
-// 校验发行包恒定入口后把 app.exe 提到最前，避免其它文件先被覆盖。
-func orderedFiles(files []*zip.File, plan berserkerPlan) ([]*zip.File, error) {
+// 校验所有条目的路径与发行包必需文件，再原地将 app.exe 移到最前，其余条目保持原序。
+func prepareArchiveFiles(files []*zip.File, plan berserkerPlan) error {
+	resourcesAsar := filepath.Join(plan.targetDir, resourcesDirName, "app.asar")
+	localesDir := filepath.Join(plan.targetDir, localesDirName)
 	appIndex := -1
-	hasResources := false
+	hasResources, hasLocales := false, false
 	for index, file := range files {
 		destination, err := resolveArchiveDestination(plan.targetDir, file.Name)
 		if err != nil {
-			return nil, err
+			return err
 		}
-		if !file.FileInfo().IsDir() && strings.EqualFold(destination, plan.appPath) {
+		if !file.Mode().IsRegular() {
+			continue
+		}
+		switch {
+		case strings.EqualFold(destination, plan.appPath):
 			appIndex = index
-		}
-		if !file.FileInfo().IsDir() && strings.EqualFold(destination, filepath.Join(plan.targetDir, "resources", "app.asar")) {
+		case strings.EqualFold(destination, resourcesAsar):
 			hasResources = true
+		case strings.EqualFold(filepath.Dir(destination), localesDir) && strings.EqualFold(filepath.Ext(destination), ".pak"):
+			hasLocales = true
 		}
 	}
 	if appIndex < 0 {
-		return nil, errors.New("更新包缺少 app.exe\nUpdate package is missing app.exe")
+		return errors.New("更新包缺少 app.exe\nUpdate package is missing app.exe")
 	}
 	if !hasResources {
-		return nil, errors.New("更新包缺少 resources/app.asar\nUpdate package is missing resources/app.asar")
+		return errors.New("更新包缺少 resources/app.asar\nUpdate package is missing resources/app.asar")
 	}
-	ordered := make([]*zip.File, 0, len(files))
-	ordered = append(ordered, files[appIndex])
-	ordered = append(ordered, files[:appIndex]...)
-	ordered = append(ordered, files[appIndex+1:]...)
-	return ordered, nil
+	if !hasLocales {
+		return errors.New("更新包缺少语言资源 locales/*.pak\nUpdate package is missing locales/*.pak")
+	}
+	app := files[appIndex]
+	copy(files[1:appIndex+1], files[:appIndex])
+	files[0] = app
+	return nil
 }
 
 // `filepath.IsLocal` 统一校验 Windows 路径，目录根本身不能作为文件条目。
@@ -218,7 +224,7 @@ func isRetryableFileError(err error) bool {
 		errors.Is(err, syscall.ERROR_DIR_NOT_EMPTY)
 }
 
-// 先确认主程序可写再删除资源；半损坏安装缺少 app.exe 时允许修复继续。
+// 先确认主程序可写再删除发行快照目录；半损坏安装缺少 app.exe 时允许修复继续。
 func probeAppWritable(appPath string, budget *retryBudget, output io.Writer) error {
 	return budget.run(func() error {
 		file, err := os.OpenFile(appPath, os.O_WRONLY, 0)
@@ -230,6 +236,23 @@ func probeAppWritable(appPath string, budget *retryBudget, output io.Writer) err
 		}
 		return file.Close()
 	}, output)
+}
+
+// 删除前区分不存在的快照目录和可能只删掉一部分的快照目录，以便准确提示恢复。
+func removeReleaseSnapshotDirs(targetDir string, budget *retryBudget, output io.Writer, changed *bool) error {
+	for _, name := range releaseSnapshotDirs {
+		dir := filepath.Join(targetDir, name)
+		if _, err := os.Stat(dir); errors.Is(err, os.ErrNotExist) {
+			continue
+		} else if err != nil {
+			return fmt.Errorf("无法检查 %s 目录\nCannot inspect %s directory: %w", name, name, err)
+		}
+		*changed = true // RemoveAll 可能删除一部分后失败，进入此阶段即需要修复提示。
+		if err := budget.run(func() error { return os.RemoveAll(dir) }, output); err != nil {
+			return fmt.Errorf("无法替换 %s 目录\nCannot replace %s directory: %w", name, name, err)
+		}
+	}
+	return nil
 }
 
 // 成功打开目标即视为已改动；写入和关闭错误共同决定该文件是否成功。
@@ -393,7 +416,7 @@ func stopAppProcesses(appPath string, output, diagnostics io.Writer) error {
 			}
 		}
 	}
-	done, err = waitCountdown(output, processWait, fmt.Sprintf("正在清理残留进程，剩余 %d 秒 …", remainingSeconds(processWait)), fmt.Sprintf("Stopping remaining processes: %ds remaining …", remainingSeconds(processWait)), ready)
+	done, err = waitCountdown(output, processWait, "正在清理残留进程 …", "Stopping remaining processes …", ready)
 	if err != nil {
 		return err
 	}
