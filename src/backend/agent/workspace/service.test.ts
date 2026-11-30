@@ -1516,8 +1516,9 @@ describe("AgentWorkspaceService", () => {
     expect(fs.readdirSync(fixture.workspace_root)).toEqual(environment_files);
   });
 
-  it("条目修订变化时刷新快照并清空旧变更清单", async () => {
+  it("低修订分区变化时刷新快照并清空旧变更清单", async () => {
     const fixture = await create_fixture(temp_dir);
+    fixture.revisions.quality = 3; // 条目更新后最大修订值仍相同。
     await run_workspace(fixture);
     const change_file = path.join(
       fixture.active_path(),

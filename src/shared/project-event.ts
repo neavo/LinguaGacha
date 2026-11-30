@@ -17,6 +17,16 @@ export type ProjectDataSection = (typeof PROJECT_DATA_SECTIONS)[number];
 // section revision 只回填本次更新 section。
 export type ProjectDataSectionRevisions = Partial<Record<ProjectDataSection, number>>;
 
+/** 逐分区比较，低修订分区的写入可能不会改变最大值。 */
+export function is_same_section_revisions(
+  current: ProjectDataSectionRevisions,
+  expected: ProjectDataSectionRevisions,
+): boolean {
+  return PROJECT_DATA_SECTIONS.every(
+    (section) => (current[section] ?? 0) === (expected[section] ?? 0),
+  );
+}
+
 /** 事务确定统计文本影响，前后端消费同一失效范围。 */
 export type QualityStatisticsTextChangeScope = "none" | "post_replacement" | "all";
 

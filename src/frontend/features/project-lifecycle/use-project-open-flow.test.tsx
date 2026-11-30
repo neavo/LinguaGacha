@@ -5,7 +5,8 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { DesktopApiError } from "@frontend/app/desktop/desktop-api";
 import { LocaleProvider } from "@frontend/app/locale/locale-provider";
-import type { RunProjectLoad } from "./use-project-load";
+import { ProjectStore } from "@frontend/app/state/project-store-registry";
+import type { ProjectLoadPayload, RunProjectLoad } from "./use-project-load";
 import { useProjectOpenFlow } from "./use-project-open-flow";
 
 const mocks = vi.hoisted(() => ({
@@ -16,6 +17,8 @@ const mocks = vi.hoisted(() => ({
   state: {
     settings_snapshot: { project_save_mode: "MANUAL", project_fixed_path: "" },
     refresh_settings: vi.fn(),
+    open_projects: [] as ProjectStore[],
+    refresh_projects: vi.fn<() => Promise<readonly ProjectStore[]>>(async () => []),
   },
 }));
 vi.mock("@frontend/app/desktop/desktop-api", async (original) => ({
@@ -29,10 +32,25 @@ vi.mock("@frontend/app/feedback/desktop-toast", () => ({
 
 let root: Root | null;
 let desktop_descriptor: PropertyDescriptor | undefined;
+
+/** 用真实 Store 承载工程回执和 Agent 草稿。 */
+function create_project_store(project: ProjectLoadPayload["project"], temporary = false) {
+  return new ProjectStore({
+    ...project,
+    name: project.path,
+    temporary,
+    loaded: true,
+    file_count: 0,
+    quality_rule_counts: { glossary: 0, text_preserve: 0, pre_replacement: 0, post_replacement: 0 },
+    settings: null,
+  });
+}
+
 /** 执行请求并记录交给公共加载流程的工程回执。 */
 const run_project_load: RunProjectLoad = async ({ request }) => {
-  mocks.loaded((await request()).project);
-  return null;
+  const { project } = await request();
+  mocks.loaded(project);
+  return create_project_store(project);
 };
 
 let flow: ReturnType<typeof useProjectOpenFlow>;
@@ -46,6 +64,7 @@ function Probe() {
 beforeEach(async () => {
   vi.clearAllMocks();
   mocks.state.settings_snapshot = { project_save_mode: "MANUAL", project_fixed_path: "" };
+  mocks.state.open_projects = [];
   desktop_descriptor = Object.getOwnPropertyDescriptor(window, "desktopApp");
   mocks.pick.mockReset().mockResolvedValue({ canceled: false, paths: ["E:/picked.lg"] });
   Object.defineProperty(window, "desktopApp", {
@@ -74,7 +93,6 @@ afterEach(async () => {
 it.each([
   ["FIXED", "E:/projects"],
   ["MANUAL", undefined],
-  ["SOURCE", undefined],
 ] as const)("保存模式 %s 决定打开工程的起始目录", async (mode, expected) => {
   mocks.state.settings_snapshot.project_save_mode = mode;
   mocks.state.settings_snapshot.project_fixed_path = "E:/projects";
@@ -124,7 +142,7 @@ it("最近工程缺失确认移除，移除失败保留恢复入口", async () =
   expect(flow.missing_recent_project).toBeNull();
 });
 
-it("普通打开失败反馈错误并允许重试", async () => {
+it("普通打开失败显示加载错误", async () => {
   const error = new DesktopApiError({ code: "project.not_found" });
   mocks.api.mockRejectedValueOnce(error);
   await act(async () => {
@@ -132,20 +150,55 @@ it("普通打开失败反馈错误并允许重试", async () => {
   });
   expect(flow.missing_recent_project).toBeNull();
   expect(mocks.error).toHaveBeenCalledWith(expect.any(String), error);
-  await act(async () => {
-    await flow.open_project("picked.lg");
-  });
 });
 
-it("打开成功将工程回执交给加载流程", async () => {
+it("草稿为空时授权回收，登记目标后等待列表刷新", async () => {
+  const temporary = create_project_store(
+    {
+      projectId: "temporary",
+      path: "E:/userdata/temp/project.lg",
+    },
+    true,
+  );
+  mocks.state.open_projects.push(temporary);
+  const draft = temporary.agentChat.get_input().draft;
+  for (const value of [
+    { text: "草稿", attachments: [] },
+    {
+      text: "",
+      attachments: [
+        { kind: "upload", id: "pending", name: "image.png", size: 1, status: "uploading" },
+      ],
+    },
+  ] as const) {
+    draft.write(value);
+    await act(async () => flow.open_project("saved.lg"));
+    expect(mocks.api).toHaveBeenLastCalledWith("/api/session/project/open", { path: "saved.lg" });
+  }
+  expect(mocks.state.refresh_projects).not.toHaveBeenCalled();
+
+  draft.write({ text: "  ", attachments: [] });
   const project = { projectId: "opened", path: "E:/resolved.lg" };
-  mocks.api.mockResolvedValueOnce({
-    project,
-  });
+  const refresh = Promise.withResolvers<readonly ProjectStore[]>();
+  mocks.api.mockResolvedValueOnce({ project });
+  mocks.loaded.mockClear();
+  mocks.state.refresh_projects.mockReturnValueOnce(refresh.promise);
+  const settled = vi.fn();
+  let opening!: Promise<void>;
   await act(async () => {
-    await flow.open_project("E:/renamed.lg");
+    opening = flow.open_project("saved.lg").then(settled);
+  });
+  expect(mocks.api).toHaveBeenLastCalledWith("/api/session/project/open", {
+    path: "saved.lg",
+    discard_temporary_project_id: temporary.snapshot.projectId,
   });
   expect(mocks.loaded).toHaveBeenCalledWith(project);
+  expect(mocks.loaded).toHaveBeenCalledBefore(mocks.state.refresh_projects);
+  expect(settled).not.toHaveBeenCalled();
+  await act(async () => {
+    refresh.resolve([]);
+    await opening;
+  });
 });
 
 it("文件窗口选中即打开工程", async () => {

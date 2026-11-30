@@ -46,7 +46,7 @@ import { type ProjectLanguageSettings } from "../../../domain/project-settings";
 import * as AppErrors from "../../../shared/error";
 import type { AgentPendingWriteSummary, AgentWorkspaceLinkResult } from "../../../shared/agent";
 import {
-  PROJECT_DATA_SECTIONS,
+  is_same_section_revisions,
   type ProjectDataSectionRevisions,
 } from "../../../shared/project-event";
 import { PROOFREADING_WARNING_CODES } from "../../../shared/proofreading/proofreading-types";
@@ -966,10 +966,7 @@ export class AgentWorkspaceService {
 
   /** 工程修订涵盖设置变更，异步准备后按修订验收整份快照。 */
   private is_snapshot_fresh(active: ActiveAgentWorkspace): boolean {
-    const revisions = this.options.cache.readSectionRevisions();
-    return PROJECT_DATA_SECTIONS.every(
-      (section) => (revisions[section] ?? 0) === (active.revisions[section] ?? 0),
-    );
+    return is_same_section_revisions(this.options.cache.readSectionRevisions(), active.revisions);
   }
 
   /** apply 仍要求已有脚本准备出的活动快照。 */

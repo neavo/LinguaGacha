@@ -297,15 +297,13 @@ export class AgentChatStore {
 
   /** 草稿和待发队列也是重置可清理的内容。 */
   public readonly can_reset = (): boolean => {
-    const draft = this.draft.read();
     return (
       this.controls.transport === "ready" &&
       this.controls.state === "idle" &&
       this.controls.command === null &&
       (this.get_timeline().entryIds.length > 0 ||
         this.queue.inputQueue.items.length > 0 ||
-        draft.text.trim() !== "" ||
-        draft.attachments.length > 0)
+        !this.draft.is_empty())
     );
   };
 
