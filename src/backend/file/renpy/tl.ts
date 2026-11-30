@@ -104,26 +104,34 @@ function collect(candidates: Candidates, key: string, candidate: Candidate) {
   candidates.set(key, group);
 }
 
-/** 引擎不允许同键多译。冲突时按最高频译文保底写入，同时完整记入冲突报告供复核。 */
+/** 引擎不允许同键多译。主来源按最高频保底写入，存在异译时（含次来源）完整记入冲突报告供复核。 */
 function select(
-  group: Map<string, Candidate>,
+  primary: Map<string, Candidate>,
   key: string,
   kind: Conflict["kind"],
   conflicts: Conflict[],
+  secondary?: Map<string, Candidate>,
 ): Candidate {
-  if (group.size === 1) return group.values().next().value!;
-  const ranked = [...group.values()].sort((a, b) => b.locations.length - a.locations.length);
-  const selected = ranked[0]!;
-  conflicts.push({
-    kind,
-    key,
-    selected: selected.dst,
-    candidates: ranked.map(({ dst, locations }) => ({
-      dst,
-      count: locations.length,
-      locations: locations.map(({ file, line }) => ({ file, line })),
-    })),
-  });
+  const selected = [...primary.values()].sort(
+    (a, b) => b.locations.length - a.locations.length,
+  )[0]!;
+  const merged = new Map<string, Location[]>();
+  for (const group of secondary ? [primary, secondary] : [primary])
+    for (const { dst, locations } of group.values()) {
+      const list = merged.get(dst) ?? [];
+      list.push(...locations);
+      merged.set(dst, list);
+    }
+  if (merged.size > 1) {
+    const candidates = [...merged.entries()]
+      .sort((a, b) => b[1].length - a[1].length)
+      .map(([dst, locations]) => ({
+        dst,
+        count: locations.length,
+        locations: locations.map(({ file, line }) => ({ file, line })),
+      }));
+    conflicts.push({ kind, key, selected: selected.dst, candidates });
+  }
   return selected;
 }
 
@@ -206,23 +214,24 @@ async function index_script(member: RenpyMember, language: string, signal: Abort
 
 /** 由已缓存的 Python 语法事实提取调用/赋值模式与原生不命中标记，不重复解析源码。 */
 function constant_hint(constant: PythonConstant, target: string, field: string): CodeHint {
-  let pattern: string;
+  let base: string;
   if (constant.call) {
-    if (constant.percent_format) pattern = `call:${constant.call}(%)`;
-    else if (constant.argument?.kind === "keyword")
-      pattern = `call:${constant.call}(${constant.argument.name}=)`;
-    else pattern = `call:${constant.call}`;
+    base =
+      constant.argument?.kind === "keyword"
+        ? `call:${constant.call}(${constant.argument.name}=)`
+        : `call:${constant.call}`;
   } else if (constant.assignment) {
-    pattern = `assign:${constant.assignment}`;
+    base = `assign:${constant.assignment}`;
   } else if (target) {
-    pattern = `define:${target}`;
+    base = `define:${target}`;
   } else if (field === "positional.0" || field.startsWith("keyword.")) {
-    pattern = `screen:${field.split(".")[0]}`;
-  } else if (constant.percent_format) {
-    pattern = "expr:percent";
+    base = `screen:${field.split(".")[0]}`;
   } else {
-    pattern = `expr:${field || "code"}`;
+    base = `expr:${field || "code"}`;
   }
+  // 参与 `%` 格式化或 `+` 等二元运算的片段会在进入显示端前被加工，显式标注后缀避免误判为原样直通。
+  const modifiers = [...(constant.percent_format ? ["%"] : []), ...(constant.dynamic ? ["+"] : [])];
+  const pattern = modifiers.length ? `${base}(${modifiers.join(", ")})` : base;
   const bypassed_display =
     constant.percent_format ||
     constant.call === "add_history" ||
@@ -476,11 +485,18 @@ export async function export_renpy_tl(
   const strings_script = [RENPY_GENERATED_MARKER];
   let string_entries = 0;
   let code_string_entries = 0;
-  // 标准来源（menu / display / paragraph / string / common / renpy.say）同键优先于静态 code。
+  // 标准来源（menu / display / paragraph / string / common / renpy.say）同键优先于静态 code；跨来源异译仍记入冲突报告。
   const all_string_keys = [...new Set([...strings.keys(), ...code_strings.keys()])].sort();
   for (const old of all_string_keys) {
     const standard = strings.get(old);
-    const selected = select(standard ?? code_strings.get(old)!, old, "string", conflicts);
+    const code = code_strings.get(old);
+    const selected = select(
+      standard ?? code!,
+      old,
+      "string",
+      conflicts,
+      standard ? code : undefined,
+    );
     if (!standard) code_string_entries++;
     if (string_entries++ === 0) strings_script.push("", `translate ${language} strings:`);
     strings_script.push("", renpy_string_entry(old, selected.dst));

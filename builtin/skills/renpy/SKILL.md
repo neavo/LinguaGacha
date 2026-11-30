@@ -53,7 +53,7 @@ JSON 等外部数据文件不在原稿中；含待译文本的按 `generic-packa
 |位置|判定|
 |---|---|
 |`_`、`__`、`___` 的第 1 个参数|`display`|
-|`Character`、`Text`、`Notify`、`Confirm`、`renpy.notify`、`renpy.input` 的第 1 个参数，或对应的 `name=`、`text=`、`message=`、`prompt=`|`display`|
+|`Character`、`Text`、`Notify`、`Confirm`、`renpy.notify`、`renpy.input`、`ui.text`、`ui.textbutton`、`ui.label` 的第 1 个参数，或对应的 `name=`、`text=`、`message=`、`prompt=`、`label=`|`display`|
 |任意调用的 `what=`、`tooltip=`、`alt=`、`prompt=`（如 `narrator.add_history(what="…")`）|`display`|
 |`define config.name`、`config.window_title`、`gui.about` 的整个值|`display`|
 |界面 `text`、`textbutton`、`label` 的第 1 个位置参数，以及任意控件的 `text`、`tooltip`、`alt` 属性|`display`|
@@ -133,7 +133,7 @@ Ren’Py 支持两种离线单语导出方式：
 |导出方式|调用参数|安装前提|特点|
 |---|---|---|---|
 |覆盖游戏文件（默认）|`generateFiles()`|已准备的游戏目录（归档已解开、源码已移出）|直接改写编译脚本，完整覆盖全部已提交译文（含 `code` 与 `source`）|
-|独立 `tl` 语言包|`generateFiles({ renpy: { mode: "tl" } })`|原版游戏根目录（免解包，合并进 `game/`，即装即卸）|生成明文 UTF-8 标准 `tl` 基线；绕过标准字符串表的 Python 动态文本由 Agent 结合原稿接线补全|
+|独立 `tl` 语言包|`generateFiles({ renpy: { mode: "tl" } })`|原版游戏根目录（免解包，合并进 `game/`，即装即卸）|生成明文 UTF-8 标准 `tl` 基线；绕过标准字符串表的动态文本由 Agent 结合原稿定点接线，无法低成本可靠接通的长尾动态源码保留原文并如实披露|
 
 ## 1. 确定导出参数
 
