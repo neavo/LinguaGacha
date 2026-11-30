@@ -172,8 +172,8 @@ export class AgentWorkspaceService {
     return [
       ...this.options.cache.files.readFileEntries().map((file): AgentFileCandidate => ({
         kind: "workspace",
-        path: file.rel_path,
-        count: counts.get(file.rel_path) ?? 0,
+        path: file.file_path,
+        count: counts.get(file.file_path) ?? 0,
       })),
       ...(this.upload_store?.list() ?? []).map((file): AgentFileCandidate => ({
         kind: "upload",
@@ -198,7 +198,10 @@ export class AgentWorkspaceService {
       database: Pick<ProjectDatabase, "read_asset_content" | "read_knowledge">;
       knowledge: Pick<ProjectKnowledgeService, "read">; // 投影与知识页共用补位模板
       runtimeGate: Pick<ProjectOperationGate, "run_agent_project_write">;
-      files: Pick<ProjectContentService, "inspect_sources" | "apply_file_changes">;
+      files: Pick<
+        ProjectContentService,
+        "inspect_sources" | "inspect_file_create" | "apply_file_changes"
+      >;
       writeStore: Pick<ProjectWriteStore, "apply_agent_workspace_changes">;
       logManager: Pick<LogWriter, "warning" | "scope">;
       run: AgentWorkspaceRunPort;
@@ -471,7 +474,7 @@ export class AgentWorkspaceService {
     const baseline = { revisions, language };
     const current_items = this.options.cache.items.readItems();
     const snapshot_files = this.options.cache.files.readFileEntries().map((entry) => ({
-      file_path: entry.rel_path,
+      file_path: entry.file_path,
       file_type: entry.file_type,
     }));
     const file_order = new Map(snapshot_files.map((file, i) => [file.file_path, i]));
@@ -612,7 +615,7 @@ export class AgentWorkspaceService {
           filesRevision: snapshot.revisions.files ?? 0,
           files: this.options.cache.files
             .readFileEntries()
-            .map((entry) => ({ file_path: entry.rel_path, file_type: entry.file_type })),
+            .map((entry) => ({ file_path: entry.file_path, file_type: entry.file_type })),
         });
         // 脚本可能删除运行目录和变更目录。每次执行前补齐目录，保留已有提交意图。
         const directories = new Set([
@@ -862,11 +865,12 @@ export class AgentWorkspaceService {
       parsed,
       current: this.options.cache.files
         .readFileEntries()
-        .map((file) => ({ path: file.rel_path, file_type: file.file_type })),
+        .map((file) => ({ path: file.file_path, file_type: file.file_type })),
       stale:
         (active.revisions.files ?? 0) !== (this.options.cache.readSectionRevisions().files ?? 0),
       resolve: (source) => this.resolve_source_path(source),
       inspect: this.options.files.inspect_sources.bind(this.options.files),
+      inspect_create: this.options.files.inspect_file_create.bind(this.options.files),
     });
     // 拒绝回执保留来源准备产生的目录变化。
     const reject = async (

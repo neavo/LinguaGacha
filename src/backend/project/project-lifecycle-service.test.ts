@@ -458,12 +458,12 @@ describe("ProjectLifecycleService", () => {
       });
 
       expect(await database.get_all_asset_records(project_path)).toEqual([
-        { path: path.join("source", "script.txt"), sort_order: 0, file_type: "TXT" },
+        { path: "source/script.txt", sort_order: 0, file_type: "TXT" },
       ]);
       expect(await database.get_all_items(project_path)).toMatchObject([
         {
           id: 1,
-          file_path: path.join("source", "script.txt"),
+          file_path: "source/script.txt",
           src: "こんにちは",
           status: "NONE",
         },
@@ -697,10 +697,10 @@ describe("ProjectLifecycleService", () => {
 
       expect(await database.get_all_asset_records(project_path)).toEqual([
         ...(kind === "json"
-          ? [{ path: path.join("source", "broken.json"), sort_order: 0, file_type: "NONE" }]
+          ? [{ path: "source/broken.json", sort_order: 0, file_type: "NONE" }]
           : []),
         {
-          path: path.join("source", "script.txt"),
+          path: "source/script.txt",
           sort_order: kind === "json" ? 1 : 0,
           file_type: "TXT",
         },
@@ -729,6 +729,20 @@ describe("ProjectLifecycleService", () => {
     const log_manager = create_log_manager();
     const service = create_service({ app_root, database, log_manager });
     try {
+      const readme = write_file(path.join(app_root, "other", "game", "readme.txt"), "说明");
+      const on_game_sources_detected = vi.fn();
+      await expect(
+        service.create_project_commit(
+          { path: project_path, source_paths: [game, path.dirname(readme)] },
+          signal,
+          on_game_sources_detected,
+        ),
+      ).rejects.toMatchObject({
+        code: "request.validation_failed",
+        public_details: { conflicts: [{ conflict: "game", files: [game, readme] }] },
+      });
+      expect(on_game_sources_detected).not.toHaveBeenCalled();
+      expect(fs.existsSync(project_path)).toBe(false);
       const result = await service.create_project_commit(
         {
           source_paths: [game],
@@ -751,7 +765,7 @@ describe("ProjectLifecycleService", () => {
           context: {
             warning: expect.objectContaining({
               code: "script_syntax_error",
-              rel_path: "game.rpgmaker",
+              file_path: "game.rpgmaker",
               internal_file_path: "js/plugins/bad.js",
             }),
           },
@@ -822,9 +836,9 @@ describe("ProjectLifecycleService", () => {
       expect(records).toHaveLength(2);
       const files = records.map((record) => ({
         source_path: record.file_type === "RPGMAKER_MV_MZ" ? game : broken,
-        target_rel_path: record.path,
+        file_path: record.path,
       }));
-      const broken_path = files.find((file) => file.source_path === broken)!.target_rel_path;
+      const broken_path = files.find((file) => file.source_path === broken)!.file_path;
       await lifecycle.create_project_commit({ path: imported, source_paths: [] }, signal);
       expect(await database.get_all_asset_records(imported)).toEqual([]);
       const request = { files, conflict_action: "replace" };
@@ -854,7 +868,7 @@ describe("ProjectLifecycleService", () => {
           });
         else if (operation === "files")
           await content.reset_files({
-            rel_paths: records.map((record) => record.path),
+            file_paths: records.map((record) => record.path),
             expected_section_revisions: { files: 2, items: 2 },
           });
         else await content.reset_translation({ mode: "all" });
@@ -900,9 +914,7 @@ describe("ProjectLifecycleService", () => {
       ).resolves.toMatchObject({ source_operation: { saved_assets: 1, directory_changes: [] } });
 
       expect(
-        (
-          await database.read_asset_content(project_path, path.join("source", "broken.json"))
-        )?.toString(),
+        (await database.read_asset_content(project_path, "source/broken.json"))?.toString(),
       ).toBe("{");
       expect(log_manager.record).toHaveBeenCalledWith(
         expect.objectContaining({ level: "warning", source: "project-lifecycle" }),

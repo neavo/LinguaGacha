@@ -34,8 +34,8 @@ it("工作台同步读取提交缓存，文本提交及空文件删除与修订�
       projectPath: project,
       snapshot: {
         entries: [
-          { rel_path: "empty.txt", progress: { total_items: 0 } },
-          { rel_path: "script.txt" },
+          { file_path: "empty.txt", progress: { total_items: 0 } },
+          { file_path: "script.txt" },
         ],
       },
     });
@@ -74,7 +74,7 @@ it("工作台同步读取提交缓存，文本提交及空文件删除与修订�
     });
     expect(service.read()).toMatchObject({
       sectionRevisions: { files: 1, items: 2 },
-      snapshot: { entries: [{ rel_path: "script.txt", progress: { completed_count: 1 } }] },
+      snapshot: { entries: [{ file_path: "script.txt", progress: { completed_count: 1 } }] },
     });
   } finally {
     await database.close();
@@ -118,8 +118,8 @@ describe("ProjectSummaryService", () => {
     expect(result).toMatchObject({
       snapshot: {
         entries: [
-          { rel_path: "b.txt", sort_index: 0, progress: { total_items: 1 } },
-          { rel_path: "a.txt", sort_index: 1, progress: { total_items: 1 } },
+          { file_path: "b.txt", sort_index: 0, progress: { total_items: 1 } },
+          { file_path: "a.txt", sort_index: 1, progress: { total_items: 1 } },
         ],
       },
     });

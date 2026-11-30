@@ -32,7 +32,7 @@ it.each(["script", "unselected"])("Ren’Py %s 读取失败按真实依赖保留
   );
   const entry = (await service.collect_source_file_entries([root]))[0]!;
   const original = await service.prepare_source(entry);
-  const original_parsed = await service.parse_asset(entry.rel_path, original.content, "RENPY");
+  const original_parsed = await service.parse_asset(entry.file_path, original.content, "RENPY");
   // 首次导入直接交付联合分析结果，与离线解析同一份固化原稿的结果一致。
   expect(original.read).toEqual({ ok: true, result: original_parsed });
   const display = original_parsed.items.find(
@@ -52,19 +52,19 @@ it.each(["script", "unselected"])("Ren’Py %s 读取失败按真实依赖保留
     );
   else expect(prepared.diagnostics).toEqual([]);
   fs.renameSync(root, path.join(temp.path, "offline"));
-  const { input } = read_game_container(prepared.content, entry.rel_path, true);
+  const { input } = read_game_container(prepared.content, entry.file_path, true);
   const metadata = read_renpy_format_metadata(input.get(GAME_METADATA_MEMBER)!.contentSync());
-  const parsed = await service.parse_asset(entry.rel_path, prepared.content, "RENPY");
+  const parsed = await service.parse_asset(entry.file_path, prepared.content, "RENPY");
   expect(prepared.read).toEqual({ ok: true, result: parsed });
   expect(parsed.items.some((item) => read_renpy_metadata(item.extra_field).usage === "say")).toBe(
     failure !== "script",
   );
   expect(metadata.old_substitutions).toBe(true);
   const output = path.join(temp.path, "out");
-  const game_output = path.join(output, entry.rel_path.replace(/\.renpy$/u, ""));
+  const game_output = path.join(output, entry.file_path.replace(/\.renpy$/u, ""));
   const context = {
     paths: { translated_path: output, bilingual_path: output },
-    source_files: [{ path: entry.rel_path, file_type: "RENPY" }],
+    source_files: [{ path: entry.file_path, file_type: "RENPY" }],
     asset_reader: () => Buffer.from(prepared.content),
   };
   const write = service.write_items([{ ...display, status: "PROCESSED", dst: "译文" }], context);
@@ -225,76 +225,6 @@ describe("FileFormatService", () => {
     expect(write).not.toHaveBeenCalled();
   });
 
-  it("默认避让同名资产，工作台显式替换，点号目录在末尾添加数字", () => {
-    const service = create_service();
-    const entries = [{ source_path: "a", rel_path: "a.txt", file_type: "TXT" }];
-    const existing = [{ path: "a.txt", file_type: "TXT" }];
-    expect(service.assign_source_file_paths(entries, existing)[0]?.rel_path).toBe("a_2.txt");
-    expect(service.assign_source_file_paths(entries, existing, true)[0]?.rel_path).toBe("a.txt");
-    expect(
-      service
-        .assign_source_file_paths(
-          [{ source_path: "a", rel_path: "v1.0/a.txt", file_type: "TXT" }],
-          [{ path: "v1.0", file_type: "TXT" }],
-        )[0]
-        ?.rel_path.replaceAll("\\", "/"),
-    ).toBe("v1.0_2/a.txt");
-  });
-  it("同批同名游戏使用数字后缀，避让已有与候选名称", () => {
-    const paths = create_service()
-      .assign_source_file_paths(
-        [
-          { source_path: "a", rel_path: "game.zip", file_type: "RPGMAKER_MV_MZ" },
-          { source_path: "b", rel_path: "game.zip", file_type: "RPGMAKER_MV_MZ" },
-          { source_path: "c", rel_path: "game.zip", file_type: "RPGMAKER_MV_MZ" },
-          { source_path: "d", rel_path: "game_4.zip", file_type: "RPGMAKER_MV_MZ" },
-        ],
-        [
-          { path: "game_3.zip", file_type: "RPGMAKER_MV_MZ" },
-          { path: "game_2.zip", file_type: "RPGMAKER_MV_MZ" },
-        ],
-      )
-      .map((entry) => entry.rel_path);
-    expect(paths).toEqual(["game.zip", "game_5.zip", "game_6.zip", "game_4.zip"]);
-  });
-
-  it.each([false, true])("普通目录结构优先于同批游戏名称，倒序：%s", (reverse) => {
-    const entries = [
-      { source_path: "a", rel_path: "game.zip", file_type: "RPGMAKER_MV_MZ" },
-      { source_path: "b", rel_path: "game/readme.txt" },
-      { source_path: "c", rel_path: "game/sub/note.txt" },
-    ];
-    const paths = new Map(
-      create_service()
-        .assign_source_file_paths(reverse ? entries.reverse() : entries)
-        .map((entry) => [entry.source_path, entry.rel_path.replaceAll("\\", "/")]),
-    );
-    expect(paths).toEqual(
-      new Map([
-        ["a", "game_2.zip"],
-        ["b", "game/readme.txt"],
-        ["c", "game/sub/note.txt"],
-      ]),
-    );
-  });
-
-  it("已有游戏保持原名，新普通目录共享一次数字后缀且不会并入其他目录", () => {
-    const paths = create_service()
-      .assign_source_file_paths(
-        [
-          { source_path: "a", rel_path: "game/readme.txt" },
-          { source_path: "b", rel_path: "game/sub/note.txt" },
-          { source_path: "c", rel_path: "game.zip", file_type: "RPGMAKER_MV_MZ" },
-        ],
-        [
-          { path: "game.zip", file_type: "RPGMAKER_MV_MZ" },
-          { path: "game_2/other.txt", file_type: "TXT" },
-        ],
-        true,
-      )
-      .map((entry) => entry.rel_path.replaceAll("\\", "/"));
-    expect(paths).toEqual(["game_3/readme.txt", "game_3/sub/note.txt", "game.zip"]);
-  });
   it("按扩展名分发解析器，并保持 JSON 的 KV 优先与 MESSAGE fallback", async () => {
     const service = create_service();
 
@@ -324,10 +254,10 @@ describe("FileFormatService", () => {
     ["a.ssa", "[Events]\nDialogue: Marked=0,0:00:01.00,0:00:02.00,Default,,0,0,0,,字幕", "ASS"],
     ["a.vtt", "WEBVTT\n\n00:00.000 --> 00:01.000\n字幕", "VTT"],
     ["a.lrc", "[00:01.00]字幕", "LRC"],
-  ] as const)("按简单扩展名解析 %s", async (rel_path, content, expected_type) => {
+  ] as const)("按简单扩展名解析 %s", async (file_path, content, expected_type) => {
     const service = create_service();
 
-    const items = await service.parse_asset(rel_path, new TextEncoder().encode(content));
+    const items = await service.parse_asset(file_path, new TextEncoder().encode(content));
 
     expect(items.items.at(-1)?.file_type).toBe(expected_type);
   });
@@ -352,7 +282,7 @@ describe("FileFormatService", () => {
     fs.writeFileSync(source_file, "dummy", "utf-8");
 
     expect(await service.collect_source_file_entries([source_file])).toEqual([
-      { source_path: source_file, rel_path: "a.MD", source: { kind: "file" } },
+      { source_path: source_file, file_path: "a.MD", source: { kind: "file" } },
     ]);
   });
 
@@ -409,7 +339,7 @@ it("来源发现保留识别失败与正常文件，正式导入重新识别", a
     ),
   );
   const resolved = await service.discover_import_sources([
-    { source_path: source, rel_path: "game.zip" },
+    { source_path: source, file_path: "game.zip" },
   ]);
   expect(resolved[0]!.source).toMatchObject({
     kind: "game",
@@ -535,7 +465,7 @@ it("产品门面完成来源识别、准备、容器、翻译与导出", async (
   );
   const entry = (await service.collect_source_file_entries([root]))[0]!;
   const container = await service.prepare_source(entry);
-  const parsed = await service.parse_asset(entry.rel_path, container.content, entry.file_type);
+  const parsed = await service.parse_asset(entry.file_path, container.content, entry.file_type);
   expect(parsed.warnings).toEqual([]);
   expect(
     parsed.items.some((item) => FileFormatService.default_status(item) === "RULE_SKIPPED"),
@@ -546,7 +476,7 @@ it("产品门面完成来源识别、准备、容器、翻译与导出", async (
   const out = path.join(temp.path, "translated");
   await service.write_items([{ ...item, status: "PROCESSED", dst: "产品译文" }], {
     paths: { translated_path: out, bilingual_path: path.join(temp.path, "bilingual") },
-    source_files: [{ path: entry.rel_path, file_type: "GODOT" }],
+    source_files: [{ path: entry.file_path, file_type: "GODOT" }],
     asset_reader: () => Buffer.from(container.content),
   });
   const output = path.join(out, "game/messages.translation");

@@ -61,7 +61,7 @@ describe("EPUBFormat", () => {
         }),
       ],
       paths,
-      (rel_path) => (rel_path === file_name ? epub_asset : null),
+      (file_path) => (file_path === file_name ? epub_asset : null),
     );
 
     const translated = await read_epub_entry_text(

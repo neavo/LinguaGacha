@@ -263,6 +263,13 @@ export const AGENT_WORKSPACE_FILE_SCHEMAS = Object.freeze({
         description:
           "待加入的文件或文件夹。使用本机绝对路径，或以 `uploads/`、`work/` 开头、相对工作区根目录的路径。",
       }),
+      file_path: Type.Optional(
+        Type.String({
+          minLength: 1,
+          description:
+            '显式指定工程内相对路径（保留原扩展名），仅适用于单文件或 `kind: "game"` 游戏，普通文件夹不可填。',
+        }),
+      ),
       godot_pack_orders: Type.Optional(
         Type.Array(
           Type.Object(
@@ -289,7 +296,8 @@ export const AGENT_WORKSPACE_FILE_SCHEMAS = Object.freeze({
     },
     {
       additionalProperties: false,
-      description: "只指定来源，资产名称由宿主在提交时分配。",
+      description:
+        "新增工程资产；省略 `file_path` 时采用 `inspectSources` 对该 `source_path` 返回的 `file_path`。",
     },
   ),
   updates: Type.Object(

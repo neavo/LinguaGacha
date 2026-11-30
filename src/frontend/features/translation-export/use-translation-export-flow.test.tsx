@@ -71,7 +71,7 @@ describe("useTranslationExportFlow", () => {
     mocks.workbench.mockReset().mockResolvedValue({
       projectPath: "E:/demo/sample.lg",
       sectionRevisions: { files: 7 },
-      snapshot: { entries: [{ file_type: "TXT", rel_path: "native.txt" }] },
+      snapshot: { entries: [{ file_type: "TXT", file_path: "native.txt" }] },
     });
     mocks.push_toast.mockReset();
     mocks.navigate_to_agent.mockReset();
@@ -123,8 +123,8 @@ describe("useTranslationExportFlow", () => {
       sectionRevisions: { files: 7 },
       snapshot: {
         entries: [
-          { file_type: "TXT", rel_path: "native.txt" },
-          ...(has_agent_files ? [{ file_type: "MEDIA", rel_path: "movie.media" }] : []),
+          { file_type: "TXT", file_path: "native.txt" },
+          ...(has_agent_files ? [{ file_type: "MEDIA", file_path: "movie.media" }] : []),
         ],
       },
     });
@@ -170,8 +170,8 @@ describe("useTranslationExportFlow", () => {
       sectionRevisions: { files: 7 },
       snapshot: {
         entries: [
-          { file_type: "IMAGE", rel_path: "book.image" },
-          { file_type: "TXT", rel_path: "native.txt" },
+          { file_type: "IMAGE", file_path: "book.image" },
+          { file_type: "TXT", file_path: "native.txt" },
         ],
       },
     });
@@ -240,7 +240,7 @@ describe("useTranslationExportFlow", () => {
     mocks.workbench.mockResolvedValueOnce({
       projectPath: mocks.project_snapshot.path,
       sectionRevisions: { files: 7 },
-      snapshot: { entries: [{ file_type: "IMAGE", rel_path: "book.image" }] },
+      snapshot: { entries: [{ file_type: "IMAGE", file_path: "book.image" }] },
     });
     await render_probe();
     act(() => latest_flow?.request_export());
@@ -289,7 +289,7 @@ describe("useTranslationExportFlow", () => {
       pending.resolve({
         projectPath: "E:/demo/sample.lg",
         sectionRevisions: { files: 7 },
-        snapshot: { entries: [{ file_type: "TXT", rel_path: "native.txt" }] },
+        snapshot: { entries: [{ file_type: "TXT", file_path: "native.txt" }] },
       }),
     );
     expect(latest_flow?.state.phase).toBe("closed");
@@ -345,7 +345,7 @@ describe("useTranslationExportFlow", () => {
     mocks.workbench.mockResolvedValueOnce({
       projectPath: mocks.project_snapshot.path,
       sectionRevisions: { files: 8 },
-      snapshot: { entries: [{ file_type: "MEDIA", rel_path: "new" }] },
+      snapshot: { entries: [{ file_type: "MEDIA", file_path: "new" }] },
     });
     await act(async () => latest_flow?.confirm_export());
     expect(latest_flow?.state).toMatchObject({

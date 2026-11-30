@@ -37,6 +37,7 @@ describe("Agent workspace change parser", () => {
       AGENT_WORKSPACE_CHANGE_PATHS.files.creates,
       JSON.stringify({
         source_path: "work/game",
+        file_path: "chapter/game.godot",
         godot_pack_orders: [{ game_root: "D:/game", ordered_pcks: ["a.pck", "b.pck"] }],
         inheritance_mode: "inherit",
       }),
@@ -79,7 +80,12 @@ describe("Agent workspace change parser", () => {
       },
     ]);
     expect(parsed.files.creates).toMatchObject([
-      { line: 1, source_path: "work/game", inheritance_mode: "inherit" },
+      {
+        line: 1,
+        source_path: "work/game",
+        file_path: "chapter/game.godot",
+        inheritance_mode: "inherit",
+      },
     ]);
     expect(parsed.files.updates).toEqual([
       { line: 1, file_path: "a.txt", new_file_path: "folder/a.txt", sort: -1 },

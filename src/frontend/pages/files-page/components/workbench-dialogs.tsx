@@ -9,7 +9,7 @@ type WorkbenchDialogsProps = {
   dialog_state: WorkbenchDialogState;
   entries: readonly WorkbenchFileEntry[]; // 确认改名目标仍在当前列表。
   on_confirm: () => void;
-  on_rename: (new_rel_path: string) => void;
+  on_rename: (new_file_path: string) => void;
   on_secondary: () => void;
   on_close: () => void;
 };
@@ -23,7 +23,7 @@ const CONFIRM_DESCRIPTION_KEY_BY_KIND = {
 export function WorkbenchDialogs(props: WorkbenchDialogsProps): JSX.Element | null {
   const { t } = useI18n();
   const kind = props.dialog_state.kind;
-  const count = props.dialog_state.target_rel_paths.length.toString();
+  const count = props.dialog_state.file_paths.length.toString();
 
   if (kind === "confirm-import-files") {
     return (
@@ -65,12 +65,12 @@ export function WorkbenchDialogs(props: WorkbenchDialogsProps): JSX.Element | nu
 
   if (kind === "rename-file") {
     const entry = props.entries.find(
-      (candidate) => candidate.rel_path === props.dialog_state.target_rel_paths[0],
+      (candidate) => candidate.file_path === props.dialog_state.file_paths[0],
     );
     return entry === undefined ? null : (
       <WorkbenchRenameDialog
-        key={entry.rel_path}
-        rel_path={entry.rel_path}
+        key={entry.file_path}
+        file_path={entry.file_path}
         submitting={props.dialog_state.submitting}
         on_submit={props.on_rename}
         on_close={props.on_close}

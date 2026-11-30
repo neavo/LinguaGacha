@@ -74,8 +74,8 @@ function sync_full(
     ...evaluateProofreadingSlice(input),
   });
   return service.sync_files(
-    [...new Set(input.upsertItems.map((item) => item.file_path))].map((rel_path) => ({
-      rel_path,
+    [...new Set(input.upsertItems.map((item) => item.file_path))].map((file_path) => ({
+      file_path,
       file_type: "TXT",
     })),
     input.revisions.files,
@@ -175,7 +175,7 @@ describe("proofreading-reader", () => {
       total_item_count: 2,
       upsertItems: [input.upsertItems[0]!, changed],
     });
-    const updated = reader.sync_files([{ rel_path: "b.txt" }, { rel_path: "c.txt" }], 0);
+    const updated = reader.sync_files([{ file_path: "b.txt" }, { file_path: "c.txt" }], 0);
     expect(updated.defaultFilters).toEqual(full.defaultFilters);
     expect(
       reader.read_list_view({ ...query, filters: updated.defaultFilters }).window_rows,
@@ -368,7 +368,7 @@ describe("proofreading-reader", () => {
         }),
       ],
     });
-    service.sync_files([{ rel_path: "a.txt" }, { rel_path: "b.txt" }], 1);
+    service.sync_files([{ file_path: "a.txt" }, { file_path: "b.txt" }], 1);
     const first_view = service.read_list_view({
       filters: sync_state.defaultFilters,
       keyword: "",

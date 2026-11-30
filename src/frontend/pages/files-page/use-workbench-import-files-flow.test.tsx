@@ -53,7 +53,7 @@ describe("useWorkbenchImportFilesFlow", () => {
     api_fetch_mock
       .mockResolvedValueOnce({
         files_revision: 1,
-        files: [{ source_path: game_root, target_rel_path: "demo.godot", conflict: false }],
+        files: [{ source_path: game_root, file_path: "demo.godot", conflict: false }],
         contains_game: true,
         godot_packs: [{ game_root, game_name: "demo", external_pcks: ["base.pck", "patch.pck"] }],
       })
@@ -97,7 +97,7 @@ describe("useWorkbenchImportFilesFlow", () => {
     const state = create_project_store_state();
     api_fetch_mock.mockResolvedValueOnce({
       files_revision: 1,
-      files: [{ source_path: "C:/source/old.txt", target_rel_path: "old.txt", conflict: true }],
+      files: [{ source_path: "C:/source/old.txt", file_path: "old.txt", conflict: true }],
     });
     const snapshots = await mount_hook({ state });
     await act(async () => {
@@ -133,7 +133,7 @@ describe("useWorkbenchImportFilesFlow", () => {
     api_fetch_mock
       .mockResolvedValueOnce({
         files_revision: 2,
-        files: [{ source_path: "C:/source/new.txt", target_rel_path: "new.txt", conflict: false }],
+        files: [{ source_path: "C:/source/new.txt", file_path: "new.txt", conflict: false }],
       })
       .mockResolvedValueOnce({ accepted: true, changes: [] });
     await act(async () => {
@@ -149,7 +149,7 @@ describe("useWorkbenchImportFilesFlow", () => {
       [
         "/api/workbench/files/import",
         expect.objectContaining({
-          files: [{ source_path: "C:/source/new.txt", target_rel_path: "new.txt" }],
+          files: [{ source_path: "C:/source/new.txt", file_path: "new.txt" }],
           conflict_action: "skip",
           inheritance_mode: "none",
           expected_section_revisions: { files: 2, items: 2 },
@@ -164,7 +164,7 @@ describe("useWorkbenchImportFilesFlow", () => {
     state.files = [];
     const pending = Promise.withResolvers<{
       files_revision: number;
-      files: { source_path: string; target_rel_path: string; conflict: boolean }[];
+      files: { source_path: string; file_path: string; conflict: boolean }[];
     }>();
     api_fetch_mock.mockReturnValueOnce(pending.promise);
     const snapshots = await mount_hook({ state });
@@ -176,7 +176,7 @@ describe("useWorkbenchImportFilesFlow", () => {
     await act(async () => {
       pending.resolve({
         files_revision: 2,
-        files: [{ source_path: "C:/source/OLD.txt", target_rel_path: "old.txt", conflict: true }],
+        files: [{ source_path: "C:/source/OLD.txt", file_path: "old.txt", conflict: true }],
       });
       await preview;
     });
@@ -195,7 +195,7 @@ describe("useWorkbenchImportFilesFlow", () => {
     expect(api_fetch_mock).toHaveBeenLastCalledWith(
       "/api/workbench/files/import",
       expect.objectContaining({
-        files: [{ source_path: "C:/source/OLD.txt", target_rel_path: "old.txt" }],
+        files: [{ source_path: "C:/source/OLD.txt", file_path: "old.txt" }],
         conflict_action: "replace",
         expected_section_revisions: { files: 2, items: 2 },
       }),
@@ -203,7 +203,7 @@ describe("useWorkbenchImportFilesFlow", () => {
   });
 
   it("普通提交失败保留当前确认和名称，可直接重试", async () => {
-    const file = { source_path: "C:/source/new.txt", target_rel_path: "new.txt", conflict: false };
+    const file = { source_path: "C:/source/new.txt", file_path: "new.txt", conflict: false };
     const error = new Error("write failed");
     api_fetch_mock
       .mockResolvedValueOnce({ files_revision: 1, files: [file] })
@@ -218,7 +218,7 @@ describe("useWorkbenchImportFilesFlow", () => {
     });
     expect(latest_snapshot(snapshots).dialog_state).toMatchObject({
       kind: "inherit-import-files",
-      target_rel_paths: [file.target_rel_path],
+      file_paths: [file.file_path],
       submitting: false,
     });
     expect(error_toast).toHaveBeenCalledExactlyOnceWith("app.feedback.operation_failed", error);
@@ -234,7 +234,7 @@ describe("useWorkbenchImportFilesFlow", () => {
     const renamed = original + "_2";
     const files = (name: string) => ({
       files_revision: name === original ? 1 : 2,
-      files: [{ source_path: "C:/source/game", target_rel_path: name, conflict: false }],
+      files: [{ source_path: "C:/source/game", file_path: name, conflict: false }],
     });
     api_fetch_mock.mockResolvedValueOnce(files(original));
     const write = vi.fn(
@@ -244,7 +244,7 @@ describe("useWorkbenchImportFilesFlow", () => {
       ) => {
         if (phase === "during-submit" && state.section_revisions.files === 1) {
           state.section_revisions.files = 2;
-          state.files.push({ rel_path: original });
+          state.files.push({ file_path: original });
           throw new DesktopApiError({ code: "data.revision_conflict" });
         }
         return request(plan.requestBody);
@@ -256,7 +256,7 @@ describe("useWorkbenchImportFilesFlow", () => {
     });
     if (phase === "before-submit") {
       state.section_revisions.files = 2;
-      state.files.push({ rel_path: original });
+      state.files.push({ file_path: original });
     }
     api_fetch_mock.mockResolvedValueOnce(files(renamed));
     await act(async () => {
@@ -264,7 +264,7 @@ describe("useWorkbenchImportFilesFlow", () => {
     });
     expect(latest_snapshot(snapshots).dialog_state).toMatchObject({
       kind: "inherit-import-files",
-      target_rel_paths: [renamed],
+      file_paths: [renamed],
       submitting: false,
     });
     expect(api_fetch_mock.mock.calls.map(([url]) => url)).toEqual([
@@ -278,7 +278,7 @@ describe("useWorkbenchImportFilesFlow", () => {
     expect(api_fetch_mock).toHaveBeenLastCalledWith(
       "/api/workbench/files/import",
       expect.objectContaining({
-        files: [{ source_path: "C:/source/game", target_rel_path: renamed }],
+        files: [{ source_path: "C:/source/game", file_path: renamed }],
         expected_section_revisions: { files: 2, items: 2 },
       }),
     );
@@ -306,7 +306,7 @@ describe("useWorkbenchImportFilesFlow", () => {
         files: [
           {
             source_path: "C:/source/ new.txt ",
-            target_rel_path: " new.txt",
+            file_path: " new.txt",
             conflict: false,
           },
         ],
@@ -326,7 +326,7 @@ describe("useWorkbenchImportFilesFlow", () => {
 
     expect(latest_snapshot(snapshots).dialog_state).toMatchObject({
       kind: "inherit-import-files",
-      target_rel_paths: [" new.txt"],
+      file_paths: [" new.txt"],
       pending_path: "C:/source/ new.txt ",
       submitting: false,
     });
@@ -337,7 +337,7 @@ describe("useWorkbenchImportFilesFlow", () => {
 
     expect(write_payloads).toEqual([
       {
-        files: [{ source_path: "C:/source/ new.txt ", target_rel_path: " new.txt" }],
+        files: [{ source_path: "C:/source/ new.txt ", file_path: " new.txt" }],
         conflict_action: "skip",
         inheritance_mode: "none",
         expected_section_revisions: {
@@ -360,12 +360,12 @@ describe("useWorkbenchImportFilesFlow", () => {
         files: [
           {
             source_path: "C:/source/new.txt",
-            target_rel_path: "new.txt",
+            file_path: "new.txt",
             conflict: false,
           },
           {
             source_path: "C:/source/old.txt",
-            target_rel_path: "old.txt",
+            file_path: "old.txt",
             conflict: true,
           },
         ],
@@ -388,7 +388,7 @@ describe("useWorkbenchImportFilesFlow", () => {
 
     expect(latest_snapshot(snapshots).dialog_state).toMatchObject({
       kind: "confirm-import-files",
-      target_rel_paths: ["old.txt"],
+      file_paths: ["old.txt"],
       pending_path: "C:/source/old.txt",
     });
 
@@ -398,7 +398,7 @@ describe("useWorkbenchImportFilesFlow", () => {
 
     expect(latest_snapshot(snapshots).dialog_state).toMatchObject({
       kind: "inherit-import-files",
-      target_rel_paths: ["new.txt", "old.txt"],
+      file_paths: ["new.txt", "old.txt"],
       pending_path: "C:/source/new.txt",
     });
 
@@ -408,8 +408,8 @@ describe("useWorkbenchImportFilesFlow", () => {
 
     expect(write_payloads[0]).toMatchObject({
       files: [
-        { source_path: "C:/source/new.txt", target_rel_path: "new.txt" },
-        { source_path: "C:/source/old.txt", target_rel_path: "old.txt" },
+        { source_path: "C:/source/new.txt", file_path: "new.txt" },
+        { source_path: "C:/source/old.txt", file_path: "old.txt" },
       ],
       conflict_action: "replace",
       inheritance_mode: "inherit",
@@ -422,8 +422,8 @@ describe("useWorkbenchImportFilesFlow", () => {
       .mockResolvedValueOnce({
         files_revision: 1,
         files: [
-          { source_path: "C:/source/new.txt", target_rel_path: "new.txt", conflict: false },
-          { source_path: "C:/source/old-copy.txt", target_rel_path: "old.txt", conflict: true },
+          { source_path: "C:/source/new.txt", file_path: "new.txt", conflict: false },
+          { source_path: "C:/source/old-copy.txt", file_path: "old.txt", conflict: true },
         ],
       })
       .mockResolvedValueOnce({ accepted: true, changes: [] });
@@ -446,7 +446,7 @@ describe("useWorkbenchImportFilesFlow", () => {
     });
     expect(latest_snapshot(snapshots).dialog_state).toMatchObject({
       kind: "inherit-import-files",
-      target_rel_paths: ["new.txt"],
+      file_paths: ["new.txt"],
     });
 
     await act(async () => {
@@ -454,7 +454,7 @@ describe("useWorkbenchImportFilesFlow", () => {
     });
 
     expect(write_payloads[0]).toMatchObject({
-      files: [{ source_path: "C:/source/new.txt", target_rel_path: "new.txt" }],
+      files: [{ source_path: "C:/source/new.txt", file_path: "new.txt" }],
       conflict_action: "skip",
       inheritance_mode: "none",
     });
@@ -463,9 +463,7 @@ describe("useWorkbenchImportFilesFlow", () => {
   it("取消同名确认时不提交导入", async () => {
     api_fetch_mock.mockResolvedValueOnce({
       files_revision: 1,
-      files: [
-        { source_path: "C:/source/old-copy.txt", target_rel_path: "old.txt", conflict: true },
-      ],
+      files: [{ source_path: "C:/source/old-copy.txt", file_path: "old.txt", conflict: true }],
     });
     const snapshots = await mount_hook();
 
@@ -482,14 +480,75 @@ describe("useWorkbenchImportFilesFlow", () => {
     expect(api_fetch_mock).toHaveBeenCalledOnce();
   });
 
+  it("预览阻断冲突按组持续展示明细，重新选择来源后可继续导入", async () => {
+    const first_sources = [
+      "C:/very/long/left/directory/tl/schinese/options.rpy",
+      "C:/very/long/right/directory/tl/schinese/options.rpy",
+    ];
+    const conflict = new DesktopApiError({
+      code: "request.validation_failed",
+      message: 'Conflicting file paths:\n"tl/schinese/options.rpy" [...]',
+      details: {
+        conflicts: [
+          { conflict: "tl/schinese/options.rpy", files: first_sources },
+          { conflict: "demo", files: ["demo.zip", "C:/games/demo"] },
+        ],
+      },
+    });
+    api_fetch_mock
+      .mockRejectedValueOnce(conflict)
+      .mockResolvedValueOnce({
+        files_revision: 1,
+        files: [{ source_path: "C:/source/clean.txt", file_path: "clean.txt", conflict: false }],
+      })
+      .mockResolvedValueOnce({ accepted: true, changes: [] });
+    const snapshots = await mount_hook();
+    await act(async () =>
+      latest_snapshot(snapshots).flow.request_add_files_from_paths(first_sources),
+    );
+
+    expect(error_toast).toHaveBeenCalledExactlyOnceWith(
+      "app.feedback.operation_failed",
+      [
+        "tl/schinese/options.rpy",
+        `- ${first_sources[0]}`,
+        `- ${first_sources[1]}`,
+        "",
+        "demo",
+        "- demo.zip",
+        "- C:/games/demo",
+      ].join("\n"),
+      { id: "workbench-import-conflict", persistent: true },
+    );
+    expect(latest_snapshot(snapshots).dialog_state.kind).toBeNull();
+
+    await act(async () =>
+      latest_snapshot(snapshots).flow.request_add_files_from_paths(["C:/source/clean.txt"]),
+    );
+    expect(latest_snapshot(snapshots).dialog_state).toMatchObject({
+      kind: "inherit-import-files",
+      file_paths: ["clean.txt"],
+    });
+    await act(async () => {
+      await latest_snapshot(snapshots).flow.secondary_dialog();
+    });
+    expect(api_fetch_mock).toHaveBeenLastCalledWith(
+      "/api/workbench/files/import",
+      expect.objectContaining({
+        files: [{ source_path: "C:/source/clean.txt", file_path: "clean.txt" }],
+      }),
+    );
+    expect(latest_snapshot(snapshots).dialog_state.kind).toBeNull();
+  });
+
   it.each(["success", "failed"])(
     "正式导入 %s 只在操作结束后提示一次，失败保留重试入口",
     async (mode) => {
       api_fetch_mock.mockResolvedValueOnce({
         files_revision: 1,
         files: [
-          { source_path: "C:/source/new.txt", target_rel_path: "new.txt", conflict: false },
-          { source_path: "C:/source/broken.json", target_rel_path: "broken.json", conflict: false },
+          { source_path: "C:/source/new.txt", file_path: "new.txt", conflict: false },
+          { source_path: "C:/source/broken.json", file_path: "broken.json", conflict: false },
         ],
       });
       const pending = Promise.withResolvers<ProjectWriteResultPayload>();
@@ -540,7 +599,7 @@ describe("useWorkbenchImportFilesFlow", () => {
     api_fetch_mock
       .mockResolvedValueOnce({
         files_revision: 1,
-        files: [{ source_path: "C:/source/new.txt", target_rel_path: "new.txt", conflict: false }],
+        files: [{ source_path: "C:/source/new.txt", file_path: "new.txt", conflict: false }],
       })
       .mockResolvedValueOnce({ accepted: true, changes: [] });
     const saved = { snapshot: { projectId: "saved-project" } };
@@ -695,7 +754,7 @@ function create_project_store_state(): WorkbenchCommandPlanningState {
   return {
     files: [
       {
-        rel_path: "old.txt",
+        file_path: "old.txt",
       },
     ],
     section_revisions: {

@@ -14,7 +14,7 @@ export class KVJSONFormat {
   /**
    * 读取对象型 JSON，非字符串键值对不进入翻译条目
    */
-  public read_items(data: JsonValue, rel_path: string): Item[] {
+  public read_items(data: JsonValue, file_path: string): Item[] {
     if (!is_json_record(data)) {
       return [];
     }
@@ -30,7 +30,7 @@ export class KVJSONFormat {
           dst,
           row: items.length,
           file_type: "KVJSON",
-          file_path: rel_path,
+          file_path,
           status: key === "" ? "RULE_SKIPPED" : dst !== "" && dst !== key ? "PROCESSED" : "NONE",
         }),
       );
@@ -46,24 +46,24 @@ export class KVJSONFormat {
     paths: GeneratedFilePaths,
     asset_reader: (path: string) => Buffer | null | Promise<Buffer | null>,
   ): Promise<void> {
-    for (const [rel_path, group] of group_items(items, "KVJSON")) {
-      const original = await asset_reader(rel_path);
+    for (const [file_path, group] of group_items(items, "KVJSON")) {
+      const original = await asset_reader(file_path);
       if (original === null)
-        throw new AppError("file.not_found", { public_details: { file: rel_path } });
+        throw new AppError("file.not_found", { public_details: { file: file_path } });
       const data: unknown = JsonTool.parseStrict(await decode_text_content(original));
       if (!is_json_record(data))
-        throw new AppError("file.invalid_structure", { public_details: { file: rel_path } });
+        throw new AppError("file.invalid_structure", { public_details: { file: file_path } });
       const record = data;
       // 带回退 KV：读取源资产原值，不能用工程当前 dst 作为未完成条目的回退基线。
       for (const item of group) {
         const source = Object.hasOwn(record, item.src) ? record[item.src] : undefined;
         if (typeof source !== "string")
-          throw new AppError("file.invalid_structure", { public_details: { file: rel_path } });
+          throw new AppError("file.invalid_structure", { public_details: { file: file_path } });
         record[item.src] =
           read_translation_for_generation(item) ?? (source !== "" ? source : item.src);
       }
       await write_text_file(
-        `${paths.translated_path}/${rel_path}`,
+        `${paths.translated_path}/${file_path}`,
         JsonTool.stringifyStrict(data as JsonValue, { indent: 4 }),
       );
     }

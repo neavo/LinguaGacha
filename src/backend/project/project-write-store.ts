@@ -333,16 +333,19 @@ export class ProjectWriteStore {
         prepare: (context) => {
           const current = context.database.get_all_asset_records(project);
           const layout = resolve_project_file_layout(current, request.deletes, request.updates);
-          const final = [
-            ...layout.map((file) => ({
-              ...file,
-              file_type:
-                request.replacements?.find((replacement) => replacement.path === file.path)
-                  ?.fileType ?? file.file_type,
-            })),
-            ...request.creates.map((file) => ({ path: file.path, file_type: file.fileType })),
-          ];
-          assert_source_file_paths(final);
+          // 布局已验证删除与改名后的占用。导入可能新增路径或改变已有资产的输出位置。
+          if (imports.length) {
+            const replacement_types = new Map(
+              request.replacements?.map((file) => [file.path, file.fileType]),
+            );
+            assert_source_file_paths([
+              ...layout.map((file) => ({
+                ...file,
+                file_type: replacement_types.get(file.path) ?? file.file_type,
+              })),
+              ...request.creates.map((file) => ({ path: file.path, file_type: file.fileType })),
+            ]);
+          }
           const renamed = layout.filter((file) => file.path !== file.previous_path);
           const sections: ProjectDataSection[] = ["files"];
           if (removed_paths.length || renamed.length || imports.length) sections.push("items");
@@ -383,7 +386,7 @@ export class ProjectWriteStore {
             writes.push((db) =>
               db.update_asset_sort_orders(
                 project,
-                final.map((file) => file.path),
+                [...layout, ...request.creates].map((file) => file.path),
               ),
             );
           return { writes, updatedSections: sections };

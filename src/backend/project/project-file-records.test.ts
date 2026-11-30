@@ -8,10 +8,10 @@ it("资产决定文件集合、身份和顺序，零条目文件保留类型", (
       { path: "empty.generic", file_type: "GENERIC", sort_order: 1 },
     ]),
   ).toEqual({
-    " a.txt ": { rel_path: " a.txt ", file_type: "TXT", sort_index: 0 },
-    "empty.generic": { rel_path: "empty.generic", file_type: "GENERIC", sort_index: 1 },
+    " a.txt ": { file_path: " a.txt ", file_type: "TXT", sort_index: 0 },
+    "empty.generic": { file_path: "empty.generic", file_type: "GENERIC", sort_index: 1 },
     "data/Actors.json": {
-      rel_path: "data/Actors.json",
+      file_path: "data/Actors.json",
       file_type: "RPGMAKER_MV_MZ",
       sort_index: 2,
     },

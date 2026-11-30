@@ -29,11 +29,11 @@ function create_state(items: ProjectItemPublicRecord[]): ProjectWriteState {
   return {
     files: {
       "script.txt": {
-        rel_path: "script.txt",
+        file_path: "script.txt",
         file_type: "TXT",
         sort_index: 0,
       },
-      "other.txt": { rel_path: "other.txt", file_type: "TXT", sort_index: 1 },
+      "other.txt": { file_path: "other.txt", file_type: "TXT", sort_index: 1 },
     },
     items: Object.fromEntries(items.map((item) => [String(item.item_id), item])),
   };

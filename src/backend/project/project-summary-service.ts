@@ -62,11 +62,11 @@ export class ProjectSummaryService {
       if (bucket) bucket.push(item);
       else entries_by_path.set(file_path, [item]);
     }
-    return cached_file_entries.map(({ rel_path, file_type, sort_index }) => ({
-      rel_path,
+    return cached_file_entries.map(({ file_path, file_type, sort_index }) => ({
+      file_path,
       file_type,
       sort_index,
-      progress: build_project_translation_stats(entries_by_path.get(rel_path) ?? []),
+      progress: build_project_translation_stats(entries_by_path.get(file_path) ?? []),
     }));
   }
 }

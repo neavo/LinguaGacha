@@ -35,7 +35,7 @@ it("MV/MZ 配置解析失败仍保留原稿和其他有效条目", async () => {
     { target_language: "ZH" },
     native,
   );
-  const result = await new SourceFileParsePipeline(service).parse_import_commands(
+  const result = await new SourceFileParsePipeline(service).parse_sources(
     await service.collect_source_file_entries([temp.path]),
   );
   expect(result.failures).toEqual([]);
@@ -97,7 +97,7 @@ it.each(["RPGMAKER_MV_MZ", "RPGMAKER_RGSS", "WOLFRPG", "GODOT", "RENPY"])(
     expect(draft.files).toHaveLength(1);
     const file = draft.files[0]!;
     expect(file.file_type).toBe(engine);
-    const container = read_game_container(file.content, file.rel_path, engine === "RENPY");
+    const container = read_game_container(file.content, file.file_path, engine === "RENPY");
     const list = container.game_files!.contentSync().toString("utf8");
     for (const name of extra.keys()) {
       expect(container.members.has(name)).toBe(false);
@@ -132,7 +132,7 @@ describe("SourceFileParsePipeline", () => {
     const service = create_format_service();
     const pipeline = new SourceFileParsePipeline(service);
     const draft = await pipeline.build_project_draft(
-      service.assign_source_file_paths(await service.collect_source_file_entries(source_paths)),
+      await service.collect_source_file_entries(source_paths),
     );
     expect(draft.failures).toEqual([]);
     expect(draft.files.map((file) => file.file_type)).toEqual(expected_types);
@@ -145,7 +145,7 @@ describe("SourceFileParsePipeline", () => {
         for (const file of draft.files) {
           database.add_asset(
             project_path,
-            file.rel_path,
+            file.file_path,
             file.content,
             file.file_type,
             file.sort_index,
@@ -169,7 +169,7 @@ describe("SourceFileParsePipeline", () => {
       await create_format_service().write_items(items, {
         paths: { translated_path: output, bilingual_path: path.join(output, "bilingual") },
         source_files: draft.files.map((file) => ({
-          path: file.rel_path,
+          path: file.file_path,
           file_type: file.file_type,
         })),
         asset_reader: async (file) => await database.read_asset_content(project_path, file),
@@ -199,19 +199,17 @@ describe("SourceFileParsePipeline", () => {
     const pipeline = new SourceFileParsePipeline(service);
 
     const draft = await pipeline.build_project_draft(
-      service.assign_source_file_paths(
-        await service.collect_source_file_entries([source_file, broken_json, ignored_file]),
-      ),
+      await service.collect_source_file_entries([source_file, broken_json, ignored_file]),
     );
 
     expect(draft.files.map(({ content: _content, ...file }) => file)).toEqual([
       {
-        rel_path: "script.txt",
+        file_path: "script.txt",
         file_type: "TXT",
         sort_index: 0,
       },
       {
-        rel_path: "broken.json",
+        file_path: "broken.json",
         file_type: "NONE",
         sort_index: 1,
       },
@@ -225,7 +223,7 @@ describe("SourceFileParsePipeline", () => {
       }),
     ]);
     expect(draft.failures).toEqual([
-      { source_path: broken_json, rel_path: "broken.json", error: expect.any(Error) },
+      { source_path: broken_json, file_path: "broken.json", error: expect.any(Error) },
     ]);
   });
 
@@ -238,10 +236,10 @@ describe("SourceFileParsePipeline", () => {
     const service = create_format_service();
     const pipeline = new SourceFileParsePipeline(service);
 
-    const result = await pipeline.parse_import_commands([
+    const result = await pipeline.parse_sources([
       {
         source_path: source_file,
-        rel_path: "nested/target.txt",
+        file_path: "nested/target.txt",
         file_type: "TXT",
         source: { kind: "file" },
       },
@@ -250,7 +248,7 @@ describe("SourceFileParsePipeline", () => {
     expect(result.failures).toEqual([]);
     expect(result.file_drafts).toEqual([
       expect.objectContaining({
-        rel_path: "nested/target.txt",
+        file_path: "nested/target.txt",
         file_type: "TXT",
         parsed_items: [
           expect.objectContaining({
@@ -264,10 +262,11 @@ describe("SourceFileParsePipeline", () => {
   });
 });
 
-it("多个带后缀同名游戏混合导入，入口去重并按原目录名导出", async () => {
+it("多个带后缀游戏混合导入，入口去重并按原目录名导出", async () => {
   const name = "game.zip";
+  const second_name = "other.zip";
   using temp = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-rm-mixed-"));
-  const roots = [path.join(temp.path, "a", name), path.join(temp.path, "b", name)];
+  const roots = [path.join(temp.path, "a", name), path.join(temp.path, "b", second_name)];
   for (const [index, root] of roots.entries()) {
     const prefix = index === 0 ? "" : "www";
     fs.mkdirSync(path.join(root, prefix, "data"), { recursive: true });
@@ -288,12 +287,11 @@ it("多个带后缀同名游戏混合导入，入口去重并按原目录名导�
     path.join(roots[0]!, "Game.exe"),
   ];
   const draft = await new SourceFileParsePipeline(service).build_project_draft(
-    service.assign_source_file_paths(await service.collect_source_file_entries(inputs)),
+    await service.collect_source_file_entries(inputs),
   );
   expect(draft.failures).toEqual([]);
-  const second_game = draft.files[1]!.rel_path;
-  expect(second_game.slice(name.length)).toBe("_2.rpgmaker");
-  expect(draft.files.map((file) => [file.rel_path, file.file_type])).toEqual([
+  const second_game = `${second_name}.rpgmaker`;
+  expect(draft.files.map((file) => [file.file_path, file.file_type])).toEqual([
     [`${name}.rpgmaker`, "RPGMAKER_MV_MZ"],
     [second_game, "RPGMAKER_MV_MZ"],
     [path.join(path.basename(temp.path), "readme.txt"), "TXT"],
@@ -311,9 +309,9 @@ it("多个带后缀同名游戏混合导入，入口去重并按原目录名导�
   const output = path.join(temp.path, "out");
   await service.write_items(draft.items, {
     paths: { translated_path: output, bilingual_path: path.join(temp.path, "bilingual") },
-    source_files: draft.files.map((file) => ({ path: file.rel_path, file_type: file.file_type })),
+    source_files: draft.files.map((file) => ({ path: file.file_path, file_type: file.file_type })),
     asset_reader: (file) =>
-      Buffer.from(draft.files.find((entry) => entry.rel_path === file)!.content),
+      Buffer.from(draft.files.find((entry) => entry.file_path === file)!.content),
   });
   expect(JSON.parse(fs.readFileSync(path.join(output, name, "data/System.json"), "utf8"))).toEqual({
     currencyUnit: "游戏0译",
@@ -345,7 +343,7 @@ it.each(["before", "during"])("取消发生在解析 %s 时向上传播，不交
       new SourceFileParsePipeline(service).parse_asset_draft(
         {
           source_path: "source.txt",
-          rel_path: "saved.txt",
+          file_path: "saved.txt",
           file_type: "TXT",
           content: Buffer.from("原文"),
         },
@@ -376,11 +374,11 @@ it.each([true, false])("准备阶段已解析时直接消费结果，读取失�
     }),
     parse_asset,
   } as unknown as FileFormatService;
-  const result = await new SourceFileParsePipeline(service).parse_import_commands([
+  const result = await new SourceFileParsePipeline(service).parse_sources([
     {
       source: { kind: "failure", error: new Error("unused") },
       source_path: "game",
-      rel_path: "game.renpy",
+      file_path: "game.renpy",
       file_type: "RENPY",
     },
   ]);

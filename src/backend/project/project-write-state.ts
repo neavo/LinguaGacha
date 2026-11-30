@@ -7,7 +7,7 @@ import { read_item_translation_candidates } from "../../shared/prefilter/item-pr
 import { coordinate_project_duplicate_statuses } from "../../shared/project/project-item-duplicates";
 
 export type ProjectWriteState = {
-  files: Record<string, ProjectFileRecord>; // 按 `rel_path` 索引的完整文件集合。
+  files: Record<string, ProjectFileRecord>; // 按 `file_path` 索引的完整文件集合。
   items: Record<string, ProjectItemPublicRecord>; // 读取或解析边界已收窄的完整公开条目
 };
 

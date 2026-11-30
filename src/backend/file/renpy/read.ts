@@ -200,7 +200,7 @@ export function renpy_read_results(
           ),
         warnings: script.warnings.map(({ code, ...diagnostic }) => ({
           code,
-          rel_path: file,
+          file_path: file,
           diagnostics: [diagnostic],
         })),
       },

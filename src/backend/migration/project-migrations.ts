@@ -11,7 +11,8 @@ import {
 } from "./project/legacy-xlsx-trans-to-generic-migration";
 import {
   normalize_project_asset_path,
-  SourceFilePathIndex,
+  ProjectAssetPathIndex,
+  source_file_output_path,
 } from "../../shared/project/project-asset-paths";
 
 /** 准备阶段共享打开瞬间事实，所有写入仍由项目生命周期在同一事务提交。 */
@@ -51,11 +52,13 @@ export async function build_project_open_writes(
   }
   writes.push(...(await empty_asset_file_type_migration(context)));
   writes.push(...(await remove_additional_files_migration(context)));
-  const paths = new SourceFilePathIndex(); // 通用包同时避让现有资产与游戏独占的输出目录。
-  if (legacy_pdf.documents.length > 0 || legacy_xlsx_trans.length > 0) {
-    for (const { path, file_type } of assets) paths.reserve(path, file_type);
-  }
-  const allocate_path = (file_path: string) => allocate_generic_asset_path(paths, file_path);
+  if (legacy_pdf.documents.length === 0 && legacy_xlsx_trans.length === 0) return writes;
+  const asset_paths = new ProjectAssetPathIndex(assets.map((asset) => asset.path));
+  const output_paths = new ProjectAssetPathIndex(
+    assets.map((asset) => source_file_output_path(asset.path, asset.file_type)),
+  );
+  const allocate_path = (file_path: string) =>
+    allocate_generic_asset_path(asset_paths, output_paths, file_path);
   writes.push(...(await legacy_pdf_to_generic_migration(context, legacy_pdf, allocate_path)));
   writes.push(
     ...(await legacy_xlsx_trans_to_generic_migration(
@@ -69,15 +72,20 @@ export async function build_project_open_writes(
 }
 
 /** 旧工程可能已有多层路径重叠，逐次在冲突层级改名，并为同批迁移保留结果。 */
-function allocate_generic_asset_path(paths: SourceFilePathIndex, file_path: string): string {
+function allocate_generic_asset_path(
+  asset_paths: ProjectAssetPathIndex,
+  output_paths: ProjectAssetPathIndex,
+  file_path: string,
+): string {
   const parts = normalize_project_asset_path(file_path).split("/");
   const names = [...parts];
   const suffixes = new Map<number, number>();
   for (;;) {
     const next = names.join("/") + ".generic";
-    const conflict = paths.find_conflict(next);
+    const conflict = asset_paths.find_conflict(next) ?? output_paths.find_conflict(next);
     if (conflict === null) {
-      paths.reserve(next);
+      asset_paths.add(next);
+      output_paths.add(next);
       return next;
     }
     const index = conflict.split("/").length - 1;

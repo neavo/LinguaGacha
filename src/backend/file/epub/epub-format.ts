@@ -31,8 +31,8 @@ export class EPUBFormat {
   /**
    * EPUB 读取交给 AST 层处理，门面保留统一 FileFormat 接口形状
    */
-  public async read_from_stream(content: Uint8Array, rel_path: string): Promise<Item[]> {
-    return this.ast.read_from_stream(content, rel_path);
+  public async read_from_stream(content: Uint8Array, file_path: string): Promise<Item[]> {
+    return this.ast.read_from_stream(content, file_path);
   }
 
   /**
@@ -41,23 +41,23 @@ export class EPUBFormat {
   public async write_to_path(
     items: Item[],
     paths: GeneratedFilePaths,
-    asset_reader: (rel_path: string) => Buffer | null | Promise<Buffer | null>,
+    asset_reader: (file_path: string) => Buffer | null | Promise<Buffer | null>,
   ): Promise<void> {
-    for (const [rel_path, file_items] of group_file_items(items, "EPUB")) {
-      const original_content = await asset_reader(rel_path);
+    for (const [file_path, file_items] of group_file_items(items, "EPUB")) {
+      const original_content = await asset_reader(file_path);
       if (original_content === null) {
-        throw new AppError("file.not_found", { public_details: { file: rel_path } });
+        throw new AppError("file.not_found", { public_details: { file: file_path } });
       }
       await this.writer.build_epub(
         original_content,
         file_items,
-        path.join(paths.translated_path, rel_path),
+        path.join(paths.translated_path, file_path),
         false,
       );
       await this.writer.build_epub(
         original_content,
         file_items,
-        path.join(paths.bilingual_path, rel_path),
+        path.join(paths.bilingual_path, file_path),
         true,
       );
     }

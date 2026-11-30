@@ -73,7 +73,7 @@ it.each([
   expect(entries).toHaveLength(1);
   expect(entries[0]!.file_type).toBe("RPGMAKER_RGSS");
   const prepared = await service.prepare_source(
-    (await service.discover_import_sources([{ source_path: source, rel_path: "game.zip" }]))[0]!,
+    (await service.discover_import_sources([{ source_path: source, file_path: "game.zip" }]))[0]!,
   );
   fs.rmSync(source, { recursive: true });
   const result = await service.parse_asset("game.zip", prepared.content, "RPGMAKER_RGSS");

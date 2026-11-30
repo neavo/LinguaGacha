@@ -227,7 +227,7 @@ describe("AgentWorkspaceService", () => {
     },
   );
 
-  it.each(["invalid", "missing", "stale", "outside"])(
+  it.each(["invalid", "missing", "stale", "outside", "collision"])(
     "文件批次 %s 整批拒绝且不请求审批",
     async (kind) => {
       const fixture = await create_fixture(temp_dir);
@@ -253,6 +253,10 @@ describe("AgentWorkspaceService", () => {
           JSON.stringify({ source_path: "uploads/../../bad.txt" }),
         );
       if (kind === "stale") fixture.revisions.files = 2;
+      if (kind === "collision")
+        fixture.inspect_file_create.mockImplementationOnce(async ({ source_path }) => [
+          { source_path, file_path: "SCRIPT.txt", source: { kind: "file" } },
+        ]);
       const approve = vi.fn();
       const result = await fixture.service.apply_workspace(approve);
       expect(result).toMatchObject({
@@ -263,6 +267,21 @@ describe("AgentWorkspaceService", () => {
         expect(result["rejected"]).toEqual(
           expect.arrayContaining([expect.objectContaining({ reason: "invalid_change" })]),
         );
+      if (kind === "collision")
+        expect(result["rejected"]).toMatchObject([
+          {
+            op: "create",
+            line: 1,
+            source_path: "work/input.txt",
+            reason: "invalid_change",
+            conflicts: [
+              {
+                conflict: "script.txt",
+                files: [path.join(fixture.workspace_root, "work/input.txt"), "script.txt"],
+              },
+            ],
+          },
+        ]);
       expect(approve).not.toHaveBeenCalled();
       expect(fixture.apply_file_changes).not.toHaveBeenCalled();
       expect(fixture.write_store).not.toHaveBeenCalled();
@@ -969,7 +988,7 @@ describe("AgentWorkspaceService", () => {
     const native = new NativeFs();
     const fixture = await create_fixture(temp_dir, native);
     vi.spyOn(fixture.cache.files, "readFileEntries").mockReturnValue([
-      { rel_path: file_path, file_type: "RPGMAKER_RGSS", sort_index: 0 },
+      { file_path, file_type: "RPGMAKER_RGSS", sort_index: 0 },
     ]);
     const empty = encode(ruby_array([]));
     // 两份原稿仅改变成员名，用于观察可读视图的清理和发布。
@@ -1593,7 +1612,7 @@ async function create_fixture(temp_dir: string, native_fs?: NativeFs) {
       readItem: (item_id) => item_by_id.get(item_id) ?? null,
     },
     files: {
-      readFileEntries: () => [{ rel_path: "script.txt", file_type: "TXT", sort_index: 0 }],
+      readFileEntries: () => [{ file_path: "script.txt", file_type: "TXT", sort_index: 0 }],
     },
     quality: { readBlock: () => quality },
     prompts: {
@@ -1689,11 +1708,23 @@ async function create_fixture(temp_dir: string, native_fs?: NativeFs) {
       source_path,
       files: ["a.txt", "b.txt", "c.txt"].map((name) => ({
         path: path.join(source_path, name),
+        file_path: `${path.basename(source_path)}/${name}`,
         kind: "file" as const,
+        file_type: "TXT" as const,
       })),
       godot_packs: [],
       failures: [],
     })),
+  );
+  const inspect_file_create = vi.fn<ProjectContentService["inspect_file_create"]>(
+    async (create) => {
+      const [inspection] = await inspect_sources([create.source_path]);
+      return inspection!.files.map((file) => ({
+        source_path: file.path,
+        file_path: file.file_path,
+        source: { kind: "file" },
+      }));
+    },
   );
   const apply_file_changes = vi.fn<ProjectContentService["apply_file_changes"]>(
     async (request) => ({
@@ -1709,7 +1740,6 @@ async function create_fixture(temp_dir: string, native_fs?: NativeFs) {
           items: 4,
           inherited: 0,
           contested: [],
-          renamed: [],
           parse_failed: [],
         })),
         updated: request.updates.length,
@@ -1728,7 +1758,7 @@ async function create_fixture(temp_dir: string, native_fs?: NativeFs) {
       },
       generate_staging_files,
     },
-    files: { inspect_sources, apply_file_changes },
+    files: { inspect_sources, inspect_file_create, apply_file_changes },
     images: { prepare: prepare_image },
     paths: {
       get_agent_workspace_root_dir: () => workspace_parent,
@@ -1776,6 +1806,7 @@ async function create_fixture(temp_dir: string, native_fs?: NativeFs) {
     items,
     read_asset_content,
     inspect_sources,
+    inspect_file_create,
     apply_file_changes,
     active_path: () =>
       fs.existsSync(path.join(workspace_root, AGENT_WORKSPACE_PATHS.projectMeta))

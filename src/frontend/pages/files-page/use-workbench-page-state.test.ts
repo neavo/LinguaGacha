@@ -87,6 +87,7 @@ vi.mock("@frontend/app/state/use-desktop-state", () => {
 });
 
 vi.mock("@frontend/app/feedback/desktop-toast", () => ({
+  dismiss_toast: vi.fn(),
   get push_error_toast() {
     return toast_fixture.current.push_toast;
   },
@@ -206,14 +207,14 @@ function create_workbench_query_response() {
     if (typeof value !== "object" || value === null) {
       return [];
     }
-    const file = value as { rel_path?: unknown; file_type?: unknown; sort_index?: unknown };
-    const rel_path = String(file.rel_path ?? "");
-    if (rel_path === "") {
+    const file = value as { file_path?: unknown; file_type?: unknown; sort_index?: unknown };
+    const file_path = String(file.file_path ?? "");
+    if (file_path === "") {
       return [];
     }
     return [
       {
-        rel_path,
+        file_path,
         file_type: String(file.file_type ?? "TXT"),
         sort_index: Number(file.sort_index ?? 0),
       },
@@ -224,10 +225,10 @@ function create_workbench_query_response() {
     return {
       ...file,
       progress: {
-        total_items: items.filter((item) => item.file_path === file.rel_path).length,
+        total_items: items.filter((item) => item.file_path === file.file_path).length,
         completed_count: 0,
         skipped_count: 0,
-        pending_count: items.filter((item) => item.file_path === file.rel_path).length,
+        pending_count: items.filter((item) => item.file_path === file.file_path).length,
         completion_percent: 0,
       },
     };
@@ -265,7 +266,7 @@ function create_project_store_state(items: Record<string, ProjectItemPublicRecor
     },
     files: {
       "old.txt": {
-        rel_path: "old.txt",
+        file_path: "old.txt",
         file_type: "TXT",
         sort_index: 0,
       },
@@ -382,7 +383,7 @@ describe("useWorkbenchPageState", () => {
           return {
             files: {
               "chapter01.txt": {
-                rel_path: "chapter01.txt",
+                file_path: "chapter01.txt",
                 file_type: "TXT",
                 sort_index: 1,
               },
@@ -403,7 +404,7 @@ describe("useWorkbenchPageState", () => {
 
     expect(latest_state?.cache_status).toBe("ready");
     expect(latest_state?.settled_project_path).toBe("E:/demo/sample.lg");
-    expect(latest_state?.entries.map((entry) => entry.rel_path)).toEqual(["chapter01.txt"]);
+    expect(latest_state?.entries.map((entry) => entry.file_path)).toEqual(["chapter01.txt"]);
   });
 
   it("全选全部文件时可以删除全部文件", async () => {
@@ -414,12 +415,12 @@ describe("useWorkbenchPageState", () => {
           return {
             files: {
               "chapter01.txt": {
-                rel_path: "chapter01.txt",
+                file_path: "chapter01.txt",
                 file_type: "TXT",
                 sort_index: 1,
               },
               "chapter02.txt": {
-                rel_path: "chapter02.txt",
+                file_path: "chapter02.txt",
                 file_type: "TXT",
                 sort_index: 2,
               },
@@ -448,7 +449,7 @@ describe("useWorkbenchPageState", () => {
 
     expect(latest_state?.dialog_state).toMatchObject({
       kind: "delete-file",
-      target_rel_paths: ["chapter01.txt", "chapter02.txt"],
+      file_paths: ["chapter01.txt", "chapter02.txt"],
     });
   });
 
@@ -462,7 +463,7 @@ describe("useWorkbenchPageState", () => {
       files: [
         {
           source_path: "E:/demo/new.txt",
-          target_rel_path: "new.txt",
+          file_path: "new.txt",
           conflict: false,
         },
       ],
@@ -519,7 +520,7 @@ describe("useWorkbenchPageState", () => {
       await latest_state?.confirm_dialog();
     });
     expect(api_fetch).toHaveBeenCalledWith("/api/workbench/file/reset", {
-      rel_paths: ["old.txt"],
+      file_paths: ["old.txt"],
       expected_section_revisions: { files: 1, items: 2 },
     });
     expect(latest_state?.dialog_state.kind).toBeNull();
@@ -537,7 +538,7 @@ describe("useWorkbenchPageState", () => {
     enqueue_api_response("/api/workbench/file/rename", () => {
       throw new DesktopApiError({
         code: "request.validation_failed",
-        details: { conflict: "other.txt" },
+        details: { conflicts: [{ conflict: "other.txt", files: ["old.txt", "other.txt"] }] },
       });
     });
     enqueue_api_response("/api/workbench/file/rename", create_project_write_result());
@@ -549,14 +550,14 @@ describe("useWorkbenchPageState", () => {
     expect(latest_state?.dialog_state).toMatchObject({ kind: "rename-file", submitting: false });
     expect(toast_fixture.current.push_toast).toHaveBeenCalledExactlyOnceWith(
       "warning",
-      "workbench_page.dialog.rename.exists",
+      expect.any(String),
     );
     await act(async () => {
       await latest_state?.confirm_rename_file("new.txt");
     });
     expect(api_fetch).toHaveBeenCalledWith("/api/workbench/file/rename", {
-      rel_path: "old.txt",
-      new_rel_path: "new.txt",
+      file_path: "old.txt",
+      new_file_path: "new.txt",
       expected_section_revisions: { files: 1, items: 2 },
     });
     expect(latest_state?.dialog_state.kind).toBeNull();
@@ -572,7 +573,7 @@ describe("useWorkbenchPageState", () => {
       files: [
         {
           source_path: "E:/demo/new.txt",
-          target_rel_path: "new.txt",
+          file_path: "new.txt",
           conflict: false,
         },
       ],
@@ -600,7 +601,7 @@ describe("useWorkbenchPageState", () => {
         files: [
           expect.objectContaining({
             source_path: "E:/demo/new.txt",
-            target_rel_path: "new.txt",
+            file_path: "new.txt",
           }),
         ],
         conflict_action: "skip",

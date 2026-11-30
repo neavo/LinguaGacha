@@ -388,13 +388,13 @@ export class EpubAst {
   /**
    * 读取 EPUB 包并按 OPF spine/nav/ncx 顺序生成可写回的翻译条目
    */
-  public async read_from_stream(content: Uint8Array, rel_path: string): Promise<Item[]> {
+  public async read_from_stream(content: Uint8Array, file_path: string): Promise<Item[]> {
     const zip_reader = new ZipBuffer(content);
     const opf_path = this.parse_container_opf_path(zip_reader);
     const pkg = this.parse_opf(zip_reader, opf_path);
     const items: Item[] = [];
 
-    const opf_title_item = this.extract_item_from_opf_title(rel_path, pkg);
+    const opf_title_item = this.extract_item_from_opf_title(file_path, pkg);
     if (opf_title_item !== null) {
       items.push(opf_title_item);
     }
@@ -413,7 +413,7 @@ export class EpubAst {
           doc_path,
           raw,
           spine_index,
-          rel_path,
+          file_path,
           pkg.nav_path === doc_path,
         ),
       );
@@ -429,7 +429,7 @@ export class EpubAst {
               pkg.nav_path,
               raw,
               Math.floor(ROW_BASE_NAV / ROW_MULTIPLIER),
-              rel_path,
+              file_path,
               true,
             ),
           );
@@ -441,7 +441,7 @@ export class EpubAst {
     if (pkg.ncx_path !== null) {
       const raw = this.read_zip_bytes(zip_reader, pkg.ncx_path);
       if (raw !== null) {
-        items.push(...this.extract_items_from_ncx(pkg.ncx_path, raw, rel_path));
+        items.push(...this.extract_items_from_ncx(pkg.ncx_path, raw, file_path));
       }
     }
 
@@ -570,7 +570,7 @@ export class EpubAst {
   /**
    * OPF 标题作为独立条目抽取，写回后可同步到 XHTML title
    */
-  public extract_item_from_opf_title(rel_path: string, pkg: EpubPackageInfo): Item | null {
+  public extract_item_from_opf_title(file_path: string, pkg: EpubPackageInfo): Item | null {
     if (pkg.opf_title_path === null || pkg.opf_title_text === null) {
       return null;
     }
@@ -581,7 +581,7 @@ export class EpubAst {
       tag: pkg.opf_path,
       row: ROW_BASE_OPF_TITLE,
       file_type: "EPUB",
-      file_path: rel_path,
+      file_path,
       extra_field: {
         epub: {
           mode: "slot_per_line",
@@ -809,7 +809,7 @@ export class EpubAst {
     doc_path: string,
     raw: Uint8Array,
     spine_index: number,
-    rel_path: string,
+    file_path: string,
     is_nav = false,
   ): Item[] {
     const root = this.parse_xhtml_or_html(raw);
@@ -829,7 +829,7 @@ export class EpubAst {
       const item = this.create_item_from_unit(
         unit,
         doc_path,
-        rel_path,
+        file_path,
         spine_index,
         items.length,
         is_nav,
@@ -845,7 +845,7 @@ export class EpubAst {
   /**
    * NCX 目录只抽取 text 节点，目录条目使用独立高位行号段
    */
-  public extract_items_from_ncx(ncx_path: string, raw: Uint8Array, rel_path: string): Item[] {
+  public extract_items_from_ncx(ncx_path: string, raw: Uint8Array, file_path: string): Item[] {
     const root = this.parse_ncx_xml(raw);
     const items: Item[] = [];
     for (const [elem, elem_path] of this.iter_elem_path_pairs(root)) {
@@ -861,7 +861,7 @@ export class EpubAst {
           tag: ncx_path,
           row: ROW_BASE_NCX + items.length,
           file_type: "EPUB",
-          file_path: rel_path,
+          file_path,
           extra_field: {
             epub: {
               mode: "slot_per_line",
@@ -881,7 +881,7 @@ export class EpubAst {
   private create_item_from_unit(
     unit: EpubDocumentUnit,
     doc_path: string,
-    rel_path: string,
+    file_path: string,
     spine_index: number,
     unit_index: number,
     is_nav: boolean,
@@ -918,7 +918,7 @@ export class EpubAst {
       tag: doc_path,
       row: spine_index * ROW_MULTIPLIER + unit_index,
       file_type: "EPUB",
-      file_path: rel_path,
+      file_path,
       extra_field: { epub },
     });
   }

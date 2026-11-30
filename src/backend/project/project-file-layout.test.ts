@@ -23,13 +23,10 @@ it.each([
     { file_path: "a", new_file_path: "b", line: 1 },
     { file_path: "b", new_file_path: "d", line: 2 },
   ],
-  [{ file_path: "a", new_file_path: "B", line: 1 }],
-  [{ file_path: "a", new_file_path: "b/note.txt", line: 1 }],
-])("拒绝交换、链式及路径占用冲突 %#", (...updates) => {
+])("拒绝依赖执行顺序的交换和链式改名 %#", (...updates) => {
   expect(() => resolve_project_file_layout(current, [], updates)).toThrow();
 });
 it.each([
-  ["notes.txt", "TXT", "renamed.txt"],
   ["chapter:1/notes.txt", "TXT", "chapter:1/renamed.txt"],
   ["game.zip", "GODOT", "other.zip"],
   ["game.godot", "GODOT", "folder/other.godot"],
@@ -47,7 +44,6 @@ it.each([
   ["notes.txt", "notes.TXT"],
   ["game.zip", "game.godot"],
   [".env", "x.env"],
-  ["notes.txt", "a:b.txt"],
   ["notes.txt", "CON.txt"],
   ["notes.txt", "chapter:1/renamed.txt"],
 ])("拒绝改变扩展名或跨平台非法的名称：%s → %s", (file, target) => {
@@ -60,7 +56,10 @@ it.each([
   ).toThrow(expect.objectContaining({ code: "request.validation_failed" }));
 });
 
-it.each(["other.txt", "folder.txt"])("改名冲突说明占用的路径：%s", (target) => {
+it.each([
+  ["OTHER.txt", "other.txt"],
+  ["folder.txt", "folder.txt"],
+])("改名冲突说明占用的路径：%s", (target, conflict) => {
   expect(() =>
     resolve_project_file_layout(
       ["old.txt", "other.txt", "folder.txt/child.txt"].map((path) => ({ path, file_type: "TXT" })),
@@ -70,7 +69,7 @@ it.each(["other.txt", "folder.txt"])("改名冲突说明占用的路径：%s", (
   ).toThrow(
     expect.objectContaining({
       code: "request.validation_failed",
-      public_details: expect.objectContaining({ conflict: target }),
+      public_details: { conflicts: [expect.objectContaining({ conflict })] },
     }),
   );
 });

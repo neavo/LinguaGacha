@@ -7,7 +7,14 @@ it("来源请求在父进程验证后交给领域端口", async () => {
   const inspections = [
     {
       source_path: "work/a.txt",
-      files: [{ path: "work/a.txt", kind: "file" as const }],
+      files: [
+        {
+          path: "work/a.txt",
+          file_path: "a.txt",
+          kind: "file" as const,
+          file_type: "TXT" as const,
+        },
+      ],
       godot_packs: [],
       failures: [],
     },

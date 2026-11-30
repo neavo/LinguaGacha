@@ -21,9 +21,9 @@ export class RenpyRpyFormat {
   /**
    * 解码后按翻译块解析，抽取带原稿定位信息的条目。
    */
-  public async read_from_stream(content: Uint8Array, rel_path: string): Promise<Item[]> {
+  public async read_from_stream(content: Uint8Array, file_path: string): Promise<Item[]> {
     const lines = split_text_lines_for_items(await decode_text_content(content));
-    return new RenpyExtractor().extract(parse_document(lines), rel_path);
+    return new RenpyExtractor().extract(parse_document(lines), file_path);
   }
 
   /**
@@ -32,20 +32,20 @@ export class RenpyRpyFormat {
   public async write_to_path(
     items: Item[],
     paths: GeneratedFilePaths,
-    asset_reader: (rel_path: string) => Buffer | null | Promise<Buffer | null>,
+    asset_reader: (file_path: string) => Buffer | null | Promise<Buffer | null>,
   ): Promise<void> {
-    for (const [rel_path, group] of group_items(items, "RENPY_RPY")) {
-      const original = await asset_reader(rel_path);
+    for (const [file_path, group] of group_items(items, "RENPY_RPY")) {
+      const original = await asset_reader(file_path);
       if (original === null) {
-        throw new AppError("file.not_found", { public_details: { file: rel_path } });
+        throw new AppError("file.not_found", { public_details: { file: file_path } });
       }
       const lines = split_text_lines_for_items(await decode_text_content(original));
-      const normalized_items = await build_items_for_writeback(rel_path, lines, group);
+      const normalized_items = await build_items_for_writeback(file_path, lines, group);
       const prepared_items = normalized_items.sort(
         (left, right) => get_item_target_line(left) - get_item_target_line(right),
       );
       new RenpyWriter().apply_items_to_lines(lines, prepared_items);
-      await write_text_file(path.join(paths.translated_path, rel_path), lines.join("\n"));
+      await write_text_file(path.join(paths.translated_path, file_path), lines.join("\n"));
     }
   }
 }

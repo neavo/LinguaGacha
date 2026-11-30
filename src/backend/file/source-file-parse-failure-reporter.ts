@@ -8,7 +8,7 @@ import { read_source_operation_result } from "../../shared/source-operation";
 /** 来源级失败保留原始异常，日志据此记录完整原因链。 */
 export type SourceFileFailure = Readonly<{
   source_path: string;
-  rel_path: string;
+  file_path: string;
   error: unknown;
 }>;
 
@@ -50,7 +50,7 @@ export function log_source_file_diagnostics(args: {
     log_manager.warning(path.basename(failure.source_path) + " - " + error.message, {
       source,
       error: failure.error,
-      context: { source_path: failure.source_path, rel_path: failure.rel_path, code: error.code },
+      context: { source_path: failure.source_path, file_path: failure.file_path, code: error.code },
     });
   }
   for (const { error, ...warning } of args.warnings) {
@@ -61,7 +61,7 @@ export function log_source_file_diagnostics(args: {
         "$",
       ) ??
       "";
-    const file = [warning.rel_path, warning.internal_file_path].filter(Boolean).join("/");
+    const file = [warning.file_path, warning.internal_file_path].filter(Boolean).join("/");
     const message = warning.diagnostics
       .map((diagnostic) => {
         const position =

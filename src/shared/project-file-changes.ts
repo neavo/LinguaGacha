@@ -1,16 +1,27 @@
 import type { GodotPackOrder } from "./godot";
+import { ITEM_FILE_TYPES } from "../domain/item";
 import type { ImportInheritanceMode } from "./translation-inheritance";
 import { Type, type Static } from "typebox";
 
 /** 按输入顺序返回内置能力识别的来源资产，未匹配格式不计为失败。 */
 export const SOURCE_INSPECTION_SCHEMA = Type.Object(
   {
-    source_path: Type.String(),
+    source_path: Type.String({ description: "传入的原始来源路径。" }),
     files: Type.Array(
       Type.Object(
         {
-          path: Type.String(),
-          kind: Type.Union([Type.Literal("file"), Type.Literal("game")]),
+          path: Type.String({
+            description: "候选资产的物理来源路径，可单条传入 `files.creates`。",
+          }),
+          file_path: Type.String({
+            description: "直接导入外层 `source_path` 时，此项对应的工程资产路径。",
+          }),
+          kind: Type.Union([Type.Literal("file"), Type.Literal("game")], {
+            description: "`file` 表示单文件，`game` 表示作为整体导入的游戏资产。",
+          }),
+          file_type: Type.Union([Type.Enum(ITEM_FILE_TYPES), Type.Null()], {
+            description: "按来源已确定的资产格式；为 `null` 时表示须在解析内容后确定具体格式。",
+          }),
         },
         { additionalProperties: false },
       ),
@@ -33,9 +44,10 @@ export const SOURCE_INSPECTION_SCHEMA = Type.Object(
 );
 export type SourceInspection = Static<typeof SOURCE_INSPECTION_SCHEMA>;
 
-/** 新增记录只指定来源，目标名称由提交方在写入占用内分配。 */
+/** 单资产来源可显式指定工程路径。 */
 export type ProjectFileCreate = {
   source_path: string;
+  file_path?: string;
   godot_pack_orders?: readonly GodotPackOrder[];
   inheritance_mode?: ImportInheritanceMode; // 缺省不继承。
 };
@@ -46,7 +58,7 @@ export type ProjectFileReplace = {
   inheritance_mode: ImportInheritanceMode;
 };
 
-/** 按来源汇总已提交资产，只列出自动改名和解析失败的例外。 */
+/** 按来源汇总已提交资产。 */
 export type AppliedFiles = {
   created: {
     source_path: string;
@@ -54,7 +66,6 @@ export type AppliedFiles = {
     items: number;
     inherited: number; // 继承前未完成、继承后已完成的条目数。
     contested: number[][]; // 实际票选且有多种译文结果的已提交条目 ID，按 `src` 与 `name_src` 分组。
-    renamed: { from: string; to: string }[];
     parse_failed: string[]; // 原稿已保存，文本解析失败。
   }[];
   replaced: {

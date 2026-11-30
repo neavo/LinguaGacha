@@ -2,7 +2,7 @@ import type { ProjectDataSectionRevisions } from "../project-event";
 import type { ProjectTranslationStats } from "../project-translation-stats";
 
 export type WorkbenchFileEntry = {
-  rel_path: string;
+  file_path: string;
   file_type: string;
   sort_index: number;
   progress: ProjectTranslationStats;

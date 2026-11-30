@@ -19,7 +19,7 @@ function read_messages(data: JsonValue): MessageRecord[] {
 /** MESSAGEJSON 只把当前姓名和正文交给业务层，源资产拥有格式附加信息。 */
 export class MESSAGEJSONFormat {
   /** `name` 优先于 `names`，后者只提取第一个字符串作为当前姓名。 */
-  public read_items(data: JsonValue, rel_path: string): Item[] {
+  public read_items(data: JsonValue, file_path: string): Item[] {
     return read_messages(data).map((record, row) =>
       create_item({
         src: record.message,
@@ -31,21 +31,21 @@ export class MESSAGEJSONFormat {
               : null,
         row,
         file_type: "MESSAGEJSON",
-        file_path: rel_path,
+        file_path,
       }),
     );
   }
 
   /** 完整生成并验证当前文件后，由文件服务负责落盘。 */
-  public render_text(text: string, items: readonly Item[], rel_path: string): string {
+  public render_text(text: string, items: readonly Item[], file_path: string): string {
     const data = JsonTool.parseStrict<JsonValue>(text);
     if (!Array.isArray(data))
       throw new AppError("file.invalid_structure", {
-        public_details: { file: rel_path },
+        public_details: { file: file_path },
         diagnostic_context: { reason: "expected_message_array" },
       });
     const messages = read_messages(data);
-    write_message_records(messages, items, rel_path, true);
+    write_message_records(messages, items, file_path, true);
     return JsonTool.stringifyStrict(data, { indent: 4 });
   }
 }

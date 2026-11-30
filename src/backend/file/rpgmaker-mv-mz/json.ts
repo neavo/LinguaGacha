@@ -42,10 +42,10 @@ const ACTOR_TEXT_CODES = new Set<number>([
 /** 数据库文件决定默认翻译字段，事件结构决定文本块与脚本，用途只决定首次导入和文件重置的默认状态。 */
 export function read_rpgmaker_json(
   root: JsonValue,
-  rel_path: string,
+  internal_file_path: string,
 ): { items: Item[]; warnings: SourceFileParseWarning[] } {
-  const { items, warnings, add, expand, script } = create_rpgmaker_extractor(rel_path);
-  const file = DATABASE_FILE_PATTERN.exec(rel_path)?.[1] ?? ""; // 子目录同名文件不触发数据库字段规则。
+  const { items, warnings, add, expand, script } = create_rpgmaker_extractor(internal_file_path);
+  const file = DATABASE_FILE_PATTERN.exec(internal_file_path)?.[1] ?? ""; // 子目录同名文件不触发数据库字段规则。
   // 默认翻译字段整段保存并向下传播资格，其余字符串可能是插件 JSON，展开后保留为默认排除条目。
   function walk(value: JsonValue, target: JsonPath, default_text = false): void {
     if (typeof value === "string") {

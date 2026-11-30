@@ -32,7 +32,7 @@ it.each([
   } else
     for (const [name, bytes] of wolf_files()) native.write_file_sync(path.join(root, name), bytes);
   expect(await discover_source(root, native)).toMatchObject({
-    rel_path: "我的游戏.zip" + extension,
+    file_path: "我的游戏.zip" + extension,
     file_type,
     source: { kind: "game", file_type },
   });
@@ -133,7 +133,7 @@ it("目录识别失败不会去重掉显式选择的正常散装入口", async (
   fs.writeFileSync(selected, "");
   const entries = await discover_sources([temp.path, selected], new NativeFs());
   expect(entries.map((entry) => entry.source.kind)).toEqual(["failure", "game"]);
-  expect(entries[0]!.rel_path).toBe(path.basename(temp.path));
+  expect(entries[0]!.file_path).toBe(path.basename(temp.path));
   expect(entries[1]!.source_path).toBe(selected);
 });
 
@@ -150,7 +150,7 @@ it("发现目录保留入口名称和文件名空格，过滤空输入并去重"
 
   expect(
     (await discover_sources([left_dir, left_dir, "", "  ", right_dir], new NativeFs())).map(
-      (entry) => entry.rel_path.replace(/\\/gu, "/"),
+      (entry) => entry.file_path.replace(/\\/gu, "/"),
     ),
   ).toEqual(["left/ script.txt", "left/script.txt", "right/script.JSON"]);
 });

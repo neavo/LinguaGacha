@@ -198,7 +198,7 @@ describe("ProjectCache", () => {
     expect(cache.quality.readBlock().glossary.enabled).not.toBe(quality_snapshot.glossary.enabled);
     expect(cache.files.readFileEntries()).toEqual([
       {
-        rel_path: "script.txt",
+        file_path: "script.txt",
         file_type: "TXT",
         sort_index: 0,
       },

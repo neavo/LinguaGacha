@@ -251,7 +251,7 @@ export class TranslationFileGenerationService {
     );
     const reports = await format_service.write_items(items, {
       paths,
-      asset_reader: (rel_path) => this.database.read_asset_content(project_path, rel_path),
+      asset_reader: (file_path) => this.database.read_asset_content(project_path, file_path),
       source_files: assets,
       ...(writeback_path === undefined ? {} : { writeback_path }),
     });

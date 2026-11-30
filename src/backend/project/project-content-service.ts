@@ -1,6 +1,7 @@
 import { image_record_identities } from "../file/image/image-format";
 import { read_image_package } from "../file/image/image-package";
 import { resolve_app_locale } from "../../domain/app-language";
+import path from "node:path";
 import type { AppSettingService } from "../app/app-setting-service";
 import type {
   SourceInspection,
@@ -10,7 +11,7 @@ import type {
 } from "../../shared/project-file-changes";
 import type { ProjectDataSection, ProjectDataSectionRevisions } from "../../shared/project-event";
 import { resolve_project_file_layout, type ProjectFileUpdate } from "./project-file-layout";
-import type { DiscoveredSource } from "../file/source-discovery";
+import { SOURCE_FILE_TYPES, type DiscoveredSource } from "../file/source-discovery";
 import { GameDirectoryOperations } from "../file/shared/game/game-directory-operations";
 import type { GodotPackOrder } from "../../shared/godot";
 import { godot_pack_preview, read_godot_pack_orders } from "../file/godot/source";
@@ -21,8 +22,12 @@ import {
 } from "../file/source-file-parse-failure-reporter";
 import type { GamePrepareExecution } from "../file/shared/game/prepare-worker";
 import {
-  assert_source_file_paths,
+  assert_no_source_file_path_conflicts,
+  collect_source_file_path_conflicts,
+  is_game_file_type,
   normalize_project_asset_path,
+  source_file_output_path,
+  validate_project_asset_target_path,
 } from "../../shared/project/project-asset-paths";
 import type { SourceFileParseWarning } from "../file/file-format-types";
 import type { WorkbenchImportFilesPreview } from "../../shared/workbench/workbench-command-planner";
@@ -84,7 +89,7 @@ const PROJECT_DERIVED_FIELDS = [
 
 type ImportProjectFileCommand = {
   source_path: string; // 用户选中的真实文件路径，只允许慢准备阶段读取
-  target_rel_path: string; // 写入 .lg asset 的相对路径，提交阶段重新做唯一性校验
+  file_path: string; // 写入 .lg asset 的相对路径，提交阶段重新做唯一性校验
 };
 
 /**
@@ -142,29 +147,75 @@ export class ProjectContentService {
             source_signal,
             orders,
           );
-          inspections.push({
+          const inspection: SourceInspection = {
             source_path,
-            files: entries.flatMap((entry) =>
-              entry.source.kind === "failure"
-                ? []
-                : [{ path: entry.source_path, kind: entry.source.kind }],
-            ),
-            godot_packs: entries.flatMap((entry) =>
-              entry.source.kind === "game" && entry.source.file_type === "GODOT"
-                ? [godot_pack_preview(entry.source.game)]
-                : [],
-            ),
-            failures: entries.flatMap((entry) =>
-              entry.source.kind === "failure"
-                ? [{ path: entry.source_path, message: String(entry.source.error) }]
-                : [],
-            ),
-          });
+            files: [],
+            godot_packs: [],
+            failures: [],
+          };
+          for (const entry of entries) {
+            const { source } = entry;
+            if (source.kind === "failure") {
+              inspection.failures.push({ path: entry.source_path, message: String(source.error) });
+              continue;
+            }
+            inspection.files.push({
+              path: entry.source_path,
+              file_path: normalize_project_asset_path(entry.file_path),
+              kind: source.kind,
+              file_type:
+                source.kind === "game"
+                  ? source.file_type
+                  : (SOURCE_FILE_TYPES.get(path.extname(entry.source_path).toLowerCase()) ?? null),
+            });
+            if (source.kind === "game" && source.file_type === "GODOT")
+              inspection.godot_packs.push(godot_pack_preview(source.game));
+          }
+          inspections.push(inspection);
         }
         return inspections;
       },
       signal,
     );
+  }
+
+  /** 预演与提交共用发现和目标校验。预演只持有来源目录占用。 */
+  public async inspect_file_create(create: ProjectFileCreate): Promise<DiscoveredSource[]> {
+    const service = await this.create_format_service(this.project_path);
+    return service.with_source_directories([create.source_path], (signal) =>
+      this.collect_file_create_entries(service, create, signal),
+    );
+  }
+
+  /** 普通容器即使只发现一个资产，也必须按目录入口保留布局。 */
+  private async collect_file_create_entries(
+    service: FileFormatService,
+    create: ProjectFileCreate,
+    signal: AbortSignal,
+  ): Promise<DiscoveredSource[]> {
+    const entries = await service.collect_source_file_entries(
+      [create.source_path],
+      signal,
+      create.godot_pack_orders,
+    );
+    if (!entries.length || entries.some((entry) => entry.source.kind === "failure")) return entries;
+    if (create.file_path === undefined)
+      return entries.map((entry) => ({
+        ...entry,
+        file_path: normalize_project_asset_path(entry.file_path),
+      }));
+    const [entry] = entries;
+    if (entries.length !== 1 || !entry || entry.from_container)
+      throw new AppErrors.AppError("request.validation_failed", {
+        message: `An explicit file_path requires a single file or game source: "${create.source_path}".`,
+      });
+    const file_path = validate_project_asset_target_path({
+      current_path: entry.file_path,
+      target_path: create.file_path,
+    });
+    // 在批量冲突检查前定位到填写了不可落盘的游戏输出目录的记录。
+    if (is_game_file_type(entry.file_type)) source_file_output_path(file_path, entry.file_type);
+    return [{ ...entry, file_path }];
   }
 
   /** 调用方持有工程写入占用，来源准备结束后才进入资产事务。 */
@@ -218,39 +269,45 @@ export class ProjectContentService {
       warnings: [],
       directory_changes: [],
     };
-    let entries: (DiscoveredSource & { record: number; original_path: string })[] = []; // 保留来源记录归属和命名前路径。
+    const entries: (DiscoveredSource & { record: number })[] = [];
     const failures: { source_path: string; message: string }[] = [];
     if (args.creates.length) {
       const service = await this.create_format_service(args.projectPath);
-      parsed = await service.with_source_directories(
+      const imported = await service.with_source_directories(
         args.creates.map((entry) => entry.source_path),
         async (signal) => {
           for (const [record, create] of args.creates.entries()) {
-            const discovered = await service.collect_source_file_entries(
-              [create.source_path],
-              signal,
-              create.godot_pack_orders,
-            );
+            const discovered = await this.collect_file_create_entries(service, create, signal);
             if (!discovered.length)
               failures.push({
                 source_path: create.source_path,
                 message: "No supported files found.",
               });
-            entries.push(
-              ...discovered.map((entry) => ({ ...entry, record, original_path: entry.rel_path })),
-            );
+            for (const entry of discovered) {
+              if (entry.source.kind === "failure")
+                failures.push({
+                  source_path: create.source_path,
+                  message: String(entry.source.error),
+                });
+              else entries.push({ ...entry, record });
+            }
           }
-          entries = service
-            .assign_source_file_paths(entries, occupied)
-            .map((entry) => ({ ...entry, rel_path: normalize_project_asset_path(entry.rel_path) }));
-          return new SourceFileParsePipeline(service).parse_import_commands(entries, signal);
+          if (failures.length) return null;
+          assert_no_source_file_path_conflicts(
+            collect_source_file_path_conflicts(entries, {
+              existing: occupied.map(({ path, file_type }) => ({ file_path: path, file_type })),
+            }),
+          );
+          return new SourceFileParsePipeline(service).parse_sources(entries, signal);
         },
         args.signal,
       );
+      if (imported === null) return { kind: "source_failed", failures, directory_changes: [] };
+      parsed = imported;
       this.log_source_diagnostics(parsed.failures, parsed.warnings);
       for (const failure of parsed.failures) {
-        if (parsed.file_drafts.some((file) => file.rel_path === failure.rel_path)) continue;
-        const entry = entries.find((entry) => entry.rel_path === failure.rel_path)!;
+        if (parsed.file_drafts.some((file) => file.file_path === failure.file_path)) continue;
+        const entry = entries.find((entry) => entry.file_path === failure.file_path)!;
         failures.push({
           source_path: args.creates[entry.record]!.source_path,
           message: String(failure.error),
@@ -264,7 +321,7 @@ export class ProjectContentService {
         async (signal) => {
           const sources = await service.collect_source_file_entries([replace.source_path], signal);
           if (sources.length !== 1) throw new AppErrors.AppError("request.validation_failed");
-          return new SourceFileParsePipeline(service).parse_import_commands(sources, signal);
+          return new SourceFileParsePipeline(service).parse_sources(sources, signal);
         },
         args.signal,
       );
@@ -281,7 +338,7 @@ export class ProjectContentService {
           message: "Replacement source is invalid or has a different format",
         });
       else {
-        draft.rel_path = replace.file_path;
+        draft.file_path = replace.file_path;
         for (const item of draft.parsed_items) item.file_path = replace.file_path;
         parsed.file_drafts.push(draft);
       }
@@ -298,7 +355,7 @@ export class ProjectContentService {
         new Set([
           ...entries
             .filter((entry) => args.creates[entry.record]!.inheritance_mode === "inherit")
-            .map((entry) => entry.rel_path),
+            .map((entry) => entry.file_path),
           ...replaces
             .filter((row) => row.inheritance_mode === "inherit")
             .map((row) => row.file_path),
@@ -332,8 +389,8 @@ export class ProjectContentService {
           deleted: args.deletes.length,
           created: args.creates.map((create, record) => {
             const source_entries = entries.filter((entry) => entry.record === record);
-            const paths = new Set(source_entries.map((entry) => entry.rel_path));
-            const drafts = parsed.file_drafts.filter((file) => paths.has(file.rel_path));
+            const paths = new Set(source_entries.map((entry) => entry.file_path));
+            const drafts = parsed.file_drafts.filter((file) => paths.has(file.file_path));
             return {
               source_path: create.source_path,
               files: drafts.length,
@@ -347,17 +404,9 @@ export class ProjectContentService {
                   group.map((index) => itemIdsByFile.get(path)![index]!),
                 ),
               ),
-              renamed: source_entries
-                .filter(
-                  (entry) => normalize_project_asset_path(entry.original_path) !== entry.rel_path,
-                )
-                .map((entry) => ({
-                  from: normalize_project_asset_path(entry.original_path),
-                  to: entry.rel_path,
-                })),
               parse_failed: parsed.failures
-                .filter((failure) => paths.has(failure.rel_path))
-                .map((failure) => failure.rel_path),
+                .filter((failure) => paths.has(failure.file_path))
+                .map((failure) => failure.file_path),
             };
           }),
         },
@@ -384,14 +433,14 @@ export class ProjectContentService {
     const items: Record<string, ProjectItemPublicRecord> = {};
     let id = 0; // 预过滤使用临时身份，提交时由数据库分配真实身份。
     for (const [sort_index, file] of drafts.entries()) {
-      files[file.rel_path] = {
-        rel_path: file.rel_path,
+      files[file.file_path] = {
+        file_path: file.file_path,
         file_type: file.file_type,
         sort_index,
       };
       for (const item of file.parsed_items) {
         id += 1;
-        items[String(id)] = this.normalize_public_item({ ...item, id, file_path: file.rel_path });
+        items[String(id)] = this.normalize_public_item({ ...item, id, file_path: file.file_path });
       }
     }
     const preserved = new Map<string, number>();
@@ -411,16 +460,16 @@ export class ProjectContentService {
         for (const draft of drafts) {
           if (
             draft.file_type !== "IMAGE" ||
-            !inherit_paths.has(draft.rel_path) ||
-            !assets.some((asset) => asset.path === draft.rel_path && asset.file_type === "IMAGE")
+            !inherit_paths.has(draft.file_path) ||
+            !assets.some((asset) => asset.path === draft.file_path && asset.file_type === "IMAGE")
           )
             continue;
-          const oldContent = await this.database.read_asset_content(project_path, draft.rel_path);
+          const oldContent = await this.database.read_asset_content(project_path, draft.file_path);
           if (!oldContent)
             throw new AppErrors.AppError("file.not_found", {
-              public_details: { file: draft.rel_path },
+              public_details: { file: draft.file_path },
             });
-          const before = read_image_package(oldContent, draft.rel_path, {
+          const before = read_image_package(oldContent, draft.file_path, {
             stored: true,
           });
           const after = draft.image!; // 新包在解析入口已校验，复用结果避免再次展开大包。
@@ -428,12 +477,12 @@ export class ProjectContentService {
           const current = image_record_identities(after.book, after.records);
           const oldByRow = new Map(
             old_items
-              .filter((item) => item.file_path === draft.rel_path)
+              .filter((item) => item.file_path === draft.file_path)
               .map((item) => [item.row_number, item]),
           );
           const newByRow = new Map(
             candidates
-              .filter((item) => item.file_path === draft.rel_path)
+              .filter((item) => item.file_path === draft.file_path)
               .map((item) => [item.row_number, item]),
           );
           for (const [identity, next] of current) {
@@ -453,7 +502,7 @@ export class ProjectContentService {
             target.name_dst = source.name_dst;
             target.status = source.status;
             if (source.status === "PROCESSED")
-              preserved.set(draft.rel_path, (preserved.get(draft.rel_path) ?? 0) + 1);
+              preserved.set(draft.file_path, (preserved.get(draft.file_path) ?? 0) + 1);
           }
         }
         const pending = candidates.filter((item) => item.status !== "PROCESSED"); // 记录继承前的未完成条目。
@@ -492,12 +541,12 @@ export class ProjectContentService {
     const next_sort = assets.reduce((max, asset) => Math.max(max, asset.sort_order), -1) + 1;
     for (const file of drafts) {
       const fields = {
-        path: file.rel_path,
+        path: file.file_path,
         fileType: file.file_type,
         content: file.content,
-        items: by_file.get(file.rel_path) ?? [],
+        items: by_file.get(file.file_path) ?? [],
       };
-      if (existing_paths.has(file.rel_path)) replacements.push({ kind: "update", ...fields });
+      if (existing_paths.has(file.file_path)) replacements.push({ kind: "update", ...fields });
       else
         creates.push({
           kind: "add",
@@ -508,7 +557,7 @@ export class ProjectContentService {
     return { creates, replacements, preserved, inherited, contested };
   }
 
-  /** 预览只发现来源并分配目标名称，内容准备由正式导入持有。 */
+  /** 预览只发现来源并确认目标，内容准备由正式导入持有。 */
   public async preview_import_files(request: JsonRecord): Promise<WorkbenchImportFilesPreview> {
     const project_path = this.project_path;
     const format_service = await this.create_format_service(project_path);
@@ -520,7 +569,16 @@ export class ProjectContentService {
       assets: reader.get_all_asset_records(project_path),
       files_revision: get_section_revision(reader.get_all_meta(project_path), "files"),
     }));
-    const entries = format_service.assign_source_file_paths(sources, snapshot.assets, true);
+    const entries = sources.map((entry) => ({
+      ...entry,
+      file_path: normalize_project_asset_path(entry.file_path),
+    }));
+    assert_no_source_file_path_conflicts(
+      collect_source_file_path_conflicts(entries, {
+        existing: snapshot.assets.map(({ path, file_type }) => ({ file_path: path, file_type })),
+        allow_replacement: true,
+      }),
+    );
     const existing = new Map(
       snapshot.assets.map((asset) => [
         normalize_project_asset_path(asset.path).toLowerCase(),
@@ -537,11 +595,11 @@ export class ProjectContentService {
       contains_game: entries.some(({ source }) => source.kind === "game"),
       ...(godot_packs.length > 0 ? { godot_packs } : {}),
       files: entries.map((entry) => {
-        const target = normalize_project_asset_path(entry.rel_path);
+        const target = normalize_project_asset_path(entry.file_path);
         const previous = existing.get(target.toLowerCase());
         return {
           source_path: entry.source_path,
-          target_rel_path: previous ?? target,
+          file_path: previous ?? target,
           conflict: previous !== undefined,
         };
       }),
@@ -582,32 +640,12 @@ export class ProjectContentService {
           record,
         ]),
       );
-      const incoming_paths = new Set<string>();
-      for (const file of file_commands) {
-        const key = normalize_project_asset_path(file.target_rel_path).toLowerCase();
-        if (incoming_paths.has(key))
-          throw new AppErrors.AppError("request.validation_failed", {
-            diagnostic_context: {
-              reason: "duplicate_import_target",
-              rel_path: file.target_rel_path,
-            },
-          });
-        incoming_paths.add(key);
-      }
       const godot_orders = read_godot_pack_orders(request["godot_pack_orders"]);
-      const import_commands = file_commands.filter(
-        (file) =>
-          conflict_action === "replace" ||
-          !existing_record_by_key.has(
-            normalize_project_asset_path(file.target_rel_path).toLowerCase(),
-          ),
-      );
-      // 全部跳过时没有实际处理的目标，不进入来源准备和数据库写入。
-      if (import_commands.length === 0) throw no_processed_targets_error();
       const parse_result = await this.parse_import_file_commands(
         project_path,
-        asset_records,
-        import_commands,
+        existing_record_by_key,
+        file_commands,
+        conflict_action,
         signal,
         godot_orders,
       );
@@ -616,11 +654,11 @@ export class ProjectContentService {
       try {
         signal.throwIfAborted();
         // 替换失败保留旧资产；新增失败仍保存已取得的原稿并报告诊断。
-        const failed = new Set(parse_result.failures.map((failure) => failure.rel_path));
+        const failed = new Set(parse_result.failures.map((failure) => failure.file_path));
         const drafts = parse_result.file_drafts.filter(
           (file) =>
-            !failed.has(file.rel_path) ||
-            !existing_record_by_key.has(normalize_project_asset_path(file.rel_path).toLowerCase()),
+            !failed.has(file.file_path) ||
+            !existing_record_by_key.has(normalize_project_asset_path(file.file_path).toLowerCase()),
         );
         if (!drafts.length) throw no_processed_targets_error(parse_result.failures.length > 0);
         const prepared = await this.prepare_imported_files(
@@ -628,7 +666,7 @@ export class ProjectContentService {
           drafts,
           asset_records,
           new Set(
-            request["inheritance_mode"] === "inherit" ? drafts.map((file) => file.rel_path) : [],
+            request["inheritance_mode"] === "inherit" ? drafts.map((file) => file.file_path) : [],
           ),
         );
         const imported_files = [...prepared.creates, ...prepared.replacements];
@@ -678,13 +716,13 @@ export class ProjectContentService {
     const project_path = this.project_path;
     return this.runtime_gate.run_project_write(async (signal) => {
       this.assert_no_legacy_fields(request, PROJECT_DERIVED_FIELDS);
-      const rel_paths = this.normalize_string_list(request["rel_paths"]);
-      if (rel_paths.length === 0) {
+      const file_paths = this.normalize_string_list(request["file_paths"]);
+      if (file_paths.length === 0) {
         throw new AppErrors.AppError("request.validation_failed");
       }
       const snapshot = await this.read_project_write_snapshot(project_path);
-      this.assert_rel_paths_exist(snapshot.asset_records, rel_paths);
-      const targets = new Set(rel_paths);
+      this.assert_file_paths_exist(snapshot.asset_records, file_paths);
+      const targets = new Set(file_paths);
       const records = snapshot.asset_records.filter((record) => targets.has(record.path));
       const expected = require_project_expected_section_revisions(
         request["expected_section_revisions"],
@@ -707,20 +745,20 @@ export class ProjectContentService {
    * 删除工作台文件与对应条目，并重建翻译进度
    */
   public async delete_files(request: JsonRecord): Promise<ProjectWriteResult> {
-    const rel_paths = this.normalize_string_list(request["rel_paths"]);
-    if (rel_paths.length === 0) {
+    const file_paths = this.normalize_string_list(request["file_paths"]);
+    if (file_paths.length === 0) {
       throw new AppErrors.AppError("request.validation_failed");
     }
     return this.commit_workbench_file_changes(request, "project_delete_files", {
       updates: [],
-      deletes: rel_paths,
+      deletes: file_paths,
     });
   }
 
   /** 改名迁移资产路径，条目与译文随资产保留，名称规则由文件布局统一校验。 */
   public async rename_file(request: JsonRecord): Promise<ProjectWriteResult> {
-    const file_path = request["rel_path"];
-    const new_file_path = request["new_rel_path"];
+    const file_path = request["file_path"];
+    const new_file_path = request["new_file_path"];
     if (typeof file_path !== "string" || typeof new_file_path !== "string") {
       throw new AppErrors.AppError("request.validation_failed");
     }
@@ -736,11 +774,10 @@ export class ProjectContentService {
     source: string,
     changes: { updates: ProjectFileUpdate[]; deletes: string[] },
   ): Promise<ProjectWriteResult> {
-    const project_path = this.project_path;
-    return this.runtime_gate.run_project_write(async (signal) => {
+    return this.runtime_gate.run_project_write(async () => {
       this.assert_no_legacy_fields(request, PROJECT_DERIVED_FIELDS);
-      const result = await this.apply_file_changes({
-        projectPath: project_path,
+      const { write } = await this.write_store.apply_file_changes({
+        projectPath: this.project_path,
         expectedSectionRevisions: require_project_expected_section_revisions(
           request["expected_section_revisions"],
         ),
@@ -748,10 +785,8 @@ export class ProjectContentService {
         source,
         creates: [],
         ...changes,
-        signal,
       });
-      if (result.kind !== "applied") throw new AppErrors.AppError("runtime.internal_invariant");
-      return result.write;
+      return write;
     });
   }
 
@@ -761,7 +796,7 @@ export class ProjectContentService {
   public async reorder_files(request: JsonRecord): Promise<ProjectWriteResult> {
     const project_path = this.project_path;
     return this.runtime_gate.run_project_write(async () => {
-      const ordered_paths = this.normalize_string_list(request["ordered_rel_paths"]);
+      const ordered_paths = this.normalize_string_list(request["ordered_file_paths"]);
       const current_paths = (await this.database.get_all_asset_records(project_path)).map(
         (record) => record.path,
       );
@@ -871,50 +906,57 @@ export class ProjectContentService {
         this.assert_no_legacy_fields(item, ["file_record", "parsed_items"]);
         return {
           source_path: typeof item["source_path"] === "string" ? item["source_path"] : "",
-          target_rel_path:
-            typeof item["target_rel_path"] === "string" ? item["target_rel_path"] : "",
+          file_path: typeof item["file_path"] === "string" ? item["file_path"] : "",
         };
       })
-      .filter((item) => item.source_path.trim() !== "" && item.target_rel_path.trim() !== "");
+      .filter((item) => item.source_path.trim() !== "" && item.file_path.trim() !== "");
   }
 
   /** 在来源准备前固定身份并检查完整目标集合，避免无效目标修改游戏。 */
   private async parse_import_file_commands(
     project_path: string,
-    assets: readonly ProjectAssetRecord[],
+    by_path: ReadonlyMap<string, ProjectAssetRecord>,
     files: readonly ImportProjectFileCommand[],
+    conflict_action: ProjectImportConflictAction,
     signal: AbortSignal,
     orders?: readonly GodotPackOrder[],
   ): Promise<SourceFileParseResult> {
     const format_service = await this.create_format_service(project_path);
-    const by_path = new Map(
-      assets.map((asset) => [normalize_project_asset_path(asset.path).toLowerCase(), asset]),
-    );
     return format_service.with_source_directories(
       files.map((file) => file.source_path),
       async (signal) => {
         const commands = await format_service.discover_import_sources(
           files.map((file) => {
-            const asset = by_path.get(
-              normalize_project_asset_path(file.target_rel_path).toLowerCase(),
-            );
+            const file_path = normalize_project_asset_path(file.file_path);
+            const asset = by_path.get(file_path.toLowerCase());
             return {
               source_path: file.source_path,
-              rel_path: asset?.path ?? file.target_rel_path,
+              file_path: asset?.path ?? file_path,
               file_type: asset?.file_type,
             };
           }),
           signal,
           orders,
         );
-        const final_files = new Map<string, { path: string; file_type: string }>(by_path);
-        for (const command of commands)
-          final_files.set(normalize_project_asset_path(command.rel_path).toLowerCase(), {
-            path: command.rel_path,
-            file_type: command.file_type ?? "",
-          });
-        assert_source_file_paths(final_files.values());
-        return new SourceFileParsePipeline(format_service).parse_import_commands(commands, signal);
+        assert_no_source_file_path_conflicts(
+          collect_source_file_path_conflicts(commands, {
+            existing: Array.from(by_path.values(), ({ path, file_type }) => ({
+              file_path: path,
+              file_type,
+            })),
+            allow_replacement: true,
+          }),
+        );
+        const selected = commands.flatMap((command) => {
+          const existing = by_path.get(
+            normalize_project_asset_path(command.file_path).toLowerCase(),
+          );
+          if (!existing) return [command];
+          return conflict_action === "skip" ? [] : [{ ...command, file_type: existing.file_type }];
+        });
+        // 跳过全部同名资产时没有待准备的来源。
+        if (!selected.length) throw no_processed_targets_error();
+        return new SourceFileParsePipeline(format_service).parse_sources(selected, signal);
       },
       signal,
     );
@@ -1098,13 +1140,13 @@ export class ProjectContentService {
         }
       } catch (error) {
         if (signal?.aborted) throw error; // 取消不能归为单个资产的读取失败。
-        failures.push({ source_path: record.path, rel_path: record.path, error });
+        failures.push({ source_path: record.path, file_path: record.path, error });
         continue; // 未取得原稿的资产保留已有条目。
       }
       const parsed = await pipeline.parse_asset_draft(
         {
           source_path: record.path,
-          rel_path: record.path,
+          file_path: record.path,
           file_type: record.file_type,
           content,
         },
@@ -1122,15 +1164,15 @@ export class ProjectContentService {
   /**
    * 校验工作台路径必须存在，避免删除或重置不存在的 asset
    */
-  private assert_rel_paths_exist(asset_records: ProjectAssetRecord[], rel_paths: string[]): void {
-    if (rel_paths.length === 0) {
+  private assert_file_paths_exist(asset_records: ProjectAssetRecord[], file_paths: string[]): void {
+    if (file_paths.length === 0) {
       throw new AppErrors.AppError("request.validation_failed");
     }
     const existing = new Set(asset_records.map((record) => record.path));
-    for (const rel_path of rel_paths) {
-      if (!existing.has(rel_path)) {
+    for (const file_path of file_paths) {
+      if (!existing.has(file_path)) {
         throw new AppErrors.AppError("file.not_found", {
-          public_details: { rel_path },
+          public_details: { file_path },
         });
       }
     }
@@ -1148,8 +1190,8 @@ export class ProjectContentService {
     if (current.size !== ordered.size) {
       throw new AppErrors.AppError("request.validation_failed");
     }
-    for (const rel_path of current) {
-      if (!ordered.has(rel_path)) {
+    for (const file_path of current) {
+      if (!ordered.has(file_path)) {
         throw new AppErrors.AppError("request.validation_failed");
       }
     }

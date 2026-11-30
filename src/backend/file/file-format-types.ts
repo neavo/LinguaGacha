@@ -30,7 +30,7 @@ export type SourceFileParseWarning = Readonly<{
     | "script_extraction_incomplete" // 语法有效，但字符串无法解码或无法建立完整写回组。
     | "internal_file_parse_failed"
     | "source_preparation_failed";
-  rel_path: string;
+  file_path: string;
   internal_file_path?: string;
   location?: string; // 格式私有定位在日志边界转成可读位置。
   json_path?: readonly (string | number)[];
@@ -60,7 +60,7 @@ export interface FileFormatServiceConfig extends GenerateFilesOptions {
 export interface ProjectSourceFileEntry {
   file_type?: string | undefined;
   source_path: string; // 用户选择或目录扫描得到的真实文件路径
-  rel_path: string; // 导入工程后的稳定资产路径
+  file_path: string; // 导入工程后的稳定资产路径
 }
 
 /**
@@ -74,7 +74,7 @@ export interface GeneratedFilePaths {
 /** 全部格式共享的写回上下文，源资产由工程提供。 */
 export interface FileFormatWriteContext {
   paths: GeneratedFilePaths;
-  asset_reader: (rel_path: string) => Buffer | null | Promise<Buffer | null>;
+  asset_reader: (file_path: string) => Buffer | null | Promise<Buffer | null>;
 }
 
 /** 文件调度拥有源文件集合，单格式写回上下文只携带 IO。 */

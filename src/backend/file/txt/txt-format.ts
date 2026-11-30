@@ -18,7 +18,7 @@ export class TXTFormat {
   /**
    * 解析时保留原始行号，空行也作为可被排除或处理的普通条目
    */
-  public async read_from_stream(content: Uint8Array, rel_path: string): Promise<Item[]> {
+  public async read_from_stream(content: Uint8Array, file_path: string): Promise<Item[]> {
     const text = await decode_text_content(content);
     return split_text_lines_for_items(text).map((line, index) =>
       create_item({
@@ -26,7 +26,7 @@ export class TXTFormat {
         dst: "",
         row: index,
         file_type: "TXT",
-        file_path: rel_path,
+        file_path,
       }),
     );
   }
@@ -35,9 +35,9 @@ export class TXTFormat {
    * 输出单语与双语对照文件。原译文相同时只输出一次。
    */
   public async write_to_path(items: Item[], paths: GeneratedFilePaths): Promise<void> {
-    for (const [rel_path, group] of group_items(items, "TXT")) {
+    for (const [file_path, group] of group_items(items, "TXT")) {
       await write_text_file(
-        path.join(paths.translated_path, rel_path),
+        path.join(paths.translated_path, file_path),
         group.map((item) => read_translation_for_generation(item) ?? item.src).join("\n"),
       );
       const bilingual = group
@@ -46,7 +46,7 @@ export class TXTFormat {
           return item.src === item_dst || item_dst === "" ? item.src : `${item.src}\n${item_dst}`;
         })
         .join("\n");
-      await write_text_file(path.join(paths.bilingual_path, rel_path), bilingual);
+      await write_text_file(path.join(paths.bilingual_path, file_path), bilingual);
     }
   }
 }

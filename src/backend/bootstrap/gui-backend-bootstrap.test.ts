@@ -559,9 +559,9 @@ describe("GuiBackendBootstrap 集成", () => {
                 source_paths: [game],
               })
             : project.content.import_files({
-                files: preview.files.map(({ source_path, target_rel_path }) => ({
+                files: preview.files.map(({ source_path, file_path }) => ({
                   source_path,
-                  target_rel_path,
+                  file_path,
                 })),
                 conflict_action: "replace",
                 expected_section_revisions: {

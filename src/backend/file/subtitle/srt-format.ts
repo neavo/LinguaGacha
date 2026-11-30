@@ -15,7 +15,7 @@ export class SRTFormat {
   /**
    * 解析时按空行切块，只接受「序号 + 时间轴 + 正文」结构
    */
-  public async read_from_stream(content: Uint8Array, rel_path: string): Promise<Item[]> {
+  public async read_from_stream(content: Uint8Array, file_path: string): Promise<Item[]> {
     const items: Item[] = [];
     let chunk: string[] = [];
     const process_chunk = (): void => {
@@ -29,7 +29,7 @@ export class SRTFormat {
           extra_field: chunk[1] ?? "",
           row: Number(chunk[0] ?? 0),
           file_type: "SRT",
-          file_path: rel_path,
+          file_path,
         }),
       );
     };
