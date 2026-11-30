@@ -1,14 +1,24 @@
 import { expect, it } from "vitest";
 import {
   generated_members,
+  quote_renpy_python_string,
   quote_renpy_say,
+  quote_renpy_string,
+  renpy_string_entry,
   RENPY_FONT_FILE,
   RENPY_GENERATED_MARKER,
 } from "./generated";
 
-it("对白词法器可还原连续空格、补充平面字符和反斜线后的字面转义", () => {
+it("对白与字符串表均输出明文 UTF-8，保留词法与控制符转义", () => {
   expect(quote_renpy_say('  中文🙂\\n\n\0"')).toBe(
-    String.raw`"\u0020\u0020中文🙂\\\u006e\u000a\u0000\""`,
+    String.raw`"\u0020\u0020中文🙂\\\u006e\n\u0000\""`,
+  );
+  expect(quote_renpy_string('中文🙂\n\t\r\0\u2028"\\')).toBe(
+    String.raw`"中文🙂\n\t\r\u0000\u2028\"\\"`,
+  );
+  expect(quote_renpy_python_string("中文字体.ttf")).toBe('u"中文字体.ttf"');
+  expect(renpy_string_entry("Hello\nWorld", "你好\n世界")).toBe(
+    String.raw`    old "Hello\nWorld"` + "\n" + String.raw`    new "你好\n世界"`,
   );
 });
 

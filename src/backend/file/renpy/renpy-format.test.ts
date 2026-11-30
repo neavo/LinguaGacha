@@ -11,8 +11,7 @@ import { NativeFs } from "../../../native/native-fs";
 import { GameFormat, GAME_METADATA_MEMBER } from "../shared/game/format";
 import { create_renpy_adapter } from "./renpy-format";
 import { collect_renpy_files, discover_renpy_source } from "./source";
-import { RENPY_LANGUAGE_FILE, RENPY_STRINGS_FILE } from "./generated";
-import { encode_python } from "./python";
+import { RENPY_LANGUAGE_FILE, RENPY_STRINGS_FILE, quote_renpy_string } from "./generated";
 import {
   create_renpy_fixture,
   compiled_fixture,
@@ -123,7 +122,7 @@ it.each(["6.99.8", "8.0.3"])("%s 离线重载、人工放行与重复导出共�
     ),
   ).toEqual(expect.arrayContaining(["首句 [lg_name]。", "人工放行"]));
   expect(native.read_text_file(path.join(out, "demo", RENPY_STRINGS_FILE))).toContain(
-    encode_python("公共问题？").slice(1),
+    'new "公共问题？"',
   );
   expect(native.read_text_file(path.join(out, "demo", RENPY_STRINGS_FILE))).toContain(
     'old "Common question?"',
@@ -602,7 +601,7 @@ it("历史未知百分号语义按默认值导出旧菜单，其他语言改用�
   });
   const generated = Buffer.from(output(RENPY_STRINGS_FILE)).toString();
   const mapping = (language: string, old: string, text: string) =>
-    `translate ${language} strings:\n    old ${encode_python(old).slice(1)}\n    new ${encode_python(text).slice(1)}`;
+    `translate ${language} strings:\n    old ${quote_renpy_string(old)}\n    new ${quote_renpy_string(text)}`;
   expect(generated).toContain(mapping("french", "进度 100%", "Progrès 100%"));
   expect(generated).toContain(mapping("None", "Common question?", "公共问题？"));
 });

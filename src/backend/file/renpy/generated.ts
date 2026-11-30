@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { encode_python } from "./python";
 
 export const RENPY_GENERATED_MARKER = "# LinguaGacha RenPy generated v1";
 export const RENPY_LANGUAGE_FILE = "game/zz_lg_language.rpy";
@@ -12,6 +11,17 @@ export const RENPY_APP_FONT_REGULAR = "LGBaseFont-Regular.ttf";
 export const RENPY_APP_FONT_BOLD = "LGBaseFont-Bold.ttf";
 const RENPY_GENERATED_FILES = [RENPY_LANGUAGE_FILE, RENPY_STRINGS_FILE, RENPY_FONT_FILE];
 const GENERATED_HEADER = Buffer.from(RENPY_GENERATED_MARKER + "\n");
+const PYTHON_ESCAPES: Readonly<Record<string, string>> = Object.freeze({
+  "\\": "\\\\",
+  '"': '\\"',
+  "\x07": "\\a",
+  "\b": "\\b",
+  "\f": "\\f",
+  "\n": "\\n",
+  "\r": "\\r",
+  "\t": "\\t",
+  "\v": "\\v",
+});
 
 /** 两种导出分别记住首次启动，玩家可以继续使用游戏内的语言选项。 */
 export function renpy_language_script(language: string | null): string {
@@ -22,12 +32,34 @@ export function renpy_language_script(language: string | null): string {
 init 999 python:
     if getattr(persistent, '${key}', None) != '${id}':
         persistent.${key} = '${id}'
-        _preferences.language = ${language === null ? "None" : encode_python(language)}
+        _preferences.language = ${language === null ? "None" : quote_renpy_python_string(language)}
 ` + (language === null ? "    config.language = None\n" : "")
   );
 }
 
-/** 对白词法器只识别四位 Unicode 转义，补充平面字符直接写入 UTF-8。 */
+/** Ren’Py 6.99~8.6 均按 UTF-8 读取 `.rpy`，生成字符串表与脚本直接输出明文 UTF-8，仅转义控制符与行分隔符。 */
+export function quote_renpy_string(text: string): string {
+  let quoted = '"';
+  for (const character of text) {
+    const escaped = PYTHON_ESCAPES[character];
+    if (escaped) {
+      quoted += escaped;
+      continue;
+    }
+    const code = character.codePointAt(0)!;
+    if (code < 32 || code === 127 || code === 0x2028 || code === 0x2029)
+      quoted += "\\u" + code.toString(16).padStart(4, "0");
+    else quoted += character;
+  }
+  return quoted + '"';
+}
+
+/** `.rpy` 中 Python 表达式位置的 UTF-8 字符串字面量，加 `u` 前缀以同时兼容 Python 2 与 Python 3。 */
+export function quote_renpy_python_string(text: string): string {
+  return "u" + quote_renpy_string(text);
+}
+
+/** 对白词法器只识别 `\n` 与四位 Unicode 转义，补充平面字符直接写入 UTF-8。 */
 export function quote_renpy_say(text: string): string {
   let quoted = '"';
   for (let index = 0; index < text.length; index++) {
@@ -38,7 +70,15 @@ export function quote_renpy_say(text: string): string {
     // 旧词法器在反转义前先替换 `\\n` 等序列。用 Unicode 转义隔开字面反斜线与后续字符。
     const legacy_escape = previous === "\\" && "nu{[%".includes(character);
     if (character === '"' || character === "\\") quoted += "\\" + character;
-    else if (code < 32 || code === 127 || repeated_space || legacy_escape)
+    else if (character === "\n") quoted += "\\n";
+    else if (
+      code < 32 ||
+      code === 127 ||
+      code === 0x2028 ||
+      code === 0x2029 ||
+      repeated_space ||
+      legacy_escape
+    )
       quoted += "\\u" + code.toString(16).padStart(4, "0");
     else quoted += character;
   }
@@ -47,7 +87,7 @@ export function quote_renpy_say(text: string): string {
 
 /** 字符串表求值 Python 字面量。旧引擎自行加 `u` 前缀，生成时省略。 */
 export function renpy_string_entry(old: string, text: string): string {
-  return `    old ${encode_python(old).slice(1)}\n    new ${encode_python(text).slice(1)}`;
+  return `    old ${quote_renpy_string(old)}\n    new ${quote_renpy_string(text)}`;
 }
 
 /** 归档不能激活保留资源，源码与编译产物共用固定路径。 */

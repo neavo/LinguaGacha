@@ -8,8 +8,10 @@ import {
   type GameOutput,
 } from "../shared/game/format";
 import { create_checkpoint } from "./checkpoint";
+import type { RenpyCandidate } from "./extract";
 import { read_export_font, renpy_game_fonts, renpy_tl_font_outputs } from "./font";
 import {
+  quote_renpy_python_string,
   quote_renpy_say,
   renpy_language_script,
   renpy_string_entry,
@@ -20,10 +22,17 @@ import {
 import type { RenpyMember } from "./member";
 import { attributes, class_name, resolve_node, type PickleNode } from "./pickle";
 import type { RenpyFormatMetadata } from "./profile";
-import { encode_python, escape_renpy_percent } from "./python";
-import { PythonSession } from "./python-syntax";
+import { escape_renpy_percent } from "./python";
+import { PythonSession, PythonSyntaxError, type PythonConstant } from "./python-syntax";
 import { lookup_text, read_export_member, type group_export_items } from "./read";
-import { code_edge, node_children, node_text, node_value, renpy_arguments } from "./script";
+import {
+  analyze_code,
+  code_edge,
+  node_children,
+  node_text,
+  node_value,
+  renpy_arguments,
+} from "./script";
 
 const TL_LANGUAGES: Record<TargetLanguageCode, string> = {
   ZH: "schinese",
@@ -46,15 +55,41 @@ const TL_LANGUAGES: Record<TargetLanguageCode, string> = {
   VI: "vietnamese",
 };
 const TL_REPORT = "renpy_tl_report.json";
+const MAX_GROUP_SAMPLES = 3;
+const MAX_GROUP_FILES = 10;
+
 type Location = { file: string; line: number | null };
 type Gap = Location & { src: string; dst: string };
 type Conflict = {
   kind: "string" | "say_id";
   key: string;
+  selected: string;
   candidates: { dst: string; count: number; locations: Location[] }[];
 };
 type SkippedSay = Gap & { reason: "missing_identifier" | "unrenderable_block" };
-type Unmapped = Gap & { usage: "code"; write_mode: "text" | "source" };
+type WiringKind = "code_in_strings" | "display_bypassed" | "source";
+type WiringGroup = {
+  pattern: string;
+  kind: WiringKind;
+  count: number;
+  in_strings: boolean;
+  file_count: number;
+  files: string[];
+  samples: Gap[];
+};
+type WiringAccumulator = {
+  pattern: string;
+  kind: WiringKind;
+  count: number;
+  in_strings: boolean;
+  files: Set<string>;
+  samples: Gap[];
+  sample_keys: Set<string>;
+};
+type CodeHint = {
+  pattern: string;
+  bypassed_display: boolean;
+};
 type Candidate = { dst: string; locations: Location[]; originals?: readonly Gap[] };
 type Candidates = Map<string, Map<string, Candidate>>;
 type Dialogue = { identifier: string; statements: readonly PickleNode[] };
@@ -69,24 +104,27 @@ function collect(candidates: Candidates, key: string, candidate: Candidate) {
   candidates.set(key, group);
 }
 
-/** 引擎不允许同键多译，出现冲突时只记录候选。 */
+/** 引擎不允许同键多译。冲突时按最高频译文保底写入，同时完整记入冲突报告供复核。 */
 function select(
   group: Map<string, Candidate>,
   key: string,
   kind: Conflict["kind"],
   conflicts: Conflict[],
-) {
-  if (group.size === 1) return group.values().next().value;
+): Candidate {
+  if (group.size === 1) return group.values().next().value!;
+  const ranked = [...group.values()].sort((a, b) => b.locations.length - a.locations.length);
+  const selected = ranked[0]!;
   conflicts.push({
     kind,
     key,
-    candidates: [...group.values()].map(({ dst, locations }) => ({
+    selected: selected.dst,
+    candidates: ranked.map(({ dst, locations }) => ({
       dst,
       count: locations.length,
       locations: locations.map(({ file, line }) => ({ file, line })),
     })),
   });
-  return undefined;
+  return selected;
 }
 
 /** 取出表达式源码，兼容直接文本和编译对象。 */
@@ -97,7 +135,8 @@ function expression(edge: PickleNode | undefined): string {
 /** 同一条活动对白保留说话人表达式、属性、参数和尾缀。 */
 function render_say(node: PickleNode, text: string, speaker?: string): string | undefined {
   const fields = attributes(node);
-  const who = speaker === undefined ? expression(fields.get("who")) : encode_python(speaker);
+  const who =
+    speaker === undefined ? expression(fields.get("who")) : quote_renpy_python_string(speaker);
   if (!who && node_value(fields.get("who")) !== null) return undefined;
   const permanent = node_children(fields.get("attributes")).map(node_text);
   const temporary = node_children(fields.get("temporary_attributes")).map(node_text);
@@ -165,6 +204,103 @@ async function index_script(member: RenpyMember, language: string, signal: Abort
   return { dialogues, string_keys };
 }
 
+/** 由已缓存的 Python 语法事实提取调用/赋值模式与原生不命中标记，不重复解析源码。 */
+function constant_hint(constant: PythonConstant, target: string, field: string): CodeHint {
+  let pattern: string;
+  if (constant.call) {
+    if (constant.percent_format) pattern = `call:${constant.call}(%)`;
+    else if (constant.argument?.kind === "keyword")
+      pattern = `call:${constant.call}(${constant.argument.name}=)`;
+    else pattern = `call:${constant.call}`;
+  } else if (constant.assignment) {
+    pattern = `assign:${constant.assignment}`;
+  } else if (target) {
+    pattern = `define:${target}`;
+  } else if (field === "positional.0" || field.startsWith("keyword.")) {
+    pattern = `screen:${field.split(".")[0]}`;
+  } else if (constant.percent_format) {
+    pattern = "expr:percent";
+  } else {
+    pattern = `expr:${field || "code"}`;
+  }
+  const bypassed_display =
+    constant.percent_format ||
+    constant.call === "add_history" ||
+    constant.call.endsWith(".add_history");
+  return { pattern, bypassed_display };
+}
+
+/** 复用当前成员的语法分析缓存，为代码与显示候选生成接线模式线索。 */
+async function index_code_hints(
+  member: RenpyMember,
+  session: PythonSession,
+  python2: boolean,
+  signal: AbortSignal,
+): Promise<Map<string, CodeHint>> {
+  const hints = new Map<string, CodeHint>();
+  const last_slot = member.slots.at(-1)?.slot;
+  for (const record of member.codes) {
+    if (record.slot !== last_slot || record.translated || record.source === null) continue;
+    let facts;
+    try {
+      facts = await analyze_code(record, session, python2, signal);
+    } catch (error) {
+      if (error instanceof PythonSyntaxError) continue;
+      throw error;
+    }
+    for (const constant of facts.constants) {
+      const key = `${record.slot}:${record.edge.start}:${constant.start}`;
+      if (!hints.has(key)) hints.set(key, constant_hint(constant, record.target, record.field));
+    }
+  }
+  return hints;
+}
+
+/** 为候选查找代码上下文线索，早期 AST 或无源码节点回退到字段名。 */
+function resolve_code_hint(
+  candidate: RenpyCandidate,
+  hints: ReadonlyMap<string, CodeHint>,
+): CodeHint {
+  for (let index = candidate.coordinates.length - 1; index >= 0; index--) {
+    const { slot, edge, start } = candidate.coordinates[index]!;
+    if (start === undefined) continue;
+    const hit = hints.get(`${slot}:${edge}:${start}`);
+    if (hit) return hit;
+  }
+  const field = candidate.coordinates[0]?.field ?? "code";
+  return {
+    pattern: field.startsWith("screen.") ? "screen:legacy" : `expr:${field.split(".")[0]}`,
+    bypassed_display: false,
+  };
+}
+
+/** 按模式聚合接线缺口，控制样本与文件列表规模，便于 Agent 首轮决策。 */
+function record_wiring(
+  groups: Map<string, WiringAccumulator>,
+  kind: WiringKind,
+  pattern: string,
+  in_strings: boolean,
+  gap: Gap,
+) {
+  const key = `${kind}\0${pattern}`;
+  const group = groups.get(key) ?? {
+    pattern,
+    kind,
+    count: 0,
+    in_strings,
+    files: new Set<string>(),
+    samples: [],
+    sample_keys: new Set<string>(),
+  };
+  group.count++;
+  group.files.add(gap.file);
+  if (group.samples.length < MAX_GROUP_SAMPLES && !group.sample_keys.has(gap.src)) {
+    group.sample_keys.add(gap.src);
+    group.samples.push(gap);
+  }
+  groups.set(key, group);
+}
+
 /** 活动对白按块替换，未译对白及同块语句仍要按原顺序执行。 */
 function render_dialogue(
   dialogue: Dialogue,
@@ -203,7 +339,7 @@ function render_dialogue(
   return lines.join("\n");
 }
 
-/** 从同一份固化原稿生成可直接加载的语言包，以及交付目录之外的缺口清单。 */
+/** 从同一份固化原稿生成可直接加载的语言包，以及按模式聚合的接线情报清单。 */
 export async function export_renpy_tl(
   input: GameFiles,
   items: ReturnType<typeof group_export_items>,
@@ -223,11 +359,14 @@ export async function export_renpy_tl(
     "Ren'Py language directory already exists in the original game: " + directory,
   );
   const conflicts: Conflict[] = [],
-    unmapped: Unmapped[] = [],
-    skipped_say: SkippedSay[] = [];
+    skipped_say: SkippedSay[] = [],
+    source_items: Gap[] = [];
+  const wiring_accumulators = new Map<string, WiringAccumulator>();
   const blocks: Candidates = new Map(),
-    strings: Candidates = new Map();
+    strings: Candidates = new Map(),
+    code_strings: Candidates = new Map();
   const old_substitutions = metadata.old_substitutions;
+  const python2 = metadata.python_major === 2;
   using session = await PythonSession.create();
   for (const [file, group] of items.groups) {
     signal.throwIfAborted();
@@ -236,34 +375,43 @@ export async function export_renpy_tl(
         file,
         input.get(file)!.contentSync(),
         group,
-        metadata.python_major === 2,
+        python2,
         session,
         signal,
       );
       const { dialogues, string_keys } = await index_script(member, language, signal);
+      const code_hints = await index_code_hints(member, session, python2, signal);
       const changed = new Map<number, SayTranslation>(); // 槽位 2 的正文边定位同块的实际改动。
       const changed_blocks = new Map<Dialogue, Set<Gap>>();
       for (const { item, candidate, speaker } of translations) {
         const name = speaker?.text !== item.name_src ? speaker?.text : undefined;
         if (item.dst === item.src && name === undefined) continue;
         const gap = { file, line: candidate.line, src: item.src, dst: item.dst };
-        if (candidate.usage === "say") {
-          const active = candidate.coordinates.filter(({ slot }) => slot === 2);
-          let missing = active.length === 0;
-          for (const coordinate of active) {
+        // 只有 AST Say/TranslateSay 对应翻译块；Python `renpy.say` 运行时走字符串表。
+        const is_say_statement =
+          candidate.usage === "say" &&
+          candidate.coordinates.some((coordinate) => coordinate.field === "what");
+        if (is_say_statement) {
+          let matched = false;
+          for (const coordinate of candidate.coordinates) {
+            if (coordinate.slot !== 2) continue;
             const block = dialogues.get(coordinate.edge);
-            if (!block) {
-              missing = true;
-              continue;
-            }
+            if (!block) continue;
+            matched = true;
             changed.set(coordinate.edge, { text: item.dst, speaker: name });
             const entries = changed_blocks.get(block) ?? new Set<Gap>();
             entries.add(gap);
             changed_blocks.set(block, entries);
           }
-          if (missing) skipped_say.push({ ...gap, reason: "missing_identifier" });
-        } else if (candidate.usage === "code" || candidate.write_mode === "source") {
-          unmapped.push({ ...gap, usage: "code", write_mode: candidate.write_mode });
+          if (!matched) skipped_say.push({ ...gap, reason: "missing_identifier" });
+        } else if (candidate.write_mode === "source") {
+          source_items.push(gap);
+          record_wiring(wiring_accumulators, "source", "f-string", false, gap);
+        } else if (candidate.usage === "code") {
+          // 静态 code 译文预置进标准字符串表，既可让直通文本生效，也让接线脚本直接复用 `renpy.translate_string`。
+          const hint = resolve_code_hint(candidate, code_hints);
+          collect(code_strings, item.src, { dst: item.dst, locations: [gap] });
+          record_wiring(wiring_accumulators, "code_in_strings", hint.pattern, true, gap);
         } else {
           // 显式的基础语言字符串表可能有不同的 old / new。原脚本用 old 查询，new 是导入条目的正文。
           const keys =
@@ -279,6 +427,12 @@ export async function export_renpy_tl(
               ? lookup_text(item.dst, "menu", old_substitutions)
               : item.dst;
           for (const key of keys) collect(strings, key, { dst, locations: [gap] });
+          // `%` 格式化左操作数与 `add_history` 虽然写入字符串表供接线复用，但原生不命中，须诚实上报。
+          if (candidate.usage === "display" || candidate.usage === "say") {
+            const hint = resolve_code_hint(candidate, code_hints);
+            if (hint.bypassed_display)
+              record_wiring(wiring_accumulators, "display_bypassed", hint.pattern, true, gap);
+          }
         }
       }
       for (const [block, gaps] of changed_blocks) {
@@ -304,7 +458,6 @@ export async function export_renpy_tl(
   let say_blocks = 0;
   for (const [identifier, group] of blocks) {
     const selected = select(group, identifier, "say_id", conflicts);
-    if (!selected) continue;
     // 模块的翻译也作为可自动加载的 .rpy 输出，保留 .rpym 后缀以免与主脚本同名。
     const first = selected.locations[0]!;
     const source = first.file.slice("game/".length, -1);
@@ -322,9 +475,13 @@ export async function export_renpy_tl(
   }
   const strings_script = [RENPY_GENERATED_MARKER];
   let string_entries = 0;
-  for (const old of [...strings.keys()].sort()) {
-    const selected = select(strings.get(old)!, old, "string", conflicts);
-    if (!selected) continue;
+  let code_string_entries = 0;
+  // 标准来源（menu / display / paragraph / string / common / renpy.say）同键优先于静态 code。
+  const all_string_keys = [...new Set([...strings.keys(), ...code_strings.keys()])].sort();
+  for (const old of all_string_keys) {
+    const standard = strings.get(old);
+    const selected = select(standard ?? code_strings.get(old)!, old, "string", conflicts);
+    if (!standard) code_string_entries++;
     if (string_entries++ === 0) strings_script.push("", `translate ${language} strings:`);
     strings_script.push("", renpy_string_entry(old, selected.dst));
   }
@@ -346,6 +503,21 @@ export async function export_renpy_tl(
       font,
     ))
       add(file, bytes);
+
+  const wiring_groups: WiringGroup[] = [...wiring_accumulators.values()]
+    .sort((a, b) => b.count - a.count || a.pattern.localeCompare(b.pattern))
+    .map(({ pattern, kind, count, in_strings, files, samples }) => ({
+      pattern,
+      kind,
+      count,
+      in_strings,
+      file_count: files.size,
+      files: [...files].slice(0, MAX_GROUP_FILES),
+      samples,
+    }));
+  const wiring_items = wiring_groups
+    .filter((group) => group.kind !== "source")
+    .reduce((sum, group) => sum + group.count, 0);
   const report = {
     asset_path: context.file_path,
     output_dir: context.output_directory,
@@ -356,17 +528,19 @@ export async function export_renpy_tl(
     stats: {
       say_blocks,
       string_entries,
+      code_string_entries,
       conflicts: conflicts.length,
-      unmapped_code: unmapped.filter(({ write_mode }) => write_mode === "text").length,
-      unmapped_source: unmapped.filter(({ write_mode }) => write_mode === "source").length,
+      wiring_items,
+      source_items: source_items.length,
       missing_say_identifiers: skipped_say.filter(({ reason }) => reason === "missing_identifier")
         .length,
       unrenderable_say_blocks: skipped_say.filter(({ reason }) => reason === "unrenderable_block")
         .length,
     },
+    wiring_groups,
     conflicts,
-    unmapped,
     skipped_say,
+    source_items,
   };
   return {
     kind: "generated" as const,
