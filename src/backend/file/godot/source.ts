@@ -1,4 +1,5 @@
 import { GODOT_PACK_ORDER_REFRESH_ACTION } from "../../../shared/godot";
+import { is_json_record } from "../../../domain/json";
 import { godot_member_kind, is_translation_type } from "./member";
 import assert from "node:assert/strict";
 import path from "node:path";
@@ -198,12 +199,9 @@ export function read_godot_pack_orders(value: unknown): readonly GodotPackOrder[
   const roots = new Set<string>();
   return value.map((entry: unknown) => {
     if (
-      !entry ||
-      typeof entry !== "object" ||
-      !("game_root" in entry) ||
+      !is_json_record(entry) ||
       typeof entry.game_root !== "string" ||
       !entry.game_root ||
-      !("ordered_pcks" in entry) ||
       !Array.isArray(entry.ordered_pcks) ||
       !entry.ordered_pcks.every((name: unknown) => typeof name === "string")
     )

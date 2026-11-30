@@ -329,7 +329,8 @@ function register_fake_agent_model(model_runtime: MutableModels, config: JsonRec
   return {
     model,
     thinkingLevel: "off" as const,
-    model_config: AppModel.from_json(resolve_model_for_usage(config, "agent"), String(selected)),
+    model_config:
+      resolve_model_for_usage(config, "agent") ?? AppModel.from_json(null, String(selected)),
   };
 }
 

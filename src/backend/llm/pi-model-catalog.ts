@@ -1,3 +1,4 @@
+import { is_json_record } from "../../domain/json";
 import crypto from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { Compile } from "typebox/compile";
@@ -185,8 +186,7 @@ export class PiModelCatalog {
       return null;
     }
     const payload: unknown = await response.json();
-    if (typeof payload !== "object" || payload === null || Array.isArray(payload))
-      throw new Error(`Pi catalog ${provider}: invalid provider body`);
+    if (!is_json_record(payload)) throw new Error(`Pi catalog ${provider}: invalid provider body`);
     const models = Object.entries(payload).map(([id, value]) =>
       read_catalog_model(provider, id, value),
     );
@@ -196,22 +196,15 @@ export class PiModelCatalog {
 
   /** 按当前内置日期筛选缓存，坏供应商条目独立回退。 */
   private read_cache(value: unknown): CatalogCache {
-    if (typeof value !== "object" || value === null || Array.isArray(value))
-      throw new Error("Invalid Pi catalog cache");
-    const source = value as Record<string, unknown>;
-    if (
-      source.version !== CATALOG_VERSION ||
-      typeof source.providers !== "object" ||
-      source.providers === null ||
-      Array.isArray(source.providers)
-    )
+    if (!is_json_record(value)) throw new Error("Invalid Pi catalog cache");
+    const source = value;
+    if (source.version !== CATALOG_VERSION || !is_json_record(source.providers))
       throw new Error("Unsupported Pi catalog cache");
     const providers: CatalogCache["providers"] = {};
     for (const [provider, entry] of Object.entries(source.providers)) {
-      if (!this.providers.includes(provider) || typeof entry !== "object" || entry === null)
-        continue;
+      if (!this.providers.includes(provider) || !is_json_record(entry)) continue;
       try {
-        const record = entry as Record<string, unknown>;
+        const record = entry;
         const modified = record.modified;
         if (
           typeof modified !== "number" ||
@@ -251,9 +244,8 @@ export class PiModelCatalog {
 
 /** 校验能力输入并丢弃无关字段，协议名称只参与模板选择。 */
 function read_catalog_model(provider: string, id: string, value: unknown): PiCatalogModel {
-  if (typeof value !== "object" || value === null || Array.isArray(value))
-    throw new Error(`Invalid Pi model ${provider}/${id}`);
-  const model = value as Record<string, unknown>;
+  if (!is_json_record(value)) throw new Error(`Invalid Pi model ${provider}/${id}`);
+  const model = value;
   if (
     !id ||
     model.id !== id ||
@@ -329,7 +321,7 @@ function same_models(left: readonly PiCatalogModel[], right: readonly PiCatalogM
 
 /** 只校验当前协议已知字段，保留未知字段和缺省值供新版 SDK 消费。 */
 function valid_compat(api: string, value: unknown): boolean {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
+  if (!is_json_record(value)) return false;
   if (!Object.hasOwn(CompatSchemasByApi, api)) return true;
   const schema: TSchema = CompatSchemasByApi[api as keyof typeof CompatSchemasByApi];
   let check = COMPAT_CHECKS.get(schema);

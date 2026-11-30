@@ -1,5 +1,5 @@
 import type { LogError } from "./error/log-error";
-import type { JsonRecord } from "../domain/json";
+import { is_json_record, type JsonRecord } from "../domain/json";
 
 const LOG_LEVELS = ["debug", "info", "warning", "error", "fatal"] as const; // 日志等级由正文、索引和日志窗口筛选共用
 
@@ -136,9 +136,8 @@ export function normalize_log_level(value: unknown): LogLevel {
 
 /** 写入与读取共用归属格式，只保留已知的非空字符串标识。 */
 export function normalize_log_scope(value: unknown): LogScope | undefined {
-  const record = read_record(value);
-  if (record === null) return undefined;
-  const { project_path, chat_id, run_id } = record;
+  if (!is_json_record(value)) return undefined;
+  const { project_path, chat_id, run_id } = value;
   const scope = {
     ...(typeof project_path === "string" && project_path !== "" ? { project_path } : {}),
     ...(typeof chat_id === "string" && chat_id !== "" ? { chat_id } : {}),
@@ -148,10 +147,9 @@ export function normalize_log_scope(value: unknown): LogScope | undefined {
 }
 
 /** 文件与 HTTP 详情共用正文校验，保持生产者、存储和显示的单一契约。 */
-export function read_log_content(value: unknown): LogContent | null {
-  if (typeof value === "string") return value;
-  const content = read_record(value);
-  if (content === null) {
+export function read_log_content(content: unknown): LogContent | null {
+  if (typeof content === "string") return content;
+  if (!is_json_record(content)) {
     return null;
   }
 
@@ -257,13 +255,6 @@ export function format_log_error_text(
     .join("\n");
 }
 
-/** 将未知边界值收窄为非数组对象。 */
-function read_record(value: unknown): Record<string, unknown> | null {
-  return typeof value === "object" && value !== null && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : null;
-}
-
 /** 严格读取字符串数组并复制，避免把传输对象引用交给调用方。 */
 function read_string_array(value: unknown): string[] | null {
   return Array.isArray(value) && value.every((item) => typeof item === "string")
@@ -277,10 +268,9 @@ function read_text_sections(value: unknown): LogTextSection[] | null {
     return null;
   }
   const sections: LogTextSection[] = [];
-  for (const item of value) {
-    const section = read_record(item);
+  for (const section of value) {
     if (
-      section === null ||
+      !is_json_record(section) ||
       typeof section["title"] !== "string" ||
       typeof section["text"] !== "string"
     ) {
@@ -297,9 +287,12 @@ function read_translation_pairs(value: unknown): LogTranslationPair[] | null {
     return null;
   }
   const pairs: LogTranslationPair[] = [];
-  for (const item of value) {
-    const pair = read_record(item);
-    if (pair === null || typeof pair["src"] !== "string" || typeof pair["dst"] !== "string") {
+  for (const pair of value) {
+    if (
+      !is_json_record(pair) ||
+      typeof pair["src"] !== "string" ||
+      typeof pair["dst"] !== "string"
+    ) {
       return null;
     }
     const actor_src = pair["actor_src"];

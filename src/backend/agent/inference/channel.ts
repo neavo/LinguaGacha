@@ -1,3 +1,4 @@
+import { is_json_record } from "../../../domain/json";
 /**
  * 根脚本与 Python helper 之间的二进制帧：4 字节小端 JSON 头长度、UTF-8 JSON 头、`bytes` 声明长度的载荷。
  * 与 `channel.py` 的 `Channel` 是同一契约；作业参数和结果使用 JSON 载荷，推理使用张量载荷。
@@ -63,9 +64,8 @@ export class FrameReader {
     if (size > CHANNEL_HEADER_MAX) throw new Error(`Channel header is too long: ${size}`);
     if (this.pending.length < 4 + size) return Buffer.alloc(0);
     const header: unknown = JSON.parse(this.pending.subarray(4, 4 + size).toString("utf8"));
-    if (header === null || typeof header !== "object" || Array.isArray(header))
-      throw new Error("Channel header must be an object.");
-    const bytes = (header as { bytes?: unknown }).bytes ?? 0;
+    if (!is_json_record(header)) throw new Error("Channel header must be an object.");
+    const bytes = header.bytes ?? 0;
     if (
       typeof bytes !== "number" ||
       !Number.isSafeInteger(bytes) ||
@@ -75,7 +75,7 @@ export class FrameReader {
       throw new Error(`Channel payload size is invalid: ${String(bytes)}`);
     const rest = this.pending.subarray(4 + size);
     this.pending = Buffer.alloc(0);
-    this.header = header as ChannelHeader;
+    this.header = header;
     this.payload = new Uint8Array(bytes);
     this.filled = 0;
     return rest;

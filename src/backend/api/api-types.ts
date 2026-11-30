@@ -1,13 +1,10 @@
-import type { JsonSnapshot } from "../../domain/json";
 import type { ApiErrorEnvelope, ApiSuccessEnvelope } from "../../shared/error";
-
-export type { ApiEnvelope, ApiErrorEnvelope, ApiSuccessEnvelope } from "../../shared/error";
 
 export interface ApiGatewayStartResult {
   baseUrl: string;
 }
 
-export function ok(data: JsonSnapshot): ApiSuccessEnvelope {
+export function ok<Data>(data: Data): ApiSuccessEnvelope<Data> {
   return { ok: true, data };
 }
 

@@ -1,4 +1,9 @@
-import type { JsonRecord, JsonValue, MutableJsonRecord } from "../../domain/json";
+import {
+  is_json_record,
+  type JsonRecord,
+  type JsonValue,
+  type MutableJsonRecord,
+} from "../../domain/json";
 import { read_json_record } from "../../domain/json";
 import type { ProofreadingCache, ProofreadingCacheResult } from "../cache/proofreading-cache";
 import * as AppErrors from "../../shared/error";
@@ -208,10 +213,10 @@ export class ProofreadingQueryService {
    * 排序必须同时具备合法方向和列 id，否则退回默认顺序。
    */
   private read_sort_state(value: unknown): ProofreadingSortState | null {
-    if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    if (!is_json_record(value)) {
       return null;
     }
-    const record = value as Record<string, unknown>;
+    const record = value;
     const direction = record["direction"];
     if (direction !== "ascending" && direction !== "descending") {
       return null;

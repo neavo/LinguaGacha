@@ -42,7 +42,7 @@ import { LRCFormat } from "./subtitle/lrc-format";
 import { AppError, is_app_error } from "../../shared/error";
 import { decode_text_content } from "../../shared/utils/text-tool";
 import { JsonTool } from "../../shared/utils/json-tool";
-import type { JsonValue } from "../../domain/json";
+import { is_json_record, type JsonValue } from "../../domain/json";
 import { TXTFormat } from "./txt/txt-format";
 import { EPUBFormat } from "./epub/epub-format";
 import { NativeFs, default_native_fs } from "../../native/native-fs";
@@ -137,12 +137,7 @@ export class FileFormatService {
           ? (JSON.parse(text) as JsonValue)
           : JsonTool.parseStrict<JsonValue>(text);
       const json_type =
-        type ??
-        (Array.isArray(data)
-          ? "MESSAGEJSON"
-          : data !== null && typeof data === "object"
-            ? "KVJSON"
-            : "NONE");
+        type ?? (Array.isArray(data) ? "MESSAGEJSON" : is_json_record(data) ? "KVJSON" : "NONE");
       return {
         file_type: json_type,
         items:

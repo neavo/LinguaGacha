@@ -310,7 +310,7 @@ async function can_write_directory(directory: string): Promise<boolean> {
     await fs.rm(probe_path, { force: true });
     return true;
   } catch {
-    return false;
+    return false; // 安装目录无法写入或清理时，交由发布页提供手动下载。
   }
 }
 

@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import process from "node:process";
+import { is_json_record, type JsonRecord } from "../../domain/json";
 import { NativeFs } from "../../native/native-fs";
 import { AppError, normalize_log_error } from "../../shared/error";
 import {
@@ -356,7 +357,7 @@ export class LogFileStore {
   }
 
   /** 将读取期间的清理和外部编辑归一成公开查询状态。 */
-  public async read_page(request: LogPageRequest): Promise<LogPage> {
+  public async read_page(request: unknown): Promise<LogPage> {
     validate_request(request);
     const date = request.date;
     if (!this.fs.exists(this.file(date))) return empty_page("expired");
@@ -493,12 +494,10 @@ function empty_page(status: LogPage["status"]): LogPage {
 }
 
 /** 解析单行 JSON 对象，损坏位置由调用方报告。 */
-function read_object(bytes: Buffer): Record<string, unknown> | null {
+function read_object(bytes: Buffer): JsonRecord | null {
   try {
     const value: unknown = JSON.parse(bytes.toString("utf-8"));
-    return typeof value === "object" && value !== null && !Array.isArray(value)
-      ? (value as Record<string, unknown>)
-      : null;
+    return is_json_record(value) ? value : null;
   } catch {
     // 外部损坏的日志行由调用方报告位置，不尝试猜测或修补正文。
     return null;
@@ -528,10 +527,8 @@ function read_record(bytes: Buffer): LogFileRecord | null {
     ...(value.window === false ? { window: false as const } : {}),
     ...(value.error === undefined
       ? {}
-      : { error: normalize_log_error(value.error, "unknown_log_error") ?? undefined }),
-    ...(typeof value.context === "object" && value.context !== null && !Array.isArray(value.context)
-      ? { context: value.context as Record<string, unknown> }
-      : {}),
+      : { error: normalize_log_error(value.error, "unknown_log_error") }),
+    ...(is_json_record(value.context) ? { context: value.context } : {}),
   };
 }
 
@@ -547,8 +544,9 @@ function read_index(bytes: Buffer): IndexRecord | null {
   )
     return null;
   if (value.entry === undefined) return { line: value.line, end: value.end };
-  if (typeof value.entry !== "object" || value.entry === null) return null;
-  const entry = value.entry as Record<string, unknown>;
+  const entry = value.entry;
+  if (!is_json_record(entry)) return null;
+  const level = normalize_log_level(entry.level);
   if (
     !is_offset(entry.offset) ||
     entry.offset >= value.end ||
@@ -556,7 +554,7 @@ function read_index(bytes: Buffer): IndexRecord | null {
     typeof entry.source !== "string" ||
     typeof entry.message_preview !== "string" ||
     !is_offset(entry.message_length) ||
-    entry.level !== normalize_log_level(entry.level)
+    entry.level !== level
   )
     return null;
   return {
@@ -566,7 +564,7 @@ function read_index(bytes: Buffer): IndexRecord | null {
       offset: entry.offset,
       created_at: entry.created_at,
       source: entry.source,
-      level: normalize_log_level(entry.level),
+      level,
       message_preview: entry.message_preview,
       message_length: entry.message_length,
     },
@@ -579,8 +577,10 @@ function is_offset(value: unknown): value is number {
 }
 
 /** API 与内部调用共用参数约束，日期永远不能变成任意文件路径。 */
-function validate_request(request: LogPageRequest): void {
+function validate_request(request: unknown): asserts request is LogPageRequest {
   if (
+    !is_json_record(request) ||
+    typeof request.direction !== "string" ||
     !["latest", "before", "after", "check"].includes(request.direction) ||
     typeof request.date !== "string" ||
     !DATE_PATTERN.test(request.date) ||
@@ -592,8 +592,7 @@ function validate_request(request: LogPageRequest): void {
   if (request.cursor !== undefined) {
     const cursor = request.cursor;
     if (
-      cursor === null ||
-      typeof cursor !== "object" ||
+      !is_json_record(cursor) ||
       typeof cursor.date !== "string" ||
       !DATE_PATTERN.test(cursor.date) ||
       !is_offset(cursor.line) ||

@@ -13,6 +13,7 @@ import {
   type UsageState,
 } from "@earendil-works/pi-durable";
 import type { JsonValue } from "@earendil-works/chord/json";
+import { is_json_record } from "../../domain/json";
 import type { AgentEntry, AgentToolEntry, AgentUsageSnapshot } from "../../shared/agent";
 import { SUPPORTED_RASTER_IMAGE_MIMES } from "../../shared/image-formats";
 import { JsonTool } from "../../shared/utils/json-tool";
@@ -152,12 +153,7 @@ export class AgentChatView {
   private index_compaction_submission(task: TaskRecordValue): void {
     if (task.state.status !== "terminal" || task.state.outcome.status !== "completed") return;
     const result = task.state.outcome.result;
-    if (
-      typeof result === "object" &&
-      result !== null &&
-      !Array.isArray(result) &&
-      typeof result["submissionId"] === "number"
-    )
+    if (is_json_record(result) && typeof result["submissionId"] === "number")
       this.compactionSubmissions.set(result["submissionId"], task.id);
   }
 

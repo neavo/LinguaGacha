@@ -24,16 +24,26 @@ export function read_config_model_records(config: JsonRecord): JsonRecord[] {
 /**
  * 按执行用途解析模型；失效选择统一回退当前排序后的首项
  */
-export function resolve_model_for_usage(config: JsonRecord, usage: ModelUsage): JsonRecord | null {
+export function resolve_model_for_usage(config: JsonRecord, usage: ModelUsage): Model | null {
   const models = read_config_model_records(config);
   const selected_model_id = normalize_model_selection(config["model_selection"])[usage];
   const selected_model = models.find(
     (model) => selected_model_id !== "" && String(model["id"] ?? "") === selected_model_id,
   );
   const model = selected_model ?? models[0];
-  return model === undefined
-    ? null
-    : (Model.from_json(model, String(model["id"] ?? "")).to_json() as JsonRecord);
+  return model === undefined ? null : Model.from_json(model, "");
+}
+
+/** 读取随包发行的只读模型资源，保留文件路径和 IO 或解析失败原因。 */
+export function read_model_resource(file_path: string, native_fs: NativeFs): JsonValue {
+  try {
+    return JsonTool.parseStrict<JsonValue>(native_fs.read_file(file_path));
+  } catch (error) {
+    throw new AppError(error instanceof SyntaxError ? "file.parse_failed" : "file.io_failed", {
+      cause: error,
+      diagnostic_context: { path: file_path },
+    });
+  }
 }
 
 /**
@@ -42,17 +52,9 @@ export function resolve_model_for_usage(config: JsonRecord, usage: ModelUsage): 
 export function read_config_model_preset_records(
   paths: ModelPresetPathReader,
   native_fs: NativeFs = default_native_fs,
-): JsonRecord[] {
+): (JsonRecord & { id: string })[] {
   const preset_path = path.join(paths.get_model_preset_dir(), "preset_model_builtin.json");
-  let data: JsonValue;
-  try {
-    data = JsonTool.parseStrict<JsonValue>(native_fs.read_file(preset_path));
-  } catch (error) {
-    throw new AppError(error instanceof SyntaxError ? "file.parse_failed" : "file.io_failed", {
-      cause: error,
-      diagnostic_context: { path: preset_path },
-    });
-  }
+  const data = read_model_resource(preset_path, native_fs);
   if (!Array.isArray(data)) {
     throw new AppError("file.invalid_structure", { diagnostic_context: { path: preset_path } });
   }
@@ -68,6 +70,6 @@ export function read_config_model_preset_records(
       throw new AppError("file.invalid_structure", { diagnostic_context: { path: preset_path } });
     }
     ids.add(item["id"]);
-    return item;
+    return { ...item, id: item["id"] };
   });
 }

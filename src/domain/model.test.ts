@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 
-import { is_json_record } from "./json";
 import { AGENT_COMPACTION_RESERVE_TOKENS, DEFAULT_MODEL_AGENT_CONFIG } from "./model-agent";
 import { Model, normalize_model_selection } from "./model";
 
@@ -29,6 +28,7 @@ describe("Model", () => {
         thinking: { level: "unknown" },
         generation: {
           temperature: 0.1,
+          top_p: false,
           top_p_custom_enable: true,
           presence_penalty: 0.4,
           presence_penalty_custom_enable: true,
@@ -83,7 +83,6 @@ describe("Model", () => {
     );
     const serialized_agent = model.to_json()["agent"];
     expect(serialized_agent).toEqual({ context_window: 400_000, max_output_tokens: 50_000 });
-    if (!is_json_record(serialized_agent)) throw new Error("Agent 容量未序列化为对象");
     serialized_agent["context_window"] = 1;
     expect(model.to_json()["agent"]).toEqual({
       context_window: 400_000,

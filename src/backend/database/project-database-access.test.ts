@@ -60,6 +60,32 @@ it("数据库从历史小数修订的整数基线推进", async () => {
   expect((await database.get_all_meta(lg_path))["project_runtime_revision.items"]).toBe(2);
 });
 
+it("规则和提示词载荷损坏时报告数据库错误", async () => {
+  const { database, lg_path } = await create_database_project("corrupted-rules");
+  const db = new Database(lg_path);
+  try {
+    const insert = db.prepare("INSERT INTO rules (type, data) VALUES (?, ?)");
+    insert.run("rules_shape", "{}");
+    insert.run("text_syntax", "{");
+    insert.run("text_shape", '{"text":false}');
+  } finally {
+    db.close();
+  }
+
+  await expect(database.get_rules(lg_path, "rules_shape")).rejects.toMatchObject({
+    code: "runtime.internal_invariant",
+    cause: expect.any(TypeError),
+  });
+  await expect(database.get_rule_text(lg_path, "text_syntax")).rejects.toMatchObject({
+    code: "runtime.internal_invariant",
+    cause: expect.any(SyntaxError),
+  });
+  await expect(database.get_rule_text(lg_path, "text_shape")).rejects.toMatchObject({
+    code: "runtime.internal_invariant",
+    cause: expect.any(TypeError),
+  });
+});
+
 it("按排序快照维护 asset，并可更新和读取内容", async () => {
   const { database, lg_path } = await create_database_project("asset-list");
 

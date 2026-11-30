@@ -122,7 +122,7 @@ describe("设置快照", () => {
   it("缺失或非法设置沿用默认值，旧语言字段不进入应用设置快照", () => {
     const snapshot = normalize_setting_snapshot({
       source_language: " en ",
-      request_timeout: Infinity,
+      request_timeout: " ",
       agent_approval_mode: "unknown",
     });
     expect(snapshot).toMatchObject({

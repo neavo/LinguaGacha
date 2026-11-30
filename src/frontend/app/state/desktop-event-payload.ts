@@ -1,3 +1,4 @@
+import { is_json_record } from "@domain/json";
 import {
   is_project_stage,
   type ProjectSectionRevisions,
@@ -18,11 +19,11 @@ export function normalize_section_array(value: unknown): string[] {
  * section revision 只接受公开项目 section 和有限数字，非法字段会触发后续权威 query 恢复。
  */
 export function normalize_section_revisions(value: unknown): ProjectSectionRevisions | undefined {
-  if (typeof value !== "object" || value === null) {
+  if (!is_json_record(value)) {
     return undefined;
   }
 
-  const raw_entries = Object.entries(value as Record<string, unknown>);
+  const raw_entries = Object.entries(value);
   const section_revisions: Record<string, number> = {};
   for (const [section, revision] of raw_entries) {
     if (!is_project_stage(section)) {

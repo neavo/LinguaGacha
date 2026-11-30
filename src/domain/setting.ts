@@ -1,6 +1,14 @@
 import { Type, type Static } from "typebox";
 import { Check } from "typebox/value";
-import { read_json_boolean, type JsonRecord, type JsonValue } from "./json";
+import {
+  is_json_record,
+  read_json_boolean,
+  read_json_integer,
+  read_json_number,
+  read_json_record,
+  type JsonRecord,
+  type JsonValue,
+} from "./json";
 import { normalize_app_language, APP_LANGUAGE_DEFINITIONS, type AppLanguage } from "./app-language";
 import { normalize_model_selection } from "./model";
 import { normalize_agent_skill_settings } from "./agent-skill-settings";
@@ -134,8 +142,8 @@ export class Setting {
    */
   public static from_json(payload: unknown, default_app_language: AppLanguage = "ZH"): Setting {
     const setting: JsonRecord = { ...DEFAULT_SETTING, app_language: default_app_language };
-    if (typeof payload === "object" && payload !== null && !Array.isArray(payload)) {
-      for (const [key, value] of Object.entries(payload as JsonRecord)) {
+    if (is_json_record(payload)) {
+      for (const [key, value] of Object.entries(payload)) {
         if (key in DEFAULT_SETTING) {
           setting[key] = Setting.normalize_value(key, value);
         }
@@ -262,7 +270,7 @@ export class Setting {
       return read_json_boolean(value, Boolean(DEFAULT_SETTING[key]));
     }
     if (Type.IsNumber(schema)) {
-      return normalize_number_setting(value, Number(DEFAULT_SETTING[key] ?? 0));
+      return read_json_number(value, Number(DEFAULT_SETTING[key] ?? 0));
     }
     if (key in DEFAULT_SETTING && key !== "models") {
       return String(value ?? DEFAULT_SETTING[key] ?? "");
@@ -297,7 +305,7 @@ export function normalize_agent_approval_mode(value: unknown): AgentApprovalMode
  * 渲染进程、主进程和 worker 的设置快照只从这一处补默认值和收窄类型
  */
 export function normalize_setting_snapshot(value: unknown): SettingSnapshot {
-  const record = read_setting_record(value);
+  const record = read_json_record(value);
   return Object.fromEntries(
     SETTING_KEYS.map((key) => {
       const normalized = Setting.normalize_value(key, record[key] ?? DEFAULT_SETTING[key]);
@@ -312,19 +320,6 @@ export function normalize_setting_snapshot(value: unknown): SettingSnapshot {
   ) as SettingSnapshot;
 }
 
-/** 设置读取以合法 JSON 对象为起点，其余输入视为空配置。 */
-function read_setting_record(value: unknown): JsonRecord {
-  return typeof value === "object" && value !== null && !Array.isArray(value)
-    ? (value as JsonRecord)
-    : {};
-}
-
-/** 有限数值才进入设置，缺失和非有限值沿用基线。 */
-function normalize_number_setting(value: unknown, fallback: number): number {
-  const number_value = Number(value ?? fallback);
-  return Number.isFinite(number_value) ? number_value : fallback;
-}
-
 /** 新增和读取记录共用文件名规则，保留扩展名并兼容两种路径分隔符。 */
 function build_recent_project_display_name(project_path: string): string {
   return project_path.replace(/\\/g, "/").split("/").filter(Boolean).at(-1) ?? "";
@@ -336,9 +331,7 @@ function normalize_recent_project_settings(value: unknown): RecentProjectSetting
     return [];
   }
   return value
-    .filter((item): item is JsonRecord => {
-      return typeof item === "object" && item !== null && !Array.isArray(item);
-    })
+    .filter(is_json_record)
     .map((item) => {
       const path = String(item["path"] ?? "").trim();
       return {
@@ -356,6 +349,6 @@ export const normalize_project_save_mode = Setting.normalize_project_save_mode;
 export function normalize_context_lines_threshold(value: unknown): number {
   return Math.min(
     CONTEXT_LINES_THRESHOLD_MAX,
-    Math.max(CONTEXT_LINES_THRESHOLD_MIN, Math.trunc(normalize_number_setting(value, 0))),
+    Math.max(CONTEXT_LINES_THRESHOLD_MIN, read_json_integer(value, 0)),
   );
 }

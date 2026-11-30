@@ -63,7 +63,7 @@ const ReleaseNotes = memo(function ReleaseNotes({
           const url = new URL(value, releaseUrl);
           return url.protocol === "http:" || url.protocol === "https:" ? url.href : "";
         } catch {
-          return "";
+          return ""; // 无法解析的发布说明链接降为普通文本。
         }
       },
     [releaseUrl],

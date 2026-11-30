@@ -18,7 +18,6 @@ import { normalize_source_paths } from "@frontend/app/desktop/source-paths";
 import {
   create_workbench_import_files_plan,
   type WorkbenchFileConflictAction,
-  type WorkbenchImportFileCandidate,
   type WorkbenchImportFilesPreview,
   type WorkbenchCommandPlanningState,
   type WorkbenchCommandPlan,
@@ -83,32 +82,6 @@ export function close_dialog_state(): WorkbenchDialogState {
     target_rel_paths: [],
     pending_path: null,
     submitting: false,
-  };
-}
-
-/**
- * 收窄 Backend 导入预览响应中的单个导入候选，避免脏 payload 进入导入状态机。
- */
-function normalize_workbench_import_candidate(
-  payload: unknown,
-): WorkbenchImportFileCandidate | null {
-  if (
-    typeof payload !== "object" ||
-    payload === null ||
-    !("source_path" in payload) ||
-    typeof payload.source_path !== "string" ||
-    !("target_rel_path" in payload) ||
-    typeof payload.target_rel_path !== "string" ||
-    !("conflict" in payload) ||
-    typeof payload.conflict !== "boolean" ||
-    payload.source_path.trim() === "" ||
-    payload.target_rel_path.trim() === ""
-  )
-    return null;
-  return {
-    source_path: payload.source_path,
-    target_rel_path: payload.target_rel_path,
-    conflict: payload.conflict,
   };
 }
 
@@ -185,30 +158,12 @@ export function useWorkbenchImportFilesFlow(
 
       const import_preview = await options.run_modal_progress_toast({
         message: options.t("app.feedback.operation_running"),
-        task: async (): Promise<WorkbenchImportFilesPreview> => {
-          const payload = await api_fetch<WorkbenchImportFilesPreview>(
-            "/api/workbench/files/preview",
-            {
-              source_paths: normalized_source_paths,
-            },
-          );
-          return {
-            ...payload,
-            contains_game: payload.contains_game === true,
-            files: Array.isArray(payload.files)
-              ? payload.files.flatMap((file) => {
-                  const candidate = normalize_workbench_import_candidate(file);
-                  return candidate ? [candidate] : [];
-                })
-              : [],
-          };
-        },
+        task: () =>
+          api_fetch<WorkbenchImportFilesPreview>("/api/workbench/files/preview", {
+            source_paths: normalized_source_paths,
+          }),
       });
-      if (
-        !Number.isSafeInteger(import_preview.files_revision) ||
-        import_preview.files_revision < 0 ||
-        import_preview.files.length === 0
-      ) {
+      if (import_preview.files.length === 0) {
         push_error_toast(
           options.t("app.feedback.operation_failed"),
           options.t("workbench_page.feedback.no_valid_file"),

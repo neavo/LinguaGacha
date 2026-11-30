@@ -21,7 +21,7 @@ LinguaGacha 让 GUI、CLI 与产品 Agent 共用后端业务能力，工程事�
 
 GUI 将完整后端放入独立 `worker_thread`，使业务执行与 Electron 窗口生命周期分开。
 
-- renderer 通过本机 HTTP / SSE 消费后端。
+- renderer 与后端随同一版本发行，通过本机 HTTP / SSE 直接消费共享类型。传输层处理错误响应、断线和修订缺口。
 - main 与后端通过线程消息处理启动、关闭和宿主回调。
 - CLI 在当前进程中创建共享后端，按单次任务释放服务。
 

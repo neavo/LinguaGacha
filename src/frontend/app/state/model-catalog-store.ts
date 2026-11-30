@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from "react";
-import type { ModelCatalogSnapshot } from "@shared/model-catalog";
+import { read_json_record } from "@domain/json";
 
 let revision = 0;
 let started_at = 0;
@@ -8,10 +8,7 @@ const listeners = new Set<() => void>();
 
 /** SSE 与重新连接的快照共用修订裁决，页面只订阅轻量目录标记。 */
 export function apply_model_catalog_revision(value: unknown): boolean {
-  const next =
-    typeof value === "object" && value !== null
-      ? (value as Partial<Record<keyof ModelCatalogSnapshot, unknown>>)
-      : {};
+  const next = read_json_record(value);
   if (
     typeof next.revision !== "number" ||
     !Number.isSafeInteger(next.revision) ||

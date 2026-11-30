@@ -55,11 +55,17 @@ export function read_json_record(value: unknown): JsonRecord {
   return is_json_record(value) ? value : {};
 }
 
-/**
- * 将边界数字收窄为有限整数；空值或非法值保留调用方给出的回退。
- */
+/** 兼容持久化的非空数字字符串，非法输入沿用调用方回退。 */
+export function read_json_number(value: unknown, fallback: number): number {
+  const number_value = typeof value === "string" && value.trim() !== "" ? Number(value) : value;
+  return typeof number_value === "number" && Number.isFinite(number_value)
+    ? number_value
+    : fallback;
+}
+
+/** 只截断合法输入，保留调用方给出的回退。 */
 export function read_json_integer(value: unknown, fallback: number): number {
-  const number_value = Number(value ?? fallback);
+  const number_value = read_json_number(value, Number.NaN);
   return Number.isFinite(number_value) ? Math.trunc(number_value) : fallback;
 }
 

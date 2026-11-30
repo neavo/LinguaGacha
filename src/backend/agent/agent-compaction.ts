@@ -1,5 +1,6 @@
 import type { JsonValue } from "@earendil-works/chord/json";
 import type { TaskRecord, SubmissionRecord } from "@earendil-works/pi-durable";
+import { is_json_record } from "../../domain/json";
 
 export type AgentCompactionResult =
   | { status: "running" | "success" | "skipped" | "stopped" }
@@ -22,8 +23,7 @@ export function read_agent_compaction_result(
     return { status: "error", error: new AgentCompactionError(task.id, outcome.reason) };
   // SDK 无切点时也返回 `completed`，只有摘要条目或写入回执能证明成功。
   const result = outcome.result;
-  if (typeof result !== "object" || result === null || Array.isArray(result))
-    return { status: "skipped" };
+  if (!is_json_record(result)) return { status: "skipped" };
   if (typeof result["entryId"] === "number") return { status: "success" };
   if (typeof result["submissionId"] !== "number") return { status: "skipped" };
   const submission = submissions.get(result["submissionId"]);

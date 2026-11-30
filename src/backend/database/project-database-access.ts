@@ -13,6 +13,7 @@ import {
 } from "../../shared/project/project-item-update";
 
 import {
+  is_json_record,
   read_json_record,
   type JsonRecord,
   type JsonValue,
@@ -566,7 +567,7 @@ export class ProjectDatabaseAccess {
     const insert = db.prepare("INSERT INTO items (data) VALUES (?)");
     const ids: number[] = [];
     for (const raw_item of items) {
-      const item = this.value_record(raw_item);
+      const item = read_json_record(raw_item);
       const item_id = item["id"];
       const data = { ...item };
       delete data["id"];
@@ -622,20 +623,17 @@ export class ProjectDatabaseAccess {
     }
   }
 
-  /**
-   * 读取指定规则集合，保持质量规则运行时只看数据库事实
-   */
+  /** 仅缺失行表示空集合。损坏的载荷不能成为下一次规则写入的基线。 */
   private read_rules(db: Database, rule_type: string): JsonValue[] {
     const row = db.prepare("SELECT data FROM rules WHERE type = ? ORDER BY id").get(rule_type);
     if (row === undefined) {
       return [];
     }
-    try {
-      const data = json_parse(row["data"]);
-      return Array.isArray(data) ? data : [];
-    } catch {
-      return [];
+    const data = json_parse(row["data"]);
+    if (!Array.isArray(data)) {
+      throw new TypeError("Corrupted project rules JSON payload: expected an array.");
     }
+    return data;
   }
 
   /**
@@ -649,15 +647,17 @@ export class ProjectDatabaseAccess {
     );
   }
 
-  /**
-   * 读取提示词或规则文本，统一文本规则落点
-   */
+  /** 仅缺失行表示未设置。提示词必须保留存储中的原文。 */
   private read_rule_text(db: Database, rule_type: string): string | null {
     const row = db.prepare("SELECT data FROM rules WHERE type = ? LIMIT 1").get(rule_type);
     if (row === undefined) {
       return null;
     }
-    return this.deserialize_rule_text_payload(row_text(row, "data"));
+    const data = json_parse(row["data"]);
+    if (!is_json_record(data) || typeof data["text"] !== "string") {
+      throw new TypeError("Corrupted project rule text JSON payload: expected a text string.");
+    }
+    return data["text"];
   }
 
   /**
@@ -670,28 +670,6 @@ export class ProjectDatabaseAccess {
       rule_type,
       JsonTool.stringifyStrict({ text }),
     );
-  }
-
-  /**
-   * 解析当前文本规则对象载荷
-   */
-  private deserialize_rule_text_payload(raw_data: string): string {
-    try {
-      const text = read_json_record(JsonTool.parseStrict(raw_data))["text"];
-      return typeof text === "string" ? text : String(text ?? "");
-    } catch {
-      return "";
-    }
-  }
-
-  /**
-   * 把 JSON 值收窄为对象，保留数据库 payload 的类型边界
-   */
-  private value_record(value: unknown): JsonRecord {
-    if (typeof value !== "object" || value === null || Array.isArray(value)) {
-      return {};
-    }
-    return value as JsonRecord;
   }
 
   /** 迁移在项目打开事务中更新资产身份。 */
@@ -707,7 +685,7 @@ export class ProjectDatabaseAccess {
     data: unknown,
     file_types: ReadonlyMap<string, string>,
   ): JsonRecord {
-    const item = this.value_record(json_parse(data));
+    const item = read_json_record(json_parse(data));
     return {
       ...item,
       id: number_value(id),

@@ -1,5 +1,6 @@
 import { scheduler } from "node:timers/promises";
 import type { JsonValue } from "@earendil-works/chord/json";
+import { is_json_record } from "../../domain/json";
 import { BACKGROUND_CONTEXT, withAbortSignal } from "@earendil-works/chord/context";
 import {
   createRegistry,
@@ -749,9 +750,7 @@ export class AgentChat {
     const result = task.state.outcome;
     if (
       result.status !== "completed" ||
-      typeof result.result !== "object" ||
-      result.result === null ||
-      !("entryId" in result.result) ||
+      !is_json_record(result.result) ||
       typeof result.result.entryId !== "number"
     )
       throw new Error("Truncated response has no committed entry");

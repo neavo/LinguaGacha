@@ -18,12 +18,13 @@ export type ApiErrorEnvelope = {
   error: ApiErrorPayload;
 };
 
-export type ApiSuccessEnvelope = {
+export type ApiSuccessEnvelope<Data = JsonSnapshot> = {
   ok: true;
-  data: JsonSnapshot;
+  data: Data;
 };
 
-export type ApiEnvelope = ApiSuccessEnvelope | ApiErrorEnvelope;
+/** 同版本后端和 renderer 共用的 JSON 响应壳。 */
+export type ApiEnvelope<Data = JsonSnapshot> = ApiSuccessEnvelope<Data> | ApiErrorEnvelope;
 
 /**
  * API 传递错误码与具体原因，诊断上下文和 cause 链进入日志。

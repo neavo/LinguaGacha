@@ -1,3 +1,4 @@
+import { is_json_record } from "../../domain/json";
 import { AgentDatabaseAccess } from "./agent-database-access";
 import { SqliteStorage } from "@earendil-works/pi-durable/storage/sqlite";
 import type { AgentFileAttachment } from "../../shared/agent";
@@ -51,8 +52,7 @@ export class AgentChatStorage {
     );
     if (row === undefined) throw new AppError("file.invalid_structure");
     const data: unknown = JSON.parse(row.data);
-    if (typeof data !== "object" || data === null || Array.isArray(data))
-      throw new AppError("file.invalid_structure");
+    if (!is_json_record(data)) throw new AppError("file.invalid_structure");
     const uploads = "uploads" in data ? data.uploads : [];
     if (!Array.isArray(uploads)) throw new AppError("file.invalid_structure");
     const message = normalize_agent_message_input({ text: "uploads", attachments: uploads });

@@ -9,7 +9,7 @@ import { serve } from "@hono/node-server";
 import { t_main_log } from "../log/log-text";
 import { record_app_error } from "../log/app-error-reporter";
 import { renderer_error_report_to_log_payload } from "../log/renderer-error-log-adapter";
-import type { LogPageRequest } from "../../shared/log";
+import type { LogDetail } from "../../shared/log";
 import type { BackendServices } from "../bootstrap/backend-services";
 import type { ApiStreamHub } from "./api-stream-hub";
 import type { JsonRecord, JsonValue } from "../../domain/json";
@@ -166,10 +166,7 @@ export class ApiGatewayServer {
         register_api_request(app, method, path, handler, this.respond_error),
       createEventStreamResponse: () => this.options.eventStream.create_stream_response(),
       readLogFiles: () => ({ dates: services.logManager.files.list_dates() }),
-      readLogPage: async (body: JsonRecord) =>
-        (await services.logManager.files.read_page(
-          body as unknown as LogPageRequest,
-        )) as unknown as JsonValue,
+      readLogPage: (body) => services.logManager.files.read_page(body),
       readLogDetail: (body: JsonRecord) => this.read_log_detail(body),
       recordRendererError: (body: JsonRecord) => this.record_renderer_error(body),
     };
@@ -244,16 +241,16 @@ export class ApiGatewayServer {
   /**
    * 日志详情按正文位置读取，旧 .log 文件不进入读取协议。
    */
-  private async read_log_detail(body: JsonRecord): Promise<JsonValue> {
+  private async read_log_detail(body: JsonRecord): Promise<{ detail: LogDetail | null }> {
     const id = String(body["id"] ?? "").trim();
     return {
       detail:
         id === ""
           ? null
-          : ((await this.options.backendServices.logManager.files.read_detail(
+          : await this.options.backendServices.logManager.files.read_detail(
               id,
               String(body["revision"] ?? ""),
-            )) as unknown as JsonValue),
+            ),
     };
   }
 

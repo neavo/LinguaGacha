@@ -1,5 +1,5 @@
 import type { ModelAgentLimits } from "../domain/model-agent";
-import type { JsonRecord } from "../domain/json";
+import { is_json_record, type JsonRecord } from "../domain/json";
 import type { Locale } from "../domain/app-language";
 
 /** 工程知识和工作区预览共用 UTF-8 文档字节上限。 */
@@ -236,7 +236,7 @@ export type AgentUsageSnapshot = JsonRecord & {
 };
 
 /** GET `snapshot` 与 `snapshot_seed` 共用的完整会话形状。 */
-export type AgentChatSnapshot = JsonRecord & {
+export type AgentChatSnapshot = {
   chatId: string; // 对话重置与工程切换后改变，用于识别草稿所属对话。
   revision: number;
   state: AgentChatStatus;
@@ -266,20 +266,18 @@ export type AgentInputCommandAck = AgentCommandAck & {
 };
 
 /** AgentService 发布前的事件事实。单调 `revision` 只由统一发布入口分配。 */
-export type AgentChatChange = JsonRecord &
-  (
-    | { type: "entry_upsert"; entry: AgentEntry }
-    | { type: "chat_status"; state: AgentChatStatus }
-    | { type: "skills_changed"; skills: AgentSkillSnapshot[] }
-    | { type: "pending_decision"; pendingDecision: AgentPendingDecision | null }
-    | { type: "input_queue"; inputQueue: AgentInputQueueSnapshot }
-    | { type: "doing"; doing: string | null }
-    | { type: "token_speed"; tokenSpeed: AgentTokenSpeedSnapshot }
-    | { type: "run_output"; runOutput: AgentRunOutputSnapshot }
-    | { type: "exported_round"; exportedRoundId: string | null }
-    | { type: "context"; context: AgentContextSnapshot }
-    | { type: "usage"; usage: AgentUsageSnapshot }
-  );
+export type AgentChatChange =
+  | { type: "entry_upsert"; entry: AgentEntry }
+  | { type: "chat_status"; state: AgentChatStatus }
+  | { type: "skills_changed"; skills: AgentSkillSnapshot[] }
+  | { type: "pending_decision"; pendingDecision: AgentPendingDecision | null }
+  | { type: "input_queue"; inputQueue: AgentInputQueueSnapshot }
+  | { type: "doing"; doing: string | null }
+  | { type: "token_speed"; tokenSpeed: AgentTokenSpeedSnapshot }
+  | { type: "run_output"; runOutput: AgentRunOutputSnapshot }
+  | { type: "exported_round"; exportedRoundId: string | null }
+  | { type: "context"; context: AgentContextSnapshot }
+  | { type: "usage"; usage: AgentUsageSnapshot };
 
 /** 一批变化共享修订号，前端先全部应用再通知订阅者。 */
 export type AgentChatEventPayload =
@@ -296,10 +294,10 @@ export function normalize_agent_assistant_message_parts(
   if (!Array.isArray(value)) return null;
   const parts: AgentAssistantMessagePart[] = [];
   for (const value_part of value) {
-    if (typeof value_part !== "object" || value_part === null || Array.isArray(value_part)) {
+    if (!is_json_record(value_part)) {
       return null;
     }
-    const record = value_part as Record<string, unknown>;
+    const record = value_part;
     const kind = record["kind"];
     const text = record["text"];
     if ((kind !== "text" && kind !== "thinking") || typeof text !== "string") return null;
@@ -324,16 +322,16 @@ export function normalize_agent_message_input(
   value: unknown,
   resolve_file?: (id: string) => AgentFileAttachment,
 ): AgentMessageInput | null {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
-  const record = value as Record<string, unknown>;
+  if (!is_json_record(value)) return null;
+  const record = value;
   if (typeof record["text"] !== "string" || !Array.isArray(record["attachments"])) return null;
   const text = record["text"].trim();
   const attachments: AgentMessageAttachment[] = [];
   for (const attachment of record["attachments"]) {
-    if (typeof attachment !== "object" || attachment === null || Array.isArray(attachment)) {
+    if (!is_json_record(attachment)) {
       return null;
     }
-    const attachment_record = attachment as Record<string, unknown>;
+    const attachment_record = attachment;
     if (attachment_record["kind"] === "file") {
       const id = attachment_record["uploadId"];
       if (typeof id !== "string" || id === "") return null;
@@ -376,8 +374,8 @@ export function normalize_agent_revision_request(
   value: unknown,
   resolve_file?: (id: string) => AgentFileAttachment,
 ): AgentRevisionRequest | null {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
-  const record = value as Record<string, unknown>;
+  if (!is_json_record(value)) return null;
+  const record = value;
   const entry_id = record["entryId"];
   const message = normalize_agent_message_input(record["message"], resolve_file);
   return typeof entry_id !== "string" || entry_id === "" || message === null

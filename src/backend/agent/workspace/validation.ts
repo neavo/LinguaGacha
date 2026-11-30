@@ -1,5 +1,6 @@
 import type { TSchema } from "typebox";
 import { Errors } from "typebox/value";
+import { is_json_record } from "../../../domain/json";
 
 /** 将结构校验失败收口为可修复的字段信息，避免向模型回传整个 Schema 或输入。 */
 export function describe_agent_workspace_schema_error(
@@ -19,11 +20,8 @@ export function describe_agent_workspace_schema_error(
     );
     return (
       literals.length > 0 &&
-      typeof value === "object" &&
-      value !== null &&
-      literals.every(
-        ([name, property]) => (value as Record<string, unknown>)[name] === property.const,
-      )
+      is_json_record(value) &&
+      literals.every(([name, property]) => value[name] === property.const)
     );
   });
   const errors = Errors(branch ?? schema, value);

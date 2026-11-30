@@ -1,17 +1,10 @@
-import { AGENT_PENDING_WRITE_SUMMARY_FIELDS } from "@shared/agent";
 import { AgentTimelineStore } from "./agent-timeline-store";
 export type { AgentTimelineSlice } from "./agent-timeline-store";
 import { AppError } from "@shared/error";
 import { AgentInputDraft } from "./agent-input-draft";
 import {
   agent_message_request,
-  AGENT_QUESTION_DESCRIPTION_LIMIT,
-  AGENT_QUESTION_LABEL_LIMIT,
-  AGENT_QUESTION_OPTION_MAX,
-  AGENT_QUESTION_OPTION_MIN,
-  AGENT_QUESTION_PROMPT_LIMIT,
   AGENT_CHAT_EVENT_TOPIC,
-  normalize_agent_assistant_message_parts,
   normalize_agent_message_input,
 } from "@shared/agent";
 import type {
@@ -19,30 +12,22 @@ import type {
   AgentInputCommandKind,
   AgentInputCommandAck,
   AgentContextSnapshot,
-  AgentEntry,
-  AgentEntryStatus,
   AgentInputQueueSnapshot,
   AgentMessageInput,
   AgentPendingDecision,
-  AgentQuestion,
   AgentQuestionResponse,
-  AgentQueuedInput,
   AgentChatEvent,
   AgentChatChange,
   AgentChatSnapshot,
   AgentChatStatus,
-  AgentSkillDisplayDescriptions,
   AgentSkillSnapshot,
-  AgentToolEntry,
   AgentTokenSpeedSnapshot,
   AgentRunOutputSnapshot,
   AgentUsageSnapshot,
   AgentWriteApprovalDecision,
 } from "@shared/agent";
 
-import { normalize_agent_doing } from "@shared/agent-doing";
-import { is_json_record, read_json_record, type JsonRecord } from "@domain/json";
-import { LOCALES } from "@domain/app-language";
+import { is_json_record, type JsonRecord } from "@domain/json";
 import { createAgentApi } from "@frontend/app/desktop/scoped-api";
 import { subscribe_desktop_events } from "@frontend/app/desktop/desktop-events";
 import {
@@ -422,13 +407,15 @@ export class AgentChatStore {
   /** 按修订实时接收事件，只在快照恢复期间暂存。 */
   private receive_event(payload: unknown, generation: number): void {
     if (!this.is_current(generation)) return;
+    if (!is_agent_event(payload)) {
+      this.recover_event_stream(generation);
+      return;
+    }
     try {
-      const event = normalize_agent_event(payload);
-      if (event === null) return;
       if (this.restoring_generation === generation) {
-        this.pending_events.push(event);
-      } else if (!this.apply_event(event)) {
-        this.pending_events.push(event);
+        this.pending_events.push(payload);
+      } else if (!this.apply_event(payload)) {
+        this.pending_events.push(payload);
         void this.restore_snapshot(generation);
       }
     } catch {
@@ -455,9 +442,7 @@ export class AgentChatStore {
     this.sync_countdown();
     try {
       try {
-        const snapshot = normalize_snapshot(
-          await this.api.get<AgentChatSnapshot>("/api/agent/snapshot"),
-        );
+        const snapshot = await this.api.get<AgentChatSnapshot>("/api/agent/snapshot");
         if (!this.is_current(generation)) return;
         this.apply_snapshot(snapshot);
         // 同一 SSE 连接按发送顺序交付，修订缺口仍由投影检查。
@@ -634,9 +619,8 @@ export class AgentChatStore {
     try {
       const result = await request();
       if (result === undefined) return;
-      const acknowledgement = normalize_acknowledgement(result);
-      if (acknowledgement.revision > this.revision)
-        await this.restore_snapshot(this.connection_generation);
+      assert_ack_revision(result);
+      if (result.revision > this.revision) await this.restore_snapshot(this.connection_generation);
     } finally {
       this.set_controls({ command: null });
     }
@@ -672,13 +656,12 @@ export class AgentChatStore {
     const pending = this.pending_input;
     // 命令身份必须先持久化，存储失败直接阻止发送，避免重载后失去幂等依据。
     this.storage.setItem(pending_input_key(pending.chatId), JSON.stringify(pending));
-    const result = normalize_input_ack(
-      await this.api.post<AgentInputCommandAck>(path, {
-        ...pending.request,
-        chatId: pending.chatId,
-        commandId: pending.commandId,
-      }),
-    );
+    const result = await this.api.post<AgentInputCommandAck>(path, {
+      ...pending.request,
+      chatId: pending.chatId,
+      commandId: pending.commandId,
+    });
+    assert_ack_revision(result);
     if (pending.chatId !== this.chat_id) throw new AppError("runtime.cancelled");
     if (result.status === "accepted" || result.status === "cancelled")
       this.finish_input(pending, result);
@@ -690,12 +673,11 @@ export class AgentChatStore {
   private async reconcile_input(): Promise<AgentInputCommandAck | null> {
     const pending = this.pending_input;
     if (pending === null) return null;
-    const result = normalize_input_ack(
-      await this.api.post<AgentInputCommandAck>("/api/agent/input-status", {
-        chatId: pending.chatId,
-        commandId: pending.commandId,
-      }),
-    );
+    const result = await this.api.post<AgentInputCommandAck>("/api/agent/input-status", {
+      chatId: pending.chatId,
+      commandId: pending.commandId,
+    });
+    assert_ack_revision(result);
     if (this.pending_input !== pending || this.chat_id !== pending.chatId) return null;
     if (result.status === "accepted" || result.status === "cancelled")
       this.finish_input(pending, result);
@@ -933,509 +915,32 @@ export class AgentChatStore {
   }
 }
 
-/** 命令回包只提取合法修订号，完整事实由事件传播。 */
-function normalize_acknowledgement(value: unknown): AgentCommandAck {
-  const record = read_json_record(value);
-  return { revision: normalize_revision(record["revision"], "acknowledgement") };
+/** SSE 只检查帧类型和修订号，业务字段由同版本后端的共享契约定义。 */
+function is_agent_event(value: unknown): value is AgentChatEvent {
+  if (!is_json_record(value) || !is_revision(value.revision)) return false;
+  if (value.type === "chat_update") return Array.isArray(value.changes);
+  return (
+    value.type === "snapshot_seed" &&
+    is_json_record(value.snapshot) &&
+    value.snapshot.revision === value.revision
+  );
 }
 
-/** API 与 SSE 都是不可信 JSON 边界，完整快照必须一次通过全部公开字段。 */
-function normalize_snapshot(value: unknown): AgentChatSnapshot {
-  const record = read_json_record(value);
-  const chat_id = record["chatId"];
-  if (typeof chat_id !== "string" || chat_id === "")
-    throw new TypeError("Agent chat identity is invalid.");
-  const revision = normalize_revision(record["revision"], "snapshot");
-  const state = normalize_state(record["state"]);
-  const pending_decision = normalize_pending_decision(record["pendingDecision"]);
-  const entries = Array.isArray(record["entries"])
-    ? record["entries"].flatMap(normalize_entry)
-    : [];
-  const skills = Array.isArray(record["skills"]) ? record["skills"].flatMap(normalize_skill) : [];
-  const input_queue = normalize_input_queue(record["inputQueue"]);
-  const doing = normalize_doing(record["doing"]);
-  const token_speed = normalize_token_speed(record["tokenSpeed"]);
-  const run_output = normalize_run_output(record["runOutput"]);
-  const exported_round_id = normalize_exported_round_id(record["exportedRoundId"]);
-  const context = normalize_context(record["context"]);
-  const usage = normalize_usage(record["usage"]);
-  if (
-    pending_decision === undefined ||
-    input_queue === null ||
-    doing === undefined ||
-    context === null ||
-    usage === null ||
-    token_speed === undefined ||
-    run_output === undefined ||
-    exported_round_id === undefined
-  ) {
-    throw new TypeError("Agent snapshot is invalid.");
-  }
-  return {
-    chatId: chat_id,
-    revision,
-    state,
-    pendingDecision: pending_decision,
-    entries,
-    skills,
-    inputQueue: input_queue,
-    doing,
-    context,
-    usage,
-    tokenSpeed: token_speed,
-    runOutput: run_output,
-    exportedRoundId: exported_round_id,
-  };
+/** SSE 和命令回执共用非负整数修订号。 */
+function is_revision(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 }
 
-/** SSE 顶层判别失败时丢弃单帧。后续 `revision` 缺口会触发权威恢复。 */
-function normalize_agent_event(value: unknown): AgentChatEvent | null {
-  const record = read_json_record(value);
-  const revision = normalize_optional_revision(record["revision"]);
-  if (revision === null) return null;
-  if (record["type"] === "snapshot_seed") {
-    const snapshot = normalize_snapshot(record["snapshot"]);
-    return snapshot.revision === revision ? { type: "snapshot_seed", revision, snapshot } : null;
-  }
-  if (record["type"] !== "chat_update" || !Array.isArray(record["changes"])) return null;
-  const changes: AgentChatChange[] = [];
-  for (const value of record["changes"]) {
-    const change = normalize_agent_change(value);
-    if (change === null) return null;
-    changes.push(change);
-  }
-  return { type: "chat_update", revision, changes };
+/** 回执修订号用于判断投影是否需要恢复。 */
+function assert_ack_revision(ack: AgentCommandAck): void {
+  if (!is_revision(ack?.revision)) throw new TypeError("Invalid agent command acknowledgement.");
 }
 
-/** 批次须整体通过协议校验，不能先应用其中的部分条目。 */
-function normalize_agent_change(value: unknown): AgentChatChange | null {
-  const record = read_json_record(value);
-  switch (record["type"]) {
-    case "skills_changed":
-      return Array.isArray(record["skills"])
-        ? { type: "skills_changed", skills: record["skills"].flatMap(normalize_skill) }
-        : null;
-    case "chat_status":
-      return { type: "chat_status", state: normalize_state(record["state"]) };
-    case "pending_decision": {
-      const pending = normalize_pending_decision(record["pendingDecision"]);
-      return pending === undefined ? null : { type: "pending_decision", pendingDecision: pending };
-    }
-    case "input_queue": {
-      const input_queue = normalize_input_queue(record["inputQueue"]);
-      return input_queue === null ? null : { type: "input_queue", inputQueue: input_queue };
-    }
-    case "doing": {
-      const doing = normalize_doing(record["doing"]);
-      return doing === undefined ? null : { type: "doing", doing };
-    }
-    case "token_speed": {
-      const token_speed = normalize_token_speed(record["tokenSpeed"]);
-      return token_speed === undefined ? null : { type: "token_speed", tokenSpeed: token_speed };
-    }
-    case "run_output": {
-      const run_output = normalize_run_output(record["runOutput"]);
-      return run_output === undefined ? null : { type: "run_output", runOutput: run_output };
-    }
-    case "exported_round": {
-      const exported_round_id = normalize_exported_round_id(record["exportedRoundId"]);
-      return exported_round_id === undefined
-        ? null
-        : { type: "exported_round", exportedRoundId: exported_round_id };
-    }
-    case "context": {
-      const context = normalize_context(record["context"]);
-      return context === null ? null : { type: "context", context };
-    }
-    case "usage": {
-      const usage = normalize_usage(record["usage"]);
-      return usage === null ? null : { type: "usage", usage };
-    }
-    case "entry_upsert": {
-      const entry = normalize_entry(record["entry"])[0];
-      return entry === undefined ? null : { type: "entry_upsert", entry };
-    }
-    default:
-      return null;
-  }
-}
-
-/** SSE 和快照只接收有限、非负的速度。`null` 表示无数据，`undefined` 表示载荷无效。 */
-function normalize_token_speed(value: unknown): AgentTokenSpeedSnapshot | undefined {
-  if (value === null) return null;
-  if (!is_json_record(value)) return undefined;
-  const round_id = value["roundId"];
-  const speed = value["tokensPerSecond"];
-  return typeof round_id === "string" &&
-    round_id !== "" &&
-    typeof speed === "number" &&
-    Number.isFinite(speed) &&
-    speed >= 0
-    ? { roundId: round_id, tokensPerSecond: speed }
-    : undefined;
-}
-
-/** 快照与增量共用导出轮次契约，`undefined` 表示载荷无效。 */
-function normalize_exported_round_id(value: unknown): string | null | undefined {
-  if (value === null) return null;
-  return typeof value === "string" && value !== "" ? value : undefined;
-}
-
-/** 运行输出必须带条目身份和三段文本。`null` 表示无运行输出，`undefined` 表示载荷无效。 */
-function normalize_run_output(value: unknown): AgentRunOutputSnapshot | undefined {
-  if (value === null) return null;
-  if (!is_json_record(value)) return undefined;
-  const { entryId, stdout, stderr, line } = value;
-  return typeof entryId === "string" &&
-    entryId !== "" &&
-    typeof stdout === "string" &&
-    typeof stderr === "string" &&
-    typeof line === "string"
-    ? { entryId, stdout, stderr, line }
-    : undefined;
-}
-
-/** 累计用量必须完整且非负，非法事件由 `revision` 缺口恢复。 */
-function normalize_usage(value: unknown): AgentUsageSnapshot | null {
-  if (!is_json_record(value)) return null;
-  const { input, output, cacheRead, cacheWrite } = value;
-  if (
-    typeof input !== "number" ||
-    typeof output !== "number" ||
-    typeof cacheRead !== "number" ||
-    typeof cacheWrite !== "number"
-  )
-    return null;
-  if (
-    [input, output, cacheRead, cacheWrite].some(
-      (count) => !Number.isSafeInteger(count) || count < 0,
-    )
-  )
-    return null;
-  return { input, output, cacheRead, cacheWrite };
-}
-
-/** 必需修订号无效时抛错，使调用方进入恢复路径。 */
-function normalize_revision(value: unknown, source: string): number {
-  const revision = normalize_optional_revision(value);
-  if (revision === null) throw new TypeError(`Agent ${source} revision is invalid.`);
-  return revision;
-}
-
-/** 修订号必须是可安全比较的非负整数。 */
-function normalize_optional_revision(value: unknown): number | null {
-  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : null;
-}
-
-/** 非法 `doing` 帧由 `revision` 缺口触发快照恢复。 */
-function normalize_doing(value: unknown): string | null | undefined {
-  try {
-    return normalize_agent_doing(value);
-  } catch {
-    return undefined;
-  }
-}
-
-/** 整份队列共同校验，避免部分接收破坏顺序和身份唯一性。 */
-function normalize_input_queue(value: unknown): AgentInputQueueSnapshot | null {
-  if (
-    !is_json_record(value) ||
-    typeof value["paused"] !== "boolean" ||
-    typeof value["canSendNow"] !== "boolean" ||
-    !Array.isArray(value["items"])
-  ) {
-    return null;
-  }
-  const items: AgentQueuedInput[] = [];
-  for (const candidate of value["items"]) {
-    if (
-      !is_json_record(candidate) ||
-      typeof candidate["id"] !== "string" ||
-      (candidate["status"] !== "queued" && candidate["status"] !== "sending") ||
-      typeof candidate["createdAt"] !== "number" ||
-      !Number.isInteger(candidate["createdAt"])
-    ) {
-      return null;
-    }
-    const message = normalize_agent_message_input(candidate);
-    if (message === null) return null;
-    items.push({
-      ...message,
-      id: candidate["id"],
-      status: candidate["status"],
-      createdAt: candidate["createdAt"],
-    });
-  }
-  if (new Set(items.map((item) => item.id)).size !== items.length) return null;
-  return { paused: value["paused"], canSendNow: value["canSendNow"], items };
-}
-
-/** null 表示尚无估算，undefined 表示传输值无效。 */
-function normalize_context_tokens(value: unknown): number | null | undefined {
-  if (value === null) return null;
-  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
-}
-
-/** 同时验证上下文估算与能力位，避免 renderer 从部分载荷自行推断。 */
-function normalize_context(value: unknown): AgentContextSnapshot | null {
-  if (!is_json_record(value) || typeof value["compactable"] !== "boolean") return null;
-  const tokens = normalize_context_tokens(value["tokens"]);
-  if (tokens === undefined) return null;
-  const limits = value["limits"];
-  if (limits === null) return { tokens, compactable: value["compactable"], limits: null };
-  if (!is_json_record(limits)) return null;
-  const context_window = limits["context_window"];
-  const max_output_tokens = limits["max_output_tokens"];
-  if (
-    typeof context_window !== "number" ||
-    !Number.isSafeInteger(context_window) ||
-    context_window <= 0 ||
-    typeof max_output_tokens !== "number" ||
-    !Number.isSafeInteger(max_output_tokens) ||
-    max_output_tokens <= 0
-  )
-    return null;
-  return {
-    tokens,
-    compactable: value["compactable"],
-    limits: { context_window, max_output_tokens },
-  };
-}
-
-/** 按条目种类收窄消息及生命周期字段，无效条目交由上层判定。 */
-function normalize_entry(value: unknown): AgentEntry[] {
-  if (!is_json_record(value) || typeof value["id"] !== "string") return [];
-  if (value["kind"] === "context_compaction") {
-    const status = normalize_entry_status(value["status"]);
-    const createdAt = value["createdAt"];
-    if (
-      status === null ||
-      (createdAt !== null && (typeof createdAt !== "number" || !Number.isSafeInteger(createdAt)))
-    )
-      return [];
-    return [
-      {
-        kind: "context_compaction",
-        id: value["id"],
-        status,
-        createdAt,
-      },
-    ];
-  }
-  if (typeof value["createdAt"] !== "number" || !Number.isInteger(value["createdAt"])) return [];
-  if (value["kind"] === "user_message") {
-    const status = normalize_entry_status(value["status"]);
-    const ended_at = value["endedAt"];
-    const message = normalize_agent_message_input(value);
-    if (status === null || message === null) return [];
-    const base = {
-      kind: "user_message" as const,
-      id: value["id"],
-      text: message.text,
-      attachments: message.attachments,
-      createdAt: value["createdAt"],
-    };
-    if (value["delivery"] === "steer") {
-      if (status !== "success" || typeof ended_at !== "number" || !Number.isInteger(ended_at)) {
-        return [];
-      }
-      return [{ ...base, delivery: "steer", status: "success", endedAt: ended_at }];
-    }
-    const average_speed = value["averageTokensPerSecond"];
-    if (
-      value["delivery"] !== "round" ||
-      (ended_at !== null && (typeof ended_at !== "number" || !Number.isInteger(ended_at))) ||
-      (status === "running") !== (ended_at === null) ||
-      (average_speed !== null &&
-        (status === "running" ||
-          typeof average_speed !== "number" ||
-          !Number.isFinite(average_speed) ||
-          average_speed < 0))
-    ) {
-      return [];
-    }
-    return [
-      {
-        ...base,
-        delivery: "round",
-        status,
-        endedAt: ended_at,
-        averageTokensPerSecond: average_speed,
-      },
-    ];
-  }
-  if (value["kind"] === "assistant_message") {
-    const status = normalize_entry_status(value["status"]);
-    const parts = normalize_agent_assistant_message_parts(value["parts"]);
-    if (parts === null || status === null) return [];
-    return [
-      {
-        kind: "assistant_message",
-        id: value["id"],
-        parts,
-        status,
-        createdAt: value["createdAt"],
-      },
-    ];
-  }
-  if (value["kind"] === "tool_call") return normalize_tool_entry(value);
-  return [];
-}
-
-/** 运行工具无终帧，取消、成功和失败保留 SDK 实际回执与图片计数。 */
-function normalize_tool_entry(value: JsonRecord): AgentToolEntry[] {
-  const status = normalize_entry_status(value["status"]);
-  const imageCount = value["imageCount"];
-  const endedAt = value["endedAt"];
-  if (
-    status === null ||
-    typeof value["toolName"] !== "string" ||
-    typeof value["input"] !== "string" ||
-    typeof imageCount !== "number" ||
-    !Number.isSafeInteger(imageCount) ||
-    imageCount < 0 ||
-    (endedAt !== null && (typeof endedAt !== "number" || !Number.isInteger(endedAt)))
-  ) {
-    return [];
-  }
-  const base = {
-    kind: "tool_call" as const,
-    id: value["id"] as string,
-    toolName: value["toolName"],
-    input: value["input"],
-    imageCount,
-    createdAt: value["createdAt"] as number,
-    endedAt,
-  };
-  if (status === "running" || (status === "stopped" && value["output"] === null)) {
-    return value["output"] === null && imageCount === 0 ? [{ ...base, status, output: null }] : [];
-  }
-  const output = value["output"];
-  return Array.isArray(output) && output.every((part): part is string => typeof part === "string")
-    ? [{ ...base, status, output: [...output] }]
-    : [];
-}
-
-/** 统一收窄时间线条目的运行结果值域。 */
-function normalize_entry_status(value: unknown): AgentEntryStatus | null {
-  return value === "running" || value === "success" || value === "error" || value === "stopped"
-    ? value
-    : null;
-}
-
-/** 会话公开运行、停止收尾与空闲状态，非法值触发完整恢复。 */
-function normalize_state(value: unknown): AgentChatStatus {
-  if (value === "idle" || value === "running" || value === "stopping") return value;
-  throw new TypeError("Agent snapshot state is invalid.");
-}
-
-/** 在 `snapshot` / SSE 边界按种类收窄用户决定。 */
-function normalize_pending_decision(value: unknown): AgentPendingDecision | null | undefined {
-  if (value === null) return null;
-  if (value === undefined || !is_json_record(value)) return undefined;
-  const id = value["id"];
-  if (typeof id !== "string" || id.trim() === "") {
-    return undefined;
-  }
-  if (value["kind"] === "question") {
-    const question = normalize_question(value["question"]);
-    return question === null ? undefined : { kind: "question", id, question };
-  }
-  if (value["kind"] !== "write_approval") return undefined;
-  const raw_summary = value["summary"];
-  if (!is_json_record(raw_summary)) return undefined;
-  const summary = {} as Record<(typeof AGENT_PENDING_WRITE_SUMMARY_FIELDS)[number], number>;
-  for (const field of AGENT_PENDING_WRITE_SUMMARY_FIELDS) {
-    const count = raw_summary[field];
-    if (typeof count !== "number" || !Number.isInteger(count) || count < 0) return undefined;
-    summary[field] = count;
-  }
-  if (Object.values(summary).every((count) => count === 0)) return undefined;
-  return { kind: "write_approval", id, summary };
-}
-
-/** 问题投影复核选项数量、文本与身份唯一性。 */
-function normalize_question(value: unknown): AgentQuestion | null {
-  if (!is_json_record(value) || typeof value["prompt"] !== "string") return null;
-  const prompt = value["prompt"].trim();
-  if (prompt === "" || prompt.length > AGENT_QUESTION_PROMPT_LIMIT) return null;
-  const description = value["description"];
-  if (
-    description !== undefined &&
-    (typeof description !== "string" ||
-      description.trim() === "" ||
-      description.trim().length > AGENT_QUESTION_DESCRIPTION_LIMIT)
-  ) {
-    return null;
-  }
-  const raw_options = value["options"];
-  if (
-    !Array.isArray(raw_options) ||
-    raw_options.length < AGENT_QUESTION_OPTION_MIN ||
-    raw_options.length > AGENT_QUESTION_OPTION_MAX
-  ) {
-    return null;
-  }
-  const ids = new Set<string>();
-  const options = raw_options.flatMap((candidate) => {
-    if (
-      !is_json_record(candidate) ||
-      typeof candidate["id"] !== "string" ||
-      typeof candidate["label"] !== "string"
-    ) {
-      return [];
-    }
-    const id = candidate["id"].trim();
-    const label = candidate["label"].trim();
-    if (id === "" || label === "" || label.length > AGENT_QUESTION_LABEL_LIMIT || ids.has(id)) {
-      return [];
-    }
-    ids.add(id);
-    return [{ id, label }];
-  });
-  const [first, ...rest] = options;
-  if (first === undefined || options.length !== raw_options.length) {
-    return null;
-  }
-  const normalized_options: AgentQuestion["options"] = [first, ...rest];
-  return description === undefined
-    ? { prompt, options: normalized_options }
-    : { prompt, description: description.trim(), options: normalized_options };
-}
-
-/** 公开技能必须带齐支持语言的展示描述，页面保留后端顺序。 */
-function normalize_skill(value: unknown): AgentSkillSnapshot[] {
-  if (!is_json_record(value) || typeof value["name"] !== "string") return [];
-  const raw_descriptions = value["displayDescriptions"];
-  if (!is_json_record(raw_descriptions)) return [];
-  const display_descriptions = {} as AgentSkillDisplayDescriptions;
-  for (const locale of LOCALES) {
-    const description = raw_descriptions[locale];
-    if (typeof description !== "string" || description.trim() === "") return [];
-    display_descriptions[locale] = description.trim();
-  }
-  return [{ name: value["name"], displayDescriptions: display_descriptions }];
-}
-
-/** 查询与提交共用受理状态校验，未知状态不能当作成功。 */
-function normalize_input_ack(value: unknown): AgentInputCommandAck {
-  const record = read_json_record(value);
-  const status = record["status"];
-  if (
-    status !== "accepted" &&
-    status !== "cancelled" &&
-    status !== "pending" &&
-    status !== "unknown"
-  )
-    throw new TypeError("Invalid input command acknowledgement");
-  return { ...normalize_acknowledgement(record), status };
-}
-
-/** 本地存储是输入边界，损坏的记录不能成为可重发命令。 */
 function pending_input_key(chatId: string): string {
   return `${PENDING_INPUT_KEY}:${chatId}`;
 }
 
+/** 只恢复本地存储中属于当前对话且身份可识别的命令。 */
 function read_pending_input(storage: Storage, chatId: string): PendingInputCommand | null {
   const key = pending_input_key(chatId);
   const scoped = storage.getItem(key);

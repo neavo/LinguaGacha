@@ -56,7 +56,7 @@ function AgentMarkdownNavigationLink({
     try {
       id = decodeURIComponent(href.slice(1));
     } catch {
-      return null;
+      return null; // 损坏的百分号编码无法定位文档标题。
     }
     if (!in_document) return link.current.ownerDocument.getElementById(id);
     const scope = link.current.closest(".agent-markdown");

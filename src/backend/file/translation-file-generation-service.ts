@@ -65,10 +65,10 @@ export class TranslationFileGenerationService {
     return this.runtime_gate.run_project_write(() =>
       this.run_generation(async (project_path, setting) => {
         // 请求校验先于工程读取，防止目录选择期间切换工程后生成错误的内容。
-        if (typeof request !== "object" || request === null || Array.isArray(request)) {
+        if (!is_json_record(request)) {
           throw new Error("Invalid generation request");
         }
-        const input = request as Record<string, unknown>;
+        const input = request;
         if (
           input.project_path !== project_path ||
           (input.output_directory !== undefined && typeof input.output_directory !== "string")

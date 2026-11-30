@@ -1,8 +1,7 @@
-import type { JsonValue } from "../../domain/json";
+import { is_json_record, type JsonValue } from "../../domain/json";
 import { PROJECT_REVISION_SCHEMA } from "../../domain/project-revision";
 import { Check } from "typebox/value";
 import { normalize_item_status } from "../../domain/item";
-import { is_json_record } from "../../domain/json";
 
 import * as AppErrors from "../../shared/error";
 import type { ProjectDataSection } from "../../shared/project-event";
@@ -31,7 +30,7 @@ export type TranslationItemPatch = {
 export function normalize_project_expected_section_revisions(
   value: JsonValue | undefined,
 ): ProjectExpectedSectionRevisions | null {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+  if (!is_json_record(value)) {
     return null;
   }
   const expected: ProjectExpectedSectionRevisions = {};

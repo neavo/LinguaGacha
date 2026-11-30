@@ -252,7 +252,7 @@ function read_web_contents_os_process_id(web_contents: Electron.WebContents): nu
     const pid = web_contents.getOSProcessId();
     return Number.isInteger(pid) && pid > 0 ? pid : null;
   } catch {
-    return null;
+    return null; // 子进程可能已退出，其他诊断仍可继续收集。
   }
 }
 
