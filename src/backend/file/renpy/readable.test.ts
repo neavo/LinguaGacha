@@ -1,29 +1,16 @@
-import { GameDirectoryOperations } from "../shared/game/game-directory-operations";
-import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
-import { expect, it } from "vitest";
-import {
-  compiled_nodes,
-  create_renpy_fixture,
-  dictionary,
-  object,
-  opcode,
-  tuple,
-  import_metadata,
-} from "../../../test/renpy-fixture";
-import { GameFormat, read_game_container } from "../shared/game/format";
+import { expect, it, vi } from "vitest";
+import { compiled_nodes, dictionary, object, opcode, tuple } from "../../../test/renpy-fixture";
+import { write_zip } from "../../../test/zip-fixture";
+import { GAME_METADATA_MEMBER, read_game_container } from "../shared/game/format";
 import { read_renpy_metadata } from "./item";
 import { pickle_string } from "./pickle";
 import { read_renpy_projections } from "./readable";
 import { create_renpy_adapter } from "./renpy-format";
-import { collect_renpy_files, discover_renpy_source } from "./source";
 
 type Projection = {
   strings: {
     key: string;
     text: string;
-    usage: string;
     write_mode: string;
     line: number | null;
     source_line: number | null;
@@ -67,32 +54,32 @@ function lines_fixture(): Buffer {
 }
 
 it("可读视图按原行号还原脚本，字符串的视图行与原稿行分开给出，键与条目一致", async () => {
-  using temp = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-renpy-readable-"));
-  const native = create_renpy_fixture(temp.path);
-  const game = (await discover_renpy_source(temp.path, native))!;
-  const data = collect_renpy_files(game, native);
-  const members = new Map([...data, ["game/lines.rpyc", lines_fixture()]]);
-  const container = await new GameFormat(
-    new GameDirectoryOperations(),
-    create_renpy_adapter(),
-    native,
-  ).create_container(
-    members,
-    "demo.renpy",
-    [...members.keys()].join("\n"),
-    undefined,
-    await import_metadata(game, data, native),
+  const file = "game/lines.rpyc";
+  const container = write_zip(
+    new Map<string, string | Uint8Array>([
+      [file, lines_fixture()],
+      ["game/script_version.txt", "(8, 3, 0)\n"],
+      [
+        GAME_METADATA_MEMBER,
+        JSON.stringify({
+          schema: "linguagacha-renpy-1",
+          engine_version: "8.3.0",
+          python_major: 3,
+          old_substitutions: false,
+          common: [],
+        }),
+      ],
+    ]),
   );
   const { input } = read_game_container(container, "demo.renpy", true);
+  const report = vi.fn();
   const outputs = new Map<string, string>();
-  for await (const [name, bytes] of read_renpy_projections(input))
+  for await (const [name, bytes] of read_renpy_projections(input, report))
     outputs.set(name, Buffer.from(bytes).toString());
-  const projection = (name: string) =>
-    JSON.parse(outputs.get(name + ".reference.json")!) as Projection;
+  expect(report).not.toHaveBeenCalled();
+  expect([...outputs.keys()].sort()).toEqual([file + ".reference.json", file + ".reference.rpy"]);
 
-  for (const name of input.keys()) expect(outputs.has(name)).toBe(false);
-
-  const script = outputs.get("game/lines.rpyc.reference.rpy")!.split("\n");
+  const script = outputs.get(file + ".reference.rpy")!.split("\n");
   expect(script.slice(2, 8)).toEqual([
     "python:",
     "    x = f'{n}'",
@@ -101,7 +88,7 @@ it("可读视图按原行号还原脚本，字符串的视图行与原稿行分�
     'e "Hello"',
     'e "World"',
   ]);
-  const strings = projection("game/lines.rpyc").strings;
+  const { strings } = JSON.parse(outputs.get(file + ".reference.json")!) as Projection;
   expect(
     strings.map(({ text, write_mode, line, source_line }) => [text, write_mode, line, source_line]),
   ).toEqual([
@@ -112,12 +99,10 @@ it("可读视图按原行号还原脚本，字符串的视图行与原稿行分�
   ]);
 
   const read = (await create_renpy_adapter().read_asset(input)).find(
-    (entry) => entry.name === "game/script.rpyc",
+    (entry) => entry.name === file,
   );
   if (!read?.ok) throw new Error("Expected Ren’Py script items");
-  expect(
-    projection("game/script.rpyc")
-      .strings.map((entry) => entry.key)
-      .sort(),
-  ).toEqual(read.read.items.map((item) => read_renpy_metadata(item.extra_field).key).sort());
+  expect(strings.map((entry) => entry.key).sort()).toEqual(
+    read.read.items.map((item) => read_renpy_metadata(item.extra_field).key).sort(),
+  );
 });

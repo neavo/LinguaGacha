@@ -313,6 +313,14 @@ describe("AgentWorkspaceService", () => {
     fixture.read_asset_content.mockRejectedValueOnce(new Error("read failure"));
     await run_workspace(fixture);
     expect(fixture.run).toHaveBeenCalledOnce();
+    expect(fixture.log_append).toHaveBeenCalledWith(
+      expect.objectContaining({
+        level: "warning",
+        source: "agent_workspace",
+        error: expect.objectContaining({ message: "read failure" }),
+        context: { asset: "script.txt", stage: "read" },
+      }),
+    );
     expect(read_jsonl(issues)).toEqual([
       { asset_path: "script.txt", stage: "read", message: "read failure" },
     ]);

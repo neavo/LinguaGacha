@@ -8,7 +8,7 @@ import {
   type ReadableFile,
 } from "../shared/game/readable";
 import { extract_script, type RenpyCandidate } from "./extract";
-import { read_member } from "./member";
+import { read_member, RENPY_SCRIPT_MEMBER } from "./member";
 import { attributes, class_name, resolve_node, type PickleNode } from "./pickle";
 import { read_renpy_format_metadata } from "./profile";
 import { PythonSession } from "./python-syntax";
@@ -47,7 +47,7 @@ export async function* read_renpy_projections(
   using session = await PythonSession.create();
   for (const [file, entry] of files) {
     signal?.throwIfAborted();
-    if (file === GAME_METADATA_MEMBER) continue;
+    if (!RENPY_SCRIPT_MEMBER.test(file)) continue;
     yield* write_projection(
       file,
       async () => {

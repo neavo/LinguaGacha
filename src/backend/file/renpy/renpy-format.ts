@@ -11,7 +11,7 @@ import {
 } from "../shared/game/format";
 import { extract_script, type RenpyCandidate, type RenpyString } from "./extract";
 import { read_renpy_metadata, type RenpyMetadata } from "./item";
-import { member_digest, read_member } from "./member";
+import { member_digest, read_member, RENPY_SCRIPT_MEMBER } from "./member";
 import { patch_script, type RenpyChange } from "./patch";
 import { read_renpy_format_metadata } from "./profile";
 import {
@@ -19,7 +19,6 @@ import {
   member_error,
   merge_strings,
   read_scripts,
-  RENPY_SCRIPT_MEMBER,
   read_strings,
   renpy_read_results,
   table_key,
@@ -51,7 +50,7 @@ export function create_renpy_adapter(): GameAssetAdapter {
       const { bytes, metadata } = await read_metadata(input);
       using session = await PythonSession.create();
       const scripts = await read_scripts(
-        [...input.keys()].filter((name) => RENPY_SCRIPT_MEMBER.test(name)),
+        input.keys(),
         (name) => input.get(name)!.content(),
         metadata.python_major === 2,
         session,
@@ -109,7 +108,7 @@ async function* export_renpy(
     assert(scripts_incomplete !== true, "Incomplete Ren'Py string table prevents writeback");
     const table = new Map<string, RenpyString>();
     for (const [name, entry] of members) {
-      if (!RENPY_SCRIPT_MEMBER.test(name)) continue; // 版本文件保留原字节，不参与编译脚本的字符串表。
+      if (!RENPY_SCRIPT_MEMBER.test(name)) continue;
       signal.throwIfAborted();
       let strings = fragments.get(name);
       if (!strings) {

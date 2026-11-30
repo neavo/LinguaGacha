@@ -3,17 +3,19 @@ name: renpy
 description: 翻译、审校、分析、修改 RenPy 游戏前必须加载
 ---
 
-内置解析器识别 Ren'Py 游戏，每个游戏导入为一个工程资产。本技能提供 Ren'Py 在各阶段的方法。
-
 # 来源调查
 
-游戏提交后，按 `game_files.reference.txt` 调查原稿以外的材料，见「原稿与条目」。可参考的范围是 `game/`，排除 `game/cache/` 与 `game/saves/`。
+游戏提交后，按 `game_files.reference.txt` 调查原稿以外的材料，见「原稿与条目」，可参考的范围是 `game/`，排除 `game/cache/` 与 `game/saves/`。
 
 JSON 等数据文件不在原稿中，含待译文本的按 `generic-package` 封装为增补通用包。
 
 # 原稿与条目
 
-每个游戏是一个工程资产，条目的 `file_path` 指向整个游戏。导入时解开 `.rpa` 归档并移出 `.rpy` 源码，翻译输入为编译脚本和格式元数据。导入准备未完成时游戏目录保持原样，原稿只包含已读取的成员。`sources/<file_path>/` 包含：
+每个游戏是一个工程资产，条目的 `file_path` 指向整个游戏。
+
+导入时解开 `.rpa` 归档并移出 `.rpy` 源码，导入准备未完成时，游戏目录保持原样，原稿只包含已读取的成员。
+
+在 `sources/<file_path>/` 中，`.rpyc` 和 `.rpymc` 编译脚本使用相同的投影命名。
 
 |文件|内容|
 |---|---|
@@ -21,11 +23,11 @@ JSON 等数据文件不在原稿中，含待译文本的按 `generic-package` �
 |`__metadata__.json`|`engine_version` 为引擎版本，`python_major` 为 Python 代际。`old_substitutions` 为百分号语义，历史工程中的 `null` 按 `true` 使用。`common` 为公共界面字符串，`null` 表示收集不完整。`scripts_incomplete: true` 表示编译脚本有已知遗漏|
 |`game/x.rpyc`|编译原件|
 |`game/x.rpyc.reference.rpy`|按原始行号还原的近似脚本，不能编译。编译时丢失的注释写作空行，ATL 写作 `# ATL`，6.99 旧式界面写作 `# legacy screen language`，其余无法还原的语句写作 `# <类名>`|
-|`game/x.rpyc.reference.json`|`{ internal_file_path, strings }`。解析失败时不生成投影，失败记录在 `source_issues.jsonl`|
+|`game/x.rpyc.reference.json`|`{ internal_file_path, strings }`|
 
-`.rpymc` 按同样规则生成 `x.rpymc.reference.rpy` 和 `x.rpymc.reference.json`。
+`source_issues.jsonl` 中 `stage` 为 `reference` 的记录包含投影失败和提取遗漏。提取遗漏可能出现在已有投影的脚本中，按 `message` 给出的键或 `文件:行号` 定位。
 
-`strings` 列出成员中全部可写回的字符串，每项为 `{ key, text, usage, write_mode, line, source_line }`，包括因重定向而不产生条目的字符串。`source_issues.jsonl` 中 `stage` 为 `reference` 的记录也包括不产生条目的位置，`message` 给出键或 `文件:行号`。
+`strings` 每项为 `{ key, text, usage, write_mode, line, source_line }`，包括因重定向而不产生条目的可写回字符串。
 
 `strings` 按当前规则从原稿生成。旧工程在重置前可能没有其中部分字符串的条目，只有实际条目列表中的条目才能提交修改。
 

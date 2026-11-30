@@ -1005,9 +1005,10 @@ export class AgentWorkspaceService {
       files: args.files.filter((file) => cache.assets.get(file.file_path)?.retry ?? true),
       readAsset: (file_path) =>
         this.options.database.read_asset_content(this.options.projectPath, file_path),
-      report: (asset, diagnostic) =>
+      report: (asset, { error, ...diagnostic }) =>
         this.log.warning("Agent 原稿准备未完成。", {
           source: "agent_workspace",
+          error, // 日志摘要从顶层异常读取诊断。
           context: { asset, ...diagnostic },
         }),
     });
