@@ -34,6 +34,7 @@ const TEST_APP_ROOT = "E:/linguagacha-backend-test";
 /** 构造不访问磁盘和真实外部服务的最小组合根依赖。 */
 function create_backend_services_options(): BackendServicesOptions {
   return {
+    fontsDirectory: "E:/resources/fonts",
     paths: {
       get_app_root: () => TEST_APP_ROOT,
       get_builtin_root: () => "E:/app.asar/builtin",

@@ -672,8 +672,8 @@ export class AgentWorkspaceService {
                 );
                 return result.map((entry, index) => ({ ...entry, source_path: sources[index]! }));
               },
-              generateFiles: async () => {
-                const result = await generate_files();
+              generateFiles: async (options) => {
+                const result = await generate_files(options);
                 request.onFilesGenerated?.();
                 return result;
               },

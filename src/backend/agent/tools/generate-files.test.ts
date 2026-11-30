@@ -16,12 +16,15 @@ it("宿主为每次生成选择独立的工作目录并透传生成结果", asyn
   }));
   const generate = create_file_generator(root, { generate_staging_files });
   const first = await generate(),
-    second = await generate();
+    second = await generate({ renpy: { mode: "tl", font: "auto" } });
   expect(first.output_path).not.toBe(second.output_path);
   for (const result of [first, second])
     expect(path.dirname(result.output_path)).toBe(path.join(root, "work"));
   expect(first).toBe(await generate_staging_files.mock.results[0]!.value);
-  expect(generate_staging_files).toHaveBeenCalledWith(first.output_path);
+  expect(generate_staging_files).toHaveBeenCalledWith(first.output_path, undefined);
+  expect(generate_staging_files).toHaveBeenCalledWith(second.output_path, {
+    renpy: { mode: "tl", font: "auto" },
+  });
 });
 
 it("生成请求拒绝脚本指定路径，取消后不进入生成端口", async () => {
@@ -39,6 +42,13 @@ it("生成请求拒绝脚本指定路径，取消后不进入生成端口", asyn
       generate,
     ),
   ).rejects.toThrow();
+  await expect(
+    execute_generate_files_request(
+      { kind: "generate_files", renpy: { mode: "tl", font: "custom" } },
+      controller.signal,
+      generate,
+    ),
+  ).rejects.toThrow("Invalid generate_files request.");
   controller.abort();
   await expect(
     execute_generate_files_request({ kind: "generate_files" }, controller.signal, generate),
@@ -51,7 +61,7 @@ it("生成请求拒绝脚本指定路径，取消后不进入生成端口", asyn
       generate,
     ),
   ).toMatchObject({ accepted: true });
-  expect(generate).toHaveBeenCalledExactlyOnceWith();
+  expect(generate).toHaveBeenCalledExactlyOnceWith(undefined);
 });
 
 it("交付目录请求校验绝对路径、拒绝多余字段，并转发手动选择", async () => {

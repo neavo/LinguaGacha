@@ -2,12 +2,50 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { expect, it } from "vitest";
-import { create_renpy_fixture, archive_fixture, code_fixture } from "../../../test/renpy-fixture";
+import {
+  create_renpy_fixture,
+  archive_fixture,
+  code_fixture,
+  compiled_fixture,
+} from "../../../test/renpy-fixture";
 import { read_member } from "./member";
-import { discover_renpy_source } from "./source";
+import { collect_renpy_files, discover_renpy_source } from "./source";
 import { stage_renpy_source } from "./prepare";
 import { write_game_directory } from "../shared/game/directory";
 import { source_digest } from "./compiled";
+import { collect_game_file_list } from "../shared/game/source-files";
+import { RENPY_APP_FONT_REGULAR, RENPY_GENERATED_MARKER, RENPY_LANGUAGE_FILE } from "./generated";
+
+it("重新准备保留已安装语言包，但固化原稿和清单只收游戏自带翻译", async () => {
+  using temp = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-renpy-reimport-"));
+  const root = path.join(temp.path, "game-root");
+  const native = create_renpy_fixture(root);
+  const pack = "game/tl/schinese/";
+  const scripts = [RENPY_LANGUAGE_FILE, pack + "scene.rpy", pack + "zz_lg_font.rpy"];
+  const installed = [...scripts, pack + "scene.rpyc", pack + "fonts/" + RENPY_APP_FONT_REGULAR];
+  for (const name of scripts)
+    native.write_file_sync(path.join(root, name), RENPY_GENERATED_MARKER + "\n");
+  native.write_file_sync(path.join(root, pack + "scene.rpyc"), compiled_fixture());
+  native.write_file_sync(path.join(root, pack + "fonts/" + RENPY_APP_FONT_REGULAR), "font");
+  const stock = "game/tl/english/original.rpyc";
+  native.write_file_sync(path.join(root, stock), compiled_fixture());
+
+  const game = (await discover_renpy_source(root, native))!;
+  const { sources } = await stage_renpy_source(
+    { game, staging: path.join(temp.path, "stage") },
+    native,
+  );
+  expect([...collect_renpy_files(game, native, undefined, sources).keys()]).toEqual([
+    "game/script.rpyc",
+    stock,
+  ]);
+  const manifest = collect_game_file_list(root, native, undefined, sources);
+  expect(manifest).toContain(stock);
+  for (const name of installed) {
+    expect(manifest).not.toContain(name);
+    expect(native.exists(path.join(root, name))).toBe(true);
+  }
+});
 
 it("散装资源优先，归档源码保持非活动，重复准备保持结果", async () => {
   using temp = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-renpy-"));

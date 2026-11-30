@@ -657,8 +657,8 @@ it.each([false, true])("视频资产只输出写回输入，空记录=%s", async
       paths,
       source_files: [{ path: "movie.media", file_type: "MEDIA" }],
       asset_reader: () => Buffer.from(content),
+      writeback_path: generic_path,
     },
-    generic_path,
   );
   expect(fs.existsSync(paths.translated_path)).toBe(false);
   expect(

@@ -12,6 +12,7 @@ import { GameFormat, GAME_METADATA_MEMBER } from "../shared/game/format";
 import { create_renpy_adapter } from "./renpy-format";
 import { collect_renpy_files, discover_renpy_source } from "./source";
 import { RENPY_LANGUAGE_FILE, RENPY_STRINGS_FILE } from "./generated";
+import { encode_python } from "./python";
 import {
   create_renpy_fixture,
   compiled_fixture,
@@ -28,7 +29,6 @@ import {
   speaker_say,
 } from "../../../test/renpy-fixture";
 import { pickle_string } from "./pickle";
-import { encode_python } from "./python";
 
 it("独立代码只分析目标成员，无关坏成员按原字节输出，正文改动依赖完整字符串表", async () => {
   using temp = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-renpy-export-dependencies-"));
@@ -161,7 +161,12 @@ async function import_fixture(root: string, native: ReturnType<typeof create_ren
   return { format, ...parsed, context };
 }
 
-it.each(["digest", "key", "src"] as const)("失效 %s 在落盘前失败", async (field) => {
+it.each([
+  ["digest", "digest changed"],
+  ["internal_file_path", "file.invalid_structure"],
+  ["key", "candidate changed"],
+  ["src", "candidate changed"],
+] as const)("失效 %s 在落盘前失败", async (field, expected) => {
   using temp = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-renpy-stale-"));
   const native = create_renpy_fixture(temp.path);
   const { format, items, context } = await import_fixture(temp.path, native);
@@ -179,9 +184,9 @@ it.each(["digest", "key", "src"] as const)("失效 %s 在落盘前失败", async
           },
         }),
   };
-  await expect(format.write_to_path([invalid], context)).rejects.toThrow(
-    field === "digest" ? "digest changed" : "candidate changed",
-  );
+  const export_files = expect(format.write_to_path([invalid], context)).rejects;
+  if (field === "internal_file_path") await export_files.toMatchObject({ code: expected });
+  else await export_files.toThrow(expected);
   expect(native.exists(context.paths.translated_path)).toBe(false);
 });
 it("跨成员 None 字符串写 new，保留语言按新键重映射并拒绝冲突", async () => {
@@ -529,7 +534,7 @@ async function metadata_asset(
     });
     return (name: string) => native.read_file(path.join(out, "demo", name));
   };
-  return { format, asset, metadata_bytes, write };
+  return { format, asset, write };
 }
 const sha256 = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 const menu_node = (label: string) =>
@@ -554,7 +559,7 @@ it("历史未知百分号语义按默认值导出旧菜单，其他语言改用�
       ]),
     ],
   ]);
-  const { format, asset, metadata_bytes, write } = await metadata_asset(members, {
+  const { format, asset, write } = await metadata_asset(members, {
     old_substitutions: null,
     common: ["Common question?"],
   });
@@ -563,7 +568,6 @@ it("历史未知百分号语义按默认值导出旧菜单，其他语言改用�
   expect(items.some((item) => item.src === "Progress 100%%")).toBe(false);
   const base = items.find((item) => item.src === "Base progress")!;
   const common = items.find((item) => item.src === "Common question?")!;
-  expect(read_renpy_metadata(common.extra_field).digest).toBe(sha256(metadata_bytes));
   const candidate = (await extract_fixture(menu)).candidates[0]!;
   const legacy_menu: Item = {
     ...base,
@@ -582,7 +586,13 @@ it("历史未知百分号语义按默认值导出旧菜单，其他语言改用�
   const output = await write(path.join(temp.path, "out"), [
     legacy_menu,
     { ...base, status: "PROCESSED", dst: "基础进度" },
-    { ...common, status: "PROCESSED", dst: "公共问题？" },
+    {
+      ...common,
+      status: "PROCESSED",
+      dst: "公共问题？",
+      // 同一公共查询键仍有效，即使记录的是旧元数据快照的摘要。
+      extra_field: { renpy: { ...read_renpy_metadata(common.extra_field), digest: sha256(menu) } },
+    },
   ]);
   expect((await extract_fixture(output("game/menu.rpyc"))).candidates[0]!.text).toBe("进度 100%%");
   expect((await extract_fixture(output("game/strings.rpyc"))).strings).toContainEqual({

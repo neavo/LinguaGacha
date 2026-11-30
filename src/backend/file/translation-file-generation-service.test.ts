@@ -11,7 +11,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, inject, it, vi } from "vitest";
 
 import { ProjectDatabase } from "../database/database-operations";
 import { default_native_fs } from "../../native/native-fs";
@@ -118,6 +118,7 @@ describe("TranslationFileGenerationService", () => {
       }),
       create_setting_service(),
       path.join(temp_dir, "book.lg"),
+      inject("appResources").fontsDirectory,
       async () => {},
     );
     const generated = await service.generate_staging_files(path.join(temp_dir, "staging"));
@@ -157,6 +158,7 @@ describe("TranslationFileGenerationService", () => {
       }),
       create_setting_service(),
       project_path,
+      inject("appResources").fontsDirectory,
       async () => {},
     );
     for (const generate of [
@@ -194,6 +196,7 @@ describe("TranslationFileGenerationService", () => {
       database,
       create_setting_service(),
       project_path,
+      inject("appResources").fontsDirectory,
       async () => {},
     );
     const pending = service.generate_files({
@@ -233,6 +236,7 @@ describe("TranslationFileGenerationService", () => {
       create_database([]),
       create_setting_service(),
       project_path,
+      inject("appResources").fontsDirectory,
       async () => {},
     );
     for (const generate of [
@@ -284,6 +288,7 @@ describe("TranslationFileGenerationService", () => {
       create_database(items, assets),
       create_setting_service(),
       project_path,
+      inject("appResources").fontsDirectory,
       async () => {},
     );
     const mixed = await service.generate_staging_files(path.join(temp_dir, "agent-mixed"));
@@ -312,6 +317,7 @@ describe("TranslationFileGenerationService", () => {
       ),
       create_setting_service(),
       project_path,
+      inject("appResources").fontsDirectory,
       async () => {},
     );
     const mono = await mono_service.generate_staging_files(path.join(temp_dir, "agent-mono"));
@@ -385,6 +391,7 @@ describe("TranslationFileGenerationService", () => {
       ),
       create_setting_service(),
       project_path,
+      inject("appResources").fontsDirectory,
       async () => {},
     );
     const gui = await service.generate_files({
@@ -465,6 +472,7 @@ describe("TranslationFileGenerationService", () => {
       database,
       create_setting_service(),
       project_path,
+      inject("appResources").fontsDirectory,
       async () => {},
     );
     const text = create_text_resolver("zh-CN");
@@ -567,6 +575,7 @@ describe("TranslationFileGenerationService", () => {
       }),
       create_setting_service(),
       path.join(temp_dir, "legacy.lg"),
+      inject("appResources").fontsDirectory,
       async () => {},
     );
     const result = await service.generate_files_to_directory(path.join(temp_dir, "legacy"));
@@ -592,6 +601,7 @@ describe("TranslationFileGenerationService", () => {
       create_database([], assets),
       create_setting_service(),
       path.join(temp_dir, "empty.lg"),
+      inject("appResources").fontsDirectory,
       async () => {},
     );
     const result = await service.generate_files_to_directory(path.join(temp_dir, "out"));
@@ -630,6 +640,7 @@ describe("TranslationFileGenerationService", () => {
       database,
       create_setting_service(),
       project_path,
+      inject("appResources").fontsDirectory,
       output_folder_opener,
     );
 
@@ -657,6 +668,7 @@ describe("TranslationFileGenerationService", () => {
       create_database([], { "game.zip": { content, file_type: "RPGMAKER_MV_MZ" } }, {}),
       create_setting_service(),
       path.join(temp_dir, "game.lg"),
+      inject("appResources").fontsDirectory,
       async () => {},
     );
     await service.generate_files_to_directory(output);
@@ -686,6 +698,7 @@ describe("TranslationFileGenerationService", () => {
       database,
       create_setting_service(),
       project_path,
+      inject("appResources").fontsDirectory,
       vi.fn<OutputFolderOpener>(),
     );
 
@@ -757,6 +770,7 @@ describe("TranslationFileGenerationService", () => {
       database,
       create_setting_service(),
       project_path,
+      inject("appResources").fontsDirectory,
       vi.fn<OutputFolderOpener>(),
     );
 
@@ -810,6 +824,7 @@ describe("TranslationFileGenerationService", () => {
       database,
       create_setting_service(),
       project_path,
+      inject("appResources").fontsDirectory,
       vi.fn<OutputFolderOpener>(),
     );
 
@@ -845,6 +860,7 @@ describe("TranslationFileGenerationService", () => {
       database,
       create_setting_service({ app_language: "DE" }),
       project_path,
+      inject("appResources").fontsDirectory,
       vi.fn<OutputFolderOpener>(),
       log_collector,
     );
@@ -901,6 +917,7 @@ describe("TranslationFileGenerationService", () => {
       database,
       create_setting_service({ output_folder_open_on_finish: true }),
       project_path,
+      inject("appResources").fontsDirectory,
       output_folder_opener,
     );
 
@@ -934,6 +951,7 @@ describe("TranslationFileGenerationService", () => {
       database,
       create_setting_service({ output_folder_open_on_finish: true }),
       project_path,
+      inject("appResources").fontsDirectory,
       output_folder_opener,
     );
 
@@ -972,6 +990,7 @@ describe("TranslationFileGenerationService", () => {
       database,
       create_setting_service({ output_folder_open_on_finish: true }),
       project_path,
+      inject("appResources").fontsDirectory,
       output_folder_opener,
       log_collector,
     );
@@ -1027,6 +1046,7 @@ describe("TranslationFileGenerationService", () => {
         database,
         create_setting_service({ output_folder_open_on_finish: true }),
         project_path,
+        inject("appResources").fontsDirectory,
         vi.fn<OutputFolderOpener>(),
         log_collector,
       );
@@ -1076,6 +1096,7 @@ describe("TranslationFileGenerationService", () => {
       database,
       create_setting_service(),
       project_path,
+      inject("appResources").fontsDirectory,
       async () => {},
     );
     await expect(
@@ -1103,6 +1124,7 @@ it.each(["PROJECT", "FIXED", "MANUAL"] as const)(
       create_database([], { "empty.txt": { content: Buffer.alloc(0), file_type: "TXT" } }),
       create_setting_service({ translation_save_mode: mode, translation_fixed_path: fixed }),
       project_path,
+      inject("appResources").fontsDirectory,
       async () => {},
     );
     const paths = service.read_output_paths();

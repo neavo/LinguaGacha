@@ -5,6 +5,7 @@ import path from "node:path";
 import { createZipArchiveSync, ZipEntry } from "node:zlib";
 import type { NativeFs } from "../../../../native/native-fs";
 import type { Item } from "../../../../domain/item";
+import type { GenerationReport } from "../../../../shared/translation-generation";
 import { AppError, to_log_error } from "../../../../shared/error";
 import type {
   FileFormatServiceWriteContext,
@@ -62,32 +63,46 @@ export type GameRead = Readonly<{
 export type GameReadResult = Readonly<
   { name: string } & ({ ok: true; read: GameRead } | { ok: false; error: unknown })
 >;
-/** 导出序列的一项输出。原稿成员必须全部且只输出一次，生成资源不能占用原稿或保留路径。 */
+/** 导出序列的一项输出。生成资源不能占用原稿或保留路径。 */
 export type GameOutput = Readonly<{
   name: string;
   bytes: Uint8Array;
   kind: "original" | "generated";
 }>;
+export type GameExportContext = Readonly<{
+  file_path: string;
+  output_directory: string;
+  game_files: readonly string[];
+}>;
+type GameExport = Readonly<
+  | { kind: "overwrite"; outputs: AsyncIterable<GameOutput> | Iterable<GameOutput> }
+  | {
+      kind: "generated";
+      outputs: Iterable<GameOutput>;
+      report: { name: string; bytes: Uint8Array };
+    }
+>;
 type GameAdapterBase = {
   file_type: GameFileType;
   has_metadata?: boolean; // 显式声明后才占用元数据路径，避免改变旧资产的普通成员身份。
-  internal_path(item: Item): string; // 条目坐标绑定固化原稿中的成员。
 };
 /** 逐成员独立解析与写回的格式。 */
 export type GameMemberAdapter = GameAdapterBase & {
   scope: "member";
+  internal_path(item: Item): string; // 条目坐标绑定固化原稿中的成员。
   create_members(files: GameFiles): Promise<GameMemberHandler>; // 创建本次操作独享的成员处理器。
 };
 /** 成员之间存在跨成员语义的格式，由格式持有整个资产的读写流程。 */
 export type GameAssetAdapter = GameAdapterBase & {
   scope: "asset";
   read_asset(input: GameFiles, signal?: AbortSignal): Promise<GameReadResult[]>;
-  /** 按成员交付输出字节，序列内持有本次导出的语义状态。条目归属已由共享层验证。 */
+  /** 资产适配器验证条目归属，并交付覆盖文件或独立的生成物。 */
   export_files(
     input: GameFiles,
     items: readonly Item[],
     signal: AbortSignal,
-  ): AsyncIterable<GameOutput>;
+    context: GameExportContext,
+  ): GameExport | Promise<GameExport>;
 };
 /** 格式提供解析与写回，公共流程持有原稿清单和目录 IO。共享层每个操作只按 `scope` 分发一次。 */
 export type GameFormatAdapter = GameMemberAdapter | GameAssetAdapter;
@@ -191,8 +206,11 @@ export class GameFormat {
   }
 
   /** 容器清单拥有零条目和跳过文件，导出不从翻译条目反推清单。 */
-  public async write_to_path(items: Item[], context: FileFormatServiceWriteContext): Promise<void> {
-    if (!context.source_files.some((file) => file.file_type === this.adapter.file_type)) return;
+  public async write_to_path(
+    items: Item[],
+    context: FileFormatServiceWriteContext,
+  ): Promise<GenerationReport[]> {
+    if (!context.source_files.some((file) => file.file_type === this.adapter.file_type)) return [];
     const groups = new Map<string, Item[]>();
     for (const item of items) {
       if (item.file_type !== this.adapter.file_type) continue;
@@ -202,6 +220,7 @@ export class GameFormat {
     }
     assert_source_file_paths(context.source_files);
     const failures: unknown[] = [];
+    const reports: GenerationReport[] = [];
     for (const file of context.source_files) {
       if (file.file_type !== this.adapter.file_type) continue;
       const directory = source_file_output_path(file.path, file.file_type);
@@ -211,39 +230,53 @@ export class GameFormat {
           const content = await context.asset_reader(file.path);
           if (content === null)
             throw new AppError("file.not_found", { public_details: { file: file.path } });
-          const { members, input } = read_game_container(
+          const { members, input, game_files } = read_game_container(
             content,
             file.path,
             this.adapter.has_metadata,
           );
           const asset_items = groups.get(file.path) ?? [];
-          const member_items = new Map<string, Item[]>(); // 逐成员写回复用校验时读出的成员键。
-          for (const item of asset_items) {
-            const name = this.adapter.internal_path(item);
-            // 条目路径是成员键，写回前须精确匹配已校验的容器清单。
-            if (!input.has(name))
-              throw new AppError("file.invalid_structure", { public_details: { file: file.path } });
-            if (this.adapter.scope === "asset") continue;
-            const group = member_items.get(name) ?? [];
-            group.push(item);
-            member_items.set(name, group);
+          let result: GameExport;
+          if (this.adapter.scope === "asset") {
+            result = await this.adapter.export_files(input, asset_items, signal, {
+              file_path: file.path,
+              output_directory: directory,
+              game_files: game_files?.contentSync().toString("utf8").split(/\r?\n/u) ?? [],
+            });
+          } else {
+            const member_items = new Map<string, Item[]>();
+            for (const item of asset_items) {
+              const name = this.adapter.internal_path(item);
+              if (!input.has(name))
+                throw new AppError("file.invalid_structure", {
+                  public_details: { file: file.path },
+                });
+              const group = member_items.get(name) ?? [];
+              group.push(item);
+              member_items.set(name, group);
+            }
+            result = {
+              kind: "overwrite",
+              outputs: this.render_members(
+                await this.adapter.create_members(input),
+                members,
+                member_items,
+                signal,
+              ),
+            };
           }
-          const outputs =
-            this.adapter.scope === "asset"
-              ? this.adapter.export_files(input, asset_items, signal)
-              : this.render_members(
-                  await this.adapter.create_members(input),
-                  members,
-                  member_items,
-                  signal,
-                );
           await write_game_directory(
             root,
             this.fs,
-            (staging) => this.stage_outputs(outputs, staging, members, signal),
+            (staging) => this.stage_outputs(result, staging, members, signal),
             signal,
             this.game_directory_operations.report_cleanup,
           );
+          if (result.kind === "generated" && context.writeback_path !== undefined) {
+            const report_path = path.join(context.writeback_path, file.path, result.report.name);
+            await this.fs.write_file(report_path, result.report.bytes);
+            reports.push({ file_path: file.path, report_path });
+          }
         })
         .catch((error: unknown) => {
           if (error instanceof AppError && error.code === "runtime.disposed") throw error;
@@ -252,6 +285,7 @@ export class GameFormat {
     }
     if (failures.length === 1) throw failures[0];
     if (failures.length) throw new AggregateError(failures, "Game assets could not be exported");
+    return reports;
   }
 
   /** 成员级格式按成员独立写回，未修改的成员返回原字节。 */
@@ -274,7 +308,7 @@ export class GameFormat {
 
   /** 写入暂存前逐项检查输出边界，序列结束且原稿成员齐全后才交给目录事务提交。 */
   private async stage_outputs(
-    outputs: AsyncIterable<GameOutput>,
+    result: GameExport,
     staging: string,
     members: GameFiles,
     signal: AbortSignal,
@@ -283,10 +317,10 @@ export class GameFormat {
     const occupied = new ProjectAssetPathIndex();
     for (const name of [...members.keys(), GAME_FILES_MEMBER]) occupied.reserve(name);
     if (this.adapter.has_metadata) occupied.reserve(GAME_METADATA_MEMBER);
-    const pending = new Set(members.keys()); // 尚未输出的原稿成员。
+    const pending = new Set(result.kind === "overwrite" ? members.keys() : []);
     const written = new ProjectAssetPathIndex(); // 重复输出、大小写冲突与文件目录前缀冲突。
     const writes: string[] = [];
-    for await (const output of outputs) {
+    for await (const output of result.outputs) {
       signal.throwIfAborted();
       validate_game_path(output.name);
       if (output.kind === "original") {

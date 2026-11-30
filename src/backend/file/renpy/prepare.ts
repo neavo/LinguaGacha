@@ -142,7 +142,11 @@ export async function stage_renpy_source(
         await fs.write_file(target, bytes);
         selected_files.set(name, target);
       }
-      return { sources: { files: selected_files, excluded: archives }, changes: null, diagnostics };
+      return {
+        sources: { files: selected_files, excluded: [...archives, ...generated] },
+        changes: null,
+        diagnostics,
+      };
     };
     const sources: string[] = [];
     const source_pairs = new Set<string>();
@@ -268,7 +272,15 @@ export async function stage_renpy_source(
       for (const key of ["size", "mtimeMs", "ctimeMs", "ino"] as const)
         assert(current[key] === original[key], "Ren'Py input changed during preparation: " + name);
     }
-    return complete_game_preparation(staging, { writes, removes: [...archives, ...sources] });
+    const result = complete_game_preparation(staging, {
+      writes,
+      removes: [...archives, ...sources],
+    });
+    // 已安装的生成物继续供游戏加载，固化来源与文件清单都不收录。
+    return {
+      ...result,
+      sources: { ...result.sources, excluded: [...result.sources.excluded, ...generated] },
+    };
   } finally {
     await Promise.all(opened.map((handle) => handle.close()));
   }

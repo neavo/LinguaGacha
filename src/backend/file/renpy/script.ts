@@ -20,6 +20,33 @@ export const display_text = (node: PickleNode): string => {
   return Buffer.isBuffer(scalar) ? scalar.toString("utf8") : node_string(node);
 };
 
+/** 识别新旧引擎的参数前缀，保留表达式节点供可读视图和语言包分别渲染。 */
+export function renpy_arguments(
+  edge: PickleNode | undefined,
+): [string, PickleNode | undefined][] | null {
+  if (!edge || resolve_node(edge).kind !== "object") return null;
+  const fields = attributes(edge);
+  const indexes = (name: string) =>
+    new Set(node_children(fields.get(name)).map((entry) => Number(node_value(entry))));
+  const starred = indexes("starred_indexes");
+  const double_starred = indexes("doublestarred_indexes");
+  const args = node_children(fields.get("arguments")).map(
+    (pair, index): [string, PickleNode | undefined] => {
+      const [name, expression] = node_children(pair);
+      const keyword = node_value(name) === null ? "" : node_text(name) + "=";
+      return [starred.has(index) ? "*" : double_starred.has(index) ? "**" : keyword, expression];
+    },
+  );
+  for (const [name, prefix] of [
+    ["extrapos", "*"],
+    ["extrakw", "**"],
+  ] as const) {
+    const expression = fields.get(name);
+    if (expression && resolve_node(expression).kind !== "none") args.push([prefix, expression]);
+  }
+  return args;
+}
+
 /** 新旧身份字段采用同一口径，翻译包装后缀不创建新的语句身份。 */
 export function statement_identity(node: PickleNode): string | null {
   const fields = attributes(node),

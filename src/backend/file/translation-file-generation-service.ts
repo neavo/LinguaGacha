@@ -5,6 +5,7 @@ import type { ProjectOperationGate } from "../runtime-operation-gate";
 import type { ProjectWriteStore } from "../project/project-write-store";
 import { is_json_record } from "../../domain/json";
 import type {
+  GenerateFilesOptions,
   TranslationOutputPaths,
   TranslationFileGenerationResult,
 } from "../../shared/translation-generation";
@@ -53,6 +54,7 @@ export class TranslationFileGenerationService {
     private readonly database: ProjectDatabase, // 译文生成读取工程事实和原稿资产的入口
     private readonly app_setting_service: AppSettingService, // 译文生成格式和完成后动作
     private readonly project_path: string, // 当前 .lg 工程身份
+    private readonly fonts_directory: string,
     private readonly output_folder_opener: OutputFolderOpener, // 宿主打开目录的副作用
     private readonly log_manager?: Pick<LogWriter, "info" | "error">, // 译文生成诊断
     private readonly native_fs: NativeFs = default_native_fs, // 目录检查与文件写盘
@@ -114,17 +116,23 @@ export class TranslationFileGenerationService {
   /** 工作材料与可交付产物分开存放，交付前由 Agent 核对完整集合。 */
   public async generate_staging_files(
     output_dir: string,
+    options?: GenerateFilesOptions,
   ): Promise<TranslationFileGenerationResult> {
     return this.runtime_gate.run_agent_project_write(() =>
       this.run_generation(
         (project_path, setting) =>
-          this.write_files(project_path, setting, {
-            paths: {
-              translated_path: path.resolve(output_dir, "translated"),
-              bilingual_path: path.resolve(output_dir, "bilingual"),
+          this.write_files(
+            project_path,
+            setting,
+            {
+              paths: {
+                translated_path: path.resolve(output_dir, "translated"),
+                bilingual_path: path.resolve(output_dir, "bilingual"),
+              },
+              writeback_path: path.resolve(output_dir, "writeback"),
             },
-            writeback_path: path.resolve(output_dir, "writeback"),
-          }),
+            options,
+          ),
         false,
       ),
     );
@@ -202,6 +210,7 @@ export class TranslationFileGenerationService {
     project_path: string,
     setting: JsonRecord,
     target: GenerationTarget,
+    options?: GenerateFilesOptions,
   ): Promise<TranslationFileGenerationResult> {
     const meta = await this.database.get_all_meta(project_path);
     const config = build_project_execution_settings(setting, read_project_language_settings(meta));
@@ -233,23 +242,25 @@ export class TranslationFileGenerationService {
     if (writeback_path === undefined) this.native_fs.make_dir(paths.bilingual_path);
     const format_service = new FileFormatService(
       this.game_directory_operations,
-      { target_language: config.target_language },
+      {
+        target_language: config.target_language,
+        fonts_directory: this.fonts_directory,
+        ...options,
+      },
       this.native_fs,
     );
-    await format_service.write_items(
-      items,
-      {
-        paths,
-        asset_reader: (rel_path) => this.database.read_asset_content(project_path, rel_path),
-        source_files: assets,
-      },
-      writeback_path,
-    );
+    const reports = await format_service.write_items(items, {
+      paths,
+      asset_reader: (rel_path) => this.database.read_asset_content(project_path, rel_path),
+      source_files: assets,
+      ...(writeback_path === undefined ? {} : { writeback_path }),
+    });
     return {
       accepted: true,
       output_path: paths.translated_path,
       bilingual_output_path: paths.bilingual_path,
       excluded_files,
+      ...(reports.length === 0 ? {} : { renpy_tl_reports: reports }),
       ...(writeback_path === undefined || writeback_files.length === 0
         ? {}
         : {

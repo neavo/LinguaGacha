@@ -21,6 +21,7 @@ import {
 } from "./profile";
 import { analyze_code } from "./script";
 import { generated_members } from "./generated";
+import { is_renpy_font } from "./font";
 import { RENPY_SCRIPT_MEMBER, type RenpyMember } from "./member";
 import { PythonDecodeError } from "./python";
 import { read_scripts, renpy_read_results } from "./read";
@@ -266,7 +267,7 @@ export function collect_renpy_fonts(
       generated_members(files, read);
       return [];
     },
-    (name) => /^game\/(?!cache\/|saves\/).*\.(?:ttf|otf)$/iu.test(name),
+    is_renpy_font,
     fs,
     signal,
     prepared,
