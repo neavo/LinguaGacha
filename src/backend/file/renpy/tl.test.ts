@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { expect, it } from "vitest";
 import {
+  code_fixture,
   compiled_fixture,
   compiled_nodes,
   compiled_slots,
@@ -18,7 +19,7 @@ import { GameDirectoryOperations } from "../shared/game/game-directory-operation
 import { create_renpy_adapter } from "./renpy-format";
 import { pickle_string } from "./pickle";
 
-it("独立语言包按真实槽位 ID 写对白，字符串冲突与无 ID 对白留在工作区", async () => {
+it("独立语言包输出明文 UTF-8、并入静态代码字符串、按高频保底冲突并生成聚合接线地图", async () => {
   using temp = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-renpy-tl-"));
   const native = new NativeFs();
   const format = new GameFormat(
@@ -26,11 +27,11 @@ it("独立语言包按真实槽位 ID 写对白，字符串冲突与无 ID 对�
     create_renpy_adapter({ target_language: "ZH", renpy: { mode: "tl", font: "none" } }),
     native,
   );
-  const say = (what: string) =>
+  const say = (what: string, serial = 5) =>
     object(
       "Say",
       dictionary({
-        name: tuple(pickle_string("game/legacy.rpy"), opcode(0x4b, 1), opcode(0x4b, 5)),
+        name: tuple(pickle_string("game/legacy.rpy"), opcode(0x4b, 1), opcode(0x4b, serial)),
         who: pickle_string("hero"),
         what: pickle_string(what),
         attributes: tuple(pickle_string("happy")),
@@ -50,11 +51,39 @@ it("独立语言包按真实槽位 ID 写对白，字符串冲突与无 ID 对�
       block: tuple(voice, legacy),
     }),
   );
+  // 同身份对白在槽位 2 同时存在 TranslateSay 与无 ID Say 副本时，不应误报 missing_identifier。
+  const shared_say_slot1 = say("Shared caption", 9);
+  const shared_translate_say = object(
+    "TranslateSay",
+    dictionary({
+      name: tuple(pickle_string("game/legacy.rpy"), opcode(0x4b, 1), opcode(0x4b, 9)),
+      identifier: pickle_string("shared_caption_id"),
+      who: pickle_string("hero"),
+      what: pickle_string("Shared caption"),
+    }),
+  );
+  const shared_say_copy = say("Shared caption", 9);
+  const dynamic_script = code_fixture(
+    [
+      'renpy.say(hero, "Dynamic say")',
+      'renpy.notify("Journal updated: %s" % quest_name)',
+      'narrator.add_history(kind="nvl", who=None, what="History entry")',
+      'custom1 = "Assigned story"',
+      'tooltip_text = f"Move to {slot}"',
+    ].join("\n"),
+  );
   const data = new Map([
-    ["game/legacy.rpyc", compiled_slots([[legacy], [block]])],
+    [
+      "game/legacy.rpyc",
+      compiled_slots([
+        [legacy, shared_say_slot1],
+        [block, shared_translate_say, shared_say_copy],
+      ]),
+    ],
     ["game/standalone.rpyc", compiled_nodes([say("Single slot")])],
     ["game/scene/modern.rpyc", compiled_fixture()],
     ["game/other.rpyc", compiled_fixture()],
+    ["game/dynamic.rpyc", dynamic_script],
     [
       "game/strings.rpyc",
       strings_fixture([{ language: null, old: "Lookup key", text: "Base text" }]),
@@ -73,10 +102,14 @@ it("独立语言包按真实槽位 ID 写对白，字符串冲突与无 ID 对�
   const asset = await format.create_container(data, file, "", undefined, metadata);
   const { items, warnings } = await format.read_from_stream(asset, file);
   expect(warnings).toEqual([]);
+  let raw_caption_seen = 0;
   for (const item of items) {
     switch (item.src) {
       case "Legacy line":
         item.dst = "旧版 100%";
+        break;
+      case "Shared caption":
+        item.dst = "共享标题";
         break;
       case "Single slot":
         item.dst = "单槽";
@@ -85,13 +118,29 @@ it("独立语言包按真实槽位 ID 写对白，字符串冲突与无 ID 对�
         item.dst = "现代 [lg_name]。";
         break;
       case "Raw Caption":
-        item.dst = "首选 " + item.row;
+        // 前两次译为「常规标题」，第 3 次（若有）或不同译文验证高频保底。
+        item.dst = raw_caption_seen++ === 0 ? "常用标题" : "备选标题";
         break;
       case "Program value":
         item.dst = "代码值";
         break;
       case "Base text":
-        item.dst = "Translated text";
+        item.dst = "基础译文";
+        break;
+      case "Dynamic say":
+        item.dst = "动态对白";
+        break;
+      case "Journal updated: %s":
+        item.dst = "日志已更新：%s";
+        break;
+      case "History entry":
+        item.dst = "历史记录条目";
+        break;
+      case "Assigned story":
+        item.dst = "变量剧情";
+        break;
+      case 'f"Move to {slot}"':
+        item.dst = 'f"移动至 {slot}"';
         break;
       default:
         continue;
@@ -109,25 +158,74 @@ it("独立语言包按真实槽位 ID 写对白，字符串冲突与无 ID 对�
   const game = path.join(translated, "demo/game");
   expect(native.exists(path.join(game, "legacy.rpyc"))).toBe(false);
   const legacy_file = "game/tl/schinese/legacy.rpy";
-  expect(native.read_text_file(path.join(translated, "demo", legacy_file))).toContain(
+  const legacy_content = native.read_text_file(path.join(translated, "demo", legacy_file));
+  expect(legacy_content).toContain(
     'translate schinese legacy_id:\n    voice "audio/01.ogg"\n    hero happy "旧版 100%%" nointeract with dissolve',
   );
+  expect(legacy_content).toContain('translate schinese shared_caption_id:\n    hero "共享标题"');
   const modern = path.join(game, "tl/schinese/scene/modern.rpy");
   expect(native.read_text_file(modern)).toContain("translate schinese first_line:");
   expect(native.exists(path.join(game, "tl/schinese/other.rpy"))).toBe(false);
+
   const strings = native.read_text_file(path.join(game, "tl/schinese/zz_lg_strings.rpy"));
-  expect(strings).toContain('old "Lookup key"\n    new "Translated text"');
-  expect(strings).not.toContain("Raw Caption");
+  // 字符串表全部输出明文 UTF-8，绝不出现中文的 \uXXXX 转义。
+  expect(strings).not.toMatch(/\\u[4-9a-f]/iu);
+  expect(strings).toContain('old "Lookup key"\n    new "基础译文"');
+  // 冲突默认按高频/首次保底写入。
+  expect(strings).toContain('old "Raw Caption"\n    new "常用标题"');
+  // Python renpy.say 与静态 code 均进入标准字符串表。
+  expect(strings).toContain('old "Dynamic say"\n    new "动态对白"');
+  expect(strings).toContain('old "Program value"\n    new "代码值"');
+  expect(strings).toContain('old "Assigned story"\n    new "变量剧情"');
+  expect(strings).toContain('old "Journal updated: %s"\n    new "日志已更新：%s"');
+  expect(strings).toContain('old "History entry"\n    new "历史记录条目"');
+
   const report = reports[0]!;
   expect(report).toEqual({
     file_path: file,
     report_path: path.join(temp.path, "writeback", file, "renpy_tl_report.json"),
   });
-  expect(JSON.parse(native.read_text_file(report.report_path))).toMatchObject({
-    stats: { say_blocks: 2, conflicts: 1, unmapped_code: 2, missing_say_identifiers: 1 },
-    conflicts: [{ key: "Raw Caption", kind: "string" }],
+  const parsed = JSON.parse(native.read_text_file(report.report_path));
+  expect(parsed).toMatchObject({
+    stats: {
+      say_blocks: 3,
+      conflicts: 1,
+      source_items: 1,
+      missing_say_identifiers: 1,
+    },
+    conflicts: [{ key: "Raw Caption", kind: "string", selected: "常用标题" }],
     skipped_say: [{ file: "game/standalone.rpyc", reason: "missing_identifier" }],
+    source_items: [{ file: "game/dynamic.rpyc", src: 'f"Move to {slot}"' }],
   });
+  expect(parsed.wiring_groups).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        pattern: "call:renpy.notify(%)",
+        kind: "display_bypassed",
+        in_strings: true,
+        count: 1,
+      }),
+      expect.objectContaining({
+        pattern: "call:narrator.add_history(what=)",
+        kind: "display_bypassed",
+        in_strings: true,
+        count: 1,
+      }),
+      expect.objectContaining({
+        pattern: "assign:custom1",
+        kind: "code_in_strings",
+        in_strings: true,
+        count: 1,
+      }),
+      expect.objectContaining({
+        pattern: "f-string",
+        kind: "source",
+        in_strings: false,
+        count: 1,
+      }),
+    ]),
+  );
+
   const occupied = await format.create_container(
     data,
     file,

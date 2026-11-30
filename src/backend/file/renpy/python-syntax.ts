@@ -27,6 +27,8 @@ export type PythonConstant = Readonly<{
   value: string;
   call: string;
   argument: PythonArgument | undefined;
+  assignment: string; // 直接赋值或复合赋值的左侧目标名，供独立语言包归类上下文。
+  percent_format: boolean; // 位于 `%` 二元运算左侧，运行时先格式化再消费，标准字符串表不会原样命中。
   whole: boolean;
   dynamic: boolean; // 字面量与参数或整个表达式之间隔着 `%` 左操作数以外的运算，值只是运行时文本的片段。
 }>;
@@ -314,19 +316,28 @@ export class PythonSession {
           if (typeof value !== "string") continue;
           // 括号与二元运算链的顶端是字面量的用途位置。动态判断只看这段链，外层运算不影响完整参数。
           let expression = node,
-            dynamic = false;
+            dynamic = false,
+            percent_format = false;
           while (
             expression.parent?.type === "parenthesized_expression" ||
             expression.parent?.type === "binary_operator"
           ) {
             const parent = expression.parent;
-            dynamic ||=
-              parent.type === "binary_operator" &&
-              (parent.childForFieldName("operator")?.text !== "%" ||
-                parent.childForFieldName("left")?.id !== expression.id);
+            if (parent.type === "binary_operator") {
+              const is_percent_left =
+                parent.childForFieldName("operator")?.text === "%" &&
+                parent.childForFieldName("left")?.id === expression.id;
+              percent_format ||= is_percent_left;
+              dynamic ||= !is_percent_left;
+            }
             expression = parent;
           }
           const parent = expression.parent;
+          const assignment =
+            (parent?.type === "assignment" || parent?.type === "augmented_assignment") &&
+            parent.childForFieldName("right")?.id === expression.id
+              ? python_name(parent.childForFieldName("left"))
+              : "";
           const keyword =
             parent?.type === "keyword_argument"
               ? (parent.childForFieldName("name")?.text ?? "")
@@ -360,6 +371,8 @@ export class PythonSession {
                         ).length,
                       };
                     })(),
+            assignment,
+            percent_format,
             whole:
               expression.parent?.type === "expression_statement" &&
               expression.parent.parent?.id === root.id,

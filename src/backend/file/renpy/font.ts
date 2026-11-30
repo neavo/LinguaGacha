@@ -3,13 +3,13 @@ import { is_cjk_language_code, normalize_target_language_code } from "../../../d
 import { default_native_fs } from "../../../native/native-fs";
 import type { FileFormatServiceConfig } from "../file-format-types";
 import {
+  quote_renpy_python_string,
   RENPY_APP_FONT_BOLD,
   RENPY_APP_FONT_REGULAR,
   RENPY_FONT_FILE,
   RENPY_GENERATED_MARKER,
   RENPY_PACKAGE_FONT_SCRIPT,
 } from "./generated";
-import { encode_python } from "./python";
 
 export const RENPY_DEFAULT_FONT = "game/DejaVuSans.ttf";
 export const RENPY_DEFAULT_BOLD_FONT = "game/DejaVuSans-Bold.ttf";
@@ -104,7 +104,7 @@ export function renpy_tl_font_outputs(
     .sort()
     .map(
       (name) =>
-        `    (${encode_python(name)}, ${BOLD_FILE.test(path.posix.basename(name)) ? "True" : "False"}),`,
+        `    (${quote_renpy_python_string(name)}, ${BOLD_FILE.test(path.posix.basename(name)) ? "True" : "False"}),`,
     )
     .join("\n");
   const script = `${RENPY_GENERATED_MARKER}
