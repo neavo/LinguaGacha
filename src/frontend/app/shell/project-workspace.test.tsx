@@ -424,9 +424,26 @@ describe("ProjectWorkspace 双功能块与预过滤确认框", () => {
     expect(container.querySelector('[data-testid="page-glossary"]')).not.toBeNull();
     expect(find_tool_item(container, "术语表").getAttribute("aria-current")).toBe("page");
 
+    // 宽态再点当前激活项经离页保存切回对话。
+    leave.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    await act(async () => find_tool_item(container, "术语表").click());
+    expect(container.querySelector('[data-testid="page-glossary"]')).not.toBeNull();
+
+    await act(async () => find_tool_item(container, "术语表").click());
+    expect(container.querySelector('[data-testid="page-glossary"]')).toBeNull();
+    expect(find_tool_item(container, "术语表").getAttribute("aria-current")).toBeNull();
+
+    // 缩窄后菜单内再点当前激活项仅收起菜单，保持留在当前页。
+    await act(async () => find_tool_item(container, "术语表").click());
     await act(async () => TestResizeObserver.emit(workspace, 1000));
     expect(workbench.dataset.expanded).toBe("false");
     expect(quality.dataset.expanded).toBe("false");
+
+    await act(async () => group_trigger(container, "quality").click());
+    expect(quality.dataset.expanded).toBe("true");
+    await act(async () => find_tool_item(container, "术语表").click());
+    expect(quality.dataset.expanded).toBe("false");
+    expect(container.querySelector('[data-testid="page-glossary"]')).not.toBeNull();
   });
 
   it("禁用的预过滤项仅在标题截断时显示完整标题提示", async () => {
