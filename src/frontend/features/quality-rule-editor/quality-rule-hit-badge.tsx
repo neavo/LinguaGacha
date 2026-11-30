@@ -42,6 +42,7 @@ export function QualityRuleHitBadge(props: QualityRuleHitBadgeProps): JSX.Elemen
         data-app-table-ignore-box-select="true"
         data-app-table-ignore-row-click="true"
         className="quality-rule-hit-badge"
+        role="status"
         aria-label={t("app.action.loading")}
       >
         <Badge>

@@ -31,7 +31,6 @@ export function AgentFunctionModelsDialog(props: {
     <AppPageDialog
       open={props.open}
       onClose={props.on_close}
-      title={t("agent_page.function_models.title")}
       size="lg"
       bodyClassName="overflow-hidden p-0"
     >

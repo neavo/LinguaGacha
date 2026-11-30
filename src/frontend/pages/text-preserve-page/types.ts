@@ -10,8 +10,6 @@ export type TextPreserveEntryId = string;
 export type TextPreserveEntryDraft =
   import("@frontend/features/quality-rule-editor/use-quality-rule-editing").QualityRuleDraft<TextPreserveEntry>;
 
-export type TextPreserveDialogMode = "create" | "edit";
-
 export type TextPreserveFilterScope = "all" | "src" | "info";
 
 export type TextPreserveFilterState = {

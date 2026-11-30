@@ -84,6 +84,7 @@ export function WorkbenchTranslationMenu(props: WorkbenchTranslationMenuProps): 
         <AppDropdownMenuGroup>
           <AppDropdownMenuItem
             disabled={action_items_disabled || !props.can_start}
+            aria-busy={props.active || undefined}
             onClick={props.on_request_start}
           >
             {props.active ? (

@@ -3,14 +3,13 @@ import { CaseSensitive } from "lucide-react";
 
 import { useI18n } from "@frontend/app/locale/locale-context";
 import { Card } from "@frontend/shadcn/card";
-import type { GlossaryDialogMode, GlossaryEntryDraft } from "@frontend/pages/glossary-page/types";
+import type { GlossaryEntryDraft } from "@frontend/pages/glossary-page/types";
 import { BooleanSegmentedToggle } from "@frontend/widgets/boolean-segmented-toggle";
 import { AppEditor } from "@frontend/widgets/app-editor/app-editor";
 import { AppPageDialog } from "@frontend/widgets/app-page-dialog";
 
 type GlossaryEditDialogProps = {
   open: boolean;
-  mode: GlossaryDialogMode;
   entry: GlossaryEntryDraft;
   saving: boolean;
   readonly: boolean;
@@ -22,12 +21,10 @@ type GlossaryEditDialogProps = {
 export function GlossaryEditDialog(props: GlossaryEditDialogProps): JSX.Element {
   const { t } = useI18n();
   const disabled = props.readonly || props.saving; // 编辑与保存共用只读、提交中的锁定条件。
-  const title = props.mode === "create" ? t("app.action.create") : t("app.action.edit");
 
   return (
     <AppPageDialog
       open={props.open}
-      title={title}
       size="viewport"
       dismissBehavior="escape-only"
       submitting={props.saving}

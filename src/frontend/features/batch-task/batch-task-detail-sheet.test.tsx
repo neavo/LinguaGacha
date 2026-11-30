@@ -8,7 +8,9 @@ import { create_text_resolver } from "@shared/i18n";
 import { BatchTaskDetailSheet } from "./batch-task-detail-sheet";
 
 it("空闲时保留同一侧栏轮廓，运行时显示平均速度并可请求停止", async () => {
-  const root = createRoot(document.createElement("div"));
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
   const stop = vi.fn();
   const t = create_text_resolver("zh-CN");
   const metrics = batch_task_metrics(empty_batch_task_list_snapshot(), 0);
@@ -21,12 +23,16 @@ it("空闲时保留同一侧栏轮廓，运行时显示平均速度并可请求�
   const secondary = { ...primary, thinking_level: "CUSTOM" } as const;
   const primary_info = "共用接入点 · model · 低";
   const secondary_info = "共用接入点 · model · 自定义";
-  const render = (endpoints: readonly BatchTaskEndpoint[], active = endpoints.length > 0) =>
+  const render = (
+    endpoints: readonly BatchTaskEndpoint[],
+    active = endpoints.length > 0,
+    open = true,
+  ) =>
     act(async () =>
       root.render(
         <LocaleContext.Provider value={{ locale: "zh-CN", t }}>
           <BatchTaskDetailSheet
-            open
+            open={open}
             summary={{
               status_text: active ? "正在处理批量任务" : "无任务",
               tone: active ? "success" : "neutral",
@@ -47,13 +53,15 @@ it("空闲时保留同一侧栏轮廓，运行时显示平均速度并可请求�
     );
   vi.useFakeTimers();
   try {
+    await render([], false, false);
     await render([]);
+    await act(async () => vi.runOnlyPendingTimersAsync());
     const sheet = document.querySelector('[role="dialog"]')!;
     const stop_button = [...sheet.querySelectorAll("button")].find(
       (button) => button.textContent === "停止",
     )!;
-    const title = document.getElementById(sheet.getAttribute("aria-labelledby")!);
-    expect(title?.textContent).toBe("无任务");
+    const close_button = sheet.querySelector<HTMLButtonElement>('[data-slot="sheet-close"]')!;
+    expect(document.activeElement).toBe(close_button);
     const statistics = () =>
       Object.fromEntries(
         [...sheet.querySelectorAll("dt")].map((term) => [
@@ -74,7 +82,6 @@ it("空闲时保留同一侧栏轮廓，运行时显示平均速度并可请求�
     const current_endpoint = () => sheet.querySelector("[title]")?.textContent;
     expect(current_endpoint()).toBe(primary_info);
     await render([primary, secondary]);
-    expect(title?.textContent).toBe("正在处理批量任务");
     expect(statistics()).toMatchObject({
       平均速度: "24.00 T/s",
       实时任务数: "4 Task",
@@ -94,6 +101,7 @@ it("空闲时保留同一侧栏轮廓，运行时显示平均速度并可请求�
     expect(stop).toHaveBeenCalledOnce();
   } finally {
     await act(async () => root.unmount());
+    container.remove();
     vi.useRealTimers();
   }
 });

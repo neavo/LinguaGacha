@@ -139,7 +139,6 @@ export function TextPreservePage(): JSX.Element {
       />
       <TextPreserveEditDialog
         open={page_state.editing.dialog_state.open}
-        mode={page_state.editing.dialog_state.mode}
         entry={page_state.editing.dialog_state.draft_entry}
         saving={page_state.editing.dialog_state.saving}
         readonly={page_state.readonly}

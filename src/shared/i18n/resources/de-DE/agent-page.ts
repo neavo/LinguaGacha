@@ -179,7 +179,6 @@ export const de_de_agent_page = {
   },
   doing: { current: "In Bearbeitung" },
   tool: {
-    details: "Werkzeugaufrufdetails für {tool}",
     input: "Eingabe",
     output: "Ausgabe",
   },

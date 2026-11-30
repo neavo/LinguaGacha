@@ -37,7 +37,6 @@ export function SkillEntryNameDialog(props: Props): JSX.Element {
   return (
     <AppPageDialog
       open
-      title={title}
       size="sm"
       submitting={props.busy}
       onClose={props.on_close}

@@ -76,6 +76,7 @@ export function WorkbenchCommandBar(props: WorkbenchCommandBarProps): JSX.Elemen
                     variant="ghost"
                     size="toolbar"
                     disabled={translation_action_blocked}
+                    aria-busy={reset_submitting || undefined}
                     onClick={() => batch_task.request_task_action_confirmation("reset-all")}
                   >
                     {reset_submitting ? (

@@ -174,7 +174,6 @@ export const ja_jp_agent_page = {
   status: { running: "処理中", success: "完了", error: "失敗", stopped: "停止済み" },
   doing: { current: "作業中" },
   tool: {
-    details: "{tool} ツール呼び出しの詳細",
     input: "入力",
     output: "出力",
   },

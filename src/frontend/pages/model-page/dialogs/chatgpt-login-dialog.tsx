@@ -14,7 +14,6 @@ export function ChatGPTLoginDialog({
   return (
     <AppActionDialog
       open={login.open}
-      hideTitle
       description={
         <Input
           readOnly

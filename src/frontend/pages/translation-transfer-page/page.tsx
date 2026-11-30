@@ -163,6 +163,7 @@ export function TranslationTransferPage(): JSX.Element {
               variant="ghost"
               size="toolbar"
               disabled={!can_apply}
+              aria-busy={running || undefined}
               onClick={() => void apply()}
             >
               {running ? <Spinner data-icon="inline-start" /> : <Play data-icon="inline-start" />}

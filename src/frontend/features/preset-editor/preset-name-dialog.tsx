@@ -27,7 +27,6 @@ export function PresetNameDialog(props: PresetNameDialogProps): JSX.Element {
   return (
     <AppPageDialog
       open={props.state.open}
-      title={confirm_label}
       size="sm"
       onClose={props.on_close}
       submitting={props.state.submitting}

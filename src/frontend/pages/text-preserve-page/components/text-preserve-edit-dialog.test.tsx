@@ -31,7 +31,6 @@ describe("TextPreserveEditDialog", () => {
       root.render(
         <TextPreserveEditDialog
           open
-          mode="edit"
           entry={{ src: "hero", info: "主角" }}
           saving={false}
           readonly={false}
@@ -66,7 +65,6 @@ describe("TextPreserveEditDialog", () => {
       root.render(
         <TextPreserveEditDialog
           open
-          mode="edit"
           entry={{ src: "\\U00110000", info: "非法转义" }}
           saving={false}
           readonly
@@ -94,7 +92,6 @@ describe("TextPreserveEditDialog", () => {
       root.render(
         <TextPreserveEditDialog
           open
-          mode="edit"
           entry={{ src: "hero", info: "主角" }}
           saving={false}
           readonly={false}
@@ -118,7 +115,6 @@ describe("TextPreserveEditDialog", () => {
       root.render(
         <TextPreserveEditDialog
           open
-          mode="edit"
           entry={{ src: "[", info: "规则" }}
           saving={false}
           readonly={false}

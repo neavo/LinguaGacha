@@ -49,7 +49,6 @@ type AppDialogActionPosition = "primary" | "secondary";
 
 type AppDialogBaseProps = {
   open: boolean;
-  hideTitle?: boolean | undefined; // 标题统一为「确认」，隐藏时用主操作为弹窗命名。
   description: ReactNode;
   details?: ReactNode; // 动作弹窗可在无障碍描述之外承载结构化业务详情
   onClose: () => void;
@@ -81,7 +80,6 @@ export function AppConfirmDialog(props: AppConfirmDialogProps): JSX.Element {
   return (
     <AppActionDialog
       open={props.open}
-      hideTitle={props.hideTitle}
       description={props.description}
       submitting={props.submitting}
       confirmDelay={props.confirmDelay === true}
@@ -95,13 +93,12 @@ export function AppConfirmDialog(props: AppConfirmDialogProps): JSX.Element {
   );
 }
 
-/** 承载冲突处理和流程选择，并统一可访问性、提交互斥与动作布局。 */
+/** 承载冲突处理和流程选择，并统一提交互斥与动作布局。 */
 export function AppActionDialog(props: AppActionDialogProps): JSX.Element {
   const { t } = useI18n();
   const submitting = props.submitting ?? false;
   const submitting_icon = props.submittingIcon ?? true;
-  const title = props.hideTitle ? null : t("app.action.confirm");
-  const has_header = title !== null || props.description != null;
+  const has_description = props.description != null;
   const submitting_action = submitting ? (props.submittingAction ?? "primary") : null;
   const remaining_seconds = useConfirmDelay(props.open, props.confirmDelay === true);
   const primary_enabled =
@@ -145,40 +142,28 @@ export function AppActionDialog(props: AppActionDialogProps): JSX.Element {
               void props.primaryAction.onSelect();
             }
           }}
-          aria-label={title === null ? props.primaryAction.label : undefined}
+          aria-label={props.primaryAction.label}
           className={cn(
             "fixed top-1/2 left-1/2 z-(--ui-layer-overlay) flex max-h-[calc(100vh-32px)] w-[calc(100%-32px)] max-w-xs -translate-x-1/2 -translate-y-1/2 flex-col gap-4 rounded-xl bg-popover p-4 text-popover-foreground ring-1 ring-foreground/10 duration-100 outline-none sm:max-w-[480px] data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95",
             props.contentClassName,
           )}
         >
-          {has_header || props.details != null ? (
+          {has_description || props.details != null ? (
             <div className="min-h-0 overflow-y-auto">
-              {has_header ? (
-                <div
-                  data-slot="alert-dialog-header"
-                  className="grid place-items-start gap-1.5 text-left"
+              {has_description ? (
+                <AlertDialogPrimitive.Description
+                  render={<div />}
+                  data-slot="alert-dialog-description"
+                  className="w-full min-w-0 text-sm text-balance whitespace-pre-line text-left text-muted-foreground md:text-pretty *:[a]:underline *:[a]:underline-offset-3 *:[a]:hover:text-foreground"
                 >
-                  {title === null ? null : (
-                    <AlertDialogPrimitive.Title
-                      data-slot="alert-dialog-title"
-                      className="font-heading text-base font-medium"
-                    >
-                      {title}
-                    </AlertDialogPrimitive.Title>
-                  )}
-                  {props.description == null ? null : (
-                    <AlertDialogPrimitive.Description
-                      render={<div />}
-                      data-slot="alert-dialog-description"
-                      className="w-full min-w-0 text-sm text-balance whitespace-pre-line text-left text-muted-foreground md:text-pretty *:[a]:underline *:[a]:underline-offset-3 *:[a]:hover:text-foreground"
-                    >
-                      {props.description}
-                    </AlertDialogPrimitive.Description>
-                  )}
-                </div>
+                  {props.description}
+                </AlertDialogPrimitive.Description>
               ) : null}
               {props.details == null ? null : (
-                <div data-slot="alert-dialog-details" className={has_header ? "mt-4" : undefined}>
+                <div
+                  data-slot="alert-dialog-details"
+                  className={has_description ? "mt-4" : undefined}
+                >
                   {props.details}
                 </div>
               )}
@@ -208,6 +193,7 @@ export function AppActionDialog(props: AppActionDialogProps): JSX.Element {
                 size="sm"
                 data-slot="alert-dialog-secondary-action"
                 disabled={submitting || props.secondaryAction.disabled}
+                aria-busy={submitting_action === "secondary" || undefined}
                 onClick={(event) => {
                   event.preventDefault();
                   void props.secondaryAction?.onSelect();
@@ -227,6 +213,7 @@ export function AppActionDialog(props: AppActionDialogProps): JSX.Element {
               size="sm"
               data-slot="alert-dialog-primary-action"
               disabled={!primary_enabled}
+              aria-busy={submitting_action === "primary" || undefined}
               aria-keyshortcuts={get_shortcut_aria_keys("submit")}
               onClick={(event) => {
                 event.preventDefault();

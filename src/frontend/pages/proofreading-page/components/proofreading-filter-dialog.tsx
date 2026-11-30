@@ -227,7 +227,6 @@ export function ProofreadingFilterDialog(props: ProofreadingFilterDialogProps): 
   return (
     <AppPageDialog
       open={props.open}
-      title={t("proofreading_page.action.filter")}
       size="lg"
       submitting={submitting}
       onClose={props.on_close}

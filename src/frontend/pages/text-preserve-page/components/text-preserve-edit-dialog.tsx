@@ -1,16 +1,12 @@
 import { type JSX, useEffect, useRef } from "react";
 import { useI18n } from "@frontend/app/locale/locale-context";
 import { Card } from "@frontend/shadcn/card";
-import type {
-  TextPreserveDialogMode,
-  TextPreserveEntryDraft,
-} from "@frontend/pages/text-preserve-page/types";
+import type { TextPreserveEntryDraft } from "@frontend/pages/text-preserve-page/types";
 import { AppEditor, type AppEditorHandle } from "@frontend/widgets/app-editor/app-editor";
 import { AppPageDialog } from "@frontend/widgets/app-page-dialog";
 
 type TextPreserveEditDialogProps = {
   open: boolean;
-  mode: TextPreserveDialogMode;
   entry: TextPreserveEntryDraft;
   saving: boolean;
   readonly: boolean;
@@ -27,12 +23,10 @@ export function TextPreserveEditDialog(props: TextPreserveEditDialogProps): JSX.
     if (props.open && props.invalid && !props.readonly) editor_ref.current?.focus();
   }, [props.open, props.invalid, props.readonly]);
   const disabled = props.readonly || props.saving;
-  const title = props.mode === "create" ? t("app.action.create") : t("app.action.edit");
 
   return (
     <AppPageDialog
       open={props.open}
-      title={title}
       size="viewport"
       dismissBehavior="escape-only"
       submitting={props.saving}

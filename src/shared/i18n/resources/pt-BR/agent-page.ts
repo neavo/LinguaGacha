@@ -179,7 +179,6 @@ export const pt_br_agent_page = {
   },
   doing: { current: "Trabalhando em" },
   tool: {
-    details: "Detalhes da chamada da ferramenta {tool}",
     input: "Entrada",
     output: "Saída",
   },

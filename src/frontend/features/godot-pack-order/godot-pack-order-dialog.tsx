@@ -82,7 +82,6 @@ export function GodotPackOrderDialog(props: {
   return (
     <AppPageDialog
       open
-      title={t("app.godot_pack_order.title")}
       size="sm"
       primaryAction={{
         label: t("app.action.confirm"),

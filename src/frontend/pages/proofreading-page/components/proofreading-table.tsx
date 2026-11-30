@@ -170,6 +170,7 @@ function ProofreadingTextCell(props: {
 function ProofreadingStatusIndicator(props: {
   tone: ProofreadingStatusIconTone;
   icon: ReactNode;
+  label?: string;
   children: ReactNode;
 }): JSX.Element {
   return (
@@ -180,6 +181,8 @@ function ProofreadingStatusIndicator(props: {
             className={`proofreading-page__status-icon proofreading-page__status-icon--${props.tone}`}
             data-app-table-ignore-box-select="true"
             data-app-table-ignore-row-click="true"
+            role={props.label === undefined ? undefined : "status"}
+            aria-label={props.label}
           >
             {props.icon}
           </span>
@@ -205,22 +208,23 @@ function ProofreadingStatusCell(props: {
       props.status as keyof typeof PROOFREADING_STATUS_LABEL_KEY_BY_CODE
     ];
   const status_label = status_label_key === undefined ? props.status : t(status_label_key);
-  if (props.retranslating)
+  if (props.retranslating) {
+    const retranslate_label = t("app.tooltip.value", {
+      TITLE: t("proofreading_page.fields.status"),
+      VALUE: t("proofreading_page.action.retranslate"),
+    });
     return (
       <div className="proofreading-page__status-icons">
         <ProofreadingStatusIndicator
           tone="neutral"
           icon={<Spinner className="proofreading-page__status-spinner" />}
+          label={retranslate_label}
         >
-          <p>
-            {t("app.tooltip.value", {
-              TITLE: t("proofreading_page.fields.status"),
-              VALUE: t("proofreading_page.action.retranslate"),
-            })}
-          </p>
+          <p>{retranslate_label}</p>
         </ProofreadingStatusIndicator>
       </div>
     );
+  }
   if (StatusIcon === null && props.warnings.length === 0) return null;
   const warning_label = read_proofreading_warning_codes(props.warnings)
     .map((warning) => {

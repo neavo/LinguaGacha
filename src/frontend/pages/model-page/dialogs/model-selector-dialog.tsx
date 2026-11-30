@@ -66,7 +66,6 @@ export function ModelSelectorDialog(props: ModelSelectorDialogProps): JSX.Elemen
   return (
     <AppPageDialog
       open
-      title={t("model_page.fields.model_id.title")}
       size="md"
       onClose={props.onClose}
       submitting={props.submitting}

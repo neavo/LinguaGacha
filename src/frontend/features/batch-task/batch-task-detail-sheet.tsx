@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, useRef, useState, type JSX } from "react";
+import { useEffect, useEffectEvent, useState, type JSX } from "react";
 import { batch_task_endpoint_key, type BatchTaskEndpoint } from "@domain/batch-task";
 import type { BatchTaskMetrics } from "@shared/batch-task";
 import { CircleStop } from "lucide-react";
@@ -7,13 +7,7 @@ import { Badge } from "@frontend/shadcn/badge";
 import { Card } from "@frontend/shadcn/card";
 import { AppButton } from "@frontend/widgets/app-button";
 import { MODEL_THINKING_LEVEL_LABEL_KEY } from "@frontend/features/model-selection/model-selection-meta";
-import {
-  Sheet,
-  SheetContent,
-  SheetDescription,
-  SheetHeader,
-  SheetTitle,
-} from "@frontend/shadcn/sheet";
+import { Sheet, SheetContent } from "@frontend/shadcn/sheet";
 import { build_batch_task_cards, type BatchTaskSummaryDisplay } from "./batch-task-display";
 import { BatchTaskWaveform } from "./batch-task-waveform";
 import "./batch-task.css";
@@ -30,7 +24,6 @@ type BatchTaskDetailSheetProps = {
 /** 侧栏展示波形与统计指标，任务状态作为对话框无障碍名称。 */
 export function BatchTaskDetailSheet(props: BatchTaskDetailSheetProps): JSX.Element {
   const { t } = useI18n();
-  const title_ref = useRef<HTMLHeadingElement>(null);
   const { completion_percent, endpoints, kind, stopping } = props.metrics;
   const waveform_title = t("batch_translation.detail.waveform_title");
   return (
@@ -40,17 +33,15 @@ export function BatchTaskDetailSheet(props: BatchTaskDetailSheetProps): JSX.Elem
         if (!open) props.on_close();
       }}
     >
-      <SheetContent initialFocus={title_ref} side="right" className="batch-translation__sheet">
+      <SheetContent
+        className="batch-translation__sheet"
+        aria-label={props.summary.status_text}
+        closeLabel={t("app.action.close")}
+      >
         <div className="batch-translation__sheet-body">
-          <SheetHeader className="sr-only">
-            <SheetTitle ref={title_ref} tabIndex={-1} className="outline-none">
-              {props.summary.status_text}
-            </SheetTitle>
-            <SheetDescription className="sr-only">{waveform_title}</SheetDescription>
-          </SheetHeader>
           <Card variant="group" className="batch-translation__section">
             <div className="batch-translation__section-head">
-              <h3 className="batch-translation__section-title">{waveform_title}</h3>
+              <h2 className="batch-translation__section-title">{waveform_title}</h2>
               {completion_percent === null ? null : (
                 <Badge tone={props.summary.tone}>{completion_percent.toFixed(2)}%</Badge>
               )}
