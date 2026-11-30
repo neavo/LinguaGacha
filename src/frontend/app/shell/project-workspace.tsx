@@ -242,8 +242,13 @@ export function ProjectWorkspace({
                 set_open_group((current) => (current === group.id ? null : group.id))
               }
               on_select_route={(route_id) => {
-                if (!docked) set_open_group(null);
-                navigate_to_route(route_id);
+                if (!docked) {
+                  set_open_group(null);
+                  navigate_to_route(route_id);
+                  return;
+                }
+                // 宽态常驻列表再点当前激活项时直接退回对话，省去跨屏寻找关闭入口。
+                navigate_to_route(selected === route_id ? "agent" : route_id);
               }}
               on_close_route={() => {
                 set_open_group(null);
