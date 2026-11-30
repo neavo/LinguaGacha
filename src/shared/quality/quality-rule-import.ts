@@ -1,4 +1,4 @@
-import type { JsonRecord } from "../../domain/json";
+import { is_json_record, type JsonRecord } from "../../domain/json";
 import { normalizeLiteralText } from "../text/literal-matcher";
 
 const QUALITY_RULE_IMPORT_RULE_TYPES = [
@@ -152,7 +152,7 @@ function ingest_import_rows(
   options: { order_offset: number },
 ): QualityRuleImportItem[] {
   return rows.flatMap((raw_entry, index) => {
-    if (!is_record(raw_entry)) {
+    if (!is_json_record(raw_entry)) {
       return [];
     }
 
@@ -322,11 +322,6 @@ function build_pattern_identity(rule_type: QualityRuleImportRuleType, entry: Jso
     case_sensitive,
     regex ? src : normalizeLiteralText(src, case_sensitive),
   ]);
-}
-
-/** 判断可读取字段的非数组对象。 */
-function is_record(value: unknown): value is JsonRecord {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 /** 只比较当前规则实际拥有的字段和身份，导入归一时添加的其它字段不构成修改。 */

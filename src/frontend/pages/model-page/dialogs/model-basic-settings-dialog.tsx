@@ -10,7 +10,7 @@ import {
   order_model_thinking_levels,
 } from "@frontend/features/model-selection/model-selection-meta";
 import { ModelSelectorDialog } from "@frontend/pages/model-page/dialogs/model-selector-dialog";
-import type { ModelEntrySnapshot } from "@frontend/pages/model-page/types";
+import type { ModelEntrySnapshot, ModelPatch } from "@shared/model-page";
 import { AppButton } from "@frontend/widgets/app-button";
 import { Input } from "@frontend/shadcn/input";
 import {
@@ -32,7 +32,7 @@ type ModelBasicSettingsDialogProps = {
   model: ModelEntrySnapshot | null;
   readonly: boolean;
   test_disabled: boolean;
-  onPatch: (patch: Record<string, unknown>) => Promise<boolean>;
+  onPatch: (patch: ModelPatch) => Promise<boolean>;
   onRequestTestModel: () => void;
   onClose: () => void;
 };

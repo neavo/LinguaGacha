@@ -12,36 +12,19 @@ import type {
   ModelCategorySnapshot,
   ModelConfirmState,
   ModelDialogState,
-  ModelEntrySnapshot,
-  ModelGenerationSnapshot,
-  ModelPageSnapshot,
-  ModelRequestSnapshot,
-  ModelTestResult,
-  ModelThinkingSnapshot,
-  ModelThresholdSnapshot,
 } from "@frontend/pages/model-page/types";
 import { normalize_model_agent_config } from "@domain/model-agent";
-import {
-  DEFAULT_MODEL_THRESHOLD_CONFIG,
-  normalize_model_speed_level,
-  MODEL_TYPES,
-  Model,
-  is_model_thinking_level,
-  type ModelType,
-} from "@domain/model";
+import { MODEL_TYPES, type ModelType } from "@domain/model";
 import { MODEL_TYPE_TITLE_KEY } from "@frontend/features/model-selection/model-selection-meta";
 
-type ModelPageSnapshotPayload = {
-  snapshot?: Partial<ModelPageSnapshot> & {
-    models?: Array<Partial<ModelEntrySnapshot>>;
-  };
-};
-
-type ModelCopyPayload = ModelPageSnapshotPayload & {
-  copied_model_id: string; // 服务端本次创建的副本，属于同一回包快照。
-};
-
-type ModelTestPayload = Partial<ModelTestResult>;
+import type {
+  ModelCopyResponse,
+  ModelEntrySnapshot,
+  ModelPageSnapshot,
+  ModelPageSnapshotResponse,
+  ModelPatch,
+  ModelTestResponse,
+} from "@shared/model-page";
 
 type UseModelPageStateResult = {
   load_status: "loading" | "ready" | "error";
@@ -60,7 +43,7 @@ type UseModelPageStateResult = {
   request_reset_model: (model_id: string) => void;
   request_logout: () => void;
   request_reorder_models: (model_type: ModelType, ordered_model_ids: string[]) => Promise<void>;
-  update_model_patch: (model_id: string, patch: Record<string, unknown>) => Promise<boolean>;
+  update_model_patch: (model_id: string, patch: ModelPatch) => Promise<boolean>;
   request_test_model: (model_id: string) => Promise<void>;
   open_dialog: (kind: Exclude<ModelDialogState["kind"], null>, model_id: string) => void;
   close_dialog: () => void;
@@ -92,13 +75,6 @@ const MODEL_CATEGORY_META = {
   },
 } as const satisfies Record<ModelType, { description_key: LocaleKey; accent_color: string }>;
 
-const DEFAULT_GENERATION_SNAPSHOT: ModelGenerationSnapshot = {
-  temperature: 0.95,
-  temperature_custom_enable: false,
-  top_p: 0.95,
-  top_p_custom_enable: false,
-};
-
 const EMPTY_SNAPSHOT: ModelPageSnapshot = {
   models: [],
 };
@@ -119,148 +95,6 @@ function close_confirm_state(): ModelConfirmState {
   };
 }
 
-/**
- * 读取当前值并屏蔽异常输入形状。
- */
-function read_number(candidate: unknown, fallback_value: number): number {
-  const parsed_value = Number(candidate);
-  if (Number.isFinite(parsed_value)) {
-    return parsed_value;
-  } else {
-    return fallback_value;
-  }
-}
-
-/** 归一模型请求配置，供设置弹窗编辑。 */
-function normalize_request_snapshot(candidate: unknown): ModelRequestSnapshot {
-  const source =
-    typeof candidate === "object" && candidate !== null
-      ? (candidate as Record<string, unknown>)
-      : {};
-  const headers_source =
-    typeof source.extra_headers === "object" && source.extra_headers !== null
-      ? (source.extra_headers as Record<string, unknown>)
-      : {};
-  const body_source =
-    typeof source.extra_body === "object" && source.extra_body !== null
-      ? (source.extra_body as Record<string, unknown>)
-      : {};
-
-  return {
-    speed_level: normalize_model_speed_level(source.speed_level),
-    extra_headers: Object.fromEntries(
-      Object.entries(headers_source).map(([key, value]) => {
-        return [String(key), String(value)];
-      }),
-    ),
-    extra_headers_custom_enable: Boolean(source.extra_headers_custom_enable),
-    extra_body: { ...body_source },
-    extra_body_custom_enable: Boolean(source.extra_body_custom_enable),
-  };
-}
-
-/** 归一请求容量阈值并填补缺失字段。 */
-function normalize_threshold_snapshot(candidate: unknown): ModelThresholdSnapshot {
-  const source =
-    typeof candidate === "object" && candidate !== null
-      ? (candidate as Record<string, unknown>)
-      : {};
-
-  return {
-    input_token_limit: read_number(
-      source.input_token_limit,
-      DEFAULT_MODEL_THRESHOLD_CONFIG.input_token_limit,
-    ),
-    output_token_limit: read_number(
-      source.output_token_limit,
-      DEFAULT_MODEL_THRESHOLD_CONFIG.output_token_limit,
-    ),
-    rpm_limit: read_number(source.rpm_limit, DEFAULT_MODEL_THRESHOLD_CONFIG.rpm_limit),
-    concurrency_limit: read_number(
-      source.concurrency_limit,
-      DEFAULT_MODEL_THRESHOLD_CONFIG.concurrency_limit,
-    ),
-  };
-}
-
-/** 思考等级统一使用模型领域归一规则。 */
-function normalize_thinking_snapshot(candidate: unknown): ModelThinkingSnapshot {
-  const source =
-    typeof candidate === "object" && candidate !== null
-      ? (candidate as Record<string, unknown>)
-      : {};
-
-  return {
-    level: Model.normalize_thinking_level(source.level),
-  };
-}
-
-/** 归一采样参数和各自的自定义开关。 */
-function normalize_generation_snapshot(candidate: unknown): ModelGenerationSnapshot {
-  const source =
-    typeof candidate === "object" && candidate !== null
-      ? (candidate as Record<string, unknown>)
-      : {};
-
-  return {
-    temperature: read_number(source.temperature, DEFAULT_GENERATION_SNAPSHOT.temperature),
-    temperature_custom_enable: Boolean(source.temperature_custom_enable),
-    top_p: read_number(source.top_p, DEFAULT_GENERATION_SNAPSHOT.top_p),
-    top_p_custom_enable: Boolean(source.top_p_custom_enable),
-  };
-}
-
-/** 收窄后端模型载荷供页面分组和配置消费。 */
-function normalize_model_entry(
-  candidate: Partial<ModelEntrySnapshot> | undefined,
-): ModelEntrySnapshot {
-  const source =
-    typeof candidate === "object" && candidate !== null
-      ? (candidate as Record<string, unknown>)
-      : {};
-
-  return {
-    id: String(source.id ?? ""),
-    type: Model.normalize_type(source.type),
-    can_reset: source.can_reset === true,
-    name: String(source.name ?? ""),
-    api_format: Model.normalize_api_format(source.api_format),
-    api_url: String(source.api_url ?? ""),
-    api_key: String(source.api_key ?? ""),
-    auth_type: source.auth_type === "oauth" ? "oauth" : "api_key",
-    model_id: String(source.model_id ?? ""),
-    available_thinking_levels: Array.isArray(source.available_thinking_levels)
-      ? source.available_thinking_levels.filter(is_model_thinking_level)
-      : [],
-    agent: normalize_model_agent_config(source.agent).config,
-    request: normalize_request_snapshot(source.request),
-    threshold: normalize_threshold_snapshot(source.threshold),
-    thinking: normalize_thinking_snapshot(source.thinking),
-    generation: normalize_generation_snapshot(source.generation),
-  };
-}
-
-/** 将后端载荷收窄为 renderer 可安全消费的完整快照。 */
-function normalize_model_page_snapshot(payload: ModelPageSnapshotPayload): ModelPageSnapshot {
-  const snapshot = payload.snapshot ?? {};
-  const models = Array.isArray(snapshot.models)
-    ? snapshot.models
-        .map((model) => normalize_model_entry(model))
-        .filter((model) => model.id !== "")
-    : [];
-  return {
-    models,
-  };
-}
-
-/** 归一接入点测试的成败与说明。 */
-function normalize_model_test_result(payload: ModelTestPayload): ModelTestResult {
-  return {
-    success: Boolean(payload.success),
-    result_msg: String(payload.result_msg ?? ""),
-  };
-}
-
 /** 按稳定模型 ID 读取当前配置目标。 */
 function find_model(
   snapshot: ModelPageSnapshot,
@@ -273,63 +107,22 @@ function find_model(
   }
 }
 
-/**
- * 合并局部变更并保留既有业务字段。
- */
+/** 保留现有嵌套设置，只合并本次编辑的字段。 */
 function merge_model_patch(
   model: ModelEntrySnapshot,
-  patch: Record<string, unknown>,
+  { agent, request, threshold, thinking, generation, ...fields }: ModelPatch,
 ): ModelEntrySnapshot {
-  const model_id = patch.model_id === undefined ? model.model_id : String(patch.model_id);
-  // 乐观更新与后端一样先合并完整数值对，再走领域归一规则。
-  const agent_source =
-    typeof patch.agent === "object" && patch.agent !== null
-      ? {
-          ...model.agent,
-          ...(patch.agent as Record<string, unknown>),
-        }
-      : model.agent;
-  const request_source =
-    typeof patch.request === "object" && patch.request !== null
-      ? {
-          ...model.request,
-          ...(patch.request as Record<string, unknown>),
-        }
-      : model.request;
-  const threshold_source =
-    typeof patch.threshold === "object" && patch.threshold !== null
-      ? {
-          ...model.threshold,
-          ...(patch.threshold as Record<string, unknown>),
-        }
-      : model.threshold;
-  const thinking_source =
-    typeof patch.thinking === "object" && patch.thinking !== null
-      ? {
-          ...model.thinking,
-          ...(patch.thinking as Record<string, unknown>),
-        }
-      : model.thinking;
-  const generation_source =
-    typeof patch.generation === "object" && patch.generation !== null
-      ? {
-          ...model.generation,
-          ...(patch.generation as Record<string, unknown>),
-        }
-      : model.generation;
-
   return {
     ...model,
-    name: patch.name === undefined ? model.name : String(patch.name),
-    api_url: patch.api_url === undefined ? model.api_url : String(patch.api_url),
-    api_key: patch.api_key === undefined ? model.api_key : String(patch.api_key),
-    model_id,
-    available_thinking_levels: patch.model_id === undefined ? model.available_thinking_levels : [],
-    agent: normalize_model_agent_config(agent_source).config,
-    request: normalize_request_snapshot(request_source),
-    threshold: normalize_threshold_snapshot(threshold_source),
-    thinking: normalize_thinking_snapshot(thinking_source),
-    generation: normalize_generation_snapshot(generation_source),
+    ...fields,
+    ...(fields.model_id === undefined ? {} : { available_thinking_levels: [] }),
+    ...(agent === undefined
+      ? {}
+      : { agent: normalize_model_agent_config({ ...model.agent, ...agent }).config }),
+    ...(request === undefined ? {} : { request: { ...model.request, ...request } }),
+    ...(threshold === undefined ? {} : { threshold: { ...model.threshold, ...threshold } }),
+    ...(thinking === undefined ? {} : { thinking: { ...model.thinking, ...thinking } }),
+    ...(generation === undefined ? {} : { generation: { ...model.generation, ...generation } }),
   };
 }
 
@@ -339,17 +132,13 @@ function merge_model_patch(
 function apply_model_patch(
   snapshot: ModelPageSnapshot,
   model_id: string,
-  patch: Record<string, unknown>,
+  patch: ModelPatch,
 ): ModelPageSnapshot {
   return {
     ...snapshot,
-    models: snapshot.models.map((model) => {
-      if (model.id === model_id) {
-        return merge_model_patch(model, patch);
-      } else {
-        return model;
-      }
-    }),
+    models: snapshot.models.map((model) =>
+      model.id === model_id ? merge_model_patch(model, patch) : model,
+    ),
   };
 }
 
@@ -360,25 +149,14 @@ function reorder_snapshot_group(
   ordered_model_ids: string[],
 ): ModelPageSnapshot {
   const group_models = snapshot.models.filter((model) => model.type === model_type);
-  const current_group_ids = group_models.map((model) => model.id);
-
-  if (current_group_ids.length !== ordered_model_ids.length) {
-    return snapshot;
-  }
-  if (new Set(ordered_model_ids).size !== ordered_model_ids.length) {
-    return snapshot;
-  }
-  if (!ordered_model_ids.every((model_id) => current_group_ids.includes(model_id))) {
-    return snapshot;
-  }
-
+  if (group_models.length !== ordered_model_ids.length) return snapshot;
   const group_model_map = new Map(group_models.map((model) => [model.id, model]));
-  const reordered_group_models = ordered_model_ids
-    .map((model_id) => group_model_map.get(model_id))
-    .filter((model) => model !== undefined);
-
-  if (reordered_group_models.length !== group_models.length) {
-    return snapshot;
+  const reordered_group_models: ModelEntrySnapshot[] = [];
+  for (const model_id of ordered_model_ids) {
+    const model = group_model_map.get(model_id);
+    if (model === undefined) return snapshot; // 跨组或重复 ID 会在这一步退出。
+    reordered_group_models.push(model);
+    group_model_map.delete(model_id);
   }
 
   let group_index = 0;
@@ -425,8 +203,8 @@ export function useModelPageState(): UseModelPageStateResult {
     const token = ++load_request_ref.current;
     if (!loaded_ref.current) set_load_status("loading");
     try {
-      const payload = await api_fetch<ModelPageSnapshotPayload>("/api/models/snapshot", {});
-      const next_snapshot = normalize_model_page_snapshot(payload);
+      const payload = await api_fetch<ModelPageSnapshotResponse>("/api/models/snapshot", {});
+      const next_snapshot = payload.snapshot;
       if (token !== load_request_ref.current) return;
       snapshot_ref.current = next_snapshot;
       set_snapshot(next_snapshot);
@@ -474,7 +252,7 @@ export function useModelPageState(): UseModelPageStateResult {
    * 只有本次回包仍是该模型最新写入时才返回 `true`，需要据此关闭编辑入口的调用者必须检查结果。
    */
   const update_model_patch = useCallback(
-    async (model_id: string, patch: Record<string, unknown>): Promise<boolean> => {
+    async (model_id: string, patch: ModelPatch): Promise<boolean> => {
       if (model_id === "") {
         return false;
       }
@@ -488,11 +266,11 @@ export function useModelPageState(): UseModelPageStateResult {
       set_snapshot(optimistic_snapshot);
 
       try {
-        const payload = await api_fetch<ModelPageSnapshotPayload>("/api/models/update", {
+        const payload = await api_fetch<ModelPageSnapshotResponse>("/api/models/update", {
           model_id,
           patch,
         });
-        const next_snapshot = normalize_model_page_snapshot(payload);
+        const next_snapshot = payload.snapshot;
         if (latest_patch_request_id_by_model_ref.current[model_id] !== request_id) {
           return false;
         }
@@ -519,10 +297,10 @@ export function useModelPageState(): UseModelPageStateResult {
       set_is_action_running(true);
 
       try {
-        const payload = await api_fetch<ModelPageSnapshotPayload>("/api/models/add", {
+        const payload = await api_fetch<ModelPageSnapshotResponse>("/api/models/add", {
           model_type,
         });
-        set_snapshot(normalize_model_page_snapshot(payload));
+        set_snapshot(payload.snapshot);
       } catch (error) {
         push_error_toast(t("app.feedback.create_failed"), error);
       } finally {
@@ -538,10 +316,10 @@ export function useModelPageState(): UseModelPageStateResult {
       if (readonly) return;
       set_is_action_running(true);
       try {
-        const payload = await api_fetch<ModelCopyPayload>("/api/models/copy", {
+        const payload = await api_fetch<ModelCopyResponse>("/api/models/copy", {
           model_id,
         });
-        const next_snapshot = normalize_model_page_snapshot(payload);
+        const next_snapshot = payload.snapshot;
         const copied_model = find_model(next_snapshot, payload.copied_model_id)!;
         set_snapshot(next_snapshot);
         push_toast(
@@ -628,10 +406,10 @@ export function useModelPageState(): UseModelPageStateResult {
       set_is_action_running(true);
 
       try {
-        const payload = await api_fetch<ModelPageSnapshotPayload>("/api/models/reorder", {
+        const payload = await api_fetch<ModelPageSnapshotResponse>("/api/models/reorder", {
           ordered_model_ids,
         });
-        set_snapshot(normalize_model_page_snapshot(payload));
+        set_snapshot(payload.snapshot);
       } catch (error) {
         set_snapshot(previous_snapshot);
         push_error_toast(t("app.feedback.save_failed"), error);
@@ -652,10 +430,9 @@ export function useModelPageState(): UseModelPageStateResult {
       set_is_testing(true);
 
       try {
-        const payload = await api_fetch<ModelTestPayload>("/api/models/test", {
+        const result = await api_fetch<ModelTestResponse>("/api/models/test", {
           model_id,
         });
-        const result = normalize_model_test_result(payload);
         if (result.success) {
           push_toast("success", result.result_msg);
         } else {
@@ -704,18 +481,18 @@ export function useModelPageState(): UseModelPageStateResult {
         }>("/api/models/auth/logout", {});
         apply_model_auth_snapshot(payload.snapshot);
       } else if (current_confirm_state.kind === "delete") {
-        const payload = await api_fetch<ModelPageSnapshotPayload>("/api/models/delete", {
+        const payload = await api_fetch<ModelPageSnapshotResponse>("/api/models/delete", {
           model_id: current_confirm_state.model_id,
         });
-        set_snapshot(normalize_model_page_snapshot(payload));
+        set_snapshot(payload.snapshot);
         if (dialog_state.model_id === current_confirm_state.model_id) {
           set_dialog_state(close_dialog_state());
         }
       } else if (current_confirm_state.kind === "reset") {
-        const payload = await api_fetch<ModelPageSnapshotPayload>("/api/models/reset-preset", {
+        const payload = await api_fetch<ModelPageSnapshotResponse>("/api/models/reset-preset", {
           model_id: current_confirm_state.model_id,
         });
-        set_snapshot(normalize_model_page_snapshot(payload));
+        set_snapshot(payload.snapshot);
       }
     } catch (error) {
       push_error_toast(

@@ -16,7 +16,12 @@ import {
 import { decodeHTML } from "entities";
 
 import { type Item, create_item } from "../../../domain/item";
-import { read_json_record, type JsonRecord, type JsonValue } from "../../../domain/json";
+import {
+  is_json_record,
+  read_json_record,
+  type JsonRecord,
+  type JsonValue,
+} from "../../../domain/json";
 import { AppError } from "../../../shared/error";
 
 /**
@@ -1273,9 +1278,7 @@ export function read_epub_text_run(epub: JsonRecord): EpubTextRunRef | null {
 export function read_epub_extra(item: Item): JsonRecord | null {
   const extra = read_json_record(item.extra_field);
   const epub = extra["epub"];
-  return typeof epub === "object" && epub !== null && !Array.isArray(epub)
-    ? (epub as JsonRecord)
-    : null;
+  return is_json_record(epub) ? epub : null;
 }
 
 /**

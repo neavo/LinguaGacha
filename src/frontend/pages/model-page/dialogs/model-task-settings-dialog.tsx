@@ -1,7 +1,7 @@
 import { SettingsList } from "@frontend/widgets/settings-list/settings-list";
 import type { JSX } from "react";
 import { useI18n } from "@frontend/app/locale/locale-context";
-import type { ModelEntrySnapshot } from "@frontend/pages/model-page/types";
+import type { ModelEntrySnapshot, ModelPatch } from "@shared/model-page";
 import { Input } from "@frontend/shadcn/input";
 import { AppPageDialog } from "@frontend/widgets/app-page-dialog";
 import { SettingCardRow } from "@frontend/widgets/setting-card-row/setting-card-row";
@@ -10,7 +10,7 @@ type ModelTaskSettingsDialogProps = {
   open: boolean;
   model: ModelEntrySnapshot | null;
   readonly: boolean;
-  onPatch: (patch: Record<string, unknown>) => Promise<boolean>;
+  onPatch: (patch: ModelPatch) => Promise<boolean>;
   onClose: () => void;
 };
 

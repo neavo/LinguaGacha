@@ -1,3 +1,4 @@
+import { is_json_record } from "../../domain/json";
 import {
   log_error_from_message,
   normalize_log_error,
@@ -50,13 +51,13 @@ export function create_renderer_error_report(input: RendererErrorReportInput): R
  * Gateway 不信任 renderer 输入；坏载荷会收窄成稳定 fallback 诊断。
  */
 export function normalize_renderer_error_report(value: unknown): RendererErrorReport {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+  if (!is_json_record(value)) {
     return {
       source: "renderer",
       error: log_error_from_message("unknown_renderer_error"),
     };
   }
-  const record = value as Record<string, unknown>;
+  const record = value;
   return {
     source: read_renderer_error_source(record["source"]),
     error: normalize_log_error(record["error"], "unknown_renderer_error"),

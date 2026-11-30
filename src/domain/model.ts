@@ -1,5 +1,4 @@
-import type { JsonRecord } from "./json";
-import { read_json_record } from "./json";
+import { read_json_number, read_json_record, type JsonRecord } from "./json";
 import { normalize_model_agent_config, type ModelAgentConfig } from "./model-agent";
 
 // 模型类型是设置文件、模型页分组和服务端模板选择共享的稳定值域。
@@ -126,6 +125,23 @@ type ModelGenerationConfig = {
   top_p_custom_enable: boolean; // 是否启用自定义 Top P
 };
 
+/** 领域模型的纯数据形状，供设置、任务和模型管理协议传递。 */
+export type ModelConfig = {
+  id: string;
+  type: ModelType;
+  name: string;
+  api_format: ModelApiFormat;
+  api_url: string;
+  api_key: string;
+  auth_type: ModelAuthType;
+  model_id: string;
+  agent: ModelAgentConfig;
+  request: ModelRequestConfig;
+  threshold: ModelThresholdConfig;
+  thinking: ModelThinkingConfig;
+  generation: ModelGenerationConfig;
+};
+
 const MODEL_TYPE_SET = new Set<ModelType>(MODEL_TYPES);
 const MODEL_API_FORMAT_SET = new Set<ModelApiFormat>(MODEL_API_FORMATS);
 const MODEL_THINKING_LEVEL_SET = new Set<ModelThinkingLevel>(MODEL_THINKING_LEVELS);
@@ -138,21 +154,15 @@ export const DEFAULT_MODEL_THRESHOLD_CONFIG: Readonly<ModelThresholdConfig> = Ob
   concurrency_limit: 0,
 });
 
-const DEFAULT_THINKING_CONFIG: ModelThinkingConfig = {
-  level: "OFF",
-};
-
-const DEFAULT_GENERATION_CONFIG: ModelGenerationConfig = {
+const DEFAULT_GENERATION_CONFIG = {
   temperature: 0.95,
-  temperature_custom_enable: false,
   top_p: 0.95,
-  top_p_custom_enable: false,
-};
+} as const;
 
 /**
  * Model 是模型页、设置文件和任务 worker 共享的模型配置实体
  */
-export class Model {
+export class Model implements ModelConfig {
   public readonly id: string; // 模型 ID
   public readonly type: ModelType; // 模型类型
   public readonly name: string; // 模型名称
@@ -168,21 +178,7 @@ export class Model {
   public readonly generation: ModelGenerationConfig; // 生成参数配置快照
 
   /** 保存已归一的模型快照，配置对象由 from_json 建立。 */
-  private constructor(fields: {
-    id: string;
-    type: ModelType;
-    name: string;
-    api_format: ModelApiFormat;
-    api_url: string;
-    api_key: string;
-    auth_type: ModelAuthType;
-    model_id: string;
-    agent: ModelAgentConfig;
-    request: ModelRequestConfig;
-    threshold: ModelThresholdConfig;
-    thinking: ModelThinkingConfig;
-    generation: ModelGenerationConfig;
-  }) {
+  private constructor(fields: ModelConfig) {
     this.id = fields.id;
     this.type = fields.type;
     this.name = fields.name;
@@ -202,7 +198,7 @@ export class Model {
    * 从设置文件、预设模板或页面 patch 反序列化模型，统一补齐嵌套配置默认值
    */
   public static from_json(payload: unknown, fallback_id: string): Model {
-    const record = read_json_model_record(payload);
+    const record = read_json_record(payload);
     const model_id = String(record["model_id"] ?? "");
     const agent = normalize_model_agent_config(record["agent"]).config;
     return new Model({
@@ -223,7 +219,7 @@ export class Model {
   }
 
   /** 输出与领域对象脱离引用的模型设置 JSON，供跨进程和任务 worker 消费。 */
-  public to_json(): JsonRecord {
+  public to_json(): ModelConfig {
     return structuredClone({
       id: this.id,
       type: this.type,
@@ -238,28 +234,7 @@ export class Model {
       threshold: this.threshold,
       thinking: this.thinking,
       generation: this.generation,
-    }) as JsonRecord;
-  }
-
-  /**
-   * 自定义模型才拥有模板文件，预设模型直接来自内置列表
-   */
-  public template_filename(): string | null {
-    return Model.resolve_template_filename(this.type);
-  }
-
-  /**
-   * 自定义分类拥有独立的新增模板文件。
-   */
-  public is_custom(): boolean {
-    return Model.is_custom_type(this.type);
-  }
-
-  /**
-   * 预设分类记录来源；当前资源目录中的模板是否存在由模型服务判断。
-   */
-  public is_preset(): boolean {
-    return this.type === "PRESET";
+    });
   }
 
   /**
@@ -318,7 +293,7 @@ export class Model {
 
   /** 补齐请求配置并复制扩展对象，隔离调用方的嵌套引用。 */
   private static normalize_request_config(value: unknown): ModelRequestConfig {
-    const record = read_json_model_record(value);
+    const record = read_json_record(value);
     return {
       ...record,
       speed_level: normalize_model_speed_level(record["speed_level"]),
@@ -331,21 +306,18 @@ export class Model {
 
   /** 将请求阈值收敛为有限数值，缺失项采用领域默认值。 */
   private static normalize_threshold_config(value: unknown): ModelThresholdConfig {
-    const record = read_json_model_record(value);
+    const record = read_json_record(value);
     return {
-      input_token_limit: read_json_model_number(
+      input_token_limit: read_json_number(
         record["input_token_limit"],
         DEFAULT_MODEL_THRESHOLD_CONFIG.input_token_limit,
       ),
-      output_token_limit: read_json_model_number(
+      output_token_limit: read_json_number(
         record["output_token_limit"],
         DEFAULT_MODEL_THRESHOLD_CONFIG.output_token_limit,
       ),
-      rpm_limit: read_json_model_number(
-        record["rpm_limit"],
-        DEFAULT_MODEL_THRESHOLD_CONFIG.rpm_limit,
-      ),
-      concurrency_limit: read_json_model_number(
+      rpm_limit: read_json_number(record["rpm_limit"], DEFAULT_MODEL_THRESHOLD_CONFIG.rpm_limit),
+      concurrency_limit: read_json_number(
         record["concurrency_limit"],
         DEFAULT_MODEL_THRESHOLD_CONFIG.concurrency_limit,
       ),
@@ -354,22 +326,19 @@ export class Model {
 
   /** 将保存配置中的等级收窄到共享思考值域。 */
   private static normalize_thinking_config(value: unknown): ModelThinkingConfig {
-    const record = read_json_model_record(value);
+    const record = read_json_record(value);
     return {
-      level: Model.normalize_thinking_level(record["level"] ?? DEFAULT_THINKING_CONFIG.level),
+      level: Model.normalize_thinking_level(record["level"]),
     };
   }
 
   /** 分别归一生成参数及其启用标志。 */
   private static normalize_generation_config(value: unknown): ModelGenerationConfig {
-    const record = read_json_model_record(value);
+    const record = read_json_record(value);
     return {
-      temperature: read_json_model_number(
-        record["temperature"],
-        DEFAULT_GENERATION_CONFIG.temperature,
-      ),
+      temperature: read_json_number(record["temperature"], DEFAULT_GENERATION_CONFIG.temperature),
       temperature_custom_enable: Boolean(record["temperature_custom_enable"]),
-      top_p: read_json_model_number(record["top_p"], DEFAULT_GENERATION_CONFIG.top_p),
+      top_p: read_json_number(record["top_p"], DEFAULT_GENERATION_CONFIG.top_p),
       top_p_custom_enable: Boolean(record["top_p_custom_enable"]),
     };
   }
@@ -399,19 +368,6 @@ export function is_model_api_format(value: unknown): value is ModelApiFormat {
 /** 校验共享思考等级，具体模型支持范围由能力解析决定。 */
 export function is_model_thinking_level(value: unknown): value is ModelThinkingLevel {
   return MODEL_THINKING_LEVEL_SET.has(value as ModelThinkingLevel);
-}
-
-/** 复制合法配置对象，避免默认值合并修改调用方。 */
-function read_json_model_record(value: unknown): JsonRecord {
-  return typeof value === "object" && value !== null && !Array.isArray(value)
-    ? { ...(value as JsonRecord) }
-    : {};
-}
-
-/** 将可转换输入归一为有限数值，异常数值采用调用方默认值。 */
-function read_json_model_number(value: unknown, fallback: number): number {
-  const number_value = Number(value ?? fallback);
-  return Number.isFinite(number_value) ? number_value : fallback;
 }
 
 /** 模型选择只接受裁剪后的字符串，空值交由用途规则处理。 */

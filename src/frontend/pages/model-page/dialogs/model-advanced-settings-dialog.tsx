@@ -1,3 +1,4 @@
+import { is_json_record, type JsonRecord } from "@domain/json";
 import { SettingsList } from "@frontend/widgets/settings-list/settings-list";
 import { type JSX, useState } from "react";
 
@@ -7,7 +8,7 @@ import {
   type NormalizedModelAgentConfig,
 } from "@domain/model-agent";
 import { useI18n } from "@frontend/app/locale/locale-context";
-import type { ModelEntrySnapshot } from "@frontend/pages/model-page/types";
+import type { ModelEntrySnapshot, ModelPatch } from "@shared/model-page";
 import { Card, CardContent, CardDescription, CardTitle } from "@frontend/shadcn/card";
 import { Input } from "@frontend/shadcn/input";
 import { AppPageDialog } from "@frontend/widgets/app-page-dialog";
@@ -19,7 +20,7 @@ type ModelAdvancedSettingsDialogProps = {
   open: boolean;
   model: ModelEntrySnapshot | null;
   readonly: boolean;
-  onPatch: (patch: Record<string, unknown>) => Promise<boolean>;
+  onPatch: (patch: ModelPatch) => Promise<boolean>;
   onAgentLimitsAdjusted: () => void;
   onJsonFormatError: () => void;
   onClose: () => void;
@@ -28,7 +29,7 @@ type ModelAdvancedSettingsDialogProps = {
 type JsonParseResult =
   | {
       ok: true;
-      value: Record<string, unknown>;
+      value: JsonRecord;
     }
   | {
       ok: false;
@@ -121,10 +122,10 @@ function parse_request_json_text(value: string): JsonParseResult {
 
   try {
     const parsed_value = JSON.parse(trimmed_value) as unknown;
-    if (typeof parsed_value === "object" && parsed_value !== null && !Array.isArray(parsed_value)) {
+    if (is_json_record(parsed_value)) {
       return {
         ok: true,
-        value: parsed_value as Record<string, unknown>,
+        value: parsed_value,
       };
     } else {
       return {
@@ -139,7 +140,7 @@ function parse_request_json_text(value: string): JsonParseResult {
 }
 
 /** 只在非空配置时展示格式化 JSON，避免空对象噪声。 */
-function format_request_json_text(value: Record<string, unknown>): string {
+function format_request_json_text(value: JsonRecord): string {
   if (Object.keys(value).length === 0) {
     return "";
   } else {

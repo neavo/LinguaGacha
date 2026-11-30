@@ -13,6 +13,7 @@ import type { ProjectWriteCommitter } from "@frontend/app/state/desktop-project-
 import type {
   WorkbenchCommandPlanningState,
   WorkbenchCommandPlan,
+  WorkbenchImportFilesPreview,
 } from "@shared/workbench/workbench-command-planner";
 import type { WorkbenchDialogState } from "@frontend/pages/files-page/types";
 import {
@@ -92,83 +93,71 @@ describe("useWorkbenchImportFilesFlow", () => {
     }
   });
 
-  it.each(["empty", "invalid", "error"])(
-    "重新准备失败退出旧确认，恢复后只提交新请求：%s",
-    async (failure) => {
-      const state = create_project_store_state();
-      api_fetch_mock.mockResolvedValueOnce({
-        files_revision: 1,
-        files: [{ source_path: "C:/source/old.txt", target_rel_path: "old.txt", conflict: true }],
-      });
-      const snapshots = await mount_hook({ state });
-      await act(async () => {
-        await latest_snapshot(snapshots).flow.request_add_files_from_paths(["C:/source/old.txt"]);
-      });
-      await act(async () => {
-        await latest_snapshot(snapshots).flow.confirm_dialog();
-      });
-      expect(latest_snapshot(snapshots).dialog_state.kind).toBe("inherit-import-files");
+  it.each(["empty", "error"])("重新准备失败退出旧确认，恢复后只提交新请求：%s", async (failure) => {
+    const state = create_project_store_state();
+    api_fetch_mock.mockResolvedValueOnce({
+      files_revision: 1,
+      files: [{ source_path: "C:/source/old.txt", target_rel_path: "old.txt", conflict: true }],
+    });
+    const snapshots = await mount_hook({ state });
+    await act(async () => {
+      await latest_snapshot(snapshots).flow.request_add_files_from_paths(["C:/source/old.txt"]);
+    });
+    await act(async () => {
+      await latest_snapshot(snapshots).flow.confirm_dialog();
+    });
+    expect(latest_snapshot(snapshots).dialog_state.kind).toBe("inherit-import-files");
 
-      state.section_revisions.files = 2;
-      const pending = Promise.withResolvers<{ files: unknown[] }>();
-      api_fetch_mock.mockReturnValueOnce(pending.promise);
-      let preparation!: Promise<boolean>;
-      await act(async () => {
-        preparation = latest_snapshot(snapshots).flow.confirm_dialog();
-      });
-      expect(latest_snapshot(snapshots).dialog_state).toEqual(close_dialog_state());
-      const error = new Error("prepare failed");
-      await act(async () => {
-        if (failure === "empty") pending.resolve({ files: [] });
-        else if (failure === "invalid")
-          pending.resolve({
-            files: [
-              null,
-              { source_path: {}, target_rel_path: "bad.txt" },
-              { source_path: "bad", target_rel_path: 1 },
-            ],
-          });
-        else pending.reject(error);
-        await preparation;
-      });
-      expect(latest_snapshot(snapshots).dialog_state).toEqual(close_dialog_state());
-      expect(error_toast).toHaveBeenCalledExactlyOnceWith(
-        "app.feedback.operation_failed",
-        failure !== "error" ? "workbench_page.feedback.no_valid_file" : error,
-      );
-      expect(await latest_snapshot(snapshots).flow.confirm_dialog()).toBe(false);
+    state.section_revisions.files = 2;
+    const pending = Promise.withResolvers<WorkbenchImportFilesPreview>();
+    api_fetch_mock.mockReturnValueOnce(pending.promise);
+    let preparation!: Promise<boolean>;
+    await act(async () => {
+      preparation = latest_snapshot(snapshots).flow.confirm_dialog();
+    });
+    expect(latest_snapshot(snapshots).dialog_state).toEqual(close_dialog_state());
+    const error = new Error("prepare failed");
+    await act(async () => {
+      if (failure === "empty")
+        pending.resolve({ files: [], contains_game: false, files_revision: 2 });
+      else pending.reject(error);
+      await preparation;
+    });
+    expect(latest_snapshot(snapshots).dialog_state).toEqual(close_dialog_state());
+    expect(error_toast).toHaveBeenCalledExactlyOnceWith(
+      "app.feedback.operation_failed",
+      failure !== "error" ? "workbench_page.feedback.no_valid_file" : error,
+    );
+    expect(await latest_snapshot(snapshots).flow.confirm_dialog()).toBe(false);
 
-      api_fetch_mock
-        .mockResolvedValueOnce({
-          files_revision: 2,
-          files: [
-            { source_path: "C:/source/new.txt", target_rel_path: "new.txt", conflict: false },
-          ],
-        })
-        .mockResolvedValueOnce({ accepted: true, changes: [] });
-      await act(async () => {
-        await latest_snapshot(snapshots).flow.request_add_files_from_paths(["C:/source/new.txt"]);
-      });
-      await act(async () => {
-        await latest_snapshot(snapshots).flow.secondary_dialog();
-      });
-      const imports = api_fetch_mock.mock.calls.filter(
-        ([url]) => url === "/api/workbench/files/import",
-      );
-      expect(imports).toEqual([
-        [
-          "/api/workbench/files/import",
-          expect.objectContaining({
-            files: [{ source_path: "C:/source/new.txt", target_rel_path: "new.txt" }],
-            conflict_action: "skip",
-            inheritance_mode: "none",
-            expected_section_revisions: { files: 2, items: 2 },
-          }),
-        ],
-      ]);
-      expect(latest_snapshot(snapshots).dialog_state).toEqual(close_dialog_state());
-    },
-  );
+    api_fetch_mock
+      .mockResolvedValueOnce({
+        files_revision: 2,
+        files: [{ source_path: "C:/source/new.txt", target_rel_path: "new.txt", conflict: false }],
+      })
+      .mockResolvedValueOnce({ accepted: true, changes: [] });
+    await act(async () => {
+      await latest_snapshot(snapshots).flow.request_add_files_from_paths(["C:/source/new.txt"]);
+    });
+    await act(async () => {
+      await latest_snapshot(snapshots).flow.secondary_dialog();
+    });
+    const imports = api_fetch_mock.mock.calls.filter(
+      ([url]) => url === "/api/workbench/files/import",
+    );
+    expect(imports).toEqual([
+      [
+        "/api/workbench/files/import",
+        expect.objectContaining({
+          files: [{ source_path: "C:/source/new.txt", target_rel_path: "new.txt" }],
+          conflict_action: "skip",
+          inheritance_mode: "none",
+          expected_section_revisions: { files: 2, items: 2 },
+        }),
+      ],
+    ]);
+    expect(latest_snapshot(snapshots).dialog_state).toEqual(close_dialog_state());
+  });
 
   it("预览期间修订变化时采用后端快照，冲突分类不依赖前端文件窗口", async () => {
     const state = create_project_store_state();

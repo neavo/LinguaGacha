@@ -10,7 +10,7 @@ import type {
 } from "./core/batch-translation-runner";
 import type { RuntimeLease } from "../runtime-operation-gate";
 import type { AppSettingService } from "../app/app-setting-service";
-import { Model } from "../../domain/model";
+import type { Model } from "../../domain/model";
 import { is_item_status } from "../../domain/item";
 import { build_project_execution_settings } from "../../domain/project-settings";
 import type { CacheReadPort } from "../cache/cache-types";
@@ -135,14 +135,14 @@ export class BatchTranslationService {
   /** 运行 lease 内组合应用设置与项目语言并准备模型，本轮执行固定使用该快照。 */
   private read_run_context(model?: Model): BatchTranslationRunContext {
     const settings = this.settings.read_setting();
-    const raw_model = model?.to_json() ?? resolve_model_for_usage(settings, "translation");
-    if (raw_model === null) throw new AppError("model.not_found");
+    const selected_model = model ?? resolve_model_for_usage(settings, "translation");
+    if (selected_model === null) throw new AppError("model.not_found");
     return {
       config_snapshot: build_project_execution_settings(
         settings,
         this.project_settings.readBlock(),
       ),
-      model: { ...Model.from_json(raw_model, "") },
+      model: selected_model.to_json(),
     };
   }
 

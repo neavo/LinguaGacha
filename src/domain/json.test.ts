@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
 
-import { is_json_record, read_json_boolean, read_json_integer, read_json_record } from "./json";
+import {
+  is_json_record,
+  read_json_boolean,
+  read_json_integer,
+  read_json_number,
+  read_json_record,
+} from "./json";
 
 describe("JSON 领域值", () => {
   it("仅接受非空且非数组的对象载荷", () => {
@@ -15,13 +21,19 @@ describe("JSON 领域值", () => {
   });
 
   it.each([
-    [4.8, 2, 4],
-    ["7", 2, 7],
-    [null, 2, 2],
-    [Number.POSITIVE_INFINITY, 2, 2],
-    ["invalid", 2, 2],
-  ])("将边界值 %j 收窄为有限整数 %i", (value, fallback, expected) => {
-    expect(read_json_integer(value, fallback)).toBe(expected);
+    [4.8, 4.8, 4],
+    ["7", 7, 7],
+    [" 1.8 ", 1.8, 1],
+  ])("读取有限数值 %j，只在需要整数时截断", (value, number, integer) => {
+    expect(read_json_number(value, 2)).toBe(number);
+    expect(read_json_integer(value, 2)).toBe(integer);
+  });
+
+  it("拒绝会被 JavaScript 隐式转换的值与非有限数值", () => {
+    for (const value of [" ", false, [], null, Infinity, "invalid"]) {
+      expect(read_json_number(value, 2.5)).toBe(2.5);
+    }
+    expect(read_json_integer(" ", 2.5)).toBe(2.5); // 回退值保持原样。
   });
 
   it.each([

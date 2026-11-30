@@ -1,3 +1,4 @@
+import { is_json_record } from "../domain/json";
 import { parse_app_version } from "./app-version";
 
 export type ProjectOpenRequest = {
@@ -14,8 +15,7 @@ export type ProjectVersionConfirmation = {
 export function read_project_version_confirmation(
   value: unknown,
 ): ProjectVersionConfirmation | null {
-  if (typeof value !== "object" || value === null) return null;
-  if (!("target_app_version" in value) || !("current_app_version" in value)) return null;
+  if (!is_json_record(value)) return null;
   const target = parse_app_version(value.target_app_version);
   const current = parse_app_version(value.current_app_version);
   if (

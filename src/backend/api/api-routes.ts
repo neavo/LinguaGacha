@@ -8,6 +8,7 @@ import { AppError } from "../../shared/error";
 import type { JsonRecord, JsonValue } from "../../domain/json";
 import type { BackendServices } from "../bootstrap/backend-services";
 import type { SettingsUpdateResponse } from "../../shared/settings";
+import type { LogDetail, LogPage } from "../../shared/log";
 import type { ApiPostJsonRoute, ApiRequestRoute } from "./api-request";
 import { ok } from "./api-types";
 
@@ -22,9 +23,9 @@ export interface ApiRouteContext {
   postJson: ApiPostJsonRoute;
   request: ApiRequestRoute;
   createEventStreamResponse: () => Response;
-  readLogFiles: () => JsonValue;
-  readLogPage: (body: JsonRecord) => Promise<JsonValue>;
-  readLogDetail: (body: JsonRecord) => Promise<JsonValue>;
+  readLogFiles: () => { dates: string[] };
+  readLogPage: (body: JsonRecord) => Promise<LogPage>;
+  readLogDetail: (body: JsonRecord) => Promise<{ detail: LogDetail | null }>;
   recordRendererError: (body: JsonRecord) => JsonValue;
 }
 

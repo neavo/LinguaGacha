@@ -70,7 +70,7 @@ export function to_log_error(error: unknown, context: LogErrorContextInput = {})
     );
   }
 
-  if (is_log_error_like(error)) {
+  if (is_json_record(error)) {
     return merge_log_error_context(normalize_log_error(error, "unknown_error"), context);
   }
 
@@ -102,7 +102,7 @@ export function log_error_from_message(
  * 收窄跨线程传回的日志错误对象，坏载荷只保留稳定 fallback 文案。
  */
 export function normalize_log_error(value: unknown, fallback_message: string): LogError {
-  if (!is_log_error_like(value)) {
+  if (!is_json_record(value)) {
     return log_error_from_message(fallback_message);
   }
   const record = value;
@@ -197,11 +197,6 @@ export function to_app_error_log_snapshot(
   };
 }
 
-/** 将跨线程异常快照收窄为对象记录。 */
-function is_log_error_like(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
 // 封装原生 Error 读取顺序，避免被普通对象快照分支提前吞掉 cause 链。
 function build_log_error_from_error(error: Error, context: LogErrorContextInput): LogError {
   const split = split_message_and_stack(error.message, error.stack);
@@ -232,7 +227,7 @@ function merge_log_error_context(error: LogError, context: LogErrorContextInput)
 
 /** 序列化有效上下文，省略空记录。 */
 function normalize_optional_context(value: unknown): { context?: LogErrorContext } {
-  if (!is_log_error_like(value)) return {};
+  if (!is_json_record(value)) return {};
   const context = sanitize_log_error_context(value);
   return Object.keys(context).length === 0 ? {} : { context };
 }
@@ -313,7 +308,7 @@ function collect_log_error_cause_chain(error: Error): LogErrorCause[] {
       continue;
     }
     // worker 在本地 Error.cause 中保留 LogError 快照，继续展开才能保留远端调用栈。
-    if (is_log_error_like(current) && typeof current["message"] === "string") {
+    if (is_json_record(current) && typeof current["message"] === "string") {
       const snapshot = normalize_log_error(current, "unknown_error");
       const causes = normalize_cause_chain([snapshot, ...(snapshot.cause_chain ?? [])]);
       chain.push(...causes.slice(0, MAX_LOG_ERROR_CAUSE_CHAIN_LENGTH - chain.length));
@@ -333,7 +328,7 @@ function normalize_cause_chain(value: unknown): LogErrorCause[] {
     return [];
   }
   return value.slice(0, MAX_LOG_ERROR_CAUSE_CHAIN_LENGTH).flatMap((item) => {
-    if (!is_log_error_like(item)) {
+    if (!is_json_record(item)) {
       return [];
     }
     const record = item;

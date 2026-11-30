@@ -3,6 +3,8 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { useModelPageState } from "./use-model-page-state";
+import { create_model_snapshot } from "./model-test-fixture";
+import type { ModelPageSnapshotResponse } from "@shared/model-page";
 
 const { api_fetch_mock, push_toast, translate, runtime } = vi.hoisted(() => ({
   api_fetch_mock: vi.fn(),
@@ -29,19 +31,19 @@ vi.mock("@frontend/app/locale/locale-context", () => ({
 }));
 
 /** 模拟后端分组与操作权限，刷新时可替换目录事实。 */
-function create_snapshot(name = "自定义模型") {
+function create_snapshot(name = "自定义模型"): ModelPageSnapshotResponse {
   return {
     snapshot: {
       models: [
-        { id: "preset", type: "PRESET", name: "内置模型", can_reset: true },
-        { id: "custom", type: "CUSTOM_OPENAI", name, can_reset: false },
-        {
+        create_model_snapshot({ id: "preset", name: "内置模型" }),
+        create_model_snapshot({ id: "custom", type: "CUSTOM_OPENAI", name, can_reset: false }),
+        create_model_snapshot({
           id: "responses",
           type: "CUSTOM_OPENAI_RESPONSES",
           api_format: "OpenAIResponses",
           name: "Responses 模型",
           can_reset: false,
-        },
+        }),
       ],
     },
   };
@@ -137,12 +139,14 @@ describe("useModelPageState", () => {
   /** 同组模型隔着另一分组，验证重排不会移动其它分组的位置。 */
   function create_reorder_snapshot() {
     const payload = create_snapshot();
-    payload.snapshot.models.push({
-      id: "second",
-      type: "CUSTOM_OPENAI",
-      name: "第二模型",
-      can_reset: false,
-    });
+    payload.snapshot.models.push(
+      create_model_snapshot({
+        id: "second",
+        type: "CUSTOM_OPENAI",
+        name: "第二模型",
+        can_reset: false,
+      }),
+    );
     return payload;
   }
 
@@ -211,12 +215,16 @@ describe("useModelPageState", () => {
     await act(async () => latest_state!.request_copy_model("preset"));
     expect(api_fetch_mock).toHaveBeenCalledTimes(call_count);
     const response = { ...create_snapshot(), copied_model_id: "copy" };
-    response.snapshot.models.splice(2, 0, {
-      id: "copy",
-      type: "CUSTOM_OPENAI",
-      name: "内置模型_副本_2",
-      can_reset: false,
-    });
+    response.snapshot.models.splice(
+      2,
+      0,
+      create_model_snapshot({
+        id: "copy",
+        type: "CUSTOM_OPENAI",
+        name: "内置模型_副本_2",
+        can_reset: false,
+      }),
+    );
     copy.resolve(response);
     await act(async () => request);
     expect(latest_state!.snapshot).toMatchObject(response.snapshot);

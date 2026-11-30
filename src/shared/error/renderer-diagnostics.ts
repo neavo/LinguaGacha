@@ -1,3 +1,4 @@
+import { is_json_record } from "../../domain/json";
 import type { LogErrorContext, LogErrorContextInput } from "./log-error";
 import {
   sanitize_log_error_context,
@@ -89,10 +90,10 @@ export type RendererDiagnosticsPayload = RendererDiagnosticsContext & {
  * renderer 诊断快照是 main 侧崩溃黑匣子的唯一载荷形状。
  */
 export function normalize_renderer_diagnostics_payload(value: unknown): RendererDiagnosticsPayload {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+  if (!is_json_record(value)) {
     return {};
   }
-  const record = value as Record<string, unknown>;
+  const record = value;
   const route = normalize_renderer_diagnostics_text(record["route"]);
   return {
     ...(route === undefined ? {} : { route }),
@@ -119,7 +120,7 @@ export function normalize_renderer_diagnostics_context_field(
   value: unknown,
   key: RendererDiagnosticsContextKey,
 ): LogErrorContext | undefined {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+  if (!is_json_record(value)) {
     return undefined;
   }
   const context = sanitize_log_error_context(pick_renderer_diagnostic_context(value, key));
@@ -130,7 +131,7 @@ export function normalize_renderer_diagnostics_context_field(
  * renderer error context 只接收白名单字段；敏感身份字段在这里转成摘要值对象。
  */
 export function normalize_renderer_error_context(value: unknown): LogErrorContext | undefined {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+  if (!is_json_record(value)) {
     return undefined;
   }
   const context = sanitize_log_error_context(pick_renderer_error_context(value));
@@ -148,10 +149,9 @@ function read_optional_context_field(
 
 /** 字段白名单属于 renderer 黑匣子边界，不回流到通用 sanitizer。 */
 function pick_renderer_diagnostic_context(
-  value: object,
+  record: Record<string, unknown>,
   key: keyof typeof RENDERER_DIAGNOSTIC_CONTEXT_KEYS,
 ): LogErrorContextInput {
-  const record = value as Record<string, unknown>;
   return Object.fromEntries(
     RENDERER_DIAGNOSTIC_CONTEXT_KEYS[key].flatMap((context_key) => {
       if (!(context_key in record)) {
@@ -175,8 +175,7 @@ function summarize_renderer_diagnostic_context_value(
 }
 
 /** 异常上下文只接收登记字段，避免附带业务载荷。 */
-function pick_renderer_error_context(value: object): LogErrorContextInput {
-  const record = value as Record<string, unknown>;
+function pick_renderer_error_context(record: Record<string, unknown>): LogErrorContextInput {
   return Object.fromEntries(
     RENDERER_ERROR_CONTEXT_KEYS.flatMap((context_key) => {
       if (!(context_key in record)) {

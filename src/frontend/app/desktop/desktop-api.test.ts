@@ -76,7 +76,7 @@ describe("desktop-api", () => {
     );
   });
 
-  it("分页读取严格校验摘要与游标并传递取消信号", async () => {
+  it("分页读取返回摘要与游标并传递取消信号", async () => {
     install_desktop_api_host("http://127.0.0.1:38191/");
     const data = {
       status: "ready",
@@ -109,10 +109,6 @@ describe("desktop-api", () => {
     expect(fetch_mock).toHaveBeenCalledWith(
       expect.stringContaining("/api/logs/page"),
       expect.objectContaining({ signal: controller.signal }),
-    );
-    data.entries[0]!.line = -1;
-    await expect(read_log_page({ date: "20260913", direction: "latest" })).rejects.toThrow(
-      "Invalid log entry",
     );
   });
 
@@ -182,38 +178,6 @@ describe("desktop-api", () => {
         method: "POST",
       }),
     );
-  });
-
-  it("read_log_detail 拒绝旧 message 详情载荷", async () => {
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async () => {
-        return {
-          ok: true,
-          status: 200,
-          json: async () => ({
-            ok: true,
-            data: {
-              detail: {
-                id: "log-legacy",
-                date: "20260913",
-                line: 1,
-                revision: "rev",
-                created_at: "2026-04-26T00:00:00.000+00:00",
-                level: "info",
-                source: "test",
-                message: "旧正文",
-              },
-            },
-          }),
-        } as Response;
-      }),
-    );
-    install_desktop_api_host("http://127.0.0.1:38191/");
-
-    const { read_log_detail } = await import("./desktop-api");
-
-    await expect(read_log_detail("log-legacy", "rev")).resolves.toBeNull();
   });
 
   it("report_renderer_error 通过诊断 API 写入前端异常快照", async () => {

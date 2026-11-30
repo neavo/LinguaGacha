@@ -1,6 +1,6 @@
 import { Type, type Static } from "typebox";
 import { Check, Errors } from "typebox/value";
-import { read_json_boolean, type JsonRecord } from "./json";
+import { is_json_record, read_json_record, read_json_boolean, type JsonRecord } from "./json";
 import { AppError } from "../shared/error/app-error";
 
 const glossary_fields = {
@@ -192,7 +192,7 @@ export class QualityRule<K extends QualityRuleKind = QualityRuleKind> {
     if (is_quality_rule_kind(payload)) {
       return new QualityRule(payload);
     }
-    const record = read_record(payload);
+    const record = read_json_record(payload);
     const value = record["kind"] ?? record["rule_type"] ?? record["type"];
     if (is_quality_rule_kind(value)) {
       return new QualityRule(value);
@@ -369,7 +369,7 @@ export function normalize_text_preserve_mode(
   value: unknown,
   fallback: TextPreserveMode = "off",
 ): TextPreserveMode {
-  const normalized_value = read_record(value)["value"] ?? value;
+  const normalized_value = read_json_record(value)["value"] ?? value;
   const normalized = String(normalized_value ?? "")
     .trim()
     .toLowerCase();
@@ -381,17 +381,10 @@ export function is_quality_rule_kind(value: unknown): value is QualityRuleKind {
   return QUALITY_RULE_KIND_SET.has(value as QualityRuleKind);
 }
 
-/** 可选对象缺失时返回空记录。 */
-function read_record(value: unknown): JsonRecord {
-  return typeof value === "object" && value !== null && !Array.isArray(value)
-    ? (value as JsonRecord)
-    : {};
-}
-
 /** 必填对象形状错误时中止解析。 */
 function require_record(value: unknown, message: string): JsonRecord {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+  if (!is_json_record(value)) {
     throw new TypeError(message);
   }
-  return value as JsonRecord;
+  return value;
 }

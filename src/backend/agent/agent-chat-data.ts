@@ -5,7 +5,7 @@ import {
   type EntryRecord,
   type SubmissionRecord,
 } from "@earendil-works/pi-durable";
-import type { JsonRecord } from "../../domain/json";
+import { is_json_record, type JsonRecord } from "../../domain/json";
 import type { AgentInputCommandKind, AgentInputCommandStatus } from "../../shared/agent";
 import type { AgentEntryStatus, AgentMessageInput } from "../../shared/agent";
 import type { AgentInputQueueState } from "./agent-input-queue";
@@ -23,8 +23,7 @@ export function read_agent_input(
   if (entry?.kind !== AGENT_INPUT_ENTRY_KIND)
     return submission?.requestId === undefined ? undefined : state.inputs[submission.requestId];
   const data = entry.data;
-  if (typeof data !== "object" || data === null || Array.isArray(data))
-    throw new AppError("file.invalid_structure");
+  if (!is_json_record(data)) throw new AppError("file.invalid_structure");
   const { roundId, message, delivery } = data;
   if (
     typeof roundId !== "string" ||

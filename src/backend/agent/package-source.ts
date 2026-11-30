@@ -1,3 +1,4 @@
+import { is_json_record } from "../../domain/json";
 import type { TextResolver } from "../../shared/i18n";
 import { workspace_requests } from "./workspace/runtime/request-channel";
 import { wait_for_operation } from "./wait-for-operation";
@@ -37,8 +38,8 @@ function read_region_names(): NonNullable<typeof region_names> {
 /** ipwho.is 只认业务成功且国家代码有效的结果。 */
 function read_ipwho_region(text: string): Region {
   const body: unknown = JSON.parse(text);
-  if (typeof body !== "object" || body === null) return Region.Unknown;
-  const { success, country_code: code } = body as Record<string, unknown>;
+  if (!is_json_record(body)) return Region.Unknown;
+  const { success, country_code: code } = body;
   if (success !== true || typeof code !== "string" || !REGION_CODE.test(code))
     return Region.Unknown;
   if (code === "ZZ" || read_region_names().display.of(code) === undefined) return Region.Unknown;

@@ -1,4 +1,4 @@
-import type { JsonRecord } from "../../domain/json";
+import { is_json_record, type JsonRecord } from "../../domain/json";
 import type {
   AgentPendingDecision,
   AgentPendingWriteSummary,
@@ -182,10 +182,10 @@ function normalize_question_response(
   value: unknown,
   question: AgentQuestion,
 ): AgentQuestionResponse {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+  if (!is_json_record(value)) {
     throw validation_error("agent_question_response_invalid");
   }
-  const response = value as Record<string, unknown>;
+  const response = value;
   if (response["kind"] === "cancel") return { kind: "cancel" };
   if (response["kind"] === "option") {
     const option_id = response["optionId"];

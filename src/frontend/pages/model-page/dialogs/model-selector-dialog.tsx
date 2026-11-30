@@ -26,7 +26,7 @@ type ModelSelectorDialogProps = {
 export function ModelSelectorDialog(props: ModelSelectorDialogProps): JSX.Element {
   const { t } = useI18n();
   const config_id = props.model.id; // 配置条目 ID，查询目录时使用，区别于待编辑的 `model_id`
-  const [available_models, set_available_models] = useState<AvailableModel[]>([]);
+  const [available_models, set_available_models] = useState<readonly AvailableModel[]>([]);
   const [is_loading, set_is_loading] = useState(true);
   const [filter_text, set_filter_text] = useState("");
   // 打开时取当前模型 ID，后台快照刷新不覆盖本次选择；不在目录中时视为未选。
@@ -37,7 +37,7 @@ export function ModelSelectorDialog(props: ModelSelectorDialogProps): JSX.Elemen
     let active = true; // 切换目标或关闭后，迟到的结果和失败通知都要丢弃
     api_fetch<ModelListResult>("/api/models/list-available", { model_id: config_id })
       .then((payload) => {
-        if (active) set_available_models(Array.isArray(payload.models) ? payload.models : []);
+        if (active) set_available_models(payload.models);
       })
       .catch((error: unknown) => {
         if (active) push_error_toast(t("app.feedback.read_failed"), error);

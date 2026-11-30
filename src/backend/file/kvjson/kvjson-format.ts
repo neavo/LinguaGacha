@@ -1,4 +1,4 @@
-import type { JsonValue } from "../../../domain/json";
+import { is_json_record, type JsonValue } from "../../../domain/json";
 import { AppError } from "../../../shared/error";
 import { read_translation_for_generation } from "../shared/translation-generation-text";
 import { JsonTool } from "../../../shared/utils/json-tool";
@@ -15,7 +15,7 @@ export class KVJSONFormat {
    * 读取对象型 JSON，非字符串键值对不进入翻译条目
    */
   public read_items(data: JsonValue, rel_path: string): Item[] {
-    if (typeof data !== "object" || data === null || Array.isArray(data)) {
+    if (!is_json_record(data)) {
       return [];
     }
     const items: Item[] = [];
@@ -51,9 +51,9 @@ export class KVJSONFormat {
       if (original === null)
         throw new AppError("file.not_found", { public_details: { file: rel_path } });
       const data: unknown = JsonTool.parseStrict(await decode_text_content(original));
-      if (typeof data !== "object" || data === null || Array.isArray(data))
+      if (!is_json_record(data))
         throw new AppError("file.invalid_structure", { public_details: { file: rel_path } });
-      const record = data as Record<string, unknown>;
+      const record = data;
       // 带回退 KV：读取源资产原值，不能用工程当前 dst 作为未完成条目的回退基线。
       for (const item of group) {
         const source = Object.hasOwn(record, item.src) ? record[item.src] : undefined;

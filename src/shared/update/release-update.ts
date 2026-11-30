@@ -1,4 +1,5 @@
 import { compare_app_version, parse_app_version } from "../app-version";
+import { is_json_record } from "../../domain/json";
 
 export const GITHUB_REPOSITORY_URL = "https://github.com/neavo/LinguaGacha";
 export const GITHUB_LATEST_RELEASE_URL =
@@ -33,12 +34,12 @@ const SHA256_DIGEST = /^sha256:([a-f0-9]{64})$/iu;
 
 /** 解析由 R2 与 GitHub Release Asset 共同分发的统一发布清单。 */
 export function parse_release_snapshot(payload: unknown): ParsedReleaseSnapshot | null {
-  if (!is_record(payload)) return null;
+  if (!is_json_record(payload)) return null;
   const version = extract_app_version(payload.tag_name);
   const release_url = normalize_http_url(payload.html_url);
   if (version === null || release_url === null) return null;
 
-  const assets = Array.isArray(payload.assets) ? payload.assets.filter(is_record) : [];
+  const assets = Array.isArray(payload.assets) ? payload.assets.filter(is_json_record) : [];
   const windows_assets: Partial<Record<WindowsReleaseArch, WindowsReleaseDownloadAsset>> = {};
   for (const arch of WINDOWS_RELEASE_ARCHES) {
     const asset = select_windows_release_asset(assets, version, arch);
@@ -86,7 +87,7 @@ function normalize_http_url(value: unknown): string | null {
     const url = new URL(value.trim());
     return url.protocol === "http:" || url.protocol === "https:" ? url.href : null;
   } catch {
-    return null;
+    return null; // 无效地址无法作为发布页或下载候选。
   }
 }
 
@@ -107,8 +108,4 @@ function read_asset_urls(asset: Record<string, unknown>): string[] {
     if (url !== null && !urls.includes(url)) urls.push(url);
   }
   return urls;
-}
-
-function is_record(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object";
 }
