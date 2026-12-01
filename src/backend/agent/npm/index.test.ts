@@ -187,6 +187,7 @@ it("真实 npm 默认采用应用代理，显式参数和 npmrc 保留原生优�
       await npm.run(view);
     `);
     expect(content(result.stdout)).toBe("1.0.0\n2.0.0\n2.0.0\n");
+    expect(content(result.stderr)).toBe("");
   } finally {
     await fixture.execution.close();
     for (const server of servers) {

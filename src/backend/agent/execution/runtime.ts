@@ -328,13 +328,11 @@ export class AgentExecutionRuntime {
       LG_NPM_CLI_ROOT: path.join(this.agentNpmCliDirectory, "bin"),
       npm_config_userconfig: path.join(this.nodeRoot, "npmrc"),
       npm_config_globalconfig: path.join(this.nodeRoot, "global.npmrc"),
+      // npm 12+ 拒绝未知 npm_config_*（当前告警，未来报错），node-gyp 配置统一走 npm_package_config_node_gyp_*。
       npm_package_config_node_gyp_target: version,
       npm_package_config_node_gyp_arch: process.arch,
       npm_package_config_node_gyp_dist_url: "https://electronjs.org/headers",
       npm_package_config_node_gyp_devdir: path.join(this.nodeRoot, "cache/node-gyp"),
-      npm_config_runtime: "electron",
-      npm_config_target: version,
-      npm_config_arch: process.arch,
     };
   }
 
