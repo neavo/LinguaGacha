@@ -297,7 +297,7 @@ describe("ProjectWorkspace 双功能块与预过滤确认框", () => {
       [...quality.querySelectorAll("button:disabled .project-workspace__tool-label")].map(
         (label) => label.textContent,
       );
-    const prefilter_labels = ["跳过重复原文", "MTool 优化器"];
+    const prefilter_labels = ["MTool 优化器"];
 
     await act(async () =>
       runtime_activity.applySnapshot({
@@ -465,7 +465,7 @@ describe("ProjectWorkspace 双功能块与预过滤确认框", () => {
           },
         }),
       );
-      const title = "跳过重复原文";
+      const title = "MTool 优化器";
       const item = find_tool_item(container, title);
       const label = item.querySelector(".project-workspace__tool-label")!;
       const trigger = item.parentElement!; // 原生禁用按钮由外层承接悬停。

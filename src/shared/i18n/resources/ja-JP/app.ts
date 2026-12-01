@@ -106,11 +106,6 @@ export const ja_jp_app = {
       description:
         "MTool のテキスト翻訳で、<emphasis>翻訳時間と Token 消費を最大 40% 削減できます</emphasis>。\n既定で有効です。",
     },
-    skip_duplicate_source_text_enable: {
-      title: "重複する原文をスキップ",
-      description:
-        "プロジェクト全体でテキストが同じ項目は一度だけ翻訳し、<emphasis>訳文を再利用</emphasis>します。\n既定で有効です。",
-    },
   },
   close_confirm: {
     description: "アプリを終了しますか …?",

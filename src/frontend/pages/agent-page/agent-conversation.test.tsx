@@ -11,7 +11,6 @@ const project_state = vi.hoisted(() => ({
     source_language: "JA",
     target_language: "ZH",
     mtool_optimizer_enable: true,
-    skip_duplicate_source_text_enable: true,
   },
 }));
 import { AgentTimelineStore } from "@frontend/app/session/agent/agent-timeline-store";

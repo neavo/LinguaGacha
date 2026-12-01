@@ -3,7 +3,6 @@ import { project_knowledge_template, record_source_paths } from "./project-knowl
 import { GameDirectoryOperations } from "../file/shared/game/game-directory-operations";
 import { read_godot_pack_orders } from "../file/godot/source";
 import type { GamePrepareExecution } from "../file/shared/game/prepare-worker";
-import { coordinate_project_duplicate_statuses } from "../../shared/project/project-item-duplicates";
 import {
   assert_no_source_file_path_conflicts,
   collect_source_file_path_conflicts,
@@ -83,7 +82,7 @@ export class ProjectLifecycleService {
     );
   }
 
-  /** 迁移和重复条目协调完成后返回可安装的工程事实。 */
+  /** 迁移完成后返回可安装的工程快照。 */
   public async load_project(
     project_path: string,
     confirmed_target_app_version: unknown,
@@ -100,36 +99,8 @@ export class ProjectLifecycleService {
       for (const write of migration_writes) {
         write(writer);
       }
-      return this.coordinate_open_project_duplicates(
-        writer,
-        project_path,
-        new ProjectDataReader(writer).read_snapshot(project_path),
-      );
+      return new ProjectDataReader(writer).read_snapshot(project_path);
     });
-  }
-
-  /** 格式迁移可能改写原文。在同一打开事务内协调最终条目，再让缓存和会话消费。 */
-  private coordinate_open_project_duplicates(
-    writer: ProjectDatabaseAccess,
-    project_path: string,
-    snapshot: ProjectDataSnapshot,
-  ): ProjectDataSnapshot {
-    const { items } = snapshot;
-    const changes = coordinate_project_duplicate_statuses(
-      items,
-      snapshot.settings.skip_duplicate_source_text_enable,
-    );
-    if (changes.length === 0) return snapshot;
-    const statuses = new Map(changes.map(({ item_id, status }) => [item_id, status]));
-    const next_items = items.map((item) => {
-      const status = statuses.get(item.item_id);
-      return status === undefined ? item : { ...item, status };
-    });
-    const writes = next_items
-      .filter((item) => statuses.has(item.item_id))
-      .map((item) => ({ item_id: item.item_id, next: item }));
-    writer.patch_item_translation_fields(project_path, writes);
-    return { ...snapshot, items: next_items };
   }
 
   /** 先建立文件，再由组合根装配打开周期。 */

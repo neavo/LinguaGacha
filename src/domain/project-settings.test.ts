@@ -28,14 +28,12 @@ describe("项目设置", () => {
         mtool_optimizer_enable: false,
         prefilter_config: {
           mtool_optimizer_enable: true,
-          skip_duplicate_source_text_enable: false,
         },
       }),
     ).toEqual({
       source_language: "JA",
       target_language: "ZH",
       mtool_optimizer_enable: false,
-      skip_duplicate_source_text_enable: false,
     });
   });
 
@@ -50,7 +48,7 @@ describe("项目设置", () => {
     expect(() => parse_project_settings_patch({ target_language: "ALL" })).toThrow();
     expect(() => parse_project_settings_patch({ source_language: 1 })).toThrow();
     expect(() => parse_project_settings_patch({ app_language: "ZH" })).toThrow();
-    expect(() => parse_project_settings_patch({ skip_duplicate_source_text_enable: 0 })).toThrow();
+    expect(() => parse_project_settings_patch({ mtool_optimizer_enable: 0 })).toThrow();
   });
 
   it("执行快照组合应用设置与项目语言，应用设置不提供语言", () => {

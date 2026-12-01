@@ -24,7 +24,7 @@ type LegacyMarkdownItem = {
  * 历史 Markdown Item 按物理行保存，当前 reader/writer 采用 AST 块和格式片段。
  *
  * 生效场景：
- * 打开时识别旧 `MD`，验证连续行号后重建源译文块，迁移重复译文、聚合状态和强制过滤标记，并推进修订号。
+ * 打开时识别旧 `MD`，验证连续行号后重建源译文块，聚合状态并保留强制过滤标记，并推进修订号。
  * 提交时重读事务当前集合，只替换目标文件。完成后无旧 `MD`，再次打开为空写。
  *
  * 不处理范围：
@@ -72,7 +72,6 @@ export class MarkdownV2BlockMigration {
         (left, right) => left.row - right.row || left.id - right.id,
       );
       this.validate_rows(file_path, sorted_items);
-      this.resolve_duplicated_translations(sorted_items);
       replacements.set(file_path, this.build_file_replacement(sorted_items));
     }
     return replacements;
@@ -106,7 +105,7 @@ export class MarkdownV2BlockMigration {
       id,
       src: record["src"],
       dst: record["dst"],
-      resolved_dst: record["dst"],
+      resolved_dst: record["dst"] || record["src"],
       row,
       file_path,
       status,
@@ -121,24 +120,6 @@ export class MarkdownV2BlockMigration {
           file_path,
           `rows must be unique and contiguous from zero; expected ${index.toString()}, received ${item.row.toString()}`,
         );
-      }
-    }
-  }
-
-  /** DUPLICATED 行复用同文件首个已处理同源译文，空译文继续回退原文。 */
-  private resolve_duplicated_translations(items: LegacyMarkdownItem[]): void {
-    const processed_by_src = new Map<string, string>();
-    for (const item of items) {
-      if (item.status === "PROCESSED" && !processed_by_src.has(item.src)) {
-        processed_by_src.set(item.src, item.dst);
-      }
-    }
-    for (const item of items) {
-      if (item.status === "DUPLICATED") {
-        item.resolved_dst = processed_by_src.get(item.src) ?? "";
-      }
-      if (item.resolved_dst === "") {
-        item.resolved_dst = item.src;
       }
     }
   }
@@ -159,10 +140,7 @@ export class MarkdownV2BlockMigration {
           index === 0 ? item.resolved_dst.slice(unit.start_column) : item.resolved_dst,
         )
         .join("\n");
-      const has_translation = covered_items.some(
-        (item) =>
-          item.dst !== "" || (item.status === "DUPLICATED" && item.resolved_dst !== item.src),
-      );
+      const has_translation = covered_items.some((item) => item.dst !== "");
       const first_item = covered_items[0];
       return create_item({
         ...(first_item === undefined ? {} : { id: first_item.id }),

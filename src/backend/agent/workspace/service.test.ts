@@ -1642,7 +1642,6 @@ async function create_fixture(temp_dir: string, native_fs?: NativeFs) {
           ]),
         ),
         prompts: { translation: "翻译正文" },
-        duplicateFilterEnabled: false,
       },
     });
     const destroyed =

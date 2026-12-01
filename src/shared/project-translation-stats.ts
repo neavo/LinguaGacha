@@ -33,7 +33,6 @@ export function build_project_translation_stats(
       case "EXCLUDED":
       case "RULE_SKIPPED":
       case "LANGUAGE_SKIPPED":
-      case "DUPLICATED":
         skipped_count += 1;
         break;
     }

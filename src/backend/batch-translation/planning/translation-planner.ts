@@ -21,12 +21,7 @@ type TranslationTokenMetric = Readonly<{
 const MIN_INPUT_TOKEN_LIMIT = 16;
 const PLANNING_YIELD_EVERY_ITEMS = 1024; // 规划扫描分批让出事件循环，避免大项目启动阶段长时间无响应。
 
-const CONTEXT_SKIPPED_STATUSES = new Set([
-  "EXCLUDED",
-  "RULE_SKIPPED",
-  "LANGUAGE_SKIPPED",
-  "DUPLICATED",
-]);
+const CONTEXT_SKIPPED_STATUSES = new Set(["EXCLUDED", "RULE_SKIPPED", "LANGUAGE_SKIPPED"]);
 
 /**
  * TranslationPlanner 是后台任务初始规划器：它复用进程内 token 缓存，并把精确计数交给 planning worker。

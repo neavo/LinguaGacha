@@ -1,75 +1,9 @@
-import { plan_project_item_changes } from "../../shared/project/project-item-write-planner";
 import { describe, expect, it } from "vitest";
 
 import type { ProjectItemPublicRecord } from "../../domain/item";
 import { ItemCache } from "./item-cache";
 
 describe("ItemCache", () => {
-  it("局部范围与全量重复协调等价，跳过成员只在显式目标中读取", () => {
-    const cache = new ItemCache();
-    const items = [
-      create_item(1, { src: "同文", status: "NONE", name_src: "甲" }),
-      create_item(2, {
-        src: "同文",
-        status: "DUPLICATED",
-        name_src: "甲",
-      }),
-      create_item(3, { src: "同文", status: "NONE", name_src: "甲" }),
-      create_item(4, { src: "同文", status: "RULE_SKIPPED", name_src: "甲" }),
-      create_item(5, { src: "同文", status: "NONE", name_src: "丙" }),
-      create_item(6, {
-        src: "同文",
-        status: "NONE",
-        name_src: "甲",
-        file_path: "other.txt",
-      }),
-    ];
-    cache.replace(items);
-    expect(cache.readWriteScope([1])).toEqual([1, 2, 3]);
-    expect(cache.readWriteScope([4])).toEqual([1, 2, 3, 4]);
-    for (const enabled of [false, true])
-      for (const target of items) {
-        for (const status of ["NONE", "DUPLICATED", "PROCESSED", "EXCLUDED"] as const) {
-          const explicit_changes = [
-            { item_id: target.item_id, current: target, next: { ...target, status } },
-          ];
-          const scope = new Set(cache.readWriteScope([target.item_id]));
-          expect(
-            plan_project_item_changes({
-              items: items.filter((item) => scope.has(item.item_id)),
-              explicit_changes,
-              duplicate_filter_enabled: enabled,
-            }),
-          ).toEqual(
-            plan_project_item_changes({
-              items,
-              explicit_changes,
-              duplicate_filter_enabled: enabled,
-            }),
-          );
-        }
-      }
-  });
-
-  it("状态更新、新增、身份变化、删除与整表替换后范围仍然准确", () => {
-    const cache = new ItemCache();
-    const first = create_item(1, { src: "同文" });
-    cache.replace([first, create_item(2, { src: "同文", status: "RULE_SKIPPED" })]);
-    expect(cache.readWriteScope([1])).toEqual([1]);
-    const delta = (records: ProjectItemPublicRecord[]) =>
-      cache.applyChange({ mode: "delta", records: records });
-    delta([create_item(2, { src: "同文", status: "PROCESSED" })]);
-    expect(cache.readWriteScope([1])).toEqual([1, 2]);
-    delta([create_item(3, { src: "同文" })]);
-    expect(cache.readWriteScope([1])).toEqual([1, 2, 3]);
-    delta([create_item(2, { src: "异文" })]);
-    expect(cache.readWriteScope([1])).toEqual([1, 3]);
-    cache.replace(cache.readItems().filter((item) => item.item_id !== 3));
-    expect(cache.readWriteScope([1])).toEqual([1]);
-    cache.replace([first, create_item(4, { src: "同文" })]);
-    expect(cache.readWriteScope([1])).toEqual([1, 4]);
-  });
-
   it("按 item id 和插入顺序维护克隆后的条目索引", () => {
     const cache = new ItemCache();
 

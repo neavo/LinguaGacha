@@ -823,8 +823,7 @@ export class ProjectContentService {
       const settings = { ...current, ...patch };
       const prefilter_changed =
         settings.source_language !== current.source_language ||
-        settings.mtool_optimizer_enable !== current.mtool_optimizer_enable ||
-        settings.skip_duplicate_source_text_enable !== current.skip_duplicate_source_text_enable;
+        settings.mtool_optimizer_enable !== current.mtool_optimizer_enable;
       if (!prefilter_changed) {
         return settings.target_language === current.target_language
           ? { accepted: true, changes: [] }

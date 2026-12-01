@@ -1,8 +1,6 @@
 import { AGENT_DOCUMENT_MAX_BYTES } from "../../shared/agent";
 import { project_knowledge_fingerprint } from "./project-knowledge";
 import { adapt_project_change } from "./project-write-event-adapter";
-import { ItemCache } from "../cache/item-cache";
-import { ProjectDataReader } from "./project-data-reader";
 import { build_project_item_public_record, create_item, type Item } from "../../domain/item";
 import fs from "node:fs";
 import os from "node:os";
@@ -311,43 +309,18 @@ describe("ProjectWriteStore", () => {
     ]);
   });
 
-  it("缓存范围在相同修订下局部读取，落后时回退并包含被动重复变化", async () => {
-    const { database, project_path } = await create_store("scope");
+  it("翻译写入只读取目标条目", async () => {
+    const { database, project_path, store } = await create_store("scope");
     await seed_duplicate_items(database, project_path);
-    const items = new ItemCache();
-    items.replace(
-      (
-        await database.read(project_path, (access) => ({
-          item_records: new ProjectDataReader(access).read_items(project_path),
-        }))
-      ).item_records,
-    );
-    const all = vi.spyOn(database, "get_all_items");
+    const all = vi.spyOn(ProjectDatabaseAccess.prototype, "get_all_items");
     const partial = vi.spyOn(ProjectDatabaseAccess.prototype, "get_items_by_ids");
-    const store = new ProjectWriteStore(database, () => undefined, null, {
-      readItemWriteScope: (_project, ids) => ({ ids: items.readWriteScope(ids), revision: 0 }),
-    });
     const first = await store.apply_translation_item_patches({
       projectPath: project_path,
       items: [{ item_id: 1, patch: { status: "EXCLUDED" } }],
     });
-    expect(first).toEqual({ changed_item_ids: [1, 2], section_revisions: { items: 1 } });
+    expect(first.changed_item_ids).toEqual([1]);
     expect(all).not.toHaveBeenCalled();
-    expect(partial).toHaveBeenCalledWith(project_path, [1, 2]);
-    await database.transaction(project_path, async (writer) =>
-      writer.set_items(project_path, [
-        ...(await writer.get_all_items(project_path)),
-        create_item({ id: 3, src: "同文", status: "DUPLICATED", file_path: "demo.txt", row: 2 }),
-      ]),
-    );
-    const second = await store.apply_translation_item_patches({
-      projectPath: project_path,
-      items: [{ item_id: 2, patch: { status: "EXCLUDED" } }],
-    });
-    expect(second).toEqual({ changed_item_ids: [2, 3], section_revisions: { items: 2 } });
-    expect((await database.get_items_by_ids(project_path, [3]))[0]).toMatchObject({
-      status: "NONE",
-    });
+    expect(new Set(partial.mock.calls.flatMap(([, ids]) => ids))).toEqual(new Set([1]));
   });
 
   it("按 item_id 局部提交翻译 patch 并保留持久 item 事实", async () => {
@@ -476,7 +449,7 @@ describe("ProjectWriteStore", () => {
     });
   });
 
-  it("重翻重复项后同步收敛同文组并提交任务结果", async () => {
+  it("重翻只更新指定的同文条目", async () => {
     const { database, project_path, store, published_changes } =
       await create_store("retranslation-duplicate");
     await seed_duplicate_items(database, project_path);
@@ -491,22 +464,22 @@ describe("ProjectWriteStore", () => {
       ],
     });
 
-    expect(ack.changed_item_ids).toEqual([1, 2]);
+    expect(ack.changed_item_ids).toEqual([2]);
     expect(
       (await read_items(database, project_path)).map(({ id, status }) => ({
         id,
         status,
       })),
     ).toEqual([
-      { id: 1, status: "DUPLICATED" },
+      { id: 1, status: "NONE" },
       { id: 2, status: "PROCESSED" },
     ]);
     expect(published_changes.at(-1)).toMatchObject({
-      items: { mode: "delta", records: [{ item_id: 1 }, { item_id: 2 }] },
+      items: { mode: "delta", records: [{ item_id: 2 }] },
     });
   });
 
-  it("人工状态变化与同文组晋升使用同一事务和事件", async () => {
+  it("人工修改只发布指定条目的变化", async () => {
     const { database, project_path, store, published_changes } =
       await create_store("duplicate-coordination");
     await seed_duplicate_items(database, project_path);
@@ -533,7 +506,7 @@ describe("ProjectWriteStore", () => {
     ]);
     expect(published_changes.at(-1)).toMatchObject({
       updatedSections: ["items", "proofreading"],
-      items: { mode: "delta", records: [{ item_id: 1 }, { item_id: 2 }] },
+      items: { mode: "delta", records: [{ item_id: 1 }] },
     });
   });
 
@@ -966,7 +939,7 @@ describe("ProjectWriteStore", () => {
     });
   });
 
-  it("Agent 提交按事务内同文组事实返回全部实际 Item 变化", async () => {
+  it("Agent 提交只统计实际修改的条目", async () => {
     const { database, project_path, store, published_changes } = await create_store(
       "agent-duplicate-coordination",
     );
@@ -990,7 +963,7 @@ describe("ProjectWriteStore", () => {
       }),
     });
 
-    expect(ack.applied.items).toEqual({ updated: 2 });
+    expect(ack.applied.items).toEqual({ updated: 1 });
     expect(
       (await read_items(database, project_path)).map(({ id, status }) => ({ id, status })),
     ).toEqual([
@@ -998,7 +971,7 @@ describe("ProjectWriteStore", () => {
       { id: 2, status: "NONE" },
     ]);
     expect(published_changes.at(-1)).toMatchObject({
-      items: { mode: "delta", records: [{ item_id: 1 }, { item_id: 2 }] },
+      items: { mode: "delta", records: [{ item_id: 1 }] },
     });
   });
 
@@ -1220,7 +1193,6 @@ describe("ProjectWriteStore", () => {
     );
   }
 
-  /** 为各写入入口提供同一组代表与被动重复事实，只让测试覆盖自身差异。 */
   async function seed_duplicate_items(
     database: ProjectDatabase,
     project_path: string,
@@ -1243,15 +1215,12 @@ describe("ProjectWriteStore", () => {
             src: "同文",
             dst: "",
             name_dst: null,
-            status: "DUPLICATED",
+            status: "NONE",
             file_path: "demo.txt",
             row: 1,
           },
         ].map((item) => create_item(item)),
       ),
-    );
-    await database.transaction(project_path, (writer) =>
-      writer.set_meta(project_path, "skip_duplicate_source_text_enable", true),
     );
   }
 

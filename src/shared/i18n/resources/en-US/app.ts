@@ -105,11 +105,6 @@ export const en_us_app = {
       description:
         "For MTool text, <emphasis>cuts translation time and tokens by up to 40%</emphasis>.\nEnabled by default.",
     },
-    skip_duplicate_source_text_enable: {
-      title: "Skip duplicates",
-      description:
-        "Entries with identical text across the project share <emphasis>one translation</emphasis>.\nEnabled by default.",
-    },
   },
   close_confirm: {
     description: "Confirm exiting the app …?",

@@ -16,7 +16,7 @@ import type { ProjectDatabase } from "../database/database-operations";
 import type { LogWriter } from "../log/log-manager";
 import { AppSettingService } from "../app/app-setting-service";
 import { FileFormatService } from "./file-format-service";
-import { type Item, create_item } from "../../domain/item";
+import { create_item } from "../../domain/item";
 import { resolve_app_locale, type AppLanguage } from "../../domain/app-language";
 import { normalize_setting_snapshot, type SettingSnapshot } from "../../domain/setting";
 import {
@@ -26,7 +26,6 @@ import {
 import { create_text_resolver, format_i18n_message, type LocaleKey } from "../../shared/i18n";
 import { NativeFs, default_native_fs } from "../../native/native-fs";
 import type { GeneratedFilePaths } from "./file-format-types";
-import { build_project_item_duplicate_key } from "../../shared/project/project-item-duplicates";
 
 const FILE_GENERATION_LOG_SOURCE = "translation-generation"; // 各入口共用日志来源，便于按文件域筛选。
 
@@ -61,7 +60,7 @@ export class TranslationFileGenerationService {
   ) {}
 
   /**
-   * GUI 译文生成固定本次设置快照，读取项目条目并补齐重复译文。
+   * GUI 译文生成固定本次设置快照。
    */
   public async generate_files(request: unknown): Promise<TranslationFileGenerationResult> {
     return this.runtime_gate.run_project_write(() =>
@@ -228,12 +227,10 @@ export class TranslationFileGenerationService {
         public_details: { reason: "no_generatable_files", excluded_files },
       });
     if (assets.length === 0) throw new AppError("project.no_files");
-    // 重复译文填充只修改导出副本。
     const included = new Set(assets.map((asset) => asset.path));
     const items = (await this.database.get_all_items(project_path))
       .map((item) => create_item(item))
       .filter((item) => included.has(item.file_path));
-    this.fill_duplicated_translations(items);
     const { paths, writeback_path } = target;
     const writeback_files = assets
       .filter((asset) => requires_agent_generation(asset.file_type))
@@ -317,32 +314,6 @@ export class TranslationFileGenerationService {
       translated_path: path.join(output_directory, `${translated_base}${suffix}`),
       bilingual_path: path.join(output_directory, `${bilingual_base}${suffix}`),
     };
-  }
-
-  /**
-   * `DUPLICATED` 条目复用组内首个已完成译文。
-   */
-  private fill_duplicated_translations(items: Item[]): void {
-    const translations = new Map<string, Item>(); // 条目按数据库 ID 顺序读取，首个成果即组内最小 ID。
-    for (const item of items) {
-      if (item.status !== "PROCESSED") {
-        continue;
-      }
-      const key = build_project_item_duplicate_key(item);
-      if (!translations.has(key)) translations.set(key, item);
-    }
-    for (const item of items) {
-      if (item.status !== "DUPLICATED") {
-        continue;
-      }
-      const translation = translations.get(build_project_item_duplicate_key(item));
-      if (translation === undefined) {
-        continue;
-      }
-      item.dst = translation.dst;
-      item.name_dst = translation.name_dst;
-      item.status = "PROCESSED";
-    }
   }
 
   /**

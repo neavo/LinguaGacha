@@ -25,7 +25,6 @@ const mocks = vi.hoisted(() => ({
       source_language: "JA",
       target_language: "ZH",
       mtool_optimizer_enable: false,
-      skip_duplicate_source_text_enable: true,
     },
   } as ProjectSnapshot,
   runtime: { revision: 0, owner: null } as RuntimeActivitySnapshot,

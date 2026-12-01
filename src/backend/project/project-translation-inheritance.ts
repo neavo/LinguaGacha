@@ -27,12 +27,9 @@ type TextCandidate = { item: TranslationInheritanceItem; contested: boolean }; /
 // 上下文一致说明是同一句话，被规则或语言过滤的条目也接收旧版译文。
 const CONTEXT_INHERIT_STATUSES: ReadonlySet<ItemStatus> = new Set([
   "NONE",
-  "DUPLICATED",
   "RULE_SKIPPED",
   "LANGUAGE_SKIPPED",
 ]);
-// 仅原文相同的证据较弱，过滤结果与已完成译文都保持不变。
-const TEXT_INHERIT_STATUSES: ReadonlySet<ItemStatus> = new Set(["NONE", "DUPLICATED"]);
 const FILE_BOUNDARY = -1; // 编号从 0 开始，文件首尾不会与任何条目混淆。
 
 /**
@@ -75,7 +72,7 @@ export function inherit_completed_translations(
       CONTEXT_INHERIT_STATUSES.has(item.status) || (replacing && mode === "overwrite")
         ? context_candidates.get(context_key)?.item
         : undefined;
-    if (candidate === undefined && TEXT_INHERIT_STATUSES.has(item.status)) {
+    if (candidate === undefined && item.status === "NONE") {
       const text_candidate = text_candidates.get(source_id);
       candidate = text_candidate?.item;
       if (text_candidate?.contested) {

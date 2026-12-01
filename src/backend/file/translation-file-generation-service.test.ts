@@ -81,7 +81,7 @@ function create_database(
 }
 
 describe("TranslationFileGenerationService", () => {
-  it("图片交给 Agent 写回并沿用同组译文", async () => {
+  it("图片交给 Agent 按区域写回各自译文", async () => {
     const fixture = image_fixture(["completed", "duplicated"]);
     const cover = image_fixture(["cover"]);
     cover.book.pages[0]!.regions = [];
@@ -93,8 +93,8 @@ describe("TranslationFileGenerationService", () => {
         row,
         file_path: "book.image",
         file_type: "IMAGE",
-        status: row === 0 ? "PROCESSED" : "DUPLICATED",
-        dst: row === 0 ? "同组译文" : "",
+        status: "PROCESSED",
+        dst: row === 0 ? "第一处" : "第二处",
       }),
     );
     items.push(
@@ -140,10 +140,9 @@ describe("TranslationFileGenerationService", () => {
     ).toEqual([]);
     const snapshot = path.join(generated.writeback!.input_path, "book.image", "items.json");
     expect(JSON.parse(fs.readFileSync(snapshot, "utf8"))).toEqual([
-      { pageId: "completed", regionId: "text", output: "translated", text: "同组译文" },
-      { pageId: "duplicated", regionId: "text", output: "translated", text: "同组译文" },
+      { pageId: "completed", regionId: "text", output: "translated", text: "第一处" },
+      { pageId: "duplicated", regionId: "text", output: "translated", text: "第二处" },
     ]);
-    expect(items[1]!.status).toBe("DUPLICATED");
   });
   it("仅含写回资产时直接生成报告排除清单，且不创建目录", async () => {
     const project_path = path.join(temp_dir, "agent-only.lg");
@@ -610,7 +609,7 @@ describe("TranslationFileGenerationService", () => {
     }
   });
 
-  it.each(["译文", ""])("普通译文生成复用已完成正文 %j 并写出 TXT", async (dst) => {
+  it.each(["译文", ""])("TXT 写出已完成译文 %j 并保留未完成的同文行", async (dst) => {
     const project_path = path.join(temp_dir, "demo.lg");
     const database = create_database([
       {
@@ -626,7 +625,7 @@ describe("TranslationFileGenerationService", () => {
         id: 2,
         src: "原文",
         dst: "",
-        status: "DUPLICATED",
+        status: "NONE",
         file_type: "TXT",
         file_path: "script.txt",
         row: 1,
@@ -650,7 +649,7 @@ describe("TranslationFileGenerationService", () => {
       output_directory: temp_dir,
     });
     expect(fs.readFileSync(path.join(String(result.output_path), "script.txt"), "utf-8")).toBe(
-      `${dst}\n${dst}`,
+      `${dst}\n原文`,
     );
     expect(output_folder_opener).not.toHaveBeenCalled();
   });
@@ -712,7 +711,7 @@ describe("TranslationFileGenerationService", () => {
     );
   });
 
-  it("MESSAGEJSON 译文生成只在相同姓名间复用译文", async () => {
+  it("MESSAGEJSON 译文生成保留未完成条目的原名与原文", async () => {
     const project_path = path.join(temp_dir, "actors.lg");
     const database = create_database(
       [
@@ -733,7 +732,7 @@ describe("TranslationFileGenerationService", () => {
           dst: "",
           name_src: "アビゲイル",
           name_dst: null,
-          status: "DUPLICATED",
+          status: "NONE",
           file_type: "MESSAGEJSON",
           file_path: "actors.json",
           row: 1,
@@ -744,7 +743,7 @@ describe("TranslationFileGenerationService", () => {
           dst: "",
           name_src: "武藏",
           name_dst: null,
-          status: "DUPLICATED",
+          status: "NONE",
           file_type: "MESSAGEJSON",
           file_path: "actors.json",
           row: 2,
@@ -784,7 +783,7 @@ describe("TranslationFileGenerationService", () => {
       JSON.parse(fs.readFileSync(path.join(String(result.output_path), "actors.json"), "utf-8")),
     ).toEqual([
       { name: "阿比盖尔", message: "嗷呜……。" },
-      { name: "阿比盖尔", message: "嗷呜……。" },
+      { name: "アビゲイル", message: "あうぅ……。" },
       { name: "武藏", message: "あうぅ……。" },
     ]);
   });

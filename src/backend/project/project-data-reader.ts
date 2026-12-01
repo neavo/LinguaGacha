@@ -138,6 +138,7 @@ export class ProjectDataReader {
     project_path: string,
     item_ids: number[],
   ): ProjectItemPublicRecord[] {
+    if (item_ids.length === 0) return [];
     const value = this.database.get_items_by_ids(project_path, item_ids);
     return value.map((item) => this.normalize_item_record(item));
   }

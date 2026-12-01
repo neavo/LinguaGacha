@@ -15,7 +15,6 @@ import {
   BookA,
   BookOpenCheck,
   ChevronDown,
-  CopyMinus,
   FilePenLine,
   LayoutDashboard,
   LayoutGrid,
@@ -112,10 +111,7 @@ function get_workspace_tool_groups({
         { id: "project-knowledge", icon: NotebookText },
         { id: "custom-prompt", icon: FilePenLine },
       ],
-      settingItems: [
-        { field: "skip_duplicate_source_text_enable", icon: CopyMinus },
-        { field: "mtool_optimizer_enable", icon: Zap },
-      ],
+      settingItems: [{ field: "mtool_optimizer_enable", icon: Zap }],
     },
   ];
 }

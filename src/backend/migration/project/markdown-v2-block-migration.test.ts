@@ -87,7 +87,7 @@ describe("MarkdownV2BlockMigration", () => {
     expect(fixture.items().every((item) => item["file_type"] !== "MD")).toBe(true);
   });
 
-  it("聚合跳过、未处理和混合终态并解析重复译文", () => {
+  it("聚合跳过、未处理和混合终态", () => {
     const fixture = create_database([
       legacy_item(1, 0, "规则一", { status: "RULE_SKIPPED" }),
       legacy_item(2, 1, "规则二", { status: "RULE_SKIPPED" }),
@@ -106,7 +106,7 @@ describe("MarkdownV2BlockMigration", () => {
       legacy_item(15, 14, "", { status: "EXCLUDED" }),
       legacy_item(16, 15, "重复", { status: "PROCESSED", dst: "Repeated" }),
       legacy_item(17, 16, "", { status: "EXCLUDED" }),
-      legacy_item(18, 17, "重复", { status: "DUPLICATED" }),
+      legacy_item(18, 17, "重复", { status: "PROCESSED", dst: "Another" }),
     ]);
 
     for (const write of new MarkdownV2BlockMigration().build_writes("demo.lg", fixture.items())) {
@@ -123,7 +123,7 @@ describe("MarkdownV2BlockMigration", () => {
       "PROCESSED",
       "PROCESSED",
     ]);
-    expect(items.at(-1)).toEqual(expect.objectContaining({ dst: "Repeated", id: 18 }));
+    expect(items.at(-1)).toEqual(expect.objectContaining({ dst: "Another", id: 18 }));
   });
 
   it("原样保留重排链接和用户修改的 destination", () => {

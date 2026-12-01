@@ -769,16 +769,15 @@ export class AgentWorkspaceService {
           knowledge: parsed.batch.knowledge.length
             ? await this.options.database.read_knowledge(projectPath)
             : null,
-          items: parsed.batch.items.length > 0 ? this.options.cache.items.readItems() : [],
+          items: [...new Set(parsed.batch.items.map((item) => item.item_id))].flatMap(
+            (id) => this.options.cache.items.readItem(id) ?? [],
+          ),
           quality: Object.fromEntries(
             QUALITY_RULE_KINDS.map((kind) => [kind, quality[kind].entries]),
           ),
           prompts: parsed.batch.prompts.length
             ? project_workspace_prompts(this.options.cache.prompts.readBlock())
             : {},
-          duplicateFilterEnabled:
-            parsed.batch.items.length > 0 &&
-            this.options.cache.settings.readBlock().skip_duplicate_source_text_enable,
         };
         preview = resolve_agent_workspace_writes({ batch: parsed.batch, current });
         all_rejected = normalize_workspace_rejections(

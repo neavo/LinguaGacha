@@ -137,16 +137,6 @@ export class ProjectCache implements CacheReadPort {
     }
   }
 
-  /** 缓存范围携带修订，事务只在相同版本下采用候选 ID。 */
-  public readItemWriteScope(
-    project_path: string,
-    ids: readonly number[],
-  ): { ids: number[]; revision: number } | null {
-    this.recover_if_needed();
-    if (project_path !== this.projectPath || this.freshness !== "fresh") return null;
-    return { ids: this.items.readWriteScope(ids), revision: this.section_revisions.items ?? 0 };
-  }
-
   /**
    * 读取当前缓存掌握的 section revision。
    */

@@ -2,23 +2,18 @@ import { describe, expect, it } from "vitest";
 import { prepare_translation_targets } from "./translation-targets";
 
 describe("翻译目标准备", () => {
-  const items = [
-    "NONE",
-    "PROCESSED",
-    "EXCLUDED",
-    "DUPLICATED",
-    "RULE_SKIPPED",
-    "LANGUAGE_SKIPPED",
-  ].map((status, index) => ({
-    id: index + 1,
-    src: "原文",
-    dst: "原有译文",
-    status,
-    file_path: "chapter.txt",
-  }));
+  const items = ["NONE", "PROCESSED", "EXCLUDED", "RULE_SKIPPED", "LANGUAGE_SKIPPED"].map(
+    (status, index) => ({
+      id: index + 1,
+      src: "原文",
+      dst: "原有译文",
+      status,
+      file_path: "chapter.txt",
+    }),
+  );
 
   it("ID 与状态取交集并保留完整工程语境", () => {
-    const result = prepare_translation_targets(items, [2, 3, 4, 5, 6, 2], ["PROCESSED"]);
+    const result = prepare_translation_targets(items, [2, 3, 4, 5, 2], ["PROCESSED"]);
     expect([...result.target_ids]).toEqual([2]);
     expect(result.items).toHaveLength(items.length);
     expect(result.items[1]).toMatchObject({
@@ -37,8 +32,8 @@ describe("翻译目标准备", () => {
   });
 
   it("仅 ID 条件纳入所有状态，去重并保持来源顺序", () => {
-    const result = prepare_translation_targets(items, [6, 5, 4, 3, 2, 1, 3]);
-    expect([...result.target_ids]).toEqual([1, 2, 3, 4, 5, 6]);
+    const result = prepare_translation_targets(items, [5, 4, 3, 2, 1, 3]);
+    expect([...result.target_ids]).toEqual([1, 2, 3, 4, 5]);
     expect(result.items.every((item) => item.status === "NONE" && item.dst === "原有译文")).toBe(
       true,
     );

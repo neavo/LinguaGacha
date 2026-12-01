@@ -3,10 +3,7 @@ import { Database } from "node:sqlite";
 import { describe, expect, it } from "vitest";
 
 import { JsonTool } from "../../../shared/utils/json-tool";
-import {
-  normalize_item_public_contract_payload,
-  run_project_item_public_contract_migration,
-} from "./project-item-public-contract-migration";
+import { run_project_item_public_contract_migration } from "./project-item-public-contract-migration";
 
 describe("run_project_item_public_contract_migration", () => {
   it("补齐完整公开 DTO 依赖字段并保留格式私有字段", () => {
@@ -54,26 +51,9 @@ describe("run_project_item_public_contract_migration", () => {
         skip_internal_filter: false,
       },
     ]);
-  });
-
-  it("已满足公开契约的 payload 不产生写回", () => {
-    const item = {
-      src: "原文",
-      dst: "译文",
-      name_src: null,
-      name_dst: null,
-      extra_field: { keep: true },
-      tag: "",
-      row: 1,
-      file_type: "TXT",
-      file_path: "a.txt",
-      status: "PROCESSED",
-      skip_internal_filter: true,
-    };
-
-    expect(normalize_item_public_contract_payload(item)).toEqual({
-      data: item,
-      changed: false,
-    });
+    const changes = db.prepare("SELECT total_changes() AS count");
+    const before = changes.get();
+    run_project_item_public_contract_migration(db);
+    expect(changes.get()).toEqual(before);
   });
 });
