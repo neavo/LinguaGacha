@@ -9,7 +9,6 @@ export const ITEM_STATUSES = [
   "EXCLUDED",
   "RULE_SKIPPED",
   "LANGUAGE_SKIPPED",
-  "DUPLICATED",
 ] as const;
 
 /** GUI 与 Agent 提交人工状态。其余状态由工程写入或任务维护。 */

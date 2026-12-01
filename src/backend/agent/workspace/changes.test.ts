@@ -185,7 +185,7 @@ describe("Agent workspace change parser", () => {
       AGENT_WORKSPACE_CHANGE_PATHS.items.updates,
       [
         JSON.stringify({ item_id: 1, fp: "abcd", status: "NONE" }),
-        JSON.stringify({ item_id: 2, fp: "ghij", status: "DUPLICATED" }),
+        JSON.stringify({ item_id: 2, fp: "ghij", status: "RULE_SKIPPED" }),
       ].join("\n"),
     );
 

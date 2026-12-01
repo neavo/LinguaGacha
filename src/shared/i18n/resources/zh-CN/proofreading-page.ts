@@ -37,7 +37,6 @@ export const zh_cn_proofreading_page = {
     excluded: "已排除",
     rule_skipped: "规则跳过",
     non_target_source_language: "非目标语言",
-    duplicated: "重复文本",
   },
   warning: {
     foreign_char_residue: "外文残留",

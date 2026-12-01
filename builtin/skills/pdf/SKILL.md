@@ -48,7 +48,7 @@ const packed = await pdf.prepareAndPack('uploads/book.pdf', 'work/book.pdf.gener
 console.log(packed); // { output_path, pages, digest, ... }
 ```
 
-- 普通有内嵌文字且页内唯一的页直接保存提取文本。仅两类页会自动补系统标识（用于区分跨页空译稿，并防止后端按原文去重克隆译稿或替换继承冲突）：
+- 普通页直接保存提取文本，以下两类页另加页码标识，供更换底稿时区分同文页面及跨页空译稿：
   - 无内嵌文字页：`[PAGE N - NO TEXT]`（扫描页需补充参考原文时，结合原页图像或 OCR 替换正文，保持数组次序且避免与同文档其他页正文完全相同）
   - 同文档内正文完全重复的页：`[PAGE N - DUPLICATED PAGE]\n<提取文本>`
 - 封包后将 `packed.output_path` 交回 `project-operation` 识别与提交。

@@ -516,7 +516,7 @@ describe("ProofreadingService", () => {
     ]);
   });
 
-  it("清空并重置状态会恢复待翻译代表并协调重复项", async () => {
+  it("清空并重置状态让所选同文条目各自回到待翻译", async () => {
     const { database, service, lg_path, publisher } = await create_service();
     await database.transaction(lg_path, (writer) =>
       writer.set_items(lg_path, [
@@ -538,7 +538,7 @@ describe("ProofreadingService", () => {
 
     expect(await database.get_all_items(lg_path)).toEqual([
       create_project_item({ id: 1, dst: "", name_dst: null, status: "NONE" }),
-      create_project_item({ id: 2, status: "DUPLICATED" }),
+      create_project_item({ id: 2, status: "NONE" }),
     ]);
     expect(publisher.publish_project_change.mock.calls[0]?.[0]).toMatchObject({
       projectPath: lg_path,
@@ -617,7 +617,7 @@ describe("ProofreadingService", () => {
 
     await expect(
       service.apply_item_changes({
-        changes: [{ item_id: 1, status: "DUPLICATED" }],
+        changes: [{ item_id: 1, status: "RULE_SKIPPED" }],
         expected_section_revisions: { items: 1, proofreading: 1 },
       }),
     ).rejects.toThrow(expect.objectContaining({ code: "request.validation_failed" }));

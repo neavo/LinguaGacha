@@ -198,7 +198,6 @@ describe("BatchTranslationRunner", () => {
       "PROCESSED",
       "EXCLUDED",
       "RULE_SKIPPED",
-      "DUPLICATED",
       "LANGUAGE_SKIPPED",
       "PROCESSED",
     ] as const;
@@ -238,7 +237,7 @@ describe("BatchTranslationRunner", () => {
     const execute_unit = vi.fn<WorkUnitExecutor["execute_unit"]>(async (unit) =>
       create_translation_worker_result(
         unit.payload.items.map((item) =>
-          item.item_id === 7
+          item.item_id === 6
             ? { ...item, status: "PROCESSED" }
             : { ...item, status: "NONE", dst: "失败草稿", name_dst: "失败姓名" },
         ),
@@ -272,9 +271,9 @@ describe("BatchTranslationRunner", () => {
       expect(await handle.completion).toMatchObject({
         status: "done",
         progress: {
-          total: 7,
+          total: 6,
           succeeded: 1,
-          failed: 6,
+          failed: 5,
           input_tokens: execute_unit.mock.calls.length * tokens,
         },
       });
@@ -284,7 +283,7 @@ describe("BatchTranslationRunner", () => {
         expect.objectContaining({
           status: "running",
           translation: expect.objectContaining({ pending_item_ids: [] }),
-          progress: expect.objectContaining({ failed: 6, succeeded: 1 }),
+          progress: expect.objectContaining({ failed: 5, succeeded: 1 }),
         }),
       );
     } finally {

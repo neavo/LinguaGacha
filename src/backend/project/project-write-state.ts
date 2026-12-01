@@ -4,7 +4,6 @@ import type { ProjectPrefilterSettings } from "../../domain/project-settings";
 
 import { should_skip_by_language_prefilter } from "../../shared/prefilter/language-prefilter";
 import { read_item_translation_candidates } from "../../shared/prefilter/item-prefilter";
-import { coordinate_project_duplicate_statuses } from "../../shared/project/project-item-duplicates";
 
 export type ProjectWriteState = {
   files: Record<string, ProjectFileRecord>; // 按 `file_path` 索引的完整文件集合。
@@ -16,33 +15,17 @@ type ProjectPrefilterInput = ProjectPrefilterSettings & {
   source_language: string;
 };
 
-/**
- * 将已收窄的条目集合转成按身份索引的独立条目快照。
- */
-function copy_public_items(
-  items: Record<string, ProjectItemPublicRecord>,
-): Record<string, ProjectItemPublicRecord> {
-  const result: Record<string, ProjectItemPublicRecord> = {};
-  for (const item of Object.values(items)) {
-    result[String(item.item_id)] = { ...item };
-  }
-  return result;
-}
-
-/**
- * 预过滤核心只接收后端权威项目快照，输出完整可写的计算事实。
- */
+/** 在条目浅副本上预过滤，格式私有数据可共享，状态变化只属于本次计算。 */
 export function compute_project_prefilter_items(
   input: ProjectPrefilterInput,
 ): Record<string, ProjectItemPublicRecord> {
-  const item_index = copy_public_items(input.state.items);
-  const items = Object.values(item_index);
+  const items = Object.values(input.state.items).map((item) => ({ ...item }));
 
   const kvjson_items_by_path = new Map<string, ProjectItemPublicRecord[]>();
 
   for (const item of items) {
     const file_type = input.state.files[item.file_path]?.file_type;
-    if (item.status === "LANGUAGE_SKIPPED" || item.status === "DUPLICATED") {
+    if (item.status === "LANGUAGE_SKIPPED") {
       item.status = "NONE";
     }
     // KVJSON 的 RULE_SKIPPED 可能来自可切换的 MTool 优化，需按通用规则和当前开关重算。
@@ -101,14 +84,5 @@ export function compute_project_prefilter_items(
     }
   }
 
-  const duplicate_changes = coordinate_project_duplicate_statuses(
-    items,
-    input.skip_duplicate_source_text_enable,
-  );
-  for (const change of duplicate_changes) {
-    const item = item_index[String(change.item_id)];
-    if (item !== undefined) item.status = change.status;
-  }
-
-  return item_index;
+  return Object.fromEntries(items.map((item) => [item.item_id, item]));
 }

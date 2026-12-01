@@ -40,7 +40,7 @@ function build_migration_readme(is_trans: boolean, file_type: string): string {
 - 底稿成员：\`source.trans\`（原资产类型：\`${file_type}\`）。
 - 条目定位：\`items.json\` 按新行号顺序存储，\`trans_ref\` 对应 \`project.files[file_key].data[row_index]\`；\`trans_ref\` 为 \`null\` 时结合 \`tag\`、\`legacy_row\` 与底稿复核。
 - 列与标签：\`project.indexOriginal\` 与 \`project.indexTranslation\` 缺省为 \`0\`、\`1\`；历史 \`aqua\` 标签留在底稿中供核对。
-- 写回约束：对齐同一工程版本的 \`items/entries.jsonl\` 与 \`generateFiles()\` 写回输入，仅修改已完成行的目标列（含空译文与同文译文，\`DUPLICATED\` 仅在同文件、同原文、同原名组内存在已完成项时写回），保留未完成行及 \`tags\`、\`parameters\` 等旁路数据；交付时恢复 \`.trans\` 后缀。
+- 写回约束：对齐同一工程版本的 \`items/entries.jsonl\` 与 \`generateFiles()\` 写回输入，仅修改已完成行的目标列（含空译文与同文译文），保留未完成行及 \`tags\`、\`parameters\` 等旁路数据；交付时恢复 \`.trans\` 后缀。
 `;
   }
   const layout =
@@ -56,7 +56,7 @@ function build_migration_readme(is_trans: boolean, file_type: string): string {
 - 底稿成员：\`source.xlsx\`（原资产类型：\`${file_type}\`）。
 - 列布局：${layout}
 - 条目定位：\`items.json\` 按新行号顺序存储，\`sheet_row\` 为从 1 开始的工作表行号，\`legacy_file_type\` 记录原资产类型。
-- 写回约束：对齐同一工程版本的 \`items/entries.jsonl\` 与 \`generateFiles()\` 写回输入，仅修改已完成行的目标单元格（含空译文与同文译文，\`DUPLICATED\` 仅在同文件、同原文、同原名组内存在已完成项时写回），保留未完成行的原值与样式；以 \`=\` 开头的普通译文按文本写入；交付时恢复 \`.xlsx\` 后缀。
+- 写回约束：对齐同一工程版本的 \`items/entries.jsonl\` 与 \`generateFiles()\` 写回输入，仅修改已完成行的目标单元格（含空译文与同文译文），保留未完成行的原值与样式；以 \`=\` 开头的普通译文按文本写入；交付时恢复 \`.xlsx\` 后缀。
 `;
 }
 

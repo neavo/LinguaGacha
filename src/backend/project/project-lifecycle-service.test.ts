@@ -296,51 +296,6 @@ describe("ProjectLifecycleService", () => {
     }
   });
 
-  it.each([true, false])("打开项目在缓存热机前协调同文件重复状态，开关为 %s", async (enabled) => {
-    const project_path = path.join(create_temp_dir(), "duplicates.lg");
-    const database = new ProjectDatabase("1.0.0");
-    try {
-      await database.create_project(project_path, (database) => {
-        database.set_meta(project_path, "skip_duplicate_source_text_enable", enabled);
-        database.set_meta(project_path, "mtool_optimizer_enable", true);
-        database.set_items(project_path, [
-          create_item({ id: 1, src: "同文", file_path: "a.txt", row: 99, status: "DUPLICATED" }),
-          create_item({ id: 2, src: "同文", file_path: "a.txt", row: 0, status: "NONE" }),
-          create_item({
-            id: 3,
-            src: "已译",
-            file_path: "a.txt",
-            dst: "保留甲",
-            status: "PROCESSED",
-          }),
-          create_item({
-            id: 4,
-            src: "已译",
-            file_path: "a.txt",
-            dst: "保留乙",
-            status: "PROCESSED",
-          }),
-          create_item({ id: 5, src: "同文", file_path: "a.txt", status: "EXCLUDED" }),
-        ]);
-      });
-      const service = create_service({ database });
-      const snapshot = await service.load_project(project_path, undefined);
-      expect(snapshot.items.map((item) => item.status)).toEqual([
-        "NONE",
-        enabled ? "DUPLICATED" : "NONE",
-        "PROCESSED",
-        "PROCESSED",
-        "EXCLUDED",
-      ]);
-      const items = await database.get_all_items(project_path);
-      expect(items.slice(2, 4).map((item) => item.dst)).toEqual(["保留甲", "保留乙"]);
-      await service.load_project(project_path, undefined);
-      expect(await database.get_all_items(project_path)).toEqual(items);
-    } finally {
-      await database.close();
-    }
-  });
-
   it("打开工程以 meta 和旧预过滤记录为准，不改写设置或重跑语言预过滤", async () => {
     const project_path = write_file(path.join(create_temp_dir(), "existing.lg"));
     const database = create_database({
@@ -350,7 +305,6 @@ describe("ProjectLifecycleService", () => {
         prefilter_config: {
           source_language: "EN",
           mtool_optimizer_enable: true,
-          skip_duplicate_source_text_enable: false,
         },
       },
       asset_records: [{ path: "script.txt", sort_order: 0, file_type: "TXT" }],
@@ -360,7 +314,7 @@ describe("ProjectLifecycleService", () => {
     });
     const service = create_service({
       database,
-      config: { mtool_optimizer_enable: true, skip_duplicate_source_text_enable: true },
+      config: { mtool_optimizer_enable: true },
     });
 
     await expect(service.load_project(project_path, undefined)).resolves.toMatchObject({
@@ -368,7 +322,6 @@ describe("ProjectLifecycleService", () => {
         source_language: "EN",
         target_language: "DE",
         mtool_optimizer_enable: false,
-        skip_duplicate_source_text_enable: false,
       },
     });
     expect(database.upsert_meta_entries).not.toHaveBeenCalled();
@@ -439,7 +392,6 @@ describe("ProjectLifecycleService", () => {
       database,
       config: {
         mtool_optimizer_enable: false,
-        skip_duplicate_source_text_enable: false,
       },
     });
 
@@ -472,7 +424,6 @@ describe("ProjectLifecycleService", () => {
         source_language: "JA",
         target_language: "ZH",
         mtool_optimizer_enable: true,
-        skip_duplicate_source_text_enable: true,
       });
     } finally {
       await database.close();

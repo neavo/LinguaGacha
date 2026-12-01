@@ -188,7 +188,7 @@ describe("TranslationPlanner", () => {
         barrier: { file_path: "other.txt", status: "EXCLUDED" },
         expected: [2],
       },
-      ...["EXCLUDED", "RULE_SKIPPED", "LANGUAGE_SKIPPED", "DUPLICATED"].map((status) => ({
+      ...["EXCLUDED", "RULE_SKIPPED", "LANGUAGE_SKIPPED"].map((status) => ({
         name: status,
         barrier: { status, src: "" },
         expected: [2, 4],

@@ -48,10 +48,7 @@ export async function prepareAndPack(source, output) {
   return pack_document(bytes, document, path.basename(source), output);
 }
 
-/**
- * 普通唯一页直接保存原始提取文本；仅无内嵌文字或同文重复页补系统标识，
- * 用于区分跨页空译稿，并避免触发后端按原文去重克隆或替换继承冲突。
- */
+/** 页码使同文页面在更换底稿时仍能分别继承译稿。 */
 function source_message(page, text, duplicated) {
   if (!text) return `[PAGE ${page} - NO TEXT]`;
   return duplicated ? `[PAGE ${page} - DUPLICATED PAGE]\n${text}` : text;

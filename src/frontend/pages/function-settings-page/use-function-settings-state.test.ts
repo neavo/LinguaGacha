@@ -60,7 +60,6 @@ function create_settings_snapshot(overrides: Partial<SettingsSnapshot> = {}): Se
     app_language: "ZH",
     request_timeout: 300,
     mtool_optimizer_enable: false,
-    skip_duplicate_source_text_enable: true,
     ...overrides,
   });
 }

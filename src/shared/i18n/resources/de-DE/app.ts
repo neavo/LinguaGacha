@@ -109,11 +109,6 @@ export const de_de_app = {
       description:
         "Für MTool-Text <emphasis>reduziert dies die Übersetzungszeit und Token um bis zu 40%</emphasis>.\nStandardmäßig aktiviert.",
     },
-    skip_duplicate_source_text_enable: {
-      title: "Duplikate überspringen",
-      description:
-        "Einträge mit identischem Text im gesamten Projekt teilen <emphasis>eine Übersetzung</emphasis>.\nStandardmäßig aktiviert.",
-    },
   },
   close_confirm: {
     description: "Anwendung wirklich beenden …?",

@@ -1,115 +1,53 @@
-import type { ItemMigrationPayload } from "./item-migration";
 import type { Database } from "node:sqlite";
 
-import { normalize_item_status } from "../../../domain/item";
-import { JsonTool } from "../../../shared/utils/json-tool";
 import { read_json_integer } from "../../../domain/json";
-import { write_item_migration, normalize_migration_file_type } from "./item-migration";
+import {
+  is_legacy_item_status,
+  write_item_migration,
+  normalize_migration_file_type,
+} from "./item-migration";
 
 /**
  * 迁移背景：
- * 公开条目契约使用独立迁移，补齐已完成早期迁移的工程。
+ * 早期工程可能已经完成基础迁移，但仍缺少公开条目契约要求的字段，因此需要独立升级。
  *
  * 生效场景：
- * 本项在基础条目与 TRANS 迁移后执行。
+ * 在基础条目和 `TRANS` 迁移后补齐公开字段，将旧行号 `row_number` 统一为 `row`。
  *
  * 不处理范围：
- * 格式私有字段和未知字段保留原值。
+ * 保留格式私有数据和未知字段。姓名数组与 `DUPLICATED` 仍按当时的契约读取，由后续迁移转换。
  */
 export function run_project_item_public_contract_migration(db: Database): void {
-  write_item_migration(db, normalize_item_public_contract_payload);
+  write_item_migration(db, (item) => {
+    const fields = {
+      src: String(item["src"] ?? ""),
+      dst: String(item["dst"] ?? ""),
+      name_src: normalize_legacy_item_name(item["name_src"]),
+      name_dst: normalize_legacy_item_name(item["name_dst"]),
+      extra_field: item["extra_field"] === undefined ? "" : item["extra_field"],
+      tag: String(item["tag"] ?? ""),
+      row: read_json_integer(item["row"] ?? item["row_number"], 0),
+      file_type: normalize_migration_file_type(item["file_type"]),
+      file_path: String(item["file_path"] ?? ""),
+      status: is_legacy_item_status(item["status"]) ? item["status"] : "NONE",
+      skip_internal_filter: item["skip_internal_filter"] === true,
+    };
+    const changed =
+      "row_number" in item || Object.entries(fields).some(([key, value]) => item[key] !== value);
+    if (changed) {
+      delete item["row_number"];
+      Object.assign(item, fields);
+    }
+    return { data: item, changed };
+  });
 }
 
-/**
- * 补齐公开 DTO 固定字段并返回真实变化标记，格式私有字段保持原样。
- */
-export function normalize_item_public_contract_payload(item_data: ItemMigrationPayload): {
-  data: ItemMigrationPayload;
-  changed: boolean;
-} {
-  const normalized: ItemMigrationPayload = { ...item_data };
-  let changed = false;
-
-  const src = String(normalized["src"] ?? "");
-  changed = assign_contract_field(normalized, "src", src) || changed;
-  changed = assign_contract_field(normalized, "dst", String(normalized["dst"] ?? "")) || changed;
-  changed =
-    assign_contract_field(
-      normalized,
-      "name_src",
-      normalize_legacy_item_name(normalized["name_src"]),
-    ) || changed;
-  changed =
-    assign_contract_field(
-      normalized,
-      "name_dst",
-      normalize_legacy_item_name(normalized["name_dst"]),
-    ) || changed;
-  changed =
-    assign_contract_field(
-      normalized,
-      "extra_field",
-      normalized["extra_field"] === undefined ? "" : normalized["extra_field"],
-    ) || changed;
-  changed = assign_contract_field(normalized, "tag", String(normalized["tag"] ?? "")) || changed;
-  changed =
-    assign_contract_field(
-      normalized,
-      "row",
-      read_json_integer(normalized["row"] ?? normalized["row_number"], 0),
-    ) || changed;
-  if (normalized["row_number"] !== undefined) {
-    delete normalized["row_number"];
-    changed = true;
-  }
-
-  const file_type = normalize_migration_file_type(normalized["file_type"]);
-  changed = assign_contract_field(normalized, "file_type", file_type) || changed;
-  changed =
-    assign_contract_field(normalized, "file_path", String(normalized["file_path"] ?? "")) ||
-    changed;
-  changed =
-    assign_contract_field(normalized, "status", normalize_item_status(normalized["status"])) ||
-    changed;
-  changed =
-    assign_contract_field(
-      normalized,
-      "skip_internal_filter",
-      normalized["skip_internal_filter"] === true,
-    ) || changed;
-
-  return { data: normalized, changed };
-}
-
-/**
- * 只在字段真实变化时写回，减少旧工程打开期无意义更新。
- */
-function assign_contract_field(
-  item_data: ItemMigrationPayload,
-  key: string,
-  value: unknown,
-): boolean {
-  if (json_values_equal(item_data[key], value)) {
-    return false;
-  }
-  item_data[key] = value;
-  return true;
-}
-
-/**
- * JSON 字段按序列化值比较，保证字符串数组姓名等复合值不会被引用差异误判。
- */
-function json_values_equal(left: unknown, right: unknown): boolean {
-  if (left === undefined || right === undefined) {
-    return left === right;
-  }
-  return JsonTool.stringifyStrict(left) === JsonTool.stringifyStrict(right);
-}
-
-// 固定已发布迁移的历史解释，现行业务类型变化不能改写已发布升级步骤。
+/** 已发布契约允许姓名数组。保留有效数组的引用，使重复升级跳过写回。 */
 function normalize_legacy_item_name(value: unknown): string | string[] | null {
-  if (value === undefined || value === null) return null;
-  if (Array.isArray(value))
+  if (value == null) return null;
+  if (Array.isArray(value)) {
+    if (value.every((entry): entry is string => typeof entry === "string")) return value;
     return value.filter((entry): entry is string => typeof entry === "string");
-  return typeof value === "string" ? value : String(value);
+  }
+  return String(value);
 }

@@ -2,7 +2,6 @@ import {
   Ban,
   CircleCheck,
   CircleMinus,
-  CopyX,
   Eraser,
   Eye,
   ListChecks,
@@ -102,20 +101,8 @@ function resolve_status_icon(status: string): typeof CircleCheck | null {
   if (status === "RULE_SKIPPED") {
     return ListX;
   }
-  if (status === "DUPLICATED") {
-    return CopyX;
-  }
 
   return null;
-}
-
-/** 成功突出显示，其余状态使用中性图标色。 */
-function resolve_status_icon_tone(status: string): ProofreadingStatusIconTone {
-  if (status === "PROCESSED") {
-    return "success";
-  }
-
-  return "neutral";
 }
 
 // 正文负责单行展示，尾部按钮通过表格交互标记独立预览全文。
@@ -236,7 +223,7 @@ function ProofreadingStatusCell(props: {
     <div className="proofreading-page__status-icons">
       {StatusIcon && (
         <ProofreadingStatusIndicator
-          tone={resolve_status_icon_tone(props.status)}
+          tone={props.status === "PROCESSED" ? "success" : "neutral"}
           icon={<StatusIcon />}
         >
           <p>

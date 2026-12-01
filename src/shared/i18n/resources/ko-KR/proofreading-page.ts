@@ -39,7 +39,6 @@ export const ko_kr_proofreading_page = {
     excluded: "제외됨",
     rule_skipped: "규칙에 따라 건너뜀",
     non_target_source_language: "대상 외 언어",
-    duplicated: "중복 텍스트",
   },
   warning: {
     foreign_char_residue: "다른 언어 잔류",

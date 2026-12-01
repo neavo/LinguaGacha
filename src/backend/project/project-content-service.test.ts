@@ -546,7 +546,6 @@ describe("ProjectContentService", () => {
     const { database, service, lg_path } = await create_service();
     await database.transaction(lg_path, (writer) => {
       writer.set_meta(lg_path, "source_language", "JA");
-      writer.set_meta(lg_path, "skip_duplicate_source_text_enable", true);
       writer.add_asset(lg_path, "a.txt", Buffer.from("こんにちは"), "TXT");
       writer.set_items(lg_path, [
         create_persistent_item({
@@ -586,7 +585,7 @@ describe("ProjectContentService", () => {
     });
     const items = await database.get_all_items(lg_path);
     expect(items[0]).toEqual(before[0]);
-    expect(items.slice(1).map((item) => item["status"])).toEqual(["NONE", "DUPLICATED"]);
+    expect(items.slice(1).map((item) => item["status"])).toEqual(["NONE", "NONE"]);
     expect(
       items
         .slice(1)
@@ -1499,25 +1498,28 @@ describe("ProjectContentService", () => {
     const { database, service, lg_path } = await create_service();
     try {
       await database.transaction(lg_path, (writer) => {
-        writer.add_asset(lg_path, "a.txt", Buffer.from("原文"), "TXT");
+        writer.add_asset(lg_path, "a.json", Buffer.from("{}"), "KVJSON");
         writer.set_items(lg_path, [
-          create_persistent_item({ item_id: 1, row_number: 1 }),
-          create_persistent_item({ item_id: 2, row_number: 2 }),
+          create_persistent_item({
+            file_path: "a.json",
+            file_type: "KVJSON",
+            src: "こんにちは",
+            status: "RULE_SKIPPED",
+          }),
         ]);
       });
-      const patch = { skip_duplicate_source_text_enable: false, mtool_optimizer_enable: false };
+      const patch = { mtool_optimizer_enable: false };
       await service.update_project_settings(patch);
-      await service.update_project_settings({ skip_duplicate_source_text_enable: true });
       expect((await database.get_all_items(lg_path)).map((item) => item["status"])).toEqual([
         "NONE",
-        "DUPLICATED",
       ]);
       const before = await database.get_all_meta(lg_path);
-      expect(before).toMatchObject({ ...patch, skip_duplicate_source_text_enable: true });
+      expect(before).toMatchObject(patch);
       expect(before).not.toHaveProperty("prefilter_config");
-      await expect(
-        service.update_project_settings({ skip_duplicate_source_text_enable: true }),
-      ).resolves.toEqual({ accepted: true, changes: [] });
+      await expect(service.update_project_settings(patch)).resolves.toEqual({
+        accepted: true,
+        changes: [],
+      });
       expect(await database.get_all_meta(lg_path)).toEqual(before);
     } finally {
       await database.close();
@@ -2352,7 +2354,6 @@ describe("ProjectContentService", () => {
     const settings = {
       source_language: "ALL",
       mtool_optimizer_enable: true,
-      skip_duplicate_source_text_enable: false,
     };
     await database.transaction(lg_path, (writer) => writer.upsert_meta_entries(lg_path, settings));
     const cache = new ProjectCache({

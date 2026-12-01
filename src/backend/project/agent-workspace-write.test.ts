@@ -137,37 +137,6 @@ describe("Agent 工作区对象写入规则", () => {
     ]);
   });
 
-  it("Item 意图的预演包含同文组被动变化", () => {
-    const representative = create_item(1, { dst: "", status: "NONE" });
-    const duplicate = create_item(2, { dst: "", status: "DUPLICATED" });
-    const result = resolve_agent_workspace_writes({
-      batch: batch({
-        items: [
-          {
-            line: 1,
-            item_id: 1,
-            fp: item_fp(representative),
-            update: { status: "EXCLUDED" },
-          },
-        ],
-      }),
-      current: {
-        knowledge: null,
-        items: [representative, duplicate],
-        quality: {},
-        prompts: {},
-        duplicateFilterEnabled: true,
-      },
-    });
-
-    expect(result.applied.items).toEqual({ updated: 2 });
-    expect(result.itemChanges.map(({ item_id, next }) => [item_id, next.status])).toEqual([
-      [1, "EXCLUDED"],
-      [2, "NONE"],
-    ]);
-    expect(result.candidates.items).toHaveLength(1);
-  });
-
   it("prompt 异值更新冲突并保留原值", () => {
     const translation_fp = prompt_fp("translation", "旧翻译");
     const result = resolve(
@@ -418,14 +387,10 @@ describe("Agent 工作区对象写入规则", () => {
   });
 });
 
-/** 对象写入用例关闭重复过滤，避免自动传播改变本用例的写入范围。 */
-function resolve(
-  batch_value: AgentWorkspaceIntentBatch,
-  current: Omit<AgentWorkspaceCurrentFacts, "duplicateFilterEnabled">,
-) {
+function resolve(batch_value: AgentWorkspaceIntentBatch, current: AgentWorkspaceCurrentFacts) {
   return resolve_agent_workspace_writes({
     batch: batch_value,
-    current: { ...current, duplicateFilterEnabled: false },
+    current,
   });
 }
 

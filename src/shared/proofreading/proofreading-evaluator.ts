@@ -84,7 +84,6 @@ const PROOFREADING_SKIPPED_WARNING_STATUSES = new Set([
   "RULE_SKIPPED",
   "LANGUAGE_SKIPPED",
   "EXCLUDED",
-  "DUPLICATED",
 ]);
 
 type ProofreadingPreservedSegment = { line_index: number; value: string };

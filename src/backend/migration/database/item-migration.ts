@@ -21,6 +21,19 @@ const LEGACY_ITEM_FILE_TYPES = new Set<string>([
   "KVJSON",
   "MESSAGEJSON",
 ]);
+const LEGACY_ITEM_STATUSES = new Set<string>([
+  "NONE",
+  "PROCESSED",
+  "EXCLUDED",
+  "RULE_SKIPPED",
+  "LANGUAGE_SKIPPED",
+  "DUPLICATED",
+]); // 固定已发布值域，后续状态升级由独立迁移承担。
+
+export function is_legacy_item_status(value: unknown): boolean {
+  return typeof value === "string" && LEGACY_ITEM_STATUSES.has(value);
+}
+
 export type ItemMigrationPayload = Record<string, unknown>;
 
 /**
@@ -29,13 +42,20 @@ export type ItemMigrationPayload = Record<string, unknown>;
  */
 export function write_item_migration(
   db: Database,
-  normalize: (
-    item: ItemMigrationPayload,
-    id: number,
-  ) => { data: ItemMigrationPayload; changed: boolean },
+  normalize: (item: ItemMigrationPayload) => { data: ItemMigrationPayload; changed: boolean },
 ): void {
-  const rows = db.prepare("SELECT id, data FROM items ORDER BY id").iterate();
   const update = db.prepare("UPDATE items SET data = ? WHERE id = ?");
+  for (const { id, data } of read_migration_items(db)) {
+    const result = normalize(data);
+    if (result.changed) update.run(JsonTool.stringifyStrict(result.data), id);
+  }
+}
+
+/** 按主键顺序读取可迁移的条目，保留损坏的原始记录。 */
+export function* read_migration_items(
+  db: Database,
+): Generator<{ id: number; data: ItemMigrationPayload }> {
+  const rows = db.prepare("SELECT id, data FROM items ORDER BY id").iterate();
   for (const row of rows) {
     let parsed: unknown;
     try {
@@ -44,8 +64,7 @@ export function write_item_migration(
       continue; // 保留仍可恢复的原始内容。
     }
     if (!is_json_record(parsed)) continue;
-    const result = normalize(parsed, row_number(row, "id"));
-    if (result.changed) update.run(JsonTool.stringifyStrict(result.data), row_number(row, "id"));
+    yield { id: row_number(row, "id"), data: parsed };
   }
 }
 

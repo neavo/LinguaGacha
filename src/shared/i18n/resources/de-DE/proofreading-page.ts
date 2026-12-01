@@ -40,7 +40,6 @@ export const de_de_proofreading_page = {
     excluded: "Ausgeschlossen",
     rule_skipped: "Regel übersprungen",
     non_target_source_language: "Nicht-Zielsprache",
-    duplicated: "Doppelter Text",
   },
   warning: {
     foreign_char_residue: "Fremdsprachige Zeichen",

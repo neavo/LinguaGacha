@@ -12,7 +12,6 @@ export const PROOFREADING_STATUS_LABEL_KEY_BY_CODE = {
   EXCLUDED: "proofreading_page.status.excluded",
   RULE_SKIPPED: "proofreading_page.status.rule_skipped",
   LANGUAGE_SKIPPED: "proofreading_page.status.non_target_source_language",
-  DUPLICATED: "proofreading_page.status.duplicated",
 } as const satisfies Record<(typeof PROOFREADING_STATUS_ORDER)[number], LocaleKey>;
 
 /** 校对页与跨页面警告摘要复用同一组标签。 */

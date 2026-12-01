@@ -39,7 +39,6 @@ export const ja_jp_proofreading_page = {
     excluded: "除外済み",
     rule_skipped: "ルールによりスキップ",
     non_target_source_language: "対象外の言語",
-    duplicated: "重複テキスト",
   },
   warning: {
     foreign_char_residue: "他言語の残留",

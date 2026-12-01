@@ -615,7 +615,6 @@ export class BackendServices<Agent extends ProjectAgentLifecycle = ProjectAgentL
         this.publish_event(PROJECT_CHANGE_EVENT_TOPIC, event as unknown as JsonRecord);
         return event;
       },
-      cache,
     );
     const tasks = new BatchTaskRuntime(project_path, gate);
     const runner = new BatchTranslationRunner({

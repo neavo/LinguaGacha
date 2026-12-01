@@ -144,7 +144,6 @@ describe("AppSettingService", () => {
       check_hangeul_residue: false,
       check_similarity: false,
       mtool_optimizer_enable: false,
-      skip_duplicate_source_text_enable: false,
     });
 
     const result = await service.update_app_settings({
@@ -156,7 +155,6 @@ describe("AppSettingService", () => {
       check_hangeul_residue: true,
       check_similarity: true,
       mtool_optimizer_enable: true,
-      skip_duplicate_source_text_enable: true,
     });
     const saved = read_config(config_path);
 
@@ -174,10 +172,8 @@ describe("AppSettingService", () => {
       model_selection: { translation: "model-1", agent: "model-3" },
       models: [{ id: "model-1" }],
     });
-    for (const key of ["mtool_optimizer_enable", "skip_duplicate_source_text_enable"]) {
-      expect(result.settings).not.toHaveProperty(key);
-      expect(saved).not.toHaveProperty(key);
-    }
+    expect(result.settings).not.toHaveProperty("mtool_optimizer_enable");
+    expect(saved).not.toHaveProperty("mtool_optimizer_enable");
     expect(saved).not.toHaveProperty("check_kana_residue");
     expect(saved).not.toHaveProperty("check_hangeul_residue");
     expect(saved).not.toHaveProperty("check_similarity");

@@ -28,7 +28,6 @@ import {
   apply_project_item_manual_update,
   type ProjectItemManualUpdate,
 } from "../../shared/project/project-item-update";
-import { plan_project_item_changes } from "../../shared/project/project-item-write-planner";
 import type { ProjectItemWriteChange } from "./project-write-request";
 
 export type AgentWorkspaceRejectionReason =
@@ -106,7 +105,6 @@ export type AgentWorkspaceCurrentFacts = Readonly<{
   items: readonly ProjectItemPublicRecord[]; // 含目标条目及重复协调所需的同组成员。
   quality: Partial<Record<QualityRuleKind, readonly JsonRecord[]>>; // 本批涉及的质量规则
   prompts: Partial<Record<PromptKind, string | null>>; // 本批涉及的提示词覆盖
-  duplicateFilterEnabled: boolean; // 项目持久设置中的重复过滤口径
 }>;
 
 export type AgentWorkspaceQualitySummary = Readonly<{
@@ -223,16 +221,7 @@ export function resolve_agent_workspace_writes(args: {
   createQualityEntryId?: (entryIds: Set<string>) => string;
 }): AgentWorkspaceWriteResolution {
   const knowledge = resolve_knowledge(args.batch.knowledge, args.current.knowledge);
-  const current_items = args.current.items;
-  const item_result = resolve_items(args.batch.items, current_items);
-  const item_changes =
-    item_result.changes.length === 0
-      ? []
-      : plan_project_item_changes({
-          items: current_items,
-          explicit_changes: item_result.changes,
-          duplicate_filter_enabled: args.current.duplicateFilterEnabled,
-        });
+  const item_result = resolve_items(args.batch.items, args.current.items);
   const prompt_result = resolve_prompts(args.batch.prompts, args.current.prompts);
   const quality_results = QUALITY_RULE_KINDS.flatMap((kind) => {
     const intents = args.batch.quality[kind];
@@ -259,12 +248,14 @@ export function resolve_agent_workspace_writes(args: {
   const prompt_kinds = prompt_result.changes.map((change) => change.kind);
   return {
     knowledgeChange: knowledge.change,
-    itemChanges: item_changes,
+    itemChanges: item_result.changes,
     qualityChanges: quality_changes,
     promptChanges: prompt_result.changes,
     applied: {
       ...(knowledge.change === null ? {} : { knowledge: { updated: 1 } }),
-      ...(item_changes.length === 0 ? {} : { items: { updated: item_changes.length } }),
+      ...(item_result.changes.length === 0
+        ? {}
+        : { items: { updated: item_result.changes.length } }),
       ...(quality_changes.length === 0 ? {} : { quality: quality_summary }),
       ...(prompt_kinds.length === 0 ? {} : { prompts: { updated: prompt_kinds } }),
     },
