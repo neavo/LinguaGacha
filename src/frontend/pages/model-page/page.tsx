@@ -1,11 +1,10 @@
-import { FilterableOptionList } from "./components/filterable-option-list";
+import { FilterableOptionDialog } from "./dialogs/filterable-option-dialog";
 import {
   MODEL_PROVIDERS,
   get_provider_rule,
   get_model_group,
   type ModelProviderId,
 } from "@domain/model";
-import { AppPageDialog } from "@frontend/widgets/app-page-dialog";
 import { get_provider_display_name } from "@shared/model-page";
 import { useState, type JSX } from "react";
 import { AppContentState } from "@frontend/widgets/app-content-state";
@@ -169,21 +168,19 @@ function AddModelButton(props: {
         {t("app.action.add")}
       </AppButton>
       {open && (
-        <AppPageDialog open size="md" submitting={props.disabled} onClose={() => set_open(false)}>
-          <FilterableOptionList
-            options={MODEL_PROVIDERS.filter(
-              (provider) => get_model_group({ provider }) === "custom",
-            ).map((provider) => ({
-              id: provider,
-              label: get_provider_display_name(get_provider_rule(provider), t),
-            }))}
-            placeholder={t("model_page.dialog.selector.provider_search_placeholder")}
-            disabled={props.disabled}
-            onSelect={async (provider) => {
-              if (await props.onAdd(provider)) set_open(false);
-            }}
-          />
-        </AppPageDialog>
+        <FilterableOptionDialog
+          options={MODEL_PROVIDERS.filter(
+            (provider) => get_model_group({ provider }) === "custom",
+          ).map((provider) => ({
+            id: provider,
+            label: get_provider_display_name(get_provider_rule(provider), t),
+          }))}
+          submitting={props.disabled}
+          onClose={() => set_open(false)}
+          onConfirm={async (provider) => {
+            if (await props.onAdd(provider)) set_open(false);
+          }}
+        />
       )}
     </>
   );

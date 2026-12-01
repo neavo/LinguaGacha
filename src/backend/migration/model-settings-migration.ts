@@ -1,5 +1,5 @@
 import { create_provider_model } from "../model/model-defaults";
-import { resolve_model_endpoint } from "../../domain/model-endpoint";
+import { resolve_model_base_url } from "../../domain/model-endpoint";
 import type { JsonRecord } from "../../domain/json";
 import {
   Model,
@@ -26,7 +26,6 @@ const LEGACY_PROTOCOL: Readonly<Record<string, ModelProtocol>> = {
 };
 // 识别旧版未启用的模板时，必须使用当时随包发布的地址。
 const LEGACY_DEFAULT_URL: Readonly<Record<string, string>> = {
-  "preset-sakura": "http://127.0.0.1:8080",
   "preset-google": "https://generativelanguage.googleapis.com",
   "preset-openai": "https://api.openai.com/v1",
   "preset-deepseek": "https://api.deepseek.com",
@@ -60,9 +59,13 @@ function legacy_identity(record: JsonRecord): [ModelProviderId, ModelProtocol] {
   if (!is_model_provider(provider) || provider === "custom") {
     if (
       url?.origin === "https://api.mistral.ai" &&
-      (protocol === "openai-completions" || protocol === "openai-responses")
-    )
-      return ["mistral", protocol === "openai-completions" ? "mistral-conversations" : protocol];
+      (record["api_format"] === "OpenAI" || record["api_format"] === "OpenAIResponses")
+    ) {
+      // 比较完整根地址，让旧代理路径、凭据和查询参数原样保留。
+      const base_url = resolve_model_base_url(url.href, protocol);
+      if (base_url === url.origin || base_url === url.origin + "/v1")
+        return ["mistral", "mistral-conversations"];
+    }
     if (url?.origin === LEGACY_DEFAULT_URL["preset-deepseek"]) provider = "deepseek";
     else if (url?.hostname === "opencode.ai")
       provider = url.pathname.startsWith("/inference/go/") ? "opencode-go" : "opencode";
@@ -92,39 +95,28 @@ export function migrate_model_settings(
     }
     const [provider, protocol] = legacy_identity(record);
     const model = create_provider_model(provider, id, app_language, { ...record, protocol });
-    if (protocol === "mistral-conversations")
-      model.api_url = resolve_model_endpoint(
-        model.api_url,
-        protocol,
-        model.model_id,
-        provider,
-      ).base_url;
+    if (provider === "mistral") model.api_url = get_provider_rule(provider).urls[protocol]!;
     if (get_model_group(model) === "preset") {
       remap.set(id, provider);
-      return [
-        {
-          ...model,
-          id: provider,
-          api_url: get_provider_rule(provider).urls[protocol] ?? "",
-          api_key: "",
-        },
-      ];
+      model.id = provider;
+      if (provider !== "sakura") {
+        model.api_url = get_provider_rule(provider).urls[protocol] ?? "";
+        model.api_key = "";
+        return [model];
+      }
     }
-    const keys = [
-      ...new Set(
-        model.api_key
-          .split(/\r?\n/u)
-          .map((key) => key.trim())
-          .filter((key) => key && key !== "no_key_required"),
-      ),
-    ];
+    const keys = model.api_key
+      .split(/\r?\n/u)
+      .map((key) => key.trim())
+      .filter((key) => key && key !== "no_key_required");
+    if (provider === "sakura") return [{ ...model, api_key: keys[0] ?? "" }]; // 固定预设保留部署和首个有效密钥。
     const url = String(record["api_url"] ?? "")
       .trim()
       .replace(/\/+$/u, "");
     const default_url = LEGACY_DEFAULT_URL[id] ?? LEGACY_DEFAULT_URL[String(record["type"])];
     if (!keys.length && !selected.includes(id) && (!url || url === default_url)) return [];
     let suffix = 2;
-    return (keys.length ? keys : [""]).map((api_key, index) => {
+    return [...new Set(keys.length ? keys : [""])].map((api_key, index) => {
       if (!index) return { ...model, api_key };
       let name: string;
       do {

@@ -1,3 +1,5 @@
+import type { ModelThinkingLevel } from "./model";
+
 export const MODEL_PROTOCOLS = [
   "openai-completions",
   "openai-responses",
@@ -9,14 +11,11 @@ export const MODEL_PROTOCOLS = [
   "antigravity-acp",
 ] as const;
 export type ModelProtocol = (typeof MODEL_PROTOCOLS)[number];
-export const MODEL_GROUPS = ["preset", "custom"] as const;
-export type ModelGroup = (typeof MODEL_GROUPS)[number];
 
 export const ACP_MAX_CONCURRENCY = 4;
 export type ModelRequestPolicy = Readonly<{
   responses_audio_format?: "data_uri" | "audio_url";
   supports_reasoning_summary?: false;
-  strip_responses_include?: true;
 }>;
 export type ProviderRule = Readonly<{
   name: string;
@@ -31,6 +30,7 @@ export type ProviderRule = Readonly<{
   responses_policy?: ModelRequestPolicy;
   model_id: string;
   pi_provider: string | null;
+  default_thinking_level?: ModelThinkingLevel;
   default_protocol: ModelProtocol;
   urls: Readonly<Partial<Record<ModelProtocol, string>>>;
 }>;
@@ -48,21 +48,11 @@ const PROVIDERS = {
     max_concurrency: ACP_MAX_CONCURRENCY,
     threshold: { output_token_limit: 0, concurrency_limit: ACP_MAX_CONCURRENCY },
     name: "Antigravity",
+    default_thinking_level: "HIGH",
     model_id: "gemini-4-hydrogen",
     pi_provider: null,
     default_protocol: "antigravity-acp",
     urls: { "antigravity-acp": "" },
-  },
-  deepseek: {
-    name: "DeepSeek",
-    model_id: "deepseek-flash",
-    pi_provider: "deepseek",
-    default_protocol: "openai-responses",
-    urls: {
-      "openai-responses": "https://api.deepseek.com",
-      "openai-completions": "https://api.deepseek.com",
-      "anthropic-messages": "https://api.deepseek.com/anthropic",
-    },
   },
   openai: {
     name: "OpenAI",
@@ -73,13 +63,6 @@ const PROVIDERS = {
       "openai-responses": "https://api.openai.com/v1",
       "openai-completions": "https://api.openai.com/v1",
     },
-  },
-  anthropic: {
-    name: "Anthropic",
-    model_id: "claude-sonnet-5-5",
-    pi_provider: "anthropic",
-    default_protocol: "anthropic-messages",
-    urls: { "anthropic-messages": "https://api.anthropic.com" },
   },
   google: {
     name: "Google",
@@ -95,15 +78,56 @@ const PROVIDERS = {
     default_protocol: "google-vertex",
     urls: { "google-vertex": "https://aiplatform.googleapis.com/v1" },
   },
+  anthropic: {
+    name: "Anthropic",
+    model_id: "claude-sonnet-5-5",
+    pi_provider: "anthropic",
+    default_protocol: "anthropic-messages",
+    urls: { "anthropic-messages": "https://api.anthropic.com" },
+  },
+  xai: {
+    name: "xAI",
+    model_id: "grok-4.6",
+    pi_provider: "xai",
+    default_protocol: "openai-responses",
+    urls: {
+      "openai-responses": "https://api.x.ai/v1",
+      "openai-completions": "https://api.x.ai/v1",
+    },
+  },
   mistral: {
-    responses_policy: { supports_reasoning_summary: false, strip_responses_include: true },
     name: "Mistral",
     model_id: "mistral-large-latest",
     pi_provider: "mistral",
     default_protocol: "mistral-conversations",
+    urls: { "mistral-conversations": "https://api.mistral.ai" },
+  },
+  "minimax-cn": {
+    name: "MiniMax",
+    model_id: "MiniMax-M3",
+    pi_provider: "minimax-cn",
+    default_protocol: "anthropic-messages",
+    urls: { "anthropic-messages": "https://api.minimaxi.com/anthropic" },
+  },
+  deepseek: {
+    name: "DeepSeek",
+    model_id: "deepseek-flash",
+    pi_provider: "deepseek",
+    default_protocol: "openai-responses",
     urls: {
-      "mistral-conversations": "https://api.mistral.ai",
-      "openai-responses": "https://api.mistral.ai/v1",
+      "openai-responses": "https://api.deepseek.com",
+      "openai-completions": "https://api.deepseek.com",
+      "anthropic-messages": "https://api.deepseek.com/anthropic",
+    },
+  },
+  openrouter: {
+    name: "OpenRouter",
+    model_id: "openai/gpt-5.4",
+    pi_provider: "openrouter",
+    default_protocol: "openai-completions",
+    urls: {
+      "openai-completions": "https://openrouter.ai/api/v1",
+      "anthropic-messages": "https://openrouter.ai/api",
     },
   },
   "opencode-go": {
@@ -130,26 +154,6 @@ const PROVIDERS = {
       "google-generative-ai": "https://opencode.ai/inference/google/v1beta",
     },
   },
-  openrouter: {
-    name: "OpenRouter",
-    model_id: "openai/gpt-5.4",
-    pi_provider: "openrouter",
-    default_protocol: "openai-completions",
-    urls: {
-      "openai-completions": "https://openrouter.ai/api/v1",
-      "anthropic-messages": "https://openrouter.ai/api",
-    },
-  },
-  xai: {
-    name: "xAI",
-    model_id: "grok-4.6",
-    pi_provider: "xai",
-    default_protocol: "openai-responses",
-    urls: {
-      "openai-responses": "https://api.x.ai/v1",
-      "openai-completions": "https://api.x.ai/v1",
-    },
-  },
   zhipu: {
     name_key: "zhipu",
     catalog_provider: "zai-coding-cn",
@@ -158,21 +162,6 @@ const PROVIDERS = {
     pi_provider: null,
     default_protocol: "openai-completions",
     urls: { "openai-completions": "https://open.bigmodel.cn/api/paas/v4" },
-  },
-  "moonshotai-cn": {
-    name_key: "moonshot",
-    name: "Moonshot",
-    model_id: "kimi-k3",
-    pi_provider: "moonshotai-cn",
-    default_protocol: "openai-completions",
-    urls: { "openai-completions": "https://api.moonshot.cn/v1" },
-  },
-  "minimax-cn": {
-    name: "MiniMax",
-    model_id: "MiniMax-M3",
-    pi_provider: "minimax-cn",
-    default_protocol: "anthropic-messages",
-    urls: { "anthropic-messages": "https://api.minimaxi.com/anthropic" },
   },
   aliyun: {
     name_key: "aliyun",
@@ -185,6 +174,14 @@ const PROVIDERS = {
       "openai-completions": "https://dashscope.aliyuncs.com/compatible-mode/v1",
       "openai-responses": "https://dashscope.aliyuncs.com/compatible-mode/v1",
     },
+  },
+  "moonshotai-cn": {
+    name_key: "moonshot",
+    name: "Moonshot",
+    model_id: "kimi-k3",
+    pi_provider: "moonshotai-cn",
+    default_protocol: "openai-completions",
+    urls: { "openai-completions": "https://api.moonshot.cn/v1" },
   },
   volcengine: {
     name_key: "volcengine",
@@ -218,12 +215,22 @@ const PROVIDERS = {
       "anthropic-messages": "https://api.anthropic.com",
       "google-generative-ai": "https://generativelanguage.googleapis.com/v1beta",
       "google-vertex": "https://aiplatform.googleapis.com/v1",
-      sakura: "http://127.0.0.1:8080",
     },
   },
 } as const satisfies Record<string, ProviderRule>;
 export type ModelProviderId = keyof typeof PROVIDERS;
+
+/** 启动时按此顺序补齐固定预设。 */
+export const PRESET_PROVIDERS = [
+  "chatgpt",
+  "antigravity",
+  "sakura",
+] as const satisfies readonly ModelProviderId[];
+
+export const MODEL_GROUPS = ["preset", "custom"] as const;
+export type ModelGroup = (typeof MODEL_GROUPS)[number];
 export const MODEL_PROVIDERS = Object.keys(PROVIDERS) as ModelProviderId[];
+
 /** 磁盘记录和 API 输入只接受目录中声明的供应商。 */
 export function is_model_provider(value: unknown): value is ModelProviderId {
   return typeof value === "string" && Object.hasOwn(PROVIDERS, value);
@@ -245,9 +252,9 @@ export function get_model_access(model: Readonly<{ provider?: unknown }>) {
     ? model.provider
     : "api_key";
 }
-/** 固定账户由应用管理，密钥接入可由用户增删。 */
+/** 预设分组独立于模型的凭据来源。 */
 export function get_model_group(model: Readonly<{ provider?: unknown }>): ModelGroup {
-  return get_model_access(model) === "api_key" ? "custom" : "preset";
+  return PRESET_PROVIDERS.some((provider) => provider === model.provider) ? "preset" : "custom";
 }
 export const PROTOCOL_NAMES: Readonly<Record<ModelProtocol, string>> = {
   "openai-completions": "OpenAI Chat",

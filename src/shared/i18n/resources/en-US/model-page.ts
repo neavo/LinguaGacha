@@ -42,9 +42,7 @@ export const en_us_model_page = {
   },
   dialog: {
     selector: {
-      loading: "Loading model list …",
-      provider_search_placeholder: "Filter providers …",
-      search_placeholder: "Filter models …",
+      search_placeholder: "Filter …",
       empty: "No valid data …",
     },
   },

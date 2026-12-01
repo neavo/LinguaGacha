@@ -745,7 +745,7 @@ describe("Agent 模型注册", () => {
     const runtime = createModels();
     const resolved = register_agent_model(
       runtime,
-      build_config("sakura"),
+      build_config("sakura", { provider: "sakura" }),
       TEST_REQUEST_IDENTITY,
       catalog,
     );

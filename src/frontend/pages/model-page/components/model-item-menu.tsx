@@ -8,7 +8,7 @@ import {
   Trash2,
 } from "lucide-react";
 
-import { get_model_access } from "@domain/model";
+import { get_model_access, get_model_group } from "@domain/model";
 import { useI18n } from "@frontend/app/locale/locale-context";
 import type { ModelDialogState, ModelEntrySnapshot } from "@frontend/pages/model-page/types";
 import { ChatGPTAccountMenu } from "./chatgpt-account-menu";
@@ -34,7 +34,7 @@ type ModelItemMenuProps = {
 /** 菜单拥有操作可见性；运行忙碌时仍允许查看只读设置。 */
 export function ModelItemMenu(props: ModelItemMenuProps): JSX.Element {
   const { t } = useI18n();
-  const access = get_model_access(props.model);
+  const preset = get_model_group(props.model) === "preset";
   const model_actions = (
     <AppDropdownMenuGroup>
       <AppDropdownMenuItem onClick={() => props.on_open_settings("basic")}>
@@ -50,16 +50,7 @@ export function ModelItemMenu(props: ModelItemMenuProps): JSX.Element {
         {t("model_page.action.advanced_settings")}
       </AppDropdownMenuItem>
       <AppDropdownMenuSeparator />
-      {access === "api_key" ? (
-        <>
-          <AppDropdownMenuItem disabled={props.readonly} onClick={props.on_copy}>
-            <Copy />
-            {t("model_page.action.copy")}
-          </AppDropdownMenuItem>
-          <AppDropdownMenuSeparator />
-        </>
-      ) : null}
-      {access !== "api_key" ? (
+      {preset ? (
         <AppDropdownMenuItem
           variant="destructive"
           disabled={props.readonly}
@@ -69,21 +60,28 @@ export function ModelItemMenu(props: ModelItemMenuProps): JSX.Element {
           {t("model_page.action.reset")}
         </AppDropdownMenuItem>
       ) : (
-        <AppDropdownMenuItem
-          variant="destructive"
-          disabled={props.readonly}
-          onClick={props.on_delete}
-        >
-          <Trash2 />
-          {t("model_page.action.delete")}
-        </AppDropdownMenuItem>
+        <>
+          <AppDropdownMenuItem disabled={props.readonly} onClick={props.on_copy}>
+            <Copy />
+            {t("model_page.action.copy")}
+          </AppDropdownMenuItem>
+          <AppDropdownMenuSeparator />
+          <AppDropdownMenuItem
+            variant="destructive"
+            disabled={props.readonly}
+            onClick={props.on_delete}
+          >
+            <Trash2 />
+            {t("model_page.action.delete")}
+          </AppDropdownMenuItem>
+        </>
       )}
     </AppDropdownMenuGroup>
   );
 
   return (
     <AppDropdownMenuContent align="center">
-      {access === "chatgpt" ? (
+      {get_model_access(props.model) === "chatgpt" ? (
         <ChatGPTAccountMenu
           readonly={props.auth_disabled}
           on_logout={props.on_logout}

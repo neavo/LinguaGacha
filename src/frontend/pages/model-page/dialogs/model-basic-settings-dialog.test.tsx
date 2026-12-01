@@ -88,14 +88,17 @@ describe("ModelBasicSettingsDialog", () => {
     });
   }
 
-  it("单协议供应商显示协议与单行密钥，账户预设隐藏连接字段", async () => {
+  it("单协议供应商隐藏协议选择并显示单行密钥，账户预设隐藏连接字段", async () => {
     const on_patch = vi.fn(async () => true);
     await render_basic(
       on_patch,
       true,
       create_model_snapshot({ provider: "sakura", protocol: "sakura" }),
     );
-    expect(find_button("SakuraLLM")).toBeDefined();
+    expect(document.body.textContent).not.toContain("model_page.fields.protocol.title");
+    expect(
+      document.querySelector('input[placeholder="model_page.fields.api_url.placeholder"]'),
+    ).not.toBeNull();
     const key = 'input[placeholder="model_page.fields.api_key.placeholder"]';
     expect(document.querySelector(key)).not.toBeNull();
     await render_basic(

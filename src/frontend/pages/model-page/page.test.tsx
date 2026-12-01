@@ -3,7 +3,6 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { create_model_snapshot } from "@frontend/pages/model-page/model-test-fixture";
-import { INPUT_QUERY_DEBOUNCE_MS } from "@frontend/widgets/interactions/use-debounce";
 import { ModelPage } from "./page";
 
 const { push_toast_mock, use_model_page_state_mock } = vi.hoisted(() => ({
@@ -123,7 +122,7 @@ describe("ModelPage", () => {
     expect(container.querySelector(".model-page__category-card")).toBe(category);
   });
 
-  it("按显示名称筛选供应商，添加失败后可在原列表重试", async () => {
+  it("供应商仅在确认后创建，取消丢弃选择，失败可直接重试", async () => {
     const { state } = create_model_page_state();
     state.grouped_categories.push({
       ...state.grouped_categories[0]!,
@@ -139,22 +138,18 @@ describe("ModelPage", () => {
     const button = (label: string) =>
       [...document.querySelectorAll("button")].find((el) => el.textContent?.startsWith(label));
     await act(async () => button("app.action.add")!.click());
-    const input = document.querySelector<HTMLInputElement>('[role="dialog"] input')!;
-    await act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
-        input,
-        "CODE GO",
-      );
-      input.dispatchEvent(new Event("input", { bubbles: true }));
-    });
-    await act(
-      async () => new Promise<void>((resolve) => setTimeout(resolve, INPUT_QUERY_DEBOUNCE_MS)),
-    );
-    expect(button("OpenCode Zen")).toBeUndefined();
+    expect(button("app.action.confirm")!.disabled).toBe(true);
+    await act(async () => button("OpenCode Zen")!.click());
+    await act(async () => button("app.action.cancel")!.click());
+    expect(state.request_add_model).not.toHaveBeenCalled();
+    await act(async () => button("app.action.add")!.click());
+    expect(button("app.action.confirm")!.disabled).toBe(true);
     await act(async () => button("OpenCode Go")!.click());
-    expect(input.value).toBe("CODE GO");
-    await act(async () => button("OpenCode Go")!.click());
-    expect(state.request_add_model).toHaveBeenCalledWith("opencode-go");
+    expect(state.request_add_model).not.toHaveBeenCalled();
+    await act(async () => button("app.action.confirm")!.click());
+    expect(state.request_add_model).toHaveBeenCalledExactlyOnceWith("opencode-go");
+    await act(async () => button("app.action.confirm")!.click());
+    expect(state.request_add_model).toHaveBeenCalledTimes(2);
     expect(button("OpenCode Go")).toBeUndefined();
   });
   it("菜单动作提交所在条目的模型 ID", async () => {

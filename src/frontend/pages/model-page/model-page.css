@@ -289,7 +289,7 @@
   justify-content: flex-start;
 }
 
-.model-page__selector-item[data-selected="true"] {
+.model-page__selector-item[aria-pressed="true"] {
   border-color: color-mix(in srgb, var(--primary) 58%, var(--border));
   background: color-mix(in srgb, var(--primary) 18%, var(--popover));
 }

@@ -15,6 +15,7 @@ import type { LLMClientPort, LLMTextMessage, LLMRequestResult } from "../llm/llm
 import { read_model_request_snapshot } from "../llm/llm-request";
 import {
   MODEL_USAGES,
+  PRESET_PROVIDERS,
   get_model_group,
   is_model_provider,
   supports_protocol,
@@ -86,7 +87,7 @@ export class ModelService {
     const custom = models.filter((model) => get_model_group(model) === "custom");
     if (!custom.length)
       custom.push(create_provider_model("deepseek", crypto.randomUUID(), config["app_language"]));
-    const presets = (["chatgpt", "antigravity"] as const).map(
+    const presets = PRESET_PROVIDERS.map(
       (provider) =>
         models.find((model) => model.provider === provider && model.id === provider) ??
         create_provider_model(provider, provider, config["app_language"]),
@@ -655,7 +656,7 @@ export class ModelService {
         case "api_key":
         case "model_id":
           if (
-            ((key === "api_key" || key === "api_url") && get_model_group(model) === "preset") ||
+            ((key === "api_key" || key === "api_url") && get_model_access(model) !== "api_key") ||
             (key === "api_key" && /[\r\n]/u.test(String(value).trim()))
           )
             throw new AppErrors.AppError("request.validation_failed", {

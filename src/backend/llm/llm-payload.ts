@@ -76,7 +76,6 @@ export function apply_request_overrides(
   if (snapshot.protocol === "openai-responses") {
     if (request?.supports_reasoning_summary === false)
       remove_nested_fields(record, "reasoning", ["summary"]);
-    if (request?.strip_responses_include) delete record["include"]; // Mistral 回传明文 reasoning item，按原样随历史发送。
     // 应用档位先覆盖 SDK 自动值，用户自定义请求体仍拥有最终覆盖权。
     if (snapshot.speed_level === "DEFAULT") delete record["service_tier"];
     else record["service_tier"] = RESPONSE_SERVICE_TIERS[snapshot.speed_level];

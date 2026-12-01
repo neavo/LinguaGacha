@@ -64,7 +64,7 @@ describe("ModelItemMenu", () => {
     );
   }
 
-  it("支持的协议展示复制入口并提交操作", async () => {
+  it("自定义配置展示复制入口并提交操作", async () => {
     const props = await render_menu();
     await act(async () => {
       menu_item("model_page.action.copy")!.click();
@@ -89,19 +89,15 @@ describe("ModelItemMenu", () => {
     expect(props.on_logout).toHaveBeenCalledOnce();
   });
 
-  it("SakuraLLM 支持复制", async () => {
-    await render_menu({ model: create_model_snapshot({ protocol: "sakura" }) });
-    expect(menu_item("model_page.action.copy")).toBeDefined();
-  });
-
   it.each([true, false])("忙碌时禁用写操作并允许查看设置：can_reset=%s", async (can_reset) => {
     const props = await render_menu({
       readonly: true,
-      model: create_model_snapshot({ provider: can_reset ? "antigravity" : "custom" }),
+      model: create_model_snapshot(can_reset ? { provider: "sakura", protocol: "sakura" } : {}),
     });
     const copy = menu_item("model_page.action.copy")!;
     const write = menu_item(can_reset ? "model_page.action.reset" : "model_page.action.delete")!;
-    if (copy) expect(copy.getAttribute("aria-disabled")).toBe("true");
+    if (can_reset) expect(copy).toBeUndefined();
+    else expect(copy.getAttribute("aria-disabled")).toBe("true");
     expect(write.getAttribute("aria-disabled")).toBe("true");
     expect(
       menu_item(can_reset ? "model_page.action.delete" : "model_page.action.reset"),

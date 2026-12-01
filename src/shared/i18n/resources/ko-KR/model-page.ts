@@ -39,9 +39,7 @@ export const ko_kr_model_page = {
   },
   dialog: {
     selector: {
-      loading: "모델 목록 가져오는 중 …",
-      provider_search_placeholder: "공급자 필터링 …",
-      search_placeholder: "모델 필터링 …",
+      search_placeholder: "필터링 …",
       empty: "유효한 데이터가 없습니다 …",
     },
   },

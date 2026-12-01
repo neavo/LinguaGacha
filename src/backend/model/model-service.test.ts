@@ -294,32 +294,38 @@ describe("ModelService 配置管理", () => {
     expect(second.config).toEqual(first.config);
   });
 
-  it("首次加载补齐两个预设和 DeepSeek，Sakura 副本可独立排序与删除", async () => {
+  it("Sakura 固定预设保留连接设置，重置后仍供同一用途使用", async () => {
     const { service } = await create_model_service([]);
     const initial = service.get_snapshot().snapshot.models;
-    expect(initial.map((model) => model.provider)).toEqual(["chatgpt", "antigravity", "deepseek"]);
-    const last = initial[2]!;
-    expect(() => service.delete_model({ model_id: last.id })).toThrow();
-    const source = service.add_model({ provider: "sakura" }).snapshot.models.at(-1)!;
-    const copy = service.copy_model({ model_id: source.id });
-    expect(copy.snapshot.models.at(-1)).toMatchObject({ provider: "sakura", protocol: "sakura" });
-    const order = [copy.copied_model_id, last.id, source.id];
+    const deepseek = initial.find((model) => model.provider === "deepseek")!;
+    expect(() => service.delete_model({ model_id: deepseek.id })).toThrow();
+    expect(() => service.add_model({ provider: "sakura" })).toThrow();
+    expect(() => service.copy_model({ model_id: "sakura" })).toThrow();
+    expect(() => service.delete_model({ model_id: "sakura" })).toThrow();
+
+    service.select_model({ target: "translation", model_id: "sakura" });
+    const connection = { api_url: "http://sakura.lan:8080", api_key: "local-key" };
+    service.update_model({ model_id: "sakura", patch: connection });
+    service.initialize_settings();
     expect(
-      service
-        .reorder_model({ ordered_model_ids: order })
-        .snapshot.models.slice(2)
-        .map((model) => model.id),
-    ).toEqual(order);
-    service.delete_model({ model_id: last.id });
-    expect(
-      service.get_snapshot().snapshot.models.some((model) => model.provider === "deepseek"),
-    ).toBe(false);
-    expect(() => service.copy_model({ model_id: "chatgpt" })).toThrow();
+      service.get_snapshot().snapshot.models.filter((model) => model.provider === "sakura"),
+    ).toMatchObject([{ id: "sakura", ...connection }]);
+    const reset = service.reset_preset_model({ model_id: "sakura" });
+    expect(reset.snapshot.models.find((model) => model.id === "sakura")).toMatchObject({
+      api_url: "http://127.0.0.1:8080",
+      api_key: "no_key_required",
+    });
+    expect(service.get_selection_snapshot().model_selection.translation).toBe("sakura");
+    const custom = service.add_model({ provider: "custom" }).snapshot.models.at(-1)!;
+    expect(() =>
+      service.update_model({ model_id: custom.id, patch: { protocol: "sakura" } }),
+    ).toThrow();
   });
   it("显示名称独立于远端模型标识，副本可供不同任务选择", async () => {
     const { service, app_setting_service } = await create_model_service([]);
     app_setting_service.save_setting({ ...app_setting_service.read_setting(), app_language: "EN" });
     const added = service.add_model({ provider: "custom" }).snapshot.models.at(-1)!;
+    expect(added.api_key).toBe("no_key_required");
     service.update_model({ model_id: added.id, patch: { name: "日译中" } });
     service.update_model({ model_id: added.id, patch: { model_id: "shared-model" } });
     const { copied_model_id } = service.copy_model({ model_id: added.id });
@@ -339,17 +345,30 @@ describe("ModelService 配置管理", () => {
       model_id: "shared-model",
     });
   });
-  it("重置固定预设恢复入口名称并保留配置身份", async () => {
+  it("重置固定预设恢复名称和供应商默认推理等级，并保留配置身份", async () => {
     const { service } = await create_model_service([]);
-    service.update_model({ model_id: "chatgpt", patch: { name: "临时名称" } });
-    const { models } = service.reset_preset_model({ model_id: "chatgpt" }).snapshot;
-    expect(models.find((model) => model.id === "chatgpt")?.name).toBe("ChatGPT");
+    const initial = service
+      .get_snapshot()
+      .snapshot.models.find((model) => model.id === "antigravity")!;
+    service.update_model({
+      model_id: "antigravity",
+      patch: { name: "临时名称", thinking: { level: "LOW" } },
+    });
+    const { models } = service.reset_preset_model({ model_id: "antigravity" }).snapshot;
+    expect(models.find((model) => model.id === "antigravity")).toMatchObject({
+      name: initial.name,
+      thinking: initial.thinking,
+    });
   });
   it("切换协议跟随默认地址、保留自定义地址并重置不支持的速度等级", async () => {
     const { service } = await create_model_service([]);
-    const model_id = service.get_snapshot().snapshot.models[2]!.id;
+    const model_id = service
+      .get_snapshot()
+      .snapshot.models.find((model) => model.provider === "deepseek")!.id;
     const patch = (patch: JsonRecord) =>
-      service.update_model({ model_id, patch }).snapshot.models[2]!;
+      service
+        .update_model({ model_id, patch })
+        .snapshot.models.find((model) => model.id === model_id)!;
     expect(patch({ request: { speed_level: "FAST" } }).request.speed_level).toBe("FAST");
     expect(patch({ protocol: "anthropic-messages" })).toMatchObject({
       api_url: "https://api.deepseek.com/anthropic",
@@ -363,7 +382,7 @@ describe("ModelService 配置管理", () => {
   it("未知供应商不能新增模型", async () => {
     const { service } = await create_model_service([]);
 
-    expect(() => service.add_model({ provider: "chatgpt" })).toThrow(
+    expect(() => service.add_model({ provider: "unknown" })).toThrow(
       expect.objectContaining({ code: "request.validation_failed" }),
     );
   });

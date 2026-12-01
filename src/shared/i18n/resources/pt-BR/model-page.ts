@@ -42,9 +42,7 @@ export const pt_br_model_page = {
   },
   dialog: {
     selector: {
-      loading: "Carregando lista de modelos …",
-      provider_search_placeholder: "Filtrar provedores …",
-      search_placeholder: "Filtrar modelos …",
+      search_placeholder: "Filtrar …",
       empty: "Sem dados válidos …",
     },
   },

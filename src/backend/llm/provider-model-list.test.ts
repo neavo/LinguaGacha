@@ -51,6 +51,7 @@ describe("provider-model-list", () => {
       await expect(
         list_available_models(
           {
+            provider: protocol === "sakura" ? "sakura" : "custom",
             protocol,
             api_key: "key-a",
             request: {

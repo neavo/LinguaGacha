@@ -54,6 +54,25 @@ it("迁移选中的账户、独立密钥及免密代理，刷新保留已有身�
   expect(result.selection).toMatchObject({ agent: "chatgpt", agent_media: "vertex" });
   expect(migrate_model_settings(result.models, result.selection, id, "EN")).toEqual(result);
 });
+
+it.each([
+  ["/v1/responses", "mistral", "mistral-conversations", "https://api.mistral.ai"],
+  [
+    "/proxy/v1/responses",
+    "custom",
+    "openai-responses",
+    "https://api.mistral.ai/proxy/v1/responses",
+  ],
+])("按旧 Responses 端点 %s 迁移供应商、协议和地址", (path, provider, protocol, api_url) => {
+  const record = {
+    id: "active",
+    api_format: "OpenAIResponses",
+    api_url: "https://api.mistral.ai" + path,
+  };
+  const result = migrate_model_settings([record], { translation: record.id }, () => "new", "EN");
+  expect(result.models).toMatchObject([{ id: record.id, provider, protocol, api_url }]);
+});
+
 it("保留被子用途选中的无密钥旧模板", () => {
   const previous = {
     id: "active",
@@ -68,4 +87,27 @@ it("保留被子用途选中的无密钥旧模板", () => {
     "EN",
   );
   expect(result.models).toMatchObject([{ id: "active", provider: "custom" }]);
+});
+
+it.each([
+  ["no_key_required", ""],
+  ["no_key_required\r\nfirst\nfirst\nsecond", "first"],
+])("升级 Sakura 预设时保留部署和用途，仅使用首个有效密钥", (old_key, key) => {
+  const settings = {
+    name: "局域网翻译",
+    api_url: "http://sakura.lan:8181",
+    model_id: "sakura-local",
+    threshold: { input_token_limit: 256 },
+  };
+  const previous = { ...settings, id: "preset-sakura", api_format: "SakuraLLM", api_key: old_key };
+  const result = migrate_model_settings(
+    [previous],
+    { translation: previous.id },
+    () => "new",
+    "ZH",
+  );
+  expect(result.models).toMatchObject([
+    { ...settings, id: "sakura", provider: "sakura", protocol: "sakura", api_key: key },
+  ]);
+  expect(result.selection.translation).toBe("sakura");
 });

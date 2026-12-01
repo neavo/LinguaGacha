@@ -47,46 +47,31 @@ const TEST_USER_AGENT = "LinguaGacha/Test";
 const TEST_REQUEST_IDENTITY = { user_agent: TEST_USER_AGENT, session_id: "test-session" };
 
 describe("pi-ai 请求适配", () => {
-  it.each(["openai-completions", "openai-responses"] as const)(
-    "%s 官方 Mistral 从目录读取档位并发送对应协议字段",
-    async (protocol) => {
-      const chat = protocol === "openai-completions";
-      for (const [level, effort] of [
-        ["DEFAULT", undefined],
-        ["OFF", "none"],
-        ["MAX", "max"],
-      ] as const) {
-        const request = resolve_request({
-          provider: "mistral",
-          protocol: chat ? "mistral-conversations" : protocol,
-          api_url: "https://api.mistral.ai/v1",
-          model_id: "deepseek-v4-1-flash-1017",
-          thinking: { level },
-          threshold: { output_token_limit: 0 },
-          generation: { top_p: 0.8, top_p_custom_enable: true },
-        });
-        const fetch = vi.fn<typeof globalThis.fetch>(async () =>
-          Response.json({}, { status: 400 }),
-        );
-        await request
-          .stream(request.model, request.context, { ...request.options, fetch })
-          .result();
-        const sent = new Request(...fetch.mock.calls[0]!);
-        const payload = await sent.json();
-        if (chat) {
-          expect(payload.reasoning_effort).toBe(effort);
-          if (level === "DEFAULT") {
-            expect(payload).toHaveProperty("top_p", 0.8);
-            expect(payload).not.toHaveProperty("max_tokens");
-            expect(payload).not.toHaveProperty("stream_options");
-          }
-        } else {
-          expect(payload.reasoning).toEqual(effort === undefined ? undefined : { effort });
-          expect(payload).not.toHaveProperty("include");
-        }
-      }
-    },
-  );
+  it.each([
+    ["DEFAULT", undefined],
+    ["OFF", "none"],
+    ["MAX", "max"],
+  ] as const)("官方 Mistral 按 %s 档位发送原生请求字段", async (level, effort) => {
+    const request = resolve_request({
+      provider: "mistral",
+      protocol: "mistral-conversations",
+      api_url: "https://api.mistral.ai/v1",
+      model_id: "deepseek-v4-1-flash-1017",
+      thinking: { level },
+      threshold: { output_token_limit: 0 },
+      generation: { top_p: 0.8, top_p_custom_enable: true },
+    });
+    const fetch = vi.fn<typeof globalThis.fetch>(async () => Response.json({}, { status: 400 }));
+    await request.stream(request.model, request.context, { ...request.options, fetch }).result();
+    const sent = new Request(...fetch.mock.calls[0]!);
+    const payload = await sent.json();
+    expect(payload.reasoning_effort).toBe(effort);
+    if (level === "DEFAULT") {
+      expect(payload).toHaveProperty("top_p", 0.8);
+      expect(payload).not.toHaveProperty("max_tokens");
+      expect(payload).not.toHaveProperty("stream_options");
+    }
+  });
 
   it.each([
     "gemini-2.5-flash",
@@ -357,7 +342,6 @@ describe("pi-ai 请求适配", () => {
   it.each([
     ["openai-completions", "openai-compatible", "openai-completions"],
     ["openai-responses", "openai", "openai-responses"],
-    ["sakura", "openai-compatible", "openai-completions"],
     ["anthropic-messages", "anthropic", "anthropic-messages"],
     ["google-generative-ai", "google", "google-generative-ai"],
   ] as const)("把 %s 映射到 %s/%s", (protocol, provider, api) => {
@@ -494,6 +478,7 @@ describe("pi-ai 请求适配", () => {
 
   it("Sakura 复用 OpenAI wire payload 且不注入模型族 thinking", async () => {
     const request = resolve_request({
+      provider: "sakura",
       protocol: "sakura",
       model_id: "gpt-5-mini",
       generation: { top_p_custom_enable: true, top_p: 0.8 },
@@ -506,7 +491,10 @@ describe("pi-ai 请求适配", () => {
     });
     const payload = await capture_payload(request);
 
-    expect(request.model.provider).toBe("openai-compatible");
+    expect(request.model).toMatchObject({
+      provider: "openai-compatible",
+      api: "openai-completions",
+    });
     expect(payload).toMatchObject({ top_p: 0.8, custom_flag: true });
     expect(payload).not.toHaveProperty("reasoning_effort");
     expect(payload).not.toHaveProperty("thinking");

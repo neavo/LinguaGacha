@@ -37,9 +37,7 @@ export const zh_cn_model_page = {
   },
   dialog: {
     selector: {
-      loading: "正在获取模型列表 …",
-      provider_search_placeholder: "筛选供应商 …",
-      search_placeholder: "筛选模型 …",
+      search_placeholder: "筛选 …",
       empty: "没有有效数据 …",
     },
   },

@@ -39,9 +39,7 @@ export const ja_jp_model_page = {
   },
   dialog: {
     selector: {
-      loading: "モデル一覧を取得中 …",
-      provider_search_placeholder: "プロバイダーを絞り込む …",
-      search_placeholder: "モデルを絞り込む …",
+      search_placeholder: "絞り込み …",
       empty: "有効なデータがありません …",
     },
   },

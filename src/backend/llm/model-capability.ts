@@ -159,18 +159,9 @@ export function resolve_model_capability(
   const native = matches.find(
     (entry) => entry.provider === catalog_provider && entry.api === api_order[0],
   );
-  // Mistral 在 Conversations 目录公布共用的思考档位，协议专属 compat 仍按目标协议筛选。
-  const mistral_chat =
-    model.provider === "mistral" && model.protocol === "openai-responses"
-      ? matches.find(
-          (entry) => entry.provider === "mistral" && entry.api === "mistral-conversations",
-        )
-      : undefined;
   const selection = native
     ? { model: native, exact: native.id.toLowerCase() === model_id.toLowerCase() }
-    : mistral_chat
-      ? { model: mistral_chat, exact: false }
-      : select_pi_thinking_template(model.protocol, endpoint, matches, api_order);
+    : select_pi_thinking_template(model.protocol, endpoint, matches, api_order);
   const pi_template = selection?.model;
   const app_override = match_model_id(model_id, MODEL_OVERRIDES_BY_ID);
   const protocol_override = app_override?.protocols[model.protocol];

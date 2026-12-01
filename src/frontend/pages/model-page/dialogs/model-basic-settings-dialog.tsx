@@ -88,6 +88,9 @@ export function ModelBasicSettingsDialog(props: ModelBasicSettingsDialogProps): 
   }
 
   const model = props.model;
+  const protocols = MODEL_PROTOCOLS.filter((protocol) =>
+    supports_protocol(model.provider, protocol),
+  );
   const request_url = build_model_request_url(
     model.api_url,
     model.protocol,
@@ -144,39 +147,39 @@ export function ModelBasicSettingsDialog(props: ModelBasicSettingsDialogProps): 
             }
           />
 
+          {protocols.length > 1 ? (
+            <SettingCardRow
+              variant="group"
+              action_width="content"
+              title={t("model_page.fields.protocol.title")}
+              description={t("model_page.fields.protocol.description")}
+              action={
+                <Select
+                  value={model.protocol}
+                  disabled={props.readonly}
+                  onValueChange={(value) => {
+                    if (supports_protocol(model.provider, value))
+                      void props.onPatch({ protocol: value });
+                  }}
+                >
+                  <SelectTrigger className="model-page__field model-page__field--md">
+                    <SelectValue>{PROTOCOL_NAMES[model.protocol]}</SelectValue>
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectGroup>
+                      {protocols.map((protocol) => (
+                        <SelectItem key={protocol} value={protocol}>
+                          {PROTOCOL_NAMES[protocol]}
+                        </SelectItem>
+                      ))}
+                    </SelectGroup>
+                  </SelectContent>
+                </Select>
+              }
+            />
+          ) : null}
           {get_model_access(model) === "api_key" ? (
             <>
-              <SettingCardRow
-                variant="group"
-                action_width="content"
-                title={t("model_page.fields.protocol.title")}
-                description={t("model_page.fields.protocol.description")}
-                action={
-                  <Select
-                    value={model.protocol}
-                    disabled={props.readonly}
-                    onValueChange={(value) => {
-                      if (supports_protocol(model.provider, value))
-                        void props.onPatch({ protocol: value });
-                    }}
-                  >
-                    <SelectTrigger className="model-page__field model-page__field--md">
-                      <SelectValue>{PROTOCOL_NAMES[model.protocol]}</SelectValue>
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectGroup>
-                        {MODEL_PROTOCOLS.filter((protocol) =>
-                          supports_protocol(model.provider, protocol),
-                        ).map((protocol) => (
-                          <SelectItem key={protocol} value={protocol}>
-                            {PROTOCOL_NAMES[protocol]}
-                          </SelectItem>
-                        ))}
-                      </SelectGroup>
-                    </SelectContent>
-                  </Select>
-                }
-              />
               <SettingCardRow
                 variant="group"
                 action_width="content"
