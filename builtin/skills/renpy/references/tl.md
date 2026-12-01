@@ -1,104 +1,97 @@
-# Ren’Py 独立 `tl` 语言包导出与接线指南
+本文提供 Ren’Py 独立 `tl` 语言包模式在「写回与验证」和「交付说明」阶段的专项方法，配合主技能 `SKILL.md` 使用。
 
-本指南用于 `generateFiles({ renpy: { mode: "tl" } })` 的完整流程：基线导出、语义接线、冲突与跳过复核、产物验收、交付与持续修补。
+# 写回与验证
 
-**目标**：在不修改原版游戏文件的前提下，优先以原生、轻量、可验证的路径覆盖高杠杆玩家可见译文，保持补丁清晰、隔离且可按实机反馈持续修补。
+独立 `tl` 语言包不修改原版游戏文件。后端先生成标准对白与字符串表基线，再由你基于原稿按实际显示路径补全绕过标准表的动态文本。
 
-# 1. 生成基线与读取报告
+## 生成基线与报告
 
-1. 调用 `generateFiles({ renpy: { mode: "tl" } })`（用户要求保留原字体时追加 `font: "none"`），取得返回的 `renpy_tl_reports`。
-   - 原稿文件清单占用目标语言目录，或已分析脚本已定义同名语言时，后端会拒绝生成。
-2. 后端在暂存目录 `<output_dir>/game/` 生成明文 UTF-8 基线：
-   - 标准对白块：`game/tl/<language>/<原脚本镜像>.rpy`（`.rpym` 保留为 `.rpym.rpy`）。
-   - 字符串表：`game/tl/<language>/zz_lg_strings.rpy`，包含全部标准 `menu`、`display`、`paragraph`、`string`、`common`、`renpy.say` 译文，并将全部已译静态 `code`（`write_mode: "text"`）预置入表（标准来源同键优先于 `code`）。
-   - 启动引导：`game/zz_lg_language.rpy`（仅首次启动设置 `_preferences.language`）。
-   - 字体资源：启用默认字体时附带 `game/tl/<language>/fonts/` 与 `game/tl/<language>/zz_lg_font.rpy`。
-3. 逐资产读取 `report_path` 指向的工作区报告 `renpy_tl_report.json`（不进入交付目录）：
+1. 调用 `generateFiles({ renpy: { mode: "tl" } })`（保留原字体时传 `font: "none"`），读取返回的 `renpy_tl_reports`。
+   - 原版游戏已占用 `game/tl/<language>/` 或原稿已定义同名语言时，后端拒绝生成。
+2. 后端在暂存目录 `<output_dir>/<资产目录>/game/` 生成明文 UTF-8 基线：
+   - 对白翻译块：`game/tl/<language>/<原脚本镜像>.rpy`（`.rpym` 写作 `.rpym.rpy`）。
+   - 字符串表：`game/tl/<language>/zz_lg_strings.rpy`，包含全部标准字符串译文，并将已译静态 `code`（`write_mode: "text"`）预置入表（同键以标准来源优先）。
+   - 启动引导：`game/zz_lg_language.rpy`，首次启动设置 `_preferences.language` 并清空写死的 `config.language`。
+   - 字体资源：启用默认字体时生成 `game/tl/<language>/fonts/` 与 `game/tl/<language>/zz_lg_font.rpy`（机制见 `SKILL.md`「字体」）。
+3. 读取 `report_path` 指向的工作区报告 `renpy_tl_report.json`（该文件不进入交付目录）：
 
-|字段|含义|用途|
+|字段|内容|用途|
 |---|---|---|
-|`engine_version`、`python_major`|引擎版本与 Python 代际|判断 `!ti` 可用性（`6.99` 不支持 `!i`）及 Py2/Py3 语法兼容|
-|`stats`|基线对白块、字符串总数、已并入 `code` 条数、冲突、待接线与跳过统计|评估整体规模与缺口分布|
-|`wiring_groups`|按 `(kind, pattern)` 聚合、按频次降序的接线地图，含 `in_strings`、代表 `samples` 与涉及 `files`|确定高杠杆接线入口|
-|`conflicts`|同键多译清单（含标准来源与静态 `code` 之间的跨来源异译），记录保底选中的 `selected` 及全部候选|复核共用译文是否合理|
-|`skipped_say`|无法自动生成翻译块的对白（`missing_identifier` / `unrenderable_block`）|核实是否改走字符串表或保留原文|
-|`source_items`|已译动态 `f-string` 源码片段明细（`in_strings: false`）|筛选玩家可见文本做定点处理|
+|`engine_version`、`python_major`|引擎版本与 Python 代际|判断 `!i`、`renpy.translate_string` 及 Python 2 语法边界|
+|`stats`|对白块、字符串、已并入 `code`、冲突、待接线与跳过统计|评估基线规模与缺口分布|
+|`wiring_groups`|按 `(kind, pattern)` 聚合、按频次降序的接线分组，含 `in_strings`、`samples` 与 `files`|按频次确定要追踪的显示入口|
+|`conflicts`|同键多译清单，含保底写入基线的 `selected` 与全部候选|按影响复核高风险歧义|
+|`skipped_say`|无法生成翻译块的对白（`missing_identifier` / `unrenderable_block`）|核实是否改走字符串表或保留原文|
+|`source_items`|已译动态 `f-string` 源码条目明细（`in_strings: false`）|筛选玩家可见文本做定点处理|
 
-解读 `wiring_groups` 时注意两类不可直通信号：
+解读 `wiring_groups` 与定位原稿：
 
-- `kind` 为 `display_bypassed`（如 `%` 格式化、`add_history`），以及 `pattern` 带 `(%)`（消费前先做 `%` 格式化）或 `(+)`（参与 `+` 等二元拼接，仅为完整显示文本的片段）的分组，运行时都不会原样命中标准字符串表，**不得判为直通**。
-- 定位原稿上下文时，按条目的 `file` 与 `line`（原始行号）在 `sources/<file_path>/<file>.reference.json` 中以 `source_line` 对齐，再按其 `line` 读取对应 `.reference.rpy`。
+- `kind` 为 `display_bypassed`，或 `pattern` 带 `(%)`（先 `%` 格式化）、`(+)`（参与 `+` 等拼接）的分组，运行时不会原样命中标准字符串表，**不得判为直通**。
+- 定位原稿时，按条目的 `file` 与 `line`（原始行号）在 `sources/<file_path>/<file>.reference.json` 中匹配 `source_line`，再按其 `line` 读取对应 `.reference.rpy`。
 
-# 2. 按优先级完成语义接线
+## 按显示路径接线
 
-按 `wiring_groups` 频次从高到低逐组追踪显示消费代码，以最原生、最轻量的手法接通译文。
+以**一条显示路径**（`原文值 → 加工或存储 → 玩家看到的位置`）为工作单位，从 `wiring_groups` 高频组挑代表样本追到显示消费端，再决定手法：
 
-> **复用原则**：静态 `code` 与 `display_bypassed` 的译文已经以明文 UTF-8 预置在 `zz_lg_strings.rpy`（`in_strings: true`）。接线时直接调用 `renpy.translate_string()` 或使用插值标志 `!t` / `!ti`，**不要把大批译文抄写成 Python 字典，也不要在补丁里堆砌上百条硬编码模板匹配表**。
+- 不同分组汇入同一显示出口且传入值形态一致时，合并处理一次；同一函数分别接受原样文本与先 `%`/`+` 加工的文本时，分开判断。
+- 静态 `code` 与 `display_bypassed` 译文已预置在 `zz_lg_strings.rpy`（`in_strings: true`），优先通过外层插值或查表复用，不将大批译文另写为字典。
+- 无可靠共用出口的低频动态文本，或内部报错、日志、路径类 `source_items`，保留原文并记录位置，不硬写脆弱补丁。
 
-|优先级|手法|引擎支持|适用场景与做法|
+按以下优先级选择最轻量的手法，并在选定手法的同时完成对应确认：
+
+|优先级|手法|适用条件|做法与确认依据|
 |---|---|---|---|
-|1|核实原样直通|`6.99 ~ 8.6`|从调用点一路追到显示端，确认参数未经 `%`、`+` 等加工即送入 `text`、`textbutton` 或 `Tooltip`，且显示端未设 `substitute False`（例如 `tt.Action("…")` 经 `text tt.value` 显示）。满足全部条件时由 `zz_lg_strings.rpy` 自动生效，无需补丁代码|
-|2|外层译文加 `[var!t]` 或 `[var!ti]`|`!t`：`6.99 ~ 8.6`；`!ti`：`7.x ~ 8.x`（`6.99` 不支持 `!i`）|变量或对象属性赋值后经 `[var]` 插值进入对白、菜单或界面文本（如 `$ custom1 = "…"`、`pagename`、`[Char.full_name]`、短信 `[T.message!i]`）。直接在**暂存目录**对应 `.rpy` 译文中改为 `[var!t]`；若译文内含嵌套插值且引擎为 `7.x+`，改为 `[var!ti]`。不修改 `.lg` 数据库，避免污染文本保护|
-|3|`translate <language> python:` 原生钩子|`6.99 ~ 8.6`|全局配置与只读静态数据表（如 `config.name`、`config.window_title`、成就标题表 `cheevo_dict`）。在 `translate <language> python:` 中仅更新显示字段，随语言切换自动生效|
-|4|薄函数包装与定点 `screen` 覆写|`6.99 ~ 8.6`（视游戏代码而定）|绕过字符串表的自定义显示函数（如 `s_notify`、`receive_text`、`send_text`）、`substitute False` 的历史记录入口（`ADVCharacter.add_history`）、提前 `%` 格式化的共用通知入口、界面 `+` 拼接，以及确认面向玩家的可见 `source_items`（如可见 `tooltip = f"…"`；内部报错、日志与路径类 `f-string` 直接跳过）。在 `init 999 python:` 中包装共用出口，仅在目标语言下对显示参数查表；少量高频固定前缀 `%` 模板可先整串查表，未命中再拆解前缀并查表拼接；必要时做最小范围的 `screen` 覆写|
+|1|原样直通|从调用点到显示端未经 `%`、`+` 等加工，且显示控件未设 `substitute False`|由 `zz_lg_strings.rpy` 自动生效，无需补丁。抽取 1 个代表调用追至显示控件确认链路完整|
+|2|外层改 `[var!t]` 或 `[var!ti]`|变量或属性经 `[var]` 插值进入对白、菜单或界面文本|在暂存目录对应 `.rpy` 译文中改为 `[var!t]`；仅当样本译文含 `[...]` 嵌套插值且引擎为 `7.x+` 时改为 `[var!ti]`。不改 `.lg` 数据库；批量替换前确认命中位置均为显示读取，且不误伤程序值|
+|3|`translate <language> python:` 直接赋值|全局配置或只读静态数据表（如窗口标题、只读标题表）|直接赋已核对的译文，不依赖运行时查表接口；只更新显示字段，随语言切换生效|
+|4|共用出口薄包装或最小 `screen` 覆写|绕过字符串表的自定义显示函数、`substitute False` 的历史记录入口、提前 `%`/`+` 加工的共用入口，以及确认可见的 `source_items`|在 `init 999 python:` 包装共用出口，仅在目标语言下对显示参数查表，保留原函数引用、完整参数签名与返回值；高频固定前缀 `%` 模板可先整串查表，未命中再拆解查表拼接；必要时做最小范围 `screen` 覆写|
 
-# 3. 复核冲突与跳过项
+跨版本与引擎硬约束：
 
-- **`conflicts`**：后端已将 `selected`（标准来源优先，同来源取最高频）写入基线。逐项核对 `selected` 是否适合各位置共用：
-  - 需更换共用译文时，直接在暂存目录对应 `.rpy` 修改并保持键唯一。
-  - 同一原文在不同显示位置必须保留不同译法时，仅在能定位到独立显示入口时做定点处理，否则维持主译文并说明取舍。
-- **`skipped_say`**：
-  - `missing_identifier`（单槽旧脚本缺 ID）与 `unrenderable_block`（含无法安全回放的子块语句）**严禁猜测翻译 ID**。
-  - 核实运行时是否会经字符串表生效；无法生效的保留原文，在交付时列出位置。
+- **查表接口与语法**：`7.x+` 使用 `renpy.translate_string` 并支持 `!i`；`6.99` 不支持 `!i`，且未公开 `renpy.translate_string`，需运行时查表时使用 `renpy.translation.translate_string`。`python_major: 2` 禁用 f-string 等 Python 3 语法，非 ASCII 字面量加 `u` 前缀。
+- **历史记录挂载点**：历史记录方法属于类 `ADVCharacter.add_history`，`Character` 是工厂函数而非类。对其他不确定的内部类或签名，确认原稿定义后再挂载，无法确认时保留原文并披露。
+- **禁用 `config.replace_text` 兜底**：该回调在拆分文本标签后按纯文本片段调用，含标签整句不会命中，且 `6.99` 仅在 `config.custom_text_tags` 非空时触发。
+- **非标准语言锁死**：基线引导已清空 `config.language`。仅当原稿存在 `init > 999` 或运行时覆写语言导致无法进入目标语言时，才补丁对应逻辑；默认不侵入游戏原有设置页 `screen`。
 
-# 4. 补丁红线与验收标准
+## 冲突与跳过取舍
 
-## 补丁红线
+- **`conflicts`**：无需逐项复核。优先复核本次接线命中的键，以及共用译法可能改变玩家理解的高频歧义；需改写时直接在暂存目录对应 `.rpy` 修改并保持键唯一，无法拆分的保持主译文。其余沿用 `selected`，在交付时如实说明未逐项复核的数量。
+- **`skipped_say`**：`missing_identifier` 与 `unrenderable_block` 严禁猜测翻译 ID。核实运行时是否改走字符串表；无法生效的保留原文并在交付时列出位置。
 
-1. **统一文件与产品标记**：所有手工接线代码集中写入 `game/tl/<language>/zz_lg_extra.rpy`。任何新建或修改的 `.rpy` 首行必须保留 `# LinguaGacha RenPy generated v1`（重导入时宿主凭此排除生成物）。
-2. **语言隔离与签名完整**：
-   - `init 999 python:` 中的包装函数必须校验 `_preferences.language == "<language>"`，切回原语言时恢复原行为。
-   - 保留原函数引用、完整参数签名（`*args, **kwargs`）与返回值；Python 2（`python_major: 2`）禁用 f-string 等 Py3 语法，非 ASCII 字面量加 `u` 前缀。
-   - 严禁修改参与 `==`、`!=`、`in` 或字典键查找的程序值，只翻译显示出口。
-3. **禁止静默吞错与盲猜挂载点**：
-   - 严禁用宽泛 `try/except: pass` 吞掉包装安装期的属性或导入异常，避免接线失效却无声通过。
-   - 历史记录方法属于类 `ADVCharacter.add_history`，`Character` 是工厂函数而非类。对其他不确定的引擎内部类或签名，优先核对原稿或用户提供的本机游戏目录；仍无法确认时宁可不挂载并如实披露。
-4. **禁止用 `config.replace_text` 做翻译兜底**：
-   - 该回调在 `Text.tokenize()` 拆掉文本标签之后才按纯文本片段调用，含标签的整句映射不会命中，且跨版本触发前提不同（`6.99` 仅在 `config.custom_text_tags` 非空时调用），返回值不当还会破坏全游戏文字显示。一律改用第 2 节的正规显示端接线。
+## 补丁约束与验收
 
-## 验收标准
+补丁红线：
 
-交付前用脚本完成以下两层核对，**不得仅凭语法通过或译文已入表就宣称覆盖**：
+- 所有手工接线代码集中写入 `game/tl/<language>/zz_lg_extra.rpy`。任何新建或修改的 `.rpy` 首行必须保留 `# LinguaGacha RenPy generated v1`（重导入据此排除生成物）。
+- `init 999 python:` 中的包装函数必须以 `_preferences.language == "<language>"` 做语言隔离，切回原语言时恢复原行为。
+- 严禁修改参与 `==`、`!=`、`in` 或字典键查找的程序值，只翻译显示出口。
+- 禁用宽泛 `try/except: pass` 吞掉挂载异常，避免接线无声失效。
 
-|核对层次|必须核验的内容|
-|---|---|
-|文件与语法自检|全部新增与修改的 `.rpy` 首行含产品标记；引号、转义、缩进与 Python 语法无误；`zz_lg_strings.rpy` 中所有 `old` 键全局唯一；`!t` / `!ti` 未误用在 `6.99` 或非插值字面量；交付目录仅含 `<output_dir>/game/`，无 `.reference` 或 `renpy_tl_report.json` 混入|
-|代表位置闭环核对|对每一类声称生效的路径，至少抽取 1 个代表位置验证：<br>1. **直通类**：确认从调用点到显示端无 `%`、`+` 等加工，且未设 `substitute False`。<br>2. **接线类**：确认挂载对象与签名有效；推演运行时实际进入查表的字符串（含标点、空格与标签），核实该精确 `old` 键存在于 `zz_lg_strings.rpy` 且对应预期译文。<br>3. **可见 `source_items` 与未覆盖项**：逐类确认已接通或保留原文的具体原因，不得笼统归为「动态源码跳过」或夸大覆盖范围|
+交付前完成以下两项核对（未改动的后端基线文件无需重复扫描）：
 
-# 5. 字体与交付说明
+1. **改动文件自检**：核对全部**新建与修改的 `.rpy`** 首行产品标记、引号与 Python 语法、`!t`/`!ti` 未误用于 `6.99` 或非插值文本；若修改过 `zz_lg_strings.rpy`，确认其中 `old` 键全局唯一。
+2. **代表路径闭环与目录结构**：对每条声称接通的路径抽 1 个代表值，核对运行时进入查表的精确 `old` 键（含标点、空格与标签）在 `zz_lg_strings.rpy` 中存在且对应预期译文。确认交付目录根直接包含 `game/`（不额外嵌套资产名目录），且无 `.reference` 或 `renpy_tl_report.json` 混入。
 
-- **字体部署**：内置字体放在 `game/tl/<language>/fonts/`，由 `game/tl/<language>/zz_lg_font.rpy` 在 `init 999 python hide` 登记 `config.font_replacement_map` 并设置 `translate <language> style default`；`CJK` 同时在 `translate <language> python` 中将 `western` 改为 `unicode` 断行。字体映射在启动时登记，切回原语言后同名字体可能保持替换，断行随语言切换恢复。
-- **安装与卸载**：
-  - 安装：将 `game/` 复制合并至原版游戏根目录（与可执行文件同级）。
-  - 卸载：删除新增的 `game/tl/<language>/`、`game/zz_lg_language.rpy` 及游戏运行生成的对应 `.rpyc`。
-  - 启动引导只在首次启动时设置语言偏好；若游戏强制指定语言，以游戏内语言设置为准。
-- **交付汇报**：除 `SKILL.md` 的通用交付项外，按以下四项简明交代，并明确区分「静态核对通过」与「待实机验证」：
-  1. 自动基线统计（对白块、字符串数、冲突复核结果、字体状态）；
-  2. 本次完成的语义接线（处理的模块/模式、采用的手法及代表位置核对结论）；
-  3. 仍保留原文的范围与位置（未接通的可见 `source_items`、跳过对白、未覆盖的动态路径及刻意保留的程序值）；
-  4. 提示用户：接线基于静态代码分析，实机游玩若发现漏翻、误译或异常，提供截图及触发位置即可定点修补。
+# 交付说明
 
-# 6. 实机反馈与持续修补
+除 `SKILL.md`「交付说明」的通用项外，独立 `tl` 语言包补充说明以下内容，并明确区分「静态核对通过」与「待实机验证」：
 
-用户通过截图或原文指出游戏中仍有漏翻、误译或显示异常时，按以下闭环定点处理：
+- **安装与卸载**：安装时将交付目录中的 `game/` 复制合并至原版游戏根目录（与可执行文件同级，无需解包）；卸载时删除 `game/tl/<language>/`、`game/zz_lg_language.rpy` 及游戏运行生成的对应 `.rpyc`。
+- **基线与接线结果**：简报对白块数、字符串数、冲突处理范围（含未逐项复核的数量）、字体状态，以及本次接通的显示路径与所用手法。
+- **保留原文的范围**：列出未接通的可见 `source_items`、跳过对白、未覆盖的动态路径及刻意保留的程序值。
 
-1. **按原文与触发画面归因**：结合工程条目快照与原稿投影，先把问题归入三类之一，再决定改动位置：
+## 实机反馈修补
+
+用户通过截图或原文指出漏翻、误译或显示异常时，结合工程条目快照与原稿投影先归因再定点修补：
 
 |现象归因|判断依据|处理方式|
 |---|---|---|
-|无工程条目|文字来自外部数据文件、自定义语句或原稿未提取位置|能定位显示出口时在 `zz_lg_extra.rpy` 定点补位，或按 `SKILL.md`「来源调查」增补处理|
-|已有条目但未译或译法不当|条目仍为 `RULE_SKIPPED` / 未译，或同键冲突选用了不合适的译文|确认非程序值后提交条目修改并重新导出，或调整暂存字符串表|
-|已有译文但显示端未接通|译文已在表但未生效（挂错对象、查表键含标点/标签不匹配、漏查 `%`/`+` 加工或 `substitute False`）|沿原稿追到共用显示出口，修补 `zz_lg_extra.rpy` 或外层译文的 `!t` / `!ti` 标志|
+|无工程条目|来自外部数据文件、自定义语句或原稿未提取位置|能定位显示出口时在 `zz_lg_extra.rpy` 定点补位，或按 `SKILL.md`「来源调查」增补通用包|
+|有条目但未译或冲突选值不当|条目仍为 `RULE_SKIPPED`/未译，或同键冲突选值不合适|确认非程序值后提交条目修改并重导，或调整暂存字符串表|
+|有译文但显示端未接通|译文已在表但未生效（挂错对象、键不匹配、漏查 `%`/`+` 或 `substitute False`、版本接口不兼容）|沿原稿追到共用显示出口，修补 `zz_lg_extra.rpy` 或外层 `!t`/`!ti`|
 
-2. **共用路径复核**：修补后按第 4 节对同一显示路径的代表位置重新走通闭环，核实一次修补已同步覆盖同路径下的同类文本。
-3. **沉淀工程知识**：重新调用 `generateFiles({ renpy: { mode: "tl" } })` 会重建暂存基线，将已验证的定点接线入口与关键结论精简记入 `project-knowledge.md`（不贴大段代码），避免后续重导丢失经验。
+修补后按以下闭环收尾：
+
+1. 对同一显示路径的代表位置重新核对，确认一次修补已同步覆盖同类文本。
+2. 若提供单文件快速补丁，同时把修正同步更新至完整交付包，避免用户重装整包时回退问题。
+3. 重导会重建暂存基线，将已验证的接线入口与关键结论精简记入工程知识。

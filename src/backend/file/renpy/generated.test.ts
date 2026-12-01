@@ -4,10 +4,25 @@ import {
   quote_renpy_python_string,
   quote_renpy_say,
   quote_renpy_string,
+  renpy_language_script,
   renpy_string_entry,
   RENPY_FONT_FILE,
   RENPY_GENERATED_MARKER,
 } from "./generated";
+
+it("语言引导脚本在覆盖与独立 tl 模式下均清空写死的启动语言", () => {
+  const base = renpy_language_script(null);
+  expect(base.startsWith(RENPY_GENERATED_MARKER + "\n")).toBe(true);
+  expect(base).toContain("persistent._linguagacha_base_language");
+  expect(base).toContain("_preferences.language = None");
+  expect(base).toContain("    config.language = None\n");
+
+  const tl = renpy_language_script("schinese");
+  expect(tl.startsWith(RENPY_GENERATED_MARKER + "\n")).toBe(true);
+  expect(tl).toContain("persistent._linguagacha_tl_language");
+  expect(tl).toContain('_preferences.language = u"schinese"');
+  expect(tl).toContain("    config.language = None\n");
+});
 
 it("对白与字符串表均输出明文 UTF-8，保留词法与控制符转义", () => {
   expect(quote_renpy_say('  中文🙂\\n\n\0"')).toBe(
