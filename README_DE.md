@@ -9,13 +9,14 @@
 ## 📢 Überblick
 - [LinguaGacha](https://github.com/neavo/LinguaGacha) (/ˈlɪŋɡwə ˈɡɑːtʃə/), ein auf Übersetzung spezialisiertes `AGENT Harness` der nächsten Generation
 - `Ein Klick`
-  - Vollautomatische Übersetzung zwischen verschiedenen Sprachen per Knopfdruck
-  - Vollautomatische Übersetzung und Korrektur ohne manuelle Eingriffe
+  - Original rein, Übersetzung raus
+  - Vollautomatisch zwischen Sprachen übersetzen, ganz ohne manuelle Eingriffe
 - `Hohe Qualität`
   - Freie Ausgabe ohne Einschränkungen
-  - Feinabstimmung für jede Art von Inhalt für bestmögliche Übersetzungsqualität
-  - Mit intelligenter Terminologieverwaltung und Korrektur können Sie die Formulierungen in einem kurzen Dialog an Ihre Vorlieben anpassen
-- `Alle Formate, darunter die folgenden Beispiele:`
+  - Für jede Art von Inhalt auf bestmögliche Übersetzungsqualität abgestimmt
+  - Mit intelligenter Terminologieverwaltung und Korrektur passen Sie die Übersetzung in einem kurzen Dialog an Ihre Vorlieben an
+- `Vielseitig einsetzbar`
+  - Rollenspiel - `An jeder beliebigen Stelle in die Originalhandlung einsteigen`
   - Audio & Video - `ASMR`, `Anime`, `Filme & Serien`, `Motion Comics`
   - Bilder & Comics - `Manga`, `US-Comics`, `Schwarz-Weiß`, `Farbe`, `horizontaler Text` und `vertikaler Text`
   - Untertitel & E-Books - `.txt`, `.md`, `.epub`, `.pdf`, `.srt`, `.ass`, `.ssa`, `.vtt`, `.lrc`
@@ -59,7 +60,7 @@
     - Führen Sie `./LinguaGacha*.AppImage` aus
     </details>
 - Besorgen Sie sich Zugang zu einer zuverlässigen KI-Modellschnittstelle, zum Beispiel [ [DeepSeek](https://github.com/neavo/LinguaGacha/wiki/DeepSeek) ]
-- Starten Sie die Anwendung, erstellen Sie ein Projekt, ziehen Sie die `zu übersetzenden Dateien` in das `AGENT`-Eingabefeld und drücken Sie die Eingabetaste!
+- Starten Sie die Anwendung, ziehen Sie die `zu übersetzenden Dateien oder Ordner` in das `AGENT`-Eingabefeld und drücken Sie die Eingabetaste!
 
 ## 📝 Anleitungen
 - **Einstieg**
@@ -79,20 +80,12 @@
 - Ausführlichere Informationen zu den Funktionen finden Sie im [Wiki](https://github.com/neavo/LinguaGacha/wiki)
 
 ## 📅 Neueste Updates
-- 20261130 v0.143.2
-  - Fehlerbehebungen und Verbesserungen [#1145](../../issues/1145) [#1147](../../issues/1147) [#1148](../../issues/1148) [#1149](../../issues/1149) [#1150](../../issues/1150)
-
-- 20261127 v0.143.1
-  - Format-Skill für `SRPG Studio` hinzugefügt [#1139](../../issues/1139)
-  - Fehlerbehebungen und Verbesserungen [#1136](../../issues/1136) [#1137](../../issues/1137) [#1138](../../issues/1138) [#1140](../../issues/1140) [#1141](../../issues/1141) [#1142](../../issues/1142)
-
-- 20261126 v0.143.0
-  - Mehrere Projekte können gleichzeitig geöffnet werden [#1127](../../issues/1127)
-  - Die Übersetzungsqualität für Comics (Bilder) wurde verbessert [#1130](../../issues/1130)
-  - Fehlerbehebungen und Verbesserungen [#1131](../../issues/1131) [#1132](../../issues/1132) [#1133](../../issues/1133) [#1134](../../issues/1134)
+- 20261201 v0.144.0
+  - In den Infobereich minimieren [#1156](../../issues/1156)
+  - Sprachpakete im Format `RenPy TL` exportieren [#1152](../../issues/1152)
+  - Fehlerbehebungen und Verbesserungen [#1153](../../issues/1153) [#1154](../../issues/1154) [#1155](../../issues/1155)
 
 ## ❓ FAQ
-
 - Kann ich ohne `AGENT` übersetzen\
   Integrierte Formate wie Textdateien und Untertitel lassen sich im `Arbeitsbereich` oder über die Befehlszeile im Stapel übersetzen. [Anleitung](https://github.com/neavo/LinguaGacha/wiki/FAQ#-可以不使用-agent-翻译吗)
 

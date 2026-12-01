@@ -12,13 +12,14 @@
 ## 📢 Overview
 - [LinguaGacha](https://github.com/neavo/LinguaGacha) (/ˈlɪŋɡwə ˈɡɑːtʃə/), a next-generation `AGENT Harness` specialized in translation
 - `One-Click`
-  - Fully automatic one-click translation across languages
-  - Fully automatic translation and review with no manual intervention
+  - Drop in the original, get a translation back
+  - Translate automatically between languages without manual intervention
 - `High Quality`
   - Export freely without restrictions
-  - Fine-tuned for each type of content to deliver the best quality
-  - Smart terminology management and review help you tailor the wording to your preferences through a simple conversation
-- `All Formats, including but not limited to:`
+  - Fine-tuned for each type of content to deliver the best translation quality
+  - With smart terminology management and review, a quick chat lets you adapt the translation to your preferences
+- `What you can do`
+  - Roleplay - `Step into the original story at any point`
   - Audio & Video - `ASMR`, `Anime`, `TV & Film`, `Motion Comics`
   - Images & Comics - `Manga`, `American comics`, `Black and white`, `Color`, `Horizontal text`, `Vertical text`
   - Subtitles & E-books - `.txt`, `.md`, `.epub`, `.pdf`, `.srt`, `.ass`, `.ssa`, `.vtt`, `.lrc`
@@ -62,7 +63,7 @@
     - Run `./LinguaGacha*.AppImage`
     </details>
 - Obtain access to a reliable AI model API, such as [ [DeepSeek](https://github.com/neavo/LinguaGacha/wiki/DeepSeekEN) ]
-- Launch the app, create a project, drag your `files to translate` into the `AGENT` input box, and press Enter!
+- Launch the app, drag the `files or folders you want to translate` into the `AGENT` input box, and press Enter!
 
 ## 📝 User Guide
 - **Getting Started**
@@ -82,20 +83,12 @@
 - You can find more details on each feature in the [Wiki](https://github.com/neavo/LinguaGacha/wiki)
 
 ## 📅 Recent Updates
-- 20261130 v0.143.2
-  - Fixes and improvements [#1145](../../issues/1145) [#1147](../../issues/1147) [#1148](../../issues/1148) [#1149](../../issues/1149) [#1150](../../issues/1150)
-
-- 20261127 v0.143.1
-  - Added the `SRPG Studio` format skill [#1139](../../issues/1139)
-  - Fixes and improvements [#1136](../../issues/1136) [#1137](../../issues/1137) [#1138](../../issues/1138) [#1140](../../issues/1140) [#1141](../../issues/1141) [#1142](../../issues/1142)
-
-- 20261126 v0.143.0
-  - Added support for opening multiple projects at once [#1127](../../issues/1127)
-  - Improved translation quality for comics (images) [#1130](../../issues/1130)
-  - Fixes and improvements [#1131](../../issues/1131) [#1132](../../issues/1132) [#1133](../../issues/1133) [#1134](../../issues/1134)
+- 20261201 v0.144.0
+  - Minimize to the system tray [#1156](../../issues/1156)
+  - Export `RenPy TL` language packs [#1152](../../issues/1152)
+  - Fixes and improvements [#1153](../../issues/1153) [#1154](../../issues/1154) [#1155](../../issues/1155)
 
 ## ❓ FAQ
-
 - Can I translate without `AGENT`\
   For built-in formats such as text files and subtitles, run batch translation in the `Workbench` or use the command line. [See steps](https://github.com/neavo/LinguaGacha/wiki/FAQEN#-can-i-translate-without-agent)
 
