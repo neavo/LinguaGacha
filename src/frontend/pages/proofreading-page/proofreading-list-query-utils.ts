@@ -41,7 +41,6 @@ export type ProofreadingListSnapshot = {
 export type ProofreadingRefreshSignal = {
   seq: number;
   mode: "full" | "delta" | "noop";
-  itemIds: number[];
 };
 
 /**
@@ -190,7 +189,7 @@ export function resolve_requested_sync_mode(args: {
 }
 
 /**
- * 文件同步复用读取器事实，旧视图失效时重查。条目变更接受精确行级增量。
+ * 页面只消费刷新模式；后端校对缓存负责按行更新索引。
  */
 export function resolve_proofreading_refresh_signal(signal: {
   seq: number;
@@ -206,11 +205,10 @@ export function resolve_proofreading_refresh_signal(signal: {
     return {
       seq: signal.seq,
       mode: "noop",
-      itemIds: [],
     };
   }
   if (signal.updated_sections.every((section) => section === "files")) {
-    return { seq: signal.seq, mode: "delta", itemIds: [] };
+    return { seq: signal.seq, mode: "delta" };
   }
   if (
     signal.updated_sections.some((section) => ["project", "files", "quality"].includes(section)) ||
@@ -219,35 +217,18 @@ export function resolve_proofreading_refresh_signal(signal: {
     return {
       seq: signal.seq,
       mode: "full",
-      itemIds: [],
     };
   }
-  const item_ids = [
-    ...new Set(
-      signal.results.flatMap((result) =>
-        result.items?.mode === "delta" ? result.items.changedIds : [],
-      ),
-    ),
-  ];
   if (signal.updated_sections.includes("items")) {
-    if (item_ids.length > 0) {
-      return {
-        seq: signal.seq,
-        mode: "delta",
-        itemIds: item_ids,
-      };
-    }
-    return {
-      seq: signal.seq,
-      mode: "full",
-      itemIds: [],
-    };
+    const has_changed_rows = signal.results.some(
+      ({ items }) => items?.mode === "delta" && items.changedIds.length > 0,
+    );
+    return { seq: signal.seq, mode: has_changed_rows ? "delta" : "full" };
   }
   if (signal.updated_sections.includes("proofreading")) {
     return {
       seq: signal.seq,
       mode: "full",
-      itemIds: [],
     };
   }
   return null;

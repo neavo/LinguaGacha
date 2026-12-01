@@ -3,7 +3,7 @@ import {
   type ProofreadingViewFilterState,
   create_default_proofreading_filter_selection,
 } from "@frontend/pages/proofreading-page/proofreading-filter-state";
-import { useEffect, type MutableRefObject, type SetStateAction } from "react";
+import { useEffect, useRef, type MutableRefObject, type SetStateAction } from "react";
 
 import type { TextResolver } from "@shared/i18n";
 import type { ProofreadingLookupIntent } from "@frontend/app/navigation/types";
@@ -24,6 +24,7 @@ type ProgressToastOptions = {
 };
 
 type UseProofreadingPageEffectsOptions = {
+  settled_project_path: string;
   navigation_pending: boolean; // 上下文导航拥有候选窗口，保存触发的刷新待导航结束后消费
   current_query_intent_key: string;
   filter_dialog_filters: ProofreadingContentFilters;
@@ -56,7 +57,7 @@ type UseProofreadingPageEffectsOptions = {
   clear_transient_state_for_new_project: () => void;
   dismiss_toast: (toast_id?: DesktopToastId) => void;
   push_progress_toast: (options: ProgressToastOptions) => DesktopToastId;
-  refresh_snapshot: () => Promise<void>;
+  refresh_snapshot: (mode: ProofreadingRefreshSignal["mode"]) => Promise<void>;
   run_list_query_change: (change: {
     target_row_id: string | null;
     rebuild?: boolean;
@@ -74,6 +75,7 @@ type UseProofreadingPageEffectsOptions = {
  */
 export function useProofreadingPageEffects(options: UseProofreadingPageEffectsOptions): void {
   const {
+    settled_project_path,
     navigation_pending,
     current_query_intent_key,
     filter_dialog_filters,
@@ -112,6 +114,8 @@ export function useProofreadingPageEffects(options: UseProofreadingPageEffectsOp
     update_table_filter_state,
     t,
   } = options;
+
+  const deferred_delta = useRef(false);
 
   // 页面卸载时失效在途请求，防止旧响应回写下一次页面实例。
   useEffect(() => {
@@ -198,6 +202,7 @@ export function useProofreadingPageEffects(options: UseProofreadingPageEffectsOp
     }
 
     if (!previous_project_loaded || previous_project_path !== project_path) {
+      deferred_delta.current = false;
       const restored_ui_state = restored_ui_state_ref.current;
       if (!restored_ui_state) {
         clear_transient_state_for_new_project();
@@ -208,7 +213,7 @@ export function useProofreadingPageEffects(options: UseProofreadingPageEffectsOp
       pending_reset_filters_ref.current = !restored_ui_state;
       previous_proofreading_change_seq_ref.current =
         proofreading_change_signal?.seq ?? previous_proofreading_change_seq_ref.current;
-      void refresh_snapshot();
+      void refresh_snapshot("full");
     }
   }, [
     clear_cache_state,
@@ -227,18 +232,29 @@ export function useProofreadingPageEffects(options: UseProofreadingPageEffectsOp
 
   // 同一项目内只按单调 change seq 消费刷新信号。
   useEffect(() => {
-    const previous_seq = previous_proofreading_change_seq_ref.current;
+    if (!project_loaded || navigation_pending) return;
 
-    if (!project_loaded || proofreading_change_signal === null || navigation_pending) {
-      return;
-    }
-
-    if (previous_seq !== proofreading_change_signal.seq) {
+    let mode: ProofreadingRefreshSignal["mode"] | null = null;
+    if (
+      proofreading_change_signal &&
+      previous_proofreading_change_seq_ref.current !== proofreading_change_signal.seq
+    ) {
       previous_proofreading_change_seq_ref.current = proofreading_change_signal.seq;
-      void refresh_snapshot();
+      mode = proofreading_change_signal.mode;
     }
+    // 首屏的默认筛选与列表分两次读取。期间的增量合并一次，完整失效则立即重建。
+    if (mode === "delta") deferred_delta.current = true;
+    if (mode !== "full") {
+      if (settled_project_path !== project_path) return;
+      if (deferred_delta.current) mode = "delta";
+    }
+    if (mode === null) return;
+    deferred_delta.current = false;
+    void refresh_snapshot(mode);
   }, [
     navigation_pending,
+    project_path,
+    settled_project_path,
     previous_proofreading_change_seq_ref,
     project_loaded,
     proofreading_change_signal,

@@ -95,7 +95,6 @@ export type UseProofreadingPageStateResult = {
   dialog_state: ProofreadingDialogState;
   dialog_item: ProofreadingItem | null;
   pending_confirmation: ProofreadingPendingConfirmation | null;
-  refresh_snapshot: () => Promise<void>;
   update_search_keyword: (next_keyword: string) => void;
   update_replace_text: (next_replace_text: string) => void;
   update_search_scope: (next_scope: ProofreadingSearchScope) => void;

@@ -47,9 +47,7 @@ import {
 type UseProofreadingCacheActionsOptions = {
   cache_status: "idle" | "refreshing" | "ready" | "error";
   filter_panel: ProofreadingFilterPanelState;
-  project_loaded: boolean;
   project_path: string;
-  proofreading_change_signal: ProofreadingRefreshSignal | null;
   source_language: string;
   target_language: string;
   defaultFiltersRef: MutableRefObject<ProofreadingFilterOptions>;
@@ -68,8 +66,6 @@ type UseProofreadingCacheActionsOptions = {
   sync_state_ref: MutableRefObject<ProofreadingSyncState | null>;
   table_filter_state_ref: MutableRefObject<ProofreadingViewFilterState>;
   visible_range_ref: MutableRefObject<ProofreadingListWindowBounds | null>;
-  clear_cache_state: () => void;
-  clear_transient_state_for_new_project: () => void;
   invalidate_cache_bound_queries: () => void;
   invalidate_list_view_requests: () => void;
   publish_refresh_scroll_anchor: () => string | null;
@@ -102,7 +98,7 @@ type ProofreadingListQueryOptions = {
 };
 
 type UseProofreadingCacheActionsResult = {
-  refresh_snapshot: () => Promise<void>;
+  refresh_snapshot: (mode: ProofreadingRefreshSignal["mode"]) => Promise<void>;
   query_list_view: (
     query: ProofreadingResolvedListQuery,
     options?: ProofreadingListQueryOptions,
@@ -421,37 +417,20 @@ export function useProofreadingCacheActions(
   );
 
   // 刷新状态机统一决定 noop、delta 复用或完整 list query，调用方不分叉缓存语义。
-  const refresh_snapshot = useCallback(async (): Promise<void> => {
-    if (!options.project_loaded) {
-      options.clear_transient_state_for_new_project();
-      options.clear_cache_state();
-      return;
-    }
+  async function refresh_snapshot(mode: ProofreadingRefreshSignal["mode"]): Promise<void> {
+    const previous_sync_state = options.sync_state_ref.current;
+    const sync_mode = resolve_requested_sync_mode({
+      cache_status: options.cache_status,
+      sync_state: previous_sync_state,
+      project_path: options.project_path,
+      sourceLanguage: options.source_language,
+      targetLanguage: options.target_language,
+      signal_mode: mode,
+    });
+    if (sync_mode === "noop") return; // 仅有状态通知时，进行中的列表读取仍拥有发布权。
 
-    const request_id = options.refresh_generation_ref.current + 1;
-    options.refresh_generation_ref.current = request_id;
-
+    const request_id = ++options.refresh_generation_ref.current;
     try {
-      const previous_sync_state = options.sync_state_ref.current;
-      const sync_mode = resolve_requested_sync_mode({
-        cache_status: options.cache_status,
-        sync_state: previous_sync_state,
-        project_path: options.project_path,
-        sourceLanguage: options.source_language,
-        targetLanguage: options.target_language,
-        signal_mode: options.proofreading_change_signal?.mode ?? "full",
-      });
-      let sync_state = previous_sync_state;
-      if (sync_mode === "noop") {
-        if (request_id !== options.refresh_generation_ref.current || sync_state === null) {
-          return;
-        }
-
-        options.set_cache_status("ready");
-        options.set_is_refreshing(false);
-        options.set_settled_project_path(options.project_path);
-        return;
-      }
       const previous_list_snapshot = options.list_snapshot_ref.current;
       const previous_query_intent_key = options.resolve_current_list_query().query_intent_key;
       // 默认筛选的具体值可随 sync 漂移；只有用户查询意图不变时才允许复用旧成员集合。
@@ -478,14 +457,14 @@ export function useProofreadingCacheActions(
       if (sync_mode === "full") {
         options.sync_state_ref.current = null;
       }
-      sync_state = (
+      const sync_state = (
         await options.proofreading_runtime_client_ref.current.sync_proofreading_cache({
           sourceLanguage: options.source_language,
           targetLanguage: options.target_language,
         })
       ).syncState;
 
-      if (request_id !== options.refresh_generation_ref.current || sync_state === null) {
+      if (request_id !== options.refresh_generation_ref.current) {
         return;
       }
 
@@ -595,7 +574,8 @@ export function useProofreadingCacheActions(
               }),
         });
         if (snapshot !== null && request_id === options.refresh_generation_ref.current) {
-          startTransition(() => publish_list_snapshot(snapshot));
+          if (previous_list_snapshot.view.view_id === "") publish_list_snapshot(snapshot);
+          else startTransition(() => publish_list_snapshot(snapshot));
           next_list_view = snapshot.view;
         }
       }
@@ -628,13 +608,13 @@ export function useProofreadingCacheActions(
       options.set_cache_status("error");
       options.set_settled_project_path(options.project_path);
     } finally {
-      options.pending_reset_filters_ref.current = false;
       if (request_id === options.refresh_generation_ref.current) {
+        options.pending_reset_filters_ref.current = false;
         options.set_loading_toast_visible(false);
         options.set_is_refreshing(false);
       }
     }
-  }, [options, publish_list_snapshot, query_list_view]);
+  }
 
   return {
     refresh_snapshot,
