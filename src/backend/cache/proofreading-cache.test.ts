@@ -524,68 +524,55 @@ it("撤销同步后，迟到计算结果不能恢复旧校对索引", async () =
   expect(reader.read_items_by_row_ids({ row_ids: ["1"] })).toEqual([]);
 });
 
-it.each(["files", "items"] as const)(
-  "评估进行中发生 %s 变化，按文本依赖决定是否接受结果",
-  async (section) => {
-    let release!: () => void;
-    const pending = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    const revisions = { files: 1, items: 1, quality: 1, proofreading: 0 };
-    const cache = create_cache_read_port({
-      revisions,
-      items: [
-        create_cache_item({ item_id: 1, file_path: "a.txt" }),
-        create_cache_item({ item_id: 2, file_path: "b.txt" }),
-      ],
-    });
-    const files = vi.fn(() => [
-      { file_path: "a.txt", file_type: "TXT", sort_index: 0 },
-      { file_path: "b.txt", file_type: "TXT", sort_index: 1 },
-    ]);
-    cache.files.readFileEntries = files;
-    const worker = create_worker(() => pending);
-    const reader = createProofreadingReader();
-    const service = new ProofreadingCache({
-      cache,
-      workerClient: worker,
-      reader,
-    });
-    const sync = service.sync();
-    const rejected = section === "items" ? expect(sync).rejects.toThrow() : null;
-    revisions[section]++;
-    files.mockReturnValue([
-      { file_path: "b.txt", file_type: "TXT", sort_index: 0 },
-      { file_path: "a.txt", file_type: "TXT", sort_index: 1 },
-    ]);
-    await service.applyChange({
-      ...(section === "items"
-        ? create_delta_change()
-        : create_delta_change({
-            updatedSections: ["files"],
-          })),
-      sectionRevisions: revisions,
-    });
-    release();
-    if (rejected !== null) {
-      await rejected;
-      expect(reader.read_items_by_row_ids({ row_ids: ["1", "2"] })).toEqual([]);
-    } else {
-      const result = await sync;
-      expect(result.sectionRevisions.files).toBe(2);
-      expect(result.data.files.map((file) => file.file_path)).toEqual(["b.txt", "a.txt"]);
-      const view = await service.list({
-        filters: result.data.defaultFilters,
-        keyword: "",
-        scope: "all",
-        is_regex: false,
-        sort_state: null,
-      });
-      expect(view.data.window_rows.map((row) => row.row_id)).toEqual(["2", "1"]);
-    }
-    expect(worker.run).toHaveBeenCalledTimes(1);
-  },
-);
+it("首刷合并同一行的多次译文提交，并读取最新文件顺序", async () => {
+  let release!: () => void;
+  const pending = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const revisions = { files: 1, items: 1, quality: 1, proofreading: 0 };
+  const items = [
+    create_cache_item({ item_id: 1, file_path: "a.txt" }),
+    create_cache_item({ item_id: 2, file_path: "b.txt" }),
+  ];
+  const cache = create_cache_read_port({ revisions, items });
+  const worker = create_worker(() => pending);
+  const service = new ProofreadingCache({
+    cache,
+    workerClient: worker,
+    reader: createProofreadingReader(),
+  });
+  const first = service.sync();
+  for (const dst of ["中间译文", "生命值"]) {
+    const item = create_cache_item({ file_path: "a.txt", dst });
+    items[0] = item;
+    revisions.items++;
+    service.applyChange(
+      create_delta_change({
+        items: { mode: "delta", records: [item] },
+        sectionRevisions: revisions,
+      }),
+    );
+  }
+  const second = service.sync();
+  revisions.files++;
+  cache.files.readFileEntries = () => [
+    { file_path: "b.txt", file_type: "TXT", sort_index: 0 },
+    { file_path: "a.txt", file_type: "TXT", sort_index: 1 },
+  ];
+  service.applyChange(
+    create_delta_change({ updatedSections: ["files"], sectionRevisions: revisions }),
+  );
+  release();
+  const [result, concurrent] = await Promise.all([first, second]);
+  expect(concurrent).toEqual(result);
+  expect(result.data.revisions).toEqual(revisions);
+  expect(result.data.files.map((file) => file.file_path)).toEqual(["b.txt", "a.txt"]);
+  const { data: rows } = await service.itemsByRowIds({ row_ids: ["1", "2"] });
+  expect(rows[0]).toMatchObject({ dst: "生命值" });
+  expect(rows[0]?.warnings.map((warning) => warning.code)).not.toContain("GLOSSARY");
+  expect(rows[1]?.warnings.map((warning) => warning.code)).toContain("GLOSSARY");
+  expect(worker.run).toHaveBeenCalledTimes(1);
+});
 
 it("热同步响应的修订号绑定返回快照，不借用等待期间发生的新文件修订", async () => {
   const revisions = { files: 1, items: 1, quality: 1, proofreading: 0 };

@@ -42,7 +42,7 @@ export class ProofreadingCache {
   private readonly reader: ReturnType<typeof createProofreadingReader>;
   private files_revision: number | null = null; // 文件排列可独立于文本评估更新。
   private synced_state: ProofreadingSyncState | null = null;
-  private pending: Promise<void> | null = null; // 同时只有一份当前输入可发布评估结果。
+  private pending: { done: Promise<void>; changedIds?: Set<number> } | null = null; // 同时只有一份当前输入可发布评估结果。
 
   /**
    * 条目和文件顺序由注入的缓存提供。
@@ -175,25 +175,38 @@ export class ProofreadingCache {
       return;
     }
     if (items?.mode !== "delta") return;
-    this.pending = null;
     const current = this.synced_state;
-    if (current === null) return;
-    const { items: items_revision, quality, proofreading } = change.sectionRevisions;
+    if (current === null) {
+      if (this.pending !== null) {
+        const changedIds = (this.pending.changedIds ??= new Set<number>());
+        for (const item of items.records) changedIds.add(item.item_id);
+      }
+      return;
+    }
     try {
-      this.synced_state = this.reader.apply_item_delta({
-        projectId: this.cache.projectPath,
-        revisions: {
-          items: items_revision ?? current.revisions.items,
-          quality: quality ?? current.revisions.quality,
-          proofreading: proofreading ?? current.revisions.proofreading,
-          files: current.revisions.files,
-        },
-        upsertItems: items.records.map((item) => this.to_runtime_item(item)),
-      });
+      this.synced_state = this.apply_item_delta(current, items.records, change.sectionRevisions);
     } catch {
       // 局部索引不可用时，从已提交的基础缓存完整重建。
       this.synced_state = null;
     }
+  }
+
+  /** 冷构建收尾和热更新共用相同的条目评估与修订语义。 */
+  private apply_item_delta(
+    current: ProofreadingSyncState,
+    records: readonly ProjectItemPublicRecord[],
+    revisions: ProjectDataSectionRevisions,
+  ): ProofreadingSyncState {
+    return this.reader.apply_item_delta({
+      projectId: this.cache.projectPath,
+      revisions: {
+        items: revisions.items ?? current.revisions.items,
+        quality: revisions.quality ?? current.revisions.quality,
+        proofreading: revisions.proofreading ?? current.revisions.proofreading,
+        files: current.revisions.files,
+      },
+      upsertItems: records.map((item) => this.to_runtime_item(item)),
+    });
   }
 
   /** 热查询在同一轮内读取索引与修订，冷查询合并等待后再读取。 */
@@ -202,7 +215,7 @@ export class ProofreadingCache {
   ): Promise<ProofreadingCacheResult<TData>> {
     let revisions = this.cache.readSectionRevisions();
     if (this.synced_state === null) {
-      await (this.pending ?? this.start_sync(revisions));
+      await (this.pending?.done ?? this.start_sync(revisions));
       revisions = this.cache.readSectionRevisions();
     }
     let state = this.synced_state;
@@ -223,17 +236,28 @@ export class ProofreadingCache {
   /** 只在缺少索引时构造完整 worker 输入。提交可撤销本次发布权。 */
   private start_sync(revisions: ProjectDataSectionRevisions): Promise<void> {
     const input = this.build_sync_input(revisions);
-    const pending = this.worker_client
+    const done = this.worker_client
       .run({ type: "proofreading_sync", input }, new AbortController().signal)
       .then((result) => {
-        if (this.pending !== pending) throw this.stale_sync_error();
-        this.synced_state = this.reader.sync_evaluated_full({ ...input, ...result });
+        const pending = this.pending;
+        if (pending?.done !== done) throw this.stale_sync_error();
+        let state = this.reader.sync_evaluated_full({ ...input, ...result });
+        if (pending.changedIds !== undefined) {
+          // 基础缓存先应用提交，再通知校对缓存；同一行只需重评最后一次提交值。
+          const records = Array.from(pending.changedIds, (id) => {
+            const item = this.cache.items.readItem(id);
+            if (item === null) throw this.stale_sync_error();
+            return item;
+          });
+          state = this.apply_item_delta(state, records, this.cache.readSectionRevisions());
+        }
+        this.synced_state = state;
       })
       .finally(() => {
-        if (this.pending === pending) this.pending = null;
+        if (this.pending?.done === done) this.pending = null;
       });
-    this.pending = pending;
-    return pending;
+    this.pending = { done };
+    return done;
   }
 
   /** 索引失效后的调用方需要重新查询当前事实。 */

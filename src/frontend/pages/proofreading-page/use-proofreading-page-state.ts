@@ -605,9 +605,7 @@ export function useProofreadingPageState(): UseProofreadingPageStateResult {
   } = useProofreadingCacheActions({
     cache_status,
     filter_panel,
-    project_loaded: project_snapshot.loaded,
     project_path: project_snapshot.path,
-    proofreading_change_signal,
     source_language: project_languages.source_language,
     target_language: project_languages.target_language,
     defaultFiltersRef,
@@ -626,8 +624,6 @@ export function useProofreadingPageState(): UseProofreadingPageStateResult {
     sync_state_ref,
     table_filter_state_ref,
     visible_range_ref,
-    clear_cache_state,
-    clear_transient_state_for_new_project,
     invalidate_cache_bound_queries,
     invalidate_list_view_requests,
     publish_refresh_scroll_anchor,
@@ -801,6 +797,7 @@ export function useProofreadingPageState(): UseProofreadingPageStateResult {
   );
 
   useProofreadingPageEffects({
+    settled_project_path,
     navigation_pending: is_navigating,
     current_query_intent_key,
     filter_dialog_filters,
@@ -980,7 +977,6 @@ export function useProofreadingPageState(): UseProofreadingPageStateResult {
       dialog_state: { ...dialog_state, pending: dialog_state.pending || is_navigating },
       dialog_item,
       pending_confirmation,
-      refresh_snapshot,
       update_search_keyword,
       update_replace_text,
       update_search_scope,
@@ -1049,7 +1045,6 @@ export function useProofreadingPageState(): UseProofreadingPageStateResult {
     preserve_scroll_anchor,
     readonly,
     retranslating_row_ids,
-    refresh_snapshot,
     read_visible_range,
     resolve_visible_row_ids_range,
     resolve_visible_row_index_async,

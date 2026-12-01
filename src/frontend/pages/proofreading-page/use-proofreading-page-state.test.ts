@@ -895,47 +895,48 @@ describe("useProofreadingPageState", () => {
     );
   });
 
-  it("校对页首刷期间展示不定加载 toast 并在完成后关闭", async () => {
-    const refresh_deferred = create_deferred<ReturnType<typeof create_sync_state>>();
-    const synced_list_view = {
-      ...create_list_view(),
-      window_rows: [
-        create_client_item(1, { warnings: [{ code: "GLOSSARY", target_field: "dst" }] }),
-      ],
-    };
-    proofreading_client_fixture.current.sync_proofreading_cache = vi.fn(() => {
-      return refresh_deferred.promise;
+  it("翻译连续提交时先展示首屏，再合并刷新到最新译文", async () => {
+    const client = proofreading_client_fixture.current;
+    const list = create_deferred<ReturnType<typeof create_list_view>>();
+    const followup = create_deferred<ReturnType<typeof create_sync_state>>();
+    client.build_proofreading_list_view.mockReturnValueOnce(list.promise);
+    client.sync_proofreading_cache
+      .mockResolvedValueOnce(create_sync_state())
+      .mockReturnValueOnce(followup.promise);
+    client.read_proofreading_list_window.mockResolvedValue({
+      view_id: "view-1",
+      start: 0,
+      row_count: 1,
+      rows: [create_client_item(1, { dst: "最新译文" })],
     });
-    proofreading_client_fixture.current.build_proofreading_list_view = vi.fn(async () => {
-      return synced_list_view;
-    });
-
     await render_hook();
-
-    expect(latest_state?.cache_status).toBe("refreshing");
-    expect(latest_state?.visible_items).toEqual([]);
-    expect(proofreading_client_fixture.current.build_proofreading_list_view).not.toHaveBeenCalled();
-    expect(toast_fixture.current.push_progress_toast).toHaveBeenCalledWith({
-      message: "proofreading_page.feedback.loading_toast",
-      presentation: "modal",
-    });
+    expect(toast_fixture.current.push_progress_toast).toHaveBeenCalledWith(
+      expect.objectContaining({ presentation: "modal" }),
+    );
     expect(toast_fixture.current.dismiss_toast).not.toHaveBeenCalledWith(
       "proofreading-loading-toast",
     );
-
-    await act(async () => {
-      refresh_deferred.resolve(create_sync_state());
-    });
-    await flush_async_updates();
-
-    expect(latest_state?.cache_status).toBe("ready");
-    expect(latest_state?.visible_items[0]?.warnings).toEqual([
-      { code: "GLOSSARY", target_field: "dst" },
-    ]);
-    expect(proofreading_client_fixture.current.build_proofreading_list_view).toHaveBeenCalledWith(
-      expect.any(Object),
+    for (const seq of [1, 2]) {
+      runtime_fixture.current.project_change_signal = create_project_change_signal(seq, {
+        mode: "delta",
+        itemIds: [1],
+        updatedSections: ["items"],
+      });
+      await render_hook();
+    }
+    expect(client.sync_proofreading_cache).toHaveBeenCalledTimes(1);
+    await act(async () =>
+      list.resolve(create_list_view(create_client_item(1, { dst: "首屏译文" }))),
     );
+    expect(latest_state?.visible_items[0]?.dst).toBe("首屏译文");
     expect(toast_fixture.current.dismiss_toast).toHaveBeenCalledWith("proofreading-loading-toast");
+    expect(client.sync_proofreading_cache).toHaveBeenCalledTimes(2);
+    runtime_fixture.current.project_change_signal = create_project_change_signal(3, {
+      mode: "noop",
+    });
+    await render_hook();
+    await act(async () => followup.resolve(create_sync_state()));
+    expect(latest_state?.visible_items[0]?.dst).toBe("最新译文");
   });
 
   it("质量 sync 未完成时筛选弹窗不可打开且不触发列表查询", async () => {
