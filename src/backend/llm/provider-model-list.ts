@@ -1,5 +1,5 @@
 import { read_json_record, type JsonRecord, type JsonValue } from "../../domain/json";
-import { CHATGPT_BASE_URL, Model } from "../../domain/model";
+import { CHATGPT_BASE_URL, get_model_access, Model } from "../../domain/model";
 import type { AvailableModel } from "../../shared/model-catalog";
 import { create_provider_error, read_provider_response_error } from "../network/provider-error";
 import type { ChatGPTAuthService } from "../auth/chatgpt-auth-service";
@@ -20,7 +20,7 @@ export async function list_available_models(
   auth?: Pick<ChatGPTAuthService, "bind" | "resolve">,
 ): Promise<AvailableModel[]> {
   try {
-    if (model["auth_type"] === "oauth") {
+    if (get_model_access(model) === "chatgpt") {
       if (auth === undefined) throw new AppErrors.AppError("model.auth_required");
       const snapshot = read_model_request_snapshot(model, {
         user_agent: BROWSER_USER_AGENT,

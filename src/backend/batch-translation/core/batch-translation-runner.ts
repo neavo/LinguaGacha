@@ -1,3 +1,4 @@
+import { get_model_access } from "../../../domain/model";
 import { read_request_timeout_ms } from "../../llm/llm-request";
 import type { LLMRequestBody, LLMRequestResult, LLMClientPort } from "../../llm/llm-types";
 import type { ChatGPTAuthService } from "../../auth/chatgpt-auth-service";
@@ -100,8 +101,9 @@ export class BatchTranslationRunner {
   ): Promise<"done" | "stopped"> {
     const retranslate = command.operation === "retranslate";
     try {
-      const auth_session = run_context.model.auth_type === "oauth" ? this.auth?.bind() : undefined;
-      if (run_context.model.auth_type === "oauth" && auth_session === undefined)
+      const oauth = get_model_access(run_context.model) === "chatgpt";
+      const auth_session = oauth ? this.auth?.bind() : undefined;
+      if (oauth && auth_session === undefined)
         throw new Error("ChatGPT authentication is not configured");
       await this.task_runtime.publish_running(handle);
       const t = create_text_resolver(resolve_app_locale(run_context.config_snapshot.app_language));

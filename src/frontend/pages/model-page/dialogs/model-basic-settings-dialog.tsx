@@ -2,7 +2,12 @@ import { SettingsList } from "@frontend/widgets/settings-list/settings-list";
 import { PencilLine, RefreshCw, Send } from "lucide-react";
 import { Fragment, type JSX, useEffect, useState } from "react";
 
-import { MODEL_SPEED_LEVELS, is_model_speed_level, is_model_thinking_level } from "@domain/model";
+import {
+  get_model_access,
+  MODEL_SPEED_LEVELS,
+  is_model_speed_level,
+  is_model_thinking_level,
+} from "@domain/model";
 import { build_model_request_url } from "@domain/model-endpoint";
 import { useI18n } from "@frontend/app/locale/locale-context";
 import {
@@ -115,7 +120,7 @@ export function ModelBasicSettingsDialog(props: ModelBasicSettingsDialogProps): 
             }
           />
 
-          {model.auth_type !== "oauth" ? (
+          {get_model_access(model) === "api_key" ? (
             <>
               <SettingCardRow
                 variant="group"

@@ -1,3 +1,5 @@
+import type { ProxyResolver } from "../../native/proxy-route";
+import { AcpService } from "../acp/acp-service";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { default_native_fs } from "../../native/native-fs";
@@ -67,6 +69,7 @@ import {
 const BATCH_TASK_SNAPSHOT_EVENT_TOPIC = "batch_task.snapshot_changed";
 
 export interface BackendServicesOptions {
+  proxyResolver?: ProxyResolver;
   backendParsersDirectory?: string; // 入口注入的 Backend 解析器目录
   fontsDirectory: string;
 
@@ -147,6 +150,7 @@ export class BackendServices<Agent extends ProjectAgentLifecycle = ProjectAgentL
   public readonly lifecycle: ProjectLifecycleService;
   public readonly translationTransfer: ProjectTranslationTransferService;
   public readonly gameFont: GameFontService;
+  public readonly acp: AcpService;
   public readonly model: ModelService;
   public readonly logManager: LogManager;
   public openAgent?: (project: OpenProject<Agent>) => Promise<Agent>;
@@ -163,7 +167,14 @@ export class BackendServices<Agent extends ProjectAgentLifecycle = ProjectAgentL
     this.game_directory_operations = new GameDirectoryOperations(undefined, this.logManager);
     this.modelCatalog = new PiModelCatalog(paths, this.logManager);
     this.modelAuth = new ChatGPTAuthService(paths, this.globalGate, options.publishEvent);
+    this.acp = new AcpService(
+      () => paths.get_acp_dir(),
+      () => metadata.read_version_or_default(),
+      options.proxyResolver,
+      (error) => this.logManager.warning("Antigravity ACP cleanup failed", { error }),
+    );
     this.llm_client = new LLMClient({
+      acp: this.acp,
       userAgent: metadata.build_linguagacha_user_agent(),
       catalog: this.modelCatalog,
       auth: this.modelAuth,
@@ -206,6 +217,7 @@ export class BackendServices<Agent extends ProjectAgentLifecycle = ProjectAgentL
       this.modelCatalog,
       this.logManager,
       this.modelAuth,
+      this.acp,
     );
     this.app = {
       paths,
@@ -846,7 +858,7 @@ export class BackendServices<Agent extends ProjectAgentLifecycle = ProjectAgentL
       }
     }
     try {
-      await this.modelAuth.dispose();
+      await Promise.all([this.acp.dispose(), this.modelAuth.dispose()]);
     } catch (error) {
       errors.push(error);
     }

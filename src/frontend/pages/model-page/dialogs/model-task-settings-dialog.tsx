@@ -1,3 +1,4 @@
+import { get_model_access, ACP_MAX_CONCURRENCY } from "@domain/model";
 import { SettingsList } from "@frontend/widgets/settings-list/settings-list";
 import type { JSX } from "react";
 import { useI18n } from "@frontend/app/locale/locale-context";
@@ -24,11 +25,11 @@ const THRESHOLD_FIELDS = [
 ] as const;
 
 /** 阈值收口为允许范围内的整数，非法输入归零。 */
-function normalize_number_input(value: string): number {
+function normalize_number_input(value: string, max: number): number {
   const parsed_value = Number(value);
   if (Number.isFinite(parsed_value)) {
     const normalized_value = Math.trunc(parsed_value);
-    return Math.min(THRESHOLD_INPUT_MAX, Math.max(THRESHOLD_INPUT_MIN, normalized_value));
+    return Math.min(max, Math.max(THRESHOLD_INPUT_MIN, normalized_value));
   } else {
     return 0;
   }
@@ -44,6 +45,11 @@ export function ModelTaskSettingsDialog(props: ModelTaskSettingsDialogProps): JS
 
   const model = props.model;
 
+  const access = get_model_access(model);
+  const max = (field: string) =>
+    field === "concurrency_limit" && access === "antigravity"
+      ? ACP_MAX_CONCURRENCY
+      : THRESHOLD_INPUT_MAX;
   return (
     <AppPageDialog
       open={props.open}
@@ -53,7 +59,7 @@ export function ModelTaskSettingsDialog(props: ModelTaskSettingsDialogProps): JS
     >
       <SettingsList>
         {THRESHOLD_FIELDS.filter(
-          (field) => field !== "output_token_limit" || model.auth_type !== "oauth",
+          (field) => field !== "output_token_limit" || access === "api_key",
         ).map((field) => (
           <SettingCardRow
             key={field}
@@ -66,13 +72,13 @@ export function ModelTaskSettingsDialog(props: ModelTaskSettingsDialogProps): JS
                 aria-label={t(`model_page.fields.${field}.title`)}
                 type="number"
                 min={THRESHOLD_INPUT_MIN}
-                max={THRESHOLD_INPUT_MAX}
+                max={max(field)}
                 step={1}
                 disabled={props.readonly}
                 value={model.threshold[field]}
                 onChange={(event) => {
                   void props.onPatch({
-                    threshold: { [field]: normalize_number_input(event.target.value) },
+                    threshold: { [field]: normalize_number_input(event.target.value, max(field)) },
                   });
                 }}
               />

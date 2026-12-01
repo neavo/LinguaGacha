@@ -31,6 +31,28 @@ describe("LLM 请求策略", () => {
     },
   );
 
+  it("ACP 请求快照丢弃 HTTP 地址、凭据与扩展字段", () => {
+    const snapshot = read_model_request_snapshot(
+      create_model({
+        api_format: "AntigravityACP",
+        api_url: "https://unused.test",
+        api_key: "secret",
+        request: {
+          extra_headers_custom_enable: true,
+          extra_headers: { Authorization: "secret" },
+          extra_body_custom_enable: true,
+          extra_body: { stream: false },
+        },
+      }),
+      TEST_REQUEST_IDENTITY,
+    );
+    expect(snapshot).toMatchObject({
+      api_keys: [],
+      headers: {},
+      extra_body: {},
+      endpoint: { api: "antigravity-acp", base_url: "" },
+    });
+  });
   it("Vertex 冻结请求资源并保留配置身份与多 Key", () => {
     const snapshot = read_model_request_snapshot(
       create_model({

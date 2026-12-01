@@ -31,6 +31,7 @@ export const MODEL_API_FORMATS = [
   "OpenAI",
   "OpenAIResponses",
   "SakuraLLM",
+  "AntigravityACP",
   "Google",
   "Anthropic",
 ] as const; // API 格式同时影响连通性测试、LLM adapter 和请求 payload 兼容策略
@@ -63,12 +64,28 @@ export type ModelUsage = (typeof MODEL_USAGES)[number];
 
 export type ModelAuthType = "api_key" | "oauth";
 export const CHATGPT_BASE_URL = "https://api.openai.com/v1";
-const CHATGPT_PRESET_ID = "preset-chatgpt";
+const PINNED_MODEL_IDS = ["preset-chatgpt", "preset-antigravity-acp"];
+export const ACP_MAX_CONCURRENCY = 4;
+type ModelIdentity = Readonly<{ id?: unknown; type?: unknown }>;
 
-/** 只固定内置 ChatGPT 预设；副本拥有新 ID，继续使用普通排序。 */
-export function is_pinned_model(model: Readonly<{ id?: unknown; type?: unknown }>): boolean {
-  return model.id === CHATGPT_PRESET_ID && model.type === "PRESET";
+/** 普通模型共用末位权重，稳定排序保留用户顺序。 */
+export function resolve_pinned_model_order(model: ModelIdentity): number {
+  const index = model.type === "PRESET" ? PINNED_MODEL_IDS.indexOf(String(model.id)) : -1;
+  return index < 0 ? PINNED_MODEL_IDS.length : index;
 }
+
+export function is_pinned_model(model: ModelIdentity): boolean {
+  return resolve_pinned_model_order(model) < PINNED_MODEL_IDS.length;
+}
+
+/** 本机 CLI 自行认证；HTTP 模型按配置选择账户或 API Key。 */
+export function get_model_access(
+  model: Readonly<{ api_format?: unknown; auth_type?: unknown }>,
+): "antigravity" | "chatgpt" | "api_key" {
+  if (model.api_format === "AntigravityACP") return "antigravity";
+  return model.auth_type === "oauth" ? "chatgpt" : "api_key";
+}
+
 /** 可跟随用途以 null 表示跟随，失效选择也恢复为 null。 */
 export const AGENT_FUNCTION_USAGES = ["agent_batch_translation", "agent_media"] as const;
 export type AgentFunctionUsage = (typeof AGENT_FUNCTION_USAGES)[number];
@@ -95,6 +112,7 @@ const CUSTOM_MODEL_TYPE_BY_API_FORMAT = {
   OpenAI: "CUSTOM_OPENAI",
   OpenAIResponses: "CUSTOM_OPENAI_RESPONSES",
   SakuraLLM: null,
+  AntigravityACP: null,
   Google: "CUSTOM_GOOGLE",
   Anthropic: "CUSTOM_ANTHROPIC",
 } as const satisfies Record<ModelApiFormat, CustomModelType | null>;
@@ -200,19 +218,26 @@ export class Model implements ModelConfig {
   public static from_json(payload: unknown, fallback_id: string): Model {
     const record = read_json_record(payload);
     const model_id = String(record["model_id"] ?? "");
+    const api_format = Model.normalize_api_format(record["api_format"]);
+    const threshold = Model.normalize_threshold_config(record["threshold"]);
+    if (api_format === "AntigravityACP")
+      threshold.concurrency_limit = Math.min(
+        ACP_MAX_CONCURRENCY,
+        Math.max(0, Math.trunc(threshold.concurrency_limit)),
+      );
     const agent = normalize_model_agent_config(record["agent"]).config;
     return new Model({
       id: String(record["id"] ?? fallback_id),
       type: Model.normalize_type(record["type"]),
       name: String(record["name"] ?? ""),
-      api_format: Model.normalize_api_format(record["api_format"]),
+      api_format,
       api_url: String(record["api_url"] ?? ""),
       api_key: String(record["api_key"] ?? "no_key_required"),
-      auth_type: record["auth_type"] === "oauth" ? "oauth" : "api_key",
+      auth_type: get_model_access(record) === "chatgpt" ? "oauth" : "api_key",
       model_id,
       agent,
       request: Model.normalize_request_config(record["request"]),
-      threshold: Model.normalize_threshold_config(record["threshold"]),
+      threshold,
       thinking: Model.normalize_thinking_config(record["thinking"]),
       generation: Model.normalize_generation_config(record["generation"]),
     });

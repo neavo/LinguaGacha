@@ -13,6 +13,7 @@ type ModelProtocolCompat = {
   OpenAIResponses: OpenAIResponsesCompat;
   Anthropic: AnthropicMessagesCompat;
   Google: never;
+  AntigravityACP: never;
   SakuraLLM: OpenAICompletionsCompat;
 };
 

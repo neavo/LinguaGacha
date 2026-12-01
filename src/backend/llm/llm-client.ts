@@ -1,4 +1,4 @@
-import type { EffectiveModelRequest } from "../../domain/model";
+import { get_model_access, type EffectiveModelRequest } from "../../domain/model";
 import { contentText, type AssistantMessage } from "@earendil-works/pi-ai";
 import { is_json_record, read_json_integer } from "../../domain/json";
 
@@ -17,7 +17,9 @@ import type { ChatGPTAuthService } from "../auth/chatgpt-auth-service";
 import { AppError } from "../../shared/error";
 import { observe_chatgpt_request } from "./chatgpt-request";
 
+import type { AcpService } from "../acp/acp-service";
 interface LLMClientOptions {
+  acp?: Pick<AcpService, "complete_one_shot">;
   auth?: Pick<ChatGPTAuthService, "bind" | "resolve">;
   userAgent: string; // 由应用元信息层注入，LLMClient 不读取 version.txt
   catalog: PiModelCatalogReader;
@@ -51,16 +53,7 @@ const CONTENT_REFUSAL_REASONS: Readonly<
 
 /** Backend 进程内 OneShot LLM 入口，拥有总时限、取消和结果归一。 */
 export class LLMClient implements LLMClientPort {
-  private readonly user_agent: string; // 当前 Backend 实例的固定请求身份
-  private readonly catalog: PiModelCatalogReader; // 请求开始时解析能力，运行占用期间目录保持稳定。
-  private readonly auth: LLMClientOptions["auth"]; // 每次派发时解析本轮绑定的账户凭据。
-
-  /** User-Agent 由组合根注入，避免请求层读取应用资源。 */
-  public constructor(options: LLMClientOptions) {
-    this.user_agent = options.userAgent;
-    this.catalog = options.catalog;
-    this.auth = options.auth;
-  }
+  public constructor(private readonly options: LLMClientOptions) {}
 
   /** 只汇总本次推理的 HTTP 事实，供批量调度器判断密钥冷却。 */
   public async request(
@@ -87,25 +80,33 @@ export class LLMClient implements LLMClientPort {
     on_effective_model?: (model: EffectiveModelRequest) => void,
   ): Promise<LLMRequestResult> {
     const snapshot = read_model_request_snapshot(body.model, {
-      user_agent: this.user_agent,
+      user_agent: this.options.userAgent,
       session_id: body.run_id,
     });
     const deadline = new AbortController();
     const request_signal = AbortSignal.any([signal, deadline.signal]);
-    const capability = resolve_model_capability(
-      {
-        api_format: snapshot.api_format,
-        api_url: snapshot.endpoint.base_url,
-        model_id: snapshot.model_id,
-        agent: DEFAULT_MODEL_AGENT_CONFIG,
-      },
-      this.catalog.read(),
-    );
     const timer = setTimeout(() => deadline.abort(), read_request_timeout_ms(body.config_snapshot));
     try {
       if (signal.aborted) {
         return empty_llm_result({ cancelled: true });
       }
+      if (snapshot.endpoint.api === "antigravity-acp") {
+        if (!this.options.acp) throw new AppError("runtime.internal_invariant");
+        on_effective_model?.({
+          model_id: snapshot.model_id,
+          thinking_level: snapshot.thinking_level,
+        });
+        return await this.options.acp.complete_one_shot(snapshot, body.messages, request_signal);
+      }
+      const capability = resolve_model_capability(
+        {
+          api_format: snapshot.api_format,
+          api_url: snapshot.endpoint.base_url,
+          model_id: snapshot.model_id,
+          agent: DEFAULT_MODEL_AGENT_CONFIG,
+        },
+        this.options.catalog.read(),
+      );
       const request = resolve_one_shot_pi_request(
         snapshot,
         body.messages,
@@ -131,10 +132,13 @@ export class LLMClient implements LLMClientPort {
         }
       };
       const observation =
-        snapshot.auth_type === "oauth" ? observe_chatgpt_request(request_fetch) : null;
+        get_model_access(snapshot) === "chatgpt" ? observe_chatgpt_request(request_fetch) : null;
       if (observation !== null) {
-        if (this.auth === undefined) throw new AppError("model.auth_required");
-        const auth = await this.auth.resolve(body.auth_session ?? this.auth.bind(), request_signal);
+        if (this.options.auth === undefined) throw new AppError("model.auth_required");
+        const auth = await this.options.auth.resolve(
+          body.auth_session ?? this.options.auth.bind(),
+          request_signal,
+        );
         if (auth.apiKey === undefined) throw new AppError("model.auth_required");
         request.options.apiKey = auth.apiKey;
         Object.assign(request.options, observation.options);
@@ -162,6 +166,15 @@ export class LLMClient implements LLMClientPort {
       if (signal.aborted) return empty_llm_result({ cancelled: true });
       return empty_llm_result({
         request_error: build_llm_error(error, snapshot, body),
+        ...(error instanceof AppError && error.diagnostic_context["status"] === 429
+          ? {
+              http_status: 429,
+              http_received_at: Date.now(),
+              ...(typeof error.diagnostic_context["retry_after_ms"] === "number"
+                ? { retry_after_ms: error.diagnostic_context["retry_after_ms"] }
+                : {}),
+            }
+          : {}),
         ...(error instanceof AppError &&
         (error.code !== "model.provider_failed" || error.diagnostic_context["retryable"] === false)
           ? { retryable: false }

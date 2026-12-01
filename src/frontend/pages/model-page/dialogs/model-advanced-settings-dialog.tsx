@@ -1,3 +1,4 @@
+import { get_model_access } from "@domain/model";
 import { is_json_record, type JsonRecord } from "@domain/json";
 import { SettingsList } from "@frontend/widgets/settings-list/settings-list";
 import { type JSX, useState } from "react";
@@ -250,6 +251,7 @@ export function ModelAdvancedSettingsDialog(
   }
 
   const model = props.model;
+  const access = get_model_access(model);
 
   /** 两个 JSON 编辑器共用同一解析、错误和提交语义。 */
   function commit_request_json(field_name: RequestJsonFieldName): void {
@@ -328,7 +330,7 @@ export function ModelAdvancedSettingsDialog(
           />
         ))}
 
-        {model.auth_type === "oauth"
+        {access !== "api_key"
           ? null
           : GENERATION_FIELD_CONFIGS.map((field_config) => {
               const current_value = generation_values[field_config.field_name];
@@ -426,65 +428,66 @@ export function ModelAdvancedSettingsDialog(
               );
             })}
 
-        {REQUEST_JSON_FIELD_CONFIGS.map((field_config) => {
-          const draft = request_json_drafts[field_config.field_name];
-          const enabled = model.request[field_config.enabled_field_name];
-          const read_only = props.readonly || !enabled;
+        {access !== "antigravity" &&
+          REQUEST_JSON_FIELD_CONFIGS.map((field_config) => {
+            const draft = request_json_drafts[field_config.field_name];
+            const enabled = model.request[field_config.enabled_field_name];
+            const read_only = props.readonly || !enabled;
 
-          return (
-            <Card variant="group" key={field_config.field_name}>
-              <CardContent className="model-page__advanced-card-content">
-                <div className="model-page__advanced-card-head">
-                  <div className="model-page__advanced-card-copy">
-                    <CardTitle>{t(field_config.title_key)}</CardTitle>
-                    <CardDescription>{t(field_config.description_key)}</CardDescription>
+            return (
+              <Card variant="group" key={field_config.field_name}>
+                <CardContent className="model-page__advanced-card-content">
+                  <div className="model-page__advanced-card-head">
+                    <div className="model-page__advanced-card-copy">
+                      <CardTitle>{t(field_config.title_key)}</CardTitle>
+                      <CardDescription>{t(field_config.description_key)}</CardDescription>
+                    </div>
+
+                    <div className="model-page__advanced-inline-control">
+                      <BooleanSegmentedToggle
+                        aria_label={t(field_config.title_key)}
+                        value={enabled}
+                        className="model-page__advanced-toggle-group"
+                        stretch
+                        disabled={props.readonly}
+                        on_value_change={(next_value) => {
+                          void props.onPatch({
+                            request: {
+                              [field_config.enabled_field_name]: next_value,
+                            },
+                          });
+                        }}
+                      />
+                    </div>
                   </div>
 
-                  <div className="model-page__advanced-inline-control">
-                    <BooleanSegmentedToggle
+                  <div className="model-page__request-editor">
+                    <AppEditor
+                      class_name="model-page__request-editor-control"
+                      syntax="json"
+                      value={draft.text}
+                      placeholder={t(field_config.placeholder_key)}
                       aria_label={t(field_config.title_key)}
-                      value={enabled}
-                      className="model-page__advanced-toggle-group"
-                      stretch
-                      disabled={props.readonly}
-                      on_value_change={(next_value) => {
-                        void props.onPatch({
-                          request: {
-                            [field_config.enabled_field_name]: next_value,
+                      read_only={read_only}
+                      invalid={draft.invalid}
+                      on_change={(next_value) => {
+                        set_request_json_drafts((previous_drafts) => ({
+                          ...previous_drafts,
+                          [field_config.field_name]: {
+                            text: next_value,
+                            invalid: false,
                           },
-                        });
+                        }));
                       }}
+                      on_blur={
+                        read_only ? undefined : () => commit_request_json(field_config.field_name)
+                      }
                     />
                   </div>
-                </div>
-
-                <div className="model-page__request-editor">
-                  <AppEditor
-                    class_name="model-page__request-editor-control"
-                    syntax="json"
-                    value={draft.text}
-                    placeholder={t(field_config.placeholder_key)}
-                    aria_label={t(field_config.title_key)}
-                    read_only={read_only}
-                    invalid={draft.invalid}
-                    on_change={(next_value) => {
-                      set_request_json_drafts((previous_drafts) => ({
-                        ...previous_drafts,
-                        [field_config.field_name]: {
-                          text: next_value,
-                          invalid: false,
-                        },
-                      }));
-                    }}
-                    on_blur={
-                      read_only ? undefined : () => commit_request_json(field_config.field_name)
-                    }
-                  />
-                </div>
-              </CardContent>
-            </Card>
-          );
-        })}
+                </CardContent>
+              </Card>
+            );
+          })}
       </SettingsList>
     </AppPageDialog>
   );

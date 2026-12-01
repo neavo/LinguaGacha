@@ -1101,7 +1101,7 @@ describe("ModelService 配置管理", () => {
     expect(read_request_model_ids_by_type(snapshot.models, "CUSTOM_ANTHROPIC")).toEqual(["a1"]);
   });
 
-  it("ChatGPT 内置预设在读取、重排和重置后固定首位，副本保留自定义排序", async () => {
+  it("升级补齐 Antigravity，两个内置预设在重排和重置后保持顺序，副本保留自定义排序", async () => {
     const pinned = create_model({ id: "preset-chatgpt", type: "PRESET", name: "ChatGPT" });
     const { service, app_setting_service } = await create_model_service(
       [
@@ -1111,21 +1111,46 @@ describe("ModelService 配置管理", () => {
         create_model({ id: "custom-first", type: "CUSTOM_OPENAI" }),
         create_model({ id: "chatgpt-copy", type: "CUSTOM_OPENAI", name: "ChatGPT" }),
       ],
-      { builtin_models: [pinned] },
+      {
+        builtin_models: [
+          pinned,
+          create_model({
+            id: "preset-antigravity-acp",
+            type: "PRESET",
+            api_format: "AntigravityACP",
+            thinking: { level: "HIGH" },
+          }),
+        ],
+      },
+    );
+    const acp = service
+      .get_snapshot()
+      .snapshot.models.find((m) => m.id === "preset-antigravity-acp");
+    expect(acp?.thinking.level).toBe("HIGH");
+    expect(() => service.copy_model({ model_id: acp!.id })).toThrow(
+      expect.objectContaining({ code: "request.validation_failed" }),
     );
     const preset_ids = (response: ModelPageSnapshotResponse) =>
       read_request_model_ids_by_type(response.snapshot.models, "PRESET");
-    expect(preset_ids(service.get_snapshot())).toEqual(["preset-chatgpt", "first", "second"]);
+    expect(preset_ids(service.get_snapshot())).toEqual([
+      "preset-chatgpt",
+      "preset-antigravity-acp",
+      "first",
+      "second",
+    ]);
     expect(
       preset_ids(
-        service.reorder_model({ ordered_model_ids: ["second", "first", "preset-chatgpt"] }),
+        service.reorder_model({
+          ordered_model_ids: ["second", "preset-antigravity-acp", "first", "preset-chatgpt"],
+        }),
       ),
-    ).toEqual(["preset-chatgpt", "second", "first"]);
+    ).toEqual(["preset-chatgpt", "preset-antigravity-acp", "second", "first"]);
     expect(read_config_model_records(app_setting_service.read_setting())[0]?.["id"]).toBe(
       "preset-chatgpt",
     );
     expect(preset_ids(service.reset_preset_model({ model_id: "preset-chatgpt" }))).toEqual([
       "preset-chatgpt",
+      "preset-antigravity-acp",
       "second",
       "first",
     ]);

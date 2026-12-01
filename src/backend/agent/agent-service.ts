@@ -1,3 +1,4 @@
+import type { AcpService } from "../acp/acp-service";
 import { create_agent_batch_llm_request_tool } from "./tools/batch-llm-request";
 import { create_search_port } from "./search/request";
 import {
@@ -98,6 +99,7 @@ type AgentServiceOptions = {
   protectedChatIds: Set<string>;
   resources: LoadedAgentResources;
   auth?: ChatGPTAuthService;
+  acp?: AcpService;
   skills: Pick<
     AgentSkillsService,
     "get_current" | "get_reference_skills" | "subscribe" | "refresh"
@@ -500,6 +502,7 @@ export class AgentService {
 
   /** 只有 SDK 历史已清空，才释放旧材料目录并创建空对话。 */
   private async open_reset_chat(old: AgentChatRecord | null): Promise<void> {
+    if (old) await this.options.acp?.streams.close_session(old.id);
     this.record = null;
     this.runtime_gate.update_agent_round_started_at(undefined);
     if (old !== null) {
@@ -876,7 +879,11 @@ export class AgentService {
       const chat_id = this.record?.id;
       if (chat_id !== undefined) this.options.protectedChatIds.delete(chat_id);
       try {
-        await this.store.close();
+        try {
+          if (chat_id !== undefined) await this.options.acp?.streams.close_session(chat_id);
+        } finally {
+          await this.store.close();
+        }
       } finally {
         if (options.remove_workspace === true && chat_id !== undefined) {
           await this.options.directories.remove(chat_id);
@@ -1143,6 +1150,7 @@ export class AgentService {
       { user_agent: this.user_agent },
       this.catalog,
       this.auth,
+      this.options.acp ? { service: this.options.acp, chat_id: this.chat_id } : undefined,
     );
     if (chat.state.seeded) {
       const available = await chat.models.getAvailable(resolved.model.provider);
@@ -1203,6 +1211,7 @@ export class AgentService {
           input.model_usage,
           this.catalog.read(),
           input.thinking_downgrade === true,
+          this.options.acp,
         );
         try {
           const result = await this.batch_requests.run(
@@ -1239,6 +1248,7 @@ export class AgentService {
           "batch_translation",
           this.catalog.read(),
           thinking_downgrade,
+          this.options.acp,
         );
         try {
           const result = await this.batch_translation.run_under_agent(

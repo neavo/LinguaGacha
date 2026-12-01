@@ -9,6 +9,7 @@ const API_FORMAT_NAMES = {
   OpenAIResponses: "OpenAI Responses",
   SakuraLLM: "SakuraLLM",
   Google: "Google",
+  AntigravityACP: "Antigravity ACP",
   Anthropic: "Anthropic",
 } as const; // 日志展示协议名称，配置仍使用原有格式标识。
 

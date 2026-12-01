@@ -1,6 +1,6 @@
 import { hash } from "node:crypto";
 import { read_json_record, type JsonValue } from "../../domain/json";
-import { Model } from "../../domain/model";
+import { Model, get_model_access } from "../../domain/model";
 import { resolve_model_endpoint } from "../../domain/model-endpoint";
 import type { BatchTaskRequestRecovery, BatchTaskRequestState } from "../../domain/batch-task";
 import { AppError, log_error_from_message, type LogError } from "../../shared/error";
@@ -53,6 +53,7 @@ export interface RequestPoolSession<Input, Result extends LLMRequestFacts> {
 }
 
 type RequestRun = {
+  limits: RequestLimits;
   controller: AbortController;
   timeout_ms: number;
   in_flight: number;
@@ -86,21 +87,27 @@ export class BatchRequestPool {
     if (this.disposed) throw new AppError("runtime.disposed");
     const model = read_json_record(options.model);
     const limits = resolve_request_limits(model);
-    const oauth = model["auth_type"] === "oauth";
-    const keys = oauth ? [""] : [...new Set(collect_api_keys(String(model["api_key"] ?? "")))];
-    const fingerprint = oauth ? "oauth" : hash("sha256", JSON.stringify([...keys].sort())); // 空闲桶只保留速率与凭据指纹。
-    const endpoint = resolve_model_endpoint(
-      String(model["api_url"] ?? ""),
-      Model.normalize_api_format(model["api_format"]),
-      String(model["model_id"] ?? ""),
-    );
-    const bucket_key = JSON.stringify([endpoint.base_url, endpoint.model_id, fingerprint, limits]);
+    const access = get_model_access(model);
+    const keys =
+      access !== "api_key" ? [""] : [...new Set(collect_api_keys(String(model["api_key"] ?? "")))];
+    // ACP 的所有型号共用本机账户。HTTP 按远端模型和凭据分桶，不保留密钥原文。
+    let bucket_key = "antigravity-acp";
+    if (access !== "antigravity") {
+      const endpoint = resolve_model_endpoint(
+        String(model["api_url"] ?? ""),
+        Model.normalize_api_format(model["api_format"]),
+        String(model["model_id"] ?? ""),
+      );
+      const fingerprint =
+        access === "chatgpt" ? "oauth" : hash("sha256", JSON.stringify([...keys].sort()));
+      bucket_key = JSON.stringify([endpoint.base_url, endpoint.model_id, fingerprint, limits]);
+    }
     let bucket = this.buckets.get(bucket_key);
     if (bucket === undefined) {
-      bucket = new RequestBucket(limits, oauth);
+      bucket = new RequestBucket(limits, access !== "api_key");
       this.buckets.set(bucket_key, bucket);
     }
-    return bucket.open_session(options, keys);
+    return bucket.open_session(options, keys, limits);
   }
 
   /** 应用退出时清理全部配额桶。 */
@@ -126,8 +133,8 @@ class RequestBucket {
 
   /** 速率时钟跨批次保留，同一桶独占并发升降档。 */
   constructor(
-    private readonly limits: RequestLimits,
-    private readonly oauth: boolean,
+    private limits: RequestLimits,
+    private readonly single_account: boolean,
   ) {
     this.concurrency_limit = limits.concurrency_limit;
     this.rate = new RequestRate({ rps_limit: this.concurrency_limit, rpm_limit: limits.rpm_limit });
@@ -137,6 +144,7 @@ class RequestBucket {
   public open_session<Input, Result extends LLMRequestFacts>(
     options: SessionOptions<Input, Result>,
     keys: readonly string[],
+    limits: RequestLimits,
   ): RequestPoolSession<Input, Result> {
     const { timeout_ms, on_state, on_failure, dispatch, on_attempt, is_item_failure } = options;
     if (this.keys.length === 0) {
@@ -144,6 +152,7 @@ class RequestBucket {
         this.keys.push({ value, failures: 0, in_flight: 0, state: "ready", available_at: 0 });
     }
     const run: RequestRun = {
+      limits,
       controller: new AbortController(),
       timeout_ms,
       in_flight: 0,
@@ -152,6 +161,7 @@ class RequestBucket {
       on_failure,
     };
     this.runs.add(run);
+    this.update_limits();
     return {
       read_concurrency_limit: () => this.concurrency_limit,
       request: (input, request_signal) => {
@@ -189,10 +199,35 @@ class RequestBucket {
       close: () => {
         if (run.controller.signal.aborted) return;
         this.runs.delete(run);
+        this.update_limits();
         run.controller.abort();
         this.dispatch();
       },
     };
+  }
+
+  /** 不同配置快照可能同时使用同一个本机账户；活跃期间遵守其中最严格的显式限制。 */
+  private update_limits(): void {
+    if (this.limits.max_concurrency === undefined || this.runs.size === 0) return;
+    const active = [...this.runs].map((run) => run.limits);
+    const concurrency_limit = Math.min(...active.map((l) => l.concurrency_limit));
+    const rpm_limit = Math.min(...active.map((l) => l.rpm_limit || Infinity));
+    const next = {
+      ...this.limits,
+      concurrency_limit,
+      rpm_limit: Number.isFinite(rpm_limit) ? rpm_limit : 0,
+      auto_concurrency: active.every((l) => l.auto_concurrency),
+    };
+    if (next.rpm_limit !== this.limits.rpm_limit) this.rate.set_rpm_limit(next.rpm_limit);
+    if (
+      next.auto_concurrency !== this.limits.auto_concurrency ||
+      concurrency_limit !== this.limits.concurrency_limit
+    ) {
+      this.concurrency_version++;
+      this.concurrency_limit = concurrency_limit;
+      this.rate.set_rps_limit(concurrency_limit);
+    }
+    this.limits = next;
   }
 
   /** 清空队列后再中止在途请求，关闭期间不再派发。 */
@@ -351,7 +386,7 @@ class RequestBucket {
         run.on_failure(key_index, result.request_error ?? log_error_from_message("模型请求超时。"));
         if (
           result.retryable === false ||
-          (this.oauth && key.failures >= KEY_COOLDOWN_STEPS_MS.length)
+          (this.single_account && key.failures >= KEY_COOLDOWN_STEPS_MS.length)
         ) {
           if (!item_failure)
             throw create_provider_error(
@@ -416,7 +451,10 @@ class RequestBucket {
   private adjust_concurrency(version: number, success: boolean): void {
     if (!this.limits.auto_concurrency || version !== this.concurrency_version) return;
     if (success) {
-      this.concurrency_limit = Math.min(AUTO_CONCURRENCY_MAX, this.concurrency_limit + 1);
+      this.concurrency_limit = Math.min(
+        this.limits.max_concurrency ?? AUTO_CONCURRENCY_MAX,
+        this.concurrency_limit + 1,
+      );
     } else {
       this.concurrency_limit = Math.max(
         AUTO_CONCURRENCY_MIN,

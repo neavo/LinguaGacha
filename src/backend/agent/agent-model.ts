@@ -1,3 +1,5 @@
+import type { AcpCapabilityReader } from "../acp/acp-client";
+import type { AcpService } from "../acp/acp-service";
 import type {
   ProviderStreams,
   Model as PiModel,
@@ -7,7 +9,12 @@ import { createProvider, type MutableModels } from "@earendil-works/pi-ai/models
 import { lazyStream } from "@earendil-works/pi-ai/api/lazy";
 
 import type { JsonRecord } from "../../domain/json";
-import { Model, normalize_model_selection, type AgentModelUsage } from "../../domain/model";
+import {
+  get_model_access,
+  Model,
+  normalize_model_selection,
+  type AgentModelUsage,
+} from "../../domain/model";
 import * as AppErrors from "../../shared/error";
 import {
   build_request_headers,
@@ -15,7 +22,7 @@ import {
   type ModelRequestIdentity,
 } from "../llm/llm-request";
 import { apply_request_overrides } from "../llm/llm-payload";
-import { resolve_model_capability } from "../llm/model-capability";
+import { resolve_model_capability, resolve_pi_thinking_level } from "../llm/model-capability";
 import type { PiModelIndex } from "../llm/pi-model-index";
 import type { PiModelCatalogReader } from "../llm/pi-model-catalog";
 import { resolve_pi_model, type PiApi } from "../llm/llm-pi";
@@ -52,12 +59,13 @@ export function resolve_agent_batch_model(
   usage: AgentModelUsage,
   catalog: PiModelIndex,
   thinking_downgrade: boolean,
+  acp?: AcpCapabilityReader,
 ): Model {
   const model = resolve_agent_model(config, agent_model, usage);
   if (model === null) throw new AppErrors.AppError("model.not_found");
   if (!thinking_downgrade) return model;
   // 按升序查找第一个显式等级，跳过表示平台默认策略的 `DEFAULT`。
-  const level = resolve_model_capability(model, catalog).available_thinking_levels.find(
+  const level = resolve_model_capability(model, catalog, acp).available_thinking_levels.find(
     (candidate) => candidate !== "DEFAULT",
   );
   if (level === undefined) return model;
@@ -71,6 +79,7 @@ export function register_agent_model(
   identity: Pick<ModelRequestIdentity, "user_agent">,
   catalog: PiModelCatalogReader,
   auth?: Pick<ChatGPTAuthService, "bind" | "resolve">,
+  acp?: { service: AcpService; chat_id: string },
 ): {
   model: PiModel<PiApi>;
   thinkingLevel: PiModelThinkingLevel;
@@ -78,12 +87,51 @@ export function register_agent_model(
 } {
   const configured_model = resolve_model_for_usage(config, "agent");
   if (configured_model === null) throw new AppErrors.AppError("model.not_found");
-  const capability = resolve_model_capability(configured_model, catalog.read());
+  const capability = resolve_model_capability(configured_model, catalog.read(), acp?.service);
   const snapshot = read_model_request_snapshot(configured_model.to_json(), {
     user_agent: identity.user_agent,
   });
   const api_key = snapshot.api_keys[0] ?? "no_key_required";
   const configured_name = configured_model.name.trim();
+  if (snapshot.endpoint.api === "antigravity-acp") {
+    if (!acp) throw new AppErrors.AppError("runtime.internal_invariant");
+    const model: PiModel<"antigravity-acp"> = {
+      id: snapshot.model_id,
+      name: configured_name || snapshot.model_id,
+      provider: "antigravity-acp",
+      api: "antigravity-acp",
+      baseUrl: "",
+      reasoning: true,
+      input: ["text", "image"],
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+      contextWindow: capability.agent_limits.context_window,
+      maxTokens: capability.agent_limits.max_output_tokens,
+    };
+    const stream = acp.service.streams.stream(snapshot.thinking_level, acp.chat_id);
+    models.setProvider(
+      createProvider({
+        id: model.provider,
+        name: "Antigravity",
+        baseUrl: "",
+        models: [model],
+        api: { stream, streamSimple: stream },
+        auth: {
+          apiKey: {
+            name: "Antigravity CLI",
+            resolve: async () => ({ auth: { apiKey: "local" }, source: "Antigravity CLI" }),
+          },
+        },
+      }),
+    );
+    return {
+      model,
+      thinkingLevel: resolve_pi_thinking_level(
+        snapshot.thinking_level,
+        capability.available_thinking_levels,
+      ),
+      model_config: configured_model,
+    };
+  }
   const pi = resolve_pi_model(snapshot, capability, {
     name: configured_name || snapshot.model_id,
     contextWindow: capability.agent_limits.context_window,
@@ -110,7 +158,7 @@ export function register_agent_model(
           request: capability.request,
         }),
     });
-  if (snapshot.auth_type === "oauth") {
+  if (get_model_access(snapshot) === "chatgpt") {
     if (auth === undefined) throw new AppErrors.AppError("model.auth_required");
     const session_id = auth.bind();
     const authenticated_stream =

@@ -1,3 +1,4 @@
+import { get_model_access } from "../../domain/model";
 import type { Api, Model as PiModel } from "@earendil-works/pi-ai";
 import { is_json_record, read_json_record } from "../../domain/json";
 import type {
@@ -89,7 +90,7 @@ export function apply_request_overrides(
       is_json_record(item) && item["role"] === "system" ? { ...item, role: "developer" } : item,
     );
   }
-  return snapshot.auth_type === "oauth"
+  return get_model_access(snapshot) === "chatgpt"
     ? apply_chatgpt_payload(record, snapshot.extra_body)
     : { ...record, ...snapshot.extra_body };
 }

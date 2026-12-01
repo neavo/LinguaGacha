@@ -31,6 +31,7 @@ import { resolve_pi_thinking_level, type ResolvedModelCapability } from "./model
 
 // Pi provider 身份只用于 adapter 与模型集合注册，项目策略直接使用 api_format。
 export type PiApi =
+  | "antigravity-acp"
   | "openai-completions"
   | "openai-responses"
   | "anthropic-messages"

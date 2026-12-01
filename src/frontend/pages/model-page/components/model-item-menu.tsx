@@ -8,7 +8,7 @@ import {
   Trash2,
 } from "lucide-react";
 
-import { Model } from "@domain/model";
+import { Model, get_model_access } from "@domain/model";
 import { useI18n } from "@frontend/app/locale/locale-context";
 import type { ModelDialogState, ModelEntrySnapshot } from "@frontend/pages/model-page/types";
 import { ChatGPTAccountMenu } from "./chatgpt-account-menu";
@@ -82,7 +82,7 @@ export function ModelItemMenu(props: ModelItemMenuProps): JSX.Element {
 
   return (
     <AppDropdownMenuContent align="center">
-      {props.model.auth_type === "oauth" ? (
+      {get_model_access(props.model) === "chatgpt" ? (
         <ChatGPTAccountMenu
           readonly={props.auth_disabled}
           on_logout={props.on_logout}

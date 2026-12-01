@@ -31,6 +31,21 @@
     "auth_type": "oauth"
   },
   {
+    "id": "preset-antigravity-acp",
+    "type": "PRESET",
+    "name": "Antigravity",
+    "api_format": "AntigravityACP",
+    "api_key": "",
+    "model_id": "gemini-4-hydrogen",
+    "threshold": {
+      "output_token_limit": 0,
+      "concurrency_limit": 4
+    },
+    "thinking": {
+      "level": "HIGH"
+    }
+  },
+  {
     "id": "preset-sakura",
     "type": "PRESET",
     "name": "SakuraLLM",

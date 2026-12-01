@@ -17,6 +17,28 @@ describe("BatchRequestPool", () => {
     vi.restoreAllMocks();
   });
 
+  it("ACP 账号跨模型共享额度并遵守在途批次的低并发设置", async () => {
+    const pool = new BatchRequestPool();
+    const options = {
+      timeout_ms: 60000,
+      on_state: vi.fn(),
+      on_failure: vi.fn(),
+      dispatch: vi.fn(async () => response()),
+    };
+    const model = { api_format: "AntigravityACP", model_id: "a" };
+    const a = pool.open_session({ ...options, model });
+    await a.request("test", new AbortController().signal);
+    expect(a.read_concurrency_limit()).toBe(4);
+    const b = pool.open_session({
+      ...options,
+      model: { ...model, model_id: "b", threshold: { concurrency_limit: 1 } },
+    });
+    expect(a.read_concurrency_limit()).toBe(1);
+    b.close();
+    expect(a.read_concurrency_limit()).toBe(4);
+    pool.dispose();
+  });
+
   it("同一远端资源共用并发与 RPM，并在积压批次间轮转", async () => {
     const pool = new BatchRequestPool();
     const first = deferred();

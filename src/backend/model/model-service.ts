@@ -1,3 +1,4 @@
+import type { AcpService } from "../acp/acp-service";
 import crypto from "node:crypto";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -17,7 +18,8 @@ import {
   AGENT_FUNCTION_USAGES,
   Model,
   is_model_thinking_level,
-  is_pinned_model,
+  resolve_pinned_model_order,
+  get_model_access,
   normalize_model_selection,
   type CustomModelType,
   type ModelApiFormat,
@@ -83,6 +85,7 @@ export class ModelService {
     catalog: PiModelCatalogReader,
     log_manager?: Pick<LogManager, "info" | "warning">,
     private readonly auth?: ChatGPTAuthService,
+    private readonly acp?: Pick<AcpService, "list_models" | "get_cached_model_capability">,
   ) {
     this.paths = paths;
     this.app_setting_service = app_setting_service;
@@ -337,6 +340,10 @@ export class ModelService {
     const { models } = this.load_setting_with_models(false);
     const { model } = this.find_model_or_raise(models, String(request["model_id"] ?? ""));
     const endpoint = resolve_model_endpoint(model.api_url, model.api_format, model.model_id);
+    if (endpoint.api === "antigravity-acp") {
+      if (!this.acp) throw new AppErrors.AppError("runtime.internal_invariant");
+      return { models: await this.acp.list_models() };
+    }
     const candidates =
       endpoint.api === "google-vertex"
         ? [
@@ -391,16 +398,21 @@ export class ModelService {
     model: ModelConfig,
     signal: AbortSignal,
   ): Promise<ModelTestResponse> {
-    const oauth = model.auth_type === "oauth";
-    const auth_session = oauth ? this.auth?.bind() : undefined;
-    const keys = oauth ? [""] : collect_api_keys(model.api_key);
+    const access = get_model_access(model);
+    const auth_session = access === "chatgpt" ? this.auth?.bind() : undefined;
+    const keys = access !== "api_key" ? [""] : collect_api_keys(model.api_key);
     const key_results: ModelTestKeyResult[] = [];
     const app_language = config["app_language"];
     const messages = this.build_model_test_messages(model.api_format);
     for (const api_key of keys) {
       signal.throwIfAborted();
       const model_for_test = { ...model, api_key };
-      const masked_key = oauth ? "ChatGPT" : this.mask_api_key(api_key);
+      const masked_key =
+        access === "chatgpt"
+          ? "ChatGPT"
+          : model.api_format === "AntigravityACP"
+            ? "Antigravity CLI"
+            : this.mask_api_key(api_key);
       this.log_model_test_key_start(app_language, masked_key, messages);
       const started_at = Date.now();
       const result = await this.llm_client.request(
@@ -749,7 +761,7 @@ export class ModelService {
     const normalized = Model.from_json(model, "").to_json();
     // 空 ID 在模型页无法寻址，在配置入口补齐后随下一次保存固定。
     if (normalized.id.trim() === "") normalized.id = crypto.randomUUID();
-    const capability = resolve_model_capability(normalized, catalog);
+    const capability = resolve_model_capability(normalized, catalog, this.acp);
     const thinking_level = adjust_model_thinking_level(
       normalized.thinking.level,
       capability.available_thinking_levels,
@@ -796,7 +808,7 @@ export class ModelService {
           });
       }
     }
-    if (result["auth_type"] === "oauth")
+    if (get_model_access(model) === "chatgpt")
       read_model_request_snapshot(result, { user_agent: "", session_id: "" });
     return this.normalize_model(result);
   }
@@ -808,7 +820,7 @@ export class ModelService {
     return [...models].sort((a, b) => {
       return (
         Model.resolve_type_sort_order(a.type) - Model.resolve_type_sort_order(b.type) ||
-        Number(is_pinned_model(b)) - Number(is_pinned_model(a))
+        resolve_pinned_model_order(a) - resolve_pinned_model_order(b)
       );
     });
   }
@@ -876,7 +888,7 @@ export class ModelService {
           ...structuredClone(model),
           can_reset: this.find_preset_model(model, presets) !== undefined,
           available_thinking_levels: [
-            ...resolve_model_capability(model, catalog).available_thinking_levels,
+            ...resolve_model_capability(model, catalog, this.acp).available_thinking_levels,
           ],
         })),
       },
@@ -892,7 +904,7 @@ export class ModelService {
     return {
       model_selection: normalize_model_selection(config["model_selection"]),
       models: models.map((model) => {
-        const capability = resolve_model_capability(model, catalog);
+        const capability = resolve_model_capability(model, catalog, this.acp);
         return {
           id: model.id,
           type: model.type,

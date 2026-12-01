@@ -1,6 +1,10 @@
 import type { zh_cn_model_page } from "../zh-CN/model-page";
 import type { LocaleMessageSchema } from "../../types";
 export const ko_kr_model_page = {
+  antigravity: {
+    missing: "Antigravity CLI를 설치하고 agy를 PATH에 추가하세요.",
+    login: "터미널에서 agy login을 실행한 후 다시 시도하세요.",
+  },
   auth: {
     open_login_page: "기본 브라우저에서 로그인 페이지 열기",
     copy_link: "링크 복사",

@@ -1,3 +1,4 @@
+import { ACP_MAX_CONCURRENCY } from "../../domain/model";
 import { read_json_integer, read_json_record } from "../../domain/json";
 
 export const AUTO_CONCURRENCY_INITIAL = 4; // 自动模式的启动额度与上下界由产品规则固定。
@@ -14,7 +15,7 @@ interface RequestRateOptions {
 /** 请求桶跨批次保留的速率时钟。 */
 export class RequestRate {
   private rps_limit: number; // 默认发起速率与令牌容量，由调度器同步当前并发。
-  private readonly rpm_permit_interval_ms: number; // 零表示使用默认令牌桶。
+  private rpm_permit_interval_ms: number; // 零表示使用默认令牌桶。
   private next_rpm_permit_at: number | null = null; // 同一模型跨任务保留的下次启动时刻。
   private hidden_rps_tokens: number; // 默认 RPS 的剩余启动资格，升档保留余额。
   private hidden_rps_refilled_at: number; // 余额已结算到的时间，调整速率前按旧值结算。
@@ -32,6 +33,16 @@ export class RequestRate {
     this.refill_hidden_rps_tokens(Date.now());
     this.rps_limit = limit;
     this.hidden_rps_tokens = Math.min(this.hidden_rps_tokens, limit);
+  }
+
+  /** 并行 ACP 批次共享账户配额，按最后一次派发重新计算生效的 RPM。 */
+  public set_rpm_limit(limit: number): void {
+    const last =
+      this.next_rpm_permit_at === null
+        ? null
+        : this.next_rpm_permit_at - this.rpm_permit_interval_ms;
+    this.rpm_permit_interval_ms = limit > 0 ? ONE_MINUTE_MS / limit : 0;
+    this.next_rpm_permit_at = last === null ? null : last + this.rpm_permit_interval_ms;
   }
 
   /** 距离下一次启动资格的等待时间；查询不消耗资格。 */
@@ -79,6 +90,7 @@ export class RequestRate {
  * 统一解析配置语义：双零启用探测，其余按显式并发或 RPM 确定固定额度。
  */
 export function resolve_request_limits(model: RequestModelRecord): Readonly<{
+  max_concurrency?: number;
   auto_concurrency: boolean;
   concurrency_limit: number;
   rpm_limit: number;
@@ -89,9 +101,14 @@ export function resolve_request_limits(model: RequestModelRecord): Readonly<{
     0,
     read_json_integer(threshold["rpm_limit"] ?? threshold["rpm_threshold"], 0),
   );
+  const max = model["api_format"] === "AntigravityACP" ? ACP_MAX_CONCURRENCY : null;
   return {
+    ...(max === null ? {} : { max_concurrency: max }),
     auto_concurrency: concurrency_limit === 0 && rpm_limit === 0,
-    concurrency_limit: concurrency_limit || rpm_limit || AUTO_CONCURRENCY_INITIAL,
+    concurrency_limit: Math.min(
+      max ?? Infinity,
+      concurrency_limit || rpm_limit || AUTO_CONCURRENCY_INITIAL,
+    ),
     rpm_limit,
   };
 }

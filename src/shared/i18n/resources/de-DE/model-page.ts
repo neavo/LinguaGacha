@@ -2,6 +2,10 @@ import { zh_cn_model_page } from "../zh-CN/model-page";
 import type { LocaleMessageSchema } from "../../types";
 
 export const de_de_model_page = {
+  antigravity: {
+    missing: "Installieren Sie die Antigravity CLI und fügen Sie agy zum PATH hinzu.",
+    login: "Führen Sie agy login in einem Terminal aus und versuchen Sie es erneut.",
+  },
   auth: {
     open_login_page: "Anmeldeseite im Standardbrowser öffnen",
     copy_link: "Link kopieren",

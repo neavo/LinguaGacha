@@ -1,5 +1,5 @@
 import { Check } from "typebox/value";
-import { Model } from "../../../domain/model";
+import { Model, get_model_access } from "../../../domain/model";
 import type { JsonRecord } from "../../../domain/json";
 import { resolve_model_base_url } from "../../../domain/model-endpoint";
 import { collect_api_keys } from "../../llm/llm-request";
@@ -56,7 +56,7 @@ const MCP_SOURCES: Record<
 /** 只借用官方配置的凭据，模型名称、用途及聊天参数不影响搜索。 */
 function read_deepseek_key(config: JsonRecord): string | undefined {
   for (const model of read_config_model_records(config)) {
-    if (model["auth_type"] === "oauth") continue;
+    if (get_model_access(model) !== "api_key") continue;
     const url = URL.parse(
       resolve_model_base_url(
         String(model["api_url"] ?? ""),

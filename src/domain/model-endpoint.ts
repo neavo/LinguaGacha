@@ -13,23 +13,24 @@ const OPENAI_ENDPOINT = Object.freeze({
   endpoint_suffix_pattern: /\/(?:chat\/completions|responses)$/iu,
   request_path: "/chat/completions", // `openai/resources/chat/completions/completions.mjs`
 });
-const MODEL_ENDPOINTS: Readonly<Record<ModelApiFormat, ModelEndpoint>> = Object.freeze({
-  OpenAI: OPENAI_ENDPOINT,
-  SakuraLLM: OPENAI_ENDPOINT,
-  OpenAIResponses: Object.freeze({
-    ...OPENAI_ENDPOINT,
-    request_path: "/responses", // `openai/resources/responses/responses.mjs`
-  }),
-  Anthropic: Object.freeze({
-    default_base_url: "https://api.anthropic.com", // `@anthropic-ai/sdk/client.mjs`
-    endpoint_suffix_pattern: /\/v1(?:\/messages)?$/iu,
-    request_path: "/v1/messages", // `@anthropic-ai/sdk/resources/messages/messages.mjs`
-  }),
-  Google: Object.freeze({
-    default_base_url: "https://generativelanguage.googleapis.com/v1beta", // `@google/genai/dist/node/index.mjs`
-    request_path: "/{model}:streamGenerateContent?alt=sse", // 同文件的 `generateContentStreamInternal`
-  }),
-});
+const MODEL_ENDPOINTS: Readonly<Record<Exclude<ModelApiFormat, "AntigravityACP">, ModelEndpoint>> =
+  Object.freeze({
+    OpenAI: OPENAI_ENDPOINT,
+    SakuraLLM: OPENAI_ENDPOINT,
+    OpenAIResponses: Object.freeze({
+      ...OPENAI_ENDPOINT,
+      request_path: "/responses", // `openai/resources/responses/responses.mjs`
+    }),
+    Anthropic: Object.freeze({
+      default_base_url: "https://api.anthropic.com", // `@anthropic-ai/sdk/client.mjs`
+      endpoint_suffix_pattern: /\/v1(?:\/messages)?$/iu,
+      request_path: "/v1/messages", // `@anthropic-ai/sdk/resources/messages/messages.mjs`
+    }),
+    Google: Object.freeze({
+      default_base_url: "https://generativelanguage.googleapis.com/v1beta", // `@google/genai/dist/node/index.mjs`
+      request_path: "/{model}:streamGenerateContent?alt=sse", // 同文件的 `generateContentStreamInternal`
+    }),
+  });
 const GOOGLE_API_VERSION_SEGMENT_PATTERN = /\/v1(?:beta|alpha)?\d*$/iu; // 用户显式填写的版本段原样保留
 const GOOGLE_DEFAULT_API_VERSION = "/v1beta"; // Pi 关闭 SDK 版本拼接，缺省版本由这里补齐
 export const MISTRAL_API_ORIGIN = "https://api.mistral.ai";
@@ -44,7 +45,8 @@ const VERTEX_MODEL_PATTERN =
 /** 配置可暂时处于编辑中的无效状态，调用入口负责阻止发送并反馈错误。 */
 export type ResolvedModelEndpoint = Readonly<{
   api:
-    | Exclude<ModelApiFormat, "Google">
+    | Exclude<ModelApiFormat, "Google" | "AntigravityACP">
+    | "antigravity-acp"
     | "google-generative-ai"
     | "google-vertex"
     | "mistral-conversations";
@@ -59,6 +61,8 @@ export function resolve_model_endpoint(
   api_format: ModelApiFormat,
   model_id: string,
 ): ResolvedModelEndpoint {
+  if (api_format === "AntigravityACP")
+    return { api: "antigravity-acp", base_url: "", model_id, error: null };
   const normalized = api_url.trim().replace(/\/+$/u, "");
   const url = URL.parse(normalized);
   if (
@@ -131,6 +135,7 @@ export function build_model_request_url(
   api_format: ModelApiFormat,
   model_id: string,
 ): string {
+  if (api_format === "AntigravityACP") return "";
   const endpoint = resolve_model_endpoint(api_url, api_format, model_id);
   const request_model =
     endpoint.api === "google-vertex"

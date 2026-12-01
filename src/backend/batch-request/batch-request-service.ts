@@ -1,3 +1,4 @@
+import { get_model_access } from "../../domain/model";
 import { check_schema } from "../../domain/check-schema";
 import { log_batch_task_start, log_batch_request_failure } from "../batch-task/batch-task-log";
 import { build_batch_request_result_log } from "./batch-request-log";
@@ -241,7 +242,8 @@ export class BatchRequestService {
           await this.tasks.publish_running(handle);
           const controller = new AbortController(); // 基础设施故障取消同批请求，不改写用户的停止来源。
           const active_signal = AbortSignal.any([handle.signal, controller.signal]);
-          const auth_session = config.auth_type === "oauth" ? this.auth.bind() : undefined;
+          const auth_session =
+            get_model_access(config) === "chatgpt" ? this.auth.bind() : undefined;
           const session = this.request_pool.open_session<
             { id: string; payload: JsonRecord },
             RequestResult

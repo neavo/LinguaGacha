@@ -1,4 +1,8 @@
 export const zh_cn_model_page = {
+  antigravity: {
+    missing: "请安装 Antigravity CLI，并将 agy 加入 PATH。",
+    login: "请在终端运行 agy login，登录 Antigravity CLI 后重试。",
+  },
   auth: {
     open_login_page: "使用默认浏览器打开登录页",
     copy_link: "复制链接",

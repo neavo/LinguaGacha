@@ -2,6 +2,7 @@ import { getOpenCodeSessionHeaders, type StreamOptions } from "@earendil-works/p
 
 import {
   Model,
+  get_model_access,
   normalize_model_speed_level,
   type ModelSpeedLevel,
   CHATGPT_BASE_URL,
@@ -81,8 +82,9 @@ export function read_model_request_snapshot(
   if (endpoint.error !== null)
     throw create_provider_error(ENDPOINT_ERRORS[endpoint.error], undefined, { retryable: false });
   const base_url = endpoint.base_url;
-  const auth_type = record["auth_type"] === "oauth" ? "oauth" : "api_key";
-  const api_keys = auth_type === "oauth" ? [] : collect_api_keys(String(record["api_key"] ?? ""));
+  const access = get_model_access(record);
+  const auth_type = access === "chatgpt" ? "oauth" : "api_key";
+  const api_keys = access !== "api_key" ? [] : collect_api_keys(String(record["api_key"] ?? ""));
   // Vertex 要求显式 Key，并拒绝 Pi 会转入 ADC 的标记。
   if (
     endpoint.api === "google-vertex" &&
@@ -126,12 +128,18 @@ export function read_model_request_snapshot(
     api_keys,
     endpoint,
     model_id,
-    headers: build_request_headers(
-      base_url,
-      identity,
-      read_enabled_record(request, "extra_headers", "extra_headers_custom_enable"),
-    ),
-    extra_body: read_enabled_record(request, "extra_body", "extra_body_custom_enable"),
+    headers:
+      access !== "antigravity"
+        ? build_request_headers(
+            base_url,
+            identity,
+            read_enabled_record(request, "extra_headers", "extra_headers_custom_enable"),
+          )
+        : {},
+    extra_body:
+      access !== "antigravity"
+        ? read_enabled_record(request, "extra_body", "extra_body_custom_enable")
+        : {},
     generation: read_json_record(record["generation"]),
     output_token_limit: read_json_integer(
       threshold["output_token_limit"],
@@ -173,7 +181,7 @@ export function resolve_one_shot_generation_options(
   snapshot: ModelRequestSnapshot,
 ): Pick<StreamOptions, "temperature" | "maxTokens" | "samplingParams"> {
   const result: Pick<StreamOptions, "temperature" | "maxTokens" | "samplingParams"> = {};
-  if (snapshot.auth_type === "oauth") return result;
+  if (get_model_access(snapshot) !== "api_key") return result;
   const temperature = read_custom_number(snapshot.generation, "temperature");
   if (
     temperature !== null &&
