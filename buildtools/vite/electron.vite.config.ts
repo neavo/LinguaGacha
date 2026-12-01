@@ -71,7 +71,22 @@ export default defineConfig(({ command }) => {
       resolve: {
         alias: frontend_resolve_alias,
       },
-      plugins: [renderer_runtime_reload(), react(), tailwindcss()],
+      plugins: [
+        renderer_runtime_reload(),
+        react(),
+        tailwindcss(),
+        {
+          name: "katex-woff2",
+          enforce: "pre",
+          transform(css, id) {
+            if (id.endsWith("/katex/dist/katex.min.css"))
+              return css.replace(
+                /,url\(fonts\/[^)]+\.(?:woff|ttf)\) format\("(?:woff|truetype)"\)/gu,
+                "",
+              );
+          },
+        },
+      ],
       build: {
         outDir: project_path(output_root, "dist"),
         rolldownOptions: {

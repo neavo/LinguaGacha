@@ -1,6 +1,6 @@
+import { check_schema } from "../../domain/check-schema";
 import { is_json_record, type JsonValue } from "../../domain/json";
 import { PROJECT_REVISION_SCHEMA } from "../../domain/project-revision";
-import { Check } from "typebox/value";
 import { normalize_item_status } from "../../domain/item";
 
 import * as AppErrors from "../../shared/error";
@@ -35,7 +35,7 @@ export function normalize_project_expected_section_revisions(
   }
   const expected: ProjectExpectedSectionRevisions = {};
   for (const [section, revision] of Object.entries(value)) {
-    if (!Check(PROJECT_REVISION_SCHEMA, revision)) {
+    if (!check_schema(PROJECT_REVISION_SCHEMA, revision)) {
       throw new AppErrors.AppError("request.validation_failed", {
         diagnostic_context: {
           reason: "invalid_expected_section_revision",

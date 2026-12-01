@@ -1,4 +1,4 @@
-import { execa } from "execa";
+import { run_command } from "../process-exec.mjs";
 import { createHash } from "node:crypto";
 import { readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -21,7 +21,7 @@ const GO_BUILD_ENV = [
 export async function read_development_inputs(root) {
   const hash = createHash("sha256");
   hash.update(JSON.stringify([process.version, process.platform, process.arch]));
-  for (const file of ["package.json", "package-lock.json", "node_modules/.package-lock.json"])
+  for (const file of ["buildtools/process-exec.mjs", "package.json", "package-lock.json"])
     hash.update(await readFile(path.join(root, file)));
   // 同版本重新安装也重新准备，避免复用安装前的依赖副本。
   hash.update(String((await stat(path.join(root, "node_modules/.package-lock.json"))).mtimeMs));
@@ -39,13 +39,10 @@ export async function read_development_inputs(root) {
   }
   for (const name of ["supervisor", ...(process.platform === "win32" ? ["node"] : [])])
     hash.update(
-      (
-        await execa("go", ["env", "-json", ...GO_BUILD_ENV], {
-          cwd: path.join(root, "buildtools/builder", name),
-          windowsHide: true,
-          env: { ...process.env, CGO_ENABLED: "0" },
-        })
-      ).stdout,
+      await run_command("go", ["env", "-json", ...GO_BUILD_ENV], {
+        cwd: path.join(root, "buildtools/builder", name),
+        env: { ...process.env, CGO_ENABLED: "0" },
+      }),
     );
   return hash.digest("hex");
 }

@@ -114,7 +114,7 @@ Markdown 与 YAML 使用文本或元数据检查，项目格式化脚本不处�
 - 升级 `tsrs` 时，对照其对应 TypeScript 版本的全量诊断，并验证增量检查、声明契约测试和构建。
 - `tsrs` 当前提供 Windows x64 命令行包，尚不支持 Windows `--watch` 和项目本地编辑器 SDK。编辑器继续使用其现有 TypeScript 服务。
 - lint 包含前端 `react/only-export-components` 检查。
-- `npm run check` 覆盖分层、迁移、错误、文案和样式边界。
+- `npm run check` 覆盖分层、迁移、错误、文案和样式边界。它沿 renderer 的运行时导入检查 TypeBox 隔离。
 - 格式修复使用 `npm run format -- <文件路径...>`，随后复查。
 
 格式化支持范围见 [format-related-files.mjs](../buildtools/format-related-files.mjs)。有其它任务改动时，显式传入本任务路径。省略路径会收集全部变更文件。
@@ -157,7 +157,7 @@ GUI、preload、native 或 Backend Runtime worker 变化时，先运行相关目
 - 用户文件语义变化：运行 `src/native/native-fs.test.ts`。它在 Electron 主进程、后端线程与 `ELECTRON_RUN_AS_NODE` 中验证 ASAR 档案按普通文件处理。普通 Node 测试不识别 ASAR。
 - 加载、资源定位或跨进程启动契约变化：低层测试不足时，追加对应真实 Electron 集成或 smoke 验证。
 
-端到端 UI 冒烟在用户明确要求，或存在具体高风险且低层验证不足时执行。真机应用通过 `npm run dev` 启动。
+仅在低层验证不足且用户明确同意时，通过 `npm run dev` 执行端到端 UI 真机测试。
 
 ### Agent 工作区与图片
 
@@ -188,12 +188,6 @@ GUI、preload、native 或 Backend Runtime worker 变化时，先运行相关目
 图片技能变更时，在独立工作目录使用代表性漫画，按变化核对扫描、消字、译图和整页 QA。涉及容量时记录吞吐、区域结果与峰值资源。
 
 #### 媒体推理
-
-媒体技能的 Python 脚本启动或分发变化时，运行工作区 bootstrap 的联系表用例。它在仓库外从用户技能目录加载媒体入口，通过部署后的 SDK 和共享 Python 通道验证启动。Windows 路径问题须在 Windows 验证。
-
-```powershell
-npm test -- --project integration src/backend/agent/workspace/runtime/bootstrap.test.ts -t "联系表"
-```
 
 npm、uv 默认包源变化运行 `package-source.test.ts`、`uv/index.test.ts`、工作区 `service.test.ts`，以及集成测试 `npm/index.test.ts` 和工作区 `bootstrap.test.ts`。它们使用替身判定和关闭的代理端口，不访问地区接口。
 
@@ -288,7 +282,7 @@ Windows 启动器或更新器变化时，在对应的 `cli` 或 `berserker` Go m
 - Electron 语言资源与 `LOCALES` 一致。
 - `resources/` 顶层由 `app.asar`、`builtin/`、`fonts/`、`bin/`、`backend-parsers/`、`agent-node-seed/`、`agent-npm-cli/`、`agent-runtime/` 组成，不存在发行 `workspace/`。
 - `bin/` 直接平铺目标平台工具；`backend-parsers/` 只含 Backend/CLI 动态解析器；`agent-runtime/` 只含一次 Vite 构建生成的入口、平铺共享 chunk 与公开 `@lg/*`。
-- `agent-node-seed/` 只包含用户第三方依赖模板，排除 `@lg/*`；`agent-npm-cli/` 保存随包 npm 实现。`app.asar` 不含 `builtin/` 和字体。
+- `agent-node-seed/` 只包含用户第三方依赖模板，排除 `@lg/*`；`agent-npm-cli/` 完整复制锁定版本的 npm。`app.asar` 不含 `builtin/` 和字体。
 - `runAsNode` fuse 保持开启，供工作区启动 Electron Node 子进程。
 - Windows 启动器和更新器完成对应 Go module 的测试与构建。
 
@@ -296,7 +290,7 @@ Ren’Py 解析测试自动准备所需资源。发行解析资源使用下方 `
 
 根安装使用 `npm ci`，保证依赖来源可复现。
 
-npm 直接依赖使用 `^` 范围，Pi 同仓库包使用精确版本。其它精确版本须有具体兼容理由。
+npm 直接依赖优先使用兼容的最新版本和 `^` 范围，Pi 同仓库包按同一精确版本升级。Electron 宿主须提供工作区使用的 Node 26 API。升级公式依赖时，在受影响的前端或 PDF 工作区确认 KaTeX 样式与 `@streamdown/math` 实际使用的渲染器同版，并用含行内和块级公式的样本验证输出。
 
 安装时保留 optional dependencies，`tsrs` 需要其中与构建宿主匹配的原生包。选择原生包依据宿主 Node 架构，与 Electron 的打包目标架构无关。
 
@@ -336,6 +330,7 @@ npm 直接依赖使用 `^` 范围，Pi 同仓库包使用精确版本。其它�
 - 进程监管器 `supervisor`：在 `buildtools/builder/supervisor/` 执行 `go test ./...`，Windows 覆盖租约、正常退出后的后代回收和保留旧 Job 句柄的接管。
 - Windows Node 启动器：在 `buildtools/builder/node/` 执行 `go test ./...`，验证 Unicode、空参数、stdio 和退出码。
 - 构建变化执行 `npm run build`，再设置上表的发行可执行文件与资源目录，运行 `npm/index.test.ts` 和 `bootstrap.test.ts`。检查 npm 运行文件、可搬移种子及目标架构的辅助程序。
+- 升级随包工具时更新各平台的归档摘要。uv 使用官方 GitHub Release 的 SHA-256，aria2 使用平台包的 npm `dist.integrity`。
 - uv 部署通过资源构建与上述 uv 集成测试验证。发行 `bin/uv[.exe] --version` 应与 `bundledTools.uv` 一致。Windows 发行验收运行上述工作区集成测试。
 - aria2 部署通过资源构建验证；共享下载与代理桥运行 `src/native/aria2-download.test.ts`、`src/native/local-proxy.test.ts`，`PATH` 与环境注入运行 `src/backend/agent/execution/runtime.test.ts`。`bootstrap.test.ts` 验证命令与应用代理的接入。发行验收通过 `bin/aria2c[.exe] --version`，版本应与 `bundledTools.aria2` 一致。
 - macOS/Linux 须在对应平台验收共享锁描述符、进程组启动门、正常收尾、停止及监管程序退出。跨平台编译只能证明代码可构建，不能替代平台生命周期实测。

@@ -15,7 +15,7 @@ import {
   type KeyboardEvent,
 } from "react";
 import { cjk } from "@streamdown/cjk";
-import { code } from "@streamdown/code";
+import { code } from "./agent-code-highlighter";
 import { createMathPlugin } from "@streamdown/math";
 import { createMermaidPlugin, type MermaidConfig } from "@streamdown/mermaid";
 import { remarkAlert } from "remark-github-blockquote-alert";

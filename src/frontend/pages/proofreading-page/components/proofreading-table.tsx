@@ -12,7 +12,7 @@ import {
 } from "lucide-react";
 import { type JSX, useMemo, type ReactNode } from "react";
 
-import { ITEM_MANUAL_STATUSES, type ItemManualStatus } from "@domain/item";
+import { ITEM_MANUAL_STATUSES, type ItemManualStatus } from "@domain/item-kinds";
 import { useI18n } from "@frontend/app/locale/locale-context";
 import {
   PROOFREADING_STATUS_LABEL_KEY_BY_CODE,

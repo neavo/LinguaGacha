@@ -40,6 +40,7 @@ describe("更新弹窗", () => {
         />,
       ),
     );
+    await act(() => vi.dynamicImportSettled());
   }
 
   it("渲染发行日志并安全打开相对链接，链接回车不提交更新", async () => {

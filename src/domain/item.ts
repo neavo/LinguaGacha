@@ -1,42 +1,16 @@
 import { Type, type Static } from "typebox";
 import { Compile } from "typebox/compile";
-import { JSON_VALUE_SCHEMA, read_json_record, read_json_integer } from "./json";
+import { JSON_VALUE_SCHEMA } from "./json-schema";
+import { read_json_record, read_json_integer } from "./json";
 
-// 条目状态
-export const ITEM_STATUSES = [
-  "NONE",
-  "PROCESSED",
-  "EXCLUDED",
-  "RULE_SKIPPED",
-  "LANGUAGE_SKIPPED",
-] as const;
-
-/** GUI 与 Agent 提交人工状态。其余状态由工程写入或任务维护。 */
-export const ITEM_MANUAL_STATUSES = ["NONE", "PROCESSED", "EXCLUDED"] as const;
-
-// 文件的类型
-export const ITEM_FILE_TYPES = [
-  "NONE",
-  "MD_V2",
-  "TXT",
-  "SRT",
-  "ASS",
-  "VTT",
-  "LRC",
-  "EPUB",
-  "WOLFRPG",
-  "RENPY_RPY",
-  "RENPY",
-  "RPGMAKER_MV_MZ",
-  "RPGMAKER_RGSS",
-  "GODOT",
-  "TYRANO",
-  "KVJSON",
-  "MESSAGEJSON",
-  "GENERIC",
-  "MEDIA",
-  "IMAGE",
-] as const;
+import {
+  ITEM_FILE_TYPES,
+  ITEM_MANUAL_STATUSES,
+  ITEM_STATUSES,
+  normalize_item_status,
+  normalize_item_file_type,
+} from "./item-kinds";
+export * from "./item-kinds";
 
 const ITEM_NAME_SCHEMA = Type.Union([Type.String(), Type.Null()]);
 /** 条目形状共用业务字段，身份和行号由各自边界补充。 */
@@ -86,12 +60,6 @@ export type ItemNameField = Static<typeof ITEM_NAME_SCHEMA>;
 export type ProjectItemPublicRecord = Static<typeof PROJECT_ITEM_PUBLIC_SCHEMA>;
 export type ProjectItemPersistentRecord = Static<typeof PROJECT_ITEM_PERSISTENT_SCHEMA>;
 
-export type ItemStatus = Item["status"];
-export type ItemManualStatus = (typeof ITEM_MANUAL_STATUSES)[number];
-export type ItemFileType = Item["file_type"];
-const ITEM_STATUS_SET = new Set<ItemStatus>(ITEM_STATUSES);
-const ITEM_MANUAL_STATUS_SET = new Set<ItemManualStatus>(ITEM_MANUAL_STATUSES);
-const ITEM_FILE_TYPE_SET = new Set<ItemFileType>(ITEM_FILE_TYPES);
 const PROJECT_ITEM_PUBLIC_VALIDATOR = Compile(PROJECT_ITEM_PUBLIC_SCHEMA); // 复用编译结果，避免逐条解释格式私有数据。
 const DEFAULT_ITEM: Omit<Item, "id"> = {
   src: "",
@@ -132,33 +100,6 @@ export function build_project_item_public_record(item: Item): ProjectItemPublicR
     item_id: id ?? 0,
     row_number: row,
   };
-}
-
-/** 历史条目中的未知状态按未处理条目继续。 */
-export function normalize_item_status(value: unknown): ItemStatus {
-  return is_item_status(value) ? value : DEFAULT_ITEM.status;
-}
-
-/**
- * 未知文件格式折叠为 NONE，由调用点决定是否继续处理该 item
- */
-export function normalize_item_file_type(value: unknown): ItemFileType {
-  return is_item_file_type(value) ? value : DEFAULT_ITEM.file_type;
-}
-
-// item 状态从数据库、API 和任务进度多处流入，先判定再统计
-export function is_item_status(value: unknown): value is ItemStatus {
-  return ITEM_STATUS_SET.has(value as ItemStatus);
-}
-
-/** 判断外部人工更新是否使用项目允许的状态意图。 */
-export function is_item_manual_status(value: unknown): value is ItemManualStatus {
-  return ITEM_MANUAL_STATUS_SET.has(value as ItemManualStatus);
-}
-
-// 文件格式只表示解析来源，不能用它替代文本规则语义
-export function is_item_file_type(value: unknown): value is ItemFileType {
-  return ITEM_FILE_TYPE_SET.has(value as ItemFileType);
 }
 
 // 完整公开 DTO 必须携带全部持久字段。缺失字段由迁移补齐。

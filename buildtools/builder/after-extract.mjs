@@ -14,9 +14,9 @@ const LICENSE_TEXT_EXTENSIONS = new Set([
   ".bsd",
 ]);
 
-/** 仅清理构建拥有的生成目录，按文本扩展名保留 license.js 等运行代码。 */
-export async function remove_license_files(directory) {
-  for (const entry of await readdir(directory, { recursive: true, withFileTypes: true })) {
+/** 在应用资源复制前清理 Electron 自带的许可文本，第三方资源随其所属包完整交付。 */
+export default async function after_extract(context) {
+  for (const entry of await readdir(context.appOutDir, { recursive: true, withFileTypes: true })) {
     if (
       entry.isFile() &&
       LICENSE_NAME.test(entry.name) &&

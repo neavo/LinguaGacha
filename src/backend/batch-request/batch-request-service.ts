@@ -1,3 +1,4 @@
+import { check_schema } from "../../domain/check-schema";
 import { log_batch_task_start, log_batch_request_failure } from "../batch-task/batch-task-log";
 import { build_batch_request_result_log } from "./batch-request-log";
 import { create_text_resolver } from "../../shared/i18n";
@@ -6,7 +7,6 @@ import type { LogWriter } from "../log/log-manager";
 import { AppError } from "../../shared/error";
 import path from "node:path";
 import { Type } from "typebox";
-import { Check } from "typebox/value";
 import { is_json_record, type JsonRecord } from "../../domain/json";
 import {
   empty_batch_task_progress,
@@ -172,7 +172,7 @@ export class BatchRequestService {
         : value;
     const manifest_path = path.resolve(root, request_file);
     const raw = await read_batch_request_json(manifest_path);
-    if (!Check(BATCH_REQUEST_MANIFEST_SCHEMA, raw))
+    if (!check_schema(BATCH_REQUEST_MANIFEST_SCHEMA, raw))
       throw new Error(
         "Invalid request manifest. Expected format and nonempty requests with id/input_file.",
       );
@@ -334,7 +334,7 @@ export class BatchRequestService {
                 const raw_input = await read_batch_request_json(entry.input_file);
                 if (
                   !is_json_record(raw_input) ||
-                  !Check(MESSAGES_SCHEMA, raw_input) ||
+                  !check_schema(MESSAGES_SCHEMA, raw_input) ||
                   raw_input.messages.some(
                     (message) =>
                       Array.isArray(message.content) &&

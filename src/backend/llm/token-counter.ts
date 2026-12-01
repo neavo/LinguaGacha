@@ -1,4 +1,7 @@
-import { countTokens } from "gpt-tokenizer/encoding/o200k_base";
+import { countTokens, setMergeCacheSize } from "gpt-tokenizer/encoding/o200k_base";
+
+const TOKEN_MERGE_CACHE_CAPACITY = 8192;
+setMergeCacheSize(TOKEN_MERGE_CACHE_CAPACITY);
 
 const TEXT_TOKEN_OPTIONS = {
   disallowedSpecial: new Set<string>(),

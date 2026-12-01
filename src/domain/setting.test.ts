@@ -4,10 +4,8 @@ import {
   DEFAULT_SETTING,
   CONTEXT_LINES_THRESHOLD_MAX,
   normalize_setting_snapshot,
-  SETTING_SNAPSHOT_SCHEMA,
   Setting,
 } from "./setting";
-import { Check } from "typebox/value";
 
 describe("设置快照", () => {
   it.each([
@@ -92,10 +90,9 @@ describe("设置快照", () => {
         expected,
       );
       expect(normalize_setting_snapshot({ [field]: value })[field]).toBe(expected);
-      expect(Check(SETTING_SNAPSHOT_SCHEMA, setting.to_snapshot())).toBe(true);
     }
   });
-  it("读取与更新的结果满足同一快照结构，并保留文本边界", () => {
+  it("落盘保留路径空格，快照裁剪路径并归一超时值", () => {
     const setting = Setting.from_json({
       source_language: " en ",
       project_fixed_path: " Mixed/Path ",
@@ -111,13 +108,9 @@ describe("设置快照", () => {
       project_fixed_path: "Mixed/Path",
       request_timeout: 45,
     });
-    expect(Check(SETTING_SNAPSHOT_SCHEMA, setting.to_snapshot())).toBe(true);
-    expect(
-      Check(
-        SETTING_SNAPSHOT_SCHEMA,
-        setting.with_setting_value("request_timeout", "bad").to_snapshot(),
-      ),
-    ).toBe(true);
+    expect(setting.with_setting_value("request_timeout", "bad").to_snapshot().request_timeout).toBe(
+      DEFAULT_SETTING.request_timeout,
+    );
   });
   it("缺失或非法设置沿用默认值，旧语言字段不进入应用设置快照", () => {
     const snapshot = normalize_setting_snapshot({

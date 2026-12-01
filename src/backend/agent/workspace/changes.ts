@@ -1,7 +1,7 @@
+import { check_schema } from "../../../domain/check-schema";
 import type { Static } from "typebox";
 import path from "node:path";
 
-import { Check } from "typebox/value";
 import type { TSchema } from "typebox";
 import { is_json_record, type JsonRecord } from "../../../domain/json";
 import { PROMPT_KINDS } from "../../../domain/prompt";
@@ -111,13 +111,22 @@ export async function prepare_agent_workspace_changes(args: {
       args.nativeFs,
       path.join(args.workspacePath, AGENT_WORKSPACE_CHANGE_PATHS.files[operation]),
     )) {
-      if (operation === "creates" && Check(AGENT_WORKSPACE_FILE_SCHEMAS.creates, row.value))
+      if (operation === "creates" && check_schema(AGENT_WORKSPACE_FILE_SCHEMAS.creates, row.value))
         files.creates.push({ ...row.value, line: row.line });
-      else if (operation === "replaces" && Check(AGENT_WORKSPACE_FILE_SCHEMAS.replaces, row.value))
+      else if (
+        operation === "replaces" &&
+        check_schema(AGENT_WORKSPACE_FILE_SCHEMAS.replaces, row.value)
+      )
         files.replaces.push({ ...row.value, line: row.line });
-      else if (operation === "updates" && Check(AGENT_WORKSPACE_FILE_SCHEMAS.updates, row.value))
+      else if (
+        operation === "updates" &&
+        check_schema(AGENT_WORKSPACE_FILE_SCHEMAS.updates, row.value)
+      )
         files.updates.push({ ...row.value, line: row.line });
-      else if (operation === "deletes" && Check(AGENT_WORKSPACE_FILE_SCHEMAS.deletes, row.value))
+      else if (
+        operation === "deletes" &&
+        check_schema(AGENT_WORKSPACE_FILE_SCHEMAS.deletes, row.value)
+      )
         files.deletes.push({ ...row.value, line: row.line });
       else
         rejected.push({
@@ -147,7 +156,7 @@ export async function prepare_agent_workspace_changes(args: {
     args.nativeFs,
     path.join(args.workspacePath, AGENT_WORKSPACE_CHANGE_PATHS.knowledge.updates),
   )) {
-    if (Check(AGENT_WORKSPACE_KNOWLEDGE_UPDATE_SCHEMA, row.value))
+    if (check_schema(AGENT_WORKSPACE_KNOWLEDGE_UPDATE_SCHEMA, row.value))
       knowledge.push({ ...row.value, line: row.line });
     else
       rejected.push(
@@ -160,7 +169,7 @@ export async function prepare_agent_workspace_changes(args: {
 /** Schema 负责记录结构，解析器只把合法记录转换为领域意图。 */
 function parse_item(row: ParsedRow): Parsed<AgentWorkspaceItemUpdateIntent> {
   const { value, line } = row;
-  if (!Check(AGENT_WORKSPACE_ITEM_UPDATE_SCHEMA, value))
+  if (!check_schema(AGENT_WORKSPACE_ITEM_UPDATE_SCHEMA, value))
     return {
       rejection: invalid_change(AGENT_WORKSPACE_ITEM_UPDATE_SCHEMA, row, "items", "update"),
     };
@@ -171,7 +180,7 @@ function parse_item(row: ParsedRow): Parsed<AgentWorkspaceItemUpdateIntent> {
 /** prompt 更新携带完整正文；合法 kind 同时用于失败定位。 */
 function parse_prompt(row: ParsedRow): Parsed<AgentWorkspacePromptUpdateIntent> {
   const { value, line } = row;
-  if (!Check(AGENT_WORKSPACE_PROMPT_UPDATE_SCHEMA, value))
+  if (!check_schema(AGENT_WORKSPACE_PROMPT_UPDATE_SCHEMA, value))
     return {
       rejection: invalid_change(AGENT_WORKSPACE_PROMPT_UPDATE_SCHEMA, row, "prompts", "update"),
     };
@@ -185,7 +194,7 @@ function parse_create(
 ): Parsed<AgentWorkspaceQualityCreateIntent> {
   const { value, line } = row;
   const schema = AGENT_WORKSPACE_QUALITY_SCHEMAS[kind].creates;
-  if (!Check(schema, value))
+  if (!check_schema(schema, value))
     return {
       rejection: invalid_change(schema, row, "quality", "create", kind),
     };
@@ -200,7 +209,7 @@ function parse_update(
 ): Parsed<AgentWorkspaceQualityUpdateIntent> {
   const { value, line } = row;
   const schema = AGENT_WORKSPACE_QUALITY_SCHEMAS[kind].updates;
-  if (!Check(schema, value))
+  if (!check_schema(schema, value))
     return {
       rejection: invalid_change(schema, row, "quality", "update", kind),
     };
@@ -215,7 +224,7 @@ function parse_delete(
 ): Parsed<AgentWorkspaceQualityDeleteIntent> {
   const { value, line } = row;
   const schema = AGENT_WORKSPACE_QUALITY_SCHEMAS[kind].deletes;
-  if (!Check(schema, value))
+  if (!check_schema(schema, value))
     return {
       rejection: invalid_change(schema, row, "quality", "delete", kind),
     };

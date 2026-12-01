@@ -1,8 +1,5 @@
-import {
-  normalize_text_preserve_mode,
-  type TextPreserveEntry,
-  type TextPreserveMode,
-} from "../../domain/quality";
+import { normalize_text_preserve_mode } from "../../domain/quality-kind";
+import type { TextPreserveEntry, TextPreserveMode } from "../../domain/quality";
 import base_text_preserve_entries from "../../../builtin/text_preserve/preset/base.json";
 import kag_text_preserve_entries from "../../../builtin/text_preserve/preset/kag.json";
 import renpy_text_preserve_entries from "../../../builtin/text_preserve/preset/renpy.json";

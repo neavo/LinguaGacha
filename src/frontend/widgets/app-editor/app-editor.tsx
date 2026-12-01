@@ -233,7 +233,6 @@ function create_clamped_selection(
 /** 创建基础扩展，并通过 `Compartment` 更新运行配置。 */
 function create_editor_extensions(args: {
   theme_extension: Extension;
-  syntax_extension: Extension;
   variant_extension: Extension;
   keymap_extension: Extension;
   placeholder_extension: Extension;
@@ -246,7 +245,7 @@ function create_editor_extensions(args: {
   return [
     editor_theme_compartment.of(args.theme_extension),
     editor_readonly_compartment.of(resolve_app_editor_readonly_extensions(args.read_only)),
-    editor_syntax_compartment.of(args.syntax_extension),
+    editor_syntax_compartment.of([]),
     editor_variant_compartment.of(args.variant_extension),
     editor_placeholder_compartment.of(args.placeholder_extension),
     app_editor_text_mark_field,
@@ -310,7 +309,6 @@ export function AppEditor(props: AppEditorProps): JSX.Element {
   const initial_aria_label_ref = useRef(props.aria_label);
   const initial_aria_invalid_ref = useRef(config.aria_invalid);
   const initial_read_only_ref = useRef(read_only);
-  const initial_syntax_ref = useRef(syntax);
   const initial_variant_ref = useRef(variant);
   const initial_indent_with_tab_ref = useRef(indent_with_tab);
   const initial_placeholder_ref = useRef(props.placeholder);
@@ -345,7 +343,6 @@ export function AppEditor(props: AppEditorProps): JSX.Element {
         editor_viewer_ranges_compartment.of(create_app_viewer_ranges(initial_ranges_ref.current)),
         ...create_editor_extensions({
           theme_extension: initial_theme_extension_ref.current,
-          syntax_extension: resolve_app_editor_syntax_extensions(initial_syntax_ref.current),
           variant_extension: resolve_app_editor_variant_extensions(
             initial_variant_ref.current,
             true,
@@ -433,9 +430,16 @@ export function AppEditor(props: AppEditorProps): JSX.Element {
       return;
     }
 
-    editor_view.dispatch({
-      effects: editor_syntax_compartment.reconfigure(resolve_app_editor_syntax_extensions(syntax)),
-    });
+    let active = true; // 切换语法或卸载后，迟到的语言模块不能配置旧视图。
+    editor_view.dispatch({ effects: editor_syntax_compartment.reconfigure([]) });
+    if (syntax !== "plain")
+      void resolve_app_editor_syntax_extensions(syntax).then((extension) => {
+        if (active)
+          editor_view.dispatch({ effects: editor_syntax_compartment.reconfigure(extension) });
+      });
+    return () => {
+      active = false;
+    };
   }, [syntax]);
 
   useEffect(() => {

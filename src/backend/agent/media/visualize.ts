@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { default_native_fs as fs } from "../../../native/native-fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import lockfile from "proper-lockfile";
+import { with_file_lock } from "../../../native/file-lock";
 import { execute, ffmpeg_path, inspect } from "./ffmpeg";
 import { python } from "../inference/environment";
 
@@ -51,49 +51,43 @@ export async function visualize(
   if (Object.values(inputs).some((file) => identity(file) === output_identity))
     throw new Error("Output must not replace an input file.");
   await fs.make_dir_async(path.dirname(output));
-  const release = await lockfile.lock(output, {
-    realpath: false,
-    retries: LOCK_RETRY,
-  });
-  let directory: string | undefined;
-  try {
-    const prefix = `.lg-visualize-${createHash("sha256").update(fs.to_identity_path(output)).digest("hex").slice(0, 16)}-`;
-    // 前缀含输出路径哈希。持有输出锁时，同前缀目录只能是此前被强制终止的本输出残留。
-    for (const entry of fs.read_dirents(path.dirname(output)))
-      if (entry.isDirectory() && entry.name.startsWith(prefix))
-        await fs.remove_async(path.join(path.dirname(output), entry.name), { recursive: true });
-    // 临时目录与输出同目录，检查后的成片才能原子改名。
-    directory = await fs.make_temp_dir(path.join(path.dirname(output), prefix));
-    const job = path.join(directory, "job.json");
-    await fs.write_file(
-      job,
-      JSON.stringify({
-        ...inputs,
-        fonts: path.resolve(options.fonts),
-        track: options.track,
-        ffmpeg: ffmpeg_path(),
-      }),
-    );
-    await execute(python(), ["-I", "-B", "-X", "utf8", fileURLToPath(script), job]);
-    const temporary = path.join(directory, "result.mp4");
-    const result = JSON.parse(fs.read_text_file(path.join(directory, "result.json"))) as Omit<
-      VisualizeResult,
-      "output"
-    >;
-    const checked = await inspect(temporary);
-    if (
-      checked.video === null ||
-      checked.audio.length !== 1 ||
-      Math.abs(checked.duration - result.duration) > DURATION_TOLERANCE
-    )
-      throw new Error("Visualization output has an invalid picture, audio stream or duration.");
-    fs.rename(temporary, output); // 同一文件系统原子替换，检查失败时旧成片仍在。
-    return { ...result, output };
-  } finally {
+  return with_file_lock(output, LOCK_RETRY, async () => {
+    let directory: string | undefined;
     try {
-      if (directory) await fs.remove_async(directory, { recursive: true, force: true });
+      const prefix = `.lg-visualize-${createHash("sha256").update(fs.to_identity_path(output)).digest("hex").slice(0, 16)}-`;
+      // 前缀含输出路径哈希。持有输出锁时，同前缀目录只能是此前被强制终止的本输出残留。
+      for (const entry of fs.read_dirents(path.dirname(output)))
+        if (entry.isDirectory() && entry.name.startsWith(prefix))
+          await fs.remove_async(path.join(path.dirname(output), entry.name), { recursive: true });
+      // 临时目录与输出同目录，检查后的成片才能原子改名。
+      directory = await fs.make_temp_dir(path.join(path.dirname(output), prefix));
+      const job = path.join(directory, "job.json");
+      await fs.write_file(
+        job,
+        JSON.stringify({
+          ...inputs,
+          fonts: path.resolve(options.fonts),
+          track: options.track,
+          ffmpeg: ffmpeg_path(),
+        }),
+      );
+      await execute(python(), ["-I", "-B", "-X", "utf8", fileURLToPath(script), job]);
+      const temporary = path.join(directory, "result.mp4");
+      const result = JSON.parse(fs.read_text_file(path.join(directory, "result.json"))) as Omit<
+        VisualizeResult,
+        "output"
+      >;
+      const checked = await inspect(temporary);
+      if (
+        checked.video === null ||
+        checked.audio.length !== 1 ||
+        Math.abs(checked.duration - result.duration) > DURATION_TOLERANCE
+      )
+        throw new Error("Visualization output has an invalid picture, audio stream or duration.");
+      fs.rename(temporary, output); // 同一文件系统原子替换，检查失败时旧成片仍在。
+      return { ...result, output };
     } finally {
-      await release();
+      if (directory) await fs.remove_async(directory, { recursive: true, force: true });
     }
-  }
+  });
 }

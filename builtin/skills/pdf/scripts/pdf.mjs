@@ -1,13 +1,12 @@
 import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { pack } from "@lg/generic";
 
 const PACKAGE_SCRIPTS = ["writeback.mjs", "document.mjs", "markdown.mjs", "print.css"];
 export const NPM_DEPENDENCIES = Object.freeze([
   "mupdf@1.28.6",
   "remark-rehype@11.1.2",
   "rehype-stringify@10.0.1",
-  "katex@0.16.47", // 与 @streamdown/math 使用的 KaTeX 渲染器同版本。
+  "katex@0.16.47",
   "entities@9.0.0",
   "unist-util-visit@5.2.0",
   "remark-github-blockquote-alert@2.1.1",
@@ -56,6 +55,7 @@ function source_message(page, text, duplicated) {
 
 /** 只封存原稿、定位和历史处置的附注。旧译稿在替换后经条目接口回填。 */
 async function pack_document(bytes, document, original_file_name, output, old_pages = []) {
+  const { pack } = await import("@lg/generic");
   const counts = new Map();
   for (const { text } of document.pages) {
     if (text) counts.set(text, (counts.get(text) ?? 0) + 1);

@@ -19,6 +19,7 @@ export default {
     buildResources: "public",
     output: "build/release/${version}",
   },
+  afterExtract: "buildtools/builder/after-extract.mjs",
   afterPack: "buildtools/builder/after-pack.mjs",
   files: ["build/dist/**/*", "build/dist-electron/**/*", "!build/dist/fonts/**/*"], // 界面字体改由 resources/fonts 提供
   win: {

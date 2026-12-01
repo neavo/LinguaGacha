@@ -1,3 +1,4 @@
+import { Suspense } from "react";
 import { ProjectWorkspace } from "./shell/project-workspace";
 import type { ProjectStore } from "./state/project-store-registry";
 import { ProjectLifecycleProvider } from "@frontend/app/session/project-lifecycle/project-lifecycle-provider";
@@ -20,14 +21,12 @@ import {
 } from "react";
 
 import { GLOBAL_ROUTE_IDS, NAVIGATION_GROUPS } from "@frontend/app/navigation/schema";
-import { AppearanceProvider } from "@frontend/app/appearance/appearance-provider";
-import { useAppearance } from "@frontend/app/appearance/appearance-context";
 import { SCREEN_REGISTRY } from "@frontend/app/navigation/screen-registry";
 import { AppNavigationProvider } from "@frontend/app/navigation/navigation-provider";
 import { DesktopStateProvider } from "@frontend/app/state/desktop-state-provider";
 import { OpenProjectAttention } from "@frontend/app/feedback/agent-attention";
 import { ProjectSessionProvider } from "@frontend/app/session/project-session-provider";
-import { api_fetch, open_external_url } from "@frontend/app/desktop/desktop-api";
+import { open_external_url } from "@frontend/app/desktop/desktop-api";
 import { GITHUB_REPOSITORY_URL } from "@shared/update/release-update";
 import {
   summarize_project_state_for_diagnostics,
@@ -40,41 +39,22 @@ import "@frontend/app/shell/app-shell.css";
 import type { AgentInputRequest, RouteId } from "@frontend/app/navigation/types";
 import { LocaleProvider } from "@frontend/app/locale/locale-provider";
 import { useI18n } from "@frontend/app/locale/locale-context";
-import { Toaster } from "@frontend/shadcn/sonner";
-import { TooltipProvider } from "@frontend/shadcn/tooltip";
 import { UpdateDialog } from "@frontend/app/shell/update-dialog";
 import { AppSidebar } from "@frontend/app/shell/app-sidebar";
 import { AppTitlebar } from "@frontend/app/shell/app-titlebar";
 import { AppConfirmDialog } from "@frontend/widgets/app-alert-dialog";
-import { LogWindowPage } from "@frontend/pages/log-window-page/page";
 import { read_update_release, type UpdateDialogState } from "@frontend/app/app-shell-state";
 import type {
   DesktopUpdateDownloadProgress,
   DesktopUpdateDownloadResult,
   DesktopUpdateInfo,
 } from "@gui/bridge-types";
-import {
-  normalize_app_language,
-  resolve_system_app_language,
-  resolve_app_locale,
-  type AppLanguage,
-} from "@domain/app-language";
+import { resolve_app_locale, type AppLanguage } from "@domain/app-language";
+import { WindowVisualProviders } from "@frontend/app/appearance/window-visual-providers";
 import { FilePlus, FolderOpen, PackageOpen } from "lucide-react";
 
-const LOG_WINDOW_APP_LANGUAGE_STORAGE_KEY = "lg-log-window-app-language"; // 日志窗口不启动主运行态，首屏语言用独立缓存兜底
 const GET_DEFAULT_PROJECT_ROUTE = (): RouteId => "agent";
 const NOOP_SUBSCRIBE = () => () => {};
-
-/** 根据宿主窗口角色选择 renderer 组合根。 */
-function is_log_window_mode(): boolean {
-  return new URLSearchParams(window.location.search).get("window") === "logs";
-}
-
-type LogWindowSettingsPayload = {
-  settings?: {
-    app_language?: unknown;
-  };
-};
 
 /** 编排主窗口导航、关闭与工作区挂载。 */
 function AppContent(): JSX.Element {
@@ -455,7 +435,9 @@ function AppContent(): JSX.Element {
           >
             {initial_state_status === "ready" ? (
               global_route !== null ? (
-                <ScreenComponent />
+                <Suspense fallback={<AppContentState status="loading" />}>
+                  <ScreenComponent />
+                </Suspense>
               ) : active_project ? (
                 <ProjectScopeContext
                   key={active_project.snapshot.projectId}
@@ -587,36 +569,6 @@ function RendererDiagnosticsSync(props: {
   return null;
 }
 
-/** 日志窗口首帧使用本地语言偏好，随后读取后端设置。 */
-function read_initial_log_window_app_language(): AppLanguage {
-  const stored_language = window.localStorage.getItem(LOG_WINDOW_APP_LANGUAGE_STORAGE_KEY);
-  return stored_language === null
-    ? resolve_system_app_language(window.navigator.languages)
-    : normalize_app_language(stored_language);
-}
-
-/** 将已解析的窗口主题交给必须位于 AppearanceProvider 内部的视觉消费者。 */
-function WindowVisualContent({ children }: { children: ReactNode }): JSX.Element {
-  const { resolved_theme } = useAppearance();
-
-  return (
-    <TooltipProvider delay={120}>
-      {children}
-      <Toaster theme={resolved_theme} />
-    </TooltipProvider>
-  );
-}
-
-/** 为各窗口提供共同的外观和反馈宿主。 */
-function WindowVisualProviders({ children }: { children: ReactNode }): JSX.Element {
-  // 多窗口共享的视觉壳层只承载外观、tooltip 和提示，不读取项目或任务运行态
-  return (
-    <AppearanceProvider>
-      <WindowVisualContent>{children}</WindowVisualContent>
-    </AppearanceProvider>
-  );
-}
-
 /** 主窗口语言消费权威设置快照。 */
 function MainWindowLocaleProvider({ children }: { children: ReactNode }): JSX.Element {
   const { settings_snapshot } = useDesktopState();
@@ -630,7 +582,7 @@ function MainWindowLocaleProvider({ children }: { children: ReactNode }): JSX.El
 }
 
 /** 装配持有项目与任务运行态的主窗口。 */
-function MainWindowApp(): JSX.Element {
+export default function MainWindowApp(): JSX.Element {
   // 只有主窗口拥有项目、任务、设置和主事件流运行态
   return (
     <DesktopStateProvider>
@@ -645,49 +597,3 @@ function MainWindowApp(): JSX.Element {
     </DesktopStateProvider>
   );
 }
-
-/** 日志窗口独立读取语言和日志流。 */
-function LogWindowApp(): JSX.Element {
-  const [app_language, set_app_language] = useState<AppLanguage>(() =>
-    read_initial_log_window_app_language(),
-  );
-
-  useEffect(() => {
-    let is_disposed = false;
-
-    // 日志窗口只轻量读取一次设置语言，不订阅 project/task 主事件流
-    void api_fetch<LogWindowSettingsPayload>("/api/settings/app", {})
-      .then((payload) => {
-        if (is_disposed) {
-          return;
-        }
-        const next_app_language = normalize_app_language(payload.settings?.app_language);
-        window.localStorage.setItem(LOG_WINDOW_APP_LANGUAGE_STORAGE_KEY, next_app_language);
-        set_app_language(next_app_language);
-      })
-      .catch(() => undefined); // 设置读取失败时保留首屏兜底语言，日志流本身不受影响
-
-    return () => {
-      is_disposed = true;
-    };
-  }, []);
-
-  return (
-    <LocaleProvider locale={resolve_app_locale(app_language)}>
-      <WindowVisualProviders>
-        <LogWindowPage />
-      </WindowVisualProviders>
-    </LocaleProvider>
-  );
-}
-
-/** 按宿主角色挂载对应窗口。 */
-function App(): JSX.Element {
-  if (is_log_window_mode()) {
-    return <LogWindowApp />;
-  }
-
-  return <MainWindowApp />;
-}
-
-export default App;

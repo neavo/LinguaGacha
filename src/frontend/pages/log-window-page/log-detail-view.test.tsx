@@ -25,13 +25,13 @@ describe("LogDetailView", () => {
   });
 
   /** 公共挂载只补齐详情元数据，用例明确提供需要观察的正文和错误。 */
-  function render_detail(content: LogContent, error?: LogError): HTMLDivElement {
+  async function render_detail(content: LogContent, error?: LogError): Promise<HTMLDivElement> {
     if (container === null) {
       container = document.createElement("div");
       document.body.append(container);
       root = createRoot(container);
     }
-    act(() => {
+    await act(async () => {
       root?.render(
         <TooltipProvider>
           <LocaleProvider locale="zh-CN">
@@ -52,6 +52,7 @@ describe("LogDetailView", () => {
         </TooltipProvider>,
       );
     });
+    await act(() => vi.dynamicImportSettled());
     return container;
   }
 
@@ -62,8 +63,8 @@ describe("LogDetailView", () => {
       .join("\n");
   }
 
-  it("结构化摘要显示用户错误且诊断区只显示调用栈", () => {
-    const view = render_detail(
+  it("结构化摘要显示用户错误且诊断区只显示调用栈", async () => {
+    const view = await render_detail(
       {
         kind: "translation_result",
         started_at: "2026-09-13T00:00:00.000Z",
@@ -81,8 +82,8 @@ describe("LogDetailView", () => {
     expect(view.textContent).not.toContain("不应单独展示的错误消息");
   });
 
-  it("请求结果共用摘要和段落，省略翻译对照", () => {
-    const view = render_detail({
+  it("请求结果共用摘要和段落，省略翻译对照", async () => {
+    const view = await render_detail({
       kind: "request_result",
       request_id: "one",
       started_at: "start",
@@ -95,9 +96,9 @@ describe("LogDetailView", () => {
     expect(view.querySelector(".log-detail-view__result")).toBeNull();
   });
 
-  it("可读正文使用纯文本编辑器，诊断单独展示", () => {
+  it("可读正文使用纯文本编辑器，诊断单独展示", async () => {
     const text = "译文生成失败 …\n原始原因";
-    const view = render_detail(
+    const view = await render_detail(
       { kind: "text", text },
       { message: "原始原因", stack: "Error: 原始原因\n    at generate" },
     );
@@ -111,7 +112,7 @@ describe("LogDetailView", () => {
       event: "message",
       parts: [{ kind: "text", text: '任务🌸\n  已经完成 "quoted"', payload: '{"ok":true}' }],
     };
-    const view = render_detail(content);
+    const view = await render_detail(content);
     expect(JSON.parse(read_editor_text(view))).toEqual(content);
 
     // CodeMirror 可在首帧后完成解析，断言等待实际高亮结果。
@@ -127,10 +128,10 @@ describe("LogDetailView", () => {
     });
   });
 
-  it("切换到普通错误文本撤销 JSON 高亮并显示诊断字段", () => {
-    const view = render_detail({ kind: "agent", event: "message" });
+  it("切换到普通错误文本撤销 JSON 高亮并显示诊断字段", async () => {
+    const view = await render_detail({ kind: "agent", event: "message" });
     const text = '创建工程失败 {"event":"message"}';
-    render_detail(text, {
+    await render_detail(text, {
       message: "database.busy",
       cause_chain: [{ message: "database is locked" }],
       context: { operation: "journal_mode", sqlite_code: 5 },
@@ -148,9 +149,9 @@ describe("LogDetailView", () => {
     ).toBe(false);
   });
 
-  it("Agent 附加诊断完整显示且不进入 JSON 正文", () => {
+  it("Agent 附加诊断完整显示且不进入 JSON 正文", async () => {
     const content: LogContent = { kind: "agent", event: "run_end", status: "error" };
-    const view = render_detail(content, {
+    const view = await render_detail(content, {
       message: "调用失败",
       stack: "ProviderError\n    at request",
       cause_chain: [{ message: "connection closed", context: { phase: "read" } }],
@@ -162,7 +163,7 @@ describe("LogDetailView", () => {
     for (const text of ["ProviderError", "at request", "connection closed", "read", "request-1"]) {
       expect(diagnostics).toContain(text);
     }
-    render_detail(content, { message: "没有调用栈的错误" });
+    await render_detail(content, { message: "没有调用栈的错误" });
     expect(view.querySelector(".log-detail-view__error pre")?.textContent).toBe("没有调用栈的错误");
   });
 });

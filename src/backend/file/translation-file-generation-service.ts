@@ -1,6 +1,6 @@
 import { GameDirectoryOperations } from "./shared/game/game-directory-operations";
 import { AppError, is_app_error } from "../../shared/error";
-import { requires_agent_generation } from "../../shared/translation-generation";
+import { requires_agent_generation } from "../../domain/item-kinds";
 import type { ProjectOperationGate } from "../runtime-operation-gate";
 import type { ProjectWriteStore } from "../project/project-write-store";
 import { is_json_record } from "../../domain/json";

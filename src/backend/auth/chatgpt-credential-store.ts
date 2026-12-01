@@ -1,6 +1,6 @@
 import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
-import lockfile from "proper-lockfile";
+import { with_file_lock } from "../../native/file-lock";
 import { default_native_fs } from "../../native/native-fs";
 import { AppError } from "../../shared/error";
 import type { ChatGPTCredential } from "./chatgpt-oauth";
@@ -39,33 +39,19 @@ export class ChatGPTCredentialStore {
     default_native_fs.make_dir(path.dirname(this.file_path));
     const session_key = createHash("sha256").update(session_id).digest("hex");
     // proper-lockfile 按目标路径登记锁，刷新与账户写入必须使用不同目标。
-    const release = await lockfile.lock(`${this.file_path}.refresh-${session_key}`, {
-      realpath: false,
-      retries: LOCK_RETRIES,
-    });
-    try {
-      return await operation();
-    } finally {
-      await release();
-    }
+    return with_file_lock(`${this.file_path}.refresh-${session_key}`, LOCK_RETRIES, operation);
   }
 
   /** 锁内重新读磁盘并同步提交；回调只修改本地记录，不执行网络操作。 */
   public async update<T>(operation: (account: AccountFile) => T): Promise<T> {
     default_native_fs.make_dir(path.dirname(this.file_path));
-    const release = await lockfile.lock(this.file_path, {
-      realpath: false,
-      retries: LOCK_RETRIES,
-    });
-    try {
+    return with_file_lock(this.file_path, LOCK_RETRIES, () => {
       const account = this.read_account();
       if (account.host_id === "") account.host_id = `urn:uuid:${randomUUID()}`;
       const result = operation(account);
       this.save(account);
       return result;
-    } finally {
-      await release();
-    }
+    });
   }
 
   /** 整份记录原子替换，写入失败传播给持锁调用者。 */

@@ -1,6 +1,6 @@
+import { check_schema } from "../domain/check-schema";
 import { Type, type Static } from "typebox";
-import { Check } from "typebox/value";
-import { JSON_VALUE_SCHEMA } from "../domain/json";
+import { JSON_VALUE_SCHEMA } from "../domain/json-schema";
 import { GENERIC_ITEM_SCHEMA } from "./generic-package";
 
 const TIME_SCHEMA = Type.Number({ minimum: 0 });
@@ -152,14 +152,15 @@ function validate_manifest(manifest: MediaWorkManifest): void {
 
 /** 读取允许识别分支尚未完成的工作清单。 */
 export function read_media_work_manifest(value: unknown): MediaWorkManifest {
-  if (!Check(MEDIA_WORK_MANIFEST_SCHEMA, value)) throw new Error("Invalid media work manifest.");
+  if (!check_schema(MEDIA_WORK_MANIFEST_SCHEMA, value))
+    throw new Error("Invalid media work manifest.");
   validate_manifest(value);
   return value;
 }
 
 /** 读取全部识别分支已经结算的正式清单。 */
 export function read_media_package_manifest(value: unknown): MediaPackageManifest {
-  if (!Check(MEDIA_PACKAGE_MANIFEST_SCHEMA, value))
+  if (!check_schema(MEDIA_PACKAGE_MANIFEST_SCHEMA, value))
     throw new Error("Invalid media package manifest.");
   validate_manifest(value);
   if (
@@ -193,7 +194,7 @@ export function read_media_items(
   duration: number,
   video: MediaPackageManifest["video"],
 ): MediaItems {
-  if (!Check(MEDIA_ITEMS_SCHEMA, value)) throw new Error("Invalid media items.");
+  if (!check_schema(MEDIA_ITEMS_SCHEMA, value)) throw new Error("Invalid media items.");
   validate_media_items(value, duration, video);
   return value;
 }
@@ -204,7 +205,7 @@ export function read_media_writeback_items(
   duration: number,
   video: MediaPackageManifest["video"],
 ): MediaWritebackItems {
-  if (!Check(MEDIA_WRITEBACK_ITEMS_SCHEMA, value))
+  if (!check_schema(MEDIA_WRITEBACK_ITEMS_SCHEMA, value))
     throw new Error("Invalid media writeback items.");
   validate_media_items(value, duration, video);
   return value;

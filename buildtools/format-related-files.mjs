@@ -1,8 +1,9 @@
+import { fileURLToPath } from "node:url";
 import path from "node:path";
 import process from "node:process";
 import { existsSync } from "node:fs";
 
-import { execa } from "execa";
+import { run_command } from "./process-exec.mjs";
 
 const SUPPORTED_EXTENSIONS = new Set([
   ".cjs",
@@ -45,11 +46,11 @@ function is_supported_file(file_path) {
 }
 
 async function run_git_file_query(args) {
-  const result = await execa("git", args, {
+  const stdout = await run_command("git", args, {
     cwd: process.cwd(),
   });
 
-  return result.stdout
+  return stdout
     .split(/\r?\n/u)
     .map((line) => line.trim())
     .filter((line) => line.length > 0);
@@ -74,10 +75,10 @@ function resolve_changed_file_path(file_path, working_tree_prefix) {
 }
 
 async function resolve_working_tree_prefix() {
-  const result = await execa("git", ["rev-parse", "--show-prefix"], {
+  const stdout = await run_command("git", ["rev-parse", "--show-prefix"], {
     cwd: process.cwd(),
   });
-  return normalize_file_path(result.stdout.trim());
+  return normalize_file_path(stdout);
 }
 
 function collect_target_files(explicit_paths, changed_files, working_tree_prefix) {
@@ -141,16 +142,23 @@ async function run() {
   const oxfmt_files = target_files.filter((file_path) => path.extname(file_path) !== ".py");
 
   for (const target_chunk of chunk_target_files(oxfmt_files)) {
-    await execa("oxfmt", [...base_formatter_args, ...target_chunk], {
-      cwd: process.cwd(),
-      preferLocal: true,
-      stdio: "inherit",
-    });
+    await run_command(
+      process.execPath,
+      [
+        fileURLToPath(new URL("../node_modules/oxfmt/bin/oxfmt", import.meta.url)),
+        ...base_formatter_args,
+        ...target_chunk,
+      ],
+      {
+        cwd: process.cwd(),
+        stdio: "inherit",
+      },
+    );
   }
 
   const ruff_args = ["ruff@latest", "format", ...(check_only ? ["--check"] : [])];
   for (const target_chunk of chunk_target_files(python_files)) {
-    await execa("uvx", [...ruff_args, ...target_chunk], {
+    await run_command("uvx", [...ruff_args, ...target_chunk], {
       cwd: process.cwd(),
       stdio: "inherit",
     });

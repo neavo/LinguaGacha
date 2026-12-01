@@ -1,8 +1,7 @@
-import { highlightTree, tagHighlighter, tags, type Tag } from "@lezer/highlight";
+import { tags } from "@lezer/highlight";
 
-import { javascript, javascriptLanguage } from "@codemirror/lang-javascript";
-import { json } from "@codemirror/lang-json";
-import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
+import { CODE_TOKEN_TAGS, type AppCodeTokenKind, type AppViewerRange } from "./code-token-tags";
+export type { AppViewerRange } from "./code-token-tags";
 import { HighlightStyle, syntaxHighlighting } from "@codemirror/language";
 import {
   EditorState,
@@ -27,22 +26,6 @@ import {
 import "./app-editor.css";
 
 export type AppEditorSyntax = "plain" | "markdown" | "json" | "typescript";
-type AppCodeTokenKind =
-  | "property"
-  | "string"
-  | "number"
-  | "keyword"
-  | "definition"
-  | "type"
-  | "comment";
-
-/** 由文本生产者按 `start` 升序提供；正文块范围内可包含词法范围，与编辑校验标记独立。 */
-export type AppViewerRange = {
-  start: number;
-  end: number;
-  kind: AppCodeTokenKind | "text";
-};
-
 const viewer_decorations: Record<AppViewerRange["kind"], Decoration> = {
   property: Decoration.mark({ class: "cm-viewer-property" }),
   string: Decoration.mark({ class: "cm-viewer-string" }),
@@ -85,35 +68,6 @@ type MarkdownPalette = {
 };
 
 type CodePalette = Record<AppCodeTokenKind, string>;
-
-const CODE_TOKEN_TAGS: readonly { tag: Tag | readonly Tag[]; kind: AppCodeTokenKind }[] = [
-  {
-    tag: [tags.definition(tags.variableName), tags.function(tags.variableName)],
-    kind: "definition",
-  },
-  { tag: tags.propertyName, kind: "property" },
-  { tag: tags.typeName, kind: "type" },
-  { tag: tags.string, kind: "string" },
-  { tag: tags.number, kind: "number" },
-  { tag: [tags.bool, tags.null, tags.keyword], kind: "keyword" },
-  { tag: tags.comment, kind: "comment" },
-];
-const javascript_viewer_highlighter = tagHighlighter(
-  CODE_TOKEN_TAGS.map(({ tag, kind }) => ({ tag, class: kind })),
-);
-
-/** 与编辑器共用语义色映射，范围使用解析器的 UTF-16 偏移。 */
-export function read_javascript_viewer_ranges(source: string): AppViewerRange[] {
-  const ranges: AppViewerRange[] = [];
-  highlightTree(
-    javascriptLanguage.parser.parse(source),
-    javascript_viewer_highlighter,
-    (start, end, kind) => {
-      ranges.push({ start, end, kind: kind as AppCodeTokenKind }); // 高亮器的类名只来自 `CODE_TOKEN_TAGS`
-    },
-  );
-  return ranges;
-}
 
 type EditorPalette = {
   background: string;
@@ -524,14 +478,19 @@ export const app_editor_whitespace_extension: Extension = [
 ];
 
 /** 仅结构化语法启用语言解析，纯文本不承担额外语法成本。 */
-export function resolve_app_editor_syntax_extensions(syntax: AppEditorSyntax): Extension {
+export async function resolve_app_editor_syntax_extensions(
+  syntax: AppEditorSyntax,
+): Promise<Extension> {
   if (syntax === "markdown") {
+    const { markdown, markdownLanguage } = await import("@codemirror/lang-markdown");
     return markdown({ base: markdownLanguage });
   }
   if (syntax === "json") {
+    const { json } = await import("@codemirror/lang-json");
     return json();
   }
   if (syntax === "typescript") {
+    const { javascript } = await import("@codemirror/lang-javascript");
     return javascript({ typescript: true });
   }
   return [];

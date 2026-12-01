@@ -290,6 +290,7 @@ it("临时工程从技能页返回 Agent 时保留草稿并选中预填占位符
   await vi.waitFor(() => expect(container.querySelector(".cm-editor")).not.toBeNull());
   await act(async () => editor().dispatch({ changes: { from: 0, insert: "原草稿" } }));
   await act(async () => button("技能").click());
+  await act(() => vi.dynamicImportSettled());
   await act(async () => button("安装指南").click());
   const action = document.querySelector<HTMLButtonElement>(
     '[data-slot="alert-dialog-primary-action"]',

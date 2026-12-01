@@ -1,4 +1,4 @@
-import { QUALITY_RULE_KINDS } from "@domain/quality";
+import { QUALITY_RULE_KINDS } from "@domain/quality-kind";
 import type { QualityStatisticsTextChangeScope } from "@shared/project-event";
 import { api_fetch } from "@frontend/app/desktop/desktop-api";
 

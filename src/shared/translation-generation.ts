@@ -1,10 +1,5 @@
 import { Type, type Static } from "typebox";
 
-/** 这些资产仍需要 Agent 完成目标格式处理。 */
-export function requires_agent_generation(file_type: string): boolean {
-  return file_type === "GENERIC" || file_type === "MEDIA" || file_type === "IMAGE";
-}
-
 export type TranslationFileGenerationRequest = {
   project_path: string; // 发起生成时的工程身份，后端校验后才读取工程。
   expected_section_revisions: { files: number }; // 用户确认的文件集合，译文采用执行时的保存值。

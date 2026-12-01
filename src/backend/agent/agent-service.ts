@@ -72,7 +72,7 @@ import {
 } from "./agent-system-prompt";
 import { AgentToolError, is_agent_cancellation } from "./tool-definition";
 
-import { AgentTokenSpeed } from "./agent-token-speed";
+import type { AgentTokenSpeed } from "./agent-token-speed";
 import { AgentRuntimeLog, type AgentStopReason, type AgentLogStatus } from "./agent-runtime-log";
 
 const AGENT_TOKEN_SPEED_PUBLISH_INTERVAL_MS = 250;
@@ -179,7 +179,6 @@ export class AgentService {
   private readonly publish: AgentServiceOptions["publish"];
   private readonly unsubscribe_skills: () => void;
   private readonly decisions: AgentDecisionCoordinator;
-  private readonly token_speed = new AgentTokenSpeed();
   private token_speed_snapshot: AgentTokenSpeedSnapshot = null;
   private token_speed_updated_at: number | null = null;
   private run_output: AgentRunOutputSnapshot = null; // 冻结值，只在执行期间存在，不进入条目
@@ -215,7 +214,10 @@ export class AgentService {
   }
 
   /** 连接工程生命周期、技能变更与决定协调器，会话事实统一提交后发布。 */
-  private constructor(private readonly options: AgentServiceOptions) {
+  private constructor(
+    private readonly options: AgentServiceOptions,
+    private readonly token_speed: AgentTokenSpeed,
+  ) {
     this.store = options.database.open_agent_store(options.projectPath);
     this.resources = options.resources;
     this.auth = options.auth;
@@ -396,7 +398,8 @@ export class AgentService {
 
   /** 先恢复唯一登记和历史，再由工程注册表公布打开周期。 */
   public static async open(options: AgentServiceOptions): Promise<AgentService> {
-    const service = new AgentService(options);
+    const { AgentTokenSpeed } = await import("./agent-token-speed");
+    const service = new AgentService(options, new AgentTokenSpeed());
     try {
       await service.restore();
       return service;
