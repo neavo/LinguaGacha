@@ -6,7 +6,7 @@ export const NPM_DEPENDENCIES = Object.freeze([
   "mupdf@1.28.6",
   "remark-rehype@11.1.2",
   "rehype-stringify@10.0.1",
-  "katex@0.16.47",
+  "katex@0.16.47", // 前端和 PDF 的公式样式须与 `@streamdown/math` 实际加载的 KaTeX 渲染器同版。
   "entities@9.0.0",
   "unist-util-visit@5.2.0",
   "remark-github-blockquote-alert@2.1.1",
