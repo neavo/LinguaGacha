@@ -5,7 +5,7 @@ import { api_fetch } from "@frontend/app/desktop/desktop-api";
 import { extract_parent_dir } from "@frontend/app/desktop/path";
 import { push_error_toast } from "@frontend/app/feedback/desktop-toast";
 import { format_local_timestamp } from "@shared/utils/format-local-timestamp";
-import { read_project_language_preference } from "./project-language-preference";
+import { read_project_language_preference } from "@frontend/features/project-language/project-language-preference";
 import type { ProjectLoadPayload, RunProjectLoad } from "./use-project-load";
 
 export type ResolveProjectSavePathOptions = Readonly<{

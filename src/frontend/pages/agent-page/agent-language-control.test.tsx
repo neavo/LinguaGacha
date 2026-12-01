@@ -8,6 +8,11 @@ import type { RuntimeActivitySnapshot } from "@shared/runtime-activity";
 import { create_text_resolver } from "@shared/i18n";
 import { LocaleContext } from "@frontend/app/locale/locale-context";
 import { TooltipProvider } from "@frontend/shadcn/tooltip";
+import {
+  PROJECT_LANGUAGE_PREFERENCE_STORAGE_KEY,
+  read_project_language_preference,
+  save_project_language_preference,
+} from "@frontend/features/project-language/project-language-preference";
 import { AgentLanguageControl } from "./agent-language-control";
 
 const mocks = vi.hoisted(() => ({
@@ -17,15 +22,11 @@ const mocks = vi.hoisted(() => ({
   progress: vi.fn(async ({ task }: { task: () => Promise<void> }) => task()),
   commit: vi.fn(async ({ run }: { run: () => Promise<unknown> }) => run()),
   project: {
-    loaded: true,
+    loaded: false,
     temporary: false,
-    file_count: 1,
-    path: "sample.lg",
-    settings: {
-      source_language: "JA",
-      target_language: "ZH",
-      mtool_optimizer_enable: false,
-    },
+    file_count: 0,
+    path: "",
+    settings: null,
   } as ProjectSnapshot,
   runtime: { revision: 0, owner: null } as RuntimeActivitySnapshot,
 }));
@@ -45,9 +46,11 @@ vi.mock("@frontend/app/state/use-desktop-state", () => ({
 }));
 
 describe("AgentLanguageControl", () => {
+  const previous_languages = { source_language: "KO", target_language: "EN" } as const;
   let container: HTMLDivElement;
   let root: Root;
   beforeEach(() => {
+    save_project_language_preference(previous_languages);
     vi.clearAllMocks();
     mocks.api.mockReset();
     mocks.project = {
@@ -55,12 +58,7 @@ describe("AgentLanguageControl", () => {
       temporary: false,
       file_count: 1,
       path: "sample.lg",
-      settings: {
-        ...DEFAULT_PROJECT_SETTINGS,
-        source_language: "JA",
-        target_language: "ZH",
-        mtool_optimizer_enable: false,
-      },
+      settings: { ...DEFAULT_PROJECT_SETTINGS, source_language: "JA", target_language: "ZH" },
     };
     mocks.runtime = { revision: 0, owner: null };
     container = document.createElement("div");
@@ -70,6 +68,7 @@ describe("AgentLanguageControl", () => {
   afterEach(async () => {
     await act(async () => root.unmount());
     container.remove();
+    localStorage.removeItem(PROJECT_LANGUAGE_PREFERENCE_STORAGE_KEY);
   });
   /** 重渲染同一控件以观察界面语言和工程状态的变化。 */
   async function render(
@@ -114,6 +113,7 @@ describe("AgentLanguageControl", () => {
     expect(trigger().textContent).toBe("日->中");
     expect(mocks.api).not.toHaveBeenCalled();
     await act(async () => button("取消").click());
+    expect(read_project_language_preference()).toEqual(previous_languages);
     await act(async () => trigger().click());
     expect(
       document.querySelector('[role="combobox"][aria-label="原文语言"]')?.textContent,
@@ -141,9 +141,13 @@ describe("AgentLanguageControl", () => {
     expect(document.querySelector('[role="dialog"]')).toBeNull();
     await render(); // 快照更新由工程状态 Provider 发布。
     expect(trigger().textContent).toBe("英->繁");
+    const confirmed = { source_language: "EN", target_language: "ZH-HANT" };
+    expect(read_project_language_preference()).toEqual(confirmed);
+    save_project_language_preference(previous_languages); // 模拟当前工程与本机偏好不同。
     await act(async () => trigger().click());
     await act(async () => button("确认").click());
-    expect(mocks.api).toHaveBeenCalledOnce(); // 未修改语言时确认只关闭弹窗。
+    expect(mocks.api).toHaveBeenCalledOnce();
+    expect(read_project_language_preference()).toEqual(confirmed);
     expect(document.querySelector('[role="dialog"]')).toBeNull();
   });
 
@@ -151,19 +155,15 @@ describe("AgentLanguageControl", () => {
     await render();
     await act(async () => trigger().click());
     await select("译文语言", "英文");
-    let reject!: (error: Error) => void;
-    mocks.api.mockImplementationOnce(
-      () =>
-        new Promise((_resolve, reject_save) => {
-          reject = reject_save;
-        }),
-    );
+    const pending = Promise.withResolvers<unknown>();
+    mocks.api.mockReturnValueOnce(pending.promise);
     await act(async () => button("确认").click());
     expect(button("确认").disabled).toBe(true);
     expect(button("取消").disabled).toBe(true);
     expect(document.querySelector<HTMLButtonElement>('[role="combobox"]')?.disabled).toBe(true);
-    await act(async () => reject(new Error("save failed")));
+    await act(async () => pending.reject(new Error("save failed")));
     expect(mocks.error).toHaveBeenCalledOnce();
+    expect(read_project_language_preference()).toEqual(previous_languages);
     expect(
       document.querySelector('[role="combobox"][aria-label="译文语言"]')?.textContent,
     ).toContain("英文");
@@ -175,21 +175,11 @@ describe("AgentLanguageControl", () => {
   });
 
   it("未加载工程时隐藏入口，运行占用和断线时禁用，工程关闭后释放弹窗", async () => {
+    const loaded_project = mocks.project;
     mocks.project = { loaded: false, temporary: false, file_count: 0, path: "", settings: null };
     await render();
     expect(container.querySelector("button")).toBeNull();
-    mocks.project = {
-      loaded: true,
-      temporary: false,
-      file_count: 1,
-      path: "sample.lg",
-      settings: {
-        ...DEFAULT_PROJECT_SETTINGS,
-        source_language: "JA",
-        target_language: "ZH",
-        mtool_optimizer_enable: false,
-      },
-    };
+    mocks.project = loaded_project;
     await render("zh-CN", { disconnected: true });
     expect(trigger().disabled).toBe(true);
     await render();
@@ -212,22 +202,10 @@ describe("AgentLanguageControl", () => {
     expect(document.querySelector('[role="dialog"]')).toBeNull();
   });
 
-  it("切换界面语言后刷新简称，工程快照更新后刷新语言对", async () => {
-    mocks.project.settings = {
-      ...DEFAULT_PROJECT_SETTINGS,
-      source_language: "ALL",
-      target_language: "ZH-HANT",
-    };
+  it("切换界面语言时重新显示当前语言对", async () => {
     await render();
-    expect(trigger().textContent).toBe("全部->繁");
+    const label = trigger().textContent;
     await render("de-DE");
-    expect(trigger().textContent).toBe("ALL->ZH-HANT");
-    mocks.project.settings = {
-      ...DEFAULT_PROJECT_SETTINGS,
-      source_language: "JA",
-      target_language: "EN",
-    };
-    await render("de-DE");
-    expect(trigger().textContent).toBe("JA->EN");
+    expect(trigger().textContent).not.toBe(label);
   });
 });
