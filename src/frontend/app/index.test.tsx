@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { AgentChatSnapshot } from "@shared/agent";
 import { create_text_resolver } from "@shared/i18n";
 import { empty_batch_task_list_snapshot } from "@shared/batch-task";
-import { PROJECT_LANGUAGE_PREFERENCE_STORAGE_KEY } from "@frontend/features/project-lifecycle/project-language-preference";
+import { PROJECT_LANGUAGE_PREFERENCE_STORAGE_KEY } from "@frontend/features/project-language/project-language-preference";
 import {
   create_desktop_bridge_api_mock,
   type DesktopBridgeApiMockOverrides,
@@ -233,11 +233,13 @@ it("侧栏创建入口复用已有临时工程且不弹语言或保存对话框"
   await vi.waitFor(() => expect(container.querySelector(".cm-editor")).not.toBeNull());
   await act(async () => button("创建工程").click());
   expect(pickProjectSavePath).not.toHaveBeenCalled();
-  expect(
-    desktop.api_fetch.mock.calls.filter(
-      ([route]) => route === "/api/session/project/create-temporary",
-    ),
-  ).toHaveLength(2);
+  const create_requests = desktop.api_fetch.mock.calls.filter(
+    ([route]) => route === "/api/session/project/create-temporary",
+  );
+  expect(create_requests).toHaveLength(2);
+  expect(create_requests[0]?.[1]).toEqual({
+    languages: { source_language: "EN", target_language: "ZH" },
+  });
   expect(document.querySelector('[role="dialog"]')).toBeNull();
   expect(container.querySelector('[aria-current="page"]')?.textContent).toContain(
     create_text_resolver("zh-CN")("project.temporary.name"),

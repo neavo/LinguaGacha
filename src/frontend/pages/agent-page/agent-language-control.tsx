@@ -14,6 +14,7 @@ import { useI18n } from "@frontend/app/locale/locale-context";
 import type { ProjectWriteResultPayload } from "@frontend/app/state/desktop-project-write";
 import { is_runtime_busy } from "@frontend/app/state/runtime-activity-store";
 import { useDesktopState } from "@frontend/app/state/use-desktop-state";
+import { save_project_language_preference } from "@frontend/features/project-language/project-language-preference";
 import { ProjectLanguageDialog } from "@frontend/features/project-language/project-language-dialog";
 import { Tooltip, TooltipContent, TooltipTarget, TooltipTrigger } from "@frontend/shadcn/tooltip";
 import { AppButton } from "@frontend/widgets/app-button";
@@ -35,42 +36,40 @@ export function AgentLanguageControl(props: {
     is_runtime_busy(runtime);
   if (languages === null) return null;
 
-  /** 未改语言时直接关闭确认，原文变更需要等待工程重算预过滤。 */
+  /** 工程有变更时先提交，成功确认的语言同时作为下次新建工程的初始值。 */
   const save = async (draft: ProjectLanguageSettings): Promise<boolean> => {
-    const changed_fields = {
-      source_language: draft.source_language !== languages.source_language,
-      target_language: draft.target_language !== languages.target_language,
+    const changes = {
+      ...(draft.source_language !== languages.source_language && {
+        source_language: draft.source_language,
+      }),
+      ...(draft.target_language !== languages.target_language && {
+        target_language: draft.target_language,
+      }),
     };
-    if (!changed_fields.source_language && !changed_fields.target_language) return true;
-    const write = () =>
-      commit_project_write({
-        operation: "project.settings.update",
-        run: () => api_fetch<ProjectWriteResultPayload>("/api/project/settings/update", draft),
-      });
-    try {
-      if (changed_fields.source_language) {
-        await run_modal_progress_toast({
-          message: t("app.feedback.operation_running"),
-          task: write,
+    if (changes.source_language || changes.target_language) {
+      const write = () =>
+        commit_project_write({
+          operation: "project.settings.update",
+          run: () => api_fetch<ProjectWriteResultPayload>("/api/project/settings/update", draft),
         });
-      } else {
-        await write();
+      try {
+        if (changes.source_language) {
+          // 原文语言变更会触发工程预过滤重算。
+          await run_modal_progress_toast({
+            message: t("app.feedback.operation_running"),
+            task: write,
+          });
+        } else {
+          await write();
+        }
+        push_toast("info", format_project_settings_saved_toast(changes, t));
+      } catch (error) {
+        push_error_toast(t("app.feedback.save_failed"), error);
+        return false;
       }
-      push_toast(
-        "info",
-        format_project_settings_saved_toast(
-          {
-            ...(changed_fields.source_language ? { source_language: draft.source_language } : {}),
-            ...(changed_fields.target_language ? { target_language: draft.target_language } : {}),
-          },
-          t,
-        ),
-      );
-      return true;
-    } catch (error) {
-      push_error_toast(t("app.feedback.save_failed"), error);
-      return false;
     }
+    save_project_language_preference(draft);
+    return true;
   };
 
   return (
@@ -84,7 +83,7 @@ export function AgentLanguageControl(props: {
 }
 
 /** 语言按钮只持有弹窗内的编辑草稿，确认后由调用方保存语言。 */
-export function AgentLanguageButton({
+function AgentLanguageButton({
   languages,
   locked,
   disabled,
@@ -93,7 +92,7 @@ export function AgentLanguageButton({
   languages: ProjectLanguageSettings;
   locked: boolean;
   disabled: boolean;
-  on_confirm: (languages: ProjectLanguageSettings) => boolean | Promise<boolean>;
+  on_confirm: (languages: ProjectLanguageSettings) => Promise<boolean>;
 }): JSX.Element {
   const { t } = useI18n();
   const [draft, set_draft] = useState<ProjectLanguageSettings | null>(null);
