@@ -71,7 +71,7 @@ JSON 等外部数据文件不在原稿中；含待译文本的按 `generic-packa
 
 f-string 及含 f-string 的隐式拼接产生 `write_mode` 为 `source` 的 `code` 条目（如 `f"Hello {name}"`、`"Hello " f"{name}"`）：
 
-- `src` 与 `dst` 均为完整 Python 源码片段，覆盖导出时按原样写回原位置。
+- `src` 与 `dst` 均为完整 Python 源码片段，导出覆盖式翻译包时按原样写回原位置。
 - 只翻译字面文字，前缀、引号、转义、插值表达式、`!r` 等转换与 `:>10` 等格式说明保持原样，不得改变插值的求值结果与次数。
 - 导出不校验源码语法，引号未闭合或表达式损坏会导致加载报错。这类条目按「当前对话翻译」处理。
 
@@ -132,27 +132,29 @@ Ren’Py 支持两种离线单语导出方式：
 
 |导出方式|调用参数|安装前提|特点|
 |---|---|---|---|
-|覆盖游戏文件（默认）|`generateFiles()`|已准备的游戏目录（归档已解开、源码已移出）|直接改写编译脚本，完整覆盖全部已提交译文（含 `code` 与 `source`）|
+|覆盖式翻译包（默认）|`generateFiles()`|已准备的游戏目录（归档已解开、源码已移出）|直接改写编译脚本，完整覆盖全部已提交译文（含 `code` 与 `source`）|
 |独立 `tl` 语言包|`generateFiles({ renpy: { mode: "tl" } })`|原版游戏根目录（免解包，合并进 `game/`，即装即卸）|生成明文 UTF-8 标准 `tl` 基线；绕过标准字符串表的动态文本由 Agent 结合原稿定点接线，无法低成本可靠接通的长尾动态源码保留原文并如实披露|
 
 ## 1. 确定导出参数
 
 1. **选择导出方式**：优先沿用用户本轮明确要求或 `project-knowledge.md` 的长期决定。均未明确时，在正文简述两种方式的安装前提与特点，再调用 `ask_user`：
-   - 第 1 项：`覆盖游戏文件（默认）`
+   - 第 1 项：`覆盖式翻译包（默认）`
    - 第 2 项：`独立 tl 语言包`
 2. **确定字体选项**：目标语言为 `ZH`、`ZH-HANT`、`JA`、`KO`、`RU` 时，两种方式默认附带应用内置正体与粗体字体（`CJK` 同时启用 `unicode` 断行）。仅当用户明确要求保留游戏原字体时传入 `font: "none"`。
 
 ## 2. 执行写回
 
-- **覆盖游戏文件（默认）**：
+- **覆盖式翻译包（默认）**：
   1. 调用 `generateFiles()`（保留原字体时传 `{ renpy: { font: "none" } }`）。
   2. 仅当改动影响其他语言查询键时依赖完整字符串表；`scripts_incomplete: true` 或字符串表读取失败会阻止此类修改导出。
   3. 后端改写受影响的 `.rpyc`/`.rpymc`，并生成 `game/zz_lg_language.rpy` 与 `game/zz_lg_strings.rpy`。核对暂存产物完整后进入交付。
-- **独立 `tl` 语言包**：读取 `references/tl.md`，按其中的完整流程执行基线导出、语义接线、产物核对与交付说明。
+- **独立 `tl` 语言包**：读取 `references/tl.md`，执行其中的「写回与验证」。
 
 # 交付说明
 
-覆盖游戏文件交付时，说明将产物覆盖至已准备的游戏目录（归档已解开、源码已移出），并按下表检查、只说明本游戏满足的项（独立 `tl` 语言包的专项交付说明见 `references/tl.md`）：
+覆盖式翻译包交付时，说明将产物覆盖至已准备的游戏目录（归档已解开、源码已移出）；独立 `tl` 语言包补充执行 `references/tl.md` 的「交付说明」。
+
+按下表检查，只说明本游戏满足的项：
 
 |条件|向用户说明|
 |---|---|
@@ -171,5 +173,5 @@ Ren’Py 支持两种离线单语导出方式：
 # 字体
 
 - **自动应用范围**：目标语言为 `ZH`、`ZH-HANT`、`JA`、`KO`、`RU` 且未传入 `font: "none"` 时，默认附带应用内置正体（`LGBaseFont-Regular.ttf`）与粗体（`LGBaseFont-Bold.ttf`）；`CJK` 同步将 `western` 样式改为 `unicode` 断行，`RU` 保持 `western`。其余语言不自动替换。
-- **覆盖导出与独立字体工具**：在 `game/` 下放置 `DejaVuSans.ttf` 与 `DejaVuSans-Bold.ttf` 遮蔽引擎默认正粗体，并按原路径覆盖游戏自带 `.ttf`/`.otf`（按文件名区分粗体，不改样式引用）；`CJK` 生成 `game/zz_lg_font.rpy`，在 `init 1999 python` 中将 `western` 改为 `unicode`。两者共用目标路径，最后写入者生效。
-- **独立 `tl` 语言包字体**：详见 `references/tl.md`。
+- **覆盖式翻译包与独立字体工具**：在 `game/` 下放置 `DejaVuSans.ttf` 与 `DejaVuSans-Bold.ttf` 遮蔽引擎默认正粗体，并按原路径覆盖游戏自带 `.ttf`/`.otf`（按文件名区分粗体，不改样式引用）；`CJK` 生成 `game/zz_lg_font.rpy`，在 `init 1999 python` 中将 `western` 改为 `unicode`。两者共用目标路径，最后写入者生效。
+- **独立 `tl` 语言包**：内置字体放在 `game/tl/<language>/fonts/`，由 `game/tl/<language>/zz_lg_font.rpy` 在 `init 999 python hide` 登记 `config.font_replacement_map` 并设置 `translate <language> style default`；`CJK` 同时在 `translate <language> python` 中将 `western` 改为 `unicode` 断行。字体映射在启动时登记，切回原语言后同名字体可能保持替换，断行随语言切换恢复。

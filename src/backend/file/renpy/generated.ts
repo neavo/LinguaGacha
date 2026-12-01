@@ -23,18 +23,17 @@ const PYTHON_ESCAPES: Readonly<Record<string, string>> = Object.freeze({
   "\v": "\\v",
 });
 
-/** 两种导出分别记住首次启动，玩家可以继续使用游戏内的语言选项。 */
+/** 两种导出分别记住首次启动并清空写死的启动语言，让语言偏好生效且玩家仍可在游戏内切换语言。 */
 export function renpy_language_script(language: string | null): string {
   const key = language === null ? "_linguagacha_base_language" : "_linguagacha_tl_language";
   const id = randomUUID();
-  return (
-    `${RENPY_GENERATED_MARKER}
+  return `${RENPY_GENERATED_MARKER}
 init 999 python:
     if getattr(persistent, '${key}', None) != '${id}':
         persistent.${key} = '${id}'
         _preferences.language = ${language === null ? "None" : quote_renpy_python_string(language)}
-` + (language === null ? "    config.language = None\n" : "")
-  );
+    config.language = None
+`;
 }
 
 /** Ren’Py 6.99~8.6 均按 UTF-8 读取 `.rpy`，生成字符串表与脚本直接输出明文 UTF-8，仅转义控制符与行分隔符。 */
