@@ -1,3 +1,4 @@
+import { AGENT_STATUS_LABEL_KEYS } from "@frontend/features/agent/agent-round-preview";
 import type { JSX } from "react";
 import { ChevronsDownUp, Image, Wrench, type LucideIcon } from "lucide-react";
 import type {
@@ -7,7 +8,7 @@ import type {
 } from "@shared/agent";
 import { useI18n, type LocaleKey } from "@frontend/app/locale/locale-context";
 import { useAgentRunOutput } from "@frontend/app/session/agent/agent-chat-context";
-import { AGENT_STATUS_LABEL_KEYS, useAgentElapsed } from "./agent-entry-status";
+import { useAgentElapsed } from "./agent-entry-status";
 import { AgentStatusMark } from "./agent-status-mark";
 import { format_agent_tool_label } from "./agent-tool-label";
 

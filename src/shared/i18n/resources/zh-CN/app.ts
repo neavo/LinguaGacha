@@ -39,6 +39,8 @@ export const zh_cn_app = {
     },
   },
   action: {
+    quit: "退出",
+    minimize: "最小化",
     next: "下一步",
     move_to_top: "移至顶部",
     move_to_bottom: "移至底部",

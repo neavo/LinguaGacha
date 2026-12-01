@@ -9,6 +9,8 @@ import {
   IPC_CHANNEL_OPEN_LOG_WINDOW,
   IPC_CHANNEL_PICK_PATH,
   IPC_CHANNEL_QUIT_APP,
+  IPC_CHANNEL_APP_LOCALE,
+  IPC_CHANNEL_MINIMIZE_TO_TRAY,
   IPC_CHANNEL_REQUEST_USER_ATTENTION,
   IPC_CHANNEL_RENDERER_DIAGNOSTICS,
   IPC_CHANNEL_TITLE_BAR_THEME,
@@ -114,12 +116,10 @@ describe("桌面 IPC 宿主", () => {
     const main_window = { id: "main-window" };
     const renderer_contents = { id: "renderer-contents" };
     const log_window_host = { toggle: vi.fn() };
-    const mark_renderer_confirmed_app_quit = vi.fn();
     electron_mock.browser_window_from_web_contents.mockReturnValue(main_window);
     await register_handlers({
       mainWindow: main_window,
       logWindowHost: log_window_host,
-      markRendererConfirmedAppQuit: mark_renderer_confirmed_app_quit,
     });
 
     emit_send(IPC_CHANNEL_TITLE_BAR_THEME, { sender: renderer_contents }, "dark");
@@ -127,9 +127,24 @@ describe("桌面 IPC 宿主", () => {
     await invoke(IPC_CHANNEL_OPEN_LOG_WINDOW);
 
     expect(window_handler_mock.sync_title_bar_overlay).toHaveBeenCalledWith(main_window, "dark");
-    expect(mark_renderer_confirmed_app_quit).toHaveBeenCalledTimes(1);
     expect(electron_mock.app_quit).toHaveBeenCalledTimes(1);
     expect(log_window_host.toggle).toHaveBeenCalledTimes(1);
+  });
+
+  it("主窗口隐藏到托盘后发送静音通知并允许提示音", async () => {
+    const sender = { send: vi.fn() };
+    const win = { webContents: sender, isDestroyed: () => false, flashFrame: vi.fn() };
+    const tray = { hide: vi.fn(), notify: vi.fn(), isHidden: () => true, setLocale: vi.fn() };
+    await register_handlers({ mainWindow: win, trayHost: tray });
+    electron_mock.browser_window_from_web_contents.mockReturnValue(win);
+    await invoke(IPC_CHANNEL_MINIMIZE_TO_TRAY, sender);
+    expect(tray.hide).toHaveBeenCalledWith(win);
+    emit_send(IPC_CHANNEL_APP_LOCALE, { sender }, "en-US");
+    expect(tray.setLocale).toHaveBeenCalledWith("en-US");
+    const notification = { title: "Title", body: "Body" };
+    expect(await invoke(IPC_CHANNEL_REQUEST_USER_ATTENTION, notification, sender)).toBe(true);
+    expect(tray.notify).toHaveBeenCalledWith(notification);
+    expect(win.flashFrame).not.toHaveBeenCalled();
   });
 
   it("窗口未聚焦时闪烁窗口并返回 true，聚焦时返回 false", async () => {
@@ -464,9 +479,9 @@ describe("桌面 IPC 宿主", () => {
 /** 收口真实 IPC 注册和调用，断言只关注宿主行为。 */
 async function register_handlers(
   options: {
+    trayHost?: import("./desktop-ipc-host").DesktopIpcHandlerOptions["trayHost"];
     mainWindow?: unknown | null;
     logWindowHost?: { toggle: () => void } | null;
-    markRendererConfirmedAppQuit?: () => void;
     recordRendererDiagnostics?: (sender: unknown, payload: unknown) => void;
     readAppLanguage?: () => Promise<unknown>;
     updateService?: {
@@ -481,9 +496,9 @@ async function register_handlers(
 ): Promise<void> {
   const { register_desktop_ipc_handlers } = await import("./desktop-ipc-host");
   register_desktop_ipc_handlers({
+    trayHost: options.trayHost ?? null,
     getMainWindow: () => (options.mainWindow ?? null) as never,
     getLogWindowHost: () => (options.logWindowHost ?? null) as never,
-    markRendererConfirmedAppQuit: options.markRendererConfirmedAppQuit ?? vi.fn(),
     recordRendererDiagnostics: (options.recordRendererDiagnostics ?? vi.fn()) as never,
     readAppLanguage: options.readAppLanguage ?? (async () => "ZH"),
     updateService: {

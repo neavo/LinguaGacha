@@ -323,6 +323,14 @@ describe("AgentRoundNavigator", () => {
       "标题 ↵ 重点 文档 ↵ 步骤 结果 ↵ 导入 ok",
     );
 
+    await act(async () => {
+      store.timeline.update([
+        make_assistant("a1-thinking-only", [{ kind: "text", text: "新回复" }]),
+      ]);
+      store.timeline.notify();
+    });
+    expect(document.querySelector(".agent-round-nav__assistant")?.textContent).toBe("新回复");
+
     await hover_trigger(items[1]!);
     expect(document.querySelector(".agent-round-nav__user")?.textContent).toBe(
       "agent_page.queue.no_message_text",

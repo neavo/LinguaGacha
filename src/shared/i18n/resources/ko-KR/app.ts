@@ -40,6 +40,8 @@ export const ko_kr_app = {
     },
   },
   action: {
+    quit: "종료",
+    minimize: "최소화",
     next: "다음",
     move_to_top: "맨 위로 이동",
     move_to_bottom: "맨 아래로 이동",

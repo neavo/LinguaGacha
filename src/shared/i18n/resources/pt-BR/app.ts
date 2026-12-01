@@ -42,6 +42,8 @@ export const pt_br_app = {
     },
   },
   action: {
+    quit: "Sair",
+    minimize: "Minimizar",
     next: "Próximo",
     move_to_top: "Mover para o topo",
     move_to_bottom: "Mover para o final",

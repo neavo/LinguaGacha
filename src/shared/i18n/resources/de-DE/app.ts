@@ -43,6 +43,8 @@ export const de_de_app = {
     },
   },
   action: {
+    quit: "Beenden",
+    minimize: "Minimieren",
     next: "Weiter",
     move_to_top: "An den Anfang verschieben",
     move_to_bottom: "An das Ende verschieben",

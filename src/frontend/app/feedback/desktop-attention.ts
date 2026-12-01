@@ -1,3 +1,4 @@
+import type { DesktopAttentionNotification } from "@gui/bridge-types";
 import { capture_renderer_error } from "@frontend/app/diagnostics/renderer-error-reporter";
 
 const ATTENTION_SOUND_URL = new URL("sounds/attention.ogg", document.baseURI).href;
@@ -8,10 +9,12 @@ let active_audio: HTMLAudioElement | null = null; // 覆盖启动到结束，实
 /**
  * 请求宿主判定窗口焦点并按结果播放提示音；IPC 或播放异常只记诊断，不打断业务流程。
  */
-export async function request_user_attention(): Promise<void> {
+export async function request_user_attention(
+  notification?: DesktopAttentionNotification,
+): Promise<void> {
   let accepted: boolean;
   try {
-    accepted = await window.desktopApp.requestUserAttention();
+    accepted = await window.desktopApp.requestUserAttention(notification);
   } catch (error) {
     capture_renderer_error(error, {
       source: "global",

@@ -23,12 +23,17 @@ export function uses_title_bar_overlay(platform: DesktopPlatform): boolean {
   return platform === "win32" || platform === "linux";
 }
 
+export function supports_minimize_to_tray(platform: DesktopPlatform): boolean {
+  return platform === "win32" || platform === "darwin";
+}
+
 // preload 暴露完整 shell 快照，renderer 不再重复计算平台布局规则
 export function resolve_desktop_shell_info(platform: DesktopPlatform): DesktopShellInfo {
   const is_macos = platform === "darwin";
   const uses_overlay = uses_title_bar_overlay(platform); // Windows/Linux 的原生控制按钮位于右侧
   return {
     platform,
+    supportsMinimizeToTray: supports_minimize_to_tray(platform),
     usesTitleBarOverlay: uses_overlay,
     titleBarHeight: DESKTOP_TITLE_BAR_HEIGHT,
     titleBarControlSide: is_macos ? "left" : uses_overlay ? "right" : "none",

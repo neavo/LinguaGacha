@@ -410,7 +410,6 @@ function create_window_options(
   backend_api_base_url: string,
   app_version: string,
 ): BrowserWindowConstructorOptions {
-  const vite_public = process.env.VITE_PUBLIC ?? resolve_renderer_dist(desktop_bundle_dir);
   // renderer 解析用户偏好前，窗口底色与原生按钮区共用本次系统主题快照。
   const title_bar_theme = resolve_title_bar_overlay_theme(
     nativeTheme.shouldUseDarkColors ? "dark" : "light",
@@ -424,7 +423,7 @@ function create_window_options(
     show: false,
     backgroundColor: title_bar_theme.color,
     autoHideMenuBar: true,
-    icon: path.join(vite_public, "icon.png"),
+    icon: resolve_window_icon_path(desktop_bundle_dir),
     webPreferences: {
       preload: path.join(desktop_bundle_dir, PRELOAD_ENTRY_FILE_NAME),
       contextIsolation: true,
@@ -450,4 +449,11 @@ function create_window_options(
   }
 
   return window_options;
+}
+
+export function resolve_window_icon_path(desktop_bundle_dir: string): string {
+  return path.join(
+    process.env.VITE_PUBLIC ?? resolve_renderer_dist(desktop_bundle_dir),
+    "icon.png",
+  );
 }

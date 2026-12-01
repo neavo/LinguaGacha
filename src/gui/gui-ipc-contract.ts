@@ -1,3 +1,5 @@
+export const IPC_CHANNEL_APP_LOCALE = "app:locale";
+export const IPC_CHANNEL_MINIMIZE_TO_TRAY = "window:minimize-to-tray";
 // main、preload 与 renderer 共用这一份通道词表，避免各层以字符串重新声明协议。
 export const IPC_CHANNEL_TITLE_BAR_THEME = "window:set-title-bar-theme";
 export const IPC_CHANNEL_REQUEST_USER_ATTENTION = "window:request-user-attention";

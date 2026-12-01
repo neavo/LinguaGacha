@@ -171,7 +171,13 @@ export const ja_jp_agent_page = {
     thinking_off:
       "モデルの思考をオフにすると AGENT のタスク遂行能力が大きく低下します。続けますか …?",
   },
-  status: { running: "処理中", success: "完了", error: "失敗", stopped: "停止済み" },
+  status: {
+    question: "質問",
+    running: "処理中",
+    success: "完了",
+    error: "失敗",
+    stopped: "停止済み",
+  },
   doing: { current: "作業中" },
   tool: {
     input: "入力",

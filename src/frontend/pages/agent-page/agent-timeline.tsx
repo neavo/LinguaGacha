@@ -1,3 +1,4 @@
+import { AGENT_STATUS_LABEL_KEYS } from "@frontend/features/agent/agent-round-preview";
 import { push_error_toast } from "@frontend/app/feedback/desktop-toast";
 import {
   useAgentEntry,
@@ -36,10 +37,7 @@ import { AgentFileTrigger } from "./agent-file-trigger";
 import { resolve_agent_reference_file } from "./use-agent-file-action";
 import { AgentMarkdown } from "./lazy-agent-markdown";
 import { AgentMessageAttachments } from "./agent-message-attachments";
-import {
-  AGENT_STATUS_LABEL_KEYS,
-  useAgentElapsed,
-} from "@frontend/pages/agent-page/agent-entry-status";
+import { useAgentElapsed } from "@frontend/pages/agent-page/agent-entry-status";
 import { AgentStatusMark } from "@frontend/pages/agent-page/agent-status-mark";
 import { useAgentFollowLatest } from "./agent-scroll";
 import { AgentToolDetailDialog } from "./agent-tool-detail-dialog";

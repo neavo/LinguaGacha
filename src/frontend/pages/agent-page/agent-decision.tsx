@@ -1,3 +1,4 @@
+import { SUMMARY_FIELDS } from "@frontend/features/agent/agent-write-summary";
 import { badgeVariants } from "@frontend/shadcn/badge-variants";
 import {
   type JSX,
@@ -42,18 +43,6 @@ import {
 import { ShortcutTooltipRow } from "@frontend/widgets/interactions/shortcut-kbd";
 
 const SUMMARY_COUNT_MARKER = "\uE000"; // 不会出现在本地化正文中，为数量保留独立视觉语义
-
-/** 摘要沿业务数据顺序展示，零变化类别不进入用户决定。 */
-const SUMMARY_FIELDS = [
-  ["files", "agent_page.approval.summary.files"],
-  ["items", "agent_page.approval.summary.items"],
-  ["glossary", "agent_page.approval.summary.glossary"],
-  ["textPreserve", "agent_page.approval.summary.text_preserve"],
-  ["preReplacement", "agent_page.approval.summary.pre_replacement"],
-  ["postReplacement", "agent_page.approval.summary.post_replacement"],
-  ["knowledge", "agent_page.approval.summary.knowledge"],
-  ["prompts", "agent_page.approval.summary.prompts"],
-] as const satisfies readonly (readonly [keyof AgentPendingWriteSummary, LocaleKey])[];
 
 /** 固定顺序同时定义写入授权的风险梯度和提交值。 */
 const WRITE_DECISIONS = [
