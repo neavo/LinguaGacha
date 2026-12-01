@@ -86,13 +86,14 @@ export function register_desktop_ipc_handlers(options: DesktopIpcHandlerOptions)
     (event, notification?: DesktopAttentionNotification) => {
       const win = BrowserWindow.fromWebContents(event.sender);
       if (!win || win.isDestroyed()) return false;
-      if (options.trayHost?.isHidden(win)) {
-        options.trayHost.notify(notification);
-      } else {
+      const { trayHost } = options;
+      const hiddenToTray = trayHost?.isHidden(win);
+      if (!hiddenToTray) {
         if (win.isFocused()) return false;
         win.flashFrame(true);
       }
-      return true;
+      if (hiddenToTray || win.isMinimized()) trayHost?.notify(notification);
+      return true; // 允许前端播放提示音，系统通知自身静音。
     },
   );
 

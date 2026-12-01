@@ -147,27 +147,27 @@ describe("桌面 IPC 宿主", () => {
     expect(win.flashFrame).not.toHaveBeenCalled();
   });
 
-  it("窗口未聚焦时闪烁窗口并返回 true，聚焦时返回 false", async () => {
-    const target_window = {
-      isDestroyed: vi.fn(() => false),
-      isFocused: vi.fn(() => false),
+  it.each([
+    { state: "最小化到任务栏", flash: true, notify: true, sound: true },
+    { state: "展开且失焦", flash: true, notify: false, sound: true },
+    { state: "已聚焦", flash: false, notify: false, sound: false },
+  ])("窗口 $state 时按状态提醒", async ({ state, flash, notify, sound }) => {
+    const sender = { send: vi.fn() };
+    const win = {
+      isDestroyed: () => false,
+      isFocused: () => state === "已聚焦",
+      isMinimized: () => state === "最小化到任务栏",
       flashFrame: vi.fn(),
     };
-    const renderer_contents = { id: "renderer-contents", send: vi.fn() };
-    electron_mock.browser_window_from_web_contents.mockReturnValue(target_window);
-    await register_handlers();
+    const tray = { hide: vi.fn(), notify: vi.fn(), isHidden: () => false, setLocale: vi.fn() };
+    await register_handlers({ trayHost: tray });
+    electron_mock.browser_window_from_web_contents.mockReturnValue(win);
 
-    await expect(invoke(IPC_CHANNEL_REQUEST_USER_ATTENTION, renderer_contents)).resolves.toBe(true);
-
-    expect(electron_mock.browser_window_from_web_contents).toHaveBeenCalledWith(renderer_contents);
-    expect(target_window.flashFrame).toHaveBeenCalledWith(true);
-
-    target_window.isFocused.mockReturnValue(true);
-    await expect(invoke(IPC_CHANNEL_REQUEST_USER_ATTENTION, renderer_contents)).resolves.toBe(
-      false,
-    );
-
-    expect(target_window.flashFrame).toHaveBeenCalledTimes(1);
+    const notification = { title: "Title", body: "Body" };
+    expect(await invoke(IPC_CHANNEL_REQUEST_USER_ATTENTION, notification, sender)).toBe(sound);
+    expect(electron_mock.browser_window_from_web_contents).toHaveBeenCalledWith(sender);
+    expect(win.flashFrame.mock.calls).toEqual(flash ? [[true]] : []);
+    expect(tray.notify.mock.calls).toEqual(notify ? [[notification]] : []);
   });
 
   it("窗口已销毁或 IPC sender 无归属窗口时返回 false 且不闪烁", async () => {
