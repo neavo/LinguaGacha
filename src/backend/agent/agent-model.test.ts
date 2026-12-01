@@ -82,7 +82,6 @@ describe("Agent 批量模型", () => {
     id: "fixture-model",
     api: "openai-responses",
     provider: "openai",
-    baseUrl: "https://example.test/v1",
     reasoning: true,
     contextWindow: 128_000,
     maxTokens: 16_000,
@@ -98,7 +97,12 @@ describe("Agent 批量模型", () => {
   });
   const create_agent_model = (level: string) =>
     Model.from_json(
-      { protocol: "openai-responses", model_id: "fixture-model", thinking: { level } },
+      {
+        provider: "openai",
+        protocol: "openai-responses",
+        model_id: "fixture-model",
+        thinking: { level },
+      },
       "active",
     );
 
@@ -131,7 +135,7 @@ describe("Agent 批量模型", () => {
     "%s 缺少能力时沿用配置，固定选择使用保存配置",
     (usage) => {
       const agent_model = Model.from_json(
-        { model_id: "fixture-model", thinking: { level: "LOW" } },
+        { provider: "openai", model_id: "fixture-model", thinking: { level: "LOW" } },
         "a",
       );
       const config = {
@@ -147,7 +151,6 @@ describe("Agent 批量模型", () => {
           id: "fixture-model",
           api: "openai-completions",
           provider: "openai",
-          baseUrl: "https://example.test/v1",
           reasoning: true,
           contextWindow: 128_000,
           maxTokens: 16_000,
@@ -265,7 +268,7 @@ describe("Agent 模型注册", () => {
     expect(payload).not.toHaveProperty("store");
   });
 
-  it("豆包 Responses 在实际 SDK 请求中清理自动摘要并保留思考等级", async () => {
+  it("无目录记录的豆包 Responses 请求省略显式思考控制", async () => {
     const { openAIResponsesApi } = await vi.importActual<
       typeof import("@earendil-works/pi-ai/api/openai-responses.lazy")
     >("@earendil-works/pi-ai/api/openai-responses.lazy");
@@ -296,9 +299,8 @@ describe("Agent 模型注册", () => {
         },
       )
       .result();
-    expect(payload).toHaveProperty("reasoning.effort", "low");
-    expect(payload).not.toHaveProperty("reasoning.summary");
-    expect(payload).toHaveProperty("include", ["reasoning.encrypted_content"]);
+    expect(payload).not.toHaveProperty("reasoning");
+    expect(payload).not.toHaveProperty("include");
   });
 
   it.each([
@@ -514,35 +516,37 @@ describe("Agent 模型注册", () => {
     });
   });
 
-  it.each(["openai-completions", "openai-responses"] as const)(
-    "%s Agent 注册并转交关闭思考的模型映射",
-    async (protocol) => {
-      const runtime = createModels();
-      const resolved = register_agent_model(
-        runtime,
-        build_config(protocol, { model_id: "doubao-seed-evolving" }),
-        TEST_REQUEST_IDENTITY,
-        catalog,
-      );
-      expect(resolved.thinkingLevel).toBe("off");
-      expect(resolved.model_config.thinking.level).toBe("OFF");
-      const provider = runtime.getProvider(resolved.model.provider);
-      if (provider?.streamSimple === undefined) throw new Error("Agent 缺少 provider streamSimple");
-      // Agent core 关闭思考时省略 reasoning；注册结果须将 off 映射交给共享适配器。
-      void provider.streamSimple(resolved.model, normalizeContext({ messages: [] }));
-      expect(api_mocks.streamSimple.mock.calls.at(-1)?.[0]).toMatchObject({
-        thinkingLevelMap: { off: "minimal" },
-      });
-    },
-  );
+  it("Agent 注册时保留目录的显式关闭映射", () => {
+    const runtime = createModels();
+    const entry: PiCatalogModel = {
+      provider: "openai",
+      id: "fixture-model",
+      api: "openai-responses",
+      reasoning: true,
+      contextWindow: 128_000,
+      maxTokens: 16_000,
+      thinkingLevelMap: { off: "none" },
+    };
+    const resolved = register_agent_model(
+      runtime,
+      build_config("openai-responses", { provider: "openai", model_id: entry.id }),
+      TEST_REQUEST_IDENTITY,
+      create_pi_model_catalog_fixture([entry]),
+    );
+    expect(resolved.thinkingLevel).toBe("off");
+    expect(runtime.getModel(entry.provider, entry.id)?.thinkingLevelMap).toEqual(
+      entry.thinkingLevelMap,
+    );
+  });
 
   it("注册统一模型事实，并在 streamSimple 强制 LinguaGacha 请求策略", async () => {
     const runtime = createModels();
     const resolved = register_agent_model(
       runtime,
       build_config("openai-completions", {
+        provider: "zhipu",
         api_key: " secret-1 ",
-        model_id: "kimi-k3",
+        model_id: "glm-5.3-flash",
         request: {
           extra_headers_custom_enable: true,
           extra_headers: { "X-Test": "yes", "X-Number": 7 },
@@ -563,13 +567,13 @@ describe("Agent 模型注册", () => {
     );
 
     expect(resolved.model).toMatchObject({
-      id: "kimi-k3",
+      id: "glm-5.3-flash",
       name: "Test",
       reasoning: true,
     });
     const provider_config = runtime.getProvider(resolved.model.provider);
     expect(runtime.getModels(resolved.model.provider)).toEqual([
-      expect.objectContaining({ id: "kimi-k3", api: "openai-completions" }),
+      expect.objectContaining({ id: "glm-5.3-flash", api: "openai-completions" }),
     ]);
     expect(await runtime.getAuth(resolved.model)).toMatchObject({
       auth: {
@@ -640,6 +644,7 @@ describe("Agent 模型注册", () => {
     const resolved = register_agent_model(
       runtime,
       build_config("openai-responses", {
+        provider: "openai",
         model_id: "gpt-5.5",
         thinking: { level: "XHIGH" },
         request: {
@@ -662,35 +667,26 @@ describe("Agent 模型注册", () => {
       model_id: "gpt-5.5",
       thinking: { level: "XHIGH" },
     });
-    const provider_config = runtime.getProvider(resolved.model.provider);
-    if (provider_config?.streamSimple === undefined) {
-      throw new Error("Agent 缺少 Responses streamSimple");
-    }
-    void provider_config.streamSimple(resolved.model, normalizeContext({ messages: [] }), {
-      reasoning: "xhigh",
-    });
-    const options = api_mocks.streamSimple.mock.calls.at(-1)?.[2];
-    expect(options).toMatchObject({ reasoning: "xhigh" });
-    if (options?.onPayload === undefined) throw new Error("Agent 缺少 Responses payload hook");
-    expect(
-      options.onPayload(
-        {
-          input: [
-            { role: "system", content: "系统约束" },
-            { role: "user", content: "用户输入" },
-          ],
-          reasoning: { effort: "xhigh", summary: "auto" },
-          store: false,
-        },
+    let payload: unknown;
+    await runtime
+      .streamSimple(
         resolved.model,
-      ),
-    ).toEqual({
-      input: [
-        { role: "developer", content: "系统约束" },
-        { role: "user", content: "用户输入" },
-      ],
+        {
+          systemPrompt: "系统约束",
+          messages: [{ role: "user", content: "用户输入", timestamp: 0 }],
+        },
+        {
+          reasoning: "xhigh",
+          fetch: async (input, init) => {
+            payload = await new Request(input, init).json();
+            return Response.json({}, { status: 400 });
+          },
+        },
+      )
+      .result();
+    expect(payload).toMatchObject({
       reasoning: { effort: "xhigh", summary: "auto" },
-      store: false,
+      input: [{ role: "developer", content: "系统约束" }, { role: "user" }],
       custom_flag: true,
     });
   });

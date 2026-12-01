@@ -1,20 +1,14 @@
 import type { AcpCapabilityReader } from "../acp/acp-client";
 import {
   getSupportedThinkingLevels,
-  type Api,
-  type Model as PiModel,
   type ModelThinkingLevel as PiModelThinkingLevel,
   type ThinkingLevelMap,
-  type OpenAICompletionsCompat,
-  type OpenAIResponsesCompat,
-  type AnthropicMessagesCompat,
 } from "@earendil-works/pi-ai";
 
 import {
   MODEL_THINKING_LEVELS,
   get_provider_rule,
   type Model,
-  type ModelProtocol,
   type ModelRequestPolicy,
   type ModelThinkingLevel,
 } from "../../domain/model";
@@ -25,17 +19,8 @@ import {
   type ModelAgentConfig,
   type ModelAgentLimits,
 } from "../../domain/model-agent";
-import {
-  resolve_model_base_url,
-  resolve_model_endpoint,
-  type ResolvedModelEndpoint,
-} from "../../domain/model-endpoint";
-import { MODEL_CAPABILITY_OVERRIDES } from "./llm-overrides";
-import { match_model_id, type PiCatalogModel, type PiModelIndex } from "./pi-model-index";
-
-const MODEL_OVERRIDES_BY_ID = new Map(
-  MODEL_CAPABILITY_OVERRIDES.map((override) => [override.model_id.toLowerCase(), override]),
-);
+import { resolve_model_endpoint } from "../../domain/model-endpoint";
+import type { PiCatalogModel, PiModelIndex } from "./pi-model-index";
 
 /** 模型容量规格缺失时的安全运行容量；不据模型名猜测规格。 */
 const FALLBACK_AGENT_LIMITS: ModelAgentLimits = Object.freeze({
@@ -57,29 +42,6 @@ const PRODUCT_TO_PI_LEVEL = {
   MAX: "max",
 } as const satisfies Record<Exclude<ModelThinkingLevel, "DEFAULT">, PiModelThinkingLevel>;
 
-/** 同协议按已知来源选择完整模板；原厂优先，聚合目录次之，托管平台最后。 */
-const MODEL_PROVIDER_ORDER = [
-  "openai",
-  "anthropic",
-  "google",
-  "google-vertex",
-  "xai",
-  "deepseek",
-  "moonshotai",
-  "moonshotai-cn",
-  "xiaomi",
-  "zai",
-  "zai-coding-cn",
-  "openrouter",
-  "opencode",
-  "opencode-go",
-  "vercel-ai-gateway",
-  "fireworks",
-  "together",
-  "baseten",
-  "nvidia",
-] as const;
-
 /** 请求入口共用的能力快照，产品请求策略与 SDK 兼容字段分别消费。 */
 export type ResolvedModelCapability = Readonly<{
   agent_config: ModelAgentConfig; // 可持久化的用户配置，0 保留自动语义。
@@ -95,35 +57,7 @@ export type ResolvedModelCapability = Readonly<{
 
 type ModelCapabilityInput = Pick<Model, "provider" | "protocol" | "api_url" | "model_id" | "agent">;
 
-type TemplateSelection = Readonly<{
-  model: PiCatalogModel;
-  exact: boolean; // 供应商或根地址、协议与型号均命中目录记录
-}>;
-
-/** 仅继承模型族的消息格式与生成参数。新网关字段只有精确匹配才能使用。 */
-const MODEL_COMPAT_FIELDS = [
-  "supportsReasoningEffort",
-  "thinkingFormat",
-  "thinkingTokenBudgetField",
-  "supportsThinkingTokenBudget",
-  "chatTemplateArgs",
-  "chatTemplateKwargs",
-  "requiresThinkingAsText",
-  "requiresReasoningContentOnAssistantMessages",
-  "requiresNonNullAssistantContent",
-  "supportsDeveloperRole",
-  "supportsTemperature",
-  "forceAdaptiveThinking",
-  "maxTokensField",
-  "supportsMaxOutputTokens",
-  "supportsStrictMode",
-] as const satisfies readonly (keyof (OpenAICompletionsCompat &
-  OpenAIResponsesCompat &
-  AnthropicMessagesCompat))[];
-
-/**
- * 解析唯一运行能力；容量来自目录，协议能力合并必要修正，再应用用户 Agent 配置。
- */
+/** 设置、OneShot 和 Agent 共用同一次目录匹配得到的容量与请求能力。 */
 export function resolve_model_capability(
   model: ModelCapabilityInput,
   catalog: PiModelIndex,
@@ -155,32 +89,13 @@ export function resolve_model_capability(
   const rule = get_provider_rule(model.provider);
   const catalog_provider = rule.catalog_provider ?? rule.pi_provider;
   const matches = catalog.match_models(model_id);
-  const api_order = resolve_pi_api_order(model.protocol);
-  const native = matches.find(
-    (entry) => entry.provider === catalog_provider && entry.api === api_order[0],
-  );
-  const selection = native
-    ? { model: native, exact: native.id.toLowerCase() === model_id.toLowerCase() }
-    : select_pi_thinking_template(model.protocol, endpoint, matches, api_order);
-  const pi_template = selection?.model;
-  const app_override = match_model_id(model_id, MODEL_OVERRIDES_BY_ID);
-  const protocol_override = app_override?.protocols[model.protocol];
-  const reasoning = protocol_override?.reasoning ?? pi_template?.reasoning === true;
-  const thinking_level_map =
-    protocol_override?.thinking_level_map === undefined
-      ? pi_template?.thinkingLevelMap
-      : { ...pi_template?.thinkingLevelMap, ...protocol_override.thinking_level_map };
-  const template_compat = read_template_compat(api_order[0], selection);
+  // 容量允许按别名聚合；思考能力只采用 Pi 目录中供应商和完整型号均相同的记录。
+  const entry = matches.find((item) => item.provider === catalog_provider && item.id === model_id);
   const compat =
-    protocol_override?.compat === undefined
-      ? template_compat
-      : { ...template_compat, ...protocol_override.compat };
-  const available_thinking_levels = resolve_available_thinking_levels(
-    model.protocol,
-    reasoning,
-    thinking_level_map,
-    compat,
-  );
+    entry?.api === model.protocol ||
+    (entry?.api === "azure-openai-responses" && model.protocol === "openai-responses")
+      ? entry.compat
+      : undefined;
   const context_window = maximum_positive_integer(
     matches.map((catalog_model) => catalog_model.contextWindow),
   );
@@ -192,11 +107,13 @@ export function resolve_model_capability(
   return {
     agent_config: agent.config,
     agent_limits: agent.limits,
-    available_thinking_levels: ["DEFAULT", ...available_thinking_levels],
+    available_thinking_levels: resolve_available_thinking_levels(entry, endpoint.base_url),
     context_window,
     max_tokens,
-    reasoning,
-    ...(thinking_level_map === undefined ? {} : { thinking_level_map }),
+    reasoning: entry?.reasoning ?? false,
+    ...(entry?.thinkingLevelMap === undefined
+      ? {}
+      : { thinking_level_map: entry.thinkingLevelMap }),
     ...(compat === undefined ? {} : { compat }),
     ...(model.protocol === "openai-responses" && rule.responses_policy
       ? { request: rule.responses_policy }
@@ -247,103 +164,21 @@ export function resolve_product_thinking_level(
   );
 }
 
-/** 完整请求身份优先，按协议与供应商顺序回退，选出一条完整思考模板。 */
-function select_pi_thinking_template(
-  protocol: ModelProtocol,
-  endpoint: ResolvedModelEndpoint,
-  matches: readonly PiCatalogModel[],
-  api_order: readonly Api[],
-): TemplateSelection | null {
-  const base_url = normalize_catalog_endpoint(endpoint.base_url);
-  const configured_id = endpoint.model_id.trim().toLowerCase();
-  const matches_endpoint = (candidate: PiCatalogModel) =>
-    base_url !== null &&
-    candidate.id.toLowerCase() === configured_id &&
-    normalize_catalog_endpoint(resolve_model_base_url(candidate.baseUrl, protocol)) === base_url;
-  const exact = matches.filter(
-    (candidate) => candidate.api === api_order[0] && matches_endpoint(candidate),
-  );
-  const templates = exact.length > 0 ? exact : matches;
-  for (const api of api_order) {
-    const candidates = templates.filter((candidate) => candidate.api === api);
-    if (candidates.length === 0) continue;
-    for (const provider of MODEL_PROVIDER_ORDER) {
-      const candidate = candidates.find((model) => model.provider === provider);
-      if (candidate !== undefined) return { model: candidate, exact: exact.length > 0 };
-    }
-    // 唯一未知来源仍可使用；多个未知来源没有可信优先级，按能力缺失处理。
-    return candidates.length === 1 ? { model: candidates[0]!, exact: exact.length > 0 } : null;
-  }
-  return null;
-}
-
-/** 兼容字段属于具体协议；OpenAI 两种格式回退只借用思考等级，名称回退去除端点扩展。 */
-function read_template_compat(
-  target_api: Api | undefined,
-  selection: TemplateSelection | null,
-): PiCatalogModel["compat"] | undefined {
-  if (selection === null) return undefined;
-  const template = selection.model;
-  // Azure Responses 与 Responses 共用同一组选项及序列化契约。
-  const same_api =
-    template.api === target_api ||
-    (target_api === "openai-responses" && template.api === "azure-openai-responses");
-  if (!same_api) return undefined;
-  if (selection.exact || template.compat === undefined) return template.compat;
-  return Object.fromEntries(
-    Object.entries(template.compat).filter(([key]) =>
-      MODEL_COMPAT_FIELDS.some((field) => field === key),
-    ),
-  );
-}
-
-/** 按产品协议选择 Pi API 形态；同形态再交给供应商优先级决胜。 */
-function resolve_pi_api_order(api: ModelProtocol): readonly Api[] {
-  if (api === "mistral-conversations") return [api];
-  if (api === "google-vertex") return ["google-vertex", "google-generative-ai"];
-  if (api === "google-generative-ai") return ["google-generative-ai", "google-vertex"];
-  if (api === "anthropic-messages") return ["anthropic-messages"];
-  if (api === "openai-responses") {
-    return ["openai-responses", "azure-openai-responses", "openai-completions"];
-  }
-  if (api === "openai-completions") return ["openai-completions", "openai-responses"];
-  return [];
-}
-
-/** 用 Pi 的公开能力探针投影产品六档；OpenAI 开关型兼容模型只暴露关/低。 */
+/** Pi 决定显式挡位；产品另提供沿用供应商默认的选项。 */
 function resolve_available_thinking_levels(
-  protocol: ModelProtocol,
-  reasoning: boolean,
-  thinking_level_map: ThinkingLevelMap | undefined,
-  compat: PiCatalogModel["compat"] | undefined,
+  entry: PiCatalogModel | undefined,
+  base_url: string,
 ): readonly ModelThinkingLevel[] {
-  if (!reasoning || protocol === "sakura") return [];
-  if (
-    protocol === "openai-completions" &&
-    thinking_level_map === undefined &&
-    compat !== undefined &&
-    "thinkingFormat" in compat &&
-    compat.thinkingFormat !== undefined &&
-    compat.supportsReasoningEffort !== true
-  ) {
-    return ["OFF", "LOW"];
-  }
-  const probe: PiModel<Api> = {
-    id: "capability-probe",
-    name: "capability-probe",
-    api: "openai-completions",
-    provider: "openai-compatible",
-    baseUrl: "",
-    reasoning,
-    ...(thinking_level_map === undefined ? {} : { thinkingLevelMap: thinking_level_map }),
-    input: ["text"],
+  if (!entry?.reasoning) return ["DEFAULT"];
+  const supported = getSupportedThinkingLevels({
+    ...entry,
+    baseUrl: base_url,
+    name: entry.name ?? entry.id,
+    input: [...(entry.input ?? ["text"])],
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-    contextWindow: 0,
-    maxTokens: 0,
-  };
-  const supported = new Set(getSupportedThinkingLevels(probe));
+  });
   return MODEL_THINKING_LEVELS.filter(
-    (level) => level !== "DEFAULT" && supported.has(PRODUCT_TO_PI_LEVEL[level]),
+    (level) => level === "DEFAULT" || supported.includes(PRODUCT_TO_PI_LEVEL[level]),
   );
 }
 
@@ -393,10 +228,4 @@ function resolve_agent_limits(
         : parsed_config,
     limits: { context_window, max_output_tokens },
   };
-}
-
-/** 比较已解析的根地址时，忽略主机大小写、默认端口和末尾斜杠。 */
-function normalize_catalog_endpoint(base_url: string): string | null {
-  const parsed = URL.parse(base_url);
-  return parsed === null ? null : parsed.href.replace(/\/+$/u, "");
 }

@@ -24,7 +24,7 @@ const COMPAT_CHECKS = new Map<TSchema, ReturnType<typeof Compile>>(); // 共用 
 /** 消费方只能读取当前目录，更新由组合根编排。 */
 export type PiModelCatalogReader = Pick<PiModelCatalog, "read">;
 type ProviderEntry = { modified: number; etag?: string; models: PiCatalogModel[] };
-const CATALOG_VERSION = 2; // 地址参与模板匹配，旧缓存缺少该事实，按可重建缓存失效。
+const CATALOG_VERSION = 2;
 type CatalogCache = { version: typeof CATALOG_VERSION; providers: Record<string, ProviderEntry> };
 const CATALOG_FILE = "pi-model-catalog.json";
 const REMOTE_ROOT = "https://pi.dev/api/models/providers/";
@@ -197,26 +197,24 @@ export class PiModelCatalog {
   /** 按当前内置日期筛选缓存，坏供应商条目独立回退。 */
   private read_cache(value: unknown): CatalogCache {
     if (!is_json_record(value)) throw new Error("Invalid Pi catalog cache");
-    const source = value;
-    if (source.version !== CATALOG_VERSION || !is_json_record(source.providers))
+    if (value.version !== CATALOG_VERSION || !is_json_record(value.providers))
       throw new Error("Unsupported Pi catalog cache");
     const providers: CatalogCache["providers"] = {};
-    for (const [provider, entry] of Object.entries(source.providers)) {
+    for (const [provider, entry] of Object.entries(value.providers)) {
       if (!this.providers.includes(provider) || !is_json_record(entry)) continue;
       try {
-        const record = entry;
-        const modified = record.modified;
+        const modified = entry.modified;
         if (
           typeof modified !== "number" ||
           !Number.isSafeInteger(modified) ||
-          !Array.isArray(record.models)
+          !Array.isArray(entry.models)
         )
           throw new Error(`Invalid Pi catalog cache ${provider}`);
         if (modified <= this.generated_at) continue;
         providers[provider] = {
           modified,
-          ...(typeof record.etag === "string" ? { etag: record.etag } : {}),
-          models: record.models.map((model) => {
+          ...(typeof entry.etag === "string" ? { etag: entry.etag } : {}),
+          models: entry.models.map((model) => {
             const id = (model as { id?: unknown }).id;
             return read_catalog_model(provider, String(id ?? ""), model);
           }),
@@ -242,7 +240,7 @@ export class PiModelCatalog {
   }
 }
 
-/** 校验能力输入并丢弃无关字段，协议名称只参与模板选择。 */
+/** 只保留能力解析和 Vertex 型号列表使用的目录字段。 */
 function read_catalog_model(provider: string, id: string, value: unknown): PiCatalogModel {
   if (!is_json_record(value)) throw new Error(`Invalid Pi model ${provider}/${id}`);
   const model = value;
@@ -252,7 +250,6 @@ function read_catalog_model(provider: string, id: string, value: unknown): PiCat
     model.provider !== provider ||
     typeof model.api !== "string" ||
     !model.api ||
-    typeof model.baseUrl !== "string" ||
     typeof model.reasoning !== "boolean" ||
     typeof model.contextWindow !== "number" ||
     !Number.isSafeInteger(model.contextWindow) ||
@@ -273,7 +270,6 @@ function read_catalog_model(provider: string, id: string, value: unknown): PiCat
     id,
     provider,
     api: model.api,
-    baseUrl: model.baseUrl,
     reasoning: model.reasoning,
     contextWindow: model.contextWindow,
     maxTokens: model.maxTokens,
@@ -307,7 +303,6 @@ function same_models(left: readonly PiCatalogModel[], right: readonly PiCatalogM
     return (
       old !== undefined &&
       model.api === old.api &&
-      model.baseUrl === old.baseUrl &&
       model.reasoning === old.reasoning &&
       model.contextWindow === old.contextWindow &&
       model.maxTokens === old.maxTokens &&

@@ -67,6 +67,7 @@ describe("ModelBasicSettingsDialog", () => {
     on_patch: (patch: Record<string, unknown>) => Promise<boolean>,
     open = true,
     model = create_model_snapshot(),
+    readonly = false,
   ): Promise<void> {
     if (root === null) {
       container = document.createElement("div");
@@ -78,7 +79,7 @@ describe("ModelBasicSettingsDialog", () => {
         <ModelBasicSettingsDialog
           open={open}
           model={model}
-          readonly={false}
+          readonly={readonly}
           test_disabled
           onPatch={on_patch}
           onRequestTestModel={() => {}}
@@ -88,14 +89,18 @@ describe("ModelBasicSettingsDialog", () => {
     });
   }
 
-  it("单协议供应商隐藏协议选择并显示单行密钥，账户预设隐藏连接字段", async () => {
+  it("单协议供应商可展开并重选唯一协议，显示单行密钥，账户预设隐藏连接字段", async () => {
     const on_patch = vi.fn(async () => true);
     await render_basic(
       on_patch,
       true,
       create_model_snapshot({ provider: "sakura", protocol: "sakura" }),
     );
-    expect(document.body.textContent).not.toContain("model_page.fields.protocol.title");
+    await act(async () => find_button("SakuraLLM").click());
+    const options = [...document.querySelectorAll<HTMLElement>('[role="option"]')];
+    expect(options).toHaveLength(1);
+    await act(async () => options[0]!.click());
+    expect(on_patch).not.toHaveBeenCalled();
     expect(
       document.querySelector('input[placeholder="model_page.fields.api_url.placeholder"]'),
     ).not.toBeNull();
@@ -106,7 +111,6 @@ describe("ModelBasicSettingsDialog", () => {
       true,
       create_model_snapshot({ provider: "antigravity", protocol: "antigravity-acp" }),
     );
-    expect(document.body.textContent).not.toContain("model_page.fields.protocol.title");
     expect(document.querySelector(key)).toBeNull();
   });
   it("手动输入保存成功后关闭，失败时保留草稿", async () => {
@@ -208,28 +212,16 @@ describe("ModelBasicSettingsDialog", () => {
     const api_url =
       "https://us-central1-aiplatform.googleapis.com/v1/projects/demo/locations/us-central1";
     const model_id = "gemini-test";
-    container = document.createElement("div");
-    document.body.append(container);
-    root = createRoot(container);
-
-    await act(async () => {
-      root?.render(
-        <ModelBasicSettingsDialog
-          open
-          model={create_model_snapshot({
-            provider: "google-vertex",
-            protocol: "google-vertex",
-            api_url,
-            model_id,
-          })}
-          readonly={false}
-          test_disabled={false}
-          onPatch={async () => true}
-          onRequestTestModel={() => {}}
-          onClose={() => {}}
-        />,
-      );
-    });
+    await render_basic(
+      vi.fn(async () => true),
+      true,
+      create_model_snapshot({
+        provider: "google-vertex",
+        protocol: "google-vertex",
+        api_url,
+        model_id,
+      }),
+    );
 
     expect(document.body.textContent).toContain(
       `${api_url}/publishers/google/models/${model_id}:streamGenerateContent?alt=sse`,
@@ -237,51 +229,14 @@ describe("ModelBasicSettingsDialog", () => {
   });
 
   it("打开的模型 ID 输入器在本地提交期间保持可选择且拒绝 Enter 提交", async () => {
-    container = document.createElement("div");
-    document.body.append(container);
-    root = createRoot(container);
     const on_patch = vi.fn(async () => true);
-    const render_dialog = async (readonly: boolean): Promise<void> => {
-      await act(async () => {
-        root?.render(
-          <ModelBasicSettingsDialog
-            test_disabled={true}
-            open
-            model={create_model_snapshot()}
-            readonly={readonly}
-            onPatch={on_patch}
-            onRequestTestModel={() => {}}
-            onClose={() => {}}
-          />,
-        );
-      });
-    };
-
-    await render_dialog(false);
-    const test_button = Array.from(document.querySelectorAll("button")).find((button) =>
-      button.textContent?.includes("model_page.action.test"),
-    );
-    expect(test_button?.disabled).toBe(true);
-    expect(document.querySelectorAll("input[readonly], textarea[readonly]").length).toBe(0);
-    const input_button = Array.from(document.querySelectorAll("button")).find(
-      (button) => button.textContent === "model_page.action.input",
-    );
-    if (!(input_button instanceof HTMLButtonElement)) {
-      throw new Error("模型 ID 输入按钮未挂载。");
-    }
-    await act(async () => input_button.click());
-    const draft_input = document.querySelector<HTMLInputElement>(
-      'input[placeholder="model_page.fields.model_id.placeholder"]',
-    );
-    if (draft_input === null) throw new Error("模型 ID 草稿输入框未挂载。");
-    await act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(
-        draft_input,
-        "unsaved-model-id",
-      );
-      draft_input.dispatchEvent(new Event("input", { bubbles: true }));
-    });
-    await render_dialog(true);
+    const model = create_model_snapshot();
+    await render_basic(on_patch, true, model);
+    expect(find_button("model_page.action.test").disabled).toBe(true);
+    expect(document.querySelectorAll("input[readonly], textarea[readonly]")).toHaveLength(0);
+    await act(async () => find_button("model_page.action.input").click());
+    await act(async () => change_input_value(find_model_id_input()!, "unsaved-model-id"));
+    await render_basic(on_patch, true, model, true);
 
     const readonly_fields = document.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>(
       "input[readonly], textarea[readonly]",
@@ -289,12 +244,7 @@ describe("ModelBasicSettingsDialog", () => {
     expect(readonly_fields.length).toBeGreaterThan(0);
     for (const field of readonly_fields) expect(field.disabled).toBe(false);
 
-    const model_id_input = document.querySelector(
-      'input[placeholder="model_page.fields.model_id.placeholder"]',
-    );
-    if (!(model_id_input instanceof HTMLInputElement)) {
-      throw new Error("模型 ID 输入框未挂载。");
-    }
+    const model_id_input = find_model_id_input()!;
     expect(model_id_input.value).toBe("unsaved-model-id");
     await act(async () => {
       model_id_input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
@@ -304,31 +254,17 @@ describe("ModelBasicSettingsDialog", () => {
   });
 
   it("Responses 模型只显示并提交后端确认可用的思考等级", async () => {
-    container = document.createElement("div");
-    document.body.append(container);
-    root = createRoot(container);
     const on_patch = vi.fn(async () => true);
-    await act(async () => {
-      root?.render(
-        <ModelBasicSettingsDialog
-          test_disabled={true}
-          open
-          model={create_model_snapshot({
-            protocol: "openai-responses",
-            thinking: { level: "LOW" },
-            available_thinking_levels: ["DEFAULT", "LOW", "HIGH"],
-          })}
-          readonly={false}
-          onPatch={on_patch}
-          onRequestTestModel={() => {}}
-          onClose={() => {}}
-        />,
-      );
-    });
-
-    const trigger = document.querySelectorAll<HTMLButtonElement>(
-      '[data-slot="select-trigger"]',
-    )[1]!;
+    await render_basic(
+      on_patch,
+      true,
+      create_model_snapshot({
+        protocol: "openai-responses",
+        thinking: { level: "LOW" },
+        available_thinking_levels: ["DEFAULT", "LOW", "HIGH"],
+      }),
+    );
+    const trigger = find_button("app.model.thinking_level.low");
     await act(async () => trigger.click());
     const options = [...document.querySelectorAll<HTMLElement>('[role="option"]')];
     expect(options.map((item) => item.textContent)).toEqual(
@@ -342,36 +278,16 @@ describe("ModelBasicSettingsDialog", () => {
   it.each(["openai-responses", "openai-completions"] as const)(
     "%s 按协议展示速度选项并保存",
     async (protocol) => {
-      container = document.createElement("div");
-      document.body.append(container);
-      root = createRoot(container);
       const on_patch = vi.fn(async () => true);
-      await act(async () => {
-        root?.render(
-          <ModelBasicSettingsDialog
-            open
-            test_disabled
-            model={create_model_snapshot({ protocol })}
-            readonly={false}
-            onPatch={on_patch}
-            onRequestTestModel={() => {}}
-            onClose={() => {}}
-          />,
-        );
-      });
-      const triggers = [
-        ...document.querySelectorAll<HTMLButtonElement>('[data-slot="select-trigger"]'),
-      ];
-      const speed = triggers.find((item) =>
-        item.textContent?.includes("model_page.fields.speed.default"),
-      );
+      await render_basic(on_patch, true, create_model_snapshot({ protocol }));
+      await act(async () => find_button("model_page.fields.speed.default").click());
+      const options = [...document.querySelectorAll<HTMLElement>('[role="option"]')];
       if (protocol !== "openai-responses") {
-        expect(speed?.disabled).toBe(true);
+        expect(options).toHaveLength(1);
+        await act(async () => options[0]!.click());
+        expect(on_patch).not.toHaveBeenCalled();
         return;
       }
-      expect(speed).toBeDefined();
-      await act(async () => speed!.click());
-      const options = [...document.querySelectorAll<HTMLElement>('[role="option"]')];
       const default_option = options.find(
         (item) => item.textContent === "model_page.fields.speed.default",
       )!;
@@ -394,31 +310,15 @@ describe("ModelBasicSettingsDialog", () => {
   );
 
   it("仅有保持默认时仍提供可用的选择器", async () => {
-    container = document.createElement("div");
-    document.body.append(container);
-    root = createRoot(container);
-    await act(async () => {
-      root?.render(
-        <ModelBasicSettingsDialog
-          test_disabled={true}
-          open
-          model={create_model_snapshot({
-            thinking: { level: "DEFAULT" },
-            available_thinking_levels: ["DEFAULT"],
-          })}
-          readonly={false}
-          onPatch={async () => true}
-          onRequestTestModel={() => {}}
-          onClose={() => {}}
-        />,
-      );
-    });
-
-    const trigger = document.querySelectorAll<HTMLButtonElement>(
-      '[data-slot="select-trigger"]',
-    )[1]!;
-    expect(trigger.disabled).toBe(false);
-    expect(trigger.textContent).toContain("app.model.thinking_level.default");
+    await render_basic(
+      vi.fn(async () => true),
+      true,
+      create_model_snapshot({
+        thinking: { level: "DEFAULT" },
+        available_thinking_levels: ["DEFAULT"],
+      }),
+    );
+    const trigger = find_button("app.model.thinking_level.default");
     await act(async () => trigger.click());
     const options = [...document.querySelectorAll<HTMLElement>('[role="option"]')];
     expect(options).toHaveLength(1);

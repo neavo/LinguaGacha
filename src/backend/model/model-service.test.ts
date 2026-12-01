@@ -24,7 +24,6 @@ const LEVEL_CATALOG: PiCatalogModel[] = [
     id: "low-only",
     provider: "openai",
     api: "openai-completions",
-    baseUrl: "https://api.example/v1",
     reasoning: true,
     contextWindow: 128_000,
     maxTokens: 8_000,
@@ -42,7 +41,6 @@ const LEVEL_CATALOG: PiCatalogModel[] = [
     id: "high-only",
     provider: "openai",
     api: "openai-responses",
-    baseUrl: "https://api.example/v1",
     reasoning: true,
     contextWindow: 128_000,
     maxTokens: 8_000,
@@ -124,7 +122,7 @@ describe("ModelService 配置管理", () => {
   });
   it("配置保存失败时不切换目录或发布成功", async () => {
     const { service, app_setting_service } = await create_model_service([
-      create_model({ thinking: { level: "HIGH" } }),
+      create_model({ provider: "openai", thinking: { level: "HIGH" } }),
     ]);
     const candidate = create_pi_model_index(
       catalog
@@ -147,27 +145,28 @@ describe("ModelService 配置管理", () => {
   it("保留有效关闭配置，切换思考后可保存并重新关闭", async () => {
     const { service, app_setting_service } = await create_model_service([
       create_model({
-        id: "doubao",
+        id: "active",
         protocol: "openai-responses",
-        model_id: "doubao-seed-evolving",
+        model_id: "gpt-5.5",
+        provider: "openai",
       }),
     ]);
     expect(
-      service.get_selection_snapshot().models.find((model) => model.id === "doubao")
+      service.get_selection_snapshot().models.find((model) => model.id === "active")
         ?.thinking_level,
     ).toBe("OFF");
-    service.select_model({ target: "agent", model_id: "doubao" });
+    service.select_model({ target: "agent", model_id: "active" });
 
     for (const level of ["HIGH", "OFF"] as const) {
-      service.select_model({ target: "agent", model_id: "doubao", thinking_level: level });
+      service.select_model({ target: "agent", model_id: "active", thinking_level: level });
 
       expect(
-        service.get_selection_snapshot().models.find((model) => model.id === "doubao")
+        service.get_selection_snapshot().models.find((model) => model.id === "active")
           ?.thinking_level,
       ).toBe(level);
       expect(
         read_config_model_records(app_setting_service.read_setting()).find(
-          (model) => model["id"] === "doubao",
+          (model) => model["id"] === "active",
         )?.["thinking"],
       ).toEqual({
         level,
@@ -203,8 +202,8 @@ describe("ModelService 配置管理", () => {
     "%s 组合选择和模型全局等级保存一次",
     async (target) => {
       const { service, app_setting_service } = await create_model_service([
-        create_model({ id: "a", provider: "custom", model_id: "gpt-5.6-luna" }),
-        create_model({ id: "b", provider: "custom", model_id: "gpt-5.6-luna" }),
+        create_model({ id: "a", provider: "openai", model_id: "gpt-5.6-luna" }),
+        create_model({ id: "b", provider: "openai", model_id: "gpt-5.6-luna" }),
       ]);
       service.select_model({ target: "agent", model_id: "b" });
       const original = service.get_selection_snapshot().model_selection;
@@ -248,7 +247,7 @@ describe("ModelService 配置管理", () => {
   ])("非法组合在保存前拒绝：%j", async (request) => {
     vi.spyOn(catalog, "read").mockReturnValue(create_pi_model_index(LEVEL_CATALOG));
     const { service, app_setting_service } = await create_model_service([
-      create_model({ id: "a", provider: "custom", model_id: "low-only" }),
+      create_model({ id: "a", provider: "openai", model_id: "low-only" }),
     ]);
     service.get_selection_snapshot();
     const before = app_setting_service.read_setting();
@@ -428,7 +427,7 @@ describe("ModelService 配置管理", () => {
   it("选择模型时更新思考等级并保持选择快照狭窄", async () => {
     const { service } = await create_model_service([
       create_model({ id: "chatgpt", provider: "chatgpt", protocol: "openai-responses" }),
-      create_model({ id: "openai", provider: "custom", model_id: "gpt-5.6-luna" }),
+      create_model({ id: "openai", provider: "openai", model_id: "gpt-5.6-luna" }),
     ]);
     service.select_model({ target: "agent", model_id: "openai" });
 
@@ -495,6 +494,7 @@ describe("ModelService 配置管理", () => {
       create_model({
         protocol: "openai-responses",
         id: "edited",
+        provider: "openai",
         model_id: "gpt-5.6-luna",
         thinking: { level: "MAX" },
       }),
@@ -502,7 +502,7 @@ describe("ModelService 配置管理", () => {
         id: "stale",
         model_id: "kimi-k3",
         thinking: { level: "XHIGH" },
-        provider: "custom",
+        provider: "moonshotai-cn",
       }),
     ]);
 
@@ -690,7 +690,7 @@ describe("ModelService 配置管理", () => {
   it("运行中可保存后续执行的模型选择和思考等级", async () => {
     const { service, runtime_gate } = await create_model_service([
       create_model({ id: "a", provider: "custom" }),
-      create_model({ id: "b", provider: "custom" }),
+      create_model({ id: "b", provider: "openai" }),
     ]);
     const lease = runtime_gate.begin_runtime("model_test");
     service.select_model({ target: "agent", model_id: "b" });

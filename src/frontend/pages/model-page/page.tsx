@@ -9,6 +9,7 @@ import { get_provider_display_name } from "@shared/model-page";
 import { useState, type JSX } from "react";
 import { AppContentState } from "@frontend/widgets/app-content-state";
 import { Plus } from "lucide-react";
+import { ModelProviderIcon } from "./components/model-provider-icon";
 
 import { useI18n } from "@frontend/app/locale/locale-context";
 import "@frontend/pages/model-page/model-page.css";
@@ -174,6 +175,7 @@ function AddModelButton(props: {
           ).map((provider) => ({
             id: provider,
             label: get_provider_display_name(get_provider_rule(provider), t),
+            icon: <ModelProviderIcon provider={provider} />,
           }))}
           submitting={props.disabled}
           onClose={() => set_open(false)}

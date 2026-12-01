@@ -3,6 +3,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { create_model_snapshot } from "@frontend/pages/model-page/model-test-fixture";
+import { apply_model_auth_snapshot } from "@frontend/app/state/model-auth-store";
 import { LocaleProvider } from "@frontend/app/locale/locale-provider";
 import { TooltipProvider } from "@frontend/shadcn/tooltip";
 import { ModelItemChip } from "./model-item-chip";
@@ -78,5 +79,31 @@ describe("ModelItemChip", () => {
 
     expect(drag_button?.disabled).toBe(true);
     expect(model_button?.disabled).toBe(false);
+  });
+
+  it("ChatGPT 固定入口随账户快照更新图标状态", async () => {
+    container = document.createElement("div");
+    root = createRoot(container);
+    const snapshot = { instance_id: "chip", revision: 1, connected: false, login: null };
+    await act(async () => {
+      apply_model_auth_snapshot(snapshot);
+      root?.render(
+        <LocaleProvider locale="zh-CN">
+          <ModelItemChip
+            index={0}
+            model={create_model_snapshot({ provider: "chatgpt" })}
+            drag_disabled={true}
+            menu={null}
+          />
+        </LocaleProvider>,
+      );
+    });
+    const chip = container.querySelector("[data-auth-state]");
+    expect(chip?.getAttribute("data-auth-state")).toBe("disconnected");
+    expect(chip?.querySelectorAll("button")).toHaveLength(1);
+    await act(async () => {
+      apply_model_auth_snapshot({ ...snapshot, revision: 2, connected: true });
+    });
+    expect(chip?.getAttribute("data-auth-state")).toBe("connected");
   });
 });

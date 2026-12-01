@@ -34,6 +34,7 @@ export const zh_cn_model_page = {
     moonshot: "月之暗面",
     aliyun: "阿里云",
     volcengine: "火山引擎",
+    stepfun: "阶跃星辰",
   },
   dialog: {
     selector: {

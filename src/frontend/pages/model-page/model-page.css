@@ -95,12 +95,14 @@
 .model-page__drag-slot {
   position: absolute;
   top: 50%;
-  left: 0;
+  left: 4px;
   z-index: 2;
   transform: translateY(-50%);
 }
 
 .model-page__drag-handle {
+  display: inline-grid;
+  place-items: center;
   touch-action: none;
   cursor: grab;
   color: color-mix(in srgb, var(--foreground) 72%, transparent);
@@ -121,8 +123,7 @@
   max-width: none;
   position: relative;
   justify-content: center;
-  padding-left: 36px;
-  padding-right: 48px;
+  padding-inline: 36px;
 }
 
 .model-page__name-text {
@@ -139,35 +140,55 @@
   text-align: center;
 }
 
-.model-page__oauth-icon {
-  position: absolute;
-  left: 36px;
-  top: 50%;
-  transform: translateY(-50%);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 18px;
-  height: 18px;
-  border: 1px solid currentColor;
+.model-page__provider-icon {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border: 1px solid var(--border);
   border-radius: var(--ui-radius-pill);
-  color: var(--muted-foreground);
+  color: var(--foreground);
 }
 
-.model-page__item-chip[data-oauth="true"] .model-page__name-trigger {
-  padding-inline: 68px;
+.model-page__provider-icon img,
+.model-page__provider-mask {
+  width: 14px;
+  height: 14px;
+  object-fit: contain;
 }
 
-.model-page__item-chip[data-pinned="true"] .model-page__name-trigger {
-  padding-inline: 48px;
+.model-page__provider-mask {
+  background: currentColor;
+  mask: center / contain no-repeat;
 }
 
-.model-page__item-chip[data-pinned="true"] .model-page__oauth-icon {
-  left: 12px;
+.model-page__name-trigger > .model-page__provider-icon {
+  position: absolute;
+  left: 7px;
 }
 
-.model-page__oauth-icon[data-auth-state="connected"] {
-  color: color-mix(in srgb, var(--ui-success) 78%, var(--foreground) 22%);
+.model-page__item-chip[data-auth-state="disconnected"] .model-page__provider-icon img {
+  filter: grayscale(1);
+}
+
+.model-page__drag-handle > * {
+  grid-area: 1 / 1;
+}
+
+.model-page__grip {
+  visibility: hidden;
+}
+
+.model-page__item-chip:hover .model-page__drag-handle:enabled,
+.model-page__drag-handle:enabled:focus-visible,
+.model-page__item-chip[data-dragging="true"] .model-page__drag-handle {
+  & .model-page__provider-icon {
+    visibility: hidden;
+  }
+  & .model-page__grip {
+    visibility: visible;
+  }
 }
 
 .model-page__name-trigger [data-icon="inline-end"] {
@@ -287,6 +308,7 @@
 .model-page__selector-item {
   width: 100%;
   justify-content: flex-start;
+  gap: 8px;
 }
 
 .model-page__selector-item[aria-pressed="true"] {

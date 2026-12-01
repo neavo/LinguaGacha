@@ -5,7 +5,6 @@ export type PiCatalogModel = Readonly<
   Pick<
     PiModel<Api>,
     | "id"
-    | "baseUrl"
     | "provider"
     | "api"
     | "reasoning"
@@ -22,7 +21,7 @@ export type PiModelIndex = Readonly<{
   match_models(configured_id: string): readonly PiCatalogModel[];
 }>;
 
-/** 发布目录时保留全部供应商记录，容量聚合与协议模板选择共用同一组命中项。 */
+/** 发布目录时保留全部供应商记录，容量聚合保留全部匹配项，模型能力进一步按供应商与完整型号筛选。 */
 export function create_pi_model_index(models: readonly PiCatalogModel[]): PiModelIndex {
   const by_id = new Map<string, PiCatalogModel[]>();
   for (const model of models) {
@@ -33,27 +32,27 @@ export function create_pi_model_index(models: readonly PiCatalogModel[]): PiMode
   }
   return {
     models,
-    match_models: (configured_id) => match_model_id(configured_id, by_id) ?? [],
+    match_models: (configured_id) => match_model_id(configured_id, by_id),
   };
 }
 
 /** 精确项优先，别名必须命中有分隔边界的最长且唯一模型 ID。索引键已转为小写。 */
-export function match_model_id<T>(
+function match_model_id(
   configured_id: string,
-  by_id: ReadonlyMap<string, T>,
-): T | undefined {
+  by_id: ReadonlyMap<string, PiCatalogModel[]>,
+): readonly PiCatalogModel[] {
   const normalized_id = configured_id.trim().toLowerCase();
   const exact = by_id.get(normalized_id);
   if (exact !== undefined) return exact;
 
   let longest_length = 0;
-  let matched_id: string | undefined;
-  for (const id of by_id.keys()) {
+  let matches: readonly PiCatalogModel[] = [];
+  for (const [id, models] of by_id) {
     if (id.length < longest_length || !contains_model_id(normalized_id, id)) continue;
-    matched_id = id.length === longest_length ? undefined : id; // 同长度冲突可由后续更长的命中消解
+    matches = id.length === longest_length ? [] : models; // 同长度冲突可由后续更长的命中消解
     longest_length = id.length;
   }
-  return matched_id === undefined ? undefined : by_id.get(matched_id);
+  return matches;
 }
 
 const MODEL_ID_WORD_CHARACTER = /[a-z0-9]/u;

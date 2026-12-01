@@ -10,12 +10,11 @@ import {
 import { create_pi_model_index, type PiCatalogModel } from "./pi-model-index";
 
 describe("统一模型能力", () => {
-  it("Vertex 优先使用对应模板，项目资源只用模型身份匹配规格", () => {
+  it("Vertex 项目资源按模型短名与目录供应商判断思考能力", () => {
     const vertex = {
       ...create_catalog_model("fixture-model"),
       api: "google-vertex",
       provider: "google-vertex",
-      baseUrl: "https://aiplatform.googleapis.com/v1",
       reasoning: true,
       contextWindow: 128_000,
       maxTokens: 8_000,
@@ -59,7 +58,7 @@ describe("统一模型能力", () => {
       context_window: developer.contextWindow,
     });
   });
-  it("容量聚合后应用产品输出上限，思考能力独立按协议解析", () => {
+  it("容量聚合后应用产品输出上限，跨供应商容量不赋予思考能力", () => {
     const catalog = create_pi_model_index([
       {
         ...create_catalog_model("small-model"),
@@ -111,56 +110,6 @@ describe("统一模型能力", () => {
     expect(large.agent_limits.max_output_tokens).toBeLessThanOrEqual(large.max_tokens!);
   });
 
-  it.each(["openai-completions", "openai-responses"] as const)(
-    "%s 豆包提供思考等级并按协议解析请求策略",
-    (protocol) => {
-      const capability = resolve_model_capability(
-        { ...create_model(protocol, "doubao-seed-evolving"), provider: "volcengine" },
-        create_pi_model_index([]),
-      );
-
-      expect(capability.available_thinking_levels).toEqual([
-        "DEFAULT",
-        "OFF",
-        "LOW",
-        "MEDIUM",
-        "HIGH",
-      ]);
-      expect(capability.request).toEqual(
-        protocol === "openai-responses"
-          ? { responses_audio_format: "audio_url", supports_reasoning_summary: false }
-          : undefined,
-      );
-    },
-  );
-
-  it.each(["openai-completions", "openai-responses"] as const)(
-    "%s DeepSeek V4.1 Flash 在目录缺失或等级受限时提供官方思考等级",
-    (protocol) => {
-      const restricted: PiCatalogModel = {
-        ...create_catalog_model("deepseek-v4.1-flash"),
-        api: "openai-completions",
-        reasoning: false,
-        thinkingLevelMap: { off: null, low: null, medium: "medium", xhigh: "xhigh", max: null },
-        compat: { supportsReasoningEffort: false },
-      };
-      for (const catalog of [[], [restricted]]) {
-        const capability = resolve_model_capability(
-          create_model(protocol, "deepseek-v4.1-flash"),
-          create_pi_model_index(catalog),
-        );
-
-        expect(capability.available_thinking_levels).toEqual([
-          "DEFAULT",
-          "OFF",
-          "LOW",
-          "HIGH",
-          "MAX",
-        ]);
-      }
-    },
-  );
-
   it("用户非零容量覆盖自动值并保留压缩预留", () => {
     const context_window = 100_000;
     const requested_max_output_tokens = 90_000;
@@ -176,29 +125,6 @@ describe("统一模型能力", () => {
         max_output_tokens: context_window - AGENT_COMPACTION_RESERVE_TOKENS,
       },
     });
-  });
-
-  it("开关型思考按当前协议投影等级和历史要求", () => {
-    const catalog = create_pi_model_index([
-      {
-        ...create_catalog_model("toggle-model"),
-        api: "openai-completions",
-        compat: { thinkingFormat: "deepseek", requiresReasoningContentOnAssistantMessages: true },
-      },
-    ]);
-    const completions = resolve_model_capability(
-      create_model("openai-completions", "toggle-model"),
-      catalog,
-    );
-    expect(completions.available_thinking_levels).toEqual(["DEFAULT", "OFF", "LOW"]);
-    expect(completions.compat).toMatchObject({
-      thinkingFormat: "deepseek",
-      requiresReasoningContentOnAssistantMessages: true,
-    });
-    expect(
-      resolve_model_capability(create_model("openai-responses", "toggle-model"), catalog)
-        .available_thinking_levels,
-    ).toEqual(["DEFAULT", "OFF", "LOW", "MEDIUM", "HIGH"]);
   });
 
   it.each(["openai-responses", "sakura"] as const)(
@@ -226,161 +152,32 @@ describe("统一模型能力", () => {
     expect(adjust_model_thinking_level("LOW", ["HIGH", "MAX"])).toBe("HIGH");
   });
 
-  it("地址、协议与模型共同授权端点扩展，名称回退只保留模型适配", () => {
-    const model_compat = {
-      thinkingFormat: "openrouter",
-      requiresNonNullAssistantContent: true,
-      supportsStrictMode: false,
-    } as const;
-    const router: PiCatalogModel = {
-      ...create_catalog_model("shared-model"),
+  it("思考挡位只取当前目录供应商的完整型号，兼容字段仅用于对应协议", () => {
+    const entry: PiCatalogModel = {
+      ...create_catalog_model("Fixture"),
       api: "openai-completions",
-      provider: "openrouter",
-      baseUrl: "https://router.example/v1",
-      compat: {
-        ...model_compat,
-        supportsMidConvoSystemMessages: true,
-        promptCacheKeyMode: "enabled",
-        sendSessionAffinityHeaders: true,
-        requiresToolsWithToolHistory: true,
-      },
+      thinkingLevelMap: { low: null, max: "max" },
+      compat: { thinkingFormat: "deepseek" },
     };
-    const hosted: PiCatalogModel = {
-      ...router,
-      provider: "nvidia",
-      baseUrl: "https://hosted.example/v1",
-      compat: { supportsReasoningEffort: false },
-    };
-    const model = Model.from_json(
-      {
-        protocol: "openai-completions",
-        model_id: "shared-model",
-        api_url: "https://HOSTED.example:443/v1/chat/completions/",
-      },
-      "test",
-    );
-    expect(resolve_model_capability(model, create_pi_model_index([router, hosted])).compat).toEqual(
-      hosted.compat,
-    );
-    const relay = Model.from_json(
-      { ...model.to_json(), api_url: "https://relay.example/v1" },
-      "test",
-    );
-    expect(resolve_model_capability(relay, create_pi_model_index([hosted, router])).compat).toEqual(
-      model_compat,
-    );
-    const other_path = Model.from_json(
-      { ...model.to_json(), api_url: "https://hosted.example/other/v1" },
-      "test",
-    );
-    expect(
-      resolve_model_capability(other_path, create_pi_model_index([hosted, router])).compat,
-    ).toEqual(model_compat);
-    expect(
-      resolve_model_capability(
-        model,
-        create_pi_model_index([router, { ...hosted, api: "openai-responses" }]),
-      ).compat,
-    ).toEqual(model_compat);
-  });
-
-  it("目录乱序或新增托管平台同名记录不改变可信模板，原厂同协议记录优先", () => {
-    const aggregated: PiCatalogModel = {
-      ...create_catalog_model("shared-model"),
-      provider: "openrouter",
-      thinkingLevelMap: {
-        off: null,
-        minimal: null,
-        low: "low",
-        medium: null,
-        high: "high",
-        max: "max",
-      },
-    };
-    const hosted: PiCatalogModel = {
-      ...create_catalog_model("shared-model"),
-      provider: "nvidia",
-      reasoning: false,
-    };
-    const native: PiCatalogModel = {
-      ...create_catalog_model("shared-model"),
-      provider: "openai",
-      thinkingLevelMap: { off: null, minimal: null, low: null, medium: null, high: "high" },
-    };
-    for (const catalog of [[aggregated], [hosted, aggregated], [aggregated, hosted]]) {
-      expect(
-        resolve_model_capability(
-          create_model("openai-responses", "shared-model"),
-          create_pi_model_index(catalog),
-        ).available_thinking_levels,
-      ).toEqual(["DEFAULT", "LOW", "HIGH", "MAX"]);
-    }
-    const catalog: PiCatalogModel[] = [hosted, aggregated, native];
-    expect(
-      resolve_model_capability(
-        create_model("openai-responses", "shared-model"),
-        create_pi_model_index(catalog),
-      ).available_thinking_levels,
-    ).toEqual(["DEFAULT", "HIGH"]);
-  });
-
-  it("同协议优先于跨协议原厂，未知来源冲突不依赖目录顺序猜测", () => {
-    const exact: PiCatalogModel = {
-      ...create_catalog_model("shared-model"),
-      provider: "openrouter",
-      api: "openai-completions",
-      thinkingLevelMap: { off: null, minimal: null, low: null, medium: null, high: "high" },
-    };
-    const catalog: PiCatalogModel[] = [create_catalog_model("shared-model"), exact];
-    expect(
-      resolve_model_capability(
-        create_model("openai-completions", "shared-model"),
-        create_pi_model_index(catalog),
-      ).available_thinking_levels,
-    ).toEqual(["DEFAULT", "HIGH"]);
-    const first = { ...exact, provider: "unknown-one" };
-    const second = { ...exact, provider: "unknown-two", reasoning: false };
-    for (const catalog of [
-      [first, second],
-      [second, first],
-    ]) {
-      expect(
-        resolve_model_capability(
-          create_model("openai-completions", "shared-model"),
-          create_pi_model_index(catalog),
-        ).available_thinking_levels,
-      ).toEqual(["DEFAULT"]);
-    }
-  });
-
-  it("局部模型修正保留同协议目录字段，跨协议仅沿用等级", () => {
-    const catalog = create_pi_model_index([
-      {
-        ...create_catalog_model("grok-4.6"),
-        provider: "xai",
-        api: "openai-completions",
-        compat: {
-          supportsStore: false,
-          requiresReasoningContentOnAssistantMessages: true,
-          supportsReasoningEffort: false,
-        },
-        thinkingLevelMap: { off: null, low: "low", max: "max" },
-      },
-    ]);
-    expect(
-      resolve_model_capability(create_model("openai-completions", "grok-4.6"), catalog).compat,
-    ).toMatchObject({
-      supportsStore: false,
-      requiresReasoningContentOnAssistantMessages: true,
-      supportsReasoningEffort: true,
-      thinkingFormat: "openai",
+    const catalog = create_pi_model_index([entry]);
+    const model = { ...create_model("openai-completions", entry.id), provider: "openai" as const };
+    const levels = ["DEFAULT", "OFF", "MEDIUM", "HIGH", "MAX"];
+    expect(resolve_model_capability(model, catalog)).toMatchObject({
+      available_thinking_levels: levels,
+      compat: entry.compat,
     });
-    const responses = resolve_model_capability(
-      create_model("openai-responses", "grok-4.6"),
-      catalog,
-    );
+    const responses = resolve_model_capability({ ...model, protocol: "openai-responses" }, catalog);
+    expect(responses.available_thinking_levels).toEqual(levels);
     expect(responses.compat).toBeUndefined();
-    expect(responses.thinking_level_map).toMatchObject({ off: null, max: "max" });
+    for (const other of [
+      { ...model, model_id: "fixture" },
+      { ...model, model_id: "vendor/Fixture" },
+      { ...model, provider: "custom" as const },
+    ]) {
+      expect(resolve_model_capability(other, catalog).available_thinking_levels).toEqual([
+        "DEFAULT",
+      ]);
+    }
   });
 });
 
@@ -411,7 +208,6 @@ function create_catalog_model(id: string): PiCatalogModel {
   return {
     id,
     api: "openai-responses",
-    baseUrl: "https://api.openai.com/v1",
     provider: "openai",
     reasoning: true,
     contextWindow: 0,

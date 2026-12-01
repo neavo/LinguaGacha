@@ -91,7 +91,6 @@ describe("pi-ai 请求适配", () => {
           id: "gemini-2.5-flash",
           api: "google-vertex",
           provider: "google-vertex",
-          baseUrl: "https://aiplatform.googleapis.com/v1",
           reasoning: true,
           contextWindow: 1_000_000,
           maxTokens: 65_536,
@@ -199,11 +198,12 @@ describe("pi-ai 请求适配", () => {
       globalThis.fetch = original_fetch;
     }
   });
-  it("DeepSeek 别名中转的 Agent 请求保留输出字段与 assistant 历史要求", async () => {
-    const model_id = "vendor/deepseek-v4.1-flash:fast";
+  it("DeepSeek 官方模型的 Agent 请求保留输出字段与 assistant 历史要求", async () => {
+    const model_id = "deepseek-flash";
     const configured = create_model({
       model_id,
-      api_url: "https://relay.example/v1",
+      provider: "deepseek",
+      api_url: "https://api.deepseek.com",
       thinking: { level: "HIGH" },
     });
     const capability = resolve_model_capability(
@@ -263,8 +263,6 @@ describe("pi-ai 请求适配", () => {
   it.each([
     ["openai-completions", "deepseek-flash", "https://api.deepseek.com"],
     ["openai-responses", "deepseek-flash", "https://api.deepseek.com"],
-    ["openai-completions", "deepseek-v4.1-flash", "https://relay.example/v1"],
-    ["openai-responses", "deepseek-v4.1-flash", "https://relay.example/v1"],
   ] as const)("%s %s 保留请求 ID 并发送各可用思考等级", async (protocol, model_id, api_url) => {
     for (const [level, effort] of [
       ["OFF", "none"],
@@ -274,6 +272,7 @@ describe("pi-ai 请求适配", () => {
     ] as const) {
       const request = resolve_request({
         protocol,
+        provider: "deepseek",
         api_url,
         model_id,
         thinking: { level },
@@ -287,55 +286,6 @@ describe("pi-ai 请求适配", () => {
         expect(payload).toHaveProperty("thinking.type", level === "OFF" ? "disabled" : "enabled");
         expect(payload["reasoning_effort"]).toBe(level === "OFF" ? undefined : effort);
       }
-    }
-  });
-
-  it.each(["openai-completions", "openai-responses"] as const)(
-    "%s GLM-5.3 由 Pi 目录与适配器生成各可用等级的请求",
-    async (protocol) => {
-      for (const [level, effort] of [
-        ["LOW", "low"],
-        ["HIGH", "high"],
-        ["MAX", "max"],
-      ] as const) {
-        const request = resolve_request({
-          protocol,
-          model_id: "z-ai/glm-5.3",
-          thinking: { level },
-        });
-
-        expect(await capture_payload(request)).toHaveProperty("reasoning.effort", effort);
-      }
-    },
-  );
-
-  it.each([
-    ["openai-completions", "https://ark.cn-beijing.volces.com/api/v3"],
-    ["openai-responses", "https://ark.cn-beijing.volces.com/api/v3"],
-    ["openai-responses", "https://relay.example/v1"],
-  ] as const)("%s 豆包经 %s 保留思考等级并清理自动摘要参数", async (protocol, api_url) => {
-    for (const [level, effort] of [
-      ["OFF", "minimal"],
-      ["LOW", "low"],
-      ["MEDIUM", "medium"],
-      ["HIGH", "high"],
-    ] as const) {
-      const request = resolve_request({
-        protocol,
-        api_url,
-        provider: "volcengine",
-        model_id: "vendor/doubao-seed-2-1-lite-260915:fast",
-        thinking: { level },
-      });
-      const payload = await capture_payload(request);
-
-      expect(payload).toHaveProperty(
-        protocol === "openai-completions" ? "reasoning_effort" : "reasoning.effort",
-        effort,
-      );
-      expect(payload).not.toHaveProperty("reasoning.summary");
-      if (protocol === "openai-responses" && level !== "OFF")
-        expect(payload).toHaveProperty("include", ["reasoning.encrypted_content"]);
     }
   });
 
@@ -420,8 +370,9 @@ describe("pi-ai 请求适配", () => {
 
   it("让 Pi 构造 OpenAI payload，再应用当前生成、思考和 extra_body 规则", async () => {
     const request = resolve_request({
+      provider: "openai",
       protocol: "openai-completions",
-      api_url: "https://openai.example/v1/chat/completions",
+      api_url: "https://api.openai.com/v1/chat/completions",
       model_id: "gpt-5-mini",
       generation: {
         temperature_custom_enable: true,
@@ -440,15 +391,13 @@ describe("pi-ai 请求适配", () => {
     const payload = await capture_payload(request);
 
     expect(request.model).toMatchObject({
-      provider: "openai-compatible",
+      provider: "openai",
       api: "openai-completions",
-      baseUrl: "https://openai.example/v1",
+      baseUrl: "https://api.openai.com/v1",
       reasoning: true,
       input: ["text"],
       compat: {
         supportsDeveloperRole: false,
-        supportsStore: false,
-        maxTokensField: "max_tokens",
       },
     });
     expect(request.options).toMatchObject({
@@ -614,6 +563,7 @@ describe("pi-ai 请求适配", () => {
   it("GPT Responses 的 OFF 档显式发送 reasoning.effort=none", async () => {
     const request = resolve_request({
       protocol: "openai-responses",
+      provider: "openai",
       model_id: "gpt-5.5",
       thinking: { level: "OFF" },
     });
@@ -642,6 +592,7 @@ describe("pi-ai 请求适配", () => {
       const request = resolve_request(
         {
           protocol: "openai-responses",
+          provider: "openai",
           model_id: "gpt-5.5",
           thinking: { level: configured },
           request: { extra_body_custom_enable: true, extra_body: override },
@@ -661,6 +612,7 @@ describe("pi-ai 请求适配", () => {
     const request = resolve_request(
       {
         protocol: "anthropic-messages",
+        provider: "anthropic",
         model_id: "claude-sonnet-4-5",
         thinking: { level: "LOW" },
       },
@@ -680,6 +632,7 @@ describe("pi-ai 请求适配", () => {
   it("GPT Responses 的可用等级启用 Pi reasoning 连续性", async () => {
     const request = resolve_request({
       protocol: "openai-responses",
+      provider: "openai",
       model_id: "gpt-5.5",
       thinking: { level: "XHIGH" },
     });
@@ -703,6 +656,7 @@ describe("pi-ai 请求适配", () => {
   it("Kimi K3 的可用等级由 Pi 直接生成最终 payload", async () => {
     const request = resolve_request({
       protocol: "openai-completions",
+      provider: "moonshotai-cn",
       model_id: "kimi-k3",
       thinking: { level: "HIGH" },
     });
@@ -710,19 +664,6 @@ describe("pi-ai 请求适配", () => {
 
     expect(request.model).toMatchObject({ reasoning: true });
     expect(payload).toHaveProperty("reasoning_effort", "high");
-  });
-
-  it.each(["grok-4.6", "grok-4.7"] as const)("%s 在原生端点发送极高思考字段", async (model_id) => {
-    const grok_request = resolve_request({
-      protocol: "openai-completions",
-      api_url: "https://api.x.ai/v1",
-      model_id: `vendor/${model_id}-fast`,
-      thinking: { level: "XHIGH" },
-    });
-    await expect(capture_payload(grok_request)).resolves.toHaveProperty(
-      "reasoning_effort",
-      "xhigh",
-    );
   });
 
   it.each(["openai-completions", "openai-responses"] as const)(
@@ -736,6 +677,7 @@ describe("pi-ai 请求适配", () => {
         const request = resolve_request({
           protocol,
           api_url: "https://api.deepseek.com/v1",
+          provider: "deepseek",
           model_id: "deepseek-v4-pro",
           thinking: { level },
         });
@@ -768,6 +710,7 @@ describe("pi-ai 请求适配", () => {
     const request = resolve_request({
       protocol: "anthropic-messages",
       api_url: "https://anthropic.example/",
+      provider: "anthropic",
       model_id: "claude-sonnet-4-5",
       generation: {
         temperature_custom_enable: true,
@@ -813,14 +756,15 @@ describe("pi-ai 请求适配", () => {
     const request = resolve_request({
       protocol: "anthropic-messages",
       api_url: "https://anthropic-proxy.example/root",
-      model_id: `vendor/${model_id}:fast`,
+      provider: "anthropic",
+      model_id,
       thinking: { level },
       threshold: { output_token_limit: 0 },
     });
     const payload = await capture_payload(request);
 
     expect(request.model).toMatchObject({
-      id: `vendor/${model_id}:fast`,
+      id: model_id,
       baseUrl: "https://anthropic-proxy.example/root",
       reasoning: true,
       compat: { forceAdaptiveThinking: true, supportsTemperature: false },
@@ -829,12 +773,22 @@ describe("pi-ai 请求适配", () => {
     expect(request.options).not.toHaveProperty("maxTokens");
     expect(request.model.maxTokens).toBe(ANTHROPIC_MODELS[model_id]?.maxTokens);
     expect(payload).toMatchObject({
-      model: `vendor/${model_id}:fast`,
+      model: model_id,
       max_tokens: request.model.maxTokens,
       thinking: { type: "adaptive", display: "summarized" },
     });
-    expect(payload).toHaveProperty("output_config.effort", effort);
-    expect(payload["messages"]).toEqual([{ role: "user", content: "こんにちは" }]);
+    const user_message = { role: "user", content: "こんにちは" };
+    if (model_id === "claude-haiku-5-5") {
+      // Pi 保持顶层基线稳定，通过会话消息设置本轮实际挡位。
+      expect(payload).toHaveProperty("output_config.effort", "low");
+      expect(payload["messages"]).toEqual([
+        user_message,
+        { role: "system", content: [], output_config: { effort } },
+      ]);
+    } else {
+      expect(payload).toHaveProperty("output_config.effort", effort);
+      expect(payload["messages"]).toEqual([user_message]);
+    }
   });
 
   it("未知 Anthropic 模型获得必需的正数输出上限", async () => {
@@ -854,6 +808,7 @@ describe("pi-ai 请求适配", () => {
     const request = resolve_request({
       protocol: "google-generative-ai",
       api_url: "https://google.example",
+      provider: "google",
       model_id: "gemini-2.5-flash",
       generation: {
         temperature_custom_enable: true,
@@ -901,7 +856,7 @@ describe("pi-ai 请求适配", () => {
     expect(config).not.toHaveProperty("maxOutputTokens");
   });
 
-  it("让 Pi catalog 为带前后缀的 Gemini 保留原始 ID与可用等级", async () => {
+  it("Gemini 别名保留原始 ID 且不继承目录挡位", async () => {
     const request = resolve_request({
       protocol: "google-generative-ai",
       api_url: "https://google-proxy.example/api",
@@ -915,11 +870,11 @@ describe("pi-ai 请求适配", () => {
     expect(request.model).toMatchObject({
       id: "vendor/models/gemini-3.6-flash:free",
       baseUrl: "https://google-proxy.example/api/v1beta",
-      reasoning: true,
+      reasoning: false,
     });
-    expect(request.options).toMatchObject({ reasoning: "high" });
+    expect(request.options).not.toHaveProperty("reasoning");
     expect(payload["model"]).toBe("vendor/models/gemini-3.6-flash:free");
-    expect(config["thinkingConfig"]).toEqual({ includeThoughts: true, thinkingLevel: "HIGH" });
+    expect(config).not.toHaveProperty("thinkingConfig");
   });
 });
 
@@ -978,46 +933,6 @@ describe("真实适配器的产品参数", () => {
       expect(payload).not.toHaveProperty(field);
     expect(request.model.reasoning).toBe(true);
   });
-
-  it("官方接入点优先使用自身模板，未知中转沿用原目录回退", async () => {
-    const records = [
-      {
-        id: "shared",
-        provider: "openrouter",
-        api: "openai-completions" as const,
-        baseUrl: "https://router.example/v1",
-        reasoning: true,
-        contextWindow: 32000,
-        maxTokens: 4096,
-        compat: { thinkingFormat: "openrouter" as const },
-      },
-      {
-        id: "shared",
-        provider: "nvidia",
-        api: "openai-completions" as const,
-        baseUrl: "https://integrate.api.nvidia.com/v1",
-        reasoning: true,
-        contextWindow: 32000,
-        maxTokens: 4096,
-        compat: { supportsReasoningEffort: false },
-      },
-    ];
-    for (const api_url of ["https://integrate.api.nvidia.com/v1", "https://relay.example/v1"]) {
-      const configured = ConfiguredModel.from_json(
-        create_model({ model_id: "shared", api_url, thinking: { level: "LOW" } }),
-        "test",
-      );
-      const request = resolve_one_shot_pi_request(
-        read_model_request_snapshot(configured.to_json(), TEST_REQUEST_IDENTITY),
-        [{ role: "user", content: "Hello" }],
-        new AbortController().signal,
-        resolve_model_capability(configured, create_pi_model_index(records)),
-      );
-      const payload = await capture_payload(request);
-      if (api_url.includes("nvidia.com")) expect(payload).not.toHaveProperty("reasoning");
-      else expect(payload).toHaveProperty("reasoning.effort", "low");
-    }
-  });
 });
 
 type ResolvedRequest = ReturnType<typeof resolve_one_shot_pi_request>;
@@ -1040,7 +955,6 @@ describe.each(["openai-responses", "anthropic-messages"] as const)(
         id: "fixture-model",
         api,
         provider: protocol === "anthropic-messages" ? "anthropic" : "openai",
-        baseUrl: "https://native.example/v1",
         reasoning: true,
         contextWindow: 128_000,
         maxTokens: 8_000,
@@ -1052,8 +966,9 @@ describe.each(["openai-responses", "anthropic-messages"] as const)(
       };
       const configured = create_model({
         protocol,
+        provider: record.provider,
         model_id: record.id,
-        api_url: record.baseUrl,
+        api_url: "https://native.example/v1",
         thinking: { level },
         request: { extra_body_custom_enable: true, extra_body },
       });

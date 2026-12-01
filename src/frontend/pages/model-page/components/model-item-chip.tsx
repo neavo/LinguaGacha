@@ -1,6 +1,7 @@
 import { useSortable } from "@dnd-kit/react/sortable";
 import { SORTABLE_OPTIONS } from "@frontend/widgets/interactions/sortable";
-import { ChevronDown, GripVertical, UserRoundKey } from "lucide-react";
+import { ChevronDown, GripVertical } from "lucide-react";
+import { ModelProviderIcon } from "./model-provider-icon";
 import type { JSX, ReactNode } from "react";
 
 import type { ModelEntrySnapshot } from "@frontend/pages/model-page/types";
@@ -24,7 +25,6 @@ export function ModelItemChip(props: ModelItemChipProps): JSX.Element {
   const auth = useModelAuthSnapshot();
   const oauth = get_model_access(props.model) === "chatgpt";
   const pinned = get_model_group(props.model) === "preset";
-  const auth_state = auth?.connected ? "connected" : "disconnected";
   const drag_label = t(props.drag_disabled ? "app.drag.disabled" : "app.drag.enabled");
   const {
     isDragSource: isDragging,
@@ -42,8 +42,7 @@ export function ModelItemChip(props: ModelItemChipProps): JSX.Element {
       ref={ref}
       className="model-page__item-chip"
       data-dragging={isDragging ? "true" : undefined}
-      data-oauth={oauth ? "true" : undefined}
-      data-pinned={pinned ? "true" : undefined}
+      data-auth-state={oauth ? (auth?.connected ? "connected" : "disconnected") : undefined}
     >
       {pinned ? null : (
         <Tooltip disabled={isDragging}>
@@ -59,7 +58,8 @@ export function ModelItemChip(props: ModelItemChipProps): JSX.Element {
                   aria-label={drag_label}
                   ref={handleRef}
                 >
-                  <GripVertical />
+                  <ModelProviderIcon provider={props.model.provider} />
+                  <GripVertical className="model-page__grip" aria-hidden="true" />
                 </AppButton>
               </TooltipTarget>
             }
@@ -72,15 +72,7 @@ export function ModelItemChip(props: ModelItemChipProps): JSX.Element {
         <AppDropdownMenuTrigger
           render={
             <AppButton type="button" variant="outline" className="model-page__name-trigger">
-              {oauth ? (
-                <span
-                  className="model-page__oauth-icon"
-                  data-auth-state={auth_state}
-                  aria-hidden="true"
-                >
-                  <UserRoundKey className="size-3" />
-                </span>
-              ) : null}
+              {pinned && <ModelProviderIcon provider={props.model.provider} />}
               <span className="model-page__name-text">{props.model.name}</span>
               <ChevronDown data-icon="inline-end" />
             </AppButton>

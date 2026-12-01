@@ -25,7 +25,6 @@ function model(id: string): PiCatalogModel {
     id,
     provider: "fixture",
     api: "openai-responses",
-    baseUrl: "https://example.com/v1",
     reasoning: false,
     contextWindow: 100,
     maxTokens: 20,

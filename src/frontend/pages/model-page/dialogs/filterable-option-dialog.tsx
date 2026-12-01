@@ -1,7 +1,7 @@
 import { AppPageDialog } from "@frontend/widgets/app-page-dialog";
 import { SettingsList } from "@frontend/widgets/settings-list/settings-list";
 import { LoaderCircle } from "lucide-react";
-import { useMemo, useState, type JSX } from "react";
+import { useMemo, useState, type JSX, type ReactNode } from "react";
 import { useI18n } from "@frontend/app/locale/locale-context";
 import { Input } from "@frontend/shadcn/input";
 import { AppButton } from "@frontend/widgets/app-button";
@@ -9,7 +9,7 @@ import { useDebouncedValue } from "@frontend/widgets/interactions/use-debounce";
 
 /** 按显示名称筛选；确认时提交原始 ID，取消时随弹窗丢弃草稿。 */
 export function FilterableOptionDialog<Id extends string>(props: {
-  options: readonly { id: Id; label: string }[] | undefined; // undefined 表示目录仍在加载。
+  options: readonly { id: Id; label: string; icon?: ReactNode }[] | undefined; // undefined 表示目录仍在加载。
   readonly?: boolean;
   submitting: boolean;
   initialId?: Id;
@@ -71,7 +71,6 @@ export function FilterableOptionDialog<Id extends string>(props: {
                     key={option.id}
                     type="button"
                     variant="outline"
-                    size="sm"
                     className="model-page__selector-item"
                     aria-pressed={option.id === selected_id}
                     disabled={props.readonly || props.submitting}
@@ -79,6 +78,7 @@ export function FilterableOptionDialog<Id extends string>(props: {
                       set_selected_id(option.id);
                     }}
                   >
+                    {option.icon}
                     {option.label}
                   </AppButton>
                 ))}

@@ -36,6 +36,7 @@ export const ja_jp_model_page = {
     moonshot: "Moonshot",
     aliyun: "Aliyun",
     volcengine: "Volcengine",
+    stepfun: "StepFun",
   },
   dialog: {
     selector: {

@@ -19,7 +19,7 @@ export type ModelRequestPolicy = Readonly<{
 }>;
 export type ProviderRule = Readonly<{
   name: string;
-  name_key?: "zhipu" | "moonshot" | "aliyun" | "volcengine" | "custom";
+  name_key?: "zhipu" | "moonshot" | "aliyun" | "volcengine" | "stepfun" | "custom";
   max_concurrency?: number;
   threshold?: Readonly<{
     input_token_limit?: number;
@@ -94,6 +94,13 @@ const PROVIDERS = {
       "openai-responses": "https://api.x.ai/v1",
       "openai-completions": "https://api.x.ai/v1",
     },
+  },
+  xiaomi: {
+    name: "MiMo",
+    model_id: "mimo-v2.6-flash",
+    pi_provider: "xiaomi",
+    default_protocol: "openai-completions",
+    urls: { "openai-completions": "https://api.xiaomimimo.com/v1" },
   },
   mistral: {
     name: "Mistral",
@@ -194,6 +201,14 @@ const PROVIDERS = {
       "openai-responses": "https://ark.cn-beijing.volces.com/api/v3",
       "openai-completions": "https://ark.cn-beijing.volces.com/api/v3",
     },
+  },
+  stepfun: {
+    name_key: "stepfun",
+    name: "StepFun",
+    model_id: "step-3.7-flash",
+    pi_provider: null,
+    default_protocol: "openai-completions",
+    urls: { "openai-completions": "https://api.stepfun.com/v1" },
   },
   sakura: {
     threshold: { input_token_limit: 384, output_token_limit: 768 },

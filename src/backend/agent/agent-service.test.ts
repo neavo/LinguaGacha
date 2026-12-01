@@ -51,7 +51,6 @@ const next_model_catalog = create_pi_model_catalog_fixture([
     id: "next-model",
     api: "openai-completions",
     provider: "openai",
-    baseUrl: "https://example.test/v1",
     reasoning: true,
     contextWindow: 128_000,
     maxTokens: 16_000,
@@ -3325,6 +3324,7 @@ describe("AgentService", () => {
             {
               id: "next",
               name: "Next",
+              provider: "openai",
               thinking: { level: "HIGH" },
               protocol: "openai-completions",
               api_url: "https://example.test/v1",

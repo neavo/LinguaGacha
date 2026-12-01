@@ -1,3 +1,4 @@
+import type { LocaleKey } from "@shared/i18n";
 import { SettingsList } from "@frontend/widgets/settings-list/settings-list";
 import { PencilLine, RefreshCw, Send } from "lucide-react";
 import { Fragment, type ComponentProps, type JSX, useEffect, useState } from "react";
@@ -9,6 +10,7 @@ import {
   MODEL_PROTOCOLS,
   supports_model_speed_level,
   MODEL_SPEED_LEVELS,
+  type ModelSpeedLevel,
   is_model_speed_level,
   is_model_thinking_level,
 } from "@domain/model";
@@ -91,6 +93,9 @@ export function ModelBasicSettingsDialog(props: ModelBasicSettingsDialogProps): 
   const protocols = MODEL_PROTOCOLS.filter((protocol) =>
     supports_protocol(model.provider, protocol),
   );
+  const speed_levels: readonly ModelSpeedLevel[] = supports_model_speed_level(model.protocol)
+    ? MODEL_SPEED_LEVELS
+    : ["DEFAULT"];
   const request_url = build_model_request_url(
     model.api_url,
     model.protocol,
@@ -147,37 +152,35 @@ export function ModelBasicSettingsDialog(props: ModelBasicSettingsDialogProps): 
             }
           />
 
-          {protocols.length > 1 ? (
-            <SettingCardRow
-              variant="group"
-              action_width="content"
-              title={t("model_page.fields.protocol.title")}
-              description={t("model_page.fields.protocol.description")}
-              action={
-                <Select
-                  value={model.protocol}
-                  disabled={props.readonly}
-                  onValueChange={(value) => {
-                    if (supports_protocol(model.provider, value))
-                      void props.onPatch({ protocol: value });
-                  }}
-                >
-                  <SelectTrigger className="model-page__field model-page__field--md">
-                    <SelectValue>{PROTOCOL_NAMES[model.protocol]}</SelectValue>
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectGroup>
-                      {protocols.map((protocol) => (
-                        <SelectItem key={protocol} value={protocol}>
-                          {PROTOCOL_NAMES[protocol]}
-                        </SelectItem>
-                      ))}
-                    </SelectGroup>
-                  </SelectContent>
-                </Select>
-              }
-            />
-          ) : null}
+          <SettingCardRow
+            variant="group"
+            action_width="content"
+            title={t("model_page.fields.protocol.title")}
+            description={t("model_page.fields.protocol.description")}
+            action={
+              <Select
+                value={model.protocol}
+                disabled={props.readonly}
+                onValueChange={(value) => {
+                  if (value !== model.protocol && supports_protocol(model.provider, value))
+                    void props.onPatch({ protocol: value });
+                }}
+              >
+                <SelectTrigger className="model-page__field model-page__field--md">
+                  <SelectValue>{PROTOCOL_NAMES[model.protocol]}</SelectValue>
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectGroup>
+                    {protocols.map((protocol) => (
+                      <SelectItem key={protocol} value={protocol}>
+                        {PROTOCOL_NAMES[protocol]}
+                      </SelectItem>
+                    ))}
+                  </SelectGroup>
+                </SelectContent>
+              </Select>
+            }
+          />
           {get_model_access(model) === "api_key" ? (
             <>
               <SettingCardRow
@@ -298,45 +301,19 @@ export function ModelBasicSettingsDialog(props: ModelBasicSettingsDialogProps): 
                 value={model.thinking.level}
                 disabled={props.readonly}
                 onValueChange={(next_value) => {
-                  if (is_model_thinking_level(next_value)) {
-                    void props.onPatch({
-                      thinking: {
-                        level: next_value,
-                      },
-                    });
-                  }
+                  if (next_value !== model.thinking.level && is_model_thinking_level(next_value))
+                    void props.onPatch({ thinking: { level: next_value } });
                 }}
               >
                 <SelectTrigger className="model-page__field">
                   <SelectValue>{thinking_label}</SelectValue>
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectGroup>
-                    {order_model_thinking_levels(model.available_thinking_levels).map(
-                      (level, index) => {
-                        const item = (
-                          <SelectItem value={level}>
-                            {t(MODEL_THINKING_LEVEL_LABEL_KEY[level])}
-                          </SelectItem>
-                        );
-                        return (
-                          <Fragment key={level}>
-                            {level === "DEFAULT" && index > 0 ? <SelectSeparator /> : null}
-                            {level === "DEFAULT" ? (
-                              <Tooltip>
-                                <TooltipTrigger render={item} />
-                                <TooltipContent side="right">
-                                  {t("app.model.thinking_level.default_description")}
-                                </TooltipContent>
-                              </Tooltip>
-                            ) : (
-                              item
-                            )}
-                          </Fragment>
-                        );
-                      },
-                    )}
-                  </SelectGroup>
+                  <LevelOptions
+                    levels={order_model_thinking_levels(model.available_thinking_levels)}
+                    labels={MODEL_THINKING_LEVEL_LABEL_KEY}
+                    default_hint={t("app.model.thinking_level.default_description")}
+                  />
                 </SelectContent>
               </Select>
             }
@@ -349,9 +326,9 @@ export function ModelBasicSettingsDialog(props: ModelBasicSettingsDialogProps): 
             action={
               <Select
                 value={model.request.speed_level}
-                disabled={props.readonly || !supports_model_speed_level(model.protocol)}
+                disabled={props.readonly}
                 onValueChange={(value) => {
-                  if (is_model_speed_level(value))
+                  if (value !== model.request.speed_level && is_model_speed_level(value))
                     void props.onPatch({ request: { speed_level: value } });
                 }}
               >
@@ -359,28 +336,11 @@ export function ModelBasicSettingsDialog(props: ModelBasicSettingsDialogProps): 
                   <SelectValue>{t(SPEED_LABEL_KEYS[model.request.speed_level])}</SelectValue>
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectGroup>
-                    {MODEL_SPEED_LEVELS.map((level) => {
-                      const item = (
-                        <SelectItem value={level}>{t(SPEED_LABEL_KEYS[level])}</SelectItem>
-                      );
-                      return (
-                        <Fragment key={level}>
-                          {level === "DEFAULT" ? <SelectSeparator /> : null}
-                          {level === "DEFAULT" ? (
-                            <Tooltip>
-                              <TooltipTrigger render={item} />
-                              <TooltipContent side="right">
-                                {t("model_page.fields.speed.default_description")}
-                              </TooltipContent>
-                            </Tooltip>
-                          ) : (
-                            item
-                          )}
-                        </Fragment>
-                      );
-                    })}
-                  </SelectGroup>
+                  <LevelOptions
+                    levels={speed_levels}
+                    labels={SPEED_LABEL_KEYS}
+                    default_hint={t("model_page.fields.speed.default_description")}
+                  />
                 </SelectContent>
               </Select>
             }
@@ -428,5 +388,35 @@ export function ModelBasicSettingsDialog(props: ModelBasicSettingsDialogProps): 
         />
       </AppPageDialog>
     </>
+  );
+}
+
+/** 两类等级菜单都在默认项旁说明其含义，只有前面还有其它选项时才显示分隔线。 */
+function LevelOptions<Level extends string>(props: {
+  levels: readonly Level[];
+  labels: Record<Level, LocaleKey>;
+  default_hint: string;
+}): JSX.Element {
+  const { t } = useI18n();
+  return (
+    <SelectGroup>
+      {props.levels.map((level, index) => {
+        const item = (
+          <SelectItem key={level} value={level}>
+            {t(props.labels[level])}
+          </SelectItem>
+        );
+        if (level !== "DEFAULT") return item;
+        return (
+          <Fragment key={level}>
+            {index > 0 && <SelectSeparator />}
+            <Tooltip>
+              <TooltipTrigger render={item} />
+              <TooltipContent side="right">{props.default_hint}</TooltipContent>
+            </Tooltip>
+          </Fragment>
+        );
+      })}
+    </SelectGroup>
   );
 }
