@@ -1,35 +1,11 @@
-import { Type, type Static } from "typebox";
-
-const json_primitive_schema = Type.Union([
-  Type.Null(),
-  Type.Boolean(),
-  Type.Number(),
-  Type.String(),
-]);
-export type JsonValue =
-  | Static<typeof json_primitive_schema>
-  | JsonValue[]
-  | { [key: string]: JsonValue };
+type JsonPrimitive = string | number | boolean | null;
+export type JsonValue = JsonPrimitive | JsonValue[] | { [key: string]: JsonValue };
 
 /** 出站快照只需可序列化，允许不可变数组和记录。 */
 export type JsonSnapshot =
-  | Static<typeof json_primitive_schema>
+  | JsonPrimitive
   | readonly JsonSnapshot[]
   | { readonly [key: string]: JsonSnapshot };
-
-// TypeBox 的递归 Static 在深层退化为 any，保留递归 JSON 类型并复用同一基础值域。
-export const JSON_VALUE_SCHEMA = Type.Unsafe<JsonValue>(
-  Type.Cyclic(
-    {
-      JsonValue: Type.Union([
-        json_primitive_schema,
-        Type.Array(Type.Ref("JsonValue")),
-        Type.Record(Type.String(), Type.Ref("JsonValue")),
-      ]),
-    },
-    "JsonValue",
-  ),
-);
 
 /**
  * JsonRecord 用于边界快照，调用方必须按值复制，不能共享可变领域对象

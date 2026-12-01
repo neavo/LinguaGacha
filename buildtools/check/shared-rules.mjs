@@ -23,6 +23,33 @@ const APPLICATION_LAYERS = new Set(["backend", "frontend", "gui", "native", "cli
 export function create_shared_boundary_rules() {
   return [
     {
+      name: "渲染进程依赖",
+      check(context) {
+        const sources = index_source_module_paths(
+          context.files.filter((file) => !is_test_file(file)),
+        );
+        const seen = new Set();
+        const errors = [];
+        function visit(file) {
+          if (seen.has(file)) return;
+          seen.add(file);
+          for (const entry of context.read_runtime_imports(file)) {
+            if (/^typebox(?:\/|$)/u.test(entry.specifier))
+              errors.push({
+                relative_path: context.relative_path(file),
+                line: entry.line,
+                message: "渲染进程运行依赖不得引入 TypeBox",
+              });
+            const target = sources.get(context.resolve_import(file, entry.specifier));
+            if (target) visit(target);
+          }
+        }
+        for (const file of sources.values())
+          if (context.relative_path(file).startsWith("src/frontend/")) visit(file);
+        return errors;
+      },
+    },
+    {
       name: "基础层依赖",
       /** 在共享声明与实现中检查应用依赖和宿主能力。 */
       check(context) {

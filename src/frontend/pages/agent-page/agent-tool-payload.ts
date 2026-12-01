@@ -1,8 +1,6 @@
 import type { JsonValue } from "@domain/json";
-import {
-  read_javascript_viewer_ranges,
-  type AppViewerRange,
-} from "@frontend/widgets/app-editor/app-editor-code-mirror";
+import { read_javascript_viewer_ranges } from "@frontend/widgets/app-editor/javascript-viewer";
+import type { AppViewerRange } from "@frontend/widgets/app-editor/code-token-tags";
 
 type AgentToolPayload = {
   text: string;

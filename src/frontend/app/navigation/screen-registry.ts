@@ -1,20 +1,61 @@
-import { SkillsPage } from "@frontend/pages/skills-page/page";
-import { ProjectKnowledgeEditor } from "@frontend/pages/project-knowledge-page/page";
-import { createElement } from "react";
+import { createElement, lazy } from "react";
 
-import { FunctionSettingsPage } from "@frontend/pages/function-settings-page/page";
 import { AgentPage } from "@frontend/pages/agent-page/page";
-import { CustomPromptPage } from "@frontend/pages/custom-prompt-page/page";
-import { GameFontPage } from "@frontend/pages/game-font-page/page";
-import { GlossaryPage } from "@frontend/pages/glossary-page/page";
-import { ModelPage } from "@frontend/pages/model-page/page";
-import { ProofreadingPage } from "@frontend/pages/proofreading-page/page";
-import { TextPreservePage } from "@frontend/pages/text-preserve-page/page";
-import { TextReplacementPage } from "@frontend/pages/text-replacement-page/page";
-import { ToolboxPage } from "@frontend/pages/toolbox-page/page";
-import { TranslationTransferPage } from "@frontend/pages/translation-transfer-page/page";
-import { FilesPage } from "@frontend/pages/files-page/page";
 import type { ScreenRegistry } from "@frontend/app/navigation/types";
+
+const SkillsPage = lazy(() =>
+  import("@frontend/pages/skills-page/page").then((page) => ({ default: page.SkillsPage })),
+);
+const ProjectKnowledgeEditor = lazy(() =>
+  import("@frontend/pages/project-knowledge-page/page").then((page) => ({
+    default: page.ProjectKnowledgeEditor,
+  })),
+);
+const FunctionSettingsPage = lazy(() =>
+  import("@frontend/pages/function-settings-page/page").then((page) => ({
+    default: page.FunctionSettingsPage,
+  })),
+);
+const CustomPromptPage = lazy(() =>
+  import("@frontend/pages/custom-prompt-page/page").then((page) => ({
+    default: page.CustomPromptPage,
+  })),
+);
+const GameFontPage = lazy(() =>
+  import("@frontend/pages/game-font-page/page").then((page) => ({ default: page.GameFontPage })),
+);
+const GlossaryPage = lazy(() =>
+  import("@frontend/pages/glossary-page/page").then((page) => ({ default: page.GlossaryPage })),
+);
+const ModelPage = lazy(() =>
+  import("@frontend/pages/model-page/page").then((page) => ({ default: page.ModelPage })),
+);
+const ProofreadingPage = lazy(() =>
+  import("@frontend/pages/proofreading-page/page").then((page) => ({
+    default: page.ProofreadingPage,
+  })),
+);
+const TextPreservePage = lazy(() =>
+  import("@frontend/pages/text-preserve-page/page").then((page) => ({
+    default: page.TextPreservePage,
+  })),
+);
+const TextReplacementPage = lazy(() =>
+  import("@frontend/pages/text-replacement-page/page").then((page) => ({
+    default: page.TextReplacementPage,
+  })),
+);
+const ToolboxPage = lazy(() =>
+  import("@frontend/pages/toolbox-page/page").then((page) => ({ default: page.ToolboxPage })),
+);
+const TranslationTransferPage = lazy(() =>
+  import("@frontend/pages/translation-transfer-page/page").then((page) => ({
+    default: page.TranslationTransferPage,
+  })),
+);
+const FilesPage = lazy(() =>
+  import("@frontend/pages/files-page/page").then((page) => ({ default: page.FilesPage })),
+);
 
 // 将通用替换页面固定为译前替换入口，供路由表直接消费。
 function PreTranslationReplacementScreen(): ReturnType<typeof createElement> {

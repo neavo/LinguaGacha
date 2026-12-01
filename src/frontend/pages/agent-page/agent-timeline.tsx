@@ -34,7 +34,7 @@ import {
 import { Tooltip, TooltipContent, TooltipTrigger } from "@frontend/shadcn/tooltip";
 import { AgentFileTrigger } from "./agent-file-trigger";
 import { resolve_agent_reference_file } from "./use-agent-file-action";
-import { AgentMarkdown } from "./agent-markdown";
+import { AgentMarkdown } from "./lazy-agent-markdown";
 import { AgentMessageAttachments } from "./agent-message-attachments";
 import {
   AGENT_STATUS_LABEL_KEYS,

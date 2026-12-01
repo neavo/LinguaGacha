@@ -1,7 +1,7 @@
 import { api_fetch as global_fetch } from "@frontend/app/desktop/desktop-api";
 import { useProjectFetch } from "@frontend/app/state/use-project-fetch";
 import { push_error_toast, push_toast } from "@frontend/app/feedback/desktop-toast";
-import { TRANSLATION_PROMPT } from "@domain/prompt";
+import { TRANSLATION_PROMPT } from "@domain/translation-prompt";
 import { is_portable_file_name } from "@shared/utils/file-name";
 import { useCallback, useEffect, useMemo, useState } from "react";
 

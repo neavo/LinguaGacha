@@ -1,5 +1,5 @@
 import path from "node:path";
-import lockfile from "proper-lockfile";
+import { with_file_lock } from "../../../native/file-lock";
 import { download_with_aria2, resolve_aria2_executable } from "../../../native/aria2-download";
 import { default_native_fs as fs } from "../../../native/native-fs";
 import type { InferenceConfiguration } from "./runtime";
@@ -28,11 +28,7 @@ export async function prepare_model_files(
   const aria2_executable = resolve_aria2_executable(configuration.binDirectory);
   await fs.make_dir_async(cache);
   console.log("模型准备：等待准备锁");
-  const release = await lockfile.lock(path.join(cache, "prepare"), {
-    realpath: false,
-    retries: LOCK_RETRY,
-  });
-  try {
+  return with_file_lock(path.join(cache, "prepare"), LOCK_RETRY, async () => {
     for (const model of missing) {
       if (model_exists(directory, model)) continue;
       console.log(`模型准备：下载 ${model.file}`);
@@ -47,9 +43,7 @@ export async function prepare_model_files(
           (stream === "stdout" ? process.stdout : process.stderr).write(chunk),
       });
     }
-  } finally {
-    await release();
-  }
+  });
 }
 
 /** 目标文件只由校验成功的临时文件原子发布，存在即可沿用。 */

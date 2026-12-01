@@ -1,5 +1,5 @@
+import { check_schema } from "../domain/check-schema";
 import { Type, type Static } from "typebox";
-import { Check } from "typebox/value";
 import { is_portable_relative_path } from "./utils/file-name";
 import { GENERIC_ITEM_SCHEMA } from "./generic-package";
 import { IMAGE_FONT_SIZE_SCHEMA } from "./image-font-size";
@@ -106,7 +106,7 @@ const IMAGE_FONT_SIZES_SCHEMA = Type.Array(
 
 /** 同一批字号修改必须指向现有区域，每个区域只有一个值。 */
 export function read_image_font_sizes(book: ImageBook, value: unknown): Map<string, number | null> {
-  if (!Check(IMAGE_FONT_SIZES_SCHEMA, value)) throw new Error("Invalid image font sizes");
+  if (!check_schema(IMAGE_FONT_SIZES_SCHEMA, value)) throw new Error("Invalid image font sizes");
   const regions = new Set(
     book.pages.flatMap((page) => page.regions.map(({ regionId }) => page.pageId + "/" + regionId)),
   );
@@ -138,13 +138,13 @@ const IMAGE_PAGE_MAX_PIXELS = 100_000_000; // 限制单页解码与掩码内存�
 
 /** 读取图片包条目并拒绝领域外字段。 */
 export function read_image_records(value: unknown): ImageRecord[] {
-  if (!Check(IMAGE_RECORDS_SCHEMA, value)) throw new Error("Invalid image records");
+  if (!check_schema(IMAGE_RECORDS_SCHEMA, value)) throw new Error("Invalid image records");
   return value;
 }
 
 /** 每个区域恰好有一条原文。写字框和消字补丁都以旋正后的原图为准。 */
 export function read_image_book(value: unknown, records: readonly ImageRecord[]): ImageBook {
-  if (!Check(IMAGE_BOOK_SCHEMA, value)) throw new Error("Invalid image state");
+  if (!check_schema(IMAGE_BOOK_SCHEMA, value)) throw new Error("Invalid image state");
   const pageIds = new Set<string>();
   const relativePaths = new Set<string>();
   const regions = new Set<string>(); // 与原文记录对齐时逐个移除，剩余区域缺少原文。
@@ -234,7 +234,7 @@ export function read_image_writeback(
   records: readonly ImageRecord[],
 ): ImageWritebackItem[] {
   if (
-    !Check(IMAGE_WRITEBACK_SCHEMA, value) ||
+    !check_schema(IMAGE_WRITEBACK_SCHEMA, value) ||
     value.length !== records.length ||
     value.some(
       (item, index) =>

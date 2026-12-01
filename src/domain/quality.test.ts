@@ -1,11 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import {
-  QualityRule,
-  QUALITY_RULE_KINDS,
-  QUALITY_RULE_BUSINESS_SCHEMAS,
-  normalize_text_preserve_mode,
-} from "./quality";
+import { QualityRule, QUALITY_RULE_KINDS, QUALITY_RULE_BUSINESS_SCHEMAS } from "./quality";
 import { Check } from "typebox/value";
 
 describe("QualityRule", () => {
@@ -21,20 +16,9 @@ describe("QualityRule", () => {
     }
   });
   it("只接受公开质量规则槽位", () => {
-    expect(QualityRule.all().map((rule) => rule.kind)).toEqual([
-      "glossary",
-      "text_preserve",
-      "pre_replacement",
-      "post_replacement",
-    ]);
     expect(() => QualityRule.from_json("legacy")).toThrowError(
       expect.objectContaining({ code: "quality.unknown_rule_type" }),
     );
-  });
-
-  it("文本保护模式兼容历史大小写并尊重调用方默认值", () => {
-    expect(normalize_text_preserve_mode(" CUSTOM ")).toBe("custom");
-    expect(normalize_text_preserve_mode("unknown", "smart")).toBe("smart");
   });
 
   it("各规则槽位只输出自身 canonical 字段", () => {

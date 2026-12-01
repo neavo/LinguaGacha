@@ -1,7 +1,7 @@
-import { execa } from "execa";
+import { run_command } from "../process-exec.mjs";
 import { mkdir, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { Arch } from "builder-util";
+import { Arch } from "electron-builder";
 import { deploy_uv } from "./uv.mjs";
 import { deploy_aria2 } from "./aria2.mjs";
 
@@ -78,7 +78,7 @@ async function build_native_tool({ root, name, platform, arch, binary }) {
   await mkdir(path.dirname(binary), { recursive: true });
   try {
     // 测试固定使用宿主平台与架构，交叉构建只影响最终可执行文件。
-    await execa("go", ["test", "./..."], {
+    await run_command("go", ["test", "./..."], {
       cwd,
       env: {
         ...process.env,
@@ -88,7 +88,7 @@ async function build_native_tool({ root, name, platform, arch, binary }) {
       },
       stdio: "inherit",
     });
-    await execa(
+    await run_command(
       "go",
       [
         "build",

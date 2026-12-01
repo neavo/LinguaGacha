@@ -1,10 +1,9 @@
-import {
-  is_item_status,
-  type Item,
-  type ItemStatus,
-  type ProjectItemPublicRecord,
-  type PROJECT_ITEM_MANUAL_UPDATE_SCHEMA,
-  normalize_item_status,
+import { is_item_status, normalize_item_status } from "../../domain/item-kinds";
+import type {
+  Item,
+  ItemStatus,
+  ProjectItemPublicRecord,
+  PROJECT_ITEM_MANUAL_UPDATE_SCHEMA,
 } from "../../domain/item";
 import type { Static } from "typebox";
 import { is_json_record } from "../../domain/json";

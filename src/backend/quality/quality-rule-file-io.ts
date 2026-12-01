@@ -1,5 +1,4 @@
-import { readSheet } from "read-excel-file/node";
-import writeExcelFile, { type Cell, type SheetData } from "write-excel-file/node";
+import type { Cell, SheetData } from "write-excel-file/node";
 
 import { is_json_record, type JsonRecord } from "../../domain/json";
 import { NativeFs, default_native_fs } from "../../native/native-fs";
@@ -50,6 +49,7 @@ export async function export_quality_rule_entries_to_files(
       RULE_COLUMNS.map((key) => create_rule_cell(entry[key] as string | boolean)),
     ),
   ];
+  const { default: writeExcelFile } = await import("write-excel-file/node");
   const xlsx_bytes = await writeExcelFile(
     xlsx_rows,
     {
@@ -109,6 +109,7 @@ async function load_quality_rule_entries_from_xlsx(
   file_path: string,
   native_fs: NativeFs,
 ): Promise<QualityRuleFileEntry[]> {
+  const { readSheet } = await import("read-excel-file/node");
   const rows = await readSheet(native_fs.read_file(file_path));
   const result: QualityRuleFileEntry[] = [];
   for (const row of rows) {

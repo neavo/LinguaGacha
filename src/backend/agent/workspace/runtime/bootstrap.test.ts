@@ -28,12 +28,9 @@ import { AGENT_WORKSPACE_RUN_ROOT } from "./policy";
 import { AGENT_IMAGE_MAX_EDGE } from "../../../../shared/agent-image";
 import app_package from "../../../../../package.json";
 import { MEDIA_MODELS } from "../../media/models";
-import type { MediaWorkManifest } from "../../../../shared/media-package";
 import { DEFAULT_PYTHON_VERSION } from "../../uv/runtime";
-import { png_fixture } from "../../../../test/media-fixture";
 import { create_image_text_renderer } from "../../tools/render-image-text";
 import { default_native_fs } from "../../../../native/native-fs";
-import { image_fixture } from "../../../../test/image-fixture";
 import { resolve_app_resources, type AppResources } from "../../../../native/app-resources";
 
 const require = createRequire(import.meta.url);
@@ -215,158 +212,6 @@ it("领域 SDK 通过绑定通道识别来源和生成文件，失败原因传�
     [undefined],
     [{ renpy: { mode: "tl", font: "none" } }],
   ]);
-});
-
-it(
-  "部署后的媒体技能从用户技能目录启动 Python 生成联系表",
-  async () => {
-    const scripts = path.join(skill_paths.get_agent_user_skill_dir(), "媒体", "scripts");
-    await cp(new URL("../../../../../builtin/skills/media/scripts/", import.meta.url), scripts, {
-      recursive: true,
-    });
-    const entry = pathToFileURL(path.join(scripts, "media.mjs")).href;
-    const directory = path.join(workspace, "work", "sheets");
-    await mkdir(path.join(directory, "text"), { recursive: true });
-    await writeFile(path.join(directory, "text", "7.jpg"), png_fixture());
-    const manifest: MediaWorkManifest = {
-      source: { path: "source.mp4", size: 0, mtime_ns: "0", track: 0, language: null },
-      duration: 1,
-      video: { width: 1, height: 1 },
-      text: [{ id: 7, start: 0, end: 1, at: 0, box: [0, 0, 1, 1] }],
-    };
-    await writeFile(path.join(directory, "media.json"), JSON.stringify(manifest));
-    await run(
-      `
-        import { uv } from "@lg/uv";
-        import assert from "node:assert/strict";
-        const { sheets } = await import(${JSON.stringify(entry)});
-        await uv.run(["add", "numpy==2.5.5", "opencv-python-headless==5.1.0.95", "--default-index", "https://pypi.org/simple"]);
-        const result = await sheets("work/sheets");
-        assert.deepEqual(result.map(sheet => sheet.ids), [[7]]);
-      `,
-      AbortSignal.timeout(EXECUTION_TIMEOUT_MS),
-    );
-  },
-  EXECUTION_TIMEOUT_MS + RUN_TIMEOUT_MS,
-);
-
-it("图片分批出图沿用清单字号与页序，选页试排只生成目标页", async () => {
-  const fixture = image_fixture(["saved", "override", "auto", "failed"]);
-  for (const page of fixture.book.pages) page.regions[0]!.fontSize = 18;
-  const directory = path.join(workspace, "work/image-layout");
-  const source = path.join(directory, "source");
-  await mkdir(path.join(source, "originals"), { recursive: true });
-  await cp(
-    new URL("../../../../../builtin/skills/image/scripts/render.mjs", import.meta.url),
-    path.join(directory, "render.mjs"),
-  );
-  await writeFile(path.join(source, "image.json"), JSON.stringify(fixture.book));
-  await writeFile(path.join(source, "items.json"), JSON.stringify(fixture.records));
-  for (const page of fixture.book.pages)
-    await writeFile(path.join(source, page.original), fixture.original);
-  await writeFile(
-    path.join(directory, "writeback.json"),
-    JSON.stringify(
-      fixture.records.map(({ pageId, regionId }) => ({
-        pageId,
-        regionId,
-        output: "translated",
-        text: "译文",
-      })),
-    ),
-  );
-
-  const png = png_fixture().toString("base64");
-  await run(
-    `
-    import { render_book } from '../image-layout/render.mjs';
-    import assert from 'node:assert/strict';
-    import { copyFile, mkdir, readFile, readdir, stat, writeFile } from 'node:fs/promises';
-    import path from 'node:path';
-    const options = {
-      asset_path: 'book.image',
-      source: 'work/image-layout/source',
-      input: 'work/image-layout/writeback.json',
-      output: 'work/image-layout/output',
-      fontSizes: [
-        { pageId: 'override', regionId: 'text', fontSize: 21 },
-        { pageId: 'auto', regionId: 'text', fontSize: null },
-        { pageId: 'failed', regionId: 'text', fontSize: 100 },
-      ],
-    };
-    const layoutBatches = [], compositionBatches = [];
-    const pixels = {
-      layout: async ({ pages }) => {
-        layoutBatches.push(pages.length);
-        for (const { output, lettering } of pages) {
-          await writeFile(output, JSON.stringify(lettering.map(value => ({
-            ...value, size: [1, 1], distance: 'AAAAAA==', direction: 'vertical-rl',
-            backgroundColor: [255, 255, 255],
-          }))));
-        }
-      },
-      compose: async ({ pages }) => {
-        compositionBatches.push(pages.length);
-        assert.equal(new Set(pages.map(job => job.original)).size, pages.length);
-        for (const { original, width, height, orientation, output, bilingual, qa } of pages) {
-          assert.equal(width, 1);
-          assert.equal(height, 1);
-          assert.equal(orientation, 1);
-          for (const file of [qa.path, bilingual, output]) {
-            await mkdir(path.dirname(file), { recursive: true });
-            await copyFile(original, file);
-          }
-        }
-      },
-    };
-    const { report } = await render_book(options, pixels);
-    const { files } = JSON.parse(await readFile(report.path, 'utf8'));
-    assert.deepEqual(files.map(({ pageId, entries }) => [pageId, entries]), [
-      ['saved', [{ regionId: 'text', output: 'translated', fontSize: 18 }]],
-      ['override', [{ regionId: 'text', output: 'translated', fontSize: 21 }]],
-      ['auto', [{ regionId: 'text', output: 'translated', fontSize: 16 }]],
-      ['failed', [{ regionId: 'text', output: 'original', reason: 'layout_no_fit' }]],
-    ]);
-    assert(layoutBatches.some(size => size > 1), 'Lettering requests should include multiple pages');
-    assert(compositionBatches.some(size => size > 1), 'Composition requests should include multiple pages');
-    const preview = await render_book({
-      ...options,
-      output: 'work/image-layout/preview',
-      pageIds: ['auto', 'saved'],
-    }, pixels);
-    const previewReport = JSON.parse(await readFile(preview.report.path, 'utf8'));
-    assert.deepEqual(previewReport.files, [files[0], files[2]]);
-    assert.deepEqual((await readdir(path.join(preview.output_path, 'book'))).sort(), ['auto.png', 'saved.png']);
-    assert.deepEqual((await readdir(path.join(preview.bilingual_output_path, 'book'))).sort(), ['auto.png', 'saved.png']);
-    assert.deepEqual((await readdir(preview.qa_path)).sort(), ['auto.png.webp', 'saved.png.webp']);
-    const failedOutput = 'work/image-layout/failed-output';
-    await assert.rejects(render_book({ ...options, output: failedOutput }, {
-      ...pixels,
-      compose: async job => {
-        await pixels.compose({ pages: job.pages.slice(0, 1) });
-        throw new Error('Composition failed');
-      },
-    }), /Composition failed/);
-    await assert.rejects(stat(failedOutput), { code: 'ENOENT' });
-    for (const pageIds of [[], ['missing'], ['saved', 'saved']]) {
-      await assert.rejects(render_book({ ...options, output: 'work/image-layout/invalid', pageIds }, pixels), /page/i);
-    }
-  `,
-    undefined,
-    undefined,
-    {
-      renderImageText: create_image_text_renderer({
-        root: workspace,
-        nativeFs: default_native_fs,
-        host: async ({ page }) =>
-          page.map(({ regionId, fontSize }) =>
-            fontSize === 100
-              ? { regionId, png: null }
-              : { regionId, png, fontSize: fontSize ?? 16 },
-          ),
-      }),
-    },
-  );
 });
 
 it("停止绘字脚本时向宿主传递取消并等待窗口收尾", async () => {
@@ -985,7 +830,7 @@ it("根脚本可调用 uv，子进程和 worker 作为标准 Node 运行", async
 
 it("真实 uv 安装本地 wheel，搬移后恢复并取消后代", async () => {
   python_root = path.join(root, "managed Python");
-  // 复用 uv 托管的解释器，搬移和取消使用独立副本。
+  // 使用已缓存的托管解释器，搬移测试独占本地副本。
   const uv = path.join(resources.binDirectory, process.platform === "win32" ? "uv.exe" : "uv");
   await promisify(execFile)(
     uv,

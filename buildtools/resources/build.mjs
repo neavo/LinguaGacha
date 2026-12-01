@@ -1,4 +1,4 @@
-import { execa } from "execa";
+import { run_command } from "../process-exec.mjs";
 import { mkdir, readFile, rm } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -7,7 +7,6 @@ import lockfile from "proper-lockfile";
 import { build_agent_runtime } from "./agent-runtime.mjs";
 import { deploy_backend_parsers } from "./backend-parsers.mjs";
 import { build_agent_node_seed, deploy_agent_npm_cli } from "./agent-node.mjs";
-import { remove_license_files } from "./license-files.mjs";
 import { prepare_development_resources, read_development_inputs } from "./development-cache.mjs";
 
 const PROJECT_ROOT = fileURLToPath(new URL("../..", import.meta.url));
@@ -27,16 +26,12 @@ export async function build_resources({ root = PROJECT_ROOT, development = false
   const lock = JSON.parse(await readFile(path.join(root, "package-lock.json"), "utf8"));
   const npm = path.join(root, "node_modules/npm/bin/npm-cli.js");
   // 使用项目锁定的 npm，避免宿主版本改变依赖解析。
-  const runNpm = async (cwd, args) =>
-    (
-      await execa(process.execPath, [npm, ...args], {
-        cwd,
-        env: { ...process.env, NODE_OPTIONS: "" },
-        windowsHide: true,
-        stdio: "pipe",
-        maxBuffer: 16 * 1024 * 1024,
-      })
-    ).stdout;
+  const runNpm = (cwd, args) =>
+    run_command(process.execPath, [npm, ...args], {
+      cwd,
+      env: { ...process.env, NODE_OPTIONS: "" },
+      maxBuffer: 16 * 1024 * 1024,
+    });
   await mkdir(path.dirname(output), { recursive: true });
   // 锁位于输出目录旁，清理资源时仍保护唯一写入口。
   const release = await lockfile.lock(output, { realpath: false });
@@ -67,7 +62,6 @@ export async function build_resources({ root = PROJECT_ROOT, development = false
           platform: process.platform,
           arch: process.arch,
         });
-      await remove_license_files(output);
     };
     if (development)
       await prepare_development_resources({

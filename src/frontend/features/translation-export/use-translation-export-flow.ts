@@ -8,7 +8,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 
 import { format_agent_reference } from "@shared/agent-reference";
 import type { ProofreadingWarningCountResponse } from "@shared/proofreading/proofreading-types";
-import { requires_agent_generation } from "@shared/translation-generation";
+import { requires_agent_generation } from "@domain/item-kinds";
 import { format_agent_input_steps } from "@frontend/app/navigation/agent-input-steps";
 import { useProjectFetch } from "@frontend/app/state/use-project-fetch";
 import { DesktopApiError } from "@frontend/app/desktop/desktop-api";

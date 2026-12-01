@@ -8,7 +8,7 @@ import { MediaViewport } from "@frontend/features/media-preview/media-viewport";
 import { useI18n } from "@frontend/app/locale/locale-context";
 import { AgentFileContext } from "./agent-file-context";
 import { useLayoutEffect, useRef, useEffect, useState, useContext, type JSX } from "react";
-import { AgentMarkdown } from "./agent-markdown";
+import { AgentMarkdown } from "./lazy-agent-markdown";
 import { format_agent_json_preview } from "./agent-json-preview";
 import type { OpenAgentPreview } from "./use-agent-previews";
 

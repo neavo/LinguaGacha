@@ -126,6 +126,7 @@ describe("AgentTimeline", () => {
         </AgentChatStoreContext.Provider>,
       );
     });
+    await act(() => vi.dynamicImportSettled());
     return container;
   }
 

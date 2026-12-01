@@ -1,12 +1,18 @@
-import type { JSX } from "react";
+import { lazy, Suspense, type JSX } from "react";
 import type { LogDetail } from "@frontend/app/desktop/desktop-api";
 import { useI18n } from "@frontend/app/locale/locale-context";
 import { Card } from "@frontend/shadcn/card";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@frontend/shadcn/tooltip";
 import { Badge } from "@frontend/shadcn/badge";
-import { AppEditor } from "@frontend/widgets/app-editor/app-editor";
+import { AppContentState } from "@frontend/widgets/app-content-state";
 import { format_log_content_text, format_log_error_text } from "@shared/log";
 import "@frontend/pages/log-window-page/log-detail-view.css";
+
+const AppEditor = lazy(() =>
+  import("@frontend/widgets/app-editor/app-editor").then(({ AppEditor }) => ({
+    default: AppEditor,
+  })),
+);
 
 /** 详情视图只接收已由 desktop-api 收窄的完整日志。 */
 type LogDetailViewProps = {
@@ -34,13 +40,15 @@ export function LogDetailView(props: LogDetailViewProps): JSX.Element {
   if (typeof content === "string" || content.kind === "agent" || content.kind === "text") {
     return (
       <div className="log-detail-view">
-        <AppEditor
-          variant="viewer"
-          syntax={typeof content === "string" || content.kind === "text" ? "plain" : "json"}
-          class_name="log-detail-view__editor"
-          value={format_log_content_text(content)}
-          aria_label={t("log_window_page.detail.title")}
-        />
+        <Suspense fallback={<AppContentState status="loading" />}>
+          <AppEditor
+            variant="viewer"
+            syntax={typeof content === "string" || content.kind === "text" ? "plain" : "json"}
+            class_name="log-detail-view__editor"
+            value={format_log_content_text(content)}
+            aria_label={t("log_window_page.detail.title")}
+          />
+        </Suspense>
         {error_view}
       </div>
     );

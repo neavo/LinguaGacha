@@ -1,7 +1,20 @@
+import { check_schema } from "./check-schema";
 import { Type, type Static } from "typebox";
-import { Check, Errors } from "typebox/value";
+import { Errors } from "typebox/value";
 import { is_json_record, read_json_record, read_json_boolean, type JsonRecord } from "./json";
 import { AppError } from "../shared/error/app-error";
+
+import {
+  QUALITY_RULE_MODEL,
+  QUALITY_RULE_KINDS,
+  is_quality_rule_kind,
+  normalize_text_preserve_mode,
+  type QualityRuleKind,
+  type QualityRuleDatabaseType,
+  type QualityRulePresetDirectory,
+  type TextPreserveMode,
+} from "./quality-kind";
+export * from "./quality-kind";
 
 const glossary_fields = {
   src: Type.String({ pattern: "\\S" }), // 在条目原文中匹配的术语，至少含一个非空白字符。
@@ -79,99 +92,7 @@ const QUALITY_RULE_DEFAULT_FIELDS = {
   >;
 };
 
-export const TEXT_PRESERVE_MODES = ["off", "smart", "custom"] as const; // 文本保护模式是公开 meta、页面状态和规则执行共同使用的稳定值域
-
-// 质量规则类型是公开质量切片的 key，不能暴露数据库旧物理命名
-export const QUALITY_RULE_KINDS = [
-  "glossary",
-  "text_preserve",
-  "pre_replacement",
-  "post_replacement",
-] as const;
-
-export type TextPreserveMode = (typeof TEXT_PRESERVE_MODES)[number];
-export type QualityRuleKind = (typeof QUALITY_RULE_KINDS)[number];
-
 export type QualityRuleEntry = QualityRuleEntryByKind[QualityRuleKind];
-
-export type QualityRuleDatabaseType =
-  | "glossary"
-  | "text_preserve"
-  | "pre_translation_replacement"
-  | "post_translation_replacement";
-
-export type QualityRulePresetDirectory =
-  | "glossary"
-  | "text_preserve"
-  | "pre_translation_replacement"
-  | "post_translation_replacement";
-
-type QualityRuleModel = {
-  database_type: QualityRuleDatabaseType; // rules 表物理类型
-  preset_directory: QualityRulePresetDirectory; // 预设目录名
-  enabled_meta_key: string | null; // 启用开关 meta key
-  mode_meta_key: "text_preserve_mode" | null; // 文本保护模式 meta key
-  revision_meta_key: string; // revision meta key
-  default_preset_setting_key:
-    | "glossary_default_preset"
-    | "text_preserve_default_preset"
-    | "pre_translation_replacement_default_preset"
-    | "post_translation_replacement_default_preset"; // 默认预设 setting key
-  preset_extension: ".json"; // 质量规则预设扩展名
-  default_enabled: boolean; // 缺失启用 meta 时使用的领域默认值
-  default_mode: TextPreserveMode; // 默认文本保护模式
-};
-
-const QUALITY_RULE_MODEL = {
-  glossary: {
-    database_type: "glossary",
-    preset_directory: "glossary",
-    enabled_meta_key: "glossary_enable",
-    mode_meta_key: null,
-    revision_meta_key: "quality_rule_revision.glossary",
-    default_preset_setting_key: "glossary_default_preset",
-    preset_extension: ".json",
-    default_enabled: true,
-    default_mode: "off",
-  },
-  text_preserve: {
-    database_type: "text_preserve",
-    preset_directory: "text_preserve",
-    enabled_meta_key: null,
-    mode_meta_key: "text_preserve_mode",
-    revision_meta_key: "quality_rule_revision.text_preserve",
-    default_preset_setting_key: "text_preserve_default_preset",
-    preset_extension: ".json",
-    default_enabled: false,
-    default_mode: "smart",
-  },
-  pre_replacement: {
-    database_type: "pre_translation_replacement",
-    preset_directory: "pre_translation_replacement",
-    enabled_meta_key: "pre_translation_replacement_enable",
-    mode_meta_key: null,
-    revision_meta_key: "quality_rule_revision.pre_replacement",
-    default_preset_setting_key: "pre_translation_replacement_default_preset",
-    preset_extension: ".json",
-    default_enabled: false,
-    default_mode: "off",
-  },
-  post_replacement: {
-    database_type: "post_translation_replacement",
-    preset_directory: "post_translation_replacement",
-    enabled_meta_key: "post_translation_replacement_enable",
-    mode_meta_key: null,
-    revision_meta_key: "quality_rule_revision.post_replacement",
-    default_preset_setting_key: "post_translation_replacement_default_preset",
-    preset_extension: ".json",
-    default_enabled: false,
-    default_mode: "off",
-  },
-} as const satisfies Record<QualityRuleKind, QualityRuleModel>;
-
-const TEXT_PRESERVE_MODE_SET = new Set<TextPreserveMode>(TEXT_PRESERVE_MODES);
-const QUALITY_RULE_KIND_SET = new Set<QualityRuleKind>(QUALITY_RULE_KINDS);
-
 /**
  * QualityRule 是质量规则槽位实体，统一计算数据库类型、预设目录和 meta key。
  */
@@ -247,7 +168,7 @@ export class QualityRule<K extends QualityRuleKind = QualityRuleKind> {
   /**
    * 默认预设设置键由规则槽位唯一决定
    */
-  public get default_preset_setting_key(): QualityRuleModel["default_preset_setting_key"] {
+  public get default_preset_setting_key(): (typeof QUALITY_RULE_MODEL)[K]["default_preset_setting_key"] {
     return QUALITY_RULE_MODEL[this.kind].default_preset_setting_key;
   }
 
@@ -286,7 +207,7 @@ export class QualityRule<K extends QualityRuleKind = QualityRuleKind> {
     }
     // 预设可省略项目身份，空身份沿用创建边界分配身份的语义。
     if (normalized["entry_id"] === "") delete normalized["entry_id"];
-    if (!Check(schema, normalized)) {
+    if (!check_schema(schema, normalized)) {
       const error = Errors(schema, normalized)[0]!;
       const field =
         error.keyword === "required"
@@ -359,29 +280,6 @@ export class QualityRule<K extends QualityRuleKind = QualityRuleKind> {
   }
 }
 
-// 文本保护模式来自 meta 和页面状态，进入规则执行前先收窄
-export function is_text_preserve_mode(value: unknown): value is TextPreserveMode {
-  return TEXT_PRESERVE_MODE_SET.has(value as TextPreserveMode);
-}
-
-// 旧配置可能保存大写模式名，归一化后再决定是否启用保护
-export function normalize_text_preserve_mode(
-  value: unknown,
-  fallback: TextPreserveMode = "off",
-): TextPreserveMode {
-  const normalized_value = read_json_record(value)["value"] ?? value;
-  const normalized = String(normalized_value ?? "")
-    .trim()
-    .toLowerCase();
-  return is_text_preserve_mode(normalized) ? normalized : fallback;
-}
-
-/** 校验公开规则类型，供边界输入收窄。 */
-export function is_quality_rule_kind(value: unknown): value is QualityRuleKind {
-  return QUALITY_RULE_KIND_SET.has(value as QualityRuleKind);
-}
-
-/** 必填对象形状错误时中止解析。 */
 function require_record(value: unknown, message: string): JsonRecord {
   if (!is_json_record(value)) {
     throw new TypeError(message);

@@ -1,7 +1,7 @@
 import { push_error_toast, push_toast } from "@frontend/app/feedback/desktop-toast";
 import { DesktopApiError } from "@frontend/app/desktop/desktop-api";
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
-import { QualityRule } from "@domain/quality";
+import { QUALITY_RULE_MODEL } from "@domain/quality-kind";
 import type { QualityRulePresets } from "@shared/quality/quality-rule-api";
 import { is_portable_file_name } from "@shared/utils/file-name";
 import type { QualityRuleKind, QualityRuleEntryByKind } from "@domain/quality";
@@ -48,9 +48,7 @@ export function useQualityRulePresets<K extends QualityRuleKind>(
       decorate_preset_items(
         preset_snapshot.builtin_presets,
         preset_snapshot.user_presets,
-        String(
-          settings_snapshot[QualityRule.from_json(rule_type).default_preset_setting_key] ?? "",
-        ),
+        String(settings_snapshot[QUALITY_RULE_MODEL[rule_type].default_preset_setting_key] ?? ""),
       ),
     [preset_snapshot, rule_type, settings_snapshot],
   );
@@ -182,7 +180,7 @@ export function useQualityRulePresets<K extends QualityRuleKind>(
     try {
       apply_settings_snapshot(
         await update_quality_rule_default_preset(
-          QualityRule.from_json(rule_type).default_preset_setting_key,
+          QUALITY_RULE_MODEL[rule_type].default_preset_setting_key,
           virtual_id,
         ),
       );

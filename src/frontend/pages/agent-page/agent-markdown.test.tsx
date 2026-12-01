@@ -218,20 +218,19 @@ describe("AgentMarkdown", () => {
     }
   });
 
-  it("代码使用官方高亮并提供复制和下载入口", async () => {
+  it("代码使用 Shiki 高亮并提供复制和下载入口", async () => {
     const write_text = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
     const source = 'const heroine = "Lingua";';
     const view = await render_markdown("```js\n" + source + "\n```", false);
-    await act(async () => {
-      await vi.waitFor(() => {
-        // 纯文本占位也含源码；颜色差异证明官方高亮插件实际参与了渲染。
-        const colors = new Set(
-          [...view.querySelectorAll<HTMLElement>("pre code span")]
-            .map((span) => span.style.getPropertyValue("--sdm-c"))
-            .filter((color) => color && color !== "inherit"),
-        );
-        expect(colors.size).toBeGreaterThan(1);
-      });
+    await act(() => vi.dynamicImportSettled());
+    await vi.waitFor(() => {
+      // 纯文本占位也含源码；颜色差异证明 Shiki 高亮插件实际参与了渲染。
+      const colors = new Set(
+        [...view.querySelectorAll<HTMLElement>("pre code span")]
+          .map((span) => span.style.getPropertyValue("--sdm-c"))
+          .filter((color) => color && color !== "inherit"),
+      );
+      expect(colors.size).toBeGreaterThan(1);
     });
     expect(view.querySelector('[title="agent_page.markdown.copy_code"]')).not.toBeNull();
     expect(view.querySelector('[title="agent_page.markdown.download_code"]')).not.toBeNull();

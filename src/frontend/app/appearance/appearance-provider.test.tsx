@@ -152,6 +152,14 @@ describe("AppearanceProvider", () => {
     });
     expect(snapshots.at(-1)?.theme_preference).toBe("dark");
     expect(window.localStorage.getItem("lg-theme-mode")).toBe("dark");
+    await act(async () =>
+      window.dispatchEvent(
+        new StorageEvent("storage", { key: "lg-theme-mode", newValue: "light" }),
+      ),
+    );
+    expect(document.documentElement.classList.contains("light")).toBe(true);
+    expect(document.documentElement.style.colorScheme).toBe("light");
+    expect(set_title_bar_theme).toHaveBeenLastCalledWith("light");
   });
 
   it("同步字体存储事件和解析后的窗口主题", async () => {
@@ -199,12 +207,15 @@ describe("AppearanceProvider", () => {
       ["largest", "largest"],
       ["invalid", "normal"],
       ["larger", "larger"],
-      [null, "normal"],
     ] as const) {
       await act(async () => {
         window.dispatchEvent(new StorageEvent("storage", { key: "lg-font-size", newValue: value }));
       });
       expect(document.documentElement.dataset.lgFontSize).toBe(expected);
     }
+    window.localStorage.clear();
+    await act(async () => window.dispatchEvent(new StorageEvent("storage", { key: null })));
+    expect(document.documentElement.dataset.lgFontSize).toBe("normal");
+    expect(window.localStorage.getItem("lg-font-size")).toBeNull();
   });
 });
