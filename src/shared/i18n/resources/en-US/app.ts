@@ -40,6 +40,8 @@ export const en_us_app = {
     },
   },
   action: {
+    quit: "Quit",
+    minimize: "Minimize",
     next: "Next",
     move_to_top: "Move to top",
     move_to_bottom: "Move to bottom",

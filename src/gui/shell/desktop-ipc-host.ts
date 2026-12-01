@@ -1,3 +1,4 @@
+import type { DesktopTrayHost } from "./desktop-tray-host";
 import { app, BrowserWindow, dialog, ipcMain, shell } from "electron";
 import { stat } from "node:fs/promises";
 import { GAME_FONT_INPUT_EXTENSIONS } from "../../shared/game-font";
@@ -9,6 +10,8 @@ import {
   IPC_CHANNEL_OPEN_LOG_WINDOW,
   IPC_CHANNEL_PICK_PATH,
   IPC_CHANNEL_QUIT_APP,
+  IPC_CHANNEL_MINIMIZE_TO_TRAY,
+  IPC_CHANNEL_APP_LOCALE,
   IPC_CHANNEL_REQUEST_USER_ATTENTION,
   IPC_CHANNEL_RENDERER_DIAGNOSTICS,
   IPC_CHANNEL_TITLE_BAR_THEME,
@@ -18,6 +21,7 @@ import {
   IPC_CHANNEL_UPDATE_LAUNCH_BERSERKER,
 } from "../gui-ipc-contract";
 import {
+  type DesktopAttentionNotification,
   type DesktopPathPickIpcRequest,
   type DesktopPathPickResult,
   type DesktopRendererDiagnosticsPayload,
@@ -31,13 +35,13 @@ import {
 } from "../bridge/bridge-types";
 import { type LogWindowHost } from "./log-window-host";
 import { sync_title_bar_overlay } from "./desktop-window-host";
-import { resolve_app_locale } from "../../domain/app-language";
+import { LOCALES, resolve_app_locale, type Locale } from "../../domain/app-language";
 import { create_text_resolver, type TextResolver } from "../../shared/i18n";
 
 export type DesktopIpcHandlerOptions = {
+  trayHost: Pick<DesktopTrayHost, "hide" | "isHidden" | "notify" | "setLocale"> | null;
   getMainWindow: () => BrowserWindow | null;
   getLogWindowHost: () => LogWindowHost | null;
-  markRendererConfirmedAppQuit: () => void;
   recordRendererDiagnostics: (
     sender: Electron.WebContents,
     payload: DesktopRendererDiagnosticsPayload,
@@ -70,16 +74,30 @@ export function register_desktop_ipc_handlers(options: DesktopIpcHandlerOptions)
     },
   );
 
-  // 业务提醒由 main 按发送窗口焦点决定是否闪烁任务栏，renderer 据结果决定是否播放提示音
-  ipcMain.handle(IPC_CHANNEL_REQUEST_USER_ATTENTION, (event) => {
-    return request_user_attention(BrowserWindow.fromWebContents(event.sender));
+  ipcMain.on(IPC_CHANNEL_APP_LOCALE, (_event, locale: Locale) => {
+    if (LOCALES.includes(locale)) options.trayHost?.setLocale(locale);
   });
+  ipcMain.handle(IPC_CHANNEL_MINIMIZE_TO_TRAY, (event) => {
+    const win = options.getMainWindow();
+    if (win && !win.isDestroyed() && win.webContents === event.sender) options.trayHost?.hide(win);
+  });
+  ipcMain.handle(
+    IPC_CHANNEL_REQUEST_USER_ATTENTION,
+    (event, notification?: DesktopAttentionNotification) => {
+      const win = BrowserWindow.fromWebContents(event.sender);
+      if (!win || win.isDestroyed()) return false;
+      if (options.trayHost?.isHidden(win)) {
+        options.trayHost.notify(notification);
+      } else {
+        if (win.isFocused()) return false;
+        win.flashFrame(true);
+      }
+      return true;
+    },
+  );
 
-  // renderer 已完成自己的关闭确认后，主窗口 close 事件不再二次拦截
-  ipcMain.handle(IPC_CHANNEL_QUIT_APP, async () => {
-    options.markRendererConfirmedAppQuit();
-    app.quit();
-  });
+  // 窗口确认和托盘菜单都经 `before-quit` 等待后端收尾。
+  ipcMain.handle(IPC_CHANNEL_QUIT_APP, () => app.quit());
 
   // 侧栏日志入口只触发宿主显隐，日志数据仍由日志页面通过 SSE 订阅
   ipcMain.handle(IPC_CHANNEL_OPEN_LOG_WINDOW, async () => {
@@ -124,18 +142,6 @@ export function register_desktop_ipc_handlers(options: DesktopIpcHandlerOptions)
   ipcMain.handle(IPC_CHANNEL_PICK_PATH, async (_event, request: DesktopPathPickIpcRequest) => {
     return pick_path(options, request);
   });
-}
-
-/**
- * 未聚焦窗口才需要打扰用户；闪烁停止由窗口统一 focus 事件负责。
- */
-function request_user_attention(target_window: BrowserWindow | null): boolean {
-  if (target_window === null || target_window.isDestroyed() || target_window.isFocused()) {
-    return false;
-  }
-
-  target_window.flashFrame(true);
-  return true;
 }
 
 /**

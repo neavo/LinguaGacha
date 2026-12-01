@@ -6,6 +6,8 @@ import {
   IPC_CHANNEL_REVEAL_PATH,
   IPC_CHANNEL_PICK_PATH,
   IPC_CHANNEL_QUIT_APP,
+  IPC_CHANNEL_MINIMIZE_TO_TRAY,
+  IPC_CHANNEL_APP_LOCALE,
   IPC_CHANNEL_RENDERER_DIAGNOSTICS,
   IPC_CHANNEL_OPEN_LOG_WINDOW,
   IPC_CHANNEL_TITLE_BAR_THEME,
@@ -64,11 +66,14 @@ const DESKTOP_BRIDGE_API: DesktopBridgeApi = {
 
     ipcRenderer.send(IPC_CHANNEL_TITLE_BAR_THEME, theme_mode);
   },
-  /**
-   * 请求 main 在窗口未聚焦时闪烁任务栏，并返回宿主是否接受本次提醒
-   */
-  async requestUserAttention(): Promise<boolean> {
-    return ipcRenderer.invoke(IPC_CHANNEL_REQUEST_USER_ATTENTION);
+  async requestUserAttention(notification): Promise<boolean> {
+    return ipcRenderer.invoke(IPC_CHANNEL_REQUEST_USER_ATTENTION, notification);
+  },
+  async minimizeToTray() {
+    await ipcRenderer.invoke(IPC_CHANNEL_MINIMIZE_TO_TRAY);
+  },
+  setAppLocale(locale) {
+    ipcRenderer.send(IPC_CHANNEL_APP_LOCALE, locale);
   },
   /**
    * 请求主进程退出应用，避免 renderer 直接触碰 Electron

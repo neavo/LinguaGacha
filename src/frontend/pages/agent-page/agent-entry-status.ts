@@ -1,17 +1,4 @@
 import { useEffect, useState } from "react";
-import type { AgentEntryStatus } from "@shared/agent";
-import type { LocaleKey } from "@frontend/app/locale/locale-context";
-
-/** 共享状态值只在此处映射为页面本地化键，避免各条目形成平行词表。 */
-export const AGENT_STATUS_LABEL_KEYS: Readonly<Record<AgentEntryStatus, LocaleKey>> = Object.freeze(
-  {
-    running: "agent_page.status.running",
-    success: "agent_page.status.success",
-    error: "agent_page.status.error",
-    stopped: "agent_page.status.stopped",
-  },
-);
-
 /** 运行条目持有单个本地时钟；已结束轮次按后端时间冻结。 */
 export function useAgentElapsed(started_at: number, running: boolean, ended_at?: number): string {
   const [now, set_now] = useState(Date.now);

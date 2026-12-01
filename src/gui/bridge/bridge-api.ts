@@ -1,4 +1,6 @@
+import type { Locale } from "../../domain/app-language";
 import type {
+  DesktopAttentionNotification,
   DesktopBackendApiInfo,
   DesktopPathPickResult,
   DesktopRendererDiagnosticsPayload,
@@ -20,7 +22,9 @@ export interface DesktopBridgeApi {
   backendApi: DesktopBackendApiInfo; // Backend API 地址由 main 创建窗口时注入，renderer 不读取环境变量或猜测端口
   getPathForFile: (file: File) => string; // 文件路径解析必须留在 preload，避免 renderer 获得泛化文件系统能力
   setTitleBarTheme: (theme_mode: ResolvedThemeMode) => void; // 标题栏主题同步只暴露明暗两态，main 负责转换成原生 overlay 配色
-  requestUserAttention: () => Promise<boolean>; // 需用户关注的业务时机请求宿主提醒，是否闪烁与允许发声由 main 按窗口焦点决定
+  setAppLocale: (locale: Locale) => void; // 用主窗口已加载的语言更新原生菜单
+  minimizeToTray: () => Promise<void>;
+  requestUserAttention: (notification?: DesktopAttentionNotification) => Promise<boolean>; // 宿主选择闪烁或静音通知，返回值决定前端是否播放提示音
   quitApp: () => Promise<void>; // 应用退出必须回到 main 统一收尾 Backend 生命周期
   openLogWindow: () => Promise<void>; // 日志窗口单例由 main 持有，renderer 只发起显隐请求
   onWindowCloseRequest: (callback: () => void) => () => void; // 主窗口关闭确认由 renderer 展示 UI，main 只发送请求事件

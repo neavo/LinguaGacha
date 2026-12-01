@@ -25,7 +25,10 @@ export type DesktopBackendApiInfo = {
   baseUrl: string; // main 启动公开 API Gateway 后注入给 preload 的本机访问地址
 };
 
+export type DesktopAttentionNotification = { title: string; body: string };
+
 export type DesktopShellInfo = {
+  supportsMinimizeToTray: boolean;
   platform: DesktopPlatform; // 当前宿主平台快照
   usesTitleBarOverlay: boolean; // 是否由原生 overlay 提供窗口控制按钮
   titleBarHeight: number; // renderer 标题栏高度，需和 main overlay 高度契约一致

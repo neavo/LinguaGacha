@@ -50,9 +50,9 @@ describe("desktop-attention", () => {
     const { request_user_attention } = await import("./desktop-attention");
     mocks.request_user_attention.mockResolvedValueOnce(false);
 
-    await request_user_attention();
-
-    expect(mocks.request_user_attention).toHaveBeenCalledTimes(1);
+    const notification = { title: "Story", body: "Done" };
+    await request_user_attention(notification);
+    expect(mocks.request_user_attention).toHaveBeenCalledExactlyOnceWith(notification);
     expect(FakeAudio.instances).toHaveLength(0);
     expect(mocks.capture_renderer_error).not.toHaveBeenCalled();
   });

@@ -54,6 +54,8 @@ const mocks = vi.hoisted(() => {
   }
 
   return {
+    lock: vi.fn(() => true),
+    tray_dispose: vi.fn(),
     preferred_languages: vi.fn(() => ["fr-FR", "ja-JP"]),
     app_listeners,
     backend_instances,
@@ -90,6 +92,8 @@ const mocks = vi.hoisted(() => {
 
 vi.mock("electron", () => ({
   app: {
+    requestSingleInstanceLock: mocks.lock,
+    focus: vi.fn(),
     isPackaged: false,
     on: vi.fn((event: string, listener: (...args: unknown[]) => void) => {
       mocks.app_listeners.set(event, listener);
@@ -119,7 +123,13 @@ vi.mock("./shell/desktop-update-service", () => ({
 vi.mock("./shell/desktop-ipc-host", () => ({
   register_desktop_ipc_handlers: mocks.register_ipc,
 }));
+vi.mock("./shell/desktop-tray-host", () => ({
+  DesktopTrayHost: class {
+    dispose = mocks.tray_dispose;
+  },
+}));
 vi.mock("./shell/desktop-window-host", () => ({
+  resolve_window_icon_path: () => "icon.png",
   configure_renderer_public_path: mocks.configure_public_path,
   configure_development_remote_debugging: mocks.configure_debugging,
   create_main_window: mocks.create_main_window,
@@ -150,6 +160,16 @@ describe("run_gui_entry", () => {
     mocks.dispose_pdf.mockResolvedValue(undefined);
     mocks.dispose_update.mockResolvedValue(undefined);
     mocks.configure_proxy.mockReset().mockResolvedValue(undefined);
+  });
+
+  it("第二个 GUI 实例在创建后端和注册窗口事件前退出", () => {
+    mocks.lock.mockReturnValueOnce(false);
+    run_gui_entry({
+      desktopBundleDir: ".",
+      backendRuntimeWorkerEntryUrl: new URL("file:///worker.js"),
+    });
+    expect(mocks.app_exit).toHaveBeenCalledWith(0);
+    expect(mocks.backend_instances).toHaveLength(0);
   });
 
   it("等待代理配置完成才启动 Backend", async () => {
@@ -293,6 +313,33 @@ describe("run_gui_entry", () => {
     expect(mocks.app_listeners.has("activate")).toBe(true);
   });
 
+  it("再次启动和 Dock 激活共用窗口恢复，退出中忽略唤起", async () => {
+    const win = {
+      kind: "main",
+      isDestroyed: () => false,
+      isMinimized: () => true,
+      restore: vi.fn(),
+      isVisible: () => false,
+      show: vi.fn(),
+      focus: vi.fn(),
+    };
+    mocks.create_main_window.mockReturnValueOnce(win);
+    run_gui_entry({
+      desktopBundleDir: ".",
+      backendRuntimeWorkerEntryUrl: new URL("file:///worker.js"),
+    });
+    await vi.waitFor(() => expect(mocks.create_main_window).toHaveBeenCalledOnce());
+    mocks.app_listeners.get("second-instance")!();
+    mocks.app_listeners.get("activate")!();
+    expect(win.restore).toHaveBeenCalledTimes(2);
+    expect(win.show).toHaveBeenCalledTimes(2);
+    expect(win.focus).toHaveBeenCalledTimes(2);
+    mocks.app_listeners.get("before-quit")!({ preventDefault: vi.fn() });
+    mocks.app_listeners.get("second-instance")!();
+    expect(win.focus).toHaveBeenCalledTimes(2);
+    await vi.waitFor(() => expect(mocks.app_exit).toHaveBeenCalledWith(0));
+  });
+
   it("before-quit 先阻止原生退出，等待 Backend 停止后再退出", async () => {
     run_gui_entry({
       desktopBundleDir: "E:/app/dist-electron",
@@ -391,6 +438,7 @@ describe("run_gui_entry", () => {
       "LinguaGacha backend exited unexpectedly",
       "worker gone",
     );
-    expect(mocks.backend_read_language).not.toHaveBeenCalled();
+    if (process.platform === "win32" || process.platform === "darwin")
+      expect(mocks.tray_dispose).toHaveBeenCalledOnce();
   });
 });

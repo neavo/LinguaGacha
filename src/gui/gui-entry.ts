@@ -1,4 +1,6 @@
-import { resolve_system_app_language } from "../domain/app-language";
+import { DesktopTrayHost } from "./shell/desktop-tray-host";
+import { supports_minimize_to_tray } from "./shell/shell-contract";
+import { resolve_app_locale, resolve_system_app_language } from "../domain/app-language";
 import { resolve_app_resources } from "../native/app-resources";
 import { configure_app_proxy } from "../native/app-proxy";
 import { resolve_aria2_executable } from "../native/aria2-download";
@@ -17,6 +19,7 @@ import {
   configure_renderer_public_path,
   create_log_window_host,
   create_main_window,
+  resolve_window_icon_path,
 } from "./shell/desktop-window-host";
 import { type LogWindowHost } from "./shell/log-window-host";
 import { install_main_fatal_error_handler } from "./shell/main-fatal-error-handler";
@@ -38,6 +41,11 @@ export interface GuiEntryOptions {
  * 启动 Electron GUI 入口。模块导入本身不注册 Electron 事件，便于顶层 index 分发 CLI。
  */
 export function run_gui_entry(options: GuiEntryOptions): void {
+  if (!app.requestSingleInstanceLock()) {
+    app.exit(0);
+    return;
+  }
+  let tray_host: DesktopTrayHost | null = null;
   const desktop_bundle_dir = options.desktopBundleDir;
   configure_renderer_public_path(desktop_bundle_dir);
   configure_development_remote_debugging();
@@ -47,10 +55,8 @@ export function run_gui_entry(options: GuiEntryOptions): void {
 
   let win: BrowserWindow | null = null; // 主窗口是桌面宿主的唯一工作台窗口，关闭后引用必须归零，避免 IPC 误用失效窗口
   let log_window_host: LogWindowHost | null = null; // 日志窗口由独立宿主管理，避免主窗口生命周期和日志诊断窗口互相持有复杂状态
-  let backend_ready: BackendRuntimeReady | null = null; // main 持有固定启动快照，首次创建与重建窗口共用
   let desktop_update_service: DesktopUpdateService | null = null; // 更新下载和启动副作用只在 main 的单一服务入口执行
   let shutdown_promise: Promise<void> | null = null; // 所有退出请求等待同一次清理与退出动作
-  let is_renderer_confirmed_app_quit = false; // renderer 已确认退出时，主窗口 close 事件不再反向弹出网页确认流程
 
   /**
    * 原生目录打开失败沿宿主通道回传。
@@ -110,32 +116,22 @@ export function run_gui_entry(options: GuiEntryOptions): void {
     }
   };
 
-  /**
-   * 窗口在 Backend ready 后创建，API 地址与版本共用该启动快照。
-   */
-  function require_backend_ready(): BackendRuntimeReady {
-    if (backend_ready === null) {
-      throw new AppErrors.AppError("runtime.internal_invariant", {
-        diagnostic_context: { reason: "backend_runtime_not_ready" },
-      });
+  /** 所有唤起入口共用启动快照；退出中的窗口不能再被显示或重建。 */
+  function open_main_window(ready: BackendRuntimeReady): void {
+    if (shutdown_promise !== null) return;
+    if (win && !win.isDestroyed()) {
+      if (win.isMinimized()) win.restore();
+      if (!win.isVisible()) win.show();
+      if (process.platform === "darwin") app.focus({ steal: true });
+      win.focus();
+      return;
     }
-
-    return backend_ready;
-  }
-
-  /**
-   * 创建主工作台窗口，并把窗口关闭后的跨宿主联动留在入口层。
-   */
-  function create_main_window_for_runtime(): void {
-    const ready = require_backend_ready();
     win = create_main_window({
       desktopBundleDir: desktop_bundle_dir,
       backendApiBaseUrl: ready.apiBaseUrl,
       appVersion: ready.appVersion,
       rendererDiagnostics: renderer_process_diagnostics,
-      shouldBypassCloseConfirmation: () => {
-        return shutdown_promise !== null || is_renderer_confirmed_app_quit;
-      },
+      shouldBypassCloseConfirmation: () => shutdown_promise !== null,
       onClosed: () => {
         win = null;
         log_window_host?.close();
@@ -149,28 +145,18 @@ export function run_gui_entry(options: GuiEntryOptions): void {
   /**
    * 注册 renderer 可调用的桌面宿主桥接能力。
    */
-  function register_runtime_ipc_handlers(): void {
-    if (desktop_update_service === null) {
-      throw new AppErrors.AppError("runtime.internal_invariant", {
-        diagnostic_context: { reason: "desktop_update_service_not_ready" },
-      });
-    }
-
-    const update_service = desktop_update_service;
+  function register_runtime_ipc_handlers(
+    update_service: DesktopUpdateService,
+    app_version: string,
+  ): void {
     register_desktop_ipc_handlers({
-      getMainWindow: () => {
-        return win;
-      },
-      getLogWindowHost: () => {
-        return log_window_host;
-      },
-      markRendererConfirmedAppQuit: () => {
-        is_renderer_confirmed_app_quit = true;
-      },
+      trayHost: tray_host,
+      getMainWindow: () => win,
+      getLogWindowHost: () => log_window_host,
       recordRendererDiagnostics: renderer_process_diagnostics.recordRendererDiagnostics,
       readAppLanguage: () => backend_runtime.readAppLanguage(),
       updateService: {
-        check_update: () => update_service.check_update(require_backend_ready().appVersion),
+        check_update: () => update_service.check_update(app_version),
         download_release: update_service.download_release.bind(update_service),
         launch_berserker: async (request) => {
           const launch = await update_service.prepare_berserker(request);
@@ -193,25 +179,19 @@ export function run_gui_entry(options: GuiEntryOptions): void {
     shutdown_promise = Promise.resolve().then(async () => {
       try {
         const failures: unknown[] = [];
-        try {
-          await backend_runtime.stop();
-        } catch (error) {
-          failures.push(error);
-        }
-        try {
-          await pdf_host.dispose();
-        } catch (error) {
-          failures.push(error);
-        }
-        try {
-          await image_text_host.dispose();
-        } catch (error) {
-          failures.push(error);
-        }
-        try {
-          await desktop_update_service?.dispose();
-        } catch (error) {
-          failures.push(error);
+        // 逐项等待，任一资源释放失败仍继续清理后续资源。
+        for (const close of [
+          () => backend_runtime.stop(),
+          () => pdf_host.dispose(),
+          () => image_text_host.dispose(),
+          () => desktop_update_service?.dispose(),
+          () => tray_host?.dispose(),
+        ]) {
+          try {
+            await close();
+          } catch (error) {
+            failures.push(error);
+          }
         }
         if (failures.length === 1) throw failures[0];
         if (failures.length > 1)
@@ -251,10 +231,11 @@ export function run_gui_entry(options: GuiEntryOptions): void {
 
   // Electron ready 后才能启动 Backend 和创建窗口，保证 app API 与原生资源都已可用。
   app.whenReady().then(async () => {
+    let backend_started = false; // 启动失败时，已就绪的后端负责记录诊断。
     try {
       await configure_app_proxy();
       const backend_start_result = await backend_runtime.start();
-      backend_ready = backend_start_result;
+      backend_started = true;
       desktop_update_service = new DesktopUpdateService({
         appRoot: app_root,
         updateRootDir: backend_start_result.berserkerUpdateRootDir,
@@ -266,6 +247,20 @@ export function run_gui_entry(options: GuiEntryOptions): void {
         },
       });
       await desktop_update_service.cleanup_berserker_version_dirs();
+      const locale = supports_minimize_to_tray(process.platform)
+        ? resolve_app_locale(await backend_runtime.readAppLanguage())
+        : null;
+      if (shutdown_promise !== null) return;
+      const open = () => open_main_window(backend_start_result);
+      if (locale !== null) {
+        tray_host = new DesktopTrayHost(
+          resolve_window_icon_path(desktop_bundle_dir),
+          process.platform,
+          open,
+          () => app.quit(),
+          locale,
+        );
+      }
       log_window_host = create_log_window_host({
         desktopBundleDir: desktop_bundle_dir,
         backendApiBaseUrl: backend_start_result.apiBaseUrl,
@@ -273,17 +268,14 @@ export function run_gui_entry(options: GuiEntryOptions): void {
         rendererDiagnostics: renderer_process_diagnostics,
         recordHostDiagnostic: record_host_diagnostic,
       });
-      register_runtime_ipc_handlers();
-      // Backend、更新器和 IPC 完整就绪后才允许 macOS Dock 恢复窗口。
-      app.on("activate", () => {
-        if (shutdown_promise === null && (win === null || win.isDestroyed())) {
-          create_main_window_for_runtime();
-        }
-      });
-      create_main_window_for_runtime();
+      register_runtime_ipc_handlers(desktop_update_service, backend_start_result.appVersion);
+      // 启动阶段由首次窗口负责显示，IPC 就绪后才允许外部请求重建窗口。
+      app.on("second-instance", open);
+      app.on("activate", open);
+      open();
     } catch (error) {
       try {
-        if (backend_ready === null) {
+        if (!backend_started) {
           process.stderr.write(
             `[startup] ${error instanceof Error ? error.message : String(error)}\n`,
           );

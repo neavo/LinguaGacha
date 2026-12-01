@@ -1,3 +1,4 @@
+import { AGENT_STATUS_LABEL_KEYS } from "@frontend/features/agent/agent-round-preview";
 import { type JSX, memo, useMemo, useState } from "react";
 import { Image } from "lucide-react";
 
@@ -8,10 +9,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@frontend/shadcn/tabs"
 import { AppEditor } from "@frontend/widgets/app-editor/app-editor";
 import { AppPageDialog } from "@frontend/widgets/app-page-dialog";
 import { AppContentState } from "@frontend/widgets/app-content-state";
-import {
-  AGENT_STATUS_LABEL_KEYS,
-  useAgentElapsed,
-} from "@frontend/pages/agent-page/agent-entry-status";
+import { useAgentElapsed } from "@frontend/pages/agent-page/agent-entry-status";
 import { AgentStatusMark } from "@frontend/pages/agent-page/agent-status-mark";
 import { AgentToolImage } from "./agent-tool-image";
 import { format_agent_tool_payload } from "./agent-tool-payload";

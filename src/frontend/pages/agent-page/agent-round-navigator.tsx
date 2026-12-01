@@ -9,8 +9,12 @@ import {
   useState,
 } from "react";
 
-import type { AgentEntry, AgentEntryStatus } from "@shared/agent";
-import { useI18n, type LocaleKey } from "@frontend/app/locale/locale-context";
+import {
+  AGENT_STATUS_LABEL_KEYS,
+  format_preview_lines,
+  latest_assistant_preview,
+} from "@frontend/features/agent/agent-round-preview";
+import { useI18n } from "@frontend/app/locale/locale-context";
 import {
   AgentChatStoreContext,
   useAgentEntry,
@@ -20,15 +24,12 @@ import {
 import { useWindowDeactivation } from "@frontend/widgets/interactions/use-window-deactivation";
 import { AGENT_SCROLL_BOTTOM_TOLERANCE_PX } from "./agent-scroll";
 
-type AssistantEntry = Extract<AgentEntry, { kind: "assistant_message" }>;
-
 const ROUND_HALF_WINDOW = 5;
 const MAX_VISIBLE_ROUNDS = ROUND_HALF_WINDOW * 2 + 1; // 窗口上限 11 点（初始 5+1+5 居中）
 const WINDOW_EDGE_MARGIN = 2; // 窗口两端预留缓冲点，触边时才推移窗口
 const MIN_ROUNDS_TO_SHOW = 2;
 const READING_ANCHOR_RATIO = 0.28; // 视口顶部下方阅读参考线，用于判定当前阅读回合
 const TOOLTIP_SIDE_OFFSET = 10;
-const PREVIEW_LINE_BREAK_SEPARATOR = " ↵ "; // 与校对表格保持同一可见换行符号
 
 /** 滞后窗口：优先保持既有切片不变让激活点顺畅移动，仅在触及两端缓冲时推移窗口。 */
 function resolve_window_start(
@@ -43,13 +44,6 @@ function resolve_window_start(
   const max_for_active = active_index - WINDOW_EDGE_MARGIN;
   return Math.max(0, Math.min(max_start, Math.max(min_for_active, Math.min(max_for_active, base))));
 }
-
-const ROUND_STATUS_LABEL_KEYS: Readonly<Record<AgentEntryStatus, LocaleKey>> = Object.freeze({
-  running: "agent_page.status.running",
-  success: "agent_page.status.success",
-  error: "agent_page.status.error",
-  stopped: "agent_page.status.stopped",
-});
 
 /** 按阅读参考线判定当前视口对应的回合，接近底部时固定锚定最新回合。 */
 function find_active_round_id(container: HTMLElement, round_ids: readonly string[]): string | null {
@@ -76,38 +70,6 @@ function find_active_round_id(container: HTMLElement, round_ids: readonly string
     }
   }
   return active_id ?? first_id ?? round_ids[0] ?? null;
-}
-
-/** 合并连续空行与行内多余空白，再以校对表格同款可见回车符号拼接各行。 */
-function format_preview_lines(text: string): string {
-  return text
-    .split(/\r\n|\r|\n/u)
-    .map((line) => line.replace(/[ \t]+/g, " ").trim())
-    .filter((line) => line !== "")
-    .join(PREVIEW_LINE_BREAK_SEPARATOR);
-}
-
-/** 保留行结构轻洗常见 Markdown 标记，再走统一换行拼接管线。 */
-function format_assistant_preview(text: string): string {
-  const stripped = text
-    .replace(/^[ \t]*```[^\n]*$/gm, "")
-    .replace(/^[ \t]*\|?(?:[ \t]*:?-{3,}:?[ \t]*\|)+[ \t]*:?-{3,}:?[ \t]*\|?[ \t]*$/gm, "")
-    .replace(/^[ \t]*\|(.+)\|[ \t]*$/gm, (_, row: string) => row.replace(/\|/g, " "))
-    .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1")
-    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
-    .replace(/^[ \t]{0,3}(?:#{1,6}[ \t]+|>[ \t]*|[-*+][ \t]+|\d+\.[ \t]+)/gm, "")
-    .replace(/(\*\*|__|~~|`)/g, "")
-    .replace(/(^|\s)\*(?=\S)|(?<=\S)\*(?=\s|$)/g, "$1");
-  return format_preview_lines(stripped);
-}
-
-/** 拼接助手条目中的可见正文块，忽略思考块。 */
-function extract_assistant_text(entry: AssistantEntry): string {
-  const raw = entry.parts
-    .filter((part) => part.kind === "text")
-    .map((part) => part.text)
-    .join("\n");
-  return format_assistant_preview(raw);
 }
 
 type AgentRoundNavigatorProps = {
@@ -267,24 +229,14 @@ function AgentRoundPreview({ round_id }: { round_id: string }): JSX.Element | nu
   const user = useAgentEntry(round_id);
   const { entryIds, latestAssistantId } = useAgentRound(round_id);
 
-  // 倒序寻找最近一条含非空正文的助手消息，避开纯 thinking 或工具收尾条目导致空白。
-  let target_assistant_id: string | null = latestAssistantId ?? null;
-  if (store !== null) {
-    for (let index = entryIds.length - 1; index >= 0; index--) {
-      const candidate_id = entryIds[index];
-      const candidate = candidate_id === undefined ? undefined : store.timeline.entry(candidate_id);
-      if (candidate?.kind === "assistant_message" && extract_assistant_text(candidate) !== "") {
-        target_assistant_id = candidate.id;
-        break;
-      }
-    }
-  }
-  const assistant = useAgentEntry(target_assistant_id);
+  const preview = store && latest_assistant_preview(entryIds, (id) => store.timeline.entry(id));
+  // 思考中的末条回复可能开始输出正文。悬停期间同时观察它与当前展示的回复。
+  useAgentEntry(latestAssistantId ?? null);
+  useAgentEntry(preview?.id === latestAssistantId ? null : (preview?.id ?? null));
   if (user?.kind !== "user_message" || user.delivery !== "round") return null;
 
   const user_text = format_preview_lines(user.text);
-  const assistant_text =
-    assistant?.kind === "assistant_message" ? extract_assistant_text(assistant) : "";
+  const assistant_text = preview?.text ?? "";
 
   return (
     <div className="agent-round-nav__preview">
@@ -292,7 +244,7 @@ function AgentRoundPreview({ round_id }: { round_id: string }): JSX.Element | nu
         {user_text || t("agent_page.queue.no_message_text")}
       </p>
       <p className="agent-round-nav__assistant" data-empty={assistant_text === "" || undefined}>
-        {assistant_text || t(ROUND_STATUS_LABEL_KEYS[user.status])}
+        {assistant_text || t(AGENT_STATUS_LABEL_KEYS[user.status])}
       </p>
     </div>
   );

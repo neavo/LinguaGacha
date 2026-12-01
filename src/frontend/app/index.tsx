@@ -42,7 +42,7 @@ import { useI18n } from "@frontend/app/locale/locale-context";
 import { UpdateDialog } from "@frontend/app/shell/update-dialog";
 import { AppSidebar } from "@frontend/app/shell/app-sidebar";
 import { AppTitlebar } from "@frontend/app/shell/app-titlebar";
-import { AppConfirmDialog } from "@frontend/widgets/app-alert-dialog";
+import { AppActionDialog } from "@frontend/widgets/app-alert-dialog";
 import { read_update_release, type UpdateDialogState } from "@frontend/app/app-shell-state";
 import type {
   DesktopUpdateDownloadProgress,
@@ -382,6 +382,19 @@ function AppContent(): JSX.Element {
     }
   }
 
+  const quit_action = { label: t("app.action.quit"), onSelect: handle_confirm_window_close };
+  const minimize_action = {
+    label: t("app.action.minimize"),
+    onSelect: async () => {
+      set_close_confirm_open(false);
+      try {
+        await window.desktopApp.minimizeToTray();
+      } catch (error) {
+        push_error_toast(t("app.feedback.update_failed"), error);
+      }
+    },
+  };
+
   const shell = (
     <>
       <RendererDiagnosticsSync
@@ -470,11 +483,13 @@ function AppContent(): JSX.Element {
         onClose={close_update_dialog}
       />
 
-      <AppConfirmDialog
+      <AppActionDialog
         open={close_confirm_open}
         description={t("app.close_confirm.description")}
         submitting={close_confirm_submitting}
-        onConfirm={handle_confirm_window_close}
+        submittingAction={shell_info.supportsMinimizeToTray ? "secondary" : "primary"}
+        primaryAction={shell_info.supportsMinimizeToTray ? minimize_action : quit_action}
+        secondaryAction={shell_info.supportsMinimizeToTray ? quit_action : undefined}
         onClose={() => {
           set_close_confirm_open(false);
         }}
@@ -569,16 +584,17 @@ function RendererDiagnosticsSync(props: {
   return null;
 }
 
-/** 主窗口语言消费权威设置快照。 */
+/** 设置加载后才同步原生菜单，避免用前端初始值覆盖宿主启动语言。 */
 function MainWindowLocaleProvider({ children }: { children: ReactNode }): JSX.Element {
-  const { settings_snapshot } = useDesktopState();
+  const { settings_snapshot, initial_state_status } = useDesktopState();
 
-  // 主窗口语言仍跟随 DesktopStateProvider 的 settings 快照，避免页面各自读取设置
-  return (
-    <LocaleProvider locale={resolve_app_locale(settings_snapshot.app_language)}>
-      {children}
-    </LocaleProvider>
-  );
+  const locale = resolve_app_locale(settings_snapshot.app_language);
+  useEffect(() => {
+    if (initial_state_status === "ready" && window.desktopApp.shell.supportsMinimizeToTray)
+      window.desktopApp.setAppLocale(locale);
+  }, [initial_state_status, locale]);
+
+  return <LocaleProvider locale={locale}>{children}</LocaleProvider>;
 }
 
 /** 装配持有项目与任务运行态的主窗口。 */

@@ -1,11 +1,15 @@
+import { create_text_resolver } from "@shared/i18n";
+import { LocaleProvider } from "@frontend/app/locale/locale-provider";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { AgentChatStatus, AgentEntry, AgentPendingDecision } from "@shared/agent";
-import type {
-  AgentCommand,
-  AgentTransportState,
+import { AgentChatStoreContext } from "@frontend/app/session/agent/agent-chat-context";
+import {
+  AgentChatStore,
+  type AgentCommand,
+  type AgentTransportState,
 } from "@frontend/app/session/agent/agent-chat-store";
 
 type MockSession = {
@@ -22,16 +26,10 @@ const agent_mock = vi.hoisted(() => ({
   request_user_attention: vi.fn(async () => undefined),
 }));
 
-vi.mock("@frontend/app/session/agent/agent-chat-context", () => ({
+vi.mock("@frontend/app/session/agent/agent-chat-context", async (original) => ({
+  ...(await original<typeof import("@frontend/app/session/agent/agent-chat-context")>()),
   useAgentChatId: () => agent_mock.session.chatId,
   useAgentControls: () => agent_mock.session,
-  useAgentTimeline: () => ({
-    latestRoundId:
-      agent_mock.session.entries.findLast(
-        (entry) => entry.kind === "user_message" && entry.delivery === "round",
-      )?.id ?? null,
-  }),
-  useAgentEntry: (id: string | null) => agent_mock.session.entries.find((entry) => entry.id === id),
 }));
 
 vi.mock("./desktop-attention", () => ({
@@ -41,10 +39,13 @@ vi.mock("./desktop-attention", () => ({
 import { AgentAttention } from "@frontend/app/feedback/agent-attention";
 
 describe("AgentAttention", () => {
+  const t = create_text_resolver("zh-CN");
+  let store: AgentChatStore;
   let container: HTMLDivElement | null = null;
   let root: Root | null = null;
 
   beforeEach(() => {
+    store = new AgentChatStore(window.localStorage, () => {});
     agent_mock.request_user_attention.mockReset();
     agent_mock.session = create_session();
   });
@@ -63,7 +64,13 @@ describe("AgentAttention", () => {
 
       agent_mock.session = create_session({ pendingDecision: make_decision(kind, "call-1") });
       await render_attention();
-      expect(agent_mock.request_user_attention).toHaveBeenCalledTimes(1);
+      expect(agent_mock.request_user_attention).toHaveBeenCalledExactlyOnceWith({
+        title: `Story · ${t("agent_page.status.question")}`,
+        body:
+          kind === "question"
+            ? "请选择下一步"
+            : `${t("agent_page.approval.title")} · ${t("agent_page.approval.summary.files", { count: "2" })}`,
+      });
 
       // 快照重建产生新对象引用，以及普通命令执行往返，都不应重复提醒。
       agent_mock.session = create_session({ pendingDecision: make_decision(kind, "call-1") });
@@ -150,7 +157,14 @@ describe("AgentAttention", () => {
   it.each(["success", "error", "stopped", null] as const)(
     "本会话运行结束为 %s 时按轮次结果提醒一次，历史终态与停止过程不误报",
     async (status) => {
-      const terminal = status === null ? [] : [round_entry(status)];
+      const reply: AgentEntry = {
+        kind: "assistant_message",
+        id: "reply",
+        parts: [{ kind: "text", text: "**回复**" }],
+        status: "success",
+        createdAt: 2,
+      };
+      const terminal = status === null ? [] : [round_entry(status), reply];
       agent_mock.session = create_session({ state: "idle", entries: terminal });
       await mount_attention();
       expect(agent_mock.request_user_attention).not.toHaveBeenCalled();
@@ -175,6 +189,11 @@ describe("AgentAttention", () => {
       agent_mock.session = create_session({ state: "idle", entries: terminal });
       await render_attention();
       await render_attention();
+      if (status === "success" || status === "error")
+        expect(agent_mock.request_user_attention).toHaveBeenCalledWith({
+          title: `Story · ${t(status === "success" ? "agent_page.status.success" : "agent_page.status.error")}`,
+          body: status === "success" ? "回复" : "任务",
+        });
       expect(agent_mock.request_user_attention).toHaveBeenCalledTimes(
         status === "success" || status === "error" ? 1 : 0,
       );
@@ -192,7 +211,15 @@ describe("AgentAttention", () => {
   /** 在同一挂载中推送连续快照，观察桌面提醒调用次数。 */
   async function render_attention(): Promise<void> {
     await act(async () => {
-      root?.render(<AgentAttention />);
+      store.timeline.replace(agent_mock.session.entries);
+      store.timeline.notify();
+      root?.render(
+        <LocaleProvider locale="zh-CN">
+          <AgentChatStoreContext value={store}>
+            <AgentAttention project_name="Story" />
+          </AgentChatStoreContext>
+        </LocaleProvider>,
+      );
     });
   }
 });
@@ -210,7 +237,7 @@ function create_session(overrides: Partial<MockSession> = {}): MockSession {
   };
 }
 
-/** 构造可区分身份的待决提问或写入审批。 */
+/** 构造可区分身份的待决询问或写入审批。 */
 function make_decision(kind: AgentPendingDecision["kind"], id: string): AgentPendingDecision {
   if (kind === "question") {
     return {
@@ -233,7 +260,7 @@ function make_decision(kind: AgentPendingDecision["kind"], id: string): AgentPen
       postReplacement: 0,
       prompts: 0,
       knowledge: 0,
-      files: 0,
+      files: 2,
     },
   };
 }

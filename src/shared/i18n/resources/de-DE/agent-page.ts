@@ -172,6 +172,7 @@ export const de_de_agent_page = {
       "Die Intelligenz von AGENT-Aufgaben nimmt deutlich ab, wenn das Modell-Denken deaktiviert ist. Wirklich fortfahren …?",
   },
   status: {
+    question: "Frage",
     running: "Wird verarbeitet",
     success: "Abgeschlossen",
     error: "Fehlgeschlagen",

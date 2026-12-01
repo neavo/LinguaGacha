@@ -6,6 +6,8 @@ import {
   IPC_CHANNEL_QUIT_APP,
   IPC_CHANNEL_REVEAL_PATH,
   IPC_CHANNEL_REQUEST_USER_ATTENTION,
+  IPC_CHANNEL_APP_LOCALE,
+  IPC_CHANNEL_MINIMIZE_TO_TRAY,
   IPC_CHANNEL_RENDERER_DIAGNOSTICS,
   IPC_CHANNEL_TITLE_BAR_THEME,
   IPC_CHANNEL_UPDATE_CHECK_RELEASE,
@@ -88,7 +90,10 @@ describe("preload desktop bridge", () => {
     expect(bridge.getPathForFile({} as File)).toBe("E:/demo/source.txt");
     bridge.setTitleBarTheme("dark");
     electron_mock.invoke.mockResolvedValueOnce(true);
-    await expect(bridge.requestUserAttention()).resolves.toBe(true);
+    const notification = { title: "Project", body: "Done" };
+    await expect(bridge.requestUserAttention(notification)).resolves.toBe(true);
+    await bridge.minimizeToTray();
+    bridge.setAppLocale("en-US");
     await bridge.quitApp();
     await bridge.openLogWindow();
     await bridge.revealPath("E:/工程 文件.lg");
@@ -104,7 +109,12 @@ describe("preload desktop bridge", () => {
 
     expect(electron_mock.get_path_for_file).toHaveBeenCalledTimes(1);
     expect(electron_mock.send).toHaveBeenCalledWith(IPC_CHANNEL_TITLE_BAR_THEME, "dark");
-    expect(electron_mock.invoke).toHaveBeenCalledWith(IPC_CHANNEL_REQUEST_USER_ATTENTION);
+    expect(electron_mock.invoke).toHaveBeenCalledWith(
+      IPC_CHANNEL_REQUEST_USER_ATTENTION,
+      notification,
+    );
+    expect(electron_mock.invoke).toHaveBeenCalledWith(IPC_CHANNEL_MINIMIZE_TO_TRAY);
+    expect(electron_mock.send).toHaveBeenCalledWith(IPC_CHANNEL_APP_LOCALE, "en-US");
     expect(electron_mock.invoke).toHaveBeenCalledWith(IPC_CHANNEL_QUIT_APP);
     expect(electron_mock.invoke).toHaveBeenCalledWith(IPC_CHANNEL_OPEN_LOG_WINDOW);
     expect(electron_mock.invoke).toHaveBeenCalledWith(IPC_CHANNEL_REVEAL_PATH, "E:/工程 文件.lg");

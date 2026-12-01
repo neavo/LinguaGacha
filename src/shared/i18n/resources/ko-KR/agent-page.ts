@@ -169,7 +169,13 @@ export const ko_kr_agent_page = {
     fork: "이 응답에서 분기하여 새 대화를 만드시겠습니까?",
     thinking_off: "모델의 생각 기능을 끄면 AGENT의 작업 수행 능력이 크게 저하됩니다. 계속할까요 …?",
   },
-  status: { running: "처리 중", success: "완료", error: "실패", stopped: "중지됨" },
+  status: {
+    question: "질문",
+    running: "처리 중",
+    success: "완료",
+    error: "실패",
+    stopped: "중지됨",
+  },
   doing: { current: "처리 중" },
   tool: {
     input: "입력",

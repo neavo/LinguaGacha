@@ -170,6 +170,7 @@ export const en_us_agent_page = {
       "AGENT task intelligence will be significantly reduced when model thinking is disabled. Confirm continuing …?",
   },
   status: {
+    question: "Question",
     running: "Processing",
     success: "Completed",
     error: "Failed",

@@ -30,6 +30,8 @@ export function create_desktop_bridge_api_mock(
     backendApi,
     getPathForFile: () => "",
     setTitleBarTheme: () => {},
+    minimizeToTray: async () => undefined,
+    setAppLocale: () => undefined,
     requestUserAttention: async () => false,
     quitApp: async () => {},
     openLogWindow: async () => {},

@@ -41,6 +41,8 @@ export const ja_jp_app = {
     },
   },
   action: {
+    quit: "終了",
+    minimize: "最小化",
     next: "次へ",
     move_to_top: "先頭へ移動",
     move_to_bottom: "末尾へ移動",

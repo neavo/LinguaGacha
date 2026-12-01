@@ -98,6 +98,34 @@ it("更新重启等待页面保存，保存失败后允许重试", async () => {
   });
 });
 
+it.each([true, false])("关闭确认按托盘能力 %s 提供操作，只有退出等待保存", async (supported) => {
+  desktop.api_get.mockReturnValue(new Promise(() => {}));
+  save.mockResolvedValue(true);
+  const quitApp = vi.fn();
+  const minimizeToTray = vi.fn();
+  const onWindowCloseRequest = vi.fn((_open: () => void) => () => {});
+  await render_app({
+    shell: { supportsMinimizeToTray: supported },
+    methods: { quitApp, minimizeToTray, onWindowCloseRequest },
+  });
+  const open = onWindowCloseRequest.mock.calls[0]![0];
+  await act(async () => open());
+  const action = (slot: string) =>
+    document.querySelector<HTMLButtonElement>(`[data-slot="alert-dialog-${slot}"]`);
+  expect(Boolean(action("secondary-action"))).toBe(supported);
+  if (supported) {
+    await act(async () => action("primary-action")!.click());
+    expect(minimizeToTray).toHaveBeenCalledOnce();
+    expect(save).not.toHaveBeenCalled();
+    expect(action("primary-action")).toBeNull();
+    await act(async () => open());
+  }
+  const quit = action(supported ? "secondary-action" : "primary-action")!;
+  await act(async () => quit.click());
+  expect(save).toHaveBeenCalledOnce();
+  expect(quitApp).toHaveBeenCalledOnce();
+});
+
 const temporary_project = {
   projectId: "temporary-project",
   path: "E:/userdata/temp/internal.lg",
