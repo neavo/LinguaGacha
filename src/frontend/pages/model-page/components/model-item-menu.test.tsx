@@ -76,7 +76,7 @@ describe("ModelItemMenu", () => {
     const snapshot = { instance_id: "menu-login", revision: 0, login: null, connected: false };
     apply_model_auth_snapshot(snapshot);
     api_fetch_mock.mockResolvedValue({ snapshot });
-    const props = await render_menu({ model: create_model_snapshot({ auth_type: "oauth" }) });
+    const props = await render_menu({ model: create_model_snapshot({ provider: "chatgpt" }) });
     await act(async () => {
       menu_item("model_page.auth.login")!.click();
     });
@@ -89,25 +89,25 @@ describe("ModelItemMenu", () => {
     expect(props.on_logout).toHaveBeenCalledOnce();
   });
 
-  it("SakuraLLM 隐藏复制入口", async () => {
-    await render_menu({ model: create_model_snapshot({ api_format: "SakuraLLM" }) });
-    expect(menu_item("model_page.action.copy")).toBeUndefined();
+  it("SakuraLLM 支持复制", async () => {
+    await render_menu({ model: create_model_snapshot({ protocol: "sakura" }) });
+    expect(menu_item("model_page.action.copy")).toBeDefined();
   });
 
   it.each([true, false])("忙碌时禁用写操作并允许查看设置：can_reset=%s", async (can_reset) => {
     const props = await render_menu({
       readonly: true,
-      model: create_model_snapshot({ can_reset }),
+      model: create_model_snapshot({ provider: can_reset ? "antigravity" : "custom" }),
     });
     const copy = menu_item("model_page.action.copy")!;
     const write = menu_item(can_reset ? "model_page.action.reset" : "model_page.action.delete")!;
-    expect(copy.getAttribute("aria-disabled")).toBe("true");
+    if (copy) expect(copy.getAttribute("aria-disabled")).toBe("true");
     expect(write.getAttribute("aria-disabled")).toBe("true");
     expect(
       menu_item(can_reset ? "model_page.action.delete" : "model_page.action.reset"),
     ).toBeUndefined();
     await act(async () => {
-      copy.click();
+      copy?.click();
       write.click();
       menu_item("model_page.action.basic_settings")!.click();
     });

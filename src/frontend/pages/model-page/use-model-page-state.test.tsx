@@ -35,14 +35,13 @@ function create_snapshot(name = "自定义模型"): ModelPageSnapshotResponse {
   return {
     snapshot: {
       models: [
-        create_model_snapshot({ id: "preset", name: "内置模型" }),
-        create_model_snapshot({ id: "custom", type: "CUSTOM_OPENAI", name, can_reset: false }),
+        create_model_snapshot({ id: "preset", provider: "chatgpt", name: "内置模型" }),
+        create_model_snapshot({ id: "custom", provider: "custom", name }),
         create_model_snapshot({
           id: "responses",
-          type: "CUSTOM_OPENAI_RESPONSES",
-          api_format: "OpenAIResponses",
+          provider: "custom",
+          protocol: "openai-responses",
           name: "Responses 模型",
-          can_reset: false,
         }),
       ],
     },
@@ -100,7 +99,7 @@ describe("useModelPageState", () => {
     await render_hook();
     api_fetch_mock.mockClear();
     await act(async () => latest_state!.request_logout());
-    expect(latest_state!.confirm_state).toEqual({ kind: "logout", model_id: null });
+    expect(latest_state!.confirm_state).toEqual({ kind: "logout", config_id: null });
     expect(api_fetch_mock).not.toHaveBeenCalled();
     await act(async () => latest_state!.close_confirm());
     expect(latest_state!.confirm_state.kind).toBeNull();
@@ -136,35 +135,8 @@ describe("useModelPageState", () => {
     expect(api_fetch_mock).not.toHaveBeenCalled();
   });
 
-  /** 同组模型隔着另一分组，验证重排不会移动其它分组的位置。 */
-  function create_reorder_snapshot() {
-    const payload = create_snapshot();
-    payload.snapshot.models.push(
-      create_model_snapshot({
-        id: "second",
-        type: "CUSTOM_OPENAI",
-        name: "第二模型",
-        can_reset: false,
-      }),
-    );
-    return payload;
-  }
-
-  it.each([["custom"], ["custom", "custom"], ["custom", "preset"]])(
-    "拒绝成员不完整、重复或跨分组的重排：%j",
-    async (...ids) => {
-      api_fetch_mock.mockResolvedValue(create_reorder_snapshot());
-      await render_hook();
-      const before = latest_state!.snapshot;
-      api_fetch_mock.mockClear();
-      await act(async () => latest_state!.request_reorder_models("CUSTOM_OPENAI", ids));
-      expect(latest_state!.snapshot).toBe(before);
-      expect(api_fetch_mock).not.toHaveBeenCalled();
-    },
-  );
-
-  it("重排只移动当前分组，提交失败后恢复原顺序并解除忙碌状态", async () => {
-    api_fetch_mock.mockResolvedValue(create_reorder_snapshot());
+  it("保存重排失败时保留当前快照并解除忙碌状态", async () => {
+    api_fetch_mock.mockResolvedValue(create_snapshot());
     await render_hook();
     const before = latest_state!.snapshot;
     let reject!: (error: Error) => void;
@@ -175,17 +147,11 @@ describe("useModelPageState", () => {
     );
     let pending!: Promise<void>;
     await act(async () => {
-      pending = latest_state!.request_reorder_models("CUSTOM_OPENAI", ["second", "custom"]);
+      pending = latest_state!.request_reorder_models(["responses", "custom"]);
     });
-    expect(latest_state!.snapshot.models.map((model) => model.id)).toEqual([
-      "preset",
-      "second",
-      "responses",
-      "custom",
-    ]);
     expect(latest_state!.readonly).toBe(true);
     expect(api_fetch_mock).toHaveBeenLastCalledWith("/api/models/reorder", {
-      ordered_model_ids: ["second", "custom"],
+      ordered_model_ids: ["responses", "custom"],
     });
     await act(async () => {
       reject(new Error("save failed"));
@@ -220,9 +186,8 @@ describe("useModelPageState", () => {
       0,
       create_model_snapshot({
         id: "copy",
-        type: "CUSTOM_OPENAI",
+        provider: "custom",
         name: "内置模型_副本_2",
-        can_reset: false,
       }),
     );
     copy.resolve(response);
@@ -233,7 +198,6 @@ describe("useModelPageState", () => {
     expect(
       translate.mock.calls.find(([key]) => key === "model_page.feedback.copy_success")?.[1],
     ).toEqual({
-      CATEGORY: "app.model.type.openai",
       NAME: "内置模型_副本_2",
     });
   });
@@ -293,29 +257,18 @@ describe("useModelPageState", () => {
     await render_hook();
 
     expect(
-      latest_state?.grouped_categories.find(
-        (category) => category.type === "CUSTOM_OPENAI_RESPONSES",
-      ),
+      latest_state?.grouped_categories.find((category) => category.group === "custom"),
     ).toMatchObject({
-      models: [{ id: "responses", api_format: "OpenAIResponses" }],
+      models: [{ id: "custom" }, { id: "responses", protocol: "openai-responses" }],
     });
+    const only = create_snapshot();
+    only.snapshot.models.pop();
+    api_fetch_mock.mockResolvedValueOnce(only);
+    await act(async () => latest_state?.refresh_snapshot());
     await act(async () => latest_state?.request_delete_model("custom"));
 
-    expect(latest_state?.confirm_state).toEqual({ kind: null, model_id: null });
+    expect(latest_state?.confirm_state).toEqual({ kind: null, config_id: null });
     expect(push_toast).toHaveBeenCalledWith("warning", "model_page.feedback.delete_last_one");
-  });
-
-  it("刷新下架预设的操作能力，允许删除预设分组最后一项", async () => {
-    const response = create_snapshot();
-    api_fetch_mock.mockResolvedValue(response);
-    await render_hook();
-    expect(latest_state?.snapshot.models[0]).toMatchObject({ can_reset: true });
-    response.snapshot.models[0]!.can_reset = false;
-    await act(async () => latest_state?.refresh_snapshot());
-    expect(latest_state?.snapshot.models[0]).toMatchObject({ type: "PRESET", can_reset: false });
-    await act(async () => latest_state?.request_delete_model("preset"));
-    expect(latest_state?.confirm_state).toEqual({ kind: "delete", model_id: "preset" });
-    expect(push_toast).not.toHaveBeenCalled();
   });
 
   it("乐观更新合并 Agent 容量并保留同组字段", async () => {

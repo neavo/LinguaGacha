@@ -1,4 +1,4 @@
-import { ACP_MAX_CONCURRENCY } from "../../domain/model";
+import { get_provider_rule, is_model_provider } from "../../domain/model";
 import { read_json_integer, read_json_record } from "../../domain/json";
 
 export const AUTO_CONCURRENCY_INITIAL = 4; // 自动模式的启动额度与上下界由产品规则固定。
@@ -101,7 +101,9 @@ export function resolve_request_limits(model: RequestModelRecord): Readonly<{
     0,
     read_json_integer(threshold["rpm_limit"] ?? threshold["rpm_threshold"], 0),
   );
-  const max = model["api_format"] === "AntigravityACP" ? ACP_MAX_CONCURRENCY : null;
+  const max = is_model_provider(model["provider"])
+    ? (get_provider_rule(model["provider"]).max_concurrency ?? null)
+    : null;
   return {
     ...(max === null ? {} : { max_concurrency: max }),
     auto_concurrency: concurrency_limit === 0 && rpm_limit === 0,

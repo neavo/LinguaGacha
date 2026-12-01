@@ -1,4 +1,13 @@
-import type { JSX } from "react";
+import { FilterableOptionList } from "./components/filterable-option-list";
+import {
+  MODEL_PROVIDERS,
+  get_provider_rule,
+  get_model_group,
+  type ModelProviderId,
+} from "@domain/model";
+import { AppPageDialog } from "@frontend/widgets/app-page-dialog";
+import { get_provider_display_name } from "@shared/model-page";
+import { useState, type JSX } from "react";
 import { AppContentState } from "@frontend/widgets/app-content-state";
 import { Plus } from "lucide-react";
 
@@ -54,10 +63,10 @@ export function ModelPage(): JSX.Element {
         model={model_page_state.active_dialog_model}
         readonly={model_page_state.readonly}
         onPatch={(patch) =>
-          model_page_state.update_model_patch(model_page_state.dialog_state.model_id ?? "", patch)
+          model_page_state.update_model_patch(model_page_state.dialog_state.config_id ?? "", patch)
         }
         onRequestTestModel={() =>
-          model_page_state.request_test_model(model_page_state.dialog_state.model_id ?? "")
+          model_page_state.request_test_model(model_page_state.dialog_state.config_id ?? "")
         }
         onClose={model_page_state.close_dialog}
       />
@@ -67,7 +76,7 @@ export function ModelPage(): JSX.Element {
         model={model_page_state.active_dialog_model}
         readonly={model_page_state.readonly}
         onPatch={(patch) =>
-          model_page_state.update_model_patch(model_page_state.dialog_state.model_id ?? "", patch)
+          model_page_state.update_model_patch(model_page_state.dialog_state.config_id ?? "", patch)
         }
         onClose={model_page_state.close_dialog}
       />
@@ -78,7 +87,7 @@ export function ModelPage(): JSX.Element {
         model={model_page_state.active_dialog_model}
         readonly={model_page_state.readonly}
         onPatch={(patch) =>
-          model_page_state.update_model_patch(model_page_state.dialog_state.model_id ?? "", patch)
+          model_page_state.update_model_patch(model_page_state.dialog_state.config_id ?? "", patch)
         }
         onAgentLimitsAdjusted={() => {
           push_toast("warning", t("model_page.feedback.agent_limits_adjusted"));
@@ -92,31 +101,21 @@ export function ModelPage(): JSX.Element {
       <section className="model-page__list" aria-label={t("model_page.title")}>
         {model_page_state.grouped_categories.map((category) => (
           <ModelCategoryCard
-            key={category.type}
+            key={category.group}
             title={category.title}
             description={category.description}
             accent_color={category.accent_color}
             models={category.models}
             add_action={
-              category.can_add ? (
-                <AppButton
+              category.group === "custom" ? (
+                <AddModelButton
                   disabled={model_page_state.readonly}
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  onClick={() => {
-                    void model_page_state.request_add_model(category.type);
-                  }}
-                >
-                  <Plus data-icon="inline-start" />
-                  {t("app.action.add")}
-                </AppButton>
+                  onAdd={model_page_state.request_add_model}
+                />
               ) : null
             }
-            disabled={model_page_state.readonly}
-            on_reorder={(ordered_model_ids) =>
-              model_page_state.request_reorder_models(category.type, ordered_model_ids)
-            }
+            disabled={model_page_state.readonly || category.group === "preset"}
+            on_reorder={model_page_state.request_reorder_models}
             render_model={(model, index, drag_disabled) => (
               <ModelItemChip
                 model={model}
@@ -146,5 +145,46 @@ export function ModelPage(): JSX.Element {
       </section>
       {model_page_state.load_status === "error" && <AppContentState status="error" />}
     </div>
+  );
+}
+
+/** 用户选定供应商并保存成功后关闭选择列表，失败时保留重试入口。 */
+function AddModelButton(props: {
+  disabled: boolean;
+  onAdd: (provider: ModelProviderId) => Promise<boolean>;
+}) {
+  const { t } = useI18n();
+  const [open, set_open] = useState(false);
+  return (
+    <>
+      <AppButton
+        className="model-page__add-button"
+        disabled={props.disabled}
+        type="button"
+        variant="outline"
+        size="sm"
+        onClick={() => set_open(true)}
+      >
+        <Plus data-icon="inline-start" />
+        {t("app.action.add")}
+      </AppButton>
+      {open && (
+        <AppPageDialog open size="md" submitting={props.disabled} onClose={() => set_open(false)}>
+          <FilterableOptionList
+            options={MODEL_PROVIDERS.filter(
+              (provider) => get_model_group({ provider }) === "custom",
+            ).map((provider) => ({
+              id: provider,
+              label: get_provider_display_name(get_provider_rule(provider), t),
+            }))}
+            placeholder={t("model_page.dialog.selector.provider_search_placeholder")}
+            disabled={props.disabled}
+            onSelect={async (provider) => {
+              if (await props.onAdd(provider)) set_open(false);
+            }}
+          />
+        </AppPageDialog>
+      )}
+    </>
   );
 }

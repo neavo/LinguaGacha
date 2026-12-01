@@ -7,7 +7,7 @@ import type { ModelEntrySnapshot } from "@frontend/pages/model-page/types";
 import { AppButton } from "@frontend/widgets/app-button";
 import { AppDropdownMenu, AppDropdownMenuTrigger } from "@frontend/widgets/app-dropdown-menu";
 import { useModelAuthSnapshot } from "@frontend/app/state/model-auth-store";
-import { get_model_access, is_pinned_model } from "@domain/model";
+import { get_model_access } from "@domain/model";
 import { useI18n } from "@frontend/app/locale/locale-context";
 import { Tooltip, TooltipContent, TooltipTrigger, TooltipTarget } from "@frontend/shadcn/tooltip";
 
@@ -22,8 +22,9 @@ type ModelItemChipProps = {
 export function ModelItemChip(props: ModelItemChipProps): JSX.Element {
   const { t } = useI18n();
   const auth = useModelAuthSnapshot();
-  const oauth = get_model_access(props.model) === "chatgpt";
-  const pinned = is_pinned_model(props.model);
+  const access = get_model_access(props.model);
+  const oauth = access === "chatgpt";
+  const pinned = access !== "api_key";
   const auth_state = auth?.connected ? "connected" : "disconnected";
   const drag_label = t(props.drag_disabled ? "app.drag.disabled" : "app.drag.enabled");
   const {

@@ -23,7 +23,7 @@ export type LLMMessage =
 export interface LLMRequestBody {
   auth_session?: string; // 本轮绑定的 OAuth 会话，不承载 token。
   run_id: string; // OneShot 运行身份，同时用于供应商会话路由、诊断与迟到结果隔离
-  work_unit_id: string; // 本轮分块的诊断身份，重试和 Key 轮换继续复用 run_id
+  work_unit_id: string; // 本轮分块的诊断身份，重试继续复用 run_id
   model: JsonValue; // 保留任务启动快照形状，请求边界收窄供应商字段。
   config_snapshot: JsonValue; // 与任务启动时一致，确保重试不读取后续 UI 修改
   messages: LLMMessage[]; // 已由 `PromptBuilder` 拼好，请求准备负责协议转换。

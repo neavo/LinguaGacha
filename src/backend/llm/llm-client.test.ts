@@ -34,9 +34,9 @@ it("OAuth 沿用任务绑定账户，每次派发重新读取凭据", async () =
 
   const body = {
     ...request_body({
-      api_format: "OpenAIResponses",
+      protocol: "openai-responses",
       api_url: "https://api.openai.com/v1",
-      auth_type: "oauth",
+      provider: "chatgpt",
     }),
     auth_session: "bound-session",
   };
@@ -55,7 +55,7 @@ it("OAuth 沿用任务绑定账户，每次派发重新读取凭据", async () =
 
 it.each([
   [
-    "OpenAIResponses",
+    "openai-responses",
     "incomplete.content_filter",
     [
       {
@@ -69,7 +69,7 @@ it.each([
     ],
   ],
   [
-    "Anthropic",
+    "anthropic-messages",
     "refusal",
     [
       {
@@ -80,9 +80,9 @@ it.each([
       { type: "message_stop" },
     ],
   ],
-] as const)("%s 将供应商的明确拒绝归为内容失败", async (api_format, rawStopReason, events) => {
+] as const)("%s 将供应商的明确拒绝归为内容失败", async (protocol, rawStopReason, events) => {
   vi.stubGlobal("fetch", async () => sse(...events));
-  const result = await client.request(request_body({ api_format }), new AbortController().signal);
+  const result = await client.request(request_body({ protocol }), new AbortController().signal);
   expect(result.response_error).toMatchObject({ context: { rawStopReason } });
   expect(result.request_error).toBeUndefined();
 });
@@ -176,7 +176,7 @@ it.each([
   ["https://generativelanguage.googleapis.com/v1", "OTHER", "request_error"],
 ] as const)("Google %s 的提示词拦截 %s 进入 %s", async (api_url, blockReason, channel) => {
   vi.stubGlobal("fetch", async () => sse({ promptFeedback: { blockReason } }));
-  const body = request_body({ api_format: "Google", api_url });
+  const body = request_body({ protocol: "google-generative-ai", api_url });
   const { request_error, response_error } = await client.request(
     body,
     new AbortController().signal,
@@ -186,14 +186,14 @@ it.each([
   });
 });
 
-it.each(["OpenAI", "OpenAIResponses", "Anthropic"] as const)(
+it.each(["openai-completions", "openai-responses", "anthropic-messages"] as const)(
   "%s 把 HTTP 日期转换为调度器使用的等待时长",
-  async (api_format) => {
+  async (protocol) => {
     const retry_at = new Date(Date.now() + 90_000).toUTCString();
     vi.stubGlobal("fetch", async () =>
       Response.json(error_body(429), { status: 429, headers: { "retry-after": retry_at } }),
     );
-    const result = await client.request(request_body({ api_format }), new AbortController().signal);
+    const result = await client.request(request_body({ protocol }), new AbortController().signal);
     expect(result).toMatchObject({ http_status: 429, request_error: expect.any(Object) });
     expect(result.retry_after_ms).toBe(Date.parse(retry_at) - result.http_received_at!);
   },
@@ -224,7 +224,7 @@ it("Google 并行请求经应用代理保留原始响应头和各自的 HTTP 状
   const [limited, unauthorized, disconnected] = await Promise.all(
     ["limited", "unauthorized", "disconnect"].map((route) =>
       client.request(
-        request_body({ api_format: "Google", api_url: root + "/" + route + "/v1" }),
+        request_body({ protocol: "google-generative-ai", api_url: root + "/" + route + "/v1" }),
         new AbortController().signal,
       ),
     ),
@@ -282,7 +282,7 @@ function request_body(model: JsonRecord = {}, timeout = 5): LLMRequestBody {
     run_id: "run",
     work_unit_id: "unit",
     model: {
-      api_format: "OpenAI",
+      protocol: "openai-completions",
       api_url: "https://example.com/v1",
       api_key: "key",
       model_id: "fixture",

@@ -15,21 +15,8 @@ export const ja_jp_model_page = {
   },
   title: "モデル管理",
   category: {
-    preset: {
-      description: "アプリ内蔵のプリセットモデル",
-    },
-    custom_google: {
-      description: "Google Gemini API 形式に対応するカスタムモデル",
-    },
-    custom_openai: {
-      description: "OpenAI API 形式に対応するカスタムモデル",
-    },
-    custom_openai_responses: {
-      description: "OpenAI Responses API 形式に対応するカスタムモデル",
-    },
-    custom_anthropic: {
-      description: "Anthropic Claude API 形式に対応するカスタムモデル",
-    },
+    preset: { description: "アプリ内蔵のプリセットモデル" },
+    custom: { description: "API キーまたはローカルアドレスで接続するモデル" },
   },
   copy_name: "{NAME}_コピー",
   action: {
@@ -43,9 +30,17 @@ export const ja_jp_model_page = {
     fetch: "取得",
     test: "テスト",
   },
+  providers: {
+    custom: "カスタムプロバイダー",
+    zhipu: "Zhipu",
+    moonshot: "Moonshot",
+    aliyun: "Aliyun",
+    volcengine: "Volcengine",
+  },
   dialog: {
     selector: {
       loading: "モデル一覧を取得中 …",
+      provider_search_placeholder: "プロバイダーを絞り込む …",
       search_placeholder: "モデルを絞り込む …",
       empty: "有効なデータがありません …",
     },
@@ -60,13 +55,17 @@ export const ja_jp_model_page = {
     },
   },
   feedback: {
-    copy_success: "モデルを複製しました\nグループ：{CATEGORY}\n名前：{NAME}",
-    delete_last_one: "各カテゴリにはモデルが 1 つ以上必要なため、削除できません …",
+    copy_success: "{NAME} を複製しました",
+    delete_last_one: "マイモデルには少なくとも 1 つのモデルが必要です",
     agent_limits_adjusted: "設定値が無効なため、利用できる値に自動調整しました …",
     json_format_error: "JSON の形式が無効です。有効な JSON オブジェクトを入力してください …",
     test_failed: "モデルのテストに失敗しました。しばらくしてから再試行してください …",
   },
   fields: {
+    protocol: {
+      title: "API プロトコル",
+      description: "このモデル設定で使用するリクエストプロトコル",
+    },
     speed: {
       ultrafast: "UltraFast",
       default_description: "速度レベルを指定せず、プラットフォームの既定設定を使用します。",
@@ -86,9 +85,9 @@ export const ja_jp_model_page = {
       description: "AGENT タスクにのみ適用。0 = 自動",
     },
     name: {
-      title: "モデル名",
-      description: "アプリ内の表示に使うモデル名を入力してください。モデルの動作には影響しません",
-      placeholder: "モデル名を入力 …",
+      title: "表示名",
+      description: "アプリ内でこのモデル設定を見分けるための名前です",
+      placeholder: "表示名を入力 …",
     },
     api_url: {
       title: "API アドレス",
@@ -97,8 +96,7 @@ export const ja_jp_model_page = {
     },
     api_key: {
       title: "API キー",
-      description:
-        "API キー（例：sk-d0daba12345678fd8eb7b8d31c123456）を入力してください。複数のキーは 1 行に 1 つずつ入力すると順番に使用します",
+      description: "この接続先の API キーを入力します",
       placeholder: "API キーを入力 …",
     },
     model_id: {

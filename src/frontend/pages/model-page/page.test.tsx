@@ -3,6 +3,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { create_model_snapshot } from "@frontend/pages/model-page/model-test-fixture";
+import { INPUT_QUERY_DEBOUNCE_MS } from "@frontend/widgets/interactions/use-debounce";
 import { ModelPage } from "./page";
 
 const { push_toast_mock, use_model_page_state_mock } = vi.hoisted(() => ({
@@ -42,7 +43,11 @@ vi.mock("@frontend/widgets/app-alert-dialog", () => ({
 
 /** 隔离页面动作分发，交互效果由对应 Hook 测试负责。 */
 function create_model_page_state() {
-  const model = create_model_snapshot({ id: "model-openai-1", name: "OpenAI 模型" });
+  const model = create_model_snapshot({
+    id: "model-openai-1",
+    provider: "antigravity",
+    name: "OpenAI 模型",
+  });
   const open_dialog = vi.fn();
 
   return {
@@ -55,17 +60,17 @@ function create_model_page_state() {
       test_disabled: false,
       grouped_categories: [
         {
-          type: "PRESET",
+          group: "preset",
           title: "预设模型",
-          description: "预设模型说明",
+          description: "model_page.category.preset.description",
           accent_color: "blue",
-          can_add: false,
+
           models: [model],
         },
       ],
-      dialog_state: { kind: null, model_id: null },
+      dialog_state: { kind: null, config_id: null },
       active_dialog_model: null,
-      confirm_state: { kind: null, model_id: null },
+      confirm_state: { kind: null, config_id: null },
       open_dialog,
       close_dialog: vi.fn(),
       update_model_patch: vi.fn(),
@@ -118,9 +123,43 @@ describe("ModelPage", () => {
     expect(container.querySelector(".model-page__category-card")).toBe(category);
   });
 
+  it("按显示名称筛选供应商，添加失败后可在原列表重试", async () => {
+    const { state } = create_model_page_state();
+    state.grouped_categories.push({
+      ...state.grouped_categories[0]!,
+      group: "custom",
+      models: [],
+    });
+    state.request_add_model.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    use_model_page_state_mock.mockReturnValue(state);
+    container = document.createElement("div");
+    document.body.append(container);
+    root = createRoot(container);
+    await act(async () => root!.render(<ModelPage />));
+    const button = (label: string) =>
+      [...document.querySelectorAll("button")].find((el) => el.textContent?.startsWith(label));
+    await act(async () => button("app.action.add")!.click());
+    const input = document.querySelector<HTMLInputElement>('[role="dialog"] input')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
+        input,
+        "CODE GO",
+      );
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(
+      async () => new Promise<void>((resolve) => setTimeout(resolve, INPUT_QUERY_DEBOUNCE_MS)),
+    );
+    expect(button("OpenCode Zen")).toBeUndefined();
+    await act(async () => button("OpenCode Go")!.click());
+    expect(input.value).toBe("CODE GO");
+    await act(async () => button("OpenCode Go")!.click());
+    expect(state.request_add_model).toHaveBeenCalledWith("opencode-go");
+    expect(button("OpenCode Go")).toBeUndefined();
+  });
   it("菜单动作提交所在条目的模型 ID", async () => {
     const { open_dialog, state } = create_model_page_state();
-    const other = create_model_snapshot({ id: "other", name: "另一个模型", can_reset: false });
+    const other = create_model_snapshot({ id: "other", name: "另一个模型" });
     state.snapshot.models.push(other);
     state.grouped_categories[0]!.models.push(other);
     use_model_page_state_mock.mockReturnValue(state);

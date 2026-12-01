@@ -165,7 +165,7 @@ export class BatchRequestService {
     const t = create_text_resolver(resolve_app_locale(settings["app_language"]));
     const model_config_id = String(model["id"] ?? "");
     const config = read_model_request_snapshot(model, { user_agent: "" });
-    const secrets = [...config.api_keys, ...Object.values(config.headers)].filter(Boolean);
+    const secrets = [config.api_key, ...Object.values(config.headers)].filter(Boolean);
     /** 在发布前清除响应和错误中回显的凭据。 */
     const redact = (_key: string, value: unknown): unknown =>
       typeof value === "string"
@@ -250,12 +250,12 @@ export class BatchRequestService {
           >({
             model,
             timeout_ms: read_request_timeout_ms(settings),
-            dispatch: async ({ id, payload }, key, request_signal) => {
+            dispatch: async ({ id, payload }, request_signal) => {
               const received = await this.client.request(
                 {
                   run_id: handle.run_id,
                   work_unit_id: id,
-                  model: { ...model, api_key: key },
+                  model,
                   config_snapshot: settings,
                   messages: payload["messages"] as unknown as LLMMessage[],
                   ...(auth_session === undefined ? {} : { auth_session }),
@@ -303,8 +303,8 @@ export class BatchRequestService {
               };
             },
             on_state: (state) => this.tasks.update_request_state(handle, state),
-            on_failure: (key_index, error) =>
-              log_batch_request_failure(run_log, BATCH_REQUEST_LOG_SOURCE, key_index, error, t),
+            on_failure: (error) =>
+              log_batch_request_failure(run_log, BATCH_REQUEST_LOG_SOURCE, error, t),
           });
           /** 单项正文错误单独结算，文件发布错误交给整批收尾。 */
           const run_one = async (index: number) => {

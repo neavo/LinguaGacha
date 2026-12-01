@@ -44,8 +44,8 @@ async function setup(request: LLMClientPort["request"] = async () => response())
         id: "fixture",
         name: "Fixture",
         api_url: "https://example.test/v1",
-        api_format: "OpenAIResponses",
-        auth_type: "api_key",
+        protocol: "openai-responses",
+        provider: "custom",
         api_key: "private",
         model_id: "model",
         thinking: { level: "HIGH" },
@@ -171,7 +171,7 @@ describe("batch request", () => {
       })
       .mockResolvedValueOnce(response());
     const f = await setup(request);
-    f.settings.models[0]!.api_format = "Anthropic";
+    f.settings.models[0]!.protocol = "anthropic-messages";
     const messages = [
       {
         role: "user",
@@ -245,7 +245,7 @@ describe("batch request", () => {
     await f.tasks.dispose();
   });
 
-  it("失败后换密钥成功只结算一次，日志采用累计用量", async () => {
+  it("冷却后重试成功只结算一次，日志采用累计用量", async () => {
     const request = vi
       .fn<LLMClientPort["request"]>()
       .mockResolvedValueOnce({
@@ -255,7 +255,7 @@ describe("batch request", () => {
       })
       .mockResolvedValueOnce({ ...response(), usage_complete: true });
     const f = await setup(request);
-    f.settings.models[0]!.api_key = "first\nsecond";
+
     await f.write_manifest([{ id: "one", input_file: "good.json" }]);
     try {
       const value = await f.run();
@@ -283,7 +283,7 @@ describe("batch request", () => {
     } finally {
       await f.tasks.dispose();
     }
-  });
+  }, 20_000);
 
   it.each(["progress", "completion"])("成果发布后 %s 事件失败保留逐项成功", async (event) => {
     const f = await setup();

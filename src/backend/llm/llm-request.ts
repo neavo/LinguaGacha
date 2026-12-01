@@ -1,13 +1,14 @@
-import { getOpenCodeSessionHeaders, type StreamOptions } from "@earendil-works/pi-ai";
+import type { StreamOptions } from "@earendil-works/pi-ai";
 
 import {
   Model,
   get_model_access,
+  read_model_connection,
   normalize_model_speed_level,
   type ModelSpeedLevel,
   CHATGPT_BASE_URL,
-  type ModelAuthType,
-  type ModelApiFormat,
+  type ModelProviderId,
+  type ModelProtocol,
   type ModelThinkingLevel,
 } from "../../domain/model";
 import { create_provider_error } from "../network/provider-error";
@@ -30,9 +31,10 @@ export type ModelRequestIdentity = Readonly<{
 
 /** 单次翻译与 Agent 共用的请求快照；模型能力独立解析后交给 Pi 模型构造。 */
 export type ModelRequestSnapshot = Readonly<{
-  auth_type: ModelAuthType;
-  api_format: ModelApiFormat; // 用户选定的请求协议，与目录模板来源独立。
-  api_keys: readonly string[]; // API Key 路径至少保留一个凭据；OAuth 不在快照中保存 token。
+  provider: ModelProviderId;
+  session_id?: string | undefined;
+  protocol: ModelProtocol; // 用户选定的请求协议，与目录模板来源独立。
+  api_key: string; // 账户访问凭据由认证服务持有。
   endpoint: ResolvedModelEndpoint;
   model_id: string; // 配置身份保留原始 ID，请求资源由 endpoint 拥有。
   headers: Readonly<Record<string, string>>;
@@ -53,62 +55,43 @@ const ENDPOINT_ERRORS = Object.freeze({
     "Vertex api_url and model_id specify different projects or locations. Make both fields use the same scope.",
 });
 
-/** 多行密钥去空白；本地免密接口仍使用 Pi 要求的非空占位值。 */
-export function collect_api_keys(raw_api_key: string): string[] {
-  const keys = raw_api_key
-    .split(/\r?\n/u)
-    .map((key) => key.trim())
-    .filter(Boolean);
-  return keys.length > 0 ? keys : ["no_key_required"];
-}
-
-/** 模型列表只读取首个凭据，密钥轮换由翻译调度器负责。 */
-export function get_primary_api_key(raw_api_key: string): string {
-  return collect_api_keys(raw_api_key)[0] ?? "no_key_required";
-}
-
 /** JSON 配置只在请求边界收窄，扩展字段仅在用户启用时生效。 */
 export function read_model_request_snapshot(
   model: JsonValue,
   identity: ModelRequestIdentity,
 ): ModelRequestSnapshot {
   const record = read_json_record(model);
-  const api_format = Model.normalize_api_format(record["api_format"]);
+  const { provider, protocol, api_key, api_url, model_id } = read_model_connection(record);
   const request = read_json_record(record["request"]);
   const threshold = read_json_record(record["threshold"]);
   const thinking = read_json_record(record["thinking"]);
-  const model_id = String(record["model_id"] ?? "");
-  const endpoint = resolve_model_endpoint(String(record["api_url"] ?? ""), api_format, model_id);
+  const endpoint = resolve_model_endpoint(api_url, protocol, model_id, provider);
   if (endpoint.error !== null)
     throw create_provider_error(ENDPOINT_ERRORS[endpoint.error], undefined, { retryable: false });
-  const base_url = endpoint.base_url;
-  const access = get_model_access(record);
-  const auth_type = access === "chatgpt" ? "oauth" : "api_key";
-  const api_keys = access !== "api_key" ? [] : collect_api_keys(String(record["api_key"] ?? ""));
+  const generation = read_json_record(record["generation"]);
+  const headers = read_enabled_record(request, "extra_headers", "extra_headers_custom_enable");
+  const access = get_model_access({ provider });
   // Vertex 要求显式 Key，并拒绝 Pi 会转入 ADC 的标记。
   if (
-    endpoint.api === "google-vertex" &&
-    (api_keys.length === 0 ||
-      api_keys.some(
-        (key) =>
-          key === "no_key_required" || key === "gcp-vertex-credentials" || /^<[^>]+>$/u.test(key),
-      ))
+    protocol === "google-vertex" &&
+    (!api_key ||
+      api_key === "no_key_required" ||
+      api_key === "gcp-vertex-credentials" ||
+      /^<[^>]+>$/u.test(api_key))
   )
     throw create_provider_error(
       "Vertex requires an API Key in api_key. ADC is not supported.",
       undefined,
       { retryable: false },
     );
-  if (auth_type === "oauth") {
-    const generation = read_json_record(record["generation"]);
+  if (access === "chatgpt") {
     for (const field of ["temperature", "top_p"])
       if (generation[`${field}_custom_enable`] === true)
         throw create_provider_error(`Unsupported field: ${field}`, undefined, { retryable: false });
-    if (api_format !== "OpenAIResponses" || base_url !== CHATGPT_BASE_URL)
+    if (endpoint.base_url !== CHATGPT_BASE_URL)
       throw create_provider_error("ChatGPT requires the official Responses endpoint", undefined, {
         retryable: false,
       });
-    const headers = read_enabled_record(request, "extra_headers", "extra_headers_custom_enable");
     for (const key of Object.keys(headers)) {
       if (
         [
@@ -123,36 +106,29 @@ export function read_model_request_snapshot(
     }
   }
   return {
-    auth_type,
-    api_format,
-    api_keys,
+    provider,
+    session_id: identity.session_id,
+    protocol,
+    api_key: access === "api_key" ? api_key : "",
     endpoint,
     model_id,
-    headers:
-      access !== "antigravity"
-        ? build_request_headers(
-            base_url,
-            identity,
-            read_enabled_record(request, "extra_headers", "extra_headers_custom_enable"),
-          )
-        : {},
+    headers: access !== "antigravity" ? build_request_headers(identity, headers) : {},
     extra_body:
       access !== "antigravity"
         ? read_enabled_record(request, "extra_body", "extra_body_custom_enable")
         : {},
-    generation: read_json_record(record["generation"]),
+    generation,
     output_token_limit: read_json_integer(
       threshold["output_token_limit"],
       DEFAULT_OUTPUT_TOKEN_LIMIT,
     ),
-    speed_level: normalize_model_speed_level(request["speed_level"]),
+    speed_level: normalize_model_speed_level(protocol, request["speed_level"]),
     thinking_level: Model.normalize_thinking_level(thinking["level"]),
   };
 }
 
 /** 请求头大小写不敏感覆盖；Google 对象展开要求保留 `User-Agent` 拼写。 */
 export function build_request_headers(
-  base_url: string,
   identity: ModelRequestIdentity,
   extra_headers: Readonly<JsonRecord>,
 ): Record<string, string> {
@@ -163,7 +139,6 @@ export function build_request_headers(
   delete headers["user-agent"];
   return {
     "User-Agent": user_agent,
-    ...getOpenCodeSessionHeaders({ baseUrl: base_url, provider: "" }, identity.session_id),
     ...headers,
   };
 }
@@ -185,7 +160,7 @@ export function resolve_one_shot_generation_options(
   const temperature = read_custom_number(snapshot.generation, "temperature");
   if (
     temperature !== null &&
-    (snapshot.api_format !== "Anthropic" ||
+    (snapshot.protocol !== "anthropic-messages" ||
       snapshot.thinking_level === "OFF" ||
       snapshot.thinking_level === "DEFAULT")
   ) {
@@ -196,9 +171,9 @@ export function resolve_one_shot_generation_options(
   const top_p = read_custom_number(snapshot.generation, "top_p");
   if (
     top_p !== null &&
-    (snapshot.api_format === "OpenAI" ||
-      snapshot.api_format === "OpenAIResponses" ||
-      snapshot.api_format === "SakuraLLM")
+    (snapshot.protocol === "openai-completions" ||
+      snapshot.protocol === "openai-responses" ||
+      snapshot.protocol === "sakura")
   ) {
     result.samplingParams = { top_p };
   }

@@ -237,13 +237,6 @@ export class AppPathService {
   }
 
   /**
-   * 返回内置模型预设目录，保持模型资源入口集中
-   */
-  public get_model_preset_dir(): string {
-    return this.get_builtin_path("model", PRESET_DIR_NAME);
-  }
-
-  /**
    * 返回必需的内置 Agent system prompt 路径。
    */
   public get_agent_system_prompt_path(): string {

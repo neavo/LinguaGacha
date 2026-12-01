@@ -4,14 +4,11 @@ import type { JsonRecord } from "../../../domain/json";
 
 /** 构造模型配置，凭据均为测试自有值。 */
 function model(api_url: string, api_key = "fixture-key"): JsonRecord {
-  return { api_url, api_key, api_format: "OpenAIResponses" };
+  return { provider: "deepseek", api_url, api_key, protocol: "openai-responses" };
 }
 
 it("官方凭据与主控无关，启动固定首个有效 Key 且只发送 Search 参数", async () => {
-  const configured = model(
-    "https://api.deepseek.com/v1/responses",
-    "no_key_required\n first-key\nsecond-key",
-  );
+  const configured = model("https://api.deepseek.com/v1/responses", "first-key");
   const config = { models: [model("https://proxy.example/v1"), configured] };
   const search = create_search_port(config);
   configured["api_key"] = "updated-key";
@@ -42,7 +39,7 @@ it.each([
   model("https://api.deepseek.com:444"),
   model("https://user@api.deepseek.com"),
   model("https://api.deepseek.com/?key=x"),
-  { ...model("https://api.deepseek.com"), auth_type: "oauth" },
+  { ...model("https://api.deepseek.com"), provider: "chatgpt" },
 ])("无官方凭据时默认 Exa，显式 DeepSeek 报错且不发请求：%j", async (record) => {
   const fetcher = vi.fn().mockResolvedValue(new Response("result"));
   vi.stubGlobal("fetch", fetcher);

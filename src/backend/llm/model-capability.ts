@@ -12,8 +12,10 @@ import {
 
 import {
   MODEL_THINKING_LEVELS,
+  get_provider_rule,
   type Model,
-  type ModelApiFormat,
+  type ModelProtocol,
+  type ModelRequestPolicy,
   type ModelThinkingLevel,
 } from "../../domain/model";
 import {
@@ -24,12 +26,11 @@ import {
   type ModelAgentLimits,
 } from "../../domain/model-agent";
 import {
-  MISTRAL_API_BASE_URL,
   resolve_model_base_url,
   resolve_model_endpoint,
   type ResolvedModelEndpoint,
 } from "../../domain/model-endpoint";
-import { MODEL_CAPABILITY_OVERRIDES, type ModelRequestPolicy } from "./llm-overrides";
+import { MODEL_CAPABILITY_OVERRIDES } from "./llm-overrides";
 import { match_model_id, type PiCatalogModel, type PiModelIndex } from "./pi-model-index";
 
 const MODEL_OVERRIDES_BY_ID = new Map(
@@ -92,11 +93,11 @@ export type ResolvedModelCapability = Readonly<{
   request?: ModelRequestPolicy; // 随本次能力解析固定，由载荷层应用。
 }>;
 
-type ModelCapabilityInput = Pick<Model, "api_format" | "api_url" | "model_id" | "agent">;
+type ModelCapabilityInput = Pick<Model, "provider" | "protocol" | "api_url" | "model_id" | "agent">;
 
 type TemplateSelection = Readonly<{
   model: PiCatalogModel;
-  exact: boolean; // 地址、协议与模型均命中目录记录
+  exact: boolean; // 供应商或根地址、协议与型号均命中目录记录
 }>;
 
 /** 仅继承模型族的消息格式与生成参数。新网关字段只有精确匹配才能使用。 */
@@ -128,7 +129,7 @@ export function resolve_model_capability(
   catalog: PiModelIndex,
   acp?: AcpCapabilityReader,
 ): ResolvedModelCapability {
-  if (model.api_format === "AntigravityACP") {
+  if (model.protocol === "antigravity-acp") {
     const cached = acp?.get_cached_model_capability(model.model_id);
     const context_window = cached?.window ?? 1_048_576;
     const agent = resolve_agent_limits(
@@ -144,14 +145,35 @@ export function resolve_model_capability(
       reasoning: true,
     };
   }
-  const endpoint = resolve_model_endpoint(model.api_url, model.api_format, model.model_id);
+  const endpoint = resolve_model_endpoint(
+    model.api_url,
+    model.protocol,
+    model.model_id,
+    model.provider,
+  );
   const model_id = endpoint.model_id;
+  const rule = get_provider_rule(model.provider);
+  const catalog_provider = rule.catalog_provider ?? rule.pi_provider;
   const matches = catalog.match_models(model_id);
-  const api_order = resolve_pi_api_order(endpoint.api);
-  const selection = select_pi_thinking_template(model.api_format, endpoint, matches, api_order);
+  const api_order = resolve_pi_api_order(model.protocol);
+  const native = matches.find(
+    (entry) => entry.provider === catalog_provider && entry.api === api_order[0],
+  );
+  // Mistral 在 Conversations 目录公布共用的思考档位，协议专属 compat 仍按目标协议筛选。
+  const mistral_chat =
+    model.provider === "mistral" && model.protocol === "openai-responses"
+      ? matches.find(
+          (entry) => entry.provider === "mistral" && entry.api === "mistral-conversations",
+        )
+      : undefined;
+  const selection = native
+    ? { model: native, exact: native.id.toLowerCase() === model_id.toLowerCase() }
+    : mistral_chat
+      ? { model: mistral_chat, exact: false }
+      : select_pi_thinking_template(model.protocol, endpoint, matches, api_order);
   const pi_template = selection?.model;
   const app_override = match_model_id(model_id, MODEL_OVERRIDES_BY_ID);
-  const protocol_override = app_override?.protocols[model.api_format];
+  const protocol_override = app_override?.protocols[model.protocol];
   const reasoning = protocol_override?.reasoning ?? pi_template?.reasoning === true;
   const thinking_level_map =
     protocol_override?.thinking_level_map === undefined
@@ -163,7 +185,7 @@ export function resolve_model_capability(
       ? template_compat
       : { ...template_compat, ...protocol_override.compat };
   const available_thinking_levels = resolve_available_thinking_levels(
-    model.api_format,
+    model.protocol,
     reasoning,
     thinking_level_map,
     compat,
@@ -185,7 +207,9 @@ export function resolve_model_capability(
     reasoning,
     ...(thinking_level_map === undefined ? {} : { thinking_level_map }),
     ...(compat === undefined ? {} : { compat }),
-    ...(protocol_override?.request === undefined ? {} : { request: protocol_override.request }),
+    ...(model.protocol === "openai-responses" && rule.responses_policy
+      ? { request: rule.responses_policy }
+      : {}),
   };
 }
 
@@ -234,7 +258,7 @@ export function resolve_product_thinking_level(
 
 /** 完整请求身份优先，按协议与供应商顺序回退，选出一条完整思考模板。 */
 function select_pi_thinking_template(
-  api_format: ModelApiFormat,
+  protocol: ModelProtocol,
   endpoint: ResolvedModelEndpoint,
   matches: readonly PiCatalogModel[],
   api_order: readonly Api[],
@@ -244,21 +268,10 @@ function select_pi_thinking_template(
   const matches_endpoint = (candidate: PiCatalogModel) =>
     base_url !== null &&
     candidate.id.toLowerCase() === configured_id &&
-    normalize_catalog_endpoint(resolve_model_base_url(candidate.baseUrl, api_format)) === base_url;
+    normalize_catalog_endpoint(resolve_model_base_url(candidate.baseUrl, protocol)) === base_url;
   const exact = matches.filter(
     (candidate) => candidate.api === api_order[0] && matches_endpoint(candidate),
   );
-  if (
-    exact.length === 0 &&
-    endpoint.api === "OpenAIResponses" &&
-    base_url === MISTRAL_API_BASE_URL
-  ) {
-    // Pi 在原生 Chat 目录提供同一部署的档位。read_template_compat 会按协议筛选兼容字段。
-    const chat = matches.find(
-      (candidate) => candidate.api === "mistral-conversations" && matches_endpoint(candidate),
-    );
-    if (chat !== undefined) return { model: chat, exact: false };
-  }
   const templates = exact.length > 0 ? exact : matches;
   for (const api of api_order) {
     const candidates = templates.filter((candidate) => candidate.api === api);
@@ -294,28 +307,28 @@ function read_template_compat(
 }
 
 /** 按产品协议选择 Pi API 形态；同形态再交给供应商优先级决胜。 */
-function resolve_pi_api_order(api: ResolvedModelEndpoint["api"]): readonly Api[] {
+function resolve_pi_api_order(api: ModelProtocol): readonly Api[] {
   if (api === "mistral-conversations") return [api];
   if (api === "google-vertex") return ["google-vertex", "google-generative-ai"];
   if (api === "google-generative-ai") return ["google-generative-ai", "google-vertex"];
-  if (api === "Anthropic") return ["anthropic-messages"];
-  if (api === "OpenAIResponses") {
+  if (api === "anthropic-messages") return ["anthropic-messages"];
+  if (api === "openai-responses") {
     return ["openai-responses", "azure-openai-responses", "openai-completions"];
   }
-  if (api === "OpenAI") return ["openai-completions", "openai-responses"];
+  if (api === "openai-completions") return ["openai-completions", "openai-responses"];
   return [];
 }
 
 /** 用 Pi 的公开能力探针投影产品六档；OpenAI 开关型兼容模型只暴露关/低。 */
 function resolve_available_thinking_levels(
-  api_format: ModelApiFormat,
+  protocol: ModelProtocol,
   reasoning: boolean,
   thinking_level_map: ThinkingLevelMap | undefined,
   compat: PiCatalogModel["compat"] | undefined,
 ): readonly ModelThinkingLevel[] {
-  if (!reasoning || api_format === "SakuraLLM") return [];
+  if (!reasoning || protocol === "sakura") return [];
   if (
-    api_format === "OpenAI" &&
+    protocol === "openai-completions" &&
     thinking_level_map === undefined &&
     compat !== undefined &&
     "thinkingFormat" in compat &&

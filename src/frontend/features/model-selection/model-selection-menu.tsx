@@ -1,7 +1,7 @@
 import { Fragment, type JSX } from "react";
 import { Boxes, Circle, CircleCheck } from "lucide-react";
 
-import { MODEL_TYPES, type ModelThinkingLevel, type ModelUsage } from "@domain/model";
+import { MODEL_GROUPS, type ModelThinkingLevel, type ModelUsage } from "@domain/model";
 import { useI18n } from "@frontend/app/locale/locale-context";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@frontend/shadcn/tooltip";
 import {
@@ -16,7 +16,7 @@ import { useAppDropdownMenuClose } from "@frontend/widgets/app-dropdown-menu-con
 import { read_selected_model, type ModelSelectionController } from "./use-model-selection";
 import {
   MODEL_THINKING_LEVEL_LABEL_KEY,
-  MODEL_TYPE_TITLE_KEY,
+  MODEL_GROUP_TITLE_KEY,
   order_model_thinking_levels,
 } from "./model-selection-meta";
 import type { ModelSelectionInput, ModelSelectionOption } from "@shared/model-selection";
@@ -81,18 +81,18 @@ export function ModelSelectionOptions(props: {
 
   return (
     <>
-      {MODEL_TYPES.map((model_type) => {
-        const models = props.models.filter((model) => model.type === model_type);
-        const current_category = selected?.type === model_type;
+      {MODEL_GROUPS.map((group) => {
+        const models = props.models.filter((model) => model.group === group);
+        const current_category = selected?.group === group;
         const CategoryIcon = current_category ? CircleCheck : Circle;
         return (
-          <AppDropdownMenuSub key={model_type}>
+          <AppDropdownMenuSub key={group}>
             <AppDropdownMenuSubTrigger
               disabled={disabled || models.length === 0}
               aria-current={current_category ? "true" : undefined}
             >
               <CategoryIcon aria-hidden="true" />
-              <span>{t(MODEL_TYPE_TITLE_KEY[model_type])}</span>
+              <span>{t(MODEL_GROUP_TITLE_KEY[group])}</span>
             </AppDropdownMenuSubTrigger>
             <AppDropdownMenuSubContent>
               {models.map((model) => {

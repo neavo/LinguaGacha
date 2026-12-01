@@ -13,7 +13,7 @@ type ResponseFixture = {
 // 自有模型名与成功响应覆盖 SDK 加载和流读取，协议细节由对应业务测试负责。
 const responses: ResponseFixture[] = [
   {
-    format: "OpenAI",
+    format: "openai-completions",
     events: [
       {
         choices: [
@@ -23,7 +23,7 @@ const responses: ResponseFixture[] = [
     ],
   },
   {
-    format: "OpenAIResponses",
+    format: "openai-responses",
     events: [
       {
         type: "response.output_item.added",
@@ -52,7 +52,7 @@ const responses: ResponseFixture[] = [
     ],
   },
   {
-    format: "Anthropic",
+    format: "anthropic-messages",
     events: [
       {
         type: "message_start",
@@ -66,7 +66,7 @@ const responses: ResponseFixture[] = [
     ],
   },
   {
-    format: "Google",
+    format: "google-generative-ai",
     events: [
       {
         candidates: [
@@ -81,7 +81,7 @@ const catalog = create_pi_model_index([]);
 for (const fixture of responses) {
   const model = Model.from_json(
     {
-      api_format: fixture.format,
+      protocol: fixture.format,
       model_id: "fixture",
       api_key: "fixture",
       api_url: "https://fixture.example/v1",

@@ -272,7 +272,7 @@ function snapshot(
     models: [
       {
         id: "preset",
-        type: "PRESET",
+        group: "preset",
         name: "Preset",
         agent_limits: { context_window: 288_000, max_output_tokens: 32_000 },
         thinking_level,
@@ -280,7 +280,7 @@ function snapshot(
       },
       {
         id: "openai",
-        type: "CUSTOM_OPENAI",
+        group: "custom",
         name: "OpenAI",
         agent_limits: { context_window: 400_000, max_output_tokens: 50_000 },
         thinking_level: "OFF",

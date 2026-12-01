@@ -13,21 +13,8 @@ export const zh_cn_model_page = {
   },
   title: "模型管理",
   category: {
-    preset: {
-      description: "应用内置的预设模型",
-    },
-    custom_google: {
-      description: "兼容 Google Gemini API 格式的自定义模型",
-    },
-    custom_openai: {
-      description: "兼容 OpenAI API 格式的自定义模型",
-    },
-    custom_openai_responses: {
-      description: "兼容 OpenAI Responses API 格式的自定义模型",
-    },
-    custom_anthropic: {
-      description: "兼容 Anthropic Claude API 格式的自定义模型",
-    },
+    preset: { description: "应用内置的预设模型" },
+    custom: { description: "通过接口密钥或本地地址连接的模型" },
   },
   copy_name: "{NAME}_副本",
   action: {
@@ -41,9 +28,17 @@ export const zh_cn_model_page = {
     fetch: "获取",
     test: "测试",
   },
+  providers: {
+    custom: "自定义供应商",
+    zhipu: "智谱",
+    moonshot: "月之暗面",
+    aliyun: "阿里云",
+    volcengine: "火山引擎",
+  },
   dialog: {
     selector: {
       loading: "正在获取模型列表 …",
+      provider_search_placeholder: "筛选供应商 …",
       search_placeholder: "筛选模型 …",
       empty: "没有有效数据 …",
     },
@@ -58,13 +53,14 @@ export const zh_cn_model_page = {
     },
   },
   feedback: {
-    copy_success: "模型已复制\n分组：{CATEGORY}\n名称：{NAME}",
-    delete_last_one: "每个分类至少需要保留一个模型，无法删除 …",
+    copy_success: "已生成副本：{NAME}",
+    delete_last_one: "「我的模型」中至少需要保留一个模型",
     agent_limits_adjusted: "设置值非法，已为您自动调整为可用配置 …",
     json_format_error: "JSON 格式错误，请输入有效的 JSON 对象 …",
     test_failed: "模型测试失败 …",
   },
   fields: {
+    protocol: { title: "接口协议", description: "此模型配置使用的请求协议" },
     speed: {
       ultrafast: "UltraFast",
       default_description: "不指定速度等级，遵循平台的默认设置",
@@ -83,9 +79,9 @@ export const zh_cn_model_page = {
       description: "仅对 AGENT 任务生效，0 = 自动",
     },
     name: {
-      title: "模型名称",
-      description: "请输入模型名称，仅用于应用内显示，无实际作用",
-      placeholder: "请输入模型名称 …",
+      title: "显示名称",
+      description: "用于在应用内识别此模型配置",
+      placeholder: "请输入显示名称 …",
     },
     api_url: {
       title: "接口地址",
@@ -94,8 +90,7 @@ export const zh_cn_model_page = {
     },
     api_key: {
       title: "接口密钥",
-      description:
-        "请输入接口密钥，例如 sk-d0daba12345678fd8eb7b8d31c123456，填入多个密钥可以轮询使用，每行一个",
+      description: "输入此供应商的接口密钥",
       placeholder: "请输入接口密钥 …",
     },
     model_id: {

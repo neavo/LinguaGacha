@@ -55,7 +55,7 @@ export class TranslationPlanner {
         DEFAULT_MODEL_THRESHOLD_CONFIG.input_token_limit,
       ),
     );
-    const is_sakura = String(model["api_format"] ?? "") === "SakuraLLM"; // Sakura 专用提示词仅消费本批正文，不使用额外前后文。
+    const is_sakura = String(model["protocol"] ?? "") === "sakura"; // Sakura 专用提示词仅消费本批正文，不使用额外前后文。
     const metrics = await this.resolve_item_metrics(
       target_ids === undefined
         ? items

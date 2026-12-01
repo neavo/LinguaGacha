@@ -16,11 +16,7 @@ import {
   type AgentModelUsage,
 } from "../../domain/model";
 import * as AppErrors from "../../shared/error";
-import {
-  build_request_headers,
-  read_model_request_snapshot,
-  type ModelRequestIdentity,
-} from "../llm/llm-request";
+import { read_model_request_snapshot, type ModelRequestIdentity } from "../llm/llm-request";
 import { apply_request_overrides } from "../llm/llm-payload";
 import { resolve_model_capability, resolve_pi_thinking_level } from "../llm/model-capability";
 import type { PiModelIndex } from "../llm/pi-model-index";
@@ -91,9 +87,9 @@ export function register_agent_model(
   const snapshot = read_model_request_snapshot(configured_model.to_json(), {
     user_agent: identity.user_agent,
   });
-  const api_key = snapshot.api_keys[0] ?? "no_key_required";
+  const api_key = snapshot.api_key || "no_key_required";
   const configured_name = configured_model.name.trim();
-  if (snapshot.endpoint.api === "antigravity-acp") {
+  if (snapshot.protocol === "antigravity-acp") {
     if (!acp) throw new AppErrors.AppError("runtime.internal_invariant");
     const model: PiModel<"antigravity-acp"> = {
       id: snapshot.model_id,
@@ -140,18 +136,12 @@ export function register_agent_model(
   });
   const provider_name = `LinguaGacha ${pi.model.provider}`;
   // 供应商身份随当前 SDK 分支取得，模型注册快照只提供固定请求头。
-  const request_headers = (sessionId: string | undefined) =>
-    build_request_headers(
-      snapshot.endpoint.base_url,
-      { user_agent: identity.user_agent, session_id: sessionId },
-      snapshot.headers,
-    );
   // 两种认证方式均在最终 onPayload 应用产品策略，再合并用户扩展。
   const configured_stream: ProviderStreams["streamSimple"] = (active_model, context, options) =>
     pi.streamSimple(active_model, context, {
       ...options,
       apiKey: api_key,
-      headers: request_headers(options?.sessionId),
+      headers: snapshot.headers,
       onPayload: (payload, active_model) =>
         apply_request_overrides(snapshot, payload, {
           compat: active_model.compat,
@@ -185,7 +175,7 @@ export function register_agent_model(
             ...credential,
             ...observation.options,
             maxRetries: 0,
-            headers: request_headers(options?.sessionId),
+            headers: snapshot.headers,
             onPayload: (payload, model) =>
               apply_request_overrides(snapshot, payload, {
                 compat: model.compat,

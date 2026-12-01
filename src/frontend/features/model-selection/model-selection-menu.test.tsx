@@ -33,7 +33,7 @@ describe("ModelSelectionMenu", () => {
           {
             id: "a",
             name: "模型 A",
-            type: "PRESET",
+            group: "preset",
             agent_limits: { context_window: 128_000, max_output_tokens: 32_000 },
             thinking_level: "HIGH",
             available_thinking_levels: ["DEFAULT", "OFF", "HIGH"],
@@ -41,7 +41,7 @@ describe("ModelSelectionMenu", () => {
           {
             id: "b",
             name: "模型 B",
-            type: "PRESET",
+            group: "preset",
             agent_limits: { context_window: 128_000, max_output_tokens: 32_000 },
             thinking_level: "DEFAULT",
             available_thinking_levels: ["DEFAULT"],
@@ -62,14 +62,13 @@ describe("ModelSelectionMenu", () => {
 
   it("模型名称悬停无提示，失效选择下仍可点击恢复选择", async () => {
     controller.snapshot.model_selection.translation = "missing";
-    await open_models();
+    expect((await open_models()).hasAttribute("aria-current")).toBe(false);
     vi.useFakeTimers();
     const model = [
       ...document.querySelectorAll<HTMLElement>('[data-slot="dropdown-menu-sub-trigger"]'),
     ].find((item) => item.textContent === "模型 B")!;
     const name = model.querySelector<HTMLElement>("span")!;
-    expect(model.hasAttribute("title")).toBe(false);
-    expect(name.hasAttribute("title")).toBe(false);
+    expect(name.closest("[title]")).toBeNull();
     await act(async () => {
       name.dispatchEvent(new MouseEvent("mouseenter", { bubbles: true }));
       name.dispatchEvent(new MouseEvent("mousemove", { bubbles: true }));
@@ -85,7 +84,7 @@ describe("ModelSelectionMenu", () => {
   });
 
   it.each(["click", "Enter", " "])("等级菜单展开后仍可直接选模并关闭根菜单：%s", async (action) => {
-    await open_models();
+    expect((await open_models()).getAttribute("aria-current")).toBe("true");
     const model = [
       ...document.querySelectorAll<HTMLElement>('[data-slot="dropdown-menu-sub-trigger"]'),
     ].find((item) => item.textContent === "模型 A")!;
@@ -161,7 +160,7 @@ describe("ModelSelectionMenu", () => {
   );
 
   /** 从工作台的根菜单进入模型分类，使用真实 Base UI 观察选择与关闭行为。 */
-  async function open_models(): Promise<void> {
+  async function open_models(): Promise<HTMLElement> {
     await act(async () =>
       root.render(
         <AppDropdownMenu>
@@ -178,7 +177,8 @@ describe("ModelSelectionMenu", () => {
     );
     const category = [
       ...document.querySelectorAll<HTMLElement>('[data-slot="dropdown-menu-sub-trigger"]'),
-    ].find((item) => item.textContent === "app.model.type.preset")!;
+    ].find((item) => item.textContent === "app.model.group.preset")!;
     await act(async () => category.click());
+    return category;
   }
 });

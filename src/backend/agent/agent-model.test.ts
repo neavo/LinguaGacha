@@ -4,7 +4,7 @@ import { isRetryableAssistantError } from "@earendil-works/pi-ai/compat";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { JsonRecord } from "../../domain/json";
-import { Model, type ModelApiFormat } from "../../domain/model";
+import { Model, type ModelProtocol } from "../../domain/model";
 import { resolve_model_capability } from "../llm/model-capability";
 import { create_pi_model_index, type PiCatalogModel } from "../llm/pi-model-index";
 import { create_pi_model_catalog_fixture } from "../../test/pi-model-catalog-fixture";
@@ -37,10 +37,12 @@ describe("Agent 批量模型", () => {
     const runtime = createModels();
     const resolved = register_agent_model(
       runtime,
-      build_config("Google", {
+      build_config("google-generative-ai", {
+        provider: "google-vertex",
+        protocol: "google-vertex",
         api_url: "https://aiplatform.googleapis.com/v1/projects/demo/locations/global",
         model_id: "gemini-fixture",
-        api_key: "first-key\nsecond-key",
+        api_key: "first-key",
       }),
       TEST_REQUEST_IDENTITY,
       empty_catalog,
@@ -96,7 +98,7 @@ describe("Agent 批量模型", () => {
   });
   const create_agent_model = (level: string) =>
     Model.from_json(
-      { api_format: "OpenAIResponses", model_id: "fixture-model", thinking: { level } },
+      { protocol: "openai-responses", model_id: "fixture-model", thinking: { level } },
       "active",
     );
 
@@ -178,7 +180,9 @@ describe("Agent 模型注册", () => {
     const runtime = createModels();
     const resolved = register_agent_model(
       runtime,
-      build_config("OpenAI", {
+      build_config("openai-completions", {
+        provider: "mistral",
+        protocol: "mistral-conversations",
         api_url: "https://api.mistral.ai/v1",
         model_id: "deepseek-v4-1-flash-1017",
         request: {
@@ -269,7 +273,8 @@ describe("Agent 模型注册", () => {
     const runtime = createModels();
     const resolved = register_agent_model(
       runtime,
-      build_config("OpenAIResponses", {
+      build_config("openai-responses", {
+        provider: "volcengine",
         model_id: "doubao-seed-2-1-lite-260915",
         thinking: { level: "LOW" },
       }),
@@ -308,7 +313,10 @@ describe("Agent 模型注册", () => {
     const runtime = createModels();
     const resolved = register_agent_model(
       runtime,
-      build_config("OpenAIResponses", { auth_type: "oauth", api_url: "https://api.openai.com/v1" }),
+      build_config("openai-responses", {
+        provider: "chatgpt",
+        api_url: "https://api.openai.com/v1",
+      }),
       TEST_REQUEST_IDENTITY,
       catalog,
       { bind: () => "session", resolve: async () => ({ apiKey: "token" }) },
@@ -341,8 +349,8 @@ describe("Agent 模型注册", () => {
     const resolve = vi.fn(async () => ({ apiKey: token }));
     const resolved = register_agent_model(
       runtime,
-      build_config("OpenAIResponses", {
-        auth_type: "oauth",
+      build_config("openai-responses", {
+        provider: "chatgpt",
         api_url: "https://api.openai.com/v1",
       }),
       TEST_REQUEST_IDENTITY,
@@ -453,7 +461,10 @@ describe("Agent 模型注册", () => {
     const runtime = createModels();
     const resolved = register_agent_model(
       runtime,
-      build_config("OpenAI", { api_url: "https://opencode.ai/zen/go/v1" }),
+      build_config("openai-completions", {
+        provider: "opencode-go",
+        api_url: "https://proxy.example/v1",
+      }),
       TEST_REQUEST_IDENTITY,
       catalog,
     );
@@ -485,14 +496,14 @@ describe("Agent 模型注册", () => {
 
   it("将统一解析的 Agent 自动容量注册到运行时", async () => {
     const runtime = createModels();
-    const config = { api_format: "OpenAIResponses", model_id: "deepseek-flash" };
+    const config = { protocol: "openai-responses", model_id: "deepseek-flash" };
     const { agent_limits } = resolve_model_capability(
       Model.from_json(config, "active"),
       catalog.read(),
     );
     const resolved = register_agent_model(
       runtime,
-      build_config("OpenAIResponses", config),
+      build_config("openai-responses", config),
       TEST_REQUEST_IDENTITY,
       catalog,
     );
@@ -503,19 +514,19 @@ describe("Agent 模型注册", () => {
     });
   });
 
-  it.each(["OpenAI", "OpenAIResponses"] as const)(
+  it.each(["openai-completions", "openai-responses"] as const)(
     "%s Agent 注册并转交关闭思考的模型映射",
-    async (api_format) => {
+    async (protocol) => {
       const runtime = createModels();
       const resolved = register_agent_model(
         runtime,
-        build_config(api_format, { model_id: "doubao-seed-evolving" }),
+        build_config(protocol, { model_id: "doubao-seed-evolving" }),
         TEST_REQUEST_IDENTITY,
         catalog,
       );
       expect(resolved.thinkingLevel).toBe("off");
       expect(resolved.model_config.thinking.level).toBe("OFF");
-      const provider = runtime.getProvider("openai");
+      const provider = runtime.getProvider(resolved.model.provider);
       if (provider?.streamSimple === undefined) throw new Error("Agent 缺少 provider streamSimple");
       // Agent core 关闭思考时省略 reasoning；注册结果须将 off 映射交给共享适配器。
       void provider.streamSimple(resolved.model, normalizeContext({ messages: [] }));
@@ -529,8 +540,8 @@ describe("Agent 模型注册", () => {
     const runtime = createModels();
     const resolved = register_agent_model(
       runtime,
-      build_config("OpenAI", {
-        api_key: " secret-1 \nsecret-2",
+      build_config("openai-completions", {
+        api_key: " secret-1 ",
         model_id: "kimi-k3",
         request: {
           extra_headers_custom_enable: true,
@@ -556,8 +567,8 @@ describe("Agent 模型注册", () => {
       name: "Test",
       reasoning: true,
     });
-    const provider_config = runtime.getProvider("openai");
-    expect(runtime.getModels("openai")).toEqual([
+    const provider_config = runtime.getProvider(resolved.model.provider);
+    expect(runtime.getModels(resolved.model.provider)).toEqual([
       expect.objectContaining({ id: "kimi-k3", api: "openai-completions" }),
     ]);
     expect(await runtime.getAuth(resolved.model)).toMatchObject({
@@ -606,10 +617,15 @@ describe("Agent 模型注册", () => {
 
   it("同一运行时重新注册模型时采用最新容量", async () => {
     const runtime = createModels();
-    register_agent_model(runtime, build_config("OpenAI"), TEST_REQUEST_IDENTITY, catalog);
+    register_agent_model(
+      runtime,
+      build_config("openai-completions"),
+      TEST_REQUEST_IDENTITY,
+      catalog,
+    );
     const resolved = register_agent_model(
       runtime,
-      build_config("OpenAI", {
+      build_config("openai-completions", {
         agent: { context_window: 400_000, max_output_tokens: 50_000 },
       }),
       TEST_REQUEST_IDENTITY,
@@ -623,7 +639,7 @@ describe("Agent 模型注册", () => {
     const runtime = createModels();
     const resolved = register_agent_model(
       runtime,
-      build_config("OpenAIResponses", {
+      build_config("openai-responses", {
         model_id: "gpt-5.5",
         thinking: { level: "XHIGH" },
         request: {
@@ -646,7 +662,7 @@ describe("Agent 模型注册", () => {
       model_id: "gpt-5.5",
       thinking: { level: "XHIGH" },
     });
-    const provider_config = runtime.getProvider("openai");
+    const provider_config = runtime.getProvider(resolved.model.provider);
     if (provider_config?.streamSimple === undefined) {
       throw new Error("Agent 缺少 Responses streamSimple");
     }
@@ -683,7 +699,7 @@ describe("Agent 模型注册", () => {
     const runtime = createModels();
     const resolved = register_agent_model(
       runtime,
-      build_config("OpenAIResponses", {
+      build_config("openai-responses", {
         model_id: "custom-reasoning-model",
         thinking: { level: "HIGH" },
       }),
@@ -698,7 +714,7 @@ describe("Agent 模型注册", () => {
     const runtime = createModels();
     const resolved = register_agent_model(
       runtime,
-      build_config("OpenAI", {
+      build_config("openai-completions", {
         model_id: "unknown-model",
         thinking: { level: "HIGH" },
         request: {
@@ -714,7 +730,7 @@ describe("Agent 模型注册", () => {
 
     expect(resolved.model.reasoning).toBe(false);
     expect(resolved.thinkingLevel).toBe("off");
-    const provider_config = runtime.getProvider("openai");
+    const provider_config = runtime.getProvider(resolved.model.provider);
     if (provider_config?.streamSimple === undefined) {
       throw new Error("Agent 缺少 provider streamSimple");
     }
@@ -729,7 +745,7 @@ describe("Agent 模型注册", () => {
     const runtime = createModels();
     const resolved = register_agent_model(
       runtime,
-      build_config("SakuraLLM"),
+      build_config("sakura"),
       TEST_REQUEST_IDENTITY,
       catalog,
     );
@@ -742,13 +758,13 @@ describe("Agent 模型注册", () => {
   });
 
   it("Agent 只读取 agent 用途选择", async () => {
-    const config = build_config("OpenAI");
+    const config = build_config("openai-completions");
     const models = config["models"];
     if (!Array.isArray(models)) throw new Error("测试配置缺少模型");
     config["models"] = [
       {
         id: "task-model",
-        api_format: "OpenAI",
+        protocol: "openai-completions",
         api_url: "https://task.example/v1",
         api_key: "task-key",
         model_id: "task-only",
@@ -765,12 +781,12 @@ describe("Agent 模型注册", () => {
     const runtime = createModels();
     const resolved = register_agent_model(
       runtime,
-      build_config("OpenAI", { thinking: { level: "DEFAULT" } }),
+      build_config("openai-completions", { thinking: { level: "DEFAULT" } }),
       TEST_REQUEST_IDENTITY,
       catalog,
     );
     expect(resolved.model_config.thinking.level).toBe("DEFAULT");
-    const provider = runtime.getProvider("openai");
+    const provider = runtime.getProvider(resolved.model.provider);
     if (provider?.streamSimple === undefined) throw new Error("Agent 缺少 streamSimple");
     void provider.streamSimple(resolved.model, normalizeContext({ messages: [] }), {
       reasoning: "high",
@@ -784,14 +800,14 @@ describe("Agent 模型注册", () => {
 });
 
 /** 构造只包含 Agent 模型解析所需字段的设置快照。 */
-function build_config(api_format: ModelApiFormat, overrides: JsonRecord = {}): JsonRecord {
+function build_config(protocol: ModelProtocol, overrides: JsonRecord = {}): JsonRecord {
   return {
     model_selection: { translation: "translation", agent: "active" },
     models: [
       {
         id: "active",
         name: "Test",
-        api_format,
+        protocol,
         api_url: "https://example.test/v1/chat/completions/",
         api_key: "secret",
         model_id: "test-model",
@@ -848,7 +864,7 @@ it("主控采用生效配置，同 ID 固定用途采用保存值", () => {
         id: "a",
         name: "保存",
         model_id: "saved",
-        api_format: "OpenAIResponses",
+        protocol: "openai-responses",
         api_key: "private",
       },
     ],

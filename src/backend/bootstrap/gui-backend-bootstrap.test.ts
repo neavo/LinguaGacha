@@ -900,7 +900,7 @@ describe("GuiBackendBootstrap 集成", () => {
           Model.from_json(
             {
               id: model_id,
-              api_format: "OpenAI",
+              protocol: "openai-completions",
               api_url: "https://example.test/v1",
               api_key: "test-key",
               model_id: "test-model",
@@ -1118,14 +1118,6 @@ function create_options(app_root: string) {
     "Test system prompt.\n{{agent_personality}}",
   );
   fs.writeFileSync(paths.get_agent_chat_seed_path(), "[]");
-  fs.mkdirSync(paths.get_model_preset_dir(), { recursive: true });
-  fs.writeFileSync(path.join(paths.get_model_preset_dir(), "preset_model_builtin.json"), "[]");
-  for (const type of Model.custom_types()) {
-    fs.writeFileSync(
-      path.join(paths.get_model_preset_dir(), Model.resolve_template_filename(type)),
-      "{}",
-    );
-  }
   fs.writeFileSync(path.join(builtin_root, "personality.md"), "Test personality.");
   return {
     appRoot: app_root,

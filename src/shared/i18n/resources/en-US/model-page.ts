@@ -19,18 +19,7 @@ export const en_us_model_page = {
     preset: {
       description: "Built-in preset models of the application",
     },
-    custom_google: {
-      description: "Custom models compatible with Google Gemini API format",
-    },
-    custom_openai: {
-      description: "Custom models compatible with OpenAI API format",
-    },
-    custom_openai_responses: {
-      description: "Custom models compatible with OpenAI Responses API format",
-    },
-    custom_anthropic: {
-      description: "Custom models compatible with Anthropic Claude API format",
-    },
+    custom: { description: "Models connected with an API key or a local address" },
   },
   copy_name: "{NAME}_copy",
   action: {
@@ -44,9 +33,17 @@ export const en_us_model_page = {
     fetch: "Fetch",
     test: "Test",
   },
+  providers: {
+    custom: "Custom provider",
+    zhipu: "Zhipu",
+    moonshot: "Moonshot",
+    aliyun: "Aliyun",
+    volcengine: "Volcengine",
+  },
   dialog: {
     selector: {
       loading: "Loading model list …",
+      provider_search_placeholder: "Filter providers …",
       search_placeholder: "Filter models …",
       empty: "No valid data …",
     },
@@ -61,13 +58,17 @@ export const en_us_model_page = {
     },
   },
   feedback: {
-    copy_success: "Model duplicated\nGroup: {CATEGORY}\nName: {NAME}",
-    delete_last_one: "At least one model must remain in each category …",
+    copy_success: "Duplicated {NAME}",
+    delete_last_one: "Keep at least one model in My models",
     agent_limits_adjusted: "Invalid settings were adjusted to a valid configuration …",
     json_format_error: "JSON format error. Please enter a valid JSON object …",
     test_failed: "Failed to test the model. Please try again later …",
   },
   fields: {
+    protocol: {
+      title: "API protocol",
+      description: "Request protocol used by this model configuration",
+    },
     speed: {
       ultrafast: "UltraFast",
       default_description: "Leave the speed level unspecified and use the platform default.",
@@ -87,9 +88,9 @@ export const en_us_model_page = {
       description: "Only applies to AGENT tasks; 0 = automatic",
     },
     name: {
-      title: "Model name",
-      description: "Enter a model name used only for display inside the application",
-      placeholder: "Please enter model name …",
+      title: "Display name",
+      description: "Identifies this model configuration in the app",
+      placeholder: "Enter a display name …",
     },
     api_url: {
       title: "API URL",
@@ -98,8 +99,7 @@ export const en_us_model_page = {
     },
     api_key: {
       title: "API key",
-      description:
-        "Enter an API key, e.g., sk-d0daba12345678fd8eb7b8d31c123456. Enter multiple keys one per line to use them in rotation",
+      description: "Enter the API key for this provider",
       placeholder: "Please enter API key …",
     },
     model_id: {

@@ -22,7 +22,7 @@ describe("provider-model-list", () => {
     const resolve = vi.fn(async () => ({ apiKey: "oauth-token" }));
     await expect(
       list_available_models(
-        { auth_type: "oauth", api_format: "OpenAIResponses", api_url: "https://api.openai.com/v1" },
+        { provider: "chatgpt", protocol: "openai-responses", api_url: "https://api.openai.com/v1" },
         "https://api.openai.com/v1",
         {
           bind: () => "session",
@@ -39,9 +39,9 @@ describe("provider-model-list", () => {
       headers: expect.objectContaining({ Authorization: "Bearer oauth-token" }),
     });
   });
-  it.each(["OpenAI", "OpenAIResponses", "SakuraLLM"])(
+  it.each(["openai-completions", "openai-responses", "sakura"])(
     "%s 模型列表读取 data[].id、排序并附带浏览器 UA",
-    async (api_format) => {
+    async (protocol) => {
       const fetch_mock = vi.fn(async () =>
         Response.json({
           data: [{ id: "model-z" }, { id: "" }, { name: "skip" }, { id: "model-a" }],
@@ -51,8 +51,8 @@ describe("provider-model-list", () => {
       await expect(
         list_available_models(
           {
-            api_format,
-            api_key: "key-a\nkey-b",
+            protocol,
+            api_key: "key-a",
             request: {
               extra_headers: { "X-Trace": "trace-1" },
               extra_headers_custom_enable: true,
@@ -90,8 +90,8 @@ describe("provider-model-list", () => {
     await expect(
       list_available_models(
         {
-          api_format: "Google",
-          api_key: "google-key-a\ngoogle-key-b",
+          protocol: "google-generative-ai",
+          api_key: "google-key-a",
           request: {
             extra_headers: { "X-Trace": "trace-google" },
             extra_headers_custom_enable: true,
@@ -133,7 +133,7 @@ describe("provider-model-list", () => {
     vi.stubGlobal("fetch", fetch_mock);
     await expect(
       list_available_models(
-        { api_format: "Anthropic", api_key: "anthropic-key" },
+        { protocol: "anthropic-messages", api_key: "anthropic-key" },
         "https://proxy.example",
       ),
     ).resolves.toEqual(["claude-a", "claude-z"].map((id) => ({ id, name: id })));
@@ -154,7 +154,7 @@ describe("provider-model-list", () => {
 
     await expect(
       list_available_models(
-        { api_format: "OpenAI", api_key: "openai-key" },
+        { protocol: "openai-completions", api_key: "openai-key" },
         "https://api.example/v1",
       ),
     ).rejects.toMatchObject({

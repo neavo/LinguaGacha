@@ -126,7 +126,7 @@ export class TranslationWorkUnitRunner {
       request.followings,
     );
     if (prepared.done) return prepared.result;
-    const is_sakura = String(read_json_record(request.model)["api_format"] ?? "") === "SakuraLLM";
+    const is_sakura = String(read_json_record(request.model)["protocol"] ?? "") === "sakura";
     const result = this.empty_result(items); // 多次请求共用用量与日志，字段写回在执行完成后进行。
     /** 单次请求完成解码、字段校验和日志结算，取消以 null 返回。 */
     const request_once = async (

@@ -50,7 +50,6 @@ describe("AppPathService", () => {
     );
     expect(service.get_version_path()).toBe(path.join(app_root, "version.txt"));
     expect(service.get_log_dir()).toBe(path.join(app_root, "log"));
-    expect(service.get_model_preset_dir()).toBe(path.join(builtin_root, "model", "preset"));
     expect(service.get_agent_system_prompt_path()).toBe(path.join(builtin_root, "system.md"));
     expect(service.get_agent_chat_seed_path()).toBe(path.join(builtin_root, "chat_seed.json"));
     expect(service.get_agent_builtin_skill_dir()).toBe(path.join(builtin_root, "skills"));

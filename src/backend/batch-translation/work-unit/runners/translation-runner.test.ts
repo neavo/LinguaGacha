@@ -71,7 +71,7 @@ describe("TranslationWorkUnitRunner", () => {
     );
     const result = await runner.execute_unit(
       create_translation_unit({
-        model: { api_format: "OpenAI" },
+        model: { protocol: "openai-completions" },
         items: [
           { id: 1, src, name_src: "眼鏡の美少女", dst: "", status: "NONE", text_type: "KAG" },
         ],
@@ -95,7 +95,7 @@ describe("TranslationWorkUnitRunner", () => {
     );
     const result = await runner.execute_unit(
       create_translation_unit({
-        model: { api_format: "OpenAI" },
+        model: { protocol: "openai-completions" },
         items: [
           {
             id: 1,
@@ -122,7 +122,7 @@ describe("TranslationWorkUnitRunner", () => {
     );
     const result = await runner.execute_unit(
       create_translation_unit({
-        model: { api_format: "SakuraLLM" },
+        model: { protocol: "sakura" },
         items: [
           { id: 1, src: "「…………」", name_src: "虎鉄", name_dst: "旧译名", dst: "", status: "NONE" },
         ],
@@ -156,7 +156,7 @@ describe("TranslationWorkUnitRunner", () => {
     const runner = new TranslationWorkUnitRunner(await create_template_root(), client);
     const result = await runner.execute_unit(
       create_translation_unit({
-        model: { api_format: "SakuraLLM" },
+        model: { protocol: "sakura" },
         items: ["虎鉄", "虎鉄", "美咲"].map((name_src, index) => ({
           id: index + 1,
           src: ["甲", "乙", "丙"][index]!,
@@ -199,7 +199,7 @@ describe("TranslationWorkUnitRunner", () => {
     const runner = new TranslationWorkUnitRunner(await create_template_root(), client);
     const result = await runner.execute_unit(
       create_translation_unit({
-        model: { api_format: "SakuraLLM" },
+        model: { protocol: "sakura" },
         items: [
           { id: 1, src: "こんにちは", name_src: "虎鉄", dst: "", status: "NONE" },
           { id: 2, src: "", name_src: "美咲", dst: "", status: "NONE" },
@@ -266,7 +266,7 @@ describe("TranslationWorkUnitRunner", () => {
     };
     const result = await runner.execute_unit(
       create_translation_unit({
-        model: { api_format: "SakuraLLM" },
+        model: { protocol: "sakura" },
         quality_snapshot: quality,
         items: ["<skip>", "甲\r\n续行", "乙", "丙"].map((src, index) => ({
           id: index + 1,
@@ -307,7 +307,7 @@ describe("TranslationWorkUnitRunner", () => {
 
     const result = await runner.execute_unit(
       create_translation_unit({
-        model: { api_format: "OpenAI" },
+        model: { protocol: "openai-completions" },
         src: source,
         quality_snapshot: quality,
       }),
@@ -341,7 +341,7 @@ describe("TranslationWorkUnitRunner", () => {
 
     const result = await runner.execute_unit(
       create_translation_unit({
-        model: { api_format: "OpenAI" },
+        model: { protocol: "openai-completions" },
         config_overrides: { prompt_enhancement_enable: false },
         items: [
           {
@@ -403,7 +403,7 @@ describe("TranslationWorkUnitRunner", () => {
       ),
     );
     const unit = create_translation_unit({
-      model: { api_format: "OpenAI" },
+      model: { protocol: "openai-completions" },
       items: [
         {
           id: 1,
@@ -475,7 +475,7 @@ describe("TranslationWorkUnitRunner", () => {
 
     const result = await runner.execute_unit(
       create_translation_unit({
-        model: { api_format: "OpenAI" },
+        model: { protocol: "openai-completions" },
         quality_snapshot: quality,
         config_overrides: { prompt_enhancement_enable: false },
         items: [
@@ -501,7 +501,7 @@ describe("TranslationWorkUnitRunner", () => {
   });
 
   it("术语全局关闭时普通与 Sakura 请求都不注入术语", async () => {
-    for (const api_format of ["OpenAI", "SakuraLLM"]) {
+    for (const protocol of ["openai-completions", "sakura"]) {
       const captured_requests: LLMRequestBody[] = [];
       const quality = create_quality_payload();
       (quality["quality"] as JsonRecord)["glossary"] = {
@@ -511,14 +511,14 @@ describe("TranslationWorkUnitRunner", () => {
       const runner = new TranslationWorkUnitRunner(
         await create_template_root(),
         create_llm_client(
-          { response_result: api_format === "SakuraLLM" ? "译文" : '{"id":0,"text":"译文"}' },
+          { response_result: protocol === "sakura" ? "译文" : '{"id":0,"text":"译文"}' },
           captured_requests,
         ),
       );
 
       await runner.execute_unit(
         create_translation_unit({
-          model: { api_format },
+          model: { protocol },
           quality_snapshot: quality,
           config_overrides: { prompt_enhancement_enable: false },
           src: "HP",
@@ -549,7 +549,7 @@ describe("TranslationWorkUnitRunner", () => {
     });
 
     const result = await runner.execute_unit(
-      create_translation_unit({ model: { api_format: "OpenAI" } }),
+      create_translation_unit({ model: { protocol: "openai-completions" } }),
       new AbortController().signal,
     );
 
@@ -573,7 +573,7 @@ describe("TranslationWorkUnitRunner", () => {
 
       const result = await runner.execute_unit(
         create_translation_unit({
-          model: { api_format: "OpenAI" },
+          model: { protocol: "openai-completions" },
           config_overrides: { prompt_enhancement_enable },
         }),
         new AbortController().signal,
@@ -599,7 +599,7 @@ describe("TranslationWorkUnitRunner", () => {
     );
 
     const result = await runner.execute_unit(
-      create_translation_unit({ model: { api_format: "OpenAI" } }),
+      create_translation_unit({ model: { protocol: "openai-completions" } }),
       new AbortController().signal,
     );
 
@@ -613,17 +613,17 @@ describe("TranslationWorkUnitRunner", () => {
     ]);
   });
 
-  it.each(["OpenAI", "SakuraLLM"])("%s 译文保留正文中的 why 标签", async (api_format) => {
+  it.each(["openai-completions", "sakura"])("%s 译文保留正文中的 why 标签", async (protocol) => {
     const text = "<why>正文标签</why>";
     const runner = new TranslationWorkUnitRunner(
       await create_template_root(),
       create_llm_client({
-        response_result: api_format === "SakuraLLM" ? text : JSON.stringify({ id: 0, text }),
+        response_result: protocol === "sakura" ? text : JSON.stringify({ id: 0, text }),
       }),
     );
 
     const result = await runner.execute_unit(
-      create_translation_unit({ model: { api_format } }),
+      create_translation_unit({ model: { protocol } }),
       new AbortController().signal,
     );
 
@@ -634,7 +634,7 @@ describe("TranslationWorkUnitRunner", () => {
     expect(read_translation_log(result.logs[0]).sections).toEqual([
       {
         title: t("app.log.model_response"),
-        text: api_format === "SakuraLLM" ? text : JSON.stringify({ id: 0, text }),
+        text: protocol === "sakura" ? text : JSON.stringify({ id: 0, text }),
       },
     ]);
   });
@@ -653,7 +653,7 @@ describe("TranslationWorkUnitRunner", () => {
     );
 
     const result = await runner.execute_unit(
-      create_translation_unit({ model: { api_format: "OpenAI" } }),
+      create_translation_unit({ model: { protocol: "openai-completions" } }),
       new AbortController().signal,
     );
 
@@ -681,7 +681,7 @@ describe("TranslationWorkUnitRunner", () => {
 
     const result = await runner.execute_unit(
       create_translation_unit({
-        model: { api_format: "OpenAI" },
+        model: { protocol: "openai-completions" },
         src: "こんにちは\n世界",
       }),
       new AbortController().signal,
@@ -698,7 +698,7 @@ describe("TranslationWorkUnitRunner", () => {
     );
 
     const result = await runner.execute_unit(
-      create_translation_unit({ model: { api_format: "OpenAI" } }),
+      create_translation_unit({ model: { protocol: "openai-completions" } }),
       new AbortController().signal,
     );
 
@@ -716,7 +716,7 @@ describe("TranslationWorkUnitRunner", () => {
 
     const result = await runner.execute_unit(
       create_translation_unit({
-        model: { api_format: "SakuraLLM" },
+        model: { protocol: "sakura" },
         src: "こんにちは\n世界",
       }),
       new AbortController().signal,
@@ -748,7 +748,7 @@ describe("TranslationWorkUnitRunner", () => {
 
     const result = await runner.execute_unit(
       create_translation_unit({
-        model: { api_format: "OpenAI" },
+        model: { protocol: "openai-completions" },
         items: ["甲", "乙", "丙", "丁", "戊"].map((src, item_index) => ({
           id: item_index + 101,
           src,
@@ -790,7 +790,7 @@ describe("TranslationWorkUnitRunner", () => {
 
     const result = await runner.execute_unit(
       create_translation_unit({
-        model: { api_format: "OpenAI" },
+        model: { protocol: "openai-completions" },
         src: "こんにちは",
       }),
       new AbortController().signal,
@@ -819,7 +819,7 @@ describe("TranslationWorkUnitRunner", () => {
 
     const result = await runner.execute_unit(
       create_translation_unit({
-        model: { api_format: "SakuraLLM" },
+        model: { protocol: "sakura" },
         src: "こんにちは\n世界",
       }),
       new AbortController().signal,

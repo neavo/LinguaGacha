@@ -1,9 +1,6 @@
 .model-page {
   --model-page-accent-preset: #7a8491;
-  --model-page-accent-google: #1a73e8;
-  --model-page-accent-openai: #10a37f;
-  --model-page-accent-openai-responses: #14b8a6;
-  --model-page-accent-anthropic: #d97757;
+  --model-page-accent-custom: #10a37f;
   display: flex;
   flex-direction: column;
   gap: 16px;
@@ -73,6 +70,10 @@
   flex: 0 0 auto;
   align-items: center;
   justify-content: flex-end;
+}
+
+.model-page__add-button {
+  min-width: 72px;
 }
 
 .model-page__flow-list {
@@ -195,18 +196,6 @@
 
 .model-page__field--full {
   width: 100%;
-}
-
-.model-page__setting-card-row--block .setting-card-row__content {
-  align-items: stretch;
-  flex-direction: column;
-}
-
-.model-page__setting-card-row--block .setting-card-row__action {
-  flex: 0 0 auto;
-  width: 100%;
-  align-items: stretch;
-  justify-content: stretch;
 }
 
 .model-page__inline-button-group {

@@ -17,7 +17,8 @@ import type { OpenAICompletionsOptions } from "@earendil-works/pi-ai/api/openai-
 import type { AnthropicOptions } from "@earendil-works/pi-ai/api/anthropic-messages";
 
 import type { EffectiveModelRequest } from "../../domain/model";
-import { MISTRAL_API_ORIGIN } from "../../domain/model-endpoint";
+import { get_provider_rule } from "../../domain/model-provider";
+import { builtinProviders } from "@earendil-works/pi-ai/providers/all";
 import { AppError } from "../../shared/error";
 import {
   LLM_REQUEST_MAX_BYTES,
@@ -29,22 +30,19 @@ import type { LLMMessage } from "./llm-types";
 import { apply_message_content } from "./llm-content";
 import { resolve_pi_thinking_level, type ResolvedModelCapability } from "./model-capability";
 
-// Pi provider 身份只用于 adapter 与模型集合注册，项目策略直接使用 api_format。
-export type PiApi =
-  | "antigravity-acp"
-  | "openai-completions"
-  | "openai-responses"
-  | "anthropic-messages"
-  | "mistral-conversations"
-  | "google-generative-ai"
-  | "google-vertex";
-type PiProvider =
-  | "openai"
-  | "openai-compatible"
-  | "anthropic"
-  | "google"
-  | "google-vertex"
-  | "mistral";
+/** 首次原生请求时索引 SDK 声明的协议，后续请求复用同一份目录。 */
+function index_native_providers() {
+  return new Map(
+    builtinProviders().map((provider) => [
+      provider.id,
+      { provider, apis: new Set(provider.getModels().map((model) => model.api)) },
+    ]),
+  );
+}
+let native_providers: ReturnType<typeof index_native_providers> | undefined;
+
+// Pi provider 身份只用于 adapter 与模型集合注册，项目策略直接使用 protocol。
+export type PiApi = Exclude<ModelRequestSnapshot["protocol"], "sakura">;
 const ANTHROPIC_FALLBACK_MAX_TOKENS = 64_000; // 缺少模型规格时仍满足 Messages API 必填上限
 
 /** 共用选项沿用 Pi 正式类型，协议专属字段只在对应请求分支写入。 */
@@ -78,31 +76,30 @@ export function resolve_pi_model(
   stream: ProviderStreams["stream"];
   streamSimple: ProviderStreams["streamSimple"];
 } {
-  const api = resolve_pi_api(snapshot.endpoint.api);
+  const transport = resolve_pi_transport(snapshot);
   const thinking_level = resolve_pi_thinking_level(
     snapshot.thinking_level,
     capability.available_thinking_levels,
   );
   const compat = {
     // Responses 省略 `strict` 时服务端默认按严格模式补齐 `required`，补偿 Pi 默认关闭 `supportsStrictMode`。
-    ...(api.api === "openai-responses" ? { supportsStrictMode: true } : {}),
+    ...(transport.api === "openai-responses" ? { supportsStrictMode: true } : {}),
     ...capability.compat,
     // Pi 1.6 默认仅在 api.openai.com 启用 developer，产品对所有 Chat Completions 固定使用 system。
-    ...(api.api === "openai-completions" ? { supportsDeveloperRole: false } : {}),
+    ...(transport.api === "openai-completions" ? { supportsDeveloperRole: false } : {}),
   };
   // `DEFAULT` 与 Responses 自定义 `reasoning` 由最终载荷决定思考，载荷阶段无法撤销历史中的 effort 标记。
   if (
     snapshot.thinking_level === "DEFAULT" ||
-    (snapshot.api_format === "OpenAIResponses" && Object.hasOwn(snapshot.extra_body, "reasoning"))
+    (snapshot.protocol === "openai-responses" && Object.hasOwn(snapshot.extra_body, "reasoning"))
   )
     Reflect.deleteProperty(compat, "supportsMidConvoEffort"); // SDK 缺省即关闭
   const model: PiModel<PiApi> = {
     id: snapshot.endpoint.model_id,
     name: settings.name,
-    provider: api.provider,
-    api: api.api,
-    // 原生 Mistral 自行追加 /v1/chat/completions，API 根地址已包含 /v1。
-    baseUrl: api.api === "mistral-conversations" ? MISTRAL_API_ORIGIN : snapshot.endpoint.base_url,
+    provider: transport.provider,
+    api: transport.api,
+    baseUrl: snapshot.endpoint.base_url,
     reasoning: capability.reasoning,
     ...(capability.thinking_level_map === undefined
       ? {}
@@ -116,8 +113,8 @@ export function resolve_pi_model(
   return {
     model,
     thinkingLevel: thinking_level,
-    stream: api.stream,
-    streamSimple: api.streamSimple,
+    stream: transport.stream,
+    streamSimple: transport.streamSimple,
   };
 }
 
@@ -138,7 +135,7 @@ export function resolve_one_shot_pi_request(
   const resolved = resolve_pi_model(snapshot, capability, {
     name: snapshot.model_id,
     // Anthropic 要求 max_tokens：显式值冻结总 ceiling，自动值使用模型规格或未知模型回退。
-    ...(snapshot.api_format !== "Anthropic"
+    ...(snapshot.protocol !== "anthropic-messages"
       ? {}
       : generation.maxTokens === undefined
         ? { fallbackMaxTokens: ANTHROPIC_FALLBACK_MAX_TOKENS }
@@ -159,11 +156,13 @@ export function resolve_one_shot_pi_request(
       : resolved.model;
   // 原生适配器用 streamSimple 转换档位；OpenAI 直接调用以保留自动输出上限语义。
   const simple_stream =
-    snapshot.api_format === "Google" ||
-    snapshot.api_format === "Anthropic" ||
+    snapshot.protocol === "google-generative-ai" ||
+    snapshot.protocol === "google-vertex" ||
+    snapshot.protocol === "anthropic-messages" ||
     model.api === "mistral-conversations";
   const options: OneShotOptions = {
-    apiKey: snapshot.api_keys[0] ?? "no_key_required",
+    apiKey: snapshot.api_key || "no_key_required",
+    ...(snapshot.session_id ? { sessionId: snapshot.session_id } : {}),
     cacheRetention: "none",
     headers: { ...snapshot.headers },
     maxRetries: 0,
@@ -174,11 +173,11 @@ export function resolve_one_shot_pi_request(
         ? { reasoning: resolved.thinkingLevel }
         : { reasoningEffort: resolved.thinkingLevel }
       : {}),
-    ...(snapshot.api_format === "Anthropic" ? { interleavedThinking: false } : {}),
+    ...(snapshot.protocol === "anthropic-messages" ? { interleavedThinking: false } : {}),
     onPayload: (payload, active_model) => {
       const result = apply_request_overrides(
         snapshot,
-        apply_message_content(payload, snapshot.api_format, messages, capability.request),
+        apply_message_content(payload, snapshot.protocol, messages, capability.request),
         {
           compat: active_model.compat,
           request: capability.request,
@@ -199,7 +198,7 @@ export function resolve_one_shot_pi_request(
           payload,
           result,
           active_model,
-          snapshot.api_format,
+          snapshot.protocol,
           resolved.thinkingLevel === "off" ? "DEFAULT" : snapshot.thinking_level,
         ),
       );
@@ -216,32 +215,36 @@ export function resolve_one_shot_pi_request(
   };
 }
 
-/** 已解析的接口身份只在这里绑定 Pi provider 与惰性适配器。 */
-function resolve_pi_api(api: ModelRequestSnapshot["endpoint"]["api"]): {
-  provider: PiProvider;
-  api: PiApi;
-  stream: ProviderStreams["stream"];
-  streamSimple: ProviderStreams["streamSimple"];
-} {
-  if (api === "google-vertex") {
-    return { provider: "google-vertex", api: "google-vertex", ...googleVertexApi() };
+const PI_ADAPTERS = {
+  "openai-completions": { provider: "openai-compatible", load: openAICompletionsApi },
+  "openai-responses": { provider: "openai", load: openAIResponsesApi },
+  "anthropic-messages": { provider: "anthropic", load: anthropicMessagesApi },
+  "google-generative-ai": { provider: "google", load: googleGenerativeAIApi },
+  "google-vertex": { provider: "google-vertex", load: googleVertexApi },
+  "mistral-conversations": { provider: "mistral", load: mistralConversationsApi },
+} as const;
+
+/** 目录公布的协议走原生包装，额外开放的协议使用同一供应商身份调用通用适配器。 */
+function resolve_pi_transport(
+  snapshot: ModelRequestSnapshot,
+): ProviderStreams & { api: PiApi; provider: string } {
+  const protocol = snapshot.protocol;
+  if (protocol === "antigravity-acp") throw new AppError("runtime.internal_invariant");
+  const api = protocol === "sakura" ? "openai-completions" : protocol;
+  const adapter = PI_ADAPTERS[api];
+  const id = get_provider_rule(snapshot.provider).pi_provider;
+  if (id !== null) {
+    native_providers ??= index_native_providers();
+    const native = native_providers.get(id);
+    if (native?.apis.has(api))
+      return {
+        api,
+        provider: id,
+        stream: native.provider.stream,
+        streamSimple: native.provider.streamSimple,
+      };
   }
-  if (api === "mistral-conversations") {
-    return { provider: "mistral", api, ...mistralConversationsApi() };
-  }
-  if (api === "SakuraLLM") {
-    return { provider: "openai-compatible", api: "openai-completions", ...openAICompletionsApi() };
-  }
-  if (api === "Anthropic") {
-    return { provider: "anthropic", api: "anthropic-messages", ...anthropicMessagesApi() };
-  }
-  if (api === "google-generative-ai") {
-    return { provider: "google", api: "google-generative-ai", ...googleGenerativeAIApi() };
-  }
-  if (api === "OpenAIResponses") {
-    return { provider: "openai", api: "openai-responses", ...openAIResponsesApi() };
-  }
-  return { provider: "openai", api: "openai-completions", ...openAICompletionsApi() };
+  return { api, provider: id ?? adapter.provider, ...adapter.load() };
 }
 
 /** 保留现有 OneShot 提示词语义：Google 把 system 当首条 user，其余协议单独传 system。 */
@@ -261,20 +264,20 @@ function build_pi_context(snapshot: ModelRequestSnapshot, messages: LLMMessage[]
     .filter((content) => typeof content !== "string" || content.length > 0)
     .map((content) => ({ role: "user" as const, content, timestamp: 0 }));
 
-  if (snapshot.api_format === "Google") {
+  if (snapshot.protocol === "google-generative-ai" || snapshot.protocol === "google-vertex") {
     const google_messages =
       system_prompt === ""
         ? user_messages
         : [{ role: "user" as const, content: system_prompt, timestamp: 0 }, ...user_messages];
-    assert_non_empty_messages(google_messages.length, snapshot.api_format);
+    assert_non_empty_messages(google_messages.length, snapshot.protocol);
     return { messages: google_messages };
   }
-  if (snapshot.api_format === "Anthropic") {
-    assert_non_empty_messages(user_messages.length, snapshot.api_format);
+  if (snapshot.protocol === "anthropic-messages") {
+    assert_non_empty_messages(user_messages.length, snapshot.protocol);
   } else {
     assert_non_empty_messages(
       user_messages.length + (system_prompt === "" ? 0 : 1),
-      snapshot.api_format,
+      snapshot.protocol,
     );
   }
   return {
@@ -286,11 +289,11 @@ function build_pi_context(snapshot: ModelRequestSnapshot, messages: LLMMessage[]
 /** 空提示词在发起远端请求前按 API 格式语义转为稳定校验错误。 */
 function assert_non_empty_messages(
   count: number,
-  api_format: ModelRequestSnapshot["api_format"],
+  protocol: ModelRequestSnapshot["protocol"],
 ): void {
   if (count > 0) return;
   throw new AppError("request.validation_failed", {
     public_details: { field: "messages" },
-    diagnostic_context: { api_format, reason: "empty_messages" },
+    diagnostic_context: { protocol, reason: "empty_messages" },
   });
 }

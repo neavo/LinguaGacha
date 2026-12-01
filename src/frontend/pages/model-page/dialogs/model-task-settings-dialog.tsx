@@ -1,4 +1,4 @@
-import { get_model_access, ACP_MAX_CONCURRENCY } from "@domain/model";
+import { get_model_access, get_provider_rule } from "@domain/model";
 import { SettingsList } from "@frontend/widgets/settings-list/settings-list";
 import type { JSX } from "react";
 import { useI18n } from "@frontend/app/locale/locale-context";
@@ -47,8 +47,8 @@ export function ModelTaskSettingsDialog(props: ModelTaskSettingsDialogProps): JS
 
   const access = get_model_access(model);
   const max = (field: string) =>
-    field === "concurrency_limit" && access === "antigravity"
-      ? ACP_MAX_CONCURRENCY
+    field === "concurrency_limit"
+      ? (get_provider_rule(model.provider).max_concurrency ?? THRESHOLD_INPUT_MAX)
       : THRESHOLD_INPUT_MAX;
   return (
     <AppPageDialog

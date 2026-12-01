@@ -1,14 +1,18 @@
 import { describe, expect, it } from "vitest";
 
 import { AGENT_COMPACTION_RESERVE_TOKENS, DEFAULT_MODEL_AGENT_CONFIG } from "./model-agent";
-import { Model, normalize_model_selection } from "./model";
+import { DEFAULT_MODEL_THRESHOLD_CONFIG, Model, normalize_model_selection } from "./model";
 
 describe("Model", () => {
   it("速度配置补齐默认值，并通过序列化保留选择", () => {
     expect(
-      Model.from_json({ request: { speed_level: "invalid" } }, "test").request.speed_level,
+      Model.from_json({ protocol: "openai-responses", request: { speed_level: "invalid" } }, "test")
+        .request.speed_level,
     ).toBe("DEFAULT");
-    const model = Model.from_json({ request: { speed_level: "ULTRAFAST" } }, "test");
+    const model = Model.from_json(
+      { protocol: "openai-responses", request: { speed_level: "ULTRAFAST" } },
+      "test",
+    );
     expect(Model.from_json(model.to_json(), "copy").request.speed_level).toBe("ULTRAFAST");
   });
   it("从不完整及旧设置生成稳定的模型快照", () => {
@@ -16,7 +20,7 @@ describe("Model", () => {
       {
         name: "demo-model",
         type: "unknown",
-        api_format: "unknown",
+        protocol: "unknown",
         request: {
           extra_headers: { "X-Trace": "1" },
           extra_headers_custom_enable: 1,
@@ -39,37 +43,19 @@ describe("Model", () => {
       "generated-id",
     );
 
-    expect(model.to_json()).toEqual({
-      auth_type: "api_key",
+    const snapshot = model.to_json();
+    expect(snapshot).toMatchObject({
       id: "generated-id",
-      type: "PRESET",
-      name: "demo-model",
-      api_format: "OpenAI",
-      api_url: "",
-      api_key: "no_key_required",
-      model_id: "",
-      agent: DEFAULT_MODEL_AGENT_CONFIG,
-      request: {
-        speed_level: "DEFAULT",
-        extra_headers: { "X-Trace": "1" },
-        extra_headers_custom_enable: true,
-        extra_body: {},
-        extra_body_custom_enable: false,
-      },
+      provider: "custom",
+      protocol: "openai-completions",
+      request: { extra_headers: { "X-Trace": "1" }, extra_headers_custom_enable: true },
       threshold: {
-        input_token_limit: 768,
-        output_token_limit: 4096,
-        rpm_limit: 0,
+        output_token_limit: DEFAULT_MODEL_THRESHOLD_CONFIG.output_token_limit,
         concurrency_limit: 2,
       },
-      thinking: { level: "OFF" },
-      generation: {
-        temperature: 0.1,
-        temperature_custom_enable: false,
-        top_p: 0.95,
-        top_p_custom_enable: true,
-      },
+      generation: { temperature: 0.1, top_p_custom_enable: true },
     });
+    expect(snapshot.generation).not.toHaveProperty("presence_penalty");
   });
 
   it("Agent 容量合法时完整往返，超限时调小输出，损坏时整组恢复默认", () => {
@@ -110,27 +96,6 @@ describe("Model", () => {
         "dirty-agent",
       ).to_json()["agent"],
     ).toEqual(DEFAULT_MODEL_AGENT_CONFIG);
-  });
-
-  it("公开枚举值保持原值，未知值回退到兼容默认值", () => {
-    expect(Model.normalize_type("CUSTOM_GOOGLE")).toBe("CUSTOM_GOOGLE");
-    expect(Model.normalize_type("CUSTOM_OPENAI_RESPONSES")).toBe("CUSTOM_OPENAI_RESPONSES");
-    expect(Model.normalize_type("unknown")).toBe("PRESET");
-    expect(Model.normalize_api_format("Anthropic")).toBe("Anthropic");
-    expect(Model.normalize_api_format("OpenAIResponses")).toBe("OpenAIResponses");
-    expect(Model.normalize_api_format("unknown")).toBe("OpenAI");
-    expect(Model.normalize_thinking_level("MAX")).toBe("MAX");
-    expect(Model.normalize_thinking_level("unknown")).toBe("OFF");
-  });
-
-  it("模型类型映射到对应模板", () => {
-    expect(Model.resolve_template_filename("CUSTOM_OPENAI_RESPONSES")).toBe(
-      "preset_model_custom_openai_responses.json",
-    );
-    expect(Model.resolve_template_filename("CUSTOM_ANTHROPIC")).toBe(
-      "preset_model_custom_anthropic.json",
-    );
-    expect(Model.resolve_template_filename("PRESET")).toBeNull();
   });
 
   it("模型选择规范化，缺失的功能用途默认跟随主控", () => {

@@ -19,18 +19,7 @@ export const de_de_model_page = {
     preset: {
       description: "Integrierte voreingestellte Modelle der Anwendung",
     },
-    custom_google: {
-      description: "Benutzerdefinierte Modelle, kompatibel mit dem Google Gemini API-Format",
-    },
-    custom_openai: {
-      description: "Benutzerdefinierte Modelle, kompatibel mit dem OpenAI API-Format",
-    },
-    custom_openai_responses: {
-      description: "Benutzerdefinierte Modelle, kompatibel mit dem OpenAI Responses API-Format",
-    },
-    custom_anthropic: {
-      description: "Benutzerdefinierte Modelle, kompatibel mit dem Anthropic Claude API-Format",
-    },
+    custom: { description: "Modelle mit API-Schlüssel oder lokaler Adresse" },
   },
   copy_name: "{NAME}_Kopie",
   action: {
@@ -44,9 +33,17 @@ export const de_de_model_page = {
     fetch: "Abrufen",
     test: "Testen",
   },
+  providers: {
+    custom: "Eigener Anbieter",
+    zhipu: "Zhipu",
+    moonshot: "Moonshot",
+    aliyun: "Aliyun",
+    volcengine: "Volcengine",
+  },
   dialog: {
     selector: {
       loading: "Modellliste wird geladen …",
+      provider_search_placeholder: "Anbieter filtern …",
       search_placeholder: "Modelle filtern …",
       empty: "Keine gültigen Daten …",
     },
@@ -61,14 +58,18 @@ export const de_de_model_page = {
     },
   },
   feedback: {
-    copy_success: "Modell dupliziert\nGruppe: {CATEGORY}\nName: {NAME}",
-    delete_last_one: "In jeder Kategorie muss mindestens ein Modell verbleiben …",
+    copy_success: "{NAME} dupliziert",
+    delete_last_one: "Unter „Meine Modelle“ muss mindestens ein Modell bleiben",
     agent_limits_adjusted:
       "Ungültige Einstellungen wurden automatisch auf eine gültige Konfiguration angepasst …",
     json_format_error: "JSON-Formatfehler. Bitte ein gültiges JSON-Objekt eingeben …",
     test_failed: "Modelltest fehlgeschlagen. Bitte später erneut versuchen …",
   },
   fields: {
+    protocol: {
+      title: "API-Protokoll",
+      description: "Anfrageprotokoll für diese Modellkonfiguration",
+    },
     speed: {
       ultrafast: "UltraFast",
       default_description:
@@ -89,9 +90,9 @@ export const de_de_model_page = {
       description: "Gilt nur für AGENT-Aufgaben; 0 = automatisch",
     },
     name: {
-      title: "Modellname",
-      description: "Modellname, der nur zur Anzeige in der Anwendung dient",
-      placeholder: "Bitte Modellnamen eingeben …",
+      title: "Anzeigename",
+      description: "Kennzeichnet diese Modellkonfiguration in der App",
+      placeholder: "Anzeigenamen eingeben …",
     },
     api_url: {
       title: "API-URL",
@@ -101,8 +102,7 @@ export const de_de_model_page = {
     },
     api_key: {
       title: "API-Schlüssel",
-      description:
-        "API-Schlüssel eingeben, z. B. sk-d0daba12345678fd8eb7b8d31c123456. Mehrere Schlüssel zeilenweise für abwechselnde Nutzung.",
+      description: "API-Schlüssel dieses Anbieters eingeben",
       placeholder: "Bitte API-Schlüssel eingeben …",
     },
     model_id: {

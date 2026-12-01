@@ -1,13 +1,12 @@
-import { is_json_record, type JsonRecord } from "../domain/json";
+import { is_json_record } from "../domain/json";
 import {
   Model,
   is_model_thinking_level,
-  is_model_type,
   normalize_model_selection,
   type ModelSelection,
   type AgentFunctionUsage,
   type ModelThinkingLevel,
-  type ModelType,
+  type ModelGroup,
 } from "../domain/model";
 import { parse_model_agent_limits, type ModelAgentLimits } from "../domain/model-agent";
 
@@ -25,9 +24,9 @@ export type ModelSelectionChange =
   | { target: AgentFunctionUsage; model_id: null };
 
 /** 任务入口可见的非敏感模型摘要。 */
-export type ModelSelectionOption = JsonRecord & {
+export type ModelSelectionOption = {
   id: string;
-  type: ModelType;
+  group: ModelGroup;
   name: string;
   agent_limits: ModelAgentLimits; // Agent 空会话展示与运行时共用的实际容量
   thinking_level: ModelThinkingLevel; // 模型当前持久化的全局思考等级
@@ -35,7 +34,7 @@ export type ModelSelectionOption = JsonRecord & {
 };
 
 /** renderer 查询与选择命令共用的公开快照。 */
-export type ModelSelectionSnapshot = JsonRecord & {
+export type ModelSelectionSnapshot = {
   model_selection: ModelSelection;
   models: ModelSelectionOption[];
 };
@@ -51,11 +50,16 @@ export function normalize_model_selection_snapshot(value: unknown): ModelSelecti
     const available_thinking_levels = Array.isArray(item["available_thinking_levels"])
       ? item["available_thinking_levels"].filter(is_model_thinking_level)
       : [];
-    if (id === "" || !is_model_type(item["type"]) || agent_limits === null) return [];
+    if (
+      id === "" ||
+      (item["group"] !== "preset" && item["group"] !== "custom") ||
+      agent_limits === null
+    )
+      return [];
     return [
       {
         id,
-        type: item["type"],
+        group: item["group"],
         name: typeof item["name"] === "string" ? item["name"].trim() : "",
         agent_limits,
         thinking_level: Model.normalize_thinking_level(item["thinking_level"]),

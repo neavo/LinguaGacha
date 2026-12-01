@@ -36,12 +36,11 @@ export type TranslationWorkUnit = {
 export type TranslationModelSnapshot = Pick<
   Model,
   | "id"
-  | "type"
+  | "provider"
   | "name"
-  | "api_format"
+  | "protocol"
   | "api_url"
   | "api_key"
-  | "auth_type"
   | "model_id"
   | "agent"
   | "request"

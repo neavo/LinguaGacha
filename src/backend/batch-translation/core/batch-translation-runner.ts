@@ -128,12 +128,12 @@ export class BatchTranslationRunner {
       const session = this.request_pool.open_session({
         model: run_context.model,
         timeout_ms: read_request_timeout_ms(run_context.config_snapshot),
-        dispatch: (body: LLMRequestBody, key, signal) =>
+        dispatch: (body: LLMRequestBody, signal) =>
           this.llm_client.request(
             {
               ...body,
               ...(auth_session === undefined ? {} : { auth_session }),
-              model: { ...run_context.model, api_key: key },
+              model: run_context.model,
             },
             signal,
             (model) =>
@@ -144,8 +144,7 @@ export class BatchTranslationRunner {
               }),
           ),
         on_state: (state) => this.task_runtime.update_request_state(handle, state),
-        on_failure: (key_index, error) =>
-          log_batch_request_failure(log, "engine", key_index, error, t),
+        on_failure: (error) => log_batch_request_failure(log, "engine", error, t),
       });
       const pipeline = new TranslationPipeline({
         read_concurrency_limit: () => session.read_concurrency_limit(),
@@ -315,7 +314,7 @@ export class BatchTranslationRunner {
       [],
     );
     const prompt_text =
-      run_context.model.api_format === "SakuraLLM"
+      run_context.model.protocol === "sakura"
         ? builder.generate_prompt_sakura("").messages[0]!.content
         : builder.build_main();
     log_batch_task_start(log, "engine", run_context.model, t);

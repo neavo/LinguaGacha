@@ -55,7 +55,7 @@ const CONTENT_REFUSAL_REASONS: Readonly<
 export class LLMClient implements LLMClientPort {
   public constructor(private readonly options: LLMClientOptions) {}
 
-  /** 只汇总本次推理的 HTTP 事实，供批量调度器判断密钥冷却。 */
+  /** 只汇总本次推理的 HTTP 事实，供批量调度器判断供应商冷却。 */
   public async request(
     body: LLMRequestBody,
     signal: AbortSignal,
@@ -90,7 +90,7 @@ export class LLMClient implements LLMClientPort {
       if (signal.aborted) {
         return empty_llm_result({ cancelled: true });
       }
-      if (snapshot.endpoint.api === "antigravity-acp") {
+      if (snapshot.protocol === "antigravity-acp") {
         if (!this.options.acp) throw new AppError("runtime.internal_invariant");
         on_effective_model?.({
           model_id: snapshot.model_id,
@@ -100,7 +100,8 @@ export class LLMClient implements LLMClientPort {
       }
       const capability = resolve_model_capability(
         {
-          api_format: snapshot.api_format,
+          provider: snapshot.provider,
+          protocol: snapshot.protocol,
           api_url: snapshot.endpoint.base_url,
           model_id: snapshot.model_id,
           agent: DEFAULT_MODEL_AGENT_CONFIG,
@@ -318,7 +319,8 @@ function build_llm_error(
           stopReason: message.stopReason,
           ...(message.rawStopReason === undefined ? {} : { rawStopReason: message.rawStopReason }),
         }),
-    api_format: snapshot.api_format,
+    provider: snapshot.provider,
+    protocol: snapshot.protocol,
     ...(snapshot.model_id === "" ? {} : { model_id: snapshot.model_id }),
     run_id: body.run_id,
     work_unit_id: body.work_unit_id,

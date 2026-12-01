@@ -19,13 +19,7 @@ export const de_de_app = {
   },
   model: {
     catalog_updated: "Modelldatenbank wurde aktualisiert",
-    type: {
-      preset: "Voreingestellte Modelle",
-      google: "Benutzerdefinierte Google-Modelle",
-      openai: "Benutzerdefinierte OpenAI-Modelle",
-      openai_responses: "Benutzerdefinierte OpenAI-Responses-Modelle",
-      anthropic: "Benutzerdefinierte Anthropic-Modelle",
-    },
+    group: { preset: "Voreingestellte Modelle", custom: "Meine Modelle" },
     selection: {
       label: "Modell auswählen",
       unavailable: "Kein Modell verfügbar",
@@ -319,16 +313,11 @@ export const de_de_app = {
     translation_response_partially_invalid: "Einige Übersetzungen konnten nicht validiert werden …",
     model_response_invalid: "Das Modell hat ungültige Daten zurückgegeben …",
     request_failed: "Anfrage fehlgeschlagen: {ERROR} …",
-    request_key_failed: "Anfrage fehlgeschlagen - Key {KEY}: {ERROR}",
     request_timeout: "Zeitüberschreitung bei der Netzwerkanfrage",
     batch_translation_ended: "Stapelübersetzung beendet …",
     batch_request_ended: "Stapelanfragen beendet …",
-    api_test_key: "Teste Schlüssel:",
     api_test_timeout: "Anfrage-Zeitüberschreitung ({SECONDS}s)",
     api_test_fail: "API-Test fehlgeschlagen …",
-    api_test_result:
-      "Insgesamt {COUNT} APIs getestet, {SUCCESS} erfolgreich, {FAILURE} fehlgeschlagen …",
-    api_test_result_failure: "Fehlgeschlagene Schlüssel:",
   },
   sort: { ascending: "Aufsteigend", descending: "Absteigend", clear: "Sortierung aufheben" },
   language_role: { source: "Quellsprache", target: "Zielsprache" },

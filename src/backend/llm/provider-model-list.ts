@@ -1,10 +1,10 @@
 import { read_json_record, type JsonRecord, type JsonValue } from "../../domain/json";
-import { CHATGPT_BASE_URL, get_model_access, Model } from "../../domain/model";
+import { CHATGPT_BASE_URL, read_model_connection } from "../../domain/model";
 import type { AvailableModel } from "../../shared/model-catalog";
 import { create_provider_error, read_provider_response_error } from "../network/provider-error";
 import type { ChatGPTAuthService } from "../auth/chatgpt-auth-service";
 import * as AppErrors from "../../shared/error";
-import { get_primary_api_key, read_model_request_snapshot } from "./llm-request";
+import { read_model_request_snapshot } from "./llm-request";
 
 // 模型列表探测沿用浏览器 UA，减少部分服务商对 Node 默认 UA 的拒绝概率。
 const BROWSER_USER_AGENT =
@@ -20,7 +20,8 @@ export async function list_available_models(
   auth?: Pick<ChatGPTAuthService, "bind" | "resolve">,
 ): Promise<AvailableModel[]> {
   try {
-    if (get_model_access(model) === "chatgpt") {
+    const { provider, protocol } = read_model_connection(model);
+    if (provider === "chatgpt") {
       if (auth === undefined) throw new AppErrors.AppError("model.auth_required");
       const snapshot = read_model_request_snapshot(model, {
         user_agent: BROWSER_USER_AGENT,
@@ -47,14 +48,16 @@ export async function list_available_models(
           : [];
       });
     }
-    const api_format = Model.normalize_api_format(String(model["api_format"] ?? "OpenAI"));
     let models: string[];
-    if (api_format === "Google") {
+    if (protocol === "google-generative-ai") {
       models = await fetch_google_available_models(model, base_url);
-    } else if (api_format === "Anthropic") {
+    } else if (protocol === "anthropic-messages") {
       models = await fetch_anthropic_available_models(model, base_url);
     } else {
-      models = await fetch_openai_available_models(model, base_url);
+      models = await fetch_openai_available_models(
+        model,
+        protocol === "mistral-conversations" ? base_url + "/v1" : base_url,
+      );
     }
     return models.sort().map((id) => ({ id, name: id }));
   } catch (error) {
@@ -72,7 +75,7 @@ async function fetch_openai_available_models(
   base_url: string,
 ): Promise<string[]> {
   const data = await fetch_json(`${base_url}/models`, {
-    Authorization: `Bearer ${get_primary_api_key(String(model["api_key"] ?? ""))}`,
+    Authorization: `Bearer ${String(model["api_key"] ?? "").trim() || "no_key_required"}`,
     ...build_browser_headers(model),
   });
   return read_response_model_ids(data, "data", "id");
@@ -86,7 +89,7 @@ async function fetch_google_available_models(
   base_url: string,
 ): Promise<string[]> {
   const headers = {
-    "x-goog-api-key": get_primary_api_key(String(model["api_key"] ?? "")),
+    "x-goog-api-key": String(model["api_key"] ?? "").trim() || "no_key_required",
     ...build_browser_headers(model),
   };
   const models: string[] = [];
@@ -115,7 +118,7 @@ async function fetch_anthropic_available_models(
 ): Promise<string[]> {
   const data = await fetch_json(`${base_url}/v1/models`, {
     "anthropic-version": "2023-06-01",
-    "x-api-key": get_primary_api_key(String(model["api_key"] ?? "")),
+    "x-api-key": String(model["api_key"] ?? "").trim() || "no_key_required",
     ...build_browser_headers(model),
   });
   return read_response_model_ids(data, "data", "id");

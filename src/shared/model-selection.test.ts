@@ -15,7 +15,7 @@ describe("模型选择快照", () => {
         models: [
           {
             id: " model-1 ",
-            type: "PRESET",
+            group: "preset",
             name: " 预设 ",
             agent_limits: { context_window: 288_000, max_output_tokens: 32_000 },
             thinking_level: "HIGH",
@@ -29,11 +29,11 @@ describe("模型选择快照", () => {
           },
           {
             id: "",
-            type: "CUSTOM_OPENAI",
+            group: "custom",
             name: "空 ID",
             agent_limits: { context_window: 288_000, max_output_tokens: 32_000 },
           },
-          { id: "missing-agent-limits", type: "CUSTOM_OPENAI", name: "缺少容量" },
+          { id: "missing-agent-limits", group: "custom", name: "缺少容量" },
           null,
         ],
       }),
@@ -48,7 +48,7 @@ describe("模型选择快照", () => {
       models: [
         {
           id: "model-1",
-          type: "PRESET",
+          group: "preset",
           name: "预设",
           agent_limits: { context_window: 288_000, max_output_tokens: 32_000 },
           thinking_level: "HIGH",
@@ -63,7 +63,7 @@ describe("模型选择快照", () => {
       models: [
         {
           id: "model-1",
-          type: "PRESET",
+          group: "preset",
           name: "预设",
           agent_limits: { context_window: 288_000, max_output_tokens: 32_000 },
           thinking_level: "UNKNOWN",

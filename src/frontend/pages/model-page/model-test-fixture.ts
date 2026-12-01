@@ -5,12 +5,10 @@ export function create_model_snapshot(
   overrides: Partial<ModelEntrySnapshot> = {},
 ): ModelEntrySnapshot {
   return {
-    auth_type: "api_key",
+    provider: "custom",
     id: "model-1",
-    type: "PRESET",
-    can_reset: true,
     name: "默认模型",
-    api_format: "OpenAI",
+    protocol: "openai-completions",
     api_url: "https://api.example.test",
     api_key: "secret",
     model_id: "alpha-model",

@@ -1,40 +1,17 @@
 import { read_json_number, read_json_record, type JsonRecord } from "./json";
 import { normalize_model_agent_config, type ModelAgentConfig } from "./model-agent";
 
-// 模型类型是设置文件、模型页分组和服务端模板选择共享的稳定值域。
-const MODEL_TYPE_DEFINITIONS = {
-  PRESET: { sort_order: 0, template_filename: null },
-  CUSTOM_GOOGLE: { sort_order: 1, template_filename: "preset_model_custom_google.json" },
-  CUSTOM_OPENAI: { sort_order: 2, template_filename: "preset_model_custom_openai.json" },
-  CUSTOM_OPENAI_RESPONSES: {
-    sort_order: 3,
-    template_filename: "preset_model_custom_openai_responses.json",
-  },
-  CUSTOM_ANTHROPIC: { sort_order: 4, template_filename: "preset_model_custom_anthropic.json" },
-} as const;
-
-export type ModelType = keyof typeof MODEL_TYPE_DEFINITIONS;
-export type CustomModelType = Exclude<ModelType, "PRESET">;
-
-/** 排序、模板补齐和模型页展示共用同一份类型定义。 */
-export const MODEL_TYPES: readonly ModelType[] = Object.freeze(
-  (Object.keys(MODEL_TYPE_DEFINITIONS) as ModelType[]).sort(
-    (left, right) =>
-      MODEL_TYPE_DEFINITIONS[left].sort_order - MODEL_TYPE_DEFINITIONS[right].sort_order,
-  ),
-);
+import {
+  get_provider_rule,
+  is_model_provider,
+  supports_protocol,
+  type ModelProviderId,
+  type ModelProtocol,
+} from "./model-provider";
+export * from "./model-provider";
 
 /** 配置、API 与运行时共用的模型执行用途。 */
 export const MODEL_USAGES = ["translation", "agent"] as const;
-
-export const MODEL_API_FORMATS = [
-  "OpenAI",
-  "OpenAIResponses",
-  "SakuraLLM",
-  "AntigravityACP",
-  "Google",
-  "Anthropic",
-] as const; // API 格式同时影响连通性测试、LLM adapter 和请求 payload 兼容策略
 
 export const MODEL_THINKING_LEVELS = [
   "DEFAULT",
@@ -55,37 +32,21 @@ export function is_model_speed_level(value: unknown): value is ModelSpeedLevel {
   return MODEL_SPEED_LEVELS.some((level) => level === value);
 }
 
-/** 旧配置或非法值采用保持默认，避免意外指定付费档位。 */
-export function normalize_model_speed_level(value: unknown): ModelSpeedLevel {
-  return is_model_speed_level(value) ? value : "DEFAULT";
+export function supports_model_speed_level(protocol: ModelProtocol): boolean {
+  return protocol === "openai-responses";
+}
+
+/** 使用当前协议归一化速度，避免切回 Responses 时恢复旧的付费档位。 */
+export function normalize_model_speed_level(
+  protocol: ModelProtocol,
+  value: unknown,
+): ModelSpeedLevel {
+  return supports_model_speed_level(protocol) && is_model_speed_level(value) ? value : "DEFAULT";
 }
 
 export type ModelUsage = (typeof MODEL_USAGES)[number];
 
-export type ModelAuthType = "api_key" | "oauth";
-export const CHATGPT_BASE_URL = "https://api.openai.com/v1";
-const PINNED_MODEL_IDS = ["preset-chatgpt", "preset-antigravity-acp"];
-export const ACP_MAX_CONCURRENCY = 4;
-type ModelIdentity = Readonly<{ id?: unknown; type?: unknown }>;
-
-/** 普通模型共用末位权重，稳定排序保留用户顺序。 */
-export function resolve_pinned_model_order(model: ModelIdentity): number {
-  const index = model.type === "PRESET" ? PINNED_MODEL_IDS.indexOf(String(model.id)) : -1;
-  return index < 0 ? PINNED_MODEL_IDS.length : index;
-}
-
-export function is_pinned_model(model: ModelIdentity): boolean {
-  return resolve_pinned_model_order(model) < PINNED_MODEL_IDS.length;
-}
-
-/** 本机 CLI 自行认证；HTTP 模型按配置选择账户或 API Key。 */
-export function get_model_access(
-  model: Readonly<{ api_format?: unknown; auth_type?: unknown }>,
-): "antigravity" | "chatgpt" | "api_key" {
-  if (model.api_format === "AntigravityACP") return "antigravity";
-  return model.auth_type === "oauth" ? "chatgpt" : "api_key";
-}
-
+export const CHATGPT_BASE_URL = get_provider_rule("chatgpt").urls["openai-responses"]!;
 /** 可跟随用途以 null 表示跟随，失效选择也恢复为 null。 */
 export const AGENT_FUNCTION_USAGES = ["agent_batch_translation", "agent_media"] as const;
 export type AgentFunctionUsage = (typeof AGENT_FUNCTION_USAGES)[number];
@@ -100,22 +61,11 @@ export type ModelSelection = {
   agent_media: string | null;
   agent_batch_translation: string | null;
 };
-export type ModelApiFormat = (typeof MODEL_API_FORMATS)[number];
 export type ModelThinkingLevel = (typeof MODEL_THINKING_LEVELS)[number];
 export type EffectiveModelRequest = Readonly<{
   model_id: string;
   thinking_level: ModelThinkingLevel | "CUSTOM";
 }>;
-
-/** 协议决定复制目标分类；没有自定义分类的协议不支持复制。 */
-const CUSTOM_MODEL_TYPE_BY_API_FORMAT = {
-  OpenAI: "CUSTOM_OPENAI",
-  OpenAIResponses: "CUSTOM_OPENAI_RESPONSES",
-  SakuraLLM: null,
-  AntigravityACP: null,
-  Google: "CUSTOM_GOOGLE",
-  Anthropic: "CUSTOM_ANTHROPIC",
-} as const satisfies Record<ModelApiFormat, CustomModelType | null>;
 
 type ModelRequestConfig = {
   speed_level: ModelSpeedLevel; // Responses 请求服务档位，与思考等级独立。
@@ -146,12 +96,11 @@ type ModelGenerationConfig = {
 /** 领域模型的纯数据形状，供设置、任务和模型管理协议传递。 */
 export type ModelConfig = {
   id: string;
-  type: ModelType;
+  provider: ModelProviderId;
   name: string;
-  api_format: ModelApiFormat;
+  protocol: ModelProtocol;
   api_url: string;
   api_key: string;
-  auth_type: ModelAuthType;
   model_id: string;
   agent: ModelAgentConfig;
   request: ModelRequestConfig;
@@ -160,8 +109,6 @@ export type ModelConfig = {
   generation: ModelGenerationConfig;
 };
 
-const MODEL_TYPE_SET = new Set<ModelType>(MODEL_TYPES);
-const MODEL_API_FORMAT_SET = new Set<ModelApiFormat>(MODEL_API_FORMATS);
 const MODEL_THINKING_LEVEL_SET = new Set<ModelThinkingLevel>(MODEL_THINKING_LEVELS);
 
 /** 模型解析、设置界面和任务规划共用的阈值默认值。 */
@@ -177,17 +124,32 @@ const DEFAULT_GENERATION_CONFIG = {
   top_p: 0.95,
 } as const;
 
+/** 网络、日志和模型配置共用连接字段的缺省规则，读取连接无需构造任务参数。 */
+export function read_model_connection(record: JsonRecord) {
+  const provider = is_model_provider(record["provider"]) ? record["provider"] : "custom";
+  const rule = get_provider_rule(provider);
+  const protocol = supports_protocol(provider, record["protocol"])
+    ? record["protocol"]
+    : rule.default_protocol;
+  return {
+    provider,
+    protocol,
+    api_url: String(record["api_url"] ?? ""),
+    api_key: String(record["api_key"] ?? "").trim(),
+    model_id: String(record["model_id"] ?? ""),
+  };
+}
+
 /**
  * Model 是模型页、设置文件和任务 worker 共享的模型配置实体
  */
 export class Model implements ModelConfig {
   public readonly id: string; // 模型 ID
-  public readonly type: ModelType; // 模型类型
-  public readonly name: string; // 模型名称
-  public readonly api_format: ModelApiFormat; // API 格式
+  public readonly provider: ModelProviderId; // 供应商身份
+  public readonly name: string; // 显示名称
+  public readonly protocol: ModelProtocol; // 请求协议
   public readonly api_url: string; // API 地址
   public readonly api_key: string; // API Key
-  public readonly auth_type: ModelAuthType; // 认证来源独立于模型名称和协议。
   public readonly model_id: string; // 服务商模型 ID
   public readonly agent: ModelAgentConfig; // 0 表示自动的 Agent 容量配置
   public readonly request: ModelRequestConfig; // 请求层配置快照
@@ -198,12 +160,11 @@ export class Model implements ModelConfig {
   /** 保存已归一的模型快照，配置对象由 from_json 建立。 */
   private constructor(fields: ModelConfig) {
     this.id = fields.id;
-    this.type = fields.type;
+    this.provider = fields.provider;
     this.name = fields.name;
-    this.api_format = fields.api_format;
+    this.protocol = fields.protocol;
     this.api_url = fields.api_url;
     this.api_key = fields.api_key;
-    this.auth_type = fields.auth_type;
     this.model_id = fields.model_id;
     this.agent = fields.agent;
     this.request = fields.request;
@@ -213,30 +174,25 @@ export class Model implements ModelConfig {
   }
 
   /**
-   * 从设置文件、预设模板或页面 patch 反序列化模型，统一补齐嵌套配置默认值
+   * 从设置记录补齐任务、请求及生成参数的默认值
    */
   public static from_json(payload: unknown, fallback_id: string): Model {
     const record = read_json_record(payload);
-    const model_id = String(record["model_id"] ?? "");
-    const api_format = Model.normalize_api_format(record["api_format"]);
+    const connection = read_model_connection(record);
+    const rule = get_provider_rule(connection.provider);
     const threshold = Model.normalize_threshold_config(record["threshold"]);
-    if (api_format === "AntigravityACP")
+    if (rule.max_concurrency !== undefined)
       threshold.concurrency_limit = Math.min(
-        ACP_MAX_CONCURRENCY,
+        rule.max_concurrency,
         Math.max(0, Math.trunc(threshold.concurrency_limit)),
       );
     const agent = normalize_model_agent_config(record["agent"]).config;
     return new Model({
       id: String(record["id"] ?? fallback_id),
-      type: Model.normalize_type(record["type"]),
+      ...connection,
       name: String(record["name"] ?? ""),
-      api_format,
-      api_url: String(record["api_url"] ?? ""),
-      api_key: String(record["api_key"] ?? "no_key_required"),
-      auth_type: get_model_access(record) === "chatgpt" ? "oauth" : "api_key",
-      model_id,
       agent,
-      request: Model.normalize_request_config(record["request"]),
+      request: Model.normalize_request_config(connection.protocol, record["request"]),
       threshold,
       thinking: Model.normalize_thinking_config(record["thinking"]),
       generation: Model.normalize_generation_config(record["generation"]),
@@ -247,12 +203,11 @@ export class Model implements ModelConfig {
   public to_json(): ModelConfig {
     return structuredClone({
       id: this.id,
-      type: this.type,
+      provider: this.provider,
       name: this.name,
-      api_format: this.api_format,
+      protocol: this.protocol,
       api_url: this.api_url,
       api_key: this.api_key,
-      auth_type: this.auth_type,
       model_id: this.model_id,
       agent: this.agent,
       request: this.request,
@@ -263,65 +218,21 @@ export class Model implements ModelConfig {
   }
 
   /**
-   * 模型配置从磁盘和页面表单进入时先收窄到稳定类型
-   */
-  public static normalize_type(value: unknown): ModelType {
-    return is_model_type(value) ? value : "PRESET";
-  }
-
-  /**
-   * 未知 API 格式回退 OpenAI 兼容协议，这是现有自定义模型的默认路径
-   */
-  public static normalize_api_format(value: unknown): ModelApiFormat {
-    return is_model_api_format(value) ? value : "OpenAI";
-  }
-
-  /**
    * 旧模型配置缺失 thinking 时按关闭推理处理
    */
   public static normalize_thinking_level(value: unknown): ModelThinkingLevel {
     return is_model_thinking_level(value) ? value : "OFF";
   }
 
-  /**
-   * 未知类型排在最后，模型页排序不因脏数据抛错
-   */
-  public static resolve_type_sort_order(value: unknown): number {
-    return is_model_type(value) ? MODEL_TYPE_DEFINITIONS[value].sort_order : 99;
-  }
-
-  /**
-   * 自定义模板路径只由模型类型计算，避免调用点散落文件名
-   */
-  public static resolve_template_filename(value: CustomModelType): string;
-  public static resolve_template_filename(value: unknown): string | null;
-  public static resolve_template_filename(value: unknown): string | null {
-    return is_model_type(value) ? MODEL_TYPE_DEFINITIONS[value].template_filename : null;
-  }
-
-  /** 模板存在性是自定义类型的唯一判据，避免另维护一份并行枚举。 */
-  public static is_custom_type(value: unknown): value is CustomModelType {
-    return is_model_type(value) && MODEL_TYPE_DEFINITIONS[value].template_filename !== null;
-  }
-
-  /**
-   * 服务层用这个顺序补齐每类自定义模型模板，避免枚举散落
-   */
-  public static custom_types(): CustomModelType[] {
-    return MODEL_TYPES.filter(Model.is_custom_type);
-  }
-
-  /** 菜单与配置写入口共用协议归属，避免复制能力和实际分类分离。 */
-  public static resolve_custom_type(api_format: ModelApiFormat): CustomModelType | null {
-    return CUSTOM_MODEL_TYPE_BY_API_FORMAT[api_format];
-  }
-
   /** 补齐请求配置并复制扩展对象，隔离调用方的嵌套引用。 */
-  private static normalize_request_config(value: unknown): ModelRequestConfig {
+  private static normalize_request_config(
+    protocol: ModelProtocol,
+    value: unknown,
+  ): ModelRequestConfig {
     const record = read_json_record(value);
     return {
       ...record,
-      speed_level: normalize_model_speed_level(record["speed_level"]),
+      speed_level: normalize_model_speed_level(protocol, record["speed_level"]),
       extra_headers: { ...read_json_record(record["extra_headers"]) },
       extra_body: { ...read_json_record(record["extra_body"]) },
       extra_headers_custom_enable: Boolean(record["extra_headers_custom_enable"]),
@@ -369,11 +280,6 @@ export class Model implements ModelConfig {
   }
 }
 
-/** 按模型类型词表收窄外部输入。 */
-export function is_model_type(value: unknown): value is ModelType {
-  return MODEL_TYPE_SET.has(value as ModelType);
-}
-
 /** 配置、API 与执行解析共用同一模型用途形状，未知键不会进入运行时。 */
 export function normalize_model_selection(value: unknown): ModelSelection {
   const record = read_json_record(value);
@@ -383,11 +289,6 @@ export function normalize_model_selection(value: unknown): ModelSelection {
     agent_media: read_model_selection_id(record["agent_media"]) || null,
     agent_batch_translation: read_model_selection_id(record["agent_batch_translation"]) || null,
   };
-}
-
-/** 按请求协议词表收窄外部输入。 */
-export function is_model_api_format(value: unknown): value is ModelApiFormat {
-  return MODEL_API_FORMAT_SET.has(value as ModelApiFormat);
 }
 
 /** 校验共享思考等级，具体模型支持范围由能力解析决定。 */

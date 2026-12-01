@@ -637,7 +637,7 @@ describe("BatchTranslationRunner", () => {
         }),
       });
       const base_context = create_run_context(1);
-      const context = { ...base_context, model: { ...base_context.model, api_key: "A\nB" } };
+      const context = { ...base_context, model: { ...base_context.model, api_key: "A" } };
       const append = vi.fn<(record: LogAppendPayload) => void>();
       try {
         const command: BatchTranslationRunCommand = {
@@ -650,7 +650,7 @@ describe("BatchTranslationRunner", () => {
         await runtime.execute(handle, () => runner.run(handle, command, context, log));
         await first_request;
         await vi.advanceTimersByTimeAsync(100_000);
-        expect(request).toHaveBeenCalledTimes(6);
+        expect(request).toHaveBeenCalledTimes(3);
         expect(committed).toEqual([]);
         expect(items).toEqual(original);
         expect(runtime.build_snapshot().tasks[0]?.progress).toMatchObject({
@@ -658,7 +658,7 @@ describe("BatchTranslationRunner", () => {
           failed: 0,
         });
         expect(runtime.build_snapshot().tasks[0]?.request_recovery).toMatchObject({
-          retry_count: 4,
+          retry_count: 2,
         });
         expect(append).toHaveBeenCalledWith(
           expect.objectContaining({
@@ -686,7 +686,7 @@ describe("BatchTranslationRunner", () => {
           ]);
           expect((await handle.completion).progress).toMatchObject({
             failed: 0,
-            input_tokens: 9,
+            input_tokens: 6,
           });
           expect(execute).toHaveBeenCalledTimes(3);
           expect(append).toHaveBeenCalledWith(
@@ -710,7 +710,7 @@ describe("BatchTranslationRunner", () => {
     },
   );
 
-  it("内容拒绝有限耗尽后继续提交后续单元，期间不等待密钥恢复", async () => {
+  it("内容拒绝有限耗尽后继续提交后续单元，期间不等待供应商恢复", async () => {
     const builtin_root = create_template_root();
     const pool = new TranslationWorkerPool({
       builtinRoot: builtin_root,
@@ -787,7 +787,7 @@ describe("BatchTranslationRunner", () => {
             ...context,
             model: {
               ...context.model,
-              api_format: "OpenAI",
+              protocol: "openai-completions",
               model_id: "gpt-5-mini",
               api_key: "key",
             },
@@ -867,7 +867,7 @@ describe("BatchTranslationRunner", () => {
           operation: "translate",
           item_statuses: ["NONE"],
         },
-        { ...run_context, model: { ...run_context.model, api_format: "SakuraLLM" } },
+        { ...run_context, model: { ...run_context.model, protocol: "sakura" } },
       );
       await done.promise;
 

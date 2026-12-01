@@ -1,14 +1,11 @@
-import type { ModelThinkingLevel, ModelType } from "@domain/model";
+import type { ModelThinkingLevel, ModelGroup } from "@domain/model";
 import type { LocaleKey } from "@frontend/app/locale/locale-context";
 
 /** 模型管理页与任务选择菜单共享同一类型标题词表。 */
-export const MODEL_TYPE_TITLE_KEY = {
-  PRESET: "app.model.type.preset",
-  CUSTOM_GOOGLE: "app.model.type.google",
-  CUSTOM_OPENAI: "app.model.type.openai",
-  CUSTOM_OPENAI_RESPONSES: "app.model.type.openai_responses",
-  CUSTOM_ANTHROPIC: "app.model.type.anthropic",
-} as const satisfies Record<ModelType, LocaleKey>;
+export const MODEL_GROUP_TITLE_KEY = {
+  preset: "app.model.group.preset",
+  custom: "app.model.group.custom",
+} as const satisfies Record<ModelGroup, LocaleKey>;
 
 /** 模型管理与任务入口共享同一思考等级文案。 */
 export const MODEL_THINKING_LEVEL_LABEL_KEY = {

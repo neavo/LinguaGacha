@@ -34,7 +34,7 @@ describe("AgentComposerModelControls", () => {
           {
             id: "a",
             name: "模型 A",
-            type: "PRESET",
+            group: "preset",
             agent_limits: { context_window: 128_000, max_output_tokens: 32_000 },
             thinking_level: "OFF",
             available_thinking_levels: ["OFF", "HIGH"],

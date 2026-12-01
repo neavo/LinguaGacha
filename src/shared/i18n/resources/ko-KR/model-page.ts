@@ -15,21 +15,8 @@ export const ko_kr_model_page = {
   },
   title: "모델 관리",
   category: {
-    preset: {
-      description: "앱에 내장된 프리셋 모델",
-    },
-    custom_google: {
-      description: "Google Gemini API 형식과 호환되는 사용자 지정 모델",
-    },
-    custom_openai: {
-      description: "OpenAI API 형식과 호환되는 사용자 지정 모델",
-    },
-    custom_openai_responses: {
-      description: "OpenAI Responses API 형식과 호환되는 사용자 지정 모델",
-    },
-    custom_anthropic: {
-      description: "Anthropic Claude API 형식과 호환되는 사용자 지정 모델",
-    },
+    preset: { description: "앱에 내장된 프리셋 모델" },
+    custom: { description: "API 키 또는 로컬 주소로 연결하는 모델" },
   },
   copy_name: "{NAME}_사본",
   action: {
@@ -43,9 +30,17 @@ export const ko_kr_model_page = {
     fetch: "가져오기",
     test: "테스트",
   },
+  providers: {
+    custom: "사용자 지정 공급자",
+    zhipu: "Zhipu",
+    moonshot: "Moonshot",
+    aliyun: "Aliyun",
+    volcengine: "Volcengine",
+  },
   dialog: {
     selector: {
       loading: "모델 목록 가져오는 중 …",
+      provider_search_placeholder: "공급자 필터링 …",
       search_placeholder: "모델 필터링 …",
       empty: "유효한 데이터가 없습니다 …",
     },
@@ -60,13 +55,14 @@ export const ko_kr_model_page = {
     },
   },
   feedback: {
-    copy_success: "모델을 복제했습니다\n그룹: {CATEGORY}\n이름: {NAME}",
-    delete_last_one: "각 분류에는 모델이 하나 이상 있어야 하므로 삭제할 수 없습니다 …",
+    copy_success: "{NAME} 복제 완료",
+    delete_last_one: "내 모델에 모델을 하나 이상 남겨 두세요",
     agent_limits_adjusted: "설정값이 잘못되어 사용 가능한 값으로 자동 조정했습니다 …",
     json_format_error: "JSON 형식이 잘못되었습니다. 유효한 JSON 객체를 입력해 주세요 …",
     test_failed: "모델 테스트에 실패했습니다. 잠시 후 다시 시도해 주세요 …",
   },
   fields: {
+    protocol: { title: "API 프로토콜", description: "이 모델 설정에 사용할 요청 프로토콜" },
     speed: {
       ultrafast: "UltraFast",
       default_description: "속도 수준을 지정하지 않고 플랫폼 기본 설정을 따릅니다.",
@@ -86,9 +82,9 @@ export const ko_kr_model_page = {
       description: "AGENT 작업에만 적용, 0 = 자동",
     },
     name: {
-      title: "모델 이름",
-      description: "앱에 표시할 모델 이름을 입력하세요. 실제 동작에는 영향을 주지 않습니다",
-      placeholder: "모델 이름 입력 …",
+      title: "표시 이름",
+      description: "앱에서 이 모델 설정을 구분하는 데 사용합니다",
+      placeholder: "표시 이름 입력 …",
     },
     api_url: {
       title: "API 주소",
@@ -98,8 +94,7 @@ export const ko_kr_model_page = {
     },
     api_key: {
       title: "API 키",
-      description:
-        "API 키(예: sk-d0daba12345678fd8eb7b8d31c123456)를 입력하세요. 여러 키를 한 줄에 하나씩 입력하면 번갈아 사용합니다",
+      description: "공급자의 API 키를 입력하세요",
       placeholder: "API 키 입력 …",
     },
     model_id: {

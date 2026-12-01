@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { Model, type ModelApiFormat } from "../../domain/model";
+import { Model, type ModelProtocol } from "../../domain/model";
 import { AGENT_COMPACTION_RESERVE_TOKENS } from "../../domain/model-agent";
 import {
   adjust_model_thinking_level,
@@ -29,9 +29,11 @@ describe("统一模型能力", () => {
     const misleading = { ...vertex, id: "longer-project-model", contextWindow: 900_000 };
     const model = {
       ...create_model(
-        "Google",
+        "google-generative-ai",
         "projects/longer-project-model/locations/global/publishers/google/models/fixture-model",
       ),
+      provider: "google-vertex" as const,
+      protocol: "google-vertex" as const,
       api_url: "https://aiplatform.googleapis.com/v1",
     };
     expect(
@@ -44,6 +46,8 @@ describe("统一模型能力", () => {
       resolve_model_capability(
         {
           ...model,
+          provider: "google",
+          protocol: "google-generative-ai",
           api_url: "https://generativelanguage.googleapis.com",
           model_id: "fixture-model",
         },
@@ -69,7 +73,7 @@ describe("统一模型能力", () => {
     ]);
     expect(
       resolve_model_capability(
-        create_model("OpenAIResponses", "vendor/catalog-model:fast"),
+        create_model("openai-responses", "vendor/catalog-model:fast"),
         catalog,
       ),
     ).toMatchObject({
@@ -78,14 +82,14 @@ describe("统一模型能力", () => {
       agent_limits: { context_window: 600_000, max_output_tokens: 16_000 },
     });
     expect(
-      resolve_model_capability(create_model("OpenAIResponses", "small-model"), catalog),
+      resolve_model_capability(create_model("openai-responses", "small-model"), catalog),
     ).toMatchObject({
       context_window: 128_000,
       max_tokens: 8_000,
       agent_limits: { context_window: 128_000, max_output_tokens: 8_000 },
     });
     expect(
-      resolve_model_capability(create_model("Anthropic", "small-model"), catalog),
+      resolve_model_capability(create_model("anthropic-messages", "small-model"), catalog),
     ).toMatchObject({
       context_window: 128_000,
       max_tokens: 8_000,
@@ -93,11 +97,11 @@ describe("统一模型能力", () => {
       available_thinking_levels: ["DEFAULT"],
     });
     const small = resolve_model_capability(
-      create_model("OpenAIResponses", "small-window"),
+      create_model("openai-responses", "small-window"),
       catalog,
     );
     const large = resolve_model_capability(
-      create_model("OpenAIResponses", "large-window"),
+      create_model("openai-responses", "large-window"),
       catalog,
     );
     expect(large.agent_limits.max_output_tokens).toBeGreaterThan(
@@ -107,10 +111,13 @@ describe("统一模型能力", () => {
     expect(large.agent_limits.max_output_tokens).toBeLessThanOrEqual(large.max_tokens!);
   });
 
-  it.each(["OpenAI", "OpenAIResponses"] as const)(
+  it.each(["openai-completions", "openai-responses"] as const)(
     "%s 豆包提供思考等级并按协议解析请求策略",
-    (api_format) => {
-      const capability = resolve_capability(api_format, "doubao-seed-evolving");
+    (protocol) => {
+      const capability = resolve_model_capability(
+        { ...create_model(protocol, "doubao-seed-evolving"), provider: "volcengine" },
+        create_pi_model_index([]),
+      );
 
       expect(capability.available_thinking_levels).toEqual([
         "DEFAULT",
@@ -120,16 +127,16 @@ describe("统一模型能力", () => {
         "HIGH",
       ]);
       expect(capability.request).toEqual(
-        api_format === "OpenAIResponses"
+        protocol === "openai-responses"
           ? { responses_audio_format: "audio_url", supports_reasoning_summary: false }
           : undefined,
       );
     },
   );
 
-  it.each(["OpenAI", "OpenAIResponses"] as const)(
+  it.each(["openai-completions", "openai-responses"] as const)(
     "%s DeepSeek V4.1 Flash 在目录缺失或等级受限时提供官方思考等级",
-    (api_format) => {
+    (protocol) => {
       const restricted: PiCatalogModel = {
         ...create_catalog_model("deepseek-v4.1-flash"),
         api: "openai-completions",
@@ -139,7 +146,7 @@ describe("统一模型能力", () => {
       };
       for (const catalog of [[], [restricted]]) {
         const capability = resolve_model_capability(
-          create_model(api_format, "deepseek-v4.1-flash"),
+          create_model(protocol, "deepseek-v4.1-flash"),
           create_pi_model_index(catalog),
         );
 
@@ -157,7 +164,7 @@ describe("统一模型能力", () => {
   it("用户非零容量覆盖自动值并保留压缩预留", () => {
     const context_window = 100_000;
     const requested_max_output_tokens = 90_000;
-    const model = create_model("OpenAI", "deepseek-flash", {
+    const model = create_model("openai-completions", "deepseek-flash", {
       context_window,
       max_output_tokens: requested_max_output_tokens,
     });
@@ -179,19 +186,22 @@ describe("统一模型能力", () => {
         compat: { thinkingFormat: "deepseek", requiresReasoningContentOnAssistantMessages: true },
       },
     ]);
-    const completions = resolve_model_capability(create_model("OpenAI", "toggle-model"), catalog);
+    const completions = resolve_model_capability(
+      create_model("openai-completions", "toggle-model"),
+      catalog,
+    );
     expect(completions.available_thinking_levels).toEqual(["DEFAULT", "OFF", "LOW"]);
     expect(completions.compat).toMatchObject({
       thinkingFormat: "deepseek",
       requiresReasoningContentOnAssistantMessages: true,
     });
     expect(
-      resolve_model_capability(create_model("OpenAIResponses", "toggle-model"), catalog)
+      resolve_model_capability(create_model("openai-responses", "toggle-model"), catalog)
         .available_thinking_levels,
     ).toEqual(["DEFAULT", "OFF", "LOW", "MEDIUM", "HIGH"]);
   });
 
-  it.each(["OpenAIResponses", "SakuraLLM"] as const)(
+  it.each(["openai-responses", "sakura"] as const)(
     "%s 能力缺失时提供保持默认和安全容量",
     (format) => {
       const capability = resolve_capability(format, "unknown-model");
@@ -243,7 +253,7 @@ describe("统一模型能力", () => {
     };
     const model = Model.from_json(
       {
-        api_format: "OpenAI",
+        protocol: "openai-completions",
         model_id: "shared-model",
         api_url: "https://HOSTED.example:443/v1/chat/completions/",
       },
@@ -300,7 +310,7 @@ describe("统一模型能力", () => {
     for (const catalog of [[aggregated], [hosted, aggregated], [aggregated, hosted]]) {
       expect(
         resolve_model_capability(
-          create_model("OpenAIResponses", "shared-model"),
+          create_model("openai-responses", "shared-model"),
           create_pi_model_index(catalog),
         ).available_thinking_levels,
       ).toEqual(["DEFAULT", "LOW", "HIGH", "MAX"]);
@@ -308,7 +318,7 @@ describe("统一模型能力", () => {
     const catalog: PiCatalogModel[] = [hosted, aggregated, native];
     expect(
       resolve_model_capability(
-        create_model("OpenAIResponses", "shared-model"),
+        create_model("openai-responses", "shared-model"),
         create_pi_model_index(catalog),
       ).available_thinking_levels,
     ).toEqual(["DEFAULT", "HIGH"]);
@@ -324,7 +334,7 @@ describe("统一模型能力", () => {
     const catalog: PiCatalogModel[] = [create_catalog_model("shared-model"), exact];
     expect(
       resolve_model_capability(
-        create_model("OpenAI", "shared-model"),
+        create_model("openai-completions", "shared-model"),
         create_pi_model_index(catalog),
       ).available_thinking_levels,
     ).toEqual(["DEFAULT", "HIGH"]);
@@ -336,7 +346,7 @@ describe("统一模型能力", () => {
     ]) {
       expect(
         resolve_model_capability(
-          create_model("OpenAI", "shared-model"),
+          create_model("openai-completions", "shared-model"),
           create_pi_model_index(catalog),
         ).available_thinking_levels,
       ).toEqual(["DEFAULT"]);
@@ -358,7 +368,7 @@ describe("统一模型能力", () => {
       },
     ]);
     expect(
-      resolve_model_capability(create_model("OpenAI", "grok-4.6"), catalog).compat,
+      resolve_model_capability(create_model("openai-completions", "grok-4.6"), catalog).compat,
     ).toMatchObject({
       supportsStore: false,
       requiresReasoningContentOnAssistantMessages: true,
@@ -366,7 +376,7 @@ describe("统一模型能力", () => {
       thinkingFormat: "openai",
     });
     const responses = resolve_model_capability(
-      create_model("OpenAIResponses", "grok-4.6"),
+      create_model("openai-responses", "grok-4.6"),
       catalog,
     );
     expect(responses.compat).toBeUndefined();
@@ -391,7 +401,8 @@ describe("统一模型能力", () => {
     };
     const official_model = Model.from_json(
       {
-        api_format: "OpenAIResponses",
+        protocol: "openai-responses",
+        provider: "mistral",
         api_url: "https://api.mistral.ai/v1",
         model_id: "mistral-fixture",
       },
@@ -420,7 +431,7 @@ describe("统一模型能力", () => {
     // 非官方中转不会跨协议借用 mistral-conversations。
     const relay_model = Model.from_json(
       {
-        api_format: "OpenAIResponses",
+        protocol: "openai-responses",
         api_url: "https://relay.example/v1",
         model_id: "mistral-fixture",
       },
@@ -434,19 +445,19 @@ describe("统一模型能力", () => {
 });
 
 /** 以默认用户配置观察公开能力结果。 */
-function resolve_capability(api_format: ModelApiFormat, model_id: string) {
-  return resolve_model_capability(create_model(api_format, model_id), create_pi_model_index([]));
+function resolve_capability(protocol: ModelProtocol, model_id: string) {
+  return resolve_model_capability(create_model(protocol, model_id), create_pi_model_index([]));
 }
 
 /** 构造能力解析输入，自动容量与显式容量使用同一归一入口。 */
 function create_model(
-  api_format: ModelApiFormat,
+  protocol: ModelProtocol,
   model_id: string,
   agent = { context_window: 0, max_output_tokens: 0 },
 ): Model {
   return Model.from_json(
     {
-      api_format,
+      protocol,
       model_id,
       agent,
     },

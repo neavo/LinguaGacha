@@ -19,18 +19,7 @@ export const pt_br_model_page = {
     preset: {
       description: "Modelos predefinidos integrados ao aplicativo",
     },
-    custom_google: {
-      description: "Modelos personalizados compatíveis com o formato da API Google Gemini",
-    },
-    custom_openai: {
-      description: "Modelos personalizados compatíveis com o formato da API OpenAI",
-    },
-    custom_openai_responses: {
-      description: "Modelos personalizados compatíveis com o formato da API OpenAI Responses",
-    },
-    custom_anthropic: {
-      description: "Modelos personalizados compatíveis com o formato da API Anthropic Claude",
-    },
+    custom: { description: "Modelos conectados com uma chave de API ou um endereço local" },
   },
   copy_name: "{NAME}_cópia",
   action: {
@@ -44,9 +33,17 @@ export const pt_br_model_page = {
     fetch: "Buscar",
     test: "Testar",
   },
+  providers: {
+    custom: "Provedor personalizado",
+    zhipu: "Zhipu",
+    moonshot: "Moonshot",
+    aliyun: "Aliyun",
+    volcengine: "Volcengine",
+  },
   dialog: {
     selector: {
       loading: "Carregando lista de modelos …",
+      provider_search_placeholder: "Filtrar provedores …",
       search_placeholder: "Filtrar modelos …",
       empty: "Sem dados válidos …",
     },
@@ -61,13 +58,17 @@ export const pt_br_model_page = {
     },
   },
   feedback: {
-    copy_success: "Modelo duplicado\nGrupo: {CATEGORY}\nNome: {NAME}",
-    delete_last_one: "Pelo menos um modelo deve permanecer em cada categoria …",
+    copy_success: "{NAME} duplicado",
+    delete_last_one: "Mantenha pelo menos um modelo em Meus modelos",
     agent_limits_adjusted: "Configurações inválidas foram ajustadas para valores válidos …",
     json_format_error: "Erro no formato JSON. Insira um objeto JSON válido …",
     test_failed: "Falha ao testar o modelo. Tente novamente mais tarde …",
   },
   fields: {
+    protocol: {
+      title: "Protocolo da API",
+      description: "Protocolo de requisição usado nesta configuração de modelo",
+    },
     speed: {
       ultrafast: "UltraFast",
       default_description:
@@ -88,9 +89,9 @@ export const pt_br_model_page = {
       description: "Aplica-se apenas às tarefas do AGENT; 0 = automático",
     },
     name: {
-      title: "Nome do modelo",
-      description: "Insira um nome para o modelo usado apenas para exibição no aplicativo",
-      placeholder: "Digite o nome do modelo …",
+      title: "Nome de exibição",
+      description: "Identifica esta configuração de modelo no aplicativo",
+      placeholder: "Digite um nome de exibição …",
     },
     api_url: {
       title: "URL da API",
@@ -100,8 +101,7 @@ export const pt_br_model_page = {
     },
     api_key: {
       title: "Chave de API",
-      description:
-        "Insira a chave de API, ex.: sk-d0daba12345678fd8eb7b8d31c123456; várias chaves podem ser inseridas para rotação, uma por linha",
+      description: "Insira a chave de API deste provedor",
       placeholder: "Digite a chave de API …",
     },
     model_id: {

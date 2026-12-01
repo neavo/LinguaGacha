@@ -210,7 +210,6 @@ export class BackendServices<Agent extends ProjectAgentLifecycle = ProjectAgentL
       this.game_prepare_worker.run,
     );
     this.model = new ModelService(
-      paths,
       appSettingService,
       this.llm_client,
       this.globalGate,
@@ -219,6 +218,7 @@ export class BackendServices<Agent extends ProjectAgentLifecycle = ProjectAgentL
       this.modelAuth,
       this.acp,
     );
+    this.model.initialize_settings();
     this.app = {
       paths,
       metadata,

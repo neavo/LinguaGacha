@@ -47,6 +47,7 @@ function create_backend_services_options(): BackendServicesOptions {
       read_version_or_default: vi.fn(() => "1.2.3"),
     },
     appSettingService: {
+      save_setting: vi.fn(),
       read_setting: () => ({ app_language: "zh-CN" }),
       set_stream_publisher: vi.fn(),
       update_app_settings: vi.fn((request) => ({ settings: request })),

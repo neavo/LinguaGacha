@@ -66,6 +66,7 @@ describe("ModelBasicSettingsDialog", () => {
   async function render_basic(
     on_patch: (patch: Record<string, unknown>) => Promise<boolean>,
     open = true,
+    model = create_model_snapshot(),
   ): Promise<void> {
     if (root === null) {
       container = document.createElement("div");
@@ -76,7 +77,7 @@ describe("ModelBasicSettingsDialog", () => {
       root?.render(
         <ModelBasicSettingsDialog
           open={open}
-          model={create_model_snapshot()}
+          model={model}
           readonly={false}
           test_disabled
           onPatch={on_patch}
@@ -87,6 +88,24 @@ describe("ModelBasicSettingsDialog", () => {
     });
   }
 
+  it("单协议供应商显示协议与单行密钥，账户预设隐藏连接字段", async () => {
+    const on_patch = vi.fn(async () => true);
+    await render_basic(
+      on_patch,
+      true,
+      create_model_snapshot({ provider: "sakura", protocol: "sakura" }),
+    );
+    expect(find_button("SakuraLLM")).toBeDefined();
+    const key = 'input[placeholder="model_page.fields.api_key.placeholder"]';
+    expect(document.querySelector(key)).not.toBeNull();
+    await render_basic(
+      on_patch,
+      true,
+      create_model_snapshot({ provider: "antigravity", protocol: "antigravity-acp" }),
+    );
+    expect(document.body.textContent).not.toContain("model_page.fields.protocol.title");
+    expect(document.querySelector(key)).toBeNull();
+  });
   it("手动输入保存成功后关闭，失败时保留草稿", async () => {
     const on_patch = vi.fn(async () => false);
     await render_basic(on_patch);
@@ -156,6 +175,32 @@ describe("ModelBasicSettingsDialog", () => {
     expect(api_fetch_mock).toHaveBeenCalledTimes(2);
   });
 
+  it("连接输入框仅在内容溢出时提示完整值", async () => {
+    await render_basic(vi.fn(async () => true));
+    const input = document.querySelector<HTMLInputElement>(
+      'input[placeholder="model_page.fields.api_url.placeholder"]',
+    )!;
+    vi.useFakeTimers();
+    Object.defineProperty(input, "scrollWidth", { value: 180 });
+    const hover = async () => {
+      await act(async () => {
+        input.dispatchEvent(new MouseEvent("mouseenter", { bubbles: true }));
+        input.dispatchEvent(new MouseEvent("mousemove", { bubbles: true }));
+        vi.runAllTimers();
+      });
+    };
+    Object.defineProperty(input, "clientWidth", { configurable: true, value: 180 });
+    await hover();
+    expect(document.querySelector('[role="tooltip"][data-open]')).toBeNull();
+    await act(async () => {
+      input.dispatchEvent(new MouseEvent("mouseleave", { bubbles: true }));
+      vi.runAllTimers();
+    });
+    Object.defineProperty(input, "clientWidth", { value: 100 });
+    await hover();
+    expect(document.querySelector('[role="tooltip"][data-open]')?.textContent).toBe(input.value);
+  });
+
   it("接口地址预览包含当前项目作用域与模型", async () => {
     const api_url =
       "https://us-central1-aiplatform.googleapis.com/v1/projects/demo/locations/us-central1";
@@ -168,7 +213,12 @@ describe("ModelBasicSettingsDialog", () => {
       root?.render(
         <ModelBasicSettingsDialog
           open
-          model={create_model_snapshot({ api_format: "Google", api_url, model_id })}
+          model={create_model_snapshot({
+            provider: "google-vertex",
+            protocol: "google-vertex",
+            api_url,
+            model_id,
+          })}
           readonly={false}
           test_disabled={false}
           onPatch={async () => true}
@@ -261,7 +311,7 @@ describe("ModelBasicSettingsDialog", () => {
           test_disabled={true}
           open
           model={create_model_snapshot({
-            api_format: "OpenAIResponses",
+            protocol: "openai-responses",
             thinking: { level: "LOW" },
             available_thinking_levels: ["DEFAULT", "LOW", "HIGH"],
           })}
@@ -273,7 +323,9 @@ describe("ModelBasicSettingsDialog", () => {
       );
     });
 
-    const trigger = document.querySelector<HTMLButtonElement>('[data-slot="select-trigger"]')!;
+    const trigger = document.querySelectorAll<HTMLButtonElement>(
+      '[data-slot="select-trigger"]',
+    )[1]!;
     await act(async () => trigger.click());
     const options = [...document.querySelectorAll<HTMLElement>('[role="option"]')];
     expect(options.map((item) => item.textContent)).toEqual(
@@ -284,9 +336,9 @@ describe("ModelBasicSettingsDialog", () => {
     expect(on_patch).toHaveBeenCalledWith({ thinking: { level: "HIGH" } });
   });
 
-  it.each(["OpenAIResponses", "OpenAI"] as const)(
+  it.each(["openai-responses", "openai-completions"] as const)(
     "%s 按协议展示速度选项并保存",
-    async (api_format) => {
+    async (protocol) => {
       container = document.createElement("div");
       document.body.append(container);
       root = createRoot(container);
@@ -296,7 +348,7 @@ describe("ModelBasicSettingsDialog", () => {
           <ModelBasicSettingsDialog
             open
             test_disabled
-            model={create_model_snapshot({ api_format })}
+            model={create_model_snapshot({ protocol })}
             readonly={false}
             onPatch={on_patch}
             onRequestTestModel={() => {}}
@@ -310,8 +362,8 @@ describe("ModelBasicSettingsDialog", () => {
       const speed = triggers.find((item) =>
         item.textContent?.includes("model_page.fields.speed.default"),
       );
-      if (api_format !== "OpenAIResponses") {
-        expect(speed).toBeUndefined();
+      if (protocol !== "openai-responses") {
+        expect(speed?.disabled).toBe(true);
         return;
       }
       expect(speed).toBeDefined();
@@ -359,7 +411,9 @@ describe("ModelBasicSettingsDialog", () => {
       );
     });
 
-    const trigger = document.querySelector<HTMLButtonElement>('[data-slot="select-trigger"]')!;
+    const trigger = document.querySelectorAll<HTMLButtonElement>(
+      '[data-slot="select-trigger"]',
+    )[1]!;
     expect(trigger.disabled).toBe(false);
     expect(trigger.textContent).toContain("app.model.thinking_level.default");
     await act(async () => trigger.click());

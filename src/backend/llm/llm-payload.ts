@@ -4,14 +4,13 @@ import { is_json_record, read_json_record } from "../../domain/json";
 import type {
   EffectiveModelRequest,
   ModelSpeedLevel,
-  ModelApiFormat,
+  ModelProtocol,
+  ModelRequestPolicy,
   ModelThinkingLevel,
 } from "../../domain/model";
-import { MISTRAL_API_BASE_URL } from "../../domain/model-endpoint";
 import { AppError } from "../../shared/error";
 import { apply_chatgpt_payload } from "./chatgpt-request";
 import { resolve_product_thinking_level } from "./model-capability";
-import type { ModelRequestPolicy } from "./llm-overrides";
 import {
   read_custom_number,
   resolve_max_tokens_for_request,
@@ -40,15 +39,15 @@ export function apply_request_overrides(
   payload: unknown,
   { compat, request, one_shot_signal }: RequestOverrideOptions = {},
 ): Record<string, unknown> {
-  const record = { ...read_pi_record(payload, snapshot.api_format) };
-  if (snapshot.endpoint.api === "mistral-conversations")
+  const record = { ...read_pi_record(payload, snapshot.protocol) };
+  if (snapshot.protocol === "mistral-conversations")
     return apply_mistral_chat_extensions(record, snapshot, one_shot_signal !== undefined);
   if (snapshot.thinking_level === "DEFAULT")
-    remove_thinking_controls(record, snapshot.api_format, compat);
+    remove_thinking_controls(record, snapshot.protocol, compat);
   const top_p =
     one_shot_signal === undefined ? null : read_custom_number(snapshot.generation, "top_p");
-  if (snapshot.api_format === "Google") {
-    const config = { ...read_pi_record(record["config"], "Google", "config") };
+  if (snapshot.protocol === "google-generative-ai" || snapshot.protocol === "google-vertex") {
+    const config = { ...read_pi_record(record["config"], snapshot.protocol, "config") };
     if (one_shot_signal !== undefined) {
       if (top_p !== null) config["topP"] = top_p;
       const max_tokens = resolve_max_tokens_for_request(snapshot);
@@ -69,21 +68,20 @@ export function apply_request_overrides(
       },
     };
   }
-  if (snapshot.api_format === "Anthropic") {
+  if (snapshot.protocol === "anthropic-messages") {
     if (top_p !== null && !is_anthropic_thinking_enabled(record["thinking"]))
       record["top_p"] = top_p;
     return apply_anthropic_extensions(record, snapshot);
   }
-  if (snapshot.api_format === "OpenAIResponses") {
-    const mistral = snapshot.endpoint.base_url === MISTRAL_API_BASE_URL;
-    if (mistral || request?.supports_reasoning_summary === false)
+  if (snapshot.protocol === "openai-responses") {
+    if (request?.supports_reasoning_summary === false)
       remove_nested_fields(record, "reasoning", ["summary"]);
-    if (mistral) delete record["include"]; // Mistral 回传明文 reasoning item，按原样随历史发送。
+    if (request?.strip_responses_include) delete record["include"]; // Mistral 回传明文 reasoning item，按原样随历史发送。
     // 应用档位先覆盖 SDK 自动值，用户自定义请求体仍拥有最终覆盖权。
     if (snapshot.speed_level === "DEFAULT") delete record["service_tier"];
     else record["service_tier"] = RESPONSE_SERVICE_TIERS[snapshot.speed_level];
     const input = record["input"];
-    if (!Array.isArray(input)) throw invalid_pi_payload("OpenAIResponses", "input");
+    if (!Array.isArray(input)) throw invalid_pi_payload("openai-responses", "input");
     // 产品 Responses 指令固定使用 `developer`，补偿 Pi 仍将角色绑定 `reasoning` 的行为。
     // https://github.com/earendil-works/pi/issues/7445：上游满足该契约后才可删除。
     record["input"] = input.map((item) =>
@@ -100,7 +98,7 @@ export function describe_effective_model_request(
   original: unknown,
   payload: Record<string, unknown>,
   model: PiModel<Api>,
-  format: ModelApiFormat,
+  format: ModelProtocol,
   selected_level: ModelThinkingLevel,
 ): EffectiveModelRequest {
   const model_id = typeof payload["model"] === "string" ? payload["model"] : model.id;
@@ -131,10 +129,10 @@ export function describe_effective_model_request(
 /** 从供应商载荷读取可见的档位、开关与预算。 */
 function read_thinking_controls(
   payload: Record<string, unknown>,
-  format: ModelApiFormat,
+  format: ModelProtocol,
   compat: PiCompat,
 ): { effort: unknown; enabled: unknown; budget: unknown } {
-  if (format === "Google") {
+  if (format === "google-generative-ai" || format === "google-vertex") {
     const thinking = read_json_record(read_json_record(payload["config"])["thinkingConfig"]);
     return {
       effort: thinking["thinkingLevel"],
@@ -220,23 +218,23 @@ function apply_mistral_chat_extensions(
 /** 清理 SDK 自动生成的思考控制，用户扩展随后合并。 */
 function remove_thinking_controls(
   record: Record<string, unknown>,
-  format: ModelApiFormat,
+  format: ModelProtocol,
   compat: PiCompat,
 ): void {
-  if (format === "Google") {
+  if (format === "google-generative-ai" || format === "google-vertex") {
     const config = { ...read_pi_record(record["config"], format, "config") };
     delete config["thinkingConfig"];
     record["config"] = config;
     return;
   }
-  if (format === "Anthropic") {
+  if (format === "anthropic-messages") {
     delete record["thinking"];
     remove_nested_fields(record, "output_config", ["effort"]);
     return;
   }
   for (const key of ["reasoning", "reasoning_effort", "thinking", "enable_thinking"])
     delete record[key];
-  if (format === "OpenAIResponses") return;
+  if (format === "openai-responses") return;
   const budget_field =
     compat && "thinkingTokenBudgetField" in compat ? compat.thinkingTokenBudgetField : undefined;
   delete record[budget_field ?? "thinking_token_budget"];
@@ -311,19 +309,19 @@ function is_anthropic_thinking_enabled(value: unknown): boolean {
 /** `onPayload` 是唯一 SDK 载荷边界，结构失配保留协议与字段诊断。 */
 function read_pi_record(
   value: unknown,
-  api_format: ModelApiFormat,
+  protocol: ModelProtocol,
   field?: string,
 ): Record<string, unknown> {
-  if (!is_json_record(value)) throw invalid_pi_payload(api_format, field);
+  if (!is_json_record(value)) throw invalid_pi_payload(protocol, field);
   return value;
 }
 
 /** 把 SDK 载荷失配归为内部契约错误，并保留字段定位。 */
-function invalid_pi_payload(api_format: ModelApiFormat, field?: string): AppError {
+function invalid_pi_payload(protocol: ModelProtocol, field?: string): AppError {
   return new AppError("runtime.internal_invariant", {
     diagnostic_context: {
       reason: "invalid_model_request_payload",
-      api_format,
+      protocol,
       ...(field === undefined ? {} : { field }),
     },
   });
