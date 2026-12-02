@@ -2,13 +2,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { LocaleProvider } from "@frontend/app/locale/locale-provider";
-import { create_text_resolver } from "@shared/i18n";
 import { SkillEntryNameDialog } from "./skill-entry-name-dialog";
-
-const toast = vi.hoisted(() => vi.fn());
-vi.mock("@frontend/app/feedback/desktop-toast", () => ({
-  push_toast: toast,
-}));
 
 describe("技能名称弹窗", () => {
   let root: Root;
@@ -18,7 +12,6 @@ describe("技能名称弹窗", () => {
   beforeEach(() => {
     submit.mockReset().mockResolvedValue(true);
     close.mockReset();
-    toast.mockReset();
     host = document.body.appendChild(document.createElement("div"));
     root = createRoot(host);
   });
@@ -79,10 +72,7 @@ describe("技能名称弹窗", () => {
     expect(submit).not.toHaveBeenCalled();
     await enter("CON");
     expect(submit).not.toHaveBeenCalled();
-    expect(toast).toHaveBeenCalledWith(
-      "warning",
-      create_text_resolver("zh-CN")("app.feedback.invalid_file_name"),
-    );
+    expect(document.querySelector("input")?.getAttribute("aria-invalid")).toBe("true");
     submit.mockResolvedValueOnce(false);
     await enter("说明");
     expect(close).not.toHaveBeenCalled();

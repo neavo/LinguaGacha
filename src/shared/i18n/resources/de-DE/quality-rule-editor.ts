@@ -12,6 +12,7 @@ export const de_de_quality_rule_editor = {
   },
   feedback: {
     regex_invalid: "Ungültiger regulärer Ausdruck",
+    rule_required: "Gib eine Regel ein.",
     source_required: "Ausgangstext ist erforderlich",
   },
   fields: {

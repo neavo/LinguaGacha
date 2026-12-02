@@ -1,12 +1,12 @@
 import type { EffectiveModelRequest } from "./model";
 import type { BatchTranslationOperation } from "./batch-translation";
 
-/** 全部密钥不可用且没有普通请求在途时的恢复阶段；阶段由调度器决定，前端时钟只更新秒数。 */
+/** 供应商的恢复阶段由调度器发布，前端时钟只更新倒计时。 */
 export type BatchTaskRequestRecovery =
   | Readonly<{
       phase: "waiting";
-      retry_count: number; // 连续全部不可用期间实际派发的恢复请求数，任一密钥恢复正常后清零。
-      retry_at: number; // 毫秒时间戳，同时考虑密钥冷却和请求速率。
+      retry_count: number; // 本轮冷却期间已派发的探测次数，恢复后清零。
+      retry_at: number; // 毫秒时间戳，同时考虑供应商冷却和请求速率。
     }>
   | Readonly<{ phase: "retrying" }>; // 恢复请求在途。
 

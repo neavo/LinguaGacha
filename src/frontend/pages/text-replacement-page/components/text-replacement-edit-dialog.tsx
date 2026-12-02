@@ -1,4 +1,4 @@
-import { type JSX, useEffect, useRef } from "react";
+import { type JSX, useRef } from "react";
 import { CaseSensitive, Regex } from "lucide-react";
 
 import { useI18n } from "@frontend/app/locale/locale-context";
@@ -13,18 +13,15 @@ type TextReplacementEditDialogProps = {
   entry: TextReplacementEntryDraft;
   saving: boolean;
   readonly: boolean;
-  invalid: boolean;
+  error_message: string | null;
   on_change: (patch: Partial<TextReplacementEntryDraft>) => void;
-  on_save: () => Promise<void>;
+  on_save: (on_invalid: () => void) => Promise<void>;
   on_close: () => Promise<void>;
 };
 /** 组合替换规则字段、匹配选项与校验定位。 */
 export function TextReplacementEditDialog(props: TextReplacementEditDialogProps): JSX.Element {
   const { t } = useI18n();
   const editor_ref = useRef<AppEditorHandle>(null);
-  useEffect(() => {
-    if (props.open && props.invalid && !props.readonly) editor_ref.current?.focus();
-  }, [props.open, props.invalid, props.readonly]);
   const disabled = props.readonly || props.saving;
 
   return (
@@ -39,10 +36,7 @@ export function TextReplacementEditDialog(props: TextReplacementEditDialogProps)
         label: t("app.action.save"),
         shortcut: "save",
         disabled: props.readonly,
-        onSelect: () => {
-          if (props.invalid) editor_ref.current?.focus();
-          return props.on_save();
-        },
+        onSelect: () => props.on_save(() => editor_ref.current?.focus()),
       }}
     >
       <div className="text-replacement-page__dialog-scroll">
@@ -63,7 +57,7 @@ export function TextReplacementEditDialog(props: TextReplacementEditDialogProps)
                   value={props.entry.src}
                   aria_label={t("quality_rule_editor.fields.source")}
                   read_only={disabled}
-                  invalid={props.invalid}
+                  error_message={props.error_message}
                   indent_with_tab={false}
                   on_change={(next_value) => {
                     props.on_change({ src: next_value });

@@ -1,3 +1,4 @@
+import path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const { work_unit_dispose_mock, planning_dispose_mock } = vi.hoisted(() => {
@@ -31,11 +32,12 @@ import { ComputeWorkerClient } from "../worker/compute-worker-client";
 
 const TEST_APP_ROOT = "E:/linguagacha-backend-test";
 
-/** 构造不访问磁盘和真实外部服务的最小组合根依赖。 */
+/** 组合根读取随包资源，关闭测试替换外部服务。 */
 function create_backend_services_options(): BackendServicesOptions {
   return {
     fontsDirectory: "E:/resources/fonts",
     paths: {
+      get_builtin_path: (...parts: string[]) => path.resolve("builtin", ...parts),
       get_app_root: () => TEST_APP_ROOT,
       get_builtin_root: () => "E:/app.asar/builtin",
       get_user_data_path: (name: string) => `E:/UserData/${name}`,
@@ -47,6 +49,7 @@ function create_backend_services_options(): BackendServicesOptions {
       read_version_or_default: vi.fn(() => "1.2.3"),
     },
     appSettingService: {
+      save_setting: vi.fn(),
       read_setting: () => ({ app_language: "zh-CN" }),
       set_stream_publisher: vi.fn(),
       update_app_settings: vi.fn((request) => ({ settings: request })),

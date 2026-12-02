@@ -1,3 +1,4 @@
+import { is_portable_file_name } from "@shared/utils/file-name";
 import type { PresetInputState, PresetItem } from "./preset-types";
 
 /**
@@ -52,4 +53,26 @@ export function decorate_preset_items(
     ...item,
     is_default: item.virtual_id.normalize("NFC") === default_id,
   }));
+}
+
+/** 保存时的重名由覆盖确认处理，改名时才属于字段错误。 */
+export function preset_name_error(
+  state: PresetInputState,
+  items: readonly PresetItem[],
+  extension: "json" | "txt",
+) {
+  if (!state.open) return null;
+  const name = state.value.trim();
+  if (!name) return "app.feedback.name_required";
+  if (!is_portable_file_name(name)) return "app.feedback.invalid_file_name";
+  if (
+    state.mode === "rename" &&
+    has_casefold_duplicate_preset(
+      items,
+      build_user_preset_virtual_id(name, extension),
+      state.target_virtual_id,
+    )
+  )
+    return "preset_editor.feedback.exists";
+  return null;
 }

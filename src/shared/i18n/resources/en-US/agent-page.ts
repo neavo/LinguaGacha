@@ -12,15 +12,6 @@ export const en_us_agent_page = {
   },
   function_models: {
     title: "Submodels",
-    agent: "Main model",
-    translation: "Translation model",
-    media: "Media model",
-    agent_description: "Main model for the task workflow",
-    translation_description:
-      "Model used for batch translation. The main model decides when to use it.",
-    media_description:
-      "Model used for audio and video. The main model decides when to use it.\n<emphasis>Most models don't support audio or video input, so try gemini or doubao-seed-lite.</emphasis>",
-    follow: "Follow main model",
   },
   title: "AGENT",
   thinking: "Thinking",

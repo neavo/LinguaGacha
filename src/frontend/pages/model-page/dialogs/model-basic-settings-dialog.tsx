@@ -1,18 +1,31 @@
+import { ModelThresholdRow } from "./model-threshold-row";
+import { useExternalLink } from "@frontend/app/desktop/use-external-link";
+import { useModelAuthSnapshot } from "@frontend/app/state/model-auth-store";
+import { ModelFieldInput } from "./model-field-input";
+import { LevelOptions } from "@frontend/features/model-selection/level-options";
 import { SettingsList } from "@frontend/widgets/settings-list/settings-list";
-import { PencilLine, RefreshCw, Send } from "lucide-react";
-import { Fragment, type JSX, useEffect, useState } from "react";
+import { ExternalLink, PencilLine, RefreshCw, Send } from "lucide-react";
+import { type JSX, useRef, useState } from "react";
 
-import { MODEL_SPEED_LEVELS, is_model_speed_level, is_model_thinking_level } from "@domain/model";
+import {
+  get_model_access,
+  supports_provider_protocol,
+  type ProviderRule,
+  MODEL_PROTOCOLS,
+  supports_model_speed_level,
+  MODEL_SPEED_LEVELS,
+  type ModelSpeedLevel,
+  is_model_speed_level,
+  is_model_thinking_level,
+} from "@domain/model";
 import { build_model_request_url } from "@domain/model-endpoint";
 import { useI18n } from "@frontend/app/locale/locale-context";
-import {
-  MODEL_THINKING_LEVEL_LABEL_KEY,
-  order_model_thinking_levels,
-} from "@frontend/features/model-selection/model-selection-meta";
+import { MODEL_THINKING_LEVEL_LABEL_KEY } from "@frontend/features/model-selection/model-selection-meta";
 import { ModelSelectorDialog } from "@frontend/pages/model-page/dialogs/model-selector-dialog";
 import type { ModelEntrySnapshot, ModelPatch } from "@shared/model-page";
 import { AppButton } from "@frontend/widgets/app-button";
-import { Input } from "@frontend/shadcn/input";
+import { ValidatedInput } from "@frontend/widgets/validated-input";
+import { useFieldValidation } from "@frontend/widgets/use-field-validation";
 import {
   Select,
   SelectContent,
@@ -23,13 +36,14 @@ import {
   SelectValue,
 } from "@frontend/shadcn/select";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@frontend/shadcn/tooltip";
-import { Textarea } from "@frontend/shadcn/textarea";
 import { AppPageDialog } from "@frontend/widgets/app-page-dialog";
 import { SettingCardRow } from "@frontend/widgets/setting-card-row/setting-card-row";
 
+const CHATGPT_USAGE_URL = "https://chatgpt.com/settings/usage";
+
 type ModelBasicSettingsDialogProps = {
-  open: boolean;
-  model: ModelEntrySnapshot | null;
+  provider?: ProviderRule | undefined;
+  model: ModelEntrySnapshot;
   readonly: boolean;
   test_disabled: boolean;
   onPatch: (patch: ModelPatch) => Promise<boolean>;
@@ -45,26 +59,39 @@ const SPEED_LABEL_KEYS = {
   DEFAULT: "model_page.fields.speed.default",
 } as const;
 
-/** 编辑模型名称、连接信息、思考与速度等级。 */
-export function ModelBasicSettingsDialog(props: ModelBasicSettingsDialogProps): JSX.Element | null {
+/** 编辑显示名称、连接信息、思考与速度等级。 */
+export function ModelBasicSettingsDialog(props: ModelBasicSettingsDialogProps): JSX.Element {
   const { t } = useI18n();
+  const access = get_model_access(props.model);
+  const email = useModelAuthSnapshot(access === "chatgpt")?.email;
+  const open_link = useExternalLink();
   // 手动输入与目录选择共用一个编辑入口，一次只打开一个。
   const [model_id_editor, set_model_id_editor] = useState<null | "input" | "selector">(null);
   const [model_id_input_value, set_model_id_input_value] = useState("");
+  const id_validation = useFieldValidation(() =>
+    model_id_editor === "input" && !model_id_input_value.trim()
+      ? t("model_page.feedback.model_id_required")
+      : null,
+  );
+  const submitting = useRef(false);
   const [is_model_id_submitting, set_is_model_id_submitting] = useState(false); // 两个编辑入口共用的提交互斥
 
-  useEffect(() => {
-    if (!props.open) {
-      set_model_id_editor(null);
-    }
-  }, [props.open]);
-
-  if (props.model === null) {
-    return null;
-  }
-
   const model = props.model;
-  const request_url = build_model_request_url(model.api_url, model.api_format, model.model_id);
+  const name_readonly = props.readonly || model.group === "preset";
+  const protocols = MODEL_PROTOCOLS.filter((protocol) =>
+    props.provider
+      ? supports_provider_protocol(props.provider, protocol)
+      : protocol === model.protocol,
+  );
+  const speed_levels: readonly ModelSpeedLevel[] = supports_model_speed_level(model.protocol)
+    ? MODEL_SPEED_LEVELS
+    : ["DEFAULT"];
+  const request_url = build_model_request_url(
+    model.api_url,
+    model.protocol,
+    model.model_id,
+    props.provider?.urls[model.protocol],
+  );
   const thinking_label = t(MODEL_THINKING_LEVEL_LABEL_KEY[model.thinking.level]);
 
   /**
@@ -72,26 +99,35 @@ export function ModelBasicSettingsDialog(props: ModelBasicSettingsDialogProps): 
    * 只有保存成功才结束编辑，失败时保留草稿，错误通知由保存入口负责。
    */
   async function commit_model_id(next_model_id: string): Promise<void> {
-    if (props.readonly || is_model_id_submitting) {
+    if (props.readonly || submitting.current) {
       return;
     }
 
+    submitting.current = true;
     set_is_model_id_submitting(true);
     try {
       if (await props.onPatch({ model_id: next_model_id })) {
         set_model_id_editor(null);
       }
     } finally {
+      submitting.current = false;
       set_is_model_id_submitting(false);
     }
+  }
+
+  /** 关闭前先让聚焦中的输入失焦，避免按 Esc 直接卸载时丢失未提交的合法改动。 */
+  function handle_close(): void {
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+    props.onClose();
   }
 
   return (
     <>
       <AppPageDialog
-        open={props.open}
+        open
+        initialFocus="popup"
         size="viewport"
-        onClose={props.onClose}
+        onClose={handle_close}
         bodyClassName="overflow-hidden p-0"
       >
         <SettingsList>
@@ -101,21 +137,48 @@ export function ModelBasicSettingsDialog(props: ModelBasicSettingsDialogProps): 
             title={t("model_page.fields.name.title")}
             description={t("model_page.fields.name.description")}
             action={
-              <Input
+              <ModelFieldInput
                 className="model-page__field model-page__field--md"
                 value={model.name}
-                readOnly={props.readonly}
+                validate={(text) => (text.trim() ? null : t("app.feedback.name_required"))}
+                readOnly={name_readonly}
                 placeholder={t("model_page.fields.name.placeholder")}
-                onChange={(event) => {
-                  void props.onPatch({
-                    name: event.target.value.trim(),
-                  });
-                }}
+                normalize={(text) => text.trim()}
+                onCommit={(name) => props.onPatch({ name })}
               />
             }
           />
 
-          {model.auth_type !== "oauth" ? (
+          <SettingCardRow
+            variant="group"
+            action_width="content"
+            title={t("model_page.fields.protocol.title")}
+            description={t("model_page.fields.protocol.description")}
+            action={
+              <Select
+                value={model.protocol}
+                disabled={props.readonly}
+                onValueChange={(value) => {
+                  const protocol = protocols.find((option) => option === value);
+                  if (protocol && protocol !== model.protocol) void props.onPatch({ protocol });
+                }}
+              >
+                <SelectTrigger className="model-page__field model-page__field--md">
+                  <SelectValue>{model.protocol}</SelectValue>
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectGroup>
+                    {protocols.map((protocol) => (
+                      <SelectItem key={protocol} value={protocol}>
+                        {protocol}
+                      </SelectItem>
+                    ))}
+                  </SelectGroup>
+                </SelectContent>
+              </Select>
+            }
+          />
+          {access === "api_key" ? (
             <>
               <SettingCardRow
                 variant="group"
@@ -137,35 +200,37 @@ export function ModelBasicSettingsDialog(props: ModelBasicSettingsDialogProps): 
                   </>
                 }
                 action={
-                  <Input
+                  <ModelFieldInput
+                    preview
                     className="model-page__field model-page__field--lg"
                     value={model.api_url}
                     readOnly={props.readonly}
                     placeholder={t("model_page.fields.api_url.placeholder")}
-                    onChange={(event) => {
-                      void props.onPatch({
-                        api_url: event.target.value.trim(),
-                      });
-                    }}
+                    normalize={(text) => text.trim()}
+                    onCommit={(api_url) => props.onPatch({ api_url })}
                   />
                 }
               />
 
               <SettingCardRow
                 variant="group"
-                className="model-page__setting-card-row--block"
+                action_width="content"
                 title={t("model_page.fields.api_key.title")}
                 description={t("model_page.fields.api_key.description")}
                 action={
-                  <Textarea
+                  <ModelFieldInput
+                    preview
+                    className="model-page__field model-page__field--lg"
                     value={model.api_key}
                     readOnly={props.readonly}
                     placeholder={t("model_page.fields.api_key.placeholder")}
-                    onChange={(event) => {
-                      void props.onPatch({
-                        api_key: event.target.value,
-                      });
-                    }}
+                    validate={(text) =>
+                      text.trim() && !/[\r\n]/u.test(text)
+                        ? null
+                        : t("model_page.feedback.api_key_invalid")
+                    }
+                    normalize={(text) => text.trim()}
+                    onCommit={(api_key) => props.onPatch({ api_key })}
                   />
                 }
               />
@@ -176,10 +241,7 @@ export function ModelBasicSettingsDialog(props: ModelBasicSettingsDialogProps): 
             variant="group"
             action_width="content"
             title={t("model_page.fields.model_id.title")}
-            description={t("model_page.fields.model_id.description").replace(
-              "{MODEL}",
-              model.model_id,
-            )}
+            description={t("model_page.fields.model_id.description", { MODEL: model.model_id })}
             action={
               <div className="model-page__inline-button-group">
                 <AppButton
@@ -234,13 +296,8 @@ export function ModelBasicSettingsDialog(props: ModelBasicSettingsDialogProps): 
                 value={model.thinking.level}
                 disabled={props.readonly}
                 onValueChange={(next_value) => {
-                  if (is_model_thinking_level(next_value)) {
-                    void props.onPatch({
-                      thinking: {
-                        level: next_value,
-                      },
-                    });
-                  }
+                  if (next_value !== model.thinking.level && is_model_thinking_level(next_value))
+                    void props.onPatch({ thinking: { level: next_value } });
                 }}
               >
                 <SelectTrigger className="model-page__field">
@@ -248,81 +305,89 @@ export function ModelBasicSettingsDialog(props: ModelBasicSettingsDialogProps): 
                 </SelectTrigger>
                 <SelectContent>
                   <SelectGroup>
-                    {order_model_thinking_levels(model.available_thinking_levels).map(
-                      (level, index) => {
-                        const item = (
-                          <SelectItem value={level}>
-                            {t(MODEL_THINKING_LEVEL_LABEL_KEY[level])}
-                          </SelectItem>
-                        );
-                        return (
-                          <Fragment key={level}>
-                            {level === "DEFAULT" && index > 0 ? <SelectSeparator /> : null}
-                            {level === "DEFAULT" ? (
-                              <Tooltip>
-                                <TooltipTrigger render={item} />
-                                <TooltipContent side="right">
-                                  {t("app.model.thinking_level.default_description")}
-                                </TooltipContent>
-                              </Tooltip>
-                            ) : (
-                              item
-                            )}
-                          </Fragment>
-                        );
-                      },
-                    )}
+                    <LevelOptions
+                      levels={model.available_thinking_levels}
+                      item={(level) => (
+                        <SelectItem value={level}>
+                          {t(MODEL_THINKING_LEVEL_LABEL_KEY[level])}
+                        </SelectItem>
+                      )}
+                      separator={<SelectSeparator />}
+                      default_hint={t("app.model.thinking_level.default_description")}
+                    />
                   </SelectGroup>
                 </SelectContent>
               </Select>
             }
           />
-          {model.api_format === "OpenAIResponses" ? (
+          <SettingCardRow
+            variant="group"
+            action_width="content"
+            title={t("model_page.fields.speed.title")}
+            description={t("model_page.fields.speed.description")}
+            action={
+              <Select
+                value={model.request.speed_level}
+                disabled={props.readonly}
+                onValueChange={(value) => {
+                  if (value !== model.request.speed_level && is_model_speed_level(value))
+                    void props.onPatch({ request: { speed_level: value } });
+                }}
+              >
+                <SelectTrigger className="model-page__field">
+                  <SelectValue>{t(SPEED_LABEL_KEYS[model.request.speed_level])}</SelectValue>
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectGroup>
+                    <LevelOptions
+                      levels={speed_levels}
+                      item={(level) => (
+                        <SelectItem value={level}>{t(SPEED_LABEL_KEYS[level])}</SelectItem>
+                      )}
+                      separator={<SelectSeparator />}
+                      default_hint={t("model_page.fields.speed.default_description")}
+                    />
+                  </SelectGroup>
+                </SelectContent>
+              </Select>
+            }
+          />
+
+          {access === "chatgpt" ? (
             <SettingCardRow
               variant="group"
               action_width="content"
-              title={t("model_page.fields.speed.title")}
-              description={t("model_page.fields.speed.description")}
+              title={t("model_page.fields.account.title")}
+              description={
+                email
+                  ? t("model_page.fields.account.description", { ACCOUNT: email })
+                  : t("model_page.fields.account.disconnected")
+              }
               action={
-                <Select
-                  value={model.request.speed_level}
-                  disabled={props.readonly}
-                  onValueChange={(value) => {
-                    if (is_model_speed_level(value))
-                      void props.onPatch({ request: { speed_level: value } });
-                  }}
+                <AppButton
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => void open_link(CHATGPT_USAGE_URL)}
                 >
-                  <SelectTrigger className="model-page__field">
-                    <SelectValue>{t(SPEED_LABEL_KEYS[model.request.speed_level])}</SelectValue>
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectGroup>
-                      {MODEL_SPEED_LEVELS.map((level) => {
-                        const item = (
-                          <SelectItem value={level}>{t(SPEED_LABEL_KEYS[level])}</SelectItem>
-                        );
-                        return (
-                          <Fragment key={level}>
-                            {level === "DEFAULT" ? <SelectSeparator /> : null}
-                            {level === "DEFAULT" ? (
-                              <Tooltip>
-                                <TooltipTrigger render={item} />
-                                <TooltipContent side="right">
-                                  {t("model_page.fields.speed.default_description")}
-                                </TooltipContent>
-                              </Tooltip>
-                            ) : (
-                              item
-                            )}
-                          </Fragment>
-                        );
-                      })}
-                    </SelectGroup>
-                  </SelectContent>
-                </Select>
+                  <ExternalLink data-icon="inline-start" />
+                  {t("model_page.action.view_usage")}
+                </AppButton>
               }
             />
           ) : null}
+          <ModelThresholdRow
+            field="concurrency_limit"
+            model={model}
+            readonly={props.readonly}
+            onPatch={props.onPatch}
+          />
+          <ModelThresholdRow
+            field="rpm_limit"
+            model={model}
+            readonly={props.readonly}
+            onPatch={props.onPatch}
+          />
         </SettingsList>
       </AppPageDialog>
 
@@ -342,6 +407,7 @@ export function ModelBasicSettingsDialog(props: ModelBasicSettingsDialogProps): 
 
       <AppPageDialog
         open={model_id_editor === "input"}
+        initialFocus={id_validation.input.ref}
         size="sm"
         submitting={is_model_id_submitting}
         onClose={() => {
@@ -351,11 +417,13 @@ export function ModelBasicSettingsDialog(props: ModelBasicSettingsDialogProps): 
           label: t("app.action.confirm"),
           shortcut: "submit",
           disabled: props.readonly,
-          onSelect: () => commit_model_id(model_id_input_value.trim()),
+          onSelect: () => {
+            if (id_validation.accept()) return commit_model_id(model_id_input_value.trim());
+          },
         }}
       >
-        <Input
-          autoFocus
+        <ValidatedInput
+          {...id_validation.input}
           className="model-page__field model-page__field--full"
           value={model_id_input_value}
           readOnly={props.readonly || is_model_id_submitting}

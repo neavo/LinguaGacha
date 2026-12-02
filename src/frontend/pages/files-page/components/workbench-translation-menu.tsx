@@ -98,11 +98,7 @@ export function WorkbenchTranslationMenu(props: WorkbenchTranslationMenuProps): 
 
         <AppDropdownMenuSeparator />
 
-        <ModelSelectionMenu
-          controller={props.model_selection}
-          usage="translation"
-          disabled={action_items_disabled}
-        />
+        <ModelSelectionMenu controller={props.model_selection} disabled={action_items_disabled} />
       </AppDropdownMenuContent>
     </AppDropdownMenu>
   );

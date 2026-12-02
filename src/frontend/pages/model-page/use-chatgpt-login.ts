@@ -23,10 +23,10 @@ type LoginOperation = {
 /** 页面拥有一次授权交互；准备阶段取消也必须等待拿到 ID 后清理后端。 */
 export function useChatGPTLogin() {
   const { t } = useI18n();
-  const snapshot = useModelAuthSnapshot();
   const operation = useRef<LoginOperation | null>(null); // 取消收尾前持有操作，防止重复创建授权。
   const mounted = useRef(true); // 卸载仍清理后端授权，交互结果只交付给挂载页面。
   const [busy, set_busy] = useState(false); // 覆盖弹窗关闭后仍在等待的取消操作。
+  const snapshot = useModelAuthSnapshot(busy);
   const [url, set_url] = useState<string | null>(null);
   const [open, set_open] = useState(false);
   const [copied, set_copied] = useState(false);

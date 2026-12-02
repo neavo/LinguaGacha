@@ -141,15 +141,23 @@ it("模式切换期间忽略重复点击，响应后读取已提交模式并释�
 it("非法转义阻止保存，修改备注保留错误，修正规则清除错误", async () => {
   api.mockClear();
   await act(async () => state.editing.open_create_dialog());
+  const focus_source = vi.fn();
+  await act(async () => state.editing.save_dialog_entry(focus_source));
+  expect(focus_source).toHaveBeenCalledOnce();
+  expect(state.editing.dialog_state.error_message).toBe(
+    "quality_rule_editor.feedback.rule_required",
+  );
+  expect(api).not.toHaveBeenCalled();
   await act(async () => state.editing.update_dialog_draft({ src: "\\U0001F600", info: "旧写法" }));
   await act(async () => state.editing.save_dialog_entry());
-  expect(state.editing.dialog_state.invalid).toBe(true);
+  const regex_error = state.editing.dialog_state.error_message;
+  expect(regex_error).toContain("quality_rule_editor.feedback.regex_invalid");
   expect(api).not.toHaveBeenCalled();
-  expect(toast).toHaveBeenCalledWith("app.feedback.save_failed", expect.any(String));
+  expect(toast).not.toHaveBeenCalled();
   await act(async () => state.editing.update_dialog_draft({ info: "修正说明" }));
-  expect(state.editing.dialog_state.invalid).toBe(true);
+  expect(state.editing.dialog_state.error_message).toBe(regex_error);
   await act(async () => state.editing.update_dialog_draft({ src: "valid" }));
-  expect(state.editing.dialog_state.invalid).toBe(false);
+  expect(state.editing.dialog_state.error_message).toBeNull();
 });
 
 it("按备注筛选，统计未到达和失败时保留命中排序选择", async () => {

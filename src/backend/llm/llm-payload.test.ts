@@ -30,7 +30,7 @@ describe("Pi 载荷的产品规则", () => {
       include: ["reasoning.encrypted_content"],
     };
     const snapshot = create_snapshot({
-      api_format: "OpenAIResponses",
+      protocol: "openai-responses",
       extra_body: { reasoning: { effort: "high" } },
     });
     const expected = {
@@ -39,6 +39,16 @@ describe("Pi 载荷的产品规则", () => {
       reasoning: { effort: "high" },
     };
     expect(apply_request_overrides(snapshot, source)).toEqual(expected);
+    const chatgpt = apply_request_overrides(
+      {
+        ...snapshot,
+        provider: "chatgpt",
+        protocol: "siwc",
+        extra_body: { input: [{ role: "system", content: "override" }] },
+      },
+      { ...source, store: false, stream: true },
+    );
+    expect(chatgpt["input"]).toEqual([{ role: "developer", content: "override" }]);
     expect(source.input[0]?.role).toBe("system");
   });
 
@@ -49,7 +59,7 @@ describe("Pi 载荷的产品规则", () => {
       include: ["reasoning.encrypted_content"],
     };
     const original = structuredClone(source);
-    const snapshot = create_snapshot({ api_format: "OpenAIResponses", thinking_level: "LOW" });
+    const snapshot = create_snapshot({ protocol: "openai-responses", thinking_level: "LOW" });
     const request = { supports_reasoning_summary: false } as const;
     expect(apply_request_overrides(snapshot, source, { request })).toEqual({
       ...source,
@@ -66,7 +76,7 @@ describe("Pi 载荷的产品规则", () => {
     (thinking_level, reasoning) => {
       const result = apply_request_overrides(
         create_snapshot({
-          api_format: "OpenAIResponses",
+          protocol: "openai-responses",
           thinking_level,
           extra_body: { reasoning },
         }),
@@ -85,7 +95,7 @@ describe("Pi 载荷的产品规则", () => {
       temperature: 0.4,
     };
     const snapshot = create_snapshot({
-      api_format: "Anthropic",
+      protocol: "anthropic-messages",
       generation: { top_p_custom_enable: true, top_p: 0.8 },
       extra_body: {
         thinking: { type: "enabled", budget_tokens: 4096 },
@@ -104,7 +114,7 @@ describe("Pi 载荷的产品规则", () => {
   it("Anthropic 显式关闭思考时删除扩展 effort，保留其余输出配置与采样参数", () => {
     const result = apply_request_overrides(
       create_snapshot({
-        api_format: "Anthropic",
+        protocol: "anthropic-messages",
         generation: { top_p_custom_enable: true, top_p: 0.8 },
         extra_body: { output_config: { effort: "high", format: { type: "json_schema" } } },
       }),
@@ -121,7 +131,7 @@ describe("Pi 载荷的产品规则", () => {
   it("Anthropic 未生成思考设置时允许用户扩展接管", () => {
     const extra_body = { thinking: { type: "adaptive" }, output_config: { effort: "high" } };
     expect(
-      apply_request_overrides(create_snapshot({ api_format: "Anthropic", extra_body }), {}),
+      apply_request_overrides(create_snapshot({ protocol: "anthropic-messages", extra_body }), {}),
     ).toEqual(extra_body);
   });
 
@@ -129,7 +139,7 @@ describe("Pi 载荷的产品规则", () => {
     const signal = new AbortController().signal;
     const result = apply_request_overrides(
       create_snapshot({
-        api_format: "Google",
+        protocol: "google-generative-ai",
         output_token_limit: limit,
         generation: { top_p_custom_enable: true, top_p: 0.8 },
         extra_body: {
@@ -176,7 +186,7 @@ describe("Pi 载荷的产品规则", () => {
     expect(
       apply_request_overrides(
         create_snapshot({
-          api_format: "Google",
+          protocol: "google-generative-ai",
           extra_body: { thinkingConfig: { thinkingBudget: 777 }, custom: true },
         }),
         source,
@@ -185,11 +195,11 @@ describe("Pi 载荷的产品规则", () => {
   });
 
   it.each([
-    ["OpenAI", null],
-    ["Google", { contents: [] }],
-    ["OpenAIResponses", { input: null }],
-  ] as const)("拒绝 %s 的无效 SDK 载荷", (api_format, payload) => {
-    expect(() => apply_request_overrides(create_snapshot({ api_format }), payload)).toThrow(
+    ["openai-completions", null],
+    ["google-generative-ai", { contents: [] }],
+    ["openai-responses", { input: null }],
+  ] as const)("拒绝 %s 的无效 SDK 载荷", (protocol, payload) => {
+    expect(() => apply_request_overrides(create_snapshot({ protocol }), payload)).toThrow(
       expect.objectContaining({ code: "runtime.internal_invariant" }),
     );
   });
@@ -199,12 +209,12 @@ describe("Pi 载荷的产品规则", () => {
     ["FAST", "priority"],
     ["ULTRAFAST", "ultrafast"],
   ] as const)("Responses 速度 %s 在两种认证方式下映射并保留扩展覆盖", (speed_level, expected) => {
-    const snapshot = create_snapshot({ api_format: "OpenAIResponses", speed_level });
+    const snapshot = create_snapshot({ protocol: "openai-responses", speed_level });
     const source = { input: [], service_tier: "auto" };
     const results = [
       apply_request_overrides(snapshot, source),
       apply_request_overrides(
-        { ...snapshot, auth_type: "oauth" },
+        { ...snapshot, provider: "chatgpt", protocol: "siwc" },
         { ...source, stream: true, store: false },
       ),
     ];
@@ -219,11 +229,12 @@ describe("Pi 载荷的产品规则", () => {
     ).toBe("custom");
   });
 
-  it.each(["OpenAI", "Google", "Anthropic", "SakuraLLM"] as const)(
+  it.each(["openai-completions", "google-generative-ai", "anthropic-messages", "sakura"] as const)(
     "%s 不应用速度配置",
-    (api_format) => {
-      const snapshot = create_snapshot({ api_format, speed_level: "FAST" });
-      const source = api_format === "Google" ? { config: {}, contents: [] } : { messages: [] };
+    (protocol) => {
+      const snapshot = create_snapshot({ protocol, speed_level: "FAST" });
+      const source =
+        protocol === "google-generative-ai" ? { config: {}, contents: [] } : { messages: [] };
       expect(apply_request_overrides(snapshot, source)).not.toHaveProperty("service_tier");
     },
   );
@@ -261,7 +272,11 @@ describe("Pi 载荷的产品规则", () => {
     ).toEqual({ messages: [], chat_template_args: { tool_format: "json" } });
     expect(
       apply_request_overrides(
-        { ...snapshot, api_format: "Anthropic", extra_body: { thinking: { type: "adaptive" } } },
+        {
+          ...snapshot,
+          protocol: "anthropic-messages",
+          extra_body: { thinking: { type: "adaptive" } },
+        },
         {
           thinking: { type: "disabled" },
           output_config: { effort: "high", format: { type: "json_schema" } },
@@ -275,7 +290,7 @@ describe("Pi 载荷的产品规则", () => {
       apply_request_overrides(
         {
           ...snapshot,
-          api_format: "Google",
+          protocol: "google-generative-ai",
           extra_body: { thinkingConfig: { thinkingBudget: 777 } },
         },
         {
@@ -293,12 +308,12 @@ describe("Pi 载荷的产品规则", () => {
 /** 构造请求的最小输入，用例只覆盖相关字段。 */
 function create_snapshot(overrides: Partial<ModelRequestSnapshot> = {}): ModelRequestSnapshot {
   return {
-    auth_type: "api_key",
-    api_format: "OpenAI",
-    api_keys: ["key"],
+    provider: "custom",
+    provider_id_pi: "",
+    protocol: "openai-completions",
+    api_key: "key",
     endpoint: {
       base_url: "https://example.test",
-      api: "OpenAI",
       model_id: "custom-model",
       error: null,
     },

@@ -331,6 +331,9 @@ export function register_api_routes(context: ApiRouteContext): void {
   );
 
   const models = services.model;
+  context.postJson("/api/models/antigravity/check", async () => ({
+    snapshot: await services.acp.check_status(),
+  }));
   context.postJson("/api/models/auth/snapshot", () => ({
     snapshot: services.modelAuth.snapshot(),
   }));
@@ -338,9 +341,12 @@ export function register_api_routes(context: ApiRouteContext): void {
   context.postJson("/api/models/auth/cancel", (body) =>
     services.modelAuth.cancel_login(body["id"]),
   );
-  context.postJson("/api/models/auth/logout", () => services.modelAuth.logout());
-  context.app.get("/api/models/selection", (hono_context) =>
-    hono_context.json(ok(models.get_selection_snapshot())),
+  context.postJson("/api/models/auth/logout", () => models.logout_chatgpt());
+  context.request("GET", "/api/models/selection", () =>
+    Response.json(ok(models.get_selection_snapshot())),
+  );
+  context.request("GET", "/api/models/providers", () =>
+    Response.json(ok({ providers: services.modelProviders.list() })),
   );
   context.postJson("/api/models/snapshot", () => models.get_snapshot());
   context.postJson("/api/models/update", (body) => models.update_model(body));

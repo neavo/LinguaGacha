@@ -1,11 +1,11 @@
-import type { JSX } from "react";
+import { type JSX, useRef } from "react";
 import { CaseSensitive } from "lucide-react";
 
 import { useI18n } from "@frontend/app/locale/locale-context";
 import { Card } from "@frontend/shadcn/card";
 import type { GlossaryEntryDraft } from "@frontend/pages/glossary-page/types";
 import { BooleanSegmentedToggle } from "@frontend/widgets/boolean-segmented-toggle";
-import { AppEditor } from "@frontend/widgets/app-editor/app-editor";
+import { AppEditor, type AppEditorHandle } from "@frontend/widgets/app-editor/app-editor";
 import { AppPageDialog } from "@frontend/widgets/app-page-dialog";
 
 type GlossaryEditDialogProps = {
@@ -13,13 +13,15 @@ type GlossaryEditDialogProps = {
   entry: GlossaryEntryDraft;
   saving: boolean;
   readonly: boolean;
+  error_message: string | null;
   on_change: (patch: Partial<GlossaryEntryDraft>) => void;
-  on_save: () => Promise<void>;
+  on_save: (on_invalid: () => void) => Promise<void>;
   on_close: () => Promise<void>;
 };
 /** 组合规则草稿字段，保存与关闭交由页面状态拥有者处理。 */
 export function GlossaryEditDialog(props: GlossaryEditDialogProps): JSX.Element {
   const { t } = useI18n();
+  const editor_ref = useRef<AppEditorHandle>(null);
   const disabled = props.readonly || props.saving; // 编辑与保存共用只读、提交中的锁定条件。
 
   return (
@@ -34,7 +36,7 @@ export function GlossaryEditDialog(props: GlossaryEditDialogProps): JSX.Element 
         label: t("app.action.save"),
         shortcut: "save",
         disabled: props.readonly,
-        onSelect: props.on_save,
+        onSelect: () => props.on_save(() => editor_ref.current?.focus()),
       }}
     >
       <div className="glossary-page__dialog-scroll">
@@ -47,6 +49,8 @@ export function GlossaryEditDialog(props: GlossaryEditDialogProps): JSX.Element 
                 </span>
                 <AppEditor
                   class_name="glossary-page__dialog-editor"
+                  ref={editor_ref}
+                  error_message={props.error_message}
                   value={props.entry.src}
                   aria_label={t("quality_rule_editor.fields.source")}
                   read_only={disabled}

@@ -2,8 +2,14 @@ import { zh_cn_model_page } from "../zh-CN/model-page";
 import type { LocaleMessageSchema } from "../../types";
 
 export const pt_br_model_page = {
+  antigravity: {
+    configure: "Clique para configurar",
+    checking: "Verificando …",
+    setup_instruction:
+      "O aplicativo chama diretamente a Antigravity CLI local por ACP …\nPrimeiro instale a Antigravity CLI e entre na sua conta, depois reinicie o aplicativo …",
+  },
   auth: {
-    open_login_page: "Abrir página de login no navegador padrão",
+    open_login_page: "Abrir página de login",
     copy_link: "Copiar link",
     copied: "Copiado",
     success: "Clique para entrar …",
@@ -13,28 +19,17 @@ export const pt_br_model_page = {
   title: "Gerenciamento de modelos",
   category: {
     preset: {
-      description: "Modelos predefinidos integrados ao aplicativo",
+      description: "Provedores de modelos especializados integrados ao aplicativo",
     },
-    custom_google: {
-      description: "Modelos personalizados compatíveis com o formato da API Google Gemini",
-    },
-    custom_openai: {
-      description: "Modelos personalizados compatíveis com o formato da API OpenAI",
-    },
-    custom_openai_responses: {
-      description: "Modelos personalizados compatíveis com o formato da API OpenAI Responses",
-    },
-    custom_anthropic: {
-      description: "Modelos personalizados compatíveis com o formato da API Anthropic Claude",
-    },
+    custom: { description: "Provedores de modelos de uso geral que você gerencia" },
   },
-  copy_name: "{NAME}_cópia",
   action: {
+    open_download_page: "Abrir página de download",
+    view_usage: "Ver uso",
     reset: "Redefinir modelo",
     delete: "Excluir modelo",
     copy: "Duplicar",
     basic_settings: "Configurações básicas",
-    task_settings: "Configurações da tarefa",
     advanced_settings: "Configurações avançadas",
     input: "Entrada",
     fetch: "Buscar",
@@ -42,8 +37,7 @@ export const pt_br_model_page = {
   },
   dialog: {
     selector: {
-      loading: "Carregando lista de modelos …",
-      search_placeholder: "Filtrar modelos …",
+      search_placeholder: "Filtrar …",
       empty: "Sem dados válidos …",
     },
   },
@@ -57,13 +51,27 @@ export const pt_br_model_page = {
     },
   },
   feedback: {
-    copy_success: "Modelo duplicado\nGrupo: {CATEGORY}\nNome: {NAME}",
-    delete_last_one: "Pelo menos um modelo deve permanecer em cada categoria …",
+    protocol_changed_check_api_url:
+      "Protocolo alterado. Verifique se a URL da API precisa ser atualizada …",
+    delete_last_one: "Mantenha pelo menos um modelo em Meus modelos",
     agent_limits_adjusted: "Configurações inválidas foram ajustadas para valores válidos …",
+    api_key_invalid: "Insira uma chave de API em uma única linha.",
+    model_id_required: "Insira um ID de modelo.",
+    integer_range_invalid: "Insira um número inteiro entre {MIN} e {MAX}.",
+    decimal_range_invalid: "Insira um número entre {MIN} e {MAX}.",
     json_format_error: "Erro no formato JSON. Insira um objeto JSON válido …",
     test_failed: "Falha ao testar o modelo. Tente novamente mais tarde …",
   },
   fields: {
+    account: {
+      title: "Conta",
+      description: "Conectado como {ACCOUNT}",
+      disconnected: "Sessão encerrada",
+    },
+    protocol: {
+      title: "Protocolo da API",
+      description: "Protocolo de requisição usado nesta configuração de modelo",
+    },
     speed: {
       ultrafast: "UltraFast",
       default_description:
@@ -84,9 +92,9 @@ export const pt_br_model_page = {
       description: "Aplica-se apenas às tarefas do AGENT; 0 = automático",
     },
     name: {
-      title: "Nome do modelo",
-      description: "Insira um nome para o modelo usado apenas para exibição no aplicativo",
-      placeholder: "Digite o nome do modelo …",
+      title: "Nome de exibição",
+      description: "Identifica esta configuração de modelo no aplicativo",
+      placeholder: "Digite um nome de exibição …",
     },
     api_url: {
       title: "URL da API",
@@ -96,8 +104,7 @@ export const pt_br_model_page = {
     },
     api_key: {
       title: "Chave de API",
-      description:
-        "Insira a chave de API, ex.: sk-d0daba12345678fd8eb7b8d31c123456; várias chaves podem ser inseridas para rotação, uma por linha",
+      description: "Insira a chave de API deste provedor",
       placeholder: "Digite a chave de API …",
     },
     model_id: {

@@ -2,7 +2,7 @@ import { api_fetch as global_fetch } from "@frontend/app/desktop/desktop-api";
 import { useProjectFetch } from "@frontend/app/state/use-project-fetch";
 import { push_error_toast, push_toast } from "@frontend/app/feedback/desktop-toast";
 import { TRANSLATION_PROMPT } from "@domain/translation-prompt";
-import { is_portable_file_name } from "@shared/utils/file-name";
+import { useFieldValidation } from "@frontend/widgets/use-field-validation";
 import { useCallback, useEffect, useMemo, useState } from "react";
 
 import type { SettingsSnapshotPayload } from "@frontend/app/state/desktop-state-context";
@@ -11,6 +11,7 @@ import { useDesktopState } from "@frontend/app/state/use-desktop-state";
 import { useI18n, type LocaleKey } from "@frontend/app/locale/locale-context";
 import {
   build_user_preset_virtual_id,
+  preset_name_error,
   create_empty_preset_input_state,
   decorate_preset_items,
   has_casefold_duplicate_preset,
@@ -313,44 +314,28 @@ export function useCustomPromptPageState(): UseCustomPromptPageStateResult {
     });
   }, []);
 
+  const validation = useFieldValidation(() => {
+    const error = preset_name_error(preset_input_state, preset_items, "txt");
+    return error && t(error);
+  });
   /** 按保存或重命名意图校验重名并推进确认流程。 */
-  const submit_preset_input = useCallback(async (): Promise<void> => {
-    if (!preset_input_state.open || preset_input_state.mode === null) {
+  async function submit_preset_input(): Promise<void> {
+    if (!preset_input_state.open) {
       return;
     }
 
     const name = preset_input_state.value.trim();
-    if (name === "") {
-      push_toast("warning", t("preset_editor.feedback.name_required"));
-      return;
-    }
-    if (!is_portable_file_name(name)) {
-      push_toast("warning", t("app.feedback.invalid_file_name"));
-      return;
-    }
+    if (!validation.accept()) return;
 
-    const next_virtual_id = build_user_preset_virtual_id(name, "txt");
     if (
       preset_input_state.mode === "save" &&
-      has_casefold_duplicate_preset(preset_items, next_virtual_id, null)
+      has_casefold_duplicate_preset(preset_items, build_user_preset_virtual_id(name, "txt"), null)
     ) {
       set_confirm_state({
         kind: "overwrite-preset",
         preset_input_value: name,
         submitting: false,
       });
-      return;
-    }
-
-    if (
-      preset_input_state.mode === "rename" &&
-      has_casefold_duplicate_preset(
-        preset_items,
-        next_virtual_id,
-        preset_input_state.target_virtual_id,
-      )
-    ) {
-      push_toast("warning", t("preset_editor.feedback.exists"));
       return;
     }
 
@@ -378,7 +363,7 @@ export function useCustomPromptPageState(): UseCustomPromptPageStateResult {
         };
       });
     }
-  }, [preset_input_state, preset_items, rename_preset, save_preset, t]);
+  }
 
   /** 删除预设并清除指向它的默认引用。 */
   const delete_preset = useCallback(
@@ -470,7 +455,7 @@ export function useCustomPromptPageState(): UseCustomPromptPageStateResult {
     preset_items,
     preset_menu_open,
     confirm_state,
-    preset_input_state,
+    preset_input_state: { ...preset_input_state, input: validation.input },
     update_prompt_text,
     update_enabled,
     flush_prompt_change,

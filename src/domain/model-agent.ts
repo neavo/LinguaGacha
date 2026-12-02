@@ -68,17 +68,3 @@ export function normalize_model_agent_config(value: unknown): NormalizedModelAge
     adjusted: true,
   };
 }
-
-/** 生效容量必须为正安全整数，且上下文能同时容纳最大输出与固定压缩预留。 */
-export function parse_model_agent_limits(value: unknown): ModelAgentLimits | null {
-  const config = parse_model_agent_config(value);
-  if (
-    config === null ||
-    config.context_window === 0 ||
-    config.max_output_tokens === 0 ||
-    config.max_output_tokens > config.context_window - AGENT_COMPACTION_RESERVE_TOKENS
-  ) {
-    return null;
-  }
-  return config;
-}

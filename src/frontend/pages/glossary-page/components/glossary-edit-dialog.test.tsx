@@ -30,6 +30,7 @@ describe("GlossaryEditDialog", () => {
     await act(async () => {
       root.render(
         <GlossaryEditDialog
+          error_message={null}
           open
           entry={{ src: "hero", dst: "勇者", info: "主角", case_sensitive: false }}
           saving={false}
@@ -65,6 +66,7 @@ describe("GlossaryEditDialog", () => {
       await act(async () => {
         root.render(
           <GlossaryEditDialog
+            error_message={null}
             open
             entry={{ src: "hero", dst: "勇者", info: "主角", case_sensitive: false }}
             saving={false}

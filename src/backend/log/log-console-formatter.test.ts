@@ -34,8 +34,8 @@ describe("format_console_log", () => {
   });
 
   it("多行消息从第二行开始对齐首行正文缩进", () => {
-    expect(format_console_log(create_payload("任务提示词：\nno_key_required"), created_at)).toBe(
-      `${info_prefix}任务提示词：\n                     no_key_required\n\n`,
+    expect(format_console_log(create_payload("任务提示词：\nfixture-prompt"), created_at)).toBe(
+      `${info_prefix}任务提示词：\n                     fixture-prompt\n\n`,
     );
   });
 

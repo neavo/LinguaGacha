@@ -1,6 +1,12 @@
 export const zh_cn_model_page = {
+  antigravity: {
+    configure: "点击配置",
+    checking: "正在检查 …",
+    setup_instruction:
+      "应用通过 ACP 协议直接调用本机 Antigravity CLI …\n请首先安装 Antigravity CLI 并完成登录，然后重启应用 …",
+  },
   auth: {
-    open_login_page: "使用默认浏览器打开登录页",
+    open_login_page: "打开登录页",
     copy_link: "复制链接",
     copied: "已复制",
     success: "点击登录 …",
@@ -9,29 +15,16 @@ export const zh_cn_model_page = {
   },
   title: "模型管理",
   category: {
-    preset: {
-      description: "应用内置的预设模型",
-    },
-    custom_google: {
-      description: "兼容 Google Gemini API 格式的自定义模型",
-    },
-    custom_openai: {
-      description: "兼容 OpenAI API 格式的自定义模型",
-    },
-    custom_openai_responses: {
-      description: "兼容 OpenAI Responses API 格式的自定义模型",
-    },
-    custom_anthropic: {
-      description: "兼容 Anthropic Claude API 格式的自定义模型",
-    },
+    preset: { description: "应用内置的特殊模型供应商" },
+    custom: { description: "由你自行管理的通用模型供应商" },
   },
-  copy_name: "{NAME}_副本",
   action: {
+    open_download_page: "打开下载页",
+    view_usage: "查看额度",
     reset: "重置模型",
     delete: "删除模型",
     copy: "生成副本",
     basic_settings: "基础设置",
-    task_settings: "任务设置",
     advanced_settings: "高级设置",
     input: "输入",
     fetch: "获取",
@@ -39,8 +32,7 @@ export const zh_cn_model_page = {
   },
   dialog: {
     selector: {
-      loading: "正在获取模型列表 …",
-      search_placeholder: "筛选模型 …",
+      search_placeholder: "筛选 …",
       empty: "没有有效数据 …",
     },
   },
@@ -54,13 +46,19 @@ export const zh_cn_model_page = {
     },
   },
   feedback: {
-    copy_success: "模型已复制\n分组：{CATEGORY}\n名称：{NAME}",
-    delete_last_one: "每个分类至少需要保留一个模型，无法删除 …",
+    protocol_changed_check_api_url: "协议已切换，请确认接口地址是否需要修改 …",
+    delete_last_one: "「我的模型」中至少需要保留一个模型",
     agent_limits_adjusted: "设置值非法，已为您自动调整为可用配置 …",
+    api_key_invalid: "请输入非空的单行接口密钥。",
+    model_id_required: "模型标识不能为空。",
+    integer_range_invalid: "请输入 {MIN} 到 {MAX} 之间的整数。",
+    decimal_range_invalid: "请输入 {MIN} 到 {MAX} 之间的数值。",
     json_format_error: "JSON 格式错误，请输入有效的 JSON 对象 …",
     test_failed: "模型测试失败 …",
   },
   fields: {
+    account: { title: "账户信息", description: "当前账户为 {ACCOUNT}", disconnected: "当前未登录" },
+    protocol: { title: "接口协议", description: "此模型配置使用的请求协议" },
     speed: {
       ultrafast: "UltraFast",
       default_description: "不指定速度等级，遵循平台的默认设置",
@@ -79,9 +77,9 @@ export const zh_cn_model_page = {
       description: "仅对 AGENT 任务生效，0 = 自动",
     },
     name: {
-      title: "模型名称",
-      description: "请输入模型名称，仅用于应用内显示，无实际作用",
-      placeholder: "请输入模型名称 …",
+      title: "显示名称",
+      description: "用于在应用内识别此模型配置",
+      placeholder: "请输入显示名称 …",
     },
     api_url: {
       title: "接口地址",
@@ -90,8 +88,7 @@ export const zh_cn_model_page = {
     },
     api_key: {
       title: "接口密钥",
-      description:
-        "请输入接口密钥，例如 sk-d0daba12345678fd8eb7b8d31c123456，填入多个密钥可以轮询使用，每行一个",
+      description: "输入此供应商的接口密钥",
       placeholder: "请输入接口密钥 …",
     },
     model_id: {

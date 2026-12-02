@@ -1,3 +1,4 @@
+import type { FieldValidationInput } from "@frontend/widgets/use-field-validation";
 import type { PresetInputState, PresetItem } from "@frontend/features/preset-editor/preset-types";
 
 export type CustomPromptTemplate = {
@@ -35,7 +36,7 @@ export type UseCustomPromptPageStateResult = {
   preset_items: PresetItem[];
   preset_menu_open: boolean;
   confirm_state: CustomPromptConfirmState;
-  preset_input_state: PresetInputState;
+  preset_input_state: PresetInputState & { input: FieldValidationInput };
   update_prompt_text: (next_text: string) => void;
   update_enabled: (next_enabled: boolean) => Promise<boolean>;
   flush_prompt_change: () => Promise<boolean>;

@@ -1,12 +1,13 @@
 import type { JSX } from "react";
 import { useI18n, type LocaleKey } from "@frontend/app/locale/locale-context";
-import { Input } from "@frontend/shadcn/input";
+import { ValidatedInput } from "@frontend/widgets/validated-input";
 import { AppPageDialog } from "@frontend/widgets/app-page-dialog";
 
+import type { FieldValidationInput } from "@frontend/widgets/use-field-validation";
 import type { PresetInputState } from "./preset-types";
 
 type PresetNameDialogProps = {
-  state: PresetInputState;
+  state: PresetInputState & { input: FieldValidationInput };
   on_change: (next_value: string) => void;
   on_submit: () => void;
   on_close: () => void;
@@ -32,7 +33,8 @@ export function PresetNameDialog(props: PresetNameDialogProps): JSX.Element {
       submitting={props.state.submitting}
       primaryAction={{ label: confirm_label, shortcut: "submit", onSelect: props.on_submit }}
     >
-      <Input
+      <ValidatedInput
+        {...props.state.input}
         autoFocus
         value={props.state.value}
         disabled={props.state.submitting}

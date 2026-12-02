@@ -1,221 +1,141 @@
 import { push_error_toast, push_toast } from "@frontend/app/feedback/desktop-toast";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
-import { api_fetch } from "@frontend/app/desktop/desktop-api";
-import type { ChatGPTAuthSnapshot } from "@shared/model-auth";
+import { api_fetch, api_get } from "@frontend/app/desktop/desktop-api";
+import type { ChatGPTLogoutResponse } from "@shared/model-auth";
 import { apply_model_auth_snapshot } from "@frontend/app/state/model-auth-store";
 import { useRuntimeSnapshot } from "@frontend/app/state/use-desktop-state";
 import { useModelCatalogRevision } from "@frontend/app/state/model-catalog-store";
 
-import { useI18n, type LocaleKey } from "@frontend/app/locale/locale-context";
-import type {
-  ModelCategorySnapshot,
-  ModelConfirmState,
-  ModelDialogState,
-} from "@frontend/pages/model-page/types";
-import { normalize_model_agent_config } from "@domain/model-agent";
-import { MODEL_TYPES, type ModelType } from "@domain/model";
-import { MODEL_TYPE_TITLE_KEY } from "@frontend/features/model-selection/model-selection-meta";
+import { useI18n } from "@frontend/app/locale/locale-context";
+import type { ModelConfirmState, ModelDialogState } from "@frontend/pages/model-page/types";
+import {
+  get_model_access,
+  normalize_model_selection,
+  type ProviderCatalogEntry,
+  type ModelProviderId,
+} from "@domain/model";
+import { is_default_provider_api_url } from "@domain/model-endpoint";
 
 import type {
-  ModelCopyResponse,
+  ModelProvidersResponse,
   ModelEntrySnapshot,
   ModelPageSnapshot,
   ModelPageSnapshotResponse,
   ModelPatch,
   ModelTestResponse,
 } from "@shared/model-page";
+import type { ModelSelectionChange, ModelSelectionSnapshot } from "@shared/model-selection";
 
 type UseModelPageStateResult = {
+  providers: readonly ProviderCatalogEntry[];
   load_status: "loading" | "ready" | "error";
   refresh_snapshot: () => Promise<void>;
   snapshot: ModelPageSnapshot;
-  grouped_categories: ModelCategorySnapshot[];
   readonly: boolean;
   test_disabled: boolean;
   auth_disabled: boolean;
   dialog_state: ModelDialogState;
   confirm_state: ModelConfirmState;
   active_dialog_model: ModelEntrySnapshot | null;
-  request_add_model: (model_type: ModelType) => Promise<void>;
-  request_copy_model: (model_id: string) => Promise<void>;
-  request_delete_model: (model_id: string) => void;
-  request_reset_model: (model_id: string) => void;
+  request_add_model: (provider: ModelProviderId) => Promise<boolean>;
+  request_copy_model: (config_id: string) => Promise<void>;
+  request_delete_model: (config_id: string) => void;
+  request_reset_model: (config_id: string) => void;
   request_logout: () => void;
-  request_reorder_models: (model_type: ModelType, ordered_model_ids: string[]) => Promise<void>;
-  update_model_patch: (model_id: string, patch: ModelPatch) => Promise<boolean>;
-  request_test_model: (model_id: string) => Promise<void>;
-  open_dialog: (kind: Exclude<ModelDialogState["kind"], null>, model_id: string) => void;
+  request_reorder_models: (ordered_model_ids: string[]) => Promise<void>;
+  request_select_model_usage: (change: ModelSelectionChange) => Promise<void>;
+  update_model_patch: (config_id: string, patch: ModelPatch) => Promise<boolean>;
+  request_test_model: (config_id: string) => Promise<void>;
+  open_dialog: (kind: NonNullable<ModelDialogState>["kind"], config_id: string) => void;
   close_dialog: () => void;
   confirm_dialog: () => Promise<void>;
   close_confirm: () => void;
 };
 
-/** 供应商识别色只用于模型分类色条，不进入全局主题语义。 */
-const MODEL_CATEGORY_META = {
-  PRESET: {
-    description_key: "model_page.category.preset.description",
-    accent_color: "var(--model-page-accent-preset)",
-  },
-  CUSTOM_GOOGLE: {
-    description_key: "model_page.category.custom_google.description",
-    accent_color: "var(--model-page-accent-google)",
-  },
-  CUSTOM_OPENAI: {
-    description_key: "model_page.category.custom_openai.description",
-    accent_color: "var(--model-page-accent-openai)",
-  },
-  CUSTOM_OPENAI_RESPONSES: {
-    description_key: "model_page.category.custom_openai_responses.description",
-    accent_color: "var(--model-page-accent-openai-responses)",
-  },
-  CUSTOM_ANTHROPIC: {
-    description_key: "model_page.category.custom_anthropic.description",
-    accent_color: "var(--model-page-accent-anthropic)",
-  },
-} as const satisfies Record<ModelType, { description_key: LocaleKey; accent_color: string }>;
-
 const EMPTY_SNAPSHOT: ModelPageSnapshot = {
+  model_selection: normalize_model_selection({}),
   models: [],
 };
 
-/** 模型配置弹窗关闭时清空目标模型。 */
-function close_dialog_state(): ModelDialogState {
-  return {
-    kind: null,
-    model_id: null,
-  };
+// 供应商随后端实例固定，页面重开共用目录；后端重启切换实例时自动刷新。
+let providers_cache: { instance: string; request: Promise<ModelProvidersResponse> } | null = null;
+
+export function reset_model_providers_cache_for_tests(): void {
+  providers_cache = null;
 }
 
-/** 确认流程结束时释放待确认操作和模型。 */
-function close_confirm_state(): ModelConfirmState {
-  return {
-    kind: null,
-    model_id: null,
-  };
-}
-
-/** 按稳定模型 ID 读取当前配置目标。 */
-function find_model(
-  snapshot: ModelPageSnapshot,
-  model_id: string | null,
-): ModelEntrySnapshot | null {
-  if (model_id === null || model_id === "") {
-    return null;
-  } else {
-    return snapshot.models.find((model) => model.id === model_id) ?? null;
-  }
-}
-
-/** 保留现有嵌套设置，只合并本次编辑的字段。 */
-function merge_model_patch(
-  model: ModelEntrySnapshot,
-  { agent, request, threshold, thinking, generation, ...fields }: ModelPatch,
-): ModelEntrySnapshot {
-  return {
-    ...model,
-    ...fields,
-    ...(fields.model_id === undefined ? {} : { available_thinking_levels: [] }),
-    ...(agent === undefined
-      ? {}
-      : { agent: normalize_model_agent_config({ ...model.agent, ...agent }).config }),
-    ...(request === undefined ? {} : { request: { ...model.request, ...request } }),
-    ...(threshold === undefined ? {} : { threshold: { ...model.threshold, ...threshold } }),
-    ...(thinking === undefined ? {} : { thinking: { ...model.thinking, ...thinking } }),
-    ...(generation === undefined ? {} : { generation: { ...model.generation, ...generation } }),
-  };
-}
-
-/**
- * 应用局部变更并返回稳定状态。
- */
-function apply_model_patch(
-  snapshot: ModelPageSnapshot,
-  model_id: string,
-  patch: ModelPatch,
-): ModelPageSnapshot {
-  return {
-    ...snapshot,
-    models: snapshot.models.map((model) =>
-      model.id === model_id ? merge_model_patch(model, patch) : model,
-    ),
-  };
-}
-
-/** 校验同组完整 ID 集合后重排，并保持其它分类在总列表中的位置。 */
-function reorder_snapshot_group(
-  snapshot: ModelPageSnapshot,
-  model_type: ModelType,
-  ordered_model_ids: string[],
-): ModelPageSnapshot {
-  const group_models = snapshot.models.filter((model) => model.type === model_type);
-  if (group_models.length !== ordered_model_ids.length) return snapshot;
-  const group_model_map = new Map(group_models.map((model) => [model.id, model]));
-  const reordered_group_models: ModelEntrySnapshot[] = [];
-  for (const model_id of ordered_model_ids) {
-    const model = group_model_map.get(model_id);
-    if (model === undefined) return snapshot; // 跨组或重复 ID 会在这一步退出。
-    reordered_group_models.push(model);
-    group_model_map.delete(model_id);
-  }
-
-  let group_index = 0;
-  const next_models = snapshot.models.map((model) => {
-    if (model.type === model_type) {
-      const next_model = reordered_group_models[group_index]!; // 上方已验证分组成员与数量完全一致。
-      group_index += 1;
-      return next_model;
-    } else {
-      return model;
-    }
-  });
-
-  return {
-    ...snapshot,
-    models: next_models,
-  };
-}
-
-/** 持有模型页 query、乐观更新与对话框状态，后端仍是模型事实唯一来源。 */
+/** 模型页只展示后端快照，页面拥有弹窗与提交状态。 */
 export function useModelPageState(): UseModelPageStateResult {
   const { t } = useI18n();
   const catalog_revision = useModelCatalogRevision();
+  const catalog_instance = catalog_revision.split(":")[0] ?? "";
 
   const runtime_snapshot = useRuntimeSnapshot();
   const [snapshot, set_snapshot] = useState<ModelPageSnapshot>(EMPTY_SNAPSHOT);
+  const latest_snapshot = useRef(EMPTY_SNAPSHOT); // 写队列可在 React 重渲染前开始下一笔操作。
+  const apply_snapshot = useCallback((next: ModelPageSnapshot) => {
+    latest_snapshot.current = next;
+    set_snapshot(next);
+  }, []);
   const [load_status, set_load_status] = useState<"loading" | "ready" | "error">("loading");
-  const loaded_ref = useRef(false); // 稳定刷新闭包据此区分首刷和已有快照。
+  const [providers, set_providers] = useState<readonly ProviderCatalogEntry[]>([]);
   const load_request_ref = useRef(0); // 重试与卸载使旧查询失效。
   const [is_action_running, set_is_action_running] = useState(false);
   const [is_testing, set_is_testing] = useState(false);
-  const [dialog_state, set_dialog_state] = useState<ModelDialogState>(close_dialog_state());
-  const [confirm_state, set_confirm_state] = useState<ModelConfirmState>(close_confirm_state());
-  const snapshot_ref = useRef<ModelPageSnapshot>(snapshot);
-  const patch_request_seed_ref = useRef(0);
-  const latest_patch_request_id_by_model_ref = useRef<Record<string, number>>({});
-
-  useEffect(() => {
-    snapshot_ref.current = snapshot;
-  }, [snapshot]);
+  const [dialog_state, set_dialog_state] = useState<ModelDialogState>(null);
+  const [confirm_state, set_confirm_state] = useState<ModelConfirmState>(null);
+  const action_running = useRef(false); // 在 React 渲染禁用状态前阻止重复操作。
+  const testing = useRef(false);
+  const writes = useRef(Promise.resolve()); // 全页写命令按用户操作顺序发送。
+  /** 失败由各写入口反馈，下一笔操作仍按用户提交顺序执行。 */
+  const enqueue_write = useCallback(<T>(write: () => Promise<T>) => {
+    const request = writes.current.then(write);
+    writes.current = request.then(
+      () => {},
+      () => {},
+    );
+    return request;
+  }, []);
+  const write_snapshot = useCallback(
+    <T extends { snapshot: ModelPageSnapshot }>(path: string, body: Record<string, unknown>) => {
+      return enqueue_write(async () => {
+        const previous = latest_snapshot.current;
+        const result = await api_fetch<T>(path, body);
+        ++load_request_ref.current; // 此前发起的查询可能看不到本次写入。
+        apply_snapshot(result.snapshot);
+        return { previous, result };
+      });
+    },
+    [apply_snapshot, enqueue_write],
+  );
 
   /** 首刷失败进入恢复界面，已有模型刷新失败时保留快照。 */
   const refresh_snapshot = useCallback(async (): Promise<void> => {
     const token = ++load_request_ref.current;
-    if (!loaded_ref.current) set_load_status("loading");
+    set_load_status((status) => (status === "ready" ? status : "loading"));
     try {
-      const payload = await api_fetch<ModelPageSnapshotResponse>("/api/models/snapshot", {});
-      const next_snapshot = payload.snapshot;
+      if (providers_cache?.instance !== catalog_instance) {
+        const request = api_get<ModelProvidersResponse>("/api/models/providers").catch((error) => {
+          if (providers_cache?.request === request) providers_cache = null;
+          throw error;
+        });
+        providers_cache = { instance: catalog_instance, request };
+      }
+      const [payload, catalog] = await Promise.all([
+        api_fetch<ModelPageSnapshotResponse>("/api/models/snapshot", {}),
+        providers_cache.request,
+      ]);
       if (token !== load_request_ref.current) return;
-      snapshot_ref.current = next_snapshot;
-      set_snapshot(next_snapshot);
-      loaded_ref.current = true;
+      set_providers(catalog.providers);
+      apply_snapshot(payload.snapshot);
       set_load_status("ready");
     } catch (error) {
       if (token !== load_request_ref.current) return;
       push_error_toast(t("app.feedback.refresh_failed"), error);
-      if (!loaded_ref.current) set_load_status("error");
+      set_load_status((status) => (status === "ready" ? status : "error"));
     }
-  }, [t]);
+  }, [apply_snapshot, catalog_instance, t]);
 
   useEffect(() => {
     void refresh_snapshot();
@@ -224,157 +144,122 @@ export function useModelPageState(): UseModelPageStateResult {
     };
   }, [refresh_snapshot, catalog_revision]);
 
-  const grouped_categories = useMemo<ModelCategorySnapshot[]>(() => {
-    return MODEL_TYPES.map((model_type) => {
-      const category_meta = MODEL_CATEGORY_META[model_type];
-      return {
-        type: model_type,
-        title: t(MODEL_TYPE_TITLE_KEY[model_type]),
-        description: t(category_meta.description_key),
-        accent_color: category_meta.accent_color,
-        can_add: model_type !== "PRESET",
-        models: snapshot.models.filter((model) => model.type === model_type),
-      };
-    });
-  }, [snapshot.models, t]);
-
-  const active_dialog_model = useMemo(() => {
-    return find_model(snapshot, dialog_state.model_id);
-  }, [dialog_state.model_id, snapshot]);
+  const active_dialog_model =
+    snapshot.models.find((model) => model.id === dialog_state?.config_id) ?? null;
 
   const readonly = load_status !== "ready" || is_action_running; // 首次快照到达前，配置写入口与页面控件共用锁。
   const test_disabled =
     runtime_snapshot.global?.modelTest === true || is_testing || is_action_running;
   const auth_disabled = test_disabled || runtime_snapshot.owner !== null;
 
-  /**
-   * 提交模型字段修改并同步后端快照。
-   * 只有本次回包仍是该模型最新写入时才返回 `true`，需要据此关闭编辑入口的调用者必须检查结果。
-   */
   const update_model_patch = useCallback(
-    async (model_id: string, patch: ModelPatch): Promise<boolean> => {
-      if (model_id === "") {
-        return false;
-      }
-
-      const previous_snapshot = snapshot_ref.current;
-      const optimistic_snapshot = apply_model_patch(previous_snapshot, model_id, patch);
-      patch_request_seed_ref.current += 1;
-      const request_id = patch_request_seed_ref.current;
-      latest_patch_request_id_by_model_ref.current[model_id] = request_id;
-
-      set_snapshot(optimistic_snapshot);
-
+    async (config_id: string, patch: ModelPatch): Promise<boolean> => {
+      if (readonly || action_running.current) return false;
       try {
-        const payload = await api_fetch<ModelPageSnapshotResponse>("/api/models/update", {
-          model_id,
+        const { previous } = await write_snapshot("/api/models/update", {
+          model_id: config_id,
           patch,
         });
-        const next_snapshot = payload.snapshot;
-        if (latest_patch_request_id_by_model_ref.current[model_id] !== request_id) {
-          return false;
+        if (patch.protocol !== undefined && patch.api_url === undefined) {
+          // 地址失焦保存可能先于协议切换排队，按切换前实际保存的配置判断。
+          const old = previous.models.find((model) => model.id === config_id);
+          if (old && old.protocol !== patch.protocol && get_model_access(old) === "api_key") {
+            const provider = providers.find((rule) => rule.provider_id === old.provider);
+            if (
+              !is_default_provider_api_url(old.api_url, old.protocol, provider?.urls[old.protocol])
+            )
+              push_toast("warning", t("model_page.feedback.protocol_changed_check_api_url"));
+          }
         }
-        set_snapshot(next_snapshot);
         return true;
       } catch (error) {
-        if (latest_patch_request_id_by_model_ref.current[model_id] === request_id) {
-          push_error_toast(t("app.feedback.save_failed"), error);
-          void refresh_snapshot();
-        }
+        push_error_toast(t("app.feedback.save_failed"), error);
         return false;
       }
     },
-    [refresh_snapshot, t],
+    [providers, readonly, t, write_snapshot],
   );
 
-  /** 新增指定分类的模型并回填列表快照。 */
+  /** 按所选供应商创建模型配置，成功后关闭选择入口。 */
   const request_add_model = useCallback(
-    async (model_type: ModelType): Promise<void> => {
-      if (readonly) {
-        return;
+    async (provider: ModelProviderId): Promise<boolean> => {
+      if (readonly || action_running.current) {
+        return false;
       }
 
+      action_running.current = true;
       set_is_action_running(true);
 
       try {
-        const payload = await api_fetch<ModelPageSnapshotResponse>("/api/models/add", {
-          model_type,
+        await write_snapshot<ModelPageSnapshotResponse>("/api/models/add", {
+          provider,
         });
-        set_snapshot(payload.snapshot);
+        return true;
       } catch (error) {
         push_error_toast(t("app.feedback.create_failed"), error);
+        return false;
       } finally {
+        action_running.current = false;
         set_is_action_running(false);
       }
     },
-    [readonly, t],
+    [readonly, t, write_snapshot],
   );
 
-  /** 服务端复制配置，成功后以完整快照展示目标分类中的副本。 */
+  /** 副本名称与位置由后端快照统一决定。 */
   const request_copy_model = useCallback(
-    async (model_id: string): Promise<void> => {
-      if (readonly) return;
+    async (config_id: string): Promise<void> => {
+      if (readonly || action_running.current) return;
+      action_running.current = true;
       set_is_action_running(true);
       try {
-        const payload = await api_fetch<ModelCopyResponse>("/api/models/copy", {
-          model_id,
+        await write_snapshot<ModelPageSnapshotResponse>("/api/models/copy", {
+          model_id: config_id,
         });
-        const next_snapshot = payload.snapshot;
-        const copied_model = find_model(next_snapshot, payload.copied_model_id)!;
-        set_snapshot(next_snapshot);
-        push_toast(
-          "success",
-          t("model_page.feedback.copy_success", {
-            CATEGORY: t(MODEL_TYPE_TITLE_KEY[copied_model.type]),
-            NAME: copied_model.name,
-          }),
-        );
       } catch (error) {
         push_error_toast(t("app.feedback.copy_failed"), error);
       } finally {
+        action_running.current = false;
         set_is_action_running(false);
       }
     },
-    [readonly, t],
+    [readonly, t, write_snapshot],
   );
 
-  /** 自定义分组会自动补齐至少一项；已下架预设允许清空分组。 */
+  /** 删除最后一个自定义模型时直接提示，其他删除操作需确认。 */
   const request_delete_model = useCallback(
-    (model_id: string): void => {
-      if (readonly) {
+    (config_id: string): void => {
+      if (readonly || action_running.current) {
         return;
       }
 
-      const model = find_model(snapshot_ref.current, model_id);
-      if (model === null) {
+      const model = snapshot.models.find((entry) => entry.id === config_id);
+      if (!model) {
         return;
       }
 
-      const group_count = snapshot_ref.current.models.filter(
-        (entry) => entry.type === model.type,
-      ).length;
-      if (model.type !== "PRESET" && group_count <= 1) {
+      if (model.group === "preset") return;
+      if (!snapshot.models.some((entry) => entry.id !== config_id && entry.group === "custom")) {
         push_toast("warning", t("model_page.feedback.delete_last_one"));
       } else {
         set_confirm_state({
           kind: "delete",
-          model_id,
+          config_id,
         });
       }
     },
-    [readonly, t],
+    [readonly, snapshot, t],
   );
 
-  /** 记录模型预设恢复目标供确认。 */
   const request_reset_model = useCallback(
-    (model_id: string): void => {
-      if (readonly) {
+    (config_id: string): void => {
+      if (readonly || action_running.current) {
         return;
       }
 
       set_confirm_state({
         kind: "reset",
-        model_id,
+        config_id,
       });
     },
     [readonly],
@@ -382,56 +267,66 @@ export function useModelPageState(): UseModelPageStateResult {
 
   /** 账户退出由页面持有确认状态，菜单关闭后确认框继续存在。 */
   const request_logout = useCallback((): void => {
-    if (!auth_disabled) set_confirm_state({ kind: "logout", model_id: null });
+    if (!auth_disabled) set_confirm_state({ kind: "logout" });
   }, [auth_disabled]);
 
-  /** 提交模型顺序并同步列表结果。 */
+  /** 拖动预览由 `useReorder` 持有，保存成功后才替换页面快照。 */
   const request_reorder_models = useCallback(
-    async (model_type: ModelType, ordered_model_ids: string[]): Promise<void> => {
-      if (readonly) {
+    async (ordered_model_ids: string[]): Promise<void> => {
+      if (readonly || action_running.current) {
         return;
       }
 
-      const previous_snapshot = snapshot_ref.current;
-      const optimistic_snapshot = reorder_snapshot_group(
-        previous_snapshot,
-        model_type,
-        ordered_model_ids,
-      );
-      if (optimistic_snapshot === previous_snapshot) {
-        return;
-      }
-
-      set_snapshot(optimistic_snapshot);
+      action_running.current = true;
       set_is_action_running(true);
 
       try {
-        const payload = await api_fetch<ModelPageSnapshotResponse>("/api/models/reorder", {
+        await write_snapshot<ModelPageSnapshotResponse>("/api/models/reorder", {
           ordered_model_ids,
         });
-        set_snapshot(payload.snapshot);
       } catch (error) {
-        set_snapshot(previous_snapshot);
         push_error_toast(t("app.feedback.save_failed"), error);
       } finally {
+        action_running.current = false;
         set_is_action_running(false);
       }
     },
-    [readonly, t],
+    [readonly, t, write_snapshot],
+  );
+
+  /** 与 AGENT 页及工作台共用同一用途写入接口，沿页面写队列串行落盘。 */
+  const request_select_model_usage = useCallback(
+    async (change: ModelSelectionChange): Promise<void> => {
+      if (readonly || action_running.current) return;
+      try {
+        await enqueue_write(async () => {
+          // 前一笔选择可能仍在保存，只能在轮到本次写入时判断是否重复。
+          if (latest_snapshot.current.model_selection[change.target] === change.model_id) return;
+          const result = await api_fetch<ModelSelectionSnapshot>("/api/models/select", change);
+          ++load_request_ref.current;
+          apply_snapshot({ ...latest_snapshot.current, model_selection: result.model_selection });
+        });
+      } catch (error) {
+        push_error_toast(t("app.feedback.save_failed"), error);
+      }
+    },
+    [apply_snapshot, enqueue_write, readonly, t],
   );
 
   /** 执行连接测试并展示服务端测试结果。 */
   const request_test_model = useCallback(
-    async (model_id: string): Promise<void> => {
-      if (test_disabled) {
+    async (config_id: string): Promise<void> => {
+      if (test_disabled || testing.current || action_running.current) {
         return;
       }
 
+      testing.current = true;
       set_is_testing(true);
 
       try {
+        await writes.current; // 点击测试触发输入框失焦时，先用刚保存的配置。
         const result = await api_fetch<ModelTestResponse>("/api/models/test", {
-          model_id,
+          model_id: config_id,
         });
         if (result.success) {
           push_toast("success", result.result_msg);
@@ -441,58 +336,65 @@ export function useModelPageState(): UseModelPageStateResult {
       } catch (error) {
         push_error_toast(t("model_page.feedback.test_failed"), error);
       } finally {
+        testing.current = false;
         set_is_testing(false);
       }
     },
     [test_disabled, t],
   );
 
-  /** 打开指定模型的配置面板。 */
-  function open_dialog(kind: Exclude<ModelDialogState["kind"], null>, model_id: string): void {
+  function open_dialog(kind: NonNullable<ModelDialogState>["kind"], config_id: string): void {
     set_dialog_state({
       kind,
-      model_id,
+      config_id,
     });
   }
 
-  /** 配置编辑结束后清空弹窗目标。 */
   function close_dialog(): void {
-    set_dialog_state(close_dialog_state());
+    set_dialog_state(null);
   }
 
   /** 页面确认后执行删除、重置或账户退出，共用提交互斥与错误反馈。 */
   const confirm_dialog = useCallback(async (): Promise<void> => {
     const current_confirm_state = confirm_state;
-    set_confirm_state(close_confirm_state());
+    set_confirm_state(null);
 
-    if (current_confirm_state.kind === null) {
+    if (current_confirm_state === null) {
       return;
     }
-    if (readonly || (current_confirm_state.kind === "logout" && auth_disabled)) {
+    if (
+      readonly ||
+      action_running.current ||
+      (current_confirm_state.kind === "logout" && (auth_disabled || testing.current))
+    ) {
       return;
     }
 
+    action_running.current = true;
     set_is_action_running(true);
 
     try {
       if (current_confirm_state.kind === "logout") {
-        const payload = await api_fetch<{
-          snapshot: ChatGPTAuthSnapshot;
-        }>("/api/models/auth/logout", {});
+        await writes.current;
+        const payload = await api_fetch<ChatGPTLogoutResponse>("/api/models/auth/logout", {});
         apply_model_auth_snapshot(payload.snapshot);
+        ++load_request_ref.current;
+        apply_snapshot(payload.models);
+        set_dialog_state((current) => {
+          const model = payload.models.models.find((entry) => entry.id === current?.config_id);
+          return model && get_model_access(model) === "chatgpt" ? null : current;
+        });
       } else if (current_confirm_state.kind === "delete") {
-        const payload = await api_fetch<ModelPageSnapshotResponse>("/api/models/delete", {
-          model_id: current_confirm_state.model_id,
+        await write_snapshot<ModelPageSnapshotResponse>("/api/models/delete", {
+          model_id: current_confirm_state.config_id,
         });
-        set_snapshot(payload.snapshot);
-        if (dialog_state.model_id === current_confirm_state.model_id) {
-          set_dialog_state(close_dialog_state());
-        }
+        set_dialog_state((current) =>
+          current?.config_id === current_confirm_state.config_id ? null : current,
+        );
       } else if (current_confirm_state.kind === "reset") {
-        const payload = await api_fetch<ModelPageSnapshotResponse>("/api/models/reset-preset", {
-          model_id: current_confirm_state.model_id,
+        await write_snapshot<ModelPageSnapshotResponse>("/api/models/reset-preset", {
+          model_id: current_confirm_state.config_id,
         });
-        set_snapshot(payload.snapshot);
       }
     } catch (error) {
       push_error_toast(
@@ -504,20 +406,20 @@ export function useModelPageState(): UseModelPageStateResult {
         error,
       );
     } finally {
+      action_running.current = false;
       set_is_action_running(false);
     }
-  }, [auth_disabled, confirm_state, dialog_state.model_id, readonly, t]);
+  }, [apply_snapshot, auth_disabled, confirm_state, readonly, t, write_snapshot]);
 
-  /** 取消当前模型确认流程。 */
   function close_confirm(): void {
-    set_confirm_state(close_confirm_state());
+    set_confirm_state(null);
   }
 
   return {
+    providers,
     load_status,
     refresh_snapshot,
     snapshot,
-    grouped_categories,
     readonly,
     test_disabled,
     auth_disabled,
@@ -530,6 +432,7 @@ export function useModelPageState(): UseModelPageStateResult {
     request_reset_model,
     request_logout,
     request_reorder_models,
+    request_select_model_usage,
     update_model_patch,
     request_test_model,
     open_dialog,

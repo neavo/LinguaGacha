@@ -1,3 +1,4 @@
+import { providers } from "../../test/model-provider-fixture";
 import { AgentDatabaseAccess } from "../database/agent-database-access";
 import { Database } from "node:sqlite";
 import { NodeSqliteDatabase } from "@earendil-works/pi-durable/storage/sqlite/node";
@@ -14,7 +15,7 @@ import type { LogAppendPayload } from "../../shared/log";
 import { LogWriter } from "../log/log-manager";
 import { uploaded_file } from "../../test/agent-upload-fixture";
 import { workspace_execution } from "../../test/agent-workspace-fixture";
-import { Model as AppModel } from "../../domain/model";
+import { normalize_model_config } from "../../domain/model";
 import { resolve_model_for_usage } from "../model/model-config-resolver";
 import { BatchTaskCompletionError } from "../batch-task/batch-task-runtime";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -51,7 +52,6 @@ const next_model_catalog = create_pi_model_catalog_fixture([
     id: "next-model",
     api: "openai-completions",
     provider: "openai",
-    baseUrl: "https://example.test/v1",
     reasoning: true,
     contextWindow: 128_000,
     maxTokens: 16_000,
@@ -330,7 +330,8 @@ function register_fake_agent_model(model_runtime: MutableModels, config: JsonRec
     model,
     thinkingLevel: "off" as const,
     model_config:
-      resolve_model_for_usage(config, "agent") ?? AppModel.from_json(null, String(selected)),
+      resolve_model_for_usage(config, "agent", providers) ??
+      normalize_model_config(null, String(selected)),
   };
 }
 
@@ -3308,7 +3309,7 @@ describe("AgentService", () => {
               model_id: "media-model",
               api_url: "https://media.test/v1",
               api_key: "media-key",
-              api_format: "OpenAIResponses",
+              protocol: "openai-responses",
               thinking: { level: "HIGH" },
               generation: { temperature: 0.4 },
             },
@@ -3316,7 +3317,7 @@ describe("AgentService", () => {
               id: "active",
               name: "Test",
               thinking: { level: "OFF" },
-              api_format: "OpenAI",
+              protocol: "openai-completions",
               api_url: "https://example.test/v1",
               api_key: "secret",
               model_id: "test-model",
@@ -3325,8 +3326,9 @@ describe("AgentService", () => {
             {
               id: "next",
               name: "Next",
+              provider: "openai",
               thinking: { level: "HIGH" },
-              api_format: "OpenAI",
+              protocol: "openai-completions",
               api_url: "https://example.test/v1",
               api_key: "next-secret",
               model_id: "next-model",
@@ -3426,6 +3428,7 @@ describe("AgentService", () => {
       database,
       skills,
       catalog,
+      providers,
       images,
       batchTranslation: batch_translation ?? {
         run_under_agent: async () => ({

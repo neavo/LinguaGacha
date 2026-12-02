@@ -1,3 +1,4 @@
+import { providers } from "../../test/model-provider-fixture";
 import { log_error_from_message } from "../../shared/error";
 import { format_log_content_text, type LogAppendPayload } from "../../shared/log";
 import { read_batch_task_list_snapshot } from "../../shared/batch-task";
@@ -44,8 +45,8 @@ async function setup(request: LLMClientPort["request"] = async () => response())
         id: "fixture",
         name: "Fixture",
         api_url: "https://example.test/v1",
-        api_format: "OpenAIResponses",
-        auth_type: "api_key",
+        protocol: "openai-responses",
+        provider: "custom",
         api_key: "private",
         model_id: "model",
         thinking: { level: "HIGH" },
@@ -56,10 +57,11 @@ async function setup(request: LLMClientPort["request"] = async () => response())
   const append = vi.fn<(payload: LogAppendPayload) => void>();
   const service = new BatchRequestService(
     tasks,
-    new BatchRequestPool(),
+    new BatchRequestPool(providers),
     { request },
     { bind: () => "session" },
     new LogWriter(append).scope({ project_path }),
+    providers,
   );
   await fs.writeFile(
     path.join(root, "good.json"),
@@ -171,7 +173,7 @@ describe("batch request", () => {
       })
       .mockResolvedValueOnce(response());
     const f = await setup(request);
-    f.settings.models[0]!.api_format = "Anthropic";
+    f.settings.models[0]!.protocol = "anthropic-messages";
     const messages = [
       {
         role: "user",
@@ -222,10 +224,16 @@ describe("batch request", () => {
   it("统一响应与错误在发布前脱敏，保留截断失败", async () => {
     const request = vi.fn<LLMClientPort["request"]>().mockResolvedValue({
       ...response(),
-      response_result: "partial private",
-      response_error: log_error_from_message("truncated private"),
+      response_result: "partial/private version1 header-secret",
+      response_error: log_error_from_message("truncated private", { detail: { echo: "private" } }),
     });
     const f = await setup(request);
+    Object.assign(f.settings.models[0]!, {
+      request: {
+        extra_headers_custom_enable: true,
+        extra_headers: { "X-Version": "version1", "X-Token": "header-secret" },
+      },
+    });
     await f.write_manifest([{ id: "one", input_file: "good.json" }]);
     const summary = await f.run();
     expect(summary).toMatchObject({ failed: 1 });
@@ -239,13 +247,13 @@ describe("batch request", () => {
     expect(JSON.parse(saved)).toMatchObject({
       status: "failed",
       error: "truncated [REDACTED]",
-      response: { text: "partial [REDACTED]" },
+      response: { text: "partial/[REDACTED] version1 [REDACTED]" },
     });
     expect(JSON.stringify(f.append.mock.calls)).not.toContain("private");
     await f.tasks.dispose();
   });
 
-  it("失败后换密钥成功只结算一次，日志采用累计用量", async () => {
+  it("冷却后重试成功只结算一次，日志采用累计用量", async () => {
     const request = vi
       .fn<LLMClientPort["request"]>()
       .mockResolvedValueOnce({
@@ -255,7 +263,7 @@ describe("batch request", () => {
       })
       .mockResolvedValueOnce({ ...response(), usage_complete: true });
     const f = await setup(request);
-    f.settings.models[0]!.api_key = "first\nsecond";
+
     await f.write_manifest([{ id: "one", input_file: "good.json" }]);
     try {
       const value = await f.run();
@@ -283,7 +291,7 @@ describe("batch request", () => {
     } finally {
       await f.tasks.dispose();
     }
-  });
+  }, 20_000);
 
   it.each(["progress", "completion"])("成果发布后 %s 事件失败保留逐项成功", async (event) => {
     const f = await setup();

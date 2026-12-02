@@ -1,3 +1,5 @@
+import { get_model_access, NO_KEY_REQUIRED } from "../../domain/model";
+import type { ModelProviderCatalogReader } from "../llm/model-capability";
 import { check_schema } from "../../domain/check-schema";
 import { log_batch_task_start, log_batch_request_failure } from "../batch-task/batch-task-log";
 import { build_batch_request_result_log } from "./batch-request-log";
@@ -21,16 +23,12 @@ import {
   read_model_request_snapshot,
   read_request_timeout_ms,
 } from "../llm/llm-request";
-import type {
-  LLMClientPort,
-  LLMMessage,
-  LLMRequestFacts,
-  LLMRequestResult,
-} from "../llm/llm-types";
+import type { LLMClientPort, LLMMessage, LLMRequestFacts } from "../llm/llm-types";
 import { BatchTaskRuntime, BatchTaskCompletionError } from "../batch-task/batch-task-runtime";
 import { resolve_request_limits } from "../batch-task/request-rate";
 import type { BatchRequestPool } from "../batch-task/batch-request-pool";
 
+const MIN_REDACTED_SECRET_LENGTH = 6;
 const BATCH_REQUEST_LOG_SOURCE = "batch-request";
 
 const BATCH_REQUEST_MANIFEST_SCHEMA = Type.Object(
@@ -149,6 +147,7 @@ export class BatchRequestService {
     private readonly client: LLMClientPort,
     private readonly auth: Pick<ChatGPTAuthService, "bind">,
     private readonly log: Pick<LogWriter, "scope">,
+    private readonly providers: ModelProviderCatalogReader,
   ) {}
   /** 固定配置并校验清单，再有界派发请求和发布结果。 */
   public async run(
@@ -163,13 +162,16 @@ export class BatchRequestService {
     const { model, config_snapshot: settings } = execution;
     const t = create_text_resolver(resolve_app_locale(settings["app_language"]));
     const model_config_id = String(model["id"] ?? "");
-    const config = read_model_request_snapshot(model, { user_agent: "" });
-    const secrets = [...config.api_keys, ...Object.values(config.headers)].filter(Boolean);
-    /** 在发布前清除响应和错误中回显的凭据。 */
-    const redact = (_key: string, value: unknown): unknown =>
-      typeof value === "string"
-        ? secrets.reduce((text, secret) => text.replaceAll(secret, "[REDACTED]"), value)
-        : value;
+    const rule = this.providers.resolve(model["provider"]);
+    const config = read_model_request_snapshot(model, { user_agent: "" }, rule);
+    const secrets = [
+      config.api_key,
+      ...Object.entries(config.headers)
+        .filter(([key]) => /^(?:authorization|proxy-authorization|cookie)$|key|token/iu.test(key))
+        .map(([, value]) => value),
+    ].filter((value) => value !== NO_KEY_REQUIRED && value.length >= MIN_REDACTED_SECRET_LENGTH);
+    const redact = (text: string): string =>
+      secrets.reduce((value, secret) => value.replaceAll(secret, "[REDACTED]"), text);
     const manifest_path = path.resolve(root, request_file);
     const raw = await read_batch_request_json(manifest_path);
     if (!check_schema(BATCH_REQUEST_MANIFEST_SCHEMA, raw))
@@ -241,19 +243,20 @@ export class BatchRequestService {
           await this.tasks.publish_running(handle);
           const controller = new AbortController(); // 基础设施故障取消同批请求，不改写用户的停止来源。
           const active_signal = AbortSignal.any([handle.signal, controller.signal]);
-          const auth_session = config.auth_type === "oauth" ? this.auth.bind() : undefined;
+          const auth_session =
+            get_model_access(config) === "chatgpt" ? this.auth.bind() : undefined;
           const session = this.request_pool.open_session<
             { id: string; payload: JsonRecord },
             RequestResult
           >({
             model,
             timeout_ms: read_request_timeout_ms(settings),
-            dispatch: async ({ id, payload }, key, request_signal) => {
-              const received = await this.client.request(
+            dispatch: async ({ id, payload }, request_signal) => {
+              const { response_result, response_think, ...facts } = await this.client.request(
                 {
                   run_id: handle.run_id,
                   work_unit_id: id,
-                  model: { ...model, api_key: key },
+                  model,
                   config_snapshot: settings,
                   messages: payload["messages"] as unknown as LLMMessage[],
                   ...(auth_session === undefined ? {} : { auth_session }),
@@ -266,8 +269,15 @@ export class BatchRequestService {
                     ...model,
                   }),
               );
-              // 在发布和日志前脱敏所有字符串，JSON replacer 不会破坏转义或响应结构。
-              const result = JSON.parse(JSON.stringify(received, redact)) as LLMRequestResult;
+              // 错误诊断可包含嵌套字符串。正文单独脱敏，避免大响应往返 JSON。
+              const result =
+                secrets.length && (facts.request_error || facts.response_error)
+                  ? (JSON.parse(
+                      JSON.stringify(facts, (_key, value: unknown) =>
+                        typeof value === "string" ? redact(value) : value,
+                      ),
+                    ) as LLMRequestFacts)
+                  : facts;
               // 确定性的请求错误结束重试。认证失败交给批次收尾，其余拒绝只失败当前项。
               const rejected =
                 result.http_status !== undefined &&
@@ -279,8 +289,8 @@ export class BatchRequestService {
                 ...result,
                 response: {
                   format: "messages",
-                  text: result.response_result,
-                  thinking: result.response_think,
+                  text: redact(response_result),
+                  thinking: redact(response_think),
                 },
                 usage_complete: result.usage_complete ?? false,
                 item_failure:
@@ -301,8 +311,8 @@ export class BatchRequestService {
               };
             },
             on_state: (state) => this.tasks.update_request_state(handle, state),
-            on_failure: (key_index, error) =>
-              log_batch_request_failure(run_log, BATCH_REQUEST_LOG_SOURCE, key_index, error, t),
+            on_failure: (error) =>
+              log_batch_request_failure(run_log, BATCH_REQUEST_LOG_SOURCE, error, t),
           });
           /** 单项正文错误单独结算，文件发布错误交给整批收尾。 */
           const run_one = async (index: number) => {
@@ -375,13 +385,11 @@ export class BatchRequestService {
                 response: result?.response ?? null,
               });
             } catch (cause) {
-              if (
-                !(
-                  active_signal.aborted &&
-                  cause instanceof AppError &&
-                  cause.code === "runtime.cancelled"
-                )
-              ) {
+              if (!(
+                active_signal.aborted &&
+                cause instanceof AppError &&
+                cause.code === "runtime.cancelled"
+              )) {
                 const message = cause instanceof Error ? cause.message : String(cause);
                 log_result(message, cause);
               }

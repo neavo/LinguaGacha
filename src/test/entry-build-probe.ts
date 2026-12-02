@@ -1,5 +1,6 @@
+import { providers } from "./model-provider-fixture";
 import assert from "node:assert/strict";
-import { Model } from "../domain/model";
+import { normalize_model_config } from "../domain/model";
 import { read_model_request_snapshot } from "../backend/llm/llm-request";
 import { resolve_one_shot_pi_request } from "../backend/llm/llm-pi";
 import { resolve_model_capability } from "../backend/llm/model-capability";
@@ -13,7 +14,7 @@ type ResponseFixture = {
 // 自有模型名与成功响应覆盖 SDK 加载和流读取，协议细节由对应业务测试负责。
 const responses: ResponseFixture[] = [
   {
-    format: "OpenAI",
+    format: "openai-completions",
     events: [
       {
         choices: [
@@ -23,7 +24,7 @@ const responses: ResponseFixture[] = [
     ],
   },
   {
-    format: "OpenAIResponses",
+    format: "openai-responses",
     events: [
       {
         type: "response.output_item.added",
@@ -52,7 +53,7 @@ const responses: ResponseFixture[] = [
     ],
   },
   {
-    format: "Anthropic",
+    format: "anthropic-messages",
     events: [
       {
         type: "message_start",
@@ -66,7 +67,7 @@ const responses: ResponseFixture[] = [
     ],
   },
   {
-    format: "Google",
+    format: "google-generative-ai",
     events: [
       {
         candidates: [
@@ -79,9 +80,9 @@ const responses: ResponseFixture[] = [
 
 const catalog = create_pi_model_index([]);
 for (const fixture of responses) {
-  const model = Model.from_json(
+  const model = normalize_model_config(
     {
-      api_format: fixture.format,
+      protocol: fixture.format,
       model_id: "fixture",
       api_key: "fixture",
       api_url: "https://fixture.example/v1",
@@ -89,12 +90,12 @@ for (const fixture of responses) {
     },
     "fixture",
   );
-  const snapshot = read_model_request_snapshot(model.to_json(), { user_agent: "release-test" });
+  const snapshot = read_model_request_snapshot(model, { user_agent: "release-test" });
   const request = resolve_one_shot_pi_request(
     snapshot,
     [{ role: "user", content: "ping" }],
     new AbortController().signal,
-    resolve_model_capability(model, catalog),
+    resolve_model_capability(model, catalog, providers),
   );
   // 夹具在独立进程执行，fetch 替换随进程退出释放。
   globalThis.fetch = async () =>

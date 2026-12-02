@@ -1,0 +1,25 @@
+{
+  "provider_id": "xai",
+  "provider_id_pi": "xai",
+  "name": "xAI",
+  "name_zh": "",
+  "order": 500,
+  "preset": false,
+  "add_on_init": false,
+  "protocol": "openai-responses",
+  "urls": {
+    "openai-responses": "https://api.x.ai/v1",
+    "openai-completions": "https://api.x.ai/v1"
+  },
+  "api_key": "no_key_required",
+  "model_id": "grok-4.7",
+  "thinking": {
+    "level": "HIGH"
+  },
+  "threshold": {
+    "input_token_limit": 768,
+    "output_token_limit": 0,
+    "concurrency_limit": 0,
+    "rpm_limit": 0
+  }
+}

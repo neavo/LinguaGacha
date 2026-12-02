@@ -17,12 +17,17 @@ export const en_us_app = {
   },
   model: {
     catalog_updated: "Model database updated",
-    type: {
-      preset: "Preset models",
-      google: "Custom Google models",
-      openai: "Custom OpenAI models",
-      openai_responses: "Custom OpenAI Responses models",
-      anthropic: "Custom Anthropic models",
+    group: { preset: "Preset models", custom: "My models" },
+    usage: {
+      agent: "Main model",
+      agent_batch_translation: "Translation model",
+      agent_media: "Media model",
+      agent_description: "Main model for the task workflow",
+      agent_batch_translation_description:
+        "Model used for batch translation. The main model decides when to use it.",
+      agent_media_description:
+        "Model used for audio and video. The main model decides when to use it.\n<emphasis>Most models don't support audio or video input, so try gemini or doubao-seed-lite.</emphasis>",
+      follow: "Follow main model",
     },
     selection: {
       label: "Select model",
@@ -68,6 +73,7 @@ export const en_us_app = {
     select_folder: "Select folder",
   },
   feedback: {
+    name_required: "Enter a name.",
     invalid_file_name: "The file name contains invalid characters …",
     activate_link: "Failed to process the link …",
     load_failed: "Load failed …",
@@ -295,25 +301,25 @@ export const en_us_app = {
     api_url: "API URL",
     model_name: "Model name",
     model_id: "Model ID",
+    test_instruction: "Test instructions:",
     request_messages: "Task instructions:",
     thinking_process: "Thinking process:",
     rule_analysis: "Rule analysis:",
     model_response: "Model response:",
+    model_test_succeeded: "Test succeeded",
+    model_test_result:
+      "Task time {TIME} seconds\nInput tokens {PT}, reasoning tokens {RT}, output tokens {CT}",
     task_result:
       "Task time {TIME} seconds, {STATUS}\nInput tokens {PT}, reasoning tokens {RT}, output tokens {CT}",
     all_succeeded: "All succeeded",
     translation_response_partially_invalid: "Some translations failed validation …",
     model_response_invalid: "The model returned invalid data …",
     request_failed: "Request failed: {ERROR} …",
-    request_key_failed: "Request failed - Key {KEY}: {ERROR}",
     request_timeout: "Network request timed out",
     batch_translation_ended: "Batch translation task ended …",
     batch_request_ended: "Batch request task ended …",
-    api_test_key: "Testing key:",
     api_test_timeout: "Request timed out ({SECONDS}s)",
     api_test_fail: "API test failed …",
-    api_test_result: "Tested {COUNT} APIs in total, {SUCCESS} successful, {FAILURE} failed …",
-    api_test_result_failure: "Failed keys:",
   },
   sort: { ascending: "Ascending", descending: "Descending", clear: "Clear sort" },
   language_role: { source: "Source language", target: "Target language" },

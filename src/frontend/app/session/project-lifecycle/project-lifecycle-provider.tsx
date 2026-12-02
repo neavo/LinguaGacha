@@ -15,12 +15,8 @@ import type { ProjectRenameTarget } from "@frontend/app/state/desktop-state-cont
 import { is_project_busy } from "@frontend/app/state/runtime-activity-store";
 import { PROJECT_FILE_EXTENSION } from "@shared/project/project-file";
 import { is_portable_file_name } from "@shared/utils/file-name";
-import {
-  InputGroup,
-  InputGroupAddon,
-  InputGroupInput,
-  InputGroupText,
-} from "@frontend/shadcn/input-group";
+import { ValidatedInput } from "@frontend/widgets/validated-input";
+import { useFieldValidation } from "@frontend/widgets/use-field-validation";
 import { AppPageDialog } from "@frontend/widgets/app-page-dialog";
 import { ProjectLifecycleContext } from "./project-lifecycle-context";
 import { usePageLeave, type BeforePageLeave } from "@frontend/app/navigation/page-leave-context";
@@ -196,31 +192,30 @@ function ProjectRenameDialog(props: {
 }): JSX.Element {
   const { t } = useI18n();
   const title = t("project.rename");
-  const input_ref = useRef<HTMLInputElement>(null);
   const original_name = props.name.toLowerCase().endsWith(PROJECT_FILE_EXTENSION)
     ? props.name.slice(0, -PROJECT_FILE_EXTENSION.length)
     : props.name;
   const [name, set_name] = useState(props.temporary ? "" : original_name);
 
+  const trimmed = name.trim();
+  const validation = useFieldValidation(() =>
+    !trimmed
+      ? t("app.feedback.name_required")
+      : !is_portable_file_name(trimmed)
+        ? t("app.feedback.invalid_file_name")
+        : null,
+  );
   /** 原样确认直接关闭，允许保留旧工程已有的名称。 */
   function submit(): void | Promise<void> {
-    const trimmed = name.trim();
-    if (trimmed === "") {
-      push_toast("warning", t("app.feedback.invalid_file_name"));
-      return;
-    }
-    if (name === original_name || trimmed === original_name) return props.on_close();
-    if (!is_portable_file_name(trimmed)) {
-      push_toast("warning", t("app.feedback.invalid_file_name"));
-      return;
-    }
+    if (trimmed && (name === original_name || trimmed === original_name)) return props.on_close();
+    if (!validation.accept()) return;
     return props.on_submit(trimmed);
   }
 
   return (
     <AppPageDialog
       open
-      initialFocus={input_ref}
+      initialFocus={validation.input.ref}
       size="sm"
       submitting={props.submitting}
       onClose={props.on_close}
@@ -231,19 +226,15 @@ function ProjectRenameDialog(props: {
         disabled: props.confirm_disabled,
       }}
     >
-      <InputGroup>
-        <InputGroupInput
-          aria-label={title}
-          ref={input_ref}
-          value={name}
-          disabled={props.submitting}
-          onFocus={(event) => event.currentTarget.select()}
-          onChange={(event) => set_name(event.target.value)}
-        />
-        <InputGroupAddon align="inline-end">
-          <InputGroupText>{PROJECT_FILE_EXTENSION}</InputGroupText>
-        </InputGroupAddon>
-      </InputGroup>
+      <ValidatedInput
+        {...validation.input}
+        suffix={PROJECT_FILE_EXTENSION}
+        aria-label={title}
+        value={name}
+        disabled={props.submitting}
+        onFocus={(event) => event.currentTarget.select()}
+        onChange={(event) => set_name(event.target.value)}
+      />
     </AppPageDialog>
   );
 }

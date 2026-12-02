@@ -1,20 +1,21 @@
 import { hash } from "node:crypto";
 import { read_json_record, type JsonValue } from "../../domain/json";
-import { Model } from "../../domain/model";
+import { read_model_connection, get_model_access } from "../../domain/model";
 import { resolve_model_endpoint } from "../../domain/model-endpoint";
 import type { BatchTaskRequestRecovery, BatchTaskRequestState } from "../../domain/batch-task";
 import { AppError, log_error_from_message, type LogError } from "../../shared/error";
-import { collect_api_keys } from "../llm/llm-request";
 import type { LLMRequestFacts } from "../llm/llm-types";
+import type { ModelProviderCatalogReader } from "../llm/model-capability";
 import { create_provider_error } from "../network/provider-error";
 import {
+  AUTO_CONCURRENCY_INITIAL,
   AUTO_CONCURRENCY_MAX,
   AUTO_CONCURRENCY_MIN,
   RequestRate,
   resolve_request_limits,
 } from "./request-rate";
 
-const KEY_COOLDOWN_STEPS_MS = [15_000, 30_000, 60_000] as const;
+const COOLDOWN_STEPS_MS = [15_000, 30_000, 60_000] as const;
 const HTTP_TOO_MANY_REQUESTS = 429;
 type RequestLimits = ReturnType<typeof resolve_request_limits>;
 type RequestUsage = Pick<
@@ -22,10 +23,8 @@ type RequestUsage = Pick<
   "input_tokens" | "reasoning_tokens" | "output_tokens" | "usage_complete"
 >;
 
-type RequestKey = {
-  value: string;
+type RequestChannel = {
   failures: number; // 一波在途故障只记一次，单次探测失败才推进。
-  in_flight: number;
   state: "ready" | "draining" | "cooling" | "probing";
   available_at: number;
 };
@@ -34,11 +33,11 @@ interface RunOptions {
   model: JsonValue;
   timeout_ms: number;
   on_state: (state: BatchTaskRequestState) => void;
-  on_failure: (key_index: number, error: LogError) => void;
+  on_failure: (error: LogError) => void;
 }
 
 interface SessionOptions<Input, Result extends LLMRequestFacts> extends RunOptions {
-  dispatch: (input: Input, key: string, signal: AbortSignal) => Promise<Result>;
+  dispatch: (input: Input, signal: AbortSignal) => Promise<Result>;
   is_item_failure?: (result: Result) => boolean;
   on_attempt?: (result: Result) => void;
 }
@@ -46,13 +45,14 @@ interface SessionOptions<Input, Result extends LLMRequestFacts> extends RunOptio
 export interface RequestPoolSession<Input, Result extends LLMRequestFacts> {
   /** 上游用共享额度约束待发送的工作量。 */
   read_concurrency_limit(): number;
-  /** 一个逻辑请求允许跨密钥重试。 */
+  /** 同一逻辑请求在供应商恢复后继续重试。 */
   request(input: Input, signal: AbortSignal): Promise<Result>;
   /** 本批收尾后解除会话，释放本批观察者。 */
   close(): void;
 }
 
 type RequestRun = {
+  limits: RequestLimits;
   controller: AbortController;
   timeout_ms: number;
   in_flight: number;
@@ -67,7 +67,7 @@ type PendingRequest = {
   abort: () => void;
   reject: (error: unknown) => void;
   usage: RequestUsage;
-  attempt: (key: string) => Promise<{
+  attempt: () => Promise<{
     result: LLMRequestFacts;
     item_failure: boolean;
     resolve: (usage: RequestUsage, cancelled?: boolean) => void;
@@ -76,6 +76,7 @@ type PendingRequest = {
 
 /** 批量翻译与通用请求共享远端配额，派发仍沿用各批次的执行配置。 */
 export class BatchRequestPool {
+  constructor(private readonly providers: ModelProviderCatalogReader) {}
   private readonly buckets = new Map<string, RequestBucket>();
   private disposed = false;
 
@@ -86,21 +87,27 @@ export class BatchRequestPool {
     if (this.disposed) throw new AppError("runtime.disposed");
     const model = read_json_record(options.model);
     const limits = resolve_request_limits(model);
-    const oauth = model["auth_type"] === "oauth";
-    const keys = oauth ? [""] : [...new Set(collect_api_keys(String(model["api_key"] ?? "")))];
-    const fingerprint = oauth ? "oauth" : hash("sha256", JSON.stringify([...keys].sort())); // 空闲桶只保留速率与凭据指纹。
-    const endpoint = resolve_model_endpoint(
-      String(model["api_url"] ?? ""),
-      Model.normalize_api_format(model["api_format"]),
-      String(model["model_id"] ?? ""),
-    );
-    const bucket_key = JSON.stringify([endpoint.base_url, endpoint.model_id, fingerprint, limits]);
+    const access = get_model_access(model);
+    // ACP 的所有型号共用本机账户。HTTP 按远端模型和凭据分桶，不保留密钥原文。
+    let bucket_key = "antigravity-acp";
+    if (access !== "antigravity") {
+      const rule = this.providers.resolve(model["provider"]);
+      const configured = read_model_connection(model, rule);
+      const endpoint = resolve_model_endpoint(
+        configured.api_url,
+        configured.protocol,
+        configured.model_id,
+        rule.urls[configured.protocol],
+      );
+      const fingerprint = access === "chatgpt" ? "oauth" : hash("sha256", configured.api_key);
+      bucket_key = JSON.stringify([endpoint.base_url, endpoint.model_id, fingerprint]);
+    }
     let bucket = this.buckets.get(bucket_key);
     if (bucket === undefined) {
-      bucket = new RequestBucket(limits, oauth);
+      bucket = new RequestBucket(limits, access);
       this.buckets.set(bucket_key, bucket);
     }
-    return bucket.open_session(options, keys);
+    return bucket.open_session(options, limits);
   }
 
   /** 应用退出时清理全部配额桶。 */
@@ -111,23 +118,22 @@ export class BatchRequestPool {
   }
 }
 
-/** 并发、速率和密钥状态由同一配额桶协调。 */
+/** 并发、速率和冷却状态由同一配额桶协调。 */
 class RequestBucket {
   private readonly runs = new Set<RequestRun>();
   private readonly waiting = new Set<RequestRun>(); // 有积压的批次按加入顺序轮转。
-  private readonly keys: RequestKey[] = [];
+  private readonly channel: RequestChannel = { state: "ready", failures: 0, available_at: 0 };
   private readonly rate: RequestRate;
   private in_flight = 0;
-  private offset = 0;
   private concurrency_limit: number;
-  private concurrency_version = 0;
+  private concurrency_version = 0; // 旧额度下派发的回执不参与新一轮升降档。
   private recovery_retry_count = 0;
   private timer: ReturnType<typeof setTimeout> | undefined;
 
   /** 速率时钟跨批次保留，同一桶独占并发升降档。 */
   constructor(
-    private readonly limits: RequestLimits,
-    private readonly oauth: boolean,
+    private limits: RequestLimits,
+    private readonly access: ReturnType<typeof get_model_access>,
   ) {
     this.concurrency_limit = limits.concurrency_limit;
     this.rate = new RequestRate({ rps_limit: this.concurrency_limit, rpm_limit: limits.rpm_limit });
@@ -136,14 +142,21 @@ class RequestBucket {
   /** 会话拥有本批 FIFO 和取消信号，同桶按会话轮转。 */
   public open_session<Input, Result extends LLMRequestFacts>(
     options: SessionOptions<Input, Result>,
-    keys: readonly string[],
+    limits: RequestLimits,
   ): RequestPoolSession<Input, Result> {
-    const { timeout_ms, on_state, on_failure, dispatch, on_attempt, is_item_failure } = options;
-    if (this.keys.length === 0) {
-      for (const value of keys)
-        this.keys.push({ value, failures: 0, in_flight: 0, state: "ready", available_at: 0 });
+    // 上一批遗留的冷却已到期时复位故障历史，避免新批次首条请求误报重试。
+    if (
+      this.runs.size === 0 &&
+      this.in_flight === 0 &&
+      this.channel.state === "cooling" &&
+      Date.now() >= this.channel.available_at
+    ) {
+      this.restore_channel();
+      this.recovery_retry_count = 0;
     }
+    const { timeout_ms, on_state, on_failure, dispatch, on_attempt, is_item_failure } = options;
     const run: RequestRun = {
+      limits,
       controller: new AbortController(),
       timeout_ms,
       in_flight: 0,
@@ -152,6 +165,7 @@ class RequestBucket {
       on_failure,
     };
     this.runs.add(run);
+    this.update_limits();
     return {
       read_concurrency_limit: () => this.concurrency_limit,
       request: (input, request_signal) => {
@@ -162,8 +176,8 @@ class RequestBucket {
             signal,
             reject,
             usage: { input_tokens: 0, reasoning_tokens: 0, output_tokens: 0, usage_complete: true },
-            attempt: async (key) => {
-              const result = await dispatch(input, key, signal);
+            attempt: async () => {
+              const result = await dispatch(input, signal);
               on_attempt?.(result);
               return {
                 result,
@@ -189,10 +203,44 @@ class RequestBucket {
       close: () => {
         if (run.controller.signal.aborted) return;
         this.runs.delete(run);
+        this.update_limits();
+        this.waiting.delete(run);
+        for (const pending of run.queue.splice(0)) this.reject_cancelled(pending);
         run.controller.abort();
         this.dispatch();
       },
     };
+  }
+
+  /** 同一远端资源遵守活跃批次中最严格的显式额度；全自动批次共用探测结果。 */
+  private update_limits(): void {
+    if (this.runs.size === 0) return;
+    let concurrency = Infinity;
+    let rpm = Infinity;
+    for (const { limits } of this.runs) {
+      if (!limits.auto_concurrency) concurrency = Math.min(concurrency, limits.concurrency_limit);
+      if (limits.rpm_limit) rpm = Math.min(rpm, limits.rpm_limit);
+    }
+    const next = {
+      auto_concurrency: concurrency === Infinity,
+      concurrency_limit: concurrency === Infinity ? AUTO_CONCURRENCY_INITIAL : concurrency,
+      rpm_limit: rpm === Infinity ? 0 : rpm,
+    };
+    const concurrency_limit =
+      next.auto_concurrency && this.limits.auto_concurrency
+        ? this.concurrency_limit
+        : next.concurrency_limit;
+    if (
+      next.auto_concurrency !== this.limits.auto_concurrency ||
+      next.concurrency_limit !== this.limits.concurrency_limit
+    )
+      this.concurrency_version++;
+    if (next.rpm_limit !== this.limits.rpm_limit) this.rate.set_rpm_limit(next.rpm_limit);
+    if (concurrency_limit !== this.concurrency_limit) {
+      this.concurrency_limit = concurrency_limit;
+      this.rate.set_rps_limit(concurrency_limit);
+    }
+    this.limits = next;
   }
 
   /** 清空队列后再中止在途请求，关闭期间不再派发。 */
@@ -220,18 +268,14 @@ class RequestBucket {
     this.waiting.add(run);
   }
 
-  /** 每次取得并发、密钥和速率许可后只派发一项。 */
+  /** 每次取得并发、通道和速率许可后只派发一项。 */
   private dispatch(): void {
     clearTimeout(this.timer);
     this.timer = undefined;
-    if (this.keys.some((key) => key.state === "ready")) this.recovery_retry_count = 0;
+    if (this.channel.state === "ready") this.recovery_retry_count = 0;
     if (this.runs.size === 0 && this.in_flight === 0 && this.waiting.size === 0) {
-      // 活跃争用期结束，保留速率余额和 RPM 截止时刻。
-      this.keys.length = 0;
       this.concurrency_limit = this.limits.concurrency_limit;
       this.rate.set_rps_limit(this.concurrency_limit);
-      this.offset = 0;
-      this.recovery_retry_count = 0;
       return;
     }
     while (this.in_flight < this.concurrency_limit) {
@@ -246,9 +290,8 @@ class RequestBucket {
         continue;
       }
       const now = Date.now();
-      const key_index = this.find_available_key(now);
-      if (key_index < 0 || this.rate.get_dispatch_permit_delay_ms() > 0) {
-        const delay = this.read_dispatch_delay(now);
+      const delay = this.read_dispatch_delay(now);
+      if (delay > 0) {
         if (Number.isFinite(delay))
           this.timer = setTimeout(() => this.dispatch(), Math.ceil(delay));
         break;
@@ -256,19 +299,16 @@ class RequestBucket {
       queue.shift();
       this.waiting.delete(run);
       if (queue.length > 0) this.waiting.add(run);
-      const key = this.keys[key_index]!;
-      this.offset = (key_index + 1) % this.keys.length;
-      if (key.state === "cooling") {
-        if (this.keys.every((candidate) => candidate.state !== "ready"))
-          this.recovery_retry_count += 1;
-        key.state = "probing";
-        key.available_at = 0;
+      const channel = this.channel;
+      if (channel.state === "cooling") {
+        this.recovery_retry_count += 1;
+        channel.state = "probing";
+        channel.available_at = 0;
       }
-      key.in_flight += 1;
       run.in_flight += 1;
       this.in_flight += 1;
       this.rate.consume_dispatch_permit(now);
-      void this.execute(run, pending, key, key_index);
+      void this.execute(run, pending);
     }
     this.publish_states();
   }
@@ -294,23 +334,21 @@ class RequestBucket {
     }
   }
 
-  /** 最早派发时间同时受密钥和速率限制。 */
+  /** 探测期间等待在途请求结束，冷却到期后仍遵守速率限制。 */
   private read_dispatch_delay(now: number): number {
-    const key_delay =
-      this.find_available_key(now) >= 0
+    const delay =
+      this.channel.state === "ready"
         ? 0
-        : Math.min(
-            ...this.keys
-              .filter((key) => key.state === "cooling")
-              .map((key) => Math.max(0, key.available_at - now)),
-          );
-    return Math.max(key_delay, this.rate.get_dispatch_permit_delay_ms());
+        : this.channel.state === "cooling"
+          ? Math.max(0, this.channel.available_at - now)
+          : Infinity;
+    return Math.max(delay, this.rate.get_dispatch_permit_delay_ms(now));
   }
 
-  /** 全部密钥不可用时才发布等待或探测状态。 */
+  /** 通道冷却或探测时向等待者发布恢复状态。 */
   private read_recovery(): BatchTaskRequestRecovery | null {
-    if (this.keys.some((key) => key.state === "ready" || key.state === "draining")) return null;
-    if (this.keys.some((key) => key.state === "probing")) return { phase: "retrying" };
+    if (this.channel.state === "ready" || this.channel.state === "draining") return null;
+    if (this.channel.state === "probing") return { phase: "retrying" };
     if (this.waiting.size === 0) return null;
     const now = Date.now();
     return {
@@ -320,82 +358,68 @@ class RequestBucket {
     };
   }
 
-  /** 每次派发后从下一个密钥开始查找，冷却到期可试发一次。 */
-  private find_available_key(now: number): number {
-    for (let step = 0; step < this.keys.length; step += 1) {
-      const index = (this.offset + step) % this.keys.length;
-      const key = this.keys[index]!;
-      if (key.state === "ready" || (key.state === "cooling" && key.available_at <= now))
-        return index;
-    }
-    return -1;
-  }
-
-  /** 结算一次物理尝试，换密钥重试时累计同一请求的用量。 */
-  private async execute(
-    run: RequestRun,
-    pending: PendingRequest,
-    key: RequestKey,
-    key_index: number,
-  ): Promise<void> {
+  /** 结算一次物理尝试，重试时累计同一请求的用量。 */
+  private async execute(run: RequestRun, pending: PendingRequest): Promise<void> {
+    const channel = this.channel;
     const version = this.concurrency_version;
     let retry = false;
     try {
-      const { result, resolve, item_failure } = await pending.attempt(key.value);
+      const { result, resolve, item_failure } = await pending.attempt();
       pending.usage.usage_complete &&= result.usage_complete === true;
       for (const field of ["input_tokens", "reasoning_tokens", "output_tokens"] as const)
         pending.usage[field] += result[field];
       if (pending.signal.aborted || result.cancelled) {
         resolve(pending.usage, true);
       } else if (result.timeout || result.request_error !== undefined) {
-        run.on_failure(key_index, result.request_error ?? log_error_from_message("模型请求超时。"));
-        if (
-          result.retryable === false ||
-          (this.oauth && key.failures >= KEY_COOLDOWN_STEPS_MS.length)
-        ) {
+        run.on_failure(result.request_error ?? log_error_from_message("模型请求超时。"));
+        const exhausted = this.access !== "api_key" && channel.failures >= COOLDOWN_STEPS_MS.length;
+        if (result.retryable === false || exhausted) {
+          if (exhausted) {
+            channel.state = "cooling";
+            channel.available_at = Date.now() + COOLDOWN_STEPS_MS.at(-1)!;
+          }
           if (!item_failure)
             throw create_provider_error(
               result.request_error?.message ?? "Model request timed out.",
               result.http_status,
               { retryable: false, failure: result.request_error },
             );
-          this.restore_key(key);
+          if (channel.state !== "cooling") this.restore_channel();
           resolve(pending.usage);
         } else {
           if (result.http_status === HTTP_TOO_MANY_REQUESTS) {
             this.adjust_concurrency(version, false);
             const delay = Math.min(result.retry_after_ms ?? 0, run.timeout_ms);
-            key.available_at = Math.max(
-              key.available_at,
+            channel.available_at = Math.max(
+              channel.available_at,
               (result.http_received_at ?? Date.now()) + delay,
             );
           }
-          key.failures = key.state === "probing" ? key.failures + 1 : 1;
-          key.state = "draining";
+          channel.failures = channel.state === "probing" ? channel.failures + 1 : 1;
+          channel.state = "draining";
           retry = true;
         }
       } else {
         this.adjust_concurrency(version, true);
-        this.restore_key(key);
+        this.restore_channel();
         resolve(pending.usage);
       }
     } catch (error) {
       pending.reject(error);
     } finally {
-      key.in_flight -= 1;
       run.in_flight -= 1;
       this.in_flight -= 1;
-      if (key.state === "probing") {
+      if (channel.state === "probing") {
         // 取消或异常结束的探测不增加退避，下一批可继续探测。
-        key.state = "cooling";
-        key.available_at = Date.now();
-      } else if (key.in_flight === 0 && key.state === "draining") {
-        if (key.failures === 0) key.state = "ready";
+        channel.state = "cooling";
+        channel.available_at = Date.now();
+      } else if (this.in_flight === 0 && channel.state === "draining") {
+        if (channel.failures === 0) channel.state = "ready";
         else {
-          key.state = "cooling";
+          channel.state = "cooling";
           const delay =
-            KEY_COOLDOWN_STEPS_MS[Math.min(key.failures, KEY_COOLDOWN_STEPS_MS.length) - 1]!;
-          key.available_at = Math.max(key.available_at, Date.now() + delay);
+            COOLDOWN_STEPS_MS[Math.min(channel.failures, COOLDOWN_STEPS_MS.length) - 1]!;
+          channel.available_at = Math.max(channel.available_at, Date.now() + delay);
         }
       }
       if (retry && !pending.signal.aborted) this.enqueue(run, pending, true);
@@ -406,10 +430,11 @@ class RequestBucket {
   }
 
   /** 成功回执清空故障历史，在途旧请求仍需完成收束。 */
-  private restore_key(key: RequestKey): void {
-    key.failures = 0;
-    key.available_at = 0;
-    if (key.state !== "draining") key.state = "ready";
+  private restore_channel(): void {
+    const channel = this.channel;
+    channel.failures = 0;
+    channel.available_at = 0;
+    if (channel.state !== "draining") channel.state = "ready";
   }
 
   /** 同一波 429 只降档一次，降档前的成功回执也不回抬额度。 */

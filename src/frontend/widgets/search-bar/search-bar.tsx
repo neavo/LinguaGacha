@@ -1,6 +1,7 @@
-import { ArrowRight, ListFilter, Regex, Replace, ReplaceAll, TriangleAlert, X } from "lucide-react";
+import { ArrowRight, ListFilter, Regex, Replace, ReplaceAll, X } from "lucide-react";
 import * as React from "react";
 
+import { FieldErrorAddon } from "@frontend/widgets/validated-input";
 import "@frontend/widgets/search-bar/search-bar.css";
 import { cn } from "@frontend/shadcn/classnames";
 import { AppButton } from "@frontend/widgets/app-button";
@@ -153,24 +154,7 @@ function SearchBarKeywordField(props: SearchBarKeywordFieldProps): React.JSX.Ele
               <X />
             </InputGroupButton>
           ) : null}
-          {show_invalid_state ? (
-            <Tooltip>
-              <TooltipTrigger
-                render={
-                  <InputGroupButton
-                    size="icon-xs"
-                    aria-label={props.invalid_message ?? undefined}
-                    className="search-bar__invalid-button"
-                  >
-                    <TriangleAlert />
-                  </InputGroupButton>
-                }
-              />
-              <TooltipContent side="bottom">
-                <p className="search-bar__invalid-tooltip">{props.invalid_message}</p>
-              </TooltipContent>
-            </Tooltip>
-          ) : null}
+          {props.invalid_message && <FieldErrorAddon message={props.invalid_message} />}
         </InputGroupAddon>
       ) : null}
     </InputGroup>

@@ -11,6 +11,7 @@ export const ja_jp_quality_rule_editor = {
   },
   feedback: {
     regex_invalid: "正規表現が無効です",
+    rule_required: "ルールを入力してください。",
     source_required: "原文を入力してください",
   },
   fields: {

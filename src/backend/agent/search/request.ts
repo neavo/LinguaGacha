@@ -1,8 +1,7 @@
+import { resolve_model_endpoint } from "../../../domain/model-endpoint";
+import { NO_KEY_REQUIRED, read_model_connection } from "../../../domain/model";
 import { Check } from "typebox/value";
-import { Model } from "../../../domain/model";
 import type { JsonRecord } from "../../../domain/json";
-import { resolve_model_base_url } from "../../../domain/model-endpoint";
-import { collect_api_keys } from "../../llm/llm-request";
 import { read_config_model_records } from "../../model/model-config-resolver";
 import {
   WORKSPACE_SEARCH_REQUEST_SCHEMA,
@@ -53,15 +52,13 @@ const MCP_SOURCES: Record<
   },
 };
 
-/** 只借用官方配置的凭据，模型名称、用途及聊天参数不影响搜索。 */
+/** 搜索始终请求官方接口，只借用官方接入点的 DeepSeek 密钥。 */
 function read_deepseek_key(config: JsonRecord): string | undefined {
   for (const model of read_config_model_records(config)) {
-    if (model["auth_type"] === "oauth") continue;
+    if (model["provider"] !== "deepseek") continue;
+    const { api_url, protocol, model_id, api_key } = read_model_connection(model);
     const url = URL.parse(
-      resolve_model_base_url(
-        String(model["api_url"] ?? ""),
-        Model.normalize_api_format(model["api_format"]),
-      ),
+      resolve_model_endpoint(api_url, protocol, model_id, DEEPSEEK_ORIGIN).base_url,
     );
     if (
       !url ||
@@ -70,13 +67,10 @@ function read_deepseek_key(config: JsonRecord): string | undefined {
       url.password ||
       url.search ||
       url.hash ||
-      !["", "/", "/v1"].includes(url.pathname)
+      !["", "/", "/v1", "/anthropic"].includes(url.pathname)
     )
       continue;
-    const key = collect_api_keys(String(model["api_key"] ?? "")).find(
-      (value) => value !== "no_key_required",
-    );
-    if (key) return key;
+    if (api_key && api_key !== NO_KEY_REQUIRED) return api_key;
   }
   return undefined;
 }

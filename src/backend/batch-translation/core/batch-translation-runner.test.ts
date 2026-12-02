@@ -1,3 +1,4 @@
+import { providers } from "../../../test/model-provider-fixture";
 import { BatchTaskRuntime, BatchTaskCompletionError } from "../../batch-task/batch-task-runtime";
 import { BatchRequestPool } from "../../batch-task/batch-request-pool";
 import { LogWriter } from "../../log/log-manager";
@@ -11,7 +12,7 @@ import { create_item } from "../../../domain/item";
 import { TASK_PIPELINE_COMMIT_INTERVAL_MS } from "./translation-pipeline";
 import { TranslationWorkerPool } from "../work-unit/translation-worker-pool";
 import { log_error_from_message } from "../../../shared/error";
-import { Model } from "../../../domain/model";
+import { normalize_model_config } from "../../../domain/model";
 import {
   build_project_execution_settings,
   read_project_language_settings,
@@ -70,7 +71,7 @@ describe("BatchTranslationRunner", () => {
     async (preparation_failed) => {
       const { runtime } = create_task_runtime();
       const runner = new BatchTranslationRunner({
-        requestPool: new BatchRequestPool(),
+        requestPool: new BatchRequestPool(providers),
         llmClient: create_unused_llm_client(),
         builtinRoot: create_template_root(),
         taskStore: create_task_store({
@@ -147,7 +148,7 @@ describe("BatchTranslationRunner", () => {
       },
     );
     const runner = new BatchTranslationRunner({
-      requestPool: new BatchRequestPool(),
+      requestPool: new BatchRequestPool(providers),
       llmClient: { request },
       builtinRoot: builtin_root,
       taskRuntime: runtime,
@@ -248,7 +249,7 @@ describe("BatchTranslationRunner", () => {
     try {
       await cache.refresh();
       const runner = new BatchTranslationRunner({
-        requestPool: new BatchRequestPool(),
+        requestPool: new BatchRequestPool(providers),
         builtinRoot: builtin_root,
         taskStore: store,
         taskRuntime: runtime,
@@ -298,7 +299,7 @@ describe("BatchTranslationRunner", () => {
       ? new AppError("data.committed_sync_failed")
       : new Error("transaction failed");
     const runner = new BatchTranslationRunner({
-      requestPool: new BatchRequestPool(),
+      requestPool: new BatchRequestPool(providers),
       builtinRoot: create_template_root(),
       taskRuntime: runtime,
       taskStore: create_task_store({
@@ -400,7 +401,7 @@ describe("BatchTranslationRunner", () => {
         await cache.refresh();
         vi.useFakeTimers();
         const runner = new BatchTranslationRunner({
-          requestPool: new BatchRequestPool(),
+          requestPool: new BatchRequestPool(providers),
           builtinRoot: builtin_root,
           taskStore: store,
           taskRuntime: runtime,
@@ -486,7 +487,7 @@ describe("BatchTranslationRunner", () => {
       done.listener(snapshot);
     });
     const task_engine = new BatchTranslationRunner({
-      requestPool: new BatchRequestPool(),
+      requestPool: new BatchRequestPool(providers),
       llmClient: create_unused_llm_client(),
       builtinRoot: create_template_root(),
       taskStore: create_task_store(),
@@ -501,12 +502,10 @@ describe("BatchTranslationRunner", () => {
     });
     const run_context = {
       ...create_run_context(),
-      model: {
-        ...Model.from_json(
-          { id: "chosen", name: "已选择接入点", model_id: "translation-model" },
-          "chosen",
-        ),
-      },
+      model: normalize_model_config(
+        { id: "chosen", name: "已选择接入点", model_id: "translation-model" },
+        "chosen",
+      ),
     };
     await start_task(
       task_engine,
@@ -531,7 +530,7 @@ describe("BatchTranslationRunner", () => {
       }
     });
     const task_engine = new BatchTranslationRunner({
-      requestPool: new BatchRequestPool(),
+      requestPool: new BatchRequestPool(providers),
       llmClient: create_unused_llm_client(),
       builtinRoot: path.join(process.cwd(), "builtin"),
       taskStore: create_task_store({
@@ -562,7 +561,7 @@ describe("BatchTranslationRunner", () => {
       throw new AppError("worker.failed");
     });
     const runner = new BatchTranslationRunner({
-      requestPool: new BatchRequestPool(),
+      requestPool: new BatchRequestPool(providers),
       llmClient: create_unused_llm_client(),
       builtinRoot: path.join(process.cwd(), "builtin"),
       taskStore: create_task_store({ get_translation_items: () => [create_pending_item()] }),
@@ -622,7 +621,7 @@ describe("BatchTranslationRunner", () => {
         };
       });
       const runner = new BatchTranslationRunner({
-        requestPool: new BatchRequestPool(),
+        requestPool: new BatchRequestPool(providers),
         llmClient: { request },
         builtinRoot: builtin_root,
         taskRuntime: runtime,
@@ -637,7 +636,7 @@ describe("BatchTranslationRunner", () => {
         }),
       });
       const base_context = create_run_context(1);
-      const context = { ...base_context, model: { ...base_context.model, api_key: "A\nB" } };
+      const context = { ...base_context, model: { ...base_context.model, api_key: "A" } };
       const append = vi.fn<(record: LogAppendPayload) => void>();
       try {
         const command: BatchTranslationRunCommand = {
@@ -650,7 +649,7 @@ describe("BatchTranslationRunner", () => {
         await runtime.execute(handle, () => runner.run(handle, command, context, log));
         await first_request;
         await vi.advanceTimersByTimeAsync(100_000);
-        expect(request).toHaveBeenCalledTimes(6);
+        expect(request).toHaveBeenCalledTimes(3);
         expect(committed).toEqual([]);
         expect(items).toEqual(original);
         expect(runtime.build_snapshot().tasks[0]?.progress).toMatchObject({
@@ -658,7 +657,7 @@ describe("BatchTranslationRunner", () => {
           failed: 0,
         });
         expect(runtime.build_snapshot().tasks[0]?.request_recovery).toMatchObject({
-          retry_count: 4,
+          retry_count: 2,
         });
         expect(append).toHaveBeenCalledWith(
           expect.objectContaining({
@@ -686,7 +685,7 @@ describe("BatchTranslationRunner", () => {
           ]);
           expect((await handle.completion).progress).toMatchObject({
             failed: 0,
-            input_tokens: 9,
+            input_tokens: 6,
           });
           expect(execute).toHaveBeenCalledTimes(3);
           expect(append).toHaveBeenCalledWith(
@@ -710,7 +709,7 @@ describe("BatchTranslationRunner", () => {
     },
   );
 
-  it("内容拒绝有限耗尽后继续提交后续单元，期间不等待密钥恢复", async () => {
+  it("内容拒绝有限耗尽后继续提交后续单元，期间不等待供应商恢复", async () => {
     const builtin_root = create_template_root();
     const pool = new TranslationWorkerPool({
       builtinRoot: builtin_root,
@@ -749,12 +748,13 @@ describe("BatchTranslationRunner", () => {
       return stream;
     });
     const runner = new BatchTranslationRunner({
-      requestPool: new BatchRequestPool(),
+      requestPool: new BatchRequestPool(providers),
       builtinRoot: builtin_root,
       taskRuntime: runtime,
       executorClient: pool,
       taskPlanner: create_test_task_planner(),
       llmClient: new LLMClient({
+        providers,
         userAgent: "LinguaGacha/test",
         catalog: create_pi_model_catalog_fixture([]),
       }),
@@ -787,7 +787,7 @@ describe("BatchTranslationRunner", () => {
             ...context,
             model: {
               ...context.model,
-              api_format: "OpenAI",
+              protocol: "openai-completions",
               model_id: "gpt-5-mini",
               api_key: "key",
             },
@@ -826,7 +826,7 @@ describe("BatchTranslationRunner", () => {
     const responses = ["无法对应的合并译文", "甲的完整译文", "乙的译文"];
     try {
       const runner = new BatchTranslationRunner({
-        requestPool: new BatchRequestPool(),
+        requestPool: new BatchRequestPool(providers),
         builtinRoot: builtin_root,
         taskStore: create_task_store({
           get_translation_items: () => [
@@ -867,7 +867,7 @@ describe("BatchTranslationRunner", () => {
           operation: "translate",
           item_statuses: ["NONE"],
         },
-        { ...run_context, model: { ...run_context.model, api_format: "SakuraLLM" } },
+        { ...run_context, model: { ...run_context.model, protocol: "sakura" } },
       );
       await done.promise;
 
@@ -896,7 +896,7 @@ describe("BatchTranslationRunner", () => {
     const { runtime: task_runtime } = create_task_runtime(done.listener);
     const run_context = create_run_context(1, 16);
     const task_engine = new BatchTranslationRunner({
-      requestPool: new BatchRequestPool(),
+      requestPool: new BatchRequestPool(providers),
       llmClient: create_unused_llm_client(),
       builtinRoot: path.join(process.cwd(), "builtin"),
       taskStore: create_task_store({
@@ -952,7 +952,7 @@ describe("BatchTranslationRunner", () => {
       prompt_enhancement_enable: false,
     });
     const task_engine = new BatchTranslationRunner({
-      requestPool: new BatchRequestPool(),
+      requestPool: new BatchRequestPool(providers),
       llmClient: create_unused_llm_client(),
       builtinRoot: builtin_root,
       taskStore: create_task_store({
@@ -991,7 +991,7 @@ describe("BatchTranslationRunner", () => {
     });
     const { runtime: task_runtime } = create_task_runtime();
     const task_engine = new BatchTranslationRunner({
-      requestPool: new BatchRequestPool(),
+      requestPool: new BatchRequestPool(providers),
       llmClient: create_unused_llm_client(),
       builtinRoot: path.join(process.cwd(), "builtin"),
       taskStore: create_task_store({
@@ -1166,7 +1166,7 @@ describe("BatchTranslationRunner", () => {
     };
     return {
       config_snapshot: create_execution_settings(setting_overrides),
-      model: { ...Model.from_json(model, model.id) },
+      model: normalize_model_config(model, model.id),
     };
   }
 

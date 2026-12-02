@@ -127,6 +127,10 @@ export class NativeFs {
     return fs.lstatSync(this.to_native_path(target_path));
   }
 
+  public lstat_async(target_path: string): Promise<node_fs.Stats> {
+    return fs.promises.lstat(this.to_native_path(target_path));
+  }
+
   /** 读取链接保存的目标文本，调用方按原入口位置解释相对目标。 */
   public read_link(link_path: string): string {
     return fs.readlinkSync(this.to_native_path(link_path));
@@ -151,6 +155,10 @@ export class NativeFs {
    */
   public read_dirents(directory: string): node_fs.Dirent[] {
     return fs.readdirSync(this.to_native_path(directory), { withFileTypes: true });
+  }
+
+  public read_dirents_async(directory: string): Promise<node_fs.Dirent[]> {
+    return fs.promises.readdir(this.to_native_path(directory), { withFileTypes: true });
   }
 
   /** CLI 临时工程使用原生排他目录分配，避免自行管理随机名称。 */

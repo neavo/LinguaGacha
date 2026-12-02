@@ -12,14 +12,6 @@ export const zh_cn_agent_page = {
   },
   function_models: {
     title: "子模型",
-    agent: "主控模型",
-    translation: "翻译模型",
-    media: "音视频模型",
-    agent_description: "任务流程的主控模型",
-    translation_description: "批量翻译时使用的模型，由主控模型判断使用时机",
-    media_description:
-      "音视频识别时使用的模型，由主控模型判断使用时机\n<emphasis>请注意，大多数模型不支持音视频输入，推荐使用 gemini 与 doubao-seed-lite</emphasis>",
-    follow: "跟随主控模型",
   },
   title: "AGENT",
   thinking: "思考过程",

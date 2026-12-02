@@ -1,20 +1,20 @@
-import type { ModelConfig, ModelThinkingLevel } from "../domain/model";
-
+import type { ModelConfig, ModelSelection, ModelThinkingLevel } from "../domain/model";
+import type { ModelGroup, ProviderCatalogEntry } from "../domain/model-provider";
+export type ModelProvidersResponse = { providers: readonly ProviderCatalogEntry[] };
 export type ModelEntrySnapshot = ModelConfig & {
-  can_reset: boolean; // 由当前内置目录决定
+  group: ModelGroup;
   available_thinking_levels: ModelThinkingLevel[];
 };
 
-export type ModelPageSnapshot = { models: ModelEntrySnapshot[] };
+export type ModelPageSnapshot = {
+  model_selection: ModelSelection;
+  models: ModelEntrySnapshot[];
+};
 
 export type ModelPageSnapshotResponse = { snapshot: ModelPageSnapshot };
 
-export type ModelCopyResponse = ModelPageSnapshotResponse & {
-  copied_model_id: string;
-};
-
-export type ModelTestKeyResult = {
-  masked_key: string;
+export type ModelTestResponse = {
+  result_msg: string;
   success: boolean;
   input_tokens: number;
   reasoning_tokens: number;
@@ -23,17 +23,8 @@ export type ModelTestKeyResult = {
   error_reason: string;
 };
 
-export type ModelTestResponse = {
-  success: boolean;
-  result_msg: string;
-  total_count: number;
-  success_count: number;
-  failure_count: number;
-  total_response_time_ms: number;
-  key_results: ModelTestKeyResult[];
-};
-
 export type ModelPatch = Partial<{
+  protocol: ModelConfig["protocol"];
   name: string;
   api_url: string;
   api_key: string;

@@ -261,7 +261,7 @@ export function useTextPreservePageState() {
   const validate_entry = useCallback(
     (entry: TextPreserveEntryDraft): string | null => {
       if (entry.src === "") {
-        return null;
+        return t("quality_rule_editor.feedback.rule_required");
       }
 
       try {

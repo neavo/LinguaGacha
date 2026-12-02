@@ -29,6 +29,7 @@ export class BackendResources {
     public readonly settings: AppSettingService,
     public readonly database: ProjectDatabase,
     public readonly logManager: LogManager,
+    public readonly proxyResolver: ProxyResolver,
     private readonly proxy_http_client: ProxyHttpClient, // 全局 Fetch 与连接池随本组资源释放。
   ) {}
 
@@ -63,6 +64,7 @@ export class BackendResources {
         settings,
         database,
         log_manager,
+        options.proxyResolver,
         proxy_http_client,
       );
     } catch (error) {

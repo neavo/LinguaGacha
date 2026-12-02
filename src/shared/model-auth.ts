@@ -1,3 +1,4 @@
+import type { ModelPageSnapshot } from "./model-page";
 import type { ApiErrorPayload } from "./error";
 
 /** 最近一次授权的结果留在运行态，重连快照也能结束对应模态窗。 */
@@ -11,6 +12,7 @@ export type ChatGPTAuthSnapshot = Readonly<{
   instance_id: string;
   revision: number;
   connected: boolean;
+  email: string | null;
   login: ChatGPTLoginSnapshot | null;
 }>;
 
@@ -21,3 +23,16 @@ export type ChatGPTLoginResponse = Readonly<{
 }>;
 
 export const MODEL_AUTH_CHANGED_EVENT_TOPIC = "model.auth_changed";
+
+export type ChatGPTLogoutResponse = Readonly<{
+  snapshot: ChatGPTAuthSnapshot;
+  models: ModelPageSnapshot;
+}>;
+
+export const ANTIGRAVITY_AUTH_CHANGED_EVENT_TOPIC = "model.antigravity_changed";
+/** 首次探活前为 checking，探活和真实请求共同更新连接结果，revision 随可见状态变化递增。 */
+export type AntigravityAuthSnapshot = Readonly<{
+  instance_id: string;
+  revision: number;
+  status: "checking" | "disconnected" | "connected";
+}>;

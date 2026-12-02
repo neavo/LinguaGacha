@@ -61,10 +61,13 @@ describe("ChatGPT 账户共享凭据", () => {
     );
     const auth = service();
     let completed = false;
-    const logout = auth.logout().then(() => {
-      completed = true;
-    });
+    const logout = auth
+      .logout((snapshot) => snapshot)
+      .then(() => {
+        completed = true;
+      });
     try {
+      await expect(auth.login()).rejects.toMatchObject({ code: "runtime.busy" });
       await started.promise;
       await vi.waitFor(() => {
         expect(completed).toBe(true);
@@ -82,16 +85,33 @@ describe("ChatGPT 账户共享凭据", () => {
     }
   });
 
+  it("模型设置重置失败仍发布已退出快照并撤销凭据", async () => {
+    const publish = vi.fn();
+    const auth = new ChatGPTAuthService(paths, new GlobalOperationGate(), publish);
+    services.push(auth);
+    const revoke = vi.spyOn(oauth_protocol, "revoke_chatgpt_session").mockResolvedValue();
+    expect(auth.snapshot().email).toBe(credential.email);
+    await expect(
+      auth.logout(() => {
+        throw new Error("settings write failed");
+      }),
+    ).rejects.toThrow("settings write failed");
+    expect(publish).toHaveBeenCalledWith("model.auth_changed", {
+      snapshot: expect.objectContaining({ connected: false, email: null }),
+    });
+    expect(revoke).toHaveBeenCalledOnce();
+  });
+
   it("本地退出写入失败保留连接并报告错误，不发送远端撤销", async () => {
     const auth = service();
     const revoke = vi.spyOn(oauth_protocol, "revoke_chatgpt_session").mockResolvedValue();
     vi.spyOn(default_native_fs, "write_file_atomic").mockImplementationOnce(() => {
       throw new Error("disk full");
     });
-    await expect(auth.logout()).rejects.toThrow("disk full");
+    await expect(auth.logout((snapshot) => snapshot)).rejects.toThrow("disk full");
     expect(auth.snapshot().connected).toBe(true);
     expect(revoke).not.toHaveBeenCalled();
-    await auth.logout();
+    await auth.logout((snapshot) => snapshot);
     expect(auth.snapshot().connected).toBe(false);
   });
 
@@ -110,7 +130,7 @@ describe("ChatGPT 账户共享凭据", () => {
     });
     await started.promise;
     try {
-      await auth.logout();
+      await auth.logout((snapshot) => snapshot);
     } finally {
       finish.resolve();
       await rejected;
@@ -125,7 +145,7 @@ describe("ChatGPT 账户共享凭据", () => {
       const host_id = store.read_account().host_id;
       if (scenario === "logout") {
         vi.spyOn(oauth_protocol, "revoke_chatgpt_session").mockResolvedValue();
-        await auth.logout();
+        await auth.logout((snapshot) => snapshot);
       } else {
         vi.spyOn(oauth_protocol, "refresh_chatgpt_credential").mockRejectedValue(
           create_provider_error("expired", 400, { auth_invalid: true }),
@@ -334,7 +354,10 @@ describe("ChatGPT 账户共享凭据", () => {
       const rejected = expect(resolving).rejects.toBeDefined();
       await started.promise;
       try {
-        expect(await auth.logout()).toMatchObject({ snapshot: { connected: false } });
+        expect(await auth.logout((snapshot) => snapshot)).toMatchObject({
+          connected: false,
+          email: null,
+        });
         const lease = gate.begin_runtime("model_test");
         gate.finish_runtime(lease);
         expect(store.read_account().credential).toBeNull();
@@ -443,6 +466,39 @@ describe("ChatGPT 账户共享凭据", () => {
     });
     await expect(auth.resolve("session-one")).rejects.toMatchObject({
       code: "model.auth_required",
+    });
+  });
+
+  it("关闭时拒绝新登录和刷新，但等待在途 token 轮换落盘", async () => {
+    const started = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<void>();
+    let refresh_signal: AbortSignal | undefined;
+    vi.spyOn(oauth_protocol, "refresh_chatgpt_credential").mockImplementation(
+      async (current, signal) => {
+        refresh_signal = signal;
+        started.resolve();
+        await finish.promise;
+        return {
+          ...current,
+          access: "rotated-on-dispose",
+          refresh: "rotated-refresh-on-dispose",
+          expires: Date.now() + 3_600_000,
+        };
+      },
+    );
+    const auth = service();
+    const pending = auth.resolve(auth.bind());
+    await started.promise;
+    const disposing = auth.dispose();
+    expect(refresh_signal?.aborted).toBe(false);
+    await expect(auth.resolve("session-one")).rejects.toMatchObject({ code: "runtime.cancelled" });
+    await expect(auth.login()).rejects.toMatchObject({ code: "runtime.cancelled" });
+    finish.resolve();
+    await Promise.all([pending, disposing]);
+    expect(refresh_signal?.aborted).toBe(true);
+    expect(store.read_account().credential).toMatchObject({
+      access: "rotated-on-dispose",
+      refresh: "rotated-refresh-on-dispose",
     });
   });
 });

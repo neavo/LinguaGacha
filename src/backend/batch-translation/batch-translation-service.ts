@@ -10,7 +10,8 @@ import type {
 } from "./core/batch-translation-runner";
 import type { RuntimeLease } from "../runtime-operation-gate";
 import type { AppSettingService } from "../app/app-setting-service";
-import type { Model } from "../../domain/model";
+import type { ModelConfig } from "../../domain/model";
+import type { ModelProviderCatalogReader } from "../llm/model-capability";
 import { is_item_status } from "../../domain/item";
 import { build_project_execution_settings } from "../../domain/project-settings";
 import type { CacheReadPort } from "../cache/cache-types";
@@ -31,6 +32,7 @@ export class BatchTranslationService {
     private readonly settings: Pick<AppSettingService, "read_setting">,
     private readonly project_settings: CacheReadPort["settings"], // 已提交的工程设置
     private readonly log: Pick<LogWriter, "scope">,
+    private readonly providers: ModelProviderCatalogReader,
   ) {}
   /** 收窄公开请求，返回受理结果与当前快照。 */
   public async start(request: JsonRecord): Promise<{
@@ -62,7 +64,7 @@ export class BatchTranslationService {
   public async run_under_agent(
     lease: RuntimeLease,
     signal: AbortSignal,
-    model: Model,
+    model: ModelConfig,
     request: AgentBatchTranslationRequest,
     chat_id: string,
   ): Promise<BatchTaskResult> {
@@ -97,7 +99,7 @@ export class BatchTranslationService {
   private async execute(
     handle: BatchTaskRunHandle,
     command: BatchTranslationRunCommand,
-    agent?: Readonly<{ model: Model; chat_id: string }>,
+    agent?: Readonly<{ model: ModelConfig; chat_id: string }>,
   ): Promise<BatchTaskRunHandle> {
     const run_log = this.log.scope({
       run_id: handle.run_id,
@@ -133,16 +135,18 @@ export class BatchTranslationService {
   }
 
   /** 运行 lease 内组合应用设置与项目语言并准备模型，本轮执行固定使用该快照。 */
-  private read_run_context(model?: Model): BatchTranslationRunContext {
+  private read_run_context(model?: ModelConfig): BatchTranslationRunContext {
     const settings = this.settings.read_setting();
-    const selected_model = model ?? resolve_model_for_usage(settings, "translation");
+    const selected_model = model
+      ? structuredClone(model)
+      : resolve_model_for_usage(settings, "agent_batch_translation", this.providers);
     if (selected_model === null) throw new AppError("model.not_found");
     return {
       config_snapshot: build_project_execution_settings(
         settings,
         this.project_settings.readBlock(),
       ),
-      model: selected_model.to_json(),
+      model: selected_model,
     };
   }
 

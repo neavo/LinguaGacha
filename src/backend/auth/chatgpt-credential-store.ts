@@ -26,7 +26,11 @@ export class ChatGPTCredentialStore {
       ) as AccountFile;
       if (typeof value.host_id !== "string" || !Object.hasOwn(value, "credential"))
         throw new Error("Invalid ChatGPT credential file");
-      return { host_id: value.host_id, credential: value.credential, login_id: value.login_id };
+      return {
+        host_id: value.host_id,
+        credential: value.credential,
+        login_id: value.login_id,
+      };
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT")
         return { host_id: "", credential: null, login_id: null };
@@ -49,13 +53,8 @@ export class ChatGPTCredentialStore {
       const account = this.read_account();
       if (account.host_id === "") account.host_id = `urn:uuid:${randomUUID()}`;
       const result = operation(account);
-      this.save(account);
+      default_native_fs.write_file_atomic(this.file_path, JSON.stringify(account, null, 2));
       return result;
     });
-  }
-
-  /** 整份记录原子替换，写入失败传播给持锁调用者。 */
-  private save(account: AccountFile): void {
-    default_native_fs.write_file_atomic(this.file_path, JSON.stringify(account, null, 2));
   }
 }

@@ -20,6 +20,5 @@ export const zh_cn_preset_editor = {
   },
   feedback: {
     exists: "文件已存在",
-    name_required: "预设名称不能为空",
   },
 } as const;

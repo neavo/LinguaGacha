@@ -33,13 +33,13 @@ type LoginAttempt = {
 /** 应用级账户拥有者；模型只引用当前连接，GUI 和 CLI 共用同一文件存储。 */
 export class ChatGPTAuthService {
   private readonly store: ChatGPTCredentialStore; // 唯一持久化入口与跨进程刷新锁。
-  private readonly lifetime = new AbortController(); // 服务关闭后拒绝新凭据请求。
+  private readonly lifetime = new AbortController(); // 服务完全收尾后中止后台撤销。
   private readonly resolving = new Set<Promise<unknown>>(); // 关闭时等待已经开始的 token 轮换落盘。
   private readonly instance_id = randomUUID(); // `revision` 的后端实例归属。
+  private disposed = false; // 关闭开始即拒绝新登录与刷新，但不中断在途轮换。
   private revision = 0; // 拒绝 HTTP 与 SSE 的迟到快照。
   private pending: LoginAttempt | null = null; // 后端持有协议资源，页面通过授权 ID 请求取消。
   private login_snapshot: ChatGPTLoginSnapshot | null = null; // 最近一次结果供 HTTP 与 SSE 共同恢复。
-  private logging_out = false; // 退出清理期间拒绝建立新的授权尝试。
 
   /** 装配单账户认证与存储，OAuth 失败保持显式错误语义。 */
   public constructor(
@@ -57,6 +57,7 @@ export class ChatGPTAuthService {
       instance_id: this.instance_id,
       revision: this.revision,
       connected: account.credential !== null,
+      email: account.credential?.email ?? null,
       login: this.login_snapshot === null ? null : structuredClone(this.login_snapshot),
     };
   }
@@ -74,11 +75,14 @@ export class ChatGPTAuthService {
   /** 每次真实请求解析 token；单个调用者取消不撤销共享刷新和轮换凭据保存。 */
   public async resolve(session_id: string, signal?: AbortSignal): Promise<ModelAuth> {
     signal?.throwIfAborted();
-    const operation = this.resolve_credential(session_id).finally(() => {
-      this.resolving.delete(operation);
-    });
-    this.resolving.add(operation);
+    if (this.disposed) throw new AppError("runtime.cancelled");
     try {
+      const credential = this.read_session(session_id);
+      if (credential.expires > Date.now() + REFRESH_AHEAD_MS) return { apiKey: credential.access };
+      const operation = this.refresh_session(session_id).finally(() =>
+        this.resolving.delete(operation),
+      );
+      this.resolving.add(operation);
       const result =
         signal === undefined ? await operation : await raceWithAbortSignal(operation, signal);
       // 解析可能跨过另一进程的账户替换，返回前复核本轮身份。
@@ -103,9 +107,7 @@ export class ChatGPTAuthService {
   }
 
   /** 网络刷新只占用所属会话的锁，退出与新登录始终可以提交本地状态。 */
-  private async resolve_credential(session_id: string): Promise<ChatGPTCredential> {
-    const credential = this.read_session(session_id);
-    if (credential.expires > Date.now() + REFRESH_AHEAD_MS) return credential;
+  private async refresh_session(session_id: string): Promise<ChatGPTCredential> {
     return this.store.with_refresh_lock(session_id, async () => {
       const current = this.read_session(session_id);
       if (current.expires > Date.now() + REFRESH_AHEAD_MS) return current;
@@ -137,9 +139,10 @@ export class ChatGPTAuthService {
 
   /** 重复点击共用地址 Promise，启动、回调与落盘由同一完成链收尾。 */
   public async login(): Promise<ChatGPTLoginResponse> {
+    if (this.disposed) throw new AppError("runtime.cancelled");
     if (this.pending?.controller.signal.aborted) await this.pending.completion;
-    this.lifetime.signal.throwIfAborted();
-    if (this.logging_out || !this.gate.can_change_auth) throw new AppError("runtime.busy");
+    if (this.disposed) throw new AppError("runtime.cancelled");
+    if (!this.gate.can_change_auth) throw new AppError("runtime.busy");
     let attempt = this.pending;
     if (attempt === null) {
       attempt = {
@@ -238,27 +241,21 @@ export class ChatGPTAuthService {
     return { snapshot: this.snapshot() };
   }
 
-  /** 本地提交即完成退出，远端清理不占用账户写锁或运行互斥。 */
-  public async logout(): Promise<{ snapshot: ChatGPTAuthSnapshot }> {
-    // 首个 await 前中止旧授权，短事务清除磁盘归属，使其迟到回调失效。
-    const result = await this.gate.run_model_auth_write(async () => {
-      this.logging_out = true;
-      try {
-        this.pending?.controller.abort();
-        const previous = await this.store.update((account) => {
-          const credential = account.credential;
-          account.credential = null;
-          account.login_id = null;
-          return credential;
-        });
-        this.emit();
-        return { previous, snapshot: this.snapshot() };
-      } finally {
-        this.logging_out = false;
-      }
+  /** 认证写锁覆盖凭据清除与关联设置重置；远端撤销在后台完成。 */
+  public logout<T>(after_clear: (snapshot: ChatGPTAuthSnapshot) => T): Promise<T> {
+    return this.gate.run_model_auth_write(async () => {
+      this.pending?.controller.abort();
+      const previous = await this.store.update((account) => {
+        const credential = account.credential;
+        account.credential = null;
+        account.login_id = null;
+        return credential;
+      });
+      // 设置重置可能失败，已清除的凭据仍需撤销，并向页面发布断连状态。
+      if (previous !== null) this.revoke_in_background(previous);
+      const snapshot = this.emit();
+      return after_clear(snapshot);
     });
-    if (result.previous !== null) this.revoke_in_background(result.previous);
-    return { snapshot: result.snapshot };
   }
 
   /** 凭据已离开本地账户，撤销失败不影响退出；服务关闭时中止，无需等待。 */
@@ -272,18 +269,18 @@ export class ChatGPTAuthService {
   }
 
   /** 登录结果或连接失效推进修订，错误只附带可公开字段。 */
-  private emit(): void {
+  private emit(): ChatGPTAuthSnapshot {
     this.revision += 1;
-    this.publish(MODEL_AUTH_CHANGED_EVENT_TOPIC, {
-      snapshot: this.snapshot(),
-    });
+    const snapshot = this.snapshot();
+    this.publish(MODEL_AUTH_CHANGED_EVENT_TOPIC, { snapshot });
+    return snapshot;
   }
 
-  /** 等待登录与刷新收尾，防止关闭时丢失已轮换凭据。 */
+  /** 拒绝新登录和刷新，等待在途 token 轮换落盘后再中止后台撤销。 */
   public async dispose(): Promise<void> {
+    this.disposed = true;
     this.pending?.controller.abort();
     await this.pending?.completion;
-    // 已开始的轮换先保存，再释放服务；网络交换自身有界。
     await Promise.allSettled(this.resolving);
     this.lifetime.abort();
   }

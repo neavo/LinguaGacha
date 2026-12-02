@@ -1,3 +1,6 @@
+import { ModelProviderCatalog } from "../model/model-provider-catalog";
+import type { ProxyResolver } from "../../native/proxy-route";
+import { AcpService } from "../acp/acp-service";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { default_native_fs } from "../../native/native-fs";
@@ -67,6 +70,7 @@ import {
 const BATCH_TASK_SNAPSHOT_EVENT_TOPIC = "batch_task.snapshot_changed";
 
 export interface BackendServicesOptions {
+  proxyResolver: ProxyResolver;
   backendParsersDirectory?: string; // 入口注入的 Backend 解析器目录
   fontsDirectory: string;
 
@@ -90,9 +94,11 @@ export interface BackendRuntimeServices {
   getSnapshot: () => { runtime: RuntimeActivitySnapshot }; // API 不接触 gate lease
 }
 
+export type TemporaryProjectAction = "discard" | "save";
+
 type ProjectAgentLifecycle = {
   cancel_uploads(): void;
-  dispose(options?: { remove_workspace?: boolean }): Promise<void>;
+  dispose(temporary?: TemporaryProjectAction): Promise<void>;
 };
 export type OpenProject<Agent extends ProjectAgentLifecycle = ProjectAgentLifecycle> = {
   id: string;
@@ -129,7 +135,8 @@ export class BackendServices<Agent extends ProjectAgentLifecycle = ProjectAgentL
   private readonly publish_event: BackendServicesOptions["publishEvent"]; // 目录应用完成后才通知消费方。
   private readonly game_prepare_worker: GamePrepareWorker;
   private readonly compute_worker_client: ComputeWorkerClient;
-  private readonly request_pool = new BatchRequestPool();
+  private readonly request_pool: BatchRequestPool;
+  public readonly modelProviders: ModelProviderCatalog;
   private readonly game_directory_operations: GameDirectoryOperations;
   private readonly work_unit_worker_pool: TranslationWorkerPool;
   private readonly planning_worker_pool: PlanningWorkerPool;
@@ -147,6 +154,7 @@ export class BackendServices<Agent extends ProjectAgentLifecycle = ProjectAgentL
   public readonly lifecycle: ProjectLifecycleService;
   public readonly translationTransfer: ProjectTranslationTransferService;
   public readonly gameFont: GameFontService;
+  public readonly acp: AcpService;
   public readonly model: ModelService;
   public readonly logManager: LogManager;
   public openAgent?: (project: OpenProject<Agent>) => Promise<Agent>;
@@ -161,11 +169,25 @@ export class BackendServices<Agent extends ProjectAgentLifecycle = ProjectAgentL
     const { paths, metadata, database, appSettingService, workerExecution } = options;
     this.logManager = options.logManager;
     this.game_directory_operations = new GameDirectoryOperations(undefined, this.logManager);
+    this.modelProviders = new ModelProviderCatalog(
+      paths.get_builtin_path("providers"),
+      this.logManager,
+    );
+    this.request_pool = new BatchRequestPool(this.modelProviders);
     this.modelCatalog = new PiModelCatalog(paths, this.logManager);
     this.modelAuth = new ChatGPTAuthService(paths, this.globalGate, options.publishEvent);
+    this.acp = new AcpService(
+      () => paths.get_acp_dir(),
+      () => metadata.read_version_or_default(),
+      options.proxyResolver,
+      (error) => this.logManager.warning("Antigravity ACP 运行异常。", { error }),
+      options.publishEvent,
+    );
     this.llm_client = new LLMClient({
+      acp: this.acp,
       userAgent: metadata.build_linguagacha_user_agent(),
       catalog: this.modelCatalog,
+      providers: this.modelProviders,
       auth: this.modelAuth,
     });
     this.game_prepare_worker = new GamePrepareWorker(
@@ -199,14 +221,16 @@ export class BackendServices<Agent extends ProjectAgentLifecycle = ProjectAgentL
       this.game_prepare_worker.run,
     );
     this.model = new ModelService(
-      paths,
       appSettingService,
       this.llm_client,
       this.globalGate,
       this.modelCatalog,
+      this.modelProviders,
       this.logManager,
       this.modelAuth,
+      this.acp,
     );
+    this.model.initialize_settings();
     this.app = {
       paths,
       metadata,
@@ -257,7 +281,7 @@ export class BackendServices<Agent extends ProjectAgentLifecycle = ProjectAgentL
     try {
       const revisions = project.cache.readSectionRevisions();
       if (!is_same_section_revisions(revisions, project.temporary_baseline)) return;
-      await this.dispose_project(project, { discard_temporary: true });
+      await this.dispose_project(project, "discard");
     } catch (error) {
       this.logManager.warning("未命名工程自动回收失败。", {
         source: "temporary_project_cleanup",
@@ -367,7 +391,7 @@ export class BackendServices<Agent extends ProjectAgentLifecycle = ProjectAgentL
     return this.globalGate.run_lifecycle(async () => {
       const project = this.projects.require(id);
       if (project.gate.busy) throw new AppError("runtime.busy");
-      await this.dispose_project(project, { discard_temporary: true });
+      await this.dispose_project(project, "discard");
       return this.list_projects();
     });
   }
@@ -455,7 +479,7 @@ export class BackendServices<Agent extends ProjectAgentLifecycle = ProjectAgentL
       this.options.database.check_rename_project_target(project.path, target_path);
 
       try {
-        await this.dispose_project(project);
+        await this.dispose_project(project, "save");
         await this.options.database.move_project_file(project.path, target_path);
       } catch (error) {
         return this.restore_project_after_move_failure(project, error);
@@ -633,6 +657,7 @@ export class BackendServices<Agent extends ProjectAgentLifecycle = ProjectAgentL
       settings,
       cache.settings,
       project_log,
+      this.modelProviders,
     );
     const project: OpenProject<Agent> = {
       id,
@@ -693,6 +718,7 @@ export class BackendServices<Agent extends ProjectAgentLifecycle = ProjectAgentL
         this.llm_client,
         this.modelAuth,
         project_log,
+        this.modelProviders,
       ),
       batchTranslation,
       unsubscribe: () => {
@@ -747,12 +773,12 @@ export class BackendServices<Agent extends ProjectAgentLifecycle = ProjectAgentL
   /** 先封住写入，再收尾任务并释放连接和路由身份。 */
   private async dispose_project(
     project: OpenProject<Agent>,
-    options: { discard_temporary?: boolean } = {},
+    temporary?: TemporaryProjectAction,
   ): Promise<void> {
-    const discard = options.discard_temporary && project.temporary_baseline !== undefined;
+    const action = project.temporary_baseline === undefined ? undefined : temporary;
     await project.gate.stop_project_writes();
     const results = await Promise.allSettled([
-      project.agent?.dispose(discard ? { remove_workspace: true } : undefined),
+      project.agent?.dispose(action),
       project.batchTasks.dispose(),
     ]);
     project.unsubscribe();
@@ -762,7 +788,7 @@ export class BackendServices<Agent extends ProjectAgentLifecycle = ProjectAgentL
       this.projects.remove(project);
       this.publish_runtime();
     }
-    if (discard) {
+    if (action === "discard") {
       try {
         await this.options.database.remove_project_file(project.path);
       } catch (error) {
@@ -779,11 +805,9 @@ export class BackendServices<Agent extends ProjectAgentLifecycle = ProjectAgentL
     if (errors.length > 0) throw new AggregateError(errors, "Project cleanup failed.");
   }
 
-  public async close_projects(): Promise<void> {
+  private async close_projects(): Promise<void> {
     const results = await Promise.allSettled(
-      [...this.projects.values()].map((project) =>
-        this.dispose_project(project, { discard_temporary: true }),
-      ),
+      [...this.projects.values()].map((project) => this.dispose_project(project, "discard")),
     );
     const errors = results.flatMap((result) =>
       result.status === "rejected" ? [result.reason] : [],
@@ -801,40 +825,31 @@ export class BackendServices<Agent extends ProjectAgentLifecycle = ProjectAgentL
     );
   }
 
-  /** Gateway 排空请求前，取消并等待工程写入与游戏目录操作收尾。 */
-  public async stop_file_operations(): Promise<void> {
-    await Promise.all([
-      this.globalGate.stop(),
-      this.game_directory_operations.stop(),
-      ...[...this.projects.values()].map((project) => project.gate.stop_project_writes()),
-    ]);
-  }
-
   /**
    * 组合根释放运行态资源。Bootstrap 关闭数据库和日志。
    */
-  public async dispose(): Promise<void> {
+  public async dispose(requests_drained?: Promise<void>): Promise<void> {
     const errors: unknown[] = [];
-    const file_operations = this.stop_file_operations();
+
     this.modelCatalog.dispose();
-    try {
-      await this.catalog_check;
-    } catch (error) {
-      errors.push(error);
+    // Gateway 排空和模型测试取消必须同时开始，工程则保持可用直到在途请求结束。
+    for (const result of await Promise.allSettled([
+      requests_drained,
+      this.globalGate.stop(),
+      this.game_directory_operations.stop(),
+      ...[...this.projects.values()].map((project) => project.gate.stop_project_writes()),
+      this.model.dispose(),
+      this.catalog_check,
+    ])) {
+      if (result.status === "rejected") errors.push(result.reason);
     }
     try {
       await this.close_projects();
     } catch (error) {
       errors.push(error);
     }
-    try {
-      await file_operations; // 目录恢复和业务收尾完成后才能释放准备线程。
-    } catch (error) {
-      errors.push(error);
-    }
     this.request_pool.dispose();
     const worker_results = await Promise.allSettled([
-      this.model.dispose(),
       this.work_unit_worker_pool.dispose(),
       this.planning_worker_pool.dispose(),
       this.compute_worker_client.dispose(),
@@ -845,10 +860,8 @@ export class BackendServices<Agent extends ProjectAgentLifecycle = ProjectAgentL
         errors.push(result.reason);
       }
     }
-    try {
-      await this.modelAuth.dispose();
-    } catch (error) {
-      errors.push(error);
+    for (const result of await Promise.allSettled([this.acp.dispose(), this.modelAuth.dispose()])) {
+      if (result.status === "rejected") errors.push(result.reason);
     }
     if (errors.length > 0) {
       throw new AggregateError(errors, "Failed to close BackendServices resources.");

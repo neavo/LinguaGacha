@@ -1,75 +1,39 @@
-import path from "node:path";
+import { is_json_record, type JsonRecord } from "../../domain/json";
+import {
+  normalize_model_config,
+  type ModelConfig,
+  normalize_model_selection,
+  type ModelSelectionTarget,
+} from "../../domain/model";
+import type { ModelProviderCatalogReader } from "../llm/model-capability";
 
-import { is_json_record, type JsonRecord, type JsonValue } from "../../domain/json";
-import { Model, normalize_model_selection, type ModelUsage } from "../../domain/model";
-import { AppError } from "../../shared/error";
-import { JsonTool } from "../../shared/utils/json-tool";
-import { NativeFs, default_native_fs } from "../../native/native-fs";
-
-interface ModelPresetPathReader {
-  get_model_preset_dir: () => string; // 只依赖预设目录能力，不把读取规则绑定到完整 AppPathService
-}
-
-/**
- * 读取配置中的模型列表，集中保护旧配置或坏配置里混入的非对象项
- */
-export function read_config_model_records(config: JsonRecord): JsonRecord[] {
+/** 只读访问设置中的模型记录，过滤非对象项。 */
+export function read_config_model_records(config: JsonRecord): readonly Readonly<JsonRecord>[] {
   const raw_models = config["models"];
   if (!Array.isArray(raw_models)) {
     return [];
   }
-  return raw_models.filter(is_json_record).map((item) => ({ ...item }));
+  return raw_models.filter(is_json_record);
 }
 
 /**
- * 按执行用途解析模型；失效选择统一回退当前排序后的首项
+ * 按模型用途解析配置；可跟随用途未指定或失效时跟随主控模型，主控失效时回退首项。
  */
-export function resolve_model_for_usage(config: JsonRecord, usage: ModelUsage): Model | null {
+export function resolve_model_for_usage(
+  config: JsonRecord,
+  usage: ModelSelectionTarget,
+  providers: ModelProviderCatalogReader,
+): ModelConfig | null {
   const models = read_config_model_records(config);
-  const selected_model_id = normalize_model_selection(config["model_selection"])[usage];
-  const selected_model = models.find(
-    (model) => selected_model_id !== "" && String(model["id"] ?? "") === selected_model_id,
-  );
+  const selection = normalize_model_selection(config["model_selection"]);
+  const find_model = (id: string | null) =>
+    id !== null && id !== "" ? models.find((model) => String(model["id"] ?? "") === id) : undefined;
+  const selected_model =
+    usage === "agent"
+      ? find_model(selection.agent)
+      : (find_model(selection[usage]) ?? find_model(selection.agent));
   const model = selected_model ?? models[0];
-  return model === undefined ? null : Model.from_json(model, "");
-}
-
-/** 读取随包发行的只读模型资源，保留文件路径和 IO 或解析失败原因。 */
-export function read_model_resource(file_path: string, native_fs: NativeFs): JsonValue {
-  try {
-    return JsonTool.parseStrict<JsonValue>(native_fs.read_file(file_path));
-  } catch (error) {
-    throw new AppError(error instanceof SyntaxError ? "file.parse_failed" : "file.io_failed", {
-      cause: error,
-      diagnostic_context: { path: file_path },
-    });
-  }
-}
-
-/**
- * 内置目录同时决定初始化与重置权限；损坏资源必须报错，避免被当作预设下架。
- */
-export function read_config_model_preset_records(
-  paths: ModelPresetPathReader,
-  native_fs: NativeFs = default_native_fs,
-): (JsonRecord & { id: string })[] {
-  const preset_path = path.join(paths.get_model_preset_dir(), "preset_model_builtin.json");
-  const data = read_model_resource(preset_path, native_fs);
-  if (!Array.isArray(data)) {
-    throw new AppError("file.invalid_structure", { diagnostic_context: { path: preset_path } });
-  }
-  const ids = new Set<string>();
-  return data.map((item) => {
-    if (
-      !is_json_record(item) ||
-      typeof item["id"] !== "string" ||
-      item["id"] === "" ||
-      item["id"].trim() !== item["id"] ||
-      ids.has(item["id"])
-    ) {
-      throw new AppError("file.invalid_structure", { diagnostic_context: { path: preset_path } });
-    }
-    ids.add(item["id"]);
-    return { ...item, id: item["id"] };
-  });
+  return model === undefined
+    ? null
+    : normalize_model_config(model, "", providers.resolve(model["provider"]));
 }

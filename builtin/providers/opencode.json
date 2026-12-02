@@ -1,0 +1,27 @@
+{
+  "provider_id": "opencode",
+  "provider_id_pi": "opencode",
+  "name": "OpenCode Zen",
+  "name_zh": "",
+  "order": 1200,
+  "preset": false,
+  "add_on_init": false,
+  "protocol": "openai-completions",
+  "urls": {
+    "openai-responses": "https://opencode.ai/inference/openai/v1",
+    "openai-completions": "https://opencode.ai/inference/openai/v1",
+    "anthropic-messages": "https://opencode.ai/inference/anthropic",
+    "google-generative-ai": "https://opencode.ai/inference/google/v1beta"
+  },
+  "api_key": "no_key_required",
+  "model_id": "deepseek-v4.1-flash",
+  "thinking": {
+    "level": "HIGH"
+  },
+  "threshold": {
+    "input_token_limit": 768,
+    "output_token_limit": 0,
+    "concurrency_limit": 0,
+    "rpm_limit": 0
+  }
+}

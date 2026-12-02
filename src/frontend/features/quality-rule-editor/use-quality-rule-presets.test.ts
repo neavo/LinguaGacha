@@ -134,7 +134,8 @@ it("非法名称即使匹配已有预设，也停留在输入框", async () => {
   mocks.api.mockClear();
   await act(async () => current.submit_preset_input());
 
-  expect(mocks.toast).toHaveBeenCalledExactlyOnceWith("warning", "app.feedback.invalid_file_name");
+  expect(current.preset_input_state.input.error_message).toBe("app.feedback.invalid_file_name");
+  expect(mocks.toast).not.toHaveBeenCalled();
   expect(current.preset_input_state).toMatchObject({ open: true, value: "CON" });
   expect(current.confirm_state.open).toBe(false);
   expect(mocks.api).not.toHaveBeenCalled();

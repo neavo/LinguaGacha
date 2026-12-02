@@ -1,3 +1,4 @@
+import type { AcpService } from "../acp/acp-service";
 import { create_agent_batch_llm_request_tool } from "./tools/batch-llm-request";
 import { create_search_port } from "./search/request";
 import {
@@ -20,7 +21,8 @@ import type { AgentImageService } from "./agent-image-service";
 import type { AgentFileAttachment } from "../../shared/agent";
 import { prepare_agent_message, type PreparedAgentMessage } from "./agent-message-input";
 import { BatchTaskCompletionError } from "../batch-task/batch-task-runtime";
-import type { Model } from "../../domain/model";
+import type { ModelConfig } from "../../domain/model";
+import type { ModelProviderCatalogReader } from "../llm/model-capability";
 import { create_agent_batch_item_translation_tool } from "./tools/batch-item-translation";
 import { type AssistantMessageEvent } from "@earendil-works/pi-ai";
 import { createModels } from "@earendil-works/pi-ai/models";
@@ -52,6 +54,7 @@ import type { AppPathService } from "../app/app-path-service";
 import type { AppSettingService } from "../app/app-setting-service";
 import type { LogWriter } from "../log/log-manager";
 import type { AgentWorkspaceDirectories } from "./workspace/directories";
+import type { TemporaryProjectAction } from "../bootstrap/backend-services";
 import type { ProjectOperationGate } from "../runtime-operation-gate";
 import { AgentDecisionCoordinator } from "./agent-decision";
 import { register_agent_model, resolve_agent_batch_model } from "./agent-model";
@@ -98,11 +101,13 @@ type AgentServiceOptions = {
   protectedChatIds: Set<string>;
   resources: LoadedAgentResources;
   auth?: ChatGPTAuthService;
+  acp?: AcpService;
   skills: Pick<
     AgentSkillsService,
     "get_current" | "get_reference_skills" | "subscribe" | "refresh"
   >;
   catalog: PiModelCatalogReader;
+  providers: ModelProviderCatalogReader;
   batchRequests: Pick<BatchRequestService, "run">;
   batchTranslation: Pick<
     import("../batch-translation/batch-translation-service").BatchTranslationService,
@@ -193,7 +198,7 @@ export class AgentService {
     return this.record.id;
   }
   private chat: AgentChat | null = null;
-  private model_config: Model | null = null; // 当前主模型配置供批量翻译跟随解析
+  private model_config: ModelConfig | null = null; // 当前主模型配置供批量翻译跟随解析
   private run: AgentRun | null = null;
   private readonly input_commands = new Map<
     string,
@@ -500,6 +505,7 @@ export class AgentService {
 
   /** 只有 SDK 历史已清空，才释放旧材料目录并创建空对话。 */
   private async open_reset_chat(old: AgentChatRecord | null): Promise<void> {
+    if (old) await this.options.acp?.streams.close_session(old.id);
     this.record = null;
     this.runtime_gate.update_agent_round_started_at(undefined);
     if (old !== null) {
@@ -862,8 +868,8 @@ export class AgentService {
     this.cancel_execution(chat, execution, "user");
     return this.ack();
   }
-  /** 停止接收命令并释放数据库入口；丢弃未命名工程时同时删除工作区。 */
-  public async dispose(options: { remove_workspace?: boolean } = {}): Promise<void> {
+  /** 关闭会话后按未命名工程的去向处理工作区。 */
+  public async dispose(temporary?: TemporaryProjectAction): Promise<void> {
     if (this.disposed) return;
     this.disposed = true;
     this.unsubscribe_skills();
@@ -876,10 +882,15 @@ export class AgentService {
       const chat_id = this.record?.id;
       if (chat_id !== undefined) this.options.protectedChatIds.delete(chat_id);
       try {
-        await this.store.close();
+        try {
+          if (chat_id !== undefined) await this.options.acp?.streams.close_session(chat_id);
+        } finally {
+          await this.store.close();
+        }
       } finally {
-        if (options.remove_workspace === true && chat_id !== undefined) {
-          await this.options.directories.remove(chat_id);
+        if (chat_id !== undefined) {
+          if (temporary === "save") this.options.directories.release(chat_id);
+          if (temporary === "discard") await this.options.directories.remove(chat_id);
         }
       }
     }
@@ -1142,7 +1153,15 @@ export class AgentService {
       this.settings.read_setting(),
       { user_agent: this.user_agent },
       this.catalog,
+      this.options.providers,
       this.auth,
+      this.options.acp
+        ? {
+            service: this.options.acp,
+            chat_id: this.chat_id,
+            read_history_boundary: chat.read_history_boundary,
+          }
+        : undefined,
     );
     if (chat.state.seeded) {
       const available = await chat.models.getAvailable(resolved.model.provider);
@@ -1203,13 +1222,15 @@ export class AgentService {
           input.model_usage,
           this.catalog.read(),
           input.thinking_downgrade === true,
+          this.options.providers,
+          this.options.acp,
         );
         try {
           const result = await this.batch_requests.run(
             execution.lease,
             signal,
             this.workspace.root_path,
-            { model: model.to_json(), config_snapshot },
+            { model, config_snapshot },
             input.request_file,
             chat_id,
           );
@@ -1239,6 +1260,8 @@ export class AgentService {
           "batch_translation",
           this.catalog.read(),
           thinking_downgrade,
+          this.options.providers,
+          this.options.acp,
         );
         try {
           const result = await this.batch_translation.run_under_agent(

@@ -28,7 +28,6 @@ describe("AgentFunctionModelsDialog", () => {
       snapshot: {
         model_selection: {
           agent: "a",
-          translation: "a",
           agent_batch_translation: null,
           agent_media: null,
         },
@@ -36,7 +35,7 @@ describe("AgentFunctionModelsDialog", () => {
           {
             id: "a",
             name: "模型 A",
-            type: "PRESET",
+            group: "preset",
             agent_limits: { context_window: 128_000, max_output_tokens: 32_000 },
             thinking_level: "OFF",
             available_thinking_levels: ["OFF", "HIGH"],

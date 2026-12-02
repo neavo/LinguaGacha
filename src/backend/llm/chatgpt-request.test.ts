@@ -7,7 +7,7 @@ describe("ChatGPT 请求边界", () => {
       {
         store: false,
         stream: true,
-        input: [{ role: "system", content: "guide" }],
+        input: [{ role: "developer", content: "guide" }],
         max_output_tokens: 100,
         temperature: 1,
         tools: [{ type: "function", name: "translate", parameters: {} }],
