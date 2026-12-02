@@ -26,6 +26,7 @@
 .app-editor__error {
   display: flex;
   align-items: center;
+  justify-content: center;
   gap: 6px;
   padding: 4px 10px;
   color: var(--destructive);
@@ -37,7 +38,7 @@
   flex: none;
 }
 .app-editor__error > span {
-  flex: 1;
+  text-align: center;
   overflow-wrap: anywhere;
   max-height: 2.8em;
   line-height: 1.4;
