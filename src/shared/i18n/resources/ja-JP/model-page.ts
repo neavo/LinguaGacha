@@ -30,14 +30,6 @@ export const ja_jp_model_page = {
     fetch: "取得",
     test: "テスト",
   },
-  providers: {
-    custom: "カスタムプロバイダー",
-    zhipu: "Zhipu",
-    moonshot: "Moonshot",
-    aliyun: "Aliyun",
-    volcengine: "Volcengine",
-    stepfun: "StepFun",
-  },
   dialog: {
     selector: {
       search_placeholder: "絞り込み …",

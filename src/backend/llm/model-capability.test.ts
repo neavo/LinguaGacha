@@ -1,3 +1,4 @@
+import { providers } from "../../test/model-provider-fixture";
 import { describe, expect, it } from "vitest";
 
 import { Model, type ModelProtocol } from "../../domain/model";
@@ -36,7 +37,11 @@ describe("统一模型能力", () => {
       api_url: "https://aiplatform.googleapis.com/v1",
     };
     expect(
-      resolve_model_capability(model, create_pi_model_index([developer, vertex, misleading])),
+      resolve_model_capability(
+        model,
+        create_pi_model_index([developer, vertex, misleading]),
+        providers,
+      ),
     ).toMatchObject({
       reasoning: true,
       context_window: vertex.contextWindow,
@@ -51,22 +56,31 @@ describe("统一模型能力", () => {
           model_id: "fixture-model",
         },
         create_pi_model_index([vertex, developer]),
+        providers,
       ),
     ).toMatchObject({ reasoning: false });
-    expect(resolve_model_capability(model, create_pi_model_index([developer]))).toMatchObject({
+    expect(
+      resolve_model_capability(model, create_pi_model_index([developer]), providers),
+    ).toMatchObject({
       reasoning: false,
       context_window: developer.contextWindow,
     });
   });
-  it("容量聚合后应用产品输出上限，跨供应商容量不赋予思考能力", () => {
+  it("容量跨全量命中取最大，跨供应商单条命中继承思考能力但不借用 compat", () => {
     const catalog = create_pi_model_index([
       {
         ...create_catalog_model("small-model"),
         contextWindow: 128_000,
         maxTokens: 8_000,
+        compat: { thinkingFormat: "deepseek" },
       },
       { ...create_catalog_model("catalog-model"), contextWindow: 128_000, maxTokens: 16_000 },
-      { ...create_catalog_model("catalog-model"), contextWindow: 600_000, maxTokens: 8_000 },
+      {
+        ...create_catalog_model("vendor/catalog-model"),
+        provider: "openrouter",
+        contextWindow: 600_000,
+        maxTokens: 8_000,
+      },
       { ...create_catalog_model("small-window"), contextWindow: 128_000, maxTokens: 96_000 },
       { ...create_catalog_model("large-window"), contextWindow: 1_000_000, maxTokens: 256_000 },
     ]);
@@ -74,6 +88,7 @@ describe("统一模型能力", () => {
       resolve_model_capability(
         create_model("openai-responses", "vendor/catalog-model:fast"),
         catalog,
+        providers,
       ),
     ).toMatchObject({
       context_window: 600_000,
@@ -81,27 +96,33 @@ describe("统一模型能力", () => {
       agent_limits: { context_window: 600_000, max_output_tokens: 16_000 },
     });
     expect(
-      resolve_model_capability(create_model("openai-responses", "small-model"), catalog),
+      resolve_model_capability(create_model("openai-responses", "small-model"), catalog, providers),
     ).toMatchObject({
       context_window: 128_000,
       max_tokens: 8_000,
       agent_limits: { context_window: 128_000, max_output_tokens: 8_000 },
     });
-    expect(
-      resolve_model_capability(create_model("anthropic-messages", "small-model"), catalog),
-    ).toMatchObject({
+    const cross_provider = resolve_model_capability(
+      create_model("openai-completions", "small-model"),
+      catalog,
+      providers,
+    );
+    expect(cross_provider).toMatchObject({
       context_window: 128_000,
       max_tokens: 8_000,
-      reasoning: false,
-      available_thinking_levels: ["DEFAULT"],
+      reasoning: true,
+      available_thinking_levels: ["DEFAULT", "OFF", "LOW", "MEDIUM", "HIGH"],
     });
+    expect(cross_provider.compat).toBeUndefined();
     const small = resolve_model_capability(
       create_model("openai-responses", "small-window"),
       catalog,
+      providers,
     );
     const large = resolve_model_capability(
       create_model("openai-responses", "large-window"),
       catalog,
+      providers,
     );
     expect(large.agent_limits.max_output_tokens).toBeGreaterThan(
       small.agent_limits.max_output_tokens,
@@ -118,7 +139,7 @@ describe("统一模型能力", () => {
       max_output_tokens: requested_max_output_tokens,
     });
 
-    expect(resolve_model_capability(model, create_pi_model_index([]))).toMatchObject({
+    expect(resolve_model_capability(model, create_pi_model_index([]), providers)).toMatchObject({
       agent_config: { context_window },
       agent_limits: {
         context_window,
@@ -142,6 +163,52 @@ describe("统一模型能力", () => {
     },
   );
 
+  it("按供应商、协议和型号叠加本地规则，不依赖接口地址", () => {
+    const rule = providers.resolve("custom");
+    const reader = {
+      resolve: () => rule,
+      overrides: [
+        {
+          match: { provider: "CUSTOM" },
+          reasoning: true,
+          context_window: 120_000,
+          thinking_level_map: { low: "low", high: "high" },
+          request: { responses_audio_format: "audio_url" },
+        },
+        {
+          match: { protocol: "openai-responses", model: "Alias.*-flash" },
+          context_window: 160_000,
+          max_tokens: 12_000,
+          thinking_level_map: { low: null },
+          request: { supports_reasoning_summary: false },
+        },
+        { match: { model: "alias.*" }, compat: { thinkingFormat: "deepseek" } },
+        { match: { model: "aliasX*" }, reasoning: false },
+      ],
+    } as const;
+    const model = {
+      ...create_model("openai-responses", "Alias.V1-FLASH"),
+      api_url: "https://proxy.test/v1/responses/",
+    };
+    const index = create_pi_model_index([]);
+    const result = resolve_model_capability(model, index, reader);
+    expect(result).toMatchObject({
+      context_window: 160_000,
+      max_tokens: 12_000,
+      agent_limits: { context_window: 160_000, max_output_tokens: 12_000 },
+      available_thinking_levels: ["DEFAULT", "OFF", "MEDIUM", "HIGH"],
+      thinking_level_map: { low: null, high: "high" },
+      request: { responses_audio_format: "audio_url", supports_reasoning_summary: false },
+    });
+    expect(result.compat).toBeUndefined();
+    expect(
+      resolve_model_capability({ ...model, protocol: "openai-completions" }, index, reader).compat,
+    ).toEqual({ thinkingFormat: "deepseek" });
+    expect(
+      resolve_model_capability({ ...model, api_url: "https://other.test/v2" }, index, reader)
+        .context_window,
+    ).toBe(160_000);
+  });
   it("模型配置归一化时把失效等级调整为更低或最低可用等级", () => {
     expect(adjust_model_thinking_level("MEDIUM", ["DEFAULT", "LOW", "MEDIUM", "HIGH"])).toBe(
       "MEDIUM",
@@ -152,38 +219,134 @@ describe("统一模型能力", () => {
     expect(adjust_model_thinking_level("LOW", ["HIGH", "MAX"])).toBe("HIGH");
   });
 
-  it("思考挡位只取当前目录供应商的完整型号，兼容字段仅用于对应协议", () => {
-    const entry: PiCatalogModel = {
+  it("本供应商精确项优先，跨供应商按原厂优先与同级思考规则消歧，compat 仅取本供应商同协议项", () => {
+    const first_party: PiCatalogModel = {
       ...create_catalog_model("Fixture"),
+      provider: "openai",
       api: "openai-completions",
+      contextWindow: 272_000,
+      maxTokens: 64_000,
       thinkingLevelMap: { low: null, max: "max" },
       compat: { thinkingFormat: "deepseek" },
     };
-    const catalog = create_pi_model_index([entry]);
-    const model = { ...create_model("openai-completions", entry.id), provider: "openai" as const };
-    const levels = ["DEFAULT", "OFF", "MEDIUM", "HIGH", "MAX"];
-    expect(resolve_model_capability(model, catalog)).toMatchObject({
-      available_thinking_levels: levels,
-      compat: entry.compat,
+    const third_party: PiCatalogModel = {
+      ...create_catalog_model("vendor/Fixture"),
+      provider: "openrouter",
+      api: "openai-completions",
+      contextWindow: 1_050_000,
+      maxTokens: 128_000,
+      thinkingLevelMap: {
+        off: null,
+        low: "low",
+        medium: "medium",
+        high: "high",
+        xhigh: "xhigh",
+        max: "max",
+      },
+      compat: { thinkingFormat: "openrouter" },
+    };
+    const catalog = create_pi_model_index([third_party, first_party]);
+    const own_levels = ["DEFAULT", "OFF", "MEDIUM", "HIGH", "MAX"];
+
+    // 本供应商精确命中：思考与 compat 用本供应商，容量仍跨全量取最大。
+    expect(
+      resolve_model_capability(
+        { ...create_model("openai-completions", "Fixture"), provider: "openai" as const },
+        catalog,
+        providers,
+      ),
+    ).toMatchObject({
+      available_thinking_levels: own_levels,
+      compat: first_party.compat,
+      context_window: 1_050_000,
+      max_tokens: 128_000,
     });
-    const responses = resolve_model_capability({ ...model, protocol: "openai-responses" }, catalog);
-    expect(responses.available_thinking_levels).toEqual(levels);
+    // 本供应商不同协议：保留思考能力，不复用不同协议的 compat。
+    const responses = resolve_model_capability(
+      { ...create_model("openai-responses", "Fixture"), provider: "openai" as const },
+      catalog,
+      providers,
+    );
+    expect(responses.available_thinking_levels).toEqual(own_levels);
     expect(responses.compat).toBeUndefined();
+    // 第三方供应商精确命中时使用自己的思考和 compat。
+    expect(
+      resolve_model_capability(
+        {
+          ...create_model("openai-completions", "vendor/Fixture"),
+          provider: "openrouter" as const,
+        },
+        catalog,
+        providers,
+      ),
+    ).toMatchObject({
+      available_thinking_levels: ["DEFAULT", "LOW", "MEDIUM", "HIGH", "XHIGH", "MAX"],
+      compat: third_party.compat,
+    });
+    // 跨供应商与别名命中：原厂优先于第三方（即使第三方档位更多），不借用 compat。
     for (const other of [
-      { ...model, model_id: "fixture" },
-      { ...model, model_id: "vendor/Fixture" },
-      { ...model, provider: "custom" as const },
+      { ...create_model("openai-completions", "fixture"), provider: "openai" as const },
+      { ...create_model("openai-completions", "proxy/Fixture-fast"), provider: "custom" as const },
     ]) {
-      expect(resolve_model_capability(other, catalog).available_thinking_levels).toEqual([
-        "DEFAULT",
-      ]);
+      const resolved = resolve_model_capability(other, catalog, providers);
+      expect(resolved.available_thinking_levels).toEqual(own_levels);
+      expect(resolved.context_window).toBe(1_050_000);
+      expect(resolved.compat).toBeUndefined();
     }
+  });
+
+  it("同级多条命中时显式档位表优先于未配置，再取产品暴露档位多的记录", () => {
+    const implicit_default: PiCatalogModel = {
+      ...create_catalog_model("step-fixture"),
+      provider: "opencode",
+      api: "openai-completions",
+    };
+    const explicit_narrow: PiCatalogModel = {
+      ...create_catalog_model("stepfun/step-fixture"),
+      provider: "openrouter",
+      api: "openai-completions",
+      thinkingLevelMap: { off: null, minimal: null, low: "low", medium: "medium", high: "high" },
+    };
+    const explicit_wider: PiCatalogModel = {
+      ...create_catalog_model("step-fixture"),
+      provider: "opencode-go",
+      api: "openai-completions",
+      thinkingLevelMap: {
+        off: null,
+        minimal: null,
+        low: "low",
+        medium: "medium",
+        high: "high",
+        xhigh: "xhigh",
+      },
+    };
+    const target = create_model("openai-completions", "step-fixture");
+    // 仅存在未配置档位表与显式 3 档时，显式档位表优先（避免默认 4 档反杀）。
+    expect(
+      resolve_model_capability(
+        target,
+        create_pi_model_index([implicit_default, explicit_narrow]),
+        providers,
+      ).available_thinking_levels,
+    ).toEqual(["DEFAULT", "LOW", "MEDIUM", "HIGH"]);
+    // 都有显式档位表时，取产品可见档位更多的记录。
+    expect(
+      resolve_model_capability(
+        target,
+        create_pi_model_index([implicit_default, explicit_narrow, explicit_wider]),
+        providers,
+      ).available_thinking_levels,
+    ).toEqual(["DEFAULT", "LOW", "MEDIUM", "HIGH", "XHIGH"]);
   });
 });
 
 /** 以默认用户配置观察公开能力结果。 */
 function resolve_capability(protocol: ModelProtocol, model_id: string) {
-  return resolve_model_capability(create_model(protocol, model_id), create_pi_model_index([]));
+  return resolve_model_capability(
+    create_model(protocol, model_id),
+    create_pi_model_index([]),
+    providers,
+  );
 }
 
 /** 构造能力解析输入，自动容量与显式容量使用同一归一入口。 */

@@ -89,18 +89,14 @@ describe("ModelBasicSettingsDialog", () => {
     });
   }
 
-  it("单协议供应商可展开并重选唯一协议，显示单行密钥，账户预设隐藏连接字段", async () => {
+  it("固定预设锁定协议，Sakura 显示单行密钥，账户预设隐藏连接字段", async () => {
     const on_patch = vi.fn(async () => true);
     await render_basic(
       on_patch,
       true,
-      create_model_snapshot({ provider: "sakura", protocol: "sakura" }),
+      create_model_snapshot({ group: "preset", provider: "sakura", protocol: "sakura" }),
     );
-    await act(async () => find_button("SakuraLLM").click());
-    const options = [...document.querySelectorAll<HTMLElement>('[role="option"]')];
-    expect(options).toHaveLength(1);
-    await act(async () => options[0]!.click());
-    expect(on_patch).not.toHaveBeenCalled();
+    expect(find_button("sakura").disabled).toBe(true);
     expect(
       document.querySelector('input[placeholder="model_page.fields.api_url.placeholder"]'),
     ).not.toBeNull();
@@ -109,7 +105,11 @@ describe("ModelBasicSettingsDialog", () => {
     await render_basic(
       on_patch,
       true,
-      create_model_snapshot({ provider: "antigravity", protocol: "antigravity-acp" }),
+      create_model_snapshot({
+        group: "preset",
+        provider: "antigravity",
+        protocol: "antigravity-acp",
+      }),
     );
     expect(document.querySelector(key)).toBeNull();
   });

@@ -1,3 +1,4 @@
+import { providers } from "../../test/model-provider-fixture";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -274,7 +275,13 @@ describe("ModelService 配置管理", () => {
     const start = () => {
       const settings = new AppSettingService(paths);
       const save = vi.spyOn(settings, "save_setting");
-      const service = new ModelService(settings, { request: llm_request }, runtime_gate, catalog);
+      const service = new ModelService(
+        settings,
+        { request: llm_request },
+        runtime_gate,
+        catalog,
+        providers,
+      );
       service.initialize_settings();
       return { config: settings.read_setting(), save };
     };
@@ -293,11 +300,28 @@ describe("ModelService 配置管理", () => {
     expect(second.config).toEqual(first.config);
   });
 
+  it.each([
+    [
+      ["google", "openai"],
+      ["google", "openai"],
+    ],
+    [[], ["custom"]],
+  ])("空配置按目录补齐初始模型 %j", async (initial, expected) => {
+    const custom = providers.resolve("custom");
+    vi.spyOn(providers, "list").mockReturnValue([
+      custom,
+      ...initial.map((id) => ({ ...providers.resolve(id), add_on_init: true })),
+    ]);
+    const { service } = await create_model_service([]);
+    expect(service.get_snapshot().snapshot.models.map((model) => model.provider)).toEqual(expected);
+  });
+
   it("Sakura 固定预设保留连接设置，重置后仍供同一用途使用", async () => {
     const { service } = await create_model_service([]);
     const initial = service.get_snapshot().snapshot.models;
-    const deepseek = initial.find((model) => model.provider === "deepseek")!;
-    expect(() => service.delete_model({ model_id: deepseek.id })).toThrow();
+    const customs = initial.filter((model) => model.group === "custom");
+    for (const model of customs.slice(1)) service.delete_model({ model_id: model.id });
+    expect(() => service.delete_model({ model_id: customs[0]!.id })).toThrow();
     expect(() => service.add_model({ provider: "sakura" })).toThrow();
     expect(() => service.copy_model({ model_id: "sakura" })).toThrow();
     expect(() => service.delete_model({ model_id: "sakura" })).toThrow();
@@ -391,7 +415,7 @@ describe("ModelService 配置管理", () => {
       create_model({
         id: "chatgpt",
         provider: "chatgpt",
-        protocol: "openai-responses",
+        protocol: "siwc",
         model_id: "gpt-5.6-luna",
       }),
       create_model({ id: "openai-a", provider: "custom" }),
@@ -426,7 +450,7 @@ describe("ModelService 配置管理", () => {
 
   it("选择模型时更新思考等级并保持选择快照狭窄", async () => {
     const { service } = await create_model_service([
-      create_model({ id: "chatgpt", provider: "chatgpt", protocol: "openai-responses" }),
+      create_model({ id: "chatgpt", provider: "chatgpt", protocol: "siwc" }),
       create_model({ id: "openai", provider: "openai", model_id: "gpt-5.6-luna" }),
     ]);
     service.select_model({ target: "agent", model_id: "openai" });
@@ -474,6 +498,7 @@ describe("ModelService 配置管理", () => {
       { request: llm_request },
       runtime_gate,
       catalog,
+      providers,
       undefined,
       undefined,
       {
@@ -527,7 +552,7 @@ describe("ModelService 配置管理", () => {
 
   it("主模型不存在时保留原配置", async () => {
     const { service } = await create_model_service([
-      create_model({ id: "chatgpt", provider: "chatgpt", protocol: "openai-responses" }),
+      create_model({ id: "chatgpt", provider: "chatgpt", protocol: "siwc" }),
       create_model({ id: "openai", provider: "custom" }),
     ]);
     const before = service.get_selection_snapshot();
@@ -541,7 +566,7 @@ describe("ModelService 配置管理", () => {
 
   it("删除被多个用途引用的模型时统一优先回退同类型模型", async () => {
     const { service } = await create_model_service([
-      create_model({ id: "chatgpt", provider: "chatgpt", protocol: "openai-responses" }),
+      create_model({ id: "chatgpt", provider: "chatgpt", protocol: "siwc" }),
       create_model({ id: "openai-a", provider: "custom" }),
       create_model({ id: "openai-b", provider: "custom" }),
     ]);
@@ -668,7 +693,7 @@ describe("ModelService 配置管理", () => {
 
   it("重排请求必须完整匹配单个模型分组", async () => {
     const { service } = await create_model_service([
-      create_model({ id: "chatgpt", provider: "chatgpt", protocol: "openai-responses" }),
+      create_model({ id: "chatgpt", provider: "chatgpt", protocol: "siwc" }),
       create_model({ id: "a", provider: "custom" }),
       create_model({ id: "b", provider: "custom" }),
     ]);
@@ -869,6 +894,7 @@ async function create_model_service(models: Array<JsonRecord>) {
     { request: llm_request },
     runtime_gate,
     catalog,
+    providers,
   );
   service.initialize_settings();
   return {

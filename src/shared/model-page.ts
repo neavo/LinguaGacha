@@ -1,13 +1,8 @@
 import type { ModelConfig, ModelThinkingLevel } from "../domain/model";
-import type { ProviderRule } from "../domain/model-provider";
-import type { TextResolver } from "./i18n";
-
-/** 新建配置和供应商菜单共用本地化名称。 */
-export function get_provider_display_name(rule: ProviderRule, t: TextResolver): string {
-  return rule.name_key ? t(`model_page.providers.${rule.name_key}`) : rule.name;
-}
-
+import type { ModelGroup, ProviderCatalogEntry } from "../domain/model-provider";
+export type ModelProvidersResponse = { providers: readonly ProviderCatalogEntry[] };
 export type ModelEntrySnapshot = ModelConfig & {
+  group: ModelGroup;
   available_thinking_levels: ModelThinkingLevel[];
 };
 

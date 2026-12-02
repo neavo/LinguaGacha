@@ -22,7 +22,7 @@ describe("provider-model-list", () => {
     const resolve = vi.fn(async () => ({ apiKey: "oauth-token" }));
     await expect(
       list_available_models(
-        { provider: "chatgpt", protocol: "openai-responses", api_url: "https://api.openai.com/v1" },
+        { provider: "chatgpt", protocol: "siwc", api_url: "https://api.openai.com/v1" },
         "https://api.openai.com/v1",
         {
           bind: () => "session",

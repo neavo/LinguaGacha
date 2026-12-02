@@ -1,6 +1,6 @@
 import { get_model_access, type EffectiveModelRequest } from "../../domain/model";
 import { contentText, type AssistantMessage } from "@earendil-works/pi-ai";
-import { is_json_record, read_json_integer } from "../../domain/json";
+import { is_json_record, read_json_record, read_json_integer } from "../../domain/json";
 
 import { to_log_error, type LogError } from "../../shared/error";
 import {
@@ -9,7 +9,7 @@ import {
   type ModelRequestSnapshot,
 } from "./llm-request";
 import { resolve_one_shot_pi_request } from "./llm-pi";
-import { resolve_model_capability } from "./model-capability";
+import { resolve_model_capability, type ModelProviderReader } from "./model-capability";
 import type { PiModelCatalogReader } from "./pi-model-catalog";
 import { DEFAULT_MODEL_AGENT_CONFIG } from "../../domain/model-agent";
 import type { LLMRequestBody, LLMClientPort, LLMRequestResult } from "./llm-types";
@@ -19,6 +19,7 @@ import { observe_chatgpt_request } from "./chatgpt-request";
 
 import type { AcpService } from "../acp/acp-service";
 interface LLMClientOptions {
+  providers: ModelProviderReader;
   acp?: Pick<AcpService, "complete_one_shot">;
   auth?: Pick<ChatGPTAuthService, "bind" | "resolve">;
   userAgent: string; // 由应用元信息层注入，LLMClient 不读取 version.txt
@@ -79,10 +80,14 @@ export class LLMClient implements LLMClientPort {
     request_fetch: typeof fetch,
     on_effective_model?: (model: EffectiveModelRequest) => void,
   ): Promise<LLMRequestResult> {
-    const snapshot = read_model_request_snapshot(body.model, {
-      user_agent: this.options.userAgent,
-      session_id: body.run_id,
-    });
+    const snapshot = read_model_request_snapshot(
+      body.model,
+      {
+        user_agent: this.options.userAgent,
+        session_id: body.run_id,
+      },
+      this.options.providers.resolve(read_json_record(body.model)["provider"]),
+    );
     const deadline = new AbortController();
     const request_signal = AbortSignal.any([signal, deadline.signal]);
     const timer = setTimeout(() => deadline.abort(), read_request_timeout_ms(body.config_snapshot));
@@ -107,6 +112,7 @@ export class LLMClient implements LLMClientPort {
           agent: DEFAULT_MODEL_AGENT_CONFIG,
         },
         this.options.catalog.read(),
+        this.options.providers,
       );
       const request = resolve_one_shot_pi_request(
         snapshot,

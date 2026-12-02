@@ -1,4 +1,4 @@
-import { get_model_access } from "../../domain/model";
+import { get_model_request_format } from "../../domain/model";
 import type { Api, Model as PiModel } from "@earendil-works/pi-ai";
 import { is_json_record, read_json_record } from "../../domain/json";
 import type {
@@ -39,11 +39,11 @@ export function apply_request_overrides(
   payload: unknown,
   { compat, request, one_shot_signal }: RequestOverrideOptions = {},
 ): Record<string, unknown> {
+  const format = get_model_request_format(snapshot.protocol);
   const record = { ...read_pi_record(payload, snapshot.protocol) };
   if (snapshot.protocol === "mistral-conversations")
     return apply_mistral_chat_extensions(record, snapshot, one_shot_signal !== undefined);
-  if (snapshot.thinking_level === "DEFAULT")
-    remove_thinking_controls(record, snapshot.protocol, compat);
+  if (snapshot.thinking_level === "DEFAULT") remove_thinking_controls(record, format, compat);
   const top_p =
     one_shot_signal === undefined ? null : read_custom_number(snapshot.generation, "top_p");
   if (snapshot.protocol === "google-generative-ai" || snapshot.protocol === "google-vertex") {
@@ -73,21 +73,21 @@ export function apply_request_overrides(
       record["top_p"] = top_p;
     return apply_anthropic_extensions(record, snapshot);
   }
-  if (snapshot.protocol === "openai-responses") {
+  if (format === "openai-responses") {
     if (request?.supports_reasoning_summary === false)
       remove_nested_fields(record, "reasoning", ["summary"]);
     // 应用档位先覆盖 SDK 自动值，用户自定义请求体仍拥有最终覆盖权。
     if (snapshot.speed_level === "DEFAULT") delete record["service_tier"];
     else record["service_tier"] = RESPONSE_SERVICE_TIERS[snapshot.speed_level];
     const input = record["input"];
-    if (!Array.isArray(input)) throw invalid_pi_payload("openai-responses", "input");
+    if (!Array.isArray(input)) throw invalid_pi_payload(snapshot.protocol, "input");
     // 产品 Responses 指令固定使用 `developer`，补偿 Pi 仍将角色绑定 `reasoning` 的行为。
     // https://github.com/earendil-works/pi/issues/7445：上游满足该契约后才可删除。
     record["input"] = input.map((item) =>
       is_json_record(item) && item["role"] === "system" ? { ...item, role: "developer" } : item,
     );
   }
-  return get_model_access(snapshot) === "chatgpt"
+  return snapshot.protocol === "siwc"
     ? apply_chatgpt_payload(record, snapshot.extra_body)
     : { ...record, ...snapshot.extra_body };
 }

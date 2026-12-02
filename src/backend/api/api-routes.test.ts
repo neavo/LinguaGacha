@@ -17,6 +17,7 @@ const GET_PATHS = new Set([
   "/api/session/projects",
   "/api/events/stream",
   "/api/agent/snapshot",
+  "/api/models/providers",
   "/api/models/selection",
   "/api/models/catalog/snapshot",
 ]);

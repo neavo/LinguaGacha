@@ -1,4 +1,3 @@
-import { get_provider_rule, is_model_provider } from "../../domain/model";
 import { read_json_integer, read_json_record } from "../../domain/json";
 
 export const AUTO_CONCURRENCY_INITIAL = 4; // 自动模式的启动额度与上下界由产品规则固定。
@@ -89,7 +88,10 @@ export class RequestRate {
 /**
  * 统一解析配置语义：双零启用探测，其余按显式并发或 RPM 确定固定额度。
  */
-export function resolve_request_limits(model: RequestModelRecord): Readonly<{
+export function resolve_request_limits(
+  model: RequestModelRecord,
+  max?: number,
+): Readonly<{
   max_concurrency?: number;
   auto_concurrency: boolean;
   concurrency_limit: number;
@@ -101,11 +103,8 @@ export function resolve_request_limits(model: RequestModelRecord): Readonly<{
     0,
     read_json_integer(threshold["rpm_limit"] ?? threshold["rpm_threshold"], 0),
   );
-  const max = is_model_provider(model["provider"])
-    ? (get_provider_rule(model["provider"]).max_concurrency ?? null)
-    : null;
   return {
-    ...(max === null ? {} : { max_concurrency: max }),
+    ...(max === undefined ? {} : { max_concurrency: max }),
     auto_concurrency: concurrency_limit === 0 && rpm_limit === 0,
     concurrency_limit: Math.min(
       max ?? Infinity,

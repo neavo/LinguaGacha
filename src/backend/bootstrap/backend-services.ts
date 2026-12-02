@@ -1,3 +1,4 @@
+import { ModelProviderCatalog } from "../model/model-provider-catalog";
 import type { ProxyResolver } from "../../native/proxy-route";
 import { AcpService } from "../acp/acp-service";
 import { randomUUID } from "node:crypto";
@@ -132,7 +133,8 @@ export class BackendServices<Agent extends ProjectAgentLifecycle = ProjectAgentL
   private readonly publish_event: BackendServicesOptions["publishEvent"]; // 目录应用完成后才通知消费方。
   private readonly game_prepare_worker: GamePrepareWorker;
   private readonly compute_worker_client: ComputeWorkerClient;
-  private readonly request_pool = new BatchRequestPool();
+  private readonly request_pool: BatchRequestPool;
+  public readonly modelProviders: ModelProviderCatalog;
   private readonly game_directory_operations: GameDirectoryOperations;
   private readonly work_unit_worker_pool: TranslationWorkerPool;
   private readonly planning_worker_pool: PlanningWorkerPool;
@@ -165,6 +167,11 @@ export class BackendServices<Agent extends ProjectAgentLifecycle = ProjectAgentL
     const { paths, metadata, database, appSettingService, workerExecution } = options;
     this.logManager = options.logManager;
     this.game_directory_operations = new GameDirectoryOperations(undefined, this.logManager);
+    this.modelProviders = new ModelProviderCatalog(
+      paths.get_builtin_path("providers"),
+      this.logManager,
+    );
+    this.request_pool = new BatchRequestPool(this.modelProviders);
     this.modelCatalog = new PiModelCatalog(paths, this.logManager);
     this.modelAuth = new ChatGPTAuthService(paths, this.globalGate, options.publishEvent);
     this.acp = new AcpService(
@@ -177,6 +184,7 @@ export class BackendServices<Agent extends ProjectAgentLifecycle = ProjectAgentL
       acp: this.acp,
       userAgent: metadata.build_linguagacha_user_agent(),
       catalog: this.modelCatalog,
+      providers: this.modelProviders,
       auth: this.modelAuth,
     });
     this.game_prepare_worker = new GamePrepareWorker(
@@ -214,6 +222,7 @@ export class BackendServices<Agent extends ProjectAgentLifecycle = ProjectAgentL
       this.llm_client,
       this.globalGate,
       this.modelCatalog,
+      this.modelProviders,
       this.logManager,
       this.modelAuth,
       this.acp,
@@ -645,6 +654,7 @@ export class BackendServices<Agent extends ProjectAgentLifecycle = ProjectAgentL
       settings,
       cache.settings,
       project_log,
+      this.modelProviders,
     );
     const project: OpenProject<Agent> = {
       id,
@@ -705,6 +715,7 @@ export class BackendServices<Agent extends ProjectAgentLifecycle = ProjectAgentL
         this.llm_client,
         this.modelAuth,
         project_log,
+        this.modelProviders,
       ),
       batchTranslation,
       unsubscribe: () => {

@@ -1,3 +1,4 @@
+import { providers } from "../../test/model-provider-fixture";
 import { createServer } from "node:http";
 import { afterEach, expect, it, vi } from "vitest";
 import type { JsonRecord } from "../../domain/json";
@@ -9,7 +10,7 @@ import type { LLMRequestBody } from "./llm-types";
 
 const catalog = create_pi_model_catalog_fixture([]);
 const userAgent = "LinguaGacha/test";
-const client = new LLMClient({ userAgent, catalog });
+const client = new LLMClient({ providers, userAgent, catalog });
 const cleanups: Array<() => Promise<void>> = [];
 
 afterEach(async () => {
@@ -23,6 +24,7 @@ it("OAuth 沿用任务绑定账户，每次派发重新读取凭据", async () =
     .mockResolvedValueOnce({ apiKey: "token-one" })
     .mockResolvedValueOnce({ apiKey: "token-two" });
   const auth_client = new LLMClient({
+    providers,
     userAgent,
     catalog,
     auth: { bind: () => "other-session", resolve },
@@ -34,7 +36,7 @@ it("OAuth 沿用任务绑定账户，每次派发重新读取凭据", async () =
 
   const body = {
     ...request_body({
-      protocol: "openai-responses",
+      protocol: "siwc",
       api_url: "https://api.openai.com/v1",
       provider: "chatgpt",
     }),

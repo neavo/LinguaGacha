@@ -44,6 +44,7 @@ vi.mock("@frontend/widgets/app-alert-dialog", () => ({
 function create_model_page_state() {
   const model = create_model_snapshot({
     id: "model-openai-1",
+    group: "preset",
     provider: "antigravity",
     name: "OpenAI 模型",
   });
@@ -52,6 +53,10 @@ function create_model_page_state() {
   return {
     open_dialog,
     state: {
+      providers: [
+        { provider_id: "opencode", name: "OpenCode Zen", icon: null },
+        { provider_id: "opencode-go", name: "OpenCode Go", icon: null },
+      ],
       load_status: "ready",
       refresh_snapshot: vi.fn(),
       snapshot: { models: [model] },

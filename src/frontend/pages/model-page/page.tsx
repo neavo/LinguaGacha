@@ -1,11 +1,9 @@
 import { FilterableOptionDialog } from "./dialogs/filterable-option-dialog";
 import {
-  MODEL_PROVIDERS,
-  get_provider_rule,
-  get_model_group,
+  type ProviderCatalogEntry,
+  get_provider_display_name,
   type ModelProviderId,
 } from "@domain/model";
-import { get_provider_display_name } from "@shared/model-page";
 import { useState, type JSX } from "react";
 import { AppContentState } from "@frontend/widgets/app-content-state";
 import { Plus } from "lucide-react";
@@ -32,6 +30,9 @@ export function ModelPage(): JSX.Element {
   const chatgpt_login = useChatGPTLogin();
 
   const model_page_state = useModelPageState();
+  const find_provider = (id?: string) =>
+    model_page_state.providers.find((rule) => rule.provider_id === id);
+  const active_provider = find_provider(model_page_state.active_dialog_model?.provider);
 
   return (
     <div
@@ -58,6 +59,7 @@ export function ModelPage(): JSX.Element {
       />
 
       <ModelBasicSettingsDialog
+        provider={active_provider}
         open={model_page_state.dialog_state.kind === "basic"}
         test_disabled={model_page_state.test_disabled}
         model={model_page_state.active_dialog_model}
@@ -72,6 +74,7 @@ export function ModelPage(): JSX.Element {
       />
 
       <ModelTaskSettingsDialog
+        max_concurrency={active_provider?.max_concurrency}
         open={model_page_state.dialog_state.kind === "task"}
         model={model_page_state.active_dialog_model}
         readonly={model_page_state.readonly}
@@ -109,6 +112,7 @@ export function ModelPage(): JSX.Element {
             add_action={
               category.group === "custom" ? (
                 <AddModelButton
+                  providers={model_page_state.providers}
                   disabled={model_page_state.readonly}
                   onAdd={model_page_state.request_add_model}
                 />
@@ -118,6 +122,7 @@ export function ModelPage(): JSX.Element {
             on_reorder={model_page_state.request_reorder_models}
             render_model={(model, index, drag_disabled) => (
               <ModelItemChip
+                icon={find_provider(model.provider)?.icon ?? null}
                 model={model}
                 index={index}
                 drag_disabled={drag_disabled}
@@ -150,10 +155,11 @@ export function ModelPage(): JSX.Element {
 
 /** 用户选定供应商并保存成功后关闭选择列表，失败时保留重试入口。 */
 function AddModelButton(props: {
+  providers: readonly ProviderCatalogEntry[];
   disabled: boolean;
   onAdd: (provider: ModelProviderId) => Promise<boolean>;
 }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const [open, set_open] = useState(false);
   return (
     <>
@@ -170,13 +176,13 @@ function AddModelButton(props: {
       </AppButton>
       {open && (
         <FilterableOptionDialog
-          options={MODEL_PROVIDERS.filter(
-            (provider) => get_model_group({ provider }) === "custom",
-          ).map((provider) => ({
-            id: provider,
-            label: get_provider_display_name(get_provider_rule(provider), t),
-            icon: <ModelProviderIcon provider={provider} />,
-          }))}
+          options={props.providers
+            .filter((provider) => !provider.preset)
+            .map((provider) => ({
+              id: provider.provider_id,
+              label: get_provider_display_name(provider, locale),
+              icon: <ModelProviderIcon icon={provider.icon} />,
+            }))}
           submitting={props.disabled}
           onClose={() => set_open(false)}
           onConfirm={async (provider) => {

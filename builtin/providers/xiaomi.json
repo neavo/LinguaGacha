@@ -1,0 +1,11 @@
+{
+  "order": 80,
+  "provider_id": "xiaomi",
+  "provider_id_pi": "xiaomi",
+  "name": "MiMo",
+  "model_id": "mimo-v2.6-flash",
+  "default_protocol": "openai-completions",
+  "urls": {
+    "openai-completions": "https://api.xiaomimimo.com/v1"
+  }
+}

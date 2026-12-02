@@ -1,0 +1,12 @@
+{
+  "order": 10,
+  "provider_id": "chatgpt",
+  "provider_id_pi": "openai",
+  "name": "ChatGPT",
+  "model_id": "gpt-6-luna",
+  "default_protocol": "siwc",
+  "urls": {
+    "siwc": "https://api.openai.com/v1"
+  },
+  "preset": true
+}

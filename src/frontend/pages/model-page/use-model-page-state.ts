@@ -1,7 +1,7 @@
 import { push_error_toast, push_toast } from "@frontend/app/feedback/desktop-toast";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import { api_fetch } from "@frontend/app/desktop/desktop-api";
+import { api_fetch, api_get } from "@frontend/app/desktop/desktop-api";
 import type { ChatGPTAuthSnapshot } from "@shared/model-auth";
 import { apply_model_auth_snapshot } from "@frontend/app/state/model-auth-store";
 import { useRuntimeSnapshot } from "@frontend/app/state/use-desktop-state";
@@ -14,10 +14,11 @@ import type {
   ModelDialogState,
 } from "@frontend/pages/model-page/types";
 import { normalize_model_agent_config } from "@domain/model-agent";
-import { MODEL_GROUPS, get_model_group, type ModelProviderId } from "@domain/model";
+import { MODEL_GROUPS, type ProviderCatalogEntry, type ModelProviderId } from "@domain/model";
 import { MODEL_GROUP_TITLE_KEY } from "@frontend/features/model-selection/model-selection-meta";
 
 import type {
+  ModelProvidersResponse,
   ModelCopyResponse,
   ModelEntrySnapshot,
   ModelPageSnapshot,
@@ -27,6 +28,7 @@ import type {
 } from "@shared/model-page";
 
 type UseModelPageStateResult = {
+  providers: readonly ProviderCatalogEntry[];
   load_status: "loading" | "ready" | "error";
   refresh_snapshot: () => Promise<void>;
   snapshot: ModelPageSnapshot;
@@ -126,6 +128,9 @@ export function useModelPageState(): UseModelPageStateResult {
   const runtime_snapshot = useRuntimeSnapshot();
   const [snapshot, set_snapshot] = useState<ModelPageSnapshot>(EMPTY_SNAPSHOT);
   const [load_status, set_load_status] = useState<"loading" | "ready" | "error">("loading");
+  const [providers, set_providers] = useState<readonly ProviderCatalogEntry[]>([]);
+  // 并发刷新共享目录请求，失败后允许重试。
+  const providers_request = useRef<Promise<ModelProvidersResponse> | null>(null);
   const loaded_ref = useRef(false); // 稳定刷新闭包据此区分首刷和已有快照。
   const load_request_ref = useRef(0); // 重试与卸载使旧查询失效。
   const [is_action_running, set_is_action_running] = useState(false);
@@ -145,9 +150,19 @@ export function useModelPageState(): UseModelPageStateResult {
     const token = ++load_request_ref.current;
     if (!loaded_ref.current) set_load_status("loading");
     try {
-      const payload = await api_fetch<ModelPageSnapshotResponse>("/api/models/snapshot", {});
+      providers_request.current ??= api_get<ModelProvidersResponse>("/api/models/providers").catch(
+        (error) => {
+          providers_request.current = null;
+          throw error;
+        },
+      );
+      const [payload, catalog] = await Promise.all([
+        api_fetch<ModelPageSnapshotResponse>("/api/models/snapshot", {}),
+        providers_request.current,
+      ]);
       const next_snapshot = payload.snapshot;
       if (token !== load_request_ref.current) return;
+      set_providers(catalog.providers);
       snapshot_ref.current = next_snapshot;
       set_snapshot(next_snapshot);
       loaded_ref.current = true;
@@ -174,7 +189,7 @@ export function useModelPageState(): UseModelPageStateResult {
         description: t(`model_page.category.${group}.description`),
         accent_color: `var(--model-page-accent-${group})`,
 
-        models: snapshot.models.filter((model) => get_model_group(model) === group),
+        models: snapshot.models.filter((model) => model.group === group),
       };
     });
   }, [snapshot.models, t]);
@@ -292,10 +307,10 @@ export function useModelPageState(): UseModelPageStateResult {
         return;
       }
 
-      if (get_model_group(model) === "preset") return;
+      if (model.group === "preset") return;
       if (
         !snapshot_ref.current.models.some(
-          (entry) => entry.id !== config_id && get_model_group(entry) === "custom",
+          (entry) => entry.id !== config_id && entry.group === "custom",
         )
       ) {
         push_toast("warning", t("model_page.feedback.delete_last_one"));
@@ -446,6 +461,7 @@ export function useModelPageState(): UseModelPageStateResult {
   }
 
   return {
+    providers,
     load_status,
     refresh_snapshot,
     snapshot,

@@ -1,0 +1,11 @@
+{
+  "order": 60,
+  "provider_id": "google-vertex",
+  "provider_id_pi": "google-vertex",
+  "name": "Google Vertex",
+  "model_id": "gemini-3.8-flash",
+  "default_protocol": "google-vertex",
+  "urls": {
+    "google-vertex": "https://aiplatform.googleapis.com/v1"
+  }
+}

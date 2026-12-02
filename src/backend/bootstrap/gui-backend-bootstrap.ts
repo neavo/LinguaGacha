@@ -174,6 +174,7 @@ export class GuiBackendBootstrap {
           acp: services.acp,
           skills,
           catalog: services.modelCatalog,
+          providers: services.modelProviders,
           images,
           batchTranslation: project.batchTranslation,
           batchRequests: project.batchRequests,

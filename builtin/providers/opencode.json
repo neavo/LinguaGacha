@@ -1,0 +1,14 @@
+{
+  "order": 140,
+  "provider_id": "opencode",
+  "provider_id_pi": "opencode",
+  "name": "OpenCode Zen",
+  "model_id": "gpt-6-luna",
+  "default_protocol": "openai-responses",
+  "urls": {
+    "openai-responses": "https://opencode.ai/inference/openai/v1",
+    "openai-completions": "https://opencode.ai/inference/openai/v1",
+    "anthropic-messages": "https://opencode.ai/inference/anthropic",
+    "google-generative-ai": "https://opencode.ai/inference/google/v1beta"
+  }
+}

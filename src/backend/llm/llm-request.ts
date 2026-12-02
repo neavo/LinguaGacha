@@ -6,8 +6,8 @@ import {
   read_model_connection,
   normalize_model_speed_level,
   type ModelSpeedLevel,
-  CHATGPT_BASE_URL,
   type ModelProviderId,
+  type ProviderRule,
   type ModelProtocol,
   type ModelThinkingLevel,
 } from "../../domain/model";
@@ -32,6 +32,7 @@ export type ModelRequestIdentity = Readonly<{
 /** 单次翻译与 Agent 共用的请求快照；模型能力独立解析后交给 Pi 模型构造。 */
 export type ModelRequestSnapshot = Readonly<{
   provider: ModelProviderId;
+  provider_id_pi: string;
   session_id?: string | undefined;
   protocol: ModelProtocol; // 用户选定的请求协议，与目录模板来源独立。
   api_key: string; // 账户访问凭据由认证服务持有。
@@ -59,13 +60,14 @@ const ENDPOINT_ERRORS = Object.freeze({
 export function read_model_request_snapshot(
   model: JsonValue,
   identity: ModelRequestIdentity,
+  rule?: ProviderRule,
 ): ModelRequestSnapshot {
   const record = read_json_record(model);
-  const { provider, protocol, api_key, api_url, model_id } = read_model_connection(record);
+  const { provider, protocol, api_key, api_url, model_id } = read_model_connection(record, rule);
   const request = read_json_record(record["request"]);
   const threshold = read_json_record(record["threshold"]);
   const thinking = read_json_record(record["thinking"]);
-  const endpoint = resolve_model_endpoint(api_url, protocol, model_id, provider);
+  const endpoint = resolve_model_endpoint(api_url, protocol, model_id, rule?.urls[protocol]);
   if (endpoint.error !== null)
     throw create_provider_error(ENDPOINT_ERRORS[endpoint.error], undefined, { retryable: false });
   const generation = read_json_record(record["generation"]);
@@ -88,10 +90,6 @@ export function read_model_request_snapshot(
     for (const field of ["temperature", "top_p"])
       if (generation[`${field}_custom_enable`] === true)
         throw create_provider_error(`Unsupported field: ${field}`, undefined, { retryable: false });
-    if (endpoint.base_url !== CHATGPT_BASE_URL)
-      throw create_provider_error("ChatGPT requires the official Responses endpoint", undefined, {
-        retryable: false,
-      });
     for (const key of Object.keys(headers)) {
       if (
         [
@@ -107,6 +105,7 @@ export function read_model_request_snapshot(
   }
   return {
     provider,
+    provider_id_pi: rule?.provider_id_pi ?? "",
     session_id: identity.session_id,
     protocol,
     api_key: access === "api_key" ? api_key : "",

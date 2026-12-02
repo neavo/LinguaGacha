@@ -1,12 +1,13 @@
 import { is_json_record } from "../../domain/json";
 import crypto from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { Compile } from "typebox/compile";
-import { ThinkingLevelMapSchema } from "@earendil-works/pi-ai/providers/model-schema";
-import { CompatSchemasByApi } from "@earendil-works/pi-ai/providers/compat-schema";
-import type { TSchema } from "typebox";
-
-import { create_pi_model_index, type PiCatalogModel, type PiModelIndex } from "./pi-model-index";
+import { valid_thinking_level_map, valid_compat } from "./pi-model-schema";
+import {
+  create_pi_model_index,
+  is_curated_pi_provider,
+  type PiCatalogModel,
+  type PiModelIndex,
+} from "./pi-model-index";
 import {
   getBuiltinModelDataGeneratedAt,
   getBuiltinModels,
@@ -17,9 +18,6 @@ import type { AppPathService } from "../app/app-path-service";
 import type { LogManager } from "../log/log-manager";
 import { NativeFs, default_native_fs } from "../../native/native-fs";
 import type { ModelCatalogSnapshot } from "../../shared/model-catalog";
-
-const THINKING_LEVEL_MAP_CHECK = Compile(ThinkingLevelMapSchema as TSchema);
-const COMPAT_CHECKS = new Map<TSchema, ReturnType<typeof Compile>>(); // 共用 Schema 的协议复用检查器。
 
 /** 消费方只能读取当前目录，更新由组合根编排。 */
 export type PiModelCatalogReader = Pick<PiModelCatalog, "read">;
@@ -32,14 +30,15 @@ const CHECK_TIMEOUT_MS = 15_000;
 const CHECK_CONCURRENCY = 4;
 // 已有有效数据接住的失败只留文件诊断，用户无需处理。
 const CATALOG_DIAGNOSTIC_TARGETS = Object.freeze({ console: false, window: false });
-/** 内置目录与远端缓存共用能力类型，纯解析器只接收调用方提供的数据。 */
+const CURATED_PROVIDERS = getBuiltinProviders().filter(is_curated_pi_provider); // SDK 随包固定，缓存与联网更新共用此范围。
+
+/** 离线能力来自当前 SDK 收录的精选供应商。 */
 export function read_builtin_pi_models(): readonly PiCatalogModel[] {
-  return getBuiltinProviders().flatMap((provider) => getBuiltinModels(provider));
+  return CURATED_PROVIDERS.flatMap((provider) => getBuiltinModels(provider));
 }
 
 /** 应用实例持有一份 Pi 能力事实。网络检查产生候选，应用由 `ModelService` 编排。 */
 export class PiModelCatalog {
-  private readonly providers: readonly string[] = getBuiltinProviders(); // 无聊天模型的已知供应商也参与更新，以接纳后续新增模型。
   private readonly builtin = read_builtin_pi_models(); // 离线基线随应用版本更新。
   private readonly generated_at = getBuiltinModelDataGeneratedAt() ?? 0; // 缓存和远端数据取得覆盖优先级的时间下限。
   private readonly file_path: string; // 用户数据目录中的供应商覆盖缓存路径。
@@ -91,7 +90,6 @@ export class PiModelCatalog {
     // 网络超时结束本轮下载，应用等待只响应后端退出。
     const fetch_signal = AbortSignal.any([controller.signal, fetch_controller.signal]);
     const timeout = setTimeout(() => fetch_controller.abort(), CHECK_TIMEOUT_MS);
-    const providers = this.providers;
     const next: CatalogCache = {
       version: CATALOG_VERSION,
       providers: { ...this.cache.providers },
@@ -100,9 +98,9 @@ export class PiModelCatalog {
     let updated = false; // 成功接纳的远端条目一定有更新的修改时间。
     try {
       await Promise.all(
-        Array.from({ length: Math.min(CHECK_CONCURRENCY, providers.length) }, async () => {
+        Array.from({ length: Math.min(CHECK_CONCURRENCY, CURATED_PROVIDERS.length) }, async () => {
           while (!fetch_signal.aborted) {
-            const provider = providers[cursor++];
+            const provider = CURATED_PROVIDERS[cursor++];
             if (provider === undefined) break;
             try {
               const entry = await this.fetch_provider(provider, fetch_signal);
@@ -201,7 +199,7 @@ export class PiModelCatalog {
       throw new Error("Unsupported Pi catalog cache");
     const providers: CatalogCache["providers"] = {};
     for (const [provider, entry] of Object.entries(value.providers)) {
-      if (!this.providers.includes(provider) || !is_json_record(entry)) continue;
+      if (!CURATED_PROVIDERS.some((id) => id === provider) || !is_json_record(entry)) continue;
       try {
         const modified = entry.modified;
         if (
@@ -261,8 +259,7 @@ function read_catalog_model(provider: string, id: string, value: unknown): PiCat
     (model.input !== undefined &&
       (!Array.isArray(model.input) ||
         !model.input.every((input) => input === "text" || input === "image"))) ||
-    (model.thinkingLevelMap !== undefined &&
-      !THINKING_LEVEL_MAP_CHECK.Check(model.thinkingLevelMap)) ||
+    (model.thinkingLevelMap !== undefined && !valid_thinking_level_map(model.thinkingLevelMap)) ||
     (model.compat !== undefined && !valid_compat(model.api, model.compat))
   )
     throw new Error(`Invalid Pi model ${provider}/${id}`);
@@ -312,17 +309,4 @@ function same_models(left: readonly PiCatalogModel[], right: readonly PiCatalogM
         (model.name === old.name && isDeepStrictEqual(model.input, old.input)))
     );
   });
-}
-
-/** 只校验当前协议已知字段，保留未知字段和缺省值供新版 SDK 消费。 */
-function valid_compat(api: string, value: unknown): boolean {
-  if (!is_json_record(value)) return false;
-  if (!Object.hasOwn(CompatSchemasByApi, api)) return true;
-  const schema: TSchema = CompatSchemasByApi[api as keyof typeof CompatSchemasByApi];
-  let check = COMPAT_CHECKS.get(schema);
-  if (check === undefined) {
-    check = Compile(schema);
-    COMPAT_CHECKS.set(schema, check);
-  }
-  return check.Check(value);
 }

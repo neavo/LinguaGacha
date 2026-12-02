@@ -1,0 +1,74 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { expect, it, vi } from "vitest";
+import { ModelProviderCatalog } from "./model-provider-catalog";
+
+const rule = {
+  order: 1,
+  provider_id: "custom",
+  provider_id_pi: "",
+  name: " Fixture ",
+  model_id: "",
+  default_protocol: "openai-completions",
+  urls: { "openai-completions": "" },
+};
+
+it("按顺序与显式身份读取有效供应商，单个损坏或重复资源只影响自身", () => {
+  using temp = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-providers-"));
+  const dir = temp.path;
+  for (const [file, value] of Object.entries({
+    custom: rule,
+    "01-beta": { ...rule, provider_id: "beta", provider_id_pi: "openai" },
+    "02-beta-dup": { ...rule, provider_id: "beta", name: "Duplicate" },
+    alpha: { ...rule, provider_id: "alpha", order: 0 },
+    missing_pi: { ...rule, provider_id: "missing-pi", provider_id_pi: undefined },
+    typo: { ...rule, provider_id: "typo", default_protocoll: "x" },
+    unknown: { ...rule, provider_id: "unknown", urls: { ...rule.urls, unknown: "" } },
+  }))
+    fs.writeFileSync(path.join(dir, file + ".json"), JSON.stringify(value));
+  fs.writeFileSync(path.join(dir, "broken.json"), "{");
+  fs.writeFileSync(path.join(dir, "beta.svg"), '<svg fill="currentColor"/>');
+  fs.writeFileSync(path.join(dir, "alpha.svg"), "broken");
+  fs.writeFileSync(path.join(dir, "orphan.svg"), "<svg/>");
+  const valid = { match: { model: "x*" }, reasoning: true };
+  fs.writeFileSync(
+    path.join(dir, "overrides.json"),
+    JSON.stringify([
+      valid,
+      { match: {}, reasoning: true },
+      { match: { provider: "test" } },
+      { match: { url: "https://example.test/*" }, reasoning: true },
+      { match: { protocol: "openai-responses" }, compat: { thinkingFormat: "deepseek" } },
+    ]),
+  );
+  const warning = vi.fn();
+  const catalog = new ModelProviderCatalog(temp.path, { warning });
+  expect(catalog.list().map((entry) => entry.provider_id)).toEqual(["alpha", "beta", "custom"]);
+  expect(catalog.get("beta")).toMatchObject({
+    provider_id: "beta",
+    provider_id_pi: "openai",
+    name: "Fixture",
+    icon: { monochrome: true, data_url: expect.stringMatching(/^data:image\/svg\+xml;base64,/u) },
+  });
+  expect(catalog.get("alpha")?.icon).toBeNull();
+  expect(catalog.resolve("missing").provider_id).toBe("custom");
+  expect(catalog.overrides).toEqual([valid]);
+  expect(warning).toHaveBeenCalledWith(expect.any(String), { context: { name: "orphan.svg" } });
+});
+
+it("启动需要有效的自定义供应商，覆盖列表可省略", () => {
+  using temp = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-providers-"));
+  const file = path.join(temp.path, "custom.json");
+  expect(() => new ModelProviderCatalog(temp.path)).toThrow();
+  fs.writeFileSync(file, JSON.stringify({ ...rule, preset: true }));
+  expect(() => new ModelProviderCatalog(temp.path)).toThrow();
+  fs.writeFileSync(file, JSON.stringify(rule));
+  expect(new ModelProviderCatalog(temp.path).overrides).toEqual([]);
+});
+
+it("随包供应商资源均通过启动校验", () => {
+  const warning = vi.fn();
+  new ModelProviderCatalog(path.resolve("builtin/providers"), { warning });
+  expect(warning.mock.calls).toEqual([]);
+});

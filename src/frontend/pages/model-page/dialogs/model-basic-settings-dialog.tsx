@@ -5,8 +5,8 @@ import { Fragment, type ComponentProps, type JSX, useEffect, useState } from "re
 
 import {
   get_model_access,
-  PROTOCOL_NAMES,
-  supports_protocol,
+  supports_provider_protocol,
+  type ProviderRule,
   MODEL_PROTOCOLS,
   supports_model_speed_level,
   MODEL_SPEED_LEVELS,
@@ -38,6 +38,7 @@ import { AppPageDialog } from "@frontend/widgets/app-page-dialog";
 import { SettingCardRow } from "@frontend/widgets/setting-card-row/setting-card-row";
 
 type ModelBasicSettingsDialogProps = {
+  provider?: ProviderRule | undefined;
   open: boolean;
   model: ModelEntrySnapshot | null;
   readonly: boolean;
@@ -91,7 +92,9 @@ export function ModelBasicSettingsDialog(props: ModelBasicSettingsDialogProps): 
 
   const model = props.model;
   const protocols = MODEL_PROTOCOLS.filter((protocol) =>
-    supports_protocol(model.provider, protocol),
+    props.provider
+      ? supports_provider_protocol(props.provider, protocol)
+      : protocol === model.protocol,
   );
   const speed_levels: readonly ModelSpeedLevel[] = supports_model_speed_level(model.protocol)
     ? MODEL_SPEED_LEVELS
@@ -100,7 +103,7 @@ export function ModelBasicSettingsDialog(props: ModelBasicSettingsDialogProps): 
     model.api_url,
     model.protocol,
     model.model_id,
-    model.provider,
+    props.provider?.urls[model.protocol],
   );
   const thinking_label = t(MODEL_THINKING_LEVEL_LABEL_KEY[model.thinking.level]);
 
@@ -160,20 +163,20 @@ export function ModelBasicSettingsDialog(props: ModelBasicSettingsDialogProps): 
             action={
               <Select
                 value={model.protocol}
-                disabled={props.readonly}
+                disabled={props.readonly || model.group === "preset"}
                 onValueChange={(value) => {
-                  if (value !== model.protocol && supports_protocol(model.provider, value))
-                    void props.onPatch({ protocol: value });
+                  const protocol = protocols.find((option) => option === value);
+                  if (protocol && protocol !== model.protocol) void props.onPatch({ protocol });
                 }}
               >
                 <SelectTrigger className="model-page__field model-page__field--md">
-                  <SelectValue>{PROTOCOL_NAMES[model.protocol]}</SelectValue>
+                  <SelectValue>{model.protocol}</SelectValue>
                 </SelectTrigger>
                 <SelectContent>
                   <SelectGroup>
                     {protocols.map((protocol) => (
                       <SelectItem key={protocol} value={protocol}>
-                        {PROTOCOL_NAMES[protocol]}
+                        {protocol}
                       </SelectItem>
                     ))}
                   </SelectGroup>

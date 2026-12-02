@@ -1,0 +1,12 @@
+{
+  "order": 50,
+  "provider_id": "google",
+  "provider_id_pi": "google",
+  "name": "Google",
+  "model_id": "gemini-3.8-flash",
+  "default_protocol": "google-generative-ai",
+  "urls": {
+    "google-generative-ai": "https://generativelanguage.googleapis.com/v1beta"
+  },
+  "add_on_init": true
+}

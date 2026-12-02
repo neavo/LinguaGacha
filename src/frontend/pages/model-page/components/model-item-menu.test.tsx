@@ -76,7 +76,9 @@ describe("ModelItemMenu", () => {
     const snapshot = { instance_id: "menu-login", revision: 0, login: null, connected: false };
     apply_model_auth_snapshot(snapshot);
     api_fetch_mock.mockResolvedValue({ snapshot });
-    const props = await render_menu({ model: create_model_snapshot({ provider: "chatgpt" }) });
+    const props = await render_menu({
+      model: create_model_snapshot({ group: "preset", provider: "chatgpt", protocol: "siwc" }),
+    });
     await act(async () => {
       menu_item("model_page.auth.login")!.click();
     });
@@ -92,7 +94,9 @@ describe("ModelItemMenu", () => {
   it.each([true, false])("忙碌时禁用写操作并允许查看设置：can_reset=%s", async (can_reset) => {
     const props = await render_menu({
       readonly: true,
-      model: create_model_snapshot(can_reset ? { provider: "sakura", protocol: "sakura" } : {}),
+      model: create_model_snapshot(
+        can_reset ? { group: "preset", provider: "sakura", protocol: "sakura" } : {},
+      ),
     });
     const copy = menu_item("model_page.action.copy")!;
     const write = menu_item(can_reset ? "model_page.action.reset" : "model_page.action.delete")!;

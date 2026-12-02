@@ -1,3 +1,4 @@
+import { providers } from "../../test/model-provider-fixture";
 import { AgentDatabaseAccess } from "../database/agent-database-access";
 import { Database } from "node:sqlite";
 import { NodeSqliteDatabase } from "@earendil-works/pi-durable/storage/sqlite/node";
@@ -3426,6 +3427,7 @@ describe("AgentService", () => {
       database,
       skills,
       catalog,
+      providers,
       images,
       batchTranslation: batch_translation ?? {
         run_under_agent: async () => ({

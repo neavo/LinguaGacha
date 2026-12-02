@@ -6,7 +6,8 @@ import { useModelPageState } from "./use-model-page-state";
 import { create_model_snapshot } from "./model-test-fixture";
 import type { ModelPageSnapshotResponse } from "@shared/model-page";
 
-const { api_fetch_mock, push_toast, translate, runtime } = vi.hoisted(() => ({
+const { api_get_mock, api_fetch_mock, push_toast, translate, runtime } = vi.hoisted(() => ({
+  api_get_mock: vi.fn(async () => ({ providers: [] })),
   api_fetch_mock: vi.fn(),
   push_toast: vi.fn(),
   translate: vi.fn<(key: string, params?: Record<string, string>) => string>((key) => key),
@@ -15,6 +16,7 @@ const { api_fetch_mock, push_toast, translate, runtime } = vi.hoisted(() => ({
 
 vi.mock("@frontend/app/desktop/desktop-api", () => ({
   api_fetch: api_fetch_mock,
+  api_get: api_get_mock,
 }));
 
 vi.mock("@frontend/app/state/use-desktop-state", () => ({
@@ -35,7 +37,13 @@ function create_snapshot(name = "自定义模型"): ModelPageSnapshotResponse {
   return {
     snapshot: {
       models: [
-        create_model_snapshot({ id: "preset", provider: "chatgpt", name: "内置模型" }),
+        create_model_snapshot({
+          id: "preset",
+          group: "preset",
+          provider: "chatgpt",
+          protocol: "siwc",
+          name: "内置模型",
+        }),
         create_model_snapshot({ id: "custom", provider: "custom", name }),
         create_model_snapshot({
           id: "responses",
@@ -88,6 +96,7 @@ describe("useModelPageState", () => {
     container = null;
     root = null;
     latest_state = null;
+    api_get_mock.mockClear();
     api_fetch_mock.mockReset();
     push_toast.mockReset();
     translate.mockClear();
@@ -247,6 +256,7 @@ describe("useModelPageState", () => {
     const snapshot = latest_state?.snapshot;
     api_fetch_mock.mockRejectedValueOnce(new Error("offline"));
     await act(async () => latest_state?.refresh_snapshot());
+    expect(api_get_mock).toHaveBeenCalledExactlyOnceWith("/api/models/providers");
     expect(latest_state?.snapshot).toBe(snapshot);
     expect(latest_state?.load_status).toBe("ready");
     expect(push_toast).toHaveBeenCalledWith("app.feedback.refresh_failed", expect.any(Error));

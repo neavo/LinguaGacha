@@ -1,0 +1,12 @@
+{
+  "order": 170,
+  "provider_id": "moonshotai-cn",
+  "provider_id_pi": "moonshotai-cn",
+  "name": "Moonshot",
+  "name_zh": "月之暗面",
+  "model_id": "kimi-k3",
+  "default_protocol": "openai-completions",
+  "urls": {
+    "openai-completions": "https://api.moonshot.cn/v1"
+  }
+}

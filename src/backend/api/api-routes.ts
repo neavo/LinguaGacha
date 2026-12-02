@@ -342,6 +342,9 @@ export function register_api_routes(context: ApiRouteContext): void {
   context.app.get("/api/models/selection", (hono_context) =>
     hono_context.json(ok(models.get_selection_snapshot())),
   );
+  context.app.get("/api/models/providers", (c) =>
+    c.json(ok({ providers: services.modelProviders.list() })),
+  );
   context.postJson("/api/models/snapshot", () => models.get_snapshot());
   context.postJson("/api/models/update", (body) => models.update_model(body));
   context.postJson("/api/models/select", (body) => models.select_model(body));

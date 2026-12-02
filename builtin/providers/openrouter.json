@@ -1,0 +1,12 @@
+{
+  "order": 120,
+  "provider_id": "openrouter",
+  "provider_id_pi": "openrouter",
+  "name": "OpenRouter",
+  "model_id": "openai/gpt-5.4",
+  "default_protocol": "openai-completions",
+  "urls": {
+    "openai-completions": "https://openrouter.ai/api/v1",
+    "anthropic-messages": "https://openrouter.ai/api"
+  }
+}

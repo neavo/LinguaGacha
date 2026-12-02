@@ -57,7 +57,9 @@ function read_deepseek_key(config: JsonRecord): string | undefined {
   for (const model of read_config_model_records(config)) {
     if (model["provider"] !== "deepseek") continue;
     const { api_url, protocol, model_id, api_key } = read_model_connection(model);
-    const url = URL.parse(resolve_model_endpoint(api_url, protocol, model_id, "deepseek").base_url);
+    const url = URL.parse(
+      resolve_model_endpoint(api_url, protocol, model_id, DEEPSEEK_ORIGIN).base_url,
+    );
     if (
       !url ||
       url.origin !== DEEPSEEK_ORIGIN ||

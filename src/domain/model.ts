@@ -2,9 +2,11 @@ import { read_json_number, read_json_record, type JsonRecord } from "./json";
 import { normalize_model_agent_config, type ModelAgentConfig } from "./model-agent";
 
 import {
-  get_provider_rule,
-  is_model_provider,
-  supports_protocol,
+  DEFAULT_CUSTOM_PROVIDER_ID,
+  get_model_request_format,
+  is_model_protocol,
+  supports_provider_protocol,
+  type ProviderRule,
   type ModelProviderId,
   type ModelProtocol,
 } from "./model-provider";
@@ -33,7 +35,7 @@ export function is_model_speed_level(value: unknown): value is ModelSpeedLevel {
 }
 
 export function supports_model_speed_level(protocol: ModelProtocol): boolean {
-  return protocol === "openai-responses";
+  return get_model_request_format(protocol) === "openai-responses";
 }
 
 /** 使用当前协议归一化速度，避免切回 Responses 时恢复旧的付费档位。 */
@@ -46,7 +48,6 @@ export function normalize_model_speed_level(
 
 export type ModelUsage = (typeof MODEL_USAGES)[number];
 
-export const CHATGPT_BASE_URL = get_provider_rule("chatgpt").urls["openai-responses"]!;
 /** 可跟随用途以 null 表示跟随，失效选择也恢复为 null。 */
 export const AGENT_FUNCTION_USAGES = ["agent_batch_translation", "agent_media"] as const;
 export type AgentFunctionUsage = (typeof AGENT_FUNCTION_USAGES)[number];
@@ -125,12 +126,19 @@ const DEFAULT_GENERATION_CONFIG = {
 } as const;
 
 /** 网络、日志和模型配置共用连接字段的缺省规则，读取连接无需构造任务参数。 */
-export function read_model_connection(record: JsonRecord) {
-  const provider = is_model_provider(record["provider"]) ? record["provider"] : "custom";
-  const rule = get_provider_rule(provider);
-  const protocol = supports_protocol(provider, record["protocol"])
-    ? record["protocol"]
-    : rule.default_protocol;
+export function read_model_connection(record: JsonRecord, rule?: ProviderRule) {
+  const provider =
+    rule?.provider_id ??
+    ((typeof record["provider"] === "string" && record["provider"].trim()) ||
+      DEFAULT_CUSTOM_PROVIDER_ID);
+  const value = record["protocol"];
+  const protocol = rule
+    ? supports_provider_protocol(rule, value)
+      ? value
+      : rule.default_protocol
+    : is_model_protocol(value)
+      ? value
+      : "openai-completions";
   return {
     provider,
     protocol,
@@ -176,12 +184,11 @@ export class Model implements ModelConfig {
   /**
    * 从设置记录补齐任务、请求及生成参数的默认值
    */
-  public static from_json(payload: unknown, fallback_id: string): Model {
+  public static from_json(payload: unknown, fallback_id: string, rule?: ProviderRule): Model {
     const record = read_json_record(payload);
-    const connection = read_model_connection(record);
-    const rule = get_provider_rule(connection.provider);
+    const connection = read_model_connection(record, rule);
     const threshold = Model.normalize_threshold_config(record["threshold"]);
-    if (rule.max_concurrency !== undefined)
+    if (rule?.max_concurrency !== undefined)
       threshold.concurrency_limit = Math.min(
         rule.max_concurrency,
         Math.max(0, Math.trunc(threshold.concurrency_limit)),

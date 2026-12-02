@@ -1,0 +1,14 @@
+{
+  "order": 110,
+  "provider_id": "deepseek",
+  "provider_id_pi": "deepseek",
+  "name": "DeepSeek",
+  "model_id": "deepseek-flash",
+  "default_protocol": "openai-responses",
+  "urls": {
+    "openai-responses": "https://api.deepseek.com",
+    "openai-completions": "https://api.deepseek.com",
+    "anthropic-messages": "https://api.deepseek.com/anthropic"
+  },
+  "add_on_init": true
+}

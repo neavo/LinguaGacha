@@ -8,12 +8,13 @@ import type { ModelEntrySnapshot } from "@frontend/pages/model-page/types";
 import { AppButton } from "@frontend/widgets/app-button";
 import { AppDropdownMenu, AppDropdownMenuTrigger } from "@frontend/widgets/app-dropdown-menu";
 import { useModelAuthSnapshot } from "@frontend/app/state/model-auth-store";
-import { get_model_access, get_model_group } from "@domain/model";
+import { get_model_access, type ProviderIconSnapshot } from "@domain/model";
 import { useI18n } from "@frontend/app/locale/locale-context";
 import { Tooltip, TooltipContent, TooltipTrigger, TooltipTarget } from "@frontend/shadcn/tooltip";
 
 type ModelItemChipProps = {
   model: ModelEntrySnapshot;
+  icon: ProviderIconSnapshot | null;
   index: number;
   drag_disabled: boolean;
   menu: ReactNode;
@@ -24,7 +25,7 @@ export function ModelItemChip(props: ModelItemChipProps): JSX.Element {
   const { t } = useI18n();
   const auth = useModelAuthSnapshot();
   const oauth = get_model_access(props.model) === "chatgpt";
-  const pinned = get_model_group(props.model) === "preset";
+  const pinned = props.model.group === "preset";
   const drag_label = t(props.drag_disabled ? "app.drag.disabled" : "app.drag.enabled");
   const {
     isDragSource: isDragging,
@@ -58,7 +59,7 @@ export function ModelItemChip(props: ModelItemChipProps): JSX.Element {
                   aria-label={drag_label}
                   ref={handleRef}
                 >
-                  <ModelProviderIcon provider={props.model.provider} />
+                  <ModelProviderIcon icon={props.icon} />
                   <GripVertical className="model-page__grip" aria-hidden="true" />
                 </AppButton>
               </TooltipTarget>
@@ -72,7 +73,7 @@ export function ModelItemChip(props: ModelItemChipProps): JSX.Element {
         <AppDropdownMenuTrigger
           render={
             <AppButton type="button" variant="outline" className="model-page__name-trigger">
-              {pinned && <ModelProviderIcon provider={props.model.provider} />}
+              {pinned && <ModelProviderIcon icon={props.icon} />}
               <span className="model-page__name-text">{props.model.name}</span>
               <ChevronDown data-icon="inline-end" />
             </AppButton>

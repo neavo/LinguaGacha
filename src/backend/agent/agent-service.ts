@@ -1,3 +1,4 @@
+import type { ModelProviderCatalogReader } from "../model/model-provider-catalog";
 import type { AcpService } from "../acp/acp-service";
 import { create_agent_batch_llm_request_tool } from "./tools/batch-llm-request";
 import { create_search_port } from "./search/request";
@@ -105,6 +106,7 @@ type AgentServiceOptions = {
     "get_current" | "get_reference_skills" | "subscribe" | "refresh"
   >;
   catalog: PiModelCatalogReader;
+  providers?: ModelProviderCatalogReader;
   batchRequests: Pick<BatchRequestService, "run">;
   batchTranslation: Pick<
     import("../batch-translation/batch-translation-service").BatchTranslationService,
@@ -1149,6 +1151,7 @@ export class AgentService {
       this.settings.read_setting(),
       { user_agent: this.user_agent },
       this.catalog,
+      this.options.providers,
       this.auth,
       this.options.acp ? { service: this.options.acp, chat_id: this.chat_id } : undefined,
     );
@@ -1211,6 +1214,7 @@ export class AgentService {
           input.model_usage,
           this.catalog.read(),
           input.thinking_downgrade === true,
+          this.options.providers,
           this.options.acp,
         );
         try {
@@ -1248,6 +1252,7 @@ export class AgentService {
           "batch_translation",
           this.catalog.read(),
           thinking_downgrade,
+          this.options.providers,
           this.options.acp,
         );
         try {

@@ -1,3 +1,4 @@
+import type { ModelProviderCatalogReader } from "../model/model-provider-catalog";
 import { create_provider_model } from "../model/model-defaults";
 import { resolve_model_base_url } from "../../domain/model-endpoint";
 import type { JsonRecord } from "../../domain/json";
@@ -8,10 +9,7 @@ import {
   type ModelSelection,
 } from "../../domain/model";
 import {
-  get_model_group,
-  get_provider_rule,
-  is_model_provider,
-  supports_protocol,
+  supports_provider_protocol,
   type ModelProviderId,
   type ModelProtocol,
 } from "../../domain/model-provider";
@@ -41,11 +39,13 @@ const LEGACY_DEFAULT_URL: Readonly<Record<string, string>> = {
 };
 
 /** 旧配置未保存供应商身份，只有迁移时才根据历史接入地址识别供应商。 */
-function legacy_identity(record: JsonRecord): [ModelProviderId, ModelProtocol] {
+function legacy_identity(
+  record: JsonRecord,
+  providers: ModelProviderCatalogReader,
+): [ModelProviderId, ModelProtocol] {
   const id = String(record["id"] ?? "");
   const protocol = LEGACY_PROTOCOL[String(record["api_format"])] ?? "openai-completions";
-  if (id === "preset-chatgpt" || record["auth_type"] === "oauth")
-    return ["chatgpt", "openai-responses"];
+  if (id === "preset-chatgpt" || record["auth_type"] === "oauth") return ["chatgpt", "siwc"];
   if (id === "preset-antigravity-acp" || protocol === "antigravity-acp")
     return ["antigravity", "antigravity-acp"];
   const url = URL.parse(String(record["api_url"] ?? ""));
@@ -54,9 +54,9 @@ function legacy_identity(record: JsonRecord): [ModelProviderId, ModelProtocol] {
     /^(?:[a-z0-9-]+-)?aiplatform\.googleapis\.com$/u.test(url?.hostname ?? "")
   )
     return ["google-vertex", "google-vertex"];
-  let provider: unknown =
+  let provider: string =
     id === "preset-moonshot" ? "moonshotai-cn" : id.startsWith("preset-") ? id.slice(7) : "custom";
-  if (!is_model_provider(provider) || provider === "custom") {
+  if (!providers.get(provider) || provider === "custom") {
     if (
       url?.origin === "https://api.mistral.ai" &&
       (record["api_format"] === "OpenAI" || record["api_format"] === "OpenAIResponses")
@@ -71,10 +71,7 @@ function legacy_identity(record: JsonRecord): [ModelProviderId, ModelProtocol] {
       provider = url.pathname.startsWith("/inference/go/") ? "opencode-go" : "opencode";
     else provider = url?.origin === "https://openrouter.ai" ? "openrouter" : "custom";
   }
-  return [
-    is_model_provider(provider) && supports_protocol(provider, protocol) ? provider : "custom",
-    protocol,
-  ];
+  return [provider, protocol];
 }
 /** 旧密钥展开后的首项保留原身份，四个用途均参与保留与重映射。 */
 export function migrate_model_settings(
@@ -82,6 +79,7 @@ export function migrate_model_settings(
   raw_selection: unknown,
   new_id: () => string,
   app_language: unknown,
+  providers: ModelProviderCatalogReader,
 ) {
   const selection = normalize_model_selection(raw_selection);
   const selected = Object.values(selection);
@@ -91,16 +89,22 @@ export function migrate_model_settings(
     const id = String(record["id"] ?? "");
     // 已保存供应商身份的配置由领域模型校正协议，只有旧配置需要推断身份。
     if (Object.hasOwn(record, "provider")) {
-      return [Model.from_json(record, id).to_json()];
+      return [Model.from_json(record, id, providers.resolve(record["provider"])).to_json()];
     }
-    const [provider, protocol] = legacy_identity(record);
-    const model = create_provider_model(provider, id, app_language, { ...record, protocol });
-    if (provider === "mistral") model.api_url = get_provider_rule(provider).urls[protocol]!;
-    if (get_model_group(model) === "preset") {
+    const [candidate, protocol] = legacy_identity(record, providers);
+    const identified = providers.get(candidate);
+    const rule =
+      identified && supports_provider_protocol(identified, protocol)
+        ? identified
+        : providers.resolve("custom");
+    const provider = rule.provider_id;
+    const model = create_provider_model(rule, id, app_language, { ...record, protocol });
+    if (provider === "mistral") model.api_url = rule.urls[protocol]!;
+    if (rule.preset) {
       remap.set(id, provider);
       model.id = provider;
       if (provider !== "sakura") {
-        model.api_url = get_provider_rule(provider).urls[protocol] ?? "";
+        model.api_url = rule.urls[protocol] ?? "";
         model.api_key = "";
         return [model];
       }

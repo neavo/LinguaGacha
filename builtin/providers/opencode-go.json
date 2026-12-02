@@ -1,0 +1,14 @@
+{
+  "order": 130,
+  "provider_id": "opencode-go",
+  "provider_id_pi": "opencode-go",
+  "name": "OpenCode Go",
+  "model_id": "gpt-6-luna",
+  "default_protocol": "openai-responses",
+  "urls": {
+    "openai-responses": "https://opencode.ai/inference/go/openai/v1",
+    "openai-completions": "https://opencode.ai/inference/go/openai/v1",
+    "anthropic-messages": "https://opencode.ai/inference/go/anthropic",
+    "google-generative-ai": "https://opencode.ai/inference/go/google/v1beta"
+  }
+}

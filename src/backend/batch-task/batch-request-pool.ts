@@ -1,3 +1,4 @@
+import type { ModelProviderCatalogReader } from "../model/model-provider-catalog";
 import { hash } from "node:crypto";
 import { read_json_record, type JsonValue } from "../../domain/json";
 import { read_model_connection, get_model_access } from "../../domain/model";
@@ -74,6 +75,7 @@ type PendingRequest = {
 
 /** 批量翻译与通用请求共享远端配额，派发仍沿用各批次的执行配置。 */
 export class BatchRequestPool {
+  constructor(private readonly providers?: ModelProviderCatalogReader) {}
   private readonly buckets = new Map<string, RequestBucket>();
   private disposed = false;
 
@@ -83,17 +85,18 @@ export class BatchRequestPool {
   ): RequestPoolSession<Input, Result> {
     if (this.disposed) throw new AppError("runtime.disposed");
     const model = read_json_record(options.model);
-    const limits = resolve_request_limits(model);
+    const rule = this.providers?.resolve(model["provider"]);
+    const limits = resolve_request_limits(model, rule?.max_concurrency);
     const access = get_model_access(model);
     // ACP 的所有型号共用本机账户。HTTP 按远端模型和凭据分桶，不保留密钥原文。
     let bucket_key = "antigravity-acp";
     if (access !== "antigravity") {
-      const configured = read_model_connection(model);
+      const configured = read_model_connection(model, rule);
       const endpoint = resolve_model_endpoint(
         configured.api_url,
         configured.protocol,
         configured.model_id,
-        configured.provider,
+        rule?.urls[configured.protocol],
       );
       const fingerprint = access === "chatgpt" ? "oauth" : hash("sha256", configured.api_key);
       bucket_key = JSON.stringify([

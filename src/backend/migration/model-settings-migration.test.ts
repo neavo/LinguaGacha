@@ -1,3 +1,4 @@
+import { providers } from "../../test/model-provider-fixture";
 import { expect, it } from "vitest";
 import { migrate_model_settings } from "./model-settings-migration";
 
@@ -34,6 +35,7 @@ it("迁移选中的账户、独立密钥及免密代理，刷新保留已有身�
     { agent: "preset-chatgpt", agent_media: "vertex" },
     id,
     "EN",
+    providers,
   );
   expect(result.models.map((model) => model.provider)).toEqual([
     "chatgpt",
@@ -43,6 +45,7 @@ it("迁移选中的账户、独立密钥及免密代理，刷新保留已有身�
     "deepseek",
     "mistral",
   ]);
+  expect(result.models[0]).toMatchObject({ provider: "chatgpt", protocol: "siwc" });
   expect(result.models.slice(1, 3)).toMatchObject([
     { id: "vertex", api_key: "one" },
     { name: "Vertex_3", api_key: "two" },
@@ -52,7 +55,9 @@ it("迁移选中的账户、独立密钥及免密代理，刷新保留已有身�
     protocol: "mistral-conversations",
   });
   expect(result.selection).toMatchObject({ agent: "chatgpt", agent_media: "vertex" });
-  expect(migrate_model_settings(result.models, result.selection, id, "EN")).toEqual(result);
+  expect(migrate_model_settings(result.models, result.selection, id, "EN", providers)).toEqual(
+    result,
+  );
 });
 
 it.each([
@@ -69,7 +74,13 @@ it.each([
     api_format: "OpenAIResponses",
     api_url: "https://api.mistral.ai" + path,
   };
-  const result = migrate_model_settings([record], { translation: record.id }, () => "new", "EN");
+  const result = migrate_model_settings(
+    [record],
+    { translation: record.id },
+    () => "new",
+    "EN",
+    providers,
+  );
   expect(result.models).toMatchObject([{ id: record.id, provider, protocol, api_url }]);
 });
 
@@ -85,6 +96,7 @@ it("保留被子用途选中的无密钥旧模板", () => {
     { agent_batch_translation: "active" },
     () => "new",
     "EN",
+    providers,
   );
   expect(result.models).toMatchObject([{ id: "active", provider: "custom" }]);
 });
@@ -105,6 +117,7 @@ it.each([
     { translation: previous.id },
     () => "new",
     "ZH",
+    providers,
   );
   expect(result.models).toMatchObject([
     { ...settings, id: "sakura", provider: "sakura", protocol: "sakura", api_key: key },

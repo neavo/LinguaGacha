@@ -30,14 +30,6 @@ export const ko_kr_model_page = {
     fetch: "가져오기",
     test: "테스트",
   },
-  providers: {
-    custom: "사용자 지정 공급자",
-    zhipu: "Zhipu",
-    moonshot: "Moonshot",
-    aliyun: "Aliyun",
-    volcengine: "Volcengine",
-    stepfun: "StepFun",
-  },
   dialog: {
     selector: {
       search_placeholder: "필터링 …",

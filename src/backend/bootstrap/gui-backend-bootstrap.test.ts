@@ -1111,7 +1111,11 @@ function project_api(base_url: string) {
 function create_options(app_root: string) {
   const builtin_root = path.join(app_root, "builtin");
   const paths = new AppPathService({ appRoot: app_root, builtinRoot: builtin_root });
-  fs.mkdirSync(builtin_root, { recursive: true });
+  fs.mkdirSync(paths.get_builtin_path("providers"), { recursive: true });
+  fs.copyFileSync(
+    "builtin/providers/custom.json",
+    paths.get_builtin_path("providers", "custom.json"),
+  );
   fs.writeFileSync(path.join(app_root, "version.txt"), "1.2.3");
   fs.writeFileSync(
     paths.get_agent_system_prompt_path(),

@@ -1,3 +1,4 @@
+import { providers } from "../../test/model-provider-fixture";
 import type { BatchTaskRequestState } from "../../domain/batch-task";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { log_error_from_message } from "../../shared/error";
@@ -18,7 +19,7 @@ describe("BatchRequestPool", () => {
   });
 
   it("ACP 账号跨模型共享额度并遵守在途批次的低并发设置", async () => {
-    const pool = new BatchRequestPool();
+    const pool = new BatchRequestPool(providers);
     const options = {
       timeout_ms: 60000,
       on_state: vi.fn(),
@@ -40,7 +41,7 @@ describe("BatchRequestPool", () => {
   });
 
   it("同一远端资源共用并发与 RPM，并在积压批次间轮转", async () => {
-    const pool = new BatchRequestPool();
+    const pool = new BatchRequestPool(providers);
     const first = deferred();
     const dispatch = vi.fn((id: string) =>
       id === "a0" ? first.promise : Promise.resolve(response()),
@@ -76,7 +77,7 @@ describe("BatchRequestPool", () => {
   });
 
   it("跨批次共享退让和冷却时刻，取消一批保留另一批的恢复资格", async () => {
-    const pool = new BatchRequestPool();
+    const pool = new BatchRequestPool(providers);
     const first = deferred();
     const second = deferred();
     const dispatch = vi
@@ -113,7 +114,7 @@ describe("BatchRequestPool", () => {
   });
 
   it("不可重试错误只拒绝对应请求，调用方取消本批后继续派发其它批次", async () => {
-    const pool = new BatchRequestPool();
+    const pool = new BatchRequestPool(providers);
     const model = { api_key: "key", threshold: { concurrency_limit: 1 } };
     const dispatch = vi.fn(async (id: string) =>
       id === "a0"
@@ -227,7 +228,7 @@ describe("BatchRequestPool", () => {
       response: native_response,
     });
     const on_attempt = vi.fn();
-    const session = new BatchRequestPool().open_session({
+    const session = new BatchRequestPool(providers).open_session({
       model,
       timeout_ms: 120_000,
       dispatch,
@@ -254,7 +255,7 @@ describe("BatchRequestPool", () => {
       api_key: "key",
       threshold: { concurrency_limit: 1, rpm_limit: 60 },
     };
-    const pool = new BatchRequestPool();
+    const pool = new BatchRequestPool(providers);
     const common = { model, timeout_ms: 120_000, on_state: vi.fn(), on_failure: vi.fn() };
     const text = pool.open_session({
       ...common,
@@ -280,7 +281,7 @@ describe("BatchRequestPool", () => {
 
   // 16 是本次明确要求的并发上限，验证真实升档后的额度。
   it("双零从 4 开始，每次成功升档至 16，空闲后重新探测", async () => {
-    const pool = new BatchRequestPool();
+    const pool = new BatchRequestPool(providers);
     const request = vi.fn(async () => response());
     const threshold = { concurrency_limit: 0, rpm_limit: 0 };
     const { session } = setup(request, "A", threshold, 120_000, pool);
@@ -545,7 +546,7 @@ function setup(
   keys = "A",
   threshold = { concurrency_limit: 8, rpm_limit: 0 },
   timeout_ms = 120_000,
-  pool = new BatchRequestPool(),
+  pool = new BatchRequestPool(providers),
 ) {
   const state = vi.fn<(state: BatchTaskRequestState) => void>();
   const failures = vi.fn();

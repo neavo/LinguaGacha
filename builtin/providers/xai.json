@@ -1,0 +1,12 @@
+{
+  "order": 70,
+  "provider_id": "xai",
+  "provider_id_pi": "xai",
+  "name": "xAI",
+  "model_id": "grok-4.6",
+  "default_protocol": "openai-responses",
+  "urls": {
+    "openai-responses": "https://api.x.ai/v1",
+    "openai-completions": "https://api.x.ai/v1"
+  }
+}

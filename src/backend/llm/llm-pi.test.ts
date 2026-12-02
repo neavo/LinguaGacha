@@ -1,3 +1,4 @@
+import { providers } from "../../test/model-provider-fixture";
 import { Type } from "typebox";
 import {
   fauxAssistantMessage,
@@ -39,12 +40,20 @@ const create_pi_request = (
         agent: DEFAULT_MODEL_AGENT_CONFIG,
       },
       catalog,
+      providers,
     ),
     on_effective_model,
   );
 
 const TEST_USER_AGENT = "LinguaGacha/Test";
-const TEST_REQUEST_IDENTITY = { user_agent: TEST_USER_AGENT, session_id: "test-session" };
+/** 用同一请求身份和供应商目录生成适配器输入。 */
+function read_snapshot(model: JsonRecord) {
+  return read_model_request_snapshot(
+    model,
+    { user_agent: TEST_USER_AGENT, session_id: "test-session" },
+    providers.resolve(model["provider"]),
+  );
+}
 
 describe("pi-ai 请求适配", () => {
   it.each([
@@ -96,9 +105,10 @@ describe("pi-ai 请求适配", () => {
           maxTokens: 65_536,
         },
       ]),
+      providers,
     );
     const request = resolve_one_shot_pi_request(
-      read_model_request_snapshot(configured, TEST_REQUEST_IDENTITY),
+      read_snapshot(configured),
       [{ role: "user", content: "ping" }],
       new AbortController().signal,
       capability,
@@ -132,7 +142,7 @@ describe("pi-ai 请求适配", () => {
         model_id: "gemini-fixture",
         api_key: "vertex-key",
       });
-      const snapshot = read_model_request_snapshot(configured, TEST_REQUEST_IDENTITY);
+      const snapshot = read_snapshot(configured);
       const request = create_pi_request(
         snapshot,
         [{ role: "user", content: "ping" }],
@@ -175,7 +185,7 @@ describe("pi-ai 请求适配", () => {
       });
     };
     try {
-      const snapshot = read_model_request_snapshot(
+      const snapshot = read_snapshot(
         create_model({
           provider: "google-vertex",
           protocol: "google-vertex",
@@ -183,7 +193,6 @@ describe("pi-ai 请求适配", () => {
           model_id: "gemini-fixture",
           api_key: "vertex-key",
         }),
-        TEST_REQUEST_IDENTITY,
       );
       const request = create_pi_request(
         snapshot,
@@ -209,17 +218,14 @@ describe("pi-ai 请求适配", () => {
     const capability = resolve_model_capability(
       ConfiguredModel.from_json(configured, "test-model"),
       catalog,
+      providers,
     );
-    const resolved = resolve_pi_model(
-      read_model_request_snapshot(configured, TEST_REQUEST_IDENTITY),
-      capability,
-      {
-        name: "DeepSeek",
-        input: ["text"],
-        contextWindow: capability.agent_limits.context_window,
-        maxTokens: capability.agent_limits.max_output_tokens,
-      },
-    );
+    const resolved = resolve_pi_model(read_snapshot(configured), capability, {
+      name: "DeepSeek",
+      input: ["text"],
+      contextWindow: capability.agent_limits.context_window,
+      maxTokens: capability.agent_limits.max_output_tokens,
+    });
     let payload: unknown;
     await resolved
       .streamSimple(
@@ -295,10 +301,11 @@ describe("pi-ai 请求适配", () => {
     ["anthropic-messages", "anthropic", "anthropic-messages"],
     ["google-generative-ai", "google", "google-generative-ai"],
   ] as const)("把 %s 映射到 %s/%s", (protocol, provider, api) => {
-    const snapshot = read_model_request_snapshot(create_model({ protocol }), TEST_REQUEST_IDENTITY);
+    const snapshot = read_snapshot(create_model({ protocol }));
     const capability = resolve_model_capability(
       ConfiguredModel.from_json(create_model({ protocol }), "test-model"),
       catalog,
+      providers,
     );
     const resolved = resolve_pi_model(snapshot, capability, {
       name: "Test",
@@ -328,14 +335,13 @@ describe("pi-ai 请求适配", () => {
       );
       globalThis.fetch = process_fetch;
       try {
-        const snapshot = read_model_request_snapshot(
+        const snapshot = read_snapshot(
           create_model({
             protocol,
             provider,
             api_url: "https://proxy.example/v1",
             model_id,
           }),
-          TEST_REQUEST_IDENTITY,
         );
         const request = create_pi_request(
           snapshot,
@@ -358,10 +364,7 @@ describe("pi-ai 请求适配", () => {
   );
 
   it("在协议转换前拒绝空业务提示词", () => {
-    const snapshot = read_model_request_snapshot(
-      create_model({ protocol: "openai-responses" }),
-      TEST_REQUEST_IDENTITY,
-    );
+    const snapshot = read_snapshot(create_model({ protocol: "openai-responses" }));
 
     expect(() =>
       create_pi_request(snapshot, [{ role: "user", content: "   " }], new AbortController().signal),
@@ -447,6 +450,20 @@ describe("pi-ai 请求适配", () => {
     expect(payload).toMatchObject({ top_p: 0.8, custom_flag: true });
     expect(payload).not.toHaveProperty("reasoning_effort");
     expect(payload).not.toHaveProperty("thinking");
+  });
+
+  it("继承上游的供应商改用代理地址后仍保持上游供应商身份", () => {
+    const request = resolve_request({
+      provider: "zhipu",
+      protocol: "openai-completions",
+      api_url: "https://proxy.example/v1",
+      model_id: "glm-5.3-flash",
+    });
+    expect(request.model).toMatchObject({
+      provider: "zai",
+      api: "openai-completions",
+      baseUrl: "https://proxy.example/v1",
+    });
   });
 
   it("非推理 Responses 由 Pi 生成 Items，且不注入 reasoning", async () => {
@@ -538,13 +555,14 @@ describe("pi-ai 请求适配", () => {
       model_id: "custom-model",
     });
     const disabled = resolve_one_shot_pi_request(
-      read_model_request_snapshot(configured, TEST_REQUEST_IDENTITY),
+      read_snapshot(configured),
       [{ role: "user", content: "ping" }],
       new AbortController().signal,
       {
         ...resolve_model_capability(
           ConfiguredModel.from_json(configured, "fixture"),
           create_pi_model_index([]),
+          providers,
         ),
         compat: { supportsStrictMode: false },
       },
@@ -856,7 +874,7 @@ describe("pi-ai 请求适配", () => {
     expect(config).not.toHaveProperty("maxOutputTokens");
   });
 
-  it("Gemini 别名保留原始 ID 且不继承目录挡位", async () => {
+  it("Gemini 别名保留原始 ID 并按有效 ID 继承目录挡位", async () => {
     const request = resolve_request({
       protocol: "google-generative-ai",
       api_url: "https://google-proxy.example/api",
@@ -870,11 +888,11 @@ describe("pi-ai 请求适配", () => {
     expect(request.model).toMatchObject({
       id: "vendor/models/gemini-3.6-flash:free",
       baseUrl: "https://google-proxy.example/api/v1beta",
-      reasoning: false,
+      reasoning: true,
     });
-    expect(request.options).not.toHaveProperty("reasoning");
+    expect(request.options.reasoning).toBe("high");
     expect(payload["model"]).toBe("vendor/models/gemini-3.6-flash:free");
-    expect(config).not.toHaveProperty("thinkingConfig");
+    expect(config["thinkingConfig"]).toBeDefined();
   });
 });
 
@@ -885,10 +903,10 @@ describe("真实适配器的产品参数", () => {
       "test",
     );
     const request = resolve_one_shot_pi_request(
-      read_model_request_snapshot(configured.to_json(), TEST_REQUEST_IDENTITY),
+      read_snapshot(configured.to_json()),
       [{ role: "user", content: "Hello" }],
       new AbortController().signal,
-      resolve_model_capability(configured, create_pi_model_index([])),
+      resolve_model_capability(configured, create_pi_model_index([]), providers),
     );
     const payload = await capture_payload(request);
     expect(payload.service_tier).toBe("priority");
@@ -908,12 +926,12 @@ describe("真实适配器的产品参数", () => {
       "test",
     );
     const capability = {
-      ...resolve_model_capability(configured, create_pi_model_index([])),
+      ...resolve_model_capability(configured, create_pi_model_index([]), providers),
       reasoning: true,
       available_thinking_levels: ["DEFAULT", "OFF", "HIGH"] as const,
       compat,
     };
-    const snapshot = read_model_request_snapshot(configured.to_json(), TEST_REQUEST_IDENTITY);
+    const snapshot = read_snapshot(configured.to_json());
     const request = resolve_one_shot_pi_request(
       snapshot,
       [{ role: "user", content: "Hello" }],
@@ -973,12 +991,13 @@ describe.each(["openai-responses", "anthropic-messages"] as const)(
         request: { extra_body_custom_enable: true, extra_body },
       });
       const request = resolve_one_shot_pi_request(
-        read_model_request_snapshot(configured, TEST_REQUEST_IDENTITY),
+        read_snapshot(configured),
         [{ role: "user", content: "继续" }],
         new AbortController().signal,
         resolve_model_capability(
           ConfiguredModel.from_json(configured, "test"),
           create_pi_model_index([record]),
+          providers,
         ),
       );
       const payload = await capture_payload(
@@ -1035,7 +1054,7 @@ describe("统一多模态请求", () => {
     ],
   ])("%s 将供应商音频策略应用到 Pi 最终载荷", async (model_id, audio) => {
     const request = create_pi_request(
-      read_model_request_snapshot(
+      read_snapshot(
         create_model({
           model_id,
           provider: model_id.startsWith("qwen")
@@ -1045,7 +1064,6 @@ describe("统一多模态请求", () => {
               : "custom",
           protocol: "openai-responses",
         }),
-        TEST_REQUEST_IDENTITY,
       ),
       [{ role: "user", content: [{ type: "audio", mime_type: "audio/mpeg", data: "YWJj" }] }],
       new AbortController().signal,
@@ -1055,14 +1073,13 @@ describe("统一多模态请求", () => {
 
   it("Vertex 沿用 Google 媒体结构", async () => {
     const request = create_pi_request(
-      read_model_request_snapshot(
+      read_snapshot(
         create_model({
           provider: "google-vertex",
           protocol: "google-vertex",
           api_url: "https://aiplatform.googleapis.com/v1/projects/test/locations/global",
           model_id: "gemini-2.5-flash",
         }),
-        TEST_REQUEST_IDENTITY,
       ),
       [{ role: "user", content: [{ type: "video", mime_type: "video/mp4", data: "YWJj" }] }],
       new AbortController().signal,
@@ -1075,13 +1092,12 @@ describe("统一多模态请求", () => {
 
   it("OAuth Responses 保留视频并沿用账户载荷约束", async () => {
     const request = create_pi_request(
-      read_model_request_snapshot(
+      read_snapshot(
         create_model({
-          protocol: "openai-responses",
+          protocol: "siwc",
           provider: "chatgpt",
           api_url: "https://api.openai.com/v1",
         }),
-        TEST_REQUEST_IDENTITY,
       ),
       [{ role: "user", content: [{ type: "video", mime_type: "video/mp4", data: "YWJj" }] }],
       new AbortController().signal,
@@ -1107,7 +1123,7 @@ describe("统一多模态请求", () => {
     "sakura",
   ] as const)("%s 没有文字的音频消息仍会发送", async (protocol) => {
     const request = create_pi_request(
-      read_model_request_snapshot(create_model({ protocol }), TEST_REQUEST_IDENTITY),
+      read_snapshot(create_model({ protocol })),
       [{ role: "user", content: [{ type: "audio", mime_type: "audio/wav", data: "YWJj" }] }],
       new AbortController().signal,
     );
@@ -1120,7 +1136,7 @@ function resolve_request(
   overrides: JsonRecord,
   on_effective_model?: Parameters<typeof resolve_one_shot_pi_request>[4],
 ): ResolvedRequest {
-  const snapshot = read_model_request_snapshot(create_model(overrides), TEST_REQUEST_IDENTITY);
+  const snapshot = read_snapshot(create_model(overrides));
   return create_pi_request(
     snapshot,
     [

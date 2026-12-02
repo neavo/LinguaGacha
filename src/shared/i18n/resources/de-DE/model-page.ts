@@ -33,14 +33,6 @@ export const de_de_model_page = {
     fetch: "Abrufen",
     test: "Testen",
   },
-  providers: {
-    custom: "Eigener Anbieter",
-    zhipu: "Zhipu",
-    moonshot: "Moonshot",
-    aliyun: "Aliyun",
-    volcengine: "Volcengine",
-    stepfun: "StepFun",
-  },
   dialog: {
     selector: {
       search_placeholder: "Filtern …",

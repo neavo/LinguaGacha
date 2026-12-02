@@ -204,7 +204,7 @@ describe("Pi 载荷的产品规则", () => {
     const results = [
       apply_request_overrides(snapshot, source),
       apply_request_overrides(
-        { ...snapshot, provider: "chatgpt" },
+        { ...snapshot, provider: "chatgpt", protocol: "siwc" },
         { ...source, stream: true, store: false },
       ),
     ];
@@ -299,6 +299,7 @@ describe("Pi 载荷的产品规则", () => {
 function create_snapshot(overrides: Partial<ModelRequestSnapshot> = {}): ModelRequestSnapshot {
   return {
     provider: "custom",
+    provider_id_pi: "",
     protocol: "openai-completions",
     api_key: "key",
     endpoint: {

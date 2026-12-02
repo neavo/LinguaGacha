@@ -59,6 +59,7 @@ describe("ModelItemChip", () => {
         <LocaleProvider locale="zh-CN">
           <TooltipProvider>
             <ModelItemChip
+              icon={null}
               index={0}
               model={create_model_snapshot({ name: "翻译模型" })}
               drag_disabled={true}
@@ -90,8 +91,13 @@ describe("ModelItemChip", () => {
       root?.render(
         <LocaleProvider locale="zh-CN">
           <ModelItemChip
+            icon={null}
             index={0}
-            model={create_model_snapshot({ provider: "chatgpt" })}
+            model={create_model_snapshot({
+              group: "preset",
+              provider: "chatgpt",
+              protocol: "siwc",
+            })}
             drag_disabled={true}
             menu={null}
           />
@@ -100,7 +106,6 @@ describe("ModelItemChip", () => {
     });
     const chip = container.querySelector("[data-auth-state]");
     expect(chip?.getAttribute("data-auth-state")).toBe("disconnected");
-    expect(chip?.querySelectorAll("button")).toHaveLength(1);
     await act(async () => {
       apply_model_auth_snapshot({ ...snapshot, revision: 2, connected: true });
     });

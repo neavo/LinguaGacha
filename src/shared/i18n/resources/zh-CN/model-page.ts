@@ -28,14 +28,6 @@ export const zh_cn_model_page = {
     fetch: "获取",
     test: "测试",
   },
-  providers: {
-    custom: "自定义供应商",
-    zhipu: "智谱",
-    moonshot: "月之暗面",
-    aliyun: "阿里云",
-    volcengine: "火山引擎",
-    stepfun: "阶跃星辰",
-  },
   dialog: {
     selector: {
       search_placeholder: "筛选 …",

@@ -1,0 +1,11 @@
+{
+  "order": 90,
+  "provider_id": "mistral",
+  "provider_id_pi": "mistral",
+  "name": "Mistral",
+  "model_id": "mistral-large-latest",
+  "default_protocol": "mistral-conversations",
+  "urls": {
+    "mistral-conversations": "https://api.mistral.ai"
+  }
+}

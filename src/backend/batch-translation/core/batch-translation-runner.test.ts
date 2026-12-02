@@ -1,3 +1,4 @@
+import { providers } from "../../../test/model-provider-fixture";
 import { BatchTaskRuntime, BatchTaskCompletionError } from "../../batch-task/batch-task-runtime";
 import { BatchRequestPool } from "../../batch-task/batch-request-pool";
 import { LogWriter } from "../../log/log-manager";
@@ -755,6 +756,7 @@ describe("BatchTranslationRunner", () => {
       executorClient: pool,
       taskPlanner: create_test_task_planner(),
       llmClient: new LLMClient({
+        providers,
         userAgent: "LinguaGacha/test",
         catalog: create_pi_model_catalog_fixture([]),
       }),

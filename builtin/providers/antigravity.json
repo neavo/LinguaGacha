@@ -1,0 +1,18 @@
+{
+  "order": 20,
+  "provider_id": "antigravity",
+  "provider_id_pi": "",
+  "name": "Antigravity",
+  "model_id": "gemini-4-hydrogen",
+  "default_protocol": "antigravity-acp",
+  "urls": {
+    "antigravity-acp": ""
+  },
+  "max_concurrency": 4,
+  "threshold": {
+    "output_token_limit": 0,
+    "concurrency_limit": 4
+  },
+  "default_thinking_level": "HIGH",
+  "preset": true
+}

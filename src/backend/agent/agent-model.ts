@@ -1,3 +1,4 @@
+import type { ModelProviderCatalogReader } from "../model/model-provider-catalog";
 import type { AcpCapabilityReader } from "../acp/acp-client";
 import type { AcpService } from "../acp/acp-service";
 import type {
@@ -37,6 +38,7 @@ export function resolve_agent_model(
   config: JsonRecord,
   agent_model: Model,
   usage: AgentModelUsage,
+  providers?: ModelProviderCatalogReader,
 ): Model | null {
   if (usage === "agent") return Model.from_json(agent_model.to_json(), agent_model.id);
   const model_id = normalize_model_selection(config["model_selection"])[
@@ -45,7 +47,7 @@ export function resolve_agent_model(
   if (model_id === null) return Model.from_json(agent_model.to_json(), agent_model.id);
   const raw = read_config_model_records(config).find((item) => item["id"] === model_id);
   if (raw === undefined) return null;
-  return Model.from_json(structuredClone(raw), model_id);
+  return Model.from_json(structuredClone(raw), model_id, providers?.resolve(raw["provider"]));
 }
 
 /** 批量工具降级只调整本次副本，不影响其它功能用途。 */
@@ -55,15 +57,19 @@ export function resolve_agent_batch_model(
   usage: AgentModelUsage,
   catalog: PiModelIndex,
   thinking_downgrade: boolean,
+  providers?: ModelProviderCatalogReader,
   acp?: AcpCapabilityReader,
 ): Model {
-  const model = resolve_agent_model(config, agent_model, usage);
+  const model = resolve_agent_model(config, agent_model, usage, providers);
   if (model === null) throw new AppErrors.AppError("model.not_found");
   if (!thinking_downgrade) return model;
   // 按升序查找第一个显式等级，跳过表示平台默认策略的 `DEFAULT`。
-  const level = resolve_model_capability(model, catalog, acp).available_thinking_levels.find(
-    (candidate) => candidate !== "DEFAULT",
-  );
+  const level = resolve_model_capability(
+    model,
+    catalog,
+    providers,
+    acp,
+  ).available_thinking_levels.find((candidate) => candidate !== "DEFAULT");
   if (level === undefined) return model;
   return Model.from_json({ ...model.to_json(), thinking: { level } }, model.id);
 }
@@ -74,6 +80,7 @@ export function register_agent_model(
   config: JsonRecord,
   identity: Pick<ModelRequestIdentity, "user_agent">,
   catalog: PiModelCatalogReader,
+  providers?: ModelProviderCatalogReader,
   auth?: Pick<ChatGPTAuthService, "bind" | "resolve">,
   acp?: { service: AcpService; chat_id: string },
 ): {
@@ -81,12 +88,21 @@ export function register_agent_model(
   thinkingLevel: PiModelThinkingLevel;
   model_config: Model;
 } {
-  const configured_model = resolve_model_for_usage(config, "agent");
+  const configured_model = resolve_model_for_usage(config, "agent", providers);
   if (configured_model === null) throw new AppErrors.AppError("model.not_found");
-  const capability = resolve_model_capability(configured_model, catalog.read(), acp?.service);
-  const snapshot = read_model_request_snapshot(configured_model.to_json(), {
-    user_agent: identity.user_agent,
-  });
+  const capability = resolve_model_capability(
+    configured_model,
+    catalog.read(),
+    providers,
+    acp?.service,
+  );
+  const snapshot = read_model_request_snapshot(
+    configured_model.to_json(),
+    {
+      user_agent: identity.user_agent,
+    },
+    providers?.resolve(configured_model.provider),
+  );
   const api_key = snapshot.api_key || "no_key_required";
   const configured_name = configured_model.name.trim();
   if (snapshot.protocol === "antigravity-acp") {

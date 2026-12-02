@@ -1,0 +1,54 @@
+[
+  {
+    "match": {
+      "provider": "aliyun",
+      "protocol": "openai-responses"
+    },
+    "request": {
+      "responses_audio_format": "data_uri"
+    }
+  },
+  {
+    "match": {
+      "provider": "volcengine",
+      "protocol": "openai-responses"
+    },
+    "request": {
+      "responses_audio_format": "audio_url",
+      "supports_reasoning_summary": false
+    }
+  },
+  {
+    "match": {
+      "model": "*deepseek-v4.1-flash*"
+    },
+    "reasoning": true,
+    "thinking_level_map": {
+      "off": "none",
+      "minimal": null,
+      "low": "low",
+      "medium": null,
+      "high": "high",
+      "xhigh": null,
+      "max": "max"
+    }
+  },
+  {
+    "match": {
+      "model": "*doubao-seed*"
+    },
+    "reasoning": true,
+    "thinking_level_map": {
+      "off": "minimal",
+      "minimal": null,
+      "low": "low",
+      "medium": "medium",
+      "high": "high",
+      "xhigh": null,
+      "max": null
+    },
+    "request": {
+      "supports_reasoning_summary": false
+    }
+  }
+]

@@ -84,16 +84,16 @@ describe("LLM 请求策略", () => {
       ),
     ).toThrow("different projects or locations");
   });
-  it("OAuth 地址及大小写混合认证头不能由配置改写", () => {
+  it("OAuth 固定官方地址并拒绝大小写混合保留认证头", () => {
     const identity = { user_agent: "test", session_id: "run" };
     const model = {
       provider: "chatgpt",
-      protocol: "openai-responses",
-      api_url: "https://api.openai.com/v1",
+      protocol: "siwc",
+      api_url: "https://other.test/v1",
     };
-    expect(() =>
-      read_model_request_snapshot({ ...model, api_url: "https://other.test/v1" }, identity),
-    ).toThrow();
+    expect(read_model_request_snapshot(model, identity).endpoint.base_url).toBe(
+      "https://api.openai.com/v1",
+    );
     expect(() =>
       read_model_request_snapshot(
         {

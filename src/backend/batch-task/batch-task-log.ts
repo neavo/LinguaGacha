@@ -1,5 +1,5 @@
 import type { JsonRecord } from "../../domain/json";
-import { read_model_connection, PROTOCOL_NAMES } from "../../domain/model";
+import { read_model_connection } from "../../domain/model";
 import type { LogError } from "../../shared/error";
 import type { TextResolver } from "../../shared/i18n";
 import type { LogWriter } from "../log/log-manager";
@@ -13,7 +13,7 @@ export function log_batch_task_start(
 ): void {
   const rows = [
     `${t("app.log.provider")} - ${String(model["name"] ?? "")}`,
-    `${t("app.log.api_type")} - ${PROTOCOL_NAMES[read_model_connection(model).protocol]}`,
+    `${t("app.log.api_type")} - ${read_model_connection(model).protocol}`,
     `${t("app.log.api_url")} - ${String(model["api_url"] ?? "")}`,
     `${t("app.log.model_id")} - ${String(model["model_id"] ?? "")}`,
   ];

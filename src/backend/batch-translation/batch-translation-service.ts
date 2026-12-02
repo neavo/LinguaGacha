@@ -1,3 +1,4 @@
+import type { ModelProviderCatalogReader } from "../model/model-provider-catalog";
 import type { BatchTaskListSnapshot, BatchTaskResult } from "../../domain/batch-task";
 import type { BatchTaskRuntime, BatchTaskRunHandle } from "../batch-task/batch-task-runtime";
 import type { LogWriter } from "../log/log-manager";
@@ -31,6 +32,7 @@ export class BatchTranslationService {
     private readonly settings: Pick<AppSettingService, "read_setting">,
     private readonly project_settings: CacheReadPort["settings"], // 已提交的工程设置
     private readonly log: Pick<LogWriter, "scope">,
+    private readonly providers?: ModelProviderCatalogReader,
   ) {}
   /** 收窄公开请求，返回受理结果与当前快照。 */
   public async start(request: JsonRecord): Promise<{
@@ -135,7 +137,8 @@ export class BatchTranslationService {
   /** 运行 lease 内组合应用设置与项目语言并准备模型，本轮执行固定使用该快照。 */
   private read_run_context(model?: Model): BatchTranslationRunContext {
     const settings = this.settings.read_setting();
-    const selected_model = model ?? resolve_model_for_usage(settings, "translation");
+    const selected_model =
+      model ?? resolve_model_for_usage(settings, "translation", this.providers);
     if (selected_model === null) throw new AppError("model.not_found");
     return {
       config_snapshot: build_project_execution_settings(

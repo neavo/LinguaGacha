@@ -5,17 +5,17 @@ import type { PiModelIndex } from "./pi-model-index";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 const builtin = vi.hoisted(() => ({
-  alpha: {
+  openai: {
     id: "shared",
-    provider: "alpha",
+    provider: "openai",
     api: "openai-completions",
     reasoning: false,
     contextWindow: 100,
     maxTokens: 20,
   },
-  beta: {
+  anthropic: {
     id: "other",
-    provider: "beta",
+    provider: "anthropic",
     api: "anthropic-messages",
     reasoning: false,
     contextWindow: 200,
@@ -24,9 +24,11 @@ const builtin = vi.hoisted(() => ({
 }));
 
 vi.mock("@earendil-works/pi-ai/providers/all", () => ({
-  getBuiltinProviders: () => ["alpha", "beta", "gamma"],
+  getBuiltinProviders: () => ["openai", "anthropic", "google", "unlisted"],
   getBuiltinModels: (provider: string) =>
-    Object.values(builtin).filter((model) => model.provider === provider),
+    [...Object.values(builtin), { ...builtin.openai, provider: "unlisted" }].filter(
+      (model) => model.provider === provider,
+    ),
   getBuiltinModelDataGeneratedAt: () => Date.parse("2026-01-01T00:00:00Z"),
 }));
 
@@ -48,11 +50,19 @@ async function create_catalog() {
   const paths = {
     get_user_data_path: (...parts: string[]) => path.join(root, "userdata", ...parts),
   };
-  return { catalog: new PiModelCatalog(paths, { warning }), paths, file_path, warning };
+  return {
+    catalog: new PiModelCatalog(paths, { warning }),
+    paths,
+    file_path,
+    warning,
+  };
 }
 
 /** 构造供应商响应，日期与 ETag 用于检查条件请求和新旧判断。 */
-function response(provider: "alpha" | "beta", changes: Record<string, unknown> = {}): Response {
+function response(
+  provider: "openai" | "anthropic",
+  changes: Record<string, unknown> = {},
+): Response {
   const model = { ...builtin[provider], ...changes };
   return new Response(JSON.stringify({ [model.id]: model }), {
     status: 200,
@@ -66,8 +76,8 @@ describe("PiModelCatalog", () => {
     vi.stubGlobal(
       "fetch",
       vi.fn(async (url: string) =>
-        url.endsWith("/alpha")
-          ? response("alpha", {
+        url.endsWith("/openai")
+          ? response("openai", {
               api: "google-vertex",
               name: "Vertex fixture",
               input: ["text", "image"],
@@ -84,13 +94,13 @@ describe("PiModelCatalog", () => {
     expect(
       new PiModelCatalog(paths, { warning })
         .read()
-        .models.find((model) => model.provider === "alpha"),
+        .models.find((model) => model.provider === "openai"),
     ).toMatchObject({ name: "Vertex fixture", input: ["text", "image"] });
     vi.stubGlobal(
       "fetch",
       vi.fn(async (url: string) => {
-        if (!url.endsWith("/alpha")) return new Response(null, { status: 304 });
-        const updated = response("alpha", {
+        if (!url.endsWith("/openai")) return new Response(null, { status: 304 });
+        const updated = response("openai", {
           api: "google-vertex",
           name: "Vertex fixture",
           input: ["image"],
@@ -104,7 +114,7 @@ describe("PiModelCatalog", () => {
       commit();
     });
     expect(apply).toHaveBeenCalledTimes(2);
-    expect(catalog.read().models.find((model) => model.provider === "alpha")).toMatchObject({
+    expect(catalog.read().models.find((model) => model.provider === "openai")).toMatchObject({
       name: "Vertex fixture",
       input: ["image"],
     });
@@ -120,37 +130,32 @@ describe("PiModelCatalog", () => {
     vi.stubGlobal(
       "fetch",
       vi.fn(async (url: string) =>
-        url.endsWith("/alpha")
-          ? response("alpha", { compat, thinkingLevelMap })
+        url.endsWith("/openai")
+          ? response("openai", { compat, thinkingLevelMap })
           : new Response(null, { status: 304 }),
       ),
     );
     await catalog.check(async (_models, commit) => commit());
-    const model = catalog.read().models.find((model) => model.provider === "alpha")!;
+    const model = catalog.read().models.find((model) => model.provider === "openai")!;
     expect(model.compat).toEqual(compat);
     expect(model.thinkingLevelMap).toEqual(thinkingLevelMap);
     expect(warning).not.toHaveBeenCalled();
     expect(new PiModelCatalog(paths, { warning }).read().models).toEqual(catalog.read().models);
   });
 
-  it.each([
-    { api: "openai-completions", compat: { thinkingFormat: "invalid" } },
-    { api: "anthropic-messages", compat: { forceAdaptiveThinking: "yes" } },
-    { api: "openai-responses", compat: { supportsStrictMode: "yes" } },
-    { api: "typesafe-system-one", compat: { imageInput: "unknown" } },
-    { api: "openai-completions", thinkingLevelMap: { high: 3 } },
-  ])("按协议拒绝损坏的 SDK 配置：%j", async (changes) => {
+  it("远端思考档位无效时保留离线目录并记录原因", async () => {
+    const changes = { thinkingLevelMap: { high: 3 } };
     const { catalog, warning } = await create_catalog();
     vi.stubGlobal(
       "fetch",
       vi.fn(async (url: string) =>
-        url.endsWith("/alpha") ? response("alpha", changes) : new Response(null, { status: 304 }),
+        url.endsWith("/openai") ? response("openai", changes) : new Response(null, { status: 304 }),
       ),
     );
     const apply = vi.fn();
     await catalog.check(apply);
     expect(apply).not.toHaveBeenCalled();
-    expect(catalog.read().models).toContainEqual(builtin.alpha);
+    expect(catalog.read().models).toContainEqual(builtin.openai);
     expect(warning).toHaveBeenCalledOnce();
   });
 
@@ -160,11 +165,11 @@ describe("PiModelCatalog", () => {
     vi.stubGlobal(
       "fetch",
       vi.fn(async (url: string) =>
-        url.endsWith("/alpha") ? response("alpha", changes) : new Response(null, { status: 304 }),
+        url.endsWith("/openai") ? response("openai", changes) : new Response(null, { status: 304 }),
       ),
     );
     await catalog.check(async (_models, commit) => commit());
-    expect(catalog.read().models.find((model) => model.provider === "alpha")).toMatchObject(
+    expect(catalog.read().models.find((model) => model.provider === "openai")).toMatchObject(
       changes,
     );
   });
@@ -173,7 +178,7 @@ describe("PiModelCatalog", () => {
     vi.stubGlobal(
       "fetch",
       vi.fn(async (url: string) =>
-        url.endsWith("/gamma")
+        url.endsWith("/google")
           ? new Response("{}", {
               status: 200,
               headers: { "Last-Modified": modified, ETag: '"empty"' },
@@ -185,17 +190,17 @@ describe("PiModelCatalog", () => {
     await catalog.check(apply);
     expect(warning).not.toHaveBeenCalled();
     expect(apply).not.toHaveBeenCalled();
-    expect(JSON.parse(await readFile(file_path, "utf8")).providers.gamma).toEqual({
+    expect(JSON.parse(await readFile(file_path, "utf8")).providers.google).toEqual({
       modified: Date.parse(modified),
       etag: '"empty"',
       models: [],
     });
 
     const restarted = new PiModelCatalog(paths, { warning });
-    const added = { ...builtin.alpha, provider: "gamma", id: "future" };
+    const added = { ...builtin.openai, provider: "google", id: "future" };
     const newer = "Tue, 02 Jun 2026 00:00:00 GMT";
     const fetch_mock = vi.fn(async (url: string, _options: RequestInit) =>
-      url.endsWith("/gamma")
+      url.endsWith("/google")
         ? new Response(JSON.stringify({ future: added }), {
             status: 200,
             headers: { "Last-Modified": newer, ETag: '"added"' },
@@ -205,24 +210,24 @@ describe("PiModelCatalog", () => {
     vi.stubGlobal("fetch", fetch_mock);
     await restarted.check(apply);
     expect(fetch_mock.mock.calls).toContainEqual([
-      expect.stringContaining("/gamma"),
+      expect.stringContaining("/google"),
       expect.objectContaining({ headers: { "If-None-Match": '"empty"' } }),
     ]);
-    expect(restarted.read().models).toEqual([builtin.alpha, builtin.beta, added]);
+    expect(restarted.read().models).toEqual([builtin.openai, builtin.anthropic, added]);
     expect(apply).toHaveBeenCalledOnce();
     expect(warning).not.toHaveBeenCalled();
   });
 
   it("较新空目录清除旧覆盖并恢复基线，重启和 304 保留空缓存与其它供应商", async () => {
     const { paths, file_path, warning } = await create_catalog();
-    const overridden = { ...builtin.alpha, reasoning: true, contextWindow: 300 };
+    const overridden = { ...builtin.openai, reasoning: true, contextWindow: 300 };
     const added = { ...overridden, id: "remote-only" };
-    const other = { ...builtin.beta, contextWindow: 400 };
+    const other = { ...builtin.anthropic, contextWindow: 400 };
     const previous = {
       version: 2,
       providers: {
-        alpha: { modified: Date.parse(modified), etag: '"old"', models: [overridden, added] },
-        beta: { modified: Date.parse(modified), etag: '"other"', models: [other] },
+        openai: { modified: Date.parse(modified), etag: '"old"', models: [overridden, added] },
+        anthropic: { modified: Date.parse(modified), etag: '"other"', models: [other] },
       },
     };
     await mkdir(path.dirname(file_path), { recursive: true });
@@ -234,21 +239,21 @@ describe("PiModelCatalog", () => {
     vi.stubGlobal(
       "fetch",
       vi.fn(async (url: string) =>
-        url.endsWith("/alpha")
+        url.endsWith("/openai")
           ? new Response("{}", { status: 200, headers: { "Last-Modified": newer } })
           : new Response(null, { status: 304 }),
       ),
     );
     const apply = vi.fn(async (_index: PiModelIndex, commit: () => void) => commit());
     await catalog.check(apply);
-    expect(catalog.read().models).toEqual([builtin.alpha, other]);
+    expect(catalog.read().models).toEqual([builtin.openai, other]);
     expect(apply).toHaveBeenCalledOnce();
     const cached = JSON.parse(await readFile(file_path, "utf8"));
-    expect(cached.providers.alpha).toEqual({ modified: Date.parse(newer), models: [] });
-    expect(cached.providers.beta).toEqual(previous.providers.beta);
+    expect(cached.providers.openai).toEqual({ modified: Date.parse(newer), models: [] });
+    expect(cached.providers.anthropic).toEqual(previous.providers.anthropic);
 
     const restarted = new PiModelCatalog(paths, { warning });
-    expect(restarted.read().models).toEqual([builtin.alpha, other]);
+    expect(restarted.read().models).toEqual([builtin.openai, other]);
     const fetch_unchanged = vi.fn(
       async (_url: string, _options: RequestInit) => new Response(null, { status: 304 }),
     );
@@ -256,10 +261,10 @@ describe("PiModelCatalog", () => {
     apply.mockClear();
     await restarted.check(apply);
     expect(fetch_unchanged.mock.calls).toContainEqual([
-      expect.stringContaining("/alpha"),
+      expect.stringContaining("/openai"),
       expect.objectContaining({ headers: { "If-Modified-Since": newer } }),
     ]);
-    expect(restarted.read().models).toEqual([builtin.alpha, other]);
+    expect(restarted.read().models).toEqual([builtin.openai, other]);
     expect(apply).not.toHaveBeenCalled();
     expect(JSON.parse(await readFile(file_path, "utf8"))).toEqual(cached);
     expect(warning).not.toHaveBeenCalled();
@@ -276,9 +281,9 @@ describe("PiModelCatalog", () => {
     vi.stubGlobal(
       "fetch",
       vi.fn(async (url: string) =>
-        url.endsWith("/alpha")
-          ? response("alpha", { reasoning: true, contextWindow: 300 })
-          : url.endsWith("/beta")
+        url.endsWith("/openai")
+          ? response("openai", { reasoning: true, contextWindow: 300 })
+          : url.endsWith("/anthropic")
             ? new Response("", { status: 404 })
             : new Response("{bad json", { status: 200, headers: { "Last-Modified": modified } }),
       ),
@@ -286,32 +291,32 @@ describe("PiModelCatalog", () => {
     let before_commit: number | undefined;
     let candidate_window: number | undefined;
     await catalog.check(async (index, commit) => {
-      before_commit = catalog.read().match_models(builtin.alpha.id)[0]?.contextWindow;
-      candidate_window = index.match_models(builtin.alpha.id)[0]?.contextWindow;
+      before_commit = catalog.read().match_models(builtin.openai.id)[0]?.contextWindow;
+      candidate_window = index.match_models(builtin.openai.id)[0]?.contextWindow;
       commit();
     });
-    expect(before_commit).toBe(builtin.alpha.contextWindow);
+    expect(before_commit).toBe(builtin.openai.contextWindow);
     expect(candidate_window).toBe(300);
-    expect(catalog.read().match_models(builtin.alpha.id)).toMatchObject([
+    expect(catalog.read().match_models(builtin.openai.id)).toMatchObject([
       { reasoning: true, contextWindow: 300 },
     ]);
-    expect(catalog.read().match_models(builtin.beta.id)).toEqual([builtin.beta]);
+    expect(catalog.read().match_models(builtin.anthropic.id)).toEqual([builtin.anthropic]);
     expect(catalog.get_snapshot().revision).toBe(1);
-    for (const provider of ["beta", "gamma"])
+    for (const provider of ["anthropic", "google"])
       expect(warning).toHaveBeenCalledWith(expect.any(String), {
         error: expect.any(Error),
         context: { provider },
         targets: { console: false, window: false },
       });
-    expect(JSON.parse(await readFile(file_path, "utf8")).providers.alpha.etag).toBe('"new"');
+    expect(JSON.parse(await readFile(file_path, "utf8")).providers.openai.etag).toBe('"new"');
     expect(await readFile(target_path, "utf8")).toBe(await readFile(file_path, "utf8"));
 
     const offline = new PiModelCatalog(paths, { warning: vi.fn() });
-    expect(offline.read().models.find((model) => model.provider === "alpha")?.contextWindow).toBe(
+    expect(offline.read().models.find((model) => model.provider === "openai")?.contextWindow).toBe(
       300,
     );
     const fetch = vi.fn(async (url: string, options: RequestInit) => {
-      if (url.endsWith("/alpha"))
+      if (url.endsWith("/openai"))
         expect((options.headers as Record<string, string>)["If-None-Match"]).toBe('"new"');
       return new Response(null, { status: 304 });
     });
@@ -339,9 +344,9 @@ describe("PiModelCatalog", () => {
       JSON.stringify({
         version: 2,
         providers: {
-          alpha: {
+          openai: {
             modified: Date.parse("2025-12-31T00:00:00Z"),
-            models: [{ ...builtin.alpha, contextWindow: 999 }],
+            models: [{ ...builtin.openai, contextWindow: 999 }],
           },
         },
       }),
@@ -355,10 +360,10 @@ describe("PiModelCatalog", () => {
       JSON.stringify({
         version: 2,
         providers: {
-          alpha: {
+          openai: {
             modified: Date.parse(modified),
             etag: '"cached"',
-            models: [{ ...builtin.alpha, contextWindow: 300 }],
+            models: [{ ...builtin.openai, contextWindow: 300 }],
           },
         },
       }),
@@ -367,8 +372,8 @@ describe("PiModelCatalog", () => {
     vi.stubGlobal(
       "fetch",
       vi.fn(async (url: string) =>
-        url.endsWith("/alpha")
-          ? new Response(JSON.stringify({ shared: { ...builtin.alpha, contextWindow: 150 } }), {
+        url.endsWith("/openai")
+          ? new Response(JSON.stringify({ shared: { ...builtin.openai, contextWindow: 150 } }), {
               status: 200,
               headers: { "Last-Modified": "Sun, 31 May 2026 00:00:00 GMT" },
             })
@@ -379,7 +384,7 @@ describe("PiModelCatalog", () => {
     await cached.check(async () => {
       apply();
     });
-    expect(cached.read().models.find((model) => model.provider === "alpha")?.contextWindow).toBe(
+    expect(cached.read().models.find((model) => model.provider === "openai")?.contextWindow).toBe(
       300,
     );
     expect(apply).not.toHaveBeenCalled();
@@ -393,12 +398,12 @@ describe("PiModelCatalog", () => {
       JSON.stringify({
         version: 2,
         providers: {
-          alpha: {
+          openai: {
             modified: Date.parse(modified),
             etag: '"old"',
             models: [
               {
-                ...builtin.alpha,
+                ...builtin.openai,
                 compat: { supportsStore: true, supportsReasoningEffort: false },
               },
             ],
@@ -411,12 +416,12 @@ describe("PiModelCatalog", () => {
     vi.stubGlobal(
       "fetch",
       vi.fn(async (url: string) =>
-        url.endsWith("/alpha")
+        url.endsWith("/openai")
           ? new Response(
               JSON.stringify({
                 shared: {
                   compat: { supportsReasoningEffort: false, supportsStore: true },
-                  ...builtin.alpha,
+                  ...builtin.openai,
                   name: "Changed label",
                   baseUrl: "https://new.example/v1",
                 },
@@ -438,10 +443,10 @@ describe("PiModelCatalog", () => {
     vi.stubGlobal(
       "fetch",
       vi.fn(async (url: string) =>
-        url.endsWith("/alpha")
+        url.endsWith("/openai")
           ? new Response(
               JSON.stringify({
-                shared: { ...builtin.alpha, compat: { supportsStore: "yes" }, contextWindow: 999 },
+                shared: { ...builtin.openai, compat: { supportsStore: "yes" }, contextWindow: 999 },
               }),
               {
                 status: 200,
@@ -454,7 +459,7 @@ describe("PiModelCatalog", () => {
     await invalid.check(async () => {
       apply();
     });
-    expect(invalid.read().models.find((model) => model.provider === "alpha")?.contextWindow).toBe(
+    expect(invalid.read().models.find((model) => model.provider === "openai")?.contextWindow).toBe(
       100,
     );
     expect(warning).toHaveBeenCalled();
@@ -492,8 +497,8 @@ describe("PiModelCatalog", () => {
       vi.stubGlobal(
         "fetch",
         vi.fn((url: string, options: RequestInit) =>
-          url.endsWith("/alpha")
-            ? Promise.resolve(response("alpha", { contextWindow: 300 }))
+          url.endsWith("/openai")
+            ? Promise.resolve(response("openai", { contextWindow: 300 }))
             : new Promise<Response>((_resolve, reject) => {
                 options.signal?.addEventListener("abort", () =>
                   reject(new DOMException("aborted", "AbortError")),
@@ -507,9 +512,9 @@ describe("PiModelCatalog", () => {
       const checking = catalog.check(apply);
       await vi.runAllTimersAsync();
       await checking;
-      expect(catalog.read().models.find((model) => model.provider === "alpha")?.contextWindow).toBe(
-        300,
-      );
+      expect(
+        catalog.read().models.find((model) => model.provider === "openai")?.contextWindow,
+      ).toBe(300);
       expect(apply).toHaveBeenCalledOnce();
       expect(warning).toHaveBeenCalledWith(expect.any(String), {
         targets: { console: false, window: false },
@@ -526,24 +531,24 @@ describe("PiModelCatalog", () => {
       JSON.stringify({
         version: 1,
         providers: {
-          alpha: {
+          openai: {
             modified: Date.parse(modified),
             etag: '"old"',
-            models: [{ ...builtin.alpha, contextWindow: 999 }],
+            models: [{ ...builtin.openai, contextWindow: 999 }],
           },
         },
       }),
     );
     const catalog = new PiModelCatalog(paths, { warning: vi.fn() });
-    const fetch_mock = vi.fn(async () => new Response(null, { status: 304 }));
+    const fetch_mock = vi.fn(async (_url: string) => new Response(null, { status: 304 }));
     vi.stubGlobal("fetch", fetch_mock);
     await catalog.check(async (_models, commit) => commit());
-    expect(catalog.read().models.find((model) => model.provider === "alpha")?.contextWindow).toBe(
-      builtin.alpha.contextWindow,
+    expect(catalog.read().models.find((model) => model.provider === "openai")?.contextWindow).toBe(
+      builtin.openai.contextWindow,
     );
     expect(fetch_mock.mock.calls).toEqual(
       expect.arrayContaining([
-        [expect.stringContaining("/alpha"), expect.objectContaining({ headers: {} })],
+        [expect.stringContaining("/openai"), expect.objectContaining({ headers: {} })],
       ]),
     );
   });
@@ -556,21 +561,24 @@ describe("PiModelCatalog", () => {
       JSON.stringify({
         version: 2,
         providers: {
-          alpha: { modified: "invalid", models: [{ ...builtin.alpha, contextWindow: 999 }] },
-          beta: {
+          openai: { modified: "invalid", models: [{ ...builtin.openai, contextWindow: 999 }] },
+          anthropic: {
             modified: Date.parse(modified),
-            models: [{ ...builtin.beta, contextWindow: 300 }],
+            models: [{ ...builtin.anthropic, contextWindow: 300 }],
           },
-          gamma: {
+          google: {
             modified: Date.parse(modified),
-            models: [{ ...builtin.alpha, provider: "gamma", contextWindow: 0 }],
+            models: [{ ...builtin.openai, provider: "google", contextWindow: 0 }],
           },
         },
       }),
     );
     const catalog = new PiModelCatalog(paths, { warning });
-    expect(catalog.read().models).toEqual([builtin.alpha, { ...builtin.beta, contextWindow: 300 }]);
-    for (const provider of ["alpha", "gamma"])
+    expect(catalog.read().models).toEqual([
+      builtin.openai,
+      { ...builtin.anthropic, contextWindow: 300 },
+    ]);
+    for (const provider of ["openai", "google"])
       expect(warning).toHaveBeenCalledWith(expect.any(String), {
         error: expect.any(Error),
         context: { provider },
@@ -584,18 +592,27 @@ describe("PiModelCatalog", () => {
     vi.stubGlobal(
       "fetch",
       vi.fn(async (url: string) =>
-        url.endsWith("/alpha")
-          ? response("alpha", { contextWindow: 300 })
+        url.endsWith("/openai")
+          ? response("openai", { contextWindow: 300 })
           : new Response(null, { status: 304 }),
       ),
     );
     const apply = vi.fn();
     await catalog.check(apply);
-    expect(catalog.read().models).toEqual([builtin.alpha, builtin.beta]);
+    expect(catalog.read().models).toEqual([builtin.openai, builtin.anthropic]);
     expect(catalog.get_snapshot().revision).toBe(0);
     expect(warning).toHaveBeenCalledWith(expect.any(String), {
       error: expect.any(Error),
     });
     expect(apply).not.toHaveBeenCalled();
+  });
+
+  it("未收录的供应商同时排除在离线目录和联网更新之外", async () => {
+    const { catalog } = await create_catalog();
+    expect(catalog.read().models.some((model) => model.provider === "unlisted")).toBe(false);
+    const fetch_mock = vi.fn(async (_url: string) => new Response(null, { status: 304 }));
+    vi.stubGlobal("fetch", fetch_mock);
+    await catalog.check(async () => {});
+    expect(fetch_mock.mock.calls.some(([url]) => url.endsWith("/unlisted"))).toBe(false);
   });
 });

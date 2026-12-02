@@ -1,3 +1,4 @@
+import type { ModelProviderCatalogReader } from "../model/model-provider-catalog";
 import { get_model_access } from "../../domain/model";
 import { check_schema } from "../../domain/check-schema";
 import { log_batch_task_start, log_batch_request_failure } from "../batch-task/batch-task-log";
@@ -150,6 +151,7 @@ export class BatchRequestService {
     private readonly client: LLMClientPort,
     private readonly auth: Pick<ChatGPTAuthService, "bind">,
     private readonly log: Pick<LogWriter, "scope">,
+    private readonly providers?: ModelProviderCatalogReader,
   ) {}
   /** 固定配置并校验清单，再有界派发请求和发布结果。 */
   public async run(
@@ -164,7 +166,8 @@ export class BatchRequestService {
     const { model, config_snapshot: settings } = execution;
     const t = create_text_resolver(resolve_app_locale(settings["app_language"]));
     const model_config_id = String(model["id"] ?? "");
-    const config = read_model_request_snapshot(model, { user_agent: "" });
+    const rule = this.providers?.resolve(model["provider"]);
+    const config = read_model_request_snapshot(model, { user_agent: "" }, rule);
     const secrets = [config.api_key, ...Object.values(config.headers)].filter(Boolean);
     /** 在发布前清除响应和错误中回显的凭据。 */
     const redact = (_key: string, value: unknown): unknown =>
@@ -224,7 +227,7 @@ export class BatchRequestService {
           await fs.make_dir_exclusive(directory);
           await fs.make_dir_async(path.join(directory, "results"));
           directory_ready = true;
-          const limits = resolve_request_limits(model);
+          const limits = resolve_request_limits(model, rule?.max_concurrency);
           const config_summary = {
             model_config_id,
             model_name: String(model["name"] ?? ""),
@@ -377,13 +380,11 @@ export class BatchRequestService {
                 response: result?.response ?? null,
               });
             } catch (cause) {
-              if (
-                !(
-                  active_signal.aborted &&
-                  cause instanceof AppError &&
-                  cause.code === "runtime.cancelled"
-                )
-              ) {
+              if (!(
+                active_signal.aborted &&
+                cause instanceof AppError &&
+                cause.code === "runtime.cancelled"
+              )) {
                 const message = cause instanceof Error ? cause.message : String(cause);
                 log_result(message, cause);
               }

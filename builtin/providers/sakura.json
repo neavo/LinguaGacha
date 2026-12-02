@@ -1,0 +1,16 @@
+{
+  "order": 200,
+  "provider_id": "sakura",
+  "provider_id_pi": "",
+  "name": "SakuraLLM",
+  "model_id": "no_model_required",
+  "default_protocol": "sakura",
+  "urls": {
+    "sakura": "http://127.0.0.1:8080"
+  },
+  "threshold": {
+    "input_token_limit": 384,
+    "output_token_limit": 768
+  },
+  "preset": true
+}

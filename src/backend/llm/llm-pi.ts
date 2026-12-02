@@ -16,8 +16,8 @@ import { openAIResponsesApi } from "@earendil-works/pi-ai/api/openai-responses.l
 import type { OpenAICompletionsOptions } from "@earendil-works/pi-ai/api/openai-completions";
 import type { AnthropicOptions } from "@earendil-works/pi-ai/api/anthropic-messages";
 
-import type { EffectiveModelRequest } from "../../domain/model";
-import { get_provider_rule } from "../../domain/model-provider";
+import { get_model_request_format, type EffectiveModelRequest } from "../../domain/model";
+
 import { builtinProviders } from "@earendil-works/pi-ai/providers/all";
 import { AppError } from "../../shared/error";
 import {
@@ -91,7 +91,7 @@ export function resolve_pi_model(
   // `DEFAULT` 与 Responses 自定义 `reasoning` 由最终载荷决定思考，载荷阶段无法撤销历史中的 effort 标记。
   if (
     snapshot.thinking_level === "DEFAULT" ||
-    (snapshot.protocol === "openai-responses" && Object.hasOwn(snapshot.extra_body, "reasoning"))
+    (transport.api === "openai-responses" && Object.hasOwn(snapshot.extra_body, "reasoning"))
   )
     Reflect.deleteProperty(compat, "supportsMidConvoEffort"); // SDK 缺省即关闭
   const model: PiModel<PiApi> = {
@@ -175,9 +175,10 @@ export function resolve_one_shot_pi_request(
       : {}),
     ...(snapshot.protocol === "anthropic-messages" ? { interleavedThinking: false } : {}),
     onPayload: (payload, active_model) => {
+      const format = get_model_request_format(snapshot.protocol);
       const result = apply_request_overrides(
         snapshot,
-        apply_message_content(payload, snapshot.protocol, messages, capability.request),
+        apply_message_content(payload, format, messages, capability.request),
         {
           compat: active_model.compat,
           request: capability.request,
@@ -198,7 +199,7 @@ export function resolve_one_shot_pi_request(
           payload,
           result,
           active_model,
-          snapshot.protocol,
+          format,
           resolved.thinkingLevel === "off" ? "DEFAULT" : snapshot.thinking_level,
         ),
       );
@@ -228,12 +229,12 @@ const PI_ADAPTERS = {
 function resolve_pi_transport(
   snapshot: ModelRequestSnapshot,
 ): ProviderStreams & { api: PiApi; provider: string } {
-  const protocol = snapshot.protocol;
+  const protocol = get_model_request_format(snapshot.protocol);
   if (protocol === "antigravity-acp") throw new AppError("runtime.internal_invariant");
   const api = protocol === "sakura" ? "openai-completions" : protocol;
   const adapter = PI_ADAPTERS[api];
-  const id = get_provider_rule(snapshot.provider).pi_provider;
-  if (id !== null) {
+  const id = snapshot.provider_id_pi;
+  if (id !== "") {
     native_providers ??= index_native_providers();
     const native = native_providers.get(id);
     if (native?.apis.has(api))
@@ -244,7 +245,7 @@ function resolve_pi_transport(
         streamSimple: native.provider.streamSimple,
       };
   }
-  return { api, provider: id ?? adapter.provider, ...adapter.load() };
+  return { api, provider: id || adapter.provider, ...adapter.load() };
 }
 
 /** 保留现有 OneShot 提示词语义：Google 把 system 当首条 user，其余协议单独传 system。 */

@@ -1,0 +1,12 @@
+{
+  "order": 40,
+  "provider_id": "anthropic",
+  "provider_id_pi": "anthropic",
+  "name": "Anthropic",
+  "model_id": "claude-sonnet-5-5",
+  "default_protocol": "anthropic-messages",
+  "urls": {
+    "anthropic-messages": "https://api.anthropic.com"
+  },
+  "add_on_init": true
+}

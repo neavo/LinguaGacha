@@ -1,3 +1,4 @@
+import { providers } from "../../test/model-provider-fixture";
 import { normalizeContext, type ProviderStreams } from "@earendil-works/pi-ai";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { isRetryableAssistantError } from "@earendil-works/pi-ai/compat";
@@ -46,6 +47,7 @@ describe("Agent 批量模型", () => {
       }),
       TEST_REQUEST_IDENTITY,
       empty_catalog,
+      providers,
     );
     const resource = "projects/demo/locations/global/publishers/google/models/gemini-fixture";
     expect(resolved.model).toMatchObject({
@@ -121,7 +123,14 @@ describe("Agent 批量模型", () => {
       const original = structuredClone(config);
       const index = create_pi_model_index([catalog_model(off)]);
 
-      const result = resolve_agent_batch_model(config, agent_model, "agent", index, downgrade);
+      const result = resolve_agent_batch_model(
+        config,
+        agent_model,
+        "agent",
+        index,
+        downgrade,
+        providers,
+      );
       expect(result.to_json()).toEqual({
         ...agent_model.to_json(),
         thinking: { level: expected },
@@ -157,18 +166,33 @@ describe("Agent 批量模型", () => {
         },
       ]);
       expect(
-        resolve_agent_batch_model(config, agent_model, usage, empty_catalog.read(), true),
+        resolve_agent_batch_model(
+          config,
+          agent_model,
+          usage,
+          empty_catalog.read(),
+          true,
+          providers,
+        ),
       ).toEqual(agent_model);
       config.model_selection[usage === "media" ? "agent_media" : "agent_batch_translation"] = "a";
-      const fixed = resolve_agent_batch_model(config, agent_model, usage, index, true);
+      const fixed = resolve_agent_batch_model(config, agent_model, usage, index, true, providers);
       expect(fixed.thinking.level).toBe("OFF");
       expect(
-        resolve_agent_batch_model(config, agent_model, usage, index, false).thinking.level,
+        resolve_agent_batch_model(config, agent_model, usage, index, false, providers).thinking
+          .level,
       ).toBe("HIGH");
       config.model_selection[usage === "media" ? "agent_media" : "agent_batch_translation"] =
         "missing";
       expect(() =>
-        resolve_agent_batch_model(config, agent_model, usage, empty_catalog.read(), true),
+        resolve_agent_batch_model(
+          config,
+          agent_model,
+          usage,
+          empty_catalog.read(),
+          true,
+          providers,
+        ),
       ).toThrow(expect.objectContaining({ code: "model.not_found" }));
     },
   );
@@ -195,6 +219,7 @@ describe("Agent 模型注册", () => {
       }),
       TEST_REQUEST_IDENTITY,
       catalog,
+      providers,
     );
     const thinking = { type: "thinking", thinking: [{ type: "text", text: "先查资料" }] };
     const call_id = "Abcd12345";
@@ -268,7 +293,7 @@ describe("Agent 模型注册", () => {
     expect(payload).not.toHaveProperty("store");
   });
 
-  it("无目录记录的豆包 Responses 请求省略显式思考控制", async () => {
+  it("豆包 Responses 按覆盖规则发送思考等级并省略摘要", async () => {
     const { openAIResponsesApi } = await vi.importActual<
       typeof import("@earendil-works/pi-ai/api/openai-responses.lazy")
     >("@earendil-works/pi-ai/api/openai-responses.lazy");
@@ -283,6 +308,7 @@ describe("Agent 模型注册", () => {
       }),
       TEST_REQUEST_IDENTITY,
       catalog,
+      providers,
     );
     let payload: unknown;
     await runtime
@@ -299,8 +325,7 @@ describe("Agent 模型注册", () => {
         },
       )
       .result();
-    expect(payload).not.toHaveProperty("reasoning");
-    expect(payload).not.toHaveProperty("include");
+    expect(payload).toHaveProperty("reasoning", { effort: "low" });
   });
 
   it.each([
@@ -308,19 +333,16 @@ describe("Agent 模型注册", () => {
     [503, "subscription_sharing_usage_unavailable", true],
     [403, "subscription_sharing_user_not_eligible", false],
   ] as const)("ChatGPT %s/%s 将恢复语义传入 Agent 重试边界", async (status, code, retryable) => {
-    const { openAIResponsesApi } = await vi.importActual<
-      typeof import("@earendil-works/pi-ai/api/openai-responses.lazy")
-    >("@earendil-works/pi-ai/api/openai-responses.lazy");
-    api_mocks.streamSimple.mockImplementationOnce(openAIResponsesApi().streamSimple);
     const runtime = createModels();
     const resolved = register_agent_model(
       runtime,
-      build_config("openai-responses", {
+      build_config("siwc", {
         provider: "chatgpt",
         api_url: "https://api.openai.com/v1",
       }),
       TEST_REQUEST_IDENTITY,
       catalog,
+      providers,
       { bind: () => "session", resolve: async () => ({ apiKey: "token" }) },
     );
     const message = await runtime
@@ -340,23 +362,18 @@ describe("Agent 模型注册", () => {
     expect(isRetryableAssistantError(message)).toBe(retryable);
   });
   it("OAuth 每次请求覆盖 SDK 旧凭据，工具声明使用 namespace 且返回后继续保留", async () => {
-    const { openAIResponsesApi } = await vi.importActual<
-      typeof import("@earendil-works/pi-ai/api/openai-responses.lazy")
-    >("@earendil-works/pi-ai/api/openai-responses.lazy");
-    api_mocks.streamSimple
-      .mockImplementationOnce(openAIResponsesApi().streamSimple)
-      .mockImplementationOnce(openAIResponsesApi().streamSimple);
     const runtime = createModels();
     let token = "current-token";
     const resolve = vi.fn(async () => ({ apiKey: token }));
     const resolved = register_agent_model(
       runtime,
-      build_config("openai-responses", {
+      build_config("siwc", {
         provider: "chatgpt",
         api_url: "https://api.openai.com/v1",
       }),
       TEST_REQUEST_IDENTITY,
       catalog,
+      providers,
       { bind: () => "bound-session", resolve },
     );
     const bodies: Record<string, unknown>[] = [];
@@ -469,6 +486,7 @@ describe("Agent 模型注册", () => {
       }),
       TEST_REQUEST_IDENTITY,
       catalog,
+      providers,
     );
     const fetch = vi.fn<typeof globalThis.fetch>(
       async () =>
@@ -502,12 +520,14 @@ describe("Agent 模型注册", () => {
     const { agent_limits } = resolve_model_capability(
       Model.from_json(config, "active"),
       catalog.read(),
+      providers,
     );
     const resolved = register_agent_model(
       runtime,
       build_config("openai-responses", config),
       TEST_REQUEST_IDENTITY,
       catalog,
+      providers,
     );
     expect(resolved.model).toMatchObject({
       id: "deepseek-flash",
@@ -532,6 +552,7 @@ describe("Agent 模型注册", () => {
       build_config("openai-responses", { provider: "openai", model_id: entry.id }),
       TEST_REQUEST_IDENTITY,
       create_pi_model_catalog_fixture([entry]),
+      providers,
     );
     expect(resolved.thinkingLevel).toBe("off");
     expect(runtime.getModel(entry.provider, entry.id)?.thinkingLevelMap).toEqual(
@@ -544,9 +565,9 @@ describe("Agent 模型注册", () => {
     const resolved = register_agent_model(
       runtime,
       build_config("openai-completions", {
-        provider: "zhipu",
+        provider: "custom",
         api_key: " secret-1 ",
-        model_id: "glm-5.3-flash",
+        model_id: "deepseek-v4.1-flash",
         request: {
           extra_headers_custom_enable: true,
           extra_headers: { "X-Test": "yes", "X-Number": 7 },
@@ -564,16 +585,17 @@ describe("Agent 模型注册", () => {
       }),
       TEST_REQUEST_IDENTITY,
       catalog,
+      providers,
     );
 
     expect(resolved.model).toMatchObject({
-      id: "glm-5.3-flash",
+      id: "deepseek-v4.1-flash",
       name: "Test",
       reasoning: true,
     });
     const provider_config = runtime.getProvider(resolved.model.provider);
     expect(runtime.getModels(resolved.model.provider)).toEqual([
-      expect.objectContaining({ id: "glm-5.3-flash", api: "openai-completions" }),
+      expect.objectContaining({ id: "deepseek-v4.1-flash", api: "openai-completions" }),
     ]);
     expect(await runtime.getAuth(resolved.model)).toMatchObject({
       auth: {
@@ -626,6 +648,7 @@ describe("Agent 模型注册", () => {
       build_config("openai-completions"),
       TEST_REQUEST_IDENTITY,
       catalog,
+      providers,
     );
     const resolved = register_agent_model(
       runtime,
@@ -634,6 +657,7 @@ describe("Agent 模型注册", () => {
       }),
       TEST_REQUEST_IDENTITY,
       catalog,
+      providers,
     );
 
     expect(resolved.model).toMatchObject({ contextWindow: 400_000, maxTokens: 50_000 });
@@ -655,6 +679,7 @@ describe("Agent 模型注册", () => {
       }),
       TEST_REQUEST_IDENTITY,
       catalog,
+      providers,
     );
 
     expect(resolved.model).toMatchObject({
@@ -701,6 +726,7 @@ describe("Agent 模型注册", () => {
       }),
       TEST_REQUEST_IDENTITY,
       catalog,
+      providers,
     );
 
     expect(resolved.model.reasoning).toBe(false);
@@ -722,6 +748,7 @@ describe("Agent 模型注册", () => {
       }),
       TEST_REQUEST_IDENTITY,
       catalog,
+      providers,
     );
 
     expect(resolved.model.reasoning).toBe(false);
@@ -744,6 +771,7 @@ describe("Agent 模型注册", () => {
       build_config("sakura", { provider: "sakura" }),
       TEST_REQUEST_IDENTITY,
       catalog,
+      providers,
     );
 
     expect(resolved.model).toMatchObject({
@@ -769,9 +797,9 @@ describe("Agent 模型注册", () => {
     ];
     const runtime = createModels();
 
-    expect(register_agent_model(runtime, config, TEST_REQUEST_IDENTITY, catalog).model.id).toBe(
-      "test-model",
-    );
+    expect(
+      register_agent_model(runtime, config, TEST_REQUEST_IDENTITY, catalog, providers).model.id,
+    ).toBe("test-model");
   });
   it("Agent 保留产品等级，并在保持默认时清除公共载荷中的自动控制", async () => {
     const runtime = createModels();
@@ -780,6 +808,7 @@ describe("Agent 模型注册", () => {
       build_config("openai-completions", { thinking: { level: "DEFAULT" } }),
       TEST_REQUEST_IDENTITY,
       catalog,
+      providers,
     );
     expect(resolved.model_config.thinking.level).toBe("DEFAULT");
     const provider = runtime.getProvider(resolved.model.provider);

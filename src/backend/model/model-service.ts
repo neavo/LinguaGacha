@@ -1,3 +1,4 @@
+import type { ModelProviderCatalogReader } from "./model-provider-catalog";
 import { create_provider_model } from "./model-defaults";
 import { migrate_model_settings } from "../migration/model-settings-migration";
 import type { AcpService } from "../acp/acp-service";
@@ -15,11 +16,9 @@ import type { LLMClientPort, LLMTextMessage, LLMRequestResult } from "../llm/llm
 import { read_model_request_snapshot } from "../llm/llm-request";
 import {
   MODEL_USAGES,
-  PRESET_PROVIDERS,
-  get_model_group,
-  is_model_provider,
-  supports_protocol,
-  get_provider_rule,
+  DEFAULT_CUSTOM_PROVIDER_ID,
+  get_provider_group,
+  supports_provider_protocol,
   AGENT_FUNCTION_USAGES,
   Model,
   is_model_thinking_level,
@@ -67,6 +66,7 @@ export class ModelService {
     private readonly llm_client: LLMClientPort,
     private readonly runtime_gate: GlobalOperationGate,
     private readonly catalog: PiModelCatalogReader,
+    private readonly providers: ModelProviderCatalogReader,
     private readonly log_manager?: Pick<LogManager, "info" | "warning">,
     private readonly auth?: ChatGPTAuthService,
     private readonly acp?: Pick<AcpService, "list_models" | "get_cached_model_capability">,
@@ -80,18 +80,28 @@ export class ModelService {
       config["model_selection"],
       () => crypto.randomUUID(),
       config["app_language"],
+      this.providers,
     );
     for (const model of models) {
       if (!model.id.trim()) model.id = crypto.randomUUID();
     }
-    const custom = models.filter((model) => get_model_group(model) === "custom");
-    if (!custom.length)
-      custom.push(create_provider_model("deepseek", crypto.randomUUID(), config["app_language"]));
-    const presets = PRESET_PROVIDERS.map(
-      (provider) =>
-        models.find((model) => model.provider === provider && model.id === provider) ??
-        create_provider_model(provider, provider, config["app_language"]),
-    );
+    const custom = models.filter((model) => !this.providers.resolve(model.provider).preset);
+    const entries = this.providers.list();
+    if (!custom.length) {
+      const initial = entries.filter((rule) => rule.add_on_init && !rule.preset);
+      for (const rule of initial.length
+        ? initial
+        : [this.providers.resolve(DEFAULT_CUSTOM_PROVIDER_ID)])
+        custom.push(create_provider_model(rule, crypto.randomUUID(), config["app_language"]));
+    }
+    const presets = entries
+      .filter((rule) => rule.preset)
+      .map(
+        (rule) =>
+          models.find(
+            (model) => model.provider === rule.provider_id && model.id === rule.provider_id,
+          ) ?? create_provider_model(rule, rule.provider_id, config["app_language"]),
+      );
     this.apply_model_settings(
       config,
       [...presets, ...custom],
@@ -191,7 +201,12 @@ export class ModelService {
     if (config_id !== null) {
       const { index, model } = this.find_model_or_raise(models, config_id);
       if (has_level && is_model_thinking_level(level)) {
-        const capability = resolve_model_capability(model, this.catalog.read(), this.acp);
+        const capability = resolve_model_capability(
+          model,
+          this.catalog.read(),
+          this.providers,
+          this.acp,
+        );
         if (!capability.available_thinking_levels.includes(level)) {
           throw new AppErrors.AppError("request.validation_failed", {
             public_details: { field: "thinking_level" },
@@ -213,8 +228,8 @@ export class ModelService {
    * 新增自定义模型，避免调用方复制默认字段补齐规则
    */
   public add_model(request: JsonRecord): ModelPageSnapshotResponse {
-    const provider = request["provider"];
-    if (!is_model_provider(provider) || get_model_group({ provider }) === "preset")
+    const provider = this.providers.get(request["provider"]);
+    if (!provider || provider.preset)
       throw new AppErrors.AppError("request.validation_failed", {
         public_details: { field: "provider" },
       });
@@ -234,7 +249,7 @@ export class ModelService {
     }
     const { config, models } = this.load_setting_with_models(false);
     const { model: source } = this.find_model_or_raise(models, config_id);
-    if (get_model_group(source) === "preset") {
+    if (this.providers.resolve(source.provider).preset) {
       throw new AppErrors.AppError("request.validation_failed", {
         public_details: { field: "provider" },
       });
@@ -268,9 +283,9 @@ export class ModelService {
     const { config, models } = this.load_setting_with_models(false);
     const { index, model } = this.find_model_or_raise(models, config_id);
     const fallback = models.find(
-      (item) => item.id !== config_id && get_model_group(item) === "custom",
+      (item) => item.id !== config_id && !this.providers.resolve(item.provider).preset,
     );
-    if (get_model_group(model) === "preset" || fallback === undefined)
+    if (this.providers.resolve(model.provider).preset || fallback === undefined)
       throw new AppErrors.AppError("request.validation_failed");
     models.splice(index, 1);
     const selection = normalize_model_selection(config["model_selection"]);
@@ -290,10 +305,14 @@ export class ModelService {
     const config_id = String(request["model_id"] ?? "");
     const { config, models } = this.load_setting_with_models(false);
     const { index, model } = this.find_model_or_raise(models, config_id);
-    if (get_model_group(model) !== "preset")
+    if (!this.providers.resolve(model.provider).preset)
       throw new AppErrors.AppError("request.validation_failed");
     models[index] = this.normalize_model(
-      create_provider_model(model.provider, model.id, config["app_language"]),
+      create_provider_model(
+        this.providers.resolve(model.provider),
+        model.id,
+        config["app_language"],
+      ),
     );
     return this.persist_config_and_build_snapshot(config, models);
   }
@@ -313,15 +332,15 @@ export class ModelService {
     }
     const { config, models } = this.load_setting_with_models(false);
     const { model: first } = this.find_model_or_raise(models, first_id);
-    if (get_model_group(first) === "preset")
+    if (this.providers.resolve(first.provider).preset)
       throw new AppErrors.AppError("request.validation_failed");
-    const group = models.filter((model) => get_model_group(model) === "custom");
+    const group = models.filter((model) => !this.providers.resolve(model.provider).preset);
     const by_id = new Map(group.map((model) => [model.id, model]));
     if (group.length !== ordered_ids.length) {
       throw new AppErrors.AppError("request.validation_failed");
     }
     // 按请求顺序消费同组 ID，每个 ID 只能用一次。固定预设始终排在自定义模型之前。
-    const reordered = models.filter((model) => get_model_group(model) === "preset");
+    const reordered = models.filter((model) => this.providers.resolve(model.provider).preset);
     for (const id of ordered_ids) {
       const model = by_id.get(id);
       if (model === undefined) throw new AppErrors.AppError("request.validation_failed");
@@ -341,7 +360,7 @@ export class ModelService {
       model.api_url,
       model.protocol,
       model.model_id,
-      model.provider,
+      this.providers.resolve(model.provider).urls[model.protocol],
     );
     if (model.protocol === "antigravity-acp") {
       if (!this.acp) throw new AppErrors.AppError("runtime.internal_invariant");
@@ -585,7 +604,7 @@ export class ModelService {
   private load_setting_with_models(persist_changes: boolean, catalog = this.catalog.read()) {
     const config = this.app_setting_service.read_setting();
     const models = read_config_model_records(config).map((record) =>
-      Model.from_json(record, "").to_json(),
+      Model.from_json(record, "", this.providers.resolve(record["provider"])).to_json(),
     );
     return this.apply_model_settings(
       config,
@@ -619,7 +638,7 @@ export class ModelService {
 
   /** 持久化前按当前能力目录修正思考等级与 Agent 容量。 */
   private normalize_model(normalized: ModelConfig, catalog = this.catalog.read()): ModelConfig {
-    const capability = resolve_model_capability(normalized, catalog, this.acp);
+    const capability = resolve_model_capability(normalized, catalog, this.providers, this.acp);
     const thinking_level = adjust_model_thinking_level(
       normalized.thinking.level,
       capability.available_thinking_levels,
@@ -635,21 +654,21 @@ export class ModelService {
    * 仅应用允许字段，防止模型配置被任意键污染
    */
   private apply_patch(model: ModelConfig, patch: JsonRecord): ModelConfig {
+    const rule = this.providers.resolve(model.provider);
     const result: JsonRecord = { ...model };
     for (const [key, value] of Object.entries(patch)) {
       switch (key) {
         case "protocol":
-          if (get_model_group(model) === "preset" || !supports_protocol(model.provider, value))
+          if (rule.preset || !supports_provider_protocol(rule, value))
             throw new AppErrors.AppError("request.validation_failed", {
               public_details: { field: key },
             });
           result[key] = value;
           if (
             !Object.hasOwn(patch, "api_url") &&
-            (!model.api_url ||
-              model.api_url === get_provider_rule(model.provider).urls[model.protocol])
+            (!model.api_url || model.api_url === rule.urls[model.protocol])
           )
-            result["api_url"] = get_provider_rule(model.provider).urls[value] ?? "";
+            result["api_url"] = rule.urls[value] ?? "";
           break;
         case "name":
         case "api_url":
@@ -687,8 +706,8 @@ export class ModelService {
       }
     }
     if (get_model_access(model) === "chatgpt")
-      read_model_request_snapshot(result, { user_agent: "", session_id: "" });
-    return this.normalize_model(Model.from_json(result, model.id).to_json());
+      read_model_request_snapshot(result, { user_agent: "", session_id: "" }, rule);
+    return this.normalize_model(Model.from_json(result, model.id, rule).to_json());
   }
 
   /**
@@ -735,8 +754,10 @@ export class ModelService {
       snapshot: {
         models: models.map((model) => ({
           ...structuredClone(model),
+          group: get_provider_group(this.providers.resolve(model.provider)),
           available_thinking_levels: [
-            ...resolve_model_capability(model, catalog, this.acp).available_thinking_levels,
+            ...resolve_model_capability(model, catalog, this.providers, this.acp)
+              .available_thinking_levels,
           ],
         })),
       },
@@ -752,10 +773,10 @@ export class ModelService {
     return {
       model_selection: normalize_model_selection(config["model_selection"]),
       models: models.map((model) => {
-        const capability = resolve_model_capability(model, catalog, this.acp);
+        const capability = resolve_model_capability(model, catalog, this.providers, this.acp);
         return {
           id: model.id,
-          group: get_model_group(model),
+          group: get_provider_group(this.providers.resolve(model.provider)),
           name: model.name,
           agent_limits: capability.agent_limits,
           thinking_level: model.thinking.level,

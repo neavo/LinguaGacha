@@ -8,7 +8,7 @@ import {
   Trash2,
 } from "lucide-react";
 
-import { get_model_access, get_model_group } from "@domain/model";
+import { get_model_access } from "@domain/model";
 import { useI18n } from "@frontend/app/locale/locale-context";
 import type { ModelDialogState, ModelEntrySnapshot } from "@frontend/pages/model-page/types";
 import { ChatGPTAccountMenu } from "./chatgpt-account-menu";
@@ -34,7 +34,7 @@ type ModelItemMenuProps = {
 /** 菜单拥有操作可见性；运行忙碌时仍允许查看只读设置。 */
 export function ModelItemMenu(props: ModelItemMenuProps): JSX.Element {
   const { t } = useI18n();
-  const preset = get_model_group(props.model) === "preset";
+  const preset = props.model.group === "preset";
   const model_actions = (
     <AppDropdownMenuGroup>
       <AppDropdownMenuItem onClick={() => props.on_open_settings("basic")}>
