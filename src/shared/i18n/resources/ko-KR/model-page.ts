@@ -122,7 +122,6 @@ export const ko_kr_model_page = {
       description: "이 모델의 분당 요청 수를 제한합니다. 0 = 자동",
     },
     concurrency_limit: {
-      fixed_default: "0으로 설정하면 동시에 {COUNT}개까지 실행합니다.",
       title: "동시 작업 수 제한",
       description: "이 모델에서 동시에 실행할 작업 수를 제한합니다. 0 = 자동",
     },

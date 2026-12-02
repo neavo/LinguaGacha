@@ -114,7 +114,6 @@ export const zh_cn_model_page = {
       description: "限制该模型每分钟允许发起的请求数量，0 = 自动",
     },
     concurrency_limit: {
-      fixed_default: "设为 0 时固定使用 {COUNT} 个并发任务。",
       title: "并发任务数限制",
       description: "限制该模型同时执行的任务数，0 = 自动",
     },

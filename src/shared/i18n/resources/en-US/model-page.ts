@@ -127,7 +127,6 @@ export const en_us_model_page = {
       description: "Limits how many requests this model can send per minute, 0 = Automatic",
     },
     concurrency_limit: {
-      fixed_default: "Set to 0 to use a fixed limit of {COUNT} concurrent requests.",
       title: "Concurrent task limit",
       description: "Limits how many tasks this model can run concurrently, 0 = Automatic",
     },

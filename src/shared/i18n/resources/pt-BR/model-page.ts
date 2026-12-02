@@ -130,7 +130,6 @@ export const pt_br_model_page = {
       description: "Limita quantas requisições este modelo pode enviar por minuto, 0 = Automático",
     },
     concurrency_limit: {
-      fixed_default: "Com 0, o limite fica fixo em {COUNT} solicitações simultâneas.",
       title: "Limite de tarefas simultâneas",
       description: "Limita quantas tarefas este modelo pode executar em paralelo, 0 = Automático",
     },

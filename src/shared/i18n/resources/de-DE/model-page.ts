@@ -132,7 +132,6 @@ export const de_de_model_page = {
         "Begrenzt, wie viele Anfragen dieses Modell pro Minute senden kann, 0 = Automatisch",
     },
     concurrency_limit: {
-      fixed_default: "Bei 0 gilt ein fester Standardwert von {COUNT} gleichzeitigen Anfragen.",
       title: "Gleichzeitigkeitslimit",
       description:
         "Begrenzt, wie viele Aufgaben dieses Modell gleichzeitig ausführen kann, 0 = Automatisch",

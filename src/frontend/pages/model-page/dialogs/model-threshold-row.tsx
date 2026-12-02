@@ -1,5 +1,4 @@
 import type { JSX } from "react";
-import { ANTIGRAVITY_AUTO_CONCURRENCY, get_model_access } from "@domain/model";
 import type { ModelEntrySnapshot, ModelPatch } from "@shared/model-page";
 import { useI18n } from "@frontend/app/locale/locale-context";
 import { parse_bounded_setting_number_draft } from "@frontend/features/settings-editor/setting-number-draft";
@@ -23,13 +22,7 @@ export function ModelThresholdRow(props: {
     <SettingCardRow
       variant="group"
       title={title}
-      description={
-        field === "concurrency_limit" && get_model_access(model) === "antigravity"
-          ? t("model_page.fields.concurrency_limit.fixed_default", {
-              COUNT: String(ANTIGRAVITY_AUTO_CONCURRENCY),
-            })
-          : t(`model_page.fields.${field}.description`)
-      }
+      description={t(`model_page.fields.${field}.description`)}
       action={
         <ModelFieldInput
           className="model-page__field"

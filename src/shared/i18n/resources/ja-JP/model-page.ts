@@ -124,7 +124,6 @@ export const ja_jp_model_page = {
       description: "このモデルに対する 1 分あたりのリクエスト数を制限します。0 = 自動",
     },
     concurrency_limit: {
-      fixed_default: "0 にすると同時実行数は {COUNT} に固定されます。",
       title: "同時タスク数の上限",
       description: "このモデルで同時に実行するタスク数を制限します。0 = 自動",
     },
