@@ -1,3 +1,4 @@
+import { ModelThresholdRow } from "./model-threshold-row";
 import { useExternalLink } from "@frontend/app/desktop/use-external-link";
 import { useModelAuthSnapshot } from "@frontend/app/state/model-auth-store";
 import { ModelFieldInput } from "./model-field-input";
@@ -124,6 +125,7 @@ export function ModelBasicSettingsDialog(props: ModelBasicSettingsDialogProps): 
     <>
       <AppPageDialog
         open
+        initialFocus="popup"
         size="viewport"
         onClose={handle_close}
         bodyClassName="overflow-hidden p-0"
@@ -374,6 +376,18 @@ export function ModelBasicSettingsDialog(props: ModelBasicSettingsDialogProps): 
               }
             />
           ) : null}
+          <ModelThresholdRow
+            field="concurrency_limit"
+            model={model}
+            readonly={props.readonly}
+            onPatch={props.onPatch}
+          />
+          <ModelThresholdRow
+            field="rpm_limit"
+            model={model}
+            readonly={props.readonly}
+            onPatch={props.onPatch}
+          />
         </SettingsList>
       </AppPageDialog>
 

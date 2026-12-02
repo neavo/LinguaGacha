@@ -26,7 +26,7 @@ type AppPageDialogPrimaryAction = {
 
 type AppPageDialogProps = {
   open: boolean;
-  initialFocus?: RefObject<HTMLElement | null>;
+  initialFocus?: "popup" | RefObject<HTMLElement | null>;
   size: AppPageDialogSize;
   onClose: () => void | Promise<void>;
   dismissBehavior?: AppPageDialogDismissBehavior; // `escape-only` 禁止点击遮罩关闭，保护编辑中的草稿
@@ -59,6 +59,10 @@ export function AppPageDialog(props: AppPageDialogProps): JSX.Element {
   const close_label =
     props.closeLabel ?? t(primary_action === undefined ? "app.action.close" : "app.action.cancel");
   const popup_ref = useRef<HTMLDivElement>(null);
+
+  // 回车可提交时默认聚焦弹窗，避免回车触发首个按钮。调用方可以指定焦点目标。
+  const initial_focus =
+    props.initialFocus ?? (primary_action?.shortcut === "submit" ? "popup" : undefined);
 
   const primary_button =
     primary_action === undefined ? null : (
@@ -99,10 +103,7 @@ export function AppPageDialog(props: AppPageDialogProps): JSX.Element {
         />
         <DialogPrimitive.Popup
           ref={popup_ref}
-          // 回车提交的弹窗聚焦自身，避免默认聚焦首个按钮后回车落到该按钮。已自动聚焦的输入框不受影响。
-          initialFocus={
-            props.initialFocus ?? (primary_action?.shortcut === "submit" ? popup_ref : undefined)
-          }
+          initialFocus={initial_focus === "popup" ? popup_ref : initial_focus}
           data-slot="dialog-content"
           aria-label={primary_action?.label ?? close_label}
           onKeyDown={(event) => {

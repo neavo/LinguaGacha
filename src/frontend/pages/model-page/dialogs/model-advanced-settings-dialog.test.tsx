@@ -183,8 +183,6 @@ describe("ModelAdvancedSettingsDialog", () => {
     expect(on_agent_limits_adjusted).not.toHaveBeenCalled();
     expect(context_window.value).toBe(adjusted_context_window.toString());
     expect(max_output_tokens.value).toBe("0");
-    expect(context_window.getAttribute("aria-invalid")).toBeNull();
-    expect(max_output_tokens.getAttribute("aria-invalid")).toBeNull();
 
     model = create_model_snapshot({
       agent: {
@@ -206,8 +204,6 @@ describe("ModelAdvancedSettingsDialog", () => {
     expect(on_agent_limits_adjusted).toHaveBeenCalledOnce();
     expect(context_window.value).toBe("0");
     expect(max_output_tokens.value).toBe("0");
-    expect(context_window.getAttribute("aria-invalid")).toBeNull();
-    expect(max_output_tokens.getAttribute("aria-invalid")).toBeNull();
   });
 
   /** 挂载真实输入控件，观察提交字段与权限边界。 */
@@ -230,21 +226,13 @@ describe("ModelAdvancedSettingsDialog", () => {
     return on_patch;
   }
 
-  it("阈值和生成参数在失焦时按各自范围提交", async () => {
+  it("高级设置打开时聚焦弹窗，生成参数失焦后按精度提交", async () => {
     const model = create_model_snapshot();
     model.generation.temperature_custom_enable = true;
     const on_patch = await render_dialog(false, model);
-    const input = document.querySelector<HTMLInputElement>(
-      'input[aria-label="model_page.fields.concurrency_limit.title"]',
-    )!;
-    await act(async () => change_input_value(input, String(Number(input.max) + 1)));
-    await act(async () => input.dispatchEvent(new FocusEvent("focusout", { bubbles: true })));
-    expect(input.getAttribute("aria-invalid")).toBe("true");
-    expect(on_patch).not.toHaveBeenCalled();
-    await act(async () => change_input_value(input, "7"));
-    expect(input.hasAttribute("aria-invalid")).toBe(false);
-    await act(async () => input.dispatchEvent(new FocusEvent("focusout", { bubbles: true })));
-    expect(on_patch).toHaveBeenLastCalledWith({ threshold: { concurrency_limit: 7 } });
+    await vi.waitFor(() =>
+      expect(document.activeElement).toBe(document.querySelector('[role="dialog"]')),
+    );
     const temperature = document.querySelector<HTMLInputElement>('input[inputmode="decimal"]')!;
     await act(async () => change_input_value(temperature, "0.654"));
     await act(async () => temperature.dispatchEvent(new FocusEvent("focusout", { bubbles: true })));

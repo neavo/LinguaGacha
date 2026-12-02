@@ -88,6 +88,30 @@ describe("ModelBasicSettingsDialog", () => {
     });
   }
 
+  it("打开时聚焦弹窗，并发数和 RPM 在失焦时分别提交", async () => {
+    const on_patch = vi.fn(async () => true);
+    await render_basic(on_patch);
+    await vi.waitFor(() =>
+      expect(document.activeElement).toBe(document.querySelector('[role="dialog"]')),
+    );
+    const input = document.querySelector<HTMLInputElement>(
+      'input[aria-label="model_page.fields.concurrency_limit.title"]',
+    )!;
+    await act(async () => change_input_value(input, String(Number(input.max) + 1)));
+    await act(async () => input.dispatchEvent(new FocusEvent("focusout", { bubbles: true })));
+    expect(input.getAttribute("aria-invalid")).toBe("true");
+    expect(on_patch).not.toHaveBeenCalled();
+    await act(async () => change_input_value(input, "7"));
+    await act(async () => input.dispatchEvent(new FocusEvent("focusout", { bubbles: true })));
+    expect(on_patch).toHaveBeenLastCalledWith({ threshold: { concurrency_limit: 7 } });
+    const rpm = document.querySelector<HTMLInputElement>(
+      'input[aria-label="model_page.fields.rpm_limit.title"]',
+    )!;
+    await act(async () => change_input_value(rpm, "120"));
+    await act(async () => rpm.dispatchEvent(new FocusEvent("focusout", { bubbles: true })));
+    expect(on_patch).toHaveBeenLastCalledWith({ threshold: { rpm_limit: 120 } });
+  });
+
   it("预设可展开协议菜单，连接字段随认证方式显示", async () => {
     const on_patch = vi.fn(async () => true);
     await render_basic(
@@ -149,6 +173,7 @@ describe("ModelBasicSettingsDialog", () => {
     const on_patch = vi.fn(async () => false);
     await render_basic(on_patch);
     await act(async () => find_button("model_page.action.input").click());
+    expect(document.activeElement).toBe(find_model_id_input());
     await act(async () => change_input_value(find_model_id_input()!, "  next-model  "));
     await act(async () => find_button("app.action.confirm").click());
 

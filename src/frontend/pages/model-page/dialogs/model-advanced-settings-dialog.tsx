@@ -1,5 +1,6 @@
+import { ModelThresholdRow } from "./model-threshold-row";
 import { parse_bounded_setting_number_draft } from "@frontend/features/settings-editor/setting-number-draft";
-import { ANTIGRAVITY_AUTO_CONCURRENCY, get_model_access } from "@domain/model";
+import { get_model_access } from "@domain/model";
 import { is_json_record, type JsonRecord } from "@domain/json";
 import { SettingsList } from "@frontend/widgets/settings-list/settings-list";
 import { ModelFieldInput } from "./model-field-input";
@@ -24,15 +25,6 @@ type ModelAdvancedSettingsDialogProps = {
 
 type GenerationFieldName = "top_p" | "temperature";
 type AgentLimitFieldName = keyof ModelAgentConfig;
-
-const THRESHOLD_INPUT_MIN = 0;
-const THRESHOLD_INPUT_MAX = 9_999_999;
-const THRESHOLD_FIELDS = [
-  "input_token_limit",
-  "output_token_limit",
-  "concurrency_limit",
-  "rpm_limit",
-] as const;
 
 /** 两项 Agent 容量共享草稿与提交流程。 */
 const AGENT_LIMIT_FIELDS = [
@@ -216,42 +208,28 @@ export function ModelAdvancedSettingsDialog(props: ModelAdvancedSettingsDialogPr
   }
 
   return (
-    <AppPageDialog open size="viewport" onClose={handle_close} bodyClassName="overflow-hidden p-0">
+    <AppPageDialog
+      open
+      initialFocus="popup"
+      size="viewport"
+      onClose={handle_close}
+      bodyClassName="overflow-hidden p-0"
+    >
       <SettingsList>
-        {THRESHOLD_FIELDS.filter(
-          (field) => field !== "output_token_limit" || access === "api_key",
-        ).map((field) => (
-          <SettingCardRow
-            key={field}
-            variant="group"
-            title={t(`model_page.fields.${field}.title`)}
-            description={
-              field === "concurrency_limit" && access === "antigravity"
-                ? t("model_page.fields.concurrency_limit.fixed_default", {
-                    COUNT: String(ANTIGRAVITY_AUTO_CONCURRENCY),
-                  })
-                : t(`model_page.fields.${field}.description`)
-            }
-            action={
-              <ModelFieldInput
-                className="model-page__field"
-                aria-label={t(`model_page.fields.${field}.title`)}
-                type="number"
-                min={THRESHOLD_INPUT_MIN}
-                max={THRESHOLD_INPUT_MAX}
-                step={1}
-                disabled={props.readonly}
-                value={String(model.threshold[field])}
-                validate={(text) =>
-                  validate_number(text, THRESHOLD_INPUT_MIN, THRESHOLD_INPUT_MAX, true)
-                }
-                normalize={(text) => String(Number(text))}
-                onCommit={(text) => props.onPatch({ threshold: { [field]: Number(text) } })}
-              />
-            }
+        <ModelThresholdRow
+          field="input_token_limit"
+          model={model}
+          readonly={props.readonly}
+          onPatch={props.onPatch}
+        />
+        {access === "api_key" ? (
+          <ModelThresholdRow
+            field="output_token_limit"
+            model={model}
+            readonly={props.readonly}
+            onPatch={props.onPatch}
           />
-        ))}
-
+        ) : null}
         {AGENT_LIMIT_FIELDS.map((field_config) => (
           <SettingCardRow
             variant="group"
