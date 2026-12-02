@@ -12,6 +12,7 @@ import type { JsonRecord } from "../../domain/json";
 import {
   get_model_access,
   type ModelConfig,
+  type ModelProtocol,
   normalize_model_config,
   NO_KEY_REQUIRED,
   normalize_model_selection,
@@ -27,7 +28,7 @@ import {
 } from "../llm/model-capability";
 import type { PiModelIndex } from "../llm/pi-model-index";
 import type { PiModelCatalogReader } from "../llm/pi-model-catalog";
-import { resolve_pi_model, type PiApi } from "../llm/llm-pi";
+import { resolve_pi_model } from "../llm/llm-pi";
 import type { ChatGPTAuthService } from "../auth/chatgpt-auth-service";
 import { observe_chatgpt_request } from "../llm/chatgpt-request";
 import { read_config_model_records, resolve_model_for_usage } from "../model/model-config-resolver";
@@ -89,7 +90,7 @@ export function register_agent_model(
   auth?: Pick<ChatGPTAuthService, "bind" | "resolve">,
   acp?: { service: AcpService; chat_id: string; read_history_boundary: () => symbol },
 ): {
-  model: PiModel<PiApi>;
+  model: PiModel<ModelProtocol>;
   thinkingLevel: PiModelThinkingLevel;
   model_config: ModelConfig;
 } {
@@ -266,7 +267,9 @@ export function register_agent_model(
       }),
     );
   }
-  const model = models.getModel(pi.model.provider, pi.model.id) as PiModel<PiApi> | undefined;
+  const model = models.getModel(pi.model.provider, pi.model.id) as
+    | PiModel<ModelProtocol>
+    | undefined;
   if (model === undefined) {
     throw new AppErrors.AppError("runtime.internal_invariant", {
       diagnostic_context: {

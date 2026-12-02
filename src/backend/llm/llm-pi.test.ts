@@ -255,30 +255,6 @@ describe("pi-ai 请求适配", () => {
     ).toThrow(expect.objectContaining({ code: "request.validation_failed" }));
   });
 
-  it("Sakura 复用 OpenAI wire payload 且不注入模型族 thinking", async () => {
-    const request = resolve_request({
-      provider: "sakura",
-      protocol: "sakura",
-      model_id: "fixture-model",
-      generation: { top_p_custom_enable: true, top_p: 0.8 },
-      thinking: { level: "HIGH" },
-      request: {
-        extra_headers_custom_enable: false,
-        extra_body_custom_enable: true,
-        extra_body: { custom_flag: true },
-      },
-    });
-    const payload = await capture_payload(request);
-
-    expect(request.model).toMatchObject({
-      provider: "openai-compatible",
-      api: "openai-completions",
-    });
-    expect(payload).toMatchObject({ top_p: 0.8, custom_flag: true });
-    expect(payload).not.toHaveProperty("reasoning_effort");
-    expect(payload).not.toHaveProperty("thinking");
-  });
-
   it("继承上游的供应商改用代理地址后仍保持上游供应商身份", () => {
     const request = resolve_request({
       provider: "zhipu",
@@ -561,7 +537,6 @@ describe("统一多模态请求", () => {
     "openai-responses",
     "google-generative-ai",
     "anthropic-messages",
-    "sakura",
   ] as const)("%s 没有文字的音频消息仍会发送", async (protocol) => {
     const request = create_pi_request(
       read_snapshot(create_model({ protocol })),

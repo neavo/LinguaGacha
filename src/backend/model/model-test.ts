@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { get_model_access, type ModelProtocol, type ModelConfig } from "../../domain/model";
+import { get_model_access, is_sakura_model, type ModelConfig } from "../../domain/model";
 import type { JsonRecord } from "../../domain/json";
 import { resolve_app_locale } from "../../domain/app-language";
 import { format_i18n_message, type LocaleKey } from "../../shared/i18n";
@@ -68,7 +68,7 @@ export class ModelTest {
     const locale = resolve_app_locale(config["app_language"]);
     const t = (key: LocaleKey, params?: Record<string, string>) =>
       format_i18n_message(locale, key, params);
-    const messages = build_test_messages(model.protocol);
+    const messages = build_test_messages(model);
     this.log_manager?.info(`${t("app.log.test_instruction")}\n${JSON.stringify(messages)}`, {
       source: "model",
     });
@@ -122,9 +122,9 @@ export class ModelTest {
   }
 }
 
-/** Sakura 用纯文本测试翻译，其余协议用 JSON。 */
-function build_test_messages(protocol: ModelProtocol): LLMTextMessage[] {
-  if (protocol === "sakura") {
+/** Sakura 用纯文本测试翻译，其余模型用 JSON。 */
+function build_test_messages(model: ModelConfig): LLMTextMessage[] {
+  if (is_sakura_model(model)) {
     return [
       {
         role: "system",

@@ -9,7 +9,6 @@ export const MODEL_PROTOCOLS = [
   "google-generative-ai",
   "google-vertex",
   "mistral-conversations",
-  "sakura",
   "antigravity-acp",
 ] as const;
 export type ModelProtocol = (typeof MODEL_PROTOCOLS)[number];
@@ -101,6 +100,12 @@ export function get_provider_display_name(rule: ProviderRule, locale: string): s
 export function get_provider_group(rule: ProviderRule): ModelGroup {
   return rule.preset ? "preset" : "custom";
 }
+
+/** Sakura 供应商身份承载专用翻译语义，与传输协议无关。 */
+export function is_sakura_model(model: Readonly<{ provider?: unknown }>): boolean {
+  return model.provider === "sakura";
+}
+
 /** 本机 CLI 和 ChatGPT 各自持有凭据，其余供应商由配置提供密钥。 */
 export function get_model_access(model: Readonly<{ provider?: unknown }>) {
   return model.provider === "chatgpt" || model.provider === "antigravity"

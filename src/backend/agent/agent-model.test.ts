@@ -650,7 +650,7 @@ describe("Agent 模型注册", () => {
     const runtime = createModels();
     const resolved = register_agent_model(
       runtime,
-      build_config("sakura", { provider: "sakura" }),
+      build_config("openai-completions", { provider: "sakura" }),
       TEST_REQUEST_IDENTITY,
       catalog,
       providers,

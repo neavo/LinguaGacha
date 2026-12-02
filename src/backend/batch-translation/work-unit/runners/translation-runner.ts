@@ -1,5 +1,5 @@
 import type { JsonValue } from "../../../../domain/json";
-import { read_json_record } from "../../../../domain/json";
+import { is_sakura_model } from "../../../../domain/model";
 import {
   read_text_processing_config,
   type TextProcessingConfig,
@@ -126,7 +126,7 @@ export class TranslationWorkUnitRunner {
       request.followings,
     );
     if (prepared.done) return prepared.result;
-    const is_sakura = String(read_json_record(request.model)["protocol"] ?? "") === "sakura";
+    const is_sakura = is_sakura_model(request.model);
     const result = this.empty_result(items); // 多次请求共用用量与日志，字段写回在执行完成后进行。
     /** 单次请求完成解码、字段校验和日志结算，取消以 null 返回。 */
     const request_once = async (

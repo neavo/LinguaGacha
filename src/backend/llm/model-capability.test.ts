@@ -148,20 +148,23 @@ describe("统一模型能力", () => {
     });
   });
 
-  it.each(["openai-responses", "sakura"] as const)(
-    "%s 能力缺失时提供保持默认和安全容量",
-    (format) => {
-      const capability = resolve_capability(format, "unknown-model");
+  it("Sakura 跳过同名云端能力并使用本地默认值", () => {
+    const entry = { ...create_catalog_model("fixture-model"), contextWindow: 128_000 };
+    const capability = resolve_model_capability(
+      { ...create_model("openai-responses", entry.id), provider: "sakura" },
+      create_pi_model_index([entry]),
+      providers,
+    );
 
-      expect(capability.available_thinking_levels).toEqual(["DEFAULT"]);
-      expect(capability.agent_limits.context_window).toBeGreaterThan(0);
-      expect(capability.agent_limits.max_output_tokens).toBeGreaterThan(0);
-      expect(capability.agent_limits.max_output_tokens).toBeLessThan(
-        capability.agent_limits.context_window,
-      );
-      expect(resolve_pi_thinking_level("HIGH", capability.available_thinking_levels)).toBe("off");
-    },
-  );
+    expect(capability.reasoning).toBe(false);
+    expect(capability.available_thinking_levels).toEqual(["DEFAULT"]);
+    expect(capability.agent_limits.context_window).toBeGreaterThan(0);
+    expect(capability.agent_limits.max_output_tokens).toBeGreaterThan(0);
+    expect(capability.agent_limits.max_output_tokens).toBeLessThan(
+      capability.agent_limits.context_window,
+    );
+    expect(resolve_pi_thinking_level("HIGH", capability.available_thinking_levels)).toBe("off");
+  });
 
   it("按供应商、协议和型号叠加本地规则，不依赖接口地址", () => {
     const rule = providers.resolve("custom");
@@ -341,15 +344,6 @@ describe("统一模型能力", () => {
   });
 });
 
-/** 以默认用户配置观察公开能力结果。 */
-function resolve_capability(protocol: ModelProtocol, model_id: string) {
-  return resolve_model_capability(
-    create_model(protocol, model_id),
-    create_pi_model_index([]),
-    providers,
-  );
-}
-
 /** 构造能力解析输入，自动容量与显式容量使用同一归一入口。 */
 function create_model(
   protocol: ModelProtocol,
@@ -358,7 +352,7 @@ function create_model(
 ): ModelConfig {
   return normalize_model_config(
     {
-      provider: protocol === "sakura" ? "sakura" : "custom",
+      provider: "custom",
       protocol,
       model_id,
       agent,

@@ -147,7 +147,7 @@ it("固定预设采用主用途选中的配置，并重映射所有用途", () =
       id: "sakura",
       provider: "sakura",
       name: get_provider_display_name(providers.resolve("sakura"), "zh-CN"),
-      protocol: "sakura",
+      protocol: "openai-completions",
       api_url: "http://sakura.lan:8181",
       api_key: "first",
     },

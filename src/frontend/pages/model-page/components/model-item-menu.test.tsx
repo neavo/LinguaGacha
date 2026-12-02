@@ -138,7 +138,7 @@ describe("ModelItemMenu", () => {
     const props = await render_menu({
       readonly: true,
       model: create_model_snapshot(
-        can_reset ? { group: "preset", provider: "sakura", protocol: "sakura" } : {},
+        can_reset ? { group: "preset", provider: "sakura", protocol: "openai-completions" } : {},
       ),
     });
     const copy = menu_item("model_page.action.copy")!;

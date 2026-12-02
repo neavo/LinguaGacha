@@ -122,7 +122,7 @@ describe("TranslationWorkUnitRunner", () => {
     );
     const result = await runner.execute_unit(
       create_translation_unit({
-        model: { protocol: "sakura" },
+        model: { provider: "sakura", protocol: "openai-responses" },
         items: [
           { id: 1, src: "「…………」", name_src: "虎鉄", name_dst: "旧译名", dst: "", status: "NONE" },
         ],
@@ -156,7 +156,7 @@ describe("TranslationWorkUnitRunner", () => {
     const runner = new TranslationWorkUnitRunner(await create_template_root(), client);
     const result = await runner.execute_unit(
       create_translation_unit({
-        model: { protocol: "sakura" },
+        model: { provider: "sakura", protocol: "openai-responses" },
         items: ["虎鉄", "虎鉄", "美咲"].map((name_src, index) => ({
           id: index + 1,
           src: ["甲", "乙", "丙"][index]!,
@@ -199,7 +199,7 @@ describe("TranslationWorkUnitRunner", () => {
     const runner = new TranslationWorkUnitRunner(await create_template_root(), client);
     const result = await runner.execute_unit(
       create_translation_unit({
-        model: { protocol: "sakura" },
+        model: { provider: "sakura", protocol: "openai-responses" },
         items: [
           { id: 1, src: "こんにちは", name_src: "虎鉄", dst: "", status: "NONE" },
           { id: 2, src: "", name_src: "美咲", dst: "", status: "NONE" },
@@ -266,7 +266,7 @@ describe("TranslationWorkUnitRunner", () => {
     };
     const result = await runner.execute_unit(
       create_translation_unit({
-        model: { protocol: "sakura" },
+        model: { provider: "sakura", protocol: "openai-responses" },
         quality_snapshot: quality,
         items: ["<skip>", "甲\r\n续行", "乙", "丙"].map((src, index) => ({
           id: index + 1,
@@ -501,7 +501,7 @@ describe("TranslationWorkUnitRunner", () => {
   });
 
   it("术语全局关闭时普通与 Sakura 请求都不注入术语", async () => {
-    for (const protocol of ["openai-completions", "sakura"]) {
+    for (const provider of ["custom", "sakura"]) {
       const captured_requests: LLMRequestBody[] = [];
       const quality = create_quality_payload();
       (quality["quality"] as JsonRecord)["glossary"] = {
@@ -511,14 +511,14 @@ describe("TranslationWorkUnitRunner", () => {
       const runner = new TranslationWorkUnitRunner(
         await create_template_root(),
         create_llm_client(
-          { response_result: protocol === "sakura" ? "译文" : '{"id":0,"text":"译文"}' },
+          { response_result: provider === "sakura" ? "译文" : '{"id":0,"text":"译文"}' },
           captured_requests,
         ),
       );
 
       await runner.execute_unit(
         create_translation_unit({
-          model: { protocol },
+          model: { provider },
           quality_snapshot: quality,
           config_overrides: { prompt_enhancement_enable: false },
           src: "HP",
@@ -613,17 +613,17 @@ describe("TranslationWorkUnitRunner", () => {
     ]);
   });
 
-  it.each(["openai-completions", "sakura"])("%s 译文保留正文中的 why 标签", async (protocol) => {
+  it.each(["custom", "sakura"])("%s 译文保留正文中的 why 标签", async (provider) => {
     const text = "<why>正文标签</why>";
     const runner = new TranslationWorkUnitRunner(
       await create_template_root(),
       create_llm_client({
-        response_result: protocol === "sakura" ? text : JSON.stringify({ id: 0, text }),
+        response_result: provider === "sakura" ? text : JSON.stringify({ id: 0, text }),
       }),
     );
 
     const result = await runner.execute_unit(
-      create_translation_unit({ model: { protocol } }),
+      create_translation_unit({ model: { provider } }),
       new AbortController().signal,
     );
 
@@ -634,7 +634,7 @@ describe("TranslationWorkUnitRunner", () => {
     expect(read_translation_log(result.logs[0]).sections).toEqual([
       {
         title: t("app.log.model_response"),
-        text: protocol === "sakura" ? text : JSON.stringify({ id: 0, text }),
+        text: provider === "sakura" ? text : JSON.stringify({ id: 0, text }),
       },
     ]);
   });
@@ -716,7 +716,7 @@ describe("TranslationWorkUnitRunner", () => {
 
     const result = await runner.execute_unit(
       create_translation_unit({
-        model: { protocol: "sakura" },
+        model: { provider: "sakura", protocol: "openai-responses" },
         src: "こんにちは\n世界",
       }),
       new AbortController().signal,
@@ -819,7 +819,7 @@ describe("TranslationWorkUnitRunner", () => {
 
     const result = await runner.execute_unit(
       create_translation_unit({
-        model: { protocol: "sakura" },
+        model: { provider: "sakura", protocol: "openai-responses" },
         src: "こんにちは\n世界",
       }),
       new AbortController().signal,

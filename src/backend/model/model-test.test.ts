@@ -24,24 +24,36 @@ it("关闭时取消在途测试，释放运行租约并拒绝新测试", async (
   await expect(test.run({}, model)).rejects.toMatchObject({ code: "runtime.disposed" });
 });
 
-it("成功的传输仍需有效正文，失败摘要同时供界面与日志使用", async () => {
+it("Sakura 测试发送纯文本，空响应摘要同时供界面与日志使用", async () => {
   const warning = vi.fn();
   const test = new ModelTest(
     {
-      request: async () => ({
-        cancelled: false,
-        timeout: false,
-        input_tokens: 2,
-        reasoning_tokens: 0,
-        output_tokens: 0,
-        response_result: "  ",
-        response_think: "",
-      }),
+      request: async (body) => {
+        const content = body.messages.at(-1)?.content;
+        expect(content).toEqual(expect.any(String));
+        expect(() => JSON.parse(String(content))).toThrow();
+        return {
+          cancelled: false,
+          timeout: false,
+          input_tokens: 2,
+          reasoning_tokens: 0,
+          output_tokens: 0,
+          response_result: "  ",
+          response_think: "",
+        };
+      },
     },
     new GlobalOperationGate(),
     { warning, info: vi.fn() },
   );
-  const result = await test.run({}, model);
+  const result = await test.run(
+    {},
+    {
+      ...model,
+      provider: "sakura",
+      protocol: "openai-responses",
+    },
+  );
   expect(result.success).toBe(false);
   expect(result.error_reason).toBeTruthy();
   expect(warning).toHaveBeenCalledWith(

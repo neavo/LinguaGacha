@@ -115,7 +115,6 @@ describe("模型接口地址", () => {
   it.each([
     ["openai-completions", "https://proxy.example/v1/chat/completions", "/v1/chat/completions"],
     ["openai-responses", "https://proxy.example/v1/chat/completions", "/v1/responses"],
-    ["sakura", "https://proxy.example/v1", "/v1/chat/completions"],
     ["anthropic-messages", "https://proxy.example/v1", "/v1/messages"],
     [
       "google-generative-ai",

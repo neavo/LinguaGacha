@@ -117,9 +117,13 @@ describe("ModelBasicSettingsDialog", () => {
     await render_basic(
       on_patch,
       true,
-      create_model_snapshot({ group: "preset", provider: "sakura", protocol: "sakura" }),
+      create_model_snapshot({
+        group: "preset",
+        provider: "sakura",
+        protocol: "openai-completions",
+      }),
     );
-    await act(async () => find_button("sakura").click());
+    await act(async () => find_button("openai-completions").click());
     const option = document.querySelector<HTMLElement>('[role="option"]');
     expect(option).not.toBeNull();
     await act(async () => option!.click());
