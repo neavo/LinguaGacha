@@ -1,12 +1,23 @@
 {
-  "order": 10,
   "provider_id": "chatgpt",
   "provider_id_pi": "openai",
   "name": "ChatGPT",
-  "model_id": "gpt-6-luna",
-  "default_protocol": "siwc",
+  "name_zh": "",
+  "order": 100,
+  "preset": true,
+  "add_on_init": false,
+  "protocol": "siwc",
   "urls": {
     "siwc": "https://api.openai.com/v1"
   },
-  "preset": true
+  "model_id": "gpt-6-luna",
+  "thinking": {
+    "level": "HIGH"
+  },
+  "threshold": {
+    "input_token_limit": 768,
+    "output_token_limit": 0,
+    "concurrency_limit": 0,
+    "rpm_limit": 0
+  }
 }

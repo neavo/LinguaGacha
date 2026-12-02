@@ -4,10 +4,17 @@ import type { LocaleMessageSchema } from "../../types";
 export const de_de_model_page = {
   antigravity: {
     missing: "Installieren Sie die Antigravity CLI und fügen Sie agy zum PATH hinzu.",
-    login: "Führen Sie agy login in einem Terminal aus und versuchen Sie es erneut.",
+    configure: "Zum Einrichten klicken",
+    checking: "Wird geprüft …",
+    connected: "Mit Antigravity CLI verbunden",
+    setup_instruction:
+      "Die App ruft die lokale Antigravity CLI direkt über ACP auf …\nInstallieren Sie zuerst die Antigravity CLI, melden Sie sich an und starten Sie die App neu …",
+    login:
+      "Führen Sie agy oder agy acp --login im Terminal aus, melden Sie sich an und prüfen Sie die Verbindung erneut.",
+    account_version: "Antigravity CLI v{VERSION}",
   },
   auth: {
-    open_login_page: "Anmeldeseite im Standardbrowser öffnen",
+    open_login_page: "Anmeldeseite öffnen",
     copy_link: "Link kopieren",
     copied: "Kopiert",
     success: "Zum Anmelden klicken …",
@@ -23,12 +30,13 @@ export const de_de_model_page = {
   },
   copy_name: "{NAME}_Kopie",
   action: {
+    recheck: "Erneut prüfen",
+    open_download_page: "Downloadseite öffnen",
     view_usage: "Nutzung anzeigen",
     reset: "Modell zurücksetzen",
     delete: "Modell löschen",
     copy: "Duplizieren",
     basic_settings: "Grundeinstellungen",
-    task_settings: "Aufgabeneinstellungen",
     advanced_settings: "Erweiterte Einstellungen",
     input: "Eingabe",
     fetch: "Abrufen",
@@ -126,6 +134,7 @@ export const de_de_model_page = {
         "Begrenzt, wie viele Anfragen dieses Modell pro Minute senden kann, 0 = Automatisch",
     },
     concurrency_limit: {
+      fixed_default: "Bei 0 gilt ein fester Standardwert von {COUNT} gleichzeitigen Anfragen.",
       title: "Gleichzeitigkeitslimit",
       description:
         "Begrenzt, wie viele Aufgaben dieses Modell gleichzeitig ausführen kann, 0 = Automatisch",

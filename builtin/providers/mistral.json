@@ -1,11 +1,23 @@
 {
-  "order": 90,
   "provider_id": "mistral",
   "provider_id_pi": "mistral",
   "name": "Mistral",
-  "model_id": "mistral-large-latest",
-  "default_protocol": "mistral-conversations",
+  "name_zh": "",
+  "order": 700,
+  "preset": false,
+  "add_on_init": false,
+  "protocol": "mistral-conversations",
   "urls": {
     "mistral-conversations": "https://api.mistral.ai"
+  },
+  "model_id": "mistral-large-latest",
+  "thinking": {
+    "level": "HIGH"
+  },
+  "threshold": {
+    "input_token_limit": 768,
+    "output_token_limit": 0,
+    "concurrency_limit": 0,
+    "rpm_limit": 0
   }
 }

@@ -28,3 +28,13 @@ export type ChatGPTLogoutResponse = Readonly<{
   snapshot: ChatGPTAuthSnapshot;
   models: ModelPageSnapshot;
 }>;
+
+export const ANTIGRAVITY_AUTH_CHANGED_EVENT_TOPIC = "model.antigravity_changed";
+/** 后端检测和真实请求共享连接状态，revision 随可见状态变化递增。 */
+export type AntigravityAuthSnapshot = Readonly<{
+  instance_id: string;
+  revision: number;
+  status: "unknown" | "checking" | "missing" | "disconnected" | "connected";
+  version: string | null;
+  tier: string | null;
+}>;

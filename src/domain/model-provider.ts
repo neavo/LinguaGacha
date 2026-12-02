@@ -1,4 +1,4 @@
-import type { ModelThinkingLevel } from "./model";
+import type { ModelConfig } from "./model";
 
 export const MODEL_PROTOCOLS = [
   "openai-completions",
@@ -18,29 +18,28 @@ export function get_model_request_format(protocol: ModelProtocol) {
   return protocol === "siwc" ? "openai-responses" : protocol;
 }
 
-export const ACP_MAX_CONCURRENCY = 4;
+/** Antigravity 自动模式使用固定并发；设置页与调度器共享同一产品规则。 */
+export const ANTIGRAVITY_AUTO_CONCURRENCY = 4;
+
 export type ModelRequestPolicy = Readonly<{
   responses_audio_format?: "data_uri" | "audio_url";
   supports_reasoning_summary?: false;
 }>;
 export type ProviderRule = Readonly<{
-  name: string;
   provider_id: string; // 应用内供应商唯一身份
   provider_id_pi: string; // 对应的 Pi SDK 上游供应商 ID，空串表示原创供应商
+  name: string;
+  name_zh: string;
   order: number;
-  name_zh?: string;
-  preset?: boolean;
-  add_on_init?: boolean;
-  max_concurrency?: number;
-  threshold?: Readonly<{
-    input_token_limit?: number;
-    output_token_limit?: number;
-    concurrency_limit?: number;
-  }>;
-  model_id: string;
-  default_thinking_level?: ModelThinkingLevel;
-  default_protocol: ModelProtocol;
+  preset: boolean;
+  add_on_init: boolean;
+
+  protocol: ModelProtocol;
   urls: Readonly<Partial<Record<ModelProtocol, string>>>;
+
+  model_id: string;
+  thinking: Readonly<ModelConfig["thinking"]>;
+  threshold: Readonly<ModelConfig["threshold"]>;
 }>;
 export type ModelProviderId = string;
 export const DEFAULT_CUSTOM_PROVIDER_ID = "custom";

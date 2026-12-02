@@ -3,10 +3,16 @@ import type { LocaleMessageSchema } from "../../types";
 export const ja_jp_model_page = {
   antigravity: {
     missing: "Antigravity CLI をインストールし、agy を PATH に追加してください。",
-    login: "ターミナルで agy login を実行してから、もう一度お試しください。",
+    configure: "クリックして設定",
+    checking: "確認中 …",
+    connected: "Antigravity CLI に接続しました",
+    setup_instruction:
+      "アプリは ACP 経由でローカルの Antigravity CLI を直接呼び出します …\nAntigravity CLI をインストールしてログインし、アプリを再起動してください …",
+    login: "ターミナルで agy または agy acp --login を実行してログインし、再確認してください。",
+    account_version: "Antigravity CLI v{VERSION}",
   },
   auth: {
-    open_login_page: "既定のブラウザーでログインページを開く",
+    open_login_page: "ログインページを開く",
     copy_link: "リンクをコピー",
     copied: "コピーしました",
     success: "クリックしてログイン …",
@@ -20,12 +26,13 @@ export const ja_jp_model_page = {
   },
   copy_name: "{NAME}_コピー",
   action: {
+    recheck: "再確認",
+    open_download_page: "ダウンロードページを開く",
     view_usage: "利用状況を確認",
     reset: "モデルをリセット",
     delete: "モデルを削除",
     copy: "複製",
     basic_settings: "基本設定",
-    task_settings: "タスク設定",
     advanced_settings: "詳細設定",
     input: "入力",
     fetch: "取得",
@@ -118,6 +125,7 @@ export const ja_jp_model_page = {
       description: "このモデルに対する 1 分あたりのリクエスト数を制限します。0 = 自動",
     },
     concurrency_limit: {
+      fixed_default: "0 にすると同時実行数は {COUNT} に固定されます。",
       title: "同時タスク数の上限",
       description: "このモデルで同時に実行するタスク数を制限します。0 = 自動",
     },

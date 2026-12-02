@@ -1,11 +1,23 @@
 {
-  "order": 80,
   "provider_id": "xiaomi",
   "provider_id_pi": "xiaomi",
   "name": "MiMo",
-  "model_id": "mimo-v2.6-flash",
-  "default_protocol": "openai-completions",
+  "name_zh": "",
+  "order": 600,
+  "preset": false,
+  "add_on_init": false,
+  "protocol": "openai-completions",
   "urls": {
     "openai-completions": "https://api.xiaomimimo.com/v1"
+  },
+  "model_id": "mimo-v2.6-flash",
+  "thinking": {
+    "level": "HIGH"
+  },
+  "threshold": {
+    "input_token_limit": 768,
+    "output_token_limit": 0,
+    "concurrency_limit": 0,
+    "rpm_limit": 0
   }
 }

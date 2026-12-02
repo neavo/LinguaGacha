@@ -1,12 +1,23 @@
 {
-  "order": 150,
   "provider_id": "zhipu",
   "provider_id_pi": "zai",
   "name": "Zhipu",
   "name_zh": "智谱",
-  "model_id": "glm-5.3-flash",
-  "default_protocol": "openai-completions",
+  "order": 1300,
+  "preset": false,
+  "add_on_init": false,
+  "protocol": "openai-completions",
   "urls": {
     "openai-completions": "https://open.bigmodel.cn/api/paas/v4"
+  },
+  "model_id": "glm-5.3-flash",
+  "thinking": {
+    "level": "HIGH"
+  },
+  "threshold": {
+    "input_token_limit": 768,
+    "output_token_limit": 0,
+    "concurrency_limit": 0,
+    "rpm_limit": 0
   }
 }

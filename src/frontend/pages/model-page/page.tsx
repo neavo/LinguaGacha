@@ -1,7 +1,10 @@
+import { useAntigravitySetup } from "./use-antigravity-setup";
+import { useExternalLink } from "@frontend/app/desktop/use-external-link";
 import { FilterableOptionDialog } from "./dialogs/filterable-option-dialog";
 import {
   type ProviderCatalogEntry,
   get_provider_display_name,
+  get_model_access,
   type ModelProviderId,
   MODEL_GROUPS,
 } from "@domain/model";
@@ -18,19 +21,28 @@ import { ModelItemChip } from "@frontend/pages/model-page/components/model-item-
 import { ModelItemMenu } from "@frontend/pages/model-page/components/model-item-menu";
 import { ModelAdvancedSettingsDialog } from "@frontend/pages/model-page/dialogs/model-advanced-settings-dialog";
 import { ModelBasicSettingsDialog } from "@frontend/pages/model-page/dialogs/model-basic-settings-dialog";
-import { ModelTaskSettingsDialog } from "@frontend/pages/model-page/dialogs/model-task-settings-dialog";
 import { useModelPageState } from "@frontend/pages/model-page/use-model-page-state";
 import { AppButton } from "@frontend/widgets/app-button";
-import { AppConfirmDialog } from "@frontend/widgets/app-alert-dialog";
+import { AppActionDialog, AppConfirmDialog } from "@frontend/widgets/app-alert-dialog";
 import { useChatGPTLogin } from "./use-chatgpt-login";
 import { ChatGPTLoginDialog } from "./dialogs/chatgpt-login-dialog";
+
+const ANTIGRAVITY_DOWNLOAD_URL = "https://antigravity.google/download";
 
 /** 管理模型配置与排序；具体任务使用哪个模型由各任务入口选择。 */
 export function ModelPage(): JSX.Element {
   const { t } = useI18n();
+  const open_link = useExternalLink();
   const chatgpt_login = useChatGPTLogin();
 
   const model_page_state = useModelPageState();
+  const setup = useAntigravitySetup(() => {
+    if (
+      model_page_state.active_dialog_model &&
+      get_model_access(model_page_state.active_dialog_model) === "antigravity"
+    )
+      model_page_state.close_dialog();
+  });
   const find_provider = (id?: string) =>
     model_page_state.providers.find((rule) => rule.provider_id === id);
   const active_provider = find_provider(model_page_state.active_dialog_model?.provider);
@@ -40,6 +52,15 @@ export function ModelPage(): JSX.Element {
       className="model-page page-shell page-shell--full"
       aria-busy={model_page_state.load_status === "loading"}
     >
+      <AppActionDialog
+        open={setup.open}
+        onClose={() => setup.set_open(false)}
+        description={t("model_page.antigravity.setup_instruction")}
+        primaryAction={{
+          label: t("model_page.action.open_download_page"),
+          onSelect: () => open_link(ANTIGRAVITY_DOWNLOAD_URL),
+        }}
+      />
       <ChatGPTLoginDialog login={chatgpt_login} />
       <AppConfirmDialog
         open={model_page_state.confirm_state.kind !== null}
@@ -60,6 +81,8 @@ export function ModelPage(): JSX.Element {
       />
 
       <ModelBasicSettingsDialog
+        rechecking={setup.checking}
+        onRecheck={setup.recheck}
         provider={active_provider}
         open={model_page_state.dialog_state.kind === "basic"}
         test_disabled={model_page_state.test_disabled}
@@ -70,17 +93,6 @@ export function ModelPage(): JSX.Element {
         }
         onRequestTestModel={() =>
           model_page_state.request_test_model(model_page_state.dialog_state.config_id ?? "")
-        }
-        onClose={model_page_state.close_dialog}
-      />
-
-      <ModelTaskSettingsDialog
-        max_concurrency={active_provider?.max_concurrency}
-        open={model_page_state.dialog_state.kind === "task"}
-        model={model_page_state.active_dialog_model}
-        readonly={model_page_state.readonly}
-        onPatch={(patch) =>
-          model_page_state.update_model_patch(model_page_state.dialog_state.config_id ?? "", patch)
         }
         onClose={model_page_state.close_dialog}
       />
@@ -130,6 +142,8 @@ export function ModelPage(): JSX.Element {
                     model={model}
                     readonly={model_page_state.readonly}
                     auth_disabled={model_page_state.auth_disabled || chatgpt_login.busy}
+                    on_configure={() => setup.set_open(true)}
+                    checking={setup.checking}
                     on_login={() => {
                       void chatgpt_login.start();
                     }}

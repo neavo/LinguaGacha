@@ -1,11 +1,12 @@
+import { useAntigravityAuthSnapshot } from "@frontend/app/state/model-auth-store";
 import type { JSX } from "react";
 import {
   BrushCleaning,
   Copy,
   GraduationCap,
-  ListTodo,
   SlidersHorizontal,
   Trash2,
+  Terminal,
 } from "lucide-react";
 
 import { get_model_access } from "@domain/model";
@@ -28,22 +29,23 @@ type ModelItemMenuProps = {
   on_reset: () => void;
   on_delete: () => void;
   on_logout: () => void;
+  on_configure?: () => void;
+  checking?: boolean;
   on_login: () => void;
 };
 
 /** 菜单拥有操作可见性；运行忙碌时仍允许查看只读设置。 */
 export function ModelItemMenu(props: ModelItemMenuProps): JSX.Element {
   const { t } = useI18n();
+  const acp = useAntigravityAuthSnapshot();
+  const access = get_model_access(props.model);
+  const antigravity_checking = props.checking || acp === null || acp.status === "checking";
   const preset = props.model.group === "preset";
   const model_actions = (
     <AppDropdownMenuGroup>
       <AppDropdownMenuItem onClick={() => props.on_open_settings("basic")}>
         <SlidersHorizontal />
         {t("model_page.action.basic_settings")}
-      </AppDropdownMenuItem>
-      <AppDropdownMenuItem onClick={() => props.on_open_settings("task")}>
-        <ListTodo />
-        {t("model_page.action.task_settings")}
       </AppDropdownMenuItem>
       <AppDropdownMenuItem onClick={() => props.on_open_settings("advanced")}>
         <GraduationCap />
@@ -81,7 +83,7 @@ export function ModelItemMenu(props: ModelItemMenuProps): JSX.Element {
 
   return (
     <AppDropdownMenuContent align="center">
-      {get_model_access(props.model) === "chatgpt" ? (
+      {access === "chatgpt" ? (
         <ChatGPTAccountMenu
           readonly={props.auth_disabled}
           on_logout={props.on_logout}
@@ -89,6 +91,20 @@ export function ModelItemMenu(props: ModelItemMenuProps): JSX.Element {
         >
           {model_actions}
         </ChatGPTAccountMenu>
+      ) : access === "antigravity" && (antigravity_checking || acp?.status !== "connected") ? (
+        <AppDropdownMenuGroup>
+          <AppDropdownMenuItem
+            disabled={props.readonly || antigravity_checking}
+            onClick={props.on_configure}
+          >
+            <Terminal />
+            {t(
+              antigravity_checking
+                ? "model_page.antigravity.checking"
+                : "model_page.antigravity.configure",
+            )}
+          </AppDropdownMenuItem>
+        </AppDropdownMenuGroup>
       ) : (
         model_actions
       )}

@@ -9,8 +9,13 @@ const rule = {
   provider_id: "custom",
   provider_id_pi: "",
   name: " Fixture ",
+  name_zh: "",
+  preset: false,
+  add_on_init: false,
+  thinking: { level: "MEDIUM" },
+  threshold: { input_token_limit: 768, output_token_limit: 0, concurrency_limit: 0, rpm_limit: 0 },
   model_id: "",
-  default_protocol: "openai-completions",
+  protocol: "openai-completions",
   urls: { "openai-completions": "" },
 };
 
@@ -22,8 +27,14 @@ it("按顺序与显式身份读取有效供应商，单个损坏或重复资源�
     "01-beta": { ...rule, provider_id: "beta", provider_id_pi: "openai" },
     "02-beta-dup": { ...rule, provider_id: "beta", name: "Duplicate" },
     alpha: { ...rule, provider_id: "alpha", order: 0 },
+    missing_threshold: { ...rule, provider_id: "missing-threshold", threshold: undefined },
+    missing_rpm: {
+      ...rule,
+      provider_id: "missing-rpm",
+      threshold: { ...rule.threshold, rpm_limit: undefined },
+    },
     missing_pi: { ...rule, provider_id: "missing-pi", provider_id_pi: undefined },
-    typo: { ...rule, provider_id: "typo", default_protocoll: "x" },
+    typo: { ...rule, provider_id: "typo", protocoll: "x" },
     unknown: { ...rule, provider_id: "unknown", urls: { ...rule.urls, unknown: "" } },
   }))
     fs.writeFileSync(path.join(dir, file + ".json"), JSON.stringify(value));

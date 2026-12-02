@@ -7,7 +7,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { create_model_snapshot } from "@frontend/pages/model-page/model-test-fixture";
 import { ModelItemMenu } from "./model-item-menu";
-import { apply_model_auth_snapshot } from "@frontend/app/state/model-auth-store";
+import {
+  apply_antigravity_auth_snapshot,
+  apply_model_auth_snapshot,
+} from "@frontend/app/state/model-auth-store";
 
 const { api_fetch_mock } = vi.hoisted(() => ({ api_fetch_mock: vi.fn() }));
 vi.mock("@frontend/app/desktop/desktop-api", () => ({
@@ -105,6 +108,37 @@ describe("ModelItemMenu", () => {
       menu_item("model_page.auth.logout")!.click();
     });
     expect(props.on_logout).toHaveBeenCalledOnce();
+  });
+
+  it("Antigravity 检测期间显示进度并锁定设置入口", async () => {
+    const snapshot = {
+      instance_id: "antigravity-menu",
+      revision: 1,
+      status: "checking" as const,
+      version: null,
+      tier: null,
+    };
+    apply_antigravity_auth_snapshot(snapshot);
+    const props = await render_menu({
+      model: create_model_snapshot({
+        group: "preset",
+        provider: "antigravity",
+        protocol: "antigravity-acp",
+      }),
+      on_configure: vi.fn(),
+    });
+    const checking = menu_item("model_page.antigravity.checking")!;
+    expect(checking.getAttribute("aria-disabled")).toBe("true");
+    await act(async () => checking.click());
+    expect(props.on_configure).not.toHaveBeenCalled();
+
+    await act(async () =>
+      apply_antigravity_auth_snapshot({ ...snapshot, revision: 2, status: "missing" }),
+    );
+    const configure = menu_item("model_page.antigravity.configure")!;
+    expect(configure.getAttribute("aria-disabled")).not.toBe("true");
+    await act(async () => configure.click());
+    expect(props.on_configure).toHaveBeenCalledOnce();
   });
 
   it.each([true, false])("忙碌时禁用写操作并允许查看设置：can_reset=%s", async (can_reset) => {

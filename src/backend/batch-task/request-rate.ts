@@ -1,3 +1,4 @@
+import { ANTIGRAVITY_AUTO_CONCURRENCY, get_model_access } from "../../domain/model";
 import { read_json_integer, read_json_record } from "../../domain/json";
 
 export const AUTO_CONCURRENCY_INITIAL = 4; // 自动模式的启动额度与上下界由产品规则固定。
@@ -86,13 +87,9 @@ export class RequestRate {
 }
 
 /**
- * 统一解析配置语义：双零启用探测，其余按显式并发或 RPM 确定固定额度。
+ * 统一解析配置语义：显式并发优先；自动模式下 Antigravity 固定并发，其余按 RPM 或自动探测确定额度。
  */
-export function resolve_request_limits(
-  model: RequestModelRecord,
-  max?: number,
-): Readonly<{
-  max_concurrency?: number;
+export function resolve_request_limits(model: RequestModelRecord): Readonly<{
   auto_concurrency: boolean;
   concurrency_limit: number;
   rpm_limit: number;
@@ -103,13 +100,12 @@ export function resolve_request_limits(
     0,
     read_json_integer(threshold["rpm_limit"] ?? threshold["rpm_threshold"], 0),
   );
+  const fixed_limit =
+    concurrency_limit ||
+    (get_model_access(model) === "antigravity" ? ANTIGRAVITY_AUTO_CONCURRENCY : rpm_limit);
   return {
-    ...(max === undefined ? {} : { max_concurrency: max }),
-    auto_concurrency: concurrency_limit === 0 && rpm_limit === 0,
-    concurrency_limit: Math.min(
-      max ?? Infinity,
-      concurrency_limit || rpm_limit || AUTO_CONCURRENCY_INITIAL,
-    ),
+    auto_concurrency: fixed_limit === 0,
+    concurrency_limit: fixed_limit || AUTO_CONCURRENCY_INITIAL,
     rpm_limit,
   };
 }

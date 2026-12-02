@@ -1,4 +1,4 @@
-import { get_model_access } from "@domain/model";
+import { ANTIGRAVITY_AUTO_CONCURRENCY, get_model_access } from "@domain/model";
 import { is_json_record, type JsonRecord } from "@domain/json";
 import { SettingsList } from "@frontend/widgets/settings-list/settings-list";
 import { type JSX, useState } from "react";
@@ -45,7 +45,27 @@ type RequestJsonDraft = {
   invalid: boolean;
 };
 
-/** 两项 Agent 容量固定置于高级设置顶部并共享草稿流程。 */
+const THRESHOLD_INPUT_MIN = 0;
+const THRESHOLD_INPUT_MAX = 9_999_999;
+const THRESHOLD_FIELDS = [
+  "input_token_limit",
+  "output_token_limit",
+  "concurrency_limit",
+  "rpm_limit",
+] as const;
+
+/** 阈值收口为允许范围内的整数，非法输入归零。 */
+function normalize_threshold_input(value: string): number {
+  const parsed_value = Number(value);
+  if (Number.isFinite(parsed_value)) {
+    const normalized_value = Math.trunc(parsed_value);
+    return Math.min(THRESHOLD_INPUT_MAX, Math.max(THRESHOLD_INPUT_MIN, normalized_value));
+  } else {
+    return 0;
+  }
+}
+
+/** 两项 Agent 容量共享草稿与提交流程。 */
 const AGENT_LIMIT_FIELDS = [
   {
     field_name: "context_window",
@@ -226,7 +246,7 @@ function resolve_agent_limit_draft(
   });
 }
 
-/** 编辑协议支持的生成参数与自定义请求字段。 */
+/** 编辑任务阈值、Agent 容量及协议支持的请求参数。 */
 export function ModelAdvancedSettingsDialog(
   props: ModelAdvancedSettingsDialogProps,
 ): JSX.Element | null {
@@ -302,6 +322,42 @@ export function ModelAdvancedSettingsDialog(
       bodyClassName="overflow-hidden p-0"
     >
       <SettingsList>
+        {THRESHOLD_FIELDS.filter(
+          (field) => field !== "output_token_limit" || access === "api_key",
+        ).map((field) => (
+          <SettingCardRow
+            key={field}
+            variant="group"
+            title={t(`model_page.fields.${field}.title`)}
+            description={
+              field === "concurrency_limit" && access === "antigravity"
+                ? t("model_page.fields.concurrency_limit.fixed_default", {
+                    COUNT: String(ANTIGRAVITY_AUTO_CONCURRENCY),
+                  })
+                : t(`model_page.fields.${field}.description`)
+            }
+            action={
+              <Input
+                className="model-page__field"
+                aria-label={t(`model_page.fields.${field}.title`)}
+                type="number"
+                min={THRESHOLD_INPUT_MIN}
+                max={THRESHOLD_INPUT_MAX}
+                step={1}
+                disabled={props.readonly}
+                value={model.threshold[field]}
+                onChange={(event) => {
+                  void props.onPatch({
+                    threshold: {
+                      [field]: normalize_threshold_input(event.target.value),
+                    },
+                  });
+                }}
+              />
+            }
+          />
+        ))}
+
         {AGENT_LIMIT_FIELDS.map((field_config) => (
           <SettingCardRow
             variant="group"

@@ -1,16 +1,27 @@
 {
-  "order": 999,
   "provider_id": "custom",
   "provider_id_pi": "",
   "name": "Custom Provider",
   "name_zh": "自定义供应商",
-  "model_id": "",
-  "default_protocol": "openai-completions",
+  "order": 1800,
+  "preset": false,
+  "add_on_init": false,
+  "protocol": "openai-completions",
   "urls": {
     "openai-completions": "https://api.openai.com/v1",
     "openai-responses": "https://api.openai.com/v1",
     "anthropic-messages": "https://api.anthropic.com",
     "google-generative-ai": "https://generativelanguage.googleapis.com/v1beta",
     "google-vertex": "https://aiplatform.googleapis.com/v1"
+  },
+  "model_id": "",
+  "thinking": {
+    "level": "DEFAULT"
+  },
+  "threshold": {
+    "input_token_limit": 768,
+    "output_token_limit": 0,
+    "concurrency_limit": 0,
+    "rpm_limit": 0
   }
 }

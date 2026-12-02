@@ -179,6 +179,7 @@ export class BackendServices<Agent extends ProjectAgentLifecycle = ProjectAgentL
       () => metadata.read_version_or_default(),
       options.proxyResolver,
       (error) => this.logManager.warning("Antigravity ACP cleanup failed", { error }),
+      options.publishEvent,
     );
     this.llm_client = new LLMClient({
       acp: this.acp,

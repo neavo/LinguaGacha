@@ -8,7 +8,7 @@ it("重建的等价历史可以续聊，等长的历史修订必须重新发送"
   Object.defineProperty(client, "process", { value: { close: vi.fn() } });
   client.new_session.mockResolvedValue({ sessionId: "s" });
   client.prompt.mockResolvedValue({ stopReason: "end_turn" });
-  const open = vi.fn(async () => client);
+  const open = vi.fn(async () => ({ client, release: client.process.close }));
   const streams = new AcpStreams(
     open,
     () => "test",
@@ -29,13 +29,18 @@ it("重建的等价历史可以续聊，等长的历史修订必须重新发送"
     maxTokens: 10,
   };
   const messages: Message[] = [{ role: "user", content: "original", timestamp: 1 }];
-  const run = () =>
+  let systemPrompt = "first";
+  let toolName = "tool";
+  const run = (with_tools = true) =>
     streams
       .stream("DEFAULT", "chat")(
         model,
         normalizeContext({
           messages: structuredClone(messages),
-          tools: [{ name: "tool", description: "", parameters: { type: "object" } }],
+          systemPrompt,
+          tools: with_tools
+            ? [{ name: toolName, description: "", parameters: { type: "object" } }]
+            : [],
         }),
         { sessionId: "s" },
       )
@@ -44,12 +49,29 @@ it("重建的等价历史可以续聊，等长的历史修订必须重新发送"
     const answer = await run();
     expect(answer.stopReason).toBe("stop");
     messages.push(answer, { role: "user", content: "next", timestamp: 2 });
-    await run();
+    messages.push(await run());
     expect(client.prompt.mock.lastCall?.[1]).toEqual([{ type: "text", text: "next" }]);
     messages[0] = { role: "user", content: "edited", timestamp: 1 };
     await run();
-    expect(open).toHaveBeenCalledTimes(2);
+    expect(open).toHaveBeenCalledTimes(1);
+    expect(client.new_session).toHaveBeenCalledTimes(2);
     expect(client.prompt.mock.lastCall?.[1]).toContainEqual({ type: "text", text: "user\nedited" });
+    const descriptor = client.new_session.mock.lastCall?.[0];
+    systemPrompt = "second";
+    await run();
+    expect(open).toHaveBeenCalledTimes(1);
+    expect(client.new_session.mock.lastCall).toEqual([
+      descriptor,
+      expect.any(AbortSignal),
+      "second",
+    ]);
+    toolName = "different";
+    await run();
+    expect(open).toHaveBeenCalledTimes(2);
+    expect(open).toHaveBeenLastCalledWith(true, expect.any(AbortSignal));
+    await run(false);
+    expect(open).toHaveBeenLastCalledWith(false, expect.any(AbortSignal));
+    expect(client.new_session.mock.lastCall?.[0]).toEqual([]);
   } finally {
     await streams.dispose();
   }

@@ -20,12 +20,17 @@ import {
 } from "@domain/app-language";
 import { is_json_record } from "@domain/json";
 import { normalize_setting_snapshot } from "@domain/setting";
-import { MODEL_AUTH_CHANGED_EVENT_TOPIC, type ChatGPTAuthSnapshot } from "@shared/model-auth";
+import {
+  ANTIGRAVITY_AUTH_CHANGED_EVENT_TOPIC,
+  type AntigravityAuthSnapshot,
+  MODEL_AUTH_CHANGED_EVENT_TOPIC,
+  type ChatGPTAuthSnapshot,
+} from "@shared/model-auth";
 import { MODEL_CATALOG_UPDATED_EVENT_TOPIC } from "@shared/model-catalog";
 import { PROJECT_DATA_SECTIONS, PROJECT_CHANGE_EVENT_TOPIC } from "@shared/project-event";
 import { RUNTIME_ACTIVITY_EVENT_TOPIC } from "@shared/runtime-activity";
 import { apply_model_catalog_revision } from "./model-catalog-store";
-import { apply_model_auth_snapshot } from "./model-auth-store";
+import { apply_antigravity_auth_snapshot, apply_model_auth_snapshot } from "./model-auth-store";
 import { normalize_project_change_event } from "./desktop-project-change-normalizer";
 import { normalize_section_revisions } from "./desktop-event-payload";
 import { useDesktopRecovery } from "./desktop-recovery";
@@ -237,12 +242,10 @@ export function DesktopStateProvider({ children }: { children: ReactNode }): JSX
       try {
         return await pending;
       } catch (error) {
-        if (
-          !(
-            error instanceof DesktopApiError &&
-            (error.code === "runtime.busy" || error.code === "request.validation_failed")
-          )
-        ) {
+        if (!(
+          error instanceof DesktopApiError &&
+          (error.code === "runtime.busy" || error.code === "request.validation_failed")
+        )) {
           // 撞名也可能发生在关停之后。让列表决定旧打开周期是否仍有效。
           const results = await Promise.allSettled([refresh_projects(), refresh_settings()]);
           for (const result of results) {
@@ -375,6 +378,11 @@ export function DesktopStateProvider({ children }: { children: ReactNode }): JSX
         void api_fetch<{ snapshot: ChatGPTAuthSnapshot }>("/api/models/auth/snapshot", {})
           .then(({ snapshot }) => apply_model_auth_snapshot(snapshot))
           .catch(report_stream_error);
+        void api_fetch<{ snapshot: AntigravityAuthSnapshot }>("/api/models/antigravity/check", {
+          force: false,
+        })
+          .then(({ snapshot }) => apply_antigravity_auth_snapshot(snapshot))
+          .catch(report_stream_error);
         if (opened)
           void Promise.all([refresh_projects(), refresh_runtime(), refresh_settings()])
             .then(([projects]) => Promise.all(projects.map(refresh_manifest)))
@@ -409,6 +417,9 @@ export function DesktopStateProvider({ children }: { children: ReactNode }): JSX
         [RUNTIME_ACTIVITY_EVENT_TOPIC]: dispatch((payload) =>
           runtime.applySnapshot(payload.runtime),
         ),
+        [ANTIGRAVITY_AUTH_CHANGED_EVENT_TOPIC]: dispatch((payload) => {
+          apply_antigravity_auth_snapshot(payload.snapshot as AntigravityAuthSnapshot);
+        }),
         [MODEL_AUTH_CHANGED_EVENT_TOPIC]: dispatch((payload) => {
           apply_model_auth_snapshot(payload.snapshot as ChatGPTAuthSnapshot);
         }),

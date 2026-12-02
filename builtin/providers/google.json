@@ -1,12 +1,23 @@
 {
-  "order": 50,
   "provider_id": "google",
   "provider_id_pi": "google",
   "name": "Google",
-  "model_id": "gemini-3.8-flash",
-  "default_protocol": "google-generative-ai",
+  "name_zh": "",
+  "order": 300,
+  "preset": false,
+  "add_on_init": true,
+  "protocol": "google-generative-ai",
   "urls": {
     "google-generative-ai": "https://generativelanguage.googleapis.com/v1beta"
   },
-  "add_on_init": true
+  "model_id": "gemini-4-hydrogen",
+  "thinking": {
+    "level": "HIGH"
+  },
+  "threshold": {
+    "input_token_limit": 768,
+    "output_token_limit": 0,
+    "concurrency_limit": 0,
+    "rpm_limit": 0
+  }
 }

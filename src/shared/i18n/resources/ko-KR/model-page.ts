@@ -3,10 +3,16 @@ import type { LocaleMessageSchema } from "../../types";
 export const ko_kr_model_page = {
   antigravity: {
     missing: "Antigravity CLI를 설치하고 agy를 PATH에 추가하세요.",
-    login: "터미널에서 agy login을 실행한 후 다시 시도하세요.",
+    configure: "클릭하여 설정",
+    checking: "확인 중 …",
+    connected: "Antigravity CLI에 연결되었습니다",
+    setup_instruction:
+      "앱은 ACP를 통해 로컬 Antigravity CLI를 직접 호출합니다 …\nAntigravity CLI를 설치하고 로그인한 후 앱을 다시 시작하세요 …",
+    login: "터미널에서 agy 또는 agy acp --login을 실행하여 로그인한 후 다시 확인하세요.",
+    account_version: "Antigravity CLI v{VERSION}",
   },
   auth: {
-    open_login_page: "기본 브라우저에서 로그인 페이지 열기",
+    open_login_page: "로그인 페이지 열기",
     copy_link: "링크 복사",
     copied: "복사됨",
     success: "클릭하여 로그인 …",
@@ -20,12 +26,13 @@ export const ko_kr_model_page = {
   },
   copy_name: "{NAME}_사본",
   action: {
+    recheck: "다시 확인",
+    open_download_page: "다운로드 페이지 열기",
     view_usage: "사용량 보기",
     reset: "모델 초기화",
     delete: "모델 삭제",
     copy: "복제",
     basic_settings: "기본 설정",
-    task_settings: "작업 설정",
     advanced_settings: "고급 설정",
     input: "입력",
     fetch: "가져오기",
@@ -116,6 +123,7 @@ export const ko_kr_model_page = {
       description: "이 모델의 분당 요청 수를 제한합니다. 0 = 자동",
     },
     concurrency_limit: {
+      fixed_default: "0으로 설정하면 동시에 {COUNT}개까지 실행합니다.",
       title: "동시 작업 수 제한",
       description: "이 모델에서 동시에 실행할 작업 수를 제한합니다. 0 = 자동",
     },

@@ -217,4 +217,65 @@ describe("ModelAdvancedSettingsDialog", () => {
     expect(context_window.getAttribute("aria-invalid")).toBeNull();
     expect(max_output_tokens.getAttribute("aria-invalid")).toBeNull();
   });
+
+  /** 挂载真实输入控件，观察提交字段与权限边界。 */
+  async function render_dialog(readonly: boolean, model = create_model_snapshot()) {
+    container = document.createElement("div");
+    document.body.append(container);
+    root = createRoot(container);
+    const on_patch = vi.fn(async () => true);
+    await act(async () =>
+      root?.render(
+        <ModelAdvancedSettingsDialog
+          open
+          model={model}
+          readonly={readonly}
+          onAgentLimitsAdjusted={() => {}}
+          onJsonFormatError={() => {}}
+          onPatch={on_patch}
+          onClose={() => {}}
+        />,
+      ),
+    );
+    return on_patch;
+  }
+
+  it("将输入收口为非负整数并限制在控件允许的范围内", async () => {
+    const on_patch = await render_dialog(false);
+    const inputs = [...document.querySelectorAll('input[type="number"]')];
+    expect(inputs.slice(0, 5).map((input) => input.getAttribute("aria-label"))).toEqual(
+      [
+        "input_token_limit",
+        "output_token_limit",
+        "concurrency_limit",
+        "rpm_limit",
+        "context_window",
+      ].map((field) => `model_page.fields.${field}.title`),
+    );
+    const input = document.querySelector<HTMLInputElement>(
+      'input[aria-label="model_page.fields.concurrency_limit.title"]',
+    )!;
+    for (const [text, expected] of [
+      ["8", 8],
+      ["3.8", 3],
+      ["-2", 0],
+      [String(Number(input.max) + 1), Number(input.max)],
+    ] as const) {
+      await act(async () => change_input_value(input, text));
+      expect(on_patch).toHaveBeenLastCalledWith({ threshold: { concurrency_limit: expected } });
+    }
+  });
+
+  it("OAuth 隐藏输出阈值，锁定时禁用其余输入", async () => {
+    await render_dialog(
+      true,
+      create_model_snapshot({ group: "preset", provider: "chatgpt", protocol: "siwc" }),
+    );
+    expect(
+      document.querySelector('input[aria-label="model_page.fields.output_token_limit.title"]'),
+    ).toBeNull();
+    const inputs = document.querySelectorAll<HTMLInputElement>('input[type="number"]');
+    expect(inputs.length).toBeGreaterThan(0);
+    for (const input of inputs) expect(input.disabled).toBe(true);
+  });
 });

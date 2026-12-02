@@ -7,7 +7,10 @@ import type { JSX, ReactNode } from "react";
 import type { ModelEntrySnapshot } from "@frontend/pages/model-page/types";
 import { AppButton } from "@frontend/widgets/app-button";
 import { AppDropdownMenu, AppDropdownMenuTrigger } from "@frontend/widgets/app-dropdown-menu";
-import { useModelAuthSnapshot } from "@frontend/app/state/model-auth-store";
+import {
+  useAntigravityAuthSnapshot,
+  useModelAuthSnapshot,
+} from "@frontend/app/state/model-auth-store";
 import { get_model_access, type ProviderIconSnapshot } from "@domain/model";
 import { useI18n } from "@frontend/app/locale/locale-context";
 import { Tooltip, TooltipContent, TooltipTrigger, TooltipTarget } from "@frontend/shadcn/tooltip";
@@ -24,7 +27,14 @@ type ModelItemChipProps = {
 export function ModelItemChip(props: ModelItemChipProps): JSX.Element {
   const { t } = useI18n();
   const auth = useModelAuthSnapshot();
-  const oauth = get_model_access(props.model) === "chatgpt";
+  const acp = useAntigravityAuthSnapshot();
+  const access = get_model_access(props.model);
+  const connected =
+    access === "chatgpt"
+      ? auth?.connected === true
+      : access === "antigravity"
+        ? acp?.status === "connected"
+        : undefined;
   const pinned = props.model.group === "preset";
   const drag_label = t(props.drag_disabled ? "app.drag.disabled" : "app.drag.enabled");
   const {
@@ -43,7 +53,9 @@ export function ModelItemChip(props: ModelItemChipProps): JSX.Element {
       ref={ref}
       className="model-page__item-chip"
       data-dragging={isDragging ? "true" : undefined}
-      data-auth-state={oauth ? (auth?.connected ? "connected" : "disconnected") : undefined}
+      data-auth-state={
+        connected === undefined ? undefined : connected ? "connected" : "disconnected"
+      }
     >
       {pinned ? null : (
         <Tooltip disabled={isDragging}>

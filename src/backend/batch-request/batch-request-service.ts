@@ -227,7 +227,7 @@ export class BatchRequestService {
           await fs.make_dir_exclusive(directory);
           await fs.make_dir_async(path.join(directory, "results"));
           directory_ready = true;
-          const limits = resolve_request_limits(model, rule?.max_concurrency);
+          const limits = resolve_request_limits(model);
           const config_summary = {
             model_config_id,
             model_name: String(model["name"] ?? ""),

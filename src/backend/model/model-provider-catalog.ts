@@ -20,34 +20,35 @@ const strict = { additionalProperties: false };
 const text = Type.String({ pattern: "\\S" });
 const protocol = Type.Union(MODEL_PROTOCOLS.map((value) => Type.Literal(value)));
 const positive = Type.Integer({ minimum: 1 });
-const threshold = Type.Optional(Type.Integer({ minimum: 0 }));
+const threshold = Type.Integer({ minimum: 0 });
 const provider_id = Type.String({ pattern: "^[a-z0-9][a-z0-9-]*$" });
 const provider_schema = Type.Object(
   {
-    order: Type.Number(),
     provider_id,
     provider_id_pi: Type.Union([Type.Literal(""), text]),
     name: text,
-    name_zh: Type.Optional(text),
-    preset: Type.Optional(Type.Boolean()),
-    add_on_init: Type.Optional(Type.Boolean()),
-    model_id: Type.String(),
-    default_thinking_level: Type.Optional(
-      Type.Union(MODEL_THINKING_LEVELS.map((value) => Type.Literal(value))),
-    ),
-    max_concurrency: Type.Optional(positive),
-    threshold: Type.Optional(
-      Type.Object(
-        {
-          input_token_limit: threshold,
-          output_token_limit: threshold,
-          concurrency_limit: threshold,
-        },
-        strict,
-      ),
-    ),
-    default_protocol: protocol,
+    name_zh: Type.String(),
+    order: Type.Number(),
+    preset: Type.Boolean(),
+    add_on_init: Type.Boolean(),
+
+    protocol: protocol,
     urls: Type.Record(Type.String(), Type.String()),
+
+    model_id: Type.String(),
+    thinking: Type.Object(
+      { level: Type.Union(MODEL_THINKING_LEVELS.map((value) => Type.Literal(value))) },
+      strict,
+    ),
+    threshold: Type.Object(
+      {
+        input_token_limit: threshold,
+        output_token_limit: threshold,
+        concurrency_limit: threshold,
+        rpm_limit: threshold,
+      },
+      strict,
+    ),
   },
   strict,
 );
@@ -114,7 +115,7 @@ export class ModelProviderCatalog {
         if (
           !check_schema(provider_schema, data) ||
           by_id.has(data.provider_id) ||
-          !Object.hasOwn(data.urls, data.default_protocol) ||
+          !Object.hasOwn(data.urls, data.protocol) ||
           !Object.keys(data.urls).every(is_model_protocol)
         )
           throw new Error("Invalid provider configuration");
@@ -122,7 +123,7 @@ export class ModelProviderCatalog {
           ...data,
           provider_id_pi: data.provider_id_pi.trim(),
           name: data.name.trim(),
-          ...(data.name_zh && { name_zh: data.name_zh.trim() }),
+          name_zh: data.name_zh.trim(),
           icon: names.has(data.provider_id + ".svg")
             ? read_icon(path.join(directory, data.provider_id + ".svg"), log)
             : null,

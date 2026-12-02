@@ -18,14 +18,14 @@ export function create_provider_model(
 ) {
   return Model.from_json(
     {
-      protocol: rule.default_protocol,
+      protocol: rule.protocol,
       name: get_provider_display_name(rule, resolve_app_locale(app_language)),
       model_id: rule.model_id,
-      api_url: rule.urls[rule.default_protocol],
+      api_url: rule.urls[rule.protocol],
       api_key:
         get_model_access({ provider: rule.provider_id }) === "api_key" ? DEFAULT_API_KEY : "",
-      thinking: { level: rule.default_thinking_level ?? "MEDIUM" },
-      threshold: rule.threshold ?? { output_token_limit: 0 },
+      thinking: rule.thinking,
+      threshold: rule.threshold,
       ...settings,
       id,
       provider: rule.provider_id,

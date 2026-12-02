@@ -1,3 +1,4 @@
+import { apply_antigravity_auth_snapshot } from "@frontend/app/state/model-auth-store";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -5,7 +6,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { create_model_snapshot } from "@frontend/pages/model-page/model-test-fixture";
 import { ModelPage } from "./page";
 
-const { push_toast_mock, use_model_page_state_mock } = vi.hoisted(() => ({
+const { open_external_url_mock, push_toast_mock, use_model_page_state_mock } = vi.hoisted(() => ({
+  open_external_url_mock: vi.fn(),
   push_toast_mock: vi.fn(),
   use_model_page_state_mock: vi.fn(),
 }));
@@ -31,13 +33,9 @@ vi.mock("@frontend/pages/model-page/dialogs/model-basic-settings-dialog", () => 
   ModelBasicSettingsDialog: () => null,
 }));
 
-vi.mock("@frontend/pages/model-page/dialogs/model-task-settings-dialog", () => ({
-  ModelTaskSettingsDialog: () => null,
-}));
-
-vi.mock("@frontend/widgets/app-alert-dialog", () => ({
-  AppConfirmDialog: () => null,
-  AppActionDialog: () => null,
+vi.mock("@frontend/app/desktop/desktop-api", async (original) => ({
+  ...(await original<typeof import("@frontend/app/desktop/desktop-api")>()),
+  open_external_url: open_external_url_mock,
 }));
 
 /** 隔离页面动作分发，交互效果由对应 Hook 测试负责。 */
@@ -46,6 +44,7 @@ function create_model_page_state() {
     id: "model-openai-1",
     group: "preset",
     provider: "antigravity",
+    protocol: "antigravity-acp",
     name: "OpenAI 模型",
   });
   const open_dialog = vi.fn();
@@ -93,6 +92,7 @@ describe("ModelPage", () => {
     container = null;
     root = null;
     use_model_page_state_mock.mockReset();
+    open_external_url_mock.mockReset();
     push_toast_mock.mockReset();
   });
 
@@ -143,6 +143,14 @@ describe("ModelPage", () => {
     expect(button("OpenCode Go")).toBeUndefined();
   });
   it("菜单动作提交所在条目的模型 ID", async () => {
+    const initial = {
+      instance_id: "page",
+      revision: 1,
+      status: "missing" as const,
+      tier: null,
+      version: null,
+    };
+    apply_antigravity_auth_snapshot(initial);
     const { open_dialog, state } = create_model_page_state();
     const other = create_model_snapshot({ id: "other", name: "另一个模型" });
     state.snapshot.models.push(other);
@@ -167,6 +175,25 @@ describe("ModelPage", () => {
       )!;
       await act(async () => item.click());
     }
+    const chip = container.querySelector("[data-auth-state]");
+    expect(chip?.getAttribute("data-auth-state")).toBe("disconnected");
+    await select("OpenAI 模型", "model_page.antigravity.configure");
+    await act(async () =>
+      document
+        .querySelector<HTMLButtonElement>('[data-slot="alert-dialog-primary-action"]')!
+        .click(),
+    );
+    expect(open_external_url_mock).toHaveBeenCalledExactlyOnceWith(
+      "https://antigravity.google/download",
+    );
+    await act(async () =>
+      document.querySelector<HTMLButtonElement>('[data-slot="alert-dialog-cancel"]')!.click(),
+    );
+    await act(async () =>
+      apply_antigravity_auth_snapshot({ ...initial, revision: 2, status: "connected" }),
+    );
+    expect(document.querySelector('[role="alertdialog"][data-open]')).toBeNull();
+    expect(chip?.getAttribute("data-auth-state")).toBe("connected");
     await select("OpenAI 模型", "model_page.action.reset");
     await select("另一个模型", "model_page.action.delete");
     await select("另一个模型", "model_page.action.copy");

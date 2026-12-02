@@ -1,14 +1,26 @@
 {
-  "order": 130,
   "provider_id": "opencode-go",
   "provider_id_pi": "opencode-go",
   "name": "OpenCode Go",
-  "model_id": "gpt-6-luna",
-  "default_protocol": "openai-responses",
+  "name_zh": "",
+  "order": 1100,
+  "preset": false,
+  "add_on_init": false,
+  "protocol": "openai-completions",
   "urls": {
     "openai-responses": "https://opencode.ai/inference/go/openai/v1",
     "openai-completions": "https://opencode.ai/inference/go/openai/v1",
     "anthropic-messages": "https://opencode.ai/inference/go/anthropic",
     "google-generative-ai": "https://opencode.ai/inference/go/google/v1beta"
+  },
+  "model_id": "deepseek-v4.1-flash",
+  "thinking": {
+    "level": "HIGH"
+  },
+  "threshold": {
+    "input_token_limit": 768,
+    "output_token_limit": 0,
+    "concurrency_limit": 0,
+    "rpm_limit": 0
   }
 }

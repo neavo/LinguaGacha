@@ -23,6 +23,7 @@ const GET_PATHS = new Set([
 ]);
 
 const POST_PATHS = new Set([
+  "/api/models/antigravity/check",
   "/api/models/auth/snapshot",
   "/api/models/auth/login",
   "/api/models/auth/cancel",
@@ -221,6 +222,10 @@ describe("register_api_routes", () => {
     expect(await read_post_handler(fixture.post_json, "/api/models/auth/logout")({})).toEqual(
       fixture.logout_result,
     );
+    expect(
+      await read_post_handler(fixture.post_json, "/api/models/antigravity/check")({ force: true }),
+    ).toEqual({ snapshot: { status: "connected" } });
+    expect(fixture.acp.check_status).toHaveBeenCalledWith(true);
     const task = { task_type: "translation" };
     const message: JsonRecord = { text: '@skill("glossary-audit") 审校' };
 
@@ -346,6 +351,9 @@ function create_route_fixture() {
   const generate_files = vi.fn();
   const select_model = vi.fn((request: JsonRecord) => ({ selected: request }));
   const copy_model = vi.fn();
+  const acp = {
+    check_status: vi.fn(async () => ({ status: "connected" })),
+  };
   const logout_result = { snapshot: { connected: false }, models: { models: [] } };
   const agent = {
     read_snapshot: vi.fn(async () => ({
@@ -386,6 +394,7 @@ function create_route_fixture() {
     proofreading: { query: {}, commands: {} },
     quality: { statistics: {}, rules: {}, prompts: {} },
     files: { preview: {}, translationGeneration: { generate_files } },
+    acp,
     model: {
       logout_chatgpt: () => logout_result,
       get_selection_snapshot: vi.fn(() => ({
@@ -448,6 +457,7 @@ function create_route_fixture() {
     select_model,
     copy_model,
     logout_result,
+    acp,
   };
 }
 

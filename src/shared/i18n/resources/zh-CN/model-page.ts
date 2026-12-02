@@ -1,10 +1,16 @@
 export const zh_cn_model_page = {
   antigravity: {
     missing: "请安装 Antigravity CLI，并将 agy 加入 PATH。",
-    login: "请在终端运行 agy login，登录 Antigravity CLI 后重试。",
+    configure: "点击配置",
+    checking: "正在检查 …",
+    connected: "已连接到 Antigravity CLI",
+    setup_instruction:
+      "应用通过 ACP 协议直接调用本机 Antigravity CLI …\n请首先安装 Antigravity CLI 并完成登录，然后重启应用 …",
+    login: "请在终端运行 agy 或 agy acp --login 完成登录，然后重新检测。",
+    account_version: "Antigravity CLI v{VERSION}",
   },
   auth: {
-    open_login_page: "使用默认浏览器打开登录页",
+    open_login_page: "打开登录页",
     copy_link: "复制链接",
     copied: "已复制",
     success: "点击登录 …",
@@ -18,12 +24,13 @@ export const zh_cn_model_page = {
   },
   copy_name: "{NAME}_副本",
   action: {
+    recheck: "重新检测",
+    open_download_page: "打开下载页",
     view_usage: "查看额度",
     reset: "重置模型",
     delete: "删除模型",
     copy: "生成副本",
     basic_settings: "基础设置",
-    task_settings: "任务设置",
     advanced_settings: "高级设置",
     input: "输入",
     fetch: "获取",
@@ -108,6 +115,7 @@ export const zh_cn_model_page = {
       description: "限制该模型每分钟允许发起的请求数量，0 = 自动",
     },
     concurrency_limit: {
+      fixed_default: "设为 0 时固定使用 {COUNT} 个并发任务。",
       title: "并发任务数限制",
       description: "限制该模型同时执行的任务数，0 = 自动",
     },

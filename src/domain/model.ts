@@ -1,4 +1,4 @@
-import { read_json_number, read_json_record, type JsonRecord } from "./json";
+import { read_json_integer, read_json_number, read_json_record, type JsonRecord } from "./json";
 import { normalize_model_agent_config, type ModelAgentConfig } from "./model-agent";
 
 import {
@@ -80,7 +80,7 @@ type ModelThresholdConfig = {
   input_token_limit: number; // 输入 token 限制
   output_token_limit: number; // 输出 token 限制
   rpm_limit: number; // 每分钟请求数限制，0 表示按并发额度控制默认发起节奏。
-  concurrency_limit: number; // 并发限制；与 RPM 均为 0 时自动探测，仅此项为 0 时取 RPM。
+  concurrency_limit: number; // 并发限制；0 时由批量请求调度器决定。
 };
 
 type ModelThinkingConfig = {
@@ -135,7 +135,7 @@ export function read_model_connection(record: JsonRecord, rule?: ProviderRule) {
   const protocol = rule
     ? supports_provider_protocol(rule, value)
       ? value
-      : rule.default_protocol
+      : rule.protocol
     : is_model_protocol(value)
       ? value
       : "openai-completions";
@@ -188,11 +188,6 @@ export class Model implements ModelConfig {
     const record = read_json_record(payload);
     const connection = read_model_connection(record, rule);
     const threshold = Model.normalize_threshold_config(record["threshold"]);
-    if (rule?.max_concurrency !== undefined)
-      threshold.concurrency_limit = Math.min(
-        rule.max_concurrency,
-        Math.max(0, Math.trunc(threshold.concurrency_limit)),
-      );
     const agent = normalize_model_agent_config(record["agent"]).config;
     return new Model({
       id: String(record["id"] ?? fallback_id),
@@ -260,9 +255,12 @@ export class Model implements ModelConfig {
         DEFAULT_MODEL_THRESHOLD_CONFIG.output_token_limit,
       ),
       rpm_limit: read_json_number(record["rpm_limit"], DEFAULT_MODEL_THRESHOLD_CONFIG.rpm_limit),
-      concurrency_limit: read_json_number(
-        record["concurrency_limit"],
-        DEFAULT_MODEL_THRESHOLD_CONFIG.concurrency_limit,
+      concurrency_limit: Math.max(
+        0,
+        read_json_integer(
+          record["concurrency_limit"],
+          DEFAULT_MODEL_THRESHOLD_CONFIG.concurrency_limit,
+        ),
       ),
     };
   }

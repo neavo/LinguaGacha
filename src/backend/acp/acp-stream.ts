@@ -165,16 +165,19 @@ class Writer {
   }
 }
 
-type OpenClient = (system: string, signal: AbortSignal) => Promise<AcpClient>;
+type OpenClient = (
+  isolated: boolean,
+  signal: AbortSignal,
+) => Promise<{ client: AcpClient; release: () => Promise<void> }>;
 /** 一个 ACP 会话可跨多次 Pi 流调用；工具结果必须恢复原来的 prompt。 */
 class Binding {
   readonly controller = new AbortController();
   private client?: AcpClient;
+  private release?: () => Promise<void>;
   private bridge?: Awaited<ReturnType<typeof open_mcp_bridge>>;
   private session = "";
   private prompt: Promise<unknown> | undefined;
-  private model?: string;
-  private level?: string;
+  private level?: string; // 显式档位切回 DEFAULT 需要重建会话。
   private setup?: Promise<void>;
   private timer?: NodeJS.Timeout;
   private group?: NodeJS.Timeout;
@@ -191,24 +194,25 @@ class Binding {
   }
   constructor(
     readonly identity: string,
-    private readonly system: string,
+    private system: string,
     private readonly tools: Tool[],
+    readonly warm: boolean,
     readonly chat_id: string,
     private readonly open: OpenClient,
     private readonly version: string,
     private readonly remove: () => void,
     private readonly report: (error: unknown) => void,
   ) {}
-  get warm() {
-    return this.tools.length > 0;
-  }
+
   /** 历史截短或任一旧消息改变时，服务端上下文需要重建。 */
-  matches(history: readonly string[]): boolean {
+  matches(system: string, history: readonly string[]): boolean {
     return (
+      this.system === system &&
       this.history.length <= history.length &&
       this.history.every((entry, index) => entry === history[index])
     );
   }
+  /** 暖会话和待回填工具使用各自的回收时限。 */
   private expire(ms: number) {
     clearTimeout(this.timer);
     this.timer = setTimeout(() => {
@@ -225,7 +229,7 @@ class Binding {
         this.writer.tool(entry.call);
         entry.sent = true;
       }
-    if (this.warm) this.history.push(message_fingerprint(this.writer.message));
+    this.history.push(message_fingerprint(this.writer.message));
     this.writer.done("toolUse");
     delete this.writer;
     this.expire(TOOL_WAIT_MS);
@@ -233,12 +237,21 @@ class Binding {
   /** 先发布当前工具，再用同一个回环地址建立 ACP 会话。 */
   private async initialize() {
     const signal = this.controller.signal;
-    this.client = await this.open(this.system, signal);
-    if (this.tools.length) {
+    if (this.session) {
+      await this.client!.close_session(this.session);
+      this.session = "";
+    }
+    signal.throwIfAborted();
+    if (!this.client) {
+      const lease = await this.open(this.tools.length > 0, signal);
+      this.client = lease.client;
+      this.release = lease.release;
+    }
+    if (this.tools.length && !this.bridge) {
       this.bridge = await open_mcp_bridge(this.tools, this.version, (call) => {
         if (signal.aborted) return Promise.reject(signal.reason);
         const reply = Promise.withResolvers<unknown>();
-        this.client?.tool_wait(true);
+        this.client?.tool_wait(this.session, true);
         this.pending.set(call.id, { call, reply, sent: false });
         clearTimeout(this.group);
         this.group = setTimeout(() => this.emit_tools(), CALL_GROUP_MS);
@@ -248,14 +261,9 @@ class Binding {
     const session = await this.client.new_session(
       this.bridge ? [this.bridge.descriptor] : [],
       signal,
+      this.system,
     );
     this.session = session.sessionId;
-    this.client.on_update = (update) => {
-      const text = record(update["content"])["text"];
-      if (typeof text !== "string") return;
-      if (update["sessionUpdate"] === "agent_thought_chunk") this.writer?.chunk("thinking", text);
-      if (update["sessionUpdate"] === "agent_message_chunk") this.writer?.chunk("text", text);
-    };
   }
   /** 存在待回填工具时续跑原 prompt，否则只发送未进入服务端的消息。 */
   async run(
@@ -264,10 +272,14 @@ class Binding {
     history: string[],
     model: string,
     level: string,
+    system: string,
+    replay: boolean,
     signal?: AbortSignal,
   ) {
     if (this.writer) throw create_provider_error("ACP session busy");
-    const offset = this.history.length;
+    const reset =
+      replay || (this.level !== undefined && this.level !== level && level === "DEFAULT");
+    const offset = reset ? 0 : this.history.length;
     clearTimeout(this.timer);
     this.detach();
     this.writer = writer;
@@ -279,6 +291,11 @@ class Binding {
     this.detach = () => signal?.removeEventListener("abort", abort);
     try {
       signal?.throwIfAborted();
+      if (reset) {
+        if (this.pending.size) throw create_provider_error("ACP tool continuation changed");
+        this.system = system;
+        delete this.setup;
+      }
       if (this.pending.size) {
         const resolved = [];
         const results = messages.slice(offset).filter((message) => message.role === "toolResult");
@@ -300,21 +317,24 @@ class Binding {
           });
         }
         if (this.pending.size) this.emit_tools();
-        else this.client?.tool_wait(false);
+        else this.client?.tool_wait(this.session, false);
         return;
       }
       await (this.setup ??= this.initialize());
       const client = this.client!;
-      // 恢复供应商默认思考等级也需重新选择模型。
-      if (model !== this.model || level !== this.level) {
-        await client.select(this.session, model, level, this.controller.signal);
-        this.model = model;
-        this.level = level;
-      }
+      await client.select(this.session, model, level, this.controller.signal);
+      this.level = level;
       const prompt = client.prompt(
         this.session,
         prompt_blocks(messages.slice(offset)),
         this.controller.signal,
+        (update) => {
+          const text = record(update["content"])["text"];
+          if (typeof text !== "string") return;
+          if (update["sessionUpdate"] === "agent_thought_chunk")
+            this.writer?.chunk("thinking", text);
+          if (update["sessionUpdate"] === "agent_message_chunk") this.writer?.chunk("text", text);
+        },
       );
       this.prompt = prompt;
       const response = await prompt;
@@ -329,7 +349,7 @@ class Binding {
       delete this.writer;
       this.detach();
       if (this.warm) this.expire(IDLE_MS);
-      else await this.close();
+      else await this.close().catch(this.report);
       current.done(reason === "max_tokens" ? "length" : "stop");
     } catch (error) {
       (this.writer ?? writer).fail(error, this.controller.signal.aborted || !!signal?.aborted);
@@ -349,7 +369,11 @@ class Binding {
         entry.reply.resolve({ content: [{ type: "text", text: "Cancelled" }], isError: true });
       this.pending.clear();
       await Promise.allSettled([this.setup, this.prompt]); // 创建中的资源也必须等到可关闭。
-      await Promise.all([this.client?.process.close(), this.bridge?.close()]);
+      try {
+        if (this.session) await this.client?.close_session(this.session);
+      } finally {
+        await Promise.all([this.release?.(), this.bridge?.close()]);
+      }
     })().finally(this.remove);
     return this.closing;
   }
@@ -373,11 +397,12 @@ export class AcpStreams {
         const system = getCurrentSystemPrompt(context.messages),
           tools = getCurrentTools(context.messages);
         const warm = !!options?.sessionId && options.cacheRetention !== "none" && tools.length > 0;
-        const key = warm ? chat_id : randomUUID();
+        const key = tools.length ? chat_id : randomUUID();
         const messages = context.messages.filter((m) => m.role !== "system");
-        const identity = warm ? JSON.stringify([options?.sessionId, system, tools]) : "";
-        const history = warm ? messages.map(message_fingerprint) : [];
+        const identity = tools.length ? JSON.stringify([options?.sessionId, tools]) : "";
+        const history = tools.length ? messages.map(message_fingerprint) : [];
         let binding: Binding | undefined;
+        let replay = false;
         for (;;) {
           if (this.disposed) throw create_provider_error("ACP service closed");
           binding = this.bindings.get(key);
@@ -385,7 +410,8 @@ export class AcpStreams {
             await binding.closing;
             continue;
           }
-          if (binding && (binding.identity !== identity || !binding.matches(history))) {
+          replay = !!binding && !binding.matches(system, history);
+          if (binding && (binding.identity !== identity || (!binding.idle && replay))) {
             await binding.close();
             continue;
           }
@@ -400,7 +426,8 @@ export class AcpStreams {
             binding = new Binding(
               identity,
               system,
-              warm ? tools : [],
+              tools,
+              warm,
               chat_id,
               this.open,
               this.version(),
@@ -412,9 +439,18 @@ export class AcpStreams {
           }
           break;
         }
-        this.bindings.delete(key);
+        this.bindings.delete(key); // Map 的迭代顺序用于优先回收最久未用的空闲对话。
         this.bindings.set(key, binding);
-        await binding.run(writer, messages, history, model.id, level, options?.signal);
+        await binding.run(
+          writer,
+          messages,
+          history,
+          model.id,
+          level,
+          system,
+          replay,
+          options?.signal,
+        );
       })().catch((error: unknown) => writer.fail(error, !!options?.signal?.aborted));
       return writer.stream;
     };

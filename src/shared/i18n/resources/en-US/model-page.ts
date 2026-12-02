@@ -4,10 +4,16 @@ import type { LocaleMessageSchema } from "../../types";
 export const en_us_model_page = {
   antigravity: {
     missing: "Install Antigravity CLI and add agy to PATH.",
-    login: "Run agy login in a terminal, then try again.",
+    configure: "Click to configure",
+    checking: "Checking …",
+    connected: "Connected to Antigravity CLI",
+    setup_instruction:
+      "The app calls the local Antigravity CLI directly through ACP …\nInstall Antigravity CLI and sign in first, then restart the app …",
+    login: "Run agy or agy acp --login in your terminal to sign in, then recheck.",
+    account_version: "Antigravity CLI v{VERSION}",
   },
   auth: {
-    open_login_page: "Open sign-in page in default browser",
+    open_login_page: "Open sign-in page",
     copy_link: "Copy link",
     copied: "Copied",
     success: "Click to sign in …",
@@ -23,12 +29,13 @@ export const en_us_model_page = {
   },
   copy_name: "{NAME}_copy",
   action: {
+    recheck: "Recheck",
+    open_download_page: "Open download page",
     view_usage: "View usage",
     reset: "Reset model",
     delete: "Delete model",
     copy: "Duplicate",
     basic_settings: "Basic settings",
-    task_settings: "Task settings",
     advanced_settings: "Advanced settings",
     input: "Input",
     fetch: "Fetch",
@@ -121,6 +128,7 @@ export const en_us_model_page = {
       description: "Limits how many requests this model can send per minute, 0 = Automatic",
     },
     concurrency_limit: {
+      fixed_default: "Set to 0 to use a fixed limit of {COUNT} concurrent requests.",
       title: "Concurrent task limit",
       description: "Limits how many tasks this model can run concurrently, 0 = Automatic",
     },

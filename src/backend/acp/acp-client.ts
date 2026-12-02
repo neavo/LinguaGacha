@@ -50,14 +50,23 @@ export type AcpCapabilityReader = {
 };
 /** 一个 stdio 连接复用请求编号；供应商反向请求独立回复。 */
 export class AcpClient {
-  private model_id = "";
-  private retries = 0;
+  private agent_version: string | null = null;
+  private append_supported = false;
+  private readonly options = new Map<string, JsonRecord[]>();
+  private readonly prompts = new Map<
+    string,
+    {
+      update: (update: JsonRecord) => void;
+      refresh: (waiting?: boolean) => void;
+      rate_limit: (delay: number) => void;
+    }
+  >();
   /** 切换模型会替换可用思考档位，缓存必须跟随服务端回执。 */
-  private observe_options(result: JsonRecord) {
+  private observe_options(sessionId: string, result: JsonRecord) {
     const options = records(result["configOptions"]);
+    this.options.set(sessionId, options);
     const id = options.find((option) => option["id"] === "model")?.["currentValue"];
     if (typeof id !== "string") return;
-    this.model_id = id;
     const thought = options.find((option) => option["id"] === "thought_level");
     const levels = records(thought?.["options"])
       .map((o) => String(o["value"]).toUpperCase())
@@ -69,16 +78,20 @@ export class AcpClient {
   private pending = new Map<number, ReturnType<typeof Promise.withResolvers<JsonRecord>>>();
   private failure: unknown;
   private close_supported = false;
-  public on_update: (update: JsonRecord) => void = () => {};
-  private reset_idle_timer?: (waiting?: boolean) => void;
-  /** 等待产品工具期间由对话的工具时限接管，回填时恢复生成计时。 */
-  tool_wait(waiting: boolean) {
-    this.reset_idle_timer?.(waiting);
+  /** 工具执行期间暂停对应会话的生成超时。 */
+  tool_wait(sessionId: string, waiting: boolean) {
+    this.prompts.get(sessionId)?.refresh(waiting);
   }
 
   constructor(
     public readonly process: AcpProcess,
     private readonly observe: (id: string, capability: AcpModelCapability) => void,
+    private readonly observe_auth: (
+      status: "connected" | "disconnected",
+      version: string | null,
+      tier: string | null,
+    ) => void = () => {},
+    private readonly report: (error: unknown) => void = () => {},
   ) {
     const { child } = process;
     let buffer = "";
@@ -125,12 +138,8 @@ export class AcpClient {
         if (!/429|RESOURCE_EXHAUSTED/iu.test(line)) continue;
         const retry =
           Number(/(?:retry|backoff|delay).*?(\d+(?:\.\d+)?)\s*s/iu.exec(line)?.[1] ?? 0) * 1000;
-        if (++this.retries > 2 || retry > 15000)
-          this.fail(
-            create_provider_error("Antigravity rate limit", 429, {
-              retry_after_ms: retry || undefined,
-            }),
-          );
+        // stderr 没有 sessionId；并行生成时只采用各自的协议错误。
+        if (this.prompts.size === 1) this.prompts.values().next().value?.rate_limit(retry);
       }
     });
     child.stdin.on("error", (error) => this.fail(error));
@@ -142,9 +151,12 @@ export class AcpClient {
   }
   /** 管道故障同时终止在途调用，并阻止已失效连接继续接单。 */
   private fail(error: unknown) {
-    this.failure ??= error;
+    if (this.failure) return;
+    this.failure = error;
     for (const deferred of this.pending.values()) deferred.reject(error);
     this.pending.clear();
+    // 协议失效的常驻进程必须退出，下一次请求才能重新握手。
+    void this.process.close().catch(this.report);
   }
   private send(frame: object) {
     this.process.child.stdin.write(JSON.stringify({ jsonrpc: "2.0", ...frame }) + "\n");
@@ -156,17 +168,20 @@ export class AcpClient {
       params = record(msg["params"]);
     if (typeof method === "string") {
       if (method === "session/update") {
-        this.reset_idle_timer?.();
+        const sessionId = params["sessionId"];
+        if (typeof sessionId !== "string") return;
+        const prompt = this.prompts.get(sessionId);
+        if (!prompt) return;
+        prompt.refresh();
         const update = record(params["update"]);
         const size = update["size"];
-        if (
-          update["sessionUpdate"] === "usage_update" &&
-          typeof size === "number" &&
-          size > 0 &&
-          this.model_id
-        )
-          this.observe(this.model_id, { window: size });
-        this.on_update(update);
+        if (update["sessionUpdate"] === "usage_update" && typeof size === "number" && size > 0) {
+          const model = this.options.get(sessionId)?.find((option) => option["id"] === "model")?.[
+            "currentValue"
+          ];
+          if (typeof model === "string") this.observe(model, { window: size });
+        }
+        prompt.update(update);
         return;
       }
       if (id === undefined) return;
@@ -194,8 +209,9 @@ export class AcpClient {
     const reply = this.pending.get(id);
     if (msg["error"]) {
       const error = record(msg["error"]);
+      if (error["code"] === -32000) this.observe_auth("disconnected", this.agent_version, null);
       reply?.reject(
-        error["code"] === -32000 && /auth|login/iu.test(String(error["message"]))
+        error["code"] === -32000
           ? new AppError("model.auth_required", {
               message: t_main_log("model_page.antigravity.login"),
             })
@@ -238,19 +254,45 @@ export class AcpClient {
     );
     if (result["protocolVersion"] !== 1)
       throw create_provider_error("Unsupported ACP protocol version");
+    const version_info = record(result["agentInfo"])["version"];
+    this.agent_version = typeof version_info === "string" ? version_info : null;
+    const meta = record(record(result["agentCapabilities"])["_meta"]);
+    this.append_supported = record(record(meta["antigravity"])["systemPrompt"])["append"] === true;
     this.close_supported = !!record(record(result["agentCapabilities"])["sessionCapabilities"])[
       "close"
     ];
   }
   /** 回环工具和工作目录仅属于本次会话，保持默认权限模式。 */
-  async new_session(mcpServers: unknown[], signal: AbortSignal) {
-    const result = await this.call("session/new", { cwd: this.process.cwd, mcpServers }, signal);
+  async new_session(mcpServers: unknown[], signal: AbortSignal, system = "") {
+    if (system && !this.append_supported)
+      throw create_provider_error(
+        "Update Antigravity CLI to support session system prompts",
+        undefined,
+        { retryable: false },
+      );
+    const result = await this.call(
+      "session/new",
+      {
+        cwd: this.process.cwd,
+        mcpServers,
+        ...(system && { _meta: { antigravity: { systemPrompt: { append: system } } } }),
+      },
+      signal,
+    );
     const id = result["sessionId"];
     if (typeof id !== "string" || !id) throw create_provider_error("Missing ACP session ID");
-    this.observe_options(result);
+    const tier = record(record(record(result["_meta"])["antigravity"])["tier"])["name"];
+    this.observe_auth("connected", this.agent_version, typeof tier === "string" ? tier : null);
     const mode = record(result["modes"])["currentModeId"];
-    if (typeof mode === "string" && mode !== "default")
-      await this.call("session/set_mode", { sessionId: id, modeId: "default" }, signal);
+    if (typeof mode === "string" && mode !== "default") {
+      try {
+        await this.call("session/set_mode", { sessionId: id, modeId: "default" }, signal);
+      } catch (error) {
+        await this.close_session(id).catch(this.report);
+        throw error;
+      }
+    }
+    this.observe_options(id, result);
     return { ...result, sessionId: id };
   }
   /** 先确认模型切换，再用该模型实际提供的档位设置思考等级。 */
@@ -261,47 +303,62 @@ export class AcpClient {
         { sessionId, configId, value },
         signal,
       );
-      this.observe_options(result);
+      this.observe_options(sessionId, result);
       if (
-        !records(result["configOptions"]).some(
-          (option) => option["id"] === configId && option["currentValue"] === value,
-        )
+        !this.options
+          .get(sessionId)
+          ?.some((option) => option["id"] === configId && option["currentValue"] === value)
       )
         throw create_provider_error(
           "Antigravity did not select " + configId + ": " + value,
           undefined,
           { retryable: false },
         );
-      return result;
     };
-    const options = await set("model", model);
+    const current = this.options.get(sessionId) ?? [];
+    if (current.find((option) => option["id"] === "model")?.["currentValue"] !== model)
+      await set("model", model);
     if (level === "DEFAULT") return;
     const value = level.toLowerCase();
-    const thought = records(options["configOptions"]).find(
-      (option) => option["id"] === "thought_level",
-    );
+    const thought = this.options.get(sessionId)?.find((option) => option["id"] === "thought_level");
     if (!records(thought?.["options"]).some((option) => option["value"] === value))
       throw create_provider_error(
         "Antigravity does not offer " + value + " thinking for " + model,
         undefined,
         { retryable: false },
       );
-    await set("thought_level", value);
+    if (thought?.["currentValue"] !== value) await set("thought_level", value);
   }
-  /** 先通知对端取消；宽限期届满后由调用者回收占用的进程。 */
-  async prompt(sessionId: string, prompt: unknown[], signal: AbortSignal) {
+  /** 取消只作用于当前会话；宽限期届满后由调用方关闭会话。 */
+  async prompt(
+    sessionId: string,
+    prompt: unknown[],
+    signal: AbortSignal,
+    update: (update: JsonRecord) => void,
+  ) {
     signal.throwIfAborted();
-    this.retries = 0;
+    let retries = 0;
     const timeout = new AbortController();
     let waiting = false;
     const timer = setTimeout(() => {
       if (waiting) timer.refresh();
       else timeout.abort(create_provider_error("Antigravity prompt timed out"));
     }, IDLE_MS);
-    this.reset_idle_timer = (paused?: boolean) => {
-      if (paused !== undefined) waiting = paused;
-      timer.refresh();
-    };
+    this.prompts.set(sessionId, {
+      update,
+      refresh: (paused?: boolean) => {
+        if (paused !== undefined) waiting = paused;
+        timer.refresh();
+      },
+      rate_limit: (delay) => {
+        if (++retries > 2 || delay > 15000)
+          timeout.abort(
+            create_provider_error("Antigravity rate limit", 429, {
+              retry_after_ms: delay || undefined,
+            }),
+          );
+      },
+    });
     const combined = AbortSignal.any([signal, timeout.signal]);
     const grace = new AbortController();
     let kill_timer: NodeJS.Timeout | undefined;
@@ -318,10 +375,11 @@ export class AcpClient {
       clearTimeout(kill_timer);
       clearTimeout(timer);
       combined.removeEventListener("abort", cancel);
-      delete this.reset_idle_timer;
+      this.prompts.delete(sessionId);
     }
   }
   async close_session(sessionId: string) {
+    this.options.delete(sessionId);
     if (!this.close_supported) return;
     await this.call("session/close", { sessionId }, AbortSignal.timeout(1500));
   }

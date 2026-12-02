@@ -1,11 +1,23 @@
 {
-  "order": 60,
   "provider_id": "google-vertex",
   "provider_id_pi": "google-vertex",
   "name": "Google Vertex",
-  "model_id": "gemini-3.8-flash",
-  "default_protocol": "google-vertex",
+  "name_zh": "",
+  "order": 400,
+  "preset": false,
+  "add_on_init": false,
+  "protocol": "google-vertex",
   "urls": {
     "google-vertex": "https://aiplatform.googleapis.com/v1"
+  },
+  "model_id": "gemini-4-hydrogen",
+  "thinking": {
+    "level": "HIGH"
+  },
+  "threshold": {
+    "input_token_limit": 768,
+    "output_token_limit": 0,
+    "concurrency_limit": 0,
+    "rpm_limit": 0
   }
 }

@@ -37,6 +37,12 @@ describe("BatchRequestPool", () => {
     expect(a.read_concurrency_limit()).toBe(1);
     b.close();
     expect(a.read_concurrency_limit()).toBe(4);
+    a.close();
+    const higher = pool.open_session({
+      ...options,
+      model: { ...model, threshold: { concurrency_limit: 8 } },
+    });
+    expect(higher.read_concurrency_limit()).toBe(8);
     pool.dispose();
   });
 

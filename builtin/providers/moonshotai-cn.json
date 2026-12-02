@@ -1,12 +1,23 @@
 {
-  "order": 170,
   "provider_id": "moonshotai-cn",
   "provider_id_pi": "moonshotai-cn",
   "name": "Moonshot",
   "name_zh": "月之暗面",
-  "model_id": "kimi-k3",
-  "default_protocol": "openai-completions",
+  "order": 1500,
+  "preset": false,
+  "add_on_init": false,
+  "protocol": "openai-completions",
   "urls": {
     "openai-completions": "https://api.moonshot.cn/v1"
+  },
+  "model_id": "kimi-k3",
+  "thinking": {
+    "level": "HIGH"
+  },
+  "threshold": {
+    "input_token_limit": 768,
+    "output_token_limit": 0,
+    "concurrency_limit": 0,
+    "rpm_limit": 0
   }
 }

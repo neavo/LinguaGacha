@@ -1,16 +1,23 @@
 {
-  "order": 200,
   "provider_id": "sakura",
   "provider_id_pi": "",
   "name": "SakuraLLM",
-  "model_id": "no_model_required",
-  "default_protocol": "sakura",
+  "name_zh": "",
+  "order": 300,
+  "preset": true,
+  "add_on_init": false,
+  "protocol": "sakura",
   "urls": {
     "sakura": "http://127.0.0.1:8080"
   },
+  "model_id": "no_model_required",
+  "thinking": {
+    "level": "DEFAULT"
+  },
   "threshold": {
     "input_token_limit": 384,
-    "output_token_limit": 768
-  },
-  "preset": true
+    "output_token_limit": 768,
+    "concurrency_limit": 0,
+    "rpm_limit": 0
+  }
 }

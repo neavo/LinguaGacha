@@ -86,7 +86,7 @@ export class BatchRequestPool {
     if (this.disposed) throw new AppError("runtime.disposed");
     const model = read_json_record(options.model);
     const rule = this.providers?.resolve(model["provider"]);
-    const limits = resolve_request_limits(model, rule?.max_concurrency);
+    const limits = resolve_request_limits(model);
     const access = get_model_access(model);
     // ACP 的所有型号共用本机账户。HTTP 按远端模型和凭据分桶，不保留密钥原文。
     let bucket_key = "antigravity-acp";
@@ -109,7 +109,7 @@ export class BatchRequestPool {
     }
     let bucket = this.buckets.get(bucket_key);
     if (bucket === undefined) {
-      bucket = new RequestBucket(limits, access !== "api_key");
+      bucket = new RequestBucket(limits, access);
       this.buckets.set(bucket_key, bucket);
     }
     return bucket.open_session(options, limits);
@@ -138,7 +138,7 @@ class RequestBucket {
   /** 速率时钟跨批次保留，同一桶独占并发升降档。 */
   constructor(
     private limits: RequestLimits,
-    private readonly abort_on_exhausted: boolean,
+    private readonly access: ReturnType<typeof get_model_access>,
   ) {
     this.concurrency_limit = limits.concurrency_limit;
     this.rate = new RequestRate({ rps_limit: this.concurrency_limit, rpm_limit: limits.rpm_limit });
@@ -207,7 +207,7 @@ class RequestBucket {
 
   /** 不同配置快照可能同时使用同一个本机账户；活跃期间遵守其中最严格的显式限制。 */
   private update_limits(): void {
-    if (this.limits.max_concurrency === undefined || this.runs.size === 0) return;
+    if (this.access !== "antigravity" || this.runs.size === 0) return;
     const active = [...this.runs].map((run) => run.limits);
     const concurrency_limit = Math.min(...active.map((l) => l.concurrency_limit));
     const rpm_limit = Math.min(...active.map((l) => l.rpm_limit || Infinity));
@@ -215,14 +215,9 @@ class RequestBucket {
       ...this.limits,
       concurrency_limit,
       rpm_limit: Number.isFinite(rpm_limit) ? rpm_limit : 0,
-      auto_concurrency: active.every((l) => l.auto_concurrency),
     };
     if (next.rpm_limit !== this.limits.rpm_limit) this.rate.set_rpm_limit(next.rpm_limit);
-    if (
-      next.auto_concurrency !== this.limits.auto_concurrency ||
-      concurrency_limit !== this.limits.concurrency_limit
-    ) {
-      this.concurrency_version++;
+    if (concurrency_limit !== this.concurrency_limit) {
       this.concurrency_limit = concurrency_limit;
       this.rate.set_rps_limit(concurrency_limit);
     }
@@ -364,7 +359,7 @@ class RequestBucket {
         run.on_failure(result.request_error ?? log_error_from_message("模型请求超时。"));
         if (
           result.retryable === false ||
-          (this.abort_on_exhausted && channel.failures >= COOLDOWN_STEPS_MS.length)
+          (this.access !== "api_key" && channel.failures >= COOLDOWN_STEPS_MS.length)
         ) {
           if (!item_failure)
             throw create_provider_error(
@@ -429,10 +424,7 @@ class RequestBucket {
   private adjust_concurrency(version: number, success: boolean): void {
     if (!this.limits.auto_concurrency || version !== this.concurrency_version) return;
     if (success) {
-      this.concurrency_limit = Math.min(
-        this.limits.max_concurrency ?? AUTO_CONCURRENCY_MAX,
-        this.concurrency_limit + 1,
-      );
+      this.concurrency_limit = Math.min(AUTO_CONCURRENCY_MAX, this.concurrency_limit + 1);
     } else {
       this.concurrency_limit = Math.max(
         AUTO_CONCURRENCY_MIN,

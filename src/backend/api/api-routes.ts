@@ -331,6 +331,9 @@ export function register_api_routes(context: ApiRouteContext): void {
   );
 
   const models = services.model;
+  context.postJson("/api/models/antigravity/check", async (body) => ({
+    snapshot: await services.acp.check_status(body["force"] === true),
+  }));
   context.postJson("/api/models/auth/snapshot", () => ({
     snapshot: services.modelAuth.snapshot(),
   }));

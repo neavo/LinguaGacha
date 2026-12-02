@@ -1,7 +1,11 @@
-import { once, EventEmitter } from "node:events";
+import { addAbortListener } from "node:events";
+import { randomUUID } from "node:crypto";
+import {
+  type AntigravityAuthSnapshot,
+  ANTIGRAVITY_AUTH_CHANGED_EVENT_TOPIC,
+} from "../../shared/model-auth";
 import { LocalProxyServer } from "../../native/local-proxy";
 import type { ProxyResolver } from "../../native/proxy-route";
-import { ACP_MAX_CONCURRENCY } from "../../domain/model";
 import { read_json_record as record } from "../../domain/json";
 import { AppError, to_log_error } from "../../shared/error";
 import { create_provider_error } from "../network/provider-error";
@@ -17,16 +21,23 @@ import {
 } from "./acp-client";
 import { AcpStreams } from "./acp-stream";
 
-const SLOT_IDLE_MS = 60_000;
-type Slot = { busy: boolean; system: string; client?: AcpClient; timer?: NodeJS.Timeout };
-/** ACP 进程、代理与池的生命周期均由创建它们的 Backend 实例拥有。 */
+type SharedProcess = { client: Promise<AcpClient>; users: number };
+/** 共享进程按需启动。重检切换到新进程，旧进程在最后一个使用者退出后回收。 */
 export class AcpService {
   private setup: Promise<LocalProxyServer> | undefined;
   private readonly stop = new AbortController();
-  private readonly slots = new Set<Slot>();
-  private readonly released = new EventEmitter();
+  private shared: SharedProcess | undefined;
+  private checking: { force: boolean; result: Promise<AntigravityAuthSnapshot> } | undefined;
+  private state: AntigravityAuthSnapshot = {
+    instance_id: randomUUID(),
+    revision: 0,
+    status: "unknown",
+    version: null,
+    tier: null,
+  };
   private readonly active = new Set<Promise<unknown>>();
   private readonly capabilities = new Map<string, AcpModelCapability>();
+  /** 模型设置和请求准备共享 CLI 回报的档位与上下文容量。 */
   get_cached_model_capability(id: string) {
     return this.capabilities.get(id);
   }
@@ -36,16 +47,19 @@ export class AcpService {
     private readonly version: () => string,
     private readonly resolver?: ProxyResolver,
     private readonly report: (error: unknown) => void = () => {},
+    private readonly publish?: (
+      topic: string,
+      payload: { snapshot: AntigravityAuthSnapshot },
+    ) => void,
   ) {
-    this.released.setMaxListeners(0);
     this.streams = new AcpStreams(
-      (system, signal) => this.open(system, signal),
+      (isolated, signal) => this.acquire(isolated, signal),
       version,
       this.report,
     );
   }
   /** 首次请求共享代理启动和遗留目录回收；握手失败由创建者关闭进程。 */
-  private async open(system: string, signal: AbortSignal) {
+  private async open(isolated: boolean, signal: AbortSignal, current: () => boolean) {
     signal.throwIfAborted();
     if (!this.resolver)
       throw new AppError("runtime.internal_invariant", { message: "ACP proxy resolver missing" });
@@ -58,9 +72,24 @@ export class AcpService {
       });
     const proxy = await this.setup;
     signal.throwIfAborted();
-    const process = await start_acp_process(this.root(), system, proxy.url, this.report);
-    const client = new AcpClient(process, (id, update) =>
-      this.capabilities.set(id, { ...this.capabilities.get(id), ...update }),
+    const process = await start_acp_process(this.root(), isolated, proxy.url, this.report).catch(
+      (error: unknown) => {
+        if (
+          current() &&
+          error instanceof AppError &&
+          error.diagnostic_context["reason"] === "acp_binary_not_found"
+        )
+          this.update("missing", null, null);
+        throw error;
+      },
+    );
+    const client = new AcpClient(
+      process,
+      (id, update) => this.capabilities.set(id, { ...this.capabilities.get(id), ...update }),
+      (status, version, tier) => {
+        if (current()) this.update(status, version, tier);
+      },
+      this.report,
     );
     try {
       await client.initialize(this.version(), signal);
@@ -79,56 +108,125 @@ export class AcpService {
       this.active.delete(work);
     }
   }
-  /** 独立探测账户模型目录，避免影响已绑定的对话和翻译进程。 */
-  list_models() {
-    const signal = AbortSignal.any([this.stop.signal, AbortSignal.timeout(60_000)]);
-    return this.track(
+  /** 同一修订同时交付给 HTTP 和 SSE，供模型页判别迟到的响应。 */
+  private update(
+    status: AntigravityAuthSnapshot["status"],
+    version: string | null,
+    tier: string | null,
+  ) {
+    if (status === this.state.status && version === this.state.version && tier === this.state.tier)
+      return;
+    this.state = { ...this.state, revision: this.state.revision + 1, status, version, tier };
+    this.publish?.(ANTIGRAVITY_AUTH_CHANGED_EVENT_TOPIC, { snapshot: this.state });
+  }
+
+  /** 独占进程随对话退出；普通会话借用共享进程，单个请求取消只结束自己的等待。 */
+  private async acquire(isolated: boolean, signal: AbortSignal) {
+    signal.throwIfAborted();
+    if (isolated) {
+      const client = await this.open(true, signal, () => true);
+      return { client, release: client.process.close };
+    }
+    if (!this.shared) {
+      const entry: SharedProcess = {
+        users: 0,
+        client: this.open(false, this.stop.signal, () => this.shared === entry),
+      };
+      this.shared = entry;
+      const forget = () => {
+        if (this.shared === entry) this.shared = undefined;
+      };
+      void entry.client.then((client) => client.process.exited).then(forget, forget);
+    }
+    const entry = this.shared;
+    entry.users++;
+    const release = async () => {
+      if (--entry.users === 0 && this.shared !== entry) await (await entry.client).process.close();
+    };
+    const cancelled = Promise.withResolvers<never>();
+    const listener = addAbortListener(signal, () => cancelled.reject(signal.reason));
+    try {
+      return { client: await Promise.race([entry.client, cancelled.promise]), release };
+    } catch (error) {
+      // 启动失败没有可释放的进程。仅取消等待时才可能需要收尾旧进程。
+      if (signal.aborted) void release().catch(this.report);
+      else entry.users--;
+      throw error;
+    } finally {
+      listener[Symbol.dispose]();
+    }
+  }
+
+  /** 有在途会话时，最后一个 release 负责关闭旧进程。 */
+  private async retire_shared() {
+    const old = this.shared;
+    this.shared = undefined;
+    if (old && !old.users) await (await old.client).process.close();
+  }
+
+  private async with_session<T>(
+    system: string,
+    signal: AbortSignal,
+    run: (
+      client: AcpClient,
+      session: Awaited<ReturnType<AcpClient["new_session"]>>,
+    ) => T | Promise<T>,
+  ) {
+    const { client, release } = await this.acquire(false, signal);
+    try {
+      const session = await client.new_session([], signal, system);
+      try {
+        return await run(client, session);
+      } finally {
+        await client.close_session(session.sessionId).catch(this.report);
+      }
+    } finally {
+      await release();
+    }
+  }
+
+  /** 自动检查复用已有结果；手动重检在上一轮结束后重新读取本机凭据。 */
+  check_status(force: boolean) {
+    const previous = this.checking;
+    if (previous && (!force || previous.force)) return previous.result;
+    if (!force && this.state.status !== "unknown") return Promise.resolve(this.state);
+    const result = this.track(
       (async () => {
-        const client = await this.open("", signal);
+        if (previous) await Promise.allSettled([previous.result]);
+        if (force) await this.retire_shared();
+        this.update("checking", this.state.version, this.state.tier);
         try {
-          return model_options(await client.new_session([], signal));
-        } finally {
-          await client.process.close();
+          await this.with_session("", this.stop.signal, () => undefined);
+        } catch (error) {
+          const expected =
+            error instanceof AppError &&
+            (error.code === "model.auth_required" ||
+              error.diagnostic_context["reason"] === "acp_binary_not_found");
+          if (!expected) {
+            this.update("unknown", null, null);
+            throw error;
+          }
         }
+        return this.state;
       })(),
+    ).finally(() => {
+      if (this.checking?.result === result) this.checking = undefined;
+    });
+    this.checking = { force, result };
+    return result;
+  }
+
+  list_models() {
+    return this.track(
+      this.with_session("", this.stop.signal, (_client, session) => model_options(session)),
     );
   }
   complete_one_shot(snapshot: ModelRequestSnapshot, messages: LLMMessage[], signal: AbortSignal) {
     return this.track(
-      this.run_slot(snapshot, messages, AbortSignal.any([signal, this.stop.signal])),
+      this.complete(snapshot, messages, AbortSignal.any([signal, this.stop.signal])),
     );
   }
-  /** 关闭完成后再归还名额，等待者才可启动替代进程。 */
-  private async drop(slot: Slot) {
-    clearTimeout(slot.timer);
-    slot.busy = true;
-    try {
-      await slot.client?.process.close();
-    } finally {
-      this.slots.delete(slot);
-      this.released.emit("available");
-    }
-  }
-  /** 选中后立即占用，再进行任何异步启动或重建。 */
-  private async acquire_slot(system: string, signal: AbortSignal): Promise<Slot> {
-    let slot: Slot | undefined;
-    while (!slot) {
-      signal.throwIfAborted();
-      slot =
-        [...this.slots].find((s) => !s.busy && s.system === system) ??
-        [...this.slots].find((s) => !s.busy);
-      if (!slot && this.slots.size < ACP_MAX_CONCURRENCY) {
-        slot = { busy: false, system };
-        this.slots.add(slot);
-      }
-      if (!slot) await once(this.released, "available", { signal });
-    }
-    slot.busy = true;
-    clearTimeout(slot.timer);
-    return slot;
-  }
-  /** 系统指令写在进程目录中；仅相同指令的请求可以复用该进程。 */
-  private async run_slot(
+  private async complete(
     snapshot: ModelRequestSnapshot,
     messages: LLMMessage[],
     signal: AbortSignal,
@@ -157,40 +255,22 @@ export class AcpService {
             );
         }
       }
-    const slot = await this.acquire_slot(system, signal);
-    let reusable = false;
-    try {
-      if (slot.system !== system) {
-        await slot.client?.process.close();
-        delete slot.client;
-        slot.system = system;
-      }
-      const client = (slot.client ??= await this.open(system, signal));
-      const { sessionId: id } = await client.new_session([], signal);
+    return this.with_session(system, signal, async (client, { sessionId: id }) => {
       await client.select(id, snapshot.model_id, snapshot.thinking_level, signal);
       let response_result = "",
         response_think = "";
-      client.on_update = (update) => {
+      const result = await client.prompt(id, prompt, signal, (update) => {
         const text = record(update["content"])["text"];
         if (typeof text !== "string") return;
         if (update["sessionUpdate"] === "agent_message_chunk") response_result += text;
         if (update["sessionUpdate"] === "agent_thought_chunk") response_think += text;
-      };
-      const result = await client.prompt(id, prompt, signal);
+      });
       const usage = read_acp_usage(result["usage"]);
       const reason = result["stopReason"];
       if (!["refusal", "max_tokens", "cancelled", "end_turn"].includes(String(reason)))
         throw create_provider_error("Antigravity stopped: " + String(reason), undefined, {
           retryable: false,
         });
-      try {
-        await client.close_session(id);
-        reusable = true;
-      } catch (error) {
-        // 已取得生成结果；关闭失败时丢弃进程，避免重试同一次生成。
-        this.report(error);
-      }
-      client.on_update = () => {};
       signal.throwIfAborted();
       return {
         response_result: reason === "end_turn" ? response_result : "",
@@ -207,18 +287,7 @@ export class AcpService {
         cancelled: reason === "cancelled",
         timeout: false,
       };
-    } finally {
-      if (!reusable || this.stop.signal.aborted) await this.drop(slot);
-      else {
-        slot.busy = false;
-        const idle = slot;
-        slot.timer = setTimeout(() => {
-          void this.track(this.drop(idle)).catch(this.report);
-        }, SLOT_IDLE_MS);
-        slot.timer.unref();
-        this.released.emit("available");
-      }
-    }
+    });
   }
   /** 先结束请求与会话，最后释放共用的代理连接。 */
   async dispose() {
@@ -231,7 +300,7 @@ export class AcpService {
       if (streams.status === "rejected") throw streams.reason;
     } finally {
       try {
-        await Promise.all([...this.slots].map((slot) => this.drop(slot)));
+        await this.retire_shared();
       } finally {
         await (await this.setup)?.close();
       }

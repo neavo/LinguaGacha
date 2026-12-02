@@ -1,12 +1,23 @@
 {
-  "order": 40,
   "provider_id": "anthropic",
   "provider_id_pi": "anthropic",
   "name": "Anthropic",
-  "model_id": "claude-sonnet-5-5",
-  "default_protocol": "anthropic-messages",
+  "name_zh": "",
+  "order": 200,
+  "preset": false,
+  "add_on_init": true,
+  "protocol": "anthropic-messages",
   "urls": {
     "anthropic-messages": "https://api.anthropic.com"
   },
-  "add_on_init": true
+  "model_id": "claude-haiku-5-5",
+  "thinking": {
+    "level": "HIGH"
+  },
+  "threshold": {
+    "input_token_limit": 768,
+    "output_token_limit": 0,
+    "concurrency_limit": 0,
+    "rpm_limit": 0
+  }
 }

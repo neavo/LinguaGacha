@@ -233,6 +233,16 @@ it("改名回执原位交接工程，失败时补读实际打开周期与最近�
         return { ...project_payload("first-renamed"), settings: { recent_projects: [] } };
       }
       if (route === "/api/settings/app") return { settings: { recent_projects } };
+      if (route === "/api/models/antigravity/check")
+        return {
+          snapshot: {
+            instance_id: "startup-check",
+            revision: 1,
+            status: "missing",
+            version: null,
+            tier: null,
+          },
+        };
       if (route === "/api/batch-task/snapshot") {
         if (body?.projectId === "first-restored") throw new Error("Task snapshot unavailable");
         return { batch_tasks: empty_batch_task_list_snapshot() };
@@ -256,6 +266,9 @@ it("改名回执原位交接工程，失败时补读实际打开周期与最近�
       ),
     );
     await act(async () => source.onopen());
+    expect(desktop.api_fetch).toHaveBeenCalledWith("/api/models/antigravity/check", {
+      force: false,
+    });
     const [first, second] = state.open_projects;
     const draft = second!.agentChat.get_input().draft;
     const file = {

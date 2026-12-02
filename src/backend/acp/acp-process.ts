@@ -34,7 +34,7 @@ export async function cleanup_stale_acp_dirs(root: string): Promise<void> {
 /** 每个 CLI 进程使用私有配置和空工作目录，后代退出后再回收目录。 */
 export async function start_acp_process(
   root: string,
-  system: string,
+  process_per_session: boolean,
   proxy: string,
   report: (error: unknown) => void,
 ): Promise<AcpProcess> {
@@ -57,7 +57,7 @@ export async function start_acp_process(
         "subagent: false",
         "tools: []",
         "---",
-        system,
+        "",
       ].join("\n"),
     );
     const local = "127.0.0.1,localhost,::1";
@@ -66,7 +66,7 @@ export async function start_acp_process(
       windows ? "agy.exe" : "agy",
       [
         "acp",
-        "--process-per-session",
+        ...(process_per_session ? ["--process-per-session"] : []),
         "--include-default-customizations=false",
         "--disable-telemetry",
         "--gemini-dir",

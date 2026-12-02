@@ -2,9 +2,7 @@ export type { ModelEntrySnapshot } from "@shared/model-page";
 
 export type ModelDialogState =
   | { kind: null; config_id: null }
-  | { kind: "basic"; config_id: string }
-  | { kind: "task"; config_id: string }
-  | { kind: "advanced"; config_id: string };
+  | { kind: "basic" | "advanced"; config_id: string };
 
 export type ModelConfirmState =
   | { kind: null; config_id: null }

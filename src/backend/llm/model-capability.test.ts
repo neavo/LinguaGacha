@@ -213,8 +213,9 @@ describe("统一模型能力", () => {
     expect(adjust_model_thinking_level("MEDIUM", ["DEFAULT", "LOW", "MEDIUM", "HIGH"])).toBe(
       "MEDIUM",
     );
-    expect(adjust_model_thinking_level("MEDIUM", ["DEFAULT", "OFF", "LOW", "HIGH"])).toBe("LOW");
-    expect(adjust_model_thinking_level("MEDIUM", ["DEFAULT"])).toBe("DEFAULT");
+    expect(adjust_model_thinking_level("HIGH", ["DEFAULT", "LOW", "MEDIUM"])).toBe("MEDIUM");
+    expect(adjust_model_thinking_level("HIGH", ["DEFAULT", "LOW", "MAX"])).toBe("LOW");
+    expect(adjust_model_thinking_level("HIGH", ["DEFAULT"])).toBe("DEFAULT");
     expect(adjust_model_thinking_level("MAX", ["OFF", "LOW", "HIGH"])).toBe("HIGH");
     expect(adjust_model_thinking_level("LOW", ["HIGH", "MAX"])).toBe("HIGH");
   });
