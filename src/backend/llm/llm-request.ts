@@ -164,9 +164,7 @@ export function resolve_one_shot_generation_options(
   const top_p = read_custom_number(snapshot.generation, "top_p");
   if (
     top_p !== null &&
-    (snapshot.protocol === "openai-completions" ||
-      snapshot.protocol === "openai-responses" ||
-      snapshot.protocol === "sakura")
+    (snapshot.protocol === "openai-completions" || snapshot.protocol === "openai-responses")
   ) {
     result.samplingParams = { top_p };
   }

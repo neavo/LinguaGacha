@@ -20,6 +20,7 @@ import {
   NO_KEY_REQUIRED,
   is_google_protocol,
   get_model_request_format,
+  type ModelProtocol,
   type EffectiveModelRequest,
 } from "../../domain/model";
 
@@ -46,8 +47,6 @@ function index_native_providers() {
 }
 let native_providers: ReturnType<typeof index_native_providers> | undefined;
 
-// Pi provider 身份只用于 adapter 与模型集合注册，项目策略直接使用 protocol。
-export type PiApi = Exclude<ModelRequestSnapshot["protocol"], "sakura">;
 const ANTHROPIC_FALLBACK_MAX_TOKENS = 64_000; // 缺少模型规格时仍满足 Messages API 必填上限
 
 /** 共用选项沿用 Pi 正式类型，协议专属字段只在对应请求分支写入。 */
@@ -56,7 +55,7 @@ type OneShotOptions = SimpleStreamOptions &
   Pick<AnthropicOptions, "interleavedThinking">;
 
 type OneShotStream = (
-  model: PiModel<PiApi>,
+  model: PiModel<ModelProtocol>,
   context: Context,
   options?: OneShotOptions,
 ) => AssistantMessageEventStream;
@@ -67,7 +66,7 @@ type PiModelSettings = Readonly<{
   contextWindow?: number;
   maxTokens?: number;
   fallbackMaxTokens?: number; // 只在调用方和模型规格均未提供容量时使用
-  input: PiModel<PiApi>["input"];
+  input: PiModel<ModelProtocol>["input"];
 }>;
 
 /** 消费调用方唯一解析的能力，构造 Pi 模型与当前请求思考等级。 */
@@ -76,7 +75,7 @@ export function resolve_pi_model(
   capability: ResolvedModelCapability,
   settings: PiModelSettings,
 ): {
-  model: PiModel<PiApi>;
+  model: PiModel<ModelProtocol>;
   thinkingLevel: PiModelThinkingLevel;
   stream: ProviderStreams["stream"];
   streamSimple: ProviderStreams["streamSimple"];
@@ -99,7 +98,7 @@ export function resolve_pi_model(
     (transport.api === "openai-responses" && Object.hasOwn(snapshot.extra_body, "reasoning"))
   )
     Reflect.deleteProperty(compat, "supportsMidConvoEffort"); // SDK 缺省即关闭
-  const model: PiModel<PiApi> = {
+  const model: PiModel<ModelProtocol> = {
     id: snapshot.endpoint.model_id,
     name: settings.name,
     provider: transport.provider,
@@ -131,7 +130,7 @@ export function resolve_one_shot_pi_request(
   capability: ResolvedModelCapability,
   on_effective_model?: (model: EffectiveModelRequest) => void,
 ): {
-  model: PiModel<PiApi>;
+  model: PiModel<ModelProtocol>;
   context: Context;
   options: OneShotOptions;
   stream: OneShotStream;
@@ -148,7 +147,7 @@ export function resolve_one_shot_pi_request(
     input: ["text"],
   });
   // Chat Completions 保持既有 payload；Responses 直接使用 Pi 的原生 Items 与 store:false 契约。
-  const model: PiModel<PiApi> =
+  const model: PiModel<ModelProtocol> =
     resolved.model.api === "openai-completions"
       ? {
           ...resolved.model,
@@ -232,10 +231,9 @@ const PI_ADAPTERS = {
 /** 目录公布的协议走原生包装，额外开放的协议使用同一供应商身份调用通用适配器。 */
 function resolve_pi_transport(
   snapshot: ModelRequestSnapshot,
-): ProviderStreams & { api: PiApi; provider: string } {
-  const protocol = get_model_request_format(snapshot.protocol);
-  if (protocol === "antigravity-acp") throw new AppError("runtime.internal_invariant");
-  const api = protocol === "sakura" ? "openai-completions" : protocol;
+): ProviderStreams & { api: ModelProtocol; provider: string } {
+  const api = get_model_request_format(snapshot.protocol);
+  if (api === "antigravity-acp") throw new AppError("runtime.internal_invariant");
   const adapter = PI_ADAPTERS[api];
   const id = snapshot.provider_id_pi;
   if (id !== "") {

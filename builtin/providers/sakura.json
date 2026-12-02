@@ -6,9 +6,10 @@
   "order": 300,
   "preset": true,
   "add_on_init": false,
-  "protocol": "sakura",
+  "protocol": "openai-completions",
   "urls": {
-    "sakura": "http://127.0.0.1:8080"
+    "openai-completions": "http://127.0.0.1:8080",
+    "openai-responses": "http://127.0.0.1:8080"
   },
   "api_key": "no_key_required",
   "model_id": "no_model_required",

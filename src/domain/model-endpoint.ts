@@ -17,7 +17,6 @@ const MODEL_ENDPOINTS: Readonly<
   Record<Exclude<ModelProtocol, "antigravity-acp" | "siwc">, ModelEndpoint>
 > = {
   "openai-completions": OPENAI_ENDPOINT,
-  sakura: OPENAI_ENDPOINT,
   "openai-responses": {
     ...OPENAI_ENDPOINT,
     request_path: "/responses", // `openai/resources/responses/responses.mjs`

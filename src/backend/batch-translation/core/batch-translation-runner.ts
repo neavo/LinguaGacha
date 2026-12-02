@@ -1,4 +1,4 @@
-import { get_model_access } from "../../../domain/model";
+import { get_model_access, is_sakura_model } from "../../../domain/model";
 import { read_request_timeout_ms } from "../../llm/llm-request";
 import type { LLMRequestBody, LLMRequestResult, LLMClientPort } from "../../llm/llm-types";
 import type { ChatGPTAuthService } from "../../auth/chatgpt-auth-service";
@@ -313,10 +313,9 @@ export class BatchTranslationRunner {
       quality_snapshot,
       [],
     );
-    const prompt_text =
-      run_context.model.protocol === "sakura"
-        ? builder.generate_prompt_sakura("").messages[0]!.content
-        : builder.build_main();
+    const prompt_text = is_sakura_model(run_context.model)
+      ? builder.generate_prompt_sakura("").messages[0]!.content
+      : builder.build_main();
     log_batch_task_start(log, "engine", run_context.model, t);
     if (prompt_text.trim() !== "")
       log.append({ level: "info", source: "engine", content: prompt_text.trim() });

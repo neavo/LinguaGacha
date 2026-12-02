@@ -867,7 +867,10 @@ describe("BatchTranslationRunner", () => {
           operation: "translate",
           item_statuses: ["NONE"],
         },
-        { ...run_context, model: { ...run_context.model, protocol: "sakura" } },
+        {
+          ...run_context,
+          model: { ...run_context.model, provider: "sakura", protocol: "openai-responses" },
+        },
       );
       await done.promise;
 

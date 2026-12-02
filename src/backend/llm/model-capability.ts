@@ -9,6 +9,7 @@ import {
 import {
   MODEL_THINKING_LEVELS,
   get_model_request_format,
+  is_sakura_model,
   type ModelConfig,
   type ModelProtocol,
   type ModelRequestPolicy,
@@ -103,7 +104,7 @@ export function resolve_model_capability(
   );
   const model_id = endpoint.model_id;
   const provider_id_pi = rule.provider_id_pi;
-  const matches = local || model.protocol === "sakura" ? [] : catalog.match_models(model_id);
+  const matches = local || is_sakura_model(model) ? [] : catalog.match_models(model_id); // 本机模型不继承同名云端规格。
   const format = get_model_request_format(model.protocol);
   // 本供应商精确记录优先决定思考能力，compat 只采用同供应商同协议的精确记录。
   const own_entry = provider_id_pi

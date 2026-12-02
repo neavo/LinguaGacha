@@ -353,10 +353,10 @@ describe("ModelService 配置管理", () => {
 
     service.select_model({ target: "agent_batch_translation", model_id: "sakura" });
     expect(() =>
-      service.update_model({ model_id: "sakura", patch: { protocol: "openai-completions" } }),
+      service.update_model({ model_id: "sakura", patch: { protocol: "anthropic-messages" } }),
     ).toThrow();
     const connection = {
-      protocol: "sakura",
+      protocol: "openai-responses",
       api_url: "http://sakura.lan:8080",
       api_key: "local-key",
     };
@@ -367,13 +367,14 @@ describe("ModelService 配置管理", () => {
     ).toMatchObject([{ id: "sakura", ...connection }]);
     const reset = service.reset_preset_model({ model_id: "sakura" });
     expect(reset.snapshot.models.find((model) => model.id === "sakura")).toMatchObject({
+      protocol: preset.protocol,
       api_url: preset.api_url,
       api_key: preset.api_key,
     });
     expect(service.get_selection_snapshot().model_selection.agent_batch_translation).toBe("sakura");
     const custom = service.add_model({ provider: "custom" }).snapshot.models.at(-1)!;
     expect(() =>
-      service.update_model({ model_id: custom.id, patch: { protocol: "sakura" } }),
+      service.update_model({ model_id: custom.id, patch: { protocol: "siwc" } }),
     ).toThrow();
   });
   it("副本使用连续数字名称并紧贴源模型", async () => {
@@ -469,7 +470,7 @@ describe("ModelService 配置管理", () => {
       patch({ api_url: "https://proxy.example", protocol: "anthropic-messages" }).api_url,
     ).toBe("https://proxy.example");
     expect(patch({ protocol: "openai-completions" }).api_url).toBe("https://proxy.example");
-    expect(() => patch({ protocol: "sakura" })).toThrow();
+    expect(() => patch({ protocol: "siwc" })).toThrow();
   });
   it("未知供应商不能新增模型", async () => {
     const { service } = await create_model_service([]);

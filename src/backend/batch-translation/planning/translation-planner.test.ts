@@ -80,7 +80,7 @@ describe("TranslationPlanner", () => {
     const contexts = await planner.build_translation_plan(
       items,
       { preceding_lines_threshold: 2, following_lines_threshold: 2 },
-      { protocol: "sakura", threshold: { input_token_limit: 20 } },
+      { provider: "sakura", protocol: "openai-responses", threshold: { input_token_limit: 20 } },
       new AbortController().signal,
     );
 
@@ -105,7 +105,7 @@ describe("TranslationPlanner", () => {
         create_item({ id: 2, src: "", name_src: "美咲" }),
       ],
       {},
-      { protocol: "sakura", threshold: { input_token_limit: 16 } },
+      { provider: "sakura", protocol: "openai-completions", threshold: { input_token_limit: 16 } },
       new AbortController().signal,
     );
     expect(count_items.mock.calls[0]?.[0]).toEqual([

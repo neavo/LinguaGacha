@@ -43,7 +43,7 @@ describe("provider-model-list", () => {
       }),
     );
   });
-  it.each(["openai-completions", "openai-responses", "sakura"])(
+  it.each(["openai-completions", "openai-responses"])(
     "%s 模型列表读取 data[].id、排序并附带浏览器 UA",
     async (protocol) => {
       const fetch_mock = vi.fn(async () =>
@@ -55,7 +55,7 @@ describe("provider-model-list", () => {
       await expect(
         list_available_models(
           {
-            provider: protocol === "sakura" ? "sakura" : "custom",
+            provider: "custom",
             protocol,
             api_key: "key-a",
             request: {

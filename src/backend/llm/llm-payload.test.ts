@@ -229,7 +229,7 @@ describe("Pi 载荷的产品规则", () => {
     ).toBe("custom");
   });
 
-  it.each(["openai-completions", "google-generative-ai", "anthropic-messages", "sakura"] as const)(
+  it.each(["openai-completions", "google-generative-ai", "anthropic-messages"] as const)(
     "%s 不应用速度配置",
     (protocol) => {
       const snapshot = create_snapshot({ protocol, speed_level: "FAST" });

@@ -8,7 +8,6 @@ describe("媒体消息编码", () => {
     "openai-responses",
     "google-generative-ai",
     "anthropic-messages",
-    "sakura",
   ] as const)("%s 保留混合内容顺序、媒体字节与系统指令", (protocol) => {
     const messages: LLMMessage[] = [
       { role: "system", content: "system instruction" },
