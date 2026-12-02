@@ -1,3 +1,4 @@
+import { pointerIntersection } from "@dnd-kit/collision";
 import { useDroppable } from "@dnd-kit/react";
 import { ChevronDown, X } from "lucide-react";
 import { useState, type JSX } from "react";
@@ -58,9 +59,10 @@ function ModelUsageSlotCard(
   const { t } = useI18n();
   const [menu_open, set_menu_open] = useState(false);
   const { ref, isDropTarget } = useDroppable({
+    collisionDetector: pointerIntersection,
     id: `usage-slot:${usage}`,
     disabled: props.disabled,
-    data: { usage: usage },
+    data: { usage },
   });
 
   const selected_model = props.models.find((model) => model.id === selected_id);

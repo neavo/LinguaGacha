@@ -757,6 +757,32 @@ describe("ModelService 配置管理", () => {
     );
   });
 
+  it("预设组重排在重新初始化后保留，缺少的预设追加到组尾", async () => {
+    const entries = providers.list();
+    const list = vi
+      .spyOn(providers, "list")
+      .mockReturnValue(entries.filter((entry) => entry.provider_id !== "sakura"));
+    const { service } = await create_model_service([
+      create_model({ id: "b" }),
+      create_model({ id: "a" }),
+    ]);
+    const selection = service.select_model({
+      target: "agent",
+      model_id: "chatgpt",
+    }).model_selection;
+    const reordered = service
+      .get_snapshot()
+      .snapshot.models.filter((model) => model.group === "preset")
+      .map((model) => model.id)
+      .reverse();
+    service.reorder_model({ ordered_model_ids: reordered });
+    list.mockReturnValue(entries);
+    service.initialize_settings();
+    const snapshot = service.get_snapshot().snapshot;
+    expect(snapshot.models.map((model) => model.id)).toEqual([...reordered, "sakura", "b", "a"]);
+    expect(snapshot.model_selection).toEqual(selection);
+  });
+
   it("重排请求必须完整匹配单个模型分组", async () => {
     const { service } = await create_model_service([
       create_model({ id: "chatgpt", provider: "chatgpt", protocol: "siwc" }),

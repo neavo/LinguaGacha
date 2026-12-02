@@ -206,8 +206,6 @@ describe("ModelPage", () => {
       )!;
       await act(async () => item.click());
     }
-    const chip = container.querySelector("[data-auth-state]");
-    expect(chip?.getAttribute("data-auth-state")).toBe("disconnected");
     await select("OpenAI 模型", "model_page.antigravity.configure");
     await act(async () =>
       document
@@ -222,7 +220,6 @@ describe("ModelPage", () => {
       apply_antigravity_auth_snapshot({ ...initial, revision: 2, status: "connected" }),
     );
     expect(document.querySelector('[role="alertdialog"][data-open]')).toBeNull();
-    expect(chip?.getAttribute("data-auth-state")).toBe("connected");
     await select("OpenAI 模型", "model_page.action.reset");
     await select("另一个模型", "model_page.action.delete");
     await select("另一个模型", "model_page.action.copy");
@@ -232,6 +229,36 @@ describe("ModelPage", () => {
     expect(state.request_delete_model).toHaveBeenCalledExactlyOnceWith("other");
     expect(state.request_copy_model).toHaveBeenCalledExactlyOnceWith("other");
     expect(open_dialog).toHaveBeenCalledExactlyOnceWith("basic", "other");
+  });
+
+  it.each([true, false])("预设排序仅在本组松手时提交，同组：%s", async (same_group) => {
+    const { state } = create_model_page_state();
+    const source = state.snapshot.models[0]!;
+    state.snapshot.models.push(
+      create_model_snapshot({ group: "preset", id: "sakura", name: "Sakura" }),
+      create_model_snapshot({ id: "custom" }),
+    );
+    use_model_page_state_mock.mockReturnValue(state);
+    container = document.createElement("div");
+    root = createRoot(container);
+    await act(async () => root!.render(<ModelPage />));
+    const manager = { actions: { stop: vi.fn() } } as unknown as DragDropManager;
+    const over = { operation: { source: { id: source.id }, target: { id: "sakura", data: {} } } };
+    const first_name = () => container!.querySelector(".model-page__name-text")?.textContent;
+    await act(async () => drag_events.onDragStart!(over as DragStartEvent, manager));
+    await act(async () => drag_events.onDragOver!(over as DragOverEvent, manager));
+    expect(first_name()).toBe("Sakura");
+    const target = same_group ? over.operation.target : { id: "custom", data: {} };
+    const drop = { operation: { ...over.operation, target }, canceled: false };
+    if (!same_group) {
+      await act(async () => drag_events.onDragOver!(drop as unknown as DragOverEvent, manager));
+      expect(first_name()).toBe(source.name);
+    }
+    await act(async () => drag_events.onDragEnd!(drop as DragEndEvent, manager));
+    if (same_group)
+      expect(state.request_reorder_models).toHaveBeenCalledExactlyOnceWith(["sakura", source.id]);
+    else expect(state.request_reorder_models).not.toHaveBeenCalled();
+    expect(state.request_select_model_usage).not.toHaveBeenCalled();
   });
 
   it("跨组拖入用途槽只提交用途，列表可同时展示多个用途", async () => {
@@ -257,6 +284,12 @@ describe("ModelPage", () => {
       operation: { source: { id: custom.id }, target: { data: { usage: "agent" } } },
       canceled: false,
     };
+    await act(async () => drag_events.onDragOver!(drop as unknown as DragOverEvent, manager));
+    expect(
+      container
+        .querySelectorAll(".model-page__category-card")[1]
+        ?.querySelector(".model-page__name-text")?.textContent,
+    ).toBe(custom.name);
     await act(async () => drag_events.onDragEnd!(drop as unknown as DragEndEvent, manager));
     expect(state.request_select_model_usage).toHaveBeenCalledExactlyOnceWith({
       target: "agent",

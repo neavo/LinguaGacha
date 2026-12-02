@@ -21,6 +21,7 @@ import { validate_chatgpt_model_patch } from "../llm/llm-request";
 import {
   DEFAULT_CUSTOM_PROVIDER_ID,
   get_provider_group,
+  MODEL_GROUPS,
   get_provider_display_name,
   supports_provider_protocol,
   AGENT_FUNCTION_USAGES,
@@ -88,14 +89,15 @@ export class ModelService {
         : [this.providers.resolve(DEFAULT_CUSTOM_PROVIDER_ID)])
         custom.push(create_provider_model(rule, crypto.randomUUID(), config["app_language"]));
     }
-    const presets = entries
-      .filter((rule) => rule.preset)
-      .map(
-        (rule) =>
-          models.find(
-            (model) => model.provider === rule.provider_id && model.id === rule.provider_id,
-          ) ?? create_provider_model(rule, rule.provider_id, config["app_language"]),
-      );
+    // 已保存的预设沿用用户顺序，目录只决定新增预设的追加顺序。
+    const presets = models.filter(
+      (model) => model.id === model.provider && this.providers.resolve(model.provider).preset,
+    );
+    const saved_ids = new Set(presets.map((model) => model.id));
+    for (const rule of entries) {
+      if (rule.preset && !saved_ids.has(rule.provider_id))
+        presets.push(create_provider_model(rule, rule.provider_id, config["app_language"]));
+    }
     this.apply_model_settings(
       config,
       [...presets, ...custom],
@@ -290,9 +292,7 @@ export class ModelService {
     }));
   }
 
-  /**
-   * 重排同组模型，确保 ordered ids 完整覆盖当前分组
-   */
+  /** 请求须完整覆盖首个模型所在分组，校验通过后一次保存。 */
   public reorder_model(request: JsonRecord): ModelPageSnapshotResponse {
     const ordered_ids_raw = request["ordered_model_ids"];
     if (!Array.isArray(ordered_ids_raw)) {
@@ -305,21 +305,21 @@ export class ModelService {
     }
     const { config, models } = this.load_setting_with_models();
     const { model: first } = this.find_model_or_raise(models, first_id);
-    if (this.providers.resolve(first.provider).preset)
+    const group = get_provider_group(this.providers.resolve(first.provider));
+    const by_group = Object.groupBy(models, ({ model }) =>
+      get_provider_group(this.providers.resolve(model.provider)),
+    );
+    const members = by_group[group]!;
+    if (members.length !== ordered_ids.length)
       throw new AppErrors.AppError("request.validation_failed");
-    const group = models.filter(({ model }) => !this.providers.resolve(model.provider).preset);
-    const by_id = new Map(group.map((entry) => [entry.model.id, entry]));
-    if (group.length !== ordered_ids.length) {
-      throw new AppErrors.AppError("request.validation_failed");
-    }
-    // 按请求顺序消费同组 ID，每个 ID 只能用一次。固定预设始终排在自定义模型之前。
-    const reordered = models.filter(({ model }) => this.providers.resolve(model.provider).preset);
-    for (const id of ordered_ids) {
-      const model = by_id.get(id);
-      if (model === undefined) throw new AppErrors.AppError("request.validation_failed");
-      reordered.push(model);
-      by_id.delete(id);
-    }
+    const remaining = new Map(members.map((entry) => [entry.model.id, entry]));
+    by_group[group] = ordered_ids.map((id) => {
+      const entry = remaining.get(id);
+      if (!entry) throw new AppErrors.AppError("request.validation_failed");
+      remaining.delete(id); // 再次遇到同一 ID 即判定为重复。
+      return entry;
+    });
+    const reordered = MODEL_GROUPS.flatMap((key) => by_group[key] ?? []);
     return this.persist_config_and_build_snapshot(config, reordered);
   }
 

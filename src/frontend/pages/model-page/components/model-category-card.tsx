@@ -11,7 +11,7 @@ type ModelCategoryCardProps = {
   children: ReactNode;
 };
 
-/** 展示单个模型分类，跨区拖拽与自定义组排序由页面统一协调。 */
+/** 展示单个模型分类，用途槽拖放与组内排序由页面统一协调。 */
 export function ModelCategoryCard(props: ModelCategoryCardProps): JSX.Element {
   const { t } = useI18n();
 

@@ -395,12 +395,7 @@
   mask: center / contain no-repeat;
 }
 
-.model-page__name-trigger > .model-page__provider-icon {
-  position: absolute;
-  left: 7px;
-}
-
-.model-page__item-chip[data-auth-state="disconnected"] .model-page__provider-icon img {
+.model-page__item-chip[data-disconnected] .model-page__provider-icon img {
   filter: grayscale(1);
 }
 
