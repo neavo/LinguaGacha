@@ -52,6 +52,8 @@ export const en_us_model_page = {
     },
   },
   feedback: {
+    protocol_changed_check_api_url:
+      "Protocol changed. Check whether the API URL needs to be updated …",
     copy_success: "Duplicated {NAME}",
     delete_last_one: "Keep at least one model in My models",
     agent_limits_adjusted: "Invalid settings were adjusted to a valid configuration …",

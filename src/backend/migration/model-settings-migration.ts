@@ -1,14 +1,15 @@
 import { resolve_model_base_url } from "../../domain/model-endpoint";
-import type { JsonRecord } from "../../domain/json";
+import { read_json_record, type JsonRecord } from "../../domain/json";
 import {
   create_provider_model,
+  AGENT_FUNCTION_USAGES,
+  DEFAULT_CUSTOM_PROVIDER_ID,
+  MODEL_USAGES,
   normalize_model_config,
   NO_KEY_REQUIRED,
   normalize_model_selection,
   type ModelConfig,
-  type ModelSelection,
   supports_provider_protocol,
-  type ModelProviderId,
   type ModelProtocol,
 } from "../../domain/model";
 import type { ModelProviderCatalogReader } from "../llm/model-capability";
@@ -18,7 +19,6 @@ const LEGACY_PROTOCOL: Readonly<Record<string, ModelProtocol>> = {
   OpenAIResponses: "openai-responses",
   Anthropic: "anthropic-messages",
   Google: "google-generative-ai",
-  SakuraLLM: "sakura",
 };
 // 识别旧版未启用的模板时，必须使用当时随包发布的地址。
 const LEGACY_DEFAULT_URL: Readonly<Record<string, string>> = {
@@ -30,46 +30,147 @@ const LEGACY_DEFAULT_URL: Readonly<Record<string, string>> = {
   "preset-aliyun": "https://dashscope.aliyuncs.com/compatible-mode/v1",
   "preset-moonshot": "https://api.moonshot.cn/v1",
   "preset-volcengine": "https://ark.cn-beijing.volces.com/api/v3",
+  "preset-siliconflow": "https://api.siliconflow.cn/v1",
   CUSTOM_ANTHROPIC: "https://api.anthropic.com",
   CUSTOM_GOOGLE: "https://generativelanguage.googleapis.com",
   CUSTOM_OPENAI: "https://api.openai.com/v1",
   CUSTOM_OPENAI_RESPONSES: "https://api.openai.com/v1",
 };
 
-/** 旧配置未保存供应商身份，只有迁移时才根据历史接入地址识别供应商。 */
-function legacy_identity(
-  record: JsonRecord,
-  providers: ModelProviderCatalogReader,
-): [ModelProviderId, ModelProtocol] {
-  const id = String(record["id"] ?? "");
-  const protocol = LEGACY_PROTOCOL[String(record["api_format"])] ?? "openai-completions";
-  if (id === "preset-chatgpt" || record["auth_type"] === "oauth") return ["chatgpt", "siwc"];
-  const url = URL.parse(String(record["api_url"] ?? ""));
-  if (
-    protocol === "google-generative-ai" &&
-    /^(?:[a-z0-9-]+-)?aiplatform\.googleapis\.com$/u.test(url?.hostname ?? "")
-  )
-    return ["google-vertex", "google-vertex"];
-  let provider: string =
-    id === "preset-moonshot" ? "moonshotai-cn" : id.startsWith("preset-") ? id.slice(7) : "custom";
-  if (!providers.get(provider) || provider === "custom") {
-    if (
-      url?.origin === "https://api.mistral.ai" &&
-      (record["api_format"] === "OpenAI" || record["api_format"] === "OpenAIResponses")
-    ) {
-      // 比较完整根地址，让旧代理路径、凭据和查询参数原样保留。
-      const base_url = resolve_model_base_url(url.href, protocol);
-      if (base_url === url.origin || base_url === url.origin + "/v1")
-        return ["mistral", "mistral-conversations"];
-    }
-    if (url?.origin === LEGACY_DEFAULT_URL["preset-deepseek"]) provider = "deepseek";
-    else if (url?.hostname === "opencode.ai")
-      provider = url.pathname.startsWith("/inference/go/") ? "opencode-go" : "opencode";
-    else provider = url?.origin === "https://openrouter.ai" ? "openrouter" : "custom";
-  }
-  return [provider, protocol];
+/** 旧版以换行分隔轮询密钥；首个有效密钥沿用原模型身份。 */
+function legacy_keys(value: unknown) {
+  const keys = String(value ?? "")
+    .split(/\r?\n/u)
+    .map((key) => key.trim());
+  return [...new Set(keys.filter((key) => key && key !== NO_KEY_REQUIRED))];
 }
-/** 旧密钥展开后的首项保留原身份，四个用途均参与保留与重映射。 */
+
+/** 官方端点跟随目录切换协议，Vertex 部署的区域和项目路径必须原样保留。 */
+function official_connection(
+  api_url: string,
+  format: string,
+  protocol: ModelProtocol,
+  providers: ModelProviderCatalogReader,
+) {
+  const base = resolve_model_base_url(api_url, protocol);
+  let rule = providers.list().find((entry) => {
+    const url = entry.urls[protocol];
+    return (
+      !entry.preset &&
+      entry.provider_id !== DEFAULT_CUSTOM_PROVIDER_ID &&
+      url !== undefined &&
+      resolve_model_base_url(url, protocol) === base
+    );
+  });
+  if (!rule) {
+    const url = URL.parse(base);
+    if (
+      protocol === "google-generative-ai" &&
+      url &&
+      /^https?:$/u.test(url.protocol) &&
+      /^(?:[a-z0-9-]+-)?aiplatform\.googleapis\.com$/u.test(url.hostname)
+    ) {
+      return {
+        rule: providers.resolve("google-vertex"),
+        protocol: "google-vertex" as const,
+        api_url,
+      };
+    }
+    if (
+      (format === "OpenAI" || format === "OpenAIResponses") &&
+      (base === "https://api.mistral.ai" || base === "https://api.mistral.ai/v1")
+    ) {
+      rule = providers.get("mistral");
+      protocol = "mistral-conversations";
+    } else if (
+      (protocol === "openai-completions" || protocol === "openai-responses") &&
+      base === "https://api.deepseek.com/v1"
+    ) {
+      rule = providers.get("deepseek");
+    } else {
+      const zen = /^https:\/\/opencode\.ai\/zen(\/go)?(?:\/v1(?:beta)?)?$/iu.exec(url?.href ?? "");
+      if (zen) rule = providers.get(zen[1] ? "opencode-go" : "opencode");
+    }
+  }
+  const url = rule?.urls[protocol];
+  if (rule && url !== undefined) return { rule, protocol, api_url: url };
+}
+
+/** 已有供应商身份的配置只做归一化。旧配置先识别固定预设，再按请求目的地匹配供应商。 */
+function migrate_record(
+  record: JsonRecord,
+  id: string,
+  selected: boolean,
+  app_language: unknown,
+  providers: ModelProviderCatalogReader,
+) {
+  if (Object.hasOwn(record, "provider")) {
+    return { model: normalize_model_config(record, id, providers.resolve(record["provider"])) };
+  }
+  const format = String(record["api_format"]);
+  const fixed =
+    id === "preset-chatgpt" || record["auth_type"] === "oauth"
+      ? providers.get("chatgpt")
+      : id === "preset-sakura" || format === "SakuraLLM"
+        ? providers.get("sakura")
+        : undefined;
+  if (fixed?.preset) {
+    // 固定预设使用目录名称与连接。仅 Sakura 继承用户的部署地址和首个有效密钥。
+    const { name: _name, protocol: _protocol, api_url, api_key, ...settings } = record;
+    if (fixed.provider_id === "sakura") {
+      settings["api_url"] = api_url ?? fixed.urls[fixed.protocol] ?? "";
+      settings["api_key"] = legacy_keys(api_key)[0] ?? fixed.api_key;
+    }
+    return { model: create_provider_model(fixed, fixed.provider_id, app_language, settings) };
+  }
+  const keys = legacy_keys(record["api_key"]);
+  const api_url = String(record["api_url"] ?? "");
+  const url = api_url.trim().replace(/\/+$/u, "");
+  const default_url = LEGACY_DEFAULT_URL[id] ?? LEGACY_DEFAULT_URL[String(record["type"])];
+  const request = read_json_record(record["request"]);
+  const is_template =
+    !keys.length &&
+    request["extra_headers_custom_enable"] !== true &&
+    request["extra_body_custom_enable"] !== true &&
+    (!url || url === default_url);
+  if (is_template && !selected) return;
+
+  const protocol = LEGACY_PROTOCOL[format] ?? "openai-completions";
+  const is_legacy_preset = id.startsWith("preset-");
+  const preset = is_legacy_preset
+    ? providers.get(id === "preset-moonshot" ? "moonshotai-cn" : id.slice(7))
+    : undefined;
+  // 启用的旧配置按实际目的地迁移；选中的空模板保留原身份。
+  const official =
+    !is_template || (is_legacy_preset && url)
+      ? official_connection(api_url, format, protocol, providers)
+      : undefined;
+  // 改为自建代理的旧预设仍沿用原供应商的请求策略。
+  const rule =
+    official?.rule ??
+    (preset && !preset.preset && supports_provider_protocol(preset, protocol)
+      ? preset
+      : providers.resolve(DEFAULT_CUSTOM_PROVIDER_ID));
+  const model = create_provider_model(rule, id, app_language, {
+    ...record,
+    protocol: official?.protocol ?? protocol,
+    api_url: official?.api_url ?? api_url,
+    api_key: keys[0] ?? rule.api_key,
+  });
+  return { model, extra_keys: keys.slice(1) };
+}
+
+/** 其他密钥以末四位区分；撞名时追加序号。 */
+function split_name(name: string, key: string, used: Set<string>) {
+  const base = `${name}_${key.slice(-4)}`;
+  let candidate = base;
+  let suffix = 2;
+  while (used.has(candidate)) candidate = `${base}_${suffix++}`;
+  used.add(candidate);
+  return candidate;
+}
+
+/** 合并旧账户和部署并重映射四个用途，再用保留的模型名称分配密钥副本。 */
 export function migrate_model_settings(
   records: readonly JsonRecord[],
   raw_selection: unknown,
@@ -78,57 +179,42 @@ export function migrate_model_settings(
   providers: ModelProviderCatalogReader,
 ) {
   const selection = normalize_model_selection(raw_selection);
-  const selected = Object.values(selection);
-  const names = new Set(records.map((record) => String(record["name"] ?? "")));
-  const remap = new Map<string, string>();
-  const models = records.flatMap<ModelConfig>((record) => {
+  const usages = [...MODEL_USAGES, ...AGENT_FUNCTION_USAGES];
+  const updated = { ...selection }; // 优先级始终读取迁移前的用途选择。
+  const entries: { model: ModelConfig; extra_keys?: string[] }[] = [];
+  const presets = new Map<string, { slot: number; priority: number }>();
+  for (const record of records) {
     const id = String(record["id"] ?? "");
-    // 已保存供应商身份的配置由领域模型校正协议，只有旧配置需要推断身份。
-    if (Object.hasOwn(record, "provider")) {
-      return [normalize_model_config(record, id, providers.resolve(record["provider"]))];
+    const selected = usages.filter((usage) => id !== "" && selection[usage] === id);
+    const entry = migrate_record(record, id, selected.length > 0, app_language, providers);
+    if (!entry) continue;
+    const { model } = entry;
+    if (model.id === model.provider && providers.get(model.provider)?.preset) {
+      for (const usage of selected) updated[usage] = model.id;
+      // 主用途优先于子用途，其次为原装预设；同级保留首条及其原有位置。
+      const priority = selected.some((usage) => usage === "translation" || usage === "agent")
+        ? 3
+        : selected.length
+          ? 2
+          : Number(id === "preset-" + model.provider || id === model.id);
+      const previous = presets.get(model.id);
+      if (previous && previous.priority >= priority) continue;
+      const slot = previous?.slot ?? entries.length;
+      presets.set(model.id, { slot, priority });
+      entries[slot] = entry;
+    } else {
+      entries.push(entry);
     }
-    const [candidate, protocol] = legacy_identity(record, providers);
-    const identified = providers.get(candidate);
-    const rule =
-      identified && supports_provider_protocol(identified, protocol)
-        ? identified
-        : providers.resolve("custom");
-    const provider = rule.provider_id;
-    const model = create_provider_model(rule, id, app_language, { ...record, protocol });
-    if (provider === "mistral") model.api_url = rule.urls[protocol]!;
-    if (rule.preset) {
-      remap.set(id, provider);
-      model.id = provider;
-      if (provider !== "sakura") {
-        model.api_url = rule.urls[protocol] ?? "";
-        model.api_key = rule.api_key;
-        return [model];
-      }
-    }
-    const keys = model.api_key
-      .split(/\r?\n/u)
-      .map((key) => key.trim())
-      .filter((key) => key && key !== NO_KEY_REQUIRED);
-    if (provider === "sakura") return [{ ...model, api_key: keys[0] ?? rule.api_key }]; // 固定预设保留部署和首个有效密钥。
-    const url = String(record["api_url"] ?? "")
-      .trim()
-      .replace(/\/+$/u, "");
-    const default_url = LEGACY_DEFAULT_URL[id] ?? LEGACY_DEFAULT_URL[String(record["type"])];
-    if (!keys.length && !selected.includes(id) && (!url || url === default_url)) return [];
-    let suffix = 2;
-    return [...new Set(keys.length ? keys : [rule.api_key])].map((api_key, index) => {
-      if (!index) return { ...model, api_key };
-      let name: string;
-      do {
-        name = model.name + "_" + suffix++;
-      } while (names.has(name));
-      names.add(name);
-      return { ...structuredClone(model), id: new_id(), name, api_key };
-    });
-  });
-  for (const usage of Object.keys(selection) as (keyof ModelSelection)[]) {
-    const id = selection[usage];
-    if (id !== null && remap.has(id)) selection[usage] = remap.get(id)!;
   }
-  return { models, selection };
+  const names = new Set(entries.map(({ model }) => model.name)); // 后面的模型名也须为原配置保留。
+  const models = entries.flatMap(({ model, extra_keys = [] }) => [
+    model,
+    ...extra_keys.map((api_key) => ({
+      ...structuredClone(model),
+      id: new_id(),
+      name: split_name(model.name, api_key, names),
+      api_key,
+    })),
+  ]);
+  return { models, selection: updated };
 }

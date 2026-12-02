@@ -49,6 +49,8 @@ export const ja_jp_model_page = {
     },
   },
   feedback: {
+    protocol_changed_check_api_url:
+      "プロトコルを切り替えました。API URL の変更が必要か確認してください …",
     copy_success: "{NAME} を複製しました",
     delete_last_one: "マイモデルには少なくとも 1 つのモデルが必要です",
     agent_limits_adjusted: "設定値が無効なため、利用できる値に自動調整しました …",

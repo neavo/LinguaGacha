@@ -47,6 +47,7 @@ export const zh_cn_model_page = {
     },
   },
   feedback: {
+    protocol_changed_check_api_url: "协议已切换，请确认接口地址是否需要修改 …",
     copy_success: "已生成副本：{NAME}",
     delete_last_one: "「我的模型」中至少需要保留一个模型",
     agent_limits_adjusted: "设置值非法，已为您自动调整为可用配置 …",

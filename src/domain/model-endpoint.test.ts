@@ -2,11 +2,30 @@ import { describe, expect, it } from "vitest";
 
 import {
   build_model_request_url,
+  is_default_provider_api_url,
   resolve_model_base_url,
   resolve_model_endpoint,
 } from "./model-endpoint";
 
 describe("模型接口地址", () => {
+  it.each([
+    ["openai-responses", "   ", "https://api.deepseek.com", true],
+    [
+      "anthropic-messages",
+      "https://api.example/anthropic/v1/messages",
+      "https://api.example/anthropic/v1/",
+      true,
+    ],
+    ["google-vertex", "https://vertex.example/invalid", "https://vertex.example/v1", false],
+    ["openai-completions", "https://api.openai.com/v1", undefined, false],
+    ["openai-completions", "https://api.openai.com/v1", " ", false],
+  ] as const)(
+    "%s 下的地址 %s 是否跟随供应商默认值 %s：%s",
+    (protocol, api_url, default_url, expected) => {
+      expect(is_default_provider_api_url(api_url, protocol, default_url)).toBe(expected);
+    },
+  );
+
   it.each([
     ["https://vertex.example", "gemini-test", "https://vertex.example/v1", "gemini-test"],
     [

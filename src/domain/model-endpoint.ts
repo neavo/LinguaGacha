@@ -115,6 +115,22 @@ export function resolve_model_base_url(api_url: string, protocol: ModelProtocol)
   return resolve_model_endpoint(api_url, protocol, "").base_url;
 }
 
+/** 切换协议时，空地址和按旧协议解析后等价的地址都跟随供应商默认值。 */
+export function is_default_provider_api_url(
+  api_url: string,
+  protocol: ModelProtocol,
+  default_url: string | undefined,
+): boolean {
+  if (!api_url.trim()) return true;
+  if (!default_url?.trim()) return false;
+  const current = resolve_model_endpoint(api_url, protocol, "");
+  // Vertex 的无效路径也会生成预览根地址，不能据此覆盖用户输入。
+  return (
+    current.error !== "vertex_path" &&
+    current.base_url === resolve_model_base_url(default_url, protocol)
+  );
+}
+
 /** 预览 SDK 追加生成端点后的请求地址；Google 模型前缀遵循 `@google/genai` 的 `tModel`。 */
 export function build_model_request_url(
   api_url: string,

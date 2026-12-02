@@ -445,12 +445,15 @@ describe("ModelService 配置管理", () => {
         .update_model({ model_id, patch })
         .snapshot.models.find((model) => model.id === model_id)!;
     expect(patch({ request: { speed_level: "FAST" } }).request.speed_level).toBe("FAST");
+    patch({ api_url: "https://api.deepseek.com/" });
     expect(patch({ protocol: "anthropic-messages" })).toMatchObject({
       api_url: providers.resolve("deepseek").urls["anthropic-messages"],
       request: { speed_level: "DEFAULT" },
     });
     expect(patch({ protocol: "openai-responses" }).request.speed_level).toBe("DEFAULT");
-    patch({ api_url: "https://proxy.example" });
+    expect(
+      patch({ api_url: "https://proxy.example", protocol: "anthropic-messages" }).api_url,
+    ).toBe("https://proxy.example");
     expect(patch({ protocol: "openai-completions" }).api_url).toBe("https://proxy.example");
     expect(() => patch({ protocol: "sakura" })).toThrow();
   });

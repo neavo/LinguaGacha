@@ -173,7 +173,7 @@ describe("ModelBasicSettingsDialog", () => {
     const on_patch = vi.fn(async () => false);
     await render_basic(on_patch);
     await act(async () => find_button("model_page.action.input").click());
-    expect(document.activeElement).toBe(find_model_id_input());
+    await vi.waitFor(() => expect(document.activeElement).toBe(find_model_id_input()));
     await act(async () => change_input_value(find_model_id_input()!, "  next-model  "));
     await act(async () => find_button("app.action.confirm").click());
 

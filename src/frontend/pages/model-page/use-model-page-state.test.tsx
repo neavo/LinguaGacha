@@ -8,7 +8,7 @@ import { create_model_snapshot } from "./model-test-fixture";
 import type { ModelPageSnapshotResponse } from "@shared/model-page";
 
 const { api_get_mock, api_fetch_mock, push_toast, translate, runtime } = vi.hoisted(() => ({
-  api_get_mock: vi.fn(async () => ({ providers: [] })),
+  api_get_mock: vi.fn().mockResolvedValue({ providers: [] }),
   api_fetch_mock: vi.fn(),
   push_toast: vi.fn(),
   translate: vi.fn<(key: string, params?: Record<string, string>) => string>((key) => key),
@@ -301,6 +301,45 @@ describe("useModelPageState", () => {
     expect(latest_state!.snapshot).toBe(final.snapshot);
   });
 
+  it.each([
+    ["https://proxy.example", 1],
+    ["https://api.example.test/chat/completions/", 0],
+  ] as const)("先保存地址 %s，再切协议时按已保存的地址提醒 %i 次", async (api_url, count) => {
+    api_get_mock.mockResolvedValueOnce({
+      providers: [
+        {
+          provider_id: "custom",
+          urls: {
+            "openai-completions": "https://api.example.test",
+            "anthropic-messages": "https://proxy.example",
+          },
+        },
+      ],
+    });
+    api_fetch_mock.mockResolvedValueOnce(create_snapshot());
+    await render_hook();
+    const edited = create_snapshot();
+    edited.snapshot.models[1]!.api_url = api_url;
+    const switched = create_snapshot(); // 两例最终地址相同，提醒取决于切换前保存的地址。
+    Object.assign(switched.snapshot.models[1]!, {
+      protocol: "anthropic-messages",
+      api_url: "https://proxy.example",
+    });
+    api_fetch_mock.mockResolvedValueOnce(edited).mockResolvedValueOnce(switched);
+    await act(async () => {
+      await Promise.all([
+        latest_state!.update_model_patch("custom", { api_url }),
+        latest_state!.update_model_patch("custom", { protocol: "anthropic-messages" }),
+      ]);
+    });
+    expect(push_toast).toHaveBeenCalledTimes(count);
+    if (count)
+      expect(push_toast).toHaveBeenCalledWith(
+        "warning",
+        "model_page.feedback.protocol_changed_check_api_url",
+      );
+  });
+
   it("保存结果区分成功与失败，失败保留已保存快照并通知一次", async () => {
     api_fetch_mock.mockResolvedValue(create_snapshot());
     await render_hook();
@@ -317,7 +356,7 @@ describe("useModelPageState", () => {
 
     api_fetch_mock.mockRejectedValueOnce(new Error("save failed"));
     await act(async () => {
-      result = await latest_state!.update_model_patch("custom", { model_id: "broken" });
+      result = await latest_state!.update_model_patch("custom", { protocol: "anthropic-messages" });
     });
     expect(result).toBe(false);
     expect(push_toast).toHaveBeenCalledExactlyOnceWith(

@@ -49,6 +49,8 @@ export const ko_kr_model_page = {
     },
   },
   feedback: {
+    protocol_changed_check_api_url:
+      "프로토콜을 변경했습니다. API URL을 수정해야 하는지 확인해 주세요 …",
     copy_success: "{NAME} 복제 완료",
     delete_last_one: "내 모델에 모델을 하나 이상 남겨 두세요",
     agent_limits_adjusted: "설정값이 잘못되어 사용 가능한 값으로 자동 조정했습니다 …",

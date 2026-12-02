@@ -10,6 +10,7 @@ import { useModelCatalogRevision } from "@frontend/app/state/model-catalog-store
 import { useI18n } from "@frontend/app/locale/locale-context";
 import type { ModelConfirmState, ModelDialogState } from "@frontend/pages/model-page/types";
 import { get_model_access, type ProviderCatalogEntry, type ModelProviderId } from "@domain/model";
+import { is_default_provider_api_url } from "@domain/model-endpoint";
 
 import type {
   ModelProvidersResponse,
@@ -65,6 +66,11 @@ export function useModelPageState(): UseModelPageStateResult {
 
   const runtime_snapshot = useRuntimeSnapshot();
   const [snapshot, set_snapshot] = useState<ModelPageSnapshot>(EMPTY_SNAPSHOT);
+  const latest_snapshot = useRef(EMPTY_SNAPSHOT); // 写队列可在 React 重渲染前开始下一笔操作。
+  const apply_snapshot = useCallback((next: ModelPageSnapshot) => {
+    latest_snapshot.current = next;
+    set_snapshot(next);
+  }, []);
   const [load_status, set_load_status] = useState<"loading" | "ready" | "error">("loading");
   const [providers, set_providers] = useState<readonly ProviderCatalogEntry[]>([]);
   const load_request_ref = useRef(0); // 重试与卸载使旧查询失效。
@@ -74,22 +80,23 @@ export function useModelPageState(): UseModelPageStateResult {
   const [confirm_state, set_confirm_state] = useState<ModelConfirmState>(null);
   const action_running = useRef(false); // 在 React 渲染禁用状态前阻止重复操作。
   const testing = useRef(false);
-  const writes = useRef(Promise.resolve()); // 全页写命令按用户操作顺序发送，后端回包包含所有模型。
+  const writes = useRef(Promise.resolve()); // 全页写命令按用户操作顺序发送。
   const write_snapshot = useCallback(
     <T extends { snapshot: ModelPageSnapshot }>(path: string, body: Record<string, unknown>) => {
       const request = writes.current.then(async () => {
+        const previous = latest_snapshot.current;
         const result = await api_fetch<T>(path, body);
         ++load_request_ref.current; // 此前发起的查询可能看不到本次写入。
-        set_snapshot(result.snapshot);
-        return result;
+        apply_snapshot(result.snapshot);
+        return { previous, result };
       });
       writes.current = request.then(
         () => {},
         () => {},
-      ); // 单次失败由调用方反馈，后续命令仍要执行。
+      ); // 保存入口反馈失败，后续操作继续使用最近成功的快照。
       return request;
     },
-    [],
+    [apply_snapshot],
   );
 
   /** 首刷失败进入恢复界面，已有模型刷新失败时保留快照。 */
@@ -110,14 +117,14 @@ export function useModelPageState(): UseModelPageStateResult {
       ]);
       if (token !== load_request_ref.current) return;
       set_providers(catalog.providers);
-      set_snapshot(payload.snapshot);
+      apply_snapshot(payload.snapshot);
       set_load_status("ready");
     } catch (error) {
       if (token !== load_request_ref.current) return;
       push_error_toast(t("app.feedback.refresh_failed"), error);
       set_load_status((status) => (status === "ready" ? status : "error"));
     }
-  }, [catalog_instance, t]);
+  }, [apply_snapshot, catalog_instance, t]);
 
   useEffect(() => {
     void refresh_snapshot();
@@ -138,14 +145,28 @@ export function useModelPageState(): UseModelPageStateResult {
     async (config_id: string, patch: ModelPatch): Promise<boolean> => {
       if (readonly || action_running.current) return false;
       try {
-        await write_snapshot("/api/models/update", { model_id: config_id, patch });
+        const { previous } = await write_snapshot("/api/models/update", {
+          model_id: config_id,
+          patch,
+        });
+        if (patch.protocol !== undefined && patch.api_url === undefined) {
+          // 地址失焦保存可能先于协议切换排队，按切换前实际保存的配置判断。
+          const old = previous.models.find((model) => model.id === config_id);
+          if (old && old.protocol !== patch.protocol && get_model_access(old) === "api_key") {
+            const provider = providers.find((rule) => rule.provider_id === old.provider);
+            if (
+              !is_default_provider_api_url(old.api_url, old.protocol, provider?.urls[old.protocol])
+            )
+              push_toast("warning", t("model_page.feedback.protocol_changed_check_api_url"));
+          }
+        }
         return true;
       } catch (error) {
         push_error_toast(t("app.feedback.save_failed"), error);
         return false;
       }
     },
-    [readonly, t, write_snapshot],
+    [providers, readonly, t, write_snapshot],
   );
 
   /** 按所选供应商创建模型配置，成功后关闭选择入口。 */
@@ -181,7 +202,7 @@ export function useModelPageState(): UseModelPageStateResult {
       action_running.current = true;
       set_is_action_running(true);
       try {
-        const payload = await write_snapshot<ModelCopyResponse>("/api/models/copy", {
+        const { result: payload } = await write_snapshot<ModelCopyResponse>("/api/models/copy", {
           model_id: config_id,
         });
         const next_snapshot = payload.snapshot;
@@ -338,7 +359,7 @@ export function useModelPageState(): UseModelPageStateResult {
         const payload = await api_fetch<ChatGPTLogoutResponse>("/api/models/auth/logout", {});
         apply_model_auth_snapshot(payload.snapshot);
         ++load_request_ref.current;
-        set_snapshot(payload.models);
+        apply_snapshot(payload.models);
         set_dialog_state((current) => {
           const model = payload.models.models.find((entry) => entry.id === current?.config_id);
           return model && get_model_access(model) === "chatgpt" ? null : current;
@@ -368,7 +389,7 @@ export function useModelPageState(): UseModelPageStateResult {
       action_running.current = false;
       set_is_action_running(false);
     }
-  }, [auth_disabled, confirm_state, readonly, t, write_snapshot]);
+  }, [apply_snapshot, auth_disabled, confirm_state, readonly, t, write_snapshot]);
 
   function close_confirm(): void {
     set_confirm_state(null);

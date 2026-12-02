@@ -47,7 +47,7 @@ import type {
   ModelPageSnapshotResponse,
   ModelTestResponse,
 } from "../../shared/model-page";
-import { resolve_model_endpoint } from "../../domain/model-endpoint";
+import { is_default_provider_api_url, resolve_model_endpoint } from "../../domain/model-endpoint";
 
 type ModelSettings = MutableJsonRecord & { model_selection: ModelSelection };
 type ModelEntry = { model: ModelConfig; capability: ResolvedModelCapability }; // 本次读写内复用同一份目录能力。
@@ -487,10 +487,10 @@ export class ModelService {
               public_details: { field: key },
             });
           result[key] = value;
-          // 切换协议时仅跟随供应商默认地址，用户指定的地址优先。
           if (
+            value !== model.protocol &&
             !Object.hasOwn(patch, "api_url") &&
-            (!model.api_url || model.api_url === rule.urls[model.protocol])
+            is_default_provider_api_url(model.api_url, model.protocol, rule.urls[model.protocol])
           )
             result["api_url"] = rule.urls[value] ?? "";
           break;

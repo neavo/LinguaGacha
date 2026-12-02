@@ -407,6 +407,7 @@ export function ModelBasicSettingsDialog(props: ModelBasicSettingsDialogProps): 
 
       <AppPageDialog
         open={model_id_editor === "input"}
+        initialFocus={id_validation.input.ref}
         size="sm"
         submitting={is_model_id_submitting}
         onClose={() => {
@@ -423,7 +424,6 @@ export function ModelBasicSettingsDialog(props: ModelBasicSettingsDialogProps): 
       >
         <ValidatedInput
           {...id_validation.input}
-          autoFocus
           className="model-page__field model-page__field--full"
           value={model_id_input_value}
           readOnly={props.readonly || is_model_id_submitting}

@@ -1,127 +1,184 @@
-import { NO_KEY_REQUIRED } from "../../domain/model";
-import { providers } from "../../test/model-provider-fixture";
 import { expect, it } from "vitest";
+import type { JsonRecord } from "../../domain/json";
+import { get_provider_display_name, NO_KEY_REQUIRED } from "../../domain/model";
+import { providers } from "../../test/model-provider-fixture";
 import { migrate_model_settings } from "./model-settings-migration";
 
-it("迁移选中的账户、独立密钥及免密代理，刷新保留已有身份", () => {
-  let seed = 0;
-  const id = () => String(++seed);
-  const result = migrate_model_settings(
-    [
-      { id: "preset-chatgpt", api_format: "OpenAIResponses", name: "Account" },
-      {
-        id: "idle",
-        type: "CUSTOM_OPENAI",
-        api_format: "OpenAI",
-        api_url: "https://api.openai.com/v1",
-        api_key: NO_KEY_REQUIRED,
-      },
-      {
-        id: "vertex",
-        api_format: "Google",
-        api_url: "https://aiplatform.googleapis.com/v1",
-        api_key: "one\r\ntwo\none",
-        name: "Vertex",
-      },
-      {
-        id: "local",
-        type: "CUSTOM_OPENAI",
-        api_format: "OpenAI",
-        api_url: "http://localhost:9000",
-        name: "Vertex_2",
-      },
-      { id: "search", api_format: "OpenAI", api_url: "https://api.deepseek.com/v1", api_key: "k" },
-      { id: "mistral", api_format: "OpenAI", api_url: "https://api.mistral.ai/v1" },
-    ],
-    { agent: "preset-chatgpt", agent_media: "vertex" },
-    id,
-    "EN",
-    providers,
-  );
-  expect(result.models.map((model) => model.provider)).toEqual([
-    "chatgpt",
-    "google-vertex",
-    "google-vertex",
-    "custom",
-    "deepseek",
-    "mistral",
-  ]);
-  expect(result.models[0]).toMatchObject({ provider: "chatgpt", protocol: "siwc" });
-  expect(result.models.slice(1, 3)).toMatchObject([
-    { id: "vertex", api_key: "one" },
-    { name: "Vertex_3", api_key: "two" },
-  ]);
-  expect(result.models.at(-1)).toMatchObject({
-    api_url: "https://api.mistral.ai",
-    protocol: "mistral-conversations",
-  });
-  expect(result.selection).toMatchObject({ agent: "chatgpt", agent_media: "vertex" });
-  expect(migrate_model_settings(result.models, result.selection, id, "EN", providers)).toEqual(
-    result,
-  );
-});
+/** 为拆出的密钥副本分配可复现的 ID。 */
+function migrate(records: JsonRecord[], selection: JsonRecord = {}) {
+  let count = 0;
+  return migrate_model_settings(records, selection, () => `new-${++count}`, "ZH", providers);
+}
 
 it.each([
-  ["/v1/responses", "mistral", "mistral-conversations", "https://api.mistral.ai"],
   [
-    "/proxy/v1/responses",
+    "copy",
+    "OpenAIResponses",
+    "https://ark.cn-beijing.volces.com/api/v3",
+    "volcengine",
+    "openai-responses",
+  ],
+  [
+    "preset-openai",
+    "OpenAI",
+    "https://opencode.ai/ZEN/GO/v1/chat/completions",
+    "opencode-go",
+    "openai-completions",
+  ],
+  ["copy", "Google", "https://opencode.ai/zen/v1", "opencode", "google-generative-ai"],
+  ["preset-deepseek", "OpenAIResponses", "", "openai", "openai-responses"],
+  ["copy", "OpenAI", "https://api.deepseek.com/v1", "deepseek", "openai-completions"],
+  [
+    "copy",
+    "OpenAIResponses",
+    "https://api.mistral.ai/v1/responses",
+    "mistral",
+    "mistral-conversations",
+  ],
+] as const)(
+  "按旧配置 %s %s %s 的请求目的地采用目录地址",
+  (id, api_format, api_url, provider, protocol) => {
+    const { models } = migrate([{ id, api_format, api_url, api_key: "key" }]);
+    expect(models).toMatchObject([
+      { provider, protocol, api_url: providers.resolve(provider).urls[protocol] },
+    ]);
+  },
+);
+
+it.each([
+  ["preset-openai", "OpenAI", "https://proxy.example/v1", "openai", "openai-completions"],
+  [
+    "copy",
+    "Google",
+    "https://us-central1-aiplatform.googleapis.com/v1/projects/p/locations/us-central1",
+    "google-vertex",
+    "google-vertex",
+  ],
+  [
+    "copy",
+    "OpenAIResponses",
+    "https://api.mistral.ai/proxy/v1/responses",
     "custom",
     "openai-responses",
-    "https://api.mistral.ai/proxy/v1/responses",
   ],
-])("按旧 Responses 端点 %s 迁移供应商、协议和地址", (path, provider, protocol, api_url) => {
-  const record = {
-    id: "active",
-    api_format: "OpenAIResponses",
-    api_url: "https://api.mistral.ai" + path,
-  };
-  const result = migrate_model_settings(
-    [record],
-    { translation: record.id },
-    () => "new",
-    "EN",
-    providers,
-  );
-  expect(result.models).toMatchObject([{ id: record.id, provider, protocol, api_url }]);
+  ["copy", "OpenAIResponses", "https://openrouter.ai/api/v1", "custom", "openai-responses"],
+  ["copy", "OpenAI", "https://opencode.ai/zen/go/v1?x=1", "custom", "openai-completions"],
+])("保留旧配置 %s %s 的部署地址 %s", (id, api_format, api_url, provider, protocol) => {
+  const { models } = migrate([{ id, api_format, api_url }]);
+  expect(models).toMatchObject([{ provider, protocol, api_url }]);
 });
 
-it("保留被子用途选中的无密钥旧模板", () => {
-  const previous = {
-    id: "active",
-    type: "CUSTOM_OPENAI",
+it("清理未启用模板，保留用途选择与启用了请求扩展的备用模型", () => {
+  const template = {
     api_format: "OpenAI",
+    type: "CUSTOM_OPENAI",
     api_url: "https://api.openai.com/v1",
+    api_key: NO_KEY_REQUIRED,
   };
-  const result = migrate_model_settings(
-    [previous],
-    { agent_batch_translation: "active" },
-    () => "new",
-    "EN",
-    providers,
+  const request = { extra_headers_custom_enable: true, extra_headers: { Authorization: "test" } };
+  const { models } = migrate(
+    [
+      { ...template, id: "idle" },
+      { ...template, id: "" },
+      { id: "preset-siliconflow", api_url: "https://api.siliconflow.cn/v1" },
+      { ...template, id: "backup", request },
+      { ...template, id: "active" },
+      {
+        id: "preset-google",
+        api_format: "Google",
+        api_url: "https://generativelanguage.googleapis.com",
+      },
+      { id: "preset-deepseek", api_format: "OpenAIResponses", api_url: "" },
+    ],
+    {
+      translation: "preset-google",
+      agent_batch_translation: "active",
+      agent_media: "preset-deepseek",
+    },
   );
-  expect(result.models).toMatchObject([{ id: "active", provider: "custom" }]);
+  expect(models).toMatchObject([
+    { id: "backup", provider: "openai", request },
+    { id: "active", provider: "custom", api_url: template.api_url },
+    {
+      id: "preset-google",
+      provider: "google",
+      api_url: providers.resolve("google").urls["google-generative-ai"],
+    },
+    { id: "preset-deepseek", provider: "deepseek" },
+  ]);
 });
 
-it.each([
-  [NO_KEY_REQUIRED, NO_KEY_REQUIRED],
-  [NO_KEY_REQUIRED + "\r\nfirst\nfirst\nsecond", "first"],
-])("升级 Sakura 预设时保留部署和用途，仅使用首个有效密钥", (old_key, key) => {
-  const settings = {
-    name: "局域网翻译",
-    api_url: "http://sakura.lan:8181",
-    model_id: "sakura-local",
-    threshold: { input_token_limit: 256 },
-  };
-  const previous = { ...settings, id: "preset-sakura", api_format: "SakuraLLM", api_key: old_key };
-  const result = migrate_model_settings(
-    [previous],
-    { translation: previous.id },
-    () => "new",
-    "ZH",
-    providers,
+it("固定预设采用主用途选中的配置，并重映射所有用途", () => {
+  const { models, selection } = migrate(
+    [
+      { id: "preset-chatgpt", model_id: "original" },
+      {
+        id: "primary",
+        auth_type: "oauth",
+        model_id: "selected-model",
+        api_url: "https://old.example",
+        api_key: "discard",
+      },
+      { id: "secondary", auth_type: "oauth", model_id: "other" },
+      {
+        id: "preset-sakura",
+        api_url: "http://sakura.lan:8181",
+        name: "局域网翻译",
+        api_key: NO_KEY_REQUIRED + "\r\nfirst\nsecond",
+      },
+    ],
+    {
+      agent: "primary",
+      agent_media: "secondary",
+      agent_batch_translation: "preset-chatgpt",
+      translation: "preset-sakura",
+    },
+  );
+  expect(models).toMatchObject([
+    {
+      id: "chatgpt",
+      provider: "chatgpt",
+      protocol: "siwc",
+      model_id: "selected-model",
+      api_url: providers.resolve("chatgpt").urls.siwc,
+      api_key: "",
+    },
+    {
+      id: "sakura",
+      provider: "sakura",
+      name: get_provider_display_name(providers.resolve("sakura"), "zh-CN"),
+      protocol: "sakura",
+      api_url: "http://sakura.lan:8181",
+      api_key: "first",
+    },
+  ]);
+  expect(selection).toEqual({
+    translation: "sakura",
+    agent: "chatgpt",
+    agent_media: "chatgpt",
+    agent_batch_translation: "chatgpt",
+  });
+});
+
+it("拆分有效密钥时保留首项，用密钥末尾命名并避开已有名称，再次迁移结果一致", () => {
+  const result = migrate(
+    [
+      {
+        id: "vertex",
+        name: "Vertex",
+        api_format: "Google",
+        api_url: "https://aiplatform.googleapis.com/v1",
+        api_key: NO_KEY_REQUIRED + "\r\n first \nfirst\nkey-2222\nother-2222",
+      },
+      { id: "local", name: "Vertex_2222", api_url: "http://localhost:9000" },
+    ],
+    { agent_media: "vertex" },
   );
   expect(result.models).toMatchObject([
-    { ...settings, id: "sakura", provider: "sakura", protocol: "sakura", api_key: key },
+    { id: "vertex", name: "Vertex", api_key: "first" },
+    { id: "new-1", name: "Vertex_2222_2", api_key: "key-2222" },
+    { id: "new-2", name: "Vertex_2222_3", api_key: "other-2222" },
+    { id: "local", name: "Vertex_2222" },
   ]);
-  expect(result.selection.translation).toBe("sakura");
+  expect(migrate(result.models, result.selection)).toEqual(result);
 });
