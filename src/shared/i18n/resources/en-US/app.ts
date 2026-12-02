@@ -289,10 +289,14 @@ export const en_us_app = {
     api_url: "API URL",
     model_name: "Model name",
     model_id: "Model ID",
+    test_instruction: "Test instructions:",
     request_messages: "Task instructions:",
     thinking_process: "Thinking process:",
     rule_analysis: "Rule analysis:",
     model_response: "Model response:",
+    model_test_succeeded: "Test succeeded",
+    model_test_result:
+      "Task time {TIME} seconds\nInput tokens {PT}, reasoning tokens {RT}, output tokens {CT}",
     task_result:
       "Task time {TIME} seconds, {STATUS}\nInput tokens {PT}, reasoning tokens {RT}, output tokens {CT}",
     all_succeeded: "All succeeded",

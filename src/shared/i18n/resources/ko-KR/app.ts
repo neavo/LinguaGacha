@@ -286,10 +286,13 @@ export const ko_kr_app = {
     api_url: "API 주소",
     model_name: "모델 이름",
     model_id: "모델 ID",
+    test_instruction: "테스트 지침:",
     request_messages: "작업 지침:",
     thinking_process: "생각 과정:",
     rule_analysis: "규칙 분석:",
     model_response: "모델 응답 내용:",
+    model_test_succeeded: "테스트 성공",
+    model_test_result: "작업 시간 {TIME}초\n입력 {PT} Tokens, 추론 {RT} Tokens, 출력 {CT} Tokens",
     task_result:
       "작업 시간 {TIME}초, {STATUS}\n입력 {PT} Tokens, 추론 {RT} Tokens, 출력 {CT} Tokens",
     all_succeeded: "모두 성공",

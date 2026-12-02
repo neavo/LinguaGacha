@@ -292,10 +292,14 @@ export const pt_br_app = {
     api_url: "URL da API",
     model_name: "Nome do modelo",
     model_id: "ID do modelo",
+    test_instruction: "Instruções do teste:",
     request_messages: "Instruções da tarefa:",
     thinking_process: "Processo de raciocínio:",
     rule_analysis: "Análise de regras:",
     model_response: "Resposta do modelo:",
+    model_test_succeeded: "Teste concluído com sucesso",
+    model_test_result:
+      "Tempo da tarefa {TIME} segundos\nEntrada {PT} Tokens, raciocínio {RT} Tokens, saída {CT} Tokens",
     task_result:
       "Tempo da tarefa {TIME} segundos, {STATUS}\nEntrada {PT} Tokens, raciocínio {RT} Tokens, saída {CT} Tokens",
     all_succeeded: "Tudo concluído com sucesso",

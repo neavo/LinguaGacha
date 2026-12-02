@@ -282,10 +282,14 @@ export const zh_cn_app = {
     api_url: "接口地址",
     model_name: "模型名称",
     model_id: "模型标识",
+    test_instruction: "测试指令：",
     request_messages: "任务指令：",
     thinking_process: "思考过程：",
     rule_analysis: "规则分析：",
-    model_response: "模型回复内容：",
+    model_response: "回复内容：",
+    model_test_succeeded: "测试成功",
+    model_test_result:
+      "任务耗时 {TIME} 秒\n输入消耗 {PT} Tokens，思考消耗 {RT} Tokens，输出消耗 {CT} Tokens",
     task_result:
       "任务耗时 {TIME} 秒，{STATUS}\n输入消耗 {PT} Tokens，思考消耗 {RT} Tokens，输出消耗 {CT} Tokens",
     all_succeeded: "全部成功",

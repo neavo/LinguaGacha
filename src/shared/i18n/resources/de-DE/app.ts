@@ -303,10 +303,14 @@ export const de_de_app = {
     api_url: "API-URL",
     model_name: "Modellname",
     model_id: "Modell-ID",
+    test_instruction: "Testanweisungen:",
     request_messages: "Aufgabenanweisungen:",
     thinking_process: "Denkprozess:",
     rule_analysis: "Regelanalyse:",
     model_response: "Modellantwort:",
+    model_test_succeeded: "Test erfolgreich",
+    model_test_result:
+      "Dauer {TIME} Sekunden\nEingabe {PT} Tokens, Denkprozess {RT} Tokens, Ausgabe {CT} Tokens",
     task_result:
       "Dauer {TIME} Sekunden, {STATUS}\nEingabe {PT} Tokens, Denkprozess {RT} Tokens, Ausgabe {CT} Tokens",
     all_succeeded: "Alles erfolgreich",

@@ -294,10 +294,13 @@ export const ja_jp_app = {
     api_url: "API アドレス",
     model_name: "モデル名",
     model_id: "モデルID",
+    test_instruction: "テスト指示：",
     request_messages: "タスクの指示：",
     thinking_process: "思考過程：",
     rule_analysis: "ルール分析：",
     model_response: "モデルの返信：",
+    model_test_succeeded: "テスト成功",
+    model_test_result: "所要時間 {TIME} 秒\n入力 {PT} Tokens、思考 {RT} Tokens、出力 {CT} Tokens",
     task_result:
       "所要時間 {TIME} 秒、{STATUS}\n入力 {PT} Tokens、思考 {RT} Tokens、出力 {CT} Tokens",
     all_succeeded: "すべて成功",

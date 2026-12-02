@@ -436,7 +436,10 @@ export class ModelService {
     signal.throwIfAborted();
     const app_language = config["app_language"];
     const messages = this.build_model_test_messages(model.protocol);
-    this.log_manager?.info(this.format_model_test_messages_for_log(messages), { source: "model" });
+    this.log_manager?.info(
+      `${this.t(app_language, "app.log.test_instruction")}\n${JSON.stringify(messages)}`,
+      { source: "model" },
+    );
     const started_at = Date.now();
     const result = await this.llm_client.request(
       {
@@ -458,7 +461,7 @@ export class ModelService {
     }
     return {
       success: failure === null,
-      result_msg: failure?.reason ?? this.t(app_language, "app.log.all_succeeded"),
+      result_msg: failure?.reason ?? this.t(app_language, "app.log.model_test_succeeded"),
       input_tokens: result.input_tokens,
       reasoning_tokens: result.reasoning_tokens,
       output_tokens: result.output_tokens,
@@ -522,9 +525,7 @@ export class ModelService {
     return null;
   }
 
-  /**
-   * 成功响应先输出思考与正文，统计结束该日志组。
-   */
+  /** 成功响应按思考、正文和统计分组输出，各组之间保留空行。 */
   private log_model_test_success(
     app_language: unknown,
     result: LLMRequestResult,
@@ -533,16 +534,15 @@ export class ModelService {
     if (result.response_think !== "") {
       this.log_manager?.info(
         `${this.t(app_language, "app.log.thinking_process")}\n${result.response_think}`,
-        { source: "model", console_group_end: false },
+        { source: "model" },
       );
     }
     this.log_manager?.info(
       `${this.t(app_language, "app.log.model_response")}\n${result.response_result}`,
-      { source: "model", console_group_end: false },
+      { source: "model" },
     );
     this.log_manager?.info(
-      this.t(app_language, "app.log.task_result", {
-        STATUS: this.t(app_language, "app.log.all_succeeded"),
+      this.t(app_language, "app.log.model_test_result", {
         CT: result.output_tokens.toString(),
         PT: result.input_tokens.toString(),
         RT: result.reasoning_tokens.toString(),
@@ -561,26 +561,6 @@ export class ModelService {
       source: "model",
       error,
     });
-  }
-
-  /**
-   * 沿用既有 Python repr 日志形状，方便用户复核实际 messages。
-   */
-  private format_model_test_messages_for_log(messages: LLMTextMessage[]): string {
-    const rows = messages.map(
-      (message) =>
-        `{'role': '${this.escape_python_repr(message.role)}', 'content': '${this.escape_python_repr(
-          message.content,
-        )}'}`,
-    );
-    return `[${rows.join(", ")}]`;
-  }
-
-  /**
-   * 只转义反斜杠和单引号，配合上方 repr 形状。
-   */
-  private escape_python_repr(value: string): string {
-    return value.replaceAll("\\", "\\\\").replaceAll("'", "\\'");
   }
 
   /**
