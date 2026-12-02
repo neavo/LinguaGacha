@@ -356,14 +356,13 @@ LinguaGacha 是一台面向长时间文本翻译与校对的本地桌面工作�
 | **直角** | `0px` | 侧栏导航行、表格及导航的 `3px` 竖向选择轨 |
 
 - **边界绘制**：所有分割线与轮廓默认 `1px`。卡片通过 `::after` 伪元素内嵌描边，防止内容裁切及 `hover` 变色引起布局抖动。
-- **选择轨**：`3px` 暖橙竖轨（`--ui-selection-rail-width`）专用于当前导航项、选中表格行、文件树选中行与校对当前上下文。
 - **单侧气泡**：对话流中仅用户输入使用 `6px / 6px / 4px / 6px` 紧凑气泡（右对齐、最大宽 `75%`）；助手回答保持无外框的开放文本流。
 
 ### Named Rules
 
 **The Small Radius Rule.** 工作面基础控件统一使用 `4px` 语义圆角，且源码须消费 `--ui-radius-*` token 而非硬编码 `4px / 8px / 999px` 字面量。
 
-**The Selection Rail Rule.** `3px` 暖橙竖轨只表达明确的选中/当前交互状态，禁止用作静态卡片或提示块的装饰彩条。
+**The Selection Rail Rule.** 选择轨只标记当前项。默认使用暖橙，模型菜单沿用对应的用途色，让用户在子菜单中仍能辨认正在切换的用途。静态引用与提示框的左边线最多 `1px`。
 
 **The One-Sided Bubble Rule.** 仅用户消息使用紧凑气泡；助手回答、思考与工具过程按结构化内容展开，禁止做成左右对称的社交聊天气泡。
 
@@ -388,6 +387,7 @@ LinguaGacha 是一台面向长时间文本翻译与校对的本地桌面工作�
 
 ### Chips, Badges & Status Marks
 
+- **模型身份图标**在管理页与任务入口共用圆框。用半透明描边保留细线观感，避免分数像素边框在 Windows 缩放时粗细不一。
 - **信息胶囊** (`.app-badge`)：高 `20px`、胶囊圆角、`12px` / `500` 字重、`8px` 水平内边距、`0.5px` 细描边与 `tabular-nums`。
 - **五种语义色调**：`neutral`（默认）、`brand`、`success`、`warning`、`failure`。彩色胶囊使用对应语义色 `14%` 混入 `popover` 作浅底、`35%` 混入 `border` 作描边，文字混入 `foreground`（`brand` 占 85%，其余占 50%）保证明暗主题下的小字对比度。
 - **状态灯与倒计时环**：通用状态灯 (`.status-mark`) 为 `8px` 圆形，与 `CountdownRing`（`24px` / `12px`）及后台待回复标签共享 `1s ease-out` `6px` 扩散脉冲（70% 周期淡出）；启用 `prefers-reduced-motion: reduce` 时，状态灯保留 `3px` 静态光环，倒计时环隐藏扩散脉冲并保留进度与颜色切换（剩余 ≤ 25% 切 `warning`）。
@@ -440,7 +440,7 @@ LinguaGacha 是一台面向长时间文本翻译与校对的本地桌面工作�
 - **Do** 保持 [`src/frontend/index.css`](src/frontend/index.css) 作为全局 `--ui-*` 与主题 token 的唯一定义入口，页面与组件私有样式只消费不重定义。
 - **Do** 通过 [`AppButton`](src/frontend/widgets/app-button.tsx) 消费产品按钮，并复用 `Card`、`AppTable`、`AppEditor`、`AppPageDialog`、`CommandBar` 等既有生产原语。
 - **Do** 在 `src/frontend/app/`、`src/frontend/features/`、`src/frontend/pages/` 与 `src/frontend/widgets/` 中坚持 `px-first`（禁用 `rem`），字号统一消费 `--ui-font-size-*`，圆角统一消费 `--ui-radius-*`。
-- **Do** 用暖橙低频标记主操作、选中轨、焦点与关键线索；用色面与 `1px` 细边组织常驻层级，用 `--ui-shadow-overlay` 区分浮层。
+- **Do** 用暖橙低频标记主操作、默认选中轨、焦点与关键线索；用色面与 `1px` 细边组织常驻层级，用 `--ui-shadow-overlay` 区分浮层。
 - **Do** 只在连续阅读与对话流组件内部收窄阅读栏（`1120px` 输入基准与 `1072px` 时间线），让表格、编辑器与页面壳层充分占满工作区。
 - **Do** 为对话、Markdown、日志详情、校对上下文与工具载荷显式恢复文本选择，并将滚动锁定在对应容器内部。
 - **Do** 让长链路状态同时具备文字、结构与颜色证据，并为所有动效提供 `prefers-reduced-motion: reduce` 降级表现。
@@ -452,6 +452,5 @@ LinguaGacha 是一台面向长时间文本翻译与校对的本地桌面工作�
 - **Don't** 把「萌、极客、内敛」做成大面积插画、强主题拼色、高饱和粉紫或铺满界面的霓虹/常驻玻璃拟态（模糊仅限全页拖放与阻断进度遮罩，霓虹高光仅限主输入器悬停 `1px` 描边）。
 - **Don't** 把 Agent 助手回答、思考与工具过程包成左右对称的社交聊天气泡或引入头像列。
 - **Don't** 仅用脉冲点、颜色或瞬时 Toast 隐藏长链路过程；执行明细与失败记录必须留在可回溯的界面结构中。
-- **Don't** 把 `3px` 暖橙选择轨借用作静态卡片、提示框或警告块的左侧装饰彩条（静态引用与 Alert 左边仅限 `1px`）。
 - **Don't** 在页面或组件中硬编码固定像素字号、`rem` 尺寸字面量、`4px`、`8px` 或 `999px` 圆角字面量，以及高层级 `z-index` 数字。
 - **Don't** 在 `DESIGN.md` 中复制业务规则清单或一次性页面文案；本文档只记录可复用的视觉系统与空间契约。

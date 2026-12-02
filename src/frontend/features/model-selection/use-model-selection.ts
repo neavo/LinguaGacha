@@ -23,6 +23,7 @@ export type ModelSelectionController = {
 const EMPTY_SNAPSHOT: ModelSelectionSnapshot = {
   model_selection: normalize_model_selection({}),
   models: [],
+  providers: [],
 };
 
 /** 页面生命周期内唯一拥有模型控制 query 与 command，不进入全局运行态。 */

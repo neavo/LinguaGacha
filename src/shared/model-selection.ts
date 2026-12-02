@@ -2,8 +2,10 @@ import type {
   ModelSelection,
   ModelSelectionTarget,
   AgentFunctionUsage,
+  ModelProviderId,
   ModelThinkingLevel,
   ModelGroup,
+  ProviderCatalogEntry,
 } from "../domain/model";
 import type { ModelAgentLimits } from "../domain/model-agent";
 
@@ -23,6 +25,7 @@ export type ModelSelectionChange =
 /** 任务入口可见的非敏感模型摘要。 */
 export type ModelSelectionOption = {
   id: string;
+  provider: ModelProviderId; // 供应商目录解析后的生效视觉身份
   group: ModelGroup;
   name: string;
   agent_limits: ModelAgentLimits; // Agent 空会话展示与运行时共用的实际容量
@@ -30,8 +33,12 @@ export type ModelSelectionOption = {
   available_thinking_levels: ModelThinkingLevel[]; // 后端能力解析确认可直接下传的等级
 };
 
+/** 任务选择菜单只携带实际使用的供应商视觉身份，避免按模型重复传输图标。 */
+export type ModelSelectionProvider = Pick<ProviderCatalogEntry, "provider_id" | "icon">;
+
 /** renderer 查询与选择命令共用的公开快照。 */
 export type ModelSelectionSnapshot = {
   model_selection: ModelSelection;
   models: ModelSelectionOption[];
+  providers: ModelSelectionProvider[];
 };

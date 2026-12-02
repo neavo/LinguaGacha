@@ -39,7 +39,7 @@ import { read_config_model_records } from "./model-config-resolver";
 import { resolve_app_locale } from "../../domain/app-language";
 import * as AppErrors from "../../shared/error";
 import type { GlobalOperationGate } from "../runtime-operation-gate";
-import type { ModelSelectionSnapshot } from "../../shared/model-selection";
+import type { ModelSelectionProvider, ModelSelectionSnapshot } from "../../shared/model-selection";
 import type { ModelListResult } from "../../shared/model-catalog";
 import type { ModelPageSnapshotResponse, ModelTestResponse } from "../../shared/model-page";
 import { is_default_provider_api_url, resolve_model_endpoint } from "../../domain/model-endpoint";
@@ -577,16 +577,27 @@ export class ModelService {
     config: { model_selection: ModelSelection },
     models: readonly ModelEntry[],
   ): ModelSelectionSnapshot {
-    return {
-      model_selection: { ...config.model_selection },
-      models: models.map(({ model, capability }) => ({
+    const providers = new Map<string, ModelSelectionProvider>();
+    const options = models.map(({ model, capability }) => {
+      const provider = this.providers.resolve(model.provider);
+      providers.set(provider.provider_id, {
+        provider_id: provider.provider_id,
+        icon: provider.icon,
+      });
+      return {
         id: model.id,
-        group: get_provider_group(this.providers.resolve(model.provider)),
+        provider: provider.provider_id,
+        group: get_provider_group(provider),
         name: model.name,
         agent_limits: capability.agent_limits,
         thinking_level: model.thinking.level,
         available_thinking_levels: [...capability.available_thinking_levels],
-      })),
+      };
+    });
+    return {
+      model_selection: { ...config.model_selection },
+      models: options,
+      providers: [...providers.values()],
     };
   }
 }

@@ -34,6 +34,7 @@ describe("AgentFunctionModelsDialog", () => {
         models: [
           {
             id: "a",
+            provider: "openai",
             name: "模型 A",
             group: "preset",
             agent_limits: { context_window: 128_000, max_output_tokens: 32_000 },
@@ -41,6 +42,7 @@ describe("AgentFunctionModelsDialog", () => {
             available_thinking_levels: ["OFF", "HIGH"],
           },
         ],
+        providers: [{ provider_id: "openai", icon: null }],
       },
       loading: false,
       updating: false,

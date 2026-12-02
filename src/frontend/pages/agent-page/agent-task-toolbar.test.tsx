@@ -74,6 +74,7 @@ describe("AgentTaskToolbar", () => {
             model_selection={{
               snapshot: {
                 models: [],
+                providers: [],
                 model_selection: {
                   agent: "",
                   agent_batch_translation: null,

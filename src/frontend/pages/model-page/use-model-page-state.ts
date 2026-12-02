@@ -301,10 +301,35 @@ export function useModelPageState(): UseModelPageStateResult {
       try {
         await enqueue_write(async () => {
           // 前一笔选择可能仍在保存，只能在轮到本次写入时判断是否重复。
-          if (latest_snapshot.current.model_selection[change.target] === change.model_id) return;
+          const current = latest_snapshot.current;
+          const level = "thinking_level" in change ? change.thinking_level : undefined;
+
+          if (
+            current.model_selection[change.target] === change.model_id &&
+            (level === undefined ||
+              current.models.find((model) => model.id === change.model_id)?.thinking.level ===
+                level)
+          )
+            return;
           const result = await api_fetch<ModelSelectionSnapshot>("/api/models/select", change);
           ++load_request_ref.current;
-          apply_snapshot({ ...latest_snapshot.current, model_selection: result.model_selection });
+          const selected = result.models.find((model) => model.id === change.model_id);
+          const latest = latest_snapshot.current; // 保存期间的目录刷新可能已更新其他模型。
+          apply_snapshot({
+            model_selection: result.model_selection,
+            models:
+              selected === undefined
+                ? latest.models
+                : latest.models.map((model) =>
+                    model.id === selected.id
+                      ? {
+                          ...model,
+                          thinking: { level: selected.thinking_level },
+                          available_thinking_levels: selected.available_thinking_levels,
+                        }
+                      : model,
+                  ),
+          });
         });
       } catch (error) {
         push_error_toast(t("app.feedback.save_failed"), error);

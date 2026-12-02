@@ -2,7 +2,7 @@ import { pointerIntersection } from "@dnd-kit/collision";
 import { useSortable } from "@dnd-kit/react/sortable";
 import { SORTABLE_OPTIONS } from "@frontend/widgets/interactions/sortable";
 import { ChevronDown, GripVertical } from "lucide-react";
-import { ModelProviderIcon } from "./model-provider-icon";
+import { ModelProviderIcon } from "@frontend/features/model-selection/model-provider-icon";
 import type { JSX, ReactNode } from "react";
 
 import type { ModelEntrySnapshot } from "@frontend/pages/model-page/types";

@@ -238,6 +238,7 @@ function snapshot(
     models: [
       {
         id: "preset",
+        provider: "openai",
         group: "preset",
         name: "Preset",
         agent_limits: { context_window: 288_000, max_output_tokens: 32_000 },
@@ -246,12 +247,17 @@ function snapshot(
       },
       {
         id: "openai",
+        provider: "custom",
         group: "custom",
         name: "OpenAI",
         agent_limits: { context_window: 400_000, max_output_tokens: 50_000 },
         thinking_level: "OFF",
         available_thinking_levels: ["OFF", "HIGH"],
       },
+    ],
+    providers: [
+      { provider_id: "openai", icon: null },
+      { provider_id: "custom", icon: null },
     ],
   };
 }

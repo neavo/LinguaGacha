@@ -371,8 +371,8 @@ describe("useModelPageState", () => {
     const target = "agent_batch_translation";
     const follow = create_snapshot().snapshot.model_selection;
     api_fetch_mock
-      .mockResolvedValueOnce({ model_selection: { ...follow, [target]: "custom" } })
-      .mockResolvedValueOnce({ model_selection: follow });
+      .mockResolvedValueOnce({ model_selection: { ...follow, [target]: "custom" }, models: [] })
+      .mockResolvedValueOnce({ model_selection: follow, models: [] });
     // 用户可在第一次保存返回前恢复跟随，第二次去重必须读取队列中的最新快照。
     await act(async () => {
       await Promise.all([
@@ -395,5 +395,38 @@ describe("useModelPageState", () => {
     );
     expect(latest_state!.snapshot.model_selection[target]).toBeNull();
     expect(push_toast).toHaveBeenCalledWith("app.feedback.save_failed", expect.any(Error));
+  });
+
+  it("同一模型切换等级后保留保存期间刷新的模型配置", async () => {
+    const page = create_snapshot();
+    api_fetch_mock.mockResolvedValue(page);
+    await render_hook();
+    api_fetch_mock.mockClear();
+    const save = Promise.withResolvers<unknown>();
+    api_fetch_mock.mockReturnValueOnce(save.promise);
+    const change = { target: "agent", model_id: "preset", thinking_level: "HIGH" } as const;
+    let pending!: Promise<void>;
+    await act(async () => {
+      pending = latest_state!.request_select_model_usage(change);
+    });
+    expect(api_fetch_mock).toHaveBeenCalledExactlyOnceWith("/api/models/select", change);
+    api_fetch_mock.mockResolvedValueOnce(create_snapshot("刷新后的名称"));
+    await act(async () => latest_state!.refresh_snapshot());
+    save.resolve({
+      model_selection: page.snapshot.model_selection,
+      models: [{ id: "preset", thinking_level: "HIGH", available_thinking_levels: ["HIGH"] }],
+    });
+    await act(async () => pending);
+    expect(latest_state!.snapshot.models.find((model) => model.id === "custom")?.name).toBe(
+      "刷新后的名称",
+    );
+    expect(latest_state!.snapshot.models.find((model) => model.id === "preset")).toMatchObject({
+      thinking: { level: "HIGH" },
+      available_thinking_levels: ["HIGH"],
+    });
+
+    api_fetch_mock.mockClear();
+    await act(async () => latest_state!.request_select_model_usage(change));
+    expect(api_fetch_mock).not.toHaveBeenCalled();
   });
 });

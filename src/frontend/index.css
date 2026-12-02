@@ -117,6 +117,9 @@
   --chart-3: #f2b84b;
   --chart-4: #d85f42;
   --chart-5: #7a8491;
+  --ui-model-usage-agent: color-mix(in srgb, var(--primary) 84%, white 16%);
+  --ui-model-usage-translation: #157a8c;
+  --ui-model-usage-media: #6d4ea8;
   --ui-radius-card: 4px;
   --ui-radius-button: 4px;
   --ui-radius-pill: 999px;
@@ -278,6 +281,8 @@ svg {
   --chart-3: #ee6f4d;
   --chart-4: #d98b36;
   --chart-5: #8ea0b5;
+  --ui-model-usage-translation: #52b8cc;
+  --ui-model-usage-media: #a98ee6;
   --sidebar-foreground: #eef1f5;
   --sidebar-primary: #f49a51;
   --sidebar-primary-foreground: #2b1b0f;
