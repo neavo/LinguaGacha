@@ -3,12 +3,14 @@ import os from "node:os";
 import path from "node:path";
 import { readSheet } from "read-excel-file/node";
 import writeExcelFile from "write-excel-file/node";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import {
   export_quality_rule_entries_to_files,
   load_quality_rule_entries_from_file,
 } from "./quality-rule-file-io";
+
+vi.mock("write-excel-file/node", { spy: true });
 
 describe("quality-rule-file-io", () => {
   it("修复非标 JSON 并保留外部字段给领域边界统一校验", async () => {
@@ -67,6 +69,20 @@ describe("quality-rule-file-io", () => {
       },
       { src: "MP", dst: "魔力", info: "", regex: false, case_sensitive: false },
     ]);
+  });
+
+  it("生成 Excel 失败时保留已有 JSON", async () => {
+    using root = create_temp_root();
+    const base_path = path.join(root.path, "rules");
+    fs.writeFileSync(`${base_path}.json`, "[]");
+    vi.mocked(writeExcelFile).mockImplementationOnce(() => {
+      throw new Error("Excel 编码失败");
+    });
+
+    await expect(export_quality_rule_entries_to_files(base_path, [{ src: "HP" }])).rejects.toThrow(
+      "Excel 编码失败",
+    );
+    expect(fs.readFileSync(`${base_path}.json`, "utf8")).toBe("[]");
   });
 
   it("同步导出两种格式并保持公式样文本原值", async () => {

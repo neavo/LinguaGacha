@@ -188,8 +188,7 @@ async function wait_for_entry(is_ready: () => boolean): Promise<void> {
   });
 }
 
-// 探针与产品入口共用 SDK chunk，观察合并构建的独立执行能力。
-it("仓库外 ASAR 独立启动 CLI，并通过合并后的 SDK 读取成功响应", async () => {
+it("主进程 ESM 分包均可编译，仓库外 ASAR 可启动 CLI、读取 SDK 响应并读写 Excel 规则", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "lg-release-dependencies-"));
   try {
     const loaded = await loadConfigFromFile(
@@ -239,13 +238,16 @@ it("仓库外 ASAR 独立启动 CLI，并通过合并后的 SDK 读取成功响�
     assert.match(cli.stdout, /--help/);
     const provider = "builtin/providers/custom.json";
     await cp(path.resolve(provider), path.join(root, provider));
-    // 探针中的断言失败会使子进程以非零状态退出。
-    await run(electron_path, [path.join(packaged_bundle, "release-probe.js")], {
-      cwd: root,
-      env: { ...env, ELECTRON_RUN_AS_NODE: "1" },
-      windowsHide: true,
-      timeout: 20_000,
-    });
+    await run(
+      electron_path,
+      ["--experimental-vm-modules", path.join(packaged_bundle, "release-probe.js")],
+      {
+        cwd: root,
+        env: { ...env, ELECTRON_RUN_AS_NODE: "1" },
+        windowsHide: true,
+        timeout: 20_000,
+      },
+    );
   } finally {
     await rm(root, { recursive: true, force: true });
   }
