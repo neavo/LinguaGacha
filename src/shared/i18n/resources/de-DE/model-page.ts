@@ -23,7 +23,6 @@ export const de_de_model_page = {
     },
     custom: { description: "Allgemeine Modellanbieter, die du selbst verwaltest" },
   },
-  copy_name: "{NAME}_Kopie",
   action: {
     open_download_page: "Downloadseite öffnen",
     view_usage: "Nutzung anzeigen",
@@ -54,7 +53,6 @@ export const de_de_model_page = {
   feedback: {
     protocol_changed_check_api_url:
       "Protokoll geändert. Prüfe, ob die API-URL angepasst werden muss …",
-    copy_success: "{NAME} dupliziert",
     delete_last_one: "Unter „Meine Modelle“ muss mindestens ein Modell bleiben",
     agent_limits_adjusted:
       "Ungültige Einstellungen wurden automatisch auf eine gültige Konfiguration angepasst …",

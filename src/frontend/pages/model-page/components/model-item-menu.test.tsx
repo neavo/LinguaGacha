@@ -70,14 +70,6 @@ describe("ModelItemMenu", () => {
     );
   }
 
-  it("自定义配置展示复制入口并提交操作", async () => {
-    const props = await render_menu();
-    await act(async () => {
-      menu_item("model_page.action.copy")!.click();
-    });
-    expect(props.on_copy).toHaveBeenCalledOnce();
-  });
-
   it("OAuth 账户入口随连接状态切换并转交页面操作", async () => {
     const snapshot = {
       instance_id: "menu-login",

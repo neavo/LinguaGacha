@@ -20,7 +20,6 @@ export const ko_kr_model_page = {
     preset: { description: "앱에 내장된 특수 모델 제공업체" },
     custom: { description: "직접 관리하는 범용 모델 제공업체" },
   },
-  copy_name: "{NAME}_사본",
   action: {
     open_download_page: "다운로드 페이지 열기",
     view_usage: "사용량 보기",
@@ -51,7 +50,6 @@ export const ko_kr_model_page = {
   feedback: {
     protocol_changed_check_api_url:
       "프로토콜을 변경했습니다. API URL을 수정해야 하는지 확인해 주세요 …",
-    copy_success: "{NAME} 복제 완료",
     delete_last_one: "내 모델에 모델을 하나 이상 남겨 두세요",
     agent_limits_adjusted: "설정값이 잘못되어 사용 가능한 값으로 자동 조정했습니다 …",
     api_key_invalid: "API 키를 한 줄로 입력하세요.",

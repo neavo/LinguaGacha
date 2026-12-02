@@ -37,16 +37,11 @@ import { is_json_record, type JsonRecord, type MutableJsonRecord } from "../../d
 import { ModelTest } from "./model-test";
 import { read_config_model_records } from "./model-config-resolver";
 import { resolve_app_locale } from "../../domain/app-language";
-import { format_i18n_message } from "../../shared/i18n";
 import * as AppErrors from "../../shared/error";
 import type { GlobalOperationGate } from "../runtime-operation-gate";
 import type { ModelSelectionSnapshot } from "../../shared/model-selection";
 import type { ModelListResult } from "../../shared/model-catalog";
-import type {
-  ModelCopyResponse,
-  ModelPageSnapshotResponse,
-  ModelTestResponse,
-} from "../../shared/model-page";
+import type { ModelPageSnapshotResponse, ModelTestResponse } from "../../shared/model-page";
 import { is_default_provider_api_url, resolve_model_endpoint } from "../../domain/model-endpoint";
 
 type ModelSettings = MutableJsonRecord & { model_selection: ModelSelection };
@@ -224,8 +219,8 @@ export class ModelService {
     return this.persist_config_and_build_snapshot(config, models);
   }
 
-  /** 复制模型配置，一次保存副本身份和名称。 */
-  public copy_model(request: JsonRecord): ModelCopyResponse {
+  /** 复制模型配置，并把副本保存到源模型后一位。 */
+  public copy_model(request: JsonRecord): ModelPageSnapshotResponse {
     const config_id = request["model_id"];
     if (typeof config_id !== "string" || config_id.trim() === "") {
       throw new AppErrors.AppError("request.validation_failed", {
@@ -233,35 +228,24 @@ export class ModelService {
       });
     }
     const { config, models } = this.load_setting_with_models();
-    const { model: source, capability } = this.find_model_or_raise(models, config_id);
+    const { index, model: source, capability } = this.find_model_or_raise(models, config_id);
     if (this.providers.resolve(source.provider).preset) {
       throw new AppErrors.AppError("request.validation_failed", {
         public_details: { field: "provider" },
       });
     }
-    const base_name = format_i18n_message(
-      resolve_app_locale(config["app_language"]),
-      "model_page.copy_name",
-      {
-        NAME: source.name,
-      },
-    );
     const existing_names = new Set(models.map(({ model }) => model.name));
-    let name = base_name;
-    for (let suffix = 2; existing_names.has(name); suffix += 1) {
-      name = `${base_name}_${suffix}`;
-    }
-    // 持久化时整体替换字段，副本保留原供应商与协议。
+    let suffix = 2;
+    let name = `${source.name}_${suffix}`;
+    while (existing_names.has(name)) name = `${source.name}_${++suffix}`;
+    // 深拷贝嵌套设置，避免源模型与副本共享可变引用。
     const copy = {
       ...structuredClone(source),
       id: crypto.randomUUID(),
       name,
     };
-    models.push({ model: copy, capability });
-    return {
-      ...this.persist_config_and_build_snapshot(config, models),
-      copied_model_id: copy.id, // 让消费方按身份定位结果，展示顺序只负责排列。
-    };
+    models.splice(index + 1, 0, { model: copy, capability });
+    return this.persist_config_and_build_snapshot(config, models);
   }
 
   /**

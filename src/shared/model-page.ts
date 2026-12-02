@@ -10,10 +10,6 @@ export type ModelPageSnapshot = { models: ModelEntrySnapshot[] };
 
 export type ModelPageSnapshotResponse = { snapshot: ModelPageSnapshot };
 
-export type ModelCopyResponse = ModelPageSnapshotResponse & {
-  copied_model_id: string;
-};
-
 export type ModelTestResponse = {
   result_msg: string;
   success: boolean;

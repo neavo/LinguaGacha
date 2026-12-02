@@ -375,13 +375,26 @@ describe("ModelService 配置管理", () => {
       service.update_model({ model_id: custom.id, patch: { protocol: "sakura" } }),
     ).toThrow();
   });
+  it("副本使用连续数字名称并紧贴源模型", async () => {
+    const { service } = await create_model_service([
+      create_model({ id: "a", name: "Gemini" }),
+      create_model({ id: "b", name: "Claude" }),
+    ]);
+
+    service.copy_model({ model_id: "a" });
+    const second = service.copy_model({ model_id: "a" }).snapshot;
+    const custom_names = second.models
+      .filter((model) => model.group === "custom")
+      .map((model) => model.name);
+    expect(custom_names).toEqual(["Gemini", "Gemini_3", "Gemini_2", "Claude"]);
+  });
   it("显示名称独立于远端模型标识，副本可供不同任务选择", async () => {
     const { service, app_setting_service } = await create_model_service([]);
-    app_setting_service.save_setting({ ...app_setting_service.read_setting(), app_language: "EN" });
     const added = service.add_model({ provider: "custom" }).snapshot.models.at(-1)!;
     service.update_model({ model_id: added.id, patch: { name: "日译中" } });
     service.update_model({ model_id: added.id, patch: { model_id: "shared-model" } });
-    const { copied_model_id } = service.copy_model({ model_id: added.id });
+    const copied = service.copy_model({ model_id: added.id }).snapshot.models;
+    const copied_model_id = copied[copied.findIndex((model) => model.id === added.id) + 1]!.id;
     service.update_model({ model_id: copied_model_id, patch: { name: "术语提取" } });
     service.select_model({ target: "translation", model_id: added.id });
     service.select_model({ target: "agent", model_id: copied_model_id });
@@ -785,8 +798,8 @@ describe("ModelService 配置管理", () => {
     ]);
     const lease = runtime_gate.begin_runtime("model_test");
     service.update_model({ model_id: "a", patch: { name: "新名称" } });
-    const copy = service.copy_model({ model_id: "a" });
-    const copied_id = String(copy.copied_model_id);
+    const copied = service.copy_model({ model_id: "a" }).snapshot.models;
+    const copied_id = copied[copied.findIndex((model) => model.id === "a") + 1]!.id;
     expect(copied_id).not.toBe("a");
     service.delete_model({ model_id: copied_id });
     service.reorder_model({ ordered_model_ids: ["b", "a"] });

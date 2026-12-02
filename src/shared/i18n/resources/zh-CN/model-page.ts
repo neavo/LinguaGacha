@@ -18,7 +18,6 @@ export const zh_cn_model_page = {
     preset: { description: "应用内置的特殊模型供应商" },
     custom: { description: "由你自行管理的通用模型供应商" },
   },
-  copy_name: "{NAME}_副本",
   action: {
     open_download_page: "打开下载页",
     view_usage: "查看额度",
@@ -48,7 +47,6 @@ export const zh_cn_model_page = {
   },
   feedback: {
     protocol_changed_check_api_url: "协议已切换，请确认接口地址是否需要修改 …",
-    copy_success: "已生成副本：{NAME}",
     delete_last_one: "「我的模型」中至少需要保留一个模型",
     agent_limits_adjusted: "设置值非法，已为您自动调整为可用配置 …",
     api_key_invalid: "请输入非空的单行接口密钥。",

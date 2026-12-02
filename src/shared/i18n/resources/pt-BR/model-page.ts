@@ -23,7 +23,6 @@ export const pt_br_model_page = {
     },
     custom: { description: "Provedores de modelos de uso geral que você gerencia" },
   },
-  copy_name: "{NAME}_cópia",
   action: {
     open_download_page: "Abrir página de download",
     view_usage: "Ver uso",
@@ -54,7 +53,6 @@ export const pt_br_model_page = {
   feedback: {
     protocol_changed_check_api_url:
       "Protocolo alterado. Verifique se a URL da API precisa ser atualizada …",
-    copy_success: "{NAME} duplicado",
     delete_last_one: "Mantenha pelo menos um modelo em Meus modelos",
     agent_limits_adjusted: "Configurações inválidas foram ajustadas para valores válidos …",
     api_key_invalid: "Insira uma chave de API em uma única linha.",

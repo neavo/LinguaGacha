@@ -23,7 +23,6 @@ export const en_us_model_page = {
     },
     custom: { description: "General-purpose model providers you manage" },
   },
-  copy_name: "{NAME}_copy",
   action: {
     open_download_page: "Open download page",
     view_usage: "View usage",
@@ -54,7 +53,6 @@ export const en_us_model_page = {
   feedback: {
     protocol_changed_check_api_url:
       "Protocol changed. Check whether the API URL needs to be updated …",
-    copy_success: "Duplicated {NAME}",
     delete_last_one: "Keep at least one model in My models",
     agent_limits_adjusted: "Invalid settings were adjusted to a valid configuration …",
     api_key_invalid: "Enter an API key on a single line.",

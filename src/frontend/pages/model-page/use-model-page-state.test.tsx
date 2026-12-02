@@ -166,18 +166,17 @@ describe("useModelPageState", () => {
     expect(push_toast).toHaveBeenCalledOnce();
   });
 
-  it("同帧重复复制只发一次请求，复制期间锁定操作，成功提示目标分类和服务端避重后的副本名称", async () => {
+  it("同帧重复复制只发一次请求，复制期间锁定操作并采用服务端快照", async () => {
     api_fetch_mock.mockResolvedValue(create_snapshot());
     await render_hook();
     const before = latest_state!.snapshot;
-    const copy = Promise.withResolvers<
-      ReturnType<typeof create_snapshot> & { copied_model_id: string }
-    >();
+    const copy = Promise.withResolvers<ReturnType<typeof create_snapshot>>();
     api_fetch_mock.mockReturnValue(copy.promise);
+    const request_copy_model = latest_state!.request_copy_model;
     let request!: Promise<void>;
     await act(async () => {
-      request = latest_state!.request_copy_model("preset");
-      void latest_state!.request_copy_model("preset");
+      request = request_copy_model("preset");
+      void request_copy_model("preset");
     });
     expect(api_fetch_mock.mock.calls.filter(([path]) => path === "/api/models/copy")).toHaveLength(
       1,
@@ -188,26 +187,14 @@ describe("useModelPageState", () => {
     const call_count = api_fetch_mock.mock.calls.length;
     await act(async () => latest_state!.request_copy_model("preset"));
     expect(api_fetch_mock).toHaveBeenCalledTimes(call_count);
-    const response = { ...create_snapshot(), copied_model_id: "copy" };
-    response.snapshot.models.splice(
-      2,
-      0,
-      create_model_snapshot({
-        id: "copy",
-        provider: "custom",
-        name: "内置模型_副本_2",
-      }),
-    );
+    const response = create_snapshot();
+    response.snapshot.models.splice(2, 0, create_model_snapshot({ id: "copy" }));
     copy.resolve(response);
     await act(async () => request);
-    expect(latest_state!.snapshot).toMatchObject(response.snapshot);
+    expect(api_fetch_mock).toHaveBeenCalledTimes(call_count);
+    expect(latest_state!.snapshot.models[2]?.id).toBe("copy");
     expect(latest_state!.readonly).toBe(false);
-    expect(push_toast).toHaveBeenCalledWith("success", "model_page.feedback.copy_success");
-    expect(
-      translate.mock.calls.find(([key]) => key === "model_page.feedback.copy_success")?.[1],
-    ).toEqual({
-      NAME: "内置模型_副本_2",
-    });
+    expect(push_toast).not.toHaveBeenCalled();
   });
 
   it("复制失败保留当前列表并释放操作状态", async () => {

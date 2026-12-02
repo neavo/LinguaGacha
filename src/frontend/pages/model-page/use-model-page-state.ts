@@ -14,7 +14,6 @@ import { is_default_provider_api_url } from "@domain/model-endpoint";
 
 import type {
   ModelProvidersResponse,
-  ModelCopyResponse,
   ModelEntrySnapshot,
   ModelPageSnapshot,
   ModelPageSnapshotResponse,
@@ -195,26 +194,16 @@ export function useModelPageState(): UseModelPageStateResult {
     [readonly, t, write_snapshot],
   );
 
-  /** 用服务端返回的副本身份读取避重后的名称。 */
+  /** 副本名称与位置由后端快照统一决定。 */
   const request_copy_model = useCallback(
     async (config_id: string): Promise<void> => {
       if (readonly || action_running.current) return;
       action_running.current = true;
       set_is_action_running(true);
       try {
-        const { result: payload } = await write_snapshot<ModelCopyResponse>("/api/models/copy", {
+        await write_snapshot<ModelPageSnapshotResponse>("/api/models/copy", {
           model_id: config_id,
         });
-        const next_snapshot = payload.snapshot;
-        const copied_model = next_snapshot.models.find(
-          (model) => model.id === payload.copied_model_id,
-        )!;
-        push_toast(
-          "success",
-          t("model_page.feedback.copy_success", {
-            NAME: copied_model.name,
-          }),
-        );
       } catch (error) {
         push_error_toast(t("app.feedback.copy_failed"), error);
       } finally {
