@@ -32,11 +32,18 @@ describe("AgentComposerModelControls", () => {
         models: [
           {
             id: "a",
+            provider: "openai",
             name: "模型 A",
             group: "preset",
             agent_limits: { context_window: 128_000, max_output_tokens: 32_000 },
             thinking_level: "OFF",
             available_thinking_levels: ["OFF", "HIGH"],
+          },
+        ],
+        providers: [
+          {
+            provider_id: "openai",
+            icon: { data_url: "data:image/svg+xml;base64,dGVzdA==", monochrome: false },
           },
         ],
       },
@@ -55,6 +62,9 @@ describe("AgentComposerModelControls", () => {
     controller.snapshot.models.push({ ...controller.snapshot.models[0]!, id: "c", name: "媒体 C" });
     controller.snapshot.model_selection.agent_media = "c";
     await render();
+    expect(main_trigger().querySelector("img")?.src).toBe(
+      controller.snapshot.providers[0]!.icon!.data_url,
+    );
     const trigger = functions_trigger();
     await act(async () => trigger.dispatchEvent(new FocusEvent("focusin", { bubbles: true })));
     const tooltip = document.querySelector(".agent-function-models__tooltip")!;

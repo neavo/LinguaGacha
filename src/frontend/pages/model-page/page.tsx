@@ -16,7 +16,7 @@ import {
 import { useEffect, useEffectEvent, useMemo, useState, type JSX } from "react";
 import { AppContentState } from "@frontend/widgets/app-content-state";
 import { Plus } from "lucide-react";
-import { ModelProviderIcon } from "./components/model-provider-icon";
+import { ModelProviderIcon } from "@frontend/features/model-selection/model-provider-icon";
 
 import { useI18n } from "@frontend/app/locale/locale-context";
 import "@frontend/pages/model-page/model-page.css";
@@ -168,9 +168,9 @@ export function ModelPage(): JSX.Element {
       >
         <ModelUsageSlots
           models={model_page_state.snapshot.models}
+          providers={providers}
           selection={model_page_state.snapshot.model_selection}
           disabled={model_page_state.readonly}
-          resolve_icon={(provider) => find_provider(provider)?.icon ?? null}
           on_select={(change) => {
             void model_page_state.request_select_model_usage(change);
           }}

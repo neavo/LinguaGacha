@@ -1,5 +1,5 @@
 import { useState, type JSX } from "react";
-import { ChevronDown } from "lucide-react";
+import { ChevronDown, Network } from "lucide-react";
 import { MODEL_SELECTION_TARGETS, type ModelSelectionTarget } from "@domain/model";
 import type { ModelSelectionInput } from "@shared/model-selection";
 import { useI18n } from "@frontend/app/locale/locale-context";
@@ -7,7 +7,11 @@ import {
   ModelSelectionFollowItem,
   ModelSelectionOptions,
 } from "@frontend/features/model-selection/model-selection-menu";
-import { MODEL_THINKING_LEVEL_LABEL_KEY } from "@frontend/features/model-selection/model-selection-meta";
+import { ModelProviderIcon } from "@frontend/features/model-selection/model-provider-icon";
+import {
+  find_model_provider_icon,
+  MODEL_THINKING_LEVEL_LABEL_KEY,
+} from "@frontend/features/model-selection/model-selection-meta";
 import type { ModelSelectionController } from "@frontend/features/model-selection/use-model-selection";
 import { AppButton } from "@frontend/widgets/app-button";
 import { AppPageDialog } from "@frontend/widgets/app-page-dialog";
@@ -79,6 +83,7 @@ function FunctionModelMenu(props: {
   const { target } = props;
   const id = props.controller.snapshot.model_selection[target];
   const model = props.controller.snapshot.models.find((item) => item.id === id);
+  const icon = find_model_provider_icon(props.controller.snapshot.providers, model?.provider);
   const name =
     id === null
       ? t("app.model.usage.follow")
@@ -93,6 +98,7 @@ function FunctionModelMenu(props: {
             disabled={disabled}
             className="agent-function-models__select border-input bg-popover text-foreground dark:bg-popover"
           >
+            {id === null ? <Network aria-hidden="true" /> : <ModelProviderIcon icon={icon} />}
             <span className="agent-function-models__name">{name}</span>
             {model === undefined ? null : (
               <span>· {t(MODEL_THINKING_LEVEL_LABEL_KEY[model.thinking_level])}</span>
@@ -105,6 +111,7 @@ function FunctionModelMenu(props: {
         {target === "agent" ? null : (
           <>
             <ModelSelectionFollowItem
+              usage={target}
               selected={id === null}
               disabled={disabled}
               on_select={() => {
@@ -115,7 +122,9 @@ function FunctionModelMenu(props: {
           </>
         )}
         <ModelSelectionOptions
+          usage={target}
           models={props.controller.snapshot.models}
+          providers={props.controller.snapshot.providers}
           value={id ?? ""}
           disabled={disabled}
           on_select={props.on_select}

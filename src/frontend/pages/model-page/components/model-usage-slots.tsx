@@ -1,13 +1,12 @@
 import { pointerIntersection } from "@dnd-kit/collision";
 import { useDroppable } from "@dnd-kit/react";
-import { ChevronDown, X } from "lucide-react";
+import { ChevronDown, Network, X } from "lucide-react";
 import { useState, type JSX } from "react";
 
 import {
   MODEL_SELECTION_TARGETS,
   type ModelSelection,
   type ModelSelectionTarget,
-  type ProviderIconSnapshot,
 } from "@domain/model";
 import { useI18n } from "@frontend/app/locale/locale-context";
 import { render_rich_text, type RichTextComponentMap } from "@frontend/app/locale/rich-text";
@@ -15,6 +14,11 @@ import {
   ModelSelectionFollowItem,
   ModelSelectionOptions,
 } from "@frontend/features/model-selection/model-selection-menu";
+import { ModelProviderIcon } from "@frontend/features/model-selection/model-provider-icon";
+import {
+  find_model_provider_icon,
+  type ModelSelectionMenuOption,
+} from "@frontend/features/model-selection/model-selection-meta";
 import type { ModelEntrySnapshot } from "@frontend/pages/model-page/types";
 import { Tooltip, TooltipContent, TooltipTarget, TooltipTrigger } from "@frontend/shadcn/tooltip";
 import {
@@ -23,8 +27,7 @@ import {
   AppDropdownMenuSeparator,
   AppDropdownMenuTrigger,
 } from "@frontend/widgets/app-dropdown-menu";
-import type { ModelSelectionChange } from "@shared/model-selection";
-import { ModelProviderIcon } from "./model-provider-icon";
+import type { ModelSelectionChange, ModelSelectionProvider } from "@shared/model-selection";
 import "@frontend/widgets/inline-action-button.css";
 
 const TOOLTIP_DESCRIPTION_COMPONENTS: RichTextComponentMap = {
@@ -33,27 +36,38 @@ const TOOLTIP_DESCRIPTION_COMPONENTS: RichTextComponentMap = {
 
 type ModelUsageSlotsProps = {
   models: readonly ModelEntrySnapshot[];
+  providers: readonly ModelSelectionProvider[];
   selection: ModelSelection;
   disabled: boolean;
-  resolve_icon: (provider: string) => ProviderIconSnapshot | null;
   on_select: (change: ModelSelectionChange) => void;
 };
 
-/** 顶部独立功能模型槽位，支持点击两级直选与拖入绑定，并可一键恢复跟随主控。 */
+/** 三个用途槽共用一份菜单选项。点击模型沿用当前等级，展开后可单独选级。 */
 export function ModelUsageSlots(props: ModelUsageSlotsProps): JSX.Element {
+  const models: ModelSelectionMenuOption[] = props.models.map((model) => ({
+    id: model.id,
+    provider: model.provider,
+    name: model.name,
+    group: model.group,
+    thinking_level: model.thinking.level,
+    available_thinking_levels: model.available_thinking_levels,
+  }));
   return (
     <div className="model-page__usage-slots">
       {MODEL_SELECTION_TARGETS.map((usage) => (
-        <ModelUsageSlotCard {...props} key={usage} usage={usage} />
+        <ModelUsageSlotCard {...props} key={usage} models={models} usage={usage} />
       ))}
     </div>
   );
 }
 
-/** 单个用途槽位；可跟随用途已指定模型时提供右上角一键恢复按钮。 */
-function ModelUsageSlotCard(
-  props: ModelUsageSlotsProps & { usage: ModelSelectionTarget },
-): JSX.Element {
+type ModelUsageSlotCardProps = Omit<ModelUsageSlotsProps, "models"> & {
+  models: readonly ModelSelectionMenuOption[];
+  usage: ModelSelectionTarget;
+};
+
+/** 用途槽接受拖入绑定，已指定模型的功能用途可一键恢复跟随。 */
+function ModelUsageSlotCard(props: ModelUsageSlotCardProps): JSX.Element {
   const { usage } = props;
   const selected_id = props.selection[usage];
   const { t } = useI18n();
@@ -72,7 +86,7 @@ function ModelUsageSlotCard(
   const value_label = following
     ? follow_label
     : selected_model?.name || selected_model?.id || t("app.model.selection.unavailable");
-  const icon = selected_model ? props.resolve_icon(selected_model.provider) : null;
+  const icon = find_model_provider_icon(props.providers, selected_model?.provider);
   const follow =
     usage === "agent" ? undefined : () => props.on_select({ target: usage, model_id: null });
 
@@ -105,7 +119,11 @@ function ModelUsageSlotCard(
                         className="model-page__usage-value"
                         data-following={following ? "true" : undefined}
                       >
-                        <ModelProviderIcon icon={icon} />
+                        {following ? (
+                          <Network className="size-4 shrink-0" aria-hidden="true" />
+                        ) : (
+                          <ModelProviderIcon icon={icon} />
+                        )}
                         <span className="model-page__usage-name">{value_label}</span>
                         <ChevronDown className="model-page__usage-chevron" aria-hidden="true" />
                       </span>
@@ -128,6 +146,7 @@ function ModelUsageSlotCard(
           {follow === undefined ? null : (
             <>
               <ModelSelectionFollowItem
+                usage={usage}
                 selected={following}
                 disabled={props.disabled}
                 on_select={follow}
@@ -136,10 +155,12 @@ function ModelUsageSlotCard(
             </>
           )}
           <ModelSelectionOptions
+            usage={usage}
             models={props.models}
+            providers={props.providers}
             value={selected_id ?? ""}
             disabled={props.disabled}
-            on_select={({ model_id }) => props.on_select({ target: usage, model_id })}
+            on_select={(change) => props.on_select({ target: usage, ...change })}
           />
         </AppDropdownMenuContent>
       </AppDropdownMenu>

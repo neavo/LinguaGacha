@@ -31,6 +31,7 @@ describe("ModelSelectionMenu", () => {
         models: [
           {
             id: "a",
+            provider: "openai",
             name: "模型 A",
             group: "preset",
             agent_limits: { context_window: 128_000, max_output_tokens: 32_000 },
@@ -39,11 +40,18 @@ describe("ModelSelectionMenu", () => {
           },
           {
             id: "b",
+            provider: "openai",
             name: "模型 B",
             group: "preset",
             agent_limits: { context_window: 128_000, max_output_tokens: 32_000 },
             thinking_level: "DEFAULT",
             available_thinking_levels: ["DEFAULT"],
+          },
+        ],
+        providers: [
+          {
+            provider_id: "openai",
+            icon: { data_url: "data:image/svg+xml;base64,dGVzdA==", monochrome: false },
           },
         ],
       },
@@ -66,7 +74,10 @@ describe("ModelSelectionMenu", () => {
     const model = [
       ...document.querySelectorAll<HTMLElement>('[data-slot="dropdown-menu-sub-trigger"]'),
     ].find((item) => item.textContent === "模型 B")!;
-    const name = model.querySelector<HTMLElement>("span")!;
+    const name = [...model.querySelectorAll<HTMLElement>("span")].find(
+      (element) => element.textContent === "模型 B",
+    )!;
+    expect(model.querySelector("img")?.src).toBe("data:image/svg+xml;base64,dGVzdA==");
     expect(name.closest("[title]")).toBeNull();
     await act(async () => {
       name.dispatchEvent(new MouseEvent("mouseenter", { bubbles: true }));
@@ -98,10 +109,12 @@ describe("ModelSelectionMenu", () => {
   });
 
   it.each(["click", "Enter", " "])("等级菜单展开后仍可直接选模并关闭根菜单：%s", async (action) => {
-    expect((await open_models()).getAttribute("aria-current")).toBe("true");
+    const category = await open_models();
+    expect(category.getAttribute("aria-current")).toBe("true");
     const model = [
       ...document.querySelectorAll<HTMLElement>('[data-slot="dropdown-menu-sub-trigger"]'),
     ].find((item) => item.textContent === "模型 A")!;
+    expect(model.getAttribute("aria-current")).toBe("true");
     await act(async () =>
       model.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "ArrowRight" })),
     );

@@ -503,6 +503,7 @@ describe("ModelService 配置管理", () => {
     expect(management.model_selection).toEqual(snapshot.model_selection);
     expect(snapshot.models[0]).toEqual({
       id: "chatgpt",
+      provider: "chatgpt",
       group: "preset",
       name: expect.any(String),
       agent_limits: {
@@ -512,7 +513,13 @@ describe("ModelService 配置管理", () => {
       thinking_level: "OFF",
       available_thinking_levels: expect.any(Array),
     });
-    expect(snapshot.models[0]).not.toHaveProperty("api_key");
+    expect(snapshot.providers).toContainEqual({
+      provider_id: "chatgpt",
+      icon: providers.resolve("chatgpt").icon,
+    });
+    expect(snapshot.providers.filter((provider) => provider.provider_id === "custom")).toEqual([
+      { provider_id: "custom", icon: providers.resolve("custom").icon },
+    ]);
     expect(management.models[0]?.["agent"]).toEqual({
       context_window: 0,
       max_output_tokens: 0,

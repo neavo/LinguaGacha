@@ -164,6 +164,7 @@ describe("register_api_routes", () => {
       data: {
         model_selection: { agent_batch_translation: "a", agent: "c", agent_media: null },
         models: [],
+        providers: [],
       },
     });
     expect(await (await fixture.app.request("/api/models/catalog/snapshot")).json()).toEqual({
@@ -386,6 +387,7 @@ function create_route_fixture() {
       get_selection_snapshot: vi.fn(() => ({
         model_selection: { agent_batch_translation: "a", agent: "c", agent_media: null },
         models: [],
+        providers: [],
       })),
       select_model,
       copy_model,

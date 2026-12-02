@@ -1,0 +1,31 @@
+.model-selection__option {
+  --model-selection-usage-color: var(--ui-model-usage-agent);
+  position: relative;
+  padding-inline-start: 12px;
+}
+
+.model-selection__option[data-model-usage="agent_batch_translation"] {
+  --model-selection-usage-color: var(--ui-model-usage-translation);
+}
+
+.model-selection__option[data-model-usage="agent_media"] {
+  --model-selection-usage-color: var(--ui-model-usage-media);
+}
+
+.model-selection__option[aria-current="true"]::before {
+  position: absolute;
+  inset: 5px auto 5px 0;
+  width: var(--ui-selection-rail-width);
+  background: var(--model-selection-usage-color);
+  content: "";
+  pointer-events: none;
+}
+
+.model-selection__group-trigger,
+.model-selection__thinking-content {
+  min-width: 168px;
+}
+
+.model-selection__model-content {
+  min-width: 208px;
+}

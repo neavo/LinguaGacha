@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg"
+     width="64" height="64" viewBox="0 0 64 64"
+     role="img" aria-label="Kisara crossed ribbon logo">
+  <g fill="none" stroke="#7846A6" stroke-width="5.5"
+     stroke-linecap="round" stroke-linejoin="round">
+    <path d="M22 7 42 18 22 29 32 35
+             M42 7 22 18 42 29 32 35"/>
+    <path d="M32 35C20 29 8 37 8 43
+             C8 48 14 52 20 52C27 46 30 40 32 35
+             C44 29 56 37 56 43C56 48 50 52 44 52
+             C37 46 34 40 32 35Z"/>
+    <path d="M30 39 26 57M34 39 38 57"/>
+  </g>
+</svg>

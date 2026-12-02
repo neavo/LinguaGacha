@@ -1,13 +1,17 @@
 import { MODEL_SELECTION_TARGETS } from "@domain/model";
 import { type ModelAgentLimits, AGENT_COMPACTION_RESERVE_TOKENS } from "@domain/model-agent";
 import { Fragment, type JSX, useState, type ReactNode } from "react";
-import { Network, Bot, ChevronDown } from "lucide-react";
+import { Network, ChevronDown } from "lucide-react";
 import type { ModelSelectionInput } from "@shared/model-selection";
 import type { AgentUsageSnapshot } from "@shared/agent";
 
 import { useI18n } from "@frontend/app/locale/locale-context";
 import { ModelSelectionOptions } from "@frontend/features/model-selection/model-selection-menu";
-import { MODEL_THINKING_LEVEL_LABEL_KEY } from "@frontend/features/model-selection/model-selection-meta";
+import { ModelProviderIcon } from "@frontend/features/model-selection/model-provider-icon";
+import {
+  find_model_provider_icon,
+  MODEL_THINKING_LEVEL_LABEL_KEY,
+} from "@frontend/features/model-selection/model-selection-meta";
 import {
   read_selected_model,
   type ModelSelectionController,
@@ -41,6 +45,10 @@ export function AgentComposerModelControls(props: {
   const selected_model = read_selected_model(props.controller, "agent");
   const selected_model_name =
     selected_model?.name || selected_model?.id || t("app.model.selection.unavailable");
+  const selected_model_icon = find_model_provider_icon(
+    props.controller.snapshot.providers,
+    selected_model?.provider,
+  );
   const selected_thinking_label =
     selected_model === null
       ? null
@@ -69,7 +77,7 @@ export function AgentComposerModelControls(props: {
             ? model_selection_aria_label
             : `${model_selection_aria_label} · ${context_usage.percent}`
         }
-        icon={<Bot aria-hidden="true" />}
+        icon={<ModelProviderIcon icon={selected_model_icon} />}
         name={selected_model_name}
         thinking_label={selected_thinking_label}
         detail={
@@ -110,7 +118,9 @@ export function AgentComposerModelControls(props: {
         }
       >
         <ModelSelectionOptions
+          usage="agent"
           models={props.controller.snapshot.models}
+          providers={props.controller.snapshot.providers}
           value={props.controller.snapshot.model_selection.agent}
           on_select={props.on_agent_model_select}
           disabled={model_controls_disabled}

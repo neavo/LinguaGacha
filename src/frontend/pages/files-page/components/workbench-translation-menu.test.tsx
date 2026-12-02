@@ -74,6 +74,7 @@ const shared_props = {
         agent_media: null,
       },
       models: [],
+      providers: [],
     },
     loading: false,
     updating: false,

@@ -1,0 +1,20 @@
+.model-provider-icon {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border: 1px solid color-mix(in srgb, var(--border) 55%, transparent);
+  border-radius: var(--ui-radius-pill);
+}
+
+.model-provider-icon > * {
+  width: 14px;
+  height: 14px;
+  object-fit: contain;
+}
+
+.model-provider-icon__mask {
+  background: currentColor;
+  mask: center / contain no-repeat;
+}
