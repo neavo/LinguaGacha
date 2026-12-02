@@ -19,6 +19,17 @@ export const pt_br_app = {
   model: {
     catalog_updated: "Banco de dados de modelos atualizado",
     group: { preset: "Modelos predefinidos", custom: "Meus modelos" },
+    usage: {
+      agent: "Modelo principal",
+      agent_batch_translation: "Modelo de tradução",
+      agent_media: "Modelo de mídia",
+      agent_description: "Modelo principal do fluxo de tarefas",
+      agent_batch_translation_description:
+        "Modelo usado para tradução em lote. O modelo principal decide quando usá-lo.",
+      agent_media_description:
+        "Modelo usado para reconhecimento de áudio e vídeo. O modelo principal decide quando usá-lo.\n<emphasis>Poucos modelos aceitam entradas de áudio e vídeo, por isso recomendamos gemini ou doubao-seed-lite.</emphasis>",
+      follow: "Seguir modelo principal",
+    },
     selection: {
       label: "Selecionar modelo",
       unavailable: "Nenhum modelo disponível",

@@ -1,7 +1,7 @@
 import { push_error_toast } from "@frontend/app/feedback/desktop-toast";
 import { useCallback, useEffect, useEffectEvent, useRef, useState } from "react";
 
-import { normalize_model_selection, type ModelUsage } from "@domain/model";
+import { normalize_model_selection, type ModelSelectionTarget } from "@domain/model";
 import { useRuntimeSnapshot } from "@frontend/app/state/use-desktop-state";
 import { useModelCatalogRevision } from "@frontend/app/state/model-catalog-store";
 import { api_fetch, api_get } from "@frontend/app/desktop/desktop-api";
@@ -96,11 +96,12 @@ export function useModelSelection(): ModelSelectionController {
   };
 }
 
-/** 从公开快照读取用途对应模型，失效选择不伪造回退项。 */
+/** 从公开快照读取用途生效模型；可跟随用途未指定时回退主控模型，失效选择不伪造回退项。 */
 export function read_selected_model(
   controller: ModelSelectionController,
-  usage: ModelUsage,
+  usage: ModelSelectionTarget,
 ): ModelSelectionOption | null {
-  const selected_id = controller.snapshot.model_selection[usage];
+  const selection = controller.snapshot.model_selection;
+  const selected_id = selection[usage] ?? selection.agent;
   return controller.snapshot.models.find((model) => model.id === selected_id) ?? null;
 }

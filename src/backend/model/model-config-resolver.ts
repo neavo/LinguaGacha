@@ -3,7 +3,7 @@ import {
   normalize_model_config,
   type ModelConfig,
   normalize_model_selection,
-  type ModelUsage,
+  type ModelSelectionTarget,
 } from "../../domain/model";
 import type { ModelProviderCatalogReader } from "../llm/model-capability";
 
@@ -17,18 +17,21 @@ export function read_config_model_records(config: JsonRecord): readonly Readonly
 }
 
 /**
- * 按执行用途解析模型；失效选择统一回退当前排序后的首项
+ * 按模型用途解析配置；可跟随用途未指定或失效时跟随主控模型，主控失效时回退首项。
  */
 export function resolve_model_for_usage(
   config: JsonRecord,
-  usage: ModelUsage,
+  usage: ModelSelectionTarget,
   providers: ModelProviderCatalogReader,
 ): ModelConfig | null {
   const models = read_config_model_records(config);
-  const selected_config_id = normalize_model_selection(config["model_selection"])[usage];
-  const selected_model = models.find(
-    (model) => selected_config_id !== "" && String(model["id"] ?? "") === selected_config_id,
-  );
+  const selection = normalize_model_selection(config["model_selection"]);
+  const find_model = (id: string | null) =>
+    id !== null && id !== "" ? models.find((model) => String(model["id"] ?? "") === id) : undefined;
+  const selected_model =
+    usage === "agent"
+      ? find_model(selection.agent)
+      : (find_model(selection[usage]) ?? find_model(selection.agent));
   const model = selected_model ?? models[0];
   return model === undefined
     ? null

@@ -1,9 +1,12 @@
 import { useState, type JSX } from "react";
-import { ChevronDown, Circle, CircleCheck } from "lucide-react";
-import type { AgentFunctionUsage } from "@domain/model";
+import { ChevronDown } from "lucide-react";
+import { MODEL_SELECTION_TARGETS, type ModelSelectionTarget } from "@domain/model";
 import type { ModelSelectionInput } from "@shared/model-selection";
 import { useI18n } from "@frontend/app/locale/locale-context";
-import { ModelSelectionOptions } from "@frontend/features/model-selection/model-selection-menu";
+import {
+  ModelSelectionFollowItem,
+  ModelSelectionOptions,
+} from "@frontend/features/model-selection/model-selection-menu";
 import { MODEL_THINKING_LEVEL_LABEL_KEY } from "@frontend/features/model-selection/model-selection-meta";
 import type { ModelSelectionController } from "@frontend/features/model-selection/use-model-selection";
 import { AppButton } from "@frontend/widgets/app-button";
@@ -14,7 +17,6 @@ import {
   AppDropdownMenu,
   AppDropdownMenuContent,
   AppDropdownMenuTrigger,
-  AppDropdownMenuItem,
   AppDropdownMenuSeparator,
 } from "@frontend/widgets/app-dropdown-menu";
 
@@ -35,57 +37,29 @@ export function AgentFunctionModelsDialog(props: {
       bodyClassName="overflow-hidden p-0"
     >
       <SettingsList>
-        <SettingCardRow
-          variant="group"
-          action_width="content"
-          title={t("agent_page.function_models.agent")}
-          description={t("agent_page.function_models.agent_description")}
-          action={
-            <FunctionModelMenu
-              controller={props.controller}
-              target="agent"
-              disabled={props.locked}
-              on_select={(change) => {
-                if (props.on_agent_model_select(change)) props.on_close();
-              }}
-            />
-          }
-        />
-        <SettingCardRow
-          variant="group"
-          action_width="content"
-          title={t("agent_page.function_models.translation")}
-          description={t("agent_page.function_models.translation_description")}
-          action={
-            <FunctionModelMenu
-              controller={props.controller}
-              target="agent_batch_translation"
-              disabled={props.locked}
-              on_select={(change) => {
-                void props.controller.select_model({
-                  target: "agent_batch_translation",
-                  ...change,
-                });
-              }}
-            />
-          }
-        />
-        <SettingCardRow
-          variant="group"
-          action_width="content"
-          title={t("agent_page.function_models.media")}
-          description={t("agent_page.function_models.media_description")}
-          action={
-            <FunctionModelMenu
-              controller={props.controller}
-              target="agent_media"
-              disabled={props.locked}
-              on_select={(change) => {
-                void props.controller.select_model({ target: "agent_media", ...change });
-              }}
-            />
-          }
-        />
+        {MODEL_SELECTION_TARGETS.map((target) => (
+          <SettingCardRow
+            key={target}
+            variant="group"
+            action_width="content"
+            title={t(`app.model.usage.${target}`)}
+            description={t(`app.model.usage.${target}_description`)}
+            action={
+              <FunctionModelMenu
+                controller={props.controller}
+                target={target}
+                disabled={props.locked}
+                on_select={(change) => {
+                  if (target === "agent") {
+                    if (props.on_agent_model_select(change)) props.on_close();
+                  } else {
+                    void props.controller.select_model({ target, ...change });
+                  }
+                }}
+              />
+            }
+          />
+        ))}
       </SettingsList>
     </AppPageDialog>
   );
@@ -94,7 +68,7 @@ export function AgentFunctionModelsDialog(props: {
 /** 复用模型与等级菜单。跟随项只提交用途选择。 */
 function FunctionModelMenu(props: {
   controller: ModelSelectionController;
-  target: "agent" | AgentFunctionUsage;
+  target: ModelSelectionTarget;
   disabled: boolean;
   on_select: (change: ModelSelectionInput) => void;
 }): JSX.Element {
@@ -102,13 +76,13 @@ function FunctionModelMenu(props: {
   const [open, set_open] = useState(false);
   const disabled = props.disabled || props.controller.loading || props.controller.updating;
   if (disabled && open) set_open(false);
-  const id = props.controller.snapshot.model_selection[props.target];
+  const { target } = props;
+  const id = props.controller.snapshot.model_selection[target];
   const model = props.controller.snapshot.models.find((item) => item.id === id);
   const name =
     id === null
-      ? t("agent_page.function_models.follow")
+      ? t("app.model.usage.follow")
       : model?.name || model?.id || t("app.model.selection.unavailable");
-  const FollowIcon = id === null ? CircleCheck : Circle;
   return (
     <AppDropdownMenu open={open} onOpenChange={set_open}>
       <AppDropdownMenuTrigger
@@ -128,19 +102,15 @@ function FunctionModelMenu(props: {
         }
       />
       <AppDropdownMenuContent align="end" matchTriggerWidth={false}>
-        {props.target === "agent" ? null : (
+        {target === "agent" ? null : (
           <>
-            <AppDropdownMenuItem
-              aria-current={id === null ? "true" : undefined}
+            <ModelSelectionFollowItem
+              selected={id === null}
               disabled={disabled}
-              onClick={() => {
-                if (props.target !== "agent")
-                  void props.controller.select_model({ target: props.target, model_id: null });
+              on_select={() => {
+                void props.controller.select_model({ target, model_id: null });
               }}
-            >
-              <FollowIcon aria-hidden="true" />
-              {t("agent_page.function_models.follow")}
-            </AppDropdownMenuItem>
+            />
             <AppDropdownMenuSeparator />
           </>
         )}

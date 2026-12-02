@@ -9,7 +9,12 @@ import { useModelCatalogRevision } from "@frontend/app/state/model-catalog-store
 
 import { useI18n } from "@frontend/app/locale/locale-context";
 import type { ModelConfirmState, ModelDialogState } from "@frontend/pages/model-page/types";
-import { get_model_access, type ProviderCatalogEntry, type ModelProviderId } from "@domain/model";
+import {
+  get_model_access,
+  normalize_model_selection,
+  type ProviderCatalogEntry,
+  type ModelProviderId,
+} from "@domain/model";
 import { is_default_provider_api_url } from "@domain/model-endpoint";
 
 import type {
@@ -20,6 +25,7 @@ import type {
   ModelPatch,
   ModelTestResponse,
 } from "@shared/model-page";
+import type { ModelSelectionChange, ModelSelectionSnapshot } from "@shared/model-selection";
 
 type UseModelPageStateResult = {
   providers: readonly ProviderCatalogEntry[];
@@ -38,6 +44,7 @@ type UseModelPageStateResult = {
   request_reset_model: (config_id: string) => void;
   request_logout: () => void;
   request_reorder_models: (ordered_model_ids: string[]) => Promise<void>;
+  request_select_model_usage: (change: ModelSelectionChange) => Promise<void>;
   update_model_patch: (config_id: string, patch: ModelPatch) => Promise<boolean>;
   request_test_model: (config_id: string) => Promise<void>;
   open_dialog: (kind: NonNullable<ModelDialogState>["kind"], config_id: string) => void;
@@ -47,6 +54,7 @@ type UseModelPageStateResult = {
 };
 
 const EMPTY_SNAPSHOT: ModelPageSnapshot = {
+  model_selection: normalize_model_selection({}),
   models: [],
 };
 
@@ -80,22 +88,26 @@ export function useModelPageState(): UseModelPageStateResult {
   const action_running = useRef(false); // 在 React 渲染禁用状态前阻止重复操作。
   const testing = useRef(false);
   const writes = useRef(Promise.resolve()); // 全页写命令按用户操作顺序发送。
+  /** 失败由各写入口反馈，下一笔操作仍按用户提交顺序执行。 */
+  const enqueue_write = useCallback(<T>(write: () => Promise<T>) => {
+    const request = writes.current.then(write);
+    writes.current = request.then(
+      () => {},
+      () => {},
+    );
+    return request;
+  }, []);
   const write_snapshot = useCallback(
     <T extends { snapshot: ModelPageSnapshot }>(path: string, body: Record<string, unknown>) => {
-      const request = writes.current.then(async () => {
+      return enqueue_write(async () => {
         const previous = latest_snapshot.current;
         const result = await api_fetch<T>(path, body);
         ++load_request_ref.current; // 此前发起的查询可能看不到本次写入。
         apply_snapshot(result.snapshot);
         return { previous, result };
       });
-      writes.current = request.then(
-        () => {},
-        () => {},
-      ); // 保存入口反馈失败，后续操作继续使用最近成功的快照。
-      return request;
     },
-    [apply_snapshot],
+    [apply_snapshot, enqueue_write],
   );
 
   /** 首刷失败进入恢复界面，已有模型刷新失败时保留快照。 */
@@ -282,6 +294,25 @@ export function useModelPageState(): UseModelPageStateResult {
     [readonly, t, write_snapshot],
   );
 
+  /** 与 AGENT 页及工作台共用同一用途写入接口，沿页面写队列串行落盘。 */
+  const request_select_model_usage = useCallback(
+    async (change: ModelSelectionChange): Promise<void> => {
+      if (readonly || action_running.current) return;
+      try {
+        await enqueue_write(async () => {
+          // 前一笔选择可能仍在保存，只能在轮到本次写入时判断是否重复。
+          if (latest_snapshot.current.model_selection[change.target] === change.model_id) return;
+          const result = await api_fetch<ModelSelectionSnapshot>("/api/models/select", change);
+          ++load_request_ref.current;
+          apply_snapshot({ ...latest_snapshot.current, model_selection: result.model_selection });
+        });
+      } catch (error) {
+        push_error_toast(t("app.feedback.save_failed"), error);
+      }
+    },
+    [apply_snapshot, enqueue_write, readonly, t],
+  );
+
   /** 执行连接测试并展示服务端测试结果。 */
   const request_test_model = useCallback(
     async (config_id: string): Promise<void> => {
@@ -401,6 +432,7 @@ export function useModelPageState(): UseModelPageStateResult {
     request_reset_model,
     request_logout,
     request_reorder_models,
+    request_select_model_usage,
     update_model_patch,
     request_test_model,
     open_dialog,

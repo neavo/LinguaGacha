@@ -139,7 +139,7 @@ export class BatchTranslationService {
     const settings = this.settings.read_setting();
     const selected_model = model
       ? structuredClone(model)
-      : resolve_model_for_usage(settings, "translation", this.providers);
+      : resolve_model_for_usage(settings, "agent_batch_translation", this.providers);
     if (selected_model === null) throw new AppError("model.not_found");
     return {
       config_snapshot: build_project_execution_settings(

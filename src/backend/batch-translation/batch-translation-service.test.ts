@@ -36,8 +36,8 @@ function setup(project_path = PROJECT_PATH, log?: LogWriter) {
     runtime,
     {
       read_setting: () => ({
-        models: [{ id: "translation" }],
-        model_selection: { translation: "translation" },
+        models: [{ id: "main" }, { id: "translation" }],
+        model_selection: { agent: "main", agent_batch_translation: "translation" },
       }),
     },
     { readBlock: () => DEFAULT_PROJECT_SETTINGS },
@@ -567,7 +567,7 @@ it("历史工程批量翻译保留旧分析物理数据、正式术语与资产�
       runtime,
       {
         read_setting: () => ({
-          model_selection: { translation: "fake" },
+          model_selection: { agent: "fake" },
           models: [{ id: "fake", threshold: { concurrency_limit: 1 } }],
         }),
       },

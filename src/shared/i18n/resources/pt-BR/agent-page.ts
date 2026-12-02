@@ -12,15 +12,6 @@ export const pt_br_agent_page = {
   },
   function_models: {
     title: "Submodelos",
-    agent: "Modelo principal",
-    translation: "Modelo de tradução",
-    media: "Modelo de mídia",
-    agent_description: "Modelo principal do fluxo de tarefas",
-    translation_description:
-      "Modelo usado para tradução em lote. O modelo principal decide quando usá-lo.",
-    media_description:
-      "Modelo usado para reconhecimento de áudio e vídeo. O modelo principal decide quando usá-lo.\n<emphasis>Poucos modelos aceitam entradas de áudio e vídeo, por isso recomendamos gemini ou doubao-seed-lite.</emphasis>",
-    follow: "Seguir modelo principal",
   },
   title: "AGENT",
   thinking: "Raciocínio",

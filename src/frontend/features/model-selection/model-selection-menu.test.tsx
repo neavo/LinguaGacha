@@ -24,9 +24,8 @@ describe("ModelSelectionMenu", () => {
     controller = {
       snapshot: {
         model_selection: {
-          translation: "a",
-          agent: "",
-          agent_batch_translation: null,
+          agent: "a",
+          agent_batch_translation: "a",
           agent_media: null,
         },
         models: [
@@ -61,7 +60,7 @@ describe("ModelSelectionMenu", () => {
   });
 
   it("模型名称悬停无提示，失效选择下仍可点击恢复选择", async () => {
-    controller.snapshot.model_selection.translation = "missing";
+    controller.snapshot.model_selection.agent_batch_translation = "missing";
     expect((await open_models()).hasAttribute("aria-current")).toBe(false);
     vi.useFakeTimers();
     const model = [
@@ -77,10 +76,25 @@ describe("ModelSelectionMenu", () => {
     expect(document.querySelector('[role="tooltip"][data-open]')).toBeNull();
     await act(async () => name.click());
     expect(controller.select_model).toHaveBeenCalledExactlyOnceWith({
-      target: "translation",
+      target: "agent_batch_translation",
       model_id: "b",
     });
     expect(host.querySelector("button")?.getAttribute("aria-expanded")).toBe("false");
+  });
+
+  it("未单独指定翻译模型时展示主控模型并允许切回跟随主控", async () => {
+    controller.snapshot.model_selection.agent_batch_translation = null;
+    const sub_trigger = await open_menu();
+    expect(sub_trigger.textContent).toContain("模型 A");
+    await act(async () => sub_trigger.click());
+    const follow = document.querySelector<HTMLElement>('[data-slot="dropdown-menu-item"]')!;
+    expect(follow.textContent).toBe("app.model.usage.follow");
+    expect(follow.getAttribute("aria-current")).toBe("true");
+    await act(async () => follow.click());
+    expect(controller.select_model).toHaveBeenCalledExactlyOnceWith({
+      target: "agent_batch_translation",
+      model_id: null,
+    });
   });
 
   it.each(["click", "Enter", " "])("等级菜单展开后仍可直接选模并关闭根菜单：%s", async (action) => {
@@ -102,7 +116,7 @@ describe("ModelSelectionMenu", () => {
       }
     });
     expect(controller.select_model).toHaveBeenCalledExactlyOnceWith({
-      target: "translation",
+      target: "agent_batch_translation",
       model_id: "a",
     });
     expect(host.querySelector("button")?.getAttribute("aria-expanded")).toBe("false");
@@ -123,7 +137,7 @@ describe("ModelSelectionMenu", () => {
       )!;
       await act(async () => level.click());
       expect(controller.select_model).toHaveBeenCalledExactlyOnceWith({
-        target: "translation",
+        target: "agent_batch_translation",
         model_id: "a",
         thinking_level: selected_level,
       });
@@ -131,7 +145,7 @@ describe("ModelSelectionMenu", () => {
     },
   );
 
-  async function open_models(): Promise<HTMLElement> {
+  async function open_menu(): Promise<HTMLElement> {
     await act(async () =>
       root.render(
         <AppDropdownMenu>
@@ -143,9 +157,12 @@ describe("ModelSelectionMenu", () => {
       ),
     );
     await act(async () => host.querySelector("button")!.click());
-    await act(async () =>
-      document.querySelector<HTMLElement>('[data-slot="dropdown-menu-sub-trigger"]')!.click(),
-    );
+    return document.querySelector<HTMLElement>('[data-slot="dropdown-menu-sub-trigger"]')!;
+  }
+
+  async function open_models(): Promise<HTMLElement> {
+    const trigger = await open_menu();
+    await act(async () => trigger.click());
     const category = [
       ...document.querySelectorAll<HTMLElement>('[data-slot="dropdown-menu-sub-trigger"]'),
     ].find((item) => item.textContent === "app.model.group.preset")!;

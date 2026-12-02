@@ -18,6 +18,17 @@ export const ja_jp_app = {
   model: {
     catalog_updated: "モデルデータベースを更新しました",
     group: { preset: "プリセットモデル", custom: "マイモデル" },
+    usage: {
+      agent: "メインモデル",
+      agent_batch_translation: "翻訳モデル",
+      agent_media: "音声・動画モデル",
+      agent_description: "タスクの流れを制御するメインモデル",
+      agent_batch_translation_description:
+        "一括翻訳に使用するモデル。使用するタイミングはメインモデルが判断します。",
+      agent_media_description:
+        "音声・動画認識に使用するモデル。使用するタイミングはメインモデルが判断します。\n<emphasis>多くのモデルは音声・動画入力に対応していないため、gemini と doubao-seed-lite を推奨します。</emphasis>",
+      follow: "メインモデルに従う",
+    },
     selection: {
       label: "モデルを選択",
       unavailable: "利用できるモデルがありません",

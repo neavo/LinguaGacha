@@ -18,6 +18,17 @@ export const ko_kr_app = {
   model: {
     catalog_updated: "모델 데이터베이스가 업데이트되었습니다",
     group: { preset: "기본 모델", custom: "내 모델" },
+    usage: {
+      agent: "주 모델",
+      agent_batch_translation: "번역 모델",
+      agent_media: "미디어 모델",
+      agent_description: "작업 흐름을 제어하는 주 모델",
+      agent_batch_translation_description:
+        "일괄 번역에 사용하는 모델입니다. 주 모델이 사용 시점을 판단합니다.",
+      agent_media_description:
+        "오디오 및 비디오 인식에 사용하는 모델입니다. 주 모델이 사용 시점을 판단합니다.\n<emphasis>대부분의 모델은 오디오 및 비디오 입력을 지원하지 않으므로 gemini와 doubao-seed-lite를 권장합니다.</emphasis>",
+      follow: "주 모델 따르기",
+    },
     selection: {
       label: "모델 선택",
       unavailable: "사용 가능한 모델이 없습니다",

@@ -2,9 +2,8 @@ import { resolve_model_base_url } from "../../domain/model-endpoint";
 import { read_json_record, type JsonRecord } from "../../domain/json";
 import {
   create_provider_model,
-  AGENT_FUNCTION_USAGES,
   DEFAULT_CUSTOM_PROVIDER_ID,
-  MODEL_USAGES,
+  MODEL_SELECTION_TARGETS,
   normalize_model_config,
   NO_KEY_REQUIRED,
   normalize_model_selection,
@@ -170,7 +169,7 @@ function split_name(name: string, key: string, used: Set<string>) {
   return candidate;
 }
 
-/** 合并旧账户和部署并重映射四个用途，再用保留的模型名称分配密钥副本。 */
+/** 合并旧账户和部署并重映射模型用途，再用保留的模型名称分配密钥副本。 */
 export function migrate_model_settings(
   records: readonly JsonRecord[],
   raw_selection: unknown,
@@ -179,20 +178,21 @@ export function migrate_model_settings(
   providers: ModelProviderCatalogReader,
 ) {
   const selection = normalize_model_selection(raw_selection);
-  const usages = [...MODEL_USAGES, ...AGENT_FUNCTION_USAGES];
   const updated = { ...selection }; // 优先级始终读取迁移前的用途选择。
   const entries: { model: ModelConfig; extra_keys?: string[] }[] = [];
   const presets = new Map<string, { slot: number; priority: number }>();
   for (const record of records) {
     const id = String(record["id"] ?? "");
-    const selected = usages.filter((usage) => id !== "" && selection[usage] === id);
+    const selected = MODEL_SELECTION_TARGETS.filter(
+      (usage) => id !== "" && selection[usage] === id,
+    );
     const entry = migrate_record(record, id, selected.length > 0, app_language, providers);
     if (!entry) continue;
     const { model } = entry;
     if (model.id === model.provider && providers.get(model.provider)?.preset) {
       for (const usage of selected) updated[usage] = model.id;
       // 主用途优先于子用途，其次为原装预设；同级保留首条及其原有位置。
-      const priority = selected.some((usage) => usage === "translation" || usage === "agent")
+      const priority = selected.includes("agent")
         ? 3
         : selected.length
           ? 2

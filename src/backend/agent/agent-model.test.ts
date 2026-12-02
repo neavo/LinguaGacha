@@ -709,7 +709,7 @@ describe("Agent 模型注册", () => {
 /** 构造只包含 Agent 模型解析所需字段的设置快照。 */
 function build_config(protocol: ModelProtocol, overrides: JsonRecord = {}): JsonRecord {
   return {
-    model_selection: { translation: "translation", agent: "active" },
+    model_selection: { agent: "active" },
     models: [
       {
         id: "active",

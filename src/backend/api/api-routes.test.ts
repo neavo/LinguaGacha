@@ -162,7 +162,7 @@ describe("register_api_routes", () => {
     expect(await (await fixture.app.request("/api/models/selection")).json()).toEqual({
       ok: true,
       data: {
-        model_selection: { translation: "a", agent: "c" },
+        model_selection: { agent_batch_translation: "a", agent: "c", agent_media: null },
         models: [],
       },
     });
@@ -296,7 +296,7 @@ describe("register_api_routes", () => {
 
   it("组合选模载荷原样转交唯一选模入口", () => {
     const fixture = create_route_fixture();
-    const request = { target: "translation", model_id: "a", thinking_level: "HIGH" };
+    const request = { target: "agent_batch_translation", model_id: "a", thinking_level: "HIGH" };
     expect(read_post_handler(fixture.post_json, "/api/models/select")(request)).toEqual({
       selected: request,
     });
@@ -384,7 +384,7 @@ function create_route_fixture() {
     model: {
       logout_chatgpt: () => logout_result,
       get_selection_snapshot: vi.fn(() => ({
-        model_selection: { translation: "a", agent: "c" },
+        model_selection: { agent_batch_translation: "a", agent: "c", agent_media: null },
         models: [],
       })),
       select_model,

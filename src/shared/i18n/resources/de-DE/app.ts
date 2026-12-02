@@ -20,6 +20,17 @@ export const de_de_app = {
   model: {
     catalog_updated: "Modelldatenbank wurde aktualisiert",
     group: { preset: "Voreingestellte Modelle", custom: "Meine Modelle" },
+    usage: {
+      agent: "Hauptmodell",
+      agent_batch_translation: "Übersetzungsmodell",
+      agent_media: "Medienmodell",
+      agent_description: "Hauptmodell zur Steuerung des Aufgabenablaufs",
+      agent_batch_translation_description:
+        "Modell für Stapelübersetzungen. Das Hauptmodell entscheidet, wann es eingesetzt wird.",
+      agent_media_description:
+        "Modell für Audio- und Videoerkennung. Das Hauptmodell entscheidet, wann es eingesetzt wird.\n<emphasis>Nur wenige Modelle unterstützen Audio- und Videoeingaben, darunter gemini und doubao-seed-lite.</emphasis>",
+      follow: "Hauptmodell folgen",
+    },
     selection: {
       label: "Modell auswählen",
       unavailable: "Kein Modell verfügbar",

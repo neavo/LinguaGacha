@@ -12,15 +12,6 @@ export const de_de_agent_page = {
   },
   function_models: {
     title: "Untermodelle",
-    agent: "Hauptmodell",
-    translation: "Übersetzungsmodell",
-    media: "Medienmodell",
-    agent_description: "Hauptmodell zur Steuerung des Aufgabenablaufs",
-    translation_description:
-      "Modell für Stapelübersetzungen. Das Hauptmodell entscheidet, wann es eingesetzt wird.",
-    media_description:
-      "Modell für Audio- und Videoerkennung. Das Hauptmodell entscheidet, wann es eingesetzt wird.\n<emphasis>Nur wenige Modelle unterstützen Audio- und Videoeingaben, darunter gemini und doubao-seed-lite.</emphasis>",
-    follow: "Hauptmodell folgen",
   },
   title: "AGENT",
   thinking: "Denkprozess",

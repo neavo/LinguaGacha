@@ -1,4 +1,4 @@
-import type { ModelConfig, ModelThinkingLevel } from "../domain/model";
+import type { ModelConfig, ModelSelection, ModelThinkingLevel } from "../domain/model";
 import type { ModelGroup, ProviderCatalogEntry } from "../domain/model-provider";
 export type ModelProvidersResponse = { providers: readonly ProviderCatalogEntry[] };
 export type ModelEntrySnapshot = ModelConfig & {
@@ -6,7 +6,10 @@ export type ModelEntrySnapshot = ModelConfig & {
   available_thinking_levels: ModelThinkingLevel[];
 };
 
-export type ModelPageSnapshot = { models: ModelEntrySnapshot[] };
+export type ModelPageSnapshot = {
+  model_selection: ModelSelection;
+  models: ModelEntrySnapshot[];
+};
 
 export type ModelPageSnapshotResponse = { snapshot: ModelPageSnapshot };
 

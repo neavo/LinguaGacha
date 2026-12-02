@@ -6,6 +6,7 @@ import { MODEL_GROUPS, type ModelThinkingLevel } from "@domain/model";
 import { useI18n } from "@frontend/app/locale/locale-context";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@frontend/shadcn/tooltip";
 import {
+  AppDropdownMenuItem,
   AppDropdownMenuSeparator,
   AppDropdownMenuRadioGroup,
   AppDropdownMenuRadioItem,
@@ -23,10 +24,31 @@ type ModelSelectionMenuProps = {
   disabled?: boolean;
 };
 
-/** 工作台当前模型入口，模型行直接选择，等级叶子一次提交模型与等级。 */
+/** 跟随主控模型菜单项，供工作台、AGENT 子模型与模型管理页共用。 */
+export function ModelSelectionFollowItem(props: {
+  selected: boolean;
+  disabled?: boolean;
+  on_select: () => void;
+}): JSX.Element {
+  const { t } = useI18n();
+  const FollowIcon = props.selected ? CircleCheck : Circle;
+  return (
+    <AppDropdownMenuItem
+      aria-current={props.selected ? "true" : undefined}
+      disabled={props.disabled}
+      onClick={props.on_select}
+    >
+      <FollowIcon aria-hidden="true" />
+      {t("app.model.usage.follow")}
+    </AppDropdownMenuItem>
+  );
+}
+
+/** 工作台当前翻译模型入口；未单独指定时跟随主控模型，等级叶子一次提交模型与等级。 */
 export function ModelSelectionMenu(props: ModelSelectionMenuProps): JSX.Element {
   const { t } = useI18n();
-  const selected = read_selected_model(props.controller, "translation");
+  const explicit_id = props.controller.snapshot.model_selection.agent_batch_translation;
+  const selected = read_selected_model(props.controller, "agent_batch_translation");
   const selected_name = selected?.name || selected?.id || t("app.model.selection.unavailable");
   const thinking_label =
     selected === null ? null : t(MODEL_THINKING_LEVEL_LABEL_KEY[selected.thinking_level]);
@@ -47,12 +69,23 @@ export function ModelSelectionMenu(props: ModelSelectionMenuProps): JSX.Element 
         {thinking_label === null ? null : <span className="shrink-0">· {thinking_label}</span>}
       </AppDropdownMenuSubTrigger>
       <AppDropdownMenuSubContent>
+        <ModelSelectionFollowItem
+          selected={explicit_id === null}
+          disabled={disabled}
+          on_select={() => {
+            void props.controller.select_model({
+              target: "agent_batch_translation",
+              model_id: null,
+            });
+          }}
+        />
+        <AppDropdownMenuSeparator />
         <ModelSelectionOptions
           models={props.controller.snapshot.models}
-          value={props.controller.snapshot.model_selection.translation}
+          value={explicit_id ?? ""}
           disabled={disabled}
           on_select={(change) => {
-            void props.controller.select_model({ target: "translation", ...change });
+            void props.controller.select_model({ target: "agent_batch_translation", ...change });
           }}
         />
       </AppDropdownMenuSubContent>
@@ -62,7 +95,7 @@ export function ModelSelectionMenu(props: ModelSelectionMenuProps): JSX.Element 
 
 /** 模型选项只表达模型及可选等级，消费方决定目标用途与提交命令。 */
 export function ModelSelectionOptions(props: {
-  models: readonly ModelSelectionOption[];
+  models: readonly (Pick<ModelSelectionOption, "id" | "name" | "group"> | ModelSelectionOption)[];
   value: string;
   disabled?: boolean;
   on_select: (change: ModelSelectionInput) => void;
@@ -91,6 +124,25 @@ export function ModelSelectionOptions(props: {
             <AppDropdownMenuSubContent>
               {models.map((model) => {
                 const ModelIcon = model.id === selected_id ? CircleCheck : Circle;
+                const label = (
+                  <>
+                    <ModelIcon aria-hidden="true" />
+                    <span className="max-w-72 truncate">{model.name || model.id}</span>
+                  </>
+                );
+                // 模型管理页只提供模型身份；任务入口还提供可直接提交的思考等级。
+                if (!("thinking_level" in model)) {
+                  return (
+                    <AppDropdownMenuItem
+                      key={model.id}
+                      disabled={disabled}
+                      aria-current={model.id === selected_id ? "true" : undefined}
+                      onClick={() => props.on_select({ model_id: model.id })}
+                    >
+                      {label}
+                    </AppDropdownMenuItem>
+                  );
+                }
                 return (
                   <AppDropdownMenuSub key={model.id}>
                     <AppDropdownMenuSubTrigger
@@ -102,8 +154,7 @@ export function ModelSelectionOptions(props: {
                         close();
                       }}
                     >
-                      <ModelIcon aria-hidden="true" />
-                      <span className="max-w-72 truncate">{model.name || model.id}</span>
+                      {label}
                     </AppDropdownMenuSubTrigger>
                     <AppDropdownMenuSubContent>
                       <ThinkingLevelOptions

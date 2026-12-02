@@ -198,7 +198,7 @@ vi.mock("@frontend/features/model-selection/use-model-selection", async (import_
     ...actual,
     useModelSelection: () => ({
       snapshot: {
-        model_selection: { translation: "preset", agent: "agent", agent_batch_translation: null },
+        model_selection: { agent: "agent", agent_batch_translation: null, agent_media: null },
         models: [
           {
             id: "agent",

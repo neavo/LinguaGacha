@@ -19,7 +19,6 @@ import type { PiModelIndex } from "../llm/pi-model-index";
 import type { LLMClientPort } from "../llm/llm-types";
 import { validate_chatgpt_model_patch } from "../llm/llm-request";
 import {
-  MODEL_USAGES,
   DEFAULT_CUSTOM_PROVIDER_ID,
   get_provider_group,
   get_provider_display_name,
@@ -126,11 +125,11 @@ export class ModelService {
   }
 
   /**
-   * 读取模型页完整快照，供 UI 一次性恢复配置状态
+   * 读取模型页完整快照，供 UI 一次性恢复配置与用途状态
    */
   public get_snapshot(): ModelPageSnapshotResponse {
-    const { models } = this.load_setting_with_models();
-    return this.build_snapshot_response(models);
+    const { config, models } = this.load_setting_with_models();
+    return this.build_snapshot_response(config, models);
   }
 
   /** 读取任务入口直接控制所需的非敏感模型摘要。 */
@@ -157,19 +156,14 @@ export class ModelService {
   /** 模型选择和显式等级在同一配置副本中校验，并由唯一出口保存一次。 */
   public select_model(request: JsonRecord): ModelSelectionSnapshot {
     const target = request["target"];
-    if (
-      target !== "translation" &&
-      target !== "agent" &&
-      target !== "agent_batch_translation" &&
-      target !== "agent_media"
-    ) {
+    if (target !== "agent" && target !== "agent_batch_translation" && target !== "agent_media") {
       throw new AppErrors.AppError("request.validation_failed", {
         public_details: { field: "target" },
       });
     }
     const value = request["model_id"];
     if (
-      !(value === null && (target === "agent_batch_translation" || target === "agent_media")) &&
+      !(value === null && target !== "agent") &&
       (typeof value !== "string" || value.trim() === "")
     ) {
       throw new AppErrors.AppError("request.validation_failed", {
@@ -197,9 +191,8 @@ export class ModelService {
       }
     }
     const selection = config.model_selection;
-    if (target === "agent_batch_translation" || target === "agent_media")
-      selection[target] = config_id;
-    else if (config_id !== null) selection[target] = config_id;
+    if (config_id !== null) selection[target] = config_id;
+    else if (target !== "agent") selection[target] = null;
     this.app_setting_service.save_setting({ ...config, models: models.map(({ model }) => model) });
     return this.build_selection_snapshot(config, models);
   }
@@ -262,11 +255,7 @@ export class ModelService {
       throw new AppErrors.AppError("request.validation_failed");
     models.splice(index, 1);
     const selection = config.model_selection;
-    for (const usage of MODEL_USAGES) {
-      if (selection[usage] === config_id) {
-        selection[usage] = fallback.model.id;
-      }
-    }
+    if (selection.agent === config_id) selection.agent = fallback.model.id;
     for (const usage of AGENT_FUNCTION_USAGES) {
       if (selection[usage] === config_id) selection[usage] = null;
     }
@@ -400,7 +389,7 @@ export class ModelService {
       ...config,
       models: structuredClone(models.map(({ model }) => model)),
     });
-    return this.build_snapshot_response(models);
+    return this.build_snapshot_response(config, models);
   }
 
   /** 读取当前配置，目录刷新和编辑操作在各自的写入时机应用校正。 */
@@ -550,7 +539,7 @@ export class ModelService {
     return { index, ...entry };
   }
 
-  /** 只保留仍存在的模型 ID，失效用途统一回退排序后的首项。 */
+  /** 只保留仍存在的模型 ID，主控失效回退首项，可跟随用途回退 null。 */
   private normalize_selection_for_models(
     value: unknown,
     models: readonly ModelEntry[],
@@ -558,11 +547,7 @@ export class ModelService {
     const selection = normalize_model_selection(value);
     const available_ids = new Set(models.map(({ model }) => model.id));
     const fallback_id = models[0]?.model.id ?? "";
-    for (const usage of MODEL_USAGES) {
-      if (!available_ids.has(selection[usage])) {
-        selection[usage] = fallback_id;
-      }
-    }
+    if (!available_ids.has(selection.agent)) selection.agent = fallback_id;
     for (const usage of AGENT_FUNCTION_USAGES) {
       if (selection[usage] !== null && !available_ids.has(selection[usage]))
         selection[usage] = null;
@@ -571,9 +556,13 @@ export class ModelService {
   }
 
   /** 模型条目属于本次读取，写入设置缓存时另行复制。 */
-  private build_snapshot_response(models: readonly ModelEntry[]): ModelPageSnapshotResponse {
+  private build_snapshot_response(
+    config: { model_selection: ModelSelection },
+    models: readonly ModelEntry[],
+  ): ModelPageSnapshotResponse {
     return {
       snapshot: {
+        model_selection: { ...config.model_selection },
         models: models.map(({ model, capability }) => ({
           ...model,
           group: get_provider_group(this.providers.resolve(model.provider)),

@@ -69,7 +69,6 @@ const shared_props = {
   model_selection: {
     snapshot: {
       model_selection: {
-        translation: "",
         agent: "",
         agent_batch_translation: null,
         agent_media: null,

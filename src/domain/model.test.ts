@@ -66,15 +66,14 @@ describe("模型配置", () => {
   it("模型选择规范化，缺失的功能用途默认跟随主控", () => {
     expect(
       normalize_model_selection({
-        translation: " translation-model ",
+        agent_media: " media-model ",
         agent: "agent-model",
         unknown: "ignored",
       }),
     ).toEqual({
-      translation: "translation-model",
       agent: "agent-model",
       agent_batch_translation: null,
-      agent_media: null,
+      agent_media: "media-model",
     });
   });
 });

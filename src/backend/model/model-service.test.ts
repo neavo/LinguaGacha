@@ -223,14 +223,14 @@ describe("ModelService 配置管理", () => {
     },
   );
 
-  it.each(["translation", "agent_batch_translation", "agent_media"])(
+  it.each(["agent", "agent_batch_translation", "agent_media"])(
     "%s 组合选择和模型全局等级保存一次",
     async (target) => {
       const { service, app_setting_service } = await create_model_service([
         create_model({ id: "a", provider: "openai", model_id: "full-levels" }),
         create_model({ id: "b", provider: "openai", model_id: "full-levels" }),
       ]);
-      service.select_model({ target: "agent", model_id: "b" });
+      service.select_model({ target: "agent", model_id: "a" });
       const original = service.get_selection_snapshot().model_selection;
       const save = vi.spyOn(app_setting_service, "save_setting");
       const selected = service.select_model({ target, model_id: "b", thinking_level: "HIGH" });
@@ -261,14 +261,15 @@ describe("ModelService 配置管理", () => {
 
   it.each<JsonRecord>([
     { target: "unknown", model_id: "a" },
-    { usage: "translation", model_id: "a" },
-    { target: "translation", model_id: " " },
-    { target: "translation", model_id: null },
+    { target: "translation", model_id: "a" },
+    { usage: "agent", model_id: "a" },
+    { target: "agent", model_id: " " },
+    { target: "agent", model_id: null },
     { target: "agent", model_id: "a", thinking_level: "HIGH" },
     { target: "agent_batch_translation", model_id: null, thinking_level: "HIGH" },
     { target: "agent_media", model_id: null, thinking_level: "HIGH" },
-    { target: "translation", model_id: "a", thinking_level: "UNKNOWN" },
-    { target: "translation", model_id: "a", thinking_level: "MAX" },
+    { target: "agent", model_id: "a", thinking_level: "UNKNOWN" },
+    { target: "agent", model_id: "a", thinking_level: "MAX" },
   ])("非法组合在保存前拒绝：%j", async (request) => {
     vi.spyOn(catalog, "read").mockReturnValue(create_pi_model_index(LEVEL_CATALOG));
     const { service, app_setting_service } = await create_model_service([
@@ -350,7 +351,7 @@ describe("ModelService 配置管理", () => {
     expect(() => service.copy_model({ model_id: "sakura" })).toThrow();
     expect(() => service.delete_model({ model_id: "sakura" })).toThrow();
 
-    service.select_model({ target: "translation", model_id: "sakura" });
+    service.select_model({ target: "agent_batch_translation", model_id: "sakura" });
     expect(() =>
       service.update_model({ model_id: "sakura", patch: { protocol: "openai-completions" } }),
     ).toThrow();
@@ -369,7 +370,7 @@ describe("ModelService 配置管理", () => {
       api_url: preset.api_url,
       api_key: preset.api_key,
     });
-    expect(service.get_selection_snapshot().model_selection.translation).toBe("sakura");
+    expect(service.get_selection_snapshot().model_selection.agent_batch_translation).toBe("sakura");
     const custom = service.add_model({ provider: "custom" }).snapshot.models.at(-1)!;
     expect(() =>
       service.update_model({ model_id: custom.id, patch: { protocol: "sakura" } }),
@@ -396,11 +397,11 @@ describe("ModelService 配置管理", () => {
     const copied = service.copy_model({ model_id: added.id }).snapshot.models;
     const copied_model_id = copied[copied.findIndex((model) => model.id === added.id) + 1]!.id;
     service.update_model({ model_id: copied_model_id, patch: { name: "术语提取" } });
-    service.select_model({ target: "translation", model_id: added.id });
+    service.select_model({ target: "agent_batch_translation", model_id: added.id });
     service.select_model({ target: "agent", model_id: copied_model_id });
     service.initialize_settings();
     const config = app_setting_service.read_setting();
-    expect(resolve_model_for_usage(config, "translation", providers)).toMatchObject({
+    expect(resolve_model_for_usage(config, "agent_batch_translation", providers)).toMatchObject({
       id: added.id,
       name: "日译中",
       model_id: "shared-model",
@@ -432,7 +433,7 @@ describe("ModelService 配置管理", () => {
       );
     }
     const selection = service.select_model({
-      target: "translation",
+      target: "agent_batch_translation",
       model_id: "chatgpt",
     }).model_selection;
     service.update_model({ model_id: "chatgpt", patch: { model_id: "changed" } });
@@ -493,11 +494,12 @@ describe("ModelService 配置管理", () => {
     const snapshot = service.select_model({ target: "agent", model_id: "openai-a" });
     const management = service.get_snapshot().snapshot;
 
-    expect(snapshot.model_selection).toMatchObject({
-      translation: "chatgpt",
-
+    expect(snapshot.model_selection).toEqual({
       agent: "openai-a",
+      agent_batch_translation: null,
+      agent_media: null,
     });
+    expect(management.model_selection).toEqual(snapshot.model_selection);
     expect(snapshot.models[0]).toEqual({
       id: "chatgpt",
       group: "preset",
@@ -575,24 +577,25 @@ describe("ModelService 配置管理", () => {
     });
   });
 
-  it("删除被多个用途引用的模型时统一优先回退同类型模型", async () => {
+  it("删除被用途引用的模型时主控回退同类型模型、子用途恢复跟随主控", async () => {
     const { service } = await create_model_service([
       create_model({ id: "chatgpt", provider: "chatgpt", protocol: "siwc" }),
       create_model({ id: "openai-a", provider: "custom" }),
       create_model({ id: "openai-b", provider: "custom" }),
     ]);
-    service.select_model({ target: "translation", model_id: "openai-a" });
     service.select_model({ target: "agent", model_id: "openai-a" });
-    service.select_model({ target: "agent", model_id: "chatgpt" });
+    service.select_model({ target: "agent_batch_translation", model_id: "openai-a" });
+    service.select_model({ target: "agent_media", model_id: "chatgpt" });
 
     const management_snapshot = service.delete_model({ model_id: "openai-a" }).snapshot;
     const selection = service.get_selection_snapshot();
 
-    expect(selection.model_selection).toMatchObject({
-      translation: "openai-b",
-
-      agent: "chatgpt",
+    expect(selection.model_selection).toEqual({
+      agent: "openai-b",
+      agent_batch_translation: null,
+      agent_media: "chatgpt",
     });
+    expect(management_snapshot.model_selection).toEqual(selection.model_selection);
     expect(management_snapshot.models.map((model) => model["id"])).not.toContain("openai-a");
   });
 

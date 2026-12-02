@@ -18,6 +18,17 @@ export const en_us_app = {
   model: {
     catalog_updated: "Model database updated",
     group: { preset: "Preset models", custom: "My models" },
+    usage: {
+      agent: "Main model",
+      agent_batch_translation: "Translation model",
+      agent_media: "Media model",
+      agent_description: "Main model for the task workflow",
+      agent_batch_translation_description:
+        "Model used for batch translation. The main model decides when to use it.",
+      agent_media_description:
+        "Model used for audio and video. The main model decides when to use it.\n<emphasis>Most models don't support audio or video input, so try gemini or doubao-seed-lite.</emphasis>",
+      follow: "Follow main model",
+    },
     selection: {
       label: "Select model",
       unavailable: "No model available",

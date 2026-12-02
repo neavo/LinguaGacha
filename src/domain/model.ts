@@ -12,9 +12,6 @@ import {
 } from "./model-provider";
 export * from "./model-provider";
 
-/** 配置、API 与运行时共用的模型执行用途。 */
-export const MODEL_USAGES = ["translation", "agent"] as const;
-
 export const MODEL_THINKING_LEVELS = [
   "DEFAULT",
   "OFF",
@@ -46,18 +43,18 @@ export function normalize_model_speed_level(
   return supports_model_speed_level(protocol) && is_model_speed_level(value) ? value : "DEFAULT";
 }
 
-export type ModelUsage = (typeof MODEL_USAGES)[number];
-
 /** 可跟随用途以 null 表示跟随，失效选择也恢复为 null。 */
 export const AGENT_FUNCTION_USAGES = ["agent_batch_translation", "agent_media"] as const;
 export type AgentFunctionUsage = (typeof AGENT_FUNCTION_USAGES)[number];
+/** 全应用共用的模型用途，按主控优先顺序排列。 */
+export const MODEL_SELECTION_TARGETS = ["agent", ...AGENT_FUNCTION_USAGES] as const;
+export type ModelSelectionTarget = (typeof MODEL_SELECTION_TARGETS)[number];
 /** 批量工具只允许按这些用途解析用户配置。 */
 export const AGENT_MODEL_USAGES = ["agent", "batch_translation", "media"] as const;
 export type AgentModelUsage = (typeof AGENT_MODEL_USAGES)[number];
 
-/** 执行用途与可跟随主控的子模型偏好。 */
+/** 主控模型与可跟随主控的功能模型偏好。 */
 export type ModelSelection = {
-  translation: string;
   agent: string;
   agent_media: string | null;
   agent_batch_translation: string | null;
@@ -226,11 +223,15 @@ function normalize_generation_config(value: unknown): ModelGenerationConfig {
 /** 配置、API 与执行解析共用同一模型用途形状，未知键不会进入运行时。 */
 export function normalize_model_selection(value: unknown): ModelSelection {
   const record = read_json_record(value);
+  // 设置读取先于模型条目迁移，须在这里接住旧工作台的翻译模型 ID。
+  const legacy_translation = read_model_selection_id(record["translation"]) || null;
+  const agent = read_model_selection_id(record["agent"]) || legacy_translation || "";
   return {
-    translation: read_model_selection_id(record["translation"]),
-    agent: read_model_selection_id(record["agent"]),
+    agent,
+    agent_batch_translation:
+      read_model_selection_id(record["agent_batch_translation"]) ||
+      (legacy_translation === agent ? null : legacy_translation),
     agent_media: read_model_selection_id(record["agent_media"]) || null,
-    agent_batch_translation: read_model_selection_id(record["agent_batch_translation"]) || null,
   };
 }
 

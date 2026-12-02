@@ -76,7 +76,6 @@ describe("AgentTaskToolbar", () => {
                 models: [],
                 model_selection: {
                   agent: "",
-                  translation: "",
                   agent_batch_translation: null,
                   agent_media: null,
                 },

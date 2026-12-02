@@ -1,3 +1,4 @@
+import { MODEL_SELECTION_TARGETS } from "@domain/model";
 import { type ModelAgentLimits, AGENT_COMPACTION_RESERVE_TOKENS } from "@domain/model-agent";
 import { Fragment, type JSX, useState, type ReactNode } from "react";
 import { Network, Bot, ChevronDown } from "lucide-react";
@@ -57,11 +58,6 @@ export function AgentComposerModelControls(props: {
           maxTokens: limits.max_output_tokens,
         });
 
-  const function_rows = [
-    ["agent", t("agent_page.function_models.agent")],
-    ["agent_batch_translation", t("agent_page.function_models.translation")],
-    ["agent_media", t("agent_page.function_models.media")],
-  ] as const;
   return (
     <>
       <ModelMenuButton
@@ -140,16 +136,16 @@ export function AgentComposerModelControls(props: {
         />
         <TooltipContent>
           <div className="agent-function-models__tooltip">
-            {function_rows.map(([usage, label]) => {
+            {MODEL_SELECTION_TARGETS.map((usage) => {
               const id = props.controller.snapshot.model_selection[usage];
               const model = props.controller.snapshot.models.find((item) => item.id === id);
               const name =
                 id === null
-                  ? t("agent_page.function_models.follow")
+                  ? t("app.model.usage.follow")
                   : model?.name || model?.id || t("app.model.selection.unavailable");
               return (
                 <Fragment key={usage}>
-                  <span>{label}</span>
+                  <span>{t(`app.model.usage.${usage}`)}</span>
                   <span>{name}</span>
                 </Fragment>
               );

@@ -28,7 +28,6 @@ describe("AgentFunctionModelsDialog", () => {
       snapshot: {
         model_selection: {
           agent: "a",
-          translation: "a",
           agent_batch_translation: null,
           agent_media: null,
         },

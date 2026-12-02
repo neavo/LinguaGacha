@@ -37,6 +37,11 @@ vi.mock("@frontend/app/locale/locale-context", () => ({
 function create_snapshot(name = "自定义模型"): ModelPageSnapshotResponse {
   return {
     snapshot: {
+      model_selection: {
+        agent: "preset",
+        agent_batch_translation: null,
+        agent_media: null,
+      },
       models: [
         create_model_snapshot({
           id: "preset",
@@ -351,5 +356,44 @@ describe("useModelPageState", () => {
       expect.any(Error),
     );
     expect(latest_state!.snapshot.models[1]?.name).toBe("已保存");
+  });
+
+  it("用途选择复用统一写队列提交并去重，失败保留当前用途快照", async () => {
+    api_fetch_mock.mockResolvedValue(create_snapshot());
+    await render_hook();
+    api_fetch_mock.mockClear();
+
+    await act(async () =>
+      latest_state!.request_select_model_usage({ target: "agent", model_id: "preset" }),
+    );
+    expect(api_fetch_mock).not.toHaveBeenCalled();
+
+    const target = "agent_batch_translation";
+    const follow = create_snapshot().snapshot.model_selection;
+    api_fetch_mock
+      .mockResolvedValueOnce({ model_selection: { ...follow, [target]: "custom" } })
+      .mockResolvedValueOnce({ model_selection: follow });
+    // 用户可在第一次保存返回前恢复跟随，第二次去重必须读取队列中的最新快照。
+    await act(async () => {
+      await Promise.all([
+        latest_state!.request_select_model_usage({ target, model_id: "custom" }),
+        latest_state!.request_select_model_usage({ target, model_id: null }),
+      ]);
+    });
+    expect(api_fetch_mock.mock.calls).toEqual([
+      ["/api/models/select", { target, model_id: "custom" }],
+      ["/api/models/select", { target, model_id: null }],
+    ]);
+    expect(latest_state!.snapshot.model_selection[target]).toBeNull();
+
+    api_fetch_mock.mockRejectedValueOnce(new Error("select failed"));
+    await act(async () =>
+      latest_state!.request_select_model_usage({
+        target,
+        model_id: "custom",
+      }),
+    );
+    expect(latest_state!.snapshot.model_selection[target]).toBeNull();
+    expect(push_toast).toHaveBeenCalledWith("app.feedback.save_failed", expect.any(Error));
   });
 });

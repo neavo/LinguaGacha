@@ -1,6 +1,6 @@
-import { act, type ReactNode } from "react";
+import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 
 import { create_model_snapshot } from "@frontend/pages/model-page/model-test-fixture";
 import {
@@ -11,39 +11,11 @@ import { LocaleProvider } from "@frontend/app/locale/locale-provider";
 import { TooltipProvider } from "@frontend/shadcn/tooltip";
 import { ModelItemChip } from "./model-item-chip";
 
-const { use_sortable_mock } = vi.hoisted(() => ({
-  use_sortable_mock: vi.fn(),
-}));
-
-vi.mock("@dnd-kit/react/sortable", async (import_original) => {
-  const mock_module = {
-    ...(await import_original<typeof import("@dnd-kit/react/sortable")>()),
-    useSortable: use_sortable_mock,
-  };
-  return { ...mock_module, default: mock_module };
-});
-
-vi.mock("@frontend/widgets/app-dropdown-menu", () => ({
-  AppDropdownMenu: (props: { children: ReactNode }) => <div>{props.children}</div>,
-  AppDropdownMenuTrigger: (props: { children?: ReactNode; render?: ReactNode }) => (
-    <>{props.render ?? props.children}</>
-  ),
-}));
-
 afterEach(reset_model_auth_for_tests);
 
 describe("ModelItemChip", () => {
   let container: HTMLDivElement | null = null;
   let root: Root | null = null;
-
-  beforeEach(() => {
-    use_sortable_mock.mockReset();
-    use_sortable_mock.mockReturnValue({
-      isDragSource: false,
-      ref: vi.fn(),
-      handleRef: vi.fn(),
-    });
-  });
 
   afterEach(async () => {
     if (root !== null) {
@@ -87,7 +59,7 @@ describe("ModelItemChip", () => {
     expect(model_button?.disabled).toBe(false);
   });
 
-  it("ChatGPT 固定入口随账户快照更新图标状态", async () => {
+  it("ChatGPT 固定入口随账户快照切换图标与拖拽手柄", async () => {
     container = document.createElement("div");
     root = createRoot(container);
     const snapshot = {
@@ -101,22 +73,25 @@ describe("ModelItemChip", () => {
       apply_model_auth_snapshot(snapshot);
       root?.render(
         <LocaleProvider locale="zh-CN">
-          <ModelItemChip
-            icon={null}
-            index={0}
-            model={create_model_snapshot({
-              group: "preset",
-              provider: "chatgpt",
-              protocol: "siwc",
-            })}
-            drag_disabled={true}
-            menu={null}
-          />
+          <TooltipProvider>
+            <ModelItemChip
+              icon={null}
+              index={0}
+              model={create_model_snapshot({
+                group: "preset",
+                provider: "chatgpt",
+                protocol: "siwc",
+              })}
+              drag_disabled={false}
+              menu={null}
+            />
+          </TooltipProvider>
         </LocaleProvider>,
       );
     });
     const chip = container.querySelector("[data-auth-state]");
     expect(chip?.getAttribute("data-auth-state")).toBe("disconnected");
+    expect(container.querySelector(".model-page__drag-handle")).toBeNull();
     await act(async () => {
       apply_model_auth_snapshot({
         ...snapshot,
@@ -126,5 +101,6 @@ describe("ModelItemChip", () => {
       });
     });
     expect(chip?.getAttribute("data-auth-state")).toBe("connected");
+    expect(container.querySelector(".model-page__drag-handle")).not.toBeNull();
   });
 });

@@ -153,10 +153,27 @@ it("固定预设采用主用途选中的配置，并重映射所有用途", () =
     },
   ]);
   expect(selection).toEqual({
-    translation: "sakura",
     agent: "chatgpt",
     agent_media: "chatgpt",
     agent_batch_translation: "chatgpt",
+  });
+});
+
+it("旧版 translation 在缺少翻译子模型时平滑迁入统一翻译用途", () => {
+  const { selection } = migrate(
+    [
+      { id: "main", api_url: "https://api.openai.com/v1", api_key: "k1" },
+      { id: "preset-sakura", api_url: "http://sakura.lan:8181" },
+    ],
+    {
+      agent: "main",
+      translation: "preset-sakura",
+    },
+  );
+  expect(selection).toEqual({
+    agent: "main",
+    agent_batch_translation: "sakura",
+    agent_media: null,
   });
 });
 

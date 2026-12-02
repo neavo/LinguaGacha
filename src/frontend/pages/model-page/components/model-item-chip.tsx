@@ -11,7 +11,11 @@ import {
   useAntigravityAuthSnapshot,
   useModelAuthSnapshot,
 } from "@frontend/app/state/model-auth-store";
-import { get_model_access, type ProviderIconSnapshot } from "@domain/model";
+import {
+  get_model_access,
+  type ModelSelectionTarget,
+  type ProviderIconSnapshot,
+} from "@domain/model";
 import { useI18n } from "@frontend/app/locale/locale-context";
 import { Tooltip, TooltipContent, TooltipTrigger, TooltipTarget } from "@frontend/shadcn/tooltip";
 
@@ -20,12 +24,12 @@ type ModelItemChipProps = {
   icon: ProviderIconSnapshot | null;
   index: number;
   drag_disabled: boolean;
+  usages?: readonly ModelSelectionTarget[];
   menu: ReactNode;
 };
 
-/** 单个模型条目只承接拖拽与配置菜单，不表达任务用途选择。 */
+/** 单个模型条目：左侧手柄支持拖拽排序或拖入顶部用途槽，按钮承接配置菜单并展示用途装饰条。 */
 export function ModelItemChip(props: ModelItemChipProps): JSX.Element {
-  const { t } = useI18n();
   const access = get_model_access(props.model);
   const auth = useModelAuthSnapshot(access === "chatgpt");
   const acp = useAntigravityAuthSnapshot(access === "antigravity");
@@ -35,30 +39,41 @@ export function ModelItemChip(props: ModelItemChipProps): JSX.Element {
       : access === "antigravity"
         ? acp?.status === "connected"
         : undefined;
-  const pinned = props.model.group === "preset";
-  const drag_label = t(props.drag_disabled ? "app.drag.disabled" : "app.drag.enabled");
-  const {
-    isDragSource: isDragging,
-    handleRef,
-    ref,
-  } = useSortable({
+
+  const preset = props.model.group === "preset";
+  const show_handle = !preset || connected !== false;
+  // 预设模型只可拖出，自定义模型还可接收组内排序。
+  const { isDragSource, handleRef, ref } = useSortable({
     ...SORTABLE_OPTIONS,
+    group: props.model.group,
     index: props.index,
     id: props.model.id,
-    disabled: props.drag_disabled || pinned,
+    disabled: {
+      draggable: props.drag_disabled || !show_handle,
+      droppable: props.drag_disabled || preset,
+    },
   });
+  const { t } = useI18n();
+  const drag_label = t(
+    props.drag_disabled
+      ? "app.drag.disabled"
+      : props.model.group === "preset"
+        ? "app.drag.handle"
+        : "app.drag.enabled",
+  );
+  const usages = props.usages ?? [];
 
   return (
     <div
       ref={ref}
       className="model-page__item-chip"
-      data-dragging={isDragging ? "true" : undefined}
+      data-dragging={isDragSource ? "true" : undefined}
       data-auth-state={
         connected === undefined ? undefined : connected ? "connected" : "disconnected"
       }
     >
-      {pinned ? null : (
-        <Tooltip disabled={isDragging}>
+      {show_handle ? (
+        <Tooltip disabled={isDragSource}>
           <TooltipTrigger
             render={
               <TooltipTarget className="model-page__drag-slot">
@@ -79,15 +94,22 @@ export function ModelItemChip(props: ModelItemChipProps): JSX.Element {
           />
           <TooltipContent>{drag_label}</TooltipContent>
         </Tooltip>
-      )}
+      ) : null}
 
       <AppDropdownMenu>
         <AppDropdownMenuTrigger
           render={
             <AppButton type="button" variant="outline" className="model-page__name-trigger">
-              {pinned && <ModelProviderIcon icon={props.icon} />}
+              {!show_handle && <ModelProviderIcon icon={props.icon} />}
               <span className="model-page__name-text">{props.model.name}</span>
               <ChevronDown data-icon="inline-end" />
+              {usages.length > 0 ? (
+                <span className="model-page__usage-bars" aria-hidden="true">
+                  {usages.map((usage) => (
+                    <span key={usage} className="model-page__usage-bar" data-usage={usage} />
+                  ))}
+                </span>
+              ) : null}
             </AppButton>
           }
         />

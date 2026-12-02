@@ -1,5 +1,6 @@
 import type {
   ModelSelection,
+  ModelSelectionTarget,
   AgentFunctionUsage,
   ModelThinkingLevel,
   ModelGroup,
@@ -12,10 +13,10 @@ export type ModelSelectionInput = {
   thinking_level?: ModelThinkingLevel;
 };
 
-/** 页面为菜单选择补充用途，跟随项用于 Agent 子模型。 */
+/** 页面为菜单选择补充用途，跟随项用于可跟随主控的功能模型。 */
 export type ModelSelectionChange =
   | (ModelSelectionInput & {
-      target: "translation" | "agent" | AgentFunctionUsage;
+      target: ModelSelectionTarget;
     })
   | { target: AgentFunctionUsage; model_id: null };
 

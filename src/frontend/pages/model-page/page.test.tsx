@@ -2,7 +2,14 @@ import {
   apply_antigravity_auth_snapshot,
   reset_model_auth_for_tests,
 } from "@frontend/app/state/model-auth-store";
-import { act } from "react";
+import { act, type ComponentProps } from "react";
+import type {
+  DragDropProvider,
+  DragStartEvent,
+  DragOverEvent,
+  DragEndEvent,
+  DragDropManager,
+} from "@dnd-kit/react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -14,6 +21,19 @@ const { open_external_url_mock, push_toast_mock, use_model_page_state_mock } = v
   push_toast_mock: vi.fn(),
   use_model_page_state_mock: vi.fn(),
 }));
+
+// renderer 测试没有布局，由测试指定碰撞结果，页面仍使用真实排序 Hook。
+let drag_events: ComponentProps<typeof DragDropProvider>;
+vi.mock("@dnd-kit/react", async (original) => {
+  const actual = await original<typeof import("@dnd-kit/react")>();
+  return {
+    ...actual,
+    DragDropProvider: (props: typeof drag_events) => {
+      drag_events = props;
+      return <actual.DragDropProvider {...props} />;
+    },
+  };
+});
 
 vi.mock("@frontend/app/locale/locale-context", () => ({
   useI18n: () => ({ t: (key: string) => key }),
@@ -61,7 +81,14 @@ function create_model_page_state() {
       ],
       load_status: "ready",
       refresh_snapshot: vi.fn(),
-      snapshot: { models: [model] },
+      snapshot: {
+        model_selection: {
+          agent: model.id,
+          agent_batch_translation: null as string | null,
+          agent_media: null as string | null,
+        },
+        models: [model],
+      },
       readonly: false,
       test_disabled: false,
       dialog_state: null,
@@ -76,6 +103,7 @@ function create_model_page_state() {
       request_add_model: vi.fn(),
       request_copy_model: vi.fn(),
       request_reorder_models: vi.fn(),
+      request_select_model_usage: vi.fn(),
       request_reset_model: vi.fn(),
       request_delete_model: vi.fn(),
       request_logout: vi.fn(),
@@ -204,5 +232,46 @@ describe("ModelPage", () => {
     expect(state.request_delete_model).toHaveBeenCalledExactlyOnceWith("other");
     expect(state.request_copy_model).toHaveBeenCalledExactlyOnceWith("other");
     expect(open_dialog).toHaveBeenCalledExactlyOnceWith("basic", "other");
+  });
+
+  it("跨组拖入用途槽只提交用途，列表可同时展示多个用途", async () => {
+    const { state } = create_model_page_state();
+    const custom = create_model_snapshot({ id: "custom-1", name: "自定义翻译" });
+    state.snapshot.models.push(custom, create_model_snapshot({ id: "other" }));
+    state.snapshot.model_selection = {
+      agent: "model-openai-1",
+      agent_batch_translation: "custom-1",
+      agent_media: "custom-1",
+    };
+    use_model_page_state_mock.mockReturnValue(state);
+    container = document.createElement("div");
+    document.body.append(container);
+    root = createRoot(container);
+    await act(async () => root!.render(<ModelPage />));
+
+    const manager = { actions: { stop: vi.fn() } } as unknown as DragDropManager;
+    const over = { operation: { source: { id: custom.id }, target: { id: "other", data: {} } } };
+    await act(async () => drag_events.onDragStart!(over as DragStartEvent, manager));
+    await act(async () => drag_events.onDragOver!(over as DragOverEvent, manager));
+    const drop = {
+      operation: { source: { id: custom.id }, target: { data: { usage: "agent" } } },
+      canceled: false,
+    };
+    await act(async () => drag_events.onDragEnd!(drop as unknown as DragEndEvent, manager));
+    expect(state.request_select_model_usage).toHaveBeenCalledExactlyOnceWith({
+      target: "agent",
+      model_id: custom.id,
+    });
+    expect(state.request_reorder_models).not.toHaveBeenCalled();
+
+    // 列表中的自定义模型同时承担翻译与音视频两个用途，底部并排两段装饰条。
+    const custom_trigger = [...container.querySelectorAll(".model-page__name-trigger")].find((el) =>
+      el.textContent?.includes("自定义翻译"),
+    )!;
+    expect(
+      [...custom_trigger.querySelectorAll(".model-page__usage-bar")].map((el) =>
+        el.getAttribute("data-usage"),
+      ),
+    ).toEqual(["agent_batch_translation", "agent_media"]);
   });
 });

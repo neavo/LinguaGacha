@@ -52,7 +52,7 @@ describe("useModelSelection", () => {
 
     expect(api.fetch).toHaveBeenCalledOnce();
     expect(api.fetch).toHaveBeenCalledWith("/api/models/select", {
-      target: "translation",
+      target: "agent",
       model_id: "openai",
     });
     expect(container.textContent).toContain("preset:OFF:true");
@@ -93,7 +93,7 @@ describe("useModelSelection", () => {
     const container = await render_probe();
     await act(async () => find_button(container, "combined").click());
     expect(api.fetch).toHaveBeenLastCalledWith("/api/models/select", {
-      target: "translation",
+      target: "agent",
       model_id: "preset",
       thinking_level: "HIGH",
     });
@@ -103,7 +103,7 @@ describe("useModelSelection", () => {
     api.fetch.mockResolvedValueOnce(snapshot("openai"));
     await act(async () => find_button(container, "saved-level").click());
     expect(api.fetch).toHaveBeenLastCalledWith("/api/models/select", {
-      target: "translation",
+      target: "agent",
       model_id: "openai",
       thinking_level: "OFF",
     });
@@ -166,14 +166,14 @@ describe("useModelSelection", () => {
 function Probe(): JSX.Element {
   const controller = useModelSelection();
   const selected = controller.snapshot.models.find(
-    (model) => model.id === controller.snapshot.model_selection.translation,
+    (model) => model.id === controller.snapshot.model_selection.agent,
   );
   return (
     <div>
       <button
         onClick={() =>
           void controller.select_model({
-            target: "translation",
+            target: "agent",
             model_id: "preset",
             thinking_level: "HIGH",
           })
@@ -184,7 +184,7 @@ function Probe(): JSX.Element {
       <button
         onClick={() =>
           void controller.select_model({
-            target: "translation",
+            target: "agent",
             model_id: "openai",
             thinking_level: "OFF",
           })
@@ -207,18 +207,16 @@ function Probe(): JSX.Element {
       >
         follow
       </button>
-      <span>{`${controller.snapshot.model_selection.translation}:${selected?.thinking_level ?? "OFF"}:${controller.updating.toString()}`}</span>
-      <button
-        onClick={() => void controller.select_model({ target: "translation", model_id: "preset" })}
-      >
+      <span>{`${controller.snapshot.model_selection.agent}:${selected?.thinking_level ?? "OFF"}:${controller.updating.toString()}`}</span>
+      <button onClick={() => void controller.select_model({ target: "agent", model_id: "preset" })}>
         same
       </button>
-      <button
-        onClick={() => void controller.select_model({ target: "translation", model_id: "openai" })}
-      >
+      <button onClick={() => void controller.select_model({ target: "agent", model_id: "openai" })}>
         change
       </button>
-      <button onClick={() => void controller.select_model({ target: "agent", model_id: "openai" })}>
+      <button
+        onClick={() => void controller.select_model({ target: "agent_media", model_id: "openai" })}
+      >
         other
       </button>
     </div>
@@ -233,8 +231,7 @@ function snapshot(
 ): ModelSelectionSnapshot {
   return {
     model_selection: {
-      translation: selected,
-      agent: "preset",
+      agent: selected,
       agent_batch_translation: batch_model_id,
       agent_media: null,
     },
