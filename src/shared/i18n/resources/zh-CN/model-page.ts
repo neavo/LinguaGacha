@@ -15,8 +15,8 @@ export const zh_cn_model_page = {
   },
   title: "模型管理",
   category: {
-    preset: { description: "应用内置的预设模型" },
-    custom: { description: "通过接口密钥或本地地址连接的模型" },
+    preset: { description: "应用内置的特殊模型供应商" },
+    custom: { description: "由你自行管理的通用模型供应商" },
   },
   copy_name: "{NAME}_副本",
   action: {

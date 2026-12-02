@@ -17,8 +17,8 @@ export const ko_kr_model_page = {
   },
   title: "모델 관리",
   category: {
-    preset: { description: "앱에 내장된 프리셋 모델" },
-    custom: { description: "API 키 또는 로컬 주소로 연결하는 모델" },
+    preset: { description: "앱에 내장된 특수 모델 제공업체" },
+    custom: { description: "직접 관리하는 범용 모델 제공업체" },
   },
   copy_name: "{NAME}_사본",
   action: {

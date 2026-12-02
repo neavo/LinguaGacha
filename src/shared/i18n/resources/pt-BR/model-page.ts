@@ -19,9 +19,9 @@ export const pt_br_model_page = {
   title: "Gerenciamento de modelos",
   category: {
     preset: {
-      description: "Modelos predefinidos integrados ao aplicativo",
+      description: "Provedores de modelos especializados integrados ao aplicativo",
     },
-    custom: { description: "Modelos conectados com uma chave de API ou um endereço local" },
+    custom: { description: "Provedores de modelos de uso geral que você gerencia" },
   },
   copy_name: "{NAME}_cópia",
   action: {

@@ -19,9 +19,9 @@ export const en_us_model_page = {
   title: "Model management",
   category: {
     preset: {
-      description: "Built-in preset models of the application",
+      description: "Specialized model providers built into the app",
     },
-    custom: { description: "Models connected with an API key or a local address" },
+    custom: { description: "General-purpose model providers you manage" },
   },
   copy_name: "{NAME}_copy",
   action: {

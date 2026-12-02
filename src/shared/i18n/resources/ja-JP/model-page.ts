@@ -17,8 +17,8 @@ export const ja_jp_model_page = {
   },
   title: "モデル管理",
   category: {
-    preset: { description: "アプリ内蔵のプリセットモデル" },
-    custom: { description: "API キーまたはローカルアドレスで接続するモデル" },
+    preset: { description: "アプリに組み込まれた専用モデルプロバイダー" },
+    custom: { description: "自分で管理する汎用モデルプロバイダー" },
   },
   copy_name: "{NAME}_コピー",
   action: {

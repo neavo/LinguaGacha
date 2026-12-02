@@ -19,9 +19,9 @@ export const de_de_model_page = {
   title: "Modellverwaltung",
   category: {
     preset: {
-      description: "Integrierte voreingestellte Modelle der Anwendung",
+      description: "In der App integrierte spezialisierte Modellanbieter",
     },
-    custom: { description: "Modelle mit API-Schlüssel oder lokaler Adresse" },
+    custom: { description: "Allgemeine Modellanbieter, die du selbst verwaltest" },
   },
   copy_name: "{NAME}_Kopie",
   action: {
