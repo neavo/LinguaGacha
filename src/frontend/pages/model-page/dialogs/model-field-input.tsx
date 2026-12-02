@@ -1,13 +1,15 @@
 import { type ComponentProps, useState } from "react";
-import { Input } from "@frontend/shadcn/input";
+import { ValidatedInput } from "@frontend/widgets/validated-input";
+import { useFieldValidation } from "@frontend/widgets/use-field-validation";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@frontend/shadcn/tooltip";
 
 type ModelFieldInputProps = Omit<
-  ComponentProps<typeof Input>,
+  ComponentProps<"input">,
   "value" | "onChange" | "onBlur" | "onKeyDown"
 > & {
   value: string;
   preview?: boolean;
+  validate?: (text: string) => string | null;
   normalize: (text: string) => string;
   onCommit: (value: string) => Promise<boolean>;
 };
@@ -17,6 +19,7 @@ export function ModelFieldInput({
   value,
   preview,
   normalize,
+  validate,
   onCommit,
   ...props
 }: ModelFieldInputProps) {
@@ -25,8 +28,13 @@ export function ModelFieldInput({
   );
   if (draft && draft.baseline !== value) set_draft(null);
   const text = draft?.text ?? value;
+  const validation = useFieldValidation(() =>
+    draft && !props.readOnly && !props.disabled ? (validate?.(text) ?? null) : null,
+  );
+  /** 仅提交已修改的合法草稿，回包后恢复当前快照。 */
   async function commit() {
     if (!draft || draft.saving) return;
+    if (!validation.accept(false)) return;
     const next = normalize(draft.text);
     if (props.readOnly || props.disabled || next === value) {
       set_draft(null);
@@ -38,20 +46,38 @@ export function ModelFieldInput({
     set_draft((current) => (current === pending ? null : current)); // 旧回包不清空新快照上的草稿。
   }
   const input = (
-    <Input
+    <ValidatedInput
+      {...validation.input}
       {...props}
       value={text}
       readOnly={props.readOnly || draft?.saving}
+      onPaste={(event) => {
+        const field = event.currentTarget;
+        if (!validate || field.readOnly || field.type !== "text") return;
+        const pasted = event.clipboardData.getData("text/plain");
+        if (!/[\r\n]/u.test(pasted)) return;
+        // 单行控件会在 input 事件前删除换行。保留无法通过校验的原始粘贴草稿，避免提交拼错的密钥。
+        const next =
+          field.value.slice(0, field.selectionStart ?? 0) +
+          pasted +
+          field.value.slice(field.selectionEnd ?? field.value.length);
+        if (validate(next)) {
+          event.preventDefault();
+          set_draft({ baseline: value, text: next, saving: false });
+        }
+      }}
       onChange={(event) => set_draft({ baseline: value, text: event.target.value, saving: false })}
       onBlur={() => void commit()}
       onKeyDown={(event) => {
-        if (event.key === "Enter" && !event.nativeEvent.isComposing) event.currentTarget.blur();
+        if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
+        event.preventDefault();
+        if (validation.accept()) event.currentTarget.blur();
       }}
     />
   );
   return preview ? (
-    <Tooltip disabled={!text}>
-      <TooltipTrigger render={input} />
+    <Tooltip disabled={!text || Boolean(validation.input.error_message)}>
+      <TooltipTrigger render={<span className="inline-flex">{input}</span>} />
       <TooltipContent side="left">{text}</TooltipContent>
     </Tooltip>
   ) : (

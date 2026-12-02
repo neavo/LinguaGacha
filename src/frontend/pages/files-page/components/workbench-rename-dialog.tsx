@@ -1,12 +1,7 @@
 import { type JSX, useState } from "react";
-import { push_toast } from "@frontend/app/feedback/desktop-toast";
 import { useI18n } from "@frontend/app/locale/locale-context";
-import {
-  InputGroup,
-  InputGroupAddon,
-  InputGroupInput,
-  InputGroupText,
-} from "@frontend/shadcn/input-group";
+import { ValidatedInput } from "@frontend/widgets/validated-input";
+import { useFieldValidation } from "@frontend/widgets/use-field-validation";
 import { AppPageDialog } from "@frontend/widgets/app-page-dialog";
 import { project_asset_extension } from "@shared/project/project-asset-paths";
 import { is_portable_file_name } from "@shared/utils/file-name";
@@ -28,17 +23,20 @@ export function WorkbenchRenameDialog(props: WorkbenchRenameDialogProps): JSX.El
   const [stem, set_stem] = useState(original_stem);
   const title = t("workbench_page.action.rename");
 
+  const trimmed = stem.trim();
+  const validation = useFieldValidation(() =>
+    !trimmed
+      ? t("app.feedback.name_required")
+      : !is_portable_file_name(trimmed) ||
+          project_asset_extension(trimmed + extension) !== extension
+        ? t("app.feedback.invalid_file_name")
+        : null,
+  );
   /** 保留目录和扩展名，只提交用户编辑的主干。 */
   function submit(): void {
-    const trimmed = stem.trim();
-    if (stem === original_stem || trimmed === original_stem) return props.on_close();
-    const name = trimmed + extension;
-    // 游戏输出目录沿用主干，拼接后缀会掩盖主干末尾的点。
-    if (!is_portable_file_name(trimmed) || project_asset_extension(name) !== extension) {
-      push_toast("warning", t("app.feedback.invalid_file_name"));
-      return;
-    }
-    props.on_submit(file_path.slice(0, basename_start) + name);
+    if (trimmed && (stem === original_stem || trimmed === original_stem)) return props.on_close();
+    if (!validation.accept()) return;
+    props.on_submit(file_path.slice(0, basename_start) + trimmed + extension);
   }
 
   return (
@@ -53,21 +51,16 @@ export function WorkbenchRenameDialog(props: WorkbenchRenameDialogProps): JSX.El
         onSelect: submit,
       }}
     >
-      <InputGroup>
-        <InputGroupInput
-          autoFocus
-          aria-label={title}
-          value={stem}
-          disabled={props.submitting}
-          onFocus={(event) => event.target.select()}
-          onChange={(event) => set_stem(event.target.value)}
-        />
-        {extension === "" ? null : (
-          <InputGroupAddon align="inline-end">
-            <InputGroupText>{extension}</InputGroupText>
-          </InputGroupAddon>
-        )}
-      </InputGroup>
+      <ValidatedInput
+        {...validation.input}
+        suffix={extension}
+        autoFocus
+        aria-label={title}
+        value={stem}
+        disabled={props.submitting}
+        onFocus={(event) => event.target.select()}
+        onChange={(event) => set_stem(event.target.value)}
+      />
     </AppPageDialog>
   );
 }

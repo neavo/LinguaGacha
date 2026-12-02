@@ -117,21 +117,6 @@ export function SkillEditor({
           on_change={editor.change_file}
         >
           <Card className="document-editor__content" data-readonly={readonly || undefined}>
-            {editor.invalid && !readonly && (
-              <div className="document-editor__error">
-                <span>{t(`knowledge_page.editor.invalid_${editor.invalid}`)}</span>
-                <AppButton
-                  size="sm"
-                  variant="ghost"
-                  disabled={editor.busy || editor.saving}
-                  onClick={() => {
-                    void editor.recover();
-                  }}
-                >
-                  {t("knowledge_page.editor.discard")}
-                </AppButton>
-              </div>
-            )}
             {editor.file.text === null ? (
               <div className="document-editor__unsupported">
                 {t("knowledge_page.editor.unsupported")}
@@ -152,7 +137,23 @@ export function SkillEditor({
                         : "plain"
                 }
                 read_only={locked}
-                aria_invalid={editor.invalid !== null}
+                error_message={
+                  editor.invalid && !readonly
+                    ? t(`knowledge_page.editor.invalid_${editor.invalid}`)
+                    : null
+                }
+                error_action={
+                  <AppButton
+                    size="sm"
+                    variant="ghost"
+                    disabled={editor.busy || editor.saving}
+                    onClick={() => {
+                      void editor.recover();
+                    }}
+                  >
+                    {t("knowledge_page.editor.discard")}
+                  </AppButton>
+                }
                 extensions={editor.file.document ? skill_editor_extension : undefined}
                 indent_with_tab
                 value={editor.draft}

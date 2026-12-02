@@ -5,9 +5,6 @@ import { LocaleProvider } from "@frontend/app/locale/locale-provider";
 import { create_text_resolver } from "@shared/i18n";
 import { WorkbenchRenameDialog } from "./workbench-rename-dialog";
 
-const toast = vi.hoisted(() => vi.fn());
-vi.mock("@frontend/app/feedback/desktop-toast", () => ({ push_toast: toast }));
-
 const t = create_text_resolver("zh-CN");
 
 describe("工作台改名弹窗", () => {
@@ -18,7 +15,6 @@ describe("工作台改名弹窗", () => {
   beforeEach(() => {
     submit.mockReset();
     close.mockReset();
-    toast.mockReset();
     host = document.body.appendChild(document.createElement("div"));
     root = createRoot(host);
   });
@@ -66,7 +62,6 @@ describe("工作台改名弹窗", () => {
     await confirm_name(" chapter ");
     expect(close).toHaveBeenCalledOnce();
     expect(submit).not.toHaveBeenCalled();
-    expect(toast).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -75,7 +70,7 @@ describe("工作台改名弹窗", () => {
   ])("提交时拒绝改变扩展名或产生非法主干 %s → %s", async (file, stem) => {
     await render(file);
     await confirm_name(stem);
-    expect(toast).toHaveBeenCalledWith("warning", t("app.feedback.invalid_file_name"));
+    expect(document.querySelector("input")?.getAttribute("aria-invalid")).toBe("true");
     expect(submit).not.toHaveBeenCalled();
     expect(close).not.toHaveBeenCalled();
     expect(document.querySelector("input")?.value).toBe(stem);

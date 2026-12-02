@@ -9,6 +9,7 @@ export const zh_cn_quality_rule_editor = {
   },
   feedback: {
     regex_invalid: "正则表达式无效",
+    rule_required: "规则不能为空。",
     source_required: "原文不能为空",
   },
   fields: {

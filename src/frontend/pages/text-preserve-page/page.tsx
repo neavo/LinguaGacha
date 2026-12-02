@@ -142,7 +142,7 @@ export function TextPreservePage(): JSX.Element {
         entry={page_state.editing.dialog_state.draft_entry}
         saving={page_state.editing.dialog_state.saving}
         readonly={page_state.readonly}
-        invalid={page_state.editing.dialog_state.invalid}
+        error_message={page_state.editing.dialog_state.error_message}
         on_change={page_state.editing.update_dialog_draft}
         on_save={page_state.editing.save_dialog_entry}
         on_close={page_state.editing.request_close_dialog}

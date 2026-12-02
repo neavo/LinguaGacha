@@ -42,7 +42,7 @@ export type QualityRuleDialogState<E> = {
   insert_after_entry_id: string | null;
   draft_entry: QualityRuleDraft<E>;
   saving: boolean;
-  invalid: boolean;
+  error_message: string | null;
 };
 const IMPORT_KIND = {
   glossary: QualityRuleImportRuleTypeValue.GLOSSARY,
@@ -101,7 +101,7 @@ export function useQualityRuleEditing<K extends QualityRuleKind>(options: {
     insert_after_entry_id: null,
     draft_entry: { ...options.empty_entry },
     saving: false,
-    invalid: false,
+    error_message: null,
   });
   const [dialog_state, set_dialog_state] = useState<QualityRuleDialogState<Entry>>(empty_dialog);
   const [confirm_state, set_confirm_state] = useState<QualityRuleConfirmState>(
@@ -269,18 +269,20 @@ export function useQualityRuleEditing<K extends QualityRuleKind>(options: {
       return {
         ...state,
         draft_entry,
-        invalid: state.invalid && options.validate(options.normalize(draft_entry)) !== null,
+        error_message: state.error_message
+          ? options.validate(options.normalize(draft_entry))
+          : null,
       };
     });
   }
-  /** 校验草稿，术语和保护规则经覆盖确认后提交。 */
-  async function save_dialog_entry(): Promise<void> {
+  /** 由保存入口通知弹窗定位非法字段；有效草稿继续进入对应的覆盖确认流程。 */
+  async function save_dialog_entry(on_invalid?: () => void): Promise<void> {
     if (readonly || busy.current) return;
     const draft = options.normalize(dialog_state.draft_entry);
     const error = options.validate(draft);
     if (error !== null) {
-      set_dialog_state({ ...dialog_state, invalid: true });
-      push_error_toast(t("app.feedback.save_failed"), error);
+      set_dialog_state({ ...dialog_state, error_message: error });
+      on_invalid?.();
       return;
     }
     const entry = {

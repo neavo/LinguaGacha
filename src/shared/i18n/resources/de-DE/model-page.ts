@@ -56,6 +56,10 @@ export const de_de_model_page = {
     delete_last_one: "Unter „Meine Modelle“ muss mindestens ein Modell bleiben",
     agent_limits_adjusted:
       "Ungültige Einstellungen wurden automatisch auf eine gültige Konfiguration angepasst …",
+    api_key_invalid: "Gib einen einzeiligen API-Schlüssel ein.",
+    model_id_required: "Gib eine Modell-ID ein.",
+    integer_range_invalid: "Gib eine ganze Zahl zwischen {MIN} und {MAX} ein.",
+    decimal_range_invalid: "Gib eine Zahl zwischen {MIN} und {MAX} ein.",
     json_format_error: "JSON-Formatfehler. Bitte ein gültiges JSON-Objekt eingeben …",
     test_failed: "Modelltest fehlgeschlagen. Bitte später erneut versuchen …",
   },

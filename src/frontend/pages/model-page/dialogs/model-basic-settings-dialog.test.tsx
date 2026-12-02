@@ -316,7 +316,7 @@ describe("ModelBasicSettingsDialog", () => {
     },
   );
 
-  it("名称保留输入中的空格，空白密钥失焦恢复且不提交", async () => {
+  it("名称保留输入中的空格，空白密钥失焦保留且不提交", async () => {
     const on_patch = vi.fn(async () => true);
     await render_basic(on_patch);
     const field = (name: string) =>
@@ -330,10 +330,17 @@ describe("ModelBasicSettingsDialog", () => {
     await act(async () => name.dispatchEvent(new FocusEvent("focusout", { bubbles: true })));
     expect(on_patch).toHaveBeenCalledExactlyOnceWith({ name: "New Name" });
     const key = field("api_key");
-    const previous = key.value;
     await act(async () => change_input_value(key, "  "));
     await act(async () => key.dispatchEvent(new FocusEvent("focusout", { bubbles: true })));
-    expect(key.value).toBe(previous);
+    expect(key.value).toBe("  ");
+    expect(key.getAttribute("aria-invalid")).toBe("true");
+    key.select();
+    const paste = new Event("paste", { bubbles: true, cancelable: true });
+    Object.defineProperty(paste, "clipboardData", { value: { getData: () => "first\nsecond" } });
+    await act(async () => key.dispatchEvent(paste));
+    expect(paste.defaultPrevented).toBe(true);
+    await act(async () => key.dispatchEvent(new FocusEvent("focusout", { bubbles: true })));
+    expect(key.getAttribute("aria-invalid")).toBe("true");
     expect(on_patch).toHaveBeenCalledOnce();
   });
 

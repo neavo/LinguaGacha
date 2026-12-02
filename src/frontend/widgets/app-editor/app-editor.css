@@ -1,4 +1,6 @@
 .app-editor {
+  display: flex;
+  flex-direction: column;
   position: relative;
   width: 100%;
   min-width: 0;
@@ -16,6 +18,31 @@
     color 180ms ease;
 }
 
+.app-editor__viewport {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+}
+.app-editor__error {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  color: var(--destructive);
+  border-top: 1px solid var(--border);
+  font-size: var(--ui-font-size-12);
+}
+.app-editor__error > svg {
+  width: 16px;
+  flex: none;
+}
+.app-editor__error > span {
+  flex: 1;
+  overflow-wrap: anywhere;
+  max-height: 2.8em;
+  line-height: 1.4;
+  overflow: auto;
+}
 .app-editor__mount {
   height: 100%;
   min-height: inherit;

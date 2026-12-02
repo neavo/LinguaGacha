@@ -605,6 +605,8 @@ describe("ModelService 配置管理", () => {
     expect(record?.request).not.toHaveProperty("unknown");
     const save = vi.spyOn(app_setting_service, "save_setting");
     for (const patch of [
+      { name: "  " },
+      { model_id: "  " },
       { api_key: "  " },
       { api_key: "a\nb" },
       { thinking: { level: "unknown" } },

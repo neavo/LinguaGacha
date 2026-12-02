@@ -34,7 +34,7 @@ describe("TextReplacementEditDialog", () => {
           entry={{ src: "hero", dst: "勇者", regex: false, case_sensitive: true }}
           saving={false}
           readonly={false}
-          invalid={false}
+          error_message={null}
           on_change={vi.fn()}
           on_save={vi.fn(async () => undefined)}
           on_close={vi.fn(async () => undefined)}
@@ -70,7 +70,7 @@ describe("TextReplacementEditDialog", () => {
           entry={{ src: "hero", dst: "勇者", regex: false, case_sensitive: true }}
           saving={false}
           readonly={false}
-          invalid={false}
+          error_message={null}
           on_change={on_change}
           on_save={vi.fn(async () => undefined)}
           on_close={vi.fn(async () => undefined)}

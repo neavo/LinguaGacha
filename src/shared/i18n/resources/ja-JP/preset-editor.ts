@@ -22,6 +22,5 @@ export const ja_jp_preset_editor = {
   },
   feedback: {
     exists: "ファイルは既に存在します",
-    name_required: "プリセット名を入力してください",
   },
 } satisfies LocaleMessageSchema<typeof zh_cn_preset_editor>;

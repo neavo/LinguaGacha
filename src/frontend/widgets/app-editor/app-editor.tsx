@@ -1,5 +1,13 @@
-import { type JSX, useEffect, useImperativeHandle, useRef, useState, type Ref } from "react";
-import { WrapText } from "lucide-react";
+import {
+  type JSX,
+  useEffect,
+  useImperativeHandle,
+  useRef,
+  useState,
+  type Ref,
+  type ReactNode,
+} from "react";
+import { TriangleAlert, WrapText } from "lucide-react";
 
 import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
 import {
@@ -54,7 +62,8 @@ type AppEditorBaseProps = {
 
 type AppEditorEditingProps = {
   read_only: boolean;
-  invalid?: boolean;
+  error_message?: string | null;
+  error_action?: ReactNode;
   aria_invalid?: boolean;
   indent_with_tab?: boolean;
   marks?: readonly AppTextMark[];
@@ -86,17 +95,14 @@ type AppEditorViewerProps = AppEditorBaseProps & {
 
 type AppEditorProps = AppEditorDocumentProps | AppEditorFieldProps | AppEditorViewerProps;
 
-type NormalizedAppEditorProps = AppEditorBaseProps & {
-  variant: AppEditorVariant;
-  syntax: AppEditorSyntax;
-  read_only: boolean;
-  invalid: boolean;
-  aria_invalid: boolean;
-  indent_with_tab: boolean;
-  marks: readonly AppTextMark[];
-  on_change?: (next_value: string) => void;
-  on_blur?: (() => void) | undefined;
-};
+type NormalizedAppEditorProps = AppEditorBaseProps &
+  AppEditorEditingProps & {
+    variant: AppEditorVariant;
+    syntax: AppEditorSyntax;
+    aria_invalid: boolean;
+    indent_with_tab: boolean;
+    marks: readonly AppTextMark[];
+  };
 
 // 各维度独立重配，避免 React 属性变化时重建 EditorView 和丢失选区。
 const editor_theme_compartment = new Compartment();
@@ -116,7 +122,6 @@ function normalize_app_editor_props(props: AppEditorProps): NormalizedAppEditorP
       ...props,
       syntax: props.syntax ?? "plain",
       read_only: true,
-      invalid: false,
       aria_invalid: false,
       indent_with_tab: false,
       marks: empty_app_text_marks,
@@ -127,8 +132,7 @@ function normalize_app_editor_props(props: AppEditorProps): NormalizedAppEditorP
     ...props,
     variant: props.variant ?? "document",
     syntax: props.variant === "field" ? "plain" : (props.syntax ?? "plain"),
-    invalid: props.invalid === true,
-    aria_invalid: (props.aria_invalid ?? props.invalid) === true,
+    aria_invalid: Boolean(props.error_message) || props.aria_invalid === true,
     indent_with_tab: props.indent_with_tab ?? true,
     marks: props.marks ?? empty_app_text_marks,
   };
@@ -550,7 +554,7 @@ export function AppEditor(props: AppEditorProps): JSX.Element {
 
   return (
     <div
-      data-invalid={config.invalid ? "true" : undefined}
+      data-invalid={config.error_message ? "true" : undefined}
       data-readonly={read_only ? "true" : undefined}
       className={cn(
         "app-editor",
@@ -558,42 +562,51 @@ export function AppEditor(props: AppEditorProps): JSX.Element {
         variant === "viewer" ? "app-editor--viewer" : undefined,
         wrap_lines_enabled ? "app-editor--wrap-lines" : undefined,
         read_only && variant !== "viewer" ? "app-editor--readonly" : undefined,
-        config.invalid ? "app-editor--invalid" : undefined,
+        config.error_message ? "app-editor--invalid" : undefined,
         props.class_name,
       )}
     >
-      {variant === "field" ? null : (
-        <Tooltip>
-          <TooltipTrigger
-            render={
-              <AppButton
-                type="button"
-                variant="ghost"
-                size="icon-sm"
-                className="app-editor__wrap-action"
-                aria-label={t("app.editor.line_wrap")}
-                aria-pressed={wrap_lines}
-                onPointerDown={(event) => {
-                  // 指针切换只改变视图偏好，保持正文焦点并避免触发失焦提交。
-                  event.preventDefault();
-                }}
-                onClick={() => set_wrap_lines((current_value) => !current_value)}
-              >
-                <WrapText aria-hidden="true" />
-              </AppButton>
-            }
-          />
-          <TooltipContent side="left">
-            <p>
-              {t("app.tooltip.value", {
-                TITLE: t("app.editor.line_wrap"),
-                VALUE: t(wrap_lines ? "app.state.enabled" : "app.state.disabled"),
-              })}
-            </p>
-          </TooltipContent>
-        </Tooltip>
+      <div className="app-editor__viewport">
+        {variant === "field" ? null : (
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <AppButton
+                  type="button"
+                  variant="ghost"
+                  size="icon-sm"
+                  className="app-editor__wrap-action"
+                  aria-label={t("app.editor.line_wrap")}
+                  aria-pressed={wrap_lines}
+                  onPointerDown={(event) => {
+                    // 指针切换只改变视图偏好，保持正文焦点并避免触发失焦提交。
+                    event.preventDefault();
+                  }}
+                  onClick={() => set_wrap_lines((current_value) => !current_value)}
+                >
+                  <WrapText aria-hidden="true" />
+                </AppButton>
+              }
+            />
+            <TooltipContent side="left">
+              <p>
+                {t("app.tooltip.value", {
+                  TITLE: t("app.editor.line_wrap"),
+                  VALUE: t(wrap_lines ? "app.state.enabled" : "app.state.disabled"),
+                })}
+              </p>
+            </TooltipContent>
+          </Tooltip>
+        )}
+        <div ref={editor_mount_ref} className="app-editor__mount" />
+      </div>
+      {config.error_message && (
+        <div className="app-editor__error" role="alert">
+          <TriangleAlert aria-hidden="true" />
+          <span>{config.error_message}</span>
+          {config.error_action}
+        </div>
       )}
-      <div ref={editor_mount_ref} className="app-editor__mount" />
     </div>
   );
 }

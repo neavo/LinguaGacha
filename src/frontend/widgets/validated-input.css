@@ -1,0 +1,13 @@
+.validated-input__warning {
+  color: var(--ui-failure);
+}
+.validated-input__warning:hover {
+  color: color-mix(in srgb, var(--ui-failure) 88%, var(--foreground) 12%);
+}
+[data-slot="input-group-control"][type="number"] {
+  appearance: textfield;
+}
+[data-slot="input-group-control"][type="number"]::-webkit-inner-spin-button,
+[data-slot="input-group-control"][type="number"]::-webkit-outer-spin-button {
+  appearance: none;
+}

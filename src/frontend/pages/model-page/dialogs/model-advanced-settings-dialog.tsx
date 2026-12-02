@@ -1,3 +1,4 @@
+import { parse_bounded_setting_number_draft } from "@frontend/features/settings-editor/setting-number-draft";
 import { ANTIGRAVITY_AUTO_CONCURRENCY, get_model_access } from "@domain/model";
 import { is_json_record, type JsonRecord } from "@domain/json";
 import { SettingsList } from "@frontend/widgets/settings-list/settings-list";
@@ -18,7 +19,6 @@ type ModelAdvancedSettingsDialogProps = {
   readonly: boolean;
   onPatch: (patch: ModelPatch) => Promise<boolean>;
   onAgentLimitsAdjusted: () => void;
-  onJsonFormatError: () => void;
   onClose: () => void;
 };
 
@@ -33,17 +33,6 @@ const THRESHOLD_FIELDS = [
   "concurrency_limit",
   "rpm_limit",
 ] as const;
-
-/** 阈值收口为允许范围内的整数，非法输入归零。 */
-function normalize_threshold_input(value: string): number {
-  const parsed_value = Number(value);
-  if (Number.isFinite(parsed_value)) {
-    const normalized_value = Math.trunc(parsed_value);
-    return Math.min(THRESHOLD_INPUT_MAX, Math.max(THRESHOLD_INPUT_MIN, normalized_value));
-  } else {
-    return 0;
-  }
-}
 
 /** 两项 Agent 容量共享草稿与提交流程。 */
 const AGENT_LIMIT_FIELDS = [
@@ -126,13 +115,14 @@ function format_request_json_text(value: JsonRecord): string {
   return Object.keys(value).length ? JSON.stringify(value, null, 2) : "";
 }
 
+/** 保留非法 JSON 草稿，保存结束或外部快照变化后采用权威值。 */
 function RequestJsonEditor(props: {
   value: JsonRecord;
   readonly: boolean;
   title: string;
   placeholder: string;
   onCommit: (value: JsonRecord) => Promise<boolean>;
-  onInvalid: () => void;
+  invalid_message: string;
 }) {
   const baseline = useMemo(() => format_request_json_text(props.value), [props.value]);
   const [draft, set_draft] = useState<{
@@ -147,7 +137,6 @@ function RequestJsonEditor(props: {
     const value = parse_request_json_text(draft.text);
     if (value === null) {
       set_draft({ ...draft, invalid: true });
-      props.onInvalid();
       return;
     }
     const formatted = format_request_json_text(value);
@@ -169,21 +158,11 @@ function RequestJsonEditor(props: {
       placeholder={props.placeholder}
       aria_label={props.title}
       read_only={locked}
-      invalid={draft?.invalid ?? false}
+      error_message={draft?.invalid ? props.invalid_message : null}
       on_change={(text) => set_draft({ baseline, text, invalid: false, saving: false })}
       on_blur={locked ? undefined : () => void commit()}
     />
   );
-}
-
-/** 按字段边界和步长归一用户输入。 */
-function normalize_generation_value(
-  field_config: GenerationFieldConfig,
-  raw_value: number,
-): number {
-  const clamped_value = Math.min(field_config.max, Math.max(field_config.min, raw_value));
-  const step_count = Math.round((clamped_value - field_config.min) / field_config.step);
-  return Number((field_config.min + step_count * field_config.step).toFixed(2));
 }
 
 /** 编辑任务阈值、Agent 容量及协议支持的请求参数。 */
@@ -193,11 +172,28 @@ export function ModelAdvancedSettingsDialog(props: ModelAdvancedSettingsDialogPr
   const access = get_model_access(model);
   const [saving_agent_limits, set_saving_agent_limits] = useState(false);
 
+  /** 先验证完整草稿，再由字段按提交精度规范化。 */
+  function validate_number(
+    text: string,
+    min: number,
+    max: number,
+    integer: boolean,
+  ): string | null {
+    const value = parse_bounded_setting_number_draft(text, min, max, integer);
+    if (value !== null) return null;
+    return t(
+      integer
+        ? "model_page.feedback.integer_range_invalid"
+        : "model_page.feedback.decimal_range_invalid",
+      { MIN: String(min), MAX: String(max) },
+    );
+  }
+
   /** 一项容量可能调整另一项。成组提交完成前保持两项只读。 */
   async function commit_agent_limit(field: AgentLimitFieldName, text: string): Promise<boolean> {
     const { config, adjusted } = normalize_model_agent_config({
       ...model.agent,
-      [field]: text === "" ? null : Number(text),
+      [field]: Number(text),
     });
     if (adjusted) props.onAgentLimitsAdjusted();
     if (
@@ -246,7 +242,10 @@ export function ModelAdvancedSettingsDialog(props: ModelAdvancedSettingsDialogPr
                 step={1}
                 disabled={props.readonly}
                 value={String(model.threshold[field])}
-                normalize={(text) => String(normalize_threshold_input(text))}
+                validate={(text) =>
+                  validate_number(text, THRESHOLD_INPUT_MIN, THRESHOLD_INPUT_MAX, true)
+                }
+                normalize={(text) => String(Number(text))}
                 onCommit={(text) => props.onPatch({ threshold: { [field]: Number(text) } })}
               />
             }
@@ -270,7 +269,8 @@ export function ModelAdvancedSettingsDialog(props: ModelAdvancedSettingsDialogPr
                 disabled={props.readonly}
                 readOnly={saving_agent_limits}
                 aria-label={t(field_config.title_key)}
-                normalize={(text) => text.trim()}
+                validate={(text) => validate_number(text, 0, Number.MAX_SAFE_INTEGER, true)}
+                normalize={(text) => String(Number(text))}
                 onCommit={(text) => commit_agent_limit(field_config.field_name, text)}
               />
             }
@@ -296,6 +296,7 @@ export function ModelAdvancedSettingsDialog(props: ModelAdvancedSettingsDialogPr
                         {current_enabled ? (
                           <div className="model-page__advanced-number-field">
                             <ModelFieldInput
+                              aria-label={t(field_config.title_key)}
                               type="number"
                               min={field_config.min}
                               max={field_config.max}
@@ -303,10 +304,12 @@ export function ModelAdvancedSettingsDialog(props: ModelAdvancedSettingsDialogPr
                               inputMode="decimal"
                               disabled={props.readonly}
                               value={current_value.toFixed(2)}
+                              validate={(text) =>
+                                validate_number(text, field_config.min, field_config.max, false)
+                              }
                               normalize={(text) =>
-                                (text.trim() && Number.isFinite(Number(text))
-                                  ? normalize_generation_value(field_config, Number(text))
-                                  : current_value
+                                (
+                                  Math.round(Number(text) / field_config.step) * field_config.step
                                 ).toFixed(2)
                               }
                               onCommit={(text) =>
@@ -377,7 +380,7 @@ export function ModelAdvancedSettingsDialog(props: ModelAdvancedSettingsDialogPr
                       title={t(field_config.title_key)}
                       placeholder={t(field_config.placeholder_key)}
                       readonly={read_only}
-                      onInvalid={props.onJsonFormatError}
+                      invalid_message={t("model_page.feedback.json_format_error")}
                       onCommit={(value) =>
                         props.onPatch({ request: { [field_config.field_name]: value } })
                       }

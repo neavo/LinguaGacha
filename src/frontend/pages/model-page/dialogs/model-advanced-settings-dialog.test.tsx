@@ -52,7 +52,6 @@ describe("ModelAdvancedSettingsDialog", () => {
     document.body.append(container);
     root = createRoot(container);
     const on_patch = vi.fn(async () => true);
-    const on_json_format_error = vi.fn();
     const base_model = create_model_snapshot();
     const render_dialog = async (custom_enabled: boolean): Promise<void> => {
       await act(async () => {
@@ -70,7 +69,6 @@ describe("ModelAdvancedSettingsDialog", () => {
             readonly={false}
             onPatch={on_patch}
             onAgentLimitsAdjusted={() => {}}
-            onJsonFormatError={on_json_format_error}
             onClose={() => {}}
           />,
         );
@@ -103,7 +101,9 @@ describe("ModelAdvancedSettingsDialog", () => {
       headers.contentDOM.focus();
       headers.contentDOM.blur();
     });
-    expect(on_json_format_error).toHaveBeenCalledOnce();
+    expect(document.querySelector('[role="alert"]')?.textContent).toContain(
+      "model_page.feedback.json_format_error",
+    );
     expect(headers.contentDOM.getAttribute("aria-invalid")).toBe("true");
     expect(on_patch).not.toHaveBeenCalled();
 
@@ -143,7 +143,6 @@ describe("ModelAdvancedSettingsDialog", () => {
           readonly={false}
           onPatch={on_patch}
           onAgentLimitsAdjusted={on_agent_limits_adjusted}
-          onJsonFormatError={() => {}}
           onClose={() => {}}
         />,
       );
@@ -223,7 +222,6 @@ describe("ModelAdvancedSettingsDialog", () => {
           model={model}
           readonly={readonly}
           onAgentLimitsAdjusted={() => {}}
-          onJsonFormatError={() => {}}
           onPatch={on_patch}
           onClose={() => {}}
         />,
@@ -239,17 +237,14 @@ describe("ModelAdvancedSettingsDialog", () => {
     const input = document.querySelector<HTMLInputElement>(
       'input[aria-label="model_page.fields.concurrency_limit.title"]',
     )!;
-    for (const [text, expected] of [
-      ["3.8", 3],
-      [String(Number(input.max) + 1), Number(input.max)],
-    ] as const) {
-      const calls = on_patch.mock.calls.length;
-      await act(async () => change_input_value(input, text));
-      expect(on_patch).toHaveBeenCalledTimes(calls);
-      await act(async () => input.dispatchEvent(new FocusEvent("focusout", { bubbles: true })));
-      expect(on_patch).toHaveBeenCalledTimes(calls + 1);
-      expect(on_patch).toHaveBeenLastCalledWith({ threshold: { concurrency_limit: expected } });
-    }
+    await act(async () => change_input_value(input, String(Number(input.max) + 1)));
+    await act(async () => input.dispatchEvent(new FocusEvent("focusout", { bubbles: true })));
+    expect(input.getAttribute("aria-invalid")).toBe("true");
+    expect(on_patch).not.toHaveBeenCalled();
+    await act(async () => change_input_value(input, "7"));
+    expect(input.hasAttribute("aria-invalid")).toBe(false);
+    await act(async () => input.dispatchEvent(new FocusEvent("focusout", { bubbles: true })));
+    expect(on_patch).toHaveBeenLastCalledWith({ threshold: { concurrency_limit: 7 } });
     const temperature = document.querySelector<HTMLInputElement>('input[inputmode="decimal"]')!;
     await act(async () => change_input_value(temperature, "0.654"));
     await act(async () => temperature.dispatchEvent(new FocusEvent("focusout", { bubbles: true })));
@@ -282,7 +277,6 @@ describe("ModelAdvancedSettingsDialog", () => {
       },
     });
     const on_patch = vi.fn(async () => false);
-    const on_json_error = vi.fn();
     function render() {
       root?.render(
         <ModelAdvancedSettingsDialog
@@ -290,7 +284,6 @@ describe("ModelAdvancedSettingsDialog", () => {
           readonly={false}
           onPatch={on_patch}
           onAgentLimitsAdjusted={() => {}}
-          onJsonFormatError={on_json_error}
           onClose={() => {}}
         />,
       );
@@ -323,7 +316,6 @@ describe("ModelAdvancedSettingsDialog", () => {
     await act(async () => {
       editor().contentDOM.dispatchEvent(new FocusEvent("blur"));
     });
-    expect(on_json_error).toHaveBeenCalledOnce();
     expect(editor().contentDOM.getAttribute("aria-invalid")).toBe("true");
 
     model = create_model_snapshot({

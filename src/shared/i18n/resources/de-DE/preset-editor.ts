@@ -23,6 +23,5 @@ export const de_de_preset_editor = {
   },
   feedback: {
     exists: "Datei existiert bereits",
-    name_required: "Name der Voreinstellung ist erforderlich",
   },
 } satisfies LocaleMessageSchema<typeof zh_cn_preset_editor>;

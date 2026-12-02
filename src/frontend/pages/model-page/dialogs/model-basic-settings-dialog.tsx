@@ -23,7 +23,8 @@ import { MODEL_THINKING_LEVEL_LABEL_KEY } from "@frontend/features/model-selecti
 import { ModelSelectorDialog } from "@frontend/pages/model-page/dialogs/model-selector-dialog";
 import type { ModelEntrySnapshot, ModelPatch } from "@shared/model-page";
 import { AppButton } from "@frontend/widgets/app-button";
-import { Input } from "@frontend/shadcn/input";
+import { ValidatedInput } from "@frontend/widgets/validated-input";
+import { useFieldValidation } from "@frontend/widgets/use-field-validation";
 import {
   Select,
   SelectContent,
@@ -66,6 +67,11 @@ export function ModelBasicSettingsDialog(props: ModelBasicSettingsDialogProps): 
   // 手动输入与目录选择共用一个编辑入口，一次只打开一个。
   const [model_id_editor, set_model_id_editor] = useState<null | "input" | "selector">(null);
   const [model_id_input_value, set_model_id_input_value] = useState("");
+  const id_validation = useFieldValidation(() =>
+    model_id_editor === "input" && !model_id_input_value.trim()
+      ? t("model_page.feedback.model_id_required")
+      : null,
+  );
   const submitting = useRef(false);
   const [is_model_id_submitting, set_is_model_id_submitting] = useState(false); // 两个编辑入口共用的提交互斥
 
@@ -132,6 +138,7 @@ export function ModelBasicSettingsDialog(props: ModelBasicSettingsDialogProps): 
               <ModelFieldInput
                 className="model-page__field model-page__field--md"
                 value={model.name}
+                validate={(text) => (text.trim() ? null : t("app.feedback.name_required"))}
                 readOnly={name_readonly}
                 placeholder={t("model_page.fields.name.placeholder")}
                 normalize={(text) => text.trim()}
@@ -215,7 +222,12 @@ export function ModelBasicSettingsDialog(props: ModelBasicSettingsDialogProps): 
                     value={model.api_key}
                     readOnly={props.readonly}
                     placeholder={t("model_page.fields.api_key.placeholder")}
-                    normalize={(text) => text.trim() || model.api_key}
+                    validate={(text) =>
+                      text.trim() && !/[\r\n]/u.test(text)
+                        ? null
+                        : t("model_page.feedback.api_key_invalid")
+                    }
+                    normalize={(text) => text.trim()}
                     onCommit={(api_key) => props.onPatch({ api_key })}
                   />
                 }
@@ -390,10 +402,13 @@ export function ModelBasicSettingsDialog(props: ModelBasicSettingsDialogProps): 
           label: t("app.action.confirm"),
           shortcut: "submit",
           disabled: props.readonly,
-          onSelect: () => commit_model_id(model_id_input_value.trim()),
+          onSelect: () => {
+            if (id_validation.accept()) return commit_model_id(model_id_input_value.trim());
+          },
         }}
       >
-        <Input
+        <ValidatedInput
+          {...id_validation.input}
           autoFocus
           className="model-page__field model-page__field--full"
           value={model_id_input_value}

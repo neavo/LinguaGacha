@@ -283,9 +283,8 @@
 }
 
 .model-page__request-editor-control {
-  --app-editor-min-height: 160px;
-  --app-editor-scroller-min-height: 160px;
-  --app-editor-content-min-height: 160px;
+  height: 160px;
+  flex: 0 0 auto;
 }
 
 .model-page__selector-body {

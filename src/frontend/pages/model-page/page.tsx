@@ -100,9 +100,6 @@ export function ModelPage(): JSX.Element {
           onAgentLimitsAdjusted={() => {
             push_toast("warning", t("model_page.feedback.agent_limits_adjusted"));
           }}
-          onJsonFormatError={() => {
-            push_toast("warning", t("model_page.feedback.json_format_error"));
-          }}
           onClose={model_page_state.close_dialog}
         />
       )}

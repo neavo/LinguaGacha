@@ -500,6 +500,7 @@ export class ModelService {
         case "model_id": {
           const text = String(value ?? "");
           if (
+            ((key === "name" || key === "model_id") && !text.trim()) ||
             (key === "name" && rule.preset && value !== model.name) ||
             ((key === "api_key" || key === "api_url") && get_model_access(model) !== "api_key") ||
             (key === "api_key" && (/[\r\n]/u.test(text) || !text.trim()))
@@ -507,7 +508,7 @@ export class ModelService {
             throw new AppErrors.AppError("request.validation_failed", {
               public_details: { field: key },
             });
-          result[key] = key === "api_key" ? text.trim() : text;
+          result[key] = key === "api_url" ? text : text.trim();
           break;
         }
         case "agent":

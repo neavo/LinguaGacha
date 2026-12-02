@@ -1,3 +1,4 @@
+import { normalize_model_selection } from "@domain/model";
 import { EditorView } from "@codemirror/view";
 import { act, useEffect, type ComponentProps } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -162,6 +163,8 @@ function start_without_project(
   snapshot: Promise<AgentChatSnapshot> = Promise.resolve(agent),
 ): void {
   desktop.api_get.mockImplementation(async (route: string) => {
+    if (route === "/api/models/selection")
+      return { models: [], model_selection: normalize_model_selection({}) };
     if (route === "/api/session/projects") return { projects: [] };
     if (route === `/api/agent/snapshot?projectId=${temporary_project.projectId}`) return agent;
     if (route === `/api/agent/snapshot?projectId=${project.projectId}`) return snapshot;
