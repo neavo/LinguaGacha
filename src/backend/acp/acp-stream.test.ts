@@ -8,7 +8,7 @@ it("重建的等价历史可以续聊，等长的历史修订必须重新发送"
   Object.defineProperty(client, "process", { value: { close: vi.fn() } });
   client.new_session.mockResolvedValue({ sessionId: "s" });
   client.prompt.mockResolvedValue({ stopReason: "end_turn" });
-  const open = vi.fn(async () => ({ client, release: client.process.close }));
+  const open = vi.fn(async () => client);
   const streams = new AcpStreams(
     open,
     () => "test",
@@ -75,4 +75,5 @@ it("重建的等价历史可以续聊，等长的历史修订必须重新发送"
   } finally {
     await streams.dispose();
   }
+  expect(client.process.close).toHaveBeenCalledTimes(2); // 只回收两次带工具对话创建的独占进程。
 });

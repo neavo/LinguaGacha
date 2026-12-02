@@ -5,7 +5,6 @@ import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { default_native_fs as fs } from "../../native/native-fs";
 import { apply_local_proxy_env } from "../../native/local-proxy";
-import { t_main_log } from "../log/log-text";
 import { create_provider_error } from "../network/provider-error";
 
 const EOF_GRACE_MS = 300;
@@ -119,7 +118,7 @@ export async function start_acp_process(
     await once(child, "spawn");
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT")
-      throw create_provider_error(t_main_log("model_page.antigravity.missing"), undefined, {
+      throw create_provider_error("Antigravity CLI (agy) was not found in PATH.", undefined, {
         reason: "acp_binary_not_found",
         retryable: false,
       });

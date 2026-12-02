@@ -378,9 +378,7 @@ export function DesktopStateProvider({ children }: { children: ReactNode }): JSX
         void api_fetch<{ snapshot: ChatGPTAuthSnapshot }>("/api/models/auth/snapshot", {})
           .then(({ snapshot }) => apply_model_auth_snapshot(snapshot))
           .catch(report_stream_error);
-        void api_fetch<{ snapshot: AntigravityAuthSnapshot }>("/api/models/antigravity/check", {
-          force: false,
-        })
+        void api_fetch<{ snapshot: AntigravityAuthSnapshot }>("/api/models/antigravity/check")
           .then(({ snapshot }) => apply_antigravity_auth_snapshot(snapshot))
           .catch(report_stream_error);
         if (opened)

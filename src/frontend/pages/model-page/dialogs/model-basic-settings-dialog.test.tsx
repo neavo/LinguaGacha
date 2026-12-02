@@ -1,7 +1,4 @@
-import {
-  apply_antigravity_auth_snapshot,
-  apply_model_auth_snapshot,
-} from "@frontend/app/state/model-auth-store";
+import { apply_model_auth_snapshot } from "@frontend/app/state/model-auth-store";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -12,12 +9,7 @@ import { create_model_snapshot } from "@frontend/pages/model-page/model-test-fix
 const { api_fetch_mock, open_external_url, translate } = vi.hoisted(() => ({
   api_fetch_mock: vi.fn(),
   open_external_url: vi.fn(),
-  translate: (key: string) =>
-    key === "model_page.fields.account.description"
-      ? "{ACCOUNT}"
-      : key === "model_page.antigravity.account_version"
-        ? "Antigravity CLI v{VERSION}"
-        : key, // 与真实语言上下文一样保持稳定引用
+  translate: (key: string) => (key === "model_page.fields.account.description" ? "{ACCOUNT}" : key), // 与真实语言上下文一样保持稳定引用
 }));
 
 vi.mock("@frontend/app/desktop/desktop-api", () => ({
@@ -61,7 +53,6 @@ function create_deferred<Value>() {
 }
 
 describe("ModelBasicSettingsDialog", () => {
-  const recheck = vi.fn();
   let container: HTMLDivElement | null = null;
   let root: Root | null = null;
 
@@ -92,7 +83,6 @@ describe("ModelBasicSettingsDialog", () => {
           open={open}
           model={model}
           readonly={readonly}
-          onRecheck={recheck}
           test_disabled
           onPatch={on_patch}
           onRequestTestModel={() => {}}
@@ -129,18 +119,7 @@ describe("ModelBasicSettingsDialog", () => {
       }),
     );
     expect(document.querySelector(key)).toBeNull();
-    await act(async () =>
-      apply_antigravity_auth_snapshot({
-        instance_id: "settings",
-        revision: 1,
-        status: "connected",
-        version: "1.5.22",
-        tier: "Google AI Pro",
-      }),
-    );
-    expect(document.body.textContent).toContain("Google AI Pro · Antigravity CLI v1.5.22");
-    await act(async () => find_button("model_page.action.recheck").click());
-    expect(recheck).toHaveBeenCalledOnce();
+    expect(document.body.textContent).not.toContain("model_page.fields.account.title");
   });
   it("ChatGPT 显示只读名称和当前账户，任务期间也可查看额度", async () => {
     const on_patch = vi.fn(async () => true);

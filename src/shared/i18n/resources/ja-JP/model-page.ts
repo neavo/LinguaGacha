@@ -2,14 +2,10 @@ import type { zh_cn_model_page } from "../zh-CN/model-page";
 import type { LocaleMessageSchema } from "../../types";
 export const ja_jp_model_page = {
   antigravity: {
-    missing: "Antigravity CLI をインストールし、agy を PATH に追加してください。",
     configure: "クリックして設定",
     checking: "確認中 …",
-    connected: "Antigravity CLI に接続しました",
     setup_instruction:
       "アプリは ACP 経由でローカルの Antigravity CLI を直接呼び出します …\nAntigravity CLI をインストールしてログインし、アプリを再起動してください …",
-    login: "ターミナルで agy または agy acp --login を実行してログインし、再確認してください。",
-    account_version: "Antigravity CLI v{VERSION}",
   },
   auth: {
     open_login_page: "ログインページを開く",
@@ -26,7 +22,6 @@ export const ja_jp_model_page = {
   },
   copy_name: "{NAME}_コピー",
   action: {
-    recheck: "再確認",
     open_download_page: "ダウンロードページを開く",
     view_usage: "利用状況を確認",
     reset: "モデルをリセット",

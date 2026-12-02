@@ -222,10 +222,9 @@ describe("register_api_routes", () => {
     expect(await read_post_handler(fixture.post_json, "/api/models/auth/logout")({})).toEqual(
       fixture.logout_result,
     );
-    expect(
-      await read_post_handler(fixture.post_json, "/api/models/antigravity/check")({ force: true }),
-    ).toEqual({ snapshot: { status: "connected" } });
-    expect(fixture.acp.check_status).toHaveBeenCalledWith(true);
+    expect(await read_post_handler(fixture.post_json, "/api/models/antigravity/check")({})).toEqual(
+      { snapshot: { status: "connected" } },
+    );
     const task = { task_type: "translation" };
     const message: JsonRecord = { text: '@skill("glossary-audit") 审校' };
 

@@ -146,9 +146,7 @@ describe("ModelPage", () => {
     const initial = {
       instance_id: "page",
       revision: 1,
-      status: "missing" as const,
-      tier: null,
-      version: null,
+      status: "disconnected" as const,
     };
     apply_antigravity_auth_snapshot(initial);
     const { open_dialog, state } = create_model_page_state();
@@ -186,9 +184,7 @@ describe("ModelPage", () => {
     expect(open_external_url_mock).toHaveBeenCalledExactlyOnceWith(
       "https://antigravity.google/download",
     );
-    await act(async () =>
-      document.querySelector<HTMLButtonElement>('[data-slot="alert-dialog-cancel"]')!.click(),
-    );
+    expect(document.querySelector('[role="alertdialog"][data-open]')).not.toBeNull();
     await act(async () =>
       apply_antigravity_auth_snapshot({ ...initial, revision: 2, status: "connected" }),
     );

@@ -115,8 +115,6 @@ describe("ModelItemMenu", () => {
       instance_id: "antigravity-menu",
       revision: 1,
       status: "checking" as const,
-      version: null,
-      tier: null,
     };
     apply_antigravity_auth_snapshot(snapshot);
     const props = await render_menu({
@@ -133,7 +131,7 @@ describe("ModelItemMenu", () => {
     expect(props.on_configure).not.toHaveBeenCalled();
 
     await act(async () =>
-      apply_antigravity_auth_snapshot({ ...snapshot, revision: 2, status: "missing" }),
+      apply_antigravity_auth_snapshot({ ...snapshot, revision: 2, status: "disconnected" }),
     );
     const configure = menu_item("model_page.antigravity.configure")!;
     expect(configure.getAttribute("aria-disabled")).not.toBe("true");

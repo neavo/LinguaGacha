@@ -1,8 +1,5 @@
 import { useExternalLink } from "@frontend/app/desktop/use-external-link";
-import {
-  useAntigravityAuthSnapshot,
-  useModelAuthSnapshot,
-} from "@frontend/app/state/model-auth-store";
+import { useModelAuthSnapshot } from "@frontend/app/state/model-auth-store";
 import type { LocaleKey } from "@shared/i18n";
 import { SettingsList } from "@frontend/widgets/settings-list/settings-list";
 import { ExternalLink, PencilLine, RefreshCw, Send } from "lucide-react";
@@ -50,8 +47,6 @@ type ModelBasicSettingsDialogProps = {
   model: ModelEntrySnapshot | null;
   readonly: boolean;
   test_disabled: boolean;
-  rechecking?: boolean;
-  onRecheck?: () => void;
   onPatch: (patch: ModelPatch) => Promise<boolean>;
   onRequestTestModel: () => void;
   onClose: () => void;
@@ -78,7 +73,6 @@ function ConnectionInput(props: ComponentProps<typeof Input> & { value: string }
 /** 编辑显示名称、连接信息、思考与速度等级。 */
 export function ModelBasicSettingsDialog(props: ModelBasicSettingsDialogProps): JSX.Element | null {
   const { t } = useI18n();
-  const acp = useAntigravityAuthSnapshot();
   const email = useModelAuthSnapshot()?.email;
   const open_link = useExternalLink();
   // 手动输入与目录选择共用一个编辑入口，一次只打开一个。
@@ -376,38 +370,6 @@ export function ModelBasicSettingsDialog(props: ModelBasicSettingsDialogProps): 
                 >
                   <ExternalLink data-icon="inline-start" />
                   {t("model_page.action.view_usage")}
-                </AppButton>
-              }
-            />
-          ) : access === "antigravity" ? (
-            <SettingCardRow
-              variant="group"
-              action_width="content"
-              title={t("model_page.fields.account.title")}
-              description={
-                acp?.status === "connected"
-                  ? [
-                      acp.tier,
-                      acp.version &&
-                        t("model_page.antigravity.account_version").replace(
-                          "{VERSION}",
-                          acp.version,
-                        ),
-                    ]
-                      .filter(Boolean)
-                      .join(" · ") || t("model_page.antigravity.connected")
-                  : t("model_page.fields.account.disconnected")
-              }
-              action={
-                <AppButton
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  disabled={props.rechecking}
-                  onClick={props.onRecheck}
-                >
-                  <RefreshCw data-icon="inline-start" />
-                  {t("model_page.action.recheck")}
                 </AppButton>
               }
             />

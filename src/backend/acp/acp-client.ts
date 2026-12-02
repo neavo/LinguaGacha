@@ -1,7 +1,6 @@
 import { read_json_record as record, read_json_integer, type JsonRecord } from "../../domain/json";
 import { is_model_thinking_level, type ModelThinkingLevel } from "../../domain/model";
 import { AppError } from "../../shared/error";
-import { t_main_log } from "../log/log-text";
 import { create_provider_error } from "../network/provider-error";
 import type { AcpProcess } from "./acp-process";
 
@@ -50,7 +49,6 @@ export type AcpCapabilityReader = {
 };
 /** 一个 stdio 连接复用请求编号；供应商反向请求独立回复。 */
 export class AcpClient {
-  private agent_version: string | null = null;
   private append_supported = false;
   private readonly options = new Map<string, JsonRecord[]>();
   private readonly prompts = new Map<
@@ -86,11 +84,7 @@ export class AcpClient {
   constructor(
     public readonly process: AcpProcess,
     private readonly observe: (id: string, capability: AcpModelCapability) => void,
-    private readonly observe_auth: (
-      status: "connected" | "disconnected",
-      version: string | null,
-      tier: string | null,
-    ) => void = () => {},
+    private readonly observe_auth: (status: "connected" | "disconnected") => void = () => {},
     private readonly report: (error: unknown) => void = () => {},
   ) {
     const { child } = process;
@@ -209,11 +203,12 @@ export class AcpClient {
     const reply = this.pending.get(id);
     if (msg["error"]) {
       const error = record(msg["error"]);
-      if (error["code"] === -32000) this.observe_auth("disconnected", this.agent_version, null);
+      if (error["code"] === -32000) this.observe_auth("disconnected");
       reply?.reject(
         error["code"] === -32000
           ? new AppError("model.auth_required", {
-              message: t_main_log("model_page.antigravity.login"),
+              message:
+                'Antigravity CLI is not signed in. Run "agy" or "agy acp --login" to sign in.',
             })
           : create_provider_error(
               error,
@@ -254,8 +249,6 @@ export class AcpClient {
     );
     if (result["protocolVersion"] !== 1)
       throw create_provider_error("Unsupported ACP protocol version");
-    const version_info = record(result["agentInfo"])["version"];
-    this.agent_version = typeof version_info === "string" ? version_info : null;
     const meta = record(record(result["agentCapabilities"])["_meta"]);
     this.append_supported = record(record(meta["antigravity"])["systemPrompt"])["append"] === true;
     this.close_supported = !!record(record(result["agentCapabilities"])["sessionCapabilities"])[
@@ -282,8 +275,7 @@ export class AcpClient {
     const id = result["sessionId"];
     if (typeof id !== "string" || !id) throw create_provider_error("Missing ACP session ID");
     this.process.track_session(id); // 后续模式设置可能失败，已创建的会话仍归本进程回收。
-    const tier = record(record(record(result["_meta"])["antigravity"])["tier"])["name"];
-    this.observe_auth("connected", this.agent_version, typeof tier === "string" ? tier : null);
+    this.observe_auth("connected");
     const mode = record(result["modes"])["currentModeId"];
     if (typeof mode === "string" && mode !== "default") {
       try {

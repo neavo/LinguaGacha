@@ -8,28 +8,42 @@ import os from "node:os";
 import { expect, it, vi } from "vitest";
 import { AcpService } from "./acp-service";
 
-it("模型探测缺少本机 CLI 时返回安装引导", async () => {
+it("探活异常后允许重试，缺少 CLI 时复用未连接结果", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "lg-acp-"));
+  const publish = vi.fn();
   const service = new AcpService(
     () => root,
     () => "test",
     { resolveProxy: async () => "DIRECT" },
+    undefined,
+    publish,
   );
+  const failure = new Error("ACP handshake timed out");
+  const spawn = vi.spyOn(acp_process, "start_acp_process").mockRejectedValueOnce(failure);
   vi.stubEnv("PATH", root);
   try {
+    const first = service.check_status();
+    expect(service.check_status()).toBe(first);
+    await expect(first).rejects.toBe(failure);
+    expect(publish).toHaveBeenLastCalledWith(ANTIGRAVITY_AUTH_CHANGED_EVENT_TOPIC, {
+      snapshot: expect.objectContaining({ status: "disconnected" }),
+    });
+    expect((await service.check_status()).status).toBe("disconnected");
+    await service.check_status();
+    expect(spawn).toHaveBeenCalledTimes(2);
     await expect(service.list_models()).rejects.toMatchObject({
       code: "model.provider_failed",
       diagnostic_context: { reason: "acp_binary_not_found", retryable: false },
     });
-    expect(await service.check_status(false)).toMatchObject({ status: "missing", revision: 1 });
   } finally {
+    spawn.mockRestore();
     vi.unstubAllEnvs();
     await service.dispose();
     await rm(root, { recursive: true, force: true });
   }
 });
 
-it("并发生成按会话交付，重检切换进程后仍让在途生成正常收尾", async () => {
+it("共享进程隔离并发会话，鉴权变化广播到模型页，服务关闭等待进程退出", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "lg-acp-"));
   const publish = vi.fn();
   const service = new AcpService(
@@ -52,7 +66,6 @@ it("并发生成按会话交付，重检切换进程后仍让在途生成正常�
   const systems: string[] = [];
   const closed = vi.fn();
   const closing = Promise.withResolvers<void>();
-  let blocked_close = false;
   const track_session = vi.fn();
   let authenticated = true;
   let sequence = 0;
@@ -68,7 +81,6 @@ it("并发生成按会话交付，重检切换进程后仍让在途生成正常�
       if (method === "initialize")
         result({
           protocolVersion: 1,
-          agentInfo: { version: "1.5.22" },
           agentCapabilities: {
             sessionCapabilities: { close: true },
             _meta: { antigravity: { systemPrompt: { append: true } } },
@@ -82,7 +94,6 @@ it("并发生成按会话交付，重检切换进程后仍让在途生成正常�
         if (params._meta) systems.push(params._meta.antigravity.systemPrompt.append);
         result({
           sessionId: String(++sequence),
-          _meta: { antigravity: { tier: { name: "Pro" } } },
           configOptions: [
             { id: "model", currentValue: "m", options: [{ value: "m" }] },
             { id: "thought_level", currentValue: "high", options: [{ value: "high" }] },
@@ -114,7 +125,7 @@ it("并发生成按会话交付，重检切换进程后仍让在途生成正常�
       exited: exited.promise,
       close: async () => {
         if (!stdout.destroyed) {
-          if (blocked_close) await closing.promise;
+          await closing.promise;
           stdout.destroy();
           closed();
           exited.resolve();
@@ -136,32 +147,20 @@ it("并发生成按会话交付，重检切换进程后仍让在途生成正常�
     const both = Promise.all([request("first"), request("second")]);
     await vi.waitFor(() => expect(prompts).toHaveLength(2));
     expect(systems).toEqual(["first", "second"]);
-    expect(spawn).toHaveBeenCalledTimes(1);
-    expect(spawn.mock.calls[0]?.[1]).toBe(false);
     authenticated = false;
-    expect(await service.check_status(true)).toMatchObject({
-      status: "disconnected",
-      version: "1.5.22",
-      tier: null,
+    await expect(service.list_models()).rejects.toMatchObject({
+      code: "model.auth_required",
     });
-    expect(spawn).toHaveBeenCalledTimes(2);
+    expect(await service.check_status()).toMatchObject({ status: "disconnected" });
     expect(closed).not.toHaveBeenCalled();
     for (const prompt of prompts.toReversed()) prompt.finish();
     expect((await both).map((answer) => answer.response_result)).toEqual(["first", "second"]);
-    expect(closed).toHaveBeenCalledOnce();
-    expect(
-      publish.mock.calls.map(([topic, { snapshot }]) => [topic, snapshot.status, snapshot.tier]),
-    ).toEqual([
-      [ANTIGRAVITY_AUTH_CHANGED_EVENT_TOPIC, "connected", "Pro"],
-      [ANTIGRAVITY_AUTH_CHANGED_EVENT_TOPIC, "checking", "Pro"],
-      [ANTIGRAVITY_AUTH_CHANGED_EVENT_TOPIC, "disconnected", null],
+    expect(publish.mock.calls.map(([topic, { snapshot }]) => [topic, snapshot.status])).toEqual([
+      [ANTIGRAVITY_AUTH_CHANGED_EVENT_TOPIC, "connected"],
+      [ANTIGRAVITY_AUTH_CHANGED_EVENT_TOPIC, "disconnected"],
     ]);
     expect(track_session.mock.calls.flat()).toEqual(["1", "2", "3"]);
-    blocked_close = true;
-    authenticated = true;
-    expect(await service.check_status(true)).toMatchObject({ status: "connected" });
-    expect(spawn).toHaveBeenCalledTimes(3);
-    blocked_close = false;
+    expect(spawn.mock.calls.map(([, isolated]) => isolated)).toEqual([false]);
     let disposed = false;
     const disposal = service.dispose().then(() => {
       disposed = true;
@@ -170,7 +169,7 @@ it("并发生成按会话交付，重检切换进程后仍让在途生成正常�
     expect(disposed).toBe(false);
     closing.resolve();
     await disposal;
-    expect(closed).toHaveBeenCalledTimes(3);
+    expect(closed).toHaveBeenCalledOnce();
   } finally {
     closing.resolve();
     await service.dispose();

@@ -21,19 +21,17 @@ import {
 } from "./acp-client";
 import { AcpStreams } from "./acp-stream";
 
-type SharedProcess = { client: Promise<AcpClient>; users: number };
-/** 共享进程按需启动。重检切换到新进程，旧进程在最后一个使用者退出后回收。 */
+/** 普通会话按需复用共享进程，独占会话自行释放进程。 */
 export class AcpService {
   private setup: Promise<LocalProxyServer> | undefined;
   private readonly stop = new AbortController();
-  private shared: SharedProcess | undefined;
-  private checking: { force: boolean; result: Promise<AntigravityAuthSnapshot> } | undefined;
+  private shared: Promise<AcpClient> | undefined;
+  private probed = false; // 明确的鉴权结果可以复用，探活异常允许重试。
+  private checking: Promise<AntigravityAuthSnapshot> | undefined;
   private state: AntigravityAuthSnapshot = {
     instance_id: randomUUID(),
     revision: 0,
-    status: "unknown",
-    version: null,
-    tier: null,
+    status: "checking",
   };
   private readonly active = new Set<Promise<unknown>>();
   private readonly capabilities = new Map<string, AcpModelCapability>();
@@ -58,8 +56,8 @@ export class AcpService {
       this.report,
     );
   }
-  /** 首次请求共享代理启动和遗留目录回收；握手失败由创建者关闭进程。 */
-  private async open(isolated: boolean, signal: AbortSignal, current: () => boolean) {
+  /** 各进程共用同一代理，握手失败时由启动方关闭子进程。 */
+  private async open(isolated: boolean, signal: AbortSignal) {
     signal.throwIfAborted();
     if (!this.resolver)
       throw new AppError("runtime.internal_invariant", { message: "ACP proxy resolver missing" });
@@ -75,20 +73,17 @@ export class AcpService {
     const process = await start_acp_process(this.root(), isolated, proxy.url, this.report).catch(
       (error: unknown) => {
         if (
-          current() &&
           error instanceof AppError &&
           error.diagnostic_context["reason"] === "acp_binary_not_found"
         )
-          this.update("missing", null, null);
+          this.update("disconnected", true);
         throw error;
       },
     );
     const client = new AcpClient(
       process,
       (id, update) => this.capabilities.set(id, { ...this.capabilities.get(id), ...update }),
-      (status, version, tier) => {
-        if (current()) this.update(status, version, tier);
-      },
+      (status) => this.update(status, true),
       this.report,
     );
     try {
@@ -109,63 +104,31 @@ export class AcpService {
     }
   }
   /** 同一修订同时交付给 HTTP 和 SSE，供模型页判别迟到的响应。 */
-  private update(
-    status: AntigravityAuthSnapshot["status"],
-    version: string | null,
-    tier: string | null,
-  ) {
-    if (status === this.state.status && version === this.state.version && tier === this.state.tier)
-      return;
-    this.state = { ...this.state, revision: this.state.revision + 1, status, version, tier };
+  private update(status: AntigravityAuthSnapshot["status"], confirmed = false) {
+    if (confirmed) this.probed = true;
+    if (status === this.state.status) return;
+    this.state = { ...this.state, revision: this.state.revision + 1, status };
     this.publish?.(ANTIGRAVITY_AUTH_CHANGED_EVENT_TOPIC, { snapshot: this.state });
   }
 
   /** 独占进程随对话退出；普通会话借用共享进程，单个请求取消只结束自己的等待。 */
   private async acquire(isolated: boolean, signal: AbortSignal) {
     signal.throwIfAborted();
-    if (isolated) {
-      const client = await this.open(true, signal, () => true);
-      return { client, release: client.process.close };
-    }
+    if (isolated) return this.open(true, signal);
     if (!this.shared) {
-      const entry: SharedProcess = {
-        users: 0,
-        client: this.open(false, this.stop.signal, () => this.shared === entry),
-      };
-      this.shared = entry;
+      this.shared = this.open(false, this.stop.signal);
       const forget = () => {
-        if (this.shared === entry) this.shared = undefined;
+        this.shared = undefined;
       };
-      void entry.client.then((client) => client.process.exited).then(forget, forget);
+      void this.shared.then((client) => client.process.exited).then(forget, forget);
     }
-    const entry = this.shared;
-    entry.users++;
-    const release = async () => {
-      if (--entry.users === 0 && this.shared !== entry)
-        await entry.client.then(
-          (client) => client.process.close(),
-          () => undefined,
-        );
-    };
     const cancelled = Promise.withResolvers<never>();
     const listener = addAbortListener(signal, () => cancelled.reject(signal.reason));
     try {
-      return { client: await Promise.race([entry.client, cancelled.promise]), release };
-    } catch (error) {
-      // 启动失败没有可释放的进程。仅取消等待时才可能需要收尾旧进程。
-      if (signal.aborted) void this.track(release()).catch(this.report);
-      else entry.users--;
-      throw error;
+      return await Promise.race([this.shared, cancelled.promise]);
     } finally {
       listener[Symbol.dispose]();
     }
-  }
-
-  /** 有在途会话时，最后一个 release 负责关闭旧进程。 */
-  private async retire_shared() {
-    const old = this.shared;
-    this.shared = undefined;
-    if (old && !old.users) await (await old.client).process.close();
   }
 
   private async with_session<T>(
@@ -176,49 +139,37 @@ export class AcpService {
       session: Awaited<ReturnType<AcpClient["new_session"]>>,
     ) => T | Promise<T>,
   ) {
-    const { client, release } = await this.acquire(false, signal);
+    const client = await this.acquire(false, signal);
+    const session = await client.new_session([], signal, system);
     try {
-      const session = await client.new_session([], signal, system);
-      try {
-        return await run(client, session);
-      } finally {
-        await client.close_session(session.sessionId).catch(this.report);
-      }
+      return await run(client, session);
     } finally {
-      await release();
+      await client.close_session(session.sessionId).catch(this.report);
     }
   }
 
-  /** 自动检查复用已有结果；手动重检在上一轮结束后重新读取本机凭据。 */
-  check_status(force: boolean) {
-    const previous = this.checking;
-    if (previous && (!force || previous.force)) return previous.result;
-    if (!force && this.state.status !== "unknown") return Promise.resolve(this.state);
-    const result = this.track(
-      (async () => {
-        if (previous) await Promise.allSettled([previous.result]);
-        this.stop.signal.throwIfAborted();
-        if (force) void this.track(this.retire_shared()).catch(this.report);
-        this.update("checking", this.state.version, this.state.tier);
-        try {
-          await this.with_session("", this.stop.signal, () => undefined);
-        } catch (error) {
-          const expected =
-            error instanceof AppError &&
-            (error.code === "model.auth_required" ||
-              error.diagnostic_context["reason"] === "acp_binary_not_found");
-          if (!expected) {
-            this.update("unknown", null, null);
-            throw error;
-          }
-        }
-        return this.state;
-      })(),
-    ).finally(() => {
-      if (this.checking?.result === result) this.checking = undefined;
-    });
-    this.checking = { force, result };
-    return result;
+  /** 启动与事件流重连共用一次探活，真实请求也可以先确认连接。 */
+  check_status() {
+    if (this.checking) return this.checking;
+    if (this.probed) return Promise.resolve(this.state);
+    this.update("checking");
+    this.checking = this.track(this.with_session("", this.stop.signal, () => undefined))
+      .catch((error: unknown) => {
+        if (
+          error instanceof AppError &&
+          (error.code === "model.auth_required" ||
+            error.diagnostic_context["reason"] === "acp_binary_not_found")
+        )
+          return;
+        // 并发业务请求可能已确认连接，探活异常只裁决尚未确认的状态。
+        if (!this.probed) this.update("disconnected");
+        throw error;
+      })
+      .then(() => this.state)
+      .finally(() => {
+        this.checking = undefined;
+      });
+    return this.checking;
   }
 
   list_models() {
@@ -301,9 +252,13 @@ export class AcpService {
       await this.streams.dispose();
     } finally {
       try {
-        // 在途请求取消时可能登记新的回收任务，排空后才能关闭代理。
         while (this.active.size) await Promise.allSettled(this.active);
-        await this.retire_shared();
+        const shared = this.shared;
+        this.shared = undefined;
+        await shared?.then(
+          (client) => client.process.close(),
+          () => undefined,
+        ); // 启动失败时没有待关闭的进程。
       } finally {
         await (await this.setup)?.close();
       }

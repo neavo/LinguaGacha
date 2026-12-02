@@ -2,6 +2,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
 import { DesktopApiError } from "@frontend/app/desktop/desktop-api";
+import { useAntigravityAuthSnapshot } from "./model-auth-store";
 import { DesktopStateProvider } from "./desktop-state-provider";
 import { useDesktopState, useProjectChangeSignal, useBatchTaskSnapshot } from "./use-desktop-state";
 import { empty_batch_task_list_snapshot } from "@shared/batch-task";
@@ -238,9 +239,7 @@ it("改名回执原位交接工程，失败时补读实际打开周期与最近�
           snapshot: {
             instance_id: "startup-check",
             revision: 1,
-            status: "missing",
-            version: null,
-            tier: null,
+            status: "disconnected",
           },
         };
       if (route === "/api/batch-task/snapshot") {
@@ -252,8 +251,10 @@ it("改名回执原位交接工程，失败时补读实际打开周期与最近�
   );
 
   let state!: ReturnType<typeof useDesktopState>;
+  let auth_instance: string | undefined;
   function Probe(): null {
     state = useDesktopState();
+    auth_instance = useAntigravityAuthSnapshot()?.instance_id;
     return null;
   }
   const root = createRoot(document.createElement("div"));
@@ -266,9 +267,7 @@ it("改名回执原位交接工程，失败时补读实际打开周期与最近�
       ),
     );
     await act(async () => source.onopen());
-    expect(desktop.api_fetch).toHaveBeenCalledWith("/api/models/antigravity/check", {
-      force: false,
-    });
+    expect(auth_instance).toBe("startup-check");
     const [first, second] = state.open_projects;
     const draft = second!.agentChat.get_input().draft;
     const file = {

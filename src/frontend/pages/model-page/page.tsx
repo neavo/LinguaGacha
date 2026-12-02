@@ -1,4 +1,4 @@
-import { useAntigravitySetup } from "./use-antigravity-setup";
+import { useAntigravityAuthSnapshot } from "@frontend/app/state/model-auth-store";
 import { useExternalLink } from "@frontend/app/desktop/use-external-link";
 import { FilterableOptionDialog } from "./dialogs/filterable-option-dialog";
 import {
@@ -8,7 +8,7 @@ import {
   type ModelProviderId,
   MODEL_GROUPS,
 } from "@domain/model";
-import { useState, type JSX } from "react";
+import { useEffect, useEffectEvent, useState, type JSX } from "react";
 import { AppContentState } from "@frontend/widgets/app-content-state";
 import { Plus } from "lucide-react";
 import { ModelProviderIcon } from "./components/model-provider-icon";
@@ -36,13 +36,19 @@ export function ModelPage(): JSX.Element {
   const chatgpt_login = useChatGPTLogin();
 
   const model_page_state = useModelPageState();
-  const setup = useAntigravitySetup(() => {
+  const acp = useAntigravityAuthSnapshot();
+  const [antigravity_setup_open, set_antigravity_setup_open] = useState(false);
+  const close_antigravity_settings = useEffectEvent(() => {
     if (
       model_page_state.active_dialog_model &&
       get_model_access(model_page_state.active_dialog_model) === "antigravity"
     )
       model_page_state.close_dialog();
   });
+  useEffect(() => {
+    if (acp?.status === "disconnected") close_antigravity_settings();
+    if (acp?.status === "connected") set_antigravity_setup_open(false);
+  }, [acp]);
   const find_provider = (id?: string) =>
     model_page_state.providers.find((rule) => rule.provider_id === id);
   const active_provider = find_provider(model_page_state.active_dialog_model?.provider);
@@ -53,8 +59,8 @@ export function ModelPage(): JSX.Element {
       aria-busy={model_page_state.load_status === "loading"}
     >
       <AppActionDialog
-        open={setup.open}
-        onClose={() => setup.set_open(false)}
+        open={antigravity_setup_open}
+        onClose={() => set_antigravity_setup_open(false)}
         description={t("model_page.antigravity.setup_instruction")}
         primaryAction={{
           label: t("model_page.action.open_download_page"),
@@ -81,8 +87,6 @@ export function ModelPage(): JSX.Element {
       />
 
       <ModelBasicSettingsDialog
-        rechecking={setup.checking}
-        onRecheck={setup.recheck}
         provider={active_provider}
         open={model_page_state.dialog_state.kind === "basic"}
         test_disabled={model_page_state.test_disabled}
@@ -142,8 +146,7 @@ export function ModelPage(): JSX.Element {
                     model={model}
                     readonly={model_page_state.readonly}
                     auth_disabled={model_page_state.auth_disabled || chatgpt_login.busy}
-                    on_configure={() => setup.set_open(true)}
-                    checking={setup.checking}
+                    on_configure={() => set_antigravity_setup_open(true)}
                     on_login={() => {
                       void chatgpt_login.start();
                     }}

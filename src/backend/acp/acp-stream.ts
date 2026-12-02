@@ -165,15 +165,11 @@ class Writer {
   }
 }
 
-type OpenClient = (
-  isolated: boolean,
-  signal: AbortSignal,
-) => Promise<{ client: AcpClient; release: () => Promise<void> }>;
+type OpenClient = (isolated: boolean, signal: AbortSignal) => Promise<AcpClient>;
 /** 一个 ACP 会话可跨多次 Pi 流调用；工具结果必须恢复原来的 prompt。 */
 class Binding {
   readonly controller = new AbortController();
   private client?: AcpClient;
-  private release?: () => Promise<void>;
   private bridge?: Awaited<ReturnType<typeof open_mcp_bridge>>;
   private session = "";
   private prompt: Promise<unknown> | undefined;
@@ -242,11 +238,7 @@ class Binding {
       this.session = "";
     }
     signal.throwIfAborted();
-    if (!this.client) {
-      const lease = await this.open(this.tools.length > 0, signal);
-      this.client = lease.client;
-      this.release = lease.release;
-    }
+    this.client ??= await this.open(this.tools.length > 0, signal);
     if (this.tools.length && !this.bridge) {
       this.bridge = await open_mcp_bridge(this.tools, this.version, (call) => {
         if (signal.aborted) return Promise.reject(signal.reason);
@@ -372,14 +364,18 @@ class Binding {
       try {
         if (this.session) await this.client?.close_session(this.session);
       } finally {
-        await Promise.all([this.release?.(), this.bridge?.close()]);
+        // 仅带工具的会话拥有独占进程，普通会话的进程由服务统一关闭。
+        await Promise.all([
+          this.tools.length ? this.client?.process.close() : undefined,
+          this.bridge?.close(),
+        ]);
       }
     })().finally(this.remove);
     return this.closing;
   }
 }
 
-/** 每个工程对话独占暖会话；摘要只在当前调用期间保留。 */
+/** 工程对话通过历史摘要复用暖会话，修改已有历史时从工程记录重建。 */
 export class AcpStreams {
   private bindings = new Map<string, Binding>();
   private disposed = false;

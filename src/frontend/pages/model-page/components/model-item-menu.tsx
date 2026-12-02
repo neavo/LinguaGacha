@@ -30,16 +30,14 @@ type ModelItemMenuProps = {
   on_delete: () => void;
   on_logout: () => void;
   on_configure?: () => void;
-  checking?: boolean;
   on_login: () => void;
 };
 
 /** 菜单拥有操作可见性；运行忙碌时仍允许查看只读设置。 */
 export function ModelItemMenu(props: ModelItemMenuProps): JSX.Element {
   const { t } = useI18n();
-  const acp = useAntigravityAuthSnapshot();
+  const acp_status = useAntigravityAuthSnapshot()?.status ?? "checking";
   const access = get_model_access(props.model);
-  const antigravity_checking = props.checking || acp === null || acp.status === "checking";
   const preset = props.model.group === "preset";
   const model_actions = (
     <AppDropdownMenuGroup>
@@ -91,15 +89,15 @@ export function ModelItemMenu(props: ModelItemMenuProps): JSX.Element {
         >
           {model_actions}
         </ChatGPTAccountMenu>
-      ) : access === "antigravity" && (antigravity_checking || acp?.status !== "connected") ? (
+      ) : access === "antigravity" && acp_status !== "connected" ? (
         <AppDropdownMenuGroup>
           <AppDropdownMenuItem
-            disabled={props.readonly || antigravity_checking}
+            disabled={props.readonly || acp_status === "checking"}
             onClick={props.on_configure}
           >
             <Terminal />
             {t(
-              antigravity_checking
+              acp_status === "checking"
                 ? "model_page.antigravity.checking"
                 : "model_page.antigravity.configure",
             )}

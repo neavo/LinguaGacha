@@ -3,14 +3,10 @@ import type { LocaleMessageSchema } from "../../types";
 
 export const en_us_model_page = {
   antigravity: {
-    missing: "Install Antigravity CLI and add agy to PATH.",
     configure: "Click to configure",
     checking: "Checking …",
-    connected: "Connected to Antigravity CLI",
     setup_instruction:
       "The app calls the local Antigravity CLI directly through ACP …\nInstall Antigravity CLI and sign in first, then restart the app …",
-    login: "Run agy or agy acp --login in your terminal to sign in, then recheck.",
-    account_version: "Antigravity CLI v{VERSION}",
   },
   auth: {
     open_login_page: "Open sign-in page",
@@ -29,7 +25,6 @@ export const en_us_model_page = {
   },
   copy_name: "{NAME}_copy",
   action: {
-    recheck: "Recheck",
     open_download_page: "Open download page",
     view_usage: "View usage",
     reset: "Reset model",
