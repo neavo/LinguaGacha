@@ -19,12 +19,17 @@ export const de_de_app = {
   },
   model: {
     catalog_updated: "Modelldatenbank wurde aktualisiert",
-    type: {
-      preset: "Voreingestellte Modelle",
-      google: "Benutzerdefinierte Google-Modelle",
-      openai: "Benutzerdefinierte OpenAI-Modelle",
-      openai_responses: "Benutzerdefinierte OpenAI-Responses-Modelle",
-      anthropic: "Benutzerdefinierte Anthropic-Modelle",
+    group: { preset: "Voreingestellte Modelle", custom: "Meine Modelle" },
+    usage: {
+      agent: "Hauptmodell",
+      agent_batch_translation: "Übersetzungsmodell",
+      agent_media: "Medienmodell",
+      agent_description: "Hauptmodell zur Steuerung des Aufgabenablaufs",
+      agent_batch_translation_description:
+        "Modell für Stapelübersetzungen. Das Hauptmodell entscheidet, wann es eingesetzt wird.",
+      agent_media_description:
+        "Modell für Audio- und Videoerkennung. Das Hauptmodell entscheidet, wann es eingesetzt wird.\n<emphasis>Nur wenige Modelle unterstützen Audio- und Videoeingaben, darunter gemini und doubao-seed-lite.</emphasis>",
+      follow: "Hauptmodell folgen",
     },
     selection: {
       label: "Modell auswählen",
@@ -71,6 +76,7 @@ export const de_de_app = {
     select_folder: "Ordner auswählen",
   },
   feedback: {
+    name_required: "Gib einen Namen ein.",
     invalid_file_name: "Der Dateiname enthält unzulässige Zeichen …",
     activate_link: "Der Link konnte nicht verarbeitet werden …",
     load_failed: "Laden fehlgeschlagen …",
@@ -309,26 +315,25 @@ export const de_de_app = {
     api_url: "API-URL",
     model_name: "Modellname",
     model_id: "Modell-ID",
+    test_instruction: "Testanweisungen:",
     request_messages: "Aufgabenanweisungen:",
     thinking_process: "Denkprozess:",
     rule_analysis: "Regelanalyse:",
     model_response: "Modellantwort:",
+    model_test_succeeded: "Test erfolgreich",
+    model_test_result:
+      "Dauer {TIME} Sekunden\nEingabe {PT} Tokens, Denkprozess {RT} Tokens, Ausgabe {CT} Tokens",
     task_result:
       "Dauer {TIME} Sekunden, {STATUS}\nEingabe {PT} Tokens, Denkprozess {RT} Tokens, Ausgabe {CT} Tokens",
     all_succeeded: "Alles erfolgreich",
     translation_response_partially_invalid: "Einige Übersetzungen konnten nicht validiert werden …",
     model_response_invalid: "Das Modell hat ungültige Daten zurückgegeben …",
     request_failed: "Anfrage fehlgeschlagen: {ERROR} …",
-    request_key_failed: "Anfrage fehlgeschlagen - Key {KEY}: {ERROR}",
     request_timeout: "Zeitüberschreitung bei der Netzwerkanfrage",
     batch_translation_ended: "Stapelübersetzung beendet …",
     batch_request_ended: "Stapelanfragen beendet …",
-    api_test_key: "Teste Schlüssel:",
     api_test_timeout: "Anfrage-Zeitüberschreitung ({SECONDS}s)",
     api_test_fail: "API-Test fehlgeschlagen …",
-    api_test_result:
-      "Insgesamt {COUNT} APIs getestet, {SUCCESS} erfolgreich, {FAILURE} fehlgeschlagen …",
-    api_test_result_failure: "Fehlgeschlagene Schlüssel:",
   },
   sort: { ascending: "Aufsteigend", descending: "Absteigend", clear: "Sortierung aufheben" },
   language_role: { source: "Quellsprache", target: "Zielsprache" },

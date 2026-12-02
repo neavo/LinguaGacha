@@ -22,7 +22,7 @@ describe("provider-model-list", () => {
     const resolve = vi.fn(async () => ({ apiKey: "oauth-token" }));
     await expect(
       list_available_models(
-        { auth_type: "oauth", api_format: "OpenAIResponses", api_url: "https://api.openai.com/v1" },
+        { provider: "chatgpt", protocol: "siwc", api_url: "https://api.openai.com/v1" },
         "https://api.openai.com/v1",
         {
           bind: () => "session",
@@ -34,14 +34,18 @@ describe("provider-model-list", () => {
       { id: "model-a", name: "Second model" },
     ]);
     expect(resolve).toHaveBeenCalledWith("session");
-    expect(fetch_mock).toHaveBeenCalledExactlyOnceWith("https://api.openai.com/v1/models", {
-      method: "GET",
-      headers: expect.objectContaining({ Authorization: "Bearer oauth-token" }),
-    });
+    expect(fetch_mock).toHaveBeenCalledExactlyOnceWith(
+      "https://api.openai.com/v1/models",
+      expect.objectContaining({
+        method: "GET",
+        redirect: "error",
+        headers: expect.objectContaining({ authorization: "Bearer oauth-token" }),
+      }),
+    );
   });
-  it.each(["OpenAI", "OpenAIResponses", "SakuraLLM"])(
+  it.each(["openai-completions", "openai-responses", "sakura"])(
     "%s 模型列表读取 data[].id、排序并附带浏览器 UA",
-    async (api_format) => {
+    async (protocol) => {
       const fetch_mock = vi.fn(async () =>
         Response.json({
           data: [{ id: "model-z" }, { id: "" }, { name: "skip" }, { id: "model-a" }],
@@ -51,8 +55,9 @@ describe("provider-model-list", () => {
       await expect(
         list_available_models(
           {
-            api_format,
-            api_key: "key-a\nkey-b",
+            provider: protocol === "sakura" ? "sakura" : "custom",
+            protocol,
+            api_key: "key-a",
             request: {
               extra_headers: { "X-Trace": "trace-1" },
               extra_headers_custom_enable: true,
@@ -66,10 +71,11 @@ describe("provider-model-list", () => {
         "https://api.example/v1/models",
         expect.objectContaining({
           method: "GET",
+          signal: expect.any(AbortSignal),
           headers: expect.objectContaining({
-            Authorization: "Bearer key-a",
-            "User-Agent": expect.stringContaining("Chrome/133"),
-            "X-Trace": "trace-1",
+            authorization: "Bearer key-a",
+            "User-Agent": expect.any(String),
+            "x-trace": "trace-1",
           }),
         }),
       );
@@ -90,8 +96,8 @@ describe("provider-model-list", () => {
     await expect(
       list_available_models(
         {
-          api_format: "Google",
-          api_key: "google-key-a\ngoogle-key-b",
+          protocol: "google-generative-ai",
+          api_key: "google-key-a",
           request: {
             extra_headers: { "X-Trace": "trace-google" },
             extra_headers_custom_enable: true,
@@ -103,27 +109,26 @@ describe("provider-model-list", () => {
 
     const first_url = new URL(String(fetch_mock.mock.calls[0]?.[0]));
     const second_url = new URL(String(fetch_mock.mock.calls[1]?.[0]));
-    const page_size = Number(first_url.searchParams.get("pageSize"));
     expect(first_url.origin + first_url.pathname).toBe(
       "https://generativelanguage.googleapis.com/v1beta/models",
     );
-    expect(Number.isSafeInteger(page_size)).toBe(true);
-    expect(page_size).toBeGreaterThan(0);
-    expect(second_url.searchParams.get("pageSize")).toBe(page_size.toString());
     expect(second_url.searchParams.get("pageToken")).toBe("page 2");
 
-    expect(fetch_mock).toHaveBeenNthCalledWith(1, expect.any(String), {
-      headers: expect.objectContaining({
+    for (const [, init] of fetch_mock.mock.calls) {
+      expect(init.headers).toMatchObject({
         "x-goog-api-key": "google-key-a",
-        "User-Agent": expect.stringContaining("Chrome/133"),
-        "X-Trace": "trace-google",
-      }),
-      method: "GET",
-    });
-    expect(fetch_mock).toHaveBeenNthCalledWith(2, expect.any(String), {
-      headers: expect.objectContaining({ "x-goog-api-key": "google-key-a" }),
-      method: "GET",
-    });
+        "x-trace": "trace-google",
+      });
+    }
+  });
+
+  it("Google 返回重复分页令牌时结束查询并报告供应商错误", async () => {
+    const fetch = vi.fn(async () => Response.json({ models: [], nextPageToken: "again" }));
+    vi.stubGlobal("fetch", fetch);
+    await expect(
+      list_available_models({ protocol: "google-generative-ai" }, "https://fixture.example"),
+    ).rejects.toMatchObject({ code: "model.provider_failed" });
+    expect(fetch).toHaveBeenCalledTimes(2);
   });
 
   it("Anthropic 模型列表排序并使用供应商请求头", async () => {
@@ -133,19 +138,22 @@ describe("provider-model-list", () => {
     vi.stubGlobal("fetch", fetch_mock);
     await expect(
       list_available_models(
-        { api_format: "Anthropic", api_key: "anthropic-key" },
+        { protocol: "anthropic-messages", api_key: "anthropic-key" },
         "https://proxy.example",
       ),
     ).resolves.toEqual(["claude-a", "claude-z"].map((id) => ({ id, name: id })));
 
-    expect(fetch_mock).toHaveBeenCalledWith("https://proxy.example/v1/models", {
-      headers: expect.objectContaining({
-        "User-Agent": expect.stringContaining("Chrome/133"),
-        "anthropic-version": "2023-06-01",
-        "x-api-key": "anthropic-key",
+    expect(fetch_mock).toHaveBeenCalledWith(
+      "https://proxy.example/v1/models",
+      expect.objectContaining({
+        headers: expect.objectContaining({
+          "User-Agent": expect.any(String),
+          "anthropic-version": "2023-06-01",
+          "x-api-key": "anthropic-key",
+        }),
+        method: "GET",
       }),
-      method: "GET",
-    });
+    );
   });
 
   it("远端列表非成功响应转换为模型供应商错误并保留 HTTP 状态", async () => {
@@ -154,7 +162,7 @@ describe("provider-model-list", () => {
 
     await expect(
       list_available_models(
-        { api_format: "OpenAI", api_key: "openai-key" },
+        { protocol: "openai-completions", api_key: "openai-key" },
         "https://api.example/v1",
       ),
     ).rejects.toMatchObject({

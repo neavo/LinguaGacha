@@ -3,7 +3,8 @@ import { random_id } from "../../../shared/utils/identifier";
 import { AppError } from "../../../shared/error";
 import type { NativeFs } from "../../../native/native-fs";
 
-export const AGENT_WORKSPACE_LIMIT = 64;
+export const AGENT_WORKSPACE_LIMIT = 16;
+const PROJECT_PATH_MARKER = ".project-path";
 const PERSISTENT_WORKSPACE_DIRS = ["work", "uploads"] as const;
 // 回收覆盖历史 Base64url、Base62 与新生成的 Base36 目录，独立于身份读取约束。
 const CHAT_DIRECTORY_PATTERN = /^[A-Za-z0-9_-]{8}$/u;
@@ -42,9 +43,8 @@ export class AgentWorkspaceDirectories {
   /** 工程副本先获得新的材料目录，登记由工程事务提交。 */
   public async claim(id: string, projectPath: string, inUse: boolean): Promise<string> {
     const source = this.path(id);
-    const ownerFile = ".project-path";
-    const marker = path.join(source, ownerFile);
-    const owner = this.fs.exists(marker) ? this.fs.read_text_file(marker) : undefined;
+    const marker = path.join(source, PROJECT_PATH_MARKER);
+    const owner = this.read_owner(marker);
     // 打开的工程仍持有会话目录，即使它的工程文件已移走。
     const can_reuse =
       !inUse &&
@@ -63,7 +63,7 @@ export class AgentWorkspaceDirectories {
         if (this.fs.exists(directory) && this.fs.lstat(directory).isDirectory())
           await this.fs.copy_dir_async(directory, path.join(destination, name));
       }
-      await this.fs.write_file(path.join(destination, ownerFile), projectPath);
+      await this.fs.write_file(path.join(destination, PROJECT_PATH_MARKER), projectPath);
       return copy;
     } catch (error) {
       await this.remove(copy);
@@ -89,19 +89,62 @@ export class AgentWorkspaceDirectories {
     }
   }
 
+  /** 新建或正在转正的工作区可以暂时没有认领标记。 */
+  private read_owner(marker: string): string | undefined {
+    return this.fs.exists(marker) ? this.fs.read_text_file(marker) : undefined;
+  }
+
+  /** 转正前解除临时认领，移动成功但重开中断时，附件仍能由原会话认领。 */
+  public release(id: string): void {
+    this.fs.unlink(path.join(this.path(id), PROJECT_PATH_MARKER), { force: true });
+  }
+
+  /** 只枚举历史会话命名范围内的实体目录，目录联接不参与回收。 */
+  private list_chat_directories(): string[] {
+    if (!this.fs.exists(this.root)) return [];
+    return this.fs
+      .read_dirents(this.root)
+      .filter((entry) => entry.isDirectory() && CHAT_DIRECTORY_PATTERN.test(entry.name))
+      .map((entry) => entry.name);
+  }
+
+  /** GUI 启动时按工程归属回收，单个认领标记损坏时继续扫描。 */
+  public async remove_temporary(tempDir: string): Promise<void> {
+    try {
+      const ids = this.list_chat_directories();
+      if (ids.length === 0) return;
+      // temp 与 workspace 同属 userdata。即使 temp 已删除，仍能经其父目录还原认领时的真实路径。
+      const realTemp = path.join(this.fs.real_path(path.dirname(tempDir)), path.basename(tempDir));
+      const prefixes = [tempDir, realTemp].map((root) => this.fs.to_identity_path(root) + path.sep);
+      for (const id of ids) {
+        try {
+          const owner = this.read_owner(path.join(this.path(id), PROJECT_PATH_MARKER));
+          if (owner === undefined || !path.isAbsolute(owner)) continue;
+          const identity = this.fs.to_identity_path(owner);
+          if (prefixes.some((prefix) => identity.startsWith(prefix))) await this.remove(id);
+        } catch (error) {
+          this.report(error);
+        }
+      }
+    } catch (error) {
+      this.report(error);
+    }
+  }
+
   /** 保留所有打开工程的对话目录。回收按其余目录的最后使用时间排序。 */
   public async prune(protectedIds: ReadonlySet<string>): Promise<void> {
     try {
-      const candidates = this.fs
-        .read_dirents(this.root)
-        .filter(
-          (entry) =>
-            entry.isDirectory() &&
-            !entry.isSymbolicLink() &&
-            CHAT_DIRECTORY_PATTERN.test(entry.name) &&
-            !protectedIds.has(entry.name),
-        )
-        .map((entry) => ({ id: entry.name, modified: this.fs.stat(this.path(entry.name)).mtimeMs }))
+      const candidates = this.list_chat_directories()
+        .filter((id) => !protectedIds.has(id))
+        .flatMap((id) => {
+          try {
+            return [{ id, modified: this.fs.stat(this.path(id)).mtimeMs }];
+          } catch (error) {
+            // 另一工程可能刚刚释放了这个目录。
+            if (error instanceof Error && "code" in error && error.code === "ENOENT") return [];
+            throw error;
+          }
+        })
         .sort((left, right) => right.modified - left.modified || left.id.localeCompare(right.id));
       for (const entry of candidates.slice(Math.max(0, AGENT_WORKSPACE_LIMIT - protectedIds.size)))
         await this.remove(entry.id);

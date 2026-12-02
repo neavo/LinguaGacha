@@ -71,6 +71,31 @@ describe("AppEditor", () => {
     root = null;
   });
 
+  it("字段错误在编辑器内展示原因与操作，软提示仅标记输入节点", async () => {
+    container = document.createElement("div");
+    root = createRoot(container);
+    async function render(error: string | null) {
+      await act(async () =>
+        root?.render(
+          <AppEditor
+            value=""
+            aria_label="正文"
+            read_only={false}
+            error_message={error}
+            aria_invalid
+            error_action={<button>恢复</button>}
+          />,
+        ),
+      );
+    }
+    await render("无效规则");
+    expect(container.querySelector('[role="alert"]')?.textContent).toBe("无效规则恢复");
+    expect(container.querySelector(".app-editor")?.getAttribute("data-invalid")).toBe("true");
+    await render(null);
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+    expect(get_editor_content(container).getAttribute("aria-invalid")).toBe("true");
+  });
+
   it("文档扩展限制输入，外部替换绕过过滤且不写入撤销历史", async () => {
     container = document.createElement("div");
     document.body.append(container);

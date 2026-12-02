@@ -1,8 +1,14 @@
 import type { zh_cn_model_page } from "../zh-CN/model-page";
 import type { LocaleMessageSchema } from "../../types";
 export const ja_jp_model_page = {
+  antigravity: {
+    configure: "クリックして設定",
+    checking: "確認中 …",
+    setup_instruction:
+      "アプリは ACP 経由でローカルの Antigravity CLI を直接呼び出します …\nAntigravity CLI をインストールしてログインし、アプリを再起動してください …",
+  },
   auth: {
-    open_login_page: "既定のブラウザーでログインページを開く",
+    open_login_page: "ログインページを開く",
     copy_link: "リンクをコピー",
     copied: "コピーしました",
     success: "クリックしてログイン …",
@@ -11,29 +17,16 @@ export const ja_jp_model_page = {
   },
   title: "モデル管理",
   category: {
-    preset: {
-      description: "アプリ内蔵のプリセットモデル",
-    },
-    custom_google: {
-      description: "Google Gemini API 形式に対応するカスタムモデル",
-    },
-    custom_openai: {
-      description: "OpenAI API 形式に対応するカスタムモデル",
-    },
-    custom_openai_responses: {
-      description: "OpenAI Responses API 形式に対応するカスタムモデル",
-    },
-    custom_anthropic: {
-      description: "Anthropic Claude API 形式に対応するカスタムモデル",
-    },
+    preset: { description: "アプリに組み込まれた専用モデルプロバイダー" },
+    custom: { description: "自分で管理する汎用モデルプロバイダー" },
   },
-  copy_name: "{NAME}_コピー",
   action: {
+    open_download_page: "ダウンロードページを開く",
+    view_usage: "利用状況を確認",
     reset: "モデルをリセット",
     delete: "モデルを削除",
     copy: "複製",
     basic_settings: "基本設定",
-    task_settings: "タスク設定",
     advanced_settings: "詳細設定",
     input: "入力",
     fetch: "取得",
@@ -41,8 +34,7 @@ export const ja_jp_model_page = {
   },
   dialog: {
     selector: {
-      loading: "モデル一覧を取得中 …",
-      search_placeholder: "モデルを絞り込む …",
+      search_placeholder: "絞り込み …",
       empty: "有効なデータがありません …",
     },
   },
@@ -56,13 +48,27 @@ export const ja_jp_model_page = {
     },
   },
   feedback: {
-    copy_success: "モデルを複製しました\nグループ：{CATEGORY}\n名前：{NAME}",
-    delete_last_one: "各カテゴリにはモデルが 1 つ以上必要なため、削除できません …",
+    protocol_changed_check_api_url:
+      "プロトコルを切り替えました。API URL の変更が必要か確認してください …",
+    delete_last_one: "マイモデルには少なくとも 1 つのモデルが必要です",
     agent_limits_adjusted: "設定値が無効なため、利用できる値に自動調整しました …",
+    api_key_invalid: "API キーを 1 行で入力してください。",
+    model_id_required: "モデル ID を入力してください。",
+    integer_range_invalid: "{MIN} から {MAX} までの整数を入力してください。",
+    decimal_range_invalid: "{MIN} から {MAX} までの数値を入力してください。",
     json_format_error: "JSON の形式が無効です。有効な JSON オブジェクトを入力してください …",
     test_failed: "モデルのテストに失敗しました。しばらくしてから再試行してください …",
   },
   fields: {
+    account: {
+      title: "アカウント情報",
+      description: "現在のアカウントは {ACCOUNT} です",
+      disconnected: "ログインしていません",
+    },
+    protocol: {
+      title: "API プロトコル",
+      description: "このモデル設定で使用するリクエストプロトコル",
+    },
     speed: {
       ultrafast: "UltraFast",
       default_description: "速度レベルを指定せず、プラットフォームの既定設定を使用します。",
@@ -82,9 +88,9 @@ export const ja_jp_model_page = {
       description: "AGENT タスクにのみ適用。0 = 自動",
     },
     name: {
-      title: "モデル名",
-      description: "アプリ内の表示に使うモデル名を入力してください。モデルの動作には影響しません",
-      placeholder: "モデル名を入力 …",
+      title: "表示名",
+      description: "アプリ内でこのモデル設定を見分けるための名前です",
+      placeholder: "表示名を入力 …",
     },
     api_url: {
       title: "API アドレス",
@@ -93,8 +99,7 @@ export const ja_jp_model_page = {
     },
     api_key: {
       title: "API キー",
-      description:
-        "API キー（例：sk-d0daba12345678fd8eb7b8d31c123456）を入力してください。複数のキーは 1 行に 1 つずつ入力すると順番に使用します",
+      description: "この接続先の API キーを入力します",
       placeholder: "API キーを入力 …",
     },
     model_id: {

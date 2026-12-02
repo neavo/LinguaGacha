@@ -11,6 +11,7 @@ export const ko_kr_quality_rule_editor = {
   },
   feedback: {
     regex_invalid: "정규식이 잘못되었습니다",
+    rule_required: "규칙을 입력하세요.",
     source_required: "원문은 비워 둘 수 없습니다",
   },
   fields: {

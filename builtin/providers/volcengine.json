@@ -1,0 +1,25 @@
+{
+  "provider_id": "volcengine",
+  "provider_id_pi": "",
+  "name": "Volcengine",
+  "name_zh": "火山引擎",
+  "order": 1600,
+  "preset": false,
+  "add_on_init": false,
+  "protocol": "openai-responses",
+  "urls": {
+    "openai-responses": "https://ark.cn-beijing.volces.com/api/v3",
+    "openai-completions": "https://ark.cn-beijing.volces.com/api/v3"
+  },
+  "api_key": "no_key_required",
+  "model_id": "doubao-seed-evolving",
+  "thinking": {
+    "level": "HIGH"
+  },
+  "threshold": {
+    "input_token_limit": 768,
+    "output_token_limit": 0,
+    "concurrency_limit": 0,
+    "rpm_limit": 0
+  }
+}

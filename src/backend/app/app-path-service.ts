@@ -173,6 +173,10 @@ export class AppPathService {
     return this.get_user_data_path(AGENT_WORKSPACE_DIR_NAME);
   }
 
+  public get_acp_dir(): string {
+    return this.get_user_data_path("acp");
+  }
+
   /** 返回不跨 GUI Backend 启动保留的临时数据根。 */
   public get_temp_dir(): string {
     return this.get_user_data_path(TEMP_DIR_NAME);
@@ -229,13 +233,6 @@ export class AppPathService {
    */
   public get_version_path(): string {
     return path.join(this.app_root, VERSION_FILE_NAME);
-  }
-
-  /**
-   * 返回内置模型预设目录，保持模型资源入口集中
-   */
-  public get_model_preset_dir(): string {
-    return this.get_builtin_path("model", PRESET_DIR_NAME);
   }
 
   /**

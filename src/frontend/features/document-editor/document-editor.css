@@ -64,16 +64,8 @@
 .document-editor__content:not([data-readonly]):focus-within::after {
   border-color: var(--ring);
 }
-.document-editor__error {
-  padding: 10px 12px;
-  border-bottom: 1px solid var(--ui-table-divider-soft);
-  color: var(--destructive);
-  font-size: var(--ui-font-size-12);
-}
-.document-editor__error > div {
-  display: flex;
-  gap: 8px;
-  margin-top: 8px;
+.document-editor__content:has(.app-editor[data-invalid="true"])::after {
+  border-color: var(--destructive);
 }
 .document-editor__unsupported {
   display: flex;

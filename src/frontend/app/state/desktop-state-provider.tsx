@@ -5,6 +5,7 @@ import {
   useCallback,
   useEffect,
   useEffectEvent,
+  useMemo,
   useRef,
   useState,
   type ReactNode,
@@ -20,12 +21,17 @@ import {
 } from "@domain/app-language";
 import { is_json_record } from "@domain/json";
 import { normalize_setting_snapshot } from "@domain/setting";
-import { MODEL_AUTH_CHANGED_EVENT_TOPIC, type ChatGPTAuthSnapshot } from "@shared/model-auth";
+import {
+  ANTIGRAVITY_AUTH_CHANGED_EVENT_TOPIC,
+  type AntigravityAuthSnapshot,
+  MODEL_AUTH_CHANGED_EVENT_TOPIC,
+  type ChatGPTAuthSnapshot,
+} from "@shared/model-auth";
 import { MODEL_CATALOG_UPDATED_EVENT_TOPIC } from "@shared/model-catalog";
 import { PROJECT_DATA_SECTIONS, PROJECT_CHANGE_EVENT_TOPIC } from "@shared/project-event";
 import { RUNTIME_ACTIVITY_EVENT_TOPIC } from "@shared/runtime-activity";
 import { apply_model_catalog_revision } from "./model-catalog-store";
-import { apply_model_auth_snapshot } from "./model-auth-store";
+import { apply_antigravity_auth_snapshot, apply_model_auth_snapshot } from "./model-auth-store";
 import { normalize_project_change_event } from "./desktop-project-change-normalizer";
 import { normalize_section_revisions } from "./desktop-event-payload";
 import { useDesktopRecovery } from "./desktop-recovery";
@@ -35,6 +41,7 @@ import { type ProjectStore, ProjectStoreRegistry } from "./project-store-registr
 import {
   DesktopStateContext,
   DesktopStateStoresContext,
+  type DesktopStateContextValue,
   type ProjectRenameTarget,
   type ProjectSnapshot,
   type SettingsSnapshotPayload,
@@ -74,7 +81,7 @@ export function DesktopStateProvider({ children }: { children: ReactNode }): JSX
       }),
   );
   const [active_id, set_active_id] = useState<string>();
-  const [, set_version] = useState(0);
+  const [open_projects, set_open_projects] = useState(() => registry.values());
   const [language_updating, set_language_updating] = useState(false);
   const initial_request = useRef(0);
   const projects_request = useRef(0);
@@ -86,7 +93,7 @@ export function DesktopStateProvider({ children }: { children: ReactNode }): JSX
     },
     [registry],
   );
-  const notify = useCallback(() => set_version((version) => version + 1), []);
+  const notify = useCallback(() => set_open_projects(registry.values()), [registry]);
   const store = active_id === undefined ? undefined : registry.get(active_id);
   const project_snapshot = store?.snapshot ?? EMPTY_PROJECT;
 
@@ -237,12 +244,10 @@ export function DesktopStateProvider({ children }: { children: ReactNode }): JSX
       try {
         return await pending;
       } catch (error) {
-        if (
-          !(
-            error instanceof DesktopApiError &&
-            (error.code === "runtime.busy" || error.code === "request.validation_failed")
-          )
-        ) {
+        if (!(
+          error instanceof DesktopApiError &&
+          (error.code === "runtime.busy" || error.code === "request.validation_failed")
+        )) {
           // 撞名也可能发生在关停之后。让列表决定旧打开周期是否仍有效。
           const results = await Promise.allSettled([refresh_projects(), refresh_settings()]);
           for (const result of results) {
@@ -375,6 +380,9 @@ export function DesktopStateProvider({ children }: { children: ReactNode }): JSX
         void api_fetch<{ snapshot: ChatGPTAuthSnapshot }>("/api/models/auth/snapshot", {})
           .then(({ snapshot }) => apply_model_auth_snapshot(snapshot))
           .catch(report_stream_error);
+        void api_fetch<{ snapshot: AntigravityAuthSnapshot }>("/api/models/antigravity/check")
+          .then(({ snapshot }) => apply_antigravity_auth_snapshot(snapshot))
+          .catch(report_stream_error);
         if (opened)
           void Promise.all([refresh_projects(), refresh_runtime(), refresh_settings()])
             .then(([projects]) => Promise.all(projects.map(refresh_manifest)))
@@ -409,8 +417,13 @@ export function DesktopStateProvider({ children }: { children: ReactNode }): JSX
         [RUNTIME_ACTIVITY_EVENT_TOPIC]: dispatch((payload) =>
           runtime.applySnapshot(payload.runtime),
         ),
+        [ANTIGRAVITY_AUTH_CHANGED_EVENT_TOPIC]: dispatch((payload) => {
+          if (is_json_record(payload.snapshot))
+            apply_antigravity_auth_snapshot(payload.snapshot as AntigravityAuthSnapshot);
+        }),
         [MODEL_AUTH_CHANGED_EVENT_TOPIC]: dispatch((payload) => {
-          apply_model_auth_snapshot(payload.snapshot as ChatGPTAuthSnapshot);
+          if (is_json_record(payload.snapshot))
+            apply_model_auth_snapshot(payload.snapshot as ChatGPTAuthSnapshot);
         }),
         [MODEL_CATALOG_UPDATED_EVENT_TOPIC]: dispatch((payload) => catalog(payload)),
       },
@@ -428,46 +441,70 @@ export function DesktopStateProvider({ children }: { children: ReactNode }): JSX
     runtime,
   ]);
 
-  async function update_app_language(language: AppLanguage) {
-    set_language_updating(true);
-    try {
-      const result = await api_fetch<SettingsSnapshotPayload>("/api/settings/update", {
-        app_language: language,
-      });
-      return apply_settings_snapshot(result);
-    } finally {
-      set_language_updating(false);
-    }
-  }
+  const update_app_language = useCallback(
+    async (language: AppLanguage) => {
+      set_language_updating(true);
+      try {
+        const result = await api_fetch<SettingsSnapshotPayload>("/api/settings/update", {
+          app_language: language,
+        });
+        return apply_settings_snapshot(result);
+      } finally {
+        set_language_updating(false);
+      }
+    },
+    [apply_settings_snapshot],
+  );
 
+  const stores = useMemo(() => ({ ...(store ?? empty), runtime }), [store, empty, runtime]);
+  const state = useMemo<DesktopStateContextValue>(
+    () => ({
+      initial_state_status: status,
+      load_initial_state,
+      settings_snapshot: settings,
+      project_snapshot,
+      project_session_status: store ? "ready" : "idle",
+      is_app_language_updating: language_updating,
+      apply_settings_snapshot,
+      refresh_project_snapshot,
+      refresh_project_state,
+      commit_project_write,
+      update_app_language,
+      refresh_settings,
+      refresh_runtime,
+      open_projects,
+      active_project: store,
+      select_project,
+      apply_project_load,
+      rename_project,
+      save_temporary_project,
+      refresh_projects,
+    }),
+    [
+      status,
+      load_initial_state,
+      settings,
+      project_snapshot,
+      store,
+      language_updating,
+      apply_settings_snapshot,
+      refresh_project_snapshot,
+      refresh_project_state,
+      commit_project_write,
+      update_app_language,
+      refresh_settings,
+      refresh_runtime,
+      open_projects,
+      select_project,
+      apply_project_load,
+      rename_project,
+      save_temporary_project,
+      refresh_projects,
+    ],
+  );
   return (
-    <DesktopStateStoresContext.Provider value={{ ...(store ?? empty), runtime }}>
-      <DesktopStateContext.Provider
-        value={{
-          initial_state_status: status,
-          load_initial_state,
-          settings_snapshot: settings,
-          project_snapshot,
-          project_session_status: store ? "ready" : "idle",
-          is_app_language_updating: language_updating,
-          apply_settings_snapshot,
-          refresh_project_snapshot,
-          refresh_project_state,
-          commit_project_write,
-          update_app_language,
-          refresh_settings,
-          refresh_runtime,
-          open_projects: registry.values(),
-          active_project: store,
-          select_project,
-          apply_project_load,
-          rename_project,
-          save_temporary_project,
-          refresh_projects,
-        }}
-      >
-        {children}
-      </DesktopStateContext.Provider>
+    <DesktopStateStoresContext.Provider value={stores}>
+      <DesktopStateContext.Provider value={state}>{children}</DesktopStateContext.Provider>
     </DesktopStateStoresContext.Provider>
   );
 }

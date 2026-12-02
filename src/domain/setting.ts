@@ -72,13 +72,7 @@ export type SettingSnapshot = typeof SNAPSHOT_DEFAULTS;
 export const SETTING_KEYS = Object.keys(SNAPSHOT_DEFAULTS) as SettingKey[];
 export const DEFAULT_SETTING: SettingSnapshot & JsonRecord = {
   ...SNAPSHOT_DEFAULTS,
-  model_selection: {
-    translation: "",
-
-    agent: "",
-    agent_batch_translation: null,
-    agent_media: null,
-  },
+  model_selection: normalize_model_selection({}),
   models: null,
   agent_skills: { disabled: { builtin: [], user: [] }, user_order: [] },
   agent_personality: null,

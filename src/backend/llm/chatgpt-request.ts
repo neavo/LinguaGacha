@@ -41,9 +41,6 @@ export function apply_chatgpt_payload(
     if (result[field] !== undefined) throw rejected(`Unsupported field: ${field}`);
   if (result["store"] !== false || result["stream"] !== true || !Array.isArray(result["input"]))
     throw rejected("ChatGPT requires store:false, stream:true and an input array");
-  result["input"] = result["input"].map((item: unknown) =>
-    is_json_record(item) && item["role"] === "system" ? { ...item, role: "developer" } : item,
-  );
   const tools = result["tools"];
   if (Array.isArray(tools)) {
     const namespace_tools: JsonRecord[] = [];

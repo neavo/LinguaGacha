@@ -2,18 +2,32 @@ import { describe, expect, it } from "vitest";
 
 import {
   build_model_request_url,
+  is_default_provider_api_url,
   resolve_model_base_url,
   resolve_model_endpoint,
 } from "./model-endpoint";
 
 describe("模型接口地址", () => {
   it.each([
+    ["openai-responses", "   ", "https://api.deepseek.com", true],
     [
-      "https://aiplatform.googleapis.com",
-      "gemini-test",
-      "https://aiplatform.googleapis.com/v1",
-      "gemini-test",
+      "anthropic-messages",
+      "https://api.example/anthropic/v1/messages",
+      "https://api.example/anthropic/v1/",
+      true,
     ],
+    ["google-vertex", "https://vertex.example/invalid", "https://vertex.example/v1", false],
+    ["openai-completions", "https://api.openai.com/v1", undefined, false],
+    ["openai-completions", "https://api.openai.com/v1", " ", false],
+  ] as const)(
+    "%s 下的地址 %s 是否跟随供应商默认值 %s：%s",
+    (protocol, api_url, default_url, expected) => {
+      expect(is_default_provider_api_url(api_url, protocol, default_url)).toBe(expected);
+    },
+  );
+
+  it.each([
+    ["https://vertex.example", "gemini-test", "https://vertex.example/v1", "gemini-test"],
     [
       "https://aiplatform.googleapis.com/v1beta1/publishers/google/",
       "models/gemini-test",
@@ -39,9 +53,9 @@ describe("模型接口地址", () => {
       "gemini-test",
     ],
   ])("Vertex 连接与预览共用资源规则：%s", (url, model, base_url, model_id) => {
-    const endpoint = resolve_model_endpoint(url, "Google", model);
-    expect(endpoint).toEqual({ api: "google-vertex", base_url, model_id, error: null });
-    expect(build_model_request_url(url, "Google", model)).toBe(
+    const endpoint = resolve_model_endpoint(url, "google-vertex", model);
+    expect(endpoint).toEqual({ base_url, model_id, error: null });
+    expect(build_model_request_url(url, "google-vertex", model)).toBe(
       `${base_url}/publishers/google/models/${model_id}:streamGenerateContent?alt=sse`,
     );
   });
@@ -66,80 +80,50 @@ describe("模型接口地址", () => {
       "vertex_scope",
     ],
   ])("Vertex 配置错误可定位：%s", (url, model, error) => {
-    expect(resolve_model_endpoint(url, "Google", model).error).toBe(error);
+    expect(resolve_model_endpoint(url, "google-vertex", model).error).toBe(error);
   });
 
-  it.each([
-    "https://aiplatform.googleapis.com.proxy.example/v1",
-    "https://vertex.example/v1",
-    "https://fake-aiplatform.googleapis.com/v1",
-    "https://generativelanguage.googleapis.com/v1alpha",
-  ])("第三方与 Developer 地址保留 Google 兼容语义：%s", (url) => {
-    expect(resolve_model_endpoint(url, "Google", "gemini-test")).toMatchObject({
-      api: "google-generative-ai",
-      base_url: url,
-      model_id: "gemini-test",
-      error: null,
-    });
-  });
-
-  it("只有 Google 产品协议识别 Vertex", () => {
-    expect(
-      resolve_model_endpoint("https://aiplatform.googleapis.com/v1", "OpenAI", "gemini-test").api,
-    ).toBe("OpenAI");
-  });
-
-  it.each([
-    ["OpenAI", "https://api.mistral.ai", "mistral-conversations", "https://api.mistral.ai/v1"],
-    [
-      "OpenAI",
-      "https://api.mistral.ai.proxy.example/v1",
-      "OpenAI",
-      "https://api.mistral.ai.proxy.example/v1",
-    ],
-  ] as const)("%s 在 %s 选择适配器并保留列表根地址", (format, url, api, base_url) => {
-    expect(resolve_model_endpoint(url, format, "test-model")).toMatchObject({ api, base_url });
-  });
-
-  it("Vertex 短名称与完整资源名指向同一请求地址", () => {
-    const scoped =
-      "https://aiplatform.googleapis.com/v1/projects/gemini-4-project/locations/global";
-    const full_id =
-      "projects/gemini-4-project/locations/global/publishers/google/models/gemini-2.5-flash";
-    expect(resolve_model_endpoint(scoped, "Google", "gemini-2.5-flash")).toEqual(
-      resolve_model_endpoint("https://aiplatform.googleapis.com/v1", "Google", full_id),
-    );
-    expect(build_model_request_url(scoped, "Google", "gemini-2.5-flash")).toBe(
-      build_model_request_url("https://aiplatform.googleapis.com/v1", "Google", full_id),
-    );
+  it("Mistral 原生协议使用代理根地址，OpenAI 协议保留版本路径", () => {
+    const url = "https://proxy.example/v1";
+    expect(resolve_model_base_url(url, "mistral-conversations")).toBe("https://proxy.example");
+    expect(resolve_model_base_url(url, "openai-completions")).toBe(url);
   });
 
   it.each(["gemini-test", "models/gemini-test", "tunedModels/custom-test", "vendor/custom-model"])(
     "Developer 与第三方 Google 的 SDK 模型身份保留输入：%s",
     (model_id) => {
       expect(
-        resolve_model_endpoint("https://proxy.example/v1beta", "Google", model_id).model_id,
+        resolve_model_endpoint("https://proxy.example/v1beta", "google-generative-ai", model_id)
+          .model_id,
       ).toBe(model_id);
     },
   );
   it.each([
-    ["OpenAI", "", "https://api.openai.com/v1"],
-    ["OpenAI", " https://api.example/v1/responses/ ", "https://api.example/v1"],
-    ["Anthropic", "https://proxy.example/anthropic/v1/", "https://proxy.example/anthropic"],
-    ["Anthropic", "https://proxy.example/v1/messages", "https://proxy.example"],
-    ["Google", "https://proxy.example/v1alpha", "https://proxy.example/v1alpha"],
-  ] as const)("%s 按 SDK 契约归一请求根地址 %s", (api_format, api_url, expected) => {
-    expect(resolve_model_base_url(api_url, api_format)).toBe(expected);
+    ["openai-completions", "", "https://api.openai.com/v1"],
+    ["openai-completions", " https://api.example/v1/responses/ ", "https://api.example/v1"],
+    [
+      "anthropic-messages",
+      "https://proxy.example/anthropic/v1/",
+      "https://proxy.example/anthropic",
+    ],
+    ["anthropic-messages", "https://proxy.example/v1/messages", "https://proxy.example"],
+    ["google-generative-ai", "https://proxy.example/v1alpha", "https://proxy.example/v1alpha"],
+  ] as const)("%s 按 SDK 契约归一请求根地址 %s", (protocol, api_url, expected) => {
+    expect(resolve_model_base_url(api_url, protocol)).toBe(expected);
   });
 
   it.each([
-    ["OpenAI", "https://proxy.example/v1/chat/completions", "/v1/chat/completions"],
-    ["OpenAIResponses", "https://proxy.example/v1/chat/completions", "/v1/responses"],
-    ["SakuraLLM", "https://proxy.example/v1", "/v1/chat/completions"],
-    ["Anthropic", "https://proxy.example/v1", "/v1/messages"],
-    ["Google", "https://proxy.example", "/v1beta/models/test-model:streamGenerateContent?alt=sse"],
-  ] as const)("%s 预览生成端点", (api_format, api_url, path) => {
-    expect(build_model_request_url(api_url, api_format, "test-model")).toBe(
+    ["openai-completions", "https://proxy.example/v1/chat/completions", "/v1/chat/completions"],
+    ["openai-responses", "https://proxy.example/v1/chat/completions", "/v1/responses"],
+    ["sakura", "https://proxy.example/v1", "/v1/chat/completions"],
+    ["anthropic-messages", "https://proxy.example/v1", "/v1/messages"],
+    [
+      "google-generative-ai",
+      "https://proxy.example",
+      "/v1beta/models/test-model:streamGenerateContent?alt=sse",
+    ],
+  ] as const)("%s 预览生成端点", (protocol, api_url, path) => {
+    expect(build_model_request_url(api_url, protocol, "test-model")).toBe(
       `https://proxy.example${path}`,
     );
   });
@@ -147,9 +131,9 @@ describe("模型接口地址", () => {
   it.each(["models/gemini-test", "tunedModels/custom-test"])(
     "Google 保留 SDK 识别的模型前缀 %s",
     (model_id) => {
-      expect(build_model_request_url("https://proxy.example", "Google", model_id)).toBe(
-        `https://proxy.example/v1beta/${model_id}:streamGenerateContent?alt=sse`,
-      );
+      expect(
+        build_model_request_url("https://proxy.example", "google-generative-ai", model_id),
+      ).toBe(`https://proxy.example/v1beta/${model_id}:streamGenerateContent?alt=sse`);
     },
   );
 });

@@ -1,16 +1,16 @@
+import { is_google_protocol, get_model_request_format } from "../../domain/model";
 import type { Api, Model as PiModel } from "@earendil-works/pi-ai";
 import { is_json_record, read_json_record } from "../../domain/json";
 import type {
   EffectiveModelRequest,
   ModelSpeedLevel,
-  ModelApiFormat,
+  ModelProtocol,
+  ModelRequestPolicy,
   ModelThinkingLevel,
 } from "../../domain/model";
-import { MISTRAL_API_BASE_URL } from "../../domain/model-endpoint";
 import { AppError } from "../../shared/error";
 import { apply_chatgpt_payload } from "./chatgpt-request";
 import { resolve_product_thinking_level } from "./model-capability";
-import type { ModelRequestPolicy } from "./llm-overrides";
 import {
   read_custom_number,
   resolve_max_tokens_for_request,
@@ -39,15 +39,15 @@ export function apply_request_overrides(
   payload: unknown,
   { compat, request, one_shot_signal }: RequestOverrideOptions = {},
 ): Record<string, unknown> {
-  const record = { ...read_pi_record(payload, snapshot.api_format) };
-  if (snapshot.endpoint.api === "mistral-conversations")
+  const format = get_model_request_format(snapshot.protocol);
+  const record = { ...read_pi_record(payload, snapshot.protocol) };
+  if (snapshot.protocol === "mistral-conversations")
     return apply_mistral_chat_extensions(record, snapshot, one_shot_signal !== undefined);
-  if (snapshot.thinking_level === "DEFAULT")
-    remove_thinking_controls(record, snapshot.api_format, compat);
+  if (snapshot.thinking_level === "DEFAULT") remove_thinking_controls(record, format, compat);
   const top_p =
     one_shot_signal === undefined ? null : read_custom_number(snapshot.generation, "top_p");
-  if (snapshot.api_format === "Google") {
-    const config = { ...read_pi_record(record["config"], "Google", "config") };
+  if (is_google_protocol(snapshot.protocol)) {
+    const config = { ...read_pi_record(record["config"], snapshot.protocol, "config") };
     if (one_shot_signal !== undefined) {
       if (top_p !== null) config["topP"] = top_p;
       const max_tokens = resolve_max_tokens_for_request(snapshot);
@@ -68,30 +68,29 @@ export function apply_request_overrides(
       },
     };
   }
-  if (snapshot.api_format === "Anthropic") {
+  if (snapshot.protocol === "anthropic-messages") {
     if (top_p !== null && !is_anthropic_thinking_enabled(record["thinking"]))
       record["top_p"] = top_p;
     return apply_anthropic_extensions(record, snapshot);
   }
-  if (snapshot.api_format === "OpenAIResponses") {
-    const mistral = snapshot.endpoint.base_url === MISTRAL_API_BASE_URL;
-    if (mistral || request?.supports_reasoning_summary === false)
+  if (format === "openai-responses") {
+    if (request?.supports_reasoning_summary === false)
       remove_nested_fields(record, "reasoning", ["summary"]);
-    if (mistral) delete record["include"]; // Mistral 回传明文 reasoning item，按原样随历史发送。
     // 应用档位先覆盖 SDK 自动值，用户自定义请求体仍拥有最终覆盖权。
     if (snapshot.speed_level === "DEFAULT") delete record["service_tier"];
     else record["service_tier"] = RESPONSE_SERVICE_TIERS[snapshot.speed_level];
-    const input = record["input"];
-    if (!Array.isArray(input)) throw invalid_pi_payload("OpenAIResponses", "input");
+    const result =
+      snapshot.protocol === "siwc" ? apply_chatgpt_payload(record, snapshot.extra_body) : record;
+    const input = result["input"];
+    if (!Array.isArray(input)) throw invalid_pi_payload(snapshot.protocol, "input");
     // 产品 Responses 指令固定使用 `developer`，补偿 Pi 仍将角色绑定 `reasoning` 的行为。
     // https://github.com/earendil-works/pi/issues/7445：上游满足该契约后才可删除。
-    record["input"] = input.map((item) =>
+    result["input"] = input.map((item) =>
       is_json_record(item) && item["role"] === "system" ? { ...item, role: "developer" } : item,
     );
+    if (snapshot.protocol === "siwc") return result;
   }
-  return snapshot.auth_type === "oauth"
-    ? apply_chatgpt_payload(record, snapshot.extra_body)
-    : { ...record, ...snapshot.extra_body };
+  return { ...record, ...snapshot.extra_body };
 }
 
 /** 只发布最终载荷里与模型身份及思考控制相关的展示事实。 */
@@ -99,7 +98,7 @@ export function describe_effective_model_request(
   original: unknown,
   payload: Record<string, unknown>,
   model: PiModel<Api>,
-  format: ModelApiFormat,
+  format: ModelProtocol,
   selected_level: ModelThinkingLevel,
 ): EffectiveModelRequest {
   const model_id = typeof payload["model"] === "string" ? payload["model"] : model.id;
@@ -130,10 +129,10 @@ export function describe_effective_model_request(
 /** 从供应商载荷读取可见的档位、开关与预算。 */
 function read_thinking_controls(
   payload: Record<string, unknown>,
-  format: ModelApiFormat,
+  format: ModelProtocol,
   compat: PiCompat,
 ): { effort: unknown; enabled: unknown; budget: unknown } {
-  if (format === "Google") {
+  if (is_google_protocol(format)) {
     const thinking = read_json_record(read_json_record(payload["config"])["thinkingConfig"]);
     return {
       effort: thinking["thinkingLevel"],
@@ -160,8 +159,7 @@ function read_thinking_controls(
     (typeof thinking_value === "boolean" ? thinking_value : undefined) ??
     (typeof payload["reasoning"] === "boolean" ? payload["reasoning"] : undefined) ??
     (prompt_mode === "reasoning" ? true : undefined);
-  const budget_field =
-    compat && "thinkingTokenBudgetField" in compat ? compat.thinkingTokenBudgetField : undefined;
+  const budget_field = thinking_budget_field(compat);
   let budget: unknown =
     thinking["budget_tokens"] ??
     reasoning["max_tokens"] ??
@@ -170,16 +168,7 @@ function read_thinking_controls(
     payload["thinking_budget"] ??
     payload["thinking_budget_tokens"];
 
-  for (const [field, template] of [
-    [
-      "chat_template_kwargs",
-      compat && "chatTemplateKwargs" in compat ? compat.chatTemplateKwargs : undefined,
-    ],
-    [
-      "chat_template_args",
-      compat && "chatTemplateArgs" in compat ? compat.chatTemplateArgs : undefined,
-    ],
-  ] as const) {
+  for (const [field, template] of thinking_templates(compat)) {
     const values = read_json_record(payload[field]);
     enabled ??= values["enable_thinking"];
     for (const [key, value] of Object.entries(template ?? {})) {
@@ -219,32 +208,26 @@ function apply_mistral_chat_extensions(
 /** 清理 SDK 自动生成的思考控制，用户扩展随后合并。 */
 function remove_thinking_controls(
   record: Record<string, unknown>,
-  format: ModelApiFormat,
+  format: ModelProtocol,
   compat: PiCompat,
 ): void {
-  if (format === "Google") {
+  if (is_google_protocol(format)) {
     const config = { ...read_pi_record(record["config"], format, "config") };
     delete config["thinkingConfig"];
     record["config"] = config;
     return;
   }
-  if (format === "Anthropic") {
+  if (format === "anthropic-messages") {
     delete record["thinking"];
     remove_nested_fields(record, "output_config", ["effort"]);
     return;
   }
   for (const key of ["reasoning", "reasoning_effort", "thinking", "enable_thinking"])
     delete record[key];
-  if (format === "OpenAIResponses") return;
-  const budget_field =
-    compat && "thinkingTokenBudgetField" in compat ? compat.thinkingTokenBudgetField : undefined;
+  if (format === "openai-responses") return;
+  const budget_field = thinking_budget_field(compat);
   delete record[budget_field ?? "thinking_token_budget"];
-  const kwargs = compat && "chatTemplateKwargs" in compat ? compat.chatTemplateKwargs : undefined;
-  const args = compat && "chatTemplateArgs" in compat ? compat.chatTemplateArgs : undefined;
-  for (const [field, template] of [
-    ["chat_template_kwargs", kwargs],
-    ["chat_template_args", args],
-  ] as const) {
+  for (const [field, template] of thinking_templates(compat)) {
     const keys = ["enable_thinking", "preserve_thinking"];
     for (const [key, value] of Object.entries(template ?? {})) {
       // Pi 的对象模板值表示思考变量；标量值承载普通配置。
@@ -310,20 +293,41 @@ function is_anthropic_thinking_enabled(value: unknown): boolean {
 /** `onPayload` 是唯一 SDK 载荷边界，结构失配保留协议与字段诊断。 */
 function read_pi_record(
   value: unknown,
-  api_format: ModelApiFormat,
+  protocol: ModelProtocol,
   field?: string,
 ): Record<string, unknown> {
-  if (!is_json_record(value)) throw invalid_pi_payload(api_format, field);
+  if (!is_json_record(value)) throw invalid_pi_payload(protocol, field);
   return value;
 }
 
 /** 把 SDK 载荷失配归为内部契约错误，并保留字段定位。 */
-function invalid_pi_payload(api_format: ModelApiFormat, field?: string): AppError {
+function invalid_pi_payload(protocol: ModelProtocol, field?: string): AppError {
   return new AppError("runtime.internal_invariant", {
     diagnostic_context: {
       reason: "invalid_model_request_payload",
-      api_format,
+      protocol,
       ...(field === undefined ? {} : { field }),
     },
   });
+}
+
+/** 供应商可通过 SDK 声明自己的思考预算字段。 */
+function thinking_budget_field(compat: PiCompat) {
+  return compat && "thinkingTokenBudgetField" in compat
+    ? compat.thinkingTokenBudgetField
+    : undefined;
+}
+
+/** 读取与清理沿用同一组协议模板及其变量名。 */
+function thinking_templates(compat: PiCompat) {
+  return [
+    [
+      "chat_template_kwargs",
+      compat && "chatTemplateKwargs" in compat ? compat.chatTemplateKwargs : undefined,
+    ],
+    [
+      "chat_template_args",
+      compat && "chatTemplateArgs" in compat ? compat.chatTemplateArgs : undefined,
+    ],
+  ] as const;
 }

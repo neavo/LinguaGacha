@@ -8,7 +8,14 @@ export function create_provider_error(
   context: AppErrorDiagnosticContext = {},
 ): AppError {
   const data = is_json_record(value) ? value : {};
-  const detail = is_json_record(data["error"]) ? data["error"] : data;
+  let detail = data;
+  // 供应商可能交替使用 error 与 detail 包装诊断，只读取已知字段。
+  const wrapper_depth = 3;
+  for (let depth = 0; depth < wrapper_depth; depth += 1) {
+    const nested = is_json_record(detail["error"]) ? detail["error"] : detail["detail"];
+    if (!is_json_record(nested)) break;
+    detail = nested;
+  }
   const code = typeof data["error"] === "string" ? data["error"] : detail["code"];
   const message =
     [

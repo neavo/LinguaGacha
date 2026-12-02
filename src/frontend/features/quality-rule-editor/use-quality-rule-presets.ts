@@ -1,14 +1,15 @@
-import { push_error_toast, push_toast } from "@frontend/app/feedback/desktop-toast";
+import { push_error_toast } from "@frontend/app/feedback/desktop-toast";
 import { DesktopApiError } from "@frontend/app/desktop/desktop-api";
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { QUALITY_RULE_MODEL } from "@domain/quality-kind";
 import type { QualityRulePresets } from "@shared/quality/quality-rule-api";
-import { is_portable_file_name } from "@shared/utils/file-name";
+import { useFieldValidation } from "@frontend/widgets/use-field-validation";
 import type { QualityRuleKind, QualityRuleEntryByKind } from "@domain/quality";
 import { useDesktopState } from "@frontend/app/state/use-desktop-state";
 import { useI18n, type LocaleKey } from "@frontend/app/locale/locale-context";
 
 import {
+  preset_name_error,
   create_empty_preset_input_state,
   decorate_preset_items,
   build_user_preset_virtual_id,
@@ -196,34 +197,26 @@ export function useQualityRulePresets<K extends QualityRuleKind>(
   function update_preset_input_value(value: string): void {
     set_preset_input_state((state) => ({ ...state, value }));
   }
+  const validation = useFieldValidation(() => {
+    const error = preset_name_error(preset_input_state, preset_items, "json");
+    return error && t(error);
+  });
   /** 校验名称及重名关系，再执行保存或重命名。 */
   async function submit_preset_input(): Promise<void> {
     if (!preset_input_state.open || busy.current) return;
     const name = preset_input_state.value.trim();
-    if (name === "") {
-      push_toast("warning", t("preset_editor.feedback.name_required"));
-      return;
-    }
-    if (!is_portable_file_name(name)) {
-      push_toast("warning", t("app.feedback.invalid_file_name"));
-      return;
-    }
-    const duplicate = has_casefold_duplicate_preset(
-      preset_items,
-      build_user_preset_virtual_id(name),
-      preset_input_state.target_virtual_id,
-    );
-    if (duplicate) {
-      if (preset_input_state.mode === "rename")
-        push_toast("warning", t("preset_editor.feedback.exists"));
-      else
-        set_confirm_state({
-          ...create_empty_quality_rule_confirm_state(),
-          open: true,
-          kind: "overwrite-preset",
-          preset_name: name,
-          preset_input_value: name,
-        });
+    if (!validation.accept()) return;
+    if (
+      preset_input_state.mode === "save" &&
+      has_casefold_duplicate_preset(preset_items, build_user_preset_virtual_id(name), null)
+    ) {
+      set_confirm_state({
+        ...create_empty_quality_rule_confirm_state(),
+        open: true,
+        kind: "overwrite-preset",
+        preset_name: name,
+        preset_input_value: name,
+      });
       return;
     }
     const token = generation.current;
@@ -273,7 +266,7 @@ export function useQualityRulePresets<K extends QualityRuleKind>(
     preset_items,
     preset_menu_open,
     set_preset_menu_open,
-    preset_input_state,
+    preset_input_state: { ...preset_input_state, input: validation.input },
     confirm_state,
     open_preset_menu,
     request_save_preset,

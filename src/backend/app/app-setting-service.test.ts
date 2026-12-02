@@ -129,7 +129,7 @@ describe("AppSettingService", () => {
     expect(result["settings"]).not.toHaveProperty("models");
     expect(saved).toMatchObject({
       app_language: "ZH",
-      model_selection: { translation: "", agent: "" },
+      model_selection: { agent: "", agent_batch_translation: null },
       models: null,
     });
   });
@@ -169,7 +169,7 @@ describe("AppSettingService", () => {
       request_timeout: 45,
       project_save_mode: "FIXED",
       prompt_enhancement_enable: false,
-      model_selection: { translation: "model-1", agent: "model-3" },
+      model_selection: { agent_batch_translation: "model-1", agent: "model-3" },
       models: [{ id: "model-1" }],
     });
     expect(result.settings).not.toHaveProperty("mtool_optimizer_enable");

@@ -564,10 +564,10 @@ describe("useCustomPromptPageState", () => {
     vi.mocked(api_fetch).mockClear();
     await act(async () => latest_state?.submit_preset_input());
 
-    expect(toast_fixture.current.push_toast).toHaveBeenCalledExactlyOnceWith(
-      "warning",
+    expect(latest_state?.preset_input_state.input.error_message).toBe(
       "app.feedback.invalid_file_name",
     );
+    expect(toast_fixture.current.push_toast).not.toHaveBeenCalled();
     expect(latest_state?.preset_input_state).toMatchObject({ open: true, value: "bad?" });
     expect(latest_state?.confirm_state.kind).toBeNull();
     expect(api_fetch).not.toHaveBeenCalled();

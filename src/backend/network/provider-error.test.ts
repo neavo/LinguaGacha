@@ -18,6 +18,11 @@ describe("模型接口原始错误", () => {
       "rate_limit_exceeded",
     ],
     [
+      { detail: { error: { code: "not_available", message: "Unavailable" } } },
+      "Unavailable",
+      "not_available",
+    ],
+    [
       { detail: "This workspace cannot use this model." },
       "This workspace cannot use this model.",
       undefined,

@@ -7,12 +7,18 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { create_model_snapshot } from "@frontend/pages/model-page/model-test-fixture";
 import { ModelItemMenu } from "./model-item-menu";
-import { apply_model_auth_snapshot } from "@frontend/app/state/model-auth-store";
+import {
+  apply_antigravity_auth_snapshot,
+  apply_model_auth_snapshot,
+  reset_model_auth_for_tests,
+} from "@frontend/app/state/model-auth-store";
 
 const { api_fetch_mock } = vi.hoisted(() => ({ api_fetch_mock: vi.fn() }));
 vi.mock("@frontend/app/desktop/desktop-api", () => ({
   api_fetch: api_fetch_mock,
 }));
+
+afterEach(reset_model_auth_for_tests);
 
 describe("ModelItemMenu", () => {
   let container: HTMLDivElement | null = null;
@@ -64,50 +70,87 @@ describe("ModelItemMenu", () => {
     );
   }
 
-  it("支持的协议展示复制入口并提交操作", async () => {
-    const props = await render_menu();
-    await act(async () => {
-      menu_item("model_page.action.copy")!.click();
-    });
-    expect(props.on_copy).toHaveBeenCalledOnce();
-  });
-
   it("OAuth 账户入口随连接状态切换并转交页面操作", async () => {
-    const snapshot = { instance_id: "menu-login", revision: 0, login: null, connected: false };
+    const snapshot = {
+      instance_id: "menu-login",
+      revision: 0,
+      login: null,
+      email: null,
+      connected: false,
+    };
     apply_model_auth_snapshot(snapshot);
     api_fetch_mock.mockResolvedValue({ snapshot });
-    const props = await render_menu({ model: create_model_snapshot({ auth_type: "oauth" }) });
+    const props = await render_menu({
+      model: create_model_snapshot({ group: "preset", provider: "chatgpt", protocol: "siwc" }),
+    });
     await act(async () => {
+      expect(document.querySelectorAll('[role="menuitem"]')).toHaveLength(1);
       menu_item("model_page.auth.login")!.click();
     });
     expect(props.on_login).toHaveBeenCalledOnce();
-    await act(async () => apply_model_auth_snapshot({ ...snapshot, revision: 1, connected: true }));
+    await act(async () =>
+      apply_model_auth_snapshot({
+        ...snapshot,
+        revision: 1,
+        email: "account@example.test",
+        connected: true,
+      }),
+    );
     expect(menu_item("model_page.auth.login")).toBeUndefined();
+    expect(menu_item("model_page.action.basic_settings")).toBeDefined();
+    expect(menu_item("model_page.action.reset")).toBeDefined();
     await act(async () => {
       menu_item("model_page.auth.logout")!.click();
     });
     expect(props.on_logout).toHaveBeenCalledOnce();
   });
 
-  it("SakuraLLM 隐藏复制入口", async () => {
-    await render_menu({ model: create_model_snapshot({ api_format: "SakuraLLM" }) });
-    expect(menu_item("model_page.action.copy")).toBeUndefined();
+  it("Antigravity 检测期间显示进度并锁定设置入口", async () => {
+    const snapshot = {
+      instance_id: "antigravity-menu",
+      revision: 1,
+      status: "checking" as const,
+    };
+    apply_antigravity_auth_snapshot(snapshot);
+    const props = await render_menu({
+      model: create_model_snapshot({
+        group: "preset",
+        provider: "antigravity",
+        protocol: "antigravity-acp",
+      }),
+      on_configure: vi.fn(),
+    });
+    const checking = menu_item("model_page.antigravity.checking")!;
+    expect(checking.getAttribute("aria-disabled")).toBe("true");
+    await act(async () => checking.click());
+    expect(props.on_configure).not.toHaveBeenCalled();
+
+    await act(async () =>
+      apply_antigravity_auth_snapshot({ ...snapshot, revision: 2, status: "disconnected" }),
+    );
+    const configure = menu_item("model_page.antigravity.configure")!;
+    expect(configure.getAttribute("aria-disabled")).not.toBe("true");
+    await act(async () => configure.click());
+    expect(props.on_configure).toHaveBeenCalledOnce();
   });
 
   it.each([true, false])("忙碌时禁用写操作并允许查看设置：can_reset=%s", async (can_reset) => {
     const props = await render_menu({
       readonly: true,
-      model: create_model_snapshot({ can_reset }),
+      model: create_model_snapshot(
+        can_reset ? { group: "preset", provider: "sakura", protocol: "sakura" } : {},
+      ),
     });
     const copy = menu_item("model_page.action.copy")!;
     const write = menu_item(can_reset ? "model_page.action.reset" : "model_page.action.delete")!;
-    expect(copy.getAttribute("aria-disabled")).toBe("true");
+    if (can_reset) expect(copy).toBeUndefined();
+    else expect(copy.getAttribute("aria-disabled")).toBe("true");
     expect(write.getAttribute("aria-disabled")).toBe("true");
     expect(
       menu_item(can_reset ? "model_page.action.delete" : "model_page.action.reset"),
     ).toBeUndefined();
     await act(async () => {
-      copy.click();
+      copy?.click();
       write.click();
       menu_item("model_page.action.basic_settings")!.click();
     });

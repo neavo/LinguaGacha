@@ -1,7 +1,24 @@
+import { request } from "node:http";
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { start_chatgpt_login, refresh_chatgpt_credential } from "./chatgpt-oauth";
+import {
+  start_chatgpt_login,
+  refresh_chatgpt_credential,
+  revoke_chatgpt_session,
+  type ChatGPTCredential,
+} from "./chatgpt-oauth";
 
+const credential: ChatGPTCredential = {
+  type: "oauth",
+  access: "old",
+  refresh: "refresh",
+  expires: 0,
+  clientId: "client",
+  subject: "account",
+  email: "account@example.test",
+  session_id: "session",
+  scopes: ["chatgpt.tokens.use.direct"],
+};
 const real_fetch = globalThis.fetch;
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -26,6 +43,25 @@ describe("ChatGPT 浏览器授权协议", () => {
       }).toString();
       expect((await real_fetch(callback)).status).toBe(400);
       callback.searchParams.set("state", url.searchParams.get("state")!);
+      const invalid_method = await real_fetch(callback, { method: "POST" });
+      expect(invalid_method.status).toBe(400);
+      expect(invalid_method.headers.get("Cache-Control")).toBe("no-store");
+      expect(invalid_method.headers.get("Referrer-Policy")).toBe("no-referrer");
+      const wrong_host_status = await new Promise<number | undefined>((resolve, reject) => {
+        request(callback, { headers: { Host: "localhost" } }, (response) => {
+          response.resume();
+          resolve(response.statusCode);
+        })
+          .on("error", reject)
+          .end();
+      });
+      expect(wrong_host_status).toBe(400);
+      for (const key of ["state", "code", "client_id"]) {
+        const duplicate = new URL(callback);
+        if (!duplicate.searchParams.has(key)) duplicate.searchParams.set(key, "first");
+        duplicate.searchParams.append(key, "second");
+        expect((await real_fetch(duplicate)).status).toBe(400);
+      }
       expect((await real_fetch(callback)).status).toBe(200);
       await cancelled;
       expect(network).not.toHaveBeenCalled();
@@ -51,20 +87,7 @@ describe("ChatGPT 浏览器授权协议", () => {
         ),
       );
       await expect(
-        refresh_chatgpt_credential(
-          {
-            type: "oauth",
-            access: "old",
-            refresh: "refresh",
-            expires: 0,
-            clientId: "client",
-            subject: "account",
-            email: "account@example.test",
-            session_id: "session",
-            scopes: [],
-          },
-          new AbortController().signal,
-        ),
+        refresh_chatgpt_credential(credential, new AbortController().signal),
       ).rejects.toMatchObject({
         code: "model.provider_failed",
         message: "Original provider message",
@@ -105,6 +128,7 @@ describe("ChatGPT 浏览器授权协议", () => {
         vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
           const endpoint = String(input);
           requests.push(endpoint);
+          expect(init?.redirect).toBe("error");
           if (endpoint.endsWith("/oauth/token")) {
             const body = new URLSearchParams(String(init?.body));
             expect(body.get("client_id")).toBe("issued-client");
@@ -122,7 +146,6 @@ describe("ChatGPT 浏览器授权协议", () => {
             return Response.json({
               issuer: "https://auth.openai.com",
               jwks_uri: "https://auth.openai.com/jwks",
-              revocation_endpoint: "https://auth.openai.com/revoke",
             });
           if (endpoint.endsWith("/jwks")) return Response.json({ keys: [jwk] });
           throw new Error(`Unexpected request: ${endpoint}`);
@@ -152,6 +175,42 @@ describe("ChatGPT 浏览器授权协议", () => {
       }
     },
   );
+
+  it("刷新省略 scope 时沿用已授予权限，并复核套餐权限", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() =>
+        Response.json({ access_token: "new", refresh_token: "rotated", expires_in: 300 }),
+      ),
+    );
+    const signal = new AbortController().signal;
+    await expect(refresh_chatgpt_credential(credential, signal)).resolves.toMatchObject({
+      refresh: "rotated",
+      scopes: credential.scopes,
+    });
+    await expect(
+      refresh_chatgpt_credential({ ...credential, scopes: [] }, signal),
+    ).rejects.toMatchObject({ diagnostic_context: { auth_invalid: true } });
+  });
+
+  it.each([false, true])("撤销按发现结果跳过或重试，端点存在=%s", async (available) => {
+    const issuer = "https://auth.openai.com";
+    const network = vi
+      .fn()
+      .mockResolvedValueOnce(
+        Response.json({
+          issuer,
+          jwks_uri: issuer + "/jwks",
+          ...(available ? { revocation_endpoint: issuer + "/revoke" } : {}),
+        }),
+      )
+      .mockResolvedValueOnce(new Response(null, { status: 503 }))
+      .mockResolvedValueOnce(new Response());
+    vi.stubGlobal("fetch", network);
+    await revoke_chatgpt_session(credential, new AbortController().signal);
+    expect(network).toHaveBeenCalledTimes(available ? 3 : 1);
+    for (const [, init] of network.mock.calls) expect(init.redirect).toBe("error");
+  });
 
   it("取消关闭真实回调监听，新授权始终重新注册", async () => {
     const controller = new AbortController();

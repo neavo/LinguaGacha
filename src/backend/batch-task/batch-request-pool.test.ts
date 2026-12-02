@@ -1,7 +1,9 @@
+import { providers } from "../../test/model-provider-fixture";
 import type { BatchTaskRequestState } from "../../domain/batch-task";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { log_error_from_message } from "../../shared/error";
 import type { LLMClientPort, LLMRequestBody, LLMRequestResult } from "../llm/llm-types";
+import { AUTO_CONCURRENCY_INITIAL, AUTO_CONCURRENCY_MAX } from "./request-rate";
 import { BatchRequestPool } from "./batch-request-pool";
 
 // 错误文案刻意不含状态码，调度器必须消费结构化 HTTP 事实。
@@ -17,8 +19,36 @@ describe("BatchRequestPool", () => {
     vi.restoreAllMocks();
   });
 
+  it("ACP 账号跨模型共享额度并遵守在途批次的低并发设置", async () => {
+    const pool = new BatchRequestPool(providers);
+    const options = {
+      timeout_ms: 60000,
+      on_state: vi.fn(),
+      on_failure: vi.fn(),
+      dispatch: vi.fn(async () => response()),
+    };
+    const model = { provider: "antigravity", protocol: "antigravity-acp", model_id: "a" };
+    const a = pool.open_session({ ...options, model });
+    await a.request("test", new AbortController().signal);
+    expect(a.read_concurrency_limit()).toBe(4);
+    const b = pool.open_session({
+      ...options,
+      model: { ...model, model_id: "b", threshold: { concurrency_limit: 1 } },
+    });
+    expect(a.read_concurrency_limit()).toBe(1);
+    b.close();
+    expect(a.read_concurrency_limit()).toBe(4);
+    a.close();
+    const higher = pool.open_session({
+      ...options,
+      model: { ...model, threshold: { concurrency_limit: 8 } },
+    });
+    expect(higher.read_concurrency_limit()).toBe(8);
+    pool.dispose();
+  });
+
   it("同一远端资源共用并发与 RPM，并在积压批次间轮转", async () => {
-    const pool = new BatchRequestPool();
+    const pool = new BatchRequestPool(providers);
     const first = deferred();
     const dispatch = vi.fn((id: string) =>
       id === "a0" ? first.promise : Promise.resolve(response()),
@@ -26,14 +56,21 @@ describe("BatchRequestPool", () => {
     const model = {
       api_url: "https://example.test/v1/chat/completions",
       model_id: "shared",
-      api_key: "A\nB\nA",
+      api_key: "A",
       threshold: { concurrency_limit: 1, rpm_limit: 60 },
     };
     const options = { timeout_ms: 120_000, dispatch, on_state: vi.fn(), on_failure: vi.fn() };
     const a = pool.open_session({ ...options, model: { ...model, id: "text" } });
     const b = pool.open_session({
       ...options,
-      model: { ...model, id: "media", api_url: "https://example.test/v1", api_key: "B\nA" },
+      model: {
+        ...model,
+        id: "media",
+        provider: "openai",
+        threshold: { concurrency_limit: 4, rpm_limit: 120 },
+        api_url: "https://example.test/v1",
+        api_key: "A",
+      },
     });
     const signal = new AbortController().signal;
     const finished = Promise.all([
@@ -43,7 +80,7 @@ describe("BatchRequestPool", () => {
       b.request("b0", signal),
     ]);
     await vi.advanceTimersByTimeAsync(2_000);
-    expect(dispatch.mock.calls).toEqual([["a0", "A", expect.any(AbortSignal)]]);
+    expect(dispatch.mock.calls).toEqual([["a0", expect.any(AbortSignal)]]);
     first.resolve(response());
     await vi.advanceTimersByTimeAsync(999);
     expect(dispatch.mock.calls.map(([id]) => id)).toEqual(["a0", "a1"]);
@@ -54,7 +91,7 @@ describe("BatchRequestPool", () => {
   });
 
   it("跨批次共享退让和冷却时刻，取消一批保留另一批的恢复资格", async () => {
-    const pool = new BatchRequestPool();
+    const pool = new BatchRequestPool(providers);
     const first = deferred();
     const second = deferred();
     const dispatch = vi
@@ -91,7 +128,7 @@ describe("BatchRequestPool", () => {
   });
 
   it("不可重试错误只拒绝对应请求，调用方取消本批后继续派发其它批次", async () => {
-    const pool = new BatchRequestPool();
+    const pool = new BatchRequestPool(providers);
     const model = { api_key: "key", threshold: { concurrency_limit: 1 } };
     const dispatch = vi.fn(async (id: string) =>
       id === "a0"
@@ -182,22 +219,20 @@ describe("BatchRequestPool", () => {
     expect(Date.now()).toBe(90_000);
   });
 
-  it("原生响应跨恢复保留载荷，单项错误释放探测密钥并继续后续项", async () => {
+  it("原生响应跨恢复保留载荷，单项错误结束探测并继续后续项", async () => {
     const model = { api_key: "native-key", threshold: { concurrency_limit: 1, rpm_limit: 0 } };
     const native_response = { id: "response", status: "completed", output: [] };
-    const dispatch = vi.fn(
-      async (input: { input: string }, _key: string, _signal: AbortSignal) => ({
-        input_tokens: 3,
-        reasoning_tokens: 0,
-        output_tokens: 1,
-        cancelled: false,
-        timeout: false,
-        response: native_response,
-        ...(input.input === "bad"
-          ? { retryable: false, request_error: log_error_from_message("Invalid input") }
-          : {}),
-      }),
-    );
+    const dispatch = vi.fn(async (input: { input: string }, _signal: AbortSignal) => ({
+      input_tokens: 3,
+      reasoning_tokens: 0,
+      output_tokens: 1,
+      cancelled: false,
+      timeout: false,
+      response: native_response,
+      ...(input.input === "bad"
+        ? { retryable: false, request_error: log_error_from_message("Invalid input") }
+        : {}),
+    }));
     dispatch.mockResolvedValueOnce({
       input_tokens: 2,
       reasoning_tokens: 0,
@@ -207,7 +242,7 @@ describe("BatchRequestPool", () => {
       response: native_response,
     });
     const on_attempt = vi.fn();
-    const session = new BatchRequestPool().open_session({
+    const session = new BatchRequestPool(providers).open_session({
       model,
       timeout_ms: 120_000,
       dispatch,
@@ -223,59 +258,52 @@ describe("BatchRequestPool", () => {
     const succeeded = session.request({ input: "good" }, signal);
     await vi.advanceTimersByTimeAsync(1_000);
     expect(await succeeded).toMatchObject({ input_tokens: 3, response: native_response });
-    expect(dispatch.mock.calls.map(([input, key]) => [input.input, key])).toEqual([
-      ["bad", "native-key"],
-      ["bad", "native-key"],
-      ["good", "native-key"],
-    ]);
+    expect(dispatch.mock.calls.map(([input]) => input.input)).toEqual(["bad", "bad", "good"]);
     expect(on_attempt).toHaveBeenCalledTimes(3);
     expect(on_attempt.mock.calls.map(([result]) => result.input_tokens)).toEqual([2, 3, 3]);
   });
 
-  it("同配置切换请求格式仍共用速率资格", async () => {
-    const model = {
-      id: "shared",
-      api_key: "key",
-      threshold: { concurrency_limit: 1, rpm_limit: 60 },
-    };
-    const pool = new BatchRequestPool();
-    const common = { model, timeout_ms: 120_000, on_state: vi.fn(), on_failure: vi.fn() };
-    const text = pool.open_session({
-      ...common,
-      dispatch: async (_input: string) => response(),
-    });
-    await text.request("text", new AbortController().signal);
-    text.close();
-    const dispatch = vi.fn(async (_input: { input: string }) => ({
-      input_tokens: 0,
-      reasoning_tokens: 0,
-      output_tokens: 0,
-      cancelled: false,
-      timeout: false,
-      response: { status: "completed" },
-    }));
-    const native = pool.open_session({ ...common, dispatch });
-    const next = native.request({ input: "native" }, new AbortController().signal);
-    await vi.advanceTimersByTimeAsync(999);
-    expect(dispatch).not.toHaveBeenCalled();
+  it("账户通道耗尽重试并关闭后，新批次仍遵守最长冷却", async () => {
+    const pool = new BatchRequestPool(providers);
+    const dispatch = vi.fn(async (id: string) => (id === "a" ? failure() : response()));
+    const open = () =>
+      pool.open_session({
+        model: { provider: "antigravity", threshold: { concurrency_limit: 1 } },
+        dispatch,
+        timeout_ms: 120_000,
+        on_failure: vi.fn(),
+        on_state: vi.fn(),
+      });
+    const signal = new AbortController().signal;
+    const session = open();
+    const failed = session.request("a", signal).catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(105_000);
+    expect(await failed).toMatchObject({ code: "model.provider_failed" });
+    session.close();
+    await vi.advanceTimersByTimeAsync(1_000); // 速率许可已恢复，账户冷却仍有效。
+    const next = open().request("b", signal);
+    await vi.advanceTimersByTimeAsync(58_999);
+    expect(dispatch).toHaveBeenCalledTimes(4);
     await vi.advanceTimersByTimeAsync(1);
-    expect(await next).toMatchObject({ response: { status: "completed" } });
+    expect(await next).toMatchObject({ response_result: "ok" });
+    pool.dispose();
   });
 
-  // 16 是本次明确要求的并发上限，验证真实升档后的额度。
-  it("双零从 4 开始，每次成功升档至 16，空闲后重新探测", async () => {
-    const pool = new BatchRequestPool();
+  it("自动并发可升至上限，空闲后从初始额度重新探测", async () => {
+    const pool = new BatchRequestPool(providers);
     const request = vi.fn(async () => response());
     const threshold = { concurrency_limit: 0, rpm_limit: 0 };
     const { session } = setup(request, "A", threshold, 120_000, pool);
-    expect(session.read_concurrency_limit()).toBe(4);
-    for (let count = 1; count <= 30; count += 1) {
+    expect(session.read_concurrency_limit()).toBe(AUTO_CONCURRENCY_INITIAL);
+    for (let count = 1; count <= AUTO_CONCURRENCY_MAX; count += 1) {
       await vi.advanceTimersByTimeAsync(1_000);
       await session.request(body(), new AbortController().signal);
     }
-    expect(session.read_concurrency_limit()).toBe(16);
+    expect(session.read_concurrency_limit()).toBe(AUTO_CONCURRENCY_MAX);
     session.close();
-    expect(setup(request, "A", threshold, 120_000, pool).session.read_concurrency_limit()).toBe(4);
+    expect(setup(request, "A", threshold, 120_000, pool).session.read_concurrency_limit()).toBe(
+      AUTO_CONCURRENCY_INITIAL,
+    );
     pool.dispose();
   });
 
@@ -299,44 +327,6 @@ describe("BatchRequestPool", () => {
       expect(session.read_concurrency_limit()).toBe(expected);
     },
   );
-
-  it("多 Key 同波 429 只退让一次，旧成功不升档，重派请求使用新版本", async () => {
-    const attempts: ReturnType<typeof deferred>[] = [];
-    const { session } = setup(
-      () => {
-        const attempt = deferred();
-        attempts.push(attempt);
-        return attempt.promise;
-      },
-      "A\nB\nC\nD",
-      { concurrency_limit: 0, rpm_limit: 0 },
-    );
-    const results = [1, 2, 3, 4].map((id) =>
-      session.request(body(String(id)), new AbortController().signal),
-    );
-    expect(attempts).toHaveLength(4);
-    attempts[0]!.resolve(failure());
-    await vi.advanceTimersByTimeAsync(1_000);
-    expect(session.read_concurrency_limit()).toBe(2);
-    expect(attempts).toHaveLength(4); // 在途尚未低于新额度，不能补发。
-    attempts[1]!.resolve(failure());
-    await vi.advanceTimersByTimeAsync(0);
-    expect(session.read_concurrency_limit()).toBe(2);
-    attempts[2]!.resolve(response());
-    attempts[3]!.resolve(response());
-    await vi.advanceTimersByTimeAsync(0);
-    expect(session.read_concurrency_limit()).toBe(2);
-    expect(attempts).toHaveLength(6);
-    attempts[4]!.resolve(response());
-    await vi.advanceTimersByTimeAsync(0);
-    expect(session.read_concurrency_limit()).toBe(3);
-    attempts[5]!.resolve(failure());
-    await vi.advanceTimersByTimeAsync(1_000);
-    expect(session.read_concurrency_limit()).toBe(1);
-    attempts[6]!.resolve(response());
-    await Promise.all(results);
-    expect(session.read_concurrency_limit()).toBe(2);
-  });
 
   it("非 429 网络错误和取消不调整额度，内容终态错误仍计请求成功", async () => {
     const request = vi
@@ -379,28 +369,6 @@ describe("BatchRequestPool", () => {
     expect(state).toHaveBeenLastCalledWith(
       expect.objectContaining({ request_in_flight_count: 0, request_recovery: null }),
     );
-    expect(vi.getTimerCount()).toBe(0);
-  });
-
-  it("失败批次立即转用健康 Key，冷却不占请求压力或等待原 Key", async () => {
-    const calls: string[] = [];
-    const run_ids: string[] = [];
-    const { session, state, failures } = setup(async (body) => {
-      const key = (body.model as { api_key: string }).api_key;
-      calls.push(key);
-      run_ids.push(body.run_id);
-      return key === "A" ? failure() : response();
-    }, "A\nB");
-    expect(await session.request(body(), new AbortController().signal)).toMatchObject({
-      response_result: "ok",
-    });
-    expect(calls).toEqual(["A", "B"]);
-    expect(run_ids).toEqual(["run", "run"]);
-    expect(Date.now()).toBe(0);
-    expect(state).toHaveBeenLastCalledWith(
-      expect.objectContaining({ request_in_flight_count: 0, request_recovery: null }),
-    );
-    expect(failures).toHaveBeenCalledTimes(1);
     expect(vi.getTimerCount()).toBe(0);
   });
 
@@ -486,78 +454,6 @@ describe("BatchRequestPool", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it("普通请求在途时抑制并行探测提示，收束后显示重试", async () => {
-    const active = [deferred(), deferred(), deferred(), deferred()];
-    const request = vi.fn<LLMClientPort["request"]>();
-    for (const pending of active) request.mockReturnValueOnce(pending.promise);
-    request.mockResolvedValue(response());
-    const { session, state } = setup(request, "A\nB", { concurrency_limit: 3, rpm_limit: 60 });
-    const results = [1, 2, 3].map((id) =>
-      session.request(body(String(id)), new AbortController().signal),
-    );
-    await vi.advanceTimersByTimeAsync(2_000);
-    active[0]!.resolve(failure());
-    active[1]!.resolve(failure());
-    await vi.advanceTimersByTimeAsync(15_000);
-    expect(request).toHaveBeenCalledTimes(4);
-    expect(request.mock.lastCall?.[0].model).toMatchObject({ api_key: "B" });
-    expect(state.mock.lastCall?.[0]).toEqual({
-      request_in_flight_count: 2,
-      request_recovery: null,
-    });
-    active[2]!.resolve(failure());
-    await vi.advanceTimersByTimeAsync(0);
-    expect(state.mock.lastCall?.[0].request_recovery).toEqual({ phase: "retrying" });
-    active[3]!.resolve(response());
-    await vi.advanceTimersByTimeAsync(30_000);
-    await Promise.all(results);
-    expect(state.mock.lastCall?.[0].request_recovery).toBeNull();
-    expect(vi.getTimerCount()).toBe(0);
-  });
-
-  it("多密钥共用连续不可用计数，最早派发时间包含 RPM，探测中取消保留信号", async () => {
-    const probe = deferred();
-    let calls = 0;
-    let probe_signal: AbortSignal | undefined;
-    const { session, state } = setup(
-      async (_body, signal) => {
-        calls += 1;
-        if (calls === 4) {
-          probe_signal = signal;
-          return probe.promise;
-        }
-        return failure();
-      },
-      "A\nB",
-      { concurrency_limit: 2, rpm_limit: 1 },
-    );
-    const controller = new AbortController();
-    const result = session.request(body(), controller.signal);
-    await vi.advanceTimersByTimeAsync(0);
-    // B 仍健康，只有速率等待，不能显示密钥警告。
-    expect(state.mock.lastCall?.[0].request_recovery).toBeNull();
-    await vi.advanceTimersByTimeAsync(60_000);
-    expect(state.mock.lastCall?.[0].request_recovery).toEqual({
-      phase: "waiting",
-      retry_count: 0,
-      retry_at: 120_000,
-    });
-    await vi.advanceTimersByTimeAsync(60_000);
-    expect(state.mock.lastCall?.[0].request_recovery).toEqual({
-      phase: "waiting",
-      retry_count: 1,
-      retry_at: 180_000,
-    });
-    await vi.advanceTimersByTimeAsync(60_000);
-    expect(state.mock.lastCall?.[0].request_recovery).toEqual({ phase: "retrying" });
-    controller.abort();
-    expect(probe_signal?.aborted).toBe(true);
-    probe.resolve(response({ cancelled: true }));
-    expect(await result).toMatchObject({ cancelled: true });
-    expect(state.mock.lastCall?.[0].request_recovery).toBeNull();
-    expect(vi.getTimerCount()).toBe(0);
-  });
-
   it("首次故障收束期间成功恢复，待重试批次继续执行且始终隐藏提示", async () => {
     const first = deferred();
     const second = deferred();
@@ -598,7 +494,7 @@ describe("BatchRequestPool", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it("基础设施异常直接拒绝请求，不进入密钥恢复", async () => {
+  it("基础设施异常直接拒绝请求，不进入供应商恢复", async () => {
     const error = new Error("worker infrastructure");
     const { session, failures, state } = setup(async () => {
       throw error;
@@ -661,7 +557,7 @@ function setup(
   keys = "A",
   threshold = { concurrency_limit: 8, rpm_limit: 0 },
   timeout_ms = 120_000,
-  pool = new BatchRequestPool(),
+  pool = new BatchRequestPool(providers),
 ) {
   const state = vi.fn<(state: BatchTaskRequestState) => void>();
   const failures = vi.fn();
@@ -672,8 +568,7 @@ function setup(
     session: pool.open_session({
       model,
       timeout_ms,
-      dispatch: (body: LLMRequestBody, key, signal) =>
-        request({ ...body, model: { ...model, api_key: key } }, signal),
+      dispatch: (body: LLMRequestBody, signal) => request({ ...body, model }, signal),
       on_state: state,
       on_failure: failures,
     }),

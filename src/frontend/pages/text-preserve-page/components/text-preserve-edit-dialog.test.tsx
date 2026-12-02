@@ -34,7 +34,7 @@ describe("TextPreserveEditDialog", () => {
           entry={{ src: "hero", info: "主角" }}
           saving={false}
           readonly={false}
-          invalid={false}
+          error_message={null}
           on_change={vi.fn()}
           on_save={vi.fn(async () => undefined)}
           on_close={vi.fn(async () => undefined)}
@@ -68,7 +68,7 @@ describe("TextPreserveEditDialog", () => {
           entry={{ src: "\\U00110000", info: "非法转义" }}
           saving={false}
           readonly
-          invalid
+          error_message="非法转义"
           on_change={vi.fn()}
           on_save={on_save}
           on_close={vi.fn(async () => undefined)}
@@ -95,7 +95,7 @@ describe("TextPreserveEditDialog", () => {
           entry={{ src: "hero", info: "主角" }}
           saving={false}
           readonly={false}
-          invalid={false}
+          error_message={null}
           on_change={vi.fn()}
           on_save={on_save}
           on_close={vi.fn(async () => undefined)}
@@ -110,23 +110,23 @@ describe("TextPreserveEditDialog", () => {
     expect(on_save).toHaveBeenCalledOnce();
   });
   it("校验失败后将焦点定位到规则编辑器", async () => {
-    // 复用同一编辑器实例，观察校验状态变化后的焦点。
-    const render = (invalid: boolean) =>
+    await act(async () =>
       root.render(
         <TextPreserveEditDialog
           open
-          entry={{ src: "[", info: "规则" }}
+          entry={{ src: "[", info: "" }}
           saving={false}
           readonly={false}
-          invalid={invalid}
+          error_message="规则无效"
           on_change={vi.fn()}
-          on_save={async () => undefined}
-          on_close={async () => undefined}
+          on_close={vi.fn()}
+          on_save={async (on_invalid) => on_invalid()}
         />,
-      );
-    await act(async () => render(false));
-    find_button("app.action.save")?.focus();
-    await act(async () => render(true));
+      ),
+    );
+    const save = find_button("app.action.save")!;
+    save.focus();
+    await act(async () => save.click());
     const rule = document.querySelector(
       '.cm-content[aria-label="quality_rule_editor.fields.rule"]',
     );

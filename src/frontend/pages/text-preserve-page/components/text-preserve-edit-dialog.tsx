@@ -1,4 +1,4 @@
-import { type JSX, useEffect, useRef } from "react";
+import { type JSX, useRef } from "react";
 import { useI18n } from "@frontend/app/locale/locale-context";
 import { Card } from "@frontend/shadcn/card";
 import type { TextPreserveEntryDraft } from "@frontend/pages/text-preserve-page/types";
@@ -10,18 +10,15 @@ type TextPreserveEditDialogProps = {
   entry: TextPreserveEntryDraft;
   saving: boolean;
   readonly: boolean;
-  invalid: boolean;
+  error_message: string | null;
   on_change: (patch: Partial<TextPreserveEntryDraft>) => void;
-  on_save: () => Promise<void>;
+  on_save: (on_invalid: () => void) => Promise<void>;
   on_close: () => Promise<void>;
 };
 /** 组合保护规则字段、校验定位与保存操作。 */
 export function TextPreserveEditDialog(props: TextPreserveEditDialogProps): JSX.Element {
   const { t } = useI18n();
   const editor_ref = useRef<AppEditorHandle>(null);
-  useEffect(() => {
-    if (props.open && props.invalid && !props.readonly) editor_ref.current?.focus();
-  }, [props.open, props.invalid, props.readonly]);
   const disabled = props.readonly || props.saving;
 
   return (
@@ -36,10 +33,7 @@ export function TextPreserveEditDialog(props: TextPreserveEditDialogProps): JSX.
         label: t("app.action.save"),
         shortcut: "save",
         disabled: props.readonly,
-        onSelect: () => {
-          if (props.invalid) editor_ref.current?.focus();
-          return props.on_save();
-        },
+        onSelect: () => props.on_save(() => editor_ref.current?.focus()),
       }}
     >
       <div className="text-preserve-page__dialog-scroll">
@@ -56,7 +50,7 @@ export function TextPreserveEditDialog(props: TextPreserveEditDialogProps): JSX.
                   value={props.entry.src}
                   aria_label={t("quality_rule_editor.fields.rule")}
                   read_only={disabled}
-                  invalid={props.invalid}
+                  error_message={props.error_message}
                   indent_with_tab={false}
                   on_change={(next_value) => {
                     props.on_change({ src: next_value });

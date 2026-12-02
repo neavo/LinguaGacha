@@ -28,23 +28,26 @@ describe("PresetNameDialog", () => {
     container = document.createElement("div");
     document.body.append(container);
     root = createRoot(container);
-    await act(async () => {
-      root?.render(
-        <PresetNameDialog
-          state={{
-            open: true,
-            mode: "save",
-            value: "",
-            submitting: false,
-            target_virtual_id: null,
-          }}
-          on_change={on_change}
-          on_submit={on_submit}
-          on_close={() => {}}
-        />,
-      );
-    });
+    const render = (value: string, submitting: boolean) =>
+      act(async () => {
+        root?.render(
+          <PresetNameDialog
+            state={{
+              input: { error_message: null, reveal: 0, ref: null },
+              open: true,
+              mode: "save",
+              value,
+              submitting,
+              target_virtual_id: null,
+            }}
+            on_change={on_change}
+            on_submit={on_submit}
+            on_close={() => {}}
+          />,
+        );
+      });
 
+    await render("", false);
     const input = document.querySelector("input");
     if (!(input instanceof HTMLInputElement)) {
       throw new Error("缺少预设名称输入框。");
@@ -61,22 +64,7 @@ describe("PresetNameDialog", () => {
 
     expect(on_change).toHaveBeenCalledWith("新预设");
     expect(on_submit).toHaveBeenCalledOnce();
-    await act(async () => {
-      root?.render(
-        <PresetNameDialog
-          state={{
-            open: true,
-            mode: "save",
-            value: "新预设",
-            submitting: true,
-            target_virtual_id: null,
-          }}
-          on_change={on_change}
-          on_submit={on_submit}
-          on_close={() => {}}
-        />,
-      );
-    });
+    await render("新预设", true);
     await act(async () => {
       input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
     });

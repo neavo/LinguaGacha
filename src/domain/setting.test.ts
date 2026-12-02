@@ -151,10 +151,8 @@ describe("设置快照", () => {
     }).to_json();
 
     expect(setting["model_selection"]).toEqual({
-      translation: "translation-model",
-
       agent: "agent-model",
-      agent_batch_translation: null,
+      agent_batch_translation: "translation-model",
       agent_media: null,
     });
     expect(setting).not.toHaveProperty(legacy_key);

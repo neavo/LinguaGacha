@@ -1,32 +1,19 @@
-import { type JSX, Fragment, type ReactNode } from "react";
-import { DragDropProvider } from "@dnd-kit/react";
-import { SORTABLE_PROVIDER_OPTIONS } from "@frontend/widgets/interactions/sortable";
-import { useReorder } from "@frontend/widgets/interactions/use-reorder";
+import { type JSX, type ReactNode } from "react";
 
-import type { ModelEntrySnapshot } from "@frontend/pages/model-page/types";
+import type { ModelGroup } from "@domain/model";
+import { useI18n } from "@frontend/app/locale/locale-context";
+import { MODEL_GROUP_TITLE_KEY } from "@frontend/features/model-selection/model-selection-meta";
 import { Card, CardContent } from "@frontend/shadcn/card";
-import { is_pinned_model } from "@domain/model";
 
 type ModelCategoryCardProps = {
-  title: string;
-  description: string;
-  accent_color: string;
-  models: ModelEntrySnapshot[];
+  group: ModelGroup;
   add_action: ReactNode;
-  disabled: boolean;
-  render_model: (model: ModelEntrySnapshot, index: number, drag_disabled: boolean) => ReactNode;
-  on_reorder: (ordered_model_ids: string[]) => Promise<void>;
+  children: ReactNode;
 };
 
-/** 展示单个模型分类，并把有效拖拽结果转换为完整模型 ID 顺序。 */
+/** 展示单个模型分类，用途槽拖放与组内排序由页面统一协调。 */
 export function ModelCategoryCard(props: ModelCategoryCardProps): JSX.Element {
-  const reorder = useReorder({
-    ids: props.models.map((model) => model.id),
-    disabled_ids: props.models.filter(is_pinned_model).map((model) => model.id),
-    disabled: props.disabled,
-    on_reorder: props.on_reorder,
-  });
-  const models_by_id = new Map(props.models.map((model) => [model.id, model]));
+  const { t } = useI18n();
 
   return (
     <Card className="model-page__category-card">
@@ -35,30 +22,22 @@ export function ModelCategoryCard(props: ModelCategoryCardProps): JSX.Element {
           <div className="model-page__category-main">
             <div
               className="model-page__category-accent"
-              style={{ backgroundColor: props.accent_color }}
+              style={{ backgroundColor: `var(--model-page-accent-${props.group})` }}
               aria-hidden="true"
             />
             <div className="model-page__category-copy">
-              <h2 className="model-page__category-title font-medium">{props.title}</h2>
-              <p className="model-page__category-description">{props.description}</p>
+              <h2 className="model-page__category-title font-medium">
+                {t(MODEL_GROUP_TITLE_KEY[props.group])}
+              </h2>
+              <p className="model-page__category-description">
+                {t(`model_page.category.${props.group}.description`)}
+              </p>
             </div>
           </div>
           <div className="model-page__category-action">{props.add_action}</div>
         </header>
 
-        <DragDropProvider {...SORTABLE_PROVIDER_OPTIONS} {...reorder.events}>
-          <div className="model-page__flow-list">
-            {reorder.ordered_ids.map((id, index) => (
-              <Fragment key={id}>
-                {props.render_model(
-                  models_by_id.get(id)!,
-                  index,
-                  props.disabled || reorder.pending,
-                )}
-              </Fragment>
-            ))}
-          </div>
-        </DragDropProvider>
+        <div className="model-page__flow-list">{props.children}</div>
       </CardContent>
     </Card>
   );

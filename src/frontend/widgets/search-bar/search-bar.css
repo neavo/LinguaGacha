@@ -42,26 +42,12 @@
   color: var(--foreground);
 }
 
-.search-bar__invalid-button {
-  color: var(--ui-failure);
-}
-
-.search-bar__invalid-button:hover {
-  color: color-mix(in srgb, var(--ui-failure) 88%, var(--foreground) 12%);
-}
-
 .search-bar__replace-button {
   color: color-mix(in srgb, var(--foreground) 62%, var(--muted-foreground) 38%);
 }
 
 .search-bar__replace-button:hover {
   color: var(--foreground);
-}
-
-.search-bar__invalid-tooltip {
-  max-width: 320px;
-  white-space: pre-line;
-  word-break: break-word;
 }
 
 .search-bar__actions {

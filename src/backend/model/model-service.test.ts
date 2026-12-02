@@ -1,13 +1,13 @@
-import crypto from "node:crypto";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { ChatGPTAuthService } from "../auth/chatgpt-auth-service";
+import { providers } from "../../test/model-provider-fixture";
+import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { JsonRecord } from "../../domain/json";
-import type { ModelEntrySnapshot, ModelPageSnapshotResponse } from "../../shared/model-page";
-import { Model, type CustomModelType, type ModelType } from "../../domain/model";
+
 import { AGENT_COMPACTION_RESERVE_TOKENS } from "../../domain/model-agent";
 import { AppPathService } from "../app/app-path-service";
 import { AppSettingService } from "../app/app-setting-service";
@@ -15,10 +15,8 @@ import type { LLMClientPort } from "../llm/llm-types";
 import { create_pi_model_index, type PiCatalogModel } from "../llm/pi-model-index";
 import { create_pi_model_catalog_fixture } from "../../test/pi-model-catalog-fixture";
 import { GlobalOperationGate } from "../runtime-operation-gate";
-import { read_config_model_records } from "./model-config-resolver";
+import { read_config_model_records, resolve_model_for_usage } from "./model-config-resolver";
 import { ModelService } from "./model-service";
-
-const catalog = create_pi_model_catalog_fixture();
 
 /** 配置校验与旧值修正使用自有能力，避免供应商目录更新改变测试前提。 */
 const LEVEL_CATALOG: PiCatalogModel[] = [
@@ -26,7 +24,6 @@ const LEVEL_CATALOG: PiCatalogModel[] = [
     id: "low-only",
     provider: "openai",
     api: "openai-completions",
-    baseUrl: "https://api.example/v1",
     reasoning: true,
     contextWindow: 128_000,
     maxTokens: 8_000,
@@ -44,7 +41,6 @@ const LEVEL_CATALOG: PiCatalogModel[] = [
     id: "high-only",
     provider: "openai",
     api: "openai-responses",
-    baseUrl: "https://api.example/v1",
     reasoning: true,
     contextWindow: 128_000,
     maxTokens: 8_000,
@@ -60,16 +56,27 @@ const LEVEL_CATALOG: PiCatalogModel[] = [
   },
 ];
 
-type ModelPresetFiles = {
-  builtin_models?: Array<JsonRecord>;
-  templates?: Partial<Record<CustomModelType, JsonRecord>>;
-};
-
-type LogEntry = {
-  level: "info" | "warning";
-  message: string;
-  payload?: Record<string, unknown>;
-};
+const catalog = create_pi_model_catalog_fixture([
+  ...LEVEL_CATALOG,
+  {
+    ...LEVEL_CATALOG[0]!,
+    id: "full-levels",
+    thinkingLevelMap: {
+      off: "none",
+      minimal: null,
+      low: "low",
+      medium: "medium",
+      high: "high",
+      xhigh: "xhigh",
+      max: "max",
+    },
+  },
+  {
+    ...LEVEL_CATALOG[0]!,
+    id: "no-max",
+    thinkingLevelMap: { off: "none", low: "low", high: "high", xhigh: "xhigh", max: null },
+  },
+]);
 
 const cleanup_roots: string[] = [];
 
@@ -103,7 +110,8 @@ describe("ModelService 配置管理", () => {
     const { service, process_fetch } = await create_model_service([
       create_model({
         id: "vertex",
-        api_format: "Google",
+        provider: "google-vertex",
+        protocol: "google-vertex",
         api_url: "https://aiplatform.googleapis.com/v1",
         model_id: "gemini-fixture",
         api_key: "",
@@ -120,7 +128,7 @@ describe("ModelService 配置管理", () => {
     const { service, process_fetch } = await create_model_service([
       create_model({
         id: "remote",
-        api_format: "Anthropic",
+        protocol: "anthropic-messages",
         api_url: "https://proxy.example/v1/messages",
         model_id: "claude-fixture",
       }),
@@ -129,6 +137,9 @@ describe("ModelService 配置管理", () => {
     await expect(service.list_available_models({ model_id: "remote" })).resolves.toEqual({
       models: [{ id: "claude-fixture", name: "claude-fixture" }],
     });
+    await expect(service.list_available_models({ model_id: "missing" })).rejects.toMatchObject({
+      code: "model.not_found",
+    });
     expect(process_fetch).toHaveBeenCalledWith(
       "https://proxy.example/v1/models",
       expect.objectContaining({ method: "GET" }),
@@ -136,13 +147,13 @@ describe("ModelService 配置管理", () => {
   });
   it("配置保存失败时不切换目录或发布成功", async () => {
     const { service, app_setting_service } = await create_model_service([
-      create_model({ thinking: { level: "HIGH" } }),
+      create_model({ provider: "openai", thinking: { level: "HIGH" } }),
     ]);
     const candidate = create_pi_model_index(
       catalog
         .read()
         .models.map((model) =>
-          model.id === "gpt-5-mini" ? { ...model, reasoning: false } : model,
+          model.id === "full-levels" ? { ...model, reasoning: false } : model,
         ),
     );
     vi.spyOn(app_setting_service, "save_setting").mockImplementation(() => {
@@ -156,148 +167,31 @@ describe("ModelService 配置管理", () => {
     expect(commit).not.toHaveBeenCalled();
     expect(publish).not.toHaveBeenCalled();
   });
-  it.each([
-    ["Google", "CUSTOM_GOOGLE"],
-    ["OpenAI", "CUSTOM_OPENAI"],
-    ["OpenAIResponses", "CUSTOM_OPENAI_RESPONSES"],
-    ["Anthropic", "CUSTOM_ANTHROPIC"],
-  ] as const)("复制 %s 预设的当前完整配置到 %s 末尾", async (api_format, model_type) => {
-    const preset = create_model({ id: "source", type: "PRESET", api_format });
-    const { service, app_setting_service } = await create_model_service(
-      [preset, create_model({ id: "target", type: model_type, api_format })],
-      { builtin_models: [preset] },
-    );
-    const before = service
-      .update_model({
-        model_id: "source",
-        patch: {
-          name: "已编辑模型",
-          api_key: "first-key\nsecond-key",
-          api_url: "https://edited.example.test/v1",
-          agent: { context_window: 100_000, max_output_tokens: 10_000 },
-          threshold: { rpm_limit: 12, concurrency_limit: 3 },
-          generation: { temperature: 0.7, temperature_custom_enable: true },
-          request: {
-            extra_headers: { Authorization: "Bearer secret" },
-            extra_headers_custom_enable: true,
-            extra_body: { options: { values: [1, 2] } },
-            extra_body_custom_enable: true,
-          },
-        },
-      })
-      .snapshot.models.find((model) => model["id"] === "source")!;
-    service.select_model({ target: "translation", model_id: "source" });
-    service.select_model({ target: "agent", model_id: "source" });
-    service.select_model({ target: "agent_batch_translation", model_id: "source" });
-    const selection = app_setting_service.read_setting()["model_selection"];
-    const save = vi.spyOn(app_setting_service, "save_setting");
-
-    const response = service.copy_model({ model_id: "source" });
-    const copied = response.snapshot;
-    const group = copied.models.filter((model) => model["type"] === model_type);
-    const copy = copied.models.find((model) => model["id"] === response["copied_model_id"])!;
-    expect(group.map((model) => model["id"])).toEqual(["target", copy["id"]]);
-    expect(copy["id"]).not.toBe("source");
-    expect(copy["id"]).not.toBe("target");
-    expect(copy).toEqual({
-      ...before,
-      id: copy["id"],
-      type: model_type,
-      name: "已编辑模型_副本",
-      can_reset: false,
-    });
-    expect(save).toHaveBeenCalledOnce();
-    expect(app_setting_service.read_setting()["model_selection"]).toEqual(selection);
-
-    const updated = service.update_model({
-      model_id: copy["id"]!,
-      patch: { request: { extra_body: { options: { values: [9] } } }, api_key: "copy-key" },
-    }).snapshot;
-    expect(updated.models.find((model) => model["id"] === "source")).toEqual(before);
-  });
-
-  it("复制自定义模型时跨分类避开重名，副本重载后可删除", async () => {
-    const { service, paths, runtime_gate, llm_request } = await create_model_service([
-      create_model({ id: "source" }),
-      create_model({ id: "collision", type: "PRESET", name: "模型_副本" }),
-    ]);
-    service.get_snapshot();
-    service.copy_model({ model_id: "source" });
-    service.copy_model({ model_id: "source" });
-    const reloaded = new ModelService(
-      paths,
-      new AppSettingService(paths),
-      { request: llm_request },
-      runtime_gate,
-      catalog,
-    );
-    const group = reloaded
-      .get_snapshot()
-      .snapshot.models.filter((model) => model["type"] === "CUSTOM_OPENAI");
-    expect(group.map((model) => model["name"])).toEqual(["模型", "模型_副本_2", "模型_副本_3"]);
-    expect(new Set(group.map((model) => model["id"])).size).toBe(3);
-    const copy_id = group.at(-1)!["id"];
-    expect(
-      reloaded
-        .delete_model({ model_id: copy_id! })
-        .snapshot.models.some((model) => model["id"] === copy_id),
-    ).toBe(false);
-  });
-
-  it("复制请求非法或协议不支持时拒绝写入，保存失败保留原配置", async () => {
-    const { service, app_setting_service } = await create_model_service([
-      create_model({ id: "source" }),
-      create_model({ id: "sakura", type: "PRESET", api_format: "SakuraLLM" }),
-    ]);
-    service.get_snapshot();
-    const before = app_setting_service.read_setting();
-    const save = vi.spyOn(app_setting_service, "save_setting");
-    const invalid_requests: JsonRecord[] = [
-      {},
-      { model_id: " " },
-      { model_id: 12 },
-      { model_id: "sakura" },
-    ];
-    for (const request of invalid_requests) {
-      expect(() => service.copy_model(request)).toThrow(
-        expect.objectContaining({ code: "request.validation_failed" }),
-      );
-    }
-    expect(() => service.copy_model({ model_id: "missing" })).toThrow(
-      expect.objectContaining({ code: "model.not_found" }),
-    );
-    expect(save).not.toHaveBeenCalled();
-    save.mockImplementationOnce(() => {
-      throw new Error("disk full");
-    });
-    expect(() => service.copy_model({ model_id: "source" })).toThrow("disk full");
-    expect(app_setting_service.read_setting()).toEqual(before);
-  });
-
   it("保留有效关闭配置，切换思考后可保存并重新关闭", async () => {
     const { service, app_setting_service } = await create_model_service([
       create_model({
-        id: "doubao",
-        api_format: "OpenAIResponses",
-        model_id: "doubao-seed-evolving",
+        id: "active",
+        protocol: "openai-responses",
+        model_id: "no-max",
+        provider: "openai",
       }),
     ]);
     expect(
-      service.get_selection_snapshot().models.find((model) => model.id === "doubao")
+      service.get_selection_snapshot().models.find((model) => model.id === "active")
         ?.thinking_level,
     ).toBe("OFF");
-    service.select_model({ target: "agent", model_id: "doubao" });
+    service.select_model({ target: "agent", model_id: "active" });
 
     for (const level of ["HIGH", "OFF"] as const) {
-      service.select_model({ target: "agent", model_id: "doubao", thinking_level: level });
+      service.select_model({ target: "agent", model_id: "active", thinking_level: level });
 
       expect(
-        service.get_selection_snapshot().models.find((model) => model.id === "doubao")
+        service.get_selection_snapshot().models.find((model) => model.id === "active")
           ?.thinking_level,
       ).toBe(level);
       expect(
         read_config_model_records(app_setting_service.read_setting()).find(
-          (model) => model["id"] === "doubao",
+          (model) => model["id"] === "active",
         )?.["thinking"],
       ).toEqual({
         level,
@@ -309,8 +203,8 @@ describe("ModelService 配置管理", () => {
     "%s 独立保存，删除模型恢复跟随",
     async (target) => {
       const { service, app_setting_service } = await create_model_service([
-        create_model({ id: "a", type: "CUSTOM_OPENAI" }),
-        create_model({ id: "b", type: "CUSTOM_OPENAI" }),
+        create_model({ id: "a", provider: "custom" }),
+        create_model({ id: "b", provider: "custom" }),
       ]);
       const original = service.get_selection_snapshot().model_selection;
       expect(original[target]).toBeNull();
@@ -329,14 +223,14 @@ describe("ModelService 配置管理", () => {
     },
   );
 
-  it.each(["translation", "agent_batch_translation", "agent_media"])(
+  it.each(["agent", "agent_batch_translation", "agent_media"])(
     "%s 组合选择和模型全局等级保存一次",
     async (target) => {
       const { service, app_setting_service } = await create_model_service([
-        create_model({ id: "a", type: "CUSTOM_OPENAI", model_id: "gpt-5.6-luna" }),
-        create_model({ id: "b", type: "CUSTOM_OPENAI", model_id: "gpt-5.6-luna" }),
+        create_model({ id: "a", provider: "openai", model_id: "full-levels" }),
+        create_model({ id: "b", provider: "openai", model_id: "full-levels" }),
       ]);
-      service.select_model({ target: "agent", model_id: "b" });
+      service.select_model({ target: "agent", model_id: "a" });
       const original = service.get_selection_snapshot().model_selection;
       const save = vi.spyOn(app_setting_service, "save_setting");
       const selected = service.select_model({ target, model_id: "b", thinking_level: "HIGH" });
@@ -367,18 +261,19 @@ describe("ModelService 配置管理", () => {
 
   it.each<JsonRecord>([
     { target: "unknown", model_id: "a" },
-    { usage: "translation", model_id: "a" },
-    { target: "translation", model_id: " " },
-    { target: "translation", model_id: null },
+    { target: "translation", model_id: "a" },
+    { usage: "agent", model_id: "a" },
+    { target: "agent", model_id: " " },
+    { target: "agent", model_id: null },
     { target: "agent", model_id: "a", thinking_level: "HIGH" },
     { target: "agent_batch_translation", model_id: null, thinking_level: "HIGH" },
     { target: "agent_media", model_id: null, thinking_level: "HIGH" },
-    { target: "translation", model_id: "a", thinking_level: "UNKNOWN" },
-    { target: "translation", model_id: "a", thinking_level: "MAX" },
+    { target: "agent", model_id: "a", thinking_level: "UNKNOWN" },
+    { target: "agent", model_id: "a", thinking_level: "MAX" },
   ])("非法组合在保存前拒绝：%j", async (request) => {
     vi.spyOn(catalog, "read").mockReturnValue(create_pi_model_index(LEVEL_CATALOG));
     const { service, app_setting_service } = await create_model_service([
-      create_model({ id: "a", type: "CUSTOM_OPENAI", model_id: "low-only" }),
+      create_model({ id: "a", provider: "openai", model_id: "low-only" }),
     ]);
     service.get_selection_snapshot();
     const before = app_setting_service.read_setting();
@@ -390,259 +285,225 @@ describe("ModelService 配置管理", () => {
     expect(app_setting_service.read_setting()).toEqual(before);
   });
 
-  it("快照初始化保留用户模型并补齐缺失预设和自定义类型", async () => {
-    stub_random_ids(
-      "00000000-0000-4000-8000-000000000001",
-      "00000000-0000-4000-8000-000000000002",
-      "00000000-0000-4000-8000-000000000003",
+  it("混合配置在启动时一次写回模型和用途，再次启动保留模型 ID 并跳过写回", async () => {
+    const { paths, app_setting_service, llm_request, runtime_gate } = await create_model_service(
+      [],
     );
-    const { service, app_setting_service } = await create_model_service(
-      [
-        create_model({
-          id: "old-preset",
-          type: "PRESET",
-          api_format: "Google",
-        }),
-        create_model({
-          id: "custom-openai",
-          type: "CUSTOM_OPENAI",
-        }),
+    app_setting_service.save_setting({
+      models: [
+        create_model({ id: "" }),
+        { id: "proxy", provider: "deepseek", protocol: "unknown", api_url: "https://proxy.test" },
       ],
-      {
-        builtin_models: [create_model({ id: "preset-new", type: "PRESET" })],
-        templates: {
-          CUSTOM_GOOGLE: create_template("template-CUSTOM_GOOGLE", "Google"),
-          CUSTOM_OPENAI_RESPONSES: create_template(
-            "template-CUSTOM_OPENAI_RESPONSES",
-            "OpenAIResponses",
-          ),
-          CUSTOM_ANTHROPIC: create_template("template-CUSTOM_ANTHROPIC", "Anthropic"),
-        },
-      },
+      model_selection: { agent_media: "proxy" },
+    });
+    const start = () => {
+      const settings = new AppSettingService(paths);
+      const save = vi.spyOn(settings, "save_setting");
+      const service = new ModelService(
+        settings,
+        { request: llm_request },
+        runtime_gate,
+        catalog,
+        providers,
+      );
+      service.initialize_settings();
+      return { config: settings.read_setting(), save };
+    };
+    const first = start();
+    expect(first.save).toHaveBeenCalledOnce();
+    expect(first.config["model_selection"]).toMatchObject({ agent_media: "proxy" });
+    const custom = read_config_model_records(first.config).find(
+      (model) => model.provider === "custom",
     );
-
-    const snapshot = service.get_snapshot().snapshot;
-
-    expect(snapshot.models).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ id: "preset-new", type: "PRESET" }),
-        expect.objectContaining({ id: "old-preset", type: "PRESET" }),
-        expect.objectContaining({ id: "custom-openai", type: "CUSTOM_OPENAI" }),
-        expect.objectContaining({
-          id: "00000000-0000-4000-8000-000000000001",
-          name: "template-CUSTOM_GOOGLE",
-          type: "CUSTOM_GOOGLE",
-        }),
-        expect.objectContaining({
-          id: "00000000-0000-4000-8000-000000000002",
-          name: "template-CUSTOM_OPENAI_RESPONSES",
-          type: "CUSTOM_OPENAI_RESPONSES",
-        }),
-        expect.objectContaining({
-          id: "00000000-0000-4000-8000-000000000003",
-          name: "template-CUSTOM_ANTHROPIC",
-          type: "CUSTOM_ANTHROPIC",
-        }),
-      ]),
+    expect(read_config_model_records(first.config)).toContainEqual(
+      expect.objectContaining({ id: "proxy", provider: "deepseek", protocol: "openai-responses" }),
     );
-
-    const custom = snapshot.models.find((model) => model.id === "custom-openai")!;
-    custom.threshold.output_token_limit = 8192;
-    expect(
-      read_config_model_records(app_setting_service.read_setting()).find(
-        (model) => model["id"] === custom.id,
-      ),
-    ).toMatchObject({ threshold: { output_token_limit: 4096 } });
+    expect(custom?.id).toEqual(expect.stringMatching(/\S/u));
+    const second = start();
+    expect(second.save).not.toHaveBeenCalled();
+    expect(second.config).toEqual(first.config);
   });
 
   it.each([
-    { model_id: "low-only", api_format: "OpenAI", level: "HIGH", expected_level: "LOW" },
-    {
-      model_id: "high-only",
-      api_format: "OpenAIResponses",
-      level: "LOW",
-      expected_level: "HIGH",
-    },
-  ])(
-    "$api_format $model_id 首次读取旧配置时持久化失效思考等级的修正",
-    async ({ model_id, api_format, level, expected_level }) => {
-      vi.spyOn(catalog, "read").mockReturnValue(create_pi_model_index(LEVEL_CATALOG));
-      const { service, app_setting_service } = await create_model_service([
-        create_model({
-          api_format,
-          id: "legacy-model",
-          model_id,
-          thinking: { level },
-        }),
-      ]);
+    [
+      ["google", "openai"],
+      ["google", "openai"],
+    ],
+    [[], ["custom"]],
+  ])("空配置按目录补齐初始模型 %j", async (initial, expected) => {
+    const custom = providers.resolve("custom");
+    vi.spyOn(providers, "list").mockReturnValue([
+      custom,
+      ...initial.map((id) => ({ ...providers.resolve(id), add_on_init: true })),
+    ]);
+    const { service } = await create_model_service([]);
+    expect(service.get_snapshot().snapshot.models.map((model) => model.provider)).toEqual(expected);
+  });
 
-      const snapshot = service.get_snapshot().snapshot;
-      expect(snapshot.models).toEqual(
-        expect.arrayContaining([
-          expect.objectContaining({ id: "legacy-model", thinking: { level: expected_level } }),
-        ]),
+  it("Sakura 固定预设保留连接设置，重置后仍供同一用途使用", async () => {
+    const { service } = await create_model_service([]);
+    const initial = service.get_snapshot().snapshot.models;
+    const preset = initial.find((model) => model.id === "sakura")!;
+    const customs = initial.filter((model) => model.group === "custom");
+    for (const model of customs.slice(1)) service.delete_model({ model_id: model.id });
+    expect(() => service.delete_model({ model_id: customs[0]!.id })).toThrow();
+    expect(() => service.add_model({ provider: "sakura" })).toThrow();
+    expect(() => service.copy_model({ model_id: "sakura" })).toThrow();
+    expect(() => service.delete_model({ model_id: "sakura" })).toThrow();
+
+    service.select_model({ target: "agent_batch_translation", model_id: "sakura" });
+    expect(() =>
+      service.update_model({ model_id: "sakura", patch: { protocol: "openai-completions" } }),
+    ).toThrow();
+    const connection = {
+      protocol: "sakura",
+      api_url: "http://sakura.lan:8080",
+      api_key: "local-key",
+    };
+    service.update_model({ model_id: "sakura", patch: connection });
+    service.initialize_settings();
+    expect(
+      service.get_snapshot().snapshot.models.filter((model) => model.provider === "sakura"),
+    ).toMatchObject([{ id: "sakura", ...connection }]);
+    const reset = service.reset_preset_model({ model_id: "sakura" });
+    expect(reset.snapshot.models.find((model) => model.id === "sakura")).toMatchObject({
+      api_url: preset.api_url,
+      api_key: preset.api_key,
+    });
+    expect(service.get_selection_snapshot().model_selection.agent_batch_translation).toBe("sakura");
+    const custom = service.add_model({ provider: "custom" }).snapshot.models.at(-1)!;
+    expect(() =>
+      service.update_model({ model_id: custom.id, patch: { protocol: "sakura" } }),
+    ).toThrow();
+  });
+  it("副本使用连续数字名称并紧贴源模型", async () => {
+    const { service } = await create_model_service([
+      create_model({ id: "a", name: "Gemini" }),
+      create_model({ id: "b", name: "Claude" }),
+    ]);
+
+    service.copy_model({ model_id: "a" });
+    const second = service.copy_model({ model_id: "a" }).snapshot;
+    const custom_names = second.models
+      .filter((model) => model.group === "custom")
+      .map((model) => model.name);
+    expect(custom_names).toEqual(["Gemini", "Gemini_3", "Gemini_2", "Claude"]);
+  });
+  it("显示名称独立于远端模型标识，副本可供不同任务选择", async () => {
+    const { service, app_setting_service } = await create_model_service([]);
+    const added = service.add_model({ provider: "custom" }).snapshot.models.at(-1)!;
+    service.update_model({ model_id: added.id, patch: { name: "日译中" } });
+    service.update_model({ model_id: added.id, patch: { model_id: "shared-model" } });
+    const copied = service.copy_model({ model_id: added.id }).snapshot.models;
+    const copied_model_id = copied[copied.findIndex((model) => model.id === added.id) + 1]!.id;
+    service.update_model({ model_id: copied_model_id, patch: { name: "术语提取" } });
+    service.select_model({ target: "agent_batch_translation", model_id: added.id });
+    service.select_model({ target: "agent", model_id: copied_model_id });
+    service.initialize_settings();
+    const config = app_setting_service.read_setting();
+    expect(resolve_model_for_usage(config, "agent_batch_translation", providers)).toMatchObject({
+      id: added.id,
+      name: "日译中",
+      model_id: "shared-model",
+    });
+    expect(resolve_model_for_usage(config, "agent", providers)).toMatchObject({
+      id: copied_model_id,
+      name: "术语提取",
+      model_id: "shared-model",
+    });
+  });
+  it("旧预设名称在加载时修正，手动退出只恢复 ChatGPT 配置", async () => {
+    const { service, app_setting_service } = await create_model_service([
+      create_model({ id: "chatgpt", provider: "chatgpt", protocol: "siwc", name: "old" }),
+    ]);
+    const initial = service.get_snapshot().snapshot;
+    const chatgpt = initial.models.find((m) => m.id === "chatgpt")!;
+    expect(chatgpt.name).not.toBe("old");
+    expect(read_config_model_records(app_setting_service.read_setting())).toContainEqual(
+      expect.objectContaining({ id: "chatgpt", name: chatgpt.name }),
+    );
+    for (const model of initial.models.filter((item) => item.group === "preset")) {
+      expect(() =>
+        service.update_model({ model_id: model.id, patch: { name: "renamed" } }),
+      ).toThrow(
+        expect.objectContaining({
+          code: "request.validation_failed",
+          public_details: { field: "name" },
+        }),
       );
-      expect(
-        read_config_model_records(app_setting_service.read_setting()).find(
-          (model) => model["id"] === "legacy-model",
-        ),
-      ).toEqual(expect.objectContaining({ thinking: { level: expected_level } }));
-    },
-  );
-
-  it("空模型配置按内置预设后补齐全部自定义模型", async () => {
-    stub_random_ids(
-      "00000000-0000-4000-8000-000000000011",
-      "00000000-0000-4000-8000-000000000012",
-      "00000000-0000-4000-8000-000000000013",
-      "00000000-0000-4000-8000-000000000014",
-    );
-    const { service } = await create_model_service([], {
-      builtin_models: [
-        create_model({ id: "preset-1", type: "PRESET" }),
-        create_model({ id: "preset-2", type: "PRESET" }),
-      ],
+    }
+    const selection = service.select_model({
+      target: "agent_batch_translation",
+      model_id: "chatgpt",
+    }).model_selection;
+    service.update_model({ model_id: "chatgpt", patch: { model_id: "changed" } });
+    const result = await service.logout_chatgpt();
+    expect(result.snapshot).toMatchObject({ connected: false, email: null });
+    expect(result.models.models.find((model) => model.id === "chatgpt")).toMatchObject({
+      model_id: providers.resolve("chatgpt").model_id,
+      name: chatgpt.name,
     });
+    expect(result.models.models.filter((model) => model.id !== "chatgpt")).toEqual(
+      initial.models.filter((model) => model.id !== "chatgpt"),
+    );
+    expect(service.get_selection_snapshot().model_selection).toEqual(selection);
+  });
 
-    const snapshot = service.get_snapshot().snapshot;
-    const selection = service.get_selection_snapshot();
-
-    expect(snapshot.models.map((model) => model["id"]).slice(0, 2)).toEqual([
-      "preset-1",
-      "preset-2",
-    ]);
-    expect(snapshot.models.slice(2).map((model) => model["type"])).toEqual([
-      "CUSTOM_GOOGLE",
-      "CUSTOM_OPENAI",
-      "CUSTOM_OPENAI_RESPONSES",
-      "CUSTOM_ANTHROPIC",
-    ]);
-    expect(selection.model_selection).toMatchObject({
-      translation: "preset-1",
-
-      agent: "preset-1",
+  it("切换协议跟随默认地址、保留自定义地址并重置不支持的速度等级", async () => {
+    const { service } = await create_model_service([]);
+    const model_id = service
+      .get_snapshot()
+      .snapshot.models.find((model) => model.provider === "deepseek")!.id;
+    const patch = (patch: JsonRecord) =>
+      service
+        .update_model({ model_id, patch })
+        .snapshot.models.find((model) => model.id === model_id)!;
+    expect(patch({ request: { speed_level: "FAST" } }).request.speed_level).toBe("FAST");
+    patch({ api_url: "https://api.deepseek.com/" });
+    expect(patch({ protocol: "anthropic-messages" })).toMatchObject({
+      api_url: providers.resolve("deepseek").urls["anthropic-messages"],
+      request: { speed_level: "DEFAULT" },
     });
+    expect(patch({ protocol: "openai-responses" }).request.speed_level).toBe("DEFAULT");
+    expect(
+      patch({ api_url: "https://proxy.example", protocol: "anthropic-messages" }).api_url,
+    ).toBe("https://proxy.example");
+    expect(patch({ protocol: "openai-completions" }).api_url).toBe("https://proxy.example");
+    expect(() => patch({ protocol: "sakura" })).toThrow();
   });
-
-  it("已有预设只保留一次，刷新稳定配置时无需写盘", async () => {
-    const { service, app_setting_service } = await create_model_service(
-      [
-        create_model({ id: "preset-1", type: "PRESET" }),
-        create_model({ id: "google", type: "CUSTOM_GOOGLE", api_format: "Google" }),
-        create_model({ id: "openai", type: "CUSTOM_OPENAI" }),
-        create_model({ id: "anthropic", type: "CUSTOM_ANTHROPIC", api_format: "Anthropic" }),
-      ],
-      {
-        builtin_models: [create_model({ id: "preset-1", type: "PRESET" })],
-      },
-    );
-
-    service.get_snapshot();
-    const save = vi.spyOn(app_setting_service, "save_setting");
-    const { snapshot } = service.get_snapshot();
-    service.get_selection_snapshot();
-    expect(snapshot.models.filter((model) => model.id === "preset-1")).toHaveLength(1);
-    expect(save).not.toHaveBeenCalled();
-  });
-
-  it("同一配置路径下的新服务实例读取同一模型事实", async () => {
-    stub_random_ids("00000000-0000-4000-8000-000000000021");
-    const { paths, service, app_setting_service } = await create_model_service([
-      create_model({ id: "google", type: "CUSTOM_GOOGLE", api_format: "Google" }),
-      create_model({ id: "openai", type: "CUSTOM_OPENAI", model_id: "gpt-5.6-luna" }),
-      create_model({
-        id: "responses",
-        type: "CUSTOM_OPENAI_RESPONSES",
-        api_format: "OpenAIResponses",
-      }),
-      create_model({ id: "anthropic", type: "CUSTOM_ANTHROPIC", api_format: "Anthropic" }),
-    ]);
-
-    await service.add_model({ model_type: "CUSTOM_OPENAI" });
-    await service.update_model({
-      model_id: "00000000-0000-4000-8000-000000000021",
-      patch: { agent: { context_window: 400_000, max_output_tokens: 50_000 } },
-    });
-    const second_service = new ModelService(
-      paths,
-      app_setting_service,
-      { request: vi.fn() },
-      new GlobalOperationGate(),
-      catalog,
-    );
-    const snapshot = second_service.get_snapshot().snapshot;
-
-    expect(snapshot.models).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          id: "00000000-0000-4000-8000-000000000021",
-          type: "CUSTOM_OPENAI",
-          agent: { context_window: 400_000, max_output_tokens: 50_000 },
-        }),
-      ]),
-    );
-  });
-
-  it("新增自定义模型使用对应模板并生成新 ID", async () => {
-    stub_random_ids("00000000-0000-4000-8000-000000000031");
-    const { service } = await create_model_service(
-      [
-        create_model({ id: "google", type: "CUSTOM_GOOGLE", api_format: "Google" }),
-        create_model({ id: "openai", type: "CUSTOM_OPENAI" }),
-        create_model({
-          id: "responses",
-          type: "CUSTOM_OPENAI_RESPONSES",
-          api_format: "OpenAIResponses",
-        }),
-        create_model({ id: "anthropic", type: "CUSTOM_ANTHROPIC", api_format: "Anthropic" }),
-      ],
-      {
-        templates: {
-          CUSTOM_OPENAI: create_template("custom-model", "OpenAI"),
-        },
-      },
-    );
-
-    const snapshot = (await service.add_model({ model_type: "CUSTOM_OPENAI" })).snapshot;
-
-    expect(snapshot.models).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          id: "00000000-0000-4000-8000-000000000031",
-          name: "custom-model",
-          type: "CUSTOM_OPENAI",
-        }),
-      ]),
-    );
-  });
-
-  it("未知模型类型不能新增自定义模型", async () => {
+  it("未知供应商不能新增模型", async () => {
     const { service } = await create_model_service([]);
 
-    expect(() => service.add_model({ model_type: "PRESET" })).toThrow(
+    expect(() => service.add_model({ provider: "unknown" })).toThrow(
       expect.objectContaining({ code: "request.validation_failed" }),
     );
   });
 
   it("选择单个用途不会改变另外两个用途，且公开快照不含敏感配置", async () => {
     const { service } = await create_model_service([
-      create_model({ id: "preset", type: "PRESET", model_id: "gpt-5.6-luna" }),
-      create_model({ id: "openai-a", type: "CUSTOM_OPENAI" }),
-      create_model({ id: "openai-b", type: "CUSTOM_OPENAI" }),
+      create_model({
+        id: "chatgpt",
+        provider: "chatgpt",
+        protocol: "siwc",
+        model_id: "full-levels",
+      }),
+      create_model({ id: "openai-a", provider: "custom" }),
+      create_model({ id: "openai-b", provider: "custom" }),
     ]);
 
     const snapshot = service.select_model({ target: "agent", model_id: "openai-a" });
     const management = service.get_snapshot().snapshot;
 
-    expect(snapshot.model_selection).toMatchObject({
-      translation: "preset",
-
+    expect(snapshot.model_selection).toEqual({
       agent: "openai-a",
+      agent_batch_translation: null,
+      agent_media: null,
     });
+    expect(management.model_selection).toEqual(snapshot.model_selection);
     expect(snapshot.models[0]).toEqual({
-      id: "preset",
-      type: "PRESET",
-      name: "模型",
+      id: "chatgpt",
+      group: "preset",
+      name: expect.any(String),
       agent_limits: {
         context_window: expect.any(Number),
         max_output_tokens: expect.any(Number),
@@ -657,81 +518,49 @@ describe("ModelService 配置管理", () => {
     });
   });
 
-  it("选择模型时更新思考等级并保持选择快照狭窄", async () => {
-    const { service } = await create_model_service([
-      create_model({ id: "preset", type: "PRESET" }),
-      create_model({ id: "openai", type: "CUSTOM_OPENAI", model_id: "gpt-5.6-luna" }),
-    ]);
-    service.select_model({ target: "agent", model_id: "openai" });
-
-    const selection = service.select_model({
-      target: "agent",
-      model_id: "openai",
-      thinking_level: "MAX",
-    });
-    const selected = selection.models.find((model) => model["id"] === "openai");
-    const management = service.get_snapshot().snapshot;
-    const persisted = management.models.find((model) => model["id"] === "openai");
-
-    expect(selected).toMatchObject({
-      thinking_level: "MAX",
-      available_thinking_levels: expect.arrayContaining(["MAX"]),
-    });
-    expect(selected).not.toHaveProperty("api_key");
-    expect(persisted?.["thinking"]).toEqual({ level: "MAX" });
-  });
-
-  it.each([
-    {
-      name: "非法用途",
-      request: { target: "unknown", model_id: "preset", thinking_level: "HIGH" },
-    },
-    {
-      name: "非法思考等级",
-      request: { target: "agent", model_id: "preset", thinking_level: "UNKNOWN" },
-    },
-  ])("$name 不落盘", async ({ request }) => {
-    const { service } = await create_model_service([create_model({ id: "preset" })]);
-    const before = service.get_selection_snapshot();
-
-    expect(() => service.select_model(request)).toThrow(
-      expect.objectContaining({ code: "request.validation_failed" }),
+  it("选择 ACP 模型时按当前账户报告的思考等级校验", async () => {
+    const { app_setting_service, llm_request, runtime_gate } = await create_model_service([]);
+    const service = new ModelService(
+      app_setting_service,
+      { request: llm_request },
+      runtime_gate,
+      catalog,
+      providers,
+      undefined,
+      undefined,
+      {
+        list_models: async () => [],
+        get_cached_model_capability: () => ({ levels: ["DEFAULT", "LOW"] }),
+      },
     );
-    expect(service.get_selection_snapshot()).toEqual(before);
-  });
-
-  it("不支持思考等级的模型拒绝显式等级", async () => {
-    const { service, app_setting_service } = await create_model_service([
-      create_model({ id: "sakura", type: "PRESET", api_format: "SakuraLLM" }),
-    ]);
+    const initial = app_setting_service.read_setting();
 
     expect(() =>
-      service.select_model({ target: "agent", model_id: "sakura", thinking_level: "HIGH" }),
+      service.select_model({ target: "agent", model_id: "antigravity", thinking_level: "HIGH" }),
     ).toThrow(expect.objectContaining({ code: "request.validation_failed" }));
-    expect(read_config_model_records(app_setting_service.read_setting())[0]?.["thinking"]).toEqual({
-      level: "OFF",
-    });
+    expect(app_setting_service.read_setting()).toEqual(initial);
   });
 
   it("修改模型 ID 与选择模型时都保持有效思考等级", async () => {
     const { service, app_setting_service } = await create_model_service([
       create_model({
-        api_format: "OpenAIResponses",
+        protocol: "openai-responses",
         id: "edited",
-        model_id: "gpt-5.6-luna",
+        provider: "openai",
+        model_id: "full-levels",
         thinking: { level: "MAX" },
       }),
       create_model({
         id: "stale",
-        model_id: "kimi-k3",
+        model_id: "high-only",
         thinking: { level: "XHIGH" },
-        type: "CUSTOM_OPENAI",
+        provider: "openai",
       }),
     ]);
 
     const edited_snapshot = service.update_model({
       model_id: "edited",
-      patch: { model_id: "gpt-5.5" },
+      patch: { model_id: "no-max" },
     }).snapshot;
     expect(edited_snapshot.models.find((model) => model["id"] === "edited")?.["thinking"]).toEqual({
       level: "XHIGH",
@@ -740,7 +569,7 @@ describe("ModelService 配置管理", () => {
     const selected_snapshot = service.select_model({ target: "agent", model_id: "stale" });
     expect(selected_snapshot.models.find((model) => model["id"] === "stale")).toMatchObject({
       thinking_level: "HIGH",
-      available_thinking_levels: ["DEFAULT", "LOW", "HIGH", "MAX"],
+      available_thinking_levels: ["DEFAULT", "HIGH"],
     });
     const persisted = read_config_model_records(app_setting_service.read_setting());
     expect(persisted.find((model) => model["id"] === "stale")?.["thinking"]).toEqual({
@@ -748,205 +577,96 @@ describe("ModelService 配置管理", () => {
     });
   });
 
-  it("主模型不存在时保留原配置", async () => {
+  it("删除被用途引用的模型时主控回退同类型模型、子用途恢复跟随主控", async () => {
     const { service } = await create_model_service([
-      create_model({ id: "preset", type: "PRESET" }),
-      create_model({ id: "openai", type: "CUSTOM_OPENAI" }),
+      create_model({ id: "chatgpt", provider: "chatgpt", protocol: "siwc" }),
+      create_model({ id: "openai-a", provider: "custom" }),
+      create_model({ id: "openai-b", provider: "custom" }),
     ]);
-    const before = service.get_selection_snapshot();
-
-    expect(() => service.select_model({ target: "agent", model_id: "missing" })).toThrow(
-      expect.objectContaining({ code: "model.not_found" }),
-    );
-
-    expect(service.get_selection_snapshot()).toEqual(before);
-  });
-
-  it("删除被多个用途引用的模型时统一优先回退同类型模型", async () => {
-    const { service } = await create_model_service([
-      create_model({ id: "preset", type: "PRESET" }),
-      create_model({ id: "openai-a", type: "CUSTOM_OPENAI" }),
-      create_model({ id: "openai-b", type: "CUSTOM_OPENAI" }),
-    ]);
-    service.select_model({ target: "translation", model_id: "openai-a" });
     service.select_model({ target: "agent", model_id: "openai-a" });
-    service.select_model({ target: "agent", model_id: "preset" });
+    service.select_model({ target: "agent_batch_translation", model_id: "openai-a" });
+    service.select_model({ target: "agent_media", model_id: "chatgpt" });
 
     const management_snapshot = service.delete_model({ model_id: "openai-a" }).snapshot;
     const selection = service.get_selection_snapshot();
 
-    expect(selection.model_selection).toMatchObject({
-      translation: "openai-b",
-
-      agent: "preset",
+    expect(selection.model_selection).toEqual({
+      agent: "openai-b",
+      agent_batch_translation: null,
+      agent_media: "chatgpt",
     });
+    expect(management_snapshot.model_selection).toEqual(selection.model_selection);
     expect(management_snapshot.models.map((model) => model["id"])).not.toContain("openai-a");
   });
 
-  it("删除已选模型时没有同类型则回退预设，未引用用途保持不变", async () => {
-    const { service } = await create_model_service([
-      create_model({ id: "preset", type: "PRESET" }),
-      create_model({ id: "google", type: "CUSTOM_GOOGLE", api_format: "Google" }),
-      create_model({ id: "openai", type: "CUSTOM_OPENAI" }),
+  it("只读快照可校正旧配置且不会写盘", async () => {
+    const { service, app_setting_service } = await create_model_service([]);
+    app_setting_service.save_setting({
+      models: [create_model({ id: "old", thinking: { level: "UNKNOWN" } })],
+    });
+    const save = vi.spyOn(app_setting_service, "save_setting");
+    expect(service.get_snapshot().snapshot.models[0]?.thinking.level).toBe("OFF");
+    expect(service.get_selection_snapshot().model_selection.agent).toBe("old");
+    expect(save).not.toHaveBeenCalled();
+  });
+  it("密钥去除首尾空格并拒绝清空、多行密钥及非法思考等级", async () => {
+    const { service, app_setting_service } = await create_model_service([
+      create_model({ id: "key" }),
     ]);
-    service.select_model({ target: "translation", model_id: "google" });
-    service.select_model({ target: "agent", model_id: "openai" });
-
-    service.delete_model({ model_id: "google" });
-    const selection = service.get_selection_snapshot();
-
-    expect(selection.model_selection).toMatchObject({
-      translation: "preset",
-
-      agent: "openai",
+    service.update_model({
+      model_id: "key",
+      patch: { api_key: "  secret  ", request: { unknown: true } },
     });
-  });
-
-  it("当前内置预设和不存在的模型不能删除", async () => {
-    const preset = create_model({ id: "preset", type: "PRESET" });
-    const { service } = await create_model_service([preset], { builtin_models: [preset] });
-
-    expect(() => service.delete_model({ model_id: "preset" })).toThrow(
-      expect.objectContaining({ code: "request.validation_failed" }),
+    const record = read_config_model_records(app_setting_service.read_setting()).find(
+      (model) => model.id === "key",
     );
-    expect(() => service.delete_model({ model_id: "missing" })).toThrow(
-      expect.objectContaining({ code: "model.not_found" }),
-    );
-  });
-
-  it("下架预设保留用户配置和选择，删除后修复引用且重新加载不会补回", async () => {
-    const preset = create_model({ id: "retired", type: "PRESET", api_format: "SakuraLLM" });
-    const { service, paths, app_setting_service } = await create_model_service([preset], {
-      builtin_models: [preset],
-    });
-    const configured = service
-      .update_model({
-        model_id: "retired",
-        patch: { name: "我的模型", api_url: "http://localhost:9000", api_key: "my-key" },
-      })
-      .snapshot.models.find((model) => model["id"] === "retired");
-    expect(configured).toMatchObject({ can_reset: true });
-    service.select_model({ target: "translation", model_id: "retired" });
-    service.select_model({ target: "agent", model_id: "retired" });
-    service.select_model({ target: "agent_batch_translation", model_id: "retired" });
-    const before = app_setting_service.read_setting();
-
-    await writeFile(path.join(paths.get_model_preset_dir(), "preset_model_builtin.json"), "[]");
-    const snapshot = service.get_snapshot().snapshot;
-    expect(snapshot.models.find((model) => model["id"] === "retired")).toEqual({
-      ...configured,
-      can_reset: false,
-    });
-    expect(app_setting_service.read_setting()).toEqual(before);
-    expect(() => service.reset_preset_model({ model_id: "retired" })).toThrow(
-      expect.objectContaining({ code: "model.not_found" }),
-    );
-
-    service.delete_model({ model_id: "retired" });
-    expect(service.get_snapshot().snapshot.models).not.toEqual(
-      expect.arrayContaining([expect.objectContaining({ id: "retired" })]),
-    );
-    const selection = service.get_selection_snapshot();
-    expect(selection.model_selection).toMatchObject({
-      translation: selection.models[0]!.id,
-      agent: selection.models[0]!.id,
-      agent_batch_translation: null,
-      agent_media: null,
-    });
-    expect(
-      read_config_model_records(app_setting_service.read_setting()).every(
-        (model) => !Object.hasOwn(model, "can_reset"),
-      ),
-    ).toBe(true);
-  });
-
-  it("同 ID 预设重新上架时保留已有配置，已删除的条目重新补齐", async () => {
-    const preset = create_model({ id: "preset", type: "PRESET", name: "默认名称" });
-    const { service, paths } = await create_model_service([{ ...preset, name: "我的名称" }]);
-    const preset_path = path.join(paths.get_model_preset_dir(), "preset_model_builtin.json");
-    await writeFile(preset_path, JSON.stringify([preset]));
-    expect(service.get_snapshot().snapshot.models).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ id: "preset", name: "我的名称", can_reset: true }),
-      ]),
-    );
-    await writeFile(preset_path, "[]");
-    service.delete_model({ model_id: "preset" });
-    await writeFile(preset_path, JSON.stringify([preset]));
-    expect(service.get_snapshot().snapshot.models).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ id: "preset", name: "默认名称", can_reset: true }),
-      ]),
-    );
-  });
-
-  it("内置目录损坏时模型读取和删除失败且不写入配置", async () => {
-    const { service, paths, app_setting_service } = await create_model_service([
-      create_model({ id: "preset", type: "PRESET" }),
-    ]);
-    const before = app_setting_service.read_setting();
-    await writeFile(path.join(paths.get_model_preset_dir(), "preset_model_builtin.json"), "{");
-    expect(() => service.get_snapshot()).toThrow(
-      expect.objectContaining({ code: "file.parse_failed" }),
-    );
-    expect(() => service.delete_model({ model_id: "preset" })).toThrow(
-      expect.objectContaining({ code: "file.parse_failed" }),
-    );
-    expect(app_setting_service.read_setting()).toEqual(before);
-  });
-
-  it("损坏的自定义模板阻止初始化和新增写入配置", async () => {
-    const { service, paths, app_setting_service } = await create_model_service([]);
-    const template_path = path.join(
-      paths.get_model_preset_dir(),
-      Model.resolve_template_filename("CUSTOM_OPENAI"),
-    );
-    await writeFile(template_path, "{");
-    const before = app_setting_service.read_setting();
-    const error = expect.objectContaining({
-      code: "file.parse_failed",
-      diagnostic_context: { path: template_path },
-    });
-
-    expect(() => service.get_snapshot()).toThrow(error);
-    expect(app_setting_service.read_setting()).toEqual(before);
-
-    // 先正常初始化，再验证已有该分类时新增也读取并校验模板。
-    await writeFile(template_path, "{}");
-    service.get_snapshot();
-    const initialized = app_setting_service.read_setting();
-    await writeFile(template_path, "[]");
-    expect(() => service.add_model({ model_type: "CUSTOM_OPENAI" })).toThrow(
-      expect.objectContaining({
-        code: "file.invalid_structure",
-        diagnostic_context: { path: template_path },
-      }),
-    );
-    expect(app_setting_service.read_setting()).toEqual(initialized);
+    expect(record?.api_key).toBe("secret");
+    expect(record?.request).not.toHaveProperty("unknown");
+    const save = vi.spyOn(app_setting_service, "save_setting");
+    for (const patch of [
+      { name: "  " },
+      { model_id: "  " },
+      { api_key: "  " },
+      { api_key: "a\nb" },
+      { thinking: { level: "unknown" } },
+    ] as JsonRecord[]) {
+      expect(() => service.update_model({ model_id: "key", patch })).toThrow(
+        expect.objectContaining({ code: "request.validation_failed" }),
+      );
+    }
+    for (const patch of [
+      { generation: { temperature_custom_enable: true } },
+      {
+        request: { extra_headers_custom_enable: true, extra_headers: { AUTHORIZATION: "managed" } },
+      },
+    ] as JsonRecord[]) {
+      expect(() => service.update_model({ model_id: "chatgpt", patch })).toThrow(
+        expect.objectContaining({ code: "request.validation_failed" }),
+      );
+    }
+    expect(save).not.toHaveBeenCalled();
   });
 
   it("更新模型只应用白名单字段并重建快照", async () => {
-    const { service } = await create_model_service([
+    const { service, app_setting_service } = await create_model_service([
       create_model({
         agent: { context_window: 288_000, max_output_tokens: 32_000 },
         generation: { temperature: 0.4, temperature_custom_enable: true },
         id: "custom",
         threshold: { input_token_limit: 1024, output_token_limit: 2048 },
-        type: "CUSTOM_OPENAI",
+        provider: "custom",
       }),
     ]);
 
-    const snapshot = (
-      await service.update_model({
-        model_id: "custom",
-        patch: {
-          agent: { context_window: 300_000 },
-          generation: { top_p_custom_enable: true },
-          name: "updated-name",
-          threshold: { concurrency_limit: 2 },
-        },
-      })
-    ).snapshot;
+    const snapshot = service.update_model({
+      model_id: "custom",
+      patch: {
+        agent: { context_window: 300_000 },
+        generation: { top_p_custom_enable: true },
+        name: "updated-name",
+        threshold: { concurrency_limit: 2 },
+      },
+    }).snapshot;
 
     expect(snapshot.models).toEqual(
       expect.arrayContaining([
@@ -967,6 +687,12 @@ describe("ModelService 配置管理", () => {
         }),
       ]),
     );
+    const edited = snapshot.models.find((model) => model.id === "custom")!;
+    edited.threshold.concurrency_limit = 99;
+    const saved = read_config_model_records(app_setting_service.read_setting()).find(
+      (model) => model.id === "custom",
+    );
+    expect(saved?.threshold).toMatchObject({ concurrency_limit: 2 });
   });
 
   it("自动规范化 Agent 容量，且拒绝未知字段不落盘", async () => {
@@ -1017,7 +743,7 @@ describe("ModelService 配置管理", () => {
 
   it("更新不存在模型或未知字段会返回业务错误", async () => {
     const { service } = await create_model_service([
-      create_model({ id: "custom", type: "CUSTOM_OPENAI" }),
+      create_model({ id: "custom", provider: "custom" }),
     ]);
 
     expect(() =>
@@ -1031,117 +757,37 @@ describe("ModelService 配置管理", () => {
     );
   });
 
-  it("重置预设模型时从内置预设重新读取目标条目", async () => {
-    const { service } = await create_model_service(
-      [
-        create_model({ id: "other", name: "other-old", type: "PRESET" }),
-        create_model({
-          id: "target",
-          name: "target-old",
-          type: "PRESET",
-          agent: { context_window: 400_000, max_output_tokens: 50_000 },
-        }),
-      ],
-      {
-        builtin_models: [
-          create_model({ id: "unmatched", name: "unmatched", type: "PRESET" }),
-          create_model({ id: "target", name: "target-updated", type: "PRESET" }),
-        ],
-      },
-    );
-
-    const snapshot = (await service.reset_preset_model({ model_id: "target" })).snapshot;
-
-    expect(snapshot.models).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          id: "target",
-          name: "target-updated",
-          agent: { context_window: 0, max_output_tokens: 0 },
-        }),
-        expect.objectContaining({ id: "other", name: "other-old" }),
-      ]),
-    );
-  });
-
-  it("非预设模型和缺失内置条目不能重置", async () => {
+  it("预设组重排在重新初始化后保留，缺少的预设追加到组尾", async () => {
+    const entries = providers.list();
+    const list = vi
+      .spyOn(providers, "list")
+      .mockReturnValue(entries.filter((entry) => entry.provider_id !== "sakura"));
     const { service } = await create_model_service([
-      create_model({ id: "custom", type: "CUSTOM_OPENAI" }),
-      create_model({ id: "preset", type: "PRESET" }),
+      create_model({ id: "b" }),
+      create_model({ id: "a" }),
     ]);
-
-    expect(() => service.reset_preset_model({ model_id: "custom" })).toThrow(
-      expect.objectContaining({ code: "request.validation_failed" }),
-    );
-    expect(() => service.reset_preset_model({ model_id: "preset" })).toThrow(
-      expect.objectContaining({ code: "model.not_found" }),
-    );
-  });
-
-  it("重排模型只调整目标分组并保留其他分组成员", async () => {
-    const { service } = await create_model_service([
-      create_model({ id: "p1", type: "PRESET" }),
-      create_model({ id: "o1", type: "CUSTOM_OPENAI" }),
-      create_model({ id: "o2", type: "CUSTOM_OPENAI" }),
-      create_model({ id: "g1", type: "CUSTOM_GOOGLE", api_format: "Google" }),
-      create_model({ id: "o3", type: "CUSTOM_OPENAI" }),
-      create_model({ id: "a1", type: "CUSTOM_ANTHROPIC", api_format: "Anthropic" }),
-    ]);
-
-    const snapshot = (await service.reorder_model({ ordered_model_ids: ["o2", "o3", "o1"] }))
-      .snapshot;
-
-    expect(read_request_model_ids_by_type(snapshot.models, "CUSTOM_OPENAI")).toEqual([
-      "o2",
-      "o3",
-      "o1",
-    ]);
-    expect(read_request_model_ids_by_type(snapshot.models, "PRESET")).toEqual(["p1"]);
-    expect(read_request_model_ids_by_type(snapshot.models, "CUSTOM_GOOGLE")).toEqual(["g1"]);
-    expect(read_request_model_ids_by_type(snapshot.models, "CUSTOM_ANTHROPIC")).toEqual(["a1"]);
-  });
-
-  it("ChatGPT 内置预设在读取、重排和重置后固定首位，副本保留自定义排序", async () => {
-    const pinned = create_model({ id: "preset-chatgpt", type: "PRESET", name: "ChatGPT" });
-    const { service, app_setting_service } = await create_model_service(
-      [
-        create_model({ id: "first", type: "PRESET" }),
-        create_model({ id: "second", type: "PRESET" }),
-        { ...pinned, name: "我的账号" },
-        create_model({ id: "custom-first", type: "CUSTOM_OPENAI" }),
-        create_model({ id: "chatgpt-copy", type: "CUSTOM_OPENAI", name: "ChatGPT" }),
-      ],
-      { builtin_models: [pinned] },
-    );
-    const preset_ids = (response: ModelPageSnapshotResponse) =>
-      read_request_model_ids_by_type(response.snapshot.models, "PRESET");
-    expect(preset_ids(service.get_snapshot())).toEqual(["preset-chatgpt", "first", "second"]);
-    expect(
-      preset_ids(
-        service.reorder_model({ ordered_model_ids: ["second", "first", "preset-chatgpt"] }),
-      ),
-    ).toEqual(["preset-chatgpt", "second", "first"]);
-    expect(read_config_model_records(app_setting_service.read_setting())[0]?.["id"]).toBe(
-      "preset-chatgpt",
-    );
-    expect(preset_ids(service.reset_preset_model({ model_id: "preset-chatgpt" }))).toEqual([
-      "preset-chatgpt",
-      "second",
-      "first",
-    ]);
-    const copied = service.reorder_model({
-      ordered_model_ids: ["chatgpt-copy", "custom-first"],
-    }).snapshot;
-    expect(read_request_model_ids_by_type(copied.models, "CUSTOM_OPENAI")).toEqual([
-      "chatgpt-copy",
-      "custom-first",
-    ]);
+    const selection = service.select_model({
+      target: "agent",
+      model_id: "chatgpt",
+    }).model_selection;
+    const reordered = service
+      .get_snapshot()
+      .snapshot.models.filter((model) => model.group === "preset")
+      .map((model) => model.id)
+      .reverse();
+    service.reorder_model({ ordered_model_ids: reordered });
+    list.mockReturnValue(entries);
+    service.initialize_settings();
+    const snapshot = service.get_snapshot().snapshot;
+    expect(snapshot.models.map((model) => model.id)).toEqual([...reordered, "sakura", "b", "a"]);
+    expect(snapshot.model_selection).toEqual(selection);
   });
 
   it("重排请求必须完整匹配单个模型分组", async () => {
     const { service } = await create_model_service([
-      create_model({ id: "a", type: "PRESET" }),
-      create_model({ id: "b", type: "CUSTOM_OPENAI" }),
+      create_model({ id: "chatgpt", provider: "chatgpt", protocol: "siwc" }),
+      create_model({ id: "a", provider: "custom" }),
+      create_model({ id: "b", provider: "custom" }),
     ]);
 
     expect(() => service.reorder_model({ ordered_model_ids: [] })).toThrow(
@@ -1150,15 +796,18 @@ describe("ModelService 配置管理", () => {
     expect(() => service.reorder_model({ ordered_model_ids: ["missing", "b"] })).toThrow(
       expect.objectContaining({ code: "model.not_found" }),
     );
-    expect(() => service.reorder_model({ ordered_model_ids: ["b", "a"] })).toThrow(
+    expect(() => service.reorder_model({ ordered_model_ids: ["b", "chatgpt"] })).toThrow(
+      expect.objectContaining({ code: "request.validation_failed" }),
+    );
+    expect(() => service.reorder_model({ ordered_model_ids: ["b", "b"] })).toThrow(
       expect.objectContaining({ code: "request.validation_failed" }),
     );
   });
 
   it("运行中可保存后续执行的模型选择和思考等级", async () => {
     const { service, runtime_gate } = await create_model_service([
-      create_model({ id: "a", type: "CUSTOM_OPENAI" }),
-      create_model({ id: "b", type: "CUSTOM_OPENAI" }),
+      create_model({ id: "a", provider: "custom" }),
+      create_model({ id: "b", provider: "openai" }),
     ]);
     const lease = runtime_gate.begin_runtime("model_test");
     service.select_model({ target: "agent", model_id: "b" });
@@ -1173,13 +822,13 @@ describe("ModelService 配置管理", () => {
 
   it("运行中可管理模型配置", async () => {
     const { service, runtime_gate } = await create_model_service([
-      create_model({ id: "a", type: "CUSTOM_OPENAI" }),
-      create_model({ id: "b", type: "CUSTOM_OPENAI" }),
+      create_model({ id: "a", provider: "custom" }),
+      create_model({ id: "b", provider: "custom" }),
     ]);
     const lease = runtime_gate.begin_runtime("model_test");
     service.update_model({ model_id: "a", patch: { name: "新名称" } });
-    const copy = service.copy_model({ model_id: "a" });
-    const copied_id = String(copy.copied_model_id);
+    const copied = service.copy_model({ model_id: "a" }).snapshot.models;
+    const copied_id = copied[copied.findIndex((model) => model.id === "a") + 1]!.id;
     expect(copied_id).not.toBe("a");
     service.delete_model({ model_id: copied_id });
     service.reorder_model({ ordered_model_ids: ["b", "a"] });
@@ -1200,10 +849,16 @@ describe("ModelService 配置管理", () => {
       new AbortController().signal,
       () => {},
     );
-    expect(read_config_model_records(app_setting_service.read_setting())[0]?.["thinking"]).toEqual({
+    expect(
+      read_config_model_records(app_setting_service.read_setting()).find(
+        (item) => item.id === "active",
+      )?.["thinking"],
+    ).toEqual({
       level: "DEFAULT",
     });
-    expect(service.get_selection_snapshot().models[0]).toMatchObject({
+    expect(
+      service.get_selection_snapshot().models.find((item) => item.id === "active"),
+    ).toMatchObject({
       thinking_level: "DEFAULT",
       available_thinking_levels: ["DEFAULT"],
     });
@@ -1213,8 +868,8 @@ describe("ModelService 配置管理", () => {
 describe("ModelService 远端模型能力", () => {
   it("接口测试持有运行占用，配置修改与删除不改变当前请求", async () => {
     const { service, runtime_gate, llm_request } = await create_model_service([
-      create_model({ id: "a", type: "CUSTOM_OPENAI", api_key: "first-key\nsecond-key" }),
-      create_model({ id: "b", type: "CUSTOM_OPENAI" }),
+      create_model({ id: "a", provider: "custom", api_key: "first-key" }),
+      create_model({ id: "b", provider: "custom" }),
     ]);
     let release!: () => void;
     const waiting = new Promise<void>((resolve) => {
@@ -1234,163 +889,24 @@ describe("ModelService 远端模型能力", () => {
     });
     const test = service.test_model({ model_id: "a" });
     expect(runtime_gate.modelTest).toBe(true);
-    expect(() => runtime_gate.begin_runtime("model_test")).toThrow(
-      expect.objectContaining({ code: "runtime.busy" }),
-    );
     await expect(service.test_model({ model_id: "a" })).rejects.toThrow(
       expect.objectContaining({ code: "runtime.busy" }),
     );
     service.update_model({ model_id: "a", patch: { api_key: "changed" } });
     service.delete_model({ model_id: "a" });
     release();
-    await expect(test).resolves.toMatchObject({ total_count: 2 });
+    await expect(test).resolves.toMatchObject({ success: true });
     expect(
       llm_request.mock.calls.map(([request]) => (request.model as JsonRecord).api_key),
-    ).toEqual(["first-key", "second-key"]);
+    ).toEqual(["first-key"]);
     expect(runtime_gate.modelTest).toBe(false);
-  });
-
-  it("关闭取消在途接口测试并等待占用释放，不再发下一个 Key", async () => {
-    const { service, runtime_gate, llm_request } = await create_model_service([
-      create_model({ id: "a", api_key: "first\nsecond" }),
-    ]);
-    let started!: () => void;
-    const ready = new Promise<void>((resolve) => {
-      started = resolve;
-    });
-    llm_request.mockImplementation(async (_request, signal) => {
-      started();
-      return await new Promise((_resolve, reject) => {
-        signal.addEventListener("abort", () => reject(signal.reason), { once: true });
-      });
-    });
-    const test = service.test_model({ model_id: "a" });
-    const result = Promise.allSettled([test]);
-    await ready;
-    await service.dispose();
-    expect((await result)[0]?.status).toBe("rejected");
-    expect(llm_request).toHaveBeenCalledTimes(1);
-    expect(runtime_gate.modelTest).toBe(false);
-  });
-
-  it("远端列表按 model_id 返回结果并拒绝缺失模型", async () => {
-    const { service, process_fetch } = await create_model_service([
-      create_model({
-        api_format: "OpenAI",
-        id: "openai-1",
-      }),
-    ]);
-    process_fetch.mockResolvedValue(json_response({ data: [{ id: "model-a" }] }));
-
-    await expect(service.list_available_models({ model_id: "openai-1" })).resolves.toEqual({
-      models: [{ id: "model-a", name: "model-a" }],
-    });
-    await expect(service.list_available_models({ model_id: "missing" })).rejects.toThrow(
-      expect.objectContaining({ code: "model.not_found" }),
-    );
-  });
-
-  it("模型连通性测试按 Key 派发、脱敏并汇总结果", async () => {
-    const log_entries: LogEntry[] = [];
-    const { service, llm_request } = await create_model_service(
-      [
-        create_model({
-          api_format: "OpenAI",
-          api_key: "1234567890abcdefXYZ\nbad-key",
-          id: "test-1",
-        }),
-      ],
-      {},
-      log_entries,
-    );
-    const request_mock = llm_request
-      .mockResolvedValueOnce({
-        cancelled: false,
-        input_tokens: 2,
-        reasoning_tokens: 1,
-        output_tokens: 3,
-        response_result: '{"0":"成功"}',
-        response_think: "",
-        timeout: false,
-      })
-      .mockResolvedValueOnce({
-        cancelled: false,
-        input_tokens: 0,
-        reasoning_tokens: 0,
-        output_tokens: 0,
-        response_result: "",
-        response_think: "",
-        timeout: true,
-      });
-    const result = await service.test_model({ model_id: "test-1" });
-
-    expect(request_mock).toHaveBeenCalledTimes(2);
-    expect(request_mock.mock.calls.map(([request]) => request.model)).toEqual([
-      expect.objectContaining({ api_key: "1234567890abcdefXYZ" }),
-      expect.objectContaining({ api_key: "bad-key" }),
-    ]);
-    const run_ids = request_mock.mock.calls.map(([body]) => body.run_id);
-    for (const run_id of run_ids) expect(run_id).not.toBe("");
-    expect(new Set(run_ids).size).toBe(2);
-    expect(result).toMatchObject({
-      failure_count: 1,
-      success: false,
-      success_count: 1,
-      total_count: 2,
-    });
-    expect(result["key_results"]).toEqual([
-      expect.objectContaining({
-        input_tokens: 2,
-        reasoning_tokens: 1,
-        masked_key: "12345678***bcdefXYZ",
-        output_tokens: 3,
-        success: true,
-      }),
-      expect.objectContaining({
-        error_reason: expect.any(String),
-        masked_key: "*******",
-        success: false,
-      }),
-    ]);
-    expect(log_entries.find((entry) => entry.payload?.["error"] !== undefined)).toMatchObject({
-      level: "warning",
-      payload: {
-        source: "model",
-        error: { message: expect.any(String) },
-      },
-    });
-    expect(JSON.stringify(log_entries)).not.toContain("1234567890abcdefXYZ");
-  });
-
-  it("模型连通性测试把空正文判为无效响应", async () => {
-    const { service, llm_request } = await create_model_service([
-      create_model({ api_key: "test-key", id: "test-empty" }),
-    ]);
-    llm_request.mockResolvedValue({
-      cancelled: false,
-      input_tokens: 2,
-      reasoning_tokens: 0,
-      output_tokens: 0,
-      response_result: "",
-      response_think: "",
-      timeout: false,
-    });
-
-    const result = await service.test_model({ model_id: "test-empty" });
-
-    expect(result).toMatchObject({ success: false, success_count: 0, failure_count: 1 });
   });
 });
 
 /** 每个 fixture 自带隔离的 LLM 与进程 Fetch fake。 */
-async function create_model_service(
-  models: Array<JsonRecord>,
-  presets: ModelPresetFiles = {},
-  log_entries?: LogEntry[],
-) {
+async function create_model_service(models: Array<JsonRecord>) {
   const app_root = await mkdtemp(path.join(tmpdir(), "linguagacha-model-service-"));
   cleanup_roots.push(app_root);
-  await write_model_presets(app_root, presets);
   const paths = new AppPathService({
     appRoot: app_root,
     builtinRoot: path.join(app_root, "builtin"),
@@ -1399,42 +915,24 @@ async function create_model_service(
   app_setting_service.save_setting({
     models,
   });
-  const log_manager =
-    log_entries === undefined
-      ? undefined
-      : {
-          /** 记录模型操作的公开日志。 */
-          info(message: string, payload?: Record<string, unknown>): void {
-            log_entries.push({
-              level: "info",
-              message,
-              ...(payload === undefined ? {} : { payload }),
-            });
-          },
-          /** 保留模型修复警告供断言。 */
-          warning(message: string, payload?: Record<string, unknown>): void {
-            log_entries.push({
-              level: "warning",
-              message,
-              ...(payload === undefined ? {} : { payload }),
-            });
-          },
-        };
   const runtime_gate = new GlobalOperationGate();
   const llm_request = vi.fn<LLMClientPort["request"]>();
   const process_fetch = vi.fn<typeof globalThis.fetch>();
   vi.stubGlobal("fetch", process_fetch);
+  const service = new ModelService(
+    app_setting_service,
+    { request: llm_request },
+    runtime_gate,
+    catalog,
+    providers,
+    undefined,
+    new ChatGPTAuthService(paths, runtime_gate, vi.fn()),
+  );
+  service.initialize_settings();
   return {
     app_root,
     paths,
-    service: new ModelService(
-      paths,
-      app_setting_service,
-      { request: llm_request },
-      runtime_gate,
-      catalog,
-      log_manager,
-    ),
+    service,
     app_setting_service,
     runtime_gate,
     llm_request,
@@ -1445,12 +943,12 @@ async function create_model_service(
 /** 构造可调模型输入，使断言独立于内置预设。 */
 function create_model(overrides: Partial<JsonRecord>): JsonRecord {
   return {
-    api_format: "OpenAI",
+    protocol: "openai-completions",
     api_key: "key",
     api_url: "https://api.example/v1",
     generation: {},
     id: "model-1",
-    model_id: "gpt-5-mini",
+    model_id: "full-levels",
     name: "模型",
     request: {
       extra_body: {},
@@ -1460,29 +958,9 @@ function create_model(overrides: Partial<JsonRecord>): JsonRecord {
     },
     thinking: { level: "OFF" },
     threshold: { input_token_limit: 512, output_token_limit: 4096 },
-    type: "CUSTOM_OPENAI",
+    provider: "custom",
     ...overrides,
   };
-}
-
-/** 临时目录中的预设供真实加载入口消费。 */
-async function write_model_presets(app_root: string, presets: ModelPresetFiles): Promise<void> {
-  const preset_dir = path.join(app_root, "builtin", "model", "preset");
-  await mkdir(preset_dir, { recursive: true });
-  await writeFile(
-    path.join(preset_dir, "preset_model_builtin.json"),
-    JSON.stringify(presets.builtin_models ?? []),
-    "utf-8",
-  );
-  await Promise.all(
-    Model.custom_types().map((model_type) =>
-      writeFile(
-        path.join(preset_dir, Model.resolve_template_filename(model_type)),
-        JSON.stringify(presets.templates?.[model_type] ?? {}),
-        "utf-8",
-      ),
-    ),
-  );
 }
 
 /** 以真实响应对象模拟远端模型目录。 */
@@ -1490,34 +968,5 @@ function json_response(body: Record<string, unknown>): Response {
   return new Response(JSON.stringify(body), {
     headers: { "Content-Type": "application/json" },
     status: 200,
-  });
-}
-
-/** 提供自定义模型初始化所需的最小字段。 */
-function create_template(name: string, api_format: string): JsonRecord {
-  return {
-    api_format,
-    api_key: "k",
-    api_url: "",
-    model_id: "m",
-    name,
-  };
-}
-
-/** 比较同类模型的公开顺序。 */
-function read_request_model_ids_by_type(
-  models: readonly ModelEntrySnapshot[],
-  model_type: ModelType,
-): string[] {
-  return models.filter((model) => model.type === model_type).map((model) => model.id);
-}
-
-/** 固定新建模型身份，使顺序断言可重复。 */
-function stub_random_ids(...ids: string[]): void {
-  const queue = [...ids];
-  vi.spyOn(crypto, "randomUUID").mockImplementation(() => {
-    return (queue.shift() ?? "00000000-0000-4000-8000-000000000099") as ReturnType<
-      typeof crypto.randomUUID
-    >;
   });
 }

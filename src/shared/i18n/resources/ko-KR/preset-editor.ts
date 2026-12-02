@@ -22,6 +22,5 @@ export const ko_kr_preset_editor = {
   },
   feedback: {
     exists: "파일이 이미 있습니다",
-    name_required: "프리셋 이름은 비워 둘 수 없습니다",
   },
 } satisfies LocaleMessageSchema<typeof zh_cn_preset_editor>;

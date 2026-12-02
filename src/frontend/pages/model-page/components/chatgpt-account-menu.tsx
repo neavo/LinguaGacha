@@ -1,5 +1,5 @@
 import { push_error_toast } from "@frontend/app/feedback/desktop-toast";
-import { type JSX, type ReactNode, useEffect } from "react";
+import { type JSX, type ReactNode, useEffect, useEffectEvent } from "react";
 import { api_fetch } from "@frontend/app/desktop/desktop-api";
 import { useI18n } from "@frontend/app/locale/locale-context";
 import {
@@ -23,6 +23,9 @@ export function ChatGPTAccountMenu(props: {
 }): JSX.Element {
   const { t } = useI18n();
   const snapshot = useModelAuthSnapshot();
+  const report_error = useEffectEvent((error: unknown) =>
+    push_error_toast(t("app.feedback.model_request_failed"), error),
+  );
   useEffect(() => {
     let cancelled = false;
     // 只补读本地账户摘要，让 CLI 的退出或重新登录在再次打开设置时可见。
@@ -31,44 +34,32 @@ export function ChatGPTAccountMenu(props: {
         if (!cancelled) apply_model_auth_snapshot(result.snapshot);
       })
       .catch((error: unknown) => {
-        if (!cancelled) push_error_toast(t("app.feedback.model_request_failed"), error);
+        if (!cancelled) report_error(error);
       });
     return () => {
       cancelled = true;
     };
-  }, [t]);
+  }, []);
 
+  const connected = snapshot?.connected;
   const account_action = (
     <AppDropdownMenuGroup>
       <AppDropdownMenuItem
-        disabled={props.readonly}
-        onClick={() => {
-          if (snapshot?.connected) props.on_logout();
-          else props.on_login();
-        }}
+        disabled={props.readonly || snapshot === null}
+        onClick={connected ? props.on_logout : props.on_login}
       >
-        {snapshot?.connected ? <LogOut /> : <LogIn />}
-        {t(snapshot?.connected ? "model_page.auth.logout" : "model_page.auth.login")}
+        {connected ? <LogOut /> : <LogIn />}
+        {t(connected ? "model_page.auth.logout" : "model_page.auth.login")}
       </AppDropdownMenuItem>
     </AppDropdownMenuGroup>
   );
 
-  // 普通模型操作保持同一位置与组件身份，登录置顶、退出置底共用账户快照。
+  if (!connected) return account_action;
   return (
     <>
-      {!snapshot?.connected ? (
-        <>
-          {account_action}
-          <AppDropdownMenuSeparator />
-        </>
-      ) : null}
       {props.children}
-      {snapshot?.connected ? (
-        <>
-          <AppDropdownMenuSeparator />
-          {account_action}
-        </>
-      ) : null}
+      <AppDropdownMenuSeparator />
+      {account_action}
     </>
   );
 }

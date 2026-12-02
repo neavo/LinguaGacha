@@ -1,0 +1,25 @@
+{
+  "provider_id": "openrouter",
+  "provider_id_pi": "openrouter",
+  "name": "OpenRouter",
+  "name_zh": "",
+  "order": 1000,
+  "preset": false,
+  "add_on_init": false,
+  "protocol": "openai-completions",
+  "urls": {
+    "openai-completions": "https://openrouter.ai/api/v1",
+    "anthropic-messages": "https://openrouter.ai/api"
+  },
+  "api_key": "no_key_required",
+  "model_id": "deepseek/deepseek-v4.1-flash",
+  "thinking": {
+    "level": "HIGH"
+  },
+  "threshold": {
+    "input_token_limit": 768,
+    "output_token_limit": 0,
+    "concurrency_limit": 0,
+    "rpm_limit": 0
+  }
+}

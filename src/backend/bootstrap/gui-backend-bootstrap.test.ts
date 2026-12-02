@@ -5,7 +5,7 @@ import { read_json_record } from "../../domain/json";
 import type { AgentSkillSnapshot } from "../../shared/agent";
 import { png_fixture, encrypted_media, MEDIA_KEY } from "../../test/media-fixture";
 import { NativeFs } from "../../native/native-fs";
-import { Model } from "../../domain/model";
+import { normalize_model_config } from "../../domain/model";
 import http from "node:http";
 import fs from "node:fs";
 import os from "node:os";
@@ -223,13 +223,20 @@ describe("GuiBackendBootstrap 集成", () => {
   it("GUI 启动时递归清理上次遗留的临时数据", async () => {
     using root = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-temporary-data-"));
     const options = create_options(root.path);
-    const stale_file = path.join(new AppPathService(options).get_temp_dir(), "stale", "nested.bin");
-    fs.mkdirSync(path.dirname(stale_file), { recursive: true });
-    fs.writeFileSync(stale_file, "stale");
+    const paths = new AppPathService(options);
+    const temp = paths.get_temp_dir();
+    const workspace = paths.get_agent_workspace_root_dir();
+    const stale = path.join(temp, "nested", "stale.lg");
+    fs.mkdirSync(path.dirname(stale), { recursive: true });
+    fs.writeFileSync(stale, "stale");
+    const orphan = path.join(workspace, "current1");
+    fs.mkdirSync(orphan, { recursive: true });
+    fs.writeFileSync(path.join(orphan, ".project-path"), fs.realpathSync.native(stale));
     const bootstrap = new GuiBackendBootstrap(options);
     try {
       await bootstrap.start();
-      expect(fs.existsSync(stale_file)).toBe(false);
+      expect(fs.existsSync(temp)).toBe(false);
+      expect(fs.existsSync(orphan)).toBe(false);
     } finally {
       await bootstrap.stop();
     }
@@ -305,6 +312,49 @@ describe("GuiBackendBootstrap 集成", () => {
       expect(fs.existsSync(saved_path)).toBe(true);
     } finally {
       await bootstrap.stop();
+    }
+  });
+
+  it("未命名工程转正后重开失败，重启仍能从正式工程取回原附件", async () => {
+    using root = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-save-restart-"));
+    const options = create_options(root.path);
+    const saved = path.join(root.path, "saved.lg");
+    const first = new GuiBackendBootstrap(options);
+    let uploadId: string;
+    try {
+      const { apiBaseUrl, backendServices } = await first.start();
+      const post = project_api(apiBaseUrl);
+      const { data } = await post("/api/session/project/create-temporary", {});
+      const projectId = data.project.projectId;
+      const upload = await fetch(
+        `${apiBaseUrl}/api/agent/uploads?name=proof.txt&projectId=${projectId}`,
+        {
+          method: "POST",
+          body: "attachment",
+        },
+      );
+      uploadId = (await upload.json()).data.uploadId;
+      vi.spyOn(backendServices, "openAgent").mockRejectedValueOnce(
+        new Error("Cannot restore Agent."),
+      );
+      expect(
+        await post("/api/session/project/save-temporary", { projectId, path: saved }),
+      ).toMatchObject({
+        error: { code: "data.committed_sync_failed" },
+      });
+    } finally {
+      await first.stop();
+    }
+    const second = new GuiBackendBootstrap(options);
+    try {
+      const { apiBaseUrl } = await second.start();
+      const { data } = await project_api(apiBaseUrl)("/api/session/project/open", { path: saved });
+      const download = await fetch(
+        `${apiBaseUrl}/api/agent/uploads/${uploadId}?projectId=${data.project.projectId}`,
+      );
+      expect(await download.text()).toBe("attachment");
+    } finally {
+      await second.stop();
     }
   });
 
@@ -897,16 +947,16 @@ describe("GuiBackendBootstrap 集成", () => {
       const model_id = "shutdown-fixture";
       started.backendServices.app.settings.save_setting({
         models: [
-          Model.from_json(
+          normalize_model_config(
             {
               id: model_id,
-              api_format: "OpenAI",
+              protocol: "openai-completions",
               api_url: "https://example.test/v1",
               api_key: "test-key",
               model_id: "test-model",
             },
             model_id,
-          ).to_json(),
+          ),
         ],
       });
       const pending = Promise.allSettled([
@@ -1111,21 +1161,17 @@ function project_api(base_url: string) {
 function create_options(app_root: string) {
   const builtin_root = path.join(app_root, "builtin");
   const paths = new AppPathService({ appRoot: app_root, builtinRoot: builtin_root });
-  fs.mkdirSync(builtin_root, { recursive: true });
+  fs.mkdirSync(paths.get_builtin_path("providers"), { recursive: true });
+  fs.copyFileSync(
+    "builtin/providers/custom.json",
+    paths.get_builtin_path("providers", "custom.json"),
+  );
   fs.writeFileSync(path.join(app_root, "version.txt"), "1.2.3");
   fs.writeFileSync(
     paths.get_agent_system_prompt_path(),
     "Test system prompt.\n{{agent_personality}}",
   );
   fs.writeFileSync(paths.get_agent_chat_seed_path(), "[]");
-  fs.mkdirSync(paths.get_model_preset_dir(), { recursive: true });
-  fs.writeFileSync(path.join(paths.get_model_preset_dir(), "preset_model_builtin.json"), "[]");
-  for (const type of Model.custom_types()) {
-    fs.writeFileSync(
-      path.join(paths.get_model_preset_dir(), Model.resolve_template_filename(type)),
-      "{}",
-    );
-  }
   fs.writeFileSync(path.join(builtin_root, "personality.md"), "Test personality.");
   return {
     appRoot: app_root,
@@ -1152,12 +1198,16 @@ function create_options(app_root: string) {
 }
 
 /** 真实清理完成后注入故障，避免故障测试本身遗留监听器、线程或网络入口。 */
-function fail_after_dispose(prototype: { dispose(): Promise<void> }, failure: Error): void {
+function fail_after_dispose(
+  prototype: { dispose(drained?: Promise<void>): Promise<void> },
+  failure: Error,
+): void {
   const dispose = prototype.dispose;
-  vi.spyOn(prototype, "dispose").mockImplementationOnce(async function (this: {
-    dispose(): Promise<void>;
-  }) {
-    await dispose.call(this);
+  vi.spyOn(prototype, "dispose").mockImplementationOnce(async function (
+    this: typeof prototype,
+    drained,
+  ) {
+    await dispose.call(this, drained);
     throw failure;
   });
 }

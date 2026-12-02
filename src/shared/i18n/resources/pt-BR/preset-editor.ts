@@ -23,6 +23,5 @@ export const pt_br_preset_editor = {
   },
   feedback: {
     exists: "O arquivo já existe",
-    name_required: "O nome da predefinição é obrigatório",
   },
 } satisfies LocaleMessageSchema<typeof zh_cn_preset_editor>;

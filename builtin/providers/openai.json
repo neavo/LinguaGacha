@@ -1,0 +1,25 @@
+{
+  "provider_id": "openai",
+  "provider_id_pi": "openai",
+  "name": "OpenAI",
+  "name_zh": "",
+  "order": 100,
+  "preset": false,
+  "add_on_init": true,
+  "protocol": "openai-responses",
+  "urls": {
+    "openai-responses": "https://api.openai.com/v1",
+    "openai-completions": "https://api.openai.com/v1"
+  },
+  "api_key": "no_key_required",
+  "model_id": "gpt-6-luna",
+  "thinking": {
+    "level": "HIGH"
+  },
+  "threshold": {
+    "input_token_limit": 768,
+    "output_token_limit": 0,
+    "concurrency_limit": 0,
+    "rpm_limit": 0
+  }
+}

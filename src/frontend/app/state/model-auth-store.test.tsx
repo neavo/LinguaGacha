@@ -1,7 +1,13 @@
 import { act, type JSX } from "react";
 import { createRoot } from "react-dom/client";
-import { expect, it } from "vitest";
-import { apply_model_auth_snapshot, useModelAuthSnapshot } from "./model-auth-store";
+import { afterEach, expect, it } from "vitest";
+import {
+  apply_model_auth_snapshot,
+  useModelAuthSnapshot,
+  reset_model_auth_for_tests,
+} from "./model-auth-store";
+
+afterEach(reset_model_auth_for_tests);
 
 it("账户快照拒绝迟到修订，支持补读和新后端实例", async () => {
   const container = document.createElement("div");
@@ -13,21 +19,30 @@ it("账户快照拒绝迟到修订，支持补读和新后端实例", async () =
   }
   try {
     await act(async () => root.render(<Probe />));
-    const snapshot = { instance_id: "current", revision: 2, login: null, connected: true };
+    const snapshot = {
+      instance_id: "current",
+      revision: 2,
+      login: { id: "login", status: "succeeded" as const },
+      email: "account@example.test",
+      connected: true,
+    };
     await act(async () => {
-      apply_model_auth_snapshot(snapshot);
+      expect(apply_model_auth_snapshot(snapshot)).toBe(true);
+      expect(apply_model_auth_snapshot(structuredClone(snapshot))).toBe(false);
     });
     await act(async () => {
-      expect(apply_model_auth_snapshot({ ...snapshot, revision: 1, connected: false })).toBe(false);
+      expect(
+        apply_model_auth_snapshot({ ...snapshot, revision: 1, email: null, connected: false }),
+      ).toBe(false);
     });
     expect(container.textContent).toBe("connected");
     // CLI 可以更新文件，同一后端补读时 revision 相同也应接收最新连接事实。
     await act(async () => {
-      apply_model_auth_snapshot({ ...snapshot, connected: false });
+      apply_model_auth_snapshot({ ...snapshot, email: null, connected: false });
     });
     expect(container.textContent).toBe("disconnected");
     await act(async () => {
-      apply_model_auth_snapshot({ instance_id: "next", revision: 0, login: null, connected: true });
+      apply_model_auth_snapshot({ ...snapshot, instance_id: "next", revision: 0 });
     });
     expect(container.textContent).toBe("connected");
   } finally {

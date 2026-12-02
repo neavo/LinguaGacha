@@ -1,12 +1,14 @@
+import { reset_model_auth_for_tests } from "@frontend/app/state/model-auth-store";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { useModelPageState } from "./use-model-page-state";
+import { reset_model_providers_cache_for_tests, useModelPageState } from "./use-model-page-state";
 import { create_model_snapshot } from "./model-test-fixture";
 import type { ModelPageSnapshotResponse } from "@shared/model-page";
 
-const { api_fetch_mock, push_toast, translate, runtime } = vi.hoisted(() => ({
+const { api_get_mock, api_fetch_mock, push_toast, translate, runtime } = vi.hoisted(() => ({
+  api_get_mock: vi.fn().mockResolvedValue({ providers: [] }),
   api_fetch_mock: vi.fn(),
   push_toast: vi.fn(),
   translate: vi.fn<(key: string, params?: Record<string, string>) => string>((key) => key),
@@ -15,6 +17,7 @@ const { api_fetch_mock, push_toast, translate, runtime } = vi.hoisted(() => ({
 
 vi.mock("@frontend/app/desktop/desktop-api", () => ({
   api_fetch: api_fetch_mock,
+  api_get: api_get_mock,
 }));
 
 vi.mock("@frontend/app/state/use-desktop-state", () => ({
@@ -34,28 +37,29 @@ vi.mock("@frontend/app/locale/locale-context", () => ({
 function create_snapshot(name = "自定义模型"): ModelPageSnapshotResponse {
   return {
     snapshot: {
+      model_selection: {
+        agent: "preset",
+        agent_batch_translation: null,
+        agent_media: null,
+      },
       models: [
-        create_model_snapshot({ id: "preset", name: "内置模型" }),
-        create_model_snapshot({ id: "custom", type: "CUSTOM_OPENAI", name, can_reset: false }),
+        create_model_snapshot({
+          id: "preset",
+          group: "preset",
+          provider: "chatgpt",
+          protocol: "siwc",
+          name: "内置模型",
+        }),
+        create_model_snapshot({ id: "custom", provider: "custom", name }),
         create_model_snapshot({
           id: "responses",
-          type: "CUSTOM_OPENAI_RESPONSES",
-          api_format: "OpenAIResponses",
+          provider: "custom",
+          protocol: "openai-responses",
           name: "Responses 模型",
-          can_reset: false,
         }),
       ],
     },
   };
-}
-
-/** 手动控制请求完成顺序，验证刷新和保存之间的竞争。 */
-function create_deferred<Value>() {
-  let resolve!: (value: Value) => void;
-  const promise = new Promise<Value>((promise_resolve) => {
-    resolve = promise_resolve;
-  });
-  return { promise, resolve };
 }
 
 describe("useModelPageState", () => {
@@ -74,11 +78,7 @@ describe("useModelPageState", () => {
     container = document.createElement("div");
     document.body.append(container);
     root = createRoot(container);
-    await act(async () => {
-      root?.render(<Probe />);
-      await Promise.resolve();
-      await Promise.resolve();
-    });
+    await act(async () => root?.render(<Probe />));
   }
 
   afterEach(async () => {
@@ -88,7 +88,10 @@ describe("useModelPageState", () => {
     container?.remove();
     container = null;
     root = null;
+    reset_model_auth_for_tests();
+    reset_model_providers_cache_for_tests();
     latest_state = null;
+    api_get_mock.mockClear();
     api_fetch_mock.mockReset();
     push_toast.mockReset();
     translate.mockClear();
@@ -100,23 +103,28 @@ describe("useModelPageState", () => {
     await render_hook();
     api_fetch_mock.mockClear();
     await act(async () => latest_state!.request_logout());
-    expect(latest_state!.confirm_state).toEqual({ kind: "logout", model_id: null });
+    expect(latest_state!.confirm_state).toEqual({ kind: "logout" });
     expect(api_fetch_mock).not.toHaveBeenCalled();
     await act(async () => latest_state!.close_confirm());
-    expect(latest_state!.confirm_state.kind).toBeNull();
+    expect(latest_state!.confirm_state).toBeNull();
     expect(api_fetch_mock).not.toHaveBeenCalled();
     await act(async () => latest_state!.request_logout());
+    const reset_models = create_snapshot("退出后的快照").snapshot;
     api_fetch_mock.mockResolvedValueOnce({
       snapshot: {
         instance_id: "logout",
+        email: null,
+        login: null,
         revision: 1,
         connected: false,
       },
+      models: reset_models,
     });
     await act(async () => latest_state!.confirm_dialog());
     expect(api_fetch_mock).toHaveBeenCalledExactlyOnceWith("/api/models/auth/logout", {});
+    expect(latest_state!.snapshot).toEqual(reset_models);
     expect(push_toast).not.toHaveBeenCalled();
-    expect(latest_state!.confirm_state.kind).toBeNull();
+    expect(latest_state!.confirm_state).toBeNull();
     expect(latest_state!.readonly).toBe(false);
   });
 
@@ -136,35 +144,8 @@ describe("useModelPageState", () => {
     expect(api_fetch_mock).not.toHaveBeenCalled();
   });
 
-  /** 同组模型隔着另一分组，验证重排不会移动其它分组的位置。 */
-  function create_reorder_snapshot() {
-    const payload = create_snapshot();
-    payload.snapshot.models.push(
-      create_model_snapshot({
-        id: "second",
-        type: "CUSTOM_OPENAI",
-        name: "第二模型",
-        can_reset: false,
-      }),
-    );
-    return payload;
-  }
-
-  it.each([["custom"], ["custom", "custom"], ["custom", "preset"]])(
-    "拒绝成员不完整、重复或跨分组的重排：%j",
-    async (...ids) => {
-      api_fetch_mock.mockResolvedValue(create_reorder_snapshot());
-      await render_hook();
-      const before = latest_state!.snapshot;
-      api_fetch_mock.mockClear();
-      await act(async () => latest_state!.request_reorder_models("CUSTOM_OPENAI", ids));
-      expect(latest_state!.snapshot).toBe(before);
-      expect(api_fetch_mock).not.toHaveBeenCalled();
-    },
-  );
-
-  it("重排只移动当前分组，提交失败后恢复原顺序并解除忙碌状态", async () => {
-    api_fetch_mock.mockResolvedValue(create_reorder_snapshot());
+  it("保存重排失败时保留当前快照并解除忙碌状态", async () => {
+    api_fetch_mock.mockResolvedValue(create_snapshot());
     await render_hook();
     const before = latest_state!.snapshot;
     let reject!: (error: Error) => void;
@@ -175,17 +156,11 @@ describe("useModelPageState", () => {
     );
     let pending!: Promise<void>;
     await act(async () => {
-      pending = latest_state!.request_reorder_models("CUSTOM_OPENAI", ["second", "custom"]);
+      pending = latest_state!.request_reorder_models(["responses", "custom"]);
     });
-    expect(latest_state!.snapshot.models.map((model) => model.id)).toEqual([
-      "preset",
-      "second",
-      "responses",
-      "custom",
-    ]);
     expect(latest_state!.readonly).toBe(true);
     expect(api_fetch_mock).toHaveBeenLastCalledWith("/api/models/reorder", {
-      ordered_model_ids: ["second", "custom"],
+      ordered_model_ids: ["responses", "custom"],
     });
     await act(async () => {
       reject(new Error("save failed"));
@@ -196,46 +171,35 @@ describe("useModelPageState", () => {
     expect(push_toast).toHaveBeenCalledOnce();
   });
 
-  it("复制期间锁定操作，成功提示目标分类和服务端避重后的副本名称", async () => {
+  it("同帧重复复制只发一次请求，复制期间锁定操作并采用服务端快照", async () => {
     api_fetch_mock.mockResolvedValue(create_snapshot());
     await render_hook();
     const before = latest_state!.snapshot;
-    const copy = create_deferred<
-      ReturnType<typeof create_snapshot> & { copied_model_id: string }
-    >();
+    const copy = Promise.withResolvers<ReturnType<typeof create_snapshot>>();
     api_fetch_mock.mockReturnValue(copy.promise);
+    const request_copy_model = latest_state!.request_copy_model;
     let request!: Promise<void>;
     await act(async () => {
-      request = latest_state!.request_copy_model("preset");
+      request = request_copy_model("preset");
+      void request_copy_model("preset");
     });
+    expect(api_fetch_mock.mock.calls.filter(([path]) => path === "/api/models/copy")).toHaveLength(
+      1,
+    );
     expect(api_fetch_mock).toHaveBeenLastCalledWith("/api/models/copy", { model_id: "preset" });
     expect(latest_state!.readonly).toBe(true);
     expect(latest_state!.snapshot).toBe(before);
     const call_count = api_fetch_mock.mock.calls.length;
     await act(async () => latest_state!.request_copy_model("preset"));
     expect(api_fetch_mock).toHaveBeenCalledTimes(call_count);
-    const response = { ...create_snapshot(), copied_model_id: "copy" };
-    response.snapshot.models.splice(
-      2,
-      0,
-      create_model_snapshot({
-        id: "copy",
-        type: "CUSTOM_OPENAI",
-        name: "内置模型_副本_2",
-        can_reset: false,
-      }),
-    );
+    const response = create_snapshot();
+    response.snapshot.models.splice(2, 0, create_model_snapshot({ id: "copy" }));
     copy.resolve(response);
     await act(async () => request);
-    expect(latest_state!.snapshot).toMatchObject(response.snapshot);
+    expect(api_fetch_mock).toHaveBeenCalledTimes(call_count);
+    expect(latest_state!.snapshot.models[2]?.id).toBe("copy");
     expect(latest_state!.readonly).toBe(false);
-    expect(push_toast).toHaveBeenCalledWith("success", "model_page.feedback.copy_success");
-    expect(
-      translate.mock.calls.find(([key]) => key === "model_page.feedback.copy_success")?.[1],
-    ).toEqual({
-      CATEGORY: "app.model.type.openai",
-      NAME: "内置模型_副本_2",
-    });
+    expect(push_toast).not.toHaveBeenCalled();
   });
 
   it("复制失败保留当前列表并释放操作状态", async () => {
@@ -283,90 +247,92 @@ describe("useModelPageState", () => {
     const snapshot = latest_state?.snapshot;
     api_fetch_mock.mockRejectedValueOnce(new Error("offline"));
     await act(async () => latest_state?.refresh_snapshot());
+    expect(api_get_mock).toHaveBeenCalledTimes(1);
     expect(latest_state?.snapshot).toBe(snapshot);
     expect(latest_state?.load_status).toBe("ready");
     expect(push_toast).toHaveBeenCalledWith("app.feedback.refresh_failed", expect.any(Error));
   });
 
-  it("加载并分组模型，自定义分组内唯一模型不能删除", async () => {
-    api_fetch_mock.mockResolvedValue(create_snapshot());
+  it("最后一个自定义模型不能删除", async () => {
+    const only = create_snapshot();
+    only.snapshot.models.pop();
+    api_fetch_mock.mockResolvedValueOnce(only);
     await render_hook();
-
-    expect(
-      latest_state?.grouped_categories.find(
-        (category) => category.type === "CUSTOM_OPENAI_RESPONSES",
-      ),
-    ).toMatchObject({
-      models: [{ id: "responses", api_format: "OpenAIResponses" }],
-    });
     await act(async () => latest_state?.request_delete_model("custom"));
 
-    expect(latest_state?.confirm_state).toEqual({ kind: null, model_id: null });
+    expect(latest_state?.confirm_state).toBeNull();
     expect(push_toast).toHaveBeenCalledWith("warning", "model_page.feedback.delete_last_one");
   });
 
-  it("刷新下架预设的操作能力，允许删除预设分组最后一项", async () => {
-    const response = create_snapshot();
-    api_fetch_mock.mockResolvedValue(response);
-    await render_hook();
-    expect(latest_state?.snapshot.models[0]).toMatchObject({ can_reset: true });
-    response.snapshot.models[0]!.can_reset = false;
-    await act(async () => latest_state?.refresh_snapshot());
-    expect(latest_state?.snapshot.models[0]).toMatchObject({ type: "PRESET", can_reset: false });
-    await act(async () => latest_state?.request_delete_model("preset"));
-    expect(latest_state?.confirm_state).toEqual({ kind: "delete", model_id: "preset" });
-    expect(push_toast).not.toHaveBeenCalled();
-  });
-
-  it("乐观更新合并 Agent 容量并保留同组字段", async () => {
+  it("跨模型编辑按序保存，页面只显示后端完整快照", async () => {
     api_fetch_mock.mockResolvedValue(create_snapshot());
     await render_hook();
-    const update = create_deferred<ReturnType<typeof create_snapshot>>();
-    api_fetch_mock.mockReturnValue(update.promise);
-
-    let request!: Promise<boolean>;
+    const initial = latest_state!.snapshot;
+    const first = Promise.withResolvers<ReturnType<typeof create_snapshot>>();
+    const second = Promise.withResolvers<ReturnType<typeof create_snapshot>>();
+    api_fetch_mock
+      .mockClear()
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise);
+    let pending!: Promise<boolean>[];
     await act(async () => {
-      request = latest_state!.update_model_patch("custom", {
-        agent: { context_window: 300_000 },
-      });
-      await Promise.resolve();
+      pending = [
+        latest_state!.update_model_patch("custom", { name: "first" }),
+        latest_state!.update_model_patch("responses", { name: "second" }),
+      ];
     });
-    expect(latest_state?.snapshot.models[1]?.agent).toEqual({
-      context_window: 300_000,
-      max_output_tokens: 0,
-    });
-
-    update.resolve(create_snapshot());
-    await act(async () => request);
+    expect(api_fetch_mock).toHaveBeenCalledTimes(1);
+    expect(latest_state!.snapshot).toBe(initial);
+    first.resolve(create_snapshot("first"));
+    await act(async () => pending[0]);
+    expect(api_fetch_mock).toHaveBeenCalledTimes(2);
+    const final = create_snapshot("first");
+    final.snapshot.models[2]!.name = "second";
+    second.resolve(final);
+    await act(async () => pending[1]);
+    expect(latest_state!.snapshot).toBe(final.snapshot);
   });
 
-  it("并发更新只接受同一模型最后一次请求的回包", async () => {
-    api_fetch_mock.mockResolvedValue(create_snapshot());
+  it.each([
+    ["https://proxy.example", 1],
+    ["https://api.example.test/chat/completions/", 0],
+  ] as const)("先保存地址 %s，再切协议时按已保存的地址提醒 %i 次", async (api_url, count) => {
+    api_get_mock.mockResolvedValueOnce({
+      providers: [
+        {
+          provider_id: "custom",
+          urls: {
+            "openai-completions": "https://api.example.test",
+            "anthropic-messages": "https://proxy.example",
+          },
+        },
+      ],
+    });
+    api_fetch_mock.mockResolvedValueOnce(create_snapshot());
     await render_hook();
-    const first = create_deferred<ReturnType<typeof create_snapshot>>();
-    const second = create_deferred<ReturnType<typeof create_snapshot>>();
-    api_fetch_mock.mockImplementation(async (_path: string, body: { patch?: { name?: string } }) =>
-      body.patch?.name === "第一次" ? first.promise : second.promise,
-    );
-
-    let first_update!: Promise<boolean>;
-    let second_update!: Promise<boolean>;
-    await act(async () => {
-      first_update = latest_state!.update_model_patch("custom", { name: "第一次" });
-      second_update = latest_state!.update_model_patch("custom", { name: "第二次" });
-      await Promise.resolve();
+    const edited = create_snapshot();
+    edited.snapshot.models[1]!.api_url = api_url;
+    const switched = create_snapshot(); // 两例最终地址相同，提醒取决于切换前保存的地址。
+    Object.assign(switched.snapshot.models[1]!, {
+      protocol: "anthropic-messages",
+      api_url: "https://proxy.example",
     });
-    expect(latest_state?.snapshot.models[1]?.name).toBe("第二次");
-
-    second.resolve(create_snapshot("服务端第二次"));
-    await act(async () => expect(second_update).resolves.toBe(true));
-    first.resolve(create_snapshot("服务端第一次"));
-    await act(async () => expect(first_update).resolves.toBe(false));
-
-    expect(latest_state?.snapshot.models[1]?.name).toBe("服务端第二次");
+    api_fetch_mock.mockResolvedValueOnce(edited).mockResolvedValueOnce(switched);
+    await act(async () => {
+      await Promise.all([
+        latest_state!.update_model_patch("custom", { api_url }),
+        latest_state!.update_model_patch("custom", { protocol: "anthropic-messages" }),
+      ]);
+    });
+    expect(push_toast).toHaveBeenCalledTimes(count);
+    if (count)
+      expect(push_toast).toHaveBeenCalledWith(
+        "warning",
+        "model_page.feedback.protocol_changed_check_api_url",
+      );
   });
 
-  it("保存结果区分成功与失败，失败只通知一次并回读快照", async () => {
+  it("保存结果区分成功与失败，失败保留已保存快照并通知一次", async () => {
     api_fetch_mock.mockResolvedValue(create_snapshot());
     await render_hook();
     api_fetch_mock.mockResolvedValueOnce(create_snapshot("已保存"));
@@ -382,13 +348,52 @@ describe("useModelPageState", () => {
 
     api_fetch_mock.mockRejectedValueOnce(new Error("save failed"));
     await act(async () => {
-      result = await latest_state!.update_model_patch("custom", { model_id: "broken" });
+      result = await latest_state!.update_model_patch("custom", { protocol: "anthropic-messages" });
     });
     expect(result).toBe(false);
     expect(push_toast).toHaveBeenCalledExactlyOnceWith(
       "app.feedback.save_failed",
       expect.any(Error),
     );
-    expect(api_fetch_mock).toHaveBeenLastCalledWith("/api/models/snapshot", {});
+    expect(latest_state!.snapshot.models[1]?.name).toBe("已保存");
+  });
+
+  it("用途选择复用统一写队列提交并去重，失败保留当前用途快照", async () => {
+    api_fetch_mock.mockResolvedValue(create_snapshot());
+    await render_hook();
+    api_fetch_mock.mockClear();
+
+    await act(async () =>
+      latest_state!.request_select_model_usage({ target: "agent", model_id: "preset" }),
+    );
+    expect(api_fetch_mock).not.toHaveBeenCalled();
+
+    const target = "agent_batch_translation";
+    const follow = create_snapshot().snapshot.model_selection;
+    api_fetch_mock
+      .mockResolvedValueOnce({ model_selection: { ...follow, [target]: "custom" } })
+      .mockResolvedValueOnce({ model_selection: follow });
+    // 用户可在第一次保存返回前恢复跟随，第二次去重必须读取队列中的最新快照。
+    await act(async () => {
+      await Promise.all([
+        latest_state!.request_select_model_usage({ target, model_id: "custom" }),
+        latest_state!.request_select_model_usage({ target, model_id: null }),
+      ]);
+    });
+    expect(api_fetch_mock.mock.calls).toEqual([
+      ["/api/models/select", { target, model_id: "custom" }],
+      ["/api/models/select", { target, model_id: null }],
+    ]);
+    expect(latest_state!.snapshot.model_selection[target]).toBeNull();
+
+    api_fetch_mock.mockRejectedValueOnce(new Error("select failed"));
+    await act(async () =>
+      latest_state!.request_select_model_usage({
+        target,
+        model_id: "custom",
+      }),
+    );
+    expect(latest_state!.snapshot.model_selection[target]).toBeNull();
+    expect(push_toast).toHaveBeenCalledWith("app.feedback.save_failed", expect.any(Error));
   });
 });

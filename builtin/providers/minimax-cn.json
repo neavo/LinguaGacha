@@ -1,0 +1,24 @@
+{
+  "provider_id": "minimax-cn",
+  "provider_id_pi": "minimax-cn",
+  "name": "MiniMax",
+  "name_zh": "",
+  "order": 800,
+  "preset": false,
+  "add_on_init": false,
+  "protocol": "anthropic-messages",
+  "urls": {
+    "anthropic-messages": "https://api.minimaxi.com/anthropic"
+  },
+  "api_key": "no_key_required",
+  "model_id": "MiniMax-M3",
+  "thinking": {
+    "level": "HIGH"
+  },
+  "threshold": {
+    "input_token_limit": 768,
+    "output_token_limit": 0,
+    "concurrency_limit": 0,
+    "rpm_limit": 0
+  }
+}

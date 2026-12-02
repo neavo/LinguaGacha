@@ -18,12 +18,17 @@ export const pt_br_app = {
   },
   model: {
     catalog_updated: "Banco de dados de modelos atualizado",
-    type: {
-      preset: "Modelos predefinidos",
-      google: "Modelos Google personalizados",
-      openai: "Modelos OpenAI personalizados",
-      openai_responses: "Modelos OpenAI Responses personalizados",
-      anthropic: "Modelos Anthropic personalizados",
+    group: { preset: "Modelos predefinidos", custom: "Meus modelos" },
+    usage: {
+      agent: "Modelo principal",
+      agent_batch_translation: "Modelo de tradução",
+      agent_media: "Modelo de mídia",
+      agent_description: "Modelo principal do fluxo de tarefas",
+      agent_batch_translation_description:
+        "Modelo usado para tradução em lote. O modelo principal decide quando usá-lo.",
+      agent_media_description:
+        "Modelo usado para reconhecimento de áudio e vídeo. O modelo principal decide quando usá-lo.\n<emphasis>Poucos modelos aceitam entradas de áudio e vídeo, por isso recomendamos gemini ou doubao-seed-lite.</emphasis>",
+      follow: "Seguir modelo principal",
     },
     selection: {
       label: "Selecionar modelo",
@@ -70,6 +75,7 @@ export const pt_br_app = {
     select_folder: "Selecionar pasta",
   },
   feedback: {
+    name_required: "Insira um nome.",
     invalid_file_name: "O nome do arquivo contém caracteres inválidos …",
     activate_link: "Falha ao processar o link …",
     load_failed: "Falha ao carregar …",
@@ -298,25 +304,25 @@ export const pt_br_app = {
     api_url: "URL da API",
     model_name: "Nome do modelo",
     model_id: "ID do modelo",
+    test_instruction: "Instruções do teste:",
     request_messages: "Instruções da tarefa:",
     thinking_process: "Processo de raciocínio:",
     rule_analysis: "Análise de regras:",
     model_response: "Resposta do modelo:",
+    model_test_succeeded: "Teste concluído com sucesso",
+    model_test_result:
+      "Tempo da tarefa {TIME} segundos\nEntrada {PT} Tokens, raciocínio {RT} Tokens, saída {CT} Tokens",
     task_result:
       "Tempo da tarefa {TIME} segundos, {STATUS}\nEntrada {PT} Tokens, raciocínio {RT} Tokens, saída {CT} Tokens",
     all_succeeded: "Tudo concluído com sucesso",
     translation_response_partially_invalid: "Algumas traduções falharam na validação …",
     model_response_invalid: "O modelo retornou dados inválidos …",
     request_failed: "Falha na requisição: {ERROR} …",
-    request_key_failed: "Falha na requisição - Key {KEY}: {ERROR}",
     request_timeout: "Tempo limite da requisição de rede esgotado",
     batch_translation_ended: "Tarefa de tradução em lote encerrada …",
     batch_request_ended: "Tarefa de requisições em lote encerrada …",
-    api_test_key: "Chave em teste:",
     api_test_timeout: "Tempo limite da requisição esgotado ({SECONDS}s)",
     api_test_fail: "Falha no teste de API …",
-    api_test_result: "Testadas {COUNT} APIs no total: {SUCCESS} com sucesso, {FAILURE} com falha …",
-    api_test_result_failure: "Chaves que falharam:",
   },
   sort: { ascending: "Crescente", descending: "Decrescente", clear: "Limpar ordenação" },
   language_role: { source: "Idioma de origem", target: "Idioma de destino" },

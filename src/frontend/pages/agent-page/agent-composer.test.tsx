@@ -205,7 +205,6 @@ describe("AgentComposer", () => {
               snapshot: {
                 models: [],
                 model_selection: {
-                  translation: "",
                   agent: "",
                   agent_batch_translation: null,
                   agent_media: null,

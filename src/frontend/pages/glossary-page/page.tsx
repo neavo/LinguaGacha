@@ -141,6 +141,7 @@ export function GlossaryPage(): JSX.Element {
         on_preset_menu_open_change={glossary_page_state.presets.set_preset_menu_open}
       />
       <GlossaryEditDialog
+        error_message={glossary_page_state.editing.dialog_state.error_message}
         open={glossary_page_state.editing.dialog_state.open}
         entry={glossary_page_state.editing.dialog_state.draft_entry}
         saving={glossary_page_state.editing.dialog_state.saving}

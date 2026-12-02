@@ -12,6 +12,7 @@ export const pt_br_quality_rule_editor = {
   },
   feedback: {
     regex_invalid: "Expressão regular inválida",
+    rule_required: "Insira uma regra.",
     source_required: "O texto original é obrigatório",
   },
   fields: {

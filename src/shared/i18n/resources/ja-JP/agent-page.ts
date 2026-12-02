@@ -14,15 +14,6 @@ export const ja_jp_agent_page = {
   },
   function_models: {
     title: "サブモデル",
-    agent: "メインモデル",
-    translation: "翻訳モデル",
-    media: "音声・動画モデル",
-    agent_description: "タスクの流れを制御するメインモデル",
-    translation_description:
-      "一括翻訳に使用するモデル。使用するタイミングはメインモデルが判断します。",
-    media_description:
-      "音声・動画認識に使用するモデル。使用するタイミングはメインモデルが判断します。\n<emphasis>多くのモデルは音声・動画入力に対応していないため、gemini と doubao-seed-lite を推奨します。</emphasis>",
-    follow: "メインモデルに従う",
   },
   title: "AGENT",
   thinking: "思考過程",

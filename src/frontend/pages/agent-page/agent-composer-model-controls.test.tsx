@@ -26,7 +26,6 @@ describe("AgentComposerModelControls", () => {
       snapshot: {
         model_selection: {
           agent: "a",
-          translation: "a",
           agent_batch_translation: null,
           agent_media: null,
         },
@@ -34,7 +33,7 @@ describe("AgentComposerModelControls", () => {
           {
             id: "a",
             name: "模型 A",
-            type: "PRESET",
+            group: "preset",
             agent_limits: { context_window: 128_000, max_output_tokens: 32_000 },
             thinking_level: "OFF",
             available_thinking_levels: ["OFF", "HIGH"],
@@ -59,12 +58,12 @@ describe("AgentComposerModelControls", () => {
     const trigger = functions_trigger();
     await act(async () => trigger.dispatchEvent(new FocusEvent("focusin", { bubbles: true })));
     const tooltip = document.querySelector(".agent-function-models__tooltip")!;
-    expect(tooltip.children[3]!.textContent).toBe("agent_page.function_models.follow");
+    expect(tooltip.children[3]!.textContent).toBe("app.model.usage.follow");
     expect(tooltip.children[1]!.textContent).toBe("模型 A");
     expect(tooltip.textContent).toContain("媒体 C");
     controller.snapshot.models[0]!.name = "主控新名称";
     await render();
-    expect(tooltip.children[3]!.textContent).toBe("agent_page.function_models.follow");
+    expect(tooltip.children[3]!.textContent).toBe("app.model.usage.follow");
     expect(tooltip.children[1]!.textContent).toBe("主控新名称");
     expect(tooltip.textContent).toContain("媒体 C");
     await act(async () => trigger.click());

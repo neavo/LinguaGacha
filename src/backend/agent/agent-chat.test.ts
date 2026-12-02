@@ -432,7 +432,9 @@ it("供应商身份在修订后改变，同一分支的生成和压缩共用身�
   const execution = await talk(chat, history);
   onModelEvent.mockClear();
   append.mockClear();
+  const before_compaction = chat.read_history_boundary();
   expect(await chat.compact("manual", execution)).toEqual({ status: "success" });
+  expect(chat.read_history_boundary()).not.toBe(before_compaction);
   expect(onModelEvent).not.toHaveBeenCalled();
   expect(
     append.mock.calls.map(([payload]) => (payload.content as AgentLogContent).event),
@@ -457,9 +459,13 @@ it("同一轮次取得工具进展后可以再次截断恢复", async () => {
   provider.setResponses([fauxAssistantMessage("历史一"), fauxAssistantMessage("历史二")]);
   await talk(chat, history);
   await talk(chat, history);
+  const before_omit = chat.read_history_boundary();
   provider.setResponses([
     fauxAssistantMessage("截断一", { stopReason: "length" }),
-    fauxAssistantMessage("摘要一"),
+    () => {
+      expect(chat.read_history_boundary()).not.toBe(before_omit); // 摘要尚未提交，截断条目的 omit 已生效。
+      return fauxAssistantMessage("摘要一");
+    },
     fauxAssistantMessage([fauxToolCall(tool.name, {})], { stopReason: "toolUse" }),
     fauxAssistantMessage("截断二", { stopReason: "length" }),
     fauxAssistantMessage("摘要二"),
@@ -627,6 +633,7 @@ it("供应商身份随 SQLite 重开和模型重新配置保留", async () => {
     const after = vi.fn<FauxResponseFactory>(() => fauxAssistantMessage("继续"));
     restored.provider.setResponses([after]);
     await talk(restored.chat, "重开后继续");
+    expect(restored.chat.read_history_boundary()).not.toBe(first.chat.read_history_boundary());
     expect(after.mock.calls[0]![1]?.sessionId).toBe(before.mock.calls[0]![1]?.sessionId);
     expect(after.mock.calls[0]![1]?.sessionId).toEqual(expect.any(String));
   } finally {

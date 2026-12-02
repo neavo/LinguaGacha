@@ -1,3 +1,5 @@
+import type { AcpCapabilityReader } from "../acp/acp-client";
+import type { AcpService } from "../acp/acp-service";
 import type {
   ProviderStreams,
   Model as PiModel,
@@ -7,15 +9,22 @@ import { createProvider, type MutableModels } from "@earendil-works/pi-ai/models
 import { lazyStream } from "@earendil-works/pi-ai/api/lazy";
 
 import type { JsonRecord } from "../../domain/json";
-import { Model, normalize_model_selection, type AgentModelUsage } from "../../domain/model";
-import * as AppErrors from "../../shared/error";
 import {
-  build_request_headers,
-  read_model_request_snapshot,
-  type ModelRequestIdentity,
-} from "../llm/llm-request";
+  get_model_access,
+  type ModelConfig,
+  normalize_model_config,
+  NO_KEY_REQUIRED,
+  normalize_model_selection,
+  type AgentModelUsage,
+} from "../../domain/model";
+import * as AppErrors from "../../shared/error";
+import { read_model_request_snapshot, type ModelRequestIdentity } from "../llm/llm-request";
 import { apply_request_overrides } from "../llm/llm-payload";
-import { resolve_model_capability } from "../llm/model-capability";
+import {
+  resolve_model_capability,
+  resolve_pi_thinking_level,
+  type ModelProviderCatalogReader,
+} from "../llm/model-capability";
 import type { PiModelIndex } from "../llm/pi-model-index";
 import type { PiModelCatalogReader } from "../llm/pi-model-catalog";
 import { resolve_pi_model, type PiApi } from "../llm/llm-pi";
@@ -29,39 +38,45 @@ const AGENT_MODEL_SELECTION_KEYS = {
   media: "agent_media",
 } as const;
 
-/** 主控使用生效配置。固定用途读取保存配置。副本隔离嵌套请求参数。 */
+/** 主控使用生效配置。固定用途读取保存配置。调用方将本轮快照作为只读配置。 */
 export function resolve_agent_model(
   config: JsonRecord,
-  agent_model: Model,
+  agent_model: ModelConfig,
   usage: AgentModelUsage,
-): Model | null {
-  if (usage === "agent") return Model.from_json(agent_model.to_json(), agent_model.id);
+  providers: ModelProviderCatalogReader,
+): ModelConfig | null {
+  if (usage === "agent") return agent_model;
   const model_id = normalize_model_selection(config["model_selection"])[
     AGENT_MODEL_SELECTION_KEYS[usage]
   ];
-  if (model_id === null) return Model.from_json(agent_model.to_json(), agent_model.id);
+  if (model_id === null) return agent_model;
   const raw = read_config_model_records(config).find((item) => item["id"] === model_id);
   if (raw === undefined) return null;
-  return Model.from_json(structuredClone(raw), model_id);
+  return normalize_model_config(raw, model_id, providers.resolve(raw["provider"]));
 }
 
 /** 批量工具降级只调整本次副本，不影响其它功能用途。 */
 export function resolve_agent_batch_model(
   config: JsonRecord,
-  agent_model: Model,
+  agent_model: ModelConfig,
   usage: AgentModelUsage,
   catalog: PiModelIndex,
   thinking_downgrade: boolean,
-): Model {
-  const model = resolve_agent_model(config, agent_model, usage);
+  providers: ModelProviderCatalogReader,
+  acp?: AcpCapabilityReader,
+): ModelConfig {
+  const model = resolve_agent_model(config, agent_model, usage, providers);
   if (model === null) throw new AppErrors.AppError("model.not_found");
   if (!thinking_downgrade) return model;
   // 按升序查找第一个显式等级，跳过表示平台默认策略的 `DEFAULT`。
-  const level = resolve_model_capability(model, catalog).available_thinking_levels.find(
-    (candidate) => candidate !== "DEFAULT",
-  );
+  const level = resolve_model_capability(
+    model,
+    catalog,
+    providers,
+    acp,
+  ).available_thinking_levels.find((candidate) => candidate !== "DEFAULT");
   if (level === undefined) return model;
-  return Model.from_json({ ...model.to_json(), thinking: { level } }, model.id);
+  return { ...model, thinking: { level } };
 }
 
 /** 把当前统一请求快照注册到 Pi 模型集合。 */
@@ -70,20 +85,74 @@ export function register_agent_model(
   config: JsonRecord,
   identity: Pick<ModelRequestIdentity, "user_agent">,
   catalog: PiModelCatalogReader,
+  providers: ModelProviderCatalogReader,
   auth?: Pick<ChatGPTAuthService, "bind" | "resolve">,
+  acp?: { service: AcpService; chat_id: string; read_history_boundary: () => symbol },
 ): {
   model: PiModel<PiApi>;
   thinkingLevel: PiModelThinkingLevel;
-  model_config: Model;
+  model_config: ModelConfig;
 } {
-  const configured_model = resolve_model_for_usage(config, "agent");
+  const configured_model = resolve_model_for_usage(config, "agent", providers);
   if (configured_model === null) throw new AppErrors.AppError("model.not_found");
-  const capability = resolve_model_capability(configured_model, catalog.read());
-  const snapshot = read_model_request_snapshot(configured_model.to_json(), {
-    user_agent: identity.user_agent,
-  });
-  const api_key = snapshot.api_keys[0] ?? "no_key_required";
+  const snapshot = read_model_request_snapshot(
+    configured_model,
+    {
+      user_agent: identity.user_agent,
+    },
+    providers.resolve(configured_model.provider),
+  );
+  const capability = resolve_model_capability(
+    configured_model,
+    catalog.read(),
+    providers,
+    acp?.service,
+  );
+  const api_key = snapshot.api_key || NO_KEY_REQUIRED;
   const configured_name = configured_model.name.trim();
+  if (snapshot.protocol === "antigravity-acp") {
+    if (!acp) throw new AppErrors.AppError("runtime.internal_invariant");
+    const model: PiModel<"antigravity-acp"> = {
+      id: snapshot.model_id,
+      name: configured_name || snapshot.model_id,
+      provider: "antigravity-acp",
+      api: "antigravity-acp",
+      baseUrl: "",
+      reasoning: capability.reasoning,
+      input: ["text", "image"],
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+      contextWindow: capability.agent_limits.context_window,
+      maxTokens: capability.agent_limits.max_output_tokens,
+    };
+    const stream = acp.service.streams.stream(
+      snapshot.thinking_level,
+      acp.chat_id,
+      acp.read_history_boundary,
+    );
+    models.setProvider(
+      createProvider({
+        id: model.provider,
+        name: "Antigravity",
+        baseUrl: "",
+        models: [model],
+        api: { stream, streamSimple: stream },
+        auth: {
+          apiKey: {
+            name: "Antigravity CLI",
+            resolve: async () => ({ auth: { apiKey: "local" }, source: "Antigravity CLI" }),
+          },
+        },
+      }),
+    );
+    return {
+      model,
+      thinkingLevel: resolve_pi_thinking_level(
+        snapshot.thinking_level,
+        capability.available_thinking_levels,
+      ),
+      model_config: configured_model,
+    };
+  }
   const pi = resolve_pi_model(snapshot, capability, {
     name: configured_name || snapshot.model_id,
     contextWindow: capability.agent_limits.context_window,
@@ -92,25 +161,20 @@ export function register_agent_model(
   });
   const provider_name = `LinguaGacha ${pi.model.provider}`;
   // 供应商身份随当前 SDK 分支取得，模型注册快照只提供固定请求头。
-  const request_headers = (sessionId: string | undefined) =>
-    build_request_headers(
-      snapshot.endpoint.base_url,
-      { user_agent: identity.user_agent, session_id: sessionId },
-      snapshot.headers,
-    );
   // 两种认证方式均在最终 onPayload 应用产品策略，再合并用户扩展。
+  const onPayload = (payload: unknown, model: PiModel<string>) =>
+    apply_request_overrides(snapshot, payload, {
+      compat: model.compat,
+      request: capability.request,
+    });
   const configured_stream: ProviderStreams["streamSimple"] = (active_model, context, options) =>
     pi.streamSimple(active_model, context, {
       ...options,
       apiKey: api_key,
-      headers: request_headers(options?.sessionId),
-      onPayload: (payload, active_model) =>
-        apply_request_overrides(snapshot, payload, {
-          compat: active_model.compat,
-          request: capability.request,
-        }),
+      headers: snapshot.headers,
+      onPayload,
     });
-  if (snapshot.auth_type === "oauth") {
+  if (get_model_access(snapshot) === "chatgpt") {
     if (auth === undefined) throw new AppErrors.AppError("model.auth_required");
     const session_id = auth.bind();
     const authenticated_stream =
@@ -137,12 +201,8 @@ export function register_agent_model(
             ...credential,
             ...observation.options,
             maxRetries: 0,
-            headers: request_headers(options?.sessionId),
-            onPayload: (payload, model) =>
-              apply_request_overrides(snapshot, payload, {
-                compat: model.compat,
-                request: capability.request,
-              }),
+            headers: snapshot.headers,
+            onPayload,
           });
           return (async function* () {
             for await (const event of source) {

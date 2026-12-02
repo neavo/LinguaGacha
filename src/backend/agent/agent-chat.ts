@@ -187,6 +187,8 @@ export class AgentChat {
   private harness!: Harness;
   private conversation!: Conversation; // 已受理的活动分支
   private compactionReason: "manual" | "length" = "manual"; // 产品主动压缩补充触发原因，SDK 自动压缩沿用原原因
+  private history_boundary = Symbol(); // 工程重开后重新建立本机供应商会话。
+  public readonly read_history_boundary = (): symbol => this.history_boundary;
   private contextRevision = 0; // 正文进度和队列变化不能使在途上下文查询失效
   private contextDirty = true; // 模型历史或配置变化使上下文查询失效
   private refreshWork: Promise<void> | null = null; // 合并提交后的刷新，命令回执等待同一次处理
@@ -1025,6 +1027,9 @@ export class AgentChat {
     }
     for (const change of publication.changes) {
       if (change.type === "entry") {
+        // 压缩或编辑会改写同一分支的既有前缀，普通追加保留增量位置。
+        if (change.value.head !== undefined || change.value.edits?.length)
+          this.history_boundary = Symbol();
         for (const message of change.value.model ?? []) {
           // 工具结果是日志终态的唯一入口，校验失败和取消也由 SDK 回执封口。
           if (message.role === "toolResult")

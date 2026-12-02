@@ -1,8 +1,9 @@
+import { providers } from "../../test/model-provider-fixture";
 import { BatchTaskRuntime } from "../batch-task/batch-task-runtime";
 import { BatchRequestPool } from "../batch-task/batch-request-pool";
 import { create_item } from "../../domain/item";
 import { ProjectDataReader } from "../project/project-data-reader";
-import { Model } from "../../domain/model";
+import { normalize_model_config } from "../../domain/model";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -35,12 +36,13 @@ function setup(project_path = PROJECT_PATH, log?: LogWriter) {
     runtime,
     {
       read_setting: () => ({
-        models: [{ id: "translation" }],
-        model_selection: { translation: "translation" },
+        models: [{ id: "main" }, { id: "translation" }],
+        model_selection: { agent: "main", agent_batch_translation: "translation" },
       }),
     },
     { readBlock: () => DEFAULT_PROJECT_SETTINGS },
     (log ?? new LogWriter(append)).scope({ project_path }),
+    providers,
   );
   return { service, runtime, gate, run, append, tasks };
 }
@@ -180,7 +182,7 @@ describe("批量翻译服务", () => {
     });
     const lease = gate.begin_runtime("agent");
     const completed = vi.fn();
-    const inherited = Model.from_json(
+    const inherited = normalize_model_config(
       { id: "agent", model_id: "agent-model", thinking: { level: "HIGH" } },
       "agent",
     );
@@ -243,7 +245,7 @@ describe("批量翻译服务", () => {
       service.run_under_agent(
         lease,
         new AbortController().signal,
-        Model.from_json({ id: "agent" }, "agent"),
+        normalize_model_config({ id: "agent" }, "agent"),
         request as unknown as import("../../domain/batch-translation").AgentBatchTranslationRequest,
         "agent-chat",
       ),
@@ -326,7 +328,7 @@ it.each([
     }),
   );
   const runner = new BatchTranslationRunner({
-    requestPool: new BatchRequestPool(),
+    requestPool: new BatchRequestPool(providers),
     builtinRoot: path.join(process.cwd(), "builtin"),
     taskStore: new BatchTranslationProjectStore(project_path, cache, writes),
     taskRuntime: runtime,
@@ -344,10 +346,11 @@ it.each([
     settings,
     cache.settings,
     new LogWriter(() => {}),
+    providers,
   );
   const lease = gate.begin_runtime("agent");
   const chat_id = "agent-chat";
-  const model = Model.from_json({ id: "fake", threshold: { concurrency_limit: 1 } }, "fake");
+  const model = normalize_model_config({ id: "fake", threshold: { concurrency_limit: 1 } }, "fake");
   try {
     await cache.refresh();
     const frames: import("../../domain/batch-task").BatchTaskSnapshot[] = [];
@@ -531,7 +534,7 @@ it("历史工程批量翻译保留旧分析物理数据、正式术语与资产�
     );
     expect(cache.prompts.readBlock()).not.toHaveProperty("analysis");
     const runner = new BatchTranslationRunner({
-      requestPool: new BatchRequestPool(),
+      requestPool: new BatchRequestPool(providers),
       llmClient: {
         request: async () => {
           throw new Error("Unexpected LLM request");
@@ -564,12 +567,13 @@ it("历史工程批量翻译保留旧分析物理数据、正式术语与资产�
       runtime,
       {
         read_setting: () => ({
-          model_selection: { translation: "fake" },
+          model_selection: { agent: "fake" },
           models: [{ id: "fake", threshold: { concurrency_limit: 1 } }],
         }),
       },
       cache.settings,
       new LogWriter(() => {}),
+      providers,
     );
     const handle = await service.start_current_project({
       operation: "translate",
