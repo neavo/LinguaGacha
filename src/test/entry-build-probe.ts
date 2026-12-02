@@ -1,5 +1,12 @@
 import { providers } from "./model-provider-fixture";
 import assert from "node:assert/strict";
+import { globSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { SourceTextModule } from "node:vm";
+import {
+  export_quality_rule_entries_to_files,
+  load_quality_rule_entries_from_file,
+} from "../backend/quality/quality-rule-file-io";
 import { normalize_model_config } from "../domain/model";
 import { read_model_request_snapshot } from "../backend/llm/llm-request";
 import { resolve_one_shot_pi_request } from "../backend/llm/llm-pi";
@@ -77,6 +84,16 @@ const responses: ResponseFixture[] = [
     ],
   },
 ];
+
+// 只编译 ASAR 中的分包，避免执行其他入口的启动逻辑。
+for (const module of globSync("**/*.js", { cwd: import.meta.dirname })) {
+  const file = join(import.meta.dirname, module);
+  new SourceTextModule(readFileSync(file, "utf8"), { identifier: file });
+}
+
+const rules = [{ src: "HP", dst: "生命值", info: "属性", regex: false, case_sensitive: true }];
+await export_quality_rule_entries_to_files("rules", rules);
+assert.deepEqual(await load_quality_rule_entries_from_file("rules.xlsx"), rules);
 
 const catalog = create_pi_model_index([]);
 for (const fixture of responses) {

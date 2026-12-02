@@ -1,6 +1,7 @@
 import { defineConfig } from "electron-vite";
 import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
+import type { Plugin } from "vite";
 
 import { frontend_resolve_alias, project_path } from "./project-paths";
 import { renderer_runtime_reload } from "./renderer-runtime-reload";
@@ -12,7 +13,18 @@ export default defineConfig(({ command }) => {
   const desktop_dist_dir = project_path(output_root, "dist-electron");
   return {
     main: {
-      plugins: [image_text_renderer_plugin()],
+      plugins: [
+        image_text_renderer_plugin(),
+        {
+          name: "remove-electron-vite-esm-shim",
+          configResolved(config) {
+            // Rolldown 已处理 CommonJS。electron-vite 6 在分包后注入的 require 会与 fflate 自身的声明冲突。
+            const plugins = config.plugins as Plugin[];
+            const index = plugins.findIndex((plugin) => plugin.name === "vite:esm-shim");
+            if (index >= 0) plugins.splice(index, 1);
+          },
+        },
+      ],
       build: {
         outDir: desktop_dist_dir,
         rolldownOptions: {

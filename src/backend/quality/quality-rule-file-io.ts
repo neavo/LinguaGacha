@@ -31,7 +31,7 @@ export async function load_quality_rule_entries_from_file(
 }
 
 /**
- * 同时导出 JSON 和 Excel 规则文件，保持两种外部格式使用同一份规则快照。
+ * 从同一份规则快照导出 JSON 和 Excel。两种格式均编码成功后才开始覆盖目标文件。
  */
 export async function export_quality_rule_entries_to_files(
   base_path: string,
@@ -39,10 +39,6 @@ export async function export_quality_rule_entries_to_files(
   native_fs: NativeFs = default_native_fs,
 ): Promise<void> {
   const export_entries = entries.map((entry) => normalize_external_rule(entry));
-  native_fs.write_file_sync(
-    `${base_path}.json`,
-    JsonTool.stringifyStrict(export_entries, { indent: 4 }),
-  );
   const xlsx_rows: SheetData = [
     RULE_COLUMNS.map((label) => create_rule_cell(label)),
     ...export_entries.map((entry) =>
@@ -58,6 +54,10 @@ export async function export_quality_rule_entries_to_files(
     },
     { fontSize: RULE_FONT_SIZE },
   ).toBuffer();
+  native_fs.write_file_sync(
+    `${base_path}.json`,
+    JsonTool.stringifyStrict(export_entries, { indent: 4 }),
+  );
   native_fs.write_file_sync(`${base_path}.xlsx`, xlsx_bytes);
 }
 
