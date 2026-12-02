@@ -2,13 +2,13 @@ import { PassThrough } from "node:stream";
 import * as acp_process from "./acp-process";
 import { read_model_request_snapshot } from "../llm/llm-request";
 import { ANTIGRAVITY_AUTH_CHANGED_EVENT_TOPIC } from "../../shared/model-auth";
-import { mkdtemp, readdir, rm } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import path from "node:path";
 import os from "node:os";
 import { expect, it, vi } from "vitest";
 import { AcpService } from "./acp-service";
 
-it("模型探测缺少本机 CLI 时返回安装引导，并回收创建中的运行目录", async () => {
+it("模型探测缺少本机 CLI 时返回安装引导", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "lg-acp-"));
   const service = new AcpService(
     () => root,
@@ -22,7 +22,6 @@ it("模型探测缺少本机 CLI 时返回安装引导，并回收创建中的�
       diagnostic_context: { reason: "acp_binary_not_found", retryable: false },
     });
     expect(await service.check_status(false)).toMatchObject({ status: "missing", revision: 1 });
-    expect(await readdir(root)).toEqual([]);
   } finally {
     vi.unstubAllEnvs();
     await service.dispose();
@@ -52,6 +51,9 @@ it("并发生成按会话交付，重检切换进程后仍让在途生成正常�
   const prompts: { finish: () => void }[] = [];
   const systems: string[] = [];
   const closed = vi.fn();
+  const closing = Promise.withResolvers<void>();
+  let blocked_close = false;
+  const track_session = vi.fn();
   let authenticated = true;
   let sequence = 0;
   // 只替换子进程。握手、会话配置、并发路由和事件广播均经过产品入口。
@@ -106,11 +108,13 @@ it("并发生成按会话交付，重检切换进程后仍让在途生成正常�
       else throw new Error("Unexpected RPC: " + method);
     });
     return {
+      track_session,
       cwd: root,
       child: { stdin, stdout, stderr: new PassThrough() },
       exited: exited.promise,
       close: async () => {
         if (!stdout.destroyed) {
+          if (blocked_close) await closing.promise;
           stdout.destroy();
           closed();
           exited.resolve();
@@ -152,7 +156,23 @@ it("并发生成按会话交付，重检切换进程后仍让在途生成正常�
       [ANTIGRAVITY_AUTH_CHANGED_EVENT_TOPIC, "checking", "Pro"],
       [ANTIGRAVITY_AUTH_CHANGED_EVENT_TOPIC, "disconnected", null],
     ]);
+    expect(track_session.mock.calls.flat()).toEqual(["1", "2", "3"]);
+    blocked_close = true;
+    authenticated = true;
+    expect(await service.check_status(true)).toMatchObject({ status: "connected" });
+    expect(spawn).toHaveBeenCalledTimes(3);
+    blocked_close = false;
+    let disposed = false;
+    const disposal = service.dispose().then(() => {
+      disposed = true;
+    });
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(disposed).toBe(false);
+    closing.resolve();
+    await disposal;
+    expect(closed).toHaveBeenCalledTimes(3);
   } finally {
+    closing.resolve();
     await service.dispose();
     spawn.mockRestore();
     await rm(root, { recursive: true, force: true });

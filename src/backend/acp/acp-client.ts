@@ -262,7 +262,7 @@ export class AcpClient {
       "close"
     ];
   }
-  /** 回环工具和工作目录仅属于本次会话，保持默认权限模式。 */
+  /** 每个会话单独声明回环工具，保持默认权限模式。 */
   async new_session(mcpServers: unknown[], signal: AbortSignal, system = "") {
     if (system && !this.append_supported)
       throw create_provider_error(
@@ -281,6 +281,7 @@ export class AcpClient {
     );
     const id = result["sessionId"];
     if (typeof id !== "string" || !id) throw create_provider_error("Missing ACP session ID");
+    this.process.track_session(id); // 后续模式设置可能失败，已创建的会话仍归本进程回收。
     const tier = record(record(record(result["_meta"])["antigravity"])["tier"])["name"];
     this.observe_auth("connected", this.agent_version, typeof tier === "string" ? tier : null);
     const mode = record(result["modes"])["currentModeId"];

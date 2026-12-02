@@ -173,7 +173,6 @@ export class AppPathService {
     return this.get_user_data_path(AGENT_WORKSPACE_DIR_NAME);
   }
 
-  /** ACP 独占目录由所属 Backend 回收，独立于 GUI 临时目录清理。 */
   public get_acp_dir(): string {
     return this.get_user_data_path("acp");
   }

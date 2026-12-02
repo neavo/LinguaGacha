@@ -11,7 +11,7 @@ import { AppError, to_log_error } from "../../shared/error";
 import { create_provider_error } from "../network/provider-error";
 import type { LLMMessage, LLMRequestResult } from "../llm/llm-types";
 import type { ModelRequestSnapshot } from "../llm/llm-request";
-import { cleanup_stale_acp_dirs, start_acp_process } from "./acp-process";
+import { prepare_acp_dir, start_acp_process } from "./acp-process";
 import {
   AcpClient,
   type AcpModelCapability,
@@ -64,7 +64,7 @@ export class AcpService {
     if (!this.resolver)
       throw new AppError("runtime.internal_invariant", { message: "ACP proxy resolver missing" });
     const resolver = this.resolver;
-    this.setup ??= cleanup_stale_acp_dirs(this.root())
+    this.setup ??= prepare_acp_dir(this.root())
       .then(() => LocalProxyServer.start(resolver))
       .catch((error: unknown) => {
         this.setup = undefined;
@@ -141,7 +141,11 @@ export class AcpService {
     const entry = this.shared;
     entry.users++;
     const release = async () => {
-      if (--entry.users === 0 && this.shared !== entry) await (await entry.client).process.close();
+      if (--entry.users === 0 && this.shared !== entry)
+        await entry.client.then(
+          (client) => client.process.close(),
+          () => undefined,
+        );
     };
     const cancelled = Promise.withResolvers<never>();
     const listener = addAbortListener(signal, () => cancelled.reject(signal.reason));
@@ -149,7 +153,7 @@ export class AcpService {
       return { client: await Promise.race([entry.client, cancelled.promise]), release };
     } catch (error) {
       // 启动失败没有可释放的进程。仅取消等待时才可能需要收尾旧进程。
-      if (signal.aborted) void release().catch(this.report);
+      if (signal.aborted) void this.track(release()).catch(this.report);
       else entry.users--;
       throw error;
     } finally {
@@ -193,7 +197,8 @@ export class AcpService {
     const result = this.track(
       (async () => {
         if (previous) await Promise.allSettled([previous.result]);
-        if (force) await this.retire_shared();
+        this.stop.signal.throwIfAborted();
+        if (force) void this.track(this.retire_shared()).catch(this.report);
         this.update("checking", this.state.version, this.state.tier);
         try {
           await this.with_session("", this.stop.signal, () => undefined);
@@ -293,13 +298,11 @@ export class AcpService {
   async dispose() {
     this.stop.abort();
     try {
-      const [streams] = await Promise.allSettled([
-        this.streams.dispose(),
-        Promise.allSettled(this.active),
-      ]);
-      if (streams.status === "rejected") throw streams.reason;
+      await this.streams.dispose();
     } finally {
       try {
+        // 在途请求取消时可能登记新的回收任务，排空后才能关闭代理。
+        while (this.active.size) await Promise.allSettled(this.active);
         await this.retire_shared();
       } finally {
         await (await this.setup)?.close();

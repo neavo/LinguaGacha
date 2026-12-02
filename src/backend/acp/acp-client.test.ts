@@ -10,6 +10,7 @@ it("CLI 回退到原生工具时拒绝授权，仅为产品桥接工具选择单
   const process = {
     child: { stdin, stdout, stderr: new PassThrough() },
     cwd: "",
+    track_session: () => {},
     close: async () => {},
     exited: new Promise<void>(() => {}),
   } satisfies AcpProcess;
