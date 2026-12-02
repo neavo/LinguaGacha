@@ -21,6 +21,8 @@ it("探活异常后允许重试，缺少 CLI 时复用未连接结果", async ()
   const failure = new Error("ACP handshake timed out");
   const spawn = vi.spyOn(acp_process, "start_acp_process").mockRejectedValueOnce(failure);
   vi.stubEnv("PATH", root);
+  vi.stubEnv("LOCALAPPDATA", root);
+  vi.stubEnv("HOME", root);
   try {
     const first = service.check_status();
     expect(service.check_status()).toBe(first);
@@ -64,6 +66,7 @@ it("共享进程空闲时轮换、隔离并发会话，关闭时等待在途请�
   );
   const prompts: { finish: () => void }[] = [];
   const systems: string[] = [];
+  const closed_sessions: string[] = [];
   const closed = vi.fn();
   const closing = Promise.withResolvers<void>();
   const retiring = Promise.withResolvers<void>();
@@ -85,11 +88,14 @@ it("共享进程空闲时轮换、隔离并发会话，关闭时等待在途请�
         result({
           protocolVersion: 1,
           agentCapabilities: {
-            sessionCapabilities: { close: true },
+            sessionCapabilities: { close: {}, list: {} },
             _meta: { antigravity: { systemPrompt: { append: true } } },
           },
         });
-      else if (method === "session/new") {
+      else if (method === "session/list") {
+        if (authenticated) result({ sessions: [] });
+        else send({ id, error: { code: -32000, message: "Sign in required" } });
+      } else if (method === "session/new") {
         if (!authenticated) {
           send({ id, error: { code: -32000, message: "Sign in required" } });
           return;
@@ -118,8 +124,10 @@ it("共享进程空闲时轮换、隔离并发会话，关闭时等待在途请�
             result({ stopReason: "end_turn" });
           },
         });
-      } else if (method === "session/close") result({});
-      else throw new Error("Unexpected RPC: " + method);
+      } else if (method === "session/close") {
+        closed_sessions.push(String(params.sessionId));
+        result({});
+      } else throw new Error("Unexpected RPC: " + method);
     });
     return {
       track_session,
@@ -143,8 +151,11 @@ it("共享进程空闲时轮换、隔离并发会话，关闭时等待在途请�
     };
   });
   try {
+    expect(await service.check_status()).toMatchObject({ status: "connected" });
+    expect(track_session).not.toHaveBeenCalled();
     vi.useFakeTimers();
     expect(await service.list_models()).toEqual([{ id: "m", name: "m" }]);
+    expect(closed_sessions).toEqual(["1"]);
     await vi.runAllTimersAsync();
     expect(closed).toHaveBeenCalledOnce();
     vi.useRealTimers();

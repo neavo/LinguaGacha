@@ -1,9 +1,12 @@
 import { PassThrough } from "node:stream";
 import { expect, it, vi } from "vitest";
-import { AcpClient } from "./acp-client";
+import { AcpClient, model_options } from "./acp-client";
 import type { AcpProcess } from "./acp-process";
 
-function connect() {
+function connect(
+  observe: ConstructorParameters<typeof AcpClient>[1] = () => {},
+  observe_auth: ConstructorParameters<typeof AcpClient>[2] = () => {},
+) {
   const stdin = new PassThrough(),
     stdout = new PassThrough(),
     stderr = new PassThrough();
@@ -16,8 +19,20 @@ function connect() {
     close: vi.fn(async () => {}),
     exited: exit.promise,
   } satisfies AcpProcess;
-  const client = new AcpClient(process, () => {});
+  const client = new AcpClient(process, observe, observe_auth);
   return { stdin, stdout, stderr, exit: exit.resolve, close: process.close, client };
+}
+
+function send(stream: PassThrough, frame: object) {
+  stream.write(JSON.stringify(frame) + "\n");
+}
+
+function request(stream: PassThrough) {
+  return JSON.parse(stream.read().toString()) as {
+    id: number;
+    method: string;
+    params: Record<string, unknown>;
+  };
 }
 
 it("CLI 回退到原生工具时拒绝授权，仅为产品桥接工具选择单次许可", () => {
@@ -56,15 +71,170 @@ it("跨块读取回执，及时释放已完成 RPC 的定时器，拒绝超限�
   }
 });
 
-it("退出保留末行诊断并脱敏，普通数字不会提前取消生成", async () => {
+it("退出保留末行诊断并脱敏凭据", async () => {
   const { client, stderr, exit, stdin } = connect();
   const prompt = client.prompt("session", [], new AbortController().signal, () => {});
   stdin.read();
-  stderr.write("elapsed 14291 ms retry 20 s\nAuthorization: Bearer");
+  stderr.write("diagnostic line\nAuthorization: Bearer");
   stderr.write(" fixture-secret");
-  expect(stdin.read()).toBe(null); // 误报限流会在这里写出 session/cancel。
   exit();
   await expect(prompt).rejects.toMatchObject({
-    diagnostic_context: { stderr: "elapsed 14291 ms retry 20 s\nAuthorization: Bearer [redacted]" },
+    diagnostic_context: { stderr: "diagnostic line\nAuthorization: Bearer [redacted]" },
   });
+});
+
+it("过滤重试噪音并升格协议错误，同时保留正常与多段警告译文", async () => {
+  const { client, stdin, stdout } = connect();
+  const chunks: string[] = [];
+  const run = (texts: string[]) => {
+    const pending = client.prompt("session", [], new AbortController().signal, (chunk) =>
+      chunks.push(chunk.text),
+    );
+    const rpc = request(stdin);
+    for (const text of texts)
+      send(stdout, {
+        method: "session/update",
+        params: {
+          sessionId: "session",
+          update: { sessionUpdate: "agent_message_chunk", content: { text } },
+        },
+      });
+    send(stdout, { id: rpc.id, result: { stopReason: "end_turn" } });
+    return pending;
+  };
+
+  await run([
+    "\n⚠ Model produced invalid output.\n",
+    "API key not valid. Please pass a valid API key.",
+    "⚠ agent executor error: quoted text\n\n正文",
+  ]);
+  expect(chunks).toEqual([
+    "API key not valid. Please pass a valid API key.",
+    "⚠ agent executor error: quoted text\n\n正文",
+  ]);
+
+  await expect(
+    run(["⚠ Individual quota reached in this region. Resets in 2m30s."]),
+  ).rejects.toMatchObject({
+    code: "model.provider_failed",
+    public_details: { status: 429 },
+    diagnostic_context: { status: 429, retryable: true, retry_after_ms: 150_000 },
+  });
+  await expect(run(["⚠ agent executor error: RESOURCE_EXHAUSTED (code 8)"])).rejects.toMatchObject({
+    code: "model.provider_failed",
+    public_details: { status: 429 },
+    diagnostic_context: { status: 429, retryable: true },
+  });
+  await expect(
+    run(["\n⚠ INVALID_ARGUMENT (code 400): Invalid image payload\n"]),
+  ).rejects.toMatchObject({
+    code: "model.provider_failed",
+    public_details: { status: 400 },
+    diagnostic_context: { status: 400, retryable: false },
+  });
+});
+
+it("按对象能力启用 session/list 与 session/close，并兼容对端配置项", async () => {
+  const observed = vi.fn();
+  const auth = vi.fn();
+  const { client, stdin, stdout } = connect(observed, auth);
+  client.process.cwd = "fixture-cwd";
+  const initialize = client.initialize("test", new AbortController().signal);
+  const initialize_rpc = request(stdin);
+  send(stdout, {
+    id: initialize_rpc.id,
+    result: {
+      protocolVersion: 1,
+      agentCapabilities: { sessionCapabilities: { close: {}, list: {} } },
+    },
+  });
+  await initialize;
+  const checking = client.check_auth(new AbortController().signal);
+  const list_rpc = request(stdin);
+  expect(list_rpc).toMatchObject({ method: "session/list", params: { cwd: "fixture-cwd" } });
+  send(stdout, { id: list_rpc.id, result: { sessions: [] } });
+  await checking;
+  expect(auth).toHaveBeenLastCalledWith("connected");
+
+  const opening = client.new_session([], new AbortController().signal);
+  const new_rpc = request(stdin);
+  send(stdout, {
+    id: new_rpc.id,
+    result: {
+      sessionId: "session",
+      configOptions: [
+        { id: "model", currentValue: "m", options: [{ value: "m" }] },
+        {
+          id: "thinking_level",
+          category: "thought_level",
+          currentValue: "low",
+          options: [{ value: "low" }, { value: "high" }],
+        },
+      ],
+    },
+  });
+  await opening;
+  const selecting = client.select("session", "m", "HIGH", new AbortController().signal);
+  const select_rpc = request(stdin);
+  expect(select_rpc).toMatchObject({
+    method: "session/set_config_option",
+    params: { configId: "thinking_level", value: "high" },
+  });
+  send(stdout, {
+    id: select_rpc.id,
+    result: {
+      configOptions: [
+        { id: "model", currentValue: "m" },
+        {
+          id: "thinking_level",
+          category: "thought_level",
+          currentValue: "high",
+          options: [{ value: "low" }, { value: "high" }],
+        },
+      ],
+    },
+  });
+  await selecting;
+  const closing = client.close_session("session");
+  const close_rpc = request(stdin);
+  expect(close_rpc).toMatchObject({ method: "session/close", params: { sessionId: "session" } });
+  send(stdout, { id: close_rpc.id, result: {} });
+  await closing;
+
+  expect(observed).toHaveBeenCalledWith("m", { levels: ["DEFAULT", "LOW", "HIGH"] });
+  expect(
+    model_options({
+      configOptions: [
+        {
+          id: "model",
+          options: [{ value: "MODEL_PLACEHOLDER_INTERNAL" }, { value: "m", name: "Model" }],
+        },
+      ],
+    }),
+  ).toEqual([{ id: "m", name: "Model" }]);
+});
+
+it("写端报错或关闭时仍接收 stdout 末帧，忽略反向请求且退出后无残留定时器", async () => {
+  vi.useFakeTimers();
+  try {
+    const { client, stdin, stdout, exit } = connect();
+    const pending = client.initialize("test", new AbortController().signal);
+    const rpc = request(stdin);
+    stdin.emit("error", new Error("write side closed"));
+    stdin.end();
+    expect(() =>
+      send(stdout, {
+        id: 99,
+        method: "session/request_permission",
+        params: { toolCall: { name: "write_file" }, options: [] },
+      }),
+    ).not.toThrow();
+    send(stdout, { id: rpc.id, result: { protocolVersion: 1 } });
+    await expect(pending).resolves.toBeUndefined();
+    exit();
+    await Promise.resolve();
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    vi.useRealTimers();
+  }
 });

@@ -18,7 +18,6 @@ import {
   model_options,
   normalize_acp_usage,
   to_acp_prompt_blocks,
-  extract_acp_update_text,
 } from "./acp-client";
 import { AcpStreams } from "./acp-stream";
 
@@ -170,6 +169,7 @@ export class AcpService {
     }
   }
 
+  /** 共享进程中的临时会话始终在回调结束后关闭并归还租约。 */
   private async with_session<T>(
     system: string,
     signal: AbortSignal,
@@ -197,7 +197,16 @@ export class AcpService {
     if (this.checking) return this.checking;
     if (this.probed) return Promise.resolve(this.state);
     this.update("checking");
-    this.checking = this.track(this.with_session("", this.stop.signal, () => undefined))
+    this.checking = this.track(
+      (async () => {
+        const { client, release } = await this.acquire(false, this.stop.signal);
+        try {
+          await client.check_auth(this.stop.signal);
+        } finally {
+          await release();
+        }
+      })(),
+    )
       .catch((error: unknown) => {
         if (
           error instanceof AppError &&
@@ -226,6 +235,7 @@ export class AcpService {
       this.complete(snapshot, messages, AbortSignal.any([signal, this.stop.signal])),
     );
   }
+  /** 将 OneShot 输入映射为单个 ACP 会话，并汇总文本、思考与用量。 */
   private async complete(
     snapshot: ModelRequestSnapshot,
     messages: LLMMessage[],
@@ -242,10 +252,9 @@ export class AcpService {
       await client.select(id, snapshot.model_id, snapshot.thinking_level, signal);
       let response_result = "",
         response_think = "";
-      const result = await client.prompt(id, prompt, signal, (update) => {
-        const chunk = extract_acp_update_text(update);
-        if (chunk?.type === "text") response_result += chunk.text;
-        if (chunk?.type === "thinking") response_think += chunk.text;
+      const result = await client.prompt(id, prompt, signal, (chunk) => {
+        if (chunk.type === "text") response_result += chunk.text;
+        if (chunk.type === "thinking") response_think += chunk.text;
       });
       const raw_usage = record(result["usage"]);
       const usage = normalize_acp_usage(raw_usage);

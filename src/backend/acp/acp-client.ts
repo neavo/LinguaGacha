@@ -25,9 +25,13 @@ const ACP_AUTH_REQUIRED_CODE = -32000;
 const RATE_LIMIT = /(?:^|\D)429(?:$|\D)|RESOURCE_EXHAUSTED/iu;
 const RPC_TIMEOUT_MS = 60_000;
 const CLOSE_GRACE_MS = 1500;
+const MAX_NOTICE_CHARS = 16_384;
 const MAX_STDERR_CHARS = 16_384;
 const MAX_FRAME_BYTES = 32 * 1024 * 1024;
 const IDLE_MS = 600_000;
+const PLACEHOLDER_MODEL = /^MODEL_PLACEHOLDER_[A-Za-z0-9_]+$/u;
+
+type AcpChunk = { type: "text" | "thinking"; text: string };
 
 /** 转义 CLI 命令入口，保留待翻译文本。 */
 export const neutralize_slash_commands = (text: string) =>
@@ -51,11 +55,60 @@ export function to_acp_prompt_blocks(
   });
 }
 
-export function extract_acp_update_text(update: JsonRecord) {
+function extract_acp_update_text(update: JsonRecord): AcpChunk | undefined {
   const text = record(update["content"])["text"];
   if (typeof text !== "string") return;
   if (update["sessionUpdate"] === "agent_message_chunk") return { type: "text" as const, text };
   if (update["sessionUpdate"] === "agent_thought_chunk") return { type: "thinking" as const, text };
+}
+
+/** 将 agy 通知中的时、分、秒等待时间转换为请求池使用的毫秒。 */
+function parse_retry_after_ms(text: string): number | undefined {
+  const match =
+    /(?:resets?\s+in|after|\bin|retry[^\r\n\d]*)\s*((?:\d+(?:\.\d+)?\s*[hms])(?:\s*\d+(?:\.\d+)?\s*[hms])*)\b/iu.exec(
+      text,
+    );
+  if (!match) return;
+  let ms = 0;
+  for (const [, value, unit] of match[1]!.matchAll(/(\d+(?:\.\d+)?)\s*([hms])/giu)) {
+    const lower = unit!.toLowerCase();
+    ms += Number(value) * (lower === "h" ? 3_600_000 : lower === "m" ? 60_000 : 1_000);
+  }
+  return ms > 0 ? Math.round(ms) : undefined;
+}
+
+/** 只识别 agy 以 `⚠ ` 开头的单段协议通知，避免误杀正常译文或引用正文。 */
+function classify_acp_notice(text: string): "retry_noise" | AppError | undefined {
+  const notice = text.trim();
+  if (
+    !notice.startsWith("⚠ ") ||
+    notice.length > MAX_NOTICE_CHARS ||
+    /\r?\n[ \t]*\r?\n/u.test(notice)
+  )
+    return;
+  const body = notice.slice(2);
+  if (body === "Model produced invalid output.") return "retry_noise";
+  const quota =
+    /^(?:Individual quota reached|You have exhausted your (?:quota|capacity) on this model\b|RESOURCE_EXHAUSTED \(code (?:429|8)\)(?::|$|\s))/iu.test(
+      body,
+    );
+  const fatal =
+    /^(?:agent executor error:|failed to construct executor:|request failed (?:\(code [45]\d{2}\):|with status [45]\d{2}:|with empty body \(code [45]\d{2}\)$))/iu.test(
+      body,
+    ) || /^[A-Z][A-Z0-9_]{2,} \(code (?:[45]\d{2}|[1-9]|1[0-6])\)(?::|$|\s)/u.test(body);
+  if (!quota && !fatal) return;
+  const code = Number(/(?:Error|code|status)\s*\(?([45]\d{2})\)?/iu.exec(body)?.[1]) || undefined;
+  const status = quota || code === 429 || /\bRESOURCE_EXHAUSTED\b/u.test(body) ? 429 : code;
+  const permanent =
+    (status !== undefined && status >= 400 && status < 500 && status !== 408 && status !== 429) ||
+    /^failed to construct executor:/iu.test(body) ||
+    /\b(?:INVALID_ARGUMENT|PERMISSION_DENIED|UNAUTHENTICATED|NOT_FOUND|FAILED_PRECONDITION|UNIMPLEMENTED)\b/u.test(
+      body,
+    );
+  return create_provider_error(body, status, {
+    retryable: status === 429 || !permanent,
+    retry_after_ms: status === 429 ? parse_retry_after_ms(body) : undefined,
+  });
 }
 
 function redact_diagnostic(line: string) {
@@ -71,6 +124,19 @@ function records(value: unknown): JsonRecord[] {
   return Array.isArray(value) ? value.map(record) : [];
 }
 
+/** 1.4 使用 thinking_level 作为 id；thought_level 类别可稳定识别该配置。 */
+function find_thought_option(options: JsonRecord[]) {
+  return options.find(
+    (option) => option["category"] === "thought_level" || option["id"] === "thought_level",
+  );
+}
+
+/** 读取当前非占位符模型标识，供能力缓存与上下文窗口更新共用。 */
+function current_model(options: JsonRecord[] | undefined) {
+  const id = options?.find((option) => option["id"] === "model")?.["currentValue"];
+  return typeof id === "string" && !PLACEHOLDER_MODEL.test(id) ? id : undefined;
+}
+
 /** 优先返回基础模型；旧版对端只返回展开后的模型列表。 */
 export function model_options(session: JsonRecord) {
   const option = records(session["configOptions"]).find((item) => item["id"] === "model");
@@ -80,7 +146,9 @@ export function model_options(session: JsonRecord) {
   return (values.length ? values : records(record(session["models"])["availableModels"])).flatMap(
     (item) => {
       const id = item["value"] ?? item["modelId"];
-      return typeof id === "string" ? [{ id, name: String(item["name"] ?? id) }] : [];
+      return typeof id === "string" && !PLACEHOLDER_MODEL.test(id)
+        ? [{ id, name: String(item["name"] ?? id) }]
+        : [];
     },
   );
 }
@@ -92,22 +160,22 @@ export type AcpCapabilityReader = {
 /** 一个 stdio 连接复用请求编号；供应商反向请求独立回复。 */
 export class AcpClient {
   private append_supported = false;
+  private list_supported = false;
   private readonly options = new Map<string, JsonRecord[]>();
   private readonly prompts = new Map<
     string,
     {
       update: (update: JsonRecord) => void;
       refresh: (waiting?: boolean) => void;
-      rate_limit: (delay: number) => void;
     }
   >();
   /** 切换模型会替换可用思考档位，缓存必须跟随服务端回执。 */
   private observe_options(sessionId: string, result: JsonRecord) {
     const options = records(result["configOptions"]);
     this.options.set(sessionId, options);
-    const id = options.find((option) => option["id"] === "model")?.["currentValue"];
-    if (typeof id !== "string") return;
-    const thought = options.find((option) => option["id"] === "thought_level");
+    const id = current_model(options);
+    if (!id) return;
+    const thought = find_thought_option(options);
     const levels = records(thought?.["options"])
       .map((o) => String(o["value"]).toUpperCase())
       .filter(is_model_thinking_level);
@@ -117,6 +185,8 @@ export class AcpClient {
   private next = 0;
   private pending = new Map<number, ReturnType<typeof Promise.withResolvers<JsonRecord>>>();
   private failure: unknown;
+  private writable_error: unknown;
+  private close_timer: NodeJS.Timeout | undefined;
   private close_supported = false;
   /** 工具执行期间暂停对应会话的生成超时。 */
   tool_wait(sessionId: string, waiting: boolean) {
@@ -176,17 +246,17 @@ export class AcpClient {
           continue;
         }
         stderr_tail = (stderr_tail + redact_diagnostic(line) + "\n").slice(-MAX_STDERR_CHARS);
-        if (!RATE_LIMIT.test(line)) continue;
-        const retry =
-          Number(/(?:retry|backoff|delay).*?(\d+(?:\.\d+)?)\s*s/iu.exec(line)?.[1] ?? 0) * 1000;
-        // stderr 没有 sessionId；并行生成时只采用各自的协议错误。
-        if (this.prompts.size === 1) this.prompts.values().next().value?.rate_limit(retry);
       }
       // 丢弃超长未终止行，截断凭据前缀会使后续脱敏失效。
       if (stderr_line.length > MAX_STDERR_CHARS) discarded_line = true;
       if (discarded_line) stderr_line = "";
     });
-    child.stdin.on("error", (error) => this.fail(error));
+    child.stdin.on("error", (error) => {
+      if (this.writable_error) return;
+      this.writable_error = error;
+      // stdout 可能还带着最后一帧回执；close 事件排空管道后会先完成正常收尾并取消定时器。
+      this.close_timer = setTimeout(() => this.fail(error), CLOSE_GRACE_MS).unref();
+    });
     void process.exited.then(() =>
       this.fail(
         create_provider_error("Antigravity CLI exited", undefined, {
@@ -197,6 +267,8 @@ export class AcpClient {
   }
   /** 管道故障同时终止在途调用，并阻止已失效连接继续接单。 */
   private fail(error: unknown) {
+    clearTimeout(this.close_timer);
+    this.close_timer = undefined;
     if (this.failure) return;
     this.failure = error;
     for (const deferred of this.pending.values()) deferred.reject(error);
@@ -206,18 +278,14 @@ export class AcpClient {
   }
   private send(frame: object) {
     if (this.failure) throw this.failure;
+    if (this.writable_error) throw this.writable_error;
     if (this.process.child.stdin.destroyed || this.process.child.stdin.writableEnded)
       throw create_provider_error("ACP connection closed");
     this.process.child.stdin.write(JSON.stringify({ jsonrpc: "2.0", ...frame }) + "\n");
   }
   /** 更新、反向权限请求和请求回执共用一条标准输出。 */
   private receive(msg: JsonRecord) {
-    if (
-      this.failure ||
-      this.process.child.stdin.destroyed ||
-      this.process.child.stdin.writableEnded
-    )
-      return;
+    if (this.failure) return;
     const method = msg["method"],
       id = msg["id"],
       params = record(msg["params"]);
@@ -231,14 +299,19 @@ export class AcpClient {
         const update = record(params["update"]);
         const size = update["size"];
         if (update["sessionUpdate"] === "usage_update" && typeof size === "number" && size > 0) {
-          const model = this.options.get(sessionId)?.find((option) => option["id"] === "model")?.[
-            "currentValue"
-          ];
-          if (typeof model === "string") this.observe(model, { window: size });
+          const model = current_model(this.options.get(sessionId));
+          if (model) this.observe(model, { window: size });
         }
         prompt.update(update);
         return;
       }
+      // 写端已关闭或出错时仍接收末帧与回执，但不再回复新的反向请求。
+      if (
+        this.writable_error ||
+        this.process.child.stdin.destroyed ||
+        this.process.child.stdin.writableEnded
+      )
+        return;
       if (id === undefined) return;
       if (method === "session/request_permission") {
         const name = record(params["toolCall"])["name"];
@@ -315,11 +388,25 @@ export class AcpClient {
     );
     if (result["protocolVersion"] !== 1)
       throw create_provider_error("Unsupported ACP protocol version");
-    const meta = record(record(result["agentCapabilities"])["_meta"]);
+    const capabilities = record(result["agentCapabilities"]);
+    const meta = record(capabilities["_meta"]);
     this.append_supported = record(record(meta["antigravity"])["systemPrompt"])["append"] === true;
-    this.close_supported = !!record(record(result["agentCapabilities"])["sessionCapabilities"])[
-      "close"
-    ];
+    // ACP 以能力对象 `{}` 声明支持而非布尔值，非假即视为支持。
+    const sessions = record(
+      capabilities["sessionCapabilities"] ?? capabilities["session_capabilities"],
+    );
+    this.close_supported = Boolean(sessions["close"]);
+    this.list_supported = Boolean(sessions["list"]);
+  }
+  /** 优先使用无副作用的会话列表探活，旧版 CLI 才创建临时会话。 */
+  async check_auth(signal: AbortSignal) {
+    if (this.list_supported) {
+      await this.call("session/list", { cwd: this.process.cwd }, signal);
+      this.observe_auth("connected");
+      return;
+    }
+    const session = await this.new_session([], signal);
+    await this.close_session(session.sessionId).catch(this.report);
   }
   /** 每个会话单独声明回环工具，保持默认权限模式。 */
   async new_session(mcpServers: unknown[], signal: AbortSignal, system = "") {
@@ -379,24 +466,29 @@ export class AcpClient {
       await set("model", model);
     if (level === "DEFAULT") return;
     const value = level.toLowerCase();
-    const thought = this.options.get(sessionId)?.find((option) => option["id"] === "thought_level");
-    if (!records(thought?.["options"]).some((option) => option["value"] === value))
+    const thought = find_thought_option(this.options.get(sessionId) ?? []);
+    const thought_id = thought?.["id"];
+    if (
+      !thought ||
+      typeof thought_id !== "string" ||
+      !records(thought["options"]).some((option) => option["value"] === value)
+    )
       throw create_provider_error(
         "Antigravity does not offer " + value + " thinking for " + model,
         undefined,
         { retryable: false },
       );
-    if (thought?.["currentValue"] !== value) await set("thought_level", value);
+    if (thought["currentValue"] !== value) await set(thought_id, value);
   }
   /** 取消只作用于当前会话；宽限期届满后由调用方关闭会话。 */
   async prompt(
     sessionId: string,
     prompt: unknown[],
     signal: AbortSignal,
-    update: (update: JsonRecord) => void,
+    update: (chunk: AcpChunk) => void,
   ) {
     signal.throwIfAborted();
-    let retries = 0;
+    let notice_error: AppError | undefined;
     const timeout = new AbortController();
     let waiting = false;
     const timer = setTimeout(() => {
@@ -404,18 +496,22 @@ export class AcpClient {
       else timeout.abort(create_provider_error("Antigravity prompt timed out"));
     }, IDLE_MS);
     this.prompts.set(sessionId, {
-      update,
+      update: (raw) => {
+        const chunk = extract_acp_update_text(raw);
+        if (!chunk) return;
+        if (chunk.type === "text") {
+          const notice = classify_acp_notice(chunk.text);
+          if (notice === "retry_noise") return;
+          if (notice) {
+            notice_error ??= notice;
+            return;
+          }
+        }
+        update(chunk);
+      },
       refresh: (paused?: boolean) => {
         if (paused !== undefined) waiting = paused;
         timer.refresh();
-      },
-      rate_limit: (delay) => {
-        if (++retries > 2 || delay > 15000)
-          timeout.abort(
-            create_provider_error("Antigravity rate limit", 429, {
-              retry_after_ms: delay || undefined,
-            }),
-          );
       },
     });
     const combined = AbortSignal.any([signal, timeout.signal]);
@@ -434,6 +530,7 @@ export class AcpClient {
     try {
       const result = await this.call("session/prompt", { sessionId, prompt }, grace.signal);
       combined.throwIfAborted();
+      if (notice_error) throw notice_error;
       return result;
     } finally {
       clearTimeout(kill_timer);

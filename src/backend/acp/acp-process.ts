@@ -11,7 +11,7 @@ const EOF_GRACE_MS = 300;
 const FORCE_GRACE_MS = 1500;
 const ORPHAN_SESSION_TTL_MS = 24 * 60 * 60 * 1000;
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iu;
-const DB_SUFFIXES = [".db", ".db-wal", ".db-shm"] as const;
+const DB_SUFFIXES = [".db", ".db-wal", ".db-shm", ".db-journal"] as const;
 const AGENT_DECLARATION = [
   "---",
   "name: lg",
@@ -79,6 +79,24 @@ export async function prepare_acp_dir(root: string): Promise<void> {
         (suffix) => entry.name.endsWith(suffix) && UUID.test(entry.name.slice(0, -suffix.length)),
       ),
   );
+  await sweep(
+    path.join(data, "annotations"),
+    (entry) =>
+      entry.isFile() && entry.name.endsWith(".pbtxt") && UUID.test(entry.name.slice(0, -6)),
+  );
+  await sweep(
+    path.join(data, "crashes"),
+    (entry) => entry.isFile() && entry.name.startsWith("crash_") && entry.name.endsWith(".log"),
+  );
+}
+
+/** GUI 进程可能持有安装前的 PATH，仅回退 agy 的标准用户安装位置。 */
+function fallback_agy_binary() {
+  const root = process.env[process.platform === "win32" ? "LOCALAPPDATA" : "HOME"];
+  if (!root) return;
+  return process.platform === "win32"
+    ? path.join(root, "agy", "bin", "agy.exe")
+    : path.join(root, ".local", "bin", "agy");
 }
 
 export type AcpProcess = {
@@ -101,40 +119,60 @@ export async function start_acp_process(
   const data = data_dir(root);
   const windows = process.platform === "win32";
   const local = "127.0.0.1,localhost,::1";
-  const child = spawn(
-    windows ? "agy.exe" : "agy",
-    [
-      "acp",
-      // 工具会话使用独立 worker，避免桥接工具进入其他会话。
-      ...(process_per_session ? ["--process-per-session"] : []),
-      "--include-default-customizations=false",
-      "--disable-telemetry",
-      "--gemini-dir",
-      path.join(root, "gemini"),
-      "--agent",
-      "lg",
-      "--log-file",
-      windows ? "NUL" : "/dev/null",
-    ],
-    {
+  const args = [
+    "acp",
+    // 工具会话使用独立 worker，避免桥接工具进入其他会话。
+    ...(process_per_session ? ["--process-per-session"] : []),
+    "--include-default-customizations=false",
+    "--disable-telemetry",
+    "--gemini-dir",
+    path.join(root, "gemini"),
+    "--agent",
+    "lg",
+    "--log-file",
+    windows ? "NUL" : "/dev/null",
+  ];
+  const env = apply_local_proxy_env(process.env, proxy);
+  // 跨平台统一去重大小写变体，确保自动更新禁用生效。
+  for (const key of Object.keys(env))
+    if (key.toUpperCase() === "AGY_CLI_DISABLE_AUTO_UPDATE") delete env[key];
+  Object.assign(env, {
+    AGY_CLI_DISABLE_AUTO_UPDATE: "true",
+    NO_PROXY: local,
+    no_proxy: local,
+  });
+  const not_found = () =>
+    create_provider_error("Antigravity CLI (agy) was not found.", undefined, {
+      reason: "acp_binary_not_found",
+      retryable: false,
+    });
+  const spawn_once = async (binary: string) => {
+    const child = spawn(binary, args, {
       cwd,
-      env: { ...apply_local_proxy_env(process.env, proxy), NO_PROXY: local, no_proxy: local },
+      env,
       windowsHide: true,
       detached: !windows,
       stdio: "pipe",
-    },
-  );
-  const exited = new Promise<void>((resolve) => child.once("close", () => resolve()));
-  try {
+    });
+    const exited = new Promise<void>((resolve) => child.once("close", () => resolve()));
     await once(child, "spawn");
+    return { child, exited };
+  };
+  let handle: Awaited<ReturnType<typeof spawn_once>>;
+  try {
+    handle = await spawn_once(windows ? "agy.exe" : "agy");
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT")
-      throw create_provider_error("Antigravity CLI (agy) was not found in PATH.", undefined, {
-        reason: "acp_binary_not_found",
-        retryable: false,
-      });
-    throw error;
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    const fallback = fallback_agy_binary();
+    if (!fallback || !fs.exists(fallback)) throw not_found();
+    try {
+      handle = await spawn_once(fallback);
+    } catch (fallback_error) {
+      if ((fallback_error as NodeJS.ErrnoException).code === "ENOENT") throw not_found();
+      throw fallback_error;
+    }
   }
+  const { child, exited } = handle;
 
   const sessions = new Set<string>();
   let closing: Promise<void> | undefined;
@@ -184,6 +222,7 @@ export async function start_acp_process(
         for (const suffix of DB_SUFFIXES)
           await remove(path.join(data, "conversations", id + suffix));
         await remove(path.join(data, "brain", id), true);
+        await remove(path.join(data, "annotations", id + ".pbtxt"));
         if (ok) sessions.delete(id);
       });
     }
