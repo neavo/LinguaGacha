@@ -35,6 +35,21 @@
   },
   {
     "match": {
+      "model": "*deepseek-v4-1-flash*"
+    },
+    "reasoning": true,
+    "thinking_level_map": {
+      "off": "none",
+      "minimal": null,
+      "low": "low",
+      "medium": null,
+      "high": "high",
+      "xhigh": null,
+      "max": "max"
+    }
+  },
+  {
+    "match": {
       "model": "*doubao-seed*"
     },
     "reasoning": true,
