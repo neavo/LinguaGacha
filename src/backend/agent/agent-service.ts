@@ -54,6 +54,7 @@ import type { AppPathService } from "../app/app-path-service";
 import type { AppSettingService } from "../app/app-setting-service";
 import type { LogWriter } from "../log/log-manager";
 import type { AgentWorkspaceDirectories } from "./workspace/directories";
+import type { TemporaryProjectAction } from "../bootstrap/backend-services";
 import type { ProjectOperationGate } from "../runtime-operation-gate";
 import { AgentDecisionCoordinator } from "./agent-decision";
 import { register_agent_model, resolve_agent_batch_model } from "./agent-model";
@@ -867,8 +868,8 @@ export class AgentService {
     this.cancel_execution(chat, execution, "user");
     return this.ack();
   }
-  /** 停止接收命令并释放数据库入口；丢弃未命名工程时同时删除工作区。 */
-  public async dispose(options: { remove_workspace?: boolean } = {}): Promise<void> {
+  /** 关闭会话后按未命名工程的去向处理工作区。 */
+  public async dispose(temporary?: TemporaryProjectAction): Promise<void> {
     if (this.disposed) return;
     this.disposed = true;
     this.unsubscribe_skills();
@@ -887,8 +888,9 @@ export class AgentService {
           await this.store.close();
         }
       } finally {
-        if (options.remove_workspace === true && chat_id !== undefined) {
-          await this.options.directories.remove(chat_id);
+        if (chat_id !== undefined) {
+          if (temporary === "save") this.options.directories.release(chat_id);
+          if (temporary === "discard") await this.options.directories.remove(chat_id);
         }
       }
     }

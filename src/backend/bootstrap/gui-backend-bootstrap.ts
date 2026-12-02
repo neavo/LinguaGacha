@@ -108,7 +108,16 @@ export class GuiBackendBootstrap {
         proxyResolver: this.options.proxyResolver,
       });
       this.resources = resources;
-      await clear_temporary_data(resources);
+      const directories = new AgentWorkspaceDirectories(
+        resources.paths.get_agent_workspace_root_dir(),
+        default_native_fs,
+        (error) =>
+          resources.logManager.warning("Agent 工作区目录操作失败。", {
+            source: "agent_workspace",
+            error,
+          }),
+      );
+      await clear_temporary_data(resources, directories);
       const event_stream = new ApiStreamHub();
       this.event_stream = event_stream;
       const services = new BackendServices<AgentService>({
@@ -148,15 +157,6 @@ export class GuiBackendBootstrap {
       });
       this.package_sources = package_sources;
       const protectedChatIds = new Set<string>();
-      const directories = new AgentWorkspaceDirectories(
-        resources.paths.get_agent_workspace_root_dir(),
-        default_native_fs,
-        (error) =>
-          resources.logManager.warning("Agent 工作区目录操作失败。", {
-            source: "agent_workspace",
-            error,
-          }),
-      );
       const skills = new AgentSkillsService(
         resources.paths,
         resources.settings,
@@ -313,7 +313,10 @@ export class GuiBackendBootstrap {
 }
 
 /** GUI Backend 装配业务服务前清除上次启动遗留的可丢弃数据。 */
-async function clear_temporary_data(resources: BackendResources): Promise<void> {
+async function clear_temporary_data(
+  resources: BackendResources,
+  directories: AgentWorkspaceDirectories,
+): Promise<void> {
   const directory = resources.paths.get_temp_dir();
   try {
     await default_native_fs.remove_async(directory, { recursive: true, force: true });
@@ -324,6 +327,7 @@ async function clear_temporary_data(resources: BackendResources): Promise<void> 
       error,
     });
   }
+  await directories.remove_temporary(directory);
 }
 
 /** 将一次清理失败追加到共享生命周期结果。 */

@@ -223,13 +223,20 @@ describe("GuiBackendBootstrap 集成", () => {
   it("GUI 启动时递归清理上次遗留的临时数据", async () => {
     using root = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-temporary-data-"));
     const options = create_options(root.path);
-    const stale_file = path.join(new AppPathService(options).get_temp_dir(), "stale", "nested.bin");
-    fs.mkdirSync(path.dirname(stale_file), { recursive: true });
-    fs.writeFileSync(stale_file, "stale");
+    const paths = new AppPathService(options);
+    const temp = paths.get_temp_dir();
+    const workspace = paths.get_agent_workspace_root_dir();
+    const stale = path.join(temp, "nested", "stale.lg");
+    fs.mkdirSync(path.dirname(stale), { recursive: true });
+    fs.writeFileSync(stale, "stale");
+    const orphan = path.join(workspace, "current1");
+    fs.mkdirSync(orphan, { recursive: true });
+    fs.writeFileSync(path.join(orphan, ".project-path"), fs.realpathSync.native(stale));
     const bootstrap = new GuiBackendBootstrap(options);
     try {
       await bootstrap.start();
-      expect(fs.existsSync(stale_file)).toBe(false);
+      expect(fs.existsSync(temp)).toBe(false);
+      expect(fs.existsSync(orphan)).toBe(false);
     } finally {
       await bootstrap.stop();
     }
@@ -305,6 +312,49 @@ describe("GuiBackendBootstrap 集成", () => {
       expect(fs.existsSync(saved_path)).toBe(true);
     } finally {
       await bootstrap.stop();
+    }
+  });
+
+  it("未命名工程转正后重开失败，重启仍能从正式工程取回原附件", async () => {
+    using root = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-save-restart-"));
+    const options = create_options(root.path);
+    const saved = path.join(root.path, "saved.lg");
+    const first = new GuiBackendBootstrap(options);
+    let uploadId: string;
+    try {
+      const { apiBaseUrl, backendServices } = await first.start();
+      const post = project_api(apiBaseUrl);
+      const { data } = await post("/api/session/project/create-temporary", {});
+      const projectId = data.project.projectId;
+      const upload = await fetch(
+        `${apiBaseUrl}/api/agent/uploads?name=proof.txt&projectId=${projectId}`,
+        {
+          method: "POST",
+          body: "attachment",
+        },
+      );
+      uploadId = (await upload.json()).data.uploadId;
+      vi.spyOn(backendServices, "openAgent").mockRejectedValueOnce(
+        new Error("Cannot restore Agent."),
+      );
+      expect(
+        await post("/api/session/project/save-temporary", { projectId, path: saved }),
+      ).toMatchObject({
+        error: { code: "data.committed_sync_failed" },
+      });
+    } finally {
+      await first.stop();
+    }
+    const second = new GuiBackendBootstrap(options);
+    try {
+      const { apiBaseUrl } = await second.start();
+      const { data } = await project_api(apiBaseUrl)("/api/session/project/open", { path: saved });
+      const download = await fetch(
+        `${apiBaseUrl}/api/agent/uploads/${uploadId}?projectId=${data.project.projectId}`,
+      );
+      expect(await download.text()).toBe("attachment");
+    } finally {
+      await second.stop();
     }
   });
 

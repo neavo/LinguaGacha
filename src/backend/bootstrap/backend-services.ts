@@ -94,9 +94,11 @@ export interface BackendRuntimeServices {
   getSnapshot: () => { runtime: RuntimeActivitySnapshot }; // API 不接触 gate lease
 }
 
+export type TemporaryProjectAction = "discard" | "save";
+
 type ProjectAgentLifecycle = {
   cancel_uploads(): void;
-  dispose(options?: { remove_workspace?: boolean }): Promise<void>;
+  dispose(temporary?: TemporaryProjectAction): Promise<void>;
 };
 export type OpenProject<Agent extends ProjectAgentLifecycle = ProjectAgentLifecycle> = {
   id: string;
@@ -279,7 +281,7 @@ export class BackendServices<Agent extends ProjectAgentLifecycle = ProjectAgentL
     try {
       const revisions = project.cache.readSectionRevisions();
       if (!is_same_section_revisions(revisions, project.temporary_baseline)) return;
-      await this.dispose_project(project, { discard_temporary: true });
+      await this.dispose_project(project, "discard");
     } catch (error) {
       this.logManager.warning("未命名工程自动回收失败。", {
         source: "temporary_project_cleanup",
@@ -389,7 +391,7 @@ export class BackendServices<Agent extends ProjectAgentLifecycle = ProjectAgentL
     return this.globalGate.run_lifecycle(async () => {
       const project = this.projects.require(id);
       if (project.gate.busy) throw new AppError("runtime.busy");
-      await this.dispose_project(project, { discard_temporary: true });
+      await this.dispose_project(project, "discard");
       return this.list_projects();
     });
   }
@@ -477,7 +479,7 @@ export class BackendServices<Agent extends ProjectAgentLifecycle = ProjectAgentL
       this.options.database.check_rename_project_target(project.path, target_path);
 
       try {
-        await this.dispose_project(project);
+        await this.dispose_project(project, "save");
         await this.options.database.move_project_file(project.path, target_path);
       } catch (error) {
         return this.restore_project_after_move_failure(project, error);
@@ -771,12 +773,12 @@ export class BackendServices<Agent extends ProjectAgentLifecycle = ProjectAgentL
   /** 先封住写入，再收尾任务并释放连接和路由身份。 */
   private async dispose_project(
     project: OpenProject<Agent>,
-    options: { discard_temporary?: boolean } = {},
+    temporary?: TemporaryProjectAction,
   ): Promise<void> {
-    const discard = options.discard_temporary && project.temporary_baseline !== undefined;
+    const action = project.temporary_baseline === undefined ? undefined : temporary;
     await project.gate.stop_project_writes();
     const results = await Promise.allSettled([
-      project.agent?.dispose(discard ? { remove_workspace: true } : undefined),
+      project.agent?.dispose(action),
       project.batchTasks.dispose(),
     ]);
     project.unsubscribe();
@@ -786,7 +788,7 @@ export class BackendServices<Agent extends ProjectAgentLifecycle = ProjectAgentL
       this.projects.remove(project);
       this.publish_runtime();
     }
-    if (discard) {
+    if (action === "discard") {
       try {
         await this.options.database.remove_project_file(project.path);
       } catch (error) {
@@ -805,9 +807,7 @@ export class BackendServices<Agent extends ProjectAgentLifecycle = ProjectAgentL
 
   public async close_projects(): Promise<void> {
     const results = await Promise.allSettled(
-      [...this.projects.values()].map((project) =>
-        this.dispose_project(project, { discard_temporary: true }),
-      ),
+      [...this.projects.values()].map((project) => this.dispose_project(project, "discard")),
     );
     const errors = results.flatMap((result) =>
       result.status === "rejected" ? [result.reason] : [],
