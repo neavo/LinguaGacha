@@ -56,18 +56,12 @@ const SPEED_LABEL_KEYS = {
   DEFAULT: "model_page.fields.speed.default",
 } as const;
 
-/** 连接字段只有在单行显示不全时才展开完整值。 */
+/** 地址与密钥共用悬停预览，提示内容跟随当前输入值。 */
 function ConnectionInput(props: ComponentProps<typeof Input> & { value: string }): JSX.Element {
   return (
-    <Tooltip
-      disabled={!props.value}
-      onOpenChange={(open, event) => {
-        const input = event.trigger;
-        if (open && input && input.scrollWidth <= input.clientWidth) event.cancel();
-      }}
-    >
+    <Tooltip disabled={!props.value}>
       <TooltipTrigger render={<Input {...props} />} />
-      <TooltipContent side="bottom">{props.value}</TooltipContent>
+      <TooltipContent side="left">{props.value}</TooltipContent>
     </Tooltip>
   );
 }
@@ -163,7 +157,7 @@ export function ModelBasicSettingsDialog(props: ModelBasicSettingsDialogProps): 
             action={
               <Select
                 value={model.protocol}
-                disabled={props.readonly || model.group === "preset"}
+                disabled={props.readonly}
                 onValueChange={(value) => {
                   const protocol = protocols.find((option) => option === value);
                   if (protocol && protocol !== model.protocol) void props.onPatch({ protocol });

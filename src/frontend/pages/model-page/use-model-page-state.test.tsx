@@ -262,19 +262,11 @@ describe("useModelPageState", () => {
     expect(push_toast).toHaveBeenCalledWith("app.feedback.refresh_failed", expect.any(Error));
   });
 
-  it("加载并分组模型，自定义分组内唯一模型不能删除", async () => {
-    api_fetch_mock.mockResolvedValue(create_snapshot());
-    await render_hook();
-
-    expect(
-      latest_state?.grouped_categories.find((category) => category.group === "custom"),
-    ).toMatchObject({
-      models: [{ id: "custom" }, { id: "responses", protocol: "openai-responses" }],
-    });
+  it("最后一个自定义模型不能删除", async () => {
     const only = create_snapshot();
     only.snapshot.models.pop();
     api_fetch_mock.mockResolvedValueOnce(only);
-    await act(async () => latest_state?.refresh_snapshot());
+    await render_hook();
     await act(async () => latest_state?.request_delete_model("custom"));
 
     expect(latest_state?.confirm_state).toEqual({ kind: null, config_id: null });

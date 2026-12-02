@@ -327,7 +327,14 @@ describe("ModelService 配置管理", () => {
     expect(() => service.delete_model({ model_id: "sakura" })).toThrow();
 
     service.select_model({ target: "translation", model_id: "sakura" });
-    const connection = { api_url: "http://sakura.lan:8080", api_key: "local-key" };
+    expect(() =>
+      service.update_model({ model_id: "sakura", patch: { protocol: "openai-completions" } }),
+    ).toThrow();
+    const connection = {
+      protocol: "sakura",
+      api_url: "http://sakura.lan:8080",
+      api_key: "local-key",
+    };
     service.update_model({ model_id: "sakura", patch: connection });
     service.initialize_settings();
     expect(

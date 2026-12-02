@@ -8,14 +8,9 @@ import { useRuntimeSnapshot } from "@frontend/app/state/use-desktop-state";
 import { useModelCatalogRevision } from "@frontend/app/state/model-catalog-store";
 
 import { useI18n } from "@frontend/app/locale/locale-context";
-import type {
-  ModelCategorySnapshot,
-  ModelConfirmState,
-  ModelDialogState,
-} from "@frontend/pages/model-page/types";
+import type { ModelConfirmState, ModelDialogState } from "@frontend/pages/model-page/types";
 import { normalize_model_agent_config } from "@domain/model-agent";
-import { MODEL_GROUPS, type ProviderCatalogEntry, type ModelProviderId } from "@domain/model";
-import { MODEL_GROUP_TITLE_KEY } from "@frontend/features/model-selection/model-selection-meta";
+import type { ProviderCatalogEntry, ModelProviderId } from "@domain/model";
 
 import type {
   ModelProvidersResponse,
@@ -32,7 +27,6 @@ type UseModelPageStateResult = {
   load_status: "loading" | "ready" | "error";
   refresh_snapshot: () => Promise<void>;
   snapshot: ModelPageSnapshot;
-  grouped_categories: ModelCategorySnapshot[];
   readonly: boolean;
   test_disabled: boolean;
   auth_disabled: boolean;
@@ -180,19 +174,6 @@ export function useModelPageState(): UseModelPageStateResult {
       load_request_ref.current += 1;
     };
   }, [refresh_snapshot, catalog_revision]);
-
-  const grouped_categories = useMemo<ModelCategorySnapshot[]>(() => {
-    return MODEL_GROUPS.map((group) => {
-      return {
-        group,
-        title: t(MODEL_GROUP_TITLE_KEY[group]),
-        description: t(`model_page.category.${group}.description`),
-        accent_color: `var(--model-page-accent-${group})`,
-
-        models: snapshot.models.filter((model) => model.group === group),
-      };
-    });
-  }, [snapshot.models, t]);
 
   const active_dialog_model = useMemo(() => {
     return find_model(snapshot, dialog_state.config_id);
@@ -465,7 +446,6 @@ export function useModelPageState(): UseModelPageStateResult {
     load_status,
     refresh_snapshot,
     snapshot,
-    grouped_categories,
     readonly,
     test_disabled,
     auth_disabled,

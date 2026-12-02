@@ -3,6 +3,7 @@ import {
   type ProviderCatalogEntry,
   get_provider_display_name,
   type ModelProviderId,
+  MODEL_GROUPS,
 } from "@domain/model";
 import { useState, type JSX } from "react";
 import { AppContentState } from "@frontend/widgets/app-content-state";
@@ -102,15 +103,13 @@ export function ModelPage(): JSX.Element {
       />
 
       <section className="model-page__list" aria-label={t("model_page.title")}>
-        {model_page_state.grouped_categories.map((category) => (
+        {MODEL_GROUPS.map((group) => (
           <ModelCategoryCard
-            key={category.group}
-            title={category.title}
-            description={category.description}
-            accent_color={category.accent_color}
-            models={category.models}
+            key={group}
+            group={group}
+            models={model_page_state.snapshot.models.filter((model) => model.group === group)}
             add_action={
-              category.group === "custom" ? (
+              group === "custom" ? (
                 <AddModelButton
                   providers={model_page_state.providers}
                   disabled={model_page_state.readonly}
@@ -118,7 +117,7 @@ export function ModelPage(): JSX.Element {
                 />
               ) : null
             }
-            disabled={model_page_state.readonly || category.group === "preset"}
+            disabled={model_page_state.readonly || group === "preset"}
             on_reorder={model_page_state.request_reorder_models}
             render_model={(model, index, drag_disabled) => (
               <ModelItemChip

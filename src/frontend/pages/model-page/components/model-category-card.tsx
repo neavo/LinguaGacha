@@ -4,12 +4,12 @@ import { SORTABLE_PROVIDER_OPTIONS } from "@frontend/widgets/interactions/sortab
 import { useReorder } from "@frontend/widgets/interactions/use-reorder";
 
 import type { ModelEntrySnapshot } from "@frontend/pages/model-page/types";
+import { useI18n } from "@frontend/app/locale/locale-context";
+import { MODEL_GROUP_TITLE_KEY } from "@frontend/features/model-selection/model-selection-meta";
 import { Card, CardContent } from "@frontend/shadcn/card";
 
 type ModelCategoryCardProps = {
-  title: string;
-  description: string;
-  accent_color: string;
+  group: ModelEntrySnapshot["group"];
   models: ModelEntrySnapshot[];
   add_action: ReactNode;
   disabled: boolean;
@@ -19,6 +19,7 @@ type ModelCategoryCardProps = {
 
 /** 展示单个模型分类，并把有效拖拽结果转换为完整模型 ID 顺序。 */
 export function ModelCategoryCard(props: ModelCategoryCardProps): JSX.Element {
+  const { t } = useI18n();
   const reorder = useReorder({
     ids: props.models.map((model) => model.id),
     disabled: props.disabled,
@@ -33,12 +34,16 @@ export function ModelCategoryCard(props: ModelCategoryCardProps): JSX.Element {
           <div className="model-page__category-main">
             <div
               className="model-page__category-accent"
-              style={{ backgroundColor: props.accent_color }}
+              style={{ backgroundColor: `var(--model-page-accent-${props.group})` }}
               aria-hidden="true"
             />
             <div className="model-page__category-copy">
-              <h2 className="model-page__category-title font-medium">{props.title}</h2>
-              <p className="model-page__category-description">{props.description}</p>
+              <h2 className="model-page__category-title font-medium">
+                {t(MODEL_GROUP_TITLE_KEY[props.group])}
+              </h2>
+              <p className="model-page__category-description">
+                {t(`model_page.category.${props.group}.description`)}
+              </p>
             </div>
           </div>
           <div className="model-page__category-action">{props.add_action}</div>

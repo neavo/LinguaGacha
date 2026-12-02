@@ -89,14 +89,18 @@ describe("ModelBasicSettingsDialog", () => {
     });
   }
 
-  it("固定预设锁定协议，Sakura 显示单行密钥，账户预设隐藏连接字段", async () => {
+  it("预设可展开协议菜单，连接字段随认证方式显示", async () => {
     const on_patch = vi.fn(async () => true);
     await render_basic(
       on_patch,
       true,
       create_model_snapshot({ group: "preset", provider: "sakura", protocol: "sakura" }),
     );
-    expect(find_button("sakura").disabled).toBe(true);
+    await act(async () => find_button("sakura").click());
+    const option = document.querySelector<HTMLElement>('[role="option"]');
+    expect(option).not.toBeNull();
+    await act(async () => option!.click());
+    expect(on_patch).not.toHaveBeenCalled();
     expect(
       document.querySelector('input[placeholder="model_page.fields.api_url.placeholder"]'),
     ).not.toBeNull();
@@ -182,29 +186,17 @@ describe("ModelBasicSettingsDialog", () => {
     expect(api_fetch_mock).toHaveBeenCalledTimes(2);
   });
 
-  it("连接输入框仅在内容溢出时提示完整值", async () => {
+  it("连接输入框悬停时提示完整值", async () => {
     await render_basic(vi.fn(async () => true));
     const input = document.querySelector<HTMLInputElement>(
       'input[placeholder="model_page.fields.api_url.placeholder"]',
     )!;
     vi.useFakeTimers();
-    Object.defineProperty(input, "scrollWidth", { value: 180 });
-    const hover = async () => {
-      await act(async () => {
-        input.dispatchEvent(new MouseEvent("mouseenter", { bubbles: true }));
-        input.dispatchEvent(new MouseEvent("mousemove", { bubbles: true }));
-        vi.runAllTimers();
-      });
-    };
-    Object.defineProperty(input, "clientWidth", { configurable: true, value: 180 });
-    await hover();
-    expect(document.querySelector('[role="tooltip"][data-open]')).toBeNull();
     await act(async () => {
-      input.dispatchEvent(new MouseEvent("mouseleave", { bubbles: true }));
+      input.dispatchEvent(new MouseEvent("mouseenter", { bubbles: true }));
+      input.dispatchEvent(new MouseEvent("mousemove", { bubbles: true }));
       vi.runAllTimers();
     });
-    Object.defineProperty(input, "clientWidth", { value: 100 });
-    await hover();
     expect(document.querySelector('[role="tooltip"][data-open]')?.textContent).toBe(input.value);
   });
 

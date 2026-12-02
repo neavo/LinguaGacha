@@ -1,6 +1,3 @@
-import type { ModelGroup } from "@domain/model";
-import type { ModelEntrySnapshot } from "@shared/model-page";
-
 export type { ModelEntrySnapshot } from "@shared/model-page";
 
 export type ModelDialogState =
@@ -14,11 +11,3 @@ export type ModelConfirmState =
   | { kind: "logout"; config_id: null }
   | { kind: "delete"; config_id: string }
   | { kind: "reset"; config_id: string };
-
-export type ModelCategorySnapshot = {
-  group: ModelGroup;
-  title: string;
-  description: string;
-  accent_color: string;
-  models: ModelEntrySnapshot[];
-};

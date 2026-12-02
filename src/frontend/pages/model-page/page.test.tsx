@@ -62,16 +62,6 @@ function create_model_page_state() {
       snapshot: { models: [model] },
       readonly: false,
       test_disabled: false,
-      grouped_categories: [
-        {
-          group: "preset",
-          title: "预设模型",
-          description: "model_page.category.preset.description",
-          accent_color: "blue",
-
-          models: [model],
-        },
-      ],
       dialog_state: { kind: null, config_id: null },
       active_dialog_model: null,
       confirm_state: { kind: null, config_id: null },
@@ -129,11 +119,6 @@ describe("ModelPage", () => {
 
   it("供应商仅在确认后创建，取消丢弃选择，失败可直接重试", async () => {
     const { state } = create_model_page_state();
-    state.grouped_categories.push({
-      ...state.grouped_categories[0]!,
-      group: "custom",
-      models: [],
-    });
     state.request_add_model.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
     use_model_page_state_mock.mockReturnValue(state);
     container = document.createElement("div");
@@ -161,7 +146,6 @@ describe("ModelPage", () => {
     const { open_dialog, state } = create_model_page_state();
     const other = create_model_snapshot({ id: "other", name: "另一个模型" });
     state.snapshot.models.push(other);
-    state.grouped_categories[0]!.models.push(other);
     use_model_page_state_mock.mockReturnValue(state);
     container = document.createElement("div");
     document.body.append(container);

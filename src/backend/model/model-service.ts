@@ -650,20 +650,19 @@ export class ModelService {
     };
   }
 
-  /**
-   * 仅应用允许字段，防止模型配置被任意键污染
-   */
+  /** 合并模型的可编辑字段，再按供应商规则生成可保存的配置。 */
   private apply_patch(model: ModelConfig, patch: JsonRecord): ModelConfig {
     const rule = this.providers.resolve(model.provider);
     const result: JsonRecord = { ...model };
     for (const [key, value] of Object.entries(patch)) {
       switch (key) {
         case "protocol":
-          if (rule.preset || !supports_provider_protocol(rule, value))
+          if (!supports_provider_protocol(rule, value))
             throw new AppErrors.AppError("request.validation_failed", {
               public_details: { field: key },
             });
           result[key] = value;
+          // 切换协议时仅跟随供应商默认地址，用户指定的地址优先。
           if (
             !Object.hasOwn(patch, "api_url") &&
             (!model.api_url || model.api_url === rule.urls[model.protocol])
