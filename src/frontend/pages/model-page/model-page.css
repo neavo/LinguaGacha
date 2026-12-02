@@ -46,7 +46,7 @@
   border-color: color-mix(in srgb, var(--model-slot-color) 48%, var(--model-page-slot-border) 52%);
 }
 
-.model-page__usage-slot:is(:hover, :focus-within) {
+.model-page__usage-slot:is(:hover, :has(:focus-visible)) {
   border-color: var(--model-slot-color);
   background: color-mix(
     in srgb,
@@ -178,7 +178,7 @@
   transition: opacity 140ms ease;
 }
 
-.model-page__usage-slot:is(:hover, :focus-within) .model-page__usage-clear {
+.model-page__usage-slot:is(:hover, :has(:focus-visible)) .model-page__usage-clear {
   opacity: 1;
   pointer-events: auto;
 }
