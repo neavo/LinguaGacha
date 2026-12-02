@@ -36,6 +36,7 @@ describe("provider-model-list", () => {
     expect(resolve).toHaveBeenCalledWith("session");
     expect(fetch_mock).toHaveBeenCalledExactlyOnceWith("https://api.openai.com/v1/models", {
       method: "GET",
+      redirect: "error",
       headers: expect.objectContaining({ Authorization: "Bearer oauth-token" }),
     });
   });

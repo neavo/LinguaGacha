@@ -85,7 +85,13 @@ describe("ModelItemChip", () => {
   it("ChatGPT 固定入口随账户快照更新图标状态", async () => {
     container = document.createElement("div");
     root = createRoot(container);
-    const snapshot = { instance_id: "chip", revision: 1, connected: false, login: null };
+    const snapshot = {
+      instance_id: "chip",
+      revision: 1,
+      email: null,
+      connected: false,
+      login: null,
+    };
     await act(async () => {
       apply_model_auth_snapshot(snapshot);
       root?.render(
@@ -107,7 +113,12 @@ describe("ModelItemChip", () => {
     const chip = container.querySelector("[data-auth-state]");
     expect(chip?.getAttribute("data-auth-state")).toBe("disconnected");
     await act(async () => {
-      apply_model_auth_snapshot({ ...snapshot, revision: 2, connected: true });
+      apply_model_auth_snapshot({
+        ...snapshot,
+        revision: 2,
+        email: "account@example.test",
+        connected: true,
+      });
     });
     expect(chip?.getAttribute("data-auth-state")).toBe("connected");
   });

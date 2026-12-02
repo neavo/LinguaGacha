@@ -18,6 +18,7 @@ export const zh_cn_model_page = {
   },
   copy_name: "{NAME}_副本",
   action: {
+    view_usage: "查看额度",
     reset: "重置模型",
     delete: "删除模型",
     copy: "生成副本",
@@ -51,6 +52,7 @@ export const zh_cn_model_page = {
     test_failed: "模型测试失败 …",
   },
   fields: {
+    account: { title: "账户信息", description: "当前账户为 {ACCOUNT}", disconnected: "当前未登录" },
     protocol: { title: "接口协议", description: "此模型配置使用的请求协议" },
     speed: {
       ultrafast: "UltraFast",

@@ -1,6 +1,8 @@
+import { useExternalLink } from "@frontend/app/desktop/use-external-link";
+import { useModelAuthSnapshot } from "@frontend/app/state/model-auth-store";
 import type { LocaleKey } from "@shared/i18n";
 import { SettingsList } from "@frontend/widgets/settings-list/settings-list";
-import { PencilLine, RefreshCw, Send } from "lucide-react";
+import { ExternalLink, PencilLine, RefreshCw, Send } from "lucide-react";
 import { Fragment, type ComponentProps, type JSX, useEffect, useState } from "react";
 
 import {
@@ -37,6 +39,8 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@frontend/shadcn/toolti
 import { AppPageDialog } from "@frontend/widgets/app-page-dialog";
 import { SettingCardRow } from "@frontend/widgets/setting-card-row/setting-card-row";
 
+const CHATGPT_USAGE_URL = "https://chatgpt.com/settings/usage";
+
 type ModelBasicSettingsDialogProps = {
   provider?: ProviderRule | undefined;
   open: boolean;
@@ -69,6 +73,8 @@ function ConnectionInput(props: ComponentProps<typeof Input> & { value: string }
 /** 编辑显示名称、连接信息、思考与速度等级。 */
 export function ModelBasicSettingsDialog(props: ModelBasicSettingsDialogProps): JSX.Element | null {
   const { t } = useI18n();
+  const email = useModelAuthSnapshot()?.email;
+  const open_link = useExternalLink();
   // 手动输入与目录选择共用一个编辑入口，一次只打开一个。
   const [model_id_editor, set_model_id_editor] = useState<null | "input" | "selector">(null);
   const [model_id_input_value, set_model_id_input_value] = useState("");
@@ -85,6 +91,8 @@ export function ModelBasicSettingsDialog(props: ModelBasicSettingsDialogProps): 
   }
 
   const model = props.model;
+  const name_readonly = props.readonly || model.group === "preset";
+  const access = get_model_access(model);
   const protocols = MODEL_PROTOCOLS.filter((protocol) =>
     props.provider
       ? supports_provider_protocol(props.provider, protocol)
@@ -138,13 +146,13 @@ export function ModelBasicSettingsDialog(props: ModelBasicSettingsDialogProps): 
               <Input
                 className="model-page__field model-page__field--md"
                 value={model.name}
-                readOnly={props.readonly}
+                readOnly={name_readonly}
                 placeholder={t("model_page.fields.name.placeholder")}
-                onChange={(event) => {
-                  void props.onPatch({
-                    name: event.target.value.trim(),
-                  });
-                }}
+                onChange={
+                  name_readonly
+                    ? undefined
+                    : (event) => void props.onPatch({ name: event.target.value.trim() })
+                }
               />
             }
           />
@@ -178,7 +186,7 @@ export function ModelBasicSettingsDialog(props: ModelBasicSettingsDialogProps): 
               </Select>
             }
           />
-          {get_model_access(model) === "api_key" ? (
+          {access === "api_key" ? (
             <>
               <SettingCardRow
                 variant="group"
@@ -342,6 +350,30 @@ export function ModelBasicSettingsDialog(props: ModelBasicSettingsDialogProps): 
               </Select>
             }
           />
+
+          {access === "chatgpt" ? (
+            <SettingCardRow
+              variant="group"
+              action_width="content"
+              title={t("model_page.fields.account.title")}
+              description={
+                email
+                  ? t("model_page.fields.account.description").replace("{ACCOUNT}", () => email)
+                  : t("model_page.fields.account.disconnected")
+              }
+              action={
+                <AppButton
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => void open_link(CHATGPT_USAGE_URL)}
+                >
+                  <ExternalLink data-icon="inline-start" />
+                  {t("model_page.action.view_usage")}
+                </AppButton>
+              }
+            />
+          ) : null}
         </SettingsList>
       </AppPageDialog>
 

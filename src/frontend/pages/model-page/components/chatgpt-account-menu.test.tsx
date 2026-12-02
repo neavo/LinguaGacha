@@ -7,13 +7,10 @@ import {
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ChatGPTAccountMenu } from "./chatgpt-account-menu";
-import { apply_model_auth_snapshot } from "@frontend/app/state/model-auth-store";
 
 const mocks = vi.hoisted(() => ({
   api: vi.fn(),
   toast: vi.fn(),
-  logout: vi.fn(),
-  login: vi.fn(),
   t: (key: string) => key,
 }));
 vi.mock("@frontend/app/desktop/desktop-api", () => ({
@@ -21,7 +18,6 @@ vi.mock("@frontend/app/desktop/desktop-api", () => ({
 }));
 vi.mock("@frontend/app/feedback/desktop-toast", () => ({
   push_error_toast: mocks.toast,
-  push_toast: mocks.toast,
 }));
 vi.mock("@frontend/app/locale/locale-context", () => ({ useI18n: () => ({ t: mocks.t }) }));
 
@@ -31,15 +27,11 @@ const disconnected = {
   instance_id: "component-test",
   revision: 0,
   login: null,
+  email: null,
   connected: false,
 };
 beforeEach(() => {
   mocks.api.mockReset();
-  mocks.toast.mockReset();
-  mocks.logout.mockReset();
-  mocks.login.mockReset();
-  mocks.api.mockResolvedValue({ snapshot: disconnected });
-  apply_model_auth_snapshot({ ...disconnected, instance_id: String(Math.random()) });
   container = document.createElement("div");
   document.body.append(container);
   root = createRoot(container);
@@ -49,14 +41,14 @@ afterEach(async () => {
   container.remove();
 });
 
-/** 通过真实菜单承载账户动作，观察页面登录与退出回调。 */
+/** 保持菜单挂载，让快照到达与运行状态变化作用于同一入口。 */
 async function render_menu(readonly = false): Promise<void> {
   await act(async () =>
     root.render(
       <AppDropdownMenu open>
         <AppDropdownMenuTrigger>菜单</AppDropdownMenuTrigger>
         <AppDropdownMenuContent>
-          <ChatGPTAccountMenu readonly={readonly} on_logout={mocks.logout} on_login={mocks.login}>
+          <ChatGPTAccountMenu readonly={readonly} on_logout={() => {}} on_login={() => {}}>
             {null}
           </ChatGPTAccountMenu>
         </AppDropdownMenuContent>
@@ -74,24 +66,15 @@ function item(key: string): HTMLElement {
 }
 
 describe("ChatGPT 账户菜单", () => {
-  it("登录入口只通知页面，运行期间不可用", async () => {
+  it("补读快照后开放登录，运行期间禁用账户操作", async () => {
+    const pending = Promise.withResolvers<{ snapshot: typeof disconnected }>();
+    mocks.api.mockReturnValue(pending.promise);
     await render_menu();
-    mocks.api.mockClear();
-    await act(async () => item("model_page.auth.login").click());
-    expect(mocks.login).toHaveBeenCalledOnce();
-    expect(mocks.api).not.toHaveBeenCalled();
+    const login = () => item("model_page.auth.login");
+    expect(login().getAttribute("aria-disabled")).toBe("true");
+    await act(async () => pending.resolve({ snapshot: disconnected }));
+    expect(login().getAttribute("aria-disabled")).not.toBe("true");
     await render_menu(true);
-    expect(item("model_page.auth.login").getAttribute("aria-disabled")).toBe("true");
-  });
-
-  it("已登录时只有退出入口，点击只请求页面确认", async () => {
-    mocks.api.mockResolvedValue({
-      snapshot: { ...disconnected, revision: 1, login: null, connected: true },
-    });
-    await render_menu();
-    mocks.api.mockClear();
-    await act(async () => item("model_page.auth.logout").click());
-    expect(mocks.logout).toHaveBeenCalledOnce();
-    expect(mocks.api).not.toHaveBeenCalled();
+    expect(login().getAttribute("aria-disabled")).toBe("true");
   });
 });

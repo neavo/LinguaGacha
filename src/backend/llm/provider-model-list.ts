@@ -29,10 +29,14 @@ export async function list_available_models(
       });
       const credential = await auth.resolve(auth.bind());
       const data = read_json_record(
-        await fetch_json(`${CHATGPT_BASE_URL}/models`, {
-          ...snapshot.headers,
-          Authorization: `Bearer ${credential.apiKey}`,
-        }),
+        await fetch_json(
+          `${CHATGPT_BASE_URL}/models`,
+          {
+            ...snapshot.headers,
+            Authorization: `Bearer ${credential.apiKey}`,
+          },
+          { redirect: "error" },
+        ),
       );
       const entries = Array.isArray(data["models"]) ? data["models"] : [];
       return entries.flatMap((value) => {
@@ -127,8 +131,12 @@ async function fetch_anthropic_available_models(
 /**
  * fetch 只负责 HTTP，并把非成功状态收窄为安全公开详情；列表字段解释留在调用点。
  */
-async function fetch_json(url: string, headers: Record<string, string>): Promise<JsonValue> {
-  const response = await fetch(url, { headers, method: "GET" });
+async function fetch_json(
+  url: string,
+  headers: Record<string, string>,
+  options?: Pick<RequestInit, "redirect">,
+): Promise<JsonValue> {
+  const response = await fetch(url, { headers, method: "GET", ...options });
   if (!response.ok) {
     throw await read_provider_response_error(response);
   }

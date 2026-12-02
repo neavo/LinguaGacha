@@ -1,3 +1,4 @@
+import { apply_model_auth_snapshot } from "@frontend/app/state/model-auth-store";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -5,13 +6,15 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { ModelBasicSettingsDialog } from "./model-basic-settings-dialog";
 import { create_model_snapshot } from "@frontend/pages/model-page/model-test-fixture";
 
-const { api_fetch_mock, translate } = vi.hoisted(() => ({
+const { api_fetch_mock, open_external_url, translate } = vi.hoisted(() => ({
   api_fetch_mock: vi.fn(),
-  translate: (key: string) => key, // 与真实语言上下文一样保持稳定引用
+  open_external_url: vi.fn(),
+  translate: (key: string) => (key === "model_page.fields.account.description" ? "{ACCOUNT}" : key), // 与真实语言上下文一样保持稳定引用
 }));
 
 vi.mock("@frontend/app/desktop/desktop-api", () => ({
   api_fetch: api_fetch_mock,
+  open_external_url,
 }));
 
 vi.mock("@frontend/app/locale/locale-context", () => ({
@@ -117,6 +120,34 @@ describe("ModelBasicSettingsDialog", () => {
     );
     expect(document.querySelector(key)).toBeNull();
   });
+  it("ChatGPT 显示只读名称和当前账户，任务期间也可查看额度", async () => {
+    const on_patch = vi.fn(async () => true);
+    const model = create_model_snapshot({ group: "preset", provider: "chatgpt", protocol: "siwc" });
+    const snapshot = {
+      instance_id: "dialog",
+      revision: 1,
+      connected: true,
+      email: "reader@example.test",
+      login: null,
+    };
+    apply_model_auth_snapshot(snapshot);
+    await render_basic(on_patch, true, model);
+    const name = document.querySelector<HTMLInputElement>(
+      'input[placeholder="model_page.fields.name.placeholder"]',
+    )!;
+    expect(name.readOnly).toBe(true);
+    await render_basic(on_patch, true, model, true);
+    expect(document.body.textContent).toContain(snapshot.email);
+    await act(async () => find_button("model_page.action.view_usage").click());
+    expect(open_external_url).toHaveBeenCalledWith("https://chatgpt.com/settings/usage");
+    await act(async () =>
+      apply_model_auth_snapshot({ ...snapshot, revision: 2, connected: false, email: null }),
+    );
+    expect(document.body.textContent).toContain("model_page.fields.account.disconnected");
+    await render_basic(on_patch);
+    expect(document.body.textContent).not.toContain("model_page.action.view_usage");
+  });
+
   it("手动输入保存成功后关闭，失败时保留草稿", async () => {
     const on_patch = vi.fn(async () => false);
     await render_basic(on_patch);

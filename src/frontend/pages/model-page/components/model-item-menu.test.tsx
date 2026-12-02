@@ -73,18 +73,34 @@ describe("ModelItemMenu", () => {
   });
 
   it("OAuth 账户入口随连接状态切换并转交页面操作", async () => {
-    const snapshot = { instance_id: "menu-login", revision: 0, login: null, connected: false };
+    const snapshot = {
+      instance_id: "menu-login",
+      revision: 0,
+      login: null,
+      email: null,
+      connected: false,
+    };
     apply_model_auth_snapshot(snapshot);
     api_fetch_mock.mockResolvedValue({ snapshot });
     const props = await render_menu({
       model: create_model_snapshot({ group: "preset", provider: "chatgpt", protocol: "siwc" }),
     });
     await act(async () => {
+      expect(document.querySelectorAll('[role="menuitem"]')).toHaveLength(1);
       menu_item("model_page.auth.login")!.click();
     });
     expect(props.on_login).toHaveBeenCalledOnce();
-    await act(async () => apply_model_auth_snapshot({ ...snapshot, revision: 1, connected: true }));
+    await act(async () =>
+      apply_model_auth_snapshot({
+        ...snapshot,
+        revision: 1,
+        email: "account@example.test",
+        connected: true,
+      }),
+    );
     expect(menu_item("model_page.auth.login")).toBeUndefined();
+    expect(menu_item("model_page.action.basic_settings")).toBeDefined();
+    expect(menu_item("model_page.action.reset")).toBeDefined();
     await act(async () => {
       menu_item("model_page.auth.logout")!.click();
     });

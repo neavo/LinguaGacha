@@ -20,6 +20,7 @@ export const ko_kr_model_page = {
   },
   copy_name: "{NAME}_사본",
   action: {
+    view_usage: "사용량 보기",
     reset: "모델 초기화",
     delete: "모델 삭제",
     copy: "복제",
@@ -53,6 +54,11 @@ export const ko_kr_model_page = {
     test_failed: "모델 테스트에 실패했습니다. 잠시 후 다시 시도해 주세요 …",
   },
   fields: {
+    account: {
+      title: "계정 정보",
+      description: "현재 계정은 {ACCOUNT}입니다",
+      disconnected: "로그인하지 않음",
+    },
     protocol: { title: "API 프로토콜", description: "이 모델 설정에 사용할 요청 프로토콜" },
     speed: {
       ultrafast: "UltraFast",

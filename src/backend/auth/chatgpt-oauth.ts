@@ -1,3 +1,4 @@
+import { setTimeout as delay } from "node:timers/promises";
 import { randomBytes, createHash, randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import { createRemoteJWKSet, customFetch, jwtVerify } from "jose";
@@ -16,6 +17,7 @@ const CALLBACK_PATH = "/auth/callback";
 const DIRECT_SCOPE = "chatgpt.tokens.use.direct";
 const SCOPES = `openid profile email offline_access resource.invoke ${DIRECT_SCOPE}`;
 const TOKEN_TIMEOUT_MS = 15_000;
+const REVOKE_RETRY_DELAY_MS = 300;
 const AUTH_RANDOM_BYTES = 32; // 256 位随机性，同时满足 PKCE verifier 的长度要求。
 const TERMINAL_REFRESH_ERRORS = new Set([
   "invalid_grant",
@@ -35,16 +37,23 @@ export interface ChatGPTCredential extends OAuthCredential {
   session_id: string; // 登录替换身份，刷新保持不变，任务据此拒绝其它连接。
 }
 
+/** 认证请求携带凭据或校验密钥，限定请求时间并禁止跟随重定向。 */
+function fetch_auth(url: string | URL, signal: AbortSignal, init?: RequestInit): Promise<Response> {
+  return fetch(url, {
+    ...init,
+    redirect: "error",
+    signal: AbortSignal.any([signal, init?.signal ?? AbortSignal.timeout(TOKEN_TIMEOUT_MS)]),
+  });
+}
+
 /** token 接口保留原始错误消息，刷新失效和重试资格作为内部事实。 */
 async function request_token(
   body: URLSearchParams,
   signal: AbortSignal,
 ): Promise<Record<string, unknown>> {
-  const response = await fetch(TOKEN_URL, {
+  const response = await fetch_auth(TOKEN_URL, signal, {
     method: "POST",
-    headers: { "content-type": "application/x-www-form-urlencoded" },
     body,
-    signal: AbortSignal.any([signal, AbortSignal.timeout(TOKEN_TIMEOUT_MS)]),
   });
   if (!response.ok) {
     const error = await read_provider_response_error(response, {
@@ -63,7 +72,15 @@ async function request_token(
 /** 只接收可续期且获得套餐权限的 token，保留真实到期时间。 */
 function token_fields(
   data: Record<string, unknown>,
+  previous_scopes?: readonly string[],
 ): Pick<ChatGPTCredential, "access" | "refresh" | "expires" | "scopes"> {
+  const scope = data["scope"]; // 刷新响应可省略 `scope` 并沿用已授予的权限。
+  const scopes =
+    typeof scope === "string"
+      ? scope.split(/\s+/u)
+      : scope === undefined
+        ? previous_scopes
+        : undefined;
   if (
     typeof data["access_token"] !== "string" ||
     data["access_token"] === "" ||
@@ -72,10 +89,9 @@ function token_fields(
     typeof data["expires_in"] !== "number" ||
     !Number.isFinite(data["expires_in"]) ||
     data["expires_in"] <= 0 ||
-    typeof data["scope"] !== "string"
+    scopes === undefined
   )
     throw auth_error("Invalid ChatGPT token response.");
-  const scopes = data["scope"].split(/\s+/u);
   if (!scopes.includes(DIRECT_SCOPE))
     throw create_provider_error("ChatGPT plan usage was not authorized.", undefined, {
       auth_invalid: true,
@@ -85,7 +101,7 @@ function token_fields(
     access: data["access_token"],
     refresh: data["refresh_token"],
     expires: Date.now() + data["expires_in"] * 1_000,
-    scopes,
+    scopes: [...scopes],
   };
 }
 
@@ -97,18 +113,25 @@ function auth_error(reason: string): AppError {
 /** OIDC 元数据只接受同一官方认证源，发现的端点不能改变凭据发送边界。 */
 async function read_metadata(
   signal: AbortSignal,
-): Promise<{ jwks_uri: URL; revocation_endpoint: URL }> {
-  const response = await fetch(METADATA_URL, { signal });
+): Promise<{ jwks_uri: URL; revocation_endpoint: URL | null }> {
+  const response = await fetch_auth(METADATA_URL, signal);
   if (!response.ok) throw await read_provider_response_error(response);
   const data: unknown = await response.json();
   if (!is_json_record(data) || data["issuer"] !== ISSUER)
     throw auth_error("ChatGPT identity issuer did not match.");
   const endpoint = (key: string): URL => {
-    const url = new URL(String(data[key] ?? ""));
-    if (url.origin !== ISSUER) throw auth_error("Invalid ChatGPT authentication endpoint.");
+    const value = data[key];
+    const url = typeof value === "string" ? URL.parse(value) : null;
+    if (url?.origin !== ISSUER) throw auth_error("Invalid ChatGPT authentication endpoint.");
     return url;
   };
-  return { jwks_uri: endpoint("jwks_uri"), revocation_endpoint: endpoint("revocation_endpoint") };
+  return {
+    jwks_uri: endpoint("jwks_uri"),
+    revocation_endpoint:
+      data["revocation_endpoint"] == null || data["revocation_endpoint"] === ""
+        ? null
+        : endpoint("revocation_endpoint"),
+  };
 }
 
 /** 登录只确认身份和套餐授权；目录获取与推理始终由用户另行触发。 */
@@ -128,11 +151,18 @@ export async function start_chatgpt_login(options: {
   void callback.promise.catch(() => undefined);
   let accepted = false; // 同一授权尝试只接受一次有效回调。
   const server = createServer((request, response) => {
+    response.setHeader("Cache-Control", "no-store");
+    response.setHeader("Referrer-Policy", "no-referrer");
     const url = URL.parse(request.url ?? "/", "http://127.0.0.1");
     if (
       accepted ||
+      request.method !== "GET" ||
+      request.headers.host !== expected_host ||
       url === null ||
       url.pathname !== CALLBACK_PATH ||
+      url.searchParams.getAll("state").length !== 1 ||
+      url.searchParams.getAll("code").length > 1 ||
+      url.searchParams.getAll("client_id").length > 1 ||
       url.searchParams.get("state") !== state
     ) {
       response.writeHead(400).end("Invalid authorization callback.");
@@ -183,7 +213,8 @@ export async function start_chatgpt_login(options: {
   const address = server.address();
   if (address === null || typeof address === "string")
     throw auth_error("Unable to start the sign-in callback.");
-  const redirect_uri = `http://127.0.0.1:${address.port}${CALLBACK_PATH}`;
+  const expected_host = `127.0.0.1:${address.port}`;
+  const redirect_uri = `http://${expected_host}${CALLBACK_PATH}`;
   const url = new URL(AUTHORIZE_URL);
   url.search = new URLSearchParams({
     // 显式登录总是重新选择账号；已签发 client ID 只用于当前凭据的刷新与撤销。
@@ -217,7 +248,7 @@ export async function start_chatgpt_login(options: {
         throw auth_error("ChatGPT did not return an ID token.");
       const metadata = await read_metadata(signal);
       const keys = createRemoteJWKSet(metadata.jwks_uri, {
-        [customFetch]: (input, init) => fetch(input, { ...init, signal }),
+        [customFetch]: (input, init) => fetch_auth(input, signal, init),
       });
       const { payload } = await jwtVerify(data["id_token"], keys, {
         issuer: ISSUER,
@@ -258,7 +289,7 @@ export async function refresh_chatgpt_credential(
     }),
     signal,
   );
-  return { ...credential, ...token_fields(data) };
+  return { ...credential, ...token_fields(data, credential.scopes) };
 }
 
 /** 向官方发现的端点撤销可续期会话，本地清理由账户服务持有。 */
@@ -267,15 +298,28 @@ export async function revoke_chatgpt_session(
   signal: AbortSignal,
 ): Promise<void> {
   const metadata = await read_metadata(signal);
-  const response = await fetch(metadata.revocation_endpoint, {
-    method: "POST",
-    headers: { "content-type": "application/x-www-form-urlencoded" },
-    signal,
-    body: new URLSearchParams({
-      token: credential.refresh,
-      token_type_hint: "refresh_token",
-      client_id: credential.clientId,
-    }),
+  if (!metadata.revocation_endpoint) return;
+  const body = new URLSearchParams({
+    token: credential.refresh,
+    token_type_hint: "refresh_token",
+    client_id: credential.clientId,
   });
-  if (response.status !== 200) throw await read_provider_response_error(response);
+  for (let attempt = 0; ; attempt += 1) {
+    let response: Response | undefined;
+    try {
+      response = await fetch_auth(metadata.revocation_endpoint, signal, { method: "POST", body });
+    } catch (cause) {
+      signal.throwIfAborted();
+      if (attempt > 0) throw cause;
+    }
+    if (response) {
+      if (response.status === 200) {
+        await response.body?.cancel();
+        return;
+      }
+      if (response.status < 500 || attempt > 0) throw await read_provider_response_error(response);
+      await response.body?.cancel();
+    }
+    await delay(REVOKE_RETRY_DELAY_MS, undefined, { signal });
+  }
 }

@@ -2,7 +2,7 @@ import { push_error_toast, push_toast } from "@frontend/app/feedback/desktop-toa
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { api_fetch, api_get } from "@frontend/app/desktop/desktop-api";
-import type { ChatGPTAuthSnapshot } from "@shared/model-auth";
+import type { ChatGPTLogoutResponse } from "@shared/model-auth";
 import { apply_model_auth_snapshot } from "@frontend/app/state/model-auth-store";
 import { useRuntimeSnapshot } from "@frontend/app/state/use-desktop-state";
 import { useModelCatalogRevision } from "@frontend/app/state/model-catalog-store";
@@ -404,10 +404,10 @@ export function useModelPageState(): UseModelPageStateResult {
 
     try {
       if (current_confirm_state.kind === "logout") {
-        const payload = await api_fetch<{
-          snapshot: ChatGPTAuthSnapshot;
-        }>("/api/models/auth/logout", {});
+        const payload = await api_fetch<ChatGPTLogoutResponse>("/api/models/auth/logout", {});
         apply_model_auth_snapshot(payload.snapshot);
+        set_snapshot(payload.models);
+        if (dialog_state.config_id === "chatgpt") set_dialog_state(close_dialog_state());
       } else if (current_confirm_state.kind === "delete") {
         const payload = await api_fetch<ModelPageSnapshotResponse>("/api/models/delete", {
           model_id: current_confirm_state.config_id,

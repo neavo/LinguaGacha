@@ -23,6 +23,7 @@ export const de_de_model_page = {
   },
   copy_name: "{NAME}_Kopie",
   action: {
+    view_usage: "Nutzung anzeigen",
     reset: "Modell zurücksetzen",
     delete: "Modell löschen",
     copy: "Duplizieren",
@@ -57,6 +58,11 @@ export const de_de_model_page = {
     test_failed: "Modelltest fehlgeschlagen. Bitte später erneut versuchen …",
   },
   fields: {
+    account: {
+      title: "Konto",
+      description: "Angemeldet als {ACCOUNT}",
+      disconnected: "Nicht angemeldet",
+    },
     protocol: {
       title: "API-Protokoll",
       description: "Anfrageprotokoll für diese Modellkonfiguration",

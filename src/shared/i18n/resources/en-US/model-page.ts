@@ -23,6 +23,7 @@ export const en_us_model_page = {
   },
   copy_name: "{NAME}_copy",
   action: {
+    view_usage: "View usage",
     reset: "Reset model",
     delete: "Delete model",
     copy: "Duplicate",
@@ -56,6 +57,11 @@ export const en_us_model_page = {
     test_failed: "Failed to test the model. Please try again later …",
   },
   fields: {
+    account: {
+      title: "Account",
+      description: "Signed in as {ACCOUNT}",
+      disconnected: "Not signed in",
+    },
     protocol: {
       title: "API protocol",
       description: "Request protocol used by this model configuration",

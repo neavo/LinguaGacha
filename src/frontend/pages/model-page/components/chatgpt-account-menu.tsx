@@ -38,37 +38,25 @@ export function ChatGPTAccountMenu(props: {
     };
   }, [t]);
 
+  const connected = snapshot?.connected;
   const account_action = (
     <AppDropdownMenuGroup>
       <AppDropdownMenuItem
-        disabled={props.readonly}
-        onClick={() => {
-          if (snapshot?.connected) props.on_logout();
-          else props.on_login();
-        }}
+        disabled={props.readonly || snapshot === null}
+        onClick={connected ? props.on_logout : props.on_login}
       >
-        {snapshot?.connected ? <LogOut /> : <LogIn />}
-        {t(snapshot?.connected ? "model_page.auth.logout" : "model_page.auth.login")}
+        {connected ? <LogOut /> : <LogIn />}
+        {t(connected ? "model_page.auth.logout" : "model_page.auth.login")}
       </AppDropdownMenuItem>
     </AppDropdownMenuGroup>
   );
 
-  // 普通模型操作保持同一位置与组件身份，登录置顶、退出置底共用账户快照。
+  if (!connected) return account_action;
   return (
     <>
-      {!snapshot?.connected ? (
-        <>
-          {account_action}
-          <AppDropdownMenuSeparator />
-        </>
-      ) : null}
       {props.children}
-      {snapshot?.connected ? (
-        <>
-          <AppDropdownMenuSeparator />
-          {account_action}
-        </>
-      ) : null}
+      <AppDropdownMenuSeparator />
+      {account_action}
     </>
   );
 }

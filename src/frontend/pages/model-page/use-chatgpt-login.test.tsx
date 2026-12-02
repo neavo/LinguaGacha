@@ -64,6 +64,7 @@ beforeEach(async () => {
   snapshot = {
     instance_id: crypto.randomUUID(),
     revision: 1,
+    email: null,
     connected: false,
     login: { id: "first", status: "pending" },
   };
@@ -155,6 +156,7 @@ describe("ChatGPT 登录交互", () => {
     const completed: ChatGPTAuthSnapshot = {
       ...snapshot,
       revision: 2,
+      email: "account@example.test",
       connected: true,
       login: { id: "first", status: "succeeded" },
     };
@@ -217,6 +219,7 @@ describe("ChatGPT 登录交互", () => {
       snapshot: {
         ...snapshot,
         revision: 2,
+        email: "account@example.test",
         connected: true,
         login: { id: "first", status: "succeeded" },
       },

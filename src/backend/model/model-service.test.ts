@@ -1,3 +1,4 @@
+import { ChatGPTAuthService } from "../auth/chatgpt-auth-service";
 import { providers } from "../../test/model-provider-fixture";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -375,18 +376,55 @@ describe("ModelService 配置管理", () => {
       model_id: "shared-model",
     });
   });
-  it("重置固定预设恢复名称和供应商默认推理等级，并保留配置身份", async () => {
+  it("旧预设名称在加载时修正，手动退出只恢复 ChatGPT 配置", async () => {
+    const { service, app_setting_service } = await create_model_service([
+      create_model({ id: "chatgpt", provider: "chatgpt", protocol: "siwc", name: "old" }),
+    ]);
+    const initial = service.get_snapshot().snapshot;
+    const chatgpt = initial.models.find((m) => m.id === "chatgpt")!;
+    expect(chatgpt.name).toBe("ChatGPT");
+    expect(read_config_model_records(app_setting_service.read_setting())).toContainEqual(
+      expect.objectContaining({ id: "chatgpt", name: chatgpt.name }),
+    );
+    for (const model of initial.models.filter((item) => item.group === "preset")) {
+      expect(() =>
+        service.update_model({ model_id: model.id, patch: { name: "renamed" } }),
+      ).toThrow(
+        expect.objectContaining({
+          code: "request.validation_failed",
+          public_details: { field: "name" },
+        }),
+      );
+    }
+    const selection = service.select_model({
+      target: "translation",
+      model_id: "chatgpt",
+    }).model_selection;
+    service.update_model({ model_id: "chatgpt", patch: { model_id: "changed" } });
+    const result = await service.logout_chatgpt();
+    expect(result.snapshot).toMatchObject({ connected: false, email: null });
+    expect(result.models.models.find((model) => model.id === "chatgpt")).toMatchObject({
+      model_id: providers.resolve("chatgpt").model_id,
+      api_key: "",
+      name: chatgpt.name,
+    });
+    expect(result.models.models.filter((model) => model.id !== "chatgpt")).toEqual(
+      initial.models.filter((model) => model.id !== "chatgpt"),
+    );
+    expect(service.get_selection_snapshot().model_selection).toEqual(selection);
+  });
+
+  it("重置固定预设恢复供应商默认推理等级", async () => {
     const { service } = await create_model_service([]);
     const initial = service
       .get_snapshot()
       .snapshot.models.find((model) => model.id === "antigravity")!;
     service.update_model({
       model_id: "antigravity",
-      patch: { name: "临时名称", thinking: { level: "LOW" } },
+      patch: { thinking: { level: "LOW" } },
     });
     const { models } = service.reset_preset_model({ model_id: "antigravity" }).snapshot;
     expect(models.find((model) => model.id === "antigravity")).toMatchObject({
-      name: initial.name,
       thinking: initial.thinking,
     });
   });
@@ -440,7 +478,7 @@ describe("ModelService 配置管理", () => {
     expect(snapshot.models[0]).toEqual({
       id: "chatgpt",
       group: "preset",
-      name: "模型",
+      name: expect.any(String),
       agent_limits: {
         context_window: expect.any(Number),
         max_output_tokens: expect.any(Number),
@@ -902,6 +940,8 @@ async function create_model_service(models: Array<JsonRecord>) {
     runtime_gate,
     catalog,
     providers,
+    undefined,
+    new ChatGPTAuthService(paths, runtime_gate, vi.fn()),
   );
   service.initialize_settings();
   return {

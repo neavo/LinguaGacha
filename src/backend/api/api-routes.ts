@@ -338,7 +338,7 @@ export function register_api_routes(context: ApiRouteContext): void {
   context.postJson("/api/models/auth/cancel", (body) =>
     services.modelAuth.cancel_login(body["id"]),
   );
-  context.postJson("/api/models/auth/logout", () => services.modelAuth.logout());
+  context.postJson("/api/models/auth/logout", () => models.logout_chatgpt());
   context.app.get("/api/models/selection", (hono_context) =>
     hono_context.json(ok(models.get_selection_snapshot())),
   );

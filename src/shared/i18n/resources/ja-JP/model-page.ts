@@ -20,6 +20,7 @@ export const ja_jp_model_page = {
   },
   copy_name: "{NAME}_コピー",
   action: {
+    view_usage: "利用状況を確認",
     reset: "モデルをリセット",
     delete: "モデルを削除",
     copy: "複製",
@@ -53,6 +54,11 @@ export const ja_jp_model_page = {
     test_failed: "モデルのテストに失敗しました。しばらくしてから再試行してください …",
   },
   fields: {
+    account: {
+      title: "アカウント情報",
+      description: "現在のアカウントは {ACCOUNT} です",
+      disconnected: "ログインしていません",
+    },
     protocol: {
       title: "API プロトコル",
       description: "このモデル設定で使用するリクエストプロトコル",

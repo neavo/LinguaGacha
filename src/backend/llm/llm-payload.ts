@@ -79,17 +79,18 @@ export function apply_request_overrides(
     // 应用档位先覆盖 SDK 自动值，用户自定义请求体仍拥有最终覆盖权。
     if (snapshot.speed_level === "DEFAULT") delete record["service_tier"];
     else record["service_tier"] = RESPONSE_SERVICE_TIERS[snapshot.speed_level];
-    const input = record["input"];
+    const result =
+      snapshot.protocol === "siwc" ? apply_chatgpt_payload(record, snapshot.extra_body) : record;
+    const input = result["input"];
     if (!Array.isArray(input)) throw invalid_pi_payload(snapshot.protocol, "input");
     // 产品 Responses 指令固定使用 `developer`，补偿 Pi 仍将角色绑定 `reasoning` 的行为。
     // https://github.com/earendil-works/pi/issues/7445：上游满足该契约后才可删除。
-    record["input"] = input.map((item) =>
+    result["input"] = input.map((item) =>
       is_json_record(item) && item["role"] === "system" ? { ...item, role: "developer" } : item,
     );
+    if (snapshot.protocol === "siwc") return result;
   }
-  return snapshot.protocol === "siwc"
-    ? apply_chatgpt_payload(record, snapshot.extra_body)
-    : { ...record, ...snapshot.extra_body };
+  return { ...record, ...snapshot.extra_body };
 }
 
 /** 只发布最终载荷里与模型身份及思考控制相关的展示事实。 */

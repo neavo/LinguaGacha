@@ -1,3 +1,4 @@
+import type { ChatGPTLogoutResponse } from "../../shared/model-auth";
 import type { ModelProviderCatalogReader } from "./model-provider-catalog";
 import { create_provider_model } from "./model-defaults";
 import { migrate_model_settings } from "../migration/model-settings-migration";
@@ -18,6 +19,7 @@ import {
   MODEL_USAGES,
   DEFAULT_CUSTOM_PROVIDER_ID,
   get_provider_group,
+  get_provider_display_name,
   supports_provider_protocol,
   AGENT_FUNCTION_USAGES,
   Model,
@@ -315,6 +317,15 @@ export class ModelService {
       ),
     );
     return this.persist_config_and_build_snapshot(config, models);
+  }
+
+  /** 手动退出才重置预设；刷新失效只由认证服务清除凭据。 */
+  public async logout_chatgpt(): Promise<ChatGPTLogoutResponse> {
+    if (!this.auth) throw new AppErrors.AppError("runtime.internal_invariant");
+    return this.auth.logout((snapshot) => ({
+      snapshot,
+      models: this.reset_preset_model({ model_id: "chatgpt" }).snapshot,
+    }));
   }
 
   /**
@@ -623,7 +634,13 @@ export class ModelService {
     persist_changes: boolean,
     catalog: PiModelIndex,
   ) {
-    const models = records.map((model) => this.normalize_model(model, catalog));
+    const locale = resolve_app_locale(config["app_language"]);
+    const models = records.map((model) => {
+      const rule = this.providers.resolve(model.provider);
+      const normalized = this.normalize_model(model, catalog);
+      if (rule.preset) normalized.name = get_provider_display_name(rule, locale);
+      return normalized;
+    });
     const model_selection = this.normalize_selection_for_models(selection, models);
     const updated: MutableJsonRecord = { ...config, models, model_selection };
     if (
@@ -674,6 +691,7 @@ export class ModelService {
         case "api_key":
         case "model_id":
           if (
+            (key === "name" && rule.preset && value !== model.name) ||
             ((key === "api_key" || key === "api_url") && get_model_access(model) !== "api_key") ||
             (key === "api_key" && /[\r\n]/u.test(String(value).trim()))
           )

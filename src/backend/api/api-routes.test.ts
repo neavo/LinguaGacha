@@ -218,6 +218,9 @@ describe("register_api_routes", () => {
 
   it("POST 路由把任务与 Agent 命令原样转交组合根", async () => {
     const fixture = create_route_fixture();
+    expect(await read_post_handler(fixture.post_json, "/api/models/auth/logout")({})).toEqual(
+      fixture.logout_result,
+    );
     const task = { task_type: "translation" };
     const message: JsonRecord = { text: '@skill("glossary-audit") 审校' };
 
@@ -343,6 +346,7 @@ function create_route_fixture() {
   const generate_files = vi.fn();
   const select_model = vi.fn((request: JsonRecord) => ({ selected: request }));
   const copy_model = vi.fn();
+  const logout_result = { snapshot: { connected: false }, models: { models: [] } };
   const agent = {
     read_snapshot: vi.fn(async () => ({
       revision: 0,
@@ -383,6 +387,7 @@ function create_route_fixture() {
     quality: { statistics: {}, rules: {}, prompts: {} },
     files: { preview: {}, translationGeneration: { generate_files } },
     model: {
+      logout_chatgpt: () => logout_result,
       get_selection_snapshot: vi.fn(() => ({
         model_selection: { translation: "a", agent: "c" },
         models: [],
@@ -442,6 +447,7 @@ function create_route_fixture() {
     generate_files,
     select_model,
     copy_model,
+    logout_result,
   };
 }
 

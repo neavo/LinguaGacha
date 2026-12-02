@@ -23,6 +23,7 @@ export const pt_br_model_page = {
   },
   copy_name: "{NAME}_cópia",
   action: {
+    view_usage: "Ver uso",
     reset: "Redefinir modelo",
     delete: "Excluir modelo",
     copy: "Duplicar",
@@ -56,6 +57,11 @@ export const pt_br_model_page = {
     test_failed: "Falha ao testar o modelo. Tente novamente mais tarde …",
   },
   fields: {
+    account: {
+      title: "Conta",
+      description: "Conectado como {ACCOUNT}",
+      disconnected: "Sessão encerrada",
+    },
     protocol: {
       title: "Protocolo da API",
       description: "Protocolo de requisição usado nesta configuração de modelo",

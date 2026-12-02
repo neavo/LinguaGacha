@@ -114,15 +114,20 @@ describe("useModelPageState", () => {
     expect(latest_state!.confirm_state.kind).toBeNull();
     expect(api_fetch_mock).not.toHaveBeenCalled();
     await act(async () => latest_state!.request_logout());
+    const reset_models = create_snapshot("退出后的快照").snapshot;
     api_fetch_mock.mockResolvedValueOnce({
       snapshot: {
         instance_id: "logout",
+        email: null,
+        login: null,
         revision: 1,
         connected: false,
       },
+      models: reset_models,
     });
     await act(async () => latest_state!.confirm_dialog());
     expect(api_fetch_mock).toHaveBeenCalledExactlyOnceWith("/api/models/auth/logout", {});
+    expect(latest_state!.snapshot).toEqual(reset_models);
     expect(push_toast).not.toHaveBeenCalled();
     expect(latest_state!.confirm_state.kind).toBeNull();
     expect(latest_state!.readonly).toBe(false);

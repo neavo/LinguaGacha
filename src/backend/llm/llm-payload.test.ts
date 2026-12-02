@@ -39,6 +39,16 @@ describe("Pi 载荷的产品规则", () => {
       reasoning: { effort: "high" },
     };
     expect(apply_request_overrides(snapshot, source)).toEqual(expected);
+    const chatgpt = apply_request_overrides(
+      {
+        ...snapshot,
+        provider: "chatgpt",
+        protocol: "siwc",
+        extra_body: { input: [{ role: "system", content: "override" }] },
+      },
+      { ...source, store: false, stream: true },
+    );
+    expect(chatgpt["input"]).toEqual([{ role: "developer", content: "override" }]);
     expect(source.input[0]?.role).toBe("system");
   });
 
