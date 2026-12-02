@@ -3,7 +3,10 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { create_model_snapshot } from "@frontend/pages/model-page/model-test-fixture";
-import { apply_model_auth_snapshot } from "@frontend/app/state/model-auth-store";
+import {
+  apply_model_auth_snapshot,
+  reset_model_auth_for_tests,
+} from "@frontend/app/state/model-auth-store";
 import { LocaleProvider } from "@frontend/app/locale/locale-provider";
 import { TooltipProvider } from "@frontend/shadcn/tooltip";
 import { ModelItemChip } from "./model-item-chip";
@@ -26,6 +29,8 @@ vi.mock("@frontend/widgets/app-dropdown-menu", () => ({
     <>{props.render ?? props.children}</>
   ),
 }));
+
+afterEach(reset_model_auth_for_tests);
 
 describe("ModelItemChip", () => {
   let container: HTMLDivElement | null = null;

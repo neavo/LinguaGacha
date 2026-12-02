@@ -10,12 +10,15 @@ import { ModelItemMenu } from "./model-item-menu";
 import {
   apply_antigravity_auth_snapshot,
   apply_model_auth_snapshot,
+  reset_model_auth_for_tests,
 } from "@frontend/app/state/model-auth-store";
 
 const { api_fetch_mock } = vi.hoisted(() => ({ api_fetch_mock: vi.fn() }));
 vi.mock("@frontend/app/desktop/desktop-api", () => ({
   api_fetch: api_fetch_mock,
 }));
+
+afterEach(reset_model_auth_for_tests);
 
 describe("ModelItemMenu", () => {
   let container: HTMLDivElement | null = null;

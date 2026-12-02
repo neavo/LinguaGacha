@@ -1,7 +1,8 @@
-import { Fragment, type JSX } from "react";
+import { LevelOptions } from "./level-options";
+import { type JSX } from "react";
 import { Boxes, Circle, CircleCheck } from "lucide-react";
 
-import { MODEL_GROUPS, type ModelThinkingLevel, type ModelUsage } from "@domain/model";
+import { MODEL_GROUPS, type ModelThinkingLevel } from "@domain/model";
 import { useI18n } from "@frontend/app/locale/locale-context";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@frontend/shadcn/tooltip";
 import {
@@ -14,25 +15,18 @@ import {
 } from "@frontend/widgets/app-dropdown-menu";
 import { useAppDropdownMenuClose } from "@frontend/widgets/app-dropdown-menu-context";
 import { read_selected_model, type ModelSelectionController } from "./use-model-selection";
-import {
-  MODEL_THINKING_LEVEL_LABEL_KEY,
-  MODEL_GROUP_TITLE_KEY,
-  order_model_thinking_levels,
-} from "./model-selection-meta";
+import { MODEL_THINKING_LEVEL_LABEL_KEY, MODEL_GROUP_TITLE_KEY } from "./model-selection-meta";
 import type { ModelSelectionInput, ModelSelectionOption } from "@shared/model-selection";
 
 type ModelSelectionMenuProps = {
   controller: ModelSelectionController;
-  usage: ModelUsage;
   disabled?: boolean;
 };
 
 /** 工作台当前模型入口，模型行直接选择，等级叶子一次提交模型与等级。 */
-export function ModelSelectionMenu(
-  props: Omit<ModelSelectionMenuProps, "usage"> & { usage: "translation" },
-): JSX.Element {
+export function ModelSelectionMenu(props: ModelSelectionMenuProps): JSX.Element {
   const { t } = useI18n();
-  const selected = read_selected_model(props.controller, props.usage);
+  const selected = read_selected_model(props.controller, "translation");
   const selected_name = selected?.name || selected?.id || t("app.model.selection.unavailable");
   const thinking_label =
     selected === null ? null : t(MODEL_THINKING_LEVEL_LABEL_KEY[selected.thinking_level]);
@@ -140,8 +134,11 @@ function ThinkingLevelOptions(props: {
   const { t } = useI18n();
   return (
     <AppDropdownMenuRadioGroup value={props.model.thinking_level}>
-      {order_model_thinking_levels(props.model.available_thinking_levels).map((level, index) => {
-        const item = (
+      <LevelOptions
+        levels={props.model.available_thinking_levels}
+        separator={<AppDropdownMenuSeparator />}
+        default_hint={t("app.model.thinking_level.default_description")}
+        item={(level) => (
           <AppDropdownMenuRadioItem
             value={level}
             disabled={props.disabled}
@@ -149,23 +146,8 @@ function ThinkingLevelOptions(props: {
           >
             {t(MODEL_THINKING_LEVEL_LABEL_KEY[level])}
           </AppDropdownMenuRadioItem>
-        );
-        return (
-          <Fragment key={level}>
-            {level === "DEFAULT" && index > 0 ? <AppDropdownMenuSeparator /> : null}
-            {level === "DEFAULT" ? (
-              <Tooltip>
-                <TooltipTrigger render={item} />
-                <TooltipContent side="right">
-                  {t("app.model.thinking_level.default_description")}
-                </TooltipContent>
-              </Tooltip>
-            ) : (
-              item
-            )}
-          </Fragment>
-        );
-      })}
+        )}
+      />
     </AppDropdownMenuRadioGroup>
   );
 }

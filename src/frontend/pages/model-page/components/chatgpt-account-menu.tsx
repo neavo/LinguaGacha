@@ -1,5 +1,5 @@
 import { push_error_toast } from "@frontend/app/feedback/desktop-toast";
-import { type JSX, type ReactNode, useEffect } from "react";
+import { type JSX, type ReactNode, useEffect, useEffectEvent } from "react";
 import { api_fetch } from "@frontend/app/desktop/desktop-api";
 import { useI18n } from "@frontend/app/locale/locale-context";
 import {
@@ -23,6 +23,9 @@ export function ChatGPTAccountMenu(props: {
 }): JSX.Element {
   const { t } = useI18n();
   const snapshot = useModelAuthSnapshot();
+  const report_error = useEffectEvent((error: unknown) =>
+    push_error_toast(t("app.feedback.model_request_failed"), error),
+  );
   useEffect(() => {
     let cancelled = false;
     // 只补读本地账户摘要，让 CLI 的退出或重新登录在再次打开设置时可见。
@@ -31,12 +34,12 @@ export function ChatGPTAccountMenu(props: {
         if (!cancelled) apply_model_auth_snapshot(result.snapshot);
       })
       .catch((error: unknown) => {
-        if (!cancelled) push_error_toast(t("app.feedback.model_request_failed"), error);
+        if (!cancelled) report_error(error);
       });
     return () => {
       cancelled = true;
     };
-  }, [t]);
+  }, []);
 
   const connected = snapshot?.connected;
   const account_action = (

@@ -10,6 +10,7 @@
   "urls": {
     "openai-completions": "https://api.moonshot.cn/v1"
   },
+  "api_key": "no_key_required",
   "model_id": "kimi-k3",
   "thinking": {
     "level": "HIGH"

@@ -20,22 +20,7 @@
   },
   {
     "match": {
-      "model": "*deepseek-v4.1-flash*"
-    },
-    "reasoning": true,
-    "thinking_level_map": {
-      "off": "none",
-      "minimal": null,
-      "low": "low",
-      "medium": null,
-      "high": "high",
-      "xhigh": null,
-      "max": "max"
-    }
-  },
-  {
-    "match": {
-      "model": "*deepseek-v4-1-flash*"
+      "model": ["*deepseek-v4.1-flash*", "*deepseek-v4-1-flash*"]
     },
     "reasoning": true,
     "thinking_level_map": {

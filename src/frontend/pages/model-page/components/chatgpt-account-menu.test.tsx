@@ -6,6 +6,7 @@ import {
 } from "@frontend/widgets/app-dropdown-menu";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { reset_model_auth_for_tests } from "@frontend/app/state/model-auth-store";
 import { ChatGPTAccountMenu } from "./chatgpt-account-menu";
 
 const mocks = vi.hoisted(() => ({
@@ -39,6 +40,7 @@ beforeEach(() => {
 afterEach(async () => {
   await act(async () => root.unmount());
   container.remove();
+  reset_model_auth_for_tests();
 });
 
 /** 保持菜单挂载，让快照到达与运行状态变化作用于同一入口。 */

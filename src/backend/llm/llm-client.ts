@@ -1,4 +1,8 @@
-import { get_model_access, type EffectiveModelRequest } from "../../domain/model";
+import {
+  get_model_access,
+  is_google_protocol,
+  type EffectiveModelRequest,
+} from "../../domain/model";
 import { contentText, type AssistantMessage } from "@earendil-works/pi-ai";
 import { is_json_record, read_json_record, read_json_integer } from "../../domain/json";
 
@@ -9,7 +13,7 @@ import {
   type ModelRequestSnapshot,
 } from "./llm-request";
 import { resolve_one_shot_pi_request } from "./llm-pi";
-import { resolve_model_capability, type ModelProviderReader } from "./model-capability";
+import { resolve_model_capability, type ModelProviderCatalogReader } from "./model-capability";
 import type { PiModelCatalogReader } from "./pi-model-catalog";
 import { DEFAULT_MODEL_AGENT_CONFIG } from "../../domain/model-agent";
 import type { LLMRequestBody, LLMClientPort, LLMRequestResult } from "./llm-types";
@@ -19,7 +23,7 @@ import { observe_chatgpt_request } from "./chatgpt-request";
 
 import type { AcpService } from "../acp/acp-service";
 interface LLMClientOptions {
-  providers: ModelProviderReader;
+  providers: ModelProviderCatalogReader;
   acp?: Pick<AcpService, "complete_one_shot">;
   auth?: Pick<ChatGPTAuthService, "bind" | "resolve">;
   userAgent: string; // 由应用元信息层注入，LLMClient 不读取 version.txt
@@ -80,21 +84,20 @@ export class LLMClient implements LLMClientPort {
     request_fetch: typeof fetch,
     on_effective_model?: (model: EffectiveModelRequest) => void,
   ): Promise<LLMRequestResult> {
-    const snapshot = read_model_request_snapshot(
-      body.model,
-      {
-        user_agent: this.options.userAgent,
-        session_id: body.run_id,
-      },
-      this.options.providers.resolve(read_json_record(body.model)["provider"]),
-    );
+    if (signal.aborted) return empty_llm_result({ cancelled: true });
+    let snapshot: ModelRequestSnapshot | undefined;
     const deadline = new AbortController();
     const request_signal = AbortSignal.any([signal, deadline.signal]);
     const timer = setTimeout(() => deadline.abort(), read_request_timeout_ms(body.config_snapshot));
     try {
-      if (signal.aborted) {
-        return empty_llm_result({ cancelled: true });
-      }
+      snapshot = read_model_request_snapshot(
+        body.model,
+        {
+          user_agent: this.options.userAgent,
+          session_id: body.run_id,
+        },
+        this.options.providers.resolve(read_json_record(body.model)["provider"]),
+      );
       if (snapshot.protocol === "antigravity-acp") {
         if (!this.options.acp) throw new AppError("runtime.internal_invariant");
         on_effective_model?.({
@@ -123,7 +126,7 @@ export class LLMClient implements LLMClientPort {
       );
       request.options.fetch = request_fetch;
       let prompt_blocked = false;
-      if (request.model.api === "google-generative-ai" || request.model.api === "google-vertex") {
+      if (is_google_protocol(request.model.api)) {
         request.options.onProviderStreamEvent = (event) => {
           prompt_blocked ||= is_google_prompt_block(event);
         };
@@ -312,7 +315,7 @@ function read_finish_error(message: AssistantMessage, prompt_blocked: boolean): 
 /** 失败只附加安全的模型、work-unit 定位与已取得的 SDK 终态。 */
 function build_llm_error(
   error: unknown,
-  snapshot: ModelRequestSnapshot,
+  snapshot: ModelRequestSnapshot | undefined,
   body: LLMRequestBody,
   message?: AssistantMessage,
 ): LogError {
@@ -325,9 +328,8 @@ function build_llm_error(
           stopReason: message.stopReason,
           ...(message.rawStopReason === undefined ? {} : { rawStopReason: message.rawStopReason }),
         }),
-    provider: snapshot.provider,
-    protocol: snapshot.protocol,
-    ...(snapshot.model_id === "" ? {} : { model_id: snapshot.model_id }),
+    ...(snapshot && { provider: snapshot.provider, protocol: snapshot.protocol }),
+    ...(snapshot?.model_id && { model_id: snapshot.model_id }),
     run_id: body.run_id,
     work_unit_id: body.work_unit_id,
   });

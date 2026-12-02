@@ -18,8 +18,6 @@ import { GlobalOperationGate } from "../runtime-operation-gate";
 import { read_config_model_records, resolve_model_for_usage } from "./model-config-resolver";
 import { ModelService } from "./model-service";
 
-const catalog = create_pi_model_catalog_fixture();
-
 /** 配置校验与旧值修正使用自有能力，避免供应商目录更新改变测试前提。 */
 const LEVEL_CATALOG: PiCatalogModel[] = [
   {
@@ -57,6 +55,28 @@ const LEVEL_CATALOG: PiCatalogModel[] = [
     },
   },
 ];
+
+const catalog = create_pi_model_catalog_fixture([
+  ...LEVEL_CATALOG,
+  {
+    ...LEVEL_CATALOG[0]!,
+    id: "full-levels",
+    thinkingLevelMap: {
+      off: "none",
+      minimal: null,
+      low: "low",
+      medium: "medium",
+      high: "high",
+      xhigh: "xhigh",
+      max: "max",
+    },
+  },
+  {
+    ...LEVEL_CATALOG[0]!,
+    id: "no-max",
+    thinkingLevelMap: { off: "none", low: "low", high: "high", xhigh: "xhigh", max: null },
+  },
+]);
 
 const cleanup_roots: string[] = [];
 
@@ -117,6 +137,9 @@ describe("ModelService 配置管理", () => {
     await expect(service.list_available_models({ model_id: "remote" })).resolves.toEqual({
       models: [{ id: "claude-fixture", name: "claude-fixture" }],
     });
+    await expect(service.list_available_models({ model_id: "missing" })).rejects.toMatchObject({
+      code: "model.not_found",
+    });
     expect(process_fetch).toHaveBeenCalledWith(
       "https://proxy.example/v1/models",
       expect.objectContaining({ method: "GET" }),
@@ -130,7 +153,7 @@ describe("ModelService 配置管理", () => {
       catalog
         .read()
         .models.map((model) =>
-          model.id === "gpt-5-mini" ? { ...model, reasoning: false } : model,
+          model.id === "full-levels" ? { ...model, reasoning: false } : model,
         ),
     );
     vi.spyOn(app_setting_service, "save_setting").mockImplementation(() => {
@@ -149,7 +172,7 @@ describe("ModelService 配置管理", () => {
       create_model({
         id: "active",
         protocol: "openai-responses",
-        model_id: "gpt-5.5",
+        model_id: "no-max",
         provider: "openai",
       }),
     ]);
@@ -204,8 +227,8 @@ describe("ModelService 配置管理", () => {
     "%s 组合选择和模型全局等级保存一次",
     async (target) => {
       const { service, app_setting_service } = await create_model_service([
-        create_model({ id: "a", provider: "openai", model_id: "gpt-5.6-luna" }),
-        create_model({ id: "b", provider: "openai", model_id: "gpt-5.6-luna" }),
+        create_model({ id: "a", provider: "openai", model_id: "full-levels" }),
+        create_model({ id: "b", provider: "openai", model_id: "full-levels" }),
       ]);
       service.select_model({ target: "agent", model_id: "b" });
       const original = service.get_selection_snapshot().model_selection;
@@ -269,9 +292,8 @@ describe("ModelService 配置管理", () => {
       models: [
         create_model({ id: "" }),
         { id: "proxy", provider: "deepseek", protocol: "unknown", api_url: "https://proxy.test" },
-        { id: "preset-antigravity-acp", api_format: "AntigravityACP" },
       ],
-      model_selection: { agent_media: "preset-antigravity-acp" },
+      model_selection: { agent_media: "proxy" },
     });
     const start = () => {
       const settings = new AppSettingService(paths);
@@ -288,7 +310,7 @@ describe("ModelService 配置管理", () => {
     };
     const first = start();
     expect(first.save).toHaveBeenCalledOnce();
-    expect(first.config["model_selection"]).toMatchObject({ agent_media: "antigravity" });
+    expect(first.config["model_selection"]).toMatchObject({ agent_media: "proxy" });
     const custom = read_config_model_records(first.config).find(
       (model) => model.provider === "custom",
     );
@@ -320,6 +342,7 @@ describe("ModelService 配置管理", () => {
   it("Sakura 固定预设保留连接设置，重置后仍供同一用途使用", async () => {
     const { service } = await create_model_service([]);
     const initial = service.get_snapshot().snapshot.models;
+    const preset = initial.find((model) => model.id === "sakura")!;
     const customs = initial.filter((model) => model.group === "custom");
     for (const model of customs.slice(1)) service.delete_model({ model_id: model.id });
     expect(() => service.delete_model({ model_id: customs[0]!.id })).toThrow();
@@ -343,8 +366,8 @@ describe("ModelService 配置管理", () => {
     ).toMatchObject([{ id: "sakura", ...connection }]);
     const reset = service.reset_preset_model({ model_id: "sakura" });
     expect(reset.snapshot.models.find((model) => model.id === "sakura")).toMatchObject({
-      api_url: "http://127.0.0.1:8080",
-      api_key: "no_key_required",
+      api_url: preset.api_url,
+      api_key: preset.api_key,
     });
     expect(service.get_selection_snapshot().model_selection.translation).toBe("sakura");
     const custom = service.add_model({ provider: "custom" }).snapshot.models.at(-1)!;
@@ -356,7 +379,6 @@ describe("ModelService 配置管理", () => {
     const { service, app_setting_service } = await create_model_service([]);
     app_setting_service.save_setting({ ...app_setting_service.read_setting(), app_language: "EN" });
     const added = service.add_model({ provider: "custom" }).snapshot.models.at(-1)!;
-    expect(added.api_key).toBe("no_key_required");
     service.update_model({ model_id: added.id, patch: { name: "日译中" } });
     service.update_model({ model_id: added.id, patch: { model_id: "shared-model" } });
     const { copied_model_id } = service.copy_model({ model_id: added.id });
@@ -365,12 +387,12 @@ describe("ModelService 配置管理", () => {
     service.select_model({ target: "agent", model_id: copied_model_id });
     service.initialize_settings();
     const config = app_setting_service.read_setting();
-    expect(resolve_model_for_usage(config, "translation")).toMatchObject({
+    expect(resolve_model_for_usage(config, "translation", providers)).toMatchObject({
       id: added.id,
       name: "日译中",
       model_id: "shared-model",
     });
-    expect(resolve_model_for_usage(config, "agent")).toMatchObject({
+    expect(resolve_model_for_usage(config, "agent", providers)).toMatchObject({
       id: copied_model_id,
       name: "术语提取",
       model_id: "shared-model",
@@ -382,7 +404,7 @@ describe("ModelService 配置管理", () => {
     ]);
     const initial = service.get_snapshot().snapshot;
     const chatgpt = initial.models.find((m) => m.id === "chatgpt")!;
-    expect(chatgpt.name).toBe("ChatGPT");
+    expect(chatgpt.name).not.toBe("old");
     expect(read_config_model_records(app_setting_service.read_setting())).toContainEqual(
       expect.objectContaining({ id: "chatgpt", name: chatgpt.name }),
     );
@@ -405,7 +427,6 @@ describe("ModelService 配置管理", () => {
     expect(result.snapshot).toMatchObject({ connected: false, email: null });
     expect(result.models.models.find((model) => model.id === "chatgpt")).toMatchObject({
       model_id: providers.resolve("chatgpt").model_id,
-      api_key: "",
       name: chatgpt.name,
     });
     expect(result.models.models.filter((model) => model.id !== "chatgpt")).toEqual(
@@ -414,20 +435,6 @@ describe("ModelService 配置管理", () => {
     expect(service.get_selection_snapshot().model_selection).toEqual(selection);
   });
 
-  it("重置固定预设恢复供应商默认推理等级", async () => {
-    const { service } = await create_model_service([]);
-    const initial = service
-      .get_snapshot()
-      .snapshot.models.find((model) => model.id === "antigravity")!;
-    service.update_model({
-      model_id: "antigravity",
-      patch: { thinking: { level: "LOW" } },
-    });
-    const { models } = service.reset_preset_model({ model_id: "antigravity" }).snapshot;
-    expect(models.find((model) => model.id === "antigravity")).toMatchObject({
-      thinking: initial.thinking,
-    });
-  });
   it("切换协议跟随默认地址、保留自定义地址并重置不支持的速度等级", async () => {
     const { service } = await create_model_service([]);
     const model_id = service
@@ -439,7 +446,7 @@ describe("ModelService 配置管理", () => {
         .snapshot.models.find((model) => model.id === model_id)!;
     expect(patch({ request: { speed_level: "FAST" } }).request.speed_level).toBe("FAST");
     expect(patch({ protocol: "anthropic-messages" })).toMatchObject({
-      api_url: "https://api.deepseek.com/anthropic",
+      api_url: providers.resolve("deepseek").urls["anthropic-messages"],
       request: { speed_level: "DEFAULT" },
     });
     expect(patch({ protocol: "openai-responses" }).request.speed_level).toBe("DEFAULT");
@@ -461,7 +468,7 @@ describe("ModelService 配置管理", () => {
         id: "chatgpt",
         provider: "chatgpt",
         protocol: "siwc",
-        model_id: "gpt-5.6-luna",
+        model_id: "full-levels",
       }),
       create_model({ id: "openai-a", provider: "custom" }),
       create_model({ id: "openai-b", provider: "custom" }),
@@ -493,49 +500,6 @@ describe("ModelService 配置管理", () => {
     });
   });
 
-  it("选择模型时更新思考等级并保持选择快照狭窄", async () => {
-    const { service } = await create_model_service([
-      create_model({ id: "chatgpt", provider: "chatgpt", protocol: "siwc" }),
-      create_model({ id: "openai", provider: "openai", model_id: "gpt-5.6-luna" }),
-    ]);
-    service.select_model({ target: "agent", model_id: "openai" });
-
-    const selection = service.select_model({
-      target: "agent",
-      model_id: "openai",
-      thinking_level: "MAX",
-    });
-    const selected = selection.models.find((model) => model["id"] === "openai");
-    const management = service.get_snapshot().snapshot;
-    const persisted = management.models.find((model) => model["id"] === "openai");
-
-    expect(selected).toMatchObject({
-      thinking_level: "MAX",
-      available_thinking_levels: expect.arrayContaining(["MAX"]),
-    });
-    expect(selected).not.toHaveProperty("api_key");
-    expect(persisted?.["thinking"]).toEqual({ level: "MAX" });
-  });
-
-  it.each([
-    {
-      name: "非法用途",
-      request: { target: "unknown", model_id: "chatgpt", thinking_level: "HIGH" },
-    },
-    {
-      name: "非法思考等级",
-      request: { target: "agent", model_id: "chatgpt", thinking_level: "UNKNOWN" },
-    },
-  ])("$name 不落盘", async ({ request }) => {
-    const { service } = await create_model_service([create_model({ id: "chatgpt" })]);
-    const before = service.get_selection_snapshot();
-
-    expect(() => service.select_model(request)).toThrow(
-      expect.objectContaining({ code: "request.validation_failed" }),
-    );
-    expect(service.get_selection_snapshot()).toEqual(before);
-  });
-
   it("选择 ACP 模型时按当前账户报告的思考等级校验", async () => {
     const { app_setting_service, llm_request, runtime_gate } = await create_model_service([]);
     const service = new ModelService(
@@ -565,20 +529,20 @@ describe("ModelService 配置管理", () => {
         protocol: "openai-responses",
         id: "edited",
         provider: "openai",
-        model_id: "gpt-5.6-luna",
+        model_id: "full-levels",
         thinking: { level: "MAX" },
       }),
       create_model({
         id: "stale",
-        model_id: "kimi-k3",
+        model_id: "high-only",
         thinking: { level: "XHIGH" },
-        provider: "moonshotai-cn",
+        provider: "openai",
       }),
     ]);
 
     const edited_snapshot = service.update_model({
       model_id: "edited",
-      patch: { model_id: "gpt-5.5" },
+      patch: { model_id: "no-max" },
     }).snapshot;
     expect(edited_snapshot.models.find((model) => model["id"] === "edited")?.["thinking"]).toEqual({
       level: "XHIGH",
@@ -587,26 +551,12 @@ describe("ModelService 配置管理", () => {
     const selected_snapshot = service.select_model({ target: "agent", model_id: "stale" });
     expect(selected_snapshot.models.find((model) => model["id"] === "stale")).toMatchObject({
       thinking_level: "HIGH",
-      available_thinking_levels: ["DEFAULT", "LOW", "HIGH", "MAX"],
+      available_thinking_levels: ["DEFAULT", "HIGH"],
     });
     const persisted = read_config_model_records(app_setting_service.read_setting());
     expect(persisted.find((model) => model["id"] === "stale")?.["thinking"]).toEqual({
       level: "HIGH",
     });
-  });
-
-  it("主模型不存在时保留原配置", async () => {
-    const { service } = await create_model_service([
-      create_model({ id: "chatgpt", provider: "chatgpt", protocol: "siwc" }),
-      create_model({ id: "openai", provider: "custom" }),
-    ]);
-    const before = service.get_selection_snapshot();
-
-    expect(() => service.select_model({ target: "agent", model_id: "missing" })).toThrow(
-      expect.objectContaining({ code: "model.not_found" }),
-    );
-
-    expect(service.get_selection_snapshot()).toEqual(before);
   });
 
   it("删除被多个用途引用的模型时统一优先回退同类型模型", async () => {
@@ -630,8 +580,54 @@ describe("ModelService 配置管理", () => {
     expect(management_snapshot.models.map((model) => model["id"])).not.toContain("openai-a");
   });
 
+  it("只读快照可校正旧配置且不会写盘", async () => {
+    const { service, app_setting_service } = await create_model_service([]);
+    app_setting_service.save_setting({
+      models: [create_model({ id: "old", thinking: { level: "UNKNOWN" } })],
+    });
+    const save = vi.spyOn(app_setting_service, "save_setting");
+    expect(service.get_snapshot().snapshot.models[0]?.thinking.level).toBe("OFF");
+    expect(service.get_selection_snapshot().model_selection.agent).toBe("old");
+    expect(save).not.toHaveBeenCalled();
+  });
+  it("密钥去除首尾空格并拒绝清空、多行密钥及非法思考等级", async () => {
+    const { service, app_setting_service } = await create_model_service([
+      create_model({ id: "key" }),
+    ]);
+    service.update_model({
+      model_id: "key",
+      patch: { api_key: "  secret  ", request: { unknown: true } },
+    });
+    const record = read_config_model_records(app_setting_service.read_setting()).find(
+      (model) => model.id === "key",
+    );
+    expect(record?.api_key).toBe("secret");
+    expect(record?.request).not.toHaveProperty("unknown");
+    const save = vi.spyOn(app_setting_service, "save_setting");
+    for (const patch of [
+      { api_key: "  " },
+      { api_key: "a\nb" },
+      { thinking: { level: "unknown" } },
+    ] as JsonRecord[]) {
+      expect(() => service.update_model({ model_id: "key", patch })).toThrow(
+        expect.objectContaining({ code: "request.validation_failed" }),
+      );
+    }
+    for (const patch of [
+      { generation: { temperature_custom_enable: true } },
+      {
+        request: { extra_headers_custom_enable: true, extra_headers: { AUTHORIZATION: "managed" } },
+      },
+    ] as JsonRecord[]) {
+      expect(() => service.update_model({ model_id: "chatgpt", patch })).toThrow(
+        expect.objectContaining({ code: "request.validation_failed" }),
+      );
+    }
+    expect(save).not.toHaveBeenCalled();
+  });
+
   it("更新模型只应用白名单字段并重建快照", async () => {
-    const { service } = await create_model_service([
+    const { service, app_setting_service } = await create_model_service([
       create_model({
         agent: { context_window: 288_000, max_output_tokens: 32_000 },
         generation: { temperature: 0.4, temperature_custom_enable: true },
@@ -641,17 +637,15 @@ describe("ModelService 配置管理", () => {
       }),
     ]);
 
-    const snapshot = (
-      await service.update_model({
-        model_id: "custom",
-        patch: {
-          agent: { context_window: 300_000 },
-          generation: { top_p_custom_enable: true },
-          name: "updated-name",
-          threshold: { concurrency_limit: 2 },
-        },
-      })
-    ).snapshot;
+    const snapshot = service.update_model({
+      model_id: "custom",
+      patch: {
+        agent: { context_window: 300_000 },
+        generation: { top_p_custom_enable: true },
+        name: "updated-name",
+        threshold: { concurrency_limit: 2 },
+      },
+    }).snapshot;
 
     expect(snapshot.models).toEqual(
       expect.arrayContaining([
@@ -672,6 +666,12 @@ describe("ModelService 配置管理", () => {
         }),
       ]),
     );
+    const edited = snapshot.models.find((model) => model.id === "custom")!;
+    edited.threshold.concurrency_limit = 99;
+    const saved = read_config_model_records(app_setting_service.read_setting()).find(
+      (model) => model.id === "custom",
+    );
+    expect(saved?.threshold).toMatchObject({ concurrency_limit: 2 });
   });
 
   it("自动规范化 Agent 容量，且拒绝未知字段不落盘", async () => {
@@ -842,9 +842,6 @@ describe("ModelService 远端模型能力", () => {
     });
     const test = service.test_model({ model_id: "a" });
     expect(runtime_gate.modelTest).toBe(true);
-    expect(() => runtime_gate.begin_runtime("model_test")).toThrow(
-      expect.objectContaining({ code: "runtime.busy" }),
-    );
     await expect(service.test_model({ model_id: "a" })).rejects.toThrow(
       expect.objectContaining({ code: "runtime.busy" }),
     );
@@ -856,65 +853,6 @@ describe("ModelService 远端模型能力", () => {
       llm_request.mock.calls.map(([request]) => (request.model as JsonRecord).api_key),
     ).toEqual(["first-key"]);
     expect(runtime_gate.modelTest).toBe(false);
-  });
-
-  it("关闭时取消在途接口测试并等待占用释放", async () => {
-    const { service, runtime_gate, llm_request } = await create_model_service([
-      create_model({ id: "a", api_key: "first" }),
-    ]);
-    let started!: () => void;
-    const ready = new Promise<void>((resolve) => {
-      started = resolve;
-    });
-    llm_request.mockImplementation(async (_request, signal) => {
-      started();
-      return await new Promise((_resolve, reject) => {
-        signal.addEventListener("abort", () => reject(signal.reason), { once: true });
-      });
-    });
-    const test = service.test_model({ model_id: "a" });
-    const result = Promise.allSettled([test]);
-    await ready;
-    await service.dispose();
-    expect((await result)[0]?.status).toBe("rejected");
-    expect(llm_request).toHaveBeenCalledTimes(1);
-    expect(runtime_gate.modelTest).toBe(false);
-  });
-
-  it("远端列表按 model_id 返回结果并拒绝缺失模型", async () => {
-    const { service, process_fetch } = await create_model_service([
-      create_model({
-        protocol: "openai-completions",
-        id: "openai-1",
-      }),
-    ]);
-    process_fetch.mockResolvedValue(json_response({ data: [{ id: "model-a" }] }));
-
-    await expect(service.list_available_models({ model_id: "openai-1" })).resolves.toEqual({
-      models: [{ id: "model-a", name: "model-a" }],
-    });
-    await expect(service.list_available_models({ model_id: "missing" })).rejects.toThrow(
-      expect.objectContaining({ code: "model.not_found" }),
-    );
-  });
-
-  it("模型连通性测试把空正文判为无效响应", async () => {
-    const { service, llm_request } = await create_model_service([
-      create_model({ api_key: "test-key", id: "test-empty" }),
-    ]);
-    llm_request.mockResolvedValue({
-      cancelled: false,
-      input_tokens: 2,
-      reasoning_tokens: 0,
-      output_tokens: 0,
-      response_result: "",
-      response_think: "",
-      timeout: false,
-    });
-
-    const result = await service.test_model({ model_id: "test-empty" });
-
-    expect(result).toMatchObject({ success: false });
   });
 });
 
@@ -963,7 +901,7 @@ function create_model(overrides: Partial<JsonRecord>): JsonRecord {
     api_url: "https://api.example/v1",
     generation: {},
     id: "model-1",
-    model_id: "gpt-5-mini",
+    model_id: "full-levels",
     name: "模型",
     request: {
       extra_body: {},

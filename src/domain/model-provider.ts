@@ -1,3 +1,4 @@
+import type { JsonRecord } from "./json";
 import type { ModelConfig } from "./model";
 
 export const MODEL_PROTOCOLS = [
@@ -37,12 +38,14 @@ export type ProviderRule = Readonly<{
   protocol: ModelProtocol;
   urls: Readonly<Partial<Record<ModelProtocol, string>>>;
 
+  api_key: string;
   model_id: string;
   thinking: Readonly<ModelConfig["thinking"]>;
   threshold: Readonly<ModelConfig["threshold"]>;
 }>;
 export type ModelProviderId = string;
 export const DEFAULT_CUSTOM_PROVIDER_ID = "custom";
+export const NO_KEY_REQUIRED = "no_key_required";
 export const CHATGPT_BASE_URL = "https://api.openai.com/v1";
 export type ProviderIconSnapshot = Readonly<{ data_url: string; monochrome: boolean }>;
 export type ProviderCatalogEntry = ProviderRule & Readonly<{ icon: ProviderIconSnapshot | null }>;
@@ -62,6 +65,33 @@ export function supports_provider_protocol(
   return typeof value === "string" && Object.hasOwn(rule.urls, value);
 }
 
+/** 配置和传输层共用连接身份。已加载供应商仅接受其声明的协议。 */
+export function read_model_connection(record: JsonRecord, rule?: ProviderRule) {
+  const provider =
+    rule?.provider_id ??
+    ((typeof record["provider"] === "string" && record["provider"].trim()) ||
+      DEFAULT_CUSTOM_PROVIDER_ID);
+  const value = record["protocol"];
+  const protocol = rule
+    ? supports_provider_protocol(rule, value)
+      ? value
+      : rule.protocol
+    : is_model_protocol(value)
+      ? value
+      : "openai-completions";
+  return {
+    provider,
+    protocol,
+    api_url: String(record["api_url"] ?? ""),
+    // 非 api_key 供应商不保留磁盘脏密钥；api_key 供应商读取旧空串时回落默认占位。
+    api_key:
+      get_model_access({ provider }) === "api_key"
+        ? String(record["api_key"] ?? "").trim() || rule?.api_key || ""
+        : "",
+    model_id: String(record["model_id"] ?? ""),
+  };
+}
+
 /** 供应商只提供可选中文名，其他语言使用通用名。 */
 export function get_provider_display_name(rule: ProviderRule, locale: string): string {
   return locale === "zh-CN" && rule.name_zh ? rule.name_zh : rule.name;
@@ -76,4 +106,9 @@ export function get_model_access(model: Readonly<{ provider?: unknown }>) {
   return model.provider === "chatgpt" || model.provider === "antigravity"
     ? model.provider
     : "api_key";
+}
+
+/** Google 两种传输共享请求字段和思考设置。 */
+export function is_google_protocol(protocol: string) {
+  return protocol === "google-generative-ai" || protocol === "google-vertex";
 }

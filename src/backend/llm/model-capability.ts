@@ -1,4 +1,4 @@
-import { valid_compat } from "./pi-model-schema";
+import { valid_compat } from "./pi-model-index";
 import type { AcpCapabilityReader } from "../acp/acp-client";
 import {
   getSupportedThinkingLevels,
@@ -9,11 +9,11 @@ import {
 import {
   MODEL_THINKING_LEVELS,
   get_model_request_format,
-  type Model,
-  type ProviderRule,
-  type ModelRequestPolicy,
+  type ModelConfig,
   type ModelProtocol,
+  type ModelRequestPolicy,
   type ModelThinkingLevel,
+  type ProviderCatalogEntry,
 } from "../../domain/model";
 import {
   AGENT_COMPACTION_RESERVE_TOKENS,
@@ -24,6 +24,28 @@ import {
 } from "../../domain/model-agent";
 import { resolve_model_endpoint } from "../../domain/model-endpoint";
 import { FIRST_PARTY_PI_PROVIDERS, type PiCatalogModel, type PiModelIndex } from "./pi-model-index";
+
+export type ModelCapabilityOverrideRule = Readonly<{
+  match: {
+    provider?: string;
+    protocol?: ModelProtocol;
+    model?: string | readonly string[];
+  };
+  reasoning?: boolean;
+  context_window?: number;
+  max_tokens?: number;
+  thinking_level_map?: ThinkingLevelMap;
+  compat?: PiCatalogModel["compat"];
+  request?: ModelRequestPolicy;
+}>;
+
+/** 后端只读供应商目录端口；由 backend/model 实现，避免 llm 反向依赖模型配置服务。 */
+export type ModelProviderCatalogReader = Readonly<{
+  list(): readonly ProviderCatalogEntry[];
+  get(id: unknown): ProviderCatalogEntry | undefined;
+  resolve(id: unknown): ProviderCatalogEntry;
+  overrides: readonly ModelCapabilityOverrideRule[];
+}>;
 
 /** 模型容量规格缺失时的安全运行容量；不据模型名猜测规格。 */
 const FALLBACK_AGENT_LIMITS: ModelAgentLimits = Object.freeze({
@@ -58,41 +80,29 @@ export type ResolvedModelCapability = Readonly<{
   request?: ModelRequestPolicy; // 随本次能力解析固定，由载荷层应用。
 }>;
 
-export type ModelCapabilityOverrideRule = Readonly<{
-  match: { provider?: string; protocol?: ModelProtocol; model?: string };
-  reasoning?: boolean;
-  context_window?: number;
-  max_tokens?: number;
-  thinking_level_map?: PiCatalogModel["thinkingLevelMap"];
-  compat?: PiCatalogModel["compat"];
-  request?: ModelRequestPolicy;
-}>;
-
-/** LLM 仅读取供应商规则与覆盖项，具体资源加载由组合根注入。 */
-export type ModelProviderReader = Readonly<{
-  resolve(id: unknown): ProviderRule;
-  overrides: readonly ModelCapabilityOverrideRule[];
-}>;
-type ModelCapabilityInput = Pick<Model, "provider" | "protocol" | "api_url" | "model_id" | "agent">;
+type ModelCapabilityInput = Pick<
+  ModelConfig,
+  "provider" | "protocol" | "api_url" | "model_id" | "agent"
+>;
 
 /** 设置、OneShot 和 Agent 共用同一次目录匹配得到的容量与请求能力。 */
 export function resolve_model_capability(
   model: ModelCapabilityInput,
   catalog: PiModelIndex,
-  providers?: ModelProviderReader,
+  providers: Pick<ModelProviderCatalogReader, "resolve" | "overrides">,
   acp?: AcpCapabilityReader,
 ): ResolvedModelCapability {
   const local = model.protocol === "antigravity-acp";
   const cached = local ? acp?.get_cached_model_capability(model.model_id) : undefined;
-  const rule = providers?.resolve(model.provider);
+  const rule = providers.resolve(model.provider);
   const endpoint = resolve_model_endpoint(
     model.api_url,
     model.protocol,
     model.model_id,
-    rule?.urls[model.protocol],
+    rule.urls[model.protocol],
   );
   const model_id = endpoint.model_id;
-  const provider_id_pi = rule?.provider_id_pi ?? "";
+  const provider_id_pi = rule.provider_id_pi;
   const matches = local || model.protocol === "sakura" ? [] : catalog.match_models(model_id);
   const format = get_model_request_format(model.protocol);
   // 本供应商精确记录优先决定思考能力，compat 只采用同供应商同协议的精确记录。
@@ -118,12 +128,14 @@ export function resolve_model_capability(
     : undefined;
   let thinking_level_map = thinking_entry?.thinkingLevelMap;
   let request: ModelRequestPolicy | undefined;
-  for (const override of providers?.overrides ?? []) {
+  const match_id = model_id.toLowerCase();
+  const match_provider = model.provider.toLowerCase();
+  for (const override of providers.overrides) {
     const { match } = override;
     if (
-      (match.provider && match.provider.trim().toLowerCase() !== model.provider.toLowerCase()) ||
+      (match.provider && match.provider.trim().toLowerCase() !== match_provider) ||
       (match.protocol && match.protocol !== model.protocol) ||
-      (match.model && !match_wildcard(match.model, model_id))
+      (match.model !== undefined && !match_model_patterns(match.model, match_id))
     )
       continue;
     if (override.thinking_level_map || override.reasoning === false) local_levels = undefined;
@@ -168,15 +180,22 @@ export function resolve_model_capability(
   };
 }
 
+function match_model_patterns(pattern: string | readonly string[], value: string): boolean {
+  return typeof pattern === "string"
+    ? match_wildcard(pattern.trim().toLowerCase(), value)
+    : pattern.some((item) => match_wildcard(item.trim().toLowerCase(), value));
+}
+
 /** 只解释星号；前后缀锚定，中间片段按声明顺序查找。 */
-function match_wildcard(pattern: string, target: string): boolean {
-  const [prefix = "", ...parts] = pattern.trim().toLowerCase().split("*");
-  const value = target.trim().toLowerCase();
-  if (!parts.length) return value === prefix;
-  const suffix = parts.pop()!;
+function match_wildcard(pattern: string, value: string): boolean {
+  const parts = pattern.split("*");
+  const prefix = parts[0]!;
+  if (parts.length === 1) return value === prefix;
+  const suffix = parts[parts.length - 1]!;
   if (!value.startsWith(prefix) || !value.endsWith(suffix)) return false;
   let offset = prefix.length;
-  for (const part of parts) {
+  for (let index = 1; index < parts.length - 1; index++) {
+    const part = parts[index]!;
     const found = value.indexOf(part, offset);
     if (found < 0) return false;
     offset = found + part.length;

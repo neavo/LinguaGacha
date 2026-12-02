@@ -1,5 +1,9 @@
 import { is_json_record } from "../../domain/json";
-import type { ModelProtocol, ModelRequestPolicy } from "../../domain/model";
+import {
+  is_google_protocol,
+  type ModelProtocol,
+  type ModelRequestPolicy,
+} from "../../domain/model";
 import type { LLMContent, LLMMessage } from "./llm-types";
 
 /** 协议格式名与 MIME 子类型不同。其余扩展交给服务端校验。 */
@@ -26,7 +30,7 @@ export function apply_message_content(
         : message.content
       ).map((part) => encode_content(part, format, policy)),
     }));
-  if (format === "google-generative-ai" || format === "google-vertex") {
+  if (is_google_protocol(format)) {
     const system = messages
       .filter((message) => message.role === "system")
       .map((message) => message.content.trim())
@@ -64,13 +68,13 @@ function encode_content(
   policy?: ModelRequestPolicy,
 ): Record<string, unknown> {
   if (part.type === "text")
-    return format === "google-generative-ai" || format === "google-vertex"
+    return is_google_protocol(format)
       ? { text: part.text }
       : {
           type: format === "openai-responses" ? "input_text" : "text",
           text: part.text,
         };
-  if (format === "google-generative-ai" || format === "google-vertex")
+  if (is_google_protocol(format))
     return { inlineData: { mimeType: part.mime_type, data: part.data } };
   // Messages 的媒体扩展沿用 `source` 结构。是否支持由服务端决定。
   if (format === "anthropic-messages")
@@ -78,20 +82,20 @@ function encode_content(
       type: part.type,
       source: { type: "base64", media_type: part.mime_type, data: part.data },
     };
-  const url = `data:${part.mime_type};base64,${part.data}`;
-  const audio_format = AUDIO_FORMATS[part.mime_type] ?? part.mime_type.slice("audio/".length);
-  if (format === "openai-responses") {
-    if (part.type === "image") return { type: "input_image", image_url: url };
-    if (part.type === "video") return { type: "input_video", video_url: url };
-    if (policy?.responses_audio_format === "audio_url")
-      return { type: "input_audio", audio_url: url };
-    if (policy?.responses_audio_format === "data_uri")
-      return { type: "input_audio", data: url, format: audio_format };
-    // CPA 的 Gemini Responses 音频扩展接受嵌套 input_audio。
-    return { type: "input_audio", input_audio: { data: part.data, format: audio_format } };
+  if (part.type === "audio") {
+    const audio_format = AUDIO_FORMATS[part.mime_type] ?? part.mime_type.slice("audio/".length);
+    if (format !== "openai-responses" || !policy?.responses_audio_format)
+      return { type: "input_audio", input_audio: { data: part.data, format: audio_format } };
+    const url = `data:${part.mime_type};base64,${part.data}`;
+    return policy.responses_audio_format === "audio_url"
+      ? { type: "input_audio", audio_url: url }
+      : { type: "input_audio", data: url, format: audio_format };
   }
-  if (part.type === "audio")
-    return { type: "input_audio", input_audio: { data: part.data, format: audio_format } };
+  const url = `data:${part.mime_type};base64,${part.data}`;
+  if (format === "openai-responses")
+    return part.type === "image"
+      ? { type: "input_image", image_url: url }
+      : { type: "input_video", video_url: url };
   // video_url 为火山与 CPA 接受的 Chat Completions 扩展，不推断其他接入点的支持范围。
   const field = part.type === "image" ? "image_url" : "video_url";
   return { type: field, [field]: { url } };

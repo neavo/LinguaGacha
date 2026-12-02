@@ -1,11 +1,9 @@
 export type { ModelEntrySnapshot } from "@shared/model-page";
 
-export type ModelDialogState =
-  | { kind: null; config_id: null }
-  | { kind: "basic" | "advanced"; config_id: string };
+export type ModelDialogState = null | { kind: "basic" | "advanced"; config_id: string };
 
 export type ModelConfirmState =
-  | { kind: null; config_id: null }
-  | { kind: "logout"; config_id: null }
+  | null
+  | { kind: "logout" }
   | { kind: "delete"; config_id: string }
   | { kind: "reset"; config_id: string };

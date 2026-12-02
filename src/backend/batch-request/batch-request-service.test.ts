@@ -1,3 +1,4 @@
+import { providers } from "../../test/model-provider-fixture";
 import { log_error_from_message } from "../../shared/error";
 import { format_log_content_text, type LogAppendPayload } from "../../shared/log";
 import { read_batch_task_list_snapshot } from "../../shared/batch-task";
@@ -56,10 +57,11 @@ async function setup(request: LLMClientPort["request"] = async () => response())
   const append = vi.fn<(payload: LogAppendPayload) => void>();
   const service = new BatchRequestService(
     tasks,
-    new BatchRequestPool(),
+    new BatchRequestPool(providers),
     { request },
     { bind: () => "session" },
     new LogWriter(append).scope({ project_path }),
+    providers,
   );
   await fs.writeFile(
     path.join(root, "good.json"),
@@ -222,10 +224,16 @@ describe("batch request", () => {
   it("统一响应与错误在发布前脱敏，保留截断失败", async () => {
     const request = vi.fn<LLMClientPort["request"]>().mockResolvedValue({
       ...response(),
-      response_result: "partial private",
-      response_error: log_error_from_message("truncated private"),
+      response_result: "partial/private version1 header-secret",
+      response_error: log_error_from_message("truncated private", { detail: { echo: "private" } }),
     });
     const f = await setup(request);
+    Object.assign(f.settings.models[0]!, {
+      request: {
+        extra_headers_custom_enable: true,
+        extra_headers: { "X-Version": "version1", "X-Token": "header-secret" },
+      },
+    });
     await f.write_manifest([{ id: "one", input_file: "good.json" }]);
     const summary = await f.run();
     expect(summary).toMatchObject({ failed: 1 });
@@ -239,7 +247,7 @@ describe("batch request", () => {
     expect(JSON.parse(saved)).toMatchObject({
       status: "failed",
       error: "truncated [REDACTED]",
-      response: { text: "partial [REDACTED]" },
+      response: { text: "partial/[REDACTED] version1 [REDACTED]" },
     });
     expect(JSON.stringify(f.append.mock.calls)).not.toContain("private");
     await f.tasks.dispose();

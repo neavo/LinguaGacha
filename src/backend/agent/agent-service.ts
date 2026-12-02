@@ -1,4 +1,3 @@
-import type { ModelProviderCatalogReader } from "../model/model-provider-catalog";
 import type { AcpService } from "../acp/acp-service";
 import { create_agent_batch_llm_request_tool } from "./tools/batch-llm-request";
 import { create_search_port } from "./search/request";
@@ -22,7 +21,8 @@ import type { AgentImageService } from "./agent-image-service";
 import type { AgentFileAttachment } from "../../shared/agent";
 import { prepare_agent_message, type PreparedAgentMessage } from "./agent-message-input";
 import { BatchTaskCompletionError } from "../batch-task/batch-task-runtime";
-import type { Model } from "../../domain/model";
+import type { ModelConfig } from "../../domain/model";
+import type { ModelProviderCatalogReader } from "../llm/model-capability";
 import { create_agent_batch_item_translation_tool } from "./tools/batch-item-translation";
 import { type AssistantMessageEvent } from "@earendil-works/pi-ai";
 import { createModels } from "@earendil-works/pi-ai/models";
@@ -107,7 +107,7 @@ type AgentServiceOptions = {
     "get_current" | "get_reference_skills" | "subscribe" | "refresh"
   >;
   catalog: PiModelCatalogReader;
-  providers?: ModelProviderCatalogReader;
+  providers: ModelProviderCatalogReader;
   batchRequests: Pick<BatchRequestService, "run">;
   batchTranslation: Pick<
     import("../batch-translation/batch-translation-service").BatchTranslationService,
@@ -198,7 +198,7 @@ export class AgentService {
     return this.record.id;
   }
   private chat: AgentChat | null = null;
-  private model_config: Model | null = null; // 当前主模型配置供批量翻译跟随解析
+  private model_config: ModelConfig | null = null; // 当前主模型配置供批量翻译跟随解析
   private run: AgentRun | null = null;
   private readonly input_commands = new Map<
     string,
@@ -1155,7 +1155,13 @@ export class AgentService {
       this.catalog,
       this.options.providers,
       this.auth,
-      this.options.acp ? { service: this.options.acp, chat_id: this.chat_id } : undefined,
+      this.options.acp
+        ? {
+            service: this.options.acp,
+            chat_id: this.chat_id,
+            read_history_boundary: chat.read_history_boundary,
+          }
+        : undefined,
     );
     if (chat.state.seeded) {
       const available = await chat.models.getAvailable(resolved.model.provider);
@@ -1224,7 +1230,7 @@ export class AgentService {
             execution.lease,
             signal,
             this.workspace.root_path,
-            { model: model.to_json(), config_snapshot },
+            { model, config_snapshot },
             input.request_file,
             chat_id,
           );

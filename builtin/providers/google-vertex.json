@@ -10,6 +10,7 @@
   "urls": {
     "google-vertex": "https://aiplatform.googleapis.com/v1"
   },
+  "api_key": "no_key_required",
   "model_id": "gemini-4-hydrogen",
   "thinking": {
     "level": "HIGH"

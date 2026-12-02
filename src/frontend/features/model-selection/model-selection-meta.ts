@@ -17,10 +17,3 @@ export const MODEL_THINKING_LEVEL_LABEL_KEY = {
   XHIGH: "app.model.thinking_level.xhigh",
   MAX: "app.model.thinking_level.max",
 } as const satisfies Record<ModelThinkingLevel, LocaleKey>;
-
-/** 将保持默认移到展示列表末尾，其余等级沿用后端顺序。 */
-export function order_model_thinking_levels(
-  levels: readonly ModelThinkingLevel[],
-): ModelThinkingLevel[] {
-  return levels.toSorted((left, right) => Number(left === "DEFAULT") - Number(right === "DEFAULT"));
-}

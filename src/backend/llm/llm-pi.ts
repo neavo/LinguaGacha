@@ -16,7 +16,12 @@ import { openAIResponsesApi } from "@earendil-works/pi-ai/api/openai-responses.l
 import type { OpenAICompletionsOptions } from "@earendil-works/pi-ai/api/openai-completions";
 import type { AnthropicOptions } from "@earendil-works/pi-ai/api/anthropic-messages";
 
-import { get_model_request_format, type EffectiveModelRequest } from "../../domain/model";
+import {
+  NO_KEY_REQUIRED,
+  is_google_protocol,
+  get_model_request_format,
+  type EffectiveModelRequest,
+} from "../../domain/model";
 
 import { builtinProviders } from "@earendil-works/pi-ai/providers/all";
 import { AppError } from "../../shared/error";
@@ -156,12 +161,11 @@ export function resolve_one_shot_pi_request(
       : resolved.model;
   // 原生适配器用 streamSimple 转换档位；OpenAI 直接调用以保留自动输出上限语义。
   const simple_stream =
-    snapshot.protocol === "google-generative-ai" ||
-    snapshot.protocol === "google-vertex" ||
+    is_google_protocol(snapshot.protocol) ||
     snapshot.protocol === "anthropic-messages" ||
     model.api === "mistral-conversations";
   const options: OneShotOptions = {
-    apiKey: snapshot.api_key || "no_key_required",
+    apiKey: snapshot.api_key || NO_KEY_REQUIRED,
     ...(snapshot.session_id ? { sessionId: snapshot.session_id } : {}),
     cacheRetention: "none",
     headers: { ...snapshot.headers },
@@ -265,7 +269,7 @@ function build_pi_context(snapshot: ModelRequestSnapshot, messages: LLMMessage[]
     .filter((content) => typeof content !== "string" || content.length > 0)
     .map((content) => ({ role: "user" as const, content, timestamp: 0 }));
 
-  if (snapshot.protocol === "google-generative-ai" || snapshot.protocol === "google-vertex") {
+  if (is_google_protocol(snapshot.protocol)) {
     const google_messages =
       system_prompt === ""
         ? user_messages

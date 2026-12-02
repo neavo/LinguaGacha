@@ -7,8 +7,9 @@ import {
   get_model_access,
   type ModelProviderId,
   MODEL_GROUPS,
+  DEFAULT_CUSTOM_PROVIDER_ID,
 } from "@domain/model";
-import { useEffect, useEffectEvent, useState, type JSX } from "react";
+import { useEffect, useEffectEvent, useMemo, useState, type JSX } from "react";
 import { AppContentState } from "@frontend/widgets/app-content-state";
 import { Plus } from "lucide-react";
 import { ModelProviderIcon } from "./components/model-provider-icon";
@@ -36,22 +37,23 @@ export function ModelPage(): JSX.Element {
   const chatgpt_login = useChatGPTLogin();
 
   const model_page_state = useModelPageState();
-  const acp = useAntigravityAuthSnapshot();
   const [antigravity_setup_open, set_antigravity_setup_open] = useState(false);
+  const { providers, active_dialog_model: model, dialog_state, confirm_state } = model_page_state;
+  const editing_antigravity = model !== null && get_model_access(model) === "antigravity";
+  const acp = useAntigravityAuthSnapshot(antigravity_setup_open || editing_antigravity);
   const close_antigravity_settings = useEffectEvent(() => {
-    if (
-      model_page_state.active_dialog_model &&
-      get_model_access(model_page_state.active_dialog_model) === "antigravity"
-    )
-      model_page_state.close_dialog();
+    if (editing_antigravity) model_page_state.close_dialog();
   });
   useEffect(() => {
     if (acp?.status === "disconnected") close_antigravity_settings();
     if (acp?.status === "connected") set_antigravity_setup_open(false);
-  }, [acp]);
-  const find_provider = (id?: string) =>
-    model_page_state.providers.find((rule) => rule.provider_id === id);
-  const active_provider = find_provider(model_page_state.active_dialog_model?.provider);
+  }, [acp?.status]);
+  const providers_by_id = useMemo(
+    () => new Map(providers.map((provider) => [provider.provider_id, provider])),
+    [providers],
+  );
+  const find_provider = (id: string) =>
+    providers_by_id.get(id) ?? providers_by_id.get(DEFAULT_CUSTOM_PROVIDER_ID);
 
   return (
     <div
@@ -69,54 +71,41 @@ export function ModelPage(): JSX.Element {
       />
       <ChatGPTLoginDialog login={chatgpt_login} />
       <AppConfirmDialog
-        open={model_page_state.confirm_state.kind !== null}
-        description={
-          model_page_state.confirm_state.kind === "delete"
-            ? t("model_page.confirm.delete.description")
-            : model_page_state.confirm_state.kind === "reset"
-              ? t("model_page.confirm.reset.description")
-              : model_page_state.confirm_state.kind === "logout"
-                ? t("model_page.confirm.logout.description")
-                : ""
-        }
+        open={confirm_state !== null}
+        description={confirm_state ? t(`model_page.confirm.${confirm_state.kind}.description`) : ""}
         onConfirm={model_page_state.confirm_dialog}
         onClose={model_page_state.close_confirm}
-        confirmDisabled={
-          model_page_state.confirm_state.kind === "logout" && model_page_state.auth_disabled
-        }
+        confirmDisabled={confirm_state?.kind === "logout" && model_page_state.auth_disabled}
       />
 
-      <ModelBasicSettingsDialog
-        provider={active_provider}
-        open={model_page_state.dialog_state.kind === "basic"}
-        test_disabled={model_page_state.test_disabled}
-        model={model_page_state.active_dialog_model}
-        readonly={model_page_state.readonly}
-        onPatch={(patch) =>
-          model_page_state.update_model_patch(model_page_state.dialog_state.config_id ?? "", patch)
-        }
-        onRequestTestModel={() =>
-          model_page_state.request_test_model(model_page_state.dialog_state.config_id ?? "")
-        }
-        onClose={model_page_state.close_dialog}
-      />
+      {model && dialog_state?.kind === "basic" && (
+        <ModelBasicSettingsDialog
+          key={model.id}
+          provider={find_provider(model.provider)}
+          test_disabled={model_page_state.test_disabled}
+          model={model}
+          readonly={model_page_state.readonly}
+          onPatch={(patch) => model_page_state.update_model_patch(model.id, patch)}
+          onRequestTestModel={() => model_page_state.request_test_model(model.id)}
+          onClose={model_page_state.close_dialog}
+        />
+      )}
 
-      <ModelAdvancedSettingsDialog
-        key={model_page_state.active_dialog_model?.id}
-        open={model_page_state.dialog_state.kind === "advanced"}
-        model={model_page_state.active_dialog_model}
-        readonly={model_page_state.readonly}
-        onPatch={(patch) =>
-          model_page_state.update_model_patch(model_page_state.dialog_state.config_id ?? "", patch)
-        }
-        onAgentLimitsAdjusted={() => {
-          push_toast("warning", t("model_page.feedback.agent_limits_adjusted"));
-        }}
-        onJsonFormatError={() => {
-          push_toast("warning", t("model_page.feedback.json_format_error"));
-        }}
-        onClose={model_page_state.close_dialog}
-      />
+      {model && dialog_state?.kind === "advanced" && (
+        <ModelAdvancedSettingsDialog
+          key={model.id}
+          model={model}
+          readonly={model_page_state.readonly}
+          onPatch={(patch) => model_page_state.update_model_patch(model.id, patch)}
+          onAgentLimitsAdjusted={() => {
+            push_toast("warning", t("model_page.feedback.agent_limits_adjusted"));
+          }}
+          onJsonFormatError={() => {
+            push_toast("warning", t("model_page.feedback.json_format_error"));
+          }}
+          onClose={model_page_state.close_dialog}
+        />
+      )}
 
       <section className="model-page__list" aria-label={t("model_page.title")}>
         {MODEL_GROUPS.map((group) => (
@@ -177,6 +166,17 @@ function AddModelButton(props: {
 }) {
   const { t, locale } = useI18n();
   const [open, set_open] = useState(false);
+  const options = useMemo(
+    () =>
+      props.providers
+        .filter((provider) => !provider.preset)
+        .map((provider) => ({
+          id: provider.provider_id,
+          label: get_provider_display_name(provider, locale),
+          icon: <ModelProviderIcon icon={provider.icon} />,
+        })),
+    [props.providers, locale],
+  );
   return (
     <>
       <AppButton
@@ -192,13 +192,7 @@ function AddModelButton(props: {
       </AppButton>
       {open && (
         <FilterableOptionDialog
-          options={props.providers
-            .filter((provider) => !provider.preset)
-            .map((provider) => ({
-              id: provider.provider_id,
-              label: get_provider_display_name(provider, locale),
-              icon: <ModelProviderIcon icon={provider.icon} />,
-            }))}
+          options={options}
           submitting={props.disabled}
           onClose={() => set_open(false)}
           onConfirm={async (provider) => {

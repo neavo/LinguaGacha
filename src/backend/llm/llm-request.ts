@@ -1,7 +1,9 @@
 import type { StreamOptions } from "@earendil-works/pi-ai";
 
 import {
-  Model,
+  normalize_model_thinking_level,
+  DEFAULT_MODEL_THRESHOLD_CONFIG,
+  NO_KEY_REQUIRED,
   get_model_access,
   read_model_connection,
   normalize_model_speed_level,
@@ -13,12 +15,13 @@ import {
 } from "../../domain/model";
 import { create_provider_error } from "../network/provider-error";
 import {
+  read_json_number,
   read_json_integer,
   read_json_record,
   type JsonRecord,
   type JsonValue,
 } from "../../domain/json";
-import { normalize_setting_snapshot } from "../../domain/setting";
+import { DEFAULT_SETTING } from "../../domain/setting";
 import { resolve_model_endpoint, type ResolvedModelEndpoint } from "../../domain/model-endpoint";
 
 export const LLM_REQUEST_MAX_BYTES = 64_000_000; // 批量输入与最终媒体载荷共用的字节上限。
@@ -46,7 +49,6 @@ export type ModelRequestSnapshot = Readonly<{
   thinking_level: ModelThinkingLevel; // 配置写入口确认的产品思考等级。
 }>;
 
-const DEFAULT_OUTPUT_TOKEN_LIMIT = 4096; // 缺少旧配置字段时的单次输出上限。
 const ENDPOINT_ERRORS = Object.freeze({
   vertex_path:
     "Invalid Vertex api_url. Use a host, version root, or projects/{project}/locations/{location}/publishers/google path.",
@@ -77,7 +79,7 @@ export function read_model_request_snapshot(
   if (
     protocol === "google-vertex" &&
     (!api_key ||
-      api_key === "no_key_required" ||
+      api_key === NO_KEY_REQUIRED ||
       api_key === "gcp-vertex-credentials" ||
       /^<[^>]+>$/u.test(api_key))
   )
@@ -87,21 +89,8 @@ export function read_model_request_snapshot(
       { retryable: false },
     );
   if (access === "chatgpt") {
-    for (const field of ["temperature", "top_p"])
-      if (generation[`${field}_custom_enable`] === true)
-        throw create_provider_error(`Unsupported field: ${field}`, undefined, { retryable: false });
-    for (const key of Object.keys(headers)) {
-      if (
-        [
-          "authorization",
-          "host",
-          "openai-organization",
-          "openai-project",
-          "chatgpt-account-id",
-        ].includes(key.toLowerCase())
-      )
-        throw create_provider_error(`Reserved header: ${key}`, undefined, { retryable: false });
-    }
+    const invalid = validate_chatgpt_model_patch(generation, headers);
+    if (invalid) throw create_provider_error(invalid.message, undefined, { retryable: false });
   }
   return {
     provider,
@@ -119,10 +108,10 @@ export function read_model_request_snapshot(
     generation,
     output_token_limit: read_json_integer(
       threshold["output_token_limit"],
-      DEFAULT_OUTPUT_TOKEN_LIMIT,
+      DEFAULT_MODEL_THRESHOLD_CONFIG.output_token_limit,
     ),
     speed_level: normalize_model_speed_level(protocol, request["speed_level"]),
-    thinking_level: Model.normalize_thinking_level(thinking["level"]),
+    thinking_level: normalize_model_thinking_level(thinking["level"]),
   };
 }
 
@@ -146,7 +135,12 @@ export function build_request_headers(
 export function read_request_timeout_ms(config_snapshot: JsonValue): number {
   return Math.max(
     1_000,
-    Math.trunc(normalize_setting_snapshot(config_snapshot).request_timeout * 1_000),
+    Math.trunc(
+      read_json_number(
+        read_json_record(config_snapshot)["request_timeout"],
+        DEFAULT_SETTING.request_timeout,
+      ) * 1_000,
+    ),
   );
 }
 
@@ -200,4 +194,27 @@ function read_enabled_record(
   enabled_key: string,
 ): JsonRecord {
   return record[enabled_key] === true ? read_json_record(record[value_key]) : {};
+}
+
+/** 登录账户独占认证头，且不支持自定义采样参数。 */
+export function validate_chatgpt_model_patch(
+  generation: JsonRecord,
+  headers: JsonRecord,
+): { field: string; message: string } | undefined {
+  for (const field of ["temperature", "top_p"])
+    if (generation[`${field}_custom_enable`] === true)
+      return { field, message: `Unsupported field: ${field}` };
+  for (const key of Object.keys(headers)) {
+    if (
+      [
+        "authorization",
+        "host",
+        "openai-organization",
+        "openai-project",
+        "chatgpt-account-id",
+      ].includes(key.toLowerCase())
+    )
+      return { field: key, message: `Reserved header: ${key}` };
+  }
+  return undefined;
 }

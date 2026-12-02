@@ -1,18 +1,17 @@
-import type { ModelProviderCatalogReader } from "../model/model-provider-catalog";
-import { create_provider_model } from "../model/model-defaults";
 import { resolve_model_base_url } from "../../domain/model-endpoint";
 import type { JsonRecord } from "../../domain/json";
 import {
-  Model,
+  create_provider_model,
+  normalize_model_config,
+  NO_KEY_REQUIRED,
   normalize_model_selection,
   type ModelConfig,
   type ModelSelection,
-} from "../../domain/model";
-import {
   supports_provider_protocol,
   type ModelProviderId,
   type ModelProtocol,
-} from "../../domain/model-provider";
+} from "../../domain/model";
+import type { ModelProviderCatalogReader } from "../llm/model-capability";
 
 const LEGACY_PROTOCOL: Readonly<Record<string, ModelProtocol>> = {
   OpenAI: "openai-completions",
@@ -20,7 +19,6 @@ const LEGACY_PROTOCOL: Readonly<Record<string, ModelProtocol>> = {
   Anthropic: "anthropic-messages",
   Google: "google-generative-ai",
   SakuraLLM: "sakura",
-  AntigravityACP: "antigravity-acp",
 };
 // 识别旧版未启用的模板时，必须使用当时随包发布的地址。
 const LEGACY_DEFAULT_URL: Readonly<Record<string, string>> = {
@@ -46,8 +44,6 @@ function legacy_identity(
   const id = String(record["id"] ?? "");
   const protocol = LEGACY_PROTOCOL[String(record["api_format"])] ?? "openai-completions";
   if (id === "preset-chatgpt" || record["auth_type"] === "oauth") return ["chatgpt", "siwc"];
-  if (id === "preset-antigravity-acp" || protocol === "antigravity-acp")
-    return ["antigravity", "antigravity-acp"];
   const url = URL.parse(String(record["api_url"] ?? ""));
   if (
     protocol === "google-generative-ai" &&
@@ -89,7 +85,7 @@ export function migrate_model_settings(
     const id = String(record["id"] ?? "");
     // 已保存供应商身份的配置由领域模型校正协议，只有旧配置需要推断身份。
     if (Object.hasOwn(record, "provider")) {
-      return [Model.from_json(record, id, providers.resolve(record["provider"])).to_json()];
+      return [normalize_model_config(record, id, providers.resolve(record["provider"]))];
     }
     const [candidate, protocol] = legacy_identity(record, providers);
     const identified = providers.get(candidate);
@@ -105,22 +101,22 @@ export function migrate_model_settings(
       model.id = provider;
       if (provider !== "sakura") {
         model.api_url = rule.urls[protocol] ?? "";
-        model.api_key = "";
+        model.api_key = rule.api_key;
         return [model];
       }
     }
     const keys = model.api_key
       .split(/\r?\n/u)
       .map((key) => key.trim())
-      .filter((key) => key && key !== "no_key_required");
-    if (provider === "sakura") return [{ ...model, api_key: keys[0] ?? "" }]; // 固定预设保留部署和首个有效密钥。
+      .filter((key) => key && key !== NO_KEY_REQUIRED);
+    if (provider === "sakura") return [{ ...model, api_key: keys[0] ?? rule.api_key }]; // 固定预设保留部署和首个有效密钥。
     const url = String(record["api_url"] ?? "")
       .trim()
       .replace(/\/+$/u, "");
     const default_url = LEGACY_DEFAULT_URL[id] ?? LEGACY_DEFAULT_URL[String(record["type"])];
     if (!keys.length && !selected.includes(id) && (!url || url === default_url)) return [];
     let suffix = 2;
-    return [...new Set(keys.length ? keys : [""])].map((api_key, index) => {
+    return [...new Set(keys.length ? keys : [rule.api_key])].map((api_key, index) => {
       if (!index) return { ...model, api_key };
       let name: string;
       do {

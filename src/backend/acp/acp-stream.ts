@@ -1,4 +1,4 @@
-import { hash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import {
   createAssistantMessageEventStream,
   getCurrentSystemPrompt,
@@ -11,9 +11,15 @@ import {
   type Tool,
   type ProviderStreams,
 } from "@earendil-works/pi-ai";
-import { read_json_record as record } from "../../domain/json";
+import { read_json_record } from "../../domain/json";
 import { create_provider_error } from "../network/provider-error";
-import { AcpClient, neutralize_slash_commands, read_acp_usage } from "./acp-client";
+import {
+  AcpClient,
+  neutralize_slash_commands,
+  normalize_acp_usage,
+  to_acp_prompt_blocks,
+  extract_acp_update_text,
+} from "./acp-client";
 import { open_mcp_bridge } from "./acp-mcp-bridge";
 
 const WARM_LIMIT = 4;
@@ -25,18 +31,13 @@ const CALL_GROUP_MS = 50;
 function prompt_blocks(messages: Message[]) {
   const blocks: object[] = [];
   for (const [index, message] of messages.entries()) {
-    const content =
-      typeof message.content === "string"
-        ? [{ type: "text" as const, text: message.content }]
-        : message.content;
     if (message.role === "user" && index === messages.length - 1) {
-      for (const part of content) {
-        if (part.type === "image")
-          blocks.push({ type: "image", mimeType: part.mimeType, data: part.data });
-        if (part.type === "text")
-          blocks.push({ type: "text", text: neutralize_slash_commands(part.text) });
-      }
+      blocks.push(...to_acp_prompt_blocks(message.content));
     } else {
+      const content =
+        typeof message.content === "string"
+          ? [{ type: "text" as const, text: message.content }]
+          : message.content;
       const text = content
         .map((part) =>
           part.type === "image"
@@ -65,13 +66,6 @@ function prompt_blocks(messages: Message[]) {
   }
   return blocks;
 }
-/** 前缀只比较对话事实。消息可能被原地修订，摘要不会保留图片或整份历史。 */
-function message_fingerprint(message: Message): string {
-  const result =
-    message.role === "toolResult" ? [message.toolCallId, message.toolName, message.isError] : null;
-  return hash("sha256", JSON.stringify([message.role, message.content, result]));
-}
-
 /** 将生成块和挂起的工具调用写入同一条 Pi 助手消息。 */
 class Writer {
   readonly stream = createAssistantMessageEventStream();
@@ -86,7 +80,7 @@ class Writer {
       content: [],
       timestamp: Date.now(),
       usage: {
-        ...read_acp_usage(null),
+        ...normalize_acp_usage({}),
         cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
       },
       stopReason: "stop",
@@ -140,6 +134,7 @@ class Writer {
     }
   }
   tool(call: ToolCall) {
+    if (this.ended) return;
     this.finish_block();
     const partial = this.message,
       contentIndex = partial.content.length;
@@ -165,11 +160,14 @@ class Writer {
   }
 }
 
-type OpenClient = (isolated: boolean, signal: AbortSignal) => Promise<AcpClient>;
+type OpenClient = (
+  isolated: boolean,
+  signal: AbortSignal,
+) => Promise<{ client: AcpClient; release: () => Promise<void> }>;
 /** 一个 ACP 会话可跨多次 Pi 流调用；工具结果必须恢复原来的 prompt。 */
 class Binding {
   readonly controller = new AbortController();
-  private client?: AcpClient;
+  private lease?: Awaited<ReturnType<OpenClient>>;
   private bridge?: Awaited<ReturnType<typeof open_mcp_bridge>>;
   private session = "";
   private prompt: Promise<unknown> | undefined;
@@ -178,7 +176,7 @@ class Binding {
   private timer?: NodeJS.Timeout;
   private group?: NodeJS.Timeout;
   private writer?: Writer;
-  private history: string[] = []; // 每个已接收消息只保留摘要。
+  private consumed = 0; // ACP 已接收的消息数，包含已交付的助手回复。
   private detach = () => {};
   private pending = new Map<
     string,
@@ -190,6 +188,7 @@ class Binding {
   }
   constructor(
     readonly identity: string,
+    readonly boundary: symbol,
     private system: string,
     private readonly tools: Tool[],
     readonly warm: boolean,
@@ -197,15 +196,18 @@ class Binding {
     private readonly open: OpenClient,
     private readonly version: string,
     private readonly remove: () => void,
+    private readonly fail_continuation: (ids: string[], error: unknown) => void,
     private readonly report: (error: unknown) => void,
   ) {}
 
-  /** 历史截短或任一旧消息改变时，服务端上下文需要重建。 */
-  matches(system: string, history: readonly string[]): boolean {
+  matches(system: string, messages: Message[]): boolean {
+    // 在途重入由 run 拒绝。已结束的流必须在 SDK 前缀中找得到刚交付的助手回复。
     return (
       this.system === system &&
-      this.history.length <= history.length &&
-      this.history.every((entry, index) => entry === history[index])
+      this.consumed <= messages.length &&
+      (this.writer !== undefined ||
+        this.consumed === 0 ||
+        messages[this.consumed - 1]?.role === "assistant")
     );
   }
   /** 暖会话和待回填工具使用各自的回收时限。 */
@@ -225,32 +227,33 @@ class Binding {
         this.writer.tool(entry.call);
         entry.sent = true;
       }
-    this.history.push(message_fingerprint(this.writer.message));
+    this.consumed++;
     this.writer.done("toolUse");
     delete this.writer;
+    this.detach();
     this.expire(TOOL_WAIT_MS);
   }
   /** 先发布当前工具，再用同一个回环地址建立 ACP 会话。 */
   private async initialize() {
     const signal = this.controller.signal;
     if (this.session) {
-      await this.client!.close_session(this.session);
+      await this.lease!.client.close_session(this.session);
       this.session = "";
     }
     signal.throwIfAborted();
-    this.client ??= await this.open(this.tools.length > 0, signal);
+    this.lease ??= await this.open(this.tools.length > 0, signal);
     if (this.tools.length && !this.bridge) {
       this.bridge = await open_mcp_bridge(this.tools, this.version, (call) => {
         if (signal.aborted) return Promise.reject(signal.reason);
         const reply = Promise.withResolvers<unknown>();
-        this.client?.tool_wait(this.session, true);
+        this.lease?.client.tool_wait(this.session, true);
         this.pending.set(call.id, { call, reply, sent: false });
         clearTimeout(this.group);
         this.group = setTimeout(() => this.emit_tools(), CALL_GROUP_MS);
         return reply.promise;
       });
     }
-    const session = await this.client.new_session(
+    const session = await this.lease.client.new_session(
       this.bridge ? [this.bridge.descriptor] : [],
       signal,
       this.system,
@@ -261,7 +264,6 @@ class Binding {
   async run(
     writer: Writer,
     messages: Message[],
-    history: string[],
     model: string,
     level: string,
     system: string,
@@ -271,18 +273,17 @@ class Binding {
     if (this.writer) throw create_provider_error("ACP session busy");
     const reset =
       replay || (this.level !== undefined && this.level !== level && level === "DEFAULT");
-    const offset = reset ? 0 : this.history.length;
+    const offset = reset ? 0 : this.consumed;
     clearTimeout(this.timer);
     this.detach();
     this.writer = writer;
-    this.history = history;
+    this.consumed = messages.length;
     const abort = () => {
       void this.close().catch(this.report);
     };
     signal?.addEventListener("abort", abort, { once: true });
     this.detach = () => signal?.removeEventListener("abort", abort);
     try {
-      signal?.throwIfAborted();
       if (reset) {
         if (this.pending.size) throw create_provider_error("ACP tool continuation changed");
         this.system = system;
@@ -309,11 +310,11 @@ class Binding {
           });
         }
         if (this.pending.size) this.emit_tools();
-        else this.client?.tool_wait(this.session, false);
+        else this.lease?.client.tool_wait(this.session, false);
         return;
       }
       await (this.setup ??= this.initialize());
-      const client = this.client!;
+      const client = this.lease!.client;
       await client.select(this.session, model, level, this.controller.signal);
       this.level = level;
       const prompt = client.prompt(
@@ -321,30 +322,34 @@ class Binding {
         prompt_blocks(messages.slice(offset)),
         this.controller.signal,
         (update) => {
-          const text = record(update["content"])["text"];
-          if (typeof text !== "string") return;
-          if (update["sessionUpdate"] === "agent_thought_chunk")
-            this.writer?.chunk("thinking", text);
-          if (update["sessionUpdate"] === "agent_message_chunk") this.writer?.chunk("text", text);
+          const chunk = extract_acp_update_text(update);
+          if (chunk) this.writer?.chunk(chunk.type, chunk.text);
         },
       );
       this.prompt = prompt;
       const response = await prompt;
       this.prompt = undefined;
       const current = this.writer;
-      if (!current) return;
-      Object.assign(current.message.usage, read_acp_usage(response["usage"]));
+      if (!current) throw create_provider_error("ACP prompt ended before tool results");
+      Object.assign(
+        current.message.usage,
+        normalize_acp_usage(read_json_record(response["usage"])),
+      );
       const reason = response["stopReason"];
       if (reason !== "end_turn" && reason !== "max_tokens")
         throw create_provider_error("Antigravity stopped: " + String(reason));
-      if (this.warm) this.history.push(message_fingerprint(current.message));
+      this.consumed++;
       delete this.writer;
       this.detach();
       if (this.warm) this.expire(IDLE_MS);
       else await this.close().catch(this.report);
       current.done(reason === "max_tokens" ? "length" : "stop");
     } catch (error) {
-      (this.writer ?? writer).fail(error, this.controller.signal.aborted || !!signal?.aborted);
+      if (this.writer) this.writer.fail(error, this.controller.signal.aborted || !!signal?.aborted);
+      else if (!this.controller.signal.aborted) {
+        this.fail_continuation([...this.pending.keys()], error);
+        this.report(error);
+      }
       await this.close();
     }
   }
@@ -360,25 +365,29 @@ class Binding {
       for (const entry of this.pending.values())
         entry.reply.resolve({ content: [{ type: "text", text: "Cancelled" }], isError: true });
       this.pending.clear();
-      await Promise.allSettled([this.setup, this.prompt]); // 创建中的资源也必须等到可关闭。
-      try {
-        if (this.session) await this.client?.close_session(this.session);
-      } finally {
-        // 仅带工具的会话拥有独占进程，普通会话的进程由服务统一关闭。
-        await Promise.all([
-          this.tools.length ? this.client?.process.close() : undefined,
-          this.bridge?.close(),
-        ]);
+      await Promise.allSettled([this.setup, this.prompt]); // 等待会话创建和生成退出后再释放进程。
+      // 独占进程退出即释放整个会话，普通会话须先交还服务端槽位。
+      if (this.session && !this.tools.length)
+        await this.lease?.client.close_session(this.session).catch(this.report);
+      for (const result of await Promise.allSettled([
+        this.lease?.release(),
+        this.bridge?.close(),
+      ])) {
+        if (result.status === "rejected") this.report(result.reason);
       }
     })().finally(this.remove);
     return this.closing;
   }
 }
 
-/** 工程对话通过历史摘要复用暖会话，修改已有历史时从工程记录重建。 */
+/** 同一 SDK 分支只增量发送消息，工程重开或上下文改写后重建 ACP 会话。 */
 export class AcpStreams {
   private bindings = new Map<string, Binding>();
   private disposed = false;
+  private readonly failed_tools = new Map<
+    string,
+    { ids: string[]; identity: string; boundary: symbol; error: unknown }
+  >();
 
   constructor(
     private readonly open: OpenClient,
@@ -386,7 +395,11 @@ export class AcpStreams {
     private readonly report: (error: unknown) => void,
   ) {}
   /** 只有系统指令、工具声明和旧历史都匹配时才能发送增量。 */
-  stream(level: string, chat_id: string): ProviderStreams["streamSimple"] {
+  stream(
+    level: string,
+    chat_id: string,
+    read_boundary: () => symbol,
+  ): ProviderStreams["streamSimple"] {
     return (model, context, options) => {
       const writer = new Writer(model);
       void (async () => {
@@ -395,23 +408,43 @@ export class AcpStreams {
         const warm = !!options?.sessionId && options.cacheRetention !== "none" && tools.length > 0;
         const key = tools.length ? chat_id : randomUUID();
         const messages = context.messages.filter((m) => m.role !== "system");
-        const identity = tools.length ? JSON.stringify([options?.sessionId, tools]) : "";
-        const history = tools.length ? messages.map(message_fingerprint) : [];
+        const identity = tools.length ? JSON.stringify([options?.sessionId, warm, tools]) : "";
+        const boundary = read_boundary();
         let binding: Binding | undefined;
         let replay = false;
         for (;;) {
+          options?.signal?.throwIfAborted();
           if (this.disposed) throw create_provider_error("ACP service closed");
+          const failed = this.failed_tools.get(key);
+          if (failed) {
+            this.failed_tools.delete(key);
+            const last_reply = messages.findLast((message) => message.role === "assistant");
+            if (
+              failed.identity === identity &&
+              failed.boundary === boundary &&
+              last_reply?.content.some(
+                (block) => block.type === "toolCall" && failed.ids.includes(block.id),
+              )
+            )
+              throw failed.error;
+          }
           binding = this.bindings.get(key);
           if (binding?.closing) {
             await binding.closing;
             continue;
           }
-          replay = !!binding && !binding.matches(system, history);
-          if (binding && (binding.identity !== identity || (!binding.idle && replay))) {
+          replay = !!binding && !binding.matches(system, messages);
+          if (
+            binding &&
+            (binding.identity !== identity ||
+              binding.boundary !== boundary ||
+              (!binding.idle && replay))
+          ) {
             await binding.close();
             continue;
           }
           if (!binding) {
+            // 槽位在 close 完成前仍登记在表。每次等待后重新选取，登记和占用同步完成。
             if (warm && [...this.bindings.values()].filter((b) => b.warm).length >= WARM_LIMIT) {
               const idle = [...this.bindings.values()].find((b) => b.warm && (b.closing || b.idle));
               if (!idle) throw create_provider_error("All ACP conversation slots are busy");
@@ -421,6 +454,7 @@ export class AcpStreams {
 
             binding = new Binding(
               identity,
+              boundary,
               system,
               tools,
               warm,
@@ -428,7 +462,11 @@ export class AcpStreams {
               this.open,
               this.version(),
               () => {
-                this.bindings.delete(key);
+                if (this.bindings.get(key) === binding) this.bindings.delete(key);
+              },
+              (ids, error) => {
+                // 进程立即释放，错误留给本次工具回填；重置或关闭工程也会将其清除。
+                this.failed_tools.set(key, { ids, identity, boundary, error });
               },
               this.report,
             );
@@ -437,29 +475,26 @@ export class AcpStreams {
         }
         this.bindings.delete(key); // Map 的迭代顺序用于优先回收最久未用的空闲对话。
         this.bindings.set(key, binding);
-        await binding.run(
-          writer,
-          messages,
-          history,
-          model.id,
-          level,
-          system,
-          replay,
-          options?.signal,
-        );
+        await binding.run(writer, messages, model.id, level, system, replay, options?.signal);
       })().catch((error: unknown) => writer.fail(error, !!options?.signal?.aborted));
       return writer.stream;
     };
   }
   /** 工程重置和关闭需等待它拥有的暖会话与临时摘要。 */
   async close_session(chat_id: string) {
-    const active = [...this.bindings.values()]
-      .filter((binding) => binding.chat_id === chat_id)
-      .map((binding) => binding.close());
-    await Promise.all(active);
+    this.failed_tools.delete(chat_id);
+    await this.close_bindings(
+      [...this.bindings.values()].filter((binding) => binding.chat_id === chat_id),
+    );
   }
   async dispose() {
     this.disposed = true;
-    await Promise.all([...this.bindings.values()].map((binding) => binding.close()));
+    this.failed_tools.clear();
+    await this.close_bindings([...this.bindings.values()]);
+  }
+  private async close_bindings(bindings: Binding[]) {
+    for (const result of await Promise.allSettled(bindings.map((binding) => binding.close()))) {
+      if (result.status === "rejected") this.report(result.reason);
+    }
   }
 }

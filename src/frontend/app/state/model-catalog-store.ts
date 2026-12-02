@@ -2,6 +2,7 @@ import { useSyncExternalStore } from "react";
 import { read_json_record } from "@domain/json";
 
 let revision = 0;
+let marker = "";
 let started_at = 0;
 let instance_id = "";
 const listeners = new Set<() => void>();
@@ -25,9 +26,12 @@ export function apply_model_catalog_revision(value: unknown): boolean {
   )
     return false;
   if (next.instance_id === instance_id && next.revision <= revision) return false;
+  const initial = instance_id === "" && next.revision === 0;
   instance_id = next.instance_id;
   started_at = next.started_at;
   revision = next.revision;
+  if (initial) return false;
+  marker = `${instance_id}:${revision}`;
   for (const listener of listeners) listener();
   if (revision === 0) return false;
   const notice_key = `pi-model-catalog:${instance_id}:${revision}`;
@@ -47,6 +51,6 @@ export function useModelCatalogRevision(): string {
       listeners.add(listener);
       return () => listeners.delete(listener);
     },
-    () => `${instance_id}:${revision}`,
+    () => marker,
   );
 }

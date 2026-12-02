@@ -1,4 +1,4 @@
-import { get_model_request_format } from "../../domain/model";
+import { is_google_protocol, get_model_request_format } from "../../domain/model";
 import type { Api, Model as PiModel } from "@earendil-works/pi-ai";
 import { is_json_record, read_json_record } from "../../domain/json";
 import type {
@@ -46,7 +46,7 @@ export function apply_request_overrides(
   if (snapshot.thinking_level === "DEFAULT") remove_thinking_controls(record, format, compat);
   const top_p =
     one_shot_signal === undefined ? null : read_custom_number(snapshot.generation, "top_p");
-  if (snapshot.protocol === "google-generative-ai" || snapshot.protocol === "google-vertex") {
+  if (is_google_protocol(snapshot.protocol)) {
     const config = { ...read_pi_record(record["config"], snapshot.protocol, "config") };
     if (one_shot_signal !== undefined) {
       if (top_p !== null) config["topP"] = top_p;
@@ -132,7 +132,7 @@ function read_thinking_controls(
   format: ModelProtocol,
   compat: PiCompat,
 ): { effort: unknown; enabled: unknown; budget: unknown } {
-  if (format === "google-generative-ai" || format === "google-vertex") {
+  if (is_google_protocol(format)) {
     const thinking = read_json_record(read_json_record(payload["config"])["thinkingConfig"]);
     return {
       effort: thinking["thinkingLevel"],
@@ -159,8 +159,7 @@ function read_thinking_controls(
     (typeof thinking_value === "boolean" ? thinking_value : undefined) ??
     (typeof payload["reasoning"] === "boolean" ? payload["reasoning"] : undefined) ??
     (prompt_mode === "reasoning" ? true : undefined);
-  const budget_field =
-    compat && "thinkingTokenBudgetField" in compat ? compat.thinkingTokenBudgetField : undefined;
+  const budget_field = thinking_budget_field(compat);
   let budget: unknown =
     thinking["budget_tokens"] ??
     reasoning["max_tokens"] ??
@@ -169,16 +168,7 @@ function read_thinking_controls(
     payload["thinking_budget"] ??
     payload["thinking_budget_tokens"];
 
-  for (const [field, template] of [
-    [
-      "chat_template_kwargs",
-      compat && "chatTemplateKwargs" in compat ? compat.chatTemplateKwargs : undefined,
-    ],
-    [
-      "chat_template_args",
-      compat && "chatTemplateArgs" in compat ? compat.chatTemplateArgs : undefined,
-    ],
-  ] as const) {
+  for (const [field, template] of thinking_templates(compat)) {
     const values = read_json_record(payload[field]);
     enabled ??= values["enable_thinking"];
     for (const [key, value] of Object.entries(template ?? {})) {
@@ -221,7 +211,7 @@ function remove_thinking_controls(
   format: ModelProtocol,
   compat: PiCompat,
 ): void {
-  if (format === "google-generative-ai" || format === "google-vertex") {
+  if (is_google_protocol(format)) {
     const config = { ...read_pi_record(record["config"], format, "config") };
     delete config["thinkingConfig"];
     record["config"] = config;
@@ -235,15 +225,9 @@ function remove_thinking_controls(
   for (const key of ["reasoning", "reasoning_effort", "thinking", "enable_thinking"])
     delete record[key];
   if (format === "openai-responses") return;
-  const budget_field =
-    compat && "thinkingTokenBudgetField" in compat ? compat.thinkingTokenBudgetField : undefined;
+  const budget_field = thinking_budget_field(compat);
   delete record[budget_field ?? "thinking_token_budget"];
-  const kwargs = compat && "chatTemplateKwargs" in compat ? compat.chatTemplateKwargs : undefined;
-  const args = compat && "chatTemplateArgs" in compat ? compat.chatTemplateArgs : undefined;
-  for (const [field, template] of [
-    ["chat_template_kwargs", kwargs],
-    ["chat_template_args", args],
-  ] as const) {
+  for (const [field, template] of thinking_templates(compat)) {
     const keys = ["enable_thinking", "preserve_thinking"];
     for (const [key, value] of Object.entries(template ?? {})) {
       // Pi 的对象模板值表示思考变量；标量值承载普通配置。
@@ -325,4 +309,25 @@ function invalid_pi_payload(protocol: ModelProtocol, field?: string): AppError {
       ...(field === undefined ? {} : { field }),
     },
   });
+}
+
+/** 供应商可通过 SDK 声明自己的思考预算字段。 */
+function thinking_budget_field(compat: PiCompat) {
+  return compat && "thinkingTokenBudgetField" in compat
+    ? compat.thinkingTokenBudgetField
+    : undefined;
+}
+
+/** 读取与清理沿用同一组协议模板及其变量名。 */
+function thinking_templates(compat: PiCompat) {
+  return [
+    [
+      "chat_template_kwargs",
+      compat && "chatTemplateKwargs" in compat ? compat.chatTemplateKwargs : undefined,
+    ],
+    [
+      "chat_template_args",
+      compat && "chatTemplateArgs" in compat ? compat.chatTemplateArgs : undefined,
+    ],
+  ] as const;
 }

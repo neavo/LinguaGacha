@@ -24,7 +24,7 @@ type ModelItemMenuProps = {
   model: ModelEntrySnapshot;
   readonly: boolean;
   auth_disabled: boolean;
-  on_open_settings: (kind: Exclude<ModelDialogState["kind"], null>) => void;
+  on_open_settings: (kind: NonNullable<ModelDialogState>["kind"]) => void;
   on_copy: () => void;
   on_reset: () => void;
   on_delete: () => void;
@@ -36,8 +36,8 @@ type ModelItemMenuProps = {
 /** 菜单拥有操作可见性；运行忙碌时仍允许查看只读设置。 */
 export function ModelItemMenu(props: ModelItemMenuProps): JSX.Element {
   const { t } = useI18n();
-  const acp_status = useAntigravityAuthSnapshot()?.status ?? "checking";
   const access = get_model_access(props.model);
+  const acp_status = useAntigravityAuthSnapshot(access === "antigravity")?.status ?? "checking";
   const preset = props.model.group === "preset";
   const model_actions = (
     <AppDropdownMenuGroup>

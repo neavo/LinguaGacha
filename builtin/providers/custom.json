@@ -14,6 +14,7 @@
     "google-generative-ai": "https://generativelanguage.googleapis.com/v1beta",
     "google-vertex": "https://aiplatform.googleapis.com/v1"
   },
+  "api_key": "no_key_required",
   "model_id": "",
   "thinking": {
     "level": "DEFAULT"

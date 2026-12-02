@@ -11,6 +11,7 @@
     "openai-responses": "https://api.x.ai/v1",
     "openai-completions": "https://api.x.ai/v1"
   },
+  "api_key": "no_key_required",
   "model_id": "grok-4.7",
   "thinking": {
     "level": "HIGH"

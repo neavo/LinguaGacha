@@ -2,7 +2,7 @@ import { is_json_record } from "../../../domain/json";
 import { AppError } from "../../../shared/error";
 import { read_log_content } from "../../../shared/log";
 import type { TranslationRequestPort } from "./translation-request";
-import type { Model } from "../../../domain/model";
+import type { ModelConfig } from "../../../domain/model";
 import type { ProjectExecutionSettings } from "../../../domain/project-settings";
 import type { TextQualitySnapshot, TextTaskItemRecord } from "../../../shared/text/text-processing";
 import type { LogError } from "../../../shared/error";
@@ -34,7 +34,7 @@ export type TranslationWorkUnit = {
 };
 
 export type TranslationModelSnapshot = Pick<
-  Model,
+  ModelConfig,
   | "id"
   | "provider"
   | "name"

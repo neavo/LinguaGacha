@@ -1,10 +1,10 @@
-import type { Hono } from "hono";
+import { Hono } from "hono";
 import { describe, expect, it, vi } from "vitest";
 
 import type { JsonRecord } from "../../domain/json";
 import type { BackendServices } from "../bootstrap/backend-services";
 import type { AgentService } from "../agent/agent-service";
-import type { ApiJsonHandler } from "./api-request";
+import { register_api_request, type ApiJsonHandler } from "./api-request";
 import { register_api_routes } from "./api-routes";
 
 // 公开 HTTP 路径是客户端契约，独立清单用于发现误删、改名与重复注册。
@@ -134,7 +134,7 @@ const POST_PATHS = new Set([
 describe("register_api_routes", () => {
   it("注册完整且无重复的公开路径，不锁定注册顺序", () => {
     const fixture = create_route_fixture();
-    const get_paths = fixture.get.mock.calls.map(([route_path]) => String(route_path));
+    const get_paths = fixture.app.routes.map((route) => route.path);
     const post_paths = fixture.post_json.mock.calls.map(([route_path]) => String(route_path));
     const all_paths = [...get_paths, ...post_paths];
 
@@ -145,14 +145,7 @@ describe("register_api_routes", () => {
 
   it("GET 路由返回指定对话、模型选择和目录快照", async () => {
     const fixture = create_route_fixture();
-    const json = (value: unknown) => value; // 保留原始响应对象以验证公开载荷。
-
-    const get_snapshot = read_get_handler(fixture.get, "/api/agent/snapshot") as unknown as (
-      request: Request,
-    ) => Promise<Response>;
-    const response = await get_snapshot(
-      new Request("http://127.0.0.1/api/agent/snapshot?projectId=project"),
-    );
+    const response = await fixture.app.request("/api/agent/snapshot?projectId=project");
     expect(await response.json()).toEqual({
       ok: true,
       data: {
@@ -166,14 +159,14 @@ describe("register_api_routes", () => {
         context: { tokens: null, compactable: false, limits: null },
       },
     });
-    expect(read_get_handler(fixture.get, "/api/models/selection")({ json })).toEqual({
+    expect(await (await fixture.app.request("/api/models/selection")).json()).toEqual({
       ok: true,
       data: {
         model_selection: { translation: "a", agent: "c" },
         models: [],
       },
     });
-    expect(read_get_handler(fixture.get, "/api/models/catalog/snapshot")({ json })).toEqual({
+    expect(await (await fixture.app.request("/api/models/catalog/snapshot")).json()).toEqual({
       ok: true,
       data: fixture.catalog_snapshot,
     });
@@ -183,14 +176,8 @@ describe("register_api_routes", () => {
     const fixture = create_route_fixture();
     const bytes = new Uint8Array([137, 80, 78, 71]);
     fixture.read_tool_image.mockReturnValue({ bytes, mime: "image/png" });
-    const handler = read_get_handler(fixture.get, "/api/agent/tool-image") as unknown as (
-      request: Request,
-    ) => Promise<Response>;
-
-    const response = await handler(
-      new Request(
-        "http://127.0.0.1/api/agent/tool-image?chatId=chat-1&entryId=tool%3A1%3Ac1&index=2",
-      ),
+    const response = await fixture.app.request(
+      "/api/agent/tool-image?chatId=chat-1&entryId=tool%3A1%3Ac1&index=2",
     );
 
     expect(fixture.read_tool_image).toHaveBeenCalledExactlyOnceWith("tool:1:c1", "2");
@@ -329,7 +316,7 @@ describe("register_api_routes", () => {
 /** 每个行为独立注册一次，避免跨测试共享 mock 调用历史。 */
 function create_route_fixture() {
   const catalog_snapshot = { instance_id: "catalog", started_at: 100, revision: 1 };
-  const get = vi.fn();
+  const app = new Hono();
   const post_json = vi.fn();
   const start_task = vi.fn(() => ({ accepted: true }));
   const batch_task_snapshot = { revision: 7, activity: null, tasks: [] };
@@ -410,7 +397,7 @@ function create_route_fixture() {
   } as unknown as BackendServices<AgentService>;
 
   register_api_routes({
-    app: { get } as unknown as Hono,
+    app,
     services,
     personality: { read: vi.fn(), save: vi.fn() },
     skills: {
@@ -426,7 +413,11 @@ function create_route_fixture() {
     },
     postJson: post_json,
     request: (method, route, handler) =>
-      method === "GET" ? get(route, handler) : post_json(route, handler),
+      method === "GET"
+        ? register_api_request(app, method, route, handler, (error) => {
+            throw error;
+          })
+        : post_json(route, handler),
     createEventStreamResponse: vi.fn(),
     readLogFiles: vi.fn(),
     readLogPage: vi.fn(),
@@ -435,7 +426,7 @@ function create_route_fixture() {
   });
   return {
     catalog_snapshot,
-    get,
+    app,
     post_json,
     compact_context,
     delete_queued_message,
@@ -458,16 +449,6 @@ function create_route_fixture() {
     logout_result,
     acp,
   };
-}
-
-/** 读取已注册 GET handler，缺失路径立即给出可定位错误。 */
-function read_get_handler(
-  get: ReturnType<typeof vi.fn>,
-  route_path: string,
-): (context: { json: (value: unknown) => unknown }) => unknown {
-  const handler = get.mock.calls.find(([candidate]) => candidate === route_path)?.[1];
-  if (typeof handler !== "function") throw new Error(`GET 路由未注册：${route_path}`);
-  return handler;
 }
 
 /** 读取已注册 POST handler，缺失路径立即给出可定位错误。 */

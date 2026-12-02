@@ -10,6 +10,7 @@
   "urls": {
     "google-generative-ai": "https://generativelanguage.googleapis.com/v1beta"
   },
+  "api_key": "no_key_required",
   "model_id": "gemini-4-hydrogen",
   "thinking": {
     "level": "HIGH"

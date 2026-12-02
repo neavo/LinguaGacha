@@ -15,7 +15,7 @@ import type { LogAppendPayload } from "../../shared/log";
 import { LogWriter } from "../log/log-manager";
 import { uploaded_file } from "../../test/agent-upload-fixture";
 import { workspace_execution } from "../../test/agent-workspace-fixture";
-import { Model as AppModel } from "../../domain/model";
+import { normalize_model_config } from "../../domain/model";
 import { resolve_model_for_usage } from "../model/model-config-resolver";
 import { BatchTaskCompletionError } from "../batch-task/batch-task-runtime";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -330,7 +330,8 @@ function register_fake_agent_model(model_runtime: MutableModels, config: JsonRec
     model,
     thinkingLevel: "off" as const,
     model_config:
-      resolve_model_for_usage(config, "agent") ?? AppModel.from_json(null, String(selected)),
+      resolve_model_for_usage(config, "agent", providers) ??
+      normalize_model_config(null, String(selected)),
   };
 }
 

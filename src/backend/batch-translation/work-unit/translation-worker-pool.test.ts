@@ -1,4 +1,4 @@
-import { Model } from "../../../domain/model";
+import { normalize_model_config } from "../../../domain/model";
 import {
   build_project_execution_settings,
   read_project_language_settings,
@@ -50,7 +50,7 @@ describe("TranslationWorkerPool", () => {
         run_id: "run-1",
         unit_id: "unit-1",
         kind: "translation",
-        model: { ...Model.from_json({}, "test") },
+        model: normalize_model_config({}, "test"),
         config_snapshot: create_execution_settings({
           app_language: "ZH",
           source_language: "JA",
@@ -339,7 +339,7 @@ function create_translation_unit(unit_id: string) {
     run_id: "run-1",
     unit_id,
     kind: "translation" as const,
-    model: { ...Model.from_json({}, "test") },
+    model: normalize_model_config({}, "test"),
     config_snapshot: create_execution_settings({
       app_language: "ZH",
       source_language: "JA",

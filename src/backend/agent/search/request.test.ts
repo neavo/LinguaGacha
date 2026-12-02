@@ -1,3 +1,4 @@
+import { NO_KEY_REQUIRED } from "../../../domain/model";
 import { expect, it, vi } from "vitest";
 import { create_search_port, execute_search_request } from "./request";
 import type { JsonRecord } from "../../../domain/json";
@@ -32,7 +33,7 @@ it("官方凭据与主控无关，启动固定首个有效 Key 且只发送 Sear
 });
 
 it.each([
-  model("https://api.deepseek.com", "no_key_required"),
+  model("https://api.deepseek.com", NO_KEY_REQUIRED),
   model("https://api.deepseek.com", " "),
   model("https://api.deepseek.com.evil.example"),
   model("http://api.deepseek.com"),

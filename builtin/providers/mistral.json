@@ -10,6 +10,7 @@
   "urls": {
     "mistral-conversations": "https://api.mistral.ai"
   },
+  "api_key": "no_key_required",
   "model_id": "mistral-large-latest",
   "thinking": {
     "level": "HIGH"

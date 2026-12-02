@@ -80,7 +80,7 @@ describe("PiModelCatalog", () => {
           ? response("openai", {
               api: "google-vertex",
               name: "Vertex fixture",
-              input: ["text", "image"],
+              input: ["text", "image", "audio"],
             })
           : new Response(null, { status: 304 }),
       ),

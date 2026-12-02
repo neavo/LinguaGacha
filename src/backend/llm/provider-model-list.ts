@@ -1,14 +1,16 @@
 import { read_json_record, type JsonRecord, type JsonValue } from "../../domain/json";
-import { CHATGPT_BASE_URL, read_model_connection } from "../../domain/model";
+import { NO_KEY_REQUIRED, CHATGPT_BASE_URL, read_model_connection } from "../../domain/model";
 import type { AvailableModel } from "../../shared/model-catalog";
 import { create_provider_error, read_provider_response_error } from "../network/provider-error";
 import type { ChatGPTAuthService } from "../auth/chatgpt-auth-service";
 import * as AppErrors from "../../shared/error";
-import { read_model_request_snapshot } from "./llm-request";
+import { build_request_headers, read_model_request_snapshot } from "./llm-request";
 
 // 模型列表探测沿用浏览器 UA，减少部分服务商对 Node 默认 UA 的拒绝概率。
 const BROWSER_USER_AGENT =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36";
+const MODEL_LIST_TIMEOUT_MS = 15_000;
+const GOOGLE_MODEL_LIST_MAX_PAGES = 100;
 const GOOGLE_MODEL_LIST_PAGE_SIZE = 1000;
 
 /**
@@ -20,7 +22,7 @@ export async function list_available_models(
   auth?: Pick<ChatGPTAuthService, "bind" | "resolve">,
 ): Promise<AvailableModel[]> {
   try {
-    const { provider, protocol } = read_model_connection(model);
+    const { provider, protocol, api_key } = read_model_connection(model);
     if (provider === "chatgpt") {
       if (auth === undefined) throw new AppErrors.AppError("model.auth_required");
       const snapshot = read_model_request_snapshot(model, {
@@ -33,7 +35,7 @@ export async function list_available_models(
           `${CHATGPT_BASE_URL}/models`,
           {
             ...snapshot.headers,
-            Authorization: `Bearer ${credential.apiKey}`,
+            authorization: `Bearer ${credential.apiKey}`,
           },
           { redirect: "error" },
         ),
@@ -52,15 +54,27 @@ export async function list_available_models(
           : [];
       });
     }
+    const request = read_json_record(model["request"]);
+    const headers = build_request_headers(
+      { user_agent: BROWSER_USER_AGENT },
+      request["extra_headers_custom_enable"] === true
+        ? read_json_record(request["extra_headers"])
+        : {},
+    );
+    const key = api_key || NO_KEY_REQUIRED;
     let models: string[];
     if (protocol === "google-generative-ai") {
-      models = await fetch_google_available_models(model, base_url);
-    } else if (protocol === "anthropic-messages") {
-      models = await fetch_anthropic_available_models(model, base_url);
+      models = await fetch_google_available_models(base_url, { "x-goog-api-key": key, ...headers });
     } else {
-      models = await fetch_openai_available_models(
-        model,
-        protocol === "mistral-conversations" ? base_url + "/v1" : base_url,
+      const anthropic = protocol === "anthropic-messages";
+      const path = anthropic || protocol === "mistral-conversations" ? "/v1/models" : "/models";
+      const auth_headers: Record<string, string> = anthropic
+        ? { "anthropic-version": "2023-06-01", "x-api-key": key, ...headers }
+        : { authorization: `Bearer ${key}`, ...headers };
+      models = read_response_model_ids(
+        await fetch_json(base_url + path, auth_headers),
+        "data",
+        "id",
       );
     }
     return models.sort().map((id) => ({ id, name: id }));
@@ -71,37 +85,21 @@ export async function list_available_models(
   }
 }
 
-/**
- * OpenAI 两种 wire 格式与 Sakura 都复用 `/models` 列表语义。
- */
-async function fetch_openai_available_models(
-  model: JsonRecord,
-  base_url: string,
-): Promise<string[]> {
-  const data = await fetch_json(`${base_url}/models`, {
-    Authorization: `Bearer ${String(model["api_key"] ?? "").trim() || "no_key_required"}`,
-    ...build_browser_headers(model),
-  });
-  return read_response_model_ids(data, "data", "id");
-}
-
-/**
- * Google models.list 按 nextPageToken 拉取所有页。
- */
+/** Google 为每一页提供下一页令牌。 */
 async function fetch_google_available_models(
-  model: JsonRecord,
   base_url: string,
+  headers: Record<string, string>,
 ): Promise<string[]> {
-  const headers = {
-    "x-goog-api-key": String(model["api_key"] ?? "").trim() || "no_key_required",
-    ...build_browser_headers(model),
-  };
   const models: string[] = [];
+  const seen = new Set<string>();
   let page_token: string | undefined;
   do {
     const url = new URL(`${base_url}/models`);
     url.searchParams.set("pageSize", String(GOOGLE_MODEL_LIST_PAGE_SIZE));
     if (page_token !== undefined) {
+      if (seen.has(page_token) || seen.size >= GOOGLE_MODEL_LIST_MAX_PAGES - 1)
+        throw new Error("Invalid Google model list pagination");
+      seen.add(page_token);
       url.searchParams.set("pageToken", page_token);
     }
     const data = await fetch_json(url.toString(), headers);
@@ -114,21 +112,6 @@ async function fetch_google_available_models(
 }
 
 /**
- * Anthropic models.list 使用 `/v1/models` 与 x-api-key header。
- */
-async function fetch_anthropic_available_models(
-  model: JsonRecord,
-  base_url: string,
-): Promise<string[]> {
-  const data = await fetch_json(`${base_url}/v1/models`, {
-    "anthropic-version": "2023-06-01",
-    "x-api-key": String(model["api_key"] ?? "").trim() || "no_key_required",
-    ...build_browser_headers(model),
-  });
-  return read_response_model_ids(data, "data", "id");
-}
-
-/**
  * fetch 只负责 HTTP，并把非成功状态收窄为安全公开详情；列表字段解释留在调用点。
  */
 async function fetch_json(
@@ -136,7 +119,12 @@ async function fetch_json(
   headers: Record<string, string>,
   options?: Pick<RequestInit, "redirect">,
 ): Promise<JsonValue> {
-  const response = await fetch(url, { headers, method: "GET", ...options });
+  const response = await fetch(url, {
+    headers,
+    method: "GET",
+    signal: AbortSignal.timeout(MODEL_LIST_TIMEOUT_MS),
+    ...options,
+  });
   if (!response.ok) {
     throw await read_provider_response_error(response);
   }
@@ -155,20 +143,4 @@ function read_response_model_ids(data: JsonValue, array_key: string, id_key: str
   return items
     .map((item) => read_json_record(item)[id_key])
     .filter((value): value is string => typeof value === "string" && value.trim() !== "");
-}
-
-/**
- * 模型列表沿用浏览器 UA，并合并用户自定义额外 header。
- */
-function build_browser_headers(model: JsonRecord): Record<string, string> {
-  const headers: Record<string, string> = { "User-Agent": BROWSER_USER_AGENT };
-  const request_config = read_json_record(model["request"]);
-  if (request_config["extra_headers_custom_enable"] !== true) {
-    return headers;
-  }
-  const extra_headers = read_json_record(request_config["extra_headers"]);
-  for (const [key, value] of Object.entries(extra_headers)) {
-    headers[key] = String(value);
-  }
-  return headers;
 }

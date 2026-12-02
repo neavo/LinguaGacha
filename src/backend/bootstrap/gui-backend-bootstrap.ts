@@ -282,15 +282,12 @@ export class GuiBackendBootstrap {
     this.images = null;
     const gateway = this.gateway;
     this.gateway = null;
-    // Gateway 停止受理时同步取消在途接口测试与文件操作，排空须等到目录恢复结束。
-    await Promise.all([
-      collect_failure(failures, async () => await gateway?.stop()),
-      collect_failure(failures, async () => await this.services?.model.dispose()),
-      collect_failure(failures, async () => await this.services?.stop_file_operations()),
-    ]);
-
+    const drained = collect_failure(failures, async () => await gateway?.stop());
+    const services = this.services;
+    this.services = null;
+    await collect_failure(failures, async () => await services?.dispose(drained));
+    await drained;
     this.resources?.settings.set_stream_publisher(null);
-    await collect_failure(failures, async () => await this.services?.close_projects());
 
     const execution = this.execution;
     this.execution = null;
@@ -300,10 +297,6 @@ export class GuiBackendBootstrap {
 
     this.event_stream?.stop();
     this.event_stream = null;
-
-    const services = this.services;
-    this.services = null;
-    await collect_failure(failures, async () => await services?.dispose());
 
     const resources = this.resources;
     this.resources = null;

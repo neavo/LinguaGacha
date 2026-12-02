@@ -12,6 +12,7 @@
     "openai-completions": "https://api.deepseek.com",
     "anthropic-messages": "https://api.deepseek.com/anthropic"
   },
+  "api_key": "no_key_required",
   "model_id": "deepseek-flash",
   "thinking": {
     "level": "HIGH"

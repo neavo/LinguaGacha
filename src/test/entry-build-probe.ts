@@ -1,5 +1,6 @@
+import { providers } from "./model-provider-fixture";
 import assert from "node:assert/strict";
-import { Model } from "../domain/model";
+import { normalize_model_config } from "../domain/model";
 import { read_model_request_snapshot } from "../backend/llm/llm-request";
 import { resolve_one_shot_pi_request } from "../backend/llm/llm-pi";
 import { resolve_model_capability } from "../backend/llm/model-capability";
@@ -79,7 +80,7 @@ const responses: ResponseFixture[] = [
 
 const catalog = create_pi_model_index([]);
 for (const fixture of responses) {
-  const model = Model.from_json(
+  const model = normalize_model_config(
     {
       protocol: fixture.format,
       model_id: "fixture",
@@ -89,12 +90,12 @@ for (const fixture of responses) {
     },
     "fixture",
   );
-  const snapshot = read_model_request_snapshot(model.to_json(), { user_agent: "release-test" });
+  const snapshot = read_model_request_snapshot(model, { user_agent: "release-test" });
   const request = resolve_one_shot_pi_request(
     snapshot,
     [{ role: "user", content: "ping" }],
     new AbortController().signal,
-    resolve_model_capability(model, catalog),
+    resolve_model_capability(model, catalog, providers),
   );
   // 夹具在独立进程执行，fetch 替换随进程退出释放。
   globalThis.fetch = async () =>

@@ -1,3 +1,4 @@
+import { NO_KEY_REQUIRED } from "../../domain/model";
 import { providers } from "../../test/model-provider-fixture";
 import { expect, it } from "vitest";
 import { migrate_model_settings } from "./model-settings-migration";
@@ -13,7 +14,7 @@ it("迁移选中的账户、独立密钥及免密代理，刷新保留已有身�
         type: "CUSTOM_OPENAI",
         api_format: "OpenAI",
         api_url: "https://api.openai.com/v1",
-        api_key: "no_key_required",
+        api_key: NO_KEY_REQUIRED,
       },
       {
         id: "vertex",
@@ -102,8 +103,8 @@ it("保留被子用途选中的无密钥旧模板", () => {
 });
 
 it.each([
-  ["no_key_required", ""],
-  ["no_key_required\r\nfirst\nfirst\nsecond", "first"],
+  [NO_KEY_REQUIRED, NO_KEY_REQUIRED],
+  [NO_KEY_REQUIRED + "\r\nfirst\nfirst\nsecond", "first"],
 ])("升级 Sakura 预设时保留部署和用途，仅使用首个有效密钥", (old_key, key) => {
   const settings = {
     name: "局域网翻译",

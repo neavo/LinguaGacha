@@ -468,4 +468,37 @@ describe("ChatGPT 账户共享凭据", () => {
       code: "model.auth_required",
     });
   });
+
+  it("关闭时拒绝新登录和刷新，但等待在途 token 轮换落盘", async () => {
+    const started = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<void>();
+    let refresh_signal: AbortSignal | undefined;
+    vi.spyOn(oauth_protocol, "refresh_chatgpt_credential").mockImplementation(
+      async (current, signal) => {
+        refresh_signal = signal;
+        started.resolve();
+        await finish.promise;
+        return {
+          ...current,
+          access: "rotated-on-dispose",
+          refresh: "rotated-refresh-on-dispose",
+          expires: Date.now() + 3_600_000,
+        };
+      },
+    );
+    const auth = service();
+    const pending = auth.resolve(auth.bind());
+    await started.promise;
+    const disposing = auth.dispose();
+    expect(refresh_signal?.aborted).toBe(false);
+    await expect(auth.resolve("session-one")).rejects.toMatchObject({ code: "runtime.cancelled" });
+    await expect(auth.login()).rejects.toMatchObject({ code: "runtime.cancelled" });
+    finish.resolve();
+    await Promise.all([pending, disposing]);
+    expect(refresh_signal?.aborted).toBe(true);
+    expect(store.read_account().credential).toMatchObject({
+      access: "rotated-on-dispose",
+      refresh: "rotated-refresh-on-dispose",
+    });
+  });
 });

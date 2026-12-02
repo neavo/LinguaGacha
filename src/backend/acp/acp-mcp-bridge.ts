@@ -4,6 +4,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import type { Tool, ToolCall } from "@earendil-works/pi-ai";
 import { Check } from "typebox/value";
 import { read_json_record as record, is_json_record } from "../../domain/json";
+import { ACP_MCP_BRIDGE_NAME } from "./acp-client";
 import { LLM_REQUEST_MAX_BYTES } from "../llm/llm-request";
 
 /** 桥接只接受本会话的凭据与工具声明，执行结果由产品 Agent 回填。 */
@@ -53,7 +54,7 @@ export async function open_mcp_bridge(
             result: {
               protocolVersion: params["protocolVersion"] ?? "2025-11-25",
               capabilities: { tools: {} },
-              serverInfo: { name: "lg-bridge", version },
+              serverInfo: { name: ACP_MCP_BRIDGE_NAME, version },
             },
           });
           break;
@@ -103,7 +104,7 @@ export async function open_mcp_bridge(
   return {
     descriptor: {
       type: "http",
-      name: "lg-bridge",
+      name: ACP_MCP_BRIDGE_NAME,
       url: "http://127.0.0.1:" + address.port + "/mcp",
       headers: [{ name: "Authorization", value: credential }],
     },

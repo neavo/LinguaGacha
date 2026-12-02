@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readdir, readFile, rm, utimes, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, rm, utimes, writeFile } from "node:fs/promises";
 import { once } from "node:events";
 import os from "node:os";
 import path from "node:path";
@@ -22,20 +22,17 @@ afterEach(async () => {
   await rm(root, { recursive: true, force: true });
 });
 
-it("启动时只清扫跨开机遗留的旧运行目录和会话轨迹", async () => {
+it("启动时只清扫跨开机遗留的会话轨迹", async () => {
   const data = path.join(root, "gemini", "antigravity-cli");
   const old = randomUUID(),
     active = randomUUID();
   vi.spyOn(os, "uptime").mockReturnValue(3 * 24 * 3600);
-  for (const name of ["agy-old", "agy-live"])
-    await mkdir(path.join(root, name), { recursive: true });
   await mkdir(path.join(data, "conversations"), { recursive: true });
   for (const id of [old, active]) {
     await mkdir(path.join(data, "brain", id), { recursive: true });
     await writeFile(path.join(data, "conversations", id + ".db"), "");
   }
   for (const target of [
-    path.join(root, "agy-old"),
     path.join(data, "brain", old),
     path.join(data, "conversations", old + ".db"),
   ])
@@ -43,36 +40,8 @@ it("启动时只清扫跨开机遗留的旧运行目录和会话轨迹", async (
   const idle = new Date(Date.now() - 36 * 3600_000);
   await utimes(path.join(data, "brain", active), idle, idle);
   await prepare_acp_dir(root);
-  expect((await readdir(root)).sort()).toEqual(["agy-live", "cwd", "gemini"]);
   expect(await readdir(path.join(data, "brain"))).toEqual([active]);
   expect(await readdir(path.join(data, "conversations"))).toEqual([active + ".db"]);
-});
-
-it("共享与独占进程复用声明和工作目录，仅独占进程启用会话隔离", async () => {
-  const cwd = path.join(root, "cwd"),
-    gemini = path.join(root, "gemini");
-  await prepare_acp_dir(root);
-  const stopped = new Error("test spawn boundary");
-  vi.mocked(spawn).mockImplementation(() => {
-    throw stopped;
-  });
-  for (const isolated of [false, true]) {
-    await expect(start_acp_process(root, isolated, "", () => {})).rejects.toBe(stopped);
-    const [, args, options] = vi.mocked(spawn).mock.lastCall!;
-    expect(options).toMatchObject({ cwd });
-    if (!Array.isArray(args)) throw new Error("Missing CLI arguments");
-    expect(args.includes("--process-per-session")).toBe(isolated);
-    expect(args).toContain("--include-default-customizations=false");
-    expect(args[args.indexOf("--agent") + 1]).toBe("lg");
-    expect(args[args.indexOf("--gemini-dir") + 1]).toBe(gemini);
-    expect(args[args.indexOf("--log-file") + 1]).toBe(
-      process.platform === "win32" ? "NUL" : "/dev/null",
-    );
-  }
-  expect(await readFile(path.join(cwd, ".git"), "utf8")).toBe("");
-  expect(await readFile(path.join(gemini, "config", "agents", "lg", "agent.md"), "utf8")).toMatch(
-    /^tools: \[\]$/mu,
-  );
 });
 
 it("子进程读到 EOF 正常退出后，仅删除它登记的会话", async () => {

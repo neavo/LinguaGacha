@@ -4,13 +4,17 @@ import { check_schema } from "../../domain/check-schema";
 import {
   DEFAULT_CUSTOM_PROVIDER_ID,
   MODEL_PROTOCOLS,
+  get_model_access,
   MODEL_THINKING_LEVELS,
   is_model_protocol,
   type ProviderCatalogEntry,
   get_model_request_format,
 } from "../../domain/model";
-import type { ModelCapabilityOverrideRule } from "../llm/model-capability";
-import { valid_thinking_level_map, valid_compat } from "../llm/pi-model-schema";
+import type {
+  ModelCapabilityOverrideRule,
+  ModelProviderCatalogReader,
+} from "../llm/model-capability";
+import { valid_thinking_level_map, valid_compat } from "../llm/pi-model-index";
 import type { LogManager } from "../log/log-manager";
 import { default_native_fs as fs } from "../../native/native-fs";
 import { AppError } from "../../shared/error";
@@ -35,6 +39,7 @@ const provider_schema = Type.Object(
     protocol: protocol,
     urls: Type.Record(Type.String(), Type.String()),
 
+    api_key: Type.String(),
     model_id: Type.String(),
     thinking: Type.Object(
       { level: Type.Union(MODEL_THINKING_LEVELS.map((value) => Type.Literal(value))) },
@@ -59,7 +64,7 @@ const override_schema = Type.Object(
       {
         provider: Type.Optional(text),
         protocol: Type.Optional(protocol),
-        model: Type.Optional(text),
+        model: Type.Optional(Type.Union([text, Type.Array(text, { minItems: 1 })])),
       },
       { ...strict, minProperties: 1 },
     ),
@@ -92,13 +97,8 @@ function freeze_tree<T>(value: T): T {
   return value;
 }
 
-export type ModelProviderCatalogReader = Pick<
-  ModelProviderCatalog,
-  "list" | "get" | "resolve" | "overrides"
->;
-
 /** 启动时冻结磁盘资源，后续配置写入与请求共享同一份目录。 */
-export class ModelProviderCatalog {
+export class ModelProviderCatalog implements ModelProviderCatalogReader {
   private readonly entries: readonly ProviderCatalogEntry[];
   private readonly by_id: ReadonlyMap<string, ProviderCatalogEntry>;
   private readonly custom: ProviderCatalogEntry;
@@ -115,12 +115,16 @@ export class ModelProviderCatalog {
         if (
           !check_schema(provider_schema, data) ||
           by_id.has(data.provider_id) ||
+          (get_model_access({ provider: data.provider_id }) === "api_key"
+            ? !data.api_key.trim()
+            : data.api_key !== "") ||
           !Object.hasOwn(data.urls, data.protocol) ||
           !Object.keys(data.urls).every(is_model_protocol)
         )
           throw new Error("Invalid provider configuration");
         const entry: ProviderCatalogEntry = {
           ...data,
+          api_key: data.api_key.trim(),
           provider_id_pi: data.provider_id_pi.trim(),
           name: data.name.trim(),
           name_zh: data.name_zh.trim(),
@@ -202,9 +206,9 @@ function read_overrides(
         (rule.compat === undefined ||
           !rule.match.protocol ||
           valid_compat(get_model_request_format(rule.match.protocol), rule.compat, true))
-      ) {
+      )
         overrides.push(rule as ModelCapabilityOverrideRule);
-      } else log?.warning("跳过无效的模型能力覆盖规则。", { context: { index } });
+      else log?.warning("跳过无效的模型能力覆盖规则。", { context: { index } });
     }
   } catch (error) {
     log?.warning("无法读取模型能力覆盖规则。", { error });

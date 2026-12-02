@@ -23,6 +23,14 @@ const AGENT_DECLARATION = [
   "",
 ].join("\n");
 
+const CLEANUP_CONCURRENCY = 16;
+const SHARED_MAX_SESSIONS = 200;
+
+async function in_batches<T>(entries: readonly T[], run: (entry: T) => Promise<void>) {
+  for (let i = 0; i < entries.length; i += CLEANUP_CONCURRENCY)
+    await Promise.all(entries.slice(i, i + CLEANUP_CONCURRENCY).map(run));
+}
+
 function data_dir(root: string) {
   return path.join(root, "gemini", "antigravity-cli");
 }
@@ -41,12 +49,14 @@ export async function prepare_acp_dir(root: string): Promise<void> {
     directory: string,
     matches: (entry: ReturnType<typeof fs.read_dirents>[number]) => boolean,
   ) {
-    if (!fs.exists(directory)) return;
-    for (const entry of fs.read_dirents(directory)) {
-      if (!matches(entry)) continue;
+    const entries = await fs.read_dirents_async(directory).catch((error: unknown) => {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return []; // 首次启动尚未创建会话目录。
+      throw error;
+    });
+    await in_batches(entries.filter(matches), async (entry) => {
       const target = path.join(directory, entry.name);
       try {
-        if (fs.lstat(target).mtimeMs < cutoff)
+        if ((await fs.lstat_async(target)).mtimeMs < cutoff)
           await fs.remove_async(target, { recursive: entry.isDirectory(), force: true });
       } catch (error) {
         // 另一实例可能已清理该条目，占用中的文件留待下次启动。
@@ -57,10 +67,9 @@ export async function prepare_acp_dir(root: string): Promise<void> {
         )
           throw error;
       }
-    }
+    });
   }
   const data = data_dir(root);
-  await sweep(root, (entry) => entry.isDirectory() && entry.name.startsWith("agy-"));
   await sweep(path.join(data, "brain"), (entry) => entry.isDirectory() && UUID.test(entry.name));
   await sweep(
     path.join(data, "conversations"),
@@ -76,6 +85,7 @@ export type AcpProcess = {
   child: Pick<ChildProcessWithoutNullStreams, "stdin" | "stdout" | "stderr">;
   cwd: string;
   exited: Promise<void>;
+  readonly should_rotate: boolean;
   track_session: (id: string) => void;
   close: () => Promise<void>;
 };
@@ -95,6 +105,7 @@ export async function start_acp_process(
     windows ? "agy.exe" : "agy",
     [
       "acp",
+      // 工具会话使用独立 worker，避免桥接工具进入其他会话。
       ...(process_per_session ? ["--process-per-session"] : []),
       "--include-default-customizations=false",
       "--disable-telemetry",
@@ -152,30 +163,54 @@ export async function start_acp_process(
   }
   async function close() {
     if (!child.stdin.destroyed && !child.stdin.writableEnded) child.stdin.end();
-    if (!(await wait_for_exit(EOF_GRACE_MS))) {
-      await force_exit();
-      if (!(await wait_for_exit(FORCE_GRACE_MS)))
-        throw create_provider_error("Antigravity CLI did not exit");
+    try {
+      if (!(await wait_for_exit(EOF_GRACE_MS))) {
+        await force_exit();
+        if (!(await wait_for_exit(FORCE_GRACE_MS)))
+          throw create_provider_error("Antigravity CLI did not exit");
+      }
+    } finally {
+      // 即使退出超时也尝试回收。单项失败不阻断同会话其余路径，未清净的 UUID 留待下一次 close 重试。
+      await in_batches([...sessions], async (id) => {
+        let ok = true;
+        const remove = async (target: string, recursive = false) => {
+          try {
+            await fs.remove_async(target, { recursive, force: true });
+          } catch (error) {
+            ok = false;
+            report(error);
+          }
+        };
+        for (const suffix of DB_SUFFIXES)
+          await remove(path.join(data, "conversations", id + suffix));
+        await remove(path.join(data, "brain", id), true);
+        if (ok) sessions.delete(id);
+      });
     }
-    // agy 持有数据库句柄直到进程退出。仅回收该进程创建的 UUID。
-    for (const id of sessions) {
-      for (const suffix of DB_SUFFIXES)
-        await fs
-          .remove_async(path.join(data, "conversations", id + suffix), { force: true })
-          .catch(report);
-      await fs
-        .remove_async(path.join(data, "brain", id), { recursive: true, force: true })
-        .catch(report);
-    }
-    sessions.clear();
   }
   return {
     child,
     cwd,
     exited,
+    get should_rotate() {
+      return sessions.size >= SHARED_MAX_SESSIONS; // 只按待回收的会话文件轮换共享进程。
+    },
     track_session(id) {
       if (UUID.test(id)) sessions.add(id);
     },
-    close: () => (closing ??= close()),
+    close: () => {
+      if (closing) return closing;
+      let failed = false;
+      const run = close()
+        .catch((error) => {
+          failed = true;
+          throw error;
+        })
+        .finally(() => {
+          if (failed || sessions.size > 0) closing = undefined;
+        });
+      closing = run;
+      return run;
+    },
   };
 }

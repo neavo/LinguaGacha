@@ -1,4 +1,7 @@
-import { apply_antigravity_auth_snapshot } from "@frontend/app/state/model-auth-store";
+import {
+  apply_antigravity_auth_snapshot,
+  reset_model_auth_for_tests,
+} from "@frontend/app/state/model-auth-store";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -61,9 +64,9 @@ function create_model_page_state() {
       snapshot: { models: [model] },
       readonly: false,
       test_disabled: false,
-      dialog_state: { kind: null, config_id: null },
+      dialog_state: null,
       active_dialog_model: null,
-      confirm_state: { kind: null, config_id: null },
+      confirm_state: null,
       open_dialog,
       close_dialog: vi.fn(),
       update_model_patch: vi.fn(),
@@ -79,6 +82,8 @@ function create_model_page_state() {
     },
   };
 }
+
+afterEach(reset_model_auth_for_tests);
 
 describe("ModelPage", () => {
   let container: HTMLDivElement | null = null;

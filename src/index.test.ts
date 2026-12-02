@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdtemp, writeFile, rm } from "node:fs/promises";
+import { cp, mkdtemp, writeFile, rm } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { promisify } from "node:util";
 import { createPackageWithOptions } from "@electron/asar";
@@ -237,6 +237,8 @@ it("仓库外 ASAR 独立启动 CLI，并通过合并后的 SDK 读取成功响�
       },
     );
     assert.match(cli.stdout, /--help/);
+    const provider = "builtin/providers/custom.json";
+    await cp(path.resolve(provider), path.join(root, provider));
     // 探针中的断言失败会使子进程以非零状态退出。
     await run(electron_path, [path.join(packaged_bundle, "release-probe.js")], {
       cwd: root,

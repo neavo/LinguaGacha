@@ -8,7 +8,6 @@ import { is_json_record } from "../../domain/json";
 import { CHATGPT_BASE_URL } from "../../domain/model";
 import { create_provider_error, read_provider_response_error } from "../network/provider-error";
 
-const CHATGPT_API_URL = CHATGPT_BASE_URL;
 const ISSUER = "https://auth.openai.com";
 const AUTHORIZE_URL = `${ISSUER}/api/accounts/authorize`;
 const TOKEN_URL = `${ISSUER}/api/accounts/oauth/token`;
@@ -149,6 +148,7 @@ export async function start_chatgpt_login(options: {
   const callback = Promise.withResolvers<{ code: string; client_id: string }>();
   // 监听启动失败前也可能发生取消，提前接住拒绝并由 completion 统一交付。
   void callback.promise.catch(() => undefined);
+  let expected_host: string;
   let accepted = false; // 同一授权尝试只接受一次有效回调。
   const server = createServer((request, response) => {
     response.setHeader("Cache-Control", "no-store");
@@ -205,15 +205,16 @@ export async function start_chatgpt_login(options: {
       });
     });
     signal.throwIfAborted();
+    const address = server.address();
+    if (address === null || typeof address === "string")
+      throw auth_error("Unable to start the sign-in callback.");
+    expected_host = `127.0.0.1:${address.port}`;
   } catch (error) {
     signal.removeEventListener("abort", cancel);
     server.close();
+    server.closeAllConnections();
     throw error;
   }
-  const address = server.address();
-  if (address === null || typeof address === "string")
-    throw auth_error("Unable to start the sign-in callback.");
-  const expected_host = `127.0.0.1:${address.port}`;
   const redirect_uri = `http://${expected_host}${CALLBACK_PATH}`;
   const url = new URL(AUTHORIZE_URL);
   url.search = new URLSearchParams({
@@ -223,7 +224,7 @@ export async function start_chatgpt_login(options: {
     ext_agent_host_id: options.host_id,
     response_type: "code",
     redirect_uri,
-    resource: CHATGPT_API_URL,
+    resource: CHATGPT_BASE_URL,
     scope: SCOPES,
     state,
     nonce,
@@ -240,7 +241,7 @@ export async function start_chatgpt_login(options: {
           code,
           code_verifier: verifier,
           redirect_uri,
-          resource: CHATGPT_API_URL,
+          resource: CHATGPT_BASE_URL,
         }),
         signal,
       );
@@ -285,7 +286,7 @@ export async function refresh_chatgpt_credential(
       grant_type: "refresh_token",
       client_id: credential.clientId,
       refresh_token: credential.refresh,
-      resource: CHATGPT_API_URL,
+      resource: CHATGPT_BASE_URL,
     }),
     signal,
   );

@@ -16,16 +16,24 @@ import {
   AcpClient,
   type AcpModelCapability,
   model_options,
-  read_acp_usage,
-  neutralize_slash_commands,
+  normalize_acp_usage,
+  to_acp_prompt_blocks,
+  extract_acp_update_text,
 } from "./acp-client";
 import { AcpStreams } from "./acp-stream";
+
+const SHARED_IDLE_MS = 600_000;
+type SharedProcess = {
+  client: Promise<AcpClient>;
+  active: number;
+  timer?: NodeJS.Timeout;
+};
 
 /** 普通会话按需复用共享进程，独占会话自行释放进程。 */
 export class AcpService {
   private setup: Promise<LocalProxyServer> | undefined;
   private readonly stop = new AbortController();
-  private shared: Promise<AcpClient> | undefined;
+  private shared: SharedProcess | undefined;
   private probed = false; // 明确的鉴权结果可以复用，探活异常允许重试。
   private checking: Promise<AntigravityAuthSnapshot> | undefined;
   private state: AntigravityAuthSnapshot = {
@@ -43,7 +51,7 @@ export class AcpService {
   constructor(
     private readonly root: () => string,
     private readonly version: () => string,
-    private readonly resolver?: ProxyResolver,
+    private readonly resolver: ProxyResolver,
     private readonly report: (error: unknown) => void = () => {},
     private readonly publish?: (
       topic: string,
@@ -59,11 +67,8 @@ export class AcpService {
   /** 各进程共用同一代理，握手失败时由启动方关闭子进程。 */
   private async open(isolated: boolean, signal: AbortSignal) {
     signal.throwIfAborted();
-    if (!this.resolver)
-      throw new AppError("runtime.internal_invariant", { message: "ACP proxy resolver missing" });
-    const resolver = this.resolver;
     this.setup ??= prepare_acp_dir(this.root())
-      .then(() => LocalProxyServer.start(resolver))
+      .then(() => LocalProxyServer.start(this.resolver))
       .catch((error: unknown) => {
         this.setup = undefined;
         throw error;
@@ -105,6 +110,7 @@ export class AcpService {
   }
   /** 同一修订同时交付给 HTTP 和 SSE，供模型页判别迟到的响应。 */
   private update(status: AntigravityAuthSnapshot["status"], confirmed = false) {
+    if (this.stop.signal.aborted) return;
     if (confirmed) this.probed = true;
     if (status === this.state.status) return;
     this.state = { ...this.state, revision: this.state.revision + 1, status };
@@ -114,18 +120,51 @@ export class AcpService {
   /** 独占进程随对话退出；普通会话借用共享进程，单个请求取消只结束自己的等待。 */
   private async acquire(isolated: boolean, signal: AbortSignal) {
     signal.throwIfAborted();
-    if (isolated) return this.open(true, signal);
-    if (!this.shared) {
-      this.shared = this.open(false, this.stop.signal);
-      const forget = () => {
-        this.shared = undefined;
-      };
-      void this.shared.then((client) => client.process.exited).then(forget, forget);
+    if (isolated) {
+      const client = await this.open(true, signal);
+      return { client, release: () => client.process.close() };
     }
+    const shared: SharedProcess = this.shared ?? {
+      client: this.open(false, this.stop.signal),
+      active: 0,
+    };
+    if (!this.shared) {
+      this.shared = shared;
+      const forget = () => {
+        clearTimeout(shared.timer);
+        if (this.shared === shared) this.shared = undefined;
+      };
+      void shared.client.then((client) => client.process.exited).then(forget, forget);
+    }
+    clearTimeout(shared.timer);
+    shared.active++;
+    const release = (client?: AcpClient) => {
+      shared.active--;
+      if (shared.active || this.shared !== shared || this.stop.signal.aborted) return;
+      // 新借用或进程退出会清除空闲定时器。先摘下当前进程，再异步关闭。
+      const retire = () => {
+        this.shared = undefined;
+        return this.track(
+          shared.client.then(
+            (client) => client.process.close(),
+            () => undefined,
+          ),
+        );
+      };
+      if (client?.process.should_rotate) void retire().catch(this.report);
+      else
+        shared.timer = setTimeout(() => {
+          void retire().catch(this.report);
+        }, SHARED_IDLE_MS).unref();
+    };
     const cancelled = Promise.withResolvers<never>();
     const listener = addAbortListener(signal, () => cancelled.reject(signal.reason));
     try {
-      return await Promise.race([this.shared, cancelled.promise]);
+      const client = await Promise.race([shared.client, cancelled.promise]);
+      return { client, release: async () => release(client) };
+    } catch (error) {
+      release();
+      throw error;
     } finally {
       listener[Symbol.dispose]();
     }
@@ -139,17 +178,22 @@ export class AcpService {
       session: Awaited<ReturnType<AcpClient["new_session"]>>,
     ) => T | Promise<T>,
   ) {
-    const client = await this.acquire(false, signal);
-    const session = await client.new_session([], signal, system);
+    const { client, release } = await this.acquire(false, signal);
     try {
-      return await run(client, session);
+      const session = await client.new_session([], signal, system);
+      try {
+        return await run(client, session);
+      } finally {
+        await client.close_session(session.sessionId).catch(this.report);
+      }
     } finally {
-      await client.close_session(session.sessionId).catch(this.report);
+      await release();
     }
   }
 
   /** 启动与事件流重连共用一次探活，真实请求也可以先确认连接。 */
   check_status() {
+    if (this.stop.signal.aborted) return Promise.resolve(this.state);
     if (this.checking) return this.checking;
     if (this.probed) return Promise.resolve(this.state);
     this.update("checking");
@@ -191,43 +235,25 @@ export class AcpService {
       .filter((m) => m.role === "system")
       .map((m) => m.content)
       .join("\n\n");
-    const prompt: object[] = [];
-    for (const message of messages)
-      if (message.role === "user") {
-        const content =
-          typeof message.content === "string"
-            ? [{ type: "text" as const, text: message.content }]
-            : message.content;
-        for (const part of content) {
-          if (part.type === "text")
-            prompt.push({ type: "text", text: neutralize_slash_commands(part.text) });
-          else if (part.type === "image")
-            prompt.push({ type: "image", mimeType: part.mime_type, data: part.data });
-          else
-            throw create_provider_error(
-              "Antigravity supports text and image input only",
-              undefined,
-              { retryable: false },
-            );
-        }
-      }
+    const prompt = messages.flatMap((message) =>
+      message.role === "user" ? to_acp_prompt_blocks(message.content) : [],
+    );
     return this.with_session(system, signal, async (client, { sessionId: id }) => {
       await client.select(id, snapshot.model_id, snapshot.thinking_level, signal);
       let response_result = "",
         response_think = "";
       const result = await client.prompt(id, prompt, signal, (update) => {
-        const text = record(update["content"])["text"];
-        if (typeof text !== "string") return;
-        if (update["sessionUpdate"] === "agent_message_chunk") response_result += text;
-        if (update["sessionUpdate"] === "agent_thought_chunk") response_think += text;
+        const chunk = extract_acp_update_text(update);
+        if (chunk?.type === "text") response_result += chunk.text;
+        if (chunk?.type === "thinking") response_think += chunk.text;
       });
-      const usage = read_acp_usage(result["usage"]);
+      const raw_usage = record(result["usage"]);
+      const usage = normalize_acp_usage(raw_usage);
       const reason = result["stopReason"];
       if (!["refusal", "max_tokens", "cancelled", "end_turn"].includes(String(reason)))
         throw create_provider_error("Antigravity stopped: " + String(reason), undefined, {
           retryable: false,
         });
-      signal.throwIfAborted();
       return {
         response_result: reason === "end_turn" ? response_result : "",
         ...(reason === "max_tokens" || reason === "refusal"
@@ -237,9 +263,9 @@ export class AcpService {
           : {}),
         response_think,
         input_tokens: usage.input + usage.cacheRead + usage.cacheWrite,
-        output_tokens: Math.max(0, usage.output - usage.reasoning),
+        output_tokens: usage.output - usage.reasoning,
         reasoning_tokens: usage.reasoning,
-        usage_complete: typeof record(result["usage"])["totalTokens"] === "number",
+        usage_complete: typeof raw_usage["totalTokens"] === "number",
         cancelled: reason === "cancelled",
         timeout: false,
       };
@@ -255,12 +281,18 @@ export class AcpService {
         while (this.active.size) await Promise.allSettled(this.active);
         const shared = this.shared;
         this.shared = undefined;
-        await shared?.then(
+        clearTimeout(shared?.timer);
+        await shared?.client.then(
           (client) => client.process.close(),
           () => undefined,
         ); // 启动失败时没有待关闭的进程。
       } finally {
-        await (await this.setup)?.close();
+        const setup = this.setup;
+        this.setup = undefined;
+        await setup?.then(
+          (proxy) => proxy.close(),
+          () => undefined,
+        );
       }
     }
   }

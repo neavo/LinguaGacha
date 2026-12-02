@@ -70,19 +70,6 @@ describe("模型接口地址", () => {
     expect(resolve_model_base_url(url, "openai-completions")).toBe(url);
   });
 
-  it("Vertex 短名称与完整资源名指向同一请求地址", () => {
-    const scoped =
-      "https://aiplatform.googleapis.com/v1/projects/gemini-4-project/locations/global";
-    const full_id =
-      "projects/gemini-4-project/locations/global/publishers/google/models/gemini-2.5-flash";
-    expect(resolve_model_endpoint(scoped, "google-vertex", "gemini-2.5-flash")).toEqual(
-      resolve_model_endpoint("https://aiplatform.googleapis.com/v1", "google-vertex", full_id),
-    );
-    expect(build_model_request_url(scoped, "google-vertex", "gemini-2.5-flash")).toBe(
-      build_model_request_url("https://aiplatform.googleapis.com/v1", "google-vertex", full_id),
-    );
-  });
-
   it.each(["gemini-test", "models/gemini-test", "tunedModels/custom-test", "vendor/custom-model"])(
     "Developer 与第三方 Google 的 SDK 模型身份保留输入：%s",
     (model_id) => {

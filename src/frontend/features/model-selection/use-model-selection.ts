@@ -1,13 +1,12 @@
 import { push_error_toast } from "@frontend/app/feedback/desktop-toast";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useEffectEvent, useRef, useState } from "react";
 
-import type { ModelUsage } from "@domain/model";
+import { normalize_model_selection, type ModelUsage } from "@domain/model";
 import { useRuntimeSnapshot } from "@frontend/app/state/use-desktop-state";
 import { useModelCatalogRevision } from "@frontend/app/state/model-catalog-store";
 import { api_fetch, api_get } from "@frontend/app/desktop/desktop-api";
 import { useI18n } from "@frontend/app/locale/locale-context";
 import {
-  normalize_model_selection_snapshot,
   type ModelSelectionChange,
   type ModelSelectionOption,
   type ModelSelectionSnapshot,
@@ -21,7 +20,10 @@ export type ModelSelectionController = {
   select_model: (change: ModelSelectionChange) => Promise<void>;
 };
 
-const EMPTY_SNAPSHOT = normalize_model_selection_snapshot({});
+const EMPTY_SNAPSHOT: ModelSelectionSnapshot = {
+  model_selection: normalize_model_selection({}),
+  models: [],
+};
 
 /** 页面生命周期内唯一拥有模型控制 query 与 command，不进入全局运行态。 */
 export function useModelSelection(): ModelSelectionController {
@@ -31,56 +33,35 @@ export function useModelSelection(): ModelSelectionController {
   const [snapshot, set_snapshot] = useState<ModelSelectionSnapshot>(EMPTY_SNAPSHOT);
   const [loading, set_loading] = useState(true);
   const [updating, set_updating] = useState(false);
-  const settings_revision_ref = useRef(0); // 保存设置使此前发出的查询失效
-  const updating_ref = useRef(false); // React 提交 updating 前也要阻止同一帧重复命令
-
-  useEffect(() => {
-    if (updating_ref.current) return;
-    let mounted = true;
-    const settings_revision = settings_revision_ref.current;
-    void api_get<unknown>("/api/models/selection")
-      .then((payload) => {
-        if (!mounted || settings_revision !== settings_revision_ref.current) return;
-        const next = normalize_model_selection_snapshot(payload);
-        set_snapshot(next);
-      })
-      .catch((error: unknown) => {
-        if (mounted && settings_revision === settings_revision_ref.current) {
-          push_error_toast(t("app.feedback.load_failed"), error);
-        }
-      })
-      .finally(() => {
-        if (mounted) set_loading(false);
-      });
-    return () => {
-      mounted = false;
-    };
-  }, [t, runtime_idle, catalog_revision]);
-
-  /** 模型控制命令共用提交、回包归一和错误恢复。 */
-  const update_snapshot = useCallback(
-    async (path: string, request: Record<string, string | null>): Promise<void> => {
-      if (updating_ref.current) return;
-      updating_ref.current = true;
-      settings_revision_ref.current += 1;
-      set_updating(true);
-      try {
-        const payload = await api_fetch<unknown>(path, request);
-        const next = normalize_model_selection_snapshot(payload);
-        set_snapshot(next);
-      } catch (error) {
-        push_error_toast(t("app.feedback.save_failed"), error);
-      } finally {
-        updating_ref.current = false;
-        set_updating(false);
-      }
-    },
-    [t],
+  const read_id = useRef(0); // 卸载、刷新及新写入都会使此前的查询失效。
+  const saving = useRef<Promise<void> | null>(null); // 同帧点击共用写锁，目录刷新等待保存结束。
+  const report_load_error = useEffectEvent((error: unknown) =>
+    push_error_toast(t("app.feedback.load_failed"), error),
   );
 
-  /** 同时比较选择和全局等级，允许当前模型调整等级及其它模型沿用已选等级。 */
+  useEffect(() => {
+    const id = ++read_id.current;
+    async function refresh() {
+      await saving.current;
+      if (id !== read_id.current) return;
+      try {
+        const next = await api_get<ModelSelectionSnapshot>("/api/models/selection");
+        if (id === read_id.current) set_snapshot(next);
+      } catch (error) {
+        if (id === read_id.current) report_load_error(error);
+      } finally {
+        if (id === read_id.current) set_loading(false);
+      }
+    }
+    void refresh();
+    return () => {
+      ++read_id.current;
+    };
+  }, [runtime_idle, catalog_revision]);
+
   const select_model = useCallback(
     async (change: ModelSelectionChange): Promise<void> => {
+      if (saving.current) return;
       const level = "thinking_level" in change ? change.thinking_level : undefined;
       const model = snapshot.models.find((item) => item.id === change.model_id);
       if (
@@ -88,9 +69,23 @@ export function useModelSelection(): ModelSelectionController {
         (level === undefined || model?.thinking_level === level)
       )
         return;
-      await update_snapshot("/api/models/select", change);
+
+      ++read_id.current;
+      set_updating(true);
+      saving.current = api_fetch<ModelSelectionSnapshot>("/api/models/select", change)
+        .then(set_snapshot)
+        .catch((error: unknown) => {
+          push_error_toast(t("app.feedback.save_failed"), error);
+        });
+      try {
+        await saving.current;
+      } finally {
+        saving.current = null;
+        set_updating(false);
+        set_loading(false);
+      }
     },
-    [snapshot, update_snapshot],
+    [snapshot, t],
   );
 
   return {

@@ -342,11 +342,11 @@ export function register_api_routes(context: ApiRouteContext): void {
     services.modelAuth.cancel_login(body["id"]),
   );
   context.postJson("/api/models/auth/logout", () => models.logout_chatgpt());
-  context.app.get("/api/models/selection", (hono_context) =>
-    hono_context.json(ok(models.get_selection_snapshot())),
+  context.request("GET", "/api/models/selection", () =>
+    Response.json(ok(models.get_selection_snapshot())),
   );
-  context.app.get("/api/models/providers", (c) =>
-    c.json(ok({ providers: services.modelProviders.list() })),
+  context.request("GET", "/api/models/providers", () =>
+    Response.json(ok({ providers: services.modelProviders.list() })),
   );
   context.postJson("/api/models/snapshot", () => models.get_snapshot());
   context.postJson("/api/models/update", (body) => models.update_model(body));

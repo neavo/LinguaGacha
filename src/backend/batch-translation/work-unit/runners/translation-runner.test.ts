@@ -1,6 +1,6 @@
 import type { TranslationRequestPort } from "../../protocol/translation-request";
 import { create_text_resolver } from "../../../../shared/i18n";
-import { Model } from "../../../../domain/model";
+import { normalize_model_config } from "../../../../domain/model";
 import {
   build_project_execution_settings,
   read_project_language_settings,
@@ -43,7 +43,7 @@ function create_empty_translation_unit(): TranslationWorkUnit {
     kind: "translation",
     unit_id: "translation-unit-1",
     run_id: "run-1",
-    model: { ...Model.from_json({}, "test") },
+    model: normalize_model_config({}, "test"),
     config_snapshot: create_execution_settings({}),
     quality_snapshot: read_text_quality_snapshot({}),
     payload: {
@@ -906,7 +906,7 @@ function create_translation_unit(args: {
     kind: "translation",
     unit_id: "translation-unit-1",
     run_id: "run-1",
-    model: { ...Model.from_json(args.model, "test") },
+    model: normalize_model_config(args.model, "test"),
     config_snapshot: create_execution_settings(create_config_payload(args.config_overrides)),
     quality_snapshot: read_text_quality_snapshot(args.quality_snapshot ?? create_quality_payload()),
     payload: {

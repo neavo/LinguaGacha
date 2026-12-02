@@ -70,7 +70,7 @@ import {
 const BATCH_TASK_SNAPSHOT_EVENT_TOPIC = "batch_task.snapshot_changed";
 
 export interface BackendServicesOptions {
-  proxyResolver?: ProxyResolver;
+  proxyResolver: ProxyResolver;
   backendParsersDirectory?: string; // 入口注入的 Backend 解析器目录
   fontsDirectory: string;
 
@@ -180,7 +180,7 @@ export class BackendServices<Agent extends ProjectAgentLifecycle = ProjectAgentL
       () => paths.get_acp_dir(),
       () => metadata.read_version_or_default(),
       options.proxyResolver,
-      (error) => this.logManager.warning("Antigravity ACP cleanup failed", { error }),
+      (error) => this.logManager.warning("Antigravity ACP 运行异常。", { error }),
       options.publishEvent,
     );
     this.llm_client = new LLMClient({
@@ -805,7 +805,7 @@ export class BackendServices<Agent extends ProjectAgentLifecycle = ProjectAgentL
     if (errors.length > 0) throw new AggregateError(errors, "Project cleanup failed.");
   }
 
-  public async close_projects(): Promise<void> {
+  private async close_projects(): Promise<void> {
     const results = await Promise.allSettled(
       [...this.projects.values()].map((project) => this.dispose_project(project, "discard")),
     );
@@ -825,40 +825,31 @@ export class BackendServices<Agent extends ProjectAgentLifecycle = ProjectAgentL
     );
   }
 
-  /** Gateway 排空请求前，取消并等待工程写入与游戏目录操作收尾。 */
-  public async stop_file_operations(): Promise<void> {
-    await Promise.all([
-      this.globalGate.stop(),
-      this.game_directory_operations.stop(),
-      ...[...this.projects.values()].map((project) => project.gate.stop_project_writes()),
-    ]);
-  }
-
   /**
    * 组合根释放运行态资源。Bootstrap 关闭数据库和日志。
    */
-  public async dispose(): Promise<void> {
+  public async dispose(requests_drained?: Promise<void>): Promise<void> {
     const errors: unknown[] = [];
-    const file_operations = this.stop_file_operations();
+
     this.modelCatalog.dispose();
-    try {
-      await this.catalog_check;
-    } catch (error) {
-      errors.push(error);
+    // Gateway 排空和模型测试取消必须同时开始，工程则保持可用直到在途请求结束。
+    for (const result of await Promise.allSettled([
+      requests_drained,
+      this.globalGate.stop(),
+      this.game_directory_operations.stop(),
+      ...[...this.projects.values()].map((project) => project.gate.stop_project_writes()),
+      this.model.dispose(),
+      this.catalog_check,
+    ])) {
+      if (result.status === "rejected") errors.push(result.reason);
     }
     try {
       await this.close_projects();
     } catch (error) {
       errors.push(error);
     }
-    try {
-      await file_operations; // 目录恢复和业务收尾完成后才能释放准备线程。
-    } catch (error) {
-      errors.push(error);
-    }
     this.request_pool.dispose();
     const worker_results = await Promise.allSettled([
-      this.model.dispose(),
       this.work_unit_worker_pool.dispose(),
       this.planning_worker_pool.dispose(),
       this.compute_worker_client.dispose(),
@@ -869,10 +860,8 @@ export class BackendServices<Agent extends ProjectAgentLifecycle = ProjectAgentL
         errors.push(result.reason);
       }
     }
-    try {
-      await Promise.all([this.acp.dispose(), this.modelAuth.dispose()]);
-    } catch (error) {
-      errors.push(error);
+    for (const result of await Promise.allSettled([this.acp.dispose(), this.modelAuth.dispose()])) {
+      if (result.status === "rejected") errors.push(result.reason);
     }
     if (errors.length > 0) {
       throw new AggregateError(errors, "Failed to close BackendServices resources.");

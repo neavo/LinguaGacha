@@ -1,8 +1,9 @@
 import { is_json_record } from "../../domain/json";
 import crypto from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { valid_thinking_level_map, valid_compat } from "./pi-model-schema";
 import {
+  valid_thinking_level_map,
+  valid_compat,
   create_pi_model_index,
   is_curated_pi_provider,
   type PiCatalogModel,
@@ -128,7 +129,8 @@ export class PiModelCatalog {
         });
       if (!updated) return;
       // 缓存经原路径写入，保留用户设置的文件链接。
-      this.native_fs.write_file_sync(this.file_path, JSON.stringify(next));
+      await this.native_fs.write_file(this.file_path, JSON.stringify(next));
+      if (controller.signal.aborted) return;
       const models = this.merge(next);
       if (same_models(models, this.index.models)) {
         this.cache = next;
@@ -186,7 +188,7 @@ export class PiModelCatalog {
     const payload: unknown = await response.json();
     if (!is_json_record(payload)) throw new Error(`Pi catalog ${provider}: invalid provider body`);
     const models = Object.entries(payload).map(([id, value]) =>
-      read_catalog_model(provider, id, value),
+      read_catalog_model(provider, value, id),
     );
     const etag = response.headers.get("ETag");
     return { modified, ...(etag === null ? {} : { etag }), models };
@@ -199,7 +201,7 @@ export class PiModelCatalog {
       throw new Error("Unsupported Pi catalog cache");
     const providers: CatalogCache["providers"] = {};
     for (const [provider, entry] of Object.entries(value.providers)) {
-      if (!CURATED_PROVIDERS.some((id) => id === provider) || !is_json_record(entry)) continue;
+      if (!is_curated_pi_provider(provider) || !is_json_record(entry)) continue;
       try {
         const modified = entry.modified;
         if (
@@ -212,10 +214,7 @@ export class PiModelCatalog {
         providers[provider] = {
           modified,
           ...(typeof entry.etag === "string" ? { etag: entry.etag } : {}),
-          models: entry.models.map((model) => {
-            const id = (model as { id?: unknown }).id;
-            return read_catalog_model(provider, String(id ?? ""), model);
-          }),
+          models: entry.models.map((model) => read_catalog_model(provider, model)),
         };
       } catch (error) {
         this.log.warning("Pi 模型能力缓存供应商条目无效。", {
@@ -239,12 +238,17 @@ export class PiModelCatalog {
 }
 
 /** 只保留能力解析和 Vertex 型号列表使用的目录字段。 */
-function read_catalog_model(provider: string, id: string, value: unknown): PiCatalogModel {
-  if (!is_json_record(value)) throw new Error(`Invalid Pi model ${provider}/${id}`);
-  const model = value;
+function read_catalog_model(
+  provider: string,
+  model: unknown,
+  expected_id?: string,
+): PiCatalogModel {
+  if (!is_json_record(model)) throw new Error(`Invalid Pi model from ${provider}`);
+  const id = model.id;
   if (
+    typeof id !== "string" ||
     !id ||
-    model.id !== id ||
+    (expected_id !== undefined && id !== expected_id) ||
     model.provider !== provider ||
     typeof model.api !== "string" ||
     !model.api ||
@@ -257,8 +261,7 @@ function read_catalog_model(provider: string, id: string, value: unknown): PiCat
     model.maxTokens <= 0 ||
     (model.name !== undefined && typeof model.name !== "string") ||
     (model.input !== undefined &&
-      (!Array.isArray(model.input) ||
-        !model.input.every((input) => input === "text" || input === "image"))) ||
+      (!Array.isArray(model.input) || !model.input.every((input) => typeof input === "string"))) ||
     (model.thinkingLevelMap !== undefined && !valid_thinking_level_map(model.thinkingLevelMap)) ||
     (model.compat !== undefined && !valid_compat(model.api, model.compat))
   )
@@ -271,7 +274,9 @@ function read_catalog_model(provider: string, id: string, value: unknown): PiCat
     contextWindow: model.contextWindow,
     maxTokens: model.maxTokens,
     ...(typeof model.name === "string" ? { name: model.name } : {}),
-    ...(Array.isArray(model.input) ? { input: model.input as ("text" | "image")[] } : {}),
+    ...(Array.isArray(model.input)
+      ? { input: model.input.filter((kind) => kind === "text" || kind === "image") }
+      : {}),
     ...(model.thinkingLevelMap === undefined
       ? {}
       : {

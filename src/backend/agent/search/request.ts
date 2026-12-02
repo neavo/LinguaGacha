@@ -1,5 +1,5 @@
 import { resolve_model_endpoint } from "../../../domain/model-endpoint";
-import { read_model_connection } from "../../../domain/model";
+import { NO_KEY_REQUIRED, read_model_connection } from "../../../domain/model";
 import { Check } from "typebox/value";
 import type { JsonRecord } from "../../../domain/json";
 import { read_config_model_records } from "../../model/model-config-resolver";
@@ -70,7 +70,7 @@ function read_deepseek_key(config: JsonRecord): string | undefined {
       !["", "/", "/v1", "/anthropic"].includes(url.pathname)
     )
       continue;
-    if (api_key && api_key !== "no_key_required") return api_key;
+    if (api_key && api_key !== NO_KEY_REQUIRED) return api_key;
   }
   return undefined;
 }

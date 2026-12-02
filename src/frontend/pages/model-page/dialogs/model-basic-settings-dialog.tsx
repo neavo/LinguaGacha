@@ -1,9 +1,10 @@
 import { useExternalLink } from "@frontend/app/desktop/use-external-link";
 import { useModelAuthSnapshot } from "@frontend/app/state/model-auth-store";
-import type { LocaleKey } from "@shared/i18n";
+import { ModelFieldInput } from "./model-field-input";
+import { LevelOptions } from "@frontend/features/model-selection/level-options";
 import { SettingsList } from "@frontend/widgets/settings-list/settings-list";
 import { ExternalLink, PencilLine, RefreshCw, Send } from "lucide-react";
-import { Fragment, type ComponentProps, type JSX, useEffect, useState } from "react";
+import { type JSX, useRef, useState } from "react";
 
 import {
   get_model_access,
@@ -18,10 +19,7 @@ import {
 } from "@domain/model";
 import { build_model_request_url } from "@domain/model-endpoint";
 import { useI18n } from "@frontend/app/locale/locale-context";
-import {
-  MODEL_THINKING_LEVEL_LABEL_KEY,
-  order_model_thinking_levels,
-} from "@frontend/features/model-selection/model-selection-meta";
+import { MODEL_THINKING_LEVEL_LABEL_KEY } from "@frontend/features/model-selection/model-selection-meta";
 import { ModelSelectorDialog } from "@frontend/pages/model-page/dialogs/model-selector-dialog";
 import type { ModelEntrySnapshot, ModelPatch } from "@shared/model-page";
 import { AppButton } from "@frontend/widgets/app-button";
@@ -43,8 +41,7 @@ const CHATGPT_USAGE_URL = "https://chatgpt.com/settings/usage";
 
 type ModelBasicSettingsDialogProps = {
   provider?: ProviderRule | undefined;
-  open: boolean;
-  model: ModelEntrySnapshot | null;
+  model: ModelEntrySnapshot;
   readonly: boolean;
   test_disabled: boolean;
   onPatch: (patch: ModelPatch) => Promise<boolean>;
@@ -60,39 +57,20 @@ const SPEED_LABEL_KEYS = {
   DEFAULT: "model_page.fields.speed.default",
 } as const;
 
-/** 地址与密钥共用悬停预览，提示内容跟随当前输入值。 */
-function ConnectionInput(props: ComponentProps<typeof Input> & { value: string }): JSX.Element {
-  return (
-    <Tooltip disabled={!props.value}>
-      <TooltipTrigger render={<Input {...props} />} />
-      <TooltipContent side="left">{props.value}</TooltipContent>
-    </Tooltip>
-  );
-}
-
 /** 编辑显示名称、连接信息、思考与速度等级。 */
-export function ModelBasicSettingsDialog(props: ModelBasicSettingsDialogProps): JSX.Element | null {
+export function ModelBasicSettingsDialog(props: ModelBasicSettingsDialogProps): JSX.Element {
   const { t } = useI18n();
-  const email = useModelAuthSnapshot()?.email;
+  const access = get_model_access(props.model);
+  const email = useModelAuthSnapshot(access === "chatgpt")?.email;
   const open_link = useExternalLink();
   // 手动输入与目录选择共用一个编辑入口，一次只打开一个。
   const [model_id_editor, set_model_id_editor] = useState<null | "input" | "selector">(null);
   const [model_id_input_value, set_model_id_input_value] = useState("");
+  const submitting = useRef(false);
   const [is_model_id_submitting, set_is_model_id_submitting] = useState(false); // 两个编辑入口共用的提交互斥
-
-  useEffect(() => {
-    if (!props.open) {
-      set_model_id_editor(null);
-    }
-  }, [props.open]);
-
-  if (props.model === null) {
-    return null;
-  }
 
   const model = props.model;
   const name_readonly = props.readonly || model.group === "preset";
-  const access = get_model_access(model);
   const protocols = MODEL_PROTOCOLS.filter((protocol) =>
     props.provider
       ? supports_provider_protocol(props.provider, protocol)
@@ -114,26 +92,34 @@ export function ModelBasicSettingsDialog(props: ModelBasicSettingsDialogProps): 
    * 只有保存成功才结束编辑，失败时保留草稿，错误通知由保存入口负责。
    */
   async function commit_model_id(next_model_id: string): Promise<void> {
-    if (props.readonly || is_model_id_submitting) {
+    if (props.readonly || submitting.current) {
       return;
     }
 
+    submitting.current = true;
     set_is_model_id_submitting(true);
     try {
       if (await props.onPatch({ model_id: next_model_id })) {
         set_model_id_editor(null);
       }
     } finally {
+      submitting.current = false;
       set_is_model_id_submitting(false);
     }
+  }
+
+  /** 关闭前先让聚焦中的输入失焦，避免按 Esc 直接卸载时丢失未提交的合法改动。 */
+  function handle_close(): void {
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+    props.onClose();
   }
 
   return (
     <>
       <AppPageDialog
-        open={props.open}
+        open
         size="viewport"
-        onClose={props.onClose}
+        onClose={handle_close}
         bodyClassName="overflow-hidden p-0"
       >
         <SettingsList>
@@ -143,16 +129,13 @@ export function ModelBasicSettingsDialog(props: ModelBasicSettingsDialogProps): 
             title={t("model_page.fields.name.title")}
             description={t("model_page.fields.name.description")}
             action={
-              <Input
+              <ModelFieldInput
                 className="model-page__field model-page__field--md"
                 value={model.name}
                 readOnly={name_readonly}
                 placeholder={t("model_page.fields.name.placeholder")}
-                onChange={
-                  name_readonly
-                    ? undefined
-                    : (event) => void props.onPatch({ name: event.target.value.trim() })
-                }
+                normalize={(text) => text.trim()}
+                onCommit={(name) => props.onPatch({ name })}
               />
             }
           />
@@ -208,16 +191,14 @@ export function ModelBasicSettingsDialog(props: ModelBasicSettingsDialogProps): 
                   </>
                 }
                 action={
-                  <ConnectionInput
+                  <ModelFieldInput
+                    preview
                     className="model-page__field model-page__field--lg"
                     value={model.api_url}
                     readOnly={props.readonly}
                     placeholder={t("model_page.fields.api_url.placeholder")}
-                    onChange={(event) => {
-                      void props.onPatch({
-                        api_url: event.target.value.trim(),
-                      });
-                    }}
+                    normalize={(text) => text.trim()}
+                    onCommit={(api_url) => props.onPatch({ api_url })}
                   />
                 }
               />
@@ -228,16 +209,14 @@ export function ModelBasicSettingsDialog(props: ModelBasicSettingsDialogProps): 
                 title={t("model_page.fields.api_key.title")}
                 description={t("model_page.fields.api_key.description")}
                 action={
-                  <ConnectionInput
+                  <ModelFieldInput
+                    preview
                     className="model-page__field model-page__field--lg"
                     value={model.api_key}
                     readOnly={props.readonly}
                     placeholder={t("model_page.fields.api_key.placeholder")}
-                    onChange={(event) => {
-                      void props.onPatch({
-                        api_key: event.target.value,
-                      });
-                    }}
+                    normalize={(text) => text.trim() || model.api_key}
+                    onCommit={(api_key) => props.onPatch({ api_key })}
                   />
                 }
               />
@@ -248,10 +227,7 @@ export function ModelBasicSettingsDialog(props: ModelBasicSettingsDialogProps): 
             variant="group"
             action_width="content"
             title={t("model_page.fields.model_id.title")}
-            description={t("model_page.fields.model_id.description").replace(
-              "{MODEL}",
-              model.model_id,
-            )}
+            description={t("model_page.fields.model_id.description", { MODEL: model.model_id })}
             action={
               <div className="model-page__inline-button-group">
                 <AppButton
@@ -314,11 +290,18 @@ export function ModelBasicSettingsDialog(props: ModelBasicSettingsDialogProps): 
                   <SelectValue>{thinking_label}</SelectValue>
                 </SelectTrigger>
                 <SelectContent>
-                  <LevelOptions
-                    levels={order_model_thinking_levels(model.available_thinking_levels)}
-                    labels={MODEL_THINKING_LEVEL_LABEL_KEY}
-                    default_hint={t("app.model.thinking_level.default_description")}
-                  />
+                  <SelectGroup>
+                    <LevelOptions
+                      levels={model.available_thinking_levels}
+                      item={(level) => (
+                        <SelectItem value={level}>
+                          {t(MODEL_THINKING_LEVEL_LABEL_KEY[level])}
+                        </SelectItem>
+                      )}
+                      separator={<SelectSeparator />}
+                      default_hint={t("app.model.thinking_level.default_description")}
+                    />
+                  </SelectGroup>
                 </SelectContent>
               </Select>
             }
@@ -341,11 +324,16 @@ export function ModelBasicSettingsDialog(props: ModelBasicSettingsDialogProps): 
                   <SelectValue>{t(SPEED_LABEL_KEYS[model.request.speed_level])}</SelectValue>
                 </SelectTrigger>
                 <SelectContent>
-                  <LevelOptions
-                    levels={speed_levels}
-                    labels={SPEED_LABEL_KEYS}
-                    default_hint={t("model_page.fields.speed.default_description")}
-                  />
+                  <SelectGroup>
+                    <LevelOptions
+                      levels={speed_levels}
+                      item={(level) => (
+                        <SelectItem value={level}>{t(SPEED_LABEL_KEYS[level])}</SelectItem>
+                      )}
+                      separator={<SelectSeparator />}
+                      default_hint={t("model_page.fields.speed.default_description")}
+                    />
+                  </SelectGroup>
                 </SelectContent>
               </Select>
             }
@@ -358,7 +346,7 @@ export function ModelBasicSettingsDialog(props: ModelBasicSettingsDialogProps): 
               title={t("model_page.fields.account.title")}
               description={
                 email
-                  ? t("model_page.fields.account.description").replace("{ACCOUNT}", () => email)
+                  ? t("model_page.fields.account.description", { ACCOUNT: email })
                   : t("model_page.fields.account.disconnected")
               }
               action={
@@ -417,35 +405,5 @@ export function ModelBasicSettingsDialog(props: ModelBasicSettingsDialogProps): 
         />
       </AppPageDialog>
     </>
-  );
-}
-
-/** 两类等级菜单都在默认项旁说明其含义，只有前面还有其它选项时才显示分隔线。 */
-function LevelOptions<Level extends string>(props: {
-  levels: readonly Level[];
-  labels: Record<Level, LocaleKey>;
-  default_hint: string;
-}): JSX.Element {
-  const { t } = useI18n();
-  return (
-    <SelectGroup>
-      {props.levels.map((level, index) => {
-        const item = (
-          <SelectItem key={level} value={level}>
-            {t(props.labels[level])}
-          </SelectItem>
-        );
-        if (level !== "DEFAULT") return item;
-        return (
-          <Fragment key={level}>
-            {index > 0 && <SelectSeparator />}
-            <Tooltip>
-              <TooltipTrigger render={item} />
-              <TooltipContent side="right">{props.default_hint}</TooltipContent>
-            </Tooltip>
-          </Fragment>
-        );
-      })}
-    </SelectGroup>
   );
 }

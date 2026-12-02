@@ -1,8 +1,8 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
-import { expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { DesktopApiError } from "@frontend/app/desktop/desktop-api";
-import { useAntigravityAuthSnapshot } from "./model-auth-store";
+import { reset_model_auth_for_tests, useAntigravityAuthSnapshot } from "./model-auth-store";
 import { DesktopStateProvider } from "./desktop-state-provider";
 import { useDesktopState, useProjectChangeSignal, useBatchTaskSnapshot } from "./use-desktop-state";
 import { empty_batch_task_list_snapshot } from "@shared/batch-task";
@@ -34,6 +34,8 @@ const agent_snapshot: AgentChatSnapshot = {
   runOutput: null,
   exportedRoundId: null,
 };
+
+afterEach(reset_model_auth_for_tests);
 
 it("按打开周期接收后台工程事件，切换时恢复原工程的任务和变更", async () => {
   const listeners = new Map<string, EventListener>();

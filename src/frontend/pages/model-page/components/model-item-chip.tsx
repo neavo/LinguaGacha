@@ -26,9 +26,9 @@ type ModelItemChipProps = {
 /** 单个模型条目只承接拖拽与配置菜单，不表达任务用途选择。 */
 export function ModelItemChip(props: ModelItemChipProps): JSX.Element {
   const { t } = useI18n();
-  const auth = useModelAuthSnapshot();
-  const acp = useAntigravityAuthSnapshot();
   const access = get_model_access(props.model);
+  const auth = useModelAuthSnapshot(access === "chatgpt");
+  const acp = useAntigravityAuthSnapshot(access === "antigravity");
   const connected =
     access === "chatgpt"
       ? auth?.connected === true

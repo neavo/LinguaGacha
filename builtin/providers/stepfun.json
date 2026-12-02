@@ -10,6 +10,7 @@
   "urls": {
     "openai-completions": "https://api.stepfun.com/v1"
   },
+  "api_key": "no_key_required",
   "model_id": "step-3.7-flash",
   "thinking": {
     "level": "HIGH"

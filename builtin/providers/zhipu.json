@@ -10,6 +10,7 @@
   "urls": {
     "openai-completions": "https://open.bigmodel.cn/api/paas/v4"
   },
+  "api_key": "no_key_required",
   "model_id": "glm-5.3-flash",
   "thinking": {
     "level": "HIGH"

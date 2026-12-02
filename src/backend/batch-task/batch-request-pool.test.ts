@@ -3,6 +3,7 @@ import type { BatchTaskRequestState } from "../../domain/batch-task";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { log_error_from_message } from "../../shared/error";
 import type { LLMClientPort, LLMRequestBody, LLMRequestResult } from "../llm/llm-types";
+import { AUTO_CONCURRENCY_INITIAL, AUTO_CONCURRENCY_MAX } from "./request-rate";
 import { BatchRequestPool } from "./batch-request-pool";
 
 // 错误文案刻意不含状态码，调度器必须消费结构化 HTTP 事实。
@@ -62,7 +63,14 @@ describe("BatchRequestPool", () => {
     const a = pool.open_session({ ...options, model: { ...model, id: "text" } });
     const b = pool.open_session({
       ...options,
-      model: { ...model, id: "media", api_url: "https://example.test/v1", api_key: "A" },
+      model: {
+        ...model,
+        id: "media",
+        provider: "openai",
+        threshold: { concurrency_limit: 4, rpm_limit: 120 },
+        api_url: "https://example.test/v1",
+        api_key: "A",
+      },
     });
     const signal = new AbortController().signal;
     const finished = Promise.all([
@@ -255,50 +263,47 @@ describe("BatchRequestPool", () => {
     expect(on_attempt.mock.calls.map(([result]) => result.input_tokens)).toEqual([2, 3, 3]);
   });
 
-  it("同配置切换请求格式仍共用速率资格", async () => {
-    const model = {
-      id: "shared",
-      api_key: "key",
-      threshold: { concurrency_limit: 1, rpm_limit: 60 },
-    };
+  it("账户通道耗尽重试并关闭后，新批次仍遵守最长冷却", async () => {
     const pool = new BatchRequestPool(providers);
-    const common = { model, timeout_ms: 120_000, on_state: vi.fn(), on_failure: vi.fn() };
-    const text = pool.open_session({
-      ...common,
-      dispatch: async (_input: string) => response(),
-    });
-    await text.request("text", new AbortController().signal);
-    text.close();
-    const dispatch = vi.fn(async (_input: { input: string }) => ({
-      input_tokens: 0,
-      reasoning_tokens: 0,
-      output_tokens: 0,
-      cancelled: false,
-      timeout: false,
-      response: { status: "completed" },
-    }));
-    const native = pool.open_session({ ...common, dispatch });
-    const next = native.request({ input: "native" }, new AbortController().signal);
-    await vi.advanceTimersByTimeAsync(999);
-    expect(dispatch).not.toHaveBeenCalled();
+    const dispatch = vi.fn(async (id: string) => (id === "a" ? failure() : response()));
+    const open = () =>
+      pool.open_session({
+        model: { provider: "antigravity", threshold: { concurrency_limit: 1 } },
+        dispatch,
+        timeout_ms: 120_000,
+        on_failure: vi.fn(),
+        on_state: vi.fn(),
+      });
+    const signal = new AbortController().signal;
+    const session = open();
+    const failed = session.request("a", signal).catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(105_000);
+    expect(await failed).toMatchObject({ code: "model.provider_failed" });
+    session.close();
+    await vi.advanceTimersByTimeAsync(1_000); // 速率许可已恢复，账户冷却仍有效。
+    const next = open().request("b", signal);
+    await vi.advanceTimersByTimeAsync(58_999);
+    expect(dispatch).toHaveBeenCalledTimes(4);
     await vi.advanceTimersByTimeAsync(1);
-    expect(await next).toMatchObject({ response: { status: "completed" } });
+    expect(await next).toMatchObject({ response_result: "ok" });
+    pool.dispose();
   });
 
-  // 16 是本次明确要求的并发上限，验证真实升档后的额度。
-  it("双零从 4 开始，每次成功升档至 16，空闲后重新探测", async () => {
+  it("自动并发可升至上限，空闲后从初始额度重新探测", async () => {
     const pool = new BatchRequestPool(providers);
     const request = vi.fn(async () => response());
     const threshold = { concurrency_limit: 0, rpm_limit: 0 };
     const { session } = setup(request, "A", threshold, 120_000, pool);
-    expect(session.read_concurrency_limit()).toBe(4);
-    for (let count = 1; count <= 30; count += 1) {
+    expect(session.read_concurrency_limit()).toBe(AUTO_CONCURRENCY_INITIAL);
+    for (let count = 1; count <= AUTO_CONCURRENCY_MAX; count += 1) {
       await vi.advanceTimersByTimeAsync(1_000);
       await session.request(body(), new AbortController().signal);
     }
-    expect(session.read_concurrency_limit()).toBe(16);
+    expect(session.read_concurrency_limit()).toBe(AUTO_CONCURRENCY_MAX);
     session.close();
-    expect(setup(request, "A", threshold, 120_000, pool).session.read_concurrency_limit()).toBe(4);
+    expect(setup(request, "A", threshold, 120_000, pool).session.read_concurrency_limit()).toBe(
+      AUTO_CONCURRENCY_INITIAL,
+    );
     pool.dispose();
   });
 

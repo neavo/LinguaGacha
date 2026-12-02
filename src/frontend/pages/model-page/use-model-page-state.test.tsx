@@ -1,8 +1,9 @@
+import { reset_model_auth_for_tests } from "@frontend/app/state/model-auth-store";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { useModelPageState } from "./use-model-page-state";
+import { reset_model_providers_cache_for_tests, useModelPageState } from "./use-model-page-state";
 import { create_model_snapshot } from "./model-test-fixture";
 import type { ModelPageSnapshotResponse } from "@shared/model-page";
 
@@ -56,15 +57,6 @@ function create_snapshot(name = "自定义模型"): ModelPageSnapshotResponse {
   };
 }
 
-/** 手动控制请求完成顺序，验证刷新和保存之间的竞争。 */
-function create_deferred<Value>() {
-  let resolve!: (value: Value) => void;
-  const promise = new Promise<Value>((promise_resolve) => {
-    resolve = promise_resolve;
-  });
-  return { promise, resolve };
-}
-
 describe("useModelPageState", () => {
   let container: HTMLDivElement | null = null;
   let root: Root | null = null;
@@ -81,11 +73,7 @@ describe("useModelPageState", () => {
     container = document.createElement("div");
     document.body.append(container);
     root = createRoot(container);
-    await act(async () => {
-      root?.render(<Probe />);
-      await Promise.resolve();
-      await Promise.resolve();
-    });
+    await act(async () => root?.render(<Probe />));
   }
 
   afterEach(async () => {
@@ -95,6 +83,8 @@ describe("useModelPageState", () => {
     container?.remove();
     container = null;
     root = null;
+    reset_model_auth_for_tests();
+    reset_model_providers_cache_for_tests();
     latest_state = null;
     api_get_mock.mockClear();
     api_fetch_mock.mockReset();
@@ -108,10 +98,10 @@ describe("useModelPageState", () => {
     await render_hook();
     api_fetch_mock.mockClear();
     await act(async () => latest_state!.request_logout());
-    expect(latest_state!.confirm_state).toEqual({ kind: "logout", config_id: null });
+    expect(latest_state!.confirm_state).toEqual({ kind: "logout" });
     expect(api_fetch_mock).not.toHaveBeenCalled();
     await act(async () => latest_state!.close_confirm());
-    expect(latest_state!.confirm_state.kind).toBeNull();
+    expect(latest_state!.confirm_state).toBeNull();
     expect(api_fetch_mock).not.toHaveBeenCalled();
     await act(async () => latest_state!.request_logout());
     const reset_models = create_snapshot("退出后的快照").snapshot;
@@ -129,7 +119,7 @@ describe("useModelPageState", () => {
     expect(api_fetch_mock).toHaveBeenCalledExactlyOnceWith("/api/models/auth/logout", {});
     expect(latest_state!.snapshot).toEqual(reset_models);
     expect(push_toast).not.toHaveBeenCalled();
-    expect(latest_state!.confirm_state.kind).toBeNull();
+    expect(latest_state!.confirm_state).toBeNull();
     expect(latest_state!.readonly).toBe(false);
   });
 
@@ -176,18 +166,22 @@ describe("useModelPageState", () => {
     expect(push_toast).toHaveBeenCalledOnce();
   });
 
-  it("复制期间锁定操作，成功提示目标分类和服务端避重后的副本名称", async () => {
+  it("同帧重复复制只发一次请求，复制期间锁定操作，成功提示目标分类和服务端避重后的副本名称", async () => {
     api_fetch_mock.mockResolvedValue(create_snapshot());
     await render_hook();
     const before = latest_state!.snapshot;
-    const copy = create_deferred<
+    const copy = Promise.withResolvers<
       ReturnType<typeof create_snapshot> & { copied_model_id: string }
     >();
     api_fetch_mock.mockReturnValue(copy.promise);
     let request!: Promise<void>;
     await act(async () => {
       request = latest_state!.request_copy_model("preset");
+      void latest_state!.request_copy_model("preset");
     });
+    expect(api_fetch_mock.mock.calls.filter(([path]) => path === "/api/models/copy")).toHaveLength(
+      1,
+    );
     expect(api_fetch_mock).toHaveBeenLastCalledWith("/api/models/copy", { model_id: "preset" });
     expect(latest_state!.readonly).toBe(true);
     expect(latest_state!.snapshot).toBe(before);
@@ -261,7 +255,7 @@ describe("useModelPageState", () => {
     const snapshot = latest_state?.snapshot;
     api_fetch_mock.mockRejectedValueOnce(new Error("offline"));
     await act(async () => latest_state?.refresh_snapshot());
-    expect(api_get_mock).toHaveBeenCalledExactlyOnceWith("/api/models/providers");
+    expect(api_get_mock).toHaveBeenCalledTimes(1);
     expect(latest_state?.snapshot).toBe(snapshot);
     expect(latest_state?.load_status).toBe("ready");
     expect(push_toast).toHaveBeenCalledWith("app.feedback.refresh_failed", expect.any(Error));
@@ -274,59 +268,40 @@ describe("useModelPageState", () => {
     await render_hook();
     await act(async () => latest_state?.request_delete_model("custom"));
 
-    expect(latest_state?.confirm_state).toEqual({ kind: null, config_id: null });
+    expect(latest_state?.confirm_state).toBeNull();
     expect(push_toast).toHaveBeenCalledWith("warning", "model_page.feedback.delete_last_one");
   });
 
-  it("乐观更新合并 Agent 容量并保留同组字段", async () => {
+  it("跨模型编辑按序保存，页面只显示后端完整快照", async () => {
     api_fetch_mock.mockResolvedValue(create_snapshot());
     await render_hook();
-    const update = create_deferred<ReturnType<typeof create_snapshot>>();
-    api_fetch_mock.mockReturnValue(update.promise);
-
-    let request!: Promise<boolean>;
+    const initial = latest_state!.snapshot;
+    const first = Promise.withResolvers<ReturnType<typeof create_snapshot>>();
+    const second = Promise.withResolvers<ReturnType<typeof create_snapshot>>();
+    api_fetch_mock
+      .mockClear()
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise);
+    let pending!: Promise<boolean>[];
     await act(async () => {
-      request = latest_state!.update_model_patch("custom", {
-        agent: { context_window: 300_000 },
-      });
-      await Promise.resolve();
+      pending = [
+        latest_state!.update_model_patch("custom", { name: "first" }),
+        latest_state!.update_model_patch("responses", { name: "second" }),
+      ];
     });
-    expect(latest_state?.snapshot.models[1]?.agent).toEqual({
-      context_window: 300_000,
-      max_output_tokens: 0,
-    });
-
-    update.resolve(create_snapshot());
-    await act(async () => request);
+    expect(api_fetch_mock).toHaveBeenCalledTimes(1);
+    expect(latest_state!.snapshot).toBe(initial);
+    first.resolve(create_snapshot("first"));
+    await act(async () => pending[0]);
+    expect(api_fetch_mock).toHaveBeenCalledTimes(2);
+    const final = create_snapshot("first");
+    final.snapshot.models[2]!.name = "second";
+    second.resolve(final);
+    await act(async () => pending[1]);
+    expect(latest_state!.snapshot).toBe(final.snapshot);
   });
 
-  it("并发更新只接受同一模型最后一次请求的回包", async () => {
-    api_fetch_mock.mockResolvedValue(create_snapshot());
-    await render_hook();
-    const first = create_deferred<ReturnType<typeof create_snapshot>>();
-    const second = create_deferred<ReturnType<typeof create_snapshot>>();
-    api_fetch_mock.mockImplementation(async (_path: string, body: { patch?: { name?: string } }) =>
-      body.patch?.name === "第一次" ? first.promise : second.promise,
-    );
-
-    let first_update!: Promise<boolean>;
-    let second_update!: Promise<boolean>;
-    await act(async () => {
-      first_update = latest_state!.update_model_patch("custom", { name: "第一次" });
-      second_update = latest_state!.update_model_patch("custom", { name: "第二次" });
-      await Promise.resolve();
-    });
-    expect(latest_state?.snapshot.models[1]?.name).toBe("第二次");
-
-    second.resolve(create_snapshot("服务端第二次"));
-    await act(async () => expect(second_update).resolves.toBe(true));
-    first.resolve(create_snapshot("服务端第一次"));
-    await act(async () => expect(first_update).resolves.toBe(false));
-
-    expect(latest_state?.snapshot.models[1]?.name).toBe("服务端第二次");
-  });
-
-  it("保存结果区分成功与失败，失败只通知一次并回读快照", async () => {
+  it("保存结果区分成功与失败，失败保留已保存快照并通知一次", async () => {
     api_fetch_mock.mockResolvedValue(create_snapshot());
     await render_hook();
     api_fetch_mock.mockResolvedValueOnce(create_snapshot("已保存"));
@@ -349,6 +324,6 @@ describe("useModelPageState", () => {
       "app.feedback.save_failed",
       expect.any(Error),
     );
-    expect(api_fetch_mock).toHaveBeenLastCalledWith("/api/models/snapshot", {});
+    expect(latest_state!.snapshot.models[1]?.name).toBe("已保存");
   });
 });

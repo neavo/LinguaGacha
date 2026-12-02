@@ -1,3 +1,4 @@
+import { NO_KEY_REQUIRED } from "../../domain/model";
 import { describe, expect, it } from "vitest";
 
 import type { JsonRecord } from "../../domain/json";
@@ -12,7 +13,7 @@ const TEST_USER_AGENT = "LinguaGacha/v1.2.3 (https://github.com/neavo/LinguaGach
 const TEST_REQUEST_IDENTITY = { user_agent: TEST_USER_AGENT, session_id: "test-session" };
 
 describe("LLM 请求策略", () => {
-  it.each(["", "no_key_required", "gcp-vertex-credentials", "<API_KEY>"])(
+  it.each(["", NO_KEY_REQUIRED, "gcp-vertex-credentials", "<API_KEY>"])(
     "Vertex 拒绝可能进入 ADC 的凭据 %s",
     (api_key) => {
       expect(() =>

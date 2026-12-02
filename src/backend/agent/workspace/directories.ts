@@ -136,7 +136,15 @@ export class AgentWorkspaceDirectories {
     try {
       const candidates = this.list_chat_directories()
         .filter((id) => !protectedIds.has(id))
-        .map((id) => ({ id, modified: this.fs.stat(this.path(id)).mtimeMs }))
+        .flatMap((id) => {
+          try {
+            return [{ id, modified: this.fs.stat(this.path(id)).mtimeMs }];
+          } catch (error) {
+            // 另一工程可能刚刚释放了这个目录。
+            if (error instanceof Error && "code" in error && error.code === "ENOENT") return [];
+            throw error;
+          }
+        })
         .sort((left, right) => right.modified - left.modified || left.id.localeCompare(right.id));
       for (const entry of candidates.slice(Math.max(0, AGENT_WORKSPACE_LIMIT - protectedIds.size)))
         await this.remove(entry.id);

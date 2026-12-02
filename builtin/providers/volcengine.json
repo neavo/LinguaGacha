@@ -11,6 +11,7 @@
     "openai-responses": "https://ark.cn-beijing.volces.com/api/v3",
     "openai-completions": "https://ark.cn-beijing.volces.com/api/v3"
   },
+  "api_key": "no_key_required",
   "model_id": "doubao-seed-evolving",
   "thinking": {
     "level": "HIGH"

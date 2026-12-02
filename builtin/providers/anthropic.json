@@ -10,6 +10,7 @@
   "urls": {
     "anthropic-messages": "https://api.anthropic.com"
   },
+  "api_key": "no_key_required",
   "model_id": "claude-haiku-5-5",
   "thinking": {
     "level": "HIGH"

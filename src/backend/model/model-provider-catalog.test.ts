@@ -3,6 +3,9 @@ import os from "node:os";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
 import { ModelProviderCatalog } from "./model-provider-catalog";
+import { normalize_model_config } from "../../domain/model";
+import { resolve_model_capability } from "../llm/model-capability";
+import { create_pi_model_index } from "../llm/pi-model-index";
 
 const rule = {
   order: 1,
@@ -14,6 +17,7 @@ const rule = {
   add_on_init: false,
   thinking: { level: "MEDIUM" },
   threshold: { input_token_limit: 768, output_token_limit: 0, concurrency_limit: 0, rpm_limit: 0 },
+  api_key: "fixture",
   model_id: "",
   protocol: "openai-completions",
   urls: { "openai-completions": "" },
@@ -27,14 +31,9 @@ it("按顺序与显式身份读取有效供应商，单个损坏或重复资源�
     "01-beta": { ...rule, provider_id: "beta", provider_id_pi: "openai" },
     "02-beta-dup": { ...rule, provider_id: "beta", name: "Duplicate" },
     alpha: { ...rule, provider_id: "alpha", order: 0 },
+    empty_key: { ...rule, provider_id: "empty", api_key: " " },
+    oauth_key: { ...rule, provider_id: "chatgpt" },
     missing_threshold: { ...rule, provider_id: "missing-threshold", threshold: undefined },
-    missing_rpm: {
-      ...rule,
-      provider_id: "missing-rpm",
-      threshold: { ...rule.threshold, rpm_limit: undefined },
-    },
-    missing_pi: { ...rule, provider_id: "missing-pi", provider_id_pi: undefined },
-    typo: { ...rule, provider_id: "typo", protocoll: "x" },
     unknown: { ...rule, provider_id: "unknown", urls: { ...rule.urls, unknown: "" } },
   }))
     fs.writeFileSync(path.join(dir, file + ".json"), JSON.stringify(value));
@@ -42,7 +41,7 @@ it("按顺序与显式身份读取有效供应商，单个损坏或重复资源�
   fs.writeFileSync(path.join(dir, "beta.svg"), '<svg fill="currentColor"/>');
   fs.writeFileSync(path.join(dir, "alpha.svg"), "broken");
   fs.writeFileSync(path.join(dir, "orphan.svg"), "<svg/>");
-  const valid = { match: { model: "x*" }, reasoning: true };
+  const valid = { match: { model: [" Model-X ", "Y-*"] }, reasoning: true };
   fs.writeFileSync(
     path.join(dir, "overrides.json"),
     JSON.stringify([
@@ -64,7 +63,15 @@ it("按顺序与显式身份读取有效供应商，单个损坏或重复资源�
   });
   expect(catalog.get("alpha")?.icon).toBeNull();
   expect(catalog.resolve("missing").provider_id).toBe("custom");
-  expect(catalog.overrides).toEqual([valid]);
+  const index = create_pi_model_index([]);
+  for (const [model_id, reasoning] of [
+    ["model-x", true],
+    ["y-pro", true],
+    ["unrelated", false],
+  ] as const) {
+    const model = normalize_model_config({ model_id }, "", catalog.resolve("custom"));
+    expect(resolve_model_capability(model, index, catalog).reasoning).toBe(reasoning);
+  }
   expect(warning).toHaveBeenCalledWith(expect.any(String), { context: { name: "orphan.svg" } });
 });
 

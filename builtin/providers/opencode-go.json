@@ -13,6 +13,7 @@
     "anthropic-messages": "https://opencode.ai/inference/go/anthropic",
     "google-generative-ai": "https://opencode.ai/inference/go/google/v1beta"
   },
+  "api_key": "no_key_required",
   "model_id": "deepseek-v4.1-flash",
   "thinking": {
     "level": "HIGH"

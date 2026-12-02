@@ -1,6 +1,11 @@
-import type { ModelProviderCatalogReader } from "./model-provider-catalog";
 import { is_json_record, type JsonRecord } from "../../domain/json";
-import { Model, normalize_model_selection, type ModelUsage } from "../../domain/model";
+import {
+  normalize_model_config,
+  type ModelConfig,
+  normalize_model_selection,
+  type ModelUsage,
+} from "../../domain/model";
+import type { ModelProviderCatalogReader } from "../llm/model-capability";
 
 /** 只读访问设置中的模型记录，过滤非对象项。 */
 export function read_config_model_records(config: JsonRecord): readonly Readonly<JsonRecord>[] {
@@ -17,8 +22,8 @@ export function read_config_model_records(config: JsonRecord): readonly Readonly
 export function resolve_model_for_usage(
   config: JsonRecord,
   usage: ModelUsage,
-  providers?: ModelProviderCatalogReader,
-): Model | null {
+  providers: ModelProviderCatalogReader,
+): ModelConfig | null {
   const models = read_config_model_records(config);
   const selected_config_id = normalize_model_selection(config["model_selection"])[usage];
   const selected_model = models.find(
@@ -27,5 +32,5 @@ export function resolve_model_for_usage(
   const model = selected_model ?? models[0];
   return model === undefined
     ? null
-    : Model.from_json(model, "", providers?.resolve(model["provider"]));
+    : normalize_model_config(model, "", providers.resolve(model["provider"]));
 }

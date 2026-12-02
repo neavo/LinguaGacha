@@ -10,6 +10,7 @@
   "urls": {
     "antigravity-acp": ""
   },
+  "api_key": "",
   "model_id": "gemini-4-hydrogen",
   "thinking": {
     "level": "HIGH"

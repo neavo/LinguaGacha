@@ -1,30 +1,72 @@
 import { read_json_record as record, read_json_integer, type JsonRecord } from "../../domain/json";
 import { is_model_thinking_level, type ModelThinkingLevel } from "../../domain/model";
+import type { ImageContent, TextContent } from "@earendil-works/pi-ai";
+import type { LLMContent } from "../llm/llm-types";
 import { AppError } from "../../shared/error";
 import { create_provider_error } from "../network/provider-error";
 import type { AcpProcess } from "./acp-process";
 
 /** 只累计供应商报告的用量；完整性由请求入口单独判断。 */
-export function read_acp_usage(result: unknown) {
-  const usage = record(result);
+export function normalize_acp_usage(usage: JsonRecord) {
   const tokens = (key: string) => Math.max(0, read_json_integer(usage[key], 0));
+  const output = tokens("outputTokens");
   return {
     input: tokens("inputTokens"),
-    output: tokens("outputTokens"),
+    output,
     cacheRead: tokens("cachedReadTokens"),
     cacheWrite: tokens("cachedWriteTokens"),
-    reasoning: tokens("thoughtTokens"),
+    reasoning: Math.min(output, tokens("thoughtTokens")),
     totalTokens: tokens("totalTokens"),
   };
 }
 
-const MAX_STDERR_BYTES = 16_384;
+export const ACP_MCP_BRIDGE_NAME = "lg-bridge";
+const ACP_AUTH_REQUIRED_CODE = -32000;
+const RATE_LIMIT = /(?:^|\D)429(?:$|\D)|RESOURCE_EXHAUSTED/iu;
+const RPC_TIMEOUT_MS = 60_000;
+const CLOSE_GRACE_MS = 1500;
+const MAX_STDERR_CHARS = 16_384;
 const MAX_FRAME_BYTES = 32 * 1024 * 1024;
 const IDLE_MS = 600_000;
 
 /** 转义 CLI 命令入口，保留待翻译文本。 */
 export const neutralize_slash_commands = (text: string) =>
   text.replace(/(^\/|(?<!\S)\/(?:plan|usage|logout)\b)/gu, (match) => "\u200b" + match);
+export function to_acp_prompt_blocks(
+  content: string | readonly (LLMContent | TextContent | ImageContent)[],
+) {
+  if (typeof content === "string")
+    return [{ type: "text", text: neutralize_slash_commands(content) }];
+  return content.map((part) => {
+    if (part.type === "text") return { type: "text", text: neutralize_slash_commands(part.text) };
+    if (part.type === "image")
+      return {
+        type: "image",
+        mimeType: "mime_type" in part ? part.mime_type : part.mimeType,
+        data: part.data,
+      };
+    throw create_provider_error("Antigravity supports text and image input only", undefined, {
+      retryable: false,
+    });
+  });
+}
+
+export function extract_acp_update_text(update: JsonRecord) {
+  const text = record(update["content"])["text"];
+  if (typeof text !== "string") return;
+  if (update["sessionUpdate"] === "agent_message_chunk") return { type: "text" as const, text };
+  if (update["sessionUpdate"] === "agent_thought_chunk") return { type: "thinking" as const, text };
+}
+
+function redact_diagnostic(line: string) {
+  return line
+    .replace(/(Bearer\s+)[^\s"']+/giu, "$1[redacted]")
+    .replace(
+      /((?:access_token|refresh_token|api_key|password|client_secret)["']?\s*[:=]\s*["']?)[^\s"',}]+/giu,
+      "$1[redacted]",
+    );
+}
+
 function records(value: unknown): JsonRecord[] {
   return Array.isArray(value) ? value.map(record) : [];
 }
@@ -88,58 +130,68 @@ export class AcpClient {
     private readonly report: (error: unknown) => void = () => {},
   ) {
     const { child } = process;
-    let buffer = "";
-    child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
-      buffer += chunk;
-      let end: number;
-      while ((end = buffer.indexOf("\n")) >= 0) {
-        const line = buffer.slice(0, end);
-        buffer = buffer.slice(end + 1);
-        if (Buffer.byteLength(line) > MAX_FRAME_BYTES) {
+    let parts: Buffer[] = [];
+    let bytes = 0;
+    // 在原始字节上分帧，跨块的 UTF-8 字符只在整帧到齐后解码一次。
+    child.stdout.on("data", (chunk: Buffer) => {
+      if (this.failure) return;
+      let start = 0;
+      while (start < chunk.length) {
+        const end = chunk.indexOf(0x0a, start);
+        const part = chunk.subarray(start, end < 0 ? chunk.length : end);
+        bytes += part.length;
+        if (bytes > MAX_FRAME_BYTES) {
+          parts = [];
           this.fail(create_provider_error("ACP frame too large"));
           return;
         }
+        if (end < 0) {
+          parts.push(part);
+          return;
+        }
+        const line = parts.length ? Buffer.concat([...parts, part], bytes) : part;
+        parts = [];
+        bytes = 0;
+        start = end + 1;
         let msg: JsonRecord;
         try {
-          msg = record(JSON.parse(line));
+          msg = record(JSON.parse(line.toString("utf8")));
         } catch {
           continue;
         } // CLI 启动噪声不是协议帧。
         this.receive(msg);
       }
-      if (Buffer.byteLength(buffer) > MAX_FRAME_BYTES) {
-        buffer = "";
-        this.fail(create_provider_error("ACP frame too large"));
-      }
     });
     // 只保留脱敏后的诊断尾部，避免 CLI 错误把桥接凭据带入日志。
     let stderr_tail = "";
     let stderr_line = "";
+    let discarded_line = false;
     child.stderr.setEncoding("utf8").on("data", (chunk: string) => {
       stderr_line += chunk;
       const lines = stderr_line.split(/\r?\n/u);
-      stderr_line = (lines.pop() ?? "").slice(-MAX_STDERR_BYTES);
+      stderr_line = lines.pop() ?? "";
       for (const line of lines) {
-        const safe = line
-          .replace(/(Bearer\s+)[^\s"']+/giu, "$1[redacted]")
-          .replace(
-            /((?:access_token|refresh_token|api_key|password|client_secret)["']?\s*[:=]\s*["']?)[^\s"',}]+/giu,
-            "$1[redacted]",
-          );
-        stderr_tail = Buffer.from(stderr_tail + safe + "\n")
-          .subarray(-MAX_STDERR_BYTES)
-          .toString();
-        if (!/429|RESOURCE_EXHAUSTED/iu.test(line)) continue;
+        if (discarded_line) {
+          discarded_line = false;
+          continue;
+        }
+        stderr_tail = (stderr_tail + redact_diagnostic(line) + "\n").slice(-MAX_STDERR_CHARS);
+        if (!RATE_LIMIT.test(line)) continue;
         const retry =
           Number(/(?:retry|backoff|delay).*?(\d+(?:\.\d+)?)\s*s/iu.exec(line)?.[1] ?? 0) * 1000;
         // stderr 没有 sessionId；并行生成时只采用各自的协议错误。
         if (this.prompts.size === 1) this.prompts.values().next().value?.rate_limit(retry);
       }
+      // 丢弃超长未终止行，截断凭据前缀会使后续脱敏失效。
+      if (stderr_line.length > MAX_STDERR_CHARS) discarded_line = true;
+      if (discarded_line) stderr_line = "";
     });
     child.stdin.on("error", (error) => this.fail(error));
     void process.exited.then(() =>
       this.fail(
-        create_provider_error("Antigravity CLI exited", undefined, { stderr: stderr_tail }),
+        create_provider_error("Antigravity CLI exited", undefined, {
+          stderr: (stderr_tail + redact_diagnostic(stderr_line)).slice(-MAX_STDERR_CHARS),
+        }),
       ),
     );
   }
@@ -153,10 +205,19 @@ export class AcpClient {
     void this.process.close().catch(this.report);
   }
   private send(frame: object) {
+    if (this.failure) throw this.failure;
+    if (this.process.child.stdin.destroyed || this.process.child.stdin.writableEnded)
+      throw create_provider_error("ACP connection closed");
     this.process.child.stdin.write(JSON.stringify({ jsonrpc: "2.0", ...frame }) + "\n");
   }
   /** 更新、反向权限请求和请求回执共用一条标准输出。 */
   private receive(msg: JsonRecord) {
+    if (
+      this.failure ||
+      this.process.child.stdin.destroyed ||
+      this.process.child.stdin.writableEnded
+    )
+      return;
     const method = msg["method"],
       id = msg["id"],
       params = record(msg["params"]);
@@ -182,7 +243,7 @@ export class AcpClient {
       if (method === "session/request_permission") {
         const name = record(params["toolCall"])["name"];
         const allow =
-          typeof name === "string" && name.startsWith("mcp_lg-bridge_")
+          typeof name === "string" && name.startsWith("mcp_" + ACP_MCP_BRIDGE_NAME + "_")
             ? records(params["options"]).find(
                 (o) => o["kind"] === "allow_once" || o["optionId"] === "allow",
               )
@@ -203,36 +264,41 @@ export class AcpClient {
     const reply = this.pending.get(id);
     if (msg["error"]) {
       const error = record(msg["error"]);
-      if (error["code"] === -32000) this.observe_auth("disconnected");
+      if (error["code"] === ACP_AUTH_REQUIRED_CODE) this.observe_auth("disconnected");
       reply?.reject(
-        error["code"] === -32000
+        error["code"] === ACP_AUTH_REQUIRED_CODE
           ? new AppError("model.auth_required", {
               message:
                 'Antigravity CLI is not signed in. Run "agy" or "agy acp --login" to sign in.',
             })
           : create_provider_error(
               error,
-              /429|RESOURCE_EXHAUSTED/iu.test(String(error["message"])) ? 429 : undefined,
+              RATE_LIMIT.test(String(error["message"])) ? 429 : undefined,
             ),
       );
     } else reply?.resolve(record(msg["result"]));
   }
-  private async call(method: string, params: unknown, signal: AbortSignal) {
+  private async call(method: string, params: unknown, signal?: AbortSignal) {
     // 初始化、开会话及配置确认也可能挂起，生成阶段使用独立的不活动时限。
-    if (method !== "session/prompt")
-      signal = AbortSignal.any([signal, AbortSignal.timeout(60_000)]);
-    signal.throwIfAborted();
-    if (this.failure) throw this.failure;
+    signal?.throwIfAborted();
     const id = ++this.next,
       reply = Promise.withResolvers<JsonRecord>();
-    const abort = () => reply.reject(signal.reason);
-    signal.addEventListener("abort", abort, { once: true });
+    const timer =
+      method === "session/prompt"
+        ? undefined
+        : setTimeout(
+            () => reply.reject(create_provider_error("ACP request timed out: " + method)),
+            method === "session/close" ? CLOSE_GRACE_MS : RPC_TIMEOUT_MS,
+          );
+    const abort = () => reply.reject(signal?.reason);
+    signal?.addEventListener("abort", abort, { once: true });
     this.pending.set(id, reply);
     try {
       this.send({ id, method, params });
       return await reply.promise;
     } finally {
-      signal.removeEventListener("abort", abort);
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", abort);
       this.pending.delete(id);
     }
   }
@@ -356,8 +422,13 @@ export class AcpClient {
     const grace = new AbortController();
     let kill_timer: NodeJS.Timeout | undefined;
     const cancel = () => {
-      this.send({ method: "session/cancel", params: { sessionId } });
-      kill_timer = setTimeout(() => grace.abort(combined.reason), 1500);
+      try {
+        this.send({ method: "session/cancel", params: { sessionId } });
+      } catch (error) {
+        grace.abort(error);
+        return;
+      }
+      kill_timer = setTimeout(() => grace.abort(combined.reason), CLOSE_GRACE_MS);
     };
     combined.addEventListener("abort", cancel, { once: true });
     try {
@@ -374,6 +445,6 @@ export class AcpClient {
   async close_session(sessionId: string) {
     this.options.delete(sessionId);
     if (!this.close_supported) return;
-    await this.call("session/close", { sessionId }, AbortSignal.timeout(1500));
+    await this.call("session/close", { sessionId });
   }
 }

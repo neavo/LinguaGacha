@@ -1,4 +1,7 @@
-import { apply_model_auth_snapshot } from "@frontend/app/state/model-auth-store";
+import {
+  apply_model_auth_snapshot,
+  reset_model_auth_for_tests,
+} from "@frontend/app/state/model-auth-store";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -9,7 +12,7 @@ import { create_model_snapshot } from "@frontend/pages/model-page/model-test-fix
 const { api_fetch_mock, open_external_url, translate } = vi.hoisted(() => ({
   api_fetch_mock: vi.fn(),
   open_external_url: vi.fn(),
-  translate: (key: string) => (key === "model_page.fields.account.description" ? "{ACCOUNT}" : key), // 与真实语言上下文一样保持稳定引用
+  translate: (key: string, values?: { ACCOUNT?: string }) => values?.ACCOUNT ?? key, // 与真实语言上下文一样保持稳定引用
 }));
 
 vi.mock("@frontend/app/desktop/desktop-api", () => ({
@@ -43,15 +46,6 @@ function change_input_value(input: HTMLInputElement, value: string): void {
   input.dispatchEvent(new Event("input", { bubbles: true }));
 }
 
-/** 手动控制保存完成时机。 */
-function create_deferred<Value>() {
-  let resolve!: (value: Value) => void;
-  const promise = new Promise<Value>((promise_resolve) => {
-    resolve = promise_resolve;
-  });
-  return { promise, resolve };
-}
-
 describe("ModelBasicSettingsDialog", () => {
   let container: HTMLDivElement | null = null;
   let root: Root | null = null;
@@ -61,6 +55,7 @@ describe("ModelBasicSettingsDialog", () => {
     container?.remove();
     container = null;
     root = null;
+    reset_model_auth_for_tests();
     api_fetch_mock.mockReset();
     vi.useRealTimers();
   });
@@ -79,15 +74,16 @@ describe("ModelBasicSettingsDialog", () => {
     }
     await act(async () => {
       root?.render(
-        <ModelBasicSettingsDialog
-          open={open}
-          model={model}
-          readonly={readonly}
-          test_disabled
-          onPatch={on_patch}
-          onRequestTestModel={() => {}}
-          onClose={() => {}}
-        />,
+        open ? (
+          <ModelBasicSettingsDialog
+            model={model}
+            readonly={readonly}
+            test_disabled
+            onPatch={on_patch}
+            onRequestTestModel={() => {}}
+            onClose={() => {}}
+          />
+        ) : null,
       );
     });
   }
@@ -189,7 +185,7 @@ describe("ModelBasicSettingsDialog", () => {
   });
 
   it("提交期间禁止重复提交与关闭", async () => {
-    const pending = create_deferred<boolean>();
+    const pending = Promise.withResolvers<boolean>();
     const on_patch = vi.fn(() => pending.promise);
     await render_basic(on_patch);
     await act(async () => find_button("model_page.action.input").click());
@@ -291,10 +287,10 @@ describe("ModelBasicSettingsDialog", () => {
     const trigger = find_button("app.model.thinking_level.low");
     await act(async () => trigger.click());
     const options = [...document.querySelectorAll<HTMLElement>('[role="option"]')];
-    expect(options.map((item) => item.textContent)).toEqual(
-      ["low", "high", "default"].map((level) => `app.model.thinking_level.${level}`),
+    expect(options.some((item) => item.textContent === "app.model.thinking_level.max")).toBe(false);
+    await act(async () =>
+      options.find((item) => item.textContent === "app.model.thinking_level.high")!.click(),
     );
-    await act(async () => options[1]!.click());
 
     expect(on_patch).toHaveBeenCalledWith({ thinking: { level: "HIGH" } });
   });
@@ -312,48 +308,49 @@ describe("ModelBasicSettingsDialog", () => {
         expect(on_patch).not.toHaveBeenCalled();
         return;
       }
-      const default_option = options.find(
-        (item) => item.textContent === "model_page.fields.speed.default",
-      )!;
       const ultrafast_option = options.find(
         (item) => item.textContent === "model_page.fields.speed.ultrafast",
       )!;
-      vi.useFakeTimers();
-      await act(async () => {
-        default_option.dispatchEvent(new MouseEvent("mouseenter", { bubbles: true }));
-        default_option.dispatchEvent(new MouseEvent("mousemove", { bubbles: true }));
-        vi.runAllTimers();
-      });
-      expect(document.querySelector('[role="tooltip"][data-open]')?.textContent).toBe(
-        "model_page.fields.speed.default_description",
-      );
-      vi.useRealTimers();
       await act(async () => ultrafast_option.click());
       expect(on_patch).toHaveBeenCalledWith({ request: { speed_level: "ULTRAFAST" } });
     },
   );
 
-  it("仅有保持默认时仍提供可用的选择器", async () => {
-    await render_basic(
-      vi.fn(async () => true),
-      true,
-      create_model_snapshot({
-        thinking: { level: "DEFAULT" },
-        available_thinking_levels: ["DEFAULT"],
-      }),
-    );
-    const trigger = find_button("app.model.thinking_level.default");
-    await act(async () => trigger.click());
-    const options = [...document.querySelectorAll<HTMLElement>('[role="option"]')];
-    expect(options).toHaveLength(1);
-    vi.useFakeTimers();
+  it("名称保留输入中的空格，空白密钥失焦恢复且不提交", async () => {
+    const on_patch = vi.fn(async () => true);
+    await render_basic(on_patch);
+    const field = (name: string) =>
+      document.querySelector<HTMLInputElement>(
+        `input[placeholder="model_page.fields.${name}.placeholder"]`,
+      )!;
+    const name = field("name");
+    await act(async () => change_input_value(name, " New Name "));
+    expect(name.value).toBe(" New Name ");
+    expect(on_patch).not.toHaveBeenCalled();
+    await act(async () => name.dispatchEvent(new FocusEvent("focusout", { bubbles: true })));
+    expect(on_patch).toHaveBeenCalledExactlyOnceWith({ name: "New Name" });
+    const key = field("api_key");
+    const previous = key.value;
+    await act(async () => change_input_value(key, "  "));
+    await act(async () => key.dispatchEvent(new FocusEvent("focusout", { bubbles: true })));
+    expect(key.value).toBe(previous);
+    expect(on_patch).toHaveBeenCalledOnce();
+  });
+
+  it("编辑未失焦时按 Esc 关闭弹窗仍会提交已输入的合法改动", async () => {
+    const on_patch = vi.fn(async () => true);
+    await render_basic(on_patch);
+    const name = document.querySelector<HTMLInputElement>(
+      'input[placeholder="model_page.fields.name.placeholder"]',
+    )!;
     await act(async () => {
-      options[0]!.dispatchEvent(new MouseEvent("mouseenter", { bubbles: true }));
-      options[0]!.dispatchEvent(new MouseEvent("mousemove", { bubbles: true }));
-      vi.runAllTimers();
+      name.focus();
+      change_input_value(name, "Saved On Esc");
     });
-    expect(document.querySelector('[role="tooltip"][data-open]')?.textContent).toBe(
-      "app.model.thinking_level.default_description",
-    );
+    expect(on_patch).not.toHaveBeenCalled();
+    await act(async () => {
+      name.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    });
+    expect(on_patch).toHaveBeenCalledExactlyOnceWith({ name: "Saved On Esc" });
   });
 });

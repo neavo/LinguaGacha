@@ -10,6 +10,7 @@
   "urls": {
     "siwc": "https://api.openai.com/v1"
   },
+  "api_key": "",
   "model_id": "gpt-6-luna",
   "thinking": {
     "level": "HIGH"

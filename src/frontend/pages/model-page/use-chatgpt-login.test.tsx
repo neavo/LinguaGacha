@@ -1,7 +1,10 @@
 import { act, type JSX } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { apply_model_auth_snapshot } from "@frontend/app/state/model-auth-store";
+import {
+  apply_model_auth_snapshot,
+  reset_model_auth_for_tests,
+} from "@frontend/app/state/model-auth-store";
 import type { ChatGPTAuthSnapshot, ChatGPTLoginResponse } from "@shared/model-auth";
 import { ChatGPTLoginDialog } from "./dialogs/chatgpt-login-dialog";
 import { useChatGPTLogin } from "./use-chatgpt-login";
@@ -90,6 +93,8 @@ afterEach(async () => {
   container.remove();
   vi.restoreAllMocks();
 });
+
+afterEach(reset_model_auth_for_tests);
 
 describe("ChatGPT 登录交互", () => {
   it("只读授权链接可复制或交给默认浏览器打开", async () => {

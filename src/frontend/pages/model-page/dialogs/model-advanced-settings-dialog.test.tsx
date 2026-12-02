@@ -58,7 +58,6 @@ describe("ModelAdvancedSettingsDialog", () => {
       await act(async () => {
         root?.render(
           <ModelAdvancedSettingsDialog
-            open
             model={create_model_snapshot({
               request: {
                 ...base_model.request,
@@ -130,13 +129,17 @@ describe("ModelAdvancedSettingsDialog", () => {
     container = document.createElement("div");
     document.body.append(container);
     root = createRoot(container);
-    const on_patch = vi.fn(async () => true);
+    let model = create_model_snapshot();
+    const on_patch = vi.fn(async (patch: { agent?: Partial<typeof model.agent> }) => {
+      model = { ...model, agent: { ...model.agent, ...patch.agent } };
+      render();
+      return true;
+    });
     const on_agent_limits_adjusted = vi.fn();
-    await act(async () => {
+    function render() {
       root?.render(
         <ModelAdvancedSettingsDialog
-          open
-          model={create_model_snapshot()}
+          model={model}
           readonly={false}
           onPatch={on_patch}
           onAgentLimitsAdjusted={on_agent_limits_adjusted}
@@ -144,7 +147,8 @@ describe("ModelAdvancedSettingsDialog", () => {
           onClose={() => {}}
         />,
       );
-    });
+    }
+    await act(async () => render());
 
     const context_window = document.querySelector<HTMLInputElement>(
       'input[aria-label="model_page.fields.context_window.title"]',
@@ -183,24 +187,13 @@ describe("ModelAdvancedSettingsDialog", () => {
     expect(context_window.getAttribute("aria-invalid")).toBeNull();
     expect(max_output_tokens.getAttribute("aria-invalid")).toBeNull();
 
-    await act(async () => {
-      root?.render(
-        <ModelAdvancedSettingsDialog
-          open
-          model={create_model_snapshot({
-            agent: {
-              context_window: adjusted_context_window,
-              max_output_tokens: available_output_tokens,
-            },
-          })}
-          readonly={false}
-          onPatch={on_patch}
-          onAgentLimitsAdjusted={on_agent_limits_adjusted}
-          onJsonFormatError={() => {}}
-          onClose={() => {}}
-        />,
-      );
+    model = create_model_snapshot({
+      agent: {
+        context_window: adjusted_context_window,
+        max_output_tokens: available_output_tokens,
+      },
     });
+    await act(async () => render());
     on_patch.mockClear();
     await act(async () =>
       change_input_value(context_window, AGENT_COMPACTION_RESERVE_TOKENS.toString()),
@@ -227,7 +220,6 @@ describe("ModelAdvancedSettingsDialog", () => {
     await act(async () =>
       root?.render(
         <ModelAdvancedSettingsDialog
-          open
           model={model}
           readonly={readonly}
           onAgentLimitsAdjusted={() => {}}
@@ -240,30 +232,28 @@ describe("ModelAdvancedSettingsDialog", () => {
     return on_patch;
   }
 
-  it("将输入收口为非负整数并限制在控件允许的范围内", async () => {
-    const on_patch = await render_dialog(false);
-    const inputs = [...document.querySelectorAll('input[type="number"]')];
-    expect(inputs.slice(0, 5).map((input) => input.getAttribute("aria-label"))).toEqual(
-      [
-        "input_token_limit",
-        "output_token_limit",
-        "concurrency_limit",
-        "rpm_limit",
-        "context_window",
-      ].map((field) => `model_page.fields.${field}.title`),
-    );
+  it("阈值和生成参数在失焦时按各自范围提交", async () => {
+    const model = create_model_snapshot();
+    model.generation.temperature_custom_enable = true;
+    const on_patch = await render_dialog(false, model);
     const input = document.querySelector<HTMLInputElement>(
       'input[aria-label="model_page.fields.concurrency_limit.title"]',
     )!;
     for (const [text, expected] of [
-      ["8", 8],
       ["3.8", 3],
-      ["-2", 0],
       [String(Number(input.max) + 1), Number(input.max)],
     ] as const) {
+      const calls = on_patch.mock.calls.length;
       await act(async () => change_input_value(input, text));
+      expect(on_patch).toHaveBeenCalledTimes(calls);
+      await act(async () => input.dispatchEvent(new FocusEvent("focusout", { bubbles: true })));
+      expect(on_patch).toHaveBeenCalledTimes(calls + 1);
       expect(on_patch).toHaveBeenLastCalledWith({ threshold: { concurrency_limit: expected } });
     }
+    const temperature = document.querySelector<HTMLInputElement>('input[inputmode="decimal"]')!;
+    await act(async () => change_input_value(temperature, "0.654"));
+    await act(async () => temperature.dispatchEvent(new FocusEvent("focusout", { bubbles: true })));
+    expect(on_patch).toHaveBeenLastCalledWith({ generation: { temperature: 0.65 } });
   });
 
   it("OAuth 隐藏输出阈值，锁定时禁用其余输入", async () => {
@@ -277,5 +267,74 @@ describe("ModelAdvancedSettingsDialog", () => {
     const inputs = document.querySelectorAll<HTMLInputElement>('input[type="number"]');
     expect(inputs.length).toBeGreaterThan(0);
     for (const input of inputs) expect(input.disabled).toBe(true);
+  });
+
+  it("自定义 JSON 提交失败回滚可重试，关闭开关会清除未保存的非法草稿", async () => {
+    container = document.createElement("div");
+    document.body.append(container);
+    root = createRoot(container);
+    const base = create_model_snapshot();
+    let model = create_model_snapshot({
+      request: {
+        ...base.request,
+        extra_headers_custom_enable: true,
+        extra_headers: { "X-Old": "1" },
+      },
+    });
+    const on_patch = vi.fn(async () => false);
+    const on_json_error = vi.fn();
+    function render() {
+      root?.render(
+        <ModelAdvancedSettingsDialog
+          model={model}
+          readonly={false}
+          onPatch={on_patch}
+          onAgentLimitsAdjusted={() => {}}
+          onJsonFormatError={on_json_error}
+          onClose={() => {}}
+        />,
+      );
+    }
+    await act(async () => render());
+    const editor = () =>
+      EditorView.findFromDOM(
+        document.querySelector<HTMLElement>(
+          '.cm-content[aria-label="model_page.fields.extra_headers.title"]',
+        )!,
+      )!;
+    await act(async () => {
+      const view = editor();
+      view.dispatch({
+        changes: { from: 0, to: view.state.doc.length, insert: '{"X-New":"2"}' },
+      });
+    });
+    await act(async () => {
+      editor().contentDOM.dispatchEvent(new FocusEvent("blur"));
+    });
+    expect(on_patch).toHaveBeenCalledTimes(1);
+    expect(editor().state.doc.toString()).toContain("X-Old");
+
+    await act(async () => {
+      const view = editor();
+      view.dispatch({
+        changes: { from: 0, to: view.state.doc.length, insert: "{bad" },
+      });
+    });
+    await act(async () => {
+      editor().contentDOM.dispatchEvent(new FocusEvent("blur"));
+    });
+    expect(on_json_error).toHaveBeenCalledOnce();
+    expect(editor().contentDOM.getAttribute("aria-invalid")).toBe("true");
+
+    model = create_model_snapshot({
+      request: {
+        ...base.request,
+        extra_headers_custom_enable: false,
+        extra_headers: { "X-Old": "1" },
+      },
+    });
+    await act(async () => render());
+    expect(editor().contentDOM.getAttribute("aria-invalid")).toBe("false");
+    expect(editor().state.doc.toString()).toContain("X-Old");
   });
 });

@@ -2,6 +2,7 @@ import { type JSX, act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import type { ModelSelectionSnapshot } from "@shared/model-selection";
 import type { ModelThinkingLevel } from "@domain/model";
 import { useModelSelection } from "./use-model-selection";
 
@@ -20,20 +21,16 @@ vi.mock("@frontend/app/desktop/desktop-api", () => ({
 }));
 vi.mock("@frontend/app/feedback/desktop-toast", () => ({
   push_error_toast: push_toast,
-  push_toast,
-}));
-vi.mock("@frontend/app/feedback/visible-error-message", () => ({
-  resolve_visible_error_message: (_error: unknown, _t: unknown, fallback: string) => fallback,
 }));
 vi.mock("@frontend/app/locale/locale-context", () => ({
   useI18n: () => ({ t: translate }),
 }));
 
 describe("useModelSelection", () => {
-  const roots: Array<ReturnType<typeof createRoot>> = [];
+  let root: ReturnType<typeof createRoot>;
 
   afterEach(async () => {
-    await Promise.all(roots.splice(0).map(async (root) => act(async () => root.unmount())));
+    await act(async () => root.unmount());
     api.get.mockReset();
     api.fetch.mockReset();
     push_toast.mockReset();
@@ -42,15 +39,10 @@ describe("useModelSelection", () => {
 
   it("不提交当前模型、阻止并发且只在后端回包后更新", async () => {
     api.get.mockResolvedValue(snapshot("preset"));
-    let resolve_update = (_value: unknown): void => undefined;
-    api.fetch.mockImplementation(
-      () =>
-        new Promise((resolve) => {
-          resolve_update = resolve;
-        }),
-    );
+    const update = Promise.withResolvers<ModelSelectionSnapshot>();
+    api.fetch.mockReturnValue(update.promise);
     const container = await render_probe();
-    await wait_for_text(container, "preset:OFF:false");
+    expect(container.textContent).toContain("preset:OFF:false");
 
     act(() => {
       find_button(container, "same").click();
@@ -66,7 +58,7 @@ describe("useModelSelection", () => {
     expect(container.textContent).toContain("preset:OFF:true");
 
     await act(async () => {
-      resolve_update(snapshot("openai"));
+      update.resolve(snapshot("openai"));
       await Promise.resolve();
     });
     expect(container.textContent).toContain("openai:OFF:false");
@@ -118,66 +110,53 @@ describe("useModelSelection", () => {
     expect(container.textContent).toContain("openai:OFF:false");
   });
 
-  it("在选模命令中更新当前模型的思考等级并消费统一窄回包", async () => {
-    api.get.mockResolvedValue(snapshot("preset"));
-    api.fetch.mockResolvedValue(snapshot("preset", "HIGH"));
+  it("选模期间收到的刷新在提交结束后补读一次", async () => {
+    api.get
+      .mockResolvedValueOnce(snapshot("preset"))
+      .mockResolvedValueOnce(snapshot("preset", "HIGH"));
+    const pending = Promise.withResolvers<ModelSelectionSnapshot>();
+    api.fetch.mockReturnValueOnce(pending.promise);
     const container = await render_probe();
-    await wait_for_text(container, "preset:OFF:false");
-
-    await act(async () => find_button(container, "thinking").click());
-
-    expect(api.fetch).toHaveBeenCalledWith("/api/models/select", {
-      target: "translation",
-      model_id: "preset",
-      thinking_level: "HIGH",
-    });
+    await act(async () => find_button(container, "change").click());
+    runtime.owner = "agent";
+    await act(async () => root.render(<Probe />));
+    expect(api.get).toHaveBeenCalledTimes(1);
+    await act(async () => pending.resolve(snapshot("openai")));
+    expect(api.get).toHaveBeenCalledTimes(2);
     expect(container.textContent).toContain("preset:HIGH:false");
   });
 
   it("运行结束后刷新持久化选择，并隔离运行期间的迟到查询", async () => {
     api.get.mockResolvedValueOnce(snapshot("preset"));
     const container = await render_probe();
-    let stale!: (value: unknown) => void;
-    api.get.mockImplementationOnce(
-      () =>
-        new Promise((resolve) => {
-          stale = resolve;
-        }),
-    );
+    const stale = Promise.withResolvers<ModelSelectionSnapshot>();
+    api.get.mockReturnValueOnce(stale.promise);
     runtime.owner = "agent";
-    await act(async () => roots[0]!.render(<Probe />));
+    await act(async () => root.render(<Probe />));
     api.get.mockResolvedValueOnce(snapshot("openai"));
     runtime.owner = null;
-    await act(async () => roots[0]!.render(<Probe />));
-    await wait_for_text(container, "openai:OFF:false");
-    await act(async () => stale(snapshot("preset")));
+    await act(async () => root.render(<Probe />));
+    expect(container.textContent).toContain("openai:OFF:false");
+    await act(async () => stale.resolve(snapshot("preset")));
     expect(container.textContent).toContain("openai:OFF:false");
   });
 
   it("运行中保存设置后，较早查询不能覆盖已确认的选择", async () => {
     api.get.mockResolvedValueOnce(snapshot("preset"));
     const container = await render_probe();
-    let resolve_stale = (_value: unknown): void => undefined;
-    api.get.mockImplementationOnce(
-      () =>
-        new Promise((resolve) => {
-          resolve_stale = resolve;
-        }),
-    );
+    const stale = Promise.withResolvers<ModelSelectionSnapshot>();
+    api.get.mockReturnValueOnce(stale.promise);
     runtime.owner = "agent";
-    await act(async () => roots[0]!.render(<Probe />));
+    await act(async () => root.render(<Probe />));
     api.fetch.mockResolvedValueOnce(snapshot("openai"));
     await act(async () => find_button(container, "change").click());
-    await act(async () => resolve_stale(snapshot("preset")));
+    await act(async () => stale.resolve(snapshot("preset")));
     expect(container.textContent).toContain("openai:OFF:false");
   });
 
-  /** 登记根实例供卸载，等待模型查询提交。 */
   async function render_probe(): Promise<HTMLDivElement> {
     const container = document.createElement("div");
-    document.body.append(container);
-    const root = createRoot(container);
-    roots.push(root);
+    root = createRoot(container);
     await act(async () => root.render(<Probe />));
     return container;
   }
@@ -242,17 +221,6 @@ function Probe(): JSX.Element {
       <button onClick={() => void controller.select_model({ target: "agent", model_id: "openai" })}>
         other
       </button>
-      <button
-        onClick={() =>
-          void controller.select_model({
-            target: "translation",
-            model_id: "preset",
-            thinking_level: "HIGH",
-          })
-        }
-      >
-        thinking
-      </button>
     </div>
   );
 }
@@ -262,12 +230,13 @@ function snapshot(
   selected: string,
   thinking_level: ModelThinkingLevel = "OFF",
   batch_model_id: string | null = null,
-): unknown {
+): ModelSelectionSnapshot {
   return {
     model_selection: {
       translation: selected,
       agent: "preset",
       agent_batch_translation: batch_model_id,
+      agent_media: null,
     },
     models: [
       {
@@ -276,7 +245,7 @@ function snapshot(
         name: "Preset",
         agent_limits: { context_window: 288_000, max_output_tokens: 32_000 },
         thinking_level,
-        available_thinking_levels: ["OFF", "LOW", "MEDIUM", "HIGH", "XHIGH", "MAX"],
+        available_thinking_levels: ["OFF", "HIGH"],
       },
       {
         id: "openai",
@@ -284,7 +253,7 @@ function snapshot(
         name: "OpenAI",
         agent_limits: { context_window: 400_000, max_output_tokens: 50_000 },
         thinking_level: "OFF",
-        available_thinking_levels: ["OFF", "LOW", "MEDIUM", "HIGH", "XHIGH", "MAX"],
+        available_thinking_levels: ["OFF", "HIGH"],
       },
     ],
   };
@@ -297,11 +266,4 @@ function find_button(container: HTMLElement, label: string): HTMLButtonElement {
   );
   if (button === undefined) throw new Error(`缺少按钮：${label}`);
   return button;
-}
-
-/** 等待异步保存回包反映到可见状态。 */
-async function wait_for_text(container: HTMLElement, text: string): Promise<void> {
-  await act(async () => {
-    await vi.waitFor(() => expect(container.textContent).toContain(text));
-  });
 }

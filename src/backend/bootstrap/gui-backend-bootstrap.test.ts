@@ -5,7 +5,7 @@ import { read_json_record } from "../../domain/json";
 import type { AgentSkillSnapshot } from "../../shared/agent";
 import { png_fixture, encrypted_media, MEDIA_KEY } from "../../test/media-fixture";
 import { NativeFs } from "../../native/native-fs";
-import { Model } from "../../domain/model";
+import { normalize_model_config } from "../../domain/model";
 import http from "node:http";
 import fs from "node:fs";
 import os from "node:os";
@@ -947,7 +947,7 @@ describe("GuiBackendBootstrap 集成", () => {
       const model_id = "shutdown-fixture";
       started.backendServices.app.settings.save_setting({
         models: [
-          Model.from_json(
+          normalize_model_config(
             {
               id: model_id,
               protocol: "openai-completions",
@@ -956,7 +956,7 @@ describe("GuiBackendBootstrap 集成", () => {
               model_id: "test-model",
             },
             model_id,
-          ).to_json(),
+          ),
         ],
       });
       const pending = Promise.allSettled([
@@ -1198,12 +1198,16 @@ function create_options(app_root: string) {
 }
 
 /** 真实清理完成后注入故障，避免故障测试本身遗留监听器、线程或网络入口。 */
-function fail_after_dispose(prototype: { dispose(): Promise<void> }, failure: Error): void {
+function fail_after_dispose(
+  prototype: { dispose(drained?: Promise<void>): Promise<void> },
+  failure: Error,
+): void {
   const dispose = prototype.dispose;
-  vi.spyOn(prototype, "dispose").mockImplementationOnce(async function (this: {
-    dispose(): Promise<void>;
-  }) {
-    await dispose.call(this);
+  vi.spyOn(prototype, "dispose").mockImplementationOnce(async function (
+    this: typeof prototype,
+    drained,
+  ) {
+    await dispose.call(this, drained);
     throw failure;
   });
 }

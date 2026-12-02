@@ -1,4 +1,3 @@
-import type { ModelProviderCatalogReader } from "../model/model-provider-catalog";
 import { hash } from "node:crypto";
 import { read_json_record, type JsonValue } from "../../domain/json";
 import { read_model_connection, get_model_access } from "../../domain/model";
@@ -6,8 +5,10 @@ import { resolve_model_endpoint } from "../../domain/model-endpoint";
 import type { BatchTaskRequestRecovery, BatchTaskRequestState } from "../../domain/batch-task";
 import { AppError, log_error_from_message, type LogError } from "../../shared/error";
 import type { LLMRequestFacts } from "../llm/llm-types";
+import type { ModelProviderCatalogReader } from "../llm/model-capability";
 import { create_provider_error } from "../network/provider-error";
 import {
+  AUTO_CONCURRENCY_INITIAL,
   AUTO_CONCURRENCY_MAX,
   AUTO_CONCURRENCY_MIN,
   RequestRate,
@@ -75,7 +76,7 @@ type PendingRequest = {
 
 /** 批量翻译与通用请求共享远端配额，派发仍沿用各批次的执行配置。 */
 export class BatchRequestPool {
-  constructor(private readonly providers?: ModelProviderCatalogReader) {}
+  constructor(private readonly providers: ModelProviderCatalogReader) {}
   private readonly buckets = new Map<string, RequestBucket>();
   private disposed = false;
 
@@ -85,27 +86,21 @@ export class BatchRequestPool {
   ): RequestPoolSession<Input, Result> {
     if (this.disposed) throw new AppError("runtime.disposed");
     const model = read_json_record(options.model);
-    const rule = this.providers?.resolve(model["provider"]);
     const limits = resolve_request_limits(model);
     const access = get_model_access(model);
     // ACP 的所有型号共用本机账户。HTTP 按远端模型和凭据分桶，不保留密钥原文。
     let bucket_key = "antigravity-acp";
     if (access !== "antigravity") {
+      const rule = this.providers.resolve(model["provider"]);
       const configured = read_model_connection(model, rule);
       const endpoint = resolve_model_endpoint(
         configured.api_url,
         configured.protocol,
         configured.model_id,
-        rule?.urls[configured.protocol],
+        rule.urls[configured.protocol],
       );
       const fingerprint = access === "chatgpt" ? "oauth" : hash("sha256", configured.api_key);
-      bucket_key = JSON.stringify([
-        configured.provider,
-        endpoint.base_url,
-        endpoint.model_id,
-        fingerprint,
-        limits,
-      ]);
+      bucket_key = JSON.stringify([endpoint.base_url, endpoint.model_id, fingerprint]);
     }
     let bucket = this.buckets.get(bucket_key);
     if (bucket === undefined) {
@@ -131,7 +126,7 @@ class RequestBucket {
   private readonly rate: RequestRate;
   private in_flight = 0;
   private concurrency_limit: number;
-  private concurrency_version = 0;
+  private concurrency_version = 0; // 旧额度下派发的回执不参与新一轮升降档。
   private recovery_retry_count = 0;
   private timer: ReturnType<typeof setTimeout> | undefined;
 
@@ -149,6 +144,16 @@ class RequestBucket {
     options: SessionOptions<Input, Result>,
     limits: RequestLimits,
   ): RequestPoolSession<Input, Result> {
+    // 上一批遗留的冷却已到期时复位故障历史，避免新批次首条请求误报重试。
+    if (
+      this.runs.size === 0 &&
+      this.in_flight === 0 &&
+      this.channel.state === "cooling" &&
+      Date.now() >= this.channel.available_at
+    ) {
+      this.restore_channel();
+      this.recovery_retry_count = 0;
+    }
     const { timeout_ms, on_state, on_failure, dispatch, on_attempt, is_item_failure } = options;
     const run: RequestRun = {
       limits,
@@ -199,23 +204,37 @@ class RequestBucket {
         if (run.controller.signal.aborted) return;
         this.runs.delete(run);
         this.update_limits();
+        this.waiting.delete(run);
+        for (const pending of run.queue.splice(0)) this.reject_cancelled(pending);
         run.controller.abort();
         this.dispatch();
       },
     };
   }
 
-  /** 不同配置快照可能同时使用同一个本机账户；活跃期间遵守其中最严格的显式限制。 */
+  /** 同一远端资源遵守活跃批次中最严格的显式额度；全自动批次共用探测结果。 */
   private update_limits(): void {
-    if (this.access !== "antigravity" || this.runs.size === 0) return;
-    const active = [...this.runs].map((run) => run.limits);
-    const concurrency_limit = Math.min(...active.map((l) => l.concurrency_limit));
-    const rpm_limit = Math.min(...active.map((l) => l.rpm_limit || Infinity));
+    if (this.runs.size === 0) return;
+    let concurrency = Infinity;
+    let rpm = Infinity;
+    for (const { limits } of this.runs) {
+      if (!limits.auto_concurrency) concurrency = Math.min(concurrency, limits.concurrency_limit);
+      if (limits.rpm_limit) rpm = Math.min(rpm, limits.rpm_limit);
+    }
     const next = {
-      ...this.limits,
-      concurrency_limit,
-      rpm_limit: Number.isFinite(rpm_limit) ? rpm_limit : 0,
+      auto_concurrency: concurrency === Infinity,
+      concurrency_limit: concurrency === Infinity ? AUTO_CONCURRENCY_INITIAL : concurrency,
+      rpm_limit: rpm === Infinity ? 0 : rpm,
     };
+    const concurrency_limit =
+      next.auto_concurrency && this.limits.auto_concurrency
+        ? this.concurrency_limit
+        : next.concurrency_limit;
+    if (
+      next.auto_concurrency !== this.limits.auto_concurrency ||
+      next.concurrency_limit !== this.limits.concurrency_limit
+    )
+      this.concurrency_version++;
     if (next.rpm_limit !== this.limits.rpm_limit) this.rate.set_rpm_limit(next.rpm_limit);
     if (concurrency_limit !== this.concurrency_limit) {
       this.concurrency_limit = concurrency_limit;
@@ -255,12 +274,8 @@ class RequestBucket {
     this.timer = undefined;
     if (this.channel.state === "ready") this.recovery_retry_count = 0;
     if (this.runs.size === 0 && this.in_flight === 0 && this.waiting.size === 0) {
-      // 活跃争用期结束，保留速率余额和 RPM 截止时刻。
-      this.channel.state = "ready";
-      this.restore_channel();
       this.concurrency_limit = this.limits.concurrency_limit;
       this.rate.set_rps_limit(this.concurrency_limit);
-      this.recovery_retry_count = 0;
       return;
     }
     while (this.in_flight < this.concurrency_limit) {
@@ -327,7 +342,7 @@ class RequestBucket {
         : this.channel.state === "cooling"
           ? Math.max(0, this.channel.available_at - now)
           : Infinity;
-    return Math.max(delay, this.rate.get_dispatch_permit_delay_ms());
+    return Math.max(delay, this.rate.get_dispatch_permit_delay_ms(now));
   }
 
   /** 通道冷却或探测时向等待者发布恢复状态。 */
@@ -357,17 +372,19 @@ class RequestBucket {
         resolve(pending.usage, true);
       } else if (result.timeout || result.request_error !== undefined) {
         run.on_failure(result.request_error ?? log_error_from_message("模型请求超时。"));
-        if (
-          result.retryable === false ||
-          (this.access !== "api_key" && channel.failures >= COOLDOWN_STEPS_MS.length)
-        ) {
+        const exhausted = this.access !== "api_key" && channel.failures >= COOLDOWN_STEPS_MS.length;
+        if (result.retryable === false || exhausted) {
+          if (exhausted) {
+            channel.state = "cooling";
+            channel.available_at = Date.now() + COOLDOWN_STEPS_MS.at(-1)!;
+          }
           if (!item_failure)
             throw create_provider_error(
               result.request_error?.message ?? "Model request timed out.",
               result.http_status,
               { retryable: false, failure: result.request_error },
             );
-          this.restore_channel();
+          if (channel.state !== "cooling") this.restore_channel();
           resolve(pending.usage);
         } else {
           if (result.http_status === HTTP_TOO_MANY_REQUESTS) {

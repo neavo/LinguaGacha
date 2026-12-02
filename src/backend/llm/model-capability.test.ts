@@ -1,7 +1,7 @@
 import { providers } from "../../test/model-provider-fixture";
 import { describe, expect, it } from "vitest";
 
-import { Model, type ModelProtocol } from "../../domain/model";
+import { normalize_model_config, type ModelConfig, type ModelProtocol } from "../../domain/model";
 import { AGENT_COMPACTION_RESERVE_TOKENS } from "../../domain/model-agent";
 import {
   adjust_model_thinking_level,
@@ -169,21 +169,21 @@ describe("统一模型能力", () => {
       resolve: () => rule,
       overrides: [
         {
-          match: { provider: "CUSTOM" },
+          match: { provider: "custom" },
           reasoning: true,
           context_window: 120_000,
           thinking_level_map: { low: "low", high: "high" },
           request: { responses_audio_format: "audio_url" },
         },
         {
-          match: { protocol: "openai-responses", model: "Alias.*-flash" },
+          match: { protocol: "openai-responses", model: "alias.*-flash" },
           context_window: 160_000,
           max_tokens: 12_000,
           thinking_level_map: { low: null },
           request: { supports_reasoning_summary: false },
         },
         { match: { model: "alias.*" }, compat: { thinkingFormat: "deepseek" } },
-        { match: { model: "aliasX*" }, reasoning: false },
+        { match: { model: "aliasx*" }, reasoning: false },
       ],
     } as const;
     const model = {
@@ -355,8 +355,8 @@ function create_model(
   protocol: ModelProtocol,
   model_id: string,
   agent = { context_window: 0, max_output_tokens: 0 },
-): Model {
-  return Model.from_json(
+): ModelConfig {
+  return normalize_model_config(
     {
       provider: protocol === "sakura" ? "sakura" : "custom",
       protocol,
