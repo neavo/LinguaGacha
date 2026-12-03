@@ -89,6 +89,56 @@ afterEach(async () => {
 });
 
 describe("ModelService 配置管理", () => {
+  it("搜索配置按用户顺序持久化，选择快照只公开身份和图标", async () => {
+    const { service, app_setting_service, process_fetch, runtime_gate } =
+      await create_model_service([create_model({ id: "exa" })]);
+    const initial = service.get_snapshot().snapshot;
+    const ids = initial.search_models.map((item) => item.id).reverse();
+    expect(() =>
+      service.reorder_search_models({ ordered_ids: [...ids.slice(1), ids[1]!] }),
+    ).toThrow();
+    service.reorder_search_models({ ordered_ids: ids });
+    for (const patch of [
+      { api_key: "x\ny" },
+      { api_key: " " },
+      { api_key: "valid", name: "other" },
+    ])
+      expect(() => service.update_search_model({ id: "exa", patch })).toThrow();
+    service.update_search_model({ id: "exa", patch: { api_key: " search-only " } });
+    const selected = service.select_model({ target: "agent_search", model_id: "exa" });
+    expect(selected.model_selection.agent).toBe(initial.model_selection.agent);
+    expect(selected.search_models.map((item) => item.id)).toEqual(ids);
+    expect(selected.search_models.find((item) => item.id === "exa")).not.toHaveProperty("api_key");
+    expect(app_setting_service.read_setting()["search_models"]).toContainEqual({
+      id: "exa",
+      api_key: "search-only",
+    });
+    expect(app_setting_service.read_settings_snapshot().settings).not.toHaveProperty(
+      "search_models",
+    );
+    for (const request of [
+      { model_id: null },
+      { model_id: "missing" },
+      { model_id: "exa", thinking_level: "OFF" },
+    ])
+      expect(() => service.select_model({ target: "agent_search", ...request })).toThrow();
+    process_fetch.mockResolvedValueOnce(new Response("quota", { status: 429 }));
+    const pending = service.test_search_model({ id: "exa" });
+    expect(runtime_gate.modelTest).toBe(true);
+    await expect(pending).resolves.toMatchObject({
+      success: false,
+      error_reason: "HTTP 429: quota",
+    });
+    expect(runtime_gate.modelTest).toBe(false);
+    expect(
+      service.reset_search_model({ id: "exa" }).snapshot.search_models.map((item) => item.id),
+    ).toEqual(ids);
+    await expect(service.test_search_model({ id: "exa" })).resolves.toMatchObject({
+      success: false,
+      result_msg: expect.stringContaining("密钥"),
+    });
+    expect(process_fetch).toHaveBeenCalledOnce();
+  });
   it.each([true, false])("Vertex 直接返回文本目录候选，目录有数据：%s", async (has_models) => {
     const vertex: PiCatalogModel = {
       ...LEVEL_CATALOG[0]!,
@@ -499,6 +549,7 @@ describe("ModelService 配置管理", () => {
     expect(snapshot.model_selection).toEqual({
       agent: "openai-a",
       agent_batch_translation: null,
+      agent_search: "deepseek",
       agent_media: null,
     });
     expect(management.model_selection).toEqual(snapshot.model_selection);
@@ -602,6 +653,7 @@ describe("ModelService 配置管理", () => {
     expect(selection.model_selection).toEqual({
       agent: "openai-b",
       agent_batch_translation: null,
+      agent_search: "deepseek",
       agent_media: "chatgpt",
     });
     expect(management_snapshot.model_selection).toEqual(selection.model_selection);

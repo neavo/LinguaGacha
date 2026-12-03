@@ -19,8 +19,15 @@ export const de_de_app = {
   },
   model: {
     catalog_updated: "Modelldatenbank wurde aktualisiert",
-    group: { llm_preset: "Voreingestellte Modelle", llm_user: "Meine Modelle" },
+    group: {
+      search: "Meine Suche",
+      llm_preset: "Voreingestellte Modelle",
+      llm_user: "Meine Modelle",
+    },
     usage: {
+      agent_search: "Suchmodell",
+      agent_search_description:
+        "Modell für die Websuche. Das Hauptmodell entscheidet, wann es eingesetzt wird.",
       agent: "Hauptmodell",
       agent_batch_translation: "Übersetzungsmodell",
       agent_media: "Medienmodell",

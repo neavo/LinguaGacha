@@ -120,6 +120,7 @@
   --ui-model-usage-agent: color-mix(in srgb, var(--primary) 84%, white 16%);
   --ui-model-usage-translation: #157a8c;
   --ui-model-usage-media: #6d4ea8;
+  --ui-model-usage-search: #4265a8;
   --ui-radius-card: 4px;
   --ui-radius-button: 4px;
   --ui-radius-pill: 999px;
@@ -283,6 +284,7 @@ svg {
   --chart-5: #8ea0b5;
   --ui-model-usage-translation: #52b8cc;
   --ui-model-usage-media: #a98ee6;
+  --ui-model-usage-search: #8daef0;
   --sidebar-foreground: #eef1f5;
   --sidebar-primary: #f49a51;
   --sidebar-primary-foreground: #2b1b0f;

@@ -12,6 +12,10 @@
   --model-selection-usage-color: var(--ui-model-usage-media);
 }
 
+.model-selection__option[data-model-usage="agent_search"] {
+  --model-selection-usage-color: var(--ui-model-usage-search);
+}
+
 .model-selection__option[aria-current="true"]::before {
   position: absolute;
   inset: 5px auto 5px 0;

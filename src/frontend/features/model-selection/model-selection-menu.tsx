@@ -22,35 +22,18 @@ import {
   type ModelSelectionMenuOption,
 } from "./model-selection-meta";
 import { ModelProviderIcon } from "./model-provider-icon";
-import type { ModelSelectionInput, ModelSelectionProvider } from "@shared/model-selection";
+import type {
+  SearchSelectionOption,
+  ModelSelectionChange,
+  ModelSelectionInput,
+  ModelSelectionProvider,
+} from "@shared/model-selection";
 import "./model-selection-menu.css";
 
 type ModelSelectionMenuProps = {
   controller: ModelSelectionController;
   disabled?: boolean;
 };
-
-/** 跟随主控模型菜单项，供工作台、AGENT 子模型与模型管理页共用。 */
-export function ModelSelectionFollowItem(props: {
-  usage: ModelSelectionTarget;
-  selected: boolean;
-  disabled?: boolean;
-  on_select: () => void;
-}): JSX.Element {
-  const { t } = useI18n();
-  return (
-    <AppDropdownMenuItem
-      className="model-selection__option"
-      data-model-usage={props.usage}
-      aria-current={props.selected ? "true" : undefined}
-      disabled={props.disabled}
-      onClick={props.on_select}
-    >
-      <Network aria-hidden="true" />
-      <span className="min-w-0 flex-1 truncate">{t("app.model.usage.follow")}</span>
-    </AppDropdownMenuItem>
-  );
-}
 
 /** 工作台当前翻译模型入口；未单独指定时跟随主控模型，等级叶子一次提交模型与等级。 */
 export function ModelSelectionMenu(props: ModelSelectionMenuProps): JSX.Element {
@@ -81,27 +64,12 @@ export function ModelSelectionMenu(props: ModelSelectionMenuProps): JSX.Element 
         {thinking_label === null ? null : <span className="shrink-0">· {thinking_label}</span>}
       </AppDropdownMenuSubTrigger>
       <AppDropdownMenuSubContent>
-        <ModelSelectionFollowItem
+        <ModelUsageOptions
           usage="agent_batch_translation"
-          selected={explicit_id === null}
+          {...props.controller.snapshot}
+          value={explicit_id}
           disabled={disabled}
-          on_select={() => {
-            void props.controller.select_model({
-              target: "agent_batch_translation",
-              model_id: null,
-            });
-          }}
-        />
-        <AppDropdownMenuSeparator />
-        <ModelSelectionOptions
-          usage="agent_batch_translation"
-          models={props.controller.snapshot.models}
-          providers={props.controller.snapshot.providers}
-          value={explicit_id ?? ""}
-          disabled={disabled}
-          on_select={(change) => {
-            void props.controller.select_model({ target: "agent_batch_translation", ...change });
-          }}
+          on_select={props.controller.select_model}
         />
       </AppDropdownMenuSubContent>
     </AppDropdownMenuSub>
@@ -201,5 +169,64 @@ function ThinkingLevelOptions(props: {
         )}
       />
     </AppDropdownMenuRadioGroup>
+  );
+}
+
+/** 搜索用途直接选择供应商；可跟随的 LLM 用途另提供跟随项。 */
+export function ModelUsageOptions(props: {
+  usage: ModelSelectionTarget;
+  value: string | null;
+  models: readonly ModelSelectionMenuOption[];
+  providers: readonly ModelSelectionProvider[];
+  search_models: readonly SearchSelectionOption[];
+  disabled: boolean;
+  on_select: (change: ModelSelectionChange) => void;
+}) {
+  const { t } = useI18n();
+  const { usage, value, on_select } = props;
+  if (usage === "agent_search")
+    return (
+      <>
+        {props.search_models.map((model) => (
+          <AppDropdownMenuItem
+            key={model.id}
+            className="model-selection__option"
+            data-model-usage="agent_search"
+            aria-current={model.id === props.value ? "true" : undefined}
+            disabled={props.disabled}
+            onClick={() => on_select({ target: usage, model_id: model.id })}
+          >
+            <ModelProviderIcon icon={model.icon} />
+            {model.name}
+          </AppDropdownMenuItem>
+        ))}
+      </>
+    );
+  return (
+    <>
+      {usage !== "agent" && (
+        <>
+          <AppDropdownMenuItem
+            className="model-selection__option"
+            data-model-usage={usage}
+            aria-current={value === null ? "true" : undefined}
+            disabled={props.disabled}
+            onClick={() => on_select({ target: usage, model_id: null })}
+          >
+            <Network aria-hidden="true" />
+            <span className="min-w-0 flex-1 truncate">{t("app.model.usage.follow")}</span>
+          </AppDropdownMenuItem>
+          <AppDropdownMenuSeparator />
+        </>
+      )}
+      <ModelSelectionOptions
+        usage={usage}
+        models={props.models}
+        providers={props.providers}
+        disabled={props.disabled}
+        value={value ?? ""}
+        on_select={(change) => on_select({ target: usage, ...change })}
+      />
+    </>
   );
 }

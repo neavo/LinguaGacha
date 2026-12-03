@@ -1,15 +1,26 @@
+import {
+  SEARCH_TIMEOUT_MS,
+  SEARCH_PROVIDERS,
+  has_configured_search_api_key,
+  type SearchModelConfig,
+} from "../../domain/search";
+import { execute_search } from "./search-request";
+
 import crypto from "node:crypto";
 import { get_model_access, is_sakura_model, type ModelConfig } from "../../domain/model";
 import type { JsonRecord } from "../../domain/json";
 import { resolve_app_locale } from "../../domain/app-language";
 import { format_i18n_message, type LocaleKey } from "../../shared/i18n";
 import * as AppErrors from "../../shared/error";
-import type { ModelTestResponse } from "../../shared/model-page";
+import type { ConnectionTestResponse, ModelTestResponse } from "../../shared/model-page";
 import type { GlobalOperationGate } from "../runtime-operation-gate";
 import type { ChatGPTAuthService } from "../auth/chatgpt-auth-service";
 import type { LogManager } from "../log/log-manager";
 import { read_request_timeout_ms } from "../llm/llm-request";
 import type { LLMClientPort, LLMTextMessage, LLMRequestResult } from "../llm/llm-types";
+
+const SEARCH_TEST_QUERY = "LinguaGacha";
+const ERROR_BODY_LIMIT = 500;
 
 type ModelTestFailure = {
   reason: string;
@@ -20,7 +31,7 @@ type ModelTestFailure = {
 export class ModelTest {
   private active_test: {
     controller: AbortController;
-    completion: Promise<ModelTestResponse>;
+    completion: Promise<unknown>;
   } | null = null; // 退出等待同一次测试收尾
   private disposed = false; // Gateway 排空时阻止已受理但尚未开始的测试启动
   /** 模型连通性测试沿用实际请求入口与应用级租约。 */
@@ -30,14 +41,50 @@ export class ModelTest {
     private readonly log_manager?: Pick<LogManager, "info" | "warning">,
     private readonly auth?: ChatGPTAuthService,
   ) {}
-  /** 独占运行租约。先登记取消与等待入口，再派发请求。 */
   public async run(config: JsonRecord, model: ModelConfig): Promise<ModelTestResponse> {
+    return this.run_exclusive((signal) => this.execute_model_test(config, model, signal));
+  }
+
+  /** 沿用工作区的请求协议，将传输结果转换为用户可读的测试反馈。 */
+  public run_search(config: JsonRecord, model: SearchModelConfig): Promise<ConnectionTestResponse> {
+    return this.run_exclusive(async (signal) => {
+      const locale = resolve_app_locale(config["app_language"]);
+      const t = (key: LocaleKey, params?: Record<string, string>) =>
+        format_i18n_message(locale, key, params);
+      const started = Date.now();
+      const log = { source: "model" } as const;
+      this.log_manager?.info(`${SEARCH_PROVIDERS[model.id].name}: ${SEARCH_TEST_QUERY}`, log);
+      let error_reason = "";
+      try {
+        const response = await execute_search(model, SEARCH_TEST_QUERY, signal);
+        if (response.status < 200 || response.status >= 300)
+          error_reason = `HTTP ${response.status}: ${response.body.slice(0, ERROR_BODY_LIMIT)}`;
+        else if (!response.body.trim()) error_reason = t("app.log.model_response_invalid");
+        else this.log_manager?.info(response.body, log);
+      } catch (error) {
+        if (signal.aborted) error_reason = "请求已取消。";
+        else if (!has_configured_search_api_key(model.api_key))
+          error_reason = t("model_page.feedback.search_api_key_not_configured");
+        else if (error instanceof Error && error.name === "TimeoutError")
+          error_reason = t("app.log.api_test_timeout", {
+            SECONDS: String(SEARCH_TIMEOUT_MS / 1000),
+          });
+        else error_reason = error instanceof Error ? error.message : String(error);
+      }
+      const result_msg = error_reason || t("app.log.model_test_succeeded");
+      const response_time_ms = Date.now() - started;
+      if (error_reason) this.log_manager?.warning(result_msg, log);
+      else this.log_manager?.info(`${result_msg} (${response_time_ms} ms)`, log);
+      return { success: !error_reason, result_msg, error_reason, response_time_ms };
+    });
+  }
+
+  /** 独占运行租约。先登记取消与等待入口，再派发请求。 */
+  private async run_exclusive<T>(execute: (signal: AbortSignal) => Promise<T>): Promise<T> {
     if (this.disposed) throw new AppErrors.AppError("runtime.disposed");
     const lease = this.runtime_gate.begin_runtime("model_test");
     const controller = new AbortController();
-    const completion = Promise.resolve().then(() =>
-      this.execute_model_test(config, model, controller.signal),
-    );
+    const completion = Promise.resolve().then(() => execute(controller.signal));
     this.active_test = { controller, completion };
     try {
       return await completion;

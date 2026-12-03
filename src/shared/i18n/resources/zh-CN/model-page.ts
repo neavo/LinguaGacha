@@ -15,6 +15,7 @@ export const zh_cn_model_page = {
   },
   title: "模型管理",
   category: {
+    search: { description: "应用内置的网页搜索供应商" },
     llm_preset: { description: "应用内置的特殊模型供应商" },
     llm_user: { description: "由你自行管理的通用模型供应商" },
   },
@@ -45,6 +46,7 @@ export const zh_cn_model_page = {
     },
   },
   feedback: {
+    search_api_key_not_configured: "请先配置此搜索供应商的接口密钥。",
     protocol_changed_check_api_url: "协议已切换，请确认接口地址是否需要修改 …",
     delete_last_one: "「我的模型」中至少需要保留一个模型",
     agent_limits_adjusted: "设置值非法，已为您自动调整为可用配置 …",
@@ -56,6 +58,7 @@ export const zh_cn_model_page = {
     test_failed: "模型测试失败 …",
   },
   fields: {
+    docs: { title: "官方文档" },
     protocol: { title: "接口协议", description: "此模型配置使用的请求协议" },
     speed: {
       ultrafast: "UltraFast",

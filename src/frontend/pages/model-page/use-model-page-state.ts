@@ -19,43 +19,17 @@ import { is_default_provider_api_url } from "@domain/model-endpoint";
 
 import type {
   ModelProvidersResponse,
-  ModelEntrySnapshot,
   ModelPageSnapshot,
   ModelPageSnapshotResponse,
   ModelPatch,
-  ModelTestResponse,
+  ConnectionTestResponse,
 } from "@shared/model-page";
 import type { ModelSelectionChange, ModelSelectionSnapshot } from "@shared/model-selection";
-
-type UseModelPageStateResult = {
-  providers: readonly ProviderCatalogEntry[];
-  load_status: "loading" | "ready" | "error";
-  refresh_snapshot: () => Promise<void>;
-  snapshot: ModelPageSnapshot;
-  readonly: boolean;
-  test_disabled: boolean;
-  auth_disabled: boolean;
-  dialog_state: ModelDialogState;
-  confirm_state: ModelConfirmState;
-  active_dialog_model: ModelEntrySnapshot | null;
-  request_add_model: (provider: ModelProviderId) => Promise<boolean>;
-  request_copy_model: (config_id: string) => Promise<void>;
-  request_delete_model: (config_id: string) => void;
-  request_reset_model: (config_id: string) => void;
-  request_logout: () => void;
-  request_reorder_models: (ordered_model_ids: string[]) => Promise<void>;
-  request_select_model_usage: (change: ModelSelectionChange) => Promise<void>;
-  update_model_patch: (config_id: string, patch: ModelPatch) => Promise<boolean>;
-  request_test_model: (config_id: string) => Promise<void>;
-  open_dialog: (kind: NonNullable<ModelDialogState>["kind"], config_id: string) => void;
-  close_dialog: () => void;
-  confirm_dialog: () => Promise<void>;
-  close_confirm: () => void;
-};
 
 const EMPTY_SNAPSHOT: ModelPageSnapshot = {
   model_selection: normalize_model_selection({}),
   models: [],
+  search_models: [],
 };
 
 // 供应商随后端实例固定，页面重开共用目录；后端重启切换实例时自动刷新。
@@ -66,7 +40,7 @@ export function reset_model_providers_cache_for_tests(): void {
 }
 
 /** 模型页只展示后端快照，页面拥有弹窗与提交状态。 */
-export function useModelPageState(): UseModelPageStateResult {
+export function useModelPageState() {
   const { t } = useI18n();
   const catalog_revision = useModelCatalogRevision();
   const catalog_instance = catalog_revision.split(":")[0] ?? "";
@@ -98,13 +72,13 @@ export function useModelPageState(): UseModelPageStateResult {
     return request;
   }, []);
   const write_snapshot = useCallback(
-    <T extends { snapshot: ModelPageSnapshot }>(path: string, body: Record<string, unknown>) => {
+    (path: string, body: Record<string, unknown>) => {
       return enqueue_write(async () => {
         const previous = latest_snapshot.current;
-        const result = await api_fetch<T>(path, body);
+        const result = await api_fetch<ModelPageSnapshotResponse>(path, body);
         ++load_request_ref.current; // 此前发起的查询可能看不到本次写入。
         apply_snapshot(result.snapshot);
-        return { previous, result };
+        return previous;
       });
     },
     [apply_snapshot, enqueue_write],
@@ -144,8 +118,14 @@ export function useModelPageState(): UseModelPageStateResult {
     };
   }, [refresh_snapshot, catalog_revision]);
 
+  const active_dialog_search =
+    dialog_state?.kind === "search_basic"
+      ? snapshot.search_models.find((m) => m.id === dialog_state.config_id)
+      : undefined;
   const active_dialog_model =
-    snapshot.models.find((model) => model.id === dialog_state?.config_id) ?? null;
+    dialog_state?.kind === "search_basic"
+      ? null
+      : (snapshot.models.find((model) => model.id === dialog_state?.config_id) ?? null);
 
   const readonly = load_status !== "ready" || is_action_running; // 首次快照到达前，配置写入口与页面控件共用锁。
   const test_disabled =
@@ -156,7 +136,7 @@ export function useModelPageState(): UseModelPageStateResult {
     async (config_id: string, patch: ModelPatch): Promise<boolean> => {
       if (readonly || action_running.current) return false;
       try {
-        const { previous } = await write_snapshot("/api/models/update", {
+        const previous = await write_snapshot("/api/models/update", {
           model_id: config_id,
           patch,
         });
@@ -180,6 +160,17 @@ export function useModelPageState(): UseModelPageStateResult {
     [providers, readonly, t, write_snapshot],
   );
 
+  async function update_search_key(id: string, api_key: string) {
+    if (readonly || action_running.current) return false;
+    try {
+      await write_snapshot("/api/models/search/update", { id, patch: { api_key } });
+      return true;
+    } catch (error) {
+      push_error_toast(t("app.feedback.save_failed"), error);
+      return false;
+    }
+  }
+
   /** 按所选供应商创建模型配置，成功后关闭选择入口。 */
   const request_add_model = useCallback(
     async (provider: ModelProviderId): Promise<boolean> => {
@@ -191,7 +182,7 @@ export function useModelPageState(): UseModelPageStateResult {
       set_is_action_running(true);
 
       try {
-        await write_snapshot<ModelPageSnapshotResponse>("/api/models/add", {
+        await write_snapshot("/api/models/add", {
           provider,
         });
         return true;
@@ -213,7 +204,7 @@ export function useModelPageState(): UseModelPageStateResult {
       action_running.current = true;
       set_is_action_running(true);
       try {
-        await write_snapshot<ModelPageSnapshotResponse>("/api/models/copy", {
+        await write_snapshot("/api/models/copy", {
           model_id: config_id,
         });
       } catch (error) {
@@ -251,13 +242,13 @@ export function useModelPageState(): UseModelPageStateResult {
   );
 
   const request_reset_model = useCallback(
-    (config_id: string): void => {
+    (config_id: string, kind: "llm" | "search" = "llm"): void => {
       if (readonly || action_running.current) {
         return;
       }
 
       set_confirm_state({
-        kind: "reset",
+        kind: kind === "search" ? "reset_search" : "reset",
         config_id,
       });
     },
@@ -271,23 +262,18 @@ export function useModelPageState(): UseModelPageStateResult {
 
   /** 拖动预览由 `useReorder` 持有，保存成功后才替换页面快照。 */
   const request_reorder_models = useCallback(
-    async (ordered_model_ids: string[]): Promise<void> => {
+    async (ordered_model_ids: string[], kind: "llm" | "search" = "llm"): Promise<void> => {
       if (readonly || action_running.current) {
         return;
       }
 
-      action_running.current = true;
-      set_is_action_running(true);
-
       try {
-        await write_snapshot<ModelPageSnapshotResponse>("/api/models/reorder", {
-          ordered_model_ids,
-        });
+        await write_snapshot(
+          kind === "search" ? "/api/models/search/reorder" : "/api/models/reorder",
+          kind === "search" ? { ordered_ids: ordered_model_ids } : { ordered_model_ids },
+        );
       } catch (error) {
         push_error_toast(t("app.feedback.save_failed"), error);
-      } finally {
-        action_running.current = false;
-        set_is_action_running(false);
       }
     },
     [readonly, t, write_snapshot],
@@ -312,9 +298,13 @@ export function useModelPageState(): UseModelPageStateResult {
             return;
           const result = await api_fetch<ModelSelectionSnapshot>("/api/models/select", change);
           ++load_request_ref.current;
-          const selected = result.models.find((model) => model.id === change.model_id);
+          const selected =
+            change.target === "agent_search"
+              ? undefined
+              : result.models.find((model) => model.id === change.model_id);
           const latest = latest_snapshot.current; // 保存期间的目录刷新可能已更新其他模型。
           apply_snapshot({
+            ...latest,
             model_selection: result.model_selection,
             models:
               selected === undefined
@@ -339,7 +329,7 @@ export function useModelPageState(): UseModelPageStateResult {
 
   /** 执行连接测试并展示服务端测试结果。 */
   const request_test_model = useCallback(
-    async (config_id: string): Promise<void> => {
+    async (config_id: string, kind: "llm" | "search" = "llm"): Promise<void> => {
       if (test_disabled || testing.current || action_running.current) {
         return;
       }
@@ -349,9 +339,10 @@ export function useModelPageState(): UseModelPageStateResult {
 
       try {
         await writes.current; // 点击测试触发输入框失焦时，先用刚保存的配置。
-        const result = await api_fetch<ModelTestResponse>("/api/models/test", {
-          model_id: config_id,
-        });
+        const result = await api_fetch<ConnectionTestResponse>(
+          kind === "search" ? "/api/models/search/test" : "/api/models/test",
+          kind === "search" ? { id: config_id } : { model_id: config_id },
+        );
         if (result.success) {
           push_toast("success", result.result_msg);
         } else {
@@ -405,18 +396,23 @@ export function useModelPageState(): UseModelPageStateResult {
         ++load_request_ref.current;
         apply_snapshot(payload.models);
         set_dialog_state((current) => {
+          if (current?.kind === "search_basic") return current;
           const model = payload.models.models.find((entry) => entry.id === current?.config_id);
           return model && get_model_access(model) === "chatgpt" ? null : current;
         });
       } else if (current_confirm_state.kind === "delete") {
-        await write_snapshot<ModelPageSnapshotResponse>("/api/models/delete", {
+        await write_snapshot("/api/models/delete", {
           model_id: current_confirm_state.config_id,
         });
         set_dialog_state((current) =>
-          current?.config_id === current_confirm_state.config_id ? null : current,
+          current?.kind !== "search_basic" && current?.config_id === current_confirm_state.config_id
+            ? null
+            : current,
         );
+      } else if (current_confirm_state.kind === "reset_search") {
+        await write_snapshot("/api/models/search/reset", { id: current_confirm_state.config_id });
       } else if (current_confirm_state.kind === "reset") {
-        await write_snapshot<ModelPageSnapshotResponse>("/api/models/reset-preset", {
+        await write_snapshot("/api/models/reset-preset", {
           model_id: current_confirm_state.config_id,
         });
       }
@@ -450,6 +446,8 @@ export function useModelPageState(): UseModelPageStateResult {
     dialog_state,
     confirm_state,
     active_dialog_model,
+    active_dialog_search,
+    update_search_key,
     request_add_model,
     request_copy_model,
     request_delete_model,

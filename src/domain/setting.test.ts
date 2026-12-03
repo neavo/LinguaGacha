@@ -147,12 +147,14 @@ describe("设置快照", () => {
 
         agent: "agent-model",
         unknown: "ignored",
+        agent_search: "obsolete",
       },
     }).to_json();
 
     expect(setting["model_selection"]).toEqual({
       agent: "agent-model",
       agent_batch_translation: "translation-model",
+      agent_search: "deepseek",
       agent_media: null,
     });
     expect(setting).not.toHaveProperty(legacy_key);

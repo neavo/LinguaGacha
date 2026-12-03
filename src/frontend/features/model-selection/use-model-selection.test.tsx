@@ -230,9 +230,11 @@ function snapshot(
   batch_model_id: string | null = null,
 ): ModelSelectionSnapshot {
   return {
+    search_models: [],
     model_selection: {
       agent: selected,
       agent_batch_translation: batch_model_id,
+      agent_search: "deepseek" as const,
       agent_media: null,
     },
     models: [

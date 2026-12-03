@@ -154,6 +154,7 @@ it("固定预设采用主用途选中的配置，并重映射所有用途", () =
   ]);
   expect(selection).toEqual({
     agent: "chatgpt",
+    agent_search: "deepseek",
     agent_media: "chatgpt",
     agent_batch_translation: "chatgpt",
   });
@@ -173,6 +174,7 @@ it("旧版 translation 在缺少翻译子模型时平滑迁入统一翻译用途
   expect(selection).toEqual({
     agent: "main",
     agent_batch_translation: "sakura",
+    agent_search: "deepseek",
     agent_media: null,
   });
 });

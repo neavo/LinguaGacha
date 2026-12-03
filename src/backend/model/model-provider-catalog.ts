@@ -1,3 +1,4 @@
+import { is_search_provider_id, type SearchProviderId } from "../../domain/search";
 import path from "node:path";
 import { Type } from "typebox";
 import { check_schema } from "../../domain/check-schema";
@@ -101,6 +102,7 @@ function freeze_tree<T>(value: T): T {
 export class ModelProviderCatalog implements ModelProviderCatalogReader {
   private readonly entries: readonly ProviderCatalogEntry[];
   private readonly by_id: ReadonlyMap<string, ProviderCatalogEntry>;
+  private readonly search_icons = new Map<SearchProviderId, ProviderCatalogEntry["icon"]>();
   private readonly custom: ProviderCatalogEntry;
   public readonly overrides: readonly ModelCapabilityOverrideRule[];
 
@@ -138,8 +140,15 @@ export class ModelProviderCatalog implements ModelProviderCatalogReader {
       }
     }
     for (const name of names) {
-      if (name.endsWith(".svg") && !by_id.has(path.basename(name, ".svg")))
-        log?.warning("供应商图标缺少配置文件。", { context: { name } });
+      if (!name.endsWith(".svg")) continue;
+      const id = path.basename(name, ".svg");
+      if (is_search_provider_id(id)) {
+        const entry = by_id.get(id);
+        this.search_icons.set(
+          id,
+          entry ? entry.icon : freeze_tree(read_icon(path.join(directory, name), log)),
+        );
+      } else if (!by_id.has(id)) log?.warning("供应商图标缺少配置文件。", { context: { name } });
     }
     this.entries = freeze_tree(
       [...by_id.values()].sort(
@@ -156,6 +165,11 @@ export class ModelProviderCatalog implements ModelProviderCatalogReader {
     this.overrides = names.has(OVERRIDES_FILE)
       ? read_overrides(path.join(directory, OVERRIDES_FILE), log)
       : Object.freeze([]);
+  }
+
+  /** 搜索与 LLM 可共用同一图标，无素材时由界面显示通用图标。 */
+  public get_search_icon(id: SearchProviderId) {
+    return this.search_icons.get(id) ?? null;
   }
 
   /** 设置页按展示顺序读取完整目录。 */

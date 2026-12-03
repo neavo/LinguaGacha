@@ -3,7 +3,7 @@ import { read_json_record, type JsonRecord } from "../../domain/json";
 import {
   create_provider_model,
   DEFAULT_CUSTOM_PROVIDER_ID,
-  MODEL_SELECTION_TARGETS,
+  LLM_SELECTION_TARGETS,
   normalize_model_config,
   NO_KEY_REQUIRED,
   normalize_model_selection,
@@ -183,9 +183,7 @@ export function migrate_model_settings(
   const presets = new Map<string, { slot: number; priority: number }>();
   for (const record of records) {
     const id = String(record["id"] ?? "");
-    const selected = MODEL_SELECTION_TARGETS.filter(
-      (usage) => id !== "" && selection[usage] === id,
-    );
+    const selected = LLM_SELECTION_TARGETS.filter((usage) => id !== "" && selection[usage] === id);
     const entry = migrate_record(record, id, selected.length > 0, app_language, providers);
     if (!entry) continue;
     const { model } = entry;

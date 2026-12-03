@@ -1,3 +1,4 @@
+import type { SearchSelectionOption } from "@shared/model-selection";
 import { pointerIntersection } from "@dnd-kit/collision";
 import { useDroppable } from "@dnd-kit/react";
 import { ChevronDown, Network, X } from "lucide-react";
@@ -10,10 +11,7 @@ import {
 } from "@domain/model";
 import { useI18n } from "@frontend/app/locale/locale-context";
 import { render_rich_text, type RichTextComponentMap } from "@frontend/app/locale/rich-text";
-import {
-  ModelSelectionFollowItem,
-  ModelSelectionOptions,
-} from "@frontend/features/model-selection/model-selection-menu";
+import { ModelUsageOptions } from "@frontend/features/model-selection/model-selection-menu";
 import { ModelProviderIcon } from "@frontend/features/model-selection/model-provider-icon";
 import {
   find_model_provider_icon,
@@ -24,7 +22,6 @@ import { Tooltip, TooltipContent, TooltipTarget, TooltipTrigger } from "@fronten
 import {
   AppDropdownMenu,
   AppDropdownMenuContent,
-  AppDropdownMenuSeparator,
   AppDropdownMenuTrigger,
 } from "@frontend/widgets/app-dropdown-menu";
 import type { ModelSelectionChange, ModelSelectionProvider } from "@shared/model-selection";
@@ -36,13 +33,14 @@ const TOOLTIP_DESCRIPTION_COMPONENTS: RichTextComponentMap = {
 
 type ModelUsageSlotsProps = {
   models: readonly ModelEntrySnapshot[];
+  search_models: readonly SearchSelectionOption[];
   providers: readonly ModelSelectionProvider[];
   selection: ModelSelection;
   disabled: boolean;
   on_select: (change: ModelSelectionChange) => void;
 };
 
-/** 三个用途槽共用一份菜单选项。点击模型沿用当前等级，展开后可单独选级。 */
+/** 模型用途槽共用一份菜单选项。点击模型沿用当前等级，展开后可单独选级。 */
 export function ModelUsageSlots(props: ModelUsageSlotsProps): JSX.Element {
   const models: ModelSelectionMenuOption[] = props.models.map((model) => ({
     id: model.id,
@@ -77,25 +75,31 @@ function ModelUsageSlotCard(props: ModelUsageSlotCardProps): JSX.Element {
     id: `usage-slot:${usage}`,
     disabled: props.disabled,
     data: { usage },
+    accept: usage === "agent_search" ? "search" : ["llm_preset", "llm_user"],
   });
 
-  const selected_model = props.models.find((model) => model.id === selected_id);
-  const following = usage !== "agent" && selected_id === null;
+  const options = usage === "agent_search" ? props.search_models : props.models;
+  const model = options.find((item) => item.id === selected_id);
+  const following = selected_id === null;
   const usage_label = t(`app.model.usage.${usage}`);
   const follow_label = t("app.model.usage.follow");
   const value_label = following
     ? follow_label
-    : selected_model?.name || selected_model?.id || t("app.model.selection.unavailable");
-  const icon = find_model_provider_icon(props.providers, selected_model?.provider);
+    : model?.name || model?.id || t("app.model.selection.unavailable");
+  const icon =
+    model && "icon" in model
+      ? model.icon
+      : find_model_provider_icon(props.providers, model?.provider);
   const follow =
-    usage === "agent" ? undefined : () => props.on_select({ target: usage, model_id: null });
+    usage === "agent" || usage === "agent_search"
+      ? undefined
+      : () => props.on_select({ target: usage, model_id: null });
 
   return (
     <div
       ref={ref}
       className="model-page__usage-slot"
       data-usage={usage}
-      data-assigned={following ? undefined : "true"}
       data-drop-target={isDropTarget ? "true" : undefined}
     >
       <AppDropdownMenu open={menu_open} onOpenChange={set_menu_open}>
@@ -115,10 +119,7 @@ function ModelUsageSlotCard(props: ModelUsageSlotCardProps): JSX.Element {
                         <span className="model-page__usage-dot" aria-hidden="true" />
                         <span className="model-page__usage-title">{usage_label}</span>
                       </span>
-                      <span
-                        className="model-page__usage-value"
-                        data-following={following ? "true" : undefined}
-                      >
+                      <span className="model-page__usage-value">
                         {following ? (
                           <Network className="size-4 shrink-0" aria-hidden="true" />
                         ) : (
@@ -143,25 +144,7 @@ function ModelUsageSlotCard(props: ModelUsageSlotCardProps): JSX.Element {
           </TooltipContent>
         </Tooltip>
         <AppDropdownMenuContent align="start">
-          {follow === undefined ? null : (
-            <>
-              <ModelSelectionFollowItem
-                usage={usage}
-                selected={following}
-                disabled={props.disabled}
-                on_select={follow}
-              />
-              <AppDropdownMenuSeparator />
-            </>
-          )}
-          <ModelSelectionOptions
-            usage={usage}
-            models={props.models}
-            providers={props.providers}
-            value={selected_id ?? ""}
-            disabled={props.disabled}
-            on_select={(change) => props.on_select({ target: usage, ...change })}
-          />
+          <ModelUsageOptions {...props} value={selected_id} />
         </AppDropdownMenuContent>
       </AppDropdownMenu>
 

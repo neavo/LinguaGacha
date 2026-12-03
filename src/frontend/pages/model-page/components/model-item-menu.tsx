@@ -11,7 +11,7 @@ import {
 
 import { get_model_access } from "@domain/model";
 import { useI18n } from "@frontend/app/locale/locale-context";
-import type { ModelDialogState, ModelEntrySnapshot } from "@frontend/pages/model-page/types";
+import type { ModelEntrySnapshot } from "@frontend/pages/model-page/types";
 import { ChatGPTAccountMenu } from "./chatgpt-account-menu";
 import {
   AppDropdownMenuContent,
@@ -24,7 +24,7 @@ type ModelItemMenuProps = {
   model: ModelEntrySnapshot;
   readonly: boolean;
   auth_disabled: boolean;
-  on_open_settings: (kind: NonNullable<ModelDialogState>["kind"]) => void;
+  on_open_settings: (kind: "basic" | "advanced") => void;
   on_copy: () => void;
   on_reset: () => void;
   on_delete: () => void;
@@ -106,6 +106,28 @@ export function ModelItemMenu(props: ModelItemMenuProps): JSX.Element {
       ) : (
         model_actions
       )}
+    </AppDropdownMenuContent>
+  );
+}
+
+/** 搜索供应商是固定目录项，菜单提供设置与重置入口。 */
+export function SearchItemMenu(props: {
+  readonly: boolean;
+  on_open: () => void;
+  on_reset: () => void;
+}) {
+  const { t } = useI18n();
+  return (
+    <AppDropdownMenuContent align="center">
+      <AppDropdownMenuItem onClick={props.on_open}>
+        <SlidersHorizontal />
+        {t("model_page.action.basic_settings")}
+      </AppDropdownMenuItem>
+      <AppDropdownMenuSeparator />
+      <AppDropdownMenuItem disabled={props.readonly} variant="destructive" onClick={props.on_reset}>
+        <BrushCleaning />
+        {t("model_page.action.reset")}
+      </AppDropdownMenuItem>
     </AppDropdownMenuContent>
   );
 }

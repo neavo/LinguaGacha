@@ -83,9 +83,26 @@ function create_model_page_state() {
       load_status: "ready",
       refresh_snapshot: vi.fn(),
       snapshot: {
+        search_models: [
+          {
+            id: "exa",
+            name: "Exa",
+            docs_url: "https://docs.exa.ai",
+            icon: null,
+            api_key: "fixture",
+          },
+          {
+            id: "deepseek",
+            name: "DeepSeek",
+            docs_url: "https://api-docs.deepseek.com",
+            icon: null,
+            api_key: "fixture",
+          },
+        ],
         model_selection: {
           agent: model.id,
           agent_batch_translation: null as string | null,
+          agent_search: "deepseek" as const,
           agent_media: null as string | null,
         },
         models: [model],
@@ -208,6 +225,9 @@ describe("ModelPage", () => {
       )!;
       await act(async () => item.click());
     }
+    await select("Exa", "model_page.action.basic_settings");
+    expect(open_dialog).toHaveBeenCalledExactlyOnceWith("search_basic", "exa");
+    open_dialog.mockClear();
     await select("OpenAI 模型", "model_page.antigravity.configure");
     await act(async () =>
       document
@@ -263,6 +283,37 @@ describe("ModelPage", () => {
     expect(state.request_select_model_usage).not.toHaveBeenCalled();
   });
 
+  it("搜索芯片只在搜索组内排序或绑定搜索用途", async () => {
+    const { state } = create_model_page_state();
+    use_model_page_state_mock.mockReturnValue(state);
+    container = document.createElement("div");
+    root = createRoot(container);
+    await act(async () => root!.render(<ModelPage />));
+    const manager = { actions: { stop: vi.fn() } } as unknown as DragDropManager;
+    async function drop(id: string, target: { id: string; data: { usage?: string } }) {
+      const event = { operation: { source: { id }, target }, canceled: false };
+      await act(async () => drag_events.onDragStart!(event as unknown as DragStartEvent, manager));
+      await act(async () => drag_events.onDragOver!(event as unknown as DragOverEvent, manager));
+      await act(async () => drag_events.onDragEnd!(event as DragEndEvent, manager));
+    }
+    await drop("search:exa", { id: "search:deepseek", data: {} });
+    expect(state.request_reorder_models).toHaveBeenCalledExactlyOnceWith(
+      ["deepseek", "exa"],
+      "search",
+    );
+    await drop("search:exa", { id: "usage-slot:agent", data: { usage: "agent" } });
+    await drop(state.snapshot.models[0]!.id, {
+      id: "usage-slot:agent_search",
+      data: { usage: "agent_search" },
+    });
+    expect(state.request_select_model_usage).not.toHaveBeenCalled();
+    await drop("search:exa", { id: "usage-slot:agent_search", data: { usage: "agent_search" } });
+    expect(state.request_select_model_usage).toHaveBeenCalledExactlyOnceWith({
+      target: "agent_search",
+      model_id: "exa",
+    });
+  });
+
   it("跨组拖入用途槽只提交用途，列表可同时展示多个用途", async () => {
     const { state } = create_model_page_state();
     const custom = create_model_snapshot({ id: "custom-1", name: "自定义翻译" });
@@ -270,6 +321,7 @@ describe("ModelPage", () => {
     state.snapshot.model_selection = {
       agent: "model-openai-1",
       agent_batch_translation: "custom-1",
+      agent_search: "deepseek" as const,
       agent_media: "custom-1",
     };
     use_model_page_state_mock.mockReturnValue(state);

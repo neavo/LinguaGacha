@@ -18,6 +18,7 @@ export const pt_br_model_page = {
   },
   title: "Gerenciamento de modelos",
   category: {
+    search: { description: "Provedores de pesquisa na web integrados" },
     llm_preset: {
       description: "Provedores de modelos especializados integrados ao aplicativo",
     },
@@ -50,6 +51,7 @@ export const pt_br_model_page = {
     },
   },
   feedback: {
+    search_api_key_not_configured: "Configure primeiro a chave de API deste provedor de pesquisa.",
     protocol_changed_check_api_url:
       "Protocolo alterado. Verifique se a URL da API precisa ser atualizada …",
     delete_last_one: "Mantenha pelo menos um modelo em Meus modelos",
@@ -62,6 +64,7 @@ export const pt_br_model_page = {
     test_failed: "Falha ao testar o modelo. Tente novamente mais tarde …",
   },
   fields: {
+    docs: { title: "Documentação oficial" },
     protocol: {
       title: "Protocolo da API",
       description: "Protocolo de requisição usado nesta configuração de modelo",

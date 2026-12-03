@@ -37,9 +37,11 @@ vi.mock("@frontend/app/locale/locale-context", () => ({
 function create_snapshot(name = "自定义模型"): ModelPageSnapshotResponse {
   return {
     snapshot: {
+      search_models: [],
       model_selection: {
         agent: "preset",
         agent_batch_translation: null,
+        agent_search: "deepseek" as const,
         agent_media: null,
       },
       models: [
@@ -98,6 +100,29 @@ describe("useModelPageState", () => {
     runtime.owner = null;
   });
 
+  it("搜索测试等待刚提交的密钥保存后才读取配置", async () => {
+    const snapshot = create_snapshot();
+    api_fetch_mock.mockResolvedValueOnce(snapshot);
+    await render_hook();
+    api_fetch_mock.mockClear();
+    const save = Promise.withResolvers<typeof snapshot>();
+    api_fetch_mock
+      .mockReturnValueOnce(save.promise)
+      .mockResolvedValueOnce({ success: true, result_msg: "ok" });
+    await act(async () => {
+      const pending = latest_state!.update_search_key("exa", "new-key");
+      const test = latest_state!.request_test_model("exa", "search");
+      await Promise.resolve();
+      expect(api_fetch_mock).toHaveBeenCalledExactlyOnceWith("/api/models/search/update", {
+        id: "exa",
+        patch: { api_key: "new-key" },
+      });
+      save.resolve(snapshot);
+      await Promise.all([pending, test]);
+    });
+    expect(api_fetch_mock).toHaveBeenLastCalledWith("/api/models/search/test", { id: "exa" });
+  });
+
   it("退出先进入页面确认，取消不请求，确认后才提交退出", async () => {
     api_fetch_mock.mockResolvedValue(create_snapshot());
     await render_hook();
@@ -144,7 +169,7 @@ describe("useModelPageState", () => {
     expect(api_fetch_mock).not.toHaveBeenCalled();
   });
 
-  it("保存重排失败时保留当前快照并解除忙碌状态", async () => {
+  it("排序保存期间仍可选择用途，保存失败时保留当前快照", async () => {
     api_fetch_mock.mockResolvedValue(create_snapshot());
     await render_hook();
     const before = latest_state!.snapshot;
@@ -158,7 +183,7 @@ describe("useModelPageState", () => {
     await act(async () => {
       pending = latest_state!.request_reorder_models(["responses", "custom"]);
     });
-    expect(latest_state!.readonly).toBe(true);
+    expect(latest_state!.readonly).toBe(false);
     expect(api_fetch_mock).toHaveBeenLastCalledWith("/api/models/reorder", {
       ordered_model_ids: ["responses", "custom"],
     });

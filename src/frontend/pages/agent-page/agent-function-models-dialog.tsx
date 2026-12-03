@@ -1,12 +1,9 @@
 import { useState, type JSX } from "react";
 import { ChevronDown, Network } from "lucide-react";
 import { MODEL_SELECTION_TARGETS, type ModelSelectionTarget } from "@domain/model";
-import type { ModelSelectionInput } from "@shared/model-selection";
+import type { ModelSelectionChange, ModelSelectionInput } from "@shared/model-selection";
 import { useI18n } from "@frontend/app/locale/locale-context";
-import {
-  ModelSelectionFollowItem,
-  ModelSelectionOptions,
-} from "@frontend/features/model-selection/model-selection-menu";
+import { ModelUsageOptions } from "@frontend/features/model-selection/model-selection-menu";
 import { ModelProviderIcon } from "@frontend/features/model-selection/model-provider-icon";
 import {
   find_model_provider_icon,
@@ -21,7 +18,6 @@ import {
   AppDropdownMenu,
   AppDropdownMenuContent,
   AppDropdownMenuTrigger,
-  AppDropdownMenuSeparator,
 } from "@frontend/widgets/app-dropdown-menu";
 
 /** 选择值由页面控制器拥有，弹窗只管理菜单；主控确认仍由会话处理。 */
@@ -54,10 +50,11 @@ export function AgentFunctionModelsDialog(props: {
                 target={target}
                 disabled={props.locked}
                 on_select={(change) => {
-                  if (target === "agent") {
-                    if (props.on_agent_model_select(change)) props.on_close();
+                  if (change.target === "agent") {
+                    const { target: _target, ...input } = change;
+                    if (props.on_agent_model_select(input)) props.on_close();
                   } else {
-                    void props.controller.select_model({ target, ...change });
+                    void props.controller.select_model(change);
                   }
                 }}
               />
@@ -74,7 +71,7 @@ function FunctionModelMenu(props: {
   controller: ModelSelectionController;
   target: ModelSelectionTarget;
   disabled: boolean;
-  on_select: (change: ModelSelectionInput) => void;
+  on_select: (change: ModelSelectionChange) => void;
 }): JSX.Element {
   const { t } = useI18n();
   const [open, set_open] = useState(false);
@@ -82,8 +79,13 @@ function FunctionModelMenu(props: {
   if (disabled && open) set_open(false);
   const { target } = props;
   const id = props.controller.snapshot.model_selection[target];
-  const model = props.controller.snapshot.models.find((item) => item.id === id);
-  const icon = find_model_provider_icon(props.controller.snapshot.providers, model?.provider);
+  const snapshot = props.controller.snapshot;
+  const options = target === "agent_search" ? snapshot.search_models : snapshot.models;
+  const model = options.find((item) => item.id === id);
+  const icon =
+    model && "icon" in model
+      ? model.icon
+      : find_model_provider_icon(snapshot.providers, model?.provider);
   const name =
     id === null
       ? t("app.model.usage.follow")
@@ -96,11 +98,11 @@ function FunctionModelMenu(props: {
             variant="outline"
             size="sm"
             disabled={disabled}
-            className="agent-function-models__select border-input bg-popover text-foreground dark:bg-popover"
+            className="agent-function-models__select gap-2 border-input bg-popover text-foreground dark:bg-popover"
           >
             {id === null ? <Network aria-hidden="true" /> : <ModelProviderIcon icon={icon} />}
             <span className="agent-function-models__name">{name}</span>
-            {model === undefined ? null : (
+            {!model || !("thinking_level" in model) ? null : (
               <span>· {t(MODEL_THINKING_LEVEL_LABEL_KEY[model.thinking_level])}</span>
             )}
             <ChevronDown aria-hidden="true" />
@@ -108,24 +110,10 @@ function FunctionModelMenu(props: {
         }
       />
       <AppDropdownMenuContent align="end" matchTriggerWidth={false}>
-        {target === "agent" ? null : (
-          <>
-            <ModelSelectionFollowItem
-              usage={target}
-              selected={id === null}
-              disabled={disabled}
-              on_select={() => {
-                void props.controller.select_model({ target, model_id: null });
-              }}
-            />
-            <AppDropdownMenuSeparator />
-          </>
-        )}
-        <ModelSelectionOptions
+        <ModelUsageOptions
+          {...snapshot}
           usage={target}
-          models={props.controller.snapshot.models}
-          providers={props.controller.snapshot.providers}
-          value={id ?? ""}
+          value={id}
           disabled={disabled}
           on_select={props.on_select}
         />

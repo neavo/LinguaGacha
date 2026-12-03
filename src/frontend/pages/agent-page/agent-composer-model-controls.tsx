@@ -148,7 +148,11 @@ export function AgentComposerModelControls(props: {
           <div className="agent-function-models__tooltip">
             {MODEL_SELECTION_TARGETS.map((usage) => {
               const id = props.controller.snapshot.model_selection[usage];
-              const model = props.controller.snapshot.models.find((item) => item.id === id);
+              const options =
+                usage === "agent_search"
+                  ? props.controller.snapshot.search_models
+                  : props.controller.snapshot.models;
+              const model = options.find((item) => item.id === id);
               const name =
                 id === null
                   ? t("app.model.usage.follow")

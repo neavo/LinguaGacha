@@ -1073,7 +1073,6 @@ describe("AgentWorkspaceService", () => {
     const fixture = await create_fixture(temp_dir);
     await run_workspace(fixture);
     const search = vi.fn(async () => ({
-      provider: "exa" as const,
       status: 200,
       contentType: "application/json",
       body: "{}",

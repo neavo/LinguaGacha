@@ -3,7 +3,7 @@ import {
   normalize_model_config,
   type ModelConfig,
   normalize_model_selection,
-  type ModelSelectionTarget,
+  type LlmSelectionTarget,
 } from "../../domain/model";
 import type { ModelProviderCatalogReader } from "../llm/model-capability";
 
@@ -21,7 +21,7 @@ export function read_config_model_records(config: JsonRecord): readonly Readonly
  */
 export function resolve_model_for_usage(
   config: JsonRecord,
-  usage: ModelSelectionTarget,
+  usage: LlmSelectionTarget,
   providers: ModelProviderCatalogReader,
 ): ModelConfig | null {
   const models = read_config_model_records(config);

@@ -75,9 +75,11 @@ describe("AgentTaskToolbar", () => {
               snapshot: {
                 models: [],
                 providers: [],
+                search_models: [],
                 model_selection: {
                   agent: "",
                   agent_batch_translation: null,
+                  agent_search: "deepseek" as const,
                   agent_media: null,
                 },
               },

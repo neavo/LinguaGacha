@@ -21,7 +21,10 @@ import { useI18n } from "@frontend/app/locale/locale-context";
 import { Tooltip, TooltipContent, TooltipTrigger, TooltipTarget } from "@frontend/shadcn/tooltip";
 
 type ModelItemChipProps = {
-  model: ModelEntrySnapshot;
+  model: Pick<ModelEntrySnapshot, "name" | "id"> & {
+    group: ModelEntrySnapshot["group"] | "search";
+  };
+  disconnected?: boolean;
   icon: ProviderIconSnapshot | null;
   index: number;
   drag_disabled: boolean;
@@ -29,8 +32,10 @@ type ModelItemChipProps = {
   menu: ReactNode;
 };
 
-/** 单个模型条目：左侧手柄支持拖拽排序或拖入顶部用途槽，按钮承接配置菜单并展示用途装饰条。 */
-export function ModelItemChip(props: ModelItemChipProps): JSX.Element {
+/** 只有 LLM 芯片订阅账户连接状态。 */
+export function LlmItemChip(
+  props: Omit<ModelItemChipProps, "model" | "disconnected"> & { model: ModelEntrySnapshot },
+): JSX.Element {
   const access = get_model_access(props.model);
   const chatgpt = useModelAuthSnapshot(access === "chatgpt");
   const antigravity = useAntigravityAuthSnapshot(access === "antigravity");
@@ -38,6 +43,11 @@ export function ModelItemChip(props: ModelItemChipProps): JSX.Element {
   const disconnected =
     (access === "chatgpt" && !chatgpt?.connected) ||
     (access === "antigravity" && antigravity?.status !== "connected");
+  return <ModelItemChip {...props} disconnected={disconnected} />;
+}
+
+/** 单个模型条目：左侧手柄支持拖拽排序或拖入顶部用途槽，按钮承接配置菜单并展示用途装饰条。 */
+export function ModelItemChip(props: ModelItemChipProps): JSX.Element {
   const { isDragSource, handleRef, ref } = useSortable({
     ...SORTABLE_OPTIONS,
     // 指针离开条目即撤下排序预览，键盘落点由共享排序插件选择。
@@ -57,7 +67,7 @@ export function ModelItemChip(props: ModelItemChipProps): JSX.Element {
     <div
       ref={ref}
       className="model-page__item-chip"
-      data-disconnected={disconnected || undefined}
+      data-disconnected={props.disconnected || undefined}
       data-dragging={isDragSource ? "true" : undefined}
     >
       <Tooltip disabled={isDragSource}>

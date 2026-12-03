@@ -5,8 +5,8 @@ import { useI18n } from "@frontend/app/locale/locale-context";
 import { Card, CardContent } from "@frontend/shadcn/card";
 
 type ModelCategoryCardProps = {
-  group: ModelGroup;
-  add_action: ReactNode;
+  group: ModelGroup | "search";
+  add_action?: ReactNode;
   children: ReactNode;
 };
 

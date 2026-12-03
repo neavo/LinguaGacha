@@ -18,8 +18,15 @@ export const pt_br_app = {
   },
   model: {
     catalog_updated: "Banco de dados de modelos atualizado",
-    group: { llm_preset: "Modelos predefinidos", llm_user: "Meus modelos" },
+    group: {
+      search: "Minha pesquisa",
+      llm_preset: "Modelos predefinidos",
+      llm_user: "Meus modelos",
+    },
     usage: {
+      agent_search: "Modelo de pesquisa",
+      agent_search_description:
+        "Modelo usado para pesquisar informações na web. O modelo principal decide quando usá-lo.",
       agent: "Modelo principal",
       agent_batch_translation: "Modelo de tradução",
       agent_media: "Modelo de mídia",
