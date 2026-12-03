@@ -371,12 +371,8 @@ function build_runner() {
   return new AgentWorkspaceRunner({
     execution: {
       nodeRoot: directory,
-      inference: {
-        modelsDirectory: path.join(directory, "models"),
-        cacheDirectory: path.join(directory, "cache/media"),
-        binDirectory: directory,
-        agentRuntimeDirectory: directory,
-      },
+      modelsDirectory: path.join(directory, "models"),
+      fontsDirectory: path.join(directory, "fonts"),
       binDirectory: directory,
       agentRuntimeDirectory: directory,
       agentNodeSeedDirectory: directory,

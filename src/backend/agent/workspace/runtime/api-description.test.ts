@@ -22,6 +22,15 @@ ws.emitImage("work/detail.png", { maxEdge: "3840" });
       ws.contract.datasets.items.reference;
 const skillDirectory: string = ws.userSkillDirectory;
 const fontsDirectory: string = ws.fontsDirectory;
+const modelsDirectory: string = ws.modelsDirectory;
+const releaseGpu: () => Promise<void> = await ws.acquireResource("gpu");
+const releaseModels: () => Promise<void> = await ws.acquireResource("models");
+await releaseGpu();
+await releaseModels();
+// @ts-expect-error npm 租约由 @lg/npm 内部管理。
+ws.acquireResource("npm");
+// @ts-expect-error uv 租约由 @lg/uv 内部管理。
+ws.acquireResource("uv");
 // @ts-expect-error 旧阶段写入方法已移除。
 ws.doing("检查章节");
 // @ts-expect-error 领域能力不属于 ws。

@@ -4,6 +4,7 @@ DB 后处理来自 RapidOCR 3.10.0 `ch_ppocr_det/utils.py`（Apache-2.0），
 按需懒加载 `cv2` 与 `pyclipper`。
 """
 
+# 归一化、检测框后处理和识别输入布局须与 `media/scripts/ocr.py` 同步。缩放预算和检测阈值由各技能分别选择。
 import math
 
 import numpy as np

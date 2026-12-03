@@ -244,7 +244,12 @@ export class AgentWorkspaceRunner {
         const execute = async () => {
           if (request.kind === "acquire_resource") {
             const { resource } = request;
-            if (resource !== "npm" && resource !== "uv" && resource !== "gpu")
+            if (
+              resource !== "npm" &&
+              resource !== "uv" &&
+              resource !== "gpu" &&
+              resource !== "models"
+            )
               throw new Error("Invalid workspace resource.");
             const release = await this.execution.acquire_resource(
               owner,
@@ -387,7 +392,7 @@ export class AgentWorkspaceRunner {
             agentNpmCliDirectory: this.execution.agentNpmCliDirectory,
             moduleRoots: skill_roots,
             uv: this.execution.uv,
-            inference: this.execution.inference,
+            modelsDirectory: this.execution.modelsDirectory,
           });
           await owner.settle(signal);
         } catch (error) {

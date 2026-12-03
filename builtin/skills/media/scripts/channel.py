@@ -1,9 +1,6 @@
-"""宿主与 Python helper 共用的二进制推理通道。
+"""与同包 `channel.mjs` 交换 JSON 帧头和二进制载荷。"""
 
-与另一内置技能的 `channel.py` 共用同一帧协议（见 `src/backend/agent/inference/channel.ts`），
-修改协议时须同步核对两端实现。
-"""
-
+# 帧格式与长度上限变更须同步到本包的 `channel.mjs`，以及另一技能的 Python 和 JS 两端。
 import json
 import math
 import struct

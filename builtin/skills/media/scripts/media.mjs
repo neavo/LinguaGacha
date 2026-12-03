@@ -4,19 +4,18 @@ import * as generic from "@lg/generic";
 import * as sdk from "@lg/media";
 import { npm } from "@lg/npm";
 
-const pipeline = sdk.create_media_pipeline(new URL("./helper.py", import.meta.url));
+import * as pipeline from "./inference.mjs";
+import { inspect } from "./ffmpeg.mjs";
+import { ASR_LANGUAGES } from "./speech.mjs";
 
 // 依赖由 AGENT 经 npm、uv 显式准备，设备在每次推理调用中明确传入。
-export {
-  ASR_LANGUAGES,
-  DeviceFailure,
-  describe_package,
-  ffmpeg,
-  inspect,
-  missing_models,
-  prepare_models,
-} from "@lg/media";
+export { ASR_LANGUAGES, inspect };
+export { DeviceFailure } from "./inference.mjs";
+export { describe_package } from "@lg/media";
+export { ffmpeg } from "./ffmpeg.mjs";
+export { missing_models, prepare_models } from "./models.mjs";
 
+// 两个技能共用 npm 和 uv 环境。升级 ORT 或 OCR 共用依赖时，须同步更新 `image/scripts/image.mjs` 中相同包的版本。
 export const NPM_DEPENDENCIES = [
   `ffmpeg-static-electron-v5-${process.platform}-${process.arch}@5.2.5`,
   "onnxruntime-node@1.30.0",
@@ -115,7 +114,7 @@ export async function scan(directory, { device } = {}) {
   const manifest = await read_work_manifest(manifestFile);
   if (manifest.video === null) throw new Error("纯音频素材没有画面");
   const source = await locate_source(manifest.source);
-  await detect(source, directory, { device }, async (fields) => {
+  await detect(source, directory, { device, info: await inspect(source) }, async (fields) => {
     await save(manifestFile, { ...manifest, ...fields });
     Object.assign(manifest, fields);
   });
@@ -134,13 +133,13 @@ export async function prepare(source, directory, { track = 0, language, device, 
   if (!Array.isArray(rerun) || rerun.some((step) => !["speech", "text"].includes(step)))
     throw new Error("rerun 只接受 speech、text");
   if (!["cpu", "gpu"].includes(device)) throw new Error("device 只接受 cpu、gpu");
-  const info = await sdk.inspect(source);
+  const info = await inspect(source);
   if (!Number.isInteger(track) || track < 0 || (info.audio.length && track >= info.audio.length))
     throw new Error("音轨不存在");
   if (info.video === null && !info.audio.length) throw new Error("素材没有音视频流");
-  if (info.audio.length && !Object.hasOwn(sdk.ASR_LANGUAGES, language))
+  if (info.audio.length && !Object.hasOwn(ASR_LANGUAGES, language))
     throw new Error(
-      `本地识别只支持 ${Object.keys(sdk.ASR_LANGUAGES).join("、")}，当前原文语言为 ${language}`,
+      `本地识别只支持 ${Object.keys(ASR_LANGUAGES).join("、")}，当前原文语言为 ${language}`,
     );
   const identity = {
     ...(await identify(source)),
@@ -173,17 +172,19 @@ export async function prepare(source, directory, { track = 0, language, device, 
     "asr" in manifest && !rerun.includes("speech")
       ? null
       : info.audio.length
-        ? pipeline.listen(source, { track, language, device }).then(async (result) => {
-            await commit(result);
-            steps.speech = rerun.includes("speech") ? "rerun" : "executed";
-          })
+        ? pipeline
+            .listen(source, { track, language, device, stream: info.audio[track] })
+            .then(async (result) => {
+              await commit(result);
+              steps.speech = rerun.includes("speech") ? "rerun" : "executed";
+            })
         : commit({ speech: null, asr: null }).then(() => {
             steps.speech = "skipped";
           }),
     "text" in manifest && !rerun.includes("text")
       ? null
       : info.video
-        ? detect(source, directory, { device }, commit).then(() => {
+        ? detect(source, directory, { device, info }, commit).then(() => {
             steps.text = rerun.includes("text") ? "rerun" : "executed";
           })
         : commit({ text: null }).then(() => {
@@ -258,6 +259,8 @@ export async function refine(directory, rows, { device } = {}) {
   }
   const bounds = await pipeline.refine(await locate_source(manifest.source), {
     device,
+    video: manifest.video,
+    duration: manifest.duration,
     rows: rows.map((row) => ({ ...items[row], row })),
   });
   const unresolved = [];
@@ -298,7 +301,7 @@ export async function relink(directory, file) {
   file = path.resolve(file);
   const manifestFile = path.join(path.resolve(directory), "media.json");
   const manifest = await read_work_manifest(manifestFile);
-  const info = await sdk.inspect(file);
+  const info = await inspect(file);
   if (
     Math.abs(info.duration - manifest.duration) > DURATION_TOLERANCE ||
     JSON.stringify(info.video) !== JSON.stringify(manifest.video)

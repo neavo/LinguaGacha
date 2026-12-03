@@ -1,7 +1,7 @@
 import { expect, it, vi } from "vitest";
 import { WorkspaceResourceLeases } from "./resource-leases";
 
-it("取消排队的 GPU 请求后，下一条仍等持有者归还，npm 可独立取得租约", async () => {
+it("取消排队的 GPU 请求后，下一条仍等持有者归还，models 可独立取得租约", async () => {
   const leases = new WorkspaceResourceLeases();
   const signal = new AbortController().signal;
   const cancelled = new AbortController();
@@ -13,8 +13,8 @@ it("取消排队的 GPU 请求后，下一条仍等持有者归还，npm 可独�
     return release;
   });
 
-  const release_npm = await leases.acquire("npm", signal);
-  release_npm();
+  const release_models = await leases.acquire("models", signal);
+  release_models();
   cancelled.abort();
   await expect(abandoned).rejects.toBe(cancelled.signal.reason);
   expect(acquired).not.toHaveBeenCalled();

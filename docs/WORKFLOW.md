@@ -180,10 +180,9 @@ GUI、preload、native 或 Backend Runtime worker 变化时，先运行相关目
 #### 漫画图片
 
 - 工程契约变化运行 `file/image/{image-package,image-format}.test.ts`、工程内容与原稿测试。译文快照变化追加生成服务测试。
-- 整册计算或设备变化运行 `agent/image/{index,engine,worker}.test.ts`。涉及共享推理时追加媒体检测与 `inference/models.test.ts`。
 - 绘字变化运行 `shared/image-text.test.ts` 与真实 Electron 测试 `native/image-text-host.test.ts`。通过 `LINGUAGACHA_IMAGE_TEXT_QA_DIR` 保存字层。协议与取消变化运行 Backend Runtime 与工作区 bootstrap 的对应测试。
 
-共享 OCR 前后处理变化运行图片与媒体 Worker 集成测试，并用对应技能的代表性输入验收形状、阈值与识别结果。
+共享 OCR 前后处理变化时，用两个技能的代表性输入分别验收形状、阈值与识别结果。
 
 图片技能变更时，在独立工作目录使用代表性漫画，按变化核对扫描、消字、译图和整页 QA。涉及容量时记录吞吐、区域结果与峰值资源。
 
@@ -191,27 +190,9 @@ GUI、preload、native 或 Backend Runtime worker 变化时，先运行相关目
 
 npm、uv 默认包源变化运行 `package-source.test.ts`、`uv/index.test.ts`、工作区 `service.test.ts`，以及集成测试 `npm/index.test.ts` 和工作区 `bootstrap.test.ts`。它们使用替身判定和关闭的代理端口，不访问地区接口。
 
-媒体路由和配置变化运行 `media/inference-engine.test.ts`、`media/engine.test.ts` 及受影响的 `media/preparation`、`inference/channel`、`inference/helper`、`inference/runtime`、`media/speech` 测试。Worker 变化运行集成测试 `media/worker.test.ts`；公开资源检查契约同时运行工作区 `bootstrap.test.ts`。这些集成测试使用测试资源，不下载权重。
+模型目录注入、公开租约或回收机制变化时，运行 `workspace/runtime/bootstrap.test.ts` 和 `execution/resource-leases.test.ts`。
 
-真实媒体验收由 `media/index.test.ts` 显式启用。它验证 GPU 优先与 CPU 回退、识别、画面处理、显式设备选择和取消后重跑。脚本先经 `@lg/npm`、`@lg/uv` 显式安装技能固定的依赖，再调用 `prepare_models()` 下载权重，默认包源使用真实地区判定。报告目录保留模型缓存、原始日志和 `workspace/work/result.json`。
-
-```powershell
-$env:LINGUAGACHA_MEDIA_SOURCE = '素材的绝对路径'
-$env:LINGUAGACHA_MEDIA_REPORT = '独立验收目录的绝对路径'
-$env:LINGUAGACHA_MEDIA_LANGUAGE = 'JA'
-npm test -- --project integration src/backend/agent/media/index.test.ts
-```
-
-`LINGUAGACHA_MEDIA_LANGUAGE` 使用工程语言枚举，默认 `JA`。再次执行会复用准备缓存。验证 ORT 降级时，复用装有高版本的验收环境，并核对 `result.json` 的 `ort` 字段。GPU 质量与自然退出须在每台目标设备上用相同素材和命令各自验收。画面流程变化时用相同 Manga OCR 权重分别验收 CPU 与 GPU。
-
-可视化验收只显式安装 FFmpeg 与 Python 包，不准备识别模型，同时证明成片不受模型缺失影响。报告目录应位于仓库外，保留独立环境与运行日志：
-
-```powershell
-$env:LINGUAGACHA_VISUALIZE_REPORT = '<仓库外验收目录绝对路径>'
-npm test -- --project integration src/backend/agent/media/visualize.test.ts
-```
-
-正式资源还需用当前技能脚本生成字幕并做视觉检查。长音频验收记录实际耗时、进程峰值内存和临时空间，并完整解码检查成片。
+媒体技能在仓库外选取短音视频样本，核对设备回退、识别结果和取消后续跑。可视化单独准备 FFmpeg 与 Python 依赖，检查字幕、成片及失败时保留旧输出。长音频涉及容量变化时，记录实际耗时、峰值内存和临时空间，并完整解码成片。
 
 界面、PDF 与字幕烧录共用 `public/fonts/` 中的 TTF 字体。更新字体资源后，验证字体加载及中日韩、拉丁文、等宽文字和 emoji 显示。
 

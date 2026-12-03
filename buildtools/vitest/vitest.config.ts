@@ -5,11 +5,6 @@ import { frontend_resolve_alias } from "../vite/project-paths.js";
 
 // 部署资源与真实宿主测试统一在普通测试结束后运行，避免进程启动与批量编译争抢资源。
 const INTEGRATION_TESTS = [
-  "src/backend/agent/media/index.test.ts",
-  "src/backend/agent/media/visualize.test.ts",
-  "src/backend/agent/inference/models.test.ts",
-  "src/backend/agent/media/worker.test.ts",
-  "src/backend/agent/image/worker.test.ts",
   "src/backend/agent/npm/index.test.ts",
   "src/backend/agent/workspace/runtime/bootstrap.test.ts",
   "src/backend/agent/workspace/runtime/module-resolution.test.ts",

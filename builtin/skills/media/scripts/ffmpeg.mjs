@@ -1,30 +1,14 @@
 import { spawn } from "node:child_process";
 import { createRequire } from "node:module";
 import path from "node:path";
-import type { Readable } from "node:stream";
-import { npm } from "../npm";
+
+import { npm } from "@lg/npm";
 
 const STDERR_MAX_CHARS = 64 * 1024; // 按字符串字符数保留诊断尾部，限制长转码日志占用。
 export const FFMPEG_PACKAGE = `ffmpeg-static-electron-v5-${process.platform}-${process.arch}`;
 
-export type MediaInfo = {
-  duration: number;
-  video: { width: number; height: number } | null;
-  audio: string[];
-  subtitles: string[];
-  streams: string[];
-};
-export type ExecuteOptions = Readonly<{
-  check?: boolean; // 非零退出是否报错。
-  consume?: (stdout: Readable) => Promise<void>;
-  stdout?: "ignore" | "inherit";
-}>;
 /** 外部工具共用日志与收尾，返回 stderr 尾部。工作区宿主负责停止进程树和控制超时。 */
-export async function execute(
-  binary: string,
-  args: readonly string[],
-  options: ExecuteOptions = {},
-): Promise<string> {
+export async function execute(binary, args, options = {}) {
   const { check = true, consume, stdout = "ignore" } = options;
   const child = spawn(binary, args, {
     shell: false,
@@ -32,19 +16,19 @@ export async function execute(
     stdio: ["ignore", consume ? "pipe" : stdout, "pipe"],
   });
   let stderr = "",
-    failure: Error | undefined;
-  child.stderr!.setEncoding("utf8");
-  child.stderr!.on("data", (text: string) => {
+    failure;
+  child.stderr.setEncoding("utf8");
+  child.stderr.on("data", (text) => {
     stderr = (stderr + text).slice(-STDERR_MAX_CHARS);
   });
-  const closed = new Promise<number | null>((resolve) => {
+  const closed = new Promise((resolve) => {
     child.once("error", (error) => {
       failure = error;
     });
     child.once("close", (code) => resolve(code));
   });
   try {
-    if (consume) await consume(child.stdout!);
+    if (consume) await consume(child.stdout);
     const code = await closed;
     if (failure) throw new Error(`${path.basename(binary)} could not start.`, { cause: failure });
     if (code === null || (check && code !== 0))
@@ -58,23 +42,21 @@ export async function execute(
 }
 
 /** 共享 npm 工程中随附 ffmpeg 的路径，Node 与 Python 两侧共用。 */
-export function ffmpeg_path(): string {
-  const binary = createRequire(path.join(npm.directory, "package.json"))(FFMPEG_PACKAGE) as {
-    path: string;
-  };
+export function ffmpeg_path() {
+  const binary = createRequire(path.join(npm.directory, "package.json"))(FFMPEG_PACKAGE);
   return binary.path;
 }
 
 /**
- * 截帧、提取字幕与转码共用入口。SDK 解析二进制路径并添加 `-hide_banner`、`-nostdin`。
+ * 截帧、提取字幕与转码共用入口。从共享 npm 工程解析二进制路径并添加 `-hide_banner`、`-nostdin`。
  * 返回 `stderr` 尾部字符串。默认非零退出抛错。输出文件由 `args` 指定。
  */
-export function ffmpeg(args: readonly string[], options?: ExecuteOptions): Promise<string> {
+export function ffmpeg(args, options) {
   return execute(ffmpeg_path(), ["-hide_banner", "-nostdin", ...args], options);
 }
 
 /** 读取时间轴与流信息，封面图片不算视频画面。 */
-export async function inspect(source: string): Promise<MediaInfo> {
+export async function inspect(source) {
   // 无输出目标时 ffmpeg 返回非零，仍须检查实际读出的媒体信息。
   const text = await ffmpeg(["-i", source], { check: false });
   const duration = /Duration: (\d+):(\d+):(\d+(?:\.\d+)?)/u.exec(text);
@@ -96,6 +78,6 @@ export async function inspect(source: string): Promise<MediaInfo> {
 }
 
 /** 第一条真正的视频流，包含编码、像素格式与分辨率。 */
-export function video_stream(streams: readonly string[]): string | undefined {
+export function video_stream(streams) {
   return streams.find((line) => line.includes("Video:") && !line.includes("attached pic"));
 }

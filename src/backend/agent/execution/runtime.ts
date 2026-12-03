@@ -2,7 +2,6 @@ import os from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import type { AppPathService } from "../../app/app-path-service";
-import type { InferenceConfiguration } from "../inference/runtime";
 import { default_native_fs } from "../../../native/native-fs";
 import { Supervisor, type SupervisedProcessResult } from "../../../native/supervisor";
 import { apply_local_proxy_env, LocalProxyServer } from "../../../native/local-proxy";
@@ -41,12 +40,12 @@ export class AgentExecutionError extends Error {
 export class AgentExecutionRuntime {
   public readonly nodeExecutable: string;
   public readonly binDirectory: string; // 随包原生工具与命令包装器。
-  public readonly agentRuntimeDirectory: string; // bootstrap、Worker 与公开 `@lg/*`。
+  public readonly agentRuntimeDirectory: string; // bootstrap 与公开 `@lg/*`。
   public readonly agentNodeSeedDirectory: string; // 首次初始化用户 Node 环境的模板。
   public readonly agentNpmCliDirectory: string; // 随应用固定版本的 npm 实现。
   public readonly fontsDirectory: string; // 应用随附字体，Agent 工作区只读引用。
   public readonly nodeRoot: string; // 跨应用更新保留的用户 npm 工程。
-  public readonly inference: InferenceConfiguration; // 宿主固定媒体路径，根脚本通过 IPC 接收。
+  public readonly modelsDirectory: string;
   public readonly uv: UvConfiguration; // 经 IPC 固定根脚本使用的 uv 与共享数据根。
   private readonly leases = new WorkspaceResourceLeases();
   private readonly run_leases = new WeakMap<Supervisor, Set<() => void>>(); // 进程树回收后才归还遗留资源。
@@ -72,7 +71,6 @@ export class AgentExecutionRuntime {
         | "get_agent_preparation_lock_path"
         | "get_agent_python_root_dir"
         | "get_agent_models_dir"
-        | "get_agent_media_cache_dir"
       >;
       proxyResolver: ProxyResolver;
     },
@@ -84,12 +82,7 @@ export class AgentExecutionRuntime {
     this.agentNpmCliDirectory = path.resolve(options.agentNpmCliDirectory);
     this.fontsDirectory = path.resolve(options.fontsDirectory);
     this.nodeRoot = path.resolve(options.paths.get_agent_node_root_dir());
-    this.inference = Object.freeze({
-      modelsDirectory: path.resolve(options.paths.get_agent_models_dir()),
-      cacheDirectory: path.resolve(options.paths.get_agent_media_cache_dir()),
-      binDirectory: this.binDirectory,
-      agentRuntimeDirectory: this.agentRuntimeDirectory,
-    });
+    this.modelsDirectory = path.resolve(options.paths.get_agent_models_dir());
     this.preparation_lock = options.paths.get_agent_preparation_lock_path();
     this.uv = Object.freeze({
       pythonRoot: path.resolve(options.paths.get_agent_python_root_dir()),
@@ -193,6 +186,7 @@ export class AgentExecutionRuntime {
   /** 启动准备程序在跨进程锁内更新共享 Node 环境。 */
   private async prepare_environment(): Promise<void> {
     const signal = this.lifetime.signal;
+    await default_native_fs.make_dir_async(this.modelsDirectory);
     const logs = await default_native_fs.make_temp_dir(path.join(os.tmpdir(), "lg-prepare-"));
     const request: AgentExecutionRequest = {
       workspacePath: logs,

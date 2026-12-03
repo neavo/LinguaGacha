@@ -16,6 +16,8 @@ export function format_agent_workspace_typescript_api(): string {
       contract.member,
       "/** 应用共用的用户技能根目录，使用绝对路径，可读写。 */\nuserSkillDirectory: string;",
       "/** 应用随附字体目录的绝对路径，只读。 */\nfontsDirectory: string;",
+      "/** 多个工程共用的持久模型目录，使用绝对路径，可读写。 */\nmodelsDirectory: string;",
+      '/** 申请跨工程共享资源的独占租约（同一资源不可重入，npm 与 uv 写入由各自 SDK 管理）。技能入口自行申请；自定义实现应在原生资源确认关闭后调用返回的归还函数，关闭失败时抛错交由宿主回收进程树。 */\nacquireResource(resource: "gpu" | "models"): Promise<() => Promise<void>>;',
       describe_emit_image(),
       describe_doing(),
     ].map((member) =>

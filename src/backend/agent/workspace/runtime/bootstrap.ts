@@ -2,7 +2,6 @@ import { bind_emit_image } from "../../tools/emit-image";
 import { bind_doing } from "../../tools/doing";
 import { bind_uv } from "../../uv/runtime";
 import { bind_npm } from "../../npm/runtime";
-import { bind_inference } from "../../inference/runtime";
 import { install_workspace_module_resolution } from "./module-resolution";
 
 import { create_agent_workspace_runtime_api } from "./api";
@@ -11,7 +10,11 @@ import {
   type AgentWorkspaceRuntimeParentMessage,
   type AgentWorkspaceRuntimeChildMessage,
 } from "./protocol";
-import { AgentWorkspaceRequestChannel, bind_workspace_requests } from "./request-channel";
+import {
+  acquire_workspace_resource,
+  AgentWorkspaceRequestChannel,
+  bind_workspace_requests,
+} from "./request-channel";
 
 // 脚本 fork 的子进程和 worker 会继承 --import。标记只属于 runner 启动的根进程，读取后立即移除，后代据此作为标准 Node 运行。
 const entry = process.env[AGENT_WORKSPACE_ENTRY_ENV] === "1";
@@ -38,7 +41,6 @@ async function start_workspace_runtime(): Promise<void> {
   );
   bind_uv(start.uv);
   bind_npm({ agentNpmCliDirectory: start.agentNpmCliDirectory, nodeRoot: start.nodeRoot });
-  bind_inference(start.inference);
   const request_channel = new AgentWorkspaceRequestChannel(send_message, (pending) => {
     // IPC 只在真正等待宿主响应时保活，空闲通道不得改变 Node 的自然退出语义。
     if (pending) process.channel?.ref();
@@ -51,6 +53,12 @@ async function start_workspace_runtime(): Promise<void> {
   Object.defineProperty(globalThis, "ws", {
     value: create_agent_workspace_runtime_api({
       userSkillDirectory: start.userSkillDirectory,
+      modelsDirectory: start.modelsDirectory,
+      acquireResource: async (resource) => {
+        if (resource !== "models" && resource !== "gpu")
+          throw new Error("Unknown public workspace resource");
+        return acquire_workspace_resource(resource);
+      },
       fontsDirectory: start.fontsDirectory,
       emitImage: bind_emit_image(request_channel),
       setDoing: bind_doing(request_channel),

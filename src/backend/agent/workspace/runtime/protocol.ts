@@ -17,11 +17,11 @@ import type { WorkspacePrintPDFRequest, WorkspacePrintPDFResult } from "../../to
 import type { WORKSPACE_IMAGE_REQUEST_SCHEMA } from "../../tools/emit-image";
 import type { WORKSPACE_DOING_REQUEST_SCHEMA } from "../../tools/doing";
 import type { UvConfiguration } from "../../uv/types";
-import type { InferenceConfiguration } from "../../inference/runtime";
 import type { WorkspaceSearchRequest, SearchResponse } from "../../search/schema";
 import type { AppErrorCode, AppErrorPublicDetails } from "../../../../shared/error";
 
-export type WorkspaceResource = "npm" | "uv" | "gpu";
+export type PublicWorkspaceResource = "gpu" | "models";
+export type WorkspaceResource = "npm" | "uv" | PublicWorkspaceResource;
 
 export type WorkspaceOperations = {
   acquire_resource: {
@@ -78,7 +78,7 @@ export type AgentWorkspaceRuntimeParentMessage =
       agentNpmCliDirectory: string; // 随包 npm 实现
       moduleRoots: readonly string[]; // 带尾斜线的原目录 file: URL，含逻辑入口与真实位置
       uv: UvConfiguration;
-      inference: InferenceConfiguration;
+      modelsDirectory: string;
     }
   | {
       type: "response";

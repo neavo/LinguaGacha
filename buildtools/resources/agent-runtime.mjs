@@ -27,8 +27,6 @@ export async function build_agent_runtime({ root, output }) {
   const entries = {
     bootstrap: "src/backend/agent/workspace/runtime/bootstrap.ts",
     prepare: "src/backend/agent/node/prepare.ts",
-    "image-worker": "src/backend/agent/image/worker.ts",
-    "media-worker": "src/backend/agent/media/worker.ts",
   };
   for (const { name, entries: packageEntries } of AGENT_SDK_PACKAGES) {
     const directory = path.join(output, "node_modules", name);
