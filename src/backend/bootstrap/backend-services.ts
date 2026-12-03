@@ -1,3 +1,4 @@
+import type { AgentChatSnapshot } from "../../shared/agent";
 import { ModelProviderCatalog } from "../model/model-provider-catalog";
 import type { ProxyResolver } from "../../native/proxy-route";
 import { AcpService } from "../acp/acp-service";
@@ -59,7 +60,7 @@ import { QualityRuleService } from "../quality/quality-rule-service";
 import { QualityStatisticsService } from "../quality/quality-statistics-service";
 import { ComputeWorkerClient } from "../worker/compute-worker-client";
 import type { BackendWorkerExecution } from "../worker/worker-execution";
-import type { JsonRecord } from "../../domain/json";
+import { read_json_record, type JsonRecord } from "../../domain/json";
 import { is_same_section_revisions, PROJECT_CHANGE_EVENT_TOPIC } from "../../shared/project-event";
 import { MODEL_CATALOG_UPDATED_EVENT_TOPIC } from "../../shared/model-catalog";
 import {
@@ -95,6 +96,7 @@ export interface BackendRuntimeServices {
 }
 
 type ProjectAgentLifecycle = {
+  session_snapshot(): AgentChatSnapshot | undefined;
   cancel_uploads(): void;
   dispose(discard_workspace?: boolean): Promise<void>;
 };
@@ -262,7 +264,7 @@ export class BackendServices<Agent extends ProjectAgentLifecycle = ProjectAgentL
       } else {
         await project.cache.recover();
       }
-      const result = this.project_snapshot(project); // 目标工程的回执就绪后才能回收旧工程。
+      const result = this.project_session_receipt(project); // 目标工程的回执就绪后才能回收旧工程。
       await this.discard_untouched_temporary(discard_id, project.id);
       return result;
     });
@@ -304,7 +306,10 @@ export class BackendServices<Agent extends ProjectAgentLifecycle = ProjectAgentL
         default_native_fs.real_path(created.path),
         created.snapshot,
       );
-      return { ...this.project_snapshot(project), source_operation: created.source_operation };
+      return {
+        ...this.project_session_receipt(project),
+        source_operation: created.source_operation,
+      };
     });
   }
 
@@ -314,7 +319,7 @@ export class BackendServices<Agent extends ProjectAgentLifecycle = ProjectAgentL
       const existing = this.projects
         .values()
         .find((project) => project.temporary_baseline !== undefined);
-      if (existing !== undefined) return this.project_snapshot(existing);
+      if (existing !== undefined) return this.project_session_receipt(existing);
       const created = await this.lifecycle.create_temporary_project_commit(
         body["languages"] ?? {},
         signal,
@@ -324,13 +329,24 @@ export class BackendServices<Agent extends ProjectAgentLifecycle = ProjectAgentL
         created.snapshot,
         { temporary_baseline: created.snapshot.section_revisions },
       );
-      return this.project_snapshot(project);
+      return this.project_session_receipt(project);
     });
   }
 
   public list_projects(): JsonRecord {
     return {
-      projects: [...this.projects.values()].map((project) => this.project_snapshot(project)),
+      projects: [...this.projects.values()].map((project) => this.project_session_receipt(project)),
+    };
+  }
+
+  /** 打开工程时随摘要交付首屏需要的运行态。 */
+  private project_session_receipt(project: OpenProject<Agent>) {
+    const agent_snapshot = project.agent?.session_snapshot();
+    return {
+      ...this.project_snapshot(project),
+      batch_tasks: read_json_record(project.batchTasks.build_snapshot()),
+      translation_stats: project.summary.read_translation_stats().stats,
+      ...(agent_snapshot && { agent_snapshot }),
     };
   }
 
@@ -385,7 +401,10 @@ export class BackendServices<Agent extends ProjectAgentLifecycle = ProjectAgentL
       const project = this.projects.require(id);
       if (project.gate.busy) throw new AppError("runtime.busy");
       await this.dispose_project(project, true);
-      return this.list_projects();
+      // 关闭回执只确认剩余工程，调用方重新同步列表时再取运行快照。
+      return {
+        projects: Array.from(this.projects.values(), (open) => this.project_snapshot(open)),
+      };
     });
   }
 
@@ -440,7 +459,7 @@ export class BackendServices<Agent extends ProjectAgentLifecycle = ProjectAgentL
               });
         return {
           ...settings.read_settings_snapshot(),
-          ...(renamed === undefined ? {} : this.project_snapshot(renamed)),
+          ...(renamed === undefined ? {} : this.project_session_receipt(renamed)),
         };
       } finally {
         if (recent_changed) settings.publish_settings_changed(["recent_projects"]);
@@ -485,7 +504,7 @@ export class BackendServices<Agent extends ProjectAgentLifecycle = ProjectAgentL
           settings.add_recent_project({ path: next_path });
         },
       );
-      return { ...settings.read_settings_snapshot(), ...this.project_snapshot(saved!) };
+      return { ...settings.read_settings_snapshot(), ...this.project_session_receipt(saved!) };
     });
   }
 

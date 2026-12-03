@@ -67,8 +67,6 @@ type ProofreadingClientFixture = {
 
 // 记录刷新和写入反馈，避免用例挂载真实 toast 宿主。
 type ToastFixture = {
-  dismiss_toast: ReturnType<typeof vi.fn>;
-  push_progress_toast: ReturnType<typeof vi.fn>;
   push_toast: ReturnType<typeof vi.fn>;
 };
 
@@ -121,6 +119,7 @@ function create_project_change_signal(
   const item_ids = options.itemIds ?? [];
   return {
     seq,
+    sectionSeqs: Object.fromEntries(updated_sections.map((section) => [section, seq])),
     reason: mode === "noop" ? "task_status_refresh" : "translation_commit",
     updated_sections,
     results:
@@ -180,12 +179,6 @@ vi.mock("@frontend/app/state/use-desktop-state", () => {
 });
 
 vi.mock("@frontend/app/feedback/desktop-toast", () => ({
-  get dismiss_toast() {
-    return toast_fixture.current.dismiss_toast;
-  },
-  get push_progress_toast() {
-    return toast_fixture.current.push_progress_toast;
-  },
   get push_error_toast() {
     return toast_fixture.current.push_toast;
   },
@@ -479,8 +472,6 @@ function create_proofreading_client_fixture(): ProofreadingClientFixture {
 // 让页面反馈调用可断言且不创建真实通知节点。
 function create_toast_fixture(): ToastFixture {
   return {
-    dismiss_toast: vi.fn(),
-    push_progress_toast: vi.fn(() => "proofreading-loading-toast"),
     push_toast: vi.fn(),
   };
 }
@@ -910,12 +901,7 @@ describe("useProofreadingPageState", () => {
       rows: [create_client_item(1, { dst: "最新译文" })],
     });
     await render_hook();
-    expect(toast_fixture.current.push_progress_toast).toHaveBeenCalledWith(
-      expect.objectContaining({ presentation: "modal" }),
-    );
-    expect(toast_fixture.current.dismiss_toast).not.toHaveBeenCalledWith(
-      "proofreading-loading-toast",
-    );
+    expect(latest_state?.cache_status).toBe("refreshing");
     for (const seq of [1, 2]) {
       runtime_fixture.current.project_change_signal = create_project_change_signal(seq, {
         mode: "delta",
@@ -929,7 +915,6 @@ describe("useProofreadingPageState", () => {
       list.resolve(create_list_view(create_client_item(1, { dst: "首屏译文" }))),
     );
     expect(latest_state?.visible_items[0]?.dst).toBe("首屏译文");
-    expect(toast_fixture.current.dismiss_toast).toHaveBeenCalledWith("proofreading-loading-toast");
     expect(client.sync_proofreading_cache).toHaveBeenCalledTimes(2);
     runtime_fixture.current.project_change_signal = create_project_change_signal(3, {
       mode: "noop",
@@ -1089,8 +1074,6 @@ describe("useProofreadingPageState", () => {
 
   it("翻译写回触发 delta 刷新时保留当前列表且不展示模态 loading toast", async () => {
     await render_hook();
-    toast_fixture.current.push_progress_toast.mockClear();
-    toast_fixture.current.dismiss_toast.mockClear();
     const sync_deferred = create_deferred<ReturnType<typeof create_sync_state>>();
     proofreading_client_fixture.current.sync_proofreading_cache = vi.fn(() => {
       return sync_deferred.promise;
@@ -1108,7 +1091,6 @@ describe("useProofreadingPageState", () => {
 
     expect(latest_state?.cache_status).toBe("refreshing");
     expect(latest_state?.visible_items).toHaveLength(1);
-    expect(toast_fixture.current.push_progress_toast).not.toHaveBeenCalled();
 
     await act(async () => {
       sync_deferred.resolve(create_sync_state());
@@ -1116,9 +1098,6 @@ describe("useProofreadingPageState", () => {
     await flush_async_updates();
 
     expect(latest_state?.cache_status).toBe("ready");
-    expect(toast_fixture.current.dismiss_toast).not.toHaveBeenCalledWith(
-      "proofreading-loading-toast",
-    );
   });
 
   it("delta 刷新完成时保留打开中的筛选弹窗草稿", async () => {

@@ -85,7 +85,6 @@ export const de_de_proofreading_page = {
     clear_translation_description: "Übersetzungen für {COUNT} Einträge wirklich löschen …?",
   },
   feedback: {
-    loading_toast: "Daten werden geladen …",
     selection_failed: "Fehler beim Lesen der Auswahl …",
     replace_failed: "Ersetzen fehlgeschlagen …",
     retranslate_failed: "Neuübersetzung fehlgeschlagen …",

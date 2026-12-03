@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   IPC_CHANNEL_OPEN_LOG_WINDOW,
+  IPC_CHANNEL_RENDERER_READY,
   IPC_CHANNEL_PICK_PATH,
   IPC_CHANNEL_QUIT_APP,
   IPC_CHANNEL_REVEAL_PATH,
@@ -73,6 +74,7 @@ describe("preload desktop bridge", () => {
       ...original_argv.slice(0, 2),
       "--backend-api-base-url=http://127.0.0.1:7788",
       "--app-version=1.2.3",
+      "--app-language=JA",
     ];
     await import("./index");
   }
@@ -86,6 +88,9 @@ describe("preload desktop bridge", () => {
 
     expect(electron_mock.exposed_name).toBe(DESKTOP_BRIDGE_GLOBAL_NAME);
     expect(bridge.appVersion).toBe("1.2.3");
+    expect(bridge.initialAppLanguage).toBe("JA");
+    bridge.rendererReady();
+    expect(electron_mock.send).toHaveBeenCalledWith(IPC_CHANNEL_RENDERER_READY);
     expect(bridge.backendApi.baseUrl).toBe("http://127.0.0.1:7788");
     expect(bridge.getPathForFile({} as File)).toBe("E:/demo/source.txt");
     bridge.setTitleBarTheme("dark");

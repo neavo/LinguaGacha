@@ -104,6 +104,7 @@ export default defineConfig(({ command }) => {
         rolldownOptions: {
           input: {
             index: project_path("src/frontend/index.html"),
+            logs: project_path("src/frontend/log-window.html"),
           },
         },
       },

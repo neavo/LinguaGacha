@@ -35,7 +35,12 @@ import {
 } from "../bridge/bridge-types";
 import { type LogWindowHost } from "./log-window-host";
 import { sync_title_bar_overlay } from "./desktop-window-host";
-import { LOCALES, resolve_app_locale, type Locale } from "../../domain/app-language";
+import {
+  type AppLanguage,
+  LOCALES,
+  resolve_app_locale,
+  type Locale,
+} from "../../domain/app-language";
 import { create_text_resolver, type TextResolver } from "../../shared/i18n";
 
 export type DesktopIpcHandlerOptions = {
@@ -46,7 +51,7 @@ export type DesktopIpcHandlerOptions = {
     sender: Electron.WebContents,
     payload: DesktopRendererDiagnosticsPayload,
   ) => void; // 诊断载荷由 main 注册器统一清洗，IPC 层只保持 sender 归属
-  readAppLanguage: () => Promise<unknown>; // 原生系统对话框文案必须跟随当前应用语言
+  readAppLanguage: () => Promise<AppLanguage>; // 原生系统对话框文案必须跟随当前应用语言
   updateService: {
     check_update: () => Promise<DesktopUpdateInfo | null>;
     download_release: (
@@ -102,7 +107,7 @@ export function register_desktop_ipc_handlers(options: DesktopIpcHandlerOptions)
 
   // 侧栏日志入口只触发宿主显隐，日志数据仍由日志页面通过 SSE 订阅
   ipcMain.handle(IPC_CHANNEL_OPEN_LOG_WINDOW, async () => {
-    options.getLogWindowHost()?.toggle();
+    options.getLogWindowHost()?.toggle(await options.readAppLanguage());
   });
 
   // 外链统一交给系统外部处理程序；URL 语义与可用性由宿主和系统处理

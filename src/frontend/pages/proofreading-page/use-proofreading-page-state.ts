@@ -1,10 +1,5 @@
 import { useProjectRuntimeSnapshot } from "@frontend/app/state/use-project-runtime";
-import {
-  push_error_toast,
-  dismiss_toast,
-  push_progress_toast,
-  push_toast,
-} from "@frontend/app/feedback/desktop-toast";
+import { push_error_toast, push_toast } from "@frontend/app/feedback/desktop-toast";
 import {
   clone_content_filters,
   type ProofreadingContentFilters,
@@ -96,7 +91,7 @@ export function useProofreadingPageState(): UseProofreadingPageStateResult {
   const { t } = useI18n();
 
   const { proofreading_lookup_intent, clear_proofreading_lookup_intent } = useAppNavigation();
-  const { project_snapshot, commit_project_write } = useDesktopState();
+  const { project_snapshot, active_project, commit_project_write } = useDesktopState();
   const project_languages = project_snapshot.settings ?? DEFAULT_PROJECT_LANGUAGE_SETTINGS;
   const { tasks } = useBatchTaskSnapshot();
   const pending_item_ids = tasks.find((task) => task.translation?.operation === "retranslate")
@@ -196,8 +191,6 @@ export function useProofreadingPageState(): UseProofreadingPageStateResult {
   // 标记本轮进入页面是否来自 session 恢复，决定是否套用默认筛选。
   const restored_ui_state_ref = useRef(table_ui_state.initial_ui_state !== null);
   // 记录当前模态 loading toast，确保刷新结束和卸载时能精确关闭。
-  const loading_toast_id_ref = useRef<ReturnType<typeof push_progress_toast> | null>(null);
-  const [loading_toast_visible, set_loading_toast_visible] = useState(false);
   const previous_proofreading_change_seq_ref = useRef(0);
   const proofreading_change_signal = useMemo(
     () => resolve_proofreading_refresh_signal(project_change_signal),
@@ -637,7 +630,6 @@ export function useProofreadingPageState(): UseProofreadingPageStateResult {
     set_filter_panel_loading,
     set_is_refreshing,
     set_list_snapshot,
-    set_loading_toast_visible,
     set_settled_project_path,
     update_table_filter_state,
     warm_filter_panel_query_ref,
@@ -803,7 +795,6 @@ export function useProofreadingPageState(): UseProofreadingPageStateResult {
     filter_dialog_filters,
     filter_dialog_open,
     list_snapshot,
-    loading_toast_visible,
     project_loaded: project_snapshot.loaded,
     project_path: project_snapshot.path,
     proofreading_change_signal,
@@ -815,7 +806,6 @@ export function useProofreadingPageState(): UseProofreadingPageStateResult {
     list_view_request_id_ref,
     list_window_bounds_ref,
     list_window_request_id_ref,
-    loading_toast_id_ref,
     pending_replace_cursor_ref,
     pending_reset_filters_ref,
     pending_write_focus_row_id_ref,
@@ -828,13 +818,10 @@ export function useProofreadingPageState(): UseProofreadingPageStateResult {
     clear_cache_state,
     clear_proofreading_lookup_intent,
     clear_transient_state_for_new_project,
-    dismiss_toast,
-    push_progress_toast,
     refresh_snapshot,
     run_list_query_change,
     set_cache_status,
     update_table_filter_state,
-    t,
   });
 
   // 文件选择直接更新查询意图，弹窗确认只接管内容条件。
@@ -944,11 +931,20 @@ export function useProofreadingPageState(): UseProofreadingPageStateResult {
     reset_dialog();
   }, [cancel_context_navigation, reset_dialog]);
 
+  const files = sync_state_ref.current?.files;
+  const cache = active_project?.pageSnapshots;
+  useEffect(() => {
+    if (files) cache?.set("proofreading-files", { data: files });
+  }, [cache, files]);
   return useMemo<UseProofreadingPageStateResult>(() => {
     return {
       cache_status,
       file_selection,
-      files: sync_state_ref.current?.files ?? [],
+      retry: () => void refresh_snapshot("full"),
+      files:
+        files ??
+        (cache?.get("proofreading-files")?.data as ProofreadingSyncState["files"] | undefined) ??
+        [],
       update_file_selection,
       list_revisions,
       required_sections: PROOFREADING_REQUIRED_SECTIONS,
@@ -1010,6 +1006,9 @@ export function useProofreadingPageState(): UseProofreadingPageStateResult {
       close_pending_confirmation,
     };
   }, [
+    refresh_snapshot,
+    files,
+    cache,
     file_selection,
     update_file_selection,
     active_row_id,

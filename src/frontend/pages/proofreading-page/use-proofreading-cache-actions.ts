@@ -79,7 +79,6 @@ type UseProofreadingCacheActionsOptions = {
   set_filter_panel_loading: Dispatch<SetStateAction<boolean>>;
   set_is_refreshing: Dispatch<SetStateAction<boolean>>;
   set_list_snapshot: Dispatch<SetStateAction<ProofreadingListSnapshot>>;
-  set_loading_toast_visible: Dispatch<SetStateAction<boolean>>;
   set_settled_project_path: Dispatch<SetStateAction<string>>;
   update_table_filter_state: (
     patch: Partial<ProofreadingViewFilterState>,
@@ -452,7 +451,6 @@ export function useProofreadingCacheActions(
       }
       options.set_is_refreshing(true);
       options.set_cache_status("refreshing");
-      options.set_loading_toast_visible(sync_mode === "full");
 
       if (sync_mode === "full") {
         options.sync_state_ref.current = null;
@@ -610,7 +608,6 @@ export function useProofreadingCacheActions(
     } finally {
       if (request_id === options.refresh_generation_ref.current) {
         options.pending_reset_filters_ref.current = false;
-        options.set_loading_toast_visible(false);
         options.set_is_refreshing(false);
       }
     }

@@ -12,6 +12,9 @@ import type { CacheReadPort } from "../cache/cache-types";
  * 基于已提交的工程快照，生成工作台与跨页面的条目统计。
  */
 export class ProjectSummaryService {
+  // 工程列表和统计查询共用条目修订，重复打开列表无需重新复制、遍历所有条目。
+  private translation_stats?: { revision: number; stats: ProjectTranslationStatsResponse["stats"] };
+
   /**
    * session_state 提供工程身份，cache 提供当前项目热读事实。
    */
@@ -38,11 +41,14 @@ export class ProjectSummaryService {
 
   /** 工程身份随统计返回，供共享缓存隔离切换期间的响应。 */
   public read_translation_stats(): ProjectTranslationStatsResponse {
-    const projectPath = this.project_path;
-    return {
-      projectPath,
-      stats: build_project_translation_stats(this.cache.items.readItems()),
-    };
+    const revision = this.cache.readSectionRevisions().items ?? 0;
+    if (this.translation_stats?.revision !== revision) {
+      this.translation_stats = {
+        revision,
+        stats: build_project_translation_stats(this.cache.items.readItems()),
+      };
+    }
+    return { projectPath: this.project_path, stats: { ...this.translation_stats.stats } };
   }
 
   /**

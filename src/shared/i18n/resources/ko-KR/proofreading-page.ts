@@ -83,7 +83,6 @@ export const ko_kr_proofreading_page = {
     clear_translation_description: "항목 {COUNT}개의 번역문을 비울까요 …?",
   },
   feedback: {
-    loading_toast: "데이터 불러오는 중 …",
     selection_failed: "선택 영역을 읽지 못했습니다 …",
     replace_failed: "바꾸기 실패 …",
     retranslate_failed: "재번역 실패 …",

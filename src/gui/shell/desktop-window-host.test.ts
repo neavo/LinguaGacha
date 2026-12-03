@@ -12,7 +12,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { build_backend_api_base_url_argument } from "../../shared/backend-api";
 import { IPC_CHANNEL_WINDOW_CLOSE_REQUEST } from "../gui-ipc-contract";
 import { resolve_title_bar_overlay_theme } from "./shell-contract";
-import { LOG_WINDOW_QUERY_KEY, LOG_WINDOW_QUERY_VALUE } from "./log-window-host";
+import { IPC_CHANNEL_RENDERER_READY } from "../gui-ipc-contract";
 import type { RendererProcessDiagnosticsRegistry } from "./renderer-process-diagnostics";
 
 const record_host_diagnostic = vi.fn(async () => undefined);
@@ -23,6 +23,7 @@ const electron_mock = await vi.hoisted(async () => {
 
   /** 模拟页面加载、宿主消息与开发者工具入口。 */
   class FakeWebContents extends EventEmitter {
+    ipc = new EventEmitter();
     sent_channels: string[] = [];
     toggleDevTools = vi.fn();
 
@@ -66,6 +67,7 @@ const electron_mock = await vi.hoisted(async () => {
     /** 记录窗口被显示。 */
     show(): void {
       this.visible = true;
+      this.emit("show");
     }
 
     /** 记录窗口获得焦点。 */
@@ -89,6 +91,7 @@ const electron_mock = await vi.hoisted(async () => {
     }
 
     /** 记录主题同步到原生按钮区的结果。 */
+    setBackgroundColor = vi.fn();
     setTitleBarOverlay(overlay: unknown): void {
       this.title_bar_overlays.push(overlay);
     }
@@ -143,6 +146,7 @@ describe("桌面窗口宿主", () => {
       desktopBundleDir: desktop_bundle_dir,
       backendApiBaseUrl: "http://127.0.0.1:4567",
       appVersion: "1.2.3",
+      language: "JA",
       rendererDiagnostics: create_renderer_diagnostics_stub(),
       recordHostDiagnostic: record_host_diagnostic,
       shouldBypassCloseConfirmation: () => false,
@@ -152,7 +156,6 @@ describe("桌面窗口宿主", () => {
     const close_event = { preventDefault: vi.fn() };
 
     main_window.emit("close", close_event);
-    main_window.emit("ready-to-show");
     main_window.emit("closed");
 
     expect(main_window.options).toMatchObject({
@@ -165,6 +168,7 @@ describe("桌面窗口宿主", () => {
         additionalArguments: [
           build_backend_api_base_url_argument("http://127.0.0.1:4567"),
           "--app-version=1.2.3",
+          "--app-language=JA",
         ],
         sandbox: true,
       },
@@ -178,9 +182,34 @@ describe("桌面窗口宿主", () => {
     main_window.flashFrame(true);
     main_window.emit("focus");
     expect(main_window.flash_frames).toEqual([true, false]);
-    expect(main_window.visible).toBe(true);
-    expect(main_window.focused).toBe(true);
     expect(on_closed).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["renderer", "timeout"])("首帧信号先到或超时仍只显窗一次（%s）", async (first) => {
+    vi.useFakeTimers();
+    try {
+      const { create_main_window } = await import("./desktop-window-host");
+      create_main_window({
+        desktopBundleDir: "bundle",
+        backendApiBaseUrl: "http://127.0.0.1:4567",
+        appVersion: "1.2.3",
+        language: "EN",
+        rendererDiagnostics: create_renderer_diagnostics_stub(),
+        recordHostDiagnostic: record_host_diagnostic,
+        shouldBypassCloseConfirmation: () => false,
+        onClosed: vi.fn(),
+      });
+      const win = get_created_window(0);
+      const show = vi.spyOn(win, "show");
+      if (first === "timeout") vi.runOnlyPendingTimers();
+      win.webContents.ipc.emit(IPC_CHANNEL_RENDERER_READY);
+      expect(win.visible).toBe(first === "timeout");
+      win.emit("ready-to-show");
+      vi.runAllTimers();
+      expect(show).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("日志窗口按浅色主题初始化并直接关闭", async () => {
@@ -196,18 +225,13 @@ describe("桌面窗口宿主", () => {
     });
     const close_event = { preventDefault: vi.fn() };
 
-    host.open();
+    host.toggle("JA");
     const log_window = get_created_window(0);
     log_window.emit("close", close_event);
 
     expect(log_window.options.backgroundColor).toBe(resolve_title_bar_overlay_theme("light").color);
     expect(log_window.load_file_calls[0]).toEqual({
-      file_path: path.join(desktop_bundle_dir, "..", "dist", "index.html"),
-      options: {
-        query: {
-          [LOG_WINDOW_QUERY_KEY]: LOG_WINDOW_QUERY_VALUE,
-        },
-      },
+      file_path: path.join(desktop_bundle_dir, "..", "dist", "log-window.html"),
     });
     expect(close_event.preventDefault).not.toHaveBeenCalled();
     expect(log_window.webContents.sent_channels).toEqual([]);
@@ -222,6 +246,7 @@ describe("桌面窗口宿主", () => {
       desktopBundleDir: path.join(process.cwd(), "build", "dist-electron"),
       backendApiBaseUrl: "http://127.0.0.1:4567",
       appVersion: "1.2.3",
+      language: "JA",
       rendererDiagnostics: create_renderer_diagnostics_stub(),
       recordHostDiagnostic: record_host_diagnostic,
       shouldBypassCloseConfirmation: () => true,
@@ -288,6 +313,7 @@ describe("桌面窗口宿主", () => {
       desktopBundleDir: path.join(process.cwd(), "build", "dist-electron"),
       backendApiBaseUrl: "http://127.0.0.1:4567",
       appVersion: "1.2.3",
+      language: "JA",
       rendererDiagnostics: renderer_diagnostics,
       recordHostDiagnostic: record_host_diagnostic,
       shouldBypassCloseConfirmation: () => true,
@@ -333,6 +359,7 @@ describe("桌面窗口宿主", () => {
       desktopBundleDir: path.join(process.cwd(), "build", "dist-electron"),
       backendApiBaseUrl: "http://127.0.0.1:4567",
       appVersion: "1.2.3",
+      language: "JA",
       rendererDiagnostics: create_renderer_diagnostics_stub(),
       recordHostDiagnostic: record_host_diagnostic,
       shouldBypassCloseConfirmation: () => true,
@@ -351,9 +378,11 @@ describe("桌面窗口宿主", () => {
       expect.any(String),
     );
     expect(process.env["VITE_PUBLIC"]).toBe(path.join(process.cwd(), "public"));
-    expect(main_window.loaded_urls).toEqual(["http://127.0.0.1:5173/app"]);
+    expect(main_window.loaded_urls).toEqual(["http://127.0.0.1:5173/index.html"]);
+    main_window.emit("ready-to-show");
+    expect(main_window.visible).toBe(false);
+    main_window.webContents.ipc.emit(IPC_CHANNEL_RENDERER_READY);
     expect(main_window.visible).toBe(true);
-    expect(main_window.focused).toBe(true);
     expect(shortcut_event.preventDefault).toHaveBeenCalledTimes(1);
     expect(main_window.webContents.toggleDevTools).toHaveBeenCalledTimes(1);
   });

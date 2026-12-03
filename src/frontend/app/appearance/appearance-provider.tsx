@@ -6,14 +6,12 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import type { ResolvedThemeMode } from "@gui/bridge-types";
 import {
-  type ThemePreference,
-  type FontPreference,
   type AppearanceContextValue,
+  type FontPreference,
+  type ThemePreference,
   AppearanceContext,
   normalize_font_size,
-  type FontSizePreference,
 } from "./appearance-context";
 
 const FONT_SIZE_STORAGE_KEY = "lg-font-size"; // 本机窗口共用的字体大小偏好
@@ -29,6 +27,7 @@ function normalize_theme_preference(theme: string | null): ThemePreference {
 }
 
 const SYSTEM_THEME_QUERY = "(prefers-color-scheme: dark)";
+
 /** 跟随系统配色，窗口卸载时移除媒体查询订阅。 */
 function subscribe_system_theme(notify: () => void): () => void {
   const query = window.matchMedia(SYSTEM_THEME_QUERY);
@@ -45,20 +44,20 @@ export function AppearanceProvider({ children }: { children: ReactNode }): JSX.E
     normalize_theme_preference(localStorage.getItem(THEME_STORAGE_KEY)),
   );
   const system_dark = useSyncExternalStore(subscribe_system_theme, system_is_dark);
-  const resolved_theme: ResolvedThemeMode =
+  const resolved_theme =
     theme_preference === "system" ? (system_dark ? "dark" : "light") : theme_preference;
   const [font_preference, set_font] = useState<FontPreference>(() =>
     localStorage.getItem(FONT_FAMILY_STORAGE_KEY) === "disabled" ? "system" : "lg-base",
   );
-  const [font_size_preference, set_size] = useState<FontSizePreference>(() =>
-    normalize_font_size(window.localStorage.getItem(FONT_SIZE_STORAGE_KEY)),
+  const [font_size_preference, set_size] = useState(() =>
+    normalize_font_size(localStorage.getItem(FONT_SIZE_STORAGE_KEY)),
   );
+  // 两个窗口在 React 提交时应用外观，布局 effect 先于该帧绘制。
   useLayoutEffect(() => {
     const root = document.documentElement;
     root.classList.toggle("dark", resolved_theme === "dark");
     root.classList.toggle("light", resolved_theme === "light");
     root.style.colorScheme = resolved_theme;
-
     root.dataset.lgFontSize = font_size_preference;
     root.dataset.lgBaseFont = font_preference === "lg-base" ? "enabled" : "disabled";
   }, [resolved_theme, font_size_preference, font_preference]);
@@ -82,7 +81,7 @@ export function AppearanceProvider({ children }: { children: ReactNode }): JSX.E
     };
   }, []);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     // 宿主只消费最终明暗状态，不承担 system 偏好的解析和持久化。
     window.desktopApp.setTitleBarTheme(resolved_theme);
   }, [resolved_theme]);

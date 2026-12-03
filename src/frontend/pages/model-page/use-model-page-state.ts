@@ -32,11 +32,18 @@ const EMPTY_SNAPSHOT: ModelPageSnapshot = {
   search_models: [],
 };
 
-// 供应商随后端实例固定，页面重开共用目录；后端重启切换实例时自动刷新。
-let providers_cache: { instance: string; request: Promise<ModelProvidersResponse> } | null = null;
+// 目录和页面快照共用后端实例边界，换实例时整槽替换。
+let page_cache:
+  | {
+      instance: string;
+      providers_request: Promise<ModelProvidersResponse>;
+      snapshot?: ModelPageSnapshot;
+      providers?: readonly ProviderCatalogEntry[];
+    }
+  | undefined;
 
 export function reset_model_providers_cache_for_tests(): void {
-  providers_cache = null;
+  page_cache = undefined;
 }
 
 /** 模型页只展示后端快照，页面拥有弹窗与提交状态。 */
@@ -46,14 +53,23 @@ export function useModelPageState() {
   const catalog_instance = catalog_revision.split(":")[0] ?? "";
 
   const runtime_snapshot = useRuntimeSnapshot();
-  const [snapshot, set_snapshot] = useState<ModelPageSnapshot>(EMPTY_SNAPSHOT);
-  const latest_snapshot = useRef(EMPTY_SNAPSHOT); // 写队列可在 React 重渲染前开始下一笔操作。
-  const apply_snapshot = useCallback((next: ModelPageSnapshot) => {
-    latest_snapshot.current = next;
-    set_snapshot(next);
-  }, []);
-  const [load_status, set_load_status] = useState<"loading" | "ready" | "error">("loading");
-  const [providers, set_providers] = useState<readonly ProviderCatalogEntry[]>([]);
+  const cached = page_cache?.instance === catalog_instance ? page_cache : undefined;
+  const [snapshot, set_snapshot] = useState<ModelPageSnapshot>(cached?.snapshot ?? EMPTY_SNAPSHOT);
+  const latest_snapshot = useRef(snapshot); // 写队列可在 React 重渲染前开始下一笔操作。
+  const apply_snapshot = useCallback(
+    (next: ModelPageSnapshot) => {
+      if (page_cache?.instance === catalog_instance) page_cache.snapshot = next;
+      latest_snapshot.current = next;
+      set_snapshot(next);
+    },
+    [catalog_instance],
+  );
+  const [load_status, set_load_status] = useState<"loading" | "ready" | "error">(
+    cached?.snapshot ? "ready" : "loading",
+  );
+  const [providers, set_providers] = useState<readonly ProviderCatalogEntry[]>(
+    cached?.providers ?? [],
+  );
   const load_request_ref = useRef(0); // 重试与卸载使旧查询失效。
   const [is_action_running, set_is_action_running] = useState(false);
   const [is_testing, set_is_testing] = useState(false);
@@ -89,18 +105,22 @@ export function useModelPageState() {
     const token = ++load_request_ref.current;
     set_load_status((status) => (status === "ready" ? status : "loading"));
     try {
-      if (providers_cache?.instance !== catalog_instance) {
-        const request = api_get<ModelProvidersResponse>("/api/models/providers").catch((error) => {
-          if (providers_cache?.request === request) providers_cache = null;
-          throw error;
-        });
-        providers_cache = { instance: catalog_instance, request };
+      if (page_cache?.instance !== catalog_instance) {
+        const providers_request = api_get<ModelProvidersResponse>("/api/models/providers").catch(
+          (error) => {
+            if (page_cache?.providers_request === providers_request) page_cache = undefined;
+            throw error;
+          },
+        );
+        page_cache = { instance: catalog_instance, providers_request };
       }
+      const cache = page_cache;
       const [payload, catalog] = await Promise.all([
         api_fetch<ModelPageSnapshotResponse>("/api/models/snapshot", {}),
-        providers_cache.request,
+        cache.providers_request,
       ]);
       if (token !== load_request_ref.current) return;
+      cache.providers = catalog.providers;
       set_providers(catalog.providers);
       apply_snapshot(payload.snapshot);
       set_load_status("ready");

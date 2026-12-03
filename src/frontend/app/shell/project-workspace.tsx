@@ -1,5 +1,3 @@
-import { AppContentState } from "@frontend/widgets/app-content-state";
-import { Suspense } from "react";
 import {
   useEffect,
   useLayoutEffect,
@@ -268,9 +266,7 @@ export function ProjectWorkspace({
         </div>
         {FeaturePage !== null && (
           <div key={selected} className="project-workspace__panel project-workspace__panel--inset">
-            <Suspense fallback={<AppContentState status="loading" />}>
-              <FeaturePage />
-            </Suspense>
+            <FeaturePage />
           </div>
         )}
       </div>

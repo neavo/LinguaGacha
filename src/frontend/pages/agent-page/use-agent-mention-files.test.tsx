@@ -9,7 +9,7 @@ import { useAgentMentionFiles } from "./use-agent-mention-files";
 
 vi.mock("@frontend/app/desktop/desktop-api", () => ({ api_get: vi.fn() }));
 vi.mock("@frontend/app/state/use-desktop-state", () => ({
-  useProjectChangeSignal: () => ({ seq: 0, updated_sections: [] }),
+  useProjectChangeSignal: () => ({ seq: 0, sectionSeqs: {}, updated_sections: [] }),
 }));
 
 it("菜单查询按上传完成刷新，跨会话迟到结果不会覆盖新文件", async () => {

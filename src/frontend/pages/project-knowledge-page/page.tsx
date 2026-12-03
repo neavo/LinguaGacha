@@ -1,3 +1,4 @@
+import { resolveProjectChangeSeqForSections } from "@frontend/app/state/project-change-signal";
 import { useProjectRuntimeSnapshot } from "@frontend/app/state/use-project-runtime";
 import { type JSX, useCallback, useEffect, useRef } from "react";
 import { PROJECT_KNOWLEDGE_DOCUMENT, type KnowledgeFile } from "@shared/project-knowledge";
@@ -115,7 +116,21 @@ function read_knowledge_text(file: KnowledgeFile): string {
 /** 页面只持有当前草稿，指纹冲突与事务写入交给工程服务。 */
 function useProjectKnowledgeEditor() {
   const api_fetch = useProjectFetch();
-  const { commit_project_write } = useDesktopState();
+  const { locale } = useI18n();
+  const { active_project, commit_project_write } = useDesktopState();
+  const cache = active_project?.pageSnapshots;
+  const cached = cache?.get("knowledge")?.data as
+    | { file: KnowledgeFile; locale: typeof locale }
+    | undefined;
+  const read_seq = useCallback(
+    () =>
+      active_project
+        ? resolveProjectChangeSeqForSections(active_project.projectChange.getSnapshot(), [
+            "knowledge",
+          ])
+        : 0,
+    [active_project],
+  );
   const locked = useProjectRuntimeSnapshot().owner !== null;
   const operation = useRef<Promise<boolean> | null>(null); // 暂停自动保存，离页等待同一命令。
   /** 自动保存、覆盖和重置共用工程写入回执。 */
@@ -128,10 +143,14 @@ function useProjectKnowledgeEditor() {
           text,
         }),
     });
+    cache?.set("knowledge", { data: { file: result.payload.document, locale } }); // 保存后保留正文，回切时核对在途变更。
     return result.payload.document;
   }
   const autosave = useAutosaveDocument<KnowledgeFile>({
     locked,
+    initial: cached
+      ? { file: cached.file, draft: read_knowledge_text(cached.file), loading: false }
+      : {},
     read_text: read_knowledge_text,
     paused: () => operation.current !== null,
     save,
@@ -150,23 +169,38 @@ function useProjectKnowledgeEditor() {
   /** 读取成功后替换基线，已取消的读取不能覆盖当前草稿。 */
   const reload = useCallback(
     async (signal?: AbortSignal) => {
-      update({ loading: true });
+      const seq = read_seq();
+      const baseline = current.current.file;
+      if (!baseline) update({ loading: true });
       try {
         const file = await api_fetch<KnowledgeFile>("/api/project/knowledge/read", {}, signal);
-        if (!signal?.aborted && mounted.current) replace_document(file);
+        if (
+          !signal?.aborted &&
+          mounted.current &&
+          operation.current === null &&
+          current.current.file === baseline &&
+          (!baseline || current.current.draft === read_knowledge_text(baseline))
+        ) {
+          cache?.set("knowledge", { seq, data: { file, locale } });
+          // 补位模板换语言时，后端仍使用空正文指纹。
+          if (baseline?.fp !== file.fp || baseline.text !== file.text) replace_document(file);
+        }
       } catch (error) {
         if (!signal?.aborted && mounted.current) report(error, "load_failed");
       } finally {
         if (!signal?.aborted && mounted.current) update({ loading: false });
       }
     },
-    [api_fetch, mounted, replace_document, update, report],
+    [api_fetch, cache, current, locale, mounted, read_seq, replace_document, update, report],
   );
   useEffect(() => {
+    const entry = cache?.get("knowledge");
+    const last = entry?.data as typeof cached;
+    if (entry?.seq === read_seq() && last?.locale === locale) return;
     const controller = new AbortController();
     void reload(controller.signal);
     return () => controller.abort();
-  }, [reload]);
+  }, [cache, locale, read_seq, reload]);
   /** 命令接管自动保存，等待在途写入后读取最新指纹。 */
   async function run(action: (file: KnowledgeFile) => Promise<void>) {
     if (operation.current || locked) return false;

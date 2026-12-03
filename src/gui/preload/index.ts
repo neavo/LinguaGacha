@@ -1,7 +1,10 @@
+import { normalize_app_language } from "../../domain/app-language";
 import { ipcRenderer, contextBridge, webUtils } from "electron";
 import { resolve_app_version_from_argv } from "../bridge/app-version";
 
 import {
+  APP_LANGUAGE_ARGUMENT,
+  IPC_CHANNEL_RENDERER_READY,
   IPC_CHANNEL_OPEN_EXTERNAL_URL,
   IPC_CHANNEL_REVEAL_PATH,
   IPC_CHANNEL_PICK_PATH,
@@ -44,6 +47,12 @@ let next_update_download_request_id = 0; // preload 本地递增，避免进度�
 const LAST_DIALOG_DIRECTORY_STORAGE_KEY = "linguagacha:dialog:last-directory-workaround"; // 应用记录最近选择目录，供后续对话框复用
 
 const DESKTOP_BRIDGE_API: DesktopBridgeApi = {
+  initialAppLanguage: normalize_app_language(
+    process.argv
+      .find((arg) => arg.startsWith(APP_LANGUAGE_ARGUMENT))
+      ?.slice(APP_LANGUAGE_ARGUMENT.length),
+  ),
+  rendererReady: () => ipcRenderer.send(IPC_CHANNEL_RENDERER_READY),
   appVersion: resolve_app_version_from_argv(process.argv),
   shell: DESKTOP_SHELL_INFO,
   backendApi: {
@@ -60,10 +69,6 @@ const DESKTOP_BRIDGE_API: DesktopBridgeApi = {
    * 同步标题栏主题，保持窗口外观由 preload 窄接口承接
    */
   setTitleBarTheme(theme_mode: ResolvedThemeMode): void {
-    if (!DESKTOP_SHELL_INFO.usesTitleBarOverlay) {
-      return;
-    }
-
     ipcRenderer.send(IPC_CHANNEL_TITLE_BAR_THEME, theme_mode);
   },
   async requestUserAttention(notification): Promise<boolean> {

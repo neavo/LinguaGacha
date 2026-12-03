@@ -81,7 +81,6 @@ export const zh_cn_proofreading_page = {
     clear_translation_description: "是否确认清空 {COUNT} 个条目的译文 …?",
   },
   feedback: {
-    loading_toast: "数据加载中 …",
     selection_failed: "读取选区失败 …",
     replace_failed: "替换失败 …",
     retranslate_failed: "重新翻译失败 …",

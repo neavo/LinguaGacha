@@ -13,7 +13,13 @@ import { ProjectSessionProvider } from "./project-session-provider";
 const fixture = vi.hoisted(() => ({
   project: { loaded: true, file_count: 1, path: "E:/first.lg" },
   status: "ready" as "idle" | "warming" | "ready",
-  signal: { seq: 0, reason: "", updated_sections: [], results: [] } as ProjectChangeSignal,
+  signal: {
+    seq: 0,
+    sectionSeqs: {},
+    reason: "",
+    updated_sections: [],
+    results: [],
+  } as ProjectChangeSignal,
   query: vi.fn(),
   toast: vi.fn(),
   batch_task: null as BatchTask | null,
@@ -107,7 +113,7 @@ describe("ProjectSessionProvider", () => {
   beforeEach(() => {
     fixture.project = { loaded: true, file_count: 1, path: "E:/first.lg" };
     fixture.status = "ready";
-    fixture.signal = { seq: 0, reason: "", updated_sections: [], results: [] };
+    fixture.signal = { seq: 0, sectionSeqs: {}, reason: "", updated_sections: [], results: [] };
     fixture.batch_task = create_batch_task_fixture();
     fixture.query.mockReset().mockResolvedValue(stats_response(50));
     fixture.toast.mockReset();
@@ -150,7 +156,13 @@ describe("ProjectSessionProvider", () => {
     await act(async () => requests[0]!.resolve(stats_response(80)));
     expect(values()).toEqual(["80", "80"]);
 
-    fixture.signal = { seq: 1, reason: "test", updated_sections: ["quality"], results: [] };
+    fixture.signal = {
+      seq: 1,
+      sectionSeqs: { quality: 1 },
+      reason: "test",
+      updated_sections: ["quality"],
+      results: [],
+    };
     await render_session(
       <>
         <StatsConsumer />
@@ -160,7 +172,13 @@ describe("ProjectSessionProvider", () => {
     expect(fixture.query).toHaveBeenCalledTimes(1);
 
     for (const seq of [2, 3, 4]) {
-      fixture.signal = { seq, reason: "test", updated_sections: ["items"], results: [] };
+      fixture.signal = {
+        seq,
+        sectionSeqs: { items: seq },
+        reason: "test",
+        updated_sections: ["items"],
+        results: [],
+      };
       await render_session(
         <>
           <StatsConsumer />
@@ -199,7 +217,13 @@ describe("ProjectSessionProvider", () => {
     );
     await render_session(<StatsConsumer />);
     await act(async () => requests[0]!.resolve(stats_response(80)));
-    fixture.signal = { seq: 1, reason: "test", updated_sections: ["items"], results: [] };
+    fixture.signal = {
+      seq: 1,
+      sectionSeqs: { items: 1 },
+      reason: "test",
+      updated_sections: ["items"],
+      results: [],
+    };
     await render_session(<StatsConsumer />);
     await act(async () => requests[1]!.reject(new Error("offline")));
     expect(container.textContent).toBe("80");

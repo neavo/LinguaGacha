@@ -245,9 +245,8 @@ describe("ProofreadingPage", () => {
     expect(search_button.disabled).toBe(false);
     expect(replace_button.disabled).toBe(true);
     expect(filter_button.disabled).toBe(true);
-    expect(
-      container?.querySelector("[data-testid='proofreading-table']")?.getAttribute("data-readonly"),
-    ).toBe("true");
+    expect(container?.querySelector("[data-testid='proofreading-table']")).toBeNull();
+    expect(container?.querySelector('[data-content-loading="true"]')).not.toBeNull();
     expect(
       container?.querySelector("[data-testid='proofreading-edit']")?.getAttribute("data-readonly"),
     ).toBe("true");

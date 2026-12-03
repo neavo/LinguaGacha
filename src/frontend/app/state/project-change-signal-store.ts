@@ -2,6 +2,7 @@ import type { ProjectChangeSignal } from "@frontend/app/state/project-change-sig
 
 const EMPTY_PROJECT_CHANGE_SIGNAL: ProjectChangeSignal = {
   seq: 0,
+  sectionSeqs: {},
   reason: "",
   updated_sections: [],
   results: [],
@@ -19,8 +20,12 @@ export function createProjectChangeSignalStore() {
       return () => listeners.delete(listener);
     },
     /** 发布先切换快照，再通知全部订阅者。 */
-    applySnapshot(next_snapshot: ProjectChangeSignal): void {
-      snapshot = next_snapshot;
+    applySnapshot(next_snapshot: Omit<ProjectChangeSignal, "sectionSeqs">): void {
+      // 页面可能在多次事件后重新挂载，保留每个分区最近的失效序号。
+      const sectionSeqs = { ...snapshot.sectionSeqs };
+      for (const section of next_snapshot.updated_sections)
+        sectionSeqs[section] = next_snapshot.seq;
+      snapshot = { ...next_snapshot, sectionSeqs };
       for (const listener of listeners) listener();
     },
   };

@@ -1,3 +1,4 @@
+import type { AgentChatSnapshot } from "@shared/agent";
 import { AgentChatStore } from "@frontend/app/session/agent/agent-chat-store";
 import { createProjectFetch } from "@frontend/app/desktop/scoped-api";
 import { createTranslationExportStore } from "@frontend/app/session/translation-export/translation-export-store";
@@ -7,7 +8,7 @@ import {
 } from "@frontend/app/session/quality-rule-statistics-store";
 import type { ProjectTranslationStats } from "@shared/project-translation-stats";
 import type { RouteId } from "@frontend/app/navigation/types";
-import { is_json_record } from "@domain/json";
+import { is_json_record, type JsonRecord } from "@domain/json";
 import { read_project_settings } from "@domain/project-settings";
 import { read_batch_task_list_snapshot } from "@shared/batch-task";
 import { createBatchTaskSnapshotStore } from "./batch-task-snapshot-store";
@@ -42,8 +43,8 @@ function read_quality_rule_counts(value: unknown): QualityRuleCounts {
 }
 
 /** 单工程回执和工程列表使用同一快照形状。 */
-function read_open_project_snapshot(payload: unknown): OpenProjectSnapshot | undefined {
-  if (!is_json_record(payload) || !is_json_record(payload.project)) return;
+function read_open_project_snapshot(payload: JsonRecord): OpenProjectSnapshot | undefined {
+  if (!is_json_record(payload.project)) return;
   const { project } = payload;
   if (typeof project.projectId !== "string" || typeof project.path !== "string") return;
   return {
@@ -65,6 +66,10 @@ export class ProjectStore {
   readonly translationExport = createTranslationExportStore();
   readonly qualityStatistics: ReturnType<typeof createQualityRuleStatisticsStore>;
   translationStats: ProjectTranslationStats | null = null;
+  readonly pageSnapshots = new Map<
+    "files" | "prompts" | "knowledge" | "proofreading-files" | `quality:${keyof QualityRuleCounts}`,
+    { seq?: number; data: unknown }
+  >(); // 页面查询快照与筛选、选区同属工程打开周期。
   readonly pageUi = new Map<ProjectSessionUiStateKey, unknown>(); // 卸载工作区时保留轻量页面状态。
   private active_route: RouteId = "agent";
   private readonly route_listeners = new Set<() => void>();
@@ -118,6 +123,8 @@ export class ProjectStore {
 
   /** 实时写入和断线补读共用统计失效范围。 */
   public publish_change(result: ProjectChangeApplyResult): void {
+    if (result.updatedSections.some((section) => section === "items" || section === "project"))
+      this.translationStats = null;
     this.qualityStatistics.applyInvalidation(
       resolveQualityRuleStatisticsInvalidationScope([result]),
     );
@@ -145,16 +152,19 @@ export class ProjectStoreRegistry {
     this.stores.clear();
   }
 
+  /** 按工程打开周期定位运行态。 */
   public get(projectId: string): ProjectStore | undefined {
     return this.stores.get(projectId);
   }
+  /** 返回当前打开顺序，供工作区与侧栏统一消费。 */
   public values(): ProjectStore[] {
     return [...this.stores.values()];
   }
 
   /** 只有完整工程列表能决定哪些打开周期已经结束。 */
   public replace(payload: unknown): void {
-    if (!is_json_record(payload) || !Array.isArray(payload.projects)) return;
+    if (!is_json_record(payload) || !Array.isArray(payload.projects))
+      throw new TypeError("Invalid open project list.");
     const loaded = new Set<string>();
     for (const value of payload.projects) {
       const store = this.update(value);
@@ -169,8 +179,9 @@ export class ProjectStoreRegistry {
 
   /** 单工程补读只更新公共快照，页面和高频 Store 继续使用原实例。 */
   public update(payload: unknown): ProjectStore | undefined {
+    if (!is_json_record(payload)) return;
     const snapshot = read_open_project_snapshot(payload);
-    if (snapshot !== undefined) return this.apply_snapshot(snapshot);
+    if (snapshot !== undefined) return this.apply_snapshot(snapshot, payload);
   }
 
   /** 工程搬迁沿用列表位置和用户输入。缓存及上传任务归旧周期释放。 */
@@ -178,35 +189,49 @@ export class ProjectStoreRegistry {
     previous_id: string,
     payload: unknown,
   ): ProjectStore | undefined {
+    if (!is_json_record(payload)) return;
     const snapshot = read_open_project_snapshot(payload);
     if (snapshot === undefined) return;
     const previous = this.stores.get(previous_id);
     if (previous === undefined || snapshot.projectId === previous_id)
-      return this.apply_snapshot(snapshot);
+      return this.apply_snapshot(snapshot, payload);
 
     const store = new ProjectStore(snapshot, this.on_agent_error);
     store.select_route(previous.get_active_route());
     previous.agentChat.get_input().draft.copy_to(store.agentChat.get_input().draft);
+    this.start_session(store, payload);
     previous.agentChat.dispose(); // 清除在途上传，已完成附件和来源路径已交给新周期。
     this.stores = new Map(
       [...this.stores].map(([id, current]) =>
         id === previous_id ? [snapshot.projectId, store] : [id, current],
       ),
     );
-    store.agentChat.connect();
     return store;
   }
 
+  /** 用生命周期回执初始化运行态，后续更新由工程订阅接管。 */
+  private start_session(store: ProjectStore, receipt: JsonRecord): void {
+    if (receipt.batch_tasks !== undefined) store.update_task(receipt);
+    if (is_json_record(receipt.translation_stats))
+      store.translationStats = receipt.translation_stats as ProjectTranslationStats;
+    store.agentChat.connect(
+      is_json_record(receipt.agent_snapshot)
+        ? (receipt.agent_snapshot as AgentChatSnapshot)
+        : undefined,
+    );
+  }
+
   /** 同一周期只刷新快照，首次登记才建立 Agent 连接。 */
-  private apply_snapshot(snapshot: OpenProjectSnapshot): ProjectStore {
+  private apply_snapshot(snapshot: OpenProjectSnapshot, payload: JsonRecord): ProjectStore {
     const previous = this.stores.get(snapshot.projectId);
     if (previous !== undefined) {
       previous.snapshot = snapshot;
+      if (payload.batch_tasks !== undefined) previous.update_task(payload);
       return previous;
     }
     const store = new ProjectStore(snapshot, this.on_agent_error);
+    this.start_session(store, payload);
     this.stores.set(snapshot.projectId, store);
-    store.agentChat.connect();
     return store;
   }
 }

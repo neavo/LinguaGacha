@@ -15,6 +15,7 @@ export function AppContentState(props: AppContentStateProps): JSX.Element {
   return (
     <div
       className="flex items-center justify-center gap-2 p-4 text-[length:var(--ui-font-size-13)] text-muted-foreground"
+      data-content-loading={props.status === "loading" || undefined}
       role="status"
     >
       {props.status === "loading" ? (

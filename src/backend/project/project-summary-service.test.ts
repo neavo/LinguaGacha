@@ -60,6 +60,7 @@ it("工作台同步读取提交缓存，文本提交及空文件删除与修订�
       });
       await cache.applyCommittedChange(change);
     };
+    expect(service.read_translation_stats().stats.completed_count).toBe(0);
     await commit(["items"], (writer) => {
       writer.patch_item_translation_fields(project, [
         { item_id: 1, next: { dst: "译文", name_dst: null, status: "PROCESSED" } },

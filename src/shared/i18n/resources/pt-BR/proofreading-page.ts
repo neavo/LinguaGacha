@@ -84,7 +84,6 @@ export const pt_br_proofreading_page = {
     clear_translation_description: "Confirma a limpeza das traduções de {COUNT} entradas …?",
   },
   feedback: {
-    loading_toast: "Carregando dados …",
     selection_failed: "Falha ao ler a seleção …",
     replace_failed: "Falha ao substituir …",
     retranslate_failed: "Falha ao retraduzir …",

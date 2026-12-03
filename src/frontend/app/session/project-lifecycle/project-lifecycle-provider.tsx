@@ -122,11 +122,10 @@ export function ProjectLifecycleProvider(props: {
     <ProjectLifecycleContext.Provider
       value={{
         busy,
-        request_create: (options) => {
+        request_create: () => {
           void run_operation(async () => {
             const project = await create_flow.create_temporary_project();
-            if (project !== null && options?.silent !== true)
-              push_toast("success", t("project.create.success"));
+            if (project !== null) push_toast("success", t("project.create.success"));
           });
         },
         save_temporary_project: async (options) =>

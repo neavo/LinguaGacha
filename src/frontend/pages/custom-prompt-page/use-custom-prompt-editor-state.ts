@@ -1,3 +1,8 @@
+import {
+  resolve_prompt_template_language,
+  type TranslationPromptLanguage,
+} from "@domain/app-language";
+import { resolveProjectChangeSeqForSections } from "@frontend/app/state/project-change-signal";
 import { useProjectRuntimeSnapshot } from "@frontend/app/state/use-project-runtime";
 import { push_error_toast, push_toast, dismiss_toast } from "@frontend/app/feedback/desktop-toast";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -19,6 +24,13 @@ import { AppError } from "@shared/error";
 type PromptSlice = {
   text: string | null;
   enabled: boolean;
+};
+
+type SavedPrompt = {
+  template: CustomPromptTemplate;
+  language: TranslationPromptLanguage;
+  slice: PromptSlice;
+  revision: number;
 };
 
 type PromptTemplatePayload = {
@@ -94,23 +106,42 @@ export function useCustomPromptEditorState(): UseCustomPromptEditorStateResult {
   const api_fetch = useProjectFetch();
   const { t } = useI18n();
 
-  const { project_snapshot, settings_snapshot, commit_project_write } = useDesktopState();
+  const { active_project, project_snapshot, settings_snapshot, commit_project_write } =
+    useDesktopState();
+  const cache = active_project?.pageSnapshots;
+  const template_language = resolve_prompt_template_language(settings_snapshot.app_language);
+  const language = useRef(template_language);
+  language.current = template_language;
+  const cached = cache?.get("prompts")?.data as SavedPrompt | undefined;
+  const read_seq = useCallback(
+    () =>
+      active_project
+        ? resolveProjectChangeSeqForSections(active_project.projectChange.getSnapshot(), [
+            "prompts",
+          ])
+        : 0,
+    [active_project],
+  );
   const runtime_snapshot = useProjectRuntimeSnapshot();
-  const [load_status, set_load_status] = useState<"loading" | "ready" | "error">("loading");
+  const [load_status, set_load_status] = useState<"loading" | "ready" | "error">(
+    cached ? "ready" : "loading",
+  );
   const readonly = is_runtime_busy(runtime_snapshot) || load_status !== "ready";
 
-  const [template, set_template] = useState<CustomPromptTemplate>(EMPTY_PROMPT_TEMPLATE);
-  const [prompt_text, set_prompt_text] = useState<string | null>(null); // 编辑缓冲保留空白，保存意图由 desired_ref 持有。
-  const [enabled, set_enabled] = useState(false);
-  const desired_ref = useRef<PromptSlice>(EMPTY_PROMPT_SLICE); // 当前编辑意图，每次编辑替换整个值。
-  const persisted_ref = useRef<PromptSlice>(EMPTY_PROMPT_SLICE); // 仅成功查询或写入推进保存基线。
-  const prompts_revision_ref = useRef(0); // 下一次写入使用后端确认的乐观锁 revision。
+  const [template, set_template] = useState<CustomPromptTemplate>(
+    cached?.template ?? EMPTY_PROMPT_TEMPLATE,
+  );
+  const [prompt_text, set_prompt_text] = useState<string | null>(cached?.slice.text ?? null); // 编辑缓冲保留空白，保存意图由 desired_ref 持有。
+  const [enabled, set_enabled] = useState(cached?.slice.enabled ?? false);
+  const desired_ref = useRef<PromptSlice>(cached?.slice ?? EMPTY_PROMPT_SLICE); // 当前编辑意图，每次编辑替换整个值。
+  const persisted_ref = useRef<PromptSlice>(cached?.slice ?? EMPTY_PROMPT_SLICE); // 仅成功查询或写入推进保存基线。
+  const prompts_revision_ref = useRef(cached?.revision ?? 0); // 下一次写入使用后端确认的乐观锁 revision。
   const write_promise_ref = useRef<{
     generation: number;
     promise: Promise<boolean>;
   } | null>(null);
   const identity_generation_ref = useRef(0); // 项目切换与卸载隔离旧查询和在途写入回包。
-  const previous_app_language_ref = useRef(settings_snapshot.app_language);
+  const previous_template_language = useRef(template_language);
   const readonly_ref = useRef(readonly); // 异步保存读取最新占用状态，Effect 也借此识别解锁。
   const save_error_toast_ref = useRef<ReturnType<typeof push_error_toast> | null>(null); // 保存恢复通知随当前尝试和页面生命周期失效。
 
@@ -177,6 +208,7 @@ export function useCustomPromptEditorState(): UseCustomPromptEditorStateResult {
       generation: number,
       allow_revision_retry: boolean,
     ): Promise<boolean> => {
+      const request_seq = read_seq();
       try {
         const result = await commit_project_write({
           operation: CUSTOM_PROMPT_SAVE_WRITE,
@@ -195,6 +227,12 @@ export function useCustomPromptEditorState(): UseCustomPromptEditorStateResult {
           prompts_revision_ref.current = read_prompts_revision(
             result.write_result.changes.at(-1)?.sectionRevisions?.prompts,
           );
+          const saved = cache?.get("prompts")?.data as SavedPrompt | undefined;
+          if (saved)
+            cache?.set("prompts", {
+              seq: request_seq, // 若写入期间收到其他变更，回切再核对保存基线。
+              data: { ...saved, slice: captured_slice, revision: prompts_revision_ref.current },
+            });
         }
         return true;
       } catch (error) {
@@ -220,7 +258,7 @@ export function useCustomPromptEditorState(): UseCustomPromptEditorStateResult {
         return false;
       }
     },
-    [api_fetch, commit_project_write, fetch_prompt_snapshot, notify_save_error],
+    [api_fetch, cache, read_seq, commit_project_write, fetch_prompt_snapshot, notify_save_error],
   );
 
   /** 串行提交最新草稿，在途请求结束后再处理后续编辑。 */
@@ -290,18 +328,32 @@ export function useCustomPromptEditorState(): UseCustomPromptEditorStateResult {
   /** 语言变化只刷新模板展示。 */
   const refresh_template = useCallback(async (): Promise<void> => {
     const generation = identity_generation_ref.current;
+    const requested_language = language.current;
     try {
       const next_template = await fetch_prompt_template();
-      if (identity_generation_ref.current === generation) {
+      if (
+        identity_generation_ref.current === generation &&
+        language.current === requested_language
+      ) {
+        const entry = cache?.get("prompts");
+        if (entry)
+          cache?.set("prompts", {
+            ...entry,
+            data: {
+              ...(entry.data as SavedPrompt),
+              language: requested_language,
+              template: next_template,
+            },
+          });
         set_template(next_template);
-        if (desired_ref.current.text === null) set_prompt_text(null);
+        if (desired_ref.current.text === null) set_prompt_text(null); // 换模板时清除沿用旧模板的未保存空白。
       }
     } catch (error) {
       if (identity_generation_ref.current === generation) {
         push_error_toast(t("app.feedback.load_failed"), error);
       }
     }
-  }, [fetch_prompt_template, t]);
+  }, [cache, fetch_prompt_template, t]);
 
   /** 初始化与重试共同读取模板、正文和提交基线。 */
   const reload_prompt = useCallback(async (): Promise<void> => {
@@ -319,13 +371,33 @@ export function useCustomPromptEditorState(): UseCustomPromptEditorStateResult {
       set_load_status("loading");
       return;
     }
-    set_load_status("loading");
+    const seq = read_seq();
+    const previous = cache?.get("prompts");
+    const saved = previous?.data as SavedPrompt | undefined;
+    if (saved?.language === language.current && previous?.seq === seq) return;
+    if (!previous) set_load_status("loading");
+    const requested_language = language.current;
+    const baseline = desired_ref.current;
     try {
-      const next_template = await fetch_prompt_template();
-      const prompt_snapshot = await fetch_prompt_snapshot();
+      const [next_template, prompt_snapshot] = await Promise.all([
+        saved?.language === requested_language ? saved.template : fetch_prompt_template(),
+        previous?.seq === seq && saved
+          ? { slice: saved.slice, prompts_revision: saved.revision }
+          : fetch_prompt_snapshot(),
+      ]);
       if (identity_generation_ref.current !== generation) return;
+      if (desired_ref.current !== baseline) return;
       const slice = prompt_snapshot.slice;
-      set_template(next_template);
+      cache?.set("prompts", {
+        seq,
+        data: {
+          language: requested_language,
+          template: next_template,
+          revision: prompt_snapshot.prompts_revision,
+          slice,
+        },
+      });
+      if (language.current === requested_language) set_template(next_template);
       set_prompt_text(slice.text);
       set_enabled(slice.enabled);
       desired_ref.current = slice;
@@ -334,13 +406,15 @@ export function useCustomPromptEditorState(): UseCustomPromptEditorStateResult {
       set_load_status("ready");
     } catch (error) {
       if (identity_generation_ref.current === generation) {
-        set_load_status("error");
+        set_load_status(previous ? "ready" : "error");
         push_error_toast(t("app.feedback.load_failed"), error);
       }
     }
   }, [
     clear_save_error,
     debounced_prompt_save,
+    cache,
+    read_seq,
     fetch_prompt_snapshot,
     fetch_prompt_template,
     project_snapshot.loaded,
@@ -357,16 +431,10 @@ export function useCustomPromptEditorState(): UseCustomPromptEditorStateResult {
   }, [clear_save_error, reload_prompt, debounced_prompt_save]);
 
   useEffect(() => {
-    if (!project_snapshot.loaded) {
-      previous_app_language_ref.current = settings_snapshot.app_language;
-      return;
-    }
-    if (previous_app_language_ref.current === settings_snapshot.app_language) {
-      return;
-    }
-    previous_app_language_ref.current = settings_snapshot.app_language;
-    void refresh_template();
-  }, [project_snapshot.loaded, refresh_template, settings_snapshot.app_language]);
+    if (previous_template_language.current === template_language) return;
+    previous_template_language.current = template_language;
+    if (project_snapshot.loaded) void refresh_template();
+  }, [project_snapshot.loaded, refresh_template, template_language]);
 
   useEffect(() => {
     const was_readonly = readonly_ref.current;

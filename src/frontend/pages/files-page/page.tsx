@@ -1,3 +1,4 @@
+import { AppContentState } from "@frontend/widgets/app-content-state";
 import { GodotPackOrderDialog } from "@frontend/features/godot-pack-order/godot-pack-order-dialog";
 import { useEffect, useState, type JSX } from "react";
 import { AppActionDialog, AppConfirmDialog } from "@frontend/widgets/app-alert-dialog";
@@ -60,17 +61,24 @@ export function FilesPage(): JSX.Element {
         }}
         on_drop_issue={workbench_state.notify_add_file_drop_issue}
       >
-        <WorkbenchFileTable
-          entries={workbench_state.entries}
-          selected_entry_ids={workbench_state.selected_entry_ids}
-          active_entry_id={workbench_state.active_entry_id}
-          anchor_entry_id={workbench_state.anchor_entry_id}
-          readonly={workbench_state.readonly}
-          on_selection_change={workbench_state.apply_table_selection}
-          on_rename={workbench_state.request_rename_file}
-          on_reset={workbench_state.request_reset_file}
-          on_reorder={workbench_state.request_reorder_entries}
-        />
+        {workbench_state.cache_status === "ready" ? (
+          <WorkbenchFileTable
+            entries={workbench_state.entries}
+            selected_entry_ids={workbench_state.selected_entry_ids}
+            active_entry_id={workbench_state.active_entry_id}
+            anchor_entry_id={workbench_state.anchor_entry_id}
+            readonly={workbench_state.readonly}
+            on_selection_change={workbench_state.apply_table_selection}
+            on_rename={workbench_state.request_rename_file}
+            on_reset={workbench_state.request_reset_file}
+            on_reorder={workbench_state.request_reorder_entries}
+          />
+        ) : (
+          <AppContentState
+            status={workbench_state.cache_status === "error" ? "error" : "loading"}
+            on_retry={() => void workbench_state.refresh_snapshot()}
+          />
+        )}
       </FileDropZone>
       <WorkbenchCommandBar
         can_start_translation={can_start_translation}

@@ -126,6 +126,7 @@ function create_project_change_signal(
   const updated_sections = options.updatedSections ?? ["project", "files", "items"];
   return {
     seq,
+    sectionSeqs: Object.fromEntries(updated_sections.map((section) => [section, seq])),
     reason: options.reason ?? "project_read_sections",
     updated_sections,
     results: [],

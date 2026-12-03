@@ -83,40 +83,48 @@ export function GlossaryPage(): JSX.Element {
         }}
       />
       <div className="glossary-page__table-host">
-        <FileDropZone
-          label={t("app.drop.release")}
-          disabled={glossary_page_state.readonly}
-          on_path_drop={(path) => {
-            void glossary_page_state.editing.import_entries_from_path(path);
-          }}
-          on_drop_issue={(issue) => {
-            push_toast(
-              "warning",
-              issue === "multiple" ? t("app.drop.multiple_unavailable") : t("app.drop.unavailable"),
-            );
-          }}
-        >
-          <GlossaryTable
-            entries={glossary_page_state.table.filtered_entries}
-            sort_state={glossary_page_state.table.sort_state}
-            readonly={glossary_page_state.readonly}
-            reorder_disabled={glossary_page_state.table.reorder_disabled}
-            hit_sort_available={glossary_page_state.hit_sort_available}
-            selected_entry_ids={glossary_page_state.table.selected_entry_ids}
-            active_entry_id={glossary_page_state.table.active_entry_id}
-            anchor_entry_id={glossary_page_state.table.selection_anchor_entry_id}
-            restore_scroll_entry_id={glossary_page_state.table.restore_scroll_entry_id}
-            hit_badge_by_entry_id={glossary_page_state.hit_badge_by_entry_id}
-            on_sort_change={glossary_page_state.table.apply_table_sort_state}
-            on_selection_change={glossary_page_state.table.apply_table_selection}
-            on_open_edit={glossary_page_state.editing.open_edit_dialog}
-            on_toggle_case_sensitive={glossary_page_state.toggle_case_sensitive_for_selected}
-            on_reorder={glossary_page_state.editing.reorder_entries}
-            on_query_entry_source={glossary_page_state.query_entry_source_from_hit}
-            on_search_entry_relations={glossary_page_state.search_entry_relations_from_hit}
+        {glossary_page_state.quality_status === "ready" ? (
+          <FileDropZone
+            label={t("app.drop.release")}
+            disabled={glossary_page_state.readonly}
+            on_path_drop={(path) => {
+              void glossary_page_state.editing.import_entries_from_path(path);
+            }}
+            on_drop_issue={(issue) => {
+              push_toast(
+                "warning",
+                issue === "multiple"
+                  ? t("app.drop.multiple_unavailable")
+                  : t("app.drop.unavailable"),
+              );
+            }}
+          >
+            <GlossaryTable
+              entries={glossary_page_state.table.filtered_entries}
+              sort_state={glossary_page_state.table.sort_state}
+              readonly={glossary_page_state.readonly}
+              reorder_disabled={glossary_page_state.table.reorder_disabled}
+              hit_sort_available={glossary_page_state.hit_sort_available}
+              selected_entry_ids={glossary_page_state.table.selected_entry_ids}
+              active_entry_id={glossary_page_state.table.active_entry_id}
+              anchor_entry_id={glossary_page_state.table.selection_anchor_entry_id}
+              restore_scroll_entry_id={glossary_page_state.table.restore_scroll_entry_id}
+              hit_badge_by_entry_id={glossary_page_state.hit_badge_by_entry_id}
+              on_sort_change={glossary_page_state.table.apply_table_sort_state}
+              on_selection_change={glossary_page_state.table.apply_table_selection}
+              on_open_edit={glossary_page_state.editing.open_edit_dialog}
+              on_toggle_case_sensitive={glossary_page_state.toggle_case_sensitive_for_selected}
+              on_reorder={glossary_page_state.editing.reorder_entries}
+              on_query_entry_source={glossary_page_state.query_entry_source_from_hit}
+              on_search_entry_relations={glossary_page_state.search_entry_relations_from_hit}
+            />
+          </FileDropZone>
+        ) : (
+          <AppContentState
+            status={glossary_page_state.quality_status === "error" ? "error" : "loading"}
+            on_retry={glossary_page_state.reload_quality_rule_snapshot}
           />
-        </FileDropZone>
-        {glossary_page_state.quality_status === "error" && <AppContentState status="error" />}
+        )}
       </div>
       <GlossaryCommandBar
         ready={glossary_page_state.quality_status === "ready"}
