@@ -1,3 +1,4 @@
+import type { SearchModelConfig } from "../domain/search";
 import type { ModelConfig, ModelSelection, ModelThinkingLevel } from "../domain/model";
 import type { ModelGroup, ProviderCatalogEntry } from "../domain/model-provider";
 export type ModelProvidersResponse = { providers: readonly ProviderCatalogEntry[] };
@@ -6,21 +7,31 @@ export type ModelEntrySnapshot = ModelConfig & {
   available_thinking_levels: ModelThinkingLevel[];
 };
 
+export type SearchModelEntrySnapshot = SearchModelConfig & {
+  name: string;
+  docs_url: string;
+  icon: ProviderCatalogEntry["icon"];
+};
 export type ModelPageSnapshot = {
+  search_models: SearchModelEntrySnapshot[];
   model_selection: ModelSelection;
   models: ModelEntrySnapshot[];
 };
 
 export type ModelPageSnapshotResponse = { snapshot: ModelPageSnapshot };
 
-export type ModelTestResponse = {
-  result_msg: string;
+/** 所有连接测试都返回诊断结果，只有 LLM 请求附带 token 统计。 */
+export type ConnectionTestResponse = {
   success: boolean;
+  result_msg: string;
+  response_time_ms: number;
+  error_reason: string;
+};
+
+export type ModelTestResponse = ConnectionTestResponse & {
   input_tokens: number;
   reasoning_tokens: number;
   output_tokens: number;
-  response_time_ms: number;
-  error_reason: string;
 };
 
 export type ModelPatch = Partial<{

@@ -75,8 +75,9 @@ export function ModelFieldInput({
       }}
     />
   );
+  // 编辑时由弹窗处理 Esc，避免预览提示先吞掉关闭操作。
   return preview ? (
-    <Tooltip disabled={!text || Boolean(validation.input.error_message)}>
+    <Tooltip disabled={!text || draft !== null}>
       <TooltipTrigger render={<span className="inline-flex">{input}</span>} />
       <TooltipContent side="left">{text}</TooltipContent>
     </Tooltip>

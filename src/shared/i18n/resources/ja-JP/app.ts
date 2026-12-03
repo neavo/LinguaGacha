@@ -17,8 +17,11 @@ export const ja_jp_app = {
   },
   model: {
     catalog_updated: "モデルデータベースを更新しました",
-    group: { llm_preset: "プリセットモデル", llm_user: "マイモデル" },
+    group: { search: "マイ検索", llm_preset: "プリセットモデル", llm_user: "マイモデル" },
     usage: {
+      agent_search: "検索モデル",
+      agent_search_description:
+        "ウェブ上の情報を検索するモデル。使用するタイミングはメインモデルが判断します。",
       agent: "メインモデル",
       agent_batch_translation: "翻訳モデル",
       agent_media: "音声・動画モデル",

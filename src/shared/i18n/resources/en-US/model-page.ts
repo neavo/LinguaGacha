@@ -18,6 +18,7 @@ export const en_us_model_page = {
   },
   title: "Model management",
   category: {
+    search: { description: "Built-in web search providers" },
     llm_preset: {
       description: "Specialized model providers built into the app",
     },
@@ -50,6 +51,7 @@ export const en_us_model_page = {
     },
   },
   feedback: {
+    search_api_key_not_configured: "Set an API key for this search provider first.",
     protocol_changed_check_api_url:
       "Protocol changed. Check whether the API URL needs to be updated …",
     delete_last_one: "Keep at least one model in My models",
@@ -62,6 +64,7 @@ export const en_us_model_page = {
     test_failed: "Failed to test the model. Please try again later …",
   },
   fields: {
+    docs: { title: "Official documentation" },
     protocol: {
       title: "API protocol",
       description: "Request protocol used by this model configuration",

@@ -1,22 +1,12 @@
+import type { SearchResponse } from "../../../domain/search";
 import { Type, type Static } from "typebox";
 
-export const SEARCH_TIMEOUT_MS = 15_000; // 执行与模型说明共用时限。
-
-const SEARCH_PROVIDER_SCHEMA = Type.Union([
-  Type.Literal("deepseek"),
-  Type.Literal("exa"),
-  Type.Literal("tavily"),
-  Type.Literal("firecrawl"),
-  Type.Literal("anysearch"),
-  Type.Literal("keenable"),
-]);
-export type SearchProvider = Static<typeof SEARCH_PROVIDER_SCHEMA>;
+export type { SearchResponse } from "../../../domain/search";
 
 /** 公开参数同时用于生成模型声明和宿主校验。 */
 export const SEARCH_INPUT_SCHEMA = Type.Object(
   {
     query: Type.String({ minLength: 1, pattern: "\\S" }),
-    provider: Type.Optional(SEARCH_PROVIDER_SCHEMA),
   },
   { additionalProperties: false },
 );
@@ -29,10 +19,4 @@ export const WORKSPACE_SEARCH_REQUEST_SCHEMA = Type.Object(
   { additionalProperties: false },
 );
 export type WorkspaceSearchRequest = Static<typeof WORKSPACE_SEARCH_REQUEST_SCHEMA>;
-export type SearchResponse = Readonly<{
-  provider: SearchProvider;
-  status: number;
-  contentType: string;
-  body: string;
-}>;
 export type SearchPort = (input: SearchInput, signal: AbortSignal) => Promise<SearchResponse>;

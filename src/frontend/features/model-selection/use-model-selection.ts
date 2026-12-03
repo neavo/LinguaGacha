@@ -1,7 +1,7 @@
 import { push_error_toast } from "@frontend/app/feedback/desktop-toast";
 import { useCallback, useEffect, useEffectEvent, useRef, useState } from "react";
 
-import { normalize_model_selection, type ModelSelectionTarget } from "@domain/model";
+import { normalize_model_selection, type LlmSelectionTarget } from "@domain/model";
 import { useRuntimeSnapshot } from "@frontend/app/state/use-desktop-state";
 import { useModelCatalogRevision } from "@frontend/app/state/model-catalog-store";
 import { api_fetch, api_get } from "@frontend/app/desktop/desktop-api";
@@ -23,6 +23,7 @@ export type ModelSelectionController = {
 const EMPTY_SNAPSHOT: ModelSelectionSnapshot = {
   model_selection: normalize_model_selection({}),
   models: [],
+  search_models: [],
   providers: [],
 };
 
@@ -100,7 +101,7 @@ export function useModelSelection(): ModelSelectionController {
 /** 从公开快照读取用途生效模型；可跟随用途未指定时回退主控模型，失效选择不伪造回退项。 */
 export function read_selected_model(
   controller: ModelSelectionController,
-  usage: ModelSelectionTarget,
+  usage: LlmSelectionTarget,
 ): ModelSelectionOption | null {
   const selection = controller.snapshot.model_selection;
   const selected_id = selection[usage] ?? selection.agent;

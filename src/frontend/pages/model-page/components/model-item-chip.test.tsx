@@ -9,9 +9,9 @@ import {
 import { create_model_snapshot } from "@frontend/pages/model-page/model-test-fixture";
 import { LocaleProvider } from "@frontend/app/locale/locale-provider";
 import { TooltipProvider } from "@frontend/shadcn/tooltip";
-import { ModelItemChip } from "./model-item-chip";
+import { LlmItemChip } from "./model-item-chip";
 
-describe("ModelItemChip", () => {
+describe("LlmItemChip", () => {
   const container = document.createElement("div");
   let root: Root;
 
@@ -32,7 +32,7 @@ describe("ModelItemChip", () => {
         root.render(
           <LocaleProvider locale="zh-CN">
             <TooltipProvider>
-              <ModelItemChip
+              <LlmItemChip
                 model={model}
                 icon={null}
                 index={0}

@@ -1,6 +1,8 @@
+import type { SearchModelEntrySnapshot } from "./model-page";
+import type { SearchProviderId } from "../domain/search";
 import type {
   ModelSelection,
-  ModelSelectionTarget,
+  LlmSelectionTarget,
   AgentFunctionUsage,
   ModelProviderId,
   ModelThinkingLevel,
@@ -18,8 +20,9 @@ export type ModelSelectionInput = {
 /** 页面为菜单选择补充用途，跟随项用于可跟随主控的功能模型。 */
 export type ModelSelectionChange =
   | (ModelSelectionInput & {
-      target: ModelSelectionTarget;
+      target: LlmSelectionTarget;
     })
+  | { target: "agent_search"; model_id: SearchProviderId }
   | { target: AgentFunctionUsage; model_id: null };
 
 /** 任务入口可见的非敏感模型摘要。 */
@@ -36,8 +39,10 @@ export type ModelSelectionOption = {
 /** 任务选择菜单只携带实际使用的供应商视觉身份，避免按模型重复传输图标。 */
 export type ModelSelectionProvider = Pick<ProviderCatalogEntry, "provider_id" | "icon">;
 
+export type SearchSelectionOption = Pick<SearchModelEntrySnapshot, "id" | "name" | "icon">;
 /** renderer 查询与选择命令共用的公开快照。 */
 export type ModelSelectionSnapshot = {
+  search_models: SearchSelectionOption[];
   model_selection: ModelSelection;
   models: ModelSelectionOption[];
   providers: ModelSelectionProvider[];

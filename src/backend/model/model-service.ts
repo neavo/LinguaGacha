@@ -1,3 +1,12 @@
+import {
+  SEARCH_PROVIDERS,
+  is_search_provider_id,
+  valid_search_key,
+  normalize_search_models,
+  type SearchModelConfig,
+  type SearchProviderId,
+} from "../../domain/search";
+import { NO_KEY_REQUIRED, type ProviderIconSnapshot } from "../../domain/model-provider";
 import type { ChatGPTLogoutResponse } from "../../shared/model-auth";
 import { migrate_model_settings } from "../migration/model-settings-migration";
 import type { AcpService } from "../acp/acp-service";
@@ -43,7 +52,10 @@ import type { ModelListResult } from "../../shared/model-catalog";
 import type { ModelPageSnapshotResponse, ModelTestResponse } from "../../shared/model-page";
 import { is_default_provider_api_url, resolve_model_endpoint } from "../../domain/model-endpoint";
 
-type ModelSettings = MutableJsonRecord & { model_selection: ModelSelection };
+type ModelSettings = MutableJsonRecord & {
+  model_selection: ModelSelection;
+  search_models: SearchModelConfig[];
+};
 type ModelEntry = { model: ModelConfig; capability: ResolvedModelCapability }; // 本次读写内复用同一份目录能力。
 
 // 用户模型组为空时，按此顺序预装可用的供应商。
@@ -61,7 +73,9 @@ export class ModelService {
     llm_client: LLMClientPort,
     private readonly runtime_gate: GlobalOperationGate,
     private readonly catalog: PiModelCatalogReader,
-    private readonly providers: ModelProviderCatalogReader,
+    private readonly providers: ModelProviderCatalogReader & {
+      get_search_icon(id: SearchProviderId): ProviderIconSnapshot | null;
+    },
     private readonly log_manager?: Pick<LogManager, "info" | "warning">,
     private readonly auth?: ChatGPTAuthService,
     private readonly acp?: Pick<AcpService, "list_models" | "get_cached_model_capability">,
@@ -164,6 +178,15 @@ export class ModelService {
   /** 模型选择和显式等级在同一配置副本中校验，并由唯一出口保存一次。 */
   public select_model(request: JsonRecord): ModelSelectionSnapshot {
     const target = request["target"];
+    if (target === "agent_search") {
+      const id = request["model_id"];
+      if (!is_search_provider_id(id) || Object.hasOwn(request, "thinking_level"))
+        throw new AppErrors.AppError("request.validation_failed");
+      const { config, models } = this.load_setting_with_models();
+      config.model_selection.agent_search = id;
+      this.app_setting_service.save_setting(config);
+      return this.build_selection_snapshot(config, models);
+    }
     if (target !== "agent" && target !== "agent_batch_translation" && target !== "agent_media") {
       throw new AppErrors.AppError("request.validation_failed", {
         public_details: { field: "target" },
@@ -368,6 +391,62 @@ export class ModelService {
     return this.model_test.run(config, this.normalize_model(model).model);
   }
 
+  /** 在本次配置副本中查找，修改到提交时才生效。 */
+  private find_search_model(models: readonly SearchModelConfig[], id: unknown) {
+    const entry = models.find((item) => item.id === id);
+    if (!entry) throw new AppErrors.AppError("request.validation_failed");
+    return entry;
+  }
+
+  /** 搜索供应商仅允许编辑独立密钥。 */
+  public update_search_model(request: JsonRecord) {
+    const patch = request["patch"];
+    if (
+      !is_json_record(patch) ||
+      Object.keys(patch).length !== 1 ||
+      !valid_search_key(patch["api_key"])
+    )
+      throw new AppErrors.AppError("request.validation_failed");
+    const { config, models } = this.load_setting_with_models();
+    const entry = this.find_search_model(config.search_models, request["id"]);
+    entry.api_key = patch["api_key"].trim();
+    return this.persist_config_and_build_snapshot(config, models);
+  }
+
+  /** 重置密钥并保留供应商的选择和顺序。 */
+  public reset_search_model(request: JsonRecord) {
+    const { config, models } = this.load_setting_with_models();
+    const entry = this.find_search_model(config.search_models, request["id"]);
+    entry.api_key = NO_KEY_REQUIRED;
+    return this.persist_config_and_build_snapshot(config, models);
+  }
+
+  /** 排序须完整覆盖现有条目；移除已消费的 ID 同时检出重复。 */
+  public reorder_search_models(request: JsonRecord) {
+    const { config, models } = this.load_setting_with_models();
+    const remaining = new Map(config.search_models.map((item) => [item.id, item]));
+    const ids = request["ordered_ids"];
+    if (!Array.isArray(ids) || ids.length !== remaining.size)
+      throw new AppErrors.AppError("request.validation_failed");
+    config.search_models = ids.map((id) => {
+      const entry = is_search_provider_id(id) ? remaining.get(id) : undefined;
+      if (!entry) throw new AppErrors.AppError("request.validation_failed");
+      remaining.delete(entry.id);
+      return entry;
+    });
+    return this.persist_config_and_build_snapshot(config, models);
+  }
+
+  /** 测试读取已保存的搜索凭据，无需解析 LLM 能力。 */
+  public test_search_model(request: JsonRecord) {
+    const config = this.app_setting_service.read_setting();
+    const entry = this.find_search_model(
+      normalize_search_models(config["search_models"]),
+      request["id"],
+    );
+    return this.model_test.run_search(config, entry);
+  }
+
   /** 服务关闭时回收模型测试占用的资源。 */
   public dispose(): Promise<void> {
     return this.model_test.dispose();
@@ -432,7 +511,8 @@ export class ModelService {
       return normalized;
     });
     const model_selection = this.normalize_selection_for_models(selection, models);
-    const updated: ModelSettings = { ...config, model_selection };
+    const search_models = normalize_search_models(config["search_models"]);
+    const updated: ModelSettings = { ...config, model_selection, search_models };
     if (persist_changes) {
       const configs = models.map(({ model }) => model);
       if (
@@ -566,12 +646,17 @@ export class ModelService {
 
   /** 模型条目属于本次读取，写入设置缓存时另行复制。 */
   private build_snapshot_response(
-    config: { model_selection: ModelSelection },
+    config: ModelSettings,
     models: readonly ModelEntry[],
   ): ModelPageSnapshotResponse {
     return {
       snapshot: {
         model_selection: { ...config.model_selection },
+        search_models: config.search_models.map((item) => ({
+          ...item,
+          ...SEARCH_PROVIDERS[item.id],
+          icon: this.providers.get_search_icon(item.id),
+        })),
         models: models.map(({ model, capability }) => ({
           ...model,
           group: this.providers.resolve(model.provider).group,
@@ -583,7 +668,7 @@ export class ModelService {
 
   /** 生成任务入口需要的窄快照，只公开模型选择与直接控制所需的非敏感配置。 */
   private build_selection_snapshot(
-    config: { model_selection: ModelSelection },
+    config: ModelSettings,
     models: readonly ModelEntry[],
   ): ModelSelectionSnapshot {
     const providers = new Map<string, ModelSelectionProvider>();
@@ -605,6 +690,11 @@ export class ModelService {
     });
     return {
       model_selection: { ...config.model_selection },
+      search_models: config.search_models.map(({ id }) => ({
+        id,
+        name: SEARCH_PROVIDERS[id].name,
+        icon: this.providers.get_search_icon(id),
+      })),
       models: options,
       providers: [...providers.values()],
     };

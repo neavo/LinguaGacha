@@ -73,6 +73,7 @@ describe("模型配置", () => {
     ).toEqual({
       agent: "agent-model",
       agent_batch_translation: null,
+      agent_search: "deepseek",
       agent_media: "media-model",
     });
   });

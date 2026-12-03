@@ -18,6 +18,7 @@ export const de_de_model_page = {
   },
   title: "Modellverwaltung",
   category: {
+    search: { description: "Integrierte Anbieter für die Websuche" },
     llm_preset: {
       description: "In der App integrierte spezialisierte Modellanbieter",
     },
@@ -50,6 +51,8 @@ export const de_de_model_page = {
     },
   },
   feedback: {
+    search_api_key_not_configured:
+      "Bitte zuerst den API-Schlüssel für diesen Suchanbieter eingeben.",
     protocol_changed_check_api_url:
       "Protokoll geändert. Prüfe, ob die API-URL angepasst werden muss …",
     delete_last_one: "Unter „Meine Modelle“ muss mindestens ein Modell bleiben",
@@ -63,6 +66,7 @@ export const de_de_model_page = {
     test_failed: "Modelltest fehlgeschlagen. Bitte später erneut versuchen …",
   },
   fields: {
+    docs: { title: "Offizielle Dokumentation" },
     protocol: {
       title: "API-Protokoll",
       description: "Anfrageprotokoll für diese Modellkonfiguration",

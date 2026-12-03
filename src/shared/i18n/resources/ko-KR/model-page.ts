@@ -17,6 +17,7 @@ export const ko_kr_model_page = {
   },
   title: "모델 관리",
   category: {
+    search: { description: "기본 제공 웹 검색 공급자" },
     llm_preset: { description: "앱에 내장된 특수 모델 제공업체" },
     llm_user: { description: "직접 관리하는 범용 모델 제공업체" },
   },
@@ -47,6 +48,7 @@ export const ko_kr_model_page = {
     },
   },
   feedback: {
+    search_api_key_not_configured: "먼저 검색 공급자의 API 키를 설정하세요.",
     protocol_changed_check_api_url:
       "프로토콜을 변경했습니다. API URL을 수정해야 하는지 확인해 주세요 …",
     delete_last_one: "내 모델에 모델을 하나 이상 남겨 두세요",
@@ -59,6 +61,7 @@ export const ko_kr_model_page = {
     test_failed: "모델 테스트에 실패했습니다. 잠시 후 다시 시도해 주세요 …",
   },
   fields: {
+    docs: { title: "공식 문서" },
     protocol: { title: "API 프로토콜", description: "이 모델 설정에 사용할 요청 프로토콜" },
     speed: {
       ultrafast: "UltraFast",

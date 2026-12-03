@@ -16,13 +16,19 @@ it("功能模型可恢复跟随，主控模型只能通过分组菜单切换", a
     await act(async () =>
       root.render(
         <ModelUsageSlots
+          search_models={[]}
           models={[
             create_model_snapshot({ id: "custom-1", name: "自定义翻译", provider: "removed" }),
           ]}
           providers={[
             { provider_id: "custom", icon: { data_url: "custom.svg", monochrome: false } },
           ]}
-          selection={{ agent: "main", agent_batch_translation: "custom-1", agent_media: null }}
+          selection={{
+            agent: "main",
+            agent_batch_translation: "custom-1",
+            agent_search: "deepseek" as const,
+            agent_media: null,
+          }}
           disabled={false}
           on_select={on_select}
         />,

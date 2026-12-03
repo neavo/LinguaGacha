@@ -1,3 +1,5 @@
+import type { SearchModelEntrySnapshot } from "@shared/model-page";
+import { SearchBasicSettingsDialog } from "./dialogs/search-basic-settings-dialog";
 import { DragDropProvider, type DragDropEventHandlers } from "@dnd-kit/react";
 import { useAntigravityAuthSnapshot } from "@frontend/app/state/model-auth-store";
 import { useExternalLink } from "@frontend/app/desktop/use-external-link";
@@ -10,7 +12,7 @@ import {
   type ModelGroup,
   MODEL_GROUPS,
   DEFAULT_CUSTOM_PROVIDER_ID,
-  MODEL_SELECTION_TARGETS,
+  LLM_SELECTION_TARGETS,
   type ModelSelectionTarget,
 } from "@domain/model";
 import { useEffect, useEffectEvent, useMemo, useState, type JSX } from "react";
@@ -22,8 +24,11 @@ import { useI18n } from "@frontend/app/locale/locale-context";
 import "@frontend/pages/model-page/model-page.css";
 import { push_toast } from "@frontend/app/feedback/desktop-toast";
 import { ModelCategoryCard } from "@frontend/pages/model-page/components/model-category-card";
-import { ModelItemChip } from "@frontend/pages/model-page/components/model-item-chip";
-import { ModelItemMenu } from "@frontend/pages/model-page/components/model-item-menu";
+import { LlmItemChip, ModelItemChip } from "@frontend/pages/model-page/components/model-item-chip";
+import {
+  SearchItemMenu,
+  ModelItemMenu,
+} from "@frontend/pages/model-page/components/model-item-menu";
 import { ModelUsageSlots } from "@frontend/pages/model-page/components/model-usage-slots";
 import { ModelAdvancedSettingsDialog } from "@frontend/pages/model-page/dialogs/model-advanced-settings-dialog";
 import { ModelBasicSettingsDialog } from "@frontend/pages/model-page/dialogs/model-basic-settings-dialog";
@@ -76,8 +81,25 @@ export function ModelPage(): JSX.Element {
   };
   const llm_preset = useReorder({ ...reorder_options, ids: ids.llm_preset });
   const llm_user = useReorder({ ...reorder_options, ids: ids.llm_user });
-  const reorder = { llm_preset, llm_user };
-  const group_of = (id: unknown) => (typeof id === "string" ? by_id.get(id)?.group : undefined);
+  // 拖拽 ID 带分组前缀，同名 LLM 与搜索供应商可同时出现在页面。
+  const search_entries = new Map<string, SearchModelEntrySnapshot>(
+    model_page_state.snapshot.search_models.map((entry) => [`search:${entry.id}`, entry]),
+  );
+  const search_ids = [...search_entries.keys()];
+  const search = useReorder({
+    disabled: model_page_state.readonly,
+    ids: search_ids,
+    on_reorder: (ids) =>
+      model_page_state.request_reorder_models(
+        ids.map((id) => search_entries.get(id)!.id),
+        "search",
+      ),
+  });
+  const reorder = { llm_preset, llm_user, search };
+  function group_of(id: unknown) {
+    if (typeof id !== "string") return undefined;
+    return search_entries.has(id) ? "search" : by_id.get(id)?.group;
+  }
   const [outside_group, set_outside_group] = useState(false); // 离开来源组时显示已保存的顺序。
 
   const on_drag_start: DragDropEventHandlers<ModelDropData>["onDragStart"] = (event, manager) => {
@@ -97,19 +119,27 @@ export function ModelPage(): JSX.Element {
     set_outside_group(false);
     const id = event.operation.source?.id;
     if (typeof id !== "string") return;
-    const group = by_id.get(id)?.group;
+    const group = group_of(id);
     if (!group) return;
     const target = event.operation.target;
     reorder[group].events.onDragEnd(
       group_of(target?.id) === group ? event : { ...event, canceled: true },
       manager,
     );
-    if (!event.canceled && target?.data.usage)
-      void model_page_state.request_select_model_usage({ target: target.data.usage, model_id: id });
+    const usage = target?.data.usage;
+    if (!usage || event.canceled) return;
+    if (group === "search") {
+      const entry = search_entries.get(id);
+      if (usage === "agent_search" && entry)
+        void model_page_state.request_select_model_usage({ target: usage, model_id: entry.id });
+    } else if (usage !== "agent_search")
+      void model_page_state.request_select_model_usage({ target: usage, model_id: id });
   };
   const displayed_models = (group: ModelGroup) =>
     (outside_group ? ids[group] : reorder[group].ordered_ids).map((id) => by_id.get(id)!);
-  const drag_disabled = model_page_state.readonly || llm_preset.pending || llm_user.pending;
+  const drag_disabled =
+    model_page_state.readonly || llm_preset.pending || llm_user.pending || search.pending;
+  const active_search = model_page_state.active_dialog_search;
 
   return (
     <div
@@ -128,12 +158,29 @@ export function ModelPage(): JSX.Element {
       <ChatGPTLoginDialog login={chatgpt_login} />
       <AppConfirmDialog
         open={confirm_state !== null}
-        description={confirm_state ? t(`model_page.confirm.${confirm_state.kind}.description`) : ""}
+        description={
+          confirm_state
+            ? t(
+                `model_page.confirm.${confirm_state.kind === "reset_search" ? "reset" : confirm_state.kind}.description`,
+              )
+            : ""
+        }
         onConfirm={model_page_state.confirm_dialog}
         onClose={model_page_state.close_confirm}
         confirmDisabled={confirm_state?.kind === "logout" && model_page_state.auth_disabled}
       />
 
+      {active_search && (
+        <SearchBasicSettingsDialog
+          key={active_search.id}
+          model={active_search}
+          readonly={model_page_state.readonly}
+          test_disabled={model_page_state.test_disabled}
+          on_save={(key) => model_page_state.update_search_key(active_search.id, key)}
+          on_test={() => void model_page_state.request_test_model(active_search.id, "search")}
+          on_close={model_page_state.close_dialog}
+        />
+      )}
       {model && dialog_state?.kind === "basic" && (
         <ModelBasicSettingsDialog
           key={model.id}
@@ -167,6 +214,7 @@ export function ModelPage(): JSX.Element {
         onDragEnd={on_drag_end}
       >
         <ModelUsageSlots
+          search_models={model_page_state.snapshot.search_models}
           models={model_page_state.snapshot.models}
           providers={providers}
           selection={model_page_state.snapshot.model_selection}
@@ -193,13 +241,13 @@ export function ModelPage(): JSX.Element {
               }
             >
               {displayed_models(group).map((entry, index) => (
-                <ModelItemChip
+                <LlmItemChip
                   key={entry.id}
                   icon={find_provider(entry.provider)?.icon ?? null}
                   model={entry}
                   index={index}
                   drag_disabled={drag_disabled}
-                  usages={MODEL_SELECTION_TARGETS.filter(
+                  usages={LLM_SELECTION_TARGETS.filter(
                     (usage) => model_page_state.snapshot.model_selection[usage] === entry.id,
                   )}
                   menu={
@@ -224,6 +272,32 @@ export function ModelPage(): JSX.Element {
               ))}
             </ModelCategoryCard>
           ))}
+          <ModelCategoryCard group="search">
+            {(outside_group ? search_ids : search.ordered_ids).map((id, index) => {
+              const entry = search_entries.get(id)!;
+              return (
+                <ModelItemChip
+                  key={id}
+                  model={{ id, name: entry.name, group: "search" }}
+                  icon={entry.icon}
+                  index={index}
+                  drag_disabled={drag_disabled}
+                  usages={
+                    model_page_state.snapshot.model_selection.agent_search === entry.id
+                      ? ["agent_search"]
+                      : []
+                  }
+                  menu={
+                    <SearchItemMenu
+                      readonly={model_page_state.readonly}
+                      on_open={() => model_page_state.open_dialog("search_basic", entry.id)}
+                      on_reset={() => model_page_state.request_reset_model(entry.id, "search")}
+                    />
+                  }
+                />
+              );
+            })}
+          </ModelCategoryCard>
         </section>
       </DragDropProvider>
       {model_page_state.load_status === "error" && <AppContentState status="error" />}

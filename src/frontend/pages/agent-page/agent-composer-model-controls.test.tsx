@@ -24,9 +24,11 @@ describe("AgentComposerModelControls", () => {
     on_agent_model_select.mockClear();
     controller = {
       snapshot: {
+        search_models: [{ id: "deepseek", name: "DeepSeek", icon: null }],
         model_selection: {
           agent: "a",
           agent_batch_translation: null,
+          agent_search: "deepseek" as const,
           agent_media: null,
         },
         models: [
@@ -68,6 +70,7 @@ describe("AgentComposerModelControls", () => {
     const trigger = functions_trigger();
     await act(async () => trigger.dispatchEvent(new FocusEvent("focusin", { bubbles: true })));
     const tooltip = document.querySelector(".agent-function-models__tooltip")!;
+    expect(tooltip.children[7]!.textContent).toBe("DeepSeek");
     expect(tooltip.children[3]!.textContent).toBe("app.model.usage.follow");
     expect(tooltip.children[1]!.textContent).toBe("模型 A");
     expect(tooltip.textContent).toContain("媒体 C");

@@ -23,9 +23,11 @@ describe("ModelSelectionMenu", () => {
     root = createRoot(host);
     controller = {
       snapshot: {
+        search_models: [],
         model_selection: {
           agent: "a",
           agent_batch_translation: "a",
+          agent_search: "deepseek" as const,
           agent_media: null,
         },
         models: [

@@ -357,6 +357,10 @@ export function register_api_routes(context: ApiRouteContext): void {
   context.postJson("/api/models/reset-preset", (body) => models.reset_preset_model(body));
   context.postJson("/api/models/reorder", (body) => models.reorder_model(body));
   context.postJson("/api/models/list-available", (body) => models.list_available_models(body));
+  context.postJson("/api/models/search/update", (body) => models.update_search_model(body));
+  context.postJson("/api/models/search/reset", (body) => models.reset_search_model(body));
+  context.postJson("/api/models/search/reorder", (body) => models.reorder_search_models(body));
+  context.postJson("/api/models/search/test", (body) => models.test_search_model(body));
   context.postJson("/api/models/test", (body) => models.test_model(body));
 
   context.postJson("/api/batch-translation/start", (body) =>

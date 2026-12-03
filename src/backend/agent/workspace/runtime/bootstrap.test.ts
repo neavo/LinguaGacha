@@ -264,18 +264,17 @@ it("停止绘字脚本时向宿主传递取消并等待窗口收尾", async () =
 
 it("搜索 SDK 经真实 IPC 保留原生响应并校验参数", async () => {
   const response = {
-    provider: "tavily" as const,
     status: 200,
-    contentType: "text/event-stream",
-    body: 'data: {"result":{"isError":false,"content":[{"text":"quota exhausted"}]}}\n\n',
+    contentType: "application/json",
+    body: '{"detail":"quota exhausted"}',
   };
   const search = vi.fn(async () => response);
   const result = await run(
     `
     import {search} from '@lg/search';
     import assert from 'node:assert/strict';
-    await assert.rejects(search({query: ' '}), /Invalid workspace search request/);
-    console.log(JSON.stringify(await search({query: 'fixture', provider: 'tavily'})));
+    await assert.rejects(search({query:'fixture', provider:'tavily'}), /Invalid workspace search request/);
+    console.log(JSON.stringify(await search({query: 'fixture'})));
   `,
     undefined,
     undefined,

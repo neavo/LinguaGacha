@@ -1,3 +1,4 @@
+import { DEFAULT_SEARCH_PROVIDER_ID, is_search_provider_id, type SearchProviderId } from "./search";
 import { resolve_app_locale } from "./app-language";
 import { read_json_integer, read_json_number, read_json_record, type JsonRecord } from "./json";
 import { normalize_model_agent_config, type ModelAgentConfig } from "./model-agent";
@@ -46,16 +47,19 @@ export function normalize_model_speed_level(
 /** 可跟随用途以 null 表示跟随，失效选择也恢复为 null。 */
 export const AGENT_FUNCTION_USAGES = ["agent_batch_translation", "agent_media"] as const;
 export type AgentFunctionUsage = (typeof AGENT_FUNCTION_USAGES)[number];
-/** 全应用共用的模型用途，按主控优先顺序排列。 */
-export const MODEL_SELECTION_TARGETS = ["agent", ...AGENT_FUNCTION_USAGES] as const;
+/** LLM 解析和旧模型 ID 迁移只处理这些用途。 */
+export const LLM_SELECTION_TARGETS = ["agent", ...AGENT_FUNCTION_USAGES] as const;
+export type LlmSelectionTarget = (typeof LLM_SELECTION_TARGETS)[number];
+export const MODEL_SELECTION_TARGETS = [...LLM_SELECTION_TARGETS, "agent_search"] as const;
 export type ModelSelectionTarget = (typeof MODEL_SELECTION_TARGETS)[number];
 /** 批量工具只允许按这些用途解析用户配置。 */
 export const AGENT_MODEL_USAGES = ["agent", "batch_translation", "media"] as const;
 export type AgentModelUsage = (typeof AGENT_MODEL_USAGES)[number];
 
-/** 主控模型与可跟随主控的功能模型偏好。 */
+/** LLM 功能用途可跟随主控；搜索用途始终指向独立供应商。 */
 export type ModelSelection = {
   agent: string;
+  agent_search: SearchProviderId;
   agent_media: string | null;
   agent_batch_translation: string | null;
 };
@@ -231,6 +235,9 @@ export function normalize_model_selection(value: unknown): ModelSelection {
     agent_batch_translation:
       read_model_selection_id(record["agent_batch_translation"]) ||
       (legacy_translation === agent ? null : legacy_translation),
+    agent_search: is_search_provider_id(record["agent_search"])
+      ? record["agent_search"]
+      : DEFAULT_SEARCH_PROVIDER_ID,
     agent_media: read_model_selection_id(record["agent_media"]) || null,
   };
 }

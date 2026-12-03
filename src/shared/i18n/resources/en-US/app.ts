@@ -17,8 +17,11 @@ export const en_us_app = {
   },
   model: {
     catalog_updated: "Model database updated",
-    group: { llm_preset: "Preset models", llm_user: "My models" },
+    group: { search: "My search", llm_preset: "Preset models", llm_user: "My models" },
     usage: {
+      agent_search: "Search model",
+      agent_search_description:
+        "Model used to search the web. The main model decides when to use it.",
       agent: "Main model",
       agent_batch_translation: "Translation model",
       agent_media: "Media model",

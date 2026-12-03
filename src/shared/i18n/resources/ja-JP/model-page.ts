@@ -17,6 +17,7 @@ export const ja_jp_model_page = {
   },
   title: "モデル管理",
   category: {
+    search: { description: "内蔵のウェブ検索プロバイダー" },
     llm_preset: { description: "アプリに組み込まれた専用モデルプロバイダー" },
     llm_user: { description: "自分で管理する汎用モデルプロバイダー" },
   },
@@ -47,6 +48,7 @@ export const ja_jp_model_page = {
     },
   },
   feedback: {
+    search_api_key_not_configured: "先にこの検索プロバイダーの API キーを設定してください。",
     protocol_changed_check_api_url:
       "プロトコルを切り替えました。API URL の変更が必要か確認してください …",
     delete_last_one: "マイモデルには少なくとも 1 つのモデルが必要です",
@@ -59,6 +61,7 @@ export const ja_jp_model_page = {
     test_failed: "モデルのテストに失敗しました。しばらくしてから再試行してください …",
   },
   fields: {
+    docs: { title: "公式ドキュメント" },
     protocol: {
       title: "API プロトコル",
       description: "このモデル設定で使用するリクエストプロトコル",
