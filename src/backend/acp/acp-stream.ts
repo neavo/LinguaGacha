@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import {
   createAssistantMessageEventStream,
   getCurrentSystemPrompt,
@@ -24,7 +23,6 @@ import {
 } from "./acp-client";
 import { open_mcp_bridge } from "./acp-mcp-bridge";
 
-const WARM_LIMIT = 4; // 暖会话独占 agy 进程，槽位上限约束后台资源。
 const TOOL_WAIT_MS = 3_600_000; // 回收长时间等待 Pi 回填工具结果的会话。
 // ACP 的 tools/call 没有批次边界；短暂防抖聚合常规并发调用，迟到项由续跑阶段再次交付。
 const CALL_GROUP_MS = 50;
@@ -252,7 +250,7 @@ type OpenClient = (
   signal: AbortSignal,
 ) => Promise<{ client: AcpClient; release: () => Promise<void> }>;
 type ActivePrompt = { response: Promise<AcpPromptResult>; tool_context?: ReplayMessage[] };
-/** 一个 ACP 会话可跨多次 Pi 流调用；工具结果必须恢复原来的 prompt。 */
+/** 一个 ACP 会话可跨多次 Pi 流调用，工具结果必须交回原来的 prompt。 */
 class Binding {
   readonly controller = new AbortController();
   private lease?: Awaited<ReturnType<OpenClient>>;
@@ -271,7 +269,7 @@ class Binding {
     { call: ToolCall; reply: ReturnType<typeof Promise.withResolvers<unknown>>; sent: boolean }
   >();
   closing?: Promise<void>;
-  /** 等待工具回填的绑定仍占用槽位。 */
+  /** 仍在生成或等待工具回填的绑定不能直接重放历史。 */
   get idle() {
     return !this.writer && !this.pending.size;
   }
@@ -281,7 +279,7 @@ class Binding {
     readonly boundary: symbol,
     private system: string,
     private readonly tools: Tool[],
-    readonly warm: boolean,
+    private readonly warm: boolean,
     readonly chat_id: string,
     private readonly open: OpenClient,
     private readonly version: string,
@@ -327,7 +325,14 @@ class Binding {
       this.session = "";
     }
     signal.throwIfAborted();
-    this.lease ??= await this.open(this.tools.length > 0, signal);
+    if (!this.lease) {
+      this.lease = await this.open(this.tools.length > 0, signal);
+      if (this.warm)
+        // 常驻暖会话不再按空闲回收，子进程意外退出时主动清理以免泄露桥接端口或让下轮请求撞错。
+        void this.lease.client.process.exited.then(() => {
+          if (this.idle) void this.close().catch(this.report);
+        });
+    }
     if (this.tools.length && !this.bridge) {
       this.bridge = await open_mcp_bridge(this.tools, this.version, (call) => {
         if (signal.aborted) return Promise.reject(signal.reason);
@@ -486,7 +491,7 @@ class Binding {
 
 /** 同一 SDK 分支只增量发送消息，工程重开或上下文改写后重建 ACP 会话。 */
 export class AcpStreams {
-  private bindings = new Map<string, Binding>();
+  private readonly bindings = new Map<string | symbol, Binding>(); // 带工具的流按对话登记，无工具流各自登记。
   private disposed = false;
   private readonly failed_tools = new Map<
     string,
@@ -507,21 +512,19 @@ export class AcpStreams {
     return (model, context, options) => {
       const writer = new Writer(model);
       void (async () => {
-        const system = getCurrentSystemPrompt(context.messages),
-          tools = getCurrentTools(context.messages);
+        const system = getCurrentSystemPrompt(context.messages);
+        const tools = getCurrentTools(context.messages);
         const warm = !!options?.sessionId && options.cacheRetention !== "none" && tools.length > 0;
-        const key = tools.length ? chat_id : randomUUID();
+        const key = tools.length ? chat_id : Symbol();
         const messages = context.messages.filter((m) => m.role !== "system");
         const identity = tools.length ? JSON.stringify([options?.sessionId, warm, tools]) : "";
         const boundary = read_boundary();
-        let binding: Binding | undefined;
-        let replay = false;
         for (;;) {
           options?.signal?.throwIfAborted();
           if (this.disposed) throw create_provider_error("ACP service closed");
-          const failed = this.failed_tools.get(key);
+          const failed = tools.length ? this.failed_tools.get(chat_id) : undefined;
           if (failed) {
-            this.failed_tools.delete(key);
+            this.failed_tools.delete(chat_id);
             const last_reply = messages.findLast((message) => message.role === "assistant");
             if (
               failed.identity === identity &&
@@ -532,15 +535,12 @@ export class AcpStreams {
             )
               throw failed.error;
           }
-          binding = this.bindings.get(key);
-          if (binding?.closing) {
-            await binding.closing;
-            continue;
-          }
-          replay = !!binding && !binding.matches(system, messages);
+          let binding = this.bindings.get(key);
+          const replay = !!binding && !binding.matches(system, messages);
           if (
             binding &&
-            (binding.identity !== identity ||
+            (binding.closing ||
+              binding.identity !== identity ||
               binding.boundary !== boundary ||
               (!binding.idle && replay))
           ) {
@@ -548,14 +548,6 @@ export class AcpStreams {
             continue;
           }
           if (!binding) {
-            // 槽位在 close 完成前仍登记在表。每次等待后重新选取，登记和占用同步完成。
-            if (warm && [...this.bindings.values()].filter((b) => b.warm).length >= WARM_LIMIT) {
-              const idle = [...this.bindings.values()].find((b) => b.warm && (b.closing || b.idle));
-              if (!idle) throw create_provider_error("All ACP conversation slots are busy");
-              await idle.close();
-              continue;
-            }
-
             binding = new Binding(
               identity,
               boundary,
@@ -565,21 +557,19 @@ export class AcpStreams {
               chat_id,
               this.open,
               this.version(),
-              () => {
-                if (this.bindings.get(key) === binding) this.bindings.delete(key);
-              },
+              () => this.bindings.delete(key),
               (ids, error) => {
                 // 进程立即释放，错误留给本次工具回填；重置或关闭工程也会将其清除。
-                this.failed_tools.set(key, { ids, identity, boundary, error });
+                this.failed_tools.set(chat_id, { ids, identity, boundary, error });
               },
               this.report,
             );
+            // 同步登记后再启动生成。同键请求等待旧绑定自行摘除后才会建立新绑定。
+            this.bindings.set(key, binding);
           }
-          break;
+          await binding.run(writer, messages, model.id, level, system, replay, options?.signal);
+          return;
         }
-        this.bindings.delete(key); // Map 的迭代顺序用于优先回收最久未用的空闲对话。
-        this.bindings.set(key, binding);
-        await binding.run(writer, messages, model.id, level, system, replay, options?.signal);
       })().catch((error: unknown) => writer.fail(error, !!options?.signal?.aborted));
       return writer.stream;
     };

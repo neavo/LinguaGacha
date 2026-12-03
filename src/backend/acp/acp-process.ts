@@ -121,7 +121,7 @@ export async function start_acp_process(
   const local = "127.0.0.1,localhost,::1";
   const args = [
     "acp",
-    // 工具会话使用独立 worker，避免桥接工具进入其他会话。
+    // agy 仅在 --process-per-session 下向模型注入会话级 mcpServers 工具，并用独立 worker 隔离会话。
     ...(process_per_session ? ["--process-per-session"] : []),
     "--include-default-customizations=false",
     "--disable-telemetry",

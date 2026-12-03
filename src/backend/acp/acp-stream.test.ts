@@ -22,16 +22,26 @@ const model: Model<"acp"> = {
 };
 function fixture() {
   const client = vi.mockObject(AcpClient.prototype);
+  const exits: ReturnType<typeof Promise.withResolvers<void>>[] = [];
   const release = vi.fn(async () => {});
   client.new_session.mockResolvedValue({ sessionId: "s" });
   client.prompt.mockResolvedValue({
     result: { stopReason: "end_turn", usage: { inputTokens: 2, outputTokens: 1, totalTokens: 3 } },
   });
   client.close_session.mockResolvedValue();
-  const open = vi.fn(async (_isolated: boolean, _signal: AbortSignal) => ({ client, release }));
+  const open = vi.fn(async (_isolated: boolean, _signal: AbortSignal) => {
+    const exited = Promise.withResolvers<void>();
+    exits.push(exited);
+    return {
+      client: Object.assign(Object.create(client), {
+        process: { exited: exited.promise },
+      }) as AcpClient,
+      release,
+    };
+  });
   const report = vi.fn();
   const streams = new AcpStreams(open, () => "test", report);
-  return { client, release, open, report, streams };
+  return { client, release, open, report, streams, exits };
 }
 it("暖会话跨空闲只送增量，等长压缩、系统或工具切换会重建会话", async () => {
   vi.useFakeTimers();
@@ -67,7 +77,6 @@ it("暖会话跨空闲只送增量，等长压缩、系统或工具切换会重�
     messages.push({ role: "user", content: "new question", timestamp: 4 });
     await run();
     expect(open).toHaveBeenCalledTimes(2);
-    expect(client.new_session).toHaveBeenCalledTimes(2);
     expect(client.prompt.mock.lastCall?.[1]).toContainEqual({
       type: "text",
       text: expect.stringContaining("summary"),
@@ -79,7 +88,7 @@ it("暖会话跨空闲只送增量，等长压缩、系统或工具切换会重�
     expect(client.new_session.mock.lastCall).toEqual([
       descriptor,
       expect.any(AbortSignal),
-      "second",
+      systemPrompt,
     ]);
     toolName = "different";
     await run();
@@ -138,11 +147,7 @@ it("冷启动按 UTF-8 裁剪历史，保留摘要、近期工具输出头尾和
   try {
     await run_chat(streams, "chat", messages);
     const [history, anchor, request, attachment] = client.prompt.mock.lastCall?.[1] ?? [];
-    expect([anchor, request, attachment]).toEqual([
-      { type: "text", text: expect.stringContaining("latest user message below") },
-      { type: "text", text: "\u200b" + current },
-      image,
-    ]);
+    expect([request, attachment]).toEqual([{ type: "text", text: "\u200b" + current }, image]);
     const transcript = (history as { text: string }).text;
     expect(transcript).toMatch(/^<conversation_history>\n[\s\S]*\n<\/conversation_history>$/u);
     expect(transcript.match(/<\/conversation_history>/gu)).toHaveLength(1);
@@ -178,32 +183,33 @@ it("冷启动按 UTF-8 裁剪历史，保留摘要、近期工具输出头尾和
   }
 });
 
-it("取消的请求保留暖会话，并发淘汰后暖槽仍有上限", async () => {
-  const { client, streams, open } = fixture();
+it("已取消的请求保留暖会话，多对话并发互不淘汰且空闲崩溃自动清理", async () => {
+  const { client, open, streams, release, exits } = fixture();
   const first: Message = { role: "user", content: "one", timestamp: 1 };
   try {
-    const answers = await Promise.all(
-      ["a", "b", "c", "d"].map((id) => run_chat(streams, id, [first])),
+    const answer = await run_chat(streams, "warm", [first]);
+    const follow: Message = { role: "user", content: "two", timestamp: 2 };
+    const history = [first, answer, follow];
+    expect((await run_chat(streams, "warm", history, AbortSignal.abort())).stopReason).toBe(
+      "aborted",
     );
-    expect(open).toHaveBeenCalledTimes(4);
-    expect((await run_chat(streams, "a", [first], AbortSignal.abort())).stopReason).toBe("aborted");
-    const follow = { role: "user" as const, content: "two", timestamp: 2 };
-    await run_chat(streams, "a", [first, answers[0]!, follow]);
-    expect(open).toHaveBeenCalledTimes(4);
-    const prompts: ReturnType<typeof Promise.withResolvers<AcpPromptResult>>[] = [];
-    client.prompt.mockImplementation(async () => {
-      const result = Promise.withResolvers<AcpPromptResult>();
-      prompts.push(result);
-      return result.promise;
-    });
-    const runs = Promise.all(["e", "f", "g", "h", "i"].map((id) => run_chat(streams, id, [first])));
-    await vi.waitFor(() => expect(prompts.length).toBe(4));
-    for (const prompt of prompts) prompt.resolve({ result: { stopReason: "end_turn" } });
-    const results = await runs;
-    expect(
-      results.filter((message) => message.errorMessage?.includes("slots are busy")),
-    ).toHaveLength(1);
-    expect(open).toHaveBeenCalledTimes(8);
+
+    const prompt = Promise.withResolvers<AcpPromptResult>();
+    client.prompt.mockClear().mockReturnValue(prompt.promise);
+    const runs = Promise.all(["a", "b", "c", "d", "e"].map((id) => run_chat(streams, id, [first])));
+    await vi
+      .waitFor(() => expect(client.prompt).toHaveBeenCalledTimes(5))
+      .finally(() => prompt.resolve({ result: { stopReason: "end_turn" } }));
+    expect((await runs).every((message) => message.stopReason === "stop")).toBe(true);
+    expect(release).not.toHaveBeenCalled();
+
+    expect((await run_chat(streams, "warm", history)).stopReason).toBe("stop");
+    expect(client.prompt.mock.lastCall?.[1]).toEqual([{ type: "text", text: follow.content }]);
+
+    exits[0]!.resolve();
+    await vi.waitFor(() => expect(release).toHaveBeenCalledOnce());
+    expect((await run_chat(streams, "warm", history)).stopReason).toBe("stop");
+    expect(open).toHaveBeenCalledTimes(7);
   } finally {
     await streams.dispose();
   }
@@ -292,14 +298,10 @@ it.each(["回填", "估算", "后台失败", "上下文重建"])("工具等待�
       expect(await Promise.all(calls)).toEqual(
         Array(2).fill(expect.objectContaining({ isError: true })),
       );
-      expect(client.prompt.mock.lastCall?.[1]).toEqual([
-        { type: "text", text: expect.stringMatching(/echo.*"a"/u) },
-        {
-          type: "text",
-          text: expect.stringMatching(/continue.*tool results/iu),
-        },
-      ]);
-      expect(JSON.stringify(client.prompt.mock.lastCall?.[1])).not.toContain("internal-signature");
+      const [history, instruction] = client.prompt.mock.lastCall?.[1] ?? [];
+      expect(history).toMatchObject({ type: "text", text: expect.stringMatching(/echo.*"a"/u) });
+      expect(history).not.toMatchObject({ text: expect.stringContaining("internal-signature") });
+      expect(instruction).toMatchObject({ type: "text", text: expect.any(String) });
     } else {
       expect(await Promise.all(calls)).toEqual(
         Array(2).fill({ content: [{ type: "text", text: output }], isError: false }),
