@@ -270,6 +270,7 @@ export const zh_cn_app = {
       quality_rule_load_failed: "默认质量规则预设加载失败 …",
     },
     lifecycle: {
+      child_process_exited: "Electron 子进程已退出 …",
       app_start_failed: "LinguaGacha 启动失败 …",
       backend_gateway_start_failed: "Backend / Gateway 启动失败 …",
       main_fatal_uncaught: "Electron main 捕获到未处理致命异常 …",

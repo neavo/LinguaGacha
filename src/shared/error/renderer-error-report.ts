@@ -8,6 +8,7 @@ import {
 } from "./log-error";
 import {
   normalize_renderer_error_context,
+  normalize_renderer_diagnostics_context,
   normalize_renderer_diagnostics_context_field,
   normalize_renderer_diagnostics_text,
   type RendererDiagnosticsContext,
@@ -57,39 +58,16 @@ export function normalize_renderer_error_report(value: unknown): RendererErrorRe
       error: log_error_from_message("unknown_renderer_error"),
     };
   }
-  const record = value;
+  const triggering_event = normalize_renderer_diagnostics_context_field(
+    value["triggeringEvent"],
+    "event",
+  );
+  const context = normalize_renderer_error_context(value["context"]);
   return {
-    source: read_renderer_error_source(record["source"]),
-    error: normalize_log_error(record["error"], "unknown_renderer_error"),
-    ...read_optional_route_field(record),
-    ...read_renderer_diagnostics_context_field(record, "project", "project"),
-    ...read_renderer_diagnostics_context_field(record, "task", "task"),
-    ...read_renderer_diagnostics_context_field(record, "triggeringEvent", "event"),
-    ...read_optional_report_context_field(record),
+    source: normalize_renderer_diagnostics_text(value["source"]) ?? "renderer",
+    error: normalize_log_error(value["error"], "unknown_renderer_error"),
+    ...normalize_renderer_diagnostics_context(value),
+    ...(triggering_event === undefined ? {} : { triggeringEvent: triggering_event }),
+    ...(context === undefined ? {} : { context }),
   };
-}
-
-function read_optional_route_field(record: Record<string, unknown>): Record<string, string> {
-  const route = normalize_renderer_diagnostics_text(record["route"]);
-  return route === undefined ? {} : { route };
-}
-
-function read_renderer_diagnostics_context_field(
-  record: Record<string, unknown>,
-  field: "project" | "task" | "triggeringEvent",
-  diagnostics_key: "project" | "task" | "event",
-): Record<string, LogErrorContext> {
-  const context = normalize_renderer_diagnostics_context_field(record[field], diagnostics_key);
-  return context === undefined ? {} : { [field]: context };
-}
-
-function read_optional_report_context_field(
-  record: Record<string, unknown>,
-): Record<string, LogErrorContext> {
-  const context = normalize_renderer_error_context(record["context"]);
-  return context === undefined ? {} : { context };
-}
-
-function read_renderer_error_source(value: unknown): string {
-  return normalize_renderer_diagnostics_text(value) ?? "renderer";
 }

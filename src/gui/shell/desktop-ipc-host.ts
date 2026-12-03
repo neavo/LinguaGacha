@@ -24,7 +24,6 @@ import {
   type DesktopAttentionNotification,
   type DesktopPathPickIpcRequest,
   type DesktopPathPickResult,
-  type DesktopRendererDiagnosticsPayload,
   type DesktopUpdateDownloadIpcRequest,
   type DesktopUpdateDownloadProgress,
   type DesktopUpdateDownloadResult,
@@ -47,10 +46,7 @@ export type DesktopIpcHandlerOptions = {
   trayHost: Pick<DesktopTrayHost, "hide" | "isHidden" | "notify" | "setLocale"> | null;
   getMainWindow: () => BrowserWindow | null;
   getLogWindowHost: () => LogWindowHost | null;
-  recordRendererDiagnostics: (
-    sender: Electron.WebContents,
-    payload: DesktopRendererDiagnosticsPayload,
-  ) => void; // 诊断载荷由 main 注册器统一清洗，IPC 层只保持 sender 归属
+  recordRendererDiagnostics: (sender: Electron.WebContents, context: unknown) => void;
   readAppLanguage: () => Promise<AppLanguage>; // 原生系统对话框文案必须跟随当前应用语言
   updateService: {
     check_update: () => Promise<DesktopUpdateInfo | null>;
@@ -71,13 +67,10 @@ export function register_desktop_ipc_handlers(options: DesktopIpcHandlerOptions)
     sync_title_bar_overlay(BrowserWindow.fromWebContents(event.sender), theme_mode);
   });
 
-  // renderer 运行态面包屑写入 main 内存，覆盖 Chromium 原生崩溃时 HTTP 上报来不及发出的场景
-  ipcMain.on(
-    IPC_CHANNEL_RENDERER_DIAGNOSTICS,
-    (event, payload: DesktopRendererDiagnosticsPayload) => {
-      options.recordRendererDiagnostics(event.sender, payload);
-    },
-  );
+  // 诊断快照按 sender 归属到对应窗口，renderer 退出后仍可读取。
+  ipcMain.on(IPC_CHANNEL_RENDERER_DIAGNOSTICS, (event, context: unknown) => {
+    options.recordRendererDiagnostics(event.sender, context);
+  });
 
   ipcMain.on(IPC_CHANNEL_APP_LOCALE, (_event, locale: Locale) => {
     if (LOCALES.includes(locale)) options.trayHost?.setLocale(locale);

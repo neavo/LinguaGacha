@@ -284,6 +284,7 @@ export const ja_jp_app = {
       quality_rule_load_failed: "既定の品質ルールプリセットを読み込めませんでした …",
     },
     lifecycle: {
+      child_process_exited: "Electron サブプロセスが終了しました …",
       app_start_failed: "LinguaGacha を起動できませんでした …",
       backend_gateway_start_failed: "Backend / Gateway を起動できませんでした …",
       main_fatal_uncaught: "Electron main で未処理の致命的な例外が発生しました …",

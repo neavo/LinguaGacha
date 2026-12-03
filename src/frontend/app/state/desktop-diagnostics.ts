@@ -84,7 +84,3 @@ export function summarize_project_change_payload_for_diagnostics(
     sectionRevisions: normalize_section_revisions(payload.sectionRevisions) ?? {},
   };
 }
-
-/**
- * scheduler 错误上下文保留批次形状和 task 摘要，具体恢复仍读取后端权威快照。
- */

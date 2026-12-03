@@ -1,9 +1,9 @@
 import type { AppLanguage, Locale } from "../../domain/app-language";
+import type { RendererDiagnosticsContext } from "../../shared/error";
 import type {
   DesktopAttentionNotification,
   DesktopBackendApiInfo,
   DesktopPathPickResult,
-  DesktopRendererDiagnosticsPayload,
   DesktopShellInfo,
   DesktopUpdateDownloadProgress,
   DesktopUpdateDownloadRequest,
@@ -30,7 +30,7 @@ export interface DesktopBridgeApi {
   quitApp: () => Promise<void>; // 应用退出必须回到 main 统一收尾 Backend 生命周期
   openLogWindow: () => Promise<void>; // 日志窗口单例由 main 持有，renderer 只发起显隐请求
   onWindowCloseRequest: (callback: () => void) => () => void; // 主窗口关闭确认由 renderer 展示 UI，main 只发送请求事件
-  reportRendererDiagnostics: (payload: DesktopRendererDiagnosticsPayload) => void; // renderer 崩溃前的轻量黑匣子面包屑留在 main，避免依赖崩溃瞬间 HTTP 上报
+  reportRendererDiagnostics: (context: RendererDiagnosticsContext) => void; // 快照留在 main，供原生崩溃时读取
   revealPath: (targetPath: string) => Promise<void>;
   openExternalUrl: (url: string) => Promise<void>; // 外链统一交给 main，再由系统外部处理程序处理
   checkUpdate: () => Promise<DesktopUpdateInfo | null>; // main 独占双源检查和内部下载快照

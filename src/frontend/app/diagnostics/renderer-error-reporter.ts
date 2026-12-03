@@ -1,10 +1,8 @@
 import { report_renderer_error } from "@frontend/app/desktop/desktop-api";
 import {
   create_renderer_error_report,
-  normalize_renderer_diagnostics_payload,
   type LogErrorContextInput,
   type RendererDiagnosticsContext,
-  type RendererDiagnosticsPayload,
   type RendererErrorContextInput,
   type RendererErrorReport,
 } from "@shared/error";
@@ -36,19 +34,15 @@ let diagnostics_context: RendererDiagnosticsContext = {};
 const recent_error_signatures: Array<{ signature: string; capturedAt: number }> = [];
 
 /**
- * 运行态持续刷新诊断上下文，真正抛错时才把当前快照随错误一起写入日志。
+ * 暂存当前快照。main 接收原生故障的快照，JS 异常上报时再归一其上下文。
  */
 export function update_renderer_diagnostics_context(context: RendererDiagnosticsContext): void {
-  const normalized_context = normalize_renderer_diagnostics_payload(context);
-  diagnostics_context = pick_renderer_diagnostics_context(normalized_context);
-  report_renderer_diagnostics_to_main(diagnostics_context);
-}
-
-/**
- * 记录运行态关键事件面包屑，给原生 renderer 崩溃日志补齐最后的业务触发点。
- */
-export function record_renderer_diagnostics_event(event: LogErrorContextInput): void {
-  report_renderer_diagnostics_to_main(normalize_renderer_diagnostics_payload({ event }));
+  diagnostics_context = context;
+  try {
+    window.desktopApp?.reportRendererDiagnostics(context);
+  } catch {
+    // 窗口卸载期间桥接可能已断开，仍可使用当前快照上报 JS 异常。
+  }
 }
 
 /**
@@ -130,33 +124,4 @@ function is_recent_error_signature(signature: string): boolean {
     recent_error_signatures.shift();
   }
   return false;
-}
-
-/** 诊断快照只接纳已声明的路由、工程和任务摘要。 */
-function pick_renderer_diagnostics_context(
-  payload: RendererDiagnosticsPayload,
-): RendererDiagnosticsContext {
-  return {
-    ...(payload.route === undefined ? {} : { route: payload.route }),
-    ...(payload.project === undefined ? {} : { project: payload.project }),
-    ...(payload.task === undefined ? {} : { task: payload.task }),
-  };
-}
-
-/**
- * main 侧黑匣子只是进程级崩溃诊断增强，调用失败时不能影响 JS 异常主上报。
- */
-function report_renderer_diagnostics_to_main(payload: RendererDiagnosticsPayload): void {
-  try {
-    const desktop_app = (
-      window as Window & {
-        desktopApp?: {
-          reportRendererDiagnostics?: (payload: RendererDiagnosticsPayload) => void;
-        };
-      }
-    ).desktopApp;
-    desktop_app?.reportRendererDiagnostics?.(payload);
-  } catch {
-    // main 侧黑匣子只是诊断增强，失败不能影响 renderer 正常运行或错误上报主链路。
-  }
 }
