@@ -1,4 +1,3 @@
-import { ANTIGRAVITY_AUTO_CONCURRENCY, get_model_access } from "../../domain/model";
 import { read_json_integer, read_json_record } from "../../domain/json";
 
 export const AUTO_CONCURRENCY_INITIAL = 4; // 自动模式的启动额度与上下界由产品规则固定。
@@ -6,7 +5,6 @@ export const AUTO_CONCURRENCY_MIN = 1;
 export const AUTO_CONCURRENCY_MAX = 16;
 const ONE_MINUTE_MS = 60_000;
 const ONE_SECOND_MS = 1_000;
-type RequestModelRecord = Record<string, unknown>;
 interface RequestRateOptions {
   rpm_limit?: number;
   rps_limit: number;
@@ -66,7 +64,7 @@ export class RequestRate {
    * 按最终并发值补充隐藏 RPS 令牌；令牌上限保证冷启动最多填满并发。
    */
   private refill_hidden_rps_tokens(current_time: number): void {
-    const elapsed_ms = Math.max(0, current_time - this.hidden_rps_refilled_at);
+    const elapsed_ms = current_time - this.hidden_rps_refilled_at;
     if (elapsed_ms <= 0) {
       return;
     }
@@ -76,23 +74,19 @@ export class RequestRate {
   }
 }
 
-/**
- * 统一解析配置语义：显式并发优先；自动模式下 Antigravity 固定并发，其余按 RPM 或自动探测确定额度。
- */
-export function resolve_request_limits(model: RequestModelRecord): Readonly<{
+/** 显式并发优先，其次使用 RPM，两者均为零时由请求池自动探测。 */
+export function resolve_request_limits(threshold_value: unknown): Readonly<{
   auto_concurrency: boolean;
   concurrency_limit: number;
   rpm_limit: number;
 }> {
-  const threshold = read_json_record(model["threshold"]);
+  const threshold = read_json_record(threshold_value);
   const concurrency_limit = Math.max(0, read_json_integer(threshold["concurrency_limit"], 0));
   const rpm_limit = Math.max(
     0,
     read_json_integer(threshold["rpm_limit"] ?? threshold["rpm_threshold"], 0),
   );
-  const fixed_limit =
-    concurrency_limit ||
-    (get_model_access(model) === "antigravity" ? ANTIGRAVITY_AUTO_CONCURRENCY : rpm_limit);
+  const fixed_limit = concurrency_limit || rpm_limit;
   return {
     auto_concurrency: fixed_limit === 0,
     concurrency_limit: fixed_limit || AUTO_CONCURRENCY_INITIAL,

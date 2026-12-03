@@ -18,9 +18,6 @@ export function get_model_request_format(protocol: ModelProtocol) {
   return protocol === "siwc" ? "openai-responses" : protocol;
 }
 
-/** Antigravity 自动模式使用固定并发；设置页与调度器共享同一产品规则。 */
-export const ANTIGRAVITY_AUTO_CONCURRENCY = 4;
-
 export type ModelRequestPolicy = Readonly<{
   responses_audio_format?: "data_uri" | "audio_url";
   supports_reasoning_summary?: false;

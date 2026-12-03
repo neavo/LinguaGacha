@@ -19,31 +19,25 @@ describe("BatchRequestPool", () => {
     vi.restoreAllMocks();
   });
 
-  it("ACP 账号跨模型共享额度并遵守在途批次的低并发设置", async () => {
+  it("ACP 账号跨模型共享自动并发，按活跃批次的 RPM 收紧额度", async () => {
     const pool = new BatchRequestPool(providers);
     const options = {
       timeout_ms: 60000,
       on_state: vi.fn(),
       on_failure: vi.fn(),
-      dispatch: vi.fn(async () => response()),
+      dispatch: async () => response(),
     };
-    const model = { provider: "antigravity", protocol: "antigravity-acp", model_id: "a" };
+    const model = { provider: "antigravity", model_id: "a" };
     const a = pool.open_session({ ...options, model });
     await a.request("test", new AbortController().signal);
-    expect(a.read_concurrency_limit()).toBe(4);
+    expect(a.read_concurrency_limit()).toBe(AUTO_CONCURRENCY_INITIAL + 1);
     const b = pool.open_session({
       ...options,
-      model: { ...model, model_id: "b", threshold: { concurrency_limit: 1 } },
+      model: { ...model, model_id: "b", threshold: { rpm_limit: 2 } },
     });
-    expect(a.read_concurrency_limit()).toBe(1);
+    expect(a.read_concurrency_limit()).toBe(2);
     b.close();
-    expect(a.read_concurrency_limit()).toBe(4);
-    a.close();
-    const higher = pool.open_session({
-      ...options,
-      model: { ...model, threshold: { concurrency_limit: 8 } },
-    });
-    expect(higher.read_concurrency_limit()).toBe(8);
+    expect(a.read_concurrency_limit()).toBe(AUTO_CONCURRENCY_INITIAL);
     pool.dispose();
   });
 

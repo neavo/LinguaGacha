@@ -86,7 +86,7 @@ export class BatchRequestPool {
   ): RequestPoolSession<Input, Result> {
     if (this.disposed) throw new AppError("runtime.disposed");
     const model = read_json_record(options.model);
-    const limits = resolve_request_limits(model);
+    const limits = resolve_request_limits(model["threshold"]);
     const access = get_model_access(model);
     // ACP 的所有型号共用本机账户。HTTP 按远端模型和凭据分桶，不保留密钥原文。
     let bucket_key = "antigravity-acp";
