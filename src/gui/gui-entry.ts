@@ -28,6 +28,7 @@ import {
   configure_renderer_crash_reporting,
   create_renderer_process_diagnostics_registry,
 } from "./shell/renderer-process-diagnostics";
+import { send_desktop_active_ping } from "./shell/desktop-active-ping";
 import { DesktopUpdateService } from "./shell/desktop-update-service";
 import { BackendRuntimeClient } from "./runtime/backend-runtime-client";
 import { default_native_fs } from "../native/native-fs";
@@ -45,6 +46,7 @@ export function run_gui_entry(options: GuiEntryOptions): void {
     app.exit(0);
     return;
   }
+  const active_ping_controller = new AbortController(); // 退出时取消上报，不等待统计请求。
   let tray_host: DesktopTrayHost | null = null;
   const desktop_bundle_dir = options.desktopBundleDir;
   configure_renderer_public_path(desktop_bundle_dir);
@@ -181,6 +183,7 @@ export function run_gui_entry(options: GuiEntryOptions): void {
         const failures: unknown[] = [];
         // 逐项等待，任一资源释放失败仍继续清理后续资源。
         for (const close of [
+          () => active_ping_controller.abort(),
           () => backend_runtime.stop(),
           () => pdf_host.dispose(),
           () => image_text_host.dispose(),
@@ -247,18 +250,18 @@ export function run_gui_entry(options: GuiEntryOptions): void {
         },
       });
       await desktop_update_service.cleanup_berserker_version_dirs();
-      const locale = supports_minimize_to_tray(process.platform)
-        ? resolve_app_locale(await backend_runtime.readAppLanguage())
+      const tray_language = supports_minimize_to_tray(process.platform)
+        ? await backend_runtime.readAppLanguage()
         : null;
       if (shutdown_promise !== null) return;
       const open = () => open_main_window(backend_start_result);
-      if (locale !== null) {
+      if (tray_language !== null) {
         tray_host = new DesktopTrayHost(
           resolve_window_icon_path(desktop_bundle_dir),
           process.platform,
           open,
           () => app.quit(),
-          locale,
+          resolve_app_locale(tray_language),
         );
       }
       log_window_host = create_log_window_host({
@@ -273,6 +276,13 @@ export function run_gui_entry(options: GuiEntryOptions): void {
       app.on("second-instance", open);
       app.on("activate", open);
       open();
+      if (app.isPackaged) {
+        void send_desktop_active_ping({
+          version: backend_start_result.appVersion,
+          readLanguage: async () => tray_language ?? backend_runtime.readAppLanguage(),
+          signal: active_ping_controller.signal,
+        });
+      }
     } catch (error) {
       try {
         if (!backend_started) {
