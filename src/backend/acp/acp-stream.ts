@@ -11,6 +11,8 @@ import {
   type Tool,
   type ProviderStreams,
 } from "@earendil-works/pi-ai";
+import { estimateMessageTokens, estimateTextTokens } from "@earendil-works/pi-ai/utils/estimate";
+import { contentText } from "@earendil-works/pi-ai/utils/text";
 import { read_json_record } from "../../domain/json";
 import { create_provider_error } from "../network/provider-error";
 import {
@@ -18,59 +20,140 @@ import {
   neutralize_slash_commands,
   normalize_acp_usage,
   to_acp_prompt_blocks,
+  type AcpPromptResult,
 } from "./acp-client";
 import { open_mcp_bridge } from "./acp-mcp-bridge";
 
-const WARM_LIMIT = 4;
-const IDLE_MS = 300_000;
-const TOOL_WAIT_MS = 3_600_000;
+const WARM_LIMIT = 4; // 暖会话独占 agy 进程，槽位上限约束后台资源。
+const TOOL_WAIT_MS = 3_600_000; // 回收长时间等待 Pi 回填工具结果的会话。
 // ACP 的 tools/call 没有批次边界；短暂防抖聚合常规并发调用，迟到项由续跑阶段再次交付。
 const CALL_GROUP_MS = 50;
+// agy 1.5.21 在 191,582 UTF-8 字节处静默截断 prompt，给协议封装留出余量。
+const REPLAY_MAX_BYTES = 160 * 1024;
+const REPLAY_MESSAGE_MAX_BYTES = 12 * 1024; // 为相邻消息留空间，尤其是工具调用和结果。
+const REPLAY_SUMMARY_SHARE = 0.25; // 摘要保留全局目标，近期消息仍拥有大部分预算。
+const SUMMARY_PREFIX =
+  "The conversation history before this point was compacted into the following summary:\n\n<summary>\n"; // Pi Durable 以用户消息载入压缩摘要。
+const HISTORY_START = "<conversation_history>";
+const HISTORY_END = "</conversation_history>";
+const HISTORY_GAP = "[... earlier messages omitted ...]";
+const MESSAGE_GAP = "\n[... text omitted ...]\n";
 
-/** 冷启动仅为最新用户输入保留原始图片，历史图片降级以免撑爆帧上限与内存。 */
-function prompt_blocks(messages: Message[]) {
-  const blocks: object[] = [];
-  for (const [index, message] of messages.entries()) {
-    if (message.role === "user" && index === messages.length - 1) {
-      blocks.push(...to_acp_prompt_blocks(message.content));
-    } else {
-      const content =
-        typeof message.content === "string"
-          ? [{ type: "text" as const, text: message.content }]
-          : message.content;
-      const text = content
-        .map((part) =>
-          part.type === "image"
-            ? "[image]"
-            : part.type === "text"
-              ? part.text
-              : part.type === "toolCall"
-                ? JSON.stringify(part)
-                : "",
-        )
-        .join("\n");
-      blocks.push({
-        type: "text",
-        text:
-          (message.role === "toolResult"
-            ? message.toolName +
-              " (" +
-              message.toolCallId +
-              ") " +
-              (message.isError ? "error" : "result")
-            : message.role) +
-          "\n" +
-          neutralize_slash_commands(text),
-      });
-    }
+type ReplayMessage = Exclude<Message, { role: "system" }>;
+
+/** 裁剪点跳过 UTF-8 续字节，保留完整字符；工具输出同时保留头尾。 */
+function truncate_utf8(text: string, max_bytes: number, mode: "tail" | "middle") {
+  const bytes = Buffer.from(text);
+  if (bytes.length <= max_bytes) return text;
+  const available = max_bytes - Buffer.byteLength(MESSAGE_GAP);
+  if (available <= 0) return "";
+
+  let head = mode === "middle" ? Math.ceil(available / 2) : available;
+  let tail = bytes.length - (available - head);
+  while (head > 0 && (bytes[head]! & 0xc0) === 0x80) head--;
+  while (tail < bytes.length && (bytes[tail]! & 0xc0) === 0x80) tail++;
+  return bytes.toString("utf8", 0, head) + MESSAGE_GAP + bytes.toString("utf8", tail);
+}
+
+/** 历史只转录正文和工具参数，图片用占位符，供应商内部字段留在 SDK。 */
+function replay_message(message: ReplayMessage) {
+  const label =
+    message.role === "toolResult"
+      ? `[Tool result: ${message.toolName}${message.isError ? " (error)" : ""}]`
+      : message.role === "user"
+        ? "[User]"
+        : "[Assistant]";
+  const text =
+    typeof message.content === "string"
+      ? message.content
+      : message.content
+          .flatMap((part) => {
+            if (part.type === "text") return [part.text];
+            if (part.type === "image") return ["[image]"];
+            if (part.type === "toolCall")
+              return [`[Tool call: ${part.name}(${JSON.stringify(part.arguments)})]`];
+            return [];
+          })
+          .join("\n");
+  // 对话内容可能引用同名标签，只有回放包裹标记划分历史边界。
+  const body = neutralize_slash_commands(text).replace(
+    /<\/?conversation_history>/gu,
+    (tag) => `&lt;${tag.slice(1, -1)}&gt;`,
+  );
+  return `${label}\n${body}`;
+}
+
+/** 冷启动先给当前请求留足字节，再装入摘要和连续的最近历史。 */
+function prompt_blocks(transcript: ReplayMessage[], offset: number) {
+  const messages = offset ? transcript.slice(offset) : transcript;
+  if ((offset > 0 || messages.length === 1) && messages.every((m) => m.role === "user"))
+    return messages.flatMap((m) => to_acp_prompt_blocks(m.content));
+
+  const last = messages.at(-1);
+  const user = last?.role === "user" ? last : undefined;
+  const current = user ? to_acp_prompt_blocks(user.content) : [];
+  const instruction = user
+    ? "Use the history as reference. Respond to the latest user message below."
+    : last?.role === "toolResult"
+      ? "Continue from the tool results above. The tool calls have already run."
+      : "";
+  const history = user ? messages.slice(0, -1) : messages;
+  if (!history.length) return current;
+  // 图片以独立的 ACP image 块发送，历史预算只与回放文本共用。
+  const current_bytes = current.reduce(
+    (bytes, block) => bytes + Buffer.byteLength(block.text ?? ""),
+    0,
+  );
+  let remaining =
+    REPLAY_MAX_BYTES -
+    current_bytes -
+    Buffer.byteLength([HISTORY_START, HISTORY_GAP, HISTORY_END].join("\n")) -
+    Buffer.byteLength(instruction);
+  if (remaining <= 0) return current;
+
+  const first = history[0];
+  const summary =
+    first?.role === "user" && contentText(first.content).startsWith(SUMMARY_PREFIX)
+      ? truncate_utf8(replay_message(first), Math.floor(remaining * REPLAY_SUMMARY_SHARE), "tail")
+      : "";
+  if (summary) remaining -= Buffer.byteLength(summary) + 1;
+
+  const recent: string[] = [];
+  const start = summary ? 1 : 0; // 摘要已单独纳入，倒序扫描时跳过。
+  for (let i = history.length - 1; i >= start; i--) {
+    const message = history[i]!;
+    const text = truncate_utf8(
+      replay_message(message),
+      REPLAY_MESSAGE_MAX_BYTES,
+      message.role === "toolResult" ? "middle" : "tail",
+    );
+    const bytes = Buffer.byteLength(text) + 1;
+    if (bytes > remaining) break;
+    recent.push(text);
+    remaining -= bytes;
   }
-  return blocks;
+  if (!summary && !recent.length && user) return current;
+  const replay = [
+    HISTORY_START,
+    summary,
+    start + recent.length < history.length ? HISTORY_GAP : "",
+    ...recent.reverse(),
+    HISTORY_END,
+  ]
+    .filter(Boolean)
+    .join("\n");
+  return [
+    { type: "text", text: replay },
+    ...(instruction ? [{ type: "text", text: instruction }] : []),
+    ...current,
+  ];
 }
 /** 将生成块和挂起的工具调用写入同一条 Pi 助手消息。 */
 class Writer {
   readonly stream = createAssistantMessageEventStream();
   readonly message: AssistantMessage;
   ended = false;
+  /** 在首个文本或工具事件前发布临时助手消息。 */
   constructor(model: Model<Api>) {
     this.message = {
       role: "assistant",
@@ -168,16 +251,17 @@ type OpenClient = (
   isolated: boolean,
   signal: AbortSignal,
 ) => Promise<{ client: AcpClient; release: () => Promise<void> }>;
+type ActivePrompt = { response: Promise<AcpPromptResult>; tool_context?: ReplayMessage[] };
 /** 一个 ACP 会话可跨多次 Pi 流调用；工具结果必须恢复原来的 prompt。 */
 class Binding {
   readonly controller = new AbortController();
   private lease?: Awaited<ReturnType<OpenClient>>;
   private bridge?: Awaited<ReturnType<typeof open_mcp_bridge>>;
   private session = "";
-  private prompt: Promise<unknown> | undefined;
+  private prompt: ActivePrompt | undefined;
   private level?: string; // 显式档位切回 DEFAULT 需要重建会话。
   private setup?: Promise<void>;
-  private timer?: NodeJS.Timeout;
+  private tool_timer?: NodeJS.Timeout; // 仅在已交还 writer、等待外部工具时启动。
   private group?: NodeJS.Timeout;
   private writer?: Writer;
   private consumed = 0; // ACP 已接收的消息数，包含已交付的助手回复。
@@ -187,9 +271,11 @@ class Binding {
     { call: ToolCall; reply: ReturnType<typeof Promise.withResolvers<unknown>>; sent: boolean }
   >();
   closing?: Promise<void>;
+  /** 等待工具回填的绑定仍占用槽位。 */
   get idle() {
-    return !this.writer && !this.pending.size && !this.closing;
+    return !this.writer && !this.pending.size;
   }
+  /** 绑定固定的分支、工具声明和资源回收入口。 */
   constructor(
     readonly identity: string,
     readonly boundary: symbol,
@@ -204,7 +290,8 @@ class Binding {
     private readonly report: (error: unknown) => void,
   ) {}
 
-  matches(system: string, messages: Message[]): boolean {
+  /** 核对 ACP 已接收的前缀能否继续使用。 */
+  matches(system: string, messages: ReplayMessage[]): boolean {
     // 在途重入由 run 拒绝。已结束的流必须在 SDK 前缀中找得到刚交付的助手回复。
     return (
       this.system === system &&
@@ -213,14 +300,6 @@ class Binding {
         this.consumed === 0 ||
         messages[this.consumed - 1]?.role === "assistant")
     );
-  }
-  /** 暖会话和待回填工具使用各自的回收时限。 */
-  private expire(ms: number) {
-    clearTimeout(this.timer);
-    this.timer = setTimeout(() => {
-      void this.close().catch(this.report);
-    }, ms);
-    this.timer.unref();
   }
   /** 一次交付已到达的工具调用，HTTP 响应挂起至下一次 Pi 流带回结果。 */
   private emit_tools() {
@@ -235,7 +314,10 @@ class Binding {
     this.writer.done("toolUse");
     delete this.writer;
     this.detach();
-    this.expire(TOOL_WAIT_MS);
+    this.tool_timer = setTimeout(() => {
+      void this.close().catch(this.report);
+    }, TOOL_WAIT_MS);
+    this.tool_timer.unref();
   }
   /** 先发布当前工具，再用同一个回环地址建立 ACP 会话。 */
   private async initialize() {
@@ -265,7 +347,7 @@ class Binding {
     this.session = session.sessionId;
   }
   /** 将 Pi 带回的工具结果按已交付批次送回仍在运行的 ACP prompt。 */
-  private resume_pending_tools(messages: Message[], offset: number) {
+  private resume_pending_tools(messages: ReplayMessage[], offset: number) {
     if (!this.pending.size) return false;
     const resolved = [];
     const results = messages.slice(offset).filter((message) => message.role === "toolResult");
@@ -275,6 +357,7 @@ class Binding {
       if (!result) throw create_provider_error("Missing ACP tool result");
       resolved.push({ id, entry, result });
     }
+    this.prompt!.tool_context = messages; // 缺少 usage_update 时用回填后的完整上下文估算。
     for (const { id, entry, result } of resolved) {
       this.pending.delete(id);
       entry.reply.resolve({
@@ -291,37 +374,53 @@ class Binding {
     return true;
   }
   /** 创建或复用会话，执行一轮生成并交付正常终态。 */
-  private async run_prompt(messages: Message[], offset: number, model: string, level: string) {
+  private async run_prompt(
+    messages: ReplayMessage[],
+    offset: number,
+    model: string,
+    level: string,
+  ) {
     await (this.setup ??= this.initialize());
     const client = this.lease!.client;
     await client.select(this.session, model, level, this.controller.signal);
     this.level = level;
-    const prompt = client.prompt(
-      this.session,
-      prompt_blocks(messages.slice(offset)),
-      this.controller.signal,
-      (chunk) => this.writer?.chunk(chunk.type, chunk.text),
-    );
+    const prompt: ActivePrompt = {
+      response: client.prompt(
+        this.session,
+        prompt_blocks(messages, offset),
+        this.controller.signal,
+        (chunk) => this.writer?.chunk(chunk.type, chunk.text),
+      ),
+    };
     this.prompt = prompt;
-    const response = await prompt;
+    const { result, context_used } = await prompt.response;
     this.prompt = undefined;
     const current = this.writer;
     if (!current) throw create_provider_error("ACP prompt ended before tool results");
-    Object.assign(current.message.usage, normalize_acp_usage(read_json_record(response["usage"])));
-    const reason = response["stopReason"];
+    const usage = normalize_acp_usage(read_json_record(result["usage"]));
+    // 产品累计用量读取供应商分项，Pi 的压缩和界面上下文读数使用 totalTokens。
+    let totalTokens = context_used ?? usage.totalTokens;
+    if (context_used === undefined && prompt.tool_context) {
+      const before = prompt.tool_context.reduce(
+        (tokens, message) => tokens + estimateMessageTokens(message),
+        estimateTextTokens(this.system),
+      );
+      totalTokens = Math.max(1, before + estimateMessageTokens(current.message));
+    }
+    Object.assign(current.message.usage, { ...usage, totalTokens });
+    const reason = result["stopReason"];
     if (reason !== "end_turn" && reason !== "max_tokens")
       throw create_provider_error("Antigravity stopped: " + String(reason));
     this.consumed++;
     delete this.writer;
     this.detach();
-    if (this.warm) this.expire(IDLE_MS);
-    else await this.close().catch(this.report);
+    if (!this.warm) await this.close().catch(this.report);
     current.done(reason === "max_tokens" ? "length" : "stop");
   }
   /** 存在待回填工具时续跑原 prompt，否则只发送未进入服务端的消息。 */
   async run(
     writer: Writer,
-    messages: Message[],
+    messages: ReplayMessage[],
     model: string,
     level: string,
     system: string,
@@ -333,8 +432,7 @@ class Binding {
     const reset =
       replay || (this.level !== undefined && this.level !== level && level === "DEFAULT");
     const offset = reset ? 0 : this.consumed;
-    clearTimeout(this.timer);
-    this.detach();
+    clearTimeout(this.tool_timer);
     this.writer = writer;
     this.consumed = messages.length;
     const abort = () => {
@@ -363,7 +461,7 @@ class Binding {
   close(): Promise<void> {
     if (this.closing) return this.closing;
     this.closing = (async () => {
-      clearTimeout(this.timer);
+      clearTimeout(this.tool_timer);
       clearTimeout(this.group);
       this.detach();
       this.controller.abort();
@@ -371,7 +469,7 @@ class Binding {
       for (const entry of this.pending.values())
         entry.reply.resolve({ content: [{ type: "text", text: "Cancelled" }], isError: true });
       this.pending.clear();
-      await Promise.allSettled([this.setup, this.prompt]); // 等待会话创建和生成退出后再释放进程。
+      await Promise.allSettled([this.setup, this.prompt?.response]); // 等待会话创建和生成退出后再释放进程。
       // 独占进程退出即释放整个会话，普通会话须先交还服务端槽位。
       if (this.session && !this.tools.length)
         await this.lease?.client.close_session(this.session).catch(this.report);
@@ -486,7 +584,7 @@ export class AcpStreams {
       return writer.stream;
     };
   }
-  /** 工程重置和关闭需等待它拥有的暖会话与临时摘要。 */
+  /** 等待指定对话的暖会话和临时摘要收尾。 */
   async close_session(chat_id: string) {
     this.failed_tools.delete(chat_id);
     await this.close_bindings(

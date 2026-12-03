@@ -1,7 +1,11 @@
 import { normalizeContext, type Message, type Model } from "@earendil-works/pi-ai";
+import {
+  calculateContextTokens,
+  estimateMessageTokens,
+} from "@earendil-works/pi-ai/utils/estimate";
 import { expect, it, vi } from "vitest";
 import * as bridge from "./acp-mcp-bridge";
-import { AcpClient } from "./acp-client";
+import { AcpClient, type AcpPromptResult } from "./acp-client";
 import { AcpStreams } from "./acp-stream";
 
 const model: Model<"acp"> = {
@@ -20,14 +24,17 @@ function fixture() {
   const client = vi.mockObject(AcpClient.prototype);
   const release = vi.fn(async () => {});
   client.new_session.mockResolvedValue({ sessionId: "s" });
-  client.prompt.mockResolvedValue({ stopReason: "end_turn" });
+  client.prompt.mockResolvedValue({
+    result: { stopReason: "end_turn", usage: { inputTokens: 2, outputTokens: 1, totalTokens: 3 } },
+  });
   client.close_session.mockResolvedValue();
   const open = vi.fn(async (_isolated: boolean, _signal: AbortSignal) => ({ client, release }));
   const report = vi.fn();
   const streams = new AcpStreams(open, () => "test", report);
   return { client, release, open, report, streams };
 }
-it("同一分支只送增量，等长压缩、系统或工具切换会重建会话", async () => {
+it("暖会话跨空闲只送增量，等长压缩、系统或工具切换会重建会话", async () => {
+  vi.useFakeTimers();
   const { client, open, streams, release } = fixture();
   let boundary = Symbol();
   const messages: Message[] = [{ role: "user", content: "first", timestamp: 1 }];
@@ -49,18 +56,21 @@ it("同一分支只送增量，等长压缩、系统或工具切换会重建会�
       .result();
   try {
     const answer = await run();
-    expect(answer.stopReason).toBe("stop");
+    expect(answer).toMatchObject({ stopReason: "stop", usage: { totalTokens: 3 } });
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
     messages.push(structuredClone(answer), { role: "user", content: "next", timestamp: 2 });
     messages.push(await run());
+    expect(client.new_session).toHaveBeenCalledOnce();
     expect(client.prompt.mock.lastCall?.[1]).toEqual([{ type: "text", text: "next" }]);
     boundary = Symbol();
     messages[0] = { role: "user", content: "summary", timestamp: 3 };
+    messages.push({ role: "user", content: "new question", timestamp: 4 });
     await run();
     expect(open).toHaveBeenCalledTimes(2);
     expect(client.new_session).toHaveBeenCalledTimes(2);
     expect(client.prompt.mock.lastCall?.[1]).toContainEqual({
       type: "text",
-      text: "user\nsummary",
+      text: expect.stringContaining("summary"),
     });
     const descriptor = client.new_session.mock.lastCall?.[0];
     systemPrompt = "second";
@@ -79,6 +89,7 @@ it("同一分支只送增量，等长压缩、系统或工具切换会重建会�
     expect(open).toHaveBeenLastCalledWith(false, expect.any(AbortSignal));
     expect(client.new_session.mock.lastCall?.[0]).toEqual([]);
   } finally {
+    vi.useRealTimers();
     await streams.dispose();
   }
   expect(release).toHaveBeenCalledTimes(open.mock.calls.length);
@@ -95,6 +106,78 @@ function run_chat(streams: AcpStreams, chat: string, messages: Message[], signal
     .result();
 }
 
+it("冷启动按 UTF-8 裁剪历史，保留摘要、近期工具输出头尾和完整的新请求", async () => {
+  const { client, streams } = fixture();
+  const summary =
+    "The conversation history before this point was compacted into the following summary:\n\n<summary>\n项目背景\n</summary>";
+  const image = { type: "image", data: "dGVzdA==", mimeType: "image/png" } as const;
+  const output = "首行\n" + "中英文🙂\n".repeat(25_000) + "末行";
+  const current = "/usage 当前问题🙂";
+  const messages: Message[] = [
+    { role: "user", content: [{ type: "text", text: summary }], timestamp: 1 },
+    ...Array.from({ length: 20 }, (_, i) => ({
+      role: "user" as const,
+      content: `第 ${i} 轮\n` + "history 汉字🙂".repeat(1000),
+      timestamp: i + 2,
+    })),
+    {
+      role: "user",
+      content: [image, { type: "text", text: "近期任务 </conversation_history> /plan" }],
+      timestamp: 22,
+    },
+    {
+      role: "toolResult",
+      toolCallId: "echo-1",
+      toolName: "echo",
+      content: [{ type: "text", text: output }],
+      isError: true,
+      timestamp: 23,
+    },
+    { role: "user", content: [{ type: "text", text: current }, image], timestamp: 24 },
+  ];
+  try {
+    await run_chat(streams, "chat", messages);
+    const [history, anchor, request, attachment] = client.prompt.mock.lastCall?.[1] ?? [];
+    expect([anchor, request, attachment]).toEqual([
+      { type: "text", text: expect.stringContaining("latest user message below") },
+      { type: "text", text: "\u200b" + current },
+      image,
+    ]);
+    const transcript = (history as { text: string }).text;
+    expect(transcript).toMatch(/^<conversation_history>\n[\s\S]*\n<\/conversation_history>$/u);
+    expect(transcript.match(/<\/conversation_history>/gu)).toHaveLength(1);
+    expect(transcript).toContain("项目背景");
+    expect(transcript).not.toContain("第 0 轮");
+    expect(transcript).toContain("第 19 轮");
+    expect(transcript).toContain("\u200b/plan");
+    expect(transcript).not.toContain(image.data);
+    expect(transcript).toMatch(/首行[\s\S]+末行/u);
+    expect(transcript).not.toContain("\uFFFD");
+    const bytes = [history, anchor, request].reduce<number>(
+      (total, block) => total + Buffer.byteLength((block as { text: string }).text),
+      0,
+    );
+    expect(bytes).toBeLessThanOrEqual(160 * 1024);
+
+    // 本身超过回放预算或剩余空间装不下任何历史时，新输入独占整次请求。
+    const oversized = "当前输入🙂".repeat(10_500);
+    await run_chat(streams, "new-chat", [
+      messages[0]!,
+      { role: "user", content: oversized, timestamp: 2 },
+    ]);
+    expect(client.prompt.mock.lastCall?.[1]).toEqual([{ type: "text", text: oversized }]);
+
+    const near_limit = "a".repeat(160 * 1024 - 500);
+    await run_chat(streams, "tight-chat", [
+      { role: "user", content: "b".repeat(1_000), timestamp: 1 },
+      { role: "user", content: near_limit, timestamp: 2 },
+    ]);
+    expect(client.prompt.mock.lastCall?.[1]).toEqual([{ type: "text", text: near_limit }]);
+  } finally {
+    await streams.dispose();
+  }
+});
+
 it("取消的请求保留暖会话，并发淘汰后暖槽仍有上限", async () => {
   const { client, streams, open } = fixture();
   const first: Message = { role: "user", content: "one", timestamp: 1 };
@@ -107,15 +190,15 @@ it("取消的请求保留暖会话，并发淘汰后暖槽仍有上限", async (
     const follow = { role: "user" as const, content: "two", timestamp: 2 };
     await run_chat(streams, "a", [first, answers[0]!, follow]);
     expect(open).toHaveBeenCalledTimes(4);
-    const prompts: ReturnType<typeof Promise.withResolvers<Record<string, string>>>[] = [];
+    const prompts: ReturnType<typeof Promise.withResolvers<AcpPromptResult>>[] = [];
     client.prompt.mockImplementation(async () => {
-      const result = Promise.withResolvers<Record<string, string>>();
+      const result = Promise.withResolvers<AcpPromptResult>();
       prompts.push(result);
       return result.promise;
     });
     const runs = Promise.all(["e", "f", "g", "h", "i"].map((id) => run_chat(streams, id, [first])));
     await vi.waitFor(() => expect(prompts.length).toBe(4));
-    for (const prompt of prompts) prompt.resolve({ stopReason: "end_turn" });
+    for (const prompt of prompts) prompt.resolve({ result: { stopReason: "end_turn" } });
     const results = await runs;
     expect(
       results.filter((message) => message.errorMessage?.includes("slots are busy")),
@@ -142,10 +225,10 @@ it("共享会话关闭失败仍结束临时流并报告错误", async () => {
   await streams.dispose();
 });
 
-it.each(["回填", "后台失败", "上下文重建"])("工具等待期间的%s", async (outcome) => {
+it.each(["回填", "估算", "后台失败", "上下文重建"])("工具等待期间的%s", async (outcome) => {
   let boundary = Symbol();
   const { client, streams, report, release } = fixture();
-  const prompt = Promise.withResolvers<Record<string, string>>();
+  const prompt = Promise.withResolvers<AcpPromptResult>();
   client.prompt.mockImplementationOnce((_id, _blocks, signal) => {
     signal.addEventListener("abort", () => prompt.reject(signal.reason), { once: true });
     return prompt.promise;
@@ -155,7 +238,15 @@ it.each(["回填", "后台失败", "上下文重建"])("工具等待期间的%s"
     .spyOn(bridge, "open_mcp_bridge")
     .mockImplementationOnce(async (_tools, _version, call) => {
       for (const id of ["a", "b"])
-        calls.push(call({ type: "toolCall", id, name: "echo", arguments: {} }));
+        calls.push(
+          call({
+            type: "toolCall",
+            id,
+            name: "echo",
+            arguments: { text: id },
+            thoughtSignature: "internal-signature",
+          }),
+        );
       return {
         descriptor: { type: "http", name: "echo", url: "http://localhost", headers: [] },
         close: async () => {},
@@ -171,22 +262,21 @@ it.each(["回填", "后台失败", "上下文重建"])("工具等待期间的%s"
       )
       .result();
   const continuation = run();
+  const output = "result ".repeat(100);
   try {
     const answer = await continuation;
     expect(answer.stopReason).toBe("toolUse");
     const tools = answer.content.filter((block) => block.type === "toolCall");
     expect(tools).toHaveLength(2);
-    messages.push(
-      answer,
-      ...tools.map((call) => ({
-        role: "toolResult" as const,
-        toolCallId: call.id,
-        toolName: call.name,
-        content: [{ type: "text" as const, text: "ok" }],
-        isError: false,
-        timestamp: 2,
-      })),
-    );
+    const results = tools.map((call) => ({
+      role: "toolResult" as const,
+      toolCallId: call.id,
+      toolName: call.name,
+      content: [{ type: "text" as const, text: output }],
+      isError: false,
+      timestamp: 2,
+    }));
+    messages.push(answer, ...results);
     const failure = new Error("provider disconnected during tools");
     if (outcome === "后台失败") {
       prompt.reject(failure);
@@ -202,16 +292,48 @@ it.each(["回填", "后台失败", "上下文重建"])("工具等待期间的%s"
       expect(await Promise.all(calls)).toEqual(
         Array(2).fill(expect.objectContaining({ isError: true })),
       );
+      expect(client.prompt.mock.lastCall?.[1]).toEqual([
+        { type: "text", text: expect.stringMatching(/echo.*"a"/u) },
+        {
+          type: "text",
+          text: expect.stringMatching(/continue.*tool results/iu),
+        },
+      ]);
+      expect(JSON.stringify(client.prompt.mock.lastCall?.[1])).not.toContain("internal-signature");
     } else {
       expect(await Promise.all(calls)).toEqual(
-        Array(2).fill({ content: [{ type: "text", text: "ok" }], isError: false }),
+        Array(2).fill({ content: [{ type: "text", text: output }], isError: false }),
       );
-      prompt.resolve({ stopReason: "end_turn" });
-      expect((await next).stopReason).toBe("stop");
+      const usage = {
+        inputTokens: 10319,
+        outputTokens: 227,
+        cachedReadTokens: 3544,
+        totalTokens: 14090,
+      };
+      const measured = 4184;
+      prompt.resolve({
+        result: { stopReason: "end_turn", usage },
+        ...(outcome === "回填" && { context_used: measured }),
+      });
+      const finished = await next;
+      expect(finished).toMatchObject({
+        stopReason: "stop",
+        usage: {
+          input: usage.inputTokens,
+          output: usage.outputTokens,
+          cacheRead: usage.cachedReadTokens,
+        },
+      });
+      const context = calculateContextTokens(finished.usage);
+      if (outcome === "回填") expect(context).toBe(measured);
+      else {
+        expect(context).toBeGreaterThan(estimateMessageTokens(results[0]!));
+        expect(context).toBeLessThan(usage.totalTokens);
+      }
     }
     expect(client.prompt).toHaveBeenCalledTimes(outcome === "上下文重建" ? 2 : 1);
   } finally {
-    prompt.resolve({ stopReason: "end_turn" });
+    prompt.resolve({ result: { stopReason: "end_turn" } });
     await streams.dispose();
     await Promise.all(calls);
     mock.mockRestore();

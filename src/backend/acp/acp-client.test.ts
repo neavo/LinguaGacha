@@ -195,13 +195,39 @@ it("按对象能力启用 session/list 与 session/close，并兼容对端配置
     },
   });
   await selecting;
+  expect(observed).toHaveBeenCalledWith("m", { levels: ["DEFAULT", "LOW", "HIGH"] });
+
+  const window = 1_048_576;
+  for (const [frames, expected] of [
+    [[0, 3, 5, 0], 5],
+    [[0], undefined],
+  ] as const) {
+    observed.mockClear();
+    const pending = client.prompt("session", [], new AbortController().signal, () => {});
+    const rpc = request(stdin);
+    for (const used of frames) {
+      send(stdout, {
+        method: "session/update",
+        params: {
+          sessionId: "session",
+          update: { sessionUpdate: "usage_update", used, size: window },
+        },
+      });
+    }
+    const result = { stopReason: "end_turn", usage: { totalTokens: 8 } };
+    send(stdout, { id: rpc.id, result });
+    const reply = await pending;
+    expect(reply.result).toEqual(result);
+    expect(reply.context_used).toBe(expected);
+  }
+  expect(observed).toHaveBeenCalledWith("m", { window });
+
   const closing = client.close_session("session");
   const close_rpc = request(stdin);
   expect(close_rpc).toMatchObject({ method: "session/close", params: { sessionId: "session" } });
   send(stdout, { id: close_rpc.id, result: {} });
   await closing;
 
-  expect(observed).toHaveBeenCalledWith("m", { levels: ["DEFAULT", "LOW", "HIGH"] });
   expect(
     model_options({
       configOptions: [

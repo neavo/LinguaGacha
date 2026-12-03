@@ -252,7 +252,7 @@ export class AcpService {
       await client.select(id, snapshot.model_id, snapshot.thinking_level, signal);
       let response_result = "",
         response_think = "";
-      const result = await client.prompt(id, prompt, signal, (chunk) => {
+      const { result } = await client.prompt(id, prompt, signal, (chunk) => {
         if (chunk.type === "text") response_result += chunk.text;
         if (chunk.type === "thinking") response_think += chunk.text;
       });

@@ -28,14 +28,16 @@ const CLOSE_GRACE_MS = 1500;
 const MAX_NOTICE_CHARS = 16_384;
 const MAX_STDERR_CHARS = 16_384;
 const MAX_FRAME_BYTES = 32 * 1024 * 1024;
-const IDLE_MS = 600_000;
+const IDLE_MS = 600_000; // 限制在途 prompt 连续无更新的时长。
 const PLACEHOLDER_MODEL = /^MODEL_PLACEHOLDER_[A-Za-z0-9_]+$/u;
 
 type AcpChunk = { type: "text" | "thinking"; text: string };
+export type AcpPromptResult = { result: JsonRecord; context_used?: number };
 
 /** 转义 CLI 命令入口，保留待翻译文本。 */
 export const neutralize_slash_commands = (text: string) =>
   text.replace(/(^\/|(?<!\S)\/(?:plan|usage|logout)\b)/gu, (match) => "\u200b" + match);
+/** 用户正文按 ACP 文本块和图片块分别传输。 */
 export function to_acp_prompt_blocks(
   content: string | readonly (LLMContent | TextContent | ImageContent)[],
 ) {
@@ -193,6 +195,7 @@ export class AcpClient {
     this.prompts.get(sessionId)?.refresh(waiting);
   }
 
+  /** 接收分块的进程输出，保留退出诊断供失败回执使用。 */
   constructor(
     public readonly process: AcpProcess,
     private readonly observe: (id: string, capability: AcpModelCapability) => void,
@@ -296,13 +299,7 @@ export class AcpClient {
         const prompt = this.prompts.get(sessionId);
         if (!prompt) return;
         prompt.refresh();
-        const update = record(params["update"]);
-        const size = update["size"];
-        if (update["sessionUpdate"] === "usage_update" && typeof size === "number" && size > 0) {
-          const model = current_model(this.options.get(sessionId));
-          if (model) this.observe(model, { window: size });
-        }
-        prompt.update(update);
+        prompt.update(record(params["update"]));
         return;
       }
       // 写端已关闭或出错时仍接收末帧与回执，但不再回复新的反向请求。
@@ -480,15 +477,16 @@ export class AcpClient {
       );
     if (thought["currentValue"] !== value) await set(thought_id, value);
   }
-  /** 取消只作用于当前会话；宽限期届满后由调用方关闭会话。 */
+  /** 收集本轮更新与回执，取消只作用于当前会话。 */
   async prompt(
     sessionId: string,
     prompt: unknown[],
     signal: AbortSignal,
     update: (chunk: AcpChunk) => void,
-  ) {
+  ): Promise<AcpPromptResult> {
     signal.throwIfAborted();
     let notice_error: AppError | undefined;
+    let context_used: number | undefined;
     const timeout = new AbortController();
     let waiting = false;
     const timer = setTimeout(() => {
@@ -497,6 +495,18 @@ export class AcpClient {
     }, IDLE_MS);
     this.prompts.set(sessionId, {
       update: (raw) => {
+        if (raw["sessionUpdate"] === "usage_update") {
+          const used = raw["used"];
+          const size = raw["size"];
+          // 会话初始化的零值可报告窗口容量，但没有本轮有效的上下文占用。
+          if (typeof size === "number" && size > 0) {
+            const model = current_model(this.options.get(sessionId));
+            if (model) this.observe(model, { window: size });
+          }
+          if (typeof used === "number" && Number.isFinite(used) && used >= 1)
+            context_used = Math.trunc(used);
+          return;
+        }
         const chunk = extract_acp_update_text(raw);
         if (!chunk) return;
         if (chunk.type === "text") {
@@ -531,7 +541,7 @@ export class AcpClient {
       const result = await this.call("session/prompt", { sessionId, prompt }, grace.signal);
       combined.throwIfAborted();
       if (notice_error) throw notice_error;
-      return result;
+      return { result, ...(context_used !== undefined && { context_used }) };
     } finally {
       clearTimeout(kill_timer);
       clearTimeout(timer);
@@ -539,6 +549,7 @@ export class AcpClient {
       this.prompts.delete(sessionId);
     }
   }
+  /** 清除本地配置缓存，并按对端能力请求释放会话。 */
   async close_session(sessionId: string) {
     this.options.delete(sessionId);
     if (!this.close_supported) return;
