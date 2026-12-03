@@ -4,8 +4,7 @@
   "name": "Volcengine",
   "name_zh": "火山引擎",
   "order": 1600,
-  "preset": false,
-  "add_on_init": false,
+  "group": "llm_user",
   "protocol": "openai-responses",
   "urls": {
     "openai-responses": "https://ark.cn-beijing.volces.com/api/v3",

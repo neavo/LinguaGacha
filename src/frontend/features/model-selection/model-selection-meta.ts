@@ -1,6 +1,5 @@
 import {
   DEFAULT_CUSTOM_PROVIDER_ID,
-  type ModelGroup,
   type ModelProviderId,
   type ModelThinkingLevel,
   type ProviderIconSnapshot,
@@ -22,12 +21,6 @@ export function find_model_provider_icon(
     providers.find((entry) => entry.provider_id === DEFAULT_CUSTOM_PROVIDER_ID);
   return provider?.icon ?? null;
 }
-
-/** 模型管理页与任务选择菜单共享同一类型标题词表。 */
-export const MODEL_GROUP_TITLE_KEY = {
-  preset: "app.model.group.preset",
-  custom: "app.model.group.custom",
-} as const satisfies Record<ModelGroup, LocaleKey>;
 
 /** 模型管理与任务入口共享同一思考等级文案。 */
 export const MODEL_THINKING_LEVEL_LABEL_KEY = {

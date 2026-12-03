@@ -4,8 +4,7 @@
   "name": "Mistral",
   "name_zh": "",
   "order": 700,
-  "preset": false,
-  "add_on_init": false,
+  "group": "llm_user",
   "protocol": "mistral-conversations",
   "urls": {
     "mistral-conversations": "https://api.mistral.ai"

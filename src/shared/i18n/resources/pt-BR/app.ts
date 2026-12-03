@@ -18,7 +18,7 @@ export const pt_br_app = {
   },
   model: {
     catalog_updated: "Banco de dados de modelos atualizado",
-    group: { preset: "Modelos predefinidos", custom: "Meus modelos" },
+    group: { llm_preset: "Modelos predefinidos", llm_user: "Meus modelos" },
     usage: {
       agent: "Modelo principal",
       agent_batch_translation: "Modelo de tradução",

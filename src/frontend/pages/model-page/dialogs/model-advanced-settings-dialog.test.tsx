@@ -242,7 +242,7 @@ describe("ModelAdvancedSettingsDialog", () => {
   it("OAuth 隐藏输出阈值，锁定时禁用其余输入", async () => {
     await render_dialog(
       true,
-      create_model_snapshot({ group: "preset", provider: "chatgpt", protocol: "siwc" }),
+      create_model_snapshot({ group: "llm_preset", provider: "chatgpt", protocol: "siwc" }),
     );
     expect(
       document.querySelector('input[aria-label="model_page.fields.output_token_limit.title"]'),

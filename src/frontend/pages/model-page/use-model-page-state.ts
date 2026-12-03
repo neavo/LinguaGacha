@@ -226,7 +226,7 @@ export function useModelPageState(): UseModelPageStateResult {
     [readonly, t, write_snapshot],
   );
 
-  /** 删除最后一个自定义模型时直接提示，其他删除操作需确认。 */
+  /** 用户组至少保留一个模型，其余可删除的模型由用户确认。 */
   const request_delete_model = useCallback(
     (config_id: string): void => {
       if (readonly || action_running.current) {
@@ -234,12 +234,11 @@ export function useModelPageState(): UseModelPageStateResult {
       }
 
       const model = snapshot.models.find((entry) => entry.id === config_id);
-      if (!model) {
-        return;
-      }
-
-      if (model.group === "preset") return;
-      if (!snapshot.models.some((entry) => entry.id !== config_id && entry.group === "custom")) {
+      if (!model || model.group === "llm_preset") return;
+      if (
+        model.group === "llm_user" &&
+        !snapshot.models.some((entry) => entry.id !== config_id && entry.group === "llm_user")
+      ) {
         push_toast("warning", t("model_page.feedback.delete_last_one"));
       } else {
         set_confirm_state({

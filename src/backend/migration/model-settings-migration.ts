@@ -55,7 +55,7 @@ function official_connection(
   let rule = providers.list().find((entry) => {
     const url = entry.urls[protocol];
     return (
-      !entry.preset &&
+      entry.group === "llm_user" &&
       entry.provider_id !== DEFAULT_CUSTOM_PROVIDER_ID &&
       url !== undefined &&
       resolve_model_base_url(url, protocol) === base
@@ -113,7 +113,7 @@ function migrate_record(
       : id === "preset-sakura" || format === "SakuraLLM"
         ? providers.get("sakura")
         : undefined;
-  if (fixed?.preset) {
+  if (fixed?.group === "llm_preset") {
     // 固定预设使用目录名称与连接。仅 Sakura 继承用户的部署地址和首个有效密钥。
     const { name: _name, protocol: _protocol, api_url, api_key, ...settings } = record;
     if (fixed.provider_id === "sakura") {
@@ -147,7 +147,7 @@ function migrate_record(
   // 改为自建代理的旧预设仍沿用原供应商的请求策略。
   const rule =
     official?.rule ??
-    (preset && !preset.preset && supports_provider_protocol(preset, protocol)
+    (preset?.group === "llm_user" && supports_provider_protocol(preset, protocol)
       ? preset
       : providers.resolve(DEFAULT_CUSTOM_PROVIDER_ID));
   const model = create_provider_model(rule, id, app_language, {
@@ -189,7 +189,7 @@ export function migrate_model_settings(
     const entry = migrate_record(record, id, selected.length > 0, app_language, providers);
     if (!entry) continue;
     const { model } = entry;
-    if (model.id === model.provider && providers.get(model.provider)?.preset) {
+    if (model.id === model.provider && providers.get(model.provider)?.group === "llm_preset") {
       for (const usage of selected) updated[usage] = model.id;
       // 主用途优先于子用途，其次为原装预设；同级保留首条及其原有位置。
       const priority = selected.includes("agent")

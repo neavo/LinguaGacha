@@ -17,8 +17,8 @@ export const ja_jp_model_page = {
   },
   title: "モデル管理",
   category: {
-    preset: { description: "アプリに組み込まれた専用モデルプロバイダー" },
-    custom: { description: "自分で管理する汎用モデルプロバイダー" },
+    llm_preset: { description: "アプリに組み込まれた専用モデルプロバイダー" },
+    llm_user: { description: "自分で管理する汎用モデルプロバイダー" },
   },
   action: {
     open_download_page: "ダウンロードページを開く",

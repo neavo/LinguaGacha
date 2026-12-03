@@ -4,8 +4,7 @@
   "name": "Anthropic",
   "name_zh": "",
   "order": 200,
-  "preset": false,
-  "add_on_init": true,
+  "group": "llm_user",
   "protocol": "anthropic-messages",
   "urls": {
     "anthropic-messages": "https://api.anthropic.com"

@@ -50,7 +50,7 @@ it("功能模型可恢复跟随，主控模型只能通过分组菜单切换", a
     );
     const custom_group = [
       ...document.querySelectorAll<HTMLElement>('[data-slot="dropdown-menu-sub-trigger"]'),
-    ].find((el) => el.textContent === "app.model.group.custom")!;
+    ].find((el) => el.textContent === "app.model.group.llm_user")!;
     await act(async () => custom_group.click());
     const model_with_levels = [
       ...document.querySelectorAll<HTMLElement>('[data-slot="dropdown-menu-sub-trigger"]'),

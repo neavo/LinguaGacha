@@ -65,7 +65,7 @@ vi.mock("@frontend/app/desktop/desktop-api", async (original) => ({
 function create_model_page_state() {
   const model = create_model_snapshot({
     id: "model-openai-1",
-    group: "preset",
+    group: "llm_preset",
     provider: "antigravity",
     protocol: "antigravity-acp",
     name: "OpenAI 模型",
@@ -76,8 +76,9 @@ function create_model_page_state() {
     open_dialog,
     state: {
       providers: [
-        { provider_id: "opencode", name: "OpenCode Zen", icon: null },
-        { provider_id: "opencode-go", name: "OpenCode Go", icon: null },
+        { provider_id: "sakura", group: "llm_preset", name: "Sakura", icon: null },
+        { provider_id: "opencode", group: "llm_user", name: "OpenCode Zen", icon: null },
+        { provider_id: "opencode-go", group: "llm_user", name: "OpenCode Go", icon: null },
       ],
       load_status: "ready",
       refresh_snapshot: vi.fn(),
@@ -162,6 +163,7 @@ describe("ModelPage", () => {
       [...document.querySelectorAll("button")].find((el) => el.textContent?.startsWith(label));
     await act(async () => button("app.action.add")!.click());
     expect(button("app.action.confirm")!.disabled).toBe(true);
+    expect(button("Sakura")).toBeUndefined();
     await act(async () => button("OpenCode Zen")!.click());
     await act(async () => button("app.action.cancel")!.click());
     expect(state.request_add_model).not.toHaveBeenCalled();
@@ -235,7 +237,7 @@ describe("ModelPage", () => {
     const { state } = create_model_page_state();
     const source = state.snapshot.models[0]!;
     state.snapshot.models.push(
-      create_model_snapshot({ group: "preset", id: "sakura", name: "Sakura" }),
+      create_model_snapshot({ group: "llm_preset", id: "sakura", name: "Sakura" }),
       create_model_snapshot({ id: "custom" }),
     );
     use_model_page_state_mock.mockReturnValue(state);

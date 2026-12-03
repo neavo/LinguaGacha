@@ -15,8 +15,8 @@ export const zh_cn_model_page = {
   },
   title: "模型管理",
   category: {
-    preset: { description: "应用内置的特殊模型供应商" },
-    custom: { description: "由你自行管理的通用模型供应商" },
+    llm_preset: { description: "应用内置的特殊模型供应商" },
+    llm_user: { description: "由你自行管理的通用模型供应商" },
   },
   action: {
     open_download_page: "打开下载页",

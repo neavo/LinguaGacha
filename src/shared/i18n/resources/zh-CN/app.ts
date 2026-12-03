@@ -16,7 +16,7 @@ export const zh_cn_app = {
   },
   model: {
     catalog_updated: "模型数据库已更新",
-    group: { preset: "预设模型", custom: "我的模型" },
+    group: { llm_preset: "预设模型", llm_user: "我的模型" },
     usage: {
       agent: "主控模型",
       agent_batch_translation: "翻译模型",

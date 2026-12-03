@@ -19,7 +19,6 @@ import { read_selected_model, type ModelSelectionController } from "./use-model-
 import {
   find_model_provider_icon,
   MODEL_THINKING_LEVEL_LABEL_KEY,
-  MODEL_GROUP_TITLE_KEY,
   type ModelSelectionMenuOption,
 } from "./model-selection-meta";
 import { ModelProviderIcon } from "./model-provider-icon";
@@ -136,7 +135,7 @@ export function ModelSelectionOptions(props: {
               disabled={disabled || models.length === 0}
               aria-current={current_category ? "true" : undefined}
             >
-              <span>{t(MODEL_GROUP_TITLE_KEY[group])}</span>
+              <span>{t(`app.model.group.${group}`)}</span>
             </AppDropdownMenuSubTrigger>
             <AppDropdownMenuSubContent className="model-selection__model-content">
               {models.map((model) => (

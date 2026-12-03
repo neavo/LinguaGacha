@@ -81,7 +81,7 @@ describe("ModelItemMenu", () => {
     apply_model_auth_snapshot(snapshot);
     api_fetch_mock.mockResolvedValue({ snapshot });
     const props = await render_menu({
-      model: create_model_snapshot({ group: "preset", provider: "chatgpt", protocol: "siwc" }),
+      model: create_model_snapshot({ group: "llm_preset", provider: "chatgpt", protocol: "siwc" }),
     });
     await act(async () => {
       expect(document.querySelectorAll('[role="menuitem"]')).toHaveLength(1);
@@ -114,7 +114,7 @@ describe("ModelItemMenu", () => {
     apply_antigravity_auth_snapshot(snapshot);
     const props = await render_menu({
       model: create_model_snapshot({
-        group: "preset",
+        group: "llm_preset",
         provider: "antigravity",
         protocol: "antigravity-acp",
       }),
@@ -138,7 +138,9 @@ describe("ModelItemMenu", () => {
     const props = await render_menu({
       readonly: true,
       model: create_model_snapshot(
-        can_reset ? { group: "preset", provider: "sakura", protocol: "openai-completions" } : {},
+        can_reset
+          ? { group: "llm_preset", provider: "sakura", protocol: "openai-completions" }
+          : {},
       ),
     });
     const copy = menu_item("model_page.action.copy")!;

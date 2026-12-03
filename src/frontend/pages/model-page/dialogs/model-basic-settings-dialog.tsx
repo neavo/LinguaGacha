@@ -77,7 +77,7 @@ export function ModelBasicSettingsDialog(props: ModelBasicSettingsDialogProps): 
   const [is_model_id_submitting, set_is_model_id_submitting] = useState(false); // 两个编辑入口共用的提交互斥
 
   const model = props.model;
-  const name_readonly = props.readonly || model.group === "preset";
+  const name_readonly = props.readonly || model.group === "llm_preset";
   const protocols = MODEL_PROTOCOLS.filter((protocol) =>
     props.provider
       ? supports_provider_protocol(props.provider, protocol)

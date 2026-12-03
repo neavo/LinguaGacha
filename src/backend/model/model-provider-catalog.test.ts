@@ -13,8 +13,7 @@ const rule = {
   provider_id_pi: "",
   name: " Fixture ",
   name_zh: "",
-  preset: false,
-  add_on_init: false,
+  group: "llm_user",
   thinking: { level: "MEDIUM" },
   threshold: { input_token_limit: 768, output_token_limit: 0, concurrency_limit: 0, rpm_limit: 0 },
   api_key: "fixture",
@@ -79,7 +78,7 @@ it("启动需要有效的自定义供应商，覆盖列表可省略", () => {
   using temp = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-providers-"));
   const file = path.join(temp.path, "custom.json");
   expect(() => new ModelProviderCatalog(temp.path)).toThrow();
-  fs.writeFileSync(file, JSON.stringify({ ...rule, preset: true }));
+  fs.writeFileSync(file, JSON.stringify({ ...rule, group: "llm_preset" }));
   expect(() => new ModelProviderCatalog(temp.path)).toThrow();
   fs.writeFileSync(file, JSON.stringify(rule));
   expect(new ModelProviderCatalog(temp.path).overrides).toEqual([]);

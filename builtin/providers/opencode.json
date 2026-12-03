@@ -4,8 +4,7 @@
   "name": "OpenCode Zen",
   "name_zh": "",
   "order": 1200,
-  "preset": false,
-  "add_on_init": false,
+  "group": "llm_user",
   "protocol": "openai-completions",
   "urls": {
     "openai-responses": "https://opencode.ai/inference/openai/v1",

@@ -18,10 +18,10 @@ export const en_us_model_page = {
   },
   title: "Model management",
   category: {
-    preset: {
+    llm_preset: {
       description: "Specialized model providers built into the app",
     },
-    custom: { description: "General-purpose model providers you manage" },
+    llm_user: { description: "General-purpose model providers you manage" },
   },
   action: {
     open_download_page: "Open download page",

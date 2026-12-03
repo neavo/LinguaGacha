@@ -38,7 +38,7 @@ export function ModelItemMenu(props: ModelItemMenuProps): JSX.Element {
   const { t } = useI18n();
   const access = get_model_access(props.model);
   const acp_status = useAntigravityAuthSnapshot(access === "antigravity")?.status ?? "checking";
-  const preset = props.model.group === "preset";
+  const preset = props.model.group === "llm_preset";
   const model_actions = (
     <AppDropdownMenuGroup>
       <AppDropdownMenuItem onClick={() => props.on_open_settings("basic")}>

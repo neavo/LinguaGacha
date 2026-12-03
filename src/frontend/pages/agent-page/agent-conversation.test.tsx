@@ -202,7 +202,7 @@ vi.mock("@frontend/features/model-selection/use-model-selection", async (import_
         models: [
           {
             id: "agent",
-            group: "custom",
+            group: "llm_user",
             name: "Agent Model",
             agent_limits: { context_window: 288_000, max_output_tokens: 32_000 },
             thinking_level: model_thinking_state.thinking_level,
@@ -1546,7 +1546,7 @@ async function select_agent_thinking_level(container: HTMLElement, label: string
     ...document.body.querySelectorAll<HTMLElement>('[data-slot="dropdown-menu-sub-trigger"]'),
   ].find(
     (item) =>
-      item.textContent?.includes("app.model.group.custom") && !item.hasAttribute("data-disabled"),
+      item.textContent?.includes("app.model.group.llm_user") && !item.hasAttribute("data-disabled"),
   )!;
   await act(async () => category.click());
   const model = [

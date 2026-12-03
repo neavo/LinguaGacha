@@ -4,8 +4,7 @@
   "name": "DeepSeek",
   "name_zh": "",
   "order": 900,
-  "preset": false,
-  "add_on_init": true,
+  "group": "llm_user",
   "protocol": "openai-responses",
   "urls": {
     "openai-responses": "https://api.deepseek.com",

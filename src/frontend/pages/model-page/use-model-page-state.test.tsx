@@ -45,7 +45,7 @@ function create_snapshot(name = "自定义模型"): ModelPageSnapshotResponse {
       models: [
         create_model_snapshot({
           id: "preset",
-          group: "preset",
+          group: "llm_preset",
           provider: "chatgpt",
           protocol: "siwc",
           name: "内置模型",

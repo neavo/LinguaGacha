@@ -4,8 +4,7 @@
   "name": "Aliyun",
   "name_zh": "阿里云",
   "order": 1400,
-  "preset": false,
-  "add_on_init": false,
+  "group": "llm_user",
   "protocol": "openai-completions",
   "urls": {
     "openai-completions": "https://dashscope.aliyuncs.com/compatible-mode/v1",

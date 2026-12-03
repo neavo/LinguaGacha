@@ -18,10 +18,10 @@ export const de_de_model_page = {
   },
   title: "Modellverwaltung",
   category: {
-    preset: {
+    llm_preset: {
       description: "In der App integrierte spezialisierte Modellanbieter",
     },
-    custom: { description: "Allgemeine Modellanbieter, die du selbst verwaltest" },
+    llm_user: { description: "Allgemeine Modellanbieter, die du selbst verwaltest" },
   },
   action: {
     open_download_page: "Downloadseite öffnen",
