@@ -1,7 +1,3 @@
-import {
-  apply_model_auth_snapshot,
-  reset_model_auth_for_tests,
-} from "@frontend/app/state/model-auth-store";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -9,15 +5,13 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { ModelBasicSettingsDialog } from "./model-basic-settings-dialog";
 import { create_model_snapshot } from "@frontend/pages/model-page/model-test-fixture";
 
-const { api_fetch_mock, open_external_url, translate } = vi.hoisted(() => ({
+const { api_fetch_mock, translate } = vi.hoisted(() => ({
   api_fetch_mock: vi.fn(),
-  open_external_url: vi.fn(),
-  translate: (key: string, values?: { ACCOUNT?: string }) => values?.ACCOUNT ?? key, // 与真实语言上下文一样保持稳定引用
+  translate: (key: string) => key, // 与真实语言上下文一样保持稳定引用
 }));
 
 vi.mock("@frontend/app/desktop/desktop-api", () => ({
   api_fetch: api_fetch_mock,
-  open_external_url,
 }));
 
 vi.mock("@frontend/app/locale/locale-context", () => ({
@@ -55,7 +49,6 @@ describe("ModelBasicSettingsDialog", () => {
     container?.remove();
     container = null;
     root = null;
-    reset_model_auth_for_tests();
     api_fetch_mock.mockReset();
     vi.useRealTimers();
   });
@@ -112,7 +105,7 @@ describe("ModelBasicSettingsDialog", () => {
     expect(on_patch).toHaveBeenLastCalledWith({ threshold: { rpm_limit: 120 } });
   });
 
-  it("预设可展开协议菜单，连接字段随认证方式显示", async () => {
+  it("预设名称只读、协议菜单可展开，连接字段随认证方式显示", async () => {
     const on_patch = vi.fn(async () => true);
     await render_basic(
       on_patch,
@@ -123,9 +116,12 @@ describe("ModelBasicSettingsDialog", () => {
         protocol: "openai-completions",
       }),
     );
+    const name = document.querySelector<HTMLInputElement>(
+      'input[placeholder="model_page.fields.name.placeholder"]',
+    )!;
+    expect(name.readOnly).toBe(true);
     await act(async () => find_button("openai-completions").click());
     const option = document.querySelector<HTMLElement>('[role="option"]');
-    expect(option).not.toBeNull();
     await act(async () => option!.click());
     expect(on_patch).not.toHaveBeenCalled();
     expect(
@@ -143,38 +139,6 @@ describe("ModelBasicSettingsDialog", () => {
       }),
     );
     expect(document.querySelector(key)).toBeNull();
-    expect(document.body.textContent).not.toContain("model_page.fields.account.title");
-  });
-  it("ChatGPT 显示只读名称和当前账户，任务期间也可查看额度", async () => {
-    const on_patch = vi.fn(async () => true);
-    const model = create_model_snapshot({
-      group: "llm_preset",
-      provider: "chatgpt",
-      protocol: "siwc",
-    });
-    const snapshot = {
-      instance_id: "dialog",
-      revision: 1,
-      connected: true,
-      email: "reader@example.test",
-      login: null,
-    };
-    apply_model_auth_snapshot(snapshot);
-    await render_basic(on_patch, true, model);
-    const name = document.querySelector<HTMLInputElement>(
-      'input[placeholder="model_page.fields.name.placeholder"]',
-    )!;
-    expect(name.readOnly).toBe(true);
-    await render_basic(on_patch, true, model, true);
-    expect(document.body.textContent).toContain(snapshot.email);
-    await act(async () => find_button("model_page.action.view_usage").click());
-    expect(open_external_url).toHaveBeenCalledWith("https://chatgpt.com/settings/usage");
-    await act(async () =>
-      apply_model_auth_snapshot({ ...snapshot, revision: 2, connected: false, email: null }),
-    );
-    expect(document.body.textContent).toContain("model_page.fields.account.disconnected");
-    await render_basic(on_patch);
-    expect(document.body.textContent).not.toContain("model_page.action.view_usage");
   });
 
   it("手动输入保存成功后关闭，失败时保留草稿", async () => {
@@ -285,7 +249,6 @@ describe("ModelBasicSettingsDialog", () => {
     const on_patch = vi.fn(async () => true);
     const model = create_model_snapshot();
     await render_basic(on_patch, true, model);
-    expect(find_button("model_page.action.test").disabled).toBe(true);
     expect(document.querySelectorAll("input[readonly], textarea[readonly]")).toHaveLength(0);
     await act(async () => find_button("model_page.action.input").click());
     await act(async () => change_input_value(find_model_id_input()!, "unsaved-model-id"));

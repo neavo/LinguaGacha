@@ -5,7 +5,7 @@ export const ko_kr_model_page = {
     configure: "클릭하여 설정",
     checking: "확인 중 …",
     setup_instruction:
-      "앱은 ACP를 통해 로컬 Antigravity CLI를 직접 호출합니다 …\nAntigravity CLI를 설치하고 로그인한 후 앱을 다시 시작하세요 …",
+      "Antigravity CLI를 설치하고 로그인한 후 앱을 다시 시작하세요 …\n앱은 ACP를 통해 로컬 Antigravity CLI를 직접 호출합니다 …\nGoogle이 공식적으로 허용하는 사용 방식이며 Google 서비스 약관을 완전히 준수합니다. 걱정되면 쓰지 마세요. 쓰기로 했다면 걱정 마세요 …!",
   },
   auth: {
     open_login_page: "로그인 페이지 열기",
@@ -22,7 +22,6 @@ export const ko_kr_model_page = {
   },
   action: {
     open_download_page: "다운로드 페이지 열기",
-    view_usage: "사용량 보기",
     reset: "모델 초기화",
     delete: "모델 삭제",
     copy: "복제",
@@ -60,11 +59,6 @@ export const ko_kr_model_page = {
     test_failed: "모델 테스트에 실패했습니다. 잠시 후 다시 시도해 주세요 …",
   },
   fields: {
-    account: {
-      title: "계정 정보",
-      description: "현재 계정은 {ACCOUNT}입니다",
-      disconnected: "로그인하지 않음",
-    },
     protocol: { title: "API 프로토콜", description: "이 모델 설정에 사용할 요청 프로토콜" },
     speed: {
       ultrafast: "UltraFast",
