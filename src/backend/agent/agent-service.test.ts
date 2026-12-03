@@ -614,6 +614,38 @@ describe("AgentService", () => {
     for (const database of databases.splice(0)) await database.close();
   });
 
+  it("空对话读取与重置只使用内存身份，首次并发写入共用工作区", async () => {
+    const { service, workspace } = await create_service();
+    const before = service.get_snapshot();
+    const db = databases.at(-1)!;
+    const stored = () => db.prepare("SELECT value FROM meta WHERE key='active_chat'").get();
+    expect(await service.list_files()).toEqual({ chatId: before.chatId, files: [] });
+    expect(() => service.read_upload("missing")).toThrowError(
+      expect.objectContaining({ code: "file.not_found" }),
+    );
+    await expect(service.read_workspace_document("work/missing.md")).rejects.toMatchObject({
+      code: "file.not_found",
+    });
+    await expect(
+      service.input_command_status({ chatId: before.chatId, commandId: "absent" }),
+    ).resolves.toMatchObject({ status: "unknown" });
+    await service.reset();
+    const chatId = service.get_snapshot().chatId;
+    expect(chatId).not.toBe(before.chatId);
+    expect(stored()).toBeUndefined();
+    expect(workspace.activate_chat).not.toHaveBeenCalled();
+    await Promise.all([
+      service.upload_file("note.txt", new ReadableStream(), new AbortController().signal),
+      service.input_command("send", { chatId, commandId: "first", text: "开始", attachments: [] }),
+    ]);
+    await wait_for_idle(service);
+    expect(workspace.activate_chat).toHaveBeenCalledTimes(1);
+    expect(stored()).toMatchObject({ value: JSON.stringify(chatId) });
+    await service.reset();
+    expect(stored()).toBeUndefined();
+    expect(workspace.activate_chat).toHaveBeenCalledTimes(1);
+  });
+
   it("输入命令并发及回包丢失重试只受理一次，同文新命令仍执行", async () => {
     const { service } = await create_service();
     const request = {
@@ -653,6 +685,7 @@ describe("AgentService", () => {
       text: "输入",
       attachments: [],
     };
+    await service.upload_file("fixture.txt", new ReadableStream(), new AbortController().signal);
     const commit = SqliteStorage.prototype.commit;
     let writes = 0;
     const fault = new Error("storage admission failed");
@@ -2155,6 +2188,8 @@ describe("AgentService", () => {
 
   it("建会话准备失败时保留空白对话，重试采用最新技能", async () => {
     const { service, publish, skills } = await create_service();
+    await service.upload_file("fixture.txt", new ReadableStream(), new AbortController().signal);
+    publish.mockClear();
     agent_model_registrar.mockImplementationOnce(() => {
       throw new Error("模型解析失败");
     });
@@ -3298,7 +3333,6 @@ describe("AgentService", () => {
           agent_personality: personality,
           agent_approval_mode: approval_mode,
           model_selection: {
-            translation: "active",
             agent: agent_model_id,
             agent_batch_translation: batch_model_id,
             agent_media: media_model_id,

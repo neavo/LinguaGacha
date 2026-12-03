@@ -9,7 +9,10 @@ import { NodeSqliteDatabase } from "@earendil-works/pi-durable/storage/sqlite/no
 import { NativeFs, default_native_fs } from "../../native/native-fs";
 import * as AppErrors from "../../shared/error";
 import { database_error, database_cleanup_error } from "./database-error";
-import { run_project_database_migrations } from "../migration/database-migrations";
+import {
+  initialize_new_project_database,
+  run_project_database_migrations,
+} from "../migration/database-migrations";
 import { ZstdTool } from "./zstd-tool";
 import { AgentChatStorage } from "./agent-chat-storage";
 import { ProjectDatabaseAccess } from "./project-database-access";
@@ -315,17 +318,15 @@ export class ProjectDatabase {
       try {
         await this.execute_connection(
           normalized,
-          async (record) => {
-            // 结构迁移已建立版本事实，项目初始化沿用该版本。
-            run_project_database_migrations(record.db, this.current_app_version);
-            this.apply_project_storage_mode(normalized, record.db);
-            return this.execute_transaction(record, (writer) => {
+          (record) =>
+            this.execute_transaction(record, (writer) => {
+              initialize_new_project_database(record.db, this.current_app_version);
               const now = new Date().toISOString();
               writer.upsert_meta_entries(normalized, { created_at: now, updated_at: now });
               initialize?.(writer);
-            });
-          },
+            }),
           true,
+          "create",
         );
       } catch (error) {
         if (AppErrors.is_app_error(error) && error.code === "data.committed_sync_failed")
@@ -453,10 +454,11 @@ export class ProjectDatabase {
     project_path: string,
     callback: (record: ProjectDatabaseConnectionRecord) => Promise<T>,
     write: boolean | (() => boolean) = false,
-    mode: ProjectConnectionMode = "write",
+    mode: ProjectConnectionMode | "create" = "write",
   ): Promise<T> {
-    // 取得队列后检查，防止等待期间文件被移走后 SQLite 静默创建空库。
-    if (mode !== "write" && !this.native_fs.exists(project_path)) {
+    const writable = mode === "write" || mode === "create";
+    // 查询已有工程前检查路径；新库已在同一调度中排他创建。
+    if (!writable && !this.native_fs.exists(project_path)) {
       throw new AppErrors.AppError("project.not_found", {
         public_details: { filename: path.basename(project_path) },
       });
@@ -465,12 +467,12 @@ export class ProjectDatabase {
     let result: { ok: true; value: T } | { ok: false; error: unknown };
     try {
       if (mode === "query") record.db.exec("PRAGMA query_only=ON");
-      else if (mode === "write") this.enable_project_writes(record);
+      else if (writable) this.enable_project_writes(record, mode === "create");
       result = { ok: true, value: await callback(record) };
     } catch (error) {
       result = {
         ok: false,
-        error: mode === "write" ? error : database_error(error, project_path, mode),
+        error: writable ? error : database_error(error, project_path, mode),
       };
     }
     try {
@@ -537,10 +539,15 @@ export class ProjectDatabase {
   }
 
   /** 查询阶段结束后再启用写入配置，SDK 批次仍沿用现有写入能力。 */
-  private enable_project_writes(record: ProjectDatabaseConnectionRecord): void {
+  private enable_project_writes(record: ProjectDatabaseConnectionRecord, creating = false): void {
     let operation = "query_only";
     try {
       record.db.exec("PRAGMA query_only=OFF");
+      if (creating) {
+        // WAL 会初始化首页，新库必须先选择 FULL 才能省去整库 VACUUM。
+        operation = "auto_vacuum";
+        record.db.exec("PRAGMA auto_vacuum=FULL");
+      }
       operation = "journal_mode";
       record.db.exec("PRAGMA journal_mode=WAL");
       operation = "synchronous";

@@ -26,16 +26,17 @@ export class AgentWorkspaceDirectories {
     return path.join(this.root, id);
   }
 
-  /** 原子占用随机目录，撞名时生成新的身份。 */
-  public async create(): Promise<string> {
+  /** 排他创建会话目录，已有目录占用首选身份时换用随机身份。 */
+  public async create(preferred_id?: string): Promise<string> {
     await this.fs.make_dir_async(this.root);
+    let id = preferred_id ?? random_id();
     for (;;) {
-      const id = random_id();
       try {
         await this.fs.make_dir_exclusive(this.path(id));
         return id;
       } catch (error) {
         if (!(error instanceof Error && "code" in error && error.code === "EEXIST")) throw error;
+        id = random_id();
       }
     }
   }
@@ -44,7 +45,7 @@ export class AgentWorkspaceDirectories {
   public async claim(id: string, projectPath: string, inUse: boolean): Promise<string> {
     const source = this.path(id);
     const marker = path.join(source, PROJECT_PATH_MARKER);
-    const owner = this.read_owner(marker);
+    const owner = this.fs.exists(marker) ? this.fs.read_text_file(marker) : undefined;
     // 打开的工程仍持有会话目录，即使它的工程文件已移走。
     const can_reuse =
       !inUse &&
@@ -89,16 +90,6 @@ export class AgentWorkspaceDirectories {
     }
   }
 
-  /** 新建或正在转正的工作区可以暂时没有认领标记。 */
-  private read_owner(marker: string): string | undefined {
-    return this.fs.exists(marker) ? this.fs.read_text_file(marker) : undefined;
-  }
-
-  /** 转正前解除临时认领，移动成功但重开中断时，附件仍能由原会话认领。 */
-  public release(id: string): void {
-    this.fs.unlink(path.join(this.path(id), PROJECT_PATH_MARKER), { force: true });
-  }
-
   /** 只枚举历史会话命名范围内的实体目录，目录联接不参与回收。 */
   private list_chat_directories(): string[] {
     if (!this.fs.exists(this.root)) return [];
@@ -106,29 +97,6 @@ export class AgentWorkspaceDirectories {
       .read_dirents(this.root)
       .filter((entry) => entry.isDirectory() && CHAT_DIRECTORY_PATTERN.test(entry.name))
       .map((entry) => entry.name);
-  }
-
-  /** GUI 启动时按工程归属回收，单个认领标记损坏时继续扫描。 */
-  public async remove_temporary(tempDir: string): Promise<void> {
-    try {
-      const ids = this.list_chat_directories();
-      if (ids.length === 0) return;
-      // temp 与 workspace 同属 userdata。即使 temp 已删除，仍能经其父目录还原认领时的真实路径。
-      const realTemp = path.join(this.fs.real_path(path.dirname(tempDir)), path.basename(tempDir));
-      const prefixes = [tempDir, realTemp].map((root) => this.fs.to_identity_path(root) + path.sep);
-      for (const id of ids) {
-        try {
-          const owner = this.read_owner(path.join(this.path(id), PROJECT_PATH_MARKER));
-          if (owner === undefined || !path.isAbsolute(owner)) continue;
-          const identity = this.fs.to_identity_path(owner);
-          if (prefixes.some((prefix) => identity.startsWith(prefix))) await this.remove(id);
-        } catch (error) {
-          this.report(error);
-        }
-      }
-    } catch (error) {
-      this.report(error);
-    }
   }
 
   /** 保留所有打开工程的对话目录。回收按其余目录的最后使用时间排序。 */
