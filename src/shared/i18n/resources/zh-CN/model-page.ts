@@ -3,7 +3,7 @@ export const zh_cn_model_page = {
     configure: "点击配置",
     checking: "正在检查 …",
     setup_instruction:
-      "应用通过 ACP 协议直接调用本机 Antigravity CLI …\n请首先安装 Antigravity CLI 并完成登录，然后重启应用 …",
+      "请首先安装 Antigravity CLI 并完成登录，然后重启应用 …\n应用通过 ACP 协议直接调用本机 Antigravity CLI …\n这是 Google 官方允许的使用方式，完全遵循 Google ToS，怕别用，用别怕 …!",
   },
   auth: {
     open_login_page: "打开登录页",
@@ -20,7 +20,6 @@ export const zh_cn_model_page = {
   },
   action: {
     open_download_page: "打开下载页",
-    view_usage: "查看额度",
     reset: "重置模型",
     delete: "删除模型",
     copy: "生成副本",
@@ -57,7 +56,6 @@ export const zh_cn_model_page = {
     test_failed: "模型测试失败 …",
   },
   fields: {
-    account: { title: "账户信息", description: "当前账户为 {ACCOUNT}", disconnected: "当前未登录" },
     protocol: { title: "接口协议", description: "此模型配置使用的请求协议" },
     speed: {
       ultrafast: "UltraFast",

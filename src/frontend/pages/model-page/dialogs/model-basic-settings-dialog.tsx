@@ -1,10 +1,8 @@
 import { ModelThresholdRow } from "./model-threshold-row";
-import { useExternalLink } from "@frontend/app/desktop/use-external-link";
-import { useModelAuthSnapshot } from "@frontend/app/state/model-auth-store";
 import { ModelFieldInput } from "./model-field-input";
 import { LevelOptions } from "@frontend/features/model-selection/level-options";
 import { SettingsList } from "@frontend/widgets/settings-list/settings-list";
-import { ExternalLink, PencilLine, RefreshCw, Send } from "lucide-react";
+import { PencilLine, RefreshCw, Send } from "lucide-react";
 import { type JSX, useRef, useState } from "react";
 
 import {
@@ -39,8 +37,6 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@frontend/shadcn/toolti
 import { AppPageDialog } from "@frontend/widgets/app-page-dialog";
 import { SettingCardRow } from "@frontend/widgets/setting-card-row/setting-card-row";
 
-const CHATGPT_USAGE_URL = "https://chatgpt.com/settings/usage";
-
 type ModelBasicSettingsDialogProps = {
   provider?: ProviderRule | undefined;
   model: ModelEntrySnapshot;
@@ -62,9 +58,6 @@ const SPEED_LABEL_KEYS = {
 /** 编辑显示名称、连接信息、思考与速度等级。 */
 export function ModelBasicSettingsDialog(props: ModelBasicSettingsDialogProps): JSX.Element {
   const { t } = useI18n();
-  const access = get_model_access(props.model);
-  const email = useModelAuthSnapshot(access === "chatgpt")?.email;
-  const open_link = useExternalLink();
   // 手动输入与目录选择共用一个编辑入口，一次只打开一个。
   const [model_id_editor, set_model_id_editor] = useState<null | "input" | "selector">(null);
   const [model_id_input_value, set_model_id_input_value] = useState("");
@@ -73,8 +66,8 @@ export function ModelBasicSettingsDialog(props: ModelBasicSettingsDialogProps): 
       ? t("model_page.feedback.model_id_required")
       : null,
   );
-  const submitting = useRef(false);
-  const [is_model_id_submitting, set_is_model_id_submitting] = useState(false); // 两个编辑入口共用的提交互斥
+  const submitting = useRef(false); // 同步拦截 React 更新按钮状态前的重复提交
+  const [is_model_id_submitting, set_is_model_id_submitting] = useState(false);
 
   const model = props.model;
   const name_readonly = props.readonly || model.group === "llm_preset";
@@ -178,7 +171,7 @@ export function ModelBasicSettingsDialog(props: ModelBasicSettingsDialogProps): 
               </Select>
             }
           />
-          {access === "api_key" ? (
+          {get_model_access(model) === "api_key" ? (
             <>
               <SettingCardRow
                 variant="group"
@@ -263,9 +256,7 @@ export function ModelBasicSettingsDialog(props: ModelBasicSettingsDialogProps): 
                   variant="outline"
                   size="sm"
                   disabled={props.readonly}
-                  onClick={() => {
-                    set_model_id_editor("selector");
-                  }}
+                  onClick={() => set_model_id_editor("selector")}
                 >
                   <RefreshCw data-icon="inline-start" />
                   {t("model_page.action.fetch")}
@@ -275,9 +266,7 @@ export function ModelBasicSettingsDialog(props: ModelBasicSettingsDialogProps): 
                   variant="outline"
                   size="sm"
                   disabled={props.test_disabled}
-                  onClick={() => {
-                    void props.onRequestTestModel();
-                  }}
+                  onClick={props.onRequestTestModel}
                 >
                   <Send data-icon="inline-start" />
                   {t("model_page.action.test")}
@@ -353,29 +342,6 @@ export function ModelBasicSettingsDialog(props: ModelBasicSettingsDialogProps): 
             }
           />
 
-          {access === "chatgpt" ? (
-            <SettingCardRow
-              variant="group"
-              action_width="content"
-              title={t("model_page.fields.account.title")}
-              description={
-                email
-                  ? t("model_page.fields.account.description", { ACCOUNT: email })
-                  : t("model_page.fields.account.disconnected")
-              }
-              action={
-                <AppButton
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  onClick={() => void open_link(CHATGPT_USAGE_URL)}
-                >
-                  <ExternalLink data-icon="inline-start" />
-                  {t("model_page.action.view_usage")}
-                </AppButton>
-              }
-            />
-          ) : null}
           <ModelThresholdRow
             field="concurrency_limit"
             model={model}

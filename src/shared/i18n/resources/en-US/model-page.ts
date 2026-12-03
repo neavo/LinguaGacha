@@ -6,7 +6,7 @@ export const en_us_model_page = {
     configure: "Click to configure",
     checking: "Checking …",
     setup_instruction:
-      "The app calls the local Antigravity CLI directly through ACP …\nInstall Antigravity CLI and sign in first, then restart the app …",
+      "Install Antigravity CLI and sign in first, then restart the app …\nThe app calls the local Antigravity CLI directly through ACP …\nGoogle officially allows this use, and it fully complies with Google’s Terms of Service. If you’re worried, skip it. If you use it, relax …!",
   },
   auth: {
     open_login_page: "Open sign-in page",
@@ -25,7 +25,6 @@ export const en_us_model_page = {
   },
   action: {
     open_download_page: "Open download page",
-    view_usage: "View usage",
     reset: "Reset model",
     delete: "Delete model",
     copy: "Duplicate",
@@ -63,11 +62,6 @@ export const en_us_model_page = {
     test_failed: "Failed to test the model. Please try again later …",
   },
   fields: {
-    account: {
-      title: "Account",
-      description: "Signed in as {ACCOUNT}",
-      disconnected: "Not signed in",
-    },
     protocol: {
       title: "API protocol",
       description: "Request protocol used by this model configuration",

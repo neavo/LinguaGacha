@@ -6,7 +6,7 @@ export const de_de_model_page = {
     configure: "Zum Einrichten klicken",
     checking: "Wird geprüft …",
     setup_instruction:
-      "Die App ruft die lokale Antigravity CLI direkt über ACP auf …\nInstallieren Sie zuerst die Antigravity CLI, melden Sie sich an und starten Sie die App neu …",
+      "Installieren Sie zuerst die Antigravity CLI, melden Sie sich an und starten Sie die App neu …\nDie App ruft die lokale Antigravity CLI direkt über ACP auf …\nGoogle erlaubt diese Nutzung ausdrücklich. Sie entspricht vollständig den Google-Nutzungsbedingungen. Wer Bedenken hat, lässt es. Wer es nutzt, kann gelassen bleiben …!",
   },
   auth: {
     open_login_page: "Anmeldeseite öffnen",
@@ -25,7 +25,6 @@ export const de_de_model_page = {
   },
   action: {
     open_download_page: "Downloadseite öffnen",
-    view_usage: "Nutzung anzeigen",
     reset: "Modell zurücksetzen",
     delete: "Modell löschen",
     copy: "Duplizieren",
@@ -64,11 +63,6 @@ export const de_de_model_page = {
     test_failed: "Modelltest fehlgeschlagen. Bitte später erneut versuchen …",
   },
   fields: {
-    account: {
-      title: "Konto",
-      description: "Angemeldet als {ACCOUNT}",
-      disconnected: "Nicht angemeldet",
-    },
     protocol: {
       title: "API-Protokoll",
       description: "Anfrageprotokoll für diese Modellkonfiguration",
