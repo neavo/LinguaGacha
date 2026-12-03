@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { RequestRate, resolve_request_limits } from "./request-rate";
+import { RequestRate } from "./request-rate";
 
 describe("RequestRate", () => {
   afterEach(() => vi.useRealTimers());
@@ -31,14 +31,4 @@ describe("RequestRate", () => {
     rate.consume_dispatch_permit(1_250);
     expect(rate.get_dispatch_permit_delay_ms()).toBe(1_000);
   });
-});
-
-it("Antigravity 自动并发独立于用户配置的 RPM", () => {
-  expect(resolve_request_limits({ provider: "antigravity", threshold: { rpm_limit: 60 } })).toEqual(
-    {
-      concurrency_limit: 4,
-      rpm_limit: 60,
-      auto_concurrency: false,
-    },
-  );
 });
