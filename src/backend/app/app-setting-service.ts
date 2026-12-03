@@ -12,6 +12,11 @@ interface AppSettingsStreamPublisher {
   publish: (topic: string, payload: JsonRecord) => void; // settings.changed 走公开 stream topic，避免设置更新绕回旧运行态同步链路
 }
 
+/** 首次读盘比对和保存共用配置文件格式。 */
+function serialize_setting(setting: Setting): string {
+  return JsonTool.stringifyStrict(setting.to_json(), { indent: 4 });
+}
+
 /**
  * AppSettingService 是 userdata/config.json 的运行期唯一读写入口。
  */
@@ -19,6 +24,7 @@ export class AppSettingService {
   private readonly paths: AppPathService; // 提供 config.json 的唯一落点
   private stream_publisher: AppSettingsStreamPublisher | null; // 只广播 settings.changed
   private setting_cache: Setting | null = null; // 运行期配置事实，外部手改不做热加载
+  private pending_config: string | null = null; // 首次读盘需补写的规范文本，留到 UI 拉取时保存。
   private transient_overrides: JsonRecord | null = null; // 只服务 CLI 单次任务，不写回 config.json
 
   /**
@@ -47,12 +53,10 @@ export class AppSettingService {
     this.transient_overrides = overrides === null ? null : { ...overrides };
   }
 
-  /**
-   * 读取应用设置快照，保持 UI 只消费白名单字段
-   */
+  /** 拉取 UI 快照时补写缺失或格式过时的配置。 */
   public get_app_settings(): SettingsSnapshotResponse {
     const setting = this.read_setting_entity();
-    this.save_setting(setting.to_json());
+    if (this.pending_config !== null) this.write_config(this.pending_config);
     return { settings: setting.to_snapshot() };
   }
 
@@ -153,13 +157,15 @@ export class AppSettingService {
    * 持久化完整设置对象，并同步刷新运行期缓存。
    */
   public save_setting(setting: JsonRecord): void {
-    const config_path = this.paths.get_config_path();
     const normalized_setting = Setting.from_json(setting);
-    default_native_fs.write_file_atomic(
-      config_path,
-      JsonTool.stringifyStrict(normalized_setting.to_json(), { indent: 4 }),
-    );
+    this.write_config(serialize_setting(normalized_setting));
     this.setting_cache = normalized_setting;
+  }
+
+  /** 任一配置写入成功后，首次读取留下的补写请求即已完成。 */
+  private write_config(text: string): void {
+    default_native_fs.write_file_atomic(this.paths.get_config_path(), text);
+    this.pending_config = null;
   }
 
   /**
@@ -184,12 +190,17 @@ export class AppSettingService {
       return this.setting_cache;
     }
     const config_path = this.paths.get_config_path();
-    let payload: unknown = {};
-    if (default_native_fs.exists(config_path)) {
-      payload = JsonTool.parseStrict(default_native_fs.read_file(config_path)) as unknown;
-    }
-    this.setting_cache = Setting.from_json(payload, this.default_app_language);
-    return this.setting_cache;
+    const text = default_native_fs.exists(config_path)
+      ? default_native_fs.read_text_file(config_path)
+      : null;
+    const setting = Setting.from_json(
+      text === null ? {} : JsonTool.parseStrict(text),
+      this.default_app_language,
+    );
+    const normalized_text = serialize_setting(setting);
+    this.pending_config = text === normalized_text ? null : normalized_text;
+    this.setting_cache = setting;
+    return setting;
   }
 
   /**

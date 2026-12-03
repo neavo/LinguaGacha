@@ -299,10 +299,15 @@ export class NativeFs {
     destination_path: string,
     prepare: (temporary: string) => void,
   ): void {
-    const temporary_path = path.join(path.dirname(destination_path), `.${randomUUID()}.tmp`);
+    // 在真实目标同目录替换，保留文件软链接，也支持链接和目标分处不同卷。
+    const entry = fs.lstatSync(this.to_native_path(destination_path), { throwIfNoEntry: false });
+    const target_path = entry?.isSymbolicLink()
+      ? this.real_path(destination_path)
+      : destination_path;
+    const temporary_path = path.join(path.dirname(target_path), `.${randomUUID()}.tmp`);
     try {
       prepare(temporary_path);
-      this.rename(temporary_path, destination_path);
+      this.rename(temporary_path, target_path);
     } catch (cause) {
       try {
         // 准备失败可能尚未建立临时文件，缺失时清理已完成。

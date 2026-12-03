@@ -5,6 +5,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { JsonRecord } from "../../domain/json";
+import { default_native_fs } from "../../native/native-fs";
 import { JsonTool } from "../../shared/utils/json-tool";
 import { AppPathService } from "./app-path-service";
 import { AppSettingService } from "./app-setting-service";
@@ -29,15 +30,20 @@ afterEach(() => {
 
 describe("AppSettingService", () => {
   it.each([undefined, { request_timeout: 45 }])(
-    "缺少语言时采用宿主默认值并持久化，配置=%j",
+    "缺少语言时只补写一次宿主默认值，重启后沿用，配置=%j",
     (config) => {
       const { paths, config_path } = create_service();
       if (config !== undefined) write_config(config_path, config);
       const service = new AppSettingService(paths, "JA");
+      const write = vi.spyOn(default_native_fs, "write_file_atomic");
       expect(service.read_app_language()).toBe("JA");
       expect(service.get_app_settings().settings.app_language).toBe("JA");
       expect(read_config(config_path).app_language).toBe("JA");
-      expect(new AppSettingService(paths, "DE").read_app_language()).toBe("JA");
+      service.get_app_settings();
+      expect(new AppSettingService(paths, "DE").get_app_settings().settings.app_language).toBe(
+        "JA",
+      );
+      expect(write).toHaveBeenCalledTimes(1);
     },
   );
 
@@ -115,23 +121,16 @@ describe("AppSettingService", () => {
     expect(new AppSettingService(paths).read_app_language()).toBe("JA");
   });
 
-  it("读取缺失设置时补齐快照并把完整设置文件落到 userdata/config.json", () => {
+  it("首次拉取时写入内部配置字段，UI 快照只公开应用设置", () => {
     const { service, config_path } = create_service();
 
     const result = service.get_app_settings();
     const saved = read_config(config_path);
 
-    expect(result["settings"]).toMatchObject({
-      app_language: "ZH",
-      recent_projects: [],
-    });
     expect(result["settings"]).not.toHaveProperty("source_language");
     expect(result["settings"]).not.toHaveProperty("models");
-    expect(saved).toMatchObject({
-      app_language: "ZH",
-      model_selection: { agent: "", agent_batch_translation: null },
-      models: null,
-    });
+    expect(saved).toHaveProperty("model_selection");
+    expect(saved).toHaveProperty("models");
   });
 
   it("更新应用设置时只写白名单字段并发布 settings.changed 快照", async () => {

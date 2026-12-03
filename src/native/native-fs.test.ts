@@ -124,6 +124,36 @@ describe("原生文件系统门面", () => {
     expect(fs.readdirSync(temp_dir).sort()).toEqual(["source.bin", "target.bin"]);
   });
 
+  it("原子写入和复制保留文件软链接，目标消失后写入报告 ENOENT", (ctx) => {
+    const native_fs = new NativeFs();
+    const directory = path.join(temp_dir, "data");
+    const target = path.join(directory, "target.txt");
+    const link = path.join(temp_dir, "link.txt");
+    const source = path.join(temp_dir, "source.txt");
+    fs.mkdirSync(directory);
+    fs.writeFileSync(target, "旧内容");
+    try {
+      fs.symlinkSync(target, link, "file");
+    } catch (error) {
+      if (process.platform === "win32" && (error as NodeJS.ErrnoException).code === "EPERM")
+        ctx.skip("当前 Windows 用户无权创建文件软链接");
+      throw error;
+    }
+
+    native_fs.write_file_atomic(link, "写入内容");
+    expect(fs.readFileSync(target, "utf8")).toBe("写入内容");
+    fs.writeFileSync(source, "复制内容");
+    native_fs.copy_file_atomic(source, link);
+    expect(fs.readFileSync(target, "utf8")).toBe("复制内容");
+    expect(fs.lstatSync(link).isSymbolicLink()).toBe(true);
+
+    fs.unlinkSync(target);
+    expect(() => native_fs.write_file_atomic(link, "新内容")).toThrowError(
+      expect.objectContaining({ code: "ENOENT" }),
+    );
+    expect(fs.lstatSync(link).isSymbolicLink()).toBe(true);
+  });
+
   it.each(["copy", "write", "rename"])("%s 失败保留已有目标并清理半成品", (failure) => {
     const native_fs = new NativeFs();
     const source = path.join(temp_dir, "source.txt");
