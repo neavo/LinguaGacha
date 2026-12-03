@@ -5,7 +5,7 @@ export function create_model_snapshot(
   overrides: Partial<ModelEntrySnapshot> = {},
 ): ModelEntrySnapshot {
   return {
-    group: "custom",
+    group: "llm_user",
     provider: "custom",
     id: "model-1",
     name: "默认模型",

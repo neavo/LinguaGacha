@@ -17,7 +17,7 @@ export const en_us_app = {
   },
   model: {
     catalog_updated: "Model database updated",
-    group: { preset: "Preset models", custom: "My models" },
+    group: { llm_preset: "Preset models", llm_user: "My models" },
     usage: {
       agent: "Main model",
       agent_batch_translation: "Translation model",

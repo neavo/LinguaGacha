@@ -22,7 +22,11 @@ describe("ModelItemChip", () => {
 
   it("登录状态控制图标，页面只读状态控制手柄", async () => {
     root = createRoot(container);
-    const model = create_model_snapshot({ group: "preset", provider: "chatgpt", protocol: "siwc" });
+    const model = create_model_snapshot({
+      group: "llm_preset",
+      provider: "chatgpt",
+      protocol: "siwc",
+    });
     const render_chip = (readonly: boolean) =>
       act(async () =>
         root.render(

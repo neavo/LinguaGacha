@@ -4,8 +4,7 @@
   "name": "Antigravity",
   "name_zh": "",
   "order": 200,
-  "preset": true,
-  "add_on_init": false,
+  "group": "llm_preset",
   "protocol": "antigravity-acp",
   "urls": {
     "antigravity-acp": ""

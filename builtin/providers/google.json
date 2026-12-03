@@ -4,8 +4,7 @@
   "name": "Google",
   "name_zh": "",
   "order": 300,
-  "preset": false,
-  "add_on_init": true,
+  "group": "llm_user",
   "protocol": "google-generative-ai",
   "urls": {
     "google-generative-ai": "https://generativelanguage.googleapis.com/v1beta"

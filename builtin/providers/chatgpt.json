@@ -4,8 +4,7 @@
   "name": "ChatGPT",
   "name_zh": "",
   "order": 100,
-  "preset": true,
-  "add_on_init": false,
+  "group": "llm_preset",
   "protocol": "siwc",
   "urls": {
     "siwc": "https://api.openai.com/v1"

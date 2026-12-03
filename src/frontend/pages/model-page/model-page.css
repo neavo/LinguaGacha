@@ -1,6 +1,6 @@
 .model-page {
-  --model-page-accent-preset: #7a8491;
-  --model-page-accent-custom: #10a37f;
+  --model-page-accent-llm_preset: #7a8491;
+  --model-page-accent-llm_user: #10a37f;
   --model-page-slot-border: color-mix(in srgb, var(--border) 92%, var(--foreground) 8%);
   --model-page-slot-hover-bg-mix: 7%;
   --model-page-slot-drop-bg-mix: 13%;

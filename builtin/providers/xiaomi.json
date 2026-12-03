@@ -4,8 +4,7 @@
   "name": "MiMo",
   "name_zh": "",
   "order": 600,
-  "preset": false,
-  "add_on_init": false,
+  "group": "llm_user",
   "protocol": "openai-completions",
   "urls": {
     "openai-completions": "https://api.xiaomimimo.com/v1"

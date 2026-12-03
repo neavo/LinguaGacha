@@ -20,7 +20,6 @@ import type { LLMClientPort } from "../llm/llm-types";
 import { validate_chatgpt_model_patch } from "../llm/llm-request";
 import {
   DEFAULT_CUSTOM_PROVIDER_ID,
-  get_provider_group,
   MODEL_GROUPS,
   get_provider_display_name,
   supports_provider_protocol,
@@ -46,6 +45,9 @@ import { is_default_provider_api_url, resolve_model_endpoint } from "../../domai
 
 type ModelSettings = MutableJsonRecord & { model_selection: ModelSelection };
 type ModelEntry = { model: ModelConfig; capability: ResolvedModelCapability }; // 本次读写内复用同一份目录能力。
+
+// 用户模型组为空时，按此顺序预装可用的供应商。
+const INITIAL_LLM_PROVIDER_IDS = ["openai", "anthropic", "google", "deepseek"] as const;
 
 // Agent 容量是原子数值对，不接受领域协议外的嵌套字段。
 const MODEL_AGENT_PATCH_KEYS = new Set(["context_window", "max_output_tokens"]);
@@ -80,27 +82,31 @@ export class ModelService {
     for (const model of models) {
       if (!model.id.trim()) model.id = crypto.randomUUID();
     }
-    const custom = models.filter((model) => !this.providers.resolve(model.provider).preset);
-    const entries = this.providers.list();
-    if (!custom.length) {
-      const initial = entries.filter((rule) => rule.add_on_init && !rule.preset);
-      for (const rule of initial.length
-        ? initial
-        : [this.providers.resolve(DEFAULT_CUSTOM_PROVIDER_ID)])
-        custom.push(create_provider_model(rule, crypto.randomUUID(), config["app_language"]));
+    const by_group = Object.groupBy(
+      models,
+      (model) => this.providers.resolve(model.provider).group,
+    );
+    if (!by_group.llm_user) {
+      const initial = INITIAL_LLM_PROVIDER_IDS.flatMap((id) => {
+        const rule = this.providers.get(id);
+        return rule?.group === "llm_user" ? [rule] : [];
+      });
+      if (!initial.length) initial.push(this.providers.resolve(DEFAULT_CUSTOM_PROVIDER_ID));
+      by_group.llm_user = initial.map((rule) =>
+        create_provider_model(rule, crypto.randomUUID(), config["app_language"]),
+      );
     }
     // 已保存的预设沿用用户顺序，目录只决定新增预设的追加顺序。
-    const presets = models.filter(
-      (model) => model.id === model.provider && this.providers.resolve(model.provider).preset,
-    );
+    const presets = (by_group.llm_preset ?? []).filter((model) => model.id === model.provider);
+    by_group.llm_preset = presets;
     const saved_ids = new Set(presets.map((model) => model.id));
-    for (const rule of entries) {
-      if (rule.preset && !saved_ids.has(rule.provider_id))
+    for (const rule of this.providers.list()) {
+      if (rule.group === "llm_preset" && !saved_ids.has(rule.provider_id))
         presets.push(create_provider_model(rule, rule.provider_id, config["app_language"]));
     }
     this.apply_model_settings(
       config,
-      [...presets, ...custom],
+      MODEL_GROUPS.flatMap((group) => by_group[group] ?? []),
       selection,
       true,
       this.catalog.read(),
@@ -204,7 +210,7 @@ export class ModelService {
    */
   public add_model(request: JsonRecord): ModelPageSnapshotResponse {
     const provider = this.providers.get(request["provider"]);
-    if (!provider || provider.preset)
+    if (!provider || provider.group === "llm_preset")
       throw new AppErrors.AppError("request.validation_failed", {
         public_details: { field: "provider" },
       });
@@ -224,7 +230,7 @@ export class ModelService {
     }
     const { config, models } = this.load_setting_with_models();
     const { index, model: source, capability } = this.find_model_or_raise(models, config_id);
-    if (this.providers.resolve(source.provider).preset) {
+    if (this.providers.resolve(source.provider).group === "llm_preset") {
       throw new AppErrors.AppError("request.validation_failed", {
         public_details: { field: "provider" },
       });
@@ -250,14 +256,17 @@ export class ModelService {
     const config_id = String(request["model_id"] ?? "");
     const { config, models } = this.load_setting_with_models();
     const { index, model } = this.find_model_or_raise(models, config_id);
+    const group = this.providers.resolve(model.provider).group;
+    if (group === "llm_preset") throw new AppErrors.AppError("request.validation_failed");
     const fallback = models.find(
-      ({ model: item }) => item.id !== config_id && !this.providers.resolve(item.provider).preset,
+      ({ model: item }) =>
+        item.id !== config_id && this.providers.resolve(item.provider).group === "llm_user",
     );
-    if (this.providers.resolve(model.provider).preset || fallback === undefined)
+    if (group === "llm_user" && !fallback)
       throw new AppErrors.AppError("request.validation_failed");
     models.splice(index, 1);
     const selection = config.model_selection;
-    if (selection.agent === config_id) selection.agent = fallback.model.id;
+    if (selection.agent === config_id) selection.agent = fallback?.model.id ?? "";
     for (const usage of AGENT_FUNCTION_USAGES) {
       if (selection[usage] === config_id) selection[usage] = null;
     }
@@ -271,14 +280,10 @@ export class ModelService {
     const config_id = String(request["model_id"] ?? "");
     const { config, models } = this.load_setting_with_models();
     const { index, model } = this.find_model_or_raise(models, config_id);
-    if (!this.providers.resolve(model.provider).preset)
-      throw new AppErrors.AppError("request.validation_failed");
+    const rule = this.providers.resolve(model.provider);
+    if (rule.group !== "llm_preset") throw new AppErrors.AppError("request.validation_failed");
     models[index] = this.normalize_model(
-      create_provider_model(
-        this.providers.resolve(model.provider),
-        model.id,
-        config["app_language"],
-      ),
+      create_provider_model(rule, model.id, config["app_language"]),
     );
     return this.persist_config_and_build_snapshot(config, models);
   }
@@ -305,9 +310,10 @@ export class ModelService {
     }
     const { config, models } = this.load_setting_with_models();
     const { model: first } = this.find_model_or_raise(models, first_id);
-    const group = get_provider_group(this.providers.resolve(first.provider));
-    const by_group = Object.groupBy(models, ({ model }) =>
-      get_provider_group(this.providers.resolve(model.provider)),
+    const group = this.providers.resolve(first.provider).group;
+    const by_group = Object.groupBy(
+      models,
+      ({ model }) => this.providers.resolve(model.provider).group,
     );
     const members = by_group[group]!;
     if (members.length !== ordered_ids.length)
@@ -356,11 +362,13 @@ export class ModelService {
     return { models: await list_available_models(model, endpoint.base_url, this.auth) };
   }
 
+  /** 按当前目录校正配置后测试所选模型。 */
   public async test_model(request: JsonRecord): Promise<ModelTestResponse> {
     const { config, model } = this.read_model(request);
     return this.model_test.run(config, this.normalize_model(model).model);
   }
 
+  /** 服务关闭时回收模型测试占用的资源。 */
   public dispose(): Promise<void> {
     return this.model_test.dispose();
   }
@@ -419,7 +427,8 @@ export class ModelService {
     const models = records.map((model) => {
       const rule = this.providers.resolve(model.provider);
       const normalized = this.normalize_model(model, catalog);
-      if (rule.preset) normalized.model.name = get_provider_display_name(rule, locale);
+      if (rule.group === "llm_preset")
+        normalized.model.name = get_provider_display_name(rule, locale);
       return normalized;
     });
     const model_selection = this.normalize_selection_for_models(selection, models);
@@ -474,7 +483,7 @@ export class ModelService {
           const text = String(value ?? "");
           if (
             ((key === "name" || key === "model_id") && !text.trim()) ||
-            (key === "name" && rule.preset && value !== model.name) ||
+            (key === "name" && rule.group === "llm_preset" && value !== model.name) ||
             ((key === "api_key" || key === "api_url") && get_model_access(model) !== "api_key") ||
             (key === "api_key" && (/[\r\n]/u.test(text) || !text.trim()))
           )
@@ -565,7 +574,7 @@ export class ModelService {
         model_selection: { ...config.model_selection },
         models: models.map(({ model, capability }) => ({
           ...model,
-          group: get_provider_group(this.providers.resolve(model.provider)),
+          group: this.providers.resolve(model.provider).group,
           available_thinking_levels: [...capability.available_thinking_levels],
         })),
       },
@@ -587,7 +596,7 @@ export class ModelService {
       return {
         id: model.id,
         provider: provider.provider_id,
-        group: get_provider_group(provider),
+        group: provider.group,
         name: model.name,
         agent_limits: capability.agent_limits,
         thinking_level: model.thinking.level,

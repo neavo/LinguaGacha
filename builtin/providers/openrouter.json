@@ -4,8 +4,7 @@
   "name": "OpenRouter",
   "name_zh": "",
   "order": 1000,
-  "preset": false,
-  "add_on_init": false,
+  "group": "llm_user",
   "protocol": "openai-completions",
   "urls": {
     "openai-completions": "https://openrouter.ai/api/v1",

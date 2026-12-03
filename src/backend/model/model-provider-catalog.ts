@@ -3,6 +3,7 @@ import { Type } from "typebox";
 import { check_schema } from "../../domain/check-schema";
 import {
   DEFAULT_CUSTOM_PROVIDER_ID,
+  MODEL_GROUPS,
   MODEL_PROTOCOLS,
   get_model_access,
   MODEL_THINKING_LEVELS,
@@ -33,8 +34,7 @@ const provider_schema = Type.Object(
     name: text,
     name_zh: Type.String(),
     order: Type.Number(),
-    preset: Type.Boolean(),
-    add_on_init: Type.Boolean(),
+    group: Type.Union(MODEL_GROUPS.map((value) => Type.Literal(value))),
 
     protocol: protocol,
     urls: Type.Record(Type.String(), Type.String()),
@@ -148,7 +148,7 @@ export class ModelProviderCatalog implements ModelProviderCatalogReader {
     );
     this.by_id = by_id;
     const custom = this.get(DEFAULT_CUSTOM_PROVIDER_ID);
-    if (!custom || custom.preset)
+    if (custom?.group !== "llm_user")
       throw new AppError("runtime.internal_invariant", {
         public_details: { provider: DEFAULT_CUSTOM_PROVIDER_ID },
       });

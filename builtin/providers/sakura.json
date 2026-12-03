@@ -4,8 +4,7 @@
   "name": "SakuraLLM",
   "name_zh": "",
   "order": 300,
-  "preset": true,
-  "add_on_init": false,
+  "group": "llm_preset",
   "protocol": "openai-completions",
   "urls": {
     "openai-completions": "http://127.0.0.1:8080",

@@ -25,14 +25,17 @@ export type ModelRequestPolicy = Readonly<{
   responses_audio_format?: "data_uri" | "audio_url";
   supports_reasoning_summary?: false;
 }>;
+
+export const MODEL_GROUPS = ["llm_preset", "llm_user"] as const; // 保存和展示共用此顺序。
+export type ModelGroup = (typeof MODEL_GROUPS)[number];
+
 export type ProviderRule = Readonly<{
   provider_id: string; // 应用内供应商唯一身份
   provider_id_pi: string; // 对应的 Pi SDK 上游供应商 ID，空串表示原创供应商
   name: string;
   name_zh: string;
   order: number;
-  preset: boolean;
-  add_on_init: boolean;
+  group: ModelGroup;
 
   protocol: ModelProtocol;
   urls: Readonly<Partial<Record<ModelProtocol, string>>>;
@@ -48,8 +51,6 @@ export const NO_KEY_REQUIRED = "no_key_required";
 export const CHATGPT_BASE_URL = "https://api.openai.com/v1";
 export type ProviderIconSnapshot = Readonly<{ data_url: string; monochrome: boolean }>;
 export type ProviderCatalogEntry = ProviderRule & Readonly<{ icon: ProviderIconSnapshot | null }>;
-export const MODEL_GROUPS = ["preset", "custom"] as const;
-export type ModelGroup = (typeof MODEL_GROUPS)[number];
 
 /** 读取旧配置时，协议必须属于应用支持的传输方式。 */
 export function is_model_protocol(value: unknown): value is ModelProtocol {
@@ -94,11 +95,6 @@ export function read_model_connection(record: JsonRecord, rule?: ProviderRule) {
 /** 供应商只提供可选中文名，其他语言使用通用名。 */
 export function get_provider_display_name(rule: ProviderRule, locale: string): string {
   return locale === "zh-CN" && rule.name_zh ? rule.name_zh : rule.name;
-}
-
-/** 设置页和任务选择器共用预设分组。 */
-export function get_provider_group(rule: ProviderRule): ModelGroup {
-  return rule.preset ? "preset" : "custom";
 }
 
 /** Sakura 供应商身份承载专用翻译语义，与传输协议无关。 */

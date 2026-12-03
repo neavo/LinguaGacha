@@ -118,7 +118,7 @@ describe("ModelBasicSettingsDialog", () => {
       on_patch,
       true,
       create_model_snapshot({
-        group: "preset",
+        group: "llm_preset",
         provider: "sakura",
         protocol: "openai-completions",
       }),
@@ -137,7 +137,7 @@ describe("ModelBasicSettingsDialog", () => {
       on_patch,
       true,
       create_model_snapshot({
-        group: "preset",
+        group: "llm_preset",
         provider: "antigravity",
         protocol: "antigravity-acp",
       }),
@@ -147,7 +147,11 @@ describe("ModelBasicSettingsDialog", () => {
   });
   it("ChatGPT 显示只读名称和当前账户，任务期间也可查看额度", async () => {
     const on_patch = vi.fn(async () => true);
-    const model = create_model_snapshot({ group: "preset", provider: "chatgpt", protocol: "siwc" });
+    const model = create_model_snapshot({
+      group: "llm_preset",
+      provider: "chatgpt",
+      protocol: "siwc",
+    });
     const snapshot = {
       instance_id: "dialog",
       revision: 1,

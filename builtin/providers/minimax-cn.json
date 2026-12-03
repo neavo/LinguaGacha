@@ -4,8 +4,7 @@
   "name": "MiniMax",
   "name_zh": "",
   "order": 800,
-  "preset": false,
-  "add_on_init": false,
+  "group": "llm_user",
   "protocol": "anthropic-messages",
   "urls": {
     "anthropic-messages": "https://api.minimaxi.com/anthropic"

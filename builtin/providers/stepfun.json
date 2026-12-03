@@ -4,8 +4,7 @@
   "name": "StepFun",
   "name_zh": "阶跃星辰",
   "order": 1700,
-  "preset": false,
-  "add_on_init": false,
+  "group": "llm_user",
   "protocol": "openai-completions",
   "urls": {
     "openai-completions": "https://api.stepfun.com/v1"

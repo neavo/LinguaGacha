@@ -239,7 +239,7 @@ function snapshot(
       {
         id: "preset",
         provider: "openai",
-        group: "preset",
+        group: "llm_preset",
         name: "Preset",
         agent_limits: { context_window: 288_000, max_output_tokens: 32_000 },
         thinking_level,
@@ -248,7 +248,7 @@ function snapshot(
       {
         id: "openai",
         provider: "custom",
-        group: "custom",
+        group: "llm_user",
         name: "OpenAI",
         agent_limits: { context_window: 400_000, max_output_tokens: 50_000 },
         thinking_level: "OFF",

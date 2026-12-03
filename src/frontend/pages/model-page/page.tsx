@@ -66,7 +66,7 @@ export function ModelPage(): JSX.Element {
 
   const models = model_page_state.snapshot.models;
   const { by_id, ids } = useMemo(() => {
-    const ids: Record<ModelGroup, string[]> = { preset: [], custom: [] };
+    const ids: Record<ModelGroup, string[]> = { llm_preset: [], llm_user: [] };
     for (const model of models) ids[model.group].push(model.id);
     return { ids, by_id: new Map(models.map((model) => [model.id, model])) };
   }, [models]); // 拖拽预览只改变顺序，模型及其分组以同一份快照为准。
@@ -74,9 +74,9 @@ export function ModelPage(): JSX.Element {
     disabled: model_page_state.readonly,
     on_reorder: model_page_state.request_reorder_models,
   };
-  const preset = useReorder({ ...reorder_options, ids: ids.preset });
-  const custom = useReorder({ ...reorder_options, ids: ids.custom });
-  const reorder = { preset, custom };
+  const llm_preset = useReorder({ ...reorder_options, ids: ids.llm_preset });
+  const llm_user = useReorder({ ...reorder_options, ids: ids.llm_user });
+  const reorder = { llm_preset, llm_user };
   const group_of = (id: unknown) => (typeof id === "string" ? by_id.get(id)?.group : undefined);
   const [outside_group, set_outside_group] = useState(false); // 离开来源组时显示已保存的顺序。
 
@@ -109,7 +109,7 @@ export function ModelPage(): JSX.Element {
   };
   const displayed_models = (group: ModelGroup) =>
     (outside_group ? ids[group] : reorder[group].ordered_ids).map((id) => by_id.get(id)!);
-  const drag_disabled = model_page_state.readonly || preset.pending || custom.pending;
+  const drag_disabled = model_page_state.readonly || llm_preset.pending || llm_user.pending;
 
   return (
     <div
@@ -182,8 +182,9 @@ export function ModelPage(): JSX.Element {
               key={group}
               group={group}
               add_action={
-                group === "custom" ? (
+                group === "llm_user" ? (
                   <AddModelButton
+                    group={group}
                     providers={model_page_state.providers}
                     disabled={model_page_state.readonly}
                     onAdd={model_page_state.request_add_model}
@@ -232,6 +233,7 @@ export function ModelPage(): JSX.Element {
 
 /** 用户选定供应商并保存成功后关闭选择列表，失败时保留重试入口。 */
 function AddModelButton(props: {
+  group: ModelGroup;
   providers: readonly ProviderCatalogEntry[];
   disabled: boolean;
   onAdd: (provider: ModelProviderId) => Promise<boolean>;
@@ -241,13 +243,13 @@ function AddModelButton(props: {
   const options = useMemo(
     () =>
       props.providers
-        .filter((provider) => !provider.preset)
+        .filter((provider) => provider.group === props.group)
         .map((provider) => ({
           id: provider.provider_id,
           label: get_provider_display_name(provider, locale),
           icon: <ModelProviderIcon icon={provider.icon} />,
         })),
-    [props.providers, locale],
+    [props.providers, props.group, locale],
   );
   return (
     <>

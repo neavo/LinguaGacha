@@ -4,8 +4,7 @@
   "name": "xAI",
   "name_zh": "",
   "order": 500,
-  "preset": false,
-  "add_on_init": false,
+  "group": "llm_user",
   "protocol": "openai-responses",
   "urls": {
     "openai-responses": "https://api.x.ai/v1",

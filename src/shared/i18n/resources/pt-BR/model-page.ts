@@ -18,10 +18,10 @@ export const pt_br_model_page = {
   },
   title: "Gerenciamento de modelos",
   category: {
-    preset: {
+    llm_preset: {
       description: "Provedores de modelos especializados integrados ao aplicativo",
     },
-    custom: { description: "Provedores de modelos de uso geral que você gerencia" },
+    llm_user: { description: "Provedores de modelos de uso geral que você gerencia" },
   },
   action: {
     open_download_page: "Abrir página de download",

@@ -4,8 +4,7 @@
   "name": "OpenCode Go",
   "name_zh": "",
   "order": 1100,
-  "preset": false,
-  "add_on_init": false,
+  "group": "llm_user",
   "protocol": "openai-completions",
   "urls": {
     "openai-responses": "https://opencode.ai/inference/go/openai/v1",

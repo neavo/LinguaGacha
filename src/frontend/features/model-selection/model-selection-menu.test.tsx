@@ -33,7 +33,7 @@ describe("ModelSelectionMenu", () => {
             id: "a",
             provider: "openai",
             name: "模型 A",
-            group: "preset",
+            group: "llm_preset",
             agent_limits: { context_window: 128_000, max_output_tokens: 32_000 },
             thinking_level: "HIGH",
             available_thinking_levels: ["DEFAULT", "OFF", "HIGH"],
@@ -42,7 +42,7 @@ describe("ModelSelectionMenu", () => {
             id: "b",
             provider: "openai",
             name: "模型 B",
-            group: "preset",
+            group: "llm_preset",
             agent_limits: { context_window: 128_000, max_output_tokens: 32_000 },
             thinking_level: "DEFAULT",
             available_thinking_levels: ["DEFAULT"],
@@ -178,7 +178,7 @@ describe("ModelSelectionMenu", () => {
     await act(async () => trigger.click());
     const category = [
       ...document.querySelectorAll<HTMLElement>('[data-slot="dropdown-menu-sub-trigger"]'),
-    ].find((item) => item.textContent === "app.model.group.preset")!;
+    ].find((item) => item.textContent === "app.model.group.llm_preset")!;
     await act(async () => category.click());
     return category;
   }

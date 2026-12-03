@@ -17,8 +17,8 @@ export const ko_kr_model_page = {
   },
   title: "모델 관리",
   category: {
-    preset: { description: "앱에 내장된 특수 모델 제공업체" },
-    custom: { description: "직접 관리하는 범용 모델 제공업체" },
+    llm_preset: { description: "앱에 내장된 특수 모델 제공업체" },
+    llm_user: { description: "직접 관리하는 범용 모델 제공업체" },
   },
   action: {
     open_download_page: "다운로드 페이지 열기",

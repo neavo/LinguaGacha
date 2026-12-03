@@ -325,26 +325,29 @@ describe("ModelService 配置管理", () => {
   });
 
   it.each([
+    [[], ["openai", "anthropic", "google", "deepseek"]],
     [
-      ["google", "openai"],
-      ["google", "openai"],
+      ["anthropic", "deepseek"],
+      ["openai", "google"],
     ],
-    [[], ["custom"]],
-  ])("空配置按目录补齐初始模型 %j", async (initial, expected) => {
-    const custom = providers.resolve("custom");
-    vi.spyOn(providers, "list").mockReturnValue([
-      custom,
-      ...initial.map((id) => ({ ...providers.resolve(id), add_on_init: true })),
-    ]);
+    [["openai", "anthropic", "google", "deepseek"], ["custom"]],
+  ])("空用户组按预装顺序补齐，目录缺项 %j", async (missing, expected) => {
+    const get = providers.get.bind(providers);
+    vi.spyOn(providers, "get").mockImplementation((id) =>
+      typeof id === "string" && missing.includes(id) ? undefined : get(id),
+    );
     const { service } = await create_model_service([]);
-    expect(service.get_snapshot().snapshot.models.map((model) => model.provider)).toEqual(expected);
+    const models = service.get_snapshot().snapshot.models;
+    expect(
+      models.filter((model) => model.group === "llm_user").map((model) => model.provider),
+    ).toEqual(expected);
   });
 
   it("Sakura 固定预设保留连接设置，重置后仍供同一用途使用", async () => {
     const { service } = await create_model_service([]);
     const initial = service.get_snapshot().snapshot.models;
     const preset = initial.find((model) => model.id === "sakura")!;
-    const customs = initial.filter((model) => model.group === "custom");
+    const customs = initial.filter((model) => model.group === "llm_user");
     for (const model of customs.slice(1)) service.delete_model({ model_id: model.id });
     expect(() => service.delete_model({ model_id: customs[0]!.id })).toThrow();
     expect(() => service.add_model({ provider: "sakura" })).toThrow();
@@ -386,7 +389,7 @@ describe("ModelService 配置管理", () => {
     service.copy_model({ model_id: "a" });
     const second = service.copy_model({ model_id: "a" }).snapshot;
     const custom_names = second.models
-      .filter((model) => model.group === "custom")
+      .filter((model) => model.group === "llm_user")
       .map((model) => model.name);
     expect(custom_names).toEqual(["Gemini", "Gemini_3", "Gemini_2", "Claude"]);
   });
@@ -423,16 +426,14 @@ describe("ModelService 配置管理", () => {
     expect(read_config_model_records(app_setting_service.read_setting())).toContainEqual(
       expect.objectContaining({ id: "chatgpt", name: chatgpt.name }),
     );
-    for (const model of initial.models.filter((item) => item.group === "preset")) {
-      expect(() =>
-        service.update_model({ model_id: model.id, patch: { name: "renamed" } }),
-      ).toThrow(
-        expect.objectContaining({
-          code: "request.validation_failed",
-          public_details: { field: "name" },
-        }),
-      );
-    }
+    expect(() =>
+      service.update_model({ model_id: chatgpt.id, patch: { name: "renamed" } }),
+    ).toThrow(
+      expect.objectContaining({
+        code: "request.validation_failed",
+        public_details: { field: "name" },
+      }),
+    );
     const selection = service.select_model({
       target: "agent_batch_translation",
       model_id: "chatgpt",
@@ -504,7 +505,7 @@ describe("ModelService 配置管理", () => {
     expect(snapshot.models[0]).toEqual({
       id: "chatgpt",
       provider: "chatgpt",
-      group: "preset",
+      group: "llm_preset",
       name: expect.any(String),
       agent_limits: {
         context_window: expect.any(Number),
@@ -780,7 +781,7 @@ describe("ModelService 配置管理", () => {
     }).model_selection;
     const reordered = service
       .get_snapshot()
-      .snapshot.models.filter((model) => model.group === "preset")
+      .snapshot.models.filter((model) => model.group === "llm_preset")
       .map((model) => model.id)
       .reverse();
     service.reorder_model({ ordered_model_ids: reordered });

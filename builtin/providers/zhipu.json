@@ -4,8 +4,7 @@
   "name": "Zhipu",
   "name_zh": "智谱",
   "order": 1300,
-  "preset": false,
-  "add_on_init": false,
+  "group": "llm_user",
   "protocol": "openai-completions",
   "urls": {
     "openai-completions": "https://open.bigmodel.cn/api/paas/v4"

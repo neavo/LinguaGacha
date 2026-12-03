@@ -19,7 +19,7 @@ export const de_de_app = {
   },
   model: {
     catalog_updated: "Modelldatenbank wurde aktualisiert",
-    group: { preset: "Voreingestellte Modelle", custom: "Meine Modelle" },
+    group: { llm_preset: "Voreingestellte Modelle", llm_user: "Meine Modelle" },
     usage: {
       agent: "Hauptmodell",
       agent_batch_translation: "Übersetzungsmodell",
