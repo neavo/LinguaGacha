@@ -1,4 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { mkdtempDisposableSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 
 import type { BackendRuntimeReady } from "../shared/backend-runtime";
@@ -54,6 +56,8 @@ const mocks = vi.hoisted(() => {
   }
 
   return {
+    packaged: false,
+    get_path: vi.fn<() => string>(),
     lock: vi.fn(() => true),
     tray_dispose: vi.fn(),
     preferred_languages: vi.fn(() => ["fr-FR", "ja-JP"]),
@@ -76,7 +80,7 @@ const mocks = vi.hoisted(() => {
     app_quit: vi.fn(),
     configure_proxy: vi.fn(async (): Promise<void> => undefined),
     resolve_proxy: vi.fn(async () => "DIRECT"),
-    session_fetch: vi.fn(async () => new Response()),
+    session_fetch: vi.fn(async (_url: string, _init?: RequestInit) => new Response()),
     open_path: vi.fn(async () => ""),
     show_save_dialog: vi.fn(),
     configure_public_path: vi.fn(),
@@ -94,7 +98,10 @@ vi.mock("electron", () => ({
   app: {
     requestSingleInstanceLock: mocks.lock,
     focus: vi.fn(),
-    isPackaged: false,
+    get isPackaged() {
+      return mocks.packaged;
+    },
+    getPath: mocks.get_path,
     on: vi.fn((event: string, listener: (...args: unknown[]) => void) => {
       mocks.app_listeners.set(event, listener);
     }),
@@ -183,6 +190,33 @@ describe("run_gui_entry", () => {
     expect(mocks.backend_start).not.toHaveBeenCalled();
     configured.resolve();
     await vi.waitFor(() => expect(mocks.create_main_window).toHaveBeenCalledOnce());
+    expect(mocks.get_path).not.toHaveBeenCalled();
+  });
+
+  it("打包 GUI 启动后通过默认 Session 上报，退出取消在途请求", async () => {
+    using dir = mkdtempDisposableSync(path.join(tmpdir(), "lg-gui-"));
+    const pending = Promise.withResolvers<Response>();
+    mocks.session_fetch.mockReturnValueOnce(pending.promise);
+    mocks.packaged = true;
+    mocks.get_path.mockReturnValue(dir.path);
+    vi.stubGlobal("process", Object.create(process, { resourcesPath: { value: dir.path } }));
+    try {
+      run_gui_entry({
+        desktopBundleDir: dir.path,
+        backendRuntimeWorkerEntryUrl: new URL("file:///worker.js"),
+      });
+      await vi.waitFor(() => expect(mocks.session_fetch).toHaveBeenCalledOnce());
+      expect(mocks.backend_read_language).toHaveBeenCalledOnce();
+      const signal = mocks.session_fetch.mock.calls[0]![1]?.signal;
+      expect(signal?.aborted).toBe(false);
+      mocks.app_listeners.get("before-quit")!({ preventDefault: vi.fn() });
+      await vi.waitFor(() => expect(mocks.app_exit).toHaveBeenCalledWith(0));
+      expect(signal?.aborted).toBe(true);
+    } finally {
+      pending.resolve(new Response(null, { status: 503 }));
+      mocks.packaged = false;
+      vi.unstubAllGlobals();
+    }
   });
 
   it("代理配置失败阻止 Backend 启动并显示启动错误", async () => {
