@@ -60,6 +60,7 @@ type ModelEntry = { model: ModelConfig; capability: ResolvedModelCapability }; /
 
 // 用户模型组为空时，按此顺序预装可用的供应商。
 const INITIAL_LLM_PROVIDER_IDS = ["openai", "anthropic", "google", "deepseek"] as const;
+const DEFAULT_INITIAL_LLM_PROVIDER_ID: (typeof INITIAL_LLM_PROVIDER_IDS)[number] = "deepseek";
 
 // Agent 容量是原子数值对，不接受领域协议外的嵌套字段。
 const MODEL_AGENT_PATCH_KEYS = new Set(["context_window", "max_output_tokens"]);
@@ -100,6 +101,14 @@ export class ModelService {
       models,
       (model) => this.providers.resolve(model.provider).group,
     );
+    // 已保存的预设沿用用户顺序，目录只决定新增预设的追加顺序。
+    const presets = (by_group.llm_preset ?? []).filter((model) => model.id === model.provider);
+    by_group.llm_preset = presets;
+    const saved_ids = new Set(presets.map((model) => model.id));
+    for (const rule of this.providers.list()) {
+      if (rule.group === "llm_preset" && !saved_ids.has(rule.provider_id))
+        presets.push(create_provider_model(rule, rule.provider_id, config["app_language"]));
+    }
     if (!by_group.llm_user) {
       const initial = INITIAL_LLM_PROVIDER_IDS.flatMap((id) => {
         const rule = this.providers.get(id);
@@ -109,14 +118,13 @@ export class ModelService {
       by_group.llm_user = initial.map((rule) =>
         create_provider_model(rule, crypto.randomUUID(), config["app_language"]),
       );
-    }
-    // 已保存的预设沿用用户顺序，目录只决定新增预设的追加顺序。
-    const presets = (by_group.llm_preset ?? []).filter((model) => model.id === model.provider);
-    by_group.llm_preset = presets;
-    const saved_ids = new Set(presets.map((model) => model.id));
-    for (const rule of this.providers.list()) {
-      if (rule.group === "llm_preset" && !saved_ids.has(rule.provider_id))
-        presets.push(create_provider_model(rule, rule.provider_id, config["app_language"]));
+      // 用户模型都是新建的，原主控只有指向预设时才仍然有效。
+      if (!presets.some((model) => model.id === selection.agent)) {
+        const preferred = by_group.llm_user.find(
+          (model) => model.provider === DEFAULT_INITIAL_LLM_PROVIDER_ID,
+        );
+        if (preferred) selection.agent = preferred.id;
+      }
     }
     this.apply_model_settings(
       config,
