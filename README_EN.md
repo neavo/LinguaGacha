@@ -83,10 +83,11 @@
 - You can find more details on each feature in the [Wiki](https://github.com/neavo/LinguaGacha/wiki)
 
 ## 📅 Recent Updates
-- 20261201 v0.144.0
-  - Minimize to the system tray [#1156](../../issues/1156)
-  - Export `RenPy TL` language packs [#1152](../../issues/1152)
-  - Fixes and improvements [#1153](../../issues/1153) [#1154](../../issues/1154) [#1155](../../issues/1155)
+- 20261203 v0.145.0
+  - New `Model Management` system
+    - Support for `Antigravity` [#1161](../../issues/1161)
+    - Support for custom `search models` [#1163](../../issues/1163)
+  - Fixes and improvements [#1159](../../issues/1159)
 
 ## ❓ FAQ
 - Can I translate without `AGENT`\

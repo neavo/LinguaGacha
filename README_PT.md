@@ -83,10 +83,11 @@
 - Mais detalhes sobre cada recurso podem ser encontrados na [Wiki](https://github.com/neavo/LinguaGacha/wiki)
 
 ## 📅 Atualizações Recentes
-- 20261201 v0.144.0
-  - Minimizar para a bandeja do sistema [#1156](../../issues/1156)
-  - Exportar pacotes de idioma no formato `RenPy TL` [#1152](../../issues/1152)
-  - Correções e melhorias [#1153](../../issues/1153) [#1154](../../issues/1154) [#1155](../../issues/1155)
+- 20261203 v0.145.0
+  - Novo sistema de `gerenciamento de modelos`
+    - Suporte ao `Antigravity` [#1161](../../issues/1161)
+    - Suporte a `modelos de busca` personalizados [#1163](../../issues/1163)
+  - Correções e melhorias [#1159](../../issues/1159)
 
 ## ❓ Perguntas frequentes
 - Posso traduzir sem usar o `AGENT`\

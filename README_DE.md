@@ -80,10 +80,11 @@
 - Ausführlichere Informationen zu den Funktionen finden Sie im [Wiki](https://github.com/neavo/LinguaGacha/wiki)
 
 ## 📅 Neueste Updates
-- 20261201 v0.144.0
-  - In den Infobereich minimieren [#1156](../../issues/1156)
-  - Sprachpakete im Format `RenPy TL` exportieren [#1152](../../issues/1152)
-  - Fehlerbehebungen und Verbesserungen [#1153](../../issues/1153) [#1154](../../issues/1154) [#1155](../../issues/1155)
+- 20261203 v0.145.0
+  - Neues System zur `Modellverwaltung`
+    - Unterstützung für `Antigravity` [#1161](../../issues/1161)
+    - Unterstützung für benutzerdefinierte `Suchmodelle` [#1163](../../issues/1163)
+  - Fehlerbehebungen und Verbesserungen [#1159](../../issues/1159)
 
 ## ❓ FAQ
 - Kann ich ohne `AGENT` übersetzen\
