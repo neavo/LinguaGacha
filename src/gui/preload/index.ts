@@ -22,6 +22,7 @@ import {
   IPC_CHANNEL_REQUEST_USER_ATTENTION,
 } from "../gui-ipc-contract";
 import { resolve_backend_api_base_url_from_argv } from "../../shared/backend-api";
+import type { RendererDiagnosticsContext } from "../../shared/error";
 import { resolve_desktop_shell_info } from "../shell/shell-contract";
 import { DESKTOP_BRIDGE_GLOBAL_NAME, type DesktopBridgeApi } from "../bridge/bridge-api";
 import type {
@@ -29,7 +30,6 @@ import type {
   DesktopPathPickIpcRequest,
   DesktopPathPickResult,
   DesktopPlatform,
-  DesktopRendererDiagnosticsPayload,
   DesktopUpdateDownloadProgress,
   DesktopUpdateDownloadRequest,
   DesktopUpdateDownloadResult,
@@ -104,11 +104,8 @@ const DESKTOP_BRIDGE_API: DesktopBridgeApi = {
       ipcRenderer.removeListener(IPC_CHANNEL_WINDOW_CLOSE_REQUEST, listener);
     };
   },
-  /**
-   * 上报 renderer 轻量诊断面包屑，供 main 在进程级崩溃后补齐上下文
-   */
-  reportRendererDiagnostics(payload: DesktopRendererDiagnosticsPayload): void {
-    ipcRenderer.send(IPC_CHANNEL_RENDERER_DIAGNOSTICS, payload);
+  reportRendererDiagnostics(context: RendererDiagnosticsContext): void {
+    ipcRenderer.send(IPC_CHANNEL_RENDERER_DIAGNOSTICS, context);
   },
   /**
    * 委托主进程打开外链，避免页面直接调用 shell

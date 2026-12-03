@@ -276,6 +276,7 @@ export const ko_kr_app = {
       quality_rule_load_failed: "기본 품질 규칙 프리셋을 불러오지 못했습니다 …",
     },
     lifecycle: {
+      child_process_exited: "Electron 하위 프로세스가 종료되었습니다 …",
       app_start_failed: "LinguaGacha를 시작하지 못했습니다 …",
       backend_gateway_start_failed: "Backend / Gateway를 시작하지 못했습니다 …",
       main_fatal_uncaught: "Electron main에서 처리되지 않은 치명적 예외가 발생했습니다 …",

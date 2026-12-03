@@ -1,29 +1,16 @@
+import { EventEmitter } from "node:events";
 import { afterEach, describe, expect, it, vi } from "vitest";
-
-type Listener = () => void;
 
 const created_windows: FakeBrowserWindow[] = [];
 
-class FakeBrowserWindow {
+/** 以原生事件语义验证日志窗口的所有权和引用释放。 */
+class FakeBrowserWindow extends EventEmitter {
   visible = false;
   destroyed = false;
-  once_listeners = new Map<string, Listener[]>();
 
   constructor() {
+    super();
     created_windows.push(this);
-  }
-
-  once(event_name: string, listener: Listener): void {
-    const listeners = this.once_listeners.get(event_name) ?? [];
-    listeners.push(listener);
-    this.once_listeners.set(event_name, listeners);
-  }
-
-  emit(event_name: string): void {
-    for (const listener of this.once_listeners.get(event_name) ?? []) {
-      listener();
-    }
-    this.once_listeners.delete(event_name);
   }
 
   isDestroyed(): boolean {
@@ -53,16 +40,13 @@ vi.mock("electron", () => {
 describe("日志窗口宿主", () => {
   afterEach(() => {
     created_windows.length = 0;
-    vi.restoreAllMocks();
-    vi.resetModules();
   });
 
   it("加载期间共用同一个窗口，绘制后可关闭和重新打开", async () => {
     const { LogWindowHost } = await import("./log-window-host");
     const host = new LogWindowHost({
       createWindowOptions: () => ({}),
-      loadTarget: vi.fn(),
-      registerWindow: vi.fn(),
+      loadWindow: vi.fn(),
     });
 
     host.toggle("JA");
@@ -83,8 +67,7 @@ describe("日志窗口宿主", () => {
     const { LogWindowHost } = await import("./log-window-host");
     const host = new LogWindowHost({
       createWindowOptions: () => ({}),
-      loadTarget: vi.fn(),
-      registerWindow: vi.fn(),
+      loadWindow: vi.fn(),
     });
 
     host.toggle("JA");

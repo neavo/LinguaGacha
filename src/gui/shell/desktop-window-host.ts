@@ -1,10 +1,4 @@
-import {
-  app,
-  BrowserWindow,
-  dialog,
-  nativeTheme,
-  type BrowserWindowConstructorOptions,
-} from "electron";
+import { app, BrowserWindow, nativeTheme, type BrowserWindowConstructorOptions } from "electron";
 import path from "node:path";
 import { build_app_version_argument } from "../bridge/app-version";
 
@@ -20,10 +14,17 @@ import type { DesktopPlatform, ResolvedThemeMode } from "../bridge/bridge-types"
 import { LogWindowHost } from "./log-window-host";
 import type { BackendRuntimeDiagnosticLevel } from "../../shared/backend-runtime";
 import type { LocaleKey } from "../../shared/i18n";
+import { try_show_native_error_dialog } from "./native-error-dialog";
 import type { RendererProcessDiagnosticsRegistry } from "./renderer-process-diagnostics";
 import { register_text_context_menu } from "./text-context-menu";
 
 const FIRST_FRAME_TIMEOUT_MS = 800;
+const RENDERER_AUTO_RELOAD_WINDOW_MS = 60_000;
+const RENDERER_AUTO_RELOAD_MAX_ATTEMPTS = 2; // 连续崩溃时限制静默重载，避免无限重启页面。
+const NON_RECOVERABLE_RENDERER_EXIT_REASONS = new Set<Electron.RenderProcessGoneDetails["reason"]>([
+  "launch-failed",
+  "integrity-failure",
+]);
 const WINDOW_STANDARD_WIDTH = 1280; // 与旧桌面版 AppFluentWindow 对齐，后续 Electron UI 也以 1280 x 800 作为标准开发基线
 const WINDOW_STANDARD_HEIGHT = 800;
 const DEVTOOLS_TOGGLE_KEY = "F12"; // 主窗口隐藏菜单栏后，开发态仍保留显式快捷键作为 DevTools 唯一稳定入口
@@ -46,23 +47,18 @@ const DEVTOOLS_ENTER_INSPECT_MODE_SCRIPT = `
 
 const RENDERER_DEV_SERVER_URL = process.env["ELECTRON_RENDERER_URL"] ?? null; // electron-vite 在开发态通过 ELECTRON_RENDERER_URL 暴露唯一权威的 renderer dev server 地址
 
-export type MainWindowHostOptions = {
+type WindowHostOptions = {
   desktopBundleDir: string;
   backendApiBaseUrl: string;
   appVersion: string;
-  language: AppLanguage;
   rendererDiagnostics: RendererProcessDiagnosticsRegistry;
-  shouldBypassCloseConfirmation: () => boolean;
-  onClosed: () => void;
   recordHostDiagnostic: HostDiagnosticReporter;
 };
 
-export type LogWindowHostFactoryOptions = {
-  desktopBundleDir: string;
-  backendApiBaseUrl: string;
-  appVersion: string;
-  rendererDiagnostics: RendererProcessDiagnosticsRegistry;
-  recordHostDiagnostic: HostDiagnosticReporter;
+type MainWindowHostOptions = WindowHostOptions & {
+  language: AppLanguage;
+  shouldBypassCloseConfirmation: () => boolean;
+  onClosed: () => void;
 };
 
 type HostDiagnosticReporter = (args: {
@@ -92,7 +88,7 @@ export function configure_renderer_public_path(desktop_bundle_dir: string): void
 /**
  * 创建日志窗口宿主，并把窗口事件、DevTools 和日志页面入口 注入进去
  */
-export function create_log_window_host(options: LogWindowHostFactoryOptions): LogWindowHost {
+export function create_log_window_host(options: WindowHostOptions): LogWindowHost {
   return new LogWindowHost({
     createWindowOptions: (language) => {
       return create_window_options(
@@ -102,18 +98,8 @@ export function create_log_window_host(options: LogWindowHostFactoryOptions): Lo
         language,
       );
     },
-    registerWindow: (target_window) => {
-      options.rendererDiagnostics.registerWindow(target_window, "log");
-      register_development_devtools_shortcut(target_window);
-      register_window_events(target_window, {
-        confirmOnClose: false,
-        rendererDiagnostics: options.rendererDiagnostics,
-        shouldBypassCloseConfirmation: () => true,
-        recordHostDiagnostic: options.recordHostDiagnostic,
-      });
-    },
-    loadTarget: (target_window) => {
-      void load_renderer_entry(target_window, options.desktopBundleDir, "log-window.html");
+    loadWindow: (target_window) => {
+      load_window(target_window, { ...options, kind: "log" });
     },
   });
 }
@@ -130,15 +116,6 @@ export function create_main_window(options: MainWindowHostOptions): BrowserWindo
       options.language,
     ),
   );
-  options.rendererDiagnostics.registerWindow(main_window, "main");
-  register_development_devtools_shortcut(main_window);
-  register_window_events(main_window, {
-    confirmOnClose: true,
-    rendererDiagnostics: options.rendererDiagnostics,
-    shouldBypassCloseConfirmation: options.shouldBypassCloseConfirmation,
-    recordHostDiagnostic: options.recordHostDiagnostic,
-  });
-
   main_window.on("closed", () => {
     // 主窗口关闭后的跨窗口联动由 gui-entry.ts 注入，避免本模块反向持有日志窗口状态
     options.onClosed();
@@ -168,7 +145,7 @@ export function create_main_window(options: MainWindowHostOptions): BrowserWindo
     renderer_ready = true;
     if (native_ready) show();
   });
-  void load_renderer_entry(main_window, options.desktopBundleDir);
+  load_window(main_window, { ...options, kind: "main" });
 
   return main_window;
 }
@@ -307,9 +284,10 @@ function register_development_devtools_shortcut(target_window: BrowserWindow): v
 }
 
 /**
- * 统一把窗口带回前台，供加载失败、失去响应和关闭确认等异常路径复用
+ * 恢复最小化或隐藏的窗口，再移入前台。
  */
 function show_window_if_hidden(target_window: BrowserWindow): void {
+  if (target_window.isMinimized()) target_window.restore();
   if (!target_window.isVisible()) {
     target_window.show();
   }
@@ -317,18 +295,55 @@ function show_window_if_hidden(target_window: BrowserWindow): void {
 }
 
 /**
- * 注册窗口通用交互与运行期保护事件，供主窗口和日志窗口复用
+ * 先接管窗口生命周期，再加载对应入口。主窗口恢复沿用同一个加载入口。
  */
-function register_window_events(
+function load_window(
   target_window: BrowserWindow,
-  options: {
-    confirmOnClose: boolean;
-    rendererDiagnostics: RendererProcessDiagnosticsRegistry;
-    shouldBypassCloseConfirmation: () => boolean;
-    recordHostDiagnostic: HostDiagnosticReporter;
-  },
+  options: (MainWindowHostOptions & { kind: "main" }) | (WindowHostOptions & { kind: "log" }),
 ): void {
+  const web_contents = target_window.webContents;
+  const entry = options.kind === "main" ? "index.html" : "log-window.html";
+  // 只有收到正常页面 did-finish-load 且未故障时，页面才能接管关闭确认。
+  let renderer_status: "available" | "unavailable" | "failure_reported" = "unavailable";
+  let active_entry_load: symbol | null = null; // 辨认迟到的加载拒绝，避免将取消误判为失败。
+  let recent_reload_timestamps: number[] = [];
+
+  const diagnostics = options.rendererDiagnostics.registerWindow(target_window, options.kind);
+  register_development_devtools_shortcut(target_window);
   register_text_context_menu(target_window);
+
+  /** 同一次主框架故障只记录和提示一次，错误页仍允许直接关闭。 */
+  function report_main_frame_load_failure(context: Record<string, unknown>, message: string): void {
+    if (renderer_status === "failure_reported" || target_window.isDestroyed()) return;
+    active_entry_load = null;
+    renderer_status = "failure_reported";
+    void options.recordHostDiagnostic({
+      level: "error",
+      messageKey: "app.diagnostic.renderer.main_frame_load_failed",
+      context,
+    });
+    show_window_if_hidden(target_window);
+    try_show_native_error_dialog("LinguaGacha renderer failed to load", message);
+  }
+
+  /** 启动和重载共用页面入口，并处理未发出 did-fail-load 的拒绝。 */
+  async function load_entry(): Promise<void> {
+    const load = Symbol();
+    active_entry_load = load;
+    try {
+      if (RENDERER_DEV_SERVER_URL) {
+        await target_window.loadURL(new URL(entry, RENDERER_DEV_SERVER_URL).href);
+      } else {
+        await target_window.loadFile(
+          path.join(resolve_renderer_dist(options.desktopBundleDir), entry),
+        );
+      }
+    } catch (error) {
+      if (active_entry_load !== load) return;
+      const error_description = error instanceof Error ? error.message : String(error);
+      report_main_frame_load_failure({ entry, error_description }, error_description);
+    }
+  }
 
   target_window.on("focus", () => {
     // requestUserAttention 只负责开始闪烁，窗口回到前台时由宿主统一停止
@@ -336,92 +351,105 @@ function register_window_events(
   });
 
   target_window.on("close", (event) => {
-    // 日志窗口和退出中的应用不能进入主窗口的网页关闭确认流程
-    if (!options.confirmOnClose) {
-      return;
-    }
-    if (options.shouldBypassCloseConfirmation()) {
-      return;
-    }
-    if (target_window.webContents.isLoadingMainFrame()) {
+    if (
+      options.kind === "log" ||
+      renderer_status !== "available" ||
+      options.shouldBypassCloseConfirmation() ||
+      web_contents.isLoadingMainFrame()
+    ) {
+      active_entry_load = null; // 原生关闭可能先取消导航，再销毁窗口。
       return;
     }
 
     // 主窗口关闭由 renderer 展示确认 UI，避免原生弹窗和网页壳层出现两套体验
     event.preventDefault();
     show_window_if_hidden(target_window);
-    target_window.webContents.send(IPC_CHANNEL_WINDOW_CLOSE_REQUEST);
+    web_contents.send(IPC_CHANNEL_WINDOW_CLOSE_REQUEST);
   });
 
-  target_window.webContents.on(
+  web_contents.on("did-finish-load", () => {
+    // Chromium 内置错误页同样会结束加载，但无法处理应用的关闭确认。
+    if (renderer_status === "failure_reported") return;
+    active_entry_load = null;
+    renderer_status = "available";
+  });
+
+  web_contents.on(
     "did-fail-load",
     (_event, error_code, error_description, validated_url, is_main_frame) => {
-      const error_message = `加载失败 (${error_code.toString()}): ${error_description}`;
-
+      const context = { error_code, error_description, validated_url };
       if (is_main_frame) {
-        void options.recordHostDiagnostic({
-          level: "error",
-          messageKey: "app.diagnostic.renderer.main_frame_load_failed",
-          // 主框架失败意味着整个 renderer 不可用，main 只负责记录并弹出原生诊断提示
-          context: {
-            error_code,
-            error_description,
-            validated_url,
-          },
-        });
-        show_window_if_hidden(target_window);
-        dialog.showErrorBox(
-          "LinguaGacha 渲染层加载失败",
-          `渲染层入口没有成功加载。\n目标地址：${validated_url}\n错误信息：${error_message}`,
+        report_main_frame_load_failure(
+          context,
+          `url: ${validated_url}\nerror (${error_code}): ${error_description}`,
         );
       } else {
         void options.recordHostDiagnostic({
           level: "warning",
           messageKey: "app.diagnostic.renderer.subframe_load_failed",
           // 子框架失败不替换页面，先写入日志，避免误伤仍可交互的主应用
-          context: {
-            error_code,
-            error_description,
-            validated_url,
-          },
+          context,
         });
       }
     },
   );
 
-  target_window.webContents.on("render-process-gone", (_event, details) => {
+  web_contents.on("render-process-gone", (_event, details) => {
+    if (details.reason === "clean-exit" || target_window.isDestroyed()) return;
+    active_entry_load = null;
+    if (renderer_status === "available") renderer_status = "unavailable";
+
+    let recovery: "closed" | "auto_reload" | "stopped" = "closed";
+    if (options.kind === "main") {
+      const now = performance.now();
+      recent_reload_timestamps = recent_reload_timestamps.filter(
+        (timestamp) => now - timestamp <= RENDERER_AUTO_RELOAD_WINDOW_MS,
+      );
+      const can_reload =
+        renderer_status !== "failure_reported" &&
+        !NON_RECOVERABLE_RENDERER_EXIT_REASONS.has(details.reason) &&
+        recent_reload_timestamps.length < RENDERER_AUTO_RELOAD_MAX_ATTEMPTS;
+      recovery = can_reload ? "auto_reload" : "stopped";
+      if (can_reload) recent_reload_timestamps.push(now);
+    }
+
     void options.recordHostDiagnostic({
       level: "error",
       messageKey: "app.diagnostic.renderer.process_exited",
-      // 渲染进程退出后保持窗口可见，方便用户和开发者看到当前故障状态
-      context: options.rendererDiagnostics.buildRendererProcessGoneContext(target_window, details),
+      context: {
+        ...diagnostics.buildProcessGoneContext(details),
+        recovery,
+        ...(options.kind === "main" ? { recentReloadCount: recent_reload_timestamps.length } : {}),
+      },
     });
-    show_window_if_hidden(target_window);
+
+    if (options.kind === "log") {
+      target_window.close();
+    } else if (recovery === "auto_reload") {
+      void load_entry(); // 页面重新读取后端状态，隐藏到托盘的窗口保持隐藏。
+    } else if (renderer_status !== "failure_reported") {
+      renderer_status = "failure_reported";
+      show_window_if_hidden(target_window);
+      const exit_code_hex = (details.exitCode >>> 0).toString(16).toUpperCase();
+      try_show_native_error_dialog(
+        "LinguaGacha renderer process exited",
+        `reason: ${details.reason}\nexitCode: 0x${exit_code_hex} (${details.exitCode})\n\nClose the window and restart LinguaGacha.`,
+      );
+    }
   });
 
   target_window.on("unresponsive", () => {
+    if (target_window.isDestroyed()) return;
     void options.recordHostDiagnostic({
       level: "error",
       messageKey: "app.diagnostic.renderer.window_unresponsive",
       // 失去响应时不自动重载，先记录宿主快照并拉前台，避免破坏用户尚未保存的页面状态
-      context: options.rendererDiagnostics.buildWindowUnresponsiveContext(target_window),
+      context: diagnostics.buildUnresponsiveContext(),
     });
     show_window_if_hidden(target_window);
   });
-}
 
-/**
- * 按窗口加载对应的 HTML 入口
- */
-function load_renderer_entry(
-  target_window: BrowserWindow,
-  desktop_bundle_dir: string,
-  entry = "index.html",
-): Promise<void> {
-  if (RENDERER_DEV_SERVER_URL) {
-    return target_window.loadURL(new URL(entry, RENDERER_DEV_SERVER_URL).href);
-  }
-  return target_window.loadFile(path.join(resolve_renderer_dist(desktop_bundle_dir), entry));
+  void load_entry();
 }
 
 /**

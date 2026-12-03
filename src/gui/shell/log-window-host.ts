@@ -3,8 +3,7 @@ import type { AppLanguage } from "../../domain/app-language";
 
 type LogWindowHostOptions = {
   createWindowOptions: (language: AppLanguage) => BrowserWindowConstructorOptions;
-  loadTarget: (window: BrowserWindow) => void;
-  registerWindow: (window: BrowserWindow) => void;
+  loadWindow: (window: BrowserWindow) => void;
 };
 
 /** 管理侧栏共用的日志窗口。内容、筛选和订阅由日志页面持有。 */
@@ -24,14 +23,13 @@ export class LogWindowHost {
 
     const win = new BrowserWindow({ ...this.options.createWindowOptions(language), title: "Logs" });
     this.log_window = win;
-    this.options.registerWindow(win);
     win.once("ready-to-show", () => {
       if (this.log_window === win) win.show();
     });
     win.once("closed", () => {
       if (this.log_window === win) this.log_window = null;
     });
-    this.options.loadTarget(win);
+    this.options.loadWindow(win);
   }
 
   /** 主窗口关闭时一并释放日志窗口。 */

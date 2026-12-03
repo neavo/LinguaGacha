@@ -6,9 +6,8 @@ import {
   summarize_log_error_url,
 } from "./log-error";
 
-// MAX RENDERER DIAGNOSTIC TEXT LENGTH 是模块级稳定契约，集中维护避免调用点散落魔术值。
 const MAX_RENDERER_DIAGNOSTIC_TEXT_LENGTH = 4096;
-// renderer 黑匣子只接收本地摘要字段，避免 shared error 的通用 sanitizer 记录完整业务 payload。
+// 快照和异常报告只记录定位所需字段。event 只供异常报告的 triggeringEvent 使用。
 const RENDERER_DIAGNOSTIC_CONTEXT_KEYS = {
   project: ["loaded", "path", "projectPath", "projectRevision", "runRevision", "sessionStatus"],
   task: [
@@ -42,10 +41,7 @@ const RENDERER_DIAGNOSTIC_CONTEXT_KEYS = {
 
 type RendererDiagnosticsContextKey = keyof typeof RENDERER_DIAGNOSTIC_CONTEXT_KEYS;
 
-// renderer 黑匣子边界显式声明哪些字段是路径身份，shared sanitizer 不再按 key 猜测。
-const RENDERER_DIAGNOSTIC_PATH_KEYS = new Set<string>(["path", "projectPath"]);
-
-// renderer error context 是实际异常的轻量补充信息，不能成为任意业务 payload 逃生口。
+// 异常补充上下文排除工程内容和完整事件载荷。
 const RENDERER_ERROR_CONTEXT_KEYS = [
   "stage",
   "reason",
@@ -71,40 +67,31 @@ type RendererErrorContextKey = (typeof RENDERER_ERROR_CONTEXT_KEYS)[number];
 // 只允许白名单字段，调用点不能传入自定义业务对象。
 export type RendererErrorContextInput = Partial<Record<RendererErrorContextKey, unknown>>;
 
-// RENDERER ERROR CONTEXT PATH KEYS 是跨边界路径或地址契约，集中保存避免调用点散落魔术字符串。
-const RENDERER_ERROR_CONTEXT_PATH_KEYS = new Set<RendererErrorContextKey>(["filename"]);
-// RENDERER ERROR CONTEXT URL KEYS 是跨边界路径或地址契约，集中保存避免调用点散落魔术字符串。
-const RENDERER_ERROR_CONTEXT_URL_KEYS = new Set<RendererErrorContextKey>(["location"]);
-
 export type RendererDiagnosticsContext = {
   route?: string; // 定位当前 renderer 页面区域
   project?: LogErrorContext; // 只保存项目身份和 revision 级摘要
   task?: LogErrorContext; // 只保存任务状态和进度级摘要
 };
 
-export type RendererDiagnosticsPayload = RendererDiagnosticsContext & {
-  event?: LogErrorContext; // 保存最近触发事件头，禁止完整业务 payload
-};
-
 /**
- * renderer 诊断快照是 main 侧崩溃黑匣子的唯一载荷形状。
+ * renderer 诊断快照只包含路由、工程和任务摘要。
  */
-export function normalize_renderer_diagnostics_payload(value: unknown): RendererDiagnosticsPayload {
+export function normalize_renderer_diagnostics_context(value: unknown): RendererDiagnosticsContext {
   if (!is_json_record(value)) {
     return {};
   }
-  const record = value;
-  const route = normalize_renderer_diagnostics_text(record["route"]);
+  const route = normalize_renderer_diagnostics_text(value["route"]);
+  const project = normalize_renderer_diagnostics_context_field(value["project"], "project");
+  const task = normalize_renderer_diagnostics_context_field(value["task"], "task");
   return {
     ...(route === undefined ? {} : { route }),
-    ...read_optional_context_field(record, "project"),
-    ...read_optional_context_field(record, "task"),
-    ...read_optional_context_field(record, "event"),
+    ...(project === undefined ? {} : { project }),
+    ...(task === undefined ? {} : { task }),
   };
 }
 
 /**
- * renderer 诊断短文本统一裁剪，异常报告和崩溃面包屑共用同一口径。
+ * 异常报告和诊断快照共用短文本裁剪规则。
  */
 export function normalize_renderer_diagnostics_text(value: unknown): string | undefined {
   if (typeof value !== "string" || value.trim() === "") {
@@ -138,16 +125,7 @@ export function normalize_renderer_error_context(value: unknown): LogErrorContex
   return Object.keys(context).length === 0 ? undefined : context;
 }
 
-/** 空上下文省略字段，避免生成没有诊断信息的节点。 */
-function read_optional_context_field(
-  record: Record<string, unknown>,
-  field: RendererDiagnosticsContextKey,
-): Record<string, LogErrorContext> {
-  const context = normalize_renderer_diagnostics_context_field(record[field], field);
-  return context === undefined ? {} : { [field]: context };
-}
-
-/** 字段白名单属于 renderer 黑匣子边界，不回流到通用 sanitizer。 */
+/** 先按快照或事件的字段范围取值，再做通用日志裁剪。 */
 function pick_renderer_diagnostic_context(
   record: Record<string, unknown>,
   key: keyof typeof RENDERER_DIAGNOSTIC_CONTEXT_KEYS,
@@ -168,7 +146,7 @@ function summarize_renderer_diagnostic_context_value(
   record: Record<string, unknown>,
 ): unknown {
   const value = record[context_key];
-  if (RENDERER_DIAGNOSTIC_PATH_KEYS.has(context_key) && typeof value === "string") {
+  if ((context_key === "path" || context_key === "projectPath") && typeof value === "string") {
     return summarize_log_error_path(value);
   }
   return value;
@@ -192,12 +170,12 @@ function summarize_renderer_error_context_value(
   record: Record<string, unknown>,
 ): unknown {
   const value = record[context_key];
-  if (RENDERER_ERROR_CONTEXT_PATH_KEYS.has(context_key)) {
+  if (context_key === "filename") {
     return typeof value === "string"
       ? summarize_log_error_path(value)
       : summarize_log_error_path("");
   }
-  if (RENDERER_ERROR_CONTEXT_URL_KEYS.has(context_key)) {
+  if (context_key === "location") {
     return typeof value === "string" ? summarize_log_error_url(value) : summarize_log_error_url("");
   }
   return value;

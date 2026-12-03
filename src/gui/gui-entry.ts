@@ -8,7 +8,7 @@ import {
 import { resolve_app_resources } from "../native/app-resources";
 import { configure_app_proxy } from "../native/app-proxy";
 import { resolve_aria2_executable } from "../native/aria2-download";
-import { app, BrowserWindow, session, shell } from "electron";
+import { app, BrowserWindow, crashReporter, session, shell } from "electron";
 import path from "node:path";
 
 import * as AppErrors from "../shared/error";
@@ -28,10 +28,7 @@ import {
 import { type LogWindowHost } from "./shell/log-window-host";
 import { install_main_fatal_error_handler } from "./shell/main-fatal-error-handler";
 import { try_show_native_error_dialog } from "./shell/native-error-dialog";
-import {
-  configure_renderer_crash_reporting,
-  create_renderer_process_diagnostics_registry,
-} from "./shell/renderer-process-diagnostics";
+import { create_renderer_process_diagnostics_registry } from "./shell/renderer-process-diagnostics";
 import { send_desktop_active_ping } from "./shell/desktop-active-ping";
 import { DesktopUpdateService } from "./shell/desktop-update-service";
 import { BackendRuntimeClient } from "./runtime/backend-runtime-client";
@@ -55,9 +52,13 @@ export function run_gui_entry(options: GuiEntryOptions): void {
   const desktop_bundle_dir = options.desktopBundleDir;
   configure_renderer_public_path(desktop_bundle_dir);
   configure_development_remote_debugging();
-  configure_renderer_crash_reporting();
+  // 在创建子进程前启用 Crashpad，崩溃转储只保留在本机。
+  crashReporter.start({
+    productName: "LinguaGacha",
+    uploadToServer: false,
+    globalExtra: { component: "electron-renderer" },
+  });
   const renderer_process_diagnostics = create_renderer_process_diagnostics_registry();
-  // main 持有 renderer 黑匣子，覆盖原生崩溃时 HTTP 诊断来不及发出的场景
 
   let win: BrowserWindow | null = null; // 主窗口是桌面宿主的唯一工作台窗口，关闭后引用必须归零，避免 IPC 误用失效窗口
   let log_window_host: LogWindowHost | null = null; // 日志窗口由独立宿主管理，避免主窗口生命周期和日志诊断窗口互相持有复杂状态
@@ -223,6 +224,22 @@ export function run_gui_entry(options: GuiEntryOptions): void {
     isAppShutdownInProgress: () => shutdown_promise !== null,
     quitAfterBackendShutdown: quit_app_after_backend_shutdown,
     getBackendRuntimeClient: () => backend_runtime,
+  });
+
+  // GPU、Utility 等子进程的退出独立于窗口渲染进程记录。
+  app.on("child-process-gone", (_event, { type, reason, exitCode, serviceName, name }) => {
+    if (reason === "clean-exit") return;
+    void record_host_diagnostic({
+      level: "error",
+      messageKey: "app.diagnostic.lifecycle.child_process_exited",
+      context: {
+        type,
+        reason,
+        exitCode,
+        ...(serviceName ? { serviceName } : {}),
+        ...(name ? { name } : {}),
+      },
+    });
   });
 
   // 所有窗口关闭时进入应用退出。日志窗口也要一起收掉，避免诊断窗口单独存活。

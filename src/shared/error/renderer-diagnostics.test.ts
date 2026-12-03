@@ -1,26 +1,27 @@
 import { describe, expect, it } from "vitest";
 
 import {
-  normalize_renderer_diagnostics_payload,
+  normalize_renderer_diagnostics_context,
   normalize_renderer_error_context,
 } from "./renderer-diagnostics";
 
-describe("renderer diagnostics payload", () => {
-  it("renderer 诊断面包屑归一成唯一载荷形状", () => {
-    const payload = normalize_renderer_diagnostics_payload({
+describe("renderer diagnostics", () => {
+  it("诊断快照只保留路由、脱敏工程身份和任务摘要", () => {
+    const context = normalize_renderer_diagnostics_context({
       route: "workbench",
       project: {
         path: "E:/secret/project/demo.lg",
         sessionStatus: "ready",
         items: { "1": { dst: "不应进入日志" } },
       },
+      task: { status: "running", busy: true, internal: "discard" },
       event: {
         topic: "project.data_changed",
         projectPath: "E:/secret/project/demo.lg",
       },
     });
 
-    expect(payload).toMatchObject({
+    expect(context).toEqual({
       route: "workbench",
       project: {
         path: {
@@ -30,16 +31,8 @@ describe("renderer diagnostics payload", () => {
         },
         sessionStatus: "ready",
       },
-      event: {
-        topic: "project.data_changed",
-        projectPath: {
-          basename: "demo.lg",
-          pathHash: expect.any(String),
-          length: 25,
-        },
-      },
+      task: { status: "running", busy: true },
     });
-    expect(payload.project).not.toHaveProperty("items");
   });
 
   it("renderer error context 只保留白名单字段并摘要敏感身份", () => {

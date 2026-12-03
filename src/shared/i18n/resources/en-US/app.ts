@@ -279,6 +279,7 @@ export const en_us_app = {
       quality_rule_load_failed: "Failed to load default quality rule preset …",
     },
     lifecycle: {
+      child_process_exited: "Electron child process exited …",
       app_start_failed: "LinguaGacha failed to start …",
       backend_gateway_start_failed: "Backend / Gateway startup failed …",
       main_fatal_uncaught: "Electron main caught an unhandled fatal exception …",

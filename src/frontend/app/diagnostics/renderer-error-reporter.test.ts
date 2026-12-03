@@ -122,7 +122,7 @@ describe("renderer error reporter", () => {
     expect(JSON.stringify(last_call[0].context)).not.toContain("secret");
   });
 
-  it("诊断上下文更新时同步写入 main 侧黑匣子桥接", () => {
+  it("诊断快照更新时发给 main，供原生崩溃诊断使用", () => {
     const report_renderer_diagnostics = vi.fn();
     Object.defineProperty(window, "desktopApp", {
       configurable: true,
@@ -140,7 +140,6 @@ describe("renderer error reporter", () => {
 
     expect(report_renderer_diagnostics).toHaveBeenCalledWith({
       route: "files",
-      project: undefined,
       task: {
         status: "running",
       },

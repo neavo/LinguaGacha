@@ -285,6 +285,7 @@ export const pt_br_app = {
       quality_rule_load_failed: "Falha ao carregar predefinição de regras de qualidade padrão …",
     },
     lifecycle: {
+      child_process_exited: "Processo filho do Electron encerrado …",
       app_start_failed: "Falha ao iniciar o LinguaGacha …",
       backend_gateway_start_failed: "Falha na inicialização do Backend / Gateway …",
       main_fatal_uncaught:

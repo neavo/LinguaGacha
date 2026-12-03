@@ -85,7 +85,7 @@ const mocks = vi.hoisted(() => {
     show_save_dialog: vi.fn(),
     configure_public_path: vi.fn(),
     configure_debugging: vi.fn(),
-    configure_crash_reporting: vi.fn(),
+    start_crash_reporter: vi.fn(),
     create_main_window: vi.fn(() => ({ kind: "main" })),
     create_log_window_host: vi.fn(() => ({ close: vi.fn() })),
     register_ipc: vi.fn(),
@@ -111,6 +111,7 @@ vi.mock("electron", () => ({
     quit: mocks.app_quit,
   },
   BrowserWindow: { getAllWindows: vi.fn(() => []) },
+  crashReporter: { start: mocks.start_crash_reporter },
   session: {
     defaultSession: { fetch: mocks.session_fetch, resolveProxy: mocks.resolve_proxy },
   },
@@ -149,7 +150,6 @@ vi.mock("./shell/native-error-dialog", () => ({
   try_show_native_error_dialog: mocks.show_native_error,
 }));
 vi.mock("./shell/renderer-process-diagnostics", () => ({
-  configure_renderer_crash_reporting: mocks.configure_crash_reporting,
   create_renderer_process_diagnostics_registry: () => ({
     recordRendererDiagnostics: vi.fn(),
   }),
@@ -188,9 +188,30 @@ describe("run_gui_entry", () => {
     });
     await vi.waitFor(() => expect(mocks.configure_proxy).toHaveBeenCalledOnce());
     expect(mocks.backend_start).not.toHaveBeenCalled();
+    expect(mocks.start_crash_reporter).toHaveBeenCalledWith(
+      expect.objectContaining({ uploadToServer: false }),
+    );
     configured.resolve();
     await vi.waitFor(() => expect(mocks.create_main_window).toHaveBeenCalledOnce());
     expect(mocks.get_path).not.toHaveBeenCalled();
+  });
+
+  it("记录 Electron 子进程异常退出并忽略正常退出", async () => {
+    run_gui_entry({
+      desktopBundleDir: "E:/app/dist-electron",
+      backendRuntimeWorkerEntryUrl: new URL("file:///worker.js"),
+    });
+    await vi.waitFor(() => expect(mocks.create_main_window).toHaveBeenCalledOnce());
+
+    const child_process_gone = mocks.app_listeners.get("child-process-gone")!;
+    child_process_gone({}, { type: "GPU", reason: "crashed", exitCode: 1, name: "" });
+    child_process_gone({}, { type: "Utility", reason: "clean-exit", exitCode: 0 });
+
+    expect(mocks.backend_record_diagnostic).toHaveBeenCalledExactlyOnceWith({
+      level: "error",
+      messageKey: "app.diagnostic.lifecycle.child_process_exited",
+      context: { type: "GPU", reason: "crashed", exitCode: 1 },
+    });
   });
 
   it("打包 GUI 启动后通过默认 Session 上报，退出取消在途请求", async () => {

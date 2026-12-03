@@ -1,4 +1,3 @@
-import type { RendererDiagnosticsPayload } from "../../shared/error";
 export type { DesktopUpdateInfo } from "../../shared/update/release-update";
 
 // 宿主只消费 renderer 已解析完成的明暗主题，不接触 system 等用户偏好
@@ -101,6 +100,3 @@ export type DesktopUpdateLaunchRequest = {
 export type DesktopUpdateLaunchResult = {
   status: "launched";
 };
-
-// renderer 黑匣子面包屑复用 shared 诊断载荷，避免 preload / renderer / main 各维护一套裁剪规则
-export type DesktopRendererDiagnosticsPayload = RendererDiagnosticsPayload;

@@ -293,6 +293,7 @@ export const de_de_app = {
       quality_rule_load_failed: "Fehler beim Laden der Standard-Qualitätsregel-Voreinstellung …",
     },
     lifecycle: {
+      child_process_exited: "Electron-Kindprozess beendet …",
       app_start_failed: "LinguaGacha konnte nicht gestartet werden …",
       backend_gateway_start_failed: "Backend-/Gateway-Start fehlgeschlagen …",
       main_fatal_uncaught:
