@@ -53,6 +53,7 @@ const FALLBACK_AGENT_LIMITS: ModelAgentLimits = Object.freeze({
   context_window: 256_000,
   max_output_tokens: 32_000,
 });
+const ACP_MANAGED_CONTEXT_WINDOW = 500_000; // 为应用在 agy 约 512K 静默压缩前生成摘要留出余量。
 /** 自动输出档位的上下文分界；产品规则只影响自动值，不限制用户显式值。 */
 const LARGE_CONTEXT_WINDOW_THRESHOLD = 500_000;
 const SMALL_AUTOMATIC_OUTPUT_LIMIT = 32_000;
@@ -93,8 +94,8 @@ export function resolve_model_capability(
   providers: Pick<ModelProviderCatalogReader, "resolve" | "overrides">,
   acp?: AcpCapabilityReader,
 ): ResolvedModelCapability {
-  const local = model.protocol === "antigravity-acp";
-  const cached = local ? acp?.get_cached_model_capability(model.model_id) : undefined;
+  const is_acp = model.protocol === "antigravity-acp";
+  const cached = is_acp ? acp?.get_cached_model_capability(model.model_id) : undefined;
   const rule = providers.resolve(model.provider);
   const endpoint = resolve_model_endpoint(
     model.api_url,
@@ -104,7 +105,7 @@ export function resolve_model_capability(
   );
   const model_id = endpoint.model_id;
   const provider_id_pi = rule.provider_id_pi;
-  const matches = local || is_sakura_model(model) ? [] : catalog.match_models(model_id); // 本机模型不继承同名云端规格。
+  const matches = is_acp || is_sakura_model(model) ? [] : catalog.match_models(model_id); // 本机模型不继承同名云端规格。
   const format = get_model_request_format(model.protocol);
   // 本供应商精确记录优先决定思考能力，compat 只采用同供应商同协议的精确记录。
   const own_entry = provider_id_pi
@@ -117,14 +118,14 @@ export function resolve_model_capability(
       ? own_entry.compat
       : undefined;
   // 两项容量可能来自不同供应商，分别取最大值。没有规格时保留自动容量回退。
-  let context_window: number | null = local ? (cached?.window ?? 1_048_576) : null;
+  let context_window: number | null = cached?.window ?? null;
   let max_tokens: number | null = null;
   for (const entry of matches) {
     if (entry.contextWindow > (context_window ?? 0)) context_window = entry.contextWindow;
     if (entry.maxTokens > (max_tokens ?? 0)) max_tokens = entry.maxTokens;
   }
-  let reasoning = local || (thinking_entry?.reasoning ?? false);
-  let local_levels = local
+  let reasoning = is_acp || (thinking_entry?.reasoning ?? false);
+  let acp_levels = is_acp
     ? (cached?.levels ?? (["DEFAULT", "LOW", "MEDIUM", "HIGH", "XHIGH"] as const))
     : undefined;
   let thinking_level_map = thinking_entry?.thinkingLevelMap;
@@ -139,7 +140,7 @@ export function resolve_model_capability(
       (match.model !== undefined && !match_model_patterns(match.model, match_id))
     )
       continue;
-    if (override.thinking_level_map || override.reasoning === false) local_levels = undefined;
+    if (override.thinking_level_map || override.reasoning === false) acp_levels = undefined;
     reasoning = override.reasoning ?? reasoning;
     context_window = override.context_window ?? context_window;
     max_tokens = override.max_tokens ?? max_tokens;
@@ -151,15 +152,20 @@ export function resolve_model_capability(
     if (override.request) request = { ...request, ...override.request };
   }
   const automatic_agent_limits = resolve_automatic_agent_limits(
-    context_window,
-    max_tokens ?? (local ? LARGE_AUTOMATIC_OUTPUT_LIMIT : null),
+    is_acp
+      ? Math.min(context_window ?? ACP_MANAGED_CONTEXT_WINDOW, ACP_MANAGED_CONTEXT_WINDOW)
+      : context_window,
+    max_tokens ?? (is_acp ? LARGE_AUTOMATIC_OUTPUT_LIMIT : null),
   );
-  const agent = resolve_agent_limits(model.agent, automatic_agent_limits);
+  const agent = resolve_agent_limits(
+    is_acp ? DEFAULT_MODEL_AGENT_CONFIG : model.agent,
+    automatic_agent_limits,
+  );
   return {
     agent_config: agent.config,
     agent_limits: agent.limits,
     available_thinking_levels:
-      local_levels ??
+      acp_levels ??
       resolve_available_thinking_levels(
         {
           id: model_id,

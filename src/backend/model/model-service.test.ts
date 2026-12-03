@@ -616,6 +616,26 @@ describe("ModelService 配置管理", () => {
     expect(app_setting_service.read_setting()).toEqual(initial);
   });
 
+  it("模型页公开 ACP 生效容量并拒绝写入手动 Agent 容量", async () => {
+    const { service } = await create_model_service([]);
+    const model_id = "antigravity";
+    const management = service.get_snapshot().snapshot.models.find(({ id }) => id === model_id);
+    const selection = service.get_selection_snapshot().models.find(({ id }) => id === model_id)!;
+    expect(management?.agent_limits).toEqual(selection.agent_limits);
+
+    expect(() =>
+      service.update_model({
+        model_id,
+        patch: { agent: { context_window: 900_000 } },
+      }),
+    ).toThrow(
+      expect.objectContaining({
+        code: "request.validation_failed",
+        public_details: { field: "agent" },
+      }),
+    );
+  });
+
   it("修改模型 ID 与选择模型时都保持有效思考等级", async () => {
     const { service, app_setting_service } = await create_model_service([
       create_model({

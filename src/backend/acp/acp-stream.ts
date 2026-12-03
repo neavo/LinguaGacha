@@ -26,8 +26,8 @@ import { open_mcp_bridge } from "./acp-mcp-bridge";
 const TOOL_WAIT_MS = 3_600_000; // 回收长时间等待 Pi 回填工具结果的会话。
 // ACP 的 tools/call 没有批次边界；短暂防抖聚合常规并发调用，迟到项由续跑阶段再次交付。
 const CALL_GROUP_MS = 50;
-// agy 1.5.21 在 191,582 UTF-8 字节处静默截断 prompt，给协议封装留出余量。
-const REPLAY_MAX_BYTES = 160 * 1024;
+const PROMPT_MAX_BYTES = 160 * 1024; // 实测 agy 1.5.21 在 191,582 字节处静默截断，保留封装余量。
+const CURRENT_INPUT_HEAD_SHARE = 0.25; // 优先保留尾部指令和近期内容，头部留给摘要或背景。
 const REPLAY_MESSAGE_MAX_BYTES = 12 * 1024; // 为相邻消息留空间，尤其是工具调用和结果。
 const REPLAY_SUMMARY_SHARE = 0.25; // 摘要保留全局目标，近期消息仍拥有大部分预算。
 const SUMMARY_PREFIX =
@@ -39,18 +39,41 @@ const MESSAGE_GAP = "\n[... text omitted ...]\n";
 
 type ReplayMessage = Exclude<Message, { role: "system" }>;
 
-/** 裁剪点跳过 UTF-8 续字节，保留完整字符；工具输出同时保留头尾。 */
-function truncate_utf8(text: string, max_bytes: number, mode: "tail" | "middle") {
+/** 按头尾比例裁剪，并跳过 UTF-8 续字节以保留完整字符。 */
+function truncate_utf8(text: string, max_bytes: number, head_share: number) {
   const bytes = Buffer.from(text);
   if (bytes.length <= max_bytes) return text;
   const available = max_bytes - Buffer.byteLength(MESSAGE_GAP);
   if (available <= 0) return "";
 
-  let head = mode === "middle" ? Math.ceil(available / 2) : available;
+  let head = Math.ceil(available * head_share);
   let tail = bytes.length - (available - head);
   while (head > 0 && (bytes[head]! & 0xc0) === 0x80) head--;
   while (tail < bytes.length && (bytes[tail]! & 0xc0) === 0x80) tail++;
   return bytes.toString("utf8", 0, head) + MESSAGE_GAP + bytes.toString("utf8", tail);
+}
+
+/** 从最新文本块向前分配预算。当前输入发生裁剪后，余量不再用于回放。 */
+function limit_current_input(blocks: ReturnType<typeof to_acp_prompt_blocks>) {
+  let remaining_bytes = PROMPT_MAX_BYTES;
+  for (let i = blocks.length - 1; i >= 0; i--) {
+    const block = blocks[i]!;
+    if (block.text === undefined) continue; // 图片作为独立的 ACP 块发送。
+    const bytes = Buffer.byteLength(block.text);
+    if (bytes > remaining_bytes) {
+      const text = truncate_utf8(block.text, remaining_bytes, CURRENT_INPUT_HEAD_SHARE);
+      return {
+        blocks: [
+          ...blocks.slice(0, i).filter((earlier) => earlier.text === undefined),
+          ...(text ? [{ ...block, text }] : []),
+          ...blocks.slice(i + 1),
+        ],
+        remaining_bytes: 0,
+      };
+    }
+    remaining_bytes -= bytes;
+  }
+  return { blocks, remaining_bytes };
 }
 
 /** 历史只转录正文和工具参数，图片用占位符，供应商内部字段留在 SDK。 */
@@ -84,27 +107,26 @@ function replay_message(message: ReplayMessage) {
 /** 冷启动先给当前请求留足字节，再装入摘要和连续的最近历史。 */
 function prompt_blocks(transcript: ReplayMessage[], offset: number) {
   const messages = offset ? transcript.slice(offset) : transcript;
-  if ((offset > 0 || messages.length === 1) && messages.every((m) => m.role === "user"))
-    return messages.flatMap((m) => to_acp_prompt_blocks(m.content));
-
+  // 暖会话的用户增量与单条摘要请求都走直发，冷态多轮历史需要回放。
+  const direct = (offset > 0 || messages.length === 1) && messages.every((m) => m.role === "user");
   const last = messages.at(-1);
   const user = last?.role === "user" ? last : undefined;
-  const current = user ? to_acp_prompt_blocks(user.content) : [];
+  const input = direct
+    ? messages.flatMap((message) => to_acp_prompt_blocks(message.content))
+    : user
+      ? to_acp_prompt_blocks(user.content)
+      : [];
+  const { blocks: current, remaining_bytes } = limit_current_input(input);
+  if (direct || !messages.length) return current;
+
+  const history = user ? messages.slice(0, -1) : messages;
   const instruction = user
     ? "Use the history as reference. Respond to the latest user message below."
     : last?.role === "toolResult"
       ? "Continue from the tool results above. The tool calls have already run."
       : "";
-  const history = user ? messages.slice(0, -1) : messages;
-  if (!history.length) return current;
-  // 图片以独立的 ACP image 块发送，历史预算只与回放文本共用。
-  const current_bytes = current.reduce(
-    (bytes, block) => bytes + Buffer.byteLength(block.text ?? ""),
-    0,
-  );
   let remaining =
-    REPLAY_MAX_BYTES -
-    current_bytes -
+    remaining_bytes -
     Buffer.byteLength([HISTORY_START, HISTORY_GAP, HISTORY_END].join("\n")) -
     Buffer.byteLength(instruction);
   if (remaining <= 0) return current;
@@ -112,7 +134,7 @@ function prompt_blocks(transcript: ReplayMessage[], offset: number) {
   const first = history[0];
   const summary =
     first?.role === "user" && contentText(first.content).startsWith(SUMMARY_PREFIX)
-      ? truncate_utf8(replay_message(first), Math.floor(remaining * REPLAY_SUMMARY_SHARE), "tail")
+      ? truncate_utf8(replay_message(first), Math.floor(remaining * REPLAY_SUMMARY_SHARE), 1)
       : "";
   if (summary) remaining -= Buffer.byteLength(summary) + 1;
 
@@ -123,7 +145,7 @@ function prompt_blocks(transcript: ReplayMessage[], offset: number) {
     const text = truncate_utf8(
       replay_message(message),
       REPLAY_MESSAGE_MAX_BYTES,
-      message.role === "toolResult" ? "middle" : "tail",
+      message.role === "toolResult" ? 0.5 : 1,
     );
     const bytes = Buffer.byteLength(text) + 1;
     if (bytes > remaining) break;

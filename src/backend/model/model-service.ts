@@ -592,7 +592,8 @@ export class ModelService {
               Object.hasOwn(value, "level") &&
               !is_model_thinking_level(value["level"])) ||
             (key === "agent" &&
-              Object.keys(value).some((field) => !MODEL_AGENT_PATCH_KEYS.has(field)))
+              (model.protocol === "antigravity-acp" ||
+                Object.keys(value).some((field) => !MODEL_AGENT_PATCH_KEYS.has(field))))
           ) {
             throw new AppErrors.AppError("request.validation_failed", {
               public_details: { field: key },
@@ -668,6 +669,7 @@ export class ModelService {
         models: models.map(({ model, capability }) => ({
           ...model,
           group: this.providers.resolve(model.provider).group,
+          agent_limits: capability.agent_limits,
           available_thinking_levels: [...capability.available_thinking_levels],
         })),
       },

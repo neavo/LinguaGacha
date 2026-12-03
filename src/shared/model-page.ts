@@ -1,9 +1,11 @@
 import type { SearchModelConfig } from "../domain/search";
 import type { ModelConfig, ModelSelection, ModelThinkingLevel } from "../domain/model";
+import type { ModelAgentLimits } from "../domain/model-agent";
 import type { ModelGroup, ProviderCatalogEntry } from "../domain/model-provider";
 export type ModelProvidersResponse = { providers: readonly ProviderCatalogEntry[] };
 export type ModelEntrySnapshot = ModelConfig & {
   group: ModelGroup;
+  agent_limits: ModelAgentLimits;
   available_thinking_levels: ModelThinkingLevel[];
 };
 

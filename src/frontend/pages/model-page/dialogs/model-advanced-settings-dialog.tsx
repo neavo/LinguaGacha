@@ -162,6 +162,8 @@ export function ModelAdvancedSettingsDialog(props: ModelAdvancedSettingsDialogPr
   const { t } = useI18n();
   const model = props.model;
   const access = get_model_access(model);
+  const agent_limits_managed = model.protocol === "antigravity-acp";
+  const agent_limit_values = agent_limits_managed ? model.agent_limits : model.agent;
   const [saving_agent_limits, set_saving_agent_limits] = useState(false);
 
   /** 先验证完整草稿，再由字段按提交精度规范化。 */
@@ -243,8 +245,8 @@ export function ModelAdvancedSettingsDialog(props: ModelAdvancedSettingsDialogPr
                 min={0}
                 step={1}
                 inputMode="numeric"
-                value={String(model.agent[field_config.field_name])}
-                disabled={props.readonly}
+                value={String(agent_limit_values[field_config.field_name])}
+                disabled={props.readonly || agent_limits_managed}
                 readOnly={saving_agent_limits}
                 aria-label={t(field_config.title_key)}
                 validate={(text) => validate_number(text, 0, Number.MAX_SAFE_INTEGER, true)}
