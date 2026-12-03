@@ -24,7 +24,8 @@ import {
   type ModelAgentLimits,
 } from "../../domain/model-agent";
 import { resolve_model_endpoint } from "../../domain/model-endpoint";
-import { FIRST_PARTY_PI_PROVIDERS, type PiCatalogModel, type PiModelIndex } from "./pi-model-index";
+import type { PiCatalogModel, PiModelIndex } from "./pi-model-index";
+import { is_first_party_pi_provider } from "./pi-providers";
 
 export type ModelCapabilityOverrideRule = Readonly<{
   match: {
@@ -259,7 +260,7 @@ function select_thinking_entry(
   format: ReturnType<typeof get_model_request_format>,
 ): PiCatalogModel | undefined {
   if (matches.length <= 1) return matches[0];
-  const first_party = matches.filter((item) => FIRST_PARTY_PI_PROVIDERS.has(item.provider));
+  const first_party = matches.filter((item) => is_first_party_pi_provider(item.provider));
   const candidates = first_party.length > 0 ? first_party : matches;
   if (candidates.length === 1) return candidates[0];
   let best = candidates[0]!;

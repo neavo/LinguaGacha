@@ -23,13 +23,10 @@ const builtin = vi.hoisted(() => ({
   },
 }));
 
-vi.mock("@earendil-works/pi-ai/providers/all", () => ({
-  getBuiltinProviders: () => ["openai", "anthropic", "google", "unlisted"],
-  getBuiltinModels: (provider: string) =>
-    [...Object.values(builtin), { ...builtin.openai, provider: "unlisted" }].filter(
-      (model) => model.provider === provider,
-    ),
-  getBuiltinModelDataGeneratedAt: () => Date.parse("2026-01-01T00:00:00Z"),
+vi.mock("./pi-providers", () => ({
+  PI_PROVIDER_IDS: ["openai", "anthropic", "google"],
+  read_builtin_pi_models: () => Object.values(builtin),
+  PI_MODEL_DATA_GENERATED_AT: Date.parse("2026-01-01T00:00:00Z"),
 }));
 
 import { PiModelCatalog } from "./pi-model-catalog";
@@ -553,7 +550,7 @@ describe("PiModelCatalog", () => {
     );
   });
 
-  it("缓存供应商条目损坏时仅保留文件诊断，其他有效缓存继续可用", async () => {
+  it("损坏或未收录的供应商缓存不影响有效条目", async () => {
     const { paths, file_path, warning } = await create_catalog();
     await mkdir(path.dirname(file_path), { recursive: true });
     await writeFile(
@@ -569,6 +566,10 @@ describe("PiModelCatalog", () => {
           google: {
             modified: Date.parse(modified),
             models: [{ ...builtin.openai, provider: "google", contextWindow: 0 }],
+          },
+          unlisted: {
+            modified: Date.parse(modified),
+            models: [{ ...builtin.openai, provider: "unlisted" }],
           },
         },
       }),
@@ -605,14 +606,5 @@ describe("PiModelCatalog", () => {
       error: expect.any(Error),
     });
     expect(apply).not.toHaveBeenCalled();
-  });
-
-  it("未收录的供应商同时排除在离线目录和联网更新之外", async () => {
-    const { catalog } = await create_catalog();
-    expect(catalog.read().models.some((model) => model.provider === "unlisted")).toBe(false);
-    const fetch_mock = vi.fn(async (_url: string) => new Response(null, { status: 304 }));
-    vi.stubGlobal("fetch", fetch_mock);
-    await catalog.check(async () => {});
-    expect(fetch_mock.mock.calls.some(([url]) => url.endsWith("/unlisted"))).toBe(false);
   });
 });

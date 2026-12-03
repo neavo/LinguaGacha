@@ -173,18 +173,24 @@ it.each(["length", "tool_calls", "content_filter"] as const)(
 );
 
 it.each([
-  ["https://generativelanguage.googleapis.com/v1", "SAFETY", "response_error"],
-  ["https://aiplatform.googleapis.com/v1", "BLOCKLIST", "response_error"],
-  ["https://generativelanguage.googleapis.com/v1", "OTHER", "request_error"],
-] as const)("Google %s 的提示词拦截 %s 进入 %s", async (api_url, blockReason, channel) => {
-  vi.stubGlobal("fetch", async () => sse({ promptFeedback: { blockReason } }));
-  const body = request_body({ protocol: "google-generative-ai", api_url });
+  ["generativelanguage.googleapis.com", "提示词", "SAFETY", "response_error"],
+  ["aiplatform.googleapis.com", "提示词", "BLOCKLIST", "response_error"],
+  ["generativelanguage.googleapis.com", "提示词", "OTHER", "request_error"],
+  ["generativelanguage.googleapis.com", "生成", "MODEL_ARMOR", "response_error"],
+  ["aiplatform.googleapis.com", "生成", "IMAGE_SAFETY", "response_error"],
+] as const)("Google %s 的%s原因 %s 进入 %s", async (host, phase, reason, channel) => {
+  const event =
+    phase === "提示词"
+      ? { promptFeedback: { blockReason: reason } }
+      : { candidates: [{ finishReason: reason }] };
+  vi.stubGlobal("fetch", async () => sse(event));
+  const body = request_body({ protocol: "google-generative-ai", api_url: `https://${host}/v1` });
   const { request_error, response_error } = await client.request(
     body,
     new AbortController().signal,
   );
   expect({ request_error, response_error }).toEqual({
-    [channel]: expect.objectContaining({ message: expect.stringContaining(blockReason) }),
+    [channel]: expect.objectContaining({ message: expect.stringContaining(reason) }),
   });
 });
 

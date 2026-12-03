@@ -285,7 +285,10 @@ npm 直接依赖优先使用兼容的最新版本和 `^` 范围，Pi 同仓库�
 |应用入口与合并后的 SDK|[index.test.ts](../src/index.test.ts) 的仓库外 ASAR 集成测试|
 |部署后的工作区执行|仓库外 Electron bootstrap 集成测试|
 
-从 Pi Durable `1.5` 升到 `1.6` 前备份 `.lg`。回退时使用该备份，`1.5` 无法恢复 `pi.tool` v4 和 `pi.generation` v3。
+Pi Durable 升级涉及工程对话存储时，先备份 `.lg`。回退到旧版应用时使用升级前的备份。
+
+- `1.5 → 1.6` 将 `pi.tool` 和 `pi.generation` 分别升级到 v4、v3。
+- `1.7 → 1.8` 将对话存储迁移到 SQLite schema v3。发布时递增 `version.txt`，让旧版应用先提示工程版本。
 
 ### 发行包运行验证
 

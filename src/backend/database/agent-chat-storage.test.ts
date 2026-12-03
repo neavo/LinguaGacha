@@ -6,8 +6,8 @@ import { Database } from "node:sqlite";
 import { ACTIVE_AGENT_CHAT_KEY } from "./agent-chat-storage";
 import os from "node:os";
 import path from "node:path";
-import { Harness, createRegistry, defineDoc } from "@earendil-works/pi-durable";
-import { createModels } from "@earendil-works/pi-ai";
+import { Harness, createRegistry, defineDoc, defineDocFamily } from "@earendil-works/pi-durable";
+import { createModels, fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { ProjectDatabase } from "./database-operations";
 import { uploaded_file } from "../../test/agent-upload-fixture";
@@ -164,6 +164,91 @@ it("读取工程时拒绝无效激活指针和缺失登记", async () => {
         writer.set_meta(file, ACTIVE_AGENT_CHAT_KEY, id),
       );
       await expect(store.read()).rejects.toMatchObject({ code: "file.invalid_structure" });
+    }
+  } finally {
+    await store.close();
+    await database.close();
+  }
+});
+
+it("工程打开时迁移 SQLite v2 索引并保留文档与对话历史", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "lg-agent-sqlite-v2-"));
+  roots.push(root);
+  const file = path.join(root, "project.lg");
+  const database = new ProjectDatabase("1.0.0");
+  await database.create_project(file);
+  const store = database.open_agent_store(file);
+  const chat_id = "-t75szF5";
+  const request_id = "old-request";
+  const state = defineDocFamily<{ text: string }, null>({
+    kind: "test.migration",
+    version: 1,
+    scope: "session",
+    family: true,
+    checkpointWhen: () => false,
+    initial: () => ({ text: "" }),
+  });
+  const provider = fauxProvider();
+  provider.setResponses([fauxAssistantMessage("旧版回答")]);
+  const model = provider.getModel();
+  const models = createModels();
+  models.setProvider(provider.provider);
+  const options = { models, registry: createRegistry() };
+  const context = BACKGROUND_CONTEXT;
+  try {
+    const original = await Harness.open(await store.open_storage(), options, context);
+    let conversation_id;
+    try {
+      const conversation = await original.root(context, {
+        agent: { model: { provider: model.provider, modelId: model.id } },
+        init: async (tx) => {
+          (await tx.doc(state, chat_id, null)).text = "旧版文档";
+        },
+      });
+      conversation_id = conversation.id;
+      await conversation.submit(
+        { type: "input", content: "旧版问题", requestId: request_id },
+        context,
+      );
+      await conversation.waitForIdle(context);
+    } finally {
+      await original.close(context);
+    }
+
+    {
+      using db = new Database(file);
+      // v2 与 v3 的表结构相同。恢复 v2 对索引列的 JSON 编码，保留 Harness 实际生成的记录。
+      db.exec(`
+        UPDATE tasks SET kind = json_quote(kind);
+        UPDATE submissions SET request_id = json_quote(request_id) WHERE request_id IS NOT NULL;
+        UPDATE documents SET kind = json_quote(kind), key_value = json_quote(key_value);
+        UPDATE durable_schema SET version = 2;
+      `);
+    }
+
+    const storage = await store.open_storage();
+    const restored = await Harness.open(storage, options, context);
+    try {
+      const conversation = await restored.conversation(conversation_id, context);
+      expect(await restored.snapshot(state, chat_id, context)).toEqual({ text: "旧版文档" });
+      expect((await conversation?.context(context))?.messages).toMatchObject([
+        { role: "user", content: "旧版问题" },
+        { role: "assistant", content: [{ type: "text", text: "旧版回答" }] },
+      ]);
+      expect(await storage.submissionByRequest(conversation_id, request_id, context)).toMatchObject(
+        {
+          status: "done",
+        },
+      );
+      expect(
+        (await storage.scanTasks({ kind: "pi.generation" }, 10, undefined, context)).items,
+      ).toEqual([
+        expect.objectContaining({ conversationId: conversation_id, kind: "pi.generation" }),
+      ]);
+      using db = new Database(file, { readOnly: true });
+      expect(db.prepare("SELECT version FROM durable_schema").get()).toMatchObject({ version: 3 });
+    } finally {
+      await restored.close(context);
     }
   } finally {
     await store.close();

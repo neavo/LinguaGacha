@@ -141,10 +141,9 @@ export class AgentChatStorage {
       <Args extends unknown[], Result>(read: (...args: Args) => Promise<Result>) =>
       (...args: Args): Promise<Result> =>
         this.read_batch(() => read(...args));
+    storage.entry = batch(storage.entry.bind(storage)) as SqliteStorage["entry"];
     storage.scanEntries = batch(storage.scanEntries.bind(storage));
     storage.findLatestHeadMarker = batch(storage.findLatestHeadMarker.bind(storage));
-    storage.findDocument = batch(storage.findDocument.bind(storage));
-    storage.document = batch(storage.document.bind(storage));
     return storage;
   }
 

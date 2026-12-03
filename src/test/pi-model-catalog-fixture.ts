@@ -1,4 +1,5 @@
-import { read_builtin_pi_models, type PiModelCatalogReader } from "../backend/llm/pi-model-catalog";
+import type { PiModelCatalogReader } from "../backend/llm/pi-model-catalog";
+import { read_builtin_pi_models } from "../backend/llm/pi-providers";
 import { create_pi_model_index, type PiCatalogModel } from "../backend/llm/pi-model-index";
 
 export function create_pi_model_catalog_fixture(
