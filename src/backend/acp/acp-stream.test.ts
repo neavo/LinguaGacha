@@ -164,20 +164,65 @@ it("冷启动按 UTF-8 裁剪历史，保留摘要、近期工具输出头尾和
     );
     expect(bytes).toBeLessThanOrEqual(160 * 1024);
 
-    // 本身超过回放预算或剩余空间装不下任何历史时，新输入独占整次请求。
-    const oversized = "当前输入🙂".repeat(10_500);
-    await run_chat(streams, "new-chat", [
-      messages[0]!,
-      { role: "user", content: oversized, timestamp: 2 },
-    ]);
-    expect(client.prompt.mock.lastCall?.[1]).toEqual([{ type: "text", text: oversized }]);
-
     const near_limit = "a".repeat(160 * 1024 - 500);
     await run_chat(streams, "tight-chat", [
       { role: "user", content: "b".repeat(1_000), timestamp: 1 },
       { role: "user", content: near_limit, timestamp: 2 },
     ]);
     expect(client.prompt.mock.lastCall?.[1]).toEqual([{ type: "text", text: near_limit }]);
+  } finally {
+    await streams.dispose();
+  }
+});
+
+it("直发与冷启动共用字节预算，超长输入保留旧摘要和末尾指令", async () => {
+  const { client, streams } = fixture();
+  const head = "<conversation>\n<summary>项目背景</summary>\n";
+  const tail = "\n</conversation>\n\n请归纳最近的决定与待办。";
+  const latest = "\n最近决定：保留剩余会话。" + "🙂中文".repeat(10_000);
+  const prior: Message = { role: "user", content: "先前请求", timestamp: 1 };
+  const request: Message = {
+    role: "user",
+    content: [{ type: "text", text: head + "🙂中文".repeat(20_000) + latest + tail }],
+    timestamp: 2,
+  };
+  const stream = streams.stream("DEFAULT", "compact", () => boundary);
+  try {
+    for (const history of [[], [prior]]) {
+      await stream(model, normalizeContext({ messages: [...history, request] })).result();
+
+      const blocks = client.prompt.mock.lastCall?.[1] as { text: string }[] | undefined;
+      const text = blocks?.[0]?.text ?? "";
+      expect(blocks).toHaveLength(1);
+      expect(text.startsWith(head)).toBe(true);
+      expect(text.endsWith(latest + tail)).toBe(true);
+      expect(text).not.toContain("\uFFFD");
+      expect(Buffer.byteLength(text)).toBeLessThanOrEqual(160 * 1024);
+    }
+  } finally {
+    await streams.dispose();
+  }
+});
+
+it("直发多个文本块时优先保留最新文本和图片顺序", async () => {
+  const { client, streams } = fixture();
+  const image = { type: "image", data: "dGVzdA==", mimeType: "image/png" } as const;
+  const earlier = "正文开头\n" + "a".repeat(160 * 1024) + "\n正文结尾";
+  const latest = "请参考图片和正文。";
+  try {
+    await run_chat(streams, "multi", [
+      {
+        role: "user",
+        content: [{ type: "text", text: earlier }, image, { type: "text", text: latest }],
+        timestamp: 1,
+      },
+    ]);
+
+    const [first, ...rest] = client.prompt.mock.lastCall?.[1] ?? [];
+    expect(rest).toEqual([image, { type: "text", text: latest }]);
+    const { text } = first as { text: string };
+    expect(text).toMatch(/^正文开头\n[\s\S]+\n正文结尾$/u);
+    expect(Buffer.byteLength(text) + Buffer.byteLength(latest)).toBeLessThanOrEqual(160 * 1024);
   } finally {
     await streams.dispose();
   }

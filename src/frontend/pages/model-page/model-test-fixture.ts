@@ -18,6 +18,7 @@ export function create_model_snapshot(
       context_window: 0,
       max_output_tokens: 0,
     },
+    agent_limits: { context_window: 256_000, max_output_tokens: 32_000 },
     request: {
       speed_level: "DEFAULT",
       extra_headers: { Authorization: "Bearer token" },

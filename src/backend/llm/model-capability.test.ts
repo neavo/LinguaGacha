@@ -166,6 +166,28 @@ describe("统一模型能力", () => {
     expect(resolve_pi_thinking_level("HIGH", capability.available_thinking_levels)).toBe("off");
   });
 
+  it.each([
+    { window: undefined, context_window: 500_000, max_output_tokens: 64_000 },
+    { window: 1_048_576, context_window: 500_000, max_output_tokens: 64_000 },
+    { window: 200_000, context_window: 200_000, max_output_tokens: 32_000 },
+  ])("托管 ACP 窗口 $window，忽略旧的手动 Agent 容量", (limits) => {
+    const { window, ...agent_limits } = limits;
+    const model = {
+      ...create_model("antigravity-acp", "fixture-model", {
+        context_window: 900_000,
+        max_output_tokens: 100_000,
+      }),
+      provider: "antigravity",
+    };
+    const capability = resolve_model_capability(model, create_pi_model_index([]), providers, {
+      get_cached_model_capability: () => (window === undefined ? undefined : { window }),
+    });
+    expect(capability).toMatchObject({
+      agent_config: { context_window: 0, max_output_tokens: 0 },
+      agent_limits,
+    });
+  });
+
   it("按供应商、协议和型号叠加本地规则，不依赖接口地址", () => {
     const rule = providers.resolve("custom");
     const reader = {

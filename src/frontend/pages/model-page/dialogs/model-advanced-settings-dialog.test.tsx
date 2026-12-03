@@ -252,6 +252,27 @@ describe("ModelAdvancedSettingsDialog", () => {
     for (const input of inputs) expect(input.disabled).toBe(true);
   });
 
+  it("Antigravity 显示实际生效的托管容量，输入阈值仍可编辑", async () => {
+    const model = create_model_snapshot({
+      group: "llm_preset",
+      protocol: "antigravity-acp",
+      provider: "antigravity",
+      agent_limits: { context_window: 200_000, max_output_tokens: 32_000 },
+    });
+    await render_dialog(false, model);
+    const field = (name: string) =>
+      document.querySelector<HTMLInputElement>(
+        `input[aria-label="model_page.fields.${name}.title"]`,
+      );
+    for (const name of ["context_window", "max_output_tokens"] as const) {
+      expect(field(name)).toMatchObject({
+        disabled: true,
+        value: String(model.agent_limits[name]),
+      });
+    }
+    expect(field("input_token_limit")).toMatchObject({ disabled: false });
+  });
+
   it("自定义 JSON 提交失败回滚可重试，关闭开关会清除未保存的非法草稿", async () => {
     container = document.createElement("div");
     document.body.append(container);
