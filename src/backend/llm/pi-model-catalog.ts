@@ -5,15 +5,14 @@ import {
   valid_thinking_level_map,
   valid_compat,
   create_pi_model_index,
-  is_curated_pi_provider,
   type PiCatalogModel,
   type PiModelIndex,
 } from "./pi-model-index";
 import {
-  getBuiltinModelDataGeneratedAt,
-  getBuiltinModels,
-  getBuiltinProviders,
-} from "@earendil-works/pi-ai/providers/all";
+  PI_MODEL_DATA_GENERATED_AT,
+  PI_PROVIDER_IDS,
+  read_builtin_pi_models,
+} from "./pi-providers";
 
 import type { AppPathService } from "../app/app-path-service";
 import type { LogManager } from "../log/log-manager";
@@ -31,17 +30,10 @@ const CHECK_TIMEOUT_MS = 15_000;
 const CHECK_CONCURRENCY = 4;
 // 已有有效数据接住的失败只留文件诊断，用户无需处理。
 const CATALOG_DIAGNOSTIC_TARGETS = Object.freeze({ console: false, window: false });
-const CURATED_PROVIDERS = getBuiltinProviders().filter(is_curated_pi_provider); // SDK 随包固定，缓存与联网更新共用此范围。
-
-/** 离线能力来自当前 SDK 收录的精选供应商。 */
-export function read_builtin_pi_models(): readonly PiCatalogModel[] {
-  return CURATED_PROVIDERS.flatMap((provider) => getBuiltinModels(provider));
-}
 
 /** 应用实例持有一份 Pi 能力事实。网络检查产生候选，应用由 `ModelService` 编排。 */
 export class PiModelCatalog {
   private readonly builtin = read_builtin_pi_models(); // 离线基线随应用版本更新。
-  private readonly generated_at = getBuiltinModelDataGeneratedAt() ?? 0; // 缓存和远端数据取得覆盖优先级的时间下限。
   private readonly file_path: string; // 用户数据目录中的供应商覆盖缓存路径。
   private cache: CatalogCache = { version: CATALOG_VERSION, providers: {} }; // 保存远端数据及条件请求凭据。
   private index: PiModelIndex; // 当前请求可见的完整能力快照。
@@ -99,9 +91,9 @@ export class PiModelCatalog {
     let updated = false; // 成功接纳的远端条目一定有更新的修改时间。
     try {
       await Promise.all(
-        Array.from({ length: Math.min(CHECK_CONCURRENCY, CURATED_PROVIDERS.length) }, async () => {
+        Array.from({ length: Math.min(CHECK_CONCURRENCY, PI_PROVIDER_IDS.length) }, async () => {
           while (!fetch_signal.aborted) {
-            const provider = CURATED_PROVIDERS[cursor++];
+            const provider = PI_PROVIDER_IDS[cursor++];
             if (provider === undefined) break;
             try {
               const entry = await this.fetch_provider(provider, fetch_signal);
@@ -181,7 +173,10 @@ export class PiModelCatalog {
       throw new Error(`Pi catalog ${provider}: HTTP ${response.status}`);
     }
     const modified = Date.parse(response.headers.get("Last-Modified") ?? "");
-    if (!Number.isFinite(modified) || modified <= Math.max(this.generated_at, old?.modified ?? 0)) {
+    if (
+      !Number.isFinite(modified) ||
+      modified <= Math.max(PI_MODEL_DATA_GENERATED_AT, old?.modified ?? 0)
+    ) {
       await response.body?.cancel();
       return null;
     }
@@ -201,7 +196,7 @@ export class PiModelCatalog {
       throw new Error("Unsupported Pi catalog cache");
     const providers: CatalogCache["providers"] = {};
     for (const [provider, entry] of Object.entries(value.providers)) {
-      if (!is_curated_pi_provider(provider) || !is_json_record(entry)) continue;
+      if (!PI_PROVIDER_IDS.includes(provider) || !is_json_record(entry)) continue;
       try {
         const modified = entry.modified;
         if (
@@ -210,7 +205,7 @@ export class PiModelCatalog {
           !Array.isArray(entry.models)
         )
           throw new Error(`Invalid Pi catalog cache ${provider}`);
-        if (modified <= this.generated_at) continue;
+        if (modified <= PI_MODEL_DATA_GENERATED_AT) continue;
         providers[provider] = {
           modified,
           ...(typeof entry.etag === "string" ? { etag: entry.etag } : {}),

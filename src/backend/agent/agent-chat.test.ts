@@ -643,7 +643,7 @@ it("供应商身份随 SQLite 重开和模型重新配置保留", async () => {
   }
 });
 
-it("压缩状态依赖 SDK 任务，重开保留起始时间、身份顺序和状态，关闭冲刷待写日志", async () => {
+it("重开多分支历史保留累计用量和压缩状态，关闭冲刷待写日志", async () => {
   const { database, file } = await project();
   const store = database.open_agent_store(file);
   await store.create("compaction-chat");
@@ -656,24 +656,22 @@ it("压缩状态依赖 SDK 任务，重开保留起始时间、身份顺序和�
       fauxAssistantMessage("回答一"),
       fauxAssistantMessage("回答二"),
       fauxAssistantMessage("摘要"),
+      fauxAssistantMessage("旧分支回答"),
+      fauxAssistantMessage("活动分支回答"),
     ]);
     const history = "history ".repeat(16_000);
     await talk(first.chat, history);
     const execution = await talk(first.chat, history);
     const before_compaction = Date.now();
     await first.chat.compact("manual", execution);
-    const expected = first.chat.entries.map(({ kind, id, status }) => ({ kind, id, status }));
-    const compacted = first.chat.entries.filter((entry) => entry.kind === "context_compaction");
-    expect(compacted.length).toBeGreaterThan(0);
-    for (const entry of compacted)
-      expect(entry).toEqual({
-        kind: "context_compaction",
-        id: expect.any(String),
-        status: "success",
-        createdAt: expect.any(Number),
-      });
-    expect(compacted.at(-1)!.createdAt).toBeGreaterThanOrEqual(before_compaction);
-    expect(compacted.at(-1)!.createdAt).toBeLessThanOrEqual(Date.now());
+    const previous = await talk(first.chat, "旧分支问题");
+    await first.chat.fork_round(previous.roundId!);
+    await talk(first.chat, "活动分支问题");
+    const entries = first.chat.entries;
+    const usage = first.chat.usage;
+    const compacted = entries.find((entry) => entry.kind === "context_compaction");
+    expect(compacted).toMatchObject({ status: "success" });
+    expect(compacted!.createdAt).toBeGreaterThanOrEqual(before_compaction);
     first.chat.log.begin_run("closing-round", "prompt");
     await first.close();
     expect(first.append).toHaveBeenCalledWith(
@@ -681,19 +679,72 @@ it("压缩状态依赖 SDK 任务，重开保留起始时间、身份顺序和�
         content: expect.objectContaining({ event: "run_start", round_id: "closing-round" }),
       }),
     );
+    const open_harness = Harness.open;
+    using opened = vi.spyOn(Harness, "open").mockImplementationOnce(async (...args) => {
+      const harness = await open_harness(...args);
+      vi.spyOn(harness, "commit");
+      return harness;
+    });
     restored = await open(store);
-    expect(restored.chat.entries.map(({ kind, id, status }) => ({ kind, id, status }))).toEqual(
-      expected,
-    );
-    expect(restored.provider.state.callCount).toBe(0);
-    expect(restored.chat.entries.filter((entry) => entry.kind === "context_compaction")).toEqual(
-      compacted,
-    );
+    expect((await opened.mock.results[0]!.value).commit).not.toHaveBeenCalled();
+    expect(restored.chat.entries).toEqual(entries);
+    expect(restored.chat.usage).toEqual(usage);
   } finally {
     await restored?.chat.close();
     await first.close();
     await store.close();
     await database.close();
+  }
+});
+
+it("停止发生在压缩起点提交前时撤销写入", async () => {
+  using opened = vi.spyOn(Harness, "open");
+  const { chat, provider, append } = await create_chat();
+  const sdk: Harness = await opened.mock.results[0]!.value;
+  provider.setResponses([
+    fauxAssistantMessage("第一答"),
+    fauxAssistantMessage("第二答"),
+    fauxAssistantMessage("摘要"),
+  ]);
+  const history = "history ".repeat(16_000);
+  await talk(chat, history);
+  const execution = await talk(chat, history);
+  const started = Promise.withResolvers<AbortSignal | undefined>();
+  const release = Promise.withResolvers<void>();
+  const commit = sdk.commit.bind(sdk);
+  // 暂停起点提交，等真实停止信号到达后再让 SDK 决定是否写入。
+  using _pending = vi
+    .spyOn(sdk, "commit")
+    .mockImplementationOnce(async (change, context, options) => {
+      started.resolve(context.abortSignal);
+      await release.promise;
+      return commit(change, context, options);
+    });
+  const compacted = chat.compact("manual", execution);
+  try {
+    const signal = await started.promise;
+    expect(signal).toBeDefined();
+    const aborted = Promise.withResolvers<void>();
+    using _listener = addAbortListener(signal!, () => aborted.resolve());
+    const stopping = chat.stop();
+    await aborted.promise;
+    release.resolve();
+    await stopping;
+    expect(await compacted).toEqual({ status: "stopped" });
+    expect(chat.state.compactionStartedAt).toEqual({});
+    expect(provider.state.callCount).toBe(2);
+    expect(append).not.toHaveBeenCalledWith(
+      expect.objectContaining({
+        content: expect.objectContaining({
+          event: "operation_end",
+          operation: "sdk",
+          status: "error",
+        }),
+      }),
+    );
+  } finally {
+    release.resolve();
+    await compacted;
   }
 });
 

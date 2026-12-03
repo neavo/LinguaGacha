@@ -24,7 +24,6 @@ import {
   type EffectiveModelRequest,
 } from "../../domain/model";
 
-import { builtinProviders } from "@earendil-works/pi-ai/providers/all";
 import { AppError } from "../../shared/error";
 import {
   LLM_REQUEST_MAX_BYTES,
@@ -35,17 +34,7 @@ import { apply_request_overrides, describe_effective_model_request } from "./llm
 import type { LLMMessage } from "./llm-types";
 import { apply_message_content } from "./llm-content";
 import { resolve_pi_thinking_level, type ResolvedModelCapability } from "./model-capability";
-
-/** 首次原生请求时索引 SDK 声明的协议，后续请求复用同一份目录。 */
-function index_native_providers() {
-  return new Map(
-    builtinProviders().map((provider) => [
-      provider.id,
-      { provider, apis: new Set(provider.getModels().map((model) => model.api)) },
-    ]),
-  );
-}
-let native_providers: ReturnType<typeof index_native_providers> | undefined;
+import { resolve_pi_provider_streams } from "./pi-providers";
 
 const ANTHROPIC_FALLBACK_MAX_TOKENS = 64_000; // 缺少模型规格时仍满足 Messages API 必填上限
 
@@ -228,7 +217,6 @@ const PI_ADAPTERS = {
   "mistral-conversations": { provider: "mistral", load: mistralConversationsApi },
 } as const;
 
-/** 目录公布的协议走原生包装，额外开放的协议使用同一供应商身份调用通用适配器。 */
 function resolve_pi_transport(
   snapshot: ModelRequestSnapshot,
 ): ProviderStreams & { api: ModelProtocol; provider: string } {
@@ -236,18 +224,8 @@ function resolve_pi_transport(
   if (api === "antigravity-acp") throw new AppError("runtime.internal_invariant");
   const adapter = PI_ADAPTERS[api];
   const id = snapshot.provider_id_pi;
-  if (id !== "") {
-    native_providers ??= index_native_providers();
-    const native = native_providers.get(id);
-    if (native?.apis.has(api))
-      return {
-        api,
-        provider: id,
-        stream: native.provider.stream,
-        streamSimple: native.provider.streamSimple,
-      };
-  }
-  return { api, provider: id || adapter.provider, ...adapter.load() };
+  const { stream, streamSimple } = resolve_pi_provider_streams(id, api) ?? adapter.load();
+  return { api, provider: id || adapter.provider, stream, streamSimple };
 }
 
 /** 保留现有 OneShot 提示词语义：Google 把 system 当首条 user，其余协议单独传 system。 */

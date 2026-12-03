@@ -30,19 +30,17 @@ interface LLMClientOptions {
   catalog: PiModelCatalogReader;
 }
 
-const GOOGLE_CONTENT_REFUSAL_REASONS = [
-  "SAFETY",
-  "RECITATION",
-  "BLOCKLIST",
-  "PROHIBITED_CONTENT",
-  "SPII",
-] as const;
-const GOOGLE_PROMPT_BLOCK_REASONS: ReadonlySet<string> = new Set([
+// Google 的提示词拦截和生成终态共用这些安全原因，各自还有独立的原因。
+const GOOGLE_SAFETY_REASONS = [
   "SAFETY",
   "BLOCKLIST",
   "PROHIBITED_CONTENT",
   "IMAGE_SAFETY",
   "MODEL_ARMOR",
+] as const;
+const GOOGLE_CONTENT_REFUSAL_REASONS = [...GOOGLE_SAFETY_REASONS, "RECITATION", "SPII"] as const;
+const GOOGLE_PROMPT_BLOCK_REASONS: ReadonlySet<string> = new Set([
+  ...GOOGLE_SAFETY_REASONS,
   "JAILBREAK",
 ]);
 // SDK 将内容拒绝与网络故障都归为 `error`，原始原因必须按协议识别。

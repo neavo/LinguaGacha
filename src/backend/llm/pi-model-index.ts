@@ -6,36 +6,6 @@ import type { TSchema } from "typebox";
 
 import type { Api, Model as PiModel } from "@earendil-works/pi-ai";
 
-/** Pi 目录原厂供应商集合；与精选第三方共同决定加载范围，并在跨供应商解析思考能力时优先。 */
-export const FIRST_PARTY_PI_PROVIDERS: ReadonlySet<string> = new Set([
-  "openai",
-  "anthropic",
-  "google",
-  "google-vertex",
-  "deepseek",
-  "xai",
-  "mistral",
-  "meta",
-  "xiaomi",
-  "zai",
-  "moonshotai-cn",
-  "minimax-cn",
-  "ant-ling",
-  "qwen-token-plan",
-]);
-
-/** Pi 目录精选第三方供应商集合，补充原厂目录未覆盖的常见商业与开源模型。 */
-const THIRD_PARTY_PI_PROVIDERS: ReadonlySet<string> = new Set([
-  "openrouter",
-  "opencode",
-  "opencode-go",
-]);
-
-/** 仅纳入高质量原厂与精选第三方目录，避免劣质聚合商污染能力解析与启动更新。 */
-export function is_curated_pi_provider(provider: string): boolean {
-  return FIRST_PARTY_PI_PROVIDERS.has(provider) || THIRD_PARTY_PI_PROVIDERS.has(provider);
-}
-
 /** 目录只提供能力事实，请求身份和价格由各自消费方决定。 */
 export type PiCatalogModel = Readonly<
   Pick<
