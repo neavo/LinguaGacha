@@ -855,6 +855,7 @@ export class AgentService {
       const accepted = await this.submit_round(chat, execution, revision.message, prepared, {
         conversation,
       });
+      await this.close_unused_acp_session(resolved.model.api);
       return () => this.drive(chat, run, accepted);
     });
   }
@@ -1167,6 +1168,12 @@ export class AgentService {
   private async update_model(chat: AgentChat, execution: AgentExecution): Promise<void> {
     const resolved = await this.prepare_model(chat, execution);
     await chat.configure(resolved.model, resolved.thinkingLevel);
+    await this.close_unused_acp_session(resolved.model.api);
+  }
+
+  /** 采用其他协议后，释放该对话占用的 ACP 进程。 */
+  private close_unused_acp_session(api: string): Promise<void> | undefined {
+    if (api !== "antigravity-acp") return this.options.acp?.streams.close_session(this.chat_id);
   }
 
   /** 预检只固定请求配置，调用者选择写入当前分支或候选分支。 */

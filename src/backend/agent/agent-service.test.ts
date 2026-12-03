@@ -18,6 +18,7 @@ import { workspace_execution } from "../../test/agent-workspace-fixture";
 import { normalize_model_config } from "../../domain/model";
 import { resolve_model_for_usage } from "../model/model-config-resolver";
 import { BatchTaskCompletionError } from "../batch-task/batch-task-runtime";
+import { AcpService } from "../acp/acp-service";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
@@ -273,7 +274,7 @@ function create_fake_agent_stream(
 }
 
 /** 根据测试配置选择模型身份，远程行为统一交给同一个可控流边界。 */
-function register_fake_agent_model(model_runtime: MutableModels, config: JsonRecord) {
+function register_fake_agent_model(model_runtime: MutableModels, config: JsonRecord, api = "faux") {
   const selection = config["model_selection"];
   const selected =
     typeof selection === "object" && selection !== null && !Array.isArray(selection)
@@ -287,7 +288,7 @@ function register_fake_agent_model(model_runtime: MutableModels, config: JsonRec
   const model = {
     id: model_id,
     name: model_id,
-    api: "faux",
+    api,
     provider: "faux",
     baseUrl: "http://localhost:0",
     reasoning: false,
@@ -597,7 +598,9 @@ describe("AgentService", () => {
     fake_agent_state.stream_token_size = 10_000;
     fake_agent_state.stream_tokens_per_second = undefined;
     agent_model_registrar.mockReset();
-    agent_model_registrar.mockImplementation(register_fake_agent_model);
+    agent_model_registrar.mockImplementation((models: MutableModels, config: JsonRecord) =>
+      register_fake_agent_model(models, config),
+    );
     skill_test_fixture.loader.mockReset().mockReturnValue(skill_test_fixture.skills);
     agent_resource_fixture.system_prompt_loader.mockClear();
     agent_resource_fixture.chat_seed_loader.mockClear();
@@ -2172,19 +2175,40 @@ describe("AgentService", () => {
     expect(fake_agent_state.prompts.at(-1)).toBe("普通对话");
   });
 
-  it("空闲回合之间重绑定 Agent 模型并保留历史", async () => {
-    const { service, select_agent_model } = await create_service();
+  it.each(["发送", "修订"])("%s时从 ACP 换模会释放原对话的暖会话", async (action) => {
+    const acp = new AcpService(
+      () => skill_test_fixture.app_root,
+      () => "test",
+      {
+        resolveProxy: async () => "DIRECT",
+      },
+    );
+    const close_session = vi.spyOn(acp.streams, "close_session");
+    const { service, select_agent_model } = await create_service({ acp });
+    agent_model_registrar.mockImplementationOnce((models: MutableModels, config: JsonRecord) =>
+      register_fake_agent_model(models, config, "antigravity-acp"),
+    );
 
     await service.send_message({ text: "第一轮", attachments: [] });
     await wait_for_idle(service);
+    const snapshot = service.get_snapshot();
     select_agent_model("next");
-    await service.send_message({ text: "第二轮", attachments: [] });
+    if (action === "发送") {
+      await service.send_message({ text: "第二轮", attachments: [] });
+    } else {
+      const first = snapshot.entries.find((entry) => entry.kind === "user_message")!;
+      await service.revise_round({
+        entryId: first.id,
+        message: { text: "修订第一轮", attachments: [] },
+      });
+    }
     await wait_for_idle(service);
 
+    expect(close_session).toHaveBeenCalledExactlyOnceWith(snapshot.chatId);
     expect(fake_agent_state.model_ids).toEqual(["test-model", "next-model"]);
     expect(
       service.get_snapshot().entries.filter((entry) => entry.kind === "user_message"),
-    ).toHaveLength(2);
+    ).toHaveLength(action === "发送" ? 2 : 1);
   });
 
   it("建会话准备失败时保留空白对话，重试采用最新技能", async () => {
@@ -3286,6 +3310,7 @@ describe("AgentService", () => {
 
   /** 只替换资源、模型与领域协作者，生命周期、门禁和 AgentChat 仍走生产实现。 */
   async function create_service({
+    acp,
     batch_translation,
     batch_requests,
     images = {
@@ -3300,6 +3325,7 @@ describe("AgentService", () => {
     },
     catalog = builtin_catalog,
   }: {
+    acp?: AcpService;
     batch_requests?: Parameters<typeof AgentService.open>[0]["batchRequests"];
     batch_translation?: Parameters<typeof AgentService.open>[0]["batchTranslation"];
     images?: Parameters<typeof AgentService.open>[0]["images"];
@@ -3461,6 +3487,7 @@ describe("AgentService", () => {
         },
       },
       database,
+      ...(acp && { acp }),
       skills,
       catalog,
       providers,
