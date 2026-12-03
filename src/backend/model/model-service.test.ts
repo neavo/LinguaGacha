@@ -387,10 +387,25 @@ describe("ModelService 配置管理", () => {
       typeof id === "string" && missing.includes(id) ? undefined : get(id),
     );
     const { service } = await create_model_service([]);
-    const models = service.get_snapshot().snapshot.models;
+    const { models, model_selection } = service.get_snapshot().snapshot;
     expect(
       models.filter((model) => model.group === "llm_user").map((model) => model.provider),
     ).toEqual(expected);
+    expect(model_selection.agent).toBe(
+      models.find((model) => model.provider === "deepseek")?.id ?? models[0]!.id,
+    );
+  });
+
+  it("补齐模型后保留原先选中的预设", async () => {
+    const { service, app_setting_service } = await create_model_service([]);
+    app_setting_service.save_setting({
+      models: [],
+      model_selection: { agent: "sakura" },
+    });
+    service.initialize_settings();
+    expect(app_setting_service.read_setting()["model_selection"]).toMatchObject({
+      agent: "sakura",
+    });
   });
 
   it("Sakura 固定预设保留连接设置，重置后仍供同一用途使用", async () => {
