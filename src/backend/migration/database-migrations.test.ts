@@ -6,6 +6,7 @@ import type { DatabaseWritebackMigration } from "./migration-types";
 import { run_renpy_rpy_file_type_migration } from "./database/renpy-rpy-file-type-migration";
 import {
   run_project_database_migrations,
+  initialize_new_project_database,
   PROJECT_DATABASE_APPLIED_WRITEBACK_MIGRATIONS_META_KEY,
 } from "./database-migrations";
 /** 按持久化 JSON 读取迁移完成标记。 */
@@ -282,9 +283,9 @@ it.each([false, true])("真实旧工程完整升级及早期步骤已完成：%s
   expect(db.prepare("SELECT * FROM meta ORDER BY key").all()).toEqual(meta);
 });
 
-it("空库完成迁移后新增的原生 Ren’Py 资产在重新打开时保留身份", () => {
+it("新库新增的原生 Ren’Py 资产在重新打开时保留身份", () => {
   using db = new Database(":memory:");
-  run_project_database_migrations(db, "1.0.0");
+  initialize_new_project_database(db, "1.0.0");
   db.exec(
     "INSERT INTO assets (path, file_type, data, original_size, compressed_size) VALUES ('game.renpy', 'RENPY', X'', 0, 0)",
   );

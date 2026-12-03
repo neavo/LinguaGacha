@@ -12,7 +12,11 @@ import type { ProjectDatabaseAccess } from "../database/database-operations";
 import type { ProjectPreviewResponse } from "../../shared/project-preview";
 import path from "node:path";
 
-import type { AppPathService } from "../app/app-path-service";
+import {
+  type AppPathService,
+  create_temporary_project_file_name,
+  is_temporary_project_file_name,
+} from "../app/app-path-service";
 import type { AppSettingService } from "../app/app-setting-service";
 import type { ProjectDatabase } from "../database/database-operations";
 import { FileFormatService } from "../file/file-format-service";
@@ -38,7 +42,6 @@ import type { JsonRecord, JsonValue } from "../../domain/json";
 import {
   DEFAULT_PROJECT_SETTINGS,
   parse_project_language_patch,
-  type ProjectLanguageSettings,
   type ProjectSettings,
 } from "../../domain/project-settings";
 import { NativeFs, default_native_fs } from "../../native/native-fs";
@@ -70,7 +73,7 @@ export class ProjectLifecycleService {
     private readonly game_directory_operations: GameDirectoryOperations,
     private readonly database: ProjectDatabase,
     private readonly app_setting_service: AppSettingService,
-    paths: AppPathService,
+    private readonly paths: AppPathService,
     private readonly log_manager: Pick<LogWriter, "scope">,
     private readonly native_fs: NativeFs = default_native_fs,
     private readonly game_prepare_execution?: GamePrepareExecution,
@@ -109,45 +112,58 @@ export class ProjectLifecycleService {
     signal: AbortSignal,
     on_game_sources_detected?: () => void,
   ) {
-    const requested_project_path = this.require_body_string(body, "path");
-    const project_path = this.resolve_create_project_path(requested_project_path);
+    const project_path = this.resolve_create_project_path(this.require_body_string(body, "path"));
+    this.assert_formal_project_path(project_path);
     this.assert_no_legacy_create_commit_fields(body);
+    return this.create_project_at(project_path, body, signal, on_game_sources_detected);
+  }
+
+  /** 草稿只接受语言设置；保留名称由后端生成，排他创建失败时不会改用正式文件名。 */
+  public create_temporary_project_commit(languages: JsonValue, signal: AbortSignal) {
+    const project_path = path.join(
+      this.paths.get_projects_dir(),
+      create_temporary_project_file_name(),
+    );
+    return this.create_project_at(project_path, { languages, source_paths: [] }, signal);
+  }
+
+  /** 正式工程和草稿共用初始化事务，只有带来源的工程需要解析和预过滤。 */
+  private async create_project_at(
+    project_path: string,
+    body: JsonRecord,
+    signal: AbortSignal,
+    on_game_sources_detected?: () => void,
+  ) {
     const source_paths = this.normalize_source_paths(body["source_paths"]);
     const project_settings = this.read_create_project_settings(body["languages"]);
     const project_log = this.log_manager.scope({
-      project_path: this.resolve_create_log_path(project_path),
+      project_path: this.resolve_new_file_path(project_path),
     });
-    // 后端重新解析源文件得到的唯一可信新建草稿。
-    const format_service = this.create_format_service(project_settings);
-    const parsed_draft = await format_service.with_source_directories(
-      source_paths,
-      async (signal) => {
-        const entries = (
-          await format_service.collect_source_file_entries(
+    const parsed_draft =
+      source_paths.length === 0
+        ? undefined
+        : await this.parse_create_sources(
             source_paths,
+            project_settings,
+            body["godot_pack_orders"],
             signal,
-            read_godot_pack_orders(body["godot_pack_orders"]),
-          )
-        ).map((entry) => ({ ...entry, file_path: normalize_project_asset_path(entry.file_path) }));
-        assert_no_source_file_path_conflicts(collect_source_file_path_conflicts(entries));
-        // CLI 备份提示必须先于本批全部准备操作，通知失败时也不能开始改写来源。
-        if (entries.some((entry) => entry.source.kind === "game")) on_game_sources_detected?.();
-        return new SourceFileParsePipeline(format_service).build_project_draft(entries, signal);
-      },
-      signal,
-    );
-    log_source_file_diagnostics({
-      failures: parsed_draft.failures,
-      warnings: parsed_draft.warnings,
-      log_manager: project_log,
-      source: "project-lifecycle",
-    });
+            on_game_sources_detected,
+          );
+    const files = parsed_draft?.files ?? [];
+    const directory_changes = parsed_draft?.directory_changes ?? [];
     let saved_assets = 0;
     try {
       signal.throwIfAborted();
-      this.assert_create_commit_has_importable_files(parsed_draft);
-      // 将可信草稿转成持久项目事实的唯一计算结果。
-      const items = this.prefilter_create_project_items(parsed_draft, project_settings);
+      let items: Record<string, ProjectItemPublicRecord> = {};
+      if (parsed_draft) {
+        log_source_file_diagnostics({
+          failures: parsed_draft.failures,
+          warnings: parsed_draft.warnings,
+          log_manager: project_log,
+          source: "project-lifecycle",
+        });
+        items = this.prepare_create_project_items(parsed_draft, project_settings);
+      }
       const default_preset_input = this.default_preset_reader.read(project_log);
       let snapshot!: ProjectDataSnapshot; // 初始化事务同步产出，失败时数据库入口抛错并清理新文件。
 
@@ -160,7 +176,7 @@ export class ProjectLifecycleService {
           record_source_paths(null, { paths: source_paths, locale }) ??
             project_knowledge_template(locale),
         );
-        for (const file of parsed_draft.files) {
+        for (const file of files) {
           writer.add_asset(
             project_path,
             file.file_path,
@@ -184,7 +200,7 @@ export class ProjectLifecycleService {
         );
       });
 
-      saved_assets = parsed_draft.files.length; // 激活失败仍由外层回执保留已经提交的资产数量。
+      saved_assets = files.length; // 激活失败仍由外层回执保留已经提交的资产数量。
       // 只记录已经随新工程提交的预设。
       const loaded_names = default_preset_input.quality_rules.map(
         ({ kind }) => QUALITY_PRESET_NAMES[kind],
@@ -201,14 +217,47 @@ export class ProjectLifecycleService {
         path: project_path,
         snapshot,
         source_operation: {
-          saved_assets: parsed_draft.files.length,
-          directory_changes: parsed_draft.directory_changes,
+          saved_assets,
+          directory_changes,
         },
       };
     } catch (error) {
       if (signal.aborted) throw error;
-      throw source_operation_error(error, parsed_draft.directory_changes, saved_assets);
+      throw source_operation_error(error, directory_changes, saved_assets);
     }
+  }
+
+  /** 按工程语言解析来源，在准备游戏资源前通知调用方。 */
+  private async parse_create_sources(
+    source_paths: string[],
+    project_settings: ProjectSettings,
+    godot_pack_orders: JsonValue | undefined,
+    signal: AbortSignal,
+    on_game_sources_detected?: () => void,
+  ): Promise<SourceFileProjectDraft> {
+    const format_service = new FileFormatService(
+      this.game_directory_operations,
+      { target_language: project_settings.target_language },
+      this.native_fs,
+      this.game_prepare_execution,
+    );
+    return format_service.with_source_directories(
+      source_paths,
+      async (signal) => {
+        const entries = (
+          await format_service.collect_source_file_entries(
+            source_paths,
+            signal,
+            read_godot_pack_orders(godot_pack_orders),
+          )
+        ).map((entry) => ({ ...entry, file_path: normalize_project_asset_path(entry.file_path) }));
+        assert_no_source_file_path_conflicts(collect_source_file_path_conflicts(entries));
+        // CLI 备份提示必须先于本批全部准备操作，通知失败时也不能开始改写来源。
+        if (entries.some((entry) => entry.source.kind === "game")) on_game_sources_detected?.();
+        return new SourceFileParsePipeline(format_service).build_project_draft(entries, signal);
+      },
+      signal,
+    );
   }
 
   /**
@@ -274,24 +323,17 @@ export class ProjectLifecycleService {
   }
 
   /**
-   * 候选来源均未取得可靠原稿时阻断。没有候选来源的显式空工程仍允许创建。
+   * 没有候选文件允许创建空工程。全部候选解析失败时，将解析错误交给调用方。
    */
-  private assert_create_commit_has_importable_files(draft: SourceFileProjectDraft): void {
-    if (draft.files.length > 0 || draft.failures.length === 0) {
-      return;
-    }
-    throw new AppErrors.AppError("file.parse_failed", {
-      diagnostic_context: { reason: "all_source_files_parse_failed" },
-    });
-  }
-
-  /**
-   * 新建预过滤直接消费解析草稿，在此校验并转换条目字段。
-   */
-  private prefilter_create_project_items(
+  private prepare_create_project_items(
     draft: SourceFileProjectDraft,
     settings: ProjectSettings,
   ): Record<string, ProjectItemPublicRecord> {
+    if (draft.files.length === 0 && draft.failures.length > 0) {
+      throw new AppErrors.AppError("file.parse_failed", {
+        diagnostic_context: { reason: "all_source_files_parse_failed" },
+      });
+    }
     return compute_project_prefilter_items({
       state: {
         files: Object.fromEntries(draft.files.map((file) => [file.file_path, file])),
@@ -304,20 +346,6 @@ export class ProjectLifecycleService {
       },
       ...settings,
     });
-  }
-
-  /**
-   * 新建工程解析使用本次选择的项目语言
-   */
-  private create_format_service(languages: ProjectLanguageSettings): FileFormatService {
-    return new FileFormatService(
-      this.game_directory_operations,
-      {
-        target_language: languages.target_language,
-      },
-      this.native_fs,
-      this.game_prepare_execution,
-    );
   }
 
   /**
@@ -384,8 +412,23 @@ export class ProjectLifecycleService {
     }
   }
 
+  /** 用户指定的正式路径不能占用 GUI 启动清理的名称，目录别名也遵守同一约束。 */
+  public assert_formal_project_path(project_path: string): void {
+    const name = path.basename(project_path);
+    if (!is_temporary_project_file_name(name)) return;
+    const reserved = path.join(this.paths.get_projects_dir(), name);
+    if (
+      this.native_fs.to_identity_path(this.resolve_new_file_path(project_path)) ===
+      this.native_fs.to_identity_path(this.resolve_new_file_path(reserved))
+    ) {
+      throw new AppErrors.AppError("request.validation_failed", {
+        public_details: { field: "path" },
+      });
+    }
+  }
+
   /** 新文件可能连父目录都尚未创建，沿最近的现存目录解析真实路径。 */
-  private resolve_create_log_path(project_path: string): string {
+  private resolve_new_file_path(project_path: string): string {
     const absolute = path.resolve(project_path);
     let directory = path.dirname(absolute);
     while (!this.native_fs.exists(directory)) {

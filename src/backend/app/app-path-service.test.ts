@@ -34,6 +34,7 @@ describe("AppPathService", () => {
     expect(service.get_berserker_update_root_dir()).toBe(
       path.join(app_root, "userdata", "berserker"),
     );
+    expect(service.get_projects_dir()).toBe(path.join(app_root, "userdata/projects"));
     expect(service.get_agent_workspace_root_dir()).toBe(
       path.join(app_root, "userdata", "workspace"),
     );

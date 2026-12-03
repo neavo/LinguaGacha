@@ -156,7 +156,7 @@ it("草稿为空时授权回收，登记目标后等待列表刷新", async () =
   const temporary = create_project_store(
     {
       projectId: "temporary",
-      path: "E:/userdata/temp/project.lg",
+      path: "E:/projects/project.lg",
     },
     true,
   );

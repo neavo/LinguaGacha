@@ -61,50 +61,6 @@ it("打开工程超过保留上限时全部保留，只回收已关闭的会话"
   expect(new Set(fs.readdirSync(root.path))).toEqual(open);
 });
 
-it("临时目录已删除时沿 userdata 链接识别归属，跳过无有效认领的目录并隔离单项失败", async () => {
-  using root = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-temp-workspaces-"));
-  const native = new NativeFs();
-  const report = vi.fn();
-  const userdata = path.join(root.path, "userdata");
-  const alias = path.join(root.path, "portable");
-  fs.mkdirSync(userdata);
-  native.create_directory_link(userdata, alias);
-  const workspace = path.join(alias, "workspace");
-  const temp = path.join(alias, "temp");
-  const directories = new AgentWorkspaceDirectories(workspace, native, report);
-  await directories.remove_temporary(temp);
-  expect(report).not.toHaveBeenCalled();
-
-  const owner = path.join(native.real_path(userdata), "temp", "gone.lg");
-  const markers = {
-    temp0001: owner,
-    temp0002: path.join(temp, "gone.lg"),
-    prefix01: path.join(temp + "2", "keep.lg"),
-    root0001: temp,
-    unrelated: owner,
-  };
-  for (const [id, marker] of Object.entries(markers)) {
-    fs.mkdirSync(directories.path(id), { recursive: true });
-    fs.writeFileSync(path.join(directories.path(id), ".project-path"), marker);
-  }
-  const external = path.join(root.path, "external");
-  fs.mkdirSync(external);
-  fs.writeFileSync(path.join(external, ".project-path"), owner);
-  native.create_directory_link(external, directories.path("link0001"));
-  fs.mkdirSync(path.join(directories.path("broken01"), ".project-path"), { recursive: true });
-
-  await directories.remove_temporary(temp);
-  expect(report).toHaveBeenCalledOnce();
-  expect(fs.readdirSync(workspace).sort()).toEqual([
-    "broken01",
-    "link0001",
-    "prefix01",
-    "root0001",
-    "unrelated",
-  ]);
-  expect(fs.readFileSync(path.join(external, ".project-path"), "utf8")).toBe(owner);
-});
-
 it("原子创建撞名后重试并保留已有目录内容", async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "lg-workspace-collision-"));
   roots.push(root);
@@ -112,13 +68,9 @@ it("原子创建撞名后重试并保留已有目录内容", async () => {
   const directories = new AgentWorkspaceDirectories(root, new NativeFs(), report);
   fs.mkdirSync(directories.path("00000000"));
   fs.writeFileSync(path.join(directories.path("00000000"), "keep"), "existing");
-  let attempt = 0;
-  vi.spyOn(crypto, "getRandomValues").mockImplementation(((bytes: Uint8Array) => {
-    bytes.fill(attempt++ === 0 ? 0 : 10);
-    return bytes;
-  }) as typeof crypto.getRandomValues);
-
-  expect(await directories.create()).toBe("aaaaaaaa");
+  const allocated = await directories.create("00000000");
+  expect(allocated).not.toBe("00000000");
+  expect(fs.statSync(directories.path(allocated)).isDirectory()).toBe(true);
   expect(fs.readFileSync(path.join(directories.path("00000000"), "keep"), "utf8")).toBe("existing");
   expect(report).not.toHaveBeenCalled();
 });

@@ -452,13 +452,23 @@ describe("ProjectDatabase", () => {
     15000,
   );
 
-  it("新建工程使用 FULL auto-vacuum", async () => {
+  it("新库直接使用 FULL 回收模式并登记当前版本与历史迁移", async () => {
     const database = create_database();
     const lg_path = project_path("auto-vacuum-full.lg");
 
+    const sql = vi.spyOn(Database.prototype, "exec");
     await database.create_project(lg_path);
 
     expect(read_auto_vacuum_mode(lg_path)).toBe(1);
+    expect(sql).not.toHaveBeenCalledWith("VACUUM");
+    const key = PROJECT_DATABASE_APPLIED_WRITEBACK_MIGRATIONS_META_KEY;
+    using upgraded = new Database(":memory:");
+    migrations.run_project_database_migrations(upgraded, "1.0.0");
+    const expected = upgraded.prepare("SELECT value FROM meta WHERE key = ?").get(key);
+    expect(await read_meta(database, lg_path, key, null)).toEqual(
+      JSON.parse(String(expected!.value)),
+    );
+    expect(await read_meta(database, lg_path, "target_app_version", null)).toBe("1.0.0");
   });
 
   it("首次打开历史工程时回收空闲页并保留项目事实", async () => {
@@ -679,7 +689,7 @@ describe("ProjectDatabase", () => {
       [],
     )) as string[];
     await database.close_project(lg_path);
-    // 新工程已执行全部迁移，移除目标 id 才能模拟历史工程首次打开。
+    // 新工程已登记全部迁移，移除目标 id 才能模拟历史工程首次打开。
     {
       using legacy_db = new Database(lg_path);
       legacy_db

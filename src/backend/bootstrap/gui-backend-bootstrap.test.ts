@@ -19,7 +19,11 @@ import { BackendServices } from "./backend-services";
 import { ApiGatewayServer } from "../api/api-gateway-server";
 
 import { GuiBackendBootstrap } from "./gui-backend-bootstrap";
-import { AppPathService } from "../app/app-path-service";
+import {
+  AppPathService,
+  create_temporary_project_file_name,
+  is_temporary_project_file_name,
+} from "../app/app-path-service";
 import { LLMClient } from "../llm/llm-client";
 import { PiModelCatalog } from "../llm/pi-model-catalog";
 
@@ -163,7 +167,6 @@ describe("GuiBackendBootstrap 集成", () => {
       } = await snapshot(project.id);
       const workspace = path.join(services.app.paths.get_agent_workspace_root_dir(), chatId);
       const work = path.join(workspace, "work", "proof.md");
-      fs.writeFileSync(work, "workspace");
       const upload = await fetch(
         `${apiBaseUrl}/api/agent/uploads?name=proof.txt&projectId=${project.id}`,
         {
@@ -175,6 +178,7 @@ describe("GuiBackendBootstrap 集成", () => {
       expect(upload.ok).toBe(true);
       const { data: attachment } = await upload.json();
 
+      fs.writeFileSync(work, "workspace");
       const renamed_path = path.join(path.dirname(original_path), "renamed.lg");
       const renamed = await post("/api/session/project/rename", {
         projectId: project.id,
@@ -220,23 +224,24 @@ describe("GuiBackendBootstrap 集成", () => {
     }
   });
 
-  it("GUI 启动时递归清理上次遗留的临时数据", async () => {
+  it("GUI 启动仅清理工程目录顶层的未命名工程及副文件", async () => {
     using root = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-temporary-data-"));
     const options = create_options(root.path);
     const paths = new AppPathService(options);
-    const temp = paths.get_temp_dir();
-    const workspace = paths.get_agent_workspace_root_dir();
-    const stale = path.join(temp, "nested", "stale.lg");
-    fs.mkdirSync(path.dirname(stale), { recursive: true });
-    fs.writeFileSync(stale, "stale");
-    const orphan = path.join(workspace, "current1");
-    fs.mkdirSync(orphan, { recursive: true });
-    fs.writeFileSync(path.join(orphan, ".project-path"), fs.realpathSync.native(stale));
+    const projects = paths.get_projects_dir();
+    const stale = ".unnamed-550e8400-e29b-41d4-a716-446655440000.lg"; // 上次启动遗留的磁盘格式。
+    const nested = path.join(projects, "nested", stale);
+    fs.mkdirSync(path.dirname(nested), { recursive: true });
+    fs.writeFileSync(nested, "keep");
+    const keep = ["unnamed.lg", ".unnamed-bad.lg", stale + ".bak", "saved.lg"];
+    for (const name of [stale, stale + "-wal", stale + "-shm", ...keep]) {
+      fs.writeFileSync(path.join(projects, name), name);
+    }
     const bootstrap = new GuiBackendBootstrap(options);
     try {
       await bootstrap.start();
-      expect(fs.existsSync(temp)).toBe(false);
-      expect(fs.existsSync(orphan)).toBe(false);
+      expect(fs.readdirSync(projects).sort()).toEqual(["nested", ...keep].sort());
+      expect(fs.readFileSync(nested, "utf8")).toBe("keep");
     } finally {
       await bootstrap.stop();
     }
@@ -256,7 +261,8 @@ describe("GuiBackendBootstrap 集成", () => {
         data: { project: { temporary: true, file_count: 0 } },
       });
       const temporary = created.data.project;
-      expect(path.dirname(temporary.path)).toBe(services.app.paths.get_temp_dir());
+      expect(is_temporary_project_file_name(path.basename(temporary.path))).toBe(true);
+      expect(path.dirname(temporary.path)).toBe(services.app.paths.get_projects_dir());
       expect(
         await post("/api/session/project/create-temporary", {
           languages: { target_language: "JA" },
@@ -272,11 +278,22 @@ describe("GuiBackendBootstrap 集成", () => {
         data: { chatId },
       } = await snapshot(temporary.projectId);
       const workspace = path.join(services.app.paths.get_agent_workspace_root_dir(), chatId);
+      expect(fs.existsSync(workspace)).toBe(false);
       const upload = await fetch(
         `${apiBaseUrl}/api/agent/uploads?name=proof.txt&projectId=${temporary.projectId}`,
         { method: "POST", body: "attachment" },
       );
       const { data: attachment } = await upload.json();
+      const reserved_path = path.join(
+        path.dirname(temporary.path),
+        create_temporary_project_file_name(),
+      );
+      expect(
+        await post("/api/session/project/save-temporary", {
+          projectId: temporary.projectId,
+          path: reserved_path,
+        }),
+      ).toMatchObject({ error: { code: "request.validation_failed" } });
       const saved_path = path.join(temp.path, "saved.lg");
       const saved = await post("/api/session/project/save-temporary", {
         projectId: temporary.projectId,
@@ -306,6 +323,8 @@ describe("GuiBackendBootstrap 集成", () => {
         services.app.paths.get_agent_workspace_root_dir(),
         next_snapshot.data.chatId,
       );
+      await upload_workspace_fixture(apiBaseUrl, next_temporary.projectId);
+      expect(fs.existsSync(next_workspace)).toBe(true);
       await post("/api/session/project/close", { projectId: next_temporary.projectId });
       expect(fs.existsSync(next_temporary.path)).toBe(false);
       expect(fs.existsSync(next_workspace)).toBe(false);
@@ -376,12 +395,6 @@ describe("GuiBackendBootstrap 集成", () => {
       const open_saved = (discard_temporary_project_id?: string) =>
         post("/api/session/project/open", { path: saved_path, discard_temporary_project_id });
       const temporary = await create_temporary();
-      const workspace = path.join(
-        services.app.paths.get_agent_workspace_root_dir(),
-        temporary.agent!.get_snapshot().chatId,
-      );
-      expect(fs.existsSync(workspace)).toBe(true);
-
       expect(await open_saved()).toMatchObject({ ok: true });
       expect(fs.existsSync(temporary.path)).toBe(true);
       expect(
@@ -409,7 +422,6 @@ describe("GuiBackendBootstrap 集成", () => {
         projects: [{ project: { path: saved_path } }],
       });
       expect(fs.existsSync(temporary.path)).toBe(false);
-      expect(fs.existsSync(workspace)).toBe(false);
 
       const updated = await create_temporary();
       expect(
@@ -537,6 +549,7 @@ describe("GuiBackendBootstrap 集成", () => {
         appRoot: temp.path,
         builtinRoot: path.join(temp.path, "builtin"),
       }).get_agent_workspace_root_dir();
+      await upload_workspace_fixture(apiBaseUrl, projectId);
       fs.writeFileSync(path.join(root, chatId, "work", "proof.md"), "isolated");
       const copyPath = path.join(temp.path, "copy.lg");
       fs.copyFileSync(first.project.path, copyPath);
@@ -550,6 +563,8 @@ describe("GuiBackendBootstrap 集成", () => {
       const replacement = await snapshot(projectId);
       expect(replacement).toMatchObject({ revision: ack.revision, entries: [] });
       expect(replacement.chatId).not.toBe(chatId);
+      expect(fs.existsSync(path.join(root, replacement.chatId))).toBe(false);
+      await upload_workspace_fixture(apiBaseUrl, projectId);
       fs.writeFileSync(path.join(root, replacement.chatId, "work", "proof.md"), "new chat");
       const stale_preview = await fetch(apiBaseUrl + "/api/agent/workspace/document", {
         method: "POST",
@@ -1021,6 +1036,7 @@ describe("GuiBackendBootstrap 集成", () => {
       const snapshot = await fetch(
         `${started.apiBaseUrl}/api/agent/snapshot?projectId=${projectId}`,
       );
+      await upload_workspace_fixture(started.apiBaseUrl, projectId);
       const scope = { projectId, chatId: (await snapshot.json()).data.chatId };
       const directory = path.join(
         paths.get_agent_workspace_root_dir(),
@@ -1210,4 +1226,13 @@ function fail_after_dispose(
     await dispose.call(this, drained);
     throw failure;
   });
+}
+
+/** 首次上传建立真实工作区，供文件预览与工程搬迁用例写入样本。 */
+async function upload_workspace_fixture(apiBaseUrl: string, projectId: string): Promise<void> {
+  const response = await fetch(
+    apiBaseUrl + "/api/agent/uploads?name=fixture.txt&projectId=" + projectId,
+    { method: "POST", body: "fixture" },
+  );
+  expect(response.ok).toBe(true);
 }

@@ -20,7 +20,7 @@ vi.mock("@frontend/app/feedback/desktop-toast", () => ({ push_error_toast: mocks
 
 const store = new ProjectStore({
   projectId: "temporary",
-  path: "E:/userdata/temp/project.lg",
+  path: "E:/projects/project.lg",
   name: "project.lg",
   temporary: true,
   loaded: true,

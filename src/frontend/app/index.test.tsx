@@ -129,8 +129,8 @@ it.each([true, false])("关闭确认按托盘能力 %s 提供操作，只有退�
 
 const temporary_project = {
   projectId: "temporary-project",
-  path: "E:/userdata/temp/internal.lg",
-  name: "internal.lg",
+  path: "E:/projects/project.lg",
+  name: "project.lg",
   temporary: true,
   loaded: true,
   file_count: 0,
@@ -164,7 +164,12 @@ function start_without_project(
 ): void {
   desktop.api_get.mockImplementation(async (route: string) => {
     if (route === "/api/models/selection")
-      return { models: [], providers: [], model_selection: normalize_model_selection({}) };
+      return {
+        models: [],
+        search_models: [],
+        providers: [],
+        model_selection: normalize_model_selection({}),
+      };
     if (route === "/api/session/projects") return { projects: [] };
     if (route === `/api/agent/snapshot?projectId=${temporary_project.projectId}`) return agent;
     if (route === `/api/agent/snapshot?projectId=${project.projectId}`) return snapshot;

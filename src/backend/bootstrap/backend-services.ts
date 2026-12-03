@@ -94,11 +94,9 @@ export interface BackendRuntimeServices {
   getSnapshot: () => { runtime: RuntimeActivitySnapshot }; // API 不接触 gate lease
 }
 
-export type TemporaryProjectAction = "discard" | "save";
-
 type ProjectAgentLifecycle = {
   cancel_uploads(): void;
-  dispose(temporary?: TemporaryProjectAction): Promise<void>;
+  dispose(discard_workspace?: boolean): Promise<void>;
 };
 export type OpenProject<Agent extends ProjectAgentLifecycle = ProjectAgentLifecycle> = {
   id: string;
@@ -281,7 +279,7 @@ export class BackendServices<Agent extends ProjectAgentLifecycle = ProjectAgentL
     try {
       const revisions = project.cache.readSectionRevisions();
       if (!is_same_section_revisions(revisions, project.temporary_baseline)) return;
-      await this.dispose_project(project, "discard");
+      await this.dispose_project(project, true);
     } catch (error) {
       this.logManager.warning("未命名工程自动回收失败。", {
         source: "temporary_project_cleanup",
@@ -317,13 +315,8 @@ export class BackendServices<Agent extends ProjectAgentLifecycle = ProjectAgentL
         .values()
         .find((project) => project.temporary_baseline !== undefined);
       if (existing !== undefined) return this.project_snapshot(existing);
-      const directory = this.options.paths.get_temp_dir();
-      const created = await this.lifecycle.create_project_commit(
-        {
-          path: path.join(directory, `${randomUUID()}${PROJECT_FILE_EXTENSION}`),
-          source_paths: [],
-          languages: body["languages"] ?? {},
-        },
+      const created = await this.lifecycle.create_temporary_project_commit(
+        body["languages"] ?? {},
         signal,
       );
       const project = await this.install_project(
@@ -391,7 +384,7 @@ export class BackendServices<Agent extends ProjectAgentLifecycle = ProjectAgentL
     return this.globalGate.run_lifecycle(async () => {
       const project = this.projects.require(id);
       if (project.gate.busy) throw new AppError("runtime.busy");
-      await this.dispose_project(project, "discard");
+      await this.dispose_project(project, true);
       return this.list_projects();
     });
   }
@@ -435,14 +428,23 @@ export class BackendServices<Agent extends ProjectAgentLifecycle = ProjectAgentL
         throw new AppError("request.validation_failed", { public_details: { field: "path" } });
 
       const target_path = path.join(path.dirname(project_path), new_name + PROJECT_FILE_EXTENSION);
-      const renamed =
-        target_path === project_path
-          ? project
-          : await this.commit_project_rename(project, { project_path, recent_path, target_path });
-      return {
-        ...settings.read_settings_snapshot(),
-        ...(renamed === undefined ? {} : this.project_snapshot(renamed)),
-      };
+      let recent_changed = false;
+      try {
+        const renamed =
+          target_path === project_path
+            ? project
+            : await this.relocate_project_file(project, project_path, target_path, (next_path) => {
+                recent_changed = settings.replace_recent_project_path(recent_path, next_path, {
+                  requireExisting: project === undefined,
+                });
+              });
+        return {
+          ...settings.read_settings_snapshot(),
+          ...(renamed === undefined ? {} : this.project_snapshot(renamed)),
+        };
+      } finally {
+        if (recent_changed) settings.publish_settings_changed(["recent_projects"]);
+      }
     });
   }
 
@@ -474,57 +476,28 @@ export class BackendServices<Agent extends ProjectAgentLifecycle = ProjectAgentL
       ) {
         throw new AppError("request.validation_failed");
       }
-      if (this.projects.find(target_path) !== undefined)
-        throw new AppError("project.already_exists");
-      this.options.database.check_rename_project_target(project.path, target_path);
-
-      try {
-        await this.dispose_project(project, "save");
-        await this.options.database.move_project_file(project.path, target_path);
-      } catch (error) {
-        return this.restore_project_after_move_failure(project, error);
-      }
-
-      const next_path = default_native_fs.real_path(target_path);
-      let settings_snapshot: SettingsSnapshotResponse;
-      try {
-        settings_snapshot = this.options.appSettingService.add_recent_project({
-          path: next_path,
-        }) as SettingsSnapshotResponse;
-      } catch (error) {
-        try {
-          await this.options.database.move_project_file(next_path, project.path);
-        } catch (cleanup) {
-          throw new AppError("data.committed_sync_failed", {
-            cause: new AggregateError([error, cleanup], "Temporary project save rollback failed."),
-            public_details: { committed: true, path: next_path },
-          });
-        }
-        return this.restore_project_after_move_failure(project, error);
-      }
-
-      try {
-        const saved = await this.reopen_relocated_project(project, next_path);
-        return { ...settings_snapshot, ...this.project_snapshot(saved) };
-      } catch (cause) {
-        throw new AppError("data.committed_sync_failed", {
-          cause,
-          public_details: { committed: true, path: next_path, action: "reload_project" },
-        });
-      }
+      const settings = this.options.appSettingService;
+      const saved = await this.relocate_project_file(
+        project,
+        project.path,
+        target_path,
+        (next_path) => {
+          settings.add_recent_project({ path: next_path });
+        },
+      );
+      return { ...settings.read_settings_snapshot(), ...this.project_snapshot(saved!) };
     });
   }
 
-  /** 改名和最近记录一同提交，提交后才重建打开周期。 */
-  private async commit_project_rename(
+  /** 搬迁与最近记录一同提交，已打开的工程在提交后开始新周期。 */
+  private async relocate_project_file(
     project: OpenProject<Agent> | undefined,
-    {
-      project_path,
-      recent_path,
-      target_path,
-    }: { project_path: string; recent_path: string; target_path: string },
+    project_path: string,
+    target_path: string,
+    commit_recent: (next_path: string) => void,
   ): Promise<OpenProject<Agent> | undefined> {
-    const { database, appSettingService: settings } = this.options;
+    const { database } = this.options;
+    this.lifecycle.assert_formal_project_path(target_path);
     if (project !== undefined) {
       const target = this.projects.find(target_path);
       if (target !== undefined && target !== project) throw new AppError("project.already_exists");
@@ -539,19 +512,15 @@ export class BackendServices<Agent extends ProjectAgentLifecycle = ProjectAgentL
     }
 
     let next_path = target_path;
-    let recent_changed: boolean;
     try {
       if (project !== undefined) next_path = default_native_fs.real_path(target_path);
-      recent_changed = settings.replace_recent_project_path(recent_path, next_path, {
-        requireExisting: project === undefined, // 已打开工程的身份由打开周期提供。
-      });
+      commit_recent(next_path);
     } catch (error) {
       try {
         await database.move_project_file(next_path, project_path);
       } catch (cleanup) {
         throw new AppError("data.committed_sync_failed", {
-          message: `The project was renamed, but its recent entry could not be updated. Project file: ${next_path}`,
-          cause: new AggregateError([error, cleanup], "Project rename rollback failed."),
+          cause: new AggregateError([error, cleanup], "Project move rollback failed."),
           public_details: { committed: true, path: next_path },
         });
       }
@@ -568,8 +537,6 @@ export class BackendServices<Agent extends ProjectAgentLifecycle = ProjectAgentL
         cause,
         public_details: { committed: true, path: next_path, action: "reload_project" },
       });
-    } finally {
-      if (recent_changed) settings.publish_settings_changed(["recent_projects"]);
     }
   }
 
@@ -773,12 +740,12 @@ export class BackendServices<Agent extends ProjectAgentLifecycle = ProjectAgentL
   /** 先封住写入，再收尾任务并释放连接和路由身份。 */
   private async dispose_project(
     project: OpenProject<Agent>,
-    temporary?: TemporaryProjectAction,
+    discard_temporary = false,
   ): Promise<void> {
-    const action = project.temporary_baseline === undefined ? undefined : temporary;
+    const discard = discard_temporary && project.temporary_baseline !== undefined;
     await project.gate.stop_project_writes();
     const results = await Promise.allSettled([
-      project.agent?.dispose(action),
+      project.agent?.dispose(discard),
       project.batchTasks.dispose(),
     ]);
     project.unsubscribe();
@@ -788,7 +755,7 @@ export class BackendServices<Agent extends ProjectAgentLifecycle = ProjectAgentL
       this.projects.remove(project);
       this.publish_runtime();
     }
-    if (action === "discard") {
+    if (discard) {
       try {
         await this.options.database.remove_project_file(project.path);
       } catch (error) {
@@ -807,7 +774,7 @@ export class BackendServices<Agent extends ProjectAgentLifecycle = ProjectAgentL
 
   private async close_projects(): Promise<void> {
     const results = await Promise.allSettled(
-      [...this.projects.values()].map((project) => this.dispose_project(project, "discard")),
+      [...this.projects.values()].map((project) => this.dispose_project(project, true)),
     );
     const errors = results.flatMap((result) =>
       result.status === "rejected" ? [result.reason] : [],

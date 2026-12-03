@@ -69,7 +69,7 @@ it("安装回执中的工程，返回同一 Store 并更新最近记录", async 
 it("临时工程交接前台但不进入最近记录", async () => {
   const temporary = {
     projectId: "temporary",
-    path: "E:/userdata/temp/project.lg",
+    path: "E:/projects/project.lg",
     temporary: true,
   };
   const temporary_store = { snapshot: temporary };
