@@ -5,7 +5,6 @@ import {
 } from "@frontend/pages/proofreading-page/proofreading-filter-state";
 import { useEffect, useRef, type MutableRefObject, type SetStateAction } from "react";
 
-import type { TextResolver } from "@shared/i18n";
 import type { ProofreadingLookupIntent } from "@frontend/app/navigation/types";
 
 import {
@@ -15,14 +14,6 @@ import {
   type ProofreadingRefreshSignal,
 } from "@frontend/pages/proofreading-page/proofreading-list-query-utils";
 
-type DesktopToastId = string | number;
-
-type ProgressToastOptions = {
-  message: string;
-  progress_percent?: number;
-  presentation?: "inline" | "modal";
-};
-
 type UseProofreadingPageEffectsOptions = {
   settled_project_path: string;
   navigation_pending: boolean; // 上下文导航拥有候选窗口，保存触发的刷新待导航结束后消费
@@ -30,7 +21,6 @@ type UseProofreadingPageEffectsOptions = {
   filter_dialog_filters: ProofreadingContentFilters;
   filter_dialog_open: boolean;
   list_snapshot: ProofreadingListSnapshot;
-  loading_toast_visible: boolean;
   project_loaded: boolean;
   project_path: string;
   proofreading_change_signal: ProofreadingRefreshSignal | null;
@@ -42,7 +32,6 @@ type UseProofreadingPageEffectsOptions = {
   list_view_request_id_ref: MutableRefObject<number>;
   list_window_bounds_ref: MutableRefObject<ProofreadingListWindowBounds>;
   list_window_request_id_ref: MutableRefObject<number>;
-  loading_toast_id_ref: MutableRefObject<DesktopToastId | null>;
   pending_replace_cursor_ref: MutableRefObject<number | null>;
   pending_reset_filters_ref: MutableRefObject<boolean>;
   pending_write_focus_row_id_ref: MutableRefObject<string | null>;
@@ -55,8 +44,6 @@ type UseProofreadingPageEffectsOptions = {
   clear_cache_state: () => void;
   clear_proofreading_lookup_intent: () => void;
   clear_transient_state_for_new_project: () => void;
-  dismiss_toast: (toast_id?: DesktopToastId) => void;
-  push_progress_toast: (options: ProgressToastOptions) => DesktopToastId;
   refresh_snapshot: (mode: ProofreadingRefreshSignal["mode"]) => Promise<void>;
   run_list_query_change: (change: {
     target_row_id: string | null;
@@ -67,7 +54,6 @@ type UseProofreadingPageEffectsOptions = {
     patch: Partial<ProofreadingViewFilterState>,
     options?: { persist?: boolean },
   ) => void;
-  t: TextResolver;
 };
 
 /**
@@ -81,7 +67,6 @@ export function useProofreadingPageEffects(options: UseProofreadingPageEffectsOp
     filter_dialog_filters,
     filter_dialog_open,
     list_snapshot,
-    loading_toast_visible,
     project_loaded,
     project_path,
     proofreading_change_signal,
@@ -93,7 +78,6 @@ export function useProofreadingPageEffects(options: UseProofreadingPageEffectsOp
     list_view_request_id_ref,
     list_window_bounds_ref,
     list_window_request_id_ref,
-    loading_toast_id_ref,
     pending_replace_cursor_ref,
     pending_reset_filters_ref,
     pending_write_focus_row_id_ref,
@@ -106,13 +90,10 @@ export function useProofreadingPageEffects(options: UseProofreadingPageEffectsOp
     clear_cache_state,
     clear_proofreading_lookup_intent,
     clear_transient_state_for_new_project,
-    dismiss_toast,
-    push_progress_toast,
     refresh_snapshot,
     run_list_query_change,
     set_cache_status,
     update_table_filter_state,
-    t,
   } = options;
 
   const deferred_delta = useRef(false);
@@ -141,48 +122,6 @@ export function useProofreadingPageEffects(options: UseProofreadingPageEffectsOp
     list_snapshot_ref.current = list_snapshot;
     list_window_bounds_ref.current = resolve_list_view_window_bounds(list_snapshot.view);
   }, [list_snapshot, list_snapshot_ref, list_window_bounds_ref]);
-
-  useEffect(() => {
-    // 校对页首刷可能较久，刷新态用模态进度提示阻止用户误以为页面卡死。
-    if (!project_loaded || !loading_toast_visible) {
-      const toast_id = loading_toast_id_ref.current;
-      if (toast_id !== null) {
-        loading_toast_id_ref.current = null;
-        dismiss_toast(toast_id);
-      }
-      return;
-    }
-
-    if (loading_toast_id_ref.current !== null) {
-      return;
-    }
-
-    const toast_id = push_progress_toast({
-      message: t("proofreading_page.feedback.loading_toast"),
-      presentation: "modal",
-    });
-    loading_toast_id_ref.current = toast_id;
-  }, [
-    dismiss_toast,
-    loading_toast_id_ref,
-    loading_toast_visible,
-    project_loaded,
-    push_progress_toast,
-    t,
-  ]);
-
-  // 独立清理 toast，覆盖页面卸载早于刷新 finally 的路径。
-  useEffect(() => {
-    return () => {
-      const toast_id = loading_toast_id_ref.current;
-      if (toast_id === null) {
-        return;
-      }
-
-      loading_toast_id_ref.current = null;
-      dismiss_toast(toast_id);
-    };
-  }, [dismiss_toast, loading_toast_id_ref]);
 
   // 项目身份切换负责清空旧缓存；session 恢复时保留用户查询意图。
   useEffect(() => {

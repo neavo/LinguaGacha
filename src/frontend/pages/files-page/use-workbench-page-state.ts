@@ -7,10 +7,9 @@ import {
   push_toast,
   run_modal_progress_toast,
 } from "@frontend/app/feedback/desktop-toast";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useEffectEvent, useRef, useState } from "react";
 
 import { useDesktopState, useProjectChangeSignal } from "@frontend/app/state/use-desktop-state";
-import { capture_renderer_error } from "@frontend/app/diagnostics/renderer-error-reporter";
 
 import { is_runtime_busy } from "@frontend/app/state/runtime-activity-store";
 
@@ -31,7 +30,6 @@ import {
   close_dialog_state,
   useWorkbenchImportFilesFlow,
 } from "@frontend/pages/files-page/use-workbench-import-files-flow";
-import type { RendererErrorContextInput } from "@shared/error";
 import type { ProjectDataSection, ProjectDataSectionRevisions } from "@shared/project-event";
 
 import type { AppTableSelectionChange } from "@frontend/widgets/app-table/app-table-types";
@@ -42,8 +40,6 @@ import type {
   WorkbenchSnapshot,
   WorkbenchQueryResponse,
 } from "@shared/workbench/workbench-query";
-
-type WorkbenchCacheErrorContext = Pick<RendererErrorContextInput, "stage" | "signalSeq">; // 工作台缓存异常只上报白名单诊断字段，不透传页面快照
 
 const EMPTY_SNAPSHOT: WorkbenchSnapshot = {
   entries: [],
@@ -245,78 +241,58 @@ export function useWorkbenchPageState(): UseWorkbenchPageStateResult {
   const lifecycle = useProjectLifecycle();
   const project_change_signal = useProjectChangeSignal();
   const runtime_snapshot = useProjectRuntimeSnapshot();
-  const [snapshot, set_snapshot] = useState<WorkbenchSnapshot>(EMPTY_SNAPSHOT);
+  const cached = active_project?.pageSnapshots.get("files");
+  const previous = cached?.data as WorkbenchQueryResponse | undefined;
+  const [snapshot, set_snapshot] = useState<WorkbenchSnapshot>(
+    previous?.snapshot ?? EMPTY_SNAPSHOT,
+  );
   const entries = snapshot.entries; // 文件列表直接消费页面快照，选择状态单独维护
   const [cache_status, set_cache_status] = useState<"idle" | "refreshing" | "ready" | "error">(
-    "idle",
+    previous ? "ready" : "idle",
   );
-  const [consumed_revisions, set_consumed_revisions] = useState<ProjectDataSectionRevisions>({});
-  const [settled_project_path, set_settled_project_path] = useState("");
+  const [consumed_revisions, set_consumed_revisions] = useState<ProjectDataSectionRevisions>(
+    previous?.sectionRevisions ?? {},
+  );
+  const [settled_project_path, set_settled_project_path] = useState(previous?.projectPath ?? "");
   const [is_refreshing, set_is_refreshing] = useState(false);
   const [file_op_running, set_file_op_running] = useState(false);
-  const [selected_entry_ids, set_selected_entry_ids] = useState<string[]>([]);
-  const [active_entry_id, set_active_entry_id] = useState<string | null>(null);
-  const [anchor_entry_id, set_anchor_entry_id] = useState<string | null>(null);
+  const [selection, set_selection] = useState(() =>
+    resolve_workbench_selection_after_snapshot({
+      previous_entries: [],
+      next_entries: entries,
+      previous_selection_state: create_empty_selection_state(),
+      preferred_active_entry_id: null,
+    }),
+  );
+  const { selected_entry_ids, active_entry_id, anchor_entry_id } = selection;
   const [dialog_state, set_dialog_state] = useState<WorkbenchDialogState>(close_dialog_state());
   const [is_write_running, set_is_write_running] = useState(false);
-  const previous_workbench_change_seq_ref = useRef(0);
-  const previous_project_loaded_ref = useRef(false);
-  const workbench_change_seq = useMemo(() => {
-    return resolveProjectChangeSeqForSections(project_change_signal, WORKBENCH_SECTIONS);
-  }, [project_change_signal]);
-  const previous_project_path_ref = useRef("");
+  const project_path = project_snapshot.loaded ? project_snapshot.path : "";
+  const workbench_change_seq = resolveProjectChangeSeqForSections(
+    project_change_signal,
+    WORKBENCH_SECTIONS,
+  );
+  const previous_project = useRef({ path: project_path, store: active_project });
   const refresh_generation_ref = useRef(0);
   const snapshot_ref = useRef(snapshot);
-  const entries_ref = useRef<WorkbenchFileEntry[]>(entries);
-  const selection_state_ref = useRef<WorkbenchSelectionState>(create_empty_selection_state());
+  const selection_state_ref = useRef(selection); // 查询回包可早于 React 再渲染，沿用最后一次选区操作。
 
-  const current_selection_state = useMemo<WorkbenchSelectionState>(() => {
-    return {
-      selected_entry_ids,
-      active_entry_id,
-      anchor_entry_id,
-    };
-  }, [active_entry_id, anchor_entry_id, selected_entry_ids]);
-
-  const apply_selection_state = useCallback(
-    (next_selection_state: WorkbenchSelectionState): void => {
-      set_selected_entry_ids((previous_entry_ids) => {
-        return are_workbench_entry_ids_equal(
-          previous_entry_ids,
-          next_selection_state.selected_entry_ids,
-        )
-          ? previous_entry_ids
-          : next_selection_state.selected_entry_ids;
-      });
-      set_active_entry_id((previous_entry_id) => {
-        return previous_entry_id === next_selection_state.active_entry_id
-          ? previous_entry_id
-          : next_selection_state.active_entry_id;
-      });
-      set_anchor_entry_id((previous_entry_id) => {
-        return previous_entry_id === next_selection_state.anchor_entry_id
-          ? previous_entry_id
-          : next_selection_state.anchor_entry_id;
-      });
-    },
-    [],
-  );
-
-  useEffect(() => {
-    snapshot_ref.current = snapshot;
-  }, [snapshot]);
-
-  useEffect(() => {
-    entries_ref.current = entries;
-  }, [entries]);
-
-  useEffect(() => {
-    selection_state_ref.current = current_selection_state;
-  }, [current_selection_state]);
+  /** 同步更新事件处理器读到的选区与页面上的选区。 */
+  const apply_selection_state = useCallback((next: WorkbenchSelectionState): void => {
+    const current = selection_state_ref.current;
+    if (
+      current.active_entry_id === next.active_entry_id &&
+      current.anchor_entry_id === next.anchor_entry_id &&
+      are_workbench_entry_ids_equal(current.selected_entry_ids, next.selected_entry_ids)
+    )
+      return;
+    selection_state_ref.current = next;
+    set_selection(next);
+  }, []);
 
   const get_workbench_planning_state = useCallback((): WorkbenchCommandPlanningState => {
     return {
-      files: entries_ref.current.map((entry) => ({
+      files: snapshot_ref.current.entries.map((entry) => ({
         file_path: entry.file_path,
       })),
       section_revisions: consumed_revisions,
@@ -338,7 +314,7 @@ export function useWorkbenchPageState(): UseWorkbenchPageStateResult {
   /** 刷新文件事实后按旧相邻行位置恢复选择。 */
   const apply_refreshed_selection = useCallback(
     (next_snapshot: WorkbenchSnapshot, preferred_active_entry_id: string | null): void => {
-      const previous_entries = entries_ref.current;
+      const previous_entries = snapshot_ref.current.entries;
       const previous_selection_state = selection_state_ref.current;
       apply_selection_state(
         resolve_workbench_selection_after_snapshot({
@@ -363,7 +339,7 @@ export function useWorkbenchPageState(): UseWorkbenchPageStateResult {
       const request_id = refresh_generation_ref.current + 1;
       refresh_generation_ref.current = request_id;
       set_is_refreshing(true);
-      set_cache_status("refreshing");
+      set_cache_status((status) => (status === "ready" ? status : "refreshing"));
 
       try {
         const response = await api_fetch<WorkbenchQueryResponse>("/api/workbench/snapshot", {});
@@ -373,9 +349,10 @@ export function useWorkbenchPageState(): UseWorkbenchPageStateResult {
           return next_snapshot;
         }
 
+        active_project?.pageSnapshots.set("files", { seq: workbench_change_seq, data: response });
+        apply_refreshed_selection(next_snapshot, preferred_active_entry_id);
         snapshot_ref.current = next_snapshot;
         set_snapshot(next_snapshot);
-        apply_refreshed_selection(next_snapshot, preferred_active_entry_id);
         set_file_op_running(false);
         set_cache_status("ready");
         set_consumed_revisions(response.sectionRevisions);
@@ -386,7 +363,7 @@ export function useWorkbenchPageState(): UseWorkbenchPageStateResult {
           return EMPTY_SNAPSHOT;
         }
 
-        set_cache_status("error");
+        set_cache_status(snapshot_ref.current !== EMPTY_SNAPSHOT ? "ready" : "error");
         set_file_op_running(false);
         set_settled_project_path(project_snapshot.path);
         push_error_toast(t("app.feedback.refresh_failed"), error);
@@ -398,6 +375,9 @@ export function useWorkbenchPageState(): UseWorkbenchPageStateResult {
       }
     },
     [
+      active_project,
+      api_fetch,
+      workbench_change_seq,
       apply_refreshed_selection,
       clear_workbench_snapshot_state,
       project_snapshot.loaded,
@@ -406,72 +386,32 @@ export function useWorkbenchPageState(): UseWorkbenchPageStateResult {
     ],
   );
 
-  // 工作台缓存是可重建计算状态，增量更新失败只记录异常并回退到全量重建。
-  const report_workbench_cache_error = useCallback(
-    (error: unknown, context: WorkbenchCacheErrorContext): void => {
-      capture_renderer_error(error, {
-        source: "page-cache",
-        context: {
-          page: "files",
-          ...context,
-        },
-      });
-    },
-    [],
-  );
-
-  useEffect(() => {
-    const previous_project_loaded = previous_project_loaded_ref.current;
-    const previous_project_path = previous_project_path_ref.current;
-
-    previous_project_loaded_ref.current = project_snapshot.loaded;
-    previous_project_path_ref.current = project_snapshot.path;
-
-    if (!project_snapshot.loaded) {
-      if (previous_project_loaded || previous_project_path !== "") {
-        clear_workbench_snapshot_state();
-        set_cache_status("idle");
-      }
-      return;
-    }
-
-    if (!previous_project_loaded || previous_project_path !== project_snapshot.path) {
+  /** 切换工程时重置选择，原工程回切可直接沿用已确认的文件列表。 */
+  const sync_snapshot = useEffectEvent(() => {
+    const previous_identity = previous_project.current;
+    const changed_project =
+      previous_identity.path !== project_path || previous_identity.store !== active_project;
+    previous_project.current = { path: project_path, store: active_project };
+    if (changed_project) {
       clear_workbench_snapshot_state();
-      set_cache_status("refreshing");
-      previous_workbench_change_seq_ref.current =
-        workbench_change_seq ?? previous_workbench_change_seq_ref.current;
-      void refresh_snapshot();
+      if (previous) {
+        apply_refreshed_selection(previous.snapshot, null);
+        snapshot_ref.current = previous.snapshot;
+        set_snapshot(previous.snapshot);
+        set_consumed_revisions(previous.sectionRevisions);
+        set_settled_project_path(previous.projectPath);
+      }
+      set_cache_status(previous ? "ready" : "idle");
     }
-  }, [
-    clear_workbench_snapshot_state,
-    project_snapshot.loaded,
-    project_snapshot.path,
-    refresh_snapshot,
-    workbench_change_seq,
-  ]);
+    if (project_path && (!cached || cached.seq !== workbench_change_seq)) void refresh_snapshot();
+  });
 
   useEffect(() => {
-    const previous_seq = previous_workbench_change_seq_ref.current;
-
-    if (!project_snapshot.loaded || workbench_change_seq === null) {
-      return;
-    }
-
-    if (previous_seq !== workbench_change_seq) {
-      previous_workbench_change_seq_ref.current = workbench_change_seq;
-      void refresh_snapshot().catch((error) => {
-        report_workbench_cache_error(error, {
-          stage: "refresh_snapshot_after_workbench_signal",
-          signalSeq: workbench_change_seq,
-        });
-      });
-    }
-  }, [
-    project_snapshot.loaded,
-    refresh_snapshot,
-    report_workbench_cache_error,
-    workbench_change_seq,
-  ]);
+    sync_snapshot();
+    return () => {
+      refresh_generation_ref.current++; // 离页或分区推进时，迟到回包不能写回旧列表。
+    };
+  }, [active_project, project_path, workbench_change_seq]);
 
   const readonly =
     !project_snapshot.loaded ||

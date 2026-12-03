@@ -49,7 +49,13 @@ vi.mock("@frontend/app/state/use-desktop-state", () => ({
     commit_project_write: useProjectWriteCommitter(writes),
   }),
   useRuntimeSnapshot: () => ({ revision: 0, owner: null }),
-  useProjectChangeSignal: () => ({ seq: 0, reason: "initial", updated_sections: [], results: [] }),
+  useProjectChangeSignal: () => ({
+    seq: 0,
+    sectionSeqs: {},
+    reason: "initial",
+    updated_sections: [],
+    results: [],
+  }),
 }));
 
 let root: ReturnType<typeof createRoot>;

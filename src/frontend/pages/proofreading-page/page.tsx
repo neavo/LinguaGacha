@@ -1,3 +1,4 @@
+import { AppContentState } from "@frontend/widgets/app-content-state";
 import { ProofreadingFilePicker } from "./components/proofreading-file-picker";
 import type { JSX } from "react";
 import { Funnel } from "lucide-react";
@@ -120,42 +121,51 @@ export function ProofreadingPage(): JSX.Element {
       />
 
       <div className="proofreading-page__table-host">
-        {proofreading_page_state.file_selection.mode === "selected" &&
+        {proofreading_page_state.cache_status === "ready" &&
+          proofreading_page_state.file_selection.mode === "selected" &&
           proofreading_page_state.file_selection.values.length === 0 &&
           proofreading_page_state.visible_row_count === 0 && (
             <p className="proofreading-page__table-empty" role="status">
               {t("proofreading_page.select_files")}
             </p>
           )}
-        <ProofreadingTable
-          items={proofreading_page_state.visible_items}
-          visible_row_count={proofreading_page_state.visible_row_count}
-          sort_state={proofreading_page_state.sort_state}
-          selected_row_ids={proofreading_page_state.selected_row_ids}
-          active_row_id={proofreading_page_state.active_row_id}
-          anchor_row_id={proofreading_page_state.anchor_row_id}
-          retranslating_row_ids={proofreading_page_state.retranslating_row_ids}
-          readonly={write_actions_disabled}
-          get_row_at_index={proofreading_page_state.get_visible_row_at_index}
-          get_row_id_at_index={proofreading_page_state.get_visible_row_id_at_index}
-          resolve_row_index={proofreading_page_state.resolve_visible_row_index}
-          resolve_row_index_async={proofreading_page_state.resolve_visible_row_index_async}
-          resolve_row_ids_range={proofreading_page_state.resolve_visible_row_ids_range}
-          on_visible_range_change={proofreading_page_state.read_visible_range}
-          scroll_to_row={proofreading_page_state.scroll_to_row}
-          preserve_scroll_anchor={proofreading_page_state.preserve_scroll_anchor}
-          on_sort_change={proofreading_page_state.apply_table_sort_state}
-          on_selection_change={proofreading_page_state.apply_table_selection}
-          on_selection_error={proofreading_page_state.handle_table_selection_error}
-          on_open_edit={proofreading_page_state.open_edit_dialog}
-          on_request_retranslate_row_ids={proofreading_page_state.request_retranslate_row_ids}
-          on_request_clear_translation_row_ids={
-            proofreading_page_state.request_clear_translation_row_ids
-          }
-          on_request_set_translation_status_row_ids={
-            proofreading_page_state.request_set_translation_status_row_ids
-          }
-        />
+        {proofreading_page_state.cache_status === "ready" ||
+        proofreading_page_state.visible_row_count > 0 ? (
+          <ProofreadingTable
+            items={proofreading_page_state.visible_items}
+            visible_row_count={proofreading_page_state.visible_row_count}
+            sort_state={proofreading_page_state.sort_state}
+            selected_row_ids={proofreading_page_state.selected_row_ids}
+            active_row_id={proofreading_page_state.active_row_id}
+            anchor_row_id={proofreading_page_state.anchor_row_id}
+            retranslating_row_ids={proofreading_page_state.retranslating_row_ids}
+            readonly={write_actions_disabled}
+            get_row_at_index={proofreading_page_state.get_visible_row_at_index}
+            get_row_id_at_index={proofreading_page_state.get_visible_row_id_at_index}
+            resolve_row_index={proofreading_page_state.resolve_visible_row_index}
+            resolve_row_index_async={proofreading_page_state.resolve_visible_row_index_async}
+            resolve_row_ids_range={proofreading_page_state.resolve_visible_row_ids_range}
+            on_visible_range_change={proofreading_page_state.read_visible_range}
+            scroll_to_row={proofreading_page_state.scroll_to_row}
+            preserve_scroll_anchor={proofreading_page_state.preserve_scroll_anchor}
+            on_sort_change={proofreading_page_state.apply_table_sort_state}
+            on_selection_change={proofreading_page_state.apply_table_selection}
+            on_selection_error={proofreading_page_state.handle_table_selection_error}
+            on_open_edit={proofreading_page_state.open_edit_dialog}
+            on_request_retranslate_row_ids={proofreading_page_state.request_retranslate_row_ids}
+            on_request_clear_translation_row_ids={
+              proofreading_page_state.request_clear_translation_row_ids
+            }
+            on_request_set_translation_status_row_ids={
+              proofreading_page_state.request_set_translation_status_row_ids
+            }
+          />
+        ) : (
+          <AppContentState
+            on_retry={proofreading_page_state.retry}
+            status={proofreading_page_state.cache_status === "error" ? "error" : "loading"}
+          />
+        )}
       </div>
 
       <ProofreadingFilterDialog

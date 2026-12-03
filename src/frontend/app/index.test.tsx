@@ -208,6 +208,26 @@ const editor = () => EditorView.findFromDOM(container.querySelector(".cm-editor"
 const button = (name: string) =>
   container.querySelector<HTMLButtonElement>(`button[aria-label="${name}"]`)!;
 
+it("临时工程创建期间保留标题栏，失败后显示人工恢复入口并通知宿主", async () => {
+  start_without_project();
+  const request = Promise.withResolvers<never>();
+  const original = desktop.api_fetch.getMockImplementation()!;
+  desktop.api_fetch.mockImplementation((route, ...args) =>
+    route === "/api/session/project/create-temporary" ? request.promise : original(route, ...args),
+  );
+  const rendererReady = vi.fn();
+  await render_app({ methods: { rendererReady } });
+  const titlebar = container.querySelector(".shell-topbar");
+  const empty = create_text_resolver("zh-CN")("app.workspace.projects_empty");
+  expect(titlebar).not.toBeNull();
+  expect(container.textContent).not.toContain(empty);
+  expect(rendererReady).not.toHaveBeenCalled();
+  await act(async () => request.reject(new Error("create failed")));
+  expect(container.querySelector(".shell-topbar")).toBe(titlebar);
+  expect(container.textContent).toContain(empty);
+  await vi.waitFor(() => expect(rendererReady).toHaveBeenCalledOnce());
+});
+
 it("冷启动进入临时工程，首条消息先转正再交给新会话", async () => {
   const snapshot = Promise.withResolvers<AgentChatSnapshot>();
   start_without_project(snapshot.promise);

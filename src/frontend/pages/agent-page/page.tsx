@@ -32,11 +32,16 @@ export function AgentPage({
   active = true,
 }: { tabHost?: HTMLElement | null; active?: boolean } = {}): JSX.Element {
   const chat_id = useAgentChatId();
+  // 首次恢复沿用当前组件，真正换对话时释放旧预览标签与编辑状态。
+  const [identity, set_identity] = useState({ id: chat_id, generation: 0 });
+  if (chat_id && identity.id !== chat_id) {
+    set_identity({ id: chat_id, generation: identity.generation + (identity.id ? 1 : 0) });
+  }
   const [reset_open, set_reset_open] = useState(false);
   return (
     <>
       <AgentPages
-        key={chat_id ?? "restoring"}
+        key={identity.generation}
         chat_id={chat_id ?? ""}
         tabHost={tabHost ?? null}
         active={active}

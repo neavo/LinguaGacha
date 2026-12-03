@@ -1,4 +1,4 @@
-import { Suspense } from "react";
+import { startTransition } from "react";
 import { ProjectWorkspace } from "./shell/project-workspace";
 import type { ProjectStore } from "./state/project-store-registry";
 import { ProjectLifecycleProvider } from "@frontend/app/session/project-lifecycle/project-lifecycle-provider";
@@ -61,6 +61,7 @@ function AppContent(): JSX.Element {
   const { prepare_page_leave } = usePageLeave();
   const {
     initial_state_status,
+    default_project_failed,
     load_initial_state,
     is_app_language_updating,
     project_snapshot,
@@ -103,6 +104,24 @@ function AppContent(): JSX.Element {
   const update_release = read_update_release(update_dialog_state);
   const update_release_url = update_release?.release_url ?? null;
 
+  const ready_sent = useRef(false);
+  useEffect(() => {
+    if (
+      ready_sent.current ||
+      initial_state_status === "loading" ||
+      (initial_state_status === "ready" && !active_project && !default_project_failed)
+    )
+      return;
+    // 第一帧绘制已提交的工作区，下一帧再通知主进程显窗。
+    let frame = requestAnimationFrame(() => {
+      frame = requestAnimationFrame(() => {
+        ready_sent.current = true;
+        window.desktopApp.rendererReady();
+      });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [initial_state_status, default_project_failed, active_project]);
+
   useEffect(() => {
     let is_disposed = false;
 
@@ -135,18 +154,20 @@ function AppContent(): JSX.Element {
     const is_global = GLOBAL_ROUTE_IDS.has(route_id);
     void (async () => {
       if (route_id !== selected_route && !(await prepare_page_leave(view_scope()))) return;
-      if (is_global) {
-        set_global_route(route_id);
-        set_pending_agent_input(null);
-      } else {
-        active_project?.select_route(route_id);
-        set_global_route(null);
-        set_pending_agent_input(
-          request && (active_project || route_id === "agent")
-            ? { projectId: active_project_id ?? null, request }
-            : null,
-        );
-      }
+      startTransition(() => {
+        if (is_global) {
+          set_global_route(route_id);
+          set_pending_agent_input(null);
+        } else {
+          active_project?.select_route(route_id);
+          set_global_route(null);
+          set_pending_agent_input(
+            request && (active_project || route_id === "agent")
+              ? { projectId: active_project_id ?? null, request }
+              : null,
+          );
+        }
+      });
     })().catch((error: unknown) => push_error_toast(t("app.feedback.update_failed"), error));
   }
 
@@ -162,9 +183,11 @@ function AppContent(): JSX.Element {
 
   /** 预填随前台工程切换一起提交，只交给本次打开的工程。 */
   function show_project(projectId: string, request?: AgentInputRequest): void {
-    select_project(projectId);
-    set_global_route(null);
-    set_pending_agent_input(request ? { projectId, request } : null);
+    startTransition(() => {
+      select_project(projectId);
+      set_global_route(null);
+      set_pending_agent_input(request ? { projectId, request } : null);
+    });
   }
 
   function view_scope() {
@@ -448,9 +471,7 @@ function AppContent(): JSX.Element {
           >
             {initial_state_status === "ready" ? (
               global_route !== null ? (
-                <Suspense fallback={<AppContentState status="loading" />}>
-                  <ScreenComponent />
-                </Suspense>
+                <ScreenComponent />
               ) : active_project ? (
                 <ProjectScopeContext
                   key={active_project.snapshot.projectId}
@@ -460,6 +481,8 @@ function AppContent(): JSX.Element {
                     <ProjectWorkspace project={active_project} selected={selected_route} />
                   </ProjectSessionProvider>
                 </ProjectScopeContext>
+              ) : !default_project_failed ? (
+                <AppContentState status="loading" />
               ) : (
                 <EmptyWorkspaceState />
               )
@@ -496,7 +519,6 @@ function AppContent(): JSX.Element {
       />
     </>
   );
-  if (initial_state_status !== "ready") return shell;
   return (
     <AppNavigationProvider
       project_id={active_project_id}
@@ -509,29 +531,11 @@ function AppContent(): JSX.Element {
         before_open={() => prepare_page_leave(view_scope())}
         show_project={show_project}
       >
-        <EnsureTemporaryProject />
-        <OpenProjectAttention />
+        {initial_state_status === "ready" && <OpenProjectAttention />}
         {shell}
       </ProjectLifecycleProvider>
     </AppNavigationProvider>
   );
-}
-
-/** 每次进入零工程阶段只尝试创建一次；失败后由空态保留人工恢复入口。 */
-function EnsureTemporaryProject(): null {
-  const { open_projects } = useDesktopState();
-  const lifecycle = useProjectLifecycle();
-  const attempted_empty_state = useRef(false); // 同一零工程阶段失败后等待用户手动恢复。
-  useEffect(() => {
-    if (open_projects.length > 0) {
-      attempted_empty_state.current = false;
-      return;
-    }
-    if (lifecycle.busy || attempted_empty_state.current) return;
-    attempted_empty_state.current = true;
-    lifecycle.request_create({ silent: true });
-  }, [lifecycle, open_projects.length]);
-  return null;
 }
 
 /** 自动创建失败时保留两个生命周期入口，不维护第二套草稿。 */

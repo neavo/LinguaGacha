@@ -617,6 +617,7 @@ describe("AgentService", () => {
   it("空对话读取与重置只使用内存身份，首次并发写入共用工作区", async () => {
     const { service, workspace } = await create_service();
     const before = service.get_snapshot();
+    await expect(service.read_snapshot(String(before.revision))).resolves.toBeNull();
     const db = databases.at(-1)!;
     const stored = () => db.prepare("SELECT value FROM meta WHERE key='active_chat'").get();
     expect(await service.list_files()).toEqual({ chatId: before.chatId, files: [] });
@@ -631,7 +632,7 @@ describe("AgentService", () => {
     ).resolves.toMatchObject({ status: "unknown" });
     await service.reset();
     const chatId = service.get_snapshot().chatId;
-    expect(chatId).not.toBe(before.chatId);
+    await expect(service.read_snapshot(String(before.revision))).resolves.toMatchObject({ chatId });
     expect(stored()).toBeUndefined();
     expect(workspace.activate_chat).not.toHaveBeenCalled();
     await Promise.all([

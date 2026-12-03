@@ -555,3 +555,20 @@ svg {
 :root[data-lg-font-size="largest"] {
   --ui-font-size-base: 16px;
 }
+
+@keyframes content-loading-appear {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+[data-content-loading="true"] {
+  animation: content-loading-appear 160ms ease-out 180ms backwards;
+}
+@media (prefers-reduced-motion: reduce) {
+  [data-content-loading="true"] {
+    animation-duration: 1ms;
+  }
+}

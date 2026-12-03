@@ -113,9 +113,12 @@ export function register_api_routes(context: ApiRouteContext): void {
   context.request("GET", "/api/agent/files", async (request) =>
     Response.json(ok(await query_chat(new URL(request.url).searchParams).list_files())),
   );
-  context.request("GET", "/api/agent/snapshot", async (request) =>
-    Response.json(ok(await query_chat(new URL(request.url).searchParams).read_snapshot())),
-  );
+  context.request("GET", "/api/agent/snapshot", async (request) => {
+    const params = new URL(request.url).searchParams;
+    return Response.json(
+      ok(await query_chat(params).read_snapshot(params.get("revision") ?? undefined)),
+    );
+  });
   context.postJson("/api/agent/message", (body) =>
     chat(body).input_command("send", request_data(body)),
   );

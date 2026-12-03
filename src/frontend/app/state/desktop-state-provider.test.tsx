@@ -1,6 +1,7 @@
+import { create_desktop_bridge_api_mock } from "../../../test/desktop-bridge-mock";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { DesktopApiError } from "@frontend/app/desktop/desktop-api";
 import { reset_model_auth_for_tests, useAntigravityAuthSnapshot } from "./model-auth-store";
 import { DesktopStateProvider } from "./desktop-state-provider";
@@ -35,22 +36,36 @@ const agent_snapshot: AgentChatSnapshot = {
   exportedRoundId: null,
 };
 
-afterEach(reset_model_auth_for_tests);
+beforeEach(() => {
+  vi.stubGlobal("desktopApp", create_desktop_bridge_api_mock());
+});
+afterEach(() => {
+  vi.unstubAllGlobals();
+  reset_model_auth_for_tests();
+});
 
 it("按打开周期接收后台工程事件，切换时恢复原工程的任务和变更", async () => {
   const listeners = new Map<string, EventListener>();
   const close = vi.fn();
   let project_ids = ["first", "second"];
-  let current_task_revision = 0;
-  desktop.open_event_stream.mockReturnValue({
+  let current_task_revision = 1;
+  const stream = {
+    onopen: () => {},
     addEventListener: (type: string, listener: EventListener) => listeners.set(type, listener),
     close,
-  });
+  };
+  desktop.open_event_stream.mockReturnValue(stream);
   desktop.api_get.mockImplementation(async (route: string) => {
     const { pathname, searchParams } = new URL(route, "http://localhost");
     if (pathname === "/api/session/projects")
       return {
         projects: project_ids.map((projectId) => ({
+          batch_tasks: {
+            ...empty_batch_task_list_snapshot(),
+            project_path: projectId + ".lg",
+            revision: current_task_revision,
+          },
+          agent_snapshot: { ...agent_snapshot, chatId: projectId + "-chat" },
           project: {
             projectId,
             path: projectId + ".lg",
@@ -60,7 +75,12 @@ it("按打开周期接收后台工程事件，切换时恢复原工程的任务�
           },
         })),
       };
-    return { ...agent_snapshot, chatId: searchParams.get("projectId") + "-chat" };
+    if (pathname === "/api/agent/snapshot") {
+      if (searchParams.get("projectId") === "second")
+        return { ...agent_snapshot, revision: 2, chatId: "second-recovered" };
+      return null;
+    }
+    return {};
   });
   desktop.api_fetch.mockImplementation(async (route: string, body?: Record<string, unknown>) => {
     if (route === "/api/settings/app") return { settings: { app_language: "EN" } };
@@ -125,8 +145,13 @@ it("按打开周期接收后台工程事件，切换时恢复原工程的任务�
       desktop.api_fetch.mock.calls
         .filter(([route]) => route === "/api/batch-task/snapshot")
         .map(([, body]) => body?.projectId);
-    expect(reads()).toEqual(["first", "second"]);
+    expect(reads()).toEqual([]);
     const agent = state.open_projects[1]!.agentChat;
+    expect(agent.get_controls().transport).toBe("ready");
+    expect(task.revision).toBe(1);
+    await act(async () => stream.onopen());
+    expect(agent.get_chat_id()).toBe("second-recovered");
+    expect(desktop.api_get).toHaveBeenCalledWith("/api/agent/snapshot?revision=1&projectId=second");
 
     const change = {
       projectId: "second",
@@ -152,24 +177,23 @@ it("按打开周期接收后台工程事件，切换时恢复原工程的任务�
       emit(AGENT_CHAT_EVENT_TOPIC, {
         projectId: "second",
         type: "snapshot_seed",
-        revision: 2,
-        snapshot: { ...agent_snapshot, revision: 2, chatId: "second-reset" },
+        revision: 3,
+        snapshot: { ...agent_snapshot, revision: 3, chatId: "second-reset" },
       });
     });
     expect(signal.seq).toBe(0);
-    expect(task.revision).toBe(0);
+    expect(task.revision).toBe(1);
     await act(async () => state.select_project("second"));
     expect(signal.seq).toBe(1);
     expect(signal.results[0]?.eventId).toBe("only-second");
     expect(task.revision).toBe(2);
-    expect(reads()).toEqual(["first", "second"]);
     expect(state.active_project?.agentChat).toBe(agent);
     expect(agent.get_chat_id()).toBe("second-reset");
     current_task_revision = 3;
     await act(async () =>
       emit("batch_task.snapshot_changed", { projectId: "second", batch_tasks: null }),
     );
-    expect(reads()).toEqual(["first", "second", "second"]);
+    expect(reads()).toEqual(["second"]);
     expect(task.revision).toBe(3);
     await act(async () => state.select_project("first"));
     expect(signal.seq).toBe(0);

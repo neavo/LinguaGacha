@@ -15,3 +15,6 @@ export const IPC_CHANNEL_UPDATE_DOWNLOAD_PROGRESS = "update:download-progress";
 export const IPC_CHANNEL_UPDATE_LAUNCH_BERSERKER = "update:launch-berserker";
 // 所有原生路径选择共用一个判别联合请求，避免 main / preload 为每种用途复制通道。
 export const IPC_CHANNEL_PICK_PATH = "dialog:pick-path";
+
+export const IPC_CHANNEL_RENDERER_READY = "window:renderer-ready";
+export const APP_LANGUAGE_ARGUMENT = "--app-language=";

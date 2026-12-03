@@ -1,3 +1,4 @@
+import type { AppLanguage } from "../../domain/app-language";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -329,7 +330,7 @@ describe("桌面 IPC 宿主", () => {
 
   it("打开路径类 IPC 返回路径快照并传递对应原生选择限制", async () => {
     const main_window = { id: "main-window" };
-    const read_app_language = vi.fn(async () => "ZH");
+    const read_app_language = vi.fn(async (): Promise<AppLanguage> => "ZH");
     await register_handlers({ mainWindow: main_window, readAppLanguage: read_app_language });
     electron_mock.show_open_dialog
       .mockResolvedValueOnce({ canceled: false, filePaths: ["C:/project/demo.lg"] })
@@ -458,7 +459,7 @@ describe("桌面 IPC 宿主", () => {
   });
 
   it("同一保存用途的过滤器文案跟随调用时的应用语言", async () => {
-    let app_language = "EN";
+    let app_language: AppLanguage = "EN";
     await register_handlers({ readAppLanguage: async () => app_language });
     electron_mock.show_save_dialog.mockResolvedValue({ canceled: true });
     const request = {
@@ -483,7 +484,7 @@ async function register_handlers(
     mainWindow?: unknown | null;
     logWindowHost?: { toggle: () => void } | null;
     recordRendererDiagnostics?: (sender: unknown, payload: unknown) => void;
-    readAppLanguage?: () => Promise<unknown>;
+    readAppLanguage?: () => Promise<AppLanguage>;
     updateService?: {
       check_update?: () => Promise<unknown>;
       download_release?: (

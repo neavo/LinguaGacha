@@ -9,7 +9,7 @@ import {
 } from "react";
 import { push_error_toast } from "@frontend/app/feedback/desktop-toast";
 import { useI18n } from "@frontend/app/locale/locale-context";
-import { useProjectChangeSeqForSections } from "@frontend/app/state/project-change-signal";
+import { resolveProjectChangeSeqForSections } from "@frontend/app/state/project-change-signal";
 import { useDesktopState, useProjectChangeSignal } from "@frontend/app/state/use-desktop-state";
 import { useProjectFetch } from "@frontend/app/state/use-project-fetch";
 import { BatchTaskDetailSheet } from "@frontend/features/batch-task/batch-task-detail-sheet";
@@ -44,7 +44,7 @@ function resolve_translation_task_confirm_description(
 function useProjectTranslationStatsSync(): ProjectTranslationStats | null {
   const api_fetch = useProjectFetch();
   const { project_snapshot, project_session_status, active_project } = useDesktopState();
-  const change_seq = useProjectChangeSeqForSections(useProjectChangeSignal(), STATS_SECTIONS);
+  const change_seq = resolveProjectChangeSeqForSections(useProjectChangeSignal(), STATS_SECTIONS);
   const { t } = useI18n();
 
   const ready = project_snapshot.loaded && project_session_status === "ready";
@@ -82,7 +82,7 @@ function useProjectTranslationStatsSync(): ProjectTranslationStats | null {
             "/api/project/translation-stats",
             {},
           );
-          if (!disposed && result.projectPath === project_path) {
+          if (!disposed && !requested && result.projectPath === project_path) {
             if (active_project) active_project.translationStats = result.stats;
             set_snapshot({ path: project_path, stats: result.stats });
           }
@@ -98,7 +98,7 @@ function useProjectTranslationStatsSync(): ProjectTranslationStats | null {
       if (!running) void read();
     }
     refresh_ref.current = refresh;
-    refresh();
+    if (!active_project?.translationStats) refresh();
     return () => {
       disposed = true;
       refresh_ref.current = null;

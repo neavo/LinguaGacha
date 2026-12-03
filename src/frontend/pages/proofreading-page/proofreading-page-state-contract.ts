@@ -64,6 +64,7 @@ export function normalize_proofreading_sort_state(
 }
 
 export type UseProofreadingPageStateResult = {
+  retry: () => void;
   files: ProofreadingFile[];
   file_selection: ProofreadingFileSelection;
   update_file_selection: (choice: ProofreadingFileSelection) => void;

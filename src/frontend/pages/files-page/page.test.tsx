@@ -39,7 +39,11 @@ vi.mock("./components/workbench-command-bar", () => ({
     can_start_translation: boolean;
     on_request_start_translation: () => void;
   }) => (
-    <button disabled={!props.can_start_translation} onClick={props.on_request_start_translation}>
+    <button
+      name="start"
+      disabled={!props.can_start_translation}
+      onClick={props.on_request_start_translation}
+    >
       start
     </button>
   ),
@@ -120,20 +124,22 @@ describe("FilesPage translation entry", () => {
     for (const cache_status of ["idle", "refreshing", "error"]) {
       state.workbench.cache_status = cache_status;
       await render();
-      expect(container.querySelector("button")!.disabled).toBe(true);
+      expect(container.querySelector<HTMLButtonElement>('button[name="start"]')!.disabled).toBe(
+        true,
+      );
     }
     state.workbench.cache_status = "ready";
     state.workbench.entries = [];
     await render();
-    expect(container.querySelector("button")!.disabled).toBe(true);
+    expect(container.querySelector<HTMLButtonElement>('button[name="start"]')!.disabled).toBe(true);
     state.workbench.entries = [{ file_type: "TXT", progress: { total_items: 1 } }];
     state.workbench.readonly = true; // 文件写入也会禁用入口，独立于翻译运行占用。
     await render();
-    expect(container.querySelector("button")!.disabled).toBe(true);
+    expect(container.querySelector<HTMLButtonElement>('button[name="start"]')!.disabled).toBe(true);
     state.workbench.readonly = false;
     state.task.translation_action_blocked = true;
     await render();
-    expect(container.querySelector("button")!.disabled).toBe(true);
+    expect(container.querySelector<HTMLButtonElement>('button[name="start"]')!.disabled).toBe(true);
     state.task.translation_action_blocked = false;
     await render();
     await click("start");

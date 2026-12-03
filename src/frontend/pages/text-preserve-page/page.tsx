@@ -79,40 +79,48 @@ export function TextPreservePage(): JSX.Element {
         }}
       />
       <div className="text-preserve-page__table-host">
-        <FileDropZone
-          label={t("app.drop.release")}
-          disabled={page_state.readonly}
-          on_path_drop={(path) => {
-            void page_state.editing.import_entries_from_path(path);
-          }}
-          on_drop_issue={(issue) => {
-            push_toast(
-              "warning",
-              issue === "multiple" ? t("app.drop.multiple_unavailable") : t("app.drop.unavailable"),
-            );
-          }}
-        >
-          <TextPreserveTable
-            title_key={page_state.title_key}
-            entries={page_state.table.filtered_entries}
-            sort_state={page_state.table.sort_state}
-            readonly={page_state.readonly}
-            reorder_disabled={page_state.table.reorder_disabled}
-            hit_running={page_state.hit_state.running}
-            hit_sort_available={page_state.hit_sort_available}
-            selected_entry_ids={page_state.table.selected_entry_ids}
-            active_entry_id={page_state.table.active_entry_id}
-            anchor_entry_id={page_state.table.selection_anchor_entry_id}
-            restore_scroll_entry_id={page_state.table.restore_scroll_entry_id}
-            hit_badge_by_entry_id={page_state.hit_badge_by_entry_id}
-            on_sort_change={page_state.table.apply_table_sort_state}
-            on_selection_change={page_state.table.apply_table_selection}
-            on_open_edit={page_state.editing.open_edit_dialog}
-            on_reorder={page_state.editing.reorder_entries}
-            on_query_entry_source={page_state.query_entry_source}
+        {page_state.quality_status === "ready" ? (
+          <FileDropZone
+            label={t("app.drop.release")}
+            disabled={page_state.readonly}
+            on_path_drop={(path) => {
+              void page_state.editing.import_entries_from_path(path);
+            }}
+            on_drop_issue={(issue) => {
+              push_toast(
+                "warning",
+                issue === "multiple"
+                  ? t("app.drop.multiple_unavailable")
+                  : t("app.drop.unavailable"),
+              );
+            }}
+          >
+            <TextPreserveTable
+              title_key={page_state.title_key}
+              entries={page_state.table.filtered_entries}
+              sort_state={page_state.table.sort_state}
+              readonly={page_state.readonly}
+              reorder_disabled={page_state.table.reorder_disabled}
+              hit_running={page_state.hit_state.running}
+              hit_sort_available={page_state.hit_sort_available}
+              selected_entry_ids={page_state.table.selected_entry_ids}
+              active_entry_id={page_state.table.active_entry_id}
+              anchor_entry_id={page_state.table.selection_anchor_entry_id}
+              restore_scroll_entry_id={page_state.table.restore_scroll_entry_id}
+              hit_badge_by_entry_id={page_state.hit_badge_by_entry_id}
+              on_sort_change={page_state.table.apply_table_sort_state}
+              on_selection_change={page_state.table.apply_table_selection}
+              on_open_edit={page_state.editing.open_edit_dialog}
+              on_reorder={page_state.editing.reorder_entries}
+              on_query_entry_source={page_state.query_entry_source}
+            />
+          </FileDropZone>
+        ) : (
+          <AppContentState
+            status={page_state.quality_status === "error" ? "error" : "loading"}
+            on_retry={page_state.reload_quality_rule_snapshot}
           />
-        </FileDropZone>
-        {page_state.quality_status === "error" && <AppContentState status="error" />}
+        )}
       </div>
       <TextPreserveCommandBar
         ready={page_state.quality_status === "ready"}

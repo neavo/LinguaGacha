@@ -256,15 +256,17 @@ export class AgentChatStore {
   public readonly subscribe_input = (listener: Listener): (() => void) =>
     this.subscribe("input", listener);
 
-  /** Provider 挂载后先建立并订阅 SSE，再读取 `snapshot`。重复连接会令旧异步结果失效。 */
-  public connect(): void {
+  /** 回执可先提供对话内容，连接建立后再核对修订并处理待确认命令。 */
+  public connect(seed?: AgentChatSnapshot): void {
     const generation = ++this.connection_generation;
     this.unsubscribe_events?.();
     this.unsubscribe_events = undefined;
     this.restoring_generation = null;
     this.pending_events = [];
-    this.set_controls({ transport: "restoring" });
-    void this.connect_event_stream(generation);
+    if (seed) this.apply_snapshot(seed);
+    this.loaded_once ||= seed !== undefined && this.pending_input === null;
+    this.set_controls({ transport: seed && this.pending_input === null ? "ready" : "restoring" });
+    void this.connect_event_stream(generation, seed?.revision);
   }
 
   /** effect cleanup 只断开当前连接，Store 可被 StrictMode 的下一次 effect 重新连接。 */
@@ -318,7 +320,7 @@ export class AgentChatStore {
   }
 
   /** 先订阅共享事件流再读快照，避免恢复窗口丢失增量。 */
-  private async connect_event_stream(generation: number): Promise<void> {
+  private async connect_event_stream(generation: number, seed_revision?: number): Promise<void> {
     try {
       let opened_once = false;
       this.unsubscribe_events = subscribe_desktop_events({
@@ -331,17 +333,20 @@ export class AgentChatStore {
           if (!this.is_current(generation)) return;
           if (
             opened_once ||
+            seed_revision !== undefined ||
             this.controls.transport === "disconnected" ||
             this.controls.transport === "restore_failed"
-          )
-            void this.restore_snapshot(generation);
+          ) {
+            // 回执与订阅之间可能只漏最后一条事件，此时不会有后续帧暴露缺口。
+            void this.restore_snapshot(generation, opened_once ? undefined : seed_revision);
+          }
           opened_once = true;
         },
         onError: () => {
           if (this.is_current(generation)) this.set_transport_failure();
         },
       });
-      await this.restore_snapshot(generation);
+      if (seed_revision === undefined) await this.restore_snapshot(generation);
     } catch (error) {
       if (this.is_current(generation)) {
         this.on_error(error, "restore");
@@ -434,15 +439,18 @@ export class AgentChatStore {
   };
 
   /** 完整 `snapshot` 在 SSE 监听就绪后读取。恢复期间事件暂存，成功后按 `revision` 重放。 */
-  private async restore_snapshot(generation: number): Promise<void> {
+  private async restore_snapshot(generation: number, known_revision?: number): Promise<void> {
     if (!this.is_current(generation) || this.restoring_generation === generation) return;
     this.restoring_generation = generation;
     this.sync_countdown();
     try {
       try {
-        const snapshot = await this.api.get<AgentChatSnapshot>("/api/agent/snapshot");
+        const route = "/api/agent/snapshot";
+        const snapshot = await this.api.get<AgentChatSnapshot | null>(
+          known_revision === undefined ? route : route + "?revision=" + String(known_revision),
+        );
         if (!this.is_current(generation)) return;
-        this.apply_snapshot(snapshot);
+        if (snapshot !== null) this.apply_snapshot(snapshot);
         // 同一 SSE 连接按发送顺序交付，修订缺口仍由投影检查。
         if (!this.apply_events(this.pending_events.splice(0))) {
           throw new TypeError("Agent chat event revision gap remains after snapshot recovery.");

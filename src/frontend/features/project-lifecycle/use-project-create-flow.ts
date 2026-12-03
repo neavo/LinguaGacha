@@ -5,8 +5,8 @@ import { api_fetch } from "@frontend/app/desktop/desktop-api";
 import { extract_parent_dir } from "@frontend/app/desktop/path";
 import { push_error_toast } from "@frontend/app/feedback/desktop-toast";
 import { format_local_timestamp } from "@shared/utils/format-local-timestamp";
-import { read_project_language_preference } from "@frontend/features/project-language/project-language-preference";
-import type { ProjectLoadPayload, RunProjectLoad } from "./use-project-load";
+import { request_temporary_project } from "./request-temporary-project";
+import type { RunProjectLoad } from "./use-project-load";
 
 export type ResolveProjectSavePathOptions = Readonly<{
   anchor_paths?: readonly string[];
@@ -78,10 +78,7 @@ export function useProjectCreateFlow(run_project_load: RunProjectLoad) {
     try {
       return await run_project_load({
         message: t("project.create.loading_toast"),
-        request: () =>
-          api_fetch<ProjectLoadPayload>("/api/session/project/create-temporary", {
-            languages: read_project_language_preference(),
-          }),
+        request: request_temporary_project,
       });
     } catch (error) {
       push_error_toast(t("app.feedback.create_failed"), error);

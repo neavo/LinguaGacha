@@ -139,6 +139,10 @@ export function ModelPage(): JSX.Element {
     (outside_group ? ids[group] : reorder[group].ordered_ids).map((id) => by_id.get(id)!);
   const drag_disabled =
     model_page_state.readonly || llm_preset.pending || llm_user.pending || search.pending;
+  const has_content =
+    model_page_state.load_status === "ready" ||
+    model_page_state.snapshot.models.length > 0 ||
+    model_page_state.snapshot.search_models.length > 0;
   const active_search = model_page_state.active_dialog_search;
 
   return (
@@ -207,100 +211,108 @@ export function ModelPage(): JSX.Element {
         />
       )}
 
-      <DragDropProvider<ModelDropData>
-        {...SORTABLE_PROVIDER_OPTIONS}
-        onDragStart={on_drag_start}
-        onDragOver={on_drag_over}
-        onDragEnd={on_drag_end}
-      >
-        <ModelUsageSlots
-          search_models={model_page_state.snapshot.search_models}
-          models={model_page_state.snapshot.models}
-          providers={providers}
-          selection={model_page_state.snapshot.model_selection}
-          disabled={model_page_state.readonly}
-          on_select={(change) => {
-            void model_page_state.request_select_model_usage(change);
-          }}
-        />
+      {has_content && (
+        <DragDropProvider<ModelDropData>
+          {...SORTABLE_PROVIDER_OPTIONS}
+          onDragStart={on_drag_start}
+          onDragOver={on_drag_over}
+          onDragEnd={on_drag_end}
+        >
+          <ModelUsageSlots
+            search_models={model_page_state.snapshot.search_models}
+            models={model_page_state.snapshot.models}
+            providers={providers}
+            selection={model_page_state.snapshot.model_selection}
+            disabled={model_page_state.readonly}
+            on_select={(change) => {
+              void model_page_state.request_select_model_usage(change);
+            }}
+          />
 
-        <section className="model-page__list" aria-label={t("model_page.title")}>
-          {MODEL_GROUPS.map((group) => (
-            <ModelCategoryCard
-              key={group}
-              group={group}
-              add_action={
-                group === "llm_user" ? (
-                  <AddModelButton
-                    group={group}
-                    providers={model_page_state.providers}
-                    disabled={model_page_state.readonly}
-                    onAdd={model_page_state.request_add_model}
+          <section className="model-page__list" aria-label={t("model_page.title")}>
+            {MODEL_GROUPS.map((group) => (
+              <ModelCategoryCard
+                key={group}
+                group={group}
+                add_action={
+                  group === "llm_user" ? (
+                    <AddModelButton
+                      group={group}
+                      providers={model_page_state.providers}
+                      disabled={model_page_state.readonly}
+                      onAdd={model_page_state.request_add_model}
+                    />
+                  ) : null
+                }
+              >
+                {displayed_models(group).map((entry, index) => (
+                  <LlmItemChip
+                    key={entry.id}
+                    icon={find_provider(entry.provider)?.icon ?? null}
+                    model={entry}
+                    index={index}
+                    drag_disabled={drag_disabled}
+                    usages={LLM_SELECTION_TARGETS.filter(
+                      (usage) => model_page_state.snapshot.model_selection[usage] === entry.id,
+                    )}
+                    menu={
+                      <ModelItemMenu
+                        model={entry}
+                        readonly={model_page_state.readonly}
+                        auth_disabled={model_page_state.auth_disabled || chatgpt_login.busy}
+                        on_configure={() => set_antigravity_setup_open(true)}
+                        on_login={() => {
+                          void chatgpt_login.start();
+                        }}
+                        on_open_settings={(kind) => model_page_state.open_dialog(kind, entry.id)}
+                        on_copy={() => {
+                          void model_page_state.request_copy_model(entry.id);
+                        }}
+                        on_reset={() => model_page_state.request_reset_model(entry.id)}
+                        on_logout={model_page_state.request_logout}
+                        on_delete={() => model_page_state.request_delete_model(entry.id)}
+                      />
+                    }
                   />
-                ) : null
-              }
-            >
-              {displayed_models(group).map((entry, index) => (
-                <LlmItemChip
-                  key={entry.id}
-                  icon={find_provider(entry.provider)?.icon ?? null}
-                  model={entry}
-                  index={index}
-                  drag_disabled={drag_disabled}
-                  usages={LLM_SELECTION_TARGETS.filter(
-                    (usage) => model_page_state.snapshot.model_selection[usage] === entry.id,
-                  )}
-                  menu={
-                    <ModelItemMenu
-                      model={entry}
-                      readonly={model_page_state.readonly}
-                      auth_disabled={model_page_state.auth_disabled || chatgpt_login.busy}
-                      on_configure={() => set_antigravity_setup_open(true)}
-                      on_login={() => {
-                        void chatgpt_login.start();
-                      }}
-                      on_open_settings={(kind) => model_page_state.open_dialog(kind, entry.id)}
-                      on_copy={() => {
-                        void model_page_state.request_copy_model(entry.id);
-                      }}
-                      on_reset={() => model_page_state.request_reset_model(entry.id)}
-                      on_logout={model_page_state.request_logout}
-                      on_delete={() => model_page_state.request_delete_model(entry.id)}
-                    />
-                  }
-                />
-              ))}
+                ))}
+              </ModelCategoryCard>
+            ))}
+            <ModelCategoryCard group="search">
+              {(outside_group ? search_ids : search.ordered_ids).map((id, index) => {
+                const entry = search_entries.get(id)!;
+                return (
+                  <ModelItemChip
+                    key={id}
+                    model={{ id, name: entry.name, group: "search" }}
+                    icon={entry.icon}
+                    index={index}
+                    drag_disabled={drag_disabled}
+                    usages={
+                      model_page_state.snapshot.model_selection.agent_search === entry.id
+                        ? ["agent_search"]
+                        : []
+                    }
+                    menu={
+                      <SearchItemMenu
+                        readonly={model_page_state.readonly}
+                        on_open={() => model_page_state.open_dialog("search_basic", entry.id)}
+                        on_reset={() => model_page_state.request_reset_model(entry.id, "search")}
+                      />
+                    }
+                  />
+                );
+              })}
             </ModelCategoryCard>
-          ))}
-          <ModelCategoryCard group="search">
-            {(outside_group ? search_ids : search.ordered_ids).map((id, index) => {
-              const entry = search_entries.get(id)!;
-              return (
-                <ModelItemChip
-                  key={id}
-                  model={{ id, name: entry.name, group: "search" }}
-                  icon={entry.icon}
-                  index={index}
-                  drag_disabled={drag_disabled}
-                  usages={
-                    model_page_state.snapshot.model_selection.agent_search === entry.id
-                      ? ["agent_search"]
-                      : []
-                  }
-                  menu={
-                    <SearchItemMenu
-                      readonly={model_page_state.readonly}
-                      on_open={() => model_page_state.open_dialog("search_basic", entry.id)}
-                      on_reset={() => model_page_state.request_reset_model(entry.id, "search")}
-                    />
-                  }
-                />
-              );
-            })}
-          </ModelCategoryCard>
-        </section>
-      </DragDropProvider>
-      {model_page_state.load_status === "error" && <AppContentState status="error" />}
+          </section>
+        </DragDropProvider>
+      )}
+      {(model_page_state.load_status === "error" ||
+        (!has_content && model_page_state.load_status === "loading")) && (
+        <AppContentState
+          status={model_page_state.load_status}
+          on_retry={() => void model_page_state.refresh_snapshot()}
+        />
+      )}
     </div>
   );
 }

@@ -1,3 +1,5 @@
+import type { Locale } from "@domain/app-language";
+import { createProjectChangeSignalStore } from "@frontend/app/state/project-change-signal-store";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -17,6 +19,12 @@ const mocks = vi.hoisted(() => ({
   commit: vi.fn(),
   toast: vi.fn(),
   owner: null as string | null,
+  project: undefined as
+    | {
+        pageSnapshots: Map<string, unknown>;
+        projectChange: ReturnType<typeof createProjectChangeSignalStore>;
+      }
+    | undefined,
 }));
 vi.mock("@frontend/app/desktop/desktop-api", async (original) => ({
   ...(await original<typeof import("@frontend/app/desktop/desktop-api")>()),
@@ -26,6 +34,7 @@ vi.mock("@frontend/app/feedback/desktop-toast", () => ({ push_error_toast: mocks
 vi.mock("@frontend/app/state/use-desktop-state", () => ({
   useDesktopState: () => ({
     commit_project_write: mocks.commit,
+    active_project: mocks.project,
   }),
   useRuntimeSnapshot: () => ({ owner: mocks.owner }),
 }));
@@ -38,6 +47,7 @@ describe("工程知识编辑器", () => {
   const back = vi.fn();
   beforeEach(async () => {
     mocks.owner = null;
+    mocks.project = { pageSnapshots: new Map(), projectChange: createProjectChangeSignalStore() };
     mocks.toast.mockReset();
     mocks.api.mockReset();
     mocks.commit.mockReset();
@@ -68,10 +78,10 @@ describe("工程知识编辑器", () => {
     vi.useRealTimers();
   });
   /** 挂载真实知识工作面，观察查询与编辑的跨层行为。 */
-  async function render() {
+  async function render(locale: Locale = "zh-CN") {
     await act(async () =>
       root.render(
-        <LocaleProvider locale="zh-CN">
+        <LocaleProvider locale={locale}>
           <AppearanceContext
             value={{
               resolved_theme: "light",
@@ -134,6 +144,17 @@ describe("工程知识编辑器", () => {
     );
   }
 
+  it("回切复用知识正文，模板语言变化时即使指纹相同也更新", async () => {
+    await act(async () => root.render(null));
+    mocks.api.mockClear();
+    await render();
+    expect(mocks.api).not.toHaveBeenCalled();
+
+    disk = { ...disk, text: "English template" };
+    await render("en-US");
+    expect(view().state.doc.toString()).toBe(disk.text);
+  });
+
   it("自动保存贯通统一写入入口，成功后可返回", async () => {
     expect(view().state.doc.toString()).toBe("original");
     await edit("new note");
@@ -181,6 +202,7 @@ describe("工程知识编辑器", () => {
     expect(mocks.commit).not.toHaveBeenCalled();
     await click("取消");
     mocks.owner = null;
+    mocks.project = { pageSnapshots: new Map(), projectChange: createProjectChangeSignalStore() };
     await render();
     await edit("saved now");
     await act(async () =>

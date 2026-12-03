@@ -80,7 +80,7 @@ export function AgentPreviewPage({
   if (failed) return <AppContentState status="error" />;
   if (content === null)
     return (
-      <div className="agent-document" aria-busy="true">
+      <div data-content-loading className="agent-document" aria-busy="true">
         {document.name}
       </div>
     );

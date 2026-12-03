@@ -83,7 +83,6 @@ export const ja_jp_proofreading_page = {
     clear_translation_description: "{COUNT} 件の項目の訳文を消去しますか …?",
   },
   feedback: {
-    loading_toast: "データを読み込み中 …",
     selection_failed: "選択範囲を読み込めませんでした …",
     replace_failed: "置換できませんでした …",
     retranslate_failed: "再翻訳できませんでした …",

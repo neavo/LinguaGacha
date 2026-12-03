@@ -2,7 +2,7 @@ import { useAgentApi } from "@frontend/app/session/agent/agent-chat-context";
 import { useContext, useEffect, useState, useSyncExternalStore } from "react";
 import { AgentChatStoreContext } from "@frontend/app/session/agent/agent-chat-context";
 import { useProjectChangeSignal } from "@frontend/app/state/use-desktop-state";
-import { useProjectChangeSeqForSections } from "@frontend/app/state/project-change-signal";
+import { resolveProjectChangeSeqForSections } from "@frontend/app/state/project-change-signal";
 import type { AgentFileCandidate, AgentFilesResponse } from "@shared/agent-reference";
 
 const no_chat = () => null;
@@ -13,7 +13,7 @@ export function useAgentMentionFiles(open: boolean, upload_key: string) {
   const { get: api_get } = useAgentApi();
   const store = useContext(AgentChatStoreContext);
   const project_change = useProjectChangeSignal();
-  const change = useProjectChangeSeqForSections(project_change, ["files", "items"]);
+  const change = resolveProjectChangeSeqForSections(project_change, ["files", "items"]);
   const chat_id = useSyncExternalStore(
     store?.subscribe_controls ?? subscribe_empty,
     store?.get_chat_id ?? no_chat,

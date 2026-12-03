@@ -9,15 +9,21 @@ import path from "node:path";
 import { build_app_version_argument } from "../bridge/app-version";
 
 import { build_backend_api_base_url_argument } from "../../shared/backend-api";
-import { IPC_CHANNEL_WINDOW_CLOSE_REQUEST } from "../gui-ipc-contract";
+import type { AppLanguage } from "../../domain/app-language";
+import {
+  APP_LANGUAGE_ARGUMENT,
+  IPC_CHANNEL_RENDERER_READY,
+  IPC_CHANNEL_WINDOW_CLOSE_REQUEST,
+} from "../gui-ipc-contract";
 import { resolve_title_bar_overlay_theme, uses_title_bar_overlay } from "./shell-contract";
 import type { DesktopPlatform, ResolvedThemeMode } from "../bridge/bridge-types";
-import { LOG_WINDOW_QUERY_KEY, LOG_WINDOW_QUERY_VALUE, LogWindowHost } from "./log-window-host";
+import { LogWindowHost } from "./log-window-host";
 import type { BackendRuntimeDiagnosticLevel } from "../../shared/backend-runtime";
 import type { LocaleKey } from "../../shared/i18n";
 import type { RendererProcessDiagnosticsRegistry } from "./renderer-process-diagnostics";
 import { register_text_context_menu } from "./text-context-menu";
 
+const FIRST_FRAME_TIMEOUT_MS = 800;
 const WINDOW_STANDARD_WIDTH = 1280; // 与旧桌面版 AppFluentWindow 对齐，后续 Electron UI 也以 1280 x 800 作为标准开发基线
 const WINDOW_STANDARD_HEIGHT = 800;
 const DEVTOOLS_TOGGLE_KEY = "F12"; // 主窗口隐藏菜单栏后，开发态仍保留显式快捷键作为 DevTools 唯一稳定入口
@@ -44,6 +50,7 @@ export type MainWindowHostOptions = {
   desktopBundleDir: string;
   backendApiBaseUrl: string;
   appVersion: string;
+  language: AppLanguage;
   rendererDiagnostics: RendererProcessDiagnosticsRegistry;
   shouldBypassCloseConfirmation: () => boolean;
   onClosed: () => void;
@@ -83,15 +90,16 @@ export function configure_renderer_public_path(desktop_bundle_dir: string): void
 }
 
 /**
- * 创建日志窗口宿主，并把窗口事件、DevTools 和日志页面 query 注入进去
+ * 创建日志窗口宿主，并把窗口事件、DevTools 和日志页面入口 注入进去
  */
 export function create_log_window_host(options: LogWindowHostFactoryOptions): LogWindowHost {
   return new LogWindowHost({
-    createWindowOptions: () => {
+    createWindowOptions: (language) => {
       return create_window_options(
         options.desktopBundleDir,
         options.backendApiBaseUrl,
         options.appVersion,
+        language,
       );
     },
     registerWindow: (target_window) => {
@@ -105,9 +113,7 @@ export function create_log_window_host(options: LogWindowHostFactoryOptions): Lo
       });
     },
     loadTarget: (target_window) => {
-      void load_renderer_entry(target_window, options.desktopBundleDir, {
-        [LOG_WINDOW_QUERY_KEY]: LOG_WINDOW_QUERY_VALUE,
-      });
+      void load_renderer_entry(target_window, options.desktopBundleDir, "log-window.html");
     },
   });
 }
@@ -117,7 +123,12 @@ export function create_log_window_host(options: LogWindowHostFactoryOptions): Lo
  */
 export function create_main_window(options: MainWindowHostOptions): BrowserWindow {
   const main_window = new BrowserWindow(
-    create_window_options(options.desktopBundleDir, options.backendApiBaseUrl, options.appVersion),
+    create_window_options(
+      options.desktopBundleDir,
+      options.backendApiBaseUrl,
+      options.appVersion,
+      options.language,
+    ),
   );
   options.rendererDiagnostics.registerWindow(main_window, "main");
   register_development_devtools_shortcut(main_window);
@@ -133,14 +144,30 @@ export function create_main_window(options: MainWindowHostOptions): BrowserWindo
     options.onClosed();
   });
 
-  main_window.once("ready-to-show", () => {
-    // 发布态等待首帧后显示，减少启动阶段的空白窗口感
+  // 两个信号可能任意先到。超时也允许打开故障现场，迟到信号不能再次唤起窗口。
+  let native_ready = false;
+  let renderer_ready = false;
+  let finished = false;
+  const finish = (): void => {
+    finished = true;
+    clearTimeout(deadline);
+  };
+  const show = (): void => {
+    if (finished) return;
+    finish();
     main_window.show();
+  };
+  const deadline = setTimeout(show, FIRST_FRAME_TIMEOUT_MS);
+  main_window.once("closed", finish);
+  main_window.once("show", finish); // 故障显窗后应取消启动计时器。
+  main_window.once("ready-to-show", () => {
+    native_ready = true;
+    if (renderer_ready) show();
   });
-
-  if (is_development_mode()) {
-    show_window_if_hidden(main_window); // 开发态优先让窗口可见，这样就算首屏挂掉也能直接看到错误弹窗和 DevTools
-  }
+  main_window.webContents.ipc.once(IPC_CHANNEL_RENDERER_READY, () => {
+    renderer_ready = true;
+    if (native_ready) show();
+  });
   void load_renderer_entry(main_window, options.desktopBundleDir);
 
   return main_window;
@@ -156,11 +183,13 @@ export function sync_title_bar_overlay(
   if (target_window === null) {
     return;
   }
+  const theme = resolve_title_bar_overlay_theme(theme_mode);
+  target_window.setBackgroundColor(theme.color);
   if (!uses_title_bar_overlay(process.platform as DesktopPlatform)) {
     return;
   }
 
-  target_window.setTitleBarOverlay(resolve_title_bar_overlay_theme(theme_mode));
+  target_window.setTitleBarOverlay(theme);
 }
 
 /**
@@ -382,24 +411,17 @@ function register_window_events(
 }
 
 /**
- * 加载同一份 renderer 入口；日志窗口通过 query 进入独立页面模式
+ * 按窗口加载对应的 HTML 入口
  */
-export function load_renderer_entry(
+function load_renderer_entry(
   target_window: BrowserWindow,
   desktop_bundle_dir: string,
-  query?: Record<string, string>,
+  entry = "index.html",
 ): Promise<void> {
   if (RENDERER_DEV_SERVER_URL) {
-    const target_url = new URL(RENDERER_DEV_SERVER_URL);
-    for (const [key, value] of Object.entries(query ?? {})) {
-      target_url.searchParams.set(key, value);
-    }
-    return target_window.loadURL(target_url.toString());
+    return target_window.loadURL(new URL(entry, RENDERER_DEV_SERVER_URL).href);
   }
-  return target_window.loadFile(
-    path.join(resolve_renderer_dist(desktop_bundle_dir), "index.html"),
-    query === undefined ? {} : { query },
-  );
+  return target_window.loadFile(path.join(resolve_renderer_dist(desktop_bundle_dir), entry));
 }
 
 /**
@@ -409,6 +431,7 @@ function create_window_options(
   desktop_bundle_dir: string,
   backend_api_base_url: string,
   app_version: string,
+  language: AppLanguage,
 ): BrowserWindowConstructorOptions {
   // renderer 解析用户偏好前，窗口底色与原生按钮区共用本次系统主题快照。
   const title_bar_theme = resolve_title_bar_overlay_theme(
@@ -431,6 +454,7 @@ function create_window_options(
       additionalArguments: [
         build_backend_api_base_url_argument(backend_api_base_url),
         build_app_version_argument(app_version),
+        APP_LANGUAGE_ARGUMENT + language,
       ],
       sandbox: true,
     },

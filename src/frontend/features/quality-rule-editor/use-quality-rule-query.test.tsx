@@ -1,3 +1,4 @@
+import { createProjectChangeSignalStore } from "@frontend/app/state/project-change-signal-store";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -20,15 +21,12 @@ vi.mock("@frontend/features/quality-rule-editor/quality-rule-api-client", async 
   };
 });
 
-let project_change_signal = {
-  seq: 0,
-  reason: "test",
-  updated_sections: [] as Array<"items" | "quality">,
-  results: [],
-};
+let active_project: { path: string; pageSnapshots: Map<string, unknown> } | undefined;
+let changes = createProjectChangeSignalStore();
 
 vi.mock("@frontend/app/state/use-desktop-state", () => ({
-  useProjectChangeSignal: () => project_change_signal,
+  useDesktopState: () => ({ active_project }),
+  useProjectChangeSignal: () => changes.getSnapshot(),
 }));
 
 import { useQualityRuleQuery } from "./use-quality-rule-query";
@@ -44,6 +42,8 @@ let current_state: ReturnType<typeof useQualityRuleQuery<"glossary", typeof DEFA
   null;
 
 function QueryProbe(props: { project_path: string; session_ready?: boolean }) {
+  if (active_project?.path !== props.project_path)
+    active_project = { path: props.project_path, pageSnapshots: new Map() };
   current_state = useQualityRuleQuery({
     rule_type: "glossary",
     project_path: props.project_path,
@@ -63,12 +63,8 @@ describe("quality rule query lifecycle", () => {
     read_quality_rule_snapshot_mock.mockReset();
     on_load_error.mockReset();
     current_state = null;
-    project_change_signal = {
-      seq: 0,
-      reason: "test",
-      updated_sections: [],
-      results: [],
-    };
+    active_project = undefined;
+    changes = createProjectChangeSignalStore();
     container = document.createElement("div");
     root = createRoot(container);
   });
@@ -98,21 +94,37 @@ describe("quality rule query lifecycle", () => {
       quality_status: "ready",
     });
 
-    project_change_signal = {
-      ...project_change_signal,
-      seq: 1,
-      updated_sections: ["items"],
-    };
+    changes.applySnapshot({ seq: 1, updated_sections: ["items"], reason: "test", results: [] });
     await act(async () => root.render(<QueryProbe project_path="E:/demo/demo.lg" />));
     expect(read_quality_rule_snapshot_mock).toHaveBeenCalledTimes(1);
 
-    project_change_signal = {
-      ...project_change_signal,
-      seq: 2,
-      updated_sections: ["quality"],
-    };
+    changes.applySnapshot({ seq: 2, updated_sections: ["quality"], reason: "test", results: [] });
     await act(async () => root.render(<QueryProbe project_path="E:/demo/demo.lg" />));
     expect(read_quality_rule_snapshot_mock).toHaveBeenCalledTimes(2);
+  });
+
+  it("带相同分区序号回切时复用规则，分区变化后保留内容并后台刷新", async () => {
+    const response = {
+      projectPath: "demo.lg",
+      sectionRevisions: { quality: 1 },
+      qualityRule: { enabled: true },
+    };
+    read_quality_rule_snapshot_mock.mockResolvedValue(response);
+    const render = () => act(async () => root.render(<QueryProbe project_path="demo.lg" />));
+    await render();
+    await act(async () => root.render(null));
+    await render();
+    expect(read_quality_rule_snapshot_mock).toHaveBeenCalledOnce();
+    await act(async () => root.render(null));
+    changes.applySnapshot({ seq: 2, updated_sections: ["quality"], reason: "test", results: [] });
+    changes.applySnapshot({ seq: 3, updated_sections: ["items"], reason: "test", results: [] });
+    const pending = Promise.withResolvers<typeof response>();
+    read_quality_rule_snapshot_mock.mockReturnValueOnce(pending.promise);
+    await render();
+    expect(current_state?.quality_status).toBe("ready");
+    expect(read_quality_rule_snapshot_mock).toHaveBeenCalledTimes(2);
+    await act(async () => pending.resolve({ ...response, qualityRule: { enabled: false } }));
+    expect(current_state?.quality_slice.enabled).toBe(false);
   });
 
   it("首次失败通知，已有快照刷新失败时保留内容", async () => {

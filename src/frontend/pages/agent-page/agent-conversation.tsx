@@ -800,7 +800,7 @@ export function AgentConversation({ active = true }: { active?: boolean }): JSX.
           {controls.transport === "restore_failed" ? (
             <AppContentState status="error" on_retry={agent_actions.reconnect} />
           ) : agent_restoring ? (
-            <div className="agent-page__empty" role="status">
+            <div className="agent-page__empty" data-content-loading role="status">
               <div className="agent-page__empty-intro">
                 <Bot className="agent-page__empty-icon" aria-hidden="true" />
                 <p>{t("agent_page.loading")}</p>

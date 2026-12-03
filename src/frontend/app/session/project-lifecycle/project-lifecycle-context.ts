@@ -4,7 +4,7 @@ import type { ProjectRenameTarget } from "@frontend/app/state/desktop-state-cont
 
 export type ProjectLifecycle = Readonly<{
   busy: boolean;
-  request_create: (options?: { silent?: boolean }) => void;
+  request_create: () => void;
   save_temporary_project: (options: {
     projectId: string;
     anchor_paths?: readonly string[];

@@ -16,10 +16,10 @@ describe("ProjectChangeSignalStore", () => {
 
     store.applySnapshot(signal);
 
-    expect(store.getSnapshot()).toBe(signal);
     expect(listener).toHaveBeenCalledOnce();
     unsubscribe();
-    store.applySnapshot({ ...signal, seq: 2 });
+    store.applySnapshot({ ...signal, seq: 2, updated_sections: ["items"] });
+    expect(store.getSnapshot().sectionSeqs).toEqual({ quality: 1, items: 2 });
     expect(listener).toHaveBeenCalledOnce();
   });
 });

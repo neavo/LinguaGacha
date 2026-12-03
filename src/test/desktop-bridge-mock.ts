@@ -25,6 +25,8 @@ export function create_desktop_bridge_api_mock(
   };
 
   return {
+    initialAppLanguage: "ZH",
+    rendererReady: () => {},
     appVersion: overrides.appVersion ?? "1.2.3",
     shell,
     backendApi,

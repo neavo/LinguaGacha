@@ -30,6 +30,7 @@ export type ProjectSessionStatus = "idle" | "warming" | "ready";
 export type ProjectRenameTarget = { projectId: string } | { path: string };
 
 export type DesktopStateContextValue = {
+  default_project_failed: boolean;
   initial_state_status: "loading" | "ready" | "error";
   load_initial_state: () => Promise<void>;
   settings_snapshot: SettingsSnapshot;

@@ -1,6 +1,10 @@
 import { DesktopTrayHost } from "./shell/desktop-tray-host";
 import { supports_minimize_to_tray } from "./shell/shell-contract";
-import { resolve_app_locale, resolve_system_app_language } from "../domain/app-language";
+import {
+  type AppLanguage,
+  resolve_app_locale,
+  resolve_system_app_language,
+} from "../domain/app-language";
 import { resolve_app_resources } from "../native/app-resources";
 import { configure_app_proxy } from "../native/app-proxy";
 import { resolve_aria2_executable } from "../native/aria2-download";
@@ -119,10 +123,11 @@ export function run_gui_entry(options: GuiEntryOptions): void {
   };
 
   /** 所有唤起入口共用启动快照；退出中的窗口不能再被显示或重建。 */
-  function open_main_window(ready: BackendRuntimeReady): void {
+  function open_main_window(ready: BackendRuntimeReady, language: AppLanguage): void {
     if (shutdown_promise !== null) return;
     if (win && !win.isDestroyed()) {
       if (win.isMinimized()) win.restore();
+      else if (!win.isVisible() && !tray_host?.isHidden(win)) return; // 启动中的隐藏窗口由首帧门槛负责。
       if (!win.isVisible()) win.show();
       if (process.platform === "darwin") app.focus({ steal: true });
       win.focus();
@@ -132,6 +137,7 @@ export function run_gui_entry(options: GuiEntryOptions): void {
       desktopBundleDir: desktop_bundle_dir,
       backendApiBaseUrl: ready.apiBaseUrl,
       appVersion: ready.appVersion,
+      language,
       rendererDiagnostics: renderer_process_diagnostics,
       shouldBypassCloseConfirmation: () => shutdown_promise !== null,
       onClosed: () => {
@@ -250,18 +256,16 @@ export function run_gui_entry(options: GuiEntryOptions): void {
         },
       });
       await desktop_update_service.cleanup_berserker_version_dirs();
-      const tray_language = supports_minimize_to_tray(process.platform)
-        ? await backend_runtime.readAppLanguage()
-        : null;
+      const language = await backend_runtime.readAppLanguage();
       if (shutdown_promise !== null) return;
-      const open = () => open_main_window(backend_start_result);
-      if (tray_language !== null) {
+      const open = () => open_main_window(backend_start_result, language);
+      if (supports_minimize_to_tray(process.platform)) {
         tray_host = new DesktopTrayHost(
           resolve_window_icon_path(desktop_bundle_dir),
           process.platform,
           open,
           () => app.quit(),
-          resolve_app_locale(tray_language),
+          resolve_app_locale(language),
         );
       }
       log_window_host = create_log_window_host({
@@ -279,7 +283,7 @@ export function run_gui_entry(options: GuiEntryOptions): void {
       if (app.isPackaged) {
         void send_desktop_active_ping({
           version: backend_start_result.appVersion,
-          readLanguage: async () => tray_language ?? backend_runtime.readAppLanguage(),
+          readLanguage: async () => language,
           signal: active_ping_controller.signal,
         });
       }

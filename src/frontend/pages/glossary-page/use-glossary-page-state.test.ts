@@ -257,6 +257,9 @@ vi.mock("@frontend/app/state/use-desktop-state", () => {
     }),
     useProjectChangeSignal: () => ({
       seq: project_change_seq,
+      sectionSeqs: Object.fromEntries(
+        project_change_sections.map((section) => [section, project_change_seq]),
+      ),
       reason: "test",
       updated_sections: project_change_sections,
       results: [],

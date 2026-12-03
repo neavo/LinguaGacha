@@ -92,7 +92,12 @@ export function CustomPromptPage(): JSX.Element {
             </Tooltip>
           </>
         )}
-        {page_state.load_status === "error" && <AppContentState status="error" />}
+        {page_state.load_status !== "ready" && (
+          <AppContentState
+            status={page_state.load_status}
+            on_retry={() => void page_state.reload_prompt()}
+          />
+        )}
       </div>
 
       <div className="custom-prompt-page__command-bar-shell">

@@ -353,10 +353,17 @@ export class AgentService {
     return this.queueSnapshot.value;
   }
 
-  /** 重连可能恰逢重置，等新快照完成再向 HTTP 调用者交付。 */
-  public async read_snapshot(): Promise<AgentChatSnapshot> {
+  /** 重置结束后比较工程打开周期内的修订，已追平时省去复制和传输整段对话。 */
+  public async read_snapshot(known_revision?: string): Promise<AgentChatSnapshot | null> {
     while (this.resetting !== null) await this.resetting;
-    return this.get_snapshot();
+    if (known_revision !== String(this.revision)) return this.get_snapshot();
+    this.assert_not_disposed();
+    return null;
+  }
+
+  /** 重置期间由已订阅的客户端等待新对话，工程列表仍可读取。 */
+  public session_snapshot(): AgentChatSnapshot | undefined {
+    return this.resetting === null ? this.get_snapshot() : undefined;
   }
 
   /** 快照由相同的提交事实投影，调用者只能取得独立值。 */
