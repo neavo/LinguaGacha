@@ -1,0 +1,416 @@
+import { Worker } from "node:worker_threads";
+import { spawn } from "node:child_process";
+import { existsSync } from "node:fs";
+import { rm } from "node:fs/promises";
+import { createRequire } from "node:module";
+import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { npm } from "@lg/npm";
+import { uv } from "@lg/uv";
+import { encode_frame, FrameReader } from "./channel.mjs";
+import { ffmpeg_path } from "./ffmpeg.mjs";
+import { MEDIA_MODELS, require_models } from "./models.mjs";
+import { ASR_LANGUAGES, speech_result } from "./speech.mjs";
+
+const ORT_PACKAGE = "onnxruntime-node";
+
+// 两个技能从同一用户环境解析 ORT 和 Python。安装根或解释器布局变更时，须同步修改 `image/scripts/inference.mjs`。
+/** 根线程只解析 ORT，原生模块始终在 Worker 中导入。 */
+function ort_entry() {
+  const root = path.join(npm.directory, "node_modules", ORT_PACKAGE);
+  const entry = createRequire(path.join(npm.directory, "package.json")).resolve(ORT_PACKAGE);
+  const relative = path.relative(root, entry);
+  if (relative.startsWith("..") || path.isAbsolute(relative))
+    throw new Error(`${ORT_PACKAGE} resolved outside the shared npm project: ${entry}`);
+  return pathToFileURL(entry).href;
+}
+
+/** 使用显式准备的共享解释器，计算期间不安装或同步依赖。 */
+export function python() {
+  const executable = path.join(
+    uv.directory,
+    ".venv",
+    ...(process.platform === "win32" ? ["Scripts", "python.exe"] : ["bin", "python"]),
+  );
+  if (!existsSync(executable))
+    throw new Error(
+      `Python environment is missing: ${executable}; run uv sync --inexact through @lg/uv first.`,
+    );
+  return executable;
+}
+
+/**
+ * 图片与媒体共用宿主 GPU 租约。关闭超时或会话释放失败时，须保留租约直到宿主回收进程树。
+ * 调整收尾时限、租约归还或 `DeviceFailure` 的回退条件时，须同步修改 `image/scripts/inference.mjs`。
+ */
+const CLOSE_TIMEOUT_MS = 30_000;
+
+/** GPU 通道执行失败。调用者在安全收尾后决定是否改用 CPU。 */
+export class DeviceFailure extends Error {
+  name = "DeviceFailure";
+}
+
+/** 按通道关联并发请求，在作业结束时等待所有 Worker 退出。 */
+class Engine {
+  vision = 0; // 两个 CPU 视觉通道轮流接收 OCR 请求。
+  workers = new Map();
+  pending = new Map();
+  next = 0; // 请求编号，只用于关联应答。
+  failure; // 首个致命错误，之后的请求直接拒绝。
+  closing;
+  shutdown_error; // 关闭期间 Worker 报出的错误。
+
+  /** 保存独立执行配置，首次请求才创建 Worker。 */
+  constructor(config) {
+    this.config = config;
+  }
+
+  /** 通道的 Worker 按需创建。非关闭期间的退出或错误都使整个引擎失败。 */
+  worker(lane) {
+    let current = this.workers.get(lane);
+    if (!current) {
+      const worker = new Worker(new URL("./worker.mjs", import.meta.url), {
+        workerData: this.config,
+      });
+      const exited = new Promise((resolve) => worker.once("exit", resolve));
+      worker.on("message", (reply) => this.settle(reply));
+      worker.on("error", (error) => {
+        const failure = error instanceof Error ? error : new Error(String(error));
+        if (this.closing) this.shutdown_error ??= failure;
+        this.fail(this.attribute(lane, failure));
+      });
+      void exited.then((code) => {
+        if (
+          !this.closing ||
+          code !== 0 ||
+          [...this.pending.values()].some((request) => request.lane === lane)
+        )
+          this.fail(this.attribute(lane, new Error(`Inference worker exited (${code}).`)));
+      });
+      current = { worker, exited };
+      this.workers.set(lane, current);
+    }
+    return current.worker;
+  }
+
+  /** 载荷所在的 ArrayBuffer 转移给 Worker，调用者之后不能再使用它。 */
+  request(header, payload) {
+    const { kind } = header;
+    if (!Object.hasOwn(this.config.models, kind)) throw new Error("Unexpected media task");
+    const lane =
+      this.config.models[kind].device === "webgpu"
+        ? "gpu"
+        : kind === "detection" || kind === "recognition"
+          ? `vision${this.vision++ % 2}`
+          : "audio";
+
+    if (this.failure) return Promise.reject(this.failure);
+    if (this.closing) return Promise.reject(new Error("Inference client is closing."));
+    const id = this.next++;
+    return new Promise((resolve, reject) => {
+      this.pending.set(id, { lane, resolve, reject });
+      const message = {
+        type: "infer",
+        id,
+        kind,
+        header,
+        payload: payload.buffer,
+      };
+      try {
+        this.worker(lane).postMessage(message, [payload.buffer]);
+      } catch (error) {
+        this.fail(this.attribute(lane, error instanceof Error ? error : new Error(String(error))));
+      }
+    });
+  }
+
+  /** 关闭只发生一次：请求释放会话，等待线程自然退出。 */
+  close() {
+    this.closing ??= (async () => {
+      const close = { type: "close" };
+      for (const { worker } of this.workers.values()) worker.postMessage(close); // 已退出的 Worker 忽略消息。
+      let timer;
+      const timeout = new Promise((resolve) => {
+        timer = setTimeout(() => resolve("timeout"), CLOSE_TIMEOUT_MS);
+      });
+      const outcome = await Promise.race([
+        Promise.all([...this.workers.values()].map(({ exited }) => exited)),
+        timeout,
+      ]);
+      clearTimeout(timer);
+      if (outcome === "timeout") {
+        throw new Error(
+          `Inference worker did not exit within ${CLOSE_TIMEOUT_MS / 1000}s; the host must end this run.`,
+        );
+      }
+      if (this.shutdown_error) throw this.shutdown_error;
+      if (!this.failure && outcome.some((code) => code !== 0))
+        throw new Error(`Inference workers failed to close: ${outcome}`);
+    })();
+    return this.closing;
+  }
+
+  /** 应答按编号交还等待者。GPU 通道的失败应答同时使引擎失败。 */
+  settle(reply) {
+    const pending = this.pending.get(reply.id);
+    if (!pending) return this.fail(new Error(`Unknown inference worker reply: ${reply.id}`));
+    this.pending.delete(reply.id);
+    if ("error" in reply) {
+      const error = this.attribute(pending.lane, new Error(reply.error));
+      pending.reject(error);
+      if (error instanceof DeviceFailure) this.fail(error);
+    } else pending.resolve(reply);
+  }
+
+  /** 只把 GPU 通道错误标记为设备失败，CPU 错误保持原样。 */
+  attribute(lane, error) {
+    if (lane !== "gpu") return error;
+    return new DeviceFailure(error.message, { cause: error });
+  }
+
+  /** 记录首个失败，拒绝全部在途请求并开始关闭。 */
+  fail(error) {
+    if (this.failure) return;
+    this.failure = error;
+    for (const pending of this.pending.values()) pending.reject(error);
+    this.pending.clear();
+    // 调用方在关闭引擎时收到收尾结果，这里只避免未处理的拒绝。
+    this.close().catch(() => undefined);
+  }
+}
+
+let gpu_pending = Promise.resolve(); // 本技能的 GPU 作业共用队尾，覆盖原生资源收尾。
+let shutdown_failure; // 无法确认资源已退出时，本次脚本停止创建推理资源。
+
+/** CPU 可并行，GPU 操作在前一操作完成收尾后才启动。 */
+function run_inference_operation(device, action) {
+  const run = async () => {
+    if (shutdown_failure) throw shutdown_failure;
+    return await action();
+  };
+  if (device === "cpu") return run();
+  const result = gpu_pending.then(async () => {
+    if (shutdown_failure) throw shutdown_failure;
+    const release = await ws.acquireResource("gpu");
+    try {
+      return await run();
+    } finally {
+      // 回收未确认时继续占用，直至宿主结束整棵脚本进程树。
+      if (!shutdown_failure) await release();
+    }
+  });
+  gpu_pending = result.catch(() => undefined); // 调用者接收错误，队尾只记录收尾顺序。
+  return result;
+}
+
+/** 关闭失败阻止本技能续跑，避免旧 Worker 与新操作争用。 */
+async function close_inference(resource) {
+  try {
+    await resource.close();
+  } catch (cause) {
+    shutdown_failure = new Error(
+      "Inference resources could not close; the host must end this run.",
+      { cause },
+    );
+    throw shutdown_failure;
+  }
+}
+/** 桥接固定 helper 的推理请求，返回前等待进程及全部在途作业收尾。 */
+async function helper(command, job, engine) {
+  if (shutdown_failure) throw shutdown_failure;
+  // 作业正文走载荷；启动前完成编码，非法输入不能留下等待首帧的子进程。
+  const request = encode_frame({ command }, Buffer.from(JSON.stringify(job)));
+  // -I 隔离宿主配置，-B 保护应用源码，-X utf8 让日志在任何代码页下都是 UTF-8。
+  const script_path = fileURLToPath(new URL("./helper.py", import.meta.url));
+  const child = spawn(python(), ["-I", "-B", "-X", "utf8", script_path], {
+    shell: false,
+    windowsHide: true,
+    stdio: ["pipe", "pipe", "inherit"],
+  });
+  const reader = new FrameReader();
+  const operations = new Set(); // helper 提前退出也必须等待所有原生作业实际收尾。
+  let result, failure;
+  let stopping;
+  const fail = (error) => {
+    failure ??= error;
+    child.kill();
+  };
+  /** 通道结束后留出时间清理原生资源。超时交给工作区监管器收尾。 */
+  const wait_for_exit = () => {
+    stopping ??= setTimeout(() => {
+      shutdown_failure = new Error("Inference helper did not close; the host must end this run.", {
+        cause: failure,
+      });
+      child.kill();
+    }, CLOSE_TIMEOUT_MS);
+  };
+  const write = (header, payload) => {
+    if (child.stdin.writable)
+      for (const part of encode_frame(header, payload && new Uint8Array(payload)))
+        child.stdin.write(part);
+  };
+  const closed = new Promise((resolve) => child.once("close", resolve));
+  child.once("error", fail);
+  child.stdin.on("error", fail);
+  child.stdout.on("data", (chunk) => {
+    try {
+      for (const { header, payload } of reader.push(chunk)) {
+        if ("error" in header) {
+          fail(new Error(String(header.error)));
+          continue;
+        }
+        if ("result" in header) {
+          result = { value: JSON.parse(Buffer.from(payload).toString("utf8")) };
+          child.stdin.end(); // helper 的读线程随 EOF 结束后自然退出。
+          wait_for_exit();
+          continue;
+        }
+        const { id } = header;
+        if (!engine)
+          throw new Error(`Unexpected inference helper request: ${JSON.stringify(header)}`);
+        const operation = engine
+          .request(header, payload)
+          .then(
+            (reply) => write({ ...reply.header, id }, reply.payload),
+            (error) => {
+              failure ??= error;
+              write({ id, error: error instanceof Error ? error.message : String(error) });
+              wait_for_exit();
+            },
+          )
+          .catch(fail)
+          .finally(() => operations.delete(operation));
+        operations.add(operation);
+      }
+    } catch (error) {
+      fail(error);
+    }
+  });
+  try {
+    for (const part of request) child.stdin.write(part);
+  } catch (error) {
+    fail(error);
+  }
+  const code = await closed;
+  await Promise.allSettled(operations);
+  clearTimeout(stopping);
+  if (shutdown_failure) throw shutdown_failure;
+  if (failure !== undefined) throw failure;
+  reader.end();
+  if (code !== 0 || !result)
+    throw new Error(`${script_path} ${command} failed (${code}); see the log.`);
+  return result.value;
+}
+
+/** 模型路径只取宿主绑定的共享目录。 */
+const model_file = (model) => path.join(ws.modelsDirectory, model.file);
+/** 每次调用独占引擎。调用者在安全收尾后决定是否重跑。 */
+async function operate(action, { device }) {
+  return run_inference_operation(device, async () => {
+    const engine = new Engine(worker_config(device === "gpu" ? "webgpu" : "cpu"));
+    try {
+      return await action(engine);
+    } finally {
+      await close_inference(engine);
+    }
+  });
+}
+
+/** 配置与路径在父进程解析，执行核心不访问共享环境绑定。 */
+function worker_config(device) {
+  const model = (key, device, threads = 4) => ({
+    file: model_file(MEDIA_MODELS[key]),
+    device,
+    threads,
+  });
+  return {
+    ort: ort_entry(),
+    tokens: model_file(MEDIA_MODELS.tokens),
+    models: {
+      vad: model("vad", "cpu", 1),
+      asr: model(device === "cpu" ? "asr_cpu" : "asr_gpu", device),
+      detection: model("detection", device),
+      recognition: model("recognition", device),
+    },
+  };
+}
+
+/** 先校验调用方选择的设备，再准备计算资源。 */
+function validate_device(device) {
+  if (device !== "cpu" && device !== "gpu") throw new Error("Media device must be cpu or gpu.");
+}
+
+/**
+ * 一次解码完成人声检测与本地识别，返回整片秒数的人声区间与句级条目。
+ * 语言取工程原文语言，必须在 `ASR_LANGUAGES` 中。
+ */
+export async function listen(source, { track, language, device, stream }) {
+  validate_device(device);
+  require_models(["vad", "vad_mvn", "asr_mvn", "tokens", device === "gpu" ? "asr_gpu" : "asr_cpu"]);
+  return operate(
+    async (engine) => {
+      const { spans, windows } = await helper(
+        "speech",
+        {
+          ffmpeg: ffmpeg_path(),
+          source,
+          track,
+          center: /\b[57]\.1\b/u.test(stream), // 5.1、7.1 只取中置声道，实测错误明显少于常规下混。
+          language: ASR_LANGUAGES[language],
+          vad_mvn: model_file(MEDIA_MODELS.vad_mvn),
+          asr_mvn: model_file(MEDIA_MODELS.asr_mvn),
+        },
+        engine,
+      );
+      return speech_result(spans, windows);
+    },
+    { device },
+  );
+}
+
+/**
+ * 以 1 fps 检测、识别整片画面文字，按位置和内容分段，代表裁图写入 `out/<id>.jpg`。
+ * `out` 每次重建，由调用者在成功后发布。
+ */
+export async function scan(source, { out, device, info }) {
+  validate_device(device);
+  require_models(["detection", "recognition"]);
+  const video = info.video;
+  if (!video) throw new Error("Audio-only media has no picture.");
+  return operate(
+    async (engine) => {
+      await rm(out, { recursive: true, force: true }); // 重跑不能混入上一轮的裁图。
+      const regions = await helper(
+        "scan",
+        { ffmpeg: ffmpeg_path(), source, ...video, out },
+        engine,
+      );
+      // 区间终点是末次检测加 1 秒，片尾不足一秒的部分截到时长。
+      return regions.map((region) => ({ ...region, end: Math.min(region.end, info.duration) }));
+    },
+    { device },
+  );
+}
+
+/** 在原文件上以 4 fps 检查小窗口内同一内容的边界，无法确定的边界为 null。 */
+export async function refine(source, { rows, device, video, duration }) {
+  validate_device(device);
+  require_models(["detection", "recognition"]);
+  if (!video) throw new Error("Audio-only media has no picture.");
+  // 调用者可传带原文等字段的记录，Python 只接收校准使用的字段。
+  const targets = rows.map(({ row, start, end, box }) => ({ row, start, end, box }));
+  return operate(
+    async (engine) =>
+      await helper(
+        "refine",
+        { ffmpeg: ffmpeg_path(), source, ...video, duration, rows: targets },
+        engine,
+      ),
+    { device },
+  );
+}
+
+/** 把裁图拼成不超过 1280×1280 的图集写入 `out`，返回 `[{ file, ids }]`。 */
+export async function sheets(entries, out) {
+  return helper("sheet", { entries: [...entries], out });
+}

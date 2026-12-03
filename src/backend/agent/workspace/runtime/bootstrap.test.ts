@@ -27,7 +27,6 @@ import type { AgentProcessOutput } from "../../process-output";
 import { AGENT_WORKSPACE_RUN_ROOT } from "./policy";
 import { AGENT_IMAGE_MAX_EDGE } from "../../../../shared/agent-image";
 import app_package from "../../../../../package.json";
-import { MEDIA_MODELS } from "../../media/models";
 import { DEFAULT_PYTHON_VERSION } from "../../uv/runtime";
 import { create_image_text_renderer } from "../../tools/render-image-text";
 import { default_native_fs } from "../../../../native/native-fs";
@@ -99,11 +98,13 @@ it("一个工作区的脚本等待期间，另一个工作区先完成；取消�
   };
   const first = execute(
     "waiting",
-    'await ws.setDoing("waiting"); setInterval(() => {}, 1000);',
+    'await ws.acquireResource("gpu"); await ws.setDoing("waiting"); setInterval(() => {}, 1000);',
     AbortSignal.any([abort.signal, deadline]),
   );
   // 首个脚本启动失败时立即交付错误，不等待测试超时。
   const failed = first.catch((error: unknown) => error);
+  let queued_settled = false;
+  let queued: ReturnType<typeof execute> | undefined;
   try {
     await Promise.race([
       started.promise,
@@ -111,34 +112,46 @@ it("一个工作区的脚本等待期间，另一个工作区先完成；取消�
         throw error;
       }),
     ]);
-    const second = await execute("finishing", 'console.log("completed")', deadline);
-    expect(second.exitCode).toBe(0);
+    queued = execute(
+      "queued",
+      'await ws.acquireResource("gpu"); console.log("acquired")',
+      deadline,
+    );
+    void queued.finally(() => {
+      queued_settled = true;
+    });
+    const second = await execute(
+      "finishing",
+      'await ws.acquireResource("models"); console.log("completed")',
+      deadline,
+    );
     expect(output_content(second.stdout)).toBe("completed\n");
+    expect(queued_settled).toBe(false);
   } finally {
     abort.abort(new Error("stop first workspace"));
     await expect(failed).resolves.toBe(abort.signal.reason);
   }
+  expect(output_content((await queued!).stdout)).toBe("acquired\n");
+  const recovered = await execute(
+    "recovered",
+    'await ws.acquireResource("gpu"); await ws.acquireResource("models"); console.log("ready")',
+    deadline,
+  );
+  expect(output_content(recovered.stdout)).toBe("ready\n");
 });
 
-it("媒体 SDK 使用宿主指定的模型目录", async () => {
-  const { file } = MEDIA_MODELS.vad;
+it("脚本使用宿主模型目录，只能申请公开资源", async () => {
   await run(`
-    import assert from 'node:assert/strict';
-    import { mkdir, writeFile, rm } from 'node:fs/promises';
-    import path from 'node:path';
-    import * as media from '@lg/media';
-    const models = ${JSON.stringify(path.join(root, "media storage/models"))};
-    const model = ${JSON.stringify({ file })};
-    assert.ok((await media.missing_models()).includes(model.file));
-    const file = path.join(models, model.file);
-    await mkdir(path.dirname(file), { recursive: true });
-    await writeFile(file, "present");
-    try {
-      assert.ok(!(await media.missing_models()).includes(model.file));
-    } finally {
-      await rm(file);
-    }
+    import assert from "node:assert/strict";
+    import { writeFile } from "node:fs/promises";
+    import path from "node:path";
+    await writeFile(path.join(ws.modelsDirectory, "fixture"), "present");
+    for (const name of ["npm", "uv"]) await assert.rejects(ws.acquireResource(name));
+    const release = await ws.acquireResource("models");
+    await release();
+    await ws.acquireResource("models");
   `);
+  expect(await readFile(path.join(root, "media storage/models/fixture"), "utf8")).toBe("present");
 });
 
 it("领域 SDK 通过绑定通道识别来源和生成文件，失败原因传回脚本", async () => {
@@ -999,7 +1012,6 @@ function create_execution_runtime(
     paths: {
       get_agent_node_root_dir: () => path.join(root, "shared node"),
       get_agent_models_dir: () => path.join(root, "media storage/models"),
-      get_agent_media_cache_dir: () => path.join(root, "cache/media"),
       get_agent_python_root_dir: () => python_root,
       get_agent_preparation_lock_path: () => path.join(root, "node.lock"),
     },

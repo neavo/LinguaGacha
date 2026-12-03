@@ -10,7 +10,7 @@ import {
   save,
   valid_row,
 } from "./media.mjs";
-import { union } from "@lg/media";
+import { union } from "./speech.mjs";
 
 const MAX_SECONDS = 210; // 单个补查区间的时长上限，更长时模型常常空输出或截断。
 const MEDIA_INPUT_MAX_BYTES = 50_000_000; // 先限制原始字节，避免超大片段继续分配 Base64 和 JSON。

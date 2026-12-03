@@ -1,9 +1,11 @@
 import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import path from "node:path";
+import { pixels } from "./inference.mjs";
 
 import {
   AGENT_IMAGE_MAX_EDGE,
+  IMAGE_TEXT_RULES,
   ProjectAssetPathIndex,
   read_image_font_sizes,
   read_image_package_manifest,
@@ -16,10 +18,7 @@ const MAX_BATCH_PAGES = 10; // 素材预算允许时，与 QA 的 10 页分组�
 const MAX_BATCH_BYTES = 64_000_000;
 
 /** 从同一份快照生成译图、双语双拼图和整页对照。所有目标页成功后才发布目录。 */
-export async function render_book(
-  { asset_path, source, input, output, pageIds, fontSizes },
-  pixels,
-) {
+export async function render({ asset_path, source, input, output, pageIds, fontSizes }) {
   if (!/\.image$/iu.test(asset_path)) throw new Error("Expected an .image asset path");
   const assetRoot = asset_path.replaceAll("\\", "/").slice(0, -".image".length);
   const { book, records } = read_image_package_manifest(source);
@@ -56,10 +55,15 @@ export async function render_book(
     for (const batch of page_batches(pages, byPage, sizes, paths)) {
       await mkdir(paths.scratch);
       const layout = batch.flatMap((plan) => (plan.layout ? [plan.layout] : []));
-      if (layout.length) await pixels.layout({ root: source, pages: layout });
+      if (layout.length)
+        await pixels("text_layout", {
+          root: source,
+          pages: layout,
+          maximumBytes: IMAGE_TEXT_RULES.maximumMaterialBytes,
+        });
       const composition = [];
       for (const plan of batch) composition.push(await prepare_composition(plan, paths));
-      await pixels.compose({ root: source, pages: composition });
+      await pixels("text_output", { root: source, pages: composition });
       await rm(paths.scratch, { recursive: true });
       for (const { report } of batch) {
         files.push(report);

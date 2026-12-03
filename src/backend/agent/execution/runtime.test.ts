@@ -35,7 +35,6 @@ it("独立脚本共享一次环境准备，取消一条执行不影响另一条"
     paths: {
       get_agent_node_root_dir: () => path.join(root.path, "node"),
       get_agent_models_dir: () => path.join(root.path, "models"),
-      get_agent_media_cache_dir: () => path.join(root.path, "cache/media"),
       get_agent_python_root_dir: () => path.join(root.path, "python"),
       get_agent_preparation_lock_path: () => path.join(root.path, "node.lock"),
     },
