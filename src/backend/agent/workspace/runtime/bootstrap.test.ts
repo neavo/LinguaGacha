@@ -584,6 +584,16 @@ it("取消在途代理等待后回收进程，并解除宿主请求", async () =
 it.each([false, true])(
   "工作区祖先、部署目录和工作材料目录支持链接（work 本身链接：%s）",
   async (mount_work) => {
+    const shared_node = path.join(root, "shared node");
+    if (!default_native_fs.exists(path.join(shared_node, "package.json")))
+      await run("// 初始化用户工程。");
+    const shared_fixture = path.join(shared_node, "node_modules/lg-shared-fixture");
+    await mkdir(shared_fixture, { recursive: true });
+    await writeFile(
+      path.join(shared_fixture, "package.json"),
+      JSON.stringify({ name: "lg-shared-fixture", type: "module", exports: "./index.mjs" }),
+    );
+    await writeFile(path.join(shared_fixture, "index.mjs"), "export const shared = 'shared-npm';");
     const directory = await mkdtemp(path.join(root, "linked-"));
     const data = path.join(directory, "data");
     const data_link = path.join(directory, "data-link");
@@ -600,7 +610,17 @@ it.each([false, true])(
       if (mount_work) await symlink(external, path.join(logical_workspace, "work"), link_type);
       else await mkdir(path.join(logical_workspace, "work"));
       await symlink(external, path.join(logical_workspace, "work", "output"), link_type);
-      await writeFile(path.join(external, "helper.mjs"), "export const title = 'linked';");
+      await writeFile(
+        path.join(external, "helper.mjs"),
+        "import { shared } from 'lg-shared-fixture';\nexport const title = `linked:${shared}`;",
+      );
+      await mkdir(path.join(logical_workspace, "sources/book.pdf.generic"), { recursive: true });
+      await writeFile(
+        path.join(logical_workspace, "sources/book.pdf.generic/writeback.mjs"),
+        `import { shared } from 'lg-shared-fixture';
+         import { read_generic_items } from '@lg/generic';
+         export const writeback = \`\${shared}:\${typeof read_generic_items}\`;`,
+      );
       await writeFile(
         path.join(logical_workspace, "package.json"),
         JSON.stringify({ type: "module" }),
@@ -610,8 +630,17 @@ it.each([false, true])(
       await writeFile(
         path.join(logical_workspace, scriptPath),
         `
+      import { realpath } from 'node:fs/promises';
+      import path from 'node:path';
+      import { pathToFileURL } from 'node:url';
       import { title } from '../output/helper.mjs';
-      console.log(title);
+      const { writeback } = await import(
+        pathToFileURL(path.resolve('sources/book.pdf.generic/writeback.mjs')).href
+      );
+      const realTitle = ${mount_work}
+        ? (await import(pathToFileURL(await realpath('work/helper.mjs')).href)).title
+        : title;
+      console.log(JSON.stringify({ title, realTitle, writeback }));
     `,
       );
       const result = await new AgentWorkspaceRunner({
@@ -628,8 +657,13 @@ it.each([false, true])(
         AbortSignal.timeout(RUN_TIMEOUT_MS),
       );
       expect(result.exitCode).toBe(0);
-      expect(output_content(result.stdout)).toMatch(/^linked\s*$/u);
+      expect(output_content(result.stdout)).toEqual({
+        title: "linked:shared-npm",
+        realTitle: "linked:shared-npm",
+        writeback: "shared-npm:function",
+      });
     } finally {
+      await rm(shared_fixture, { recursive: true, force: true });
       await unlink(data_link);
       await unlink(runtime_link);
     }
