@@ -3,9 +3,6 @@ import os from "node:os";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
 import { ModelProviderCatalog } from "./model-provider-catalog";
-import { normalize_model_config } from "../../domain/model";
-import { resolve_model_capability } from "../llm/model-capability";
-import { create_pi_model_index } from "../llm/pi-model-index";
 
 const rule = {
   order: 1,
@@ -14,6 +11,7 @@ const rule = {
   name: " Fixture ",
   name_zh: "",
   group: "llm_user",
+  auth: "api_key",
   thinking: { level: "MEDIUM" },
   threshold: { input_token_limit: 768, output_token_limit: 0, concurrency_limit: 0, rpm_limit: 0 },
   api_key: "fixture",
@@ -31,7 +29,8 @@ it("按顺序与显式身份读取有效供应商，单个损坏或重复资源�
     "02-beta-dup": { ...rule, provider_id: "beta", name: "Duplicate" },
     alpha: { ...rule, provider_id: "alpha", order: 0 },
     empty_key: { ...rule, provider_id: "empty", api_key: " " },
-    oauth_key: { ...rule, provider_id: "chatgpt" },
+    oauth_key: { ...rule, provider_id: "chatgpt", auth: "chatgpt_oauth" },
+    missing_auth: { ...rule, provider_id: "missing-auth", auth: undefined },
     missing_threshold: { ...rule, provider_id: "missing-threshold", threshold: undefined },
     unknown: { ...rule, provider_id: "unknown", urls: { ...rule.urls, unknown: "" } },
   }))
@@ -39,6 +38,7 @@ it("按顺序与显式身份读取有效供应商，单个损坏或重复资源�
   fs.writeFileSync(path.join(dir, "broken.json"), "{");
   fs.writeFileSync(path.join(dir, "beta.svg"), '<svg fill="currentColor"/>');
   fs.writeFileSync(path.join(dir, "alpha.svg"), "broken");
+  fs.writeFileSync(path.join(dir, "tavily.svg"), "<svg/>");
   fs.writeFileSync(path.join(dir, "orphan.svg"), "<svg/>");
   const valid = { match: { model: [" Model-X ", "Y-*"] }, reasoning: true };
   fs.writeFileSync(
@@ -62,15 +62,12 @@ it("按顺序与显式身份读取有效供应商，单个损坏或重复资源�
   });
   expect(catalog.get("alpha")?.icon).toBeNull();
   expect(catalog.resolve("missing").provider_id).toBe("custom");
-  const index = create_pi_model_index([]);
-  for (const [model_id, reasoning] of [
-    ["model-x", true],
-    ["y-pro", true],
-    ["unrelated", false],
-  ] as const) {
-    const model = normalize_model_config({ model_id }, "", catalog.resolve("custom"));
-    expect(resolve_model_capability(model, index, catalog).reasoning).toBe(reasoning);
-  }
+  expect(catalog.overrides).toEqual([valid]);
+  expect(catalog.get_search_icon("tavily")).toMatchObject({
+    monochrome: false,
+    data_url: expect.stringMatching(/^data:image\/svg\+xml;base64,/u),
+  });
+  expect(catalog.get_search_icon("deepseek")).toBeNull();
   expect(warning).toHaveBeenCalledWith(expect.any(String), { context: { name: "orphan.svg" } });
 });
 

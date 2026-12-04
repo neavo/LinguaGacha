@@ -8,7 +8,6 @@ import {
 
 import {
   MODEL_THINKING_LEVELS,
-  get_model_request_format,
   is_sakura_model,
   type ModelConfig,
   type ModelProtocol,
@@ -27,6 +26,7 @@ import { resolve_model_endpoint } from "../../domain/model-endpoint";
 import type { PiCatalogModel, PiModelIndex } from "./pi-model-index";
 import { is_first_party_pi_provider } from "./pi-providers";
 
+/** 来自 `builtin/providers/overrides.json` 的单条模型能力覆写规则。 */
 export type ModelCapabilityOverrideRule = Readonly<{
   match: {
     provider?: string;
@@ -55,10 +55,10 @@ const FALLBACK_AGENT_LIMITS: ModelAgentLimits = Object.freeze({
   max_output_tokens: 32_000,
 });
 const ACP_MANAGED_CONTEXT_WINDOW = 500_000; // 为应用在 agy 约 512K 静默压缩前生成摘要留出余量。
-/** 自动输出档位的上下文分界；产品规则只影响自动值，不限制用户显式值。 */
-const LARGE_CONTEXT_WINDOW_THRESHOLD = 500_000;
-const SMALL_AUTOMATIC_OUTPUT_LIMIT = 32_000;
-const LARGE_AUTOMATIC_OUTPUT_LIMIT = 64_000;
+// 自动输出档位的上下文分界；产品规则只影响自动值，不限制用户显式值。
+const LARGE_CONTEXT_WINDOW_THRESHOLD = 500_000; // 大上下文阈值
+const SMALL_AUTOMATIC_OUTPUT_LIMIT = 32_000; // 常规上下文自动输出上限
+const LARGE_AUTOMATIC_OUTPUT_LIMIT = 64_000; // 大上下文自动输出上限
 
 /** 产品等级到 Pi 等级的唯一投影，未进入该表的值不会发给 adapter。 */
 const PRODUCT_TO_PI_LEVEL = {
@@ -83,6 +83,7 @@ export type ResolvedModelCapability = Readonly<{
   request?: ModelRequestPolicy; // 随本次能力解析固定，由载荷层应用。
 }>;
 
+/** 能力解析所需的最小模型字段子集。 */
 type ModelCapabilityInput = Pick<
   ModelConfig,
   "provider" | "protocol" | "api_url" | "model_id" | "agent"
@@ -103,19 +104,20 @@ export function resolve_model_capability(
     model.protocol,
     model.model_id,
     rule.urls[model.protocol],
+    rule.auth,
   );
   const model_id = endpoint.model_id;
   const provider_id_pi = rule.provider_id_pi;
   const matches = is_acp || is_sakura_model(model) ? [] : catalog.match_models(model_id); // 本机模型不继承同名云端规格。
-  const format = get_model_request_format(model.protocol);
+  const protocol = model.protocol;
   // 本供应商精确记录优先决定思考能力，compat 只采用同供应商同协议的精确记录。
   const own_entry = provider_id_pi
     ? matches.find((item) => item.provider === provider_id_pi && item.id === model_id)
     : undefined;
-  const thinking_entry = own_entry ?? select_thinking_entry(matches, format);
+  const thinking_entry = own_entry ?? select_thinking_entry(matches, protocol);
   let compat =
-    own_entry?.api === format ||
-    (own_entry?.api === "azure-openai-responses" && format === "openai-responses")
+    own_entry?.api === protocol ||
+    (own_entry?.api === "azure-openai-responses" && protocol === "openai-responses") // Azure Responses 与 OpenAI Responses 共用 compat
       ? own_entry.compat
       : undefined;
   // 两项容量可能来自不同供应商，分别取最大值。没有规格时保留自动容量回退。
@@ -137,18 +139,19 @@ export function resolve_model_capability(
     const { match } = override;
     if (
       (match.provider && match.provider.trim().toLowerCase() !== match_provider) ||
-      (match.protocol && match.protocol !== model.protocol) ||
+      (match.protocol && match.protocol !== protocol) ||
       (match.model !== undefined && !match_model_patterns(match.model, match_id))
     )
       continue;
+    // 覆写显式声明思考档位表或关闭思考时，撤销 ACP 默认档位列表改走统一计算。
     if (override.thinking_level_map || override.reasoning === false) acp_levels = undefined;
     reasoning = override.reasoning ?? reasoning;
     context_window = override.context_window ?? context_window;
     max_tokens = override.max_tokens ?? max_tokens;
     if (override.thinking_level_map)
       thinking_level_map = { ...thinking_level_map, ...override.thinking_level_map };
-    // 指定协议的规则已在加载时校验，跨协议规则要等实际传输格式确定。
-    if (override.compat && (match.protocol || valid_compat(format, override.compat, true)))
+    // 指定协议的规则已在加载时校验，跨协议规则要等实际传输协议确定。
+    if (override.compat && (match.protocol || valid_compat(protocol, override.compat, true)))
       compat = { ...compat, ...override.compat };
     if (override.request) request = { ...request, ...override.request };
   }
@@ -171,7 +174,7 @@ export function resolve_model_capability(
         {
           id: model_id,
           provider: model.provider,
-          api: format,
+          api: protocol,
           reasoning,
           contextWindow: agent.limits.context_window,
           maxTokens: agent.limits.max_output_tokens,
@@ -188,6 +191,7 @@ export function resolve_model_capability(
   };
 }
 
+/** 匹配单条或多条星号通配符模型名规则（大小写不敏感）。 */
 function match_model_patterns(pattern: string | readonly string[], value: string): boolean {
   return typeof pattern === "string"
     ? match_wildcard(pattern.trim().toLowerCase(), value)
@@ -257,7 +261,7 @@ export function resolve_product_thinking_level(
 /** 跨供应商思考消歧：原厂优先；同级先比显式档位表与产品档位数，再按同协议和供应商名收口。 */
 function select_thinking_entry(
   matches: readonly PiCatalogModel[],
-  format: ReturnType<typeof get_model_request_format>,
+  protocol: ModelProtocol,
 ): PiCatalogModel | undefined {
   if (matches.length <= 1) return matches[0];
   const first_party = matches.filter((item) => is_first_party_pi_provider(item.provider));
@@ -268,7 +272,7 @@ function select_thinking_entry(
   for (let index = 1; index < candidates.length; index += 1) {
     const candidate = candidates[index]!;
     const candidate_levels = count_product_thinking_levels(candidate);
-    if (is_better_thinking_entry(candidate, candidate_levels, best, best_levels, format)) {
+    if (is_better_thinking_entry(candidate, candidate_levels, best, best_levels, protocol)) {
       best = candidate;
       best_levels = candidate_levels;
     }
@@ -282,15 +286,15 @@ function is_better_thinking_entry(
   candidate_levels: number,
   current: PiCatalogModel,
   current_levels: number,
-  format: ReturnType<typeof get_model_request_format>,
+  protocol: ModelProtocol,
 ): boolean {
   if (candidate.reasoning !== current.reasoning) return candidate.reasoning;
   const candidate_explicit = candidate.reasoning && candidate.thinkingLevelMap !== undefined;
   const current_explicit = current.reasoning && current.thinkingLevelMap !== undefined;
   if (candidate_explicit !== current_explicit) return candidate_explicit;
   if (candidate_levels !== current_levels) return candidate_levels > current_levels;
-  const candidate_same_api = candidate.api === format;
-  const current_same_api = current.api === format;
+  const candidate_same_api = candidate.api === protocol;
+  const current_same_api = current.api === protocol;
   if (candidate_same_api !== current_same_api) return candidate_same_api;
   return candidate.provider < current.provider;
 }
@@ -301,7 +305,7 @@ function count_product_thinking_levels(entry: PiCatalogModel): number {
   return resolve_available_thinking_levels(entry, "").length - 1;
 }
 
-/** Pi 决定显式挡位；产品另提供沿用供应商默认的选项。 */
+/** Pi 决定显式档位；产品另提供沿用供应商默认的选项。 */
 function resolve_available_thinking_levels(
   entry: PiCatalogModel,
   base_url: string,

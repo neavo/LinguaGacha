@@ -12,7 +12,7 @@ export const de_de_model_page = {
     open_login_page: "Anmeldeseite öffnen",
     copy_link: "Link kopieren",
     copied: "Kopiert",
-    success: "Zum Anmelden klicken …",
+    success: "Angemeldet",
     login: "Anmelden",
     logout: "Abmelden",
   },
@@ -26,11 +26,11 @@ export const de_de_model_page = {
   },
   action: {
     open_download_page: "Downloadseite öffnen",
-    reset: "Modell zurücksetzen",
-    delete: "Modell löschen",
+    settings: "Einstellungen",
+    reset: "Zurücksetzen",
+    delete: "Löschen",
     copy: "Duplizieren",
-    basic_settings: "Grundeinstellungen",
-    advanced_settings: "Erweiterte Einstellungen",
+    edit: "Bearbeiten",
     input: "Eingabe",
     fetch: "Abrufen",
     test: "Testen",
@@ -39,15 +39,19 @@ export const de_de_model_page = {
     selector: {
       search_placeholder: "Filtern …",
       empty: "Keine gültigen Daten …",
+      added: "Hinzugefügt",
     },
   },
   confirm: {
     logout: { description: "Wirklich abmelden …?" },
     delete: {
+      description: "Anbieter wirklich löschen …?",
+    },
+    delete_model: {
       description: "Modell wirklich löschen …?",
     },
     reset: {
-      description: "Modell wirklich zurücksetzen …?",
+      description: "Anbieter wirklich zurücksetzen …?",
     },
   },
   feedback: {
@@ -55,11 +59,13 @@ export const de_de_model_page = {
       "Bitte zuerst den API-Schlüssel für diesen Suchanbieter eingeben.",
     protocol_changed_check_api_url:
       "Protokoll geändert. Prüfe, ob die API-URL angepasst werden muss …",
-    delete_last_one: "Unter „Meine Modelle“ muss mindestens ein Modell bleiben",
+    delete_last_provider: "Mindestens ein Anbieter muss erhalten bleiben …",
+    delete_last_model: "Mindestens ein Modell muss erhalten bleiben …",
     agent_limits_adjusted:
       "Ungültige Einstellungen wurden automatisch auf eine gültige Konfiguration angepasst …",
     api_key_invalid: "Gib einen einzeiligen API-Schlüssel ein.",
     model_id_required: "Gib eine Modell-ID ein.",
+    model_id_duplicated: "Doppelte Modell-ID",
     integer_range_invalid: "Gib eine ganze Zahl zwischen {MIN} und {MAX} ein.",
     decimal_range_invalid: "Gib eine Zahl zwischen {MIN} und {MAX} ein.",
     json_format_error: "JSON-Formatfehler. Bitte ein gültiges JSON-Objekt eingeben …",
@@ -69,7 +75,11 @@ export const de_de_model_page = {
     docs: { title: "Offizielle Dokumentation" },
     protocol: {
       title: "API-Protokoll",
-      description: "Anfrageprotokoll für diese Modellkonfiguration",
+      description: "Anfrageprotokoll für diesen Anbieter",
+    },
+    models: {
+      title: "Modelle",
+      auto: "Auto",
     },
     speed: {
       ultrafast: "UltraFast",
@@ -92,13 +102,12 @@ export const de_de_model_page = {
     },
     name: {
       title: "Anzeigename",
-      description: "Kennzeichnet diese Modellkonfiguration in der App",
+      description: "Kennzeichnet diesen Anbieter in der App",
       placeholder: "Anzeigenamen eingeben …",
     },
     api_url: {
       title: "API-URL",
-      description:
-        "Die URL unten sorgfältig auf Fehler prüfen, etwa auf ein fehlendes oder zusätzliches /v1",
+      description: "Anfrage-URL {URL}",
       placeholder: "Bitte API-URL eingeben …",
     },
     api_key: {
@@ -108,7 +117,7 @@ export const de_de_model_page = {
     },
     model_id: {
       title: "Modellkennung",
-      description: "Aktuelle Modellkennung: {MODEL}",
+      description: "Remote-Modellkennung für Anfragen an den Anbieter",
       placeholder: "Bitte Modellkennung eingeben …",
     },
     thinking: {

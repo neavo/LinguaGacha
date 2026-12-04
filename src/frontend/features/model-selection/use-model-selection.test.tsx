@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { ModelSelectionSnapshot } from "@shared/model-selection";
 import type { ModelThinkingLevel } from "@domain/model";
-import { useModelSelection } from "./use-model-selection";
+import { read_selected_model, useModelSelection } from "./use-model-selection";
 
 const runtime = vi.hoisted(() => ({ owner: null as "agent" | null }));
 vi.mock("@frontend/app/state/use-desktop-state", () => ({
@@ -53,7 +53,7 @@ describe("useModelSelection", () => {
     expect(api.fetch).toHaveBeenCalledOnce();
     expect(api.fetch).toHaveBeenCalledWith("/api/models/select", {
       target: "agent",
-      model_id: "openai",
+      entry_id: "openai",
     });
     expect(container.textContent).toContain("preset:OFF:true");
 
@@ -71,7 +71,7 @@ describe("useModelSelection", () => {
     await act(async () => find_button(container, "batch").click());
     expect(api.fetch).toHaveBeenLastCalledWith("/api/models/select", {
       target: "agent_batch_translation",
-      model_id: "openai",
+      entry_id: "openai",
     });
     expect(container.querySelector("output")?.textContent).toBe("follow");
     expect(push_toast).toHaveBeenCalledWith("app.feedback.save_failed", expect.any(Error));
@@ -82,7 +82,7 @@ describe("useModelSelection", () => {
     await act(async () => find_button(container, "follow").click());
     expect(api.fetch).toHaveBeenLastCalledWith("/api/models/select", {
       target: "agent_batch_translation",
-      model_id: null,
+      entry_id: null,
     });
     expect(container.querySelector("output")?.textContent).toBe("follow");
   });
@@ -94,7 +94,7 @@ describe("useModelSelection", () => {
     await act(async () => find_button(container, "combined").click());
     expect(api.fetch).toHaveBeenLastCalledWith("/api/models/select", {
       target: "agent",
-      model_id: "preset",
+      entry_id: "preset",
       thinking_level: "HIGH",
     });
     expect(container.textContent).toContain("preset:HIGH:false");
@@ -104,7 +104,7 @@ describe("useModelSelection", () => {
     await act(async () => find_button(container, "saved-level").click());
     expect(api.fetch).toHaveBeenLastCalledWith("/api/models/select", {
       target: "agent",
-      model_id: "openai",
+      entry_id: "openai",
       thinking_level: "OFF",
     });
     expect(container.textContent).toContain("openai:OFF:false");
@@ -154,6 +154,18 @@ describe("useModelSelection", () => {
     expect(container.textContent).toContain("openai:OFF:false");
   });
 
+  it("read_selected_model 在功能用途为 null 时回退主控模型，失效 ID 返回 null", () => {
+    const base_controller = {
+      snapshot: snapshot("preset", "OFF", null),
+      loading: false,
+      updating: false,
+      select_model: vi.fn(async () => undefined),
+    };
+    expect(read_selected_model(base_controller, "agent_batch_translation")?.id).toBe("preset");
+    base_controller.snapshot = snapshot("preset", "OFF", "missing");
+    expect(read_selected_model(base_controller, "agent_batch_translation")).toBeNull();
+  });
+
   async function render_probe(): Promise<HTMLDivElement> {
     const container = document.createElement("div");
     root = createRoot(container);
@@ -174,7 +186,7 @@ function Probe(): JSX.Element {
         onClick={() =>
           void controller.select_model({
             target: "agent",
-            model_id: "preset",
+            entry_id: "preset",
             thinking_level: "HIGH",
           })
         }
@@ -185,7 +197,7 @@ function Probe(): JSX.Element {
         onClick={() =>
           void controller.select_model({
             target: "agent",
-            model_id: "openai",
+            entry_id: "openai",
             thinking_level: "OFF",
           })
         }
@@ -195,27 +207,27 @@ function Probe(): JSX.Element {
       <output>{controller.snapshot.model_selection.agent_batch_translation ?? "follow"}</output>
       <button
         onClick={() =>
-          void controller.select_model({ target: "agent_batch_translation", model_id: "openai" })
+          void controller.select_model({ target: "agent_batch_translation", entry_id: "openai" })
         }
       >
         batch
       </button>
       <button
         onClick={() =>
-          void controller.select_model({ target: "agent_batch_translation", model_id: null })
+          void controller.select_model({ target: "agent_batch_translation", entry_id: null })
         }
       >
         follow
       </button>
       <span>{`${controller.snapshot.model_selection.agent}:${selected?.thinking_level ?? "OFF"}:${controller.updating.toString()}`}</span>
-      <button onClick={() => void controller.select_model({ target: "agent", model_id: "preset" })}>
+      <button onClick={() => void controller.select_model({ target: "agent", entry_id: "preset" })}>
         same
       </button>
-      <button onClick={() => void controller.select_model({ target: "agent", model_id: "openai" })}>
+      <button onClick={() => void controller.select_model({ target: "agent", entry_id: "openai" })}>
         change
       </button>
       <button
-        onClick={() => void controller.select_model({ target: "agent_media", model_id: "openai" })}
+        onClick={() => void controller.select_model({ target: "agent_media", entry_id: "openai" })}
       >
         other
       </button>
@@ -240,26 +252,26 @@ function snapshot(
     models: [
       {
         id: "preset",
-        provider: "openai",
-        group: "llm_preset",
-        name: "Preset",
+        provider_id: "prov-preset",
+        provider_name: "Preset",
+        model_id: "preset-model",
         agent_limits: { context_window: 288_000, max_output_tokens: 32_000 },
         thinking_level,
         available_thinking_levels: ["OFF", "HIGH"],
       },
       {
         id: "openai",
-        provider: "custom",
-        group: "llm_user",
-        name: "OpenAI",
+        provider_id: "prov-user",
+        provider_name: "OpenAI",
+        model_id: "gpt-4.1",
         agent_limits: { context_window: 400_000, max_output_tokens: 50_000 },
         thinking_level: "OFF",
         available_thinking_levels: ["OFF", "HIGH"],
       },
     ],
     providers: [
-      { provider_id: "openai", icon: null },
-      { provider_id: "custom", icon: null },
+      { id: "prov-preset", group: "llm_preset", name: "Preset", icon: null },
+      { id: "prov-user", group: "llm_user", name: "OpenAI", icon: null },
     ],
   };
 }

@@ -36,7 +36,7 @@ it("OAuth 沿用任务绑定账户，每次派发重新读取凭据", async () =
 
   const body = {
     ...request_body({
-      protocol: "siwc",
+      protocol: "openai-responses",
       api_url: "https://api.openai.com/v1",
       provider: "chatgpt",
     }),

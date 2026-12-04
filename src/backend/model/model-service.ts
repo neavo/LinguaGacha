@@ -26,48 +26,96 @@ import {
 import type { PiModelCatalogReader } from "../llm/pi-model-catalog";
 import type { PiModelIndex } from "../llm/pi-model-index";
 import type { LLMClientPort } from "../llm/llm-types";
-import { validate_chatgpt_model_patch } from "../llm/llm-request";
+import { validate_chatgpt_generation, validate_chatgpt_headers } from "../llm/llm-request";
 import {
+  AGENT_FUNCTION_USAGES,
   DEFAULT_CUSTOM_PROVIDER_ID,
   MODEL_GROUPS,
+  build_runtime_model_config,
+  create_provider_config,
+  create_provider_model_entry,
   get_provider_display_name,
-  supports_provider_protocol,
-  AGENT_FUNCTION_USAGES,
-  create_provider_model,
-  normalize_model_config,
+  is_model_speed_level,
   is_model_thinking_level,
-  get_model_access,
   normalize_model_selection,
-  type ModelConfig,
+  normalize_model_speed_level,
+  normalize_provider_config,
+  normalize_provider_model_config,
+  supports_provider_protocol,
   type ModelSelection,
+  type ModelThinkingLevel,
+  type ProviderCatalogEntry,
+  type ProviderConfig,
+  type ProviderModelConfig,
 } from "../../domain/model";
 import { is_json_record, type JsonRecord, type MutableJsonRecord } from "../../domain/json";
 import { ModelTest } from "./model-test";
-import { read_config_model_records } from "./model-config-resolver";
+import { read_config_provider_records } from "./model-config-resolver";
 import { resolve_app_locale } from "../../domain/app-language";
 import * as AppErrors from "../../shared/error";
 import type { GlobalOperationGate } from "../runtime-operation-gate";
-import type { ModelSelectionProvider, ModelSelectionSnapshot } from "../../shared/model-selection";
+import type {
+  ModelSelectionOption,
+  ModelSelectionProvider,
+  ModelSelectionSnapshot,
+} from "../../shared/model-selection";
 import type { ModelListResult } from "../../shared/model-catalog";
 import type { ModelPageSnapshotResponse, ModelTestResponse } from "../../shared/model-page";
 import { is_default_provider_api_url, resolve_model_endpoint } from "../../domain/model-endpoint";
 
+/** 经归一化后的设置副本，保证模型选择与搜索配置已就绪。 */
 type ModelSettings = MutableJsonRecord & {
   model_selection: ModelSelection;
   search_models: SearchModelConfig[];
 };
-type ModelEntry = { model: ModelConfig; capability: ResolvedModelCapability }; // 本次读写内复用同一份目录能力。
 
-// 用户模型组为空时，按此顺序预装可用的供应商。
+/** 归一化后的单模型配置及其能力解析结果。 */
+type NormalizedProviderModel = {
+  model: ProviderModelConfig;
+  capability: ResolvedModelCapability;
+};
+
+/** 仅保存供应商连接元数据与归一化子模型列表，避免 `provider.models` 双数据源同步。 */
+type NormalizedProvider = {
+  provider: Omit<ProviderConfig, "models">;
+  rule: ProviderCatalogEntry;
+  models: NormalizedProviderModel[];
+};
+
+// 用户供应商组为空时，按此顺序预装可用的供应商。
 const INITIAL_LLM_PROVIDER_IDS = ["openai", "anthropic", "google", "deepseek"] as const;
-const DEFAULT_INITIAL_LLM_PROVIDER_ID: (typeof INITIAL_LLM_PROVIDER_IDS)[number] = "deepseek";
+const DEFAULT_INITIAL_LLM_PROVIDER_ID: (typeof INITIAL_LLM_PROVIDER_IDS)[number] = "deepseek"; // 冷启动默认选中的主控供应商
 
-// Agent 容量是原子数值对，不接受领域协议外的嵌套字段。
-const MODEL_AGENT_PATCH_KEYS = new Set(["context_window", "max_output_tokens"]);
+// 单模型请求补丁只接受模型归属字段，请求头统一由供应商补丁管理。
+const MODEL_REQUEST_PATCH_KEYS = new Set(["speed_level", "extra_body", "extra_body_custom_enable"]);
 
-/** 管理模型设置和用途选择，各任务在启动时固定自己的配置。 */
+/** 统一抛出带可选字段定位的请求校验异常。 */
+function fail_validation(field?: string): never {
+  throw field === undefined
+    ? new AppErrors.AppError("request.validation_failed")
+    : new AppErrors.AppError("request.validation_failed", { public_details: { field } });
+}
+
+/** 被删除或重置的模型集合失效后，按统一口径修复主控与可跟随功能槽。 */
+function repair_selection_after_removal(
+  selection: ModelSelection,
+  removed_ids: ReadonlySet<string>,
+  fallback_agent_id: string,
+): void {
+  if (removed_ids.has(selection.agent)) {
+    selection.agent = fallback_agent_id;
+  }
+  for (const usage of AGENT_FUNCTION_USAGES) {
+    if (selection[usage] !== null && removed_ids.has(selection[usage])) {
+      selection[usage] = null;
+    }
+  }
+}
+
+/** 管理供应商、模型与用途选择，各任务在启动时通过唯一解析器固定不可变快照。 */
 export class ModelService {
-  private readonly model_test: ModelTest;
+  private readonly model_test: ModelTest; // 单实例模型与搜索连通测试执行器
+
   /** 接口测试与配置服务共用应用运行租约和账户。 */
   public constructor(
     private readonly app_setting_service: AppSettingService,
@@ -84,49 +132,62 @@ export class ModelService {
     this.model_test = new ModelTest(llm_client, runtime_gate, log_manager, auth);
   }
 
-  /** 后端启动时先迁移模型，CLI 与 Agent 可直接读取同一份设置。 */
+  /** 后端启动时先完成配置迁移与默认补齐，CLI 与 Agent 可直接读取同一份设置。 */
   public initialize_settings(): void {
     const config = this.app_setting_service.read_setting();
-    const { models, selection } = migrate_model_settings(
-      read_config_model_records(config),
+    const { providers, selection } = migrate_model_settings(
+      config["providers"],
+      config["models"],
       config["model_selection"],
       () => crypto.randomUUID(),
       config["app_language"],
       this.providers,
     );
-    for (const model of models) {
-      if (!model.id.trim()) model.id = crypto.randomUUID();
-    }
     const by_group = Object.groupBy(
-      models,
-      (model) => this.providers.resolve(model.provider).group,
+      providers,
+      (provider) => this.providers.resolve(provider.provider).group,
     );
     // 已保存的预设沿用用户顺序，目录只决定新增预设的追加顺序。
-    const presets = (by_group.llm_preset ?? []).filter((model) => model.id === model.provider);
+    const presets = by_group.llm_preset ?? [];
     by_group.llm_preset = presets;
-    const saved_ids = new Set(presets.map((model) => model.id));
+    const saved_preset_ids = new Set(presets.map((provider) => provider.id));
     for (const rule of this.providers.list()) {
-      if (rule.group === "llm_preset" && !saved_ids.has(rule.provider_id))
-        presets.push(create_provider_model(rule, rule.provider_id, config["app_language"]));
+      if (rule.group === "llm_preset" && !saved_preset_ids.has(rule.provider_id)) {
+        presets.push(
+          create_provider_config(
+            rule,
+            rule.provider_id,
+            crypto.randomUUID(),
+            config["app_language"],
+          ),
+        );
+      }
     }
-    if (!by_group.llm_user) {
+    if (!by_group.llm_user || by_group.llm_user.length === 0) {
       const initial = INITIAL_LLM_PROVIDER_IDS.flatMap((id) => {
         const rule = this.providers.get(id);
         return rule?.group === "llm_user" ? [rule] : [];
       });
       if (!initial.length) initial.push(this.providers.resolve(DEFAULT_CUSTOM_PROVIDER_ID));
       by_group.llm_user = initial.map((rule) =>
-        create_provider_model(rule, crypto.randomUUID(), config["app_language"]),
+        create_provider_config(
+          rule,
+          crypto.randomUUID(),
+          crypto.randomUUID(),
+          config["app_language"],
+        ),
       );
-      // 用户模型都是新建的，原主控只有指向预设时才仍然有效。
-      if (!presets.some((model) => model.id === selection.agent)) {
+      // 用户供应商都是新建的，原主控只有指向预设下某个模型时才仍然有效。
+      const preset_model_ids = new Set(presets.flatMap((p) => p.models.map((m) => m.id)));
+      if (!preset_model_ids.has(selection.agent)) {
         const preferred = by_group.llm_user.find(
-          (model) => model.provider === DEFAULT_INITIAL_LLM_PROVIDER_ID,
+          (provider) => provider.provider === DEFAULT_INITIAL_LLM_PROVIDER_ID,
         );
-        if (preferred) selection.agent = preferred.id;
+        const preferred_model = preferred?.models[0];
+        if (preferred_model) selection.agent = preferred_model.id;
       }
     }
-    this.apply_model_settings(
+    this.apply_provider_settings(
       config,
       MODEL_GROUPS.flatMap((group) => by_group[group] ?? []),
       selection,
@@ -135,7 +196,7 @@ export class ModelService {
     );
   }
 
-  /** 在生命周期队列中同步校正模型配置并发布新目录。 */
+  /** 在生命周期队列中同步校正全部供应商下模型配置并发布新目录。 */
   public async apply_catalog(
     catalog: PiModelIndex,
     commit: () => void,
@@ -144,7 +205,7 @@ export class ModelService {
   ): Promise<void> {
     await this.runtime_gate.run_lifecycle(() => {
       signal.throwIfAborted();
-      this.load_setting_with_models(true, catalog);
+      this.load_setting_with_providers(true, catalog);
       commit();
     });
     try {
@@ -154,205 +215,308 @@ export class ModelService {
     }
   }
 
-  /**
-   * 读取模型页完整快照，供 UI 一次性恢复配置与用途状态
-   */
+  /** 读取模型页完整快照，供 UI 一次性恢复供应商、模型与用途状态。 */
   public get_snapshot(): ModelPageSnapshotResponse {
-    const { config, models } = this.load_setting_with_models();
-    return this.build_snapshot_response(config, models);
+    const { config, providers } = this.load_setting_with_providers();
+    return this.build_snapshot_response(config, providers);
   }
 
   /** 读取任务入口直接控制所需的非敏感模型摘要。 */
   public get_selection_snapshot(): ModelSelectionSnapshot {
-    const { config, models } = this.load_setting_with_models();
-    return this.build_selection_snapshot(config, models);
+    const { config, providers } = this.load_setting_with_providers();
+    return this.build_selection_snapshot(config, providers);
   }
 
-  /**
-   * 更新模型白名单字段，避免页面写入未知配置
-   */
-  public update_model(request: JsonRecord): ModelPageSnapshotResponse {
-    const config_id = String(request["model_id"] ?? "");
-    const patch_value = request["patch"];
-    if (!is_json_record(patch_value)) {
-      throw new AppErrors.AppError("request.validation_failed");
-    }
-    const { config, models } = this.load_setting_with_models();
-    const { index, model } = this.find_model_or_raise(models, config_id);
-    models[index] = this.apply_patch(model, patch_value);
-    return this.persist_config_and_build_snapshot(config, models);
-  }
-
-  /** 模型选择和显式等级在同一配置副本中校验，并由唯一出口保存一次。 */
+  /** 模型选择和显式思考等级在同一配置副本中校验，并由唯一出口保存一次。 */
   public select_model(request: JsonRecord): ModelSelectionSnapshot {
     const target = request["target"];
+    // 搜索用途独立指向内置搜索供应商，不承载 LLM 思考等级。
     if (target === "agent_search") {
-      const id = request["model_id"];
-      if (!is_search_provider_id(id) || Object.hasOwn(request, "thinking_level"))
-        throw new AppErrors.AppError("request.validation_failed");
-      const { config, models } = this.load_setting_with_models();
+      const id = request["entry_id"];
+      if (!is_search_provider_id(id) || Object.hasOwn(request, "thinking_level")) {
+        fail_validation();
+      }
+      const { config, providers } = this.load_setting_with_providers();
       config.model_selection.agent_search = id;
-      this.app_setting_service.save_setting(config);
-      return this.build_selection_snapshot(config, models);
+      this.save_providers(config, providers);
+      return this.build_selection_snapshot(config, providers);
     }
     if (target !== "agent" && target !== "agent_batch_translation" && target !== "agent_media") {
-      throw new AppErrors.AppError("request.validation_failed", {
-        public_details: { field: "target" },
-      });
+      fail_validation("target");
     }
-    const value = request["model_id"];
+    const value = request["entry_id"];
     if (
       !(value === null && target !== "agent") &&
       (typeof value !== "string" || value.trim() === "")
     ) {
-      throw new AppErrors.AppError("request.validation_failed", {
-        public_details: { field: "model_id" },
-      });
+      fail_validation("entry_id");
     }
-    const has_level = Object.hasOwn(request, "thinking_level");
-    const level = request["thinking_level"];
-    if (has_level && (value === null || !is_model_thinking_level(level))) {
-      throw new AppErrors.AppError("request.validation_failed", {
-        public_details: { field: "thinking_level" },
-      });
+    let thinking_level: ModelThinkingLevel | undefined;
+    if (Object.hasOwn(request, "thinking_level")) {
+      const level = request["thinking_level"];
+      if (value === null || !is_model_thinking_level(level)) {
+        fail_validation("thinking_level");
+      }
+      thinking_level = level;
     }
-    const config_id = typeof value === "string" ? value.trim() : null;
-    const { config, models } = this.load_setting_with_models();
-    if (config_id !== null) {
-      const { index, model, capability } = this.find_model_or_raise(models, config_id);
-      if (has_level && is_model_thinking_level(level)) {
-        if (!capability.available_thinking_levels.includes(level)) {
-          throw new AppErrors.AppError("request.validation_failed", {
-            public_details: { field: "thinking_level" },
-          });
+    const entry_id = typeof value === "string" ? value.trim() : null;
+    const { config, providers } = this.load_setting_with_providers();
+    if (entry_id !== null) {
+      const hit = this.find_model_across_providers_or_raise(providers, entry_id);
+      if (thinking_level !== undefined) {
+        if (!hit.entry.capability.available_thinking_levels.includes(thinking_level)) {
+          fail_validation("thinking_level");
         }
-        models[index] = { model: { ...model, thinking: { level } }, capability };
+        hit.provider.models[hit.model_index] = {
+          model: { ...hit.entry.model, thinking: { level: thinking_level } },
+          capability: hit.entry.capability,
+        };
       }
     }
     const selection = config.model_selection;
-    if (config_id !== null) selection[target] = config_id;
+    if (entry_id !== null) selection[target] = entry_id;
     else if (target !== "agent") selection[target] = null;
-    this.app_setting_service.save_setting({ ...config, models: models.map(({ model }) => model) });
-    return this.build_selection_snapshot(config, models);
+    this.save_providers(config, providers);
+    return this.build_selection_snapshot(config, providers);
   }
 
-  /**
-   * 新增自定义模型，避免调用方复制默认字段补齐规则
-   */
-  public add_model(request: JsonRecord): ModelPageSnapshotResponse {
-    const provider = this.providers.get(request["provider"]);
-    if (!provider || provider.group === "llm_preset")
-      throw new AppErrors.AppError("request.validation_failed", {
-        public_details: { field: "provider" },
-      });
-    const { config, models } = this.load_setting_with_models();
-    const model = create_provider_model(provider, crypto.randomUUID(), config["app_language"]);
-    models.push(this.normalize_model(model));
-    return this.persist_config_and_build_snapshot(config, models);
+  /** 按内置模板新增用户供应商，预带 1 条模板默认模型。 */
+  public add_provider(request: JsonRecord): ModelPageSnapshotResponse {
+    const rule = this.providers.get(request["provider"]);
+    if (!rule || rule.group !== "llm_user") {
+      fail_validation("provider");
+    }
+    const { config, providers } = this.load_setting_with_providers();
+    const created = create_provider_config(
+      rule,
+      crypto.randomUUID(),
+      crypto.randomUUID(),
+      config["app_language"],
+    );
+    providers.push(this.normalize_provider_entry(created, rule));
+    return this.persist_config_and_build_snapshot(config, providers);
   }
 
-  /** 复制模型配置，并把副本保存到源模型后一位。 */
-  public copy_model(request: JsonRecord): ModelPageSnapshotResponse {
-    const config_id = request["model_id"];
-    if (typeof config_id !== "string" || config_id.trim() === "") {
-      throw new AppErrors.AppError("request.validation_failed", {
-        public_details: { field: "model_id" },
-      });
+  /** 更新供应商级连接与显示名，协议切换时同步联动旗下所有模型能力与速度档位。 */
+  public update_provider(request: JsonRecord): ModelPageSnapshotResponse {
+    const provider_id = String(request["provider_id"] ?? "").trim();
+    const patch = request["patch"];
+    if (!is_json_record(patch)) {
+      fail_validation();
     }
-    const { config, models } = this.load_setting_with_models();
-    const { index, model: source, capability } = this.find_model_or_raise(models, config_id);
-    if (this.providers.resolve(source.provider).group === "llm_preset") {
-      throw new AppErrors.AppError("request.validation_failed", {
-        public_details: { field: "provider" },
-      });
+    const { config, providers } = this.load_setting_with_providers();
+    const { index, entry } = this.find_provider_or_raise(providers, provider_id);
+    const { provider, rule } = entry;
+    const next_meta: Omit<ProviderConfig, "models"> = {
+      ...provider,
+      extra_headers: structuredClone(provider.extra_headers),
+    };
+    let protocol_changed = false;
+    for (const [key, value] of Object.entries(patch)) {
+      switch (key) {
+        case "protocol":
+          if (!supports_provider_protocol(rule, value)) {
+            fail_validation(key);
+          }
+          // 切协议且原地址与旧协议默认地址等价时，自动跟随新协议默认地址。
+          if (value !== provider.protocol) {
+            protocol_changed = true;
+            if (
+              !Object.hasOwn(patch, "api_url") &&
+              rule.auth === "api_key" &&
+              is_default_provider_api_url(
+                provider.api_url,
+                provider.protocol,
+                rule.urls[provider.protocol],
+              )
+            ) {
+              next_meta.api_url = rule.urls[value] ?? "";
+            }
+          }
+          next_meta.protocol = value;
+          break;
+        case "name": {
+          // 预设供应商名称跟随应用语言只读，但允许前端原样回传。
+          if (
+            typeof value !== "string" ||
+            !value.trim() ||
+            (rule.group === "llm_preset" && value !== provider.name)
+          ) {
+            fail_validation(key);
+          }
+          next_meta.name = value.trim();
+          break;
+        }
+        case "api_url": {
+          if (rule.auth !== "api_key" || typeof value !== "string") {
+            fail_validation(key);
+          }
+          next_meta.api_url = value;
+          break;
+        }
+        case "api_key": {
+          // 接口密钥仅限 api_key 模式，且禁止空白或换行符。
+          if (
+            rule.auth !== "api_key" ||
+            typeof value !== "string" ||
+            /[\r\n]/u.test(value) ||
+            !value.trim()
+          ) {
+            fail_validation(key);
+          }
+          next_meta.api_key = value.trim();
+          break;
+        }
+        case "extra_headers":
+          // ACP 模式由本机 CLI 托管请求，不允许自定义请求头。
+          if (rule.auth === "antigravity_acp" || !is_json_record(value)) {
+            fail_validation(key);
+          }
+          next_meta.extra_headers = structuredClone(value);
+          break;
+        case "extra_headers_custom_enable":
+          if (rule.auth === "antigravity_acp" || typeof value !== "boolean") {
+            fail_validation(key);
+          }
+          next_meta.extra_headers_custom_enable = value;
+          break;
+        default:
+          fail_validation(key);
+      }
     }
-    const existing_names = new Set(models.map(({ model }) => model.name));
+    if (rule.auth === "chatgpt_oauth" && next_meta.extra_headers_custom_enable) {
+      const invalid = validate_chatgpt_headers(next_meta.extra_headers);
+      if (invalid) {
+        fail_validation(invalid.field);
+      }
+    }
+    const next_models = entry.models.map(({ model }) =>
+      protocol_changed
+        ? {
+            ...model,
+            request: {
+              ...model.request,
+              speed_level: normalize_model_speed_level(
+                next_meta.protocol,
+                model.request.speed_level,
+              ),
+            },
+          }
+        : model,
+    );
+    providers[index] = this.normalize_provider_entry({ ...next_meta, models: next_models }, rule);
+    return this.persist_config_and_build_snapshot(config, providers);
+  }
+
+  /** 深拷贝用户供应商及旗下全部模型（全部生成新 UUID），插在源供应商紧后一位。 */
+  public copy_provider(request: JsonRecord): ModelPageSnapshotResponse {
+    const provider_id = String(request["provider_id"] ?? "").trim();
+    const { config, providers } = this.load_setting_with_providers();
+    const { index, entry } = this.find_provider_or_raise(providers, provider_id);
+    if (entry.rule.group === "llm_preset") {
+      fail_validation("provider");
+    }
+    // 同名防冲突：按 `_2`、`_3` 递增生成唯一副本名称。
+    const existing_names = new Set(providers.map(({ provider }) => provider.name));
     let suffix = 2;
-    let name = `${source.name}_${suffix}`;
-    while (existing_names.has(name)) name = `${source.name}_${++suffix}`;
-    // 深拷贝嵌套设置，避免源模型与副本共享可变引用。
-    const copy = {
-      ...structuredClone(source),
+    let name = `${entry.provider.name}_${suffix}`;
+    while (existing_names.has(name)) name = `${entry.provider.name}_${++suffix}`;
+    const copied_models = entry.models.map(({ model }) => ({
+      ...structuredClone(model),
+      id: crypto.randomUUID(),
+    }));
+    const copy: ProviderConfig = {
+      ...entry.provider,
+      extra_headers: structuredClone(entry.provider.extra_headers),
       id: crypto.randomUUID(),
       name,
+      models: copied_models,
     };
-    models.splice(index + 1, 0, { model: copy, capability });
-    return this.persist_config_and_build_snapshot(config, models);
+    providers.splice(index + 1, 0, this.normalize_provider_entry(copy, entry.rule));
+    return this.persist_config_and_build_snapshot(config, providers);
   }
 
-  /**
-   * 删除模型并为所有引用该模型的用途重选，防止配置留下悬空引用
-   */
-  public delete_model(request: JsonRecord): ModelPageSnapshotResponse {
-    const config_id = String(request["model_id"] ?? "");
-    const { config, models } = this.load_setting_with_models();
-    const { index, model } = this.find_model_or_raise(models, config_id);
-    const group = this.providers.resolve(model.provider).group;
-    if (group === "llm_preset") throw new AppErrors.AppError("request.validation_failed");
-    const fallback = models.find(
-      ({ model: item }) =>
-        item.id !== config_id && this.providers.resolve(item.provider).group === "llm_user",
-    );
-    if (group === "llm_user" && !fallback)
-      throw new AppErrors.AppError("request.validation_failed");
-    models.splice(index, 1);
-    const selection = config.model_selection;
-    if (selection.agent === config_id) selection.agent = fallback?.model.id ?? "";
-    for (const usage of AGENT_FUNCTION_USAGES) {
-      if (selection[usage] === config_id) selection[usage] = null;
+  /** 删除用户供应商（至少保留 1 个用户供应商），并自动修复被级联删除模型的用途槽。 */
+  public delete_provider(request: JsonRecord): ModelPageSnapshotResponse {
+    const provider_id = String(request["provider_id"] ?? "").trim();
+    const { config, providers } = this.load_setting_with_providers();
+    const { index, entry } = this.find_provider_or_raise(providers, provider_id);
+    if (entry.rule.group === "llm_preset") {
+      fail_validation();
     }
-    return this.persist_config_and_build_snapshot(config, models);
-  }
-
-  /**
-   * 用内置预设重置模型，保留固定配置身份
-   */
-  public reset_preset_model(request: JsonRecord): ModelPageSnapshotResponse {
-    const config_id = String(request["model_id"] ?? "");
-    const { config, models } = this.load_setting_with_models();
-    const { index, model } = this.find_model_or_raise(models, config_id);
-    const rule = this.providers.resolve(model.provider);
-    if (rule.group !== "llm_preset") throw new AppErrors.AppError("request.validation_failed");
-    models[index] = this.normalize_model(
-      create_provider_model(rule, model.id, config["app_language"]),
+    const fallback_provider = providers.find(
+      (item) => item.provider.id !== provider_id && item.rule.group === "llm_user",
     );
-    return this.persist_config_and_build_snapshot(config, models);
+    if (!fallback_provider) {
+      fail_validation();
+    }
+    const removed_model_ids = new Set(entry.models.map(({ model }) => model.id));
+    providers.splice(index, 1);
+    repair_selection_after_removal(
+      config.model_selection,
+      removed_model_ids,
+      fallback_provider.models[0]?.model.id ?? "",
+    );
+    return this.persist_config_and_build_snapshot(config, providers);
   }
 
-  /** 手动退出才重置预设；刷新失效只由认证服务清除凭据。 */
+  /** 重置预设供应商连接与默认单模型，并平滑修复指向该预设旧模型的用途槽。 */
+  public reset_preset_provider(request: JsonRecord): ModelPageSnapshotResponse {
+    const provider_id = String(request["provider_id"] ?? "").trim();
+    const { config, providers } = this.load_setting_with_providers();
+    const { index, entry } = this.find_provider_or_raise(providers, provider_id);
+    if (entry.rule.group !== "llm_preset") {
+      fail_validation();
+    }
+    const previous_model_ids = new Set(entry.models.map(({ model }) => model.id));
+    const reset = create_provider_config(
+      entry.rule,
+      entry.provider.id,
+      crypto.randomUUID(),
+      config["app_language"],
+    );
+    const normalized = this.normalize_provider_entry(reset, entry.rule);
+    providers[index] = normalized;
+    repair_selection_after_removal(
+      config.model_selection,
+      previous_model_ids,
+      normalized.models[0]!.model.id,
+    );
+    return this.persist_config_and_build_snapshot(config, providers);
+  }
+
+  /** 手动退出清除凭据并完整重置 chatgpt 预设供应商；刷新失效仅清除凭据。 */
   public async logout_chatgpt(): Promise<ChatGPTLogoutResponse> {
     if (!this.auth) throw new AppErrors.AppError("runtime.internal_invariant");
     return this.auth.logout((snapshot) => ({
       snapshot,
-      models: this.reset_preset_model({ model_id: "chatgpt" }).snapshot,
+      models: this.reset_preset_provider({ provider_id: "chatgpt" }).snapshot,
     }));
   }
 
-  /** 请求须完整覆盖首个模型所在分组，校验通过后一次保存。 */
-  public reorder_model(request: JsonRecord): ModelPageSnapshotResponse {
-    const ordered_ids_raw = request["ordered_model_ids"];
+  /** 请求须完整覆盖首个供应商所在分组，校验通过后一次保存。 */
+  public reorder_providers(request: JsonRecord): ModelPageSnapshotResponse {
+    const ordered_ids_raw = request["ordered_provider_ids"];
     if (!Array.isArray(ordered_ids_raw)) {
-      throw new AppErrors.AppError("request.validation_failed");
+      fail_validation();
     }
     const ordered_ids = ordered_ids_raw.map((value) => String(value).trim()).filter(Boolean);
     const first_id = ordered_ids[0];
     if (first_id === undefined) {
-      throw new AppErrors.AppError("request.validation_failed");
+      fail_validation();
     }
-    const { config, models } = this.load_setting_with_models();
-    const { model: first } = this.find_model_or_raise(models, first_id);
-    const group = this.providers.resolve(first.provider).group;
-    const by_group = Object.groupBy(
-      models,
-      ({ model }) => this.providers.resolve(model.provider).group,
-    );
+    const { config, providers } = this.load_setting_with_providers();
+    const { entry: first } = this.find_provider_or_raise(providers, first_id);
+    const group = first.rule.group;
+    const by_group = Object.groupBy(providers, ({ rule }) => rule.group);
     const members = by_group[group]!;
-    if (members.length !== ordered_ids.length)
-      throw new AppErrors.AppError("request.validation_failed");
-    const remaining = new Map(members.map((entry) => [entry.model.id, entry]));
+    if (members.length !== ordered_ids.length) {
+      fail_validation();
+    }
+    const remaining = new Map(members.map((entry) => [entry.provider.id, entry]));
     by_group[group] = ordered_ids.map((id) => {
       const entry = remaining.get(id);
-      if (!entry) throw new AppErrors.AppError("request.validation_failed");
+      if (!entry) fail_validation();
       remaining.delete(id); // 再次遇到同一 ID 即判定为重复。
       return entry;
     });
@@ -360,16 +524,15 @@ export class ModelService {
     return this.persist_config_and_build_snapshot(config, reordered);
   }
 
-  /**
-   * Vertex 生成权限不能证明目录权限，因此 API Key 使用已有目录候选。
-   */
+  /** 按供应商连接拉取远端可用模型列表；Vertex 与 ACP 走本地目录/CLI。 */
   public async list_available_models(request: JsonRecord): Promise<ModelListResult> {
-    const { model } = this.read_model(request);
-    if (model.protocol === "antigravity-acp") {
+    const { provider, rule } = this.read_provider(request);
+    if (rule.auth === "antigravity_acp") {
       if (!this.acp) throw new AppErrors.AppError("runtime.internal_invariant");
       return { models: await this.acp.list_models() };
     }
-    if (model.protocol === "google-vertex") {
+    // Vertex 没有公开通用 /models 列表端点，从本地 Pi 目录筛选支持文本输入的模型。
+    if (provider.protocol === "google-vertex") {
       const candidates = this.catalog
         .read()
         .models.filter(
@@ -385,24 +548,198 @@ export class ModelService {
       };
     }
     const endpoint = resolve_model_endpoint(
-      model.api_url,
-      model.protocol,
-      model.model_id,
-      this.providers.resolve(model.provider).urls[model.protocol],
+      provider.api_url,
+      provider.protocol,
+      "",
+      rule.urls[provider.protocol],
+      rule.auth,
     );
-    return { models: await list_available_models(model, endpoint.base_url, this.auth) };
+    return {
+      models: await list_available_models(
+        {
+          auth: rule.auth,
+          protocol: provider.protocol,
+          api_key: provider.api_key,
+          extra_headers: provider.extra_headers,
+          extra_headers_custom_enable: provider.extra_headers_custom_enable,
+        },
+        endpoint.base_url,
+        this.auth,
+      ),
+    };
   }
 
-  /** 按当前目录校正配置后测试所选模型。 */
-  public async test_model(request: JsonRecord): Promise<ModelTestResponse> {
-    const { config, model } = this.read_model(request);
-    return this.model_test.run(config, this.normalize_model(model).model);
+  /** 向指定供应商批量追加 1..N 个模型（自动去重已有项，净新增为空时拒绝）。 */
+  public add_provider_models(request: JsonRecord): ModelPageSnapshotResponse {
+    const provider_id = String(request["provider_id"] ?? "").trim();
+    const raw_model_ids = request["model_ids"];
+    if (!Array.isArray(raw_model_ids) || raw_model_ids.length === 0) {
+      fail_validation("model_ids");
+    }
+    const { config, providers } = this.load_setting_with_providers();
+    const { entry } = this.find_provider_or_raise(providers, provider_id);
+    const seen = new Set(entry.models.map(({ model }) => model.model_id));
+    const added_ids: string[] = [];
+    for (const item of raw_model_ids) {
+      if (typeof item !== "string" || !item.trim()) {
+        fail_validation("model_ids");
+      }
+      const trimmed = item.trim();
+      if (seen.has(trimmed)) continue;
+      seen.add(trimmed);
+      added_ids.push(trimmed);
+    }
+    if (added_ids.length === 0) {
+      fail_validation("model_ids");
+    }
+    for (const model_id of added_ids) {
+      const model = create_provider_model_entry(
+        entry.rule,
+        crypto.randomUUID(),
+        model_id,
+        undefined,
+        entry.provider.protocol,
+      );
+      entry.models.push(this.normalize_provider_model(entry.provider, model, entry.rule));
+    }
+    return this.persist_config_and_build_snapshot(config, providers);
+  }
+
+  /** 更新供应商下单个模型参数（支持全模型修改 `model_id`，校验同供应商唯一性并重算能力）。 */
+  public update_provider_model(request: JsonRecord): ModelPageSnapshotResponse {
+    const provider_id = String(request["provider_id"] ?? "").trim();
+    const entry_id = String(request["id"] ?? "").trim();
+    const patch = request["patch"];
+    if (!is_json_record(patch)) {
+      fail_validation();
+    }
+    const { config, providers } = this.load_setting_with_providers();
+    const { entry: provider_entry } = this.find_provider_or_raise(providers, provider_id);
+    const { index: model_index, entry: model_entry } = this.find_model_in_provider_or_raise(
+      provider_entry,
+      entry_id,
+    );
+    const { provider, rule } = provider_entry;
+    const current = model_entry.model;
+    const result: MutableJsonRecord = { ...current };
+
+    for (const [key, value] of Object.entries(patch)) {
+      switch (key) {
+        case "model_id": {
+          if (typeof value !== "string" || !value.trim()) {
+            fail_validation(key);
+          }
+          const text = value.trim();
+          const duplicated = provider_entry.models.some(
+            ({ model }) => model.id !== current.id && model.model_id === text,
+          );
+          if (duplicated) {
+            fail_validation(key);
+          }
+          result["model_id"] = text;
+          break;
+        }
+        case "agent":
+          // ACP 容量由本机代理上报，不允许手动覆写。
+          if (!is_json_record(value) || rule.auth === "antigravity_acp") {
+            fail_validation(key);
+          }
+          result["agent"] = { ...current.agent, ...value };
+          break;
+        case "thinking":
+          if (
+            !is_json_record(value) ||
+            (Object.hasOwn(value, "level") && !is_model_thinking_level(value["level"]))
+          ) {
+            fail_validation(key);
+          }
+          result["thinking"] = { ...current.thinking, ...value };
+          break;
+        case "request":
+          // ACP 禁止自定义请求体；仅允许模型归属字段进入此补丁。
+          if (
+            !is_json_record(value) ||
+            Object.keys(value).some((field) => !MODEL_REQUEST_PATCH_KEYS.has(field)) ||
+            (Object.hasOwn(value, "speed_level") && !is_model_speed_level(value["speed_level"])) ||
+            (rule.auth === "antigravity_acp" &&
+              (Object.hasOwn(value, "extra_body") ||
+                Object.hasOwn(value, "extra_body_custom_enable"))) ||
+            (Object.hasOwn(value, "extra_body") && !is_json_record(value["extra_body"])) ||
+            (Object.hasOwn(value, "extra_body_custom_enable") &&
+              typeof value["extra_body_custom_enable"] !== "boolean")
+          ) {
+            fail_validation(key);
+          }
+          result["request"] = { ...current.request, ...value };
+          break;
+        case "threshold":
+        case "generation":
+          if (!is_json_record(value)) {
+            fail_validation(key);
+          }
+          result[key] = { ...current[key], ...value };
+          break;
+        default:
+          fail_validation(key);
+      }
+    }
+
+    const normalized_model = normalize_provider_model_config(
+      result,
+      provider.protocol,
+      current.id,
+      current.model_id,
+    );
+    // ChatGPT OAuth 端点不支持自定义采样参数。
+    if (rule.auth === "chatgpt_oauth") {
+      const invalid = validate_chatgpt_generation(normalized_model.generation);
+      if (invalid) {
+        fail_validation(invalid.field);
+      }
+    }
+    provider_entry.models[model_index] = this.normalize_provider_model(
+      provider,
+      normalized_model,
+      rule,
+    );
+    return this.persist_config_and_build_snapshot(config, providers);
+  }
+
+  /** 删除供应商下的单条模型（禁止删最后 1 个，悬空用途槽安全回退）。 */
+  public delete_provider_model(request: JsonRecord): ModelPageSnapshotResponse {
+    const provider_id = String(request["provider_id"] ?? "").trim();
+    const entry_id = String(request["id"] ?? "").trim();
+    const { config, providers } = this.load_setting_with_providers();
+    const { entry: provider_entry } = this.find_provider_or_raise(providers, provider_id);
+    const { index: model_index } = this.find_model_in_provider_or_raise(provider_entry, entry_id);
+    if (provider_entry.models.length <= 1) {
+      fail_validation();
+    }
+    provider_entry.models.splice(model_index, 1);
+    // 主控优先回退到同供应商剩余的首个模型，保持上下文连贯。
+    repair_selection_after_removal(
+      config.model_selection,
+      new Set([entry_id]),
+      provider_entry.models[0]!.model.id,
+    );
+    return this.persist_config_and_build_snapshot(config, providers);
+  }
+
+  /** 组合供应商连接与目标模型配置，按当前目录校正后执行连通测试。 */
+  public async test_provider_model(request: JsonRecord): Promise<ModelTestResponse> {
+    const { config, provider, rule } = this.read_provider(request);
+    const entry_id = String(request["id"] ?? "").trim();
+    const model = provider.models.find((item) => item.id === entry_id);
+    if (!model) throw new AppErrors.AppError("model.not_found");
+    const normalized = this.normalize_provider_model(provider, model, rule);
+    const runtime_model = build_runtime_model_config(provider, normalized.model, rule);
+    return this.model_test.run(config, runtime_model);
   }
 
   /** 在本次配置副本中查找，修改到提交时才生效。 */
   private find_search_model(models: readonly SearchModelConfig[], id: unknown) {
     const entry = models.find((item) => item.id === id);
-    if (!entry) throw new AppErrors.AppError("request.validation_failed");
+    if (!entry) fail_validation();
     return entry;
   }
 
@@ -413,36 +750,36 @@ export class ModelService {
       !is_json_record(patch) ||
       Object.keys(patch).length !== 1 ||
       !valid_search_key(patch["api_key"])
-    )
-      throw new AppErrors.AppError("request.validation_failed");
-    const { config, models } = this.load_setting_with_models();
+    ) {
+      fail_validation();
+    }
+    const { config, providers } = this.load_setting_with_providers();
     const entry = this.find_search_model(config.search_models, request["id"]);
     entry.api_key = patch["api_key"].trim();
-    return this.persist_config_and_build_snapshot(config, models);
+    return this.persist_config_and_build_snapshot(config, providers);
   }
 
   /** 重置密钥并保留供应商的选择和顺序。 */
   public reset_search_model(request: JsonRecord) {
-    const { config, models } = this.load_setting_with_models();
+    const { config, providers } = this.load_setting_with_providers();
     const entry = this.find_search_model(config.search_models, request["id"]);
     entry.api_key = NO_KEY_REQUIRED;
-    return this.persist_config_and_build_snapshot(config, models);
+    return this.persist_config_and_build_snapshot(config, providers);
   }
 
   /** 排序须完整覆盖现有条目；移除已消费的 ID 同时检出重复。 */
   public reorder_search_models(request: JsonRecord) {
-    const { config, models } = this.load_setting_with_models();
+    const { config, providers } = this.load_setting_with_providers();
     const remaining = new Map(config.search_models.map((item) => [item.id, item]));
     const ids = request["ordered_ids"];
-    if (!Array.isArray(ids) || ids.length !== remaining.size)
-      throw new AppErrors.AppError("request.validation_failed");
+    if (!Array.isArray(ids) || ids.length !== remaining.size) fail_validation();
     config.search_models = ids.map((id) => {
       const entry = is_search_provider_id(id) ? remaining.get(id) : undefined;
-      if (!entry) throw new AppErrors.AppError("request.validation_failed");
+      if (!entry) fail_validation();
       remaining.delete(entry.id);
       return entry;
     });
-    return this.persist_config_and_build_snapshot(config, models);
+    return this.persist_config_and_build_snapshot(config, providers);
   }
 
   /** 测试读取已保存的搜索凭据，无需解析 LLM 能力。 */
@@ -460,203 +797,214 @@ export class ModelService {
     return this.model_test.dispose();
   }
 
-  /** 列表和测试请求只解析选定的模型。 */
-  private read_model(request: JsonRecord) {
+  /** 列表与测试请求只解析选定的供应商。 */
+  private read_provider(request: JsonRecord) {
     const config = this.app_setting_service.read_setting();
-    const config_id = String(request["model_id"] ?? "");
-    const record = read_config_model_records(config).find(
-      (item) => String(item["id"] ?? "") === config_id,
+    const provider_id = String(request["provider_id"] ?? "").trim();
+    const record = read_config_provider_records(config).find(
+      (item) => String(item["id"] ?? "") === provider_id,
     );
     if (!record) throw new AppErrors.AppError("model.not_found");
-    const model = normalize_model_config(record, "", this.providers.resolve(record["provider"]));
-    return { config, model };
+    const rule = this.providers.resolve(record["provider"]);
+    const provider = normalize_provider_config(
+      record,
+      provider_id,
+      rule,
+      () => crypto.randomUUID(),
+      config["app_language"],
+    );
+    return { config, provider, rule };
   }
 
-  /**
-   * 保存编辑结果后返回独立的管理快照。
-   */
+  /** 唯一配置落盘出口；历史 `models` 键由 `Setting.to_json()` 统一移除。 */
+  private save_providers(
+    config: ModelSettings,
+    providers: readonly NormalizedProvider[],
+    persisted = providers.map((entry) => this.export_provider(entry)),
+  ): void {
+    this.app_setting_service.save_setting({ ...config, providers: persisted });
+  }
+
+  /** 保存编辑结果后返回独立的管理快照。 */
   private persist_config_and_build_snapshot(
     config: ModelSettings,
-    models: ModelEntry[],
+    providers: readonly NormalizedProvider[],
   ): ModelPageSnapshotResponse {
-    // 设置服务缓存嵌套配置，不能与返回的管理快照共享可变对象。
-    this.app_setting_service.save_setting({
-      ...config,
-      models: structuredClone(models.map(({ model }) => model)),
-    });
-    return this.build_snapshot_response(config, models);
+    this.save_providers(config, providers);
+    return this.build_snapshot_response(config, providers);
   }
 
   /** 读取当前配置，目录刷新和编辑操作在各自的写入时机应用校正。 */
-  private load_setting_with_models(persist_changes = false, catalog = this.catalog.read()) {
+  private load_setting_with_providers(persist_changes = false, catalog = this.catalog.read()) {
     const config = this.app_setting_service.read_setting();
-    const models = read_config_model_records(config).map((record) =>
-      normalize_model_config(record, "", this.providers.resolve(record["provider"])),
-    );
-    return this.apply_model_settings(
+    const providers = read_config_provider_records(config).map((record) => {
+      const rule = this.providers.resolve(record["provider"]);
+      const fallback_id =
+        rule.group === "llm_preset" ||
+        (typeof record["id"] === "string" && record["id"].trim() !== "")
+          ? ""
+          : crypto.randomUUID();
+      return normalize_provider_config(
+        record,
+        fallback_id,
+        rule,
+        () => crypto.randomUUID(),
+        config["app_language"],
+      );
+    });
+    return this.apply_provider_settings(
       config,
-      models,
+      providers,
       config["model_selection"],
       persist_changes,
       catalog,
     );
   }
 
-  /** 模型与用途选择同时校正，编辑操作推迟到提交时写入。 */
-  private apply_model_settings(
+  /** 供应商、子模型能力与用途选择同时校正，编辑操作推迟到提交时写入。 */
+  private apply_provider_settings(
     config: MutableJsonRecord,
-    records: ModelConfig[],
+    records: ProviderConfig[],
     selection: unknown,
     persist_changes: boolean,
     catalog: PiModelIndex,
   ) {
     const locale = resolve_app_locale(config["app_language"]);
-    const models = records.map((model) => {
-      const rule = this.providers.resolve(model.provider);
-      const normalized = this.normalize_model(model, catalog);
-      if (rule.group === "llm_preset")
-        normalized.model.name = get_provider_display_name(rule, locale);
-      return normalized;
+    const providers = records.map((record) => {
+      const rule = this.providers.resolve(record.provider);
+      const provider: ProviderConfig =
+        rule.group === "llm_preset"
+          ? { ...record, name: get_provider_display_name(rule, locale) }
+          : record;
+      return this.normalize_provider_entry(provider, rule, catalog);
     });
-    const model_selection = this.normalize_selection_for_models(selection, models);
+    const model_selection = this.normalize_selection_for_providers(selection, providers);
     const search_models = normalize_search_models(config["search_models"]);
     const updated: ModelSettings = { ...config, model_selection, search_models };
+    // 仅当存在历史 `models` 键或任一受管配置发生实际变更时才落盘。
     if (persist_changes) {
-      const configs = models.map(({ model }) => model);
+      const persisted = providers.map((entry) => this.export_provider(entry));
+      const has_legacy_models_key =
+        Object.hasOwn(config, "models") && config["models"] !== undefined;
       if (
-        !isDeepStrictEqual(config["models"], configs) ||
-        !isDeepStrictEqual(config["model_selection"], model_selection)
-      )
-        this.app_setting_service.save_setting({ ...updated, models: configs });
+        has_legacy_models_key ||
+        !isDeepStrictEqual(config["providers"], persisted) ||
+        !isDeepStrictEqual(config["model_selection"], model_selection) ||
+        !isDeepStrictEqual(config["search_models"], search_models)
+      ) {
+        this.save_providers(updated, providers, persisted);
+      }
     }
-    return { config: updated, models };
+    return { config: updated, providers };
   }
 
-  /** 持久化前按当前能力目录修正思考等级与 Agent 容量。 */
-  private normalize_model(normalized: ModelConfig, catalog = this.catalog.read()): ModelEntry {
-    const capability = resolve_model_capability(normalized, catalog, this.providers, this.acp);
+  /** 将供应商连接元数据与归一化子模型列表组装为持久化对象。 */
+  private export_provider(entry: NormalizedProvider): ProviderConfig {
+    return {
+      ...entry.provider,
+      models: entry.models.map(({ model }) => model),
+    };
+  }
+
+  /** 对单个供应商下全部子模型执行能力校正。 */
+  private normalize_provider_entry(
+    provider: ProviderConfig,
+    rule: ProviderCatalogEntry,
+    catalog = this.catalog.read(),
+  ): NormalizedProvider {
+    const { models: raw_models, ...meta } = provider;
+    const models = raw_models.map((model) =>
+      this.normalize_provider_model(meta, model, rule, catalog),
+    );
+    return { provider: meta, rule, models };
+  }
+
+  /** 持久化前按当前能力目录修正单个模型的思考等级与 Agent 容量。 */
+  private normalize_provider_model(
+    provider: Readonly<Omit<ProviderConfig, "models">>,
+    model: ProviderModelConfig,
+    rule: ProviderCatalogEntry,
+    catalog = this.catalog.read(),
+  ): NormalizedProviderModel {
+    const runtime = build_runtime_model_config(provider, model, rule);
+    const capability = resolve_model_capability(runtime, catalog, this.providers, this.acp);
     const thinking_level = adjust_model_thinking_level(
-      normalized.thinking.level,
+      model.thinking.level,
       capability.available_thinking_levels,
     );
     return {
-      model: { ...normalized, agent: capability.agent_config, thinking: { level: thinking_level } },
+      model: { ...model, agent: capability.agent_config, thinking: { level: thinking_level } },
       capability,
     };
   }
 
-  /** 合并模型的可编辑字段，再按供应商规则生成可保存的配置。 */
-  private apply_patch(model: ModelConfig, patch: JsonRecord): ModelEntry {
-    const rule = this.providers.resolve(model.provider);
-    const result: JsonRecord = { ...model };
-    for (const [key, value] of Object.entries(patch)) {
-      switch (key) {
-        case "protocol":
-          if (!supports_provider_protocol(rule, value))
-            throw new AppErrors.AppError("request.validation_failed", {
-              public_details: { field: key },
-            });
-          result[key] = value;
-          if (
-            value !== model.protocol &&
-            !Object.hasOwn(patch, "api_url") &&
-            is_default_provider_api_url(model.api_url, model.protocol, rule.urls[model.protocol])
-          )
-            result["api_url"] = rule.urls[value] ?? "";
-          break;
-        case "name":
-        case "api_url":
-        case "api_key":
-        case "model_id": {
-          const text = String(value ?? "");
-          if (
-            ((key === "name" || key === "model_id") && !text.trim()) ||
-            (key === "name" && rule.group === "llm_preset" && value !== model.name) ||
-            ((key === "api_key" || key === "api_url") && get_model_access(model) !== "api_key") ||
-            (key === "api_key" && (/[\r\n]/u.test(text) || !text.trim()))
-          )
-            throw new AppErrors.AppError("request.validation_failed", {
-              public_details: { field: key },
-            });
-          result[key] = key === "api_url" ? text : text.trim();
-          break;
-        }
-        case "agent":
-        case "thinking":
-        case "threshold":
-        case "generation":
-        case "request":
-          if (
-            !is_json_record(value) ||
-            (key === "thinking" &&
-              Object.hasOwn(value, "level") &&
-              !is_model_thinking_level(value["level"])) ||
-            (key === "agent" &&
-              (model.protocol === "antigravity-acp" ||
-                Object.keys(value).some((field) => !MODEL_AGENT_PATCH_KEYS.has(field))))
-          ) {
-            throw new AppErrors.AppError("request.validation_failed", {
-              public_details: { field: key },
-            });
-          }
-          result[key] = { ...model[key], ...value };
-          break;
-        default:
-          throw new AppErrors.AppError("request.validation_failed", {
-            public_details: { field: key },
-          });
+  /** 查找供应商实例，未命中抛出稳定业务错误。 */
+  private find_provider_or_raise(
+    providers: readonly NormalizedProvider[],
+    provider_id: string,
+  ): { index: number; entry: NormalizedProvider } {
+    const index = providers.findIndex(({ provider }) => provider.id === provider_id);
+    const entry = providers[index];
+    if (entry === undefined) throw new AppErrors.AppError("model.not_found");
+    return { index, entry };
+  }
+
+  /** 在指定供应商内查找单模型，未命中抛出稳定业务错误。 */
+  private find_model_in_provider_or_raise(
+    provider_entry: NormalizedProvider,
+    entry_id: string,
+  ): { index: number; entry: NormalizedProviderModel } {
+    const index = provider_entry.models.findIndex(({ model }) => model.id === entry_id);
+    const entry = provider_entry.models[index];
+    if (entry === undefined) throw new AppErrors.AppError("model.not_found");
+    return { index, entry };
+  }
+
+  /** 跨全部供应商按模型 UUID 查找，供用途槽选择与等级调整使用。 */
+  private find_model_across_providers_or_raise(
+    providers: readonly NormalizedProvider[],
+    entry_id: string,
+  ): {
+    provider: NormalizedProvider;
+    model_index: number;
+    entry: NormalizedProviderModel;
+  } {
+    for (const provider of providers) {
+      const model_index = provider.models.findIndex(({ model }) => model.id === entry_id);
+      if (model_index >= 0) {
+        return { provider, model_index, entry: provider.models[model_index]! };
       }
     }
-    const normalized = normalize_model_config(result, model.id, rule);
-    if (get_model_access(model) === "chatgpt") {
-      const { request, generation } = normalized;
-      const invalid = validate_chatgpt_model_patch(
-        generation,
-        request.extra_headers_custom_enable ? request.extra_headers : {},
-      );
-      if (invalid)
-        throw new AppErrors.AppError("request.validation_failed", {
-          public_details: { field: invalid.field },
-        });
-    }
-    return this.normalize_model(normalized);
+    throw new AppErrors.AppError("model.not_found");
   }
 
-  /**
-   * 查找模型位置并给出业务错误，避免静默错写
-   */
-  private find_model_or_raise(
-    models: readonly ModelEntry[],
-    config_id: string,
-  ): ModelEntry & { index: number } {
-    const index = models.findIndex(({ model }) => model.id === config_id);
-    const entry = models[index];
-    if (entry === undefined) {
-      throw new AppErrors.AppError("model.not_found");
-    }
-    return { index, ...entry };
-  }
-
-  /** 只保留仍存在的模型 ID，主控失效回退首项，可跟随用途回退 null。 */
-  private normalize_selection_for_models(
+  /** 只保留仍存在的模型 UUID，主控失效回退首个模型，可跟随用途回退 null。 */
+  private normalize_selection_for_providers(
     value: unknown,
-    models: readonly ModelEntry[],
+    providers: readonly NormalizedProvider[],
   ): ModelSelection {
     const selection = normalize_model_selection(value);
-    const available_ids = new Set(models.map(({ model }) => model.id));
-    const fallback_id = models[0]?.model.id ?? "";
+    const available_ids = new Set<string>();
+    let fallback_id = "";
+    for (const provider of providers) {
+      for (const { model } of provider.models) {
+        if (!fallback_id) fallback_id = model.id;
+        available_ids.add(model.id);
+      }
+    }
     if (!available_ids.has(selection.agent)) selection.agent = fallback_id;
     for (const usage of AGENT_FUNCTION_USAGES) {
-      if (selection[usage] !== null && !available_ids.has(selection[usage]))
+      if (selection[usage] !== null && !available_ids.has(selection[usage])) {
         selection[usage] = null;
+      }
     }
     return selection;
   }
 
-  /** 模型条目属于本次读取，写入设置缓存时另行复制。 */
+  /** 构造模型管理页全量快照（在输出边界隔离嵌套引用）。 */
   private build_snapshot_response(
     config: ModelSettings,
-    models: readonly ModelEntry[],
+    providers: readonly NormalizedProvider[],
   ): ModelPageSnapshotResponse {
     return {
       snapshot: {
@@ -666,38 +1014,53 @@ export class ModelService {
           ...SEARCH_PROVIDERS[item.id],
           icon: this.providers.get_search_icon(item.id),
         })),
-        models: models.map(({ model, capability }) => ({
-          ...model,
-          group: this.providers.resolve(model.provider).group,
-          agent_limits: capability.agent_limits,
-          available_thinking_levels: [...capability.available_thinking_levels],
+        providers: providers.map(({ provider, rule, models }) => ({
+          id: provider.id,
+          provider: provider.provider,
+          name: provider.name,
+          protocol: provider.protocol,
+          api_url: provider.api_url,
+          api_key: provider.api_key,
+          extra_headers: structuredClone(provider.extra_headers),
+          extra_headers_custom_enable: provider.extra_headers_custom_enable,
+          group: rule.group,
+          auth: rule.auth,
+          models: models.map(({ model, capability }) => ({
+            ...structuredClone(model),
+            agent_limits: capability.agent_limits,
+            available_thinking_levels: [...capability.available_thinking_levels],
+          })),
         })),
       },
     };
   }
 
-  /** 生成任务入口需要的窄快照，只公开模型选择与直接控制所需的非敏感配置。 */
+  /** 生成任务入口需要的非敏感窄快照，按用户配置顺序输出供应商实例与旗下模型。 */
   private build_selection_snapshot(
     config: ModelSettings,
-    models: readonly ModelEntry[],
+    providers: readonly NormalizedProvider[],
   ): ModelSelectionSnapshot {
-    const providers = new Map<string, ModelSelectionProvider>();
-    const options = models.map(({ model, capability }) => {
-      const provider = this.providers.resolve(model.provider);
-      providers.set(provider.provider_id, {
-        provider_id: provider.provider_id,
-        icon: provider.icon,
+    const selection_providers: ModelSelectionProvider[] = [];
+    const options: ModelSelectionOption[] = [];
+    for (const { provider, rule, models } of providers) {
+      selection_providers.push({
+        id: provider.id,
+        group: rule.group,
+        name: provider.name,
+        icon: rule.icon,
       });
-      return {
-        id: model.id,
-        provider: provider.provider_id,
-        group: provider.group,
-        name: model.name,
-        agent_limits: capability.agent_limits,
-        thinking_level: model.thinking.level,
-        available_thinking_levels: [...capability.available_thinking_levels],
-      };
-    });
+      for (const { model, capability } of models) {
+        options.push({
+          id: model.id,
+          provider_id: provider.id,
+          provider_name: provider.name,
+          model_id: model.model_id,
+          agent_limits: capability.agent_limits,
+          thinking_level: model.thinking.level,
+          available_thinking_levels: [...capability.available_thinking_levels],
+        });
+      }
+    }
     return {
       model_selection: { ...config.model_selection },
       search_models: config.search_models.map(({ id }) => ({
@@ -706,7 +1069,7 @@ export class ModelService {
         icon: this.providers.get_search_icon(id),
       })),
       models: options,
-      providers: [...providers.values()],
+      providers: selection_providers,
     };
   }
 }

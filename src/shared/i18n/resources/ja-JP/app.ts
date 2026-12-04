@@ -17,7 +17,11 @@ export const ja_jp_app = {
   },
   model: {
     catalog_updated: "モデルデータベースを更新しました",
-    group: { search: "マイ検索", llm_preset: "プリセットモデル", llm_user: "マイモデル" },
+    group: {
+      search: "検索プロバイダー",
+      llm_preset: "プリセットプロバイダー",
+      llm_user: "マイプロバイダー",
+    },
     usage: {
       agent_search: "検索モデル",
       agent_search_description:
@@ -308,7 +312,6 @@ export const ja_jp_app = {
     provider: "プロバイダー",
     api_type: "API タイプ",
     api_url: "API アドレス",
-    model_name: "モデル名",
     model_id: "モデルID",
     test_instruction: "テスト指示：",
     request_messages: "タスクの指示：",

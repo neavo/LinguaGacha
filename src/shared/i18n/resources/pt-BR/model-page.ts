@@ -12,7 +12,7 @@ export const pt_br_model_page = {
     open_login_page: "Abrir página de login",
     copy_link: "Copiar link",
     copied: "Copiado",
-    success: "Clique para entrar …",
+    success: "Conectado",
     login: "Clique para entrar",
     logout: "Sair",
   },
@@ -26,11 +26,11 @@ export const pt_br_model_page = {
   },
   action: {
     open_download_page: "Abrir página de download",
-    reset: "Redefinir modelo",
-    delete: "Excluir modelo",
+    settings: "Configurações",
+    reset: "Redefinir",
+    delete: "Excluir",
     copy: "Duplicar",
-    basic_settings: "Configurações básicas",
-    advanced_settings: "Configurações avançadas",
+    edit: "Editar",
     input: "Entrada",
     fetch: "Buscar",
     test: "Testar",
@@ -39,25 +39,31 @@ export const pt_br_model_page = {
     selector: {
       search_placeholder: "Filtrar …",
       empty: "Sem dados válidos …",
+      added: "Adicionado",
     },
   },
   confirm: {
     logout: { description: "Confirma a saída da conta …?" },
     delete: {
+      description: "Confirma a exclusão do provedor …?",
+    },
+    delete_model: {
       description: "Confirma a exclusão do modelo …?",
     },
     reset: {
-      description: "Confirma a redefinição do modelo …?",
+      description: "Confirma a redefinição do provedor …?",
     },
   },
   feedback: {
     search_api_key_not_configured: "Configure primeiro a chave de API deste provedor de pesquisa.",
     protocol_changed_check_api_url:
       "Protocolo alterado. Verifique se a URL da API precisa ser atualizada …",
-    delete_last_one: "Mantenha pelo menos um modelo em Meus modelos",
+    delete_last_provider: "Mantenha pelo menos um provedor …",
+    delete_last_model: "Mantenha pelo menos um modelo …",
     agent_limits_adjusted: "Configurações inválidas foram ajustadas para valores válidos …",
     api_key_invalid: "Insira uma chave de API em uma única linha.",
     model_id_required: "Insira um ID de modelo.",
+    model_id_duplicated: "ID de modelo duplicado",
     integer_range_invalid: "Insira um número inteiro entre {MIN} e {MAX}.",
     decimal_range_invalid: "Insira um número entre {MIN} e {MAX}.",
     json_format_error: "Erro no formato JSON. Insira um objeto JSON válido …",
@@ -67,7 +73,11 @@ export const pt_br_model_page = {
     docs: { title: "Documentação oficial" },
     protocol: {
       title: "Protocolo da API",
-      description: "Protocolo de requisição usado nesta configuração de modelo",
+      description: "Protocolo de requisição usado por este provedor",
+    },
+    models: {
+      title: "Modelos",
+      auto: "Auto",
     },
     speed: {
       ultrafast: "UltraFast",
@@ -90,13 +100,12 @@ export const pt_br_model_page = {
     },
     name: {
       title: "Nome de exibição",
-      description: "Identifica esta configuração de modelo no aplicativo",
+      description: "Identifica este provedor no aplicativo",
       placeholder: "Digite um nome de exibição …",
     },
     api_url: {
       title: "URL da API",
-      description:
-        "Verifique a URL abaixo com atenção para evitar erros, como a falta ou excesso de /v1",
+      description: "URL de requisição {URL}",
       placeholder: "Digite a URL da API …",
     },
     api_key: {
@@ -106,7 +115,7 @@ export const pt_br_model_page = {
     },
     model_id: {
       title: "Identificador do modelo",
-      description: "Identificador do modelo atual: {MODEL}",
+      description: "Identificador de modelo remoto enviado ao provedor",
       placeholder: "Digite o identificador do modelo …",
     },
     thinking: {

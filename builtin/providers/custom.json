@@ -5,6 +5,7 @@
   "name_zh": "自定义供应商",
   "order": 1800,
   "group": "llm_user",
+  "auth": "api_key",
   "protocol": "openai-completions",
   "urls": {
     "openai-completions": "https://api.openai.com/v1",
@@ -14,7 +15,7 @@
     "google-vertex": "https://aiplatform.googleapis.com/v1"
   },
   "api_key": "no_key_required",
-  "model_id": "",
+  "model_id": "no_model_required",
   "thinking": {
     "level": "DEFAULT"
   },

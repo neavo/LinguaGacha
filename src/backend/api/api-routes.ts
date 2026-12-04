@@ -34,16 +34,16 @@ export interface ApiRouteContext {
  */
 export function register_api_routes(context: ApiRouteContext): void {
   const services = context.services;
-  const request_data = ({ projectId: _projectId, ...data }: JsonRecord): JsonRecord => data;
-  const scope = (id: unknown) => services.projects.require(id);
-  const project = (body: JsonRecord) => scope(body.projectId);
+  const request_data = ({ projectId: _projectId, ...data }: JsonRecord): JsonRecord => data; // 剥离路由层工程 ID 后透传业务载荷
+  const scope = (id: unknown) => services.projects.require(id); // 定位已打开工程上下文
+  const project = (body: JsonRecord) => scope(body.projectId); // 从 POST 请求体定位工程上下文
   const require_agent = (projectId: unknown) => {
     const agent = scope(projectId).agent;
     if (agent === undefined) throw new AppError("runtime.disposed");
     return agent;
-  };
-  const chat = (body: JsonRecord) => require_agent(body.projectId);
-  const query_chat = (params: URLSearchParams) => require_agent(params.get("projectId"));
+  }; // 取得工程内 Agent 服务，未就绪或已销毁时拒绝
+  const chat = (body: JsonRecord) => require_agent(body.projectId); // 从 POST 请求体取得 Agent 服务
+  const query_chat = (params: URLSearchParams) => require_agent(params.get("projectId")); // 从查询参数取得 Agent 服务
   // 工程内相同的预览路径在重置后可以指向其他文件。
   const preview_agent = (projectId: unknown, chatId: unknown) => {
     const agent = require_agent(projectId);
@@ -125,6 +125,7 @@ export function register_api_routes(context: ApiRouteContext): void {
   context.postJson("/api/agent/input-status", (body) =>
     chat(body).input_command_status(request_data(body)),
   );
+  // 上传流允许空请求体（例如空文件），缺省时补齐已关闭的空流。
   context.request("POST", "/api/agent/uploads", async (request) => {
     const query = new URL(request.url).searchParams;
     const name = query.get("name");
@@ -144,6 +145,7 @@ export function register_api_routes(context: ApiRouteContext): void {
       ),
     );
   });
+  // 非图片附件强制 attachment 下载并禁止内容嗅探，防止浏览器内联执行不可信文件。
   context.request("GET", "/api/agent/uploads/:id", (request) => {
     const id = new URL(request.url).pathname.split("/").at(-1)!;
     const { file, stream } = query_chat(new URL(request.url).searchParams).read_upload(id);
@@ -352,19 +354,26 @@ export function register_api_routes(context: ApiRouteContext): void {
     Response.json(ok({ providers: services.modelProviders.list() })),
   );
   context.postJson("/api/models/snapshot", () => models.get_snapshot());
-  context.postJson("/api/models/update", (body) => models.update_model(body));
   context.postJson("/api/models/select", (body) => models.select_model(body));
-  context.postJson("/api/models/add", (body) => models.add_model(body));
-  context.postJson("/api/models/copy", (body) => models.copy_model(body));
-  context.postJson("/api/models/delete", (body) => models.delete_model(body));
-  context.postJson("/api/models/reset-preset", (body) => models.reset_preset_model(body));
-  context.postJson("/api/models/reorder", (body) => models.reorder_model(body));
-  context.postJson("/api/models/list-available", (body) => models.list_available_models(body));
+  context.postJson("/api/models/providers/add", (body) => models.add_provider(body));
+  context.postJson("/api/models/providers/update", (body) => models.update_provider(body));
+  context.postJson("/api/models/providers/copy", (body) => models.copy_provider(body));
+  context.postJson("/api/models/providers/delete", (body) => models.delete_provider(body));
+  context.postJson("/api/models/providers/reset-preset", (body) =>
+    models.reset_preset_provider(body),
+  );
+  context.postJson("/api/models/providers/reorder", (body) => models.reorder_providers(body));
+  context.postJson("/api/models/providers/list-available", (body) =>
+    models.list_available_models(body),
+  );
+  context.postJson("/api/models/entries/add", (body) => models.add_provider_models(body));
+  context.postJson("/api/models/entries/update", (body) => models.update_provider_model(body));
+  context.postJson("/api/models/entries/delete", (body) => models.delete_provider_model(body));
+  context.postJson("/api/models/entries/test", (body) => models.test_provider_model(body));
   context.postJson("/api/models/search/update", (body) => models.update_search_model(body));
   context.postJson("/api/models/search/reset", (body) => models.reset_search_model(body));
   context.postJson("/api/models/search/reorder", (body) => models.reorder_search_models(body));
   context.postJson("/api/models/search/test", (body) => models.test_search_model(body));
-  context.postJson("/api/models/test", (body) => models.test_model(body));
 
   context.postJson("/api/batch-translation/start", (body) =>
     project(body).batchTranslation.start(request_data(body)),

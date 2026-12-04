@@ -1,12 +1,31 @@
+import type { JsonRecord } from "../domain/json";
 import type { SearchModelConfig } from "../domain/search";
-import type { ModelConfig, ModelSelection, ModelThinkingLevel } from "../domain/model";
-import type { ModelAgentLimits } from "../domain/model-agent";
-import type { ModelGroup, ProviderCatalogEntry } from "../domain/model-provider";
+import type {
+  ModelAuthMode,
+  ModelGenerationConfig,
+  ModelGroup,
+  ModelProtocol,
+  ModelSelection,
+  ModelThinkingConfig,
+  ModelThinkingLevel,
+  ModelThresholdConfig,
+  ProviderCatalogEntry,
+  ProviderConfig,
+  ProviderModelConfig,
+} from "../domain/model";
+import type { ModelAgentConfig, ModelAgentLimits } from "../domain/model-agent";
+
 export type ModelProvidersResponse = { providers: readonly ProviderCatalogEntry[] };
-export type ModelEntrySnapshot = ModelConfig & {
-  group: ModelGroup;
+
+export type ProviderModelEntrySnapshot = ProviderModelConfig & {
   agent_limits: ModelAgentLimits;
   available_thinking_levels: ModelThinkingLevel[];
+};
+
+export type ProviderEntrySnapshot = Omit<ProviderConfig, "models"> & {
+  group: ModelGroup;
+  auth: ModelAuthMode;
+  models: ProviderModelEntrySnapshot[];
 };
 
 export type SearchModelEntrySnapshot = SearchModelConfig & {
@@ -14,10 +33,11 @@ export type SearchModelEntrySnapshot = SearchModelConfig & {
   docs_url: string;
   icon: ProviderCatalogEntry["icon"];
 };
+
 export type ModelPageSnapshot = {
   search_models: SearchModelEntrySnapshot[];
   model_selection: ModelSelection;
-  models: ModelEntrySnapshot[];
+  providers: ProviderEntrySnapshot[];
 };
 
 export type ModelPageSnapshotResponse = { snapshot: ModelPageSnapshot };
@@ -36,15 +56,22 @@ export type ModelTestResponse = ConnectionTestResponse & {
   output_tokens: number;
 };
 
-export type ModelPatch = Partial<{
-  protocol: ModelConfig["protocol"];
+/** 供应商级局部补丁（仅允许连接与显示名字段）。 */
+export type ProviderPatch = Partial<{
   name: string;
+  protocol: ModelProtocol;
   api_url: string;
   api_key: string;
+  extra_headers: JsonRecord;
+  extra_headers_custom_enable: boolean;
+}>;
+
+/** 单模型级局部补丁（不含任何供应商连接字段）。 */
+export type ProviderModelPatch = Partial<{
   model_id: string;
-  agent: Partial<ModelConfig["agent"]>;
-  request: Partial<ModelConfig["request"]>;
-  threshold: Partial<ModelConfig["threshold"]>;
-  thinking: Partial<ModelConfig["thinking"]>;
-  generation: Partial<ModelConfig["generation"]>;
+  agent: Partial<ModelAgentConfig>;
+  request: Partial<ProviderModelConfig["request"]>;
+  threshold: Partial<ModelThresholdConfig>;
+  thinking: Partial<ModelThinkingConfig>;
+  generation: Partial<ModelGenerationConfig>;
 }>;

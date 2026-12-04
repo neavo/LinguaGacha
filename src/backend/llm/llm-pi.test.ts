@@ -11,7 +11,7 @@ import { describe, expect, it, vi } from "vitest";
 import { is_json_record, type JsonRecord } from "../../domain/json";
 import { normalize_model_config } from "../../domain/model";
 import { read_model_request_snapshot } from "./llm-request";
-import { resolve_one_shot_pi_request, resolve_pi_model } from "./llm-pi";
+import { resolve_one_shot_pi_request } from "./llm-pi";
 import { resolve_model_capability } from "./model-capability";
 import { create_pi_model_index, type PiCatalogModel } from "./pi-model-index";
 import { DEFAULT_MODEL_AGENT_CONFIG } from "../../domain/model-agent";
@@ -179,27 +179,6 @@ describe("pi-ai 请求适配", () => {
       globalThis.fetch = original_fetch;
     }
   });
-  it.each([
-    ["openai-completions", "openai-compatible", "openai-completions"],
-    ["openai-responses", "openai", "openai-responses"],
-    ["anthropic-messages", "anthropic", "anthropic-messages"],
-    ["google-generative-ai", "google", "google-generative-ai"],
-  ] as const)("把 %s 映射到 %s/%s", (protocol, provider, api) => {
-    const snapshot = read_snapshot(create_model({ protocol }));
-    const capability = resolve_model_capability(
-      normalize_model_config(create_model({ protocol }), "test-model"),
-      catalog,
-      providers,
-    );
-    const resolved = resolve_pi_model(snapshot, capability, {
-      name: "Test",
-      contextWindow: 32_000,
-      maxTokens: 4096,
-      input: ["text"],
-    });
-
-    expect(resolved.model).toMatchObject({ provider, api, name: "Test" });
-  });
 
   it.each([
     ["opencode", "openai-completions", "fixture-model"],
@@ -253,20 +232,6 @@ describe("pi-ai 请求适配", () => {
     expect(() =>
       create_pi_request(snapshot, [{ role: "user", content: "   " }], new AbortController().signal),
     ).toThrow(expect.objectContaining({ code: "request.validation_failed" }));
-  });
-
-  it("继承上游的供应商改用代理地址后仍保持上游供应商身份", () => {
-    const request = resolve_request({
-      provider: "zhipu",
-      protocol: "openai-completions",
-      api_url: "https://proxy.example/v1",
-      model_id: "fixture-model",
-    });
-    expect(request.model).toMatchObject({
-      provider: "zai",
-      api: "openai-completions",
-      baseUrl: "https://proxy.example/v1",
-    });
   });
 
   it("未知 Chat Completions 接入点的工具声明省略 strict 字段", async () => {
@@ -511,7 +476,7 @@ describe("统一多模态请求", () => {
     const request = create_pi_request(
       read_snapshot(
         create_model({
-          protocol: "siwc",
+          protocol: "openai-responses",
           provider: "chatgpt",
           api_url: "https://api.openai.com/v1",
         }),

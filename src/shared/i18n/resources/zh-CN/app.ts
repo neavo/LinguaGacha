@@ -16,7 +16,7 @@ export const zh_cn_app = {
   },
   model: {
     catalog_updated: "模型数据库已更新",
-    group: { search: "我的搜索", llm_preset: "预设模型", llm_user: "我的模型" },
+    group: { search: "搜索供应商", llm_preset: "预设供应商", llm_user: "我的供应商" },
     usage: {
       agent_search: "搜索模型",
       agent_search_description: "搜索网络信息时使用的模型，由主控模型判断使用时机",
@@ -294,7 +294,6 @@ export const zh_cn_app = {
     provider: "供应商",
     api_type: "接口类型",
     api_url: "接口地址",
-    model_name: "模型名称",
     model_id: "模型标识",
     test_instruction: "测试指令：",
     request_messages: "任务指令：",

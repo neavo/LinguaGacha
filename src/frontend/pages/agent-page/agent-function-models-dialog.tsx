@@ -50,6 +50,7 @@ export function AgentFunctionModelsDialog(props: {
                 target={target}
                 disabled={props.locked}
                 on_select={(change) => {
+                  // 主控切换如需会话确认，先关闭功能模型弹窗让出模态焦点。
                   if (change.target === "agent") {
                     const { target: _target, ...input } = change;
                     if (props.on_agent_model_select(input)) props.on_close();
@@ -66,7 +67,7 @@ export function AgentFunctionModelsDialog(props: {
   );
 }
 
-/** 复用模型与等级菜单。跟随项只提交用途选择。 */
+/** 渲染单个功能用途的选模下拉按钮与菜单；跟随项不附带思考等级，只提交用途选择。 */
 function FunctionModelMenu(props: {
   controller: ModelSelectionController;
   target: ModelSelectionTarget;
@@ -76,20 +77,22 @@ function FunctionModelMenu(props: {
   const { t } = useI18n();
   const [open, set_open] = useState(false);
   const disabled = props.disabled || props.controller.loading || props.controller.updating;
-  if (disabled && open) set_open(false);
+  if (disabled && open) set_open(false); // 锁定或加载期间同步收起已打开的 Portal 菜单
   const { target } = props;
   const id = props.controller.snapshot.model_selection[target];
   const snapshot = props.controller.snapshot;
-  const options = target === "agent_search" ? snapshot.search_models : snapshot.models;
-  const model = options.find((item) => item.id === id);
-  const icon =
-    model && "icon" in model
-      ? model.icon
-      : find_model_provider_icon(snapshot.providers, model?.provider);
+  // 按用途分流解析当前选中项：搜索用途查内置搜索供应商，LLM 用途查模型摘要与供应商图标。
+  const search_model =
+    target === "agent_search" ? snapshot.search_models.find((item) => item.id === id) : undefined;
+  const llm_model =
+    target === "agent_search" ? undefined : snapshot.models.find((item) => item.id === id);
+  const icon = search_model
+    ? search_model.icon
+    : find_model_provider_icon(snapshot.providers, llm_model?.provider_id);
   const name =
     id === null
       ? t("app.model.usage.follow")
-      : model?.name || model?.id || t("app.model.selection.unavailable");
+      : (search_model?.name ?? llm_model?.model_id ?? t("app.model.selection.unavailable"));
   return (
     <AppDropdownMenu open={open} onOpenChange={set_open}>
       <AppDropdownMenuTrigger
@@ -98,12 +101,12 @@ function FunctionModelMenu(props: {
             variant="outline"
             size="sm"
             disabled={disabled}
-            className="agent-function-models__select gap-2 border-input bg-popover text-foreground dark:bg-popover"
+            className="gap-2 border-input bg-popover text-foreground dark:bg-popover"
           >
             {id === null ? <Network aria-hidden="true" /> : <ModelProviderIcon icon={icon} />}
             <span className="agent-function-models__name">{name}</span>
-            {!model || !("thinking_level" in model) ? null : (
-              <span>· {t(MODEL_THINKING_LEVEL_LABEL_KEY[model.thinking_level])}</span>
+            {!llm_model ? null : (
+              <span>· {t(MODEL_THINKING_LEVEL_LABEL_KEY[llm_model.thinking_level])}</span>
             )}
             <ChevronDown aria-hidden="true" />
           </AppButton>

@@ -5,8 +5,8 @@ import { act, type ComponentProps } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { create_model_snapshot } from "@frontend/pages/model-page/model-test-fixture";
-import { ModelItemMenu } from "./model-item-menu";
+import { create_provider_snapshot } from "@frontend/pages/model-page/model-test-fixture";
+import { ProviderItemMenu } from "./model-item-menu";
 import {
   apply_antigravity_auth_snapshot,
   apply_model_auth_snapshot,
@@ -20,7 +20,7 @@ vi.mock("@frontend/app/desktop/desktop-api", () => ({
 
 afterEach(reset_model_auth_for_tests);
 
-describe("ModelItemMenu", () => {
+describe("ProviderItemMenu", () => {
   let container: HTMLDivElement | null = null;
   let root: Root | null = null;
 
@@ -32,10 +32,9 @@ describe("ModelItemMenu", () => {
     api_fetch_mock.mockReset();
   });
 
-  /** 挂载菜单并暴露页面回调，测试只观察可用操作。 */
-  async function render_menu(overrides: Partial<ComponentProps<typeof ModelItemMenu>> = {}) {
+  async function render_menu(overrides: Partial<ComponentProps<typeof ProviderItemMenu>> = {}) {
     const props = {
-      model: create_model_snapshot(),
+      provider: create_provider_snapshot(),
       readonly: false,
       auth_disabled: false,
       on_open_settings: vi.fn(),
@@ -43,6 +42,7 @@ describe("ModelItemMenu", () => {
       on_reset: vi.fn(),
       on_delete: vi.fn(),
       on_logout: vi.fn(),
+      on_configure: vi.fn(),
       on_login: vi.fn(),
       ...overrides,
     };
@@ -54,7 +54,7 @@ describe("ModelItemMenu", () => {
         <LocaleProvider locale="zh-CN">
           <AppDropdownMenu open>
             <AppDropdownMenuTrigger>菜单</AppDropdownMenuTrigger>
-            <ModelItemMenu {...props} />
+            <ProviderItemMenu {...props} />
           </AppDropdownMenu>
         </LocaleProvider>,
       ),
@@ -62,7 +62,6 @@ describe("ModelItemMenu", () => {
     return props;
   }
 
-  /** 用可见操作文案定位按钮，避免依赖组件样式和层级。 */
   function menu_item(key: LocaleKey): HTMLElement | undefined {
     const label = create_text_resolver("zh-CN")(key);
     return [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(
@@ -70,7 +69,7 @@ describe("ModelItemMenu", () => {
     );
   }
 
-  it("OAuth 账户入口随连接状态切换并转交页面操作", async () => {
+  it("ChatGPT 菜单随登录状态切换，登录后提供设置 / 重置 / 退出登录", async () => {
     const snapshot = {
       instance_id: "menu-login",
       revision: 0,
@@ -81,7 +80,13 @@ describe("ModelItemMenu", () => {
     apply_model_auth_snapshot(snapshot);
     api_fetch_mock.mockResolvedValue({ snapshot });
     const props = await render_menu({
-      model: create_model_snapshot({ group: "llm_preset", provider: "chatgpt", protocol: "siwc" }),
+      provider: create_provider_snapshot({
+        id: "chatgpt",
+        group: "llm_preset",
+        provider: "chatgpt",
+        auth: "chatgpt_oauth",
+        protocol: "openai-responses",
+      }),
     });
     await act(async () => {
       expect(document.querySelectorAll('[role="menuitem"]')).toHaveLength(1);
@@ -97,7 +102,7 @@ describe("ModelItemMenu", () => {
       }),
     );
     expect(menu_item("model_page.auth.login")).toBeUndefined();
-    expect(menu_item("model_page.action.basic_settings")).toBeDefined();
+    expect(menu_item("model_page.action.settings")).toBeDefined();
     expect(menu_item("model_page.action.reset")).toBeDefined();
     await act(async () => {
       menu_item("model_page.auth.logout")!.click();
@@ -113,9 +118,11 @@ describe("ModelItemMenu", () => {
     };
     apply_antigravity_auth_snapshot(snapshot);
     const props = await render_menu({
-      model: create_model_snapshot({
+      provider: create_provider_snapshot({
+        id: "antigravity",
         group: "llm_preset",
         provider: "antigravity",
+        auth: "antigravity_acp",
         protocol: "antigravity-acp",
       }),
       on_configure: vi.fn(),
@@ -137,16 +144,21 @@ describe("ModelItemMenu", () => {
   it.each([true, false])("忙碌时禁用写操作并允许查看设置：can_reset=%s", async (can_reset) => {
     const props = await render_menu({
       readonly: true,
-      model: create_model_snapshot(
+      provider: create_provider_snapshot(
         can_reset
-          ? { group: "llm_preset", provider: "sakura", protocol: "openai-completions" }
+          ? {
+              id: "sakura",
+              group: "llm_preset",
+              provider: "sakura",
+              protocol: "openai-completions",
+            }
           : {},
       ),
     });
-    const copy = menu_item("model_page.action.copy")!;
+    const copy = menu_item("model_page.action.copy");
     const write = menu_item(can_reset ? "model_page.action.reset" : "model_page.action.delete")!;
     if (can_reset) expect(copy).toBeUndefined();
-    else expect(copy.getAttribute("aria-disabled")).toBe("true");
+    else expect(copy?.getAttribute("aria-disabled")).toBe("true");
     expect(write.getAttribute("aria-disabled")).toBe("true");
     expect(
       menu_item(can_reset ? "model_page.action.delete" : "model_page.action.reset"),
@@ -154,9 +166,9 @@ describe("ModelItemMenu", () => {
     await act(async () => {
       copy?.click();
       write.click();
-      menu_item("model_page.action.basic_settings")!.click();
+      menu_item("model_page.action.settings")!.click();
     });
-    expect(props.on_open_settings).toHaveBeenCalledWith("basic");
+    expect(props.on_open_settings).toHaveBeenCalledOnce();
     expect(props.on_copy).not.toHaveBeenCalled();
     expect(props.on_reset).not.toHaveBeenCalled();
     expect(props.on_delete).not.toHaveBeenCalled();

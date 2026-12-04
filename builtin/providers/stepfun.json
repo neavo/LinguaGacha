@@ -5,6 +5,7 @@
   "name_zh": "阶跃星辰",
   "order": 1700,
   "group": "llm_user",
+  "auth": "api_key",
   "protocol": "openai-completions",
   "urls": {
     "openai-completions": "https://api.stepfun.com/v1"

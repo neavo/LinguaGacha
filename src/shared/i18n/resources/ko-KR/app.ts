@@ -17,7 +17,7 @@ export const ko_kr_app = {
   },
   model: {
     catalog_updated: "모델 데이터베이스가 업데이트되었습니다",
-    group: { search: "내 검색", llm_preset: "기본 모델", llm_user: "내 모델" },
+    group: { search: "검색 공급자", llm_preset: "프리셋 공급자", llm_user: "내 공급자" },
     usage: {
       agent_search: "검색 모델",
       agent_search_description:
@@ -300,7 +300,6 @@ export const ko_kr_app = {
     provider: "공급자",
     api_type: "API 유형",
     api_url: "API 주소",
-    model_name: "모델 이름",
     model_id: "모델 ID",
     test_instruction: "테스트 지침:",
     request_messages: "작업 지침:",

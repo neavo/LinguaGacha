@@ -296,8 +296,8 @@ describe("ApiGatewayServer", () => {
       },
     );
     const started = await fixture.gateway.start();
-    const request = post_json(started.baseUrl, "/api/models/list-available", {
-      model_id: "blocked",
+    const request = post_json(started.baseUrl, "/api/models/providers/list-available", {
+      provider_id: "blocked",
     }).then(
       () => undefined,
       () => undefined,

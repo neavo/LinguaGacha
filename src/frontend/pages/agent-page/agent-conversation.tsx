@@ -524,10 +524,10 @@ export function AgentConversation({
     void send_message(message);
   };
 
-  /** 已有对话关闭思考前保存选择。返回 true 通知入口让出模态焦点。 */
+  /** 已有对话切到关闭思考前先挂起确认，否则直接保存选择；返回 true 时通知触发入口关闭自身以让出焦点。 */
   const change_agent_model_selection = (change: ModelSelectionInput): boolean => {
     const next_model = model_selection.snapshot.models.find(
-      (model) => model.id === change.model_id,
+      (model) => model.id === change.entry_id,
     );
     const next_level = change.thinking_level ?? next_model?.thinking_level;
     if (

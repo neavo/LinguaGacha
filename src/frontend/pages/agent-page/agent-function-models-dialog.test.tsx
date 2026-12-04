@@ -39,15 +39,15 @@ describe("AgentFunctionModelsDialog", () => {
         models: [
           {
             id: "a",
-            provider: "openai",
-            name: "模型 A",
-            group: "llm_preset",
+            provider_id: "prov-1",
+            provider_name: "OpenAI",
+            model_id: "gpt-4.1",
             agent_limits: { context_window: 128_000, max_output_tokens: 32_000 },
             thinking_level: "OFF",
             available_thinking_levels: ["OFF", "HIGH"],
           },
         ],
-        providers: [{ provider_id: "openai", icon: null }],
+        providers: [{ id: "prov-1", group: "llm_preset", name: "OpenAI", icon: null }],
       },
       loading: false,
       updating: false,
@@ -60,11 +60,19 @@ describe("AgentFunctionModelsDialog", () => {
     container.remove();
   });
 
+  function trigger_for_usage(usage_title: string): HTMLButtonElement {
+    const title = [...document.querySelectorAll("*")].find(
+      (node) => node.childElementCount === 0 && node.textContent === usage_title,
+    );
+    const button = title?.closest('[data-slot="card"]')?.querySelector<HTMLButtonElement>("button");
+    if (!button) throw new Error(`未找到用途按钮：${usage_title}`);
+    return button;
+  }
+
   it("搜索选择直接提交供应商，菜单关闭后保留功能模型弹窗", async () => {
     await render();
-    const trigger = [
-      ...document.querySelectorAll<HTMLButtonElement>(".agent-function-models__select"),
-    ].find((button) => button.textContent === "DeepSeek")!;
+    const trigger = trigger_for_usage("app.model.usage.agent_search");
+    expect(trigger.textContent).toBe("DeepSeek");
     await act(async () => trigger.click());
     const option = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(
       (item) => item.textContent === "Exa",
@@ -72,16 +80,15 @@ describe("AgentFunctionModelsDialog", () => {
     await act(async () => option.click());
     expect(controller.select_model).toHaveBeenCalledExactlyOnceWith({
       target: "agent_search",
-      model_id: "exa",
+      entry_id: "exa",
     });
     expect(trigger.getAttribute("aria-expanded")).toBe("false");
   });
 
   it("翻译选择一次提交模型与等级", async () => {
     await render();
-    await act(async () =>
-      document.querySelectorAll<HTMLButtonElement>(".agent-function-models__select")[1]!.click(),
-    );
+    const trigger = trigger_for_usage("app.model.usage.agent_batch_translation");
+    await act(async () => trigger.click());
     expect(
       document.querySelector('[data-slot="dropdown-menu-item"]')?.getAttribute("aria-current"),
     ).toBe("true");
@@ -90,7 +97,7 @@ describe("AgentFunctionModelsDialog", () => {
     );
     const model = [
       ...document.querySelectorAll<HTMLElement>('[data-slot="dropdown-menu-sub-trigger"]'),
-    ].find((item) => item.textContent === "模型 A")!;
+    ].find((item) => item.textContent === "gpt-4.1")!;
     await act(async () =>
       model.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "ArrowRight" })),
     );
@@ -100,52 +107,47 @@ describe("AgentFunctionModelsDialog", () => {
     await act(async () => level.click());
     expect(controller.select_model).toHaveBeenCalledExactlyOnceWith({
       target: "agent_batch_translation",
-      model_id: "a",
+      entry_id: "a",
       thinking_level: "HIGH",
     });
-    expect(
-      document
-        .querySelectorAll<HTMLButtonElement>(".agent-function-models__select")[1]!
-        .getAttribute("aria-expanded"),
-    ).toBe("false");
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
   });
 
   it("弹窗中的音视频跟随即时提交，锁定后禁用选择并关闭菜单", async () => {
     controller.snapshot.model_selection.agent_media = "a";
     await render();
-    const menus = document.querySelectorAll<HTMLButtonElement>(".agent-function-models__select");
-    await act(async () => menus[2]!.click());
+    const media_trigger = trigger_for_usage("app.model.usage.agent_media");
+    const agent_trigger = trigger_for_usage("app.model.usage.agent");
+    await act(async () => media_trigger.click());
     await act(async () =>
       document.querySelector<HTMLElement>('[data-slot="dropdown-menu-item"]')!.click(),
     );
-    expect(controller.select_model).toHaveBeenCalledWith({ target: "agent_media", model_id: null });
+    expect(controller.select_model).toHaveBeenCalledWith({ target: "agent_media", entry_id: null });
     expect(document.querySelector('[role="menu"]')).toBeNull();
     expect(document.querySelector('[role="dialog"]')).not.toBeNull();
-    await act(async () => menus[0]!.click());
+    await act(async () => agent_trigger.click());
     await render({ locked: true });
     expect(document.querySelector('[role="menu"]')).toBeNull();
-    expect([...menus].every((button) => button.disabled)).toBe(true);
+    expect(agent_trigger.disabled).toBe(true);
+    expect(media_trigger.disabled).toBe(true);
   });
 
   it("主控选择走会话回调，需确认时先关闭功能窗口", async () => {
     on_agent_model_select.mockReturnValue(true);
     await render();
-    await act(async () =>
-      document.querySelector<HTMLButtonElement>(".agent-function-models__select")!.click(),
-    );
+    await act(async () => trigger_for_usage("app.model.usage.agent").click());
     await act(async () =>
       document.querySelector<HTMLElement>('[data-slot="dropdown-menu-sub-trigger"]')!.click(),
     );
     const model = [
       ...document.querySelectorAll<HTMLElement>('[data-slot="dropdown-menu-sub-trigger"]'),
-    ].find((item) => item.textContent === "模型 A")!;
+    ].find((item) => item.textContent === "gpt-4.1")!;
     await act(async () => model.click());
-    expect(on_agent_model_select).toHaveBeenCalledWith({ model_id: "a" });
+    expect(on_agent_model_select).toHaveBeenCalledWith({ entry_id: "a" });
     expect(on_close).toHaveBeenCalledOnce();
     expect(controller.select_model).not.toHaveBeenCalled();
   });
 
-  /** 保留弹窗实例，验证控制器回包和运行锁变化。 */
   async function render(
     overrides: Partial<React.ComponentProps<typeof AgentFunctionModelsDialog>> = {},
   ): Promise<void> {

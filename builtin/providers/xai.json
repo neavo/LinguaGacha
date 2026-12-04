@@ -5,6 +5,7 @@
   "name_zh": "",
   "order": 500,
   "group": "llm_user",
+  "auth": "api_key",
   "protocol": "openai-responses",
   "urls": {
     "openai-responses": "https://api.x.ai/v1",

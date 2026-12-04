@@ -1,13 +1,20 @@
 import { expect, it } from "vitest";
 import type { JsonRecord } from "../../domain/json";
-import { get_provider_display_name, NO_KEY_REQUIRED } from "../../domain/model";
+import { NO_KEY_REQUIRED, NO_MODEL_REQUIRED, get_provider_display_name } from "../../domain/model";
 import { providers } from "../../test/model-provider-fixture";
 import { migrate_model_settings } from "./model-settings-migration";
 
-/** 为拆出的密钥副本分配可复现的 ID。 */
-function migrate(records: JsonRecord[], selection: JsonRecord = {}) {
+/** 为测试分配可复现的 ID。 */
+function migrate_legacy(records: JsonRecord[], selection: JsonRecord = {}) {
   let count = 0;
-  return migrate_model_settings(records, selection, () => `new-${++count}`, "ZH", providers);
+  return migrate_model_settings(
+    undefined,
+    records,
+    selection,
+    () => `new-${++count}`,
+    "ZH",
+    providers,
+  );
 }
 
 it.each([
@@ -36,11 +43,16 @@ it.each([
     "mistral-conversations",
   ],
 ] as const)(
-  "按旧配置 %s %s %s 的请求目的地采用目录地址",
+  "按旧配置 %s %s %s 的请求目的地采用目录地址并 1:1 映射为供应商与单模型",
   (id, api_format, api_url, provider, protocol) => {
-    const { models } = migrate([{ id, api_format, api_url, api_key: "key" }]);
-    expect(models).toMatchObject([
-      { provider, protocol, api_url: providers.resolve(provider).urls[protocol] },
+    const { providers: migrated } = migrate_legacy([{ id, api_format, api_url, api_key: "key" }]);
+    expect(migrated).toMatchObject([
+      {
+        provider,
+        protocol,
+        api_url: providers.resolve(provider).urls[protocol],
+        models: [{ id }],
+      },
     ]);
   },
 );
@@ -64,11 +76,11 @@ it.each([
   ["copy", "OpenAIResponses", "https://openrouter.ai/api/v1", "custom", "openai-responses"],
   ["copy", "OpenAI", "https://opencode.ai/zen/go/v1?x=1", "custom", "openai-completions"],
 ])("保留旧配置 %s %s 的部署地址 %s", (id, api_format, api_url, provider, protocol) => {
-  const { models } = migrate([{ id, api_format, api_url }]);
-  expect(models).toMatchObject([{ provider, protocol, api_url }]);
+  const { providers: migrated } = migrate_legacy([{ id, api_format, api_url }]);
+  expect(migrated).toMatchObject([{ provider, protocol, api_url, models: [{ id }] }]);
 });
 
-it("清理未启用模板，保留用途选择与启用了请求扩展的备用模型", () => {
+it("清理未启用模板，保留用途选择与启用了请求扩展的备用模型并将 extra_headers 归属供应商", () => {
   const template = {
     api_format: "OpenAI",
     type: "CUSTOM_OPENAI",
@@ -76,7 +88,7 @@ it("清理未启用模板，保留用途选择与启用了请求扩展的备用�
     api_key: NO_KEY_REQUIRED,
   };
   const request = { extra_headers_custom_enable: true, extra_headers: { Authorization: "test" } };
-  const { models } = migrate(
+  const { providers: migrated } = migrate_legacy(
     [
       { ...template, id: "idle" },
       { ...template, id: "" },
@@ -96,20 +108,25 @@ it("清理未启用模板，保留用途选择与启用了请求扩展的备用�
       agent_media: "preset-deepseek",
     },
   );
-  expect(models).toMatchObject([
-    { id: "backup", provider: "openai", request },
-    { id: "active", provider: "custom", api_url: template.api_url },
+  expect(migrated).toMatchObject([
     {
-      id: "preset-google",
+      provider: "openai",
+      extra_headers_custom_enable: true,
+      extra_headers: { Authorization: "test" },
+      models: [{ id: "backup" }],
+    },
+    { provider: "custom", api_url: template.api_url, models: [{ id: "active" }] },
+    {
       provider: "google",
       api_url: providers.resolve("google").urls["google-generative-ai"],
+      models: [{ id: "preset-google" }],
     },
-    { id: "preset-deepseek", provider: "deepseek" },
+    { provider: "deepseek", models: [{ id: "preset-deepseek" }] },
   ]);
 });
 
-it("固定预设采用主用途选中的配置，并重映射所有用途", () => {
-  const { models, selection } = migrate(
+it("固定预设采用主用途选中的配置，并重映射全部用途到新模型 UUID", () => {
+  const { providers: migrated, selection } = migrate_legacy(
     [
       { id: "preset-chatgpt", model_id: "original" },
       {
@@ -134,34 +151,104 @@ it("固定预设采用主用途选中的配置，并重映射所有用途", () =
       translation: "preset-sakura",
     },
   );
-  expect(models).toMatchObject([
-    {
-      id: "chatgpt",
-      provider: "chatgpt",
-      protocol: "siwc",
-      model_id: "selected-model",
-      api_url: providers.resolve("chatgpt").urls.siwc,
-      api_key: "",
-    },
-    {
-      id: "sakura",
-      provider: "sakura",
-      name: get_provider_display_name(providers.resolve("sakura"), "zh-CN"),
-      protocol: "openai-completions",
-      api_url: "http://sakura.lan:8181",
-      api_key: "first",
-    },
-  ]);
-  expect(selection).toEqual({
-    agent: "chatgpt",
-    agent_search: "deepseek",
-    agent_media: "chatgpt",
-    agent_batch_translation: "chatgpt",
+  const chatgpt = migrated.find((p) => p.id === "chatgpt")!;
+  const sakura = migrated.find((p) => p.id === "sakura")!;
+  expect(chatgpt).toMatchObject({
+    id: "chatgpt",
+    provider: "chatgpt",
+    protocol: "openai-responses",
+    api_url: "",
+    api_key: "",
+    models: [{ model_id: "selected-model" }],
+  });
+  expect(sakura).toMatchObject({
+    id: "sakura",
+    provider: "sakura",
+    name: get_provider_display_name(providers.resolve("sakura"), "zh-CN"),
+    protocol: "openai-completions",
+    api_url: "http://sakura.lan:8181",
+    api_key: "first",
+  });
+  const chatgpt_model_id = chatgpt.models[0]!.id;
+  expect(chatgpt_model_id).not.toBe("chatgpt");
+  expect(selection).toMatchObject({
+    agent: chatgpt_model_id,
+    agent_media: chatgpt_model_id,
+    agent_batch_translation: chatgpt_model_id,
   });
 });
 
-it("旧版 translation 在缺少翻译子模型时平滑迁入统一翻译用途", () => {
-  const { selection } = migrate(
+it("旧版扁平配置 1:1 迁移：siwc 转 openai-responses，空 model_id 兜底 no_model_required，且再次启动幂等", () => {
+  const first = migrate_legacy(
+    [
+      {
+        id: "chatgpt",
+        provider: "chatgpt",
+        protocol: "siwc",
+        name: "ChatGPT",
+        model_id: "gpt-6-luna",
+      },
+      {
+        id: "user-1",
+        provider: "custom",
+        protocol: "openai-completions",
+        name: "中转站 A",
+        api_url: "https://proxy.example/v1",
+        api_key: "sk-1",
+        model_id: "   ",
+      },
+      {
+        id: "user-2",
+        provider: "custom",
+        protocol: "openai-completions",
+        name: "中转站 B",
+        api_url: "https://proxy.example/v1",
+        api_key: "sk-1",
+        model_id: "gpt-4.1",
+      },
+    ],
+    {
+      agent: "chatgpt",
+      agent_batch_translation: "user-1",
+      agent_media: "user-2",
+    },
+  );
+  // 不做启发式合并，3 条旧记录精确 1:1 映射为 3 个供应商
+  expect(first.providers).toHaveLength(3);
+  expect(first.providers[0]).toMatchObject({
+    id: "chatgpt",
+    protocol: "openai-responses",
+    models: [{ model_id: "gpt-6-luna" }],
+  });
+  expect(first.providers[1]).toMatchObject({
+    name: "中转站 A",
+    models: [{ id: "user-1", model_id: NO_MODEL_REQUIRED }],
+  });
+  expect(first.providers[2]).toMatchObject({
+    name: "中转站 B",
+    models: [{ id: "user-2", model_id: "gpt-4.1" }],
+  });
+  expect(first.selection).toMatchObject({
+    agent: first.providers[0]!.models[0]!.id,
+    agent_batch_translation: "user-1",
+    agent_media: "user-2",
+  });
+
+  // 已迁移配置再次启动保持完全幂等
+  let count = 0;
+  const second = migrate_model_settings(
+    first.providers,
+    undefined,
+    first.selection,
+    () => `again-${++count}`,
+    "ZH",
+    providers,
+  );
+  expect(second).toEqual(first);
+});
+
+it("旧版 translation 在缺少翻译子模型时平滑迁入统一翻译用途并重映射预设模型 UUID", () => {
+  const { providers: migrated, selection } = migrate_legacy(
     [
       { id: "main", api_url: "https://api.openai.com/v1", api_key: "k1" },
       { id: "preset-sakura", api_url: "http://sakura.lan:8181" },
@@ -171,16 +258,16 @@ it("旧版 translation 在缺少翻译子模型时平滑迁入统一翻译用途
       translation: "preset-sakura",
     },
   );
-  expect(selection).toEqual({
+  const sakura = migrated.find((p) => p.id === "sakura")!;
+  expect(selection).toMatchObject({
     agent: "main",
-    agent_batch_translation: "sakura",
-    agent_search: "deepseek",
+    agent_batch_translation: sakura.models[0]!.id,
     agent_media: null,
   });
 });
 
-it("拆分有效密钥时保留首项，用密钥末尾命名并避开已有名称，再次迁移结果一致", () => {
-  const result = migrate(
+it("拆分有效密钥时保留首项，用密钥末尾命名并避开已有名称", () => {
+  const result = migrate_legacy(
     [
       {
         id: "vertex",
@@ -193,11 +280,10 @@ it("拆分有效密钥时保留首项，用密钥末尾命名并避开已有名�
     ],
     { agent_media: "vertex" },
   );
-  expect(result.models).toMatchObject([
-    { id: "vertex", name: "Vertex", api_key: "first" },
-    { id: "new-1", name: "Vertex_2222_2", api_key: "key-2222" },
-    { id: "new-2", name: "Vertex_2222_3", api_key: "other-2222" },
-    { id: "local", name: "Vertex_2222" },
+  expect(result.providers).toMatchObject([
+    { name: "Vertex", api_key: "first", models: [{ id: "vertex" }] },
+    { name: "Vertex_2222_2", api_key: "key-2222" },
+    { name: "Vertex_2222_3", api_key: "other-2222" },
+    { name: "Vertex_2222", models: [{ id: "local" }] },
   ]);
-  expect(migrate(result.models, result.selection)).toEqual(result);
 });

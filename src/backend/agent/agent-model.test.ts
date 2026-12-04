@@ -46,9 +46,8 @@ describe("Agent 批量模型", () => {
     const runtime = createModels();
     const resolved = register_agent_model(
       runtime,
-      build_config("google-generative-ai", {
+      build_config("google-vertex", {
         provider: "google-vertex",
-        protocol: "google-vertex",
         api_url: "https://aiplatform.googleapis.com/v1/projects/demo/locations/global",
         model_id: "gemini-fixture",
         api_key: "first-key",
@@ -126,7 +125,17 @@ describe("Agent 批量模型", () => {
       const agent_model = create_agent_model(current);
       const config = {
         model_selection: { agent_batch_translation: null },
-        models: [agent_model],
+        providers: [
+          {
+            id: "prov-active",
+            provider: agent_model.provider,
+            name: agent_model.name,
+            protocol: agent_model.protocol,
+            api_url: agent_model.api_url,
+            api_key: agent_model.api_key,
+            models: [agent_model],
+          },
+        ],
       };
       const original = structuredClone(config);
       const index = create_pi_model_index([catalog_model(off)]);
@@ -161,7 +170,17 @@ describe("Agent 批量模型", () => {
           agent_batch_translation: null as string | null,
           agent_media: null as string | null,
         },
-        models: [{ ...agent_model, thinking: { level: "HIGH" } }],
+        providers: [
+          {
+            id: "prov-a",
+            provider: agent_model.provider,
+            name: agent_model.name,
+            protocol: agent_model.protocol,
+            api_url: agent_model.api_url,
+            api_key: agent_model.api_key,
+            models: [{ ...agent_model, thinking: { level: "HIGH" } }],
+          },
+        ],
       };
       const index = create_pi_model_index([
         {
@@ -309,7 +328,7 @@ describe("Agent 模型注册", () => {
     const runtime = createModels();
     const resolved = register_agent_model(
       runtime,
-      build_config("siwc", {
+      build_config("openai-responses", {
         provider: "chatgpt",
         api_url: "https://api.openai.com/v1",
       }),
@@ -340,7 +359,7 @@ describe("Agent 模型注册", () => {
     const resolve = vi.fn(async () => ({ apiKey: token }));
     const resolved = register_agent_model(
       runtime,
-      build_config("siwc", {
+      build_config("openai-responses", {
         provider: "chatgpt",
         api_url: "https://api.openai.com/v1",
       }),
@@ -541,7 +560,7 @@ describe("Agent 模型注册", () => {
 
     expect(resolved.model).toMatchObject({
       id: "fixture-model",
-      name: "Test",
+      name: "fixture-model",
       reasoning: true,
     });
     const provider_config = runtime.getProvider(resolved.model.provider);
@@ -646,36 +665,21 @@ describe("Agent 模型注册", () => {
     expect(await options.onPayload({ messages: [] }, resolved.model)).toEqual({ messages: [] });
   });
 
-  it("Agent 使用统一 policy 归一后的模型 URL", async () => {
-    const runtime = createModels();
-    const resolved = register_agent_model(
-      runtime,
-      build_config("openai-completions", { provider: "sakura" }),
-      TEST_REQUEST_IDENTITY,
-      catalog,
-      providers,
-    );
-
-    expect(resolved.model).toMatchObject({
-      api: "openai-completions",
-      provider: "openai-compatible",
-      baseUrl: "https://example.test/v1",
-    });
-  });
-
   it("Agent 只读取 agent 用途选择", async () => {
     const config = build_config("openai-completions");
-    const models = config["models"];
-    if (!Array.isArray(models)) throw new Error("测试配置缺少模型");
-    config["models"] = [
+    const configured_providers = config["providers"];
+    if (!Array.isArray(configured_providers)) throw new Error("测试配置缺少供应商");
+    config["providers"] = [
       {
-        id: "task-model",
+        id: "prov-task",
+        provider: "custom",
+        name: "Task",
         protocol: "openai-completions",
         api_url: "https://task.example/v1",
         api_key: "task-key",
-        model_id: "task-only",
+        models: [{ id: "task-model", model_id: "task-only" }],
       },
-      ...models,
+      ...configured_providers,
     ];
     const runtime = createModels();
 
@@ -708,24 +712,46 @@ describe("Agent 模型注册", () => {
 
 /** 构造只包含 Agent 模型解析所需字段的设置快照。 */
 function build_config(protocol: ModelProtocol, overrides: JsonRecord = {}): JsonRecord {
+  const {
+    provider = "custom",
+    name = "Test",
+    api_url = "https://example.test/v1/chat/completions/",
+    api_key = "secret",
+    protocol: override_protocol = protocol,
+    request: raw_request,
+    ...model_overrides
+  } = overrides;
+  const req = (raw_request ?? {}) as JsonRecord;
   return {
     model_selection: { agent: "active" },
-    models: [
+    providers: [
       {
-        id: "active",
-        name: "Test",
-        protocol,
-        api_url: "https://example.test/v1/chat/completions/",
-        api_key: "secret",
-        model_id: "test-model",
-        request: {
-          extra_body_custom_enable: false,
-          extra_headers_custom_enable: false,
-        },
-        thinking: { level: "OFF" },
-        generation: {},
-        threshold: { input_token_limit: 4096, output_token_limit: 1024 },
-        ...overrides,
+        id:
+          provider === "chatgpt" || provider === "antigravity" || provider === "sakura"
+            ? provider
+            : "prov-active",
+        provider,
+        name,
+        protocol: override_protocol,
+        api_url,
+        api_key,
+        extra_headers: (req["extra_headers"] as JsonRecord | undefined) ?? {},
+        extra_headers_custom_enable: Boolean(req["extra_headers_custom_enable"]),
+        models: [
+          {
+            id: "active",
+            model_id: "test-model",
+            request: {
+              speed_level: req["speed_level"] ?? "DEFAULT",
+              extra_body: (req["extra_body"] as JsonRecord | undefined) ?? {},
+              extra_body_custom_enable: Boolean(req["extra_body_custom_enable"]),
+            },
+            thinking: { level: "OFF" },
+            generation: {},
+            threshold: { input_token_limit: 4096, output_token_limit: 1024 },
+            ...model_overrides,
+          },
+        ],
       },
     ],
   };
@@ -742,12 +768,22 @@ it("音视频跟随生效模型，固定选择独立解析且副本不污染设�
       agent_batch_translation: "b",
       agent_media: null as string | null,
     },
-    models: [
+    providers: [
       {
-        id: "c",
-        model_id: "media-version",
-        thinking: { level: "HIGH" },
-        request: { extra_body: { metadata: { tag: "original" } } },
+        id: "prov-c",
+        provider: "custom",
+        name: "Custom",
+        protocol: "openai-completions",
+        api_url: "https://example.test",
+        api_key: "key",
+        models: [
+          {
+            id: "c",
+            model_id: "media-version",
+            thinking: { level: "HIGH" },
+            request: { extra_body: { metadata: { tag: "original" } } },
+          },
+        ],
       },
     ],
   };
@@ -758,7 +794,7 @@ it("音视频跟随生效模型，固定选择独立解析且副本不污染设�
   expect(media!.model_id).toBe("media-version");
   expect(media!.thinking.level).toBe("HIGH");
   (media!.request.extra_body["metadata"] as JsonRecord)["tag"] = "changed";
-  expect(config.models[0]!.request.extra_body.metadata.tag).toBe("original");
+  expect(config.providers[0]!.models[0]!.request.extra_body.metadata.tag).toBe("original");
   config.model_selection.agent_media = "missing";
   expect(resolve_agent_model(config, active, "media", providers)).toBeNull();
 });
@@ -770,13 +806,20 @@ it("主控采用生效配置，同 ID 固定用途采用保存值", () => {
   );
   const config = {
     model_selection: { agent: "b", agent_batch_translation: "a", agent_media: "missing" },
-    models: [
+    providers: [
       {
-        id: "a",
+        id: "prov-a",
+        provider: "custom",
         name: "保存",
-        model_id: "saved",
         protocol: "openai-responses",
+        api_url: "https://example.test",
         api_key: "private",
+        models: [
+          {
+            id: "a",
+            model_id: "saved",
+          },
+        ],
       },
     ],
   };

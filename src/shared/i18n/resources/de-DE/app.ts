@@ -20,9 +20,9 @@ export const de_de_app = {
   model: {
     catalog_updated: "Modelldatenbank wurde aktualisiert",
     group: {
-      search: "Meine Suche",
-      llm_preset: "Voreingestellte Modelle",
-      llm_user: "Meine Modelle",
+      search: "Suchanbieter",
+      llm_preset: "Voreingestellte Anbieter",
+      llm_user: "Meine Anbieter",
     },
     usage: {
       agent_search: "Suchmodell",
@@ -321,7 +321,6 @@ export const de_de_app = {
     provider: "Anbieter",
     api_type: "API-Typ",
     api_url: "API-URL",
-    model_name: "Modellname",
     model_id: "Modell-ID",
     test_instruction: "Testanweisungen:",
     request_messages: "Aufgabenanweisungen:",

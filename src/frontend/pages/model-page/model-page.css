@@ -424,7 +424,6 @@
   gap: 8px;
   min-width: 0;
   justify-content: flex-end;
-  width: auto;
   max-width: 100%;
 }
 
@@ -436,7 +435,6 @@
   display: flex;
   flex-direction: column;
   gap: 12px;
-  padding: 12px;
 }
 
 .model-page__advanced-card-head {
@@ -451,7 +449,7 @@
   min-width: 0;
   flex: 1 1 auto;
   flex-direction: column;
-  gap: 2px;
+  gap: 4px;
 }
 
 .model-page__advanced-inline-control {
@@ -474,14 +472,8 @@
   align-items: center;
 }
 
-.model-page__request-editor {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  width: 100%;
-}
-
 .model-page__request-editor-control {
+  width: 100%;
   height: 160px;
   flex: 0 0 auto;
 }
@@ -512,6 +504,76 @@
 .model-page__selector-item[aria-pressed="true"] {
   border-color: color-mix(in srgb, var(--primary) 58%, var(--border));
   background: color-mix(in srgb, var(--primary) 18%, var(--popover));
+}
+
+.model-page__selector-item[data-existing="true"] {
+  border-color: var(--border);
+  background: color-mix(in srgb, var(--muted) 50%, transparent);
+}
+
+.model-page__selector-added-tag {
+  flex: 0 0 auto;
+  color: var(--muted-foreground);
+  font-size: var(--ui-font-size-12);
+}
+
+.model-page__provider-models-card {
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+}
+
+.model-page__provider-models-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 8px 16px;
+}
+
+.model-page__provider-models-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.model-page__provider-model-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 10px 16px;
+  border-top: 1px solid var(--ui-table-divider-soft);
+}
+
+.model-page__provider-model-copy {
+  display: flex;
+  min-width: 0;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.model-page__provider-model-id {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--foreground);
+  font-size: var(--ui-font-size-13);
+  font-weight: 500;
+  line-height: 1.35;
+}
+
+.model-page__provider-model-summary {
+  width: fit-content;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted-foreground);
+  font-size: var(--ui-font-size-12);
+  line-height: 1.35;
+  font-variant-numeric: tabular-nums;
 }
 
 .model-page__selector-loading {

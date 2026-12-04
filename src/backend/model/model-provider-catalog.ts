@@ -4,13 +4,12 @@ import { Type } from "typebox";
 import { check_schema } from "../../domain/check-schema";
 import {
   DEFAULT_CUSTOM_PROVIDER_ID,
+  MODEL_AUTH_MODES,
   MODEL_GROUPS,
   MODEL_PROTOCOLS,
-  get_model_access,
   MODEL_THINKING_LEVELS,
   is_model_protocol,
   type ProviderCatalogEntry,
-  get_model_request_format,
 } from "../../domain/model";
 import type {
   ModelCapabilityOverrideRule,
@@ -21,13 +20,15 @@ import type { LogManager } from "../log/log-manager";
 import { default_native_fs as fs } from "../../native/native-fs";
 import { AppError } from "../../shared/error";
 
-const OVERRIDES_FILE = "overrides.json";
+const OVERRIDES_FILE = "overrides.json"; // 模型能力覆写规则文件名
 const strict = { additionalProperties: false };
 const text = Type.String({ pattern: "\\S" });
+const auth_mode = Type.Union(MODEL_AUTH_MODES.map((value) => Type.Literal(value)));
 const protocol = Type.Union(MODEL_PROTOCOLS.map((value) => Type.Literal(value)));
 const positive = Type.Integer({ minimum: 1 });
 const threshold = Type.Integer({ minimum: 0 });
 const provider_id = Type.String({ pattern: "^[a-z0-9][a-z0-9-]*$" });
+// 内置供应商模板 JSON 校验契约。
 const provider_schema = Type.Object(
   {
     provider_id,
@@ -36,6 +37,7 @@ const provider_schema = Type.Object(
     name_zh: Type.String(),
     order: Type.Number(),
     group: Type.Union(MODEL_GROUPS.map((value) => Type.Literal(value))),
+    auth: auth_mode,
 
     protocol: protocol,
     urls: Type.Record(Type.String(), Type.String()),
@@ -59,6 +61,7 @@ const provider_schema = Type.Object(
   strict,
 );
 
+// 模型能力覆盖规则契约；minProperties: 2 保证除 match 外至少包含一项覆写字段。
 const override_schema = Type.Object(
   {
     match: Type.Object(
@@ -100,11 +103,11 @@ function freeze_tree<T>(value: T): T {
 
 /** 启动时冻结磁盘资源，后续配置写入与请求共享同一份目录。 */
 export class ModelProviderCatalog implements ModelProviderCatalogReader {
-  private readonly entries: readonly ProviderCatalogEntry[];
-  private readonly by_id: ReadonlyMap<string, ProviderCatalogEntry>;
-  private readonly search_icons = new Map<SearchProviderId, ProviderCatalogEntry["icon"]>();
-  private readonly custom: ProviderCatalogEntry;
-  public readonly overrides: readonly ModelCapabilityOverrideRule[];
+  private readonly entries: readonly ProviderCatalogEntry[]; // 按 order 排序后的全部内置供应商模板
+  private readonly by_id: ReadonlyMap<string, ProviderCatalogEntry>; // provider_id -> 模板索引
+  private readonly search_icons = new Map<SearchProviderId, ProviderCatalogEntry["icon"]>(); // 搜索供应商图标缓存
+  private readonly custom: ProviderCatalogEntry; // 兜底自定义模板（必须存在且属于 llm_user）
+  public readonly overrides: readonly ModelCapabilityOverrideRule[]; // 按文件顺序生效的能力覆写规则
 
   /** 文件名排序决定重复身份的取舍，展示顺序由配置决定。 */
   constructor(directory: string, log?: Pick<LogManager, "warning">) {
@@ -114,16 +117,22 @@ export class ModelProviderCatalog implements ModelProviderCatalogReader {
       if (!name.endsWith(".json") || name === OVERRIDES_FILE) continue;
       try {
         const data: unknown = JSON.parse(fs.read_text_file(path.join(directory, name)));
+        if (!check_schema(provider_schema, data)) {
+          throw new Error("Provider schema validation failed");
+        }
+        if (by_id.has(data.provider_id)) {
+          throw new Error(`Duplicate provider_id: ${data.provider_id}`);
+        }
+        // api_key 模式须提供默认占位密钥，OAuth/ACP 模式须留空；urls 必须覆盖默认协议且键合法。
+        if (data.auth === "api_key" ? !data.api_key.trim() : data.api_key !== "") {
+          throw new Error(`Invalid api_key for auth mode: ${data.auth}`);
+        }
         if (
-          !check_schema(provider_schema, data) ||
-          by_id.has(data.provider_id) ||
-          (get_model_access({ provider: data.provider_id }) === "api_key"
-            ? !data.api_key.trim()
-            : data.api_key !== "") ||
           !Object.hasOwn(data.urls, data.protocol) ||
           !Object.keys(data.urls).every(is_model_protocol)
-        )
-          throw new Error("Invalid provider configuration");
+        ) {
+          throw new Error(`Invalid protocol urls declaration: ${data.provider_id}`);
+        }
         const entry: ProviderCatalogEntry = {
           ...data,
           api_key: data.api_key.trim(),
@@ -139,6 +148,7 @@ export class ModelProviderCatalog implements ModelProviderCatalogReader {
         log?.warning("跳过无效的供应商配置。", { context: { name }, error });
       }
     }
+    // 同步绑定搜索供应商图标（与 LLM 同名时直接复用），并对无配置的孤儿图标记告警。
     for (const name of names) {
       if (!name.endsWith(".svg")) continue;
       const id = path.basename(name, ".svg");
@@ -156,6 +166,7 @@ export class ModelProviderCatalog implements ModelProviderCatalogReader {
       ),
     );
     this.by_id = by_id;
+    // custom 模板作为未知/移除模板的兜底出口，必须存在且归属 llm_user。
     const custom = this.get(DEFAULT_CUSTOM_PROVIDER_ID);
     if (custom?.group !== "llm_user")
       throw new AppError("runtime.internal_invariant", {
@@ -177,11 +188,12 @@ export class ModelProviderCatalog implements ModelProviderCatalogReader {
     return this.entries;
   }
 
-  /** 新增模型时必须命中已登记的供应商。 */
+  /** 新增供应商时必须命中已登记的供应商模板。 */
   public get(id: unknown) {
     return typeof id === "string" ? this.by_id.get(id) : undefined;
   }
-  /** 已保存的供应商被删除后，旧模型仍可作为自定义连接使用。 */
+
+  /** 已保存的供应商模板被移除后，旧供应商仍可作为自定义连接使用。 */
   public resolve(id: unknown) {
     return this.get(id) ?? this.custom;
   }
@@ -219,7 +231,7 @@ function read_overrides(
           valid_thinking_level_map(rule.thinking_level_map)) &&
         (rule.compat === undefined ||
           !rule.match.protocol ||
-          valid_compat(get_model_request_format(rule.match.protocol), rule.compat, true))
+          valid_compat(rule.match.protocol, rule.compat, true))
       )
         overrides.push(rule as ModelCapabilityOverrideRule);
       else log?.warning("跳过无效的模型能力覆盖规则。", { context: { index } });

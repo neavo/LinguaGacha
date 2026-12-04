@@ -206,11 +206,23 @@ vi.mock("@frontend/features/model-selection/use-model-selection", async (import_
           agent_search: "deepseek" as const,
           agent_media: null,
         },
+        providers: [
+          {
+            id: "prov-agent",
+            provider_id: "openai",
+            group: "llm_user" as const,
+            name: "Agent Provider",
+            icon: null,
+          },
+        ],
         models: [
           {
             id: "agent",
-            group: "llm_user",
-            name: "Agent Model",
+            provider_id: "prov-agent",
+            provider: "openai",
+            provider_name: "Agent Provider",
+            group: "llm_user" as const,
+            model_id: "Agent Model",
             agent_limits: { context_window: 288_000, max_output_tokens: 32_000 },
             thinking_level: model_thinking_state.thinking_level,
             available_thinking_levels: model_thinking_state.available_thinking_levels,
@@ -601,7 +613,7 @@ describe("AgentConversation", () => {
 
     expect(model_selection_commands.select_model).toHaveBeenCalledWith({
       target: "agent",
-      model_id: "agent",
+      entry_id: "agent",
       thinking_level: "OFF",
     });
     expect(document.body.querySelector('[data-slot="alert-dialog-content"]')).toBeNull();
@@ -615,7 +627,7 @@ describe("AgentConversation", () => {
     await select_agent_thinking_level(view, "app.model.thinking_level.low");
     expect(model_selection_commands.select_model).toHaveBeenCalledWith({
       target: "agent",
-      model_id: "agent",
+      entry_id: "agent",
       thinking_level: "LOW",
     });
     model_selection_commands.select_model.mockClear();
@@ -631,7 +643,7 @@ describe("AgentConversation", () => {
     await act(async () => get_portal_action_button().click());
     expect(model_selection_commands.select_model).toHaveBeenCalledWith({
       target: "agent",
-      model_id: "agent",
+      entry_id: "agent",
       thinking_level: "OFF",
     });
     expect(document.body.querySelector('[data-slot="alert-dialog-content"]')).toBeNull();
@@ -1557,13 +1569,12 @@ async function select_agent_thinking_level(container: HTMLElement, label: string
     trigger.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }));
     trigger.click();
   });
-  const category = [
+  const provider_trigger = [
     ...document.body.querySelectorAll<HTMLElement>('[data-slot="dropdown-menu-sub-trigger"]'),
   ].find(
-    (item) =>
-      item.textContent?.includes("app.model.group.llm_user") && !item.hasAttribute("data-disabled"),
+    (item) => item.textContent?.includes("Agent Provider") && !item.hasAttribute("data-disabled"),
   )!;
-  await act(async () => category.click());
+  await act(async () => provider_trigger.click());
   const model = [
     ...document.body.querySelectorAll<HTMLElement>('[data-slot="dropdown-menu-sub-trigger"]'),
   ].find((item) => item.textContent === "Agent Model")!;

@@ -10,10 +10,8 @@ import { lazyStream } from "@earendil-works/pi-ai/api/lazy";
 
 import type { JsonRecord } from "../../domain/json";
 import {
-  get_model_access,
   type ModelConfig,
   type ModelProtocol,
-  normalize_model_config,
   NO_KEY_REQUIRED,
   normalize_model_selection,
   type AgentModelUsage,
@@ -31,9 +29,9 @@ import type { PiModelCatalogReader } from "../llm/pi-model-catalog";
 import { resolve_pi_model } from "../llm/llm-pi";
 import type { ChatGPTAuthService } from "../auth/chatgpt-auth-service";
 import { observe_chatgpt_request } from "../llm/chatgpt-request";
-import { read_config_model_records, resolve_model_for_usage } from "../model/model-config-resolver";
+import { find_runtime_model_by_id, resolve_model_for_usage } from "../model/model-config-resolver";
 
-// 工具用途映射到原有持久化字段，保留用户已保存的模型选择。
+// 工具用途映射到持久化模型选择字段，保留用户已保存的模型选择。
 const AGENT_MODEL_SELECTION_KEYS = {
   batch_translation: "agent_batch_translation",
   media: "agent_media",
@@ -51,9 +49,7 @@ export function resolve_agent_model(
     AGENT_MODEL_SELECTION_KEYS[usage]
   ];
   if (model_id === null) return agent_model;
-  const raw = read_config_model_records(config).find((item) => item["id"] === model_id);
-  if (raw === undefined) return null;
-  return normalize_model_config(raw, model_id, providers.resolve(raw["provider"]));
+  return find_runtime_model_by_id(config, model_id, providers);
 }
 
 /** 批量工具降级只调整本次副本，不影响其它功能用途。 */
@@ -110,12 +106,12 @@ export function register_agent_model(
     acp?.service,
   );
   const api_key = snapshot.api_key || NO_KEY_REQUIRED;
-  const configured_name = configured_model.name.trim();
   if (snapshot.protocol === "antigravity-acp") {
     if (!acp) throw new AppErrors.AppError("runtime.internal_invariant");
+    // ACP 由本机 Antigravity CLI 托管执行，注册轻量本地模型对象与占位认证。
     const model: PiModel<"antigravity-acp"> = {
       id: snapshot.model_id,
-      name: configured_name || snapshot.model_id,
+      name: snapshot.model_id,
       provider: "antigravity-acp",
       api: "antigravity-acp",
       baseUrl: "",
@@ -155,7 +151,7 @@ export function register_agent_model(
     };
   }
   const pi = resolve_pi_model(snapshot, capability, {
-    name: configured_name || snapshot.model_id,
+    name: snapshot.model_id,
     contextWindow: capability.agent_limits.context_window,
     maxTokens: capability.agent_limits.max_output_tokens,
     input: ["text", "image"],
@@ -163,19 +159,12 @@ export function register_agent_model(
   const provider_name = `LinguaGacha ${pi.model.provider}`;
   // 供应商身份随当前 SDK 分支取得，模型注册快照只提供固定请求头。
   // 两种认证方式均在最终 onPayload 应用产品策略，再合并用户扩展。
-  const onPayload = (payload: unknown, model: PiModel<string>) =>
+  const onPayload = (payload: unknown, active_model: PiModel<string>) =>
     apply_request_overrides(snapshot, payload, {
-      compat: model.compat,
+      compat: active_model.compat,
       request: capability.request,
     });
-  const configured_stream: ProviderStreams["streamSimple"] = (active_model, context, options) =>
-    pi.streamSimple(active_model, context, {
-      ...options,
-      apiKey: api_key,
-      headers: snapshot.headers,
-      onPayload,
-    });
-  if (get_model_access(snapshot) === "chatgpt") {
+  if (snapshot.auth === "chatgpt_oauth") {
     if (auth === undefined) throw new AppErrors.AppError("model.auth_required");
     const session_id = auth.bind();
     const authenticated_stream =
@@ -205,6 +194,7 @@ export function register_agent_model(
             headers: snapshot.headers,
             onPayload,
           });
+          // 将观测到的 HTTP 状态与供应商错误码拼入 errorMessage，供 Pi 的 isRetryableAssistantError 识别重试。
           return (async function* () {
             for await (const event of source) {
               const failure = observation.failure();
@@ -251,6 +241,13 @@ export function register_agent_model(
       }),
     );
   } else {
+    const configured_stream: ProviderStreams["streamSimple"] = (active_model, context, options) =>
+      pi.streamSimple(active_model, context, {
+        ...options,
+        apiKey: api_key,
+        headers: snapshot.headers,
+        onPayload,
+      });
     models.setProvider(
       createProvider({
         id: pi.model.provider,
@@ -267,21 +264,9 @@ export function register_agent_model(
       }),
     );
   }
-  const model = models.getModel(pi.model.provider, pi.model.id) as
-    | PiModel<ModelProtocol>
-    | undefined;
-  if (model === undefined) {
-    throw new AppErrors.AppError("runtime.internal_invariant", {
-      diagnostic_context: {
-        reason: "agent_registered_model_missing",
-        provider: pi.model.provider,
-        model_id: snapshot.model_id,
-      },
-    });
-  }
   // 保留产品等级供后续批量调用解析，SDK 等级单独供会话运行使用。
   return {
-    model,
+    model: pi.model,
     thinkingLevel: pi.thinkingLevel,
     model_config: configured_model,
   };

@@ -19,9 +19,9 @@ export const pt_br_app = {
   model: {
     catalog_updated: "Banco de dados de modelos atualizado",
     group: {
-      search: "Minha pesquisa",
-      llm_preset: "Modelos predefinidos",
-      llm_user: "Meus modelos",
+      search: "Provedores de pesquisa",
+      llm_preset: "Provedores predefinidos",
+      llm_user: "Meus provedores",
     },
     usage: {
       agent_search: "Modelo de pesquisa",
@@ -310,7 +310,6 @@ export const pt_br_app = {
     provider: "Provedor",
     api_type: "Tipo de API",
     api_url: "URL da API",
-    model_name: "Nome do modelo",
     model_id: "ID do modelo",
     test_instruction: "Instruções do teste:",
     request_messages: "Instruções da tarefa:",

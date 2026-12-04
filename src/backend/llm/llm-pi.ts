@@ -19,7 +19,6 @@ import type { AnthropicOptions } from "@earendil-works/pi-ai/api/anthropic-messa
 import {
   NO_KEY_REQUIRED,
   is_google_protocol,
-  get_model_request_format,
   type ModelProtocol,
   type EffectiveModelRequest,
 } from "../../domain/model";
@@ -43,6 +42,7 @@ type OneShotOptions = SimpleStreamOptions &
   Pick<OpenAICompletionsOptions, "reasoningEffort"> &
   Pick<AnthropicOptions, "interleavedThinking">;
 
+/** 规范化后的单次流式请求执行函数。 */
 type OneShotStream = (
   model: PiModel<ModelProtocol>,
   context: Context,
@@ -167,10 +167,10 @@ export function resolve_one_shot_pi_request(
       : {}),
     ...(snapshot.protocol === "anthropic-messages" ? { interleavedThinking: false } : {}),
     onPayload: (payload, active_model) => {
-      const format = get_model_request_format(snapshot.protocol);
+      const protocol = snapshot.protocol;
       const result = apply_request_overrides(
         snapshot,
-        apply_message_content(payload, format, messages, capability.request),
+        apply_message_content(payload, protocol, messages, capability.request),
         {
           compat: active_model.compat,
           request: capability.request,
@@ -191,7 +191,7 @@ export function resolve_one_shot_pi_request(
           payload,
           result,
           active_model,
-          format,
+          protocol,
           resolved.thinkingLevel === "off" ? "DEFAULT" : snapshot.thinking_level,
         ),
       );
@@ -208,6 +208,7 @@ export function resolve_one_shot_pi_request(
   };
 }
 
+// 按传输协议懒加载对应的 Pi 原生适配器与默认上游供应商标识。
 const PI_ADAPTERS = {
   "openai-completions": { provider: "openai-compatible", load: openAICompletionsApi },
   "openai-responses": { provider: "openai", load: openAIResponsesApi },
@@ -217,10 +218,11 @@ const PI_ADAPTERS = {
   "mistral-conversations": { provider: "mistral", load: mistralConversationsApi },
 } as const;
 
+/** 根据快照协议与上游供应商 ID 选择 Pi 流式传输适配器。 */
 function resolve_pi_transport(
   snapshot: ModelRequestSnapshot,
 ): ProviderStreams & { api: ModelProtocol; provider: string } {
-  const api = get_model_request_format(snapshot.protocol);
+  const api = snapshot.protocol;
   if (api === "antigravity-acp") throw new AppError("runtime.internal_invariant");
   const adapter = PI_ADAPTERS[api];
   const id = snapshot.provider_id_pi;
@@ -267,7 +269,7 @@ function build_pi_context(snapshot: ModelRequestSnapshot, messages: LLMMessage[]
   };
 }
 
-/** 空提示词在发起远端请求前按 API 格式语义转为稳定校验错误。 */
+/** 空提示词在发起远端请求前按协议语义转为稳定校验错误。 */
 function assert_non_empty_messages(
   count: number,
   protocol: ModelRequestSnapshot["protocol"],

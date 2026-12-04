@@ -5,24 +5,22 @@ import { ChevronDown, GripVertical } from "lucide-react";
 import { ModelProviderIcon } from "@frontend/features/model-selection/model-provider-icon";
 import type { JSX, ReactNode } from "react";
 
-import type { ModelEntrySnapshot } from "@frontend/pages/model-page/types";
+import type { ProviderEntrySnapshot } from "@shared/model-page";
 import { AppButton } from "@frontend/widgets/app-button";
 import { AppDropdownMenu, AppDropdownMenuTrigger } from "@frontend/widgets/app-dropdown-menu";
-import {
-  get_model_access,
-  type ModelSelectionTarget,
-  type ProviderIconSnapshot,
-} from "@domain/model";
+import type { ModelSelectionTarget, ProviderIconSnapshot } from "@domain/model";
 import {
   useAntigravityAuthSnapshot,
   useModelAuthSnapshot,
 } from "@frontend/app/state/model-auth-store";
 import { useI18n } from "@frontend/app/locale/locale-context";
-import { Tooltip, TooltipContent, TooltipTrigger, TooltipTarget } from "@frontend/shadcn/tooltip";
+import { Tooltip, TooltipContent, TooltipTarget, TooltipTrigger } from "@frontend/shadcn/tooltip";
 
-type ModelItemChipProps = {
-  model: Pick<ModelEntrySnapshot, "name" | "id"> & {
-    group: ModelEntrySnapshot["group"] | "search";
+type ProviderItemChipProps = {
+  item: {
+    id: string;
+    name: string;
+    group: ProviderEntrySnapshot["group"] | "search";
   };
   disconnected?: boolean;
   icon: ProviderIconSnapshot | null;
@@ -32,31 +30,40 @@ type ModelItemChipProps = {
   menu: ReactNode;
 };
 
-/** 只有 LLM 芯片订阅账户连接状态。 */
-export function LlmItemChip(
-  props: Omit<ModelItemChipProps, "model" | "disconnected"> & { model: ModelEntrySnapshot },
+/** 只有 LLM 供应商芯片订阅账户连接状态。 */
+export function LlmProviderChip(
+  props: Omit<ProviderItemChipProps, "item" | "disconnected"> & {
+    provider: ProviderEntrySnapshot;
+  },
 ): JSX.Element {
-  const access = get_model_access(props.model);
-  const chatgpt = useModelAuthSnapshot(access === "chatgpt");
-  const antigravity = useAntigravityAuthSnapshot(access === "antigravity");
-  // 连接状态只影响图标颜色，未登录的模型仍可排序和分配用途。
+  const { provider, ...chip_props } = props;
+  const { auth } = provider;
+  const chatgpt = useModelAuthSnapshot(auth === "chatgpt_oauth");
+  const antigravity = useAntigravityAuthSnapshot(auth === "antigravity_acp");
+  // 连接状态只影响图标颜色，未登录的供应商仍可排序和拖入用途槽。
   const disconnected =
-    (access === "chatgpt" && !chatgpt?.connected) ||
-    (access === "antigravity" && antigravity?.status !== "connected");
-  return <ModelItemChip {...props} disconnected={disconnected} />;
+    (auth === "chatgpt_oauth" && !chatgpt?.connected) ||
+    (auth === "antigravity_acp" && antigravity?.status !== "connected");
+  return (
+    <ProviderItemChip
+      {...chip_props}
+      item={{ id: provider.id, name: provider.name, group: provider.group }}
+      disconnected={disconnected}
+    />
+  );
 }
 
-/** 单个模型条目：左侧手柄支持拖拽排序或拖入顶部用途槽，按钮承接配置菜单并展示用途装饰条。 */
-export function ModelItemChip(props: ModelItemChipProps): JSX.Element {
+/** 单个供应商条目：左侧手柄支持拖拽排序或拖入顶部用途槽，按钮承接配置菜单并展示旗下模型用途色条并集。 */
+export function ProviderItemChip(props: ProviderItemChipProps): JSX.Element {
   const { isDragSource, handleRef, ref } = useSortable({
     ...SORTABLE_OPTIONS,
     // 指针离开条目即撤下排序预览，键盘落点由共享排序插件选择。
     collisionDetector: pointerIntersection,
-    group: props.model.group,
-    type: props.model.group,
-    accept: props.model.group,
+    group: props.item.group,
+    type: props.item.group,
+    accept: props.item.group,
     index: props.index,
-    id: props.model.id,
+    id: props.item.id,
     disabled: props.drag_disabled,
   });
   const { t } = useI18n();
@@ -96,7 +103,7 @@ export function ModelItemChip(props: ModelItemChipProps): JSX.Element {
         <AppDropdownMenuTrigger
           render={
             <AppButton type="button" variant="outline" className="model-page__name-trigger">
-              <span className="model-page__name-text">{props.model.name}</span>
+              <span className="model-page__name-text">{props.item.name}</span>
               <ChevronDown data-icon="inline-end" />
               {usages.length > 0 ? (
                 <span className="model-page__usage-bars" aria-hidden="true">

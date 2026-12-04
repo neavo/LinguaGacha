@@ -33,16 +33,17 @@ export type TranslationWorkUnit = {
   };
 };
 
+/** 批量翻译传递给 work-unit 的冻结模型配置快照（不含 Agent 容量字段）。 */
 export type TranslationModelSnapshot = Pick<
   ModelConfig,
   | "id"
   | "provider"
+  | "auth"
   | "name"
   | "protocol"
   | "api_url"
   | "api_key"
   | "model_id"
-  | "agent"
   | "request"
   | "threshold"
   | "thinking"

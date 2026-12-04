@@ -1,5 +1,6 @@
 import type { zh_cn_model_page } from "../zh-CN/model-page";
 import type { LocaleMessageSchema } from "../../types";
+
 export const ko_kr_model_page = {
   antigravity: {
     configure: "클릭하여 설정",
@@ -11,7 +12,7 @@ export const ko_kr_model_page = {
     open_login_page: "로그인 페이지 열기",
     copy_link: "링크 복사",
     copied: "복사됨",
-    success: "클릭하여 로그인 …",
+    success: "로그인되었습니다",
     login: "클릭하여 로그인",
     logout: "로그아웃",
   },
@@ -23,11 +24,11 @@ export const ko_kr_model_page = {
   },
   action: {
     open_download_page: "다운로드 페이지 열기",
-    reset: "모델 초기화",
-    delete: "모델 삭제",
+    settings: "설정",
+    reset: "초기화",
+    delete: "삭제",
     copy: "복제",
-    basic_settings: "기본 설정",
-    advanced_settings: "고급 설정",
+    edit: "편집",
     input: "입력",
     fetch: "가져오기",
     test: "테스트",
@@ -36,25 +37,31 @@ export const ko_kr_model_page = {
     selector: {
       search_placeholder: "필터링 …",
       empty: "유효한 데이터가 없습니다 …",
+      added: "추가됨",
     },
   },
   confirm: {
     logout: { description: "로그아웃하시겠습니까 …?" },
     delete: {
+      description: "공급자를 삭제할까요 …?",
+    },
+    delete_model: {
       description: "모델을 삭제할까요 …?",
     },
     reset: {
-      description: "모델을 초기화할까요 …?",
+      description: "공급자를 초기화할까요 …?",
     },
   },
   feedback: {
     search_api_key_not_configured: "먼저 검색 공급자의 API 키를 설정하세요.",
     protocol_changed_check_api_url:
       "프로토콜을 변경했습니다. API URL을 수정해야 하는지 확인해 주세요 …",
-    delete_last_one: "내 모델에 모델을 하나 이상 남겨 두세요",
+    delete_last_provider: "최소 하나의 공급자가 필요합니다 …",
+    delete_last_model: "최소 하나의 모델이 필요합니다 …",
     agent_limits_adjusted: "설정값이 잘못되어 사용 가능한 값으로 자동 조정했습니다 …",
     api_key_invalid: "API 키를 한 줄로 입력하세요.",
     model_id_required: "모델 ID를 입력하세요.",
+    model_id_duplicated: "중복된 모델 ID입니다",
     integer_range_invalid: "{MIN} 이상 {MAX} 이하의 정수를 입력하세요.",
     decimal_range_invalid: "{MIN} 이상 {MAX} 이하의 숫자를 입력하세요.",
     json_format_error: "JSON 형식이 잘못되었습니다. 유효한 JSON 객체를 입력해 주세요 …",
@@ -62,7 +69,11 @@ export const ko_kr_model_page = {
   },
   fields: {
     docs: { title: "공식 문서" },
-    protocol: { title: "API 프로토콜", description: "이 모델 설정에 사용할 요청 프로토콜" },
+    protocol: { title: "API 프로토콜", description: "이 공급자가 사용하는 요청 프로토콜" },
+    models: {
+      title: "모델 목록",
+      auto: "자동",
+    },
     speed: {
       ultrafast: "UltraFast",
       default_description: "속도 수준을 지정하지 않고 플랫폼 기본 설정을 따릅니다.",
@@ -83,13 +94,12 @@ export const ko_kr_model_page = {
     },
     name: {
       title: "표시 이름",
-      description: "앱에서 이 모델 설정을 구분하는 데 사용합니다",
+      description: "앱에서 이 공급자를 구분하는 데 사용합니다",
       placeholder: "표시 이름 입력 …",
     },
     api_url: {
       title: "API 주소",
-      description:
-        "아래 URL에 /v1이 빠지거나 불필요하게 추가되는 등 오류가 없는지 꼼꼼히 확인해 주세요",
+      description: "실제 요청 {URL}",
       placeholder: "API 주소 입력 …",
     },
     api_key: {
@@ -99,7 +109,7 @@ export const ko_kr_model_page = {
     },
     model_id: {
       title: "모델 ID",
-      description: "현재 모델 ID는 {MODEL}입니다",
+      description: "공급자로 전송할 원격 모델 ID",
       placeholder: "모델 ID 입력 …",
     },
     thinking: {

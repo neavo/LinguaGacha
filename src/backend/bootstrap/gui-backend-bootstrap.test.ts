@@ -5,7 +5,6 @@ import { read_json_record } from "../../domain/json";
 import type { AgentSkillSnapshot } from "../../shared/agent";
 import { png_fixture, encrypted_media, MEDIA_KEY } from "../../test/media-fixture";
 import { NativeFs } from "../../native/native-fs";
-import { normalize_model_config } from "../../domain/model";
 import http from "node:http";
 import fs from "node:fs";
 import os from "node:os";
@@ -959,26 +958,33 @@ describe("GuiBackendBootstrap 集成", () => {
     const bootstrap = new GuiBackendBootstrap(create_options(app_root));
     try {
       const started = await bootstrap.start();
+      const provider_id = "shutdown-provider";
       const model_id = "shutdown-fixture";
       started.backendServices.app.settings.save_setting({
-        models: [
-          normalize_model_config(
-            {
-              id: model_id,
-              protocol: "openai-completions",
-              api_url: "https://example.test/v1",
-              api_key: "test-key",
-              model_id: "test-model",
-            },
-            model_id,
-          ),
+        providers: [
+          {
+            id: provider_id,
+            provider: "custom",
+            name: "Shutdown Test",
+            protocol: "openai-completions",
+            api_url: "https://example.test/v1",
+            api_key: "test-key",
+            extra_headers: {},
+            extra_headers_custom_enable: false,
+            models: [
+              {
+                id: model_id,
+                model_id: "test-model",
+              },
+            ],
+          },
         ],
       });
       const pending = Promise.allSettled([
-        fetch(`${started.apiBaseUrl}/api/models/test`, {
+        fetch(`${started.apiBaseUrl}/api/models/entries/test`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ model_id }),
+          body: JSON.stringify({ provider_id, id: model_id }),
         }),
       ]);
       await ready;
