@@ -369,6 +369,21 @@ describe("AgentConversation", () => {
     );
   });
 
+  it("未命名空白对话拖入图片时预填翻译指令，已有正文后再拖入按图片上传", async () => {
+    project_state.active_project = {
+      snapshot: { projectId: "temporary", temporary: true, file_count: 0 },
+    };
+    const input = build_state().input;
+    const view = await render_page({ input, entries: [] });
+    await drop_files(view.querySelector(".agent-page")!, "comic.png");
+    expect(input.draft.read().text).toContain("app.agent_input.import_sources");
+    expect(input.draft.read().text).toContain('@file("E:/資料/comic.png")');
+    expect(input.draft.read().text).not.toContain("@image(");
+
+    await drop_files(view.querySelector(".agent-page")!, "extra.png");
+    expect(input.draft.read().text).toContain('@image("uploads/webp-extra.png.png")');
+  });
+
   it.each(["success", "failure"] as const)(
     "运行中保存审批偏好，%s 后展示已确认设置",
     async (outcome) => {
