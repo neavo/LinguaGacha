@@ -68,18 +68,25 @@ it.each([
   );
 });
 
-it("旧版产品文档读取时保留对话事实，压缩时间索引从空记录开始", async () => {
-  const oldDoc = defineDocFamily<Omit<AgentChatData, "compactionStartedAt">, null>({
-    kind: AgentChatDoc.definition.kind,
-    version: 1,
-    scope: "session",
-    checkpointWhen: () => false,
-    family: true,
-    initial: () => {
-      const { compactionStartedAt: _times, ...state } = AgentChatDoc.definition.initial(null);
-      return state;
-    },
-  });
+it("旧版产品文档读取时保留对话事实，补齐缺失索引并清理废弃字段", async () => {
+  type LegacyData = Omit<AgentChatData, "compactionStartedAt"> & {
+    seeded: boolean;
+    compactionStartedAt?: Record<string, number>;
+  };
+  const legacy = (version: 1 | 2) =>
+    defineDocFamily<LegacyData, null>({
+      kind: AgentChatDoc.definition.kind,
+      version,
+      scope: "session",
+      checkpointWhen: () => false,
+      family: true,
+      initial: () => {
+        const { compactionStartedAt, ...rest } = AgentChatDoc.definition.initial(null);
+        return version === 1
+          ? { ...rest, seeded: false }
+          : { ...rest, compactionStartedAt, seeded: false };
+      },
+    });
   // 文档版本转换由真实 `Harness` 执行，磁盘重开由 `AgentChat` 的持久化测试覆盖。
   const harness = await Harness.open(
     new MemoryStorage(),
@@ -88,17 +95,24 @@ it("旧版产品文档读取时保留对话事实，压缩时间索引从空记�
   );
   try {
     await harness.commit(async (tx) => {
-      const state = await tx.doc(oldDoc, "migration-chat", null);
-      state.seeded = true;
-      state.doing = "保留任务";
+      const v1 = await tx.doc(legacy(1), "migration-v1", null);
+      v1.seeded = true;
+      v1.doing = "保留 v1 任务";
+      const v2 = await tx.doc(legacy(2), "migration-v2", null);
+      v2.seeded = true;
+      v2.doing = "保留 v2 任务";
+      v2.compactionStartedAt!["7"] = 1234;
     }, BACKGROUND_CONTEXT);
-    expect(
-      await harness.snapshot(AgentChatDoc, "migration-chat", BACKGROUND_CONTEXT),
-    ).toMatchObject({
-      seeded: true,
-      doing: "保留任务",
-      compactionStartedAt: {},
+    const migrated_v1 = await harness.snapshot(AgentChatDoc, "migration-v1", BACKGROUND_CONTEXT);
+    expect(migrated_v1).toMatchObject({ doing: "保留 v1 任务", compactionStartedAt: {} });
+    expect("seeded" in migrated_v1!).toBe(false);
+
+    const migrated_v2 = await harness.snapshot(AgentChatDoc, "migration-v2", BACKGROUND_CONTEXT);
+    expect(migrated_v2).toMatchObject({
+      doing: "保留 v2 任务",
+      compactionStartedAt: { "7": 1234 },
     });
+    expect("seeded" in migrated_v2!).toBe(false);
   } finally {
     await harness.close(BACKGROUND_CONTEXT);
   }

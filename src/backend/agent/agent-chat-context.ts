@@ -13,6 +13,12 @@ export function read_agent_chat_context(
   view: ContextView,
   model: Model<Api> | null,
 ): AgentContextSnapshot {
+  const limits =
+    model === null
+      ? null
+      : { context_window: model.contextWindow, max_output_tokens: model.maxTokens };
+  // 尚无模型上下文消息时保持 `tokens: null`，避免空对话仅因打开存储就触发上下文快照变化。
+  if (view.messages.length === 0) return { tokens: null, compactable: false, limits };
   const measured = read_measured_message(view);
   const from = measured === undefined ? 0 : view.messages.lastIndexOf(measured) + 1;
   let tokens = measured === undefined ? 0 : calculateContextTokens(measured.usage);
@@ -27,10 +33,7 @@ export function read_agent_chat_context(
   return {
     tokens,
     compactable: beyond_head && estimated > AGENT_KEEP_RECENT_TOKENS,
-    limits:
-      model === null
-        ? null
-        : { context_window: model.contextWindow, max_output_tokens: model.maxTokens },
+    limits,
   };
 }
 

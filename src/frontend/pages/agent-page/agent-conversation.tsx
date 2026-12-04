@@ -475,8 +475,7 @@ export function AgentConversation({
   );
 
   const selected_agent_model = read_selected_model(model_selection, "agent");
-  // 公开时间线出现条目才表示用户已经开始当前对话。隐藏会话种子不参与 UI 判断。
-  const conversation_started = timeline.entryIds.length > 0;
+  const conversation_started = timeline.entryIds.length > 0; // 公开时间线出现条目才表示用户已开始对话
   const show_empty_project_placeholder =
     active_project?.snapshot.temporary === true &&
     active_project.snapshot.file_count === 0 &&

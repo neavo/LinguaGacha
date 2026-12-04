@@ -36,7 +36,8 @@ async function create_chat() {
   return {
     append: async (entry: EntryDraft) =>
       (await conversation.commit((tx) => tx.appendEntry(conversation.id, entry), context)).id,
-    read: async () => read_agent_chat_context(await conversation.context(context), model),
+    read: async (active: Model<"openai-completions"> | null = model) =>
+      read_agent_chat_context(await conversation.context(context), active),
   };
 }
 /** 固定相同时间戳，确保用量边界依靠条目身份。 */
@@ -45,6 +46,16 @@ function response(input: number) {
   result.usage = { ...result.usage, input, output: 10, totalTokens: input + 10 };
   return result;
 }
+
+it("空白对话没有模型消息时返回空用量并沿用当前模型容量", async () => {
+  const chat = await create_chat();
+  expect(await chat.read(null)).toEqual({ tokens: null, compactable: false, limits: null });
+  expect(await chat.read(model)).toEqual({
+    tokens: null,
+    compactable: false,
+    limits: { context_window: model.contextWindow, max_output_tokens: model.maxTokens },
+  });
+});
 
 it("上下文编辑使旧用量失效，后续响应提供新的有效用量", async () => {
   const chat = await create_chat();
