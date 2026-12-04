@@ -13,9 +13,10 @@ type AgentFollowLatest = {
   following: boolean;
   follow_content: (target: HTMLElement) => void;
   scroll_to_end: (target: HTMLElement) => void;
+  sync_scroll_top: (target: HTMLElement) => void;
   activate: (target: HTMLElement | null) => void;
   deactivate: () => void;
-  handle_scroll: (target: HTMLElement) => void;
+  handle_scroll: (target: HTMLElement) => boolean;
 };
 
 /**
@@ -63,6 +64,11 @@ export function useAgentFollowLatest(initial_following: boolean): AgentFollowLat
     [clear_pending_follow, write_scroll_end],
   );
 
+  /** 同步程序定位后的滚动位置，避免后续方向判断混入旧基线。 */
+  const sync_scroll_top = useCallback((target: HTMLElement): void => {
+    last_scroll_top_ref.current = target.scrollTop;
+  }, []);
+
   /** 显式激活跟随并立即归底；空目标允许按钮在 DOM 更新前触发。 */
   const activate = useCallback(
     (target: HTMLElement | null): void => {
@@ -81,19 +87,21 @@ export function useAgentFollowLatest(initial_following: boolean): AgentFollowLat
     set_following(false);
   }, [clear_pending_follow]);
 
-  /** 只有用户实际向上滚离底部时才退出跟随；内容增长与程序归底不改变状态。 */
+  /** 只有用户实际向上滚离底部时才退出跟随；返回当前实时跟随态供同帧逻辑直接消费。 */
   const handle_scroll = useCallback(
-    (target: HTMLElement): void => {
+    (target: HTMLElement): boolean => {
       const previous_scroll_top = last_scroll_top_ref.current;
       const current_scroll_top = target.scrollTop;
       last_scroll_top_ref.current = current_scroll_top;
       if (
+        following_ref.current &&
         previous_scroll_top !== null &&
         current_scroll_top < previous_scroll_top &&
         !is_near_scroll_end(target)
       ) {
         deactivate();
       }
+      return following_ref.current;
     },
     [deactivate],
   );
@@ -109,6 +117,7 @@ export function useAgentFollowLatest(initial_following: boolean): AgentFollowLat
     following,
     follow_content,
     scroll_to_end,
+    sync_scroll_top,
     activate,
     deactivate,
     handle_scroll,

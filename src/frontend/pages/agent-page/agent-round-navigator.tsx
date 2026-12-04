@@ -45,18 +45,21 @@ function resolve_window_start(
   return Math.max(0, Math.min(max_start, Math.max(min_for_active, Math.min(max_for_active, base))));
 }
 
-/** 按阅读参考线判定当前视口对应的回合，接近底部时固定锚定最新回合。 */
+/** 按阅读参考线判定当前视口对应的回合，仅当最新回合已挂载且贴底时固定锚定最新回合。 */
 function find_active_round_id(container: HTMLElement, round_ids: readonly string[]): string | null {
   if (round_ids.length === 0) return null;
+  const anchors = container.querySelectorAll<HTMLElement>("[data-agent-round-id]");
+  const latest_round_id = round_ids[round_ids.length - 1] ?? null;
+  const last_rendered_id = anchors[anchors.length - 1]?.dataset.agentRoundId ?? null;
   if (
+    last_rendered_id === latest_round_id &&
     container.scrollHeight - container.scrollTop - container.clientHeight <=
-    AGENT_SCROLL_BOTTOM_TOLERANCE_PX
+      AGENT_SCROLL_BOTTOM_TOLERANCE_PX
   ) {
-    return round_ids[round_ids.length - 1] ?? null;
+    return latest_round_id;
   }
   const container_rect = container.getBoundingClientRect();
   const anchor_y = container_rect.top + container_rect.height * READING_ANCHOR_RATIO;
-  const anchors = container.querySelectorAll<HTMLElement>("[data-agent-round-id]");
   let active_id: string | null = null;
   let first_id: string | null = null;
   for (const anchor of anchors) {

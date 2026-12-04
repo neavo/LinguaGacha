@@ -34,7 +34,7 @@ type CachedSvg = Readonly<{ render_id: string; svg: string }>;
 const plugins = new Map<string, DiagramPlugin>();
 const svg_cache = new Map<string, Promise<CachedSvg>>();
 
-/** 同一外观只创建一个 Mermaid 实例；真正出现图表时才读取已投影的 CSS 令牌。 */
+/** 同一外观只创建一个 Mermaid 插件；真正出现图表时才读取已投影的 CSS 令牌。 */
 export function get_agent_mermaid_plugin(
   theme: ResolvedThemeMode,
   font_size: FontSizePreference,
@@ -44,58 +44,72 @@ export function get_agent_mermaid_plugin(
   if (existing !== undefined) return existing;
 
   let mermaid: MermaidInstance | null = null;
-  let render_config: MermaidConfig = {};
-  let cache_scope = appearance_key;
-  const cached_mermaid: MermaidInstance = {
-    initialize(config) {
-      render_config = config;
-      cache_scope = `${appearance_key}\0${JSON.stringify(config)}`;
-    },
-    async render(id, chart) {
-      mermaid ??= createMermaidPlugin({ config: build_mermaid_config(theme) }).getMermaid();
-      const cache_key = `${cache_scope}\0${chart}`;
-      let pending = svg_cache.get(cache_key);
-      if (pending === undefined) {
-        const renderer = mermaid;
-        // Mermaid 是模块级单例；旧外观插件再次启用时必须先恢复自己的配置。
-        renderer.initialize(render_config);
-        pending = renderer
-          .render(id, chart)
-          .then(({ svg }) => ({ render_id: id, svg }))
-          .catch((error: unknown) => {
-            svg_cache.delete(cache_key);
-            throw error;
-          });
-        svg_cache.set(cache_key, pending);
-        trim_svg_cache();
-      } else {
-        svg_cache.delete(cache_key);
-        svg_cache.set(cache_key, pending);
-      }
-      const cached = await pending;
-      return {
-        svg: cached.render_id === id ? cached.svg : cached.svg.replaceAll(cached.render_id, id),
-      };
-    },
+  const render_with_config = async (
+    id: string,
+    chart: string,
+    override_config?: MermaidConfig,
+  ): Promise<{ svg: string }> => {
+    mermaid ??= createMermaidPlugin({ config: build_mermaid_config(theme) }).getMermaid();
+    const cache_scope =
+      override_config === undefined
+        ? appearance_key
+        : `${appearance_key}\0${JSON.stringify(override_config)}`;
+    const cache_key = `${cache_scope}\0${chart}`;
+    let pending = svg_cache.get(cache_key);
+    if (pending === undefined) {
+      const renderer = mermaid;
+      // Mermaid 底层是模块级单例；旧外观实例再次渲染前先恢复自身主题配置。
+      renderer.initialize(override_config ?? {});
+      pending = renderer
+        .render(id, chart)
+        .then(({ svg }) => ({ render_id: id, svg }))
+        .catch((error: unknown) => {
+          svg_cache.delete(cache_key);
+          throw error;
+        });
+      svg_cache.set(cache_key, pending);
+      trim_svg_cache();
+    } else {
+      svg_cache.delete(cache_key);
+      svg_cache.set(cache_key, pending);
+    }
+    const cached = await pending;
+    return {
+      svg: cached.render_id === id ? cached.svg : cached.svg.replaceAll(cached.render_id, id),
+    };
   };
+
+  const default_instance: MermaidInstance = {
+    initialize(config) {
+      mermaid?.initialize(config);
+    },
+    render: (id, chart) => render_with_config(id, chart),
+  };
+
   const plugin: DiagramPlugin = {
     name: "mermaid",
     type: "diagram",
     language: "mermaid",
     getMermaid(config) {
-      if (config !== undefined) cached_mermaid.initialize(config);
-      return cached_mermaid;
+      if (config === undefined) return default_instance;
+      return {
+        initialize(next_config) {
+          mermaid?.initialize(next_config);
+        },
+        render: (id, chart) => render_with_config(id, chart, config),
+      };
     },
   };
   plugins.set(appearance_key, plugin);
   return plugin;
 }
 
-/** 图表配色消费应用令牌，正文标准字号由同一根级基线推导。 */
+/** 图表配色消费应用令牌，正文标准字号沿用根级 `--ui-font-size-13` 基线差值。 */
 function build_mermaid_config(theme: ResolvedThemeMode): MermaidConfig {
   const style = getComputedStyle(document.documentElement);
   const token = (name: string): string => style.getPropertyValue(name).trim();
-  const markdown_font_size = Number.parseFloat(style.getPropertyValue("--ui-font-size-base")) - 1;
+  const base_font_size = Number.parseFloat(style.getPropertyValue("--ui-font-size-base"));
+  const font_size = Number.isFinite(base_font_size) ? `${base_font_size - 1}px` : undefined;
   return {
     theme: "base",
     fontFamily: "var(--ui-font-family-base)",
@@ -117,7 +131,7 @@ function build_mermaid_config(theme: ResolvedThemeMode): MermaidConfig {
       titleColor: token("--foreground"),
       strokeWidth: 1,
       fontFamily: "var(--ui-font-family-base)",
-      fontSize: `${markdown_font_size}px`,
+      ...(font_size !== undefined && { fontSize: font_size }),
     },
   };
 }

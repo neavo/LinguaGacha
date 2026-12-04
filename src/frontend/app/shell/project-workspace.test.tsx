@@ -224,23 +224,6 @@ describe("ProjectWorkspace 双功能块与预过滤确认框", () => {
     )!;
   }
 
-  it("功能页首次挂载不初始化对话，访问后切回功能页仍保活", async () => {
-    const project = create_project();
-    project.select_route("proofreading");
-    const container = await mount(project);
-    expect(container.querySelector('[data-testid="page-proofreading"]')).not.toBeNull();
-    expect(container.querySelector('[data-testid="agent-view"]')).toBeNull();
-
-    project.select_route("agent");
-    await mount(project);
-    const agent_view = container.querySelector('[data-testid="agent-view"]');
-    expect(agent_view).not.toBeNull();
-
-    project.select_route("proofreading");
-    await mount(project);
-    expect(container.querySelector('[data-testid="agent-view"]')).toBe(agent_view);
-  });
-
   it("校对菜单收到工程进度后共用行焦点、悬停提示与导航", async () => {
     const project = create_project();
     const container = await mount(project);

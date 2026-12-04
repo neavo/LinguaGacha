@@ -76,7 +76,7 @@ export function AgentTimeline(props: AgentTimelineProps): JSX.Element {
   useEffect(() => {
     if (props.active === false) set_selected_tool_id(null);
   }, [props.active]);
-  const { roundIds, latestCompactionId } = useAgentTimeline();
+  const { latestRoundId, latestCompactionId } = useAgentTimeline();
   const selected = useAgentEntry(selected_tool_id);
   const selected_tool = selected?.kind === "tool_call" ? selected : null;
   return (
@@ -95,7 +95,7 @@ export function AgentTimeline(props: AgentTimelineProps): JSX.Element {
 
             follow_reset_revision={props.follow_reset_revision}
             t={t}
-            is_latest_round={roundId === roundIds[roundIds.length - 1]}
+            is_latest_round={roundId === latestRoundId}
             on_continue={props.on_continue}
             on_fork={props.on_fork}
             fork_disabled={props.fork_disabled}

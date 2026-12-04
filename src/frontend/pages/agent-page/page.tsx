@@ -71,6 +71,9 @@ function AgentPages({
   const state = useAgentPreviews(chat_id);
   const { select } = state;
   const conversation_active = active && state.selected === null;
+  // 非对话路由下顶栏标签与待回复提醒仍需立即可见，仅延后挂载沉重的对话流并在首次激活后保活。
+  const [conversation_mounted, set_conversation_mounted] = useState(conversation_active);
+  if (conversation_active && !conversation_mounted) set_conversation_mounted(true);
   const context = useMemo(
     () => ({ open_file: state.open_file, chat_id, active }),
     [state.open_file, chat_id, active],
@@ -160,9 +163,11 @@ function AgentPages({
     >
       {tabHost === null ? tabs : createPortal(tabs, tabHost)}
       <TabsContent className="agent-pages__panel" value={CONVERSATION_TAB} keepMounted>
-        <AgentFileContext value={conversation_active ? context : inactive_context}>
-          <AgentConversation active={conversation_active} />
-        </AgentFileContext>
+        {conversation_mounted ? (
+          <AgentFileContext value={conversation_active ? context : inactive_context}>
+            <AgentConversation active={conversation_active} chat_id={chat_id} />
+          </AgentFileContext>
+        ) : null}
       </TabsContent>
       {state.documents.map((document) => (
         <TabsContent

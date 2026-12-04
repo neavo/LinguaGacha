@@ -64,15 +64,15 @@ import { ShortcutTooltipRow } from "@frontend/widgets/interactions/shortcut-kbd"
 import { useActionShortcut } from "@frontend/widgets/interactions/use-action-shortcut";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@frontend/shadcn/tooltip";
 import {
+  useAgentChatActions,
   useAgentControls,
   useAgentEntry,
   useAgentInput,
   useAgentQueue,
-  useAgentChatActions,
   useAgentSkills,
   useAgentTimeline,
-  useAgentRoundEntryCounts,
 } from "@frontend/app/session/agent/agent-chat-context";
+import { useProjectSessionUiState } from "@frontend/app/session/project-session-ui-state-context";
 import { AgentDecision } from "./agent-decision";
 import { AgentLanguageControl } from "./agent-language-control";
 import { AgentComposer, type AgentComposerHandle } from "./agent-composer";
@@ -85,7 +85,11 @@ import { AgentRoundNavigator } from "./agent-round-navigator";
 import { AgentTimeline } from "./agent-timeline";
 import { useAgentFollowLatest } from "./agent-scroll";
 import { useAgentInputTransition } from "./use-agent-input-transition";
-import { useAgentTimelineWindow } from "./agent-timeline-window";
+import {
+  useAgentTimelineWindow,
+  type AgentConversationReadingPosition,
+  type AgentConversationReadingState,
+} from "./agent-timeline-window";
 import "./agent-page.css";
 
 /** 空会话任务入口按配置顺序展示，预置指令不依赖已加载技能。 */
@@ -314,9 +318,21 @@ function AgentEmptySuggestions({
 }
 
 /** 会话事实由跨路由 Chat Store 提供，页面组合交互入口并持有原位编辑状态。 */
-export function AgentConversation({ active = true }: { active?: boolean }): JSX.Element {
+export function AgentConversation({
+  active = true,
+  chat_id = "",
+}: {
+  active?: boolean;
+  chat_id?: string;
+}): JSX.Element {
   const { t } = useI18n();
   const { active_project } = useDesktopState();
+  const { get_page_ui_state, set_page_ui_state } = useProjectSessionUiState();
+  const [initial_reading] = useState<AgentConversationReadingState | null>(() => {
+    if (!chat_id) return null;
+    const saved = get_page_ui_state<AgentConversationReadingState>("agent-conversation");
+    return saved?.chat_id === chat_id ? saved : null;
+  });
 
   const timeline = useAgentTimeline();
   const controls = useAgentControls();
@@ -336,10 +352,11 @@ export function AgentConversation({ active = true }: { active?: boolean }): JSX.
     following: follow_latest,
     follow_content: follow_conversation_content,
     scroll_to_end: scroll_conversation_to_end,
+    sync_scroll_top: sync_conversation_scroll_top,
     activate: activate_conversation_follow,
     deactivate: deactivate_conversation_follow,
     handle_scroll: handle_conversation_scroll,
-  } = useAgentFollowLatest(true);
+  } = useAgentFollowLatest(initial_reading?.follow_latest ?? true);
   const [follow_reset_revision, set_follow_reset_revision] = useState(0);
   const [fork_round_id, set_fork_round_id] = useState<string | null>(null); // 弹窗绑定轮次身份，提交时由后端重新校验
   const [pending_thinking_off_action, set_pending_thinking_off_action] =
@@ -354,24 +371,45 @@ export function AgentConversation({ active = true }: { active?: boolean }): JSX.
     }
   }, [active]);
 
+  const persist_reading = useCallback(
+    (reading: AgentConversationReadingPosition): void => {
+      if (!chat_id) return;
+      set_page_ui_state<AgentConversationReadingState>("agent-conversation", {
+        ...reading,
+        chat_id,
+      });
+    },
+    [chat_id, set_page_ui_state],
+  );
+
+  const timeline_window = useAgentTimelineWindow({
+    active,
+    initial_reading,
+    round_ids: timeline.roundIds,
+    round_entry_counts: timeline.roundEntryCounts,
+    conversation_ref,
+    activate_follow: activate_conversation_follow,
+    deactivate_follow: deactivate_conversation_follow,
+    sync_scroll_top: sync_conversation_scroll_top,
+    on_reading_change: persist_reading,
+  });
+
   /** 页面级快捷键与按钮共享同一条跟随切换入口。 */
   const toggle_follow_latest = useCallback((): void => {
     if (follow_latest) {
       deactivate_conversation_follow();
+      timeline_window.pin_current_position();
       return;
     }
     set_follow_reset_revision((revision) => revision + 1);
+    timeline_window.reset_to_latest();
     activate_conversation_follow(conversation_ref.current);
-  }, [activate_conversation_follow, deactivate_conversation_follow, follow_latest]);
-
-  const round_entry_counts = useAgentRoundEntryCounts(timeline.roundIds);
-  const timeline_window = useAgentTimelineWindow({
+  }, [
+    activate_conversation_follow,
+    deactivate_conversation_follow,
     follow_latest,
-    round_ids: timeline.roundIds,
-    round_entry_counts,
-    conversation_ref,
-    deactivate_follow: deactivate_conversation_follow,
-  });
+    timeline_window,
+  ]);
 
   useActionShortcut({
     action: "follow_latest",
@@ -773,8 +811,8 @@ export function AgentConversation({ active = true }: { active?: boolean }): JSX.
         data-following={follow_latest || undefined}
         onScroll={(event) => {
           if (active) {
-            handle_conversation_scroll(event.currentTarget);
-            timeline_window.handle_scroll(event.currentTarget);
+            const following_now = handle_conversation_scroll(event.currentTarget);
+            timeline_window.handle_scroll(event.currentTarget, following_now);
           }
         }}
       >

@@ -76,17 +76,17 @@ export const AgentMarkdown = memo(function AgentMarkdown(props: AgentMarkdownPro
   const { t } = useI18n();
   const { resolved_theme, font_size_preference } = useAppearance();
   const has_math = props.text.includes("$");
-  const has_mermaid = props.text.toLowerCase().includes("mermaid");
+  const mermaid = props.text.toLowerCase().includes("mermaid")
+    ? get_agent_mermaid_plugin(resolved_theme, font_size_preference)
+    : undefined;
   const plugins = useMemo(
     () => ({
       code,
       cjk: MARKDOWN_CJK,
       ...(has_math && { math: MARKDOWN_MATH }),
-      ...(has_mermaid && {
-        mermaid: get_agent_mermaid_plugin(resolved_theme, font_size_preference),
-      }),
+      ...(mermaid !== undefined && { mermaid }),
     }),
-    [font_size_preference, has_math, has_mermaid, resolved_theme],
+    [has_math, mermaid],
   );
   const translations = useMemo<Partial<StreamdownTranslations>>(
     () => ({
@@ -122,7 +122,7 @@ export const AgentMarkdown = memo(function AgentMarkdown(props: AgentMarkdownPro
         {/* 关闭默认块间距，避免原始 HTML 块额外叠加留白。 */}
         <Streamdown
           className="app-markdown__content agent-markdown__content space-y-0"
-          // 文档一次解析完整语法树，使重复标题和引用定义在整篇内共享作用域。
+          // 已完成正文与文档一次解析完整语法树，仅流式输出启用分块解析。
           mode={props.streaming ? "streaming" : "static"}
           isAnimating={props.streaming}
           parseIncompleteMarkdown={props.streaming}
