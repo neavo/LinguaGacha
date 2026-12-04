@@ -5,6 +5,7 @@
   "name_zh": "",
   "order": 1000,
   "group": "llm_user",
+  "auth": "api_key",
   "protocol": "openai-completions",
   "urls": {
     "openai-completions": "https://openrouter.ai/api/v1",

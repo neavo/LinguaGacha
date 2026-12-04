@@ -5,6 +5,7 @@
   "name_zh": "",
   "order": 300,
   "group": "llm_user",
+  "auth": "api_key",
   "protocol": "google-generative-ai",
   "urls": {
     "google-generative-ai": "https://generativelanguage.googleapis.com/v1beta"

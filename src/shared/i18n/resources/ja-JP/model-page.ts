@@ -1,5 +1,6 @@
 import type { zh_cn_model_page } from "../zh-CN/model-page";
 import type { LocaleMessageSchema } from "../../types";
+
 export const ja_jp_model_page = {
   antigravity: {
     configure: "クリックして設定",
@@ -11,7 +12,7 @@ export const ja_jp_model_page = {
     open_login_page: "ログインページを開く",
     copy_link: "リンクをコピー",
     copied: "コピーしました",
-    success: "クリックしてログイン …",
+    success: "ログインしました",
     login: "クリックしてログイン",
     logout: "ログアウト",
   },
@@ -23,11 +24,11 @@ export const ja_jp_model_page = {
   },
   action: {
     open_download_page: "ダウンロードページを開く",
-    reset: "モデルをリセット",
-    delete: "モデルを削除",
+    settings: "設定",
+    reset: "リセット",
+    delete: "削除",
     copy: "複製",
-    basic_settings: "基本設定",
-    advanced_settings: "詳細設定",
+    edit: "編集",
     input: "入力",
     fetch: "取得",
     test: "テスト",
@@ -36,25 +37,31 @@ export const ja_jp_model_page = {
     selector: {
       search_placeholder: "絞り込み …",
       empty: "有効なデータがありません …",
+      added: "追加済み",
     },
   },
   confirm: {
     logout: { description: "ログアウトしますか …?" },
     delete: {
+      description: "プロバイダーを削除しますか …?",
+    },
+    delete_model: {
       description: "モデルを削除しますか …?",
     },
     reset: {
-      description: "モデルをリセットしますか …?",
+      description: "プロバイダーをリセットしますか …?",
     },
   },
   feedback: {
     search_api_key_not_configured: "先にこの検索プロバイダーの API キーを設定してください。",
     protocol_changed_check_api_url:
       "プロトコルを切り替えました。API URL の変更が必要か確認してください …",
-    delete_last_one: "マイモデルには少なくとも 1 つのモデルが必要です",
+    delete_last_provider: "少なくとも 1 つのプロバイダーが必要です …",
+    delete_last_model: "少なくとも 1 つのモデルが必要です …",
     agent_limits_adjusted: "設定値が無効なため、利用できる値に自動調整しました …",
     api_key_invalid: "API キーを 1 行で入力してください。",
     model_id_required: "モデル ID を入力してください。",
+    model_id_duplicated: "モデル ID が重複しています",
     integer_range_invalid: "{MIN} から {MAX} までの整数を入力してください。",
     decimal_range_invalid: "{MIN} から {MAX} までの数値を入力してください。",
     json_format_error: "JSON の形式が無効です。有効な JSON オブジェクトを入力してください …",
@@ -64,7 +71,11 @@ export const ja_jp_model_page = {
     docs: { title: "公式ドキュメント" },
     protocol: {
       title: "API プロトコル",
-      description: "このモデル設定で使用するリクエストプロトコル",
+      description: "このプロバイダーで使用するリクエストプロトコル",
+    },
+    models: {
+      title: "モデル一覧",
+      auto: "自動",
     },
     speed: {
       ultrafast: "UltraFast",
@@ -86,12 +97,12 @@ export const ja_jp_model_page = {
     },
     name: {
       title: "表示名",
-      description: "アプリ内でこのモデル設定を見分けるための名前です",
+      description: "アプリ内でこのプロバイダーを見分けるための名前です",
       placeholder: "表示名を入力 …",
     },
     api_url: {
       title: "API アドレス",
-      description: "下の URL が正しいか、/v1 の不足や余分な追加などがないか、よく確認してください",
+      description: "実際のリクエスト {URL}",
       placeholder: "API アドレスを入力 …",
     },
     api_key: {
@@ -101,7 +112,7 @@ export const ja_jp_model_page = {
     },
     model_id: {
       title: "モデル ID",
-      description: "現在のモデル ID は {MODEL} です",
+      description: "プロバイダーへ送信するリモートモデル ID",
       placeholder: "モデル ID を入力 …",
     },
     thinking: {

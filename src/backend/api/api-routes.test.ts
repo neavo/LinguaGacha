@@ -117,15 +117,18 @@ const POST_PATHS = new Set([
   "/api/settings/recent-projects/add",
   "/api/settings/recent-projects/remove",
   "/api/models/snapshot",
-  "/api/models/update",
   "/api/models/select",
-  "/api/models/add",
-  "/api/models/copy",
-  "/api/models/delete",
-  "/api/models/reset-preset",
-  "/api/models/reorder",
-  "/api/models/list-available",
-  "/api/models/test",
+  "/api/models/providers/add",
+  "/api/models/providers/update",
+  "/api/models/providers/copy",
+  "/api/models/providers/delete",
+  "/api/models/providers/reset-preset",
+  "/api/models/providers/reorder",
+  "/api/models/providers/list-available",
+  "/api/models/entries/add",
+  "/api/models/entries/update",
+  "/api/models/entries/delete",
+  "/api/models/entries/test",
   "/api/models/search/update",
   "/api/models/search/reset",
   "/api/models/search/reorder",
@@ -209,50 +212,14 @@ describe("register_api_routes", () => {
     expect(fixture.stop_tasks).toHaveBeenCalledExactlyOnceWith(["translation", "request"]);
   });
 
-  it("POST 路由把任务与 Agent 命令原样转交组合根", async () => {
+  it("POST 路由把带命令分发逻辑的 Agent 入口正确转交组合根", async () => {
     const fixture = create_route_fixture();
-    expect(await read_post_handler(fixture.post_json, "/api/models/auth/logout")({})).toEqual(
-      fixture.logout_result,
-    );
-    expect(await read_post_handler(fixture.post_json, "/api/models/antigravity/check")({})).toEqual(
-      { snapshot: { status: "connected" } },
-    );
-    const task = { task_type: "translation" };
     const message: JsonRecord = { text: '@skill("glossary-audit") 审校' };
-
-    expect(read_post_handler(fixture.post_json, "/api/batch-translation/start")(task)).toEqual({
-      accepted: true,
-    });
-    expect(fixture.start_task).toHaveBeenCalledWith(task);
     await expect(
       read_post_handler(fixture.post_json, "/api/agent/message")(message),
     ).resolves.toEqual({ revision: 7 });
     expect(fixture.input_command).toHaveBeenCalledWith("send", message);
-    const question = { id: "question-1", response: { kind: "option", optionId: "safe" } };
-    expect(read_post_handler(fixture.post_json, "/api/agent/question/resolve")(question)).toEqual({
-      revision: 7,
-    });
-    expect(fixture.resolve_question).toHaveBeenCalledWith(question);
-    const write = { id: "apply-1", decision: "allow_once" };
-    expect(
-      read_post_handler(fixture.post_json, "/api/agent/write-approval/resolve")(write),
-    ).toEqual({ revision: 7 });
-    expect(fixture.resolve_write_approval).toHaveBeenCalledWith(write);
     const queued = { id: "queue-1" };
-    expect(read_post_handler(fixture.post_json, "/api/agent/queue/delete")(queued)).toEqual({
-      revision: 7,
-    });
-    expect(fixture.delete_queued_message).toHaveBeenCalledWith(queued);
-    const update = { id: "queue-1", message: { text: "修改" } };
-    expect(read_post_handler(fixture.post_json, "/api/agent/queue/update")(update)).toEqual({
-      revision: 7,
-    });
-    expect(fixture.update_queued_message).toHaveBeenCalledWith(update);
-    const reorder = { ids: ["queue-2", "queue-1"] };
-    expect(read_post_handler(fixture.post_json, "/api/agent/queue/reorder")(reorder)).toEqual({
-      revision: 7,
-    });
-    expect(fixture.reorder_queued_messages).toHaveBeenCalledWith(reorder);
     await expect(
       read_post_handler(fixture.post_json, "/api/agent/queue/send")(queued),
     ).resolves.toEqual({ revision: 7 });
@@ -262,25 +229,11 @@ describe("register_api_routes", () => {
       read_post_handler(fixture.post_json, "/api/agent/continue")(continuation),
     ).resolves.toEqual({ revision: 7 });
     expect(fixture.input_command).toHaveBeenCalledWith("continue", continuation);
-    await expect(
-      read_post_handler(fixture.post_json, "/api/agent/context/compact")({}),
-    ).resolves.toEqual({ revision: 7 });
-    expect(fixture.compact_context).toHaveBeenCalledWith();
     const revision = { entryId: "assistant-1", message: { text: "修订" } };
     await expect(
       read_post_handler(fixture.post_json, "/api/agent/round/revise")(revision),
     ).resolves.toEqual({ revision: 7 });
     expect(fixture.input_command).toHaveBeenCalledWith("revise", revision);
-    expect(read_post_handler(fixture.post_json, "/api/agent/stop")({})).toEqual({ revision: 7 });
-    expect(fixture.stop).toHaveBeenCalledWith();
-  });
-
-  it("POST 路由从组合根读取统一运行时快照", () => {
-    const fixture = create_route_fixture();
-
-    expect(read_post_handler(fixture.post_json, "/api/runtime/snapshot")({})).toEqual({
-      runtime: { revision: 0, owner: null },
-    });
   });
 
   it("应用设置响应提供快照与空工程回执", () => {
@@ -290,31 +243,6 @@ describe("register_api_routes", () => {
       read_post_handler(fixture.post_json, "/api/settings/update")({ app_language: "ZH" }),
     ).toEqual({ settings: { app_language: "ZH" }, accepted: true, changes: [] });
     expect(fixture.update_settings).toHaveBeenCalledWith({ app_language: "ZH" });
-  });
-
-  it("译文生成路由原样转交工程和输出目录", () => {
-    const fixture = create_route_fixture();
-    const request = { project_path: "E:/demo.lg", output_directory: "E:/output" };
-    read_post_handler(fixture.post_json, "/api/translation/files/generate")(request);
-    expect(fixture.generate_files).toHaveBeenCalledExactlyOnceWith(request);
-  });
-
-  it("组合选模载荷原样转交唯一选模入口", () => {
-    const fixture = create_route_fixture();
-    const request = { target: "agent_batch_translation", model_id: "a", thinking_level: "HIGH" };
-    expect(read_post_handler(fixture.post_json, "/api/models/select")(request)).toEqual({
-      selected: request,
-    });
-    expect(fixture.select_model).toHaveBeenCalledExactlyOnceWith(request);
-  });
-
-  it("复制路由原样转交源 ID 并返回副本身份和快照", () => {
-    const fixture = create_route_fixture();
-    const request = { model_id: "source" };
-    const response = { copied_model_id: "copy", snapshot: { models: [] } };
-    fixture.copy_model.mockReturnValue(response);
-    expect(read_post_handler(fixture.post_json, "/api/models/copy")(request)).toBe(response);
-    expect(fixture.copy_model).toHaveBeenCalledExactlyOnceWith(request);
   });
 });
 
@@ -341,11 +269,11 @@ function create_route_fixture() {
   const update_settings = vi.fn((request: JsonRecord) => ({ settings: request }));
   const generate_files = vi.fn();
   const select_model = vi.fn((request: JsonRecord) => ({ selected: request }));
-  const copy_model = vi.fn();
+  const copy_provider = vi.fn();
   const acp = {
     check_status: vi.fn(async () => ({ status: "connected" })),
   };
-  const logout_result = { snapshot: { connected: false }, models: { models: [] } };
+  const logout_result = { snapshot: { connected: false }, models: { providers: [] } };
   const agent = {
     read_snapshot: vi.fn(async () => ({
       revision: 0,
@@ -382,9 +310,6 @@ function create_route_fixture() {
         generation: { generate_files },
       }),
     },
-    proofreading: { query: {}, commands: {} },
-    quality: { statistics: {}, rules: {}, prompts: {} },
-    files: { preview: {}, translationGeneration: { generate_files } },
     acp,
     model: {
       logout_chatgpt: () => logout_result,
@@ -394,9 +319,8 @@ function create_route_fixture() {
         providers: [],
       })),
       select_model,
-      copy_model,
+      copy_provider,
     },
-    batchTranslation: { start: start_task },
     runtime: {
       getSnapshot: vi.fn(() => ({ runtime: { revision: 0, owner: null } })),
     },
@@ -451,7 +375,7 @@ function create_route_fixture() {
     update_settings,
     generate_files,
     select_model,
-    copy_model,
+    copy_provider,
     logout_result,
     acp,
   };

@@ -1,4 +1,4 @@
-import { is_google_protocol, get_model_request_format } from "../../domain/model";
+import { is_google_protocol } from "../../domain/model";
 import type { Api, Model as PiModel } from "@earendil-works/pi-ai";
 import { is_json_record, read_json_record } from "../../domain/json";
 import type {
@@ -24,7 +24,7 @@ const RESPONSE_SERVICE_TIERS = {
   ULTRAFAST: "ultrafast",
 } as const satisfies Record<Exclude<ModelSpeedLevel, "DEFAULT">, string>;
 
-type PiCompat = PiModel<Api>["compat"];
+type PiCompat = PiModel<Api>["compat"]; // Pi 模型兼容扩展配置类型
 
 /** 具名参数区分 SDK 兼容字段、产品请求策略与单次请求设置。 */
 type RequestOverrideOptions = Readonly<{
@@ -39,20 +39,21 @@ export function apply_request_overrides(
   payload: unknown,
   { compat, request, one_shot_signal }: RequestOverrideOptions = {},
 ): Record<string, unknown> {
-  const format = get_model_request_format(snapshot.protocol);
-  const record = { ...read_pi_record(payload, snapshot.protocol) };
-  if (snapshot.protocol === "mistral-conversations")
+  const protocol = snapshot.protocol;
+  const record = { ...read_pi_record(payload, protocol) };
+  if (protocol === "mistral-conversations")
     return apply_mistral_chat_extensions(record, snapshot, one_shot_signal !== undefined);
-  if (snapshot.thinking_level === "DEFAULT") remove_thinking_controls(record, format, compat);
+  if (snapshot.thinking_level === "DEFAULT") remove_thinking_controls(record, protocol, compat);
   const top_p =
     one_shot_signal === undefined ? null : read_custom_number(snapshot.generation, "top_p");
-  if (is_google_protocol(snapshot.protocol)) {
-    const config = { ...read_pi_record(record["config"], snapshot.protocol, "config") };
+  if (is_google_protocol(protocol)) {
+    const config = { ...read_pi_record(record["config"], protocol, "config") };
     if (one_shot_signal !== undefined) {
       if (top_p !== null) config["topP"] = top_p;
       const max_tokens = resolve_max_tokens_for_request(snapshot);
       if (max_tokens === null) delete config["maxOutputTokens"];
       else config["maxOutputTokens"] = max_tokens;
+      // 翻译文本常含游戏战斗或剧情对白，单次请求默认放宽 Google 4 项安全拦截阈值。
       config["safetySettings"] = [
         { category: "HARM_CATEGORY_HARASSMENT", threshold: "BLOCK_NONE" },
         { category: "HARM_CATEGORY_HATE_SPEECH", threshold: "BLOCK_NONE" },
@@ -68,27 +69,27 @@ export function apply_request_overrides(
       },
     };
   }
-  if (snapshot.protocol === "anthropic-messages") {
+  if (protocol === "anthropic-messages") {
     if (top_p !== null && !is_anthropic_thinking_enabled(record["thinking"]))
       record["top_p"] = top_p;
     return apply_anthropic_extensions(record, snapshot);
   }
-  if (format === "openai-responses") {
+  if (protocol === "openai-responses") {
     if (request?.supports_reasoning_summary === false)
       remove_nested_fields(record, "reasoning", ["summary"]);
     // 应用档位先覆盖 SDK 自动值，用户自定义请求体仍拥有最终覆盖权。
     if (snapshot.speed_level === "DEFAULT") delete record["service_tier"];
     else record["service_tier"] = RESPONSE_SERVICE_TIERS[snapshot.speed_level];
-    const result =
-      snapshot.protocol === "siwc" ? apply_chatgpt_payload(record, snapshot.extra_body) : record;
+    const is_chatgpt = snapshot.auth === "chatgpt_oauth";
+    const result = is_chatgpt ? apply_chatgpt_payload(record, snapshot.extra_body) : record;
     const input = result["input"];
-    if (!Array.isArray(input)) throw invalid_pi_payload(snapshot.protocol, "input");
+    if (!Array.isArray(input)) throw invalid_pi_payload(protocol, "input");
     // 产品 Responses 指令固定使用 `developer`，补偿 Pi 仍将角色绑定 `reasoning` 的行为。
     // https://github.com/earendil-works/pi/issues/7445：上游满足该契约后才可删除。
     result["input"] = input.map((item) =>
       is_json_record(item) && item["role"] === "system" ? { ...item, role: "developer" } : item,
     );
-    if (snapshot.protocol === "siwc") return result;
+    if (is_chatgpt) return result;
   }
   return { ...record, ...snapshot.extra_body };
 }
@@ -98,11 +99,11 @@ export function describe_effective_model_request(
   original: unknown,
   payload: Record<string, unknown>,
   model: PiModel<Api>,
-  format: ModelProtocol,
+  protocol: ModelProtocol,
   selected_level: ModelThinkingLevel,
 ): EffectiveModelRequest {
   const model_id = typeof payload["model"] === "string" ? payload["model"] : model.id;
-  const { effort, enabled, budget } = read_thinking_controls(payload, format, model.compat);
+  const { effort, enabled, budget } = read_thinking_controls(payload, protocol, model.compat);
   if (enabled === false || budget === 0) return { model_id, thinking_level: "OFF" };
   if (
     effort === "THINKING_LEVEL_UNSPECIFIED" ||
@@ -118,7 +119,7 @@ export function describe_effective_model_request(
   if (budget === undefined && explicit !== undefined) return { model_id, thinking_level: explicit };
 
   // 只有 SDK 生成的预算可以用所选档位解释，用户覆写的预算没有通用档位。
-  const sdk = read_thinking_controls(read_json_record(original), format, model.compat);
+  const sdk = read_thinking_controls(read_json_record(original), protocol, model.compat);
   if (budget !== undefined && budget !== sdk.budget) return { model_id, thinking_level: "CUSTOM" };
   const unchanged = effort === sdk.effort && enabled === sdk.enabled && budget === sdk.budget;
   const thinking_level =
@@ -129,10 +130,10 @@ export function describe_effective_model_request(
 /** 从供应商载荷读取可见的档位、开关与预算。 */
 function read_thinking_controls(
   payload: Record<string, unknown>,
-  format: ModelProtocol,
+  protocol: ModelProtocol,
   compat: PiCompat,
 ): { effort: unknown; enabled: unknown; budget: unknown } {
-  if (is_google_protocol(format)) {
+  if (is_google_protocol(protocol)) {
     const thinking = read_json_record(read_json_record(payload["config"])["thinkingConfig"]);
     return {
       effort: thinking["thinkingLevel"],
@@ -198,6 +199,7 @@ function apply_mistral_chat_extensions(
     const top_p = read_custom_number(snapshot.generation, "top_p");
     if (top_p !== null) record["top_p"] = top_p;
   }
+  // 将 snake_case 扩展键对应的 camelCase SDK 字段删除，避免后续序列化覆盖用户值。
   for (const wire_key of Object.keys(snapshot.extra_body)) {
     const sdk_key = wire_key.replace(/_([a-z])/gu, (_, letter: string) => letter.toUpperCase());
     delete record[sdk_key];
@@ -208,23 +210,23 @@ function apply_mistral_chat_extensions(
 /** 清理 SDK 自动生成的思考控制，用户扩展随后合并。 */
 function remove_thinking_controls(
   record: Record<string, unknown>,
-  format: ModelProtocol,
+  protocol: ModelProtocol,
   compat: PiCompat,
 ): void {
-  if (is_google_protocol(format)) {
-    const config = { ...read_pi_record(record["config"], format, "config") };
+  if (is_google_protocol(protocol)) {
+    const config = { ...read_pi_record(record["config"], protocol, "config") };
     delete config["thinkingConfig"];
     record["config"] = config;
     return;
   }
-  if (format === "anthropic-messages") {
+  if (protocol === "anthropic-messages") {
     delete record["thinking"];
     remove_nested_fields(record, "output_config", ["effort"]);
     return;
   }
   for (const key of ["reasoning", "reasoning_effort", "thinking", "enable_thinking"])
     delete record[key];
-  if (format === "openai-responses") return;
+  if (protocol === "openai-responses") return;
   const budget_field = thinking_budget_field(compat);
   delete record[budget_field ?? "thinking_token_budget"];
   for (const [field, template] of thinking_templates(compat)) {

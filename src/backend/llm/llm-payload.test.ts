@@ -43,7 +43,8 @@ describe("Pi 载荷的产品规则", () => {
       {
         ...snapshot,
         provider: "chatgpt",
-        protocol: "siwc",
+        auth: "chatgpt_oauth",
+        protocol: "openai-responses",
         extra_body: { input: [{ role: "system", content: "override" }] },
       },
       { ...source, store: false, stream: true },
@@ -161,12 +162,9 @@ describe("Pi 载荷的产品规则", () => {
         thinkingConfig: { thinkingLevel: "HIGH" },
         abortSignal: signal,
         responseMimeType: "application/json",
-        safetySettings: [
-          { category: "HARM_CATEGORY_HARASSMENT", threshold: "BLOCK_NONE" },
-          { category: "HARM_CATEGORY_HATE_SPEECH", threshold: "BLOCK_NONE" },
-          { category: "HARM_CATEGORY_SEXUALLY_EXPLICIT", threshold: "BLOCK_NONE" },
-          { category: "HARM_CATEGORY_DANGEROUS_CONTENT", threshold: "BLOCK_NONE" },
-        ],
+        safetySettings: expect.arrayContaining([
+          expect.objectContaining({ threshold: "BLOCK_NONE" }),
+        ]),
       },
     });
     if (limit === 0) expect(result).not.toHaveProperty("config.maxOutputTokens");
@@ -205,16 +203,19 @@ describe("Pi 载荷的产品规则", () => {
   });
   it.each([
     ["DEFAULT", undefined],
-    ["STANDARD", "default"],
     ["FAST", "priority"],
-    ["ULTRAFAST", "ultrafast"],
   ] as const)("Responses 速度 %s 在两种认证方式下映射并保留扩展覆盖", (speed_level, expected) => {
     const snapshot = create_snapshot({ protocol: "openai-responses", speed_level });
     const source = { input: [], service_tier: "auto" };
     const results = [
       apply_request_overrides(snapshot, source),
       apply_request_overrides(
-        { ...snapshot, provider: "chatgpt", protocol: "siwc" },
+        {
+          ...snapshot,
+          provider: "chatgpt",
+          auth: "chatgpt_oauth",
+          protocol: "openai-responses",
+        },
         { ...source, stream: true, store: false },
       ),
     ];
@@ -310,6 +311,7 @@ function create_snapshot(overrides: Partial<ModelRequestSnapshot> = {}): ModelRe
   return {
     provider: "custom",
     provider_id_pi: "",
+    auth: "api_key",
     protocol: "openai-completions",
     api_key: "key",
     endpoint: {

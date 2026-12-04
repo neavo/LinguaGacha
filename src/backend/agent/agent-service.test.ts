@@ -3316,36 +3316,54 @@ describe("AgentService", () => {
             agent_batch_translation: batch_model_id,
             agent_media: media_model_id,
           },
-          models: [
+          providers: [
             {
-              id: "media",
-              model_id: "media-model",
+              id: "prov-media",
+              provider: "custom",
+              name: "Media",
               api_url: "https://media.test/v1",
               api_key: "media-key",
               protocol: "openai-responses",
-              thinking: { level: "HIGH" },
-              generation: { temperature: 0.4 },
+              models: [
+                {
+                  id: "media",
+                  model_id: "media-model",
+                  thinking: { level: "HIGH" },
+                  generation: { temperature: 0.4 },
+                },
+              ],
             },
             {
-              id: "active",
+              id: "prov-active",
+              provider: "custom",
               name: "Test",
-              thinking: { level: "OFF" },
               protocol: "openai-completions",
               api_url: "https://example.test/v1",
               api_key: "secret",
-              model_id: "test-model",
-              threshold: { input_token_limit: 4096, output_token_limit: 1024 },
+              models: [
+                {
+                  id: "active",
+                  thinking: { level: "OFF" },
+                  model_id: "test-model",
+                  threshold: { input_token_limit: 4096, output_token_limit: 1024 },
+                },
+              ],
             },
             {
-              id: "next",
+              id: "prov-next",
               name: "Next",
               provider: "openai",
-              thinking: { level: "HIGH" },
               protocol: "openai-completions",
               api_url: "https://example.test/v1",
               api_key: "next-secret",
-              model_id: "next-model",
-              threshold: { input_token_limit: 4096, output_token_limit: 1024 },
+              models: [
+                {
+                  id: "next",
+                  thinking: { level: "HIGH" },
+                  model_id: "next-model",
+                  threshold: { input_token_limit: 4096, output_token_limit: 1024 },
+                },
+              ],
             },
           ],
         };

@@ -1,6 +1,20 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { list_available_models } from "./provider-model-list";
+import type { ModelProtocol } from "../../domain/model";
+import { list_available_models, type ProviderModelListConnection } from "./provider-model-list";
+
+function make_connection(
+  overrides: Partial<ProviderModelListConnection> = {},
+): ProviderModelListConnection {
+  return {
+    auth: "api_key",
+    protocol: "openai-completions",
+    api_key: "",
+    extra_headers: {},
+    extra_headers_custom_enable: false,
+    ...overrides,
+  };
+}
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -22,7 +36,10 @@ describe("provider-model-list", () => {
     const resolve = vi.fn(async () => ({ apiKey: "oauth-token" }));
     await expect(
       list_available_models(
-        { provider: "chatgpt", protocol: "siwc", api_url: "https://api.openai.com/v1" },
+        make_connection({
+          auth: "chatgpt_oauth",
+          protocol: "openai-responses",
+        }),
         "https://api.openai.com/v1",
         {
           bind: () => "session",
@@ -42,8 +59,23 @@ describe("provider-model-list", () => {
         headers: expect.objectContaining({ authorization: "Bearer oauth-token" }),
       }),
     );
+
+    // ChatGPT 模式拒绝用户通过自定义请求头覆盖保留认证头。
+    await expect(
+      list_available_models(
+        make_connection({
+          auth: "chatgpt_oauth",
+          protocol: "openai-responses",
+          extra_headers: { Authorization: "Bearer custom" },
+          extra_headers_custom_enable: true,
+        }),
+        "https://api.openai.com/v1",
+        { bind: () => "session", resolve },
+      ),
+    ).rejects.toMatchObject({ code: "model.provider_failed" });
   });
-  it.each(["openai-completions", "openai-responses"])(
+
+  it.each(["openai-completions", "openai-responses"] as const satisfies readonly ModelProtocol[])(
     "%s 模型列表读取 data[].id、排序并附带浏览器 UA",
     async (protocol) => {
       const fetch_mock = vi.fn(async () =>
@@ -54,15 +86,12 @@ describe("provider-model-list", () => {
       vi.stubGlobal("fetch", fetch_mock);
       await expect(
         list_available_models(
-          {
-            provider: "custom",
+          make_connection({
             protocol,
             api_key: "key-a",
-            request: {
-              extra_headers: { "X-Trace": "trace-1" },
-              extra_headers_custom_enable: true,
-            },
-          },
+            extra_headers: { "X-Trace": "trace-1" },
+            extra_headers_custom_enable: true,
+          }),
           "https://api.example/v1",
         ),
       ).resolves.toEqual(["model-a", "model-z"].map((id) => ({ id, name: id })));
@@ -95,14 +124,12 @@ describe("provider-model-list", () => {
     vi.stubGlobal("fetch", fetch_mock);
     await expect(
       list_available_models(
-        {
+        make_connection({
           protocol: "google-generative-ai",
           api_key: "google-key-a",
-          request: {
-            extra_headers: { "X-Trace": "trace-google" },
-            extra_headers_custom_enable: true,
-          },
-        },
+          extra_headers: { "X-Trace": "trace-google" },
+          extra_headers_custom_enable: true,
+        }),
         "https://generativelanguage.googleapis.com/v1beta",
       ),
     ).resolves.toEqual(["models/gemini-a", "models/gemini-z"].map((id) => ({ id, name: id })));
@@ -126,7 +153,10 @@ describe("provider-model-list", () => {
     const fetch = vi.fn(async () => Response.json({ models: [], nextPageToken: "again" }));
     vi.stubGlobal("fetch", fetch);
     await expect(
-      list_available_models({ protocol: "google-generative-ai" }, "https://fixture.example"),
+      list_available_models(
+        make_connection({ protocol: "google-generative-ai" }),
+        "https://fixture.example",
+      ),
     ).rejects.toMatchObject({ code: "model.provider_failed" });
     expect(fetch).toHaveBeenCalledTimes(2);
   });
@@ -138,7 +168,7 @@ describe("provider-model-list", () => {
     vi.stubGlobal("fetch", fetch_mock);
     await expect(
       list_available_models(
-        { protocol: "anthropic-messages", api_key: "anthropic-key" },
+        make_connection({ protocol: "anthropic-messages", api_key: "anthropic-key" }),
         "https://proxy.example",
       ),
     ).resolves.toEqual(["claude-a", "claude-z"].map((id) => ({ id, name: id })));
@@ -162,7 +192,7 @@ describe("provider-model-list", () => {
 
     await expect(
       list_available_models(
-        { protocol: "openai-completions", api_key: "openai-key" },
+        make_connection({ protocol: "openai-completions", api_key: "openai-key" }),
         "https://api.example/v1",
       ),
     ).rejects.toMatchObject({

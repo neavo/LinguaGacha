@@ -17,7 +17,7 @@ export const en_us_app = {
   },
   model: {
     catalog_updated: "Model database updated",
-    group: { search: "My search", llm_preset: "Preset models", llm_user: "My models" },
+    group: { search: "Search providers", llm_preset: "Preset providers", llm_user: "My providers" },
     usage: {
       agent_search: "Search model",
       agent_search_description:
@@ -303,7 +303,6 @@ export const en_us_app = {
     provider: "Provider",
     api_type: "API type",
     api_url: "API URL",
-    model_name: "Model name",
     model_id: "Model ID",
     test_instruction: "Test instructions:",
     request_messages: "Task instructions:",

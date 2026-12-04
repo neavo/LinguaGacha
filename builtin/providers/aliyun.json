@@ -5,6 +5,7 @@
   "name_zh": "阿里云",
   "order": 1400,
   "group": "llm_user",
+  "auth": "api_key",
   "protocol": "openai-completions",
   "urls": {
     "openai-completions": "https://dashscope.aliyuncs.com/compatible-mode/v1",

@@ -1,6 +1,6 @@
 import { hash } from "node:crypto";
 import { read_json_record, type JsonValue } from "../../domain/json";
-import { read_model_connection, get_model_access } from "../../domain/model";
+import { read_model_connection, type ModelAuthMode } from "../../domain/model";
 import { resolve_model_endpoint } from "../../domain/model-endpoint";
 import type { BatchTaskRequestRecovery, BatchTaskRequestState } from "../../domain/batch-task";
 import { AppError, log_error_from_message, type LogError } from "../../shared/error";
@@ -15,8 +15,8 @@ import {
   resolve_request_limits,
 } from "./request-rate";
 
-const COOLDOWN_STEPS_MS = [15_000, 30_000, 60_000] as const;
-const HTTP_TOO_MANY_REQUESTS = 429;
+const COOLDOWN_STEPS_MS = [15_000, 30_000, 60_000] as const; // 连续故障的阶梯冷却时长
+const HTTP_TOO_MANY_REQUESTS = 429; // HTTP 限流状态码
 type RequestLimits = ReturnType<typeof resolve_request_limits>;
 type RequestUsage = Pick<
   Required<LLMRequestFacts>,
@@ -76,9 +76,10 @@ type PendingRequest = {
 
 /** 批量翻译与通用请求共享远端配额，派发仍沿用各批次的执行配置。 */
 export class BatchRequestPool {
+  /** 注入供应商目录以归并远端接入点配额桶。 */
   constructor(private readonly providers: ModelProviderCatalogReader) {}
-  private readonly buckets = new Map<string, RequestBucket>();
-  private disposed = false;
+  private readonly buckets = new Map<string, RequestBucket>(); // 接入点指纹 -> 共享配额桶
+  private disposed = false; // 退出标记，阻止释放后新开会话
 
   /** 每个批次打开一个会话，配置只在此处归并到远端配额。 */
   public open_session<Input, Result extends LLMRequestFacts>(
@@ -87,24 +88,25 @@ export class BatchRequestPool {
     if (this.disposed) throw new AppError("runtime.disposed");
     const model = read_json_record(options.model);
     const limits = resolve_request_limits(model["threshold"]);
-    const access = get_model_access(model);
+    const rule = this.providers.resolve(model["provider"]);
+    const configured = read_model_connection(model, rule);
+    const auth = configured.auth;
     // ACP 的所有型号共用本机账户。HTTP 按远端模型和凭据分桶，不保留密钥原文。
     let bucket_key = "antigravity-acp";
-    if (access !== "antigravity") {
-      const rule = this.providers.resolve(model["provider"]);
-      const configured = read_model_connection(model, rule);
+    if (auth !== "antigravity_acp") {
       const endpoint = resolve_model_endpoint(
         configured.api_url,
         configured.protocol,
         configured.model_id,
         rule.urls[configured.protocol],
+        auth,
       );
-      const fingerprint = access === "chatgpt" ? "oauth" : hash("sha256", configured.api_key);
+      const fingerprint = auth === "chatgpt_oauth" ? "oauth" : hash("sha256", configured.api_key);
       bucket_key = JSON.stringify([endpoint.base_url, endpoint.model_id, fingerprint]);
     }
     let bucket = this.buckets.get(bucket_key);
     if (bucket === undefined) {
-      bucket = new RequestBucket(limits, access);
+      bucket = new RequestBucket(limits, auth);
       this.buckets.set(bucket_key, bucket);
     }
     return bucket.open_session(options, limits);
@@ -133,7 +135,7 @@ class RequestBucket {
   /** 速率时钟跨批次保留，同一桶独占并发升降档。 */
   constructor(
     private limits: RequestLimits,
-    private readonly access: ReturnType<typeof get_model_access>,
+    private readonly auth: ModelAuthMode,
   ) {
     this.concurrency_limit = limits.concurrency_limit;
     this.rate = new RequestRate({ rps_limit: this.concurrency_limit, rpm_limit: limits.rpm_limit });
@@ -371,8 +373,9 @@ class RequestBucket {
       if (pending.signal.aborted || result.cancelled) {
         resolve(pending.usage, true);
       } else if (result.timeout || result.request_error !== undefined) {
-        run.on_failure(result.request_error ?? log_error_from_message("模型请求超时。"));
-        const exhausted = this.access !== "api_key" && channel.failures >= COOLDOWN_STEPS_MS.length;
+        run.on_failure(result.request_error ?? log_error_from_message("Model request timed out."));
+        // 仅账户制模式（OAuth/ACP）在耗尽全部冷却阶梯后触发熔断，避免持续消耗共享账号配额。
+        const exhausted = this.auth !== "api_key" && channel.failures >= COOLDOWN_STEPS_MS.length;
         if (result.retryable === false || exhausted) {
           if (exhausted) {
             channel.state = "cooling";

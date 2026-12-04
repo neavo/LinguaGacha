@@ -5,6 +5,7 @@
   "name_zh": "",
   "order": 200,
   "group": "llm_preset",
+  "auth": "antigravity_acp",
   "protocol": "antigravity-acp",
   "urls": {
     "antigravity-acp": ""

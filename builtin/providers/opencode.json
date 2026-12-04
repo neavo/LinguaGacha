@@ -5,6 +5,7 @@
   "name_zh": "",
   "order": 1200,
   "group": "llm_user",
+  "auth": "api_key",
   "protocol": "openai-completions",
   "urls": {
     "openai-responses": "https://opencode.ai/inference/openai/v1",

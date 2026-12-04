@@ -7,28 +7,32 @@ import { apply_model_auth_snapshot } from "@frontend/app/state/model-auth-store"
 import { useRuntimeSnapshot } from "@frontend/app/state/use-desktop-state";
 import { useModelCatalogRevision } from "@frontend/app/state/model-catalog-store";
 
-import { useI18n } from "@frontend/app/locale/locale-context";
-import type { ModelConfirmState, ModelDialogState } from "@frontend/pages/model-page/types";
+import { useI18n, type LocaleKey } from "@frontend/app/locale/locale-context";
 import {
-  get_model_access,
+  blur_active_element,
+  type ModelConfirmState,
+  type ModelDialogState,
+} from "@frontend/pages/model-page/types";
+import {
   normalize_model_selection,
-  type ProviderCatalogEntry,
   type ModelProviderId,
+  type ProviderCatalogEntry,
 } from "@domain/model";
 import { is_default_provider_api_url } from "@domain/model-endpoint";
 
 import type {
-  ModelProvidersResponse,
+  ConnectionTestResponse,
   ModelPageSnapshot,
   ModelPageSnapshotResponse,
-  ModelPatch,
-  ConnectionTestResponse,
+  ModelProvidersResponse,
+  ProviderModelPatch,
+  ProviderPatch,
 } from "@shared/model-page";
 import type { ModelSelectionChange, ModelSelectionSnapshot } from "@shared/model-selection";
 
 const EMPTY_SNAPSHOT: ModelPageSnapshot = {
   model_selection: normalize_model_selection({}),
-  models: [],
+  providers: [],
   search_models: [],
 };
 
@@ -42,20 +46,23 @@ let page_cache:
     }
   | undefined;
 
+/** 重置模块级页面与目录缓存，供测试隔离用例状态。 */
 export function reset_model_providers_cache_for_tests(): void {
   page_cache = undefined;
 }
 
-/** 模型页只展示后端快照，页面拥有弹窗与提交状态。 */
+/** 管理模型页供应商、搜索配置、模块级缓存、弹窗与串行写队列。 */
 export function useModelPageState() {
   const { t } = useI18n();
   const catalog_revision = useModelCatalogRevision();
-  const catalog_instance = catalog_revision.split(":")[0] ?? "";
+  const catalog_instance = catalog_revision.split(":")[0] ?? ""; // 从 `instance:rev` 中拆出后端实例 ID
 
   const runtime_snapshot = useRuntimeSnapshot();
   const cached = page_cache?.instance === catalog_instance ? page_cache : undefined;
   const [snapshot, set_snapshot] = useState<ModelPageSnapshot>(cached?.snapshot ?? EMPTY_SNAPSHOT);
   const latest_snapshot = useRef(snapshot); // 写队列可在 React 重渲染前开始下一笔操作。
+
+  /** 同步更新 React 状态、写队列引用与当前实例的页面缓存。 */
   const apply_snapshot = useCallback(
     (next: ModelPageSnapshot) => {
       if (page_cache?.instance === catalog_instance) page_cache.snapshot = next;
@@ -76,8 +83,9 @@ export function useModelPageState() {
   const [dialog_state, set_dialog_state] = useState<ModelDialogState>(null);
   const [confirm_state, set_confirm_state] = useState<ModelConfirmState>(null);
   const action_running = useRef(false); // 在 React 渲染禁用状态前阻止重复操作。
-  const testing = useRef(false);
+  const testing = useRef(false); // 连通测试本地互斥锁，防止连点重复发起请求。
   const writes = useRef(Promise.resolve()); // 全页写命令按用户操作顺序发送。
+
   /** 失败由各写入口反馈，下一笔操作仍按用户提交顺序执行。 */
   const enqueue_write = useCallback(<T>(write: () => Promise<T>) => {
     const request = writes.current.then(write);
@@ -87,6 +95,8 @@ export function useModelPageState() {
     );
     return request;
   }, []);
+
+  /** 串行提交写命令、废止旧查询并应用后端返回的最新快照，返回写入前的旧快照供比较。 */
   const write_snapshot = useCallback(
     (path: string, body: Record<string, unknown>) => {
       return enqueue_write(async () => {
@@ -100,7 +110,13 @@ export function useModelPageState() {
     [apply_snapshot, enqueue_write],
   );
 
-  /** 首刷失败进入恢复界面，已有模型刷新失败时保留快照。 */
+  /** 先让聚焦输入失焦触发自动保存，再等待串行写队列清空，避免获取/测试读到旧凭据。 */
+  const flush_pending_writes = useCallback(async (): Promise<void> => {
+    blur_active_element();
+    await writes.current;
+  }, []);
+
+  /** 首刷失败进入恢复界面，已有快照刷新失败时保留快照。 */
   const refresh_snapshot = useCallback(async (): Promise<void> => {
     const token = ++load_request_ref.current;
     set_load_status((status) => (status === "ready" ? status : "loading"));
@@ -142,227 +158,59 @@ export function useModelPageState() {
     dialog_state?.kind === "search_basic"
       ? snapshot.search_models.find((m) => m.id === dialog_state.config_id)
       : undefined;
-  const active_dialog_model =
-    dialog_state?.kind === "search_basic"
-      ? null
-      : (snapshot.models.find((model) => model.id === dialog_state?.config_id) ?? null);
+  const active_dialog_provider =
+    dialog_state?.kind === "provider"
+      ? (snapshot.providers.find((provider) => provider.id === dialog_state.provider_id) ?? null)
+      : null;
 
-  const readonly = load_status !== "ready" || is_action_running; // 首次快照到达前，配置写入口与页面控件共用锁。
+  const readonly = load_status !== "ready" || is_action_running; // 未就绪或独占操作期间禁止编辑
   const test_disabled =
-    runtime_snapshot.global?.modelTest === true || is_testing || is_action_running;
-  const auth_disabled = test_disabled || runtime_snapshot.owner !== null;
+    runtime_snapshot.global?.modelTest === true || is_testing || is_action_running; // 连通测试与独占动作互斥
+  const auth_disabled = test_disabled || runtime_snapshot.owner !== null; // 有任意后端任务占锁时禁止登出
 
-  const update_model_patch = useCallback(
-    async (config_id: string, patch: ModelPatch): Promise<boolean> => {
-      if (readonly || action_running.current) return false;
+  /** 统一执行写命令并在失败时弹出对应错误提示。 */
+  const commit_snapshot_write = useCallback(
+    async (
+      path: string,
+      body: Record<string, unknown>,
+      error_key: LocaleKey,
+    ): Promise<ModelPageSnapshot | null> => {
+      if (readonly || action_running.current) return null;
       try {
-        const previous = await write_snapshot("/api/models/update", {
-          model_id: config_id,
-          patch,
-        });
-        if (patch.protocol !== undefined && patch.api_url === undefined) {
-          // 地址失焦保存可能先于协议切换排队，按切换前实际保存的配置判断。
-          const old = previous.models.find((model) => model.id === config_id);
-          if (old && old.protocol !== patch.protocol && get_model_access(old) === "api_key") {
-            const provider = providers.find((rule) => rule.provider_id === old.provider);
-            if (
-              !is_default_provider_api_url(old.api_url, old.protocol, provider?.urls[old.protocol])
-            )
-              push_toast("warning", t("model_page.feedback.protocol_changed_check_api_url"));
-          }
-        }
-        return true;
+        return await write_snapshot(path, body);
       } catch (error) {
-        push_error_toast(t("app.feedback.save_failed"), error);
-        return false;
-      }
-    },
-    [providers, readonly, t, write_snapshot],
-  );
-
-  async function update_search_key(id: string, api_key: string) {
-    if (readonly || action_running.current) return false;
-    try {
-      await write_snapshot("/api/models/search/update", { id, patch: { api_key } });
-      return true;
-    } catch (error) {
-      push_error_toast(t("app.feedback.save_failed"), error);
-      return false;
-    }
-  }
-
-  /** 按所选供应商创建模型配置，成功后关闭选择入口。 */
-  const request_add_model = useCallback(
-    async (provider: ModelProviderId): Promise<boolean> => {
-      if (readonly || action_running.current) {
-        return false;
-      }
-
-      action_running.current = true;
-      set_is_action_running(true);
-
-      try {
-        await write_snapshot("/api/models/add", {
-          provider,
-        });
-        return true;
-      } catch (error) {
-        push_error_toast(t("app.feedback.create_failed"), error);
-        return false;
-      } finally {
-        action_running.current = false;
-        set_is_action_running(false);
+        push_error_toast(t(error_key), error);
+        return null;
       }
     },
     [readonly, t, write_snapshot],
   );
 
-  /** 副本名称与位置由后端快照统一决定。 */
-  const request_copy_model = useCallback(
-    async (config_id: string): Promise<void> => {
-      if (readonly || action_running.current) return;
+  /** 独占动作包装：加锁期间置页面为只读，防止并发新增/复制/删除/登出。 */
+  const run_exclusive_action = useCallback(
+    async <T>(task: () => Promise<T>): Promise<T | undefined> => {
+      if (readonly || action_running.current) return undefined;
       action_running.current = true;
       set_is_action_running(true);
       try {
-        await write_snapshot("/api/models/copy", {
-          model_id: config_id,
-        });
-      } catch (error) {
-        push_error_toast(t("app.feedback.copy_failed"), error);
+        return await task();
       } finally {
         action_running.current = false;
         set_is_action_running(false);
       }
-    },
-    [readonly, t, write_snapshot],
-  );
-
-  /** 用户组至少保留一个模型，其余可删除的模型由用户确认。 */
-  const request_delete_model = useCallback(
-    (config_id: string): void => {
-      if (readonly || action_running.current) {
-        return;
-      }
-
-      const model = snapshot.models.find((entry) => entry.id === config_id);
-      if (!model || model.group === "llm_preset") return;
-      if (
-        model.group === "llm_user" &&
-        !snapshot.models.some((entry) => entry.id !== config_id && entry.group === "llm_user")
-      ) {
-        push_toast("warning", t("model_page.feedback.delete_last_one"));
-      } else {
-        set_confirm_state({
-          kind: "delete",
-          config_id,
-        });
-      }
-    },
-    [readonly, snapshot, t],
-  );
-
-  const request_reset_model = useCallback(
-    (config_id: string, kind: "llm" | "search" = "llm"): void => {
-      if (readonly || action_running.current) {
-        return;
-      }
-
-      set_confirm_state({
-        kind: kind === "search" ? "reset_search" : "reset",
-        config_id,
-      });
     },
     [readonly],
   );
 
-  /** 账户退出由页面持有确认状态，菜单关闭后确认框继续存在。 */
-  const request_logout = useCallback((): void => {
-    if (!auth_disabled) set_confirm_state({ kind: "logout" });
-  }, [auth_disabled]);
-
-  /** 拖动预览由 `useReorder` 持有，保存成功后才替换页面快照。 */
-  const request_reorder_models = useCallback(
-    async (ordered_model_ids: string[], kind: "llm" | "search" = "llm"): Promise<void> => {
-      if (readonly || action_running.current) {
-        return;
-      }
-
-      try {
-        await write_snapshot(
-          kind === "search" ? "/api/models/search/reorder" : "/api/models/reorder",
-          kind === "search" ? { ordered_ids: ordered_model_ids } : { ordered_model_ids },
-        );
-      } catch (error) {
-        push_error_toast(t("app.feedback.save_failed"), error);
-      }
-    },
-    [readonly, t, write_snapshot],
-  );
-
-  /** 与 AGENT 页及工作台共用同一用途写入接口，沿页面写队列串行落盘。 */
-  const request_select_model_usage = useCallback(
-    async (change: ModelSelectionChange): Promise<void> => {
-      if (readonly || action_running.current) return;
-      try {
-        await enqueue_write(async () => {
-          // 前一笔选择可能仍在保存，只能在轮到本次写入时判断是否重复。
-          const current = latest_snapshot.current;
-          const level = "thinking_level" in change ? change.thinking_level : undefined;
-
-          if (
-            current.model_selection[change.target] === change.model_id &&
-            (level === undefined ||
-              current.models.find((model) => model.id === change.model_id)?.thinking.level ===
-                level)
-          )
-            return;
-          const result = await api_fetch<ModelSelectionSnapshot>("/api/models/select", change);
-          ++load_request_ref.current;
-          const selected =
-            change.target === "agent_search"
-              ? undefined
-              : result.models.find((model) => model.id === change.model_id);
-          const latest = latest_snapshot.current; // 保存期间的目录刷新可能已更新其他模型。
-          apply_snapshot({
-            ...latest,
-            model_selection: result.model_selection,
-            models:
-              selected === undefined
-                ? latest.models
-                : latest.models.map((model) =>
-                    model.id === selected.id
-                      ? {
-                          ...model,
-                          thinking: { level: selected.thinking_level },
-                          available_thinking_levels: selected.available_thinking_levels,
-                        }
-                      : model,
-                  ),
-          });
-        });
-      } catch (error) {
-        push_error_toast(t("app.feedback.save_failed"), error);
-      }
-    },
-    [apply_snapshot, enqueue_write, readonly, t],
-  );
-
-  /** 执行连接测试并展示服务端测试结果。 */
-  const request_test_model = useCallback(
-    async (config_id: string, kind: "llm" | "search" = "llm"): Promise<void> => {
-      if (test_disabled || testing.current || action_running.current) {
-        return;
-      }
-
+  /** 统一执行 LLM 模型或搜索供应商连通测试，发起前先冲刷在途自动保存。 */
+  const run_connection_test = useCallback(
+    async (path: string, body: Record<string, unknown>): Promise<void> => {
+      if (test_disabled || testing.current || action_running.current) return;
       testing.current = true;
       set_is_testing(true);
-
       try {
-        await writes.current; // 点击测试触发输入框失焦时，先用刚保存的配置。
-        const result = await api_fetch<ConnectionTestResponse>(
-          kind === "search" ? "/api/models/search/test" : "/api/models/test",
-          kind === "search" ? { id: config_id } : { model_id: config_id },
-        );
+        await flush_pending_writes();
+        const result = await api_fetch<ConnectionTestResponse>(path, body);
         if (result.success) {
           push_toast("success", result.result_msg);
         } else {
@@ -375,82 +223,294 @@ export function useModelPageState() {
         set_is_testing(false);
       }
     },
-    [test_disabled, t],
+    [flush_pending_writes, t, test_disabled],
   );
 
-  function open_dialog(kind: NonNullable<ModelDialogState>["kind"], config_id: string): void {
-    set_dialog_state({
-      kind,
-      config_id,
-    });
+  /** 更新供应商连接与名称；切换协议且旧 URL 非默认时提示用户核对地址。 */
+  const update_provider_patch = useCallback(
+    async (provider_id: string, patch: ProviderPatch): Promise<boolean> => {
+      const previous = await commit_snapshot_write(
+        "/api/models/providers/update",
+        { provider_id, patch },
+        "app.feedback.save_failed",
+      );
+      if (previous === null) return false;
+      if (patch.protocol !== undefined && patch.api_url === undefined) {
+        // 地址失焦保存可能先于协议切换排队，按切换前实际保存的配置判断。
+        const old = previous.providers.find((provider) => provider.id === provider_id);
+        if (old && old.protocol !== patch.protocol && old.auth === "api_key") {
+          const rule = providers.find((item) => item.provider_id === old.provider);
+          if (!is_default_provider_api_url(old.api_url, old.protocol, rule?.urls[old.protocol])) {
+            push_toast("warning", t("model_page.feedback.protocol_changed_check_api_url"));
+          }
+        }
+      }
+      return true;
+    },
+    [commit_snapshot_write, providers, t],
+  );
+
+  /** 更新供应商下单个模型的参数。 */
+  const update_provider_model_patch = useCallback(
+    async (provider_id: string, id: string, patch: ProviderModelPatch): Promise<boolean> =>
+      (await commit_snapshot_write(
+        "/api/models/entries/update",
+        { provider_id, id, patch },
+        "app.feedback.save_failed",
+      )) !== null,
+    [commit_snapshot_write],
+  );
+
+  /** 向供应商批量追加 1..N 个模型。 */
+  const request_add_provider_models = useCallback(
+    async (provider_id: string, model_ids: readonly string[]): Promise<boolean> =>
+      (await commit_snapshot_write(
+        "/api/models/entries/add",
+        { provider_id, model_ids: [...model_ids] },
+        "app.feedback.create_failed",
+      )) !== null,
+    [commit_snapshot_write],
+  );
+
+  /** 删除供应商下的单条模型。 */
+  const request_delete_provider_model = useCallback(
+    async (provider_id: string, id: string): Promise<boolean> =>
+      (await commit_snapshot_write(
+        "/api/models/entries/delete",
+        { provider_id, id },
+        "app.feedback.delete_failed",
+      )) !== null,
+    [commit_snapshot_write],
+  );
+
+  /** 更新搜索供应商的接口密钥。 */
+  const update_search_key = useCallback(
+    async (id: string, api_key: string): Promise<boolean> =>
+      (await commit_snapshot_write(
+        "/api/models/search/update",
+        { id, patch: { api_key } },
+        "app.feedback.save_failed",
+      )) !== null,
+    [commit_snapshot_write],
+  );
+
+  /** 按所选模板新增用户供应商，成功后关闭选择列表。 */
+  const request_add_provider = useCallback(
+    async (provider: ModelProviderId): Promise<boolean> => {
+      const ok = await run_exclusive_action(async () => {
+        try {
+          await write_snapshot("/api/models/providers/add", { provider });
+          return true;
+        } catch (error) {
+          push_error_toast(t("app.feedback.create_failed"), error);
+          return false;
+        }
+      });
+      return ok === true;
+    },
+    [run_exclusive_action, t, write_snapshot],
+  );
+
+  /** 深拷贝用户供应商及旗下模型，副本名称与位置由后端统一决定。 */
+  const request_copy_provider = useCallback(
+    async (provider_id: string): Promise<void> => {
+      await run_exclusive_action(async () => {
+        try {
+          await write_snapshot("/api/models/providers/copy", { provider_id });
+        } catch (error) {
+          push_error_toast(t("app.feedback.copy_failed"), error);
+        }
+      });
+    },
+    [run_exclusive_action, t, write_snapshot],
+  );
+
+  /** 用户组至少保留一个供应商，其余可删除的供应商由用户确认。 */
+  const request_delete_provider = useCallback(
+    (provider_id: string): void => {
+      if (readonly || action_running.current) return;
+      const target = snapshot.providers.find((entry) => entry.id === provider_id);
+      if (!target || target.group === "llm_preset") return;
+      if (
+        !snapshot.providers.some((entry) => entry.id !== provider_id && entry.group === "llm_user")
+      ) {
+        push_toast("warning", t("model_page.feedback.delete_last_provider"));
+      } else {
+        set_confirm_state({ kind: "delete", provider_id });
+      }
+    },
+    [readonly, snapshot.providers, t],
+  );
+
+  /** 打开重置预设供应商的确认弹窗。 */
+  const request_reset_provider = useCallback(
+    (provider_id: string): void => {
+      if (readonly || action_running.current) return;
+      set_confirm_state({ kind: "reset", provider_id });
+    },
+    [readonly],
+  );
+
+  /** 打开重置搜索供应商密钥的确认弹窗。 */
+  const request_reset_search = useCallback(
+    (config_id: string): void => {
+      if (readonly || action_running.current) return;
+      set_confirm_state({ kind: "reset_search", config_id });
+    },
+    [readonly],
+  );
+
+  /** 账户退出由页面持有确认状态，菜单关闭后确认框继续存在。 */
+  const request_logout = useCallback((): void => {
+    if (!auth_disabled) set_confirm_state({ kind: "logout" });
+  }, [auth_disabled]);
+
+  /** 拖动预览由 `useReorder` 持有，保存成功后才替换页面快照。 */
+  const request_reorder_providers = useCallback(
+    async (ordered_ids: string[], kind: "llm" | "search" = "llm"): Promise<void> => {
+      await commit_snapshot_write(
+        kind === "search" ? "/api/models/search/reorder" : "/api/models/providers/reorder",
+        kind === "search" ? { ordered_ids } : { ordered_provider_ids: ordered_ids },
+        "app.feedback.save_failed",
+      );
+    },
+    [commit_snapshot_write],
+  );
+
+  /** 与 AGENT 页及工作台共用同一用途写入接口，沿页面写队列串行落盘。 */
+  const request_select_model_usage = useCallback(
+    async (change: ModelSelectionChange): Promise<void> => {
+      if (readonly || action_running.current) return;
+      try {
+        await enqueue_write(async () => {
+          const current = latest_snapshot.current;
+          const level = "thinking_level" in change ? change.thinking_level : undefined;
+          const current_model =
+            change.target === "agent_search" || change.entry_id === null
+              ? undefined
+              : current.providers
+                  .flatMap((provider) => provider.models)
+                  .find((model) => model.id === change.entry_id);
+
+          if (
+            current.model_selection[change.target] === change.entry_id &&
+            (level === undefined || current_model?.thinking.level === level)
+          ) {
+            return;
+          }
+          const result = await api_fetch<ModelSelectionSnapshot>("/api/models/select", change);
+          ++load_request_ref.current;
+          const selected =
+            change.target === "agent_search" || change.entry_id === null
+              ? undefined
+              : result.models.find((model) => model.id === change.entry_id);
+          const latest = latest_snapshot.current;
+          apply_snapshot({
+            ...latest,
+            model_selection: result.model_selection,
+            providers:
+              selected === undefined
+                ? latest.providers
+                : latest.providers.map((provider) =>
+                    provider.id !== selected.provider_id
+                      ? provider
+                      : {
+                          ...provider,
+                          models: provider.models.map((model) =>
+                            model.id === selected.id
+                              ? {
+                                  ...model,
+                                  thinking: { level: selected.thinking_level },
+                                  available_thinking_levels: selected.available_thinking_levels,
+                                }
+                              : model,
+                          ),
+                        },
+                  ),
+          });
+        });
+      } catch (error) {
+        push_error_toast(t("app.feedback.save_failed"), error);
+      }
+    },
+    [apply_snapshot, enqueue_write, readonly, t],
+  );
+
+  /** 执行单模型连通测试。 */
+  const request_test_provider_model = useCallback(
+    (provider_id: string, id: string): Promise<void> =>
+      run_connection_test("/api/models/entries/test", { provider_id, id }),
+    [run_connection_test],
+  );
+
+  /** 执行搜索供应商连通测试。 */
+  const request_test_search = useCallback(
+    (id: string): Promise<void> => run_connection_test("/api/models/search/test", { id }),
+    [run_connection_test],
+  );
+
+  /** 打开指定供应商的设置弹窗。 */
+  function open_provider_dialog(provider_id: string): void {
+    set_dialog_state({ kind: "provider", provider_id });
   }
 
+  /** 打开指定搜索供应商的密钥设置弹窗。 */
+  function open_search_dialog(config_id: string): void {
+    set_dialog_state({ kind: "search_basic", config_id });
+  }
+
+  /** 关闭当前打开的设置弹窗。 */
   function close_dialog(): void {
     set_dialog_state(null);
   }
 
-  /** 页面确认后执行删除、重置或账户退出，共用提交互斥与错误反馈。 */
+  /** 页面确认后执行删除供应商、重置或账户退出，共用提交互斥与错误反馈。 */
   const confirm_dialog = useCallback(async (): Promise<void> => {
     const current_confirm_state = confirm_state;
     set_confirm_state(null);
-
-    if (current_confirm_state === null) {
-      return;
-    }
-    if (
-      readonly ||
-      action_running.current ||
-      (current_confirm_state.kind === "logout" && (auth_disabled || testing.current))
-    ) {
+    if (current_confirm_state === null) return;
+    if (current_confirm_state.kind === "logout" && (auth_disabled || testing.current)) {
       return;
     }
 
-    action_running.current = true;
-    set_is_action_running(true);
-
-    try {
-      if (current_confirm_state.kind === "logout") {
-        await writes.current;
-        const payload = await api_fetch<ChatGPTLogoutResponse>("/api/models/auth/logout", {});
-        apply_model_auth_snapshot(payload.snapshot);
-        ++load_request_ref.current;
-        apply_snapshot(payload.models);
-        set_dialog_state((current) => {
-          if (current?.kind === "search_basic") return current;
-          const model = payload.models.models.find((entry) => entry.id === current?.config_id);
-          return model && get_model_access(model) === "chatgpt" ? null : current;
-        });
-      } else if (current_confirm_state.kind === "delete") {
-        await write_snapshot("/api/models/delete", {
-          model_id: current_confirm_state.config_id,
-        });
-        set_dialog_state((current) =>
-          current?.kind !== "search_basic" && current?.config_id === current_confirm_state.config_id
-            ? null
-            : current,
-        );
-      } else if (current_confirm_state.kind === "reset_search") {
-        await write_snapshot("/api/models/search/reset", { id: current_confirm_state.config_id });
-      } else if (current_confirm_state.kind === "reset") {
-        await write_snapshot("/api/models/reset-preset", {
-          model_id: current_confirm_state.config_id,
-        });
-      }
-    } catch (error) {
-      push_error_toast(
-        t(
+    await run_exclusive_action(async () => {
+      try {
+        if (current_confirm_state.kind === "logout") {
+          await writes.current;
+          const payload = await api_fetch<ChatGPTLogoutResponse>("/api/models/auth/logout", {});
+          apply_model_auth_snapshot(payload.snapshot);
+          ++load_request_ref.current;
+          apply_snapshot(payload.models);
+        } else if (current_confirm_state.kind === "delete") {
+          await write_snapshot("/api/models/providers/delete", {
+            provider_id: current_confirm_state.provider_id,
+          });
+          set_dialog_state((current) =>
+            current?.kind === "provider" &&
+            current.provider_id === current_confirm_state.provider_id
+              ? null
+              : current,
+          );
+        } else if (current_confirm_state.kind === "reset_search") {
+          await write_snapshot("/api/models/search/reset", { id: current_confirm_state.config_id });
+        } else if (current_confirm_state.kind === "reset") {
+          await write_snapshot("/api/models/providers/reset-preset", {
+            provider_id: current_confirm_state.provider_id,
+          });
+        }
+      } catch (error) {
+        const error_key: LocaleKey =
           current_confirm_state.kind === "logout"
             ? "app.feedback.model_request_failed"
-            : "app.feedback.save_failed",
-        ),
-        error,
-      );
-    } finally {
-      action_running.current = false;
-      set_is_action_running(false);
-    }
-  }, [apply_snapshot, auth_disabled, confirm_state, readonly, t, write_snapshot]);
+            : current_confirm_state.kind === "delete"
+              ? "app.feedback.delete_failed"
+              : "app.feedback.save_failed";
+        push_error_toast(t(error_key), error);
+      }
+    });
+  }, [apply_snapshot, auth_disabled, confirm_state, run_exclusive_action, t, write_snapshot]);
 
+  /** 关闭当前确认弹窗。 */
   function close_confirm(): void {
     set_confirm_state(null);
   }
@@ -463,21 +523,27 @@ export function useModelPageState() {
     readonly,
     test_disabled,
     auth_disabled,
-    dialog_state,
     confirm_state,
-    active_dialog_model,
+    active_dialog_provider,
     active_dialog_search,
+    flush_pending_writes,
     update_search_key,
-    request_add_model,
-    request_copy_model,
-    request_delete_model,
-    request_reset_model,
+    request_add_provider,
+    request_copy_provider,
+    request_delete_provider,
+    request_reset_provider,
+    request_reset_search,
     request_logout,
-    request_reorder_models,
+    request_reorder_providers,
     request_select_model_usage,
-    update_model_patch,
-    request_test_model,
-    open_dialog,
+    update_provider_patch,
+    update_provider_model_patch,
+    request_add_provider_models,
+    request_delete_provider_model,
+    request_test_provider_model,
+    request_test_search,
+    open_provider_dialog,
+    open_search_dialog,
     close_dialog,
     confirm_dialog,
     close_confirm,

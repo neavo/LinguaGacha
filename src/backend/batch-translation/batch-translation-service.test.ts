@@ -36,7 +36,20 @@ function setup(project_path = PROJECT_PATH, log?: LogWriter) {
     runtime,
     {
       read_setting: () => ({
-        models: [{ id: "main" }, { id: "translation" }],
+        providers: [
+          {
+            id: "prov-1",
+            provider: "custom",
+            name: "Fixture",
+            protocol: "openai-completions",
+            api_url: "https://example.test",
+            api_key: "key",
+            models: [
+              { id: "main", model_id: "main-model" },
+              { id: "translation", model_id: "translation-model" },
+            ],
+          },
+        ],
         model_selection: { agent: "main", agent_batch_translation: "translation" },
       }),
     },
@@ -568,7 +581,17 @@ it("历史工程批量翻译保留旧分析物理数据、正式术语与资产�
       {
         read_setting: () => ({
           model_selection: { agent: "fake" },
-          models: [{ id: "fake", threshold: { concurrency_limit: 1 } }],
+          providers: [
+            {
+              id: "prov-fake",
+              provider: "custom",
+              name: "Fake",
+              protocol: "openai-completions",
+              api_url: "https://example.test",
+              api_key: "key",
+              models: [{ id: "fake", model_id: "fake-model", threshold: { concurrency_limit: 1 } }],
+            },
+          ],
         }),
       },
       cache.settings,

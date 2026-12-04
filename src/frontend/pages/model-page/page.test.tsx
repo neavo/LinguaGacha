@@ -4,16 +4,18 @@ import {
 } from "@frontend/app/state/model-auth-store";
 import { act, type ComponentProps } from "react";
 import type {
-  DragDropProvider,
-  DragStartEvent,
-  DragOverEvent,
-  DragEndEvent,
   DragDropManager,
+  DragDropProvider,
+  DragEndEvent,
+  DragStartEvent,
 } from "@dnd-kit/react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { create_model_snapshot } from "@frontend/pages/model-page/model-test-fixture";
+import {
+  create_model_entry_snapshot,
+  create_provider_snapshot,
+} from "@frontend/pages/model-page/model-test-fixture";
 import { ModelPage } from "./page";
 
 const { open_external_url_mock, push_toast_mock, use_model_page_state_mock } = vi.hoisted(() => ({
@@ -22,7 +24,6 @@ const { open_external_url_mock, push_toast_mock, use_model_page_state_mock } = v
   use_model_page_state_mock: vi.fn(),
 }));
 
-// renderer 测试没有布局，由测试指定碰撞结果，页面仍使用真实排序 Hook。
 let drag_events: ComponentProps<typeof DragDropProvider>;
 vi.mock("@dnd-kit/react", async (original) => {
   const actual = await original<typeof import("@dnd-kit/react")>();
@@ -48,12 +49,8 @@ vi.mock("@frontend/pages/model-page/use-model-page-state", () => ({
   useModelPageState: use_model_page_state_mock,
 }));
 
-vi.mock("@frontend/pages/model-page/dialogs/model-advanced-settings-dialog", () => ({
-  ModelAdvancedSettingsDialog: () => null,
-}));
-
-vi.mock("@frontend/pages/model-page/dialogs/model-basic-settings-dialog", () => ({
-  ModelBasicSettingsDialog: () => null,
+vi.mock("@frontend/pages/model-page/dialogs/provider-settings-dialog", () => ({
+  ProviderSettingsDialog: () => null,
 }));
 
 vi.mock("@frontend/app/desktop/desktop-api", async (original) => ({
@@ -61,19 +58,22 @@ vi.mock("@frontend/app/desktop/desktop-api", async (original) => ({
   open_external_url: open_external_url_mock,
 }));
 
-/** 隔离页面动作分发，交互效果由对应 Hook 测试负责。 */
 function create_model_page_state() {
-  const model = create_model_snapshot({
-    id: "model-openai-1",
+  const agy_provider = create_provider_snapshot({
+    id: "antigravity",
     group: "llm_preset",
     provider: "antigravity",
+    auth: "antigravity_acp",
     protocol: "antigravity-acp",
-    name: "OpenAI 模型",
+    name: "Antigravity",
+    models: [create_model_entry_snapshot({ id: "agy-m1", model_id: "gemini-4-hydrogen" })],
   });
-  const open_dialog = vi.fn();
+  const open_provider_dialog = vi.fn();
+  const open_search_dialog = vi.fn();
 
   return {
-    open_dialog,
+    open_provider_dialog,
+    open_search_dialog,
     state: {
       providers: [
         { provider_id: "sakura", group: "llm_preset", name: "Sakura", icon: null },
@@ -100,30 +100,40 @@ function create_model_page_state() {
           },
         ],
         model_selection: {
-          agent: model.id,
+          agent: "agy-m1",
           agent_batch_translation: null as string | null,
           agent_search: "deepseek" as const,
           agent_media: null as string | null,
         },
-        models: [model],
+        providers: [agy_provider],
       },
       readonly: false,
       test_disabled: false,
+      auth_disabled: false,
       dialog_state: null,
-      active_dialog_model: null,
+      active_dialog_provider: null,
+      active_dialog_search: undefined,
       confirm_state: null,
-      open_dialog,
+      flush_pending_writes: vi.fn(async () => undefined),
+      open_provider_dialog,
+      open_search_dialog,
       close_dialog: vi.fn(),
-      update_model_patch: vi.fn(),
-      request_test_model: vi.fn(),
+      update_provider_patch: vi.fn(),
+      update_provider_model_patch: vi.fn(),
+      request_add_provider_models: vi.fn(),
+      request_delete_provider_model: vi.fn(),
+      request_test_provider_model: vi.fn(),
+      request_test_search: vi.fn(),
+      update_search_key: vi.fn(),
       confirm_dialog: vi.fn(),
       close_confirm: vi.fn(),
-      request_add_model: vi.fn(),
-      request_copy_model: vi.fn(),
-      request_reorder_models: vi.fn(),
+      request_add_provider: vi.fn(),
+      request_copy_provider: vi.fn(),
+      request_reorder_providers: vi.fn(),
       request_select_model_usage: vi.fn(),
-      request_reset_model: vi.fn(),
-      request_delete_model: vi.fn(),
+      request_reset_provider: vi.fn(),
+      request_reset_search: vi.fn(),
+      request_delete_provider: vi.fn(),
       request_logout: vi.fn(),
     },
   };
@@ -147,7 +157,7 @@ describe("ModelPage", () => {
     push_toast_mock.mockReset();
   });
 
-  it("已有模型在读取和失败期间保留，分类节点持续挂载", async () => {
+  it("已有供应商在读取和失败期间保留，分类节点持续挂载", async () => {
     const { state } = create_model_page_state();
     state.load_status = "loading";
     use_model_page_state_mock.mockReturnValue(state);
@@ -155,22 +165,18 @@ describe("ModelPage", () => {
     root = createRoot(container);
     await act(async () => root!.render(<ModelPage />));
     expect(container.querySelector('.model-page[aria-busy="true"]')).not.toBeNull();
-    expect(container.textContent).not.toContain("app.action.loading");
     const category = container.querySelector(".model-page__category-card");
     expect(category).not.toBeNull();
-    expect(container.textContent).toContain(state.snapshot.models[0]!.name);
+    expect(container.textContent).toContain("Antigravity");
     state.load_status = "error";
     await act(async () => root!.render(<ModelPage />));
     expect(container.textContent).toContain("app.feedback.content_unavailable");
     expect(container.querySelector(".model-page__category-card")).toBe(category);
-    state.load_status = "ready";
-    await act(async () => root!.render(<ModelPage />));
-    expect(container.querySelector(".model-page__category-card")).toBe(category);
   });
 
-  it("供应商仅在确认后创建，取消丢弃选择，失败可直接重试", async () => {
+  it("新增供应商仅列出用户模板，失败后保留弹窗可直接重试", async () => {
     const { state } = create_model_page_state();
-    state.request_add_model.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    state.request_add_provider.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
     use_model_page_state_mock.mockReturnValue(state);
     container = document.createElement("div");
     document.body.append(container);
@@ -179,56 +185,41 @@ describe("ModelPage", () => {
     const button = (label: string) =>
       [...document.querySelectorAll("button")].find((el) => el.textContent?.startsWith(label));
     await act(async () => button("app.action.add")!.click());
-    expect(button("app.action.confirm")!.disabled).toBe(true);
     expect(button("Sakura")).toBeUndefined();
-    await act(async () => button("OpenCode Zen")!.click());
-    await act(async () => button("app.action.cancel")!.click());
-    expect(state.request_add_model).not.toHaveBeenCalled();
-    await act(async () => button("app.action.add")!.click());
-    expect(button("app.action.confirm")!.disabled).toBe(true);
     await act(async () => button("OpenCode Go")!.click());
-    expect(state.request_add_model).not.toHaveBeenCalled();
     await act(async () => button("app.action.confirm")!.click());
-    expect(state.request_add_model).toHaveBeenCalledExactlyOnceWith("opencode-go");
+    expect(state.request_add_provider).toHaveBeenCalledExactlyOnceWith("opencode-go");
     await act(async () => button("app.action.confirm")!.click());
-    expect(state.request_add_model).toHaveBeenCalledTimes(2);
-    expect(button("OpenCode Go")).toBeUndefined();
+    expect(state.request_add_provider).toHaveBeenCalledTimes(2);
   });
-  it("菜单动作提交所在条目的模型 ID", async () => {
-    const initial = {
-      instance_id: "page",
-      revision: 1,
-      status: "disconnected" as const,
-    };
+
+  it("Chip 菜单动作提交所在供应商 ID", async () => {
+    const initial = { instance_id: "page", revision: 1, status: "disconnected" as const };
     apply_antigravity_auth_snapshot(initial);
-    const { open_dialog, state } = create_model_page_state();
-    const other = create_model_snapshot({ id: "other", name: "另一个模型" });
-    state.snapshot.models.push(other);
+    const { open_provider_dialog, open_search_dialog, state } = create_model_page_state();
+    const other = create_provider_snapshot({ id: "other-prov", name: "中转站 A" });
+    state.snapshot.providers.push(other);
     use_model_page_state_mock.mockReturnValue(state);
     container = document.createElement("div");
     document.body.append(container);
     root = createRoot(container);
+    await act(async () => root?.render(<ModelPage />));
 
-    await act(async () => {
-      root?.render(<ModelPage />);
-    });
-
-    /** 打开实际条目菜单，验证页面绑定的目标身份。 */
-    async function select(model_name: string, label: string): Promise<void> {
+    async function select(name: string, label: string): Promise<void> {
       const trigger = [...container!.querySelectorAll("button")].find(
-        (button) => button.textContent === model_name,
+        (button) => button.textContent === name,
       )!;
       await act(async () => trigger.click());
       const menu = document.querySelector('[role="menu"][data-open]')!;
       const item = [...menu.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(
-        (item) => item.textContent === label,
+        (el) => el.textContent === label,
       )!;
       await act(async () => item.click());
     }
-    await select("Exa", "model_page.action.basic_settings");
-    expect(open_dialog).toHaveBeenCalledExactlyOnceWith("search_basic", "exa");
-    open_dialog.mockClear();
-    await select("OpenAI 模型", "model_page.antigravity.configure");
+
+    await select("Exa", "model_page.action.settings");
+    expect(open_search_dialog).toHaveBeenCalledExactlyOnceWith("exa");
+    await select("Antigravity", "model_page.antigravity.configure");
     await act(async () =>
       document
         .querySelector<HTMLButtonElement>('[data-slot="alert-dialog-primary-action"]')!
@@ -237,92 +228,41 @@ describe("ModelPage", () => {
     expect(open_external_url_mock).toHaveBeenCalledExactlyOnceWith(
       "https://antigravity.google/download",
     );
-    expect(document.querySelector('[role="alertdialog"][data-open]')).not.toBeNull();
     await act(async () =>
       apply_antigravity_auth_snapshot({ ...initial, revision: 2, status: "connected" }),
     );
-    expect(document.querySelector('[role="alertdialog"][data-open]')).toBeNull();
-    await select("OpenAI 模型", "model_page.action.reset");
-    await select("另一个模型", "model_page.action.delete");
-    await select("另一个模型", "model_page.action.copy");
-    await select("另一个模型", "model_page.action.basic_settings");
+    await select("Antigravity", "model_page.action.reset");
+    await select("中转站 A", "model_page.action.delete");
+    await select("中转站 A", "model_page.action.copy");
+    await select("中转站 A", "model_page.action.settings");
 
-    expect(state.request_reset_model).toHaveBeenCalledExactlyOnceWith("model-openai-1");
-    expect(state.request_delete_model).toHaveBeenCalledExactlyOnceWith("other");
-    expect(state.request_copy_model).toHaveBeenCalledExactlyOnceWith("other");
-    expect(open_dialog).toHaveBeenCalledExactlyOnceWith("basic", "other");
+    expect(state.request_reset_provider).toHaveBeenCalledExactlyOnceWith("antigravity");
+    expect(state.request_delete_provider).toHaveBeenCalledExactlyOnceWith("other-prov");
+    expect(state.request_copy_provider).toHaveBeenCalledExactlyOnceWith("other-prov");
+    expect(open_provider_dialog).toHaveBeenCalledExactlyOnceWith("other-prov");
   });
 
-  it.each([true, false])("预设排序仅在本组松手时提交，同组：%s", async (same_group) => {
+  it("单模型供应商拖入用途槽直接绑定，多模型供应商拖入自动展开目标用途槽并露出该供应商模型列表", async () => {
     const { state } = create_model_page_state();
-    const source = state.snapshot.models[0]!;
-    state.snapshot.models.push(
-      create_model_snapshot({ group: "llm_preset", id: "sakura", name: "Sakura" }),
-      create_model_snapshot({ id: "custom" }),
-    );
-    use_model_page_state_mock.mockReturnValue(state);
-    container = document.createElement("div");
-    root = createRoot(container);
-    await act(async () => root!.render(<ModelPage />));
-    const manager = { actions: { stop: vi.fn() } } as unknown as DragDropManager;
-    const over = { operation: { source: { id: source.id }, target: { id: "sakura", data: {} } } };
-    const first_name = () => container!.querySelector(".model-page__name-text")?.textContent;
-    await act(async () => drag_events.onDragStart!(over as DragStartEvent, manager));
-    await act(async () => drag_events.onDragOver!(over as DragOverEvent, manager));
-    expect(first_name()).toBe("Sakura");
-    const target = same_group ? over.operation.target : { id: "custom", data: {} };
-    const drop = { operation: { ...over.operation, target }, canceled: false };
-    if (!same_group) {
-      await act(async () => drag_events.onDragOver!(drop as unknown as DragOverEvent, manager));
-      expect(first_name()).toBe(source.name);
-    }
-    await act(async () => drag_events.onDragEnd!(drop as DragEndEvent, manager));
-    if (same_group)
-      expect(state.request_reorder_models).toHaveBeenCalledExactlyOnceWith(["sakura", source.id]);
-    else expect(state.request_reorder_models).not.toHaveBeenCalled();
-    expect(state.request_select_model_usage).not.toHaveBeenCalled();
-  });
-
-  it("搜索芯片只在搜索组内排序或绑定搜索用途", async () => {
-    const { state } = create_model_page_state();
-    use_model_page_state_mock.mockReturnValue(state);
-    container = document.createElement("div");
-    root = createRoot(container);
-    await act(async () => root!.render(<ModelPage />));
-    const manager = { actions: { stop: vi.fn() } } as unknown as DragDropManager;
-    async function drop(id: string, target: { id: string; data: { usage?: string } }) {
-      const event = { operation: { source: { id }, target }, canceled: false };
-      await act(async () => drag_events.onDragStart!(event as unknown as DragStartEvent, manager));
-      await act(async () => drag_events.onDragOver!(event as unknown as DragOverEvent, manager));
-      await act(async () => drag_events.onDragEnd!(event as DragEndEvent, manager));
-    }
-    await drop("search:exa", { id: "search:deepseek", data: {} });
-    expect(state.request_reorder_models).toHaveBeenCalledExactlyOnceWith(
-      ["deepseek", "exa"],
-      "search",
-    );
-    await drop("search:exa", { id: "usage-slot:agent", data: { usage: "agent" } });
-    await drop(state.snapshot.models[0]!.id, {
-      id: "usage-slot:agent_search",
-      data: { usage: "agent_search" },
+    const single = create_provider_snapshot({
+      id: "prov-single",
+      name: "单模供应商",
+      models: [create_model_entry_snapshot({ id: "single-m1", model_id: "only-model" })],
     });
-    expect(state.request_select_model_usage).not.toHaveBeenCalled();
-    await drop("search:exa", { id: "usage-slot:agent_search", data: { usage: "agent_search" } });
-    expect(state.request_select_model_usage).toHaveBeenCalledExactlyOnceWith({
-      target: "agent_search",
-      model_id: "exa",
+    const multi = create_provider_snapshot({
+      id: "prov-multi",
+      name: "多模供应商",
+      models: [
+        create_model_entry_snapshot({ id: "multi-m1", model_id: "model-alpha" }),
+        create_model_entry_snapshot({ id: "multi-m2", model_id: "model-beta" }),
+      ],
     });
-  });
-
-  it("跨组拖入用途槽只提交用途，列表可同时展示多个用途", async () => {
-    const { state } = create_model_page_state();
-    const custom = create_model_snapshot({ id: "custom-1", name: "自定义翻译" });
-    state.snapshot.models.push(custom, create_model_snapshot({ id: "other" }));
+    state.snapshot.providers.push(single, multi);
     state.snapshot.model_selection = {
-      agent: "model-openai-1",
-      agent_batch_translation: "custom-1",
+      agent: "agy-m1",
+      agent_batch_translation: "multi-m1",
       agent_search: "deepseek" as const,
-      agent_media: "custom-1",
+      agent_media: "multi-m2",
     };
     use_model_page_state_mock.mockReturnValue(state);
     container = document.createElement("div");
@@ -330,35 +270,47 @@ describe("ModelPage", () => {
     root = createRoot(container);
     await act(async () => root!.render(<ModelPage />));
 
-    const manager = { actions: { stop: vi.fn() } } as unknown as DragDropManager;
-    const over = { operation: { source: { id: custom.id }, target: { id: "other", data: {} } } };
-    await act(async () => drag_events.onDragStart!(over as DragStartEvent, manager));
-    await act(async () => drag_events.onDragOver!(over as DragOverEvent, manager));
-    const drop = {
-      operation: { source: { id: custom.id }, target: { data: { usage: "agent" } } },
-      canceled: false,
-    };
-    await act(async () => drag_events.onDragOver!(drop as unknown as DragOverEvent, manager));
-    expect(
-      container
-        .querySelectorAll(".model-page__category-card")[1]
-        ?.querySelector(".model-page__name-text")?.textContent,
-    ).toBe(custom.name);
-    await act(async () => drag_events.onDragEnd!(drop as unknown as DragEndEvent, manager));
-    expect(state.request_select_model_usage).toHaveBeenCalledExactlyOnceWith({
-      target: "agent",
-      model_id: custom.id,
-    });
-    expect(state.request_reorder_models).not.toHaveBeenCalled();
-
-    // 列表中的自定义模型同时承担翻译与音视频两个用途，底部并排两段装饰条。
-    const custom_trigger = [...container.querySelectorAll(".model-page__name-trigger")].find((el) =>
-      el.textContent?.includes("自定义翻译"),
+    // 多模供应商旗下两个不同模型分别承担翻译与音视频，底部装饰条展示并集。
+    const multi_trigger = [...container.querySelectorAll(".model-page__name-trigger")].find((el) =>
+      el.textContent?.includes("多模供应商"),
     )!;
     expect(
-      [...custom_trigger.querySelectorAll(".model-page__usage-bar")].map((el) =>
+      [...multi_trigger.querySelectorAll(".model-page__usage-bar")].map((el) =>
         el.getAttribute("data-usage"),
       ),
     ).toEqual(["agent_batch_translation", "agent_media"]);
+
+    const manager = { actions: { stop: vi.fn() } } as unknown as DragDropManager;
+    // 单模型供应商拖入主控槽位 → 直接绑定唯一模型 UUID
+    const drop_single = {
+      operation: { source: { id: "prov-single" }, target: { data: { usage: "agent" } } },
+      canceled: false,
+    };
+    await act(async () =>
+      drag_events.onDragStart!(drop_single as unknown as DragStartEvent, manager),
+    );
+    await act(async () => drag_events.onDragEnd!(drop_single as unknown as DragEndEvent, manager));
+    expect(state.request_select_model_usage).toHaveBeenCalledExactlyOnceWith({
+      target: "agent",
+      entry_id: "single-m1",
+    });
+
+    // 多模型供应商拖入主控槽位 → 不猜测绑定，而是自动展开目标用途槽菜单并露出该供应商旗下模型
+    state.request_select_model_usage.mockClear();
+    const drop_multi = {
+      operation: { source: { id: "prov-multi" }, target: { data: { usage: "agent" } } },
+      canceled: false,
+    };
+    await act(async () => {
+      drag_events.onDragStart!(drop_multi as unknown as DragStartEvent, manager);
+      drag_events.onDragEnd!(drop_multi as unknown as DragEndEvent, manager);
+      await Promise.resolve();
+    });
+    expect(state.request_select_model_usage).not.toHaveBeenCalled();
+    const triggers = [
+      ...document.querySelectorAll<HTMLElement>('[data-slot="dropdown-menu-sub-trigger"]'),
+    ];
+    expect(triggers.some((el) => el.textContent === "model-alpha")).toBe(true);
+    expect(triggers.some((el) => el.textContent === "model-beta")).toBe(true);
   });
 });

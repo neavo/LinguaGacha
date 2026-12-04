@@ -1,15 +1,16 @@
-import { MODEL_SELECTION_TARGETS } from "@domain/model";
+import { MODEL_SELECTION_TARGETS, type ModelSelectionTarget } from "@domain/model";
 import { type ModelAgentLimits, AGENT_COMPACTION_RESERVE_TOKENS } from "@domain/model-agent";
 import { Fragment, type JSX, useState, type ReactNode } from "react";
 import { Network, ChevronDown } from "lucide-react";
-import type { ModelSelectionInput } from "@shared/model-selection";
+import type { ModelSelectionInput, ModelSelectionSnapshot } from "@shared/model-selection";
 import type { AgentUsageSnapshot } from "@shared/agent";
 
-import { useI18n } from "@frontend/app/locale/locale-context";
+import { useI18n, type LocaleKey } from "@frontend/app/locale/locale-context";
 import { ModelSelectionOptions } from "@frontend/features/model-selection/model-selection-menu";
 import { ModelProviderIcon } from "@frontend/features/model-selection/model-provider-icon";
 import {
   find_model_provider_icon,
+  format_model_selection_tooltip,
   MODEL_THINKING_LEVEL_LABEL_KEY,
 } from "@frontend/features/model-selection/model-selection-meta";
 import {
@@ -43,11 +44,10 @@ export function AgentComposerModelControls(props: {
   const model_controls_disabled =
     props.locked === true || props.controller.loading || props.controller.updating;
   const selected_model = read_selected_model(props.controller, "agent");
-  const selected_model_name =
-    selected_model?.name || selected_model?.id || t("app.model.selection.unavailable");
+  const selected_model_name = selected_model?.model_id || t("app.model.selection.unavailable");
   const selected_model_icon = find_model_provider_icon(
     props.controller.snapshot.providers,
-    selected_model?.provider,
+    selected_model?.provider_id,
   );
   const selected_thinking_label =
     selected_model === null
@@ -93,28 +93,35 @@ export function AgentComposerModelControls(props: {
           ) : null
         }
         tooltip={
-          <div className="grid grid-cols-[auto_auto] gap-x-8 gap-y-0.5 tabular-nums">
-            <span>{t("agent_page.usage.input")}</span>
-            <span className="text-right">
-              {format_usage_tokens(
-                props.usage.input + props.usage.cacheRead + props.usage.cacheWrite,
-              )}
-            </span>
-            <span>{t("agent_page.usage.output")}</span>
-            <span className="text-right">{format_usage_tokens(props.usage.output)}</span>
-            <span>{t("agent_page.usage.cache_hit_rate")}</span>
-            <span className="text-right">{format_cache_hit_rate(props.usage)}</span>
-            <span>
-              {t(
-                context_usage?.warning
-                  ? "agent_page.context_usage_warning"
-                  : "agent_page.usage.context_window",
-              )}
-            </span>
-            <span className="text-right">
-              {context_usage === null ? "0K/0K" : `${context_usage.used}/${context_usage.total}`}
-            </span>
-          </div>
+          <>
+            {selected_model !== null ? (
+              <div className="mb-0.5 font-medium">
+                {format_model_selection_tooltip(selected_model, selected_thinking_label)}
+              </div>
+            ) : null}
+            <div className="grid grid-cols-[auto_auto] gap-x-8 gap-y-0.5 tabular-nums">
+              <span>{t("agent_page.usage.input")}</span>
+              <span className="text-right">
+                {format_usage_tokens(
+                  props.usage.input + props.usage.cacheRead + props.usage.cacheWrite,
+                )}
+              </span>
+              <span>{t("agent_page.usage.output")}</span>
+              <span className="text-right">{format_usage_tokens(props.usage.output)}</span>
+              <span>{t("agent_page.usage.cache_hit_rate")}</span>
+              <span className="text-right">{format_cache_hit_rate(props.usage)}</span>
+              <span>
+                {t(
+                  context_usage?.warning
+                    ? "agent_page.context_usage_warning"
+                    : "agent_page.usage.context_window",
+                )}
+              </span>
+              <span className="text-right">
+                {context_usage === null ? "0K/0K" : `${context_usage.used}/${context_usage.total}`}
+              </span>
+            </div>
+          </>
         }
       >
         <ModelSelectionOptions
@@ -146,24 +153,12 @@ export function AgentComposerModelControls(props: {
         />
         <TooltipContent>
           <div className="agent-function-models__tooltip">
-            {MODEL_SELECTION_TARGETS.map((usage) => {
-              const id = props.controller.snapshot.model_selection[usage];
-              const options =
-                usage === "agent_search"
-                  ? props.controller.snapshot.search_models
-                  : props.controller.snapshot.models;
-              const model = options.find((item) => item.id === id);
-              const name =
-                id === null
-                  ? t("app.model.usage.follow")
-                  : model?.name || model?.id || t("app.model.selection.unavailable");
-              return (
-                <Fragment key={usage}>
-                  <span>{t(`app.model.usage.${usage}`)}</span>
-                  <span>{name}</span>
-                </Fragment>
-              );
-            })}
+            {MODEL_SELECTION_TARGETS.map((usage) => (
+              <Fragment key={usage}>
+                <span>{t(`app.model.usage.${usage}`)}</span>
+                <span>{format_usage_tooltip_name(props.controller.snapshot, usage, t)}</span>
+              </Fragment>
+            ))}
           </div>
         </TooltipContent>
       </Tooltip>
@@ -237,6 +232,24 @@ function ModelMenuButton(props: {
       </AppDropdownMenuContent>
     </AppDropdownMenu>
   );
+}
+
+/** 格式化单个用途槽在功能模型悬浮提示中的展示名称（区分跟随、搜索与 LLM 供应商消歧）。 */
+function format_usage_tooltip_name(
+  snapshot: ModelSelectionSnapshot,
+  usage: ModelSelectionTarget,
+  t: (key: LocaleKey) => string,
+): string {
+  const id = snapshot.model_selection[usage];
+  if (id === null) return t("app.model.usage.follow");
+  if (usage === "agent_search") {
+    return (
+      snapshot.search_models.find((item) => item.id === id)?.name ||
+      t("app.model.selection.unavailable")
+    );
+  }
+  const found = snapshot.models.find((item) => item.id === id);
+  return found ? format_model_selection_tooltip(found) : t("app.model.selection.unavailable");
 }
 
 /** 一次生成上下文百分比、详情与色阶，避免组件分别重复派生。 */

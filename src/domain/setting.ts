@@ -75,6 +75,7 @@ export const DEFAULT_SETTING: SettingSnapshot & JsonRecord = {
   ...SNAPSHOT_DEFAULTS,
   model_selection: normalize_model_selection({}),
   search_models: normalize_search_models(null),
+  providers: null,
   models: null,
   agent_skills: { disabled: { builtin: [], user: [] }, user_order: [] },
   agent_personality: null,
@@ -117,10 +118,14 @@ export class Setting {
   }
 
   /**
-   * 输出完整设置文件形状，模型配置等非设置快照字段仍保留在同一落盘对象内
+   * 输出完整设置文件形状，新结构落盘后移除历史 `models` 键避免残留。
    */
   public to_json(): JsonRecord {
-    return { ...this.data };
+    const result = { ...this.data };
+    if (result["providers"] !== null && result["providers"] !== undefined) {
+      delete result["models"];
+    }
+    return result;
   }
 
   /**
@@ -237,7 +242,7 @@ export class Setting {
     if (typeof default_value === "number") {
       return read_json_number(value, Number(DEFAULT_SETTING[key] ?? 0));
     }
-    if (key in DEFAULT_SETTING && key !== "models") {
+    if (key in DEFAULT_SETTING && key !== "models" && key !== "providers") {
       return String(value ?? DEFAULT_SETTING[key] ?? "");
     }
     return value;

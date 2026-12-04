@@ -1,22 +1,22 @@
 import type { StreamOptions } from "@earendil-works/pi-ai";
 
 import {
-  normalize_model_thinking_level,
   DEFAULT_MODEL_THRESHOLD_CONFIG,
   NO_KEY_REQUIRED,
-  get_model_access,
-  read_model_connection,
   normalize_model_speed_level,
-  type ModelSpeedLevel,
-  type ModelProviderId,
-  type ProviderRule,
+  normalize_model_thinking_level,
+  read_model_connection,
+  type ModelAuthMode,
   type ModelProtocol,
+  type ModelProviderId,
+  type ModelSpeedLevel,
   type ModelThinkingLevel,
+  type ProviderRule,
 } from "../../domain/model";
 import { create_provider_error } from "../network/provider-error";
 import {
-  read_json_number,
   read_json_integer,
+  read_json_number,
   read_json_record,
   type JsonRecord,
   type JsonValue,
@@ -25,6 +25,15 @@ import { DEFAULT_SETTING } from "../../domain/setting";
 import { resolve_model_endpoint, type ResolvedModelEndpoint } from "../../domain/model-endpoint";
 
 export const LLM_REQUEST_MAX_BYTES = 64_000_000; // 批量输入与最终媒体载荷共用的字节上限。
+
+// ChatGPT OAuth 通道独占的保留请求头，不允许用户自定义覆盖。
+const CHATGPT_RESERVED_HEADERS = new Set([
+  "authorization",
+  "host",
+  "openai-organization",
+  "openai-project",
+  "chatgpt-account-id",
+]);
 
 /** 身份由任务或对话拥有，请求准备只读取本次冻结值。 */
 export type ModelRequestIdentity = Readonly<{
@@ -36,6 +45,7 @@ export type ModelRequestIdentity = Readonly<{
 export type ModelRequestSnapshot = Readonly<{
   provider: ModelProviderId;
   provider_id_pi: string;
+  auth: ModelAuthMode;
   session_id?: string | undefined;
   protocol: ModelProtocol; // 用户选定的请求协议，与目录模板来源独立。
   api_key: string; // 账户访问凭据由认证服务持有。
@@ -49,6 +59,7 @@ export type ModelRequestSnapshot = Readonly<{
   thinking_level: ModelThinkingLevel; // 配置写入口确认的产品思考等级。
 }>;
 
+// Vertex 地址/模型资源解析失败对应的用户诊断提示。
 const ENDPOINT_ERRORS = Object.freeze({
   vertex_path:
     "Invalid Vertex api_url. Use a host, version root, or projects/{project}/locations/{location}/publishers/google path.",
@@ -65,16 +76,18 @@ export function read_model_request_snapshot(
   rule?: ProviderRule,
 ): ModelRequestSnapshot {
   const record = read_json_record(model);
-  const { provider, protocol, api_key, api_url, model_id } = read_model_connection(record, rule);
+  const { provider, auth, protocol, api_key, api_url, model_id } = read_model_connection(
+    record,
+    rule,
+  );
   const request = read_json_record(record["request"]);
   const threshold = read_json_record(record["threshold"]);
   const thinking = read_json_record(record["thinking"]);
-  const endpoint = resolve_model_endpoint(api_url, protocol, model_id, rule?.urls[protocol]);
+  const endpoint = resolve_model_endpoint(api_url, protocol, model_id, rule?.urls[protocol], auth);
   if (endpoint.error !== null)
     throw create_provider_error(ENDPOINT_ERRORS[endpoint.error], undefined, { retryable: false });
   const generation = read_json_record(record["generation"]);
   const headers = read_enabled_record(request, "extra_headers", "extra_headers_custom_enable");
-  const access = get_model_access({ provider });
   // Vertex 要求显式 Key，并拒绝 Pi 会转入 ADC 的标记。
   if (
     protocol === "google-vertex" &&
@@ -88,21 +101,23 @@ export function read_model_request_snapshot(
       undefined,
       { retryable: false },
     );
-  if (access === "chatgpt") {
-    const invalid = validate_chatgpt_model_patch(generation, headers);
+  // ChatGPT OAuth 不允许自定义采样参数或覆盖保留认证头。
+  if (auth === "chatgpt_oauth") {
+    const invalid = validate_chatgpt_generation(generation) ?? validate_chatgpt_headers(headers);
     if (invalid) throw create_provider_error(invalid.message, undefined, { retryable: false });
   }
   return {
     provider,
     provider_id_pi: rule?.provider_id_pi ?? "",
+    auth,
     session_id: identity.session_id,
     protocol,
-    api_key: access === "api_key" ? api_key : "",
+    api_key,
     endpoint,
     model_id,
-    headers: access !== "antigravity" ? build_request_headers(identity, headers) : {},
+    headers: auth !== "antigravity_acp" ? build_request_headers(identity.user_agent, headers) : {},
     extra_body:
-      access !== "antigravity"
+      auth !== "antigravity_acp"
         ? read_enabled_record(request, "extra_body", "extra_body_custom_enable")
         : {},
     generation,
@@ -117,13 +132,13 @@ export function read_model_request_snapshot(
 
 /** 请求头大小写不敏感覆盖；Google 对象展开要求保留 `User-Agent` 拼写。 */
 export function build_request_headers(
-  identity: ModelRequestIdentity,
+  default_user_agent: string,
   extra_headers: Readonly<JsonRecord>,
 ): Record<string, string> {
   const headers = Object.fromEntries(
     Object.entries(extra_headers).map(([key, value]) => [key.toLowerCase(), String(value)]),
   );
-  const user_agent = headers["user-agent"] ?? identity.user_agent;
+  const user_agent = headers["user-agent"] ?? default_user_agent;
   delete headers["user-agent"];
   return {
     "User-Agent": user_agent,
@@ -149,7 +164,7 @@ export function resolve_one_shot_generation_options(
   snapshot: ModelRequestSnapshot,
 ): Pick<StreamOptions, "temperature" | "maxTokens" | "samplingParams"> {
   const result: Pick<StreamOptions, "temperature" | "maxTokens" | "samplingParams"> = {};
-  if (get_model_access(snapshot) !== "api_key") return result;
+  if (snapshot.auth !== "api_key") return result;
   const temperature = read_custom_number(snapshot.generation, "temperature");
   if (
     temperature !== null &&
@@ -194,25 +209,23 @@ function read_enabled_record(
   return record[enabled_key] === true ? read_json_record(record[value_key]) : {};
 }
 
-/** 登录账户独占认证头，且不支持自定义采样参数。 */
-export function validate_chatgpt_model_patch(
-  generation: JsonRecord,
-  headers: JsonRecord,
+/** ChatGPT OAuth 供应商独占认证头，不允许用户通过自定义请求头覆盖。 */
+export function validate_chatgpt_headers(
+  headers: Readonly<JsonRecord>,
+): { field: string; message: string } | undefined {
+  for (const key of Object.keys(headers)) {
+    if (CHATGPT_RESERVED_HEADERS.has(key.toLowerCase()))
+      return { field: key, message: `Reserved header: ${key}` };
+  }
+  return undefined;
+}
+
+/** ChatGPT OAuth 模型不支持自定义采样参数。 */
+export function validate_chatgpt_generation(
+  generation: Readonly<JsonRecord>,
 ): { field: string; message: string } | undefined {
   for (const field of ["temperature", "top_p"])
     if (generation[`${field}_custom_enable`] === true)
       return { field, message: `Unsupported field: ${field}` };
-  for (const key of Object.keys(headers)) {
-    if (
-      [
-        "authorization",
-        "host",
-        "openai-organization",
-        "openai-project",
-        "chatgpt-account-id",
-      ].includes(key.toLowerCase())
-    )
-      return { field: key, message: `Reserved header: ${key}` };
-  }
   return undefined;
 }

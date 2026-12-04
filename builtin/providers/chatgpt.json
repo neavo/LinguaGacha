@@ -5,9 +5,10 @@
   "name_zh": "",
   "order": 100,
   "group": "llm_preset",
-  "protocol": "siwc",
+  "auth": "chatgpt_oauth",
+  "protocol": "openai-responses",
   "urls": {
-    "siwc": "https://api.openai.com/v1"
+    "openai-responses": "https://api.openai.com/v1"
   },
   "api_key": "",
   "model_id": "gpt-6-luna",

@@ -1,4 +1,4 @@
-import { CHATGPT_BASE_URL, get_model_request_format, type ModelProtocol } from "./model-provider";
+import { CHATGPT_BASE_URL, type ModelAuthMode, type ModelProtocol } from "./model-provider";
 
 /** 地址规则对应 SDK 的默认值与路径拼接，升级时按行尾来源核对。 */
 type ModelEndpoint = Readonly<{
@@ -13,33 +13,32 @@ const OPENAI_ENDPOINT = {
   endpoint_suffix_pattern: /\/(?:chat\/completions|responses)$/iu,
   request_path: "/chat/completions", // `openai/resources/chat/completions/completions.mjs`
 };
-const MODEL_ENDPOINTS: Readonly<
-  Record<Exclude<ModelProtocol, "antigravity-acp" | "siwc">, ModelEndpoint>
-> = {
-  "openai-completions": OPENAI_ENDPOINT,
-  "openai-responses": {
-    ...OPENAI_ENDPOINT,
-    request_path: "/responses", // `openai/resources/responses/responses.mjs`
-  },
-  "anthropic-messages": {
-    default_base_url: "https://api.anthropic.com", // `@anthropic-ai/sdk/client.mjs`
-    endpoint_suffix_pattern: /\/v1(?:\/messages)?$/iu,
-    request_path: "/v1/messages", // `@anthropic-ai/sdk/resources/messages/messages.mjs`
-  },
-  "google-vertex": {
-    default_base_url: "https://aiplatform.googleapis.com/v1",
-    request_path: "/{model}:streamGenerateContent?alt=sse",
-  },
-  "mistral-conversations": {
-    default_base_url: "https://api.mistral.ai",
-    endpoint_suffix_pattern: /\/(?:v1(?:\/chat\/completions)?)$/iu,
-    request_path: "/v1/chat/completions",
-  },
-  "google-generative-ai": {
-    default_base_url: "https://generativelanguage.googleapis.com/v1beta", // `@google/genai/dist/node/index.mjs`
-    request_path: "/{model}:streamGenerateContent?alt=sse", // 同文件的 `generateContentStreamInternal`
-  },
-};
+const MODEL_ENDPOINTS: Readonly<Record<Exclude<ModelProtocol, "antigravity-acp">, ModelEndpoint>> =
+  {
+    "openai-completions": OPENAI_ENDPOINT,
+    "openai-responses": {
+      ...OPENAI_ENDPOINT,
+      request_path: "/responses", // `openai/resources/responses/responses.mjs`
+    },
+    "anthropic-messages": {
+      default_base_url: "https://api.anthropic.com", // `@anthropic-ai/sdk/client.mjs`
+      endpoint_suffix_pattern: /\/v1(?:\/messages)?$/iu,
+      request_path: "/v1/messages", // `@anthropic-ai/sdk/resources/messages/messages.mjs`
+    },
+    "google-vertex": {
+      default_base_url: "https://aiplatform.googleapis.com/v1",
+      request_path: "/{model}:streamGenerateContent?alt=sse",
+    },
+    "mistral-conversations": {
+      default_base_url: "https://api.mistral.ai",
+      endpoint_suffix_pattern: /\/(?:v1(?:\/chat\/completions)?)$/iu,
+      request_path: "/v1/chat/completions",
+    },
+    "google-generative-ai": {
+      default_base_url: "https://generativelanguage.googleapis.com/v1beta", // `@google/genai/dist/node/index.mjs`
+      request_path: "/{model}:streamGenerateContent?alt=sse", // 同文件的 `generateContentStreamInternal`
+    },
+  };
 const GOOGLE_API_VERSION_SEGMENT_PATTERN = /\/v1(?:beta|alpha)?\d*$/iu; // 用户显式填写的版本段原样保留
 const GOOGLE_DEFAULT_API_VERSION = "/v1beta"; // Pi 关闭 SDK 版本拼接，缺省版本由这里补齐
 const VERTEX_PATH_PATTERN =
@@ -60,16 +59,16 @@ export function resolve_model_endpoint(
   protocol: ModelProtocol,
   model_id: string,
   default_base_url?: string,
+  auth?: ModelAuthMode,
 ): ResolvedModelEndpoint {
-  const format = get_model_request_format(protocol);
-  if (format === "antigravity-acp") return { base_url: "", model_id, error: null };
-  // ChatGPT OAuth 端点由协议固定，忽略外部传入的自定义地址。
-  if (protocol === "siwc")
-    return Object.freeze({ base_url: CHATGPT_BASE_URL, model_id, error: null });
+  if (protocol === "antigravity-acp" || auth === "antigravity_acp")
+    return { base_url: "", model_id, error: null };
+  // ChatGPT OAuth 端点由认证模式固定，忽略外部传入的自定义地址。
+  if (auth === "chatgpt_oauth") return { base_url: CHATGPT_BASE_URL, model_id, error: null };
   const normalized = (
     api_url.trim() ||
     default_base_url ||
-    MODEL_ENDPOINTS[format].default_base_url
+    MODEL_ENDPOINTS[protocol].default_base_url
   ).replace(/\/+$/u, "");
   if (protocol === "google-vertex") {
     const url = URL.parse(normalized);
@@ -87,13 +86,13 @@ export function resolve_model_endpoint(
           : short_id === "" || /[\s/?:#]/u.test(short_id)
             ? "vertex_model"
             : null;
-    return Object.freeze({
+    return {
       base_url: `${url.origin}/${path?.[1] ?? "v1"}${scope === undefined ? "" : `/${scope}`}`,
       model_id: short_id,
       error,
-    });
+    };
   }
-  const endpoint = MODEL_ENDPOINTS[format];
+  const endpoint = MODEL_ENDPOINTS[protocol];
   const base_url =
     protocol === "google-generative-ai"
       ? GOOGLE_API_VERSION_SEGMENT_PATTERN.test(normalized)
@@ -102,16 +101,20 @@ export function resolve_model_endpoint(
       : endpoint.endpoint_suffix_pattern === undefined
         ? normalized
         : normalized.replace(endpoint.endpoint_suffix_pattern, "");
-  return Object.freeze({
+  return {
     base_url,
     model_id,
     error: null,
-  });
+  };
 }
 
 /** 显式默认值让请求、列表、能力匹配和预览共用同一 API 根地址。 */
-export function resolve_model_base_url(api_url: string, protocol: ModelProtocol): string {
-  return resolve_model_endpoint(api_url, protocol, "").base_url;
+export function resolve_model_base_url(
+  api_url: string,
+  protocol: ModelProtocol,
+  auth?: ModelAuthMode,
+): string {
+  return resolve_model_endpoint(api_url, protocol, "", undefined, auth).base_url;
 }
 
 /** 切换协议时，空地址和按旧协议解析后等价的地址都跟随供应商默认值。 */
@@ -136,15 +139,15 @@ export function build_model_request_url(
   protocol: ModelProtocol,
   model_id: string,
   default_base_url?: string,
+  auth?: ModelAuthMode,
 ): string {
-  const format = get_model_request_format(protocol);
-  if (format === "antigravity-acp") return "";
-  const endpoint = resolve_model_endpoint(api_url, protocol, model_id, default_base_url);
+  if (protocol === "antigravity-acp" || auth === "antigravity_acp") return "";
+  const endpoint = resolve_model_endpoint(api_url, protocol, model_id, default_base_url, auth);
   const request_model =
     protocol === "google-vertex"
       ? `publishers/google/models/${endpoint.model_id}`
       : endpoint.model_id.startsWith("models/") || endpoint.model_id.startsWith("tunedModels/")
         ? endpoint.model_id
         : `models/${endpoint.model_id}`;
-  return `${endpoint.base_url}${MODEL_ENDPOINTS[format].request_path.replace("{model}", request_model)}`;
+  return `${endpoint.base_url}${MODEL_ENDPOINTS[protocol].request_path.replace("{model}", request_model)}`;
 }

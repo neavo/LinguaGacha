@@ -9,7 +9,7 @@ export const zh_cn_model_page = {
     open_login_page: "打开登录页",
     copy_link: "复制链接",
     copied: "已复制",
-    success: "点击登录 …",
+    success: "登录成功",
     login: "点击登录",
     logout: "退出登录",
   },
@@ -21,11 +21,11 @@ export const zh_cn_model_page = {
   },
   action: {
     open_download_page: "打开下载页",
-    reset: "重置模型",
-    delete: "删除模型",
-    copy: "生成副本",
-    basic_settings: "基础设置",
-    advanced_settings: "高级设置",
+    settings: "设置",
+    reset: "重置",
+    delete: "删除",
+    copy: "复制",
+    edit: "编辑",
     input: "输入",
     fetch: "获取",
     test: "测试",
@@ -34,24 +34,30 @@ export const zh_cn_model_page = {
     selector: {
       search_placeholder: "筛选 …",
       empty: "没有有效数据 …",
+      added: "已添加",
     },
   },
   confirm: {
     logout: { description: "是否确认退出登录 …?" },
     delete: {
+      description: "是否确认删除供应商 …?",
+    },
+    delete_model: {
       description: "是否确认删除模型 …?",
     },
     reset: {
-      description: "是否确认重置模型 …?",
+      description: "是否确认重置供应商 …?",
     },
   },
   feedback: {
     search_api_key_not_configured: "请先配置此搜索供应商的接口密钥。",
     protocol_changed_check_api_url: "协议已切换，请确认接口地址是否需要修改 …",
-    delete_last_one: "「我的模型」中至少需要保留一个模型",
+    delete_last_provider: "至少需要保留一个供应商 …",
+    delete_last_model: "至少需要保留一个模型 …",
     agent_limits_adjusted: "设置值非法，已为您自动调整为可用配置 …",
     api_key_invalid: "请输入非空的单行接口密钥。",
     model_id_required: "模型标识不能为空。",
+    model_id_duplicated: "重复的模型标识",
     integer_range_invalid: "请输入 {MIN} 到 {MAX} 之间的整数。",
     decimal_range_invalid: "请输入 {MIN} 到 {MAX} 之间的数值。",
     json_format_error: "JSON 格式错误，请输入有效的 JSON 对象 …",
@@ -59,7 +65,11 @@ export const zh_cn_model_page = {
   },
   fields: {
     docs: { title: "官方文档" },
-    protocol: { title: "接口协议", description: "此模型配置使用的请求协议" },
+    protocol: { title: "接口协议", description: "此供应商使用的请求协议" },
+    models: {
+      title: "模型列表",
+      auto: "自动",
+    },
     speed: {
       ultrafast: "UltraFast",
       default_description: "不指定速度等级，遵循平台的默认设置",
@@ -79,12 +89,12 @@ export const zh_cn_model_page = {
     },
     name: {
       title: "显示名称",
-      description: "用于在应用内识别此模型配置",
+      description: "用于在应用内识别此供应商",
       placeholder: "请输入显示名称 …",
     },
     api_url: {
       title: "接口地址",
-      description: "请认真辨别下方 URL 是否正确，例如是否缺少或多出 /v1",
+      description: "实际请求 {URL}",
       placeholder: "请输入接口地址 …",
     },
     api_key: {
@@ -94,7 +104,7 @@ export const zh_cn_model_page = {
     },
     model_id: {
       title: "模型标识",
-      description: "当前使用的模型标识为 {MODEL}",
+      description: "发送到供应商的远端模型标识",
       placeholder: "请输入模型标识 …",
     },
     thinking: {

@@ -6,12 +6,12 @@ import {
   apply_model_auth_snapshot,
   reset_model_auth_for_tests,
 } from "@frontend/app/state/model-auth-store";
-import { create_model_snapshot } from "@frontend/pages/model-page/model-test-fixture";
+import { create_provider_snapshot } from "@frontend/pages/model-page/model-test-fixture";
 import { LocaleProvider } from "@frontend/app/locale/locale-provider";
 import { TooltipProvider } from "@frontend/shadcn/tooltip";
-import { LlmItemChip } from "./model-item-chip";
+import { LlmProviderChip } from "./model-item-chip";
 
-describe("LlmItemChip", () => {
+describe("LlmProviderChip", () => {
   const container = document.createElement("div");
   let root: Root;
 
@@ -22,18 +22,22 @@ describe("LlmItemChip", () => {
 
   it("登录状态控制图标，页面只读状态控制手柄", async () => {
     root = createRoot(container);
-    const model = create_model_snapshot({
+    const provider = create_provider_snapshot({
+      id: "chatgpt",
       group: "llm_preset",
       provider: "chatgpt",
-      protocol: "siwc",
+      auth: "chatgpt_oauth",
+      protocol: "openai-responses",
+      api_url: "",
+      api_key: "",
     });
     const render_chip = (readonly: boolean) =>
       act(async () =>
         root.render(
           <LocaleProvider locale="zh-CN">
             <TooltipProvider>
-              <LlmItemChip
-                model={model}
+              <LlmProviderChip
+                provider={provider}
                 icon={null}
                 index={0}
                 drag_disabled={readonly}

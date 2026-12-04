@@ -7,7 +7,7 @@ import {
 import { execute_search } from "./search-request";
 
 import crypto from "node:crypto";
-import { get_model_access, is_sakura_model, type ModelConfig } from "../../domain/model";
+import { is_sakura_model, type ModelConfig } from "../../domain/model";
 import type { JsonRecord } from "../../domain/json";
 import { resolve_app_locale } from "../../domain/app-language";
 import { format_i18n_message, type LocaleKey } from "../../shared/i18n";
@@ -19,13 +19,21 @@ import type { LogManager } from "../log/log-manager";
 import { read_request_timeout_ms } from "../llm/llm-request";
 import type { LLMClientPort, LLMTextMessage, LLMRequestResult } from "../llm/llm-types";
 
-const SEARCH_TEST_QUERY = "LinguaGacha";
-const ERROR_BODY_LIMIT = 500;
+const SEARCH_TEST_QUERY = "LinguaGacha"; // 搜索连通性测试的固定查询词
+const ERROR_BODY_LIMIT = 500; // 非 2xx 响应体错误日志截断长度
 
+/** 连通性测试失败后的归类结果。 */
 type ModelTestFailure = {
   reason: string;
   error?: AppErrors.LogError;
 };
+
+/** 构造按当前应用语言格式化的翻译函数。 */
+function create_translator(config: JsonRecord) {
+  const locale = resolve_app_locale(config["app_language"]);
+  return (key: LocaleKey, params?: Record<string, string>) =>
+    format_i18n_message(locale, key, params);
+}
 
 /** 模型连通性测试拥有运行租约、取消信号和测试日志。 */
 export class ModelTest {
@@ -41,17 +49,16 @@ export class ModelTest {
     private readonly log_manager?: Pick<LogManager, "info" | "warning">,
     private readonly auth?: ChatGPTAuthService,
   ) {}
-  public async run(config: JsonRecord, model: ModelConfig): Promise<ModelTestResponse> {
+  /** 沿用实际 LLM 请求入口执行单模型连通性测试。 */
+  public run(config: JsonRecord, model: ModelConfig): Promise<ModelTestResponse> {
     return this.run_exclusive((signal) => this.execute_model_test(config, model, signal));
   }
 
   /** 沿用工作区的请求协议，将传输结果转换为用户可读的测试反馈。 */
   public run_search(config: JsonRecord, model: SearchModelConfig): Promise<ConnectionTestResponse> {
     return this.run_exclusive(async (signal) => {
-      const locale = resolve_app_locale(config["app_language"]);
-      const t = (key: LocaleKey, params?: Record<string, string>) =>
-        format_i18n_message(locale, key, params);
-      const started = Date.now();
+      const t = create_translator(config);
+      const started_at = Date.now();
       const log = { source: "model" } as const;
       this.log_manager?.info(`${SEARCH_PROVIDERS[model.id].name}: ${SEARCH_TEST_QUERY}`, log);
       let error_reason = "";
@@ -72,7 +79,7 @@ export class ModelTest {
         else error_reason = error instanceof Error ? error.message : String(error);
       }
       const result_msg = error_reason || t("app.log.model_test_succeeded");
-      const response_time_ms = Date.now() - started;
+      const response_time_ms = Math.max(0, Date.now() - started_at);
       if (error_reason) this.log_manager?.warning(result_msg, log);
       else this.log_manager?.info(`${result_msg} (${response_time_ms} ms)`, log);
       return { success: !error_reason, result_msg, error_reason, response_time_ms };
@@ -94,7 +101,7 @@ export class ModelTest {
     }
   }
 
-  /** 调用者报告请求错误。关闭时等待在途测试释放运行租约。 */
+  /** 中断在途测试并等待其释放运行租约，中断引发的错误交由发起调用方处理。 */
   public async dispose(): Promise<void> {
     this.disposed = true;
     const active = this.active_test;
@@ -110,11 +117,8 @@ export class ModelTest {
     signal: AbortSignal,
   ): Promise<ModelTestResponse> {
     signal.throwIfAborted();
-    const access = get_model_access(model);
-    const auth_session = access === "chatgpt" ? this.auth?.bind() : undefined;
-    const locale = resolve_app_locale(config["app_language"]);
-    const t = (key: LocaleKey, params?: Record<string, string>) =>
-      format_i18n_message(locale, key, params);
+    const auth_session = model.auth === "chatgpt_oauth" ? this.auth?.bind() : undefined; // ChatGPT 测试绑定当前登录会话
+    const t = create_translator(config);
     const messages = build_test_messages(model);
     this.log_manager?.info(`${t("app.log.test_instruction")}\n${JSON.stringify(messages)}`, {
       source: "model",

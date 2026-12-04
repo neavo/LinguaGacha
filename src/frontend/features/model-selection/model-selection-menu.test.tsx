@@ -33,18 +33,27 @@ describe("ModelSelectionMenu", () => {
         models: [
           {
             id: "a",
-            provider: "openai",
-            name: "模型 A",
-            group: "llm_preset",
+            provider_id: "prov-1",
+            provider_name: "OpenAI",
+            model_id: "gpt-4.1",
             agent_limits: { context_window: 128_000, max_output_tokens: 32_000 },
             thinking_level: "HIGH",
             available_thinking_levels: ["DEFAULT", "OFF", "HIGH"],
           },
           {
             id: "b",
-            provider: "openai",
-            name: "模型 B",
-            group: "llm_preset",
+            provider_id: "prov-1",
+            provider_name: "OpenAI",
+            model_id: "gpt-4.1-mini",
+            agent_limits: { context_window: 128_000, max_output_tokens: 32_000 },
+            thinking_level: "DEFAULT",
+            available_thinking_levels: ["DEFAULT"],
+          },
+          {
+            id: "c",
+            provider_id: "prov-user",
+            provider_name: "DeepSeek",
+            model_id: "deepseek-chat",
             agent_limits: { context_window: 128_000, max_output_tokens: 32_000 },
             thinking_level: "DEFAULT",
             available_thinking_levels: ["DEFAULT"],
@@ -52,8 +61,16 @@ describe("ModelSelectionMenu", () => {
         ],
         providers: [
           {
-            provider_id: "openai",
+            id: "prov-1",
+            group: "llm_preset",
+            name: "OpenAI",
             icon: { data_url: "data:image/svg+xml;base64,dGVzdA==", monochrome: false },
+          },
+          {
+            id: "prov-user",
+            group: "llm_user",
+            name: "DeepSeek",
+            icon: null,
           },
         ],
       },
@@ -66,39 +83,37 @@ describe("ModelSelectionMenu", () => {
   afterEach(async () => {
     await act(async () => root.unmount());
     host.remove();
-    vi.useRealTimers();
   });
 
-  it("模型名称悬停无提示，失效选择下仍可点击恢复选择", async () => {
+  it("3 级选模菜单以分组标题分隔供应商且组间无分隔线，第 2 级展示 model_id，点击直选并关闭根菜单", async () => {
     controller.snapshot.model_selection.agent_batch_translation = "missing";
-    expect((await open_models()).hasAttribute("aria-current")).toBe(false);
-    vi.useFakeTimers();
+    const provider_trigger = await open_provider_models();
+    expect(provider_trigger.hasAttribute("aria-current")).toBe(false);
+    expect(provider_trigger.querySelector("img")?.src).toBe(
+      controller.snapshot.providers[0]!.icon!.data_url,
+    );
+    const labels = [...document.querySelectorAll('[data-slot="dropdown-menu-label"]')].map(
+      (node) => node.textContent,
+    );
+    expect(labels).toEqual(["app.model.group.llm_preset", "app.model.group.llm_user"]);
+    // 仅「跟随主控」下方存在 1 条分隔线，预设与我的供应商分组之间不额外插分隔线。
+    expect(document.querySelectorAll('[data-slot="dropdown-menu-separator"]')).toHaveLength(1);
+
     const model = [
       ...document.querySelectorAll<HTMLElement>('[data-slot="dropdown-menu-sub-trigger"]'),
-    ].find((item) => item.textContent === "模型 B")!;
-    const name = [...model.querySelectorAll<HTMLElement>("span")].find(
-      (element) => element.textContent === "模型 B",
-    )!;
-    expect(model.querySelector("img")?.src).toBe("data:image/svg+xml;base64,dGVzdA==");
-    expect(name.closest("[title]")).toBeNull();
-    await act(async () => {
-      name.dispatchEvent(new MouseEvent("mouseenter", { bubbles: true }));
-      name.dispatchEvent(new MouseEvent("mousemove", { bubbles: true }));
-      vi.runAllTimers();
-    });
-    expect(document.querySelector('[role="tooltip"][data-open]')).toBeNull();
-    await act(async () => name.click());
+    ].find((item) => item.textContent === "gpt-4.1-mini")!;
+    await act(async () => model.click());
     expect(controller.select_model).toHaveBeenCalledExactlyOnceWith({
       target: "agent_batch_translation",
-      model_id: "b",
+      entry_id: "b",
     });
     expect(host.querySelector("button")?.getAttribute("aria-expanded")).toBe("false");
   });
 
-  it("未单独指定翻译模型时展示主控模型并允许切回跟随主控", async () => {
+  it("未单独指定翻译模型时展示主控模型 model_id 并允许切回跟随主控", async () => {
     controller.snapshot.model_selection.agent_batch_translation = null;
     const sub_trigger = await open_menu();
-    expect(sub_trigger.textContent).toContain("模型 A");
+    expect(sub_trigger.textContent).toContain("gpt-4.1");
     await act(async () => sub_trigger.click());
     const follow = document.querySelector<HTMLElement>('[data-slot="dropdown-menu-item"]')!;
     expect(follow.textContent).toBe("app.model.usage.follow");
@@ -106,16 +121,16 @@ describe("ModelSelectionMenu", () => {
     await act(async () => follow.click());
     expect(controller.select_model).toHaveBeenCalledExactlyOnceWith({
       target: "agent_batch_translation",
-      model_id: null,
+      entry_id: null,
     });
   });
 
   it.each(["click", "Enter", " "])("等级菜单展开后仍可直接选模并关闭根菜单：%s", async (action) => {
-    const category = await open_models();
-    expect(category.getAttribute("aria-current")).toBe("true");
+    const provider_trigger = await open_provider_models();
+    expect(provider_trigger.getAttribute("aria-current")).toBe("true");
     const model = [
       ...document.querySelectorAll<HTMLElement>('[data-slot="dropdown-menu-sub-trigger"]'),
-    ].find((item) => item.textContent === "模型 A")!;
+    ].find((item) => item.textContent === "gpt-4.1")!;
     expect(model.getAttribute("aria-current")).toBe("true");
     await act(async () =>
       model.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "ArrowRight" })),
@@ -132,7 +147,7 @@ describe("ModelSelectionMenu", () => {
     });
     expect(controller.select_model).toHaveBeenCalledExactlyOnceWith({
       target: "agent_batch_translation",
-      model_id: "a",
+      entry_id: "a",
     });
     expect(host.querySelector("button")?.getAttribute("aria-expanded")).toBe("false");
   });
@@ -140,10 +155,10 @@ describe("ModelSelectionMenu", () => {
   it.each(["HIGH", "DEFAULT"] as const)(
     "等级 %s 一次提交模型与等级并关闭根菜单",
     async (selected_level) => {
-      await open_models();
+      await open_provider_models();
       const model = [
         ...document.querySelectorAll<HTMLElement>('[data-slot="dropdown-menu-sub-trigger"]'),
-      ].find((item) => item.textContent === "模型 A")!;
+      ].find((item) => item.textContent === "gpt-4.1")!;
       await act(async () =>
         model.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "ArrowRight" })),
       );
@@ -153,7 +168,7 @@ describe("ModelSelectionMenu", () => {
       await act(async () => level.click());
       expect(controller.select_model).toHaveBeenCalledExactlyOnceWith({
         target: "agent_batch_translation",
-        model_id: "a",
+        entry_id: "a",
         thinking_level: selected_level,
       });
       expect(host.querySelector("button")?.getAttribute("aria-expanded")).toBe("false");
@@ -175,13 +190,13 @@ describe("ModelSelectionMenu", () => {
     return document.querySelector<HTMLElement>('[data-slot="dropdown-menu-sub-trigger"]')!;
   }
 
-  async function open_models(): Promise<HTMLElement> {
+  async function open_provider_models(): Promise<HTMLElement> {
     const trigger = await open_menu();
     await act(async () => trigger.click());
-    const category = [
+    const provider_trigger = [
       ...document.querySelectorAll<HTMLElement>('[data-slot="dropdown-menu-sub-trigger"]'),
-    ].find((item) => item.textContent === "app.model.group.llm_preset")!;
-    await act(async () => category.click());
-    return category;
+    ].find((item) => item.textContent === "OpenAI")!;
+    await act(async () => provider_trigger.click());
+    return provider_trigger;
   }
 });
