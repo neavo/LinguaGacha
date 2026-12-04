@@ -71,6 +71,7 @@ function official_connection(
   });
   if (!rule) {
     const url = URL.parse(base);
+    // 兼容历史域名特例：Vertex 区域端点、Mistral 旧 OpenAI 入口、DeepSeek `/v1` 与 OpenCode `/zen`。
     if (
       protocol === "google-generative-ai" &&
       url &&
@@ -137,6 +138,7 @@ function migrate_legacy_record(
   providers: ModelProviderCatalogReader,
 ) {
   if (Object.hasOwn(record, "provider")) {
+    // 兼容已上线旧版 chatgpt 预设落盘的 `protocol: "siwc"`，统一迁为 `openai-responses`。
     const normalized_record =
       record["protocol"] === "siwc" ? { ...record, protocol: "openai-responses" } : record;
     return {
@@ -234,14 +236,18 @@ function map_legacy_models_to_providers(
         }
       }
     }
+    const allow_extra_request = rule.auth !== "agyacp"; // ACP 协议不支持自定义请求头与请求体
     const model: ProviderModelConfig = {
       id: model_entry_id,
       model_id: flat.model_id.trim() || NO_MODEL_REQUIRED,
       agent: flat.agent,
       request: {
         speed_level: flat.request.speed_level,
-        extra_body: flat.request.extra_body,
-        extra_body_custom_enable: flat.request.extra_body_custom_enable,
+        extra_headers: allow_extra_request ? flat.request.extra_headers : {},
+        extra_headers_custom_enable:
+          allow_extra_request && flat.request.extra_headers_custom_enable,
+        extra_body: allow_extra_request ? flat.request.extra_body : {},
+        extra_body_custom_enable: allow_extra_request && flat.request.extra_body_custom_enable,
       },
       threshold: flat.threshold,
       thinking: flat.thinking,
@@ -256,11 +262,8 @@ function map_legacy_models_to_providers(
       provider: rule.provider_id,
       name: is_preset ? default_name : flat.name.trim() || default_name,
       protocol,
-      api_url: rule.auth === "api_key" ? flat.api_url : "",
-      api_key: rule.auth === "api_key" ? flat.api_key.trim() || rule.api_key : "",
-      extra_headers: rule.auth !== "antigravity_acp" ? flat.request.extra_headers : {},
-      extra_headers_custom_enable:
-        rule.auth !== "antigravity_acp" && flat.request.extra_headers_custom_enable,
+      api_url: rule.auth === "key" ? flat.api_url : "",
+      api_key: rule.auth === "key" ? flat.api_key.trim() || rule.api_key : "",
       models: [model],
     });
   }
@@ -283,15 +286,11 @@ export function migrate_model_settings(
   const selection = normalize_model_selection(raw_selection);
   if (Array.isArray(raw_providers)) {
     const normalized: ProviderConfig[] = [];
-    const seen_presets = new Set<string>();
+    const seen_presets = new Set<string>(); // 预设供应商按固定模板 ID 去重，仅保留首条
     for (const item of raw_providers) {
       if (!is_json_record(item)) continue;
       const rule = providers.resolve(item["provider"]);
-      const fallback_id =
-        rule.group === "llm_preset" || (typeof item["id"] === "string" && item["id"].trim() !== "")
-          ? ""
-          : new_id();
-      const provider = normalize_provider_config(item, fallback_id, rule, new_id, app_language);
+      const provider = normalize_provider_config(item, rule, new_id, app_language);
       if (rule.group === "llm_preset") {
         if (seen_presets.has(provider.id)) continue;
         seen_presets.add(provider.id);

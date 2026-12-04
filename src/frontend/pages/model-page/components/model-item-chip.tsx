@@ -38,12 +38,12 @@ export function LlmProviderChip(
 ): JSX.Element {
   const { provider, ...chip_props } = props;
   const { auth } = provider;
-  const chatgpt = useModelAuthSnapshot(auth === "chatgpt_oauth");
-  const antigravity = useAntigravityAuthSnapshot(auth === "antigravity_acp");
+  const chatgpt = useModelAuthSnapshot(auth === "siwc");
+  const antigravity = useAntigravityAuthSnapshot(auth === "agyacp");
   // 连接状态只影响图标颜色，未登录的供应商仍可排序和拖入用途槽。
   const disconnected =
-    (auth === "chatgpt_oauth" && !chatgpt?.connected) ||
-    (auth === "antigravity_acp" && antigravity?.status !== "connected");
+    (auth === "siwc" && !chatgpt?.connected) ||
+    (auth === "agyacp" && antigravity?.status !== "connected");
   return (
     <ProviderItemChip
       {...chip_props}
@@ -57,8 +57,7 @@ export function LlmProviderChip(
 export function ProviderItemChip(props: ProviderItemChipProps): JSX.Element {
   const { isDragSource, handleRef, ref } = useSortable({
     ...SORTABLE_OPTIONS,
-    // 指针离开条目即撤下排序预览，键盘落点由共享排序插件选择。
-    collisionDetector: pointerIntersection,
+    collisionDetector: pointerIntersection, // 仅指针落入芯片盒内才触发换位，间隙与留白由卡片容器承接
     group: props.item.group,
     type: props.item.group,
     accept: props.item.group,

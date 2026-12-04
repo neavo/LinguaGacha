@@ -147,6 +147,7 @@ export function useModelPageState() {
     }
   }, [apply_snapshot, catalog_instance, t]);
 
+  // 目录修订号变化时自动刷新页面快照，卸载时递增值使在途旧请求失效。
   useEffect(() => {
     void refresh_snapshot();
     return () => {
@@ -157,11 +158,11 @@ export function useModelPageState() {
   const active_dialog_search =
     dialog_state?.kind === "search_basic"
       ? snapshot.search_models.find((m) => m.id === dialog_state.config_id)
-      : undefined;
+      : undefined; // 当前打开弹窗对应的搜索供应商快照
   const active_dialog_provider =
     dialog_state?.kind === "provider"
       ? (snapshot.providers.find((provider) => provider.id === dialog_state.provider_id) ?? null)
-      : null;
+      : null; // 当前打开弹窗对应的 LLM 供应商快照
 
   const readonly = load_status !== "ready" || is_action_running; // 未就绪或独占操作期间禁止编辑
   const test_disabled =
@@ -238,7 +239,7 @@ export function useModelPageState() {
       if (patch.protocol !== undefined && patch.api_url === undefined) {
         // 地址失焦保存可能先于协议切换排队，按切换前实际保存的配置判断。
         const old = previous.providers.find((provider) => provider.id === provider_id);
-        if (old && old.protocol !== patch.protocol && old.auth === "api_key") {
+        if (old && old.protocol !== patch.protocol && old.auth === "key") {
           const rule = providers.find((item) => item.provider_id === old.provider);
           if (!is_default_provider_api_url(old.api_url, old.protocol, rule?.urls[old.protocol])) {
             push_toast("warning", t("model_page.feedback.protocol_changed_check_api_url"));
@@ -280,6 +281,18 @@ export function useModelPageState() {
         { provider_id, id },
         "app.feedback.delete_failed",
       )) !== null,
+    [commit_snapshot_write],
+  );
+
+  /** 按拖拽后的顺序重排单个供应商旗下的模型。 */
+  const request_reorder_provider_models = useCallback(
+    async (provider_id: string, ordered_ids: string[]): Promise<void> => {
+      await commit_snapshot_write(
+        "/api/models/entries/reorder",
+        { provider_id, ordered_ids },
+        "app.feedback.save_failed",
+      );
+    },
     [commit_snapshot_write],
   );
 
@@ -400,6 +413,7 @@ export function useModelPageState() {
           }
           const result = await api_fetch<ModelSelectionSnapshot>("/api/models/select", change);
           ++load_request_ref.current;
+          // `/api/models/select` 返回窄快照，局部合入变更的用途选择与思考等级，避免整页重拉。
           const selected =
             change.target === "agent_search" || change.entry_id === null
               ? undefined
@@ -540,6 +554,7 @@ export function useModelPageState() {
     update_provider_model_patch,
     request_add_provider_models,
     request_delete_provider_model,
+    request_reorder_provider_models,
     request_test_provider_model,
     request_test_search,
     open_provider_dialog,

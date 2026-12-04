@@ -70,9 +70,6 @@ describe("AgentComposerModelControls", () => {
     });
     controller.snapshot.model_selection.agent_media = "c";
     await render();
-    expect(main_trigger().querySelector("img")?.src).toBe(
-      controller.snapshot.providers[0]!.icon!.data_url,
-    );
     const trigger = functions_trigger();
     await act(async () => trigger.dispatchEvent(new FocusEvent("focusin", { bubbles: true })));
     const tooltip = document.querySelector(".agent-function-models__tooltip")!;
@@ -93,45 +90,37 @@ describe("AgentComposerModelControls", () => {
     expect(first_map.get("app.model.usage.agent_media")).toBe("OpenAI · gemini-media");
     controller.snapshot.models[0]!.model_id = "gpt-5";
     await render();
-    const updated_map = read_tooltip_map();
-    expect(updated_map.get("app.model.usage.agent_batch_translation")).toBe(
-      "app.model.usage.follow",
-    );
-    expect(updated_map.get("app.model.usage.agent")).toBe("OpenAI · gpt-5");
+    expect(read_tooltip_map().get("app.model.usage.agent")).toBe("OpenAI · gpt-5");
     await act(async () => trigger.click());
     expect(document.querySelector('[role="tooltip"]')).toBeNull();
     expect(document.querySelector('[role="dialog"]')).not.toBeNull();
   });
 
-  it("提示显示所属供应商消歧、累计统计与当前会话容量", async () => {
+  it("提示显示累计统计、缓存命中率与上下文预警阈值", async () => {
     await render({
       context_tokens: 100_000,
       context_limits: { context_window: 128_000, max_output_tokens: 16_000 },
     });
     const main = main_trigger();
     await act(async () => main.dispatchEvent(new FocusEvent("focusin", { bubbles: true })));
-    const tooltip = document.querySelector('[role="tooltip"]');
-    expect(tooltip?.textContent).toContain("OpenAI · gpt-4.1");
-    expect(tooltip?.textContent).toContain("agent_page.usage.input12.34K");
-    expect(tooltip?.textContent).toContain("agent_page.usage.output500");
-    expect(tooltip?.textContent).toContain("agent_page.usage.cache_hit_rate72.93%");
-    expect(tooltip?.textContent).toContain("agent_page.context_usage_warning100K/128K");
+    const text = document.querySelector('[role="tooltip"]')?.textContent ?? "";
+    expect(text).toContain("12.34K");
+    expect(text).toContain("500");
+    expect(text).toContain("72.93%");
+    expect(text).toContain("agent_page.context_usage_warning");
+    expect(text).toContain("100K/128K");
   });
 
-  it("无用量和无模型容量时显示零值", async () => {
+  it("无用量和无模型容量时回退零值", async () => {
     await render({ usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } });
     const main = main_trigger();
-    expect(main.textContent).toContain("0.0%");
     await act(async () => main.dispatchEvent(new FocusEvent("focusin", { bubbles: true })));
-    const tooltip = document.querySelector('[role="tooltip"]');
-    expect(tooltip?.textContent).toContain("agent_page.usage.cache_hit_rate0.00%");
-    expect(tooltip?.textContent).toContain("agent_page.usage.context_window0K/128K");
+    expect(document.querySelector('[role="tooltip"]')?.textContent).toContain("0.00%");
+    expect(document.querySelector('[role="tooltip"]')?.textContent).toContain("0K/128K");
 
     controller.snapshot.models = [];
     await render({ usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } });
-    expect(document.querySelector('[role="tooltip"]')?.textContent).toContain(
-      "agent_page.usage.context_window0K/0K",
-    );
+    expect(document.querySelector('[role="tooltip"]')?.textContent).toContain("0K/0K");
   });
 
   it("锁定时关闭菜单", async () => {

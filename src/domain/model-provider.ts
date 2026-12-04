@@ -1,7 +1,7 @@
 import type { JsonRecord } from "./json";
 import type { ModelConfig } from "./model";
 
-export const MODEL_AUTH_MODES = ["api_key", "chatgpt_oauth", "antigravity_acp"] as const; // 供应商支持的认证方式
+export const MODEL_AUTH_MODES = ["key", "siwc", "agyacp"] as const; // 供应商支持的认证方式
 export type ModelAuthMode = (typeof MODEL_AUTH_MODES)[number];
 
 export const MODEL_PROTOCOLS = [
@@ -15,41 +15,43 @@ export const MODEL_PROTOCOLS = [
 ] as const; // 应用支持的全部传输协议
 export type ModelProtocol = (typeof MODEL_PROTOCOLS)[number];
 
+/** 供应商级请求策略覆盖。 */
 export type ModelRequestPolicy = Readonly<{
-  responses_audio_format?: "data_uri" | "audio_url";
-  supports_reasoning_summary?: false;
+  responses_audio_format?: "data_uri" | "audio_url"; // Responses 协议音频输入编码方式
+  supports_reasoning_summary?: false; // 显式声明不支持推理摘要
 }>;
 
 export const MODEL_GROUPS = ["llm_preset", "llm_user"] as const; // 保存和展示共用此顺序。
 export type ModelGroup = (typeof MODEL_GROUPS)[number];
 
+/** 内置供应商模板规则。 */
 export type ProviderRule = Readonly<{
   provider_id: string; // 应用内供应商唯一身份
   provider_id_pi: string; // 对应的 Pi SDK 上游供应商 ID，空串表示原创供应商
-  name: string;
-  name_zh: string;
-  order: number;
-  group: ModelGroup;
-  auth: ModelAuthMode;
+  name: string; // 通用显示名称
+  name_zh: string; // 可选中文显示名称，空串回落 name
+  order: number; // 目录展示排序权重
+  group: ModelGroup; // 预设或用户供应商分组
+  auth: ModelAuthMode; // 供应商认证模式
 
-  protocol: ModelProtocol;
-  urls: Readonly<Partial<Record<ModelProtocol, string>>>;
+  protocol: ModelProtocol; // 默认传输协议
+  urls: Readonly<Partial<Record<ModelProtocol, string>>>; // 支持的协议及各自默认根地址
 
-  api_key: string;
-  model_id: string;
-  thinking: Readonly<ModelConfig["thinking"]>;
-  threshold: Readonly<ModelConfig["threshold"]>;
+  api_key: string; // 模板默认占位密钥（`key` 模式非空，账户制模式为空串）
+  model_id: string; // 模板默认模型标识
+  thinking: Readonly<ModelConfig["thinking"]>; // 模板默认思考配置
+  threshold: Readonly<ModelConfig["threshold"]>; // 模板默认限流与切块阈值
 }>;
 export type ModelProviderId = string;
 export const DEFAULT_CUSTOM_PROVIDER_ID = "custom"; // 兜底自定义供应商模板 ID
 export const NO_KEY_REQUIRED = "no_key_required"; // 免密钥本地服务的默认占位密钥
 export const NO_MODEL_REQUIRED = "no_model_required"; // 自定义模板默认占位模型标识
 export const CHATGPT_BASE_URL = "https://api.openai.com/v1"; // ChatGPT OAuth 固定根地址
-export type ProviderIconSnapshot = Readonly<{ data_url: string; monochrome: boolean }>;
-export type ProviderCatalogEntry = ProviderRule & Readonly<{ icon: ProviderIconSnapshot | null }>;
+export type ProviderIconSnapshot = Readonly<{ data_url: string; monochrome: boolean }>; // 供应商 SVG 图标快照
+export type ProviderCatalogEntry = ProviderRule & Readonly<{ icon: ProviderIconSnapshot | null }>; // 附带图标的目录条目
 
 /** 校验配置或外部输入是否为受支持的供应商认证模式。 */
-export function is_model_auth_mode(value: unknown): value is ModelAuthMode {
+function is_model_auth_mode(value: unknown): value is ModelAuthMode {
   return MODEL_AUTH_MODES.some((mode) => mode === value);
 }
 
@@ -67,13 +69,11 @@ export function supports_provider_protocol(
 }
 
 /** 主干逻辑统一消费模板或快照的 `auth`；仅无目录的局部边界按供应商 ID 兜底。 */
-export function resolve_model_auth_mode(
-  model: Readonly<{ auth?: unknown; provider?: unknown }>,
-): ModelAuthMode {
-  if (is_model_auth_mode(model.auth)) return model.auth;
-  if (model.provider === "chatgpt") return "chatgpt_oauth";
-  if (model.provider === "antigravity") return "antigravity_acp";
-  return "api_key";
+function resolve_model_auth_mode(auth: unknown, provider: string): ModelAuthMode {
+  if (is_model_auth_mode(auth)) return auth;
+  if (provider === "chatgpt") return "siwc";
+  if (provider === "antigravity") return "agyacp";
+  return "key";
 }
 
 /** 配置和传输层共用连接身份。已加载供应商仅接受其声明的协议。 */
@@ -82,8 +82,9 @@ export function read_model_connection(record: JsonRecord, rule?: ProviderRule) {
     rule?.provider_id ??
     ((typeof record["provider"] === "string" && record["provider"].trim()) ||
       DEFAULT_CUSTOM_PROVIDER_ID);
-  const auth = rule?.auth ?? resolve_model_auth_mode({ auth: record["auth"], provider });
+  const auth = rule?.auth ?? resolve_model_auth_mode(record["auth"], provider);
   const value = record["protocol"];
+  // 有目录规则时仅接受模板声明的协议，否则回退通用协议白名单。
   const protocol = rule
     ? supports_provider_protocol(rule, value)
       ? value
@@ -95,10 +96,9 @@ export function read_model_connection(record: JsonRecord, rule?: ProviderRule) {
     provider,
     auth,
     protocol,
-    api_url: auth === "api_key" ? String(record["api_url"] ?? "") : "",
-    // 非 api_key 供应商不保留磁盘脏密钥；api_key 供应商读取旧空串时回落默认占位。
-    api_key:
-      auth === "api_key" ? String(record["api_key"] ?? "").trim() || rule?.api_key || "" : "",
+    api_url: auth === "key" ? String(record["api_url"] ?? "") : "",
+    // 非 `key` 供应商不保留磁盘脏密钥；`key` 供应商读取旧空串时按规则回落默认占位。
+    api_key: auth === "key" ? String(record["api_key"] ?? "").trim() || rule?.api_key || "" : "",
     model_id: String(record["model_id"] ?? ""),
   };
 }

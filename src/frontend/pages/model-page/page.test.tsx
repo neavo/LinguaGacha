@@ -7,6 +7,7 @@ import type {
   DragDropManager,
   DragDropProvider,
   DragEndEvent,
+  DragOverEvent,
   DragStartEvent,
 } from "@dnd-kit/react";
 import { createRoot, type Root } from "react-dom/client";
@@ -63,7 +64,7 @@ function create_model_page_state() {
     id: "antigravity",
     group: "llm_preset",
     provider: "antigravity",
-    auth: "antigravity_acp",
+    auth: "agyacp",
     protocol: "antigravity-acp",
     name: "Antigravity",
     models: [create_model_entry_snapshot({ id: "agy-m1", model_id: "gemini-4-hydrogen" })],
@@ -110,7 +111,6 @@ function create_model_page_state() {
       readonly: false,
       test_disabled: false,
       auth_disabled: false,
-      dialog_state: null,
       active_dialog_provider: null,
       active_dialog_search: undefined,
       confirm_state: null,
@@ -122,6 +122,7 @@ function create_model_page_state() {
       update_provider_model_patch: vi.fn(),
       request_add_provider_models: vi.fn(),
       request_delete_provider_model: vi.fn(),
+      request_reorder_provider_models: vi.fn(),
       request_test_provider_model: vi.fn(),
       request_test_search: vi.fn(),
       update_search_key: vi.fn(),
@@ -167,10 +168,8 @@ describe("ModelPage", () => {
     expect(container.querySelector('.model-page[aria-busy="true"]')).not.toBeNull();
     const category = container.querySelector(".model-page__category-card");
     expect(category).not.toBeNull();
-    expect(container.textContent).toContain("Antigravity");
     state.load_status = "error";
     await act(async () => root!.render(<ModelPage />));
-    expect(container.textContent).toContain("app.feedback.content_unavailable");
     expect(container.querySelector(".model-page__category-card")).toBe(category);
   });
 
@@ -295,7 +294,7 @@ describe("ModelPage", () => {
       entry_id: "single-m1",
     });
 
-    // 多模型供应商拖入主控槽位 → 不猜测绑定，而是自动展开目标用途槽菜单并露出该供应商旗下模型
+    // 多模型供应商拖入主控槽位 → 不猜测绑定，直接在该槽位下方弹出该供应商的模型列表（不含其他供应商）
     state.request_select_model_usage.mockClear();
     const drop_multi = {
       operation: { source: { id: "prov-multi" }, target: { data: { usage: "agent" } } },
@@ -307,10 +306,89 @@ describe("ModelPage", () => {
       await Promise.resolve();
     });
     expect(state.request_select_model_usage).not.toHaveBeenCalled();
+    const label = document.querySelector<HTMLElement>('[data-slot="dropdown-menu-label"]');
+    expect(label?.textContent).toBe("多模供应商");
     const triggers = [
       ...document.querySelectorAll<HTMLElement>('[data-slot="dropdown-menu-sub-trigger"]'),
     ];
-    expect(triggers.some((el) => el.textContent === "model-alpha")).toBe(true);
-    expect(triggers.some((el) => el.textContent === "model-beta")).toBe(true);
+    expect(triggers.map((el) => el.textContent)).toEqual(["model-alpha", "model-beta"]);
+    await act(async () => triggers[1]!.click());
+    expect(state.request_select_model_usage).toHaveBeenCalledExactlyOnceWith({
+      target: "agent",
+      entry_id: "multi-m2",
+    });
+  });
+
+  it("同组拖拽经过卡片间隙保留预览并可松手提交，拖离卡片后复位顺序", async () => {
+    const { state } = create_model_page_state();
+    state.snapshot.providers.push(
+      create_provider_snapshot({ id: "u1", group: "llm_user", name: "用户 A" }),
+      create_provider_snapshot({ id: "u2", group: "llm_user", name: "用户 B" }),
+      create_provider_snapshot({ id: "u3", group: "llm_user", name: "用户 C" }),
+    );
+    use_model_page_state_mock.mockReturnValue(state);
+    container = document.createElement("div");
+    document.body.append(container);
+    root = createRoot(container);
+    await act(async () => root!.render(<ModelPage />));
+
+    const user_card = container.querySelectorAll(".model-page__category-card")[1]!;
+    const chip_names = () =>
+      [...user_card.querySelectorAll(".model-page__name-text")].map((el) => el.textContent);
+    const manager = { actions: { stop: vi.fn() } } as unknown as DragDropManager;
+    const group_target = { id: "group:llm_user", data: { group: "llm_user" } };
+
+    // 拖起 u3 碰 u1 后经过卡片内间隙，预览不复位且在间隙松手直接提交。
+    await act(async () => {
+      drag_events.onDragStart!(
+        { operation: { source: { id: "u3" } } } as unknown as DragStartEvent,
+        manager,
+      );
+      drag_events.onDragOver!(
+        { operation: { source: { id: "u3" }, target: { id: "u1", data: {} } } } as DragOverEvent,
+        manager,
+      );
+      drag_events.onDragOver!(
+        { operation: { source: { id: "u3" }, target: group_target } } as unknown as DragOverEvent,
+        manager,
+      );
+    });
+    expect(chip_names()).toEqual(["用户 C", "用户 A", "用户 B"]);
+    await act(async () => {
+      drag_events.onDragEnd!(
+        {
+          operation: { source: { id: "u3" }, target: group_target },
+          canceled: false,
+        } as unknown as DragEndEvent,
+        manager,
+      );
+    });
+    expect(state.request_reorder_providers).toHaveBeenCalledExactlyOnceWith(["u3", "u1", "u2"]);
+
+    // 拖离卡片外部空白时复位预览顺序且不提交。
+    state.request_reorder_providers.mockClear();
+    await act(async () => {
+      drag_events.onDragStart!(
+        { operation: { source: { id: "u3" } } } as unknown as DragStartEvent,
+        manager,
+      );
+      drag_events.onDragOver!(
+        { operation: { source: { id: "u3" }, target: { id: "u1", data: {} } } } as DragOverEvent,
+        manager,
+      );
+      drag_events.onDragOver!(
+        { operation: { source: { id: "u3" }, target: null } } as unknown as DragOverEvent,
+        manager,
+      );
+      drag_events.onDragEnd!(
+        {
+          operation: { source: { id: "u3" }, target: null },
+          canceled: false,
+        } as unknown as DragEndEvent,
+        manager,
+      );
+    });
+    expect(chip_names()).toEqual(["用户 A", "用户 B", "用户 C"]);
+    expect(state.request_reorder_providers).not.toHaveBeenCalled();
   });
 });

@@ -35,7 +35,7 @@ export const de_de_app = {
       agent_batch_translation_description:
         "Modell für Stapelübersetzungen. Das Hauptmodell entscheidet, wann es eingesetzt wird.",
       agent_media_description:
-        "Modell für Audio- und Videoerkennung. Das Hauptmodell entscheidet, wann es eingesetzt wird.\n<emphasis>Nur wenige Modelle unterstützen Audio- und Videoeingaben, darunter gemini und doubao-seed-lite.</emphasis>",
+        "Modell für Audio- und Videoerkennung. Das Hauptmodell entscheidet, wann es eingesetzt wird.\nNur wenige Modelle unterstützen Audio- und Videoeingaben, darunter gemini und doubao-seed-lite.",
       follow: "Hauptmodell folgen",
     },
     selection: {

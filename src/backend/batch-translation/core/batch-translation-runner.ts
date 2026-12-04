@@ -99,12 +99,12 @@ export class BatchTranslationRunner {
     run_context: BatchTranslationRunContext,
     log: Pick<LogWriter, "append">,
   ): Promise<"done" | "stopped"> {
-    const retranslate = command.operation === "retranslate";
+    const retranslate = command.operation === "retranslate"; // 重译模式会显式锁定目标条目 ID
     try {
       // ChatGPT 翻译任务在启动前绑定统一 OAuth 会话，未注入认证服务时抛出标准认证错误。
-      const oauth = run_context.model.auth === "chatgpt_oauth";
-      const auth_session = oauth ? this.auth?.bind() : undefined;
-      if (oauth && auth_session === undefined) throw new AppError("model.auth_required");
+      const is_siwc = run_context.model.auth === "siwc";
+      const auth_session = is_siwc ? this.auth?.bind() : undefined;
+      if (is_siwc && auth_session === undefined) throw new AppError("model.auth_required");
       await this.task_runtime.publish_running(handle);
       const t = create_text_resolver(resolve_app_locale(run_context.config_snapshot.app_language));
       const quality_snapshot = this.task_store.build_quality_snapshot();
@@ -112,7 +112,7 @@ export class BatchTranslationRunner {
       const items = this.task_store.get_translation_items();
       const prepared = prepare_translation_targets(items, command.item_ids, command.item_statuses);
       let run_progress = empty_batch_task_progress("item", prepared.target_ids.size);
-      const pending_ids = retranslate ? prepared.target_ids : undefined;
+      const pending_ids = retranslate ? prepared.target_ids : undefined; // 仅重译模式追踪逐条剩余集合
       await this.task_runtime.publish_progress(
         handle,
         run_progress,

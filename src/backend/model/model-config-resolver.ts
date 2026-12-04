@@ -1,25 +1,21 @@
-import { resolve_app_locale } from "../../domain/app-language";
-import { is_json_record, read_json_record, type JsonRecord } from "../../domain/json";
+import { is_json_record, type JsonRecord } from "../../domain/json";
 import {
   NO_MODEL_REQUIRED,
   build_runtime_model_config,
-  create_provider_model_entry,
-  get_provider_display_name,
   normalize_model_selection,
+  normalize_provider_meta,
   normalize_provider_model_config,
-  read_model_connection,
   type LlmSelectionTarget,
   type ModelConfig,
-  type ProviderConfig,
   type ProviderRule,
 } from "../../domain/model";
 import type { ModelProviderCatalogReader } from "../llm/model-capability";
 
 /** 按需定位到的原始供应商与单模型候选对。 */
 type MatchedProviderModel = {
-  raw_provider: Readonly<JsonRecord>;
-  raw_model: Readonly<JsonRecord> | null; // null 表示供应商下模型数组异常为空，需按模板补齐
-  rule: ProviderRule;
+  raw_provider: Readonly<JsonRecord>; // 原始供应商配置记录
+  raw_model: Readonly<JsonRecord>; // 原始单模型配置记录
+  rule: ProviderRule; // 归属内置供应商模板规则
 };
 
 /** 只读访问设置中的供应商记录，过滤非对象项。 */
@@ -37,31 +33,14 @@ function materialize_runtime_model(
   app_language: unknown,
 ): ModelConfig {
   const { raw_provider, raw_model, rule } = matched;
-  const connection = read_model_connection(raw_provider, rule);
-  const raw_id = typeof raw_provider["id"] === "string" ? raw_provider["id"].trim() : "";
-  const raw_name = typeof raw_provider["name"] === "string" ? raw_provider["name"].trim() : "";
-  const default_name = get_provider_display_name(rule, resolve_app_locale(app_language));
-  const provider: Omit<ProviderConfig, "models"> = {
-    id: rule.group === "llm_preset" ? rule.provider_id : raw_id,
-    provider: rule.provider_id,
-    name: rule.group === "llm_preset" ? default_name : raw_name || default_name,
-    protocol: connection.protocol,
-    api_url: connection.api_url,
-    api_key: connection.api_key,
-    extra_headers:
-      rule.auth !== "antigravity_acp" ? read_json_record(raw_provider["extra_headers"]) : {},
-    extra_headers_custom_enable:
-      rule.auth !== "antigravity_acp" && Boolean(raw_provider["extra_headers_custom_enable"]),
-  };
-  const model =
-    raw_model !== null
-      ? normalize_provider_model_config(
-          raw_model,
-          connection.protocol,
-          "",
-          rule.model_id || NO_MODEL_REQUIRED,
-        )
-      : create_provider_model_entry(rule, "", undefined, undefined, connection.protocol);
+  // 复用领域元数据归一化，确保 llm_preset 强制覆写磁盘 id 与本地化名称。
+  const provider = normalize_provider_meta(raw_provider, rule, () => "", app_language);
+  const model = normalize_provider_model_config(
+    raw_model,
+    provider.protocol,
+    "",
+    rule.model_id || NO_MODEL_REQUIRED,
+  );
   return build_runtime_model_config(provider, model, rule);
 }
 
@@ -114,10 +93,7 @@ export function resolve_model_for_usage(
     const raw_models = Array.isArray(raw_provider["models"])
       ? raw_provider["models"].filter(is_json_record)
       : [];
-    if (raw_models.length === 0) {
-      first_hit ??= { raw_provider, raw_model: null, rule };
-      continue;
-    }
+    if (raw_models.length === 0) continue; // 忽略异常空模型列表的供应商，避免合成空 ID 假快照
     for (const raw_model of raw_models) {
       const id = read_raw_model_id(raw_model);
       const candidate: MatchedProviderModel = { raw_provider, raw_model, rule };

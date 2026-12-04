@@ -29,14 +29,14 @@ function RequestJsonEditor(props: {
   onCommit: (value: JsonRecord) => Promise<boolean>;
   invalid_message: string;
 }): JSX.Element {
-  const baseline = useMemo(() => format_request_json_text(props.value), [props.value]);
+  const baseline = useMemo(() => format_request_json_text(props.value), [props.value]); // 权威格式化基线
   const [draft, set_draft] = useState<{
     baseline: string;
     text: string;
     invalid: boolean;
     saving: boolean;
-  } | null>(null);
-  if (draft && draft.baseline !== baseline) set_draft(null); // 外部快照更新后丢弃过期草稿
+  } | null>(null); // 本地编辑草稿，null 表示直接展示基线
+  if (draft && (draft.baseline !== baseline || props.readonly)) set_draft(null); // 外部快照更新或切回只读后丢弃草稿
 
   /** 失焦时校验并格式化提交，等价基线免发请求，非法 JSON 保留草稿并报错。 */
   async function commit(): Promise<void> {
@@ -57,7 +57,7 @@ function RequestJsonEditor(props: {
     set_draft((current) => (current === pending ? null : current)); // 仅清除本次提交草稿，保留新输入
   }
 
-  const locked = props.readonly || draft?.saving === true;
+  const locked = props.readonly || draft?.saving === true; // 只读或保存中禁止再次编辑与提交
   return (
     <AppEditor
       class_name="model-page__request-editor-control"
@@ -66,15 +66,15 @@ function RequestJsonEditor(props: {
       placeholder={props.placeholder}
       aria_label={props.title}
       read_only={locked}
-      error_message={draft?.invalid ? props.invalid_message : null}
+      error_message={!locked && draft?.invalid ? props.invalid_message : null}
       on_change={(text) => set_draft({ baseline, text, invalid: false, saving: false })}
       on_blur={locked ? undefined : () => void commit()}
     />
   );
 }
 
-/** 供应商请求头与单模型请求体共用折叠卡片：开关关闭时收起编辑器本体，保持界面清爽。 */
-export function CollapsibleRequestJsonCard(props: {
+/** 单模型自定义请求头与请求体共用卡片：输入框常驻显示，开关关闭时切换为只读禁用态。 */
+export function RequestJsonCard(props: {
   title: string;
   description: string;
   placeholder: string;
@@ -104,16 +104,14 @@ export function CollapsibleRequestJsonCard(props: {
             />
           </div>
         </div>
-        {props.enabled ? (
-          <RequestJsonEditor
-            value={props.value}
-            title={props.title}
-            placeholder={props.placeholder}
-            readonly={props.readonly}
-            invalid_message={props.invalid_message}
-            onCommit={props.onCommit}
-          />
-        ) : null}
+        <RequestJsonEditor
+          value={props.value}
+          title={props.title}
+          placeholder={props.placeholder}
+          readonly={props.readonly || !props.enabled}
+          invalid_message={props.invalid_message}
+          onCommit={props.onCommit}
+        />
       </CardContent>
     </Card>
   );

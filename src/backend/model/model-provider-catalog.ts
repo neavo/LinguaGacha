@@ -21,13 +21,13 @@ import { default_native_fs as fs } from "../../native/native-fs";
 import { AppError } from "../../shared/error";
 
 const OVERRIDES_FILE = "overrides.json"; // 模型能力覆写规则文件名
-const strict = { additionalProperties: false };
-const text = Type.String({ pattern: "\\S" });
-const auth_mode = Type.Union(MODEL_AUTH_MODES.map((value) => Type.Literal(value)));
-const protocol = Type.Union(MODEL_PROTOCOLS.map((value) => Type.Literal(value)));
-const positive = Type.Integer({ minimum: 1 });
-const threshold = Type.Integer({ minimum: 0 });
-const provider_id = Type.String({ pattern: "^[a-z0-9][a-z0-9-]*$" });
+const strict = { additionalProperties: false }; // 禁止模板或规则中出现未声明的未知键
+const text = Type.String({ pattern: "\\S" }); // 非空可见字符串
+const auth_mode = Type.Union(MODEL_AUTH_MODES.map((value) => Type.Literal(value))); // 受支持的认证模式联合类型
+const protocol = Type.Union(MODEL_PROTOCOLS.map((value) => Type.Literal(value))); // 受支持的传输协议联合类型
+const positive = Type.Integer({ minimum: 1 }); // 正整数容量下限
+const threshold = Type.Integer({ minimum: 0 }); // 非负整数阈值下限
+const provider_id = Type.String({ pattern: "^[a-z0-9][a-z0-9-]*$" }); // 小写字母数字短横线供应商 ID
 // 内置供应商模板 JSON 校验契约。
 const provider_schema = Type.Object(
   {
@@ -117,14 +117,15 @@ export class ModelProviderCatalog implements ModelProviderCatalogReader {
       if (!name.endsWith(".json") || name === OVERRIDES_FILE) continue;
       try {
         const data: unknown = JSON.parse(fs.read_text_file(path.join(directory, name)));
+        // 校验模板结构、防重复 provider_id，并确认 urls 覆盖默认协议且键合法。
         if (!check_schema(provider_schema, data)) {
           throw new Error("Provider schema validation failed");
         }
         if (by_id.has(data.provider_id)) {
           throw new Error(`Duplicate provider_id: ${data.provider_id}`);
         }
-        // api_key 模式须提供默认占位密钥，OAuth/ACP 模式须留空；urls 必须覆盖默认协议且键合法。
-        if (data.auth === "api_key" ? !data.api_key.trim() : data.api_key !== "") {
+        // `key` 模式须显式声明默认占位密钥，`siwc`/`agyacp` 模式须留空。
+        if (data.auth === "key" ? !data.api_key.trim() : data.api_key !== "") {
           throw new Error(`Invalid api_key for auth mode: ${data.auth}`);
         }
         if (
@@ -133,6 +134,7 @@ export class ModelProviderCatalog implements ModelProviderCatalogReader {
         ) {
           throw new Error(`Invalid protocol urls declaration: ${data.provider_id}`);
         }
+        // 裁剪文本字段并按同目录同名 SVG 绑定供应商图标。
         const entry: ProviderCatalogEntry = {
           ...data,
           api_key: data.api_key.trim(),

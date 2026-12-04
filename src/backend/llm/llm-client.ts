@@ -140,8 +140,7 @@ export class LLMClient implements LLMClientPort {
           throw error;
         }
       };
-      const observation =
-        snapshot.auth === "chatgpt_oauth" ? observe_chatgpt_request(request_fetch) : null;
+      const observation = snapshot.auth === "siwc" ? observe_chatgpt_request(request_fetch) : null;
       if (observation !== null) {
         if (this.options.auth === undefined) throw new AppError("model.auth_required");
         const auth = await this.options.auth.resolve(

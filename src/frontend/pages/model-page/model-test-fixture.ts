@@ -15,6 +15,8 @@ export function create_model_entry_snapshot(
     agent_limits: { context_window: 256_000, max_output_tokens: 32_000 },
     request: {
       speed_level: "DEFAULT",
+      extra_headers: { Authorization: "Bearer token" },
+      extra_headers_custom_enable: false,
       extra_body: { temperature: 1 },
       extra_body_custom_enable: false,
     },
@@ -44,13 +46,11 @@ export function create_provider_snapshot(
     id: "provider-1",
     provider: "custom",
     group: "llm_user",
-    auth: "api_key",
+    auth: "key",
     name: "默认供应商",
     protocol: "openai-completions",
     api_url: "https://api.example.test",
     api_key: "secret",
-    extra_headers: { Authorization: "Bearer token" },
-    extra_headers_custom_enable: false,
     ...overrides,
     models,
   };

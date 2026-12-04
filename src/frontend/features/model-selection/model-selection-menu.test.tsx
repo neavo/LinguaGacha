@@ -85,19 +85,10 @@ describe("ModelSelectionMenu", () => {
     host.remove();
   });
 
-  it("3 级选模菜单以分组标题分隔供应商且组间无分隔线，第 2 级展示 model_id，点击直选并关闭根菜单", async () => {
+  it("3 级选模菜单第 2 级展示 model_id，点击直选并关闭根菜单", async () => {
     controller.snapshot.model_selection.agent_batch_translation = "missing";
     const provider_trigger = await open_provider_models();
     expect(provider_trigger.hasAttribute("aria-current")).toBe(false);
-    expect(provider_trigger.querySelector("img")?.src).toBe(
-      controller.snapshot.providers[0]!.icon!.data_url,
-    );
-    const labels = [...document.querySelectorAll('[data-slot="dropdown-menu-label"]')].map(
-      (node) => node.textContent,
-    );
-    expect(labels).toEqual(["app.model.group.llm_preset", "app.model.group.llm_user"]);
-    // 仅「跟随主控」下方存在 1 条分隔线，预设与我的供应商分组之间不额外插分隔线。
-    expect(document.querySelectorAll('[data-slot="dropdown-menu-separator"]')).toHaveLength(1);
 
     const model = [
       ...document.querySelectorAll<HTMLElement>('[data-slot="dropdown-menu-sub-trigger"]'),

@@ -29,7 +29,7 @@ type ProviderItemMenuProps = {
 export function ProviderItemMenu(props: ProviderItemMenuProps): JSX.Element {
   const { t } = useI18n();
   const { auth } = props.provider;
-  const acp_status = useAntigravityAuthSnapshot(auth === "antigravity_acp")?.status ?? "checking";
+  const acp_status = useAntigravityAuthSnapshot(auth === "agyacp")?.status ?? "checking"; // 未收到探测结果前视为检测中
   const preset = props.provider.group === "llm_preset";
   const provider_actions = (
     <AppDropdownMenuGroup>
@@ -68,7 +68,7 @@ export function ProviderItemMenu(props: ProviderItemMenuProps): JSX.Element {
 
   return (
     <AppDropdownMenuContent align="center">
-      {auth === "chatgpt_oauth" ? (
+      {auth === "siwc" ? (
         <ChatGPTAccountMenu
           readonly={props.auth_disabled}
           on_logout={props.on_logout}
@@ -76,7 +76,7 @@ export function ProviderItemMenu(props: ProviderItemMenuProps): JSX.Element {
         >
           {provider_actions}
         </ChatGPTAccountMenu>
-      ) : auth === "antigravity_acp" && acp_status !== "connected" ? (
+      ) : auth === "agyacp" && acp_status !== "connected" ? (
         <AppDropdownMenuGroup>
           <AppDropdownMenuItem
             disabled={props.readonly || acp_status === "checking"}

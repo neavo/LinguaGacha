@@ -13,8 +13,6 @@ import {
   NO_MODEL_REQUIRED,
   get_provider_display_name,
   read_model_connection,
-  resolve_model_auth_mode,
-  supports_provider_protocol,
   type ModelAuthMode,
   type ModelProtocol,
   type ModelProviderId,
@@ -32,8 +30,7 @@ export const MODEL_THINKING_LEVELS = [
   "MAX",
 ] as const; // 保持默认适用于所有模型；其余等级由模型能力决定
 
-/** 速度选项固定展示，DEFAULT 表示交由供应商选择服务档位。 */
-export const MODEL_SPEED_LEVELS = ["STANDARD", "FAST", "ULTRAFAST", "DEFAULT"] as const;
+export const MODEL_SPEED_LEVELS = ["STANDARD", "FAST", "ULTRAFAST", "DEFAULT"] as const; // 速度选项固定展示，DEFAULT 表示交由供应商选择服务档位
 export type ModelSpeedLevel = (typeof MODEL_SPEED_LEVELS)[number];
 
 /** 收窄配置与界面输入，供请求快照共用。 */
@@ -54,16 +51,13 @@ export function normalize_model_speed_level(
   return supports_model_speed_level(protocol) && is_model_speed_level(value) ? value : "DEFAULT";
 }
 
-/** 可跟随用途以 null 表示跟随，失效选择也恢复为 null。 */
-export const AGENT_FUNCTION_USAGES = ["agent_batch_translation", "agent_media"] as const;
+export const AGENT_FUNCTION_USAGES = ["agent_batch_translation", "agent_media"] as const; // 可跟随用途以 null 表示跟随，失效选择也恢复为 null
 export type AgentFunctionUsage = (typeof AGENT_FUNCTION_USAGES)[number];
-/** LLM 解析和旧模型 ID 迁移只处理这些用途。 */
-export const LLM_SELECTION_TARGETS = ["agent", ...AGENT_FUNCTION_USAGES] as const;
+export const LLM_SELECTION_TARGETS = ["agent", ...AGENT_FUNCTION_USAGES] as const; // LLM 解析和旧模型 ID 迁移只处理这些用途
 export type LlmSelectionTarget = (typeof LLM_SELECTION_TARGETS)[number];
-export const MODEL_SELECTION_TARGETS = [...LLM_SELECTION_TARGETS, "agent_search"] as const;
+export const MODEL_SELECTION_TARGETS = [...LLM_SELECTION_TARGETS, "agent_search"] as const; // 顶部用途槽全部目标
 export type ModelSelectionTarget = (typeof MODEL_SELECTION_TARGETS)[number];
-/** 批量工具只允许按这些用途解析用户配置。 */
-export const AGENT_MODEL_USAGES = ["agent", "batch_translation", "media"] as const;
+export const AGENT_MODEL_USAGES = ["agent", "batch_translation", "media"] as const; // 批量工具允许解析的用户配置用途
 export type AgentModelUsage = (typeof AGENT_MODEL_USAGES)[number];
 
 /** LLM 功能用途可跟随主控；搜索用途始终指向独立供应商。 */
@@ -79,17 +73,13 @@ export type EffectiveModelRequest = Readonly<{
   thinking_level: ModelThinkingLevel | "CUSTOM";
 }>;
 
-/** 持久化在单模型上的请求参数（不含归属供应商的自定义请求头）。 */
-export type ProviderModelRequestConfig = {
+/** 单模型持久化与执行态共用的请求扩展参数。 */
+export type ModelRequestConfig = {
   speed_level: ModelSpeedLevel; // Responses 请求服务档位，与思考等级独立。
-  extra_body: JsonRecord; // 请求层额外 body
-  extra_body_custom_enable: boolean; // 是否启用自定义 body
-};
-
-/** 执行态扁平快照上的完整请求参数（合并供应商请求头与模型请求体）。 */
-export type ModelRequestConfig = ProviderModelRequestConfig & {
   extra_headers: JsonRecord; // 请求层额外 headers
   extra_headers_custom_enable: boolean; // 是否启用自定义 headers
+  extra_body: JsonRecord; // 请求层额外 body
+  extra_body_custom_enable: boolean; // 是否启用自定义 body
 };
 
 export type ModelThresholdConfig = {
@@ -115,22 +105,20 @@ export type ProviderModelConfig = {
   id: string; // UUID，供 model_selection 稳定引用
   model_id: string; // 远端模型标识，同供应商内唯一，非空
   agent: ModelAgentConfig;
-  request: ProviderModelRequestConfig;
+  request: ModelRequestConfig;
   threshold: ModelThresholdConfig;
   thinking: ModelThinkingConfig;
   generation: ModelGenerationConfig;
 };
 
-/** 单个供应商的持久化配置（1 URL + 1 Key + 1 协议 + 可选请求头 + 1..N 个模型）。 */
+/** 单个供应商的持久化配置（1 URL + 1 Key + 1 协议 + 1..N 个模型）。 */
 export type ProviderConfig = {
   id: string; // llm_preset 固定为模板 provider_id；llm_user 为 UUID
   provider: ModelProviderId; // 指向内置供应商模板 provider_id
   name: string; // 供应商显示名称（llm_preset 跟随当前语言只读）
-  protocol: ModelProtocol;
-  api_url: string;
-  api_key: string;
-  extra_headers: JsonRecord;
-  extra_headers_custom_enable: boolean;
+  protocol: ModelProtocol; // 供应商统一传输协议
+  api_url: string; // 供应商请求根地址（仅 `key` 模式有效）
+  api_key: string; // 供应商接口密钥（仅 `key` 模式有效）
   models: ProviderModelConfig[]; // 不变量：length >= 1，且 model_id 唯一
 };
 
@@ -142,21 +130,21 @@ export type ModelConfig = {
   id: string; // 模型配置 UUID（ProviderModelConfig.id）
   provider_id: string; // 所属供应商实例 ID（ProviderConfig.id）
   provider: ModelProviderId; // 内置模板 ID
-  auth: ModelAuthMode;
+  auth: ModelAuthMode; // 供应商认证模式
   provider_name: string; // 供应商显示名（日志/展示区分来源）
   name: string; // 展示标识：即 model_id（兼容批任务详情等已有日志消费方）
-  protocol: ModelProtocol;
-  api_url: string;
-  api_key: string;
-  model_id: string;
-  agent: ModelAgentConfig;
-  request: ModelRequestConfig;
-  threshold: ModelThresholdConfig;
-  thinking: ModelThinkingConfig;
-  generation: ModelGenerationConfig;
+  protocol: ModelProtocol; // 传输协议
+  api_url: string; // 请求根地址
+  api_key: string; // 接口密钥
+  model_id: string; // 远端模型标识
+  agent: ModelAgentConfig; // Agent 上下文与输出容量
+  request: ModelRequestConfig; // 请求速度与扩展头/体
+  threshold: ModelThresholdConfig; // 限流与切块阈值
+  thinking: ModelThinkingConfig; // 思考等级
+  generation: ModelGenerationConfig; // 采样参数
 };
 
-const MODEL_THINKING_LEVEL_SET = new Set<ModelThinkingLevel>(MODEL_THINKING_LEVELS);
+const MODEL_THINKING_LEVEL_SET = new Set<ModelThinkingLevel>(MODEL_THINKING_LEVELS); // 思考等级快速成员校验集合
 
 /** 模型解析、设置界面和任务规划共用的阈值默认值。 */
 export const DEFAULT_MODEL_THRESHOLD_CONFIG: Readonly<ModelThresholdConfig> = Object.freeze({
@@ -166,6 +154,7 @@ export const DEFAULT_MODEL_THRESHOLD_CONFIG: Readonly<ModelThresholdConfig> = Ob
   concurrency_limit: 0,
 });
 
+// 未启用自定义采样时的默认参数基线。
 const DEFAULT_GENERATION_CONFIG = {
   temperature: 0.95,
   top_p: 0.95,
@@ -176,17 +165,15 @@ export function create_provider_model_entry(
   rule: ProviderRule,
   id: string,
   model_id?: string,
-  overrides?: JsonRecord,
   protocol: ModelProtocol = rule.protocol,
 ): ProviderModelConfig {
   const effective_model_id = (model_id ?? rule.model_id).trim() || NO_MODEL_REQUIRED;
   return normalize_provider_model_config(
     {
+      id,
       model_id: effective_model_id,
       thinking: rule.thinking,
       threshold: rule.threshold,
-      ...overrides,
-      id,
     },
     protocol,
     id,
@@ -199,40 +186,37 @@ export function create_provider_config(
   provider_id: string,
   model_entry_id: string,
   app_language: unknown,
-  overrides?: JsonRecord,
 ): ProviderConfig {
-  const protocol =
-    overrides !== undefined && supports_provider_protocol(rule, overrides["protocol"])
-      ? overrides["protocol"]
-      : rule.protocol;
-  const auth = rule.auth;
-  const raw_name = typeof overrides?.["name"] === "string" ? overrides["name"].trim() : "";
-  const default_name = get_provider_display_name(rule, resolve_app_locale(app_language));
-  const raw_api_url =
-    overrides !== undefined && Object.hasOwn(overrides, "api_url")
-      ? String(overrides["api_url"] ?? "")
-      : (rule.urls[protocol] ?? "");
-  const raw_api_key =
-    overrides !== undefined && Object.hasOwn(overrides, "api_key")
-      ? String(overrides["api_key"] ?? "").trim() || rule.api_key
-      : rule.api_key;
-  const extra_headers = structuredClone(read_json_record(overrides?.["extra_headers"]));
-  const extra_headers_custom_enable =
-    auth !== "antigravity_acp" && Boolean(overrides?.["extra_headers_custom_enable"]);
-  const model_overrides =
-    overrides && is_json_record(overrides["model"]) ? overrides["model"] : undefined;
+  const protocol = rule.protocol;
   return {
     id: provider_id,
     provider: rule.provider_id,
-    name: rule.group === "llm_preset" ? default_name : raw_name || default_name,
+    name: get_provider_display_name(rule, resolve_app_locale(app_language)),
     protocol,
-    api_url: auth === "api_key" ? raw_api_url : "",
-    api_key: auth === "api_key" ? raw_api_key : "",
-    extra_headers: auth !== "antigravity_acp" ? extra_headers : {},
-    extra_headers_custom_enable,
-    models: [
-      create_provider_model_entry(rule, model_entry_id, undefined, model_overrides, protocol),
-    ],
+    api_url: rule.auth === "key" ? (rule.urls[protocol] ?? "") : "",
+    api_key: rule.auth === "key" ? rule.api_key : "",
+    models: [create_provider_model_entry(rule, model_entry_id, undefined, protocol)],
+  };
+}
+
+/** 归一化供应商连接与显示元数据；`llm_preset` 强制固定模板 ID 与本地化名称。 */
+export function normalize_provider_meta(
+  record: JsonRecord,
+  rule: ProviderRule,
+  new_id: () => string,
+  app_language?: unknown,
+): Omit<ProviderConfig, "models"> {
+  const connection = read_model_connection(record, rule);
+  const raw_id = typeof record["id"] === "string" ? record["id"].trim() : "";
+  const raw_name = typeof record["name"] === "string" ? record["name"].trim() : "";
+  const default_name = get_provider_display_name(rule, resolve_app_locale(app_language));
+  return {
+    id: rule.group === "llm_preset" ? rule.provider_id : raw_id || new_id(),
+    provider: rule.provider_id,
+    name: rule.group === "llm_preset" ? default_name : raw_name || default_name,
+    protocol: connection.protocol,
+    api_url: connection.api_url,
+    api_key: connection.api_key,
   };
 }
 
@@ -250,7 +234,7 @@ export function normalize_provider_model_config(
     id: raw_id || fallback_id,
     model_id: raw_model_id || fallback_model_id.trim() || NO_MODEL_REQUIRED,
     agent: normalize_model_agent_config(record["agent"]).config,
-    request: normalize_provider_model_request_config(protocol, record["request"]),
+    request: normalize_request_config(protocol, record["request"]),
     threshold: normalize_threshold_config(record["threshold"]),
     thinking: {
       level: normalize_model_thinking_level(read_json_record(record["thinking"])["level"]),
@@ -262,25 +246,20 @@ export function normalize_provider_model_config(
 /** 归一化持久化供应商记录，维护「至少 1 个模型 + 同供应商内 `model_id` 唯一」不变量。 */
 export function normalize_provider_config(
   payload: unknown,
-  fallback_id: string,
   rule: ProviderRule,
-  new_model_id: () => string,
+  new_id: () => string,
   app_language?: unknown,
 ): ProviderConfig {
   const record = read_json_record(payload);
-  const connection = read_model_connection(record, rule);
-  const raw_id = typeof record["id"] === "string" ? record["id"].trim() : "";
-  const id = rule.group === "llm_preset" ? rule.provider_id : raw_id || fallback_id;
-  const raw_name = typeof record["name"] === "string" ? record["name"].trim() : "";
-  const default_name = get_provider_display_name(rule, resolve_app_locale(app_language));
+  const meta = normalize_provider_meta(record, rule, new_id, app_language);
   const raw_models = Array.isArray(record["models"]) ? record["models"].filter(is_json_record) : [];
   const seen_model_ids = new Set<string>();
   const models: ProviderModelConfig[] = [];
   for (const item of raw_models) {
     const normalized = normalize_provider_model_config(
       item,
-      connection.protocol,
-      new_model_id(),
+      meta.protocol,
+      new_id(),
       rule.model_id || NO_MODEL_REQUIRED,
     );
     if (seen_model_ids.has(normalized.model_id)) continue;
@@ -288,25 +267,9 @@ export function normalize_provider_config(
     models.push(normalized);
   }
   if (models.length === 0) {
-    models.push(
-      create_provider_model_entry(rule, new_model_id(), undefined, undefined, connection.protocol),
-    );
+    models.push(create_provider_model_entry(rule, new_id(), undefined, meta.protocol));
   }
-  return {
-    id,
-    provider: rule.provider_id,
-    name: rule.group === "llm_preset" ? default_name : raw_name || default_name,
-    protocol: connection.protocol,
-    api_url: connection.api_url,
-    api_key: connection.api_key,
-    extra_headers:
-      rule.auth !== "antigravity_acp"
-        ? structuredClone(read_json_record(record["extra_headers"]))
-        : {},
-    extra_headers_custom_enable:
-      rule.auth !== "antigravity_acp" && Boolean(record["extra_headers_custom_enable"]),
-    models,
-  };
+  return { ...meta, models };
 }
 
 /** 唯一配置树 → 执行快照合成入口，隔离持久化结构与运行态消费。 */
@@ -324,18 +287,16 @@ export function build_runtime_model_config(
     provider_name: provider.name,
     name: model.model_id,
     protocol: provider.protocol,
-    api_url: auth === "api_key" ? provider.api_url : "",
-    api_key: auth === "api_key" ? provider.api_key : "",
+    api_url: auth === "key" ? provider.api_url : "",
+    api_key: auth === "key" ? provider.api_key : "",
     model_id: model.model_id,
     agent: { ...model.agent },
     request: {
       speed_level: normalize_model_speed_level(provider.protocol, model.request.speed_level),
-      extra_headers: auth !== "antigravity_acp" ? structuredClone(provider.extra_headers) : {},
-      extra_headers_custom_enable:
-        auth !== "antigravity_acp" && provider.extra_headers_custom_enable,
-      extra_body: auth !== "antigravity_acp" ? structuredClone(model.request.extra_body) : {},
-      extra_body_custom_enable:
-        auth !== "antigravity_acp" && model.request.extra_body_custom_enable,
+      extra_headers: auth !== "agyacp" ? structuredClone(model.request.extra_headers) : {},
+      extra_headers_custom_enable: auth !== "agyacp" && model.request.extra_headers_custom_enable,
+      extra_body: auth !== "agyacp" ? structuredClone(model.request.extra_body) : {},
+      extra_body_custom_enable: auth !== "agyacp" && model.request.extra_body_custom_enable,
     },
     threshold: { ...model.threshold },
     thinking: { level: model.thinking.level },
@@ -343,7 +304,7 @@ export function build_runtime_model_config(
   };
 }
 
-/** 从扁平记录生成一次执行所需的独立模型快照（供执行边界与旧配置迁移使用）。 */
+/** 供旧版扁平配置迁移与测试夹具构造扁平模型快照使用。 */
 export function normalize_model_config(
   payload: unknown,
   fallback_id: string,
@@ -361,9 +322,6 @@ export function normalize_model_config(
     id,
     provider_id,
     ...connection,
-    auth:
-      rule?.auth ??
-      resolve_model_auth_mode({ auth: record["auth"], provider: connection.provider }),
     provider_name,
     name: raw_name || connection.model_id,
     agent: normalize_model_agent_config(record["agent"]).config,
@@ -381,26 +339,15 @@ export function normalize_model_thinking_level(value: unknown): ModelThinkingLev
   return is_model_thinking_level(value) ? value : "OFF";
 }
 
-/** 补齐单模型请求配置并复制扩展对象，隔离调用方的嵌套引用。 */
-function normalize_provider_model_request_config(
-  protocol: ModelProtocol,
-  value: unknown,
-): ProviderModelRequestConfig {
-  const record = read_json_record(value);
-  return {
-    speed_level: normalize_model_speed_level(protocol, record["speed_level"]),
-    extra_body: structuredClone(read_json_record(record["extra_body"])),
-    extra_body_custom_enable: Boolean(record["extra_body_custom_enable"]),
-  };
-}
-
-/** 补齐执行态完整请求配置并复制扩展对象，隔离调用方的嵌套引用。 */
+/** 补齐请求扩展配置并复制嵌套对象，隔离调用方引用。 */
 function normalize_request_config(protocol: ModelProtocol, value: unknown): ModelRequestConfig {
   const record = read_json_record(value);
   return {
-    ...normalize_provider_model_request_config(protocol, record),
+    speed_level: normalize_model_speed_level(protocol, record["speed_level"]),
     extra_headers: structuredClone(read_json_record(record["extra_headers"])),
     extra_headers_custom_enable: Boolean(record["extra_headers_custom_enable"]),
+    extra_body: structuredClone(read_json_record(record["extra_body"])),
+    extra_body_custom_enable: Boolean(record["extra_body_custom_enable"]),
   };
 }
 

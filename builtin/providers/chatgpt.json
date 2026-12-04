@@ -5,7 +5,7 @@
   "name_zh": "",
   "order": 100,
   "group": "llm_preset",
-  "auth": "chatgpt_oauth",
+  "auth": "siwc",
   "protocol": "openai-responses",
   "urls": {
     "openai-responses": "https://api.openai.com/v1"

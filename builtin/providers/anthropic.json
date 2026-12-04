@@ -5,7 +5,7 @@
   "name_zh": "",
   "order": 200,
   "group": "llm_user",
-  "auth": "api_key",
+  "auth": "key",
   "protocol": "anthropic-messages",
   "urls": {
     "anthropic-messages": "https://api.anthropic.com"

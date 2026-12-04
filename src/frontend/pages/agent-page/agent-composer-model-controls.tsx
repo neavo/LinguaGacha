@@ -1,6 +1,6 @@
 import { MODEL_SELECTION_TARGETS, type ModelSelectionTarget } from "@domain/model";
 import { type ModelAgentLimits, AGENT_COMPACTION_RESERVE_TOKENS } from "@domain/model-agent";
-import { Fragment, type JSX, useState, type ReactNode } from "react";
+import { Fragment, type JSX, useState } from "react";
 import { Network, ChevronDown } from "lucide-react";
 import type { ModelSelectionInput, ModelSelectionSnapshot } from "@shared/model-selection";
 import type { AgentUsageSnapshot } from "@shared/agent";
@@ -42,7 +42,7 @@ export function AgentComposerModelControls(props: {
   if (props.locked && model_menu_open) set_model_menu_open(false);
   const [functions_open, set_functions_open] = useState(false);
   const model_controls_disabled =
-    props.locked === true || props.controller.loading || props.controller.updating;
+    props.locked === true || props.controller.loading || props.controller.updating; // 运行锁定或加载保存期间禁止切换模型
   const selected_model = read_selected_model(props.controller, "agent");
   const selected_model_name = selected_model?.model_id || t("app.model.selection.unavailable");
   const selected_model_icon = find_model_provider_icon(
@@ -55,8 +55,7 @@ export function AgentComposerModelControls(props: {
       : t(MODEL_THINKING_LEVEL_LABEL_KEY[selected_model.thinking_level]);
   const model_selection_label = t("app.model.selection.label");
   const model_selection_aria_label = `${model_selection_label}: ${selected_model_name}${selected_thinking_label === null ? "" : ` · ${selected_thinking_label}`}`;
-  // 已有会话使用实际容量，选择变化只影响下一次模型操作。
-  const limits = props.context_limits ?? selected_model?.agent_limits;
+  const limits = props.context_limits ?? selected_model?.agent_limits; // 已有会话使用实际容量，选择变化只影响下一次模型操作
   const context_usage =
     limits === undefined
       ? null
@@ -65,47 +64,72 @@ export function AgentComposerModelControls(props: {
           contextWindow: limits.context_window,
           maxTokens: limits.max_output_tokens,
         });
+  const main_button_aria_label =
+    context_usage === null
+      ? model_selection_aria_label
+      : `${model_selection_aria_label} · ${context_usage.percent}`;
+  // 累计输入口径含缓存读取与写入，与缓存命中率分母一致。
+  const total_input_tokens = props.usage.input + props.usage.cacheRead + props.usage.cacheWrite;
 
   return (
     <>
-      <ModelMenuButton
-        open={model_menu_open}
-        on_open_change={set_model_menu_open}
-        disabled={model_controls_disabled}
-        label={
-          context_usage === null
-            ? model_selection_aria_label
-            : `${model_selection_aria_label} · ${context_usage.percent}`
-        }
-        icon={<ModelProviderIcon icon={selected_model_icon} />}
-        name={selected_model_name}
-        thinking_label={selected_thinking_label}
-        detail={
-          context_usage !== null ? (
-            <>
-              <span className="agent-composer__model-context-separator" aria-hidden="true">
-                ·
-              </span>
-              <span className="agent-composer__model-context" data-tone={context_usage.tone}>
-                {context_usage.percent}
-              </span>
-            </>
-          ) : null
-        }
-        tooltip={
-          <>
-            {selected_model !== null ? (
-              <div className="mb-0.5 font-medium">
-                {format_model_selection_tooltip(selected_model, selected_thinking_label)}
-              </div>
-            ) : null}
+      <AppDropdownMenu open={model_menu_open} onOpenChange={set_model_menu_open}>
+        <Tooltip disabled={model_menu_open}>
+          <TooltipTrigger
+            render={
+              <TooltipTarget>
+                <AppDropdownMenuTrigger
+                  render={
+                    <AppButton
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      className="agent-composer__model-trigger"
+                      disabled={model_controls_disabled}
+                      aria-label={main_button_aria_label}
+                    >
+                      <ModelProviderIcon icon={selected_model_icon} />
+                      <span className="agent-composer__model-name">{selected_model_name}</span>
+                      {selected_thinking_label === null ? null : (
+                        <>
+                          <span
+                            className="agent-composer__model-context-separator"
+                            aria-hidden="true"
+                          >
+                            ·
+                          </span>
+                          <span className="agent-composer__model-thinking">
+                            {selected_thinking_label}
+                          </span>
+                        </>
+                      )}
+                      {context_usage !== null ? (
+                        <>
+                          <span
+                            className="agent-composer__model-context-separator"
+                            aria-hidden="true"
+                          >
+                            ·
+                          </span>
+                          <span
+                            className="agent-composer__model-context"
+                            data-tone={context_usage.tone}
+                          >
+                            {context_usage.percent}
+                          </span>
+                        </>
+                      ) : null}
+                      <ChevronDown aria-hidden="true" />
+                    </AppButton>
+                  }
+                />
+              </TooltipTarget>
+            }
+          />
+          <TooltipContent>
             <div className="grid grid-cols-[auto_auto] gap-x-8 gap-y-0.5 tabular-nums">
               <span>{t("agent_page.usage.input")}</span>
-              <span className="text-right">
-                {format_usage_tokens(
-                  props.usage.input + props.usage.cacheRead + props.usage.cacheWrite,
-                )}
-              </span>
+              <span className="text-right">{format_usage_tokens(total_input_tokens)}</span>
               <span>{t("agent_page.usage.output")}</span>
               <span className="text-right">{format_usage_tokens(props.usage.output)}</span>
               <span>{t("agent_page.usage.cache_hit_rate")}</span>
@@ -121,18 +145,19 @@ export function AgentComposerModelControls(props: {
                 {context_usage === null ? "0K/0K" : `${context_usage.used}/${context_usage.total}`}
               </span>
             </div>
-          </>
-        }
-      >
-        <ModelSelectionOptions
-          usage="agent"
-          models={props.controller.snapshot.models}
-          providers={props.controller.snapshot.providers}
-          value={props.controller.snapshot.model_selection.agent}
-          on_select={props.on_agent_model_select}
-          disabled={model_controls_disabled}
-        />
-      </ModelMenuButton>
+          </TooltipContent>
+        </Tooltip>
+        <AppDropdownMenuContent align="start" matchTriggerWidth={false}>
+          <ModelSelectionOptions
+            usage="agent"
+            models={props.controller.snapshot.models}
+            providers={props.controller.snapshot.providers}
+            value={props.controller.snapshot.model_selection.agent}
+            on_select={props.on_agent_model_select}
+            disabled={model_controls_disabled}
+          />
+        </AppDropdownMenuContent>
+      </AppDropdownMenu>
       <Tooltip disabled={functions_open}>
         <TooltipTrigger
           render={
@@ -170,67 +195,6 @@ export function AgentComposerModelControls(props: {
         on_agent_model_select={props.on_agent_model_select}
       />
     </>
-  );
-}
-
-/** 主控快捷入口组合模型菜单、等级与会话统计提示。 */
-function ModelMenuButton(props: {
-  open: boolean;
-  on_open_change: (open: boolean) => void;
-  disabled: boolean;
-  label: string;
-  icon: ReactNode;
-  name: string;
-  thinking_label: string | null;
-  detail?: ReactNode;
-  tooltip: ReactNode;
-  children: ReactNode;
-}): JSX.Element {
-  return (
-    <AppDropdownMenu open={props.open} onOpenChange={props.on_open_change}>
-      <Tooltip disabled={props.open}>
-        <TooltipTrigger
-          render={
-            <TooltipTarget>
-              <AppDropdownMenuTrigger
-                render={
-                  <AppButton
-                    type="button"
-                    size="sm"
-                    variant="ghost"
-                    className="agent-composer__model-trigger"
-                    disabled={props.disabled}
-                    aria-label={props.label}
-                  >
-                    {props.icon}
-                    <span className="agent-composer__model-name">{props.name}</span>
-                    {props.thinking_label === null ? null : (
-                      <>
-                        <span
-                          className="agent-composer__model-context-separator"
-                          aria-hidden="true"
-                        >
-                          ·
-                        </span>
-                        <span className="agent-composer__model-thinking">
-                          {props.thinking_label}
-                        </span>
-                      </>
-                    )}
-                    {props.detail}
-                    <ChevronDown aria-hidden="true" />
-                  </AppButton>
-                }
-              />
-            </TooltipTarget>
-          }
-        />
-        <TooltipContent className="flex-col items-start gap-0.5">{props.tooltip}</TooltipContent>
-      </Tooltip>
-      <AppDropdownMenuContent align="start" matchTriggerWidth={false}>
-        {props.children}
-      </AppDropdownMenuContent>
-    </AppDropdownMenu>
   );
 }
 

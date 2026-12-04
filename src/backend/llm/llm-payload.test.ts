@@ -43,7 +43,7 @@ describe("Pi 载荷的产品规则", () => {
       {
         ...snapshot,
         provider: "chatgpt",
-        auth: "chatgpt_oauth",
+        auth: "siwc",
         protocol: "openai-responses",
         extra_body: { input: [{ role: "system", content: "override" }] },
       },
@@ -213,7 +213,7 @@ describe("Pi 载荷的产品规则", () => {
         {
           ...snapshot,
           provider: "chatgpt",
-          auth: "chatgpt_oauth",
+          auth: "siwc",
           protocol: "openai-responses",
         },
         { ...source, stream: true, store: false },
@@ -311,7 +311,7 @@ function create_snapshot(overrides: Partial<ModelRequestSnapshot> = {}): ModelRe
   return {
     provider: "custom",
     provider_id_pi: "",
-    auth: "api_key",
+    auth: "key",
     protocol: "openai-completions",
     api_key: "key",
     endpoint: {

@@ -117,7 +117,7 @@ export class ModelTest {
     signal: AbortSignal,
   ): Promise<ModelTestResponse> {
     signal.throwIfAborted();
-    const auth_session = model.auth === "chatgpt_oauth" ? this.auth?.bind() : undefined; // ChatGPT 测试绑定当前登录会话
+    const auth_session = model.auth === "siwc" ? this.auth?.bind() : undefined; // ChatGPT 测试绑定当前登录会话
     const t = create_translator(config);
     const messages = build_test_messages(model);
     this.log_manager?.info(`${t("app.log.test_instruction")}\n${JSON.stringify(messages)}`, {

@@ -2,7 +2,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { CollapsibleRequestJsonCard } from "./request-json-editor";
+import { RequestJsonCard } from "./request-json-editor";
 
 let editor_props: {
   value: string;
@@ -27,7 +27,7 @@ vi.mock("@frontend/widgets/boolean-segmented-toggle", () => ({
   ),
 }));
 
-describe("CollapsibleRequestJsonCard", () => {
+describe("RequestJsonCard", () => {
   let container: HTMLDivElement | null = null;
   let root: Root | null = null;
 
@@ -39,9 +39,7 @@ describe("CollapsibleRequestJsonCard", () => {
     editor_props = null;
   });
 
-  async function render_card(
-    overrides: Partial<Parameters<typeof CollapsibleRequestJsonCard>[0]> = {},
-  ) {
+  async function render_card(overrides: Partial<Parameters<typeof RequestJsonCard>[0]> = {}) {
     if (!container) {
       container = document.createElement("div");
       document.body.append(container);
@@ -51,7 +49,7 @@ describe("CollapsibleRequestJsonCard", () => {
     const onCommit = overrides.onCommit ?? vi.fn(async () => true);
     await act(async () =>
       root!.render(
-        <CollapsibleRequestJsonCard
+        <RequestJsonCard
           title="Headers"
           description="Desc"
           placeholder="{}"
@@ -68,18 +66,24 @@ describe("CollapsibleRequestJsonCard", () => {
     return { onToggle, onCommit };
   }
 
-  it("开关关闭时不挂载编辑器，展开后拦截非法 JSON 并保留草稿", async () => {
-    await render_card({ enabled: false });
-    expect(editor_props).toBeNull();
+  it("开关关闭时常驻渲染只读编辑器，开启后拦截非法 JSON 并保留草稿，再关闭时清除报错", async () => {
+    await render_card({ enabled: false, value: { a: 1 } });
+    expect(editor_props?.read_only).toBe(true);
+    expect(editor_props?.value).toBe('{\n  "a": 1\n}');
 
     const { onCommit } = await render_card({ enabled: true, value: { a: 1 } });
-    expect(editor_props?.value).toBe('{\n  "a": 1\n}');
+    expect(editor_props?.read_only).toBe(false);
 
     await act(async () => editor_props!.on_change("{bad"));
     await act(async () => editor_props!.on_blur?.());
     expect(onCommit).not.toHaveBeenCalled();
     expect(editor_props?.error_message).toBe("invalid-json");
     expect(editor_props?.value).toBe("{bad");
+
+    await render_card({ enabled: false, value: { a: 1 } });
+    expect(editor_props?.read_only).toBe(true);
+    expect(editor_props?.error_message).toBeNull();
+    expect(editor_props?.value).toBe('{\n  "a": 1\n}');
   });
 
   it("合法 JSON 格式化提交，等价基线免提交，空文本提交空对象", async () => {

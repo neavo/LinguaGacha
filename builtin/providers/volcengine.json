@@ -5,7 +5,7 @@
   "name_zh": "火山引擎",
   "order": 1600,
   "group": "llm_user",
-  "auth": "api_key",
+  "auth": "key",
   "protocol": "openai-responses",
   "urls": {
     "openai-responses": "https://ark.cn-beijing.volces.com/api/v3",

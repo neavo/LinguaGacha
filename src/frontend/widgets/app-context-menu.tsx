@@ -11,8 +11,9 @@ import {
   APP_MENU_VIEWPORT_PADDING,
   should_keep_submenu_open,
 } from "@frontend/widgets/app-menu";
+import "./app-menu.css";
 
-// 与调用方共用 actionsRef，使窗口失焦关闭经过 Base UI 原有的状态通知入口。
+/** 右键菜单根节点：与调用方共用 actionsRef，使窗口失焦关闭经过 Base UI 原有状态通知入口。 */
 function AppContextMenu({ actionsRef, ...props }: ContextMenuPrimitive.Root.Props): JSX.Element {
   const local_actions = useRef<ContextMenuPrimitive.Root.Actions | null>(null);
   const actions = actionsRef ?? local_actions;
@@ -134,6 +135,7 @@ function AppContextMenuItem({
   );
 }
 
+/** 子菜单触发项：右侧 `pr-8` + `absolute right-2` 与 `app-menu.css` 预留列宽度严格对齐。 */
 function AppContextMenuSubTrigger({
   className,
   inset,
@@ -147,14 +149,14 @@ function AppContextMenuSubTrigger({
       data-slot="context-menu-sub-trigger"
       data-inset={inset}
       className={cn(
-        "flex cursor-default items-center gap-1.5 rounded-md px-1.5 py-1 outline-hidden select-none focus:bg-accent focus:text-accent-foreground data-inset:pl-7 data-open:bg-accent data-open:text-accent-foreground [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
+        "relative flex cursor-default items-center gap-1.5 rounded-md py-1 pr-8 pl-1.5 outline-hidden select-none focus:bg-accent focus:text-accent-foreground data-inset:pl-7 data-open:bg-accent data-open:text-accent-foreground [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
         "text-[length:var(--ui-font-size-13)]",
         className,
       )}
       {...props}
     >
       {children}
-      <ChevronRightIcon className="ml-auto" />
+      <ChevronRightIcon className="pointer-events-none absolute right-2" />
     </ContextMenuPrimitive.SubmenuTrigger>
   );
 }

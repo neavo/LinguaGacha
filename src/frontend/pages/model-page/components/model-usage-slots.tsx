@@ -6,24 +6,23 @@ import type {
 import { pointerIntersection } from "@dnd-kit/collision";
 import { useDroppable } from "@dnd-kit/react";
 import { ChevronDown, Network, X } from "lucide-react";
-import { useEffect, useMemo, useState, type JSX } from "react";
+import { useMemo, useState, type JSX } from "react";
 
 import {
-  DEFAULT_CUSTOM_PROVIDER_ID,
   MODEL_SELECTION_TARGETS,
   type LlmSelectionTarget,
   type ModelSelection,
   type ModelSelectionTarget,
-  type ProviderCatalogEntry,
+  type ProviderIconSnapshot,
 } from "@domain/model";
 import { useI18n } from "@frontend/app/locale/locale-context";
-import { render_rich_text, type RichTextComponentMap } from "@frontend/app/locale/rich-text";
-import { ModelUsageOptions } from "@frontend/features/model-selection/model-selection-menu";
+import {
+  ModelUsageOptions,
+  ProviderModelOptions,
+} from "@frontend/features/model-selection/model-selection-menu";
 import { ModelProviderIcon } from "@frontend/features/model-selection/model-provider-icon";
 import {
   find_model_provider_icon,
-  format_model_selection_tooltip,
-  MODEL_THINKING_LEVEL_LABEL_KEY,
   type ModelSelectionMenuOption,
 } from "@frontend/features/model-selection/model-selection-meta";
 import type { ProviderEntrySnapshot } from "@shared/model-page";
@@ -31,14 +30,13 @@ import { Tooltip, TooltipContent, TooltipTarget, TooltipTrigger } from "@fronten
 import {
   AppDropdownMenu,
   AppDropdownMenuContent,
+  AppDropdownMenuGroup,
+  AppDropdownMenuLabel,
   AppDropdownMenuTrigger,
 } from "@frontend/widgets/app-dropdown-menu";
 import "@frontend/widgets/inline-action-button.css";
 
-const TOOLTIP_DESCRIPTION_COMPONENTS: RichTextComponentMap = {
-  emphasis: (children) => <span className="model-page__usage-tooltip-emphasis">{children}</span>,
-};
-
+/** 拖入多模型供应商后，驱动目标用途槽直出单供应商模型菜单的临时意图。 */
 export type PendingSlotMenu = {
   usage: LlmSelectionTarget;
   provider_id: string;
@@ -46,7 +44,7 @@ export type PendingSlotMenu = {
 
 type ModelUsageSlotsProps = {
   providers: readonly ProviderEntrySnapshot[];
-  catalog_providers: readonly ProviderCatalogEntry[];
+  resolve_icon: (provider: string) => ProviderIconSnapshot | null;
   search_models: readonly SearchSelectionOption[];
   selection: ModelSelection;
   pending_slot_menu?: PendingSlotMenu | null;
@@ -55,13 +53,10 @@ type ModelUsageSlotsProps = {
   on_select: (change: ModelSelectionChange) => void;
 };
 
-/** 顶部 4 用途槽共用一份 3 级选模数据，支持拖入多模型供应商时自动展开到指定供应商二级菜单。 */
+/** 顶部 4 用途槽共用一份 3 级选模数据，拖入多模型供应商时直出该供应商的模型列表。 */
 export function ModelUsageSlots(props: ModelUsageSlotsProps): JSX.Element {
+  // 拍平两层供应商快照，供 4 个用途槽共用选模菜单数据。
   const { selection_providers, models } = useMemo(() => {
-    const icon_by_template = new Map(
-      props.catalog_providers.map((entry) => [entry.provider_id, entry.icon]),
-    );
-    const fallback_icon = icon_by_template.get(DEFAULT_CUSTOM_PROVIDER_ID) ?? null;
     const selection_providers: ModelSelectionProvider[] = [];
     const models: ModelSelectionMenuOption[] = [];
     for (const provider of props.providers) {
@@ -69,7 +64,7 @@ export function ModelUsageSlots(props: ModelUsageSlotsProps): JSX.Element {
         id: provider.id,
         group: provider.group,
         name: provider.name,
-        icon: icon_by_template.get(provider.provider) ?? fallback_icon,
+        icon: props.resolve_icon(provider.provider),
       });
       for (const model of provider.models) {
         models.push({
@@ -83,7 +78,7 @@ export function ModelUsageSlots(props: ModelUsageSlotsProps): JSX.Element {
       }
     }
     return { selection_providers, models };
-  }, [props.catalog_providers, props.providers]);
+  }, [props.providers, props.resolve_icon]);
 
   return (
     <div className="model-page__usage-slots">
@@ -127,14 +122,16 @@ function ModelUsageSlotCard(props: ModelUsageSlotCardProps): JSX.Element {
   const selected_id = props.selection[usage];
   const { t } = useI18n();
   const [menu_open, set_menu_open] = useState(false);
+  const [prev_pending_provider_id, set_prev_pending_provider_id] = useState<string | undefined>(
+    undefined,
+  );
+  // 拖入多模型供应商时在渲染期同步展开菜单，避免额外的 effect 渲染帧。
+  if (pending_provider_id !== prev_pending_provider_id) {
+    set_prev_pending_provider_id(pending_provider_id);
+    if (pending_provider_id !== undefined) set_menu_open(true);
+  }
 
-  // 拖入多模型供应商时通过受控意图打开下拉菜单，并在关闭或选定后释放。
-  useEffect(() => {
-    if (pending_provider_id !== undefined) {
-      set_menu_open(true);
-    }
-  }, [pending_provider_id]);
-
+  // 搜索槽仅接收搜索分组芯片，其余用途槽接收预设与用户 LLM 芯片。
   const { ref, isDropTarget } = useDroppable({
     collisionDetector: pointerIntersection,
     id: `usage-slot:${usage}`,
@@ -163,17 +160,31 @@ function ModelUsageSlotCard(props: ModelUsageSlotCardProps): JSX.Element {
     usage === "agent" || usage === "agent_search"
       ? undefined
       : () => props.on_select({ target: usage, entry_id: null });
-  const selected_tooltip_summary =
-    llm_model !== undefined
-      ? format_model_selection_tooltip(
-          llm_model,
-          t(MODEL_THINKING_LEVEL_LABEL_KEY[llm_model.thinking_level]),
-        )
-      : null;
 
-  /** 同步下拉展开状态，菜单关闭时清掉拖拽触发的待展开供应商意图。 */
+  // 拖拽触发单供应商直选时解析目标供应商及其模型列表。
+  const pending_provider =
+    usage === "agent_search" || pending_provider_id === undefined
+      ? undefined
+      : props.providers.find((provider) => provider.id === pending_provider_id);
+  const pending_provider_models =
+    pending_provider === undefined
+      ? []
+      : props.models.filter((model) => model.provider_id === pending_provider.id);
+  const showing_pending_provider =
+    usage !== "agent_search" &&
+    pending_provider !== undefined &&
+    pending_provider_models.length > 0; // 同时为 JSX 收窄 usage 为 LlmSelectionTarget
+
+  /** 同步下拉展开状态；关闭动画未结束时主动重开则立刻切回完整选模菜单。 */
   function handle_open_change(open: boolean): void {
     set_menu_open(open);
+    if (open && pending_provider_id !== undefined) {
+      on_clear_pending?.();
+    }
+  }
+
+  /** 等关闭动画完成后再清掉拖拽触发的单供应商视图，避免退场瞬间内容闪烁。 */
+  function handle_open_change_complete(open: boolean): void {
     if (!open && pending_provider_id !== undefined) {
       on_clear_pending?.();
     }
@@ -186,7 +197,11 @@ function ModelUsageSlotCard(props: ModelUsageSlotCardProps): JSX.Element {
       data-usage={usage}
       data-drop-target={isDropTarget ? "true" : undefined}
     >
-      <AppDropdownMenu open={menu_open} onOpenChange={handle_open_change}>
+      <AppDropdownMenu
+        open={menu_open}
+        onOpenChange={handle_open_change}
+        onOpenChangeComplete={handle_open_change_complete}
+      >
         <Tooltip disabled={menu_open}>
           <TooltipTrigger
             render={
@@ -218,34 +233,43 @@ function ModelUsageSlotCard(props: ModelUsageSlotCardProps): JSX.Element {
               </TooltipTarget>
             }
           />
-          <TooltipContent side="bottom" className="flex-col items-start gap-1">
-            {selected_tooltip_summary !== null ? (
-              <span className="model-page__usage-tooltip-emphasis">{selected_tooltip_summary}</span>
-            ) : null}
+          <TooltipContent side="bottom">
             <span className="model-page__usage-tooltip-text">
-              {render_rich_text(
-                t(`app.model.usage.${usage}_description`),
-                TOOLTIP_DESCRIPTION_COMPONENTS,
-              )}
+              {t(`app.model.usage.${usage}_description`)}
             </span>
           </TooltipContent>
         </Tooltip>
-        <AppDropdownMenuContent align="start">
-          {/* 切换待展开供应商时通过换 key 重新挂载，触发二级菜单初始展开。 */}
-          <ModelUsageOptions
-            key={pending_provider_id ?? "default"}
-            usage={usage}
-            models={props.models}
-            providers={props.providers}
-            search_models={props.search_models}
-            value={selected_id}
-            initial_open_provider_id={pending_provider_id}
-            disabled={props.disabled}
-            on_select={(change) => {
-              props.on_select(change);
-              if (pending_provider_id !== undefined) on_clear_pending?.();
-            }}
-          />
+        <AppDropdownMenuContent
+          align="start"
+          className={showing_pending_provider ? "model-selection__model-content" : undefined}
+        >
+          {showing_pending_provider ? (
+            <AppDropdownMenuGroup>
+              <AppDropdownMenuLabel className="flex items-center gap-1.5">
+                <ModelProviderIcon icon={pending_provider.icon} />
+                <span className="min-w-0 max-w-60 truncate">{pending_provider.name}</span>
+              </AppDropdownMenuLabel>
+              <ProviderModelOptions
+                usage={usage}
+                models={pending_provider_models}
+                value={selected_id ?? ""}
+                disabled={props.disabled}
+                on_select={(change) => {
+                  props.on_select({ target: usage, ...change });
+                }}
+              />
+            </AppDropdownMenuGroup>
+          ) : (
+            <ModelUsageOptions
+              usage={usage}
+              models={props.models}
+              providers={props.providers}
+              search_models={props.search_models}
+              value={selected_id}
+              disabled={props.disabled}
+              on_select={props.on_select}
+            />
+          )}
         </AppDropdownMenuContent>
       </AppDropdownMenu>
 

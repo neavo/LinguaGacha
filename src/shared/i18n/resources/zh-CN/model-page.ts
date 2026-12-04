@@ -24,11 +24,15 @@ export const zh_cn_model_page = {
     settings: "设置",
     reset: "重置",
     delete: "删除",
+    delete_model: "删除模型",
     copy: "复制",
     edit: "编辑",
-    input: "输入",
-    fetch: "获取",
+    add_manual: "手动输入",
+    add_from_list: "列表选择",
+    concurrency_limit: "并发限制",
+    advanced_settings: "高级设置",
     test: "测试",
+    test_model: "测试模型",
   },
   dialog: {
     selector: {

@@ -27,11 +27,15 @@ export const ja_jp_model_page = {
     settings: "設定",
     reset: "リセット",
     delete: "削除",
+    delete_model: "モデルを削除",
     copy: "複製",
     edit: "編集",
-    input: "入力",
-    fetch: "取得",
+    add_manual: "手動入力",
+    add_from_list: "一覧から選択",
+    concurrency_limit: "並列制限",
+    advanced_settings: "詳細設定",
     test: "テスト",
+    test_model: "モデルをテスト",
   },
   dialog: {
     selector: {

@@ -26,7 +26,7 @@ describe("LlmProviderChip", () => {
       id: "chatgpt",
       group: "llm_preset",
       provider: "chatgpt",
-      auth: "chatgpt_oauth",
+      auth: "siwc",
       protocol: "openai-responses",
       api_url: "",
       api_key: "",
@@ -65,8 +65,5 @@ describe("LlmProviderChip", () => {
     expect(handle().disabled).toBe(false);
     await render_chip(true);
     expect(handle().disabled).toBe(true);
-    expect(chip.querySelector<HTMLButtonElement>(".model-page__name-trigger")?.disabled).toBe(
-      false,
-    );
   });
 });

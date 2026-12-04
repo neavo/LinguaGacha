@@ -1,4 +1,4 @@
-import { read_json_record, type JsonRecord, type JsonValue } from "../../domain/json";
+import { read_json_record, type JsonValue } from "../../domain/json";
 import {
   CHATGPT_BASE_URL,
   NO_KEY_REQUIRED,
@@ -9,7 +9,6 @@ import type { AvailableModel } from "../../shared/model-catalog";
 import { create_provider_error, read_provider_response_error } from "../network/provider-error";
 import type { ChatGPTAuthService } from "../auth/chatgpt-auth-service";
 import * as AppErrors from "../../shared/error";
-import { build_request_headers, validate_chatgpt_headers } from "./llm-request";
 
 // 模型列表探测沿用浏览器 UA，减少部分服务商对 Node 默认 UA 的拒绝概率。
 const BROWSER_USER_AGENT =
@@ -23,8 +22,6 @@ export type ProviderModelListConnection = Readonly<{
   auth: ModelAuthMode;
   protocol: ModelProtocol;
   api_key: string;
-  extra_headers: JsonRecord;
-  extra_headers_custom_enable: boolean;
 }>;
 
 /** 按已解析的根地址查询远端列表；Vertex 与 ACP 候选由 ModelService 提供。 */
@@ -34,12 +31,9 @@ export async function list_available_models(
   auth?: Pick<ChatGPTAuthService, "bind" | "resolve">,
 ): Promise<AvailableModel[]> {
   try {
-    const enabled_headers = connection.extra_headers_custom_enable ? connection.extra_headers : {};
-    const headers = build_request_headers(BROWSER_USER_AGENT, enabled_headers);
-    if (connection.auth === "chatgpt_oauth") {
+    const headers: Record<string, string> = { "User-Agent": BROWSER_USER_AGENT };
+    if (connection.auth === "siwc") {
       if (auth === undefined) throw new AppErrors.AppError("model.auth_required");
-      const invalid = validate_chatgpt_headers(enabled_headers);
-      if (invalid) throw create_provider_error(invalid.message, undefined, { retryable: false });
       const credential = await auth.resolve(auth.bind());
       const data = read_json_record(
         await fetch_json(
@@ -48,7 +42,7 @@ export async function list_available_models(
             ...headers,
             authorization: `Bearer ${credential.apiKey}`,
           },
-          { redirect: "error" },
+          { redirect: "error" }, // 拒绝重定向，防止 OAuth Bearer token 随跳转泄露
         ),
       );
       // 仅保留服务端标记为 list 的可见模型，保持服务端排序与显示名。
@@ -98,12 +92,13 @@ async function fetch_google_available_models(
   headers: Record<string, string>,
 ): Promise<string[]> {
   const models: string[] = [];
-  const seen = new Set<string>();
+  const seen = new Set<string>(); // 记录已访问分页令牌，阻断循环分页
   let page_token: string | undefined;
   do {
     const url = new URL(`${base_url}/models`);
     url.searchParams.set("pageSize", String(GOOGLE_MODEL_LIST_PAGE_SIZE));
     if (page_token !== undefined) {
+      // 令牌重复或超过页数上限时中止，避免异常接口死循环。
       if (seen.has(page_token) || seen.size >= GOOGLE_MODEL_LIST_MAX_PAGES - 1)
         throw new Error("Invalid Google model list pagination");
       seen.add(page_token);

@@ -1,22 +1,38 @@
+import { pointerIntersection } from "@dnd-kit/collision";
+import { useDroppable } from "@dnd-kit/react";
 import { type JSX, type ReactNode } from "react";
 
 import type { ModelGroup } from "@domain/model";
 import { useI18n } from "@frontend/app/locale/locale-context";
 import { Card, CardContent } from "@frontend/shadcn/card";
 
+const GROUP_DROP_PRIORITY = 0; // 低于芯片自身的 pointerIntersection (High)，仅承接卡片内间隙与折行留白。
+
 type ModelCategoryCardProps = {
   group: ModelGroup | "search";
+  drag_disabled: boolean;
   add_action?: ReactNode;
   children: ReactNode;
 };
 
-/** 展示单个模型分类，用途槽拖放与组内排序由页面统一协调。 */
+/** 展示单个模型分类，卡片主体作为低优先级同组容器承接芯片间隙与折行留白。 */
 export function ModelCategoryCard(props: ModelCategoryCardProps): JSX.Element {
   const { t } = useI18n();
+  const { ref } = useDroppable({
+    id: `group:${props.group}`,
+    // 仅兜底同组指针拖拽在卡片间隙与折行留白上的归属，避免参与键盘排序的最近角竞争。
+    accept: (source) =>
+      source.type === props.group &&
+      !(source.manager?.dragOperation.activatorEvent instanceof KeyboardEvent),
+    collisionDetector: pointerIntersection,
+    collisionPriority: GROUP_DROP_PRIORITY,
+    disabled: props.drag_disabled,
+    data: { group: props.group },
+  });
 
   return (
     <Card className="model-page__category-card">
-      <CardContent className="model-page__category-card-content">
+      <CardContent ref={ref} className="model-page__category-card-content">
         <header className="model-page__category-header">
           <div className="model-page__category-main">
             <div
