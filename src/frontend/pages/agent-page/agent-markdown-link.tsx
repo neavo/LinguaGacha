@@ -82,7 +82,7 @@ function AgentMarkdownNavigationLink({
       has_target={is_anchor ? () => find_target() !== null : undefined}
     >
       <AppContextMenuItem onClick={() => link.current?.click()}>
-        {t(is_anchor ? "agent_page.link.jump_to_anchor" : "agent_page.link.open")}
+        {t(is_anchor ? "agent_page.link.jump_to_anchor" : "agent_page.document.open")}
       </AppContextMenuItem>
     </AgentLinkMenu>
   );

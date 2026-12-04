@@ -5,7 +5,6 @@ export const zh_cn_agent_page = {
     save_as: "另存为",
   },
   link: {
-    open: "打开链接",
     copy: "复制链接",
     copy_selection: "复制选中文字",
     jump_to_anchor: "跳转到锚点",
@@ -80,9 +79,7 @@ export const zh_cn_agent_page = {
     no_matches: "没有匹配的条目 …",
   },
   annotation: {
-    title: "批注",
     add: "添加批注",
-    edit: "修改批注",
     selected_text: "文本",
     user_comment: "批注",
     comment_placeholder: "写下针对所选文本的评论 …",
@@ -142,8 +139,6 @@ export const zh_cn_agent_page = {
   },
   editing: { user: "正在修改你的消息", assistant: "正在修改模型回复", queue: "正在修改排队消息" },
   queue: {
-    no_message_text: "无消息正文",
-    attachments: "{count} 个附件",
     send_now: "立即发送",
     sending: "正在发送",
     delete: "删除消息",
@@ -166,12 +161,13 @@ export const zh_cn_agent_page = {
     output: "输出",
   },
   round: {
+    no_message_text: "无消息正文",
     running: "处理中 · {duration}",
     success: "已完成 · {duration}",
     error: "失败 · {duration}",
     stopped: "已停止 · {duration}",
   },
-  upload: { uploading: "正在上传", failed: "上传失败" },
+  upload: { failed: "上传失败", image_limit: "每条消息最多发送 {count} 张图片" },
   file_saved: "文件已保存",
   error: {
     invalid_file_path: "无效的文件路径 …",

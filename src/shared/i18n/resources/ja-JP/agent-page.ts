@@ -7,7 +7,6 @@ export const ja_jp_agent_page = {
     save_as: "名前を付けて保存",
   },
   link: {
-    open: "リンクを開く",
     copy: "リンクをコピー",
     copy_selection: "選択したテキストをコピー",
     jump_to_anchor: "アンカーに移動",
@@ -84,9 +83,7 @@ export const ja_jp_agent_page = {
     no_matches: "一致する項目がありません …",
   },
   annotation: {
-    title: "コメント",
     add: "コメントを追加",
-    edit: "コメントを編集",
     selected_text: "テキスト",
     user_comment: "コメント",
     comment_placeholder: "選択したテキストへのコメントを入力 …",
@@ -150,8 +147,6 @@ export const ja_jp_agent_page = {
     queue: "待機中のメッセージを編集中",
   },
   queue: {
-    no_message_text: "メッセージ本文なし",
-    attachments: "添付ファイル {count} 件",
     send_now: "今すぐ送信",
     sending: "送信中",
     delete: "メッセージを削除",
@@ -175,12 +170,16 @@ export const ja_jp_agent_page = {
     output: "出力",
   },
   round: {
+    no_message_text: "メッセージ本文なし",
     running: "処理中 {duration}",
     success: "完了 · {duration}",
     error: "失敗 · {duration}",
     stopped: "停止済み · {duration}",
   },
-  upload: { uploading: "アップロード中", failed: "アップロードに失敗" },
+  upload: {
+    failed: "アップロードに失敗",
+    image_limit: "1 件のメッセージで送信できる画像は {count} 枚までです",
+  },
   file_saved: "ファイルを保存しました",
   error: {
     invalid_file_path: "無効なファイルパス …",

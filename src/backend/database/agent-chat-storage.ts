@@ -2,7 +2,6 @@ import { is_json_record } from "../../domain/json";
 import { AgentDatabaseAccess } from "./agent-database-access";
 import { SqliteStorage } from "@earendil-works/pi-durable/storage/sqlite";
 import type { AgentFileAttachment } from "../../shared/agent";
-import { normalize_agent_message_input } from "../../shared/agent";
 import { AppError } from "../../shared/error";
 
 export const ACTIVE_AGENT_CHAT_KEY = "active_chat";
@@ -54,17 +53,7 @@ export class AgentChatStorage {
     const data: unknown = JSON.parse(row.data);
     if (!is_json_record(data)) throw new AppError("file.invalid_structure");
     const uploads = "uploads" in data ? data.uploads : [];
-    if (!Array.isArray(uploads)) throw new AppError("file.invalid_structure");
-    const message = normalize_agent_message_input({ text: "uploads", attachments: uploads });
-    if (
-      message === null ||
-      message.attachments.some(
-        (file) =>
-          file.kind !== "file" ||
-          !/^uploads\/[^/\\:]+$/u.test(file.path) ||
-          file.path.includes("\0"),
-      )
-    )
+    if (!Array.isArray(uploads) || !uploads.every(is_upload_record))
       throw new AppError("file.invalid_structure");
     const documentKey = "documentKey" in data ? data.documentKey : undefined;
     if (documentKey !== undefined && (typeof documentKey !== "string" || documentKey === ""))
@@ -73,7 +62,7 @@ export class AgentChatStorage {
       id,
       data: {
         ...(documentKey === undefined ? {} : { documentKey }),
-        uploads: message.attachments as AgentFileAttachment[],
+        uploads,
       },
     };
   }
@@ -160,4 +149,23 @@ export class AgentChatStorage {
   public close(): Promise<void> {
     return this.database.close();
   }
+}
+
+/** 校验从工程文件读取的上传登记项，防止篡改路径越出 `uploads/` 目录。 */
+function is_upload_record(value: unknown): value is AgentFileAttachment {
+  if (!is_json_record(value)) return false;
+  const { kind, uploadId, name, path, size, imageMimeType } = value;
+  return (
+    kind === "file" &&
+    typeof uploadId === "string" &&
+    uploadId !== "" &&
+    typeof name === "string" &&
+    typeof path === "string" &&
+    /^uploads\/[^/\\:]+$/u.test(path) &&
+    !path.includes("\0") &&
+    typeof size === "number" &&
+    Number.isSafeInteger(size) &&
+    size >= 0 &&
+    (imageMimeType === null || typeof imageMimeType === "string")
+  );
 }

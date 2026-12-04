@@ -59,7 +59,8 @@ const navigation = vi.hoisted(() => ({
   agent_input_request: null as AgentInputRequest | null,
   clear_agent_input_request: vi.fn(),
 }));
-vi.mock("@frontend/app/navigation/navigation-context", () => ({
+vi.mock("@frontend/app/navigation/navigation-context", async (original) => ({
+  ...(await original<typeof import("@frontend/app/navigation/navigation-context")>()),
   useAppNavigation: () => navigation,
 }));
 const page_state = vi.hoisted(() => ({ current: {} as AgentPageState }));
@@ -429,8 +430,8 @@ describe("AgentConversation", () => {
 
   it("导航请求转交选区且只消费一次", async () => {
     const input = build_state().input;
-    const attachments = [uploaded_file("old")];
-    input.draft.write({ text: "原草稿", attachments });
+    const original = '原草稿 @image("uploads/old.png")';
+    input.draft.write(original);
     const text = "导入：[路径]";
     navigation.agent_input_request = {
       text,
@@ -442,11 +443,11 @@ describe("AgentConversation", () => {
     expect(
       editor.state.sliceDoc(editor.state.selection.main.from, editor.state.selection.main.to),
     ).toBe("[路径]");
-    const expected_text = `原草稿\n${text}`;
-    expect(input.draft.read()).toEqual({ text: expected_text, attachments });
+    const expected_text = original + "\n" + text;
+    expect(input.draft.read()).toEqual({ text: expected_text, pending_uploads: 0 });
     expect(send).not.toHaveBeenCalled();
     await render_page({ input, send });
-    expect(input.draft.read()).toEqual({ text: expected_text, attachments });
+    expect(input.draft.read()).toEqual({ text: expected_text, pending_uploads: 0 });
     expect(navigation.clear_agent_input_request).toHaveBeenCalledOnce();
   });
 
@@ -462,7 +463,7 @@ describe("AgentConversation", () => {
 
   it("输入锁释放后才消费导航请求", async () => {
     const input = build_state().input;
-    input.draft.write({ text: "原草稿", attachments: [] });
+    input.draft.write("原草稿");
     navigation.agent_input_request = { text: "安装请求" };
     await render_page({ input, command: "send" });
     expect(input.draft.read().text).toBe("原草稿");
@@ -480,8 +481,8 @@ describe("AgentConversation", () => {
       await drop_files(target, "page.png");
     }
     expect(input.draft.read()).toEqual({
-      text: "",
-      attachments: Array.from({ length: 3 }, () => uploaded_file("webp-page.png")),
+      text: '@image("uploads/webp-page.png.png") '.repeat(3),
+      pending_uploads: 0,
     });
   });
 
@@ -506,15 +507,16 @@ describe("AgentConversation", () => {
     await drop_files(inline_editor, "inline.png");
     await drop_files(inline_editor, "other.lg");
     expect(document.querySelector('[data-slot="alert-dialog-content"]')).toBeNull();
-    expect(input.draft.read()).toEqual({ text: "", attachments: [] });
+    expect(input.draft.read()).toEqual({ text: "", pending_uploads: 0 });
     await act(async () =>
       view.querySelector<HTMLButtonElement>(".agent-composer__inline-submit")!.click(),
     );
     expect(reviseRound).toHaveBeenCalledWith(
       expect.any(String),
       expect.objectContaining({
-        text: expect.stringContaining('@file("E:/資料/other.lg")'),
-        attachments: [uploaded_file("webp-inline.png")],
+        text: expect.stringContaining(
+          '@image("uploads/webp-inline.png.png") @file("E:/資料/other.lg")',
+        ),
       }),
     );
   });
@@ -536,7 +538,7 @@ describe("AgentConversation", () => {
       submit.click();
       await Promise.resolve();
     });
-    expect(send).toHaveBeenLastCalledWith({ text: suggestion_text, attachments: [] });
+    expect(send).toHaveBeenLastCalledWith({ text: suggestion_text });
 
     await render_page();
     expect(view.querySelectorAll(".agent-page__suggestion")).toHaveLength(0);
@@ -559,7 +561,7 @@ describe("AgentConversation", () => {
 
     await act(async () => get_button_by_label(view, "agent_page.action.send").click());
     await act(async () => get_portal_action_button().click());
-    expect(send).toHaveBeenCalledWith({ text: "执行任务", attachments: [] });
+    expect(send).toHaveBeenCalledWith({ text: "执行任务" });
     expect(document.body.querySelector('[data-slot="alert-dialog-content"]')).toBeNull();
   });
 
@@ -571,7 +573,7 @@ describe("AgentConversation", () => {
     await act(async () => editor.dispatch({ changes: { from: 0, insert: "继续任务" } }));
 
     await act(async () => get_button_by_label(view, "agent_page.action.send").click());
-    expect(send).toHaveBeenCalledWith({ text: "继续任务", attachments: [] });
+    expect(send).toHaveBeenCalledWith({ text: "继续任务" });
     expect(document.body.querySelector('[data-slot="alert-dialog-content"]')).toBeNull();
   });
 
@@ -835,7 +837,6 @@ describe("AgentConversation", () => {
         items: Array.from({ length: AGENT_INPUT_QUEUE_LIMIT }, (_, index) => ({
           id: `queue-${index.toString()}`,
           text: `排队消息 ${index.toString()}`,
-          attachments: [],
           status: "queued" as const,
           createdAt: index,
         })),
@@ -1000,10 +1001,7 @@ describe("AgentConversation", () => {
     const input: AgentInputState = {
       ...build_state().input,
       draft: new AgentInputDraft(api_upload, {
-        text: "",
-        attachments: [
-          { kind: "response_annotation", selectedText: "需要复核的段落", comment: "检查人称" },
-        ],
+        text: '@annotation("需要复核的段落", "检查人称")',
       }),
     };
     const send = vi.fn(async () => undefined);
@@ -1059,7 +1057,9 @@ describe("AgentConversation", () => {
     expect(view.querySelector(".agent-doing .agent-status-mark--running")).toBeNull();
     expect(body.hasAttribute("inert")).toBe(false);
     expect(EditorView.findFromDOM(host)).toBe(editor);
-    expect(editor.state.doc.toString()).toBe("保留这份草稿");
+    expect(editor.state.doc.toString()).toBe(
+      '保留这份草稿@annotation("需要复核的段落", "检查人称")',
+    );
     expect(editor.state.selection.main.anchor).toBe(3);
     expect(view.textContent).toContain("需要复核的段落");
     expect(document.activeElement).toBe(host);
@@ -1095,7 +1095,7 @@ describe("AgentConversation", () => {
     const editor = get_editor(view);
     await act(async () => editor.dispatch({ changes: { from: 0, insert: "新任务" } }));
     await act(async () => get_button_by_label(view, "agent_page.action.send").click());
-    expect(send).toHaveBeenCalledWith({ text: "新任务", attachments: [] });
+    expect(send).toHaveBeenCalledWith({ text: "新任务" });
 
     await act(async () => message_continue?.click());
 
@@ -1178,7 +1178,6 @@ describe("AgentConversation", () => {
           {
             id: "queue-1",
             text: "已有消息",
-            attachments: [],
             status: "queued",
             createdAt: 1,
           },
@@ -1196,7 +1195,7 @@ describe("AgentConversation", () => {
       expect(get_button_by_label(view, "agent_page.action.continue")).toBeDefined(),
     );
     await act(async () => get_button_by_label(view, "agent_page.action.continue").click());
-    expect(continue_session).toHaveBeenLastCalledWith({ text: "追加消息", attachments: [] });
+    expect(continue_session).toHaveBeenLastCalledWith({ text: "追加消息" });
   });
 
   it("失败轮次通过继续入口续跑并保留当前草稿", async () => {
@@ -1231,7 +1230,7 @@ describe("AgentConversation", () => {
       assistant_entry("assistant-write", "原输出", "success", 2),
     ];
     const ordinary_input = build_state().input;
-    ordinary_input.draft.write({ text: "普通草稿", attachments: [] });
+    ordinary_input.draft.write("普通草稿");
     const view = await render_page({
       entries,
       reviseRound,
@@ -1263,7 +1262,6 @@ describe("AgentConversation", () => {
     );
     expect(reviseRound).toHaveBeenCalledWith("user-write", {
       text: "新输入",
-      attachments: [],
     });
     expect(ordinary_input.replace_history).toHaveBeenCalledWith("原输入", "新输入");
     expect(document.body.querySelector('[data-slot="alert-dialog-content"]')).toBeNull();
@@ -1291,7 +1289,6 @@ describe("AgentConversation", () => {
     );
     expect(reviseRound).toHaveBeenCalledWith("assistant-write", {
       text: "新输出",
-      attachments: [],
     });
     expect(document.body.querySelector('[data-slot="alert-dialog-content"]')).toBeNull();
   });
@@ -1334,7 +1331,6 @@ describe("AgentConversation", () => {
     const queued = {
       id: "queue-1",
       text: "原排队消息",
-      attachments: [],
       status: "queued" as const,
       createdAt: 1,
     };
@@ -1362,7 +1358,6 @@ describe("AgentConversation", () => {
 
     expect(updateQueuedMessage).toHaveBeenCalledWith("queue-1", {
       text: "新排队消息",
-      attachments: [],
     });
   });
 
@@ -1475,7 +1470,6 @@ function user_entry(
     delivery: "round" as const,
     averageTokensPerSecond: null,
     text,
-    attachments: [],
     status,
     createdAt,
     endedAt,

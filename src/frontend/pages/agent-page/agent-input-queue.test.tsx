@@ -44,14 +44,12 @@ describe("AgentInputQueue", () => {
     const first = {
       id: "queue-1",
       text: "检查第一章",
-      attachments: [],
       status: "queued" as const,
       createdAt: 1,
     };
     const second = {
       id: "queue-2",
       text: "检查第二章",
-      attachments: [],
       status: "queued" as const,
       createdAt: 2,
     };
@@ -103,9 +101,7 @@ describe("AgentInputQueue", () => {
           queue={{
             paused: false,
             canSendNow: false,
-            items: [
-              { id: "queue-1", text: "插队", attachments: [], status: "sending", createdAt: 1 },
-            ],
+            items: [{ id: "queue-1", text: "插队", status: "sending", createdAt: 1 }],
           }}
           disabled={false}
           on_edit={vi.fn()}

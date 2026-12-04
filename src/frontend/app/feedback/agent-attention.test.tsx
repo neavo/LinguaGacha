@@ -273,7 +273,6 @@ function round_entry(status: AgentEntry["status"]): AgentEntry {
     delivery: "round",
     averageTokensPerSecond: null,
     text: "任务",
-    attachments: [],
     status,
     createdAt: 1,
     endedAt: status === "running" ? null : 2,

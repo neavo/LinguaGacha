@@ -13,18 +13,44 @@ import { WorkbenchFileTable } from "@frontend/pages/files-page/components/workbe
 import { WorkbenchStatsSection } from "@frontend/pages/files-page/components/workbench-stats-section";
 import { useAppNavigation } from "@frontend/app/navigation/navigation-context";
 import { format_agent_reference } from "@shared/agent-reference";
+import type { AppTableScrollTarget } from "@frontend/widgets/app-table/app-table-types";
 import { FileDropZone } from "@frontend/widgets/file-drop-zone/file-drop-zone";
 import "@frontend/pages/files-page/files-page.css";
 
 /** 工作台持有启动选择，翻译执行与 AGENT 草稿交给现有会话入口。 */
 export function FilesPage(): JSX.Element {
   const { t } = useI18n();
-  const { navigate_to_agent } = useAppNavigation();
+  const { navigate_to_agent, files_lookup_intent, clear_files_lookup_intent } = useAppNavigation();
   const batch_task = useBatchTaskSession();
   const translation_export = useTranslationExport();
   const workbench_state = useWorkbenchPageState();
   const translation_stats = useProjectTranslationStats();
   const [start_dialog_open, set_start_dialog_open] = useState(false); // 启动选择随页面卸载结束。
+  const [scroll_to_row, set_scroll_to_row] = useState<AppTableScrollTarget>(); // 供引用跳转后将目标行滚入视野
+  const { cache_status, entries, apply_table_selection } = workbench_state;
+  // 快照就绪后消费一次性文件定位意图，避免刷新期间误清或选错行。
+  useEffect(() => {
+    if (!files_lookup_intent || cache_status !== "ready") return;
+    clear_files_lookup_intent();
+    const { file_path } = files_lookup_intent;
+    if (!entries.some((entry) => entry.file_path === file_path)) return;
+    apply_table_selection({
+      selected_row_ids: [file_path],
+      active_row_id: file_path,
+      anchor_row_id: file_path,
+    });
+    set_scroll_to_row((previous) => ({
+      row_id: file_path,
+      revision: (previous?.revision ?? 0) + 1,
+    }));
+  }, [
+    files_lookup_intent,
+    clear_files_lookup_intent,
+    cache_status,
+    entries,
+    apply_table_selection,
+  ]);
+
   const requires_agent = workbench_state.entries.some(
     (entry) => entry.file_type === "GENERIC" || entry.file_type === "IMAGE",
   );
@@ -64,6 +90,7 @@ export function FilesPage(): JSX.Element {
         {workbench_state.cache_status === "ready" ? (
           <WorkbenchFileTable
             entries={workbench_state.entries}
+            scroll_to_row={scroll_to_row}
             selected_entry_ids={workbench_state.selected_entry_ids}
             active_entry_id={workbench_state.active_entry_id}
             anchor_entry_id={workbench_state.anchor_entry_id}

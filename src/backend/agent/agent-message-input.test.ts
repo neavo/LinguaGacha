@@ -3,52 +3,53 @@ import { uploaded_file } from "../../test/agent-upload-fixture";
 import { prepare_agent_message } from "./agent-message-input";
 import { AGENT_MESSAGE_IMAGE_LIMIT } from "../../shared/agent";
 
-it("普通文件按路径交给模型，混排图片的编号与视觉输入一致", async () => {
-  const files = [
-    uploaded_file("sheet", null),
-    uploaded_file("first"),
-    uploaded_file("archive", null),
-    uploaded_file("second"),
-  ];
-  const read = vi.fn((id: string) => Buffer.from(id));
-  const prepare = vi.fn(async (bytes: Uint8Array) => ({
-    data: Buffer.from(bytes).toString(),
-    mimeType: "image/webp" as const,
-    width: 1,
-    height: 1,
-    originalWidth: 1,
-    originalHeight: 1,
-  }));
+it("正文原位保留，图片按路径首次出现顺序去重并编码", async () => {
+  const text =
+    '比较 @image("uploads/second.png") 和 @upload_file("uploads/sheet.png") 与 @image("uploads/first.png")，再看 @image("uploads/second.png") @annotation("旧回复")';
+  const files = [uploaded_file("first"), uploaded_file("second")];
   const result = await prepare_agent_message(
-    { text: "比较附件", attachments: files },
-
+    { text },
     {
-      get: (id) => files.find((file) => file.uploadId === id)!,
-      read_image: read,
+      find_by_path: (path) => files.find((file) => file.path === path),
+      read_image: (id) => Buffer.from(id),
     },
-    { prepare },
+    {
+      prepare: async (bytes) => ({
+        data: Buffer.from(bytes).toString(),
+        mimeType: "image/webp",
+        width: 1,
+        height: 1,
+        originalWidth: 1,
+        originalHeight: 1,
+      }),
+    },
   );
-  expect(result.images.map((image) => image.data)).toEqual(["first", "second"]);
-  expect(read.mock.calls.map(([id]) => id)).toEqual(["first", "second"]);
-  const manifest = JSON.parse(result.text.match(/\[[\s\S]*\]/u)![0]);
-  expect(manifest).toMatchObject([
-    { path: "uploads/sheet.png" },
-    { path: "uploads/first.png", image: 1 },
-    { path: "uploads/archive.png" },
-    { path: "uploads/second.png", image: 2 },
-  ]);
+  expect(result.text).toBe(text);
+  expect(result.images.map((image) => image.data)).toEqual(["second", "first"]);
 });
 
-it("视觉图片超限显式拒绝，不静默丢弃附件", async () => {
-  const file = uploaded_file("image");
-  const prepare = vi.fn();
+it.each([
+  { text: '@image("uploads/missing.png")', code: "file.not_found" },
+  { text: '@image("uploads/text.png")', code: "file.not_found" },
+  {
+    text: Array.from(
+      { length: AGENT_MESSAGE_IMAGE_LIMIT + 1 },
+      (_, index) => '@image("uploads/' + index.toString() + '.png")',
+    ).join(" "),
+    code: "request.validation_failed",
+  },
+])("无效或超限的图片在读取前被拒绝", async ({ text, code }) => {
+  const read_image = vi.fn();
   await expect(
     prepare_agent_message(
-      { text: "", attachments: Array.from({ length: AGENT_MESSAGE_IMAGE_LIMIT + 1 }, () => file) },
-
-      { get: () => file, read_image: vi.fn() },
-      { prepare },
+      { text },
+      {
+        find_by_path: (path) =>
+          path === "uploads/text.png" ? uploaded_file("text", null) : undefined,
+        read_image,
+      },
+      { prepare: vi.fn() },
     ),
-  ).rejects.toMatchObject({ code: "request.validation_failed" });
-  expect(prepare).not.toHaveBeenCalled();
+  ).rejects.toMatchObject({ code });
+  expect(read_image).not.toHaveBeenCalled();
 });

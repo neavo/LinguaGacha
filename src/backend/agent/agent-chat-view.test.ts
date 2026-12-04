@@ -43,12 +43,12 @@ it("已提交历史按用户、助手、工具和后续回答投影，隐藏继�
   state.inputs = {
     input: {
       roundId: "round",
-      message: { text: "查询", attachments: [] },
+      message: { text: "查询" },
       delivery: "round",
     },
     hidden: {
       roundId: "round",
-      message: { text: "继续", attachments: [] },
+      message: { text: "继续" },
       delivery: "hidden",
     },
   };
@@ -159,7 +159,7 @@ it("流式变化只返回当前条目，终帧与提交变化顺序不影响恢�
   const state = AgentChatDoc.definition.initial(null);
   state.inputs.input = {
     roundId: "round",
-    message: { text: "问题", attachments: [] },
+    message: { text: "问题" },
     delivery: "round",
   };
   state.rounds.round = {
@@ -350,7 +350,7 @@ it("切换分支时只显示可见的工具及回执图片", () => {
   state.inputs = {
     input: {
       roundId: "round",
-      message: { text: "绘图", attachments: [] },
+      message: { text: "绘图" },
       delivery: "round",
     },
   };

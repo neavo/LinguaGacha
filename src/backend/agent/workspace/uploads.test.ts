@@ -76,7 +76,7 @@ it("登记失败回收已移动的上传文件，重试后可恢复登记", asyn
   fail = false;
   const file = await upload();
   await uploads.close();
-  expect(new AgentUploadStore(root, new NativeFs(), records).get(file.uploadId)).toEqual(file);
+  expect(new AgentUploadStore(root, new NativeFs(), records).find_by_path(file.path)).toEqual(file);
 });
 
 it("登记期间关闭等待上传收尾，已提交的文件可在重开后读取", async () => {

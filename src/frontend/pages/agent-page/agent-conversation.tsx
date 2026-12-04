@@ -82,6 +82,7 @@ import { type AgentMentionInstruction } from "./agent-mention";
 import { AgentTaskStatus } from "./agent-task-status";
 import { AgentStarPrompt } from "./agent-star-prompt";
 import { AgentRoundNavigator } from "./agent-round-navigator";
+import { AgentReferenceLabel } from "./agent-mention-token";
 import { AgentTimeline } from "./agent-timeline";
 import { useAgentFollowLatest } from "./agent-scroll";
 import { useAgentInputTransition } from "./use-agent-input-transition";
@@ -240,24 +241,22 @@ function useAgentInputRequest(
   }, [agent_input_request, clear_agent_input_request, composer_ref, enabled]);
 }
 
-/** 转正目录取自正文中的本机绝对路径和已上传附件来源。 */
+/** 转正目录取自本机引用和内联上传引用记录的来源。 */
 function collect_effective_anchor_paths(
   message: AgentMessageInput,
   draft: AgentInputDraft,
 ): string[] {
-  const paths_in_text = find_agent_reference_ranges(message.text).flatMap(({ reference }) =>
-    reference.kind === "file" && local_path_to_file_url(reference.path) !== null
-      ? [reference.path]
-      : [],
-  );
-  return normalize_source_paths([
-    ...paths_in_text,
-    ...message.attachments.flatMap((attachment) => {
-      if (attachment.kind !== "file") return [];
-      const source_path = draft.read_source_path(attachment.uploadId);
-      return source_path === null ? [] : [source_path];
+  return normalize_source_paths(
+    find_agent_reference_ranges(message.text).flatMap(({ reference }) => {
+      if (reference.kind === "file" && local_path_to_file_url(reference.path) !== null)
+        return [reference.path];
+      if (reference.kind === "image" || reference.kind === "upload") {
+        const source = draft.read_source_path(reference.path);
+        if (source !== null) return [source];
+      }
+      return [];
     }),
-  ]);
+  );
 }
 
 /** 系统拖放提供本机文件名，只有单个工程文件需要在分流前读取路径。 */
@@ -307,7 +306,10 @@ function AgentEmptySuggestions({
             <span className="agent-page__suggestion-label">
               {t(suggestionKey)}{" "}
               <span className="agent-mention-token">
-                <span>{format_agent_reference({ kind: "skill", name: skillName })}</span>
+                <AgentReferenceLabel
+                  reference={{ kind: "skill", name: skillName }}
+                  label={skillName}
+                />
               </span>
             </span>
           </button>
@@ -497,9 +499,7 @@ export function AgentConversation({
           if (saved === null) return false;
           await saved.agentChat.send_after_ready(message);
         } else if (can_continue_queue) {
-          await agent_actions.continue(
-            message.text === "" && message.attachments.length === 0 ? undefined : message,
-          );
+          await agent_actions.continue(message.text === "" ? undefined : message);
         } else {
           await agent_actions.send(message);
         }
@@ -585,7 +585,6 @@ export function AgentConversation({
               role: "user",
               message: {
                 text: entry.text,
-                attachments: structuredClone(entry.attachments),
               },
             }
           : {
@@ -597,7 +596,6 @@ export function AgentConversation({
                   .filter((part) => part.kind === "text")
                   .map((part) => part.text)
                   .join(""),
-                attachments: [],
               },
             },
       );
@@ -666,7 +664,7 @@ export function AgentConversation({
     set_active_inline_edit({
       kind: "queue",
       itemId: item.id,
-      message: { text: item.text, attachments: structuredClone(item.attachments) },
+      message: { text: item.text },
     });
   };
 
@@ -832,6 +830,7 @@ export function AgentConversation({
             />
           ) : (
             <AgentTimeline
+              skills={skills}
               active={active}
               visible_round_ids={timeline_window.visible_round_ids}
               compact_available={compactable === true}

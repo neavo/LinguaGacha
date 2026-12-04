@@ -501,8 +501,7 @@ export class AgentChat {
     const needs_recovery =
       Object.values(rounds).some((round) => round.status === "running") ||
       Object.values(commands).some((command) => command.status === "pending") ||
-      queue.items.some((item) => item.status === "sending") ||
-      (queue.items.length > 0 && !queue.paused);
+      new AgentInputQueue(queue).needs_recovery;
     if (needs_recovery) {
       await this.harness.commit(async (tx) => {
         const state = await tx.doc(AgentChatDoc, this.options.documentKey, null);
@@ -511,9 +510,7 @@ export class AgentChat {
           round.status = "stopped";
           round.endedAt = Date.now();
         }
-        const recovered_queue = new AgentInputQueue(state.queue);
-        recovered_queue.cancel_send();
-        recovered_queue.pause();
+        new AgentInputQueue(state.queue).recover();
         for (const command of Object.values(state.commands))
           if (command.status === "pending") command.status = "cancelled";
       }, BACKGROUND_CONTEXT);
@@ -670,7 +667,7 @@ export class AgentChat {
     const last = view.messages.findLast((message) => message.role !== "system");
     if (last?.role !== "user" && last?.role !== "toolResult") {
       const text = this.options.continueText();
-      return this.submit({ text, attachments: [] }, { text, images: [] }, execution, "hidden", {
+      return this.submit({ text }, { text, images: [] }, execution, "hidden", {
         change,
       });
     }
@@ -792,7 +789,7 @@ export class AgentChat {
     execution.controller.signal.throwIfAborted();
     execution.phase = "running";
     const text = this.options.continueText();
-    return this.submit({ text, attachments: [] }, { text, images: [] }, execution, "hidden");
+    return this.submit({ text }, { text, images: [] }, execution, "hidden");
   }
 
   /** 摘要任务结束与摘要写入均完成后，才允许产品轮次继续。 */

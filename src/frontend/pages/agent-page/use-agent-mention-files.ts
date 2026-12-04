@@ -9,7 +9,7 @@ const no_chat = () => null;
 const subscribe_empty = () => () => {};
 
 /** 菜单查询只持有展示数据；会话、草稿上传与项目变更继续由各自拥有者管理。 */
-export function useAgentMentionFiles(open: boolean, upload_key: string) {
+export function useAgentMentionFiles(open: boolean, uploads_pending: boolean) {
   const { get: api_get } = useAgentApi();
   const store = useContext(AgentChatStoreContext);
   const project_change = useProjectChangeSignal();
@@ -40,6 +40,6 @@ export function useAgentMentionFiles(open: boolean, upload_key: string) {
     return () => {
       active = false;
     };
-  }, [api_get, open, chat_id, store, upload_key, change]);
+  }, [api_get, open, chat_id, store, uploads_pending, change]);
   return state;
 }

@@ -1,169 +1,131 @@
 import type { api_upload } from "@frontend/app/desktop/desktop-api";
 import { read_file_path } from "@frontend/app/desktop/source-paths";
-import type { AgentFileAttachment, AgentMessageAttachment, AgentMessageInput } from "@shared/agent";
+import type { AgentFileAttachment, AgentMessageInput } from "@shared/agent";
+import { format_agent_reference } from "@shared/agent-reference";
 
-export type AgentPendingUpload = {
-  kind: "upload";
-  id: string; // 前端占位身份，上传成功后由后端文件记录替换
-  name: string;
-  size: number;
-  status: "uploading" | "failed";
-};
-export type AgentDraftAttachment = AgentMessageAttachment | AgentPendingUpload;
-export type AgentDraft = Readonly<{ text: string; attachments: readonly AgentDraftAttachment[] }>;
-type UploadTask = Readonly<{
-  file: File;
-  controller: AbortController;
-  source_path: string | null;
-}>;
+/** 输入草稿的不可变快照。`pending_uploads > 0` 时发送入口保持等待。 */
+export type AgentDraft = Readonly<{ text: string; pending_uploads: number }>;
+type InsertReference = (marker: string) => boolean; // 返回 false 表示编辑器未挂载或只读，需回退到文末追加
 
-/** 上传属于草稿会话；组件卸载只取消订阅，清空草稿才取消任务。 */
+/** 托管当前草稿正文、在途图片上传与本机命名锚点；上传跨路由存活，编辑器只在挂载时提供光标位置。 */
 export class AgentInputDraft {
-  private value: AgentDraft; // React 订阅的稳定快照，写入时替换
+  private value: AgentDraft; // 供 useSyncExternalStore 读取的当前不可变快照
   private readonly listeners = new Set<() => void>();
-  private readonly tasks = new Map<string, UploadTask>(); // 原始 File 只保留到成功、移除或清理
-  private readonly source_paths = new Map<string, string>(); // 已上传附件仍保留本机命名锚点。
-  private tail = Promise.resolve(); // 同一草稿按选择顺序串行传输
+  private readonly uploads = new Set<AbortController>(); // 在途上传取消句柄，大小即待完成数
+  private readonly source_paths = new Map<string, string>(); // 上传相对路径 -> 本机原路径，供未命名工程转正命名
   private readonly upload: typeof api_upload;
+  private tail = Promise.resolve(); // 串联同一草稿的上传任务，保证按选择顺序写入正文
+  private insert_reference: InsertReference | null = null; // 当前挂载编辑器提供的光标插入入口
 
-  /** 输入和附件按快照替换。历史附件可共享，编辑时以新记录替换。 */
-  constructor(
-    upload: typeof api_upload,
-    initial: AgentMessageInput = { text: "", attachments: [] },
-  ) {
+  /** 绑定工程作用域的上传入口和初始正文。 */
+  constructor(upload: typeof api_upload, initial: AgentMessageInput = { text: "" }) {
     this.upload = upload;
-    this.value = { text: initial.text, attachments: initial.attachments };
+    this.value = { text: initial.text, pending_uploads: 0 };
   }
 
-  /** 返回稳定快照，订阅者据引用变化更新界面。 */
+  /** 读取当前草稿快照。 */
   public readonly read = (): AgentDraft => this.value;
 
-  /** 上传中的附件占位也属于草稿。 */
+  /** 判断草稿是否既无有效正文也无在途上传。 */
   public is_empty(): boolean {
-    return this.value.text.trim() === "" && this.value.attachments.length === 0;
+    return this.value.text.trim() === "" && this.uploads.size === 0;
   }
 
-  /** 组件卸载只移除监听，草稿继续拥有上传任务。 */
+  /** 订阅草稿快照变化，返回取消订阅回调。 */
   public readonly subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
   };
-  /** 草稿移除上传占位时同步取消任务，回调统一依据信号判断有效性。 */
-  public readonly write = (value: AgentDraft): void => {
-    const attachments_changed = value.attachments !== this.value.attachments;
-    this.value = value;
-    if (attachments_changed && this.tasks.size > 0) {
-      const active_ids = new Set(
-        value.attachments.filter((item) => item.kind === "upload").map((item) => item.id),
-      );
-      for (const [id, task] of this.tasks) {
-        if (!active_ids.has(id)) {
-          task.controller.abort();
-          this.tasks.delete(id);
-        }
-      }
-    }
-    for (const listener of this.listeners) listener();
-  };
 
-  /** 图片直接上传到当前工程工作区，失败状态留在对应占位供用户重试。 */
-  public async append(files: Iterable<File>): Promise<void> {
-    const additions: AgentPendingUpload[] = [];
+  /** 覆盖当前正文并在内容变化时通知订阅者。 */
+  public write(text: string): void {
+    if (text !== this.value.text) this.publish(text);
+  }
+
+  /** 注册当前活跃编辑器的光标插入回调，卸载时自动解绑。 */
+  public bind_reference_insertion(insert: InsertReference): () => void {
+    this.insert_reference = insert;
+    return () => {
+      if (this.insert_reference === insert) this.insert_reference = null;
+    };
+  }
+
+  /** 按序串行上传图片并将生成的引用写入光标处，编辑器未挂载时追加到文末。 */
+  public async upload_images(
+    files: readonly File[],
+    on_error: (error: unknown) => void,
+  ): Promise<void> {
+    if (files.length === 0) return;
     for (const file of files) {
-      const id = crypto.randomUUID();
-      const { name, size } = file;
-      this.tasks.set(id, {
-        file,
-        controller: new AbortController(),
-        source_path: read_file_path(file),
+      const controller = new AbortController();
+      this.uploads.add(controller);
+      this.tail = this.tail.then(async () => {
+        if (controller.signal.aborted) return;
+        try {
+          const record = await this.upload<AgentFileAttachment>(
+            "/api/agent/uploads?name=" + encodeURIComponent(file.name),
+            file,
+            controller.signal,
+          );
+          if (controller.signal.aborted) return;
+          const source_path = read_file_path(file);
+          if (source_path !== null) this.source_paths.set(record.path, source_path);
+          // 后端按文件头魔数识别图片类型，非图片自动回退为普通上传引用。
+          const marker = format_agent_reference({
+            kind: record.imageMimeType === null ? "upload" : "image",
+            path: record.path,
+          });
+          if (!this.insert_reference?.(marker)) {
+            const before = this.value.text;
+            this.write(before + (before === "" || /\s$/u.test(before) ? "" : " ") + marker);
+          }
+        } catch (error) {
+          if (!controller.signal.aborted) on_error(error);
+        } finally {
+          if (this.uploads.delete(controller)) this.publish(this.value.text);
+        }
       });
-      additions.push({ kind: "upload", id, name, size, status: "uploading" });
     }
-    if (additions.length === 0) return;
-    this.write({ ...this.value, attachments: [...this.value.attachments, ...additions] });
-    await Promise.all(additions.map(({ id }) => this.enqueue(id)));
+    this.publish(this.value.text);
+    await this.tail;
   }
 
-  /** 失败项保留原文件和身份，在原位置重新排队。 */
-  public retry(id: string): void {
-    const item = this.value.attachments.find((item) => item.kind === "upload" && item.id === id);
-    if (item?.kind !== "upload" || item.status !== "failed") return;
-    this.replace(id, { ...item, status: "uploading" });
-    void this.enqueue(id);
-  }
-
-  /** 编辑器卸载取消在途任务，保留初始化内容以支持 React effect 重连。 */
+  /** 取消所有在途上传并刷新等待计数，保留当前正文。 */
   public cancel_uploads(): void {
-    this.write({
-      ...this.value,
-      attachments: this.value.attachments.filter((item) => item.kind !== "upload"),
-    });
-    this.tail = Promise.resolve();
+    if (this.uploads.size === 0) return;
+    this.abort_uploads();
+    this.publish(this.value.text);
   }
 
-  /** 受理或重置后清空草稿，新任务独立于旧传输收尾。 */
+  /** 清空正文、上传任务与本机来源登记。 */
   public clear(): void {
-    this.write({ text: "", attachments: [] });
+    this.abort_uploads();
     this.source_paths.clear();
+    this.publish("");
+  }
+
+  /** 转正交接保留本机命名锚点，供正文中的上传路径查询。 */
+  public copy_to(target: AgentInputDraft): void {
+    target.source_paths.clear();
+    for (const [path, source] of this.source_paths) target.source_paths.set(path, source);
+    target.write(this.value.text);
+  }
+
+  /** 按工作区上传相对路径查询记录的本机原路径。 */
+  public read_source_path(upload_path: string): string | null {
+    return this.source_paths.get(upload_path) ?? null;
+  }
+
+  /** 中止全部在途请求并重置串行队列尾节点。 */
+  private abort_uploads(): void {
+    for (const controller of this.uploads) controller.abort();
+    this.uploads.clear();
     this.tail = Promise.resolve();
   }
 
-  /** 转正交接复制可见草稿及附件的本机命名锚点。 */
-  public copy_to(target: AgentInputDraft): void {
-    const attachments = this.value.attachments.filter((attachment) => attachment.kind !== "upload");
-    target.write({
-      ...this.value,
-      attachments,
-    });
-    target.source_paths.clear();
-    for (const attachment of attachments) {
-      if (attachment.kind !== "file") continue;
-      const source_path = this.source_paths.get(attachment.uploadId);
-      if (source_path !== undefined) target.source_paths.set(attachment.uploadId, source_path);
-    }
-  }
-
-  /** 返回已上传附件的本机来源，只用于未命名工程推导正式文件名。 */
-  public read_source_path(upload_id: string): string | null {
-    return this.source_paths.get(upload_id) ?? null;
-  }
-
-  /** 失败保留可重试占位，取消后的结果随旧任务丢弃。 */
-  private enqueue(id: string): Promise<void> {
-    this.tail = this.tail.then(async () => {
-      const task = this.tasks.get(id);
-      if (task === undefined) return;
-      try {
-        const file = await this.upload<AgentFileAttachment>(
-          `/api/agent/uploads?name=${encodeURIComponent(task.file.name)}`,
-          task.file,
-          task.controller.signal,
-        );
-        if (task.controller.signal.aborted) return;
-        this.tasks.delete(id);
-        if (task.source_path !== null) this.source_paths.set(file.uploadId, task.source_path);
-        this.replace(id, file);
-      } catch {
-        if (task.controller.signal.aborted) return;
-        this.replace(id, {
-          kind: "upload",
-          id,
-          name: task.file.name,
-          size: task.file.size,
-          status: "failed",
-        });
-      }
-    });
-    return this.tail;
-  }
-
-  /** 根据上传身份原位替换，占位期间追加的正文和批注继续保留。 */
-  private replace(id: string, attachment: AgentDraftAttachment): void {
-    this.write({
-      ...this.value,
-      attachments: this.value.attachments.map((item) =>
-        item.kind === "upload" && item.id === id ? attachment : item,
-      ),
-    });
+  /** 生成新快照并广播给全部订阅者。 */
+  private publish(text: string): void {
+    this.value = { text, pending_uploads: this.uploads.size };
+    for (const listener of this.listeners) listener();
   }
 }

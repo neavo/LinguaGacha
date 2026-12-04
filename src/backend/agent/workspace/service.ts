@@ -176,7 +176,7 @@ export class AgentWorkspaceService {
         count: counts.get(file.file_path) ?? 0,
       })),
       ...(this.upload_store?.list() ?? []).map((file): AgentFileCandidate => ({
-        kind: "upload",
+        kind: file.imageMimeType === null ? "upload" : "image",
         path: file.path,
         size: file.size,
       })),
@@ -248,7 +248,7 @@ export class AgentWorkspaceService {
   private describe_target(target: WorkspacePath): AgentFile & { mime: string | null } {
     const upload =
       target.scope === "uploads"
-        ? this.uploads.list().find((file) => file.path === decodeURIComponent(target.href))
+        ? this.uploads.find_by_path(decodeURIComponent(target.href))
         : undefined;
     const filename = path.basename(target.path);
     const mime = upload?.imageMimeType ?? resolve_workspace_image_mime(filename);
@@ -1097,7 +1097,7 @@ export type AgentWorkspacePort = Pick<
   | "describe_file"
   | "invalidate_links"
 > & {
-  uploads: Pick<AgentUploadStore, "upload" | "get" | "read_image" | "open">;
+  uploads: Pick<AgentUploadStore, "upload" | "find_by_path" | "read_image" | "open">;
 };
 
 /** 比较绝对路径的目录边界，包含根目录本身。 */

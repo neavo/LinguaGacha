@@ -11,11 +11,13 @@ import { AppTable } from "@frontend/widgets/app-table/app-table";
 import type {
   AppTableColumn,
   AppTableSelectionChange,
+  AppTableScrollTarget,
   AppTableSortState,
 } from "@frontend/widgets/app-table/app-table-types";
 
 type WorkbenchFileTableProps = {
   entries: WorkbenchFileEntry[];
+  scroll_to_row?: AppTableScrollTarget | undefined;
   selected_entry_ids: string[];
   active_entry_id: string | null;
   anchor_entry_id: string | null;
@@ -139,6 +141,7 @@ export function WorkbenchFileTable(props: WorkbenchFileTableProps): JSX.Element 
           sort_state={sort_state}
           get_row_id={(entry) => entry.file_path}
           on_selection_change={props.on_selection_change}
+          scroll_to_row={props.scroll_to_row}
           on_sort_change={set_sort_state}
           on_reorder={props.on_reorder}
           reorder_disabled={props.readonly}

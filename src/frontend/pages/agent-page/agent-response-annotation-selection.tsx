@@ -19,7 +19,7 @@ import {
   type VirtualElement,
 } from "@floating-ui/react-dom";
 
-import type { AgentResponseAnnotationAttachment } from "@shared/agent";
+import type { AgentResponseAnnotation } from "@shared/agent-reference";
 import { useI18n } from "@frontend/app/locale/locale-context";
 import { AppButton } from "@frontend/widgets/app-button";
 import { AgentResponseAnnotationEditor } from "./agent-response-annotation";
@@ -40,7 +40,7 @@ type AnnotationSelection = AnnotationTarget &
 type AgentResponseAnnotationSelectionProps = {
   children: ReactNode;
   disabled: boolean;
-  on_add: (annotation: AgentResponseAnnotationAttachment) => void;
+  on_add: (annotation: AgentResponseAnnotation) => void;
 };
 
 /** 原生选区由浏览器拥有，此组件统一同步动作条并冻结进入编辑的引用。 */
@@ -189,7 +189,6 @@ export function AgentResponseAnnotationSelection(
   const submit = (): void => {
     if (selection?.mode !== "editing") return;
     props.on_add({
-      kind: "response_annotation",
       selectedText: selection.selectedText,
       comment: selection.comment.trim(),
     });

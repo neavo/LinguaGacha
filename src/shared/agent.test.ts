@@ -1,4 +1,3 @@
-import { uploaded_file } from "../test/agent-upload-fixture";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -39,68 +38,21 @@ describe("Agent 用户消息协议", () => {
     expect(normalize_agent_user_message_text(" \n 先  用 \n处理 \t")).toBe("先  用 \n处理");
   });
 
-  it("规范文本与有序附件，并允许纯附件消息", () => {
-    expect(
-      normalize_agent_message_input({
-        text: "  处理附件  ",
-        attachments: [
-          uploaded_file("image-a"),
-          { kind: "response_annotation", selectedText: " 旧回复 ", comment: " 改写 " },
-        ],
-      }),
-    ).toEqual({
-      text: "处理附件",
-      attachments: [
-        uploaded_file("image-a"),
-        { kind: "response_annotation", selectedText: "旧回复", comment: "改写" },
-      ],
-    });
-    expect(
-      normalize_agent_message_input({
-        text: "",
-        attachments: [{ kind: "response_annotation", selectedText: "旧回复", comment: " \n " }],
-      }),
-    ).toEqual({
-      text: "",
-      attachments: [{ kind: "response_annotation", selectedText: "旧回复", comment: "" }],
-    });
-    expect(normalize_agent_message_input({ text: "", attachments: [] })).toBeNull();
-    expect(normalize_agent_message_input({ text: "正文" })).toBeNull();
-    expect(normalize_agent_message_input({ text: "正文", attachments: [1] })).toBeNull();
-    expect(
-      normalize_agent_message_input({
-        text: "",
-        attachments: [{ kind: "response_annotation", selectedText: " ", comment: "评论" }],
-      }),
-    ).toBeNull();
-  });
-
-  it("请求只信任上传身份，快照保留后端记录并拒绝旧图片载荷", () => {
-    const file = uploaded_file("known");
-    expect(
-      normalize_agent_message_input(
-        { text: "", attachments: [{ kind: "file", uploadId: "known", path: "../../private" }] },
-        () => file,
-      ),
-    ).toEqual({ text: "", attachments: [file] });
-    expect(
-      normalize_agent_message_input({
-        text: "",
-        attachments: [{ kind: "image", webpBase64: "old" }],
-      }),
-    ).toBeNull();
+  it("消息只投影有效正文，包括纯图片和批注引用", () => {
+    const text = '@image("uploads/shot.png") @annotation("旧回复")';
+    expect(normalize_agent_message_input({ text: "  " + text + "  " })).toEqual({ text });
+    expect(normalize_agent_message_input({ text: "  " })).toBeNull();
+    expect(normalize_agent_message_input({ text: 1 })).toBeNull();
   });
 
   it("规范轮次修订的目标身份与替换消息", () => {
     expect(
       normalize_agent_revision_request({
         entryId: "assistant-1",
-        message: { text: " 修订 ", attachments: [] },
+        message: { text: " 修订 " },
       }),
-    ).toEqual({ entryId: "assistant-1", message: { text: "修订", attachments: [] } });
-    expect(
-      normalize_agent_revision_request({ entryId: "", message: { text: "修订", attachments: [] } }),
-    ).toBeNull();
+    ).toEqual({ entryId: "assistant-1", message: { text: "修订" } });
+    expect(normalize_agent_revision_request({ entryId: "", message: { text: "修订" } })).toBeNull();
     expect(normalize_agent_revision_request({ entryId: "assistant-1" })).toBeNull();
   });
 });

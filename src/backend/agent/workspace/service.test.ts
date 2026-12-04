@@ -497,6 +497,11 @@ describe("AgentWorkspaceService", () => {
       new Blob([new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10])]).stream(),
       new AbortController().signal,
     );
+    expect(await fixture.service.list_files()).toContainEqual({
+      kind: "image",
+      path: file.path,
+      size: file.size,
+    });
     const href = file.path.split("/").map(encodeURIComponent).join("/");
     expect(fixture.service.describe_file(href)).toMatchObject({
       path: href,

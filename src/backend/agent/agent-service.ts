@@ -317,11 +317,7 @@ export class AgentService {
     return this.workspace.uploads.open(id);
   }
 
-  /** 请求附件只提交身份，完整元数据取自当前上传记录。 */
-  private readonly resolve_file = (id: string): AgentFileAttachment =>
-    this.workspace.uploads.get(id);
-
-  /** 附件转换后先复核执行归属，已取消的旧执行沿取消回执收尾。 */
+  /** 准备图片后先复核执行归属，已取消的旧执行沿取消回执收尾。 */
   private async prepare_message(message: AgentMessageInput): Promise<PreparedAgentMessage> {
     const execution = this.execution;
     const prepared = await prepare_agent_message(message, this.workspace.uploads, this.images);
@@ -644,7 +640,7 @@ export class AgentService {
     return { ...this.ack(), status: chat.state.commands[commandId]!.status };
   }
 
-  /** 运行中入队，空闲时占用租约并完成模型与附件预检。 */
+  /** 运行中入队，空闲时占用租约并完成模型与图片预检。 */
   public async send_message(request: JsonRecord): Promise<AgentCommandAck> {
     const chat = await this.command_chat(request["chatId"] ?? this.chat_id);
     this.assert_queue_available();
@@ -663,11 +659,11 @@ export class AgentService {
     const run = this.begin_run(read_input_command_id(request));
     return this.accept(run, () => this.prepare_run(chat, run, message));
   }
-  /** 编辑只作用于尚未发送的草稿，附件身份在服务边界解析。 */
+  /** 编辑只作用于尚未发送的队列项。 */
   public async update_queued_message(request: JsonRecord): Promise<AgentCommandAck> {
     const chat = await this.command_chat(request["chatId"] ?? this.chat_id);
     this.assert_queue_available();
-    const { id, message } = read_queue_message_request(request, this.resolve_file);
+    const { id, message } = read_queue_message_request(request);
     await chat.change_queue((queue) => queue.update(id, message));
     return this.ack();
   }
@@ -742,7 +738,7 @@ export class AgentService {
     );
     const failed =
       round?.kind === "user_message" && round.delivery === "round" && round.status === "error";
-    const message = read_agent_continue_message(request, this.resolve_file);
+    const message = read_agent_continue_message(request);
     const has_items = chat.queue.has_items;
     if (!has_items && !failed) throw agent_queue_validation_error("agent_continue_unavailable");
     if (message !== null && !has_items)
@@ -810,7 +806,7 @@ export class AgentService {
       });
     this.assert_available();
     if (this.execution !== null) throw new AppErrors.AppError("runtime.busy");
-    const revision = normalize_agent_revision_request(request, this.resolve_file);
+    const revision = normalize_agent_revision_request(request);
     if (revision === null) throw agent_queue_validation_error("agent_revision_unavailable");
     const entries = chat.entries;
     const index = entries.findIndex((entry) => entry.id === revision.entryId);
@@ -825,8 +821,6 @@ export class AgentService {
         ? target.delivery === "round" && target.status !== "running"
         : target?.kind === "assistant_message" &&
           target.status !== "running" &&
-          revision.message.text !== "" &&
-          revision.message.attachments.length === 0 &&
           !entries.some(
             (entry, position) =>
               position > index &&
@@ -1041,7 +1035,7 @@ export class AgentService {
     return () => this.drive(chat, run, accepted);
   }
 
-  /** 显式发送与队列接续共用附件、模型准备和 SDK 受理。 */
+  /** 显式发送与队列接续共用图片、模型准备和 SDK 受理。 */
   private async prepare_round(
     chat: AgentChat,
     execution: AgentExecution,
@@ -1560,9 +1554,9 @@ export class AgentService {
     if (this.chat === null) throw new AppErrors.AppError("request.validation_failed");
     return this.chat;
   }
-  /** 统一解析用户消息与附件引用，非法输入在入队前拒绝。 */
+  /** 新用户消息要求正文非空，图片在发送前解析。 */
   private read_message(value: unknown): AgentMessageInput {
-    const message = normalize_agent_message_input(value, this.resolve_file);
+    const message = normalize_agent_message_input(value);
     if (message === null) throw new AppErrors.AppError("request.validation_failed");
     return message;
   }
@@ -1637,25 +1631,19 @@ function read_queue_id(request: JsonRecord): string {
 }
 
 /** 修改请求在服务边界拆出身份与待归一化消息。 */
-function read_queue_message_request(
-  request: JsonRecord,
-  resolve_file: (id: string) => AgentFileAttachment,
-): {
+function read_queue_message_request(request: JsonRecord): {
   id: string;
   message: AgentMessageInput;
 } {
-  const message = normalize_agent_message_input(request["message"], resolve_file);
+  const message = normalize_agent_message_input(request["message"]);
   if (message === null) throw agent_queue_validation_error("agent_input_queue_invalid_message");
   return { id: read_queue_id(request), message };
 }
 
 /** 空 continue 不制造消息。携带 message 时仍复用完整用户消息边界。 */
-function read_agent_continue_message(
-  request: JsonRecord,
-  resolve_file: (id: string) => AgentFileAttachment,
-): AgentMessageInput | null {
+function read_agent_continue_message(request: JsonRecord): AgentMessageInput | null {
   if (!Object.hasOwn(request, "message")) return null;
-  const message = normalize_agent_message_input(request["message"], resolve_file);
+  const message = normalize_agent_message_input(request["message"]);
   if (message === null) throw agent_queue_validation_error("agent_continue_invalid_message");
   return message;
 }

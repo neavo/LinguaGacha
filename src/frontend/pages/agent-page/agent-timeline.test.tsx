@@ -170,6 +170,8 @@ describe("AgentTimeline", () => {
       ),
     );
     const items = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')];
+    expect(items.some((item) => item.textContent === "app.action.delete")).toBe(false);
+    expect(document.querySelector('[role="separator"]')).toBeNull();
     await act(async () =>
       items.find((item) => item.textContent === "agent_page.link.copy")!.click(),
     );
@@ -182,7 +184,6 @@ describe("AgentTimeline", () => {
       id: "user-steer",
       delivery: "steer",
       text: "立即补充",
-      attachments: [],
       status: "success",
       createdAt: 2_000,
       endedAt: 2_000,
@@ -712,8 +713,7 @@ function user_entry(
     id,
     delivery: "round" as const,
     averageTokensPerSecond: null,
-    text,
-    attachments: images.map((id) => uploaded_file(id)),
+    text: [text, ...images.map((id) => '@image("' + uploaded_file(id).path + '")')].join(" "),
     status,
     createdAt,
     endedAt,

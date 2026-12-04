@@ -5,7 +5,6 @@ export const de_de_agent_page = {
     save_as: "Speichern unter",
   },
   link: {
-    open: "Link öffnen",
     copy: "Link kopieren",
     copy_selection: "Ausgewählten Text kopieren",
     jump_to_anchor: "Zum Anker springen",
@@ -84,9 +83,7 @@ export const de_de_agent_page = {
     no_matches: "Keine passenden Einträge …",
   },
   annotation: {
-    title: "Anmerkung",
     add: "Anmerkung hinzufügen",
-    edit: "Anmerkung bearbeiten",
     selected_text: "Text",
     user_comment: "Anmerkung",
     comment_placeholder: "Ausgewählten Text kommentieren …",
@@ -150,8 +147,6 @@ export const de_de_agent_page = {
     queue: "Vorgemerkte Nachricht wird bearbeitet",
   },
   queue: {
-    no_message_text: "Kein Nachrichtentext",
-    attachments: "{count} Anhänge",
     send_now: "Jetzt senden",
     sending: "Wird gesendet",
     delete: "Nachricht löschen",
@@ -175,14 +170,15 @@ export const de_de_agent_page = {
     output: "Ausgabe",
   },
   round: {
+    no_message_text: "Kein Nachrichtentext",
     running: "Wird seit {duration} verarbeitet",
     success: "Abgeschlossen · {duration}",
     error: "Fehlgeschlagen · {duration}",
     stopped: "Gestoppt · {duration}",
   },
   upload: {
-    uploading: "Wird hochgeladen",
     failed: "Upload fehlgeschlagen",
+    image_limit: "Pro Nachricht können bis zu {count} Bilder gesendet werden",
   },
   file_saved: "Datei gespeichert",
   error: {

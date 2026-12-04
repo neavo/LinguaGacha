@@ -20,7 +20,6 @@ const running: RoundEntry = {
   delivery: "round",
   id: "current",
   text: "开始",
-  attachments: [],
   status: "running",
   createdAt: 0,
   endedAt: null,

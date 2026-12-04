@@ -10,7 +10,6 @@ import type { AgentInputCommandKind, AgentInputCommandStatus } from "../../share
 import type { AgentEntryStatus, AgentMessageInput } from "../../shared/agent";
 import type { AgentInputQueueState } from "./agent-input-queue";
 import { AppError } from "../../shared/error";
-import { normalize_agent_message_input } from "../../shared/agent";
 
 export const AGENT_INPUT_ENTRY_KIND = "linguagacha.input";
 
@@ -20,19 +19,26 @@ export function read_agent_input(
   submission: SubmissionRecord | undefined,
   state: Readonly<AgentChatData>,
 ): AgentInputRecord | undefined {
-  if (entry?.kind !== AGENT_INPUT_ENTRY_KIND)
-    return submission?.requestId === undefined ? undefined : state.inputs[submission.requestId];
-  const data = entry.data;
+  const is_input_entry = entry?.kind === AGENT_INPUT_ENTRY_KIND;
+  const request_id = submission?.requestId;
+  const data = is_input_entry
+    ? entry.data
+    : request_id === undefined
+      ? undefined
+      : state.inputs[request_id];
+  if (data === undefined && !is_input_entry) return undefined;
   if (!is_json_record(data)) throw new AppError("file.invalid_structure");
   const { roundId, message, delivery } = data;
   if (
     typeof roundId !== "string" ||
     roundId === "" ||
     (delivery !== "round" && delivery !== "steer" && delivery !== "hidden") ||
-    normalize_agent_message_input(message) === null
+    !is_json_record(message) ||
+    typeof message["text"] !== "string"
   )
     throw new AppError("file.invalid_structure");
-  return data as AgentInputRecord;
+  // 旧记录可能只含附件。保留历史身份与空正文，并忽略旧字段。
+  return { roundId, delivery, message: { text: message["text"].trim() } };
 }
 
 /** 产品输入关联 SDK 提交，隐藏继续输入仍属于原轮次。 */

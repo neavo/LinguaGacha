@@ -82,7 +82,8 @@ export function AgentComposer(props: AgentComposerProps): JSX.Element {
       render_actions={({ has_content, uploads_pending }, add_file, open_instructions) => {
         const continuing_queue = props.can_continue_queue && !running && !locked;
         // 主按钮只表达稳定动作：运行中有内容发送、空内容停止，暂停队列统一继续。
-        const stop_action = running && !has_content && !locked;
+        const has_input = has_content || uploads_pending;
+        const stop_action = running && !has_input && !locked;
         // 满队列只阻止会新增输入的动作；停止、保存和编辑不受容量提示影响。
         const queue_full_for_submit =
           props.queue_full && has_content && ((running && !locked) || continuing_queue);
@@ -98,7 +99,7 @@ export function AgentComposer(props: AgentComposerProps): JSX.Element {
         if (queue_full_for_submit) submit_label_key = "agent_page.queue.full";
         else if (continuing_queue) submit_label_key = "agent_page.action.continue";
         else if (stopping) submit_label_key = "agent_page.unavailable.settling";
-        else if (running && has_content) submit_label_key = "agent_page.action.send";
+        else if (running && has_input) submit_label_key = "agent_page.action.send";
         else if (compacting) submit_label_key = "agent_page.compaction.running";
         else if (running && props.stop_disabled) submit_label_key = "agent_page.action.applying";
         else if (stop_action) submit_label_key = "agent_page.action.stop";
@@ -140,10 +141,13 @@ export function AgentComposer(props: AgentComposerProps): JSX.Element {
                       onClick={stop_action ? () => void props.on_stop() : undefined}
                       disabled={stop_action ? !can_stop : !can_submit}
                       aria-label={contextual_submit_label}
-                      aria-busy={submit_command_active || undefined}
+                      aria-busy={submit_command_active || uploads_pending || undefined}
                       aria-keyshortcuts={stop_action ? undefined : "Enter"}
                     >
-                      {stopping || (compacting && stop_action) || submit_command_active ? (
+                      {stopping ||
+                      (compacting && stop_action) ||
+                      submit_command_active ||
+                      uploads_pending ? (
                         <LoaderCircle className="animate-spin" aria-hidden="true" />
                       ) : stop_action ? (
                         <Square aria-hidden="true" />

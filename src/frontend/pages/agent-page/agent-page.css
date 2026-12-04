@@ -323,152 +323,6 @@
   white-space: pre-wrap;
 }
 
-.agent-attachment-strip {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-  max-width: 100%;
-  padding: 4px 2px 2px;
-}
-
-.agent-attachment {
-  position: relative;
-  flex: 0 1 auto;
-  width: 192px;
-  min-width: 0;
-  height: 36px;
-  border: 1px solid var(--border);
-  border-radius: var(--ui-radius-button);
-  background: var(--muted);
-  color: var(--foreground);
-}
-
-.agent-attachment:hover,
-.agent-attachment:focus-within {
-  border-color: color-mix(in srgb, var(--primary) 28%, var(--border));
-  background: var(--accent);
-}
-
-.agent-attachment__body {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  width: 100%;
-  height: 100%;
-  padding: 0 8px;
-  border-radius: inherit;
-  color: inherit;
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-}
-
-.agent-attachment__body:disabled,
-.agent-attachment__body[aria-disabled="true"] {
-  cursor: default;
-}
-
-.agent-attachment__body:disabled {
-  opacity: 0.58;
-}
-
-.agent-attachment__body:focus-visible,
-.agent-attachment__remove:focus-visible {
-  outline: 1px solid var(--ring);
-  outline-offset: -1px;
-}
-
-.agent-attachment__preview {
-  /* Flex 让图片百分比尺寸直接跟随外框，避免固有宽高比撑高 Grid 自动轨道。 */
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  flex: 0 0 24px;
-  width: 24px;
-  height: 24px;
-  color: var(--primary);
-}
-
-.agent-attachment__preview svg {
-  width: 16px;
-  height: 16px;
-}
-
-.agent-attachment__preview[data-failed] {
-  color: var(--destructive);
-}
-
-.agent-attachment__preview img {
-  width: 100%;
-  height: 100%;
-  border-radius: var(--ui-radius-button);
-  object-fit: cover;
-  outline: 0.5px solid var(--border);
-  outline-offset: -0.5px;
-}
-
-.agent-attachment__name {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: var(--ui-font-size-12);
-  line-height: 1.4;
-}
-
-/* 与外壳同色的不透明背景遮住末尾文字，按钮出现时不挤动文件名。 */
-.agent-attachment__remove {
-  position: absolute;
-  top: 5px;
-  right: 5px;
-  display: grid;
-  place-items: center;
-  width: 24px;
-  height: 24px;
-  border: 0.5px solid var(--border);
-  border-radius: var(--ui-radius-button);
-  background: inherit;
-  box-shadow: -4px 0 0 var(--accent);
-  opacity: 0;
-  pointer-events: none;
-  cursor: pointer;
-}
-
-.agent-attachment:hover .agent-attachment__remove,
-.agent-attachment:focus-within .agent-attachment__remove {
-  opacity: 1;
-  pointer-events: auto;
-}
-
-.agent-attachment__remove:hover:not(:disabled) {
-  border-color: color-mix(in srgb, var(--foreground) 20%, var(--border));
-  background: var(--muted);
-}
-
-.agent-attachment__remove:disabled {
-  color: var(--muted-foreground);
-  cursor: default;
-}
-
-.agent-attachment__remove svg {
-  width: 14px;
-  height: 14px;
-}
-
-.agent-attachment__tooltip-text {
-  max-height: min(320px, 50vh);
-  overflow: auto;
-  white-space: pre-wrap;
-}
-
-@media (hover: none) {
-  .agent-attachment__remove {
-    opacity: 1;
-    pointer-events: auto;
-    box-shadow: -4px 0 0 var(--muted);
-  }
-}
 .agent-thinking-entry {
   overflow: hidden;
   width: 100%;
@@ -927,7 +781,7 @@
   box-sizing: border-box;
   display: grid;
   height: var(--agent-status-row-height);
-  grid-template-columns: 24px minmax(80px, 1fr) auto auto;
+  grid-template-columns: 24px minmax(0, 1fr) auto;
   align-items: center;
   gap: 6px;
   border: var(--agent-status-border);
@@ -976,13 +830,6 @@
   white-space: nowrap;
 }
 
-.agent-input-queue__attachments {
-  color: var(--muted-foreground);
-  font-size: var(--ui-font-size-12);
-  line-height: 1;
-  white-space: nowrap;
-}
-
 .agent-input-queue__actions {
   display: flex;
   align-items: center;
@@ -1000,16 +847,6 @@
 
 .agent-input-queue__actions button[aria-busy="true"] {
   color: var(--primary);
-}
-
-@container (max-width: 520px) {
-  .agent-input-queue__item {
-    grid-template-columns: 24px minmax(0, 1fr) auto;
-  }
-
-  .agent-input-queue__attachments {
-    display: none;
-  }
 }
 
 /* 底部操作面共用边界与背景，内容高度由各自布局拥有。 */
@@ -1650,6 +1487,7 @@
 /* 外层保持语法前后缀，只有内层文本参与省略。 */
 .agent-mention-token {
   display: inline-flex;
+  align-items: center;
   max-width: 100%;
   border-radius: var(--ui-radius-button);
   background: color-mix(in srgb, var(--primary) 12%, var(--muted));
@@ -1661,7 +1499,20 @@
   white-space: nowrap;
 }
 
-.agent-mention-token > span {
+.agent-mention-token > svg {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+  margin-inline-end: 4px;
+}
+
+.agent-mention-token__tooltip {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.agent-mention-token__value {
+  max-width: 28ch;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1681,7 +1532,7 @@ button.agent-mention-token {
   background: color-mix(in srgb, var(--primary) 18%, var(--muted));
 }
 
-.agent-composer__file-menu-anchor {
+.agent-composer__reference-menu-anchor {
   position: fixed;
   width: 0;
   height: 0;
