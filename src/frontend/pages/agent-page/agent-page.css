@@ -1833,10 +1833,8 @@ button.agent-mention-token {
 
 .agent-function-models__tooltip {
   display: grid;
-  grid-template-columns: max-content minmax(0, 1fr);
+  grid-template-columns: max-content max-content;
   gap: 4px 16px;
-  max-width: min(480px, calc(100vw - 48px));
-  overflow-wrap: anywhere;
 }
 .agent-function-models__name {
   min-width: 0;

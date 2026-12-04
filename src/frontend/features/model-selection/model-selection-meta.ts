@@ -14,11 +14,12 @@ export function find_model_provider_icon(
   return providers.find((entry) => entry.id === provider_id)?.icon ?? null;
 }
 
-/** 统一拼接「供应商名 · model_id」供 Tooltip 消歧。 */
+/** 统一拼接「供应商名 · model_id · 思考等级」供 Tooltip 消歧与展示。 */
 export function format_model_selection_tooltip(
   model: Pick<ModelSelectionMenuOption, "provider_name" | "model_id">,
+  thinking_label?: string,
 ): string {
-  return [model.provider_name, model.model_id].filter(Boolean).join(" · ");
+  return [model.provider_name, model.model_id, thinking_label].filter(Boolean).join(" · ");
 }
 
 /** 模型管理与任务入口共享同一思考等级文案。 */

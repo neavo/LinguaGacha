@@ -126,7 +126,13 @@ describe("ModelSelectionMenu", () => {
     await act(async () =>
       model.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "ArrowRight" })),
     );
-    expect(document.querySelector('[role="menuitemradio"]')).not.toBeNull();
+    const radio_group = document.querySelector<HTMLElement>(
+      '[data-slot="dropdown-menu-radio-group"][data-model-usage="agent_batch_translation"]',
+    );
+    expect(radio_group).not.toBeNull();
+    expect(radio_group?.querySelector('[role="menuitemradio"][data-checked]')?.textContent).toBe(
+      "app.model.thinking_level.high",
+    );
     expect(controller.select_model).not.toHaveBeenCalled();
     await act(async () => {
       model.focus();

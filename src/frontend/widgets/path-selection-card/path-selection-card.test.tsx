@@ -74,7 +74,7 @@ it("已选名称只在带路径时提供完整路径提示", async () => {
       ),
     );
     expect(
-      container.querySelector('.path-selection-card__trigger [data-slot="tooltip-trigger"]'),
+      container.querySelector(".path-selection-card__trigger [data-tooltip-trigger]"),
     ).toBeNull();
 
     const path = "E:/very/long/folder/source.txt";
@@ -86,7 +86,7 @@ it("已选名称只在带路径时提供完整路径提示", async () => {
       ),
     );
     const trigger = container.querySelector<HTMLElement>(
-      '.path-selection-card__trigger [data-slot="tooltip-trigger"]',
+      ".path-selection-card__trigger [data-tooltip-trigger]",
     )!;
     expect(container.querySelector("button")?.textContent).toBe("source.txt");
     await act(async () => {

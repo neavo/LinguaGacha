@@ -62,7 +62,7 @@ describe("AgentComposerModelControls", () => {
     container.remove();
   });
 
-  it("功能提示展示供应商与 model_id 消歧，跟随项保留简短说明", async () => {
+  it("功能提示展示供应商、model_id 与思考等级，跟随项保留简短说明", async () => {
     controller.snapshot.models.push({
       ...controller.snapshot.models[0]!,
       id: "c",
@@ -86,11 +86,17 @@ describe("AgentComposerModelControls", () => {
     const first_map = read_tooltip_map();
     expect(first_map.get("app.model.usage.agent_search")).toBe("DeepSeek");
     expect(first_map.get("app.model.usage.agent_batch_translation")).toBe("app.model.usage.follow");
-    expect(first_map.get("app.model.usage.agent")).toBe("OpenAI · gpt-4.1");
-    expect(first_map.get("app.model.usage.agent_media")).toBe("OpenAI · gemini-media");
+    expect(first_map.get("app.model.usage.agent")).toBe(
+      "OpenAI · gpt-4.1 · app.model.thinking_level.off",
+    );
+    expect(first_map.get("app.model.usage.agent_media")).toBe(
+      "OpenAI · gemini-media · app.model.thinking_level.off",
+    );
     controller.snapshot.models[0]!.model_id = "gpt-5";
     await render();
-    expect(read_tooltip_map().get("app.model.usage.agent")).toBe("OpenAI · gpt-5");
+    expect(read_tooltip_map().get("app.model.usage.agent")).toBe(
+      "OpenAI · gpt-5 · app.model.thinking_level.off",
+    );
     await act(async () => trigger.click());
     expect(document.querySelector('[role="tooltip"]')).toBeNull();
     expect(document.querySelector('[role="dialog"]')).not.toBeNull();
