@@ -41,7 +41,6 @@ export class AgentExecutionRuntime {
   public readonly nodeExecutable: string;
   public readonly binDirectory: string; // 随包原生工具与命令包装器。
   public readonly agentRuntimeDirectory: string; // bootstrap 与公开 `@lg/*`。
-  public readonly agentNodeSeedDirectory: string; // 首次初始化用户 Node 环境的模板。
   public readonly agentNpmCliDirectory: string; // 随应用固定版本的 npm 实现。
   public readonly fontsDirectory: string; // 应用随附字体，Agent 工作区只读引用。
   public readonly nodeRoot: string; // 跨应用更新保留的用户 npm 工程。
@@ -60,7 +59,6 @@ export class AgentExecutionRuntime {
     private readonly options: {
       binDirectory: string;
       agentRuntimeDirectory: string;
-      agentNodeSeedDirectory: string;
       agentNpmCliDirectory: string;
       fontsDirectory: string;
       executablePath?: string;
@@ -78,7 +76,6 @@ export class AgentExecutionRuntime {
     this.nodeExecutable = path.resolve(options.executablePath ?? process.execPath);
     this.binDirectory = path.resolve(options.binDirectory);
     this.agentRuntimeDirectory = path.resolve(options.agentRuntimeDirectory);
-    this.agentNodeSeedDirectory = path.resolve(options.agentNodeSeedDirectory);
     this.agentNpmCliDirectory = path.resolve(options.agentNpmCliDirectory);
     this.fontsDirectory = path.resolve(options.fontsDirectory);
     this.nodeRoot = path.resolve(options.paths.get_agent_node_root_dir());
@@ -201,11 +198,7 @@ export class AgentExecutionRuntime {
         const result = await owner.launch(
           {
             executable: this.nodeExecutable,
-            args: [
-              path.join(this.agentRuntimeDirectory, "prepare.mjs"),
-              this.agentNodeSeedDirectory,
-              this.nodeRoot,
-            ],
+            args: [path.join(this.agentRuntimeDirectory, "prepare.mjs"), this.nodeRoot],
             cwd: this.agentRuntimeDirectory,
             env,
             stdout: path.join(logs, request.stdoutPath),

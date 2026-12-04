@@ -56,7 +56,6 @@ function resolve_resources(root) {
     fontsDirectory: path.join(root, "fonts"),
     binDirectory: path.join(root, "bin"),
     backendParsersDirectory: path.join(root, "backend-parsers"),
-    agentNodeSeedDirectory: path.join(root, "agent-node-seed"),
     agentNpmCliDirectory: path.join(root, "agent-npm-cli"),
     agentRuntimeDirectory: path.join(root, "agent-runtime"),
   };

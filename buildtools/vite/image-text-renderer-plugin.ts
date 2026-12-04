@@ -9,8 +9,12 @@ const PROJECT_ROOT = fileURLToPath(new URL("../..", import.meta.url));
 /** 将 Chromium 排版器编译为 IIFE 字符串，主进程无需读取外置脚本。 */
 export function image_text_renderer_plugin(root = PROJECT_ROOT): Plugin {
   const entry = path.join(root, "src/native/image-text-renderer.ts");
+  let minify = false;
   return {
     name: "linguagacha-image-text-renderer",
+    configResolved(config) {
+      minify = config.command === "build";
+    },
     resolveId(id) {
       if (id === VIRTUAL_ID) return RESOLVED_ID;
     },
@@ -23,7 +27,7 @@ export function image_text_renderer_plugin(root = PROJECT_ROOT): Plugin {
         build: {
           write: false,
           target: "chrome160",
-          minify: false,
+          minify,
           lib: {
             entry,
             formats: ["iife"],

@@ -99,13 +99,6 @@
     "write-excel-file": "^4.1.1",
     "yaml": "^2.9.1"
   },
-  "agentNodeSeedPackages": [
-    "chardet",
-    "iconv-lite",
-    "remark-gfm",
-    "remark-parse",
-    "unified"
-  ],
   "backendParserPackages": [
     "@ruby/prism",
     "oxc-parser",

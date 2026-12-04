@@ -27,7 +27,6 @@ it("独立脚本共享一次环境准备，取消一条执行不影响另一条"
   const execution = new AgentExecutionRuntime({
     binDirectory: bin,
     agentRuntimeDirectory: path.join(root.path, "runtime"),
-    agentNodeSeedDirectory: path.join(root.path, "seed"),
     agentNpmCliDirectory: path.join(root.path, "npm"),
     fontsDirectory: path.join(root.path, "fonts"),
     executablePath: process.execPath,

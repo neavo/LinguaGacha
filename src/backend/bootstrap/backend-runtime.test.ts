@@ -14,7 +14,6 @@ const RESOURCES = {
   fontsDirectory: "E:/app/fonts",
   binDirectory: "E:/app/bin",
   backendParsersDirectory: "E:/app/backend-parsers",
-  agentNodeSeedDirectory: "E:/app/agent-node-seed",
   agentNpmCliDirectory: "E:/app/agent-npm-cli",
   agentRuntimeDirectory: "E:/app/agent-runtime",
 } as const;

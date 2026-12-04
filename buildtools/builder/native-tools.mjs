@@ -15,7 +15,7 @@ export function resolve_builder_arch(arch) {
   return name;
 }
 
-/** afterPack 只负责目标平台产物，共享 npm 与种子在资源生成阶段完成。 */
+/** afterPack 只负责目标平台产物，共享 npm 在资源生成阶段完成。 */
 export async function deploy_packaged_tools({ root, appDirectory, binDirectory, platform, arch }) {
   if (platform === "win32") {
     for (const name of ["cli", "berserker"]) {

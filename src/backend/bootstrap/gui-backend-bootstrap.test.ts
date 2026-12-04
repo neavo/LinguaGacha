@@ -1198,7 +1198,6 @@ function create_options(app_root: string) {
       fontsDirectory: path.join(app_root, "fonts"),
       binDirectory: path.join(app_root, "bin"),
       backendParsersDirectory: path.join(app_root, "backend-parsers"),
-      agentNodeSeedDirectory: path.join(app_root, "agent-node-seed"),
       agentNpmCliDirectory: path.join(app_root, "agent-npm-cli"),
       agentRuntimeDirectory: path.join(app_root, "agent-runtime"),
     },

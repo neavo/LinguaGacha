@@ -6,7 +6,6 @@ export type AppResources = Readonly<{
   fontsDirectory: string; // 界面、PDF 与图片文字宿主共用字体。
   binDirectory: string; // 随包原生工具与命令包装器。
   backendParsersDirectory: string; // Backend/CLI 动态解析器。
-  agentNodeSeedDirectory: string; // 用户 Node 环境的首次初始化模板。
   agentNpmCliDirectory: string; // Agent 使用的固定版本 npm。
   agentRuntimeDirectory: string; // Agent 入口、Worker 与公开 SDK。
 }>;
@@ -28,7 +27,6 @@ export function resolve_app_resources(args: {
     ),
     binDirectory: path.join(resources, "bin"),
     backendParsersDirectory: path.join(resources, "backend-parsers"),
-    agentNodeSeedDirectory: path.join(resources, "agent-node-seed"),
     agentNpmCliDirectory: path.join(resources, "agent-npm-cli"),
     agentRuntimeDirectory: path.join(resources, "agent-runtime"),
   };

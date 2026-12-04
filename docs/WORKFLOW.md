@@ -261,9 +261,9 @@ Windows 启动器或更新器变化时，在对应的 `cli` 或 `berserker` Go m
 
 - 使用 `npm exec -- asar list <app.asar 路径>` 检查应用入口、前端资源及文件范围。用户数据、项目源码和原始应用依赖树应排除。
 - Electron 语言资源与 `LOCALES` 一致。
-- `resources/` 顶层由 `app.asar`、`builtin/`、`fonts/`、`bin/`、`backend-parsers/`、`agent-node-seed/`、`agent-npm-cli/`、`agent-runtime/` 组成，不存在发行 `workspace/`。
+- `resources/` 顶层由 `app.asar`、`builtin/`、`fonts/`、`bin/`、`backend-parsers/`、`agent-npm-cli/`、`agent-runtime/` 组成，不存在发行 `workspace/`。
 - `bin/` 直接平铺目标平台工具；`backend-parsers/` 只含 Backend/CLI 动态解析器；`agent-runtime/` 只含一次 Vite 构建生成的入口、平铺共享 chunk 与公开 `@lg/*`。
-- `agent-node-seed/` 只包含用户第三方依赖模板，排除 `@lg/*`；`agent-npm-cli/` 完整复制锁定版本的 npm。`app.asar` 不含 `builtin/` 和字体。
+- `agent-npm-cli/` 部署锁定版本 npm 的运行时文件；用户 Node 工程首次使用时直接初始化。`app.asar` 不含 `builtin/` 和字体。
 - `runAsNode` fuse 保持开启，供工作区启动 Electron Node 子进程。
 - Windows 启动器和更新器完成对应 Go module 的测试与构建。
 
@@ -313,7 +313,7 @@ Pi Durable 升级涉及工程对话存储时，先备份 `.lg`。回退到旧版
 - 默认代理与连接关闭：`npm test -- src/native/local-proxy.test.ts`。
 - 进程监管器 `supervisor`：在 `buildtools/builder/supervisor/` 执行 `go test ./...`，Windows 覆盖租约、正常退出后的后代回收和保留旧 Job 句柄的接管。
 - Windows Node 启动器：在 `buildtools/builder/node/` 执行 `go test ./...`，验证 Unicode、空参数、stdio 和退出码。
-- 构建变化执行 `npm run build`，再设置上表的发行可执行文件与资源目录，运行 `npm/index.test.ts` 和 `bootstrap.test.ts`。检查 npm 运行文件、可搬移种子及目标架构的辅助程序。
+- 构建变化执行 `npm run build`，再设置上表的发行可执行文件与资源目录，运行 `npm/index.test.ts` 和 `bootstrap.test.ts`。检查 npm 运行文件、共享 Node 工程初始化及目标架构的辅助程序。
 - 升级随包工具时更新各平台的归档摘要。uv 使用官方 GitHub Release 的 SHA-256，aria2 使用平台包的 npm `dist.integrity`。
 - uv 部署通过资源构建与上述 uv 集成测试验证。发行 `bin/uv[.exe] --version` 应与 `bundledTools.uv` 一致。Windows 发行验收运行上述工作区集成测试。
 - aria2 部署通过资源构建验证；共享下载与代理桥运行 `src/native/aria2-download.test.ts`、`src/native/local-proxy.test.ts`，`PATH` 与环境注入运行 `src/backend/agent/execution/runtime.test.ts`。`bootstrap.test.ts` 验证命令与应用代理的接入。发行验收通过 `bin/aria2c[.exe] --version`，版本应与 `bundledTools.aria2` 一致。

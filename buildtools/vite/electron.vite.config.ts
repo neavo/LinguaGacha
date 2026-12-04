@@ -3,6 +3,7 @@ import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
 import type { Plugin } from "vite";
 
+import { pi_model_data_generated_at } from "./pi-model-data";
 import { frontend_resolve_alias, project_path } from "./project-paths";
 import { renderer_runtime_reload } from "./renderer-runtime-reload";
 import { image_text_renderer_plugin } from "./image-text-renderer-plugin";
@@ -11,8 +12,16 @@ export default defineConfig(({ command }) => {
   // 开发进程持续读取这些产物，发行构建必须使用独立输出。
   const output_root = command === "serve" ? "build/dev" : "build";
   const desktop_dist_dir = project_path(output_root, "dist-electron");
+  const minify = command === "build";
+  // Node 默认 assert 依赖源码行生成诊断；main 只保留换行，其余生产压缩照常执行。
+  const main_minify = minify
+    ? { compress: true, mangle: true, codegen: { removeWhitespace: false } }
+    : false;
   return {
     main: {
+      define: {
+        __PI_MODEL_DATA_GENERATED_AT__: JSON.stringify(pi_model_data_generated_at),
+      },
       plugins: [
         image_text_renderer_plugin(),
         {
@@ -27,6 +36,7 @@ export default defineConfig(({ command }) => {
       ],
       build: {
         outDir: desktop_dist_dir,
+        minify: false,
         rolldownOptions: {
           input: {
             index: project_path("src/index.ts"),
@@ -46,6 +56,7 @@ export default defineConfig(({ command }) => {
           },
           output: {
             entryFileNames: "[name].js",
+            minify: main_minify,
           },
         },
       },
@@ -54,6 +65,7 @@ export default defineConfig(({ command }) => {
       build: {
         outDir: desktop_dist_dir,
         emptyOutDir: false,
+        minify,
         rolldownOptions: {
           input: {
             preload: project_path("src/gui/preload/index.ts"),
@@ -101,6 +113,7 @@ export default defineConfig(({ command }) => {
       ],
       build: {
         outDir: project_path(output_root, "dist"),
+        minify,
         rolldownOptions: {
           input: {
             index: project_path("src/frontend/index.html"),

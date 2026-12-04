@@ -94,7 +94,6 @@ async function create_fixture(
   const execution = new AgentExecutionRuntime({
     binDirectory: resources.binDirectory,
     agentRuntimeDirectory: resources.agentRuntimeDirectory,
-    agentNodeSeedDirectory: resources.agentNodeSeedDirectory,
     agentNpmCliDirectory: resources.agentNpmCliDirectory,
     fontsDirectory: resources.fontsDirectory,
     executablePath: electron,
@@ -313,7 +312,7 @@ it("环境准备保留用户依赖与配置，清单缺失或损坏时可经 SDK
     await fixture.run("// 再次准备环境。");
     expect(await readFile(path.join(historical, "package.json"), "utf8")).toBe('{"version":"old"}');
     expect(await read_manifest()).toMatchObject({ custom: "keep" });
-    expect((await read_manifest()).dependencies["lg-cli-fixture"]).toBeUndefined();
+    expect((await read_manifest()).dependencies?.["lg-cli-fixture"]).toBeUndefined();
     expect(await readFile(path.join(fixture.shared, "npmrc"), "utf8")).toBe(config);
 
     await writeFile(manifest_path, "{ broken");

@@ -144,7 +144,6 @@ export class GuiBackendBootstrap {
         binDirectory: this.options.resources.binDirectory,
         fontsDirectory: this.options.resources.fontsDirectory,
         agentRuntimeDirectory: this.options.resources.agentRuntimeDirectory,
-        agentNodeSeedDirectory: this.options.resources.agentNodeSeedDirectory,
         agentNpmCliDirectory: this.options.resources.agentNpmCliDirectory,
         proxyResolver: this.options.proxyResolver,
       });

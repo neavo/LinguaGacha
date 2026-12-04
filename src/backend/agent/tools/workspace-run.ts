@@ -11,7 +11,6 @@ import {
 } from "../workspace/runtime/policy";
 import { format_agent_workspace_typescript_api } from "../workspace/runtime/api-description";
 import type { AgentWorkspacePort } from "../workspace/service";
-import app_package from "../../../../package.json";
 import { UV_DESCRIPTION } from "../uv/description";
 import { NPM_DESCRIPTION } from "../npm/description";
 import { SEARCH_DESCRIPTION } from "../search/description";
@@ -51,7 +50,6 @@ export function create_agent_workspace_run_tool(options: {
       "  - `@lg/generic`：安全解包、封装数据包并校验通用记录，用法见 `generic-package` 技能",
       "  - `@lg/project`：识别来源、查询条目邻近语境、生成原生产物和通用写回输入，用法见下文及 `project-operation` 技能",
       "- 第三方包从共享 npm 工程加载，缺少的包先用 `@lg/npm` 安装，再在新的调用中导入",
-      `- 共享工程初始提供 ${app_package.agentNodeSeedPackages.join("、")}`,
       "",
       UV_DESCRIPTION,
       "",

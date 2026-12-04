@@ -1,6 +1,7 @@
 import { defineConfig } from "vitest/config";
 
 import { image_text_renderer_plugin } from "../vite/image-text-renderer-plugin.js";
+import { pi_model_data_generated_at } from "../vite/pi-model-data.js";
 import { frontend_resolve_alias } from "../vite/project-paths.js";
 
 // 部署资源与真实宿主测试统一在普通测试结束后运行，避免进程启动与批量编译争抢资源。
@@ -19,6 +20,9 @@ const INTEGRATION_TESTS = [
 ];
 
 export default defineConfig({
+  define: {
+    __PI_MODEL_DATA_GENERATED_AT__: JSON.stringify(pi_model_data_generated_at),
+  },
   plugins: [image_text_renderer_plugin()],
   resolve: {
     alias: frontend_resolve_alias,

@@ -375,7 +375,7 @@ it("独立部署目录支持原生模块、主程序身份、自然退出和异�
 });
 
 it.each(["user", "builtin"])(
-  "%s 原目录技能直接导入相对模块、npm 与应用模板，并通过 IPC 调用宿主",
+  "%s 原目录技能直接导入相对模块与应用模板，并通过 IPC 调用宿主",
   async (kind) => {
     await writeFile(path.join(workspace, "work/printed.pdf"), "%PDF-1.4 fixture");
     const source = path.join(
@@ -389,8 +389,6 @@ it.each(["user", "builtin"])(
     await writeFile(
       path.join(source, "scripts/entry.mjs"),
       `
-    import { unified } from 'unified';
-    import remarkParse from 'remark-parse';
     import { printPdf } from '@lg/pdf';
     import { readFile, writeFile } from 'node:fs/promises';
     import { title } from './helper.mjs';
@@ -403,7 +401,7 @@ it.each(["user", "builtin"])(
       if (contexts.items.length !== 1 || !matcher.matches(contexts.items[0].src)) throw new Error('Item contexts or text import failed');
       const bytes = await printPdf("<p>" + title + "</p>");
       await writeFile('work/fixture.pdf', bytes);
-      return {type:unified().use(remarkParse).parse('# fixture').children[0].type,path:'work/fixture.pdf'};
+      return {type:'heading',path:'work/fixture.pdf'};
     }
   `,
     );
@@ -608,10 +606,8 @@ it.each([false, true])(
       await writeFile(
         path.join(logical_workspace, scriptPath),
         `
-      import { unified } from 'unified';
-      import remarkParse from 'remark-parse';
       import { title } from '../output/helper.mjs';
-      console.log(unified().use(remarkParse).parse('# ' + title).children[0].children[0].value);
+      console.log(title);
     `,
       );
       const result = await new AgentWorkspaceRunner({
@@ -737,17 +733,6 @@ it("emitImage 通过真实 IPC 等待接收，宿主拒绝可由脚本捕获", a
   expect(output_content(result.stdout)).toContain("image rejected");
 });
 
-it("模型说明列出的预装包都能导入", async () => {
-  const result = await run(`
-    const failed = [];
-    for (const name of ${JSON.stringify(app_package.agentNodeSeedPackages)}) {
-      try { await import(name); } catch { failed.push(name); }
-    }
-    console.log(JSON.stringify(failed));
-  `);
-  expect(output_content(result.stdout)).toEqual([]);
-});
-
 it("切换应用目录直接更新 SDK，保留用户工程且不调用 npm", async () => {
   await run("// 初始化用户工程。");
   const shared = path.join(root, "shared node");
@@ -768,12 +753,7 @@ it("切换应用目录直接更新 SDK，保留用户工程且不调用 npm", as
       );
       await writeFile(path.join(target, "index.mjs"), `export default '${value}';`);
     }
-    const files = [
-      "package.json",
-      "package-lock.json",
-      "npmrc",
-      "node_modules/@lg/runtime-fixture/index.mjs",
-    ];
+    const files = ["package.json", "npmrc", "node_modules/@lg/runtime-fixture/index.mjs"];
     const before = await Promise.all(
       files.map((file) => readFile(path.join(shared, file), "utf8")),
     );
@@ -1004,7 +984,6 @@ function create_execution_runtime(
   const execution = new AgentExecutionRuntime({
     binDirectory: resources.binDirectory,
     agentRuntimeDirectory: directory,
-    agentNodeSeedDirectory: resources.agentNodeSeedDirectory,
     agentNpmCliDirectory: resources.agentNpmCliDirectory,
     fontsDirectory: resources.fontsDirectory,
     executablePath: electron_path,

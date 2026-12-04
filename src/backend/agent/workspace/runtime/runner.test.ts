@@ -375,7 +375,6 @@ function build_runner() {
       fontsDirectory: path.join(directory, "fonts"),
       binDirectory: directory,
       agentRuntimeDirectory: directory,
-      agentNodeSeedDirectory: directory,
       agentNpmCliDirectory: directory,
       nodeExecutable: process.execPath,
       uv: { pythonRoot: directory, uvExecutable: process.execPath },
