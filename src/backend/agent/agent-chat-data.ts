@@ -66,7 +66,6 @@ export type AgentInputCommandRecord = {
 export type AgentChatData = {
   activeConversationId: ConversationId | null; // 与 SDK 分叉在同一事务中更新
   commands: Record<string, AgentInputCommandRecord>; // 命令回包丢失后仍可查询受理事实
-  seeded: boolean; // 首次配置模型时写入种子，重开沿用已有历史
   queue: AgentInputQueueState;
   doing: string | null;
   inputs: Record<string, AgentInputRecord>;
@@ -77,14 +76,13 @@ export type AgentChatData = {
 /** 产品事实按 `chatId` 保存，SDK 历史分叉共享队列和命令受理记录。 */
 export const AgentChatDoc = defineDocFamily<AgentChatData, null>({
   kind: "linguagacha.chat",
-  version: 2,
+  version: 3,
   scope: "session",
   checkpointWhen: () => false,
   family: true,
   initial: () => ({
     activeConversationId: null,
     commands: {},
-    seeded: false,
     queue: { items: [], paused: false },
     doing: null,
     inputs: {},
@@ -92,8 +90,9 @@ export const AgentChatDoc = defineDocFamily<AgentChatData, null>({
     compactionStartedAt: {},
   }),
   migrate: (value, fromVersion) => {
-    if (fromVersion !== 1) throw new AppError("file.invalid_structure");
-    // 旧任务没有起始时间事实，迁移只建立空索引。
-    return { ...value, compactionStartedAt: {} } as AgentChatData;
+    if (fromVersion !== 1 && fromVersion !== 2) throw new AppError("file.invalid_structure");
+    // 旧版 v1 缺少压缩起始时间索引，v1/v2 均包含已废弃的 `seeded` 字段，迁移时统一清理。
+    const { seeded: _seeded, ...rest } = value as Record<string, unknown>;
+    return (fromVersion === 1 ? { ...rest, compactionStartedAt: {} } : rest) as AgentChatData;
   },
 });

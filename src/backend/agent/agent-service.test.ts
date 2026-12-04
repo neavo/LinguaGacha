@@ -125,19 +125,11 @@ const skill_test_fixture = vi.hoisted(() => {
 });
 const agent_resource_fixture = vi.hoisted(() => {
   const system_prompt = "system-prompt-fixture";
-  const chat_seed = [
-    { role: "user", content: "seed-user-1" },
-    { role: "assistant", content: "seed-assistant-1" },
-    { role: "user", content: "seed-user-2" },
-    { role: "assistant", content: "seed-assistant-2" },
-  ] as const;
   return {
     system_prompt,
-    chat_seed,
     system_prompt_loader: vi.fn(
       () => `${system_prompt}\n\n{{agent_personality}}\n\nfixed-after-personality-fixture`,
     ),
-    chat_seed_loader: vi.fn(() => chat_seed),
   };
 });
 const agent_model_registrar = vi.hoisted(() => vi.fn());
@@ -187,7 +179,6 @@ const fake_agent_state = vi.hoisted(() => ({
   request_kinds: [] as Array<"model" | "summary">,
   model_contexts: [] as TranscriptContext["messages"][],
   summary_contexts: [] as TranscriptContext["messages"][],
-  auth_configured: true,
   hold_auth: false,
   auth_wait: null as Promise<void> | null,
   release_auth: null as (() => void) | null,
@@ -198,10 +189,6 @@ const fake_agent_state = vi.hoisted(() => ({
 vi.mock("./agent-skills", async (import_original) => ({
   ...(await import_original<typeof import("./agent-skills")>()),
   load_agent_skills: skill_test_fixture.loader,
-}));
-vi.mock("./agent-chat-seed", async (import_original) => ({
-  ...(await import_original<typeof import("./agent-chat-seed")>()),
-  load_agent_chat_seed: agent_resource_fixture.chat_seed_loader,
 }));
 vi.mock("./agent-system-prompt", async (original) => ({
   ...(await original<typeof import("./agent-system-prompt")>()),
@@ -317,9 +304,7 @@ function register_fake_agent_model(model_runtime: MutableModels, config: JsonRec
               }
               await fake_agent_state.auth_wait;
             }
-            return fake_agent_state.auth_configured
-              ? { auth: { headers: {} }, source: "测试 Provider" }
-              : undefined;
+            return { auth: { headers: {} }, source: "测试 Provider" };
           },
         },
       },
@@ -591,7 +576,6 @@ describe("AgentService", () => {
     fake_agent_state.request_kinds = [];
     fake_agent_state.model_contexts = [];
     fake_agent_state.summary_contexts = [];
-    fake_agent_state.auth_configured = true;
     fake_agent_state.hold_auth = false;
     fake_agent_state.auth_wait = null;
     fake_agent_state.release_auth = null;
@@ -603,7 +587,6 @@ describe("AgentService", () => {
     );
     skill_test_fixture.loader.mockReset().mockReturnValue(skill_test_fixture.skills);
     agent_resource_fixture.system_prompt_loader.mockClear();
-    agent_resource_fixture.chat_seed_loader.mockClear();
   });
 
   afterEach(async () => {
@@ -1729,7 +1712,9 @@ describe("AgentService", () => {
       }),
     ).rejects.toThrow(expect.objectContaining({ code: "request.validation_failed" }));
 
-    fake_agent_state.auth_configured = false;
+    agent_model_registrar.mockImplementation(() => {
+      throw new AppError("model.auth_required");
+    });
     await service.revise_round({
       entryId: assistant.id,
       message: { text: "人工修订" },
@@ -1742,7 +1727,9 @@ describe("AgentService", () => {
       status: "success",
     });
 
-    fake_agent_state.auth_configured = true;
+    agent_model_registrar.mockImplementation((models: MutableModels, config: JsonRecord) =>
+      register_fake_agent_model(models, config),
+    );
     fake_agent_state.mode = "success";
     await service.send_message({ text: "下一轮" });
     await wait_for_idle(service);
@@ -2195,7 +2182,9 @@ describe("AgentService", () => {
     await wait_for_idle(service);
     const before = service.get_snapshot();
     select_agent_model("next");
-    fake_agent_state.auth_configured = false;
+    agent_model_registrar.mockImplementationOnce(() => {
+      throw new AppError("model.auth_required");
+    });
 
     await expect(service.send_message({ text: "不会追加" })).rejects.toThrow(
       expect.objectContaining({ code: "model.auth_required" }),
@@ -2212,7 +2201,9 @@ describe("AgentService", () => {
     const before = service.get_snapshot();
     const user = before.entries.findLast((entry) => entry.kind === "user_message");
     if (user === undefined) throw new Error("缺少 user 条目");
-    fake_agent_state.auth_configured = false;
+    agent_model_registrar.mockImplementationOnce(() => {
+      throw new AppError("model.auth_required");
+    });
 
     await expect(
       service.revise_round({
@@ -2225,7 +2216,7 @@ describe("AgentService", () => {
     expect(fake_agent_state.model_call_count).toBe(1);
   });
 
-  it("创建运行时期间 stop 会令候选失效且不产生公开受理事实", async () => {
+  it("准备轮次期间 stop 会取消本次发送且不产生公开受理事实", async () => {
     const { service, skills } = await create_service();
     const entered = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
@@ -2245,27 +2236,6 @@ describe("AgentService", () => {
     await rejected;
     expect(service.get_snapshot()).toMatchObject({ state: "idle", entries: [] });
     expect(fake_agent_state.model_call_count).toBe(0);
-  });
-
-  it("换模期间 stop 会关闭候选运行时并保留既有公开历史", async () => {
-    const { service, select_agent_model } = await create_service();
-    await service.send_message({ text: "既有历史" });
-    await wait_for_idle(service);
-    const entries_before = service.get_snapshot().entries;
-    select_agent_model("next");
-    fake_agent_state.hold_auth = true;
-
-    const switching = service.send_message({ text: "不会受理" });
-    await vi.waitFor(() => expect(fake_agent_state.release_auth).not.toBeNull());
-    expect(await service.stop()).toEqual({ revision: expect.any(Number) });
-    expect(service.get_snapshot()).toMatchObject({ state: "stopping", entries: entries_before });
-    fake_agent_state.release_auth?.();
-
-    await expect(switching).rejects.toMatchObject({
-      diagnostic_context: { reason: "agent_message_invalidated" },
-    });
-    expect(service.get_snapshot()).toMatchObject({ state: "idle", entries: entries_before });
-    expect(fake_agent_state.model_call_count).toBe(1);
   });
 
   it("首次容量不足后自动重试成功，不公开中间失败", async () => {
@@ -2830,7 +2800,9 @@ describe("AgentService", () => {
     await vi.waitFor(() => expect(fake_agent_state.release_pending).not.toBeNull());
     await service.send_message({ text: "第二轮" });
     await service.send_message({ text: "第三轮" });
-    fake_agent_state.auth_configured = false;
+    agent_model_registrar.mockImplementationOnce(() => {
+      throw new AppError("model.auth_required");
+    });
     fake_agent_state.release_pending?.();
     await wait_for_idle(service);
     expect(
@@ -3470,11 +3442,7 @@ describe("AgentService", () => {
         }),
       },
       resources: load_agent_resources({
-        get_app_root: () => skill_test_fixture.app_root,
-        get_agent_builtin_skill_dir: () => skill_test_fixture.skill_root,
-        get_agent_user_skill_dir: () => `${skill_test_fixture.app_root}/user-skills`,
         get_agent_system_prompt_path: () => `${skill_test_fixture.app_root}/builtin/system.md`,
-        get_agent_chat_seed_path: () => `${skill_test_fixture.app_root}/builtin/chat_seed.json`,
       }),
       settings,
       userAgent: "LinguaGacha/Test",

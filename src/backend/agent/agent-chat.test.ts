@@ -52,10 +52,6 @@ async function create_chat(
     storage: options.storage ?? new MemoryStorage(),
     cwd: process.cwd(),
     models,
-    seed: [
-      { role: "user", content: "种子输入" },
-      { role: "assistant", content: "种子回答" },
-    ],
     tools: options.tools ?? [],
     systemPrompt: options.systemPrompt ?? (() => "测试系统指令"),
     workspacePrompt: "<workspace_contract>测试工作区契约</workspace_contract>",
@@ -374,25 +370,6 @@ it("工具执行结束后等待 SDK 提交，日志不能提前结算", async ()
   }
 });
 
-it("种子进入模型历史，公开时间线从真实输入开始", async () => {
-  const { chat, provider } = await create_chat();
-  const respond = vi.fn<FauxResponseFactory>(() => fauxAssistantMessage("完成"));
-  provider.setResponses([respond]);
-  await talk(chat, "正文");
-  const messages = respond.mock.calls[0]![0].messages.filter(
-    (message) => message.role !== "system",
-  );
-  expect(messages).toMatchObject([
-    { role: "user", content: "种子输入" },
-    { role: "assistant", content: [{ type: "text", text: "种子回答" }] },
-    { role: "user", content: [{ type: "text", text: "正文" }] },
-  ]);
-  expect(chat.entries).toMatchObject([
-    { kind: "user_message", text: "正文" },
-    { kind: "assistant_message", parts: [{ kind: "text", text: "完成" }] },
-  ]);
-});
-
 it("排队输入与历史一并提交，受理失败时保留占用的草稿", async () => {
   const { chat, provider } = await create_chat();
   const message = { text: "排队输入" };
@@ -525,7 +502,6 @@ async function open(store: AgentChatStorage, tools: ToolRegistration[] = []) {
     readBatch: (callback) => store.read_batch(callback),
     cwd: process.cwd(),
     models,
-    seed: [],
     tools,
     systemPrompt: () => "",
     workspacePrompt: "",
@@ -788,7 +764,6 @@ it("遗留工具任务只执行 SDK 取消收尾，恢复后保留公开工具�
     init: async (tx, id) => {
       const state = await tx.doc(AgentChatDoc, "session1", null);
       state.activeConversationId = id;
-      state.seeded = true;
       state.queue = {
         paused: true,
         items: [

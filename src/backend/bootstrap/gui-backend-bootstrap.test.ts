@@ -1191,7 +1191,6 @@ function create_options(app_root: string) {
     paths.get_agent_system_prompt_path(),
     "Test system prompt.\n{{agent_personality}}",
   );
-  fs.writeFileSync(paths.get_agent_chat_seed_path(), "[]");
   fs.writeFileSync(path.join(builtin_root, "personality.md"), "Test personality.");
   return {
     appRoot: app_root,

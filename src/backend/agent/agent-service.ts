@@ -60,7 +60,6 @@ import { AgentDecisionCoordinator } from "./agent-decision";
 import { register_agent_model, resolve_agent_batch_model } from "./agent-model";
 import type { ChatGPTAuthService } from "../auth/chatgpt-auth-service";
 import type { PiModelCatalogReader } from "../llm/pi-model-catalog";
-import { load_agent_chat_seed, type AgentChatSeed } from "./agent-chat-seed";
 import { create_agent_read_skill_tool } from "./tools/read-skill";
 import { create_agent_ask_user_tool } from "./tools/ask-user";
 import { AgentInputQueue } from "./agent-input-queue";
@@ -83,15 +82,6 @@ const AGENT_TOKEN_SPEED_DECIMAL_PLACES = 2;
 const AGENT_WORKSPACE_CONTRACT_PROMPT = format_agent_workspace_contract_prompt();
 const EMPTY_AGENT_CONTEXT = Object.freeze({ tokens: null, compactable: false, limits: null });
 const EMPTY_AGENT_USAGE = Object.freeze({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
-
-type AgentServicePaths = Pick<
-  AppPathService,
-  | "get_app_root"
-  | "get_agent_builtin_skill_dir"
-  | "get_agent_user_skill_dir"
-  | "get_agent_system_prompt_path"
-  | "get_agent_chat_seed_path"
->;
 
 type AgentServiceOptions = {
   projectId: string;
@@ -152,19 +142,19 @@ type AgentRun = {
   interrupt: QueuedInterrupt | null;
 };
 
-/** 启动时加载的基础提示词和会话种子。 */
+/** 启动时加载的基础提示词与默认人格。 */
 type LoadedAgentResources = Readonly<{
   baseSystemPrompt: string;
   defaultPersonality: string;
-  chatSeed: AgentChatSeed;
 }>;
 
 /** 应用启动时读取必需资源，打开工程直接复用该快照。 */
-export function load_agent_resources(paths: AgentServicePaths): LoadedAgentResources {
+export function load_agent_resources(
+  paths: Pick<AppPathService, "get_agent_system_prompt_path">,
+): LoadedAgentResources {
   return {
     baseSystemPrompt: load_agent_system_prompt(paths),
     defaultPersonality: load_agent_personality(paths),
-    chatSeed: load_agent_chat_seed(paths),
   };
 }
 
@@ -758,7 +748,7 @@ export class AgentService {
           },
         });
       } else if (failed) {
-        await this.update_model(chat, execution);
+        await this.update_model(chat);
         execution.roundId = round.id;
         execution.phase = "running";
         this.token_speed_snapshot =
@@ -837,7 +827,7 @@ export class AgentService {
         await chat.revise_assistant(target, revision.message.text, read_input_command_id(request));
         return;
       }
-      const resolved = await this.prepare_model(chat, execution);
+      const resolved = this.prepare_model(chat);
       const prepared = await this.prepare_message(revision.message);
       this.assert_execution(execution);
       chat.log.revise(round.id, "user", revision.message.text);
@@ -863,7 +853,7 @@ export class AgentService {
     const run = this.begin_run();
     const execution = run.execution;
     return this.accept(run, async () => {
-      await this.update_model(chat, execution);
+      await this.update_model(chat);
       this.assert_execution(execution);
       return async () => {
         try {
@@ -1045,7 +1035,7 @@ export class AgentService {
     await this.skills.refresh();
     const prepared = await this.prepare_message(message);
     this.assert_execution(execution);
-    await this.update_model(chat, execution);
+    await this.update_model(chat);
     return this.submit_round(chat, execution, message, prepared, options);
   }
 
@@ -1158,9 +1148,9 @@ export class AgentService {
       queue.pause();
     });
   }
-  /** 已存在的会话在配置前检查认证，失败保留原有历史。 */
-  private async update_model(chat: AgentChat, execution: AgentExecution): Promise<void> {
-    const resolved = await this.prepare_model(chat, execution);
+  /** 采用最新模型配置并释放未使用的 ACP 会话，失败保留原有历史。 */
+  private async update_model(chat: AgentChat): Promise<void> {
+    const resolved = this.prepare_model(chat);
     await chat.configure(resolved.model, resolved.thinkingLevel);
     await this.close_unused_acp_session(resolved.model.api);
   }
@@ -1171,10 +1161,7 @@ export class AgentService {
   }
 
   /** 预检只固定请求配置，调用者选择写入当前分支或候选分支。 */
-  private async prepare_model(
-    chat: AgentChat,
-    execution: AgentExecution,
-  ): Promise<ReturnType<typeof register_agent_model>> {
+  private prepare_model(chat: AgentChat): ReturnType<typeof register_agent_model> {
     const resolved = register_agent_model(
       chat.models,
       this.settings.read_setting(),
@@ -1190,13 +1177,6 @@ export class AgentService {
           }
         : undefined,
     );
-    if (chat.state.seeded) {
-      const available = await chat.models.getAvailable(resolved.model.provider);
-      this.assert_execution(execution);
-      if (!available.some((model) => model.id === resolved.model.id))
-        throw new AppErrors.AppError("model.auth_required");
-    }
-    this.assert_execution(execution);
     this.model_config = resolved.model_config;
     return resolved;
   }
@@ -1212,7 +1192,6 @@ export class AgentService {
       readBatch: (read) => this.store.read_batch(read),
       cwd: this.workspace.root_path,
       models,
-      seed: resources.chatSeed,
       tools: this.create_tools(chat_id),
       continueText: () => this.read_continue_text(),
       systemPrompt: () => {
