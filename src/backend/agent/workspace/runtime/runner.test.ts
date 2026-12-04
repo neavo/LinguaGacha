@@ -5,6 +5,7 @@ import fs from "node:fs";
 import type { FileHandle } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { default_native_fs } from "../../../../native/native-fs";
 import { AppError } from "../../../../shared/error";
@@ -53,10 +54,16 @@ afterEach(() => {
 describe("AgentWorkspaceRunner", () => {
   it("两路文件始终建立，正常退出后关闭句柄", async () => {
     const { child, result } = await start_run();
+    const real_directory = default_native_fs.real_path(directory);
     expect(child.send).toHaveBeenCalledWith(
       expect.objectContaining({
         type: "start",
-        agentRuntimeDirectory: fs.realpathSync(directory),
+        agentRuntimeDirectory: real_directory,
+        moduleRoots: expect.arrayContaining([
+          pathToFileURL(path.join(real_directory, "workspace") + path.sep).href,
+          pathToFileURL(path.join(real_directory, "user-skills") + path.sep).href,
+          pathToFileURL(path.join(directory, "builtin-skills") + path.sep).href,
+        ]),
       }),
       expect.any(Function),
     );

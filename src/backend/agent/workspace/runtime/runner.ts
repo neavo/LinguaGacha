@@ -39,6 +39,7 @@ import {
   type AgentWorkspaceRuntimeChildMessage,
   type AgentWorkspaceRuntimeParentMessage,
 } from "./protocol";
+import { AGENT_WORKSPACE_WORK_ROOT } from "./policy";
 import { is_app_error } from "../../../../shared/error";
 
 export type AgentWorkspaceRunRequest = AgentExecutionRequest &
@@ -130,17 +131,17 @@ export class AgentWorkspaceRunner {
     const bootstrap_path = path.join(agent_runtime_directory, "bootstrap.mjs");
     const user_skill_directory = this.paths.get_agent_user_skill_dir();
     default_native_fs.make_dir(user_skill_directory); // `ws.userSkillDirectory` 承诺目录存在
-    // 技能模块可能经逻辑入口或真实位置加载，npm 依赖解析按两者匹配，每次 run 都重新解析。
-    const skill_module_roots = [
-      path.join(request.workspacePath, "work"),
-      path.join(workspace_path, "work"),
+    // 工作区与技能模块可能经逻辑入口或外部链接的真实位置加载，每次 run 都重新解析。
+    const module_roots = [
+      request.workspacePath,
+      path.join(workspace_path, AGENT_WORKSPACE_WORK_ROOT),
       user_skill_directory,
       this.paths.get_agent_builtin_skill_dir(),
     ].flatMap((entry) => {
       try {
         return [entry, default_native_fs.real_path(entry)];
       } catch (error) {
-        // 缺失的内置技能根不影响工作区执行，后续 run 会重新解析其真实位置。
+        // 缺失的子目录或内置技能根不影响工作区执行，后续 run 会重新解析其真实位置。
         if (error instanceof Error && "code" in error && error.code === "ENOENT") return [entry];
         throw error;
       }
@@ -177,7 +178,7 @@ export class AgentWorkspaceRunner {
       path.resolve(workspace_path, request.scriptPath),
       agent_runtime_directory,
       user_skill_directory,
-      [...new Set(skill_module_roots.map((entry) => pathToFileURL(entry + path.sep).href))],
+      [...new Set(module_roots.map((entry) => pathToFileURL(entry + path.sep).href))],
       launch_options,
       signal,
       request,
@@ -200,7 +201,7 @@ export class AgentWorkspaceRunner {
     script_path: string,
     agent_runtime_directory: string,
     user_skill_directory: string,
-    skill_roots: readonly string[],
+    module_roots: readonly string[],
     launch_options: ForkOptions,
     signal: AbortSignal,
     run_request: AgentWorkspaceRunRequest,
@@ -390,7 +391,7 @@ export class AgentWorkspaceRunner {
             nodeRoot: this.execution.nodeRoot,
             agentRuntimeDirectory: agent_runtime_directory,
             agentNpmCliDirectory: this.execution.agentNpmCliDirectory,
-            moduleRoots: skill_roots,
+            moduleRoots: module_roots,
             uv: this.execution.uv,
             modelsDirectory: this.execution.modelsDirectory,
           });
