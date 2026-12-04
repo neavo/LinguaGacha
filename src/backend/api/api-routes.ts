@@ -369,6 +369,7 @@ export function register_api_routes(context: ApiRouteContext): void {
   context.postJson("/api/models/entries/add", (body) => models.add_provider_models(body));
   context.postJson("/api/models/entries/update", (body) => models.update_provider_model(body));
   context.postJson("/api/models/entries/delete", (body) => models.delete_provider_model(body));
+  context.postJson("/api/models/entries/reorder", (body) => models.reorder_provider_models(body));
   context.postJson("/api/models/entries/test", (body) => models.test_provider_model(body));
   context.postJson("/api/models/search/update", (body) => models.update_search_model(body));
   context.postJson("/api/models/search/reset", (body) => models.reset_search_model(body));
@@ -378,6 +379,7 @@ export function register_api_routes(context: ApiRouteContext): void {
   context.postJson("/api/batch-translation/start", (body) =>
     project(body).batchTranslation.start(request_data(body)),
   );
+  // 在路由边界校验非空 run_ids 数组，避免无效停止请求进入项目任务管理器。
   context.postJson("/api/batch-task/stop", async (body) => {
     const ids = body["run_ids"];
     if (

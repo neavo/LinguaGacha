@@ -1,11 +1,7 @@
 import { providers } from "../../test/model-provider-fixture";
 import { describe, expect, it } from "vitest";
 
-import {
-  find_runtime_model_by_id,
-  read_config_provider_records,
-  resolve_model_for_usage,
-} from "./model-config-resolver";
+import { find_runtime_model_by_id, resolve_model_for_usage } from "./model-config-resolver";
 
 describe("model-config-resolver", () => {
   const sample_providers = [
@@ -16,10 +12,12 @@ describe("model-config-resolver", () => {
       protocol: "openai-responses",
       api_url: "https://api.openai.com/v1",
       api_key: "sk-1",
-      extra_headers: { "X-Org": "org-1" },
-      extra_headers_custom_enable: true,
       models: [
-        { id: "model-1", model_id: "gpt-4.1" },
+        {
+          id: "model-1",
+          model_id: "gpt-4.1",
+          request: { extra_headers: { "X-Org": "org-1" }, extra_headers_custom_enable: true },
+        },
         { id: "model-2", model_id: "gpt-4.1-mini" },
       ],
     },
@@ -49,7 +47,7 @@ describe("model-config-resolver", () => {
       id: "model-1",
       provider_id: "prov-1",
       provider: "openai",
-      auth: "api_key",
+      auth: "key",
       provider_name: "OpenAI",
       name: "gpt-4.1",
       model_id: "gpt-4.1",
@@ -82,12 +80,21 @@ describe("model-config-resolver", () => {
     ).toBe("model-1");
   });
 
-  it("过滤坏供应商项并在空白或未命中时返回空结果", () => {
+  it("跳过坏供应商项与空模型供应商，在空白或未命中时返回空结果", () => {
     expect(
-      read_config_provider_records({
-        providers: [null, "bad", ["bad"], { id: "prov-1" }],
-      }),
-    ).toEqual([{ id: "prov-1" }]);
+      resolve_model_for_usage(
+        {
+          providers: [
+            null,
+            "bad",
+            { id: "empty-prov", provider: "openai", models: [] },
+            sample_providers[1]!,
+          ],
+        },
+        "agent",
+        providers,
+      )?.id,
+    ).toBe("model-3");
     expect(
       resolve_model_for_usage({ providers: [] }, "agent_batch_translation", providers),
     ).toBeNull();

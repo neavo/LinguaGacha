@@ -101,6 +101,30 @@ describe("useReorder", () => {
     }
   });
 
+  it("拖拽期间 reset 恢复起始预览且保持拖拽态，后续落点按复位后的顺序重排", async () => {
+    const save = vi.fn(async () => {});
+    await render({ ids: ["a", "b", "c"], disabled: false, on_reorder: save });
+    act(() => {
+      reorder.events.onDragStart(start, manager);
+      reorder.events.onDragOver(over, manager);
+    });
+    expect(container.textContent).toBe("b,c,a");
+    act(() => reorder.reset());
+    expect(container.textContent).toBe("a,b,c");
+    expect(reorder.active_id).toBe("a");
+    await act(async () => {
+      reorder.events.onDragOver(
+        { operation: { source, target: { id: "b" } } } as DragOverEvent,
+        manager,
+      );
+      reorder.events.onDragEnd(
+        { canceled: false, operation: { source, target: { id: "b" } } } as DragEndEvent,
+        manager,
+      );
+    });
+    expect(save).toHaveBeenCalledExactlyOnceWith(["b", "a", "c"]);
+  });
+
   it.each(["cancel", "blur", "members", "permission"] as const)(
     "%s 结束预览并交回当前数据，不提交过期顺序",
     async (reason) => {

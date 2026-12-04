@@ -5,7 +5,7 @@
   "name_zh": "",
   "order": 300,
   "group": "llm_preset",
-  "auth": "api_key",
+  "auth": "key",
   "protocol": "openai-completions",
   "urls": {
     "openai-completions": "http://127.0.0.1:8080",

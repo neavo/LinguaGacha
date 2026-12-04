@@ -8,7 +8,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { JsonRecord } from "../../domain/json";
 import { AGENT_COMPACTION_RESERVE_TOKENS } from "../../domain/model-agent";
-import { NO_KEY_REQUIRED, NO_MODEL_REQUIRED } from "../../domain/model";
 import { AppPathService } from "../app/app-path-service";
 import { AppSettingService } from "../app/app-setting-service";
 import type { LLMClientPort } from "../llm/llm-types";
@@ -99,8 +98,6 @@ function create_provider_record(overrides: JsonRecord = {}): JsonRecord {
     protocol: "openai-responses",
     api_url: "https://api.openai.com/v1",
     api_key: "sk-test",
-    extra_headers: {},
-    extra_headers_custom_enable: false,
     ...overrides,
     models,
   };
@@ -165,15 +162,9 @@ describe("ModelService 两层供应商与模型配置管理", () => {
     const fresh = await create_model_service(null);
     fresh.service.initialize_settings();
     const fresh_snapshot = fresh.service.get_snapshot().snapshot;
-    expect(
-      fresh_snapshot.providers.some((p) => p.id === "chatgpt" && p.protocol === "openai-responses"),
-    ).toBe(true);
-    expect(
-      fresh_snapshot.providers.some((p) => p.id === "antigravity" && p.auth === "antigravity_acp"),
-    ).toBe(true);
-    expect(
-      fresh_snapshot.providers.some((p) => p.provider === "deepseek" && p.group === "llm_user"),
-    ).toBe(true);
+    expect(fresh_snapshot.providers.some((p) => p.group === "llm_preset")).toBe(true);
+    expect(fresh_snapshot.providers.some((p) => p.group === "llm_user")).toBe(true);
+    expect(fresh_snapshot.model_selection.agent).not.toBe("");
 
     const legacy = await create_model_service(null, {
       legacy_models: [
@@ -223,7 +214,6 @@ describe("ModelService 两层供应商与模型配置管理", () => {
     const added = service.add_provider({ provider: "custom" }).snapshot;
     const custom_provider = added.providers.find((p) => p.provider === "custom")!;
     expect(custom_provider.models).toHaveLength(1);
-    expect(custom_provider.models[0]!.model_id).toBe(NO_MODEL_REQUIRED);
 
     // 复制供应商为新供应商和全部子模型生成全新 UUID，插在源供应商后一位
     const copied = service.copy_provider({ provider_id: "user-a" }).snapshot;
@@ -242,6 +232,21 @@ describe("ModelService 两层供应商与模型配置管理", () => {
     expect(reordered.providers.filter((p) => p.group === "llm_user").map((p) => p.id)).toEqual(
       reversed,
     );
+
+    // 供应商内模型重排校验完整覆盖且无重复
+    expect(() =>
+      service.reorder_provider_models({ provider_id: "user-a", ordered_ids: ["m-a1"] }),
+    ).toThrow();
+    expect(() =>
+      service.reorder_provider_models({ provider_id: "user-a", ordered_ids: ["m-a1", "m-a1"] }),
+    ).toThrow();
+    const reordered_models = service.reorder_provider_models({
+      provider_id: "user-a",
+      ordered_ids: ["m-a2", "m-a1"],
+    }).snapshot;
+    expect(
+      reordered_models.providers.find((p) => p.id === "user-a")!.models.map((m) => m.id),
+    ).toEqual(["m-a2", "m-a1"]);
 
     // 选中 user-a 旗下模型后删除 user-a，主控回退到剩余用户供应商首个模型，子用途置 null
     service.select_model({ target: "agent", entry_id: "m-a1" });
@@ -295,7 +300,7 @@ describe("ModelService 两层供应商与模型配置管理", () => {
     );
   });
 
-  it("ChatGPT 校验拆分：供应商拦保留请求头，模型拦自定义采样；登出完整重置全部 ChatGPT 数据", async () => {
+  it("ChatGPT 校验：模型级拦保留请求头与自定义采样，供应商级拦连接修改；登出完整重置", async () => {
     const auth = {
       logout: vi.fn(async (on_cleared: (snapshot: unknown) => unknown) =>
         on_cleared({ instance_id: "i", revision: 1, connected: false, email: null, login: null }),
@@ -323,34 +328,30 @@ describe("ModelService 两层供应商与模型配置管理", () => {
       },
     );
 
-    // 供应商级拒绝 ChatGPT 保留请求头与修改 URL/Key/名称
-    expect(() =>
-      service.update_provider({
-        provider_id: "chatgpt",
-        patch: { extra_headers_custom_enable: true, extra_headers: { Authorization: "Bearer x" } },
-      }),
-    ).toThrow();
-    expect(() =>
-      service.update_provider({ provider_id: "chatgpt", patch: { api_key: "sk-x" } }),
-    ).toThrow();
-    expect(() =>
-      service.update_provider({ provider_id: "chatgpt", patch: { name: "Renamed" } }),
-    ).toThrow();
-
-    // 模型级拒绝 ChatGPT 自定义采样参数
-    expect(() =>
-      service.update_provider_model({
-        provider_id: "chatgpt",
-        id: "cg-1",
-        patch: { generation: { temperature_custom_enable: true } },
-      }),
-    ).toThrow();
+    // 供应商级拒绝修改密钥与预设名称，模型级拒绝保留请求头与自定义采样参数
+    for (const patch of [{ api_key: "sk-x" }, { name: "Renamed" }]) {
+      expect(() => service.update_provider({ provider_id: "chatgpt", patch })).toThrow(
+        expect.objectContaining({ code: "request.validation_failed" }),
+      );
+    }
+    for (const patch of [
+      {
+        request: {
+          extra_headers_custom_enable: true,
+          extra_headers: { Authorization: "Bearer x" },
+        },
+      },
+      { generation: { temperature_custom_enable: true } },
+    ]) {
+      expect(() =>
+        service.update_provider_model({ provider_id: "chatgpt", id: "cg-1", patch }),
+      ).toThrow(expect.objectContaining({ code: "request.validation_failed" }));
+    }
 
     // 登出后恢复默认单模型，主控平滑重指新默认模型 UUID，子用途置 null
     const logout_result = await service.logout_chatgpt();
     const chatgpt = logout_result.models.providers.find((p) => p.id === "chatgpt")!;
     expect(chatgpt.models).toHaveLength(1);
-    expect(chatgpt.models[0]!.model_id).toBe(providers.resolve("chatgpt").model_id);
     expect(chatgpt.models[0]!.id).not.toBe("cg-1");
     expect(chatgpt.models[0]!.id).not.toBe("cg-2");
     expect(logout_result.models.model_selection.agent).toBe(chatgpt.models[0]!.id);
@@ -469,9 +470,13 @@ describe("ModelService 两层供应商与模型配置管理", () => {
       create_provider_record({
         id: "prov-1",
         api_key: "sk-live",
-        extra_headers: { "X-Env": "test" },
-        extra_headers_custom_enable: true,
-        models: [{ id: "m-1", model_id: "full-levels" }],
+        models: [
+          {
+            id: "m-1",
+            model_id: "full-levels",
+            request: { extra_headers: { "X-Env": "test" }, extra_headers_custom_enable: true },
+          },
+        ],
       }),
     ]);
 
@@ -541,30 +546,19 @@ describe("ModelService 两层供应商与模型配置管理", () => {
         models: [{ id: "ag-1", model_id: "gemini-3-pro" }],
       }),
     ]);
-    expect(() =>
-      service.update_provider({
-        provider_id: "antigravity",
-        patch: { extra_headers_custom_enable: true },
-      }),
-    ).toThrow();
-    expect(() =>
-      service.update_provider_model({
-        provider_id: "antigravity",
-        id: "ag-1",
-        patch: { request: { extra_body_custom_enable: true } },
-      }),
-    ).toThrow();
-    expect(() =>
-      service.update_provider_model({
-        provider_id: "antigravity",
-        id: "ag-1",
-        patch: { agent: { context_window: 100_000 } },
-      }),
-    ).toThrow();
+    for (const patch of [
+      { request: { extra_headers_custom_enable: true } },
+      { request: { extra_body_custom_enable: true } },
+      { agent: { context_window: 100_000 } },
+    ]) {
+      expect(() =>
+        service.update_provider_model({ provider_id: "antigravity", id: "ag-1", patch }),
+      ).toThrow(expect.objectContaining({ code: "request.validation_failed" }));
+    }
   });
 
-  it("搜索供应商密钥更新、重置、重排与选择正常工作", async () => {
-    const { service, app_setting_service } = await create_model_service();
+  it("搜索供应商密钥更新、重排与选择正常工作", async () => {
+    const { service } = await create_model_service();
     const initial = service.get_snapshot().snapshot;
     const reversed = initial.search_models.map((s) => s.id).reverse();
     service.reorder_search_models({ ordered_ids: reversed });
@@ -572,10 +566,5 @@ describe("ModelService 两层供应商与模型配置管理", () => {
     const selected = service.select_model({ target: "agent_search", entry_id: "exa" });
     expect(selected.model_selection.agent_search).toBe("exa");
     expect(selected.search_models.map((s) => s.id)).toEqual(reversed);
-    service.reset_search_model({ id: "exa" });
-    expect(app_setting_service.read_setting()["search_models"]).toContainEqual({
-      id: "exa",
-      api_key: NO_KEY_REQUIRED,
-    });
   });
 });

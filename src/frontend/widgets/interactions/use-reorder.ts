@@ -22,7 +22,7 @@ function same_ids(left: readonly string[], right: readonly string[]): boolean {
   return left.length === right.length && left.every((id, index) => id === right[index]);
 }
 
-const EMPTY_IDS: readonly string[] = [];
+const EMPTY_IDS: readonly string[] = []; // 默认空禁用集合，避免每次渲染分配新数组
 
 /** 单次重排的预览与提交互斥；调用方拥有成员、选区、持久化和错误反馈。 */
 export function useReorder(args: {
@@ -53,11 +53,18 @@ export function useReorder(args: {
     manager_ref.current?.actions.stop({ canceled: true });
   }
 
-  const valid_drag =
-    session?.phase !== "dragging" ||
-    (!args.disabled &&
-      same_ids(session.source_ids, args.ids) &&
-      same_ids(session.disabled_ids, disabled_ids));
+  /** 校验拖动会话对应的源列表、禁用集合与整体启用状态是否仍有效。 */
+  function is_dragging_valid(current: ReorderSession | null): boolean {
+    return (
+      current?.phase !== "dragging" ||
+      (!args.disabled &&
+        same_ids(current.source_ids, args.ids) &&
+        same_ids(current.disabled_ids, disabled_ids))
+    );
+  }
+
+  const valid_drag = is_dragging_valid(session); // 渲染期判断当前拖动预览是否仍然有效
+  // 无依赖数组以在每次提交后即时取消失效拖动，并在保存态结束后响应 ref 归还键盘手柄焦点。
   useLayoutEffect(() => {
     if (!valid_drag) cancel();
     const focus = keyboard_focus_ref.current;
@@ -78,6 +85,7 @@ export function useReorder(args: {
     keyboard_focus_ref.current = null;
     cancel();
   });
+  // 组件卸载时中止未结束的底层拖动，避免残留幽灵拖拽态。
   useEffect(
     () => () => {
       const dragging = session_ref.current?.phase === "dragging";
@@ -86,6 +94,13 @@ export function useReorder(args: {
     },
     [],
   );
+
+  /** 拖拽离开可重排区域时将预览恢复为起始顺序，保持视图与提交顺序同一来源。 */
+  function reset(): void {
+    const current = session_ref.current;
+    if (current?.phase !== "dragging" || same_ids(current.ordered_ids, current.source_ids)) return;
+    update_session({ ...current, ordered_ids: [...current.source_ids] });
+  }
 
   /** 菜单与拖动共用提交锁，无变化不触达持久化入口。 */
   function submit(ids: string[]): boolean {
@@ -162,13 +177,7 @@ export function useReorder(args: {
   const onDragEnd: DragDropEventHandlers["onDragEnd"] = (event) => {
     const current = session_ref.current;
     if (current?.phase !== "dragging") return;
-    if (
-      event.canceled ||
-      event.operation.target === null ||
-      args.disabled ||
-      !same_ids(current.source_ids, args.ids) ||
-      !same_ids(current.disabled_ids, disabled_ids)
-    ) {
+    if (event.canceled || event.operation.target === null || !is_dragging_valid(current)) {
       update_session(null);
       return;
     }
@@ -189,6 +198,7 @@ export function useReorder(args: {
     active_id: valid_drag && session?.phase === "dragging" ? session.source_id : null,
     pending: session?.phase === "saving",
     events: { onDragStart, onDragOver, onDragEnd },
+    reset,
     submit,
   };
 }

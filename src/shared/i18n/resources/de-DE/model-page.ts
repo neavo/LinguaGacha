@@ -1,4 +1,4 @@
-import { zh_cn_model_page } from "../zh-CN/model-page";
+import type { zh_cn_model_page } from "../zh-CN/model-page";
 import type { LocaleMessageSchema } from "../../types";
 
 export const de_de_model_page = {
@@ -29,11 +29,15 @@ export const de_de_model_page = {
     settings: "Einstellungen",
     reset: "Zurücksetzen",
     delete: "Löschen",
+    delete_model: "Modell löschen",
     copy: "Duplizieren",
     edit: "Bearbeiten",
-    input: "Eingabe",
-    fetch: "Abrufen",
+    add_manual: "Manuell eingeben",
+    add_from_list: "Aus Liste wählen",
+    concurrency_limit: "Parallelitätslimits",
+    advanced_settings: "Erweiterte Einstellungen",
     test: "Testen",
+    test_model: "Modell testen",
   },
   dialog: {
     selector: {

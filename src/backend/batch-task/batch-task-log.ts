@@ -12,7 +12,7 @@ export function log_batch_task_start(
   t: TextResolver,
 ): void {
   const rows = [
-    `${t("app.log.provider")} - ${String(model["name"] ?? "")}`,
+    `${t("app.log.provider")} - ${String(model["provider_name"] || model["name"] || "")}`,
     `${t("app.log.api_type")} - ${read_model_connection(model).protocol}`,
     `${t("app.log.api_url")} - ${String(model["api_url"] ?? "")}`,
     `${t("app.log.model_id")} - ${String(model["model_id"] ?? "")}`,

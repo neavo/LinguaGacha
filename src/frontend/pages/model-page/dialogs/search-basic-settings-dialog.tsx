@@ -8,6 +8,7 @@ import { AppButton } from "@frontend/widgets/app-button";
 import { SettingsList } from "@frontend/widgets/settings-list/settings-list";
 import { SettingCardRow } from "@frontend/widgets/setting-card-row/setting-card-row";
 import { Input } from "@frontend/shadcn/input";
+import { blur_active_element } from "../types";
 import { ModelFieldInput } from "./model-field-input";
 
 /** 关闭前触发失焦提交，让最新密钥进入页面写队列。 */
@@ -28,7 +29,7 @@ export function SearchBasicSettingsDialog(props: {
       initialFocus="popup"
       bodyClassName="overflow-hidden p-0"
       onClose={() => {
-        if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+        blur_active_element();
         props.on_close();
       }}
     >

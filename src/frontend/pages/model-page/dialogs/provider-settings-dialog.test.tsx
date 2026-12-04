@@ -24,21 +24,31 @@ vi.mock("@frontend/app/locale/locale-context", () => ({
   useI18n: () => ({ t: (key: string) => key }),
 }));
 vi.mock("@frontend/widgets/app-alert-dialog", () => ({
-  AppConfirmDialog: (props: {
-    open: boolean;
-    description: string;
-    onConfirm: () => void;
-    onClose: () => void;
-  }) =>
+  AppConfirmDialog: (props: { open: boolean; onConfirm: () => void }) =>
     props.open ? (
       <div role="alertdialog">
-        <span>{props.description}</span>
         <button type="button" data-confirm="true" onClick={props.onConfirm}>
           confirm
         </button>
       </div>
     ) : null,
 }));
+
+/** 点击指定模型行的编辑菜单触发按钮。 */
+async function open_row_edit_menu(row_index: number): Promise<void> {
+  const rows = [...document.querySelectorAll<HTMLLIElement>(".model-page__provider-model-row")];
+  const edit_button = [...rows[row_index]!.querySelectorAll<HTMLButtonElement>("button")].find(
+    (btn) => btn.textContent === "model_page.action.edit",
+  )!;
+  await act(async () => edit_button.click());
+}
+
+/** 按文本查找当前展开菜单中的菜单项。 */
+function find_menu_item(text: string): HTMLElement {
+  return [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(
+    (item) => item.textContent === text,
+  )!;
+}
 
 describe("ProviderSettingsDialog", () => {
   let container: HTMLDivElement | null = null;
@@ -67,12 +77,19 @@ describe("ProviderSettingsDialog", () => {
       root!.render(
         <TooltipProvider>
           <ProviderSettingsDialog
+            model_selection={{
+              agent: "",
+              agent_batch_translation: null,
+              agent_media: null,
+              agent_search: "deepseek",
+            }}
             readonly={false}
             test_disabled={false}
             onPatchProvider={vi.fn(async () => true)}
             onAddModels={vi.fn(async () => true)}
             onPatchModel={vi.fn(async () => true)}
             onDeleteModel={vi.fn(async () => true)}
+            onReorderModels={vi.fn(async () => undefined)}
             onTestModel={vi.fn()}
             onBeforeFetch={vi.fn(async () => undefined)}
             onAgentLimitsAdjusted={vi.fn()}
@@ -84,65 +101,64 @@ describe("ProviderSettingsDialog", () => {
     );
   }
 
-  it("extra_headers 默认折叠、模型条目展示纯值摘要与双列 Tooltip，且点获取前先冲刷写队列", async () => {
-    const provider = create_provider_snapshot({
-      id: "prov-1",
-      name: "OpenAI Proxy",
-      protocol: "openai-completions",
-      extra_headers_custom_enable: false,
-      models: [
-        create_model_entry_snapshot({
-          id: "m-1",
-          model_id: "gpt-4.1",
-          thinking: { level: "HIGH" },
-          request: { speed_level: "FAST", extra_body: {}, extra_body_custom_enable: false },
-          threshold: {
-            input_token_limit: 768,
-            output_token_limit: 0,
-            concurrency_limit: 0,
-            rpm_limit: 0,
-          },
-        }),
-      ],
-    });
+  it("列表选择模型前先冲刷在途自动保存队列，再拉取远端列表", async () => {
     const order: string[] = [];
     const onBeforeFetch = vi.fn(async () => {
       order.push("flush");
     });
     api_fetch_mock.mockImplementation(async () => {
       order.push("fetch");
-      return {
-        models: [
-          { id: "gpt-4.1", name: "gpt-4.1" },
-          { id: "gpt-4.1-mini", name: "gpt-4.1-mini" },
-        ],
-      };
+      return { models: [{ id: "gpt-4.1-mini", name: "gpt-4.1-mini" }] };
     });
 
-    await render_dialog({ provider, onBeforeFetch });
+    await render_dialog({ provider: create_provider_snapshot(), onBeforeFetch });
 
-    // extra_headers 开关关闭时不渲染编辑器控件
-    expect(document.querySelector(".model-page__request-editor-control")).toBeNull();
-
-    // 不支持速度等级的协议回退默认展示，0 展示为自动
-    const summary = document.querySelector<HTMLElement>(".model-page__provider-model-summary")!;
-    expect(summary.textContent).toBe(
-      "app.model.thinking_level.high · model_page.fields.speed.default · model_page.fields.models.auto · model_page.fields.models.auto",
-    );
-    await act(async () => summary.dispatchEvent(new FocusEvent("focusin", { bubbles: true })));
-    const tooltip = document.querySelector('[role="tooltip"]')!;
-    expect(tooltip.textContent).toContain("model_page.fields.thinking.title");
-    expect(tooltip.textContent).toContain("model_page.fields.rpm_limit.title");
-
-    // 点击获取先执行 onBeforeFetch 冲刷写队列，再拉取远端模型列表
-    const fetch_button = [...document.querySelectorAll<HTMLButtonElement>("button")].find(
-      (btn) => btn.textContent === "model_page.action.fetch",
+    const add_button = [...document.querySelectorAll<HTMLButtonElement>("button")].find(
+      (btn) => btn.textContent === "app.action.add",
     )!;
-    await act(async () => fetch_button.click());
+    await act(async () => add_button.click());
+    await act(async () => find_menu_item("model_page.action.add_from_list").click());
     expect(order).toEqual(["flush", "fetch"]);
   });
 
-  it("行内删除在仅剩 1 个模型时弹警告，多个模型时经确认后调用 onDeleteModel", async () => {
+  it("模型标识小弹窗拦截同供应商重名并提交合法改名", async () => {
+    const model_1 = create_model_entry_snapshot({ id: "m-1", model_id: "gpt-4.1" });
+    const model_2 = create_model_entry_snapshot({ id: "m-2", model_id: "gpt-4.1-mini" });
+    const onPatchModel = vi.fn(async () => true);
+
+    await render_dialog({
+      provider: create_provider_snapshot({ models: [model_1, model_2] }),
+      onPatchModel,
+    });
+
+    await open_row_edit_menu(0);
+    await act(async () => find_menu_item("model_page.fields.model_id.title").click());
+    const input = document.querySelector<HTMLInputElement>(
+      'input[placeholder="model_page.fields.model_id.placeholder"]',
+    )!;
+    expect(input.value).toBe("gpt-4.1");
+
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+    const confirm_button = [...document.querySelectorAll<HTMLButtonElement>("button")].find((btn) =>
+      btn.textContent?.includes("app.action.confirm"),
+    )!;
+    await act(async () => {
+      setter.call(input, "gpt-4.1-mini");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => confirm_button.click());
+    expect(onPatchModel).not.toHaveBeenCalled();
+    expect(input.getAttribute("aria-invalid")).toBe("true");
+
+    await act(async () => {
+      setter.call(input, "gpt-5");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => confirm_button.click());
+    expect(onPatchModel).toHaveBeenCalledExactlyOnceWith("m-1", { model_id: "gpt-5" });
+  });
+
+  it("仅剩 1 个模型时删除弹警告，多模型删除需经确认后提交", async () => {
     const model_1 = create_model_entry_snapshot({ id: "m-1", model_id: "gpt-4.1" });
     const model_2 = create_model_entry_snapshot({ id: "m-2", model_id: "gpt-4.1-mini" });
     const onDeleteModel = vi.fn(async () => true);
@@ -152,10 +168,8 @@ describe("ProviderSettingsDialog", () => {
       onDeleteModel,
     });
 
-    const single_delete_button = [...document.querySelectorAll<HTMLButtonElement>("button")].find(
-      (btn) => btn.textContent === "model_page.action.delete",
-    )!;
-    await act(async () => single_delete_button.click());
+    await open_row_edit_menu(0);
+    await act(async () => find_menu_item("model_page.action.delete_model").click());
     expect(push_toast_mock).toHaveBeenCalledWith(
       "warning",
       "model_page.feedback.delete_last_model",
@@ -167,13 +181,8 @@ describe("ProviderSettingsDialog", () => {
       onDeleteModel,
     });
 
-    const delete_buttons = [...document.querySelectorAll<HTMLButtonElement>("button")].filter(
-      (btn) => btn.textContent === "model_page.action.delete",
-    );
-    await act(async () => delete_buttons[1]!.click());
-    expect(document.querySelector('[role="alertdialog"]')?.textContent).toContain(
-      "model_page.confirm.delete_model.description",
-    );
+    await open_row_edit_menu(1);
+    await act(async () => find_menu_item("model_page.action.delete_model").click());
     await act(async () =>
       document.querySelector<HTMLButtonElement>('button[data-confirm="true"]')!.click(),
     );

@@ -84,7 +84,7 @@ describe("ProviderItemMenu", () => {
         id: "chatgpt",
         group: "llm_preset",
         provider: "chatgpt",
-        auth: "chatgpt_oauth",
+        auth: "siwc",
         protocol: "openai-responses",
       }),
     });
@@ -122,7 +122,7 @@ describe("ProviderItemMenu", () => {
         id: "antigravity",
         group: "llm_preset",
         provider: "antigravity",
-        auth: "antigravity_acp",
+        auth: "agyacp",
         protocol: "antigravity-acp",
       }),
       on_configure: vi.fn(),

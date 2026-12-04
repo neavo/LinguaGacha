@@ -102,7 +102,7 @@ export function read_model_request_snapshot(
       { retryable: false },
     );
   // ChatGPT OAuth 不允许自定义采样参数或覆盖保留认证头。
-  if (auth === "chatgpt_oauth") {
+  if (auth === "siwc") {
     const invalid = validate_chatgpt_generation(generation) ?? validate_chatgpt_headers(headers);
     if (invalid) throw create_provider_error(invalid.message, undefined, { retryable: false });
   }
@@ -115,9 +115,9 @@ export function read_model_request_snapshot(
     api_key,
     endpoint,
     model_id,
-    headers: auth !== "antigravity_acp" ? build_request_headers(identity.user_agent, headers) : {},
+    headers: auth !== "agyacp" ? build_request_headers(identity.user_agent, headers) : {},
     extra_body:
-      auth !== "antigravity_acp"
+      auth !== "agyacp"
         ? read_enabled_record(request, "extra_body", "extra_body_custom_enable")
         : {},
     generation,
@@ -164,8 +164,9 @@ export function resolve_one_shot_generation_options(
   snapshot: ModelRequestSnapshot,
 ): Pick<StreamOptions, "temperature" | "maxTokens" | "samplingParams"> {
   const result: Pick<StreamOptions, "temperature" | "maxTokens" | "samplingParams"> = {};
-  if (snapshot.auth !== "api_key") return result;
+  if (snapshot.auth !== "key") return result; // 仅 `key` 模式允许传递单次采样参数
   const temperature = read_custom_number(snapshot.generation, "temperature");
+  // Anthropic 开启显式思考时协议禁止同时设置 temperature。
   if (
     temperature !== null &&
     (snapshot.protocol !== "anthropic-messages" ||

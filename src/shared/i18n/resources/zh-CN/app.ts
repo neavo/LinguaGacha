@@ -26,7 +26,7 @@ export const zh_cn_app = {
       agent_description: "任务流程的主控模型",
       agent_batch_translation_description: "批量翻译时使用的模型，由主控模型判断使用时机",
       agent_media_description:
-        "音视频识别时使用的模型，由主控模型判断使用时机\n<emphasis>请注意，大多数模型不支持音视频输入，推荐使用 gemini 与 doubao-seed-lite</emphasis>",
+        "音视频识别时使用的模型，由主控模型判断使用时机\n请注意，大多数模型不支持音视频输入，推荐使用 gemini 与 doubao-seed-lite",
       follow: "跟随主控模型",
     },
     selection: {

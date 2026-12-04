@@ -1,0 +1,13 @@
+/* 菜单含子菜单箭头或单选勾选列时，为普通菜单项预留与 `pr-8` 等宽的右侧图标列，避免长文本与右侧图标挤在同一边界。 */
+:is([data-slot="dropdown-menu-content"], [data-slot="dropdown-menu-sub-content"]):has(
+    [data-slot="dropdown-menu-sub-trigger"],
+    [data-slot="dropdown-menu-radio-item"]
+  )
+  [data-slot="dropdown-menu-item"],
+:is([data-slot="context-menu-content"], [data-slot="context-menu-sub-content"]):has(
+    [data-slot="context-menu-sub-trigger"],
+    [data-slot="context-menu-radio-item"]
+  )
+  [data-slot="context-menu-item"]:not(:has([data-slot="kbd"])) {
+  padding-inline-end: 32px;
+}

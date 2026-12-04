@@ -5,7 +5,7 @@
   "name_zh": "",
   "order": 400,
   "group": "llm_user",
-  "auth": "api_key",
+  "auth": "key",
   "protocol": "google-vertex",
   "urls": {
     "google-vertex": "https://aiplatform.googleapis.com/v1"

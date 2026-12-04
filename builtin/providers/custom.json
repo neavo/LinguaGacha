@@ -5,7 +5,7 @@
   "name_zh": "自定义供应商",
   "order": 1800,
   "group": "llm_user",
-  "auth": "api_key",
+  "auth": "key",
   "protocol": "openai-completions",
   "urls": {
     "openai-completions": "https://api.openai.com/v1",

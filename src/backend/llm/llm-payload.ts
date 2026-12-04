@@ -80,7 +80,7 @@ export function apply_request_overrides(
     // 应用档位先覆盖 SDK 自动值，用户自定义请求体仍拥有最终覆盖权。
     if (snapshot.speed_level === "DEFAULT") delete record["service_tier"];
     else record["service_tier"] = RESPONSE_SERVICE_TIERS[snapshot.speed_level];
-    const is_chatgpt = snapshot.auth === "chatgpt_oauth";
+    const is_chatgpt = snapshot.auth === "siwc";
     const result = is_chatgpt ? apply_chatgpt_payload(record, snapshot.extra_body) : record;
     const input = result["input"];
     if (!Array.isArray(input)) throw invalid_pi_payload(protocol, "input");

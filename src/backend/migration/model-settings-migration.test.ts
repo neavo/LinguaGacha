@@ -80,7 +80,7 @@ it.each([
   expect(migrated).toMatchObject([{ provider, protocol, api_url, models: [{ id }] }]);
 });
 
-it("清理未启用模板，保留用途选择与启用了请求扩展的备用模型并将 extra_headers 归属供应商", () => {
+it("清理未启用模板，保留用途选择与启用了请求扩展的备用模型并将 extra_headers 归属单模型", () => {
   const template = {
     api_format: "OpenAI",
     type: "CUSTOM_OPENAI",
@@ -111,9 +111,15 @@ it("清理未启用模板，保留用途选择与启用了请求扩展的备用�
   expect(migrated).toMatchObject([
     {
       provider: "openai",
-      extra_headers_custom_enable: true,
-      extra_headers: { Authorization: "test" },
-      models: [{ id: "backup" }],
+      models: [
+        {
+          id: "backup",
+          request: {
+            extra_headers_custom_enable: true,
+            extra_headers: { Authorization: "test" },
+          },
+        },
+      ],
     },
     { provider: "custom", api_url: template.api_url, models: [{ id: "active" }] },
     {

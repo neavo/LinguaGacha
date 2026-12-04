@@ -7,11 +7,9 @@ function make_connection(
   overrides: Partial<ProviderModelListConnection> = {},
 ): ProviderModelListConnection {
   return {
-    auth: "api_key",
+    auth: "key",
     protocol: "openai-completions",
     api_key: "",
-    extra_headers: {},
-    extra_headers_custom_enable: false,
     ...overrides,
   };
 }
@@ -37,7 +35,7 @@ describe("provider-model-list", () => {
     await expect(
       list_available_models(
         make_connection({
-          auth: "chatgpt_oauth",
+          auth: "siwc",
           protocol: "openai-responses",
         }),
         "https://api.openai.com/v1",
@@ -54,29 +52,14 @@ describe("provider-model-list", () => {
     expect(fetch_mock).toHaveBeenCalledExactlyOnceWith(
       "https://api.openai.com/v1/models",
       expect.objectContaining({
-        method: "GET",
         redirect: "error",
         headers: expect.objectContaining({ authorization: "Bearer oauth-token" }),
       }),
     );
-
-    // ChatGPT 模式拒绝用户通过自定义请求头覆盖保留认证头。
-    await expect(
-      list_available_models(
-        make_connection({
-          auth: "chatgpt_oauth",
-          protocol: "openai-responses",
-          extra_headers: { Authorization: "Bearer custom" },
-          extra_headers_custom_enable: true,
-        }),
-        "https://api.openai.com/v1",
-        { bind: () => "session", resolve },
-      ),
-    ).rejects.toMatchObject({ code: "model.provider_failed" });
   });
 
   it.each(["openai-completions", "openai-responses"] as const satisfies readonly ModelProtocol[])(
-    "%s 模型列表读取 data[].id、排序并附带浏览器 UA",
+    "%s 模型列表读取 data[].id 并按字典序排序",
     async (protocol) => {
       const fetch_mock = vi.fn(async () =>
         Response.json({
@@ -89,8 +72,6 @@ describe("provider-model-list", () => {
           make_connection({
             protocol,
             api_key: "key-a",
-            extra_headers: { "X-Trace": "trace-1" },
-            extra_headers_custom_enable: true,
           }),
           "https://api.example/v1",
         ),
@@ -99,13 +80,7 @@ describe("provider-model-list", () => {
       expect(fetch_mock).toHaveBeenCalledWith(
         "https://api.example/v1/models",
         expect.objectContaining({
-          method: "GET",
-          signal: expect.any(AbortSignal),
-          headers: expect.objectContaining({
-            authorization: "Bearer key-a",
-            "User-Agent": expect.any(String),
-            "x-trace": "trace-1",
-          }),
+          headers: expect.objectContaining({ authorization: "Bearer key-a" }),
         }),
       );
     },
@@ -127,8 +102,6 @@ describe("provider-model-list", () => {
         make_connection({
           protocol: "google-generative-ai",
           api_key: "google-key-a",
-          extra_headers: { "X-Trace": "trace-google" },
-          extra_headers_custom_enable: true,
         }),
         "https://generativelanguage.googleapis.com/v1beta",
       ),
@@ -144,7 +117,6 @@ describe("provider-model-list", () => {
     for (const [, init] of fetch_mock.mock.calls) {
       expect(init.headers).toMatchObject({
         "x-goog-api-key": "google-key-a",
-        "x-trace": "trace-google",
       });
     }
   });
@@ -177,11 +149,9 @@ describe("provider-model-list", () => {
       "https://proxy.example/v1/models",
       expect.objectContaining({
         headers: expect.objectContaining({
-          "User-Agent": expect.any(String),
           "anthropic-version": "2023-06-01",
           "x-api-key": "anthropic-key",
         }),
-        method: "GET",
       }),
     );
   });

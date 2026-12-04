@@ -243,7 +243,7 @@ export class BatchRequestService {
           await this.tasks.publish_running(handle);
           const controller = new AbortController(); // 基础设施故障取消同批请求，不改写用户的停止来源。
           const active_signal = AbortSignal.any([handle.signal, controller.signal]);
-          const auth_session = config.auth === "chatgpt_oauth" ? this.auth.bind() : undefined;
+          const auth_session = config.auth === "siwc" ? this.auth.bind() : undefined;
           const session = this.request_pool.open_session<
             { id: string; payload: JsonRecord },
             RequestResult

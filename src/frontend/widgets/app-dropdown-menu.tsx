@@ -11,6 +11,7 @@ import {
   APP_MENU_VIEWPORT_PADDING,
   should_keep_submenu_open,
 } from "@frontend/widgets/app-menu";
+import "./app-menu.css";
 
 type AppDropdownMenuContentProps = DropdownMenuPrimitive.Popup.Props &
   Pick<
@@ -20,7 +21,7 @@ type AppDropdownMenuContentProps = DropdownMenuPrimitive.Popup.Props &
     matchTriggerWidth?: boolean;
   };
 
-// 与调用方共用 actionsRef，使窗口失焦关闭经过 Base UI 原有的状态通知入口。
+/** 下拉菜单根节点：与调用方共用 actionsRef，使窗口失焦关闭经过 Base UI 原有状态通知入口。 */
 function AppDropdownMenu({ actionsRef, ...props }: DropdownMenuPrimitive.Root.Props): JSX.Element {
   const local_actions = useRef<DropdownMenuPrimitive.Root.Actions | null>(null);
   const actions = actionsRef ?? local_actions;
@@ -64,7 +65,7 @@ function AppDropdownMenuContent({
         <DropdownMenuPrimitive.Popup
           data-slot="dropdown-menu-content"
           className={cn(
-            "max-h-(--available-height) w-(--anchor-width) min-w-32 origin-(--transform-origin) overflow-x-hidden overflow-y-auto rounded-lg bg-popover p-1 text-popover-foreground shadow-md ring-1 ring-foreground/10 duration-100 outline-none data-[side=bottom]:slide-in-from-top-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95",
+            "max-h-(--available-height) origin-(--transform-origin) overflow-x-hidden overflow-y-auto rounded-lg bg-popover p-1 text-popover-foreground shadow-md ring-1 ring-foreground/10 duration-100 outline-none data-[side=bottom]:slide-in-from-top-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95",
             "text-[length:var(--ui-font-size-13)]",
             matchTriggerWidth ? "min-w-(--anchor-width) w-max" : "w-max min-w-max",
             className,
@@ -179,6 +180,7 @@ function AppDropdownMenuSeparator({
   );
 }
 
+/** 子菜单共用鼠标命中规则，避免跨过触发器时提前关闭。 */
 function AppDropdownMenuSub({
   onOpenChange,
   ...props
@@ -198,6 +200,7 @@ function AppDropdownMenuSub({
   );
 }
 
+/** 子菜单触发项：右侧 `pr-8` + `absolute right-2` 与 `app-menu.css` 预留列宽度严格对齐。 */
 function AppDropdownMenuSubTrigger({
   className,
   inset,
@@ -211,14 +214,14 @@ function AppDropdownMenuSubTrigger({
       data-slot="dropdown-menu-sub-trigger"
       data-inset={inset}
       className={cn(
-        "flex cursor-default items-center gap-1.5 rounded-md px-1.5 py-1 outline-hidden select-none focus:bg-accent focus:text-accent-foreground not-data-[variant=destructive]:focus:**:text-accent-foreground data-inset:pl-7 data-open:bg-accent data-open:text-accent-foreground [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
+        "relative flex cursor-default items-center gap-1.5 rounded-md py-1 pr-8 pl-1.5 outline-hidden select-none focus:bg-accent focus:text-accent-foreground not-data-[variant=destructive]:focus:**:text-accent-foreground data-inset:pl-7 data-open:bg-accent data-open:text-accent-foreground [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
         "text-[length:var(--ui-font-size-13)]",
         className,
       )}
       {...props}
     >
       {children}
-      <ChevronRightIcon className="ml-auto" />
+      <ChevronRightIcon className="pointer-events-none absolute right-2" />
     </DropdownMenuPrimitive.SubmenuTrigger>
   );
 }

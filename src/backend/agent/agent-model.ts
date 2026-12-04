@@ -156,7 +156,7 @@ export function register_agent_model(
     maxTokens: capability.agent_limits.max_output_tokens,
     input: ["text", "image"],
   });
-  const provider_name = `LinguaGacha ${pi.model.provider}`;
+  const provider_name = `LinguaGacha ${pi.model.provider}`; // 隔离注册表命名空间，避免覆盖 Pi 内置供应商
   // 供应商身份随当前 SDK 分支取得，模型注册快照只提供固定请求头。
   // 两种认证方式均在最终 onPayload 应用产品策略，再合并用户扩展。
   const onPayload = (payload: unknown, active_model: PiModel<string>) =>
@@ -164,7 +164,7 @@ export function register_agent_model(
       compat: active_model.compat,
       request: capability.request,
     });
-  if (snapshot.auth === "chatgpt_oauth") {
+  if (snapshot.auth === "siwc") {
     if (auth === undefined) throw new AppErrors.AppError("model.auth_required");
     const session_id = auth.bind();
     const authenticated_stream =
@@ -190,7 +190,7 @@ export function register_agent_model(
             ...options,
             ...credential,
             ...observation.options,
-            maxRetries: 0,
+            maxRetries: 0, // 交由外层 Pi 重试与观测逻辑接管，禁用底层 SDK 静默重试
             headers: snapshot.headers,
             onPayload,
           });

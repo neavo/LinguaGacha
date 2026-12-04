@@ -1,6 +1,6 @@
 import type { SearchModelEntrySnapshot } from "@shared/model-page";
 import { DragDropProvider, type DragDropEventHandlers } from "@dnd-kit/react";
-import { useEffect, useEffectEvent, useMemo, useState, type JSX } from "react";
+import { useCallback, useEffect, useEffectEvent, useMemo, useState, type JSX } from "react";
 import { Plus } from "lucide-react";
 
 import {
@@ -44,9 +44,10 @@ import { AppContentState } from "@frontend/widgets/app-content-state";
 import { SORTABLE_PROVIDER_OPTIONS } from "@frontend/widgets/interactions/sortable";
 import { useReorder } from "@frontend/widgets/interactions/use-reorder";
 
-type ModelDropData = { usage?: ModelSelectionTarget };
+/** 拖拽目标承载的用途槽或卡片分组元信息。 */
+type ModelDropData = { usage?: ModelSelectionTarget; group?: ModelGroup | "search" };
 
-const ANTIGRAVITY_DOWNLOAD_URL = "https://antigravity.google/download";
+const ANTIGRAVITY_DOWNLOAD_URL = "https://antigravity.google/download"; // Antigravity 客户端官方下载页
 
 /** 管理供应商、旗下模型与全应用模型用途；跨区拖拽与组内排序共用单一 DragDropProvider。 */
 export function ModelPage(): JSX.Element {
@@ -55,20 +56,20 @@ export function ModelPage(): JSX.Element {
   const chatgpt_login = useChatGPTLogin();
 
   const model_page_state = useModelPageState();
-  const [antigravity_setup_open, set_antigravity_setup_open] = useState(false);
-  const [pending_slot_menu, set_pending_slot_menu] = useState<PendingSlotMenu | null>(null);
+  const [antigravity_setup_open, set_antigravity_setup_open] = useState(false); // Antigravity 安装引导弹窗开关
+  const [pending_slot_menu, set_pending_slot_menu] = useState<PendingSlotMenu | null>(null); // 多模型供应商拖入用途槽后的待展开菜单
   const {
     providers: catalog_providers,
     active_dialog_provider: active_provider,
     confirm_state,
   } = model_page_state;
 
-  const editing_antigravity =
-    active_provider !== null && active_provider.auth === "antigravity_acp";
+  const editing_antigravity = active_provider !== null && active_provider.auth === "agyacp";
   const acp = useAntigravityAuthSnapshot(antigravity_setup_open || editing_antigravity);
   const close_antigravity_settings = useEffectEvent(() => {
     if (editing_antigravity) model_page_state.close_dialog();
   });
+  // ACP 断连时关闭已打开的设置弹窗，连通后自动收起安装引导。
   useEffect(() => {
     if (acp?.status === "disconnected") close_antigravity_settings();
     if (acp?.status === "connected") set_antigravity_setup_open(false);
@@ -79,8 +80,15 @@ export function ModelPage(): JSX.Element {
     [catalog_providers],
   );
   /** 查找内置供应商模板，已移除或未知模板回退到自定义模板。 */
-  const find_rule = (id: string) =>
-    catalog_by_id.get(id) ?? catalog_by_id.get(DEFAULT_CUSTOM_PROVIDER_ID);
+  const find_rule = useCallback(
+    (id: string) => catalog_by_id.get(id) ?? catalog_by_id.get(DEFAULT_CUSTOM_PROVIDER_ID),
+    [catalog_by_id],
+  );
+  /** 统一按模板 ID 解析供应商图标，供用途槽与芯片共用。 */
+  const resolve_provider_icon = useCallback(
+    (id: string) => find_rule(id)?.icon ?? null,
+    [find_rule],
+  );
 
   const configured_providers = model_page_state.snapshot.providers;
   const { by_id, ids } = useMemo(() => {
@@ -123,7 +131,10 @@ export function ModelPage(): JSX.Element {
     return search_entries.has(id) ? "search" : by_id.get(id)?.group;
   }
 
-  const [outside_group, set_outside_group] = useState(false); // 离开来源组时显示已保存的顺序。
+  /** 解析拖拽落点归属的分组：既包含同组芯片，也包含卡片容器自身。 */
+  function target_group(target: { id: unknown; data?: ModelDropData } | null | undefined) {
+    return target?.data?.group ?? group_of(target?.id);
+  }
 
   /** 拖拽开始时交由来源分组的排序器记录基线。 */
   const on_drag_start: DragDropEventHandlers<ModelDropData>["onDragStart"] = (event, manager) => {
@@ -131,24 +142,29 @@ export function ModelPage(): JSX.Element {
     if (group) reorder[group].events.onDragStart(event, manager);
   };
 
-  /** 拖拽悬停时同组内预览重排，移出来源组时回退已保存顺序。 */
+  /** 拖拽悬停时同组芯片预览重排，卡片内间隙保留预览，移出来源卡片时真正恢复起始顺序。 */
   const on_drag_over: DragDropEventHandlers<ModelDropData>["onDragOver"] = (event, manager) => {
     const group = group_of(event.operation.source?.id);
-    const same_group = group !== undefined && group_of(event.operation.target?.id) === group;
-    set_outside_group(!same_group);
-    if (same_group) reorder[group].events.onDragOver(event, manager);
+    if (!group) return;
+    const target = event.operation.target;
+    if (target_group(target) !== group) {
+      reorder[group].reset();
+      return;
+    }
+    if (target?.data?.group === undefined) {
+      reorder[group].events.onDragOver(event, manager);
+    }
   };
 
-  // 同组落点提交排序；拖入用途槽时单模型直绑，多模型自动展开目标槽位到该供应商二级菜单。
+  /** 同组落点（含卡片内间隙与留白）提交排序；拖入用途槽时单模型直绑，多模型直出该供应商模型菜单。 */
   const on_drag_end: DragDropEventHandlers<ModelDropData>["onDragEnd"] = (event, manager) => {
-    set_outside_group(false);
     const id = event.operation.source?.id;
     if (typeof id !== "string") return;
     const group = group_of(id);
     if (!group) return;
     const target = event.operation.target;
     reorder[group].events.onDragEnd(
-      group_of(target?.id) === group ? event : { ...event, canceled: true },
+      target_group(target) === group ? event : { ...event, canceled: true },
       manager,
     );
     const usage = target?.data.usage;
@@ -181,13 +197,13 @@ export function ModelPage(): JSX.Element {
 
   /** 按当前拖拽预览或已保存顺序取出指定分组的供应商列表。 */
   const displayed_providers = (group: ModelGroup) =>
-    (outside_group ? ids[group] : reorder[group].ordered_ids).map((id) => by_id.get(id)!);
+    reorder[group].ordered_ids.map((id) => by_id.get(id)!);
   const drag_disabled =
-    model_page_state.readonly || llm_preset.pending || llm_user.pending || search.pending;
+    model_page_state.readonly || llm_preset.pending || llm_user.pending || search.pending; // 任一分组保存中或只读时暂停拖拽
   const has_content =
     model_page_state.load_status === "ready" ||
     configured_providers.length > 0 ||
-    model_page_state.snapshot.search_models.length > 0;
+    model_page_state.snapshot.search_models.length > 0; // 已有缓存数据时在刷新或失败期间保持页面挂载
   const active_search = model_page_state.active_dialog_search;
 
   return (
@@ -237,6 +253,7 @@ export function ModelPage(): JSX.Element {
           key={active_provider.id}
           rule={find_rule(active_provider.provider)}
           provider={active_provider}
+          model_selection={model_page_state.snapshot.model_selection}
           readonly={model_page_state.readonly}
           test_disabled={model_page_state.test_disabled}
           onPatchProvider={(patch) =>
@@ -250,6 +267,9 @@ export function ModelPage(): JSX.Element {
           }
           onDeleteModel={(id) =>
             model_page_state.request_delete_provider_model(active_provider.id, id)
+          }
+          onReorderModels={(ordered_ids) =>
+            model_page_state.request_reorder_provider_models(active_provider.id, ordered_ids)
           }
           onTestModel={(id) =>
             void model_page_state.request_test_provider_model(active_provider.id, id)
@@ -272,7 +292,7 @@ export function ModelPage(): JSX.Element {
           <ModelUsageSlots
             search_models={model_page_state.snapshot.search_models}
             providers={configured_providers}
-            catalog_providers={catalog_providers}
+            resolve_icon={resolve_provider_icon}
             selection={model_page_state.snapshot.model_selection}
             pending_slot_menu={pending_slot_menu}
             on_clear_pending_slot_menu={() => set_pending_slot_menu(null)}
@@ -287,6 +307,7 @@ export function ModelPage(): JSX.Element {
               <ModelCategoryCard
                 key={group}
                 group={group}
+                drag_disabled={drag_disabled}
                 add_action={
                   group === "llm_user" ? (
                     <AddProviderButton
@@ -298,6 +319,7 @@ export function ModelPage(): JSX.Element {
                 }
               >
                 {displayed_providers(group).map((provider, index) => {
+                  // 聚合该供应商旗下所有模型被显式绑定的用途槽并集，用于底部用途色条。
                   const provider_model_ids = new Set(provider.models.map((item) => item.id));
                   const usages = LLM_SELECTION_TARGETS.filter((usage) => {
                     const selected = model_page_state.snapshot.model_selection[usage];
@@ -306,7 +328,7 @@ export function ModelPage(): JSX.Element {
                   return (
                     <LlmProviderChip
                       key={provider.id}
-                      icon={find_rule(provider.provider)?.icon ?? null}
+                      icon={resolve_provider_icon(provider.provider)}
                       provider={provider}
                       index={index}
                       drag_disabled={drag_disabled}
@@ -337,8 +359,8 @@ export function ModelPage(): JSX.Element {
               </ModelCategoryCard>
             ))}
 
-            <ModelCategoryCard group="search">
-              {(outside_group ? search_ids : search.ordered_ids).map((id, index) => {
+            <ModelCategoryCard group="search" drag_disabled={drag_disabled}>
+              {search.ordered_ids.map((id, index) => {
                 const entry = search_entries.get(id)!;
                 return (
                   <ProviderItemChip

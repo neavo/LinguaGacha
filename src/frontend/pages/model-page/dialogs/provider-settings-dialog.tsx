@@ -1,17 +1,14 @@
-import { type JSX, useMemo, useState } from "react";
-import { PencilLine, RefreshCw, Send, SlidersHorizontal, Trash2 } from "lucide-react";
+import { type JSX, useState } from "react";
 
 import {
   MODEL_PROTOCOLS,
-  supports_model_speed_level,
   supports_provider_protocol,
+  type ModelSelection,
   type ProviderRule,
 } from "@domain/model";
 import { build_model_request_url } from "@domain/model-endpoint";
 import { push_toast } from "@frontend/app/feedback/desktop-toast";
 import { useI18n } from "@frontend/app/locale/locale-context";
-import { MODEL_THINKING_LEVEL_LABEL_KEY } from "@frontend/features/model-selection/model-selection-meta";
-import { Card, CardContent, CardTitle } from "@frontend/shadcn/card";
 import {
   Select,
   SelectContent,
@@ -22,7 +19,6 @@ import {
 } from "@frontend/shadcn/select";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@frontend/shadcn/tooltip";
 import { AppConfirmDialog } from "@frontend/widgets/app-alert-dialog";
-import { AppButton } from "@frontend/widgets/app-button";
 import { AppPageDialog } from "@frontend/widgets/app-page-dialog";
 import { SettingCardRow } from "@frontend/widgets/setting-card-row/setting-card-row";
 import { SettingsList } from "@frontend/widgets/settings-list/settings-list";
@@ -34,57 +30,109 @@ import type {
   ProviderModelPatch,
   ProviderPatch,
 } from "@shared/model-page";
-import { MODEL_SPEED_LEVEL_LABEL_KEY, blur_active_element } from "../types";
+import { blur_active_element } from "../types";
 import { ModelEditDialog } from "./model-edit-dialog";
 import { ModelFieldInput } from "./model-field-input";
 import { ModelSelectorDialog } from "./model-selector-dialog";
-import { CollapsibleRequestJsonCard } from "./request-json-editor";
+import { ProviderModelsSection, type ProviderModelEditSection } from "./provider-models-section";
 
 type ProviderSettingsDialogProps = {
   rule?: ProviderRule | undefined;
   provider: ProviderEntrySnapshot;
+  model_selection: ModelSelection;
   readonly: boolean;
   test_disabled: boolean;
   onPatchProvider: (patch: ProviderPatch) => Promise<boolean>;
   onAddModels: (model_ids: readonly string[]) => Promise<boolean>;
   onPatchModel: (id: string, patch: ProviderModelPatch) => Promise<boolean>;
   onDeleteModel: (id: string) => Promise<boolean>;
+  onReorderModels: (ordered_ids: string[]) => Promise<void>;
   onTestModel: (id: string) => void;
   onBeforeFetch: () => Promise<void>;
   onAgentLimitsAdjusted: () => void;
   onClose: () => void;
 };
 
+/** 供应商设置弹窗内互斥展开的子弹窗状态机。 */
+type ProviderSubDialog =
+  | null
+  | { kind: "add_selector" }
+  | { kind: "add_manual" }
+  | { kind: "edit_model_id"; entry_id: string }
+  | { kind: "edit_concurrency"; entry_id: string }
+  | { kind: "edit_advanced"; entry_id: string };
+
+/** 手动新增或改名模型标识的独立条件挂载小弹窗，避免主弹窗维护常驻输入草稿。 */
+function ModelIdInputDialog(props: {
+  initial_value: string;
+  editing_entry_id?: string | undefined;
+  models: readonly ProviderModelEntrySnapshot[];
+  readonly: boolean;
+  submitting: boolean;
+  onSubmit: (model_id: string) => Promise<void>;
+  onClose: () => void;
+}): JSX.Element {
+  const { t } = useI18n();
+  const [value, set_value] = useState(props.initial_value);
+  // 校验非空且同供应商内不重名（改名时排除自身条目 UUID）。
+  const validation = useFieldValidation(() => {
+    const trimmed = value.trim();
+    if (!trimmed) return t("model_page.feedback.model_id_required");
+    const duplicated = props.models.some(
+      (item) => item.model_id === trimmed && item.id !== props.editing_entry_id,
+    );
+    return duplicated ? t("model_page.feedback.model_id_duplicated") : null;
+  });
+
+  return (
+    <AppPageDialog
+      open
+      initialFocus={validation.input.ref}
+      size="sm"
+      submitting={props.submitting}
+      onClose={props.onClose}
+      primaryAction={{
+        label: t("app.action.confirm"),
+        shortcut: "submit",
+        disabled: props.readonly,
+        onSelect: () => {
+          if (!validation.accept()) return;
+          return props.onSubmit(value.trim());
+        },
+      }}
+    >
+      <ValidatedInput
+        {...validation.input}
+        className="model-page__field model-page__field--full"
+        value={value}
+        readOnly={props.readonly || props.submitting}
+        placeholder={t("model_page.fields.model_id.placeholder")}
+        onChange={(event) => set_value(event.target.value)}
+      />
+    </AppPageDialog>
+  );
+}
+
 /**
  * 供应商设置弹窗：
- * 1. 上半区：显示名称、接口协议、接口地址(+实时预览)、接口密钥、默认折叠的自定义请求头（extra_headers）；
- * 2. 底部：模型列表（输入/获取多选追加 + 条目纯值摘要与双列 Tooltip + 测试/编辑/删除）。
+ * 1. 上半区：显示名称、接口协议、接口地址(+实时预览)、接口密钥；
+ * 2. 底部：模型列表（拖拽排序 + 新增下拉 + 条目摘要与槽位着色标注 + 编辑菜单）。
  */
 export function ProviderSettingsDialog(props: ProviderSettingsDialogProps): JSX.Element {
   const { t } = useI18n();
   const { provider } = props;
 
-  const [add_mode, set_add_mode] = useState<null | "input" | "selector">(null);
-  const [model_id_input, set_model_id_input] = useState("");
-  const [adding_models, set_adding_models] = useState(false);
-  const [editing_model_id, set_editing_model_id] = useState<string | null>(null);
-  const [confirm_delete_model_id, set_confirm_delete_model_id] = useState<string | null>(null);
+  const [sub_dialog, set_sub_dialog] = useState<ProviderSubDialog>(null); // 当前打开的子弹窗
+  const [submitting_model_id, set_submitting_model_id] = useState(false); // 防止新增或改名重复提交
+  const [confirm_delete_entry_id, set_confirm_delete_entry_id] = useState<string | null>(null); // 待确认删除的模型 UUID
 
-  const can_delete_model = provider.models.length > 1; // 每个供应商至少保留 1 个模型
-
-  const existing_model_ids = useMemo(
-    () => new Set(provider.models.map((item) => item.model_id)),
-    [provider.models],
-  );
-  const input_validation = useFieldValidation(() => {
-    if (add_mode !== "input") return null;
-    const trimmed = model_id_input.trim();
-    if (!trimmed) return t("model_page.feedback.model_id_required");
-    if (existing_model_ids.has(trimmed)) return t("model_page.feedback.model_id_duplicated");
-    return null;
-  });
+  const editing_model_entry =
+    sub_dialog !== null && "entry_id" in sub_dialog
+      ? (provider.models.find((entry) => entry.id === sub_dialog.entry_id) ?? null)
+      : null;
 
   const name_readonly = props.readonly || provider.group === "llm_preset"; // 预设供应商名称跟随语言只读
+  // 未知模板无目录规则时，仅保留当前协议以避免无效切换。
   const protocols = MODEL_PROTOCOLS.filter((protocol) =>
     props.rule ? supports_provider_protocol(props.rule, protocol) : protocol === provider.protocol,
   );
@@ -96,29 +144,52 @@ export function ProviderSettingsDialog(props: ProviderSettingsDialogProps): JSX.
     props.rule?.urls[provider.protocol],
     provider.auth,
   );
-  const editing_model =
-    editing_model_id === null
-      ? null
-      : (provider.models.find((entry) => entry.id === editing_model_id) ?? null);
 
-  /** 提交手动输入或远端多选追加的模型列表，成功后关闭子弹窗。 */
-  async function commit_add_models(model_ids: readonly string[]): Promise<void> {
-    if (props.readonly || adding_models || model_ids.length === 0) return;
-    set_adding_models(true);
+  /** 统一串行化新增与改名提交，成功后关闭子弹窗。 */
+  async function run_model_submit(task: () => Promise<boolean>): Promise<void> {
+    if (props.readonly || submitting_model_id) return;
+    set_submitting_model_id(true);
     try {
-      if (await props.onAddModels(model_ids)) {
-        set_add_mode(null);
+      if (await task()) {
+        set_sub_dialog(null);
       }
     } finally {
-      set_adding_models(false);
+      set_submitting_model_id(false);
     }
   }
 
-  /** 拉取远端列表前先冲刷在途自动保存，确保使用刚修改的 URL/Key/请求头。 */
+  /** 提交手动输入或远端多选追加的模型列表。 */
+  async function commit_add_models(model_ids: readonly string[]): Promise<void> {
+    if (model_ids.length === 0) return;
+    await run_model_submit(() => props.onAddModels(model_ids));
+  }
+
+  /** 提交模型标识改名，无变化直接关闭。 */
+  async function commit_edit_model_id(model_id: string): Promise<void> {
+    if (editing_model_entry === null) return;
+    if (model_id === editing_model_entry.model_id) {
+      set_sub_dialog(null);
+      return;
+    }
+    await run_model_submit(() => props.onPatchModel(editing_model_entry.id, { model_id }));
+  }
+
+  /** 拉取远端列表前先冲刷在途自动保存，确保使用刚修改的 URL/Key。 */
   async function handle_open_fetch(): Promise<void> {
     if (props.readonly) return;
     await props.onBeforeFetch();
-    set_add_mode("selector");
+    set_sub_dialog({ kind: "add_selector" });
+  }
+
+  /** 打开指定模型的标识、并发限制或高级设置子弹窗。 */
+  function handle_edit_model(section: ProviderModelEditSection, entry_id: string): void {
+    const kind =
+      section === "model_id"
+        ? "edit_model_id"
+        : section === "concurrency"
+          ? "edit_concurrency"
+          : "edit_advanced";
+    set_sub_dialog({ kind, entry_id });
   }
 
   /** 关闭前先让聚焦中的输入失焦，避免按 Esc 直接卸载时丢失未提交的合法改动。 */
@@ -128,99 +199,21 @@ export function ProviderSettingsDialog(props: ProviderSettingsDialogProps): JSX.
   }
 
   /** 仅剩最后一个模型时拦截并提示，否则弹出倒计时确认框。 */
-  function handle_delete_model_click(model_id: string): void {
+  function handle_delete_model_click(entry_id: string): void {
     if (props.readonly) return;
-    if (!can_delete_model) {
+    if (provider.models.length <= 1) {
       push_toast("warning", t("model_page.feedback.delete_last_model"));
       return;
     }
-    set_confirm_delete_model_id(model_id);
+    set_confirm_delete_entry_id(entry_id);
   }
 
   /** 确认删除后向串行写队列提交删除请求。 */
   function handle_confirm_delete_model(): void {
-    const target_id = confirm_delete_model_id;
-    set_confirm_delete_model_id(null);
+    const target_id = confirm_delete_entry_id;
+    set_confirm_delete_entry_id(null);
     if (target_id === null || props.readonly) return;
     void props.onDeleteModel(target_id);
-  }
-
-  /** 限流阈值 0 展示为「自动」，其余展示原数值。 */
-  function format_limit_value(value: number): string {
-    return value === 0 ? t("model_page.fields.models.auto") : String(value);
-  }
-
-  /** 渲染单条模型摘要行与双列悬浮明细；不支持速度等级的协议回退默认展示。 */
-  function render_model_row(entry: ProviderModelEntrySnapshot): JSX.Element {
-    const thinking_text = t(MODEL_THINKING_LEVEL_LABEL_KEY[entry.thinking.level]);
-    const effective_speed = supports_model_speed_level(provider.protocol)
-      ? entry.request.speed_level
-      : "DEFAULT";
-    const speed_text = t(MODEL_SPEED_LEVEL_LABEL_KEY[effective_speed]);
-    const concurrency_text = format_limit_value(entry.threshold.concurrency_limit);
-    const rpm_text = format_limit_value(entry.threshold.rpm_limit);
-    const summary_text = `${thinking_text} · ${speed_text} · ${concurrency_text} · ${rpm_text}`;
-
-    return (
-      <div key={entry.id} className="model-page__provider-model-row">
-        <div className="model-page__provider-model-copy">
-          <span className="model-page__provider-model-id">{entry.model_id}</span>
-          <Tooltip>
-            <TooltipTrigger
-              render={
-                <span tabIndex={0} className="model-page__provider-model-summary">
-                  {summary_text}
-                </span>
-              }
-            />
-            <TooltipContent side="bottom">
-              <div className="grid grid-cols-[auto_auto] gap-x-8 gap-y-0.5 tabular-nums">
-                <span>{t("model_page.fields.thinking.title")}</span>
-                <span className="text-right">{thinking_text}</span>
-                <span>{t("model_page.fields.speed.title")}</span>
-                <span className="text-right">{speed_text}</span>
-                <span>{t("model_page.fields.concurrency_limit.title")}</span>
-                <span className="text-right">{concurrency_text}</span>
-                <span>{t("model_page.fields.rpm_limit.title")}</span>
-                <span className="text-right">{rpm_text}</span>
-              </div>
-            </TooltipContent>
-          </Tooltip>
-        </div>
-
-        <div className="model-page__inline-button-group">
-          <AppButton
-            type="button"
-            variant="outline"
-            size="sm"
-            disabled={props.test_disabled}
-            onClick={() => props.onTestModel(entry.id)}
-          >
-            <Send data-icon="inline-start" />
-            {t("model_page.action.test")}
-          </AppButton>
-          <AppButton
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={() => set_editing_model_id(entry.id)}
-          >
-            <SlidersHorizontal data-icon="inline-start" />
-            {t("model_page.action.edit")}
-          </AppButton>
-          <AppButton
-            type="button"
-            variant="destructive"
-            size="sm"
-            disabled={props.readonly}
-            onClick={() => handle_delete_model_click(entry.id)}
-          >
-            <Trash2 data-icon="inline-start" />
-            {t("model_page.action.delete")}
-          </AppButton>
-        </div>
-      </div>
-    );
   }
 
   return (
@@ -283,7 +276,8 @@ export function ProviderSettingsDialog(props: ProviderSettingsDialogProps): JSX.
             }
           />
 
-          {provider.auth === "api_key" ? (
+          {/* 仅 `key` 认证供应商允许编辑接口地址与单行接口密钥 */}
+          {provider.auth === "key" ? (
             <>
               <SettingCardRow
                 variant="group"
@@ -327,6 +321,7 @@ export function ProviderSettingsDialog(props: ProviderSettingsDialogProps): JSX.
                     readOnly={props.readonly}
                     placeholder={t("model_page.fields.api_key.placeholder")}
                     validate={(text) =>
+                      // 接口密钥必须非空且为单行，禁止粘贴多行轮询密钥。
                       text.trim() && !/[\r\n]/u.test(text)
                         ? null
                         : t("model_page.feedback.api_key_invalid")
@@ -339,117 +334,79 @@ export function ProviderSettingsDialog(props: ProviderSettingsDialogProps): JSX.
             </>
           ) : null}
 
-          {provider.auth !== "antigravity_acp" ? (
-            <CollapsibleRequestJsonCard
-              title={t("model_page.fields.extra_headers.title")}
-              description={t("model_page.fields.extra_headers.description")}
-              placeholder={t("model_page.fields.extra_headers.placeholder")}
-              invalid_message={t("model_page.feedback.json_format_error")}
-              enabled={provider.extra_headers_custom_enable}
-              value={provider.extra_headers}
-              readonly={props.readonly}
-              onToggle={(next_value) => {
-                void props.onPatchProvider({ extra_headers_custom_enable: next_value });
-              }}
-              onCommit={(value) => props.onPatchProvider({ extra_headers: value })}
-            />
-          ) : null}
-
-          <Card variant="group">
-            <CardContent className="model-page__provider-models-card">
-              <div className="model-page__provider-models-head">
-                <CardTitle>{t("model_page.fields.models.title")}</CardTitle>
-                <div className="model-page__inline-button-group">
-                  <AppButton
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    disabled={props.readonly}
-                    onClick={() => {
-                      set_model_id_input("");
-                      set_add_mode("input");
-                    }}
-                  >
-                    <PencilLine data-icon="inline-start" />
-                    {t("model_page.action.input")}
-                  </AppButton>
-                  <AppButton
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    disabled={props.readonly}
-                    onClick={() => {
-                      void handle_open_fetch();
-                    }}
-                  >
-                    <RefreshCw data-icon="inline-start" />
-                    {t("model_page.action.fetch")}
-                  </AppButton>
-                </div>
-              </div>
-
-              <div className="model-page__provider-models-list">
-                {provider.models.map(render_model_row)}
-              </div>
-            </CardContent>
-          </Card>
+          <ProviderModelsSection
+            protocol={provider.protocol}
+            models={provider.models}
+            model_selection={props.model_selection}
+            readonly={props.readonly}
+            test_disabled={props.test_disabled}
+            onOpenInput={() => set_sub_dialog({ kind: "add_manual" })}
+            onOpenFetch={() => void handle_open_fetch()}
+            onReorderModels={props.onReorderModels}
+            onPatchModel={props.onPatchModel}
+            onTestModel={props.onTestModel}
+            onEditModel={handle_edit_model}
+            onDeleteModel={handle_delete_model_click}
+          />
         </SettingsList>
       </AppPageDialog>
 
-      {add_mode === "selector" ? (
+      {sub_dialog?.kind === "add_selector" ? (
         <ModelSelectorDialog
           provider_id={provider.id}
-          existing_model_ids={existing_model_ids}
+          existing_model_ids={new Set(provider.models.map((item) => item.model_id))}
           readonly={props.readonly}
-          submitting={adding_models}
+          submitting={submitting_model_id}
           onConfirm={(model_ids) => commit_add_models(model_ids)}
-          onClose={() => set_add_mode(null)}
+          onClose={() => set_sub_dialog(null)}
         />
       ) : null}
 
-      <AppPageDialog
-        open={add_mode === "input"}
-        initialFocus={input_validation.input.ref}
-        size="sm"
-        submitting={adding_models}
-        onClose={() => set_add_mode(null)}
-        primaryAction={{
-          label: t("app.action.confirm"),
-          shortcut: "submit",
-          disabled: props.readonly,
-          onSelect: () => {
-            if (input_validation.accept()) return commit_add_models([model_id_input.trim()]);
-          },
-        }}
-      >
-        <ValidatedInput
-          {...input_validation.input}
-          className="model-page__field model-page__field--full"
-          value={model_id_input}
-          readOnly={props.readonly || adding_models}
-          placeholder={t("model_page.fields.model_id.placeholder")}
-          onChange={(event) => set_model_id_input(event.target.value)}
-        />
-      </AppPageDialog>
-
-      {editing_model !== null ? (
-        <ModelEditDialog
-          key={editing_model.id}
-          provider={provider}
-          model={editing_model}
+      {sub_dialog?.kind === "add_manual" ? (
+        <ModelIdInputDialog
+          key="add_manual"
+          initial_value=""
+          models={provider.models}
           readonly={props.readonly}
-          onPatch={(patch) => props.onPatchModel(editing_model.id, patch)}
+          submitting={submitting_model_id}
+          onSubmit={(model_id) => commit_add_models([model_id])}
+          onClose={() => set_sub_dialog(null)}
+        />
+      ) : null}
+
+      {sub_dialog?.kind === "edit_model_id" && editing_model_entry !== null ? (
+        <ModelIdInputDialog
+          key={`edit_model_id:${editing_model_entry.id}`}
+          initial_value={editing_model_entry.model_id}
+          editing_entry_id={editing_model_entry.id}
+          models={provider.models}
+          readonly={props.readonly}
+          submitting={submitting_model_id}
+          onSubmit={commit_edit_model_id}
+          onClose={() => set_sub_dialog(null)}
+        />
+      ) : null}
+
+      {(sub_dialog?.kind === "edit_concurrency" || sub_dialog?.kind === "edit_advanced") &&
+      editing_model_entry !== null ? (
+        <ModelEditDialog
+          key={`${sub_dialog.kind}:${editing_model_entry.id}`}
+          section={sub_dialog.kind === "edit_concurrency" ? "concurrency" : "advanced"}
+          auth={provider.auth}
+          model={editing_model_entry}
+          readonly={props.readonly}
+          onPatch={(patch) => props.onPatchModel(editing_model_entry.id, patch)}
           onAgentLimitsAdjusted={props.onAgentLimitsAdjusted}
-          onClose={() => set_editing_model_id(null)}
+          onClose={() => set_sub_dialog(null)}
         />
       ) : null}
 
       <AppConfirmDialog
-        open={confirm_delete_model_id !== null}
+        open={confirm_delete_entry_id !== null}
         description={t("model_page.confirm.delete_model.description")}
         confirmDelay
         onConfirm={handle_confirm_delete_model}
-        onClose={() => set_confirm_delete_model_id(null)}
+        onClose={() => set_confirm_delete_entry_id(null)}
       />
     </>
   );

@@ -5,7 +5,7 @@
   "name_zh": "月之暗面",
   "order": 1500,
   "group": "llm_user",
-  "auth": "api_key",
+  "auth": "key",
   "protocol": "openai-completions",
   "urls": {
     "openai-completions": "https://api.moonshot.cn/v1"

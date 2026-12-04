@@ -78,7 +78,7 @@ function make_snapshot(overrides: Partial<ModelPageSnapshot> = {}): ModelPageSna
         id: "chatgpt",
         provider: "chatgpt",
         group: "llm_preset",
-        auth: "chatgpt_oauth",
+        auth: "siwc",
         name: "ChatGPT",
         protocol: "openai-responses",
         api_url: "",
@@ -95,7 +95,7 @@ function make_snapshot(overrides: Partial<ModelPageSnapshot> = {}): ModelPageSna
         id: "user-1",
         provider: "openai",
         group: "llm_user",
-        auth: "api_key",
+        auth: "key",
         name: "My OpenAI",
         protocol: "openai-responses",
         api_url: "https://proxy.example/v1",
@@ -129,7 +129,7 @@ describe("useModelPageState", () => {
         {
           provider_id: "openai",
           group: "llm_user",
-          auth: "api_key",
+          auth: "key",
           protocol: "openai-responses",
           urls: { "openai-responses": "https://api.openai.com/v1" },
         },
@@ -172,6 +172,16 @@ describe("useModelPageState", () => {
       "warning",
       "model_page.feedback.protocol_changed_check_api_url",
     );
+
+    // 供应商内模型拖拽排序经同一串行写队列提交到 entries/reorder
+    api_fetch_mock.mockResolvedValueOnce({ snapshot: initial });
+    await act(async () => {
+      await latest.request_reorder_provider_models("user-1", ["m-user-1"]);
+    });
+    expect(api_fetch_mock).toHaveBeenLastCalledWith("/api/models/entries/reorder", {
+      provider_id: "user-1",
+      ordered_ids: ["m-user-1"],
+    });
   });
 
   it("选模写回后局部同步对应供应商子模型的思考等级，并拦截重复提交", async () => {

@@ -969,8 +969,6 @@ describe("GuiBackendBootstrap 集成", () => {
             protocol: "openai-completions",
             api_url: "https://example.test/v1",
             api_key: "test-key",
-            extra_headers: {},
-            extra_headers_custom_enable: false,
             models: [
               {
                 id: model_id,

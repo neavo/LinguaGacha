@@ -735,14 +735,14 @@ function build_config(protocol: ModelProtocol, overrides: JsonRecord = {}): Json
         protocol: override_protocol,
         api_url,
         api_key,
-        extra_headers: (req["extra_headers"] as JsonRecord | undefined) ?? {},
-        extra_headers_custom_enable: Boolean(req["extra_headers_custom_enable"]),
         models: [
           {
             id: "active",
             model_id: "test-model",
             request: {
               speed_level: req["speed_level"] ?? "DEFAULT",
+              extra_headers: (req["extra_headers"] as JsonRecord | undefined) ?? {},
+              extra_headers_custom_enable: Boolean(req["extra_headers_custom_enable"]),
               extra_body: (req["extra_body"] as JsonRecord | undefined) ?? {},
               extra_body_custom_enable: Boolean(req["extra_body_custom_enable"]),
             },

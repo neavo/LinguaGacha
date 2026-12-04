@@ -19,19 +19,23 @@ export const ko_kr_model_page = {
   title: "모델 관리",
   category: {
     search: { description: "기본 제공 웹 검색 공급자" },
-    llm_preset: { description: "앱에 내장된 특수 모델 제공업체" },
-    llm_user: { description: "직접 관리하는 범용 모델 제공업체" },
+    llm_preset: { description: "앱에 내장된 특수 모델 공급자" },
+    llm_user: { description: "직접 관리하는 범용 모델 공급자" },
   },
   action: {
     open_download_page: "다운로드 페이지 열기",
     settings: "설정",
     reset: "초기화",
     delete: "삭제",
+    delete_model: "모델 삭제",
     copy: "복제",
     edit: "편집",
-    input: "입력",
-    fetch: "가져오기",
+    add_manual: "직접 입력",
+    add_from_list: "목록에서 선택",
+    concurrency_limit: "동시성 제한",
+    advanced_settings: "고급 설정",
     test: "테스트",
+    test_model: "모델 테스트",
   },
   dialog: {
     selector: {
@@ -79,7 +83,7 @@ export const ko_kr_model_page = {
       default_description: "속도 수준을 지정하지 않고 플랫폼 기본 설정을 따릅니다.",
       title: "속도 수준",
       description:
-        "모델의 속도 수준을 설정합니다. 실제 적용 여부는 제공업체가 결정하며, 적용 시 추가 요금이 발생합니다.",
+        "모델의 속도 수준을 설정합니다. 실제 적용 여부는 공급자가 결정하며, 적용 시 추가 요금이 발생합니다.",
       standard: "표준",
       fast: "빠름",
       default: "기본값 유지",
