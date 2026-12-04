@@ -71,6 +71,7 @@ import {
   useAgentChatActions,
   useAgentSkills,
   useAgentTimeline,
+  useAgentRoundEntryCounts,
 } from "@frontend/app/session/agent/agent-chat-context";
 import { AgentDecision } from "./agent-decision";
 import { AgentLanguageControl } from "./agent-language-control";
@@ -84,6 +85,7 @@ import { AgentRoundNavigator } from "./agent-round-navigator";
 import { AgentTimeline } from "./agent-timeline";
 import { useAgentFollowLatest } from "./agent-scroll";
 import { useAgentInputTransition } from "./use-agent-input-transition";
+import { useAgentTimelineWindow } from "./agent-timeline-window";
 import "./agent-page.css";
 
 /** 空会话任务入口按配置顺序展示，预置指令不依赖已加载技能。 */
@@ -113,8 +115,6 @@ const AGENT_TASK_SUGGESTIONS = [
 type PendingThinkingOffAction =
   | { kind: "send"; message: AgentMessageInput }
   | { kind: "select_model"; change: ModelSelectionInput };
-
-const AGENT_ROUND_JUMP_TOP_OFFSET_PX = 24; // 与消息流顶内边距齐平，跳转后保留呼吸距
 
 /** 审批偏好属于应用设置，空态与已打开工程共用同一条写入链路。 */
 function useAgentApprovalMode() {
@@ -364,35 +364,14 @@ export function AgentConversation({ active = true }: { active?: boolean }): JSX.
     activate_conversation_follow(conversation_ref.current);
   }, [activate_conversation_follow, deactivate_conversation_follow, follow_latest]);
 
-  /** 跳转到指定回合前先退出跟随态，避免流式尺寸变化把视口拉回底部。 */
-  const jump_to_round = useCallback(
-    (round_id: string): void => {
-      const conversation = conversation_ref.current;
-      if (conversation === null) return;
-      deactivate_conversation_follow();
-      const target = [...conversation.querySelectorAll<HTMLElement>("[data-agent-round-id]")].find(
-        (element) => element.dataset.agentRoundId === round_id,
-      );
-      if (target === undefined) return;
-      const top = Math.max(
-        0,
-        target.getBoundingClientRect().top -
-          conversation.getBoundingClientRect().top +
-          conversation.scrollTop -
-          AGENT_ROUND_JUMP_TOP_OFFSET_PX,
-      );
-      const reduced_motion =
-        typeof window !== "undefined" &&
-        typeof window.matchMedia === "function" &&
-        window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-      if (typeof conversation.scrollTo === "function") {
-        conversation.scrollTo({ top, behavior: reduced_motion ? "auto" : "smooth" });
-      } else {
-        conversation.scrollTop = top;
-      }
-    },
-    [deactivate_conversation_follow],
-  );
+  const round_entry_counts = useAgentRoundEntryCounts(timeline.roundIds);
+  const timeline_window = useAgentTimelineWindow({
+    follow_latest,
+    round_ids: timeline.roundIds,
+    round_entry_counts,
+    conversation_ref,
+    deactivate_follow: deactivate_conversation_follow,
+  });
 
   useActionShortcut({
     action: "follow_latest",
@@ -793,7 +772,10 @@ export function AgentConversation({ active = true }: { active?: boolean }): JSX.
         aria-label={t("agent_page.title")}
         data-following={follow_latest || undefined}
         onScroll={(event) => {
-          if (active) handle_conversation_scroll(event.currentTarget);
+          if (active) {
+            handle_conversation_scroll(event.currentTarget);
+            timeline_window.handle_scroll(event.currentTarget);
+          }
         }}
       >
         <div ref={conversation_content_ref} className="agent-page__conversation-content">
@@ -813,6 +795,7 @@ export function AgentConversation({ active = true }: { active?: boolean }): JSX.
           ) : (
             <AgentTimeline
               active={active}
+              visible_round_ids={timeline_window.visible_round_ids}
               compact_available={compactable === true}
               on_compact={compact_context}
               follow_reset_revision={follow_reset_revision}
@@ -837,7 +820,7 @@ export function AgentConversation({ active = true }: { active?: boolean }): JSX.
         <AgentRoundNavigator
           active={active}
           conversation_ref={conversation_ref}
-          on_jump={jump_to_round}
+          on_jump={timeline_window.jump_to_round}
         />
       ) : null}
 

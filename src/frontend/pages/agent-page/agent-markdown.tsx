@@ -6,7 +6,6 @@ import {
   memo,
   useEffect,
   useMemo,
-  useRef,
   useContext,
   useState,
   type ComponentProps,
@@ -17,7 +16,6 @@ import {
 import { cjk } from "@streamdown/cjk";
 import { code } from "./agent-code-highlighter";
 import { createMathPlugin } from "@streamdown/math";
-import { createMermaidPlugin, type MermaidConfig } from "@streamdown/mermaid";
 import { remarkAlert } from "remark-github-blockquote-alert";
 import {
   Streamdown,
@@ -40,6 +38,7 @@ import { AgentFileContext, AgentMarkdownPathContext } from "./agent-file-context
 import type { Heading, Root, RootContent } from "mdast";
 import { visit } from "unist-util-visit";
 import { AgentFileTrigger } from "./agent-file-trigger";
+import { get_agent_mermaid_plugin } from "./agent-mermaid-plugin";
 
 import "streamdown/styles.css";
 import "katex/dist/katex.min.css";
@@ -59,29 +58,11 @@ const MARKDOWN_DIAGRAM_OPTIONS = { errorComponent: AgentMarkdownDiagramError };
 const MARKDOWN_CONTROLS = { mermaid: { fullscreen: false } };
 // 保留产品的原始 HTML 展示；URL 在唯一转换入口沿用既有协议边界。
 const MARKDOWN_REHYPE_PLUGINS = [defaultRehypePlugins.raw!]; // Streamdown 的 raw 插件是产品保留原始 HTML 的固定依赖。
+const EMPTY_REHYPE_PLUGINS: [] = [];
 const MARKDOWN_REMARK_PLUGINS = [...Object.values(defaultRemarkPlugins), MARKDOWN_ALERT];
 const DOCUMENT_REMARK_PLUGINS = [...MARKDOWN_REMARK_PLUGINS, agent_document_headings];
 const MARKDOWN_DISABLED_AUTOLINK_PROTOCOLS = ["mailto"]; // 显式指定的邮件链接仍由 URL 规则处理。
 const MARKDOWN_URL_PROTOCOL = /^(?:https?|ircs?|mailto|xmpp|file)$/iu;
-const MERMAID_NODE_RADIUS = 4;
-const MERMAID_EDGE_LABEL_RADIUS = 3;
-// 节点和连线几何不在 Mermaid 主题变量中，通过官方 themeCSS 保留应用图表样式。
-const MERMAID_THEME_CSS = `
-  .node rect.basic.label-container,
-  .cluster rect {
-    rx: ${MERMAID_NODE_RADIUS}px;
-    ry: ${MERMAID_NODE_RADIUS}px;
-  }
-  .edgePath .path,
-  .flowchart-link {
-    stroke-linecap: round;
-    stroke-linejoin: round;
-  }
-  .edgeLabel rect {
-    rx: ${MERMAID_EDGE_LABEL_RADIUS}px;
-    ry: ${MERMAID_EDGE_LABEL_RADIUS}px;
-  }
-`;
 // 普通正文使用原生标签，让产品 CSS 独立拥有排版；稳定映射避免流式更新重挂交互组件。
 const MARKDOWN_COMPONENTS: Components = {
   ...MARKDOWN_BASE_COMPONENTS,
@@ -94,56 +75,45 @@ const MARKDOWN_COMPONENTS: Components = {
 export const AgentMarkdown = memo(function AgentMarkdown(props: AgentMarkdownProps): JSX.Element {
   const { t } = useI18n();
   const { resolved_theme, font_size_preference } = useAppearance();
-
-  const markdown_ref = useRef<HTMLDivElement>(null);
-  const [diagram_config, set_diagram_config] = useState<MermaidConfig>(() => ({
-    theme: resolved_theme === "dark" ? "dark" : "default",
-  }));
-  // 等待外观投影生效，再读取配色和正文实际字号供图表布局使用。
-  useEffect(() => {
-    const frame = requestAnimationFrame(() => {
-      if (markdown_ref.current) {
-        set_diagram_config(
-          build_mermaid_config(resolved_theme, getComputedStyle(markdown_ref.current).fontSize),
-        );
-      }
-    });
-    return () => cancelAnimationFrame(frame);
-  }, [resolved_theme, font_size_preference]);
-  // 配置由插件实例拥有；主题改变通过公开 plugins 身份通知 Streamdown。
+  const has_math = props.text.includes("$");
+  const has_mermaid = props.text.toLowerCase().includes("mermaid");
   const plugins = useMemo(
     () => ({
       code,
       cjk: MARKDOWN_CJK,
-      math: MARKDOWN_MATH,
-      mermaid: createMermaidPlugin({ config: diagram_config }),
+      ...(has_math && { math: MARKDOWN_MATH }),
+      ...(has_mermaid && {
+        mermaid: get_agent_mermaid_plugin(resolved_theme, font_size_preference),
+      }),
     }),
-    [diagram_config],
+    [font_size_preference, has_math, has_mermaid, resolved_theme],
   );
-  const translations: Partial<StreamdownTranslations> = {
-    copied: t("agent_page.action.copied"),
-    copyCode: t("agent_page.markdown.copy_code"),
-    downloadFile: t("agent_page.markdown.download_code"),
-    copyTable: t("agent_page.markdown.copy_table"),
-    copyTableAsCsv: t("agent_page.markdown.copy_format", { format: "CSV" }),
-    copyTableAsMarkdown: t("agent_page.markdown.copy_format", { format: "Markdown" }),
-    copyTableAsTsv: t("agent_page.markdown.copy_format", { format: "TSV" }),
-    downloadTable: t("agent_page.markdown.download_table"),
-    downloadTableAsCsv: t("agent_page.markdown.download_format", { format: "CSV" }),
-    downloadTableAsMarkdown: t("agent_page.markdown.download_format", { format: "Markdown" }),
-    downloadDiagram: t("agent_page.markdown.download_diagram"),
-    downloadDiagramAsMmd: t("agent_page.markdown.download_format", { format: "Mermaid" }),
-    downloadDiagramAsPng: t("agent_page.markdown.download_format", { format: "PNG" }),
-    downloadDiagramAsSvg: t("agent_page.markdown.download_format", { format: "SVG" }),
-    zoomIn: t("app.media.zoom_in"),
-    zoomOut: t("app.media.zoom_out"),
-    resetView: t("app.media.reset_zoom"),
-  };
+  const translations = useMemo<Partial<StreamdownTranslations>>(
+    () => ({
+      copied: t("agent_page.action.copied"),
+      copyCode: t("agent_page.markdown.copy_code"),
+      downloadFile: t("agent_page.markdown.download_code"),
+      copyTable: t("agent_page.markdown.copy_table"),
+      copyTableAsCsv: t("agent_page.markdown.copy_format", { format: "CSV" }),
+      copyTableAsMarkdown: t("agent_page.markdown.copy_format", { format: "Markdown" }),
+      copyTableAsTsv: t("agent_page.markdown.copy_format", { format: "TSV" }),
+      downloadTable: t("agent_page.markdown.download_table"),
+      downloadTableAsCsv: t("agent_page.markdown.download_format", { format: "CSV" }),
+      downloadTableAsMarkdown: t("agent_page.markdown.download_format", { format: "Markdown" }),
+      downloadDiagram: t("agent_page.markdown.download_diagram"),
+      downloadDiagramAsMmd: t("agent_page.markdown.download_format", { format: "Mermaid" }),
+      downloadDiagramAsPng: t("agent_page.markdown.download_format", { format: "PNG" }),
+      downloadDiagramAsSvg: t("agent_page.markdown.download_format", { format: "SVG" }),
+      zoomIn: t("app.media.zoom_in"),
+      zoomOut: t("app.media.zoom_out"),
+      resetView: t("app.media.reset_zoom"),
+    }),
+    [t],
+  );
 
   return (
     <AgentMarkdownPathContext value={props.document_path ?? ""}>
       <div
-        ref={markdown_ref}
         className="app-markdown agent-markdown"
         onWheelCapture={scroll_past_inline_diagram}
         onPointerDownCapture={focus_inline_diagram}
@@ -153,12 +123,12 @@ export const AgentMarkdown = memo(function AgentMarkdown(props: AgentMarkdownPro
         <Streamdown
           className="app-markdown__content agent-markdown__content space-y-0"
           // 文档一次解析完整语法树，使重复标题和引用定义在整篇内共享作用域。
-          mode={props.document_path ? "static" : "streaming"}
+          mode={props.streaming ? "streaming" : "static"}
           isAnimating={props.streaming}
           parseIncompleteMarkdown={props.streaming}
           plugins={plugins}
           components={MARKDOWN_COMPONENTS}
-          rehypePlugins={MARKDOWN_REHYPE_PLUGINS}
+          rehypePlugins={props.text.includes("<") ? MARKDOWN_REHYPE_PLUGINS : EMPTY_REHYPE_PLUGINS}
           remarkPlugins={props.document_path ? DOCUMENT_REMARK_PLUGINS : MARKDOWN_REMARK_PLUGINS}
           disableAutolinkProtocols={MARKDOWN_DISABLED_AUTOLINK_PROTOCOLS}
           urlTransform={filter_markdown_url}
@@ -249,36 +219,6 @@ function filter_markdown_url(value: string): string {
   )
     return value;
   return "";
-}
-
-/** 图表配色消费应用令牌，实例、缓存与渲染生命周期归官方插件。 */
-function build_mermaid_config(theme: "light" | "dark", font_size: string): MermaidConfig {
-  const style = getComputedStyle(document.documentElement);
-  const token = (name: string): string => style.getPropertyValue(name).trim();
-  return {
-    theme: "base",
-    fontFamily: "var(--ui-font-family-base)",
-    themeCSS: MERMAID_THEME_CSS,
-    flowchart: { curve: "rounded" },
-    themeVariables: {
-      darkMode: theme === "dark",
-      background: token("--popover"),
-      primaryColor: token("--popover"),
-      primaryTextColor: token("--foreground"),
-      primaryBorderColor: token("--border"),
-      secondaryColor: token("--accent"),
-      tertiaryColor: token("--secondary"),
-      lineColor: token("--muted-foreground"),
-      arrowheadColor: token("--muted-foreground"),
-      clusterBkg: token("--background"),
-      clusterBorderColor: token("--border"),
-      edgeLabelBackground: token("--background"),
-      titleColor: token("--foreground"),
-      strokeWidth: 1,
-      fontFamily: "var(--ui-font-family-base)",
-      fontSize: font_size,
-    },
-  };
 }
 
 /** 失败反馈使用产品文案，模型源码保留为可选择的原始文本。 */

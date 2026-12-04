@@ -90,6 +90,32 @@ describe("BackendServices", () => {
     compute_worker_dispose.mockRestore();
   });
 
+  it("工程列表不克隆对话快照", async () => {
+    const services = new BackendServices(create_backend_services_options());
+    const session_snapshot = vi.fn(() => ({ chatId: "large-chat" }));
+    vi.spyOn(services, "project_snapshot").mockReturnValue({
+      project: { projectId: "project-1" },
+    });
+    const project = {
+      id: "project-1",
+      path: "E:/project-1.lg",
+      agent: { session_snapshot },
+      batchTasks: { build_snapshot: () => ({ revision: 1 }) },
+      summary: { read_translation_stats: () => ({ stats: { total_items: 0 } }) },
+    } as never;
+    services.projects.add(project);
+
+    const receipt = services.list_projects();
+
+    expect(receipt.projects).toEqual([
+      expect.objectContaining({ project: expect.objectContaining({ projectId: "project-1" }) }),
+    ]);
+    expect(receipt).not.toHaveProperty("projects.0.agent_snapshot");
+    expect(session_snapshot).not.toHaveBeenCalled();
+    services.projects.remove(project);
+    await services.dispose();
+  });
+
   it("一个执行池快速失败时仍等待其余执行池释放完毕再汇总异常", async () => {
     const dispose_failure = new Error("work unit dispose failed");
     work_unit_dispose_mock.mockRejectedValueOnce(dispose_failure);

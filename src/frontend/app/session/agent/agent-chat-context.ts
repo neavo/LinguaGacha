@@ -77,6 +77,12 @@ export function useAgentRound(id: string): {
   return { entryIds, latestAssistantId: timeline.latest_assistant(id) };
 }
 
+/** 窗口预算只读取既有轮次索引；调用方已订阅时间线结构，无需建立第二份状态。 */
+export function useAgentRoundEntryCounts(round_ids: readonly string[]): readonly number[] {
+  const { timeline } = use_agent_store();
+  return round_ids.map((id) => 1 + timeline.round(id).length);
+}
+
 /** 订阅运行状态、正在处理的内容、待决问题与命令占用。 */
 export function useAgentControls(): AgentControlsSlice {
   const store = use_agent_store();
