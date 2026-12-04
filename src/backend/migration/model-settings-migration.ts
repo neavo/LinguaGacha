@@ -1,4 +1,4 @@
-import { resolve_model_base_url } from "../../domain/model-endpoint";
+import { resolve_model_base_url, resolve_model_endpoint } from "../../domain/model-endpoint";
 import { is_json_record, read_json_record, type JsonRecord } from "../../domain/json";
 import {
   DEFAULT_CUSTOM_PROVIDER_ID,
@@ -6,11 +6,11 @@ import {
   NO_KEY_REQUIRED,
   NO_MODEL_REQUIRED,
   get_provider_display_name,
-  normalize_model_config,
   normalize_model_selection,
   normalize_provider_config,
+  normalize_provider_model_config,
+  read_model_connection,
   supports_provider_protocol,
-  type ModelConfig,
   type ModelProtocol,
   type ModelSelection,
   type ProviderConfig,
@@ -42,6 +42,24 @@ const LEGACY_DEFAULT_URL: Readonly<Record<string, string>> = {
   CUSTOM_GOOGLE: "https://generativelanguage.googleapis.com",
   CUSTOM_OPENAI: "https://api.openai.com/v1",
   CUSTOM_OPENAI_RESPONSES: "https://api.openai.com/v1",
+};
+
+/** 归一化后的旧版单条迁移记录，供预设去重、密钥拆分与多合一合并共用。 */
+type LegacyEntry = {
+  rule: ProviderRule;
+  name: string; // 原始裁剪后的显示名；空串表示未显式命名，由最终供应商回落本地化默认名
+  protocol: ModelProtocol;
+  api_url: string;
+  api_key: string;
+  model: ProviderModelConfig;
+  extra_keys: string[];
+};
+
+/** 同一规范连接下的用户供应商合并槽位，直接原地更新最终配置对象。 */
+type UserProviderSlot = {
+  provider: ProviderConfig; // 已挂入结果列表的供应商对象
+  names: string[]; // 去重后的非空名称片段，按首次出现顺序以 ` + ` 拼接
+  model_ids: Set<string>; // 守卫同供应商内 `model_id` 唯一不变量
 };
 
 /** 旧版以换行分隔轮询密钥；首个有效密钥沿用原模型身份。 */
@@ -104,29 +122,48 @@ function official_connection(
   if (rule && url !== undefined) return { rule, protocol, api_url: url };
 }
 
-/** 基于模板生成一条扁平旧记录，供极老格式归一化阶段共用。 */
-function create_legacy_flat_model(
+/** 直接按两层模型契约归一化单条旧记录，避免借道扁平快照污染空名称。 */
+function build_legacy_entry(
   rule: ProviderRule,
+  record: JsonRecord,
   id: string,
-  app_language: unknown,
-  settings?: JsonRecord,
-): ModelConfig {
-  return normalize_model_config(
-    {
-      protocol: rule.protocol,
-      name: get_provider_display_name(rule, resolve_app_locale(app_language)),
-      model_id: rule.model_id,
-      api_url: rule.urls[rule.protocol],
-      api_key: rule.api_key,
-      thinking: rule.thinking,
-      threshold: rule.threshold,
-      ...settings,
-      id,
-      provider: rule.provider_id,
-    },
+  apply_rule_defaults: boolean,
+  extra_keys: string[] = [],
+): LegacyEntry {
+  // 兼容已上线旧版 chatgpt 预设落盘的 `protocol: "siwc"`，统一迁为 `openai-responses`。
+  const effective_record =
+    record["protocol"] === "siwc" ? { ...record, protocol: "openai-responses" } : record;
+  const connection = read_model_connection(effective_record, rule);
+  const model_payload: JsonRecord = apply_rule_defaults
+    ? { thinking: rule.thinking, threshold: rule.threshold, ...effective_record, id }
+    : { ...effective_record, id };
+  const fallback_model_id = apply_rule_defaults
+    ? rule.model_id || NO_MODEL_REQUIRED
+    : NO_MODEL_REQUIRED;
+  const model = normalize_provider_model_config(
+    model_payload,
+    connection.protocol,
     id,
-    rule,
+    fallback_model_id,
   );
+  if (rule.auth === "agyacp") {
+    // ACP 协议不支持自定义请求头与请求体
+    model.request.extra_headers = {};
+    model.request.extra_headers_custom_enable = false;
+    model.request.extra_body = {};
+    model.request.extra_body_custom_enable = false;
+  }
+  const raw_name =
+    typeof effective_record["name"] === "string" ? effective_record["name"].trim() : "";
+  return {
+    rule,
+    name: rule.group === "llm_preset" ? "" : raw_name,
+    protocol: connection.protocol,
+    api_url: connection.api_url,
+    api_key: connection.api_key,
+    model,
+    extra_keys,
+  };
 }
 
 /** 已有供应商身份的配置只做归一化。极老配置先识别固定预设，再按请求目的地匹配供应商。 */
@@ -134,20 +171,10 @@ function migrate_legacy_record(
   record: JsonRecord,
   id: string,
   selected: boolean,
-  app_language: unknown,
   providers: ModelProviderCatalogReader,
-) {
+): LegacyEntry | undefined {
   if (Object.hasOwn(record, "provider")) {
-    // 兼容已上线旧版 chatgpt 预设落盘的 `protocol: "siwc"`，统一迁为 `openai-responses`。
-    const normalized_record =
-      record["protocol"] === "siwc" ? { ...record, protocol: "openai-responses" } : record;
-    return {
-      model: normalize_model_config(
-        normalized_record,
-        id,
-        providers.resolve(normalized_record["provider"]),
-      ),
-    };
+    return build_legacy_entry(providers.resolve(record["provider"]), record, id, false);
   }
   const format = String(record["api_format"]);
   const fixed =
@@ -163,7 +190,7 @@ function migrate_legacy_record(
       settings["api_url"] = api_url ?? fixed.urls[fixed.protocol] ?? "";
       settings["api_key"] = legacy_keys(api_key)[0] ?? fixed.api_key;
     }
-    return { model: create_legacy_flat_model(fixed, fixed.provider_id, app_language, settings) };
+    return build_legacy_entry(fixed, settings, fixed.provider_id, true);
   }
   const keys = legacy_keys(record["api_key"]);
   const api_url = String(record["api_url"] ?? "");
@@ -194,13 +221,18 @@ function migrate_legacy_record(
     (preset?.group === "llm_user" && supports_provider_protocol(preset, protocol)
       ? preset
       : providers.resolve(DEFAULT_CUSTOM_PROVIDER_ID));
-  const model = create_legacy_flat_model(rule, id, app_language, {
-    ...record,
-    protocol: official?.protocol ?? protocol,
-    api_url: official?.api_url ?? api_url,
-    api_key: keys[0] ?? rule.api_key,
-  });
-  return { model, extra_keys: keys.slice(1) };
+  return build_legacy_entry(
+    rule,
+    {
+      ...record,
+      protocol: official?.protocol ?? protocol,
+      api_url: official?.api_url ?? api_url,
+      api_key: keys[0] ?? rule.api_key,
+    },
+    id,
+    true,
+    keys.slice(1),
+  );
 }
 
 /** 其他密钥以末四位区分；撞名时追加序号。 */
@@ -213,59 +245,95 @@ function split_name(name: string, key: string, used: Set<string>) {
   return candidate;
 }
 
-/** 将扁平旧配置集合 1:1 映射为两层供应商结构（不做启发式合并）。 */
-function map_legacy_models_to_providers(
-  models: readonly ModelConfig[],
+/**
+ * 将旧版扁平条目映射为两层供应商结构：
+ * - 固定预设保持单例并分配新模型 UUID；
+ * - 用户条目按规范连接（URL + Key + 协议）多合一，同名去重后按 `A + B` 命名，
+ *   遇同供应商 `model_id` 冲突时无损分槽以守住唯一性不变量。
+ */
+function map_legacy_entries_to_providers(
+  entries: readonly LegacyEntry[],
   selection: ModelSelection,
   new_id: () => string,
-  app_language: unknown,
-  providers: ModelProviderCatalogReader,
+  locale: string,
 ): { providers: ProviderConfig[]; selection: ModelSelection } {
-  const locale = resolve_app_locale(app_language);
-  const result: ProviderConfig[] = [];
-  for (const flat of models) {
-    const rule = providers.resolve(flat.provider);
-    const is_preset = rule.group === "llm_preset";
-    const provider_id = is_preset ? rule.provider_id : new_id();
-    const model_entry_id = is_preset ? new_id() : flat.id.trim() || new_id();
-    if (is_preset) {
-      // 预设旧记录的 selection 引用模板 ID，迁移为新生成的模型 UUID。
+  const result: ProviderConfig[] = []; // 按各组首条记录的出现顺序输出
+  const slots_by_connection = new Map<string, UserProviderSlot[]>(); // 规范连接键 -> 同连接下的无冲突槽位列表
+  for (const entry of entries) {
+    if (entry.rule.group === "llm_preset") {
+      const model_entry_id = new_id();
+      // 前置去重已将命中该预设的用途统一指向 `rule.provider_id`，此处替换为新模型 UUID。
       for (const usage of LLM_SELECTION_TARGETS) {
-        if (selection[usage] === flat.id || selection[usage] === rule.provider_id) {
+        if (selection[usage] === entry.rule.provider_id) {
           selection[usage] = model_entry_id;
         }
       }
+      result.push({
+        id: entry.rule.provider_id,
+        provider: entry.rule.provider_id,
+        name: get_provider_display_name(entry.rule, locale),
+        protocol: entry.protocol,
+        api_url: entry.api_url,
+        api_key: entry.api_key,
+        models: [{ ...entry.model, id: model_entry_id }],
+      });
+      continue;
     }
-    const allow_extra_request = rule.auth !== "agyacp"; // ACP 协议不支持自定义请求头与请求体
+
+    const endpoint = resolve_model_endpoint(
+      entry.api_url,
+      entry.protocol,
+      "",
+      entry.rule.urls[entry.protocol],
+      entry.rule.auth,
+    );
+    const connection_key = JSON.stringify([endpoint.base_url, entry.api_key, entry.protocol]); // 等价端点 + 密钥 + 协议决定是否合并
     const model: ProviderModelConfig = {
-      id: model_entry_id,
-      model_id: flat.model_id.trim() || NO_MODEL_REQUIRED,
-      agent: flat.agent,
-      request: {
-        speed_level: flat.request.speed_level,
-        extra_headers: allow_extra_request ? flat.request.extra_headers : {},
-        extra_headers_custom_enable:
-          allow_extra_request && flat.request.extra_headers_custom_enable,
-        extra_body: allow_extra_request ? flat.request.extra_body : {},
-        extra_body_custom_enable: allow_extra_request && flat.request.extra_body_custom_enable,
-      },
-      threshold: flat.threshold,
-      thinking: flat.thinking,
-      generation: flat.generation,
+      ...entry.model,
+      id: entry.model.id.trim() || new_id(),
     };
-    const default_name = get_provider_display_name(rule, locale);
-    const protocol = supports_provider_protocol(rule, flat.protocol)
-      ? flat.protocol
-      : rule.protocol;
-    result.push({
-      id: provider_id,
-      provider: rule.provider_id,
-      name: is_preset ? default_name : flat.name.trim() || default_name,
-      protocol,
-      api_url: rule.auth === "key" ? flat.api_url : "",
-      api_key: rule.auth === "key" ? flat.api_key.trim() || rule.api_key : "",
+    const slots = slots_by_connection.get(connection_key);
+    const target = slots?.find((slot) => !slot.model_ids.has(model.model_id));
+    if (target) {
+      target.provider.models.push(model);
+      target.model_ids.add(model.model_id);
+      // 同连接跨模板合并时，优先从兜底 `custom` 升级为具名内置模板。
+      if (
+        target.provider.provider === DEFAULT_CUSTOM_PROVIDER_ID &&
+        entry.rule.provider_id !== DEFAULT_CUSTOM_PROVIDER_ID
+      ) {
+        target.provider.provider = entry.rule.provider_id;
+        if (!target.names.length) {
+          target.provider.name = get_provider_display_name(entry.rule, locale);
+        }
+      }
+      if (!target.provider.api_url.trim() && entry.api_url.trim()) {
+        target.provider.api_url = entry.api_url;
+      }
+      if (entry.name && !target.names.includes(entry.name)) {
+        target.names.push(entry.name);
+        target.provider.name = target.names.join(" + ");
+      }
+      continue;
+    }
+
+    const provider: ProviderConfig = {
+      id: new_id(),
+      provider: entry.rule.provider_id,
+      name: entry.name || get_provider_display_name(entry.rule, locale),
+      protocol: entry.protocol,
+      api_url: entry.api_url,
+      api_key: entry.api_key,
       models: [model],
-    });
+    };
+    const slot: UserProviderSlot = {
+      provider,
+      names: entry.name ? [entry.name] : [],
+      model_ids: new Set([model.model_id]),
+    };
+    if (slots) slots.push(slot);
+    else slots_by_connection.set(connection_key, [slot]);
+    result.push(provider);
   }
   return { providers: result, selection };
 }
@@ -273,7 +341,7 @@ function map_legacy_models_to_providers(
 /**
  * 统一迁移并归一化模型供应商设置：
  * 1. 已落盘 `providers` 数组直接按两层 Schema 归一化（幂等）；
- * 2. 否则将旧版扁平 `models`（含极老格式）做确定性 1:1 迁移。
+ * 2. 否则将旧版扁平 `models`（含极老格式）迁移为两层结构，并将同连接用户项多合一合并。
  */
 export function migrate_model_settings(
   raw_providers: unknown,
@@ -300,42 +368,49 @@ export function migrate_model_settings(
     return { providers: normalized, selection };
   }
 
+  const locale = resolve_app_locale(app_language);
   const records = Array.isArray(raw_legacy_models) ? raw_legacy_models.filter(is_json_record) : [];
   const updated = { ...selection }; // 优先级始终读取迁移前的用途选择。
-  const entries: { model: ModelConfig; extra_keys?: string[] }[] = [];
+  const entries: LegacyEntry[] = [];
   const presets = new Map<string, { slot: number; priority: number }>(); // 固定预设去重并保留最高优先级槽位
   for (const record of records) {
-    const id = String(record["id"] ?? "");
+    const id = typeof record["id"] === "string" ? record["id"].trim() : "";
     const selected = LLM_SELECTION_TARGETS.filter((usage) => id !== "" && selection[usage] === id);
-    const entry = migrate_legacy_record(record, id, selected.length > 0, app_language, providers);
+    const entry = migrate_legacy_record(record, id, selected.length > 0, providers);
     if (!entry) continue;
-    const { model } = entry;
-    if (model.id === model.provider && providers.get(model.provider)?.group === "llm_preset") {
-      for (const usage of selected) updated[usage] = model.id;
+    if (entry.rule.group === "llm_preset") {
+      const preset_id = entry.rule.provider_id;
+      for (const usage of selected) updated[usage] = preset_id;
       // 优先级：主用途(3) > 子用途(2) > 原装预设(1) > 其余副本(0)；同级保留首条及原位置。
       const priority = selected.includes("agent")
         ? 3
         : selected.length
           ? 2
-          : Number(id === "preset-" + model.provider || id === model.id);
-      const previous = presets.get(model.id);
+          : Number(id === "preset-" + preset_id || id === preset_id);
+      const previous = presets.get(preset_id);
       if (previous && previous.priority >= priority) continue;
       const slot = previous?.slot ?? entries.length;
-      presets.set(model.id, { slot, priority });
+      presets.set(preset_id, { slot, priority });
       entries[slot] = entry;
     } else {
       entries.push(entry);
     }
   }
-  const names = new Set(entries.map(({ model }) => model.name)); // 后面的模型名也须为原配置保留。
-  const flat_models = entries.flatMap(({ model, extra_keys = [] }) => [
-    model,
-    ...extra_keys.map((api_key) => ({
-      ...structuredClone(model),
-      id: new_id(),
-      name: split_name(model.name, api_key, names),
-      api_key,
-    })),
-  ]);
-  return map_legacy_models_to_providers(flat_models, updated, new_id, app_language, providers);
+  const entry_label = (entry: LegacyEntry) =>
+    entry.name || get_provider_display_name(entry.rule, locale); // 拆分多行密钥时用作基础名
+  const used_names = new Set(entries.map(entry_label)); // 后面的模型名也须为原配置保留
+  const expanded = entries.flatMap((entry) => {
+    const base_name = entry_label(entry);
+    return [
+      entry,
+      ...entry.extra_keys.map((api_key) => ({
+        ...entry,
+        name: split_name(base_name, api_key, used_names),
+        api_key,
+        model: { ...structuredClone(entry.model), id: new_id() },
+        extra_keys: [],
+      })),
+    ];
+  });
+  return map_legacy_entries_to_providers(expanded, updated, new_id, locale);
 }

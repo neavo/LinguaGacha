@@ -43,7 +43,7 @@ it.each([
     "mistral-conversations",
   ],
 ] as const)(
-  "按旧配置 %s %s %s 的请求目的地采用目录地址并 1:1 映射为供应商与单模型",
+  "按旧配置 %s %s %s 的请求目的地采用目录地址",
   (id, api_format, api_url, provider, protocol) => {
     const { providers: migrated } = migrate_legacy([{ id, api_format, api_url, api_key: "key" }]);
     expect(migrated).toMatchObject([
@@ -119,9 +119,15 @@ it("清理未启用模板，保留用途选择与启用了请求扩展的备用�
             extra_headers: { Authorization: "test" },
           },
         },
+        {
+          id: "active",
+          request: {
+            extra_headers_custom_enable: false,
+            extra_headers: {},
+          },
+        },
       ],
     },
-    { provider: "custom", api_url: template.api_url, models: [{ id: "active" }] },
     {
       provider: "google",
       api_url: providers.resolve("google").urls["google-generative-ai"],
@@ -184,16 +190,11 @@ it("固定预设采用主用途选中的配置，并重映射全部用途到新�
   });
 });
 
-it("旧版扁平配置 1:1 迁移：siwc 转 openai-responses，空 model_id 兜底 no_model_required，且再次启动幂等", () => {
+it("旧版扁平配置迁移：预设去重与 siwc 转换、同连接合并命名 A + B、空名称回落且再次启动幂等", () => {
   const first = migrate_legacy(
     [
-      {
-        id: "chatgpt",
-        provider: "chatgpt",
-        protocol: "siwc",
-        name: "ChatGPT",
-        model_id: "gpt-6-luna",
-      },
+      { id: "chatgpt", provider: "chatgpt", protocol: "siwc", model_id: "gpt-old" },
+      { id: "chatgpt-copy", provider: "chatgpt", protocol: "siwc", model_id: "gpt-6-luna" },
       {
         id: "user-1",
         provider: "custom",
@@ -212,14 +213,31 @@ it("旧版扁平配置 1:1 迁移：siwc 转 openai-responses，空 model_id 兜
         api_key: "sk-1",
         model_id: "gpt-4.1",
       },
+      {
+        id: "user-3",
+        provider: "custom",
+        protocol: "openai-completions",
+        name: "",
+        api_url: "https://proxy.example/v1",
+        api_key: "sk-1",
+        model_id: "gpt-4.1-mini",
+      },
+      {
+        id: "u-unnamed",
+        provider: "deepseek",
+        protocol: "openai-responses",
+        name: "   ",
+        api_url: "https://api.deepseek.com",
+        api_key: "sk-ds",
+        model_id: "deepseek-chat",
+      },
     ],
     {
-      agent: "chatgpt",
+      agent: "chatgpt-copy",
       agent_batch_translation: "user-1",
       agent_media: "user-2",
     },
   );
-  // 不做启发式合并，3 条旧记录精确 1:1 映射为 3 个供应商
   expect(first.providers).toHaveLength(3);
   expect(first.providers[0]).toMatchObject({
     id: "chatgpt",
@@ -227,12 +245,20 @@ it("旧版扁平配置 1:1 迁移：siwc 转 openai-responses，空 model_id 兜
     models: [{ model_id: "gpt-6-luna" }],
   });
   expect(first.providers[1]).toMatchObject({
-    name: "中转站 A",
-    models: [{ id: "user-1", model_id: NO_MODEL_REQUIRED }],
+    name: "中转站 A + 中转站 B",
+    api_url: "https://proxy.example/v1",
+    api_key: "sk-1",
+    models: [
+      { id: "user-1", model_id: NO_MODEL_REQUIRED },
+      { id: "user-2", model_id: "gpt-4.1" },
+      { id: "user-3", model_id: "gpt-4.1-mini" },
+    ],
   });
+  // 空名称单条目回落供应商本地化名，不回落为 model_id
   expect(first.providers[2]).toMatchObject({
-    name: "中转站 B",
-    models: [{ id: "user-2", model_id: "gpt-4.1" }],
+    provider: "deepseek",
+    name: get_provider_display_name(providers.resolve("deepseek"), "zh-CN"),
+    models: [{ id: "u-unnamed", model_id: "deepseek-chat" }],
   });
   expect(first.selection).toMatchObject({
     agent: first.providers[0]!.models[0]!.id,
@@ -251,6 +277,142 @@ it("旧版扁平配置 1:1 迁移：siwc 转 openai-responses，空 model_id 兜
     providers,
   );
   expect(second).toEqual(first);
+});
+
+it("多合一迁移支持等价端点归一、跨模板升级、同名去重与空地址隔离", () => {
+  const { providers: migrated } = migrate_legacy([
+    {
+      id: "m1",
+      provider: "custom",
+      protocol: "openai-completions",
+      name: "节点 A",
+      api_url: "https://proxy.example/v1/",
+      api_key: "sk-same",
+      model_id: "model-a",
+    },
+    {
+      id: "m2",
+      provider: "openai",
+      protocol: "openai-completions",
+      name: "节点 B",
+      api_url: "https://proxy.example/v1/chat/completions",
+      api_key: "sk-same",
+      model_id: "model-b",
+    },
+    {
+      id: "m3",
+      provider: "custom",
+      protocol: "openai-completions",
+      name: "节点 A",
+      api_url: "https://proxy.example/v1",
+      api_key: "sk-same",
+      model_id: "model-c",
+    },
+    {
+      id: "empty-ds",
+      provider: "deepseek",
+      protocol: "openai-responses",
+      name: "DeepSeek",
+      api_url: "",
+      api_key: NO_KEY_REQUIRED,
+      model_id: "deepseek-chat",
+    },
+    {
+      id: "empty-ds-2",
+      provider: "deepseek",
+      protocol: "openai-responses",
+      name: "DeepSeek",
+      api_url: "https://api.deepseek.com",
+      api_key: NO_KEY_REQUIRED,
+      model_id: "deepseek-reasoner",
+    },
+    {
+      id: "empty-oai",
+      provider: "openai",
+      protocol: "openai-responses",
+      name: "OpenAI",
+      api_url: "",
+      api_key: NO_KEY_REQUIRED,
+      model_id: "gpt-6-luna",
+    },
+  ]);
+
+  expect(migrated).toHaveLength(3);
+  expect(migrated[0]).toMatchObject({
+    provider: "openai",
+    name: "节点 A + 节点 B",
+    api_url: "https://proxy.example/v1/",
+    models: [{ id: "m1" }, { id: "m2" }, { id: "m3" }],
+  });
+  // 同名去重为单个 DeepSeek，且空地址按供应商默认地址与显式地址合并，但不会与 OpenAI 空地址误合
+  expect(migrated[1]).toMatchObject({
+    provider: "deepseek",
+    name: "DeepSeek",
+    api_url: "https://api.deepseek.com",
+    models: [{ id: "empty-ds" }, { id: "empty-ds-2" }],
+  });
+  expect(migrated[2]).toMatchObject({
+    provider: "openai",
+    name: "OpenAI",
+    models: [{ id: "empty-oai" }],
+  });
+});
+
+it("同连接下 model_id 冲突时无损分槽，保留独立参数与用途选择", () => {
+  const { providers: migrated, selection } = migrate_legacy(
+    [
+      {
+        id: "trans-id",
+        provider: "deepseek",
+        protocol: "openai-responses",
+        name: "翻译档",
+        api_url: "https://api.deepseek.com",
+        api_key: "sk-1",
+        model_id: "deepseek-chat",
+        thinking: { level: "OFF" },
+      },
+      {
+        id: "agent-id",
+        provider: "deepseek",
+        protocol: "openai-responses",
+        name: "主控档",
+        api_url: "https://api.deepseek.com",
+        api_key: "sk-1",
+        model_id: "deepseek-chat",
+        thinking: { level: "HIGH" },
+      },
+      {
+        id: "reasoner-id",
+        provider: "deepseek",
+        protocol: "openai-responses",
+        name: "推理档",
+        api_url: "https://api.deepseek.com",
+        api_key: "sk-1",
+        model_id: "deepseek-reasoner",
+      },
+    ],
+    {
+      agent: "agent-id",
+      agent_batch_translation: "trans-id",
+    },
+  );
+
+  expect(migrated).toHaveLength(2);
+  expect(migrated[0]).toMatchObject({
+    name: "翻译档 + 推理档",
+    models: [
+      { id: "trans-id", model_id: "deepseek-chat", thinking: { level: "OFF" } },
+      { id: "reasoner-id", model_id: "deepseek-reasoner" },
+    ],
+  });
+  expect(migrated[1]).toMatchObject({
+    name: "主控档",
+    models: [{ id: "agent-id", model_id: "deepseek-chat", thinking: { level: "HIGH" } }],
+  });
+  expect(selection).toMatchObject({
+    agent: "agent-id",
+    agent_batch_translation: "trans-id",
+  });
 });
 
 it("旧版 translation 在缺少翻译子模型时平滑迁入统一翻译用途并重映射预设模型 UUID", () => {
