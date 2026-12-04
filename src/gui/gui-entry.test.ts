@@ -289,12 +289,6 @@ describe("run_gui_entry", () => {
         updateRootDir: "E:/userdata/berserker",
         runtime: {
           fetch: expect.any(Function),
-          resolveProxy: expect.any(Function),
-          aria2ExecutablePath: path.join(
-            process.cwd(),
-            "build/dev/resources/bin",
-            process.platform === "win32" ? "aria2c.exe" : "aria2c",
-          ),
         },
       },
     ]);

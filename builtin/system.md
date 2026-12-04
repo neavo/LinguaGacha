@@ -219,7 +219,7 @@
 ## 惯例
 
 - WOFF2 字体转换优先通过 `@lg/npm` 按需使用 `wawoff2`
-- 下载大文件时优先使用预置的 `aria2c`，例如 `aria2c --no-conf -c -d work -o archive.zip https://example.com/archive.zip`
+- 下载大文件时优先使用 `@lg/utils/downloader` 的 `download({ target_path, urls, sha256? })`，支持断点续传与摘要校验
 
 # 分组与提交
 

@@ -105,7 +105,6 @@
     "web-tree-sitter"
   ],
   "bundledTools": {
-    "uv": "0.13.12",
-    "aria2": "1.37.0"
+    "uv": "0.13.12"
   }
 }
