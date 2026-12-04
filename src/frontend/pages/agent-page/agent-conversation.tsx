@@ -14,7 +14,6 @@ import type { AgentApprovalMode } from "@domain/setting";
 import { find_agent_reference_ranges, format_agent_reference } from "@shared/agent-reference";
 import { local_path_to_file_url } from "@shared/agent-workspace-file";
 import { PROJECT_FILE_EXTENSION } from "@shared/project/project-file";
-import { resolve_raster_image_extension } from "@shared/image-formats";
 import {
   type JSX,
   type RefObject,
@@ -772,12 +771,12 @@ export function AgentConversation({
       set_dropped_project(project);
       return;
     }
+    // 未命名空白对话拖入本机素材时直接预填翻译指令。
     const can_prefill_translation =
       active_project?.snapshot.temporary === true &&
       !conversation_started &&
-      input.draft.read().text.trim() === "" &&
-      files.length > 0 &&
-      files.every((file) => resolve_raster_image_extension(file.name) === null);
+      input.draft.is_empty() &&
+      files.length > 0;
     if (can_prefill_translation) {
       const source_paths = normalize_source_paths(read_file_paths(files).paths);
       if (source_paths.length === files.length) {
