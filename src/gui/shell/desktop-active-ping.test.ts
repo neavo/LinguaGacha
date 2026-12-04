@@ -30,12 +30,12 @@ function setup(dir: string) {
   };
 }
 
-it("首次上报五个字段，同一 UTC 日跳过，跨日复用身份", async () => {
+it("首次上报五个字段，同一东八区日跳过，跨日复用身份", async () => {
   using dir = mkdtempDisposableSync(path.join(tmpdir(), "lg-ping-"));
   const ping = setup(dir.path);
   vi.useFakeTimers({ toFake: ["Date"] });
   try {
-    vi.setSystemTime(new Date("2026-12-03T23:59:59Z"));
+    vi.setSystemTime(new Date("2026-12-03T15:59:59Z"));
     await ping.send();
     const id = ping.state().id;
     const [, request] = fetch.mock.calls[0]!;
@@ -47,9 +47,10 @@ it("首次上报五个字段，同一 UTC 日跳过，跨日复用身份", async
       arch: expect.any(String),
       language: "JA",
     });
+    expect(ping.state()).toEqual({ id, last_day: "2026-12-03" });
     await ping.send();
     expect(fetch).toHaveBeenCalledTimes(1);
-    vi.setSystemTime(new Date("2026-12-04T00:00:01Z"));
+    vi.setSystemTime(new Date("2026-12-03T16:00:01Z"));
     await ping.send();
     expect(fetch).toHaveBeenCalledTimes(2);
     expect(ping.state()).toEqual({ id, last_day: "2026-12-04" });
@@ -78,7 +79,7 @@ it("损坏的身份重新生成，日期损坏保留原身份", async () => {
   const ping = setup(dir.path);
   for (const content of [
     "{",
-    JSON.stringify({ last_day: new Date().toISOString().slice(0, 10) }),
+    JSON.stringify({ last_day: new Date(Date.now() + 8 * 60 * 60 * 1000).toISOString().slice(0, 10) }),
   ]) {
     writeFileSync(ping.file, content);
     await ping.send();
