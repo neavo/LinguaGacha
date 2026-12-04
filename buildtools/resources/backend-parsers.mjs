@@ -10,7 +10,7 @@ const OXC_WEB_FILES = new Set([
   "src-js/webcontainer-fallback.cjs",
 ]);
 
-/** npm 解析并复制 Backend 解析器依赖闭包，Python 语法包只保留实际消费的 WASM。 */
+/** npm 解析并复制架构无关的 Backend 解析器依赖闭包，Python 语法包只保留实际消费的 WASM。 */
 export async function deploy_backend_parsers({ root, output, names, runNpm }) {
   const selected = `:root > :is(${names.map((name) => `[name=${JSON.stringify(name)}]`).join(",")})`;
   const packages = JSON.parse(
@@ -18,6 +18,7 @@ export async function deploy_backend_parsers({ root, output, names, runNpm }) {
   );
   await mkdir(output, { recursive: true });
   for (const pkg of packages) {
+    if (pkg.os || pkg.cpu) continue; // 平台原生绑定由 afterPack 按目标架构部署
     const source = path.resolve(root, pkg.location);
     await cp(source, path.join(output, pkg.location), {
       recursive: true,
