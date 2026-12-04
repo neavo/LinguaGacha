@@ -1,4 +1,3 @@
-import { startTransition } from "react";
 import { ProjectWorkspace } from "./shell/project-workspace";
 import type { ProjectStore } from "./state/project-store-registry";
 import { ProjectLifecycleProvider } from "@frontend/app/session/project-lifecycle/project-lifecycle-provider";
@@ -154,20 +153,18 @@ function AppContent(): JSX.Element {
     const is_global = GLOBAL_ROUTE_IDS.has(route_id);
     void (async () => {
       if (route_id !== selected_route && !(await prepare_page_leave(view_scope()))) return;
-      startTransition(() => {
-        if (is_global) {
-          set_global_route(route_id);
-          set_pending_agent_input(null);
-        } else {
-          active_project?.select_route(route_id);
-          set_global_route(null);
-          set_pending_agent_input(
-            request && (active_project || route_id === "agent")
-              ? { projectId: active_project_id ?? null, request }
-              : null,
-          );
-        }
-      });
+      if (is_global) {
+        set_global_route(route_id);
+        set_pending_agent_input(null);
+      } else {
+        active_project?.select_route(route_id);
+        set_global_route(null);
+        set_pending_agent_input(
+          request && (active_project || route_id === "agent")
+            ? { projectId: active_project_id ?? null, request }
+            : null,
+        );
+      }
     })().catch((error: unknown) => push_error_toast(t("app.feedback.update_failed"), error));
   }
 
@@ -183,11 +180,9 @@ function AppContent(): JSX.Element {
 
   /** 预填随前台工程切换一起提交，只交给本次打开的工程。 */
   function show_project(projectId: string, request?: AgentInputRequest): void {
-    startTransition(() => {
-      select_project(projectId);
-      set_global_route(null);
-      set_pending_agent_input(request ? { projectId, request } : null);
-    });
+    select_project(projectId);
+    set_global_route(null);
+    set_pending_agent_input(request ? { projectId, request } : null);
   }
 
   function view_scope() {

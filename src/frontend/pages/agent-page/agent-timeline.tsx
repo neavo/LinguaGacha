@@ -53,6 +53,7 @@ const AGENT_THINKING_AUTO_COLLAPSE_DELAY_MS = 3_000; // 给用户留出确认终
 /** 页面提供交互与展示设置，时间线事实由各层独立订阅。 */
 type AgentTimelineProps = {
   active?: boolean;
+  visible_round_ids: readonly string[];
   compact_available: boolean;
   on_compact: () => void;
 
@@ -84,7 +85,7 @@ export function AgentTimeline(props: AgentTimelineProps): JSX.Element {
         disabled={props.annotation_disabled}
         on_add={props.on_add_annotation}
       >
-        {roundIds.map((roundId, index) => (
+        {props.visible_round_ids.map((roundId) => (
           <AgentRound
             key={roundId}
             roundId={roundId}
@@ -94,7 +95,7 @@ export function AgentTimeline(props: AgentTimelineProps): JSX.Element {
 
             follow_reset_revision={props.follow_reset_revision}
             t={t}
-            is_latest_round={index === roundIds.length - 1}
+            is_latest_round={roundId === roundIds[roundIds.length - 1]}
             on_continue={props.on_continue}
             on_fork={props.on_fork}
             fork_disabled={props.fork_disabled}

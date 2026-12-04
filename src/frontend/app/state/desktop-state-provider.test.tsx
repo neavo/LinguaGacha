@@ -65,7 +65,6 @@ it("按打开周期接收后台工程事件，切换时恢复原工程的任务�
             project_path: projectId + ".lg",
             revision: current_task_revision,
           },
-          agent_snapshot: { ...agent_snapshot, chatId: projectId + "-chat" },
           project: {
             projectId,
             path: projectId + ".lg",
@@ -151,7 +150,7 @@ it("按打开周期接收后台工程事件，切换时恢复原工程的任务�
     expect(task.revision).toBe(1);
     await act(async () => stream.onopen());
     expect(agent.get_chat_id()).toBe("second-recovered");
-    expect(desktop.api_get).toHaveBeenCalledWith("/api/agent/snapshot?revision=1&projectId=second");
+    expect(desktop.api_get).toHaveBeenCalledWith("/api/agent/snapshot?projectId=second");
 
     const change = {
       projectId: "second",

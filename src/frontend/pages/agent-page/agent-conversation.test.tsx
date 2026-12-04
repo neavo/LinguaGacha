@@ -169,6 +169,8 @@ vi.mock("@frontend/app/session/agent/agent-chat-context", async (original) => ({
     entryIds: read_test_timeline().round(id),
     latestAssistantId: read_test_timeline().latest_assistant(id),
   }),
+  useAgentRoundEntryCounts: (round_ids: readonly string[]) =>
+    round_ids.map((id) => 1 + read_test_timeline().round(id).length),
   useAgentControls: (): AgentControlsSlice => page_state.current,
   useAgentQueue: () => ({ inputQueue: page_state.current.inputQueue }),
   useAgentSkills: () => ({ skills: page_state.current.skills }),

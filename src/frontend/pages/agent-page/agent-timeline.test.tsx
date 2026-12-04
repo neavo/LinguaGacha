@@ -111,6 +111,7 @@ describe("AgentTimeline", () => {
         <AgentChatStoreContext.Provider value={timeline_session}>
           <TooltipProvider>
             <AgentTimeline
+              visible_round_ids={timeline_store.read().roundIds}
               compact_available
               on_compact={on_compact}
 

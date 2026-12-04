@@ -335,7 +335,7 @@ export class BackendServices<Agent extends ProjectAgentLifecycle = ProjectAgentL
 
   public list_projects(): JsonRecord {
     return {
-      projects: [...this.projects.values()].map((project) => this.project_session_receipt(project)),
+      projects: [...this.projects.values()].map((project) => this.project_list_receipt(project)),
     };
   }
 
@@ -343,10 +343,17 @@ export class BackendServices<Agent extends ProjectAgentLifecycle = ProjectAgentL
   private project_session_receipt(project: OpenProject<Agent>) {
     const agent_snapshot = project.agent?.session_snapshot();
     return {
+      ...this.project_list_receipt(project),
+      ...(agent_snapshot && { agent_snapshot }),
+    };
+  }
+
+  /** 列表同步只携带所有工程都会消费的轻量运行态，对话由各工程连接自行恢复。 */
+  private project_list_receipt(project: OpenProject<Agent>) {
+    return {
       ...this.project_snapshot(project),
       batch_tasks: read_json_record(project.batchTasks.build_snapshot()),
       translation_stats: project.summary.read_translation_stats().stats,
-      ...(agent_snapshot && { agent_snapshot }),
     };
   }
 
