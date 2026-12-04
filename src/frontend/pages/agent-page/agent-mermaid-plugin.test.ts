@@ -16,7 +16,7 @@ vi.mock("@streamdown/mermaid", () => ({
 
 import { get_agent_mermaid_plugin } from "./agent-mermaid-plugin";
 
-it("同一外观复用图表 SVG，并为每个挂载点替换内部身份", async () => {
+it("同一外观复用图表 SVG 并替换内部身份，外观变化或单次配置不串用缓存", async () => {
   const plugin = get_agent_mermaid_plugin("light", "normal");
   const renderer = plugin.getMermaid();
 
@@ -27,9 +27,17 @@ it("同一外观复用图表 SVG，并为每个挂载点替换内部身份", asy
   expect(first.svg).toContain("diagram-first");
   expect(second.svg).toContain("diagram-second");
   expect(second.svg).not.toContain("diagram-first");
+  // 未注入根字号变量时不产出非法 NaNpx。
+  expect(mermaid.create.mock.calls[0]?.[0]?.config?.themeVariables?.fontSize).toBeUndefined();
+
+  await plugin.getMermaid({ theme: "forest" }).render("diagram-custom", "flowchart LR\nA --> B");
+  expect(mermaid.render).toHaveBeenCalledTimes(2);
+  // 单次自定义配置不能污染后续默认调用。
+  await plugin.getMermaid().render("diagram-third", "flowchart LR\nA --> B");
+  expect(mermaid.render).toHaveBeenCalledTimes(2);
 
   await get_agent_mermaid_plugin("dark", "normal")
     .getMermaid()
     .render("diagram-dark", "flowchart LR\nA --> B");
-  expect(mermaid.render).toHaveBeenCalledTimes(2);
+  expect(mermaid.render).toHaveBeenCalledTimes(3);
 });

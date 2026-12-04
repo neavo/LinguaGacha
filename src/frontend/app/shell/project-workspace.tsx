@@ -165,7 +165,6 @@ export function ProjectWorkspace({
     quality: null,
   });
   const [left, set_left] = useState<HTMLDivElement | null>(null);
-  const [agent_mounted, set_agent_mounted] = useState(selected === "agent");
   const [open_group, set_open_group] = useState<WorkspaceToolGroupId | null>(null);
   const [prefilter_field, set_prefilter_field] = useState<ProjectPrefilterSettingKey | null>(null);
   const { docked, animated } = use_tools_docked(workspace_ref);
@@ -174,12 +173,6 @@ export function ProjectWorkspace({
   // 确认框打开期间也会收到工程占用变化，入口和提交动作共用同一判断。
   const prefilter_locked = is_project_busy(projects?.[project.snapshot.projectId]);
   const project_settings: ProjectSettings = project.snapshot.settings ?? DEFAULT_PROJECT_SETTINGS;
-  const render_agent = agent_mounted || selected === "agent";
-
-  // 首次进入对话时立即渲染，随后保活其标签、预览和阅读位置。
-  useEffect(() => {
-    if (selected === "agent" && !agent_mounted) set_agent_mounted(true);
-  }, [agent_mounted, selected]);
 
   // 跨入宽态后清空临时浮层开关，使后续缩窄回临界值以下时菜单一并收起。
   useEffect(() => {
@@ -267,11 +260,9 @@ export function ProjectWorkspace({
       </div>
       <div className="project-workspace__content">
         <div className="project-workspace__panel" hidden={selected !== "agent"}>
-          {render_agent ? (
-            <AgentChatStoreContext value={project.agentChat}>
-              <AgentPage tabHost={left} active={selected === "agent"} />
-            </AgentChatStoreContext>
-          ) : null}
+          <AgentChatStoreContext value={project.agentChat}>
+            <AgentPage tabHost={left} active={selected === "agent"} />
+          </AgentChatStoreContext>
         </div>
         {FeaturePage !== null && (
           <div key={selected} className="project-workspace__panel project-workspace__panel--inset">

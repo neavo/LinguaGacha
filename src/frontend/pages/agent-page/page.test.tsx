@@ -37,7 +37,7 @@ vi.mock("@frontend/app/feedback/desktop-toast", () => ({
 }));
 vi.mock("@frontend/app/locale/locale-context", () => ({ useI18n: () => ({ t: mocks.t }) }));
 vi.mock("@frontend/app/appearance/appearance-context", () => ({
-  useAppearance: () => ({ resolved_theme: "light" }),
+  useAppearance: () => ({ resolved_theme: "light", font_size_preference: "normal" }),
 }));
 vi.mock("@frontend/app/navigation/navigation-context", () => ({
   useAppNavigation: () => ({ agent_input_request: null }),
@@ -361,6 +361,28 @@ describe("Agent 文档标签", () => {
       await click(confirm_button);
       expect(mocks.reset).toHaveBeenCalledOnce();
       expect(document.querySelector('[data-slot="alert-dialog-content"]')).toBeNull();
+    } finally {
+      tab_host.remove();
+    }
+  });
+
+  it("非对话路由首次挂载时仍显示顶栏对话标签与待回复提醒，对话内容按需挂载并保活", async () => {
+    const tab_host = document.createElement("div");
+    document.body.append(tab_host);
+    mocks.needs_response = true;
+
+    try {
+      await act(async () => root.render(<AgentPage tabHost={tab_host} active={false} />));
+      const conversation_tab = tab_host.querySelector<HTMLButtonElement>('[role="tab"]');
+      expect(conversation_tab).not.toBeNull();
+      expect(conversation_tab?.hasAttribute("data-needs-response")).toBe(true);
+      expect(mocks.mounts).not.toHaveBeenCalled();
+
+      await act(async () => root.render(<AgentPage tabHost={tab_host} active />));
+      expect(mocks.mounts).toHaveBeenCalledOnce();
+
+      await act(async () => root.render(<AgentPage tabHost={tab_host} active={false} />));
+      expect(mocks.unmounts).not.toHaveBeenCalled();
     } finally {
       tab_host.remove();
     }

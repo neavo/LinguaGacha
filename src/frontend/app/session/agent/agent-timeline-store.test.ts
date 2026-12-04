@@ -73,6 +73,7 @@ it("快照替换清除旧轮次、操作状态和条目，并通知被移除条�
   store.notify();
   expect(store.read()).toMatchObject({
     roundIds: ["round"],
+    roundEntryCounts: [3],
     latestCompactionId: "compact",
     workspaceApplyRunning: true,
     compacting: true,
@@ -85,6 +86,7 @@ it("快照替换清除旧轮次、操作状态和条目，并通知被移除条�
   expect(store.read()).toEqual({
     entryIds: [],
     roundIds: [],
+    roundEntryCounts: [],
     latestRoundId: null,
     latestCompactionId: null,
     workspaceApplyRunning: false,

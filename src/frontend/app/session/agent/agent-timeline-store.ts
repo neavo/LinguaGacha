@@ -4,6 +4,7 @@ type Listener = () => void;
 export type AgentTimelineSlice = Readonly<{
   entryIds: readonly string[];
   roundIds: readonly string[];
+  roundEntryCounts: readonly number[]; // 与 roundIds 一一对应，供时间线窗口直接按常量预算切片。
   latestRoundId: string | null;
   latestCompactionId: string | null; // 最近追加的压缩身份，供界面定位恢复入口。
   workspaceApplyRunning: boolean;
@@ -24,6 +25,7 @@ export class AgentTimelineStore {
   private snapshot: AgentTimelineSlice = {
     entryIds: [],
     roundIds: [],
+    roundEntryCounts: [],
     latestRoundId: null,
     latestCompactionId: null,
     workspaceApplyRunning: false,
@@ -76,6 +78,7 @@ export class AgentTimelineStore {
     this.snapshot = {
       entryIds: [],
       roundIds: [],
+      roundEntryCounts: [],
       latestRoundId: null,
       latestCompactionId: null,
       workspaceApplyRunning: false,
@@ -133,13 +136,18 @@ export class AgentTimelineStore {
       compacting !== this.snapshot.compacting ||
       workspaceApplyRunning !== this.snapshot.workspaceApplyRunning
     ) {
+      const roundIds =
+        addedRounds.length === 0
+          ? this.snapshot.roundIds
+          : [...this.snapshot.roundIds, ...addedRounds];
       this.snapshot = {
         entryIds:
           addedIds.length === 0 ? this.snapshot.entryIds : [...this.snapshot.entryIds, ...addedIds],
-        roundIds:
-          addedRounds.length === 0
-            ? this.snapshot.roundIds
-            : [...this.snapshot.roundIds, ...addedRounds],
+        roundIds,
+        roundEntryCounts:
+          addedIds.length === 0
+            ? this.snapshot.roundEntryCounts
+            : roundIds.map((id) => 1 + this.round(id).length),
         latestRoundId,
         latestCompactionId,
         compacting,

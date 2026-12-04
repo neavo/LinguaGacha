@@ -25,7 +25,7 @@ vi.mock("@frontend/app/locale/locale-context", () => ({
   useI18n: () => ({ t: mocks.t }),
 }));
 vi.mock("@frontend/app/appearance/appearance-context", () => ({
-  useAppearance: () => ({ resolved_theme: "light" }),
+  useAppearance: () => ({ resolved_theme: "light", font_size_preference: "normal" }),
 }));
 
 import { AgentFileContext } from "./agent-file-context";
