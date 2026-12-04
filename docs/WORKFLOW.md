@@ -56,7 +56,7 @@
 |macOS CLI 帮助|主程序运行 `LinguaGacha --cli translate --help`|
 |Linux CLI 帮助|`./LinguaGacha.AppImage --cli translate --help`|
 
-- `npm run dev` 按输入变化准备静态依赖与宿主平台工具，每次重新打包工作区代码。首次构建可能下载依赖、uv 归档与 aria2 平台包。
+- `npm run dev` 按输入变化准备静态依赖与宿主平台工具，每次重新打包工作区代码。首次构建可能下载依赖与 uv 归档。
 - 开发准备与发行构建要求系统 `tar` 位于 `PATH` 中。
 - 开发与发行产物使用独立目录，支持调试期间构建发行包。构建期间修改共享源码仍可能影响发行输入。
 - 需要强制重新准备时，删除开发缓存 `build/dev/resources/.development-cache` 或 `build/dev/resources/`。
@@ -314,7 +314,5 @@ Pi Durable 升级涉及工程对话存储时，先备份 `.lg`。回退到旧版
 - 进程监管器 `supervisor`：在 `buildtools/builder/supervisor/` 执行 `go test ./...`，Windows 覆盖租约、正常退出后的后代回收和保留旧 Job 句柄的接管。
 - Windows Node 启动器：在 `buildtools/builder/node/` 执行 `go test ./...`，验证 Unicode、空参数、stdio 和退出码。
 - 构建变化执行 `npm run build`，再设置上表的发行可执行文件与资源目录，运行 `npm/index.test.ts` 和 `bootstrap.test.ts`。检查 npm 运行文件、共享 Node 工程初始化及目标架构的辅助程序。
-- 升级随包工具时更新各平台的归档摘要。uv 使用官方 GitHub Release 的 SHA-256，aria2 使用平台包的 npm `dist.integrity`。
-- uv 部署通过资源构建与上述 uv 集成测试验证。发行 `bin/uv[.exe] --version` 应与 `bundledTools.uv` 一致。Windows 发行验收运行上述工作区集成测试。
-- aria2 部署通过资源构建验证；共享下载与代理桥运行 `src/native/aria2-download.test.ts`、`src/native/local-proxy.test.ts`，`PATH` 与环境注入运行 `src/backend/agent/execution/runtime.test.ts`。`bootstrap.test.ts` 验证命令与应用代理的接入。发行验收通过 `bin/aria2c[.exe] --version`，版本应与 `bundledTools.aria2` 一致。
+- 升级 `uv` 时同步更新各平台官方 GitHub Release 的 SHA-256 摘要，部署通过资源构建与上述 uv 集成测试验证；发行 `bin/uv[.exe] --version` 应与 `bundledTools.uv` 一致，Windows 发行验收运行上述工作区集成测试。
 - macOS/Linux 须在对应平台验收共享锁描述符、进程组启动门、正常收尾、停止及监管程序退出。跨平台编译只能证明代码可构建，不能替代平台生命周期实测。

@@ -7,7 +7,13 @@ import { build } from "vite";
 const AGENT_SDK_PACKAGES = [
   { name: "@lg/generic", entries: { index: "src/backend/agent/generic/index.ts" } },
   { name: "@lg/project", entries: { index: "src/backend/agent/project/index.ts" } },
-  { name: "@lg/utils", entries: { "literal-matcher": "src/shared/text/literal-matcher.ts" } },
+  {
+    name: "@lg/utils",
+    entries: {
+      "literal-matcher": "src/shared/text/literal-matcher.ts",
+      downloader: "src/native/downloader.ts",
+    },
+  },
   { name: "@lg/uv", entries: { index: "src/backend/agent/uv/index.ts" } },
   { name: "@lg/npm", entries: { index: "src/backend/agent/npm/index.ts" } },
   { name: "@lg/image", entries: { index: "src/backend/agent/image/index.ts" } },

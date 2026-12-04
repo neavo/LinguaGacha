@@ -7,7 +7,6 @@ import {
 } from "../domain/app-language";
 import { resolve_app_resources } from "../native/app-resources";
 import { configure_app_proxy } from "../native/app-proxy";
-import { resolve_aria2_executable } from "../native/aria2-download";
 import { app, BrowserWindow, crashReporter, session, shell } from "electron";
 import path from "node:path";
 
@@ -265,11 +264,9 @@ export function run_gui_entry(options: GuiEntryOptions): void {
       desktop_update_service = new DesktopUpdateService({
         appRoot: app_root,
         updateRootDir: backend_start_result.berserkerUpdateRootDir,
-        // 发布检查、镜像探测和 aria2 代理路由共用默认 Session 的代理规则。
+        // 发布检查、镜像探测与更新包下载共用默认 Session 的网络栈与代理规则。
         runtime: {
           fetch: (url, init) => session.defaultSession.fetch(url, init),
-          resolveProxy: (url) => session.defaultSession.resolveProxy(url),
-          aria2ExecutablePath: resolve_aria2_executable(app_resources.binDirectory),
         },
       });
       await desktop_update_service.cleanup_berserker_version_dirs();

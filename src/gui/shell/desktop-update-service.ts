@@ -3,8 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import type { Dirent } from "node:fs";
 
-import { download_with_aria2 } from "../../native/aria2-download";
-import { apply_local_proxy_env, LocalProxyServer } from "../../native/local-proxy";
+import { download } from "../../native/downloader";
 import {
   RELEASE_MANIFEST_URLS,
   build_windows_release_zip_name,
@@ -49,15 +48,12 @@ export type DesktopUpdateRuntime = {
   execPath: string;
   fetch: (url: string, init?: RequestInit) => Promise<Response>;
   spawn: DesktopUpdateSpawn;
-  resolveProxy: (url: string, signal?: AbortSignal) => Promise<string>;
-  aria2ExecutablePath: string;
 };
 
 export type DesktopUpdateServiceOptions = {
   appRoot: string;
   updateRootDir: string;
-  runtime: Partial<DesktopUpdateRuntime> &
-    Pick<DesktopUpdateRuntime, "fetch" | "resolveProxy" | "aria2ExecutablePath">;
+  runtime: Partial<DesktopUpdateRuntime> & Pick<DesktopUpdateRuntime, "fetch">;
 };
 
 /** Electron main 独占更新检查、下载状态和更新器启动。 */
@@ -80,8 +76,6 @@ export class DesktopUpdateService {
       execPath: options.runtime.execPath ?? process.execPath,
       fetch: options.runtime.fetch,
       spawn: options.runtime.spawn ?? child_process.spawn,
-      resolveProxy: options.runtime.resolveProxy,
-      aria2ExecutablePath: options.runtime.aria2ExecutablePath,
     };
   }
 
@@ -183,23 +177,14 @@ export class DesktopUpdateService {
       download_target.arch,
     );
     const zip_path = path.join(version_dir, zip_file_name);
-    await LocalProxyServer.with_server(
-      { resolveProxy: this.runtime.resolveProxy },
-      (proxy) =>
-        download_with_aria2({
-          target_path: zip_path,
-          urls: download_target.asset.urls,
-          sha256: download_target.asset.sha256,
-          fetch: this.runtime.fetch,
-          executable_path: this.runtime.aria2ExecutablePath,
-          env: apply_local_proxy_env(process.env, proxy.url),
-          signal,
-          spawn: this.runtime.spawn,
-          on_progress: (progress) =>
-            report_progress({ request_id: request.request_id, ...progress }),
-        }),
+    await download({
+      target_path: zip_path,
+      urls: download_target.asset.urls,
+      sha256: download_target.asset.sha256,
+      fetch: this.runtime.fetch,
       signal,
-    );
+      on_progress: (progress) => report_progress({ request_id: request.request_id, ...progress }),
+    });
     const downloaded_bytes = (await fs.stat(zip_path)).size;
     report_progress({
       request_id: request.request_id,
@@ -215,7 +200,7 @@ export class DesktopUpdateService {
     };
   }
 
-  /** 退出时先阻止新工作，再沿下载信号统一结束 aria2 与临时代理。 */
+  /** 退出时先阻止新工作，再沿下载信号统一中断在途下载。 */
   public async dispose(): Promise<void> {
     if (this.disposed) return;
     this.disposed = true;

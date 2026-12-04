@@ -15,7 +15,6 @@ export async function read_development_inputs(root) {
     "buildtools/process-exec.mjs",
     "buildtools/builder/native-tools.mjs",
     "buildtools/builder/uv.mjs",
-    "buildtools/builder/aria2.mjs",
     "package.json",
     "package-lock.json",
   ])

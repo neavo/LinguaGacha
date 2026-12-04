@@ -508,13 +508,16 @@ it("fetch、node:http、重定向与环境代理等待在真实子进程中工�
   }
 });
 
-it("预置 aria2 通过工作区 PATH 和应用代理下载", async () => {
-  const bytes = Buffer.from("aria2 fixture 中文内容\n");
+it("@lg/utils/downloader 通过应用代理完成重定向下载", async () => {
+  const bytes = Buffer.from("download fixture 中文内容\n");
   const server = createServer((request, response) => {
     if (request.url?.endsWith("/redirect")) {
       response.writeHead(302, { location: "http://download.invalid/data" });
       response.end();
-    } else response.end(bytes);
+    } else {
+      response.setHeader("content-length", bytes.byteLength);
+      response.end(bytes);
+    }
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const address = server.address();
@@ -523,10 +526,11 @@ it("预置 aria2 通过工作区 PATH 和应用代理下载", async () => {
   try {
     await run(
       `
-      import { execFileSync } from 'node:child_process';
-      execFileSync('aria2c', [
-        '--no-conf', '--dir=work', '--out=download.bin', 'http://download.invalid/redirect'
-      ], { stdio: 'inherit', windowsHide: true });
+      import { download } from '@lg/utils/downloader';
+      await download({
+        target_path: 'work/download.bin',
+        urls: ['http://download.invalid/redirect'],
+      });
     `,
       undefined,
       async (url) => {

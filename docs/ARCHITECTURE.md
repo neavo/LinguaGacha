@@ -124,13 +124,13 @@ Chromium 宿主通过临时文件交接字层，避免大块 PNG 进入工作区
 
 Electron main 优先读取 R2 的 `latest.json`，请求失败或清单无效时回退到 GitHub Release。下载地址与摘要由 main 的发布快照持有，renderer 只接收展示信息和进度。
 
-Windows 更新沿用应用代理规则探测镜像并下载。单次下载只用一个镜像，避免慢源持有最后的分片。换源可沿用断点，文件通过 SHA-256 校验后发布。
+Windows 更新经默认 Session 探测镜像并单流续传下载，换源可沿用断点，文件通过 SHA-256 校验后发布。
 
 更新按顺序执行：
 
 1. 等待页面保存。
 2. 准备更新器。
-3. 关闭 Backend Runtime、Chromium 宿主与更新服务，终止仍在运行的 `aria2c`。
+3. 关闭 Backend Runtime、Chromium 宿主与更新服务。
 4. 启动 `berserker`。
 
 发行包独占 `resources/` 和 `locales/`，更新时整体替换。`userdata/`、`log/` 和安装根未知文件跨版本保留。删除开始后若更新失败，需手动解压完整包恢复。

@@ -1,13 +1,11 @@
 import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
 import fs from "node:fs";
-import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 
-import { afterEach, describe, expect, inject, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { resolve_aria2_executable } from "../../native/aria2-download";
 import {
   GITHUB_LATEST_RELEASE_URL,
   R2_LATEST_RELEASE_URL,
@@ -84,22 +82,24 @@ describe("DesktopUpdateService", () => {
     const content = Buffer.from("valid release");
     const invalid = Buffer.alloc(content.length);
     const sha256 = createHash("sha256").update(content).digest("hex");
-    const downloads: string[] = [];
-    await using server = http.createServer((request, response) => {
-      downloads.push(request.url!);
-      response.setHeader("content-length", content.length);
-      response.end(request.url === "/invalid.zip" ? invalid : content);
-    });
-    const port = await listen(server);
-    const valid_url = `http://127.0.0.1:${port}/valid.zip`;
-    const invalid_url = `http://127.0.0.1:${port}/invalid.zip`;
+    const valid_url = "https://r2.example/valid.zip";
+    const invalid_url = "https://gh.example/invalid.zip";
     const probes: string[] = [];
+    const downloads: string[] = [];
     const service = create_service(temporary.path, {
-      fetch: async (url) => {
+      fetch: async (url, init) => {
         if (url === R2_LATEST_RELEASE_URL)
           return json_response(release_payload({ urls: [valid_url, invalid_url], digest: sha256 }));
-        probes.push(url);
-        return url === invalid_url ? new Response(invalid) : new Response(null, { status: 503 });
+        if (new Headers(init?.headers).get("range") === "bytes=0-262143") {
+          probes.push(url);
+          return url === invalid_url ? new Response(invalid) : new Response(null, { status: 503 });
+        }
+        downloads.push(url);
+        const body = url === invalid_url ? invalid : content;
+        return new Response(body, {
+          status: 200,
+          headers: { "content-length": String(body.byteLength) },
+        });
       },
     });
     await service.check_update("1.2.3");
@@ -109,33 +109,39 @@ describe("DesktopUpdateService", () => {
 
     if (result.status !== "downloaded") throw new Error("更新包未下载。");
     expect(probes).toEqual([valid_url, invalid_url]);
-    expect(downloads).toEqual(["/invalid.zip", "/valid.zip"]);
+    expect(downloads).toEqual([invalid_url, valid_url]);
     expect(fs.readFileSync(result.zip_path)).toEqual(content);
     expect(progress).toHaveBeenLastCalledWith(expect.objectContaining({ progress_percent: 100 }));
-  }, 20_000);
+  });
 
-  it("dispose 终止在途 aria2 并等待下载收尾", async () => {
+  it("dispose 中断在途下载并等待收尾", async () => {
     using temporary = create_app_root("download-dispose");
     const started = Promise.withResolvers<void>();
-    const kill = vi.fn(() => true);
-    const child = Object.assign(new EventEmitter(), { kill });
-    const spawn = (() => {
-      started.resolve();
-      return child;
-    }) as unknown as DesktopUpdateRuntime["spawn"];
+    const aborted = vi.fn();
     const service = create_service(temporary.path, {
-      spawn,
+      fetch: (url, init) => {
+        if (url === R2_LATEST_RELEASE_URL) return Promise.resolve(json_response(release_payload()));
+        return new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener(
+            "abort",
+            () => {
+              aborted();
+              reject(init.signal?.reason);
+            },
+            { once: true },
+          );
+          started.resolve();
+        });
+      },
     });
     await service.check_update("1.2.3");
     const downloading = service.download_release(download_request(), vi.fn());
     const failed = expect(downloading).rejects.toThrow("disposed");
     await started.promise;
 
-    const disposing = service.dispose();
-    expect(kill).toHaveBeenCalledOnce();
-    child.emit("close", null);
+    await service.dispose();
 
-    await disposing;
+    expect(aborted).toHaveBeenCalledOnce();
     await failed;
   });
 
@@ -243,8 +249,6 @@ function create_service(
       arch: "x64",
       execPath: path.join(app_root, "app.exe"),
       fetch: async () => json_response(release_payload()),
-      resolveProxy: async () => "DIRECT",
-      aria2ExecutablePath: resolve_aria2_executable(inject("appResources").binDirectory),
       ...runtime,
     },
   });
@@ -283,14 +287,4 @@ function json_response(payload: unknown): Response {
 
 function download_request() {
   return { request_id: "download-1", latest_version: "1.2.4" };
-}
-
-async function listen(server: http.Server): Promise<number> {
-  await new Promise<void>((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(0, "127.0.0.1", () => resolve());
-  });
-  const address = server.address();
-  if (address === null || typeof address === "string") throw new Error("无效测试地址。");
-  return address.port;
 }

@@ -3,7 +3,6 @@ import { mkdir, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { Arch } from "electron-builder";
 import { deploy_uv } from "./uv.mjs";
-import { deploy_aria2 } from "./aria2.mjs";
 
 const GO_ARCH = { x64: "amd64", arm64: "arm64" };
 const GO_OS = { win32: "windows", darwin: "darwin", linux: "linux" };
@@ -41,7 +40,6 @@ export async function deploy_bundled_tools({ root, binDirectory, platform, arch 
     binary: path.join(binDirectory, platform === "win32" ? "supervisor.exe" : "supervisor"),
   });
   await deploy_uv({ root, binDirectory, platform, arch });
-  await deploy_aria2({ root, binDirectory, platform, arch });
   if (platform === "win32") {
     await build_native_tool({
       root,
