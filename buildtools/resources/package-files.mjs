@@ -1,36 +1,12 @@
-import { readdir, rm } from "node:fs/promises";
-import path from "node:path";
+const EXCLUDED_DIRECTORIES = new Set(["docs", "man", "test", "example", "examples"]);
+const LICENSE_FILE = /^(?:licen[cs]e|notice|copying)(?:[._-].*)?$/iu;
+const EXCLUDED_FILE = /(?:\.map|\.d\.(?:ts|mts|cts)|\.md)$/iu;
 
-/** 资源规则同时用于复制和安装树裁剪，避免两种产物保留不同文件。 */
+/** 只部署运行时文件，同时保留第三方许可材料。 */
 export function keep_deployed_package_path(relative) {
-  return !relative.endsWith(".map");
-}
-
-/** 仅处理构建拥有的安装树，让发布依赖与第三方种子采用同一资源规则。 */
-export async function prune_deployed_package_files(project) {
-  await prune_modules(path.join(project, "node_modules"));
-}
-
-/** 链接不参与递归裁剪。 */
-async function prune_modules(directory) {
-  for (const entry of await readdir(directory, { withFileTypes: true })) {
-    if (!entry.isDirectory() || entry.name.startsWith(".")) continue;
-    const target = path.join(directory, entry.name);
-    if (entry.name.startsWith("@")) await prune_modules(target);
-    else await prune_package(target);
-  }
-}
-
-/** 嵌套依赖独立裁剪，父包的相对路径不能覆盖它们。 */
-async function prune_package(directory, relative = "") {
-  for (const entry of await readdir(directory, { withFileTypes: true })) {
-    const target = path.join(directory, entry.name);
-    const entry_path = path.posix.join(relative, entry.name);
-    if (!keep_deployed_package_path(entry_path)) {
-      await rm(target, { recursive: entry.isDirectory() });
-    } else if (entry.isDirectory()) {
-      if (entry.name === "node_modules") await prune_modules(target);
-      else await prune_package(target, entry_path);
-    }
-  }
+  const segments = relative.split("/").filter(Boolean);
+  if (segments.some((segment) => EXCLUDED_DIRECTORIES.has(segment.toLowerCase()))) return false;
+  const name = segments.at(-1) ?? "";
+  if (LICENSE_FILE.test(name)) return true;
+  return !EXCLUDED_FILE.test(name);
 }

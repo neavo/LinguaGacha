@@ -1,5 +1,4 @@
 import type { Api, Provider, ProviderStreams } from "@earendil-works/pi-ai";
-import { getBuiltinModelDataGeneratedAt } from "@earendil-works/pi-ai/providers/all";
 import { antLingProvider } from "@earendil-works/pi-ai/providers/ant-ling";
 import { ANT_LING_MODELS } from "@earendil-works/pi-ai/providers/ant-ling.models";
 import { anthropicProvider } from "@earendil-works/pi-ai/providers/anthropic";
@@ -35,6 +34,8 @@ import { XIAOMI_MODELS } from "@earendil-works/pi-ai/providers/xiaomi.models";
 import { zaiProvider } from "@earendil-works/pi-ai/providers/zai";
 import { ZAI_MODELS } from "@earendil-works/pi-ai/providers/zai.models";
 import type { PiCatalogModel } from "./pi-model-index";
+
+declare const __PI_MODEL_DATA_GENERATED_AT__: number;
 
 type PiProviderEntry = {
   readonly create: () => Provider;
@@ -77,8 +78,8 @@ export function read_builtin_pi_models(): readonly PiCatalogModel[] {
   return [...PI_PROVIDERS.values()].flatMap(({ models }) => Object.values(models));
 }
 
-// 只取 SDK 的目录生成时间。构建时应裁掉 `providers/all` 中未使用的模型数据。
-export const PI_MODEL_DATA_GENERATED_AT = getBuiltinModelDataGeneratedAt() ?? 0;
+// 构建配置只注入 SDK 的目录生成时间，运行时不导入 `providers/all`。
+export const PI_MODEL_DATA_GENERATED_AT = __PI_MODEL_DATA_GENERATED_AT__;
 
 /** 按需创建原生供应商。旧协议或额外开放的协议交给通用适配器。 */
 export function resolve_pi_provider_streams(id: string, api: Api): ProviderStreams | undefined {

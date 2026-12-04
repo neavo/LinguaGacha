@@ -5,6 +5,9 @@ const PACKAGE_SCRIPTS = ["writeback.mjs", "document.mjs", "markdown.mjs", "print
 export const NPM_DEPENDENCIES = Object.freeze([
   "mupdf@1.28.6",
   "remark-rehype@11.1.2",
+  "remark-parse@11.0.0",
+  "remark-gfm@4.0.1",
+  "unified@11.0.5",
   "rehype-stringify@10.0.1",
   "katex@0.16.47", // 前端和 PDF 的公式样式须与 `@streamdown/math` 实际加载的 KaTeX 渲染器同版。
   "entities@9.0.0",

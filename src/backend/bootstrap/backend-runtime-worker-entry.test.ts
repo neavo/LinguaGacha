@@ -12,7 +12,6 @@ const WORKER_DATA = {
     fontsDirectory: "E:/fonts",
     binDirectory: "E:/bin",
     backendParsersDirectory: "E:/backend-parsers",
-    agentNodeSeedDirectory: "E:/agent-node-seed",
     agentNpmCliDirectory: "E:/agent-npm-cli",
     agentRuntimeDirectory: "E:/agent-runtime",
   },

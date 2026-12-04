@@ -1,31 +1,31 @@
 import { run_command } from "../process-exec.mjs";
 import { createHash } from "node:crypto";
-import { readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { readFile, readdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 const CACHE_FILE = ".development-cache";
 // `go env` 的完整输出含临时目录，只取影响工具构建的稳定配置。
-const GO_BUILD_ENV = [
-  "GOVERSION",
-  "GOROOT",
-  "GOTOOLDIR",
-  "GOFLAGS",
-  "GOTOOLCHAIN",
-  "GOAMD64",
-  "GOARM64",
-  "GOEXPERIMENT",
-  "GOWORK",
-];
+const GO_BUILD_ENV = ["GOVERSION", "GOFLAGS", "GOAMD64", "GOARM64", "GOEXPERIMENT", "GOWORK"];
 
 /** 依赖安装、构建规则和 Go 工具共同决定静态资源，业务源码由 Vite 每次重建。 */
 export async function read_development_inputs(root) {
   const hash = createHash("sha256");
   hash.update(JSON.stringify([process.version, process.platform, process.arch]));
-  for (const file of ["buildtools/process-exec.mjs", "package.json", "package-lock.json"])
+  for (const file of [
+    "buildtools/process-exec.mjs",
+    "buildtools/builder/native-tools.mjs",
+    "buildtools/builder/uv.mjs",
+    "buildtools/builder/aria2.mjs",
+    "package.json",
+    "package-lock.json",
+  ])
     hash.update(await readFile(path.join(root, file)));
-  // 同版本重新安装也重新准备，避免复用安装前的依赖副本。
-  hash.update(String((await stat(path.join(root, "node_modules/.package-lock.json"))).mtimeMs));
-  for (const directory of ["buildtools/resources", "buildtools/builder"]) {
+  // 发行入口、CLI 和更新器不参与开发资源，变化时无需重建共享依赖与工具。
+  for (const directory of [
+    "buildtools/resources",
+    "buildtools/builder/supervisor",
+    ...(process.platform === "win32" ? ["buildtools/builder/node"] : []),
+  ]) {
     const base = path.join(root, directory);
     const entries = await readdir(base, { recursive: true, withFileTypes: true });
     const files = entries

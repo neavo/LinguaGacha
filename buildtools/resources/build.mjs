@@ -6,7 +6,7 @@ import { deploy_bundled_tools } from "../builder/native-tools.mjs";
 import lockfile from "proper-lockfile";
 import { build_agent_runtime } from "./agent-runtime.mjs";
 import { deploy_backend_parsers } from "./backend-parsers.mjs";
-import { build_agent_node_seed, deploy_agent_npm_cli } from "./agent-node.mjs";
+import { deploy_agent_npm_cli } from "./agent-node.mjs";
 import { prepare_development_resources, read_development_inputs } from "./development-cache.mjs";
 
 const PROJECT_ROOT = fileURLToPath(new URL("../..", import.meta.url));
@@ -23,7 +23,6 @@ export async function build_resources({ root = PROJECT_ROOT, development = false
   )
     throw new Error(`Resource output overlaps its source: ${output}`);
   const manifest = JSON.parse(await readFile(path.join(root, "package.json"), "utf8"));
-  const lock = JSON.parse(await readFile(path.join(root, "package-lock.json"), "utf8"));
   const npm = path.join(root, "node_modules/npm/bin/npm-cli.js");
   // 使用项目锁定的 npm，避免宿主版本改变依赖解析。
   const runNpm = (cwd, args) =>
@@ -47,14 +46,6 @@ export async function build_resources({ root = PROJECT_ROOT, development = false
         runNpm,
       });
       await deploy_agent_npm_cli({ root, output: path.join(output, "agent-npm-cli") });
-      await build_agent_node_seed({
-        root,
-        output: path.join(output, "agent-node-seed"),
-        names: manifest.agentNodeSeedPackages,
-        manifest,
-        lock,
-        runNpm,
-      });
       if (development)
         await deploy_bundled_tools({
           root,
@@ -70,7 +61,11 @@ export async function build_resources({ root = PROJECT_ROOT, development = false
         prepare,
       });
     else await prepare();
-    await build_agent_runtime({ root, output: path.join(output, "agent-runtime") });
+    await build_agent_runtime({
+      root,
+      output: path.join(output, "agent-runtime"),
+      minify: !development,
+    });
   } finally {
     await release();
   }
