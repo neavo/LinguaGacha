@@ -9,7 +9,7 @@ on:
         default: "main"
 jobs:
   prepare:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     outputs:
       version: ${{ steps.check_version.outputs.version }}
       app_name: ${{ steps.app_meta.outputs.app_name }}
@@ -39,7 +39,7 @@ jobs:
       fail-fast: false
       matrix:
         arch: [x64, arm64]
-    runs-on: windows-latest
+    runs-on: windows-2025
     permissions:
       contents: write
 
@@ -85,13 +85,10 @@ jobs:
           path: |
             build/release/${{ needs.prepare.outputs.version }}/LinguaGacha_v${{ needs.prepare.outputs.version }}_Windows_${{ matrix.arch }}.zip
 
+  # 单台 macos-26 顺序产出双架构 DMG，减少 macOS runner 排队与启动卡顿风险，并复用前置静态资源构建
   build-macos:
     needs: prepare
     runs-on: macos-26
-    strategy:
-      fail-fast: false
-      matrix:
-        arch: [x64, arm64]
     permissions:
       contents: write
 
@@ -124,20 +121,28 @@ jobs:
         run: |
           npm ci
 
-      - name: Build Electron DMG Package
+      - name: Build Electron DMG Packages
         shell: bash
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: "false"
         run: |
-          npm run build -- --mac dmg --${{ matrix.arch }} --publish never
+          npm run build -- --mac dmg --x64 --arm64 --publish never
 
-      - name: Upload Artifact
+      - name: Upload macOS x64 Artifact
         uses: actions/upload-artifact@v7
         with:
-          name: ${{ needs.prepare.outputs.app_name }}_${{ needs.prepare.outputs.version }}_macOS_${{ matrix.arch }}
+          name: ${{ needs.prepare.outputs.app_name }}_${{ needs.prepare.outputs.version }}_macOS_x64
           compression-level: 0
           path: |
-            build/release/${{ needs.prepare.outputs.version }}/LinguaGacha_v${{ needs.prepare.outputs.version }}_macOS_${{ matrix.arch }}.dmg
+            build/release/${{ needs.prepare.outputs.version }}/LinguaGacha_v${{ needs.prepare.outputs.version }}_macOS_x64.dmg
+
+      - name: Upload macOS arm64 Artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ needs.prepare.outputs.app_name }}_${{ needs.prepare.outputs.version }}_macOS_arm64
+          compression-level: 0
+          path: |
+            build/release/${{ needs.prepare.outputs.version }}/LinguaGacha_v${{ needs.prepare.outputs.version }}_macOS_arm64.dmg
 
   build-linux:
     needs: prepare
@@ -146,10 +151,10 @@ jobs:
       matrix:
         include:
           - arch: x64
-            runner: ubuntu-24.04
+            runner: ubuntu-26.04
             builder_artifact_arch: x86_64
           - arch: arm64
-            runner: ubuntu-24.04-arm
+            runner: ubuntu-26.04-arm
             builder_artifact_arch: arm64
     runs-on: ${{ matrix.runner }}
     permissions:
@@ -211,7 +216,7 @@ jobs:
 
   create-release:
     needs: [prepare, build-windows, build-macos, build-linux]
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     permissions:
       contents: write
 
