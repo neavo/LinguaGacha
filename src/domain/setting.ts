@@ -122,7 +122,7 @@ export class Setting {
    */
   public to_json(): JsonRecord {
     const result = { ...this.data };
-    if (result["providers"] !== null && result["providers"] !== undefined) {
+    if (Array.isArray(result["providers"])) {
       delete result["models"];
     }
     return result;

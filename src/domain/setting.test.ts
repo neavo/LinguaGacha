@@ -159,4 +159,13 @@ describe("设置快照", () => {
     });
     expect(setting).not.toHaveProperty(legacy_key);
   });
+
+  it("仅当 providers 为数组时在序列化中移除历史 models 键", () => {
+    expect(
+      Setting.from_json({ providers: [], models: [{ id: "old" }] }).to_json(),
+    ).not.toHaveProperty("models");
+    expect(
+      Setting.from_json({ providers: {}, models: [{ id: "old" }] }).to_json()["models"],
+    ).toEqual([{ id: "old" }]);
+  });
 });
