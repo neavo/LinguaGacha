@@ -87,7 +87,7 @@
   - Novo sistema de `gerenciamento de modelos`
     - Suporte ao `Antigravity` [#1161](../../issues/1161)
     - Suporte a `modelos de busca` personalizados [#1163](../../issues/1163)
-  - Correções e melhorias [#1159](../../issues/1159)
+  - Correções e melhorias [#1159](../../issues/1159) [#1165](../../issues/1165) [#1169](../../issues/1169) [#1171](../../issues/1171) [#1172](../../issues/1172) [#1173](../../issues/1173) [#1175](../../issues/1175)
 
 ## ❓ Perguntas frequentes
 - Posso traduzir sem usar o `AGENT`\
