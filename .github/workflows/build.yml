@@ -9,7 +9,7 @@ on:
         default: "main"
 jobs:
   prepare:
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.check_version.outputs.version }}
       app_name: ${{ steps.app_meta.outputs.app_name }}
@@ -33,13 +33,14 @@ jobs:
         run: |
           echo "app_name=LinguaGacha" >> "$GITHUB_OUTPUT"
 
+  # Windows 单包构建耗时长且队列稳定，保留双机并行以缩短整轮发布时间
   build-windows:
     needs: prepare
     strategy:
       fail-fast: false
       matrix:
         arch: [x64, arm64]
-    runs-on: windows-2025
+    runs-on: windows-latest
     permissions:
       contents: write
 
@@ -85,10 +86,10 @@ jobs:
           path: |
             build/release/${{ needs.prepare.outputs.version }}/LinguaGacha_v${{ needs.prepare.outputs.version }}_Windows_${{ matrix.arch }}.zip
 
-  # 单台 macos-26 顺序产出双架构 DMG，减少 macOS runner 排队与启动卡顿风险，并复用前置静态资源构建
+  # 单台 macos-latest 顺序产出双架构 DMG，减少 macOS runner 排队与启动卡顿风险，并复用前置静态资源构建
   build-macos:
     needs: prepare
-    runs-on: macos-26
+    runs-on: macos-latest
     permissions:
       contents: write
 
@@ -144,19 +145,10 @@ jobs:
           path: |
             build/release/${{ needs.prepare.outputs.version }}/LinguaGacha_v${{ needs.prepare.outputs.version }}_macOS_arm64.dmg
 
+  # 单台 ubuntu-latest 顺序产出双架构 AppImage，复用前置静态资源构建
   build-linux:
     needs: prepare
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - arch: x64
-            runner: ubuntu-26.04
-            builder_artifact_arch: x86_64
-          - arch: arm64
-            runner: ubuntu-26.04-arm
-            builder_artifact_arch: arm64
-    runs-on: ${{ matrix.runner }}
+    runs-on: ubuntu-latest
     permissions:
       contents: write
 
@@ -189,34 +181,39 @@ jobs:
         run: |
           npm ci
 
-      - name: Build Electron AppImage Package
+      - name: Build Electron AppImage Packages
         shell: bash
         run: |
-          npm run build -- --linux AppImage --${{ matrix.arch }} --publish never
+          npm run build -- --linux AppImage --x64 --arm64 --publish never
 
       - name: Normalize Linux AppImage Name
         shell: bash
         run: |
           version="${{ needs.prepare.outputs.version }}"
           release_dir="build/release/$version"
-          source_path="$release_dir/LinguaGacha_v${version}_Linux_${{ matrix.builder_artifact_arch }}.AppImage"
-          target_path="$release_dir/LinguaGacha_v${version}_Linux_${{ matrix.arch }}.AppImage"
-          if [ "$source_path" != "$target_path" ]; then
-            mv "$source_path" "$target_path"
-          fi
-          test -f "$target_path"
+          mv "$release_dir/LinguaGacha_v${version}_Linux_x86_64.AppImage" "$release_dir/LinguaGacha_v${version}_Linux_x64.AppImage"
+          test -f "$release_dir/LinguaGacha_v${version}_Linux_x64.AppImage"
+          test -f "$release_dir/LinguaGacha_v${version}_Linux_arm64.AppImage"
 
-      - name: Upload Artifact
+      - name: Upload Linux x64 Artifact
         uses: actions/upload-artifact@v7
         with:
-          name: ${{ needs.prepare.outputs.app_name }}_${{ needs.prepare.outputs.version }}_Linux_${{ matrix.arch }}
+          name: ${{ needs.prepare.outputs.app_name }}_${{ needs.prepare.outputs.version }}_Linux_x64
           compression-level: 0
           path: |
-            build/release/${{ needs.prepare.outputs.version }}/LinguaGacha_v${{ needs.prepare.outputs.version }}_Linux_${{ matrix.arch }}.AppImage
+            build/release/${{ needs.prepare.outputs.version }}/LinguaGacha_v${{ needs.prepare.outputs.version }}_Linux_x64.AppImage
+
+      - name: Upload Linux arm64 Artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ needs.prepare.outputs.app_name }}_${{ needs.prepare.outputs.version }}_Linux_arm64
+          compression-level: 0
+          path: |
+            build/release/${{ needs.prepare.outputs.version }}/LinguaGacha_v${{ needs.prepare.outputs.version }}_Linux_arm64.AppImage
 
   create-release:
     needs: [prepare, build-windows, build-macos, build-linux]
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-latest
     permissions:
       contents: write
 

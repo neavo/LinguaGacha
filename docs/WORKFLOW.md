@@ -61,7 +61,7 @@
 - 开发与发行产物使用独立目录，支持调试期间构建发行包。构建期间修改共享源码仍可能影响发行输入。
 - 需要强制重新准备时，删除开发缓存 `build/dev/resources/.development-cache` 或 `build/dev/resources/`。
 - 资源构建按输出目录互斥。`npm run build` 始终重新准备资源，发行构建不复用开发缓存。
-- `npm run build` 包含 TypeScript 检查和静态资源生成，`afterPack` 再按实际目标部署原生工具。开发与发行的原生工具准备均需要 Go 工具链。
+- `npm run build` 包含 TypeScript 检查和静态资源生成，`afterPack` 再按实际目标部署原生工具与解析器平台绑定。开发与发行的原生工具准备均需要 Go 工具链。
 - CLI 命令按实际安装位置定位可执行文件，参数和资源扩展名以帮助为准。
 - CLI 输出字段与退出码见上表对应实现和测试。
 - Windows 更新日志位于安装目录的 `log/update.log`，每次运行覆盖旧日志，可与应用日志一起收集。
@@ -254,7 +254,7 @@ Windows 启动器或更新器变化时，在对应的 `cli` 或 `berserker` Go m
 构建、Vite、electron-builder、`afterPack` 或发布资产变化时，运行 `npm run build`。
 
 - 统一资源入口：`node buildtools/resources/build.mjs [输出根目录] [--development]`。发行资源默认生成到 `build/resources/`。`--development` 默认生成到 `build/dev/resources/`。自定义输出放在仓库外。
-- 开发和仓库外集成测试使用 `--development` 准备宿主原生工具。发行构建由 `afterPack` 部署目标架构的工具。
+- 开发和仓库外集成测试使用 `--development` 准备宿主原生工具与解析器平台绑定。发行构建由 `afterPack` 部署目标架构的原生工具与解析器平台绑定。
 - 资源规则和构建边界通过上述资源入口与 `npm run build` 验证，并检查下列产物与消费入口。
 
 按影响范围检查产物：

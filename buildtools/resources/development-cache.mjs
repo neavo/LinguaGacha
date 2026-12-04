@@ -13,6 +13,7 @@ export async function read_development_inputs(root) {
   hash.update(JSON.stringify([process.version, process.platform, process.arch]));
   for (const file of [
     "buildtools/process-exec.mjs",
+    "buildtools/builder/archive-cache.mjs",
     "buildtools/builder/native-tools.mjs",
     "buildtools/builder/uv.mjs",
     "package.json",

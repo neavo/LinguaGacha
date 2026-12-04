@@ -49,7 +49,7 @@ export async function build_resources({ root = PROJECT_ROOT, development = false
       if (development)
         await deploy_bundled_tools({
           root,
-          binDirectory: path.join(output, "bin"),
+          resourcesDirectory: output,
           platform: process.platform,
           arch: process.arch,
         });
