@@ -1,6 +1,6 @@
 import { type JSX, useRef, type ComponentProps } from "react";
 import { useWindowDeactivation } from "@frontend/widgets/interactions/use-window-deactivation";
-import { CheckIcon, ChevronRightIcon } from "lucide-react";
+import { ChevronRightIcon } from "lucide-react";
 import { ContextMenu as ContextMenuPrimitive } from "@base-ui/react/context-menu";
 
 import { cn } from "@frontend/shadcn/classnames";
@@ -21,6 +21,7 @@ function AppContextMenu({ actionsRef, ...props }: ContextMenuPrimitive.Root.Prop
   return <ContextMenuPrimitive.Root data-slot="context-menu" {...props} actionsRef={actions} />;
 }
 
+/** 右键菜单触发区域，默认禁选文本避免误选干扰右键交互。 */
 function AppContextMenuTrigger({
   className,
   children,
@@ -37,10 +38,12 @@ function AppContextMenuTrigger({
   );
 }
 
+/** 右键菜单分组容器，用于聚合关联命令项。 */
 function AppContextMenuGroup(props: ContextMenuPrimitive.Group.Props): JSX.Element {
   return <ContextMenuPrimitive.Group data-slot="context-menu-group" {...props} />;
 }
 
+/** 菜单项之间的水平分割线。 */
 function AppContextMenuSeparator({
   className,
   ...props
@@ -74,10 +77,12 @@ function AppContextMenuSub({
   );
 }
 
+/** 右键单选分组容器，管理组内唯一选中值。 */
 function AppContextMenuRadioGroup(props: ContextMenuPrimitive.RadioGroup.Props): JSX.Element {
   return <ContextMenuPrimitive.RadioGroup data-slot="context-menu-radio-group" {...props} />;
 }
 
+/** 右键菜单主浮层，统一视口安全边距、层级与弹出动效。 */
 function AppContextMenuContent({
   className,
   collisionPadding = APP_MENU_VIEWPORT_PADDING,
@@ -108,6 +113,7 @@ function AppContextMenuContent({
   );
 }
 
+/** 右键普通命令项，支持常规与危险态视觉区分。 */
 function AppContextMenuItem({
   className,
   inset,
@@ -161,6 +167,7 @@ function AppContextMenuSubTrigger({
   );
 }
 
+/** 右键二级子菜单浮层，与主菜单保持一致的安全边距与层级。 */
 function AppContextMenuSubContent({
   className,
   ...props
@@ -186,6 +193,7 @@ function AppContextMenuSubContent({
   );
 }
 
+/** 右键单选项，左侧预留 12px 承接全局选择轨。 */
 function AppContextMenuRadioItem({
   className,
   children,
@@ -200,18 +208,13 @@ function AppContextMenuRadioItem({
       data-slot="context-menu-radio-item"
       data-inset={inset}
       className={cn(
-        "relative flex cursor-default items-center gap-1.5 rounded-md py-1 pr-8 pl-1.5 outline-hidden select-none focus:bg-accent focus:text-accent-foreground data-inset:pl-7 data-disabled:pointer-events-none data-disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
+        "relative flex cursor-default items-center gap-1.5 rounded-md py-1 pr-1.5 pl-3 outline-hidden select-none focus:bg-accent focus:text-accent-foreground data-inset:pl-7 data-disabled:pointer-events-none data-disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
         "text-[length:var(--ui-font-size-13)]",
         className,
       )}
       {...props}
       closeOnClick={closeOnClick}
     >
-      <span className="pointer-events-none absolute right-2">
-        <ContextMenuPrimitive.RadioItemIndicator>
-          <CheckIcon />
-        </ContextMenuPrimitive.RadioItemIndicator>
-      </span>
       {children}
     </ContextMenuPrimitive.RadioItem>
   );

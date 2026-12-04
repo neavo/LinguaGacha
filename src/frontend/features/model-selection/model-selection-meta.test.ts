@@ -15,12 +15,15 @@ describe("model-selection-meta", () => {
     expect(find_model_provider_icon(providers, undefined)).toBeNull();
   });
 
-  it("拼接供应商名与模型标识并跳过空值", () => {
+  it("拼接供应商名、模型标识与思考等级并跳过空值", () => {
     expect(format_model_selection_tooltip({ provider_name: "OpenAI", model_id: "gpt-4.1" })).toBe(
       "OpenAI · gpt-4.1",
     );
-    expect(format_model_selection_tooltip({ provider_name: "", model_id: "gpt-4.1" })).toBe(
-      "gpt-4.1",
+    expect(
+      format_model_selection_tooltip({ provider_name: "OpenAI", model_id: "gpt-4.1" }, "高"),
+    ).toBe("OpenAI · gpt-4.1 · 高");
+    expect(format_model_selection_tooltip({ provider_name: "", model_id: "gpt-4.1" }, "低")).toBe(
+      "gpt-4.1 · 低",
     );
   });
 });

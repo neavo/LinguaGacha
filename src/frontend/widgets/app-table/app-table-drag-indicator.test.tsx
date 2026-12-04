@@ -44,7 +44,7 @@ async function render(disabled: boolean, dragging = false, show_tooltip = true):
 
 /** 悬停外层触发器，覆盖原生禁用按钮的事件边界。 */
 async function hover(): Promise<void> {
-  const trigger = container.querySelector<HTMLElement>('[data-slot="tooltip-trigger"]')!;
+  const trigger = container.querySelector<HTMLElement>("[data-tooltip-trigger]")!;
   await act(async () => {
     trigger.dispatchEvent(
       new MouseEvent("mouseenter", { bubbles: true, clientX: 10, clientY: 10 }),
@@ -76,5 +76,5 @@ it("拖动开始时关闭已打开的提示，拖动期间保持关闭", async (
 
 it("拖动浮层只显示序号和图标，不注册提示入口", async () => {
   await render(false, true, false);
-  expect(container.querySelector('[data-slot="tooltip-trigger"]')).toBeNull();
+  expect(container.querySelector("[data-tooltip-trigger]")).toBeNull();
 });

@@ -89,8 +89,8 @@ function TooltipTrigger({
   if (suppressed) resume_hover.current = true;
   return (
     <TooltipPrimitive.Trigger
-      data-slot="tooltip-trigger"
       {...props}
+      data-tooltip-trigger="" // 使用独立标记识别触发器，避免覆盖 render 宿主组件的 data-slot。
       id={trigger_id}
       handle={tooltip_handle}
       disabled={disabled}
@@ -104,7 +104,7 @@ function TooltipTrigger({
           !inherited?.disabled &&
           !event.defaultPrevented &&
           event.target instanceof Element &&
-          event.target.closest('[data-slot="tooltip-trigger"]') === event.currentTarget
+          event.target.closest("[data-tooltip-trigger]") === event.currentTarget
         ) {
           resume_hover.current = false;
           tooltip_handle?.open(trigger_id);

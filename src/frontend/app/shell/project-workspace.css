@@ -320,7 +320,6 @@
   position: absolute;
   inset: 6px auto 6px 0;
   width: var(--ui-selection-rail-width);
-  border-radius: var(--ui-radius-pill);
   background: var(--primary);
   opacity: 0;
   transform: scaleY(0.4);

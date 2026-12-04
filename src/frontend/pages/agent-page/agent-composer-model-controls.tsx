@@ -176,7 +176,8 @@ export function AgentComposerModelControls(props: {
             </TooltipTarget>
           }
         />
-        <TooltipContent>
+        {/* 解除默认 320px 折行上限，保持各槽位摘要单行对齐展示。 */}
+        <TooltipContent className="max-w-none whitespace-nowrap">
           <div className="agent-function-models__tooltip">
             {MODEL_SELECTION_TARGETS.map((usage) => (
               <Fragment key={usage}>
@@ -213,7 +214,9 @@ function format_usage_tooltip_name(
     );
   }
   const found = snapshot.models.find((item) => item.id === id);
-  return found ? format_model_selection_tooltip(found) : t("app.model.selection.unavailable");
+  return found
+    ? format_model_selection_tooltip(found, t(MODEL_THINKING_LEVEL_LABEL_KEY[found.thinking_level]))
+    : t("app.model.selection.unavailable");
 }
 
 /** 一次生成上下文百分比、详情与色阶，避免组件分别重复派生。 */

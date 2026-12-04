@@ -84,10 +84,9 @@ export function ProviderModelOptions(props: {
       {props.models.map((model) => (
         <AppDropdownMenuSub key={model.id}>
           <AppDropdownMenuSubTrigger
-            className="model-selection__option"
             data-model-usage={props.usage}
             disabled={props.disabled}
-            aria-current={model.id === props.value ? "true" : undefined}
+            selected={model.id === props.value}
             onClick={() => {
               props.on_select({ entry_id: model.id });
               close(); // 直接选模后通过根菜单公开入口关闭所有子菜单
@@ -97,6 +96,7 @@ export function ProviderModelOptions(props: {
           </AppDropdownMenuSubTrigger>
           <AppDropdownMenuSubContent className="model-selection__thinking-content">
             <ThinkingLevelOptions
+              usage={props.usage}
               model={model}
               disabled={props.disabled}
               on_select={(thinking_level) =>
@@ -154,10 +154,10 @@ export function ModelSelectionOptions(props: {
             return (
               <AppDropdownMenuSub key={provider.id}>
                 <AppDropdownMenuSubTrigger
-                  className="model-selection__option model-selection__group-trigger"
+                  className="model-selection__group-trigger"
                   data-model-usage={props.usage}
                   disabled={props.disabled}
-                  aria-current={is_current_provider ? "true" : undefined}
+                  selected={is_current_provider}
                 >
                   <ModelProviderIcon icon={provider.icon} />
                   <span className="min-w-0 max-w-60 flex-1 truncate">{provider.name}</span>
@@ -182,13 +182,15 @@ export function ModelSelectionOptions(props: {
 
 /** 显式模型的等级叶子支持再次激活已选值，用于同时切换目标模型。 */
 function ThinkingLevelOptions(props: {
+  usage: ModelSelectionTarget;
   model: ModelSelectionMenuOption;
   disabled: boolean;
   on_select: (level: ModelThinkingLevel) => void;
 }): JSX.Element {
   const { t } = useI18n();
   return (
-    <AppDropdownMenuRadioGroup value={props.model.thinking_level}>
+    // 跨 Portal 透传用途标识，使第 3 级单选项继承对应槽位的选择轨颜色。
+    <AppDropdownMenuRadioGroup data-model-usage={props.usage} value={props.model.thinking_level}>
       <LevelOptions
         levels={props.model.available_thinking_levels}
         separator={<AppDropdownMenuSeparator />}
@@ -225,9 +227,8 @@ export function ModelUsageOptions(props: {
         {props.search_models.map((model) => (
           <AppDropdownMenuItem
             key={model.id}
-            className="model-selection__option"
             data-model-usage="agent_search"
-            aria-current={model.id === props.value ? "true" : undefined}
+            selected={model.id === props.value}
             disabled={props.disabled}
             onClick={() => on_select({ target: usage, entry_id: model.id })}
           >
@@ -243,9 +244,8 @@ export function ModelUsageOptions(props: {
       {usage !== "agent" && (
         <>
           <AppDropdownMenuItem
-            className="model-selection__option"
             data-model-usage={usage}
-            aria-current={value === null ? "true" : undefined}
+            selected={value === null}
             disabled={props.disabled}
             onClick={() => on_select({ target: usage, entry_id: null })}
           >

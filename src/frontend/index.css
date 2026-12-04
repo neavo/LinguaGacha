@@ -412,6 +412,22 @@ svg {
     font-size: var(--ui-font-size-13);
   }
 
+  /* 下拉菜单、右键单选与 Select 选中项共用左侧 3px 直角选择轨；默认使用主题色，特殊槽位通过局部颜色变量覆写。 */
+  :is(
+    [data-slot="dropdown-menu-radio-item"][data-checked],
+    [data-slot="context-menu-radio-item"][data-checked],
+    [data-slot="select-item"][data-selected],
+    [data-slot="dropdown-menu-item"][data-selected="true"],
+    [data-slot="dropdown-menu-sub-trigger"][data-selected="true"]
+  )::before {
+    content: "";
+    position: absolute;
+    inset: 5px auto 5px 0;
+    width: var(--ui-selection-rail-width);
+    background: var(--app-menu-selection-rail-color, var(--primary));
+    pointer-events: none;
+  }
+
   .cn-toast__title {
     font-weight: 500;
   }

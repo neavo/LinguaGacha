@@ -45,7 +45,7 @@ describe("Tooltip", () => {
         </TooltipProvider>,
       ),
     );
-    const trigger = container.querySelector<HTMLElement>('[data-slot="tooltip-trigger"]');
+    const trigger = container.querySelector<HTMLElement>("[data-tooltip-trigger]");
     if (trigger === null) throw new Error("缺少 Tooltip 触发器");
     return trigger;
   }
@@ -85,7 +85,7 @@ describe("Tooltip", () => {
     expect(document.querySelector('[role="tooltip"][data-open]')).toBeNull();
 
     await act(async () => window.dispatchEvent(new Event("focus")));
-    const restored_trigger = container?.querySelector<HTMLElement>('[data-slot="tooltip-trigger"]');
+    const restored_trigger = container?.querySelector<HTMLElement>("[data-tooltip-trigger]");
     if (restored_trigger === undefined || restored_trigger === null) {
       throw new Error("缺少恢复后的 Tooltip 触发器");
     }
@@ -95,5 +95,24 @@ describe("Tooltip", () => {
 
     await move_pointer(restored_trigger, 20, 10);
     expect(document.querySelector('[role="tooltip"][data-open]')).not.toBeNull();
+  });
+
+  it("render 组合保留宿主 data-slot 且附加触发器标记", async () => {
+    container = document.createElement("div");
+    document.body.append(container);
+    root = createRoot(container);
+    await act(async () =>
+      root?.render(
+        <TooltipProvider delay={0}>
+          <Tooltip>
+            <TooltipTrigger render={<div data-slot="custom-slot">宿主</div>} />
+            <TooltipContent>提示内容</TooltipContent>
+          </Tooltip>
+        </TooltipProvider>,
+      ),
+    );
+    const host = container.querySelector<HTMLElement>('[data-slot="custom-slot"]');
+    expect(host).not.toBeNull();
+    expect(host?.hasAttribute("data-tooltip-trigger")).toBe(true);
   });
 });

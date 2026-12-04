@@ -970,7 +970,7 @@ describe("AgentMessageEditor", () => {
     const editor = get_editor(view);
     await set_document(editor, "@", 1);
     const row = view.querySelector<HTMLButtonElement>('button[data-kind="instruction"]')!;
-    const trigger = row.closest<HTMLElement>('[data-slot="tooltip-trigger"]')!;
+    const trigger = row.closest<HTMLElement>("[data-tooltip-trigger]")!;
     vi.useFakeTimers();
     try {
       await act(async () => {
