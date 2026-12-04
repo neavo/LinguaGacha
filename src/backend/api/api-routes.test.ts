@@ -243,7 +243,7 @@ describe("register_api_routes", () => {
       revision: 7,
     });
     expect(fixture.delete_queued_message).toHaveBeenCalledWith(queued);
-    const update = { id: "queue-1", message: { text: "修改", attachments: [] } };
+    const update = { id: "queue-1", message: { text: "修改" } };
     expect(read_post_handler(fixture.post_json, "/api/agent/queue/update")(update)).toEqual({
       revision: 7,
     });
@@ -257,7 +257,7 @@ describe("register_api_routes", () => {
       read_post_handler(fixture.post_json, "/api/agent/queue/send")(queued),
     ).resolves.toEqual({ revision: 7 });
     expect(fixture.input_command).toHaveBeenCalledWith("queue_send", queued);
-    const continuation = { message: { text: "继续后追加", attachments: [] } };
+    const continuation = { message: { text: "继续后追加" } };
     await expect(
       read_post_handler(fixture.post_json, "/api/agent/continue")(continuation),
     ).resolves.toEqual({ revision: 7 });
@@ -266,7 +266,7 @@ describe("register_api_routes", () => {
       read_post_handler(fixture.post_json, "/api/agent/context/compact")({}),
     ).resolves.toEqual({ revision: 7 });
     expect(fixture.compact_context).toHaveBeenCalledWith();
-    const revision = { entryId: "assistant-1", message: { text: "修订", attachments: [] } };
+    const revision = { entryId: "assistant-1", message: { text: "修订" } };
     await expect(
       read_post_handler(fixture.post_json, "/api/agent/round/revise")(revision),
     ).resolves.toEqual({ revision: 7 });

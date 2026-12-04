@@ -1,9 +1,8 @@
-import type { JsonValue } from "../../domain/json";
-import { copyJson } from "@earendil-works/chord/json";
 import { uuidv7 } from "@earendil-works/pi-ai";
 
 import {
   normalize_agent_message_input,
+  normalize_agent_user_message_text,
   AGENT_INPUT_QUEUE_LIMIT,
   type AgentInputQueueSnapshot,
   type AgentMessageInput,
@@ -35,7 +34,7 @@ export class AgentInputQueue {
         can_send_now &&
         !this.state.items.some((item) => item.status === "sending") &&
         this.state.items.some((item) => item.status === "queued"),
-      items: copy_queue_value(this.state.items),
+      items: this.state.items.map((item) => ({ ...item })),
     };
   }
 
@@ -44,14 +43,16 @@ export class AgentInputQueue {
     if (this.state.items.length >= AGENT_INPUT_QUEUE_LIMIT) {
       throw queue_validation_error("agent_input_queue_full");
     }
+    const text = normalize_agent_user_message_text(message.text);
+    if (text === null) throw queue_validation_error("agent_input_queue_invalid_message");
     const item: AgentQueuedInput = {
-      ...copy_queue_value(message),
+      text,
       id: uuidv7(),
       status: "queued",
       createdAt: Date.now(),
     };
     this.state.items.push(item);
-    return copy_queue_value(item);
+    return { ...item };
   }
 
   /** 修改只替换消息内容，保留身份、位置和创建时间。 */
@@ -61,7 +62,7 @@ export class AgentInputQueue {
     if (message === null) throw queue_validation_error("agent_input_queue_invalid_message");
     const current = this.state.items[index]!;
     this.state.items[index] = {
-      ...copy_queue_value(message),
+      text: message.text,
       id: current.id,
       status: "queued",
       createdAt: current.createdAt,
@@ -108,7 +109,7 @@ export class AgentInputQueue {
     const current = this.state.items[index]!;
     const sending: AgentQueuedInput = { ...current, status: "sending" };
     this.state.items[index] = sending;
-    return copy_queue_value(sending);
+    return { ...sending };
   }
 
   /** 受理输入后按草稿身份消费对应项。 */
@@ -124,6 +125,28 @@ export class AgentInputQueue {
     const index = this.state.items.findIndex((item) => item.status === "sending");
     const current = this.state.items[index];
     if (current !== undefined) this.state.items[index] = { ...current, status: "queued" };
+  }
+
+  /** 恢复处理旧版附件字段以及可能中断的领取。 */
+  public get needs_recovery(): boolean {
+    return (
+      (this.has_items && !this.is_paused) ||
+      this.state.items.some(
+        (item) =>
+          item.status === "sending" ||
+          item.text.trim() === "" ||
+          Object.hasOwn(item, "attachments"),
+      )
+    );
+  }
+
+  /** 旧版允许仅含附件的队列项。恢复事务在读取或领取队列前清理它们。 */
+  public recover(): void {
+    this.state.items = this.state.items.flatMap(({ id, text, status, createdAt }) =>
+      text.trim() === "" ? [] : [{ id, text, status, createdAt }],
+    );
+    this.cancel_send();
+    this.state.paused = this.has_items;
   }
 
   /** 仅在仍有输入时进入暂停，空队列不制造不可恢复状态。 */
@@ -152,9 +175,4 @@ export class AgentInputQueue {
 /** 队列边界统一使用公开 validation code，并保留内部诊断原因。 */
 function queue_validation_error(reason: string): AppErrors.AppError {
   return new AppErrors.AppError("request.validation_failed", { diagnostic_context: { reason } });
-}
-
-/** Chord 事务草稿是代理对象，JSON 复制保持类型并剥离代理引用。 */
-function copy_queue_value<T extends JsonValue>(value: T): T {
-  return copyJson(value) as T;
 }

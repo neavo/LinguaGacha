@@ -5,8 +5,9 @@ import { FilesPage } from "./page";
 
 const state = vi.hoisted(() => ({
   workbench: {
-    entries: [] as { file_type: string; progress: { total_items: number } }[],
+    entries: [] as { file_path?: string; file_type: string; progress: { total_items: number } }[],
     cache_status: "ready",
+    apply_table_selection: vi.fn(),
     readonly: false,
     settled_project_path: "project.lg",
     godot_pack_order: { dialog_props: {} },
@@ -17,12 +18,18 @@ const state = vi.hoisted(() => ({
     request_start_translation: vi.fn(async () => {}),
   },
   navigate_to_agent: vi.fn(),
+  lookup: null as { file_path: string } | null,
+  clear_lookup: vi.fn(),
 }));
 vi.mock("@frontend/app/locale/locale-context", () => ({
   useI18n: () => ({ t: (key: string) => key }),
 }));
 vi.mock("@frontend/app/navigation/navigation-context", () => ({
-  useAppNavigation: () => ({ navigate_to_agent: state.navigate_to_agent }),
+  useAppNavigation: () => ({
+    navigate_to_agent: state.navigate_to_agent,
+    files_lookup_intent: state.lookup,
+    clear_files_lookup_intent: state.clear_lookup,
+  }),
 }));
 vi.mock("@frontend/app/session/batch-task/batch-task-session-context", () => ({
   useBatchTaskSession: () => state.task,
@@ -48,7 +55,11 @@ vi.mock("./components/workbench-command-bar", () => ({
     </button>
   ),
 }));
-vi.mock("./components/workbench-file-table", () => ({ WorkbenchFileTable: () => null }));
+vi.mock("./components/workbench-file-table", () => ({
+  WorkbenchFileTable: ({ scroll_to_row }: { scroll_to_row?: { row_id: string } }) => (
+    <output>{scroll_to_row?.row_id}</output>
+  ),
+}));
 vi.mock("./components/workbench-stats-section", () => ({ WorkbenchStatsSection: () => null }));
 vi.mock("./components/workbench-dialogs", () => ({ WorkbenchDialogs: () => null }));
 vi.mock("@frontend/features/godot-pack-order/godot-pack-order-dialog", () => ({
@@ -65,6 +76,10 @@ describe("FilesPage translation entry", () => {
     state.workbench.entries = [{ file_type: "TXT", progress: { total_items: 1 } }];
     state.workbench.cache_status = "ready";
     state.workbench.readonly = false;
+    state.lookup = null;
+    state.clear_lookup.mockImplementation(() => {
+      state.lookup = null;
+    });
     state.workbench.settled_project_path = "project.lg";
     state.task.translation_action_blocked = false;
     vi.clearAllMocks();
@@ -88,6 +103,25 @@ describe("FilesPage translation entry", () => {
     expect(button).toBeDefined();
     await act(async () => button!.click());
   }
+  it("文件引用等待快照并提交表格选区与滚动目标", async () => {
+    state.lookup = { file_path: "data/a.json" };
+    state.workbench.cache_status = "refreshing";
+    await render();
+    expect(state.clear_lookup).not.toHaveBeenCalled();
+    state.workbench.entries = [
+      { file_path: "data/a.json", file_type: "TXT", progress: { total_items: 1 } },
+    ];
+    state.workbench.cache_status = "ready";
+    await render();
+    expect(state.clear_lookup).toHaveBeenCalledOnce();
+    expect(state.workbench.apply_table_selection).toHaveBeenCalledExactlyOnceWith({
+      selected_row_ids: ["data/a.json"],
+      active_row_id: "data/a.json",
+      anchor_row_id: "data/a.json",
+    });
+    expect(container.querySelector("output")?.textContent).toBe("data/a.json");
+  });
+
   it.each(["TXT", "RPGMAKER_MV_MZ"])("%s 允许直接翻译，取消不启动任务", async (file_type) => {
     state.workbench.entries[0]!.file_type = file_type;
     await render();

@@ -103,7 +103,7 @@ describe("AgentComposer", () => {
     );
     expect(editor.state.readOnly).toBe(false);
     await click_send(view);
-    expect(on_send).toHaveBeenCalledWith({ text: "继续补充", attachments: [] });
+    expect(on_send).toHaveBeenCalledWith({ text: "继续补充" });
     expect(on_stop).not.toHaveBeenCalled();
     await set_document(editor, "", 0);
     expect(view.querySelector(".agent-composer__submit")?.hasAttribute("aria-keyshortcuts")).toBe(
@@ -121,6 +121,25 @@ describe("AgentComposer", () => {
     await click_send(view);
     expect(on_stop).toHaveBeenCalledOnce();
     expect(on_send).toHaveBeenCalledOnce();
+  });
+
+  it("运行中上传首张图片时保持发送忙碌态", async () => {
+    const upload = Promise.withResolvers<unknown>();
+    draft = new AgentInputDraft(vi.fn().mockReturnValue(upload.promise));
+    const view = await render_composer({ state: "running" });
+    let started!: Promise<void>;
+    await act(async () => {
+      started = draft.upload_images([new File([], "image.png")], vi.fn());
+    });
+    const button = view.querySelector<HTMLButtonElement>(".agent-composer__submit")!;
+    expect(button.disabled).toBe(true);
+    expect(button.getAttribute("aria-busy")).toBe("true");
+    expect(button.getAttribute("aria-label")).toBe("agent_page.action.send");
+    await act(async () => {
+      draft.cancel_uploads();
+      upload.resolve(undefined);
+      await started;
+    });
   });
 
   it("消息队列已满时禁用新增发送并显示容量提示", async () => {
@@ -146,12 +165,12 @@ describe("AgentComposer", () => {
     expect(submit?.disabled).toBe(false);
     expect(submit?.getAttribute("aria-label")).toBe("agent_page.action.continue");
     await click_send(view);
-    expect(on_send).toHaveBeenLastCalledWith({ text: "", attachments: [] });
+    expect(on_send).toHaveBeenLastCalledWith({ text: "" });
 
     await set_document(get_editor(view), "追加消息", 4);
     expect(submit?.getAttribute("aria-label")).toBe("agent_page.action.continue");
     await click_send(view);
-    expect(on_send).toHaveBeenLastCalledWith({ text: "追加消息", attachments: [] });
+    expect(on_send).toHaveBeenLastCalledWith({ text: "追加消息" });
   });
 
   it("apply 运行期间禁用停止", async () => {
@@ -175,7 +194,7 @@ describe("AgentComposer", () => {
     expect(submit?.disabled).toBe(false);
     await act(async () => submit?.click());
     expect(on_stop).not.toHaveBeenCalled();
-    expect(on_send).toHaveBeenCalledWith({ text: "继续补充", attachments: [] });
+    expect(on_send).toHaveBeenCalledWith({ text: "继续补充" });
   });
 
   /** 复用草稿和挂载实例，观察任务状态变化对发送与停止的影响。 */

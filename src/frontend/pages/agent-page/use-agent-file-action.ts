@@ -18,7 +18,7 @@ import { AgentFileContext } from "./agent-file-context";
 export type AgentFileTarget = Readonly<{
   path: string;
   source?: Readonly<{ kind: "file" | "upload"; path: string }>;
-  attachment_preview?: AgentFile["preview"] | undefined; // null 表示菜单仅提供另存，undefined 表示打开时才查询能力。
+  upload_preview?: AgentFile["preview"] | undefined; // null 表示菜单仅提供另存，undefined 表示打开时才查询能力。
 }>;
 type AgentFileAction = "open" | "save_as";
 
@@ -28,15 +28,16 @@ export function resolve_agent_reference_file(reference: AgentReference): AgentFi
     const path = local_path_to_file_url(reference.path);
     return path === null ? null : { path, source: { kind: reference.kind, path: reference.path } };
   }
-  if (reference.kind !== "upload") return null;
+  if (reference.kind !== "upload" && reference.kind !== "image") return null;
   const path = encode_agent_workspace_path(reference.path);
   if (path === null) return null;
   return {
     path,
-    source: { kind: reference.kind, path: reference.path },
-    attachment_preview: resolve_workspace_image_mime(reference.path)
-      ? "image"
-      : resolve_agent_text_format(path),
+    source: { kind: "upload", path: reference.path },
+    upload_preview:
+      reference.kind === "image" || resolve_workspace_image_mime(reference.path)
+        ? "image"
+        : resolve_agent_text_format(path),
   };
 }
 
@@ -53,7 +54,7 @@ export function useAgentCopyText(): (text: string) => Promise<void> {
   };
 }
 
-/** 正文链接、附件和编辑器共用文件能力读取、预览与系统动作。 */
+/** 正文链接和引用块共用文件能力读取、预览与系统动作。 */
 export function useAgentFileAction(path?: string) {
   const { post } = useAgentApi();
   const context = useContext(AgentFileContext);
@@ -122,7 +123,7 @@ export function useAgentFileAction(path?: string) {
 
   /** 菜单另存可直接激活保存，打开时才读取文件能力。 */
   function menu_items(target: AgentFileTarget): { label: LocaleKey; run: () => void }[] {
-    const save_only = target.attachment_preview === null;
+    const save_only = target.upload_preview === null;
     const primary_label =
       context === null && target.source?.kind === "file"
         ? "app.workspace.reveal_path"
@@ -135,7 +136,7 @@ export function useAgentFileAction(path?: string) {
         run: () => void run(target, save_only ? "save_as" : "open"),
       },
     ];
-    if (target.attachment_preview)
+    if (target.upload_preview)
       items.push({ label: "agent_page.document.save_as", run: () => void run(target, "save_as") });
     return items;
   }

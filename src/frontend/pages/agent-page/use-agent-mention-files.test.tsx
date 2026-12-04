@@ -24,12 +24,12 @@ it("菜单查询按上传完成刷新，跨会话迟到结果不会覆盖新文�
   );
   let value: ReturnType<typeof useAgentMentionFiles>;
   /** 暴露 Hook 的查询结果，测试从渲染边界推进状态。 */
-  function Probe({ open, upload }: { open: boolean; upload: string }) {
+  function Probe({ open, upload }: { open: boolean; upload: boolean }) {
     value = useAgentMentionFiles(open, upload);
     return null;
   }
   /** 同一实例接收菜单与会话变化。 */
-  async function render(open: boolean, upload = "") {
+  async function render(open: boolean, upload = true) {
     await act(async () =>
       root.render(
         <AgentChatStoreContext.Provider value={store}>
@@ -50,11 +50,11 @@ it("菜单查询按上传完成刷新，跨会话迟到结果不会覆盖新文�
       }),
     );
     expect(value!.files[0]?.path).toBe("书.epub");
-    await render(true, "uploaded");
+    await render(true, false);
     expect(api_get).toHaveBeenCalledTimes(2);
     const old = pending.shift()!;
     chatId = "two";
-    await render(true, "uploaded");
+    await render(true, false);
     await act(async () =>
       old({ chatId: "one", files: [{ kind: "upload", path: "uploads/old.txt", size: 1 }] }),
     );

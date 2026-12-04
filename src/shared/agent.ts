@@ -108,37 +108,15 @@ export const AGENT_INPUT_QUEUE_LIMIT = 5;
 /** 上传成功后的不可变文件记录，路径只由后端生成。 */
 export type AgentFileAttachment = JsonRecord & {
   kind: "file";
-  uploadId: string; // 后端生成的会话内身份，提交请求只携带此字段
+  uploadId: string; // 后端生成的会话内身份
   name: string; // 用户选择时的原名称，用于展示
   path: string; // 工作区相对路径，保存名已规范化
   size: number; // 实际写入的字节数
   imageMimeType: string | null; // 文件头识别出的受支持图片类型，其余文件为 null
 };
 
-/** 图片和普通文件共用引用协议，图片字节只在模型发送边界生成。 */
-export type AgentMessageAttachment = JsonRecord &
-  (AgentFileAttachment | { kind: "response_annotation"; selectedText: string; comment: string });
-
-export type AgentResponseAnnotationAttachment = Extract<
-  AgentMessageAttachment,
-  { kind: "response_annotation" }
->;
-
-/** Renderer 与公开 message API 共用的完整用户消息。附件数组同时拥有展示顺序。 */
-export type AgentMessageInput = JsonRecord & {
-  text: string;
-  attachments: AgentMessageAttachment[];
-};
-
-/** 提交只携带上传身份，展示元数据由后端重新取得。 */
-export function agent_message_request(message: AgentMessageInput): JsonRecord {
-  return {
-    text: message.text,
-    attachments: message.attachments.map((attachment) =>
-      attachment.kind === "file" ? { kind: "file", uploadId: attachment.uploadId } : attachment,
-    ),
-  };
-}
+/** 用户消息的内容统一保存在正文。 */
+export type AgentMessageInput = JsonRecord & { text: string };
 
 /** 队列随会话持久化。`sending` 表示草稿已占用，等待输入受理。 */
 export type AgentQueuedInput = AgentMessageInput & {
@@ -317,67 +295,18 @@ export function normalize_agent_user_message_text(value: unknown): string | null
   return text === "" ? null : text;
 }
 
-/** 请求通过上传身份解析文件，快照边界校验后端返回的完整记录。 */
-export function normalize_agent_message_input(
-  value: unknown,
-  resolve_file?: (id: string) => AgentFileAttachment,
-): AgentMessageInput | null {
-  if (!is_json_record(value)) return null;
-  const record = value;
-  if (typeof record["text"] !== "string" || !Array.isArray(record["attachments"])) return null;
-  const text = record["text"].trim();
-  const attachments: AgentMessageAttachment[] = [];
-  for (const attachment of record["attachments"]) {
-    if (!is_json_record(attachment)) {
-      return null;
-    }
-    const attachment_record = attachment;
-    if (attachment_record["kind"] === "file") {
-      const id = attachment_record["uploadId"];
-      if (typeof id !== "string" || id === "") return null;
-      if (resolve_file !== undefined) attachments.push(resolve_file(id));
-      else {
-        const { name, path, size, imageMimeType } = attachment_record;
-        if (
-          typeof name !== "string" ||
-          typeof path !== "string" ||
-          typeof size !== "number" ||
-          !Number.isSafeInteger(size) ||
-          size < 0 ||
-          (imageMimeType !== null && typeof imageMimeType !== "string")
-        )
-          return null;
-        attachments.push({ kind: "file", uploadId: id, name, path, size, imageMimeType });
-      }
-      continue;
-    }
-    if (attachment_record["kind"] === "response_annotation") {
-      if (
-        typeof attachment_record["selectedText"] !== "string" ||
-        typeof attachment_record["comment"] !== "string"
-      ) {
-        return null;
-      }
-      const selected_text = attachment_record["selectedText"].trim();
-      const comment = attachment_record["comment"].trim();
-      if (selected_text === "") return null;
-      attachments.push({ kind: "response_annotation", selectedText: selected_text, comment });
-      continue;
-    }
-    return null;
-  }
-  return text === "" && attachments.length === 0 ? null : { text, attachments };
+/** 新消息要求正文非空。历史记录由存储读取入口单独投影。 */
+export function normalize_agent_message_input(value: unknown): AgentMessageInput | null {
+  const text = is_json_record(value) ? normalize_agent_user_message_text(value["text"]) : null;
+  return text === null ? null : { text };
 }
 
 /** 修订请求复用完整消息边界，assistant 的纯文本限制由拥有角色事实的后端校验。 */
-export function normalize_agent_revision_request(
-  value: unknown,
-  resolve_file?: (id: string) => AgentFileAttachment,
-): AgentRevisionRequest | null {
+export function normalize_agent_revision_request(value: unknown): AgentRevisionRequest | null {
   if (!is_json_record(value)) return null;
   const record = value;
   const entry_id = record["entryId"];
-  const message = normalize_agent_message_input(record["message"], resolve_file);
+  const message = normalize_agent_message_input(record["message"]);
   return typeof entry_id !== "string" || entry_id === "" || message === null
     ? null
     : { entryId: entry_id, message };

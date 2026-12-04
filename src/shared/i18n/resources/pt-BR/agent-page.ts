@@ -5,7 +5,6 @@ export const pt_br_agent_page = {
     save_as: "Salvar como",
   },
   link: {
-    open: "Abrir link",
     copy: "Copiar link",
     copy_selection: "Copiar texto selecionado",
     jump_to_anchor: "Ir para a âncora",
@@ -84,9 +83,7 @@ export const pt_br_agent_page = {
     no_matches: "Nenhum item correspondente …",
   },
   annotation: {
-    title: "Anotação",
     add: "Adicionar anotação",
-    edit: "Editar anotação",
     selected_text: "Texto",
     user_comment: "Anotação",
     comment_placeholder: "Comente sobre o texto selecionado …",
@@ -150,8 +147,6 @@ export const pt_br_agent_page = {
     queue: "Editando mensagem na fila",
   },
   queue: {
-    no_message_text: "Sem texto de mensagem",
-    attachments: "{count} anexos",
     send_now: "Enviar agora",
     sending: "Enviando",
     delete: "Excluir mensagem",
@@ -175,12 +170,16 @@ export const pt_br_agent_page = {
     output: "Saída",
   },
   round: {
+    no_message_text: "Sem texto na mensagem",
     running: "Processando há {duration}",
     success: "Concluído · {duration}",
     error: "Falhou · {duration}",
     stopped: "Interrompido · {duration}",
   },
-  upload: { uploading: "Enviando", failed: "Falha no envio" },
+  upload: {
+    failed: "Falha no envio",
+    image_limit: "Cada mensagem pode incluir até {count} imagens",
+  },
   file_saved: "Arquivo salvo",
   error: {
     invalid_file_path: "Caminho de arquivo inválido …",

@@ -11,7 +11,8 @@ const IMAGE_HEADER_BYTES = 256;
 
 /** 当前会话上传文件的唯一写入者。完整发布后才向草稿和模型暴露身份。 */
 export class AgentUploadStore {
-  private readonly records = new Map<string, AgentFileAttachment>(); // 只登记完整发布的文件
+  private readonly records = new Map<string, AgentFileAttachment>(); // 按上传身份索引完整发布的文件
+  private readonly by_path = new Map<string, AgentFileAttachment>(); // 按工作区相对路径反查，供正文 `@image` 解析
   private readonly pending = new Set<Promise<AgentFileAttachment>>(); // 清理等待这些任务释放文件句柄
   private readonly lifetime = new AbortController(); // 会话失效后拒绝新上传并取消旧读取
 
@@ -23,8 +24,7 @@ export class AgentUploadStore {
     private readonly save_record: (file: AgentFileAttachment) => Promise<void> = async () => {},
   ) {
     for (const record of records) {
-      if (this.fs.exists(path.join(root, record.path)))
-        this.records.set(record.uploadId, { ...record });
+      if (this.fs.exists(path.join(root, record.path))) this.register({ ...record });
     }
   }
 
@@ -47,6 +47,18 @@ export class AgentUploadStore {
     const record = this.records.get(id);
     if (record === undefined) throw new AppError("file.not_found");
     return { ...record };
+  }
+
+  /** 按工作区相对路径查找已发布记录副本，供正文图片引用校验。 */
+  public find_by_path(file_path: string): AgentFileAttachment | undefined {
+    const record = this.by_path.get(file_path);
+    return record === undefined ? undefined : { ...record };
+  }
+
+  /** 同步写入身份与路径两个索引表，保持内存登记一致。 */
+  private register(record: AgentFileAttachment): void {
+    this.records.set(record.uploadId, record);
+    this.by_path.set(record.path, record);
   }
 
   /** 菜单只枚举已经发布的当前会话文件，半成品不进入候选。 */
@@ -84,6 +96,7 @@ export class AgentUploadStore {
   public cancel(): void {
     this.lifetime.abort(new AppError("runtime.cancelled"));
     this.records.clear();
+    this.by_path.clear();
   }
 
   /** 流式写入临时文件，落盘并完成持久化登记后发布路径和身份。 */
@@ -137,7 +150,7 @@ export class AgentUploadStore {
       await this.save_record(record);
       published = true;
       signal.throwIfAborted();
-      this.records.set(id, record);
+      this.register(record);
       return { ...record };
     } catch (cause) {
       signal.throwIfAborted();

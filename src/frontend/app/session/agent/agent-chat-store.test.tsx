@@ -1,5 +1,4 @@
 import { AgentChatStore } from "./agent-chat-store";
-import { uploaded_file } from "../../../../test/agent-upload-fixture";
 const decision_toast = vi.hoisted(() => vi.fn());
 vi.mock("@frontend/app/locale/locale-context", () => ({
   useI18n: () => ({ t: (key: string) => key }),
@@ -26,7 +25,6 @@ import {
   type AgentPendingDecision,
   type AgentEntry,
   type AgentEntryStatus,
-  type AgentMessageAttachment,
   type AgentChatSnapshot,
 } from "@shared/agent";
 import { AGENT_INPUT_HISTORY_STORAGE_KEY } from "./agent-input-history";
@@ -194,11 +192,11 @@ describe("AgentChatStore", () => {
     const snapshot = Promise.withResolvers<AgentChatSnapshot>();
     desktop_api_mocks.api_get.mockReturnValueOnce(snapshot.promise);
     const store = new AgentChatStore(window.localStorage, vi.fn(), "new-project");
-    const attachment = uploaded_file("notes", null);
-    store.get_input().draft.write({ text: "请阅读附件", attachments: [attachment] });
+    const message = { text: '请阅读 @upload_file("uploads/notes.txt")' };
+    store.get_input().draft.write(message.text);
     store.connect();
     try {
-      const sent = store.send_after_ready({ text: "请阅读附件", attachments: [attachment] });
+      const sent = store.send_after_ready(message);
       expect(store.get_controls()).toMatchObject({ command: "send", transport: "restoring" });
       expect(desktop_api_mocks.api_fetch).not.toHaveBeenCalled();
       snapshot.resolve(agent_snapshot({ entries: [] }));
@@ -208,11 +206,10 @@ describe("AgentChatStore", () => {
         expect.objectContaining({
           projectId: "new-project",
           chatId: store.get_chat_id(),
-          text: "请阅读附件",
-          attachments: [{ kind: "file", uploadId: "notes" }],
+          text: message.text,
         }),
       );
-      expect(store.get_input().draft.read()).toEqual({ text: "", attachments: [] });
+      expect(store.get_input().draft.read()).toEqual({ text: "", pending_uploads: 0 });
     } finally {
       store.dispose();
     }
@@ -223,14 +220,14 @@ describe("AgentChatStore", () => {
     desktop_api_mocks.api_get.mockRejectedValueOnce(error);
     const on_error = vi.fn();
     const store = new AgentChatStore(window.localStorage, on_error, "new-project");
-    const message = { text: "参考原稿", attachments: [uploaded_file("notes", null)] };
-    store.get_input().draft.write(message);
+    const message = { text: '参考 @upload_file("uploads/notes.txt")' };
+    store.get_input().draft.write(message.text);
     store.connect();
     try {
       await store.send_after_ready(message);
       expect(on_error).toHaveBeenCalledExactlyOnceWith(error, "restore");
       expect(desktop_api_mocks.api_fetch).not.toHaveBeenCalled();
-      expect(store.get_input().draft.read()).toEqual(message);
+      expect(store.get_input().draft.read()).toEqual({ ...message, pending_uploads: 0 });
     } finally {
       store.dispose();
     }
@@ -240,8 +237,8 @@ describe("AgentChatStore", () => {
     const first = new AgentChatStore(window.localStorage, vi.fn());
     first.connect();
     await vi.waitFor(() => expect(first.get_controls().transport).toBe("ready"));
-    const message = { text: "原输入", attachments: [] };
-    first.get_input().draft.write(message);
+    const message = { text: "原输入" };
+    first.get_input().draft.write(message.text);
     desktop_api_mocks.api_fetch.mockRejectedValueOnce(new Error("offline"));
     await expect(first.actions.send(message)).rejects.toThrow("offline");
     const original = desktop_api_mocks.api_fetch.mock.calls.at(-1)![1];
@@ -278,21 +275,34 @@ describe("AgentChatStore", () => {
     }
   });
 
-  it("迟到的发送回执只消费原草稿，保留等待期间的新输入", async () => {
+  it.each(["正文", "上传"])("迟到的发送回执保留等待期间的%s", async (change) => {
     const store = new AgentChatStore(window.localStorage, vi.fn());
     store.connect();
     try {
       await vi.waitFor(() => expect(store.get_controls().transport).toBe("ready"));
-      const message = { text: "原草稿", attachments: [] };
-      store.get_input().draft.write(message);
+      const message = { text: "原草稿" };
+      store.get_input().draft.write(message.text);
       const receipt = Promise.withResolvers<unknown>();
       desktop_api_mocks.api_fetch.mockImplementationOnce(() => receipt.promise);
       const sending = store.actions.send(message);
       await vi.waitFor(() => expect(desktop_api_mocks.api_fetch).toHaveBeenCalledOnce());
-      store.get_input().draft.write({ text: "新草稿", attachments: [] });
+      const draft = store.get_input().draft;
+      const upload = Promise.withResolvers<unknown>();
+      let uploading: Promise<void> | undefined;
+      if (change === "正文") draft.write("新草稿");
+      else {
+        desktop_api_mocks.api_upload.mockReturnValueOnce(upload.promise);
+        uploading = draft.upload_images([new File([], "image.png")], vi.fn());
+      }
       receipt.resolve({ revision: event_source.current_revision, status: "accepted" });
       await sending;
-      expect(store.get_input().draft.read().text).toBe("新草稿");
+      if (change === "正文") expect(draft.read().text).toBe("新草稿");
+      else {
+        expect(draft.read()).toEqual({ text: "原草稿", pending_uploads: 1 });
+        draft.cancel_uploads();
+        upload.resolve(undefined);
+        await uploading;
+      }
       expect(store.get_input().read_history()).toContain("原草稿");
     } finally {
       store.disconnect();
@@ -306,18 +316,16 @@ describe("AgentChatStore", () => {
       await vi.waitFor(() => expect(store.get_controls().transport).toBe("ready"));
       event_source.emit_open();
       desktop_api_mocks.api_fetch.mockRejectedValueOnce(new Error("offline"));
-      await expect(store.actions.send({ text: "待确认", attachments: [] })).rejects.toThrow(
-        "offline",
-      );
+      await expect(store.actions.send({ text: "待确认" })).rejects.toThrow("offline");
       const previous_chat = store.get_chat_id();
-      store.get_input().draft.write({ text: "旧草稿", attachments: [] });
+      store.get_input().draft.write("旧草稿");
       const status = Promise.withResolvers<unknown>();
       desktop_api_mocks.api_fetch
         .mockClear()
         .mockImplementation(async (path) =>
           path === "/api/agent/input-status" ? status.promise : { revision: 0, status: "accepted" },
         );
-      const sending = store.actions.send({ text: "原对话的新输入", attachments: [] });
+      const sending = store.actions.send({ text: "原对话的新输入" });
       await vi.waitFor(() => expect(desktop_api_mocks.api_fetch).toHaveBeenCalledOnce());
       desktop_api_mocks.api_get.mockResolvedValue(agent_snapshot({ chatId: "other-chat" }));
       event_source.emit_open();
@@ -325,7 +333,7 @@ describe("AgentChatStore", () => {
       status.resolve({ revision: event_source.current_revision, status: "unknown" });
       await expect(sending).rejects.toMatchObject({ code: "runtime.cancelled" });
       expect(desktop_api_mocks.api_fetch).toHaveBeenCalledOnce();
-      expect(store.get_input().draft.read()).toEqual({ text: "", attachments: [] });
+      expect(store.get_input().draft.read()).toEqual({ text: "", pending_uploads: 0 });
       expect(
         window.localStorage.getItem(`agent.pending_input_command:${previous_chat}`),
       ).toBeNull();
@@ -645,7 +653,6 @@ describe("AgentChatStore", () => {
     const item = {
       id: "queue-1",
       text: "稍后处理",
-      attachments: [],
       status: "queued" as const,
       createdAt: 1,
     };
@@ -656,16 +663,16 @@ describe("AgentChatStore", () => {
       });
     });
     expect(latest.inputQueue).toEqual({ paused: true, canSendNow: true, items: [item] });
-    latest.input.draft.write({ text: "普通草稿", attachments: [] });
+    latest.input.draft.write("普通草稿");
 
     await act(async () => {
-      await latest.updateQueuedMessage(item.id, { text: "修改后", attachments: [] });
+      await latest.updateQueuedMessage(item.id, { text: "修改后" });
       await latest.deleteQueuedMessage(item.id);
       await latest.reorderQueuedMessages([item.id]);
       await latest.sendQueuedMessage(item.id);
     });
     expect(desktop_api_mocks.api_fetch.mock.calls).toEqual([
-      ["/api/agent/queue/update", { id: item.id, message: { text: "修改后", attachments: [] } }],
+      ["/api/agent/queue/update", { id: item.id, message: { text: "修改后" } }],
       ["/api/agent/queue/delete", { id: item.id }],
       ["/api/agent/queue/reorder", { ids: [item.id] }],
       [
@@ -673,7 +680,7 @@ describe("AgentChatStore", () => {
         { id: item.id, chatId: expect.any(String), commandId: expect.any(String) },
       ],
     ]);
-    expect(latest.input.draft.read()).toEqual({ text: "普通草稿", attachments: [] });
+    expect(latest.input.draft.read()).toEqual({ text: "普通草稿", pending_uploads: 0 });
     expect(latest.input.read_history()).toEqual([]);
   });
 
@@ -688,17 +695,16 @@ describe("AgentChatStore", () => {
       latest = useAgentChat();
     });
     await wait_for(() => expect(latest.transport).toBe("ready"));
-    latest.input.draft.write({ text: "排队", attachments: [] });
+    latest.input.draft.write("排队");
 
-    await act(async () => latest.send({ text: "排队", attachments: [] }));
+    await act(async () => latest.send({ text: "排队" }));
 
     expect(desktop_api_mocks.api_fetch).toHaveBeenCalledWith("/api/agent/message", {
       chatId: expect.any(String),
       commandId: expect.any(String),
       text: "排队",
-      attachments: [],
     });
-    expect(latest.input.draft.read()).toEqual({ text: "", attachments: [] });
+    expect(latest.input.draft.read()).toEqual({ text: "", pending_uploads: 0 });
   });
 
   it("插队命令等待受理时立即应用停止事件", async () => {
@@ -930,7 +936,6 @@ describe("AgentChatStore", () => {
             {
               id: "queue-1",
               text: "已有消息",
-              attachments: [],
               status: "queued",
               createdAt: 1,
             },
@@ -947,16 +952,16 @@ describe("AgentChatStore", () => {
       latest = useAgentChat();
     });
     await wait_for(() => expect(latest.transport).toBe("ready"));
-    latest.input.draft.write({ text: "追加消息", attachments: [] });
+    latest.input.draft.write("追加消息");
 
-    await act(async () => latest.continue({ text: "追加消息", attachments: [] }));
+    await act(async () => latest.continue({ text: "追加消息" }));
 
     expect(desktop_api_mocks.api_fetch).toHaveBeenCalledWith("/api/agent/continue", {
       chatId: expect.any(String),
       commandId: expect.any(String),
-      message: { text: "追加消息", attachments: [] },
+      message: { text: "追加消息" },
     });
-    expect(latest.input.draft.read()).toEqual({ text: "", attachments: [] });
+    expect(latest.input.draft.read()).toEqual({ text: "", pending_uploads: 0 });
     expect(latest.input.read_history()).toEqual(["追加消息"]);
   });
 
@@ -1049,19 +1054,18 @@ describe("AgentChatStore", () => {
       latest = useAgentChat();
     });
     await wait_for(() => expect(latest.transport).toBe("ready"));
-    latest.input.draft.write({ text: '  请处理 @skill("corpus-search")  ', attachments: [] });
+    latest.input.draft.write('  请处理 @skill("corpus-search")  ');
 
     await act(async () => {
-      await latest.send({ text: '  请处理 @skill("corpus-search")  ', attachments: [] });
+      await latest.send({ text: '  请处理 @skill("corpus-search")  ' });
     });
 
     expect(desktop_api_mocks.api_fetch).toHaveBeenCalledWith("/api/agent/message", {
       chatId: expect.any(String),
       commandId: expect.any(String),
       text: '请处理 @skill("corpus-search")',
-      attachments: [],
     });
-    expect(latest.input.draft.read()).toEqual({ text: "", attachments: [] });
+    expect(latest.input.draft.read()).toEqual({ text: "", pending_uploads: 0 });
     expect(latest.input.read_history()).toEqual(['请处理 @skill("corpus-search")']);
     expect(
       JSON.parse(window.localStorage.getItem(AGENT_INPUT_HISTORY_STORAGE_KEY) ?? "null"),
@@ -1082,7 +1086,7 @@ describe("AgentChatStore", () => {
     });
     await wait_for(() => expect(latest.transport).toBe("ready"));
     const entries = latest.entries;
-    latest.input.draft.write({ text: "草稿", attachments: [uploaded_file("old")] });
+    latest.input.draft.write('草稿 @image("uploads/old.png")');
     await act(async () =>
       event_source.change({
         type: "skills_changed",
@@ -1092,8 +1096,8 @@ describe("AgentChatStore", () => {
     expect(latest.skills).toEqual(TEST_SKILLS.slice(0, 1));
     expect(latest.entries).toBe(entries);
     expect(latest.input.draft.read()).toEqual({
-      text: "草稿",
-      attachments: [uploaded_file("old")],
+      text: '草稿 @image("uploads/old.png")',
+      pending_uploads: 0,
     });
     await act(async () =>
       event_source.emit(AGENT_CHAT_EVENT_TOPIC, {
@@ -1101,10 +1105,10 @@ describe("AgentChatStore", () => {
         snapshot: agent_snapshot({ revision: 2, chatId: "new-chat" }),
       }),
     );
-    expect(latest.input.draft.read()).toEqual({ text: "", attachments: [] });
+    expect(latest.input.draft.read()).toEqual({ text: "", pending_uploads: 0 });
   });
 
-  it("纯图片受理后清空完整草稿且不写入文本历史", async () => {
+  it("纯图片引用受理后清空草稿并写入历史", async () => {
     desktop_api_mocks.api_fetch.mockResolvedValue({
       revision: event_source.current_revision,
       status: "accepted",
@@ -1114,20 +1118,19 @@ describe("AgentChatStore", () => {
       latest = useAgentChat();
     });
     await wait_for(() => expect(latest.transport).toBe("ready"));
-    latest.input.draft.write({ text: "", attachments: image_attachments("webp-image") });
+    latest.input.draft.write('@image("uploads/webp-image.png")');
 
     await act(async () => {
-      await latest.send({ text: "", attachments: image_attachments("webp-image") });
+      await latest.send({ text: '@image("uploads/webp-image.png")' });
     });
 
     expect(desktop_api_mocks.api_fetch).toHaveBeenCalledWith("/api/agent/message", {
       chatId: expect.any(String),
       commandId: expect.any(String),
-      text: "",
-      attachments: [{ kind: "file", uploadId: "webp-image" }],
+      text: '@image("uploads/webp-image.png")',
     });
-    expect(latest.input.draft.read()).toEqual({ text: "", attachments: [] });
-    expect(latest.input.read_history()).toEqual([]);
+    expect(latest.input.draft.read()).toEqual({ text: "", pending_uploads: 0 });
+    expect(latest.input.read_history()).toEqual(['@image("uploads/webp-image.png")']);
   });
 
   it("以原输入修订轮次表示重试，且不改写输入历史或草稿", async () => {
@@ -1141,24 +1144,21 @@ describe("AgentChatStore", () => {
       latest = useAgentChat();
     });
     await wait_for(() => expect(latest.transport).toBe("ready"));
-    latest.input.draft.write({
-      text: "正在编辑的新任务",
-      attachments: image_attachments("webp-draft"),
-    });
+    latest.input.draft.write('正在编辑的新任务 @image("uploads/webp-draft.png")');
 
     await act(async () => {
-      await latest.reviseRound("user-1", { text: "历史消息", attachments: [] });
+      await latest.reviseRound("user-1", { text: "历史消息" });
     });
 
     expect(desktop_api_mocks.api_fetch).toHaveBeenCalledWith("/api/agent/round/revise", {
       chatId: expect.any(String),
       commandId: expect.any(String),
       entryId: "user-1",
-      message: { text: "历史消息", attachments: [] },
+      message: { text: "历史消息" },
     });
     expect(latest.input.draft.read()).toEqual({
-      text: "正在编辑的新任务",
-      attachments: image_attachments("webp-draft"),
+      text: '正在编辑的新任务 @image("uploads/webp-draft.png")',
+      pending_uploads: 0,
     });
     expect(latest.input.read_history()).toEqual(["历史消息"]);
     expect(latest.input.revision).toBe(0);
@@ -1179,21 +1179,21 @@ describe("AgentChatStore", () => {
       latest = useAgentChat();
     });
     await wait_for(() => expect(latest.transport).toBe("ready"));
-    latest.input.draft.write({ text: "普通草稿", attachments: image_attachments("draft-image") });
+    latest.input.draft.write('普通草稿 @image("uploads/draft-image.png")');
 
     await act(async () => {
-      await latest.reviseRound("user-1", { text: "新消息", attachments: [] });
+      await latest.reviseRound("user-1", { text: "新消息" });
     });
 
     expect(desktop_api_mocks.api_fetch).toHaveBeenCalledWith("/api/agent/round/revise", {
       chatId: expect.any(String),
       commandId: expect.any(String),
       entryId: "user-1",
-      message: { text: "新消息", attachments: [] },
+      message: { text: "新消息" },
     });
     expect(latest.input.draft.read()).toEqual({
-      text: "普通草稿",
-      attachments: image_attachments("draft-image"),
+      text: '普通草稿 @image("uploads/draft-image.png")',
+      pending_uploads: 0,
     });
     expect(latest.input.read_history()).toEqual(["旧消息"]);
     act(() => latest.input.replace_history("旧消息", "新消息"));
@@ -1218,17 +1218,9 @@ describe("AgentChatStore", () => {
 
     await render_visible(true);
     await wait_for(() => expect(latest?.transport).toBe("ready"));
-    latest!.input.draft.write({
-      text: '检查 @skill("glossary-audit")',
-      attachments: [
-        ...image_attachments("webp-image"),
-        {
-          kind: "response_annotation",
-          selectedText: "旧回复",
-          comment: "跨页面保留",
-        },
-      ],
-    });
+    latest!.input.draft.write(
+      '检查 @skill("glossary-audit") @image("uploads/webp-image.png") @annotation("旧回复", "跨页面保留")',
+    );
 
     await render_visible(false);
     latest = null;
@@ -1236,15 +1228,8 @@ describe("AgentChatStore", () => {
 
     const restored_session = latest as ReturnType<typeof useAgentChat> | null;
     expect(restored_session?.input.draft.read()).toEqual({
-      text: '检查 @skill("glossary-audit")',
-      attachments: [
-        ...image_attachments("webp-image"),
-        {
-          kind: "response_annotation",
-          selectedText: "旧回复",
-          comment: "跨页面保留",
-        },
-      ],
+      text: '检查 @skill("glossary-audit") @image("uploads/webp-image.png") @annotation("旧回复", "跨页面保留")',
+      pending_uploads: 0,
     });
   });
 
@@ -1264,7 +1249,7 @@ describe("AgentChatStore", () => {
 
     let result!: Promise<void>;
     await act(async () => {
-      result = latest.send({ text: "继续", attachments: [] });
+      result = latest.send({ text: "继续" });
       await Promise.resolve();
     });
     await act(async () => {
@@ -1308,7 +1293,7 @@ describe("AgentChatStore", () => {
 
     let first!: Promise<void>;
     await act(async () => {
-      first = latest.send({ text: "继续", attachments: [] });
+      first = latest.send({ text: "继续" });
       await Promise.resolve();
     });
     await act(async () => {
@@ -1327,7 +1312,7 @@ describe("AgentChatStore", () => {
       status: "accepted",
     }));
     await act(async () => {
-      await latest.send({ text: "再次继续", attachments: [] });
+      await latest.send({ text: "再次继续" });
     });
   });
 
@@ -1348,8 +1333,8 @@ describe("AgentChatStore", () => {
     let first!: Promise<void>;
     let second!: Promise<void>;
     await act(async () => {
-      first = latest.send({ text: "第一次", attachments: [] });
-      second = latest.send({ text: "第二次", attachments: [] });
+      first = latest.send({ text: "第一次" });
+      second = latest.send({ text: "第二次" });
       await Promise.resolve();
     });
 
@@ -1370,12 +1355,12 @@ describe("AgentChatStore", () => {
       latest = useAgentChat();
     });
     await wait_for(() => expect(latest.transport).toBe("ready"));
-    latest.input.draft.write({ text: "重试草稿", attachments: [] });
+    latest.input.draft.write("重试草稿");
 
     await act(async () => {
-      await expect(latest.send({ text: "重试", attachments: [] })).rejects.toBe(offline);
+      await expect(latest.send({ text: "重试" })).rejects.toBe(offline);
     });
-    expect(latest.input.draft.read()).toEqual({ text: "重试草稿", attachments: [] });
+    expect(latest.input.draft.read()).toEqual({ text: "重试草稿", pending_uploads: 0 });
     expect(latest.input.read_history()).toEqual([]);
     expect(latest.input.revision).toBe(0);
   });
@@ -1508,17 +1493,11 @@ function user_entry(id: string, text: string, images: string[] = []) {
     id,
     delivery: "round" as const,
     averageTokensPerSecond: null,
-    text,
-    attachments: image_attachments(...images),
+    text: [text, ...images.map((id) => '@image("uploads/' + id + '.png")')].join(" "),
     status: "success" as const,
     createdAt: 1,
     endedAt: 2,
   };
-}
-
-/** 按协议编码有序图片附件。 */
-function image_attachments(...images: string[]): AgentMessageAttachment[] {
-  return images.map((id) => uploaded_file(id));
 }
 
 /** 为恢复和重连提供完整会话载荷。 */

@@ -46,7 +46,7 @@ describe("AgentMarkdownLink", () => {
     const link = container.querySelector("a")!;
     const items = await open_menu(link);
     expect(items.map((item) => item.textContent)).toEqual([
-      "agent_page.link.open",
+      "agent_page.document.open",
       "agent_page.link.copy",
     ]);
     expect(mocks.open_external_url).not.toHaveBeenCalled();

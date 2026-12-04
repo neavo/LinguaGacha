@@ -20,7 +20,7 @@ export type AgentMentionInstruction = Readonly<{
 /** 文件和技能候选提供正文引用。指令候选提供宿主动作。 */
 export type AgentMentionCandidate = Readonly<
   | {
-      kind: "skill" | "file";
+      kind: "skill" | AgentFileCandidate["kind"];
       key: string;
       title: string;
       description: string;
@@ -85,7 +85,7 @@ export function create_agent_mention_candidates(
   );
   const file_limit = searching_files ? SEARCH_FILE_CANDIDATE_LIMIT : DEFAULT_FILE_CANDIDATE_LIMIT;
   const files = matching_files.slice(0, file_limit).map((file): AgentMentionCandidate => ({
-    kind: "file",
+    kind: file.kind,
     key: `${file.kind}:${file.path}`,
     title: file.path,
     description:

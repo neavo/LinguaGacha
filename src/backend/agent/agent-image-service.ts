@@ -20,7 +20,7 @@ export const AGENT_IMAGE_POLICY = Object.freeze({
 });
 const IMAGE_CACHE_BYTES = 32 * 1024 * 1024;
 
-/** 附件发送与工作区共用的规范图片入口；模型历史持有独立于缓存生命周期的结果。 */
+/** 消息图片与工作区共用的规范图片入口；模型历史持有独立于缓存生命周期的结果。 */
 export class AgentImageService {
   private readonly cache = new Map<string, AgentImage>(); // 插入顺序就是最近使用顺序
   private cache_bytes = 0; // 按摘要条目累计 base64 的 UTF-16 内存上界
@@ -127,7 +127,7 @@ export class AgentImageService {
   }
 }
 
-/** 附件发送与工作区输出按原始字节共用缓存身份。 */
+/** 消息图片与工作区输出按原始字节共用缓存身份。 */
 function digest(bytes: Uint8Array): string {
   return createHash("sha256").update(bytes).digest("hex");
 }

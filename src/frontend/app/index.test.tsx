@@ -269,7 +269,6 @@ it("冷启动进入临时工程，首条消息先转正再交给新会话", asyn
         projectId: project.projectId,
         chatId: agent.chatId,
         text: draft,
-        attachments: [],
       }),
     ],
   ]);

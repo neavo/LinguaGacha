@@ -27,7 +27,7 @@ vi.mock("./agent-message-editor", () => ({
     <form
       onSubmit={(event) => {
         event.preventDefault();
-        props.on_submit({ text: "新内容", attachments: [] });
+        props.on_submit({ text: "新内容" });
       }}
     >
       <span data-draft>{props.input_state.draft.read().text}</span>
@@ -61,8 +61,8 @@ describe("AgentInlineEditor", () => {
       view.querySelector<HTMLButtonElement>('[aria-label="app.action.save"]')?.click(),
     );
 
-    expect(on_save).toHaveBeenCalledWith({ text: "新内容", attachments: [] });
-    expect(on_saved).toHaveBeenCalledWith({ text: "新内容", attachments: [] });
+    expect(on_save).toHaveBeenCalledWith({ text: "新内容" });
+    expect(on_saved).toHaveBeenCalledWith({ text: "新内容" });
   });
 
   it("保存期间锁定取消，完成后交回父层", async () => {
@@ -98,7 +98,7 @@ describe("AgentInlineEditor", () => {
 
     release_save();
     await act(async () => await Promise.resolve());
-    expect(on_saved).toHaveBeenCalledWith({ text: "新内容", attachments: [] });
+    expect(on_saved).toHaveBeenCalledWith({ text: "新内容" });
   });
 
   it("保存失败后保留草稿与键位，并允许再次保存", async () => {
@@ -150,7 +150,7 @@ describe("AgentInlineEditor", () => {
       kind: "entry",
       entryId: "entry-1",
       role: "user",
-      message: { text: "原内容", attachments: [] },
+      message: { text: "原内容" },
     };
     container = document.createElement("div");
     document.body.append(container);

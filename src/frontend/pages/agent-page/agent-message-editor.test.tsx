@@ -17,13 +17,9 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import { Shrink } from "lucide-react";
 
 import { deleteCharBackward, undo } from "@codemirror/commands";
-import { EditorSelection } from "@codemirror/state";
+import { EditorSelection, Transaction } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
-import {
-  AGENT_MESSAGE_IMAGE_LIMIT,
-  type AgentMessageAttachment,
-  type AgentChatSnapshot,
-} from "@shared/agent";
+import { AGENT_MESSAGE_IMAGE_LIMIT, type AgentChatSnapshot } from "@shared/agent";
 import type { AgentInputState } from "@frontend/app/session/agent/agent-chat-context";
 import { TooltipProvider } from "@frontend/shadcn/tooltip";
 
@@ -58,7 +54,10 @@ const chat_mocks = vi.hoisted(() => ({
   open_event_stream: vi.fn(),
 }));
 const file_mocks = vi.hoisted(() => ({ toast: vi.fn(), path: vi.fn<(file: File) => string>() }));
-vi.mock("@frontend/app/feedback/desktop-toast", () => ({ push_toast: file_mocks.toast }));
+vi.mock("@frontend/app/feedback/desktop-toast", () => ({
+  push_toast: file_mocks.toast,
+  push_error_toast: file_mocks.toast,
+}));
 const image_mocks = vi.hoisted(() => ({ upload: vi.fn() }));
 vi.mock("@frontend/app/desktop/desktop-api", async (original) => ({
   ...(await original<typeof import("@frontend/app/desktop/desktop-api")>()),
@@ -209,7 +208,7 @@ describe("AgentMessageEditor", () => {
     await set_document(editor, "前 @glo", 6);
     await dispatch_key(content, "Enter");
     expect(editor.state.doc.toString()).toBe('前 @skill("glossary-audit") ');
-    expect(view.querySelector(".agent-mention-token > span")?.textContent).toBe(
+    expect(view.querySelector(".agent-mention-token")?.textContent).toBe(
       '@skill("glossary-audit")',
     );
 
@@ -301,7 +300,9 @@ describe("AgentMessageEditor", () => {
       await set_document(editor, text, text.length);
       const options = [...view.querySelectorAll<HTMLButtonElement>('[role="option"]')];
       expect(options.map((option) => option.dataset.kind)).toEqual(
-        query === "" ? ["skill", "instruction", "file"] : ["skill", "instruction", "file", "file"],
+        query === ""
+          ? ["skill", "instruction", "workspace"]
+          : ["skill", "instruction", "upload", "workspace"],
       );
       await dispatch_key(editor.contentDOM, "ArrowDown");
       expect(options[1]!.getAttribute("aria-selected")).toBe("true");
@@ -309,7 +310,7 @@ describe("AgentMessageEditor", () => {
       const selected = view.querySelector<HTMLButtonElement>(
         '[role="option"][aria-selected="true"]',
       )!;
-      expect(selected.dataset.kind).toBe("file");
+      expect(selected.dataset.kind).toBe(query === "" ? "workspace" : "upload");
       expect(editor.contentDOM.getAttribute("aria-activedescendant")).toBe(selected.id);
       await dispatch_key(editor.contentDOM, "Enter");
       expect(editor.state.doc.toString()).toBe(
@@ -399,7 +400,7 @@ describe("AgentMessageEditor", () => {
     const marker = '@skill("glossary-audit")';
     await set_document(editor, marker, marker.length);
 
-    expect(view.querySelector(".agent-mention-token > span")?.textContent).toBe(marker);
+    expect(view.querySelector(".agent-mention-token")?.textContent).toBe(marker);
     expect(editor.state.doc.toString()).toBe(marker);
     await act(async () => expect(deleteCharBackward(editor)).toBe(true));
     expect(editor.state.doc.toString()).toBe("");
@@ -416,7 +417,7 @@ describe("AgentMessageEditor", () => {
     await dispatch_key(editor.contentDOM, "ArrowDown");
     expect(editor.state.doc.toString()).toBe("@missing");
     await dispatch_key(editor.contentDOM, "Enter");
-    expect(on_submit).toHaveBeenCalledWith({ text: "@missing", attachments: [] });
+    expect(on_submit).toHaveBeenCalledWith({ text: "@missing" });
   });
 
   it("Escape 关闭当前菜单，查询变化后重新打开", async () => {
@@ -472,35 +473,12 @@ describe("AgentMessageEditor", () => {
     const editor = get_editor(view);
     await set_document(editor, "原草稿", 3);
     await dispatch_key(editor.contentDOM, "ArrowUp");
-    await act(async () => input_state.draft.write({ text: "替换正文", attachments: [] }));
+    await act(async () => input_state.draft.write("替换正文"));
     await dispatch_key(editor.contentDOM, "ArrowDown");
     expect(editor.state.doc.toString()).toBe("替换正文");
     await dispatch_key(editor.contentDOM, "ArrowUp");
     await dispatch_key(editor.contentDOM, "ArrowDown");
     expect(editor.state.doc.toString()).toBe("替换正文");
-  });
-
-  it("历史浏览与正文恢复保留上传期间的最新附件", async () => {
-    const input_state = create_input_state(["历史正文"]);
-    const pending = Promise.withResolvers<ReturnType<typeof uploaded_file>>();
-    image_mocks.upload.mockReturnValueOnce(pending.promise);
-    const view = await render_editor({ input_state });
-    const editor = get_editor(view);
-    await set_document(editor, "原草稿", 3);
-    await act(async () => {
-      void input_state.draft.append([new File(["text"], "notes.txt")]);
-    });
-    await dispatch_key(editor.contentDOM, "ArrowUp");
-    await act(async () => pending.resolve(uploaded_file("notes", null)));
-    await vi.waitFor(() =>
-      expect(input_state.draft.read().attachments).toEqual([uploaded_file("notes", null)]),
-    );
-    expect(editor.state.doc.toString()).toBe("历史正文");
-    await dispatch_key(editor.contentDOM, "ArrowDown");
-    expect(input_state.draft.read()).toEqual({
-      text: "原草稿",
-      attachments: [uploaded_file("notes", null)],
-    });
   });
 
   it("历史导航只从视觉首行启动，并在用户编辑后退出", async () => {
@@ -537,7 +515,6 @@ describe("AgentMessageEditor", () => {
     await click_send(view);
     expect(on_submit).toHaveBeenCalledWith({
       text: '检查 @skill("glossary-audit")',
-      attachments: [],
     });
     input_state.accept_message();
     await render_editor({ editor_ref, input_state, on_submit });
@@ -545,67 +522,67 @@ describe("AgentMessageEditor", () => {
   });
 
   it.each([
-    { draft: "\n  原草稿  \n\n", prefix: "原草稿\n", selection: { from: 3, to: 7 } },
-    { draft: " \n\n ", prefix: "", selection: undefined },
-  ])(
-    "预置指令追加到修剪后的草稿 $draft，保留附件且可一次撤销",
-    async ({ draft, prefix, selection }) => {
-      const input_state = create_input_state();
-      const attachments: AgentMessageAttachment[] = [
-        uploaded_file("existing"),
-        { kind: "response_annotation", selectedText: "引用正文", comment: "批注" },
-      ];
-      input_state.draft.write({ text: "", attachments });
-      const editor_ref = createRef<AgentMessageEditorHandle>();
-      const view = await render_editor({ input_state, editor_ref });
-      const editor = get_editor(view);
-      const text = "导入：[路径]";
-      await set_document(editor, draft, draft.length);
-      await act(async () => {
-        expect(editor_ref.current?.append_draft(text, selection)).toBe(true);
-      });
-      expect(input_state.draft.read()).toEqual({ text: prefix + text, attachments });
-      expect(editor.hasFocus).toBe(true);
-      if (selection) {
-        expect(
-          editor.state.sliceDoc(editor.state.selection.main.from, editor.state.selection.main.to),
-        ).toBe("[路径]");
-      } else {
-        expect(editor.state.selection.main.head).toBe(text.length);
-      }
-      await act(async () => {
-        expect(undo(editor)).toBe(true);
-      });
-      expect(input_state.draft.read()).toEqual({ text: draft, attachments });
+    {
+      draft: '\n  原草稿 @annotation("引用正文")  \n\n',
+      prefix: '原草稿 @annotation("引用正文")' + "\n",
+      selection: { from: 3, to: 7 },
     },
-  );
+    { draft: " \n\n ", prefix: "", selection: undefined },
+  ])("预置指令追加到修剪后的草稿 $draft，可一次撤销", async ({ draft, prefix, selection }) => {
+    const input_state = create_input_state();
+    const editor_ref = createRef<AgentMessageEditorHandle>();
+    const view = await render_editor({ input_state, editor_ref });
+    const editor = get_editor(view);
+    const text = "导入：[路径]";
+    await set_document(editor, draft, draft.length);
+    await act(async () => {
+      expect(editor_ref.current?.append_draft(text, selection)).toBe(true);
+    });
+    expect(input_state.draft.read()).toEqual({ text: prefix + text, pending_uploads: 0 });
+    expect(editor.hasFocus).toBe(true);
+    if (selection) {
+      expect(
+        editor.state.sliceDoc(editor.state.selection.main.from, editor.state.selection.main.to),
+      ).toBe("[路径]");
+    } else {
+      expect(editor.state.selection.main.head).toBe(text.length);
+    }
+    await act(async () => {
+      expect(undo(editor)).toBe(true);
+    });
+    expect(input_state.draft.read()).toEqual({ text: draft, pending_uploads: 0 });
+  });
 
-  it("文件选择后允许发送纯图片并从预览删除", async () => {
+  it("图片上传完成前禁用发送，右键删除引用可一次撤销", async () => {
+    const pending = Promise.withResolvers<ReturnType<typeof uploaded_file>>();
+    image_mocks.upload.mockReturnValueOnce(pending.promise);
     const on_submit = vi.fn();
     const view = await render_editor({ on_submit });
-    const input = view.querySelector<HTMLInputElement>(".agent-composer__file-input");
-    if (input === null) throw new Error("缺少图片文件输入");
-    Object.defineProperty(input, "files", {
-      configurable: true,
-      value: [new File([], "a.png", { type: "image/png" })],
-    });
-
-    await act(async () => {
-      input.dispatchEvent(new Event("change", { bubbles: true }));
-      await Promise.resolve();
-    });
-    expect(view.querySelectorAll(".agent-attachment")).toHaveLength(1);
+    await add_files(view, [new File([], "a.png")], "picker");
+    expect(view.querySelector<HTMLButtonElement>(".agent-composer__submit")!.disabled).toBe(true);
+    await act(async () => pending.resolve(uploaded_file("a")));
+    const marker = '@image("uploads/a.png")';
     await click_send(view);
-    expect(on_submit).toHaveBeenCalledWith({
-      text: "",
-      attachments: image_attachments("webp-a.png"),
-    });
+    expect(on_submit).toHaveBeenCalledExactlyOnceWith({ text: marker });
 
-    const remove = [...document.body.querySelectorAll<HTMLButtonElement>("button")].find(
-      (button) => button.getAttribute("aria-label") === "app.action.delete",
+    const editor = get_editor(view);
+    const token = view.querySelector<HTMLElement>(".agent-mention-token")!;
+    await act(async () =>
+      token.dispatchEvent(
+        new MouseEvent("contextmenu", {
+          bubbles: true,
+          cancelable: true,
+          button: 2,
+        }),
+      ),
     );
-    await act(async () => remove?.click());
-    expect(view.querySelectorAll(".agent-attachment")).toHaveLength(0);
+    expect(document.querySelector('[role="separator"]')).not.toBeNull();
+    const remove = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].at(-1)!;
+    expect(remove.textContent).toBe("app.action.delete");
+    await act(async () => remove.click());
+    expect(editor.state.doc.toString()).toBe("");
+    await act(async () => expect(undo(editor)).toBe(true));
+    expect(editor.state.doc.toString().trim()).toBe(marker);
   });
 
   it("拖入与粘贴图片均按顺序追加到草稿", async () => {
@@ -632,10 +609,10 @@ describe("AgentMessageEditor", () => {
     });
 
     expect(input_state.draft.read()).toEqual({
-      text: "",
-      attachments: image_attachments("webp-drop.gif", "webp-paste.png"),
+      text: image_references("webp-drop.gif", "webp-paste.png") + " ",
+      pending_uploads: 0,
     });
-    expect(view.querySelectorAll(".agent-attachment")).toHaveLength(2);
+    expect(view.querySelectorAll(".agent-mention-token")).toHaveLength(2);
   });
 
   it("正文文件拖放读取最新权限，助手编辑也不读取文件文本", async () => {
@@ -656,82 +633,53 @@ describe("AgentMessageEditor", () => {
       }
       expect(read_text).not.toHaveBeenCalled();
       expect(image_mocks.upload).not.toHaveBeenCalled();
-      expect(input_state.draft.read().attachments).toEqual([]);
+      expect(input_state.draft.read().pending_uploads).toBe(0);
     } finally {
       read_text.mockRestore();
     }
   });
 
-  it("新增批注在修改后随完整消息提交", async () => {
+  it("批注插入在光标处，前方正文变化后仍原位保存并可撤销", async () => {
     const editor_ref = createRef<AgentMessageEditorHandle>();
-    const input_state = create_input_state();
-    const on_submit = vi.fn();
-    const view = await render_editor({ editor_ref, input_state, on_submit });
-
+    const view = await render_editor({ editor_ref });
+    const editor = get_editor(view);
+    await set_document(editor, "前文后文", 2);
     await act(async () =>
       editor_ref.current?.add_response_annotation({
-        kind: "response_annotation",
         selectedText: "旧回复",
         comment: "原评论",
       }),
     );
-    expect(input_state.draft.read().attachments).toEqual([
-      { kind: "response_annotation", selectedText: "旧回复", comment: "原评论" },
-    ]);
-
-    await act(async () =>
-      view
-        .querySelector<HTMLButtonElement>('button[aria-label="agent_page.annotation.title 1"]')
-        ?.click(),
-    );
-    const textarea = document.body.querySelector<HTMLTextAreaElement>(
-      ".agent-composer__annotation-editor textarea",
-    );
-    if (textarea === null) throw new Error("缺少批注编辑器");
+    const original = '前文 @annotation("旧回复", "原评论") 后文';
+    expect(editor.state.doc.toString()).toBe(original);
+    const token = view.querySelector<HTMLElement>(".agent-mention-token")!;
     await act(async () => {
-      set_textarea_value(textarea, "   ");
+      for (const type of ["mousedown", "mouseup", "click"]) {
+        token.dispatchEvent(
+          new MouseEvent(type, { bubbles: true, cancelable: true, detail: 1, clientX: 5 }),
+        );
+      }
     });
-    const save = [
-      ...document.body.querySelectorAll<HTMLButtonElement>(
-        ".agent-composer__annotation-editor button",
-      ),
-    ].find((button) => button.textContent?.includes("app.action.save"));
-    await act(async () => save?.click());
-    await click_send(view);
-
-    expect(on_submit).toHaveBeenCalledWith({
-      text: "",
-      attachments: [{ kind: "response_annotation", selectedText: "旧回复", comment: "" }],
-    });
-  });
-
-  it("混合附件按原索引编辑而不改写草稿顺序", async () => {
-    const input_state = create_input_state();
-    input_state.draft.write({
-      text: "",
-      attachments: [
-        { kind: "response_annotation", selectedText: "被引用的旧回复", comment: "内部评论" },
-        uploaded_file("webp-a"),
-      ],
-    });
-
-    const view = await render_editor({ input_state });
-    expect(input_state.draft.read().attachments.map((attachment) => attachment.kind)).toEqual([
-      "response_annotation",
-      "file",
-    ]);
-    const annotation = view.querySelector<HTMLButtonElement>(
-      'button[aria-label^="agent_page.annotation.title "]',
+    const comment = document.querySelector<HTMLTextAreaElement>(
+      ".agent-annotation-editor__comment",
+    )!;
+    expect(comment.value).toBe("原评论");
+    await act(async () =>
+      editor.dispatch({
+        changes: { from: 0, insert: "补充 " },
+        annotations: Transaction.addToHistory.of(false),
+      }),
     );
-    await act(async () => annotation?.click());
-    const remove = [
-      ...document.body.querySelectorAll<HTMLButtonElement>(".agent-attachment button"),
-    ].find((button) => button.getAttribute("aria-label") === "app.action.delete");
-    if (remove === undefined) throw new Error("缺少批注删除动作");
-    await act(async () => remove.click());
-    expect(input_state.draft.read().attachments.map((attachment) => attachment.kind)).toEqual([
-      "file",
-    ]);
+    await act(async () => set_textarea_value(comment, "新评论\n补充"));
+    const save = [
+      ...document.querySelectorAll<HTMLButtonElement>(".agent-annotation-panel button"),
+    ].find((button) => button.getAttribute("aria-label") === "app.action.save")!;
+    await act(async () => save.click());
+    expect(editor.state.doc.toString()).toBe(
+      '补充 前文 @annotation("旧回复", "新评论\\n补充") 后文',
+    );
+    await act(async () => expect(undo(editor)).toBe(true));
+    expect(editor.state.doc.toString()).toBe("补充 " + original);
   });
 
   it.each(["paste", "picker"] as const)("%s 只上传图片，其余路径在选区插入引用", async (source) => {
@@ -748,14 +696,14 @@ describe("AgentMessageEditor", () => {
     file_mocks.path.mockImplementation((file) => `E:\\资料\\${file.name}`);
     await add_files(view, files, source);
     expect(input_state.draft.read()).toEqual({
-      text: '前文 @file("E:\\\\资料\\\\notes.JSON") @file("E:\\\\资料\\\\archive file") 后文',
-      attachments: image_attachments("webp-photo.PNG"),
+      text: '前文 @file("E:\\\\资料\\\\notes.JSON") @file("E:\\\\资料\\\\archive file") @image("uploads/webp-photo.PNG.png") 后文',
+      pending_uploads: 0,
     });
   });
 
-  it("正文拖放保留已有附件、合并路径告警，撤销只还原引用改写", async () => {
+  it("正文拖放保留已有引用、合并路径告警，图片插入可单独撤销", async () => {
     const input_state = create_input_state();
-    input_state.draft.write({ text: "前文替换后文", attachments: image_attachments("existing") });
+    input_state.draft.write("前文替换后文 " + image_references("existing"));
     const view = await render_editor({ input_state, presentation: "inline" });
     const editor = get_editor(view);
     await act(async () => editor.dispatch({ selection: EditorSelection.range(2, 4) }));
@@ -773,8 +721,10 @@ describe("AgentMessageEditor", () => {
       "editor-drop",
     );
     expect(input_state.draft.read()).toEqual({
-      text: '前文 @file("E:/notes.txt") 后文',
-      attachments: image_attachments("existing", "webp-image.png"),
+      text:
+        '前文 @file("E:/notes.txt") @image("uploads/webp-image.png.png") 后文 ' +
+        image_references("existing"),
+      pending_uploads: 0,
     });
     expect(file_mocks.toast).toHaveBeenCalledExactlyOnceWith(
       "warning",
@@ -783,28 +733,44 @@ describe("AgentMessageEditor", () => {
     );
     await act(async () => undo(editor));
     expect(input_state.draft.read()).toEqual({
-      text: "前文替换后文",
-      attachments: image_attachments("existing", "webp-image.png"),
+      text: '前文 @file("E:/notes.txt") 后文 ' + image_references("existing"),
+      pending_uploads: 0,
     });
   });
 
   it("超出草稿图片上限时整批本机图片转为引用，保留无路径图片", async () => {
-    const existing = image_attachments(
+    const existing = image_references(
       ...Array.from(
         { length: AGENT_MESSAGE_IMAGE_LIMIT - 1 },
         (_, index) => `page-${index.toString()}.png`,
       ),
     );
     const input_state = create_input_state();
-    input_state.draft.write({ text: "", attachments: existing });
+    input_state.draft.write(existing);
     const view = await render_editor({ input_state });
     file_mocks.path.mockImplementation(({ name }) =>
-      name === "screenshot.png" ? "" : `E:/原稿/${name}`,
+      name.startsWith("screenshot") ? "" : `E:/原稿/${name}`,
     );
-    await add_files(view, [new File([], "new-page.png"), new File([], "screenshot.png")], "paste");
+    await add_files(
+      view,
+      [
+        new File([], "new-page.png"),
+        new File([], "screenshot.png"),
+        new File([], "screenshot-2.png"),
+      ],
+      "paste",
+    );
+    expect(file_mocks.toast).toHaveBeenCalledWith(
+      "warning",
+      "agent_page.upload.image_limit:" + AGENT_MESSAGE_IMAGE_LIMIT.toString(),
+    );
     expect(input_state.draft.read()).toEqual({
-      text: '@file("E:/原稿/new-page.png") ',
-      attachments: [...existing, ...image_attachments("webp-screenshot.png")],
+      text:
+        existing +
+        ' @file("E:/原稿/new-page.png") ' +
+        image_references("webp-screenshot.png") +
+        " ",
+      pending_uploads: 0,
     });
   });
 
@@ -839,7 +805,7 @@ describe("AgentMessageEditor", () => {
     vi.stubGlobal("desktopApp", create_desktop_bridge_api_mock({ methods: { revealPath } }));
     const marker = '@file("E:/原稿/a.txt")';
     const input_state = create_input_state();
-    input_state.draft.write({ text: marker, attachments: [] });
+    input_state.draft.write(marker);
     const view = await render_editor({ input_state, read_only: true });
     const editor = get_editor(view);
     const token = editor.contentDOM.querySelector<HTMLElement>(".agent-mention-token")!;
@@ -888,30 +854,19 @@ describe("AgentMessageEditor", () => {
       value: [new File([], "locked.png", { type: "image/png" })],
     });
     await act(async () => input.dispatchEvent(new Event("change", { bubbles: true })));
-    expect(input_state.draft.read().attachments).toEqual([]);
+    expect(input_state.draft.read().pending_uploads).toBe(0);
     expect(image_mocks.upload).not.toHaveBeenCalled();
   });
 
-  it("上传失败保留文件卡片，重试后可以发送", async () => {
-    image_mocks.upload.mockRejectedValueOnce(new Error("offline"));
+  it("上传失败只提示错误，保留正文并结束等待", async () => {
+    const error = new Error("offline");
+    image_mocks.upload.mockRejectedValueOnce(error);
     const input_state = create_input_state();
-    const on_submit = vi.fn();
-    const view = await render_editor({ input_state, on_submit });
-    await act(async () => input_state.draft.append([new File(["text"], "notes.txt")]));
-    expect(view.querySelector(".agent-attachment__body")?.getAttribute("aria-label")).toContain(
-      "agent_page.upload.failed",
-    );
-    await click_send(view);
-    expect(on_submit).not.toHaveBeenCalled();
-    const retry = [...view.querySelectorAll("button")].find((button) =>
-      button.getAttribute("aria-label")?.includes("app.action.retry"),
-    );
-    await act(async () => retry?.click());
-    await click_send(view);
-    expect(on_submit).toHaveBeenCalledWith({
-      text: "",
-      attachments: [uploaded_file("webp-notes.txt")],
-    });
+    input_state.draft.write("原正文");
+    const view = await render_editor({ input_state });
+    await add_files(view, [new File([], "notes.png")], "picker");
+    expect(file_mocks.toast).toHaveBeenCalledExactlyOnceWith("agent_page.upload.failed", error);
+    expect(input_state.draft.read()).toEqual({ text: "原正文", pending_uploads: 0 });
   });
 
   it("编辑锁阻止打开文件选择器", async () => {
@@ -956,15 +911,19 @@ describe("AgentMessageEditor", () => {
     const view = await render_editor({ input_state: input });
     const editor = get_editor(view);
     await set_document(editor, "@角色", 3);
-    await wait_for_element(view, 'button[data-kind="file"]');
-    const options = [...view.querySelectorAll<HTMLButtonElement>('button[data-kind="file"]')];
+    await wait_for_element(view, 'button[data-kind="workspace"], button[data-kind="upload"]');
+    const options = [
+      ...view.querySelectorAll<HTMLButtonElement>(
+        'button[data-kind="workspace"], button[data-kind="upload"]',
+      ),
+    ];
     expect(options.map((option) => option.querySelector("strong")?.textContent)).toEqual([
       "资料/角色设定.xlsx",
       "uploads/角色设定.xlsx",
     ]);
     await act(async () => options[0]!.click());
     expect(editor.state.doc.toString()).toBe('@workspace_file("资料/角色设定.xlsx") ');
-    expect(input.draft.read().attachments).toEqual([]);
+    expect(input.draft.read().pending_uploads).toBe(0);
   });
 
   it("鼠标与键盘共用活动项，回车选择当前行且鼠标移动不滚动菜单", async () => {
@@ -1032,12 +991,10 @@ describe("AgentMessageEditor", () => {
     }
   });
 
-  it("历史消息受理后清空可见正文和附件", async () => {
+  it("历史消息受理后清空正文且不携带原草稿的引用", async () => {
     const view = await create_sending_editor();
     await act(async () =>
-      view.store
-        .get_input()
-        .draft.write({ text: "原草稿", attachments: [uploaded_file("file", null)] }),
+      view.store.get_input().draft.write('原草稿 @upload_file("uploads/file.txt")'),
     );
     await view.key("ArrowUp");
     await view.send();
@@ -1048,11 +1005,10 @@ describe("AgentMessageEditor", () => {
       "/api/agent/message",
       expect.objectContaining({
         text: "历史消息",
-        attachments: [{ kind: "file", uploadId: "file" }],
       }),
     );
     expect(view.editor().state.doc.toString()).toBe("");
-    expect(view.store.get_input().draft.read()).toEqual({ text: "", attachments: [] });
+    expect(view.store.get_input().draft.read()).toEqual({ text: "", pending_uploads: 0 });
     await view.key("ArrowDown");
     expect(view.editor().state.doc.toString()).toBe("");
   });
@@ -1106,17 +1062,15 @@ describe("AgentMessageEditor", () => {
     }
   });
 
-  it("重新挂载恢复历史召回的可见输入与附件", async () => {
+  it("重新挂载恢复历史召回后的可见正文", async () => {
     const view = await create_sending_editor();
     await act(async () =>
-      view.store
-        .get_input()
-        .draft.write({ text: "原草稿", attachments: [uploaded_file("file", null)] }),
+      view.store.get_input().draft.write('原草稿 @upload_file("uploads/file.txt")'),
     );
     await view.key("ArrowUp");
     await view.remount();
     expect(view.editor().state.doc.toString()).toBe("历史消息");
-    expect(view.store.get_input().draft.read().attachments).toEqual([uploaded_file("file", null)]);
+    expect(view.store.get_input().draft.read().text).toBe("历史消息");
   });
 
   /** 同一挂载点复用真实编辑器，重渲染只替换公开输入与操作。 */
@@ -1270,9 +1224,8 @@ function create_input_state(history: readonly string[] = []): TestAgentInputStat
   return session;
 }
 
-/** 按协议保留图片附件顺序。 */
-function image_attachments(...images: string[]): AgentMessageAttachment[] {
-  return images.map((id) => uploaded_file(id));
+function image_references(...images: string[]): string {
+  return images.map((id) => '@image("uploads/' + id + '.png")').join(" ");
 }
 
 /** 使用原生输入事件更新批注，经过 React 表单边界。 */

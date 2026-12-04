@@ -1,8 +1,8 @@
-import { act, StrictMode, useEffect, useState, type JSX } from "react";
+import { act, StrictMode, useEffect, type JSX } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ProjectScopeContext } from "@frontend/app/navigation/project-scope-context";
-import { AgentMessageAttachments } from "./agent-message-attachments";
+import { AgentMentionToken } from "./agent-mention-token";
 import { AgentMarkdown } from "./agent-markdown";
 import { EditorView } from "@codemirror/view";
 
@@ -18,7 +18,7 @@ const mocks = vi.hoisted(() => ({
   project_busy: false,
   lifecycle_busy: false,
   needs_response: false,
-  draft_attachment: false,
+  draft_image: false,
   saved: null as unknown,
   t: (key: string) => key,
   get: (): unknown => mocks.saved,
@@ -39,7 +39,8 @@ vi.mock("@frontend/app/locale/locale-context", () => ({ useI18n: () => ({ t: moc
 vi.mock("@frontend/app/appearance/appearance-context", () => ({
   useAppearance: () => ({ resolved_theme: "light", font_size_preference: "normal" }),
 }));
-vi.mock("@frontend/app/navigation/navigation-context", () => ({
+vi.mock("@frontend/app/navigation/navigation-context", async (original) => ({
+  ...(await original<typeof import("@frontend/app/navigation/navigation-context")>()),
   useAppNavigation: () => ({ agent_input_request: null }),
 }));
 vi.mock("@frontend/app/session/agent/agent-chat-context", async (original) => ({
@@ -64,7 +65,6 @@ vi.mock("@frontend/app/session/project-session-ui-state-context", () => ({
 }));
 vi.mock("./agent-conversation", () => ({
   AgentConversation: function Conversation(): JSX.Element {
-    const [attached, set_attached] = useState(mocks.draft_attachment);
     useEffect(() => {
       mocks.mounts();
       return () => {
@@ -74,27 +74,13 @@ vi.mock("./agent-conversation", () => ({
     return (
       <div>
         <textarea defaultValue="草稿" />
-        <AgentMessageAttachments
-          mode="draft"
-          disabled={false}
-          attachments={
-            attached
-              ? [
-                  {
-                    kind: "file",
-                    uploadId: "draft",
-                    name: "chart.png",
-                    path: "work/chart.png",
-                    size: 1,
-                    imageMimeType: "image/png",
-                  },
-                ]
-              : []
-          }
-          on_remove={() => set_attached(false)}
-          on_retry={() => undefined}
-          on_update_annotation={() => undefined}
-        />
+        {mocks.draft_image && (
+          <AgentMentionToken
+            reference={{ kind: "image", path: "work/chart.png" }}
+            label="chart.png"
+            skills={[]}
+          />
+        )}
         <AgentMarkdown
           text="[报告](work/report.md)\n\n[附件](work/other.md)\n\n[图片](work/chart.png)\n\n[文件](work/data.bin)\n\n[JSON](work/data.json)\n\n[JSONL](work/data.jsonl)"
           streaming={false}
@@ -117,7 +103,7 @@ describe("Agent 文档标签", () => {
     mocks.project_busy = false;
     mocks.lifecycle_busy = false;
     mocks.needs_response = false;
-    mocks.draft_attachment = false;
+    mocks.draft_image = false;
     mocks.saved = null;
     mocks.mounts.mockClear();
     mocks.unmounts.mockClear();
@@ -280,21 +266,19 @@ describe("Agent 文档标签", () => {
     expect(conversation.textContent).toBe(title);
   });
 
-  it("草稿图片打开标签后保留输入与选区，移除引用不关闭预览且正文入口复用标签", async () => {
-    mocks.draft_attachment = true;
+  it("内联图片打开标签后保留输入与选区，正文入口复用标签", async () => {
+    mocks.draft_image = true;
     await render();
     const input = container.querySelector("textarea")!;
     input.value = "继续编辑的草稿";
     input.setSelectionRange(2, 5);
-    await click(container.querySelector(".agent-attachment__body"));
+    await click(container.querySelector(".agent-mention-token"));
     expect(tab("work/chart.png")?.getAttribute("aria-selected")).toBe("true");
     expect(document.querySelector('[data-slot="dialog-content"]')).toBeNull();
     await click(container.querySelector('[role="tab"]'));
     expect(container.querySelector("textarea")).toBe(input);
     expect(input.value).toBe("继续编辑的草稿");
     expect([input.selectionStart, input.selectionEnd]).toEqual([2, 5]);
-    await click(container.querySelector(".agent-attachment__remove"));
-    expect(container.querySelector(".agent-attachment")).toBeNull();
     expect(tab("work/chart.png")).not.toBeNull();
     await open_link("work/chart.png");
     expect(container.querySelectorAll(".media-viewport__viewport")).toHaveLength(1);

@@ -5,7 +5,6 @@ export const en_us_agent_page = {
     save_as: "Save as",
   },
   link: {
-    open: "Open link",
     copy: "Copy link",
     copy_selection: "Copy selected text",
     jump_to_anchor: "Jump to anchor",
@@ -82,9 +81,7 @@ export const en_us_agent_page = {
     no_matches: "No matching items …",
   },
   annotation: {
-    title: "Annotation",
     add: "Add annotation",
-    edit: "Edit annotation",
     selected_text: "Text",
     user_comment: "Annotation",
     comment_placeholder: "Comment on the selected text …",
@@ -148,8 +145,6 @@ export const en_us_agent_page = {
     queue: "Editing queued message",
   },
   queue: {
-    no_message_text: "No message text",
-    attachments: "{count} attachments",
     send_now: "Send now",
     sending: "Sending",
     delete: "Delete message",
@@ -173,12 +168,13 @@ export const en_us_agent_page = {
     output: "Output",
   },
   round: {
+    no_message_text: "No message text",
     running: "Processing for {duration}",
     success: "Completed · {duration}",
     error: "Failed · {duration}",
     stopped: "Stopped · {duration}",
   },
-  upload: { uploading: "Uploading", failed: "Upload failed" },
+  upload: { failed: "Upload failed", image_limit: "A message can include up to {count} images" },
   file_saved: "File saved",
   error: {
     invalid_file_path: "Invalid file path …",

@@ -11,6 +11,7 @@ vi.mock("@frontend/app/locale/locale-context", () => ({
 }));
 
 import {
+  AgentReferenceAnnotationPopover,
   AgentResponseAnnotationEditor,
   AgentResponseAnnotationViewer,
 } from "./agent-response-annotation";
@@ -114,6 +115,51 @@ describe("AgentResponseAnnotation", () => {
       ),
     );
     expect(view.querySelector("p")).toBeNull();
+  });
+
+  it("连续切换不同批注时重置编辑草稿，避免旧评论串台", async () => {
+    const anchor = document.createElement("button");
+    document.body.append(anchor);
+    const on_save = vi.fn();
+    try {
+      await render_view(
+        <AgentReferenceAnnotationPopover
+          anchor={anchor}
+          annotation={{ selectedText: "选文 A", comment: "旧评论 A" }}
+          on_close={vi.fn()}
+          on_save={on_save}
+        />,
+      );
+      const first_input = document.querySelector<HTMLTextAreaElement>(
+        ".agent-annotation-editor__comment",
+      )!;
+      await act(async () => set_textarea_value(first_input, "未保存草稿"));
+
+      await act(async () =>
+        root?.render(
+          <TooltipProvider>
+            <AgentReferenceAnnotationPopover
+              anchor={anchor}
+              annotation={{ selectedText: "选文 B", comment: "原评论 B" }}
+              on_close={vi.fn()}
+              on_save={on_save}
+            />
+          </TooltipProvider>,
+        ),
+      );
+      const second_input = document.querySelector<HTMLTextAreaElement>(
+        ".agent-annotation-editor__comment",
+      )!;
+      expect(second_input.value).toBe("原评论 B");
+      await act(async () =>
+        second_input.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }),
+        ),
+      );
+      expect(on_save).toHaveBeenCalledExactlyOnceWith("原评论 B");
+    } finally {
+      anchor.remove();
+    }
   });
 });
 

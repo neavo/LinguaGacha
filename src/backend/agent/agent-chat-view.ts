@@ -331,7 +331,6 @@ export class AgentChatView {
       kind: "user_message" as const,
       id: input.delivery === "round" ? input.roundId : `user:${record.id}`,
       text: input.message.text,
-      attachments: structuredClone(input.message.attachments),
       createdAt,
     };
     const round = this.state.rounds[input.roundId];

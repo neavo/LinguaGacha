@@ -10,12 +10,18 @@ import { zh_cn_knowledge_page } from "@shared/i18n/resources/zh-CN/knowledge-pag
 const mocks = vi.hoisted(() => ({
   api: vi.fn(),
   navigate_to_agent: vi.fn(),
+  lookup: null as { name: string } | null,
+  clear_lookup: vi.fn(),
   toast: vi.fn(),
   settings: {},
   owner: null as "agent" | null,
 }));
 vi.mock("@frontend/app/navigation/navigation-context", () => ({
-  useAppNavigation: () => ({ navigate_to_agent: mocks.navigate_to_agent }),
+  useAppNavigation: () => ({
+    navigate_to_agent: mocks.navigate_to_agent,
+    skill_lookup_intent: mocks.lookup,
+    clear_skill_lookup_intent: mocks.clear_lookup,
+  }),
 }));
 vi.mock("@frontend/app/desktop/desktop-api", () => ({ api_fetch: mocks.api }));
 vi.mock("@frontend/app/feedback/desktop-toast", () => ({
@@ -65,6 +71,10 @@ describe("知识页面的技能分组", () => {
     mocks.api.mockReset();
     mocks.navigate_to_agent.mockReset();
     mocks.owner = null;
+    mocks.lookup = null;
+    mocks.clear_lookup.mockReset().mockImplementation(() => {
+      mocks.lookup = null;
+    });
     mocks.toast.mockReset();
     container = document.createElement("div");
     document.body.append(container);
@@ -249,5 +259,17 @@ describe("知识页面的技能分组", () => {
     await act(async () => toggle?.click());
     expect(toggle?.getAttribute("aria-pressed")).toBe("false");
     expect(mocks.toast).toHaveBeenCalledExactlyOnceWith(expect.any(String), expect.any(Error));
+  });
+  it("技能引用等待当前快照，消费后直接打开同名用户技能", async () => {
+    const pending = Promise.withResolvers<{ skills: AgentSkillEntry[] }>();
+    mocks.api.mockReturnValueOnce(pending.promise);
+    mocks.lookup = { name: "review" };
+    await render();
+    expect(mocks.clear_lookup).not.toHaveBeenCalled();
+    await act(async () =>
+      pending.resolve({ skills: [skill("review", "builtin"), skill("review", "user")] }),
+    );
+    expect(mocks.clear_lookup).toHaveBeenCalledOnce();
+    expect(container.textContent).toContain("user/review");
   });
 });

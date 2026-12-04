@@ -21,22 +21,18 @@ import type {
   AgentEntry,
   AgentEntryStatus,
   AgentAssistantMessagePart,
-  AgentResponseAnnotationAttachment,
+  AgentSkillSnapshot,
 } from "@shared/agent";
 import { useI18n } from "@frontend/app/locale/locale-context";
 import { AppButton } from "@frontend/widgets/app-button";
 import {
   find_agent_reference_ranges,
-  format_agent_reference_parts,
   resolve_agent_reference_labels,
-  type AgentReference,
   type AgentReferenceRange,
+  type AgentResponseAnnotation,
 } from "@shared/agent-reference";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@frontend/shadcn/tooltip";
-import { AgentFileTrigger } from "./agent-file-trigger";
-import { resolve_agent_reference_file } from "./use-agent-file-action";
+import { AgentMentionToken } from "./agent-mention-token";
 import { AgentMarkdown } from "./lazy-agent-markdown";
-import { AgentMessageAttachments } from "./agent-message-attachments";
 import { useAgentElapsed } from "@frontend/pages/agent-page/agent-entry-status";
 import { AgentStatusMark } from "@frontend/pages/agent-page/agent-status-mark";
 import { useAgentFollowLatest } from "./agent-scroll";
@@ -53,6 +49,7 @@ const AGENT_THINKING_AUTO_COLLAPSE_DELAY_MS = 3_000; // 给用户留出确认终
 /** 页面提供交互与展示设置，时间线事实由各层独立订阅。 */
 type AgentTimelineProps = {
   active?: boolean;
+  skills?: readonly AgentSkillSnapshot[];
   visible_round_ids: readonly string[];
   compact_available: boolean;
   on_compact: () => void;
@@ -61,7 +58,7 @@ type AgentTimelineProps = {
   on_continue: (() => void) | undefined;
   on_edit: (entry: UserEntry | AssistantEntry) => void;
   render_entry_editor?: ((entry: UserEntry | AssistantEntry) => ReactNode | null) | undefined;
-  on_add_annotation: (annotation: AgentResponseAnnotationAttachment) => void;
+  on_add_annotation: (annotation: AgentResponseAnnotation) => void;
   on_fork?: ((roundId: string) => void) | undefined;
   fork_disabled?: boolean | undefined;
   revision_disabled: boolean;
@@ -89,6 +86,7 @@ export function AgentTimeline(props: AgentTimelineProps): JSX.Element {
           <AgentRound
             key={roundId}
             roundId={roundId}
+            skills={props.skills}
             compact_available={props.compact_available}
             on_compact={props.on_compact}
             latest_compaction_id={latestCompactionId}
@@ -119,6 +117,7 @@ type AgentRoundProps = {
   on_compact: () => void;
   latest_compaction_id: string | null;
   roundId: string;
+  skills: readonly AgentSkillSnapshot[] | undefined;
 
   follow_reset_revision: number;
   t: Translate;
@@ -138,11 +137,6 @@ const AgentRound = memo(function AgentRound(props: AgentRoundProps): ReactNode {
   const user = useAgentEntry(props.roundId);
   const { entryIds, latestAssistantId } = useAgentRound(props.roundId);
   if (user?.kind !== "user_message" || user.delivery !== "round") return null;
-  const mention_ranges = find_agent_reference_ranges(user.text);
-  const mention_only =
-    mention_ranges.length === 1 &&
-    mention_ranges[0]?.from === 0 &&
-    mention_ranges[0]?.to === user.text.length;
   const ended = user.status !== "running";
   // 任意已结束轮次可编辑起始输入，助手修订与失败继续只属于最新轮次。
   const latest_ended = props.is_latest_round && ended;
@@ -165,21 +159,7 @@ const AgentRound = memo(function AgentRound(props: AgentRoundProps): ReactNode {
           ) : null
         }
       >
-        {user_editor ?? (
-          <article
-            className="agent-message agent-message--user"
-            data-mention-only={mention_only || undefined}
-          >
-            {user.attachments.length > 0 ? (
-              <AgentMessageAttachments mode="sent" attachments={user.attachments} />
-            ) : null}
-            {user.text === "" ? null : (
-              <p className="agent-message__user-text">
-                {render_agent_mention_text(user.text, mention_ranges)}
-              </p>
-            )}
-          </article>
-        )}
+        {user_editor ?? <AgentUserMessage text={user.text} skills={props.skills} />}
       </AgentMessageFrame>
       {entryIds.map((id) => (
         <AgentRoundItem
@@ -215,19 +195,9 @@ const AgentRoundItem = memo(function AgentRoundItem(
   const entry = useAgentEntry(props.entryId);
   if (entry === undefined) return null;
   if (entry.kind === "user_message") {
-    const ranges = find_agent_reference_ranges(entry.text);
     return (
       <AgentMessageFrame key={entry.id} role="user" actions={null}>
-        <article className="agent-message agent-message--user">
-          {entry.attachments.length > 0 ? (
-            <AgentMessageAttachments mode="sent" attachments={entry.attachments} />
-          ) : null}
-          {entry.text === "" ? null : (
-            <p className="agent-message__user-text">
-              {render_agent_mention_text(entry.text, ranges)}
-            </p>
-          )}
-        </article>
+        <AgentUserMessage text={entry.text} skills={props.skills} />
       </AgentMessageFrame>
     );
   }
@@ -372,7 +342,7 @@ function AgentMessageActions(props: {
   );
 }
 
-/** 复制只取用户正文或助手可见 text part，排除思考内容与附件。 */
+/** 复制取用户正文或助手可见正文，跳过思考内容。 */
 function get_agent_copy_text(entry: UserEntry | AssistantEntry): string {
   if (entry.kind === "user_message") return entry.text;
   return entry.parts
@@ -433,10 +403,35 @@ const AgentEntryView = memo(function AgentEntryView(props: AgentEntryViewProps):
   return render_assistant_entry(entry, props.t, props.follow_reset_revision);
 });
 
+/** 起始消息和插队消息共用正文投影，包括旧版纯附件消息的空正文。 */
+function AgentUserMessage({
+  text,
+  skills,
+}: {
+  text: string;
+  skills: readonly AgentSkillSnapshot[] | undefined;
+}): JSX.Element {
+  const ranges = find_agent_reference_ranges(text);
+  const mention_only = ranges.length === 1 && ranges[0]!.marker === text;
+  return (
+    <article
+      className="agent-message agent-message--user"
+      data-mention-only={mention_only || undefined}
+    >
+      {text !== "" && (
+        <p className="agent-message__user-text">
+          {render_agent_mention_text(text, ranges, skills)}
+        </p>
+      )}
+    </article>
+  );
+}
+
 /** 用已知非重叠范围渲染用户正文。未知 marker 与普通文本保持原样。 */
 function render_agent_mention_text(
   text: string,
   ranges: readonly AgentReferenceRange[],
+  skills: readonly AgentSkillSnapshot[] = [],
 ): ReactNode[] {
   const content: ReactNode[] = [];
   const labels = resolve_agent_reference_labels(ranges);
@@ -448,61 +443,13 @@ function render_agent_mention_text(
         key={`${range.from.toString()}:${range.marker}`}
         reference={range.reference}
         label={labels[index]!}
+        skills={skills}
       />,
     );
     cursor = range.to;
   }
   if (cursor < text.length) content.push(text.slice(cursor));
   return content;
-}
-
-/** 文件块显示带类型的短名称，完整路径用于提示和文件动作。 */
-function AgentMentionToken({
-  reference,
-  label,
-}: {
-  reference: AgentReference;
-  label: string;
-}): JSX.Element {
-  if (reference.kind === "skill")
-    return (
-      <span className="agent-mention-token">
-        <span>{label}</span>
-      </span>
-    );
-  const [prefix, value, suffix] = format_agent_reference_parts({ ...reference, path: label });
-  const text = (
-    <>
-      {prefix}
-      <span>{value}</span>
-      {suffix}
-    </>
-  );
-  const target = resolve_agent_reference_file(reference);
-  return (
-    <Tooltip>
-      {target === null ? (
-        <TooltipTrigger render={<span className="agent-mention-token" />}>{text}</TooltipTrigger>
-      ) : (
-        <AgentFileTrigger
-          {...target}
-          render={
-            <TooltipTrigger
-              render={
-                <button
-                  type="button"
-                  className="agent-mention-token agent-mention-token--interactive"
-                />
-              }
-            />
-          }
-        >
-          {text}
-        </AgentFileTrigger>
-      )}
-      <TooltipContent>{reference.path}</TooltipContent>
-    </Tooltip>
-  );
 }
 
 /** 按供应商顺序展示正文和思考，助手条目统一声明批注范围。 */

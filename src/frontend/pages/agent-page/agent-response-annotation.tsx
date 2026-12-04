@@ -1,4 +1,6 @@
-import type { JSX, ComponentProps } from "react";
+import { useState, type JSX, type ComponentProps } from "react";
+import { Popover } from "@base-ui/react/popover";
+import type { AgentResponseAnnotation } from "@shared/agent-reference";
 import { X } from "lucide-react";
 
 import { useI18n } from "@frontend/app/locale/locale-context";
@@ -145,5 +147,68 @@ export function AgentResponseAnnotationViewer({
         </section>
       )}
     </AgentResponseAnnotationPanel>
+  );
+}
+
+/** 引用块从 CodeMirror 或时间线提供锚点，并按当前写入权限显示批注。 */
+export function AgentReferenceAnnotationPopover({
+  anchor,
+  annotation,
+  on_close,
+  on_save,
+  final_focus,
+}: {
+  anchor: HTMLElement;
+  annotation: AgentResponseAnnotation;
+  on_close: () => void;
+  on_save?: ((comment: string) => void) | undefined;
+  final_focus?: (() => HTMLElement | null) | undefined;
+}): JSX.Element {
+  const { t } = useI18n();
+  // 连续切换不同批注块时按目标引用身份重置评论草稿，避免旧评论串台。
+  const [draft, set_draft] = useState({ source: annotation, comment: annotation.comment });
+  const comment = draft.source === annotation ? draft.comment : annotation.comment;
+  return (
+    <Popover.Root
+      open
+      onOpenChange={(open) => {
+        if (!open) on_close();
+      }}
+    >
+      <Popover.Portal>
+        <Popover.Positioner
+          anchor={anchor}
+          className="isolate z-(--ui-layer-popover) [-webkit-app-region:no-drag]"
+          side="top"
+          align="start"
+          sideOffset={6}
+          collisionPadding={8}
+        >
+          <Popover.Popup
+            className="outline-none"
+            initialFocus={on_save === undefined}
+            finalFocus={final_focus ?? (() => anchor)}
+          >
+            {on_save === undefined ? (
+              <AgentResponseAnnotationViewer
+                aria-label={t("agent_page.annotation.user_comment")}
+                selected_text={annotation.selectedText}
+                comment={annotation.comment}
+                on_cancel={on_close}
+              />
+            ) : (
+              <AgentResponseAnnotationEditor
+                aria-label={t("agent_page.annotation.user_comment")}
+                selected_text={annotation.selectedText}
+                comment={comment}
+                on_comment_change={(next) => set_draft({ source: annotation, comment: next })}
+                on_submit={() => on_save(comment)}
+                on_cancel={on_close}
+              />
+            )}
+          </Popover.Popup>
+        </Popover.Positioner>
+      </Popover.Portal>
+    </Popover.Root>
   );
 }

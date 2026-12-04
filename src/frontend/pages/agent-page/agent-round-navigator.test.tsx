@@ -24,7 +24,6 @@ function make_user_round(
     delivery: "round",
     id,
     text,
-    attachments: [],
     status,
     createdAt: 1_000,
     endedAt: status === "running" ? null : 2_000,
@@ -38,7 +37,6 @@ function make_steer(id: string, text: string): AgentEntry {
     delivery: "steer",
     id,
     text,
-    attachments: [],
     status: "success",
     createdAt: 1_500,
     endedAt: 1_500,
@@ -333,7 +331,7 @@ describe("AgentRoundNavigator", () => {
 
     await hover_trigger(items[1]!);
     expect(document.querySelector(".agent-round-nav__user")?.textContent).toBe(
-      "agent_page.queue.no_message_text",
+      "agent_page.round.no_message_text",
     );
     expect(document.querySelector(".agent-round-nav__assistant")?.textContent).toBe(
       "agent_page.status.running",

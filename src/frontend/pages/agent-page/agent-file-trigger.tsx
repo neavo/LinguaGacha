@@ -4,7 +4,7 @@ import { AppContextMenuItem } from "@frontend/widgets/app-context-menu";
 import { AgentLinkMenu } from "./agent-link-menu";
 import { useAgentFileAction, type AgentFileTarget } from "./use-agent-file-action";
 
-/** 文件链接、正文图片和文件附件共用唯一动作入口。 */
+/** 助手回复中的文件链接和图片共用文件动作入口。 */
 export function AgentFileTrigger({
   render,
   children,

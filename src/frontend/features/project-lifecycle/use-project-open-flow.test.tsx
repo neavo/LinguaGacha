@@ -11,6 +11,7 @@ import { useProjectOpenFlow } from "./use-project-open-flow";
 
 const mocks = vi.hoisted(() => ({
   api: vi.fn(),
+  upload: vi.fn(),
   loaded: vi.fn(),
   pick: vi.fn<() => Promise<DesktopPathPickResult>>(),
   error: vi.fn(),
@@ -24,6 +25,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock("@frontend/app/desktop/desktop-api", async (original) => ({
   ...(await original<typeof import("@frontend/app/desktop/desktop-api")>()),
   api_fetch: mocks.api,
+  api_upload: mocks.upload,
 }));
 vi.mock("@frontend/app/state/use-desktop-state", () => ({ useDesktopState: () => mocks.state }));
 vi.mock("@frontend/app/feedback/desktop-toast", () => ({
@@ -162,22 +164,22 @@ it("草稿为空时授权回收，登记目标后等待列表刷新", async () =
   );
   mocks.state.open_projects.push(temporary);
   const draft = temporary.agentChat.get_input().draft;
-  for (const value of [
-    { text: "草稿", attachments: [] },
-    {
-      text: "",
-      attachments: [
-        { kind: "upload", id: "pending", name: "image.png", size: 1, status: "uploading" },
-      ],
-    },
-  ] as const) {
-    draft.write(value);
-    await act(async () => flow.open_project("saved.lg"));
-    expect(mocks.api).toHaveBeenLastCalledWith("/api/session/project/open", { path: "saved.lg" });
-  }
+  draft.write("草稿");
+  await act(async () => flow.open_project("saved.lg"));
+  expect(mocks.api).toHaveBeenLastCalledWith("/api/session/project/open", { path: "saved.lg" });
+
+  draft.clear();
+  const pending = Promise.withResolvers<unknown>();
+  mocks.upload.mockReturnValueOnce(pending.promise);
+  const uploading = draft.upload_images([new File([], "image.png")], vi.fn());
+  await act(async () => flow.open_project("saved.lg"));
+  expect(mocks.api).toHaveBeenLastCalledWith("/api/session/project/open", { path: "saved.lg" });
+  draft.cancel_uploads();
+  pending.resolve(undefined);
+  await uploading;
   expect(mocks.state.refresh_projects).not.toHaveBeenCalled();
 
-  draft.write({ text: "  ", attachments: [] });
+  draft.write("  ");
   const project = { projectId: "opened", path: "E:/resolved.lg" };
   const refresh = Promise.withResolvers<readonly ProjectStore[]>();
   mocks.api.mockResolvedValueOnce({ project });

@@ -146,10 +146,10 @@ export function AgentInlineEditor(props: AgentInlineEditorProps): JSX.Element {
                           size="sm"
                           disabled={!can_submit}
                           aria-label={t("app.action.save")}
-                          aria-busy={status === "saving" || undefined}
+                          aria-busy={status === "saving" || uploads_pending || undefined}
                           aria-keyshortcuts="Enter"
                         >
-                          {status === "saving" ? (
+                          {status === "saving" || uploads_pending ? (
                             <LoaderCircle className="animate-spin" aria-hidden="true" />
                           ) : null}
                           <span>{t("app.action.save")}</span>

@@ -134,7 +134,6 @@ describe("AgentResponseAnnotationSelection", () => {
       textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })),
     );
     expect(on_add).toHaveBeenCalledWith({
-      kind: "response_annotation",
       selectedText: "第一段正文",
       comment: "请改写",
     });

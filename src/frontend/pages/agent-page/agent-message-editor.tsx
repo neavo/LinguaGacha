@@ -1,17 +1,19 @@
 import {
-  find_agent_reference_ranges,
   format_agent_reference,
-  format_agent_reference_parts,
-  resolve_agent_reference_labels,
-  type AgentReferenceRange,
+  read_agent_image_paths,
+  type AgentReference,
+  type AgentResponseAnnotation,
 } from "@shared/agent-reference";
-import { resolve_raster_image_extension } from "@shared/image-formats";
+import {
+  resolve_raster_image_extension,
+  SUPPORTED_RASTER_IMAGE_MIMES,
+} from "@shared/image-formats";
 import {
   normalize_source_paths,
   read_file_path,
   read_file_paths,
 } from "@frontend/app/desktop/source-paths";
-import { push_toast } from "@frontend/app/feedback/desktop-toast";
+import { push_error_toast, push_toast } from "@frontend/app/feedback/desktop-toast";
 import { useAgentMentionFiles } from "./use-agent-mention-files";
 import {
   type JSX,
@@ -25,7 +27,7 @@ import {
   type RefObject,
   type ReactNode,
 } from "react";
-import { FileText, Paperclip, Sparkles, SquareSlash } from "lucide-react";
+import { Icon, Paperclip, SquareSlash } from "lucide-react";
 
 import { defaultKeymap, history, historyKeymap, isolateHistory } from "@codemirror/commands";
 import {
@@ -33,24 +35,14 @@ import {
   Compartment,
   EditorSelection,
   EditorState,
-  StateField,
   Transaction,
   type TransactionSpec,
 } from "@codemirror/state";
-import {
-  Decoration,
-  EditorView,
-  WidgetType,
-  drawSelection,
-  keymap,
-  placeholder,
-  type DecorationSet,
-} from "@codemirror/view";
+import { EditorView, drawSelection, keymap, placeholder } from "@codemirror/view";
 
 import {
   AGENT_MESSAGE_IMAGE_LIMIT,
   type AgentMessageInput,
-  type AgentResponseAnnotationAttachment,
   type AgentSkillSnapshot,
 } from "@shared/agent";
 import { useAppearance } from "@frontend/app/appearance/appearance-context";
@@ -68,21 +60,24 @@ import {
   type AgentMentionCandidate,
   type AgentMentionInstruction,
 } from "./agent-mention";
-import type { AgentDraftAttachment } from "@frontend/app/session/agent/agent-input-draft";
-import { AgentMessageAttachments } from "./agent-message-attachments";
 import { FileDropTarget } from "@frontend/widgets/interactions/file-drop-target";
 import {
   AppDropdownMenu,
   AppDropdownMenuContent,
   AppDropdownMenuItem,
   AppDropdownMenuTrigger,
+  AppDropdownMenuSeparator,
 } from "@frontend/widgets/app-dropdown-menu";
+import { useAgentReferenceAction } from "./use-agent-reference-action";
+import { agent_reference_icons, describe_agent_reference_tooltip } from "./agent-reference-display";
+import { AgentReferenceAnnotationPopover } from "./agent-response-annotation";
 import {
-  resolve_agent_reference_file,
-  useAgentCopyText,
-  useAgentFileAction,
-  type AgentFileTarget,
-} from "./use-agent-file-action";
+  find_mention_token,
+  mention_tokens_field,
+  read_mention_range,
+  read_token_reference,
+  resolve_token_range,
+} from "./agent-reference-widget";
 
 /** 光标前当前 @ 查询范围。 */
 type MentionQuery = {
@@ -97,7 +92,7 @@ type InstructionTrigger = Readonly<{ from: number; at: number; text: string }>;
 /** 页面动作通过编辑器事务同步草稿，选区与焦点由 CodeMirror 管理。 */
 export type AgentMessageEditorHandle = {
   append_draft: (text: string, selection?: Readonly<{ from: number; to: number }>) => boolean;
-  add_response_annotation: (annotation: AgentResponseAnnotationAttachment) => void;
+  add_response_annotation: (annotation: AgentResponseAnnotation) => void;
   insert_files: (files: readonly File[]) => void;
   insert_file_references: (paths: readonly string[]) => void;
   focus: () => void;
@@ -142,27 +137,10 @@ const input_state_sync_annotations = [Transaction.addToHistory.of(false)];
 const theme_compartment = new Compartment();
 const read_only_compartment = new Compartment();
 const placeholder_compartment = new Compartment();
-const mention_file_nodes = new WeakMap<HTMLElement, AgentFileTarget>(); // 点击只读挂载在块上的文件目标。
-const FILE_CLICK_MAX_DISTANCE_PX = 4; // 区分点击和从文件块开始的拖选。
+const FILE_CLICK_MAX_DISTANCE_PX = 4; // 区分点击和从引用块开始的拖选。
 
-// 引用块只依赖正文，技能列表仅影响候选菜单。
-const mention_tokens_field = StateField.define<DecorationSet>({
-  create: (state) => create_mention_token_decorations(state.doc.toString()),
-  update(tokens, transaction) {
-    return transaction.docChanged
-      ? create_mention_token_decorations(transaction.newDoc.toString())
-      : tokens;
-  },
-  /** 绘制与光标导航共用引用块范围。 */
-  provide(field) {
-    return [
-      EditorView.decorations.from(field),
-      EditorView.atomicRanges.of((view) => view.state.field(field)),
-    ];
-  },
-});
+/** 主输入与原位编辑共享正文引用和键盘交互。 */
 
-/** 主输入与原位编辑共享正文、附件和键盘交互，按草稿 revision 同步 CodeMirror。 */
 export function AgentMessageEditor(props: AgentMessageEditorProps): JSX.Element {
   const { locale, t } = useI18n();
   const { resolved_theme } = useAppearance();
@@ -190,39 +168,41 @@ export function AgentMessageEditor(props: AgentMessageEditorProps): JSX.Element 
   const menu_index_ref = useRef(0);
   const last_query_key_ref = useRef("");
   const instruction_trigger_ref = useRef<InstructionTrigger | null>(null); // 用户尚未接管的代写 @
-  // 草稿拥有当前可见正文，历史浏览只缓存列表与原正文，附件继续属于草稿。
+  // 草稿拥有当前正文，历史浏览只缓存列表与原正文。
   const input_state_ref = useRef(props.input_state);
   const input_history_navigation_ref = useRef<{
     texts: readonly string[]; // 本次浏览沿用固定顺序，回执更新历史时继续使用
     index: number;
-    original_text: string; // 只恢复正文，附件保留当前上传与编辑结果
+    original_text: string;
   } | null>(null);
   const draft = useSyncExternalStore(
     props.input_state.draft.subscribe,
     props.input_state.draft.read,
   );
-  const draft_attachments = draft.attachments;
   const [mention_query, set_mention_query] = useState<MentionQuery | null>(null);
-  const uploads_pending = draft_attachments.some((attachment) => attachment.kind === "upload");
+  const uploads_pending = draft.pending_uploads > 0;
   const [menu_index_value, set_menu_index] = useState(0);
   const [menu_suppressed, set_menu_suppressed] = useState(false);
-  const [file_menu, set_file_menu] = useState<{
+  const [reference_menu, set_reference_menu] = useState<{
     x: number;
     y: number;
-    target: AgentFileTarget;
-  } | null>(null);
-  const file_action = useAgentFileAction();
-  const copy_file_path = useAgentCopyText();
-  const file_action_ref = useRef(file_action);
-  file_action_ref.current = file_action; // 现有 CodeMirror 实例读取最新工程上下文。
+    node: HTMLElement;
+    reference: AgentReference;
+  } | null>(null); // 右键引用块弹出菜单的屏幕坐标与目标锚点
+  const [annotation, set_annotation] = useState<{
+    node: HTMLElement;
+    reference: Extract<AgentReference, { kind: "annotation" }>;
+  } | null>(null); // 当前打开的批注编辑/查看浮层锚点
+  const reference_action = useAgentReferenceAction();
+  const reference_action_ref = useRef(reference_action); // CodeMirror 扩展只创建一次，经 ref 读取最新动作分发器
+  reference_action_ref.current = reference_action;
+  const tooltip_context = useRef({ skills: props.skills, locale }); // 悬停扩展按需读取最新技能描述与语言
+  tooltip_context.current = { skills: props.skills, locale };
 
   const mention_query_text = mention_query?.text;
   const file_query = useAgentMentionFiles(
     !assistant_editing && mention_query_text !== undefined && !props.read_only && !menu_suppressed,
-    draft_attachments
-      .filter((file) => file.kind === "file")
-      .map((file) => file.uploadId)
-      .join("|"),
+    uploads_pending,
   );
   const candidate_groups =
     assistant_editing || mention_query_text === undefined
@@ -244,8 +224,7 @@ export function AgentMessageEditor(props: AgentMessageEditorProps): JSX.Element 
   const menu_open =
     !assistant_editing && mention_query !== null && !editor_read_only && !menu_suppressed;
   const menu_index = Math.max(0, Math.min(menu_index_value, matching_candidates.length - 1));
-  const has_sendable_content =
-    draft.text.trim() !== "" || (!assistant_editing && draft_attachments.length > 0);
+  const has_sendable_content = draft.text.trim() !== "";
   const can_append_files = !editor_read_only && !assistant_editing;
   const actions = props.render_actions(
     { has_content: has_sendable_content, uploads_pending },
@@ -289,8 +268,8 @@ export function AgentMessageEditor(props: AgentMessageEditorProps): JSX.Element 
   useEffect(() => {
     const host = host_ref.current;
     if (host === null) return;
-    let file_press: { node: HTMLElement; x: number; y: number } | null = null;
-    // 光标查询变化才更新候选菜单，正文与附件直接订阅共享草稿。
+    let reference_press: { node: HTMLElement; x: number; y: number } | null = null;
+    // 光标查询变化才更新候选菜单，正文直接同步到共享草稿。
     const update_mention_query = (state: EditorState): void => {
       const query = find_mention_query(state);
       const query_key =
@@ -314,7 +293,18 @@ export function AgentMessageEditor(props: AgentMessageEditorProps): JSX.Element 
             ),
             placeholder_compartment.of(placeholder(placeholder_text)),
             mention_tokens_field,
-            create_app_editor_text_hover_extension(read_mention_hover, { hideOnChange: true }),
+            create_app_editor_text_hover_extension(
+              (view, pos, side) => {
+                const range = read_mention_range(view, pos, side);
+                if (range === null) return null;
+                const { skills, locale } = tooltip_context.current;
+                return {
+                  ...range,
+                  text: describe_agent_reference_tooltip(range.reference, skills, locale),
+                };
+              },
+              { hideOnChange: true },
+            ),
             drawSelection(),
             history(),
             EditorView.lineWrapping,
@@ -322,37 +312,39 @@ export function AgentMessageEditor(props: AgentMessageEditorProps): JSX.Element 
               blur: () => set_menu_suppressed(true),
               keydown: (event) => event.key === "Enter" && event.isComposing,
               mousedown: (event) => {
-                const node = find_mention_file_node(event);
-                file_press =
+                const node = find_mention_token(event);
+                reference_press =
                   event.button === 0 && node !== null
                     ? { node, x: event.clientX, y: event.clientY }
                     : null;
                 return false; // 让 CodeMirror 照常处理光标和拖选。
               },
               click: (event, view) => {
-                const press = file_press;
-                file_press = null;
+                const press = reference_press;
+                reference_press = null;
                 if (
                   event.button !== 0 ||
                   press === null ||
-                  press.node !== find_mention_file_node(event) ||
+                  press.node !== find_mention_token(event) ||
                   !view.state.selection.main.empty ||
                   Math.hypot(event.clientX - press.x, event.clientY - press.y) >
                     FILE_CLICK_MAX_DISTANCE_PX
                 )
                   return false;
-                const target = mention_file_nodes.get(press.node);
-                if (target === undefined || !file_action_ref.current.can_open(target)) return false;
-                void file_action_ref.current.run(target);
-                return true;
+                const reference = read_token_reference(press.node);
+                if (reference === undefined) return false;
+                return reference_action_ref.current.run_primary(reference, () => {
+                  if (reference.kind === "annotation")
+                    set_annotation({ node: press.node, reference });
+                });
               },
               contextmenu: (event, view) => {
-                const node = find_mention_file_node(event);
+                const node = find_mention_token(event);
                 // 选区的编辑命令由 Electron 原生菜单承接。
                 if (node === null || !view.state.selection.main.empty) return false;
-                const target = mention_file_nodes.get(node);
-                if (target === undefined || !file_action_ref.current.can_open(target)) return false;
-                set_file_menu({ x: event.clientX, y: event.clientY, target });
+                const reference = read_token_reference(node);
+                if (reference === undefined) return false;
+                set_reference_menu({ x: event.clientX, y: event.clientY, node, reference });
                 return true;
               },
               // 跳过 CodeMirror 的文件读取，让事件冒泡到所在区域的 FileDropTarget。
@@ -414,10 +406,7 @@ export function AgentMessageEditor(props: AgentMessageEditorProps): JSX.Element 
                   );
                   if (!from_history) input_history_navigation_ref.current = null;
                   const draft = input_state_ref.current.draft;
-                  const current = draft.read();
-                  const text = state.doc.toString();
-                  // 正文相同就沿用共享草稿，回填与相同文本替换不会产生回流。
-                  if (current.text !== text) draft.write({ ...current, text });
+                  draft.write(state.doc.toString());
                 }
                 update_mention_query(state);
               }
@@ -445,6 +434,17 @@ export function AgentMessageEditor(props: AgentMessageEditorProps): JSX.Element 
     if (view.state.doc.toString() === current.text) return;
     write_agent_message_text(view, current.text, input_state_sync_annotations);
   }, [props.input_state, input_revision, draft.text]);
+
+  useEffect(() => {
+    const draft = props.input_state.draft;
+    return draft.bind_reference_insertion((marker) => {
+      const view = view_ref.current;
+      if (view === null || view.state.readOnly || view.state.doc.toString() !== draft.read().text)
+        return false;
+      insert_reference_text(view, marker, false);
+      return true;
+    });
+  }, [props.input_state.draft]);
 
   useEffect(() => {
     view_ref.current?.dispatch({
@@ -560,80 +560,85 @@ export function AgentMessageEditor(props: AgentMessageEditorProps): JSX.Element 
   };
   select_candidate_ref.current = select_candidate;
 
-  /** 同步更新异步判定、可见附件与跨路由草稿，唯一数组同时拥有混排顺序。 */
-  const write_draft_attachments = useCallback((attachments: AgentDraftAttachment[]): void => {
-    const draft = input_state_ref.current.draft;
-    draft.write({ ...draft.read(), attachments });
-  }, []);
-
-  /** 一次事务替换选区，文件块可与普通正文并排。 */
   const insert_file_references = (paths: readonly string[]): void => {
     const view = view_ref.current;
     if (!can_append_files || view === null || paths.length === 0) return;
-    const { from, to } = view.state.selection.main;
-    const before = from > 0 && !/\s/u.test(view.state.sliceDoc(from - 1, from)) ? " " : "";
-    const after = /\s/u.test(view.state.sliceDoc(to, to + 1)) ? "" : " ";
-    const markers = paths.map((path) => format_agent_reference({ kind: "file", path }));
-    const text = before + markers.join(" ") + after;
-    view.dispatch({
-      changes: { from, to, insert: text },
-      selection: EditorSelection.cursor(from + text.length),
-    });
-    view.focus();
+    insert_reference_text(
+      view,
+      paths.map((path) => format_agent_reference({ kind: "file", path })).join(" "),
+    );
   };
 
-  /** 超限批次的本机图片保留原始目录，虚拟图片继续作为附件。 */
+  /** 超限批次中的本机图片保留为路径。剪贴板图片只能使用剩余视觉额度。 */
   const insert_files = (files: Iterable<File>): void => {
     if (!can_append_files || view_ref.current === null) return;
-    let images: File[] = [];
+    const images: File[] = [];
     const other_files: File[] = [];
     for (const file of files) {
-      (resolve_raster_image_extension(file.name) === null ? other_files : images).push(file);
+      const is_image =
+        SUPPORTED_RASTER_IMAGE_MIMES.has(file.type) ||
+        resolve_raster_image_extension(file.name) !== null;
+      (is_image ? images : other_files).push(file);
     }
-    // 从权威草稿读取，连续输入在 React 重绘前也会计入上传占位。
-    const existing_image_count = props.input_state.draft.read().attachments.filter((attachment) => {
-      if (attachment.kind === "file") return attachment.imageMimeType !== null;
-      return (
-        attachment.kind === "upload" && resolve_raster_image_extension(attachment.name) !== null
-      );
-    }).length;
+    const draft = input_state_ref.current.draft;
+    const { text, pending_uploads } = draft.read();
+    const remaining = Math.max(
+      0,
+      AGENT_MESSAGE_IMAGE_LIMIT - read_agent_image_paths(text).size - pending_uploads,
+    );
     const { paths, skipped } = read_file_paths(other_files);
-    if (existing_image_count + images.length > AGENT_MESSAGE_IMAGE_LIMIT) {
-      images = images.filter((image) => {
+    let uploads = images;
+    if (images.length > remaining) {
+      const clipboard_images = images.filter((image) => {
         const path = read_file_path(image);
         if (path === null) return true;
         paths.push(path);
         return false;
       });
+      uploads = clipboard_images.slice(0, remaining);
+      if (uploads.length < clipboard_images.length)
+        push_toast(
+          "warning",
+          t("agent_page.upload.image_limit", { count: AGENT_MESSAGE_IMAGE_LIMIT.toString() }),
+        );
     }
     insert_file_references(normalize_source_paths(paths));
-    if (images.length > 0) void props.input_state.draft.append(images);
+    void draft.upload_images(uploads, (error) =>
+      push_error_toast(t("agent_page.upload.failed"), error),
+    );
     if (skipped.length > 0)
       push_toast("warning", t("agent_page.error.invalid_file_path"), {
         description: skipped.join("\n"),
       });
   };
 
-  /** 按混合附件列表的原始索引删除，并同步权威草稿。 */
-  const remove_attachment = (index: number): void => {
-    write_draft_attachments(
-      input_state_ref.current.draft
-        .read()
-        .attachments.filter((_, attachment_index) => attachment_index !== index),
-    );
-  };
+  const menu =
+    reference_menu === null
+      ? null
+      : reference_action.build_menu(reference_menu.reference, () => {
+          if (reference_menu.reference.kind === "annotation")
+            set_annotation({ node: reference_menu.node, reference: reference_menu.reference });
+        });
 
-  /** 附件组件只提交用户意图，Composer 仍在当前权威草稿中按原索引写入。 */
-  const update_annotation = (index: number, comment: string): void => {
-    const current = input_state_ref.current.draft.read().attachments;
-    const annotation = current[index];
-    if (annotation?.kind !== "response_annotation") return;
-    write_draft_attachments(
-      current.map((attachment, attachment_index) =>
-        attachment_index === index ? { ...annotation, comment } : attachment,
-      ),
-    );
-  };
+  /** 删除和编辑各占一次撤销，浮层只保留锚点并在写入时实时解析最新区间。 */
+  function change_reference(node: HTMLElement, insert: string): void {
+    const view = view_ref.current;
+    if (view === null || view.state.readOnly) return;
+    const range = resolve_token_range(view, node);
+    if (range === null) return;
+    const { from, to } = range;
+    // 删除块时顺手清理两侧重复空格或行首残留单空格。
+    const remove_space =
+      insert === "" &&
+      view.state.sliceDoc(to, to + 1) === " " &&
+      (from === view.state.doc.lineAt(from).from || view.state.sliceDoc(from - 1, from) === " ");
+    view.dispatch({
+      changes: { from, to: to + Number(remove_space), insert },
+      selection: EditorSelection.cursor(from + insert.length),
+      annotations: isolateHistory.of("full"),
+    });
+    view.focus();
+  }
 
   useImperativeHandle(props.ref, () => ({
     insert_files,
@@ -659,14 +664,10 @@ export function AgentMessageEditor(props: AgentMessageEditorProps): JSX.Element 
       view.focus();
       return true;
     },
-    /** 复制批注后加入当前草稿，助手历史编辑遵循纯正文边界。 */
     add_response_annotation(annotation) {
-      if (editor_read_only || assistant_editing) return;
-      write_draft_attachments([
-        ...input_state_ref.current.draft.read().attachments,
-        structuredClone(annotation),
-      ]);
-      view_ref.current?.focus();
+      const view = view_ref.current;
+      if (view === null || view.state.readOnly || assistant_editing) return;
+      insert_reference_text(view, format_agent_reference({ kind: "annotation", ...annotation }));
     },
     /** 页面动作完成后将焦点交回当前编辑器。 */
     focus() {
@@ -679,11 +680,8 @@ export function AgentMessageEditor(props: AgentMessageEditorProps): JSX.Element 
     const view = view_ref.current;
     if (view === null || !actions.can_submit) return;
     const draft = input_state_ref.current.draft.read();
-    if (draft.attachments.some((attachment) => attachment.kind === "upload")) return;
-    props.on_submit({
-      text: draft.text.trim(),
-      attachments: draft.attachments.filter((attachment) => attachment.kind !== "upload"),
-    });
+    if (draft.pending_uploads > 0) return;
+    props.on_submit({ text: draft.text.trim() });
   };
   submit_ref.current = submit;
 
@@ -744,25 +742,13 @@ export function AgentMessageEditor(props: AgentMessageEditorProps): JSX.Element 
             )}
         </div>
       )}
-      {!assistant_editing && draft_attachments.length > 0 ? (
-        /* 权威草稿 revision 变化时重建局部展开态，避免旧索引指向新附件。 */
-        <AgentMessageAttachments
-          key={input_revision}
-          mode="draft"
-          attachments={draft_attachments}
-          disabled={editor_read_only}
-          on_update_annotation={update_annotation}
-          on_remove={remove_attachment}
-          on_retry={(id) => props.input_state.draft.retry(id)}
-        />
-      ) : null}
       <div className="agent-composer__editor">
         <div ref={host_ref} className="agent-composer__input" />
       </div>
       <AppDropdownMenu
-        open={file_menu !== null}
+        open={reference_menu !== null}
         onOpenChange={(open) => {
-          if (!open) set_file_menu(null);
+          if (!open) set_reference_menu(null);
         }}
       >
         <AppDropdownMenuTrigger
@@ -770,30 +756,53 @@ export function AgentMessageEditor(props: AgentMessageEditorProps): JSX.Element 
           nativeButton={false}
           aria-hidden
           tabIndex={-1}
-          className="agent-composer__file-menu-anchor"
-          style={{ left: file_menu?.x, top: file_menu?.y }}
+          className="agent-composer__reference-menu-anchor"
+          style={{ left: reference_menu?.x, top: reference_menu?.y }}
         />
-        {file_menu !== null ? (
+        {menu !== null ? (
           <AppDropdownMenuContent
             align="start"
             matchTriggerWidth={false}
             finalFocus={() => view_ref.current?.contentDOM}
           >
-            {file_action.menu_items(file_menu.target).map(({ label, run }) => (
+            {menu.items.map(({ label, run }) => (
               <AppDropdownMenuItem key={label} onClick={run}>
                 {t(label)}
               </AppDropdownMenuItem>
             ))}
-            <AppDropdownMenuItem
-              onClick={() =>
-                void copy_file_path(file_menu.target.source?.path ?? file_menu.target.path)
-              }
-            >
-              {t("agent_page.link.copy")}
-            </AppDropdownMenuItem>
+            {!editor_read_only && reference_menu !== null && (
+              <>
+                <AppDropdownMenuSeparator />
+                <AppDropdownMenuItem
+                  variant="destructive"
+                  onClick={() => change_reference(reference_menu.node, "")}
+                >
+                  {t("app.action.delete")}
+                </AppDropdownMenuItem>
+              </>
+            )}
           </AppDropdownMenuContent>
         ) : null}
       </AppDropdownMenu>
+      {annotation !== null && (
+        <AgentReferenceAnnotationPopover
+          anchor={annotation.node}
+          annotation={annotation.reference}
+          on_close={() => set_annotation(null)}
+          final_focus={() => view_ref.current?.contentDOM ?? null}
+          on_save={
+            editor_read_only
+              ? undefined
+              : (comment) => {
+                  change_reference(
+                    annotation.node,
+                    format_agent_reference({ ...annotation.reference, comment }),
+                  );
+                  set_annotation(null);
+                }
+          }
+        />
+      )}
       <input
         ref={file_input_ref}
         className="agent-composer__file-input"
@@ -814,12 +823,7 @@ export function AgentMessageEditor(props: AgentMessageEditorProps): JSX.Element 
 
   /** 所有分组共用连续 option 索引，使键盘导航与 aria-activedescendant 指向同一项。 */
   function render_candidate(candidate: AgentMentionCandidate, index: number): JSX.Element {
-    const Icon =
-      candidate.kind === "instruction"
-        ? candidate.icon
-        : candidate.kind === "skill"
-          ? Sparkles
-          : FileText;
+    const InstructionIcon = candidate.kind === "instruction" ? candidate.icon : null;
     const disabled = candidate.kind === "instruction" && candidate.disabled;
     return (
       <Tooltip key={candidate.key}>
@@ -842,7 +846,13 @@ export function AgentMessageEditor(props: AgentMessageEditorProps): JSX.Element 
                 tabIndex={-1}
                 onClick={() => select_candidate(candidate)}
               >
-                <Icon aria-hidden="true" />
+                {candidate.kind === "instruction" && InstructionIcon !== null ? (
+                  <InstructionIcon aria-hidden="true" />
+                ) : (
+                  candidate.kind !== "instruction" && (
+                    <Icon iconNode={agent_reference_icons[candidate.kind]} aria-hidden="true" />
+                  )
+                )}
                 <strong>{candidate.title}</strong>
                 <small>{candidate.description}</small>
               </button>
@@ -1024,104 +1034,18 @@ function find_mention_query(state: EditorState): MentionQuery | null {
   return { from, to: selection.head, text: match[2] ?? "" };
 }
 
-/** 把完整引用投影成原子视觉块，底层文档仍保留完整稳定协议。 */
-function create_mention_token_decorations(text: string): DecorationSet {
-  const ranges = find_agent_reference_ranges(text);
-  const labels = resolve_agent_reference_labels(ranges);
-  return Decoration.set(
-    ranges.map((range, index) =>
-      Decoration.replace({
-        widget: new MentionTokenWidget(range, labels[index]!),
-        inclusive: false,
-      }).range(range.from, range.to),
-    ),
-    true,
-  );
-}
-
-/** CodeMirror 从块起点报告悬停，按指针一侧找到对应的装饰范围。 */
-function read_mention_hover(view: EditorView, pos: number, side: -1 | 1) {
-  const point = side < 0 ? pos - 1 : pos;
-  const token = view.state.field(mention_tokens_field).iter(point);
-  if (token.value !== null && token.to === point) token.next(); // 相邻块共用边界，跳过已结束的块。
-  const widget = token.value?.spec.widget;
-  if (token.from > point || !(widget instanceof MentionTokenWidget) || widget.path === null)
-    return null;
-  return { from: token.from, to: token.to, text: widget.path };
-}
-
-/** 文件名在引用块的内层节点，按外层节点取得文件动作。 */
-function find_mention_file_node(event: MouseEvent): HTMLElement | null {
-  return event.target instanceof Element
-    ? event.target.closest<HTMLElement>(".agent-mention-token--interactive")
-    : null;
-}
-
-/** 引用块把光标限制在完整标记两侧。 */
-class MentionTokenWidget extends WidgetType {
-  private static readonly CURSOR_GAP_PX = 1;
-  private readonly file: AgentFileTarget | null;
-  private readonly range: AgentReferenceRange;
-  private readonly label: string;
-
-  /** 文件目标随装饰创建，鼠标事件复用该目标。 */
-  public constructor(range: AgentReferenceRange, label: string) {
-    super();
-    this.range = range;
-    this.label = label;
-    this.file = resolve_agent_reference_file(range.reference);
-  }
-
-  /** 同名文件可改变旧块的标签，因此标签也参与 DOM 复用。 */
-  public override eq(widget: WidgetType): boolean {
-    return (
-      widget instanceof MentionTokenWidget &&
-      widget.range.marker === this.range.marker &&
-      widget.label === this.label
-    );
-  }
-
-  /** 文件块只把点击和菜单所需事件交给编辑器。 */
-  public override ignoreEvent(event: Event): boolean {
-    return (
-      this.file === null ||
-      (event.type !== "mousedown" && event.type !== "click" && event.type !== "contextmenu")
-    );
-  }
-
-  /** 悬浮提示使用原始文件路径。 */
-  public get path(): string | null {
-    return this.range.reference.kind === "skill" ? null : this.range.reference.path;
-  }
-
-  /** 创建与时间线共用样式的紧凑块。 */
-  public override toDOM(): HTMLElement {
-    const token = document.createElement("span");
-    const text = document.createElement("span");
-    token.className = "agent-mention-token";
-    const { reference } = this.range;
-    if (reference.kind === "skill") {
-      text.textContent = this.label;
-      token.append(text);
-    } else {
-      const [prefix, value, suffix] = format_agent_reference_parts({
-        ...reference,
-        path: this.label,
-      });
-      text.textContent = value;
-      token.append(prefix, text, suffix);
-    }
-    if (this.file !== null) {
-      token.classList.add("agent-mention-token--interactive");
-      mention_file_nodes.set(token, this.file);
-    }
-    return token;
-  }
-
-  /** 把 marker 两侧文档位置映射到视觉块边界。 */
-  public override coordsAt(dom: HTMLElement, pos: number) {
-    const rect = dom.getBoundingClientRect();
-    const x = pos === 0 ? rect.left : rect.right + MentionTokenWidget.CURSOR_GAP_PX;
-    return { left: x, right: x, top: rect.top, bottom: rect.bottom };
-  }
+/** 上传只在当前光标插入，保持用户焦点和选中的文字。 */
+function insert_reference_text(view: EditorView, marker: string, focus = true): void {
+  const selection = view.state.selection.main;
+  const { from, to } = focus ? selection : { from: selection.head, to: selection.head };
+  const before = from > 0 && !/\s/u.test(view.state.sliceDoc(from - 1, from)) ? " " : "";
+  const after = /\s/u.test(view.state.sliceDoc(to, to + 1)) ? "" : " ";
+  const insert = before + marker + after;
+  view.dispatch({
+    changes: { from, to, insert },
+    selection: focus || selection.empty ? EditorSelection.cursor(from + insert.length) : undefined,
+    annotations: isolateHistory.of("full"),
+    scrollIntoView: focus,
+  });
+  if (focus) view.focus();
 }

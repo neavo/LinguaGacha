@@ -244,7 +244,7 @@ function AgentRoundPreview({ round_id }: { round_id: string }): JSX.Element | nu
   return (
     <div className="agent-round-nav__preview">
       <p className="agent-round-nav__user" data-empty={user_text === "" || undefined}>
-        {user_text || t("agent_page.queue.no_message_text")}
+        {user_text || t("agent_page.round.no_message_text")}
       </p>
       <p className="agent-round-nav__assistant" data-empty={assistant_text === "" || undefined}>
         {assistant_text || t(AGENT_STATUS_LABEL_KEYS[user.status])}

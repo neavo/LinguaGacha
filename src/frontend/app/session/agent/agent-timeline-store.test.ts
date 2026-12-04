@@ -51,7 +51,6 @@ it("快照替换清除旧轮次、操作状态和条目，并通知被移除条�
       id: "round",
       delivery: "round",
       text: "输入",
-      attachments: [],
       createdAt: 1,
       status: "running",
       endedAt: null,

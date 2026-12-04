@@ -2,6 +2,8 @@ import { createContext, useContext } from "react";
 import type {
   AgentInputRequest,
   ProofreadingLookupIntent,
+  SkillLookupIntent,
+  FilesLookupIntent,
   RouteId,
 } from "@frontend/app/navigation/types";
 
@@ -11,6 +13,12 @@ export type AppNavigationContextValue = {
   navigate_to_agent: (request: AgentInputRequest) => void;
   clear_agent_input_request: () => void;
   navigate_to_route: (route_id: RouteId) => void;
+  skill_lookup_intent: SkillLookupIntent | null;
+  navigate_to_skill: (name: string) => void;
+  clear_skill_lookup_intent: () => void;
+  files_lookup_intent: FilesLookupIntent | null;
+  navigate_to_file: (file_path: string) => void;
+  clear_files_lookup_intent: () => void;
   proofreading_lookup_intent: ProofreadingLookupIntent | null;
   push_proofreading_lookup_intent: (intent: ProofreadingLookupIntent) => void;
   clear_proofreading_lookup_intent: () => void;

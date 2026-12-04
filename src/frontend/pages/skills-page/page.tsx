@@ -31,6 +31,7 @@ import "./skills-page.css";
 
 // 设置页与技能编辑器都可改变列表，回切先展示最近快照，再读取当前事实。
 let last_snapshot: AgentSkillsSnapshot | undefined;
+const EMPTY_SKILLS = { skills: [] } satisfies AgentSkillsSnapshot;
 
 type SkillsPageEntry = { kind: "personality" } | { kind: "skill"; skill: AgentSkillIdentity };
 
@@ -59,13 +60,33 @@ function SkillsList({
 }): JSX.Element {
   const { t, locale } = useI18n();
   const state = useSkillsState(active);
-  const { navigate_to_agent } = useAppNavigation();
+  const { navigate_to_agent, skill_lookup_intent, clear_skill_lookup_intent } = useAppNavigation();
   const [guide_open, set_guide_open] = useState(false);
   const locked = Object.values(useRuntimeSnapshot().projects ?? {}).some(
     (project) => project.agent,
   ); // 技能存于应用目录，只与 AGENT 互斥。
   const builtin = state.snapshot.skills.filter((skill) => skill.source === "builtin");
   const user = state.snapshot.skills.filter((skill) => skill.source === "user");
+  // 收到当前快照后消费技能跳转意图，优先命中已启用且为用户来源的同名技能。
+  useEffect(() => {
+    if (!skill_lookup_intent || !state.snapshot_loaded) return;
+    const matches = state.snapshot.skills.filter(({ name }) => name === skill_lookup_intent.name);
+    const skill =
+      matches.find(({ source, enabled }) => source === "user" && enabled) ??
+      matches.find(({ enabled }) => enabled) ??
+      matches.find(({ source }) => source === "user") ??
+      matches[0];
+    clear_skill_lookup_intent();
+    if (skill !== undefined)
+      on_open({ kind: "skill", skill: { source: skill.source, name: skill.name } });
+  }, [
+    skill_lookup_intent,
+    state.snapshot_loaded,
+    state.snapshot.skills,
+    clear_skill_lookup_intent,
+    on_open,
+  ]);
+
   const reorder = useReorder({
     ids: user.map((skill) => skill.name),
     disabled: state.pending || locked,
@@ -192,7 +213,7 @@ function SortableSkillRow({
 function useSkillsState(active: boolean) {
   const { settings_snapshot } = useDesktopState();
   const { t } = useI18n();
-  const [snapshot, set_snapshot] = useState<AgentSkillsSnapshot>(last_snapshot ?? { skills: [] });
+  const [snapshot, set_snapshot] = useState<AgentSkillsSnapshot>();
   const [status, set_status] = useState<"loading" | "ready" | "error">(
     last_snapshot ? "ready" : "loading",
   );
@@ -254,7 +275,8 @@ function useSkillsState(active: boolean) {
   }
 
   return {
-    snapshot,
+    snapshot: snapshot ?? last_snapshot ?? EMPTY_SKILLS,
+    snapshot_loaded: snapshot !== undefined,
     retry: () => set_retry_count((count) => count + 1),
     status,
     pending,

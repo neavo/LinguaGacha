@@ -7,7 +7,6 @@ export const ko_kr_agent_page = {
     save_as: "다른 이름으로 저장",
   },
   link: {
-    open: "링크 열기",
     copy: "링크 복사",
     copy_selection: "선택한 텍스트 복사",
     jump_to_anchor: "앵커로 이동",
@@ -84,9 +83,7 @@ export const ko_kr_agent_page = {
     no_matches: "일치하는 항목이 없습니다 …",
   },
   annotation: {
-    title: "주석",
     add: "주석 추가",
-    edit: "주석 수정",
     selected_text: "텍스트",
     user_comment: "주석",
     comment_placeholder: "선택한 텍스트에 대한 의견을 입력하세요 …",
@@ -150,8 +147,6 @@ export const ko_kr_agent_page = {
     queue: "대기 중인 메시지 수정 중",
   },
   queue: {
-    no_message_text: "메시지 본문 없음",
-    attachments: "첨부 파일 {count}개",
     send_now: "지금 전송",
     sending: "전송 중",
     delete: "메시지 삭제",
@@ -174,12 +169,16 @@ export const ko_kr_agent_page = {
     output: "출력",
   },
   round: {
+    no_message_text: "메시지 본문 없음",
     running: "처리 중 {duration}",
     success: "완료 · {duration}",
     error: "실패 · {duration}",
     stopped: "중지됨 · {duration}",
   },
-  upload: { uploading: "업로드 중", failed: "업로드 실패" },
+  upload: {
+    failed: "업로드 실패",
+    image_limit: "메시지당 이미지는 최대 {count}장까지 보낼 수 있습니다",
+  },
   file_saved: "파일을 저장했습니다",
   error: {
     invalid_file_path: "유효하지 않은 파일 경로 …",
