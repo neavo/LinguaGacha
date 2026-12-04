@@ -7,6 +7,7 @@ import type { AppLanguage } from "../../domain/app-language";
 
 const ACTIVE_PING_URL = "https://lg-metrics.neavo.me/ping";
 const ACTIVE_PING_TIMEOUT_MS = 8_000;
+const UTC8_OFFSET_MS = 8 * 60 * 60 * 1000; // 与服务端 lg-metrics 东八区日活口径一致
 const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu;
 const PLATFORMS = new Set(["win32", "darwin", "linux"]);
 const ARCHES = new Set(["x64", "arm64", "ia32"]);
@@ -17,7 +18,7 @@ type ActivePingOptions = {
   signal: AbortSignal;
 };
 
-/** 旧记录缺少有效日期时仍可复用设备身份；严格相等即可完成 UTC 判重。 */
+/** 旧记录缺少有效日期时仍可复用设备身份；严格相等即可完成东八区按日判重。 */
 async function read_state(file: string): Promise<{ id: string; last_day?: unknown } | null> {
   try {
     const state: unknown = JSON.parse(await fs.readFile(file, "utf8"));
@@ -46,7 +47,7 @@ export async function send_desktop_active_ping(options: ActivePingOptions): Prom
   if (options.signal.aborted) return;
   try {
     const file = path.join(app.getPath("userData"), "active-ping.json");
-    const today = new Date().toISOString().slice(0, 10);
+    const today = new Date(Date.now() + UTC8_OFFSET_MS).toISOString().slice(0, 10);
     let state = await read_state(file);
     if (state?.last_day === today) return;
     if (!state) {
