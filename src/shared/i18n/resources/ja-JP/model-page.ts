@@ -104,7 +104,7 @@ export const ja_jp_model_page = {
     },
     name: {
       title: "表示名",
-      description: "アプリ内でこのプロバイダーを見分けるための名前です",
+      description: "アプリ内での識別に使用します",
       placeholder: "表示名を入力 …",
     },
     api_url: {

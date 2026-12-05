@@ -1,6 +1,7 @@
 import { Select as SelectPrimitive } from "@base-ui/react/select";
 
 import { cn } from "@frontend/shadcn/classnames";
+import { FIELD_CONTROL_CLASS } from "@frontend/shadcn/field-styles";
 import { ChevronDownIcon, ChevronUpIcon } from "lucide-react";
 
 /** 保留底层泛型值和受控选择协议。 */
@@ -42,7 +43,8 @@ function SelectTrigger({
       data-slot="select-trigger"
       data-size={size}
       className={cn(
-        "flex w-fit min-w-32 items-center justify-between gap-1.5 rounded-lg border border-input bg-popover py-2 pr-2 pl-2.5 text-[length:var(--ui-font-size-13)] whitespace-nowrap transition-colors outline-none select-none focus-visible:border-ring disabled:cursor-not-allowed disabled:bg-muted/50 disabled:opacity-50 aria-invalid:border-destructive aria-invalid:bg-destructive/5 data-placeholder:text-muted-foreground data-[size=default]:h-8 data-[size=sm]:h-7 data-[size=sm]:rounded-[min(var(--radius-md),10px)] *:data-[slot=select-value]:line-clamp-1 *:data-[slot=select-value]:flex *:data-[slot=select-value]:items-center *:data-[slot=select-value]:gap-1.5 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
+        FIELD_CONTROL_CLASS,
+        "flex w-fit min-w-32 items-center justify-between gap-1.5 py-2 pr-2 pl-2.5 whitespace-nowrap select-none data-placeholder:text-muted-foreground data-[size=default]:h-8 data-[size=sm]:h-7 data-[size=sm]:rounded-[min(var(--radius-md),10px)] *:data-[slot=select-value]:line-clamp-1 *:data-[slot=select-value]:flex *:data-[slot=select-value]:items-center *:data-[slot=select-value]:gap-1.5 disabled:[&_svg]:text-control-disabled-foreground [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
         className,
       )}
       {...props}

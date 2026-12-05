@@ -94,7 +94,7 @@ export const zh_cn_model_page = {
     },
     name: {
       title: "显示名称",
-      description: "用于在应用内识别此供应商",
+      description: "用于应用内识别",
       placeholder: "请输入显示名称 …",
     },
     api_url: {

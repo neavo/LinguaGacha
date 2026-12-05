@@ -403,7 +403,7 @@ LinguaGacha 是一台面向长时间文本翻译与校对的本地桌面工作�
 
 ### Inputs, Select & Segmented Controls
 
-- **单行输入与选择框**：`Input` 与 `SelectTrigger` 统一高 `32px`（紧凑 `sm` 为 `28px`）、`4px` 圆角、`--ui-font-size-13` 字号、`popover` 承载面、`1px` `input` 边框。`focus-visible` 边框切为 `ring`；只读与禁用态切为 `muted` 50% 浅底；无效态使用 `destructive` 边框与 5% 红底。
+- **单行输入与选择框**：`Input` 与 `SelectTrigger` 统一高 `32px`（紧凑 `sm` 为 `28px`）、`4px` 圆角、`--ui-font-size-13` 字号、`popover` 承载面、`1px` `input` 边框。`focus-visible` 边框切为 `ring`；只读与禁用态使用不透明沉降面（`--ui-control-disabled-surface`）与静音文字（`--ui-control-disabled-foreground`），保留实心 `1px` 边框而非整块降透明度；无效态使用 `destructive` 边框与 5% 红底。
 - **菜单与下拉选项**：`Select`、下拉菜单 (`AppDropdownMenu`) 与右键菜单 (`AppContextMenu`) 中的单选项左内边距为 `12px` 以承接选择轨，尾部仅在含子菜单箭头或快捷键时预留空间。
 - **局部分段标签** (`Tabs`)：容器高 `32px`、`muted` 底、`4px` 内边距；激活项高 `24px`、最小宽 `64px`、`popover` 面配极轻阴影。仅用于同一任务对象的局部视图切换（如工具输入与输出）。
 - **单选分段开关** (`SegmentedToggle`)：选项高 `28px`、最小宽 `64px`、共享外框仅首尾 `4px` 圆角，选中项使用 `primary` 暖橙填充与 `primary-foreground` 文字。

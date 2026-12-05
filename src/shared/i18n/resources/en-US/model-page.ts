@@ -106,7 +106,7 @@ export const en_us_model_page = {
     },
     name: {
       title: "Display name",
-      description: "Identifies this provider in the app",
+      description: "Used for in-app identification",
       placeholder: "Enter a display name …",
     },
     api_url: {

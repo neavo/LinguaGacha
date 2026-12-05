@@ -133,6 +133,13 @@
   --sidebar-border: #d2d7df;
   --sidebar-ring: #d97924;
   --ui-group-surface: color-mix(in srgb, var(--muted) 58%, var(--popover));
+  /* 表单禁用与只读态使用不透明沉降面与显式静音文字，避免在 group 卡片上与底色融合或被 UA 灰字二次弱化。 */
+  --ui-control-disabled-surface: color-mix(in srgb, var(--muted) 72%, var(--border) 28%);
+  --ui-control-disabled-foreground: color-mix(
+    in srgb,
+    var(--muted-foreground) 90%,
+    var(--foreground) 10%
+  );
   --ui-card-border-hover: color-mix(in srgb, var(--border) 68%, var(--primary) 32%);
   --ui-shadow-overlay: 0 18px 48px -24px color-mix(in srgb, var(--foreground) 30%, transparent);
   /* Portal 只消费语义层；阻断式反馈固定高于普通浮层。 */
@@ -226,6 +233,8 @@ svg {
   --color-chart-1: var(--chart-1);
   --color-ring: var(--ring);
   --color-input: var(--input);
+  --color-control-disabled: var(--ui-control-disabled-surface);
+  --color-control-disabled-foreground: var(--ui-control-disabled-foreground);
   --color-border: var(--border);
   --color-destructive: var(--ui-failure);
   --color-success: var(--ui-success);
@@ -292,6 +301,12 @@ svg {
   --sidebar-accent-foreground: #eef1f5;
   --sidebar-border: #303640;
   --sidebar-ring: #f4a261;
+  --ui-control-disabled-surface: color-mix(in srgb, var(--background) 75%, var(--card) 25%);
+  --ui-control-disabled-foreground: color-mix(
+    in srgb,
+    var(--muted-foreground) 72%,
+    var(--background) 28%
+  );
   --ui-shadow-overlay: 0 24px 52px -20px color-mix(in srgb, black 72%, transparent);
   --ui-table-divider: color-mix(in srgb, var(--border) 80%, transparent);
   --ui-table-divider-soft: color-mix(in srgb, var(--border) 62%, transparent);

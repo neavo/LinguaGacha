@@ -107,7 +107,7 @@ export const pt_br_model_page = {
     },
     name: {
       title: "Nome de exibição",
-      description: "Identifica este provedor no aplicativo",
+      description: "Usado para identificação no aplicativo",
       placeholder: "Digite um nome de exibição …",
     },
     api_url: {

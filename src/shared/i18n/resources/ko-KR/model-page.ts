@@ -101,7 +101,7 @@ export const ko_kr_model_page = {
     },
     name: {
       title: "표시 이름",
-      description: "앱에서 이 공급자를 구분하는 데 사용합니다",
+      description: "앱 내 식별에 사용합니다",
       placeholder: "표시 이름 입력 …",
     },
     api_url: {

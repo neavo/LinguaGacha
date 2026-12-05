@@ -3,16 +3,18 @@ import { cva, type VariantProps } from "class-variance-authority";
 
 import { cn } from "@frontend/shadcn/classnames";
 import { Button } from "@frontend/shadcn/button";
+import { FIELD_SURFACE_CLASS } from "@frontend/shadcn/field-styles";
 import { Input } from "@frontend/shadcn/input";
-import { Textarea } from "@frontend/shadcn/textarea";
 
+/** 组合单行输入框与行内附加区，外框状态只跟随主输入控件，避免内部按钮禁用误触发整组禁用态。 */
 function InputGroup({ className, ...props }: React.ComponentProps<"div">) {
   return (
     <div
       data-slot="input-group"
       role="group"
       className={cn(
-        "group/input-group relative flex h-8 w-full min-w-0 items-center rounded-lg border border-input bg-popover transition-colors outline-none in-data-[slot=combobox-content]:focus-within:border-inherit has-disabled:bg-muted/50 has-disabled:opacity-50 has-[[data-slot=input-group-control]:focus-visible]:border-ring has-[[data-slot=input-group-control]:read-only]:bg-muted/50 has-[[data-slot][aria-invalid=true]]:border-destructive has-[[data-slot][aria-invalid=true]]:bg-destructive/5 has-[>[data-align=block-end]]:h-auto has-[>[data-align=block-end]]:flex-col has-[>[data-align=block-start]]:h-auto has-[>[data-align=block-start]]:flex-col has-[>textarea]:h-auto has-[>[data-align=block-end]]:[&>input]:pt-3 has-[>[data-align=block-start]]:[&>input]:pb-3 has-[>[data-align=inline-end]]:[&>input]:pr-1.5 has-[>[data-align=inline-start]]:[&>input]:pl-1.5",
+        FIELD_SURFACE_CLASS,
+        "group/input-group relative flex h-8 w-full min-w-0 items-center has-[[data-slot=input-group-control]:disabled]:cursor-not-allowed has-[[data-slot=input-group-control]:disabled]:bg-control-disabled has-[[data-slot=input-group-control]:focus-visible]:border-ring has-[[data-slot=input-group-control]:read-only]:bg-control-disabled has-[[data-slot][aria-invalid=true]]:border-destructive has-[[data-slot][aria-invalid=true]]:bg-destructive/5 has-[>[data-align=inline-end]]:[&>input]:pr-1.5 has-[>[data-align=inline-start]]:[&>input]:pl-1.5",
         className,
       )}
       {...props}
@@ -20,18 +22,15 @@ function InputGroup({ className, ...props }: React.ComponentProps<"div">) {
   );
 }
 
+/** 行内附加区的起止排列样式。 */
 const input_group_addon_variants = cva(
-  "flex h-auto cursor-text items-center justify-center gap-2 py-1.5 text-sm font-medium text-muted-foreground select-none group-data-[disabled=true]/input-group:opacity-50 [&>svg:not([class*='size-'])]:size-4",
+  "flex h-auto cursor-text items-center justify-center gap-2 py-1.5 text-sm font-medium text-muted-foreground select-none group-has-[[data-slot=input-group-control]:disabled]/input-group:text-control-disabled-foreground [&>svg:not([class*='size-'])]:size-4",
   {
     variants: {
       align: {
         "inline-start":
           "order-first pl-2 has-[>button]:ml-[-0.3rem] has-[>span>button]:ml-[-0.3rem]",
         "inline-end": "order-last pr-2 has-[>button]:mr-[-0.3rem] has-[>span>button]:mr-[-0.3rem]",
-        "block-start":
-          "order-first w-full justify-start px-2.5 pt-2 group-has-[>input]/input-group:pt-2 [.border-b]:pb-2",
-        "block-end":
-          "order-last w-full justify-start px-2.5 pb-2 group-has-[>input]/input-group:pb-2 [.border-t]:pt-2",
       },
     },
     defaultVariants: {
@@ -40,6 +39,7 @@ const input_group_addon_variants = cva(
   },
 );
 
+/** 承接输入框两侧的按钮或后缀文本，点击非按钮区域时将焦点交给主输入框。 */
 function InputGroupAddon({
   className,
   align = "inline-start",
@@ -62,13 +62,12 @@ function InputGroupAddon({
   );
 }
 
+/** 输入框内嵌按钮的紧凑尺寸变体。 */
 const input_group_button_variants = cva("flex items-center gap-2 text-sm shadow-none", {
   variants: {
     size: {
       xs: "h-6 gap-1 rounded-[calc(var(--radius)-3px)] px-1.5 [&>svg:not([class*='size-'])]:size-3.5",
-      sm: "",
       "icon-xs": "size-6 rounded-[calc(var(--radius)-3px)] p-0 has-[>svg]:p-0",
-      "icon-sm": "size-8 p-0 has-[>svg]:p-0",
     },
   },
   defaultVariants: {
@@ -76,6 +75,7 @@ const input_group_button_variants = cva("flex items-center gap-2 text-sm shadow-
   },
 });
 
+/** 组合输入框内的轻量操作按钮。 */
 function InputGroupButton({
   className,
   type = "button",
@@ -95,11 +95,12 @@ function InputGroupButton({
   );
 }
 
+/** 组合输入框内的静态后缀文本，颜色继承附加区以同步响应禁用态。 */
 function InputGroupText({ className, ...props }: React.ComponentProps<"span">) {
   return (
     <span
       className={cn(
-        "flex items-center gap-2 text-sm text-muted-foreground [&_svg]:pointer-events-none [&_svg:not([class*='size-'])]:size-4",
+        "flex items-center gap-2 text-sm [&_svg]:pointer-events-none [&_svg:not([class*='size-'])]:size-4",
         className,
       )}
       {...props}
@@ -107,12 +108,13 @@ function InputGroupText({ className, ...props }: React.ComponentProps<"span">) {
   );
 }
 
+/** 组合输入框的主输入控件，去掉自身外框与底色，保留禁用/只读文字色以覆盖浏览器 UA 样式。 */
 function InputGroupInput({ className, ...props }: React.ComponentProps<"input">) {
   return (
     <Input
       data-slot="input-group-control"
       className={cn(
-        "flex-1 rounded-none border-0 bg-transparent read-only:bg-transparent disabled:bg-transparent disabled:opacity-100 aria-invalid:bg-transparent",
+        "flex-1 rounded-none border-0 bg-transparent read-only:bg-transparent disabled:bg-transparent aria-invalid:bg-transparent",
         className,
       )}
       {...props}
@@ -120,24 +122,4 @@ function InputGroupInput({ className, ...props }: React.ComponentProps<"input">)
   );
 }
 
-function InputGroupTextarea({ className, ...props }: React.ComponentProps<"textarea">) {
-  return (
-    <Textarea
-      data-slot="input-group-control"
-      className={cn(
-        "flex-1 resize-none rounded-none border-0 bg-transparent py-2 read-only:bg-transparent disabled:bg-transparent disabled:opacity-100 aria-invalid:bg-transparent",
-        className,
-      )}
-      {...props}
-    />
-  );
-}
-
-export {
-  InputGroup,
-  InputGroupAddon,
-  InputGroupButton,
-  InputGroupText,
-  InputGroupInput,
-  InputGroupTextarea,
-};
+export { InputGroup, InputGroupAddon, InputGroupButton, InputGroupText, InputGroupInput };
