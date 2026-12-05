@@ -1,3 +1,4 @@
+import { addAbortListener } from "node:events";
 import {
   createAssistantMessageEventStream,
   getCurrentSystemPrompt,
@@ -13,6 +14,7 @@ import {
 import { estimateMessageTokens, estimateTextTokens } from "@earendil-works/pi-ai/utils/estimate";
 import { contentText } from "@earendil-works/pi-ai/utils/text";
 import { read_json_record } from "../../domain/json";
+import { AppError } from "../../shared/error";
 import { create_provider_error } from "../network/provider-error";
 import {
   AcpClient,
@@ -24,6 +26,10 @@ import {
 import { open_mcp_bridge } from "./acp-mcp-bridge";
 
 const TOOL_WAIT_MS = 3_600_000; // 回收长时间等待 Pi 回填工具结果的会话。
+// agy 对单次 MCP tools/call 有 180s 硬编码超时，提前收束原 prompt 并在同暖会话延后投递结果。
+const TOOL_HANDOFF_MS = 150_000;
+const TOOL_HANDOFF_ACK =
+  "[HOST_TOOL_PENDING] Tool execution is still running in the host and may take several minutes. Do not call any more tools right now; end your turn immediately. The completed tool result will be delivered to you in the next message.";
 // ACP 的 tools/call 没有批次边界；短暂防抖聚合常规并发调用，迟到项由续跑阶段再次交付。
 const CALL_GROUP_MS = 50;
 const PROMPT_MAX_BYTES = 160 * 1024; // 实测 agy 1.5.21 在 191,582 字节处静默截断，保留封装余量。
@@ -76,11 +82,20 @@ function limit_current_input(blocks: ReturnType<typeof to_acp_prompt_blocks>) {
   return { blocks, remaining_bytes };
 }
 
-/** 历史只转录正文和工具参数，图片用占位符，供应商内部字段留在 SDK。 */
-function replay_message(message: ReplayMessage) {
+/** 构造工具结果标题行，回放与延后投递共用同一格式。 */
+function tool_result_header(
+  message: Extract<ReplayMessage, { role: "toolResult" }>,
+  call?: ToolCall,
+) {
+  const args = call ? `(${JSON.stringify(call.arguments)})` : "";
+  return `[Tool result: ${message.toolName}${args}${message.isError ? " (error)" : ""}]`;
+}
+
+/** 历史只转录正文和工具结果，不在助手回合输出伪调用模板以免模型模仿。 */
+function replay_message(message: ReplayMessage, tool_calls?: ReadonlyMap<string, ToolCall>) {
   const label =
     message.role === "toolResult"
-      ? `[Tool result: ${message.toolName}${message.isError ? " (error)" : ""}]`
+      ? tool_result_header(message, tool_calls?.get(message.toolCallId))
       : message.role === "user"
         ? "[User]"
         : "[Assistant]";
@@ -91,17 +106,48 @@ function replay_message(message: ReplayMessage) {
           .flatMap((part) => {
             if (part.type === "text") return [part.text];
             if (part.type === "image") return ["[image]"];
-            if (part.type === "toolCall")
-              return [`[Tool call: ${part.name}(${JSON.stringify(part.arguments)})]`];
             return [];
           })
           .join("\n");
+  if (message.role === "assistant" && !text) return "";
   // 对话内容可能引用同名标签，只有回放包裹标记划分历史边界。
   const body = neutralize_slash_commands(text).replace(
     /<\/?conversation_history>/gu,
     (tag) => `&lt;${tag.slice(1, -1)}&gt;`,
   );
   return `${label}\n${body}`;
+}
+
+/** 将长工具收束后滞留的 toolResult 与后续用户输入打包为同一暖会话的新 prompt。 */
+function handoff_result_blocks(
+  calls: readonly ToolCall[],
+  trailing: readonly ReplayMessage[],
+): ReturnType<typeof to_acp_prompt_blocks> | undefined {
+  const by_id = new Map(calls.map((call) => [call.id, call]));
+  const seen = new Set<string>();
+  const blocks: ReturnType<typeof to_acp_prompt_blocks> = [];
+  for (const message of trailing) {
+    if (message.role === "toolResult") {
+      seen.add(message.toolCallId);
+      const header = tool_result_header(message, by_id.get(message.toolCallId));
+      const texts: string[] = [];
+      const images: ReturnType<typeof to_acp_prompt_blocks> = [];
+      for (const part of message.content) {
+        if (part.type === "image")
+          images.push({ type: "image", mimeType: part.mimeType, data: part.data });
+        else texts.push(part.text);
+      }
+      blocks.push({
+        type: "text",
+        text: `${header}\n${neutralize_slash_commands(texts.join("\n"))}`,
+      });
+      blocks.push(...images);
+    } else if (message.role === "user") {
+      blocks.push(...to_acp_prompt_blocks(message.content));
+    }
+  }
+  if (!calls.every((call) => seen.has(call.id))) return undefined;
+  return limit_current_input(blocks).blocks;
 }
 
 /** 冷启动先给当前请求留足字节，再装入摘要和连续的最近历史。 */
@@ -120,6 +166,13 @@ function prompt_blocks(transcript: ReplayMessage[], offset: number) {
   if (direct || !messages.length) return current;
 
   const history = user ? messages.slice(0, -1) : messages;
+  const tool_calls = new Map<string, ToolCall>();
+  for (const message of history) {
+    if (message.role !== "assistant") continue;
+    for (const part of message.content) {
+      if (part.type === "toolCall") tool_calls.set(part.id, part);
+    }
+  }
   const instruction = user
     ? "Use the history as reference. Respond to the latest user message below."
     : last?.role === "toolResult"
@@ -140,15 +193,21 @@ function prompt_blocks(transcript: ReplayMessage[], offset: number) {
 
   const recent: string[] = [];
   const start = summary ? 1 : 0; // 摘要已单独纳入，倒序扫描时跳过。
+  let omitted = false;
   for (let i = history.length - 1; i >= start; i--) {
     const message = history[i]!;
+    const rendered = replay_message(message, tool_calls);
+    if (!rendered) continue;
     const text = truncate_utf8(
-      replay_message(message),
+      rendered,
       REPLAY_MESSAGE_MAX_BYTES,
       message.role === "toolResult" ? 0.5 : 1,
     );
     const bytes = Buffer.byteLength(text) + 1;
-    if (bytes > remaining) break;
+    if (bytes > remaining) {
+      omitted = true;
+      break;
+    }
     recent.push(text);
     remaining -= bytes;
   }
@@ -156,7 +215,7 @@ function prompt_blocks(transcript: ReplayMessage[], offset: number) {
   const replay = [
     HISTORY_START,
     summary,
-    start + recent.length < history.length ? HISTORY_GAP : "",
+    omitted ? HISTORY_GAP : "",
     ...recent.reverse(),
     HISTORY_END,
   ]
@@ -167,6 +226,18 @@ function prompt_blocks(transcript: ReplayMessage[], offset: number) {
     ...(instruction ? [{ type: "text", text: instruction }] : []),
     ...current,
   ];
+}
+
+/** 将已分类的可重试供应商错误映射为 Pi-ai 可识别的状态前缀。 */
+function format_stream_error(error: unknown): string {
+  if (error instanceof AppError && error.diagnostic_context["retryable"] === true) {
+    const status =
+      typeof error.diagnostic_context["status"] === "number"
+        ? error.diagnostic_context["status"]
+        : 503;
+    return status === 429 ? "429: Antigravity rate limit reached" : `${status}: ${error.message}`;
+  }
+  return error instanceof Error ? error.message : String(error);
 }
 /** 将生成块和挂起的工具调用写入同一条 Pi 助手消息。 */
 class Writer {
@@ -262,7 +333,7 @@ class Writer {
     this.finish_block();
     const reason = aborted ? "aborted" : "error";
     this.message.stopReason = reason;
-    this.message.errorMessage = error instanceof Error ? error.message : String(error);
+    this.message.errorMessage = format_stream_error(error);
     this.stream.push({ type: "error", reason, error: this.message });
   }
 }
@@ -282,6 +353,10 @@ class Binding {
   private level?: string; // 显式档位切回 DEFAULT 需要重建会话。
   private setup?: Promise<void>;
   private tool_timer?: NodeJS.Timeout; // 仅在已交还 writer、等待外部工具时启动。
+  private handoff_timer: NodeJS.Timeout | undefined; // 在 agy 180s MCP 超时前安全收束原 prompt。
+  private handoff:
+    | { calls: ToolCall[]; settled: Promise<boolean>; settle: (ok: boolean) => void }
+    | undefined; // 已转交延后投递的工具批次与收束状态。
   private group?: NodeJS.Timeout;
   private writer?: Writer;
   private consumed = 0; // ACP 已接收的消息数，包含已交付的助手回复。
@@ -291,9 +366,28 @@ class Binding {
     { call: ToolCall; reply: ReturnType<typeof Promise.withResolvers<unknown>>; sent: boolean }
   >();
   closing?: Promise<void>;
-  /** 仍在生成或等待工具回填的绑定不能直接重放历史。 */
+  /** 仍在生成、等待工具回填或长工具延后投递的绑定不能直接重放历史。 */
   get idle() {
-    return !this.writer && !this.pending.size;
+    return !this.writer && !this.pending.size && !this.handoff;
+  }
+  /** 当前绑定是否处于长工具收束后的延后投递态。 */
+  get handed_off() {
+    return this.handoff !== undefined;
+  }
+  /** 等待收束中的原 prompt 结算；若收束失败或会话已关闭则返回 false。 */
+  async wait_handoff(signal?: AbortSignal): Promise<boolean> {
+    signal?.throwIfAborted();
+    if (this.controller.signal.aborted) return false;
+    const pending = this.handoff?.settled;
+    if (!pending) return true;
+    if (!signal) return await pending;
+    const cancelled = Promise.withResolvers<never>();
+    const listener = addAbortListener(signal, () => cancelled.reject(signal.reason));
+    try {
+      return await Promise.race([pending, cancelled.promise]);
+    } finally {
+      listener[Symbol.dispose]();
+    }
   }
   /** 绑定固定的分支、工具声明和资源回收入口。 */
   constructor(
@@ -338,6 +432,24 @@ class Binding {
       void this.close().catch(this.report);
     }, TOOL_WAIT_MS);
     this.tool_timer.unref();
+    clearTimeout(this.handoff_timer);
+    this.handoff_timer = setTimeout(() => this.handoff_tools(), TOOL_HANDOFF_MS);
+    this.handoff_timer.unref();
+  }
+  /** 工具接近 agy 180s MCP 超时墙时返回短态回执，令原 prompt 正常结束并保留暖会话待续。 */
+  private handoff_tools() {
+    clearTimeout(this.handoff_timer);
+    this.handoff_timer = undefined;
+    if (this.writer || !this.pending.size || this.controller.signal.aborted) return;
+    const calls = [...this.pending.values()]
+      .filter((entry) => entry.sent)
+      .map((entry) => entry.call);
+    const { promise: settled, resolve: settle } = Promise.withResolvers<boolean>();
+    this.handoff = { calls, settled, settle };
+    for (const entry of this.pending.values())
+      entry.reply.resolve({ content: [{ type: "text", text: TOOL_HANDOFF_ACK }], isError: false });
+    this.pending.clear();
+    this.lease?.client.tool_wait(this.session, false);
   }
   /** 先发布当前工具，再用同一个回环地址建立 ACP 会话。 */
   private async initialize() {
@@ -350,14 +462,27 @@ class Binding {
     if (!this.lease) {
       this.lease = await this.open(this.tools.length > 0, signal);
       if (this.warm)
-        // 常驻暖会话不再按空闲回收，子进程意外退出时主动清理以免泄露桥接端口或让下轮请求撞错。
+        // 常驻暖会话不再按空闲回收，空闲或收束等待期间子进程意外退出时主动清理以免下轮撞错。
         void this.lease.client.process.exited.then(() => {
-          if (this.idle) void this.close().catch(this.report);
+          if (!this.writer && !this.pending.size) void this.close().catch(this.report);
         });
     }
     if (this.tools.length && !this.bridge) {
       this.bridge = await open_mcp_bridge(this.tools, this.version, (call) => {
         if (signal.aborted) return Promise.reject(signal.reason);
+        if (this.handoff) {
+          // 模型在收束期违规发起新工具调用时关闭暖会话，等 Pi 回来走冷回放无损续跑。
+          void this.close().catch(this.report);
+          return Promise.resolve({
+            content: [
+              {
+                type: "text",
+                text: "Wait for the next user message with the pending tool results.",
+              },
+            ],
+            isError: true,
+          });
+        }
         const reply = Promise.withResolvers<unknown>();
         this.lease?.client.tool_wait(this.session, true);
         this.pending.set(call.id, { call, reply, sent: false });
@@ -406,6 +531,7 @@ class Binding {
     offset: number,
     model: string,
     level: string,
+    override_blocks?: ReturnType<typeof to_acp_prompt_blocks>,
   ) {
     await (this.setup ??= this.initialize());
     const client = this.lease!.client;
@@ -414,7 +540,7 @@ class Binding {
     const prompt: ActivePrompt = {
       response: client.prompt(
         this.session,
-        prompt_blocks(messages, offset),
+        override_blocks ?? prompt_blocks(messages, offset),
         this.controller.signal,
         (chunk) => this.writer?.chunk(chunk.type, chunk.text),
       ),
@@ -422,8 +548,15 @@ class Binding {
     this.prompt = prompt;
     const { result, context_used } = await prompt.response;
     this.prompt = undefined;
+    const reason = result["stopReason"];
     const current = this.writer;
-    if (!current) throw create_provider_error("ACP prompt ended before tool results");
+    if (!current) {
+      if (this.handoff && (reason === "end_turn" || reason === "stop" || reason === "max_tokens")) {
+        this.handoff.settle(true);
+        return;
+      }
+      throw create_provider_error("ACP prompt ended before tool results");
+    }
     const usage = normalize_acp_usage(read_json_record(result["usage"]));
     // 产品累计用量读取供应商分项，Pi 的压缩和界面上下文读数使用 totalTokens。
     let totalTokens = context_used ?? usage.totalTokens;
@@ -435,8 +568,7 @@ class Binding {
       totalTokens = Math.max(1, before + estimateMessageTokens(current.message));
     }
     Object.assign(current.message.usage, { ...usage, totalTokens });
-    const reason = result["stopReason"];
-    if (reason !== "end_turn" && reason !== "max_tokens")
+    if (reason !== "end_turn" && reason !== "stop" && reason !== "max_tokens")
       throw create_provider_error("Antigravity stopped: " + String(reason));
     this.consumed++;
     delete this.writer;
@@ -456,10 +588,18 @@ class Binding {
   ) {
     if (this.writer) throw create_provider_error("ACP session busy");
     // ACP 没有 DEFAULT 配置值；显式设档后只能重建会话来恢复服务端默认值。
-    const reset =
-      replay || (this.level !== undefined && this.level !== level && level === "DEFAULT");
-    const offset = reset ? 0 : this.consumed;
+    let reset = replay || (this.level !== undefined && this.level !== level && level === "DEFAULT");
     clearTimeout(this.tool_timer);
+    clearTimeout(this.handoff_timer);
+    this.handoff_timer = undefined;
+    let handoff_blocks: ReturnType<typeof to_acp_prompt_blocks> | undefined;
+    if (!reset && this.handoff) {
+      const { calls } = this.handoff;
+      this.handoff = undefined;
+      handoff_blocks = handoff_result_blocks(calls, messages.slice(this.consumed));
+      if (!handoff_blocks) reset = true;
+    }
+    const offset = reset ? 0 : this.consumed;
     this.writer = writer;
     this.consumed = messages.length;
     const abort = () => {
@@ -470,15 +610,17 @@ class Binding {
     try {
       if (reset) {
         if (this.pending.size) throw create_provider_error("ACP tool continuation changed");
+        this.handoff = undefined;
         this.system = system;
         delete this.setup;
       }
       if (this.resume_pending_tools(messages, offset)) return;
-      await this.run_prompt(messages, offset, model, level);
+      await this.run_prompt(messages, offset, model, level, handoff_blocks);
     } catch (error) {
       if (this.writer) this.writer.fail(error, this.controller.signal.aborted || !!signal?.aborted);
       else if (!this.controller.signal.aborted) {
-        this.fail_continuation([...this.pending.keys()], error);
+        // 已转交延后投递的工具仍在 Pi 侧正常执行，后台只关闭暖会话，不把错误传染给工具回填。
+        if (!this.handoff) this.fail_continuation([...this.pending.keys()], error);
         this.report(error);
       }
       await this.close();
@@ -489,9 +631,13 @@ class Binding {
     if (this.closing) return this.closing;
     this.closing = (async () => {
       clearTimeout(this.tool_timer);
+      clearTimeout(this.handoff_timer);
+      this.handoff_timer = undefined;
       clearTimeout(this.group);
       this.detach();
       this.controller.abort();
+      this.handoff?.settle(false);
+      this.handoff = undefined;
       this.writer?.fail(this.controller.signal.reason, true);
       for (const entry of this.pending.values())
         entry.reply.resolve({ content: [{ type: "text", text: "Cancelled" }], isError: true });
@@ -568,6 +714,12 @@ export class AcpStreams {
           ) {
             await binding.close();
             continue;
+          }
+          if (binding && !replay && binding.handed_off) {
+            if (!(await binding.wait_handoff(options?.signal))) {
+              await binding.close();
+              continue;
+            }
           }
           if (!binding) {
             binding = new Binding(

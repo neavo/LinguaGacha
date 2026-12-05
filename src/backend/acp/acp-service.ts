@@ -225,11 +225,17 @@ export class AcpService {
     return this.checking;
   }
 
+  /** 拉取可用模型并在同一临时会话内探测各自真实的思考档位。 */
   list_models() {
     return this.track(
-      this.with_session("", this.stop.signal, (_client, session) => model_options(session)),
+      this.with_session("", this.stop.signal, async (client, session) => {
+        const models = model_options(session);
+        await client.probe_models(session.sessionId, models, this.stop.signal);
+        return models;
+      }),
     );
   }
+  /** 发起单次非流式 ACP 请求，并随服务停止信号统一取消。 */
   complete_one_shot(snapshot: ModelRequestSnapshot, messages: LLMMessage[], signal: AbortSignal) {
     return this.track(
       this.complete(snapshot, messages, AbortSignal.any([signal, this.stop.signal])),
@@ -259,12 +265,12 @@ export class AcpService {
       const raw_usage = record(result["usage"]);
       const usage = normalize_acp_usage(raw_usage);
       const reason = result["stopReason"];
-      if (!["refusal", "max_tokens", "cancelled", "end_turn"].includes(String(reason)))
+      if (!["refusal", "max_tokens", "cancelled", "end_turn", "stop"].includes(String(reason)))
         throw create_provider_error("Antigravity stopped: " + String(reason), undefined, {
           retryable: false,
         });
       return {
-        response_result: reason === "end_turn" ? response_result : "",
+        response_result: reason === "end_turn" || reason === "stop" ? response_result : "",
         ...(reason === "max_tokens" || reason === "refusal"
           ? {
               response_error: to_log_error(create_provider_error("Antigravity stopped: " + reason)),

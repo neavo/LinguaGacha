@@ -8,6 +8,7 @@ import { apply_local_proxy_env } from "../../native/local-proxy";
 import { create_provider_error } from "../network/provider-error";
 
 const EOF_GRACE_MS = 300;
+const TERM_GRACE_MS = 700; // POSIX 先 SIGTERM 给 CLI 落盘收尾，超时再 SIGKILL。
 const FORCE_GRACE_MS = 1500;
 const ORPHAN_SESSION_TTL_MS = 24 * 60 * 60 * 1000;
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iu;
@@ -17,6 +18,7 @@ const AGENT_DECLARATION = [
   "name: lg",
   "description: LinguaGacha host agent",
   "mainAgent: true",
+  "model: inherit",
   "subagent: false",
   "tools: []",
   "---",
@@ -91,12 +93,25 @@ export async function prepare_acp_dir(root: string): Promise<void> {
 }
 
 /** GUI 进程可能持有安装前的 PATH，仅回退 agy 的标准用户安装位置。 */
-function fallback_agy_binary() {
-  const root = process.env[process.platform === "win32" ? "LOCALAPPDATA" : "HOME"];
-  if (!root) return;
-  return process.platform === "win32"
-    ? path.join(root, "agy", "bin", "agy.exe")
-    : path.join(root, ".local", "bin", "agy");
+function fallback_agy_binaries(): string[] {
+  if (process.platform === "win32") {
+    const root = process.env["LOCALAPPDATA"];
+    return root ? [path.join(root, "agy", "bin", "agy.exe")] : [];
+  }
+  const home = process.env["HOME"];
+  return home
+    ? [path.join(home, ".local", "bin", "agy"), path.join(home, ".gemini", "bin", "agy")]
+    : [];
+}
+
+/** 向 POSIX 进程组发送信号，进程组已退出或处于 macOS 回收瞬间时静默返回。 */
+function signal_group(pid: number, signal: NodeJS.Signals) {
+  try {
+    process.kill(-pid, signal);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code !== "ESRCH" && code !== "EPERM") throw error;
+  }
 }
 
 export type AcpProcess = {
@@ -163,8 +178,8 @@ export async function start_acp_process(
     handle = await spawn_once(windows ? "agy.exe" : "agy");
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-    const fallback = fallback_agy_binary();
-    if (!fallback || !fs.exists(fallback)) throw not_found();
+    const fallback = fallback_agy_binaries().find((candidate) => fs.exists(candidate));
+    if (!fallback) throw not_found();
     try {
       handle = await spawn_once(fallback);
     } catch (fallback_error) {
@@ -192,11 +207,9 @@ export async function start_acp_process(
           ),
         );
     } else {
-      try {
-        process.kill(-child.pid, "SIGKILL");
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error; // 进程组已退出。
-      }
+      signal_group(child.pid, "SIGTERM");
+      if (await wait_for_exit(TERM_GRACE_MS)) return;
+      signal_group(child.pid, "SIGKILL");
     }
   }
   async function close() {

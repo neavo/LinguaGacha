@@ -3,7 +3,9 @@ import {
   calculateContextTokens,
   estimateMessageTokens,
 } from "@earendil-works/pi-ai/utils/estimate";
+import { isRetryableAssistantError } from "@earendil-works/pi-ai/utils/retry";
 import { expect, it, vi } from "vitest";
+import { create_provider_error } from "../network/provider-error";
 import * as bridge from "./acp-mcp-bridge";
 import { AcpClient, type AcpPromptResult } from "./acp-client";
 import { AcpStreams } from "./acp-stream";
@@ -344,7 +346,11 @@ it.each(["回填", "估算", "后台失败", "上下文重建"])("工具等待�
         Array(2).fill(expect.objectContaining({ isError: true })),
       );
       const [history, instruction] = client.prompt.mock.lastCall?.[1] ?? [];
-      expect(history).toMatchObject({ type: "text", text: expect.stringMatching(/echo.*"a"/u) });
+      expect(history).toMatchObject({
+        type: "text",
+        text: expect.stringMatching(/\[Tool result: echo.*"a"/u),
+      });
+      expect(history).not.toMatchObject({ text: expect.stringContaining("[Tool call:") });
       expect(history).not.toMatchObject({ text: expect.stringContaining("internal-signature") });
       expect(instruction).toMatchObject({ type: "text", text: expect.any(String) });
     } else {
@@ -385,4 +391,105 @@ it.each(["回填", "估算", "后台失败", "上下文重建"])("工具等待�
     await Promise.all(calls);
     mock.mockRestore();
   }
+});
+
+it.each(["同会话延后投递", "收束失败无损降级冷回放"])(
+  "长工具超过 150s 后安全收束：%s",
+  async (mode) => {
+    vi.useFakeTimers();
+    const { client, streams, open } = fixture();
+    const first_prompt = Promise.withResolvers<AcpPromptResult>();
+    client.prompt.mockImplementationOnce((_id, _blocks, signal, update) => {
+      signal.addEventListener("abort", () => first_prompt.reject(signal.reason), { once: true });
+      return first_prompt.promise.then((res) => {
+        update({ type: "text", text: "ignored handoff ack" });
+        return res;
+      });
+    });
+    client.prompt.mockResolvedValueOnce({
+      result: {
+        stopReason: "stop",
+        usage: { inputTokens: 100, outputTokens: 20, totalTokens: 120 },
+      },
+      context_used: 120,
+    });
+    let call_reply!: Promise<unknown>;
+    const mock = vi
+      .spyOn(bridge, "open_mcp_bridge")
+      .mockImplementationOnce(async (_tools, _version, call) => {
+        call_reply = call({
+          type: "toolCall",
+          id: "slow-1",
+          name: "echo",
+          arguments: { job: "ch1" },
+        });
+        return {
+          descriptor: { type: "http", name: "lg-bridge", url: "http://localhost", headers: [] },
+          close: async () => {},
+        };
+      });
+    const messages: Message[] = [{ role: "user", content: "run slow job", timestamp: 1 }];
+    const image = { type: "image", data: "dGVzdA==", mimeType: "image/png" } as const;
+    try {
+      const first_run = run_chat(streams, "long-chat", messages);
+      await vi.advanceTimersByTimeAsync(50);
+      const answer = await first_run;
+      expect(answer.stopReason).toBe("toolUse");
+      await vi.advanceTimersByTimeAsync(150_000);
+      const ack = (await call_reply) as { content: { text: string }[]; isError: boolean };
+      expect(ack.isError).toBe(false);
+      expect(ack.content[0]?.text).toContain("HOST_TOOL_PENDING");
+      if (mode === "同会话延后投递") {
+        first_prompt.resolve({ result: { stopReason: "end_turn" } });
+      } else {
+        first_prompt.reject(new Error("handoff settle failed"));
+      }
+      await vi.advanceTimersByTimeAsync(0);
+      messages.push(answer, {
+        role: "toolResult",
+        toolCallId: "slow-1",
+        toolName: "echo",
+        content: [{ type: "text", text: "all translated" }, image],
+        isError: false,
+        timestamp: 2,
+      });
+      const finished = await run_chat(streams, "long-chat", messages);
+      expect(finished.stopReason).toBe("stop");
+      expect(finished.content.some((b) => b.type === "text" && b.text.includes("ignored"))).toBe(
+        false,
+      );
+      expect(client.prompt).toHaveBeenCalledTimes(2);
+      if (mode === "同会话延后投递") {
+        expect(open).toHaveBeenCalledTimes(1);
+        expect(client.new_session).toHaveBeenCalledTimes(1);
+        expect(client.prompt.mock.lastCall?.[1]).toEqual([
+          {
+            type: "text",
+            text: expect.stringContaining('[Tool result: echo({"job":"ch1"})]\nall translated'),
+          },
+          image,
+        ]);
+      } else {
+        expect(open).toHaveBeenCalledTimes(2);
+      }
+    } finally {
+      vi.useRealTimers();
+      await streams.dispose();
+      mock.mockRestore();
+    }
+  },
+);
+
+it("将可重试 429 错误规范为 Pi-ai 可识别的状态前缀", async () => {
+  const { client, streams } = fixture();
+  for (const [chat, message] of [
+    ["retry-429", "Individual quota reached in this region."],
+    ["retry-429-sanitized", "Quota exceeded on this model."],
+  ] as const) {
+    client.prompt.mockRejectedValueOnce(create_provider_error(message, 429, { retryable: true }));
+    const reply = await run_chat(streams, chat, [{ role: "user", content: "hi", timestamp: 1 }]);
+    expect(reply.stopReason).toBe("error");
+    expect(isRetryableAssistantError(reply)).toBe(true);
+  }
+  await streams.dispose();
 });
