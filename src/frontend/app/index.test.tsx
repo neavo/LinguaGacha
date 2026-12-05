@@ -359,3 +359,41 @@ it("临时工程从技能页返回 Agent 时保留草稿并选中预填占位符
     desktop.api_fetch.mock.calls.some(([route]) => route === "/api/session/project/save-temporary"),
   ).toBe(false);
 });
+
+it("启动检测到反重力槽位被重置时弹出单确认倒计时框，确认后通知后端清空", async () => {
+  vi.useFakeTimers();
+  try {
+    start_without_project();
+    const original_get = desktop.api_get.getMockImplementation()!;
+    desktop.api_get.mockImplementation(async (route: string) =>
+      route === "/api/models/startup-reset"
+        ? { usages: ["agent", "agent_batch_translation"] }
+        : original_get(route),
+    );
+
+    await render_app({});
+    const description = document.querySelector('[data-slot="alert-dialog-description"]');
+    expect(description?.textContent).toBe(
+      create_text_resolver("zh-CN")("app.model.antigravity_reset_notice", {
+        MODELS: "主控模型、翻译模型",
+      }),
+    );
+    expect(document.querySelector('[data-slot="alert-dialog-cancel"]')).toBeNull();
+
+    const primary = document.querySelector<HTMLButtonElement>(
+      '[data-slot="alert-dialog-primary-action"]',
+    )!;
+    expect(primary.disabled).toBe(true);
+
+    await act(async () => {
+      vi.advanceTimersByTime(3_000);
+    });
+    expect(primary.disabled).toBe(false);
+    await act(async () => primary.click());
+
+    expect(desktop.api_fetch).toHaveBeenCalledWith("/api/models/startup-reset/dismiss", {});
+    expect(document.querySelector('[data-slot="alert-dialog-description"]')).toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
+});

@@ -39,7 +39,6 @@ export async function run_cli_command(
   const failures: unknown[] = [];
   try {
     services = new BackendServices({
-      proxyResolver: resources.proxyResolver,
       paths: resources.paths,
       metadata: resources.metadata,
       appSettingService: resources.settings,

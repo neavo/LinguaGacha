@@ -3,10 +3,7 @@ import type { LocaleMessageSchema } from "../../types";
 
 export const de_de_model_page = {
   antigravity: {
-    configure: "Zum Einrichten klicken",
-    checking: "Wird geprüft …",
-    setup_instruction:
-      "Installieren Sie zuerst die Antigravity CLI, melden Sie sich an und starten Sie die App neu …\nDie App ruft die lokale Antigravity CLI direkt über ACP auf …\nGoogle erlaubt diese Nutzung ausdrücklich. Sie entspricht vollständig den Google-Nutzungsbedingungen. Wer Bedenken hat, lässt es. Wer es nutzt, kann gelassen bleiben …!",
+    suspended_tooltip: "Dieser Anbieter ist während einer Risikoprüfung vorübergehend deaktiviert",
   },
   auth: {
     open_login_page: "Anmeldeseite öffnen",
@@ -25,7 +22,6 @@ export const de_de_model_page = {
     llm_user: { description: "Allgemeine Modellanbieter, die du selbst verwaltest" },
   },
   action: {
-    open_download_page: "Downloadseite öffnen",
     settings: "Einstellungen",
     reset: "Zurücksetzen",
     delete: "Löschen",

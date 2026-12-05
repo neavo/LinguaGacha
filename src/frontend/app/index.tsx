@@ -25,7 +25,7 @@ import { AppNavigationProvider } from "@frontend/app/navigation/navigation-provi
 import { DesktopStateProvider } from "@frontend/app/state/desktop-state-provider";
 import { OpenProjectAttention } from "@frontend/app/feedback/agent-attention";
 import { ProjectSessionProvider } from "@frontend/app/session/project-session-provider";
-import { open_external_url } from "@frontend/app/desktop/desktop-api";
+import { api_fetch, api_get, open_external_url } from "@frontend/app/desktop/desktop-api";
 import { GITHUB_REPOSITORY_URL } from "@shared/update/release-update";
 import {
   summarize_project_state_for_diagnostics,
@@ -49,6 +49,7 @@ import type {
   DesktopUpdateInfo,
 } from "@gui/bridge-types";
 import { resolve_app_locale, type AppLanguage } from "@domain/app-language";
+import type { LlmSelectionTarget } from "@domain/model";
 import { WindowVisualProviders } from "@frontend/app/appearance/window-visual-providers";
 import { FilePlus, FolderOpen, PackageOpen } from "lucide-react";
 
@@ -501,6 +502,8 @@ function AppContent(): JSX.Element {
         onClose={close_update_dialog}
       />
 
+      {initial_state_status === "ready" && <StartupModelResetDialog />}
+
       <AppActionDialog
         open={close_confirm_open}
         description={t("app.close_confirm.description")}
@@ -530,6 +533,44 @@ function AppContent(): JSX.Element {
         {shell}
       </ProjectLifecycleProvider>
     </AppNavigationProvider>
+  );
+}
+
+/** 启动时若模型槽位因供应商暂下架被自动重置，弹单确认倒计时框提醒用户核对当前值。 */
+function StartupModelResetDialog(): JSX.Element | null {
+  const { t, locale } = useI18n();
+  const [usages, set_usages] = useState<LlmSelectionTarget[]>([]); // 本次启动被重置的模型用途槽
+
+  useEffect(() => {
+    let active = true;
+    void api_get<{ usages?: LlmSelectionTarget[] }>("/api/models/startup-reset")
+      .then((payload) => {
+        if (active && payload?.usages?.length) set_usages(payload.usages);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  if (usages.length === 0) return null;
+  const separator = locale === "zh-CN" || locale === "ja-JP" ? "、" : ", "; // 中日文用顿号拼接多个用途名
+  const models = usages.map((usage) => t(`app.model.usage.${usage}`)).join(separator);
+
+  return (
+    <AppActionDialog
+      open
+      confirmDelay
+      dismissible={false}
+      description={t("app.model.antigravity_reset_notice", { MODELS: models })}
+      primaryAction={{
+        label: t("app.action.confirm"),
+        onSelect: () => {
+          set_usages([]);
+          void api_fetch("/api/models/startup-reset/dismiss", {}).catch(() => {});
+        },
+      }}
+    />
   );
 }
 

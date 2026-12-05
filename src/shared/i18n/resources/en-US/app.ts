@@ -17,6 +17,8 @@ export const en_us_app = {
   },
   model: {
     catalog_updated: "Model database updated",
+    antigravity_reset_notice:
+      "Antigravity provider is temporarily unavailable …\nYour selection for {MODELS} has been reset. Please verify the current settings …",
     group: { search: "Search providers", llm_preset: "Preset providers", llm_user: "My providers" },
     usage: {
       agent_search: "Search model",
