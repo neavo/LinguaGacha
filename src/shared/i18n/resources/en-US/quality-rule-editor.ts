@@ -12,7 +12,7 @@ export const en_us_quality_rule_editor = {
   },
   feedback: {
     regex_invalid: "Invalid regular expression",
-    rule_required: "Enter a rule.",
+    rule_required: "Enter a rule",
     source_required: "Source text is required",
   },
   fields: {

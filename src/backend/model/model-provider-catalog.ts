@@ -124,19 +124,23 @@ export class ModelProviderCatalog implements ModelProviderCatalogReader {
         if (by_id.has(data.provider_id)) {
           throw new Error(`Duplicate provider_id: ${data.provider_id}`);
         }
-        // `key` 模式须显式声明默认占位密钥，`siwc`/`agyacp` 模式须留空。
+        // `key` 模式须显式声明占位密钥与非空默认根地址；非 `key` 模式密钥留空。
         if (data.auth === "key" ? !data.api_key.trim() : data.api_key !== "") {
           throw new Error(`Invalid api_key for auth mode: ${data.auth}`);
         }
         if (
           !Object.hasOwn(data.urls, data.protocol) ||
-          !Object.keys(data.urls).every(is_model_protocol)
+          !Object.keys(data.urls).every(is_model_protocol) ||
+          (data.auth === "key" && Object.values(data.urls).some((url) => !url.trim()))
         ) {
           throw new Error(`Invalid protocol urls declaration: ${data.provider_id}`);
         }
         // 裁剪文本字段并按同目录同名 SVG 绑定供应商图标。
         const entry: ProviderCatalogEntry = {
           ...data,
+          urls: Object.fromEntries(
+            Object.entries(data.urls).map(([key, url]) => [key, url.trim()]),
+          ),
           api_key: data.api_key.trim(),
           provider_id_pi: data.provider_id_pi.trim(),
           name: data.name.trim(),

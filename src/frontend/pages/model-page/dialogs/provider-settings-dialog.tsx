@@ -141,7 +141,6 @@ export function ProviderSettingsDialog(props: ProviderSettingsDialogProps): JSX.
     provider.api_url,
     provider.protocol,
     preview_model_id,
-    props.rule?.urls[provider.protocol],
     provider.auth,
   );
 
@@ -302,6 +301,9 @@ export function ProviderSettingsDialog(props: ProviderSettingsDialogProps): JSX.
                     value={provider.api_url}
                     readOnly={props.readonly}
                     placeholder={t("model_page.fields.api_url.placeholder")}
+                    validate={(text) =>
+                      text.trim() ? null : t("model_page.feedback.api_url_required")
+                    }
                     normalize={(text) => text.trim()}
                     onCommit={(api_url) => props.onPatchProvider({ api_url })}
                   />

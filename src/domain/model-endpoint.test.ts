@@ -9,7 +9,7 @@ import {
 
 describe("模型接口地址", () => {
   it.each([
-    ["openai-responses", "   ", "https://api.deepseek.com", true],
+    ["openai-responses", "   ", "https://api.deepseek.com", false],
     [
       "anthropic-messages",
       "https://api.example/anthropic/v1/messages",

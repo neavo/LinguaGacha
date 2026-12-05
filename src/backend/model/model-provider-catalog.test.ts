@@ -17,7 +17,7 @@ const rule = {
   api_key: "fixture",
   model_id: "",
   protocol: "openai-completions",
-  urls: { "openai-completions": "" },
+  urls: { "openai-completions": "https://api.example.com/v1" },
 };
 
 it("按顺序与显式身份读取有效供应商，单个损坏或重复资源只影响自身", () => {
@@ -29,6 +29,7 @@ it("按顺序与显式身份读取有效供应商，单个损坏或重复资源�
     "02-beta-dup": { ...rule, provider_id: "beta", name: "Duplicate" },
     alpha: { ...rule, provider_id: "alpha", order: 0 },
     empty_key: { ...rule, provider_id: "empty", api_key: " " },
+    empty_url: { ...rule, provider_id: "empty-url", urls: { "openai-completions": " " } },
     siwc_key: { ...rule, provider_id: "chatgpt", auth: "siwc" },
     missing_auth: { ...rule, provider_id: "missing-auth", auth: undefined },
     missing_threshold: { ...rule, provider_id: "missing-threshold", threshold: undefined },

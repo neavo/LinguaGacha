@@ -280,13 +280,7 @@ function map_legacy_entries_to_providers(
       continue;
     }
 
-    const endpoint = resolve_model_endpoint(
-      entry.api_url,
-      entry.protocol,
-      "",
-      entry.rule.urls[entry.protocol],
-      entry.rule.auth,
-    );
+    const endpoint = resolve_model_endpoint(entry.api_url, entry.protocol, "", entry.rule.auth);
     const connection_key = JSON.stringify([endpoint.base_url, entry.api_key, entry.protocol]); // 等价端点 + 密钥 + 协议决定是否合并
     const model: ProviderModelConfig = {
       ...entry.model,
@@ -306,9 +300,6 @@ function map_legacy_entries_to_providers(
         if (!target.names.length) {
           target.provider.name = get_provider_display_name(entry.rule, locale);
         }
-      }
-      if (!target.provider.api_url.trim() && entry.api_url.trim()) {
-        target.provider.api_url = entry.api_url;
       }
       if (entry.name && !target.names.includes(entry.name)) {
         target.names.push(entry.name);

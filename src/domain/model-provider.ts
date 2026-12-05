@@ -60,7 +60,7 @@ export function is_model_protocol(value: unknown): value is ModelProtocol {
   return MODEL_PROTOCOLS.some((protocol) => protocol === value);
 }
 
-/** 已加载的供应商以地址表声明支持的协议，空地址也可以表示本机连接。 */
+/** 已加载的供应商以地址表声明支持的协议，`key` 模式须显式声明地址，`agyacp` 等本机协议地址为空。 */
 export function supports_provider_protocol(
   rule: ProviderRule,
   value: unknown,
@@ -96,8 +96,9 @@ export function read_model_connection(record: JsonRecord, rule?: ProviderRule) {
     provider,
     auth,
     protocol,
-    api_url: auth === "key" ? String(record["api_url"] ?? "") : "",
-    // 非 `key` 供应商不保留磁盘脏密钥；`key` 供应商读取旧空串时按规则回落默认占位。
+    // 非 `key` 供应商不保留磁盘脏连接；`key` 供应商读取旧空串时按模板默认地址与占位密钥回落。
+    api_url:
+      auth === "key" ? String(record["api_url"] ?? "").trim() || rule?.urls[protocol] || "" : "",
     api_key: auth === "key" ? String(record["api_key"] ?? "").trim() || rule?.api_key || "" : "",
     model_id: String(record["model_id"] ?? ""),
   };

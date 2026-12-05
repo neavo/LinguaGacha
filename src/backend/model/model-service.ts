@@ -352,10 +352,11 @@ export class ModelService {
           break;
         }
         case "api_url": {
-          if (rule.auth !== "key" || typeof value !== "string") {
+          // 接口地址仅限 `key` 模式且禁止空白。
+          if (rule.auth !== "key" || typeof value !== "string" || !value.trim()) {
             fail_validation(key);
           }
-          next_meta.api_url = value;
+          next_meta.api_url = value.trim();
           break;
         }
         case "api_key": {
@@ -524,13 +525,7 @@ export class ModelService {
         models: [...models.values()].sort((left, right) => left.id.localeCompare(right.id)),
       };
     }
-    const endpoint = resolve_model_endpoint(
-      provider.api_url,
-      provider.protocol,
-      "",
-      rule.urls[provider.protocol],
-      rule.auth,
-    );
+    const endpoint = resolve_model_endpoint(provider.api_url, provider.protocol, "", rule.auth);
     return {
       models: await list_available_models(
         {
