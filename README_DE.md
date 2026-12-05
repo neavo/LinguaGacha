@@ -80,7 +80,10 @@
 - Ausführlichere Informationen zu den Funktionen finden Sie im [Wiki](https://github.com/neavo/LinguaGacha/wiki)
 
 ## 📅 Neueste Updates
-- 20261204 v0.145.1
+- 20261205 v0.145.4
+  - `Antigravity` vorübergehend entfernt [#1177](../../issues/1177)
+
+- 20261204 v0.145.3
   - Neues System zur `Modellverwaltung`
     - Unterstützung für `Antigravity` [#1161](../../issues/1161)
     - Unterstützung für benutzerdefinierte `Suchmodelle` [#1163](../../issues/1163)
