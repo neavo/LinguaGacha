@@ -148,7 +148,6 @@ function SortableProviderModelRow(props: SortableProviderModelRowProps): JSX.Ele
   const thinking_text = t(MODEL_THINKING_LEVEL_LABEL_KEY[entry.thinking.level]);
   // 不支持速度等级的协议保留菜单入口且不禁用，但展示与可选项均收敛为 DEFAULT。
   const speed_supported = supports_model_speed_level(props.protocol);
-  const concurrency_managed = props.protocol === "antigravity-acp"; // ACP 并发与 RPM 由应用自动托管，不提供手动编辑入口
   const speed_levels: readonly ModelSpeedLevel[] = speed_supported
     ? MODEL_SPEED_LEVELS
     : ["DEFAULT"];
@@ -273,12 +272,10 @@ function SortableProviderModelRow(props: SortableProviderModelRowProps): JSX.Ele
             onSelect={(level) => void props.onPatch({ request: { speed_level: level } })}
           />
 
-          {!concurrency_managed ? (
-            <AppDropdownMenuItem onClick={() => props.onEdit("concurrency")}>
-              <SlidersHorizontal aria-hidden="true" />
-              {t("model_page.action.concurrency_limit")}
-            </AppDropdownMenuItem>
-          ) : null}
+          <AppDropdownMenuItem onClick={() => props.onEdit("concurrency")}>
+            <SlidersHorizontal aria-hidden="true" />
+            {t("model_page.action.concurrency_limit")}
+          </AppDropdownMenuItem>
 
           <AppDropdownMenuItem onClick={() => props.onEdit("advanced")}>
             <Settings2 aria-hidden="true" />

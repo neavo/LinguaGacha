@@ -1,6 +1,9 @@
 export const zh_cn_model_page = {
   antigravity: {
-    suspended_tooltip: "正在进行风险排查，暂时下架此供应商",
+    configure: "点击配置",
+    checking: "正在检查 …",
+    setup_instruction:
+      "请首先安装 Antigravity CLI 并完成登录 …\n然后重启 LinguaGacha 以激活 Antigravity 供应商 …",
   },
   auth: {
     open_login_page: "打开登录页",
@@ -17,6 +20,7 @@ export const zh_cn_model_page = {
     llm_user: { description: "由你自行管理的通用模型供应商" },
   },
   action: {
+    open_download_page: "打开下载页",
     settings: "设置",
     reset: "重置",
     delete: "删除",

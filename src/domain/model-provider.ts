@@ -44,9 +44,49 @@ export type ProviderRule = Readonly<{
 }>;
 export type ModelProviderId = string;
 export const DEFAULT_CUSTOM_PROVIDER_ID = "custom"; // 兜底自定义供应商模板 ID
-export const NO_KEY_REQUIRED = "no_key_required"; // 免密钥本地服务的默认占位密钥
+export const NO_URL_REQUIRED = "no_url_required"; // 本机协议或免地址服务的默认占位地址
+export const NO_KEY_REQUIRED = "no_key_required"; // 免密钥服务的默认占位密钥
 export const NO_MODEL_REQUIRED = "no_model_required"; // 自定义模板默认占位模型标识
 export const CHATGPT_BASE_URL = "https://api.openai.com/v1"; // ChatGPT OAuth 固定根地址
+
+/** 按认证模式声明可编辑的模型配置边界，供界面禁用态、领域归一化与后端写校验共用。 */
+export type ModelAuthCapabilities = Readonly<{
+  connection: boolean; // 允许编辑接口地址与接口密钥
+  concurrency: boolean; // 允许编辑并发任务数与 RPM 限制
+  output_token_limit: boolean; // 允许设置批量请求单次输出上限
+  agent_limits: boolean; // 允许手动设置 Agent 上下文窗口与最大输出
+  generation: boolean; // 允许覆写 temperature 与 top_p
+  request_extras: boolean; // 允许配置自定义请求头与请求体
+}>;
+
+/** 各认证模式的字段能力常量表，作为前后端禁用态与写校验的唯一事实源。 */
+export const MODEL_AUTH_CAPABILITIES: Readonly<Record<ModelAuthMode, ModelAuthCapabilities>> =
+  Object.freeze({
+    key: Object.freeze({
+      connection: true,
+      concurrency: true,
+      output_token_limit: true,
+      agent_limits: true,
+      generation: true,
+      request_extras: true,
+    }),
+    siwc: Object.freeze({
+      connection: false,
+      concurrency: true,
+      output_token_limit: false,
+      agent_limits: true,
+      generation: false,
+      request_extras: true,
+    }),
+    agyacp: Object.freeze({
+      connection: false,
+      concurrency: false,
+      output_token_limit: false,
+      agent_limits: false,
+      generation: false,
+      request_extras: false,
+    }),
+  });
 export type ProviderIconSnapshot = Readonly<{ data_url: string; monochrome: boolean }>; // 供应商 SVG 图标快照
 export type ProviderCatalogEntry = ProviderRule & Readonly<{ icon: ProviderIconSnapshot | null }>; // 附带图标的目录条目
 
@@ -96,10 +136,16 @@ export function read_model_connection(record: JsonRecord, rule?: ProviderRule) {
     provider,
     auth,
     protocol,
-    // 非 `key` 供应商不保留磁盘脏连接；`key` 供应商读取旧空串时按模板默认地址与占位密钥回落。
+    // 非 `key` 供应商始终显式回显模板固定地址与占位密钥；`key` 供应商读取旧空串时按模板默认值回落。
     api_url:
-      auth === "key" ? String(record["api_url"] ?? "").trim() || rule?.urls[protocol] || "" : "",
-    api_key: auth === "key" ? String(record["api_key"] ?? "").trim() || rule?.api_key || "" : "",
+      auth === "key"
+        ? String(record["api_url"] ?? "").trim() || rule?.urls[protocol] || ""
+        : (rule?.urls[protocol] ??
+          (protocol === "antigravity-acp" ? NO_URL_REQUIRED : CHATGPT_BASE_URL)),
+    api_key:
+      auth === "key"
+        ? String(record["api_key"] ?? "").trim() || rule?.api_key || ""
+        : rule?.api_key || NO_KEY_REQUIRED,
     model_id: String(record["model_id"] ?? ""),
   };
 }
@@ -107,11 +153,6 @@ export function read_model_connection(record: JsonRecord, rule?: ProviderRule) {
 /** 供应商只提供可选中文名，其他语言使用通用名。 */
 export function get_provider_display_name(rule: ProviderRule, locale: string): string {
   return locale === "zh-CN" && rule.name_zh ? rule.name_zh : rule.name;
-}
-
-/** 供应商因风险排查暂时下架时，前后端统一以此判定禁用交互与执行。 */
-export function is_provider_suspended(provider: unknown): boolean {
-  return provider === "antigravity";
 }
 
 /** Sakura 供应商身份承载专用翻译语义，与传输协议无关。 */

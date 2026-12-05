@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { create_provider_snapshot } from "@frontend/pages/model-page/model-test-fixture";
 import { ProviderItemMenu } from "./model-item-menu";
 import {
+  apply_antigravity_auth_snapshot,
   apply_model_auth_snapshot,
   reset_model_auth_for_tests,
 } from "@frontend/app/state/model-auth-store";
@@ -41,6 +42,7 @@ describe("ProviderItemMenu", () => {
       on_reset: vi.fn(),
       on_delete: vi.fn(),
       on_logout: vi.fn(),
+      on_configure: vi.fn(),
       on_login: vi.fn(),
       ...overrides,
     };
@@ -106,6 +108,41 @@ describe("ProviderItemMenu", () => {
       menu_item("model_page.auth.logout")!.click();
     });
     expect(props.on_logout).toHaveBeenCalledOnce();
+  });
+
+  it("Antigravity 菜单按 ACP 检测状态切换检查中、点击配置与设置重置", async () => {
+    const props = await render_menu({
+      provider: create_provider_snapshot({
+        id: "antigravity",
+        group: "llm_preset",
+        provider: "antigravity",
+        auth: "agyacp",
+        protocol: "antigravity-acp",
+      }),
+    });
+    expect(menu_item("model_page.antigravity.checking")?.getAttribute("aria-disabled")).toBe(
+      "true",
+    );
+    await act(async () =>
+      apply_antigravity_auth_snapshot({
+        instance_id: "agy-menu",
+        revision: 1,
+        status: "disconnected",
+      }),
+    );
+    await act(async () => {
+      menu_item("model_page.antigravity.configure")!.click();
+    });
+    expect(props.on_configure).toHaveBeenCalledOnce();
+    await act(async () =>
+      apply_antigravity_auth_snapshot({
+        instance_id: "agy-menu",
+        revision: 2,
+        status: "connected",
+      }),
+    );
+    expect(menu_item("model_page.action.settings")).toBeDefined();
+    expect(menu_item("model_page.action.reset")).toBeDefined();
   });
 
   it.each([true, false])("忙碌时禁用写操作并允许查看设置：can_reset=%s", async (can_reset) => {

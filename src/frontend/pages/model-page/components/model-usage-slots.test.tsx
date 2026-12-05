@@ -69,12 +69,12 @@ describe("ModelUsageSlots", () => {
       container!.querySelector(`.model-page__usage-slot[data-usage="${usage}"]`)!;
     expect(slot("agent").querySelector(".model-page__usage-clear")).toBeNull();
 
-    // 暂下架的 Antigravity 不出现在用途槽选模菜单中
+    // 已启用的 Antigravity 正常出现在用途槽选模菜单中
     const agent_trigger = slot("agent").querySelector<HTMLButtonElement>(
       ".model-page__usage-trigger",
     )!;
     await act(async () => agent_trigger.click());
-    expect(document.querySelector('[role="menu"][data-open]')?.textContent).not.toContain(
+    expect(document.querySelector('[role="menu"][data-open]')?.textContent).toContain(
       "Antigravity",
     );
     await act(async () => agent_trigger.click());

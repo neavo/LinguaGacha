@@ -104,15 +104,15 @@ describe("model-config-resolver", () => {
     ).toBeNull();
   });
 
-  it("跳过暂下架的 Antigravity，且主控回退优先选择用户供应商首项", () => {
+  it("Antigravity 正常按 ID 与用途解析，主控悬空时优先回退用户供应商首项", () => {
     const mixed_providers = [
       {
         id: "antigravity",
         provider: "antigravity",
         name: "Antigravity",
         protocol: "antigravity-acp",
-        api_url: "",
-        api_key: "",
+        api_url: "no_url_required",
+        api_key: "no_key_required",
         models: [{ id: "ag-1", model_id: "gemini-4-hydrogen" }],
       },
       {
@@ -126,14 +126,20 @@ describe("model-config-resolver", () => {
       },
       ...sample_providers,
     ];
-    const config = {
+    const active_config = {
       model_selection: { agent: "ag-1", agent_batch_translation: "ag-1" },
       providers: mixed_providers,
     };
 
-    expect(find_runtime_model_by_id(config, "ag-1", providers)).toBeNull();
-    expect(resolve_model_for_usage(config, "agent", providers)?.id).toBe("model-1");
-    expect(resolve_model_for_usage(config, "agent_batch_translation", providers)?.id).toBe(
+    expect(find_runtime_model_by_id(active_config, "ag-1", providers)?.id).toBe("ag-1");
+    expect(resolve_model_for_usage(active_config, "agent", providers)?.id).toBe("ag-1");
+
+    const stale_config = {
+      model_selection: { agent: "missing-id", agent_batch_translation: null },
+      providers: mixed_providers,
+    };
+    expect(resolve_model_for_usage(stale_config, "agent", providers)?.id).toBe("model-1");
+    expect(resolve_model_for_usage(stale_config, "agent_batch_translation", providers)?.id).toBe(
       "model-1",
     );
   });

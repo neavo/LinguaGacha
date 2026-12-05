@@ -169,8 +169,8 @@ it("固定预设采用主用途选中的配置，并重映射全部用途到新�
     id: "chatgpt",
     provider: "chatgpt",
     protocol: "openai-responses",
-    api_url: "",
-    api_key: "",
+    api_url: "https://api.openai.com/v1",
+    api_key: NO_KEY_REQUIRED,
     models: [{ model_id: "selected-model" }],
   });
   expect(sakura).toMatchObject({

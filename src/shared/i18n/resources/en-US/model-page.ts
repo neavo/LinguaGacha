@@ -3,7 +3,10 @@ import type { LocaleMessageSchema } from "../../types";
 
 export const en_us_model_page = {
   antigravity: {
-    suspended_tooltip: "Temporarily unavailable during risk review",
+    configure: "Click to configure",
+    checking: "Checking …",
+    setup_instruction:
+      "Install Antigravity CLI and sign in first …\nThen restart LinguaGacha to activate the Antigravity provider …",
   },
   auth: {
     open_login_page: "Open sign-in page",
@@ -22,6 +25,7 @@ export const en_us_model_page = {
     llm_user: { description: "General-purpose model providers you manage" },
   },
   action: {
+    open_download_page: "Open download page",
     settings: "Settings",
     reset: "Reset",
     delete: "Delete",

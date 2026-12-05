@@ -185,14 +185,11 @@ describe("ProviderModelsSection", () => {
     await act(async () => find_menu_item("model_page.action.delete_model").click());
     expect(onDeleteModel).toHaveBeenCalledExactlyOnceWith("m-1");
 
-    // ACP 协议由应用自动托管并发与 RPM，编辑菜单隐藏「并发限制」入口。
-    await render_section({ protocol: "antigravity-acp", models: [model] });
+    // ACP 协议仍保留「并发限制」入口，点开后在弹窗内以禁用态展示托管值。
+    await render_section({ protocol: "antigravity-acp", models: [model], onEditModel });
     await open_row_edit_menu(0);
-    expect(
-      [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].some(
-        (item) => item.textContent === "model_page.action.concurrency_limit",
-      ),
-    ).toBe(false);
+    await act(async () => find_menu_item("model_page.action.concurrency_limit").click());
+    expect(onEditModel).toHaveBeenLastCalledWith("concurrency", "m-1");
   });
 
   it("仅标注显式绑定的用途槽，单模型禁用拖拽手柄、多模型拖拽提交新顺序", async () => {

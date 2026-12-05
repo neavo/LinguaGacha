@@ -221,4 +221,37 @@ describe("ProviderSettingsDialog", () => {
       api_url: "https://proxy.example/v1",
     });
   });
+
+  it("预置非 key 供应商显式展示名称、协议、接口地址与接口密钥并统一置为禁用态", async () => {
+    await render_dialog({
+      provider: create_provider_snapshot({
+        id: "antigravity",
+        group: "llm_preset",
+        provider: "antigravity",
+        name: "Antigravity",
+        auth: "agyacp",
+        protocol: "antigravity-acp",
+        api_url: "no_url_required",
+        api_key: "no_key_required",
+      }),
+    });
+
+    const name_input = document.querySelector<HTMLInputElement>(
+      'input[placeholder="model_page.fields.name.placeholder"]',
+    )!;
+    const url_input = document.querySelector<HTMLInputElement>(
+      'input[placeholder="model_page.fields.api_url.placeholder"]',
+    )!;
+    const key_input = document.querySelector<HTMLInputElement>(
+      'input[placeholder="model_page.fields.api_key.placeholder"]',
+    )!;
+    const protocol_trigger = document.querySelector<HTMLButtonElement>(
+      'button[data-slot="select-trigger"]',
+    )!;
+
+    expect(name_input.disabled).toBe(true);
+    expect(protocol_trigger.disabled).toBe(true);
+    expect(url_input.disabled).toBe(true);
+    expect(key_input.disabled).toBe(true);
+  });
 });

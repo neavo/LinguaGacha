@@ -8,9 +8,9 @@
   "auth": "agyacp",
   "protocol": "antigravity-acp",
   "urls": {
-    "antigravity-acp": ""
+    "antigravity-acp": "no_url_required"
   },
-  "api_key": "",
+  "api_key": "no_key_required",
   "model_id": "gemini-4-hydrogen",
   "thinking": {
     "level": "HIGH"

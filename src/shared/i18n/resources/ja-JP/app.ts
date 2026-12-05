@@ -17,8 +17,8 @@ export const ja_jp_app = {
   },
   model: {
     catalog_updated: "モデルデータベースを更新しました",
-    antigravity_reset_notice:
-      "Antigravity プロバイダーは一時停止しています …\n{MODELS}の選択がリセットされました。現在の設定をご確認ください …",
+    antigravity_risk_notice:
+      "アプリは ACP プロトコル経由でローカルの Antigravity CLI を直接呼び出します …\nGoogle 利用規約に完全準拠して実装されており、リバースエンジニアリングやインジェクションは一切ありません …\nただし誤判定などの可能性を考慮すると、LinguaGacha は必ず安全であると保証できません …\n不安なら使わず、使うなら気にしないでください …!",
     group: {
       search: "検索プロバイダー",
       llm_preset: "プリセットプロバイダー",

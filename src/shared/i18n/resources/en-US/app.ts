@@ -17,8 +17,8 @@ export const en_us_app = {
   },
   model: {
     catalog_updated: "Model database updated",
-    antigravity_reset_notice:
-      "Antigravity provider is temporarily unavailable …\nYour selection for {MODELS} has been reset. Please verify the current settings …",
+    antigravity_risk_notice:
+      "The app calls the local Antigravity CLI directly through ACP …\nIt fully complies with Google’s Terms of Service, with no reverse engineering or injection …\nHowever, given the possibility of false positives, LinguaGacha cannot guarantee it is completely safe …\nIf you’re worried, skip it. If you use it, relax …!",
     group: { search: "Search providers", llm_preset: "Preset providers", llm_user: "My providers" },
     usage: {
       agent_search: "Search model",

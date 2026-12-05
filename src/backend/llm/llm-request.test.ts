@@ -46,7 +46,7 @@ describe("LLM 请求策略", () => {
       TEST_REQUEST_IDENTITY,
     );
     expect(snapshot).toMatchObject({
-      api_key: "",
+      api_key: NO_KEY_REQUIRED,
       headers: {},
       extra_body: {},
       endpoint: { base_url: "" },

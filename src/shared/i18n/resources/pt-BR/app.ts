@@ -18,8 +18,8 @@ export const pt_br_app = {
   },
   model: {
     catalog_updated: "Banco de dados de modelos atualizado",
-    antigravity_reset_notice:
-      "O provedor Antigravity está temporariamente indisponível …\nA seleção de {MODELS} foi redefinida. Verifique as configurações atuais …",
+    antigravity_risk_notice:
+      "O aplicativo chama diretamente a Antigravity CLI local pelo protocolo ACP …\nImplementado em plena conformidade com os Termos de Serviço do Google, sem engenharia reversa ou injeção …\nNo entanto, considerando possíveis falsos positivos, o LinguaGacha não pode garantir que isso seja totalmente seguro …\nSe estiver com receio, não use. Se for usar, fique tranquilo …!",
     group: {
       search: "Provedores de pesquisa",
       llm_preset: "Provedores predefinidos",

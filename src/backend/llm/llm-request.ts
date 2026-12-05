@@ -220,7 +220,7 @@ export function validate_chatgpt_headers(
 }
 
 /** ChatGPT OAuth 模型不支持自定义采样参数。 */
-export function validate_chatgpt_generation(
+function validate_chatgpt_generation(
   generation: Readonly<JsonRecord>,
 ): { field: string; message: string } | undefined {
   for (const field of ["temperature", "top_p"])

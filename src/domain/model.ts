@@ -10,6 +10,7 @@ import {
 import { normalize_model_agent_config, type ModelAgentConfig } from "./model-agent";
 
 import {
+  MODEL_AUTH_CAPABILITIES,
   NO_MODEL_REQUIRED,
   get_provider_display_name,
   read_model_connection,
@@ -177,6 +178,8 @@ export function create_provider_model_entry(
     },
     protocol,
     id,
+    NO_MODEL_REQUIRED,
+    rule.auth,
   );
 }
 
@@ -193,8 +196,8 @@ export function create_provider_config(
     provider: rule.provider_id,
     name: get_provider_display_name(rule, resolve_app_locale(app_language)),
     protocol,
-    api_url: rule.auth === "key" ? (rule.urls[protocol] ?? "") : "",
-    api_key: rule.auth === "key" ? rule.api_key : "",
+    api_url: rule.urls[protocol] ?? "",
+    api_key: rule.api_key,
     models: [create_provider_model_entry(rule, model_entry_id, undefined, protocol)],
   };
 }
@@ -226,6 +229,7 @@ export function normalize_provider_model_config(
   protocol: ModelProtocol,
   fallback_id: string,
   fallback_model_id: string = NO_MODEL_REQUIRED,
+  auth: ModelAuthMode = protocol === "antigravity-acp" ? "agyacp" : "key",
 ): ProviderModelConfig {
   const record = read_json_record(payload);
   const raw_id = typeof record["id"] === "string" ? record["id"].trim() : "";
@@ -234,12 +238,12 @@ export function normalize_provider_model_config(
     id: raw_id || fallback_id,
     model_id: raw_model_id || fallback_model_id.trim() || NO_MODEL_REQUIRED,
     agent: normalize_model_agent_config(record["agent"]).config,
-    request: normalize_request_config(protocol, record["request"]),
-    threshold: normalize_threshold_config(protocol, record["threshold"]),
+    request: normalize_request_config(protocol, auth, record["request"]),
+    threshold: normalize_threshold_config(auth, record["threshold"]),
     thinking: {
       level: normalize_model_thinking_level(read_json_record(record["thinking"])["level"]),
     },
-    generation: normalize_generation_config(record["generation"]),
+    generation: normalize_generation_config(auth, record["generation"]),
   };
 }
 
@@ -261,6 +265,7 @@ export function normalize_provider_config(
       meta.protocol,
       new_id(),
       rule.model_id || NO_MODEL_REQUIRED,
+      rule.auth,
     );
     if (seen_model_ids.has(normalized.model_id)) continue;
     seen_model_ids.add(normalized.model_id);
@@ -287,14 +292,14 @@ export function build_runtime_model_config(
     provider_name: provider.name,
     name: model.model_id,
     protocol: provider.protocol,
-    api_url: auth === "key" ? provider.api_url : "",
-    api_key: auth === "key" ? provider.api_key : "",
+    api_url: provider.api_url,
+    api_key: provider.api_key,
     model_id: model.model_id,
     agent: { ...model.agent },
-    request: normalize_request_config(provider.protocol, model.request),
-    threshold: normalize_threshold_config(provider.protocol, model.threshold),
+    request: normalize_request_config(provider.protocol, auth, model.request),
+    threshold: normalize_threshold_config(auth, model.threshold),
     thinking: { level: model.thinking.level },
-    generation: { ...model.generation },
+    generation: normalize_generation_config(auth, model.generation),
   };
 }
 
@@ -319,12 +324,12 @@ export function normalize_model_config(
     provider_name,
     name: raw_name || connection.model_id,
     agent: normalize_model_agent_config(record["agent"]).config,
-    request: normalize_request_config(connection.protocol, record["request"]),
-    threshold: normalize_threshold_config(connection.protocol, record["threshold"]),
+    request: normalize_request_config(connection.protocol, connection.auth, record["request"]),
+    threshold: normalize_threshold_config(connection.auth, record["threshold"]),
     thinking: {
       level: normalize_model_thinking_level(read_json_record(record["thinking"])["level"]),
     },
-    generation: normalize_generation_config(record["generation"]),
+    generation: normalize_generation_config(connection.auth, record["generation"]),
   };
 }
 
@@ -333,55 +338,69 @@ export function normalize_model_thinking_level(value: unknown): ModelThinkingLev
   return is_model_thinking_level(value) ? value : "OFF";
 }
 
-/** 补齐请求扩展配置并复制嵌套对象；ACP 协议不支持自定义请求头与请求体，统一清零。 */
-function normalize_request_config(protocol: ModelProtocol, value: unknown): ModelRequestConfig {
+/** 补齐请求扩展配置并复制嵌套对象；不支持自定义头/体的模式统一清零。 */
+function normalize_request_config(
+  protocol: ModelProtocol,
+  auth: ModelAuthMode,
+  value: unknown,
+): ModelRequestConfig {
   const record = read_json_record(value);
-  const acp = protocol === "antigravity-acp"; // ACP 协议由本机 CLI 托管连接，忽略自定义头/体
+  const capabilities = MODEL_AUTH_CAPABILITIES[auth];
   return {
     speed_level: normalize_model_speed_level(protocol, record["speed_level"]),
-    extra_headers: acp ? {} : structuredClone(read_json_record(record["extra_headers"])),
-    extra_headers_custom_enable: !acp && Boolean(record["extra_headers_custom_enable"]),
-    extra_body: acp ? {} : structuredClone(read_json_record(record["extra_body"])),
-    extra_body_custom_enable: !acp && Boolean(record["extra_body_custom_enable"]),
+    extra_headers: capabilities.request_extras
+      ? structuredClone(read_json_record(record["extra_headers"]))
+      : {},
+    extra_headers_custom_enable:
+      capabilities.request_extras && Boolean(record["extra_headers_custom_enable"]),
+    extra_body: capabilities.request_extras
+      ? structuredClone(read_json_record(record["extra_body"]))
+      : {},
+    extra_body_custom_enable:
+      capabilities.request_extras && Boolean(record["extra_body_custom_enable"]),
   };
 }
 
-/** 将请求阈值收敛为有限数值；ACP 并发与 RPM 统一归零交由应用自动控速。 */
-function normalize_threshold_config(protocol: ModelProtocol, value: unknown): ModelThresholdConfig {
+/** 将请求阈值收敛为有限数值；受管并发与非 `key` 输出上限统一归零。 */
+function normalize_threshold_config(auth: ModelAuthMode, value: unknown): ModelThresholdConfig {
   const record = read_json_record(value);
-  const acp = protocol === "antigravity-acp"; // ACP 并发与 RPM 全自动托管
+  const capabilities = MODEL_AUTH_CAPABILITIES[auth];
   return {
     input_token_limit: read_json_number(
       record["input_token_limit"],
       DEFAULT_MODEL_THRESHOLD_CONFIG.input_token_limit,
     ),
-    output_token_limit: read_json_number(
-      record["output_token_limit"],
-      DEFAULT_MODEL_THRESHOLD_CONFIG.output_token_limit,
-    ),
-    rpm_limit: acp
-      ? 0
-      : read_json_number(record["rpm_limit"], DEFAULT_MODEL_THRESHOLD_CONFIG.rpm_limit),
-    concurrency_limit: acp
-      ? 0
-      : Math.max(
+    output_token_limit: capabilities.output_token_limit
+      ? read_json_number(
+          record["output_token_limit"],
+          DEFAULT_MODEL_THRESHOLD_CONFIG.output_token_limit,
+        )
+      : 0,
+    rpm_limit: capabilities.concurrency
+      ? read_json_number(record["rpm_limit"], DEFAULT_MODEL_THRESHOLD_CONFIG.rpm_limit)
+      : 0,
+    concurrency_limit: capabilities.concurrency
+      ? Math.max(
           0,
           read_json_integer(
             record["concurrency_limit"],
             DEFAULT_MODEL_THRESHOLD_CONFIG.concurrency_limit,
           ),
-        ),
+        )
+      : 0,
   };
 }
 
-/** 分别归一生成参数及其启用标志。 */
-function normalize_generation_config(value: unknown): ModelGenerationConfig {
+/** 分别归一生成参数及其启用标志；非 `key` 模式强制关闭采样覆写开关。 */
+function normalize_generation_config(auth: ModelAuthMode, value: unknown): ModelGenerationConfig {
   const record = read_json_record(value);
+  const capabilities = MODEL_AUTH_CAPABILITIES[auth];
   return {
     temperature: read_json_number(record["temperature"], DEFAULT_GENERATION_CONFIG.temperature),
-    temperature_custom_enable: Boolean(record["temperature_custom_enable"]),
+    temperature_custom_enable:
+      capabilities.generation && Boolean(record["temperature_custom_enable"]),
     top_p: read_json_number(record["top_p"], DEFAULT_GENERATION_CONFIG.top_p),
-    top_p_custom_enable: Boolean(record["top_p_custom_enable"]),
+    top_p_custom_enable: capabilities.generation && Boolean(record["top_p_custom_enable"]),
   };
 }
 

@@ -3,7 +3,10 @@ import type { LocaleMessageSchema } from "../../types";
 
 export const de_de_model_page = {
   antigravity: {
-    suspended_tooltip: "Dieser Anbieter ist während einer Risikoprüfung vorübergehend deaktiviert",
+    configure: "Zum Konfigurieren klicken",
+    checking: "Wird geprüft …",
+    setup_instruction:
+      "Installiere zuerst die Antigravity CLI und melde dich an …\nStarte LinguaGacha anschließend neu, um den Antigravity-Anbieter zu aktivieren …",
   },
   auth: {
     open_login_page: "Anmeldeseite öffnen",
@@ -22,6 +25,7 @@ export const de_de_model_page = {
     llm_user: { description: "Allgemeine Modellanbieter, die du selbst verwaltest" },
   },
   action: {
+    open_download_page: "Downloadseite öffnen",
     settings: "Einstellungen",
     reset: "Zurücksetzen",
     delete: "Löschen",

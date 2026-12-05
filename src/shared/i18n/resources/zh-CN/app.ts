@@ -16,8 +16,8 @@ export const zh_cn_app = {
   },
   model: {
     catalog_updated: "模型数据库已更新",
-    antigravity_reset_notice:
-      "Antigravity 供应商暂时下架 …\n{MODELS}的选择已重置，请注意确认当前值 …",
+    antigravity_risk_notice:
+      "应用通过 ACP 协议直接调用本机 Antigravity CLI …\n完全遵循 Google ToS 实现，没有任何的逆向或者注入行为 …\n但是考虑到误判等情况，LinguaGacha 无法保证这一定是安全的 …\n怕别用，用别怕 …!",
     group: { search: "搜索供应商", llm_preset: "预设供应商", llm_user: "我的供应商" },
     usage: {
       agent_search: "搜索模型",

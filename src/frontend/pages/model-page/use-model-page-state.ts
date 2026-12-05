@@ -3,7 +3,10 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import { api_fetch, api_get } from "@frontend/app/desktop/desktop-api";
 import type { ChatGPTLogoutResponse } from "@shared/model-auth";
-import { apply_model_auth_snapshot } from "@frontend/app/state/model-auth-store";
+import {
+  apply_model_auth_snapshot,
+  sync_antigravity_slot_selected,
+} from "@frontend/app/state/model-auth-store";
 import { useRuntimeSnapshot } from "@frontend/app/state/use-desktop-state";
 import { useModelCatalogRevision } from "@frontend/app/state/model-catalog-store";
 
@@ -14,6 +17,7 @@ import {
   type ModelDialogState,
 } from "@frontend/pages/model-page/types";
 import {
+  LLM_SELECTION_TARGETS,
   normalize_model_selection,
   type ModelProviderId,
   type ProviderCatalogEntry,
@@ -67,6 +71,14 @@ export function useModelPageState() {
     (next: ModelPageSnapshot) => {
       if (page_cache?.instance === catalog_instance) page_cache.snapshot = next;
       latest_snapshot.current = next;
+      const antigravity = next.providers.find((provider) => provider.id === "antigravity");
+      sync_antigravity_slot_selected(
+        antigravity !== undefined &&
+          LLM_SELECTION_TARGETS.some((usage) => {
+            const selected = next.model_selection[usage];
+            return selected !== null && antigravity.models.some((model) => model.id === selected);
+          }),
+      );
       set_snapshot(next);
     },
     [catalog_instance],

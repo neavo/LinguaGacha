@@ -19,8 +19,8 @@ export const de_de_app = {
   },
   model: {
     catalog_updated: "Modelldatenbank wurde aktualisiert",
-    antigravity_reset_notice:
-      "Der Anbieter Antigravity ist vorübergehend deaktiviert …\nDie Auswahl für {MODELS} wurde zurückgesetzt. Bitte prüfen Sie die aktuellen Einstellungen …",
+    antigravity_risk_notice:
+      "Die App ruft die lokale Antigravity CLI direkt über das ACP-Protokoll auf …\nDie Umsetzung folgt vollständig den Google-Nutzungsbedingungen, ohne Reverse Engineering oder Injection …\nAngesichts möglicher Fehlalarme kann LinguaGacha jedoch keine absolute Sicherheit garantieren …\nWenn du Bedenken hast, lass es weg. Wenn du es nutzt, mach dir keinen Kopf …!",
     group: {
       search: "Suchanbieter",
       llm_preset: "Voreingestellte Anbieter",

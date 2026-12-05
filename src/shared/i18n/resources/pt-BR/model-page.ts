@@ -3,7 +3,10 @@ import type { LocaleMessageSchema } from "../../types";
 
 export const pt_br_model_page = {
   antigravity: {
-    suspended_tooltip: "Este provedor está temporariamente indisponível durante a análise de risco",
+    configure: "Clique para configurar",
+    checking: "Verificando …",
+    setup_instruction:
+      "Primeiro instale a Antigravity CLI e faça login …\nDepois reinicie o LinguaGacha para ativar o provedor Antigravity …",
   },
   auth: {
     open_login_page: "Abrir página de login",
@@ -22,6 +25,7 @@ export const pt_br_model_page = {
     llm_user: { description: "Provedores de modelos de uso geral que você gerencia" },
   },
   action: {
+    open_download_page: "Abrir página de download",
     settings: "Configurações",
     reset: "Redefinir",
     delete: "Excluir",

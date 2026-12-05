@@ -2,7 +2,6 @@ import { is_json_record, type JsonRecord } from "../../domain/json";
 import {
   NO_MODEL_REQUIRED,
   build_runtime_model_config,
-  is_provider_suspended,
   normalize_model_selection,
   normalize_provider_meta,
   normalize_provider_model_config,
@@ -41,6 +40,7 @@ function materialize_runtime_model(
     provider.protocol,
     "",
     rule.model_id || NO_MODEL_REQUIRED,
+    rule.auth,
   );
   return build_runtime_model_config(provider, model, rule);
 }
@@ -60,7 +60,6 @@ export function find_runtime_model_by_id(
   if (!target_id) return null;
   for (const raw_provider of read_config_provider_records(config)) {
     const rule = providers.resolve(raw_provider["provider"]);
-    if (is_provider_suspended(rule.provider_id)) continue;
     const raw_models = Array.isArray(raw_provider["models"])
       ? raw_provider["models"].filter(is_json_record)
       : [];
@@ -87,11 +86,10 @@ export function resolve_model_for_usage(
   let usage_hit: MatchedProviderModel | undefined; // 目标子用途直接命中
   let agent_hit: MatchedProviderModel | undefined; // 主控用途回退命中
   let first_user_hit: MatchedProviderModel | undefined; // 用户供应商首个可用模型优先兜底
-  let first_hit: MatchedProviderModel | undefined; // 其余非下架供应商首个可用模型兜底
+  let first_hit: MatchedProviderModel | undefined; // 其余供应商首个可用模型兜底
 
   for (const raw_provider of read_config_provider_records(config)) {
     const rule = providers.resolve(raw_provider["provider"]);
-    if (is_provider_suspended(rule.provider_id)) continue;
     const raw_models = Array.isArray(raw_provider["models"])
       ? raw_provider["models"].filter(is_json_record)
       : [];

@@ -3,7 +3,10 @@ import type { LocaleMessageSchema } from "../../types";
 
 export const ko_kr_model_page = {
   antigravity: {
-    suspended_tooltip: "위험 점검 중으로 이 공급자는 일시 중단되었습니다",
+    configure: "클릭하여 설정",
+    checking: "확인 중 …",
+    setup_instruction:
+      "먼저 Antigravity CLI를 설치하고 로그인하세요 …\n그런 다음 LinguaGacha를 다시 시작하여 Antigravity 공급자를 활성화하세요 …",
   },
   auth: {
     open_login_page: "로그인 페이지 열기",
@@ -20,6 +23,7 @@ export const ko_kr_model_page = {
     llm_user: { description: "직접 관리하는 범용 모델 공급자" },
   },
   action: {
+    open_download_page: "다운로드 페이지 열기",
     settings: "설정",
     reset: "초기화",
     delete: "삭제",
