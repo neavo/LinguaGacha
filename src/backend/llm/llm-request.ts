@@ -83,7 +83,7 @@ export function read_model_request_snapshot(
   const request = read_json_record(record["request"]);
   const threshold = read_json_record(record["threshold"]);
   const thinking = read_json_record(record["thinking"]);
-  const endpoint = resolve_model_endpoint(api_url, protocol, model_id, rule?.urls[protocol], auth);
+  const endpoint = resolve_model_endpoint(api_url, protocol, model_id, auth);
   if (endpoint.error !== null)
     throw create_provider_error(ENDPOINT_ERRORS[endpoint.error], undefined, { retryable: false });
   const generation = read_json_record(record["generation"]);

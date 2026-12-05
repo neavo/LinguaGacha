@@ -82,7 +82,7 @@ export const pt_br_app = {
     select_folder: "Selecionar pasta",
   },
   feedback: {
-    name_required: "Insira um nome.",
+    name_required: "Insira um nome",
     invalid_file_name: "O nome do arquivo contém caracteres inválidos …",
     activate_link: "Falha ao processar o link …",
     load_failed: "Falha ao carregar …",

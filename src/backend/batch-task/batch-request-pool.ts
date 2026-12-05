@@ -101,7 +101,6 @@ export class BatchRequestPool {
         configured.api_url,
         configured.protocol,
         configured.model_id,
-        rule.urls[configured.protocol],
         auth,
       );
       const fingerprint = auth === "siwc" ? "siwc" : configured.api_key;

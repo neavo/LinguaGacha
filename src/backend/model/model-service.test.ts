@@ -298,6 +298,16 @@ describe("ModelService 两层供应商与模型配置管理", () => {
     expect(target.models.every((m) => m.available_thinking_levels.includes(m.thinking.level))).toBe(
       true,
     );
+
+    // 接口地址拒绝空白，合法地址自动裁剪落盘
+    expect(() =>
+      service.update_provider({ provider_id: "prov-custom", patch: { api_url: "   " } }),
+    ).toThrow(expect.objectContaining({ code: "request.validation_failed" }));
+    const trimmed = service.update_provider({
+      provider_id: "prov-custom",
+      patch: { api_url: "  https://proxy.example/v1  " },
+    }).snapshot;
+    expect(trimmed.providers[0]!.api_url).toBe("https://proxy.example/v1");
   });
 
   it("ChatGPT 校验：模型级拦保留请求头与自定义采样，供应商级拦连接修改；登出完整重置", async () => {

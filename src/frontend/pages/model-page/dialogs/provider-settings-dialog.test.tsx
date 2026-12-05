@@ -188,4 +188,37 @@ describe("ProviderSettingsDialog", () => {
     );
     expect(onDeleteModel).toHaveBeenCalledExactlyOnceWith("m-2");
   });
+
+  it("接口地址输入框拦截空白提交并在恢复非空后正常提交", async () => {
+    const onPatchProvider = vi.fn(async () => true);
+    await render_dialog({
+      provider: create_provider_snapshot({ api_url: "https://api.openai.com/v1" }),
+      onPatchProvider,
+    });
+    const input = document.querySelector<HTMLInputElement>(
+      'input[placeholder="model_page.fields.api_url.placeholder"]',
+    )!;
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+
+    await act(async () => {
+      input.focus();
+      setter.call(input, "   ");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => input.blur());
+    expect(onPatchProvider).not.toHaveBeenCalled();
+    expect(input.getAttribute("aria-invalid")).toBe("true");
+
+    await act(async () => {
+      input.focus();
+      setter.call(input, " https://proxy.example/v1 ");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => {
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    });
+    expect(onPatchProvider).toHaveBeenCalledExactlyOnceWith({
+      api_url: "https://proxy.example/v1",
+    });
+  });
 });

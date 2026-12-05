@@ -2,7 +2,7 @@ import { CHATGPT_BASE_URL, type ModelAuthMode, type ModelProtocol } from "./mode
 
 /** 地址规则对应 SDK 的默认值与路径拼接，升级时按行尾来源核对。 */
 type ModelEndpoint = Readonly<{
-  default_base_url: string; // 用户地址为空时 SDK 实际使用的根地址
+  default_base_url: string; // 缺省地址时 SDK 实际使用的根地址
   endpoint_suffix_pattern?: RegExp; // SDK 会自行追加的末尾路径，用户填入时去掉
   request_path: string; // SDK 在根地址后追加的生成端点
 }>;
@@ -58,17 +58,15 @@ export function resolve_model_endpoint(
   api_url: string,
   protocol: ModelProtocol,
   model_id: string,
-  default_base_url?: string,
   auth?: ModelAuthMode,
 ): ResolvedModelEndpoint {
   if (protocol === "antigravity-acp") return { base_url: "", model_id, error: null };
   // ChatGPT OAuth 端点由认证模式固定，忽略外部传入的自定义地址。
   if (auth === "siwc") return { base_url: CHATGPT_BASE_URL, model_id, error: null };
-  const normalized = (
-    api_url.trim() ||
-    default_base_url ||
-    MODEL_ENDPOINTS[protocol].default_base_url
-  ).replace(/\/+$/u, "");
+  const normalized = (api_url.trim() || MODEL_ENDPOINTS[protocol].default_base_url).replace(
+    /\/+$/u,
+    "",
+  );
   if (protocol === "google-vertex") {
     const url = URL.parse(normalized);
     if (!url || !["http:", "https:"].includes(url.protocol))
@@ -113,14 +111,13 @@ export function resolve_model_base_url(api_url: string, protocol: ModelProtocol)
   return resolve_model_endpoint(api_url, protocol, "").base_url;
 }
 
-/** 切换协议时，空地址和按旧协议解析后等价的地址都跟随供应商默认值。 */
+/** 切换协议时，按旧协议解析后与供应商默认地址等价的配置才跟随新协议默认值。 */
 export function is_default_provider_api_url(
   api_url: string,
   protocol: ModelProtocol,
   default_url: string | undefined,
 ): boolean {
-  if (!api_url.trim()) return true;
-  if (!default_url?.trim()) return false;
+  if (!api_url.trim() || !default_url?.trim()) return false;
   const current = resolve_model_endpoint(api_url, protocol, "");
   // Vertex 的无效路径也会生成预览根地址，不能据此覆盖用户输入。
   return (
@@ -134,11 +131,10 @@ export function build_model_request_url(
   api_url: string,
   protocol: ModelProtocol,
   model_id: string,
-  default_base_url?: string,
   auth?: ModelAuthMode,
 ): string {
   if (protocol === "antigravity-acp") return "";
-  const endpoint = resolve_model_endpoint(api_url, protocol, model_id, default_base_url, auth);
+  const endpoint = resolve_model_endpoint(api_url, protocol, model_id, auth);
   // Vertex 固定补 publishers/google/models/ 前缀；Developer API 保留已有 models/ 或 tunedModels/ 前缀。
   const request_model =
     protocol === "google-vertex"

@@ -99,13 +99,7 @@ export function resolve_model_capability(
   const is_acp = model.protocol === "antigravity-acp";
   const cached = is_acp ? acp?.get_cached_model_capability(model.model_id) : undefined;
   const rule = providers.resolve(model.provider);
-  const endpoint = resolve_model_endpoint(
-    model.api_url,
-    model.protocol,
-    model.model_id,
-    rule.urls[model.protocol],
-    rule.auth,
-  );
+  const endpoint = resolve_model_endpoint(model.api_url, model.protocol, model.model_id, rule.auth);
   const model_id = endpoint.model_id;
   const provider_id_pi = rule.provider_id_pi;
   const matches = is_acp || is_sakura_model(model) ? [] : catalog.match_models(model_id); // 本机模型不继承同名云端规格。

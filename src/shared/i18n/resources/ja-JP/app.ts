@@ -81,7 +81,7 @@ export const ja_jp_app = {
     select_folder: "フォルダーを選択",
   },
   feedback: {
-    name_required: "名前を入力してください。",
+    name_required: "名前を入力してください",
     invalid_file_name: "ファイル名に使用できない文字が含まれています …",
     activate_link: "リンクを処理できませんでした …",
     load_failed: "読み込みに失敗しました …",

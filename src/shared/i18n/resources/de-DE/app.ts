@@ -83,7 +83,7 @@ export const de_de_app = {
     select_folder: "Ordner auswählen",
   },
   feedback: {
-    name_required: "Gib einen Namen ein.",
+    name_required: "Gib einen Namen ein",
     invalid_file_name: "Der Dateiname enthält unzulässige Zeichen …",
     activate_link: "Der Link konnte nicht verarbeitet werden …",
     load_failed: "Laden fehlgeschlagen …",
