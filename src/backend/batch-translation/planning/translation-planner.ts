@@ -18,7 +18,6 @@ type TranslationTokenMetric = Readonly<{
   line_count: number;
 }>;
 
-const MIN_INPUT_TOKEN_LIMIT = 16;
 const PLANNING_YIELD_EVERY_ITEMS = 1024; // 规划扫描分批让出事件循环，避免大项目启动阶段长时间无响应。
 
 const CONTEXT_SKIPPED_STATUSES = new Set(["EXCLUDED", "RULE_SKIPPED", "LANGUAGE_SKIPPED"]);
@@ -49,7 +48,7 @@ export class TranslationPlanner {
   ): Promise<TranslationContext[]> {
     const threshold = read_json_record(model["threshold"]);
     const input_token_limit = Math.max(
-      MIN_INPUT_TOKEN_LIMIT,
+      0, // 0 表示逐条切块
       read_json_integer(
         threshold["input_token_limit"],
         DEFAULT_MODEL_THRESHOLD_CONFIG.input_token_limit,
@@ -138,7 +137,8 @@ export class TranslationPlanner {
       }
       if (
         chunk.length > 0 &&
-        (line_length + metric.line_count > line_limit ||
+        (input_token_threshold === 0 ||
+          line_length + metric.line_count > line_limit ||
           token_length + metric.token_count > input_token_threshold ||
           String(item["file_path"] ?? "") !== String(chunk[chunk.length - 1]?.["file_path"] ?? ""))
       ) {

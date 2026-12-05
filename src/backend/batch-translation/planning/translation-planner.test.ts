@@ -179,6 +179,23 @@ describe("TranslationPlanner", () => {
     expect(disabled[0]).toMatchObject({ precedings: [], followings: [] });
   });
 
+  it("input_token_limit 为 0 时严格按单条切块", async () => {
+    const items = [1, 2, 3].map((id) => create_item({ id, src: `短句${id}` }));
+    const contexts = await create_planner(async (texts) =>
+      texts.map(() => 2),
+    ).build_translation_plan(
+      items,
+      {},
+      { threshold: { input_token_limit: 0 } },
+      new AbortController().signal,
+    );
+    expect(contexts.map((context) => context.items.map((item) => item.id))).toEqual([
+      [1],
+      [2],
+      [3],
+    ]);
+  });
+
   describe.each(["precedings", "followings"] as const)("%s 边界", (direction) => {
     it.each([
       { name: "空文本", barrier: { src: " " }, expected: [2] },

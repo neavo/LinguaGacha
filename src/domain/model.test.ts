@@ -59,12 +59,11 @@ describe("模型配置", () => {
     expect(model).toMatchObject({
       id: "generated-id",
       request: { extra_headers: { "X-Trace": "1" }, extra_headers_custom_enable: true },
-      threshold: { concurrency_limit: 2 },
+      threshold: { concurrency_limit: 2, output_token_limit: 0 },
       thinking: { level: "OFF" },
       generation: { temperature: 0.1, top_p_custom_enable: true },
       agent: { context_window: 288_000, max_output_tokens: 32_000 },
     });
-    expect(model.threshold.output_token_limit).toBeGreaterThan(0);
     expect(model.request).not.toHaveProperty("unknown");
     expect(model.generation).not.toHaveProperty("presence_penalty");
   });

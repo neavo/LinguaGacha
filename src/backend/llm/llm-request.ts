@@ -54,7 +54,7 @@ export type ModelRequestSnapshot = Readonly<{
   headers: Readonly<Record<string, string>>;
   extra_body: Readonly<JsonRecord>;
   generation: Readonly<JsonRecord>;
-  output_token_limit: number; // `0` 和 `-1` 表示单次输出上限自动。
+  output_token_limit: number; // `<= 0` 表示单次输出上限自动。
   speed_level: ModelSpeedLevel; // 固定本轮请求档位，仅 Responses 消费。
   thinking_level: ModelThinkingLevel; // 配置写入口确认的产品思考等级。
 }>;
@@ -196,9 +196,7 @@ export function read_custom_number(generation: Readonly<JsonRecord>, key: string
 
 /** 自动上限由调用协议决定；此处只读取用户的显式单次限制。 */
 export function resolve_max_tokens_for_request(snapshot: ModelRequestSnapshot): number | null {
-  return snapshot.output_token_limit === 0 || snapshot.output_token_limit === -1
-    ? null
-    : Math.max(1, snapshot.output_token_limit);
+  return snapshot.output_token_limit <= 0 ? null : snapshot.output_token_limit;
 }
 
 /** 关闭扩展开关时丢弃已保存内容，避免默认配置进入请求。 */

@@ -170,9 +170,19 @@ describe("LLM 请求策略", () => {
       create_model({ protocol: "anthropic-messages" }),
       TEST_REQUEST_IDENTITY,
     );
+    const missing_limit = read_model_request_snapshot(
+      create_model({ threshold: {} }),
+      TEST_REQUEST_IDENTITY,
+    );
+    const negative_limit = read_model_request_snapshot(
+      create_model({ threshold: { output_token_limit: -1 } }),
+      TEST_REQUEST_IDENTITY,
+    );
 
     expect(resolve_one_shot_generation_options(openai)).toEqual({ temperature: 0.3 });
     expect(resolve_one_shot_generation_options(anthropic_explicit)).toEqual({ maxTokens: 4096 });
+    expect(resolve_one_shot_generation_options(missing_limit)).toEqual({});
+    expect(resolve_one_shot_generation_options(negative_limit)).toEqual({});
   });
 
   it("用户请求头按大小写不敏感覆盖产品身份", () => {

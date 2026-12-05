@@ -92,12 +92,14 @@ export const pt_br_model_page = {
       default: "Manter padrão",
     },
     context_window: {
-      title: "Janela de contexto",
-      description: "Aplica-se apenas às tarefas do AGENT; 0 = automático",
+      title: "Janela de contexto do modelo",
+      description:
+        "Atributo do modelo; use com cautela, valores inválidos podem causar erros, em tokens, 0 = Automático",
     },
     max_output_tokens: {
-      title: "Comprimento máximo de saída",
-      description: "Aplica-se apenas às tarefas do AGENT; 0 = automático",
+      title: "Comprimento máximo de saída do modelo",
+      description:
+        "Atributo do modelo; use com cautela, valores inválidos podem causar erros, em tokens, 0 = Automático",
     },
     name: {
       title: "Nome de exibição",
@@ -125,20 +127,21 @@ export const pt_br_model_page = {
         "Configura o comportamento de raciocínio do modelo, afetando o tempo e consumo de tokens",
     },
     input_token_limit: {
-      title: "Limite de tokens de entrada",
-      description: "Número máximo de tokens permitidos para a entrada de cada tarefa",
+      title: "Tamanho do bloco de tradução em lote",
+      description: "Controla o tamanho do texto original enviado em cada tarefa, em tokens",
     },
     output_token_limit: {
-      title: "Limite de tokens de saída",
-      description: "Número máximo de tokens permitidos para a saída de cada tarefa, 0 = Automático",
+      title: "Limite de saída de requisições em lote",
+      description:
+        "Impede que saídas infinitas travem filas de requisições e tradução em lote, em tokens, 0 = Automático",
     },
     rpm_limit: {
       title: "Limite de requisições por minuto (RPM)",
-      description: "Limita quantas requisições este modelo pode enviar por minuto, 0 = Automático",
+      description: "Limita requisições por minuto deste modelo, 0 = Automático",
     },
     concurrency_limit: {
       title: "Limite de tarefas simultâneas",
-      description: "Limita quantas tarefas este modelo pode executar em paralelo, 0 = Automático",
+      description: "Limita tarefas simultâneas deste modelo, 0 = Automático",
     },
     top_p: {
       title: "top_p",

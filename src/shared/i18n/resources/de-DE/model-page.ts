@@ -94,12 +94,14 @@ export const de_de_model_page = {
       default: "Standard beibehalten",
     },
     context_window: {
-      title: "Kontextfenster",
-      description: "Gilt nur für AGENT-Aufgaben; 0 = automatisch",
+      title: "Modell-Kontextfenster",
+      description:
+        "Modelleigenschaft; vorsichtig setzen, falsche Werte können Fehler auslösen, in Token, 0 = Automatisch",
     },
     max_output_tokens: {
-      title: "Maximale Ausgabelänge",
-      description: "Gilt nur für AGENT-Aufgaben; 0 = automatisch",
+      title: "Maximale Modell-Ausgabelänge",
+      description:
+        "Modelleigenschaft; vorsichtig setzen, falsche Werte können Fehler auslösen, in Token, 0 = Automatisch",
     },
     name: {
       title: "Anzeigename",
@@ -126,23 +128,21 @@ export const de_de_model_page = {
       description: "Legt das Denkverhalten des Modells fest und beeinflusst Zeit und Verbrauch",
     },
     input_token_limit: {
-      title: "Eingabe-Token-Limit",
-      description: "Maximale Anzahl von Token, die für jede Aufgabeneingabe erlaubt sind",
+      title: "Chunk-Größe für Stapelübersetzung",
+      description: "Steuert die Länge des pro Aufgabe gesendeten Quelltextes in Token",
     },
     output_token_limit: {
-      title: "Ausgabe-Token-Limit",
+      title: "Ausgabelimit für Stapelanfragen",
       description:
-        "Maximale Anzahl von Token, die für jede Aufgabenausgabe erlaubt sind, 0 = Automatisch",
+        "Schützt Stapel- und Übersetzungswarteschlangen vor Endlosausgaben, in Token, 0 = Automatisch",
     },
     rpm_limit: {
       title: "Anfragen pro Minute (RPM)",
-      description:
-        "Begrenzt, wie viele Anfragen dieses Modell pro Minute senden kann, 0 = Automatisch",
+      description: "Begrenzt Anfragen pro Minute, 0 = Automatisch",
     },
     concurrency_limit: {
       title: "Gleichzeitigkeitslimit",
-      description:
-        "Begrenzt, wie viele Aufgaben dieses Modell gleichzeitig ausführen kann, 0 = Automatisch",
+      description: "Begrenzt gleichzeitige Aufgaben, 0 = Automatisch",
     },
     top_p: {
       title: "top_p",

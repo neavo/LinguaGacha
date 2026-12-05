@@ -284,6 +284,25 @@ it.each([
   expect(result.response_error).toBeUndefined();
 });
 
+it("LLMClient 将模型的 agent.max_output_tokens 透传给 Anthropic 自动输出上限", async () => {
+  let sent_payload: Record<string, unknown> | undefined;
+  vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+    sent_payload = (await new Request(input, init).json()) as Record<string, unknown>;
+    return Response.json({}, { status: 400 });
+  });
+
+  await client.request(
+    request_body({
+      protocol: "anthropic-messages",
+      model_id: "provider-defined-claude",
+      threshold: { output_token_limit: 0 },
+      agent: { context_window: 0, max_output_tokens: 8192 },
+    }),
+    new AbortController().signal,
+  );
+  expect(sent_payload).toHaveProperty("max_tokens", 8192);
+});
+
 /** 默认模型只用来走正式请求入口，各场景只覆盖关心的字段。 */
 function request_body(model: JsonRecord = {}, timeout = 5): LLMRequestBody {
   return {

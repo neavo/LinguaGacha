@@ -11,7 +11,7 @@ import {
 import { resolve_one_shot_pi_request } from "./llm-pi";
 import { resolve_model_capability, type ModelProviderCatalogReader } from "./model-capability";
 import type { PiModelCatalogReader } from "./pi-model-catalog";
-import { DEFAULT_MODEL_AGENT_CONFIG } from "../../domain/model-agent";
+import { normalize_model_agent_config } from "../../domain/model-agent";
 import type { LLMRequestBody, LLMClientPort, LLMRequestResult } from "./llm-types";
 import type { ChatGPTAuthService } from "../auth/chatgpt-auth-service";
 import { AppError } from "../../shared/error";
@@ -110,7 +110,7 @@ export class LLMClient implements LLMClientPort {
           protocol: snapshot.protocol,
           api_url: snapshot.endpoint.base_url,
           model_id: snapshot.model_id,
-          agent: DEFAULT_MODEL_AGENT_CONFIG,
+          agent: normalize_model_agent_config(read_json_record(body.model)["agent"]).config, // 供 Anthropic 自动输出上限读取用户配置的模型最大输出
         },
         this.options.catalog.read(),
         this.options.providers,
