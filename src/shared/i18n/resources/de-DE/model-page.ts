@@ -109,7 +109,7 @@ export const de_de_model_page = {
     },
     name: {
       title: "Anzeigename",
-      description: "Kennzeichnet diesen Anbieter in der App",
+      description: "Zur Identifizierung in der App",
       placeholder: "Anzeigenamen eingeben …",
     },
     api_url: {
