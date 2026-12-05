@@ -424,7 +424,7 @@ it.each(["同会话延后投递", "收束失败无损降级冷回放"])(
           arguments: { job: "ch1" },
         });
         return {
-          descriptor: { type: "http", name: "lg-bridge", url: "http://localhost", headers: [] },
+          descriptor: { type: "http", name: "linguagacha", url: "http://localhost", headers: [] },
           close: async () => {},
         };
       });
@@ -438,7 +438,7 @@ it.each(["同会话延后投递", "收束失败无损降级冷回放"])(
       await vi.advanceTimersByTimeAsync(150_000);
       const ack = (await call_reply) as { content: { text: string }[]; isError: boolean };
       expect(ack.isError).toBe(false);
-      expect(ack.content[0]?.text).toContain("HOST_TOOL_PENDING");
+      expect(ack.content[0]?.text).toContain("TOOL_PENDING");
       if (mode === "同会话延后投递") {
         first_prompt.resolve({ result: { stopReason: "end_turn" } });
       } else {

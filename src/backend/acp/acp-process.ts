@@ -7,16 +7,18 @@ import { default_native_fs as fs } from "../../native/native-fs";
 import { apply_local_proxy_env } from "../../native/local-proxy";
 import { create_provider_error } from "../network/provider-error";
 
-const EOF_GRACE_MS = 300;
+const EOF_GRACE_MS = 300; // 关闭 stdin 后等待 CLI 自主退出的宽限时间
 const TERM_GRACE_MS = 700; // POSIX 先 SIGTERM 给 CLI 落盘收尾，超时再 SIGKILL。
-const FORCE_GRACE_MS = 1500;
-const ORPHAN_SESSION_TTL_MS = 24 * 60 * 60 * 1000;
-const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iu;
-const DB_SUFFIXES = [".db", ".db-wal", ".db-shm", ".db-journal"] as const;
+const FORCE_GRACE_MS = 1500; // 强杀子进程后等待退出事件的宽限时间
+const ORPHAN_SESSION_TTL_MS = 24 * 60 * 60 * 1000; // 孤儿会话文件的最短保留时长
+const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iu; // 会话目录与数据库文件名的 UUID 校验
+const DB_SUFFIXES = [".db", ".db-wal", ".db-shm", ".db-journal"] as const; // SQLite 会话主库及附属日志文件后缀
+const ACP_AGENT_NAME = "linguagacha"; // 自定义 ACP Agent 名称，与声明目录及 --agent 参数一致
+// 自定义空工具 Agent 声明，阻止 agy 注入内置文件/终端工具。
 const AGENT_DECLARATION = [
   "---",
-  "name: lg",
-  "description: LinguaGacha host agent",
+  `name: ${ACP_AGENT_NAME}`,
+  "description: LinguaGacha localization assistant",
   "mainAgent: true",
   "model: inherit",
   "subagent: false",
@@ -25,14 +27,16 @@ const AGENT_DECLARATION = [
   "",
 ].join("\n");
 
-const CLEANUP_CONCURRENCY = 16;
-const SHARED_MAX_SESSIONS = 200;
+const CLEANUP_CONCURRENCY = 16; // 批量清理会话文件时的并发上限
+const SHARED_MAX_SESSIONS = 200; // 共享进程触发轮换回收前的最大累计会话数
 
+/** 按固定并发度分批执行清理任务，避免一次性打开过多文件句柄。 */
 async function in_batches<T>(entries: readonly T[], run: (entry: T) => Promise<void>) {
   for (let i = 0; i < entries.length; i += CLEANUP_CONCURRENCY)
     await Promise.all(entries.slice(i, i + CLEANUP_CONCURRENCY).map(run));
 }
 
+/** 返回 agy 会话数据的隔离根目录。 */
 function data_dir(root: string) {
   return path.join(root, "gemini", "antigravity-cli");
 }
@@ -41,7 +45,7 @@ function data_dir(root: string) {
 export async function prepare_acp_dir(root: string): Promise<void> {
   const marker = path.join(root, "cwd", ".git"); // 空标记阻止 agy 读取上层项目指令。
   if (!fs.exists(marker)) await fs.write_file(marker, "");
-  const agent = path.join(root, "gemini", "config", "agents", "lg", "agent.md");
+  const agent = path.join(root, "gemini", "config", "agents", ACP_AGENT_NAME, "agent.md");
   if (!fs.exists(agent) || fs.read_text_file(agent) !== AGENT_DECLARATION)
     fs.write_file_atomic(agent, AGENT_DECLARATION);
 
@@ -114,13 +118,14 @@ function signal_group(pid: number, signal: NodeJS.Signals) {
   }
 }
 
+/** 已启动的 ACP 子进程句柄及会话文件回收入口。 */
 export type AcpProcess = {
-  child: Pick<ChildProcessWithoutNullStreams, "stdin" | "stdout" | "stderr">;
-  cwd: string;
-  exited: Promise<void>;
-  readonly should_rotate: boolean;
-  track_session: (id: string) => void;
-  close: () => Promise<void>;
+  child: Pick<ChildProcessWithoutNullStreams, "stdin" | "stdout" | "stderr">; // 子进程标准流句柄
+  cwd: string; // 子进程隔离工作目录
+  exited: Promise<void>; // 子进程退出完成信号
+  readonly should_rotate: boolean; // 共享进程累计会话达上限时触发轮换
+  track_session: (id: string) => void; // 登记本进程创建的会话 UUID 供退出回收
+  close: () => Promise<void>; // 优雅关闭子进程并回收已登记的会话文件
 };
 
 /** 每个进程拥有自己的会话，关闭后才释放对应的数据库和工作文件。 */
@@ -139,11 +144,10 @@ export async function start_acp_process(
     // agy 仅在 --process-per-session 下向模型注入会话级 mcpServers 工具，并用独立 worker 隔离会话。
     ...(process_per_session ? ["--process-per-session"] : []),
     "--include-default-customizations=false",
-    "--disable-telemetry",
     "--gemini-dir",
     path.join(root, "gemini"),
     "--agent",
-    "lg",
+    ACP_AGENT_NAME,
     "--log-file",
     windows ? "NUL" : "/dev/null",
   ];
@@ -193,7 +197,7 @@ export async function start_acp_process(
   let closing: Promise<void> | undefined;
   const wait_for_exit = (ms: number) =>
     Promise.race([exited.then(() => true), delay(ms, false, { ref: false })]);
-  // POSIX 后代共享进程组；Windows 只能通过尚存活的父进程终止整棵树。
+  /** 强制终止子进程树：POSIX 后代共享进程组；Windows 只能通过尚存活的父进程终止整棵树。 */
   async function force_exit() {
     if (child.pid === undefined) return;
     if (windows) {
@@ -212,6 +216,7 @@ export async function start_acp_process(
       signal_group(child.pid, "SIGKILL");
     }
   }
+  /** 先发 EOF 优雅收尾，超时强杀，最后清理本进程登记的全部会话文件。 */
   async function close() {
     if (!child.stdin.destroyed && !child.stdin.writableEnded) child.stdin.end();
     try {

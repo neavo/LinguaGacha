@@ -92,7 +92,7 @@ describe("ProviderModelsSection", () => {
     );
   }
 
-  it("非支持速度协议回退默认展示并仅保留 DEFAULT 速度选项，编辑菜单正确分发动作", async () => {
+  it("按协议收敛速度选项与受管并发入口，编辑菜单正确分发动作", async () => {
     const model = create_model_entry_snapshot({
       id: "m-1",
       model_id: "gpt-4.1",
@@ -184,6 +184,15 @@ describe("ProviderModelsSection", () => {
     await open_row_edit_menu(0);
     await act(async () => find_menu_item("model_page.action.delete_model").click());
     expect(onDeleteModel).toHaveBeenCalledExactlyOnceWith("m-1");
+
+    // ACP 协议由应用自动托管并发与 RPM，编辑菜单隐藏「并发限制」入口。
+    await render_section({ protocol: "antigravity-acp", models: [model] });
+    await open_row_edit_menu(0);
+    expect(
+      [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].some(
+        (item) => item.textContent === "model_page.action.concurrency_limit",
+      ),
+    ).toBe(false);
   });
 
   it("仅标注显式绑定的用途槽，单模型禁用拖拽手柄、多模型拖拽提交新顺序", async () => {

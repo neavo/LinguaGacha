@@ -674,6 +674,16 @@ export class ModelService {
           break;
         }
         case "threshold":
+          // ACP 并发与 RPM 由应用自动控速，不允许手动覆写。
+          if (
+            !is_json_record(value) ||
+            (rule.auth === "agyacp" &&
+              (Object.hasOwn(value, "concurrency_limit") || Object.hasOwn(value, "rpm_limit")))
+          ) {
+            fail_validation(key);
+          }
+          result[key] = { ...current[key], ...value };
+          break;
         case "generation":
           if (!is_json_record(value)) {
             fail_validation(key);
