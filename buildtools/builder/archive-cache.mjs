@@ -12,7 +12,7 @@ export async function ensure_cached_archive({ filename, url, checksum }) {
   await mkdir(cacheDirectory, { recursive: true });
   const file = path.join(cacheDirectory, filename);
   try {
-    if ((await stat(file)).isFile()) return { cacheDirectory, file }; // 已原子落盘的缓存视为已校验
+    if ((await stat(file)).isFile()) return file; // 已原子落盘的缓存视为已校验
   } catch (error) {
     if (error.code !== "ENOENT") throw error;
   }
@@ -32,5 +32,5 @@ export async function ensure_cached_archive({ filename, url, checksum }) {
   } finally {
     await rm(temporary, { force: true });
   }
-  return { cacheDirectory, file };
+  return file;
 }

@@ -1,7 +1,7 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { ZipBuffer } from "node:zlib";
-import { run_command } from "../process-exec.mjs";
+import { extract } from "tar";
 import { ensure_cached_archive } from "./archive-cache.mjs";
 
 // 发行名使用 LLVM 目标名称，不能直接拼接 Node 的平台和架构。
@@ -42,7 +42,7 @@ export async function deploy_uv({ root, binDirectory, platform, arch }) {
     process.env.ELECTRON_BUILDER_BINARIES_DOWNLOAD_OVERRIDE_URL ||
     `https://github.com/astral-sh/uv/releases/download/${manifest.bundledTools.uv}`;
   const filename = `${pin.archive}-${pin.name}`; // 文件名包含摘要，变更版本时自动隔离缓存
-  const { cacheDirectory, file } = await ensure_cached_archive({
+  const file = await ensure_cached_archive({
     filename,
     url: `${base}/${pin.name}`,
     checksum: pin.archive,
@@ -55,17 +55,19 @@ export async function deploy_uv({ root, binDirectory, platform, arch }) {
     );
     return;
   }
-  // 归档参数相对于缓存目录，避免 GNU tar 把 Windows 盘符解析成远程主机。
-  await run_command(
-    "tar",
-    [
-      "-xzf",
-      filename,
-      "-C",
-      path.resolve(binDirectory),
-      "--strip-components=1",
-      pin.name.replace(".tar.gz", "/uv"),
-    ],
-    { cwd: cacheDirectory },
+  const archiveEntry = pin.name.replace(".tar.gz", "/uv");
+  let extracted = false;
+  await extract(
+    {
+      file,
+      cwd: binDirectory,
+      strip: 1,
+      strict: true,
+      onReadEntry: () => {
+        extracted = true;
+      },
+    },
+    [archiveEntry],
   );
+  if (!extracted) throw new Error(`Missing uv entry in archive: ${archiveEntry}`);
 }

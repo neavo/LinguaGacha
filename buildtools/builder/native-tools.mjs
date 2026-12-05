@@ -1,7 +1,8 @@
 import { run_command } from "../process-exec.mjs";
-import { cp, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { cp, mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { Arch } from "electron-builder";
+import { extract } from "tar";
 import { ensure_cached_archive } from "./archive-cache.mjs";
 import { deploy_uv } from "./uv.mjs";
 
@@ -160,17 +161,17 @@ async function deploy_oxc_parser_binding({ root, parsersDirectory, platform, arc
   const entry = lock.packages?.[lockKey];
   if (!entry) throw new Error(`Missing lockfile entry for ${lockKey}`);
   const filename = `${packageName.replace(/^@/u, "").replace("/", "-")}-${entry.version}.tgz`;
-  const { cacheDirectory } = await ensure_cached_archive({
+  const file = await ensure_cached_archive({
     filename,
     url: entry.resolved,
     checksum: entry.integrity,
   });
   await mkdir(targetDirectory, { recursive: true });
-  // 归档参数相对于缓存目录，避免 GNU tar 把 Windows 盘符解析成远程主机。
-  await run_command(
-    "tar",
-    ["-xzf", filename, "-C", path.resolve(targetDirectory), "--strip-components=1"],
-    { cwd: cacheDirectory },
-  );
-  await rm(path.join(targetDirectory, "README.md"), { force: true }); // 剔除包内说明文档，与同架构复制一致
+  await extract({
+    file,
+    cwd: targetDirectory,
+    strip: 1,
+    strict: true,
+    filter: (entryPath) => path.posix.basename(entryPath).toLowerCase() !== "readme.md",
+  });
 }
