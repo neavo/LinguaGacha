@@ -3,7 +3,12 @@ import type { BatchTaskRequestState } from "../../domain/batch-task";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { log_error_from_message } from "../../shared/error";
 import type { LLMClientPort, LLMRequestBody, LLMRequestResult } from "../llm/llm-types";
-import { AUTO_CONCURRENCY_INITIAL, AUTO_CONCURRENCY_MAX } from "./request-rate";
+import {
+  ACP_AUTO_CONCURRENCY_INITIAL,
+  ACP_AUTO_CONCURRENCY_MAX,
+  AUTO_CONCURRENCY_INITIAL,
+  AUTO_CONCURRENCY_MAX,
+} from "./request-rate";
 import { BatchRequestPool } from "./batch-request-pool";
 
 // 错误文案刻意不含状态码，调度器必须消费结构化 HTTP 事实。
@@ -19,7 +24,7 @@ describe("BatchRequestPool", () => {
     vi.restoreAllMocks();
   });
 
-  it("ACP 账号跨模型共享自动并发，按活跃批次的 RPM 收紧额度", async () => {
+  it("ACP 账号跨模型全自动控速并封顶 4，普通远端资源按活跃批次 RPM 收紧额度", async () => {
     const pool = new BatchRequestPool(providers);
     const options = {
       timeout_ms: 60000,
@@ -27,17 +32,39 @@ describe("BatchRequestPool", () => {
       on_failure: vi.fn(),
       dispatch: async () => response(),
     };
-    const model = { provider: "antigravity", model_id: "a" };
-    const a = pool.open_session({ ...options, model });
-    await a.request("test", new AbortController().signal);
-    expect(a.read_concurrency_limit()).toBe(AUTO_CONCURRENCY_INITIAL + 1);
+    const acp_model = { provider: "antigravity", model_id: "a" };
+    const a = pool.open_session({ ...options, model: acp_model });
+    expect(a.read_concurrency_limit()).toBe(ACP_AUTO_CONCURRENCY_INITIAL);
+    for (let i = 0; i < ACP_AUTO_CONCURRENCY_MAX; i++) {
+      const pending = a.request("ok", new AbortController().signal);
+      await vi.advanceTimersByTimeAsync(1_000);
+      await pending;
+    }
+    expect(a.read_concurrency_limit()).toBe(ACP_AUTO_CONCURRENCY_MAX);
     const b = pool.open_session({
       ...options,
-      model: { ...model, model_id: "b", threshold: { rpm_limit: 2 } },
+      model: { ...acp_model, model_id: "b", threshold: { concurrency_limit: 12, rpm_limit: 2 } },
     });
-    expect(a.read_concurrency_limit()).toBe(2);
+    expect(a.read_concurrency_limit()).toBe(ACP_AUTO_CONCURRENCY_MAX);
+    expect(b.read_concurrency_limit()).toBe(ACP_AUTO_CONCURRENCY_MAX);
     b.close();
-    expect(a.read_concurrency_limit()).toBe(AUTO_CONCURRENCY_INITIAL);
+    a.close();
+
+    const http_model = {
+      api_url: "https://example.test/v1/chat/completions",
+      model_id: "shared",
+      api_key: "K",
+    };
+    const h1 = pool.open_session({ ...options, model: http_model });
+    await h1.request("test", new AbortController().signal);
+    expect(h1.read_concurrency_limit()).toBe(AUTO_CONCURRENCY_INITIAL + 1);
+    const h2 = pool.open_session({
+      ...options,
+      model: { ...http_model, threshold: { rpm_limit: 2 } },
+    });
+    expect(h1.read_concurrency_limit()).toBe(2);
+    h2.close();
+    expect(h1.read_concurrency_limit()).toBe(AUTO_CONCURRENCY_INITIAL);
     pool.dispose();
   });
 
@@ -262,7 +289,7 @@ describe("BatchRequestPool", () => {
     const dispatch = vi.fn(async (id: string) => (id === "a" ? failure() : response()));
     const open = () =>
       pool.open_session({
-        model: { provider: "antigravity", threshold: { concurrency_limit: 1 } },
+        model: { provider: "antigravity" },
         dispatch,
         timeout_ms: 120_000,
         on_failure: vi.fn(),

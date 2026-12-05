@@ -38,7 +38,7 @@ function request(stream: PassThrough) {
 it("CLI 回退到原生工具时拒绝授权，仅为产品桥接工具选择单次许可", () => {
   const { stdin, stdout } = connect();
   const outcomes = [];
-  for (const name of ["write_file", "mcp_lg-bridge_workspace"]) {
+  for (const name of ["write_file", "mcp_linguagacha_workspace"]) {
     stdout.write(
       JSON.stringify({
         jsonrpc: "2.0",

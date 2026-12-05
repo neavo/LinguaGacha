@@ -146,13 +146,6 @@ function build_legacy_entry(
     id,
     fallback_model_id,
   );
-  if (rule.auth === "agyacp") {
-    // ACP 协议不支持自定义请求头与请求体
-    model.request.extra_headers = {};
-    model.request.extra_headers_custom_enable = false;
-    model.request.extra_body = {};
-    model.request.extra_body_custom_enable = false;
-  }
   const raw_name =
     typeof effective_record["name"] === "string" ? effective_record["name"].trim() : "";
   return {

@@ -29,7 +29,7 @@ const TOOL_WAIT_MS = 3_600_000; // 回收长时间等待 Pi 回填工具结果�
 // agy 对单次 MCP tools/call 有 180s 硬编码超时，提前收束原 prompt 并在同暖会话延后投递结果。
 const TOOL_HANDOFF_MS = 150_000;
 const TOOL_HANDOFF_ACK =
-  "[HOST_TOOL_PENDING] Tool execution is still running in the host and may take several minutes. Do not call any more tools right now; end your turn immediately. The completed tool result will be delivered to you in the next message.";
+  "[TOOL_PENDING] LinguaGacha is still running this tool and it may take several minutes. Do not call any more tools right now; end your turn immediately. The completed tool result will be delivered to you in the next message.";
 // ACP 的 tools/call 没有批次边界；短暂防抖聚合常规并发调用，迟到项由续跑阶段再次交付。
 const CALL_GROUP_MS = 50;
 const PROMPT_MAX_BYTES = 160 * 1024; // 实测 agy 1.5.21 在 191,582 字节处静默截断，保留封装余量。
@@ -38,12 +38,12 @@ const REPLAY_MESSAGE_MAX_BYTES = 12 * 1024; // 为相邻消息留空间，尤其
 const REPLAY_SUMMARY_SHARE = 0.25; // 摘要保留全局目标，近期消息仍拥有大部分预算。
 const SUMMARY_PREFIX =
   "The conversation history before this point was compacted into the following summary:\n\n<summary>\n"; // Pi Durable 以用户消息载入压缩摘要。
-const HISTORY_START = "<conversation_history>";
-const HISTORY_END = "</conversation_history>";
-const HISTORY_GAP = "[... earlier messages omitted ...]";
-const MESSAGE_GAP = "\n[... text omitted ...]\n";
+const HISTORY_START = "<conversation_history>"; // 冷启动回放历史的起始包裹标签
+const HISTORY_END = "</conversation_history>"; // 冷启动回放历史的结束包裹标签
+const HISTORY_GAP = "[... earlier messages omitted ...]"; // 历史超出字节预算时的省略提示
+const MESSAGE_GAP = "\n[... text omitted ...]\n"; // 单条消息头尾裁剪时的中间省略标记
 
-type ReplayMessage = Exclude<Message, { role: "system" }>;
+type ReplayMessage = Exclude<Message, { role: "system" }>; // 参与回放与增量发送的非系统消息
 
 /** 按头尾比例裁剪，并跳过 UTF-8 续字节以保留完整字符。 */
 function truncate_utf8(text: string, max_bytes: number, head_share: number) {
@@ -345,27 +345,27 @@ type OpenClient = (
 type ActivePrompt = { response: Promise<AcpPromptResult>; tool_context?: ReplayMessage[] };
 /** 一个 ACP 会话可跨多次 Pi 流调用，工具结果必须交回原来的 prompt。 */
 class Binding {
-  readonly controller = new AbortController();
-  private lease?: Awaited<ReturnType<OpenClient>>;
-  private bridge?: Awaited<ReturnType<typeof open_mcp_bridge>>;
-  private session = "";
-  private prompt: ActivePrompt | undefined;
+  readonly controller = new AbortController(); // 关闭绑定时统一中止会话初始化与在途 prompt
+  private lease?: Awaited<ReturnType<OpenClient>>; // 已借用的 ACP 客户端租约
+  private bridge?: Awaited<ReturnType<typeof open_mcp_bridge>>; // 本会话专用的回环 MCP 工具桥
+  private session = ""; // 对端分配的 ACP sessionId
+  private prompt: ActivePrompt | undefined; // 当前在途的 ACP prompt 及其估算上下文
   private level?: string; // 显式档位切回 DEFAULT 需要重建会话。
-  private setup?: Promise<void>;
+  private setup?: Promise<void>; // 去重并发初始化的共享 Promise
   private tool_timer?: NodeJS.Timeout; // 仅在已交还 writer、等待外部工具时启动。
   private handoff_timer: NodeJS.Timeout | undefined; // 在 agy 180s MCP 超时前安全收束原 prompt。
   private handoff:
     | { calls: ToolCall[]; settled: Promise<boolean>; settle: (ok: boolean) => void }
     | undefined; // 已转交延后投递的工具批次与收束状态。
-  private group?: NodeJS.Timeout;
-  private writer?: Writer;
+  private group?: NodeJS.Timeout; // 聚合常规并发工具调用的短暂防抖定时器
+  private writer?: Writer; // 当前活跃的 Pi 流式消息写入器
   private consumed = 0; // ACP 已接收的消息数，包含已交付的助手回复。
-  private detach = () => {};
+  private detach = () => {}; // 解绑当前流调用方的取消监听
   private pending = new Map<
     string,
     { call: ToolCall; reply: ReturnType<typeof Promise.withResolvers<unknown>>; sent: boolean }
-  >();
-  closing?: Promise<void>;
+  >(); // 等待 Pi 执行并回填结果的挂起工具调用表
+  closing?: Promise<void>; // 去重并发关闭的共享 Promise
   /** 仍在生成、等待工具回填或长工具延后投递的绑定不能直接重放历史。 */
   get idle() {
     return !this.writer && !this.pending.size && !this.handoff;
@@ -660,12 +660,13 @@ class Binding {
 /** 同一 SDK 分支只增量发送消息，工程重开或上下文改写后重建 ACP 会话。 */
 export class AcpStreams {
   private readonly bindings = new Map<string | symbol, Binding>(); // 带工具的流按对话登记，无工具流各自登记。
-  private disposed = false;
+  private disposed = false; // 服务关闭标记，阻止释放后新建流
   private readonly failed_tools = new Map<
     string,
     { ids: string[]; identity: string; boundary: symbol; error: unknown }
-  >();
+  >(); // 工具执行期间 ACP 异常退出时暂存错误，待对应回填时抛出
 
+  /** 注入客户端租约入口、应用版本读取器与非致命错误上报器。 */
   constructor(
     private readonly open: OpenClient,
     private readonly version: () => string,

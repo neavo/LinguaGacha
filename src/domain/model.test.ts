@@ -92,6 +92,43 @@ describe("模型配置", () => {
     expect(empty.id).toMatch(/^id-/u);
     expect(empty.models).toHaveLength(1);
     expect(empty.models[0]!.model_id).toBe("default-model");
+
+    // 存量 ACP 持久化配置归一化时统一清零自定义头/体与手动限流，保留切块阈值。
+    const acp = normalize_provider_config(
+      {
+        id: "antigravity",
+        models: [
+          {
+            id: "ag-1",
+            model_id: "gemini-4-hydrogen",
+            request: {
+              extra_headers: { "X-Test": "1" },
+              extra_headers_custom_enable: true,
+              extra_body: { a: 1 },
+              extra_body_custom_enable: true,
+            },
+            threshold: { input_token_limit: 1024, concurrency_limit: 8, rpm_limit: 60 },
+          },
+        ],
+      },
+      {
+        ...TEST_RULE,
+        provider_id: "antigravity",
+        auth: "agyacp",
+        protocol: "antigravity-acp",
+        urls: { "antigravity-acp": "" },
+      },
+      next_id,
+    );
+    expect(acp.models[0]).toMatchObject({
+      request: {
+        extra_headers: {},
+        extra_headers_custom_enable: false,
+        extra_body: {},
+        extra_body_custom_enable: false,
+      },
+      threshold: { input_token_limit: 1024, concurrency_limit: 0, rpm_limit: 0 },
+    });
   });
 
   it("模型选择规范化，缺失的功能用途默认跟随主控", () => {

@@ -7,6 +7,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { JsonRecord } from "../../domain/json";
+import * as model_provider from "../../domain/model-provider";
 import { AGENT_COMPACTION_RESERVE_TOKENS } from "../../domain/model-agent";
 import { AppPathService } from "../app/app-path-service";
 import { AppSettingService } from "../app/app-setting-service";
@@ -638,5 +639,44 @@ describe("ModelService 两层供应商与模型配置管理", () => {
     const selected = service.select_model({ target: "agent_search", entry_id: "exa" });
     expect(selected.model_selection.agent_search).toBe("exa");
     expect(selected.search_models.map((s) => s.id)).toEqual(reversed);
+  });
+
+  it("ACP 模式拒绝手动修改并发与 RPM，仍允许调整切块阈值", async () => {
+    const unsuspended = vi.spyOn(model_provider, "is_provider_suspended").mockReturnValue(false);
+    try {
+      const { service } = await create_model_service(
+        [
+          {
+            id: "antigravity",
+            provider: "antigravity",
+            name: "",
+            protocol: "antigravity-acp",
+            api_url: "",
+            api_key: "",
+            models: [{ id: "ag-1", model_id: "gemini-4-hydrogen" }],
+          },
+        ],
+        { acp: { list_models: async () => [], get_cached_model_capability: () => undefined } },
+      );
+      for (const threshold of [{ concurrency_limit: 4 }, { rpm_limit: 30 }]) {
+        expect(() =>
+          service.update_provider_model({
+            provider_id: "antigravity",
+            id: "ag-1",
+            patch: { threshold },
+          }),
+        ).toThrow(expect.objectContaining({ code: "request.validation_failed" }));
+      }
+      const updated = service.update_provider_model({
+        provider_id: "antigravity",
+        id: "ag-1",
+        patch: { threshold: { input_token_limit: 1024 } },
+      });
+      expect(
+        updated.snapshot.providers.find((p) => p.id === "antigravity")?.models[0]?.threshold,
+      ).toMatchObject({ input_token_limit: 1024, concurrency_limit: 0, rpm_limit: 0 });
+    } finally {
+      unsuspended.mockRestore();
+    }
   });
 });

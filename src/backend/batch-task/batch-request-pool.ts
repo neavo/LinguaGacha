@@ -7,6 +7,8 @@ import type { LLMRequestFacts } from "../llm/llm-types";
 import type { ModelProviderCatalogReader } from "../llm/model-capability";
 import { create_provider_error } from "../network/provider-error";
 import {
+  ACP_AUTO_CONCURRENCY_INITIAL,
+  ACP_AUTO_CONCURRENCY_MAX,
   AUTO_CONCURRENCY_INITIAL,
   AUTO_CONCURRENCY_MAX,
   AUTO_CONCURRENCY_MIN,
@@ -90,10 +92,10 @@ export class BatchRequestPool {
   ): RequestPoolSession<Input, Result> {
     if (this.disposed) throw new AppError("runtime.disposed");
     const model = read_json_record(options.model);
-    const limits = resolve_request_limits(model["threshold"]);
     const rule = this.providers.resolve(model["provider"]);
     const configured = read_model_connection(model, rule);
     const auth = configured.auth;
+    const limits = resolve_request_limits(model["threshold"], auth);
     // ACP 的所有型号共用本机账户；HTTP 按远端根地址、模型与凭据在进程内私有 Map 分桶。
     let bucket_key = "antigravity-acp";
     if (auth !== "agyacp") {
@@ -225,9 +227,11 @@ class RequestBucket {
       if (!limits.auto_concurrency) concurrency = Math.min(concurrency, limits.concurrency_limit);
       if (limits.rpm_limit) rpm = Math.min(rpm, limits.rpm_limit);
     }
+    const auto_initial =
+      this.auth === "agyacp" ? ACP_AUTO_CONCURRENCY_INITIAL : AUTO_CONCURRENCY_INITIAL; // ACP 采用更温和的冷启动并发
     const next = {
       auto_concurrency: concurrency === Infinity,
-      concurrency_limit: concurrency === Infinity ? AUTO_CONCURRENCY_INITIAL : concurrency,
+      concurrency_limit: concurrency === Infinity ? auto_initial : concurrency,
       rpm_limit: rpm === Infinity ? 0 : rpm,
     };
     const concurrency_limit =
@@ -446,7 +450,8 @@ class RequestBucket {
   private adjust_concurrency(version: number, success: boolean): void {
     if (!this.limits.auto_concurrency || version !== this.concurrency_version) return;
     if (success) {
-      this.concurrency_limit = Math.min(AUTO_CONCURRENCY_MAX, this.concurrency_limit + 1);
+      const auto_max = this.auth === "agyacp" ? ACP_AUTO_CONCURRENCY_MAX : AUTO_CONCURRENCY_MAX; // ACP 账号制通道独立封顶，防爬坡过高
+      this.concurrency_limit = Math.min(auto_max, this.concurrency_limit + 1);
     } else {
       this.concurrency_limit = Math.max(
         AUTO_CONCURRENCY_MIN,

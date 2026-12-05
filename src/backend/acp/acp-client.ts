@@ -20,19 +20,19 @@ export function normalize_acp_usage(usage: JsonRecord) {
   };
 }
 
-export const ACP_MCP_BRIDGE_NAME = "lg-bridge";
-const ACP_AUTH_REQUIRED_CODE = -32000;
-const RATE_LIMIT = /(?:^|\D)429(?:$|\D)|RESOURCE_EXHAUSTED/iu;
-const RPC_TIMEOUT_MS = 60_000;
-const CLOSE_GRACE_MS = 1500;
-const MAX_NOTICE_CHARS = 16_384;
-const MAX_STDERR_CHARS = 16_384;
-const MAX_FRAME_BYTES = 32 * 1024 * 1024;
+export const ACP_MCP_BRIDGE_NAME = "linguagacha"; // 暴露给 ACP 会话的 MCP 服务名，线级工具前缀为 mcp_linguagacha_
+const ACP_AUTH_REQUIRED_CODE = -32000; // agy 未登录时的 JSON-RPC 错误码
+const RATE_LIMIT = /(?:^|\D)429(?:$|\D)|RESOURCE_EXHAUSTED/iu; // 识别限流错误文案的匹配模式
+const RPC_TIMEOUT_MS = 60_000; // 普通 JSON-RPC 往返超时（毫秒）
+const CLOSE_GRACE_MS = 1500; // 关闭会话或取消生成后的等待宽限（毫秒）
+const MAX_NOTICE_CHARS = 16_384; // 单条协议通知识别长度上限，防误扫长正文
+const MAX_STDERR_CHARS = 16_384; // 退出诊断保留的脱敏 stderr 尾部上限
+const MAX_FRAME_BYTES = 32 * 1024 * 1024; // 单条 stdout JSON 帧字节上限
 const IDLE_MS = 600_000; // 限制在途 prompt 连续无更新的时长。
-const PLACEHOLDER_MODEL = /^MODEL_PLACEHOLDER_[A-Za-z0-9_]+$/u;
+const PLACEHOLDER_MODEL = /^MODEL_PLACEHOLDER_[A-Za-z0-9_]+$/u; // 过滤 agy 内部占位符模型 ID
 
-type AcpChunk = { type: "text" | "thinking"; text: string };
-export type AcpPromptResult = { result: JsonRecord; context_used?: number };
+type AcpChunk = { type: "text" | "thinking"; text: string }; // 单次流式增量文本或思考片段
+export type AcpPromptResult = { result: JsonRecord; context_used?: number }; // prompt 回执及可选上下文占用读数
 
 /** 转义 CLI 命令入口，保留待翻译文本。 */
 export const neutralize_slash_commands = (text: string) =>
@@ -57,6 +57,7 @@ export function to_acp_prompt_blocks(
   });
 }
 
+/** 从 session/update 载荷中提取正文或思考增量。 */
 function extract_acp_update_text(update: JsonRecord): AcpChunk | undefined {
   const text = record(update["content"])["text"];
   if (typeof text !== "string") return;
@@ -113,6 +114,7 @@ function classify_acp_notice(text: string): "retry_noise" | AppError | undefined
   });
 }
 
+/** 脱敏 stderr 诊断行中的 Bearer 令牌与常见凭据字段。 */
 function redact_diagnostic(line: string) {
   return line
     .replace(/(Bearer\s+)[^\s"']+/giu, "$1[redacted]")
@@ -122,6 +124,7 @@ function redact_diagnostic(line: string) {
     );
 }
 
+/** 将未知数组安全收敛为 JSON 对象数组。 */
 function records(value: unknown): JsonRecord[] {
   return Array.isArray(value) ? value.map(record) : [];
 }
@@ -161,16 +164,16 @@ export type AcpCapabilityReader = {
 };
 /** 一个 stdio 连接复用请求编号；供应商反向请求独立回复。 */
 export class AcpClient {
-  private append_supported = false;
-  private list_supported = false;
-  private readonly options = new Map<string, JsonRecord[]>();
+  private append_supported = false; // 对端是否支持 _meta.antigravity.systemPrompt.append
+  private list_supported = false; // 对端是否支持无副作用的 session/list 探活
+  private readonly options = new Map<string, JsonRecord[]>(); // 各会话最新一次回执的 configOptions
   private readonly prompts = new Map<
     string,
     {
       update: (update: JsonRecord) => void;
       refresh: (waiting?: boolean) => void;
     }
-  >();
+  >(); // 在途 prompt 的更新与活跃计时器回调表
   /** 切换模型会替换可用思考档位，缓存必须跟随服务端回执；无档位模型显式缓存为仅 DEFAULT。 */
   private observe_options(sessionId: string, result: JsonRecord) {
     const options = records(result["configOptions"]);
@@ -184,12 +187,12 @@ export class AcpClient {
     this.observe(id, { levels: ["DEFAULT", ...levels] });
   }
 
-  private next = 0;
-  private pending = new Map<number, ReturnType<typeof Promise.withResolvers<JsonRecord>>>();
-  private failure: unknown;
-  private writable_error: unknown;
-  private close_timer: NodeJS.Timeout | undefined;
-  private close_supported = false;
+  private next = 0; // 递增的 JSON-RPC 请求 ID
+  private pending = new Map<number, ReturnType<typeof Promise.withResolvers<JsonRecord>>>(); // 在途 JSON-RPC 回调表
+  private failure: unknown; // 管道不可逆故障，非空后拒绝后续调用
+  private writable_error: unknown; // stdin 写入异常，宽限期内仍等待 stdout 排空末帧
+  private close_timer: NodeJS.Timeout | undefined; // 写端故障后等待进程退出的兜底定时器
+  private close_supported = false; // 对端是否支持 session/close 主动释放会话
   /** 工具执行期间暂停对应会话的生成超时。 */
   tool_wait(sessionId: string, waiting: boolean) {
     this.prompts.get(sessionId)?.refresh(waiting);
@@ -279,6 +282,7 @@ export class AcpClient {
     // 协议失效的常驻进程必须退出，下一次请求才能重新握手。
     void this.process.close().catch(this.report);
   }
+  /** 向子进程 stdin 写入单行 JSON-RPC 2.0 帧。 */
   private send(frame: object) {
     if (this.failure) throw this.failure;
     if (this.writable_error) throw this.writable_error;
@@ -348,6 +352,7 @@ export class AcpClient {
       );
     } else reply?.resolve(record(msg["result"]));
   }
+  /** 发送 JSON-RPC 请求并挂起等待回执，按方法类型应用超时与取消信号。 */
   private async call(method: string, params: unknown, signal?: AbortSignal) {
     // 初始化、开会话及配置确认也可能挂起，生成阶段使用独立的不活动时限。
     signal?.throwIfAborted();
@@ -378,7 +383,7 @@ export class AcpClient {
       "initialize",
       {
         protocolVersion: 1,
-        clientInfo: { name: "linguagacha", version },
+        clientInfo: { name: "linguagacha", title: "LinguaGacha", version },
         clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
       },
       signal,

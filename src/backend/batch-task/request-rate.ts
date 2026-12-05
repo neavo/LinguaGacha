@@ -1,13 +1,16 @@
 import { read_json_integer, read_json_record } from "../../domain/json";
+import type { ModelAuthMode } from "../../domain/model";
 
-export const AUTO_CONCURRENCY_INITIAL = 4; // 自动模式的启动额度与上下界由产品规则固定。
-export const AUTO_CONCURRENCY_MIN = 1;
-export const AUTO_CONCURRENCY_MAX = 16;
-const ONE_MINUTE_MS = 60_000;
-const ONE_SECOND_MS = 1_000;
+export const AUTO_CONCURRENCY_INITIAL = 4; // 通用自动并发冷启动额度
+export const AUTO_CONCURRENCY_MIN = 1; // 自动并发降档下限
+export const AUTO_CONCURRENCY_MAX = 16; // 通用自动并发爬坡上限
+export const ACP_AUTO_CONCURRENCY_INITIAL = 2; // ACP 账号自动并发起步值，温和起跑
+export const ACP_AUTO_CONCURRENCY_MAX = 4; // ACP 账号自动并发封顶，贴合桌面多任务上限
+const ONE_MINUTE_MS = 60_000; // RPM 间隔换算基准（毫秒）
+const ONE_SECOND_MS = 1_000; // RPS 令牌补充基准（毫秒）
 interface RequestRateOptions {
-  rpm_limit?: number;
-  rps_limit: number;
+  rpm_limit?: number; // 每分钟请求数上限，0 或省略表示不设 RPM 间隔
+  rps_limit: number; // 默认每秒令牌补充速率与令牌桶容量
 }
 
 /** 请求桶跨批次保留的速率时钟。 */
@@ -74,12 +77,22 @@ export class RequestRate {
   }
 }
 
-/** 显式并发优先，其次使用 RPM，两者均为零时由请求池自动探测。 */
-export function resolve_request_limits(threshold_value: unknown): Readonly<{
+/** ACP 始终全自动托管；其余模式显式并发优先，其次 RPM，两者均为零时由请求池自动探测。 */
+export function resolve_request_limits(
+  threshold_value: unknown,
+  auth?: ModelAuthMode,
+): Readonly<{
   auto_concurrency: boolean;
   concurrency_limit: number;
   rpm_limit: number;
 }> {
+  if (auth === "agyacp") {
+    return {
+      auto_concurrency: true,
+      concurrency_limit: ACP_AUTO_CONCURRENCY_INITIAL,
+      rpm_limit: 0,
+    };
+  }
   const threshold = read_json_record(threshold_value);
   const concurrency_limit = Math.max(0, read_json_integer(threshold["concurrency_limit"], 0));
   const rpm_limit = Math.max(

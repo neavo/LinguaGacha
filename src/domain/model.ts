@@ -235,7 +235,7 @@ export function normalize_provider_model_config(
     model_id: raw_model_id || fallback_model_id.trim() || NO_MODEL_REQUIRED,
     agent: normalize_model_agent_config(record["agent"]).config,
     request: normalize_request_config(protocol, record["request"]),
-    threshold: normalize_threshold_config(record["threshold"]),
+    threshold: normalize_threshold_config(protocol, record["threshold"]),
     thinking: {
       level: normalize_model_thinking_level(read_json_record(record["thinking"])["level"]),
     },
@@ -291,14 +291,8 @@ export function build_runtime_model_config(
     api_key: auth === "key" ? provider.api_key : "",
     model_id: model.model_id,
     agent: { ...model.agent },
-    request: {
-      speed_level: normalize_model_speed_level(provider.protocol, model.request.speed_level),
-      extra_headers: auth !== "agyacp" ? structuredClone(model.request.extra_headers) : {},
-      extra_headers_custom_enable: auth !== "agyacp" && model.request.extra_headers_custom_enable,
-      extra_body: auth !== "agyacp" ? structuredClone(model.request.extra_body) : {},
-      extra_body_custom_enable: auth !== "agyacp" && model.request.extra_body_custom_enable,
-    },
-    threshold: { ...model.threshold },
+    request: normalize_request_config(provider.protocol, model.request),
+    threshold: normalize_threshold_config(provider.protocol, model.threshold),
     thinking: { level: model.thinking.level },
     generation: { ...model.generation },
   };
@@ -326,7 +320,7 @@ export function normalize_model_config(
     name: raw_name || connection.model_id,
     agent: normalize_model_agent_config(record["agent"]).config,
     request: normalize_request_config(connection.protocol, record["request"]),
-    threshold: normalize_threshold_config(record["threshold"]),
+    threshold: normalize_threshold_config(connection.protocol, record["threshold"]),
     thinking: {
       level: normalize_model_thinking_level(read_json_record(record["thinking"])["level"]),
     },
@@ -339,21 +333,23 @@ export function normalize_model_thinking_level(value: unknown): ModelThinkingLev
   return is_model_thinking_level(value) ? value : "OFF";
 }
 
-/** 补齐请求扩展配置并复制嵌套对象，隔离调用方引用。 */
+/** 补齐请求扩展配置并复制嵌套对象；ACP 协议不支持自定义请求头与请求体，统一清零。 */
 function normalize_request_config(protocol: ModelProtocol, value: unknown): ModelRequestConfig {
   const record = read_json_record(value);
+  const acp = protocol === "antigravity-acp"; // ACP 协议由本机 CLI 托管连接，忽略自定义头/体
   return {
     speed_level: normalize_model_speed_level(protocol, record["speed_level"]),
-    extra_headers: structuredClone(read_json_record(record["extra_headers"])),
-    extra_headers_custom_enable: Boolean(record["extra_headers_custom_enable"]),
-    extra_body: structuredClone(read_json_record(record["extra_body"])),
-    extra_body_custom_enable: Boolean(record["extra_body_custom_enable"]),
+    extra_headers: acp ? {} : structuredClone(read_json_record(record["extra_headers"])),
+    extra_headers_custom_enable: !acp && Boolean(record["extra_headers_custom_enable"]),
+    extra_body: acp ? {} : structuredClone(read_json_record(record["extra_body"])),
+    extra_body_custom_enable: !acp && Boolean(record["extra_body_custom_enable"]),
   };
 }
 
-/** 将请求阈值收敛为有限数值，缺失项采用领域默认值。 */
-function normalize_threshold_config(value: unknown): ModelThresholdConfig {
+/** 将请求阈值收敛为有限数值；ACP 并发与 RPM 统一归零交由应用自动控速。 */
+function normalize_threshold_config(protocol: ModelProtocol, value: unknown): ModelThresholdConfig {
   const record = read_json_record(value);
+  const acp = protocol === "antigravity-acp"; // ACP 并发与 RPM 全自动托管
   return {
     input_token_limit: read_json_number(
       record["input_token_limit"],
@@ -363,14 +359,18 @@ function normalize_threshold_config(value: unknown): ModelThresholdConfig {
       record["output_token_limit"],
       DEFAULT_MODEL_THRESHOLD_CONFIG.output_token_limit,
     ),
-    rpm_limit: read_json_number(record["rpm_limit"], DEFAULT_MODEL_THRESHOLD_CONFIG.rpm_limit),
-    concurrency_limit: Math.max(
-      0,
-      read_json_integer(
-        record["concurrency_limit"],
-        DEFAULT_MODEL_THRESHOLD_CONFIG.concurrency_limit,
-      ),
-    ),
+    rpm_limit: acp
+      ? 0
+      : read_json_number(record["rpm_limit"], DEFAULT_MODEL_THRESHOLD_CONFIG.rpm_limit),
+    concurrency_limit: acp
+      ? 0
+      : Math.max(
+          0,
+          read_json_integer(
+            record["concurrency_limit"],
+            DEFAULT_MODEL_THRESHOLD_CONFIG.concurrency_limit,
+          ),
+        ),
   };
 }
 
