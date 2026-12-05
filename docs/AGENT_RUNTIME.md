@@ -83,7 +83,7 @@ ACP 工具调用交回产品 Agent，待审批、执行和结果提交完成后�
 ### 容量与用量
 
 - Agent 的上下文与输出预算使用 `agent.context_window`、`agent.max_output_tokens`；ACP 协议的容量改由应用托管，为 Pi Durable 在对端静默压缩前生成可写入 `.lg` 的摘要留出余量。
-- 模型页通用的输入、输出 token 设置用于 OneShot。
+- 批量任务使用独立的切块与输出熔断配置，不与 Agent 容量共用；仅 Anthropic 在自动输出上限时沿用用户显式配置的 `agent.max_output_tokens`。
 - 容量预算为自动压缩保留空间，界面预警也计入最大输出和压缩预留。
 - SDK 选择压缩切点，保留的工具调用与结果须成对，保证后续上下文完整。
 

@@ -91,12 +91,14 @@ export const en_us_model_page = {
       default: "Keep default",
     },
     context_window: {
-      title: "Context window",
-      description: "Only applies to AGENT tasks; 0 = automatic",
+      title: "Model context window",
+      description:
+        "Intrinsic model property. Set carefully; invalid values may cause errors, in tokens, 0 = Automatic",
     },
     max_output_tokens: {
-      title: "Maximum output length",
-      description: "Only applies to AGENT tasks; 0 = automatic",
+      title: "Model maximum output length",
+      description:
+        "Intrinsic model property. Set carefully; invalid values may cause errors, in tokens, 0 = Automatic",
     },
     name: {
       title: "Display name",
@@ -123,20 +125,21 @@ export const en_us_model_page = {
       description: "Configure the model's thinking behavior, which affects time and usage",
     },
     input_token_limit: {
-      title: "Input token limit",
-      description: "Maximum number of tokens allowed for each task input",
+      title: "Batch translation chunk size",
+      description: "Controls the source text length sent in each task, in tokens",
     },
     output_token_limit: {
-      title: "Output token limit",
-      description: "Maximum number of tokens allowed for each task output, 0 = Automatic",
+      title: "Batch request output limit",
+      description:
+        "Prevents runaway output from blocking batch request and translation queues, in tokens, 0 = Automatic",
     },
     rpm_limit: {
       title: "Requests per minute limit (RPM)",
-      description: "Limits how many requests this model can send per minute, 0 = Automatic",
+      description: "Limits requests per minute for this model, 0 = Automatic",
     },
     concurrency_limit: {
       title: "Concurrent task limit",
-      description: "Limits how many tasks this model can run concurrently, 0 = Automatic",
+      description: "Limits concurrent tasks for this model, 0 = Automatic",
     },
     top_p: {
       title: "top_p",

@@ -86,12 +86,14 @@ export const ko_kr_model_page = {
       default: "기본값 유지",
     },
     context_window: {
-      title: "컨텍스트 창",
-      description: "AGENT 작업에만 적용, 0 = 자동",
+      title: "모델 컨텍스트 창",
+      description:
+        "모델 고유 속성입니다. 신중히 설정하세요. 잘못된 값은 요청 오류를 유발합니다(단위: Token, 0 = 자동)",
     },
     max_output_tokens: {
-      title: "최대 출력 길이",
-      description: "AGENT 작업에만 적용, 0 = 자동",
+      title: "모델 최대 출력 길이",
+      description:
+        "모델 고유 속성입니다. 신중히 설정하세요. 잘못된 값은 요청 오류를 유발합니다(단위: Token, 0 = 자동)",
     },
     name: {
       title: "표시 이름",
@@ -118,12 +120,13 @@ export const ko_kr_model_page = {
       description: "모델의 생각 동작을 설정합니다. 생각 시간과 사용량에 영향을 줍니다",
     },
     input_token_limit: {
-      title: "입력 Token 제한",
-      description: "작업별 입력 텍스트의 최대 Token 수",
+      title: "일괄 번역 작업 청크 크기",
+      description: "각 작업에서 전송하는 원문 길이를 제어합니다(단위: Token)",
     },
     output_token_limit: {
-      title: "출력 Token 제한",
-      description: "작업별 출력 텍스트의 최대 Token 수, 0 = 자동",
+      title: "일괄 요청 작업 출력 상한",
+      description:
+        "모델 저하로 인한 무한 출력이 일괄 요청·번역 대기열을 막는 것을 방지합니다(단위: Token, 0 = 자동)",
     },
     rpm_limit: {
       title: "분당 요청 수 제한(RPM)",

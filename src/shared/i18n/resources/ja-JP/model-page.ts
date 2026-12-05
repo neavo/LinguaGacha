@@ -89,12 +89,14 @@ export const ja_jp_model_page = {
       default: "既定のまま",
     },
     context_window: {
-      title: "コンテキストウィンドウ",
-      description: "AGENT タスクにのみ適用。0 = 自動",
+      title: "モデルのコンテキストウィンドウ",
+      description:
+        "モデル固有の属性です。誤設定はエラーになるため慎重に設定してください（単位：Token、0 = 自動）",
     },
     max_output_tokens: {
-      title: "最大出力長",
-      description: "AGENT タスクにのみ適用。0 = 自動",
+      title: "モデルの最大出力長",
+      description:
+        "モデル固有の属性です。誤設定はエラーになるため慎重に設定してください（単位：Token、0 = 自動）",
     },
     name: {
       title: "表示名",
@@ -121,20 +123,21 @@ export const ja_jp_model_page = {
       description: "モデルの思考動作を設定します。思考時間と消費量に影響します",
     },
     input_token_limit: {
-      title: "入力 Token 上限",
-      description: "各タスクの入力テキストの最大 Token 数",
+      title: "一括翻訳タスクのチャンクサイズ",
+      description: "各タスクで送信する原文の長さを制御します（単位：Token）",
     },
     output_token_limit: {
-      title: "出力 Token 上限",
-      description: "各タスクの出力テキストの最大 Token 数。0 = 自動",
+      title: "一括リクエストタスクの出力上限",
+      description:
+        "モデル劣化による無限出力での一括リクエスト・翻訳キュー詰まりを防ぎます（単位：Token、0 = 自動）",
     },
     rpm_limit: {
       title: "1 分あたりのリクエスト上限（RPM）",
-      description: "このモデルに対する 1 分あたりのリクエスト数を制限します。0 = 自動",
+      description: "1 分あたりのリクエスト数を制限します。0 = 自動",
     },
     concurrency_limit: {
       title: "同時タスク数の上限",
-      description: "このモデルで同時に実行するタスク数を制限します。0 = 自動",
+      description: "同時実行するタスク数を制限します。0 = 自動",
     },
     top_p: {
       title: "top_p",

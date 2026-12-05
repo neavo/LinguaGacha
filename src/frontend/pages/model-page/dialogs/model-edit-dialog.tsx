@@ -28,7 +28,7 @@ type ModelEditDialogProps = {
 
 type AgentLimitFieldName = keyof ModelAgentConfig;
 
-const NUMERIC_LIMIT_MIN = 0; // 阈值与 Agent 容量统一非负下限（0 表示自动）
+const NUMERIC_LIMIT_MIN = 0; // 阈值与 Agent 容量统一非负下限（切块 0 表示逐条，其余 0 表示自动）
 const NUMERIC_LIMIT_MAX = 9_999_999; // 阈值与 Agent 容量统一界面校验上限
 
 // 并发限制弹窗仅保留并发数与 RPM 两项限流配置。

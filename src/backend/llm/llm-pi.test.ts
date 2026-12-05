@@ -14,7 +14,7 @@ import { read_model_request_snapshot } from "./llm-request";
 import { resolve_one_shot_pi_request } from "./llm-pi";
 import { resolve_model_capability } from "./model-capability";
 import { create_pi_model_index, type PiCatalogModel } from "./pi-model-index";
-import { DEFAULT_MODEL_AGENT_CONFIG } from "../../domain/model-agent";
+import { normalize_model_agent_config } from "../../domain/model-agent";
 import { build_model_request_url } from "../../domain/model-endpoint";
 
 const catalog = create_pi_model_index(
@@ -34,6 +34,7 @@ const create_pi_request = (
   messages: Parameters<typeof resolve_one_shot_pi_request>[1],
   signal: AbortSignal,
   on_effective_model?: Parameters<typeof resolve_one_shot_pi_request>[4],
+  agent?: unknown,
 ) =>
   resolve_one_shot_pi_request(
     snapshot,
@@ -45,7 +46,7 @@ const create_pi_request = (
         protocol: snapshot.protocol,
         api_url: snapshot.endpoint.base_url,
         model_id: snapshot.model_id,
-        agent: DEFAULT_MODEL_AGENT_CONFIG,
+        agent: normalize_model_agent_config(agent).config,
       },
       catalog,
       providers,
@@ -332,17 +333,37 @@ describe("pi-ai 请求适配", () => {
     },
   );
 
-  it("未知 Anthropic 模型获得必需的正数输出上限", async () => {
-    const request = resolve_request({
+  it("未知 Anthropic 模型按批量上限、模型最大输出与默认回退决定 max_tokens，且不影响非 Anthropic", async () => {
+    const fallback = resolve_request({
       protocol: "anthropic-messages",
       model_id: "provider-defined-claude",
       threshold: { output_token_limit: 0 },
     });
-    const payload = await capture_payload(request);
+    const model_max = resolve_request({
+      protocol: "anthropic-messages",
+      model_id: "provider-defined-claude",
+      threshold: { output_token_limit: 0 },
+      agent: { context_window: 0, max_output_tokens: 8192 },
+    });
+    const batch_cap = resolve_request({
+      protocol: "anthropic-messages",
+      model_id: "provider-defined-claude",
+      threshold: { output_token_limit: 2048 },
+      agent: { context_window: 0, max_output_tokens: 8192 },
+    });
+    const openai_auto = resolve_request({
+      protocol: "openai-completions",
+      model_id: "fixture-model",
+      threshold: { output_token_limit: 0 },
+      agent: { context_window: 0, max_output_tokens: 8192 },
+    });
 
-    expect(request.options).not.toHaveProperty("maxTokens");
-    expect(request.model.maxTokens).toBeGreaterThan(0);
-    expect(payload).toHaveProperty("max_tokens", request.model.maxTokens);
+    expect(fallback.options).not.toHaveProperty("maxTokens");
+    expect(fallback.model.maxTokens).toBeGreaterThan(0);
+    expect(await capture_payload(fallback)).toHaveProperty("max_tokens", fallback.model.maxTokens);
+    expect(await capture_payload(model_max)).toHaveProperty("max_tokens", 8192);
+    expect(await capture_payload(batch_cap)).toHaveProperty("max_tokens", 2048);
+    expect(await capture_payload(openai_auto)).not.toHaveProperty("max_tokens");
   });
 });
 
@@ -517,15 +538,16 @@ function resolve_request(
   overrides: JsonRecord,
   on_effective_model?: Parameters<typeof resolve_one_shot_pi_request>[4],
 ): ResolvedRequest {
-  const snapshot = read_snapshot(create_model(overrides));
+  const model = create_model(overrides);
   return create_pi_request(
-    snapshot,
+    read_snapshot(model),
     [
       { role: "system", content: " 系统约束 " },
       { role: "user", content: " こんにちは " },
     ],
     new AbortController().signal,
     on_effective_model,
+    model["agent"],
   );
 }
 

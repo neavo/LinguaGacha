@@ -127,12 +127,14 @@ export function resolve_one_shot_pi_request(
   const generation = resolve_one_shot_generation_options(snapshot);
   const resolved = resolve_pi_model(snapshot, capability, {
     name: snapshot.model_id,
-    // Anthropic 要求 max_tokens：显式值冻结总 ceiling，自动值使用模型规格或未知模型回退。
+    // Anthropic 必填 max_tokens：显式批量上限优先，其次用户配置的模型最大输出，最后回退目录规格或默认值。
     ...(snapshot.protocol !== "anthropic-messages"
       ? {}
-      : generation.maxTokens === undefined
-        ? { fallbackMaxTokens: ANTHROPIC_FALLBACK_MAX_TOKENS }
-        : { maxTokens: generation.maxTokens }),
+      : generation.maxTokens !== undefined
+        ? { maxTokens: generation.maxTokens }
+        : capability.agent_config.max_output_tokens > 0
+          ? { maxTokens: capability.agent_config.max_output_tokens }
+          : { fallbackMaxTokens: ANTHROPIC_FALLBACK_MAX_TOKENS }),
     input: ["text"],
   });
   // Chat Completions 保持既有 payload；Responses 直接使用 Pi 的原生 Items 与 store:false 契约。

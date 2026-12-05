@@ -149,7 +149,7 @@ const MODEL_THINKING_LEVEL_SET = new Set<ModelThinkingLevel>(MODEL_THINKING_LEVE
 /** 模型解析、设置界面和任务规划共用的阈值默认值。 */
 export const DEFAULT_MODEL_THRESHOLD_CONFIG: Readonly<ModelThresholdConfig> = Object.freeze({
   input_token_limit: 768,
-  output_token_limit: 4096,
+  output_token_limit: 0,
   rpm_limit: 0,
   concurrency_limit: 0,
 });
