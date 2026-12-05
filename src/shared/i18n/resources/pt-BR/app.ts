@@ -18,6 +18,8 @@ export const pt_br_app = {
   },
   model: {
     catalog_updated: "Banco de dados de modelos atualizado",
+    antigravity_reset_notice:
+      "O provedor Antigravity está temporariamente indisponível …\nA seleção de {MODELS} foi redefinida. Verifique as configurações atuais …",
     group: {
       search: "Provedores de pesquisa",
       llm_preset: "Provedores predefinidos",

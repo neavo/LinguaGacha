@@ -336,9 +336,13 @@ export function register_api_routes(context: ApiRouteContext): void {
   );
 
   const models = services.model;
-  context.postJson("/api/models/antigravity/check", async () => ({
-    snapshot: await services.acp.check_status(),
-  }));
+  context.request("GET", "/api/models/startup-reset", () =>
+    Response.json(ok({ usages: models.get_startup_reset_usages() })),
+  );
+  context.postJson("/api/models/startup-reset/dismiss", () => {
+    models.dismiss_startup_reset_usages();
+    return { dismissed: true };
+  });
   context.postJson("/api/models/auth/snapshot", () => ({
     snapshot: services.modelAuth.snapshot(),
   }));

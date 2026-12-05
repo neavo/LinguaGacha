@@ -3,7 +3,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { DesktopApiError } from "@frontend/app/desktop/desktop-api";
-import { reset_model_auth_for_tests, useAntigravityAuthSnapshot } from "./model-auth-store";
+import { reset_model_auth_for_tests } from "./model-auth-store";
 import { DesktopStateProvider } from "./desktop-state-provider";
 import { useDesktopState, useProjectChangeSignal, useBatchTaskSnapshot } from "./use-desktop-state";
 import { empty_batch_task_list_snapshot } from "@shared/batch-task";
@@ -259,14 +259,6 @@ it("改名回执原位交接工程，失败时补读实际打开周期与最近�
         return { ...project_payload("first-renamed"), settings: { recent_projects: [] } };
       }
       if (route === "/api/settings/app") return { settings: { recent_projects } };
-      if (route === "/api/models/antigravity/check")
-        return {
-          snapshot: {
-            instance_id: "startup-check",
-            revision: 1,
-            status: "disconnected",
-          },
-        };
       if (route === "/api/batch-task/snapshot") {
         if (body?.projectId === "first-restored") throw new Error("Task snapshot unavailable");
         return { batch_tasks: empty_batch_task_list_snapshot() };
@@ -276,10 +268,8 @@ it("改名回执原位交接工程，失败时补读实际打开周期与最近�
   );
 
   let state!: ReturnType<typeof useDesktopState>;
-  let auth_instance: string | undefined;
   function Probe(): null {
     state = useDesktopState();
-    auth_instance = useAntigravityAuthSnapshot()?.instance_id;
     return null;
   }
   const root = createRoot(document.createElement("div"));
@@ -292,7 +282,6 @@ it("改名回执原位交接工程，失败时补读实际打开周期与最近�
       ),
     );
     await act(async () => source.onopen());
-    expect(auth_instance).toBe("startup-check");
     const [first, second] = state.open_projects;
     const draft = second!.agentChat.get_input().draft;
     const text = '草稿 @upload_file("uploads/proof.txt")';

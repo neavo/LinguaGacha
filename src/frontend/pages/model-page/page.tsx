@@ -1,6 +1,6 @@
 import type { SearchModelEntrySnapshot } from "@shared/model-page";
 import { DragDropProvider, type DragDropEventHandlers } from "@dnd-kit/react";
-import { useCallback, useEffect, useEffectEvent, useMemo, useState, type JSX } from "react";
+import { useCallback, useMemo, useState, type JSX } from "react";
 import { Plus } from "lucide-react";
 
 import {
@@ -13,10 +13,8 @@ import {
   type ModelSelectionTarget,
   type ProviderCatalogEntry,
 } from "@domain/model";
-import { useExternalLink } from "@frontend/app/desktop/use-external-link";
 import { push_toast } from "@frontend/app/feedback/desktop-toast";
 import { useI18n } from "@frontend/app/locale/locale-context";
-import { useAntigravityAuthSnapshot } from "@frontend/app/state/model-auth-store";
 import { ModelProviderIcon } from "@frontend/features/model-selection/model-provider-icon";
 import { ModelCategoryCard } from "@frontend/pages/model-page/components/model-category-card";
 import {
@@ -38,7 +36,7 @@ import { SearchBasicSettingsDialog } from "@frontend/pages/model-page/dialogs/se
 import "@frontend/pages/model-page/model-page.css";
 import { useChatGPTLogin } from "@frontend/pages/model-page/use-chatgpt-login";
 import { useModelPageState } from "@frontend/pages/model-page/use-model-page-state";
-import { AppActionDialog, AppConfirmDialog } from "@frontend/widgets/app-alert-dialog";
+import { AppConfirmDialog } from "@frontend/widgets/app-alert-dialog";
 import { AppButton } from "@frontend/widgets/app-button";
 import { AppContentState } from "@frontend/widgets/app-content-state";
 import { SORTABLE_PROVIDER_OPTIONS } from "@frontend/widgets/interactions/sortable";
@@ -47,33 +45,18 @@ import { useReorder } from "@frontend/widgets/interactions/use-reorder";
 /** 拖拽目标承载的用途槽或卡片分组元信息。 */
 type ModelDropData = { usage?: ModelSelectionTarget; group?: ModelGroup | "search" };
 
-const ANTIGRAVITY_DOWNLOAD_URL = "https://antigravity.google/download"; // Antigravity 客户端官方下载页
-
 /** 管理供应商、旗下模型与全应用模型用途；跨区拖拽与组内排序共用单一 DragDropProvider。 */
 export function ModelPage(): JSX.Element {
   const { t } = useI18n();
-  const open_link = useExternalLink();
   const chatgpt_login = useChatGPTLogin();
 
   const model_page_state = useModelPageState();
-  const [antigravity_setup_open, set_antigravity_setup_open] = useState(false); // Antigravity 安装引导弹窗开关
   const [pending_slot_menu, set_pending_slot_menu] = useState<PendingSlotMenu | null>(null); // 多模型供应商拖入用途槽后的待展开菜单
   const {
     providers: catalog_providers,
     active_dialog_provider: active_provider,
     confirm_state,
   } = model_page_state;
-
-  const editing_antigravity = active_provider !== null && active_provider.auth === "agyacp";
-  const acp = useAntigravityAuthSnapshot(antigravity_setup_open || editing_antigravity);
-  const close_antigravity_settings = useEffectEvent(() => {
-    if (editing_antigravity) model_page_state.close_dialog();
-  });
-  // ACP 断连时关闭已打开的设置弹窗，连通后自动收起安装引导。
-  useEffect(() => {
-    if (acp?.status === "disconnected") close_antigravity_settings();
-    if (acp?.status === "connected") set_antigravity_setup_open(false);
-  }, [acp?.status]);
 
   const catalog_by_id = useMemo(
     () => new Map(catalog_providers.map((provider) => [provider.provider_id, provider])),
@@ -211,15 +194,6 @@ export function ModelPage(): JSX.Element {
       className="model-page page-shell page-shell--full"
       aria-busy={model_page_state.load_status === "loading"}
     >
-      <AppActionDialog
-        open={antigravity_setup_open}
-        onClose={() => set_antigravity_setup_open(false)}
-        description={t("model_page.antigravity.setup_instruction")}
-        primaryAction={{
-          label: t("model_page.action.open_download_page"),
-          onSelect: () => open_link(ANTIGRAVITY_DOWNLOAD_URL),
-        }}
-      />
       <ChatGPTLoginDialog login={chatgpt_login} />
       <AppConfirmDialog
         open={confirm_state !== null}
@@ -338,7 +312,6 @@ export function ModelPage(): JSX.Element {
                           provider={provider}
                           readonly={model_page_state.readonly}
                           auth_disabled={model_page_state.auth_disabled || chatgpt_login.busy}
-                          on_configure={() => set_antigravity_setup_open(true)}
                           on_login={() => {
                             void chatgpt_login.start();
                           }}

@@ -123,7 +123,6 @@ export class GuiBackendBootstrap {
       const event_stream = new ApiStreamHub();
       this.event_stream = event_stream;
       const services = new BackendServices<AgentService>({
-        proxyResolver: resources.proxyResolver,
         paths: resources.paths,
         metadata: resources.metadata,
         appSettingService: resources.settings,
@@ -172,7 +171,6 @@ export class GuiBackendBootstrap {
           projectPath: project.path,
           database: resources.database,
           auth: services.modelAuth,
-          acp: services.acp,
           skills,
           catalog: services.modelCatalog,
           providers: services.modelProviders,

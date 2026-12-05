@@ -19,6 +19,8 @@ export const de_de_app = {
   },
   model: {
     catalog_updated: "Modelldatenbank wurde aktualisiert",
+    antigravity_reset_notice:
+      "Der Anbieter Antigravity ist vorübergehend deaktiviert …\nDie Auswahl für {MODELS} wurde zurückgesetzt. Bitte prüfen Sie die aktuellen Einstellungen …",
     group: {
       search: "Suchanbieter",
       llm_preset: "Voreingestellte Anbieter",

@@ -2,6 +2,7 @@ import { is_json_record, type JsonRecord } from "../../domain/json";
 import {
   NO_MODEL_REQUIRED,
   build_runtime_model_config,
+  is_provider_suspended,
   normalize_model_selection,
   normalize_provider_meta,
   normalize_provider_model_config,
@@ -58,15 +59,14 @@ export function find_runtime_model_by_id(
   const target_id = model_entry_id.trim();
   if (!target_id) return null;
   for (const raw_provider of read_config_provider_records(config)) {
+    const rule = providers.resolve(raw_provider["provider"]);
+    if (is_provider_suspended(rule.provider_id)) continue;
     const raw_models = Array.isArray(raw_provider["models"])
       ? raw_provider["models"].filter(is_json_record)
       : [];
     for (const raw_model of raw_models) {
       if (read_raw_model_id(raw_model) === target_id) {
-        return materialize_runtime_model(
-          { raw_provider, raw_model, rule: providers.resolve(raw_provider["provider"]) },
-          config["app_language"],
-        );
+        return materialize_runtime_model({ raw_provider, raw_model, rule }, config["app_language"]);
       }
     }
   }
@@ -86,10 +86,12 @@ export function resolve_model_for_usage(
   const agent_id = selection.agent;
   let usage_hit: MatchedProviderModel | undefined; // 目标子用途直接命中
   let agent_hit: MatchedProviderModel | undefined; // 主控用途回退命中
-  let first_hit: MatchedProviderModel | undefined; // 配置顺序首个可用模型兜底
+  let first_user_hit: MatchedProviderModel | undefined; // 用户供应商首个可用模型优先兜底
+  let first_hit: MatchedProviderModel | undefined; // 其余非下架供应商首个可用模型兜底
 
   for (const raw_provider of read_config_provider_records(config)) {
     const rule = providers.resolve(raw_provider["provider"]);
+    if (is_provider_suspended(rule.provider_id)) continue;
     const raw_models = Array.isArray(raw_provider["models"])
       ? raw_provider["models"].filter(is_json_record)
       : [];
@@ -97,6 +99,7 @@ export function resolve_model_for_usage(
     for (const raw_model of raw_models) {
       const id = read_raw_model_id(raw_model);
       const candidate: MatchedProviderModel = { raw_provider, raw_model, rule };
+      if (rule.group === "llm_user") first_user_hit ??= candidate;
       first_hit ??= candidate;
       if (usage_id !== "" && id === usage_id) {
         usage_hit ??= candidate;
@@ -114,8 +117,9 @@ export function resolve_model_for_usage(
     }
   }
 
+  const fallback_hit = first_user_hit ?? first_hit;
   const resolved =
-    usage === "agent" ? (agent_hit ?? first_hit) : (usage_hit ?? agent_hit ?? first_hit);
+    usage === "agent" ? (agent_hit ?? fallback_hit) : (usage_hit ?? agent_hit ?? fallback_hit);
   return resolved === undefined
     ? null
     : materialize_runtime_model(resolved, config["app_language"]);

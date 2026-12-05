@@ -17,6 +17,8 @@ export const ko_kr_app = {
   },
   model: {
     catalog_updated: "모델 데이터베이스가 업데이트되었습니다",
+    antigravity_reset_notice:
+      "Antigravity 공급자가 일시 중단되었습니다 …\n{MODELS} 선택이 초기화되었습니다. 현재 설정을 확인해 주세요 …",
     group: { search: "검색 공급자", llm_preset: "프리셋 공급자", llm_user: "내 공급자" },
     usage: {
       agent_search: "검색 모델",

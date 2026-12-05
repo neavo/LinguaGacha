@@ -1,6 +1,5 @@
-import { useAntigravityAuthSnapshot } from "@frontend/app/state/model-auth-store";
 import type { JSX } from "react";
-import { BrushCleaning, Copy, SlidersHorizontal, Terminal, Trash2 } from "lucide-react";
+import { BrushCleaning, Copy, SlidersHorizontal, Trash2 } from "lucide-react";
 
 import { useI18n } from "@frontend/app/locale/locale-context";
 import type { ProviderEntrySnapshot } from "@shared/model-page";
@@ -21,7 +20,6 @@ type ProviderItemMenuProps = {
   on_reset: () => void;
   on_delete: () => void;
   on_logout: () => void;
-  on_configure: () => void;
   on_login: () => void;
 };
 
@@ -29,7 +27,6 @@ type ProviderItemMenuProps = {
 export function ProviderItemMenu(props: ProviderItemMenuProps): JSX.Element {
   const { t } = useI18n();
   const { auth } = props.provider;
-  const acp_status = useAntigravityAuthSnapshot(auth === "agyacp")?.status ?? "checking"; // 未收到探测结果前视为检测中
   const preset = props.provider.group === "llm_preset";
   const provider_actions = (
     <AppDropdownMenuGroup>
@@ -76,20 +73,6 @@ export function ProviderItemMenu(props: ProviderItemMenuProps): JSX.Element {
         >
           {provider_actions}
         </ChatGPTAccountMenu>
-      ) : auth === "agyacp" && acp_status !== "connected" ? (
-        <AppDropdownMenuGroup>
-          <AppDropdownMenuItem
-            disabled={props.readonly || acp_status === "checking"}
-            onClick={props.on_configure}
-          >
-            <Terminal />
-            {t(
-              acp_status === "checking"
-                ? "model_page.antigravity.checking"
-                : "model_page.antigravity.configure",
-            )}
-          </AppDropdownMenuItem>
-        </AppDropdownMenuGroup>
       ) : (
         provider_actions
       )}

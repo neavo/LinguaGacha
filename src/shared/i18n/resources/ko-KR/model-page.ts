@@ -3,10 +3,7 @@ import type { LocaleMessageSchema } from "../../types";
 
 export const ko_kr_model_page = {
   antigravity: {
-    configure: "클릭하여 설정",
-    checking: "확인 중 …",
-    setup_instruction:
-      "Antigravity CLI를 설치하고 로그인한 후 앱을 다시 시작하세요 …\n앱은 ACP를 통해 로컬 Antigravity CLI를 직접 호출합니다 …\nGoogle이 공식적으로 허용하는 사용 방식이며 Google 서비스 약관을 완전히 준수합니다. 걱정되면 쓰지 마세요. 쓰기로 했다면 걱정 마세요 …!",
+    suspended_tooltip: "위험 점검 중으로 이 공급자는 일시 중단되었습니다",
   },
   auth: {
     open_login_page: "로그인 페이지 열기",
@@ -23,7 +20,6 @@ export const ko_kr_model_page = {
     llm_user: { description: "직접 관리하는 범용 모델 공급자" },
   },
   action: {
-    open_download_page: "다운로드 페이지 열기",
     settings: "설정",
     reset: "초기화",
     delete: "삭제",

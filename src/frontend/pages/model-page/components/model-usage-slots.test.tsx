@@ -27,6 +27,15 @@ describe("ModelUsageSlots", () => {
     const on_clear_pending = vi.fn();
     const providers = [
       create_provider_snapshot({
+        id: "antigravity",
+        group: "llm_preset",
+        provider: "antigravity",
+        auth: "agyacp",
+        protocol: "antigravity-acp",
+        name: "Antigravity",
+        models: [create_model_entry_snapshot({ id: "agy-1", model_id: "gemini-4-hydrogen" })],
+      }),
+      create_provider_snapshot({
         id: "prov-a",
         name: "多模供应商",
         models: [
@@ -59,6 +68,16 @@ describe("ModelUsageSlots", () => {
     const slot = (usage: string) =>
       container!.querySelector(`.model-page__usage-slot[data-usage="${usage}"]`)!;
     expect(slot("agent").querySelector(".model-page__usage-clear")).toBeNull();
+
+    // 暂下架的 Antigravity 不出现在用途槽选模菜单中
+    const agent_trigger = slot("agent").querySelector<HTMLButtonElement>(
+      ".model-page__usage-trigger",
+    )!;
+    await act(async () => agent_trigger.click());
+    expect(document.querySelector('[role="menu"][data-open]')?.textContent).not.toContain(
+      "Antigravity",
+    );
+    await act(async () => agent_trigger.click());
 
     // 已指定的功能用途槽点击清除按钮恢复跟随主控
     await act(async () =>

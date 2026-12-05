@@ -10,6 +10,7 @@ import { useMemo, useState, type JSX } from "react";
 
 import {
   MODEL_SELECTION_TARGETS,
+  is_provider_suspended,
   type LlmSelectionTarget,
   type ModelSelection,
   type ModelSelectionTarget,
@@ -60,6 +61,7 @@ export function ModelUsageSlots(props: ModelUsageSlotsProps): JSX.Element {
     const selection_providers: ModelSelectionProvider[] = [];
     const models: ModelSelectionMenuOption[] = [];
     for (const provider of props.providers) {
+      if (is_provider_suspended(provider.provider)) continue;
       selection_providers.push({
         id: provider.id,
         group: provider.group,
@@ -131,13 +133,18 @@ function ModelUsageSlotCard(props: ModelUsageSlotCardProps): JSX.Element {
     if (pending_provider_id !== undefined) set_menu_open(true);
   }
 
-  // 搜索槽仅接收搜索分组芯片，其余用途槽接收预设与用户 LLM 芯片。
+  // 搜索槽仅接收搜索分组芯片；其余用途槽仅接收可选 LLM 芯片（排除已下架供应商）。
   const { ref, isDropTarget } = useDroppable({
     collisionDetector: pointerIntersection,
     id: `usage-slot:${usage}`,
     disabled: props.disabled,
     data: { usage },
-    accept: usage === "agent_search" ? "search" : ["llm_preset", "llm_user"],
+    accept:
+      usage === "agent_search"
+        ? "search"
+        : (source) =>
+            (source.type === "llm_preset" || source.type === "llm_user") &&
+            props.providers.some((provider) => provider.id === source.id),
   });
 
   const search_model =

@@ -356,7 +356,6 @@ describe("ApiGatewayServer", () => {
       builtinRoot: path.resolve("builtin"),
     });
     const backend_services = new BackendServices<AgentService>({
-      proxyResolver: { resolveProxy: async () => "DIRECT" },
       paths,
       fontsDirectory: inject("appResources").fontsDirectory,
       metadata: new AppMetadataService(paths),

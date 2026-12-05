@@ -216,6 +216,33 @@ describe("应用模态窗", () => {
     expect(on_confirm).toHaveBeenCalledOnce();
   });
 
+  it("dismissible=false 隐藏取消按钮并拦截 Escape，倒计时结束后允许确认", () => {
+    vi.useFakeTimers();
+    const on_confirm = vi.fn();
+
+    render_dialog(
+      <AppActionDialog
+        open
+        confirmDelay
+        dismissible={false}
+        description="模型槽位已重置"
+        primaryAction={{ label: "app.action.confirm", onSelect: on_confirm }}
+      />,
+    );
+
+    expect(document.querySelector('[data-slot="alert-dialog-cancel"]')).toBeNull();
+    act(() => {
+      document.body
+        .querySelector('[data-slot="alert-dialog-content"]')
+        ?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    });
+    expect(document.querySelector('[data-slot="alert-dialog-content"]')).not.toBeNull();
+
+    act(() => vi.advanceTimersByTime(3_000));
+    click_button("app.action.confirm");
+    expect(on_confirm).toHaveBeenCalledOnce();
+  });
+
   /** 挂载公共弹窗，由可见操作观察组件行为。 */
   function render_dialog(element: JSX.Element): void {
     container = document.createElement("div");

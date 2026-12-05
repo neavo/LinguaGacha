@@ -103,4 +103,38 @@ describe("model-config-resolver", () => {
       find_runtime_model_by_id({ providers: sample_providers }, "missing", providers),
     ).toBeNull();
   });
+
+  it("跳过暂下架的 Antigravity，且主控回退优先选择用户供应商首项", () => {
+    const mixed_providers = [
+      {
+        id: "antigravity",
+        provider: "antigravity",
+        name: "Antigravity",
+        protocol: "antigravity-acp",
+        api_url: "",
+        api_key: "",
+        models: [{ id: "ag-1", model_id: "gemini-4-hydrogen" }],
+      },
+      {
+        id: "sakura",
+        provider: "sakura",
+        name: "Sakura",
+        protocol: "openai-completions",
+        api_url: "http://localhost:8080/v1",
+        api_key: "no_key_required",
+        models: [{ id: "sakura-1", model_id: "sakura-14b" }],
+      },
+      ...sample_providers,
+    ];
+    const config = {
+      model_selection: { agent: "ag-1", agent_batch_translation: "ag-1" },
+      providers: mixed_providers,
+    };
+
+    expect(find_runtime_model_by_id(config, "ag-1", providers)).toBeNull();
+    expect(resolve_model_for_usage(config, "agent", providers)?.id).toBe("model-1");
+    expect(resolve_model_for_usage(config, "agent_batch_translation", providers)?.id).toBe(
+      "model-1",
+    );
+  });
 });

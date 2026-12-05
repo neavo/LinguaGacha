@@ -17,6 +17,8 @@ export const ja_jp_app = {
   },
   model: {
     catalog_updated: "モデルデータベースを更新しました",
+    antigravity_reset_notice:
+      "Antigravity プロバイダーは一時停止しています …\n{MODELS}の選択がリセットされました。現在の設定をご確認ください …",
     group: {
       search: "検索プロバイダー",
       llm_preset: "プリセットプロバイダー",

@@ -109,6 +109,11 @@ export function get_provider_display_name(rule: ProviderRule, locale: string): s
   return locale === "zh-CN" && rule.name_zh ? rule.name_zh : rule.name;
 }
 
+/** 供应商因风险排查暂时下架时，前后端统一以此判定禁用交互与执行。 */
+export function is_provider_suspended(provider: unknown): boolean {
+  return provider === "antigravity";
+}
+
 /** Sakura 供应商身份承载专用翻译语义，与传输协议无关。 */
 export function is_sakura_model(model: Readonly<{ provider?: unknown }>): boolean {
   return model.provider === "sakura";

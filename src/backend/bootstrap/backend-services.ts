@@ -1,7 +1,5 @@
 import type { AgentChatSnapshot } from "../../shared/agent";
 import { ModelProviderCatalog } from "../model/model-provider-catalog";
-import type { ProxyResolver } from "../../native/proxy-route";
-import { AcpService } from "../acp/acp-service";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { default_native_fs } from "../../native/native-fs";
@@ -71,7 +69,6 @@ import {
 const BATCH_TASK_SNAPSHOT_EVENT_TOPIC = "batch_task.snapshot_changed";
 
 export interface BackendServicesOptions {
-  proxyResolver: ProxyResolver;
   backendParsersDirectory?: string; // 入口注入的 Backend 解析器目录
   fontsDirectory: string;
 
@@ -154,7 +151,6 @@ export class BackendServices<Agent extends ProjectAgentLifecycle = ProjectAgentL
   public readonly lifecycle: ProjectLifecycleService;
   public readonly translationTransfer: ProjectTranslationTransferService;
   public readonly gameFont: GameFontService;
-  public readonly acp: AcpService;
   public readonly model: ModelService;
   public readonly logManager: LogManager;
   public openAgent?: (project: OpenProject<Agent>) => Promise<Agent>;
@@ -176,15 +172,7 @@ export class BackendServices<Agent extends ProjectAgentLifecycle = ProjectAgentL
     this.request_pool = new BatchRequestPool(this.modelProviders);
     this.modelCatalog = new PiModelCatalog(paths, this.logManager);
     this.modelAuth = new ChatGPTAuthService(paths, this.globalGate, options.publishEvent);
-    this.acp = new AcpService(
-      () => paths.get_acp_dir(),
-      () => metadata.read_version_or_default(),
-      options.proxyResolver,
-      (error) => this.logManager.warning("Antigravity ACP 运行异常。", { error }),
-      options.publishEvent,
-    );
     this.llm_client = new LLMClient({
-      acp: this.acp,
       userAgent: metadata.build_linguagacha_user_agent(),
       catalog: this.modelCatalog,
       providers: this.modelProviders,
@@ -228,7 +216,6 @@ export class BackendServices<Agent extends ProjectAgentLifecycle = ProjectAgentL
       this.modelProviders,
       this.logManager,
       this.modelAuth,
-      this.acp,
     );
     this.model.initialize_settings();
     this.app = {
@@ -853,7 +840,7 @@ export class BackendServices<Agent extends ProjectAgentLifecycle = ProjectAgentL
         errors.push(result.reason);
       }
     }
-    for (const result of await Promise.allSettled([this.acp.dispose(), this.modelAuth.dispose()])) {
+    for (const result of await Promise.allSettled([this.modelAuth.dispose()])) {
       if (result.status === "rejected") errors.push(result.reason);
     }
     if (errors.length > 0) {

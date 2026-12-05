@@ -66,4 +66,45 @@ describe("LlmProviderChip", () => {
     await render_chip(true);
     expect(handle().disabled).toBe(true);
   });
+
+  it("暂下架的 Antigravity 芯片保留拖拽排序，禁用名称按钮、隐藏下拉箭头并承接悬停提示", async () => {
+    root = createRoot(container);
+    const antigravity = create_provider_snapshot({
+      id: "antigravity",
+      group: "llm_preset",
+      provider: "antigravity",
+      auth: "agyacp",
+      protocol: "antigravity-acp",
+      name: "Antigravity",
+      api_url: "",
+      api_key: "",
+    });
+    const render_chip = (readonly: boolean) =>
+      act(async () =>
+        root.render(
+          <LocaleProvider locale="zh-CN">
+            <TooltipProvider>
+              <LlmProviderChip
+                provider={antigravity}
+                icon={null}
+                index={0}
+                drag_disabled={readonly}
+                menu={null}
+              />
+            </TooltipProvider>
+          </LocaleProvider>,
+        ),
+      );
+    await render_chip(false);
+    const chip = container.querySelector<HTMLElement>(".model-page__item-chip")!;
+    const handle = () => chip.querySelector<HTMLButtonElement>(".model-page__drag-handle")!;
+    const trigger = chip.querySelector<HTMLButtonElement>(".model-page__name-trigger")!;
+    expect(chip.hasAttribute("data-disconnected")).toBe(true);
+    expect(handle().disabled).toBe(false);
+    expect(trigger.disabled).toBe(true);
+    expect(trigger.querySelector("svg")).toBeNull();
+    expect(trigger.parentElement?.hasAttribute("data-tooltip-trigger")).toBe(true);
+    await render_chip(true);
+    expect(handle().disabled).toBe(true);
+  });
 });
