@@ -222,6 +222,23 @@ it("按对象能力启用 session/list 与 session/close，并兼容对端配置
   }
   expect(observed).toHaveBeenCalledWith("m", { window });
 
+  const probing = client.probe_models(
+    "session",
+    [{ id: "m" }, { id: "orch" }],
+    new AbortController().signal,
+  );
+  const probe_rpc = request(stdin);
+  expect(probe_rpc).toMatchObject({
+    method: "session/set_config_option",
+    params: { sessionId: "session", configId: "model", value: "orch" },
+  });
+  send(stdout, {
+    id: probe_rpc.id,
+    result: { configOptions: [{ id: "model", currentValue: "orch" }] },
+  });
+  await probing;
+  expect(observed).toHaveBeenCalledWith("orch", { levels: ["DEFAULT"] });
+
   const closing = client.close_session("session");
   const close_rpc = request(stdin);
   expect(close_rpc).toMatchObject({ method: "session/close", params: { sessionId: "session" } });

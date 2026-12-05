@@ -104,11 +104,16 @@ it("共享进程空闲时轮换、隔离并发会话，关闭时等待在途请�
         result({
           sessionId: String(++sequence),
           configOptions: [
-            { id: "model", currentValue: "m", options: [{ value: "m" }] },
+            { id: "model", currentValue: "m", options: [{ value: "m" }, { value: "orch" }] },
             { id: "thought_level", currentValue: "high", options: [{ value: "high" }] },
           ],
         });
+      } else if (method === "session/set_config_option") {
+        result({
+          configOptions: [{ id: "model", currentValue: params.value }],
+        });
       } else if (method === "session/prompt") {
+        const reason = prompts.length === 0 ? "end_turn" : "stop";
         prompts.push({
           finish: () => {
             send({
@@ -121,7 +126,7 @@ it("共享进程空闲时轮换、隔离并发会话，关闭时等待在途请�
                 },
               },
             });
-            result({ stopReason: "end_turn" });
+            result({ stopReason: reason });
           },
         });
       } else if (method === "session/close") {
@@ -154,7 +159,12 @@ it("共享进程空闲时轮换、隔离并发会话，关闭时等待在途请�
     expect(await service.check_status()).toMatchObject({ status: "connected" });
     expect(track_session).not.toHaveBeenCalled();
     vi.useFakeTimers();
-    expect(await service.list_models()).toEqual([{ id: "m", name: "m" }]);
+    expect(await service.list_models()).toEqual([
+      { id: "m", name: "m" },
+      { id: "orch", name: "orch" },
+    ]);
+    expect(service.get_cached_model_capability("m")).toEqual({ levels: ["DEFAULT", "HIGH"] });
+    expect(service.get_cached_model_capability("orch")).toEqual({ levels: ["DEFAULT"] });
     expect(closed_sessions).toEqual(["1"]);
     await vi.runAllTimersAsync();
     expect(closed).toHaveBeenCalledOnce();

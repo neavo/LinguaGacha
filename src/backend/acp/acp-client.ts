@@ -171,7 +171,7 @@ export class AcpClient {
       refresh: (waiting?: boolean) => void;
     }
   >();
-  /** 切换模型会替换可用思考档位，缓存必须跟随服务端回执。 */
+  /** 切换模型会替换可用思考档位，缓存必须跟随服务端回执；无档位模型显式缓存为仅 DEFAULT。 */
   private observe_options(sessionId: string, result: JsonRecord) {
     const options = records(result["configOptions"]);
     this.options.set(sessionId, options);
@@ -181,7 +181,7 @@ export class AcpClient {
     const levels = records(thought?.["options"])
       .map((o) => String(o["value"]).toUpperCase())
       .filter(is_model_thinking_level);
-    if (levels.length) this.observe(id, { levels: ["DEFAULT", ...levels] });
+    this.observe(id, { levels: ["DEFAULT", ...levels] });
   }
 
   private next = 0;
@@ -476,6 +476,24 @@ export class AcpClient {
         { retryable: false },
       );
     if (thought["currentValue"] !== value) await set(thought_id, value);
+  }
+  /** 依次切换目录中的模型以收集各自真实的思考档位，单个模型异常不阻断列表。 */
+  async probe_models(sessionId: string, models: readonly { id: string }[], signal: AbortSignal) {
+    for (const { id } of models) {
+      signal.throwIfAborted();
+      if (current_model(this.options.get(sessionId)) === id) continue;
+      try {
+        const result = await this.call(
+          "session/set_config_option",
+          { sessionId, configId: "model", value: id },
+          signal,
+        );
+        this.observe_options(sessionId, result);
+      } catch (error) {
+        if (signal.aborted || this.failure) throw error;
+        if (error instanceof AppError && error.code === "model.auth_required") throw error;
+      }
+    }
   }
   /** 收集本轮更新与回执，取消只作用于当前会话。 */
   async prompt(

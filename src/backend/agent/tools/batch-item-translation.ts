@@ -85,7 +85,7 @@ export function create_agent_batch_item_translation_tool(
           }),
         ),
         item_statuses: Type.Optional(
-          Type.Array(Type.Union(ITEM_STATUSES.map((status) => Type.Literal(status))), {
+          Type.Array(Type.Enum(ITEM_STATUSES), {
             minItems: 1,
             description: "目标对象的翻译状态 `status`",
           }),
