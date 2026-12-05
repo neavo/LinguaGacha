@@ -1,6 +1,6 @@
 import type { JSX } from "react";
 
-import type { ModelAuthMode } from "@domain/model";
+import { MODEL_AUTH_CAPABILITIES, type ModelAuthMode } from "@domain/model";
 import { normalize_model_agent_config, type ModelAgentConfig } from "@domain/model-agent";
 import { useI18n, type LocaleKey } from "@frontend/app/locale/locale-context";
 import { parse_bounded_setting_number_draft } from "@frontend/features/settings-editor/setting-number-draft";
@@ -45,7 +45,7 @@ const CONCURRENCY_FIELDS = [
   },
 ] as const;
 
-// 切块 Token 阈值归属高级设置；`output_token_limit` 仅 `key` 模式下可见。
+// 切块 Token 阈值归属高级设置；`output_token_limit` 仅 `key` 模式可编辑，其余模式展示 0 并禁用。
 const TOKEN_THRESHOLD_FIELDS = [
   {
     field_name: "input_token_limit",
@@ -105,9 +105,9 @@ const GENERATION_FIELD_CONFIGS = [
 export function ModelEditDialog(props: ModelEditDialogProps): JSX.Element {
   const { t } = useI18n();
   const { auth, model } = props;
-  const agent_limits_managed = auth === "agyacp"; // ACP 容量由本机 CLI 托管，只读展示
+  const capabilities = MODEL_AUTH_CAPABILITIES[auth]; // 当前认证模式允许编辑的模型字段边界
   // ACP 读取后端托管快照 `agent_limits`，其余模式编辑用户持久化字段 `agent`。
-  const agent_limit_values = agent_limits_managed ? model.agent_limits : model.agent;
+  const agent_limit_values = capabilities.agent_limits ? model.agent : model.agent_limits;
 
   /** 校验整数或小数范围草稿并返回本地化提示。 */
   function validate_number(
@@ -199,26 +199,26 @@ export function ModelEditDialog(props: ModelEditDialogProps): JSX.Element {
               key: field.field_name,
               title_key: field.title_key,
               description_key: field.description_key,
-              value: model.threshold[field.field_name],
-              disabled: props.readonly,
+              value: capabilities.concurrency ? model.threshold[field.field_name] : 0,
+              disabled: props.readonly || !capabilities.concurrency,
               onCommit: (text) =>
                 props.onPatch({ threshold: { [field.field_name]: Number(text) } }),
             }),
           )
         ) : (
           <>
-            {TOKEN_THRESHOLD_FIELDS.filter((field) => !field.key_only || auth === "key").map(
-              (field) =>
-                render_integer_row({
-                  key: field.field_name,
-                  title_key: field.title_key,
-                  description_key: field.description_key,
-                  value: model.threshold[field.field_name],
-                  disabled: props.readonly,
-                  onCommit: (text) =>
-                    props.onPatch({ threshold: { [field.field_name]: Number(text) } }),
-                }),
-            )}
+            {TOKEN_THRESHOLD_FIELDS.map((field) => {
+              const editable = !field.key_only || capabilities.output_token_limit;
+              return render_integer_row({
+                key: field.field_name,
+                title_key: field.title_key,
+                description_key: field.description_key,
+                value: editable ? model.threshold[field.field_name] : 0,
+                disabled: props.readonly || !editable,
+                onCommit: (text) =>
+                  props.onPatch({ threshold: { [field.field_name]: Number(text) } }),
+              });
+            })}
 
             {AGENT_LIMIT_FIELDS.map((field) =>
               render_integer_row({
@@ -226,110 +226,102 @@ export function ModelEditDialog(props: ModelEditDialogProps): JSX.Element {
                 title_key: field.title_key,
                 description_key: field.description_key,
                 value: agent_limit_values[field.field_name],
-                disabled: props.readonly || agent_limits_managed,
+                disabled: props.readonly || !capabilities.agent_limits,
                 onCommit: (text) => commit_agent_limit(field.field_name, text),
               }),
             )}
 
-            {/* 仅 `key` 模式开放采样参数覆写，`siwc` / `agyacp` 由上游托管 */}
-            {auth === "key"
-              ? GENERATION_FIELD_CONFIGS.map((field_config) => {
-                  const current_value = model.generation[field_config.field_name];
-                  const current_enabled = model.generation[field_config.enabled_key];
+            {GENERATION_FIELD_CONFIGS.map((field_config) => {
+              const current_value = model.generation[field_config.field_name];
+              const current_enabled =
+                capabilities.generation && model.generation[field_config.enabled_key];
 
-                  return (
-                    <Card variant="group" key={field_config.field_name}>
-                      <CardContent className="model-page__advanced-card-content">
-                        <div className="model-page__advanced-card-head">
-                          <div className="model-page__advanced-card-copy">
-                            <CardTitle>{t(field_config.title_key)}</CardTitle>
-                            <CardDescription>{t(field_config.description_key)}</CardDescription>
-                          </div>
+              return (
+                <Card variant="group" key={field_config.field_name}>
+                  <CardContent className="model-page__advanced-card-content">
+                    <div className="model-page__advanced-card-head">
+                      <div className="model-page__advanced-card-copy">
+                        <CardTitle>{t(field_config.title_key)}</CardTitle>
+                        <CardDescription>{t(field_config.description_key)}</CardDescription>
+                      </div>
 
-                          <div className="model-page__advanced-inline-control">
-                            {current_enabled ? (
-                              <div className="model-page__advanced-number-field">
-                                <ModelFieldInput
-                                  aria-label={t(field_config.title_key)}
-                                  type="number"
-                                  min={field_config.min}
-                                  max={field_config.max}
-                                  step={field_config.step}
-                                  inputMode="decimal"
-                                  disabled={props.readonly}
-                                  value={current_value.toFixed(2)}
-                                  validate={(text) =>
-                                    validate_number(text, field_config.min, field_config.max, false)
-                                  }
-                                  normalize={(text) =>
-                                    (
-                                      Math.round(Number(text) / field_config.step) *
-                                      field_config.step
-                                    ).toFixed(2)
-                                  }
-                                  onCommit={(text) =>
-                                    props.onPatch({
-                                      generation: { [field_config.field_name]: Number(text) },
-                                    })
-                                  }
-                                />
-                              </div>
-                            ) : null}
-
-                            <BooleanSegmentedToggle
-                              aria_label={t(field_config.title_key)}
-                              value={current_enabled}
-                              className="model-page__advanced-toggle-group"
-                              stretch
-                              disabled={props.readonly}
-                              on_value_change={(next_value) => {
-                                void props.onPatch({
-                                  generation: {
-                                    [field_config.enabled_key]: next_value,
-                                  },
-                                });
-                              }}
+                      <div className="model-page__advanced-inline-control">
+                        {current_enabled ? (
+                          <div className="model-page__advanced-number-field">
+                            <ModelFieldInput
+                              aria-label={t(field_config.title_key)}
+                              type="number"
+                              min={field_config.min}
+                              max={field_config.max}
+                              step={field_config.step}
+                              inputMode="decimal"
+                              disabled={props.readonly || !capabilities.generation}
+                              value={current_value.toFixed(2)}
+                              validate={(text) =>
+                                validate_number(text, field_config.min, field_config.max, false)
+                              }
+                              normalize={(text) =>
+                                (
+                                  Math.round(Number(text) / field_config.step) * field_config.step
+                                ).toFixed(2)
+                              }
+                              onCommit={(text) =>
+                                props.onPatch({
+                                  generation: { [field_config.field_name]: Number(text) },
+                                })
+                              }
                             />
                           </div>
-                        </div>
-                      </CardContent>
-                    </Card>
-                  );
-                })
-              : null}
+                        ) : null}
 
-            {/* 除 ACP 外均开放自定义请求头与请求体，输入框常驻展示并随开关切换只读态 */}
-            {auth !== "agyacp" ? (
-              <>
-                <RequestJsonCard
-                  title={t("model_page.fields.extra_headers.title")}
-                  description={t("model_page.fields.extra_headers.description")}
-                  placeholder={t("model_page.fields.extra_headers.placeholder")}
-                  invalid_message={t("model_page.feedback.json_format_error")}
-                  enabled={model.request.extra_headers_custom_enable}
-                  value={model.request.extra_headers}
-                  readonly={props.readonly}
-                  onToggle={(next_value) => {
-                    void props.onPatch({ request: { extra_headers_custom_enable: next_value } });
-                  }}
-                  onCommit={(value) => props.onPatch({ request: { extra_headers: value } })}
-                />
+                        <BooleanSegmentedToggle
+                          aria_label={t(field_config.title_key)}
+                          value={current_enabled}
+                          className="model-page__advanced-toggle-group"
+                          stretch
+                          disabled={props.readonly || !capabilities.generation}
+                          on_value_change={(next_value) => {
+                            void props.onPatch({
+                              generation: {
+                                [field_config.enabled_key]: next_value,
+                              },
+                            });
+                          }}
+                        />
+                      </div>
+                    </div>
+                  </CardContent>
+                </Card>
+              );
+            })}
 
-                <RequestJsonCard
-                  title={t("model_page.fields.extra_body.title")}
-                  description={t("model_page.fields.extra_body.description")}
-                  placeholder={t("model_page.fields.extra_body.placeholder")}
-                  invalid_message={t("model_page.feedback.json_format_error")}
-                  enabled={model.request.extra_body_custom_enable}
-                  value={model.request.extra_body}
-                  readonly={props.readonly}
-                  onToggle={(next_value) => {
-                    void props.onPatch({ request: { extra_body_custom_enable: next_value } });
-                  }}
-                  onCommit={(value) => props.onPatch({ request: { extra_body: value } })}
-                />
-              </>
-            ) : null}
+            <RequestJsonCard
+              title={t("model_page.fields.extra_headers.title")}
+              description={t("model_page.fields.extra_headers.description")}
+              placeholder={t("model_page.fields.extra_headers.placeholder")}
+              invalid_message={t("model_page.feedback.json_format_error")}
+              enabled={capabilities.request_extras && model.request.extra_headers_custom_enable}
+              value={capabilities.request_extras ? model.request.extra_headers : {}}
+              readonly={props.readonly || !capabilities.request_extras}
+              onToggle={(next_value) => {
+                void props.onPatch({ request: { extra_headers_custom_enable: next_value } });
+              }}
+              onCommit={(value) => props.onPatch({ request: { extra_headers: value } })}
+            />
+
+            <RequestJsonCard
+              title={t("model_page.fields.extra_body.title")}
+              description={t("model_page.fields.extra_body.description")}
+              placeholder={t("model_page.fields.extra_body.placeholder")}
+              invalid_message={t("model_page.feedback.json_format_error")}
+              enabled={capabilities.request_extras && model.request.extra_body_custom_enable}
+              value={capabilities.request_extras ? model.request.extra_body : {}}
+              readonly={props.readonly || !capabilities.request_extras}
+              onToggle={(next_value) => {
+                void props.onPatch({ request: { extra_body_custom_enable: next_value } });
+              }}
+              onCommit={(value) => props.onPatch({ request: { extra_body: value } })}
+            />
           </>
         )}
       </SettingsList>

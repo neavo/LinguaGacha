@@ -1,6 +1,7 @@
 import { type JSX, useState } from "react";
 
 import {
+  MODEL_AUTH_CAPABILITIES,
   MODEL_PROTOCOLS,
   supports_provider_protocol,
   type ModelSelection,
@@ -131,7 +132,7 @@ export function ProviderSettingsDialog(props: ProviderSettingsDialogProps): JSX.
       ? (provider.models.find((entry) => entry.id === sub_dialog.entry_id) ?? null)
       : null;
 
-  const name_readonly = props.readonly || provider.group === "llm_preset"; // 预设供应商名称跟随语言只读
+  const capabilities = MODEL_AUTH_CAPABILITIES[provider.auth]; // 当前认证模式允许编辑的字段边界
   // 未知模板无目录规则时，仅保留当前协议以避免无效切换。
   const protocols = MODEL_PROTOCOLS.filter((protocol) =>
     props.rule ? supports_provider_protocol(props.rule, protocol) : protocol === provider.protocol,
@@ -235,7 +236,7 @@ export function ProviderSettingsDialog(props: ProviderSettingsDialogProps): JSX.
                 className="model-page__field model-page__field--md"
                 value={provider.name}
                 validate={(text) => (text.trim() ? null : t("app.feedback.name_required"))}
-                readOnly={name_readonly}
+                disabled={props.readonly || provider.group === "llm_preset"}
                 placeholder={t("model_page.fields.name.placeholder")}
                 normalize={(text) => text.trim()}
                 onCommit={(name) => props.onPatchProvider({ name })}
@@ -251,7 +252,7 @@ export function ProviderSettingsDialog(props: ProviderSettingsDialogProps): JSX.
             action={
               <Select
                 value={provider.protocol}
-                disabled={props.readonly}
+                disabled={props.readonly || protocols.length <= 1}
                 onValueChange={(value) => {
                   const protocol = protocols.find((option) => option === value);
                   if (protocol && protocol !== provider.protocol) {
@@ -275,66 +276,59 @@ export function ProviderSettingsDialog(props: ProviderSettingsDialogProps): JSX.
             }
           />
 
-          {/* 仅 `key` 认证供应商允许编辑接口地址与单行接口密钥 */}
-          {provider.auth === "key" ? (
-            <>
-              <SettingCardRow
-                variant="group"
-                action_width="content"
-                title={t("model_page.fields.api_url.title")}
-                description={
-                  <Tooltip>
-                    <TooltipTrigger
-                      render={<span tabIndex={0} className="model-page__request-url" />}
-                    >
-                      {t("model_page.fields.api_url.description", { URL: request_url })}
-                    </TooltipTrigger>
-                    <TooltipContent side="bottom" className="break-all">
-                      {request_url}
-                    </TooltipContent>
-                  </Tooltip>
+          <SettingCardRow
+            variant="group"
+            action_width="content"
+            title={t("model_page.fields.api_url.title")}
+            description={
+              <Tooltip>
+                <TooltipTrigger render={<span tabIndex={0} className="model-page__request-url" />}>
+                  {t("model_page.fields.api_url.description", { URL: request_url })}
+                </TooltipTrigger>
+                <TooltipContent side="bottom" className="break-all">
+                  {request_url}
+                </TooltipContent>
+              </Tooltip>
+            }
+            action={
+              <ModelFieldInput
+                preview
+                className="model-page__field model-page__field--lg"
+                value={provider.api_url}
+                disabled={props.readonly || !capabilities.connection}
+                placeholder={t("model_page.fields.api_url.placeholder")}
+                validate={(text) =>
+                  text.trim() ? null : t("model_page.feedback.api_url_required")
                 }
-                action={
-                  <ModelFieldInput
-                    preview
-                    className="model-page__field model-page__field--lg"
-                    value={provider.api_url}
-                    readOnly={props.readonly}
-                    placeholder={t("model_page.fields.api_url.placeholder")}
-                    validate={(text) =>
-                      text.trim() ? null : t("model_page.feedback.api_url_required")
-                    }
-                    normalize={(text) => text.trim()}
-                    onCommit={(api_url) => props.onPatchProvider({ api_url })}
-                  />
-                }
+                normalize={(text) => text.trim()}
+                onCommit={(api_url) => props.onPatchProvider({ api_url })}
               />
+            }
+          />
 
-              <SettingCardRow
-                variant="group"
-                action_width="content"
-                title={t("model_page.fields.api_key.title")}
-                description={t("model_page.fields.api_key.description")}
-                action={
-                  <ModelFieldInput
-                    preview
-                    className="model-page__field model-page__field--lg"
-                    value={provider.api_key}
-                    readOnly={props.readonly}
-                    placeholder={t("model_page.fields.api_key.placeholder")}
-                    validate={(text) =>
-                      // 接口密钥必须非空且为单行，禁止粘贴多行轮询密钥。
-                      text.trim() && !/[\r\n]/u.test(text)
-                        ? null
-                        : t("model_page.feedback.api_key_invalid")
-                    }
-                    normalize={(text) => text.trim()}
-                    onCommit={(api_key) => props.onPatchProvider({ api_key })}
-                  />
+          <SettingCardRow
+            variant="group"
+            action_width="content"
+            title={t("model_page.fields.api_key.title")}
+            description={t("model_page.fields.api_key.description")}
+            action={
+              <ModelFieldInput
+                preview
+                className="model-page__field model-page__field--lg"
+                value={provider.api_key}
+                disabled={props.readonly || !capabilities.connection}
+                placeholder={t("model_page.fields.api_key.placeholder")}
+                validate={(text) =>
+                  // 接口密钥必须非空且为单行，禁止粘贴多行轮询密钥。
+                  text.trim() && !/[\r\n]/u.test(text)
+                    ? null
+                    : t("model_page.feedback.api_key_invalid")
                 }
+                normalize={(text) => text.trim()}
+                onCommit={(api_key) => props.onPatchProvider({ api_key })}
               />
-            </>
-          ) : null}
+            }
+          />
 
           <ProviderModelsSection
             protocol={provider.protocol}

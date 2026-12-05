@@ -3,6 +3,10 @@ import { useCallback, useEffect, useEffectEvent, useRef, useState } from "react"
 
 import { normalize_model_selection, type LlmSelectionTarget } from "@domain/model";
 import { useRuntimeSnapshot } from "@frontend/app/state/use-desktop-state";
+import {
+  has_antigravity_in_selection,
+  sync_antigravity_slot_selected,
+} from "@frontend/app/state/model-auth-store";
 import { useModelCatalogRevision } from "@frontend/app/state/model-catalog-store";
 import { api_fetch, api_get } from "@frontend/app/desktop/desktop-api";
 import { useI18n } from "@frontend/app/locale/locale-context";
@@ -50,7 +54,12 @@ export function useModelSelection(): ModelSelectionController {
       if (id !== read_id.current) return;
       try {
         const next = await api_get<ModelSelectionSnapshot>("/api/models/selection");
-        if (id === read_id.current) set_snapshot(next);
+        if (id === read_id.current) {
+          sync_antigravity_slot_selected(
+            has_antigravity_in_selection(next.model_selection, next.models),
+          );
+          set_snapshot(next);
+        }
       } catch (error) {
         if (id === read_id.current) report_load_error(error);
       } finally {
@@ -79,7 +88,12 @@ export function useModelSelection(): ModelSelectionController {
       ++read_id.current; // 阻止较早发起的刷新请求在写入后回写旧快照。
       set_updating(true);
       saving.current = api_fetch<ModelSelectionSnapshot>("/api/models/select", change)
-        .then(set_snapshot)
+        .then((next) => {
+          sync_antigravity_slot_selected(
+            has_antigravity_in_selection(next.model_selection, next.models),
+          );
+          set_snapshot(next);
+        })
         .catch((error: unknown) => {
           push_error_toast(t("app.feedback.save_failed"), error);
         });

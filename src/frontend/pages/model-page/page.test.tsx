@@ -1,3 +1,7 @@
+import {
+  apply_antigravity_auth_snapshot,
+  reset_model_auth_for_tests,
+} from "@frontend/app/state/model-auth-store";
 import { act, type ComponentProps } from "react";
 import type {
   DragDropManager,
@@ -15,7 +19,8 @@ import {
 } from "@frontend/pages/model-page/model-test-fixture";
 import { ModelPage } from "./page";
 
-const { push_toast_mock, use_model_page_state_mock } = vi.hoisted(() => ({
+const { open_external_url_mock, push_toast_mock, use_model_page_state_mock } = vi.hoisted(() => ({
+  open_external_url_mock: vi.fn(),
   push_toast_mock: vi.fn(),
   use_model_page_state_mock: vi.fn(),
 }));
@@ -49,15 +54,20 @@ vi.mock("@frontend/pages/model-page/dialogs/provider-settings-dialog", () => ({
   ProviderSettingsDialog: () => null,
 }));
 
+vi.mock("@frontend/app/desktop/desktop-api", async (original) => ({
+  ...(await original<typeof import("@frontend/app/desktop/desktop-api")>()),
+  open_external_url: open_external_url_mock,
+}));
+
 function create_model_page_state() {
-  const sakura_provider = create_provider_snapshot({
-    id: "sakura",
+  const agy_provider = create_provider_snapshot({
+    id: "antigravity",
     group: "llm_preset",
-    provider: "sakura",
-    auth: "key",
-    protocol: "openai-completions",
-    name: "Sakura",
-    models: [create_model_entry_snapshot({ id: "sakura-m1", model_id: "sakura-14b" })],
+    provider: "antigravity",
+    auth: "agyacp",
+    protocol: "antigravity-acp",
+    name: "Antigravity",
+    models: [create_model_entry_snapshot({ id: "agy-m1", model_id: "gemini-4-hydrogen" })],
   });
   const open_provider_dialog = vi.fn();
   const open_search_dialog = vi.fn();
@@ -91,12 +101,12 @@ function create_model_page_state() {
           },
         ],
         model_selection: {
-          agent: "sakura-m1",
+          agent: "agy-m1",
           agent_batch_translation: null as string | null,
           agent_search: "deepseek" as const,
           agent_media: null as string | null,
         },
-        providers: [sakura_provider],
+        providers: [agy_provider],
       },
       readonly: false,
       test_disabled: false,
@@ -130,6 +140,8 @@ function create_model_page_state() {
   };
 }
 
+afterEach(reset_model_auth_for_tests);
+
 describe("ModelPage", () => {
   let container: HTMLDivElement | null = null;
   let root: Root | null = null;
@@ -142,6 +154,7 @@ describe("ModelPage", () => {
     container = null;
     root = null;
     use_model_page_state_mock.mockReset();
+    open_external_url_mock.mockReset();
     push_toast_mock.mockReset();
   });
 
@@ -181,6 +194,8 @@ describe("ModelPage", () => {
   });
 
   it("Chip 菜单动作提交所在供应商 ID", async () => {
+    const initial = { instance_id: "page", revision: 1, status: "disconnected" as const };
+    apply_antigravity_auth_snapshot(initial);
     const { open_provider_dialog, open_search_dialog, state } = create_model_page_state();
     const other = create_provider_snapshot({ id: "other-prov", name: "中转站 A" });
     state.snapshot.providers.push(other);
@@ -204,12 +219,24 @@ describe("ModelPage", () => {
 
     await select("Exa", "model_page.action.settings");
     expect(open_search_dialog).toHaveBeenCalledExactlyOnceWith("exa");
-    await select("Sakura", "model_page.action.reset");
+    await select("Antigravity", "model_page.antigravity.configure");
+    await act(async () =>
+      document
+        .querySelector<HTMLButtonElement>('[data-slot="alert-dialog-primary-action"]')!
+        .click(),
+    );
+    expect(open_external_url_mock).toHaveBeenCalledExactlyOnceWith(
+      "https://antigravity.google/download",
+    );
+    await act(async () =>
+      apply_antigravity_auth_snapshot({ ...initial, revision: 2, status: "connected" }),
+    );
+    await select("Antigravity", "model_page.action.reset");
     await select("中转站 A", "model_page.action.delete");
     await select("中转站 A", "model_page.action.copy");
     await select("中转站 A", "model_page.action.settings");
 
-    expect(state.request_reset_provider).toHaveBeenCalledExactlyOnceWith("sakura");
+    expect(state.request_reset_provider).toHaveBeenCalledExactlyOnceWith("antigravity");
     expect(state.request_delete_provider).toHaveBeenCalledExactlyOnceWith("other-prov");
     expect(state.request_copy_provider).toHaveBeenCalledExactlyOnceWith("other-prov");
     expect(open_provider_dialog).toHaveBeenCalledExactlyOnceWith("other-prov");
@@ -232,7 +259,7 @@ describe("ModelPage", () => {
     });
     state.snapshot.providers.push(single, multi);
     state.snapshot.model_selection = {
-      agent: "sakura-m1",
+      agent: "agy-m1",
       agent_batch_translation: "multi-m1",
       agent_search: "deepseek" as const,
       agent_media: "multi-m2",

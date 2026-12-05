@@ -7,7 +7,6 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { JsonRecord } from "../../domain/json";
-import * as model_provider from "../../domain/model-provider";
 import { AGENT_COMPACTION_RESERVE_TOKENS } from "../../domain/model-agent";
 import { AppPathService } from "../app/app-path-service";
 import { AppSettingService } from "../app/app-setting-service";
@@ -545,91 +544,6 @@ describe("ModelService 两层供应商与模型配置管理", () => {
     expect(save_spy).toHaveBeenCalledTimes(1);
   });
 
-  it("暂下架的 Antigravity 在启动时自动重置模型槽位、隐藏于选模快照并拒绝管理操作，但放行同组排序", async () => {
-    const { service, app_setting_service } = await create_model_service(
-      [
-        create_provider_record({
-          id: "antigravity",
-          provider: "antigravity",
-          name: "Antigravity",
-          protocol: "antigravity-acp",
-          api_url: "",
-          api_key: "",
-          models: [{ id: "ag-1", model_id: "gemini-4-hydrogen" }],
-        }),
-        create_provider_record({
-          id: "sakura",
-          provider: "sakura",
-          name: "Sakura",
-          protocol: "openai-completions",
-          api_url: "http://localhost:8080/v1",
-          api_key: "no_key_required",
-          models: [{ id: "sakura-1", model_id: "sakura-14b" }],
-        }),
-        create_provider_record({
-          id: "user-1",
-          provider: "openai",
-          name: "OpenAI",
-          protocol: "openai-responses",
-          api_url: "https://api.openai.com/v1",
-          api_key: "sk-user",
-          models: [{ id: "user-m1", model_id: "gpt-4.1" }],
-        }),
-      ],
-      {
-        selection: {
-          agent: "ag-1",
-          agent_batch_translation: "ag-1",
-          agent_media: null,
-          agent_search: "exa",
-        },
-      },
-    );
-
-    service.initialize_settings();
-
-    // 启动自动重置：主控优先回退用户供应商首项，可跟随槽位回退 null，并记录受影响槽位。
-    expect(service.get_startup_reset_usages()).toEqual(["agent", "agent_batch_translation"]);
-    const selection_snapshot = service.get_selection_snapshot();
-    expect(selection_snapshot.model_selection).toEqual({
-      agent: "user-m1",
-      agent_batch_translation: null,
-      agent_media: null,
-      agent_search: "exa",
-    });
-    expect(app_setting_service.read_setting()["model_selection"]).toEqual(
-      selection_snapshot.model_selection,
-    );
-    expect(selection_snapshot.providers.some((item) => item.id === "antigravity")).toBe(false);
-    expect(selection_snapshot.models.some((item) => item.id === "ag-1")).toBe(false);
-
-    service.dismiss_startup_reset_usages();
-    expect(service.get_startup_reset_usages()).toEqual([]);
-
-    // 3 个唯一守卫入口分别拒绝选模、供应商管理与远端模型拉取，但放行同组预设排序。
-    expect(() => service.select_model({ target: "agent", entry_id: "ag-1" })).toThrow(
-      expect.objectContaining({ code: "request.validation_failed" }),
-    );
-    expect(() =>
-      service.update_provider({ provider_id: "antigravity", patch: { name: "Antigravity" } }),
-    ).toThrow(expect.objectContaining({ code: "request.validation_failed" }));
-    await expect(
-      service.list_available_models({ provider_id: "antigravity" }),
-    ).rejects.toMatchObject({ code: "request.validation_failed" });
-
-    const preset_ids = service
-      .get_snapshot()
-      .snapshot.providers.filter((item) => item.group === "llm_preset")
-      .map((item) => item.id)
-      .reverse();
-    const reordered = service.reorder_providers({ ordered_provider_ids: preset_ids });
-    expect(
-      reordered.snapshot.providers
-        .filter((item) => item.group === "llm_preset")
-        .map((item) => item.id),
-    ).toEqual(preset_ids);
-  });
-
   it("搜索供应商密钥更新、重排与选择正常工作", async () => {
     const { service } = await create_model_service();
     const initial = service.get_snapshot().snapshot;
@@ -641,42 +555,62 @@ describe("ModelService 两层供应商与模型配置管理", () => {
     expect(selected.search_models.map((s) => s.id)).toEqual(reversed);
   });
 
-  it("ACP 模式拒绝手动修改并发与 RPM，仍允许调整切块阈值", async () => {
-    const unsuspended = vi.spyOn(model_provider, "is_provider_suspended").mockReturnValue(false);
-    try {
-      const { service } = await create_model_service(
-        [
-          {
-            id: "antigravity",
-            provider: "antigravity",
-            name: "",
-            protocol: "antigravity-acp",
-            api_url: "",
-            api_key: "",
-            models: [{ id: "ag-1", model_id: "gemini-4-hydrogen" }],
-          },
-        ],
-        { acp: { list_models: async () => [], get_cached_model_capability: () => undefined } },
-      );
-      for (const threshold of [{ concurrency_limit: 4 }, { rpm_limit: 30 }]) {
-        expect(() =>
-          service.update_provider_model({
-            provider_id: "antigravity",
-            id: "ag-1",
-            patch: { threshold },
-          }),
-        ).toThrow(expect.objectContaining({ code: "request.validation_failed" }));
-      }
-      const updated = service.update_provider_model({
-        provider_id: "antigravity",
-        id: "ag-1",
-        patch: { threshold: { input_token_limit: 1024 } },
-      });
-      expect(
-        updated.snapshot.providers.find((p) => p.id === "antigravity")?.models[0]?.threshold,
-      ).toMatchObject({ input_token_limit: 1024, concurrency_limit: 0, rpm_limit: 0 });
-    } finally {
-      unsuspended.mockRestore();
+  it("非 key 与 ACP 模式按统一能力规则拒绝受限字段修改，仍允许调整切块阈值", async () => {
+    const { service } = await create_model_service(
+      [
+        {
+          id: "antigravity",
+          provider: "antigravity",
+          name: "",
+          protocol: "antigravity-acp",
+          api_url: "",
+          api_key: "",
+          models: [{ id: "ag-1", model_id: "gemini-4-hydrogen" }],
+        },
+        {
+          id: "chatgpt",
+          provider: "chatgpt",
+          name: "",
+          protocol: "openai-responses",
+          api_url: "",
+          api_key: "",
+          models: [{ id: "cg-1", model_id: "gpt-6-luna" }],
+        },
+      ],
+      { acp: { list_models: async () => [], get_cached_model_capability: () => undefined } },
+    );
+
+    for (const patch of [
+      { threshold: { concurrency_limit: 4 } },
+      { threshold: { rpm_limit: 30 } },
+      { threshold: { output_token_limit: 512 } },
+      { generation: { temperature_custom_enable: true } },
+    ]) {
+      expect(() =>
+        service.update_provider_model({ provider_id: "antigravity", id: "ag-1", patch }),
+      ).toThrow(expect.objectContaining({ code: "request.validation_failed" }));
     }
+    for (const patch of [
+      { threshold: { output_token_limit: 512 } },
+      { generation: { top_p_custom_enable: true } },
+    ]) {
+      expect(() =>
+        service.update_provider_model({ provider_id: "chatgpt", id: "cg-1", patch }),
+      ).toThrow(expect.objectContaining({ code: "request.validation_failed" }));
+    }
+
+    const updated = service.update_provider_model({
+      provider_id: "antigravity",
+      id: "ag-1",
+      patch: { threshold: { input_token_limit: 1024 } },
+    });
+    expect(
+      updated.snapshot.providers.find((p) => p.id === "antigravity")?.models[0]?.threshold,
+    ).toMatchObject({
+      input_token_limit: 1024,
+      output_token_limit: 0,
+      concurrency_limit: 0,
+      rpm_limit: 0,
+    });
   });
 });

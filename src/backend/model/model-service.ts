@@ -26,11 +26,11 @@ import {
 import type { PiModelCatalogReader } from "../llm/pi-model-catalog";
 import type { PiModelIndex } from "../llm/pi-model-index";
 import type { LLMClientPort } from "../llm/llm-types";
-import { validate_chatgpt_generation, validate_chatgpt_headers } from "../llm/llm-request";
+import { validate_chatgpt_headers } from "../llm/llm-request";
 import {
   AGENT_FUNCTION_USAGES,
   DEFAULT_CUSTOM_PROVIDER_ID,
-  LLM_SELECTION_TARGETS,
+  MODEL_AUTH_CAPABILITIES,
   MODEL_GROUPS,
   build_runtime_model_config,
   create_provider_config,
@@ -38,13 +38,11 @@ import {
   get_provider_display_name,
   is_model_speed_level,
   is_model_thinking_level,
-  is_provider_suspended,
   normalize_model_selection,
   normalize_model_speed_level,
   normalize_provider_config,
   normalize_provider_model_config,
   supports_provider_protocol,
-  type LlmSelectionTarget,
   type ModelSelection,
   type ModelThinkingLevel,
   type ProviderCatalogEntry,
@@ -123,7 +121,6 @@ function repair_selection_after_removal(
 /** 管理供应商、模型与用途选择，各任务在启动时通过唯一解析器固定不可变快照。 */
 export class ModelService {
   private readonly model_test: ModelTest; // 单实例模型与搜索连通测试执行器
-  private startup_reset_usages: LlmSelectionTarget[] = []; // 本次启动因供应商暂下架被重置的用途槽，仅驻留内存
 
   /** 接口测试与配置服务共用应用运行租约和账户。 */
   public constructor(
@@ -197,29 +194,13 @@ export class ModelService {
         if (preferred_model) selection.agent = preferred_model.id;
       }
     }
-    const { suspended_reset_usages } = this.apply_provider_settings(
+    this.apply_provider_settings(
       config,
       MODEL_GROUPS.flatMap((group) => by_group[group] ?? []),
       selection,
       true,
       this.catalog.read(),
     );
-    this.startup_reset_usages = suspended_reset_usages;
-    if (suspended_reset_usages.length > 0) {
-      this.log_manager?.warning("已重置指向暂下架供应商的模型用途槽。", {
-        context: { usages: suspended_reset_usages },
-      });
-    }
-  }
-
-  /** 读取本次启动因供应商暂下架而被重置的用途槽列表。 */
-  public get_startup_reset_usages(): readonly LlmSelectionTarget[] {
-    return [...this.startup_reset_usages];
-  }
-
-  /** 用户确认启动重置提醒后清空内存状态，避免窗口重载重复弹出。 */
-  public dismiss_startup_reset_usages(): void {
-    this.startup_reset_usages = [];
   }
 
   /** 在生命周期队列中同步校正全部供应商下模型配置并发布新目录。 */
@@ -290,7 +271,6 @@ export class ModelService {
     const { config, providers } = this.load_setting_with_providers();
     if (entry_id !== null) {
       const hit = this.find_model_across_providers_or_raise(providers, entry_id);
-      if (is_provider_suspended(hit.provider.rule.provider_id)) fail_validation("provider");
       if (thinking_level !== undefined) {
         if (!hit.entry.capability.available_thinking_levels.includes(thinking_level)) {
           fail_validation("thinking_level");
@@ -335,6 +315,7 @@ export class ModelService {
     const { config, providers } = this.load_setting_with_providers();
     const { index, entry } = this.find_provider_or_raise(providers, provider_id);
     const { provider, rule } = entry;
+    const capabilities = MODEL_AUTH_CAPABILITIES[rule.auth]; // 当前认证模式允许编辑的字段边界
     const next_meta: Omit<ProviderConfig, "models"> = { ...provider };
     let protocol_changed = false;
     for (const [key, value] of Object.entries(patch)) {
@@ -348,7 +329,7 @@ export class ModelService {
             protocol_changed = true;
             if (
               !Object.hasOwn(patch, "api_url") &&
-              rule.auth === "key" &&
+              capabilities.connection &&
               is_default_provider_api_url(
                 provider.api_url,
                 provider.protocol,
@@ -373,17 +354,17 @@ export class ModelService {
           break;
         }
         case "api_url": {
-          // 接口地址仅限 `key` 模式且禁止空白。
-          if (rule.auth !== "key" || typeof value !== "string" || !value.trim()) {
+          // 接口地址仅限允许编辑连接信息的模式且禁止空白。
+          if (!capabilities.connection || typeof value !== "string" || !value.trim()) {
             fail_validation(key);
           }
           next_meta.api_url = value.trim();
           break;
         }
         case "api_key": {
-          // 接口密钥仅限 `key` 模式，且禁止空白或换行符。
+          // 接口密钥仅限允许编辑连接信息的模式，且禁止空白或换行符。
           if (
-            rule.auth !== "key" ||
+            !capabilities.connection ||
             typeof value !== "string" ||
             /[\r\n]/u.test(value) ||
             !value.trim()
@@ -511,7 +492,7 @@ export class ModelService {
       fail_validation();
     }
     const { config, providers } = this.load_setting_with_providers();
-    const { entry: first } = this.find_provider_or_raise(providers, first_id, true);
+    const { entry: first } = this.find_provider_or_raise(providers, first_id);
     const group = first.rule.group;
     const by_group = Object.groupBy(providers, ({ rule }) => rule.group);
     by_group[group] = this.reorder_by_ids(
@@ -610,6 +591,7 @@ export class ModelService {
       entry_id,
     );
     const { provider, rule } = provider_entry;
+    const capabilities = MODEL_AUTH_CAPABILITIES[rule.auth]; // 当前认证模式允许编辑的模型字段边界
     const current = model_entry.model;
     const result: MutableJsonRecord = { ...current };
 
@@ -632,7 +614,7 @@ export class ModelService {
         }
         case "agent":
           // ACP 容量由本机代理上报，不允许手动覆写。
-          if (!is_json_record(value) || rule.auth === "agyacp") {
+          if (!is_json_record(value) || !capabilities.agent_limits) {
             fail_validation(key);
           }
           result["agent"] = { ...current.agent, ...value };
@@ -649,9 +631,9 @@ export class ModelService {
         case "request": {
           if (!is_json_record(value)) fail_validation(key);
           const fields = Object.keys(value);
-          // 仅接受允许的请求扩展字段，且 ACP 模式禁止设置自定义请求头与请求体。
+          // 仅接受允许的请求扩展字段，不支持扩展头/体的模式禁止修改对应字段。
           if (fields.some((field) => !MODEL_REQUEST_PATCH_KEYS.has(field))) fail_validation(key);
-          if (rule.auth === "agyacp" && fields.some((field) => field.startsWith("extra_"))) {
+          if (!capabilities.request_extras && fields.some((field) => field.startsWith("extra_"))) {
             fail_validation(key);
           }
           if (Object.hasOwn(value, "speed_level") && !is_model_speed_level(value["speed_level"])) {
@@ -674,18 +656,18 @@ export class ModelService {
           break;
         }
         case "threshold":
-          // ACP 并发与 RPM 由应用自动控速，不允许手动覆写。
           if (
             !is_json_record(value) ||
-            (rule.auth === "agyacp" &&
-              (Object.hasOwn(value, "concurrency_limit") || Object.hasOwn(value, "rpm_limit")))
+            (!capabilities.concurrency &&
+              (Object.hasOwn(value, "concurrency_limit") || Object.hasOwn(value, "rpm_limit"))) ||
+            (!capabilities.output_token_limit && Object.hasOwn(value, "output_token_limit"))
           ) {
             fail_validation(key);
           }
           result[key] = { ...current[key], ...value };
           break;
         case "generation":
-          if (!is_json_record(value)) {
+          if (!is_json_record(value) || !capabilities.generation) {
             fail_validation(key);
           }
           result[key] = { ...current[key], ...value };
@@ -700,14 +682,11 @@ export class ModelService {
       provider.protocol,
       current.id,
       current.model_id,
+      rule.auth,
     );
-    // ChatGPT OAuth 端点不支持自定义采样参数或覆盖保留认证头。
-    if (rule.auth === "siwc") {
-      const invalid =
-        validate_chatgpt_generation(normalized_model.generation) ??
-        (normalized_model.request.extra_headers_custom_enable
-          ? validate_chatgpt_headers(normalized_model.request.extra_headers)
-          : null);
+    // ChatGPT OAuth 端点禁止覆盖保留认证头。
+    if (rule.auth === "siwc" && normalized_model.request.extra_headers_custom_enable) {
+      const invalid = validate_chatgpt_headers(normalized_model.request.extra_headers);
       if (invalid) {
         fail_validation(invalid.field);
       }
@@ -842,7 +821,7 @@ export class ModelService {
     });
   }
 
-  /** 列表与测试请求只解析选定的供应商，并统一拒绝已下架供应商。 */
+  /** 列表与测试请求只解析选定的供应商。 */
   private read_provider(request: JsonRecord) {
     const config = this.app_setting_service.read_setting();
     const provider_id = String(request["provider_id"] ?? "").trim();
@@ -851,7 +830,6 @@ export class ModelService {
     );
     if (!record) throw new AppErrors.AppError("model.not_found");
     const rule = this.providers.resolve(record["provider"]);
-    if (is_provider_suspended(rule.provider_id)) fail_validation("provider");
     const provider = normalize_provider_config(
       record,
       rule,
@@ -916,8 +894,7 @@ export class ModelService {
           : record;
       return this.normalize_provider_entry(provider, rule, catalog);
     });
-    const { selection: model_selection, suspended_reset_usages } =
-      this.normalize_selection_for_providers(selection, providers);
+    const model_selection = this.normalize_selection_for_providers(selection, providers);
     const search_models = normalize_search_models(config["search_models"]);
     const updated: ModelSettings = { ...config, model_selection, search_models };
     // 仅当存在历史 `models` 键或任一受管配置发生实际变更时才落盘。
@@ -934,7 +911,7 @@ export class ModelService {
         this.save_providers(updated, providers, persisted);
       }
     }
-    return { config: updated, providers, suspended_reset_usages };
+    return { config: updated, providers };
   }
 
   /** 将供应商连接元数据与归一化子模型列表组装为持久化对象。 */
@@ -977,18 +954,14 @@ export class ModelService {
     };
   }
 
-  /** 查找供应商实例；默认拒绝已下架供应商，仅同组排序显式放行。 */
+  /** 查找供应商实例，未命中抛出稳定业务错误。 */
   private find_provider_or_raise(
     providers: readonly NormalizedProvider[],
     provider_id: string,
-    allow_suspended = false,
   ): { index: number; entry: NormalizedProvider } {
     const index = providers.findIndex(({ provider }) => provider.id === provider_id);
     const entry = providers[index];
     if (entry === undefined) throw new AppErrors.AppError("model.not_found");
-    if (!allow_suspended && is_provider_suspended(entry.rule.provider_id)) {
-      fail_validation("provider");
-    }
     return { index, entry };
   }
 
@@ -1021,21 +994,16 @@ export class ModelService {
     throw new AppErrors.AppError("model.not_found");
   }
 
-  /** 只保留有效且未下架的模型 UUID；主控失效优先回退用户供应商首项，可跟随用途回退 null。 */
+  /** 只保留仍存在的模型 UUID；主控失效优先回退用户供应商首项，可跟随用途回退 null。 */
   private normalize_selection_for_providers(
     value: unknown,
     providers: readonly NormalizedProvider[],
-  ): { selection: ModelSelection; suspended_reset_usages: LlmSelectionTarget[] } {
+  ): ModelSelection {
     const selection = normalize_model_selection(value);
-    const available_ids = new Set<string>(); // 未下架供应商下的全部有效模型 ID
-    const suspended_ids = new Set<string>(); // 暂下架供应商下的模型 ID，用于区分主动重置与普通悬空
+    const available_ids = new Set<string>();
     let fallback_user_id = ""; // 主控优先回退目标：用户供应商首项
-    let fallback_preset_id = ""; // 主控兜底回退目标：非下架预设首项
+    let fallback_preset_id = ""; // 主控兜底回退目标：预设首项
     for (const provider of providers) {
-      if (is_provider_suspended(provider.rule.provider_id)) {
-        for (const { model } of provider.models) suspended_ids.add(model.id);
-        continue;
-      }
       for (const { model } of provider.models) {
         if (provider.rule.group === "llm_user") {
           if (!fallback_user_id) fallback_user_id = model.id;
@@ -1046,19 +1014,13 @@ export class ModelService {
       }
     }
     const fallback_id = fallback_user_id || fallback_preset_id;
-    const suspended_reset_usages: LlmSelectionTarget[] = []; // 按固定用途顺序收集本次被下架触发重置的槽位
-    for (const usage of LLM_SELECTION_TARGETS) {
-      if (usage === "agent") {
-        if (!available_ids.has(selection.agent)) {
-          if (suspended_ids.has(selection.agent)) suspended_reset_usages.push("agent");
-          selection.agent = fallback_id;
-        }
-      } else if (selection[usage] !== null && !available_ids.has(selection[usage])) {
-        if (suspended_ids.has(selection[usage])) suspended_reset_usages.push(usage);
+    if (!available_ids.has(selection.agent)) selection.agent = fallback_id;
+    for (const usage of AGENT_FUNCTION_USAGES) {
+      if (selection[usage] !== null && !available_ids.has(selection[usage])) {
         selection[usage] = null;
       }
     }
-    return { selection, suspended_reset_usages };
+    return selection;
   }
 
   /** 构造模型管理页全量快照（在输出边界隔离嵌套引用）。 */
@@ -1101,7 +1063,6 @@ export class ModelService {
     const selection_providers: ModelSelectionProvider[] = [];
     const options: ModelSelectionOption[] = [];
     for (const { provider, rule, models } of providers) {
-      if (is_provider_suspended(rule.provider_id)) continue;
       selection_providers.push({
         id: provider.id,
         group: rule.group,

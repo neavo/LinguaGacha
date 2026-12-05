@@ -111,11 +111,30 @@ describe("ModelEditDialog", () => {
     });
   });
 
-  it("advanced 模式在 agyacp 下以只读态展示托管容量并隐藏受限区块", async () => {
+  it("agyacp 下并发限制与高级设置全部显式展示，不可编辑项设为禁用态", async () => {
     const model = create_model_entry_snapshot({
       id: "ag-1",
       agent_limits: { context_window: 500_000, max_output_tokens: 64_000 },
     });
+
+    await render_dialog({
+      section: "concurrency",
+      auth: "agyacp",
+      model,
+      readonly: false,
+      onPatch: vi.fn(async () => true),
+      onAgentLimitsAdjusted: vi.fn(),
+      onClose: vi.fn(),
+    });
+
+    const concurrency_input = document.querySelector<HTMLInputElement>(
+      'input[aria-label="model_page.fields.concurrency_limit.title"]',
+    )!;
+    const rpm_input = document.querySelector<HTMLInputElement>(
+      'input[aria-label="model_page.fields.rpm_limit.title"]',
+    )!;
+    expect(concurrency_input.disabled).toBe(true);
+    expect(rpm_input.disabled).toBe(true);
 
     await render_dialog({
       section: "advanced",
@@ -127,11 +146,26 @@ describe("ModelEditDialog", () => {
       onClose: vi.fn(),
     });
 
+    const output_limit = document.querySelector<HTMLInputElement>(
+      'input[aria-label="model_page.fields.output_token_limit.title"]',
+    )!;
     const context_input = document.querySelector<HTMLInputElement>(
       'input[aria-label="model_page.fields.context_window.title"]',
     )!;
+    expect(output_limit.disabled).toBe(true);
     expect(context_input.disabled).toBe(true);
-    expect(context_input.value).toBe("500000");
-    expect(document.querySelector(".model-page__request-editor-control")).toBeNull();
+
+    // 采样参数开关均显式展示且禁用。
+    for (const key of ["model_page.fields.top_p.title", "model_page.fields.temperature.title"]) {
+      const buttons = [
+        ...document.querySelectorAll<HTMLButtonElement>(`[aria-label="${key}"] button`),
+      ];
+      expect(buttons.length).toBeGreaterThan(0);
+      for (const button of buttons) expect(button.disabled).toBe(true);
+    }
+
+    const editors = document.querySelectorAll<HTMLElement>(".model-page__request-editor-control");
+    expect(editors).toHaveLength(2);
+    for (const editor of editors) expect(editor.dataset["readonly"]).toBe("true");
   });
 });

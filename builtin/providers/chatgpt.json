@@ -10,7 +10,7 @@
   "urls": {
     "openai-responses": "https://api.openai.com/v1"
   },
-  "api_key": "",
+  "api_key": "no_key_required",
   "model_id": "gpt-6-luna",
   "thinking": {
     "level": "HIGH"

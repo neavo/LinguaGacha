@@ -8,12 +8,11 @@ import type { JSX, ReactNode } from "react";
 import type { ProviderEntrySnapshot } from "@shared/model-page";
 import { AppButton } from "@frontend/widgets/app-button";
 import { AppDropdownMenu, AppDropdownMenuTrigger } from "@frontend/widgets/app-dropdown-menu";
+import type { ModelSelectionTarget, ProviderIconSnapshot } from "@domain/model";
 import {
-  is_provider_suspended,
-  type ModelSelectionTarget,
-  type ProviderIconSnapshot,
-} from "@domain/model";
-import { useModelAuthSnapshot } from "@frontend/app/state/model-auth-store";
+  useAntigravityAuthSnapshot,
+  useModelAuthSnapshot,
+} from "@frontend/app/state/model-auth-store";
 import { useI18n } from "@frontend/app/locale/locale-context";
 import { Tooltip, TooltipContent, TooltipTarget, TooltipTrigger } from "@frontend/shadcn/tooltip";
 
@@ -24,7 +23,6 @@ type ProviderItemChipProps = {
     group: ProviderEntrySnapshot["group"] | "search";
   };
   disconnected?: boolean;
-  disabled_tooltip?: string | undefined; // 暂下架供应商的按钮悬停说明，设置后禁用菜单但保留拖拽排序
   icon: ProviderIconSnapshot | null;
   index: number;
   drag_disabled: boolean;
@@ -34,23 +32,22 @@ type ProviderItemChipProps = {
 
 /** 只有 LLM 供应商芯片订阅账户连接状态。 */
 export function LlmProviderChip(
-  props: Omit<ProviderItemChipProps, "item" | "disconnected" | "disabled_tooltip"> & {
+  props: Omit<ProviderItemChipProps, "item" | "disconnected"> & {
     provider: ProviderEntrySnapshot;
   },
 ): JSX.Element {
-  const { t } = useI18n();
   const { provider, ...chip_props } = props;
   const { auth } = provider;
-  const suspended = is_provider_suspended(provider.provider);
   const chatgpt = useModelAuthSnapshot(auth === "siwc");
-  // 连接状态只影响图标颜色，未登录或暂下架供应商仍可在同组内拖拽排序。
-  const disconnected = suspended || (auth === "siwc" && !chatgpt?.connected);
+  const acp = useAntigravityAuthSnapshot(auth === "agyacp");
+  // 连接状态只影响图标颜色，未登录供应商仍可在同组内拖拽排序。
+  const disconnected =
+    (auth === "siwc" && !chatgpt?.connected) || (auth === "agyacp" && acp?.status !== "connected");
   return (
     <ProviderItemChip
       {...chip_props}
       item={{ id: provider.id, name: provider.name, group: provider.group }}
       disconnected={disconnected}
-      disabled_tooltip={suspended ? t("model_page.antigravity.suspended_tooltip") : undefined}
     />
   );
 }
@@ -100,44 +97,24 @@ export function ProviderItemChip(props: ProviderItemChipProps): JSX.Element {
         <TooltipContent>{drag_label}</TooltipContent>
       </Tooltip>
 
-      {props.disabled_tooltip !== undefined ? (
-        <Tooltip disabled={isDragSource}>
-          <TooltipTrigger
-            render={
-              <TooltipTarget>
-                <AppButton
-                  type="button"
-                  variant="outline"
-                  disabled
-                  className="model-page__name-trigger"
-                >
-                  <span className="model-page__name-text">{props.item.name}</span>
-                </AppButton>
-              </TooltipTarget>
-            }
-          />
-          <TooltipContent>{props.disabled_tooltip}</TooltipContent>
-        </Tooltip>
-      ) : (
-        <AppDropdownMenu>
-          <AppDropdownMenuTrigger
-            render={
-              <AppButton type="button" variant="outline" className="model-page__name-trigger">
-                <span className="model-page__name-text">{props.item.name}</span>
-                <ChevronDown data-icon="inline-end" />
-                {usages.length > 0 ? (
-                  <span className="model-page__usage-bars" aria-hidden="true">
-                    {usages.map((usage) => (
-                      <span key={usage} className="model-page__usage-bar" data-usage={usage} />
-                    ))}
-                  </span>
-                ) : null}
-              </AppButton>
-            }
-          />
-          {props.menu}
-        </AppDropdownMenu>
-      )}
+      <AppDropdownMenu>
+        <AppDropdownMenuTrigger
+          render={
+            <AppButton type="button" variant="outline" className="model-page__name-trigger">
+              <span className="model-page__name-text">{props.item.name}</span>
+              <ChevronDown data-icon="inline-end" />
+              {usages.length > 0 ? (
+                <span className="model-page__usage-bars" aria-hidden="true">
+                  {usages.map((usage) => (
+                    <span key={usage} className="model-page__usage-bar" data-usage={usage} />
+                  ))}
+                </span>
+              ) : null}
+            </AppButton>
+          }
+        />
+        {props.menu}
+      </AppDropdownMenu>
     </div>
   );
 }

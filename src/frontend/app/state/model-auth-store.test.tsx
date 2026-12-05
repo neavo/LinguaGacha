@@ -1,8 +1,10 @@
 import { act, type JSX } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it } from "vitest";
+import { normalize_model_selection } from "@domain/model";
 import {
   apply_model_auth_snapshot,
+  has_antigravity_in_selection,
   useModelAuthSnapshot,
   reset_model_auth_for_tests,
 } from "./model-auth-store";
@@ -48,4 +50,23 @@ it("账户快照拒绝迟到修订，支持补读和新后端实例", async () =
   } finally {
     await act(async () => root.unmount());
   }
+});
+
+it("检测任意 LLM 用途槽是否包含 Antigravity 模型", () => {
+  const models = [
+    { id: "ag-1", provider_id: "antigravity" },
+    { id: "u-1", provider_id: "openai" },
+  ];
+  expect(has_antigravity_in_selection(normalize_model_selection({ agent: "u-1" }), models)).toBe(
+    false,
+  );
+  expect(has_antigravity_in_selection(normalize_model_selection({ agent: "ag-1" }), models)).toBe(
+    true,
+  );
+  expect(
+    has_antigravity_in_selection(
+      normalize_model_selection({ agent: "u-1", agent_batch_translation: "ag-1" }),
+      models,
+    ),
+  ).toBe(true);
 });

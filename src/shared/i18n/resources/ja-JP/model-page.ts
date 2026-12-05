@@ -3,7 +3,10 @@ import type { LocaleMessageSchema } from "../../types";
 
 export const ja_jp_model_page = {
   antigravity: {
-    suspended_tooltip: "リスク調査中のため、このプロバイダーは一時停止しています",
+    configure: "クリックして設定",
+    checking: "確認中 …",
+    setup_instruction:
+      "まず Antigravity CLI をインストールしてログインしてください …\nその後 LinguaGacha を再起動して Antigravity プロバイダーを有効化してください …",
   },
   auth: {
     open_login_page: "ログインページを開く",
@@ -20,6 +23,7 @@ export const ja_jp_model_page = {
     llm_user: { description: "自分で管理する汎用モデルプロバイダー" },
   },
   action: {
+    open_download_page: "ダウンロードページを開く",
     settings: "設定",
     reset: "リセット",
     delete: "削除",

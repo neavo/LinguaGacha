@@ -93,10 +93,12 @@ describe("模型配置", () => {
     expect(empty.models).toHaveLength(1);
     expect(empty.models[0]!.model_id).toBe("default-model");
 
-    // 存量 ACP 持久化配置归一化时统一清零自定义头/体与手动限流，保留切块阈值。
+    // 存量 ACP 持久化配置归一化时显式回显模板占位连接，并清零自定义头/体、手动限流、输出上限与采样开关。
     const acp = normalize_provider_config(
       {
         id: "antigravity",
+        api_url: "",
+        api_key: "",
         models: [
           {
             id: "ag-1",
@@ -107,7 +109,18 @@ describe("模型配置", () => {
               extra_body: { a: 1 },
               extra_body_custom_enable: true,
             },
-            threshold: { input_token_limit: 1024, concurrency_limit: 8, rpm_limit: 60 },
+            threshold: {
+              input_token_limit: 1024,
+              output_token_limit: 2048,
+              concurrency_limit: 8,
+              rpm_limit: 60,
+            },
+            generation: {
+              temperature: 0.3,
+              temperature_custom_enable: true,
+              top_p: 0.7,
+              top_p_custom_enable: true,
+            },
           },
         ],
       },
@@ -116,10 +129,15 @@ describe("模型配置", () => {
         provider_id: "antigravity",
         auth: "agyacp",
         protocol: "antigravity-acp",
-        urls: { "antigravity-acp": "" },
+        urls: { "antigravity-acp": "no_url_required" },
+        api_key: "no_key_required",
       },
       next_id,
     );
+    expect(acp).toMatchObject({
+      api_url: "no_url_required",
+      api_key: "no_key_required",
+    });
     expect(acp.models[0]).toMatchObject({
       request: {
         extra_headers: {},
@@ -127,7 +145,16 @@ describe("模型配置", () => {
         extra_body: {},
         extra_body_custom_enable: false,
       },
-      threshold: { input_token_limit: 1024, concurrency_limit: 0, rpm_limit: 0 },
+      threshold: {
+        input_token_limit: 1024,
+        output_token_limit: 0,
+        concurrency_limit: 0,
+        rpm_limit: 0,
+      },
+      generation: {
+        temperature_custom_enable: false,
+        top_p_custom_enable: false,
+      },
     });
   });
 

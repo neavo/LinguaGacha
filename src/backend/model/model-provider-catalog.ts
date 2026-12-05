@@ -124,14 +124,14 @@ export class ModelProviderCatalog implements ModelProviderCatalogReader {
         if (by_id.has(data.provider_id)) {
           throw new Error(`Duplicate provider_id: ${data.provider_id}`);
         }
-        // `key` 模式须显式声明占位密钥与非空默认根地址；非 `key` 模式密钥留空。
-        if (data.auth === "key" ? !data.api_key.trim() : data.api_key !== "") {
-          throw new Error(`Invalid api_key for auth mode: ${data.auth}`);
+        // 所有模板均须显式声明非空占位密钥与非空协议默认地址。
+        if (!data.api_key.trim()) {
+          throw new Error(`Invalid api_key for provider: ${data.provider_id}`);
         }
         if (
           !Object.hasOwn(data.urls, data.protocol) ||
           !Object.keys(data.urls).every(is_model_protocol) ||
-          (data.auth === "key" && Object.values(data.urls).some((url) => !url.trim()))
+          Object.values(data.urls).some((url) => !url.trim())
         ) {
           throw new Error(`Invalid protocol urls declaration: ${data.provider_id}`);
         }

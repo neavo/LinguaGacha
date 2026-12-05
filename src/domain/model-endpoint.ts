@@ -1,4 +1,9 @@
-import { CHATGPT_BASE_URL, type ModelAuthMode, type ModelProtocol } from "./model-provider";
+import {
+  CHATGPT_BASE_URL,
+  NO_URL_REQUIRED,
+  type ModelAuthMode,
+  type ModelProtocol,
+} from "./model-provider";
 
 /** 地址规则对应 SDK 的默认值与路径拼接，升级时按行尾来源核对。 */
 type ModelEndpoint = Readonly<{
@@ -133,7 +138,7 @@ export function build_model_request_url(
   model_id: string,
   auth?: ModelAuthMode,
 ): string {
-  if (protocol === "antigravity-acp") return "";
+  if (protocol === "antigravity-acp") return NO_URL_REQUIRED;
   const endpoint = resolve_model_endpoint(api_url, protocol, model_id, auth);
   // Vertex 固定补 publishers/google/models/ 前缀；Developer API 保留已有 models/ 或 tunedModels/ 前缀。
   const request_model =
