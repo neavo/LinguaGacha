@@ -36,14 +36,24 @@ it("启动时只清扫跨开机遗留的会话轨迹", async () => {
     await writeFile(path.join(data, "annotations", id + ".pbtxt"), "");
   }
   await mkdir(path.join(data, "crashes"), { recursive: true });
+  await mkdir(path.join(data, "log"), { recursive: true });
+  await mkdir(path.join(root, "cwd", "stale-dir"), { recursive: true });
   await writeFile(path.join(data, "conversations", old + ".db-journal"), "");
   await writeFile(path.join(data, "crashes", "crash_old.log"), "");
+  await writeFile(path.join(data, "log", "acp-worker-old.log"), "");
+  await writeFile(path.join(data, "log", "acp-worker-active.log"), "");
+  await writeFile(path.join(root, "cwd", ".git"), "");
+  await writeFile(path.join(root, "cwd", "stale-file"), "");
   for (const target of [
     path.join(data, "brain", old),
     path.join(data, "conversations", old + ".db"),
     path.join(data, "conversations", old + ".db-journal"),
     path.join(data, "annotations", old + ".pbtxt"),
     path.join(data, "crashes", "crash_old.log"),
+    path.join(data, "log", "acp-worker-old.log"),
+    path.join(root, "cwd", ".git"),
+    path.join(root, "cwd", "stale-file"),
+    path.join(root, "cwd", "stale-dir"),
   ])
     await utimes(target, 1, 1);
   const idle = new Date(Date.now() - 36 * 3600_000);
@@ -53,6 +63,8 @@ it("启动时只清扫跨开机遗留的会话轨迹", async () => {
   expect(await readdir(path.join(data, "conversations"))).toEqual([active + ".db"]);
   expect(await readdir(path.join(data, "annotations"))).toEqual([active + ".pbtxt"]);
   expect(await readdir(path.join(data, "crashes"))).toEqual([]);
+  expect(await readdir(path.join(data, "log"))).toEqual(["acp-worker-active.log"]);
+  expect(await readdir(path.join(root, "cwd"))).toEqual([".git"]);
 });
 
 it("子进程读到 EOF 正常退出后，仅删除它登记的会话", async () => {
@@ -144,6 +156,7 @@ it("禁用自动更新，并在 PATH 缺失时仅在标准安装路径存在时�
         .mock.calls.slice(1)
         .map(([binary]) => binary),
     ).toEqual([process.platform === "win32" ? "agy.exe" : "agy", fallback]);
+    expect(vi.mocked(spawn).mock.calls[2]?.[1]).not.toContain("--log-file");
     const env = vi.mocked(spawn).mock.calls[2]?.[2]?.env ?? {};
     expect(env["AGY_CLI_DISABLE_AUTO_UPDATE"]).toBe("true");
     expect(
