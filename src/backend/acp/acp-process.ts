@@ -94,6 +94,8 @@ export async function prepare_acp_dir(root: string): Promise<void> {
     path.join(data, "crashes"),
     (entry) => entry.isFile() && entry.name.startsWith("crash_") && entry.name.endsWith(".log"),
   );
+  await sweep(path.join(data, "log"), (entry) => entry.isFile() && entry.name.endsWith(".log"));
+  await sweep(path.join(root, "cwd"), (entry) => entry.name !== ".git"); // 工作目录只保留 .git 哨兵。
 }
 
 /** GUI 进程可能持有安装前的 PATH，仅回退 agy 的标准用户安装位置。 */
@@ -148,8 +150,6 @@ export async function start_acp_process(
     path.join(root, "gemini"),
     "--agent",
     ACP_AGENT_NAME,
-    "--log-file",
-    windows ? "NUL" : "/dev/null",
   ];
   const env = apply_local_proxy_env(process.env, proxy);
   // 跨平台统一去重大小写变体，确保自动更新禁用生效。
