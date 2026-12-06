@@ -689,6 +689,8 @@
 
 .agent-page__status-zone {
   position: relative;
+  z-index: 2;
+  pointer-events: none;
   --agent-status-row-height: 28px;
   /* 对称侧轨为跟随按钮保留间隔，并让队列相对输入器保持居中。 */
   --agent-status-side-rail: 36px;
@@ -701,7 +703,13 @@
   min-height: var(--agent-status-row-height);
 }
 
+/* 状态区空白透传鼠标事件给下方桌宠，仅真实业务控件保留优先响应。 */
+.agent-page__status-zone > * {
+  pointer-events: auto;
+}
+
 .agent-page__operation-zone {
+  position: relative;
   container-type: inline-size;
   margin-top: 8px;
 }
@@ -753,11 +761,13 @@
   grid-template-columns: var(--agent-status-side-rail) minmax(0, 1fr) var(--agent-status-side-rail);
   align-items: center;
   column-gap: 8px;
+  pointer-events: none;
 }
 
 .agent-page__status-queue-row > .agent-input-queue {
   grid-column: 2;
   min-width: 0;
+  pointer-events: auto;
 }
 
 .agent-input-queue__item:not(.agent-input-queue__item--editing):hover,

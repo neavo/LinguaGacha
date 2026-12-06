@@ -80,6 +80,7 @@ import { AgentInputQueue } from "./agent-input-queue";
 import { type AgentMentionInstruction } from "./agent-mention";
 import { AgentTaskStatus } from "./agent-task-status";
 import { AgentStarPrompt } from "./agent-star-prompt";
+import { AgentMascot } from "./mascot/agent-mascot";
 import { AgentRoundNavigator } from "./agent-round-navigator";
 import { AgentReferenceLabel } from "./agent-mention-token";
 import { AgentTimeline } from "./agent-timeline";
@@ -345,6 +346,7 @@ export function AgentConversation({
   const model_selection = useModelSelection();
   const approval = useAgentApprovalMode();
   const page_ref = useRef<HTMLDivElement | null>(null);
+  const queue_row_ref = useRef<HTMLDivElement | null>(null);
   const conversation_ref = useRef<HTMLElement | null>(null);
   const conversation_content_ref = useRef<HTMLDivElement | null>(null);
   const composer_ref = useRef<AgentComposerHandle | null>(null);
@@ -868,7 +870,7 @@ export function AgentConversation({
           >
             <AgentTaskStatus doing={controls.doing} running={is_running} />
             {has_input_queue ? (
-              <div className="agent-page__status-queue-row">
+              <div ref={queue_row_ref} className="agent-page__status-queue-row">
                 <AgentInputQueue
                   queue={inputQueue}
                   disabled={
@@ -910,6 +912,17 @@ export function AgentConversation({
           </div>
 
           <div className="agent-page__operation-zone">
+            <AgentMascot
+              active={active}
+              agent_running={is_running || compacting}
+              attention={pending_decision !== null}
+              has_error={
+                controls.transport === "restore_failed" || controls.transport === "disconnected"
+              }
+              has_queue={has_input_queue && pending_decision === null}
+              queue_ref={queue_row_ref}
+              celebration_key={controls.exportedRoundId}
+            />
             <div
               ref={input_transition.decision_ref}
               className="agent-page__decision-slot"
