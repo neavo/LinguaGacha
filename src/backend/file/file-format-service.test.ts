@@ -285,38 +285,6 @@ describe("FileFormatService", () => {
       { source_path: source_file, file_path: "a.MD", source: { kind: "file" } },
     ]);
   });
-
-  it("RenPy 导出通过 FileFormatService 写入当前条目译名", async () => {
-    using temp_dir = fs.mkdtempDisposableSync(
-      path.join(os.tmpdir(), "linguagacha-file-format-service-"),
-    );
-    const service = create_service();
-    const text = ["translate schinese start:", "", '    # "Alice" "Hello"', '    "艾丽丝" ""'].join(
-      "\n",
-    );
-    const parsed = await service.parse_asset("script.rpy", new TextEncoder().encode(text));
-    const [item] = parsed.items;
-    if (item === undefined) {
-      throw new Error("测试样本应生成 RenPy 条目。");
-    }
-    item.dst = "你好";
-    item.name_dst = "爱丽丝";
-
-    await service.write_items([item], {
-      paths: {
-        translated_path: temp_dir.path,
-        bilingual_path: path.join(temp_dir.path, "bilingual"),
-      },
-      asset_reader: () => Buffer.from(text),
-      source_files: [{ path: "script.rpy", file_type: "RENPY_RPY" }],
-    });
-
-    const output = await service.parse_asset(
-      "script.rpy",
-      fs.readFileSync(path.join(temp_dir.path, "script.rpy")),
-    );
-    expect(output.items).toMatchObject([{ dst: "你好", name_dst: "爱丽丝" }]);
-  });
 });
 
 it("来源发现保留识别失败与正常文件，正式导入重新识别", async () => {

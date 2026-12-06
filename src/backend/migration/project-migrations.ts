@@ -6,9 +6,9 @@ import { EpubRubyBlockTextMigration } from "./project/epub-ruby-block-text-migra
 import { MarkdownV2BlockMigration } from "./project/markdown-v2-block-migration";
 import { legacy_pdf_to_generic_migration } from "./project/legacy-pdf-to-generic-migration";
 import {
-  is_legacy_xlsx_or_trans,
-  legacy_xlsx_trans_to_generic_migration,
-} from "./project/legacy-xlsx-trans-to-generic-migration";
+  is_legacy_item_asset,
+  legacy_item_assets_to_generic_migration,
+} from "./project/legacy-item-assets-to-generic-migration";
 import {
   normalize_project_asset_path,
   ProjectAssetPathIndex,
@@ -22,21 +22,21 @@ export async function build_project_open_writes(
   const snapshot = await input.database.read(input.project_path, (reader) => {
     const meta = reader.get_all_meta(input.project_path);
     const assets = reader.get_all_asset_records(input.project_path);
-    const legacy_xlsx_trans = assets.filter(is_legacy_xlsx_or_trans);
+    const legacy_item_assets = assets.filter(is_legacy_item_asset);
     const has_epub = assets.some((asset) => asset.file_type === "EPUB");
     const has_markdown = assets.some((asset) => asset.file_type === "MD");
     // 只有文本格式迁移需要扫描条目，普通工程留到打开事务内读取。
     const items =
-      has_epub || has_markdown || legacy_xlsx_trans.length > 0
+      has_epub || has_markdown || legacy_item_assets.length > 0
         ? reader.get_all_items(input.project_path)
         : [];
     const legacy_pdf = reader.read_legacy_pdf(
       input.project_path,
       assets.filter((asset) => asset.file_type === "PDF").map((asset) => asset.path),
     );
-    return { meta, assets, items, legacy_pdf, legacy_xlsx_trans, has_epub, has_markdown };
+    return { meta, assets, items, legacy_pdf, legacy_item_assets, has_epub, has_markdown };
   });
-  const { meta, assets, items, legacy_pdf, legacy_xlsx_trans, has_epub, has_markdown } = snapshot;
+  const { meta, assets, items, legacy_pdf, legacy_item_assets, has_epub, has_markdown } = snapshot;
   const context = { ...input, meta, assets };
   const writes: ProjectDatabaseWrite[] = [];
   if (has_epub) {
@@ -52,7 +52,7 @@ export async function build_project_open_writes(
   }
   writes.push(...(await empty_asset_file_type_migration(context)));
   writes.push(...(await remove_additional_files_migration(context)));
-  if (legacy_pdf.documents.length === 0 && legacy_xlsx_trans.length === 0) return writes;
+  if (legacy_pdf.documents.length === 0 && legacy_item_assets.length === 0) return writes;
   const asset_paths = new ProjectAssetPathIndex(assets.map((asset) => asset.path));
   const output_paths = new ProjectAssetPathIndex(
     assets.map((asset) => source_file_output_path(asset.path, asset.file_type)),
@@ -61,9 +61,9 @@ export async function build_project_open_writes(
     allocate_generic_asset_path(asset_paths, output_paths, file_path);
   writes.push(...(await legacy_pdf_to_generic_migration(context, legacy_pdf, allocate_path)));
   writes.push(
-    ...(await legacy_xlsx_trans_to_generic_migration(
+    ...(await legacy_item_assets_to_generic_migration(
       input,
-      legacy_xlsx_trans,
+      legacy_item_assets,
       items,
       allocate_path,
     )),

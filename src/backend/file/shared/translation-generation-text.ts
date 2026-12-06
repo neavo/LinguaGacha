@@ -6,7 +6,7 @@ import type { Item } from "../../../domain/item";
  *
  * - 单值类（TXT、Markdown、ASS、SRT、MESSAGEJSON、EPUB）：未完成时使用 `src`。
  *   格式负责表达空正文，EPUB 书名与目录等受限位置回源。
- * - KV 带回退类（RENPY、MTool KVJSON）：未完成时保留源资产非空译文，空占位回退 `src`。
+ * - KV 带回退类（MTool KVJSON）：未完成时保留源资产非空译文，空占位回退 `src`。
  *
  */
 export function read_translation_for_generation(

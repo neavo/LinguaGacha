@@ -31,7 +31,6 @@ import { ASSFormat } from "./subtitle/ass-ssa-format";
 import { KVJSONFormat } from "./kvjson/kvjson-format";
 import { MDV2Format } from "./markdown/md-v2-format";
 import { MESSAGEJSONFormat } from "./messagejson/messagejson-format";
-import { RenpyRpyFormat } from "./renpy-rpy/renpy-rpy-format";
 import { SRTFormat } from "./subtitle/srt-format";
 import { VTTFormat } from "./subtitle/vtt-format";
 import { LRCFormat } from "./subtitle/lrc-format";
@@ -70,7 +69,6 @@ export class FileFormatService {
   private readonly lrc: LRCFormat;
   private readonly kvjson: KVJSONFormat;
   private readonly messagejson: MESSAGEJSONFormat;
-  private readonly renpy_rpy: RenpyRpyFormat;
   private readonly epub: EPUBFormat;
   private readonly games: Record<GameFileType, GameFormat>;
 
@@ -98,7 +96,6 @@ export class FileFormatService {
     this.lrc = new LRCFormat();
     this.kvjson = new KVJSONFormat();
     this.messagejson = new MESSAGEJSONFormat();
-    this.renpy_rpy = new RenpyRpyFormat();
     this.epub = new EPUBFormat(config);
   }
 
@@ -156,7 +153,6 @@ export class FileFormatService {
       VTT: this.vtt,
       LRC: this.lrc,
       EPUB: this.epub,
-      RENPY_RPY: this.renpy_rpy,
     };
     if (!type || !Object.hasOwn(formats, type)) return { file_type: "NONE", items: [] };
     const format_type = type as keyof typeof formats;
@@ -405,7 +401,6 @@ export class FileFormatService {
         }
       }
     }
-    await this.renpy_rpy.write_to_path(items, paths, asset_reader);
     await this.epub.write_to_path(items, paths, asset_reader);
     if (failures.length === 1) throw failures[0];
     if (failures.length) throw new AggregateError(failures, "Game assets could not be exported");

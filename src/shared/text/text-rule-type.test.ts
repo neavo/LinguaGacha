@@ -5,7 +5,6 @@ it("按条目格式和原文选择文本规则", () => {
   expect(resolve_text_rule_type({ file_type: "WOLFRPG" })).toBe("WOLF");
   expect(resolve_text_rule_type({ file_type: "GODOT" })).toBe("GODOT");
   expect(resolve_text_rule_type({ file_type: "RENPY" })).toBe("RENPY");
-  expect(resolve_text_rule_type({ file_type: "RENPY_RPY" })).toBe("RENPY");
   expect(resolve_text_rule_type({ file_type: "RPGMAKER_MV_MZ" })).toBe("RPGMAKER");
   expect(resolve_text_rule_type({ file_type: "RPGMAKER_RGSS" })).toBe("RPGMAKER");
   expect(resolve_text_rule_type({ file_type: "MESSAGEJSON" })).toBe("KAG");

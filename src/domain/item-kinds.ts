@@ -21,7 +21,6 @@ export const ITEM_FILE_TYPES = [
   "LRC",
   "EPUB",
   "WOLFRPG",
-  "RENPY_RPY",
   "RENPY",
   "RPGMAKER_MV_MZ",
   "RPGMAKER_RGSS",

@@ -78,7 +78,7 @@ describe("proofreading-evaluator", () => {
         dst: `你好 ${interpolation}`,
         sourceLanguage: "EN",
         quality,
-        fileType: "RENPY_RPY",
+        fileType: "RENPY",
       }).warnings,
     ).toEqual(warnings);
   });

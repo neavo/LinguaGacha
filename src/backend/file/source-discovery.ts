@@ -26,7 +26,6 @@ export const SOURCE_FILE_TYPES: ReadonlyMap<string, ItemFileType | null> = new M
   [".vtt", "VTT"],
   [".lrc", "LRC"],
   [".epub", "EPUB"],
-  [".rpy", "RENPY_RPY"],
   [".generic", "GENERIC"],
   [".media", "MEDIA"],
   [".image", "IMAGE"],
