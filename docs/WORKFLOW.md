@@ -21,7 +21,7 @@
 |数据库、迁移与 IO|[数据库](../src/backend/database/)、[迁移](../src/backend/migration/)、[平台 IO](../src/native/)|
 |翻译与计算|[批量翻译](../src/backend/batch-translation/)、[计算线程](../src/backend/worker/)|
 |模型与请求|[LLM](../src/backend/llm/)、[网络](../src/backend/network/)|
-|旧资产迁移与 PDF 打印|[PDF 封存](../src/backend/migration/project/legacy-pdf-to-generic-migration.ts)、[XLSX 和 TRANS 转换](../src/backend/migration/project/legacy-xlsx-trans-to-generic-migration.ts)、[打印宿主](../src/native/pdf-host.ts)|
+|旧资产迁移与 PDF 打印|[PDF 封存](../src/backend/migration/project/legacy-pdf-to-generic-migration.ts)、[旧条目资产转换](../src/backend/migration/project/legacy-item-assets-to-generic-migration.ts)、[打印宿主](../src/native/pdf-host.ts)|
 
 ### Agent 与前端
 
@@ -223,7 +223,7 @@ npm、uv 默认包源变化运行 `package-source.test.ts`、`uv/index.test.ts`�
 - Godot 字体工具按换字体与拷回译文的两种先后顺序验收，启动后核对资产字体控件与未指定字体的控件都取得所选字体。
 - Ren’Py 准备变化使用 `input/renpy_01` 至 `input/renpy_04` 的独立副本与隔离存档，通过 `prepare_game_source` 验证准备和重复准备。记录版本与启动日志，保留 6.x 启动证据。核对 `renpy_03` 场景笔记的原字节和 `renpy_04` 业务对象加载。验收探针只加入副本，每个样本独立记录失败归因。
 - Ren’Py 字体与译文变化通过对应格式和字体测试验证产物、覆盖顺序、重导入排除。涉及引擎执行语义时，在对应版本的隔离游戏中核对文本、字体、语言切换和断行。
-- Ren’Py 引擎兼容性由真实游戏验收，另查 `lock.txt` 与只读目录中的生成资源首次编译。文本保护变化运行 `renpy-boundaries.test.ts`、`text-preserve-rules.test.ts` 和 `renpy-rpy/` 格式测试。
+- Ren’Py 引擎兼容性由真实游戏验收，另查 `lock.txt` 与只读目录中的生成资源首次编译。文本保护变化运行 `renpy-boundaries.test.ts` 与 `text-preserve-rules.test.ts`。
 - TyranoScript 解析变化用游戏自带 `kag.parser.js` 对照扫描结果。通过产品入口验证导入、导出和拷回重导入。准备覆盖散装与 `app.asar` 两种布局。启动后核对正文、选项、姓名框和字体工具覆盖的文字控件。
 - 协议测试与游戏启动分别验收。Windows 启动须确认所选入口读取外部数据和明文素材。
 

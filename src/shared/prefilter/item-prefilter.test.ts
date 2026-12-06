@@ -38,12 +38,6 @@ describe("正文候选规则", () => {
     expect(has_no_body_candidate("カーテン")).toBe(false);
   });
 
-  it("脚本元数据会过滤", () => {
-    expect(has_no_body_candidate("DejaVu Sans")).toBe(true);
-    expect(has_no_body_candidate("Opendyslexic")).toBe(true);
-    expect(has_no_body_candidate("{#file_time}2024-01-01")).toBe(true);
-  });
-
   it("资源规则忽略大小写和首尾空白", () => {
     expect(has_no_body_candidate("  MAPDATA/MAP001  ")).toBe(true);
     expect(has_no_body_candidate("  MUSIC.MP3  ")).toBe(true);

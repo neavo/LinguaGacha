@@ -12,7 +12,7 @@ import { write_item_migration } from "./item-migration";
  * 新工程在写入资产前已完成迁移，因此原生游戏资产保留 `RENPY` 身份。
  *
  * 不处理范围：
- * 历史字符串 `extra_field` 保留原值，由 `.rpy` 写回兼容入口恢复译文。
+ * 历史字符串 `extra_field` 保留原值，由打开期通用包迁移封存为定位线索。
  */
 export function run_renpy_rpy_file_type_migration(db: Database): void {
   // 改名后无法再查询旧类型，先保存路径以限定条目迁移范围。

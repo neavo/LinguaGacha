@@ -23,17 +23,8 @@ export function read_item_translation_candidates(item: {
 
 const LINE_BREAK_PATTERN = /\r\n|\r|\n/gu; // 统一兼容 Windows、Unix 和旧 Mac 换行，确保多行过滤判断稳定
 
-const RULE_PREFILTER_PREFIXES = ["mapdata/", "se/", "bgs/", "0=", "bgm/", "ficon/"]; // 历史元数据前缀与正则清单集中描述可翻译候选预过滤口径
-
-// 正则规则覆盖事件编号、RenPy 默认字体和 RenPy 存档时间占位。
-const RULE_PREFILTER_PATTERNS = [
-  /^EV\d+$/iu,
-  // RenPy 默认字体名称
-  /^DejaVu Sans$/iu,
-  /^Opendyslexic$/iu,
-  // RenPy 存档时间
-  /^\{#file_time\}/iu,
-];
+const RULE_PREFILTER_PREFIXES = ["mapdata/", "se/", "bgs/", "0=", "bgm/", "ficon/"]; // 历史元数据前缀，命中时不作为正文候选
+const EVENT_CODE_PATTERN = /^EV\d+$/iu; // RPG Maker 等事件编号
 
 // 书写系统正文是可翻译内容的最小稳定证据。附标、数字、标点、符号和控制字符不独立成文。
 function has_translatable_text(text: string): boolean {
@@ -51,7 +42,7 @@ function should_skip_rule_prefilter_line(raw_line: string): boolean {
   return (
     !has_translatable_text(line) ||
     RULE_PREFILTER_PREFIXES.some((prefix) => normalized_line.startsWith(prefix)) ||
-    RULE_PREFILTER_PATTERNS.some((pattern) => pattern.test(normalized_line))
+    EVENT_CODE_PATTERN.test(normalized_line)
   );
 }
 

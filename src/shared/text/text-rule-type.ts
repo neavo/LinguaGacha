@@ -13,7 +13,6 @@ export function resolve_text_rule_type(item: { src?: string; file_type?: string 
       return "WOLF";
     case "GODOT":
       return "GODOT";
-    case "RENPY_RPY":
     case "RENPY":
       return "RENPY";
     case "MESSAGEJSON":

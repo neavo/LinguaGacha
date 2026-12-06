@@ -1,13 +1,28 @@
 ---
 name: renpy
-description: 翻译、审校、分析、修改 RenPy 游戏前必须加载
+description: 翻译、审校、分析、修改 RenPy 游戏或 .rpy 文件前必须加载
 ---
 
-内置解析器识别 Ren’Py 游戏，每个游戏导入为一个工程资产，本技能提供 Ren’Py 在各阶段的方法，采用独立 `tl` 语言包导出时，按需读取 `references/tl.md`。
+内置解析器识别完整 Ren’Py 游戏目录，每个游戏导入为一个工程资产。独立 `.rpy` 翻译脚本及旧版 `.rpy` 迁移包由 `generic-package` 封装为 `.generic` 资产处理；遇到此类材料时同时加载 `generic-package` 并按 `references/rpy.md` 执行各阶段（沿用本技能的「控制符与占位符」）。原生游戏采用独立 `tl` 语言包导出时，按需读取 `references/tl.md`。
 
 # 来源调查
 
-游戏提交后，按 `game_files.reference.txt` 调查原稿以外的材料（见「原稿与条目」）。可参考范围为 `game/`，排除 `game/cache/` 与 `game/saves/`。
+## 导入前分流
+
+- **独立 `.rpy` 文件、`tl` 目录或含 `source.rpy` 的 `.generic` 资产**：加载 `generic-package`，按 `references/rpy.md` 处理。
+- **完整 Ren’Py 游戏目录**（`inspectSources` 识别为 `RENPY`）：用户未明确指定导入哪份数据时，提交前先检查 `game/tl/` 是否存在未翻译的空 `tl` 骨架（排除 `None` 语言及首行含 `# LinguaGacha RenPy generated v1` 的生成物，抽样确认目标对白仍与模板一致或为空、`strings` 块以 `new ""` 为主）。
+  - 检测到此类空 `tl` 文件时**先不提交导入**。在正文列出发现的 `game/tl/<lang>/` 目录与文件概况，简述两种方式差异后请用户决定：
+
+|导入方式|特点|
+|---|---|
+|导入原生 Ren’Py 游戏（推荐）|内置解析完整编译脚本，支持覆盖式与独立 `tl` 导出（若后续导出同名独立 `tl` 语言包，需先移除原目录中占用的同名 `game/tl/<lang>/`）|
+|导入现有 `game/tl/<lang>/` 翻译文件|按 `references/rpy.md` 封装为 `.generic` 资产，译完直接写回该 `tl` 目录，不改动原游戏其余文件|
+
+  - 仅 1 个候选空 `tl` 目录时调用 `ask_user`（第 1 项「导入原生 Ren’Py 游戏（推荐）」，第 2 项「导入现有 `tl/<lang>` 翻译文件」）；多候选目录导致超过 3 项时，按系统指令在普通对话中请用户选择。
+
+## 游戏提交后
+
+按 `game_files.reference.txt` 调查原稿以外的材料（见「原稿与条目」）。可参考范围为 `game/`，排除 `game/cache/` 与 `game/saves/`。
 
 JSON 等外部数据文件不在原稿中；含待译文本的按 `generic-package` 封装为增补通用包。
 
