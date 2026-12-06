@@ -1,8 +1,8 @@
 import type { ComponentProps, JSX, ReactNode } from "react";
 import { SquareMousePointer, X, type LucideIcon } from "lucide-react";
 
-import { cn } from "@frontend/shadcn/classnames";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@frontend/shadcn/tooltip";
+import { cn } from "@frontend/widgets/classnames";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@frontend/widgets/tooltip";
 import { AppButton } from "@frontend/widgets/app-button";
 import { type PathDropOptions, usePathDrop } from "@frontend/widgets/file-drop-zone/use-path-drop";
 import "@frontend/widgets/path-selection-card/path-selection-card.css";

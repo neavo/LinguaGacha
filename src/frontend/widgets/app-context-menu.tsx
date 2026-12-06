@@ -3,8 +3,8 @@ import { useWindowDeactivation } from "@frontend/widgets/interactions/use-window
 import { ChevronRightIcon } from "lucide-react";
 import { ContextMenu as ContextMenuPrimitive } from "@base-ui/react/context-menu";
 
-import { cn } from "@frontend/shadcn/classnames";
-import { Kbd } from "@frontend/shadcn/kbd";
+import { cn } from "@frontend/widgets/classnames";
+import { Kbd } from "@frontend/widgets/kbd";
 import {
   APP_MENU_POSITIONER_CLASS_NAME,
   APP_MENU_SUBMENU_SIDE_OFFSET,

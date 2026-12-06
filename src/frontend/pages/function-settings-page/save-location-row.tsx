@@ -7,7 +7,7 @@ import {
   SelectItem,
   SelectTrigger,
   SelectValue,
-} from "@frontend/shadcn/select";
+} from "@frontend/widgets/select";
 
 type Props = {
   title: string;

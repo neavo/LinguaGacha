@@ -21,7 +21,7 @@ import { EditorSelection, Transaction } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { AGENT_MESSAGE_IMAGE_LIMIT, type AgentChatSnapshot } from "@shared/agent";
 import type { AgentInputState } from "@frontend/app/session/agent/agent-chat-context";
-import { TooltipProvider } from "@frontend/shadcn/tooltip";
+import { TooltipProvider } from "@frontend/widgets/tooltip";
 
 import { AgentMessageEditor, type AgentMessageEditorHandle } from "./agent-message-editor";
 

@@ -3,7 +3,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { AgentRunOutputSnapshot, AgentToolEntry } from "@shared/agent";
-import { TooltipProvider } from "@frontend/shadcn/tooltip";
+import { TooltipProvider } from "@frontend/widgets/tooltip";
 import * as tool_payload from "./agent-tool-payload";
 
 vi.mock("@frontend/app/locale/locale-context", () => ({

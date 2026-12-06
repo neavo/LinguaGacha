@@ -1,6 +1,6 @@
 import type { JSX } from "react";
 import { useI18n } from "@frontend/app/locale/locale-context";
-import { Input } from "@frontend/shadcn/input";
+import { Input } from "@frontend/widgets/input";
 import { AppActionDialog } from "@frontend/widgets/app-alert-dialog";
 import type { useChatGPTLogin } from "../use-chatgpt-login";
 

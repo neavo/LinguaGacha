@@ -13,7 +13,7 @@ import {
 import type { AgentCommand, AgentInputState } from "@frontend/app/session/agent/agent-chat-context";
 import { useI18n, type LocaleKey } from "@frontend/app/locale/locale-context";
 import type { ModelSelectionController } from "@frontend/features/model-selection/use-model-selection";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@frontend/shadcn/tooltip";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@frontend/widgets/tooltip";
 import { AppButton } from "@frontend/widgets/app-button";
 import { ShortcutTooltipRow } from "@frontend/widgets/interactions/shortcut-kbd";
 import { AgentMessageEditor, type AgentMessageEditorHandle } from "./agent-message-editor";

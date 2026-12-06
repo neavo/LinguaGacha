@@ -6,7 +6,7 @@ import type { AgentContextSnapshot, AgentUsageSnapshot } from "@shared/agent";
 import { useI18n } from "@frontend/app/locale/locale-context";
 import { useExternalLink } from "@frontend/app/desktop/use-external-link";
 import type { ModelSelectionController } from "@frontend/features/model-selection/use-model-selection";
-import { Tooltip, TooltipContent, TooltipTrigger, TooltipTarget } from "@frontend/shadcn/tooltip";
+import { Tooltip, TooltipContent, TooltipTrigger, TooltipTarget } from "@frontend/widgets/tooltip";
 import { AppButton } from "@frontend/widgets/app-button";
 import {
   AppDropdownMenu,

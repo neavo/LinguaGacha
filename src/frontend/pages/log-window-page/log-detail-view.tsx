@@ -1,9 +1,9 @@
 import { lazy, Suspense, type JSX } from "react";
 import type { LogDetail } from "@frontend/app/desktop/desktop-api";
 import { useI18n } from "@frontend/app/locale/locale-context";
-import { Card } from "@frontend/shadcn/card";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@frontend/shadcn/tooltip";
-import { Badge } from "@frontend/shadcn/badge";
+import { Card } from "@frontend/widgets/card/card";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@frontend/widgets/tooltip";
+import { Badge } from "@frontend/widgets/badge/badge";
 import { AppContentState } from "@frontend/widgets/app-content-state";
 import { format_log_content_text, format_log_error_text } from "@shared/log";
 import "@frontend/pages/log-window-page/log-detail-view.css";

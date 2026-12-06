@@ -11,7 +11,7 @@ import {
 import { RotateCcw, ZoomIn, ZoomOut } from "lucide-react";
 import { useI18n } from "@frontend/app/locale/locale-context";
 import { AppButton } from "@frontend/widgets/app-button";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@frontend/shadcn/tooltip";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@frontend/widgets/tooltip";
 import "./media-viewport.css";
 import {
   type MediaImage,

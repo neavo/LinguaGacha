@@ -2,8 +2,8 @@ import type { JSX } from "react";
 import type { ProjectPreview } from "@shared/project-preview";
 import { useI18n } from "@frontend/app/locale/locale-context";
 import { format_local_timestamp } from "@shared/utils/format-local-timestamp";
-import { Badge } from "@frontend/shadcn/badge";
-import { Spinner } from "@frontend/shadcn/spinner";
+import { Badge } from "@frontend/widgets/badge/badge";
+import { Spinner } from "@frontend/widgets/spinner";
 import "./project-lifecycle.css";
 /** `preview` 为 `null` 时保留摘要布局，减少加载完成后的浮层位移。 */
 export function ProjectPreviewSummary(props: { preview: ProjectPreview | null }): JSX.Element {

@@ -9,7 +9,7 @@ import type {
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { TooltipProvider } from "@frontend/shadcn/tooltip";
+import { TooltipProvider } from "@frontend/widgets/tooltip";
 import { create_model_entry_snapshot } from "@frontend/pages/model-page/model-test-fixture";
 import { ProviderModelsSection } from "./provider-models-section";
 

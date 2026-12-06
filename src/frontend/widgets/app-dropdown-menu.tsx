@@ -4,7 +4,7 @@ import { useWindowDeactivation } from "@frontend/widgets/interactions/use-window
 import { ChevronRightIcon } from "lucide-react";
 import { Menu as DropdownMenuPrimitive } from "@base-ui/react/menu";
 
-import { cn } from "@frontend/shadcn/classnames";
+import { cn } from "@frontend/widgets/classnames";
 import {
   APP_MENU_POSITIONER_CLASS_NAME,
   APP_MENU_SUBMENU_SIDE_OFFSET,

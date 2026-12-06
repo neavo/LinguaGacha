@@ -3,7 +3,7 @@ import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
 import { LevelOptions } from "./level-options";
 
-vi.mock("@frontend/shadcn/tooltip", () => ({
+vi.mock("@frontend/widgets/tooltip", () => ({
   Tooltip: ({ children }: { children: ReactNode }) => children,
   TooltipTrigger: ({ render }: { render: ReactNode }) => render,
   TooltipContent: ({ children }: { children: ReactNode }) => <aside>{children}</aside>,

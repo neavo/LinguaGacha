@@ -2,7 +2,8 @@ import * as React from "react";
 import { mergeProps } from "@base-ui/react/merge-props";
 import { useRender } from "@base-ui/react/use-render";
 
-import { cn } from "@frontend/shadcn/classnames";
+import { cn } from "@frontend/widgets/classnames";
+import "./card.css";
 
 type CardVariant = "default" | "table" | "toolbar" | "group";
 
@@ -77,9 +78,4 @@ function CardContent({ className, ...props }: React.ComponentProps<"div">) {
   return <div data-slot="card-content" className={cn("min-w-0", className)} {...props} />;
 }
 
-/** 页脚使用变体间距组织同一容器的操作。 */
-function CardFooter({ className, ...props }: React.ComponentProps<"div">) {
-  return <div data-slot="card-footer" className={cn("flex items-center", className)} {...props} />;
-}
-
-export { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle };
+export { Card, CardContent, CardDescription, CardHeader, CardTitle };

@@ -1,7 +1,7 @@
 import type { JSX, ReactNode, Ref } from "react";
 import { GripVertical } from "lucide-react";
 import { useI18n } from "@frontend/app/locale/locale-context";
-import { Tooltip, TooltipContent, TooltipTarget, TooltipTrigger } from "@frontend/shadcn/tooltip";
+import { Tooltip, TooltipContent, TooltipTarget, TooltipTrigger } from "@frontend/widgets/tooltip";
 import { AppButton } from "@frontend/widgets/app-button";
 import "./document-list.css";
 

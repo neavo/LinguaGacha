@@ -3,7 +3,7 @@ import { SettingsList } from "@frontend/widgets/settings-list/settings-list";
 import { LoaderCircle } from "lucide-react";
 import { useMemo, useState, type JSX, type ReactNode } from "react";
 import { useI18n } from "@frontend/app/locale/locale-context";
-import { Input } from "@frontend/shadcn/input";
+import { Input } from "@frontend/widgets/input";
 import { AppButton } from "@frontend/widgets/app-button";
 import { useDebouncedValue } from "@frontend/widgets/interactions/use-debounce";
 

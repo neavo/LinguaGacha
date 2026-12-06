@@ -1,13 +1,13 @@
-import { useEffect, useEffectEvent, useState, type JSX } from "react";
+import { useEffect, useEffectEvent, useRef, useState, type JSX } from "react";
+import { Dialog as SheetPrimitive } from "@base-ui/react/dialog";
 import { batch_task_endpoint_key, type BatchTaskEndpoint } from "@domain/batch-task";
 import type { BatchTaskMetrics } from "@shared/batch-task";
-import { CircleStop } from "lucide-react";
+import { CircleStop, XIcon } from "lucide-react";
 import { useI18n } from "@frontend/app/locale/locale-context";
-import { Badge } from "@frontend/shadcn/badge";
-import { Card } from "@frontend/shadcn/card";
+import { Badge } from "@frontend/widgets/badge/badge";
+import { Card } from "@frontend/widgets/card/card";
 import { AppButton } from "@frontend/widgets/app-button";
 import { MODEL_THINKING_LEVEL_LABEL_KEY } from "@frontend/features/model-selection/model-selection-meta";
-import { Sheet, SheetContent } from "@frontend/shadcn/sheet";
 import { build_batch_task_cards, type BatchTaskSummaryDisplay } from "./batch-task-display";
 import { BatchTaskWaveform } from "./batch-task-waveform";
 import "./batch-task.css";
@@ -24,68 +24,91 @@ type BatchTaskDetailSheetProps = {
 /** 侧栏展示波形与统计指标，任务状态作为对话框无障碍名称。 */
 export function BatchTaskDetailSheet(props: BatchTaskDetailSheetProps): JSX.Element {
   const { t } = useI18n();
+  const close_ref = useRef<HTMLButtonElement>(null); // 打开后聚焦可见关闭动作。
   const { completion_percent, endpoints, kind, stopping } = props.metrics;
   const waveform_title = t("batch_translation.detail.waveform_title");
   return (
-    <Sheet
+    <SheetPrimitive.Root
+      data-slot="sheet"
       open={props.open}
       onOpenChange={(open) => {
         if (!open) props.on_close();
       }}
     >
-      <SheetContent
-        className="batch-translation__sheet"
-        aria-label={props.summary.status_text}
-        closeLabel={t("app.action.close")}
-      >
-        <div className="batch-translation__sheet-body">
-          <Card variant="group" className="batch-translation__section">
-            <div className="batch-translation__section-head">
-              <h2 className="batch-translation__section-title">{waveform_title}</h2>
-              {completion_percent === null ? null : (
-                <Badge tone={props.summary.tone}>{completion_percent.toFixed(2)}%</Badge>
-              )}
-            </div>
-            <BatchTaskWaveform history={props.waveform_history} />
-          </Card>
+      <SheetPrimitive.Portal data-slot="sheet-portal">
+        <SheetPrimitive.Backdrop
+          data-slot="sheet-overlay"
+          className="[-webkit-app-region:no-drag] fixed inset-0 z-(--ui-layer-overlay) bg-black/10 opacity-100 transition-opacity duration-200 ease-in-out supports-backdrop-filter:backdrop-blur-xs data-starting-style:opacity-0 data-ending-style:opacity-0 motion-reduce:transition-none"
+        />
+        <SheetPrimitive.Popup
+          data-slot="sheet-content"
+          initialFocus={close_ref}
+          aria-label={props.summary.status_text}
+          className="batch-translation__sheet fixed inset-y-0 right-0 z-(--ui-layer-overlay) flex h-full flex-col border-l bg-clip-padding text-sm text-popover-foreground shadow-lg opacity-100 transition-[opacity,translate] duration-200 ease-in-out motion-reduce:transition-none data-starting-style:translate-x-[40px] data-starting-style:opacity-0 data-ending-style:translate-x-[40px] data-ending-style:opacity-0"
+        >
+          <div className="batch-translation__sheet-body">
+            <Card variant="group" className="batch-translation__section">
+              <div className="batch-translation__section-head">
+                <h2 className="batch-translation__section-title">{waveform_title}</h2>
+                {completion_percent === null ? null : (
+                  <Badge tone={props.summary.tone}>{completion_percent.toFixed(2)}%</Badge>
+                )}
+              </div>
+              <BatchTaskWaveform history={props.waveform_history} />
+            </Card>
 
-          <BatchTaskEndpoints
-            active={props.open}
-            label={t("batch_translation.detail.provider")}
-            endpoints={endpoints}
-          />
-          <dl className="batch-translation__metrics-grid">
-            {build_batch_task_cards(props.metrics, t).map(({ label, value, unit }) => (
-              <Card
-                key={label}
-                variant="group"
-                render={<div />}
-                className="batch-translation__metric"
-              >
-                <dt className="batch-translation__card-label">{label}</dt>
-                <dd className="batch-translation__metric-main">
-                  <span className="batch-translation__metric-value">{value}</span>
-                  {unit === "" ? null : (
-                    <span className="batch-translation__metric-unit">{unit}</span>
-                  )}
-                </dd>
-              </Card>
-            ))}
-          </dl>
-        </div>
-        <div className="batch-translation__sheet-footer">
-          <AppButton
-            type="button"
-            variant="destructive"
-            disabled={kind === null || stopping}
-            onClick={props.on_request_stop_confirmation}
+            <BatchTaskEndpoints
+              active={props.open}
+              label={t("batch_translation.detail.provider")}
+              endpoints={endpoints}
+            />
+            <dl className="batch-translation__metrics-grid">
+              {build_batch_task_cards(props.metrics, t).map(({ label, value, unit }) => (
+                <Card
+                  key={label}
+                  variant="group"
+                  render={<div />}
+                  className="batch-translation__metric"
+                >
+                  <dt className="batch-translation__card-label">{label}</dt>
+                  <dd className="batch-translation__metric-main">
+                    <span className="batch-translation__metric-value">{value}</span>
+                    {unit === "" ? null : (
+                      <span className="batch-translation__metric-unit">{unit}</span>
+                    )}
+                  </dd>
+                </Card>
+              ))}
+            </dl>
+          </div>
+          <div className="batch-translation__sheet-footer">
+            <AppButton
+              type="button"
+              variant="destructive"
+              disabled={kind === null || stopping}
+              onClick={props.on_request_stop_confirmation}
+            >
+              <CircleStop data-icon="inline-start" />
+              {t(stopping ? "batch_translation.summary.stopping" : "batch_translation.action.stop")}
+            </AppButton>
+          </div>
+          <SheetPrimitive.Close
+            data-slot="sheet-close"
+            aria-label={t("app.action.close")}
+            render={
+              <AppButton
+                ref={close_ref}
+                variant="ghost"
+                className="absolute top-3 right-3"
+                size="icon-sm"
+              />
+            }
           >
-            <CircleStop data-icon="inline-start" />
-            {t(stopping ? "batch_translation.summary.stopping" : "batch_translation.action.stop")}
-          </AppButton>
-        </div>
-      </SheetContent>
-    </Sheet>
+            <XIcon aria-hidden="true" />
+          </SheetPrimitive.Close>
+        </SheetPrimitive.Popup>
+      </SheetPrimitive.Portal>
+    </SheetPrimitive.Root>
   );
 }
 

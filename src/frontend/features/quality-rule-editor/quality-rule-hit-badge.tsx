@@ -1,8 +1,8 @@
 import type { JSX } from "react";
-import { Badge } from "@frontend/shadcn/badge";
+import { Badge } from "@frontend/widgets/badge/badge";
 import "./quality-rule-hit-badge.css";
-import { Spinner } from "@frontend/shadcn/spinner";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@frontend/shadcn/tooltip";
+import { Spinner } from "@frontend/widgets/spinner";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@frontend/widgets/tooltip";
 import {
   AppDropdownMenu,
   AppDropdownMenuContent,

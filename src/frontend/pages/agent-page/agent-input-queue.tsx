@@ -11,7 +11,7 @@ import type { JSX, ReactNode } from "react";
 import { useI18n } from "@frontend/app/locale/locale-context";
 import type { AgentInputQueueSnapshot, AgentQueuedInput } from "@shared/agent";
 import { AppButton } from "@frontend/widgets/app-button";
-import { Tooltip, TooltipContent, TooltipTrigger, TooltipTarget } from "@frontend/shadcn/tooltip";
+import { Tooltip, TooltipContent, TooltipTrigger, TooltipTarget } from "@frontend/widgets/tooltip";
 
 type AgentInputQueueProps = {
   queue: AgentInputQueueSnapshot;

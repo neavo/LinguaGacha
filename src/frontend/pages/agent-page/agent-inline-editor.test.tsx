@@ -3,7 +3,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { AgentMessageInput } from "@shared/agent";
-import { TooltipProvider } from "@frontend/shadcn/tooltip";
+import { TooltipProvider } from "@frontend/widgets/tooltip";
 import type { AgentMessageEditor } from "./agent-message-editor";
 
 const push_toast = vi.hoisted(() => vi.fn());

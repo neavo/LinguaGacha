@@ -1,5 +1,5 @@
 import type { JSX } from "react";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@frontend/shadcn/tooltip";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@frontend/widgets/tooltip";
 import "@frontend/widgets/segmented-progress/segmented-progress.css";
 
 export type SegmentedProgressStats = {

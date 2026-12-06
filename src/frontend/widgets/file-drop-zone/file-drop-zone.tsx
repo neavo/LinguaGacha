@@ -1,6 +1,6 @@
 import type { JSX, ReactNode } from "react";
 
-import { cn } from "@frontend/shadcn/classnames";
+import { cn } from "@frontend/widgets/classnames";
 import { type PathDropOptions, usePathDrop } from "@frontend/widgets/file-drop-zone/use-path-drop";
 import "@frontend/widgets/file-drop-zone/file-drop-zone.css";
 

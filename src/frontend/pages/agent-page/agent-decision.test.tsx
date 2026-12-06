@@ -16,7 +16,7 @@ vi.mock("@frontend/app/locale/locale-context", () => ({
   }),
 }));
 
-import { TooltipProvider } from "@frontend/shadcn/tooltip";
+import { TooltipProvider } from "@frontend/widgets/tooltip";
 import { AgentDecision } from "./agent-decision";
 import type { AgentDecisionCountdownSnapshot } from "@frontend/app/session/agent/agent-decision-countdown";
 

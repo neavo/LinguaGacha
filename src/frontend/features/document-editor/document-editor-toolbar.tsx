@@ -4,7 +4,7 @@ import { useI18n } from "@frontend/app/locale/locale-context";
 import { AppButton } from "@frontend/widgets/app-button";
 import { AppConfirmDialog } from "@frontend/widgets/app-alert-dialog";
 import { CommandBar } from "@frontend/widgets/command-bar/command-bar";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@frontend/shadcn/tooltip";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@frontend/widgets/tooltip";
 import "./document-editor.css";
 /** 文件与角色编辑共用导航、保存反馈和危险操作，具体写入由各自编辑状态拥有。 */
 export function DocumentEditorToolbar(props: {

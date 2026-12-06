@@ -4,7 +4,7 @@ import { MODEL_AUTH_CAPABILITIES, type ModelAuthMode } from "@domain/model";
 import { normalize_model_agent_config, type ModelAgentConfig } from "@domain/model-agent";
 import { useI18n, type LocaleKey } from "@frontend/app/locale/locale-context";
 import { parse_bounded_setting_number_draft } from "@frontend/features/settings-editor/setting-number-draft";
-import { Card, CardContent, CardDescription, CardTitle } from "@frontend/shadcn/card";
+import { Card, CardContent, CardDescription, CardTitle } from "@frontend/widgets/card/card";
 import { AppPageDialog } from "@frontend/widgets/app-page-dialog";
 import { BooleanSegmentedToggle } from "@frontend/widgets/boolean-segmented-toggle";
 import { SettingCardRow } from "@frontend/widgets/setting-card-row/setting-card-row";

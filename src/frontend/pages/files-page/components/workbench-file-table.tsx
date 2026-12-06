@@ -5,8 +5,8 @@ import { type JSX, useMemo, useState } from "react";
 import { useI18n } from "@frontend/app/locale/locale-context";
 import { AppContextMenuGroup, AppContextMenuItem } from "@frontend/widgets/app-context-menu";
 import type { WorkbenchFileEntry } from "@shared/workbench/workbench-query";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@frontend/shadcn/tooltip";
-import { Card, CardContent } from "@frontend/shadcn/card";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@frontend/widgets/tooltip";
+import { Card, CardContent } from "@frontend/widgets/card/card";
 import { AppTable } from "@frontend/widgets/app-table/app-table";
 import type {
   AppTableColumn,

@@ -47,6 +47,7 @@
 }
 
 .toolbox-page__separator {
+  height: 1px;
   margin-inline: 16px;
   width: auto;
   background: var(--ui-table-divider-soft);

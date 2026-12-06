@@ -2,10 +2,10 @@ import { PencilLine } from "lucide-react";
 import { type JSX, type ReactNode, useLayoutEffect, useRef } from "react";
 
 import { useI18n } from "@frontend/app/locale/locale-context";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@frontend/shadcn/tooltip";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@frontend/widgets/tooltip";
 import type { ProofreadingDialogState } from "@frontend/pages/proofreading-page/proofreading-page-ui-types";
 import type { ProofreadingContextItem } from "@shared/proofreading/proofreading-types";
-import { Badge } from "@frontend/shadcn/badge";
+import { Badge } from "@frontend/widgets/badge/badge";
 import { AppButton } from "@frontend/widgets/app-button";
 
 type ProofreadingContextViewProps = {

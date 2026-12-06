@@ -7,7 +7,7 @@ import type { ProjectSnapshot } from "@frontend/app/state/desktop-state-context"
 import type { RuntimeActivitySnapshot } from "@shared/runtime-activity";
 import { create_text_resolver } from "@shared/i18n";
 import { LocaleContext } from "@frontend/app/locale/locale-context";
-import { TooltipProvider } from "@frontend/shadcn/tooltip";
+import { TooltipProvider } from "@frontend/widgets/tooltip";
 import {
   PROJECT_LANGUAGE_PREFERENCE_STORAGE_KEY,
   read_project_language_preference,

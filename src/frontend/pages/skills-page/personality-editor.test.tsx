@@ -8,7 +8,7 @@ import { undo } from "@codemirror/commands";
 import { LocaleProvider } from "@frontend/app/locale/locale-provider";
 import { AppearanceContext } from "@frontend/app/appearance/appearance-context";
 import { PageLeaveProvider } from "@frontend/app/navigation/page-leave-provider";
-import { TooltipProvider } from "@frontend/shadcn/tooltip";
+import { TooltipProvider } from "@frontend/widgets/tooltip";
 import { PersonalityEditor } from "./personality-editor";
 import { create_text_resolver } from "@shared/i18n";
 

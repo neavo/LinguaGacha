@@ -11,7 +11,7 @@ import { useRuntimeSnapshot } from "@frontend/app/state/use-desktop-state";
 import { api_fetch } from "@frontend/app/desktop/desktop-api";
 import { AppContentState } from "@frontend/widgets/app-content-state";
 import { AppEditor } from "@frontend/widgets/app-editor/app-editor";
-import { Card } from "@frontend/shadcn/card";
+import { Card } from "@frontend/widgets/card/card";
 import { format_skill_editor_document, read_skill_editor_document } from "./skill-editor-document";
 import "./skill-editor.css";
 

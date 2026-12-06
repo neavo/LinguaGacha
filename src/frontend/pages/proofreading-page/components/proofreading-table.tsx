@@ -23,9 +23,9 @@ import {
   type ProofreadingWarning,
   type ProofreadingClientItem,
 } from "@shared/proofreading/proofreading-types";
-import { Badge } from "@frontend/shadcn/badge";
-import { Card, CardContent } from "@frontend/shadcn/card";
-import { Spinner } from "@frontend/shadcn/spinner";
+import { Badge } from "@frontend/widgets/badge/badge";
+import { Card, CardContent } from "@frontend/widgets/card/card";
+import { Spinner } from "@frontend/widgets/spinner";
 import {
   AppContextMenuGroup,
   AppContextMenuItem,
@@ -34,7 +34,7 @@ import {
   AppContextMenuSubContent,
   AppContextMenuSubTrigger,
 } from "@frontend/widgets/app-context-menu";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@frontend/shadcn/tooltip";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@frontend/widgets/tooltip";
 import { AppButton } from "@frontend/widgets/app-button";
 import { AppTable } from "@frontend/widgets/app-table/app-table";
 import type {

@@ -2,8 +2,8 @@ import { AlertDialog as AlertDialogPrimitive } from "@base-ui/react/alert-dialog
 import { type JSX, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 
 import { useI18n } from "@frontend/app/locale/locale-context";
-import { cn } from "@frontend/shadcn/classnames";
-import { Spinner } from "@frontend/shadcn/spinner";
+import { cn } from "@frontend/widgets/classnames";
+import { Spinner } from "@frontend/widgets/spinner";
 import { AppButton } from "@frontend/widgets/app-button";
 import {
   get_shortcut_aria_keys,

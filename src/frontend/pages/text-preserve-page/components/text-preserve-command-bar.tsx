@@ -6,8 +6,8 @@ import {
   type QualityRuleEntryActions,
 } from "@frontend/features/quality-rule-editor/quality-rule-command-bar";
 import type { TextPreserveMode } from "@frontend/pages/text-preserve-page/types";
-import { SegmentedToggle, type SegmentedToggleOption } from "@frontend/shadcn/segmented-toggle";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@frontend/shadcn/tooltip";
+import { SegmentedToggle, type SegmentedToggleOption } from "@frontend/widgets/segmented-toggle";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@frontend/widgets/tooltip";
 
 type TextPreserveCommandBarProps = Omit<QualityRuleCommandBarProps, "hint" | "entry_actions"> &
   Omit<QualityRuleEntryActions, "create_label"> & {

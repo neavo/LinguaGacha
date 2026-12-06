@@ -22,7 +22,7 @@ import {
 import { read_log_detail, type LogDetail, type LogEntry } from "@frontend/app/desktop/desktop-api";
 import { useI18n, type LocaleKey } from "@frontend/app/locale/locale-context";
 import { useDebouncedValue } from "@frontend/widgets/interactions/use-debounce";
-import { cn } from "@frontend/shadcn/classnames";
+import { cn } from "@frontend/widgets/classnames";
 import {
   compress_log_message_text,
   filter_log_entries,
@@ -33,8 +33,8 @@ import {
 import { useLogPages } from "./use-log-pages";
 import { LogDetailView } from "@frontend/pages/log-window-page/log-detail-view";
 import { AppButton } from "@frontend/widgets/app-button";
-import { Card, CardContent } from "@frontend/shadcn/card";
-import { Tooltip, TooltipContent, TooltipTrigger, TooltipTarget } from "@frontend/shadcn/tooltip";
+import { Card, CardContent } from "@frontend/widgets/card/card";
+import { Tooltip, TooltipContent, TooltipTrigger, TooltipTarget } from "@frontend/widgets/tooltip";
 import { AppTable } from "@frontend/widgets/app-table/app-table";
 import type {
   AppTableColumn,

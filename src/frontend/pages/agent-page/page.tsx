@@ -14,8 +14,8 @@ import { useProjectLifecycle } from "@frontend/app/session/project-lifecycle/pro
 import { is_project_busy } from "@frontend/app/state/runtime-activity-store";
 import { useRuntimeSnapshot } from "@frontend/app/state/use-desktop-state";
 import { useI18n } from "@frontend/app/locale/locale-context";
-import { Tabs, TabsList, TabsTrigger, TabsContent } from "@frontend/shadcn/tabs";
-import { Tooltip, TooltipContent, TooltipTarget, TooltipTrigger } from "@frontend/shadcn/tooltip";
+import { Tabs, TabsList, TabsTrigger, TabsContent } from "@frontend/widgets/tabs";
+import { Tooltip, TooltipContent, TooltipTarget, TooltipTrigger } from "@frontend/widgets/tooltip";
 import { AppConfirmDialog } from "@frontend/widgets/app-alert-dialog";
 import { AgentConversation } from "./agent-conversation";
 import { AgentPreviewPage } from "./agent-preview";

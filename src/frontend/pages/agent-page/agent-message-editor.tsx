@@ -47,7 +47,7 @@ import {
 } from "@shared/agent";
 import { useAppearance } from "@frontend/app/appearance/appearance-context";
 import { useI18n } from "@frontend/app/locale/locale-context";
-import { Tooltip, TooltipContent, TooltipTrigger, TooltipTarget } from "@frontend/shadcn/tooltip";
+import { Tooltip, TooltipContent, TooltipTrigger, TooltipTarget } from "@frontend/widgets/tooltip";
 import { AppButton } from "@frontend/widgets/app-button";
 import {
   create_app_editor_text_hover_extension,

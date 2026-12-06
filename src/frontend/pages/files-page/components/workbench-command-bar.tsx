@@ -9,8 +9,8 @@ import type { ProjectTranslationStats } from "@shared/project-translation-stats"
 import { WorkbenchTranslationMenu } from "@frontend/pages/files-page/components/workbench-translation-menu";
 import { BatchTaskSummary } from "@frontend/features/batch-task/batch-task-summary";
 import { useModelSelection } from "@frontend/features/model-selection/use-model-selection";
-import { Spinner } from "@frontend/shadcn/spinner";
-import { Tooltip, TooltipContent, TooltipTarget, TooltipTrigger } from "@frontend/shadcn/tooltip";
+import { Spinner } from "@frontend/widgets/spinner";
+import { Tooltip, TooltipContent, TooltipTarget, TooltipTrigger } from "@frontend/widgets/tooltip";
 import { AppButton } from "@frontend/widgets/app-button";
 import {
   CommandBar,

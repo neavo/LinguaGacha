@@ -7,7 +7,7 @@ import { push_toast } from "@frontend/app/feedback/desktop-toast";
 import { useI18n } from "@frontend/app/locale/locale-context";
 import "@frontend/pages/game-font-page/game-font-page.css";
 import { useGameFontPageState } from "@frontend/pages/game-font-page/use-game-font-page-state";
-import { Spinner } from "@frontend/shadcn/spinner";
+import { Spinner } from "@frontend/widgets/spinner";
 import { AppConfirmDialog } from "@frontend/widgets/app-alert-dialog";
 import { AppButton } from "@frontend/widgets/app-button";
 import {

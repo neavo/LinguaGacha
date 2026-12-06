@@ -17,7 +17,7 @@ import {
   read_selected_model,
   type ModelSelectionController,
 } from "@frontend/features/model-selection/use-model-selection";
-import { Tooltip, TooltipContent, TooltipTrigger, TooltipTarget } from "@frontend/shadcn/tooltip";
+import { Tooltip, TooltipContent, TooltipTrigger, TooltipTarget } from "@frontend/widgets/tooltip";
 import { AppButton } from "@frontend/widgets/app-button";
 import {
   AppDropdownMenu,

@@ -1,9 +1,8 @@
 import * as React from "react";
 
-import { cn } from "@frontend/shadcn/classnames";
+import { cn } from "@frontend/widgets/classnames";
 import "@frontend/widgets/command-bar/command-bar.css";
-import { Card, CardContent } from "@frontend/shadcn/card";
-import { Separator } from "@frontend/shadcn/separator";
+import { Card, CardContent } from "@frontend/widgets/card/card";
 
 type CommandBarProps = React.ComponentProps<"section"> & {
   hint?: React.ReactNode;
@@ -28,19 +27,7 @@ function CommandBarHint({ className, ...props }: React.ComponentProps<"span">): 
   return <span className={cn("command-bar__hint", className)} {...props} />;
 }
 
-function CommandBarSeparatorPrimitive({
-  className,
-  ...props
-}: React.ComponentProps<typeof Separator>): React.JSX.Element {
-  return (
-    <Separator
-      orientation="vertical"
-      className={cn("command-bar__separator", className)}
-      {...props}
-    />
-  );
-}
-
+/** 承载页面顶部工具栏动作与右侧提示。 */
 export function CommandBar({
   className,
   hint,
@@ -59,17 +46,25 @@ export function CommandBar({
   );
 }
 
+/** 分隔工具栏内不同职责的按钮分组。 */
 export function CommandBarSeparator({
   className,
   ...props
-}: React.ComponentProps<typeof Separator>): React.JSX.Element {
-  return <CommandBarSeparatorPrimitive className={className} {...props} />;
+}: React.ComponentProps<"div">): React.JSX.Element {
+  return (
+    <div
+      role="separator"
+      aria-orientation="vertical"
+      className={cn("command-bar__separator", className)}
+      {...props}
+    />
+  );
 }
 
+/** 统一提供零间距动作组，避免每个页面重复声明连体按钮样式。 */
 export function CommandBarGroup({
   className,
   ...props
 }: React.ComponentProps<"div">): React.JSX.Element {
-  // 统一提供零间距动作组，避免每个页面重复声明连体按钮样式
   return <div className={cn("command-bar__group", className)} {...props} />;
 }

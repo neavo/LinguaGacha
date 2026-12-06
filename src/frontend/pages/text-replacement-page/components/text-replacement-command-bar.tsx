@@ -6,7 +6,7 @@ import {
   type QualityRuleEntryActions,
 } from "@frontend/features/quality-rule-editor/quality-rule-command-bar";
 import { BooleanSegmentedToggle } from "@frontend/widgets/boolean-segmented-toggle";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@frontend/shadcn/tooltip";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@frontend/widgets/tooltip";
 
 type TextReplacementCommandBarProps = Omit<QualityRuleCommandBarProps, "hint" | "entry_actions"> &
   Omit<QualityRuleEntryActions, "create_label"> & {

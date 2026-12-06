@@ -4,7 +4,7 @@ import { BookOpenText, Braces, Eraser, ListChecks, RefreshCcw } from "lucide-rea
 
 import { ITEM_MANUAL_STATUSES, type ItemManualStatus } from "@domain/item-kinds";
 import { useI18n } from "@frontend/app/locale/locale-context";
-import { Card } from "@frontend/shadcn/card";
+import { Card } from "@frontend/widgets/card/card";
 import {
   PROOFREADING_STATUS_LABEL_KEY_BY_CODE,
   PROOFREADING_WARNING_LABEL_KEY_BY_CODE,
@@ -19,9 +19,9 @@ import {
   type ProofreadingWarningCode,
   type ProofreadingItem,
 } from "@shared/proofreading/proofreading-types";
-import { Badge } from "@frontend/shadcn/badge";
+import { Badge } from "@frontend/widgets/badge/badge";
 import { AppButton } from "@frontend/widgets/app-button";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@frontend/shadcn/tooltip";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@frontend/widgets/tooltip";
 import { AppPageDialog } from "@frontend/widgets/app-page-dialog";
 import { AppContentState } from "@frontend/widgets/app-content-state";
 import {

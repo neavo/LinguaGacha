@@ -1,11 +1,11 @@
-import { badgeVariants } from "@frontend/shadcn/badge-variants";
+import { badge_class_name } from "@frontend/widgets/badge/badge-styles";
 import { type JSX, useEffect, useState } from "react";
 
 import "./batch-task-summary.css";
 
-import { cn } from "@frontend/shadcn/classnames";
+import { cn } from "@frontend/widgets/classnames";
 import type { BatchTaskSummaryDisplay } from "@frontend/features/batch-task/batch-task-display";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@frontend/shadcn/tooltip";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@frontend/widgets/tooltip";
 
 type BatchTaskSummaryProps = {
   class_name?: string;
@@ -41,7 +41,7 @@ export function BatchTaskSummary(props: BatchTaskSummaryProps): JSX.Element {
           <button
             type="button"
             className={cn(
-              props.variant === "capsule" && badgeVariants(),
+              props.variant === "capsule" && badge_class_name(),
               "batch-translation__summary",
               props.class_name,
               `batch-translation__summary--${props.variant}`,

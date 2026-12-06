@@ -6,8 +6,8 @@ import { useI18n } from "@frontend/app/locale/locale-context";
 import { ModelSelectionMenu } from "@frontend/features/model-selection/model-selection-menu";
 import type { ModelSelectionController } from "@frontend/features/model-selection/use-model-selection";
 import type { ProjectTranslationStats } from "@shared/project-translation-stats";
-import { Spinner } from "@frontend/shadcn/spinner";
-import { Tooltip, TooltipContent, TooltipTrigger, TooltipTarget } from "@frontend/shadcn/tooltip";
+import { Spinner } from "@frontend/widgets/spinner";
+import { Tooltip, TooltipContent, TooltipTrigger, TooltipTarget } from "@frontend/widgets/tooltip";
 import { AppButton } from "@frontend/widgets/app-button";
 import {
   AppDropdownMenu,

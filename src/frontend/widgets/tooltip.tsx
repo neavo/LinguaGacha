@@ -1,6 +1,6 @@
 import * as React from "react";
 import { Tooltip as TooltipPrimitive } from "@base-ui/react/tooltip";
-import { cn } from "@frontend/shadcn/classnames";
+import { cn } from "@frontend/widgets/classnames";
 import { useWindowDeactivation } from "@frontend/widgets/interactions/use-window-deactivation";
 
 const TOOLTIP_SIDE_OFFSET = 8; // 包含箭头向外伸出的 6px 与箭头尖端到触发器的 2px 留白。

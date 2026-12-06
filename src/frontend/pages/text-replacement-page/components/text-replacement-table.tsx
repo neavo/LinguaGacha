@@ -8,8 +8,8 @@ import type {
   TextReplacementHitBadgeState,
   TextReplacementVisibleEntry,
 } from "@frontend/pages/text-replacement-page/types";
-import { Card, CardContent } from "@frontend/shadcn/card";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@frontend/shadcn/tooltip";
+import { Card, CardContent } from "@frontend/widgets/card/card";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@frontend/widgets/tooltip";
 import { QualityRuleHitBadge } from "@frontend/features/quality-rule-editor/quality-rule-hit-badge";
 import { resolve_quality_rule_boolean_menu_state } from "@frontend/features/quality-rule-editor/quality-rule-selection";
 import { AppTable } from "@frontend/widgets/app-table/app-table";

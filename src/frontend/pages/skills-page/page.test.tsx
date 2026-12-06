@@ -2,7 +2,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { LocaleProvider } from "@frontend/app/locale/locale-provider";
-import { TooltipProvider } from "@frontend/shadcn/tooltip";
+import { TooltipProvider } from "@frontend/widgets/tooltip";
 import type { AgentSkillEntry, AgentSkillIdentity } from "@shared/agent-skills";
 import { SkillsPage } from "./page";
 import { zh_cn_knowledge_page } from "@shared/i18n/resources/zh-CN/knowledge-page";

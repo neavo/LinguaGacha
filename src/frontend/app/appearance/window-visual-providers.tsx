@@ -1,7 +1,7 @@
 import { AppearanceProvider } from "@frontend/app/appearance/appearance-provider";
 import { useAppearance } from "@frontend/app/appearance/appearance-context";
-import { Toaster } from "@frontend/shadcn/sonner";
-import { TooltipProvider } from "@frontend/shadcn/tooltip";
+import { DesktopToaster } from "@frontend/app/feedback/desktop-toaster";
+import { TooltipProvider } from "@frontend/widgets/tooltip";
 import type { JSX, ReactNode } from "react";
 
 /** 将已解析的窗口主题交给必须位于 AppearanceProvider 内部的视觉消费者。 */
@@ -11,7 +11,7 @@ function WindowVisualContent({ children }: { children: ReactNode }): JSX.Element
   return (
     <TooltipProvider delay={120}>
       {children}
-      <Toaster theme={resolved_theme} />
+      <DesktopToaster theme={resolved_theme} />
     </TooltipProvider>
   );
 }

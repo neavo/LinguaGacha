@@ -31,7 +31,7 @@ import { EditorSelection } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 
 import { build_project_translation_stats } from "@shared/project-translation-stats";
-import { TooltipProvider } from "@frontend/shadcn/tooltip";
+import { TooltipProvider } from "@frontend/widgets/tooltip";
 import type { ModelThinkingLevel } from "@domain/model";
 import type { AgentApprovalMode } from "@domain/setting";
 import type { SettingsSnapshotPayload } from "@frontend/app/state/desktop-state-context";

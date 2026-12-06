@@ -41,7 +41,7 @@ vi.mock("@frontend/widgets/setting-card-row/setting-card-row", () => {
   };
 });
 
-vi.mock("@frontend/shadcn/select", () => {
+vi.mock("@frontend/widgets/select", () => {
   return {
     Select: (props: {
       items: { value: string; label: string }[];

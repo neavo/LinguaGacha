@@ -1,4 +1,4 @@
-import { cn } from "@frontend/shadcn/classnames";
+import { cn } from "@frontend/widgets/classnames";
 
 /**
  * 提供键帽外观，按键行为与无障碍声明由消费方管理。

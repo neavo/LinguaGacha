@@ -3,7 +3,7 @@ import {
   get_shortcut_label,
   type ShortcutLabel,
 } from "@frontend/widgets/interactions/keyboard-shortcuts";
-import { Kbd } from "@frontend/shadcn/kbd";
+import { Kbd } from "@frontend/widgets/kbd";
 
 type ShortcutKbdProps = {
   action: ShortcutLabel;

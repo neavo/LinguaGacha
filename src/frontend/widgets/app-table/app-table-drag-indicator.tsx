@@ -1,7 +1,7 @@
 import { GripVertical } from "lucide-react";
 
 import { useI18n } from "@frontend/app/locale/locale-context";
-import { Tooltip, TooltipContent, TooltipTrigger, TooltipTarget } from "@frontend/shadcn/tooltip";
+import { Tooltip, TooltipContent, TooltipTrigger, TooltipTarget } from "@frontend/widgets/tooltip";
 import type { JSX, Ref } from "react";
 
 type AppTableDragIndicatorProps = {

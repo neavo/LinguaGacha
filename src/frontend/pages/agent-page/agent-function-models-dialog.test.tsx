@@ -2,7 +2,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ModelSelectionController } from "@frontend/features/model-selection/use-model-selection";
-import { TooltipProvider } from "@frontend/shadcn/tooltip";
+import { TooltipProvider } from "@frontend/widgets/tooltip";
 import { AgentFunctionModelsDialog } from "./agent-function-models-dialog";
 
 vi.mock("@frontend/app/locale/locale-context", () => ({

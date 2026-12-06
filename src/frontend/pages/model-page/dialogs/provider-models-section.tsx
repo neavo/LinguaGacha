@@ -27,8 +27,8 @@ import {
 import { useI18n, type LocaleKey } from "@frontend/app/locale/locale-context";
 import { LevelOptions } from "@frontend/features/model-selection/level-options";
 import { MODEL_THINKING_LEVEL_LABEL_KEY } from "@frontend/features/model-selection/model-selection-meta";
-import { Card } from "@frontend/shadcn/card";
-import { Tooltip, TooltipContent, TooltipTarget, TooltipTrigger } from "@frontend/shadcn/tooltip";
+import { Card } from "@frontend/widgets/card/card";
+import { Tooltip, TooltipContent, TooltipTarget, TooltipTrigger } from "@frontend/widgets/tooltip";
 import { AppButton } from "@frontend/widgets/app-button";
 import {
   AppDropdownMenu,

@@ -38,11 +38,12 @@
 }
 
 .command-bar__separator {
+  flex-shrink: 0;
   height: var(--ui-toolbar-separator-height);
   width: calc(
     var(--ui-toolbar-separator-line-width) + (var(--ui-toolbar-separator-padding-inline) * 2)
   );
-  align-self: center !important;
+  align-self: center;
   margin-block: auto;
   margin-inline: 0;
   background: linear-gradient(

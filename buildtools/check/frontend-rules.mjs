@@ -1,11 +1,6 @@
 import path from "node:path";
 
-import {
-  find_pattern_errors,
-  is_test_file,
-  is_typescript_source,
-  to_relative_path,
-} from "./core.mjs";
+import { find_pattern_errors, is_test_file, is_typescript_source } from "./core.mjs";
 
 const ALLOWED_GUI_CONTRACT_IMPORTS = new Set([
   "@gui/bridge-api",
@@ -16,19 +11,11 @@ const ALLOWED_GUI_CONTRACT_IMPORTS = new Set([
 
 const DESKTOP_API_RELATIVE_PATH = "src/frontend/app/desktop/desktop-api.ts";
 const TOKEN_OWNER_RELATIVE_PATH = "src/frontend/index.css";
-const APP_BUTTON_RELATIVE_PATH = "src/frontend/widgets/app-button.tsx";
-const PX_FIRST_SCOPE_PREFIXES = [
+const FRONTEND_STYLE_SCOPE_PREFIXES = [
   "src/frontend/app/",
   "src/frontend/features/",
   "src/frontend/pages/",
   "src/frontend/widgets/",
-];
-const RENDERER_RADIUS_SCOPE_PREFIXES = [
-  "src/frontend/app/",
-  "src/frontend/features/",
-  "src/frontend/pages/",
-  "src/frontend/widgets/",
-  "src/frontend/shadcn/",
 ];
 
 const JSX_VISIBLE_TEXT_PATTERN = />[^<>{]*\p{Script=Han}[^<>{]*</gu;
@@ -79,7 +66,14 @@ function create_legacy_frontend_project_directory_rule() {
         if (relative_path.startsWith("src/frontend/lib/")) {
           errors.push({
             message:
-              "src/frontend/lib 是已废弃通用工具桶；请按所有权放入 app、features、widgets、ui、pages 或 shared",
+              "src/frontend/lib 是已废弃通用工具桶；请按所有权放入 app、features、widgets、pages 或 shared",
+            relative_path,
+          });
+        }
+        if (relative_path.startsWith("src/frontend/shadcn/")) {
+          errors.push({
+            message:
+              "src/frontend/shadcn 已拆除；基础与复用控件请按所有权放入 widgets、app、features 或 pages",
             relative_path,
           });
         }
@@ -422,14 +416,6 @@ function validate_renderer_import(context, file_path, specifier) {
     return "renderer 只能通过共享契约与后端通信";
   }
 
-  if (
-    specifier === "@frontend/shadcn/button" &&
-    to_relative_path(project_root, file_path) !== APP_BUTTON_RELATIVE_PATH &&
-    !to_relative_path(project_root, file_path).startsWith("src/frontend/shadcn/")
-  ) {
-    return "业务 renderer 只能通过 widgets/app-button.tsx 使用产品按钮入口";
-  }
-
   if (ALLOWED_GUI_CONTRACT_IMPORTS.has(specifier)) return null;
   const resolved_path = context.resolve_import(file_path, specifier);
   if (resolved_path === null) {
@@ -489,20 +475,20 @@ function is_frontend_production_tsx(file_path) {
   return file_path.endsWith(".tsx") && is_frontend_production_source(file_path);
 }
 
-/** 尺寸规则覆盖产品布局和全局样式入口。 */
+/** 尺寸规则覆盖前端源码与全局样式入口。 */
 function is_px_first_literal_scope(relative_path) {
   return (
     relative_path === TOKEN_OWNER_RELATIVE_PATH ||
-    PX_FIRST_SCOPE_PREFIXES.some((prefix) => relative_path.startsWith(prefix))
+    FRONTEND_STYLE_SCOPE_PREFIXES.some((prefix) => relative_path.startsWith(prefix))
   );
 }
 
-/** 样式消费规则覆盖产品与基础控件源码，排除测试。 */
+/** 样式消费规则覆盖全部前端源码，排除测试。 */
 function is_renderer_style_scope(relative_path, file_path) {
   return (
     !is_test_file(file_path) &&
     /\.(css|ts|tsx)$/.test(file_path) &&
-    RENDERER_RADIUS_SCOPE_PREFIXES.some((prefix) => relative_path.startsWith(prefix))
+    FRONTEND_STYLE_SCOPE_PREFIXES.some((prefix) => relative_path.startsWith(prefix))
   );
 }
 
