@@ -20,7 +20,7 @@ import {
   AppDropdownMenuItem,
   AppDropdownMenuTrigger,
 } from "@frontend/widgets/app-dropdown-menu";
-import { Tooltip, TooltipContent, TooltipTarget, TooltipTrigger } from "@frontend/shadcn/tooltip";
+import { Tooltip, TooltipContent, TooltipTarget, TooltipTrigger } from "@frontend/widgets/tooltip";
 import { push_error_toast, push_toast } from "@frontend/app/feedback/desktop-toast";
 import type { ProjectStore } from "@frontend/app/state/project-store-registry";
 import type { AgentChatStore } from "@frontend/app/session/agent/agent-chat-store";

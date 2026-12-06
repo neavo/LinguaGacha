@@ -2,7 +2,7 @@ import type { JSX, ReactNode } from "react";
 import { Toggle } from "@base-ui/react/toggle";
 import { ToggleGroup } from "@base-ui/react/toggle-group";
 
-import { cn } from "@frontend/shadcn/classnames";
+import { cn } from "@frontend/widgets/classnames";
 
 export type SegmentedToggleOption<Value extends string> = {
   value: Value;

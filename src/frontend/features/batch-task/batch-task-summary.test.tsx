@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { BatchTaskSummary } from "@frontend/features/batch-task/batch-task-summary";
 import type { BatchTaskSummaryDisplay } from "@frontend/features/batch-task/batch-task-display";
-import { TooltipProvider } from "@frontend/shadcn/tooltip";
+import { TooltipProvider } from "@frontend/widgets/tooltip";
 
 const running_display: BatchTaskSummaryDisplay = {
   status_text: "翻译中",

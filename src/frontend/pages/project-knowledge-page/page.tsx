@@ -6,7 +6,7 @@ import { useProjectFetch } from "@frontend/app/state/use-project-fetch";
 import { useI18n } from "@frontend/app/locale/locale-context";
 import { usePageLeave } from "@frontend/app/navigation/page-leave-context";
 import { useDesktopState } from "@frontend/app/state/use-desktop-state";
-import { Card } from "@frontend/shadcn/card";
+import { Card } from "@frontend/widgets/card/card";
 import { AppButton } from "@frontend/widgets/app-button";
 import { AppContentState } from "@frontend/widgets/app-content-state";
 import { AppEditor } from "@frontend/widgets/app-editor/app-editor";

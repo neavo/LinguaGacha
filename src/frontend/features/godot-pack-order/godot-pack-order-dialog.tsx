@@ -4,10 +4,10 @@ import { useSortable } from "@dnd-kit/react/sortable";
 import { GripVertical } from "lucide-react";
 import type { GodotPackPreview } from "@shared/godot";
 import { useI18n } from "@frontend/app/locale/locale-context";
-import { Card, CardTitle } from "@frontend/shadcn/card";
+import { Card, CardTitle } from "@frontend/widgets/card/card";
 import { AppPageDialog } from "@frontend/widgets/app-page-dialog";
 import { AppButton } from "@frontend/widgets/app-button";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@frontend/shadcn/tooltip";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@frontend/widgets/tooltip";
 import { useReorder } from "@frontend/widgets/interactions/use-reorder";
 import {
   SORTABLE_OPTIONS,

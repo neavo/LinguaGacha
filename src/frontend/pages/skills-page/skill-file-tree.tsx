@@ -13,7 +13,7 @@ import {
 } from "lucide-react";
 import { useI18n } from "@frontend/app/locale/locale-context";
 import { AppButton } from "@frontend/widgets/app-button";
-import { Tooltip, TooltipContent, TooltipTarget, TooltipTrigger } from "@frontend/shadcn/tooltip";
+import { Tooltip, TooltipContent, TooltipTarget, TooltipTrigger } from "@frontend/widgets/tooltip";
 import { AppConfirmDialog } from "@frontend/widgets/app-alert-dialog";
 import { SkillEntryNameDialog } from "./skill-entry-name-dialog";
 import type { AgentSkillFileChange, AgentSkillFileEntry } from "@shared/agent-skills";

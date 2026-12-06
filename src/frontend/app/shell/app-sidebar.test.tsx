@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { AppLanguage } from "@domain/app-language";
 import { LocaleProvider } from "@frontend/app/locale/locale-provider";
-import { TooltipProvider } from "@frontend/shadcn/tooltip";
+import { TooltipProvider } from "@frontend/widgets/tooltip";
 import { NAVIGATION_GROUPS } from "@frontend/app/navigation/schema";
 import { AppSidebar } from "./app-sidebar";
 

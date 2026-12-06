@@ -3,7 +3,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { create_text_resolver } from "@shared/i18n";
 import { LocaleProvider } from "@frontend/app/locale/locale-provider";
-import { TooltipProvider } from "@frontend/shadcn/tooltip";
+import { TooltipProvider } from "@frontend/widgets/tooltip";
 import { SkillFileTree } from "./skill-file-tree";
 
 describe("技能文件树", () => {

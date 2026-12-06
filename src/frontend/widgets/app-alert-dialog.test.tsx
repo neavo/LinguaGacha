@@ -12,7 +12,7 @@ vi.mock("@frontend/app/locale/locale-context", () => {
   };
 });
 
-vi.mock("@frontend/shadcn/spinner", () => {
+vi.mock("@frontend/widgets/spinner", () => {
   return {
     Spinner: () => <span data-testid="spinner" />,
   };

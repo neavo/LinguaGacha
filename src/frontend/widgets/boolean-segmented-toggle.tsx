@@ -1,6 +1,6 @@
 import type { JSX } from "react";
 import { useI18n } from "@frontend/app/locale/locale-context";
-import { SegmentedToggle } from "@frontend/shadcn/segmented-toggle";
+import { SegmentedToggle } from "@frontend/widgets/segmented-toggle";
 
 type BooleanSegmentedToggleProps = {
   aria_label: string;

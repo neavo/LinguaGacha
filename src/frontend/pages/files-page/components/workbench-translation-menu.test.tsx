@@ -42,7 +42,7 @@ vi.mock("@frontend/widgets/segmented-progress/segmented-progress", () => ({
   SegmentedProgress: () => <div data-testid="segmented-progress" />,
 }));
 
-vi.mock("@frontend/shadcn/tooltip", () => ({
+vi.mock("@frontend/widgets/tooltip", () => ({
   Tooltip: (props: { children?: ReactNode; render?: ReactNode }) => (
     <>{props.render ?? props.children}</>
   ),

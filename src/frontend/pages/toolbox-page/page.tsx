@@ -5,8 +5,7 @@ import { useAppNavigation } from "@frontend/app/navigation/navigation-context";
 import type { RouteId } from "@frontend/app/navigation/types";
 import { useI18n, type LocaleKey } from "@frontend/app/locale/locale-context";
 import "@frontend/pages/toolbox-page/toolbox-page.css";
-import { Card, CardContent, CardHeader, CardTitle } from "@frontend/shadcn/card";
-import { Separator } from "@frontend/shadcn/separator";
+import { Card, CardContent, CardHeader, CardTitle } from "@frontend/widgets/card/card";
 
 /** 入口只描述文案与目标路由，工具逻辑由目标页面拥有。 */
 type ToolboxEntry = {
@@ -51,7 +50,7 @@ export function ToolboxPage(): JSX.Element {
               <CardTitle className="toolbox-page__card-title">{t(entry.title_key)}</CardTitle>
               <CircleChevronRight className="toolbox-page__card-icon" aria-hidden="true" />
             </CardHeader>
-            <Separator className="toolbox-page__separator" />
+            <div role="separator" className="toolbox-page__separator" />
             <CardContent className="toolbox-page__card-content">
               <p className="toolbox-page__description">{t(entry.description_key)}</p>
             </CardContent>

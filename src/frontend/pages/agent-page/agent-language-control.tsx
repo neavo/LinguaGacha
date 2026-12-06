@@ -16,7 +16,7 @@ import { is_runtime_busy } from "@frontend/app/state/runtime-activity-store";
 import { useDesktopState } from "@frontend/app/state/use-desktop-state";
 import { save_project_language_preference } from "@frontend/features/project-language/project-language-preference";
 import { ProjectLanguageDialog } from "@frontend/features/project-language/project-language-dialog";
-import { Tooltip, TooltipContent, TooltipTarget, TooltipTrigger } from "@frontend/shadcn/tooltip";
+import { Tooltip, TooltipContent, TooltipTarget, TooltipTrigger } from "@frontend/widgets/tooltip";
 import { AppButton } from "@frontend/widgets/app-button";
 
 /** 底栏读取已提交的工程语言。弹窗草稿经统一写入口提交。 */

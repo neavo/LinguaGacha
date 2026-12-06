@@ -6,7 +6,7 @@ import { type JSX, useEffect, useMemo, useState } from "react";
 import { Check, LoaderCircle, Minus } from "lucide-react";
 
 import { useI18n } from "@frontend/app/locale/locale-context";
-import { Card } from "@frontend/shadcn/card";
+import { Card } from "@frontend/widgets/card/card";
 import {
   PROOFREADING_OUTCOME_GROUP_LABEL_KEY_BY_CODE,
   PROOFREADING_STATUS_LABEL_KEY_BY_CODE,
@@ -17,10 +17,10 @@ import {
   PROOFREADING_OUTCOME_GROUPS,
   type ProofreadingFilterPanelState,
 } from "@shared/proofreading/proofreading-types";
-import { Badge } from "@frontend/shadcn/badge";
+import { Badge } from "@frontend/widgets/badge/badge";
 import { AppButton } from "@frontend/widgets/app-button";
-import { Input } from "@frontend/shadcn/input";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@frontend/shadcn/tooltip";
+import { Input } from "@frontend/widgets/input";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@frontend/widgets/tooltip";
 import { AppPageDialog } from "@frontend/widgets/app-page-dialog";
 
 type ProofreadingFilterDialogProps = {

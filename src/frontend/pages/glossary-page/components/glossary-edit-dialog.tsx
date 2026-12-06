@@ -2,7 +2,7 @@ import { type JSX, useRef } from "react";
 import { CaseSensitive } from "lucide-react";
 
 import { useI18n } from "@frontend/app/locale/locale-context";
-import { Card } from "@frontend/shadcn/card";
+import { Card } from "@frontend/widgets/card/card";
 import type { GlossaryEntryDraft } from "@frontend/pages/glossary-page/types";
 import { BooleanSegmentedToggle } from "@frontend/widgets/boolean-segmented-toggle";
 import { AppEditor, type AppEditorHandle } from "@frontend/widgets/app-editor/app-editor";

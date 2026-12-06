@@ -18,7 +18,7 @@ import {
   type ReactNode,
 } from "react";
 
-import { cn } from "@frontend/shadcn/classnames";
+import { cn } from "@frontend/widgets/classnames";
 import { ArrowDownToLine, ArrowUpToLine } from "lucide-react";
 import { useI18n } from "@frontend/app/locale/locale-context";
 import {
@@ -27,7 +27,12 @@ import {
   AppContextMenuItem,
   AppContextMenuSeparator,
 } from "@frontend/widgets/app-context-menu";
-import { Table, TableBody, TableHeader, TableRow } from "@frontend/shadcn/table";
+import {
+  Table,
+  TableBody,
+  TableHeader,
+  TableRow,
+} from "@frontend/widgets/app-table/app-table-elements";
 import "@frontend/widgets/app-table/app-table.css";
 import { move_ordered_ids } from "@frontend/widgets/interactions/reorder";
 import {

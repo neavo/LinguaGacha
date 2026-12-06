@@ -26,7 +26,7 @@ import {
   type ModelSelectionMenuOption,
 } from "@frontend/features/model-selection/model-selection-meta";
 import type { ProviderEntrySnapshot } from "@shared/model-page";
-import { Tooltip, TooltipContent, TooltipTarget, TooltipTrigger } from "@frontend/shadcn/tooltip";
+import { Tooltip, TooltipContent, TooltipTarget, TooltipTrigger } from "@frontend/widgets/tooltip";
 import {
   AppDropdownMenu,
   AppDropdownMenuContent,

@@ -4,7 +4,7 @@ import { type JSX, type ReactNode } from "react";
 
 import type { ModelGroup } from "@domain/model";
 import { useI18n } from "@frontend/app/locale/locale-context";
-import { Card, CardContent } from "@frontend/shadcn/card";
+import { Card, CardContent } from "@frontend/widgets/card/card";
 
 const GROUP_DROP_PRIORITY = 0; // 低于芯片自身的 pointerIntersection (High)，仅承接卡片内间隙与折行留白。
 

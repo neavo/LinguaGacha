@@ -1,3 +1,46 @@
+@layer base {
+  [data-slot="table"] {
+    --table-divider-current: var(--ui-table-divider);
+    --table-divider-soft-current: var(--ui-table-divider-soft);
+    --table-head-height-current: var(--ui-table-head-height);
+    --table-row-height-current: var(--ui-table-row-height);
+    --table-cell-x-current: var(--ui-table-cell-x);
+    --table-hover-current: var(--ui-table-hover);
+    --table-selected-current: var(--ui-table-selected);
+  }
+
+  [data-slot="table-header"] > [data-slot="table-row"] {
+    border-bottom: 1px solid var(--table-divider-current);
+  }
+
+  [data-slot="table-head"] {
+    height: var(--table-head-height-current);
+    padding-inline: var(--table-cell-x-current);
+    font-size: var(--ui-font-size-12);
+    color: var(--muted-foreground);
+  }
+
+  [data-slot="table-body"] > [data-slot="table-row"] {
+    border-bottom: 1px solid var(--table-divider-current);
+  }
+
+  [data-slot="table-body"] > [data-slot="table-row"]:hover > [data-slot="table-cell"] {
+    background: var(--table-hover-current);
+  }
+
+  [data-slot="table-body"]
+    > [data-slot="table-row"][data-state="selected"]
+    > [data-slot="table-cell"] {
+    background: var(--table-selected-current);
+  }
+
+  [data-slot="table-cell"] {
+    height: var(--table-row-height-current);
+    padding-inline: var(--table-cell-x-current);
+    font-size: var(--ui-font-size-13);
+  }
+}
+
 .app-table {
   --app-table-header-bg: color-mix(in srgb, var(--card) 92%, var(--background) 8%);
   --app-table-header-divider: color-mix(in srgb, var(--ui-table-divider) 86%, var(--border) 14%);

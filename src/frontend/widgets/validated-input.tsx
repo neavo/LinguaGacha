@@ -8,8 +8,8 @@ import {
   InputGroupButton,
   InputGroupInput,
   InputGroupText,
-} from "@frontend/shadcn/input-group";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@frontend/shadcn/tooltip";
+} from "@frontend/widgets/input-group";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@frontend/widgets/tooltip";
 import "@frontend/widgets/validated-input.css";
 
 /** 提交被拦截时主动展开提示，实时校验沿用图标自身的悬停和聚焦交互。 */
@@ -28,11 +28,7 @@ export function FieldErrorAddon({ message, reveal = 0 }: { message: string; reve
       <TooltipTrigger
         id={id}
         render={
-          <InputGroupButton
-            size="icon-xs"
-            aria-label={message}
-            className="validated-input__warning"
-          >
+          <InputGroupButton aria-label={message} className="validated-input__warning">
             <TriangleAlert />
           </InputGroupButton>
         }
@@ -53,7 +49,7 @@ export function ValidatedInput({ error_message, reveal, className, suffix, ...in
     <InputGroup className={className}>
       <InputGroupInput {...input} aria-invalid={error_message ? true : undefined} />
       {(error_message || suffix) && (
-        <InputGroupAddon align="inline-end">
+        <InputGroupAddon>
           {error_message && <FieldErrorAddon message={error_message} reveal={reveal} />}
           {suffix && <InputGroupText>{suffix}</InputGroupText>}
         </InputGroupAddon>

@@ -14,10 +14,10 @@ import {
   type Ref,
 } from "react";
 
-import { cn } from "@frontend/shadcn/classnames";
+import { cn } from "@frontend/widgets/classnames";
 import { AppButton } from "@frontend/widgets/app-button";
-import { TableCell, TableHead, TableRow } from "@frontend/shadcn/table";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@frontend/shadcn/tooltip";
+import { TableCell, TableHead, TableRow } from "@frontend/widgets/app-table/app-table-elements";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@frontend/widgets/tooltip";
 import type {
   AppTableColumn,
   AppTableCellPayload,

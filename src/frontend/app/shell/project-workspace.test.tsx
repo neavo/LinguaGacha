@@ -14,7 +14,7 @@ import type { RouteId } from "@frontend/app/navigation/types";
 import { ProjectTranslationStatsContext } from "@frontend/app/session/project-translation-stats-context";
 import { ProjectStore } from "@frontend/app/state/project-store-registry";
 import { createRuntimeActivityStore } from "@frontend/app/state/runtime-activity-store";
-import { TooltipProvider } from "@frontend/shadcn/tooltip";
+import { TooltipProvider } from "@frontend/widgets/tooltip";
 
 const leave = vi.hoisted(() => vi.fn<() => Promise<boolean>>(async () => true));
 let runtime_activity: ReturnType<typeof createRuntimeActivityStore>;

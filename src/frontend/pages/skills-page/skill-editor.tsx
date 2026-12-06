@@ -12,7 +12,7 @@ import { usePageLeave } from "@frontend/app/navigation/page-leave-context";
 import { AppButton } from "@frontend/widgets/app-button";
 import { AppEditor } from "@frontend/widgets/app-editor/app-editor";
 import { AppContentState } from "@frontend/widgets/app-content-state";
-import { Card } from "@frontend/shadcn/card";
+import { Card } from "@frontend/widgets/card/card";
 import { SkillFileTree } from "./skill-file-tree";
 import { useSkillEditor } from "./use-skill-editor";
 import { skill_editor_extension } from "./skill-editor-extension";

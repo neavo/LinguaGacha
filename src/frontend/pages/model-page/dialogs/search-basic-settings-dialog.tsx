@@ -7,7 +7,7 @@ import { AppPageDialog } from "@frontend/widgets/app-page-dialog";
 import { AppButton } from "@frontend/widgets/app-button";
 import { SettingsList } from "@frontend/widgets/settings-list/settings-list";
 import { SettingCardRow } from "@frontend/widgets/setting-card-row/setting-card-row";
-import { Input } from "@frontend/shadcn/input";
+import { Input } from "@frontend/widgets/input";
 import { blur_active_element } from "../types";
 import { ModelFieldInput } from "./model-field-input";
 

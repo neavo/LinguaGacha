@@ -1,6 +1,6 @@
 import { type JSX, useRef } from "react";
 import { useI18n } from "@frontend/app/locale/locale-context";
-import { Card } from "@frontend/shadcn/card";
+import { Card } from "@frontend/widgets/card/card";
 import type { TextPreserveEntryDraft } from "@frontend/pages/text-preserve-page/types";
 import { AppEditor, type AppEditorHandle } from "@frontend/widgets/app-editor/app-editor";
 import { AppPageDialog } from "@frontend/widgets/app-page-dialog";

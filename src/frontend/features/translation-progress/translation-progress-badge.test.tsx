@@ -7,7 +7,7 @@ import {
   type ProjectTranslationStats,
 } from "@shared/project-translation-stats";
 import { LocaleProvider } from "@frontend/app/locale/locale-provider";
-import { TooltipProvider } from "@frontend/shadcn/tooltip";
+import { TooltipProvider } from "@frontend/widgets/tooltip";
 import { TranslationProgressBadge } from "./translation-progress-badge";
 
 it("按完成率显示进度，并在胶囊获得焦点时展示各类条目数", async () => {

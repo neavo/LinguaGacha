@@ -1,4 +1,4 @@
-import type { CSSProperties } from "react";
+import type { CSSProperties, JSX } from "react";
 import {
   CircleCheckIcon,
   InfoIcon,
@@ -8,7 +8,10 @@ import {
 } from "lucide-react";
 import { Toaster as Sonner, type ToasterProps } from "sonner";
 
-const Toaster = ({ ...props }: ToasterProps) => {
+import "./desktop-toaster.css";
+
+/** 渲染窗口共享的 Sonner 通知宿主，与桌面通知 API 共用统一样式约定。 */
+export function DesktopToaster(props: ToasterProps): JSX.Element {
   return (
     <Sonner
       position="top-center"
@@ -47,13 +50,9 @@ const Toaster = ({ ...props }: ToasterProps) => {
           info: "cn-toast--info",
           warning: "cn-toast--warning",
           error: "cn-toast--error",
-          loading: "cn-toast--loading",
-          default: "cn-toast--default",
         },
       }}
       {...props}
     />
   );
-};
-
-export { Toaster };
+}

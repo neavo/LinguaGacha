@@ -194,8 +194,7 @@ LinguaGacha 是一台面向长时间文本翻译与校对的本地桌面工作�
 样式资产遵循单一事实源与分层消费：
 
 - 全局 token 与明暗主题唯一定义于 [`src/frontend/index.css`](src/frontend/index.css)。
-- 基础控件原语由 [`src/frontend/shadcn/`](src/frontend/shadcn/) 承接。
-- 产品入口与可复用生产组件由 [`src/frontend/widgets/`](src/frontend/widgets/) 承接（例如业务按钮统一经 `AppButton` 入口）。
+- 基础控件与可复用生产组件统一由 [`src/frontend/widgets/`](src/frontend/widgets/) 承接（例如全站按钮统一由 [`AppButton`](src/frontend/widgets/app-button.tsx) 提供）。
 - [`src/frontend/app/shell/`](src/frontend/app/shell/)、`src/frontend/features/` 与 `src/frontend/pages/` 只消费全局 token，在各自所有权内组合布局与状态。
 
 **Key Characteristics:**
@@ -370,16 +369,16 @@ LinguaGacha 是一台面向长时间文本翻译与校对的本地桌面工作�
 
 ### Buttons & Inline Actions
 
-按钮手感紧凑、利落，业务代码统一通过 [`AppButton`](src/frontend/widgets/app-button.tsx) 消费，不直接导入底层 [`src/frontend/shadcn/button.tsx`](src/frontend/shadcn/button.tsx)。
+按钮手感紧凑、利落，全站统一由 [`AppButton`](src/frontend/widgets/app-button.tsx) 提供。
 
 | 变体 / 规格 | 表面与文字 | 关键细节 |
 |---|---|---|
 | `default` (Primary) | `primary` 底 + `primary-foreground` 文 | 仅用于主操作；悬停为 `primary` 90% 透明度 |
 | `secondary` | `secondary` 底 + `secondary-foreground` 文 | 悬停混入 5% 前景色 |
 | `outline` | 浅色 `background` + `border`；暗色 `input` 30% 底 | 悬停切至 `muted`（暗色 `input` 50% 底） |
-| `ghost` / `link` | 透明底；`link` 使用 `primary` 文 | `ghost` 悬停显现 `muted`；`link` 悬停下划线 |
+| `ghost` | 透明底 | 悬停显现 `muted` |
 | `destructive` | `failure` 10% 浅底 + `failure` 文 + `failure` 30% 边 | 暗色底面升至 20%，不做高饱和满铺警报按钮 |
-| 尺寸词表 | `xs` (`24px`)、`sm` (`28px`)、`default` (`32px`)、`lg` (`36px`)、`toolbar` (`36px`) | 默认 `13px` 字号、`10px` 水平内边距；`toolbar` 用 `12px` 字号与 `8px` 水平内边距 |
+| 尺寸词表 | `xs` (`24px`)、`sm` (`28px`)、`default` (`32px`)、`toolbar` (`36px`) | 默认 `13px` 字号、`10px` 水平内边距；`toolbar` 用 `12px` 字号与 `8px` 水平内边距 |
 
 - **交互反馈**：预留 `1px` 透明边框，`focus-visible` 切为 `ring` 边框；非弹出型按钮 `active` 轻微下压 `1px`。
 - **紧凑行内按钮** (`.inline-action-button`)：`24 × 24px` 仅图标入口，常态透明无边框，悬停或展开菜单时浮出 `0.5px` 细描边与 `8%` 前景自适应底色。

@@ -7,7 +7,7 @@ import { is_app_language, type AppLanguage } from "@domain/app-language";
 import { APP_LANGUAGE_DEFINITIONS } from "@domain/app-language";
 import { AppAppearanceMenu } from "@frontend/app/shell/app-appearance-menu";
 import { useI18n, type LocaleKey } from "@frontend/app/locale/locale-context";
-import { cn } from "@frontend/shadcn/classnames";
+import { cn } from "@frontend/widgets/classnames";
 import {
   AppDropdownMenu,
   AppDropdownMenuContent,

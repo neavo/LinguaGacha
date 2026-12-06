@@ -3,9 +3,9 @@ import * as React from "react";
 
 import { FieldErrorAddon } from "@frontend/widgets/validated-input";
 import "@frontend/widgets/search-bar/search-bar.css";
-import { cn } from "@frontend/shadcn/classnames";
+import { cn } from "@frontend/widgets/classnames";
 import { AppButton } from "@frontend/widgets/app-button";
-import { Card, CardContent } from "@frontend/shadcn/card";
+import { Card, CardContent } from "@frontend/widgets/card/card";
 import {
   AppDropdownMenu,
   AppDropdownMenuContent,
@@ -18,8 +18,8 @@ import {
   InputGroupAddon,
   InputGroupButton,
   InputGroupInput,
-} from "@frontend/shadcn/input-group";
-import { Tooltip, TooltipContent, TooltipTrigger, TooltipTarget } from "@frontend/shadcn/tooltip";
+} from "@frontend/widgets/input-group";
+import { Tooltip, TooltipContent, TooltipTrigger, TooltipTarget } from "@frontend/widgets/tooltip";
 
 export type SearchBarScopeOption<scope_value extends string = string> = {
   value: scope_value;
@@ -140,10 +140,9 @@ function SearchBarKeywordField(props: SearchBarKeywordFieldProps): React.JSX.Ele
         }}
       />
       {show_inline_controls ? (
-        <InputGroupAddon align="inline-end" className="search-bar__input-addon">
+        <InputGroupAddon className="search-bar__input-addon">
           {show_clear_keyword ? (
             <InputGroupButton
-              size="icon-xs"
               disabled={props.search_disabled}
               aria-label={props.clear_label}
               className="search-bar__clear-button"
@@ -285,13 +284,9 @@ function SearchBarReplaceField(props: SearchBarReplaceFieldProps): React.JSX.Ele
           props.on_replace_text_change(event.target.value);
         }}
       />
-      <InputGroupAddon
-        align="inline-end"
-        className="search-bar__input-addon search-bar__input-addon--replace"
-      >
+      <InputGroupAddon className="search-bar__input-addon search-bar__input-addon--replace">
         {show_clear_replace_text ? (
           <InputGroupButton
-            size="icon-xs"
             aria-label={props.replace_clear_label}
             className="search-bar__clear-button"
             onClick={() => {
@@ -306,7 +301,6 @@ function SearchBarReplaceField(props: SearchBarReplaceFieldProps): React.JSX.Ele
             render={
               <TooltipTarget>
                 <InputGroupButton
-                  size="icon-xs"
                   disabled={props.replace_submit_disabled}
                   aria-label={props.replace_next_label}
                   className="search-bar__replace-button"
@@ -328,7 +322,6 @@ function SearchBarReplaceField(props: SearchBarReplaceFieldProps): React.JSX.Ele
             render={
               <TooltipTarget>
                 <InputGroupButton
-                  size="icon-xs"
                   disabled={props.replace_submit_disabled}
                   aria-label={props.replace_all_label}
                   className="search-bar__replace-button"

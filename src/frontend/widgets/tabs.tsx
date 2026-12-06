@@ -1,14 +1,16 @@
 import type { JSX } from "react";
 import { Tabs as TabsPrimitive } from "@base-ui/react/tabs";
 
-import { cn } from "@frontend/shadcn/classnames";
+import { cn } from "@frontend/widgets/classnames";
 
+/** 承载同一对象内的局部视图标签容器。 */
 function Tabs({ className, ...props }: TabsPrimitive.Root.Props): JSX.Element {
   return (
     <TabsPrimitive.Root data-slot="tabs" className={cn("flex flex-col", className)} {...props} />
   );
 }
 
+/** 分段标签条，统一背景、内边距与紧凑高度。 */
 function TabsList({ className, ...props }: TabsPrimitive.List.Props): JSX.Element {
   return (
     <TabsPrimitive.List
@@ -22,6 +24,7 @@ function TabsList({ className, ...props }: TabsPrimitive.List.Props): JSX.Elemen
   );
 }
 
+/** 单个标签切换按钮，激活态浮出 `popover` 表面。 */
 function TabsTrigger({ className, ...props }: TabsPrimitive.Tab.Props): JSX.Element {
   return (
     <TabsPrimitive.Tab
@@ -35,6 +38,7 @@ function TabsTrigger({ className, ...props }: TabsPrimitive.Tab.Props): JSX.Elem
   );
 }
 
+/** 标签对应的内容面板，允许在弹性容器内收缩滚动。 */
 function TabsContent({ className, ...props }: TabsPrimitive.Panel.Props): JSX.Element {
   return (
     <TabsPrimitive.Panel

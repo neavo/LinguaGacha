@@ -4,9 +4,9 @@ import type { AgentResponseAnnotation } from "@shared/agent-reference";
 import { X } from "lucide-react";
 
 import { useI18n } from "@frontend/app/locale/locale-context";
-import { cn } from "@frontend/shadcn/classnames";
-import { Textarea } from "@frontend/shadcn/textarea";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@frontend/shadcn/tooltip";
+import { cn } from "@frontend/widgets/classnames";
+import { Textarea } from "@frontend/widgets/textarea";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@frontend/widgets/tooltip";
 import { AppButton } from "@frontend/widgets/app-button";
 import { ShortcutKbd, ShortcutTooltipRow } from "@frontend/widgets/interactions/shortcut-kbd";
 

@@ -3,7 +3,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { AGENT_COMPACTION_RESERVE_TOKENS } from "@domain/model-agent";
-import { TooltipProvider } from "@frontend/shadcn/tooltip";
+import { TooltipProvider } from "@frontend/widgets/tooltip";
 import { create_model_entry_snapshot } from "@frontend/pages/model-page/model-test-fixture";
 import { ModelEditDialog } from "./model-edit-dialog";
 

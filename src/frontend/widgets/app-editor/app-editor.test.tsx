@@ -24,7 +24,7 @@ vi.mock("@frontend/app/locale/locale-context", () => ({
   }),
 }));
 
-vi.mock("@frontend/shadcn/tooltip", () => ({
+vi.mock("@frontend/widgets/tooltip", () => ({
   Tooltip: (props: { children: ReactNode }) => <>{props.children}</>,
   TooltipTrigger: (props: { render: ReactNode }) => <>{props.render}</>,
   TooltipContent: (props: { children: ReactNode }) => <>{props.children}</>,

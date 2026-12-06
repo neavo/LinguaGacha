@@ -3,7 +3,7 @@ import { Icon } from "lucide-react";
 import type { AgentSkillSnapshot } from "@shared/agent";
 import type { AgentReference } from "@shared/agent-reference";
 import { useI18n } from "@frontend/app/locale/locale-context";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@frontend/shadcn/tooltip";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@frontend/widgets/tooltip";
 import { AppContextMenuItem } from "@frontend/widgets/app-context-menu";
 import {
   agent_reference_icons,

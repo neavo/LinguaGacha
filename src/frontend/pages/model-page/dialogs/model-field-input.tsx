@@ -1,7 +1,7 @@
 import { type ComponentProps, useState } from "react";
 import { ValidatedInput } from "@frontend/widgets/validated-input";
 import { useFieldValidation } from "@frontend/widgets/use-field-validation";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@frontend/shadcn/tooltip";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@frontend/widgets/tooltip";
 
 type ModelFieldInputProps = Omit<
   ComponentProps<"input">,

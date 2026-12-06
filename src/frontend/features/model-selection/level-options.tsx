@@ -1,5 +1,5 @@
 import { Fragment, type ReactElement } from "react";
-import { Tooltip, TooltipTrigger, TooltipContent } from "@frontend/shadcn/tooltip";
+import { Tooltip, TooltipTrigger, TooltipContent } from "@frontend/widgets/tooltip";
 
 /** 两种菜单保留各自的键盘语义，共用默认项的排序、分隔和说明。 */
 export function LevelOptions<Level extends string>(props: {

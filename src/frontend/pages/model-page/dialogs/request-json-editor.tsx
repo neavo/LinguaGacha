@@ -1,5 +1,5 @@
 import { is_json_record, type JsonRecord } from "@domain/json";
-import { Card, CardContent, CardDescription, CardTitle } from "@frontend/shadcn/card";
+import { Card, CardContent, CardDescription, CardTitle } from "@frontend/widgets/card/card";
 import { AppEditor } from "@frontend/widgets/app-editor/app-editor";
 import { BooleanSegmentedToggle } from "@frontend/widgets/boolean-segmented-toggle";
 import { type JSX, useMemo, useState } from "react";

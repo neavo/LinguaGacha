@@ -13,7 +13,7 @@ import { EditorView } from "@codemirror/view";
 import { LocaleProvider } from "@frontend/app/locale/locale-provider";
 import { PageLeaveProvider } from "@frontend/app/navigation/page-leave-provider";
 import { AppearanceContext } from "@frontend/app/appearance/appearance-context";
-import { TooltipProvider } from "@frontend/shadcn/tooltip";
+import { TooltipProvider } from "@frontend/widgets/tooltip";
 import { SkillEditor } from "./skill-editor";
 import { DesktopApiError } from "@frontend/app/desktop/desktop-api";
 import type { AgentSkillDocument, AgentSkillIdentity } from "@shared/agent-skills";

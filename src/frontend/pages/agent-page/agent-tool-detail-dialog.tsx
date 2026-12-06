@@ -5,7 +5,7 @@ import { Image } from "lucide-react";
 import type { AgentToolEntry } from "@shared/agent";
 import { useI18n } from "@frontend/app/locale/locale-context";
 import { useAgentChatId, useAgentRunOutput } from "@frontend/app/session/agent/agent-chat-context";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@frontend/shadcn/tabs";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@frontend/widgets/tabs";
 import { AppEditor } from "@frontend/widgets/app-editor/app-editor";
 import { AppPageDialog } from "@frontend/widgets/app-page-dialog";
 import { AppContentState } from "@frontend/widgets/app-content-state";

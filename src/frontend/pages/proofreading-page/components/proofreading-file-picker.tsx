@@ -1,11 +1,11 @@
-import { Tooltip, TooltipContent, TooltipTrigger } from "@frontend/shadcn/tooltip";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@frontend/widgets/tooltip";
 import { type JSX, useMemo, useState } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { Popover } from "@base-ui/react/popover";
 import { ChevronDown, ChevronRight, File, Files, Folder, FolderOpen } from "lucide-react";
 import { useI18n } from "@frontend/app/locale/locale-context";
 import { AppButton } from "@frontend/widgets/app-button";
-import { Badge } from "@frontend/shadcn/badge";
+import { Badge } from "@frontend/widgets/badge/badge";
 import type {
   ProofreadingFile,
   ProofreadingFileSelection,

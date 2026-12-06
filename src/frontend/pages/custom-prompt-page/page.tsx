@@ -7,7 +7,7 @@ import { CustomPromptCommandBar } from "@frontend/pages/custom-prompt-page/compo
 import { CustomPromptConfirmDialog } from "@frontend/pages/custom-prompt-page/components/custom-prompt-confirm-dialog";
 import { PresetNameDialog } from "@frontend/features/preset-editor/preset-name-dialog";
 import { useCustomPromptPageState } from "@frontend/pages/custom-prompt-page/use-custom-prompt-page-state";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@frontend/shadcn/tooltip";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@frontend/widgets/tooltip";
 import { AppEditor } from "@frontend/widgets/app-editor/app-editor";
 
 /** 将多行模板压入只读预览条。 */

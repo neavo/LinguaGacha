@@ -5,7 +5,7 @@ import { DesktopApiError } from "@frontend/app/desktop/desktop-api";
 import { LocaleProvider } from "@frontend/app/locale/locale-provider";
 import type { AgentDecisionCountdownSnapshot } from "@frontend/app/session/agent/agent-decision-countdown";
 import { ProjectStore } from "@frontend/app/state/project-store-registry";
-import { TooltipProvider } from "@frontend/shadcn/tooltip";
+import { TooltipProvider } from "@frontend/widgets/tooltip";
 import { create_text_resolver } from "@shared/i18n";
 import { build_project_translation_stats } from "@shared/project-translation-stats";
 import type { ProjectActivity } from "@shared/runtime-activity";

@@ -9,7 +9,7 @@ import {
 } from "@frontend/app/state/model-auth-store";
 import { create_provider_snapshot } from "@frontend/pages/model-page/model-test-fixture";
 import { LocaleProvider } from "@frontend/app/locale/locale-provider";
-import { TooltipProvider } from "@frontend/shadcn/tooltip";
+import { TooltipProvider } from "@frontend/widgets/tooltip";
 import { LlmProviderChip } from "./model-item-chip";
 
 describe("LlmProviderChip", () => {

@@ -1,8 +1,8 @@
 import { Select as SelectPrimitive } from "@base-ui/react/select";
-
-import { cn } from "@frontend/shadcn/classnames";
-import { FIELD_CONTROL_CLASS } from "@frontend/shadcn/field-styles";
 import { ChevronDownIcon, ChevronUpIcon } from "lucide-react";
+
+import { cn } from "@frontend/widgets/classnames";
+import { FIELD_CONTROL_CLASS } from "@frontend/widgets/field-styles";
 
 /** 保留底层泛型值和受控选择协议。 */
 function Select<Value = string>(props: SelectPrimitive.Root.Props<Value>) {
@@ -59,31 +59,27 @@ function SelectTrigger({
 
 const SELECT_SIDE_OFFSET = 4; // 浮动弹层与触发器之间的垂直间距。
 
-/** 弹层至少与入口等宽，内容可扩宽；浮动模式保留间距，选项对齐模式沿用原定位。 */
+/** 弹层至少与触发器等宽，内容更长时可自动扩宽。 */
 function SelectContent({
   className,
   children,
-  position = "popper",
   align = "center",
   ...props
 }: SelectPrimitive.Popup.Props & {
-  position?: "popper" | "item-aligned";
   align?: SelectPrimitive.Positioner.Props["align"];
 }) {
-  const alignItemWithTrigger = position === "item-aligned";
   return (
     <SelectPrimitive.Portal>
       <SelectPrimitive.Positioner
         align={align}
-        alignItemWithTrigger={alignItemWithTrigger}
-        sideOffset={alignItemWithTrigger ? 0 : SELECT_SIDE_OFFSET}
+        alignItemWithTrigger={false}
+        sideOffset={SELECT_SIDE_OFFSET}
         className="isolate z-(--ui-layer-popover) [-webkit-app-region:no-drag]"
       >
         <SelectPrimitive.Popup
           data-slot="select-content"
-          data-align-trigger={alignItemWithTrigger}
           className={cn(
-            "cn-menu-target cn-menu-translucent relative isolate max-h-(--available-height) w-max min-w-(--anchor-width) max-w-(--available-width) origin-(--transform-origin) overflow-x-hidden overflow-y-auto rounded-lg bg-popover text-popover-foreground shadow-md ring-1 ring-foreground/10 duration-100 data-[align-trigger=true]:animate-none data-[side=bottom]:slide-in-from-top-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95",
+            "relative isolate max-h-(--available-height) w-max min-w-(--anchor-width) max-w-(--available-width) origin-(--transform-origin) overflow-x-hidden overflow-y-auto rounded-lg bg-popover text-popover-foreground shadow-md ring-1 ring-foreground/10 duration-100 data-[side=bottom]:slide-in-from-top-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95",
             className,
           )}
           {...props}
@@ -94,17 +90,6 @@ function SelectContent({
         </SelectPrimitive.Popup>
       </SelectPrimitive.Positioner>
     </SelectPrimitive.Portal>
-  );
-}
-
-/** 为分组标题提供与选项区分的弱化样式。 */
-function SelectLabel({ className, ...props }: SelectPrimitive.GroupLabel.Props) {
-  return (
-    <SelectPrimitive.GroupLabel
-      data-slot="select-label"
-      className={cn("px-1.5 py-1 text-xs text-muted-foreground", className)}
-      {...props}
-    />
   );
 }
 
@@ -123,17 +108,6 @@ function SelectItem({ className, children, ...props }: SelectPrimitive.Item.Prop
         {children}
       </SelectPrimitive.ItemText>
     </SelectPrimitive.Item>
-  );
-}
-
-/** 沿用菜单分隔线的间距和颜色。 */
-function SelectSeparator({ className, ...props }: SelectPrimitive.Separator.Props) {
-  return (
-    <SelectPrimitive.Separator
-      data-slot="select-separator"
-      className={cn("pointer-events-none -mx-1 my-1 h-px bg-border", className)}
-      {...props}
-    />
   );
 }
 
@@ -169,15 +143,4 @@ function SelectScrollDownButton({ className, ...props }: SelectPrimitive.ScrollD
   );
 }
 
-export {
-  Select,
-  SelectContent,
-  SelectGroup,
-  SelectItem,
-  SelectLabel,
-  SelectScrollDownButton,
-  SelectScrollUpButton,
-  SelectSeparator,
-  SelectTrigger,
-  SelectValue,
-};
+export { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue };

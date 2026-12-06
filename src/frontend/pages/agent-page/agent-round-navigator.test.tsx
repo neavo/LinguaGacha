@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentEntry, AgentEntryStatus } from "@shared/agent";
 import { AgentChatStoreContext } from "@frontend/app/session/agent/agent-chat-context";
 import { AgentChatStore } from "@frontend/app/session/agent/agent-chat-store";
-import { TooltipProvider } from "@frontend/shadcn/tooltip";
+import { TooltipProvider } from "@frontend/widgets/tooltip";
 import { AgentRoundNavigator } from "./agent-round-navigator";
 
 vi.mock("@frontend/app/locale/locale-context", () => ({

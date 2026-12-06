@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { ProofreadingTable } from "@frontend/pages/proofreading-page/components/proofreading-table";
 import type { ProofreadingClientItem } from "@shared/proofreading/proofreading-types";
-import { TooltipProvider } from "@frontend/shadcn/tooltip";
+import { TooltipProvider } from "@frontend/widgets/tooltip";
 vi.mock("@frontend/app/locale/locale-context", () => {
   return {
     useI18n: () => {

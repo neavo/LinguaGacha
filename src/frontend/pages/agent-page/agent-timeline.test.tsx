@@ -14,7 +14,7 @@ import type {
   AgentEntryStatus,
   AgentToolEntry,
 } from "@shared/agent";
-import { TooltipProvider } from "@frontend/shadcn/tooltip";
+import { TooltipProvider } from "@frontend/widgets/tooltip";
 
 const push_toast = vi.hoisted(() => vi.fn());
 vi.mock("@frontend/app/feedback/desktop-toast", () => ({

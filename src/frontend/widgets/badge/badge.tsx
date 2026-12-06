@@ -1,19 +1,18 @@
 import * as React from "react";
-import type { VariantProps } from "class-variance-authority";
-import { cn } from "@frontend/shadcn/classnames";
-import { badgeVariants } from "./badge-variants";
+
+import { badge_class_name, type BadgeTone } from "./badge-styles";
 
 /** 透传原生 span 属性，供 Tooltip、姓名和状态提示共用。 */
 function Badge({
   className,
   tone = "neutral",
   ...props
-}: React.ComponentProps<"span"> & VariantProps<typeof badgeVariants>) {
+}: React.ComponentProps<"span"> & { tone?: BadgeTone }) {
   return (
     <span
       data-slot="badge"
       data-tone={tone}
-      className={cn(badgeVariants({ tone }), className)}
+      className={badge_class_name(tone, className)}
       {...props}
     />
   );

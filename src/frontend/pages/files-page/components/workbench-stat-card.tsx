@@ -1,6 +1,6 @@
 import type { JSX } from "react";
-import { Card, CardContent, CardTitle } from "@frontend/shadcn/card";
-import { cn } from "@frontend/shadcn/classnames";
+import { Card, CardContent, CardTitle } from "@frontend/widgets/card/card";
+import { cn } from "@frontend/widgets/classnames";
 
 type WorkbenchStatCardProps = {
   title: string;

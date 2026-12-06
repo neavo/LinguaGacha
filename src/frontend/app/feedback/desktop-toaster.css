@@ -1,0 +1,99 @@
+@layer components {
+  [data-sonner-toaster] {
+    font-family: var(--ui-font-family-base);
+  }
+
+  [data-sonner-toast] {
+    font-family: var(--ui-font-family-base);
+  }
+
+  .cn-toast {
+    border: 1px solid var(--normal-border);
+    border-radius: var(--border-radius);
+    background: var(--normal-bg);
+    color: var(--normal-text);
+    box-shadow: 0px 4px 12px rgb(0 0 0 / 0.1);
+  }
+
+  .cn-toast__content {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+    user-select: text;
+  }
+
+  .cn-toast__icon {
+    color: inherit;
+    --toast-icon-margin-start: 0px;
+    --toast-icon-margin-end: 0px;
+  }
+
+  .cn-toast__title {
+    color: inherit;
+    font-size: var(--ui-font-size-13);
+    font-weight: 500;
+    line-height: 1.5;
+    white-space: pre-line;
+  }
+
+  .cn-toast__description {
+    color: #3f3f3f;
+    font-size: var(--ui-font-size-13);
+    font-weight: 400;
+    line-height: 1.4;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    max-height: min(40vh, 320px);
+    overflow-y: auto;
+  }
+
+  .cn-toast__close {
+    color: inherit;
+  }
+
+  .cn-toast--info .cn-toast__icon {
+    color: #5f8db8;
+  }
+
+  .cn-toast--warning .cn-toast__icon {
+    color: color-mix(in srgb, var(--ui-warning) 78%, var(--foreground) 22%);
+  }
+
+  .cn-toast--error .cn-toast__icon {
+    color: color-mix(in srgb, var(--ui-failure) 78%, var(--foreground) 22%);
+    align-self: flex-start;
+    margin-top: 2px;
+  }
+
+  .cn-toast--success .cn-toast__icon {
+    color: color-mix(in srgb, var(--ui-success) 78%, var(--foreground) 22%);
+  }
+
+  .cn-toast--progress {
+    --toast-icon-margin-start: 0px;
+    --toast-icon-margin-end: 0px;
+  }
+
+  .cn-progress-toast-modal-layer {
+    -webkit-app-region: no-drag;
+    position: fixed;
+    inset: 0;
+    z-index: var(--ui-layer-blocking-overlay);
+    cursor: wait;
+    pointer-events: auto;
+  }
+
+  .cn-progress-toast-modal-layer[data-visible="true"] {
+    background: rgb(0 0 0 / 0.1);
+    backdrop-filter: blur(4px);
+  }
+
+  .cn-toast--progress-modal {
+    z-index: var(--ui-layer-blocking-feedback);
+  }
+
+  [data-sonner-toaster][data-sonner-theme="dark"] .cn-toast__description {
+    color: hsl(0 0% 91%);
+  }
+}

@@ -8,7 +8,7 @@ import { undo } from "@codemirror/commands";
 import { LocaleProvider } from "@frontend/app/locale/locale-provider";
 import { AppearanceContext } from "@frontend/app/appearance/appearance-context";
 import { PageLeaveProvider } from "@frontend/app/navigation/page-leave-provider";
-import { TooltipProvider } from "@frontend/shadcn/tooltip";
+import { TooltipProvider } from "@frontend/widgets/tooltip";
 import { DesktopApiError } from "@frontend/app/desktop/desktop-api";
 import { DOCUMENT_AUTOSAVE_DELAY_MS } from "@frontend/features/document-editor/use-autosave-document";
 import type { KnowledgeFile } from "@shared/project-knowledge";

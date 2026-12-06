@@ -10,7 +10,7 @@ import { AgentMessageEditor, type AgentMessageEditorHandle } from "./agent-messa
 import { AppButton } from "@frontend/widgets/app-button";
 import { LoaderCircle } from "lucide-react";
 import { ShortcutKbd, ShortcutTooltipRow } from "@frontend/widgets/interactions/shortcut-kbd";
-import { Tooltip, TooltipTrigger, TooltipContent, TooltipTarget } from "@frontend/shadcn/tooltip";
+import { Tooltip, TooltipTrigger, TooltipContent, TooltipTarget } from "@frontend/widgets/tooltip";
 
 export type AgentInlineEditTarget =
   | {

@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { batch_task_metrics, empty_batch_task_list_snapshot } from "@shared/batch-task";
 import { create_batch_task_snapshot, empty_batch_task_progress } from "@domain/batch-task";
-import { TooltipProvider } from "@frontend/shadcn/tooltip";
+import { TooltipProvider } from "@frontend/widgets/tooltip";
 import { WorkbenchCommandBar } from "./workbench-command-bar";
 
 vi.mock("@frontend/app/locale/locale-context", () => ({

@@ -12,7 +12,7 @@ import type {
   TextPreserveHitBadgeState,
   TextPreserveVisibleEntry,
 } from "@frontend/pages/text-preserve-page/types";
-import { Card, CardContent } from "@frontend/shadcn/card";
+import { Card, CardContent } from "@frontend/widgets/card/card";
 import { QualityRuleHitBadge } from "@frontend/features/quality-rule-editor/quality-rule-hit-badge";
 import { AppTable } from "@frontend/widgets/app-table/app-table";
 import type {

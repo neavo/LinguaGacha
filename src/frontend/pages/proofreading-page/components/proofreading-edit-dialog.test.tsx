@@ -71,7 +71,7 @@ vi.mock("@frontend/widgets/app-dropdown-menu", () => {
   };
 });
 
-vi.mock("@frontend/shadcn/tooltip", () => {
+vi.mock("@frontend/widgets/tooltip", () => {
   return {
     Tooltip: (props: { children?: ReactNode; render?: ReactNode }) => (
       <>{props.render ?? props.children}</>

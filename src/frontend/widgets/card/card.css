@@ -1,0 +1,67 @@
+@layer base {
+  [data-slot="card"] {
+    --card-padding-x: var(--ui-space-card-x);
+    --card-padding-y: var(--ui-space-card-y);
+    --card-content-bottom: var(--card-padding-y);
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    background: var(--card);
+    isolation: isolate;
+    transition: background-color 180ms ease;
+  }
+
+  [data-slot="card"][data-variant="group"] {
+    background: var(--ui-group-surface);
+  }
+
+  [data-slot="card"][data-variant="table"] {
+    --card-content-bottom: 0px;
+    --card-padding-x: 0px;
+  }
+
+  [data-slot="card"][data-variant="toolbar"] {
+    --card-padding-x: 0px;
+    --card-padding-y: 0px;
+  }
+
+  /* 描边覆盖内容边缘，保持卡片内容区与交互态的尺寸一致。 */
+  [data-slot="card"]::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border: 1px solid var(--border);
+    border-radius: inherit;
+    pointer-events: none;
+    transition: border-color 180ms ease;
+  }
+
+  [data-slot="card"][data-interactive="true"] {
+    cursor: pointer;
+  }
+
+  [data-slot="card"][data-interactive="true"]:not([data-variant="group"]):hover::after {
+    border-color: var(--ui-card-border-hover);
+  }
+
+  [data-slot="card"][data-interactive="true"]:focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+  }
+
+  [data-slot="card-header"] {
+    display: flex;
+    flex-direction: column;
+    gap: var(--ui-space-card-copy-gap);
+    padding: var(--card-padding-y) var(--card-padding-x) 0;
+  }
+
+  [data-slot="card-content"] {
+    padding: var(--card-padding-y) var(--card-padding-x) var(--card-content-bottom);
+  }
+
+  [data-slot="card-header"] + [data-slot="card-content"] {
+    padding-top: 0px;
+  }
+}

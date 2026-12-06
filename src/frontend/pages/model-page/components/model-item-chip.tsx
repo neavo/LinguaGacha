@@ -14,7 +14,7 @@ import {
   useModelAuthSnapshot,
 } from "@frontend/app/state/model-auth-store";
 import { useI18n } from "@frontend/app/locale/locale-context";
-import { Tooltip, TooltipContent, TooltipTarget, TooltipTrigger } from "@frontend/shadcn/tooltip";
+import { Tooltip, TooltipContent, TooltipTarget, TooltipTrigger } from "@frontend/widgets/tooltip";
 
 type ProviderItemChipProps = {
   item: {

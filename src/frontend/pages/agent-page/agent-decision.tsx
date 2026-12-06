@@ -1,5 +1,6 @@
 import { SUMMARY_FIELDS } from "@frontend/features/agent/agent-write-summary";
-import { badgeVariants } from "@frontend/shadcn/badge-variants";
+import { Badge } from "@frontend/widgets/badge/badge";
+import { badge_class_name } from "@frontend/widgets/badge/badge-styles";
 import {
   type JSX,
   useEffect,
@@ -32,8 +33,8 @@ import {
   InputGroupAddon,
   InputGroupButton,
   InputGroupInput,
-} from "@frontend/shadcn/input-group";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@frontend/shadcn/tooltip";
+} from "@frontend/widgets/input-group";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@frontend/widgets/tooltip";
 import { AppButton } from "@frontend/widgets/app-button";
 import { CountdownRing } from "@frontend/widgets/countdown-ring/countdown-ring";
 import {
@@ -185,7 +186,7 @@ function AgentQuestionOptions(props: {
       ))}
       <div className="agent-decision-custom">
         <label
-          className={badgeVariants({ className: "agent-decision-badge" })}
+          className={badge_class_name("neutral", "agent-decision-badge")}
           htmlFor={custom_input_id}
         >
           {t("agent_page.decision.custom")}
@@ -205,13 +206,12 @@ function AgentQuestionOptions(props: {
               submit_custom_answer();
             }}
           />
-          <InputGroupAddon align="inline-end">
+          <InputGroupAddon>
             <Tooltip>
               <TooltipTrigger
                 render={
                   <InputGroupButton
                     className="agent-decision-icon agent-decision-custom__submit"
-                    size="icon-xs"
                     disabled={!can_submit}
                     aria-label={t("app.action.confirm")}
                     aria-keyshortcuts="Enter"
@@ -359,9 +359,9 @@ function AgentDecisionAction({
       <TooltipTrigger
         render={<button type="button" onClick={onClick} className="agent-decision-action" />}
       >
-        <span className={badgeVariants({ className: "agent-decision-badge" })} aria-hidden="true">
+        <Badge className="agent-decision-badge" aria-hidden="true">
           {ordinal}
-        </span>
+        </Badge>
         <span className="agent-decision-action__label">{label}</span>
         {countdown === null ? (
           <span className="agent-decision-icon agent-decision-action__icon" aria-hidden="true">
