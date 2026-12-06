@@ -1,0 +1,60 @@
+/* 桌宠横轨贴齐操作区顶边，队列展开时随 --mascot-dock-lift 平滑抬至队列卡片顶边。 */
+.agent-mascot-rail {
+  position: absolute;
+  inset-inline: 12px 48px;
+  bottom: calc(100% + var(--mascot-dock-lift, 0px));
+  height: 0;
+  pointer-events: none;
+  z-index: 1;
+  transition:
+    bottom 160ms ease,
+    inset-inline 160ms ease,
+    opacity 120ms ease;
+}
+
+/* 停靠到输入队列顶边时对齐队列左右边界（36px 侧轨 + 8px 间距），避免双脚悬空。 */
+.agent-mascot-rail[data-docked="queue"] {
+  inset-inline: 44px 48px;
+}
+
+/* 拎起与自由落体期间越过状态区，避免穿过状态条背后；落地后恢复退让。 */
+.agent-mascot-rail[data-elevated="true"] {
+  z-index: 3;
+}
+
+/* 决策卡片切换期间底部区域启用 overflow: clip，淡隐横轨避免头顶瞬时裁切。 */
+.agent-page__bottom-region[data-transitioning] .agent-mascot-rail {
+  opacity: 0;
+}
+
+.agent-mascot {
+  position: absolute;
+  left: 0;
+  bottom: -2px;
+  width: 56px;
+  height: 56px;
+  pointer-events: auto;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+  transform-origin: center bottom;
+}
+
+.agent-mascot[data-dragging="true"] {
+  cursor: grabbing;
+  transition: none;
+}
+
+.agent-mascot__canvas {
+  display: block;
+  width: 56px;
+  height: 56px;
+  image-rendering: pixelated;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .agent-mascot-rail,
+  .agent-mascot {
+    transition: none;
+  }
+}
