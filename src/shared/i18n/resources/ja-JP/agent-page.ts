@@ -134,7 +134,7 @@ export const ja_jp_agent_page = {
     stop: "停止",
     applying: "プロジェクトの変更を適用中です。完了するまで停止できません",
     add_file: "ファイルを追加",
-    common_instructions: "よく使う指示",
+    common_instructions: "指示",
     continue: "続ける",
     edit: "編集",
     copy: "コピー",

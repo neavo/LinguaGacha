@@ -27,7 +27,7 @@ import {
   type RefObject,
   type ReactNode,
 } from "react";
-import { Icon, Paperclip, SquareSlash } from "lucide-react";
+import { Icon, Paperclip, SquareChevronRight } from "lucide-react";
 
 import { defaultKeymap, history, historyKeymap, isolateHistory } from "@codemirror/commands";
 import {
@@ -248,9 +248,10 @@ export function AgentMessageEditor(props: AgentMessageEditorProps): JSX.Element 
         variant="ghost"
         className="agent-composer__instructions-trigger"
         disabled={editor_read_only}
-        onClick={open_instruction_menu}
+        onMouseDown={(event) => event.preventDefault()} // 阻止抢焦点，避免先触发编辑器 blur 再被 click 重开。
+        onClick={toggle_instruction_menu}
       >
-        <SquareSlash aria-hidden="true" />
+        <SquareChevronRight aria-hidden="true" />
         <span>{t("agent_page.action.common_instructions")}</span>
       </AppButton>
     ) : null,
@@ -869,10 +870,14 @@ export function AgentMessageEditor(props: AgentMessageEditorProps): JSX.Element 
     );
   }
 
-  /** 在光标处代写 @ 打开菜单，正则要求 @ 前为空白，必要时补一个空格。 */
-  function open_instruction_menu(): void {
+  /** 在光标处代写 @ 打开菜单，已打开时再次点击收起；正则要求 @ 前为空白，必要时补一个空格。 */
+  function toggle_instruction_menu(): void {
     const view = view_ref.current;
     if (view === null) return;
+    if (menu_open) {
+      set_menu_suppressed(true);
+      return;
+    }
     const head = view.state.selection.main.head;
     const text = /^\s?$/u.test(view.state.sliceDoc(Math.max(0, head - 1), head)) ? "@" : " @";
     instruction_trigger_ref.current = { from: head, at: head + text.length - 1, text };

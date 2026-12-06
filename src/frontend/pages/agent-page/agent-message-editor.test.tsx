@@ -275,6 +275,30 @@ describe("AgentMessageEditor", () => {
     },
   );
 
+  it("再次点击指令入口收起菜单并撤回代写 @，手动输入的 @ 则保持原文", async () => {
+    const view = await render_editor({ instructions: [] });
+    const editor = get_editor(view);
+    const trigger = view.querySelector<HTMLButtonElement>(".agent-composer__instructions-trigger")!;
+    await set_document(editor, "前文", 2);
+
+    await act(async () => trigger.click());
+    expect(view.querySelector('[role="listbox"]')).not.toBeNull();
+    const mouse_down = new MouseEvent("mousedown", { bubbles: true, cancelable: true });
+    await act(async () => {
+      trigger.dispatchEvent(mouse_down);
+      trigger.click();
+    });
+    expect(mouse_down.defaultPrevented).toBe(true);
+    expect(view.querySelector('[role="listbox"]')).toBeNull();
+    expect(editor.state.doc.toString()).toBe("前文");
+
+    await set_document(editor, "草稿 @", 4);
+    expect(view.querySelector('[role="listbox"]')).not.toBeNull();
+    await act(async () => trigger.click());
+    expect(view.querySelector('[role="listbox"]')).toBeNull();
+    expect(editor.state.doc.toString()).toBe("草稿 @");
+  });
+
   it.each(["", "共同"])(
     "默认与搜索菜单按技能、指令、文件顺序展示并支持跨组选择：%j",
     async (query) => {
