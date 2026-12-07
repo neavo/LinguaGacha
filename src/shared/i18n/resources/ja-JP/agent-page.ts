@@ -205,4 +205,32 @@ export const ja_jp_agent_page = {
     never_remind: "今後表示しない",
     open_github: "GitHub へ移動",
   },
+  mascot: {
+    celebrate: {
+      a: "大成功だよ！",
+      b: "終わったよ、あいぼう～",
+      c: "ふふん、朝飯前だよ！",
+      d: "わたしに任せて正解だったでしょ！",
+    },
+    happy: {
+      a: "むぅ…もう少し撫でてもいいよ",
+      b: "なによ、あいぼう～",
+      c: "えへへ～",
+    },
+    pout: {
+      a: "もう、つつかないで！",
+      b: "べ、別に照れてないし！",
+      c: "またつついたら無視するんだから！",
+    },
+    dizzy: {
+      a: "うぅ…目が回るよぉ…",
+      b: "あいぼう、高すぎるよぉ！",
+    },
+    tips: {
+      search_model: {
+        a: "💡 検索モデルを設定すると、ネット検索でもっと頼りになるよ～",
+        b: "💡 検索モデルを持たせてくれたら、訳名や背景設定ももっと正確に調べられるよ！",
+      },
+    },
+  },
 } satisfies LocaleMessageSchema<typeof zh_cn_agent_page>;

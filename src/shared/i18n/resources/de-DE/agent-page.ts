@@ -206,4 +206,32 @@ export const de_de_agent_page = {
     never_remind: "Nicht mehr erinnern",
     open_github: "Zu GitHub",
   },
+  mascot: {
+    celebrate: {
+      a: "Geschafft!",
+      b: "Alles fertig, Aibō~",
+      c: "Hmpf, ein Kinderspiel!",
+      d: "Auf mich ist eben Verlass!",
+    },
+    happy: {
+      a: "Mmm… noch einmal streicheln ist okay",
+      b: "Was ist denn, Aibō~",
+      c: "Hehe~",
+    },
+    pout: {
+      a: "Hey, hör auf zu pieksen!",
+      b: "I-ich werde gar nicht rot!",
+      c: "Noch einmal und ich schmolle, hmpf!",
+    },
+    dizzy: {
+      a: "Uff… mir ist ganz schwindelig…",
+      b: "Aibō, das war viel zu hoch!",
+    },
+    tips: {
+      search_model: {
+        a: "💡 Mit einem Suchmodell kann ich online nachschlagen und dir noch besser helfen~",
+        b: "💡 Wenn du mir ein Suchmodell gibst, treffe ich Namen und Hintergründe noch genauer!",
+      },
+    },
+  },
 } as const;

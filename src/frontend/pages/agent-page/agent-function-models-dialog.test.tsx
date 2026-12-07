@@ -27,8 +27,8 @@ describe("AgentFunctionModelsDialog", () => {
     controller = {
       snapshot: {
         search_models: [
-          { id: "deepseek", name: "DeepSeek", icon: null },
-          { id: "exa", name: "Exa", icon: null },
+          { id: "deepseek", name: "DeepSeek", icon: null, configured: true },
+          { id: "exa", name: "Exa", icon: null, configured: true },
         ],
         model_selection: {
           agent: "a",

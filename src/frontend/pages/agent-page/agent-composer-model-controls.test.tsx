@@ -24,7 +24,7 @@ describe("AgentComposerModelControls", () => {
     on_agent_model_select.mockClear();
     controller = {
       snapshot: {
-        search_models: [{ id: "deepseek", name: "DeepSeek", icon: null }],
+        search_models: [{ id: "deepseek", name: "DeepSeek", icon: null, configured: true }],
         model_selection: {
           agent: "a",
           agent_batch_translation: null,

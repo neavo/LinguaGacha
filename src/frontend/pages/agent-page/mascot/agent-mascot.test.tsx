@@ -1,13 +1,17 @@
-import { act, createRef } from "react";
+import { act, createRef, type ComponentProps } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { GITHUB_REPOSITORY_URL } from "@shared/update/release-update";
 import {
   AppearanceContext,
   type AppearanceContextValue,
 } from "@frontend/app/appearance/appearance-context";
+import { LocaleProvider } from "@frontend/app/locale/locale-provider";
 import { BatchTaskSessionContext } from "@frontend/app/session/batch-task/batch-task-session-context";
 import type { BatchTask } from "@frontend/app/session/batch-task/use-batch-task";
+import { create_desktop_bridge_api_mock } from "../../../../test/desktop-bridge-mock";
 import { AgentMascot } from "./agent-mascot";
+import { MASCOT_TIMING, reset_session_mascot_tips_for_tests } from "./lingua-mascot-state";
 
 const APPEARANCE_FIXTURE: AppearanceContextValue = {
   theme_preference: "light",
@@ -20,6 +24,19 @@ const APPEARANCE_FIXTURE: AppearanceContextValue = {
 };
 
 const IDLE_BATCH_FIXTURE = { metrics: { kind: null } } as BatchTask;
+
+const BASE_PROPS: ComponentProps<typeof AgentMascot> = {
+  active: true,
+  agent_running: false,
+  chat_running: false,
+  attention: false,
+  has_error: false,
+  has_queue: false,
+  restoring: false,
+  search_model_unconfigured: false,
+  completed_round_id: null,
+  exported_round_id: null,
+};
 
 /** 派发兼容 jsdom 的主键指针事件，模拟轻点摸头交互。 */
 function dispatch_primary_pointer(target: HTMLElement, type: "pointerdown" | "pointerup"): void {
@@ -34,6 +51,7 @@ describe("AgentMascot", () => {
   let root: Root;
 
   beforeEach(() => {
+    reset_session_mascot_tips_for_tests();
     container = document.createElement("div");
     document.body.appendChild(container);
     root = createRoot(container);
@@ -41,43 +59,195 @@ describe("AgentMascot", () => {
 
   afterEach(() => {
     act(() => root.unmount());
+    vi.useRealTimers();
+    reset_session_mascot_tips_for_tests();
     window.localStorage.clear();
   });
 
-  it("单点摸头切换为 happy，短时间内连戳 3 次切换为 pout", () => {
+  function render_mascot(
+    overrides: Partial<ComponentProps<typeof AgentMascot>> = {},
+    target_root: Root = root,
+  ): void {
     act(() => {
-      root.render(
-        <AppearanceContext.Provider value={APPEARANCE_FIXTURE}>
-          <BatchTaskSessionContext.Provider value={IDLE_BATCH_FIXTURE}>
-            <AgentMascot
-              active
-              agent_running={false}
-              attention={false}
-              has_error={false}
-              has_queue={false}
-              celebration_key={null}
-            />
-          </BatchTaskSessionContext.Provider>
-        </AppearanceContext.Provider>,
+      target_root.render(
+        <LocaleProvider locale="zh-CN">
+          <AppearanceContext.Provider value={APPEARANCE_FIXTURE}>
+            <BatchTaskSessionContext.Provider value={IDLE_BATCH_FIXTURE}>
+              <AgentMascot {...BASE_PROPS} {...overrides} />
+            </BatchTaskSessionContext.Provider>
+          </AppearanceContext.Provider>
+        </LocaleProvider>,
       );
     });
+  }
+
+  it("单点摸头弹出开心台词并在 3 秒到期同步收起，连戳 3 次切换为 pout 并弹出炸毛台词", () => {
+    vi.useFakeTimers();
+    render_mascot();
 
     const mascot = container.querySelector<HTMLDivElement>(".agent-mascot")!;
     expect(mascot.dataset.pose).toBe("idle");
+    expect(container.querySelector(".agent-mascot-bubble")).toBeNull();
 
     act(() => {
       dispatch_primary_pointer(mascot, "pointerdown");
       dispatch_primary_pointer(mascot, "pointerup");
     });
     expect(mascot.dataset.pose).toBe("happy");
+    expect(container.querySelector(".agent-mascot-bubble__line")?.textContent).toBeTruthy();
 
     act(() => {
-      dispatch_primary_pointer(mascot, "pointerdown");
-      dispatch_primary_pointer(mascot, "pointerup");
-      dispatch_primary_pointer(mascot, "pointerdown");
-      dispatch_primary_pointer(mascot, "pointerup");
+      vi.advanceTimersByTime(MASCOT_TIMING.HAPPY_DURATION_MS + 10);
+    });
+    expect(mascot.dataset.pose).toBe("idle");
+    expect(container.querySelector(".agent-mascot-bubble")).toBeNull();
+
+    act(() => {
+      for (let i = 0; i < MASCOT_TIMING.POKE_COMBO_POUT_COUNT; i++) {
+        dispatch_primary_pointer(mascot, "pointerdown");
+        dispatch_primary_pointer(mascot, "pointerup");
+      }
     });
     expect(mascot.dataset.pose).toBe("pout");
+    expect(container.querySelector(".agent-mascot-bubble__line")?.textContent).toBeTruthy();
+  });
+
+  it("仅在轮次真正成功结束时弹出庆祝台词，并与庆祝态保持一致直到下一次切换", () => {
+    vi.useFakeTimers();
+    render_mascot({ agent_running: true, completed_round_id: null });
+    // 手动停止或失败时 completed_round_id 仍为空，不应弹出庆祝气泡。
+    render_mascot({ agent_running: false, completed_round_id: null });
+    expect(container.querySelector(".agent-mascot-bubble")).toBeNull();
+
+    render_mascot({ agent_running: true, completed_round_id: null });
+    render_mascot({ agent_running: false, completed_round_id: "round-1" });
+    expect(container.querySelector(".agent-mascot-bubble__line")?.textContent).toBeTruthy();
+
+    // 庆祝台词与庆祝姿态同寿命，长时间停留不会提前消失，直到新任务开始才收起。
+    act(() => {
+      vi.advanceTimersByTime(15_000);
+    });
+    expect(container.querySelector<HTMLDivElement>(".agent-mascot")?.dataset.pose).toBe("happy");
+    expect(container.querySelector(".agent-mascot-bubble__line")?.textContent).toBeTruthy();
+
+    render_mascot({ agent_running: true, completed_round_id: "round-1" });
+    expect(container.querySelector(".agent-mascot-bubble")).toBeNull();
+  });
+
+  it("搜索模型为默认 key 时首次发消息弹出小 Tip，悬停保活、10 秒自动消失且本会话不重复", () => {
+    vi.useFakeTimers();
+    render_mascot({ search_model_unconfigured: true, chat_running: false });
+    expect(container.querySelector(".agent-mascot-bubble--tip")).toBeNull();
+
+    // 首次发消息进入运行态，弹出搜索模型小 Tip。
+    render_mascot({ search_model_unconfigured: true, agent_running: true, chat_running: true });
+    const tip = container.querySelector<HTMLButtonElement>(".agent-mascot-bubble--tip")!;
+    expect(tip.textContent).toBeTruthy();
+
+    // 悬停期间暂停倒计时，不会在 10 秒时消失。
+    act(() => {
+      vi.advanceTimersByTime(5_000);
+      tip.dispatchEvent(new MouseEvent("pointerover", { bubbles: true }));
+    });
+    act(() => {
+      vi.advanceTimersByTime(15_000);
+    });
+    expect(container.querySelector(".agent-mascot-bubble--tip")).not.toBeNull();
+
+    // 移开鼠标后走完剩余时长自动收起。
+    act(() => {
+      tip.dispatchEvent(new MouseEvent("pointerout", { bubbles: true }));
+    });
+    act(() => {
+      vi.advanceTimersByTime(5_100);
+    });
+    expect(container.querySelector(".agent-mascot-bubble--tip")).toBeNull();
+
+    // 本会话再次发消息不再重复弹出同一条小 Tip。
+    render_mascot({ search_model_unconfigured: true, agent_running: false, chat_running: false });
+    render_mascot({ search_model_unconfigured: true, agent_running: true, chat_running: true });
+    expect(container.querySelector(".agent-mascot-bubble--tip")).toBeNull();
+  });
+
+  it("点击搜索模型小 Tip 立即收起并跳转模型页；已配置有效 key 时不弹出", () => {
+    const on_open_model_settings = vi.fn();
+    render_mascot({
+      search_model_unconfigured: false,
+      chat_running: false,
+      on_open_model_settings,
+    });
+    render_mascot({
+      search_model_unconfigured: false,
+      agent_running: true,
+      chat_running: true,
+      on_open_model_settings,
+    });
+    expect(container.querySelector(".agent-mascot-bubble--tip")).toBeNull();
+
+    render_mascot({
+      search_model_unconfigured: true,
+      agent_running: false,
+      chat_running: false,
+      on_open_model_settings,
+    });
+    render_mascot({
+      search_model_unconfigured: true,
+      agent_running: true,
+      chat_running: true,
+      on_open_model_settings,
+    });
+    const tip = container.querySelector<HTMLButtonElement>(".agent-mascot-bubble--tip")!;
+    act(() => tip.click());
+    expect(on_open_model_settings).toHaveBeenCalledTimes(1);
+    expect(container.querySelector(".agent-mascot-bubble--tip")).toBeNull();
+  });
+
+  it("导出后在同一气泡展示庆祝与点星提示，运行或待决策时隐藏，取消后保留气泡", () => {
+    render_mascot();
+    render_mascot({ exported_round_id: "export-1" });
+
+    const bubble = container.querySelector<HTMLButtonElement>(".agent-mascot-bubble--action")!;
+    expect(bubble.querySelector(".agent-mascot-bubble__line")?.textContent).toBeTruthy();
+    expect(bubble.querySelector(".agent-mascot-bubble__action")?.textContent).toBeTruthy();
+
+    // 运行中与待决策时点星气泡暂时退让，空闲后恢复。
+    render_mascot({ exported_round_id: "export-1", agent_running: true });
+    expect(container.querySelector(".agent-mascot-bubble--action")).toBeNull();
+    render_mascot({ exported_round_id: "export-1", attention: true });
+    expect(container.querySelector(".agent-mascot-bubble--action")).toBeNull();
+    render_mascot({ exported_round_id: "export-1" });
+
+    const restored = container.querySelector<HTMLButtonElement>(".agent-mascot-bubble--action")!;
+    act(() => restored.click());
+    expect(document.querySelector('[data-slot="alert-dialog-content"][data-open]')).not.toBeNull();
+    act(() =>
+      document.querySelector<HTMLButtonElement>('[data-slot="alert-dialog-cancel"]')!.click(),
+    );
+    expect(container.querySelector(".agent-mascot-bubble--action")).not.toBeNull();
+  });
+
+  it.each([
+    ["不再提醒", "secondary", []],
+    ["跳转到 GitHub", "primary", [[GITHUB_REPOSITORY_URL]]],
+  ] as const)("点星弹窗选择「%s」后永久隐藏，重新挂载不再出现", async (_label, action, links) => {
+    const open_external_url = vi.fn(async () => undefined);
+    vi.stubGlobal(
+      "desktopApp",
+      create_desktop_bridge_api_mock({ methods: { openExternalUrl: open_external_url } }),
+    );
+    render_mascot({ exported_round_id: "export-1" });
+    act(() => container.querySelector<HTMLButtonElement>(".agent-mascot-bubble--action")!.click());
+    await act(async () =>
+      document
+        .querySelector<HTMLButtonElement>(`[data-slot="alert-dialog-${action}-action"]`)!
+        .click(),
+    );
+    expect(open_external_url.mock.calls).toEqual(links);
+    expect(container.querySelector(".agent-mascot-bubble--action")).toBeNull();
+
+    act(() => root.render(null));
+    render_mascot({ exported_round_id: "export-1" });
+    expect(container.querySelector(".agent-mascot-bubble--action")).toBeNull();
   });
 
   it("队列展开时按队列顶边相对操作区顶边距离抬升停靠，收起后复位", () => {
@@ -91,33 +261,13 @@ describe("AgentMascot", () => {
     queue_ref.current = queue_el;
     const op_root = createRoot(op_el);
 
-    const render_mascot = (has_queue: boolean): void => {
-      act(() => {
-        op_root.render(
-          <AppearanceContext.Provider value={APPEARANCE_FIXTURE}>
-            <BatchTaskSessionContext.Provider value={IDLE_BATCH_FIXTURE}>
-              <AgentMascot
-                active
-                agent_running={false}
-                attention={false}
-                has_error={false}
-                has_queue={has_queue}
-                queue_ref={queue_ref}
-                celebration_key={null}
-              />
-            </BatchTaskSessionContext.Provider>
-          </AppearanceContext.Provider>,
-        );
-      });
-    };
-
     try {
-      render_mascot(true);
+      render_mascot({ has_queue: true, queue_ref }, op_root);
       const rail = op_el.querySelector<HTMLDivElement>(".agent-mascot-rail")!;
       expect(rail.dataset.docked).toBe("queue");
       expect(rail.style.getPropertyValue("--mascot-dock-lift")).toBe("60px");
 
-      render_mascot(false);
+      render_mascot({ has_queue: false, queue_ref }, op_root);
       expect(rail.dataset.docked).toBeUndefined();
       expect(rail.style.getPropertyValue("--mascot-dock-lift")).toBe("");
     } finally {

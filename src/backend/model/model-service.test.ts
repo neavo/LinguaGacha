@@ -553,6 +553,8 @@ describe("ModelService 两层供应商与模型配置管理", () => {
     const selected = service.select_model({ target: "agent_search", entry_id: "exa" });
     expect(selected.model_selection.agent_search).toBe("exa");
     expect(selected.search_models.map((s) => s.id)).toEqual(reversed);
+    expect(selected.search_models.find((s) => s.id === "exa")?.configured).toBe(true);
+    expect(selected.search_models.find((s) => s.id === "deepseek")?.configured).toBe(false);
   });
 
   it("非 key 与 ACP 模式按统一能力规则拒绝受限字段修改，仍允许调整切块阈值", async () => {

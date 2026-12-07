@@ -1,8 +1,14 @@
 import { describe, expect, it } from "vitest";
 import {
+  claim_session_mascot_tip,
   MASCOT_TIMING,
   parse_x_ratio,
+  pick_mascot_speech_key,
+  pick_mascot_tip,
+  reset_session_mascot_tips_for_tests,
+  resolve_bubble_side,
   resolve_fall_duration_ms,
+  resolve_mascot_bubble,
   resolve_mascot_pose,
   resolve_poke_reaction,
   resolve_stroll_offset_px,
@@ -139,5 +145,100 @@ describe("lingua-mascot-state", () => {
     expect(resolve_fall_duration_ms(0)).toBe(0);
     expect(resolve_fall_duration_ms(100)).toBeGreaterThanOrEqual(MASCOT_TIMING.FALL_MIN_MS);
     expect(resolve_fall_duration_ms(10_000)).toBe(MASCOT_TIMING.FALL_MAX_MS);
+  });
+
+  it("台词选句防复读、小 Tip 按条件随机抽选与去重，气泡按姿态台词 > 导出点星 > 小 Tip 裁决", () => {
+    const first_speech = pick_mascot_speech_key("dizzy", null, () => 0);
+    expect(pick_mascot_speech_key("dizzy", first_speech, () => 0)).not.toBe(first_speech);
+    expect(pick_mascot_speech_key("dizzy", first_speech, () => 0.99)).not.toBe(first_speech);
+
+    const tip_a = pick_mascot_tip({ search_model_unconfigured: true }, new Set(), () => 0)!;
+    const tip_b = pick_mascot_tip({ search_model_unconfigured: true }, new Set(), () => 0.99)!;
+    expect(tip_a.id).toBe("search_model");
+    expect(tip_b.key).not.toBe(tip_a.key);
+    expect(pick_mascot_tip({ search_model_unconfigured: false }, new Set())).toBeNull();
+    expect(
+      pick_mascot_tip({ search_model_unconfigured: true }, new Set(["search_model"])),
+    ).toBeNull();
+
+    reset_session_mascot_tips_for_tests();
+    expect(claim_session_mascot_tip({ search_model_unconfigured: true })?.id).toBe("search_model");
+    expect(claim_session_mascot_tip({ search_model_unconfigured: true })).toBeNull();
+    reset_session_mascot_tips_for_tests();
+
+    const now = 20_000;
+    const idle_state = { celebrating: false, happy_until: 0 };
+    const celebrate_speech = { kind: "celebrate" as const, key: first_speech };
+    const pout_speech = { kind: "pout" as const, key: first_speech };
+
+    expect(
+      resolve_mascot_bubble({
+        pose: "happy",
+        interaction: { celebrating: true, happy_until: 0 },
+        speech: celebrate_speech,
+        show_star: true,
+        active_tip: tip_a,
+        elevated: true,
+        now,
+      }),
+    ).toBeNull();
+    expect(
+      resolve_mascot_bubble({
+        pose: "happy",
+        interaction: { celebrating: true, happy_until: 0 },
+        speech: celebrate_speech,
+        show_star: true,
+        active_tip: tip_a,
+        elevated: false,
+        now,
+      }),
+    ).toEqual({ kind: "star", speech_key: first_speech });
+    expect(
+      resolve_mascot_bubble({
+        pose: "pout",
+        interaction: idle_state,
+        speech: pout_speech,
+        show_star: true,
+        active_tip: tip_a,
+        elevated: false,
+        now,
+      }),
+    ).toEqual({ kind: "speech", speech_key: first_speech });
+    expect(
+      resolve_mascot_bubble({
+        pose: "idle",
+        interaction: idle_state,
+        speech: pout_speech,
+        show_star: true,
+        active_tip: tip_a,
+        elevated: false,
+        now,
+      }),
+    ).toEqual({ kind: "star", speech_key: null });
+    expect(
+      resolve_mascot_bubble({
+        pose: "working",
+        interaction: idle_state,
+        speech: null,
+        show_star: false,
+        active_tip: tip_a,
+        elevated: false,
+        now,
+      }),
+    ).toEqual({ kind: "tip", tip: tip_a });
+    expect(
+      resolve_mascot_bubble({
+        pose: "idle",
+        interaction: idle_state,
+        speech: celebrate_speech,
+        show_star: false,
+        active_tip: null,
+        elevated: false,
+        now,
+      }),
+    ).toBeNull();
+
+    expect(resolve_bubble_side(100, 400)).toBe("right");
+    expect(resolve_bubble_side(300, 400)).toBe("left");
   });
 });

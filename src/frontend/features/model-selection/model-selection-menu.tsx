@@ -215,7 +215,7 @@ export function ModelUsageOptions(props: {
   value: string | null;
   models: readonly ModelSelectionMenuOption[];
   providers: readonly ModelSelectionProvider[];
-  search_models: readonly SearchSelectionOption[];
+  search_models: readonly Pick<SearchSelectionOption, "id" | "name" | "icon">[];
   disabled: boolean;
   on_select: (change: ModelSelectionChange) => void;
 }): JSX.Element {

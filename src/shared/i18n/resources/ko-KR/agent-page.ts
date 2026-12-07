@@ -204,4 +204,32 @@ export const ko_kr_agent_page = {
     never_remind: "다시 보지 않기",
     open_github: "GitHub로 이동",
   },
+  mascot: {
+    celebrate: {
+      a: "대성공이야!",
+      b: "끝났어, Aibō~",
+      c: "흥, 식은 죽 먹기지!",
+      d: "나한테 맡기길 잘했지!",
+    },
+    happy: {
+      a: "으음… 한 번만 더 쓰다듬어도 돼",
+      b: "왜 그래, Aibō~",
+      c: "헤헤~",
+    },
+    pout: {
+      a: "그만 좀 찔러!",
+      b: "따, 딱히 부끄러운 거 아니거든!",
+      c: "또 찌르면 진짜 삐질 거야!",
+    },
+    dizzy: {
+      a: "으으… 어지러워…",
+      b: "Aibō, 너무 높은 데서 놨잖아!",
+    },
+    tips: {
+      search_model: {
+        a: "💡 검색 모델을 설정하면 웹 검색으로 더 똑똑하게 도울 수 있어~",
+        b: "💡 검색 모델만 붙여 주면 고유명사랑 배경 설정도 훨씬 정확하게 찾아줄게!",
+      },
+    },
+  },
 } satisfies LocaleMessageSchema<typeof zh_cn_agent_page>;
