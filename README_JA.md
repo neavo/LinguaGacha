@@ -18,12 +18,12 @@
   - 制限なく自由に出力
   - コンテンツの種類ごとに細かく調整し、最適な翻訳品質を実現
   - スマートな用語管理と校正により、ひとこと伝えるだけで好みの訳に調整
-- `幅広い用途`
+- `幅広い用途（以下に限定されません）`
   - ロールプレイ - `原作の好きな場面から物語に参加`
   - 音声・動画 - `ASMR` `アニメ` `映画・ドラマ` `モーションコミック`
   - 画像・漫画 - `日本の漫画` `アメコミ` `白黒` `カラー` `横書き` `縦書き`
   - 字幕・電子書籍 - `.txt` `.md` `.epub` `.pdf` `.srt` `.ass` `.ssa` `.vtt` `.lrc`
-  - ゲーム・データファイル - `MTool` `Godot` `RenPy` `Tyrano` `Kirikiri` `Galgame` `WOLFRPG` `RPGMAKER` `SRPG Studio`
+  - ゲーム・データファイル - `MTool` `Unity` `Godot` `RenPy` `Tyrano` `Kirikiri` `Galgame` `WOLFRPG` `RPGMAKER` `SRPG Studio`
 
 > <img width="1600" alt="ライトテーマ" src="https://raw.githubusercontent.com/wiki/neavo/LinguaGacha/assets/light.jpg" />
 
@@ -83,11 +83,9 @@
 - 各機能の詳しい説明は [Wiki](https://github.com/neavo/LinguaGacha/wiki) をご覧ください
 
 ## 📅 最近の更新
-- 20261206 v0.145.5
-  - `モデル管理`システムを刷新
-    - `Antigravity` に対応 [#1161](../../issues/1161)
-    - カスタム`検索モデル`に対応 [#1163](../../issues/1163)
-  - 修正と改善 [#1159](../../issues/1159) [#1165](../../issues/1165) [#1169](../../issues/1169) [#1171](../../issues/1171) [#1172](../../issues/1172) [#1173](../../issues/1173) [#1175](../../issues/1175) [#1179](../../issues/1179)
+- 20261207 v0.146.0
+  - ご注文は`Linguaちゃん`ですか？ [#1184](../../issues/1184)
+  - 修正と改善 [#1181](../../issues/1181) [#1182](../../issues/1182) [#1186](../../issues/1186)
 
 ## ❓ よくある質問
 - `AGENT` を使わずに翻訳できますか\

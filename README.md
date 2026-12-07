@@ -15,12 +15,12 @@
   - 无限制的自由输出
   - 不同内容细致调教，确保最佳翻译质量
   - 智能术语与审校，简单对话，让内容对齐你的喜好
-- `全能选手`
+- `全能选手，包括但是不限于：`
   - 角色扮演 - `从任意时间点切入原作剧情`
   - 音频与视频 - `ASMR` `动画` `影视剧` `动态漫画`
   - 图片与漫画 - `日漫` `美漫` `黑白` `彩色` `横排` `竖排`
   - 字幕与电子书 - `.txt` `.md` `.epub` `.pdf` `.srt` `.ass` `.ssa` `.vtt` `.lrc`
-  - 游戏与数据文件 - `MTool` `Godot` `RenPy` `Tyrano` `Kirikiri` `Galgame` `WOLFRPG` `RPGMAKER` `SRPG Studio`
+  - 游戏与数据文件 - `MTool` `Unity` `Godot` `RenPy` `Tyrano` `Kirikiri` `Galgame` `WOLFRPG` `RPGMAKER` `SRPG Studio`
 
 > <img width="1600" alt="亮色" src="https://raw.githubusercontent.com/wiki/neavo/LinguaGacha/assets/light.jpg" />
 
@@ -80,11 +80,9 @@
 - 你可以在 [Wiki](https://github.com/neavo/LinguaGacha/wiki) 找到各项功能的更详细介绍
 
 ## 📅 近期更新
-- 20261206 v0.145.5
-  - 全新的 `模型管理` 系统
-    - 支持 `Antigravity` [#1161](../../issues/1161)
-    - 支持自定义 `搜索模型` [#1163](../../issues/1163)
-  - 修复与改进 [#1159](../../issues/1159) [#1165](../../issues/1165) [#1169](../../issues/1169) [#1171](../../issues/1171) [#1172](../../issues/1172) [#1173](../../issues/1173) [#1175](../../issues/1175) [#1179](../../issues/1179)
+- 20261207 v0.146.0
+  - 您今天要来点 `灵瓜娘` 吗 [#1184](../../issues/1184)
+  - 修复与改进 [#1181](../../issues/1181) [#1182](../../issues/1182) [#1186](../../issues/1186)
 
 ## ❓ 常见问题
 - 可以不使用 `AGENT` 翻译吗\

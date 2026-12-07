@@ -18,12 +18,12 @@
   - Export freely without restrictions
   - Fine-tuned for each type of content to deliver the best translation quality
   - With smart terminology management and review, a quick chat lets you adapt the translation to your preferences
-- `What you can do`
+- `What you can do, including but not limited to:`
   - Roleplay - `Step into the original story at any point`
   - Audio & Video - `ASMR`, `Anime`, `TV & Film`, `Motion Comics`
   - Images & Comics - `Manga`, `American comics`, `Black and white`, `Color`, `Horizontal text`, `Vertical text`
   - Subtitles & E-books - `.txt`, `.md`, `.epub`, `.pdf`, `.srt`, `.ass`, `.ssa`, `.vtt`, `.lrc`
-  - Games & Data Files - `MTool`, `Godot`, `RenPy`, `Tyrano`, `Kirikiri`, `Galgame`, `WOLFRPG`, `RPGMAKER`, `SRPG Studio`
+  - Games & Data Files - `MTool`, `Unity`, `Godot`, `RenPy`, `Tyrano`, `Kirikiri`, `Galgame`, `WOLFRPG`, `RPGMAKER`, `SRPG Studio`
 
 > <img width="1600" alt="Light theme" src="https://raw.githubusercontent.com/wiki/neavo/LinguaGacha/assets/light.jpg" />
 
@@ -83,11 +83,9 @@
 - You can find more details on each feature in the [Wiki](https://github.com/neavo/LinguaGacha/wiki)
 
 ## 📅 Recent Updates
-- 20261206 v0.145.5
-  - New `Model Management` system
-    - Support for `Antigravity` [#1161](../../issues/1161)
-    - Support for custom `search models` [#1163](../../issues/1163)
-  - Fixes and improvements [#1159](../../issues/1159) [#1165](../../issues/1165) [#1169](../../issues/1169) [#1171](../../issues/1171) [#1172](../../issues/1172) [#1173](../../issues/1173) [#1175](../../issues/1175) [#1179](../../issues/1179)
+- 20261207 v0.146.0
+  - Is the Order a `Lingua-chan`? [#1184](../../issues/1184)
+  - Fixes and improvements [#1181](../../issues/1181) [#1182](../../issues/1182) [#1186](../../issues/1186)
 
 ## ❓ FAQ
 - Can I translate without `AGENT`\
