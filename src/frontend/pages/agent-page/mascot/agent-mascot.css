@@ -52,6 +52,136 @@
   image-rendering: pixelated;
 }
 
+/* 漫画气泡锚定在桌宠水平中心上方，与桌宠同级以避免跟随拖拽倾角旋转。 */
+.agent-mascot-bubble-anchor {
+  position: absolute;
+  bottom: 63px;
+  left: var(--mascot-anchor-x, 28px);
+  pointer-events: none;
+}
+
+.agent-mascot-bubble-anchor[data-side="right"] {
+  transform: translateX(-15px);
+}
+
+.agent-mascot-bubble-anchor[data-side="left"] {
+  transform: translateX(calc(-100% + 15px));
+}
+
+.agent-mascot-bubble {
+  position: relative;
+  box-sizing: border-box;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: 6px;
+  row-gap: 2px;
+  width: max-content;
+  max-width: min(380px, calc(100vw - 64px));
+  padding: 3px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--popover);
+  color: var(--foreground);
+  box-shadow: 0 1px 4px color-mix(in srgb, var(--foreground) 8%, transparent);
+  font: inherit;
+  font-size: var(--ui-font-size-11);
+  font-weight: 400;
+  line-height: 1.35;
+  text-align: start;
+  pointer-events: none;
+}
+
+/* 旋转小方块复用气泡底色与细边，自然衔接出指向灵瓜娘头顶的漫画尖角。 */
+.agent-mascot-bubble::after {
+  content: "";
+  position: absolute;
+  bottom: -3.5px;
+  width: 6px;
+  height: 6px;
+  background: inherit;
+  border-right: 1px solid;
+  border-bottom: 1px solid;
+  border-color: inherit;
+  transform: rotate(45deg);
+  pointer-events: none;
+}
+
+.agent-mascot-bubble-anchor[data-side="right"] .agent-mascot-bubble::after {
+  left: 12px;
+}
+
+.agent-mascot-bubble-anchor[data-side="left"] .agent-mascot-bubble::after {
+  right: 12px;
+}
+
+.agent-mascot-bubble__action {
+  color: color-mix(in srgb, var(--primary) 82%, var(--foreground));
+}
+
+.agent-mascot-bubble--action {
+  pointer-events: auto;
+  cursor: pointer;
+  border-color: color-mix(in srgb, var(--primary) 38%, var(--border));
+  background: color-mix(in srgb, var(--primary) 6%, var(--popover));
+}
+
+.agent-mascot-bubble--action:hover {
+  border-color: color-mix(in srgb, var(--primary) 58%, var(--border));
+  background: color-mix(in srgb, var(--primary) 11%, var(--popover));
+}
+
+.agent-mascot-bubble--action:hover .agent-mascot-bubble__action {
+  color: var(--foreground);
+}
+
+.agent-mascot-bubble--action:focus-visible,
+.agent-mascot-bubble--tip:focus-visible {
+  border-color: var(--ring);
+  outline: 1px solid var(--ring);
+  outline-offset: 1px;
+}
+
+.agent-mascot-bubble--tip {
+  pointer-events: auto;
+  cursor: pointer;
+}
+
+.agent-mascot-bubble--tip:hover {
+  border-color: color-mix(in srgb, var(--primary) 48%, var(--border));
+  background: color-mix(in srgb, var(--primary) 5%, var(--popover));
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .agent-mascot-bubble {
+    animation: agent-mascot-bubble-pop 180ms cubic-bezier(0.22, 1, 0.36, 1);
+    transition:
+      background-color 140ms ease,
+      border-color 140ms ease,
+      color 140ms ease;
+  }
+
+  .agent-mascot-bubble-anchor[data-side="right"] .agent-mascot-bubble {
+    transform-origin: 15px bottom;
+  }
+
+  .agent-mascot-bubble-anchor[data-side="left"] .agent-mascot-bubble {
+    transform-origin: calc(100% - 15px) bottom;
+  }
+}
+
+@keyframes agent-mascot-bubble-pop {
+  from {
+    opacity: 0;
+    transform: translateY(3px) scale(0.95);
+  }
+
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .agent-mascot-rail,
   .agent-mascot {

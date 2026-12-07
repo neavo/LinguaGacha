@@ -200,4 +200,32 @@ export const en_us_agent_page = {
     never_remind: "Don't remind again",
     open_github: "Go to GitHub",
   },
+  mascot: {
+    celebrate: {
+      a: "Mission accomplished!",
+      b: "All done, Aibō~",
+      c: "Hmph, piece of cake!",
+      d: "You can always count on me!",
+    },
+    happy: {
+      a: "Mmm… one more pat is fine",
+      b: "What is it, Aibō~",
+      c: "Hehe~",
+    },
+    pout: {
+      a: "Hey, stop poking me!",
+      b: "I-I'm not blushing!",
+      c: "Poke me again and I'll ignore you, hmph!",
+    },
+    dizzy: {
+      a: "Ugh… everything's spinning…",
+      b: "Aibō, that was way too high!",
+    },
+    tips: {
+      search_model: {
+        a: "💡 Set up a search model so I can look things up online for you~",
+        b: "💡 Give me a search model and I'll nail character names and lore way more accurately!",
+      },
+    },
+  },
 } as const;

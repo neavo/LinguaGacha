@@ -1,5 +1,6 @@
 import {
   SEARCH_PROVIDERS,
+  has_configured_search_api_key,
   is_search_provider_id,
   valid_search_key,
   normalize_search_models,
@@ -1083,10 +1084,11 @@ export class ModelService {
     }
     return {
       model_selection: { ...config.model_selection },
-      search_models: config.search_models.map(({ id }) => ({
+      search_models: config.search_models.map(({ id, api_key }) => ({
         id,
         name: SEARCH_PROVIDERS[id].name,
         icon: this.providers.get_search_icon(id),
+        configured: has_configured_search_api_key(api_key),
       })),
       models: options,
       providers: selection_providers,

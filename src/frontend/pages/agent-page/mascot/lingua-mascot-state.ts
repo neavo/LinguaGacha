@@ -1,3 +1,5 @@
+import type { LocaleKey } from "@shared/i18n";
+
 /** 灵瓜娘桌宠节拍、超时与交互阈值常量。 */
 export const MASCOT_TIMING = Object.freeze({
   TICK_MS: 100, // 活跃态 10fps 像素节拍
@@ -12,6 +14,7 @@ export const MASCOT_TIMING = Object.freeze({
   POUT_DURATION_MS: 3_000, // 连戳触发傲娇炸毛持续时长
   DIZZY_DURATION_MS: 3_000, // 高空坠落眩晕持续时长
   ERROR_DURATION_MS: 3_000, // 出错瞬时委屈持续时长
+  TIP_DURATION_MS: 10_000, // 发消息后小 Tip 展示时长
   LAND_BOUNCE_MS: 240, // 落地压扁回弹时长
   DRAG_THRESHOLD_PX: 4, // 区分点击摸头与拖拽拎起的位移阈值
   POKE_COMBO_WINDOW_MS: 3_000, // 连续摸头计入连击的时间窗
@@ -19,6 +22,7 @@ export const MASCOT_TIMING = Object.freeze({
   DIZZY_LIFT_THRESHOLD_PX: 200, // 触发高空眩晕的最小拎起高度
   STROLL_MAX_OFFSET_PX: 48, // 小碎步往返最大横向位移
   DEFAULT_X_RATIO: 0.04, // 默认停靠左侧安全比例
+  BUBBLE_FLIP_X_RATIO: 0.6, // 停靠超过横轨此比例时气泡翻至左上方
   BLINK_PERIOD_TICKS: 36, // 确定性眨眼周期（tick）
   BLINK_DURATION_TICKS: 2, // 单次闭眼持续（tick）
   FALL_MIN_LIFT_PX: 2, // 低于此高度视为原地松手，不播放下落
@@ -177,4 +181,182 @@ export function resolve_fall_duration_ms(lift_px: number): number {
   if (lift_px <= MASCOT_TIMING.FALL_MIN_LIFT_PX) return 0;
   const raw = Math.round(Math.sqrt(lift_px) * 24);
   return Math.max(MASCOT_TIMING.FALL_MIN_MS, Math.min(MASCOT_TIMING.FALL_MAX_MS, raw));
+}
+
+/** 可伴随气泡台词的离散姿态类别。 */
+export type MascotSpeechKind = "celebrate" | "happy" | "pout" | "dizzy";
+
+/** 当前姿态携带的一条台词词典引用。 */
+export type MascotSpeech = Readonly<{
+  kind: MascotSpeechKind;
+  key: LocaleKey;
+}>;
+
+/** 气泡相对桌宠头顶的水平展开朝向。 */
+export type MascotBubbleSide = "right" | "left";
+
+/** 功能性小 Tip 的唯一标识。 */
+export type MascotTipId = "search_model";
+
+/** 发消息后展示的单条功能性小 Tip 快照。 */
+export type MascotTip = Readonly<{
+  id: MascotTipId;
+  key: LocaleKey;
+  route: "model";
+}>;
+
+/** 判定小 Tip 是否适用的只读环境信号。 */
+export type MascotTipContext = Readonly<{
+  search_model_unconfigured: boolean;
+}>;
+
+/** 桌宠头顶同一时刻仅呈现一种气泡视图。 */
+export type MascotBubble = Readonly<
+  | { kind: "speech"; speech_key: LocaleKey }
+  | { kind: "star"; speech_key: LocaleKey | null }
+  | { kind: "tip"; tip: MascotTip }
+>;
+
+/** 全部可用小 Tips 声明；后续按需追加即可自动参与发消息后的随机抽选。 */
+const MASCOT_TIPS: readonly (Omit<MascotTip, "key"> & {
+  keys: readonly LocaleKey[];
+  match: (context: MascotTipContext) => boolean;
+})[] = Object.freeze([
+  Object.freeze({
+    id: "search_model",
+    keys: Object.freeze([
+      "agent_page.mascot.tips.search_model.a",
+      "agent_page.mascot.tips.search_model.b",
+    ] as const),
+    route: "model",
+    match: (context: MascotTipContext) => context.search_model_unconfigured,
+  }),
+]);
+
+// 本次应用会话内已展示过的小 Tip 集合，跨工程切换与重挂载不重复提示。
+const shown_session_mascot_tips = new Set<MascotTipId>();
+
+/** 按钳制后的 [0, 1) 随机数从非空只读列表中抽取一项。 */
+function pick_random_item<T>(items: readonly T[], random: () => number): T {
+  const clamped = Math.max(0, Math.min(0.999999, random()));
+  return items[Math.floor(clamped * items.length)]!;
+}
+
+/** 从当前满足条件且尚未展示过的小 Tips 中随机抽取一条，并随机选一个台词版本。 */
+export function pick_mascot_tip(
+  context: MascotTipContext,
+  shown_ids: ReadonlySet<MascotTipId>,
+  random: () => number = Math.random,
+): MascotTip | null {
+  const candidates = MASCOT_TIPS.filter((tip) => !shown_ids.has(tip.id) && tip.match(context));
+  if (candidates.length === 0) return null;
+  const picked = pick_random_item(candidates, random);
+  const key = pick_random_item(picked.keys, random);
+  return { id: picked.id, key, route: picked.route };
+}
+
+/** 在当前应用会话中认领一条尚未展示的小 Tip，抽完即止。 */
+export function claim_session_mascot_tip(
+  context: MascotTipContext,
+  random: () => number = Math.random,
+): MascotTip | null {
+  const picked = pick_mascot_tip(context, shown_session_mascot_tips, random);
+  if (picked !== null) {
+    shown_session_mascot_tips.add(picked.id);
+  }
+  return picked;
+}
+
+/** 重置模块级小 Tip 展示记录，供单元测试隔离用例状态。 */
+export function reset_session_mascot_tips_for_tests(): void {
+  shown_session_mascot_tips.clear();
+}
+
+/** 各触发场景对应的台词词典键池。 */
+const MASCOT_SPEECH_KEYS: Readonly<Record<MascotSpeechKind, readonly LocaleKey[]>> = Object.freeze({
+  celebrate: Object.freeze([
+    "agent_page.mascot.celebrate.a",
+    "agent_page.mascot.celebrate.b",
+    "agent_page.mascot.celebrate.c",
+    "agent_page.mascot.celebrate.d",
+  ] as const),
+  happy: Object.freeze([
+    "agent_page.mascot.happy.a",
+    "agent_page.mascot.happy.b",
+    "agent_page.mascot.happy.c",
+  ] as const),
+  pout: Object.freeze([
+    "agent_page.mascot.pout.a",
+    "agent_page.mascot.pout.b",
+    "agent_page.mascot.pout.c",
+  ] as const),
+  dizzy: Object.freeze(["agent_page.mascot.dizzy.a", "agent_page.mascot.dizzy.b"] as const),
+});
+
+/** 从对应台词池随机抽取一句，候选多于一条时排除上一句避免连续复读。 */
+export function pick_mascot_speech_key(
+  kind: MascotSpeechKind,
+  last_key: LocaleKey | null,
+  random: () => number = Math.random,
+): LocaleKey {
+  const pool = MASCOT_SPEECH_KEYS[kind];
+  const candidates =
+    pool.length > 1 && last_key !== null ? pool.filter((key) => key !== last_key) : pool;
+  return pick_random_item(candidates, random);
+}
+
+/** 根据当前离散姿态与交互状态，解析此刻应当生效的台词类别。 */
+function resolve_active_speech_kind(
+  pose: MascotPose,
+  interaction: Pick<MascotInteraction, "celebrating" | "happy_until">,
+  now: number,
+): MascotSpeechKind | null {
+  if (pose === "dizzy") return "dizzy";
+  if (pose === "pout") return "pout";
+  if (pose === "happy") {
+    if (now < interaction.happy_until) return "happy";
+    if (interaction.celebrating) return "celebrate";
+  }
+  return null;
+}
+
+/**
+ * 合成当前可见的单一气泡视图：
+ * 拖拽悬空期隐藏；台词生命周期严格跟随当前姿态；优先级为姿态台词 > 导出点星 > 小 Tip。
+ */
+export function resolve_mascot_bubble(
+  options: Readonly<{
+    pose: MascotPose;
+    interaction: Pick<MascotInteraction, "celebrating" | "happy_until">;
+    speech: MascotSpeech | null;
+    show_star: boolean;
+    active_tip: MascotTip | null;
+    elevated: boolean;
+    now: number;
+  }>,
+): MascotBubble | null {
+  if (options.elevated) return null;
+  const active_kind = resolve_active_speech_kind(options.pose, options.interaction, options.now);
+  const active_speech =
+    active_kind !== null && options.speech?.kind === active_kind ? options.speech : null;
+  if (options.show_star && active_speech?.kind === "celebrate") {
+    return { kind: "star", speech_key: active_speech.key };
+  }
+  if (active_speech !== null) {
+    return { kind: "speech", speech_key: active_speech.key };
+  }
+  if (options.show_star) {
+    return { kind: "star", speech_key: null };
+  }
+  if (options.active_tip !== null) {
+    return { kind: "tip", tip: options.active_tip };
+  }
+  return null;
+}
+
+/** 靠近横轨右侧时翻至左上方展开，避免气泡越出阅读栏右界。 */
+export function resolve_bubble_side(effective_left: number, max_left: number): MascotBubbleSide {
+  return max_left > 0 && effective_left / max_left > MASCOT_TIMING.BUBBLE_FLIP_X_RATIO
+    ? "left"
+    : "right";
 }

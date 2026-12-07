@@ -43,7 +43,10 @@ export type ModelSelectionProvider = {
   icon: ProviderIconSnapshot | null;
 };
 
-export type SearchSelectionOption = Pick<SearchModelEntrySnapshot, "id" | "name" | "icon">;
+/** 选模菜单与任务入口可见的搜索供应商非敏感摘要。 */
+export type SearchSelectionOption = Pick<SearchModelEntrySnapshot, "id" | "name" | "icon"> & {
+  configured: boolean; // 是否已配置非默认占位符的有效搜索密钥
+};
 
 /** renderer 查询与选择命令共用的公开快照。 */
 export type ModelSelectionSnapshot = {

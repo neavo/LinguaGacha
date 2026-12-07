@@ -58,6 +58,7 @@ type AgentPageState = { entries: AgentEntry[] } & AgentControlsSlice &
 const navigation = vi.hoisted(() => ({
   agent_input_request: null as AgentInputRequest | null,
   clear_agent_input_request: vi.fn(),
+  navigate_to_route: vi.fn(),
 }));
 vi.mock("@frontend/app/navigation/navigation-context", async (original) => ({
   ...(await original<typeof import("@frontend/app/navigation/navigation-context")>()),
@@ -1388,9 +1389,9 @@ describe("AgentConversation", () => {
     });
   });
 
-  it("导出后显示点星胶囊，换到新导出轮次时关闭上一轮弹窗", async () => {
+  it("导出后显示桌宠点星气泡，换到新导出轮次时关闭上一轮弹窗", async () => {
     const view = await render_page();
-    const prompt = () => view.querySelector<HTMLButtonElement>(".agent-star-prompt");
+    const prompt = () => view.querySelector<HTMLButtonElement>(".agent-mascot-bubble--action");
     const dialog = () => document.querySelector('[data-slot="alert-dialog-content"][data-open]');
     expect(prompt()).toBeNull();
 

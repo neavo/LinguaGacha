@@ -79,7 +79,6 @@ import { AgentInlineEditor, type AgentInlineEditTarget } from "./agent-inline-ed
 import { AgentInputQueue } from "./agent-input-queue";
 import { type AgentMentionInstruction } from "./agent-mention";
 import { AgentTaskStatus } from "./agent-task-status";
-import { AgentStarPrompt } from "./agent-star-prompt";
 import { AgentMascot } from "./mascot/agent-mascot";
 import { AgentRoundNavigator } from "./agent-round-navigator";
 import { AgentReferenceLabel } from "./agent-mention-token";
@@ -328,6 +327,7 @@ export function AgentConversation({
   chat_id?: string;
 }): JSX.Element {
   const { t } = useI18n();
+  const { navigate_to_route } = useAppNavigation();
   const { active_project } = useDesktopState();
   const { get_page_ui_state, set_page_ui_state } = useProjectSessionUiState();
   const [initial_reading] = useState<AgentConversationReadingState | null>(() => {
@@ -440,6 +440,11 @@ export function AgentConversation({
   const edit_entry = useAgentEntry(
     active_inline_edit?.kind === "entry" ? active_inline_edit.entryId : null,
   );
+  const latest_round = useAgentEntry(timeline.latestRoundId);
+  const completed_round_id =
+    latest_round?.kind === "user_message" && latest_round.status === "success"
+      ? latest_round.id
+      : null; // 仅统计成功结束的最新轮次，排除停止与失败
   // 换对话、换工程或其它入口替换历史后，原位编辑目标失去事实即自动退出。
   useEffect(() => {
     if (active_inline_edit === null) return;
@@ -477,6 +482,11 @@ export function AgentConversation({
   );
 
   const selected_agent_model = read_selected_model(model_selection, "agent");
+  const selected_search_model = model_selection.snapshot.search_models.find(
+    (item) => item.id === model_selection.snapshot.model_selection.agent_search,
+  );
+  const search_model_unconfigured =
+    !model_selection.loading && selected_search_model?.configured === false; // 快照就绪后检测当前搜索模型是否仍为默认占位密钥
   const conversation_started = timeline.entryIds.length > 0; // 公开时间线出现条目才表示用户已开始对话
   const show_empty_project_placeholder =
     active_project?.snapshot.temporary === true &&
@@ -904,10 +914,6 @@ export function AgentConversation({
                 />
               </div>
             ) : null}
-            {/* 恢复快照可能直接换到新的导出轮次，按轮次重新挂载提醒。 */}
-            {controls.exportedRoundId !== null ? (
-              <AgentStarPrompt key={controls.exportedRoundId} />
-            ) : null}
             {follow_latest_control}
           </div>
 
@@ -915,13 +921,18 @@ export function AgentConversation({
             <AgentMascot
               active={active}
               agent_running={is_running || compacting}
+              chat_running={controls.state === "running"}
               attention={pending_decision !== null}
               has_error={
                 controls.transport === "restore_failed" || controls.transport === "disconnected"
               }
               has_queue={has_input_queue && pending_decision === null}
+              restoring={agent_restoring}
+              search_model_unconfigured={search_model_unconfigured}
               queue_ref={queue_row_ref}
-              celebration_key={controls.exportedRoundId}
+              completed_round_id={completed_round_id}
+              exported_round_id={controls.exportedRoundId}
+              on_open_model_settings={() => navigate_to_route("model")}
             />
             <div
               ref={input_transition.decision_ref}

@@ -45,7 +45,7 @@ export type PendingSlotMenu = {
 type ModelUsageSlotsProps = {
   providers: readonly ProviderEntrySnapshot[];
   resolve_icon: (provider: string) => ProviderIconSnapshot | null;
-  search_models: readonly SearchSelectionOption[];
+  search_models: readonly Pick<SearchSelectionOption, "id" | "name" | "icon">[];
   selection: ModelSelection;
   pending_slot_menu?: PendingSlotMenu | null;
   on_clear_pending_slot_menu?: () => void;
@@ -108,7 +108,7 @@ type ModelUsageSlotCardProps = {
   usage: ModelSelectionTarget;
   models: readonly ModelSelectionMenuOption[];
   providers: readonly ModelSelectionProvider[];
-  search_models: readonly SearchSelectionOption[];
+  search_models: readonly Pick<SearchSelectionOption, "id" | "name" | "icon">[];
   selection: ModelSelection;
   pending_provider_id?: string | undefined;
   on_clear_pending?: (() => void) | undefined;

@@ -1,4 +1,5 @@
 import {
+  useCallback,
   useEffect,
   useLayoutEffect,
   useRef,
@@ -9,8 +10,13 @@ import {
   type PointerEvent as ReactPointerEvent,
   type RefObject,
 } from "react";
+import type { LocaleKey } from "@shared/i18n";
+import { GITHUB_REPOSITORY_URL } from "@shared/update/release-update";
 import { useAppearance } from "@frontend/app/appearance/appearance-context";
+import { useExternalLink } from "@frontend/app/desktop/use-external-link";
+import { useI18n } from "@frontend/app/locale/locale-context";
 import { useBatchTaskSession } from "@frontend/app/session/batch-task/batch-task-session-context";
+import { AppActionDialog } from "@frontend/widgets/app-alert-dialog";
 import { useDevicePixelRatio } from "@frontend/widgets/interactions/use-device-pixel-ratio";
 import {
   draw_lingua_mascot,
@@ -18,11 +24,15 @@ import {
   type MascotTheme,
 } from "./lingua-mascot-sprites";
 import {
+  claim_session_mascot_tip,
   clamp_x_ratio,
   is_blinking_tick,
   MASCOT_TIMING,
   parse_x_ratio,
+  pick_mascot_speech_key,
+  resolve_bubble_side,
   resolve_fall_duration_ms,
+  resolve_mascot_bubble,
   resolve_mascot_pose,
   resolve_poke_reaction,
   resolve_stroll_offset_px,
@@ -30,10 +40,14 @@ import {
   type MascotInteraction,
   type MascotPose,
   type MascotSignals,
+  type MascotSpeech,
+  type MascotSpeechKind,
+  type MascotTip,
 } from "./lingua-mascot-state";
 import "./agent-mascot.css";
 
 const X_RATIO_STORAGE_KEY = "lg-agent-mascot-x-ratio"; // 本机停靠横向比例存储键
+const STAR_PROMPT_DISMISSED_STORAGE_KEY = "lg-github-star-prompt-dismissed"; // 点星不再提醒本机存储键
 const REDUCED_MOTION_QUERY = "(prefers-reduced-motion: reduce)"; // 系统减动效媒体查询
 const GRAVITY_FALL_EASING = "cubic-bezier(0.55, 0.055, 0.675, 0.19)"; // 自由落体加速曲线
 const MAX_TILT_DEG = 14; // 拖拽横移时的最大惯性倾角
@@ -82,17 +96,25 @@ const GROUNDED_STATE: AirborneState = Object.freeze({
   fall_ms: null,
 });
 
-/** 仅由 ref 持有的交互时间窗（dragging 由 AirborneState 单源维护）。 */
-type TimedInteraction = Omit<MascotInteraction, "dragging">;
+/** 仅由 ref 持有的交互时间窗与伴随台词（dragging 由 AirborneState 单源维护）。 */
+type TimedInteraction = Omit<MascotInteraction, "dragging"> & {
+  speech: MascotSpeech | null;
+};
 
+/** 桌宠组件接收的会话运行态、布局锚点与功能跳转回调。 */
 type AgentMascotProps = Readonly<{
   active: boolean;
   agent_running: boolean;
+  chat_running: boolean;
   attention: boolean;
   has_error: boolean;
   has_queue: boolean;
+  restoring: boolean;
+  search_model_unconfigured: boolean;
   queue_ref?: RefObject<HTMLDivElement | null>;
-  celebration_key: string | null;
+  completed_round_id: string | null;
+  exported_round_id: string | null;
+  on_open_model_settings?: () => void;
 }>;
 
 /** 计算指针当前坐标对应的合法横轨位置与向上拎起偏移。 */
@@ -117,6 +139,8 @@ function resolve_drag_position(
  * 独立订阅批量任务与主题，避免高频任务指标引发整个对话页重渲染。
  */
 export function AgentMascot(props: AgentMascotProps): JSX.Element {
+  const { t } = useI18n();
+  const activate_external_link = useExternalLink();
   const appearance = useAppearance();
   const batch = useBatchTaskSession();
   const dpr = useDevicePixelRatio();
@@ -138,9 +162,16 @@ export function AgentMascot(props: AgentMascotProps): JSX.Element {
     () => !document.hidden && document.hasFocus(),
   );
   const [tick, set_tick] = useState(0); // 像素节拍与瞬时交互刷新计数器
+  const [star_dismissed, set_star_dismissed] = useState<boolean>(
+    () => window.localStorage.getItem(STAR_PROMPT_DISMISSED_STORAGE_KEY) === "1",
+  ); // 点星提示本机永久关闭偏好
+  const [star_dialog_open, set_star_dialog_open] = useState(false); // 点星确认弹窗显隐
+  const [active_tip, set_active_tip] = useState<MascotTip | null>(null); // 当前展示的发消息小 Tip
+  const [tip_hovered, set_tip_hovered] = useState(false); // 鼠标悬停在小 Tip 气泡上时暂缓倒计时
 
   const drag_ref = useRef<DragSession | null>(null);
   const fall_timer_ref = useRef<number | null>(null);
+  const last_speech_key_ref = useRef<Partial<Record<MascotSpeechKind, LocaleKey>>>({});
   const poke_combo_ref = useRef<{ count: number; at: number }>({ count: 0, at: 0 });
   const interaction_ref = useRef<TimedInteraction>({
     celebrating: false,
@@ -150,39 +181,64 @@ export function AgentMascot(props: AgentMascotProps): JSX.Element {
     error_until: 0,
     land_until: 0,
     last_active_at: Date.now(),
+    speech: null,
   });
-  const prev_running_ref = useRef(any_running);
+  const was_agent_running_ref = useRef(props.agent_running); // 记录本轮是否真实运行过，避免历史恢复误触庆祝
+  const prev_chat_running_ref = useRef(props.chat_running); // 捕获发消息进入对话运行的上升沿
   const prev_error_ref = useRef(props.has_error);
-  const prev_celebration_ref = useRef<string | null>(props.celebration_key);
+  const prev_completed_round_ref = useRef<string | null>(props.completed_round_id);
+  const prev_exported_round_ref = useRef<string | null>(props.exported_round_id);
+  const tip_remaining_ms_ref = useRef<number>(MASCOT_TIMING.TIP_DURATION_MS); // 小 Tip 剩余停留毫秒数
 
   /** 清理尚未触地的自由落体定时器。 */
-  function clear_fall_timer(): void {
+  const clear_fall_timer = useCallback((): void => {
     if (fall_timer_ref.current !== null) {
       window.clearTimeout(fall_timer_ref.current);
       fall_timer_ref.current = null;
     }
+  }, []);
+
+  /** 收起当前小 Tip 并同步复位悬停状态。 */
+  const clear_tip = useCallback((): void => {
+    set_active_tip(null);
+    set_tip_hovered(false);
+  }, []);
+
+  /** 为当前姿态抽取不连续复读的台词，生命周期严格随姿态本身结束。 */
+  const pick_speech = useCallback((kind: MascotSpeechKind): MascotSpeech => {
+    const key = pick_mascot_speech_key(kind, last_speech_key_ref.current[kind] ?? null);
+    last_speech_key_ref.current[kind] = key;
+    return { kind, key };
+  }, []);
+
+  /** 不再提醒和跳转共用本机设置，关闭窗口后仍生效。 */
+  function dismiss_star_permanently(): void {
+    window.localStorage.setItem(STAR_PROMPT_DISMISSED_STORAGE_KEY, "1");
+    set_star_dismissed(true);
+    set_star_dialog_open(false);
   }
 
   /** 在松手落地或定时触地瞬间统一结算回弹、高空眩晕与活跃时间戳。 */
   function commit_landing(lift_px: number): void {
     const land_now = Date.now();
-    const dizzy_until =
-      lift_px >= MASCOT_TIMING.DIZZY_LIFT_THRESHOLD_PX
-        ? land_now + MASCOT_TIMING.DIZZY_DURATION_MS
-        : interaction_ref.current.dizzy_until;
+    const is_dizzy = lift_px >= MASCOT_TIMING.DIZZY_LIFT_THRESHOLD_PX;
+    const dizzy_until = is_dizzy
+      ? land_now + MASCOT_TIMING.DIZZY_DURATION_MS
+      : interaction_ref.current.dizzy_until;
     interaction_ref.current = {
       ...interaction_ref.current,
       celebrating: false,
       dizzy_until,
       land_until: land_now + MASCOT_TIMING.LAND_BOUNCE_MS,
       last_active_at: land_now,
+      ...(is_dizzy ? { speech: pick_speech("dizzy") } : {}),
     };
     set_airborne(GROUNDED_STATE);
     set_tick((value) => value + 1);
   }
 
   // 卸载时回收可能尚未触地的自由落体定时器。
-  useEffect(() => () => clear_fall_timer(), []);
+  useEffect(() => () => clear_fall_timer(), [clear_fall_timer]);
 
   // 监测横轨宽度变化，窗口、侧栏或队列停靠切换时按比例保持安全位置。
   useLayoutEffect(() => {
@@ -253,19 +309,37 @@ export function AgentMascot(props: AgentMascotProps): JSX.Element {
       window.removeEventListener("blur", on_blur);
       document.removeEventListener("visibilitychange", sync_active);
     };
-  }, []);
+  }, [clear_fall_timer]);
 
-  // 将运行完成、导出完成、出错和活跃信号投影到瞬时交互时间窗。
+  // 将轮次成功、导出完成、出错和活跃信号投影到瞬时交互与庆祝气泡。
   useEffect(() => {
     const now = Date.now();
     const current = interaction_ref.current;
     let next = current;
 
+    if (props.agent_running) {
+      was_agent_running_ref.current = true;
+    }
+    const round_completed =
+      was_agent_running_ref.current &&
+      !props.agent_running &&
+      !props.has_error &&
+      !props.attention &&
+      props.completed_round_id !== null &&
+      props.completed_round_id !== prev_completed_round_ref.current;
+    if (!props.agent_running) {
+      was_agent_running_ref.current = false;
+    }
+
+    const export_changed = props.exported_round_id !== prev_exported_round_ref.current;
+    if (export_changed) {
+      // 换到新导出轮次时关闭上一轮可能仍打开的点星弹窗。
+      set_star_dialog_open(false);
+    }
+    const export_completed = export_changed && props.exported_round_id !== null && !props.restoring;
+
     if (any_running || props.attention || props.has_error) {
       next = { ...next, celebrating: false, last_active_at: now };
-    }
-    if (prev_running_ref.current && !any_running && !props.has_error && !props.attention) {
-      next = { ...next, celebrating: true, last_active_at: now };
     }
     if (!prev_error_ref.current && props.has_error) {
       next = {
@@ -275,19 +349,82 @@ export function AgentMascot(props: AgentMascotProps): JSX.Element {
         last_active_at: now,
       };
     }
-    if (props.celebration_key !== null && props.celebration_key !== prev_celebration_ref.current) {
-      next = { ...next, celebrating: true, last_active_at: now };
+    if (
+      (round_completed || export_completed) &&
+      !any_running &&
+      !props.has_error &&
+      !props.attention
+    ) {
+      next = {
+        ...next,
+        celebrating: true,
+        speech: pick_speech("celebrate"),
+        last_active_at: now,
+      };
     }
 
-    prev_running_ref.current = any_running;
     prev_error_ref.current = props.has_error;
-    prev_celebration_ref.current = props.celebration_key;
+    prev_completed_round_ref.current = props.completed_round_id;
+    prev_exported_round_ref.current = props.exported_round_id;
 
     if (next !== current) {
       interaction_ref.current = next;
       set_tick((value) => value + 1);
     }
-  }, [any_running, props.attention, props.has_error, props.celebration_key]);
+  }, [
+    any_running,
+    props.agent_running,
+    props.attention,
+    props.has_error,
+    props.restoring,
+    props.completed_round_id,
+    props.exported_round_id,
+    pick_speech,
+  ]);
+
+  // 每次发消息进入对话运行时随机认领一条尚未展示的实用小 Tip，待决策、出错或条件失效时及时收起。
+  useEffect(() => {
+    if (props.restoring) {
+      prev_chat_running_ref.current = props.chat_running;
+      return;
+    }
+    const chat_started =
+      props.active &&
+      props.chat_running &&
+      !prev_chat_running_ref.current &&
+      !props.attention &&
+      !props.has_error;
+    prev_chat_running_ref.current = props.chat_running;
+
+    if (chat_started) {
+      const claimed = claim_session_mascot_tip({
+        search_model_unconfigured: props.search_model_unconfigured,
+      });
+      if (claimed !== null) {
+        tip_remaining_ms_ref.current = MASCOT_TIMING.TIP_DURATION_MS;
+        set_tip_hovered(false);
+        set_active_tip(claimed);
+      }
+      return;
+    }
+
+    if (props.attention || props.has_error) {
+      clear_tip();
+      return;
+    }
+
+    if (!props.search_model_unconfigured) {
+      set_active_tip((prev) => (prev?.id === "search_model" ? null : prev));
+    }
+  }, [
+    props.active,
+    props.chat_running,
+    props.restoring,
+    props.attention,
+    props.has_error,
+    props.search_model_unconfigured,
+    clear_tip,
+  ]);
 
   const now = Date.now();
   const signals: MascotSignals = {
@@ -301,8 +438,49 @@ export function AgentMascot(props: AgentMascotProps): JSX.Element {
     { ...interaction_ref.current, dragging: airborne.dragging },
     now,
   );
+  const elevated = airborne.dragging || airborne.fall_ms !== null;
+  const show_star =
+    props.exported_round_id !== null &&
+    !star_dismissed &&
+    !any_running &&
+    !props.attention &&
+    !props.has_error; // 仅在已导出且空闲无打扰时允许挂出点星气泡
+  const bubble = resolve_mascot_bubble({
+    pose,
+    interaction: interaction_ref.current,
+    speech: interaction_ref.current.speech,
+    show_star,
+    active_tip,
+    elevated,
+    now,
+  });
+  const tip_paused = bubble?.kind === "tip" && tip_hovered; // 小 Tip 被高优先级气泡顶掉时不冻结倒计时
+
+  // 小 Tip 默认停留 10 秒自动消失，仅在当前可见且鼠标悬停期间暂停倒计时。
+  useEffect(() => {
+    if (active_tip === null || tip_paused) return;
+    const started_at = Date.now();
+    const delay = Math.max(1_000, tip_remaining_ms_ref.current);
+    const timer = window.setTimeout(clear_tip, delay);
+    return () => {
+      window.clearTimeout(timer);
+      tip_remaining_ms_ref.current = Math.max(
+        0,
+        tip_remaining_ms_ref.current - (Date.now() - started_at),
+      );
+    };
+  }, [active_tip, tip_paused, clear_tip]);
+
   const animating = props.active && window_active && !reduced_motion;
   const tick_interval = resolve_tick_interval(pose);
+  const next_expiry = [
+    interaction_ref.current.dizzy_until,
+    interaction_ref.current.pout_until,
+    interaction_ref.current.happy_until,
+    interaction_ref.current.error_until,
+  ]
+    .filter((until) => until > now)
+    .reduce((min, until) => Math.min(min, until), Number.POSITIVE_INFINITY);
 
   // 按当前姿态节拍推进像素帧，不可见、失焦或减动效时停表。
   useEffect(() => {
@@ -312,6 +490,16 @@ export function AgentMascot(props: AgentMascotProps): JSX.Element {
     }, tick_interval);
     return () => window.clearInterval(timer);
   }, [animating, tick_interval]);
+
+  // 减动效或非聚焦停表期间，仍按临时期限精准唤醒一次以同步退出姿态与气泡。
+  useEffect(() => {
+    if (animating || !props.active || !Number.isFinite(next_expiry)) return;
+    const timer = window.setTimeout(
+      () => set_tick((value) => value + 1),
+      Math.max(0, next_expiry - Date.now()),
+    );
+    return () => window.clearTimeout(timer);
+  }, [animating, props.active, next_expiry]);
 
   // 每次节拍、姿态、主题或 DPR 变化时重绘 28×28 像素帧。
   useLayoutEffect(() => {
@@ -340,7 +528,6 @@ export function AgentMascot(props: AgentMascotProps): JSX.Element {
 
   const max_left = Math.max(0, rail_width - MASCOT_CANVAS_CSS_SIZE);
   const base_left = Math.round(clamp_x_ratio(x_ratio) * max_left);
-  const elevated = airborne.dragging || airborne.fall_ms !== null;
   const stroll_offset =
     pose === "stroll" && !elevated && !reduced_motion
       ? resolve_stroll_offset_px(Math.max(0, now - interaction_ref.current.last_active_at))
@@ -391,6 +578,7 @@ export function AgentMascot(props: AgentMascotProps): JSX.Element {
         ...interaction_ref.current,
         celebrating: false,
         last_active_at: current_now,
+        speech: pick_speech(reaction.kind),
         ...(reaction.kind === "pout"
           ? { happy_until: 0, pout_until: current_now + MASCOT_TIMING.POUT_DURATION_MS }
           : { happy_until: current_now + MASCOT_TIMING.HAPPY_DURATION_MS }),
@@ -496,29 +684,92 @@ export function AgentMascot(props: AgentMascotProps): JSX.Element {
 
   const rail_style =
     dock_lift_px > 0 ? ({ "--mascot-dock-lift": `${dock_lift_px}px` } as CSSProperties) : undefined;
+  const bubble_side = resolve_bubble_side(effective_left, max_left);
+  const bubble_anchor_style = {
+    "--mascot-anchor-x": `${effective_left + MASCOT_CANVAS_CSS_SIZE / 2}px`,
+  } as CSSProperties;
 
   return (
-    <div
-      ref={rail_ref}
-      className="agent-mascot-rail"
-      data-docked={props.has_queue && dock_lift_px > 0 ? "queue" : undefined}
-      data-elevated={elevated || undefined}
-      style={rail_style}
-      aria-hidden="true"
-    >
+    <>
       <div
-        className="agent-mascot"
-        data-dragging={airborne.dragging || undefined}
-        data-pose={pose}
-        style={mascot_style}
-        onPointerDown={handle_pointer_down}
-        onPointerMove={handle_pointer_move}
-        onPointerUp={handle_pointer_up}
-        onPointerCancel={handle_pointer_cancel}
-        onLostPointerCapture={handle_pointer_cancel}
+        ref={rail_ref}
+        className="agent-mascot-rail"
+        data-docked={props.has_queue && dock_lift_px > 0 ? "queue" : undefined}
+        data-elevated={elevated || undefined}
+        style={rail_style}
       >
-        <canvas ref={canvas_ref} className="agent-mascot__canvas" />
+        {bubble !== null ? (
+          <div
+            className="agent-mascot-bubble-anchor"
+            data-side={bubble_side}
+            style={bubble_anchor_style}
+          >
+            {bubble.kind === "star" ? (
+              <button
+                type="button"
+                className="agent-mascot-bubble agent-mascot-bubble--action"
+                onClick={() => set_star_dialog_open(true)}
+              >
+                {bubble.speech_key !== null ? (
+                  <span className="agent-mascot-bubble__line">{t(bubble.speech_key)}</span>
+                ) : null}
+                <span className="agent-mascot-bubble__action">
+                  {t("agent_page.star_prompt.action")}
+                </span>
+              </button>
+            ) : bubble.kind === "tip" ? (
+              <button
+                type="button"
+                className="agent-mascot-bubble agent-mascot-bubble--tip"
+                onClick={() => {
+                  clear_tip();
+                  props.on_open_model_settings?.();
+                }}
+                onPointerEnter={() => set_tip_hovered(true)}
+                onPointerLeave={() => set_tip_hovered(false)}
+              >
+                <span className="agent-mascot-bubble__line">{t(bubble.tip.key)}</span>
+              </button>
+            ) : (
+              <div className="agent-mascot-bubble" aria-hidden="true">
+                <span className="agent-mascot-bubble__line">{t(bubble.speech_key)}</span>
+              </div>
+            )}
+          </div>
+        ) : null}
+        <div
+          className="agent-mascot"
+          data-dragging={airborne.dragging || undefined}
+          data-pose={pose}
+          style={mascot_style}
+          aria-hidden="true"
+          onPointerDown={handle_pointer_down}
+          onPointerMove={handle_pointer_move}
+          onPointerUp={handle_pointer_up}
+          onPointerCancel={handle_pointer_cancel}
+          onLostPointerCapture={handle_pointer_cancel}
+        >
+          <canvas ref={canvas_ref} className="agent-mascot__canvas" />
+        </div>
       </div>
-    </div>
+      {!star_dismissed && props.exported_round_id !== null ? (
+        <AppActionDialog
+          open={star_dialog_open}
+          description={t("agent_page.star_prompt.description")}
+          secondaryAction={{
+            label: t("agent_page.star_prompt.never_remind"),
+            onSelect: dismiss_star_permanently,
+          }}
+          primaryAction={{
+            label: t("agent_page.star_prompt.open_github"),
+            onSelect: () => {
+              dismiss_star_permanently();
+              void activate_external_link(GITHUB_REPOSITORY_URL);
+            },
+          }}
+          onClose={() => set_star_dialog_open(false)}
+        />
+      ) : null}
+    </>
   );
 }
