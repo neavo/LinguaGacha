@@ -6,21 +6,31 @@ const COVERAGE_TARGET = 0.5; // 椭圆内接文字块自然占比约 50%，避�
 const FONT_PROBES = 32; // 大气泡字号粗采样份数，后续二分细化到 1px。
 const ALIGNMENT_TOLERANCE_PX = 1; // 允许 1px 舍入误差仍视为严格对齐。
 const NATURAL_BALANCE_SLACK_EM = 1.1; // 汉字不可拆半，容忍 1 个字宽的自然取整余数与微小字距。
+const VERTICAL_MEASURE_SIZE = 100; // 大字号测量 1em 竖排步进，消除亚像素舍入误差。
 const QUESTION_EXCLAMATION_RUN = /[?!？！⁇⁈⁉‼]{1,3}/gu; // 竖排问叹号纵中横，每组最多合 3 个占一格。
 const COMBINED_MARK_CELL = "！"; // 纵中横占位符，按全角一格参与测量与禁则。
-// 字体 GSUB vert 表缺失常规中文标点替换，竖排时直接映射到同字体原生全角竖排字形。
+// 字体 GSUB vert 表几乎不覆盖常规标点，竖排时将方向性与配对标点映射到同字体原生全角竖排字形；半角连字符与数字标点保持正立。
 const VERTICAL_PUNCTUATION: Readonly<Record<string, string>> = {
   "…": "︙",
   "⋯": "︙",
   "—": "︱",
+  "―": "︱",
+  "–": "︲",
+  "～": "︴",
+  "〜": "︴",
+  "~": "︴",
   "「": "﹁",
   "」": "﹂",
   "『": "﹃",
   "』": "﹄",
   "“": "﹁",
   "”": "﹂",
+  "‘": "﹃",
+  "’": "﹄",
   "（": "︵",
   "）": "︶",
+  "(": "︵",
+  ")": "︶",
   "【": "︻",
   "】": "︼",
   "《": "︽",
@@ -31,21 +41,31 @@ const VERTICAL_PUNCTUATION: Readonly<Record<string, string>> = {
   "〕": "︺",
   "｛": "︷",
   "｝": "︸",
+  "{": "︷",
+  "}": "︸",
   "［": "﹇",
   "］": "﹈",
+  "[": "﹇",
+  "]": "﹈",
   "、": "︑",
   "。": "︒",
   "，": "︐",
+  "：": "︓",
+  "；": "︔",
 };
 const VERTICAL_PUNCTUATION_PATTERN = new RegExp(
-  `[${Object.keys(VERTICAL_PUNCTUATION).join("")}]`,
+  `[${Object.keys(VERTICAL_PUNCTUATION)
+    .join("")
+    .replace(/[\\\]^-]/g, "\\$&")}]`,
   "gu",
 ); // 与映射表同源，避免增删漏改。
 // 行首禁则：闭合括号/引号、常规句读、省略号、破折号、波浪号、长音符与中点（含竖排呈现与纵中横占位符）。
-const NO_LINE_START = /^[\p{Pe}\p{Pf},.;:!?，。；：！？、︐︑︒…⋯︙—―–︱～〜ー·・]/u;
+const NO_LINE_START = /^[\p{Pe}\p{Pf},.;:!?，。；：！？、︐︑︒︓︔…⋯︙—―–︱︲～〜︴ー·・]/u;
 const NO_LINE_END = /[\p{Ps}\p{Pi}]$/u; // 行尾禁则：开放括号/引号。
 const WORD_CHARACTER = /[\p{L}\p{N}]/u; // 实质文字字符，排除标点与符号（\p{S}）。
-const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+const CJK_SCRIPT = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u; // 判定正文是否属于可竖排的东亚文字体系。
+const LETTER_CHARACTER = /\p{L}/u; // 区分纯数字/符号气泡与字母语言正文。
+const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" }); // 按用户感知字素切分，避免拆裂组合字符或表情。
 
 type Atom = {
   text: string;
@@ -75,6 +95,7 @@ type PlannedLine = {
 
 type LinePart = { text: string; combined?: true };
 type PlacedText = {
+  direction: ImageTextRegion["direction"];
   fontSize: number;
   lines: (Pick<PlannedLine, "slot" | "inlineStart"> & { parts: LinePart[] })[];
 };
@@ -516,16 +537,74 @@ function layout_stack(
   return dp[entryCount]![slotCount];
 }
 
+/** 竖排气泡仅用于 CJK 正文与纯数字/符号，不含 CJK 的字母语言正文改走横排。 */
+function resolve_direction(
+  region: Pick<ImageTextRegion, "direction" | "text">,
+): ImageTextRegion["direction"] {
+  return region.direction === "vertical-rl" &&
+    !CJK_SCRIPT.test(region.text) &&
+    LETTER_CHARACTER.test(region.text)
+    ? "horizontal-tb"
+    : region.direction;
+}
+
+/** 在真实竖排直立环境下批量测量缺失字素的纵向前进量（单位 em），单次排版最多触发一次回流。 */
+function measure_vertical_graphemes(text: string, cache: Map<string, number>): void {
+  const missing = new Set<string>();
+  for (const { segment } of graphemes.segment(text)) {
+    if (!/[\r\n]/.test(segment) && !cache.has(segment)) missing.add(segment);
+  }
+  if (!missing.size) return;
+  const probe = document.createElement("div");
+  probe.style.cssText = `
+    position:fixed;left:0;top:0;visibility:hidden;pointer-events:none;
+    font:${VERTICAL_MEASURE_SIZE}px/1 ImageText;font-synthesis:none;
+    white-space:pre;writing-mode:vertical-rl;text-orientation:upright;
+  `;
+  const spans = [...missing].map((grapheme) => {
+    const span = document.createElement("span");
+    span.textContent = grapheme;
+    probe.append(span);
+    return [grapheme, span] as const;
+  });
+  document.body.append(probe);
+  for (const [grapheme, span] of spans) {
+    cache.set(grapheme, span.getBoundingClientRect().height / VERTICAL_MEASURE_SIZE);
+  }
+  probe.remove();
+}
+
+/** 竖排仅分段一次并按真实直立字素步进缩放，避免重复调用水平测距并消除 hmtx/vmtx 错配。 */
+function create_vertical_preparer(
+  text: string,
+  cache: Map<string, number>,
+): (size: number) => PreparedTextWithSegments {
+  measure_vertical_graphemes(text, cache);
+  const prepared = prepareWithSegments(text, VERTICAL_MEASURE_SIZE + "px ImageText", {
+    whiteSpace: "pre-wrap",
+  });
+  const unitWidths = prepared.segments.map((segment) => {
+    let advance = 0;
+    for (const { segment: grapheme } of graphemes.segment(segment)) {
+      advance += cache.get(grapheme) ?? 0;
+    }
+    return advance;
+  });
+  return (size) => ({ ...prepared, widths: unitWidths.map((em) => em * size) });
+}
+
 /** 在可读方案中按 1（顶对齐） > 2（避短列/纯符号） > 3（列长平衡与占比）选取字号和位置。 */
 export function plan_image_text(
   region: ImageTextRegion,
   distance: Float32Array,
+  verticalMetrics: Map<string, number>,
 ): PlacedText | undefined {
-  const slots = image_text_slots(region, distance);
+  const direction = resolve_direction(region);
+  const vertical = direction === "vertical-rl";
+  const slots = image_text_slots({ size: region.size, direction }, distance);
   const minimum = region.fontSize ?? RULES.minimumFontSize;
   const maximum = region.fontSize ?? slots.maximumFontSize; // 固定字号只试一个值。
   if (minimum > slots.maximumFontSize) return undefined;
-  const vertical = region.direction === "vertical-rl";
   const marks: string[] = []; // 按阅读顺序缓存被替换的问叹号纵中横原串。
   // 竖排下先映射原生竖排标点，再用全角叹号占位，使纵中横组按一个字格参与测量与禁则。
   const layoutText = vertical
@@ -536,6 +615,11 @@ export function plan_image_text(
           return COMBINED_MARK_CELL;
         })
     : region.text;
+  // 已保存的换行是硬断点，额外的软换行由当前行带宽度与 DP 均衡决定。
+  const prepare = vertical
+    ? create_vertical_preparer(layoutText, verticalMetrics)
+    : (size: number) =>
+        prepareWithSegments(layoutText, size + "px ImageText", { whiteSpace: "pre-wrap" });
   const maximumLines = layoutText.length;
   const parsed = new Map<number, TextEntry[]>(); // 偏移搜索复用同字号测量与原子切分。
   let best: { fontSize: number; lines: PlannedLine[]; reading: Reading; score: number } | undefined;
@@ -547,11 +631,7 @@ export function plan_image_text(
       tried.add(size);
       let entries = parsed.get(size);
       if (!entries) {
-        // 已保存的换行是硬断点，额外的软换行由当前行带宽度与 DP 均衡决定。
-        const prepared = prepareWithSegments(layoutText, size + "px ImageText", {
-          whiteSpace: "pre-wrap",
-        });
-        entries = parse_text_entries(prepared);
+        entries = parse_text_entries(prepare(size));
         parsed.set(size, entries);
       }
       for (const stack of slots.stacks(size, search, maximumLines)) {
@@ -602,6 +682,7 @@ export function plan_image_text(
   if (!best) return undefined;
   let markIndex = 0;
   return {
+    direction,
     fontSize: best.fontSize,
     lines: best.lines.map(({ text, slot, inlineStart }) => ({
       slot,

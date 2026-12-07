@@ -42,15 +42,17 @@ export async function* render_page(
   // 同一页共用一个字体文件，Chromium 负责缺字回退。
   if (!(await document.fonts.load("16px ImageText")).length)
     throw new Error("Image text font unavailable");
+  const verticalMetrics = new Map<string, number>(); // 同页复用已测字素的竖排直立步进（单位 em）。
   const output: ImageTextPaint[] = [];
   for (const region of page) {
     const distance = decode_distance(region.distance);
-    const planned = plan_image_text(region, distance);
+    const planned = plan_image_text(region, distance, verticalMetrics);
     if (!planned) {
       output.push({ regionId: region.regionId, png: null });
       continue;
     }
     const [width, height] = region.size;
+    const vertical = planned.direction === "vertical-rl";
     const root = document.createElement("div");
     const ink = image_text_color(region.backgroundColor);
     const stroke = ink === "black" ? "white" : "black";
@@ -58,7 +60,7 @@ export async function* render_page(
     root.style.cssText = `
       position:relative;width:${width}px;height:${height}px;
       font:${planned.fontSize}px/1 ImageText;font-synthesis:none;
-      white-space:pre;writing-mode:${region.direction};color:${ink};
+      white-space:pre;writing-mode:${planned.direction};${vertical ? "text-orientation:upright;" : ""}color:${ink};
       -webkit-text-stroke:${strokeWidth}px ${stroke};paint-order:stroke fill;
     `;
     for (const line of planned.lines) {
@@ -74,7 +76,7 @@ export async function* render_page(
           element.append(part.text);
         }
       }
-      if (region.direction === "vertical-rl") {
+      if (vertical) {
         element.style.left = width - line.slot.blockStart - planned.fontSize + "px";
         element.style.top = line.inlineStart + "px";
       } else {
