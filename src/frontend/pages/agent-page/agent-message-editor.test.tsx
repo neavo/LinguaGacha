@@ -86,6 +86,7 @@ const skills = [
       "ja-JP": "Glossar prüfen",
       "ko-KR": "Glossar prüfen",
       "pt-BR": "Revisar glossário",
+      "vi-VN": "Rà soát thuật ngữ",
     },
   },
   {
@@ -97,6 +98,7 @@ const skills = [
       "ja-JP": "Korpus durchsuchen",
       "ko-KR": "Korpus durchsuchen",
       "pt-BR": "Pesquisar corpus",
+      "vi-VN": "Tra cứu kho ngữ liệu",
     },
   },
 ];
@@ -398,6 +400,7 @@ describe("AgentMessageEditor", () => {
             "ja-JP": "",
             "ko-KR": "",
             "pt-BR": "",
+            "vi-VN": "",
           },
         })),
       });

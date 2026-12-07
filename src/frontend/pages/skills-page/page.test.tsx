@@ -60,6 +60,7 @@ function skill(name: string, source: "builtin" | "user"): AgentSkillEntry {
       "ja-JP": "説明",
       "ko-KR": "설명",
       "pt-BR": "Descrição",
+      "vi-VN": "Mô tả",
     },
   };
 }

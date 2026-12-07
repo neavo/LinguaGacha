@@ -14,6 +14,7 @@ const skills = [
       "ja-JP": "用語を校正",
       "ko-KR": "용어 교정",
       "pt-BR": "Revisar glossário",
+      "vi-VN": "Rà soát thuật ngữ",
     },
   },
 ];

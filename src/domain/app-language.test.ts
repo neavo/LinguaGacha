@@ -15,6 +15,7 @@ describe("应用语言", () => {
     ["JA", "ja-JP", "en"],
     ["KO", "ko-KR", "en"],
     ["PT", "pt-BR", "en"],
+    ["VI", "vi-VN", "en"],
   ] as const)("%s 统一投影到界面和提示词资源语言", (app_language, locale, prompt_language) => {
     expect(resolve_app_locale(app_language)).toBe(locale);
     expect(resolve_prompt_template_language(app_language)).toBe(prompt_language);
@@ -37,6 +38,8 @@ describe("应用语言", () => {
     [["pt-BR"], "PT"],
     [["pt-AO"], "PT"],
     [["pt-PT"], "PT"],
+    [["vi"], "VI"],
+    [["vi-VN"], "VI"],
     [["fr-FR"], "EN"],
     [[], "EN"],
   ] as const)("系统偏好 %j 选择应用语言 %s", (preferred_languages, language) => {
