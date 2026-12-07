@@ -72,6 +72,7 @@ type AppActionDialogProps = Omit<AppDialogBaseProps, "onClose"> & {
   primaryAction: AppDialogAction;
   secondaryAction?: AppDialogAction | undefined;
   confirmDelay?: boolean; // 危险动作在开放确认前启用统一倒计时
+  onOpenChangeComplete?: ((open: boolean) => void) | undefined; // 等待弹窗完成退场卸载后再执行后续窗口操作
 } & (
     | { dismissible?: true; onClose: () => void }
     | { dismissible: false; onClose?: undefined } // 强提醒弹窗禁止通过取消、Escape 或遮罩跳过确认
@@ -117,6 +118,7 @@ export function AppActionDialog(props: AppActionDialogProps): JSX.Element {
     <AlertDialogPrimitive.Root
       data-slot="alert-dialog"
       open={props.open}
+      onOpenChangeComplete={props.onOpenChangeComplete}
       onOpenChange={(next_open, details) => {
         if (!next_open) {
           if (submitting || !dismissible) details.cancel();
