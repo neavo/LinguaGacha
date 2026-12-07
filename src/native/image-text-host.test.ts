@@ -73,7 +73,7 @@ it("真实 Chromium 保持排版、像素门禁和取消回收", async () => {
                     '  const marks = Array.from(line.children, mark => ({',
                     '    text: mark.textContent, advance: mark.getBoundingClientRect().height,',
                     '  }));',
-                    '  return { text: line.textContent, size: parseFloat(font.fontSize), top: parseFloat(line.style.top), marks };',
+                    '  return { text: line.textContent, size: parseFloat(font.fontSize), top: parseFloat(line.style.top), writingMode: font.writingMode, textOrientation: font.textOrientation, marks };',
                     '})',
                   ].join(' ')
                 ));
@@ -114,13 +114,32 @@ it("真实 Chromium 保持排版、像素门禁和取消回收", async () => {
           // 横排多行同样执行均衡断行与防单字/符号末行。
           const horizontalBalanced = page('horizontal-tb','那次接吻对水原来说也只是调查的一环…', [255,255,255], 160, 80).page[0];
           horizontalBalanced.regionId = 'horizontal-balanced';
+          // 竖排下数字、字母、型号与普通符号统一正立，扩展方向性标点映射到原生竖排字形，保留连字符正立。
+          const uprightMixed = page('vertical-rl','用8层硅胶，S-188和355式～：；(注)♥', [255,255,255], 112, 160).page[0];
+          uprightMixed.regionId = 'upright-mixed';
+          // 不含 CJK 的字母语言正文落入竖排气泡时自动改走横排。
+          const latinFallback = page('vertical-rl','By the way, this is the S-188 cyborg.', [255,255,255], 160, 120).page[0];
+          latinFallback.regionId = 'latin-fallback';
+          // 纯数字与符号气泡保持原竖排正立方向。
+          const numericVertical = page('vertical-rl','355！', [255,255,255], 56, 120).page[0];
+          numericVertical.regionId = 'numeric-vertical';
           layouts = [];
           const paints = await host({
             kind:'render_image_text_page',
-            page:[balanced, largerBubble, round, manga, manualBreak, horizontalBalanced],
+            page:[balanced, largerBubble, round, manga, manualBreak, horizontalBalanced, uprightMixed, latinFallback, numericVertical],
           });
           assert(paints.every(paint => paint.png));
-          const [balancedLines, largerBubbleLines, roundLines, mangaLines, manualBreakLines, horizontalLines] = layouts;
+          const [
+            balancedLines,
+            largerBubbleLines,
+            roundLines,
+            mangaLines,
+            manualBreakLines,
+            horizontalLines,
+            uprightMixedLines,
+            latinFallbackLines,
+            numericVerticalLines,
+          ] = layouts;
           layouts = undefined;
           assert.equal(paints[0].fontSize, balancedLines[0].size);
           assert.equal(balancedLines.map(line => line.text).join(''), text);
@@ -135,6 +154,13 @@ it("真实 Chromium 保持排版、像素门禁和取消回收", async () => {
           assert.equal(mangaLines.map(line => line.text).join(''), '水原还没真的﹁喜欢上﹂我︐︙︱');
           assert.equal(manualBreakLines.length, 3, 'Single explicit breaks split columns within one aligned group');
           assert.equal(manualBreakLines.at(-1).text, '﹁调查﹂︒');
+          assert.equal(uprightMixedLines.map(line => line.text).join(''), '用8层硅胶︐S-188和355式︴︓︔︵注︶♥');
+          for (const lines of [mangaLines, uprightMixedLines, numericVerticalLines]) {
+            assert(lines.every(line => line.writingMode === 'vertical-rl' && line.textOrientation === 'upright'),
+              'Vertical CJK and numeric/symbol text should stay upright: '+JSON.stringify(lines));
+          }
+          assert(latinFallbackLines.every(line => line.writingMode === 'horizontal-tb'),
+            'Non-CJK alphabetic text in a vertical bubble should fall back to horizontal: '+JSON.stringify(latinFallbackLines));
           for (const lines of [mangaLines, horizontalLines]) {
             assert(lines.length >= 2 && lines.every(line => (line.text.match(/[\\p{L}\\p{N}]/gu) ?? []).length >= 2),
               'Multi-line layout should avoid orphan symbol or single-character lines: '+JSON.stringify(lines));
