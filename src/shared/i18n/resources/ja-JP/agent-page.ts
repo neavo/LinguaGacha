@@ -231,6 +231,10 @@ export const ja_jp_agent_page = {
         a: "💡 検索モデルを設定すると、ネット検索でもっと頼りになるよ～",
         b: "💡 検索モデルを持たせてくれたら、訳名や背景設定ももっと正確に調べられるよ！",
       },
+      media_model: {
+        a: "💡 音声・動画モデルに Gemini などを設定すると、もっとうまく仕上げられるよ～",
+        b: "💡 音声・動画モデルを Gemini にしてくれたら、聞き取りがもっと正確になるよ！",
+      },
     },
   },
 } satisfies LocaleMessageSchema<typeof zh_cn_agent_page>;

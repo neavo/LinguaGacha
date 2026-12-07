@@ -195,20 +195,20 @@ export type MascotSpeech = Readonly<{
 /** 气泡相对桌宠头顶的水平展开朝向。 */
 export type MascotBubbleSide = "right" | "left";
 
+/** 全部功能性小 Tip 标识。 */
+const ALL_MASCOT_TIP_IDS = Object.freeze(["search_model", "media_model"] as const);
+
 /** 功能性小 Tip 的唯一标识。 */
-export type MascotTipId = "search_model";
+export type MascotTipId = (typeof ALL_MASCOT_TIP_IDS)[number];
 
 /** 发消息后展示的单条功能性小 Tip 快照。 */
 export type MascotTip = Readonly<{
   id: MascotTipId;
   key: LocaleKey;
-  route: "model";
 }>;
 
-/** 判定小 Tip 是否适用的只读环境信号。 */
-export type MascotTipContext = Readonly<{
-  search_model_unconfigured: boolean;
-}>;
+/** 各功能性小 Tip 是否适用的只读环境信号。 */
+export type MascotTipContext = Readonly<Record<MascotTipId, boolean>>;
 
 /** 桌宠头顶同一时刻仅呈现一种气泡视图。 */
 export type MascotBubble = Readonly<
@@ -217,21 +217,17 @@ export type MascotBubble = Readonly<
   | { kind: "tip"; tip: MascotTip }
 >;
 
-/** 全部可用小 Tips 声明；后续按需追加即可自动参与发消息后的随机抽选。 */
-const MASCOT_TIPS: readonly (Omit<MascotTip, "key"> & {
-  keys: readonly LocaleKey[];
-  match: (context: MascotTipContext) => boolean;
-})[] = Object.freeze([
-  Object.freeze({
-    id: "search_model",
-    keys: Object.freeze([
-      "agent_page.mascot.tips.search_model.a",
-      "agent_page.mascot.tips.search_model.b",
-    ] as const),
-    route: "model",
-    match: (context: MascotTipContext) => context.search_model_unconfigured,
-  }),
-]);
+/** 各功能性小 Tip 对应的台词词典键池。 */
+const MASCOT_TIP_KEYS: Readonly<Record<MascotTipId, readonly LocaleKey[]>> = Object.freeze({
+  search_model: Object.freeze([
+    "agent_page.mascot.tips.search_model.a",
+    "agent_page.mascot.tips.search_model.b",
+  ] as const),
+  media_model: Object.freeze([
+    "agent_page.mascot.tips.media_model.a",
+    "agent_page.mascot.tips.media_model.b",
+  ] as const),
+});
 
 // 本次应用会话内已展示过的小 Tip 集合，跨工程切换与重挂载不重复提示。
 const shown_session_mascot_tips = new Set<MascotTipId>();
@@ -248,11 +244,10 @@ export function pick_mascot_tip(
   shown_ids: ReadonlySet<MascotTipId>,
   random: () => number = Math.random,
 ): MascotTip | null {
-  const candidates = MASCOT_TIPS.filter((tip) => !shown_ids.has(tip.id) && tip.match(context));
+  const candidates = ALL_MASCOT_TIP_IDS.filter((id) => !shown_ids.has(id) && context[id]);
   if (candidates.length === 0) return null;
-  const picked = pick_random_item(candidates, random);
-  const key = pick_random_item(picked.keys, random);
-  return { id: picked.id, key, route: picked.route };
+  const id = pick_random_item(candidates, random);
+  return { id, key: pick_random_item(MASCOT_TIP_KEYS[id], random) };
 }
 
 /** 在当前应用会话中认领一条尚未展示的小 Tip，抽完即止。 */

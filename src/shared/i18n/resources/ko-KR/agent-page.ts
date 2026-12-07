@@ -230,6 +230,10 @@ export const ko_kr_agent_page = {
         a: "💡 검색 모델을 설정하면 웹 검색으로 더 똑똑하게 도울 수 있어~",
         b: "💡 검색 모델만 붙여 주면 고유명사랑 배경 설정도 훨씬 정확하게 찾아줄게!",
       },
+      media_model: {
+        a: "💡 Gemini 등을 미디어 모델로 설정하면 영상·음성 번역이 훨씬 더 좋아져~",
+        b: "💡 미디어 모델을 Gemini로 설정해 주면 영상·음성 인식도 훨씬 정확하게 해줄게!",
+      },
     },
   },
 } satisfies LocaleMessageSchema<typeof zh_cn_agent_page>;

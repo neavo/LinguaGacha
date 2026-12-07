@@ -20,6 +20,7 @@ import {
   useCallback,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
@@ -80,6 +81,7 @@ import { AgentInputQueue } from "./agent-input-queue";
 import { type AgentMentionInstruction } from "./agent-mention";
 import { AgentTaskStatus } from "./agent-task-status";
 import { AgentMascot } from "./mascot/agent-mascot";
+import type { MascotTipContext } from "./mascot/lingua-mascot-state";
 import { AgentRoundNavigator } from "./agent-round-navigator";
 import { AgentReferenceLabel } from "./agent-mention-token";
 import { AgentTimeline } from "./agent-timeline";
@@ -487,6 +489,12 @@ export function AgentConversation({
   );
   const search_model_unconfigured =
     !model_selection.loading && selected_search_model?.configured === false; // 快照就绪后检测当前搜索模型是否仍为默认占位密钥
+  const media_model_unconfigured =
+    !model_selection.loading && model_selection.snapshot.model_selection.agent_media === null; // 快照就绪后检测音视频模型是否仍跟随主控模型
+  const tip_context = useMemo<MascotTipContext>(
+    () => ({ search_model: search_model_unconfigured, media_model: media_model_unconfigured }),
+    [search_model_unconfigured, media_model_unconfigured],
+  ); // 聚合桌宠小 Tip 适用条件并稳定引用，避免无关重渲染触发 effect
   const conversation_started = timeline.entryIds.length > 0; // 公开时间线出现条目才表示用户已开始对话
   const show_empty_project_placeholder =
     active_project?.snapshot.temporary === true &&
@@ -928,7 +936,7 @@ export function AgentConversation({
               }
               has_queue={has_input_queue && pending_decision === null}
               restoring={agent_restoring}
-              search_model_unconfigured={search_model_unconfigured}
+              tip_context={tip_context}
               queue_ref={queue_row_ref}
               completed_round_id={completed_round_id}
               exported_round_id={controls.exportedRoundId}
