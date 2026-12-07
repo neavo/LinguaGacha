@@ -6,8 +6,10 @@ import {
 } from "@shared/agent-reference";
 import {
   resolve_raster_image_extension,
+  resolve_workspace_image_mime,
   SUPPORTED_RASTER_IMAGE_MIMES,
 } from "@shared/image-formats";
+import { encode_agent_workspace_path } from "@shared/agent-workspace-file";
 import {
   normalize_source_paths,
   read_file_path,
@@ -50,10 +52,10 @@ import { useI18n } from "@frontend/app/locale/locale-context";
 import { Tooltip, TooltipContent, TooltipTrigger, TooltipTarget } from "@frontend/widgets/tooltip";
 import { AppButton } from "@frontend/widgets/app-button";
 import {
-  create_app_editor_text_hover_extension,
   resolve_app_editor_readonly_extensions,
   resolve_app_editor_theme_extensions,
 } from "@frontend/widgets/app-editor/app-editor-code-mirror";
+import { useWindowDeactivation } from "@frontend/widgets/interactions/use-window-deactivation";
 import type { AgentInputState } from "@frontend/app/session/agent/agent-chat-context";
 import {
   create_agent_mention_candidates,
@@ -69,12 +71,12 @@ import {
   AppDropdownMenuSeparator,
 } from "@frontend/widgets/app-dropdown-menu";
 import { useAgentReferenceAction } from "./use-agent-reference-action";
-import { agent_reference_icons, describe_agent_reference_tooltip } from "./agent-reference-display";
+import { agent_reference_icons } from "./agent-reference-display";
 import { AgentReferenceAnnotationPopover } from "./agent-response-annotation";
+import { AgentImageTooltipContent, AgentReferenceFloatingTooltip } from "./agent-reference-tooltip";
 import {
   find_mention_token,
   mention_tokens_field,
-  read_mention_range,
   read_token_reference,
   resolve_token_range,
 } from "./agent-reference-widget";
@@ -138,6 +140,7 @@ const theme_compartment = new Compartment();
 const read_only_compartment = new Compartment();
 const placeholder_compartment = new Compartment();
 const FILE_CLICK_MAX_DISTANCE_PX = 4; // 区分点击和从引用块开始的拖选。
+const REFERENCE_HOVER_DELAY_MS = 120; // 与全局 TooltipProvider 保持一致的悬停延迟。
 
 /** 主输入与原位编辑共享正文引用和键盘交互。 */
 
@@ -193,11 +196,17 @@ export function AgentMessageEditor(props: AgentMessageEditorProps): JSX.Element 
     node: HTMLElement;
     reference: Extract<AgentReference, { kind: "annotation" }>;
   } | null>(null); // 当前打开的批注编辑/查看浮层锚点
+  const [hovered_reference, set_hovered_reference] = useState<{
+    node: HTMLElement;
+    reference: AgentReference;
+  } | null>(null); // 当前悬停的引用块 DOM 锚点与结构化引用
+  const hover_suppressed_ref = useRef(false); // 右键菜单或批注浮层打开期间暂停引用悬停
+  hover_suppressed_ref.current = reference_menu !== null || annotation !== null;
+  const clear_hover_ref = useRef<() => void>(() => undefined); // 编辑器只创建一次，由外部事件与窗口失活共用唯一清理入口
+  useWindowDeactivation(() => clear_hover_ref.current());
   const reference_action = useAgentReferenceAction();
   const reference_action_ref = useRef(reference_action); // CodeMirror 扩展只创建一次，经 ref 读取最新动作分发器
   reference_action_ref.current = reference_action;
-  const tooltip_context = useRef({ skills: props.skills, locale }); // 悬停扩展按需读取最新技能描述与语言
-  tooltip_context.current = { skills: props.skills, locale };
 
   const mention_query_text = mention_query?.text;
   const file_query = useAgentMentionFiles(
@@ -294,18 +303,6 @@ export function AgentMessageEditor(props: AgentMessageEditorProps): JSX.Element 
             ),
             placeholder_compartment.of(placeholder(placeholder_text)),
             mention_tokens_field,
-            create_app_editor_text_hover_extension(
-              (view, pos, side) => {
-                const range = read_mention_range(view, pos, side);
-                if (range === null) return null;
-                const { skills, locale } = tooltip_context.current;
-                return {
-                  ...range,
-                  text: describe_agent_reference_tooltip(range.reference, skills, locale),
-                };
-              },
-              { hideOnChange: true },
-            ),
             drawSelection(),
             history(),
             EditorView.lineWrapping,
@@ -401,6 +398,7 @@ export function AgentMessageEditor(props: AgentMessageEditorProps): JSX.Element 
               const { docChanged, selectionSet, state, transactions } = update;
               if (docChanged || selectionSet) {
                 if (docChanged) {
+                  clear_hover_ref.current();
                   const from_history = transactions.every(
                     (transaction) =>
                       transaction.annotation(input_history_navigation_annotation) === true,
@@ -418,10 +416,68 @@ export function AgentMessageEditor(props: AgentMessageEditorProps): JSX.Element 
     editor.contentDOM.setAttribute("aria-label", placeholder_text);
     editor.contentDOM.setAttribute("aria-multiline", "true");
     editor.contentDOM.setAttribute("spellcheck", "false");
+    const hover_listeners = new AbortController();
+    let active_hover_node: HTMLElement | null = null; // 已显示的悬停锚点，跨胶囊移动时直接切换
+    let pending_hover_node: HTMLElement | null = null; // 正在等待延迟触发的候选锚点
+    let hover_timer: number | null = null;
+    const clear_hover = (): void => {
+      if (hover_timer !== null) {
+        window.clearTimeout(hover_timer);
+        hover_timer = null;
+      }
+      pending_hover_node = null;
+      if (active_hover_node !== null) {
+        active_hover_node = null;
+        set_hovered_reference(null);
+      }
+    };
+    clear_hover_ref.current = clear_hover;
+    // 委托监听编辑器内原生引用块 DOM，统一交由外层单实例 Base UI Tooltip 渲染。
+    const handle_hover_move = (event: MouseEvent): void => {
+      if (hover_suppressed_ref.current || !editor.state.selection.main.empty) {
+        clear_hover();
+        return;
+      }
+      const node = find_mention_token(event);
+      const reference = node === null ? undefined : read_token_reference(node);
+      if (node === null || reference === undefined) {
+        clear_hover();
+        return;
+      }
+      if (active_hover_node === node) return;
+      if (active_hover_node !== null) {
+        pending_hover_node = null;
+        active_hover_node = node;
+        set_hovered_reference({ node, reference });
+        return;
+      }
+      if (pending_hover_node === node) return;
+      if (hover_timer !== null) window.clearTimeout(hover_timer);
+      pending_hover_node = node;
+      hover_timer = window.setTimeout(() => {
+        hover_timer = null;
+        if (pending_hover_node !== node || hover_suppressed_ref.current) return;
+        pending_hover_node = null;
+        active_hover_node = node;
+        set_hovered_reference({ node, reference });
+      }, REFERENCE_HOVER_DELAY_MS);
+    };
+    const listener_options = { signal: hover_listeners.signal };
+    editor.dom.addEventListener("mousemove", handle_hover_move, listener_options);
+    editor.dom.addEventListener("mouseleave", clear_hover, listener_options);
+    editor.dom.addEventListener("mousedown", clear_hover, listener_options);
+    editor.dom.addEventListener("contextmenu", clear_hover, listener_options);
+    editor.scrollDOM.addEventListener("scroll", clear_hover, {
+      ...listener_options,
+      passive: true,
+    });
     view_ref.current = editor;
     if (retained_editor.current?.focused) editor.focus();
     update_mention_query(editor.state);
     return () => {
+      hover_listeners.abort();
+      clear_hover();
+      clear_hover_ref.current = () => undefined;
       retained_editor.current = { state: editor.state, focused: editor.hasFocus };
       editor.destroy();
       view_ref.current = null;
@@ -746,6 +802,10 @@ export function AgentMessageEditor(props: AgentMessageEditorProps): JSX.Element 
       <div className="agent-composer__editor">
         <div ref={host_ref} className="agent-composer__input" />
       </div>
+      <AgentReferenceFloatingTooltip
+        hovered={reference_menu !== null || annotation !== null ? null : hovered_reference}
+        skills={props.skills}
+      />
       <AppDropdownMenu
         open={reference_menu !== null}
         onOpenChange={(open) => {
@@ -826,8 +886,13 @@ export function AgentMessageEditor(props: AgentMessageEditorProps): JSX.Element 
   function render_candidate(candidate: AgentMentionCandidate, index: number): JSX.Element {
     const InstructionIcon = candidate.kind === "instruction" ? candidate.icon : null;
     const disabled = candidate.kind === "instruction" && candidate.disabled;
+    const image_path =
+      candidate.kind === "image" ||
+      (candidate.kind === "upload" && resolve_workspace_image_mime(candidate.title) !== null)
+        ? encode_agent_workspace_path(candidate.title)
+        : null;
     return (
-      <Tooltip key={candidate.key}>
+      <Tooltip key={candidate.key} disableHoverablePopup={image_path !== null}>
         <TooltipTrigger
           tabIndex={-1}
           onMouseDown={(event) => event.preventDefault()}
@@ -860,12 +925,20 @@ export function AgentMessageEditor(props: AgentMessageEditorProps): JSX.Element 
             </TooltipTarget>
           }
         />
-        <TooltipContent>
-          <div className="agent-mention-menu__tooltip">
-            <strong>{candidate.title}</strong>
-            {candidate.description !== "" && <p>{candidate.description}</p>}
-          </div>
-        </TooltipContent>
+        {image_path !== null ? (
+          <AgentImageTooltipContent
+            path={image_path}
+            caption={candidate.title}
+            description={candidate.description}
+          />
+        ) : (
+          <TooltipContent>
+            <div className="agent-mention-menu__tooltip">
+              <strong>{candidate.title}</strong>
+              {candidate.description !== "" && <p>{candidate.description}</p>}
+            </div>
+          </TooltipContent>
+        )}
       </Tooltip>
     );
   }

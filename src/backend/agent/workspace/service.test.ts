@@ -557,10 +557,16 @@ describe("AgentWorkspaceService", () => {
     });
   });
 
-  it("预览图片保持字节，多份读取互不占锁，脚本写入期间拒绝预览", async () => {
+  it("预览图片保持字节，多份读取互不占锁，脚本写入期间拒绝工作区预览但放行上传图片", async () => {
     const fixture = await create_file_fixture(temp_dir);
     const bytes = Buffer.from([137, 80, 78, 71, 0, 255]);
     fs.writeFileSync(path.join(fixture.workspace_root, "work", "chart.AVIF"), bytes);
+    const uploaded_bytes = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
+    const uploaded = await fixture.service.uploads.upload(
+      "shot.png",
+      new Blob([uploaded_bytes]).stream(),
+      new AbortController().signal,
+    );
     const [document, image] = await Promise.all([
       fixture.service.read_document(fixture.href),
       fixture.service.read_document_image("work/chart.AVIF"),
@@ -570,6 +576,10 @@ describe("AgentWorkspaceService", () => {
     fixture.run.mockImplementationOnce(async () => {
       await expect(fixture.service.read_document(fixture.href)).rejects.toMatchObject({
         code: "runtime.busy",
+      });
+      await expect(fixture.service.read_document_image(uploaded.path)).resolves.toEqual({
+        bytes: Buffer.from(uploaded_bytes),
+        mime: "image/png",
       });
       return workspace_execution();
     });

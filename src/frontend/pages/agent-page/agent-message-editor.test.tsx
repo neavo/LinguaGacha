@@ -24,6 +24,7 @@ import type { AgentInputState } from "@frontend/app/session/agent/agent-chat-con
 import { TooltipProvider } from "@frontend/widgets/tooltip";
 
 import { AgentMessageEditor, type AgentMessageEditorHandle } from "./agent-message-editor";
+import { AgentFileContext } from "./agent-file-context";
 
 type RenderEditorOptions = Partial<
   Pick<
@@ -821,6 +822,62 @@ describe("AgentMessageEditor", () => {
       expect(tooltip()).toBeNull();
     } finally {
       vi.useRealTimers();
+    }
+  });
+
+  it("编辑器内悬停图片引用显示缩略图并在文档变化时关闭，候选菜单图片项同样显示缩略图", async () => {
+    let url_seq = 0;
+    vi.spyOn(URL, "createObjectURL").mockImplementation(() => `blob:editor-preview-${++url_seq}`);
+    vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => undefined);
+    mention_files.files = [{ kind: "image", path: "uploads/cover.png", size: 2048 }];
+
+    const input_state = create_input_state();
+    const view = await render_content(
+      <AgentFileContext value={{ open_file: vi.fn(), chat_id: "chat-editor", active: true }}>
+        <EditorFixture options={{ input_state }} />
+      </AgentFileContext>,
+    );
+    const editor = get_editor(view);
+    await set_document(editor, '@image("uploads/cover.png")', 0);
+    const token = view.querySelector<HTMLElement>(".agent-mention-token")!;
+
+    vi.useFakeTimers();
+    try {
+      await act(async () => {
+        token.dispatchEvent(new MouseEvent("mousemove", { bubbles: true }));
+        await vi.runOnlyPendingTimersAsync();
+      });
+      const image = document.body.querySelector<HTMLImageElement>('[role="tooltip"] img');
+      expect(image?.getAttribute("src")).toBe("blob:editor-preview-1");
+      expect(document.body.querySelector('[role="tooltip"]')?.textContent).toContain(
+        "uploads/cover.png",
+      );
+
+      await act(async () => {
+        editor.dispatch({ changes: { from: 0, to: 0, insert: "前缀 " } });
+      });
+      expect(document.body.querySelector('[role="tooltip"]')).toBeNull();
+
+      // 候选菜单中的图片项悬停同样展示缩略图与路径摘要。
+      await set_document(editor, "@cover", 6);
+      const row = view.querySelector<HTMLButtonElement>('button[data-kind="image"]')!;
+      const trigger = row.closest<HTMLElement>("[data-tooltip-trigger]")!;
+      await act(async () => {
+        trigger.dispatchEvent(new MouseEvent("mouseenter", { bubbles: true }));
+        trigger.dispatchEvent(new MouseEvent("mousemove", { bubbles: true }));
+        trigger.dispatchEvent(
+          new PointerEvent("pointermove", { bubbles: true, pointerType: "mouse" }),
+        );
+        await vi.runOnlyPendingTimersAsync();
+      });
+      const candidate_img = document.body.querySelector<HTMLImageElement>('[role="tooltip"] img');
+      expect(candidate_img?.getAttribute("src")).toBe("blob:editor-preview-2");
+      expect(document.body.querySelector('[role="tooltip"]')?.textContent).toContain(
+        "uploads/cover.png",
+      );
+    } finally {
+      vi.useRealTimers();
+      vi.restoreAllMocks();
     }
   });
 
