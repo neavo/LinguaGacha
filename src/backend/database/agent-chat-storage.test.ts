@@ -255,3 +255,40 @@ it("工程打开时迁移 SQLite v2 索引并保留文档与对话历史", async
     await database.close();
   }
 });
+
+it("创建新对话时清空无主 SDK 表和旧登记并保留工程元数据", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "lg-agent-create-clean-"));
+  roots.push(root);
+  const file = path.join(root, "project.lg");
+  const database = new ProjectDatabase("1.0.0");
+  await database.create_project(file, (writer) => writer.set_meta(file, "probe", "测试"));
+  const store = database.open_agent_store(file);
+  try {
+    await store.create("old-chat");
+    const sdk = await Harness.open(
+      await store.open_storage(),
+      { models: createModels(), registry: createRegistry() },
+      BACKGROUND_CONTEXT,
+    );
+    const conversation = await sdk.root(BACKGROUND_CONTEXT);
+    await sdk.close(BACKGROUND_CONTEXT);
+
+    {
+      using db = new Database(file);
+      db.prepare("DELETE FROM meta WHERE key = ?").run(ACTIVE_AGENT_CHAT_KEY);
+    }
+
+    await store.create("new-chat");
+    expect((await store.read())?.id).toBe("new-chat");
+    {
+      using db = new Database(file, { readOnly: true });
+      expect(db.prepare("SELECT id FROM agent_chats").all()).toEqual([{ id: "new-chat" }]);
+    }
+    const storage = await store.open_storage();
+    expect(await storage.conversation(conversation.id, BACKGROUND_CONTEXT)).toBeUndefined();
+    expect(await database.get_all_meta(file)).toMatchObject({ probe: "测试" });
+  } finally {
+    await store.close();
+    await database.close();
+  }
+});

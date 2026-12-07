@@ -1,6 +1,6 @@
 import { is_json_record } from "../../domain/json";
 import { AgentDatabaseAccess } from "./agent-database-access";
-import { SqliteStorage } from "@earendil-works/pi-durable/storage/sqlite";
+import { SqliteStorage, type SqliteExecutor } from "@earendil-works/pi-durable/storage/sqlite";
 import type { AgentFileAttachment } from "../../shared/agent";
 import { AppError } from "../../shared/error";
 
@@ -67,10 +67,11 @@ export class AgentChatStorage {
     };
   }
 
-  /** 登记工作区已生成的身份，与激活指针一起提交，上传可先于第一条模型消息发生。 */
+  /** 登记工作区已生成的身份前先清空无主会话表，与激活指针一起原子提交；只能在无活跃 Harness 时执行。 */
   public async create(id: string): Promise<AgentChatRecord> {
     const data: AgentChatRecord["data"] = { uploads: [] };
     await this.database.transaction(async (tx) => {
+      await clear_chat_tables(tx);
       await tx.run("INSERT INTO agent_chats (id, data) VALUES (?, ?)", id, JSON.stringify(data));
       await tx.run(
         "INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
@@ -139,8 +140,7 @@ export class AgentChatStorage {
   /** 只能在 Harness 关闭后执行。原稿和其它工程事实不参与会话重置。 */
   public async reset(): Promise<void> {
     await this.database.transaction(async (tx) => {
-      for (const table of SDK_TABLES) await tx.exec("DROP TABLE IF EXISTS " + table);
-      await tx.run("DELETE FROM agent_chats");
+      await clear_chat_tables(tx);
       await tx.run("DELETE FROM meta WHERE key = ?", ACTIVE_AGENT_CHAT_KEY);
     });
   }
@@ -149,6 +149,12 @@ export class AgentChatStorage {
   public close(): Promise<void> {
     return this.database.close();
   }
+}
+
+/** 清空 SDK 持久表与产品对话登记，保留工程原稿和其它元数据。 */
+async function clear_chat_tables(tx: SqliteExecutor): Promise<void> {
+  for (const table of SDK_TABLES) await tx.exec("DROP TABLE IF EXISTS " + table);
+  await tx.run("DELETE FROM agent_chats");
 }
 
 /** 校验从工程文件读取的上传登记项，防止篡改路径越出 `uploads/` 目录。 */

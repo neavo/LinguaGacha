@@ -1069,3 +1069,25 @@ it("工具图片经真实存储关闭重开后仍可读取", async () => {
     await database.close();
   }
 });
+
+it("缺少产品文档但已有 SDK 根会话时拒绝打开并报告结构无效", async () => {
+  const { database, file } = await project();
+  const store = database.open_agent_store(file);
+  try {
+    await store.create("missing-doc");
+    const harness = await Harness.open(
+      await store.open_storage(),
+      { models: createModels(), registry: createRegistry() },
+      BACKGROUND_CONTEXT,
+    );
+    await harness.root(BACKGROUND_CONTEXT);
+    await harness.close(BACKGROUND_CONTEXT);
+
+    await expect(open(store)).rejects.toMatchObject({
+      code: "file.invalid_structure",
+    });
+  } finally {
+    await store.close();
+    await database.close();
+  }
+});
