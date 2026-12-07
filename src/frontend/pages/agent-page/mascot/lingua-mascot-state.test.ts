@@ -152,18 +152,23 @@ describe("lingua-mascot-state", () => {
     expect(pick_mascot_speech_key("dizzy", first_speech, () => 0)).not.toBe(first_speech);
     expect(pick_mascot_speech_key("dizzy", first_speech, () => 0.99)).not.toBe(first_speech);
 
-    const tip_a = pick_mascot_tip({ search_model_unconfigured: true }, new Set(), () => 0)!;
-    const tip_b = pick_mascot_tip({ search_model_unconfigured: true }, new Set(), () => 0.99)!;
+    const search_only = { search_model: true, media_model: false };
+    const both_unconfigured = { search_model: true, media_model: true };
+    const none_unconfigured = { search_model: false, media_model: false };
+
+    const tip_a = pick_mascot_tip(search_only, new Set(), () => 0)!;
+    const tip_b = pick_mascot_tip(search_only, new Set(), () => 0.99)!;
     expect(tip_a.id).toBe("search_model");
     expect(tip_b.key).not.toBe(tip_a.key);
-    expect(pick_mascot_tip({ search_model_unconfigured: false }, new Set())).toBeNull();
-    expect(
-      pick_mascot_tip({ search_model_unconfigured: true }, new Set(["search_model"])),
-    ).toBeNull();
+    expect(pick_mascot_tip(both_unconfigured, new Set(), () => 0)?.id).toBe("search_model");
+    expect(pick_mascot_tip(both_unconfigured, new Set(), () => 0.99)?.id).toBe("media_model");
+    expect(pick_mascot_tip(none_unconfigured, new Set())).toBeNull();
+    expect(pick_mascot_tip(search_only, new Set(["search_model"]))).toBeNull();
 
     reset_session_mascot_tips_for_tests();
-    expect(claim_session_mascot_tip({ search_model_unconfigured: true })?.id).toBe("search_model");
-    expect(claim_session_mascot_tip({ search_model_unconfigured: true })).toBeNull();
+    expect(claim_session_mascot_tip(both_unconfigured, () => 0)?.id).toBe("search_model");
+    expect(claim_session_mascot_tip(both_unconfigured, () => 0)?.id).toBe("media_model");
+    expect(claim_session_mascot_tip(both_unconfigured)).toBeNull();
     reset_session_mascot_tips_for_tests();
 
     const now = 20_000;

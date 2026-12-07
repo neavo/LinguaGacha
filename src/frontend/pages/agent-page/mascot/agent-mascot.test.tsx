@@ -25,6 +25,8 @@ const APPEARANCE_FIXTURE: AppearanceContextValue = {
 
 const IDLE_BATCH_FIXTURE = { metrics: { kind: null } } as BatchTask;
 
+const ALL_CONFIGURED_TIP_CONTEXT = { search_model: false, media_model: false };
+
 const BASE_PROPS: ComponentProps<typeof AgentMascot> = {
   active: true,
   agent_running: false,
@@ -33,7 +35,7 @@ const BASE_PROPS: ComponentProps<typeof AgentMascot> = {
   has_error: false,
   has_queue: false,
   restoring: false,
-  search_model_unconfigured: false,
+  tip_context: ALL_CONFIGURED_TIP_CONTEXT,
   completed_round_id: null,
   exported_round_id: null,
 };
@@ -134,13 +136,14 @@ describe("AgentMascot", () => {
     expect(container.querySelector(".agent-mascot-bubble")).toBeNull();
   });
 
-  it("搜索模型为默认 key 时首次发消息弹出小 Tip，悬停保活、10 秒自动消失且本会话不重复", () => {
+  it("模型未配置时首次发消息弹出小 Tip，悬停保活、10 秒自动消失且本会话不重复", () => {
     vi.useFakeTimers();
-    render_mascot({ search_model_unconfigured: true, chat_running: false });
+    const search_only = { search_model: true, media_model: false };
+    render_mascot({ tip_context: search_only, chat_running: false });
     expect(container.querySelector(".agent-mascot-bubble--tip")).toBeNull();
 
-    // 首次发消息进入运行态，弹出搜索模型小 Tip。
-    render_mascot({ search_model_unconfigured: true, agent_running: true, chat_running: true });
+    // 首次发消息进入运行态，弹出小 Tip。
+    render_mascot({ tip_context: search_only, agent_running: true, chat_running: true });
     const tip = container.querySelector<HTMLButtonElement>(".agent-mascot-bubble--tip")!;
     expect(tip.textContent).toBeTruthy();
 
@@ -164,40 +167,36 @@ describe("AgentMascot", () => {
     expect(container.querySelector(".agent-mascot-bubble--tip")).toBeNull();
 
     // 本会话再次发消息不再重复弹出同一条小 Tip。
-    render_mascot({ search_model_unconfigured: true, agent_running: false, chat_running: false });
-    render_mascot({ search_model_unconfigured: true, agent_running: true, chat_running: true });
+    render_mascot({ tip_context: search_only, agent_running: false, chat_running: false });
+    render_mascot({ tip_context: search_only, agent_running: true, chat_running: true });
     expect(container.querySelector(".agent-mascot-bubble--tip")).toBeNull();
   });
 
-  it("点击搜索模型小 Tip 立即收起并跳转模型页；已配置有效 key 时不弹出", () => {
+  it("点击小 Tip 立即收起并跳转模型页；条件失效后自动收起且已配置时不弹出", () => {
     const on_open_model_settings = vi.fn();
-    render_mascot({
-      search_model_unconfigured: false,
-      chat_running: false,
-      on_open_model_settings,
-    });
-    render_mascot({
-      search_model_unconfigured: false,
-      agent_running: true,
-      chat_running: true,
-      on_open_model_settings,
-    });
+    const media_only = { search_model: false, media_model: true };
+    const search_only = { search_model: true, media_model: false };
+
+    render_mascot({ chat_running: false });
+    render_mascot({ agent_running: true, chat_running: true });
     expect(container.querySelector(".agent-mascot-bubble--tip")).toBeNull();
 
+    render_mascot({ tip_context: media_only, chat_running: false });
+    render_mascot({ tip_context: media_only, agent_running: true, chat_running: true });
+    expect(container.querySelector(".agent-mascot-bubble--tip")).not.toBeNull();
+
+    // 配置完成导致当前 Tip 条件失效时，气泡立即收起。
+    render_mascot({ agent_running: true, chat_running: true });
+    expect(container.querySelector(".agent-mascot-bubble--tip")).toBeNull();
+
+    render_mascot({ tip_context: search_only, chat_running: false, on_open_model_settings });
     render_mascot({
-      search_model_unconfigured: true,
-      agent_running: false,
-      chat_running: false,
-      on_open_model_settings,
-    });
-    render_mascot({
-      search_model_unconfigured: true,
+      tip_context: search_only,
       agent_running: true,
       chat_running: true,
       on_open_model_settings,
     });
-    const tip = container.querySelector<HTMLButtonElement>(".agent-mascot-bubble--tip")!;
-    act(() => tip.click());
+    act(() => container.querySelector<HTMLButtonElement>(".agent-mascot-bubble--tip")!.click());
     expect(on_open_model_settings).toHaveBeenCalledTimes(1);
     expect(container.querySelector(".agent-mascot-bubble--tip")).toBeNull();
   });

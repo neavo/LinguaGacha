@@ -232,6 +232,10 @@ export const de_de_agent_page = {
         a: "💡 Mit einem Suchmodell kann ich online nachschlagen und dir noch besser helfen~",
         b: "💡 Wenn du mir ein Suchmodell gibst, treffe ich Namen und Hintergründe noch genauer!",
       },
+      media_model: {
+        a: "💡 Leg Gemini o. Ä. als Medienmodell fest, dann werden Audio und Video noch besser~",
+        b: "💡 Wenn du das Medienmodell auf Gemini stellst, erkenne ich Audio und Video noch genauer!",
+      },
     },
   },
 } as const;

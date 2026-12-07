@@ -231,6 +231,10 @@ export const pt_br_agent_page = {
         a: "💡 Configure um modelo de busca para eu pesquisar online e ajudar ainda mais~",
         b: "💡 Se me der um modelo de busca, vou acertar nomes e referências com muito mais precisão!",
       },
+      media_model: {
+        a: "💡 Defina o Gemini ou similar como modelo de mídia para resultados ainda melhores em áudio e vídeo~",
+        b: "💡 Se definir o modelo de mídia como Gemini, vou reconhecer áudio e vídeo com muito mais precisão!",
+      },
     },
   },
 } as const;

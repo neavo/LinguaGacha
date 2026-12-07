@@ -43,6 +43,7 @@ import {
   type MascotSpeech,
   type MascotSpeechKind,
   type MascotTip,
+  type MascotTipContext,
 } from "./lingua-mascot-state";
 import "./agent-mascot.css";
 
@@ -110,7 +111,7 @@ type AgentMascotProps = Readonly<{
   has_error: boolean;
   has_queue: boolean;
   restoring: boolean;
-  search_model_unconfigured: boolean;
+  tip_context: MascotTipContext;
   queue_ref?: RefObject<HTMLDivElement | null>;
   completed_round_id: string | null;
   exported_round_id: string | null;
@@ -397,9 +398,7 @@ export function AgentMascot(props: AgentMascotProps): JSX.Element {
     prev_chat_running_ref.current = props.chat_running;
 
     if (chat_started) {
-      const claimed = claim_session_mascot_tip({
-        search_model_unconfigured: props.search_model_unconfigured,
-      });
+      const claimed = claim_session_mascot_tip(props.tip_context);
       if (claimed !== null) {
         tip_remaining_ms_ref.current = MASCOT_TIMING.TIP_DURATION_MS;
         set_tip_hovered(false);
@@ -413,16 +412,14 @@ export function AgentMascot(props: AgentMascotProps): JSX.Element {
       return;
     }
 
-    if (!props.search_model_unconfigured) {
-      set_active_tip((prev) => (prev?.id === "search_model" ? null : prev));
-    }
+    set_active_tip((prev) => (prev !== null && !props.tip_context[prev.id] ? null : prev));
   }, [
     props.active,
     props.chat_running,
     props.restoring,
     props.attention,
     props.has_error,
-    props.search_model_unconfigured,
+    props.tip_context,
     clear_tip,
   ]);
 

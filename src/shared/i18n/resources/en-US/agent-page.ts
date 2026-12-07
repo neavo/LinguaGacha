@@ -226,6 +226,10 @@ export const en_us_agent_page = {
         a: "💡 Set up a search model so I can look things up online for you~",
         b: "💡 Give me a search model and I'll nail character names and lore way more accurately!",
       },
+      media_model: {
+        a: "💡 Set Gemini or similar as the media model for even better audio & video results~",
+        b: "💡 Set the media model to Gemini and I'll recognize audio & video way more accurately!",
+      },
     },
   },
 } as const;
