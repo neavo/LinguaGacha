@@ -6,6 +6,7 @@ import { create_desktop_bridge_api_mock } from "../../../test/desktop-bridge-moc
 import { AgentFileContext } from "./agent-file-context";
 import {
   resolve_agent_reference_file,
+  resolve_agent_reference_image_path,
   useAgentFileAction,
   type AgentFileTarget,
 } from "./use-agent-file-action";
@@ -114,4 +115,23 @@ it("本机引用按编码地址查询，工作区内的普通文件仍原地定�
     expect.any(AbortSignal),
   );
   expect(reveal).toHaveBeenCalledExactlyOnceWith(local_path);
+});
+
+it("图片预览路径判定与点击打开图片预览保持一致", () => {
+  expect(resolve_agent_reference_image_path({ kind: "image", path: "uploads/shot #1.png" })).toBe(
+    "uploads/shot%20%231.png",
+  );
+  expect(resolve_agent_reference_image_path({ kind: "upload", path: "uploads/icon.svg" })).toBe(
+    "uploads/icon.svg",
+  );
+  expect(
+    resolve_agent_reference_image_path({ kind: "upload", path: "uploads/notes.txt" }),
+  ).toBeNull();
+  expect(resolve_agent_reference_image_path({ kind: "file", path: "E:/原稿/page #1.png" })).toBe(
+    "file:///E:/%E5%8E%9F%E7%A8%BF/page%20%231.png",
+  );
+  expect(
+    resolve_agent_reference_image_path({ kind: "file", path: "E:/原稿/notes.txt" }),
+  ).toBeNull();
+  expect(resolve_agent_reference_image_path({ kind: "workspace", path: "imgs/a.png" })).toBeNull();
 });

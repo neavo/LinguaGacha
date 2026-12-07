@@ -4,8 +4,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AppNavigationProvider } from "@frontend/app/navigation/navigation-provider";
 import { TooltipProvider } from "@frontend/widgets/tooltip";
 import type { AgentReference } from "@shared/agent-reference";
+import { AgentFileContext } from "./agent-file-context";
 import { AgentMentionToken } from "./agent-mention-token";
 
+const mocks = vi.hoisted(() => ({
+  api_blob: vi.fn(),
+}));
+vi.mock("@frontend/app/desktop/desktop-api", async (original) => ({
+  ...(await original<typeof import("@frontend/app/desktop/desktop-api")>()),
+  api_blob: mocks.api_blob,
+}));
 vi.mock("@frontend/app/locale/locale-context", () => ({
   useI18n: () => ({ t: (key: string) => key, locale: "zh-CN" }),
 }));
@@ -15,6 +23,7 @@ describe("AgentMentionToken", () => {
   let root: Root | null = null;
 
   beforeEach(() => {
+    mocks.api_blob.mockReset();
     container = document.createElement("div");
     document.body.append(container);
     root = createRoot(container);
@@ -25,6 +34,7 @@ describe("AgentMentionToken", () => {
     container?.remove();
     container = null;
     root = null;
+    vi.restoreAllMocks();
   });
 
   /** 渲染一组只读引用块，按需提供导航上下文。 */
@@ -108,5 +118,36 @@ describe("AgentMentionToken", () => {
     expect(static_view.querySelector("span.agent-mention-token")?.textContent).toBe(
       '@skill("review")',
     );
+  });
+
+  it("可图片预览的引用悬停展示缩略图", async () => {
+    vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:token-preview");
+    vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => undefined);
+    mocks.api_blob.mockResolvedValue(new Blob([new Uint8Array([1, 2, 3])], { type: "image/png" }));
+
+    await act(async () =>
+      root?.render(
+        <AgentFileContext value={{ open_file: vi.fn(), chat_id: "chat-1", active: true }}>
+          <TooltipProvider delay={0}>
+            <AgentMentionToken
+              reference={{ kind: "file", path: "E:/原稿/page.png" }}
+              label="page.png"
+              skills={[]}
+            />
+          </TooltipProvider>
+        </AgentFileContext>,
+      ),
+    );
+
+    const token = container!.querySelector<HTMLButtonElement>("button.agent-mention-token")!;
+    await act(async () => {
+      token.dispatchEvent(new MouseEvent("mouseenter", { bubbles: true }));
+      token.dispatchEvent(new MouseEvent("mousemove", { bubbles: true }));
+      token.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, pointerType: "mouse" }));
+    });
+    expect(
+      document.body.querySelector<HTMLImageElement>('[role="tooltip"] img')?.getAttribute("src"),
+    ).toBe("blob:token-preview");
+    expect(document.body.querySelector('[role="tooltip"]')?.textContent).toBe("E:/原稿/page.png");
   });
 });

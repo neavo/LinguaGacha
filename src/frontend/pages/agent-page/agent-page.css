@@ -1429,6 +1429,90 @@
   overflow-wrap: anywhere;
 }
 
+.agent-reference-tooltip--text,
+.agent-reference-tooltip--image {
+  box-sizing: border-box;
+  border-radius: var(--radius-xl);
+  pointer-events: none;
+  transform-origin: var(--transform-origin);
+  transition:
+    opacity 120ms ease,
+    transform 120ms ease;
+}
+
+.agent-reference-tooltip--text {
+  max-width: min(320px, var(--available-width));
+  background: var(--foreground);
+  color: var(--background);
+  padding: 6px 12px;
+  font-size: var(--ui-font-size-12);
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.agent-reference-tooltip--image {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-width: min(280px, var(--available-width));
+  border: 1px solid var(--border);
+  background: var(--popover);
+  color: var(--popover-foreground);
+  padding: 6px;
+  box-shadow: var(--ui-shadow-overlay);
+}
+
+.agent-reference-tooltip--text[data-starting-style],
+.agent-reference-tooltip--text[data-ending-style],
+.agent-reference-tooltip--image[data-starting-style],
+.agent-reference-tooltip--image[data-ending-style] {
+  opacity: 0;
+  transform: scale(0.97);
+}
+
+.agent-reference-tooltip__frame {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 120px;
+  min-height: 80px;
+  border-radius: var(--ui-radius-button);
+  background: var(--muted);
+  overflow: hidden;
+}
+
+.agent-reference-tooltip__image {
+  display: block;
+  max-width: 266px;
+  max-height: 200px;
+  width: auto;
+  height: auto;
+  object-fit: contain;
+}
+
+.agent-reference-tooltip__caption {
+  display: -webkit-box;
+  overflow: hidden;
+  margin: 0;
+  padding: 0 2px;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  color: var(--muted-foreground);
+  font-size: var(--ui-font-size-12);
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.agent-reference-tooltip__meta {
+  margin: 0;
+  padding: 0 2px;
+  color: var(--muted-foreground);
+  font-size: var(--ui-font-size-12);
+  line-height: 1.35;
+  opacity: 0.85;
+}
+
 .agent-mention-token__value {
   max-width: 28ch;
   min-width: 0;
@@ -1735,7 +1819,9 @@ button.agent-mention-token {
   .agent-page__suggestion-icon,
   .agent-composer,
   .agent-round-nav__dot,
-  .agent-round-nav__tooltip {
+  .agent-round-nav__tooltip,
+  .agent-reference-tooltip--text,
+  .agent-reference-tooltip--image {
     transition: none;
   }
 }

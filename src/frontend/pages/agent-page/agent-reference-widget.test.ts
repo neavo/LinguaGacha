@@ -3,7 +3,6 @@ import { EditorView } from "@codemirror/view";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   mention_tokens_field,
-  read_mention_range,
   read_token_reference,
   resolve_token_range,
 } from "./agent-reference-widget";
@@ -30,21 +29,20 @@ describe("agent-reference-widget", () => {
     return view;
   }
 
-  it("相邻引用块按左右边界独立命中，且前方文档变动后仍可实时定位", () => {
+  it("相邻引用块按 DOM 独立映射，且前方文档变动后仍可实时定位", () => {
     const first = '@skill("review")';
     const second = '@image("uploads/shot.png")';
     const editor = create_view(first + second);
     const tokens = [...editor.contentDOM.querySelectorAll<HTMLElement>(".agent-mention-token")];
     expect(tokens).toHaveLength(2);
     expect(read_token_reference(tokens[0]!)).toEqual({ kind: "skill", name: "review" });
-
-    // 紧邻交界处按 side 区分左侧和右侧引用块。
-    expect(read_mention_range(editor, first.length, -1)).toMatchObject({
+    expect(read_token_reference(tokens[1]!)).toEqual({ kind: "image", path: "uploads/shot.png" });
+    expect(resolve_token_range(editor, tokens[0]!)).toMatchObject({
       from: 0,
       to: first.length,
       reference: { kind: "skill", name: "review" },
     });
-    expect(read_mention_range(editor, first.length, 1)).toMatchObject({
+    expect(resolve_token_range(editor, tokens[1]!)).toMatchObject({
       from: first.length,
       to: first.length + second.length,
       reference: { kind: "image", path: "uploads/shot.png" },

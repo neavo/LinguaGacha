@@ -10,9 +10,11 @@ import {
   describe_agent_reference_tooltip,
   format_agent_reference_parts,
 } from "./agent-reference-display";
+import { resolve_agent_reference_image_path } from "./use-agent-file-action";
 import { useAgentReferenceAction } from "./use-agent-reference-action";
 import { AgentLinkMenu } from "./agent-link-menu";
 import { AgentReferenceAnnotationPopover } from "./agent-response-annotation";
+import { AgentImageTooltipContent } from "./agent-reference-tooltip";
 
 /** 渲染引用块的图标与语法壳内容，供时间线消息与空态建议徽章共用。 */
 export function AgentReferenceLabel({
@@ -54,9 +56,11 @@ export function AgentMentionToken({
   const action = useAgentReferenceAction();
   const menu = action.build_menu(reference, () => set_annotation_open(true));
   const active = menu.run_primary !== undefined; // 缺少可用主操作时退化为不可点击的只读胶囊
+  const tooltip_text = describe_agent_reference_tooltip(reference, skills, locale);
+  const image_path = resolve_agent_reference_image_path(reference);
   return (
     <>
-      <Tooltip disabled={annotation_open}>
+      <Tooltip disabled={annotation_open} disableHoverablePopup>
         <AgentLinkMenu
           trigger={{
             ref: (node) => {
@@ -84,9 +88,11 @@ export function AgentMentionToken({
             </AppContextMenuItem>
           ))}
         </AgentLinkMenu>
-        <TooltipContent className="agent-mention-token__tooltip">
-          {describe_agent_reference_tooltip(reference, skills, locale)}
-        </TooltipContent>
+        {image_path !== null ? (
+          <AgentImageTooltipContent path={image_path} caption={tooltip_text} />
+        ) : (
+          <TooltipContent className="agent-mention-token__tooltip">{tooltip_text}</TooltipContent>
+        )}
       </Tooltip>
       {annotation_open && reference.kind === "annotation" && ref.current !== null && (
         <AgentReferenceAnnotationPopover

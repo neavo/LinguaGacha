@@ -38,18 +38,10 @@ export function read_token_reference(node: HTMLElement): AgentReference | undefi
 export function resolve_token_range(view: EditorView, node: HTMLElement) {
   if (!view.contentDOM.contains(node)) return null;
   const pos = view.posAtDOM(node);
-  const range = read_mention_range(view, pos, 1);
-  return range?.from === pos ? range : null;
-}
-
-/** 查询光标或悬停位置命中的引用块区间，`side < 0` 时探测位置左侧相邻块。 */
-export function read_mention_range(view: EditorView, pos: number, side: -1 | 1) {
-  const point = side < 0 ? pos - 1 : pos;
-  if (point < 0) return null;
-  const iter = view.state.field(mention_tokens_field).iter(point);
-  if (iter.value !== null && iter.to === point) iter.next(); // 恰好落在前一块右边界时跳过，避免误判相邻块
+  const iter = view.state.field(mention_tokens_field).iter(pos);
+  if (iter.value !== null && iter.to === pos) iter.next(); // 恰好落在前一块右边界时跳过，避免误判相邻块
   const widget = iter.value?.spec.widget;
-  if (iter.from > point || !(widget instanceof MentionTokenWidget)) return null;
+  if (iter.from !== pos || !(widget instanceof MentionTokenWidget)) return null;
   return { from: iter.from, to: iter.to, reference: widget.reference };
 }
 

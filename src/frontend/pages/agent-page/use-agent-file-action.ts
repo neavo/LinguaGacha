@@ -41,6 +41,16 @@ export function resolve_agent_reference_file(reference: AgentReference): AgentFi
   };
 }
 
+/** 与点击预览同源：判定引用是否会打开图片预览，并返回图片接口使用的规范路径。 */
+export function resolve_agent_reference_image_path(reference: AgentReference): string | null {
+  const target = resolve_agent_reference_file(reference);
+  if (target === null) return null;
+  if (reference.kind === "file") {
+    return resolve_workspace_image_mime(reference.path) === null ? null : target.path;
+  }
+  return target.upload_preview === "image" ? target.path : null;
+}
+
 /** 链接和引用菜单共享剪贴板反馈。 */
 export function useAgentCopyText(): (text: string) => Promise<void> {
   const { t } = useI18n();

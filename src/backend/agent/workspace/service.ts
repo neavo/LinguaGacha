@@ -310,9 +310,10 @@ export class AgentWorkspaceService {
     }
   }
 
-  /** 工作区内预览受脚本互斥保护，外部文件只做有界读取，异步解码不占写锁。 */
+  /** 可变工作区目录受脚本互斥保护，外部文件与不可变上传文件只做有界读取，异步解码不占写锁。 */
   private read_preview_file(target: WorkspacePath, max_bytes: number): Uint8Array {
-    if (target.scope !== "external" && this.busy) throw new AppErrors.AppError("runtime.busy");
+    if (target.scope !== "external" && target.scope !== "uploads" && this.busy)
+      throw new AppErrors.AppError("runtime.busy");
     if (target.kind !== "file") throw new AppErrors.AppError("file.invalid_structure");
     try {
       const bytes = this.native_fs.read_prefix(target.path, max_bytes + 1);
