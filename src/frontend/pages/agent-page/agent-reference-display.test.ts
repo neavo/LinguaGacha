@@ -16,6 +16,7 @@ const skills: AgentSkillSnapshot[] = [
       "ko-KR": "번역 검수",
       "de-DE": "Übersetzung prüfen",
       "pt-BR": "Revisar tradução",
+      "vi-VN": "Rà soát bản dịch",
     },
   },
 ];

@@ -8,6 +8,7 @@ export const APP_LANGUAGE_DEFINITIONS = [
   { code: "EN", locale: "en-US", name: "English" },
   { code: "DE", locale: "de-DE", name: "Deutsch" },
   { code: "PT", locale: "pt-BR", name: "Português" },
+  { code: "VI", locale: "vi-VN", name: "Tiếng Việt" },
 ] as const;
 
 export type AppLanguage = (typeof APP_LANGUAGE_DEFINITIONS)[number]["code"];
