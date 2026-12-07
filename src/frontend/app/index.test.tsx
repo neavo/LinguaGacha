@@ -109,7 +109,7 @@ it.each([true, false])("关闭确认按托盘能力 %s 提供操作，只有退�
   desktop.api_get.mockReturnValue(new Promise(() => {}));
   save.mockResolvedValue(true);
   const quitApp = vi.fn();
-  const minimizeToTray = vi.fn();
+  const minimizeToTray = vi.fn(async () => {});
   const onWindowCloseRequest = vi.fn((_open: () => void) => () => {});
   await render_app({
     shell: { supportsMinimizeToTray: supported },
@@ -122,9 +122,10 @@ it.each([true, false])("关闭确认按托盘能力 %s 提供操作，只有退�
   expect(Boolean(action("secondary-action"))).toBe(supported);
   if (supported) {
     await act(async () => action("primary-action")!.click());
-    expect(minimizeToTray).toHaveBeenCalledOnce();
     expect(save).not.toHaveBeenCalled();
     expect(action("primary-action")).toBeNull();
+    expect(minimizeToTray).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(minimizeToTray).toHaveBeenCalledOnce());
     await act(async () => open());
   }
   const quit = action(supported ? "secondary-action" : "primary-action")!;

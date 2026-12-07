@@ -62,6 +62,14 @@ import { FilePlus, FolderOpen, PackageOpen } from "lucide-react";
 const GET_DEFAULT_PROJECT_ROUTE = (): RouteId => "agent";
 const NOOP_SUBSCRIBE = () => () => {};
 
+/** 等当前提交完成一帧绘制并进入下一帧后执行，避免原生窗口显隐抓到未更新的旧画面。 */
+function schedule_after_paint(callback: () => void): () => void {
+  let frame = requestAnimationFrame(() => {
+    frame = requestAnimationFrame(callback);
+  });
+  return () => cancelAnimationFrame(frame);
+}
+
 /** 编排主窗口导航、关闭与工作区挂载。 */
 function AppContent(): JSX.Element {
   const { prepare_page_leave } = usePageLeave();
@@ -111,6 +119,16 @@ function AppContent(): JSX.Element {
   const update_release_url = update_release?.release_url ?? null;
 
   const ready_sent = useRef(false);
+  const pending_minimize_ref = useRef(false); // 标记关闭确认框退场后需要隐藏到托盘
+  const cancel_minimize_frame_ref = useRef<(() => void) | null>(null); // 取消等待干净帧的挂起回调
+
+  /** 取消尚未执行的托盘隐藏，避免重新打开关闭确认框后误藏窗口。 */
+  function cancel_pending_minimize(): void {
+    pending_minimize_ref.current = false;
+    cancel_minimize_frame_ref.current?.();
+    cancel_minimize_frame_ref.current = null;
+  }
+
   useEffect(() => {
     if (
       ready_sent.current ||
@@ -118,14 +136,10 @@ function AppContent(): JSX.Element {
       (initial_state_status === "ready" && !active_project && !default_project_failed)
     )
       return;
-    // 第一帧绘制已提交的工作区，下一帧再通知主进程显窗。
-    let frame = requestAnimationFrame(() => {
-      frame = requestAnimationFrame(() => {
-        ready_sent.current = true;
-        window.desktopApp.rendererReady();
-      });
+    return schedule_after_paint(() => {
+      ready_sent.current = true;
+      window.desktopApp.rendererReady();
     });
-    return () => cancelAnimationFrame(frame);
   }, [initial_state_status, default_project_failed, active_project]);
 
   useEffect(() => {
@@ -150,9 +164,14 @@ function AppContent(): JSX.Element {
   }, [app_title]);
 
   useEffect(() => {
-    return window.desktopApp.onWindowCloseRequest(() => {
+    const dispose = window.desktopApp.onWindowCloseRequest(() => {
+      cancel_pending_minimize();
       set_close_confirm_open(true);
     });
+    return () => {
+      dispose();
+      cancel_pending_minimize();
+    };
   }, []);
 
   /** 工程内导航沿用发起时的工程身份，离页保存成功后提交。 */
@@ -410,15 +429,23 @@ function AppContent(): JSX.Element {
   const quit_action = { label: t("app.action.quit"), onSelect: handle_confirm_window_close };
   const minimize_action = {
     label: t("app.action.minimize"),
-    onSelect: async () => {
+    onSelect: () => {
+      pending_minimize_ref.current = true;
       set_close_confirm_open(false);
-      try {
-        await window.desktopApp.minimizeToTray();
-      } catch (error) {
-        push_error_toast(t("app.feedback.update_failed"), error);
-      }
     },
   };
+
+  /** 关闭确认框彻底卸载并完成一帧绘制后再隐藏窗口，避免恢复时闪出旧帧。 */
+  function handle_close_confirm_complete(open: boolean): void {
+    if (open || !pending_minimize_ref.current) return;
+    pending_minimize_ref.current = false;
+    cancel_minimize_frame_ref.current = schedule_after_paint(() => {
+      cancel_minimize_frame_ref.current = null;
+      void window.desktopApp.minimizeToTray().catch((error: unknown) => {
+        push_error_toast(t("app.feedback.update_failed"), error);
+      });
+    });
+  }
 
   const shell = (
     <>
@@ -523,6 +550,7 @@ function AppContent(): JSX.Element {
         submittingAction={shell_info.supportsMinimizeToTray ? "secondary" : "primary"}
         primaryAction={shell_info.supportsMinimizeToTray ? minimize_action : quit_action}
         secondaryAction={shell_info.supportsMinimizeToTray ? quit_action : undefined}
+        onOpenChangeComplete={handle_close_confirm_complete}
         onClose={() => {
           set_close_confirm_open(false);
         }}
