@@ -353,15 +353,22 @@ export class AgentChat {
           if (end.kind === "listener_error") chat.fail_projection(end.error);
         },
       }).detach;
-      chat.conversation =
-        (await chat.restore_records()) ??
-        (await chat.harness.root(BACKGROUND_CONTEXT, {
+      const restored = await chat.restore_records();
+      if (restored !== undefined) {
+        chat.conversation = restored;
+      } else {
+        let initialized = false;
+        chat.conversation = await chat.harness.root(BACKGROUND_CONTEXT, {
           init: async (tx, id) => {
+            initialized = true;
             const state = await tx.doc(AgentChatDoc, options.documentKey, null);
             state.activeConversationId = id;
             await tx.appendEntry(id, { kind: "linguagacha.start" });
           },
-        }));
+        });
+        // `Harness.root` 在根会话已存在时跳过 `init`；此时缺少产品文档说明存储结构不一致。
+        if (!initialized) throw new AppError("file.invalid_structure");
+      }
       await chat.recover();
     } catch (error) {
       chat.closed = true;
