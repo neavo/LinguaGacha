@@ -222,6 +222,11 @@ export const pt_br_agent_page = {
       b: "N-não estou corando!",
       c: "Cutuca de novo que eu fico de mal!",
     },
+    bump: {
+      a: "Aia~",
+      b: "Opa, quase bati a cabeça!",
+      c: "Me joga mais devagar, Aibō~",
+    },
     dizzy: {
       a: "Ufa… tudo está girando…",
       b: "Aibō, isso foi alto demais!",

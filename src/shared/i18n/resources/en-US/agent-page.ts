@@ -217,6 +217,11 @@ export const en_us_agent_page = {
       b: "I-I'm not blushing!",
       c: "Poke me again and I'll ignore you, hmph!",
     },
+    bump: {
+      a: "Whoa~",
+      b: "Ouch, almost bumped my head!",
+      c: "Throw me gently, Aibō~",
+    },
     dizzy: {
       a: "Ugh… everything's spinning…",
       b: "Aibō, that was way too high!",

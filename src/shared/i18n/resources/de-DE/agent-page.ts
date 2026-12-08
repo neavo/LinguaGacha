@@ -223,6 +223,11 @@ export const de_de_agent_page = {
       b: "I-ich werde gar nicht rot!",
       c: "Noch einmal und ich schmolle, hmpf!",
     },
+    bump: {
+      a: "Autsch~",
+      b: "Hoppla, fast den Kopf gestoßen!",
+      c: "Wirf mich doch sanfter, Aibō~",
+    },
     dizzy: {
       a: "Uff… mir ist ganz schwindelig…",
       b: "Aibō, das war viel zu hoch!",
