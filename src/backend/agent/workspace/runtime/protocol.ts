@@ -41,7 +41,7 @@ export type WorkspaceOperations = {
   doing: { request: Static<typeof WORKSPACE_DOING_REQUEST_SCHEMA>; response: null };
   print_pdf: { request: WorkspacePrintPDFRequest; response: WorkspacePrintPDFResult };
   inspect_sources: { request: WorkspaceInspectSourcesRequest; response: SourceInspection[] };
-  render_image_text_page: {
+  render_image_text: {
     request: WorkspaceRenderImageTextRequest;
     response: WorkspaceRenderImageTextResult;
   };

@@ -10,7 +10,7 @@ import {
   read_image_font_sizes,
   read_image_package_manifest,
   read_image_writeback,
-  render_image_text_page,
+  render_image_text,
   select_image_regions,
 } from "@lg/image";
 
@@ -54,17 +54,33 @@ export async function render({ asset_path, source, input, output, pageIds, fontS
   try {
     for (const batch of page_batches(pages, byPage, sizes, paths)) {
       await mkdir(paths.scratch);
-      const layout = batch.flatMap((plan) => (plan.layout ? [plan.layout] : []));
-      if (layout.length)
-        await pixels("text_layout", {
-          root: source,
-          pages: layout,
-          maximumBytes: IMAGE_TEXT_RULES.maximumMaterialBytes,
-        });
-      const composition = [];
-      for (const plan of batch) composition.push(await prepare_composition(plan, paths));
-      await pixels("text_output", { root: source, pages: composition });
-      await rm(paths.scratch, { recursive: true });
+      const layoutPlans = batch.filter((plan) => plan.layout); // 本批存在待绘字区域的页
+      const paintsByPlan = new Map(); // 页计划到宿主绘字结果列表的映射
+      let sheets = []; // 本批宿主生成的临时图集 PNG 路径，批结束后统一清理
+      try {
+        if (layoutPlans.length) {
+          await pixels("text_layout", {
+            root: source,
+            pages: layoutPlans.map((plan) => plan.layout),
+            maximumBytes: IMAGE_TEXT_RULES.maximumMaterialBytes,
+          });
+          const rendered = await render_image_text(layoutPlans.map((plan) => plan.layout.output));
+          sheets = rendered.sheets;
+          for (const [index, plan] of layoutPlans.entries()) {
+            paintsByPlan.set(plan, rendered.pages[index]);
+          }
+        }
+        const composition = [];
+        for (const plan of batch) {
+          composition.push(
+            await prepare_composition(plan, paintsByPlan.get(plan) ?? [], sheets, paths),
+          );
+        }
+        await pixels("text_output", { root: source, pages: composition });
+      } finally {
+        await Promise.all(sheets.map((file) => rm(file, { force: true })));
+        await rm(paths.scratch, { recursive: true, force: true });
+      }
       for (const { report } of batch) {
         files.push(report);
         console.log(`Image page ${files.length}/${pages.length}: ${report.path}`);
@@ -162,16 +178,14 @@ function plan_page(page, records, sizes, { assetRoot, scratch }, index) {
   return { page, regions, candidates, layout, report, bytes, scratchBase };
 }
 
-/** 宿主按页绘字，合成时直接读取包内原图。 */
+/** 宿主按批绘字，合成时直接读取包内原图与图集切片。 */
 async function prepare_composition(
-  { page, regions, candidates, layout, report, scratchBase },
+  { page, regions, candidates, report, scratchBase },
+  pagePaints,
+  sheets,
   paths,
 ) {
-  const paints = new Map();
-  if (layout) {
-    for (const paint of await render_image_text_page(layout.output))
-      paints.set(paint.regionId, paint);
-  }
+  const paints = new Map(pagePaints.map((paint) => [paint.regionId, paint]));
 
   const patches = [];
   const overlays = [];
@@ -180,14 +194,14 @@ async function prepare_composition(
     // 宿主漏回结果时中止，避免把待绘字的区域仅消字后发布。
     if (lettering && !paint)
       throw new Error(`Missing lettering for ${page.relativePath} region ${region.regionId}`);
-    if (paint?.png === null) {
+    if (paint?.sheet === null) {
       entry.reason = "layout_no_fit";
       continue;
     }
     if (paint) entry.fontSize = paint.fontSize;
     entry.output = "translated";
     patches.push(...regionPatches);
-    if (paint?.png) overlays.push({ box: region.box, png: paint.png });
+    if (paint) overlays.push({ box: region.box, sheet: sheets[paint.sheet], rect: paint.rect });
   }
 
   const job = {

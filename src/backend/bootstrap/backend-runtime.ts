@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { AgentImageHostResult } from "../../shared/agent-image";
-import type { ImageTextPaint } from "../../shared/image-text";
+import type { ImageTextBatchResult } from "../../shared/image-text";
 
 import { normalize_app_language, type AppLanguage } from "../../domain/app-language";
 import { normalize_log_error, to_log_error, type LogError } from "../../shared/error";
@@ -61,7 +61,7 @@ export async function run_backend_runtime(args: {
           if (
             operation.kind === "print_pdf" ||
             operation.kind === "prepare_image" ||
-            operation.kind === "render_image_text_page"
+            operation.kind === "render_image_text"
           ) {
             args.port.postMessage({ type: "host_cancel", requestId: request_id });
             return; // 等窗口释放后的回包，工作区互斥仍由原调用持有。
@@ -99,7 +99,7 @@ export async function run_backend_runtime(args: {
       return result;
     },
     imageTextHost: async (operation, signal) => {
-      const result = (await call_host(operation, signal)) as ImageTextPaint[];
+      const result = (await call_host(operation, signal)) as ImageTextBatchResult;
       signal?.throwIfAborted();
       return result;
     },

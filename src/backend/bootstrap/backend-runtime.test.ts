@@ -75,15 +75,15 @@ describe("run_backend_runtime", () => {
     let settled = false;
     const pending = imageTextHost(
       {
-        kind: "render_image_text_page",
-        page: [],
+        kind: "render_image_text",
+        pages: [],
       },
       controller.signal,
     ).finally(() => {
       settled = true;
     });
     const rejected = expect(pending).rejects.toBe(reason);
-    const request = get_host_request(port, "render_image_text_page");
+    const request = get_host_request(port, "render_image_text");
     controller.abort(reason);
     await Promise.resolve();
     expect(settled).toBe(false);
@@ -91,7 +91,7 @@ describe("run_backend_runtime", () => {
     port.emit({
       type: "host_response",
       requestId: request.requestId,
-      result: { ok: true, data: [] },
+      result: { ok: true, data: { sheets: [], pages: [] } },
     });
     await rejected;
   });

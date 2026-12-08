@@ -1423,7 +1423,7 @@ def _write_text_layout(root, job, maximum_bytes):
 
 
 def text_layout(args, _channel):
-    """批内逐页准备绘字材料，宿主可按页消费。"""
+    """批内逐页准备绘字材料，供宿主按批消费。"""
     root = Path(args["root"])
     for job in args["pages"]:
         _write_text_layout(root, job, args["maximumBytes"])
@@ -1471,8 +1471,8 @@ def _apply_overlay(result, overlay, box):
     ).astype(np.uint8)
 
 
-def _compose_text(result, layers_path, root):
-    """先应用全部消字补丁，再叠字层，避免补丁盖住相邻译文。"""
+def _compose_text(result, layers_path, root, sheets):
+    """先应用全部消字补丁，再从图集切片叠字层，避免补丁盖住相邻译文。"""
     with open(layers_path, encoding="utf-8") as file:
         layers = json.load(file)
     for patch in layers["patches"]:
@@ -1483,8 +1483,19 @@ def _compose_text(result, layers_path, root):
         mask = read_binary_mask(root / patch["mask"], (h, w))
         _apply_patch(result, pixels, mask, patch["box"])
     for paint in layers["overlays"]:
-        raw = np.frombuffer(base64.b64decode(paint["png"], validate=True), np.uint8)
-        _apply_overlay(result, cv2.imdecode(raw, cv2.IMREAD_UNCHANGED), paint["box"])
+        sheet_path = paint["sheet"]
+        sheet = sheets.get(sheet_path)
+        if sheet is None:
+            sheet = cv2.imdecode(
+                np.fromfile(str(sheet_path), dtype=np.uint8), cv2.IMREAD_UNCHANGED
+            )
+            sheets[sheet_path] = sheet
+        rx, ry, rw, rh = paint["rect"]
+        # 拦截负坐标防回绕；通道数、尺寸与右/下越界由 _layer_destination 统一校验。
+        overlay = (
+            None if sheet is None or min(rx, ry) < 0 else sheet[ry : ry + rh, rx : rx + rw]
+        )
+        _apply_overlay(result, overlay, paint["box"])
 
 
 def _qa_preview(original, translated, qa):
@@ -1563,7 +1574,7 @@ def _save_output_image(file, image):
     rendered.save(output, format=format, **options)  # 整册由调用方从暂存目录原子发布。
 
 
-def _write_text_output(root, job):
+def _write_text_output(root, job, sheets):
     """单页一次合成，同时写出译图、双语双拼图与 QA 对照图；无改动且同格式页直接拷贝原字节。"""
     source, output = Path(job["original"]), Path(job["output"])
     # 包内坐标以扫描记录的方向为准，既有清单与补丁可按原坐标绘制。
@@ -1575,7 +1586,7 @@ def _write_text_output(root, job):
     translated = original
     if layers is not None:
         translated = original.copy()
-        _compose_text(translated, layers, root)
+        _compose_text(translated, layers, root, sheets)
     # 双语双拼图直接使用内存中的像素，避免二次压缩。
     _save_output_image(bilingual, np.concatenate((original, translated), axis=1))
     if (
@@ -1598,10 +1609,11 @@ def _write_text_output(root, job):
 
 
 def text_output(args, _channel):
-    """批内逐页合成，使峰值解码内存由单页决定。"""
+    """批内逐页合成并复用图集解码缓存，使峰值解码内存保持在单页与当前批图集规模。"""
     root = Path(args["root"])
+    sheets = {}
     for job in args["pages"]:
-        _write_text_output(root, job)
+        _write_text_output(root, job, sheets)
 
 
 COMMANDS = {

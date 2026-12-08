@@ -46,89 +46,112 @@ it("真实 Chromium 保持排版、像素门禁和取消回收", async () => {
           fontsDirectory: inject("appResources").fontsDirectory,
         })});
         try {
-          function page(direction, text, color = [255,255,255], width = 64, height = 76,
+          function region(direction, text, color = [255,255,255], width = 64, height = 76,
             distanceAt = (x,y) => Math.min(x+1,y+1,width-x,height-y)) {
             const distance = Buffer.alloc(width*height*4);
             for(let y=0;y<height;y++)for(let x=0;x<width;x++)distance.writeFloatLE(distanceAt(x,y),(y*width+x)*4);
-            const region={regionId:'r1',text,direction,backgroundColor:color,size:[width,height],distance:distance.toString('base64')};
-            return {kind:'render_image_text_page',page:[region]};
+            return {regionId:'r1',text,direction,backgroundColor:color,size:[width,height],distance:distance.toString('base64')};
+          }
+          function single(direction, text, color = [255,255,255], width = 64, height = 76,
+            distanceAt = (x,y) => Math.min(x+1,y+1,width-x,height-y)) {
+            return {kind:'render_image_text',pages:[[region(direction,text,color,width,height,distanceAt)]]};
+          }
+          function crop_paint(result, paint) {
+            const [x, y, width, height] = paint.rect;
+            return nativeImage.createFromBuffer(Buffer.from(result.sheets[paint.sheet])).crop({ x, y, width, height }).toPNG();
           }
           const samples = [
-            page('horizontal-tb','中文「你好！」'),
-            page('horizontal-tb','New York\\n\\ncafé', [0,0,0]),
+            region('horizontal-tb','中文「你好！」'),
+            region('horizontal-tb','New York\\n\\ncafé', [0,0,0]),
             // 应用字体缺少字形时沿用 Chromium 系统字体回退，并继续执行最终像素门禁。
-            page('horizontal-tb','A😀中文'),
+            region('horizontal-tb','A😀中文'),
           ];
           let rejectNextCapture=false;
           let layouts;
+          let createdWindows=0;
           app.on('web-contents-created',(_event,contents)=>{
+            createdWindows++;
             const send=contents.debugger.sendCommand.bind(contents.debugger);
             contents.debugger.sendCommand=async (...args)=>{
               const result=await send(...args);
               if(args[0]==='Page.captureScreenshot' && layouts){
-                layouts.push(await contents.executeJavaScript(
+                const captured = await contents.executeJavaScript(
                   [
-                    'Array.from(document.querySelectorAll("body > div > span"), line => {',
-                    '  const font = getComputedStyle(line);',
-                    '  const marks = Array.from(line.children, mark => ({',
-                    '    text: mark.textContent, advance: mark.getBoundingClientRect().height,',
-                    '  }));',
-                    '  return { text: line.textContent, size: parseFloat(font.fontSize), top: parseFloat(line.style.top), writingMode: font.writingMode, textOrientation: font.textOrientation, marks };',
-                    '})',
+                    'Array.from(document.querySelectorAll("body > div > div[data-region-id]"), cell =>',
+                    '  Array.from(cell.querySelectorAll(":scope > span"), line => {',
+                    '    const font = getComputedStyle(line);',
+                    '    const marks = Array.from(line.children, mark => ({',
+                    '      text: mark.textContent, advance: mark.getBoundingClientRect().height,',
+                    '    }));',
+                    '    return { text: line.textContent, size: parseFloat(font.fontSize), top: parseFloat(line.style.top), writingMode: font.writingMode, textOrientation: font.textOrientation, marks };',
+                    '  })',
+                    ')',
                   ].join(' ')
-                ));
+                );
+                layouts.push(...captured);
               }
               if(args[0]==='Page.captureScreenshot' && rejectNextCapture){
                 rejectNextCapture=false;
                 const raster=nativeImage.createFromDataURL('data:image/png;base64,'+result.data);
                 const bitmap=raster.toBitmap();
-                bitmap[3]=255; // 左上角墨迹落在安全区域之外。
+                bitmap[3]=255; // 图集左上角即首个气泡 (0,0) 墨迹落在安全区域之外。
                 result.data=nativeImage.createFromBitmap(bitmap,raster.getSize()).toPNG().toString('base64');
               }
               return result;
             };
           });
-          const batch = structuredClone(samples[0]);
-          batch.page = samples.map(({page}, index) => ({...page[0], regionId:'sample'+index}));
-          const rasters = await host(batch);
-          for (const [index,paint] of rasters.entries()) {
-            assert(paint.png, 'No raster for sample '+index);
+          const sampleBatch = {
+            kind:'render_image_text',
+            pages:[samples.map((item, index) => ({...item, regionId:'sample'+index}))],
+          };
+          const sampleResult = await host(sampleBatch);
+          assert.equal(sampleResult.sheets.length, 1);
+          for (const [index,paint] of sampleResult.pages[0].entries()) {
+            assert.notEqual(paint.sheet, null, 'No raster for sample '+index);
             const report=${JSON.stringify(report)};
-            if(report) await fs.writeFile(report+'/sample-'+index+'.png',Buffer.from(paint.png,'base64'));
+            if(report) await fs.writeFile(report+'/sample-'+index+'.png', crop_paint(sampleResult, paint));
           }
+          // 多页合批共用单窗口，且跨页同名 regionId 互不干扰。
+          const windowsBeforeBatch = createdWindows;
+          const multiPage = await host({
+            kind:'render_image_text',
+            pages:[
+              [region('horizontal-tb','第一页')],
+              [region('horizontal-tb','第二页')],
+            ],
+          });
+          assert.equal(createdWindows - windowsBeforeBatch, 1, 'Multi-page batch should reuse one window');
+          assert.equal(multiPage.sheets.length, 1);
+          assert.equal(multiPage.pages.length, 2);
+          assert(multiPage.pages.every(page => page.length === 1 && page[0].regionId === 'r1' && page[0].sheet === 0));
+          assert.notDeepEqual(multiPage.pages[0][0].rect, multiPage.pages[1][0].rect);
+
           const text = '桃色吐息式告白眼看做不成了';
-          const balanced = page('vertical-rl',text, [255,255,255], 42, 112).page[0];
-          const largerBubble = page('vertical-rl',text, [255,255,255], 84, 224).page[0];
-          largerBubble.regionId = 'large';
-          const round = page('vertical-rl','我不会因此就讨厌你的', [255,255,255], 100, 104, (x,y) => {
+          const balanced = region('vertical-rl',text, [255,255,255], 42, 112);
+          const largerBubble = {...region('vertical-rl',text, [255,255,255], 84, 224), regionId:'large'};
+          const round = {...region('vertical-rl','我不会因此就讨厌你的', [255,255,255], 100, 104, (x,y) => {
             const radius = Math.hypot((x+0.5-50)/49, (y+0.5-52)/51);
             return radius <= 1 ? Math.max(1,(1-radius)*49) : 0;
-          }).page[0];
-          round.regionId = 'round';
+          }), regionId:'round'};
           // 复现漫画竖排气泡：上缘对齐、规避「我…」单字+符号列、列长均衡且括号/引号/句逗/省略号/破折号原生竖排。
-          const manga = page('vertical-rl','水原还没真的「喜欢上」我，…—', [255,255,255], 96, 128).page[0];
-          manga.regionId = 'manga';
+          const manga = {...region('vertical-rl','水原还没真的「喜欢上」我，…—', [255,255,255], 96, 128), regionId:'manga'};
           // 显式单换行强制分列，同组竖排列仍保持上缘对齐。
-          const manualBreak = page('vertical-rl','那次接吻\\n对水原来说\\n“调查”。', [255,255,255], 96, 140).page[0];
-          manualBreak.regionId = 'manual-break';
+          const manualBreak = {...region('vertical-rl','那次接吻\\n对水原来说\\n“调查”。', [255,255,255], 96, 140), regionId:'manual-break'};
           // 横排多行同样执行均衡断行与防单字/符号末行。
-          const horizontalBalanced = page('horizontal-tb','那次接吻对水原来说也只是调查的一环…', [255,255,255], 160, 80).page[0];
-          horizontalBalanced.regionId = 'horizontal-balanced';
+          const horizontalBalanced = {...region('horizontal-tb','那次接吻对水原来说也只是调查的一环…', [255,255,255], 160, 80), regionId:'horizontal-balanced'};
           // 竖排下数字、字母、型号与普通符号统一正立，扩展方向性标点映射到原生竖排字形，保留连字符正立。
-          const uprightMixed = page('vertical-rl','用8层硅胶，S-188和355式～：；(注)♥', [255,255,255], 112, 160).page[0];
-          uprightMixed.regionId = 'upright-mixed';
+          const uprightMixed = {...region('vertical-rl','用8层硅胶，S-188和355式～：；(注)♥', [255,255,255], 112, 160), regionId:'upright-mixed'};
           // 不含 CJK 的字母语言正文落入竖排气泡时自动改走横排。
-          const latinFallback = page('vertical-rl','By the way, this is the S-188 cyborg.', [255,255,255], 160, 120).page[0];
-          latinFallback.regionId = 'latin-fallback';
+          const latinFallback = {...region('vertical-rl','By the way, this is the S-188 cyborg.', [255,255,255], 160, 120), regionId:'latin-fallback'};
           // 纯数字与符号气泡保持原竖排正立方向。
-          const numericVertical = page('vertical-rl','355！', [255,255,255], 56, 120).page[0];
-          numericVertical.regionId = 'numeric-vertical';
+          const numericVertical = {...region('vertical-rl','355！', [255,255,255], 56, 120), regionId:'numeric-vertical'};
           layouts = [];
-          const paints = await host({
-            kind:'render_image_text_page',
-            page:[balanced, largerBubble, round, manga, manualBreak, horizontalBalanced, uprightMixed, latinFallback, numericVertical],
+          const paintsResult = await host({
+            kind:'render_image_text',
+            pages:[[balanced, largerBubble, round, manga, manualBreak, horizontalBalanced, uprightMixed, latinFallback, numericVertical]],
           });
-          assert(paints.every(paint => paint.png));
+          const paints = paintsResult.pages[0];
+          assert(paints.every(paint => paint.sheet !== null));
           const [
             balancedLines,
             largerBubbleLines,
@@ -169,20 +192,24 @@ it("真实 Chromium 保持排版、像素门禁和取消回收", async () => {
               'Lines should stay balanced: '+JSON.stringify(lines));
           }
 
-          const adjusted = page('vertical-rl','  甲　！？乙⁉\\n\\n丙丁戊己庚辛？', [255,255,255], 164, 156);
-          adjusted.page[0].fontSize = 24;
-          adjusted.page.push({...adjusted.page[0],regionId:'too-large',fontSize:100});
-          // 气泡只有一列两格，最多合并 3 个连续问叹号为一格；超过 3 个拆成多组。
-          const narrow = page('vertical-rl','甲！！！', [255,255,255], 44, 70).page[0];
-          adjusted.page.push({...narrow,regionId:'narrow',fontSize:24});
-          const overflowMarks = page('vertical-rl','甲！！！！', [255,255,255], 44, 110).page[0];
-          adjusted.page.push({...overflowMarks,regionId:'overflow-marks',fontSize:24});
+          const adjustedBase = region('vertical-rl','  甲　！？乙⁉\\n\\n丙丁戊己庚辛？', [255,255,255], 164, 156);
+          const adjusted = {
+            kind:'render_image_text',
+            pages:[[
+              {...adjustedBase, fontSize:24},
+              {...adjustedBase, regionId:'too-large', fontSize:100},
+              // 气泡只有一列两格，最多合并 3 个连续问叹号为一格；超过 3 个拆成多组。
+              {...region('vertical-rl','甲！！！', [255,255,255], 44, 70), regionId:'narrow', fontSize:24},
+              {...region('vertical-rl','甲！！！！', [255,255,255], 44, 110), regionId:'overflow-marks', fontSize:24},
+            ]],
+          };
           layouts = [];
-          const [fixed, tooLarge, combined, splitMarks] = await host(adjusted);
-          assert(fixed.png);
-          assert.equal(tooLarge.png, null);
-          assert(combined.png, 'Up to 3 punctuation marks should fit in one cell');
-          assert(splitMarks.png, 'More than 3 punctuation marks should split into multiple cells');
+          const adjustedResult = await host(adjusted);
+          const [fixed, tooLarge, combined, splitMarks] = adjustedResult.pages[0];
+          assert.notEqual(fixed.sheet, null);
+          assert.equal(tooLarge.sheet, null);
+          assert.notEqual(combined.sheet, null, 'Up to 3 punctuation marks should fit in one cell');
+          assert.notEqual(splitMarks.sheet, null, 'More than 3 punctuation marks should split into multiple cells');
           const [fixedColumns, narrowColumns, overflowColumns] = layouts;
           layouts = undefined;
           const blank = fixedColumns.findIndex(({text}) => text === '');
@@ -196,37 +223,44 @@ it("真实 Chromium 保持排版、像素门禁和取消回收", async () => {
           assert(marks.every(({advance}) => Math.abs(advance - 24) < 1), 'Each mark group occupies one vertical cell');
           const report = ${JSON.stringify(report)};
           if(report) {
-            await fs.writeFile(report+'/vertical-marks.png',Buffer.from(fixed.png,'base64'));
-            await fs.writeFile(report+'/vertical-narrow-marks.png',Buffer.from(combined.png,'base64'));
+            await fs.writeFile(report+'/vertical-marks.png', crop_paint(adjustedResult, fixed));
+            await fs.writeFile(report+'/vertical-narrow-marks.png', crop_paint(adjustedResult, combined));
           }
 
           assert.equal(BrowserWindow.getAllWindows().length,0);
           rejectNextCapture=true;
-          const adjacent = structuredClone(samples[0]);
-          adjacent.page.push({...adjacent.page[0],regionId:'r2'});
-          const noRoom = page('vertical-rl','字');
-          adjacent.page.push({...noRoom.page[0],regionId:'r3',distance:Buffer.alloc(64*76*4).toString('base64')});
+          const adjacent = {
+            kind:'render_image_text',
+            pages:[[
+              structuredClone(samples[0]),
+              {...structuredClone(samples[0]), regionId:'r2'},
+              {...region('vertical-rl','字'), regionId:'r3', distance:Buffer.alloc(64*76*4).toString('base64')},
+            ]],
+          };
           const fallback = await host(adjacent);
-          assert.deepEqual(fallback.map(({regionId,png})=>[regionId,Boolean(png)]),[['r1',false],['r2',true],['r3',false]]);
+          assert.deepEqual(
+            fallback.pages[0].map(({regionId,sheet})=>[regionId,sheet !== null]),
+            [['r1',false],['r2',true],['r3',false]],
+          );
           let activeDone=false;
-          const active=host(page('horizontal-tb','A')).finally(()=>{activeDone=true});
+          const active=host(single('horizontal-tb','A')).finally(()=>{activeDone=true});
           const queuedController=new AbortController();const reason=new Error('queued cancellation');
-          const queued=host(samples[0],queuedController.signal);queuedController.abort(reason);
+          const queued=host(single('horizontal-tb','B'),queuedController.signal);queuedController.abort(reason);
           await assert.rejects(queued,e=>e===reason);assert.equal(activeDone,false);await active;
           const controller=new AbortController();const stopped=new Error('active cancellation');
           app.once('web-contents-created',(_event,contents)=>{
             const execute=contents.executeJavaScript.bind(contents);
             contents.executeJavaScript=(...args)=>{
               const result=execute(...args);
-              if(args[0].startsWith('globalThis.imageTextTask.next'))setImmediate(()=>controller.abort(stopped));
+              if(args[0].startsWith('ImageTextRenderer.prepare_batch'))setImmediate(()=>controller.abort(stopped));
               return result;
             };
           });
-          await assert.rejects(host(samples[0],controller.signal),e=>e===stopped);
+          await assert.rejects(host(single('horizontal-tb','C'),controller.signal),e=>e===stopped);
           assert.equal(BrowserWindow.getAllWindows().length,0);
-          await host(page('horizontal-tb','A'));
+          await host(single('horizontal-tb','A'));
           await host.dispose();
-          await assert.rejects(host(samples[0]));
+          await assert.rejects(host(single('horizontal-tb','A')));
           console.log('IMAGE_TEXT_HOST_OK');app.exit(0);
         } catch(error) {console.error(error);await host.dispose();app.exit(1)}
       })();
