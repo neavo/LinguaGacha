@@ -149,7 +149,7 @@ it.for([
           lib: {
             entry: {
               configuration: path.resolve("src/native/app-proxy.ts"),
-              client: path.resolve("src/backend/network/proxy-http-client.ts"),
+              client: path.resolve("src/native/proxy-http-client.ts"),
             },
             formats: ["es"],
             fileName: (_format, name) => `${name}.mjs`,

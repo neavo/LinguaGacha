@@ -7,6 +7,7 @@ import {
 } from "../domain/app-language";
 import { resolve_app_resources } from "../native/app-resources";
 import { configure_app_proxy } from "../native/app-proxy";
+import { ProxyHttpClient } from "../native/proxy-http-client";
 import { app, BrowserWindow, crashReporter, session, shell } from "electron";
 import path from "node:path";
 
@@ -62,6 +63,7 @@ export function run_gui_entry(options: GuiEntryOptions): void {
   let win: BrowserWindow | null = null; // 主窗口是桌面宿主的唯一工作台窗口，关闭后引用必须归零，避免 IPC 误用失效窗口
   let log_window_host: LogWindowHost | null = null; // 日志窗口由独立宿主管理，避免主窗口生命周期和日志诊断窗口互相持有复杂状态
   let desktop_update_service: DesktopUpdateService | null = null; // 更新下载和启动副作用只在 main 的单一服务入口执行
+  let update_http_client: ProxyHttpClient | null = null; // 更新专用 HTTP/1.1 连接池，规避 Chromium HTTP/2 单连接多路复用限制
   let shutdown_promise: Promise<void> | null = null; // 所有退出请求等待同一次清理与退出动作
 
   /**
@@ -194,6 +196,7 @@ export function run_gui_entry(options: GuiEntryOptions): void {
           () => pdf_host.dispose(),
           () => image_text_host.dispose(),
           () => desktop_update_service?.dispose(),
+          () => update_http_client?.dispose(),
           () => tray_host?.dispose(),
         ]) {
           try {
@@ -261,12 +264,17 @@ export function run_gui_entry(options: GuiEntryOptions): void {
       await configure_app_proxy();
       const backend_start_result = await backend_runtime.start();
       backend_started = true;
+      const http_client = new ProxyHttpClient(
+        { resolveProxy: (url) => session.defaultSession.resolveProxy(url) },
+        { redirects: "request" },
+      );
+      update_http_client = http_client;
       desktop_update_service = new DesktopUpdateService({
         appRoot: app_root,
         updateRootDir: backend_start_result.berserkerUpdateRootDir,
-        // 发布检查、镜像探测与更新包下载共用默认 Session 的网络栈与代理规则。
+        // 发布检查、镜像探测与更新包下载沿用默认 Session 代理规则，并用独立 HTTP/1.1 连接池支持多连接分块。
         runtime: {
-          fetch: (url, init) => session.defaultSession.fetch(url, init),
+          fetch: (url, init) => http_client.fetch(url, init),
         },
       });
       await desktop_update_service.cleanup_berserker_version_dirs();

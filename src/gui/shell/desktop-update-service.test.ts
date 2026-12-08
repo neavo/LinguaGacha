@@ -90,7 +90,7 @@ describe("DesktopUpdateService", () => {
       fetch: async (url, init) => {
         if (url === R2_LATEST_RELEASE_URL)
           return json_response(release_payload({ urls: [valid_url, invalid_url], digest: sha256 }));
-        if (new Headers(init?.headers).get("range") === "bytes=0-262143") {
+        if (new Headers(init?.headers).get("range") === "bytes=0-4194303") {
           probes.push(url);
           return url === invalid_url ? new Response(invalid) : new Response(null, { status: 503 });
         }

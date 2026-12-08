@@ -3,7 +3,7 @@ import { createServer } from "node:http";
 import { afterEach, expect, it, vi } from "vitest";
 import type { JsonRecord } from "../../domain/json";
 import { create_pi_model_catalog_fixture } from "../../test/pi-model-catalog-fixture";
-import { ProxyHttpClient } from "../network/proxy-http-client";
+import { ProxyHttpClient } from "../../native/proxy-http-client";
 import { listen } from "../../test/proxy-test-support";
 import { LLMClient } from "./llm-client";
 import type { LLMRequestBody } from "./llm-types";

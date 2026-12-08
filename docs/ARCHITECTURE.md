@@ -124,7 +124,7 @@ Chromium 宿主通过临时文件交接字层，避免大块 PNG 进入工作区
 
 Electron main 优先读取 R2 的 `latest.json`，请求失败或清单无效时回退到 GitHub Release。下载地址与摘要由 main 的发布快照持有，renderer 只接收展示信息和进度。
 
-Windows 更新经默认 Session 探测镜像并单流续传下载，换源可沿用断点，文件通过 SHA-256 校验后发布。
+Windows 更新通过应用代理规则以独立 HTTP/1.1 连接测速选源并并发分块顺序续传，换源可沿用断点，文件通过 SHA-256 校验后发布。
 
 更新按顺序执行：
 

@@ -2,8 +2,8 @@ import { createServer } from "node:http";
 import { gzipSync } from "node:zlib";
 import { afterEach, expect, it, vi } from "vitest";
 import { ProxyHttpClient } from "./proxy-http-client";
-import { to_log_error } from "../../shared/error/log-error";
-import { listen } from "../../test/proxy-test-support";
+import { to_log_error } from "../shared/error/log-error";
+import { listen } from "../test/proxy-test-support";
 
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => {

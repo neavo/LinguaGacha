@@ -11,7 +11,7 @@ const API_GATEWAY_RELATIVE_PATH = "src/backend/api/api-gateway-server.ts";
 const API_ROUTES_RELATIVE_PATH = "src/backend/api/api-routes.ts";
 const NATIVE_FS_RELATIVE_PATH = "src/native/native-fs.ts";
 const AGENT_RUNTIME_BOOTSTRAP_PATH = "src/backend/agent/workspace/runtime/bootstrap.ts";
-const PROXY_HTTP_CLIENT_RELATIVE_PATH = "src/backend/network/proxy-http-client.ts";
+const PROXY_HTTP_CLIENT_RELATIVE_PATH = "src/native/proxy-http-client.ts";
 const PROXY_DISPATCHER_RELATIVE_PATH = "src/native/proxy-dispatcher.ts";
 const BACKEND_SERVICES_RELATIVE_PATH = "src/backend/bootstrap/backend-services.ts";
 
@@ -85,7 +85,7 @@ function create_backend_outbound_network_rule() {
 
         if (relative_path === PROXY_HTTP_CLIENT_RELATIVE_PATH) continue;
         const matches = find_pattern_errors(content, /\bglobalThis\.fetch\s*=/g, () => {
-          return "全局 fetch 只能由 network 的应用代理客户端安装";
+          return "全局 fetch 只能由 native/proxy-http-client 安装";
         });
         errors.push(...matches.map((match) => ({ ...match, relative_path })));
       }
