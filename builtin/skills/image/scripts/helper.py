@@ -655,6 +655,7 @@ def _prepare_group(
     page_id,
     occupied,
     nearby,
+    layout_occupied,
     writing,
     channel,
     variants,
@@ -676,7 +677,10 @@ def _prepare_group(
     origin = (left, top)
     group = np.s_[top : y + h + border, left : x + w + border]
     image = original[group]
-    occupied, nearby, writing = occupied[group], nearby[group], writing[group]
+    occupied = occupied[group]
+    nearby = nearby[group]
+    layout_occupied = layout_occupied[group]
+    writing = writing[group]
     shape = image.shape[:2]
     selection = np.zeros(shape, np.uint8)
     blocks = []
@@ -698,9 +702,11 @@ def _prepare_group(
         index = candidate["index"]
         pick = available.get(rid)
         if previous_layout is None:
-            # OCR 归属优先，剩余像素按扫描顺序分配。
+            # 气泡优先于无框，文字核归属优先，剩余像素按顺序分配。
             area = np.where(
-                ((occupied == 0) | (occupied == index)) & ~writing, part_area, 0
+                ((layout_occupied == 0) | (layout_occupied == index)) & ~writing,
+                part_area,
+                0,
             )
             writing |= area > 0
             if pick is None:
@@ -720,7 +726,7 @@ def _prepare_group(
                 _read_packaged_area(previous, page_id, region) & part_area[crop]
             )
             # 旧包的排版区可能覆盖当前扫描中归给其他区的原字。
-            area[(occupied != 0) & (occupied != index)] = 0
+            area[(layout_occupied != 0) & (layout_occupied != index)] = 0
         # 笔画邻域只分给一块，局部重做与本次选字无关。
         local = np.where(nearby == index, area, 0)
         if not np.any(local):
@@ -1005,17 +1011,22 @@ def _repartition_group(root, page, group, correction):
 
 
 def _build_text_ownership(shape, candidates):
-    """返回实框归属和包含实框的邻域归属。同级取最近，等距沿用扫描顺序。"""
+    """返回背景采样实框归属、笔画邻域归属与排版避让归属。气泡优先，同级取最近。"""
     height, width = shape
     owners = np.zeros(shape, np.int32)
     priorities = np.zeros(shape, np.uint8)
     distances = np.full(shape, np.inf, np.float32)
+    # 排版避让单独构建：无框仅保留真实文字核，避免大字扩框侵占邻近气泡内部空白。
+    layout_owners = np.zeros(shape, np.int32)
+    layout_priorities = np.zeros(shape, np.uint8)
+    layout_distances = np.full(shape, np.inf, np.float32)
     box_priority = 2  # 实框优先于所有邻域，同为实框或邻域时气泡优先。
     margin_kernel = repair.ellipse(TEXT_MARGIN)
 
     for index, candidate in enumerate(candidates, 1):
         candidate["index"] = index
-        priority = 2 if candidate["kind"] == "bubble" else 1
+        bubble = candidate["kind"] == "bubble"
+        priority = 2 if bubble else 1
         boxes = np.asarray([line["box"] for line in candidate["lines"]], np.int32)
         core_boxes = np.asarray(
             [line["coreBox"] for line in candidate["lines"]], np.int32
@@ -1045,7 +1056,18 @@ def _build_text_ownership(shape, candidates):
         owners[crop][take] = index
         priorities[crop][take] = rank[take]
         distances[crop][take] = distance[take]
-    return np.where(priorities > box_priority, owners, 0), owners
+        layout_inside = inside if bubble else core_mask > 0
+        layout_take = layout_inside & (
+            (priority > layout_priorities[crop])
+            | (
+                (priority == layout_priorities[crop])
+                & (dist_to_core < layout_distances[crop])
+            )
+        )
+        layout_owners[crop][layout_take] = index
+        layout_priorities[crop][layout_take] = priority
+        layout_distances[crop][layout_take] = dist_to_core[layout_take]
+    return np.where(priorities > box_priority, owners, 0), owners, layout_owners
 
 
 def prepare(args, channel):
@@ -1098,7 +1120,7 @@ def prepare(args, channel):
         )
         inference = inference_image(original)
         shape = original.shape[:2]
-        occupied, nearby = _build_text_ownership(shape, candidates)
+        occupied, nearby, layout_occupied = _build_text_ownership(shape, candidates)
         writing = np.zeros(shape, bool)
         previous_layout = (
             (previous, previous_pages[page_id]) if previous_pages else None
@@ -1109,12 +1131,18 @@ def prepare(args, channel):
                 mask = _read_packaged_area(previous, page_id, region)
                 writing[y : y + h, x : x + w] |= mask > 0
         unframed_layouts = []
-        for group_id, group in groupby(
-            candidates, key=lambda candidate: candidate["group"]
-        ):
+        grouped = [
+            (order, group_id, list(group))
+            for order, (group_id, group) in enumerate(
+                groupby(candidates, key=lambda candidate: candidate["group"])
+            )
+        ]
+        # 气泡具有明确物理边界，先于无框区域占位写入 writing，输出仍按原阅读顺序回填。
+        grouped.sort(key=lambda item: (0 if item[2][0]["kind"] == "bubble" else 1, item[0]))
+        ordered_outputs = [[] for _ in grouped]
+        for order, group_id, group in grouped:
             if repairing and group_id != target["group"]:
                 continue
-            group = list(group)
             if previous_layout is not None and not any(
                 candidate["regionId"] in selected for candidate in group
             ):
@@ -1129,13 +1157,13 @@ def prepare(args, channel):
                 page_id,
                 occupied,
                 nearby,
+                layout_occupied,
                 writing,
                 channel,
                 args.get("variants", True),
                 previous_layout,
             ):
-                page["regions"].append(region)
-                records.append(record)
+                ordered_outputs[order].append((region, record))
                 if layout is None:
                     continue
                 if region["kind"] == "unframed":
@@ -1144,13 +1172,22 @@ def prepare(args, channel):
                     )  # 仅保留裁下的掩码。
                 else:
                     save(_layout_area_path(output, page_id, region["regionId"]), layout)
-        # 原文字与区域先保留归属，再按扫描顺序分配外框内的空白。
+        for entries in ordered_outputs:
+            for region, record in entries:
+                page["regions"].append(region)
+                records.append(record)
+        # 气泡与文字核先保留归属，再按扫描顺序在无框区域凸包内补回行间空白。
         for region, layout in unframed_layouts:
             x, y, w, h = region["box"]
             crop = np.s_[y : y + h, x : x + w]
             claimed = writing[crop]
-            layout[~claimed & (occupied[crop] == 0)] = 255
-            claimed[:] = True  # 本区取得框内所有空白，后续外框避让整框。
+            points = cv2.findNonZero(layout)
+            if points is not None and len(points) >= 3:
+                hull = np.zeros_like(layout)
+                cv2.fillConvexPoly(hull, cv2.convexHull(points), 255)
+                expand = hull > 0
+                layout[expand & ~claimed & (layout_occupied[crop] == 0)] = 255
+                claimed[expand] = True  # 本区仅占用凸包内空白，避免斜框外扩波及周边。
             save(_layout_area_path(output, page_id, region["regionId"]), layout)
     if by_page:
         raise ValueError("Unknown selected image page")
@@ -1172,6 +1209,18 @@ PARTITION_RULES = dict(
     width_quantiles=(0.05, 0.95),
     core_ratios=(0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8),
 )
+
+
+def _major_components(mask):
+    """剥离面积低于单格下限的孤立毛刺，返回有效主体连通分量列表。"""
+    total = int(np.count_nonzero(mask))
+    if not total:
+        return []
+    count, labels, stats, _ = cv2.connectedComponentsWithStats(mask.astype(np.uint8))
+    threshold = total * PARTITION_RULES["min_area_ratio"]
+    return [
+        labels == index for index in range(1, count) if stats[index, 4] >= threshold
+    ]
 
 
 def partition_candidates(mask):
@@ -1309,17 +1358,24 @@ def split_bubble(selection, members, direction):
     if len(members) < 2:
         return []
     x, y, w, h = cv2.boundingRect(selection)
-    mask = selection[y : y + h, x : x + w] != 0
+    components = _major_components(selection[y : y + h, x : x + w] != 0)
+    if not components or len(components) > PARTITION_RULES["max_blocks"]:
+        return []
     supports = []
     for member in members:
-        support = np.zeros(mask.shape, np.uint8)
+        support = np.zeros((h, w), np.uint8)
         points = np.asarray(member["coreBox"], np.int32) - [x, y]
         cv2.fillConvexPoly(support, points.astype(np.int32), 1)
         supports.append(support != 0)
 
-    choices = [[mask]]
+    choices = [components]  # 入口已剥离孤立毛刺；若含多个独立主体则直接以其作为初始分格。
     seen = set()
     best, best_key = None, None
+    if len(components) >= 2:
+        groups = _partition_groups(components, supports, members)
+        if groups is None:
+            return []  # 独立主体存在空格或跨格歧义时放弃自动拆分。
+        best, best_key = (components, groups), (-len(components), 0.0)
     for parts in choices:
         if len(parts) >= PARTITION_RULES["max_blocks"]:
             continue

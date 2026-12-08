@@ -2,13 +2,17 @@ import { prepareWithSegments, type PreparedTextWithSegments } from "@chenglou/pr
 import { IMAGE_TEXT_RULES as RULES, type ImageTextRegion } from "../shared/image-text";
 import { image_text_slots, type TextSlot } from "./image-text-layout";
 
-const COVERAGE_TARGET = 0.5; // 椭圆内接文字块自然占比约 50%，避免贴边方形气泡被撑大一号。
+const COVERAGE_TARGET = 0.43; // 真实视觉文字面积占比目标（墨盒与相邻行重叠行距，不含错顶凸包空白）。
 const COVERAGE_FLOOR = 1e-6; // 对数覆盖率偏差下限，防止极小占比出现 -Infinity。
-const UNALIGNED_PENALTY = 0.55; // 对数尺度下等价于填充面积至少扩大约 1.73x 才放弃竖排严格顶对齐。
-const SHORT_LINE_PENALTY = 0.55; // 对数尺度下等价于填充面积至少扩大约 1.73x 才允许 CJK 多列出现单字行。
-const OFFSET_COVERAGE_THRESHOLD = 0.25; // 居中已达健康填充、严格对齐且无纯符号行时跳过偏移搜索。
+const UNALIGNED_PENALTY = 0.55; // 对数尺度下等价于真实视觉面积至少扩大约 1.73x 才放弃竖排严格顶对齐。
+const SHORT_LINE_PENALTY = 0.55; // 对数尺度下等价于真实视觉面积至少扩大约 1.73x 才允许 CJK 多列出现单字行。
+const BROKEN_WORD_PENALTY = 0.2; // 跨字号择优时避免为微弱字号增量把完整词拦腰切断。
+const BREAK_WORD_COST = 0.25; // 普通词界换行相对标点/空格断点的轻代价（单位 em²）。
+const BREAK_MID_WORD_COST = 3.0; // 切断词内部的 DP 代价（单位 em²），约等价于容忍约 1.7em 长度差以保全词语。
+const OFFSET_COVERAGE_THRESHOLD = 0.2; // 居中已达健康填充、严格对齐且无纯符号行时跳过偏移搜索。
 const FONT_PROBES = 32; // 大气泡字号粗采样份数，后续在最优值附近精扫到 1px。
 const ALIGNMENT_TOLERANCE_PX = 1; // 允许 1px 舍入误差仍视为严格对齐。
+const SCORE_EPSILON = 1e-9; // 浮点评分与方差打平容差。
 const NATURAL_BALANCE_SLACK_EM = 1.1; // 汉字不可拆半，容忍 1 个字宽的自然取整余数与微小字距。
 const MEASURE_SIZE = 100; // 横竖排统一在 100px 下测量 1em 单位宽并按比例缩放，消除重复分段测距。
 const QUESTION_EXCLAMATION_RUN = /[?!？！⁇⁈⁉‼]{1,3}/gu; // 竖排问叹号纵中横，每组最多合 3 个占一格。
@@ -63,17 +67,23 @@ const VERTICAL_PUNCTUATION_PATTERN = new RegExp(
     .replace(/[\\\]^-]/g, "\\$&")}]`,
   "gu",
 ); // 与映射表同源，避免增删漏改。
-// 行首禁则：闭合括号/引号、常规句读、省略号、破折号、波浪号、长音符与中点（含竖排呈现与纵中横占位符）。
-const NO_LINE_START = /^[\p{Pe}\p{Pf},.;:!?，。；：！？、︐︑︒︓︔…⋯︙—―–︱︲～〜︴ー·・]/u;
+// 句读、闭合配对与停顿标点字符类，供行首禁则与语义断点同源复用。
+const CLAUSE_PUNCTUATION = "\\p{Pe}\\p{Pf},.;:!?，。；：！？、︐︑︒︓︔…⋯︙—―–︱︲～〜︴";
+const NO_LINE_START = new RegExp(`^[${CLAUSE_PUNCTUATION}ー·・]`, "u"); // 行首禁则：含长音符与中点。
 const NO_LINE_END = /[\p{Ps}\p{Pi}]$/u; // 行尾禁则：开放括号/引号。
+const CLAUSE_END = new RegExp(`[${CLAUSE_PUNCTUATION}]$`, "u"); // 标点与停顿结尾，作为最高优先级软断点。
 const WORD_CHARACTER = /[\p{L}\p{N}]/u; // 实质文字字符，排除标点与符号（\p{S}）。
 const CJK_SCRIPT = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u; // 判定正文是否属于可竖排的东亚文字体系。
+const JAPANESE_KANA = /[\p{Script=Hiragana}\p{Script=Katakana}]/u; // 区分含假名的日文段落与中文段落的词界切分器。
 const LETTER_CHARACTER = /\p{L}/u; // 区分纯数字/符号气泡与字母语言正文。
 const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" }); // 按用户感知字素切分，避免拆裂组合字符或表情。
+const zhWords = new Intl.Segmenter("zh", { granularity: "word" }); // 原生中文词界切分器，避免软换行腰斩词语。
+const jaWords = new Intl.Segmenter("ja", { granularity: "word" }); // 原生日文词界切分器，处理含假名段落。
 
 /** 排版规划实际消费的分段与 em 单位宽度视图（不依赖 Pretext 私有品牌字段）。 */
 export type MeasuredSegments = Pick<PreparedTextWithSegments, "segments" | "kinds" | "widths">;
 
+/** 不可再拆分的最小排版单元，携带 em 宽度与段内软换行代价。 */
 type Atom = {
   text: string;
   width: number; // 单位 em（相对 1px 字号的倍宽）。
@@ -81,8 +91,10 @@ type Atom = {
   trailingWidth: number; // 单位 em。
   words: number; // 本原子含有的实质文字字符数。
   paragraph: number; // 同组内的显式段落序号，DP 禁止单行跨段。
+  breakCost: number; // 在本原子后软换行的语义代价（单位 em²）：0=标点/空格，BREAK_WORD_COST=词界，BREAK_MID_WORD_COST=词内。
 };
 
+/** 由连续非空显式段落组成的扁平文本组及前缀和缓存。 */
 type TextBlock = {
   atoms: Atom[];
   prefixWidth: number[]; // 含 trailingWidth 的前缀和（单位 em），O(1) 求任意行宽。
@@ -112,13 +124,15 @@ type PlacedText = {
   lines: (Pick<PlannedLine, "slot" | "inlineStart"> & { parts: LinePart[] })[]; // 逐行位置与片段列表。
 };
 
+/** 单组或多组排版落位后的行序列与软硬罚分汇总。 */
 type BlockPlan = {
   lines: PlannedLine[];
   emptyLines: number; // 多行/列组中不含实质文字的纯符号行数（硬红线）。
   shortLines: number; // CJK 多行/列组中单实质字的行数（可权衡软偏好）。
+  brokenWords: number; // 在多字词内部切断的软换行次数。
   unaligned: boolean; // 竖排多列是否放弃严格顶对齐改走自然居中。
   excessRatio: number; // 超出自然取整余数的极差占最长行比例。
-  variance: number; // 组内行宽方差和（单位 em²），用于空行分组打平时择优。
+  variance: number; // 组内行宽方差与语义断点代价和（单位 em²），用于空行分组打平时择优。
 };
 
 /** 单组文本切分到指定行带后的结果与罚分统计。 */
@@ -126,7 +140,8 @@ type SplitResult = {
   lines: { text: string; width: number }[]; // 各行文本与净宽（像素）。
   emptyLines: number; // 纯符号行数。
   shortLines: number; // CJK 单字行数。
-  variance: number; // 行宽方差和（单位 em²）。
+  brokenWords: number; // 词内切断次数。
+  variance: number; // 行宽方差与语义断点代价和（单位 em²）。
 };
 
 /** 将数值限制在 [low, high] 闭区间内。 */
@@ -143,8 +158,47 @@ function count_words(text: string): number {
   return count;
 }
 
+/** 按原生词界与标点位置标注同段各原子后的软换行语义代价。 */
+function annotate_breaks(atoms: Atom[]): void {
+  let paragraphStart = 0;
+  while (paragraphStart < atoms.length) {
+    const paragraphId = atoms[paragraphStart]!.paragraph;
+    let paragraphEnd = paragraphStart;
+    while (paragraphEnd < atoms.length && atoms[paragraphEnd]!.paragraph === paragraphId) {
+      paragraphEnd++;
+    }
+    let paragraphText = "";
+    const atomEnds: number[] = [];
+    for (let i = paragraphStart; i < paragraphEnd; i++) {
+      paragraphText += atoms[i]!.text;
+      atomEnds.push(paragraphText.length);
+      paragraphText += atoms[i]!.trailingText;
+    }
+    // 非 CJK 正文已由 Pretext 按词与空格切分，仅对含 CJK 段落执行词界扫描。
+    const wordEnds = new Set<number>();
+    if (CJK_SCRIPT.test(paragraphText)) {
+      const segmenter = JAPANESE_KANA.test(paragraphText) ? jaWords : zhWords;
+      for (const part of segmenter.segment(paragraphText)) {
+        wordEnds.add(part.index + part.segment.length);
+      }
+    }
+    for (let i = paragraphStart; i < paragraphEnd; i++) {
+      const atom = atoms[i]!;
+      if (i === paragraphEnd - 1 || atom.trailingText.length > 0 || CLAUSE_END.test(atom.text)) {
+        atom.breakCost = 0;
+      } else if (!wordEnds.size || wordEnds.has(atomEnds[i - paragraphStart]!)) {
+        atom.breakCost = BREAK_WORD_COST;
+      } else {
+        atom.breakCost = BREAK_MID_WORD_COST;
+      }
+    }
+    paragraphStart = paragraphEnd;
+  }
+}
+
 /** 由同组扁平原子构建前缀和与净总宽（单位 em），供 DP O(1) 查表。 */
 function build_block(atoms: Atom[], minLines: number): TextBlock {
+  annotate_breaks(atoms);
   const prefixWidth = [0];
   const prefixWords = [0];
   let maxAtomWidth = 0;
@@ -201,6 +255,7 @@ function parse_text_entries(prepared: MeasuredSegments): TextEntry[] {
       trailingWidth: 0,
       words: pendingWords,
       paragraph: paragraphId,
+      breakCost: 0,
     });
     pendingText = "";
     pendingWidth = 0;
@@ -288,6 +343,7 @@ function parse_text_entries(prepared: MeasuredSegments): TextEntry[] {
       trailingWidth: 0,
       words: pendingWords + words,
       paragraph: paragraphId,
+      breakCost: 0,
     });
     pendingText = "";
     pendingWidth = 0;
@@ -298,7 +354,7 @@ function parse_text_entries(prepared: MeasuredSegments): TextEntry[] {
   return entries;
 }
 
-/** 用单层 DP 将整组原子恰好切入指定行带：不跨显式换行、严禁纯符号行、优先规避 CJK 单字行、其次最小化行宽方差。 */
+/** 用单层 DP 将整组原子恰好切入指定行带：不跨显式换行、严禁纯符号行、优先规避 CJK 单字行，其次联合优化行宽均衡与语义词界。 */
 function split_block(
   block: TextBlock,
   capacities: readonly number[],
@@ -316,6 +372,7 @@ function split_block(
       lines: [{ text: line_text(block, 0, n), width: block.totalWidth * fontSize }],
       emptyLines: 0,
       shortLines: 0,
+      brokenWords: 0,
       variance: 0,
     };
   }
@@ -324,7 +381,8 @@ function split_block(
   const stride = n + 1;
   const penaltyBase = count + 1; // 以 empty * (count + 1) + short 编码 (empty, short) 字典序。
   const bestBad = new Float64Array((count + 1) * stride).fill(Infinity); // 状态最小坏行编码，Infinity 表示不可达。
-  const bestCost = new Float64Array((count + 1) * stride).fill(Infinity); // 状态最小行宽方差和（单位 em²）。
+  const bestCost = new Float64Array((count + 1) * stride).fill(Infinity); // 状态最小行宽方差与断点代价和（单位 em²）。
+  const bestBroken = new Int32Array((count + 1) * stride); // 对应最优路径上的词内切断次数。
   const prev = new Int32Array((count + 1) * stride).fill(-1); // 回溯前驱原子下标，-1 表示不可达。
   bestBad[0] = 0;
   bestCost[0] = 0;
@@ -333,9 +391,13 @@ function split_block(
     const capacityEm = capacities[k - 1]! * invSize;
     const maxEnd = n - (count - k);
     for (let end = k; end <= maxEnd; end++) {
-      const endParagraph = block.atoms[end - 1]!.paragraph;
+      const endAtom = block.atoms[end - 1]!;
+      const endParagraph = endAtom.paragraph;
+      const breakPenalty = k < count ? endAtom.breakCost : 0; // 末行结束不计软换行代价。
+      const isBroken = breakPenalty === BREAK_MID_WORD_COST ? 1 : 0;
       let chosenBad = Infinity;
       let chosenCost = Infinity;
+      let chosenBroken = 0;
       let chosenStart = -1;
       for (let start = end - 1; start >= k - 1; start--) {
         // 单行不得跨越显式单换行边界，确保每个显式段落都完整落入独立行带区间。
@@ -349,10 +411,11 @@ function split_block(
         const penalty = words === 0 ? penaltyBase : cjk && words === 1 ? 1 : 0;
         const bad = previousBad + penalty;
         const diff = widthEm - targetWidth;
-        const cost = bestCost[previousIndex]! + diff * diff;
+        const cost = bestCost[previousIndex]! + diff * diff + breakPenalty;
         if (bad < chosenBad || (bad === chosenBad && cost < chosenCost)) {
           chosenBad = bad;
           chosenCost = cost;
+          chosenBroken = bestBroken[previousIndex]! + isBroken;
           chosenStart = start;
         }
       }
@@ -360,6 +423,7 @@ function split_block(
         const index = k * stride + end;
         bestBad[index] = chosenBad;
         bestCost[index] = chosenCost;
+        bestBroken[index] = chosenBroken;
         prev[index] = chosenStart;
       }
     }
@@ -384,6 +448,7 @@ function split_block(
     lines,
     emptyLines: Math.floor(finalBad / penaltyBase),
     shortLines: finalBad % penaltyBase,
+    brokenWords: bestBroken[finalIndex]!,
     variance: bestCost[finalIndex]!,
   };
 }
@@ -469,6 +534,7 @@ function layout_block(
     lines,
     emptyLines: split.emptyLines,
     shortLines: split.shortLines,
+    brokenWords: split.brokenWords,
     unaligned: !aligned,
     excessRatio: measure_excess_ratio(split.lines, fontSize),
     variance: split.variance,
@@ -477,11 +543,12 @@ function layout_block(
 
 /** 计算多组空行排版在不含覆盖率时的美学软惩罚和，用于同行带栈内组间分配择优。 */
 function block_soft_cost(
-  plan: Pick<BlockPlan, "unaligned" | "shortLines" | "excessRatio">,
+  plan: Pick<BlockPlan, "unaligned" | "shortLines" | "brokenWords" | "excessRatio">,
 ): number {
   return (
     (plan.unaligned ? UNALIGNED_PENALTY : 0) +
     plan.shortLines * SHORT_LINE_PENALTY +
+    plan.brokenWords * BROKEN_WORD_PENALTY +
     plan.excessRatio
   );
 }
@@ -515,6 +582,7 @@ function layout_stack(
     lines: [],
     emptyLines: 0,
     shortLines: 0,
+    brokenWords: 0,
     unaligned: false,
     excessRatio: 0,
     variance: 0,
@@ -548,6 +616,7 @@ function layout_stack(
           lines: [...prefix.lines, ...part.lines],
           emptyLines: prefix.emptyLines + part.emptyLines,
           shortLines: prefix.shortLines + part.shortLines,
+          brokenWords: prefix.brokenWords + part.brokenWords,
           unaligned: prefix.unaligned || part.unaligned,
           excessRatio: Math.max(prefix.excessRatio, part.excessRatio),
           variance: prefix.variance + part.variance,
@@ -669,12 +738,10 @@ export function plan_image_text(
     }
   }
   const inline = vertical ? region.size[1] : region.size[0];
-  // 自动字号按最大单原子宽收缩几何上界（仅宽于 1em 时可能小于 maximum），固定字号保持指定值。
+  // 自动字号按最大单原子宽收缩几何上界，超限时 upper < minimum 直接跳过搜索；固定字号保持指定值。
   const upper =
     region.fontSize ??
-    (maxAtomEm > 1
-      ? Math.min(maximum, Math.max(minimum, Math.floor(inline / maxAtomEm)))
-      : maximum);
+    (maxAtomEm > 1 ? Math.min(maximum, Math.floor(inline / maxAtomEm)) : maximum);
 
   let best:
     | {
@@ -683,28 +750,47 @@ export function plan_image_text(
         emptyLines: number;
         unaligned: boolean;
         coverage: number;
+        variance: number;
         score: number;
       }
     | undefined;
 
+  /** 按真实视觉文字面积计算覆盖率与综合评分，并在严格更优时更新 best。 */
   const evaluate_plan = (planned: BlockPlan, size: number) => {
     if (best && planned.emptyLines > best.emptyLines) return;
-    const coverage = slots.coverage(
-      planned.lines
-        .filter((line) => line.width > 0 && line.text.trim())
-        .map((line) => ({
-          along: [line.inlineStart, line.inlineStart + line.width],
-          across: [line.slot.blockStart, line.slot.blockStart + size],
-        })),
-    );
+    // 真实视觉面积含单行墨盒与相邻非空行实际重叠段的行距，兼顾扁泡自然折行与斜泡不虚胖。
+    let visualArea = 0;
+    let previous: PlannedLine | undefined;
+    const lineGap = Math.max(0, RULES.lineHeight - 1) * size;
+    for (const line of planned.lines) {
+      if (line.width <= 0 || !line.text.trim()) {
+        previous = undefined;
+        continue;
+      }
+      visualArea += line.width * size;
+      if (previous) {
+        const overlap = Math.max(
+          0,
+          Math.min(previous.inlineStart + previous.width, line.inlineStart + line.width) -
+            Math.max(previous.inlineStart, line.inlineStart),
+        );
+        visualArea += overlap * lineGap;
+      }
+      previous = line;
+    }
+    const coverage = slots.coverage(visualArea);
     const score =
       Math.abs(Math.log(Math.max(COVERAGE_FLOOR, coverage) / COVERAGE_TARGET)) +
       block_soft_cost(planned);
+    const scoreDiff = best ? score - best.score : -1;
+    const varianceDiff = best ? planned.variance - best.variance : -1;
     if (
       !best ||
       planned.emptyLines < best.emptyLines ||
-      score < best.score ||
-      (score === best.score && size < best.fontSize)
+      scoreDiff < -SCORE_EPSILON ||
+      (Math.abs(scoreDiff) <= SCORE_EPSILON &&
+        (varianceDiff < -SCORE_EPSILON ||
+          (Math.abs(varianceDiff) <= SCORE_EPSILON && size < best.fontSize)))
     ) {
       best = {
         fontSize: size,
@@ -712,11 +798,13 @@ export function plan_image_text(
         emptyLines: planned.emptyLines,
         unaligned: planned.unaligned,
         coverage,
+        variance: planned.variance,
         score,
       };
     }
   };
 
+  /** 尝试指定字号的全部候选行带栈，命中可行解时评估并去重记录。 */
   const try_size = (size: number, search: boolean, tried: Set<number>): boolean => {
     if (size < minimum || size > upper || tried.has(size)) return false;
     tried.add(size);
@@ -750,10 +838,13 @@ export function plan_image_text(
       const span = maxFeasible - startMin;
       const step = span <= FONT_PROBES ? 1 : Math.ceil(span / FONT_PROBES);
       for (let size = maxFeasible; size >= startMin; size -= step) try_size(size, search, tried);
-      try_size(startMin, search, tried);
-      if (best && step > 1) {
-        const center = best.fontSize;
-        for (let delta = -step + 1; delta < step; delta++) try_size(center + delta, search, tried);
+      if (step > 1) {
+        try_size(startMin, search, tried);
+        if (best) {
+          const center = best.fontSize;
+          for (let delta = -step + 1; delta < step; delta++)
+            try_size(center + delta, search, tried);
+        }
       }
     }
     if (

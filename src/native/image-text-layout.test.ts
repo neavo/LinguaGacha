@@ -6,6 +6,7 @@ import {
 } from "../shared/image-text";
 import { image_text_slots } from "./image-text-layout";
 
+/** 构造指定尺寸的矩形距离场夹具，供横竖排对称与占比测试复用。 */
 function fixture(width: number, height: number, vertical = false) {
   const region: Pick<ImageTextRegion, "size" | "direction"> = {
     size: [width, height],
@@ -43,15 +44,10 @@ it("横竖排共用以气泡主体为中心的安全行带", () => {
   );
 });
 
-it("文字凸包占比只计入掩码内的面积", () => {
+it("文字占比仅以容器掩码面积为分母，忽略空洞区域", () => {
   const { region, distance } = fixture(10, 10);
   for (let row = 0; row < 10; row++) distance.fill(0, row * 10 + 3, row * 10 + 7);
 
   const slots = image_text_slots(region, distance);
-  expect(
-    slots.coverage([
-      { along: [1, 3], across: [2, 8] },
-      { along: [7, 9], across: [2, 8] },
-    ]),
-  ).toBeCloseTo(0.4);
+  expect(slots.coverage(24)).toBeCloseTo(0.4);
 });
