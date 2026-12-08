@@ -126,7 +126,7 @@ it("高瘦竖椭圆中的非 CJK 文本自动转横排折行，不因行宽极�
   expect(latinShortWord!.fontSize).toBeGreaterThanOrEqual(16);
 });
 
-it("竖排规则泡保持列顶对齐，倾斜长泡允许错顶填满，3 字含标点圆泡允许拆列", () => {
+it("竖排规则泡保持列顶对齐，窄斜长泡允许错顶兜底，短词不腰斩且多行优先按词界与标点折行", () => {
   const round = plan_image_text(
     make_region("vertical-rl", "我不会因此就讨厌你的", 100, 104),
     ellipse_distance(100, 104),
@@ -138,19 +138,19 @@ it("竖排规则泡保持列顶对齐，倾斜长泡允许错顶填满，3 字�
   expect(new Set(round!.lines.map((line) => line.inlineStart)).size).toBe(1);
   expect(line_texts(round!).every((line) => line.length > 1)).toBe(true);
 
-  const rad = (35 * Math.PI) / 180;
+  const rad = (45 * Math.PI) / 180;
   const cos = Math.cos(rad);
   const sin = Math.sin(rad);
-  const slopedDistance = make_distance(200, 300, (x, y) => {
-    const dx = x + 0.5 - 100;
-    const dy = y + 0.5 - 150;
+  const slopedDistance = make_distance(240, 320, (x, y) => {
+    const dx = x + 0.5 - 120;
+    const dy = y + 0.5 - 160;
     const u = dx * cos + dy * sin;
     const v = -dx * sin + dy * cos;
-    const radius = Math.hypot(u / 72, v / 150);
-    return radius <= 1 ? Math.max(1, (1 - radius) * 72) : 0;
+    const radius = Math.hypot(u / 60, v / 180);
+    return radius <= 1 ? Math.max(1, (1 - radius) * 60) : 0;
   });
   const sloped = plan_image_text(
-    make_region("vertical-rl", "因为当时没能狠下心离开那间房间才酿成现在这个局面", 200, 300),
+    make_region("vertical-rl", "因为当时没能狠下心离开那间房间才酿成现在这个局面", 240, 320),
     slopedDistance,
     new Map(),
     measure_text,
@@ -159,15 +159,36 @@ it("竖排规则泡保持列顶对齐，倾斜长泡允许错顶填满，3 字�
   expect(sloped!.lines.length).toBeGreaterThanOrEqual(3);
   expect(new Set(sloped!.lines.map((line) => line.inlineStart)).size).toBeGreaterThan(1);
 
+  // 短词圆泡保持完整单列，不为了微幅涨字号把「对不起」拦腰劈出单字列。
   const shortCjkRound = plan_image_text(
-    make_region("vertical-rl", "对不起……", 130, 134),
-    ellipse_distance(130, 134),
+    make_region("vertical-rl", "对不起……", 139, 174),
+    ellipse_distance(139, 174),
     new Map(),
     measure_text,
   );
   expect(shortCjkRound).toBeDefined();
-  expect(shortCjkRound!.lines.length).toBe(2);
-  expect(shortCjkRound!.fontSize).toBeGreaterThan(24); // 显著高于 1 列排布字号。
+  expect(line_texts(shortCjkRound!)).toEqual(["对不起︙︙"]);
+
+  // 多列竖排优先在标点与词界处折行，避免把「禁止」「等等」「现在」拦腰切断。
+  const wordBoundary = plan_image_text(
+    make_region("vertical-rl", "但是等等!? 真的是现在吗!?", 156, 210),
+    ellipse_distance(156, 210),
+    new Map(),
+    measure_text,
+  );
+  expect(wordBoundary).toBeDefined();
+  expect(line_texts(wordBoundary!)).toEqual(["但是等等!?", "真的是", "现在吗!?"]);
+
+  // 横排扁椭圆含行间视觉面积与均衡仲裁，不因同字号墨水面积相等而锁死 2 行扁平布局。
+  const wideOval = plan_image_text(
+    make_region("horizontal-tb", "这比赛来得正好！而且我还有整整一天可以准备……", 368, 122),
+    ellipse_distance(368, 122),
+    new Map(),
+    measure_text,
+  );
+  expect(wideOval).toBeDefined();
+  expect(wideOval!.lines.length).toBe(3);
+  expect(line_texts(wideOval!)[0]).toBe("这比赛来得正好！");
 });
 
 it("竖排标点映射、纵中横分组、显式空行、纯数字方向与固定字号超限处理", () => {

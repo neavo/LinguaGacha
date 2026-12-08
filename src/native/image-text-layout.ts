@@ -4,70 +4,17 @@ import {
   type ImageTextRegion,
 } from "../shared/image-text";
 
-type Span = readonly [start: number, end: number];
-type Point = readonly [inline: number, block: number];
-type TextRectangle = { along: Span; across: Span };
+type Span = readonly [start: number, end: number]; // 行内连续可写区间 [start, end)。
 
-const PADDING_EM = 0.25;
+const PADDING_EM = 0.25; // 字层外预留的阅读留白（单位 em）。
 
+/** 沿阅读方向与换行方向对齐的单条安全行带。 */
 export type TextSlot = {
-  inlineLow: number;
-  inlineHigh: number;
-  blockStart: number;
-  anchor: number;
+  inlineLow: number; // 行带沿阅读方向的最小安全坐标。
+  inlineHigh: number; // 行带沿阅读方向的最大安全坐标。
+  blockStart: number; // 行带沿换行方向的起始坐标。
+  anchor: number; // 气泡重心沿阅读方向的对齐锚点。
 };
-
-/** 按排序方向计算文字凸包的一侧。 */
-function hull_chain(points: readonly Point[]): Point[] {
-  const chain: Point[] = [];
-  for (const point of points) {
-    while (chain.length >= 2) {
-      const [ax, ay] = chain[chain.length - 2]!;
-      const [bx, by] = chain.at(-1)!;
-      const [cx, cy] = point;
-      if ((bx - ax) * (cy - ay) > (by - ay) * (cx - ax)) break;
-      chain.pop();
-    }
-    chain.push(point);
-  }
-  return chain;
-}
-
-/** 找到扫描行与凸包边的交点。 */
-function inline_at([ax, ay]: Point, [bx, by]: Point, block: number): number {
-  return ax + ((block - ay) * (bx - ax)) / (by - ay);
-}
-
-/** 逐像素行将文字凸包与容器区间相交，气泡的凹口和空洞不计入文字占用。 */
-function hull_area(rectangles: readonly TextRectangle[], rows: readonly Span[][]): number {
-  const points = rectangles.flatMap(({ along: [x0, x1], across: [y0, y1] }): Point[] => [
-    [x0, y0],
-    [x1, y0],
-    [x0, y1],
-    [x1, y1],
-  ]);
-  if (!points.length) return 0;
-  points.sort(([ax, ay], [bx, by]) => ay - by || ax - bx);
-  const first = points[0]![1];
-  const last = points.at(-1)![1];
-  const a = hull_chain(points);
-  const b = hull_chain(points.reverse()).reverse();
-  let area = 0;
-  let i = 0;
-  let j = 0;
-  for (let v = first; v < last; v++) {
-    const y = v + 0.5;
-    while (a[i + 1]![1] <= y) i++;
-    while (b[j + 1]![1] <= y) j++;
-    const x0 = inline_at(a[i]!, a[i + 1]!, y);
-    const x1 = inline_at(b[j]!, b[j + 1]!, y);
-    const low = Math.min(x0, x1);
-    const high = Math.max(x0, x1);
-    for (const [start, end] of rows[v]!)
-      area += Math.max(0, Math.min(end, high) - Math.max(start, low));
-  }
-  return area;
-}
 
 /** 只在掩码内生成安全行带，竖排从右向左。 */
 export function image_text_slots(
@@ -76,9 +23,10 @@ export function image_text_slots(
 ) {
   const [width, height] = region.size;
   const vertical = region.direction === "vertical-rl";
-  const inline = vertical ? height : width;
-  const block = vertical ? width : height;
-  const maximumFontSize = Math.min(inline, Math.floor(block / (1 + 2 * PADDING_EM)));
+  const inline = vertical ? height : width; // 沿阅读方向的容器跨度。
+  const block = vertical ? width : height; // 沿换行方向的容器跨度。
+  const maximumFontSize = Math.min(inline, Math.floor(block / (1 + 2 * PADDING_EM))); // 单行含上下留白时的字号几何上界。
+  // 将逻辑阅读/换行坐标映射到物理距离场索引，竖排从右向左。
   const at = (u: number, v: number) =>
     distance[vertical ? u * width + width - 1 - v : v * width + u]!;
   let containerArea = 0;
@@ -188,9 +136,9 @@ export function image_text_slots(
     }
   }
 
-  function coverage(rectangles: readonly TextRectangle[]): number {
-    // 距离场以像素为单位，掩码内最近的边界像素距离为 1。
-    return containerArea ? hull_area(rectangles, spans(1)) / containerArea : 0;
+  /** 按真实文字墨盒面积计算占可写容器面积的比例，避免凸包把错顶空白计作有效填充。 */
+  function coverage(area: number): number {
+    return containerArea ? area / containerArea : 0;
   }
 
   return { maximumFontSize, coverage, stacks };

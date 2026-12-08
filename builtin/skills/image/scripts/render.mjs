@@ -31,6 +31,7 @@ export async function render({ asset_path, source, input, output, pageIds, fontS
     if (pages.length !== pageIds.length) throw new Error("Unknown or duplicate image page ID");
   }
   const selected = select_image_regions(book); // 按原稿顺序核对当前版式的写回记录。
+  const rows = new Map(records.map(({ pageId, regionId }, row) => [pageId + "/" + regionId, row])); // 映射区域到包内 0 基行号（即工程 row_number）。
   const writeback = read_image_writeback(
     JSON.parse(await readFile(input, "utf8")),
     records.filter(({ pageId, regionId }) => selected.has(pageId + "/" + regionId)),
@@ -52,7 +53,7 @@ export async function render({ asset_path, source, input, output, pageIds, fontS
   const paths = { assetRoot, source, stage, scratch: path.join(stage, "scratch") };
   const files = [];
   try {
-    for (const batch of page_batches(pages, byPage, sizes, paths)) {
+    for (const batch of page_batches(pages, byPage, rows, sizes, paths)) {
       await mkdir(paths.scratch);
       const layoutPlans = batch.filter((plan) => plan.layout); // 本批存在待绘字区域的页
       const paintsByPlan = new Map(); // 页计划到宿主绘字结果列表的映射
@@ -111,11 +112,11 @@ export async function render({ asset_path, source, input, output, pageIds, fontS
 }
 
 /** 按页数和预估素材体积限制在途批次，超出批次预算的单页仍按原有单页限制处理。 */
-function* page_batches(pages, byPage, sizes, paths) {
+function* page_batches(pages, byPage, rows, sizes, paths) {
   let batch = [];
   let bytes = 0;
   for (const [index, page] of pages.entries()) {
-    const plan = plan_page(page, byPage.get(page.pageId) ?? [], sizes, paths, index);
+    const plan = plan_page(page, byPage.get(page.pageId) ?? [], rows, sizes, paths, index);
     if (
       batch.length &&
       (batch.length === MAX_BATCH_PAGES || bytes + plan.bytes > MAX_BATCH_BYTES)
@@ -131,14 +132,20 @@ function* page_batches(pages, byPage, sizes, paths) {
 }
 
 /** 从当前版式确定区域结果与待绘字清单。 */
-function plan_page(page, records, sizes, { assetRoot, scratch }, index) {
+function plan_page(page, records, rows, sizes, { assetRoot, scratch }, index) {
   const regions = new Map(page.regions.map((region) => [region.regionId, region]));
   const entries = [];
   const candidates = [];
   for (const decision of records) {
     const { regionId } = decision;
     const region = regions.get(regionId);
-    const entry = { regionId, output: "original" };
+    // 记录原始行号与区域类别，供 QA 阶段直接对应工程条目 row_number。
+    const entry = {
+      regionId,
+      row: rows.get(page.pageId + "/" + regionId),
+      kind: region.kind,
+      output: "original",
+    };
     entries.push(entry);
     if (decision.output === "original") continue;
     const patches = region.parts?.map((id) => regions.get(id).patch) ?? [region.patch];
