@@ -18,7 +18,7 @@ export { missing_models, prepare_models } from "./models.mjs";
 // 两个技能共用 npm 和 uv 环境。升级 ORT 或 OCR 共用依赖时，须同步更新 `image/scripts/image.mjs` 中相同包的版本。
 export const NPM_DEPENDENCIES = [
   `ffmpeg-static-electron-v5-${process.platform}-${process.arch}@5.2.5`,
-  "onnxruntime-node@1.30.0",
+  "onnxruntime-node@1.31.1",
 ];
 export const PIP_DEPENDENCIES = [
   "kaldi-native-fbank==1.23.3",

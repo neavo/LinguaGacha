@@ -63,6 +63,7 @@ it("独立脚本共享一次环境准备，取消一条执行不影响另一条"
         expect(env.HTTPS_PROXY).toBe(env.HTTP_PROXY);
         expect(env.ALL_PROXY).toBeUndefined();
         expect(env.NO_PROXY).toBeUndefined();
+        expect(env.ORT_DISABLE_TELEMETRY).toBe("1");
         await writeFile(path.join(workspace, "deadline.out"), "before deadline");
         const silent_since = new Date(Date.now() - 120_000); // 两路日志最后一次写入在 120 秒前
         for (const log of ["deadline.out", "deadline.err"])
