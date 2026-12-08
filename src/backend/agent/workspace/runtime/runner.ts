@@ -291,7 +291,7 @@ export class AgentWorkspaceRunner {
               controller.signal,
               run_request.generateFiles,
             );
-          if (request.kind === "render_image_text_page")
+          if (request.kind === "render_image_text")
             return execute_render_image_text_request(
               request,
               controller.signal,

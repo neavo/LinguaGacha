@@ -235,16 +235,16 @@ it("停止绘字脚本时向宿主传递取消并等待窗口收尾", async () =
   let finished = false;
   const pending = run(
     `
-    import { render_image_text_page } from '@lg/image';
+    import { render_image_text } from '@lg/image';
     import assert from 'node:assert/strict';
     import { writeFile } from 'node:fs/promises';
     const file = 'work/lettering.json';
     const region = { regionId: 'r1', size: [64,76], distance: Buffer.alloc(64*76*4).toString('base64'), direction: 'vertical-rl', backgroundColor: [255,255,255], text: '译文', fontSize: 20 };
     await writeFile(file, JSON.stringify([{...region, fontSize:3}]));
-    await assert.rejects(render_image_text_page(file), /Invalid workspace render_image_text_page request/);
-    await assert.rejects(render_image_text_page('package.json'), /outside the workspace/);
+    await assert.rejects(render_image_text([file]), /Invalid workspace render_image_text request/);
+    await assert.rejects(render_image_text(['package.json']), /outside the workspace/);
     await writeFile(file, JSON.stringify([region]));
-    await render_image_text_page(file);
+    await render_image_text([file]);
   `,
     controller.signal,
     undefined,
@@ -256,7 +256,7 @@ it("停止绘字脚本时向宿主传递取消并等待窗口收尾", async () =
           signal!.addEventListener("abort", () => cancelled.resolve(), { once: true });
           entered.resolve();
           await closed.promise;
-          return [];
+          return { sheets: [], pages: [[]] };
         },
       }),
     },

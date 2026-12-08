@@ -1,14 +1,48 @@
 import {
-  IMAGE_TEXT_RULES as RULES,
   image_text_color,
   image_text_stroke_width,
   type ImageTextPage,
-  type ImageTextPaint,
+  type ImageTextRect,
+  type ImageTextRegion,
 } from "../shared/image-text";
 import { plan_image_text } from "./image-text-plan";
 
-/** main 按区域尺寸设置视口并捕获透明截图。 */
-export type ImageTextCapture = { width: number; height: number };
+const MAX_ATLAS_WIDTH = 2048; // 控制单张图集纹理宽度，避免超大画布撞 Skia/GPU 上限
+const MAX_ATLAS_HEIGHT = 4096; // 控制单张图集纹理高度，4K 超大单泡自动独占一张
+const ATLAS_GAP = 2; // 气泡间留白像素，防止抗锯齿边缘互相渗透
+
+export type ImageTextSheetItem = {
+  pageIndex: number;
+  regionIndex: number;
+  rect: ImageTextRect;
+  fontSize: number;
+};
+
+export type ImageTextSheetPlan = {
+  width: number;
+  height: number;
+  items: ImageTextSheetItem[];
+};
+
+export type ImageTextBatchPlan = {
+  sheets: ImageTextSheetPlan[];
+};
+
+type MountedSheetItem = {
+  pageIndex: number;
+  regionIndex: number;
+  region: ImageTextRegion;
+  planned: NonNullable<ReturnType<typeof plan_image_text>>;
+  rect: ImageTextRect;
+};
+
+type MountedSheet = {
+  width: number;
+  height: number;
+  items: MountedSheetItem[];
+};
+
+let mountedSheets: MountedSheet[] = []; // 本批待按序挂载截图的图集计划，由 prepare_batch 刷新
 
 /** helper 输出 little-endian Float32 距离场，浏览器按原字节读取。 */
 function decode_distance(value: string): Float32Array {
@@ -16,53 +50,95 @@ function decode_distance(value: string): Float32Array {
   return new Float32Array(bytes.buffer);
 }
 
-/** 将原生截图解码到一比一像素画布，供最终距离门禁读取 alpha。 */
-async function decode_screenshot(png: string, width: number, height: number) {
-  const image = new Image();
-  image.src = "data:image/png;base64," + png;
-  await image.decode();
-  if (image.width !== width || image.height !== height)
-    throw new Error("Image text requires DPR 1");
-  const canvas = document.createElement("canvas");
-  canvas.width = width;
-  canvas.height = height;
-  const context = canvas.getContext("2d", { willReadFrequently: true })!;
-  context.drawImage(image, 0, 0);
-  return context;
-}
-
-/** Chromium 绘制排版方案，原图坐标的距离场验收最终像素。 */
-export async function* render_page(
-  page: ImageTextPage,
-  fontCss: string,
-): AsyncGenerator<ImageTextCapture, ImageTextPaint[], string | undefined> {
-  const style = document.createElement("style");
-  style.textContent = fontCss + "html,body{margin:0;background:transparent}body{overflow:hidden}";
-  document.head.replaceChildren(style);
-  // 同一页共用一个字体文件，Chromium 负责缺字回退。
+/** 批内一次完成全部区域排版并按尺寸封顶装箱为 1 到 N 张紧凑 Atlas。 */
+export async function prepare_batch(pages: ImageTextPage[]): Promise<ImageTextBatchPlan> {
+  // 字体由隔离内部协议提供，Chromium 负责缺字回退。
   if (!(await document.fonts.load("16px ImageText")).length)
     throw new Error("Image text font unavailable");
-  const verticalMetrics = new Map<string, number>(); // 同页复用已测字素的竖排直立步进（单位 em）。
-  const output: ImageTextPaint[] = [];
-  for (const region of page) {
-    const distance = decode_distance(region.distance);
-    const planned = plan_image_text(region, distance, verticalMetrics);
-    if (!planned) {
-      output.push({ regionId: region.regionId, png: null });
-      continue;
+
+  const verticalMetrics = new Map<string, number>(); // 同批复用已测字素的竖排直立步进（单位 em）
+  const nextMounted: MountedSheet[] = [];
+  let current: MountedSheet | null = null;
+  let cursorX = 0; // 当前 Shelf 行水平游标
+  let cursorY = 0; // 当前 Shelf 行顶部纵坐标
+  let rowHeight = 0; // 当前行最大气泡高度
+
+  /** 开启新图集并复位 Shelf 装箱游标。 */
+  const open_sheet = () => {
+    current = { width: 0, height: 0, items: [] };
+    nextMounted.push(current);
+    cursorX = 0;
+    cursorY = 0;
+    rowHeight = 0;
+  };
+
+  for (let pageIndex = 0; pageIndex < pages.length; pageIndex++) {
+    const page = pages[pageIndex]!;
+    for (let regionIndex = 0; regionIndex < page.length; regionIndex++) {
+      const region = page[regionIndex]!;
+      const distance = decode_distance(region.distance);
+      const planned = plan_image_text(region, distance, verticalMetrics);
+      if (!planned) continue;
+
+      // Shelf 行装箱：超宽换行，超高开新图集；单泡超界时自然独占一张。
+      const [width, height] = region.size;
+      if (!current) open_sheet();
+      if (cursorX > 0 && cursorX + width > MAX_ATLAS_WIDTH) {
+        cursorY += rowHeight + ATLAS_GAP;
+        cursorX = 0;
+        rowHeight = 0;
+      }
+      if (current!.items.length > 0 && cursorY + height > MAX_ATLAS_HEIGHT) open_sheet();
+
+      const rect: ImageTextRect = [cursorX, cursorY, width, height];
+      current!.items.push({ pageIndex, regionIndex, region, planned, rect });
+      current!.width = Math.max(current!.width, cursorX + width);
+      current!.height = Math.max(current!.height, cursorY + height);
+      cursorX += width + ATLAS_GAP;
+      rowHeight = Math.max(rowHeight, height);
     }
-    const [width, height] = region.size;
+  }
+
+  mountedSheets = nextMounted;
+  return {
+    sheets: nextMounted.map(({ width, height, items }) => ({
+      width,
+      height,
+      items: items.map(({ pageIndex, regionIndex, rect, planned }) => ({
+        pageIndex,
+        regionIndex,
+        rect,
+        fontSize: planned.fontSize,
+      })),
+    })),
+  };
+}
+
+/** 挂载指定 Atlas 的全部气泡 DOM，每个气泡独立裁剪以与单泡截图像素等价。 */
+export function mount_sheet(sheetIndex: number): void {
+  const sheet = mountedSheets[sheetIndex];
+  if (!sheet) throw new Error(`Missing image text sheet ${sheetIndex}`);
+
+  const root = document.createElement("div");
+  root.style.cssText = `position:relative;width:${sheet.width}px;height:${sheet.height}px;`;
+
+  for (const { pageIndex, region, planned, rect } of sheet.items) {
+    const [x, y, width, height] = rect;
     const vertical = planned.direction === "vertical-rl";
-    const root = document.createElement("div");
     const ink = image_text_color(region.backgroundColor);
     const stroke = ink === "black" ? "white" : "black";
     const strokeWidth = image_text_stroke_width(planned.fontSize);
-    root.style.cssText = `
-      position:relative;width:${width}px;height:${height}px;
+
+    const cell = document.createElement("div");
+    cell.dataset.pageIndex = String(pageIndex);
+    cell.dataset.regionId = region.regionId;
+    cell.style.cssText = `
+      position:absolute;left:${x}px;top:${y}px;width:${width}px;height:${height}px;overflow:hidden;
       font:${planned.fontSize}px/1 ImageText;font-synthesis:none;
       white-space:pre;writing-mode:${planned.direction};${vertical ? "text-orientation:upright;" : ""}color:${ink};
       -webkit-text-stroke:${strokeWidth}px ${stroke};paint-order:stroke fill;
     `;
+
     for (const line of planned.lines) {
       const element = document.createElement("span");
       element.style.position = "absolute";
@@ -83,24 +159,10 @@ export async function* render_page(
         element.style.left = line.inlineStart + "px";
         element.style.top = line.slot.blockStart + "px";
       }
-      root.append(element);
+      cell.append(element);
     }
-    document.body.replaceChildren(root);
-    const png = yield { width, height };
-    if (!png) throw new Error("Missing native text screenshot");
-    const context = await decode_screenshot(png, width, height);
-    const pixels = context.getImageData(0, 0, width, height);
-    let fits = false; // 完全透明的截图也不可用于覆盖原文。
-    for (let index = 0; index < width * height; index++) {
-      if (!pixels.data[index * 4 + 3]) continue;
-      fits = distance[index]! >= RULES.squareDistanceCorrection;
-      if (!fits) break;
-    }
-    output.push(
-      fits
-        ? { regionId: region.regionId, png, fontSize: planned.fontSize }
-        : { regionId: region.regionId, png: null },
-    );
+    root.append(cell);
   }
-  return output;
+
+  document.body.replaceChildren(root);
 }

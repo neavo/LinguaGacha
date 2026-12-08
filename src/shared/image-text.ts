@@ -11,21 +11,30 @@ export const IMAGE_TEXT_RULES = Object.freeze({
   strokeRatio: 0.125,
   antialiasingAllowance: 1,
   squareDistanceCorrection: Math.SQRT2,
-  pageTimeoutMs: 600_000,
+  batchTimeoutMs: 600_000,
   maximumMaterialBytes: 256_000_000,
 });
 
-/** 成功时返回原图像素字号，空位图表示区域无法安全排版。 */
+/** Atlas 图集内单个气泡区域的像素矩形 [x, y, width, height]。 */
+export type ImageTextRect = [number, number, number, number];
+
+/** 单个区域的绘字结果：成功时给出图集序号、裁剪矩形与原图像素字号；失败时 sheet 为 null。 */
 export type ImageTextPaint = { regionId: string } & (
-  | { png: string; fontSize: number }
-  | { png: null }
+  | { sheet: number; rect: ImageTextRect; fontSize: number }
+  | { sheet: null }
 );
 
-export type ImageTextHostOperation = { kind: "render_image_text_page"; page: ImageTextPage };
+/** 宿主批绘字结果：sheets 为原生 PNG 字节（顺序与 paint.sheet 对应），pages 与输入页一一对应。 */
+export type ImageTextBatchResult = {
+  sheets: Uint8Array[];
+  pages: ImageTextPaint[][];
+};
+
+export type ImageTextHostOperation = { kind: "render_image_text"; pages: ImageTextPage[] };
 export type ImageTextHost = (
   operation: ImageTextHostOperation,
   signal?: AbortSignal,
-) => Promise<ImageTextPaint[]>;
+) => Promise<ImageTextBatchResult>;
 
 /** 排版预留与 Chromium 绘制共用描边宽度。 */
 export function image_text_stroke_width(fontSize: number): number {
