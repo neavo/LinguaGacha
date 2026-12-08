@@ -9,7 +9,7 @@ export { DeviceFailure } from "./inference.mjs";
 export { missing_models, prepare_models } from "./models.mjs";
 
 // 两个技能共用 npm 和 uv 环境。升级 ORT 或 OCR 共用依赖时，须同步更新 `media/scripts/media.mjs` 中相同包的版本。
-export const NPM_DEPENDENCIES = ["onnxruntime-node@1.30.0"];
+export const NPM_DEPENDENCIES = ["onnxruntime-node@1.31.1"];
 export const PIP_DEPENDENCIES = [
   "numpy==2.5.5",
   "opencv-python-headless==5.1.0.95",

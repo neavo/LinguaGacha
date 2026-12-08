@@ -310,6 +310,7 @@ export class AgentExecutionRuntime {
       ELECTRON_RUN_AS_NODE: "1",
       NODE_USE_ENV_PROXY: "1",
       NODE_OPTIONS: "",
+      ORT_DISABLE_TELEMETRY: "1", // 关闭 ORT 1DS 遥测以防退出死锁或崩溃；Worker 内改 `process.env` 不生效。
       LG_NODE_ROOT: this.nodeRoot,
       LG_NODE_EXECUTABLE: this.nodeExecutable,
       LG_NPM_CLI_ROOT: path.join(this.agentNpmCliDirectory, "bin"),
