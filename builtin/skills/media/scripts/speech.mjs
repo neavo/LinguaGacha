@@ -1,25 +1,21 @@
-/** 语音识别结果的整理：CTC 解码、token 时间与句级条目。前处理在 `helper.py`，推理在 Worker。 */
+/** 语音识别结果的整理：人声区间合并、token 时间换算与句级条目。 */
 
-/** 工程原文语言到 SenseVoice 语言的映射。有音轨的素材只支持这些语言，对白全部来自本地识别。 */
+/** 工程原文语言到 Cohere Transcribe 2.0 Nano 语言的映射。有音轨的素材只支持这些语言。 */
 export const ASR_LANGUAGES = Object.freeze({
   ZH: "zh",
   EN: "en",
   JA: "ja",
   KO: "ko",
+  AR: "ar",
+  DE: "de",
+  FR: "fr",
+  PL: "pl",
+  ES: "es",
+  IT: "it",
+  PT: "pt",
+  VI: "vi",
   ALL: "auto",
 });
-/** SenseVoice 导出的语言控制编号（官方 `export_meta.py`）。 */
-export const ASR_LANGUAGE_IDS = Object.freeze({
-  auto: 0,
-  zh: 3,
-  en: 4,
-  ja: 11,
-  ko: 12,
-});
-export const ASR_TEXT_NORM = 14; // 输出带标点与逆文本规范化（withitn）。
-const ASR_CONTROL_TOKENS = 4; // 输出前四个位置是语言、情感、事件与规范化标记。
-const ASR_FRAME_SECONDS = 0.06; // 10 ms 帧移 × LFR 6 帧。
-const ASR_BLANK = 0;
 
 const SAMPLE_RATE = 16000;
 const PUNCTUATION = /[\s\p{P}]/gu; // 只含标点的识别结果没有台词。
@@ -32,7 +28,7 @@ const TAIL_SECONDS = 0.6; // token 只有起点，句尾最多延到末 token �
 const DENSE = /[\p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}\p{sc=Hangul}]/u; // 按字计长的文字。
 const UNSPACED = "\\p{sc=Han}\\p{sc=Hiragana}\\p{sc=Katakana}ー"; // 词间不用空格的文字，任意字间可切。
 const UNSPACED_START = new RegExp(`^[${UNSPACED}]`, "u");
-// SenseVoice 会在日文词间插入空格，至少一侧是这类文字时去掉。
+// 去除中日文字符间或字符与数字间的多余空格。
 const UNSPACED_GAP = new RegExp(
   `(?<=[${UNSPACED}、。，！？「」])\\s+(?=[${UNSPACED}\\d])|(?<=[${UNSPACED}\\d])\\s+(?=[${UNSPACED}])`,
   "gu",
@@ -42,41 +38,6 @@ const CLAUSE_END = /[,，、;；:：]$/u;
 const CLAUSE_PREFERENCE = 0.25; // 逗号边界相对均分目标的偏好权重。
 
 const round = (value) => Number(value.toFixed(2)); // 区间时间统一保留两位小数。
-
-/**
- * CTC 贪心解码：逐帧取最大类，合并相邻重复并去掉 blank，再去掉四个控制 token。
- * 时间是 token 首帧相对控制位之后的秒数。`▁` 是词首标记，换成空格供拆句判断词边界。
- */
-export function ctc_decode(logits, classes, length, vocabulary) {
-  const ids = [],
-    frames = [];
-  let previous = -1;
-  for (let frame = 0; frame < length; frame++) {
-    let best = 0;
-    const base = frame * classes;
-    if (!Number.isFinite(logits[base])) throw new Error("Model output is not finite.");
-    for (let k = 1; k < classes; k++) {
-      const value = logits[base + k];
-      if (!Number.isFinite(value)) throw new Error("Model output is not finite.");
-      if (value > logits[base + best]) best = k;
-    }
-    if (best !== ASR_BLANK && best !== previous) {
-      ids.push(best);
-      frames.push(frame);
-    }
-    previous = best;
-  }
-  return {
-    tokens: ids.slice(ASR_CONTROL_TOKENS).map((id) => {
-      const token = vocabulary[id];
-      if (token === undefined) throw new Error(`Unknown token id: ${id}`);
-      return token.replaceAll("▁", " ");
-    }),
-    timestamps: frames
-      .slice(ASR_CONTROL_TOKENS)
-      .map((frame) => ASR_FRAME_SECONDS * (frame - ASR_CONTROL_TOKENS)),
-  };
-}
 
 /** 排序并合并相接或重叠的区间。 */
 export function union(spans) {

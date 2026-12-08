@@ -3,6 +3,7 @@ import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { createRequire } from "node:module";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { npm } from "@lg/npm";
@@ -55,6 +56,8 @@ class Engine {
   vision = 0; // 两个 CPU 视觉通道轮流接收 OCR 请求。
   workers = new Map();
   pending = new Map();
+  asr_idle; // 空闲的 ASR Worker 通道，先完成先接下一批。
+  asr_waiters = []; // 所有 ASR Worker 均繁忙时的等待队列。
   next = 0; // 请求编号，只用于关联应答。
   failure; // 首个致命错误，之后的请求直接拒绝。
   closing;
@@ -63,6 +66,26 @@ class Engine {
   /** 保存独立执行配置，首次请求才创建 Worker。 */
   constructor(config) {
     this.config = config;
+    this.asr_idle = Array.from({ length: config.asr_workers ?? 1 }, (_, i) => `asr${i}`);
+  }
+
+  /** 取得一个空闲 ASR 通道，首批微批到达时按需并行拉起各 Worker。 */
+  acquire_asr_lane() {
+    if (this.failure) return Promise.reject(this.failure);
+    if (this.closing) return Promise.reject(new Error("Inference client is closing."));
+    const lane = this.asr_idle.pop();
+    if (lane) return Promise.resolve(lane);
+    return new Promise((resolve, reject) => {
+      this.asr_waiters.push({ resolve, reject });
+    });
+  }
+
+  /** 归还空闲 ASR 通道，有排队请求时立即交接。 */
+  release_asr_lane(lane) {
+    if (this.failure || this.closing) return;
+    const waiter = this.asr_waiters.shift();
+    if (waiter) waiter.resolve(lane);
+    else this.asr_idle.push(lane);
   }
 
   /** 通道的 Worker 按需创建。非关闭期间的退出或错误都使整个引擎失败。 */
@@ -94,34 +117,41 @@ class Engine {
   }
 
   /** 载荷所在的 ArrayBuffer 转移给 Worker，调用者之后不能再使用它。 */
-  request(header, payload) {
+  async request(header, payload) {
     const { kind } = header;
-    if (!Object.hasOwn(this.config.models, kind)) throw new Error("Unexpected media task");
+    if (kind !== "asr" && !Object.hasOwn(this.config.models, kind))
+      throw new Error("Unexpected media task");
     const lane =
-      this.config.models[kind].device === "webgpu"
-        ? "gpu"
-        : kind === "detection" || kind === "recognition"
-          ? `vision${this.vision++ % 2}`
-          : "audio";
+      kind === "asr"
+        ? await this.acquire_asr_lane()
+        : this.config.models[kind].device === "webgpu"
+          ? "gpu"
+          : kind === "detection" || kind === "recognition"
+            ? `vision${this.vision++ % 2}`
+            : "vad";
 
-    if (this.failure) return Promise.reject(this.failure);
-    if (this.closing) return Promise.reject(new Error("Inference client is closing."));
+    if (this.failure) throw this.failure;
+    if (this.closing) throw new Error("Inference client is closing.");
     const id = this.next++;
-    return new Promise((resolve, reject) => {
-      this.pending.set(id, { lane, resolve, reject });
-      const message = {
-        type: "infer",
-        id,
-        kind,
-        header,
-        payload: payload.buffer,
-      };
-      try {
-        this.worker(lane).postMessage(message, [payload.buffer]);
-      } catch (error) {
-        this.fail(this.attribute(lane, error instanceof Error ? error : new Error(String(error))));
-      }
-    });
+    try {
+      return await new Promise((resolve, reject) => {
+        this.pending.set(id, { lane, resolve, reject });
+        const message = {
+          type: "infer",
+          id,
+          kind,
+          header,
+          payload: payload.buffer,
+        };
+        try {
+          this.worker(lane).postMessage(message, [payload.buffer]);
+        } catch (error) {
+          this.fail(this.attribute(lane, error instanceof Error ? error : new Error(String(error))));
+        }
+      });
+    } finally {
+      if (kind === "asr") this.release_asr_lane(lane);
+    }
   }
 
   /** 关闭只发生一次：请求释放会话，等待线程自然退出。 */
@@ -172,6 +202,8 @@ class Engine {
   fail(error) {
     if (this.failure) return;
     this.failure = error;
+    for (const waiter of this.asr_waiters) waiter.reject(error);
+    this.asr_waiters.length = 0;
     for (const pending of this.pending.values()) pending.reject(error);
     this.pending.clear();
     // 调用方在关闭引擎时收到收尾结果，这里只避免未处理的拒绝。
@@ -302,12 +334,29 @@ async function helper(command, job, engine) {
   return result.value;
 }
 
+/** 按核心数与可用内存选择极简 3 档 CPU ASR 并发配置，兼顾并行画面 OCR 内存余量。 */
+function asr_profile() {
+  const cores = Math.max(1, os.availableParallelism());
+  const free_gib = os.freemem() / 1024 ** 3;
+  if (cores >= 4 && free_gib >= 6) return { workers: 4, threads: 1, batch: 4 }; // 标准档（~3.6 GB）。
+  if (cores >= 2 && free_gib >= 3) return { workers: 2, threads: 2, batch: 2 }; // 低内存档（~1.8 GB）。
+  return { workers: 1, threads: 4, batch: 4 }; // 保底档（~1.2 GB）。
+}
+
+// 多 Worker 并行时关闭线程自旋以防互相空转抢核，并将非规格化浮点置零。
+const ASR_CPU_EXTRA = Object.freeze({
+  session: {
+    intra_op: { allow_spinning: "0" },
+    set_denormal_as_zero: "1",
+  },
+});
+
 /** 模型路径只取宿主绑定的共享目录。 */
 const model_file = (model) => path.join(ws.modelsDirectory, model.file);
 /** 每次调用独占引擎。调用者在安全收尾后决定是否重跑。 */
-async function operate(action, { device }) {
+async function operate(action, { device, asr }) {
   return run_inference_operation(device, async () => {
-    const engine = new Engine(worker_config(device === "gpu" ? "webgpu" : "cpu"));
+    const engine = new Engine(worker_config(device === "gpu" ? "webgpu" : "cpu", asr));
     try {
       return await action(engine);
     } finally {
@@ -317,18 +366,23 @@ async function operate(action, { device }) {
 }
 
 /** 配置与路径在父进程解析，执行核心不访问共享环境绑定。 */
-function worker_config(device) {
-  const model = (key, device, threads = 4) => ({
+function worker_config(device, asr) {
+  const model = (key, ep, threads = 4, extra) => ({
     file: model_file(MEDIA_MODELS[key]),
-    device,
+    device: ep,
     threads,
+    ...(extra ? { extra } : {}),
   });
+  const asr_threads = asr?.threads ?? 1;
   return {
     ort: ort_entry(),
-    tokens: model_file(MEDIA_MODELS.tokens),
+    asr_workers: asr?.workers ?? 1,
+    asr_tokenizer: model_file(MEDIA_MODELS.asr_tokenizer),
+    asr_alignment_tokenizer: model_file(MEDIA_MODELS.asr_alignment_tokenizer),
     models: {
       vad: model("vad", "cpu", 1),
-      asr: model(device === "cpu" ? "asr_cpu" : "asr_gpu", device),
+      asr_encoder: model("asr_encoder", "cpu", asr_threads, ASR_CPU_EXTRA),
+      asr_decoder: model("asr_decoder", "cpu", asr_threads, ASR_CPU_EXTRA),
       detection: model("detection", device),
       recognition: model("recognition", device),
     },
@@ -342,11 +396,21 @@ function validate_device(device) {
 
 /**
  * 一次解码完成人声检测与本地识别，返回整片秒数的人声区间与句级条目。
+ * 对白识别固定在纯 CPU 多核池执行，不占用 GPU 租约，使视频对白与画面 OCR 可真正并行。
  * 语言取工程原文语言，必须在 `ASR_LANGUAGES` 中。
  */
 export async function listen(source, { track, language, device, stream }) {
   validate_device(device);
-  require_models(["vad", "vad_mvn", "asr_mvn", "tokens", device === "gpu" ? "asr_gpu" : "asr_cpu"]);
+  require_models([
+    "vad",
+    "vad_mvn",
+    "asr_encoder_weights",
+    "asr_encoder",
+    "asr_decoder",
+    "asr_tokenizer",
+    "asr_alignment_tokenizer",
+  ]);
+  const profile = asr_profile();
   return operate(
     async (engine) => {
       const { spans, windows } = await helper(
@@ -358,13 +422,14 @@ export async function listen(source, { track, language, device, stream }) {
           center: /\b[57]\.1\b/u.test(stream), // 5.1、7.1 只取中置声道，实测错误明显少于常规下混。
           language: ASR_LANGUAGES[language],
           vad_mvn: model_file(MEDIA_MODELS.vad_mvn),
-          asr_mvn: model_file(MEDIA_MODELS.asr_mvn),
+          batch: profile.batch,
+          concurrency: profile.workers,
         },
         engine,
       );
       return speech_result(spans, windows);
     },
-    { device },
+    { device: "cpu", asr: profile },
   );
 }
 
