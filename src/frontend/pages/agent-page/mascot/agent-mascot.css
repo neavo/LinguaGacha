@@ -42,7 +42,6 @@
 
 .agent-mascot[data-dragging="true"] {
   cursor: grabbing;
-  transition: none;
 }
 
 .agent-mascot__canvas {
@@ -183,8 +182,7 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .agent-mascot-rail,
-  .agent-mascot {
+  .agent-mascot-rail {
     transition: none;
   }
 }

@@ -40,9 +40,19 @@ const BASE_PROPS: ComponentProps<typeof AgentMascot> = {
   exported_round_id: null,
 };
 
-/** 派发兼容 jsdom 的主键指针事件，模拟轻点摸头交互。 */
-function dispatch_primary_pointer(target: HTMLElement, type: "pointerdown" | "pointerup"): void {
-  const event = new MouseEvent(type, { bubbles: true, cancelable: true, button: 0 });
+/** 派发兼容 jsdom 的主键指针事件，模拟点击、拖拽与抛掷手势。 */
+function dispatch_primary_pointer(
+  target: HTMLElement,
+  type: "pointerdown" | "pointermove" | "pointerup",
+  coords: Readonly<{ clientX?: number; clientY?: number }> = {},
+): void {
+  const event = new MouseEvent(type, {
+    bubbles: true,
+    cancelable: true,
+    button: 0,
+    clientX: coords.clientX ?? 0,
+    clientY: coords.clientY ?? 0,
+  });
   Object.defineProperty(event, "isPrimary", { value: true });
   Object.defineProperty(event, "pointerId", { value: 1 });
   target.dispatchEvent(event);
@@ -271,6 +281,79 @@ describe("AgentMascot", () => {
       expect(rail.style.getPropertyValue("--mascot-dock-lift")).toBe("");
     } finally {
       act(() => op_root.unmount());
+    }
+  });
+
+  it("贴地普通挪位直接安静停稳，贴地用力横甩撞壁弹回弹出「哎呀」台词，大力抛摔进入眩晕", () => {
+    vi.useFakeTimers();
+    const page = document.createElement("div");
+    page.className = "agent-page";
+    page.getBoundingClientRect = () => new DOMRect(0, 0, 500, 600);
+    container.appendChild(page);
+    const page_root = createRoot(page);
+
+    try {
+      render_mascot({}, page_root);
+      const rail = page.querySelector<HTMLDivElement>(".agent-mascot-rail")!;
+      const mascot = page.querySelector<HTMLDivElement>(".agent-mascot")!;
+      rail.getBoundingClientRect = () => new DOMRect(0, 420, 456, 0);
+
+      // 1. 普通贴地拖到右侧新位置：速度未达甩出门槛，松手即稳稳落定且无多余气泡。
+      act(() => {
+        dispatch_primary_pointer(mascot, "pointerdown", { clientX: 20, clientY: 420 });
+        vi.advanceTimersByTime(60);
+        dispatch_primary_pointer(mascot, "pointermove", { clientX: 50, clientY: 420 });
+        vi.advanceTimersByTime(60);
+        dispatch_primary_pointer(mascot, "pointermove", { clientX: 80, clientY: 420 });
+        dispatch_primary_pointer(mascot, "pointerup", { clientX: 80, clientY: 420 });
+      });
+      expect(rail.dataset.elevated).toBeUndefined();
+      expect(page.querySelector(".agent-mascot-bubble")).toBeNull();
+
+      // 2. 先拖到横轨内侧停稳，再向左用力横甩撞左侧壁反弹（缩放后 vx ≈ -812 px/s）：不晕但弹轻撞台词。
+      act(() => {
+        dispatch_primary_pointer(mascot, "pointerdown", { clientX: 20, clientY: 420 });
+        vi.advanceTimersByTime(40);
+        dispatch_primary_pointer(mascot, "pointermove", { clientX: 100, clientY: 420 });
+        vi.advanceTimersByTime(100);
+        dispatch_primary_pointer(mascot, "pointermove", { clientX: 100, clientY: 420 });
+        vi.advanceTimersByTime(20);
+        dispatch_primary_pointer(mascot, "pointermove", { clientX: 75, clientY: 420 });
+        vi.advanceTimersByTime(20);
+        dispatch_primary_pointer(mascot, "pointermove", { clientX: 50, clientY: 420 });
+        dispatch_primary_pointer(mascot, "pointerup", { clientX: 50, clientY: 420 });
+      });
+      expect(rail.dataset.elevated).toBe("true");
+      expect(mascot.dataset.pose).toBe("dragging");
+
+      act(() => {
+        vi.advanceTimersByTime(1_000);
+      });
+      expect(rail.dataset.elevated).toBeUndefined();
+      expect(mascot.dataset.pose).toBe("pout");
+      expect(page.querySelector(".agent-mascot-bubble__line")?.textContent).toBeTruthy();
+
+      act(() => {
+        vi.advanceTimersByTime(MASCOT_TIMING.POUT_DURATION_MS + 10);
+      });
+      expect(page.querySelector(".agent-mascot-bubble")).toBeNull();
+
+      // 3. 高处大力甩出：触地后进入眩晕并弹出眩晕台词。
+      act(() => {
+        dispatch_primary_pointer(mascot, "pointerdown", { clientX: 200, clientY: 420 });
+        vi.advanceTimersByTime(16);
+        dispatch_primary_pointer(mascot, "pointermove", { clientX: 220, clientY: 200 });
+        vi.advanceTimersByTime(20);
+        dispatch_primary_pointer(mascot, "pointermove", { clientX: 260, clientY: 160 });
+        dispatch_primary_pointer(mascot, "pointerup", { clientX: 260, clientY: 160 });
+      });
+      act(() => {
+        vi.advanceTimersByTime(1_500);
+      });
+      expect(mascot.dataset.pose).toBe("dizzy");
+      expect(page.querySelector(".agent-mascot-bubble__line")?.textContent).toBeTruthy();
+    } finally {
+      act(() => page_root.unmount());
     }
   });
 });

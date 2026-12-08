@@ -7,7 +7,6 @@ import {
   pick_mascot_tip,
   reset_session_mascot_tips_for_tests,
   resolve_bubble_side,
-  resolve_fall_duration_ms,
   resolve_mascot_bubble,
   resolve_mascot_pose,
   resolve_poke_reaction,
@@ -134,17 +133,13 @@ describe("lingua-mascot-state", () => {
     });
   });
 
-  it("外部存储比例容错钳制与自由落体时长封顶符合边界约束", () => {
+  it("外部存储比例容错钳制符合边界约束", () => {
     expect(parse_x_ratio(null)).toBe(MASCOT_TIMING.DEFAULT_X_RATIO);
     expect(parse_x_ratio("")).toBe(MASCOT_TIMING.DEFAULT_X_RATIO);
     expect(parse_x_ratio("bad")).toBe(MASCOT_TIMING.DEFAULT_X_RATIO);
     expect(parse_x_ratio("-0.5")).toBe(0);
     expect(parse_x_ratio("1.8")).toBe(1);
     expect(parse_x_ratio("0.42")).toBe(0.42);
-
-    expect(resolve_fall_duration_ms(0)).toBe(0);
-    expect(resolve_fall_duration_ms(100)).toBeGreaterThanOrEqual(MASCOT_TIMING.FALL_MIN_MS);
-    expect(resolve_fall_duration_ms(10_000)).toBe(MASCOT_TIMING.FALL_MAX_MS);
   });
 
   it("台词选句防复读、小 Tip 按条件随机抽选与去重，气泡按姿态台词 > 导出点星 > 小 Tip 裁决", () => {
@@ -175,6 +170,9 @@ describe("lingua-mascot-state", () => {
     const idle_state = { celebrating: false, happy_until: 0 };
     const celebrate_speech = { kind: "celebrate" as const, key: first_speech };
     const pout_speech = { kind: "pout" as const, key: first_speech };
+    const bump_key = pick_mascot_speech_key("bump", null, () => 0);
+    const bump_speech = { kind: "bump" as const, key: bump_key };
+    expect(pick_mascot_speech_key("bump", bump_key, () => 0)).not.toBe(bump_key);
 
     expect(
       resolve_mascot_bubble({
@@ -209,6 +207,17 @@ describe("lingua-mascot-state", () => {
         now,
       }),
     ).toEqual({ kind: "speech", speech_key: first_speech });
+    expect(
+      resolve_mascot_bubble({
+        pose: "pout",
+        interaction: idle_state,
+        speech: bump_speech,
+        show_star: true,
+        active_tip: tip_a,
+        elevated: false,
+        now,
+      }),
+    ).toEqual({ kind: "speech", speech_key: bump_key });
     expect(
       resolve_mascot_bubble({
         pose: "idle",

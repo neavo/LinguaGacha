@@ -19,15 +19,11 @@ export const MASCOT_TIMING = Object.freeze({
   DRAG_THRESHOLD_PX: 4, // 区分点击摸头与拖拽拎起的位移阈值
   POKE_COMBO_WINDOW_MS: 3_000, // 连续摸头计入连击的时间窗
   POKE_COMBO_POUT_COUNT: 3, // 连击达到此次数后触发傲娇炸毛
-  DIZZY_LIFT_THRESHOLD_PX: 200, // 触发高空眩晕的最小拎起高度
   STROLL_MAX_OFFSET_PX: 48, // 小碎步往返最大横向位移
   DEFAULT_X_RATIO: 0.04, // 默认停靠左侧安全比例
   BUBBLE_FLIP_X_RATIO: 0.6, // 停靠超过横轨此比例时气泡翻至左上方
   BLINK_PERIOD_TICKS: 36, // 确定性眨眼周期（tick）
   BLINK_DURATION_TICKS: 2, // 单次闭眼持续（tick）
-  FALL_MIN_LIFT_PX: 2, // 低于此高度视为原地松手，不播放下落
-  FALL_MIN_MS: 110, // 自由落体最短时长
-  FALL_MAX_MS: 420, // 自由落体最长时长
 });
 
 /** 全部 13 种离散姿态（按 resolve_mascot_pose 优先级从高到低排列）。 */
@@ -176,15 +172,8 @@ export function parse_x_ratio(raw: string | null): number {
   return Number.isFinite(parsed) ? clamp_x_ratio(parsed) : MASCOT_TIMING.DEFAULT_X_RATIO;
 }
 
-/** 按松手时的拎起高度估算自由落体时长，低抬短促、高抬有轻快坠落感。 */
-export function resolve_fall_duration_ms(lift_px: number): number {
-  if (lift_px <= MASCOT_TIMING.FALL_MIN_LIFT_PX) return 0;
-  const raw = Math.round(Math.sqrt(lift_px) * 24);
-  return Math.max(MASCOT_TIMING.FALL_MIN_MS, Math.min(MASCOT_TIMING.FALL_MAX_MS, raw));
-}
-
 /** 可伴随气泡台词的离散姿态类别。 */
-export type MascotSpeechKind = "celebrate" | "happy" | "pout" | "dizzy";
+export type MascotSpeechKind = "celebrate" | "happy" | "pout" | "bump" | "dizzy";
 
 /** 当前姿态携带的一条台词词典引用。 */
 export type MascotSpeech = Readonly<{
@@ -285,6 +274,11 @@ const MASCOT_SPEECH_KEYS: Readonly<Record<MascotSpeechKind, readonly LocaleKey[]
     "agent_page.mascot.pout.b",
     "agent_page.mascot.pout.c",
   ] as const),
+  bump: Object.freeze([
+    "agent_page.mascot.bump.a",
+    "agent_page.mascot.bump.b",
+    "agent_page.mascot.bump.c",
+  ] as const),
   dizzy: Object.freeze(["agent_page.mascot.dizzy.a", "agent_page.mascot.dizzy.b"] as const),
 });
 
@@ -304,10 +298,12 @@ export function pick_mascot_speech_key(
 function resolve_active_speech_kind(
   pose: MascotPose,
   interaction: Pick<MascotInteraction, "celebrating" | "happy_until">,
+  speech: MascotSpeech | null,
   now: number,
 ): MascotSpeechKind | null {
   if (pose === "dizzy") return "dizzy";
-  if (pose === "pout") return "pout";
+  // 轻撞未晕复用 pout 姿态与时间窗，按触发来源区分炸毛与「哎呀」台词。
+  if (pose === "pout") return speech?.kind === "bump" ? "bump" : "pout";
   if (pose === "happy") {
     if (now < interaction.happy_until) return "happy";
     if (interaction.celebrating) return "celebrate";
@@ -317,7 +313,7 @@ function resolve_active_speech_kind(
 
 /**
  * 合成当前可见的单一气泡视图：
- * 拖拽悬空期隐藏；台词生命周期严格跟随当前姿态；优先级为姿态台词 > 导出点星 > 小 Tip。
+ * 拖拽与飞行悬空期隐藏；台词生命周期严格跟随当前姿态；优先级为姿态台词 > 导出点星 > 小 Tip。
  */
 export function resolve_mascot_bubble(
   options: Readonly<{
@@ -331,7 +327,12 @@ export function resolve_mascot_bubble(
   }>,
 ): MascotBubble | null {
   if (options.elevated) return null;
-  const active_kind = resolve_active_speech_kind(options.pose, options.interaction, options.now);
+  const active_kind = resolve_active_speech_kind(
+    options.pose,
+    options.interaction,
+    options.speech,
+    options.now,
+  );
   const active_speech =
     active_kind !== null && options.speech?.kind === active_kind ? options.speech : null;
   if (options.show_star && active_speech?.kind === "celebrate") {
