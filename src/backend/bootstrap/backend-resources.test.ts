@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_SETTING } from "../../domain/setting";
 import { ProjectDatabase } from "../database/database-operations";
 import { LogManager } from "../log/log-manager";
-import { ProxyHttpClient } from "../network/proxy-http-client";
+import { ProxyHttpClient } from "../../native/proxy-http-client";
 import { ProxyDispatcher } from "../../native/proxy-dispatcher";
 import { BackendResources } from "./backend-resources";
 

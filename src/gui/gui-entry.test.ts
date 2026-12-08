@@ -39,6 +39,24 @@ const mocks = vi.hoisted(() => {
   const prepare_update = vi.fn(async () => launch_update);
   const dispose_pdf = vi.fn(async () => undefined);
   const dispose_update = vi.fn(async () => undefined);
+  const dispose_update_http = vi.fn(async () => undefined);
+  const proxy_http_fetch = vi.fn(async (_url: string, _init?: RequestInit) => new Response());
+  const proxy_http_instances: Array<{
+    resolver: { resolveProxy: (url: string) => Promise<string> };
+    options: { redirects: "error" | "request" } | undefined;
+  }> = [];
+  /** 隔离更新专用 HTTP/1.1 代理客户端，校验装配参数与回收顺序。 */
+  class ProxyHttpClient {
+    constructor(
+      resolver: { resolveProxy: (url: string) => Promise<string> },
+      options?: { redirects: "error" | "request" },
+    ) {
+      proxy_http_instances.push({ resolver, options });
+    }
+
+    fetch = proxy_http_fetch;
+    dispose = dispose_update_http;
+  }
   const cleanup_updates = vi.fn(async () => undefined);
   const update_options: DesktopUpdateServiceOptions[] = [];
   /** 隔离更新下载和清理，只验证当前 GUI 的宿主装配。 */
@@ -70,6 +88,10 @@ const mocks = vi.hoisted(() => {
     backend_record_diagnostic,
     BackendRuntimeClient,
     DesktopUpdateService,
+    ProxyHttpClient,
+    proxy_http_instances,
+    proxy_http_fetch,
+    dispose_update_http,
     update_options,
     cleanup_updates,
     launch_update,
@@ -122,6 +144,7 @@ vi.mock("../native/pdf-host", () => ({
   create_pdf_host: () => Object.assign(vi.fn(), { dispose: mocks.dispose_pdf }),
 }));
 vi.mock("../native/app-proxy", () => ({ configure_app_proxy: mocks.configure_proxy }));
+vi.mock("../native/proxy-http-client", () => ({ ProxyHttpClient: mocks.ProxyHttpClient }));
 vi.mock("./runtime/backend-runtime-client", () => ({
   BackendRuntimeClient: mocks.BackendRuntimeClient,
 }));
@@ -160,12 +183,14 @@ describe("run_gui_entry", () => {
     mocks.app_listeners.clear();
     mocks.backend_instances.length = 0;
     mocks.update_options.length = 0;
+    mocks.proxy_http_instances.length = 0;
     vi.clearAllMocks();
     mocks.preferred_languages.mockReturnValue(["fr-FR", "ja-JP"]);
     mocks.backend_start.mockResolvedValue(mocks.ready);
     mocks.backend_stop.mockResolvedValue(undefined);
     mocks.dispose_pdf.mockResolvedValue(undefined);
     mocks.dispose_update.mockResolvedValue(undefined);
+    mocks.dispose_update_http.mockResolvedValue(undefined);
     mocks.configure_proxy.mockReset().mockResolvedValue(undefined);
   });
 
@@ -292,11 +317,17 @@ describe("run_gui_entry", () => {
         },
       },
     ]);
+    expect(mocks.proxy_http_instances).toHaveLength(1);
+    expect(mocks.proxy_http_instances[0]?.options).toEqual({ redirects: "request" });
+    await expect(
+      mocks.proxy_http_instances[0]?.resolver.resolveProxy("https://example.com/update.zip"),
+    ).resolves.toBe("DIRECT");
+    expect(mocks.resolve_proxy).toHaveBeenCalledWith("https://example.com/update.zip");
     const update_fetch = mocks.update_options[0]?.runtime.fetch;
     if (update_fetch === undefined) throw new Error("缺少更新器 fetch。");
     const update_request_init = { method: "GET" };
     await update_fetch("https://example.com/update.zip", update_request_init);
-    expect(mocks.session_fetch).toHaveBeenCalledWith(
+    expect(mocks.proxy_http_fetch).toHaveBeenCalledWith(
       "https://example.com/update.zip",
       update_request_init,
     );
@@ -432,6 +463,9 @@ describe("run_gui_entry", () => {
       mocks.launch_update.mock.invocationCallOrder[0]!,
     );
     expect(mocks.dispose_update.mock.invocationCallOrder[0]).toBeLessThan(
+      mocks.dispose_update_http.mock.invocationCallOrder[0]!,
+    );
+    expect(mocks.dispose_update_http.mock.invocationCallOrder[0]).toBeLessThan(
       mocks.launch_update.mock.invocationCallOrder[0]!,
     );
     expect(mocks.launch_update.mock.invocationCallOrder[0]).toBeLessThan(
