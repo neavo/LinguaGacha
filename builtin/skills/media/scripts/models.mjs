@@ -60,11 +60,12 @@ const MANGA_URLS = [
 ];
 const manga_mirrors = (file) => MANGA_URLS.map((base) => `${base}/${file}`);
 
-const W8A32 = "SenseVoiceSmall-ONNX-WebGPU-W8A32";
-const W8A32_URLS = [
-  `https://modelscope.cn/models/neavo7/${W8A32}/resolve/master`,
-  `https://huggingface.co/neavo/${W8A32}/resolve/main`,
-];
+const COHERE_REPO = "Cohere-Transcribe-2.0-Nano-ONNX"; // 远端模型仓库名。
+const COHERE_DIR = "cohere_transcribe_2_0_nano_onnx"; // 本地共享模型目录名。
+const COHERE_URLS = [
+  `https://modelscope.cn/models/neavo7/${COHERE_REPO}/resolve/master`,
+  `https://huggingface.co/neavo/${COHERE_REPO}/resolve/main`,
+]; // 主备镜像根地址，首个镜像同时提供 SHA-256 摘要。
 const FSMN_URLS = [
   "https://modelscope.cn/models/neavo7/FSMN-VAD-ONNX/resolve/master",
   "https://huggingface.co/neavo/FSMN-VAD-ONNX/resolve/main",
@@ -73,7 +74,7 @@ const mirrors = (bases, file) => bases.map((base) => `${base}/${file}`);
 
 /**
  * 模型清单。已有文件保持不变，缺失时从远端主分支取得当前权重。
- * SenseVoiceSmall 来自阿里巴巴 FunASR，许可要求注明来源与作者并保留模型名。
+ * Cohere Transcribe 2.0 Nano 来自 Cohere / Cohere Labs，模型许可为 Apache-2.0。
  * FSMN-Monophone VAD 来自 Alibaba / FunASR，模型许可为 Apache-2.0。
  */
 export const MEDIA_MODELS = Object.freeze({
@@ -85,26 +86,26 @@ export const MEDIA_MODELS = Object.freeze({
     file: "fsmn_vad/am.mvn",
     urls: mirrors(FSMN_URLS, "am.mvn"),
   },
-  // CPU 使用官方动态 INT8 导出，镜像与官方源内容一致。
-  asr_cpu: {
-    file: "sensevoice/model_quant.onnx",
-    urls: [
-      "https://modelscope.cn/models/neavo7/SenseVoiceSmall-ONNX-CPU-INT8/resolve/master/model_quant.onnx",
-      "https://huggingface.co/neavo/SenseVoiceSmall-ONNX-CPU-INT8/resolve/main/model_quant.onnx",
-    ],
+  // ASR 纯 CPU 单套权重：`encoder.cpu.onnx` 通过 ONNX external_data 引用同目录 `encoder.bin`。
+  asr_encoder_weights: {
+    file: `${COHERE_DIR}/encoder.bin`,
+    urls: mirrors(COHERE_URLS, "encoder.bin"),
   },
-  // GPU 使用官方权重导出的 W8A32，与 CPU 权重共用词表与前处理。
-  asr_gpu: {
-    file: "sensevoice/model.w8a32.onnx",
-    urls: mirrors(W8A32_URLS, "model.w8a32.onnx"),
+  asr_encoder: {
+    file: `${COHERE_DIR}/encoder.cpu.onnx`,
+    urls: mirrors(COHERE_URLS, "encoder.cpu.onnx"),
   },
-  tokens: {
-    file: "sensevoice/tokens.txt",
-    urls: mirrors(W8A32_URLS, "tokens.txt"),
+  asr_decoder: {
+    file: `${COHERE_DIR}/decoder.onnx`,
+    urls: mirrors(COHERE_URLS, "decoder.onnx"),
   },
-  asr_mvn: {
-    file: "sensevoice/am.mvn",
-    urls: mirrors(W8A32_URLS, "am.mvn"), // 官方 iic/SenseVoiceSmall 同一文件的自有镜像。
+  asr_tokenizer: {
+    file: `${COHERE_DIR}/tokenizer.json`,
+    urls: mirrors(COHERE_URLS, "tokenizer.json"),
+  },
+  asr_alignment_tokenizer: {
+    file: `${COHERE_DIR}/alignment_tokenizer/tokenizer.json`,
+    urls: mirrors(COHERE_URLS, "alignment_tokenizer/tokenizer.json"),
   },
   detection: {
     file: "pp_ocrv6_manga/det/manga_det.onnx",
