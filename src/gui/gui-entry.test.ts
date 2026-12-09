@@ -239,26 +239,40 @@ describe("run_gui_entry", () => {
     });
   });
 
-  it("打包 GUI 启动后通过默认 Session 上报，退出取消在途请求", async () => {
+  it("打包 GUI 启动后通过默认 Session 上报，跨日聚焦补报，退出取消在途请求", async () => {
     using dir = mkdtempDisposableSync(path.join(tmpdir(), "lg-gui-"));
     const pending = Promise.withResolvers<Response>();
-    mocks.session_fetch.mockReturnValueOnce(pending.promise);
+    mocks.session_fetch
+      .mockResolvedValueOnce(new Response(null, { status: 204 }))
+      .mockReturnValueOnce(pending.promise);
     mocks.packaged = true;
     mocks.get_path.mockReturnValue(dir.path);
     vi.stubGlobal("process", Object.create(process, { resourcesPath: { value: dir.path } }));
+    vi.useFakeTimers({ toFake: ["Date"] });
     try {
+      vi.setSystemTime(new Date("2026-12-03T15:59:59Z"));
       run_gui_entry({
         desktopBundleDir: dir.path,
         backendRuntimeWorkerEntryUrl: new URL("file:///worker.js"),
       });
       await vi.waitFor(() => expect(mocks.session_fetch).toHaveBeenCalledOnce());
       expect(mocks.backend_read_language).toHaveBeenCalledOnce();
-      const signal = mocks.session_fetch.mock.calls[0]![1]?.signal;
+
+      // 跨过东八区零点后再次聚焦窗口，触发次日上报并在退出时取消在途请求。
+      mocks.backend_read_language.mockResolvedValueOnce("EN");
+      vi.setSystemTime(new Date("2026-12-03T16:00:01Z"));
+      mocks.app_listeners.get("browser-window-focus")!();
+      await vi.waitFor(() => expect(mocks.session_fetch).toHaveBeenCalledTimes(2));
+      expect(JSON.parse(String(mocks.session_fetch.mock.calls[1]![1]?.body))).toMatchObject({
+        language: "EN",
+      });
+      const signal = mocks.session_fetch.mock.calls[1]![1]?.signal;
       expect(signal?.aborted).toBe(false);
       mocks.app_listeners.get("before-quit")!({ preventDefault: vi.fn() });
       await vi.waitFor(() => expect(mocks.app_exit).toHaveBeenCalledWith(0));
       expect(signal?.aborted).toBe(true);
     } finally {
+      vi.useRealTimers();
       pending.resolve(new Response(null, { status: 503 }));
       mocks.packaged = false;
       vi.unstubAllGlobals();
