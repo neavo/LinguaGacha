@@ -74,4 +74,42 @@ describe("自定义角色配置", () => {
     });
     expect(f.service.read().body).toBe("saved");
   });
+
+  it("未覆盖时默认角色随 app_language 切换并同步版本，用户覆盖优先于语言回退", async () => {
+    using f = fixture();
+    const base_dir = path.dirname(f.paths.get_agent_system_prompt_path());
+    const en_path = path.join(base_dir, "locales", "en-US", "personality.md");
+    const ja_path = path.join(base_dir, "locales", "ja-JP", "personality.md");
+    fs.mkdirSync(path.dirname(en_path), { recursive: true });
+    fs.mkdirSync(path.dirname(ja_path), { recursive: true });
+    fs.writeFileSync(en_path, "English default role");
+    fs.writeFileSync(ja_path, "Japanese default role");
+
+    const zh_read = f.service.read();
+    expect(zh_read.body).toBe("Default role");
+
+    f.settings.update_app_settings({ app_language: "EN" });
+    const en_read = f.service.read();
+    expect(en_read.body).toBe("English default role");
+    expect(en_read.revision).not.toBe(zh_read.revision);
+
+    f.settings.update_app_settings({ app_language: "JA" });
+    expect(f.service.read().body).toBe("Japanese default role");
+
+    f.settings.update_app_settings({ app_language: "KO" });
+    expect(f.service.read().body).toBe("English default role");
+
+    const ko_read = f.service.read();
+    await expect(
+      f.service.save({ revision: zh_read.revision, body: "stale" }),
+    ).rejects.toMatchObject({ code: "data.revision_conflict" });
+
+    const saved = await f.service.save({ revision: ko_read.revision, body: "User override" });
+    expect(saved.body).toBe("User override");
+    f.settings.update_app_settings({ app_language: "ZH" });
+    expect(f.service.read().body).toBe("User override");
+
+    const reset = await f.service.save({ revision: saved.revision, body: null });
+    expect(reset.body).toBe("Default role");
+  });
 });

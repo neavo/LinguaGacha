@@ -35,6 +35,12 @@ export function resolve_app_locale(app_language: unknown): Locale {
   return APP_LANGUAGE_DEFINITIONS.find(({ code }) => code === language)!.locale;
 }
 
+/** 中文只检查 zh-CN 覆盖层再回退根目录；其余非英文语言依次检查目标语言与 en-US 覆盖层。 */
+export function resolve_overlay_locales(locale: Locale): readonly Locale[] {
+  if (locale === "zh-CN" || locale === "en-US") return [locale];
+  return [locale, "en-US"];
+}
+
 /** 中英文以外的界面语言共用英文提示词模板。 */
 export function resolve_prompt_template_language(app_language: unknown): TranslationPromptLanguage {
   return normalize_app_language(app_language) === "ZH" ? "zh" : "en";

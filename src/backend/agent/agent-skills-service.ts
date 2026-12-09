@@ -1,5 +1,9 @@
 import type { GlobalOperationGate } from "../runtime-operation-gate";
-import { AGENT_SKILL_MAIN_FILE, normalize_agent_skill_text } from "../../shared/agent-skills";
+import {
+  AGENT_SKILL_LOCALES_DIR,
+  AGENT_SKILL_MAIN_FILE,
+  normalize_agent_skill_text,
+} from "../../shared/agent-skills";
 import type { AgentSkillSnapshot } from "../../shared/agent";
 import { normalize_agent_skill_settings } from "../../domain/agent-skill-settings";
 import path from "node:path";
@@ -103,6 +107,9 @@ export class AgentSkillsService {
         Object.freeze({
           ...skill,
           displayDescriptions: Object.freeze({ ...skill.displayDescriptions }),
+          ...(skill.localizedDescriptions === undefined
+            ? {}
+            : { localizedDescriptions: Object.freeze({ ...skill.localizedDescriptions }) }),
         }),
       ),
     );
@@ -174,6 +181,12 @@ export class AgentSkillsService {
         change = { operation, path: relative };
       else throw new AppError("request.validation_failed");
       await change_skill_file(root, change);
+      if (
+        affects_skill_locales(change.path) ||
+        (change.operation === "move" && affects_skill_locales(change.destination))
+      ) {
+        this.refresh_current();
+      }
       return { skill, entries: read_skill_tree(root) };
     });
   }
@@ -211,7 +224,7 @@ export class AgentSkillsService {
       const target = skill_existing_path(root, request.path);
       if (!document || document.name === skill.name) {
         write_skill_file(target, text);
-        if (document) this.refresh_current();
+        if (document || affects_skill_locales(request.path)) this.refresh_current();
         return read_skill_file(root, skill, request.path);
       }
       if (packages.some((item) => item.source === "user" && item.definition.name === document.name))
@@ -402,6 +415,14 @@ function find_manageable_skill(
 ): AgentSkillPackage | undefined {
   return packages.find(
     (item) => item.userManageable && item.source === source && item.definition.name === name,
+  );
+}
+
+/** 编辑、移动或删除包内 locales 目录或其下文件时须立即刷新技能目录缓存。 */
+function affects_skill_locales(relative_path: string): boolean {
+  const normalized = relative_path.toLowerCase();
+  return (
+    normalized === AGENT_SKILL_LOCALES_DIR || normalized.startsWith(`${AGENT_SKILL_LOCALES_DIR}/`)
   );
 }
 

@@ -3,8 +3,13 @@ import path from "node:path";
 import { Type } from "typebox";
 import type { ToolRegistration } from "@earendil-works/pi-durable";
 
-import { default_native_fs } from "../../../native/native-fs";
-import { AGENT_SKILL_MAIN_FILE } from "../../../shared/agent-skills";
+import { resolve_overlay_locales, type Locale } from "../../../domain/app-language";
+import {
+  default_native_fs,
+  is_not_found_error,
+  is_within_directory,
+} from "../../../native/native-fs";
+import { AGENT_SKILL_LOCALES_DIR, AGENT_SKILL_MAIN_FILE } from "../../../shared/agent-skills";
 import { agent_skill_base_url, type AgentSkillDefinition } from "../agent-skills";
 import { define_agent_tool, AgentToolError, agent_tool_result } from "../tool-definition";
 
@@ -15,6 +20,7 @@ const SKILL_RESOURCE_NOT_FOUND = "skill.resource_not_found";
 /** 按当前名称定位技能包，每次调用读取当前磁盘内容。 */
 export function create_agent_read_skill_tool(
   get_skills: () => readonly AgentSkillDefinition[],
+  get_locale: () => Locale = () => "zh-CN",
 ): ToolRegistration {
   return define_agent_tool({
     name: "read_skill",
@@ -48,7 +54,12 @@ export function create_agent_read_skill_tool(
       if (!is_skill_resource_path(resource_path)) throw failure(SKILL_RESOURCE_PATH_INVALID);
       const skill = get_skills().find((candidate) => candidate.name === params.name);
       if (skill === undefined) throw failure(SKILL_UNAVAILABLE);
-      const target = path.resolve(path.dirname(skill.filePath), ...resource_path.split("/"));
+      const target = resolve_skill_resource_path(
+        skill.filePath,
+        resource_path,
+        get_locale(),
+        failure,
+      );
       let content: string;
       try {
         content = default_native_fs.read_text_file(target);
@@ -63,6 +74,56 @@ export function create_agent_read_skill_tool(
       });
     },
   });
+}
+
+/** 仅 Markdown 资源按当前语言、en-US 与根目录顺序解析，并通过真实路径校验阻断符号链接越界。 */
+function resolve_skill_resource_path(
+  skill_file_path: string,
+  resource_path: string,
+  locale: Locale,
+  failure: (code: string, cause?: unknown) => AgentToolError,
+): string {
+  const skill_root = path.dirname(skill_file_path);
+  let real_skill_root: string;
+  try {
+    real_skill_root = default_native_fs.real_path(skill_root);
+  } catch (error) {
+    throw failure(SKILL_RESOURCE_NOT_FOUND, error);
+  }
+  const parts = resource_path.split("/");
+  const overlays = resource_path.toLowerCase().endsWith(".md")
+    ? resolve_overlay_locales(locale).map((overlay_locale) =>
+        path.resolve(skill_root, AGENT_SKILL_LOCALES_DIR, overlay_locale, ...parts),
+      )
+    : [];
+  for (const candidate of overlays) {
+    let real_candidate: string;
+    try {
+      real_candidate = default_native_fs.real_path(candidate);
+    } catch (error) {
+      if (is_not_found_error(error)) continue;
+      throw failure(SKILL_RESOURCE_NOT_FOUND, error);
+    }
+    if (!is_within_directory(real_skill_root, real_candidate)) {
+      throw failure(SKILL_RESOURCE_PATH_INVALID);
+    }
+    try {
+      if (default_native_fs.stat(real_candidate).isFile()) return real_candidate;
+    } catch (error) {
+      throw failure(SKILL_RESOURCE_NOT_FOUND, error);
+    }
+  }
+  const fallback = path.resolve(skill_root, ...parts);
+  let real_fallback: string;
+  try {
+    real_fallback = default_native_fs.real_path(fallback);
+  } catch (error) {
+    throw failure(SKILL_RESOURCE_NOT_FOUND, error);
+  }
+  if (!is_within_directory(real_skill_root, real_fallback)) {
+    throw failure(SKILL_RESOURCE_PATH_INVALID);
+  }
+  return real_fallback;
 }
 
 /** 只接受已规范化的 POSIX 包内相对路径，使 `path` 的含义在各平台一致。 */

@@ -29,7 +29,7 @@ import { createModels } from "@earendil-works/pi-ai/models";
 import { isDeepStrictEqual } from "node:util";
 import { AgentChat, type AgentExecution, type AgentSubmitOptions } from "./agent-chat";
 
-import { resolve_app_locale } from "../../domain/app-language";
+import { LOCALES, resolve_app_locale, type Locale } from "../../domain/app-language";
 import { is_json_record, type JsonRecord, type JsonSnapshot } from "../../domain/json";
 import {
   AGENT_CHAT_EVENT_TOPIC,
@@ -142,19 +142,35 @@ type AgentRun = {
   interrupt: QueuedInterrupt | null;
 };
 
-/** 启动时加载的基础提示词与默认人格。 */
-type LoadedAgentResources = Readonly<{
+type AgentPromptResources = Readonly<{
   baseSystemPrompt: string;
   defaultPersonality: string;
 }>;
 
-/** 应用启动时读取必需资源，打开工程直接复用该快照。 */
+/** 启动时加载的基础提示词与默认人格，以及各应用语言的预加载资源。 */
+type LoadedAgentResources = AgentPromptResources &
+  Readonly<{
+    resolveLocalized: (locale: Locale) => AgentPromptResources;
+  }>;
+
+/** 应用启动时预校验并缓存所有支持语言的提示词与默认人格，请求轮次不再同步读盘。 */
 export function load_agent_resources(
   paths: Pick<AppPathService, "get_agent_system_prompt_path">,
 ): LoadedAgentResources {
+  const baseSystemPrompt = load_agent_system_prompt(paths);
+  const defaultPersonality = load_agent_personality(paths);
+  const base: AgentPromptResources = { baseSystemPrompt, defaultPersonality };
+  const localized = new Map<Locale, AgentPromptResources>();
+  for (const locale of LOCALES) {
+    localized.set(locale, {
+      baseSystemPrompt: load_agent_system_prompt(paths, undefined, locale),
+      defaultPersonality: load_agent_personality(paths, undefined, locale),
+    });
+  }
   return {
-    baseSystemPrompt: load_agent_system_prompt(paths),
-    defaultPersonality: load_agent_personality(paths),
+    baseSystemPrompt,
+    defaultPersonality,
+    resolveLocalized: (locale) => localized.get(locale) ?? base,
   };
 }
 
@@ -1185,6 +1201,7 @@ export class AgentService {
     const resources = this.resources;
     const models = createModels();
     const chat_id = this.chat_id; // 工具和运行日志固定使用创建时的对话身份。
+    const get_locale = (): Locale => resolve_app_locale(this.settings.read_setting().app_language);
     const log = new AgentRuntimeLog(this.log_manager.scope({ chat_id }), chat_id);
     const chat = await AgentChat.open({
       documentKey,
@@ -1192,17 +1209,19 @@ export class AgentService {
       readBatch: (read) => this.store.read_batch(read),
       cwd: this.workspace.root_path,
       models,
-      tools: this.create_tools(chat_id),
+      tools: this.create_tools(chat_id, get_locale),
       continueText: () => this.read_continue_text(),
       systemPrompt: () => {
+        const localized = resources.resolveLocalized(get_locale());
         const override = this.settings.read_setting().agent_personality;
         return insert_agent_personality(
-          resources.baseSystemPrompt,
-          typeof override === "string" ? override : resources.defaultPersonality,
+          localized.baseSystemPrompt,
+          typeof override === "string" ? override : localized.defaultPersonality,
         );
       },
       workspacePrompt: AGENT_WORKSPACE_CONTRACT_PROMPT,
-      skillsPrompt: () => format_agent_skills_for_system_prompt(this.skills.get_current()),
+      skillsPrompt: () =>
+        format_agent_skills_for_system_prompt(this.skills.get_current(), get_locale()),
       log,
       onChange: () => this.publish_snapshot(),
       onModelEvent: (event) => this.observe_model(event),
@@ -1213,7 +1232,7 @@ export class AgentService {
     return chat;
   }
   /** 产品工具复用后端服务与当前租约，统一经过错误和参数边界。 */
-  private create_tools(chat_id: string) {
+  private create_tools(chat_id: string, get_locale: () => Locale) {
     return [
       create_agent_batch_llm_request_tool(async (input, signal) => {
         const execution = this.require_execution();
@@ -1341,7 +1360,7 @@ export class AgentService {
         workspace: this.workspace,
         approval: this.workspace_approval_port(),
       }),
-      create_agent_read_skill_tool(() => this.skills.get_current()),
+      create_agent_read_skill_tool(() => this.skills.get_current(), get_locale),
     ];
   }
   /** 每个可见增量参与速度统计，公开速度按时间窗口合并。 */

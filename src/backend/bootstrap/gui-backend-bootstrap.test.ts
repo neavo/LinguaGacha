@@ -1105,6 +1105,32 @@ describe("GuiBackendBootstrap 集成", () => {
     expect(globalThis.fetch).toBe(original_fetch);
   });
 
+  it("本地化 system.md 损坏时在启动阶段立即失败，修复后可重新启动", async () => {
+    using directory = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-bootstrap-locale-fail-"));
+    const options = create_options(directory.path);
+    const paths = new AppPathService(options);
+    const localized_system = path.join(
+      path.dirname(paths.get_agent_system_prompt_path()),
+      "locales",
+      "en-US",
+      "system.md",
+    );
+    fs.mkdirSync(path.dirname(localized_system), { recursive: true });
+    fs.writeFileSync(localized_system, "corrupted english template without slot");
+    const bootstrap = new GuiBackendBootstrap(options);
+    try {
+      await expect(bootstrap.start()).rejects.toMatchObject({ code: "file.invalid_structure" });
+      expect(bootstrap.isStopped()).toBe(true);
+      fs.writeFileSync(localized_system, "English prompt.\n{{agent_personality}}");
+      const started = await bootstrap.start();
+      await expect((await fetch(started.apiBaseUrl + "/api/health")).json()).resolves.toMatchObject(
+        { ok: true },
+      );
+    } finally {
+      await bootstrap.stop();
+    }
+  });
+
   it("启动期间并发停止等待资源就绪并关闭完整生命周期", async () => {
     using directory = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-bootstrap-stop-"));
     const original_fetch = globalThis.fetch;

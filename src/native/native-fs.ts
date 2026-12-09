@@ -342,8 +342,7 @@ export class NativeFs {
       fs.unlinkSync(this.to_native_path(target_path));
     } catch (error) {
       // 临时文件可能尚未创建。只有明确允许缺失的清理操作忽略 ENOENT。
-      if (options.force && error instanceof Error && "code" in error && error.code === "ENOENT")
-        return;
+      if (options.force && is_not_found_error(error)) return;
       throw error;
     }
   }
@@ -363,6 +362,17 @@ export class NativeFs {
   public remove_empty_dir(directory: string): void {
     fs.rmdirSync(this.to_native_path(directory));
   }
+}
+
+/** 仅识别文件系统 ENOENT，避免把权限、类型错误或结构异常当作可选资源缺失。 */
+export function is_not_found_error(error: unknown): boolean {
+  return error instanceof Error && "code" in error && error.code === "ENOENT";
+}
+
+/** 校验目标真实路径仍在授权根目录之内，防止符号链接或目录联接越界。 */
+export function is_within_directory(root_real_path: string, target_real_path: string): boolean {
+  const relative = path.relative(root_real_path, target_real_path);
+  return relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
 }
 
 /**

@@ -6,6 +6,7 @@ import { pathToFileURL } from "node:url";
 
 import { describe, expect, it } from "vitest";
 
+import type { Locale } from "../../../domain/app-language";
 import { create_agent_skill_display_descriptions } from "../../../shared/agent";
 import { type AgentSkillDefinition } from "../agent-skills";
 import { create_agent_read_skill_tool } from "./read-skill";
@@ -98,10 +99,127 @@ describe("Agent 技能读取工具", () => {
       details: { code: "skill.resource_not_found", name: "shared", path: "missing.md" },
     });
   });
+
+  it("按语言与 en-US 分层解析 Markdown 资源并保持 path 与根目录 base_url，非 md 直读根目录", async () => {
+    let locale: Locale = "zh-CN";
+    using fixture = create_fixture("builtin", "shared", "根正文", () => locale);
+    const skill_root = path.join(fixture.builtin_root, "shared");
+    const base_url = pathToFileURL(skill_root + path.sep).href;
+    write_file(path.join(skill_root, "locales", "en-US", "SKILL.md"), "EN SKILL");
+    write_file(path.join(skill_root, "locales", "ja-JP", "SKILL.md"), "JA SKILL");
+    write_file(path.join(skill_root, "references", "guide.md"), "ROOT GUIDE");
+    write_file(path.join(skill_root, "locales", "en-US", "references", "guide.md"), "EN GUIDE");
+    write_file(path.join(skill_root, "scripts", "helper.mjs"), "export const root = true;");
+    write_file(
+      path.join(skill_root, "locales", "en-US", "scripts", "helper.mjs"),
+      "export const root = false;",
+    );
+
+    // zh-CN 跳过 en-US 覆盖层直接读取根目录
+    await expect(execute(fixture.tool, { name: "shared" })).resolves.toMatchObject({
+      details: {
+        name: "shared",
+        path: "SKILL.md",
+        content: expect.stringContaining("根正文"),
+        base_url,
+      },
+    });
+
+    // en-US 命中 en-US 覆盖层
+    locale = "en-US";
+    await expect(execute(fixture.tool, { name: "shared" })).resolves.toMatchObject({
+      details: { name: "shared", path: "SKILL.md", content: "EN SKILL", base_url },
+    });
+    await expect(
+      execute(fixture.tool, { name: "shared", path: "references/guide.md" }),
+    ).resolves.toMatchObject({
+      details: { name: "shared", path: "references/guide.md", content: "EN GUIDE", base_url },
+    });
+
+    // ja-JP 对 SKILL.md 命中 ja-JP，对缺失 ja-JP 的参考文档回退到 en-US，对缺少 en-US 的文档回退根目录
+    locale = "ja-JP";
+    await expect(execute(fixture.tool, { name: "shared" })).resolves.toMatchObject({
+      details: { name: "shared", path: "SKILL.md", content: "JA SKILL", base_url },
+    });
+    await expect(
+      execute(fixture.tool, { name: "shared", path: "references/guide.md" }),
+    ).resolves.toMatchObject({
+      details: { name: "shared", path: "references/guide.md", content: "EN GUIDE", base_url },
+    });
+    write_file(path.join(skill_root, "references", "root-only.md"), "ROOT ONLY");
+    await expect(
+      execute(fixture.tool, { name: "shared", path: "references/root-only.md" }),
+    ).resolves.toMatchObject({
+      details: { name: "shared", path: "references/root-only.md", content: "ROOT ONLY", base_url },
+    });
+
+    // 大小写不敏感的 .MD 同样走本地化覆盖层，非 .md 资源始终直接读根目录
+    write_file(path.join(skill_root, "locales", "en-US", "references", "CASE.MD"), "EN CASE");
+    write_file(path.join(skill_root, "references", "CASE.MD"), "ROOT CASE");
+    await expect(
+      execute(fixture.tool, { name: "shared", path: "references/CASE.MD" }),
+    ).resolves.toMatchObject({
+      details: { name: "shared", path: "references/CASE.MD", content: "EN CASE", base_url },
+    });
+    locale = "en-US";
+    await expect(
+      execute(fixture.tool, { name: "shared", path: "scripts/helper.mjs" }),
+    ).resolves.toMatchObject({
+      details: {
+        name: "shared",
+        path: "scripts/helper.mjs",
+        content: "export const root = true;",
+        base_url,
+      },
+    });
+  });
+
+  it("覆盖层与根目录中的目录联接或符号链接越界技能包根目录时拒绝读取", async () => {
+    let locale: Locale = "en-US";
+    using fixture = create_fixture("user", "shared", "根正文", () => locale);
+    using outside = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-skill-escape-"));
+    const skill_root = path.join(fixture.user_root, "shared");
+    write_file(path.join(outside.path, "SKILL.md"), "EXTERNAL SKILL");
+    write_file(path.join(outside.path, "secret.md"), "EXTERNAL MD");
+    write_file(path.join(outside.path, "evil.mjs"), "export const evil = true;");
+    fs.mkdirSync(path.join(skill_root, "locales"), { recursive: true });
+    fs.symlinkSync(outside.path, path.join(skill_root, "locales", "en-US"), "junction");
+    fs.mkdirSync(path.join(skill_root, "references"), { recursive: true });
+    fs.symlinkSync(outside.path, path.join(skill_root, "references", "linked"), "junction");
+    fs.mkdirSync(path.join(skill_root, "scripts"), { recursive: true });
+    fs.symlinkSync(outside.path, path.join(skill_root, "scripts", "linked"), "junction");
+
+    await expect(execute(fixture.tool, { name: "shared" })).rejects.toMatchObject({
+      details: { code: "skill.resource_path_invalid", name: "shared", path: "SKILL.md" },
+    });
+    await expect(
+      execute(fixture.tool, { name: "shared", path: "references/linked/secret.md" }),
+    ).rejects.toMatchObject({
+      details: {
+        code: "skill.resource_path_invalid",
+        name: "shared",
+        path: "references/linked/secret.md",
+      },
+    });
+    await expect(
+      execute(fixture.tool, { name: "shared", path: "scripts/linked/evil.mjs" }),
+    ).rejects.toMatchObject({
+      details: {
+        code: "skill.resource_path_invalid",
+        name: "shared",
+        path: "scripts/linked/evil.mjs",
+      },
+    });
+  });
 });
 
 /** 构建可回收的用户／内置资源根及工具快照，从真实磁盘读取。 */
-function create_fixture(source: "user" | "builtin", name: string, body: string) {
+function create_fixture(
+  source: "user" | "builtin",
+  name: string,
+  body: string,
+  get_locale?: () => Locale,
+) {
   const disposable = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "linguagacha-skill-read-"));
   const user_root = path.join(disposable.path, "user");
   const builtin_root = path.join(disposable.path, "builtin");
@@ -121,7 +239,7 @@ function create_fixture(source: "user" | "builtin", name: string, body: string) 
       },
     ],
   };
-  const tool = create_agent_read_skill_tool(() => catalog.skills);
+  const tool = create_agent_read_skill_tool(() => catalog.skills, get_locale);
   return {
     [Symbol.dispose]: () => disposable[Symbol.dispose](),
     user_root,

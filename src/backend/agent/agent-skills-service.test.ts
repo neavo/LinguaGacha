@@ -521,4 +521,94 @@ describe("技能管理", () => {
     expect((await f.service.snapshot()).skills.every((skill) => skill.enabled)).toBe(true);
     expect(f.publish).not.toHaveBeenCalled();
   });
+
+  it("当前技能集合冻结 localizedDescriptions，且本地化描述变化时刷新快照", async () => {
+    using f = fixture();
+    f.write("user", "sample", "sample");
+    const overlay = path.join(
+      f.paths.get_agent_user_skill_dir(),
+      "sample",
+      "locales",
+      "en-US",
+      "SKILL.md",
+    );
+    fs.mkdirSync(path.dirname(overlay), { recursive: true });
+    fs.writeFileSync(overlay, "---\nname: sample\ndescription: First English\n---\nBody");
+    await f.service.refresh();
+
+    const first = f.service.get_current()[0]!;
+    expect(first.localizedDescriptions).toEqual({ "en-US": "First English" });
+    expect(Object.isFrozen(first.localizedDescriptions)).toBe(true);
+    expect(() => {
+      first.localizedDescriptions!["en-US"] = "mutated";
+    }).toThrow(TypeError);
+
+    fs.writeFileSync(overlay, "---\nname: sample\ndescription: Second English\n---\nBody");
+    await f.service.refresh();
+    expect(f.service.get_current()[0]?.localizedDescriptions).toEqual({
+      "en-US": "Second English",
+    });
+  });
+
+  it("save_file 与 change_file 编辑、移动和删除 locales 文件时立即同步 get_current", async () => {
+    using f = fixture();
+    f.write("user", "sample", "sample");
+    const skill = { source: "user" as const, name: "sample" };
+    await f.service.refresh();
+    expect(f.service.get_current()[0]?.localizedDescriptions).toBeUndefined();
+
+    // 1. 创建并保存 locales/en-US/SKILL.md，save_file 后无需手动 refresh 即生效
+    await f.service.change_file({ ...skill, operation: "create_directory", path: "locales" });
+    await f.service.change_file({ ...skill, operation: "create_directory", path: "locales/en-US" });
+    await f.service.change_file({
+      ...skill,
+      operation: "create_file",
+      path: "locales/en-US/SKILL.md",
+    });
+    const created = await f.service.read_file({ ...skill, path: "locales/en-US/SKILL.md" });
+    const saved = await f.service.save_file({
+      ...skill,
+      path: created.path,
+      revision: created.revision,
+      text: "---\nname: sample\ndescription: Saved Overlay\n---\n\nEnglish body",
+    });
+    expect(f.service.get_current()[0]?.localizedDescriptions).toEqual({
+      "en-US": "Saved Overlay",
+    });
+
+    // 2. 通过 change_file move 将外部草稿移入 locales/ja-JP/SKILL.md，立即更新缓存
+    await f.service.change_file({ ...skill, operation: "create_file", path: "draft.md" });
+    const draft = await f.service.read_file({ ...skill, path: "draft.md" });
+    await f.service.save_file({
+      ...skill,
+      path: draft.path,
+      revision: draft.revision,
+      text: "---\nname: sample\ndescription: Moved Japanese\n---\n\nJapanese body",
+    });
+    await f.service.change_file({ ...skill, operation: "create_directory", path: "locales/ja-JP" });
+    await f.service.change_file({
+      ...skill,
+      operation: "move",
+      path: "draft.md",
+      destination: "locales/ja-JP/SKILL.md",
+    });
+    expect(f.service.get_current()[0]?.localizedDescriptions).toEqual({
+      "en-US": "Saved Overlay",
+      "ja-JP": "Moved Japanese",
+    });
+
+    // 3. 通过 change_file move 移出或 delete 删除覆盖层，立即从缓存中移除
+    await f.service.change_file({
+      ...skill,
+      operation: "move",
+      path: "locales/ja-JP/SKILL.md",
+      destination: "archived-ja.md",
+    });
+    expect(f.service.get_current()[0]?.localizedDescriptions).toEqual({
+      "en-US": "Saved Overlay",
+    });
+    await f.service.change_file({ ...skill, operation: "delete", path: "locales" });
+    expect(f.service.get_current()[0]?.localizedDescriptions).toBeUndefined();
+    expect(saved.path).toBe("locales/en-US/SKILL.md");
+  });
 });

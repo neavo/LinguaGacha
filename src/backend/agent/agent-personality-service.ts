@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { resolve_app_locale } from "../../domain/app-language";
 import type { JsonRecord } from "../../domain/json";
 import type { AgentPersonality } from "../../shared/agent-personality";
 import { AppError } from "../../shared/error";
@@ -21,9 +22,11 @@ export class AgentPersonalityService {
 
   /** 返回有效正文，版本同时标识正文与是否存在用户覆盖。 */
   public read(): AgentPersonality {
-    const value = this.settings.read_setting().agent_personality;
+    const setting = this.settings.read_setting();
+    const value = setting.agent_personality;
     const override = typeof value === "string" ? value : null;
-    const body = override ?? load_agent_personality(this.paths);
+    const locale = resolve_app_locale(setting.app_language);
+    const body = override ?? load_agent_personality(this.paths, undefined, locale);
     return {
       body,
       revision: createHash("sha256")

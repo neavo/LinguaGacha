@@ -1,3 +1,7 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { providers } from "../../test/model-provider-fixture";
 import { AgentDatabaseAccess } from "../database/agent-database-access";
 import { Database } from "node:sqlite";
@@ -39,7 +43,7 @@ import {
   type ImageContent,
 } from "@earendil-works/pi-ai";
 import type { MutableModels } from "@earendil-works/pi-ai/models";
-import type { AppLanguage } from "../../domain/app-language";
+import type { AppLanguage, Locale } from "../../domain/app-language";
 import { read_json_string, type JsonRecord } from "../../domain/json";
 import type { AgentChatChange, AgentChatEvent } from "../../shared/agent";
 import * as workspace_tools from "./tools/workspace-run";
@@ -120,15 +124,35 @@ const skill_test_fixture = vi.hoisted(() => {
     skill_root,
     snapshots,
     skills,
-    loader: vi.fn(() => skills),
+    loader: vi.fn(
+      (): Array<{
+        name: string;
+        visible: boolean;
+        order?: number;
+        displayDescriptions: Partial<Record<Locale, string>>;
+        description: string;
+        localizedDescriptions?: Partial<Record<Locale, string>>;
+        content?: string;
+        filePath: string;
+        disableModelInvocation: boolean;
+      }> => skills,
+    ),
   };
 });
 const agent_resource_fixture = vi.hoisted(() => {
   const system_prompt = "system-prompt-fixture";
+  const default_system_prompt = () =>
+    `${system_prompt}\n\n{{agent_personality}}\n\nfixed-after-personality-fixture`;
+  const default_personality = () => "default-personality-fixture";
   return {
     system_prompt,
-    system_prompt_loader: vi.fn(
-      () => `${system_prompt}\n\n{{agent_personality}}\n\nfixed-after-personality-fixture`,
+    default_system_prompt,
+    default_personality,
+    system_prompt_loader: vi.fn((_paths?: unknown, _fs?: unknown, _locale?: Locale) =>
+      default_system_prompt(),
+    ),
+    personality_loader: vi.fn((_paths?: unknown, _fs?: unknown, _locale?: Locale) =>
+      default_personality(),
     ),
   };
 });
@@ -157,6 +181,7 @@ const fake_agent_state = vi.hoisted(() => ({
   length_responses_remaining: 0,
   batch_mode: false,
   media_mode: false,
+  read_skill_call: null as { id: string; name: string; path?: string } | null,
   thinking_downgrade: undefined as boolean | undefined,
   batch_request_on_retry: false,
   batch_retries: 0,
@@ -193,7 +218,7 @@ vi.mock("./agent-skills", async (import_original) => ({
 vi.mock("./agent-system-prompt", async (original) => ({
   ...(await original<typeof import("./agent-system-prompt")>()),
   load_agent_system_prompt: agent_resource_fixture.system_prompt_loader,
-  load_agent_personality: () => "default-personality-fixture",
+  load_agent_personality: agent_resource_fixture.personality_loader,
 }));
 vi.mock("./agent-model", async (original) => ({
   ...(await original<typeof import("./agent-model")>()),
@@ -340,6 +365,19 @@ function create_fake_response(context: TranscriptContext): FauxResponseStep {
   }
   const after_tool_call =
     context.messages.findLast((message) => message.role !== "system")?.role === "toolResult";
+  if (fake_agent_state.read_skill_call !== null) {
+    const { id, name, path: resource_path } = fake_agent_state.read_skill_call;
+    return after_tool_call
+      ? fauxAssistantMessage("已读取技能")
+      : fauxAssistantMessage(
+          fauxToolCall(
+            "read_skill",
+            { name, ...(resource_path === undefined ? {} : { path: resource_path }) },
+            { id },
+          ),
+          { stopReason: "toolUse" },
+        );
+  }
   if (fake_agent_state.media_mode) {
     return after_tool_call
       ? fauxAssistantMessage("识别完成")
@@ -553,6 +591,7 @@ describe("AgentService", () => {
   beforeEach(() => {
     fake_agent_state.batch_mode = false;
     fake_agent_state.media_mode = false;
+    fake_agent_state.read_skill_call = null;
     fake_agent_state.thinking_downgrade = undefined;
     fake_agent_state.batch_request_on_retry = false;
     fake_agent_state.batch_retries = 0;
@@ -586,7 +625,12 @@ describe("AgentService", () => {
       register_fake_agent_model(models, config),
     );
     skill_test_fixture.loader.mockReset().mockReturnValue(skill_test_fixture.skills);
-    agent_resource_fixture.system_prompt_loader.mockClear();
+    agent_resource_fixture.system_prompt_loader
+      .mockReset()
+      .mockImplementation(() => agent_resource_fixture.default_system_prompt());
+    agent_resource_fixture.personality_loader
+      .mockReset()
+      .mockImplementation(() => agent_resource_fixture.default_personality());
   });
 
   afterEach(async () => {
@@ -859,6 +903,125 @@ describe("AgentService", () => {
         else expect(prompt).not.toContain("custom-personality-fixture");
       }
     }
+  });
+
+  it("systemPrompt、skillsPrompt 与 read_skill 随 app_language 动态切换并尊重人格覆盖", async () => {
+    using temp_dir = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-agent-service-i18n-"));
+    const skill_root = path.join(temp_dir.path, "sample");
+    fs.mkdirSync(path.join(skill_root, "locales", "en-US", "references"), { recursive: true });
+    fs.mkdirSync(path.join(skill_root, "references"), { recursive: true });
+    const skill_file_path = path.join(skill_root, "SKILL.md");
+    fs.writeFileSync(
+      skill_file_path,
+      "---\nname: sample\ndescription: 根中文描述\n---\n\nZH SKILL BODY",
+    );
+    fs.writeFileSync(
+      path.join(skill_root, "locales", "en-US", "SKILL.md"),
+      "---\nname: sample\ndescription: EN Overlay Description\n---\n\nEN SKILL BODY",
+    );
+    fs.writeFileSync(path.join(skill_root, "references", "guide.md"), "ZH GUIDE");
+    fs.writeFileSync(
+      path.join(skill_root, "locales", "en-US", "references", "guide.md"),
+      "EN GUIDE",
+    );
+
+    agent_resource_fixture.system_prompt_loader.mockImplementation(
+      (_paths?: unknown, _fs?: unknown, locale?: Locale) =>
+        `system-${locale ?? "root"}\n\n{{agent_personality}}\n\nafter`,
+    );
+    agent_resource_fixture.personality_loader.mockImplementation(
+      (_paths?: unknown, _fs?: unknown, locale?: Locale) => `personality-${locale ?? "root"}`,
+    );
+    skill_test_fixture.loader.mockReturnValue([
+      {
+        name: "sample",
+        description: "根中文描述",
+        localizedDescriptions: { "en-US": "EN Overlay Description" },
+        visible: true,
+        displayDescriptions: {
+          "zh-CN": "根中文描述",
+          "en-US": "UI English",
+          "ja-JP": "根中文描述",
+          "ko-KR": "根中文描述",
+          "de-DE": "根中文描述",
+          "pt-BR": "根中文描述",
+        },
+        filePath: skill_file_path.replaceAll("\\", "/"),
+        disableModelInvocation: false,
+      },
+    ]);
+
+    const f = await create_service();
+    const expected_base_url = pathToFileURL(skill_root + path.sep).href;
+    // 启动预加载完成后，对话轮次直接读取缓存资源，不再重复触发提示词读盘。
+    agent_resource_fixture.system_prompt_loader.mockClear();
+    agent_resource_fixture.personality_loader.mockClear();
+
+    // 1. 默认 ZH：使用 zh-CN system/personality/description 与根 SKILL.md
+    fake_agent_state.read_skill_call = { id: "read-zh", name: "sample" };
+    await f.service.send_message({ text: "第一轮" });
+    await wait_for_idle(f.service);
+    expect(fake_agent_state.system_prompts.at(-1)).toContain("system-zh-CN\n\npersonality-zh-CN");
+    expect(fake_agent_state.system_prompts.at(-1)).toContain(
+      "<description>根中文描述</description>",
+    );
+    expect(read_tool_output(f.service, "read-zh")).toMatchObject({
+      path: "SKILL.md",
+      base_url: expected_base_url,
+      content: expect.stringContaining("ZH SKILL BODY"),
+    });
+
+    // 2. 切换 EN：system/personality/description 与 read_skill 均切换为 en-US，base_url 保持根目录
+    f.set_app_language("EN");
+    fake_agent_state.read_skill_call = { id: "read-en", name: "sample" };
+    await f.service.send_message({ text: "第二轮" });
+    await wait_for_idle(f.service);
+    expect(fake_agent_state.system_prompts.at(-1)).toContain("system-en-US\n\npersonality-en-US");
+    expect(fake_agent_state.system_prompts.at(-1)).toContain(
+      "<description>EN Overlay Description</description>",
+    );
+    expect(read_tool_output(f.service, "read-en")).toMatchObject({
+      path: "SKILL.md",
+      base_url: expected_base_url,
+      content: expect.stringContaining("EN SKILL BODY"),
+    });
+
+    // 3. 切换 JA：skillsPrompt 与 read_skill 回退 en-US，同时保留用户人格覆盖优先级
+    f.set_app_language("JA");
+    f.set_personality("custom-user-override");
+    fake_agent_state.read_skill_call = {
+      id: "read-ja-ref",
+      name: "sample",
+      path: "references/guide.md",
+    };
+    await f.service.send_message({ text: "第三轮" });
+    await wait_for_idle(f.service);
+    expect(fake_agent_state.system_prompts.at(-1)).toContain(
+      "system-ja-JP\n\ncustom-user-override",
+    );
+    expect(fake_agent_state.system_prompts.at(-1)).toContain(
+      "<description>EN Overlay Description</description>",
+    );
+    expect(read_tool_output(f.service, "read-ja-ref")).toMatchObject({
+      path: "references/guide.md",
+      base_url: expected_base_url,
+      content: "EN GUIDE",
+    });
+    expect(agent_resource_fixture.system_prompt_loader).not.toHaveBeenCalled();
+    expect(agent_resource_fixture.personality_loader).not.toHaveBeenCalled();
+
+    // 4. 本地化提示词损坏时在 load_agent_resources 启动阶段立即失败，不推迟到会话轮次
+    agent_resource_fixture.system_prompt_loader.mockImplementation(
+      (_paths?: unknown, _fs?: unknown, locale?: Locale) => {
+        if (locale === "en-US") throw new AppError("file.invalid_structure");
+        return agent_resource_fixture.default_system_prompt();
+      },
+    );
+    expect(() =>
+      load_agent_resources({
+        get_agent_system_prompt_path: () => `${skill_test_fixture.app_root}/builtin/system.md`,
+      }),
+    ).toThrow(expect.objectContaining({ code: "file.invalid_structure" }));
   });
 
   it("命令只回执最后事件 revision，且公开事件 revision 严格递增", async () => {

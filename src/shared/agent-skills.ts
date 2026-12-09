@@ -2,6 +2,7 @@ import type { AgentSkillDisplayDescriptions } from "./agent";
 
 export const AGENT_SKILL_MAIN_FILE = "SKILL.md";
 export const AGENT_SKILL_UI_FILE = "ui.json";
+export const AGENT_SKILL_LOCALES_DIR = "locales";
 const MAX_SKILL_NAME_LENGTH = 64;
 
 /** 模型目录、偏好与编辑共用单行消费值，原文件由后端保留。 */
