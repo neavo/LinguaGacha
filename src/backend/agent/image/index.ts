@@ -11,7 +11,7 @@ export {
   select_image_regions,
 } from "../../../shared/image-package";
 export { IMAGE_STATE_MEMBER, read_image_package_manifest } from "../../file/image/image-package";
-export { AGENT_IMAGE_MAX_EDGE } from "../../../shared/agent-image";
+export { AGENT_IMAGE_DEFAULT_MAX_EDGE, AGENT_IMAGE_MAX_EDGE } from "../../../shared/agent-image";
 export { ProjectAssetPathIndex } from "../../../shared/project/project-asset-paths";
 
 /** 宿主批量绘字并把图集 PNG 写入工作区临时文件，调用方合成后负责释放 sheets。 */

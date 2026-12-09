@@ -3,7 +3,7 @@ import path from "node:path";
 import { BrowserWindow, nativeImage, session, type Session } from "electron";
 import IMAGE_TEXT_RENDERER_SCRIPT from "virtual:image-text-renderer";
 import { default_native_fs as fs } from "./native-fs";
-import { run_window_task } from "./window-task";
+import { create_reusable_window_runner } from "./window-task";
 import type { ImageTextBatchPlan } from "./image-text-renderer";
 import { IMAGE_TEXT_RULES, type ImageTextHost, type ImageTextPaint } from "../shared/image-text";
 
@@ -45,60 +45,57 @@ function check_region_bitmap(
   return fits;
 }
 
-/** 批内独占隔离窗口；排队取消立即结算，活动取消等待窗口实际回收。 */
+/** 懒创建并常驻复用单个离屏透明绘字窗口；取消、异常或关闭时销毁窗口确认原生收尾。 */
 export function create_image_text_host(resources: {
   fontsDirectory: string;
 }): ImageTextHost & { dispose: () => Promise<void> } {
-  const fontPath = path.join(resources.fontsDirectory, IMAGE_TEXT_RULES.fontFile); // 按需读取随附字体，不在主进程常驻大字符串
-  let tail: Promise<unknown> = Promise.resolve(); // 前一批窗口回收后才能创建下一窗口
+  const fontPath = path.join(resources.fontsDirectory, IMAGE_TEXT_RULES.fontFile); // 绘字专用 TTF 字体路径
+  let cachedFont: Buffer | undefined; // 首次绘字时读入内存，跨批复用并在 dispose 时释放
   let browserSession: Session | undefined; // 首次绘字时懒创建独立隔离会话
-  const lifetime = new AbortController(); // 关闭宿主时中断活动及排队任务
-  const host: ImageTextHost = async (operation, signal) => {
-    const combined = signal ? AbortSignal.any([signal, lifetime.signal]) : lifetime.signal;
-    combined.throwIfAborted();
-    if (operation.pages.length === 0) return { sheets: [], pages: [] };
-    const cancelled = Promise.withResolvers<never>();
-    const cancelQueued = () => cancelled.reject(combined.reason);
-    combined.addEventListener("abort", cancelQueued, { once: true });
-    const result = tail.then(async () => {
-      combined.removeEventListener("abort", cancelQueued);
-      combined.throwIfAborted();
-      if (!browserSession) {
-        browserSession = session.fromPartition(`image-text-${randomUUID()}`, { cache: false });
-        browserSession.protocol.handle("http", (request) => {
-          const url = new URL(request.url);
-          if (url.origin !== INTERNAL_ORIGIN) return new Response(null, { status: 403 });
-          if (url.pathname === "/") {
-            return new Response(SHELL_HTML, {
-              headers: { "content-type": "text/html; charset=utf-8" },
-            });
-          }
-          if (url.pathname === "/font.ttf") {
-            const font = fs.read_file(fontPath);
-            return new Response(new Uint8Array(font), {
-              headers: { "content-type": "font/ttf" },
-            });
-          }
-          if (url.pathname === "/renderer.js") {
-            return new Response(IMAGE_TEXT_RENDERER_SCRIPT, {
-              headers: { "content-type": "text/javascript; charset=utf-8" },
-            });
-          }
-          return new Response(null, { status: 403 });
+
+  /** 按需创建并配置仅服务内部虚拟源的隔离 Chromium 会话。 */
+  const ensure_session = (): Session => {
+    if (browserSession) return browserSession;
+    browserSession = session.fromPartition(`image-text-${randomUUID()}`, { cache: false });
+    browserSession.protocol.handle("http", (request) => {
+      const url = new URL(request.url);
+      if (url.origin !== INTERNAL_ORIGIN) return new Response(null, { status: 403 });
+      if (url.pathname === "/") {
+        return new Response(SHELL_HTML, {
+          headers: { "content-type": "text/html; charset=utf-8" },
         });
-        browserSession.webRequest.onBeforeRequest((details, callback) =>
-          callback({ cancel: !details.url.startsWith(`${INTERNAL_ORIGIN}/`) }),
-        );
-        browserSession.setPermissionRequestHandler((_contents, _permission, callback) =>
-          callback(false),
-        );
       }
+      if (url.pathname === "/font.ttf") {
+        cachedFont ??= fs.read_file(fontPath);
+        return new Response(new Uint8Array(cachedFont), {
+          headers: { "content-type": "font/ttf" },
+        });
+      }
+      if (url.pathname === "/renderer.js") {
+        return new Response(IMAGE_TEXT_RENDERER_SCRIPT, {
+          headers: { "content-type": "text/javascript; charset=utf-8" },
+        });
+      }
+      return new Response(null, { status: 403 });
+    });
+    browserSession.webRequest.onBeforeRequest((details, callback) =>
+      callback({ cancel: !details.url.startsWith(`${INTERNAL_ORIGIN}/`) }),
+    );
+    browserSession.setPermissionRequestHandler((_contents, _permission, callback) =>
+      callback(false),
+    );
+    return browserSession;
+  };
+
+  const runner = create_reusable_window_runner({
+    timeoutMs: IMAGE_TEXT_RULES.batchTimeoutMs,
+    create: () => {
       const window = new BrowserWindow({
         show: false,
         transparent: true,
         backgroundColor: "#00000000",
         webPreferences: {
-          session: browserSession,
+          session: ensure_session(),
           sandbox: true,
           contextIsolation: true,
           nodeIntegration: false,
@@ -108,94 +105,101 @@ export function create_image_text_host(resources: {
       });
       window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
       window.webContents.on("will-navigate", (event) => event.preventDefault());
-      return run_window_task(window, combined, IMAGE_TEXT_RULES.batchTimeoutMs, async (step) => {
-        await step("load", () => window.loadURL(`${INTERNAL_ORIGIN}/`));
-        const debuggerPort = window.webContents.debugger;
-        debuggerPort.attach("1.3");
-        await step("transparent", () =>
-          debuggerPort.sendCommand("Emulation.setDefaultBackgroundColorOverride", {
-            color: { r: 0, g: 0, b: 0, a: 0 },
-          }),
-        );
-        const plan = (await step("layout", () =>
-          window.webContents.executeJavaScript(
-            `ImageTextRenderer.prepare_batch(${JSON.stringify(operation.pages)})`,
-          ),
-        )) as ImageTextBatchPlan;
-        const pages: ImageTextPaint[][] = operation.pages.map((page) =>
-          page.map((region) => ({ regionId: region.regionId, sheet: null })),
-        );
-        const sheets: Uint8Array[] = [];
-        for (let sheetIndex = 0; sheetIndex < plan.sheets.length; sheetIndex++) {
-          const sheet = plan.sheets[sheetIndex]!;
-          await step("mount", () =>
-            window.webContents.executeJavaScript(
-              `ImageTextRenderer.mount_sheet(${sheetIndex}); true;`,
-            ),
-          );
-          await step("viewport", () =>
-            debuggerPort.sendCommand("Emulation.setDeviceMetricsOverride", {
-              width: sheet.width,
-              height: sheet.height,
-              deviceScaleFactor: 1,
-              mobile: false,
-            }),
-          );
-          window.webContents.setZoomFactor(1);
-          // CDP 等待当前布局的合成帧并保留透明背景。
-          const capture = (await step("capture", () =>
-            debuggerPort.sendCommand("Page.captureScreenshot", {
-              format: "png",
-              fromSurface: true,
-              captureBeyondViewport: true,
-              clip: { x: 0, y: 0, width: sheet.width, height: sheet.height, scale: 1 },
-            }),
-          )) as { data: string };
-          const png = Buffer.from(capture.data, "base64");
-          const raster = nativeImage.createFromBuffer(png);
-          const size = raster.getSize();
-          if (size.width !== sheet.width || size.height !== sheet.height)
-            throw new Error("Image text requires DPR 1");
-          const bitmap = raster.toBitmap();
-          const passed = sheet.items.filter((item) => {
-            const region = operation.pages[item.pageIndex]![item.regionIndex]!;
-            return check_region_bitmap(
-              bitmap,
-              sheet.width,
-              item.rect,
-              decode_distance(region.distance),
-            );
-          });
-          if (passed.length === 0) continue; // 整张图集无合格区域时不输出空 PNG
-          const outIndex = sheets.length;
-          sheets.push(new Uint8Array(png.buffer, png.byteOffset, png.byteLength)); // 转为标准 Uint8Array 经 MessagePort 回传
-          for (const item of passed) {
-            const region = operation.pages[item.pageIndex]![item.regionIndex]!;
-            pages[item.pageIndex]![item.regionIndex] = {
-              regionId: region.regionId,
-              sheet: outIndex,
-              rect: item.rect,
-              fontSize: item.fontSize,
-            };
-          }
-        }
-        return { sheets, pages };
-      });
-    });
-    tail = result.catch(() => undefined); // 调用者接收错误，后续批仍能重新创建窗口。
-    try {
-      return await Promise.race([result, cancelled.promise]);
-    } finally {
-      combined.removeEventListener("abort", cancelQueued);
-    }
-  };
-  return Object.assign(host, {
-    dispose: async () => {
-      lifetime.abort();
-      await tail;
+      return window;
+    },
+    setup: async (window, step) => {
+      await step("load", () => window.loadURL(`${INTERNAL_ORIGIN}/`));
+      const debuggerPort = window.webContents.debugger;
+      debuggerPort.attach("1.3");
+      await step("transparent", () =>
+        debuggerPort.sendCommand("Emulation.setDefaultBackgroundColorOverride", {
+          color: { r: 0, g: 0, b: 0, a: 0 },
+        }),
+      );
+    },
+    onDispose: async () => {
+      cachedFont = undefined;
       browserSession?.protocol.unhandle("http");
       browserSession?.webRequest.onBeforeRequest(null);
       await browserSession?.clearStorageData();
+      browserSession = undefined;
     },
   });
+
+  const host: ImageTextHost = async (operation, signal) => {
+    if (runner.disposed) throw new Error("Image text host disposed.");
+    signal?.throwIfAborted();
+    if (operation.pages.length === 0) return { sheets: [], pages: [] };
+    return runner.run(signal, async (window, step) => {
+      const debuggerPort = window.webContents.debugger;
+      const plan = (await step("layout", () =>
+        window.webContents.executeJavaScript(
+          `ImageTextRenderer.prepare_batch(${JSON.stringify(operation.pages)})`,
+        ),
+      )) as ImageTextBatchPlan;
+      const pages: ImageTextPaint[][] = operation.pages.map((page) =>
+        page.map((region) => ({ regionId: region.regionId, sheet: null })),
+      );
+      const sheets: Uint8Array[] = [];
+      for (let sheetIndex = 0; sheetIndex < plan.sheets.length; sheetIndex++) {
+        const sheet = plan.sheets[sheetIndex]!;
+        await step("mount", () =>
+          window.webContents.executeJavaScript(
+            `ImageTextRenderer.mount_sheet(${sheetIndex}); true;`,
+          ),
+        );
+        await step("viewport", () =>
+          debuggerPort.sendCommand("Emulation.setDeviceMetricsOverride", {
+            width: sheet.width,
+            height: sheet.height,
+            deviceScaleFactor: 1,
+            mobile: false,
+          }),
+        );
+        window.webContents.setZoomFactor(1);
+        // CDP 等待当前布局的合成帧并保留透明背景。
+        const capture = (await step("capture", () =>
+          debuggerPort.sendCommand("Page.captureScreenshot", {
+            format: "png",
+            fromSurface: true,
+            captureBeyondViewport: true,
+            clip: { x: 0, y: 0, width: sheet.width, height: sheet.height, scale: 1 },
+          }),
+        )) as { data: string };
+        const png = Buffer.from(capture.data, "base64");
+        const raster = nativeImage.createFromBuffer(png);
+        const size = raster.getSize();
+        if (size.width !== sheet.width || size.height !== sheet.height)
+          throw new Error("Image text requires DPR 1");
+        const bitmap = raster.toBitmap();
+        const passed = sheet.items.filter((item) => {
+          const region = operation.pages[item.pageIndex]![item.regionIndex]!;
+          return check_region_bitmap(
+            bitmap,
+            sheet.width,
+            item.rect,
+            decode_distance(region.distance),
+          );
+        });
+        if (passed.length === 0) continue; // 整张图集无合格区域时不输出空 PNG
+        const outIndex = sheets.length;
+        sheets.push(new Uint8Array(png.buffer, png.byteOffset, png.byteLength)); // 转为标准 Uint8Array 经 MessagePort 回传
+        for (const item of passed) {
+          const region = operation.pages[item.pageIndex]![item.regionIndex]!;
+          pages[item.pageIndex]![item.regionIndex] = {
+            regionId: region.regionId,
+            sheet: outIndex,
+            rect: item.rect,
+            fontSize: item.fontSize,
+          };
+        }
+      }
+      await step("clear", () =>
+        window.webContents.executeJavaScript("ImageTextRenderer.clear_batch(); true;"),
+      );
+      return { sheets, pages };
+    });
+  };
+
+  return Object.assign(host, { dispose: () => runner.dispose() });
 }

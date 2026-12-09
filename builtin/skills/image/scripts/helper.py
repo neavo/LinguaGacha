@@ -4,11 +4,13 @@ import base64
 import hashlib
 import json
 import math
+import os
 import re
 import shutil
 import sys
 import threading
 import traceback
+from concurrent.futures import ThreadPoolExecutor
 from itertools import groupby
 from pathlib import Path
 
@@ -18,18 +20,20 @@ from PIL import Image
 
 # 隔离模式不含脚本目录，从技能目录导入同包模块。
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import ocr
-from channel import Channel
 import fill
+import ocr
 import repair
+from channel import Channel
 
 cv2.setNumThreads(1)
 IMAGE_SIZE, MODEL_STRIDE = 1600, 32
 CONF, IOU, MAX_DET, MAX_NMS = 0.25, 0.7, 300, 30000
 UNFRAMED_PADDING_RATIO = 0.5
-SCAN_PREVIEW_EDGE = 1600
+INSPECT_PREVIEW_EDGE = 1600  # inspect_bubble_group 与 inspect_page 的默认预览长边像素。
 TEXT_MARGIN = 2
-QA_WEBP_QUALITY = 85
+QA_WEBP_QUALITY = (
+    75  # 与全局 AGENT_IMAGE_POLICY 保持一致，QA 图送入 emitImage 时免二次压缩。
+)
 PAGE_MAX_PIXELS = 100_000_000  # 与 src/shared/image-package.ts 的单页像素预算一致。
 Image.MAX_IMAGE_PIXELS = PAGE_MAX_PIXELS
 SOURCE_FORMATS = {
@@ -260,8 +264,8 @@ def detect_text(image, channel):
     return ocr.image_detection_records(probability, *image.shape[:2])
 
 
-def recognize_text(image, box, channel):
-    """从原图裁字，竖排逆时针旋转后按高 48 像素识别。"""
+def prepare_recognition_tensor(image, box):
+    """从原图裁字并旋正，缩放为高 48 像素的识别输入张量；空框返回 None。"""
     points = np.asarray(box, np.float32)
     x0 = max(0, math.floor(points[:, 0].min()))
     y0 = max(0, math.floor(points[:, 1].min()))
@@ -269,11 +273,15 @@ def recognize_text(image, box, channel):
     y1 = min(image.shape[0], math.ceil(points[:, 1].max()))
     crop = image[y0:y1, x0:x1]
     if not crop.size:
-        return "", 0.0
+        return None
     if crop.shape[0] > crop.shape[1]:
         crop = cv2.rotate(crop, cv2.ROTATE_90_COUNTERCLOCKWISE)
-    tensor = ocr.recognition_input(crop)
-    header, payload = channel.request("recognition", tensor).result()
+    return ocr.recognition_input(crop)
+
+
+def read_recognition_text(future):
+    """核对识别应答帧并提取去空白原文。"""
+    header, payload = future.result()
     if payload:
         raise ValueError("Recognition response must not contain a payload")
     text = header.get("text")
@@ -614,9 +622,16 @@ def scan_page(spec, root, channel):
                 occupied[inner > 0] = owner
                 bubble_masks[owner] = inner
 
-    recognized = []
+    # 同页所有 OCR 候选框一次性异步入队，打满跨进程管道与推理 Worker 流水线。
+    pending_ocr = []
     for record in detect_text(image, channel):
-        text = recognize_text(image, record["box"], channel)
+        rec_tensor = prepare_recognition_tensor(image, record["box"])
+        if rec_tensor is None:
+            continue
+        pending_ocr.append((record, channel.request("recognition", rec_tensor)))
+    recognized = []
+    for record, future in pending_ocr:
+        text = read_recognition_text(future)
         if not text:
             continue
         recognized.append(
@@ -667,39 +682,22 @@ def scan_page(spec, root, channel):
     )
 
     candidates = []
-    preview = image.copy()
     for index, (kind, members, selection) in enumerate(groups, 1):
         group_id = f"r{index:04d}"
         direction = text_direction(members)
         parts = split_bubble(selection, members, direction) if kind == "bubble" else []
-        color = (30, 180, 30) if kind == "bubble" else (220, 150, 20)
         for child, (area, lines) in enumerate(parts or [(selection, members)], 1):
             rid = f"{group_id}-{child}" if parts else group_id
             candidate = _text_candidate(rid, group_id, kind, lines)
             x, y, w, h = cv2.boundingRect(area)
             save(root / "areas" / page_id / f"{rid}.png", area[y : y + h, x : x + w])
             candidates.append({**candidate, "area": [x, y, w, h]})
-            contours, _ = cv2.findContours(
-                area, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE
-            )
-            cv2.drawContours(preview, contours, -1, color, 2)
-            cv2.putText(preview, rid, (x, max(18, y)), 0, 0.55, color, 2)
-            for line in candidate["lines"]:
-                cv2.polylines(
-                    preview, [np.asarray(line["box"], np.int32)], True, color, 1
-                )
     page = dict(
         spec, width=width, height=height, orientation=orientation, candidates=candidates
-    )
-    scale = min(1.0, SCAN_PREVIEW_EDGE / max(height, width))
-    preview_path = save(
-        root / "diagnostics" / f"{page_id}.png",
-        cv2.resize(preview, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA),
     )
     return page, dict(
         pageId=page_id,
         relativePath=page["relativePath"],
-        preview=preview_path,
         records=[
             {key: candidate[key] for key in ("regionId", "group", "kind", "message")}
             for candidate in candidates
@@ -891,82 +889,84 @@ def _prepare_group(
         shape, np.uint8
     )  # 同组共用一次 LaMa 修复（含气泡越界字头/字尾）。
     margin_kernel = repair.ellipse(TEXT_MARGIN)
-    # 无框区域默认 EXCLUDED，入库仅保留排版掩码与字色，消字延迟到 QA 启用时由 editRegions 按需执行。
-    if bubble:
-        for candidate, pick, _, local, part_area in blocks:
-            rid = candidate["regionId"]
-            index = candidate["index"]
-            if mode == "transparent":
-                mask = _alpha_text_mask(image, part_area, local, 0)
-                fill_union |= mask
-                masks[rid] = (mask, mode)
+    # 所有区域（含 unframed）在入库准备时统一预生成消字补丁；unframed 初始条目仍为 EXCLUDED，未启用时原图直通。
+    for candidate, pick, _, local, part_area in blocks:
+        rid = candidate["regionId"]
+        index = candidate["index"]
+        if mode == "transparent":
+            mask = _alpha_text_mask(image, part_area, local, 0)
+            fill_union |= mask
+            masks[rid] = (mask, mode)
+            continue
+        if opaque_only:
+            local = np.where(opaque, local, 0)
+            part_area = np.where(opaque, part_area, 0)
+            if not np.any(local):
                 continue
-            if opaque_only:
-                local = np.where(opaque, local, 0)
-                part_area = np.where(opaque, part_area, 0)
-                if not np.any(local):
-                    continue
 
-            # 排版区守内缩安全轮廓，消字区额外允许擦除己方 OCR 框越出气泡但未侵犯别家的笔画。
-            boxes = [line["box"] for line in candidate["lines"]]
-            erase_scope = part_area
-            own_box_mask = cv2.dilate(
-                _box_mask(
-                    shape,
-                    [
-                        np.asarray(box_pts, np.int32) - np.array([left, top], np.int32)
-                        for box_pts in boxes
-                    ],
-                ),
-                margin_kernel,
-            )
-            safe_outer = (
-                (own_box_mask > 0)
-                & (selection == 0)
-                & ((layout_occupied == 0) | (layout_occupied == index))
-                & ~writing
-            )
-            if opaque_only:
-                safe_outer &= opaque
-            if np.any(safe_outer):
-                erase_scope = np.where(safe_outer, 255, part_area)
+        # 排版区守安全轮廓，消字区额外允许擦除己方 OCR 框越出选区但未侵犯别家的笔画。
+        boxes = [line["box"] for line in candidate["lines"]]
+        erase_scope = part_area
+        own_box_mask = cv2.dilate(
+            _box_mask(
+                shape,
+                [
+                    np.asarray(box_pts, np.int32) - np.array([left, top], np.int32)
+                    for box_pts in boxes
+                ],
+            ),
+            margin_kernel,
+        )
+        safe_outer = (
+            (own_box_mask > 0)
+            & (selection == 0)
+            & ((layout_occupied == 0) | (layout_occupied == index))
+            & ~writing
+        )
+        if opaque_only:
+            safe_outer &= opaque
+        if np.any(safe_outer):
+            erase_scope = np.where(safe_outer, 255, part_area)
 
-            if use_fill:
-                mask = part_area
-                fill_union |= mask
-                overflow_stroke = None
-                if erase_scope is not part_area:
-                    stroke = repair.text_mask(
-                        stroke_image,
-                        erase_scope,
-                        boxes,
-                        origin,
-                        light_text=dark_background,
-                    )
-                    if stroke is not None:
-                        extra = stroke & (part_area == 0)
-                        if np.any(extra):
-                            overflow_stroke = extra
-                            lama_union |= extra
-                masks[rid] = (
-                    mask if overflow_stroke is None else (mask | overflow_stroke),
-                    "fill",
+        if use_fill and bubble:
+            mask = part_area
+            fill_union |= mask
+            overflow_stroke = None
+            if erase_scope is not part_area:
+                stroke = repair.text_mask(
+                    stroke_image,
+                    erase_scope,
+                    boxes,
+                    origin,
+                    light_text=dark_background,
                 )
-                continue
-            # 笔画和框尾可越过固定邻域，最终写回仍受区域掩码约束。
-            stroke = repair.text_mask(
-                stroke_image, erase_scope, boxes, origin, light_text=dark_background
+                if stroke is not None:
+                    extra = stroke & (part_area == 0)
+                    if np.any(extra):
+                        overflow_stroke = extra
+                        lama_union |= extra
+            masks[rid] = (
+                mask if overflow_stroke is None else (mask | overflow_stroke),
+                "fill",
             )
-            if stroke is not None:
+            continue
+        # 无框区域没有封闭气泡边界，即使在纯色底上也只提取文字笔画与描边掩码，避免外扩区误伤相邻框线与插画。
+        stroke = repair.text_mask(
+            stroke_image, erase_scope, boxes, origin, light_text=dark_background
+        )
+        if stroke is not None:
+            if use_fill:
+                masks[rid] = (stroke, "fill")
+                fill_union |= stroke
+            else:
                 masks[rid] = (stroke, "lama")
                 lama_union |= stroke
 
-    # 气泡边缘只沿整个内缩掩码混合，分格沿内部切口共享同一份底图。
+    # 气泡沿内缩掩码平滑填充，无框纯底仅按笔画掩码填充，分格沿内部切口共享同一份底图。
     has_fill = np.any(fill_union)
     has_lama = np.any(lama_union)
     if has_fill and use_fill:
-        fill_area = np.where(opaque, selection, 0) if opaque_only else selection
-        repaired = fill.render_fill(image, fill_area, target)
+        repaired = fill.render_fill(image, fill_union, target)
     else:
         repaired = image.copy()
     if has_fill and mode == "transparent":
@@ -976,7 +976,7 @@ def _prepare_group(
             None  # 纯色气泡已涂白时临时同步给 LaMa 上下文，避免顺原字延出残笔。
         )
         if has_fill and use_fill:
-            filled_pixels = fill_area > 0
+            filled_pixels = fill_union > 0
             saved_fill = inference[group][filled_pixels].copy()
             inference[group][filled_pixels] = repaired[filled_pixels, :3]
         try:
@@ -1120,7 +1120,7 @@ def inspect_bubble_group(args, _channel):
     )
     image = inference_image(image)
     h, w = image.shape[:2]
-    scale = min(1.0, SCAN_PREVIEW_EDGE / max(h, w))
+    scale = min(1.0, INSPECT_PREVIEW_EDGE / max(h, w))
     preview = cv2.resize(image, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
     area = _group_area(root, page, group)
     contours, _ = cv2.findContours(area, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
@@ -1727,11 +1727,23 @@ def _write_text_layout(root, job, maximum_bytes):
     )
 
 
+def _run_pages(pages, task):
+    """内层 OpenCV 保持单线程，多页时按页数与核数限幅并行，避免线程超订。"""
+    if len(pages) <= 1:
+        for page in pages:
+            task(page)
+        return
+    with ThreadPoolExecutor(
+        max_workers=min(len(pages), os.cpu_count() or 4, 8)
+    ) as pool:
+        list(pool.map(task, pages))
+
+
 def text_layout(args, _channel):
-    """批内逐页准备绘字材料，供宿主按批消费。"""
+    """批内并行准备各页距离场与绘字材料，供宿主按批消费。"""
     root = Path(args["root"])
-    for job in args["pages"]:
-        _write_text_layout(root, job, args["maximumBytes"])
+    maximum_bytes = args["maximumBytes"]
+    _run_pages(args["pages"], lambda job: _write_text_layout(root, job, maximum_bytes))
 
 
 def _layer_destination(result, pixels, box):
@@ -1964,7 +1976,9 @@ def _draw_scaled_contours(preview, mask, origin_xy, scale, color, thickness):
     """将局部二值掩码轮廓按缩放比例叠画到预览图上。"""
     offset = np.array([[origin_xy]])
     contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-    scaled = [np.rint((contour + offset) * scale).astype(np.int32) for contour in contours]
+    scaled = [
+        np.rint((contour + offset) * scale).astype(np.int32) for contour in contours
+    ]
     cv2.drawContours(preview, scaled, -1, color, thickness, cv2.LINE_AA)
 
 
@@ -2020,7 +2034,7 @@ def inspect_page(args, _channel):
     )
     base = _matte_checker(original)
     height, width = base.shape[:2]
-    max_edge = int(args.get("maxEdge") or SCAN_PREVIEW_EDGE)
+    max_edge = int(args.get("maxEdge") or INSPECT_PREVIEW_EDGE)
     scale = min(1.0, max_edge / max(height, width))
     preview = (
         cv2.resize(
@@ -2057,7 +2071,7 @@ def inspect_page(args, _channel):
     summary = []
     for rid in target_ids:
         region = by_id[rid]
-        x, y, w, h = region["box"]
+        x, y, _, _ = region["box"]
         layout_mask = _read_packaged_area(root, page["pageId"], region)
         _draw_scaled_contours(preview, layout_mask, (x, y), scale, (40, 200, 40), 2)
         patch = region.get("patch")
@@ -2337,45 +2351,67 @@ def _save_output_image(file, image):
 
 
 def _write_text_output(root, job, sheets):
-    """单页一次合成，同时写出译图、双语双拼图与 QA 对照图；无改动且同格式页直接拷贝原字节。"""
-    source, output = Path(job["original"]), Path(job["output"])
+    """单页一次合成，按需写出译图、双语双拼图或 QA 对照图；无改动且同格式页直接拷贝原字节。"""
+    source = Path(job["original"])
+    output = Path(job["output"]) if job.get("output") else None
     # 包内坐标以扫描记录的方向为准，既有清单与补丁可按原坐标绘制。
     original, _ = load_source_image(source, orientation=job["orientation"])
     if original.shape[:2] != (job["height"], job["width"]):
         raise ValueError(f"Image dimensions do not match the package: {source}")
     layers = job.get("layers")
-    bilingual, qa = job["bilingual"], job["qa"]
+    bilingual, qa = job.get("bilingual"), job.get("qa")
     translated = original
     if layers is not None:
         translated = original.copy()
         _compose_text(translated, layers, root, sheets)
     # 双语双拼图直接使用内存中的像素，避免二次压缩。
-    _save_output_image(bilingual, np.concatenate((original, translated), axis=1))
-    if (
-        layers is None
-        and SOURCE_FORMATS[source.suffix.lower()]
-        == SOURCE_FORMATS[output.suffix.lower()]
-    ):
-        output.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(source, output)  # 原样交付，包含原始 EXIF、调色板等元数据。
-    else:
-        _save_output_image(output, translated)
-        if output.suffix.lower() not in (".png", ".bmp"):
-            translated, _ = load_source_image(output)
-    save(
-        qa["path"],
-        _qa_preview(original, translated, qa),
-        ".webp",
-        [cv2.IMWRITE_WEBP_QUALITY, QA_WEBP_QUALITY],
-    )
+    if bilingual is not None:
+        _save_output_image(bilingual, np.concatenate((original, translated), axis=1))
+    if output is not None:
+        if (
+            layers is None
+            and SOURCE_FORMATS[source.suffix.lower()]
+            == SOURCE_FORMATS[output.suffix.lower()]
+        ):
+            output.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(source, output)  # 原样交付，包含原始 EXIF、调色板等元数据。
+        else:
+            _save_output_image(output, translated)
+            if qa is not None and output.suffix.lower() not in (".png", ".bmp"):
+                translated, _ = load_source_image(output)
+    if qa is not None:
+        save(
+            qa["path"],
+            _qa_preview(original, translated, qa),
+            ".webp",
+            [cv2.IMWRITE_WEBP_QUALITY, QA_WEBP_QUALITY],
+        )
+
+
+def _preload_sheets(pages):
+    """在主线程预解码本批全部图集 PNG，供多线程只读共享避免字典竞争。"""
+    sheets = {}
+    for job in pages:
+        layers_path = job.get("layers")
+        if not layers_path:
+            continue
+        with open(layers_path, encoding="utf-8") as file:
+            layers = json.load(file)
+        for paint in layers["overlays"]:
+            sheet_path = paint["sheet"]
+            if sheet_path not in sheets:
+                sheets[sheet_path] = cv2.imdecode(
+                    np.fromfile(str(sheet_path), dtype=np.uint8), cv2.IMREAD_UNCHANGED
+                )
+    return sheets
 
 
 def text_output(args, _channel):
-    """批内逐页合成并复用图集解码缓存，使峰值解码内存保持在单页与当前批图集规模。"""
+    """批内页面级并行合成并复用预解码只读图集缓存。"""
     root = Path(args["root"])
-    sheets = {}
-    for job in args["pages"]:
-        _write_text_output(root, job, sheets)
+    pages = args["pages"]
+    sheets = _preload_sheets(pages)
+    _run_pages(pages, lambda job: _write_text_output(root, job, sheets))
 
 
 COMMANDS = {
@@ -2390,16 +2426,26 @@ COMMANDS = {
 
 if __name__ == "__main__":
     channel = Channel()
-    reader = None
+    reader = threading.Thread(target=channel.listen)
+    reader.start()
     try:
-        header, payload = channel.read()
-        args = json.loads(payload)
-        reader = threading.Thread(target=channel.listen)
-        reader.start()
-        result = COMMANDS[header["command"]](args, channel)
-        channel.write({"result": True}, json.dumps(result, ensure_ascii=False).encode())
+        while (item := channel.next_command()) is not None:
+            header, payload = item
+            try:
+                args = json.loads(payload)
+                result = COMMANDS[header["command"]](args, channel)
+                channel.write(
+                    {"result": True},
+                    json.dumps(result, ensure_ascii=False).encode(),
+                )
+            except Exception as error:  # noqa: BLE001 单条命令异常回传后继续等待下条命令或 EOF。
+                traceback.print_exc(file=sys.stderr)
+                channel.write({"error": str(error)})
         reader.join()
     except BaseException as error:
         traceback.print_exc(file=sys.stderr)
-        channel.write({"error": str(error)})
+        try:
+            channel.write({"error": str(error)})
+        except OSError:  # 管道已断开时无需二次报错。
+            pass
         sys.exit(1)

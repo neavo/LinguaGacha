@@ -113,7 +113,7 @@ await media.prepare_models();
 
 仅视频执行，纯音频跳过：
 
-1. 调用 `media.sheets(工作目录)` 生成图集，返回 `[{ file, ids }]`；按 `file` 分批用 `ws.emitImage` 查看（每次 `workspace_run` 最多 10 张），逐区间判断并按「识别时翻译」形成译文。
+1. 调用 `media.sheets(工作目录)` 生成图集，返回 `[{ file, ids }]`；按每批最多 10 张用 `await Promise.all(batch.map(({ file }) => ws.emitImage(file)))` 并发查看，逐区间判断并按「识别时翻译」形成译文。
 2. 写好 `screen` 后，调用 `media.refine(工作目录, 行号数组, { device })` 校准起止时间（窗口为原边界前后各 1 秒，明显偏离先改时间再校准），结果写回 `items.json`；`unresolved` 保留原时间，需结合原视频核对。
 
 判断范围涵盖标题、字幕卡、招牌、名片、文稿、新闻横幅，以及动态漫画的气泡、旁白、内心独白、拟声词和拟态词；竖排、倾斜、装饰字体与高瘦文字框同样判断：

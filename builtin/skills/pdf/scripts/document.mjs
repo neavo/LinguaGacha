@@ -55,14 +55,20 @@ export function read_pdf_document(bytes) {
   }
 }
 
-/** 从独立字节打开原稿，供单页调查和预览。 */
-export function render_pdf_page(bytes, request) {
+/** 复用单次打开的文档批量渲染多页或裁剪区域，避免重复解析整本 PDF。 */
+export function render_pdf_pages(bytes, requests) {
+  if (!requests.length) return [];
   const pdf = new mupdf.PDFDocument(bytes);
   try {
-    return render_pdf_page_from_document(pdf, request);
+    return requests.map((request) => render_pdf_page_from_document(pdf, request));
   } finally {
     pdf.destroy();
   }
+}
+
+/** 从独立字节打开原稿渲染单页，供单页调查和预览。 */
+export function render_pdf_page(bytes, request) {
+  return render_pdf_pages(bytes, [request])[0];
 }
 
 /** 包内批量渲染复用同一文档，只分配目标裁剪区域的像素。 */

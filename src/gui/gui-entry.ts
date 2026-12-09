@@ -14,7 +14,7 @@ import path from "node:path";
 import * as AppErrors from "../shared/error";
 import { create_pdf_host } from "../native/pdf-host";
 import { create_image_text_host } from "../native/image-text-host";
-import { prepare_agent_image } from "../native/agent-image-host";
+import { create_agent_image_host } from "../native/agent-image-host";
 import type { BackendRuntimeReady } from "../shared/backend-runtime";
 import { register_desktop_ipc_handlers } from "./shell/desktop-ipc-host";
 import { pick_save_path } from "./shell/path-dialog";
@@ -90,6 +90,7 @@ export function run_gui_entry(options: GuiEntryOptions): void {
       .catch((error: unknown) => console.warn("旧发行资源目录清理失败。", error));
   const pdf_host = create_pdf_host(app_resources);
   const image_text_host = create_image_text_host(app_resources);
+  const agent_image_host = create_agent_image_host();
   const backend_runtime = new BackendRuntimeClient({
     workerEntryUrl: options.backendRuntimeWorkerEntryUrl,
     appRoot: app_root,
@@ -97,7 +98,7 @@ export function run_gui_entry(options: GuiEntryOptions): void {
     resources: app_resources,
     pdfHost: pdf_host,
     imageTextHost: image_text_host,
-    imageHost: prepare_agent_image,
+    imageHost: agent_image_host,
     resolveProxy: (url) => session.defaultSession.resolveProxy(url),
     openDirectory: open_directory,
     pickSavePath: async (default_name) => {
@@ -195,6 +196,7 @@ export function run_gui_entry(options: GuiEntryOptions): void {
           () => backend_runtime.stop(),
           () => pdf_host.dispose(),
           () => image_text_host.dispose(),
+          () => agent_image_host.dispose(),
           () => desktop_update_service?.dispose(),
           () => update_http_client?.dispose(),
           () => tray_host?.dispose(),

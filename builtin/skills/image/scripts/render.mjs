@@ -4,7 +4,7 @@ import path from "node:path";
 import { pixels } from "./inference.mjs";
 
 import {
-  AGENT_IMAGE_MAX_EDGE,
+  AGENT_IMAGE_DEFAULT_MAX_EDGE,
   IMAGE_TEXT_RULES,
   ProjectAssetPathIndex,
   read_image_font_sizes,
@@ -14,12 +14,24 @@ import {
   select_image_regions,
 } from "@lg/image";
 
-const MAX_BATCH_PAGES = 10; // 素材预算允许时，与 QA 的 10 页分组对齐。
-const MAX_BATCH_BYTES = 64_000_000;
+const MAX_BATCH_PAGES = 10; // 素材预算允许时，与 QA 分组对齐。
+const MAX_BATCH_BYTES = 64_000_000; // 单批预估素材与距离场载荷上限，防止撑大跨进程帧。
+const RENDER_MODES = new Set(["all", "qa", "deliver"]); // 允许的产出模式：全部、仅 QA 或仅交付。
 
-/** 从同一份快照生成译图、双语双拼图和整页对照。所有目标页成功后才发布目录。 */
-export async function render({ asset_path, source, input, output, pageIds, fontSizes }) {
+/** 从同一份快照按模式生成译图、双语双拼图或 QA 对照图。所有目标页成功后才发布目录。 */
+export async function render({
+  asset_path,
+  source,
+  input,
+  output,
+  pageIds,
+  fontSizes,
+  mode = "all",
+}) {
   if (!/\.image$/iu.test(asset_path)) throw new Error("Expected an .image asset path");
+  if (!RENDER_MODES.has(mode)) throw new Error(`Invalid image render mode: ${String(mode)}`);
+  const emitDeliver = mode !== "qa";
+  const emitQa = mode !== "deliver";
   const assetRoot = asset_path.replaceAll("\\", "/").slice(0, -".image".length);
   const { book, records } = read_image_package_manifest(source);
   let pages = book.pages;
@@ -38,12 +50,12 @@ export async function render({ asset_path, source, input, output, pageIds, fontS
   );
   const sizes = fontSizes === undefined ? new Map() : read_image_font_sizes(book, fontSizes);
   const byPage = Map.groupBy(writeback, ({ pageId }) => pageId);
-  // QA 追加扩展名后可能产生译图目录里没有的文件与目录冲突。
-  const outputPaths = new ProjectAssetPathIndex();
-  const qaPaths = new ProjectAssetPathIndex();
+  // 仅校验本次实际产出的路径冲突；QA 追加扩展名后可能产生译图目录里没有的文件与目录冲突。
+  const outputPaths = emitDeliver ? new ProjectAssetPathIndex() : null;
+  const qaPaths = emitQa ? new ProjectAssetPathIndex() : null;
   for (const { relativePath } of pages) {
-    outputPaths.add(`${assetRoot}/${relativePath}`);
-    qaPaths.add(`${relativePath}.webp`);
+    outputPaths?.add(`${assetRoot}/${relativePath}`);
+    qaPaths?.add(`${relativePath}.webp`);
   }
 
   const target = path.resolve(output);
@@ -74,7 +86,14 @@ export async function render({ asset_path, source, input, output, pageIds, fontS
         const composition = [];
         for (const plan of batch) {
           composition.push(
-            await prepare_composition(plan, paintsByPlan.get(plan) ?? [], sheets, paths),
+            await prepare_composition(
+              plan,
+              paintsByPlan.get(plan) ?? [],
+              sheets,
+              paths,
+              emitDeliver,
+              emitQa,
+            ),
           );
         }
         await pixels("text_output", { root: source, pages: composition });
@@ -101,9 +120,13 @@ export async function render({ asset_path, source, input, output, pageIds, fontS
     );
     await rename(stage, target);
     return {
-      output_path: path.join(target, "translated"),
-      bilingual_output_path: path.join(target, "bilingual"),
-      qa_path: path.join(target, "qa"),
+      ...(emitDeliver
+        ? {
+            output_path: path.join(target, "translated"),
+            bilingual_output_path: path.join(target, "bilingual"),
+          }
+        : {}),
+      ...(emitQa ? { qa_path: path.join(target, "qa") } : {}),
       report: { path: path.join(target, "report.json"), pages: files.length, summary },
     };
   } finally {
@@ -191,6 +214,8 @@ async function prepare_composition(
   pagePaints,
   sheets,
   paths,
+  emitDeliver,
+  emitQa,
 ) {
   const paints = new Map(pagePaints.map((paint) => [paint.regionId, paint]));
 
@@ -216,19 +241,27 @@ async function prepare_composition(
     width: page.width,
     height: page.height,
     orientation: page.orientation,
-    output: path.join(paths.stage, "translated", report.path),
-    bilingual: path.join(paths.stage, "bilingual", report.path),
-    qa: {
-      path: path.join(paths.stage, "qa", report.qa),
-      maxEdge: AGENT_IMAGE_MAX_EDGE,
-      marks: report.entries
-        .filter(({ reason }) => reason)
-        .map(({ regionId, reason }) => ({
-          regionId,
-          box: regions.get(regionId).box,
-          warning: reason === "translation_incomplete",
-        })),
-    },
+    ...(emitDeliver
+      ? {
+          output: path.join(paths.stage, "translated", report.path),
+          bilingual: path.join(paths.stage, "bilingual", report.path),
+        }
+      : {}),
+    ...(emitQa
+      ? {
+          qa: {
+            path: path.join(paths.stage, "qa", report.qa),
+            maxEdge: AGENT_IMAGE_DEFAULT_MAX_EDGE,
+            marks: report.entries
+              .filter(({ reason }) => reason)
+              .map(({ regionId, reason }) => ({
+                regionId,
+                box: regions.get(regionId).box,
+                warning: reason === "translation_incomplete",
+              })),
+          },
+        }
+      : {}),
   };
   if (patches.length) {
     // 字层写入文件，避免 PNG 数据超过 Python 通道的帧上限。
