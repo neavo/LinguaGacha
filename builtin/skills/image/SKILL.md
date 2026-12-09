@@ -165,7 +165,7 @@ for (const asset of generated.writeback?.files ?? []) {
 
 ## QA 集中视觉复核
 
-按 `report.json` 的 `files` **每组不超过 5 页**逐组核验并落盘进度（严禁超组堆图；调用 `ws.emitImage` 不得调低 `maxEdge` 以免糊掉细字；同组多张图用 `await Promise.all(files.map((file) => ws.emitImage(file)))` 并发发送）：
+按 `report.json` 的 `files` **每组不超过 10 页** 逐组核验并落盘进度（调用 `ws.emitImage` 不得调低 `maxEdge` 以免糊掉细字，同组多张图用 `await Promise.all(files.map((file) => ws.emitImage(file)))` 并发发送）：
 
 1. **筛查报告与建立映射**：用 `row` 对齐工程快照中的 `item_id`、`src`、`dst` 与 `status`，并列出三类必查清单：
    - 带 `reason` 的失败项。
@@ -176,7 +176,7 @@ for (const asset of generated.writeback?.files ?? []) {
    - **标记框、排版与分格**：核对黄框（待译）、红框（消字或排版失败）、异常字号、错行、跨框线与多气泡合排。
    - **消字与 OCR**：核对残字、网点破损、涂抹、透明边缘及 OCR 错漏黏连。
 3. **合批修复与复核**：
-   - 无框正文启用、杂项排除、译文与断行调整均为纯条目变更，**无需修改 `.image` 包**；整册核验结束后合并提交一次 `items.updates`，再对受影响页执行一次 `mode: 'qa'` 选页复核。
+   - 无框正文启用、杂项排除、译文与断行调整均为纯条目变更，**无需修改 `.image` 包**，整册核验结束后合并提交一次 `items.updates`，再对受影响页执行一次 `mode: 'qa'` 选页复核。
    - 仅当出现残边残字、掩码不足、漏检、`erase_failed`、拆合气泡或固定字号／字色时才走「异常修复分支」，同样按资产合批一次修改并替换，避免反复换包。
    - 每完成一组或一册复核后更新 `work/image/qa-progress.json`（如 `{ "checked": 20 }`），中断恢复从未检组继续。
 4. **终稿出图**：全部资产通过复核并提交最终变更后，按 `mode: 'deliver'` 执行一次整册出图进入交付。
