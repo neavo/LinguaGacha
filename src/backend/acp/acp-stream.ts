@@ -21,6 +21,7 @@ import {
   neutralize_slash_commands,
   normalize_acp_usage,
   to_acp_prompt_blocks,
+  type AcpPromptBlock,
   type AcpPromptResult,
 } from "./acp-client";
 import { open_mcp_bridge } from "./acp-mcp-bridge";
@@ -60,17 +61,17 @@ function truncate_utf8(text: string, max_bytes: number, head_share: number) {
 }
 
 /** 从最新文本块向前分配预算。当前输入发生裁剪后，余量不再用于回放。 */
-function limit_current_input(blocks: ReturnType<typeof to_acp_prompt_blocks>) {
+function limit_current_input(blocks: AcpPromptBlock[]) {
   let remaining_bytes = PROMPT_MAX_BYTES;
   for (let i = blocks.length - 1; i >= 0; i--) {
     const block = blocks[i]!;
-    if (block.text === undefined) continue; // 图片作为独立的 ACP 块发送。
+    if (block.type !== "text") continue; // 媒体块独立发送，不挤占文本字节预算。
     const bytes = Buffer.byteLength(block.text);
     if (bytes > remaining_bytes) {
       const text = truncate_utf8(block.text, remaining_bytes, CURRENT_INPUT_HEAD_SHARE);
       return {
         blocks: [
-          ...blocks.slice(0, i).filter((earlier) => earlier.text === undefined),
+          ...blocks.slice(0, i).filter((earlier) => earlier.type !== "text"),
           ...(text ? [{ ...block, text }] : []),
           ...blocks.slice(i + 1),
         ],
@@ -122,16 +123,16 @@ function replay_message(message: ReplayMessage, tool_calls?: ReadonlyMap<string,
 function handoff_result_blocks(
   calls: readonly ToolCall[],
   trailing: readonly ReplayMessage[],
-): ReturnType<typeof to_acp_prompt_blocks> | undefined {
+): AcpPromptBlock[] | undefined {
   const by_id = new Map(calls.map((call) => [call.id, call]));
   const seen = new Set<string>();
-  const blocks: ReturnType<typeof to_acp_prompt_blocks> = [];
+  const blocks: AcpPromptBlock[] = [];
   for (const message of trailing) {
     if (message.role === "toolResult") {
       seen.add(message.toolCallId);
       const header = tool_result_header(message, by_id.get(message.toolCallId));
       const texts: string[] = [];
-      const images: ReturnType<typeof to_acp_prompt_blocks> = [];
+      const images: AcpPromptBlock[] = [];
       for (const part of message.content) {
         if (part.type === "image")
           images.push({ type: "image", mimeType: part.mimeType, data: part.data });
@@ -151,7 +152,7 @@ function handoff_result_blocks(
 }
 
 /** 冷启动先给当前请求留足字节，再装入摘要和连续的最近历史。 */
-function prompt_blocks(transcript: ReplayMessage[], offset: number) {
+function prompt_blocks(transcript: ReplayMessage[], offset: number): AcpPromptBlock[] {
   const messages = offset ? transcript.slice(offset) : transcript;
   // 暖会话的用户增量与单条摘要请求都走直发，冷态多轮历史需要回放。
   const direct = (offset > 0 || messages.length === 1) && messages.every((m) => m.role === "user");
@@ -223,7 +224,7 @@ function prompt_blocks(transcript: ReplayMessage[], offset: number) {
     .join("\n");
   return [
     { type: "text", text: replay },
-    ...(instruction ? [{ type: "text", text: instruction }] : []),
+    ...(instruction ? [{ type: "text" as const, text: instruction }] : []),
     ...current,
   ];
 }
@@ -531,7 +532,7 @@ class Binding {
     offset: number,
     model: string,
     level: string,
-    override_blocks?: ReturnType<typeof to_acp_prompt_blocks>,
+    override_blocks?: AcpPromptBlock[],
   ) {
     await (this.setup ??= this.initialize());
     const client = this.lease!.client;
@@ -592,7 +593,7 @@ class Binding {
     clearTimeout(this.tool_timer);
     clearTimeout(this.handoff_timer);
     this.handoff_timer = undefined;
-    let handoff_blocks: ReturnType<typeof to_acp_prompt_blocks> | undefined;
+    let handoff_blocks: AcpPromptBlock[] | undefined;
     if (!reset && this.handoff) {
       const { calls } = this.handoff;
       this.handoff = undefined;

@@ -1,6 +1,6 @@
 import { PassThrough } from "node:stream";
 import { expect, it, vi } from "vitest";
-import { AcpClient, model_options } from "./acp-client";
+import { AcpClient, model_options, to_acp_prompt_blocks } from "./acp-client";
 import type { AcpProcess } from "./acp-process";
 
 function connect(
@@ -280,4 +280,57 @@ it("写端报错或关闭时仍接收 stdout 末帧，忽略反向请求且退�
   } finally {
     vi.useRealTimers();
   }
+});
+
+it("按握手能力发送音频与视频资源块，并将 JSON-RPC 参数错误标为不可重试", async () => {
+  const blocks = to_acp_prompt_blocks([
+    { type: "audio", mime_type: "audio/mpeg", data: "YXVk" },
+    { type: "video", mime_type: "video/mp4", data: "dmlk" },
+  ]);
+
+  const legacy = connect();
+  const legacy_init = legacy.client.initialize("test", new AbortController().signal);
+  send(legacy.stdout, { id: request(legacy.stdin).id, result: { protocolVersion: 1 } });
+  await legacy_init;
+  for (const block of blocks) {
+    await expect(
+      legacy.client.prompt("session", [block], new AbortController().signal, () => {}),
+    ).rejects.toMatchObject({
+      code: "model.provider_failed",
+      diagnostic_context: { retryable: false },
+    });
+  }
+  expect(legacy.stdin.read()).toBeNull();
+
+  const { client, stdin, stdout } = connect();
+  const init = client.initialize("test", new AbortController().signal);
+  send(stdout, {
+    id: request(stdin).id,
+    result: {
+      protocolVersion: 1,
+      agentCapabilities: { promptCapabilities: { audio: true, embeddedContext: true } },
+    },
+  });
+  await init;
+
+  const sent = client.prompt("session", blocks, new AbortController().signal, () => {});
+  const prompt_rpc = request(stdin);
+  expect(prompt_rpc).toMatchObject({
+    method: "session/prompt",
+    params: {
+      sessionId: "session",
+      prompt: [
+        { type: "audio", mimeType: "audio/mpeg", data: "YXVk" },
+        {
+          type: "resource",
+          resource: { uri: "attachment://media-1", mimeType: "video/mp4", blob: "dmlk" },
+        },
+      ],
+    },
+  });
+  send(stdout, { id: prompt_rpc.id, error: { code: -32602, message: "media exceeds 20MB limit" } });
+  await expect(sent).rejects.toMatchObject({
+    code: "model.provider_failed",
+    diagnostic_context: { provider_code: -32602, retryable: false },
+  });
 });
