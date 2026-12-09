@@ -29,7 +29,7 @@ import { type LogWindowHost } from "./shell/log-window-host";
 import { install_main_fatal_error_handler } from "./shell/main-fatal-error-handler";
 import { try_show_native_error_dialog } from "./shell/native-error-dialog";
 import { create_renderer_process_diagnostics_registry } from "./shell/renderer-process-diagnostics";
-import { send_desktop_active_ping } from "./shell/desktop-active-ping";
+import { create_desktop_active_ping, type DesktopActivePing } from "./shell/desktop-active-ping";
 import { DesktopUpdateService } from "./shell/desktop-update-service";
 import { BackendRuntimeClient } from "./runtime/backend-runtime-client";
 import { default_native_fs } from "../native/native-fs";
@@ -47,7 +47,6 @@ export function run_gui_entry(options: GuiEntryOptions): void {
     app.exit(0);
     return;
   }
-  const active_ping_controller = new AbortController(); // 退出时取消上报，不等待统计请求。
   let tray_host: DesktopTrayHost | null = null;
   const desktop_bundle_dir = options.desktopBundleDir;
   configure_renderer_public_path(desktop_bundle_dir);
@@ -64,6 +63,7 @@ export function run_gui_entry(options: GuiEntryOptions): void {
   let log_window_host: LogWindowHost | null = null; // 日志窗口由独立宿主管理，避免主窗口生命周期和日志诊断窗口互相持有复杂状态
   let desktop_update_service: DesktopUpdateService | null = null; // 更新下载和启动副作用只在 main 的单一服务入口执行
   let update_http_client: ProxyHttpClient | null = null; // 更新专用 HTTP/1.1 连接池，规避 Chromium HTTP/2 单连接多路复用限制
+  let active_ping: DesktopActivePing | null = null; // 活跃上报与窗口焦点生命周期绑定，退出时统一取消
   let shutdown_promise: Promise<void> | null = null; // 所有退出请求等待同一次清理与退出动作
 
   /**
@@ -191,7 +191,7 @@ export function run_gui_entry(options: GuiEntryOptions): void {
         const failures: unknown[] = [];
         // 逐项等待，任一资源释放失败仍继续清理后续资源。
         for (const close of [
-          () => active_ping_controller.abort(),
+          () => active_ping?.dispose(),
           () => backend_runtime.stop(),
           () => pdf_host.dispose(),
           () => image_text_host.dispose(),
@@ -303,11 +303,15 @@ export function run_gui_entry(options: GuiEntryOptions): void {
       app.on("activate", open);
       open();
       if (app.isPackaged) {
-        void send_desktop_active_ping({
+        active_ping = create_desktop_active_ping({
           version: backend_start_result.appVersion,
-          readLanguage: async () => language,
-          signal: active_ping_controller.signal,
+          readLanguage: () => backend_runtime.readAppLanguage(),
         });
+        // 仅在窗口获得焦点时检查跨日补报或冷却后有限补试，不设后台轮询。
+        app.on("browser-window-focus", () => {
+          void active_ping?.trigger();
+        });
+        void active_ping.trigger(language);
       }
     } catch (error) {
       try {
