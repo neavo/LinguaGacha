@@ -3,6 +3,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { LocaleProvider } from "@frontend/app/locale/locale-provider";
 import { TooltipProvider } from "@frontend/widgets/tooltip";
+import { create_agent_skill_display_descriptions } from "@shared/agent";
 import type { AgentSkillEntry, AgentSkillIdentity } from "@shared/agent-skills";
 import { SkillsPage } from "./page";
 import { zh_cn_knowledge_page } from "@shared/i18n/resources/zh-CN/knowledge-page";
@@ -53,14 +54,9 @@ function skill(name: string, source: "builtin" | "user"): AgentSkillEntry {
     name,
     source,
     enabled: true,
-    displayDescriptions: {
-      "zh-CN": "描述",
+    displayDescriptions: create_agent_skill_display_descriptions("描述", {
       "en-US": "Description",
-      "de-DE": "Beschreibung",
-      "ja-JP": "説明",
-      "ko-KR": "설명",
-      "pt-BR": "Descrição",
-    },
+    }),
   };
 }
 

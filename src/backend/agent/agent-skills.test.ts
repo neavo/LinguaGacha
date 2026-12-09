@@ -4,7 +4,7 @@ import path from "node:path";
 
 import { describe, expect, it, vi } from "vitest";
 
-import { LOCALES } from "../../domain/app-language";
+import { create_agent_skill_display_descriptions } from "../../shared/agent";
 import { AppPathService } from "../app/app-path-service";
 import { default_native_fs } from "../../native/native-fs";
 import { format_agent_skills_for_system_prompt, load_agent_skills } from "./agent-skills";
@@ -222,7 +222,7 @@ describe("Agent skill 加载", () => {
         name: "valid",
         description: "合法能力",
         visible: true,
-        displayDescriptions: Object.fromEntries(LOCALES.map((locale) => [locale, "合法能力"])),
+        displayDescriptions: create_agent_skill_display_descriptions("合法能力"),
 
         filePath: expect.stringMatching(/\/valid\/SKILL\.md$/u),
         disableModelInvocation: false,
@@ -231,7 +231,7 @@ describe("Agent skill 加载", () => {
         name: "manual",
         description: "手动能力",
         visible: true,
-        displayDescriptions: Object.fromEntries(LOCALES.map((locale) => [locale, "手动能力"])),
+        displayDescriptions: create_agent_skill_display_descriptions("手动能力"),
 
         filePath: expect.stringMatching(/\/manual\/SKILL\.md$/u),
         disableModelInvocation: true,
@@ -318,7 +318,7 @@ describe("Agent skill 加载", () => {
 
     expect(skills[0]).toMatchObject({
       visible: true,
-      displayDescriptions: Object.fromEntries(LOCALES.map((locale) => [locale, "默认描述"])),
+      displayDescriptions: create_agent_skill_display_descriptions("默认描述"),
     });
     expect(warning).toHaveBeenCalledWith(
       expect.any(String),
@@ -351,7 +351,7 @@ describe("Agent skill 加载", () => {
       description: "内部能力",
 
       visible: false,
-      displayDescriptions: Object.fromEntries(LOCALES.map((locale) => [locale, "内部能力"])),
+      displayDescriptions: create_agent_skill_display_descriptions("内部能力"),
     });
     expect(warning).not.toHaveBeenCalled();
   });

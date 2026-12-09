@@ -1,0 +1,100 @@
+import { zh_cn_proofreading_page } from "../zh-CN/proofreading-page";
+import type { LocaleMessageSchema } from "../../types";
+
+export const vi_vn_proofreading_page = {
+  select_files: "Chọn tệp",
+  title: "Hiệu đính",
+  action: {
+    files: "Tệp",
+    filter: "Lọc",
+    replace_all: "Thay thế tất cả",
+    retranslate: "Dịch lại",
+    clear_translation: "Xóa bản dịch",
+    clear_translation_keep_status: "Xóa và giữ trạng thái",
+    clear_and_reset_status: "Xóa và đặt lại trạng thái",
+    set_translation_status: "Đặt trạng thái dịch",
+    view_context: "Ngữ cảnh",
+    raw_data: "Dữ liệu gốc",
+    edit_item: "Sửa mục này",
+    back: "Quay lại",
+  },
+  fields: {
+    status: "Trạng thái",
+    source: "Nguyên văn",
+    translation: "Bản dịch",
+  },
+  search: {
+    placeholder: "Tìm kiếm …",
+    clear: "Xóa",
+    replace_placeholder: "Thay thế …",
+    replace_clear: "Xóa",
+    regex: "Regex",
+    regex_tooltip_label: "Chế độ regex",
+    scope: {
+      label: "Phạm vi",
+      tooltip_label: "Phạm vi tìm kiếm",
+      all: "Tất cả",
+    },
+  },
+  status: {
+    excluded: "Đã loại trừ",
+    rule_skipped: "Bỏ qua theo quy tắc",
+    non_target_source_language: "Không phải ngôn ngữ nguồn",
+  },
+  warning: {
+    foreign_char_residue: "Còn sót ký tự nước ngoài",
+    text_preserve: "Bảo vệ văn bản thất bại",
+    similarity: "Độ giống cao",
+    glossary: "Chưa áp dụng thuật ngữ",
+    punctuation_mismatch: "Cấu trúc dấu câu không khớp",
+    line_count_mismatch: "Số dòng không khớp",
+  },
+  glossary: {
+    applied: "Đã áp dụng thuật ngữ",
+    partial: "Áp dụng thuật ngữ một phần",
+    missing: "Chưa áp dụng thuật ngữ",
+  },
+  tooltip: {
+    save_translation_status: "Lưu thay đổi cũng sẽ cập nhật trạng thái dịch",
+    warning_title: "Cảnh báo",
+  },
+  ungrouped_file: "Chưa phân nhóm",
+  no_files: "Dự án này chưa có tệp nào",
+  filter: {
+    translated_group: "Đã dịch",
+    unfinished_group: "Chưa xong",
+    not_required_group: "Không cần dịch",
+    select_all: "Tất cả",
+    select_group: "Chọn tất cả",
+    deselect_group: "Bỏ chọn",
+    search_placeholder: "Lọc …",
+    glossary_detail: "Thuật ngữ bị sót",
+    without_glossary_miss: "Không có thuật ngữ hoặc đã áp dụng hết",
+    no_warning: "Không có cảnh báo",
+    no_glossary_error: "Không có dữ liệu hợp lệ …",
+  },
+  context: {
+    loading: "Đang tải ngữ cảnh …",
+  },
+  raw_data: {
+    loading: "Đang tải dữ liệu gốc …",
+  },
+  confirm: {
+    retranslate_description: "Xác nhận dịch lại {COUNT} mục …?",
+    clear_translation_description: "Xác nhận xóa bản dịch của {COUNT} mục …?",
+  },
+  feedback: {
+    selection_failed: "Đọc vùng chọn thất bại …",
+    replace_failed: "Thay thế thất bại …",
+    retranslate_failed: "Dịch lại thất bại …",
+    clear_translation_failed: "Xóa bản dịch thất bại …",
+    replace_done: "Thay thế xong: đã đổi {N} mục",
+    replace_no_change: "Không có nội dung để thay thế",
+    no_match: "Không tìm thấy kết quả",
+    regex_invalid: "Biểu thức chính quy không hợp lệ",
+    clear_translation_success: "Đã xóa bản dịch của {COUNT} mục",
+    clear_translation_and_reset_status_success:
+      "Đã xóa bản dịch và đặt lại trạng thái cho {COUNT} mục",
+    set_status_success: "Đã đặt {COUNT} mục thành {STATUS}",
+  },
+} satisfies LocaleMessageSchema<typeof zh_cn_proofreading_page>;

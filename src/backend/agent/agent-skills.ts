@@ -11,7 +11,10 @@ import {
 } from "../../domain/agent-skill-settings";
 import type { AgentSkillSource } from "../../shared/agent-skills";
 import { default_native_fs, type NativeFs } from "../../native/native-fs";
-import type { AgentSkillDisplayDescriptions } from "../../shared/agent";
+import {
+  create_agent_skill_display_descriptions,
+  type AgentSkillDisplayDescriptions,
+} from "../../shared/agent";
 import { LOCALES } from "../../domain/app-language";
 import type { AppPathService } from "../app/app-path-service";
 import type { LogManager } from "../log/log-manager";
@@ -278,9 +281,7 @@ function load_skill_ui(
   const fallback = {
     visible: true,
     userManageable: true,
-    displayDescriptions: Object.fromEntries(
-      LOCALES.map((locale) => [locale, skill.description]),
-    ) as AgentSkillDisplayDescriptions,
+    displayDescriptions: create_agent_skill_display_descriptions(skill.description),
   };
   const file_path = path.join(path.dirname(skill.filePath), AGENT_SKILL_UI_FILE);
   let text: string;
