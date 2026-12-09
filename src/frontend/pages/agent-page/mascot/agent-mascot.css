@@ -5,7 +5,7 @@
   bottom: calc(100% + var(--mascot-dock-lift, 0px));
   height: 0;
   pointer-events: none;
-  z-index: 1;
+  z-index: 2; /* 始终位于常驻页面控件之前，让位于拖放遮罩与弹出菜单等瞬时浮层。 */
   transition:
     bottom 160ms ease,
     inset-inline 160ms ease,
@@ -15,11 +15,6 @@
 /* 停靠到输入队列顶边时对齐队列左右边界（36px 侧轨 + 8px 间距），避免双脚悬空。 */
 .agent-mascot-rail[data-docked="queue"] {
   inset-inline: 44px 48px;
-}
-
-/* 拎起与自由落体期间越过状态区，避免穿过状态条背后；落地后恢复退让。 */
-.agent-mascot-rail[data-elevated="true"] {
-  z-index: 3;
 }
 
 /* 决策卡片切换期间底部区域启用 overflow: clip，淡隐横轨避免头顶瞬时裁切。 */

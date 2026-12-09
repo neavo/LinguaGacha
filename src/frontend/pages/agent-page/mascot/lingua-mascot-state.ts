@@ -322,11 +322,10 @@ export function resolve_mascot_bubble(
     speech: MascotSpeech | null;
     show_star: boolean;
     active_tip: MascotTip | null;
-    elevated: boolean;
     now: number;
   }>,
 ): MascotBubble | null {
-  if (options.elevated) return null;
+  if (options.pose === "dragging") return null;
   const active_kind = resolve_active_speech_kind(
     options.pose,
     options.interaction,
