@@ -46,13 +46,13 @@ it("真实 Chromium 保持排版、像素门禁和取消回收", async () => {
           fontsDirectory: inject("appResources").fontsDirectory,
         })});
         try {
-          function region(direction, text, color = [255,255,255], width = 64, height = 76,
+          function region(direction, text, color = [0,0,0], width = 64, height = 76,
             distanceAt = (x,y) => Math.min(x+1,y+1,width-x,height-y)) {
             const distance = Buffer.alloc(width*height*4);
             for(let y=0;y<height;y++)for(let x=0;x<width;x++)distance.writeFloatLE(distanceAt(x,y),(y*width+x)*4);
-            return {regionId:'r1',text,direction,backgroundColor:color,size:[width,height],distance:distance.toString('base64')};
+            return {regionId:'r1',text,direction,textColor:color,size:[width,height],distance:distance.toString('base64')};
           }
-          function single(direction, text, color = [255,255,255], width = 64, height = 76,
+          function single(direction, text, color = [0,0,0], width = 64, height = 76,
             distanceAt = (x,y) => Math.min(x+1,y+1,width-x,height-y)) {
             return {kind:'render_image_text',pages:[[region(direction,text,color,width,height,distanceAt)]]};
           }
@@ -62,7 +62,10 @@ it("真实 Chromium 保持排版、像素门禁和取消回收", async () => {
           }
           const samples = [
             region('horizontal-tb','中文「你好！」'),
-            region('horizontal-tb','New York\\n\\ncafé', [0,0,0]),
+            region('horizontal-tb','New York\\n\\ncafé', [255,255,255]),
+            // 彩色字按原 RGB 绘制，并按自身亮度匹配反色描边（橙黄配黑边、鲜红配白边）。
+            region('horizontal-tb','指令', [255,162,0]),
+            region('horizontal-tb','警告', [214,65,87]),
             // 应用字体缺少字形时沿用 Chromium 系统字体回退，并继续执行最终像素门禁。
             region('horizontal-tb','A😀中文'),
           ];
@@ -83,7 +86,7 @@ it("真实 Chromium 保持排版、像素门禁和取消回收", async () => {
                     '    const marks = Array.from(line.children, mark => ({',
                     '      text: mark.textContent, advance: mark.getBoundingClientRect().height,',
                     '    }));',
-                    '    return { text: line.textContent, size: parseFloat(font.fontSize), top: parseFloat(line.style.top), writingMode: font.writingMode, textOrientation: font.textOrientation, marks };',
+                    '    return { text: line.textContent, size: parseFloat(font.fontSize), top: parseFloat(line.style.top), writingMode: font.writingMode, textOrientation: font.textOrientation, color: font.color, strokeColor: font.webkitTextStrokeColor, marks };',
                     '  })',
                     ')',
                   ].join(' ')
@@ -100,12 +103,23 @@ it("真实 Chromium 保持排版、像素门禁和取消回收", async () => {
               return result;
             };
           });
+          layouts = [];
           const sampleBatch = {
             kind:'render_image_text',
             pages:[samples.map((item, index) => ({...item, regionId:'sample'+index}))],
           };
           const sampleResult = await host(sampleBatch);
           assert.equal(sampleResult.sheets.length, 1);
+          const expectedStyles = [
+            ['rgb(0, 0, 0)', 'rgb(255, 255, 255)'],
+            ['rgb(255, 255, 255)', 'rgb(0, 0, 0)'],
+            ['rgb(255, 162, 0)', 'rgb(0, 0, 0)'],
+            ['rgb(214, 65, 87)', 'rgb(255, 255, 255)'],
+          ];
+          for (const [index, [color, strokeColor]] of expectedStyles.entries()) {
+            assert.deepEqual([layouts[index][0].color, layouts[index][0].strokeColor], [color, strokeColor]);
+          }
+          layouts = undefined;
           for (const [index,paint] of sampleResult.pages[0].entries()) {
             assert.notEqual(paint.sheet, null, 'No raster for sample '+index);
             const report=${JSON.stringify(report)};
@@ -127,24 +141,24 @@ it("真实 Chromium 保持排版、像素门禁和取消回收", async () => {
           assert.notDeepEqual(multiPage.pages[0][0].rect, multiPage.pages[1][0].rect);
 
           const text = '桃色吐息式告白眼看做不成了';
-          const balanced = region('vertical-rl',text, [255,255,255], 42, 112);
-          const largerBubble = {...region('vertical-rl',text, [255,255,255], 84, 224), regionId:'large'};
-          const round = {...region('vertical-rl','我不会因此就讨厌你的', [255,255,255], 100, 104, (x,y) => {
+          const balanced = region('vertical-rl',text, [0,0,0], 42, 112);
+          const largerBubble = {...region('vertical-rl',text, [0,0,0], 84, 224), regionId:'large'};
+          const round = {...region('vertical-rl','我不会因此就讨厌你的', [0,0,0], 100, 104, (x,y) => {
             const radius = Math.hypot((x+0.5-50)/49, (y+0.5-52)/51);
             return radius <= 1 ? Math.max(1,(1-radius)*49) : 0;
           }), regionId:'round'};
           // 复现漫画竖排气泡：上缘对齐、规避「我…」单字+符号列、列长均衡且括号/引号/句逗/省略号/破折号原生竖排。
-          const manga = {...region('vertical-rl','水原还没真的「喜欢上」我，…—', [255,255,255], 96, 128), regionId:'manga'};
+          const manga = {...region('vertical-rl','水原还没真的「喜欢上」我，…—', [0,0,0], 96, 128), regionId:'manga'};
           // 显式单换行强制分列，同组竖排列仍保持上缘对齐。
-          const manualBreak = {...region('vertical-rl','那次接吻\\n对水原来说\\n“调查”。', [255,255,255], 96, 140), regionId:'manual-break'};
+          const manualBreak = {...region('vertical-rl','那次接吻\\n对水原来说\\n“调查”。', [0,0,0], 96, 140), regionId:'manual-break'};
           // 横排多行同样执行均衡断行与防单字/符号末行。
-          const horizontalBalanced = {...region('horizontal-tb','那次接吻对水原来说也只是调查的一环…', [255,255,255], 160, 80), regionId:'horizontal-balanced'};
+          const horizontalBalanced = {...region('horizontal-tb','那次接吻对水原来说也只是调查的一环…', [0,0,0], 160, 80), regionId:'horizontal-balanced'};
           // 竖排下数字、字母、型号与普通符号统一正立，扩展方向性标点映射到原生竖排字形，保留连字符正立。
-          const uprightMixed = {...region('vertical-rl','用8层硅胶，S-188和355式～：；(注)♥', [255,255,255], 112, 160), regionId:'upright-mixed'};
+          const uprightMixed = {...region('vertical-rl','用8层硅胶，S-188和355式～：；(注)♥', [0,0,0], 112, 160), regionId:'upright-mixed'};
           // 不含 CJK 的字母语言正文落入竖排气泡时自动改走横排。
-          const latinFallback = {...region('vertical-rl','By the way, this is the S-188 cyborg.', [255,255,255], 160, 120), regionId:'latin-fallback'};
+          const latinFallback = {...region('vertical-rl','By the way, this is the S-188 cyborg.', [0,0,0], 160, 120), regionId:'latin-fallback'};
           // 纯数字与符号气泡保持原竖排正立方向。
-          const numericVertical = {...region('vertical-rl','355！', [255,255,255], 56, 120), regionId:'numeric-vertical'};
+          const numericVertical = {...region('vertical-rl','355！', [0,0,0], 56, 120), regionId:'numeric-vertical'};
           layouts = [];
           const paintsResult = await host({
             kind:'render_image_text',
@@ -192,15 +206,15 @@ it("真实 Chromium 保持排版、像素门禁和取消回收", async () => {
               'Lines should stay balanced: '+JSON.stringify(lines));
           }
 
-          const adjustedBase = region('vertical-rl','  甲　！？乙⁉\\n\\n丙丁戊己庚辛？', [255,255,255], 164, 156);
+          const adjustedBase = region('vertical-rl','  甲　！？乙⁉\\n\\n丙丁戊己庚辛？', [0,0,0], 164, 156);
           const adjusted = {
             kind:'render_image_text',
             pages:[[
               {...adjustedBase, fontSize:24},
               {...adjustedBase, regionId:'too-large', fontSize:100},
               // 气泡只有一列两格，最多合并 3 个连续问叹号为一格；超过 3 个拆成多组。
-              {...region('vertical-rl','甲！！！', [255,255,255], 44, 70), regionId:'narrow', fontSize:24},
-              {...region('vertical-rl','甲！！！！', [255,255,255], 44, 110), regionId:'overflow-marks', fontSize:24},
+              {...region('vertical-rl','甲！！！', [0,0,0], 44, 70), regionId:'narrow', fontSize:24},
+              {...region('vertical-rl','甲！！！！', [0,0,0], 44, 110), regionId:'overflow-marks', fontSize:24},
             ]],
           };
           layouts = [];

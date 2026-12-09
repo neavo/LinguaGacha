@@ -44,7 +44,7 @@ const REGION_SCHEMA = Type.Object(
     layout: Type.Optional(Type.Literal("whole")),
     fontSize: Type.Optional(IMAGE_FONT_SIZE_SCHEMA),
     direction: IMAGE_DIRECTION_SCHEMA,
-    backgroundColor: IMAGE_COLOR_SCHEMA,
+    textColor: IMAGE_COLOR_SCHEMA,
   },
   { additionalProperties: false },
 );

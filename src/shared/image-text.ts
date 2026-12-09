@@ -42,12 +42,14 @@ export function image_text_stroke_width(fontSize: number): number {
   return Math.min(maximumStroke, Math.max(minimumStroke, fontSize * strokeRatio));
 }
 
-/** 按区域背景色的线性亮度比较黑白对比度。 */
-export function image_text_color(color: readonly number[]): "black" | "white" {
+const LIGHT_TEXT_STROKE_LUMINANCE = 0.3; // 感知中明度分界（约 Lab L=60）：亮色配黑边，暗色与正红等深彩字配白边。
+
+/** 按文字颜色的线性相对亮度决定反色描边，在纯色底自然隐形并在复杂底与透明底兜底可读性。 */
+export function image_text_stroke_color(color: readonly number[]): "black" | "white" {
   const linear = color.map((channel) => {
     const value = channel / 255;
     return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
   });
   const luminance = linear[0]! * 0.2126 + linear[1]! * 0.7152 + linear[2]! * 0.0722;
-  return (luminance + 0.05) / 0.05 >= 1.05 / (luminance + 0.05) ? "black" : "white";
+  return luminance >= LIGHT_TEXT_STROKE_LUMINANCE ? "black" : "white";
 }

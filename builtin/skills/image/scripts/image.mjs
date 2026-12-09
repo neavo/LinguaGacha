@@ -17,7 +17,12 @@ export const PIP_DEPENDENCIES = [
   "pyclipper==1.4.0",
 ];
 
-export { scan, inspectGroup, set_image_font_sizes as setFontSizes } from "./pages.mjs";
+export {
+  scan,
+  inspectGroup,
+  set_image_font_sizes as setFontSizes,
+  set_image_text_colors as setTextColors,
+} from "./pages.mjs";
 
 /** 将指定气泡切换为分格排版。 */
 export function splitBubble(directory, target) {
