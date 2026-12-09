@@ -80,9 +80,14 @@
 - Bạn có thể xem thêm chi tiết từng tính năng trên [Wiki](https://github.com/neavo/LinguaGacha/wiki)
 
 ## 📅 Cập nhật gần đây
-- 20261207 v0.146.0
-  - Hôm nay bạn có muốn gọi một `Lingua-chan` không? [#1184](../../issues/1184)
-  - Sửa lỗi và cải tiến [#1181](../../issues/1181) [#1182](../../issues/1182) [#1186](../../issues/1186)
+- 20261210 v0.147.1
+  - Thêm giao diện tiếng Việt @kenrori
+  - Thêm mô hình dịch `Hy-MT3` và `Bilibili-Index-Translate` [#1199](../../issues/1199)
+  - Tối ưu hóa quy trình dịch `Âm thanh/Video`
+    - Tăng đáng kể tốc độ xử lý [#1194](../../issues/1194)
+    - Mở rộng ngôn ngữ nhận dạng âm thanh lên `14` ngôn ngữ [#1196](../../issues/1196)
+  - Sửa lỗi `Antigravity` không thể nhận dạng chính xác hình ảnh và âm thanh/video [#1201](../../issues/1201)
+  - Sửa lỗi và cải tiến [#1190](../../issues/1190) [#1195](../../issues/1195) [#1197](../../issues/1197)
 
 ## ❓ Câu hỏi thường gặp
 - Có thể dịch mà không dùng `AGENT` không\

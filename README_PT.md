@@ -83,9 +83,14 @@
 - Mais detalhes sobre cada recurso podem ser encontrados na [Wiki](https://github.com/neavo/LinguaGacha/wiki)
 
 ## 📅 Atualizações Recentes
-- 20261207 v0.146.0
-  - Is the Order a `Lingua-chan`? [#1184](../../issues/1184)
-  - Correções e melhorias [#1181](../../issues/1181) [#1182](../../issues/1182) [#1186](../../issues/1186)
+- 20261210 v0.147.1
+  - Adicionada interface em vietnamita @kenrori
+  - Adicionados os modelos de tradução `Hy-MT3` e `Bilibili-Index-Translate` [#1199](../../issues/1199)
+  - Otimizado o fluxo de tradução de `Áudio/Vídeo`
+    - Velocidade de processamento significativamente melhorada [#1194](../../issues/1194)
+    - Idiomas de reconhecimento de áudio expandidos para `14` [#1196](../../issues/1196)
+  - Corrigido o problema em que o `Antigravity` não conseguia reconhecer corretamente imagens e áudio/vídeo [#1201](../../issues/1201)
+  - Correções e melhorias [#1190](../../issues/1190) [#1195](../../issues/1195) [#1197](../../issues/1197)
 
 ## ❓ Perguntas frequentes
 - Posso traduzir sem usar o `AGENT`\

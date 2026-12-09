@@ -83,9 +83,14 @@
 - You can find more details on each feature in the [Wiki](https://github.com/neavo/LinguaGacha/wiki)
 
 ## 📅 Recent Updates
-- 20261207 v0.146.0
-  - Is the Order a `Lingua-chan`? [#1184](../../issues/1184)
-  - Fixes and improvements [#1181](../../issues/1181) [#1182](../../issues/1182) [#1186](../../issues/1186)
+- 20261210 v0.147.1
+  - Added Vietnamese interface @kenrori
+  - Added `Hy-MT3` and `Bilibili-Index-Translate` translation models [#1199](../../issues/1199)
+  - Optimized `Audio/Video` translation workflow
+    - Significantly improved processing speed [#1194](../../issues/1194)
+    - Expanded audio recognition languages to `14` [#1196](../../issues/1196)
+  - Fixed an issue where `Antigravity` could not correctly recognize images and audio/video [#1201](../../issues/1201)
+  - Fixes and improvements [#1190](../../issues/1190) [#1195](../../issues/1195) [#1197](../../issues/1197)
 
 ## ❓ FAQ
 - Can I translate without `AGENT`\
