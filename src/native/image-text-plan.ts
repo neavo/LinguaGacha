@@ -2,7 +2,10 @@ import { prepareWithSegments, type PreparedTextWithSegments } from "@chenglou/pr
 import { IMAGE_TEXT_RULES as RULES, type ImageTextRegion } from "../shared/image-text";
 import { image_text_slots, type TextSlot } from "./image-text-layout";
 
-const COVERAGE_TARGET = 0.43; // 真实视觉文字面积占比目标（墨盒与相邻行重叠行距，不含错顶凸包空白）。
+const ELLIPSE_COVERAGE_TARGET = 0.43; // 椭圆类气泡的真实视觉文字面积占比目标（墨盒与相邻行重叠行距，不含错顶凸包空白）。
+const RECT_COVERAGE_TARGET = 0.58; // 矩形旁白框与无框文字区的占比目标，避免按椭圆标准留出大片空边。
+const ELLIPSE_FILL_RATIO = Math.PI / 4; // 理想椭圆占外接框面积比，低于此值维持椭圆目标。
+const RECT_FILL_RATIO = 0.96; // 高矩形度容器界线，达到后采用矩形占比目标。
 const COVERAGE_FLOOR = 1e-6; // 对数覆盖率偏差下限，防止极小占比出现 -Infinity。
 const UNALIGNED_PENALTY = 0.55; // 对数尺度下等价于真实视觉面积至少扩大约 1.73x 才放弃竖排严格顶对齐。
 const SHORT_LINE_PENALTY = 0.55; // 对数尺度下等价于真实视觉面积至少扩大约 1.73x 才允许 CJK 多列出现单字行。
@@ -698,6 +701,17 @@ function prepare_unit_text(
   return { segments: prepared.segments, kinds: prepared.kinds, widths };
 }
 
+/** 按容器形态计算真实视觉面积目标占比：无框紧框按矩形目标，气泡在椭圆与矩形之间平滑插值。 */
+function resolve_coverage_target(kind: ImageTextRegion["kind"], fillRatio: number): number {
+  if (kind === "unframed") return RECT_COVERAGE_TARGET;
+  const ratio = clamp(
+    (fillRatio - ELLIPSE_FILL_RATIO) / (RECT_FILL_RATIO - ELLIPSE_FILL_RATIO),
+    0,
+    1,
+  );
+  return ELLIPSE_COVERAGE_TARGET + ratio * (RECT_COVERAGE_TARGET - ELLIPSE_COVERAGE_TARGET);
+}
+
 /** 仅严禁纯符号行，其余占比、行长极差、顶对齐与 CJK 单字行统一在对数覆盖率尺度下权衡。 */
 export function plan_image_text(
   region: ImageTextRegion,
@@ -708,7 +722,8 @@ export function plan_image_text(
   const direction = resolve_direction(region);
   const vertical = direction === "vertical-rl";
   const cjk = CJK_SCRIPT.test(region.text);
-  const slots = image_text_slots({ size: region.size, direction }, distance);
+  const slots = image_text_slots({ size: region.size, direction, kind: region.kind }, distance);
+  const coverageTarget = resolve_coverage_target(region.kind, slots.fillRatio); // 按容器矩形度确定的目标填充率。
   const minimum = region.fontSize ?? RULES.minimumFontSize;
   const maximum = region.fontSize ?? slots.maximumFontSize; // 固定字号只试一个值。
   if (minimum > slots.maximumFontSize) return undefined;
@@ -780,7 +795,7 @@ export function plan_image_text(
     }
     const coverage = slots.coverage(visualArea);
     const score =
-      Math.abs(Math.log(Math.max(COVERAGE_FLOOR, coverage) / COVERAGE_TARGET)) +
+      Math.abs(Math.log(Math.max(COVERAGE_FLOOR, coverage) / coverageTarget)) +
       block_soft_cost(planned);
     const scoreDiff = best ? score - best.score : -1;
     const varianceDiff = best ? planned.variance - best.variance : -1;

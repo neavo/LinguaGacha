@@ -47,10 +47,10 @@ it("真实 Chromium 保持排版、像素门禁和取消回收", async () => {
         })});
         try {
           function region(direction, text, color = [0,0,0], width = 64, height = 76,
-            distanceAt = (x,y) => Math.min(x+1,y+1,width-x,height-y)) {
+            distanceAt = (x,y) => Math.min(x+1,y+1,width-x,height-y), kind = 'bubble') {
             const distance = Buffer.alloc(width*height*4);
             for(let y=0;y<height;y++)for(let x=0;x<width;x++)distance.writeFloatLE(distanceAt(x,y),(y*width+x)*4);
-            return {regionId:'r1',text,direction,textColor:color,size:[width,height],distance:distance.toString('base64')};
+            return {regionId:'r1',kind,text,direction,textColor:color,size:[width,height],distance:distance.toString('base64')};
           }
           function single(direction, text, color = [0,0,0], width = 64, height = 76,
             distanceAt = (x,y) => Math.min(x+1,y+1,width-x,height-y)) {
@@ -68,6 +68,8 @@ it("真实 Chromium 保持排版、像素门禁和取消回收", async () => {
             region('horizontal-tb','警告', [214,65,87]),
             // 应用字体缺少字形时沿用 Chromium 系统字体回退，并继续执行最终像素门禁。
             region('horizontal-tb','A😀中文'),
+            // 无框薄条横幅零阅读留白仍须稳定通过真实 Chromium 描边像素门禁。
+            region('horizontal-tb','突发新闻', [0,0,0], 200, 30, undefined, 'unframed'),
           ];
           let rejectNextCapture=false;
           let layouts;

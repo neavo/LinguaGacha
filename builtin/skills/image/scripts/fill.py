@@ -26,19 +26,22 @@ TRANSITION_WIDTH = 1.0  # 纯色填充边缘向内平滑混合宽度。
 TRANSITION_DISTANCE = 0.5 + TRANSITION_WIDTH
 CONTEXT_BORDER = math.ceil(TRANSITION_DISTANCE)
 
-# 文字取色常量：外环调色板、双层拓扑剥离描边与黑白稳态吸附。
+# 文字取色常量：界内调色板、逐行双层剥离描边与黑白稳态吸附。
 TEXT_RING_RATIO, TEXT_RING_MIN, TEXT_RING_MAX = (
     0.25,
     3,
     10,
 )  # 外环半径相对行短边比例与上下限。
-TEXT_RING_MIN_SAMPLES = 16  # 局部外环有效样本下限。
+TEXT_RING_MIN_SAMPLES = 16  # 局部界内环带有效样本下限。
 PALETTE_BIN, PALETTE_MAX_COLORS, PALETTE_MIN_RATIO, PALETTE_MERGE_DE = 16, 3, 0.12, 16.0
 TEXT_FG_MIN_DE, TEXT_MIN_SUPPORT, TEXT_MIN_FG = 12.0, 8, 6  # 前景最小色差与样本数门槛。
-TEXT_SPLIT_MIN_SAMPLES, TEXT_SPLIT_SAMPLE_CAP = 24, 4000  # 双层聚类样本门槛与上限。
-TEXT_SPLIT_MIN_DE, TEXT_SPLIT_MIN_RATIO, TEXT_SPLIT_DEPTH_GAP = 24.0, 0.06, 0.12
+TEXT_SPLIT_MIN_SAMPLES, TEXT_SPLIT_SAMPLE_CAP = 20, 2000  # 单行双层聚类样本门槛与上限。
+TEXT_SPLIT_MIN_DE, TEXT_SPLIT_MIN_RATIO, TEXT_SPLIT_DEPTH_GAP = 24.0, 0.06, 0.08
 TEXT_EDGE_TOUCH_DIST = 1.5  # 贴近背景外缘的距离阈值（像素）。
-TEXT_CORE_DIST_PCT, TEXT_CORE_GRAD_PCT = 50, 65  # 字芯采样深度与低梯度分位门槛。
+TEXT_THICK_STROKE_DIST, TEXT_CORE_DIST_PCT = (
+    2.5,
+    50,
+)  # 仅较粗笔画去外缘过渡，保留细字笔画。
 TEXT_CORE_BIN, TEXT_CORE_DISTANCE = 12, 18  # 字芯主色分箱步长与容差。
 SNAP_BLACK_L, SNAP_BLACK_C = (
     24.0,
@@ -47,12 +50,9 @@ SNAP_BLACK_L, SNAP_BLACK_C = (
 SNAP_WHITE_L, SNAP_WHITE_C = 84.0, 12.0  # 极亮低彩度吸附纯白。
 
 
-def inset_selection(mask):
-    """填满文字与装饰留下的孔洞，再从气泡边缘内缩。"""
-    filled = fill_holes(mask)
-    _, _, w, h = cv2.boundingRect(filled)
-    inset = max(INSET_MIN, min(INSET_MAX, round(min(w, h) * INSET_RATIO)))
-    return cv2.erode(filled, ellipse(inset))
+def inset_radius(width, height):
+    """按气泡外接尺寸计算内缩半径（像素）。"""
+    return max(INSET_MIN, min(INSET_MAX, round(min(width, height) * INSET_RATIO)))
 
 
 def _median_color(pixels):
@@ -175,6 +175,60 @@ def _fallback_text_color(target):
     return [0, 0, 0] if median_luma(target[:3]) >= 128 else [255, 255, 255]
 
 
+def _pick_line_core(line_bgrs, line_dists, bg_lightness):
+    """在单行前景内剥离外环描边/白晕，避免跨行混合距离场导致细笔画被误判。"""
+    count = len(line_bgrs)
+    max_d = max(1.0, float(line_dists.max()))
+    core_mask = np.ones(count, bool)
+    if count >= TEXT_SPLIT_MIN_SAMPLES:
+        labs = _bgr_to_lab(line_bgrs)
+        sample_idx = np.linspace(
+            0, count - 1, min(count, TEXT_SPLIT_SAMPLE_CAP), dtype=np.int32
+        )
+        c0, c1 = _deterministic_two_means(labs[sample_idx])
+        if float(np.linalg.norm(c0 - c1)) >= TEXT_SPLIT_MIN_DE:
+            labels = (
+                np.sum((labs - c1) ** 2, axis=1) < np.sum((labs - c0) ** 2, axis=1)
+            ).astype(np.int32)
+            cnt0, cnt1 = int(np.sum(labels == 0)), int(np.sum(labels == 1))
+            if min(cnt0, cnt1) / count >= TEXT_SPLIT_MIN_RATIO:
+                m0, m1 = labels == 0, labels == 1
+                norm_dists = line_dists / max_d
+                touches = line_dists <= TEXT_EDGE_TOUCH_DIST
+                inner0 = float(np.median(norm_dists[m0])) - float(np.mean(touches[m0]))
+                inner1 = float(np.median(norm_dists[m1])) - float(np.mean(touches[m1]))
+                if abs(inner0 - inner1) >= TEXT_SPLIT_DEPTH_GAP:
+                    core_mask = m0 if inner0 > inner1 else m1
+                else:
+                    # 深度接近时（如细深字配宽白晕），优先取与局部底色明度反差更显著的一层。
+                    gap0 = abs(float(c0[0]) - bg_lightness)
+                    gap1 = abs(float(c1[0]) - bg_lightness)
+                    if abs(gap0 - gap1) >= 20.0:
+                        core_mask = m0 if gap0 > gap1 else m1
+
+    core_bgrs = line_bgrs[core_mask]
+    core_dists = line_dists[core_mask]
+    # 仅粗笔画去外缘过渡，细笔画（1-2px）保留全部字芯像素以免被滤空。
+    if len(core_bgrs) >= 12 and float(core_dists.max()) >= TEXT_THICK_STROKE_DIST:
+        d_cut = np.percentile(core_dists, TEXT_CORE_DIST_PCT)
+        deep = core_dists >= d_cut
+        if np.count_nonzero(deep) >= TEXT_MIN_FG:
+            core_bgrs = core_bgrs[deep]
+    return core_bgrs
+
+
+def _snap_text_rgb(ink_bgr):
+    """对极暗/极亮低彩度字色吸附纯黑或纯白，返回 RGB 三元组。"""
+    lightness, a_val, b_val = _bgr_to_lab(ink_bgr[None])[0]
+    chroma = math.hypot(float(a_val), float(b_val))
+    lightness = float(lightness)
+    if lightness < SNAP_BLACK_L and chroma < SNAP_BLACK_C:
+        return [0, 0, 0]
+    if lightness > SNAP_WHITE_L and chroma < SNAP_WHITE_C:
+        return [255, 255, 255]
+    return ink_bgr[::-1].tolist()
+
+
 def sample_text_color(
     original,
     selection,
@@ -189,27 +243,23 @@ def sample_text_color(
     """提取区域内原文文字的稳态字芯 RGB 颜色。
 
     - 透明与半透明底优先以显著不透明像素作为前景，避免脱离底层画面误判。
-    - 纯色底直接使用已确认的 `target` 背景色；复杂底取完整字框 `box` 外环多模态调色板，
-      在单次 `box` 区域 CIELAB 色差计算中同时分离前景与外扩深度支撑。
-    - 对前景执行距离变换与确定性 2-means 拓扑分层，剥离外环描边/光晕并滤除高梯度抗锯齿边缘。
-    - 对极暗/极亮低彩度颜色吸附到纯黑或纯白，避免黑白漫扫图发灰与 JPEG 4:2:0 底色溢色。
+    - 界内背景调色板严格限定在 `selection` 内，避免小气泡越界采到泡外深色背景。
+    - 在单行内部独立完成双层描边/白晕剥离，避免跨行混合距离变换拉偏细字拓扑。
     """
     shape = selection.shape[:2]
     is_rgba = original.shape[2] == 4
     ox, oy = origin
     src_bgr = original[:, :, :3]
-    gray = cv2.cvtColor(src_bgr, cv2.COLOR_BGR2GRAY).astype(np.float32)
-    grad_mag = np.hypot(
-        cv2.Sobel(gray, cv2.CV_32F, 1, 0, ksize=3),
-        cv2.Sobel(gray, cv2.CV_32F, 0, 1, ksize=3),
-    )  # 抗锯齿边缘梯度幅值，用于取芯时过滤混合过渡像素。
     target_lab = (
         _bgr_to_lab(target[:3][None])
         if target is not None
         else np.array([[100.0, 0.0, 0.0]], np.float32)
     )
+    in_selection_bg = (selection > 0) & (all_boxes == 0)  # 仅取界内无字底色。
+    if is_rgba and opaque_only:
+        in_selection_bg &= original[:, :, 3] == 255
 
-    fg_bgrs, fg_dists, fg_norm_dists, fg_touches, fg_grads = [], [], [], [], []
+    core_chunks = []  # 逐行剥离描边后的稳态字芯像素。
     semi_transparent = is_rgba and not opaque_only and mode != "transparent"
     semi_alpha_cut = (
         min(250, int(target[3]) + SEMI_ALPHA_DELTA)
@@ -249,35 +299,27 @@ def sample_text_color(
         ):
             alpha_cut = semi_alpha_cut
 
+        palette = target_lab
         if alpha_cut is not None:
             fg_full = box_area & (original[:, :, 3] >= alpha_cut)
         else:
-            if mode == "fill":
-                palette = target_lab  # 纯色底已确认，避免外环越界采样气泡边框线。
-            else:
+            if mode != "fill":
                 short = max(4.0, min(cv2.minAreaRect(core_poly)[1]))
                 ring_radius = min(
                     TEXT_RING_MAX, max(TEXT_RING_MIN, round(short * TEXT_RING_RATIO))
                 )
-                ring = (cv2.dilate(box_mask, ellipse(ring_radius)) > 0) & (
-                    all_boxes == 0
-                )
-                if is_rgba and opaque_only:
-                    ring &= original[:, :, 3] == 255
-                # 优先取选区内部外环以避开气泡边框，样本不足时回退完整外环。
-                inner_ring = ring & (selection > 0)
+                # 仅在选区内部采样背景，小气泡样本不足时复用整区无字底色或 target，绝不越界泡外。
+                inner_ring = (
+                    cv2.dilate(box_mask, ellipse(ring_radius)) > 0
+                ) & in_selection_bg
                 ring_pixels = src_bgr[
                     inner_ring
                     if np.count_nonzero(inner_ring) >= TEXT_RING_MIN_SAMPLES
-                    else ring
+                    else in_selection_bg
                 ]
-                palette = (
-                    _background_palette_lab(ring_pixels)
-                    if len(ring_pixels) >= TEXT_RING_MIN_SAMPLES
-                    else target_lab
-                )
+                if len(ring_pixels) >= TEXT_RING_MIN_SAMPLES:
+                    palette = _background_palette_lab(ring_pixels)
 
-            # 单次计算完整字框内 CIELAB 色差，再以紧包框子集求 Otsu 阈值。
             ys, xs = np.nonzero(box_area)
             if len(ys) < TEXT_MIN_SUPPORT:
                 continue
@@ -306,70 +348,20 @@ def sample_text_color(
 
         distance = cv2.distanceTransform(
             fg_full.astype(np.uint8), cv2.DIST_L2, cv2.DIST_MASK_PRECISE
-        )  # 像素到背景外缘的欧氏距离，字芯显著大于外环描边。
-        d_values = distance[fg]
-        max_d = max(1.0, float(d_values.max()))
-        fg_bgrs.append(src_bgr[fg])
-        fg_dists.append(d_values)
-        fg_norm_dists.append(d_values / max_d)
-        fg_touches.append(d_values <= TEXT_EDGE_TOUCH_DIST)
-        fg_grads.append(grad_mag[fg])
+        )
+        core_chunks.append(
+            _pick_line_core(src_bgr[fg], distance[fg], float(palette[0, 0]))
+        )
 
-    if not fg_bgrs:
+    if not core_chunks:
         return _fallback_text_color(target)
 
-    bgrs = np.concatenate(fg_bgrs, axis=0)
-    dists = np.concatenate(fg_dists, axis=0)
-    norm_dists = np.concatenate(fg_norm_dists, axis=0)
-    touches = np.concatenate(fg_touches, axis=0)
-    grads = np.concatenate(fg_grads, axis=0)
-    labs = _bgr_to_lab(bgrs)
-
-    count = len(bgrs)
-    core_indices = np.arange(count)
-    # 前景存在显著双色层时，按「归一化深度 - 背景接触率」挑出内嵌字芯，剥离外环描边或光晕。
-    if count >= TEXT_SPLIT_MIN_SAMPLES:
-        sample_idx = np.linspace(
-            0, count - 1, min(count, TEXT_SPLIT_SAMPLE_CAP), dtype=np.int32
-        )
-        c0, c1 = _deterministic_two_means(labs[sample_idx])
-        if float(np.linalg.norm(c0 - c1)) >= TEXT_SPLIT_MIN_DE:
-            labels = (
-                np.sum((labs - c1) ** 2, axis=1) < np.sum((labs - c0) ** 2, axis=1)
-            ).astype(np.int32)
-            cnt0, cnt1 = int(np.sum(labels == 0)), int(np.sum(labels == 1))
-            if min(cnt0, cnt1) / count >= TEXT_SPLIT_MIN_RATIO:
-                m0, m1 = labels == 0, labels == 1
-                inner0 = float(np.median(norm_dists[m0])) - float(np.mean(touches[m0]))
-                inner1 = float(np.median(norm_dists[m1])) - float(np.mean(touches[m1]))
-                if abs(inner0 - inner1) >= TEXT_SPLIT_DEPTH_GAP:
-                    core_indices = np.flatnonzero(
-                        labels == (0 if inner0 > inner1 else 1)
-                    )
-
-    core_bgrs = bgrs[core_indices]
-    core_dists = dists[core_indices]
-    core_grads = grads[core_indices]
-    if len(core_bgrs) >= 12:
-        d_cut = np.percentile(core_dists, TEXT_CORE_DIST_PCT)
-        g_cut = np.percentile(core_grads, TEXT_CORE_GRAD_PCT)
-        pure = (core_dists >= d_cut) & (core_grads <= g_cut)
-        if np.count_nonzero(pure) >= TEXT_MIN_FG:
-            core_bgrs = core_bgrs[pure]
-        elif np.count_nonzero(core_dists >= d_cut) >= TEXT_MIN_FG:
-            core_bgrs = core_bgrs[core_dists >= d_cut]
-
     _, ink_bgr = _cluster_background(
-        core_bgrs, bin_size=TEXT_CORE_BIN, distance=TEXT_CORE_DISTANCE
+        np.concatenate(core_chunks, axis=0),
+        bin_size=TEXT_CORE_BIN,
+        distance=TEXT_CORE_DISTANCE,
     )
-    lightness, a_val, b_val = _bgr_to_lab(ink_bgr[None])[0]
-    chroma = math.hypot(float(a_val), float(b_val))
-    lightness = float(lightness)
-    if lightness < SNAP_BLACK_L and chroma < SNAP_BLACK_C:
-        return [0, 0, 0]
-    if lightness > SNAP_WHITE_L and chroma < SNAP_WHITE_C:
-        return [255, 255, 255]
-    return ink_bgr[::-1].tolist()
+    return _snap_text_rgb(ink_bgr)
 
 
 def render_fill(image, mask, color):

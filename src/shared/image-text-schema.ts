@@ -1,11 +1,17 @@
 import { Type, type Static } from "typebox";
-import { IMAGE_COLOR_SCHEMA, IMAGE_DIRECTION_SCHEMA, IMAGE_ID_SCHEMA } from "./image-package";
+import {
+  IMAGE_COLOR_SCHEMA,
+  IMAGE_DIRECTION_SCHEMA,
+  IMAGE_ID_SCHEMA,
+  IMAGE_KIND_SCHEMA,
+} from "./image-package";
 import { IMAGE_FONT_SIZE_SCHEMA } from "./image-font-size";
 
 const SIZE = Type.Tuple([Type.Integer({ minimum: 1 }), Type.Integer({ minimum: 1 })]);
 const REGION = Type.Object(
   {
     regionId: IMAGE_ID_SCHEMA,
+    kind: IMAGE_KIND_SCHEMA,
     size: SIZE,
     distance: Type.String(),
     direction: IMAGE_DIRECTION_SCHEMA,

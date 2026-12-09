@@ -6,7 +6,8 @@ import {
 
 type Span = readonly [start: number, end: number]; // 行内连续可写区间 [start, end)。
 
-const PADDING_EM = 0.25; // 字层外预留的阅读留白（单位 em）。
+const BUBBLE_PADDING_EM = 0.14; // 气泡在打包阶段已内缩外缘，字层外只留克制的阅读留白（单位 em）。
+const UNFRAMED_PADDING_EM = 0; // 无框区本身是文字紧框，保留描边与像素门禁余量即可，不叠加气泡内留白。
 
 /** 沿阅读方向与换行方向对齐的单条安全行带。 */
 export type TextSlot = {
@@ -18,14 +19,15 @@ export type TextSlot = {
 
 /** 只在掩码内生成安全行带，竖排从右向左。 */
 export function image_text_slots(
-  region: Pick<ImageTextRegion, "size" | "direction">,
+  region: Pick<ImageTextRegion, "size" | "direction" | "kind">,
   distance: Float32Array,
 ) {
   const [width, height] = region.size;
   const vertical = region.direction === "vertical-rl";
+  const paddingEm = region.kind === "unframed" ? UNFRAMED_PADDING_EM : BUBBLE_PADDING_EM; // 按区域类型选用阅读留白。
   const inline = vertical ? height : width; // 沿阅读方向的容器跨度。
   const block = vertical ? width : height; // 沿换行方向的容器跨度。
-  const maximumFontSize = Math.min(inline, Math.floor(block / (1 + 2 * PADDING_EM))); // 单行含上下留白时的字号几何上界。
+  const maximumFontSize = Math.min(inline, Math.floor(block / (1 + 2 * paddingEm))); // 单行含上下留白时的字号几何上界。
   // 将逻辑阅读/换行坐标映射到物理距离场索引，竖排从右向左。
   const at = (u: number, v: number) =>
     distance[vertical ? u * width + width - 1 - v : v * width + u]!;
@@ -43,6 +45,7 @@ export function image_text_slots(
     x += ((i % width) + 0.5) * mass;
     y += (Math.floor(i / width) + 0.5) * mass;
   }
+  const fillRatio = width * height ? containerArea / (width * height) : 0; // 掩码占外接框面积比，区分椭圆气泡与矩形框。
   const inlineCenter = weight ? (vertical ? y : x) / weight : inline / 2;
   const blockCenter = weight ? (vertical ? width - x / weight : y / weight) : block / 2;
 
@@ -73,7 +76,7 @@ export function image_text_slots(
         image_text_stroke_width(size) / 2 +
           RULES.antialiasingAllowance +
           RULES.squareDistanceCorrection +
-          size * PADDING_EM,
+          size * paddingEm,
       ),
     );
   }
@@ -141,5 +144,5 @@ export function image_text_slots(
     return containerArea ? area / containerArea : 0;
   }
 
-  return { maximumFontSize, coverage, stacks };
+  return { maximumFontSize, fillRatio, coverage, stacks };
 }

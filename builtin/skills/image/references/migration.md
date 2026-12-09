@@ -27,8 +27,7 @@ if ((await stat(source)).isDirectory()) {
 
 - **修正原文**：编辑 `${directory}/package/items.json` 中的 `message`，调用 `image.pack(directory, output)` 重新封包，再按 `files.replaces` 提交替换。
 - **调整版式、字号或字色**：直接对展开后的 `directory` 调用主技能中的 `splitBubble`、`mergeBubble`、`setFontSizes` 或 `setTextColors`，封包后按 `files.replaces` 提交。
-- **补识别漏字**：原图确有漏识别文字且包内无对应条目时，从原图重新扫描与准备。
-- **重建无框外框**：需要采用新的无框文字外框几何时，基于原图重新准备（不传 `update`）并按 `files.replaces` 替换；带 `{ update, device }` 的 `prepareAndPack` 会沿用包内已有掩码，仅用于补做消字。
+- **补消字、修改掩码或补录漏检区域**：无需原扫描目录，直接对展开后的 `directory` 调用主技能中的 `inspectPage`（按需）与 `editRegions` 一次完成编辑与封包，再按 `files.replaces` 提交替换。
 
 ## 3. 迁移旧版 `.image` 资产（缺少 `patch.mask` 或使用 `backgroundColor`）
 
