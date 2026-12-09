@@ -10,8 +10,8 @@ import {
   resolve_mascot_bubble,
   resolve_mascot_pose,
   resolve_poke_reaction,
-  resolve_stroll_offset_px,
   resolve_tick_interval,
+  step_idle_routine,
   type MascotInteraction,
   type MascotSignals,
 } from "./lingua-mascot-state";
@@ -32,6 +32,7 @@ const BASE_INTERACTION: MascotInteraction = {
   error_until: 0,
   land_until: 0,
   last_active_at: 10_000,
+  idle_routine: null,
 };
 
 describe("lingua-mascot-state", () => {
@@ -94,19 +95,70 @@ describe("lingua-mascot-state", () => {
     );
   });
 
-  it("空闲期间依次进入坐边晃脚、有界往返散步、伸懒腰与降频趴睡", () => {
+  it("空闲期间按随机轻日常在横轨内自由散步或坐边晃脚，到达新位置后直接停稳，最终进入伸懒腰与降频趴睡", () => {
     const base = BASE_INTERACTION.last_active_at;
-    const sit_idle_ms = MASCOT_TIMING.IDLE_ROUTINE_START_MS + MASCOT_TIMING.IDLE_ROUTINE_WARMUP_MS;
-    expect(resolve_mascot_pose(BASE_SIGNALS, BASE_INTERACTION, base + sit_idle_ms)).toBe("sit");
-    expect(resolve_stroll_offset_px(sit_idle_ms)).toBe(0);
+    const routine_now = base + MASCOT_TIMING.IDLE_ROUTINE_START_MS;
+    const start_idle = (x_ratio: number, max_left: number, random: () => number) =>
+      step_idle_routine(
+        { routine: null, x_ratio, max_left, dt_ms: MASCOT_TIMING.TICK_MS, now: routine_now },
+        random,
+      );
 
-    const stroll_idle_ms = sit_idle_ms + MASCOT_TIMING.IDLE_ROUTINE_CYCLE_MS + 2_000;
-    expect(resolve_mascot_pose(BASE_SIGNALS, BASE_INTERACTION, base + stroll_idle_ms)).toBe(
-      "stroll",
+    // 贴墙位自动朝开阔侧选点，中间位支持左右双向散步。
+    const from_left = start_idle(0, 400, () => 0.2);
+    const from_right = start_idle(1, 400, () => 0.2);
+    const middle_left = start_idle(0.5, 500, () => 0);
+    let random_call = 0;
+    const middle_right = start_idle(0.5, 500, () => (random_call++ === 0 ? 0 : 0.99));
+    expect(from_left.routine.kind === "stroll" && from_left.routine.target_x_ratio > 0).toBe(true);
+    expect(from_right.routine.kind === "stroll" && from_right.routine.target_x_ratio < 1).toBe(
+      true,
     );
-    const offset = resolve_stroll_offset_px(stroll_idle_ms);
-    expect(Math.abs(offset)).toBeGreaterThan(0);
-    expect(Math.abs(offset)).toBeLessThanOrEqual(MASCOT_TIMING.STROLL_MAX_OFFSET_PX);
+    expect(middle_left.routine.kind === "stroll" && middle_left.routine.target_x_ratio < 0.5).toBe(
+      true,
+    );
+    expect(
+      middle_right.routine.kind === "stroll" && middle_right.routine.target_x_ratio > 0.5,
+    ).toBe(true);
+
+    // 散步持续推进直至抵达目标位置，完成后进入停顿且留在新位置不回原位。
+    expect(
+      resolve_mascot_pose(
+        BASE_SIGNALS,
+        { ...BASE_INTERACTION, idle_routine: from_left.routine },
+        routine_now,
+      ),
+    ).toBe("stroll");
+
+    const target_x = from_left.routine.kind === "stroll" ? from_left.routine.target_x_ratio : 0;
+    let stepped = from_left;
+    let now = routine_now;
+    for (let i = 0; i < 120 && stepped.routine.kind === "stroll"; i++) {
+      now += MASCOT_TIMING.TICK_MS;
+      stepped = step_idle_routine(
+        {
+          routine: stepped.routine,
+          x_ratio: stepped.x_ratio,
+          max_left: 400,
+          dt_ms: MASCOT_TIMING.TICK_MS,
+          now,
+        },
+        () => 0.5,
+      );
+    }
+    expect(stepped.routine.kind).toBe("rest");
+    expect(stepped.x_ratio).toBeCloseTo(target_x, 6);
+
+    // 横轨过窄无法成步时退化为坐边晃脚，超过困倦阈值后转入伸懒腰与降频趴睡。
+    const sit_step = start_idle(0.5, 20, () => 0);
+    expect(sit_step.routine.kind).toBe("sit");
+    expect(
+      resolve_mascot_pose(
+        BASE_SIGNALS,
+        { ...BASE_INTERACTION, idle_routine: sit_step.routine },
+        routine_now,
+      ),
+    ).toBe("sit");
 
     expect(
       resolve_mascot_pose(BASE_SIGNALS, BASE_INTERACTION, base + MASCOT_TIMING.IDLE_TO_YAWN_MS),

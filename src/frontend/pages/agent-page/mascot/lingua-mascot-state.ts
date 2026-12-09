@@ -4,12 +4,14 @@ import type { LocaleKey } from "@shared/i18n";
 export const MASCOT_TIMING = Object.freeze({
   TICK_MS: 100, // 活跃态 10fps 像素节拍
   SLEEP_TICK_MS: 400, // 趴睡态降频节拍，减少后台重绘
-  IDLE_ROUTINE_START_MS: 10_000, // 空闲后进入轻日常循环的起点
-  IDLE_ROUTINE_CYCLE_MS: 14_000, // 每轮轻日常总周期
-  IDLE_ROUTINE_WARMUP_MS: 2_500, // 每轮轻日常前段停留待机时长
-  IDLE_ROUTINE_ACTIVE_MS: 4_500, // 每轮轻日常动作持续时长
-  IDLE_TO_YAWN_MS: 35_000, // 空闲触发睡前伸懒腰阈值
-  IDLE_TO_SLEEP_MS: 45_000, // 空闲进入趴睡阈值
+  IDLE_ROUTINE_START_MS: 6_000, // 空闲后进入随机轻日常的起点
+  IDLE_REST_MIN_MS: 2_500, // 两次轻日常之间的最短停顿时长
+  IDLE_REST_MAX_MS: 6_500, // 两次轻日常之间的最长停顿时长
+  IDLE_SIT_MIN_MS: 3_000, // 坐边晃脚最短持续时长
+  IDLE_SIT_MAX_MS: 6_000, // 坐边晃脚最长持续时长
+  IDLE_STROLL_PROBABILITY: 0.68, // 轻日常抽中散步的概率（其余为坐边晃脚）
+  IDLE_TO_YAWN_MS: 60_000, // 空闲触发睡前伸懒腰阈值
+  IDLE_TO_SLEEP_MS: 75_000, // 空闲进入趴睡阈值
   HAPPY_DURATION_MS: 3_000, // 单点摸头开心持续时长
   POUT_DURATION_MS: 3_000, // 连戳触发傲娇炸毛持续时长
   DIZZY_DURATION_MS: 3_000, // 高空坠落眩晕持续时长
@@ -19,7 +21,10 @@ export const MASCOT_TIMING = Object.freeze({
   DRAG_THRESHOLD_PX: 4, // 区分点击摸头与拖拽拎起的位移阈值
   POKE_COMBO_WINDOW_MS: 3_000, // 连续摸头计入连击的时间窗
   POKE_COMBO_POUT_COUNT: 3, // 连击达到此次数后触发傲娇炸毛
-  STROLL_MAX_OFFSET_PX: 48, // 小碎步往返最大横向位移
+  STROLL_MIN_STEP_PX: 48, // 单次散步最小横向步程，避免原地小幅挪动像抽搐
+  STROLL_MAX_STEP_PX: 220, // 单次散步最大横向步程，兼顾自由游走与克制感
+  STROLL_SPEED_MIN_PX_S: 24, // 散步最慢小碎步速度（px/s）
+  STROLL_SPEED_MAX_PX_S: 36, // 散步最快小碎步速度（px/s）
   DEFAULT_X_RATIO: 0.04, // 默认停靠左侧安全比例
   BUBBLE_FLIP_X_RATIO: 0.6, // 停靠超过横轨此比例时气泡翻至左上方
   BLINK_PERIOD_TICKS: 36, // 确定性眨眼周期（tick）
@@ -53,6 +58,13 @@ export type MascotSignals = Readonly<{
   has_error: boolean;
 }>;
 
+/** 空闲轻日常阶段的瞬时活动：随机停顿发呆、原地坐边晃脚或迈向新落脚点。 */
+export type MascotIdleRoutine = Readonly<
+  | { kind: "rest"; until: number }
+  | { kind: "sit"; until: number }
+  | { kind: "stroll"; target_x_ratio: number; speed_px_s: number }
+>;
+
 /** 桌宠局部交互时间窗与持久状态。 */
 export type MascotInteraction = Readonly<{
   dragging: boolean;
@@ -63,6 +75,7 @@ export type MascotInteraction = Readonly<{
   error_until: number;
   land_until: number;
   last_active_at: number;
+  idle_routine: MascotIdleRoutine | null; // 当前空闲轻日常，活跃或打断时清空
 }>;
 
 /** 传入像素绘制层的单帧快照。 */
@@ -80,26 +93,29 @@ export type PokeReaction = Readonly<{
   at: number;
 }>;
 
-type IdleRoutineWindow = Readonly<{
-  kind: "sit" | "stroll";
-  cycle_index: number;
-  progress: number;
+/** 单拍推进空闲轻日常所需的输入快照。 */
+export type IdleRoutineStepInput = Readonly<{
+  routine: MascotIdleRoutine | null;
+  x_ratio: number;
+  max_left: number;
+  dt_ms: number;
+  now: number;
 }>;
 
-/** 计算当前空闲时长所处的轻日常动作窗口，不在动作窗口内返回 null。 */
-function resolve_idle_routine_window(idle_ms: number): IdleRoutineWindow | null {
-  if (idle_ms < MASCOT_TIMING.IDLE_ROUTINE_START_MS) return null;
-  const elapsed = idle_ms - MASCOT_TIMING.IDLE_ROUTINE_START_MS;
-  const cycle_index = Math.floor(elapsed / MASCOT_TIMING.IDLE_ROUTINE_CYCLE_MS);
-  const offset_in_cycle = elapsed % MASCOT_TIMING.IDLE_ROUTINE_CYCLE_MS;
-  // 每轮前段先停留常规待机，再进入轻日常动作，避免刚空闲就频繁切换。
-  const active_elapsed = offset_in_cycle - MASCOT_TIMING.IDLE_ROUTINE_WARMUP_MS;
-  if (active_elapsed < 0 || active_elapsed >= MASCOT_TIMING.IDLE_ROUTINE_ACTIVE_MS) return null;
-  return {
-    kind: cycle_index % 2 === 0 ? "sit" : "stroll",
-    cycle_index,
-    progress: active_elapsed / MASCOT_TIMING.IDLE_ROUTINE_ACTIVE_MS,
-  };
+/** 单拍推进空闲轻日常后的新状态与横轨比例。 */
+export type IdleRoutineStepResult = Readonly<{
+  routine: MascotIdleRoutine;
+  x_ratio: number;
+}>;
+
+/** 将外部或测试注入的随机数钳制到 [0, 1) 合法区间。 */
+function clamp_unit_random(random: () => number): number {
+  return Math.max(0, Math.min(0.999999, random()));
+}
+
+/** 按均匀分布生成 [min, max] 区间内的随机数值。 */
+function random_in_range(min: number, max: number, random: () => number): number {
+  return min + clamp_unit_random(random) * (max - min);
 }
 
 /** 按固定优先级将运行态与局部交互映射为单一离散姿态。 */
@@ -122,7 +138,10 @@ export function resolve_mascot_pose(
   const idle_ms = Math.max(0, now - interaction.last_active_at);
   if (idle_ms >= MASCOT_TIMING.IDLE_TO_SLEEP_MS) return "sleep";
   if (idle_ms >= MASCOT_TIMING.IDLE_TO_YAWN_MS) return "yawn";
-  return resolve_idle_routine_window(idle_ms)?.kind ?? "idle";
+  if (idle_ms < MASCOT_TIMING.IDLE_ROUTINE_START_MS) return "idle";
+  if (interaction.idle_routine?.kind === "sit") return "sit";
+  if (interaction.idle_routine?.kind === "stroll") return "stroll";
+  return "idle";
 }
 
 /** 打盹态降频以减少后台重绘，其余活跃态保持 10fps 像素节拍。 */
@@ -150,14 +169,115 @@ export function resolve_poke_reaction(
   return { kind: "happy", count: next_count, at: now };
 }
 
-/** 在小碎步散步窗口内输出确定性往返横移偏移，走出一段再平滑走回基准位。 */
-export function resolve_stroll_offset_px(idle_ms: number): number {
-  const window = resolve_idle_routine_window(idle_ms);
-  if (window === null || window.kind !== "stroll") return 0;
-  // 半周期正弦往返：从 0 平滑走到峰值再回到 0，避免切回待机时位置突跳。
-  const wave = Math.sin(window.progress * Math.PI);
-  const direction = Math.floor(window.cycle_index / 2) % 2 === 0 ? 1 : -1;
-  return Math.round(direction * wave * MASCOT_TIMING.STROLL_MAX_OFFSET_PX);
+/**
+ * 在横轨合法区间内按步程范围均匀采样下一次散步目标比例：
+ * 排除离当前位过近的区间，靠墙侧自动缩小权重并转向开阔侧，横轨过窄时返回 null。
+ */
+function pick_stroll_target_x_ratio(
+  current_x_ratio: number,
+  max_left: number,
+  random: () => number,
+): number | null {
+  const current_x = clamp_x_ratio(current_x_ratio) * max_left;
+  const left_min = Math.max(0, current_x - MASCOT_TIMING.STROLL_MAX_STEP_PX);
+  const left_max = current_x - MASCOT_TIMING.STROLL_MIN_STEP_PX;
+  const left_span = Math.max(0, left_max - left_min);
+
+  const right_min = current_x + MASCOT_TIMING.STROLL_MIN_STEP_PX;
+  const right_max = Math.min(max_left, current_x + MASCOT_TIMING.STROLL_MAX_STEP_PX);
+  const right_span = Math.max(0, right_max - right_min);
+
+  const total_span = left_span + right_span;
+  if (total_span <= 0) return null;
+
+  const offset = clamp_unit_random(random) * total_span;
+  const target_x = offset < left_span ? left_min + offset : right_min + (offset - left_span);
+  return clamp_x_ratio(target_x / max_left);
+}
+
+/** 创建一段随机时长的待机停顿。 */
+function create_idle_rest(now: number, random: () => number): MascotIdleRoutine {
+  return {
+    kind: "rest",
+    until:
+      now +
+      Math.round(
+        random_in_range(MASCOT_TIMING.IDLE_REST_MIN_MS, MASCOT_TIMING.IDLE_REST_MAX_MS, random),
+      ),
+  };
+}
+
+/** 随机抽取下一项轻日常（散步或坐边晃脚）；横轨过窄无法成步时退化为坐边晃脚。 */
+function pick_next_idle_activity(
+  x_ratio: number,
+  max_left: number,
+  now: number,
+  random: () => number,
+): MascotIdleRoutine {
+  if (clamp_unit_random(random) < MASCOT_TIMING.IDLE_STROLL_PROBABILITY) {
+    const target_x_ratio = pick_stroll_target_x_ratio(x_ratio, max_left, random);
+    if (target_x_ratio !== null) {
+      return {
+        kind: "stroll",
+        target_x_ratio,
+        speed_px_s: random_in_range(
+          MASCOT_TIMING.STROLL_SPEED_MIN_PX_S,
+          MASCOT_TIMING.STROLL_SPEED_MAX_PX_S,
+          random,
+        ),
+      };
+    }
+  }
+  return {
+    kind: "sit",
+    until:
+      now +
+      Math.round(
+        random_in_range(MASCOT_TIMING.IDLE_SIT_MIN_MS, MASCOT_TIMING.IDLE_SIT_MAX_MS, random),
+      ),
+  };
+}
+
+/** 单拍推进空闲轻日常：散步时直接推进真实横轨位置，抵达目标或结束后进入随机停顿。 */
+export function step_idle_routine(
+  input: IdleRoutineStepInput,
+  random: () => number = Math.random,
+): IdleRoutineStepResult {
+  const current_x_ratio = clamp_x_ratio(input.x_ratio);
+  const { routine, max_left, now } = input;
+
+  if (routine === null || (routine.kind === "rest" && now >= routine.until)) {
+    return {
+      routine: pick_next_idle_activity(current_x_ratio, max_left, now, random),
+      x_ratio: current_x_ratio,
+    };
+  }
+
+  if (routine.kind === "rest") {
+    return { routine, x_ratio: current_x_ratio };
+  }
+
+  if (routine.kind === "sit") {
+    return now < routine.until
+      ? { routine, x_ratio: current_x_ratio }
+      : { routine: create_idle_rest(now, random), x_ratio: current_x_ratio };
+  }
+
+  // 散步态：步长钳制在两拍以内，防止主线程抖动或切回窗口时单步瞬移。
+  if (max_left <= 0) {
+    return { routine: create_idle_rest(now, random), x_ratio: current_x_ratio };
+  }
+  const clamped_dt_ms = Math.max(0, Math.min(MASCOT_TIMING.TICK_MS * 2, input.dt_ms));
+  const delta_px = (routine.target_x_ratio - current_x_ratio) * max_left;
+  const step_px = routine.speed_px_s * (clamped_dt_ms / 1_000);
+  if (Math.abs(delta_px) <= step_px) {
+    return {
+      routine: create_idle_rest(now, random),
+      x_ratio: routine.target_x_ratio,
+    };
+  }
+  const next_x_ratio = clamp_x_ratio(current_x_ratio + (Math.sign(delta_px) * step_px) / max_left);
+  return { routine, x_ratio: next_x_ratio };
 }
 
 /** 将横轨归一化比例钳制到 [0, 1] 合法区间。 */
@@ -223,8 +343,7 @@ const shown_session_mascot_tips = new Set<MascotTipId>();
 
 /** 按钳制后的 [0, 1) 随机数从非空只读列表中抽取一项。 */
 function pick_random_item<T>(items: readonly T[], random: () => number): T {
-  const clamped = Math.max(0, Math.min(0.999999, random()));
-  return items[Math.floor(clamped * items.length)]!;
+  return items[Math.floor(clamp_unit_random(random) * items.length)]!;
 }
 
 /** 从当前满足条件且尚未展示过的小 Tips 中随机抽取一条，并随机选一个台词版本。 */
