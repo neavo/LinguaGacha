@@ -2,13 +2,10 @@ import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
 import { pathToFileURL } from "node:url";
-import { createRequire } from "node:module";
-import { execFile } from "node:child_process";
-import { promisify } from "node:util";
-import { build } from "vite";
 
 import { inject, expect, it } from "vitest";
 import { parse_ruby, select_ruby_strings, read_ruby_strings, write_ruby_strings } from "./ruby";
+import { bundle_electron_script, run_electron_node } from "../../../test/electron-fixture";
 
 it.each([
   'puts "original"',
@@ -118,9 +115,6 @@ it.each([false, true])(
 it("部署目录的 Prism WASM 在仓库外 Electron 主线程和 worker 中解析并写回", async () => {
   using temp = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-rgss-runtime-"));
   const runtime = inject("appResources").backendParsersDirectory;
-  const electron =
-    process.env["LINGUAGACHA_TEST_ELECTRON"] ??
-    (createRequire(import.meta.url)("electron") as string);
   const entry = path.join(temp.path, "entry.ts");
   fs.writeFileSync(
     entry,
@@ -137,29 +131,13 @@ it("部署目录的 Prism WASM 在仓库外 Electron 主线程和 worker 中解�
     if(isMainThread){await new Promise((resolve,reject)=>{const worker=new Worker(new URL(import.meta.url),{workerData:runtime});worker.on('error',reject);worker.on('exit',code=>code===0?resolve():reject(Error(String(code))));});console.log('rgss-runtime-ok');}
   `,
   );
-  await build({
-    configFile: false,
-    logLevel: "silent",
-    build: {
-      ssr: entry,
-      target: "node26",
-      outDir: path.join(temp.path, "bundle"),
-      rolldownOptions: { output: { entryFileNames: "smoke.mjs" } },
-    },
-    ssr: { noExternal: true },
+  const bundled = await bundle_electron_script({
+    entry,
+    outDir: path.join(temp.path, "bundle"),
   });
-  const result = await promisify(execFile)(
-    electron,
-    [path.join(temp.path, "bundle/smoke.mjs"), runtime],
-    {
-      cwd: temp.path,
-      windowsHide: true,
-      timeout: 30000,
-      env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" },
-    },
-  );
+  const result = await run_electron_node([bundled, runtime], { cwd: temp.path });
   expect(result.stdout).toContain("rgss-runtime-ok");
-}, 60000);
+});
 
 it("多处长短译文使用原稿字节坐标并保留未修改片段", async () => {
   const source = Array.from(

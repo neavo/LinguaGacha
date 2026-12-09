@@ -1,13 +1,10 @@
-import { execFileSync } from "node:child_process";
 import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
-import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, it } from "vitest";
+import { run_electron_node } from "../../../../test/electron-fixture";
 
-const electron =
-  process.env.LINGUAGACHA_TEST_ELECTRON ?? (createRequire(import.meta.url)("electron") as string);
 let root: string;
 let application: string;
 let shared: string;
@@ -134,8 +131,7 @@ async function run(source: string) {
      const require = createRequire(import.meta.url);
      ${source}`,
   );
-  execFileSync(
-    electron,
+  await run_electron_node(
     [
       "--preserve-symlinks",
       "--preserve-symlinks-main",
@@ -145,9 +141,7 @@ async function run(source: string) {
     ],
     {
       cwd: workspace,
-      env: { ...process.env, ELECTRON_RUN_AS_NODE: "1", NODE_OPTIONS: "" },
-      windowsHide: true,
-      timeout: 10_000,
+      timeout: 15_000,
     },
   );
 }

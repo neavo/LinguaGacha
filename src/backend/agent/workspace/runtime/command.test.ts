@@ -18,6 +18,8 @@ it("参数复制后校验，拒绝非数组、非字符串、空位和 NUL", () 
   const sparse = Object.assign([], { 1: "a" }); // 空位必须同样被拒绝
   for (const bad of [[1], ["a\0b"], sparse] as unknown as string[][])
     expect(() => command_arguments(bad, "tool")).toThrow(TypeError);
+  for (const blank of [[""], ["katex", "   "]])
+    expect(() => command_arguments(blank, "tool", { rejectBlank: true })).toThrow(TypeError);
 });
 
 it("启动失败等 close 才结算并保留 cause，非零退出抛错", async () => {

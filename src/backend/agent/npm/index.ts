@@ -3,6 +3,7 @@ import path from "node:path";
 import { request_package_source } from "../package-source";
 import { command_arguments, create_command_queue, run_command } from "../workspace/runtime/command";
 import { acquire_workspace_resource } from "../workspace/runtime/request-channel";
+import { find_missing_npm_specs } from "./dependencies";
 import { NPM_REGISTRIES, npm_configuration } from "./runtime";
 import type { NpmApi } from "./types";
 
@@ -66,6 +67,12 @@ export const npm: NpmApi = Object.freeze({
   /** 返回宿主准备的共享工程，文件参数可据此定位。 */
   get directory() {
     return npm_configuration().nodeRoot;
+  },
+  /** 只读检查共享工程 node_modules 的实际安装版本，返回缺失或版本不满足要求的 spec。 */
+  missing(specs: readonly string[]): string[] {
+    const items = command_arguments(specs, "npm.missing", { rejectBlank: true });
+    const { agentNpmCliDirectory, nodeRoot } = npm_configuration();
+    return find_missing_npm_specs(nodeRoot, agentNpmCliDirectory, items);
   },
   /** 入队前固定参数，取包命令缺省 `registry` 时使用应用默认源。 */
   async run(args: readonly string[]): Promise<void> {

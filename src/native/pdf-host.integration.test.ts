@@ -1,33 +1,20 @@
-import { execFile } from "node:child_process";
-import { promisify } from "node:util";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { createRequire } from "node:module";
 import { pathToFileURL } from "node:url";
-import { build } from "vite";
 import { inject, expect, it } from "vitest";
+import { bundle_electron_modules, run_electron_app } from "../test/electron-fixture";
 
 it("真实打印嵌入共享字体、常驻热窗口复用、隔离脚本并在取消后重建调度", async () => {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), "linguagacha-pdf-host-"));
   try {
     const fonts_directory = inject("appResources").fontsDirectory;
-    await build({
-      configFile: false,
-      logLevel: "silent",
-      resolve: { conditions: ["node"], mainFields: ["module", "main"] },
-      build: {
-        outDir: path.join(directory, "bundle"),
-        lib: {
-          entry: {
-            host: path.resolve("src/native/pdf-host.ts"),
-          },
-          formats: ["es"],
-          fileName: (_format, name) => `${name}.mjs`,
-        },
-        rolldownOptions: { external: ["electron", /^node:/u], platform: "node" },
-        minify: false,
+    await bundle_electron_modules({
+      entry: {
+        host: path.resolve("src/native/pdf-host.ts"),
       },
+      outDir: path.join(directory, "bundle"),
+      resolve: { conditions: ["node"], mainFields: ["module", "main"] },
     });
     const entry = path.join(directory, "main.mjs");
     await fs.writeFile(
@@ -37,8 +24,6 @@ it("真实打印嵌入共享字体、常驻热窗口复用、隔离脚本并在�
       import fs from 'node:fs/promises';
       import assert from 'node:assert/strict';
       import { create_pdf_host } from ${JSON.stringify(pathToFileURL(path.join(directory, "bundle/host.mjs")).href)};
-      app.setPath('userData', ${JSON.stringify(path.join(directory, "user-data"))}); // 并发 Electron 实例各用独立缓存。
-      app.commandLine.appendSwitch('disable-gpu');
       void (async () => {
       await app.whenReady();
       app.on('window-all-closed', () => {});
@@ -113,16 +98,7 @@ it("真实打印嵌入共享字体、常驻热窗口复用、隔离脚本并在�
       })();
     `,
     );
-    // 打包应用只启动产品入口，打印探针必须由开发 Electron 加载自己的入口。
-    const electron = createRequire(import.meta.url)("electron") as string;
-    const environment: NodeJS.ProcessEnv = { ...process.env, NODE_OPTIONS: "" };
-    delete environment.ELECTRON_RUN_AS_NODE;
-    const result = await promisify(execFile)(electron, [entry], {
-      windowsHide: true,
-      timeout: 60_000,
-      env: environment,
-      maxBuffer: 2 * 1024 * 1024,
-    });
+    const result = await run_electron_app(entry, [], { timeout: 30_000 });
     expect(result.stdout).toContain("PDF_HOST_OK");
     const pdf = await fs.readFile(path.join(directory, "host.pdf"), "latin1");
     expect(pdf).toMatch(/^%PDF-/u);
@@ -137,4 +113,4 @@ it("真实打印嵌入共享字体、常驻热窗口复用、隔离脚本并在�
   } finally {
     await fs.rm(directory, { recursive: true, force: true });
   }
-}, 90_000);
+}, 45_000);

@@ -5,14 +5,6 @@ description: 翻译、审校、分析、修改或生成 XLSX 工作簿前必须�
 
 工程内 XLSX 原稿通过 `generic-package` 封装为 `.generic` 资产，处理 XLSX 通用包时同时加载 `generic-package`。处理 WOLF RPG 导出表（`WOLFXLSX`）时，可一并加载 `wolfrpg` 技能辅助判断控制符与文本规则。
 
-工作区不预置 `exceljs`，缺少时先安装依赖：
-
-```js
-import { npm } from '@lg/npm';
-
-await npm.run(['install', 'exceljs@^4.4.0']);
-```
-
 # 来源调查
 
 按材料形态确定处理入口：
@@ -24,13 +16,26 @@ await npm.run(['install', 'exceljs@^4.4.0']);
 |旧版迁移包|`.generic` 资产，展开目录含 `source.xlsx` 且 `items.json` 记录含 `sheet_row` 或 `legacy_file_type`（缺少 `README.md` 时同样据此识别）|直接沿用已有条目，写回按「写回与验证」的旧迁移包规则处理|
 |工程外独立工作簿|用户明确要求不入工程、仅读取或输出修改稿|转「生成独立 XLSX」|
 
-调查工作簿结构时，使用 `exceljs` 先列工作表清单和少量样例，再确认以下事实：
+按「环境与依赖」确认 `exceljs` 就绪后，先列工作表清单和少量样例，再确认以下事实：
 
 - **表与列语义**：目标工作表、表头行、原文列、译文列、可选角色名或备注列，以及需跳过的表和行。
 - **单元格值形态**：`exceljs` 单元格可能为 `null` / `undefined`（空格）、`number`、`Date`、富文本（从 `richText` 各段拼接文字）、超链接（读取 `text`，其值也可能为富文本）或公式（读取已有 `result` 时注明其为缓存值，缓存缺失时说明结果未知）。工作表可能含稀疏空行，定位须记录真实 1 基行号。
 - **WOLF 导出表特征**：首表 `A1:D1` 分别包含 `code`、`flag`、`type`、`info`（不区分大小写），正文从第 2 行起位于 F（第 6 列）/ G（第 7 列），原文单元格满足 `cell.fill?.type === 'pattern' && cell.fill.fgColor?.indexed === 9` 时具备待译资格。
 
 # 导入准备
+
+## 环境与依赖
+
+工作区不预置 `exceljs`，任何阶段首次使用前先核对共享 npm 环境；安装或升级后在**下一次** `workspace_run` 调用中导入：
+
+```js
+import { npm } from '@lg/npm';
+
+const missing = npm.missing(['exceljs@^4.4.0']);
+if (missing.length) await npm.run(['install', ...missing]);
+```
+
+## 封包步骤
 
 按 `generic-package` 封包流程，在 `work/` 的专用目录中准备以下成员并封装为 `.generic`：
 
@@ -64,7 +69,7 @@ await npm.run(['install', 'exceljs@^4.4.0']);
 
 ## 工作簿写回与核对
 
-- **执行入口**：正式包先阅读并检查包内写回脚本源码后再执行；旧版迁移包无内置脚本，结合底稿 `source.xlsx` 与 `sheet_row`、`legacy_file_type` 直接写回。
+- **执行入口**：正式包按 `generic-package` 先检查写回脚本源码，并按包内记录的 `exceljs` 版本核对依赖后再执行；旧版迁移包无内置脚本，结合底稿 `source.xlsx` 与 `sheet_row`、`legacy_file_type` 直接写回。
 - **结构保真**：从包内原工作簿启动，仅对已完成行的目标单元格单独赋值 `cell.value`（不整体覆写 `row.values`），以保留其他工作表、非目标单元格、公式、合并区域、字体/填充样式和资源。
 - **公式防护**：以 `=` 开头的普通译文必须按文本写入（例如加前导 `'` 或写入富文本），避免被表格软件解释为公式；仅在明确需要公式时写入公式对象。
 - **读回验证**：写出后用 `exceljs` 重新读取产物，逐项核对已完成行的目标值、未完成行的原值，以及需保留的工作表与样式结构。
@@ -77,7 +82,7 @@ await npm.run(['install', 'exceljs@^4.4.0']);
 
 # 生成独立 XLSX
 
-仅在用户明确要求工程外独立工作簿时执行，不写入工程。修改稿写入 `work/`，复用原工作簿只更新目标单元格，同样遵守公式防护和结构保真约束：
+仅在用户明确要求工程外独立工作簿时执行，不写入工程。按「环境与依赖」确认 `exceljs` 就绪后，修改稿写入 `work/`，复用原工作簿只更新目标单元格，同样遵守公式防护和结构保真约束：
 
 ```js
 import ExcelJS from 'exceljs';

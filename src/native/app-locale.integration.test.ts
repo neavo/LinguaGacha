@@ -1,28 +1,17 @@
-import { execFile } from "node:child_process";
 import fs from "node:fs/promises";
-import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
-import { promisify } from "node:util";
-import { build } from "vite";
 
 import { it } from "vitest";
+import { bundle_electron_modules, run_electron_app } from "../test/electron-fixture";
 
 it("真实 Electron 跳过残留语言包并正常创建文件控件", async () => {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), "linguagacha-app-locale-"));
   try {
-    await build({
-      configFile: false,
-      logLevel: "silent",
-      build: {
-        outDir: directory,
-        lib: {
-          entry: path.resolve("src/native/app-locale.ts"),
-          formats: ["es"],
-          fileName: () => "app-locale.mjs",
-        },
-        rolldownOptions: { external: ["electron"] },
-      },
+    await bundle_electron_modules({
+      entry: path.resolve("src/native/app-locale.ts"),
+      outDir: directory,
+      fileName: "app-locale.mjs",
     });
     const entry = path.join(directory, "probe.mjs");
     await fs.writeFile(
@@ -51,14 +40,7 @@ void (async () => {
 })().then(() => app.exit(0), error => { console.error(error); app.exit(1); });
 `,
     );
-    const env = { ...process.env };
-    delete env.ELECTRON_RUN_AS_NODE;
-    const executable = createRequire(import.meta.url)("electron") as string;
-    await promisify(execFile)(
-      executable,
-      [entry, "--lang=zh-TW", `--user-data-dir=${path.join(directory, "profile")}`],
-      { env, timeout: 20_000, windowsHide: true },
-    );
+    await run_electron_app(entry, ["--lang=zh-TW"], { timeout: 20_000 });
   } finally {
     await fs.rm(directory, { recursive: true, force: true });
   }

@@ -1,8 +1,5 @@
-import { execFile } from "node:child_process";
-import { promisify } from "node:util";
-import { builtinModules, createRequire } from "node:module";
+import { builtinModules } from "node:module";
 import { pathToFileURL } from "node:url";
-import { build } from "vite";
 import { createPackage } from "@electron/asar";
 import fs from "node:fs";
 import os from "node:os";
@@ -14,6 +11,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { NativeFs, normalize_native_file_bytes } from "./native-fs";
 import { NativePathPolicy } from "./native-path";
+import {
+  bundle_electron_modules,
+  run_electron_app,
+  run_electron_node,
+} from "../test/electron-fixture";
 
 let temp_dir = "";
 
@@ -35,22 +37,13 @@ it("Electron 主进程、后端线程与 Node 子进程把 ASAR 档案按普通�
   fs.writeFileSync(path.join(source, "hidden.txt"), "archive");
   const archive = path.join(temp_dir, "archive.asar");
   await createPackage(source, archive);
-  await build({
-    configFile: false,
-    logLevel: "silent",
-    build: {
-      outDir: path.join(temp_dir, "bundle"),
-      lib: {
-        entry: {
-          native: path.resolve("src/native/native-fs.ts"),
-          discovery: path.resolve("src/backend/file/source-discovery.ts"),
-        },
-        formats: ["es"],
-        fileName: (_format, name) => `${name}.mjs`,
-      },
-      rolldownOptions: { external: [...builtinModules, /^node:/u], platform: "node" },
-      minify: false,
+  await bundle_electron_modules({
+    entry: {
+      native: path.resolve("src/native/native-fs.ts"),
+      discovery: path.resolve("src/backend/file/source-discovery.ts"),
     },
+    outDir: path.join(temp_dir, "bundle"),
+    external: [...builtinModules, /^node:/u],
   });
   const entry = path.join(temp_dir, "probe.cjs");
   // 探针在主进程与 worker 中各跑一次。ASAR 包装会把档案当目录，并拒绝首次异步创建同名目录。
@@ -87,19 +80,11 @@ it("Electron 主进程、后端线程与 Node 子进程把 ASAR 档案按普通�
     })().catch(error => { console.error(error); if(isMainThread && !process.env.ELECTRON_RUN_AS_NODE) require('electron').app.exit(1); else process.exit(1); });
   `,
   );
-  const executable = createRequire(import.meta.url)("electron") as string;
-  for (const run_as_node of [false, true]) {
-    const env = { ...process.env };
-    delete env.ELECTRON_RUN_AS_NODE;
-    if (run_as_node) env.ELECTRON_RUN_AS_NODE = "1";
-    const result = await promisify(execFile)(executable, [entry], {
-      env,
-      timeout: 30_000,
-      windowsHide: true,
-    });
-    expect(result.stdout).toContain("real-fs-ok");
-  }
-}, 60_000);
+  const app_result = await run_electron_app(entry);
+  expect(app_result.stdout).toContain("real-fs-ok");
+  const node_result = await run_electron_node([entry], { allowDeployed: false });
+  expect(node_result.stdout).toContain("real-fs-ok");
+}, 45_000);
 
 describe("原生文件系统门面", () => {
   it("预览读取限制字节数并保留短文件的完整字节", () => {
@@ -307,19 +292,11 @@ it.skipIf(process.platform !== "win32")(
   "真实 Electron 删除只读目录与文件，同步清理限于单文件",
   async () => {
     const directory = temp_dir;
-    await build({
-      configFile: false,
-      logLevel: "silent",
-      build: {
-        outDir: path.join(directory, "bundle"),
-        lib: {
-          entry: path.resolve("src/native/native-fs.ts"),
-          formats: ["es"],
-          fileName: () => "native-fs.mjs",
-        },
-        rolldownOptions: { external: [...builtinModules, /^node:/u], platform: "node" },
-        minify: false,
-      },
+    await bundle_electron_modules({
+      entry: path.resolve("src/native/native-fs.ts"),
+      outDir: path.join(directory, "bundle"),
+      fileName: "native-fs.mjs",
+      external: [...builtinModules, /^node:/u],
     });
     const entry = path.join(directory, "probe.mjs");
     await fs.promises.writeFile(
@@ -352,14 +329,7 @@ it.skipIf(process.platform !== "win32")(
       console.log('native-delete-ok');
     `,
     );
-    const require = createRequire(import.meta.url);
-    const executable = require("electron") as string;
-    const result = await promisify(execFile)(executable, [entry], {
-      env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" },
-      timeout: 30_000,
-      windowsHide: true,
-    });
+    const result = await run_electron_node([entry], { allowDeployed: false });
     expect(result.stdout).toContain("native-delete-ok");
   },
-  60_000, // 覆盖编译、子进程的 30 秒时限与清理，避免测试先结束后删除仍在使用的夹具。
 );

@@ -23,20 +23,18 @@ description: 翻译、审校、分析、修改 PDF 文件前必须加载
 
 ## 环境与依赖
 
-PDF 脚本入口从本技能 `read_skill` 返回的 `base_url` 动态导入。任何阶段首次使用前，先调用 `missingDependencies()` 检查共享 npm 环境的依赖缺口：
+PDF 脚本入口从本技能 `read_skill` 返回的 `base_url` 动态导入。任何阶段首次使用前，先核对共享 npm 环境缺口：
 
 ```js
 import { npm } from '@lg/npm';
+
 const pdf = await import(new URL('scripts/pdf.mjs', base_url).href);
-const missing = pdf.missingDependencies();
-if (missing.length) {
-  await npm.run(['install', '--save-exact', ...missing]);
-}
+console.log({ missing: npm.missing(pdf.NPM_DEPENDENCIES) });
 ```
 
-- 存在缺口时，先告知用户「首次处理 PDF 需要下载约 15–20 MB 的 npm 依赖，后续跨工程复用」，再执行安装。
-- 安装完成后，在**下一次** `workspace_run` 调用中再运行依赖 `mupdf` 的脚本（同一次调用内无法加载刚安装的包）。
-- `@lg/pdf` 只导出 `printPdf(html)`，由应用宿主打印静态 HTML 为 PDF 字节（不执行脚本、不加载外部资源）；需要底层 MuPDF 对象时直接 `import * as mupdf from 'mupdf'`。
+- **告知与补齐**：`missing` 为空时直接继续；存在缺口时，先告知用户「首次处理 PDF 需要下载约 15–20 MB 的 npm 依赖，后续跨工程复用」（仅更新版本时说明按变更下载），再在独立调用中执行 `await npm.run(['install', '--save-exact', ...missing])`。
+- **跨调用生效**：安装或升级完成后，在**下一次** `workspace_run` 调用中再运行依赖 `mupdf` 等已更新包的脚本。
+- **打印与底层能力**：`@lg/pdf` 只导出 `printPdf(html)`，由应用宿主打印静态 HTML 为 PDF 字节（不执行脚本、不加载外部资源）；需要底层 MuPDF 对象时直接 `import * as mupdf from 'mupdf'`。
 
 ## 准备与封包
 

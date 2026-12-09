@@ -1,6 +1,6 @@
 # 区域拼接与标注
 
-以下示例使用通过 `@lg/npm` 安装的 `mupdf` 处理已渲染的 PNG，结果通过 `ws.emitImage` 查看。运行前先按主技能确认 `pdf.missingDependencies()` 为空。
+以下示例使用通过 `@lg/npm` 安装的 `mupdf` 处理已渲染的 PNG，结果通过 `ws.emitImage` 查看。运行前先按主技能「环境与依赖」确认 `npm.missing(pdf.NPM_DEPENDENCIES)` 为空。
 
 ## 拼接相关区域
 

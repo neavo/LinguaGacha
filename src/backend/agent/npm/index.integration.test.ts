@@ -2,7 +2,6 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, unlink, writeFile } from "node:fs/promises";
 import http from "node:http";
-import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { inject, afterAll, beforeAll, expect, it, vi } from "vitest";
@@ -12,9 +11,9 @@ import { AgentExecutionRuntime } from "../execution/runtime";
 import { AgentWorkspaceRunner, type AgentWorkspaceRunRequest } from "../workspace/runtime/runner";
 import { AGENT_WORKSPACE_RUN_ROOT } from "../workspace/runtime/policy";
 import type { AppResources } from "../../../native/app-resources";
+import { resolve_test_electron_path } from "../../../test/electron-fixture";
 
-const electron =
-  process.env.LINGUAGACHA_TEST_ELECTRON ?? (createRequire(import.meta.url)("electron") as string);
+const electron = resolve_test_electron_path();
 let root = "";
 let resources: AppResources;
 let tarball = "";

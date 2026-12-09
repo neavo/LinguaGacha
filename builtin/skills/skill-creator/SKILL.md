@@ -47,7 +47,7 @@ description: 创建、修改、合并、删除或安装用户技能时使用，�
 ## 脚本与依赖
 
 - 通过 `read_skill` 返回的 `base_url` 定位包内脚本与资源，使用 `new URL("scripts/example.mjs", base_url)` 导入；脚本内部相对资源基于 `import.meta.url` 定位。
-- 技能包内不放 `node_modules`，正文列明脚本依赖的第三方包；Node 依赖与命令行工具经 `@lg/npm` 管理，Python 依赖与脚本经 `@lg/uv` 管理。
+- 技能包内不放 `node_modules`，正文列明脚本依赖的第三方包及版本要求；Node 依赖与命令行工具经 `@lg/npm` 管理，Python 依赖与脚本经 `@lg/uv` 管理，执行前通过 `npm.missing()` / `uv.missing()` 核对缺失或版本不符项并补齐。
 - 涉及工程读写时，核对当前工具声明中的 `ws` 接口、`ws.contract` 路径与系统指令 `<workspace_contract>`，使用实际接口名称。
 
 ## 写入、清理与验证

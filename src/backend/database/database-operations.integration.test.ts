@@ -1,14 +1,11 @@
-import { execFile, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import { once } from "node:events";
 import fs from "node:fs";
-import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { Database } from "node:sqlite";
 import { pathToFileURL } from "node:url";
-import { promisify } from "node:util";
 
-import { build } from "vite";
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
 
 import { NativeFs } from "../../native/native-fs";
@@ -19,6 +16,7 @@ import { PROJECT_DATABASE_APPLIED_WRITEBACK_MIGRATIONS_META_KEY } from "../migra
 import { ProjectDataReader } from "../project/project-data-reader";
 import { ProjectDatabase, type ProjectDatabaseAccess } from "./database-operations";
 import * as preview from "./project-preview";
+import { bundle_electron_modules, run_electron_node } from "../../test/electron-fixture";
 
 let temp_dir = "";
 let cleanup_databases: ProjectDatabase[] = [];
@@ -88,19 +86,11 @@ afterEach(async () => {
 });
 
 it("真实 Electron 的预览和高版本确认等待保持单文件及原始字节", async () => {
-  await build({
-    configFile: false,
-    logLevel: "silent",
-    build: {
-      outDir: path.join(temp_dir, "bundle"),
-      minify: false,
-      lib: {
-        entry: path.resolve("src/backend/database/database-operations.ts"),
-        formats: ["es"],
-        fileName: () => "database.mjs",
-      },
-      rolldownOptions: { external: [/^node:/u], platform: "node" },
-    },
+  await bundle_electron_modules({
+    entry: path.resolve("src/backend/database/database-operations.ts"),
+    outDir: path.join(temp_dir, "bundle"),
+    fileName: "database.mjs",
+    external: [/^node:/u],
   });
   const entry = path.join(temp_dir, "probe.mjs");
   fs.writeFileSync(
@@ -117,12 +107,7 @@ try {
   console.log('project-query-ok');
 } finally { await database.close(); }`,
   );
-  const executable = createRequire(import.meta.url)("electron") as string;
-  const result = await promisify(execFile)(executable, [entry], {
-    env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" },
-    timeout: 30_000,
-    windowsHide: true,
-  });
+  const result = await run_electron_node([entry], { allowDeployed: false });
   expect(result.stdout).toContain("project-query-ok");
 });
 

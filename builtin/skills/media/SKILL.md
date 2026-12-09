@@ -33,33 +33,26 @@ description: 翻译、审校、分析、修改独立音视频、用户指定音�
 
 ## 环境与设备
 
-常规入口统一从 `read_skill` 返回的 `base_url` 动态导入同包脚本：
-
-```js
-const media = await import(new URL('scripts/media.mjs', base_url).href);
-const recognize = await import(new URL('scripts/recognize.mjs', base_url).href);
-```
-
-按 `media.mjs` 提供的固定版本清单安装共享依赖（纯音频成片不需要识别模型）：
+常规入口统一从 `read_skill` 返回的 `base_url` 动态导入同包脚本（`scripts/media.mjs`、`scripts/recognize.mjs`）。任何阶段首次执行前，先在独立调用中核对共享依赖缺口；需要识别或检测时同步核对模型缺口（纯音频成片不需要识别模型）：
 
 ```js
 import { npm } from '@lg/npm';
 import { uv } from '@lg/uv';
 
 const media = await import(new URL('scripts/media.mjs', base_url).href);
-await npm.run(['install', '--save-exact', ...media.NPM_DEPENDENCIES]);
-await uv.run(['add', ...media.PIP_DEPENDENCIES]);
-await media.prepare_models();
+console.log({
+  missingNpm: npm.missing(media.NPM_DEPENDENCIES),
+  missingPip: uv.missing(media.PIP_DEPENDENCIES),
+  missingModels: media.missing_models(), // 仅识别或检测时需要
+});
 ```
 
-- 忽略 npm 拦截 `onnxruntime-node` 安装脚本的警告，不要批准。
-- `media.missing_models()` 返回缺失模型的相对文件路径数组；`media.prepare_models()` 在共享 `models` 租约内下载、校验并支持断点续传。
-
-准备顺序：
-
-1. 在独立调用中按清单检查依赖（版本不符也算缺口）；需要识别或检测时同时调用 `media.missing_models()`。
-2. 用独立调用补齐缺口；首次准备识别模型前，先告知用户下载量约 500 MB，后续可复用。
-3. 调用 `media.inspect(来源)` 确定分支，按「来源调查」处理字幕流与音轨。
+1. **跳过或告知**：全部为空时直接进入后续步骤；存在缺口时先告知用户（首次准备识别模型说明下载量约 500 MB，后续可复用；仅依赖缺口说明将按清单更新共享依赖）。
+2. **按缺口补齐**：在独立调用中仅补齐存在缺口的项（忽略 npm 拦截 `onnxruntime-node` 安装脚本的警告，不要批准；`media.prepare_models()` 在共享 `models` 租约内下载、校验并支持断点续传）：
+   - npm：`await npm.run(['install', '--save-exact', ...missingNpm])`
+   - Python：`await uv.run(['add', ...missingPip])`
+   - 模型：`await media.prepare_models()`（仅识别或检测时需要）
+3. **流信息调查**：安装或升级依赖后，在**下一次** `workspace_run` 调用中再执行 `media.inspect(来源)`，按「来源调查」处理字幕流与音轨。
 
 ### 设备降级与重跑
 

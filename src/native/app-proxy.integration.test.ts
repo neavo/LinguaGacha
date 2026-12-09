@@ -1,16 +1,14 @@
-import { execFile } from "node:child_process";
 import { once } from "node:events";
 import fs from "node:fs/promises";
-import { createRequire } from "node:module";
 import { createConnection, createServer, type AddressInfo, type Socket } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
-import { build } from "vite";
 
 import { beforeEach, describe, expect, it, vi, type TestContext } from "vitest";
 import { configure_app_proxy } from "./app-proxy";
+import { bundle_electron_modules, run_electron_app } from "../test/electron-fixture";
 
 const { set_proxy } = vi.hoisted(() => ({ set_proxy: vi.fn() }));
 vi.mock("electron", () => ({ session: { defaultSession: { setProxy: set_proxy } } }));
@@ -115,7 +113,6 @@ it.for([
   { family: "IPv6", address: "::1", hosts: ["[::1]"] },
 ])(
   "真实 Electron Session 与 Undici 共用应用代理，$family 回环固定直连",
-  { timeout: 40_000 },
   async ({ family, address, hosts }, context) => {
     if (family === "IPv6") await require_ipv6_loopback(context);
     const directory = await fs.mkdtemp(path.join(os.tmpdir(), "linguagacha-app-proxy-"));
@@ -125,22 +122,13 @@ it.for([
         path.join(directory, "node_modules"),
         process.platform === "win32" ? "junction" : "dir",
       );
-      await build({
-        configFile: false,
-        logLevel: "silent",
-        build: {
-          outDir: path.join(directory, "bundle"),
-          lib: {
-            entry: {
-              configuration: path.resolve("src/native/app-proxy.ts"),
-              client: path.resolve("src/native/proxy-http-client.ts"),
-            },
-            formats: ["es"],
-            fileName: (_format, name) => `${name}.mjs`,
-          },
-          rolldownOptions: { external: ["electron", "undici", /^node:/u], platform: "node" },
-          minify: false,
+      await bundle_electron_modules({
+        entry: {
+          configuration: path.resolve("src/native/app-proxy.ts"),
+          client: path.resolve("src/native/proxy-http-client.ts"),
         },
+        outDir: path.join(directory, "bundle"),
+        external: ["electron", "undici", /^node:/u],
       });
       const entry = path.join(directory, "main.mjs");
       await fs.writeFile(
@@ -152,7 +140,6 @@ import http from 'node:http';
 import { once } from 'node:events';
 import { configure_app_proxy } from ${JSON.stringify(pathToFileURL(path.join(directory, "bundle/configuration.mjs")).href)};
 import { ProxyHttpClient } from ${JSON.stringify(pathToFileURL(path.join(directory, "bundle/client.mjs")).href)};
-app.commandLine.appendSwitch('disable-gpu');
 void (async () => {
   await app.whenReady();
   const requests = [];
@@ -215,15 +202,9 @@ void (async () => {
 })().then(() => app.exit(0), error => { console.error(error); app.exit(1); });
 `,
       );
-      const env = { ...process.env };
-      delete env.ELECTRON_RUN_AS_NODE;
-      delete env.LG_PROXY;
-      const executable = createRequire(import.meta.url)("electron") as string;
-      const result = await promisify(execFile)(
-        executable,
-        [entry, `--user-data-dir=${path.join(directory, "profile")}`],
-        { env, timeout: 30_000, windowsHide: true },
-      );
+      const result = await run_electron_app(entry, [], {
+        env: { LG_PROXY: undefined },
+      });
       expect(result.stdout).toContain("app-proxy-ok");
     } finally {
       await fs.rm(directory, { recursive: true, force: true });

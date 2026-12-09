@@ -9,26 +9,13 @@ export const NPM_DEPENDENCIES = Object.freeze([
   "remark-gfm@4.0.1",
   "unified@11.0.5",
   "rehype-stringify@10.0.1",
-  "katex@0.16.47", // 前端和 PDF 的公式样式须与 `@streamdown/math` 实际加载的 KaTeX 渲染器同版。
+  "katex@0.19.1", // 前端和 PDF 的公式样式须与 `@streamdown/math` 实际加载的 KaTeX 渲染器同版。
   "entities@9.0.0",
   "unist-util-visit@5.2.0",
   "remark-github-blockquote-alert@2.1.1",
-  "@streamdown/cjk@1.0.5",
-  "@streamdown/math@1.0.4",
+  "@streamdown/cjk@1.0.6",
+  "@streamdown/math@1.1.0",
 ]);
-
-/** 在工作区解析实际可用的依赖，成功解析后才加载 MuPDF。 */
-export function missingDependencies() {
-  return NPM_DEPENDENCIES.filter((dependency) => {
-    try {
-      import.meta.resolve(dependency.slice(0, dependency.lastIndexOf("@")));
-      return false;
-    } catch (error) {
-      if (error.code !== "ERR_MODULE_NOT_FOUND") throw error;
-      return true;
-    }
-  });
-}
 
 /** 调查原稿页序、尺寸和内嵌文字，摘要供区域引用使用。 */
 export async function inspect(source) {
