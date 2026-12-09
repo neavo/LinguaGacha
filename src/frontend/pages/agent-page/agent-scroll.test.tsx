@@ -1,20 +1,17 @@
-import { type JSX, act, useEffect } from "react";
+import { act, type JSX, useEffect } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-
 import { AGENT_SCROLL_BOTTOM_TOLERANCE_PX, useAgentFollowLatest } from "./agent-scroll";
 
 type FollowLatestApi = ReturnType<typeof useAgentFollowLatest>;
-type FollowLatestProbeProps = {
-  initial_following: boolean;
-  on_ready: (api: FollowLatestApi) => void;
-};
 
-/** 只暴露 Hook 的公开归底 API，不复制其内部调度状态。 */
-function FollowLatestProbe({
+function Probe({
   initial_following,
   on_ready,
-}: FollowLatestProbeProps): JSX.Element | null {
+}: {
+  initial_following: boolean;
+  on_ready: (api: FollowLatestApi) => void;
+}): JSX.Element | null {
   const api = useAgentFollowLatest(initial_following);
   useEffect(() => {
     on_ready(api);
@@ -25,175 +22,116 @@ function FollowLatestProbe({
 describe("useAgentFollowLatest", () => {
   let container: HTMLDivElement | null = null;
   let root: Root | null = null;
-  let next_frame_id = 1;
-  let pending_frames = new Map<number, FrameRequestCallback>(); // 可控的 requestAnimationFrame 队列
+  let next_frame = 1;
+  let frames = new Map<number, FrameRequestCallback>();
 
   beforeEach(() => {
-    pending_frames = new Map();
-    next_frame_id = 1;
-    vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback): number => {
-      const id = next_frame_id++;
-      pending_frames.set(id, callback);
+    frames = new Map();
+    next_frame = 1;
+    vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => {
+      const id = next_frame++;
+      frames.set(id, cb);
       return id;
     });
-    vi.stubGlobal("cancelAnimationFrame", (id: number): void => {
-      pending_frames.delete(id);
+    vi.stubGlobal("cancelAnimationFrame", (id: number) => {
+      frames.delete(id);
     });
   });
 
   afterEach(async () => {
-    if (root !== null) await act(async () => root?.unmount());
+    if (root) await act(async () => root?.unmount());
     container?.remove();
     root = null;
     container = null;
-    pending_frames.clear();
     vi.unstubAllGlobals();
   });
 
-  async function render(element: JSX.Element): Promise<void> {
-    if (container === null) {
-      container = document.createElement("div");
-      document.body.append(container);
-      root = createRoot(container);
-    }
-    await act(async () => root?.render(element));
-  }
-
-  /** 同步执行当前帧，避免测试依赖真实时钟。 */
   function flush_frames(): void {
-    const frames = [...pending_frames.values()];
-    pending_frames.clear();
-    for (const callback of frames) callback(0);
+    const list = [...frames.values()];
+    frames.clear();
+    for (const cb of list) cb(0);
   }
 
-  /** 构造可观察的滚动目标，只保留归底行为需要的几何属性。 */
-  function scroll_target(): {
-    target: HTMLElement;
-    read_top: () => number;
-    read_end: () => number;
-    set_top: (value: number) => void;
-    set_height: (value: number) => void;
-  } {
+  function make_scroll() {
     const target = document.createElement("div");
-    let scroll_top = 0;
-    let scroll_height = 1_000;
-    const client_height = 400;
-    const scroll_end = (): number => Math.max(0, scroll_height - client_height);
+    let top = 0;
+    let height = 1_000;
+    const end = () => Math.max(0, height - 400);
     Object.defineProperties(target, {
-      scrollHeight: { configurable: true, get: () => scroll_height },
-      clientHeight: { configurable: true, value: client_height },
+      scrollHeight: { configurable: true, get: () => height },
+      clientHeight: { configurable: true, value: 400 },
       scrollTop: {
         configurable: true,
-        get: () => scroll_top,
-        set: (value: number) => {
-          scroll_top = Math.max(0, Math.min(value, scroll_end()));
+        get: () => top,
+        set: (v: number) => {
+          top = Math.max(0, Math.min(v, end()));
         },
       },
     });
     return {
       target,
-      read_top: () => scroll_top,
-      read_end: scroll_end,
-      set_top: (value) => (target.scrollTop = value),
-      set_height: (value) => (scroll_height = value),
+      top: () => top,
+      end,
+      set_top: (v: number) => (target.scrollTop = v),
+      set_height: (v: number) => (height = v),
     };
   }
 
-  it("跟随时合并同一帧的内容变化并归底", async () => {
+  async function mount(initial_following: boolean): Promise<() => FollowLatestApi> {
     let api!: FollowLatestApi;
-    await render(<FollowLatestProbe initial_following on_ready={(next_api) => (api = next_api)} />);
-    const scroll = scroll_target();
-    const initial_top = scroll.read_top();
-
-    api.follow_content(scroll.target);
-    api.follow_content(scroll.target);
-    expect(scroll.read_top()).toBe(initial_top);
-    expect(pending_frames.size).toBe(1);
-
-    flush_frames();
-    expect(scroll.read_top()).toBe(scroll.read_end());
-  });
-
-  it("离开底部时取消排队跟随，显式激活仍然立即归底", async () => {
-    let api!: FollowLatestApi;
-    await render(
-      <FollowLatestProbe initial_following={false} on_ready={(next_api) => (api = next_api)} />,
+    container = document.body.appendChild(document.createElement("div"));
+    root = createRoot(container);
+    await act(async () =>
+      root?.render(<Probe initial_following={initial_following} on_ready={(a) => (api = a)} />),
     );
-    const scroll = scroll_target();
-    const initial_top = scroll.read_top();
+    return () => api;
+  }
 
-    api.follow_content(scroll.target);
+  it("跟随时合帧归底、容差内与高度增长迟到滚动不退出跟随，离开底部取消排队跟随并支持显式激活", async () => {
+    const get_api = await mount(true);
+    const s = make_scroll();
+
+    // 合帧归底
+    get_api().follow_content(s.target);
+    get_api().follow_content(s.target);
+    expect(frames.size).toBe(1);
     flush_frames();
-    expect(scroll.read_top()).toBe(initial_top);
+    expect(s.top()).toBe(s.end());
 
-    await act(async () => api.activate(scroll.target));
-    expect(scroll.read_top()).toBe(scroll.read_end());
-    expect(api.following).toBe(true);
+    // 高度增长后的迟到滚动事件与底部容差内滚动均保持跟随
+    s.set_height(1_200);
+    await act(async () => get_api().handle_scroll(s.target));
+    expect(get_api().following).toBe(true);
+    s.set_top(s.end() - AGENT_SCROLL_BOTTOM_TOLERANCE_PX);
+    await act(async () => get_api().handle_scroll(s.target));
+    expect(get_api().following).toBe(true);
 
-    scroll.set_top(scroll.target.scrollHeight - scroll.target.clientHeight - 32);
-    api.follow_content(scroll.target);
-    await act(async () => api.handle_scroll(scroll.target));
-    expect(api.following).toBe(false);
+    // 离开底部取消跟随和排队帧
+    s.set_top(s.end() - 32);
+    get_api().follow_content(s.target);
+    await act(async () => get_api().handle_scroll(s.target));
+    expect(get_api().following).toBe(false);
     flush_frames();
-    expect(scroll.read_top()).toBe(scroll.target.scrollHeight - scroll.target.clientHeight - 32);
-  });
+    expect(s.top()).toBe(s.end() - 32);
 
-  it("内容快速增长后的迟到滚动事件不会退出跟随", async () => {
-    let api!: FollowLatestApi;
-    await render(<FollowLatestProbe initial_following on_ready={(next_api) => (api = next_api)} />);
-    const scroll = scroll_target();
-    api.scroll_to_end(scroll.target);
-    expect(scroll.read_top()).toBe(scroll.read_end());
-
-    scroll.set_height(1_200);
-    await act(async () => api.handle_scroll(scroll.target));
-    expect(api.following).toBe(true);
-
-    api.follow_content(scroll.target);
+    // 显式重复激活立即归底且后续内容继续跟随
+    await act(async () => get_api().activate(s.target));
+    await act(async () => get_api().activate(s.target));
+    s.set_height(1_400);
+    get_api().follow_content(s.target);
     flush_frames();
-    expect(scroll.read_top()).toBe(scroll.read_end());
-  });
-
-  it("已经在底部时重复激活也不依赖滚动事件完成跟随", async () => {
-    let api!: FollowLatestApi;
-    await render(
-      <FollowLatestProbe initial_following={false} on_ready={(next_api) => (api = next_api)} />,
-    );
-    const scroll = scroll_target();
-
-    await act(async () => api.activate(scroll.target));
-    await act(async () => api.activate(scroll.target));
-    scroll.set_height(1_200);
-    api.follow_content(scroll.target);
-    flush_frames();
-
-    expect(api.following).toBe(true);
-    expect(scroll.read_top()).toBe(scroll.read_end());
-  });
-
-  it("底部容差内的滚动不会取消跟随", async () => {
-    let api!: FollowLatestApi;
-    await render(<FollowLatestProbe initial_following on_ready={(next_api) => (api = next_api)} />);
-    const scroll = scroll_target();
-    scroll.set_top(
-      scroll.target.scrollHeight - scroll.target.clientHeight - AGENT_SCROLL_BOTTOM_TOLERANCE_PX,
-    );
-
-    await act(async () => api.handle_scroll(scroll.target));
-    expect(api.following).toBe(true);
+    expect(get_api().following).toBe(true);
+    expect(s.top()).toBe(s.end());
   });
 
   it("卸载时取消尚未执行的跟随帧", async () => {
-    let api!: FollowLatestApi;
-    await render(<FollowLatestProbe initial_following on_ready={(next_api) => (api = next_api)} />);
-    const scroll = scroll_target();
-    const initial_top = scroll.read_top();
-    api.follow_content(scroll.target);
-    expect(pending_frames.size).toBe(1);
-
+    const get_api = await mount(true);
+    const s = make_scroll();
+    get_api().follow_content(s.target);
+    expect(frames.size).toBe(1);
     await act(async () => root?.unmount());
     root = null;
     flush_frames();
-    expect(scroll.read_top()).toBe(initial_top);
+    expect(s.top()).toBe(0);
   });
 });

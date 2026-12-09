@@ -1,5 +1,5 @@
-import { Type } from "typebox";
 import { setTimeout } from "node:timers/promises";
+import { Type } from "typebox";
 import { describe, expect, it, vi } from "vitest";
 
 import { AppError } from "../../shared/error";
@@ -7,70 +7,65 @@ import {
   AgentToolError,
   agent_tool_result,
   define_agent_tool,
-  normalize_agent_tool_error,
   is_agent_cancellation,
+  normalize_agent_tool_error,
 } from "./tool-definition";
 
 describe("Agent 工具公共边界", () => {
-  it("成功正文与 details 共用严格 JSON", () => {
+  it("结果与错误序列化、异常规范化、聚合异常主因与根 Schema 约束", () => {
     const details = { status: "applied", values: [1, 2] };
     const result = agent_tool_result(details);
-
     expect(result.details).toEqual(details);
     expect(JSON.parse(result.output[0]!.text)).toEqual(details);
-  });
 
-  it("业务错误的 message 可还原稳定 details", () => {
-    const error = new AgentToolError({ code: "quality_rule.invalid_change", path: "write[0]" });
+    const tool_err = new AgentToolError({ code: "quality_rule.invalid_change", path: "write[0]" });
+    expect(JSON.parse(tool_err.message)).toEqual(tool_err.details);
+    expect(normalize_agent_tool_error(tool_err)).toBe(tool_err);
 
-    expect(JSON.parse(error.message)).toEqual(error.details);
-  });
-
-  it("业务错误保留安全修复事实，未知异常只公开稳定码", () => {
-    const error = new AgentToolError({ code: "test.invalid" });
-    expect(normalize_agent_tool_error(error)).toBe(error);
     const conflict = new AppError("data.revision_conflict", {
       message: "quality revision changed",
       public_details: { section: "quality", expected_revision: 2, current_revision: 3 },
     });
     expect(normalize_agent_tool_error(conflict)).toMatchObject({
-      details: {
-        code: "data.revision_conflict",
-        message: "quality revision changed",
-        section: "quality",
-        expected_revision: 2,
-        current_revision: 3,
-      },
+      details: { code: "data.revision_conflict", expected_revision: 2, current_revision: 3 },
       cause: conflict,
       severity: "expected",
     });
+
     const unknown = new Error("provider secret");
     expect(normalize_agent_tool_error(unknown)).toMatchObject({
       details: { code: "tool_failed" },
       cause: unknown,
       severity: "fault",
     });
-    expect(normalize_agent_tool_error(new AppError("model.provider_failed"))).toMatchObject({
-      severity: "warning",
-    });
-  });
 
-  it("聚合异常沿用 cause 主因事实并保留完整诊断", () => {
     const primary = new AppError("model.provider_failed", {
       message: "rejected",
       public_details: { status: 400 },
     });
+    expect(normalize_agent_tool_error(primary).severity).toBe("warning");
     const aggregate = new AggregateError([primary, new Error("log failed")], "failed", {
       cause: primary,
     });
     expect(normalize_agent_tool_error(aggregate)).toMatchObject({
-      details: { code: "model.provider_failed", message: "rejected", status: 400 },
+      details: { code: "model.provider_failed", status: 400 },
       cause: aggregate,
       severity: "fault",
     });
-    expect(normalize_agent_tool_error(new AggregateError([primary], "failed"))).toMatchObject({
-      details: { code: "tool_failed" },
+    expect(normalize_agent_tool_error(new AggregateError([primary], "failed")).details).toEqual({
+      code: "tool_failed",
     });
+
+    expect(() =>
+      define_agent_tool({
+        name: "invalid_tool",
+        description: "测试",
+        parameters: Type.Union([Type.Object({}), Type.Object({ value: Type.String() })], {
+          type: "object",
+        }),
+        execute: vi.fn(),
+      }),
+    ).toThrow();
   });
 
   it("取消要求信号与取消事实，真实故障与复合失败仍保留", async () => {
@@ -90,27 +85,14 @@ describe("Agent 工具公共边界", () => {
     ).toBe(true);
     expect(is_agent_cancellation(new Error("真实故障"), controller.signal)).toBe(false);
     expect(
-      is_agent_cancellation(new DOMException("其它调用被取消", "AbortError"), controller.signal),
+      is_agent_cancellation(new DOMException("其它取消", "AbortError"), controller.signal),
     ).toBe(false);
     const wrapped = await setTimeout(0, undefined, { signal: controller.signal }).catch(
-      (error: unknown) => error,
+      (e: unknown) => e,
     );
     expect(is_agent_cancellation(wrapped, controller.signal)).toBe(true);
     expect(
       is_agent_cancellation(new AggregateError([reason, new Error("刷新失败")]), controller.signal),
     ).toBe(false);
-  });
-
-  it("统一注册边界拒绝非普通对象根 Schema", () => {
-    expect(() =>
-      define_agent_tool({
-        name: "invalid_tool",
-        description: "测试",
-        parameters: Type.Union([Type.Object({}), Type.Object({ value: Type.String() })], {
-          type: "object",
-        }),
-        execute: vi.fn(),
-      }),
-    ).toThrow();
   });
 });

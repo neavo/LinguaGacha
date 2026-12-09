@@ -1,116 +1,76 @@
-import { agent_tool_call } from "../../../test/agent-tool-fixture";
 import { validateToolArguments, type ToolCall } from "@earendil-works/pi-ai";
-import { describe, expect, it, vi } from "vitest";
+import { expect, it, vi } from "vitest";
 
+import { agent_tool_call } from "../../../test/agent-tool-fixture";
 import { create_agent_ask_user_tool } from "./ask-user";
 
-type QuestionToolResult = { details: unknown };
+it("ask_user 规范化单题选项并返回宿主决定，拒绝越界数量、多余字段、重复 ID 与空白描述", async () => {
+  const wait_for_answer = vi.fn(async () => ({
+    outcome: "selected" as const,
+    optionId: "focused",
+  }));
+  const tool = create_agent_ask_user_tool({ wait_for_answer });
+  const call = (args: unknown) =>
+    validateToolArguments(tool, {
+      type: "toolCall",
+      id: "q",
+      name: "ask_user",
+      arguments: args,
+    } as ToolCall);
 
-describe("ask_user 工具", () => {
-  it("公开单题固定选项并返回宿主决定", async () => {
-    const wait_for_answer = vi.fn(async () => ({
-      outcome: "selected" as const,
-      optionId: "focused",
-    }));
-    const tool = create_agent_ask_user_tool({ wait_for_answer });
-    if (tool === undefined) throw new Error("缺少 ask_user 工具");
-    const params = {
-      prompt: "  选择处理范围  ",
-      description: "  选择最符合本次任务的范围  ",
+  const params = {
+    prompt: "  选择处理范围  ",
+    description: "  背景说明  ",
+    options: [
+      { id: " focused ", label: " 局部处理 " },
+      { id: "complete", label: "完整处理" },
+    ],
+  };
+  call(params);
+  expect((await tool.execute(params, ...agent_tool_call("q1"))).details).toEqual({
+    outcome: "selected",
+    optionId: "focused",
+  });
+  expect(wait_for_answer).toHaveBeenCalledWith(
+    "q1",
+    {
+      prompt: "选择处理范围",
+      description: "背景说明",
       options: [
-        { id: " focused ", label: " 局部处理 " },
+        { id: "focused", label: "局部处理" },
         { id: "complete", label: "完整处理" },
-        { id: "review", label: "先复核范围" },
       ],
-    };
+    },
+    undefined,
+  );
 
-    validateToolArguments(tool, tool_call(params));
-    const result = (await tool.execute(
-      params,
-      ...agent_tool_call("question-1"),
-    )) as QuestionToolResult;
-
-    expect(wait_for_answer).toHaveBeenCalledWith(
-      "question-1",
+  expect(() => call({ prompt: "问题", options: [{ id: "only", label: "唯一" }] })).not.toThrow();
+  for (const invalid of [
+    { prompt: "问题", options: [] },
+    {
+      prompt: "问题",
+      options: Array.from({ length: 4 }, (_, i) => ({ id: `o${i}`, label: `项${i}` })),
+    },
+    { prompt: "问题", options: [{ id: "a", label: "项", description: "多余" }] },
+  ]) {
+    expect(() => call(invalid)).toThrow();
+  }
+  await expect(
+    tool.execute(
       {
-        prompt: "选择处理范围",
-        description: "选择最符合本次任务的范围",
+        prompt: "问题",
         options: [
-          { id: "focused", label: "局部处理" },
-          { id: "complete", label: "完整处理" },
-          { id: "review", label: "先复核范围" },
+          { id: "same", label: "一" },
+          { id: "same", label: "二" },
         ],
       },
-      undefined,
-    );
-    expect(result.details).toEqual({
-      outcome: "selected",
-      optionId: "focused",
-    });
-  });
-
-  it("只接受一至三个固定选项并校验内容", async () => {
-    const tool = create_agent_ask_user_tool({ wait_for_answer: vi.fn() });
-    if (tool === undefined) throw new Error("缺少 ask_user 工具");
-    expect(() => validateToolArguments(tool, tool_call({ prompt: "问题", options: [] }))).toThrow();
-    expect(() =>
-      validateToolArguments(
-        tool,
-        tool_call({ prompt: "问题", options: [{ id: "only", label: "唯一选项" }] }),
-      ),
-    ).not.toThrow();
-    expect(() =>
-      validateToolArguments(
-        tool,
-        tool_call({
-          prompt: "问题",
-          options: Array.from({ length: 4 }, (_, index) => ({
-            id: `option-${index}`,
-            label: `选项 ${index + 1}`,
-          })),
-        }),
-      ),
-    ).toThrow();
-    expect(() =>
-      validateToolArguments(
-        tool,
-        tool_call({
-          prompt: "问题",
-          options: [
-            { id: "safe", label: "安全处理", description: "选项说明" },
-            { id: "complete", label: "完整处理" },
-          ],
-        }),
-      ),
-    ).toThrow();
-    await expect(
-      tool.execute(
-        {
-          prompt: "问题",
-          options: [
-            { id: "same", label: "选项一" },
-            { id: "same", label: "选项二" },
-          ],
-        },
-        ...agent_tool_call("question-1"),
-      ),
-    ).rejects.toThrow('"code":"invalid_question"');
-    await expect(
-      tool.execute(
-        {
-          prompt: "问题",
-          description: "  ",
-          options: [
-            { id: "safe", label: "安全处理" },
-            { id: "complete", label: "完整处理" },
-          ],
-        },
-        ...agent_tool_call("question-2"),
-      ),
-    ).rejects.toThrow('"code":"invalid_question"');
-  });
+      ...agent_tool_call("q2"),
+    ),
+  ).rejects.toThrow('"code":"invalid_question"');
+  await expect(
+    tool.execute(
+      { prompt: "问题", description: "  ", options: [{ id: "a", label: "一" }] },
+      ...agent_tool_call("q3"),
+    ),
+  ).rejects.toThrow('"code":"invalid_question"');
 });
-
-function tool_call(args: unknown): ToolCall {
-  return { type: "toolCall", id: "question", name: "ask_user", arguments: args } as ToolCall;
-}

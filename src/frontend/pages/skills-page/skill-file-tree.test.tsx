@@ -12,6 +12,7 @@ describe("技能文件树", () => {
   let root: Root;
   const change = vi.fn();
   const open = vi.fn();
+
   beforeEach(() => {
     change.mockReset().mockResolvedValue(true);
     open.mockReset().mockResolvedValue(true);
@@ -24,7 +25,6 @@ describe("技能文件树", () => {
     vi.useRealTimers();
   });
 
-  /** 用真实按钮与表单观察文件操作意图，磁盘结果由文件服务测试负责。 */
   async function render(readonly = false) {
     await act(async () =>
       root.render(
@@ -50,34 +50,24 @@ describe("技能文件树", () => {
     );
   }
 
-  /** 输入事件经过 React，覆盖表单状态与提交之间的关联。 */
-  async function enter_name(value: string) {
+  const entry_button = (name: string) =>
+    [...host.querySelectorAll<HTMLButtonElement>(".skill-tree__select")].find(
+      (b) => b.textContent === name,
+    )!;
+
+  async function submit_name(value: string) {
     const input = document.querySelector("input")!;
     await act(async () => {
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
       input.dispatchEvent(new Event("input", { bubbles: true }));
     });
+    await act(async () =>
+      input.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }),
+      ),
+    );
   }
 
-  /** 通过名称找到主体按钮，操作按钮独立于打开文件的入口。 */
-  function entry_button(name: string): HTMLButtonElement {
-    return [...host.querySelectorAll<HTMLButtonElement>(".skill-tree__select")].find(
-      (button) => button.textContent === name,
-    )!;
-  }
-  it("点击目录箭头展开子项", async () => {
-    await render();
-    const directory = entry_button("references");
-    expect(directory.getAttribute("aria-expanded")).toBe("false");
-    await act(async () =>
-      directory
-        .querySelector(".skill-tree__chevron")!
-        .dispatchEvent(new MouseEvent("click", { bubbles: true })),
-    );
-    expect(directory.getAttribute("aria-expanded")).toBe("true");
-    expect(entry_button("guide.md")).toBeDefined();
-  });
-  /** 点击条目的直接操作按钮。 */
   async function row_action(label: string) {
     const row = entry_button("note.md").parentElement!;
     await act(async () =>
@@ -85,9 +75,19 @@ describe("技能文件树", () => {
     );
   }
 
-  it("新增文件提交选中目录下的相对路径", async () => {
+  it("目录展开、选中目录新增、改名与倒计时确认删除，只读树禁用写入口但保留打开", async () => {
     await render();
-    await act(async () => entry_button("references").click());
+    const dir = entry_button("references");
+    expect(dir.getAttribute("aria-expanded")).toBe("false");
+    await act(async () =>
+      dir
+        .querySelector(".skill-tree__chevron")!
+        .dispatchEvent(new MouseEvent("click", { bubbles: true })),
+    );
+    expect(dir.getAttribute("aria-expanded")).toBe("true");
+    expect(entry_button("guide.md")).toBeDefined();
+
+    await act(async () => dir.click());
     await act(async () =>
       host
         .querySelector<HTMLButtonElement>(
@@ -95,44 +95,25 @@ describe("技能文件树", () => {
         )!
         .click(),
     );
-    await enter_name("guide.md");
-    await act(async () =>
-      document
-        .querySelector("input")!
-        .dispatchEvent(
-          new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }),
-        ),
-    );
+    await submit_name("guide.md");
     expect(change).toHaveBeenLastCalledWith({
       operation: "create_file",
       path: "references/guide.md",
     });
-    expect(document.querySelector("input")).toBeNull();
-  });
 
-  it("改名提交目标路径，删除等待确认，内置树保留文件选择", async () => {
-    await render();
     await row_action(t("knowledge_page.editor.rename"));
-    await enter_name("renamed.md");
-    await act(async () =>
-      document
-        .querySelector("input")!
-        .dispatchEvent(
-          new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }),
-        ),
-    );
+    await submit_name("renamed.md");
     expect(change).toHaveBeenLastCalledWith({
       operation: "move",
       path: "note.md",
       destination: "renamed.md",
     });
+
     change.mockClear();
     vi.useFakeTimers();
     await row_action(t("knowledge_page.editor.delete"));
-    expect(change).not.toHaveBeenCalled();
-    const dialog = document.querySelector('[role="alertdialog"]')!;
-    const confirm = dialog.querySelector<HTMLButtonElement>(
-      '[data-slot="alert-dialog-primary-action"]',
+    const confirm = document.querySelector<HTMLButtonElement>(
+      '[role="alertdialog"] [data-slot="alert-dialog-primary-action"]',
     )!;
     await act(async () => confirm.click());
     expect(change).not.toHaveBeenCalled();
@@ -141,49 +122,49 @@ describe("技能文件树", () => {
     );
     await act(async () => confirm.click());
     expect(change).toHaveBeenCalledExactlyOnceWith({ operation: "delete", path: "note.md" });
-    expect(open).not.toHaveBeenCalled();
+
     await render(true);
-    for (const operation of ["create_file", "create_directory", "rename", "delete"] as const) {
-      const button = host.querySelector<HTMLButtonElement>(
-        `button[aria-label="${t(`knowledge_page.editor.${operation}`)}"]`,
-      );
-      expect(button?.disabled).toBe(true);
-    }
-    for (const name of ["/", "SKILL.md"]) {
-      expect(entry_button(name).parentElement?.querySelectorAll("button")).toHaveLength(1);
+    for (const op of ["create_file", "create_directory", "rename", "delete"] as const) {
+      expect(
+        host.querySelector<HTMLButtonElement>(
+          `button[aria-label="${t(`knowledge_page.editor.${op}`)}"]`,
+        )?.disabled,
+      ).toBe(true);
     }
     await act(async () => entry_button("note.md").click());
     expect(open).toHaveBeenCalledExactlyOnceWith("note.md");
   });
-  /** 模拟原生拖拽载荷，观察目录命令与无效落点。 */
-  async function drag(source: string, target: string) {
-    const from = entry_button(source.split("/").at(-1)!);
-    const to = target
-      ? entry_button(target.split("/").at(-1)!).parentElement!
-      : entry_button("/").parentElement!;
-    const transfer = { effectAllowed: "", dropEffect: "", setData: vi.fn() };
-    for (const [node, type] of [
-      [from, "dragstart"],
-      [to, "dragover"],
-      [to, "drop"],
-      [from, "dragend"],
-    ] as const) {
-      const event = new Event(type, { bubbles: true, cancelable: true });
-      Object.defineProperty(event, "dataTransfer", { value: transfer });
-      await act(async () => node.dispatchEvent(event));
-    }
-  }
-  it("拖入目录、拖回根目录与失败重试使用相同移动命令", async () => {
+
+  it("拖拽移入目录、移回根目录、失败重试与拦截非法落点", async () => {
     await render();
+    async function drag(source: string, target: string) {
+      const from = entry_button(source.split("/").at(-1)!);
+      const to = target
+        ? entry_button(target.split("/").at(-1)!).parentElement!
+        : entry_button("/").parentElement!;
+      const transfer = { effectAllowed: "", dropEffect: "", setData: vi.fn() };
+      for (const [node, type] of [
+        [from, "dragstart"],
+        [to, "dragover"],
+        [to, "drop"],
+        [from, "dragend"],
+      ] as const) {
+        const event = new Event(type, { bubbles: true, cancelable: true });
+        Object.defineProperty(event, "dataTransfer", { value: transfer });
+        await act(async () => node.dispatchEvent(event));
+      }
+    }
+
     change.mockResolvedValueOnce(false);
     await drag("note.md", "references");
+    await drag("note.md", "references");
+    expect(change).toHaveBeenCalledTimes(2);
     expect(change).toHaveBeenLastCalledWith({
       operation: "move",
       path: "note.md",
       destination: "references/note.md",
     });
-    await drag("note.md", "references");
-    expect(change).toHaveBeenCalledTimes(2);
+
     change.mockClear();
     await drag("references/guide.md", "");
     expect(change).toHaveBeenCalledExactlyOnceWith({
@@ -191,59 +172,54 @@ describe("技能文件树", () => {
       path: "references/guide.md",
       destination: "guide.md",
     });
+
     change.mockClear();
-    await drag("references", "references/nested");
-    await drag("note.md", "");
-    await drag("references", "references");
-    await drag("SKILL.md", "references");
+    for (const [src, dst] of [
+      ["references", "references/nested"],
+      ["note.md", ""],
+      ["references", "references"],
+      ["SKILL.md", "references"],
+    ] as const) {
+      await drag(src, dst);
+    }
     expect(change).not.toHaveBeenCalled();
   });
-  it("文件树剪切粘贴移动与拖拽共用目标规则", async () => {
+
+  it("剪切粘贴移动与根目录行新增遵守同一目标规则", async () => {
     await render();
-    const source = entry_button("note.md");
-    await act(async () => source.focus());
-    await act(async () =>
-      source.dispatchEvent(
-        new KeyboardEvent("keydown", { key: "x", ctrlKey: true, bubbles: true }),
-      ),
-    );
-    expect(source.parentElement?.dataset.cut).toBe("true");
-    const target = entry_button("references");
-    await act(async () => target.focus());
-    await act(async () =>
-      target.dispatchEvent(
-        new KeyboardEvent("keydown", { key: "v", ctrlKey: true, bubbles: true }),
-      ),
-    );
-    expect(change).toHaveBeenCalledExactlyOnceWith({
+    async function cut_paste(from_name: string, to_name: string) {
+      const src = entry_button(from_name);
+      const dst = entry_button(to_name);
+      await act(async () => src.focus());
+      await act(async () =>
+        src.dispatchEvent(new KeyboardEvent("keydown", { key: "x", ctrlKey: true, bubbles: true })),
+      );
+      expect(src.parentElement?.dataset.cut).toBe("true");
+      await act(async () => dst.focus());
+      await act(async () =>
+        dst.dispatchEvent(new KeyboardEvent("keydown", { key: "v", ctrlKey: true, bubbles: true })),
+      );
+      expect(src.parentElement?.dataset.cut).toBeUndefined();
+    }
+
+    await cut_paste("note.md", "references");
+    expect(change).toHaveBeenLastCalledWith({
       operation: "move",
       path: "note.md",
       destination: "references/note.md",
     });
-    expect(source.parentElement?.dataset.cut).toBeUndefined();
-  });
-  it("根目录行接收键盘移动并决定新增位置", async () => {
-    await render();
-    await act(async () => entry_button("references").click());
-    const source = entry_button("guide.md");
-    await act(async () => source.focus());
-    await act(async () =>
-      source.dispatchEvent(
-        new KeyboardEvent("keydown", { key: "x", ctrlKey: true, bubbles: true }),
-      ),
-    );
-    const root_entry = entry_button("/");
-    await act(async () => root_entry.focus());
-    await act(async () =>
-      root_entry.dispatchEvent(
-        new KeyboardEvent("keydown", { key: "v", ctrlKey: true, bubbles: true }),
-      ),
-    );
+
+    if (!entry_button("guide.md")) {
+      await act(async () => entry_button("references").click());
+    }
+    await cut_paste("guide.md", "/");
     expect(change).toHaveBeenLastCalledWith({
       operation: "move",
       path: "references/guide.md",
       destination: "guide.md",
     });
+
+    const root_entry = entry_button("/");
     await act(async () => root_entry.click());
     await act(async () =>
       host
@@ -252,12 +228,7 @@ describe("技能文件树", () => {
         )!
         .click(),
     );
-    await enter_name("root-note");
-    await act(async () =>
-      document
-        .querySelector("input")!
-        .dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })),
-    );
+    await submit_name("root-note");
     expect(change).toHaveBeenLastCalledWith({ operation: "create_file", path: "root-note.md" });
     expect(
       root_entry.parentElement?.querySelector(

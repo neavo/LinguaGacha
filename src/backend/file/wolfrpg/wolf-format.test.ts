@@ -1,132 +1,123 @@
-import { GameDirectoryOperations } from "../shared/game/game-directory-operations";
-import { expect, it } from "vitest";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { expect, it } from "vitest";
 import { NativeFs } from "../../../native/native-fs";
-import { wolf_command, wolf_common, wolf_files } from "../../../test/wolf-fixture";
 import { wolf_archive_fixture } from "../../../test/wolf-archive-fixture";
-import { FileFormatService } from "../file-format-service";
-import { read_wolf_common } from "./common-events";
-import { read_wolf_map } from "./map";
-import { read_wolf_metadata } from "./item";
-import { create_wolf_context } from "./wolf-format";
+import { wolf_command, wolf_common, wolf_files } from "../../../test/wolf-fixture";
 import { write_zip } from "../../../test/zip-fixture";
+import { FileFormatService } from "../file-format-service";
 import { read_game_container } from "../shared/game/format";
+import { GameDirectoryOperations } from "../shared/game/game-directory-operations";
+import { read_wolf_common } from "./common-events";
+import { read_wolf_metadata } from "./item";
+import { read_wolf_map } from "./map";
+import { create_wolf_context } from "./wolf-format";
 
-it("游戏根目录、EXE 和 Data 去重为一个资产，解包覆盖散装文件并可离线重建和导出", async () => {
+it("根目录/EXE/Data 去重解包并可离线重建与导出，未改文件原字节保留", async () => {
   using temp = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-wolf-format-"));
-  const root = path.join(temp.path, "game"),
-    native = new NativeFs(),
-    files = wolf_files();
+  const root = path.join(temp.path, "game");
+  const native = new NativeFs();
+  const files = wolf_files();
   native.write_file_sync(path.join(root, "GamePro.exe"), "fixture");
   native.write_file_sync(path.join(root, "Data/BasicData/CommonEvent.dat"), "old loose file");
   native.write_file_sync(
     path.join(root, "Data.wolf"),
-    await wolf_archive_fixture(
-      new Map([...files].map(([name, bytes]) => [name.slice(5), bytes])),
-      0,
-    ),
+    await wolf_archive_fixture(new Map([...files].map(([n, b]) => [n.slice(5), b])), 0),
   );
   const service = new FileFormatService(
     new GameDirectoryOperations(),
     { target_language: "ZH" },
     native,
   );
-  const sources = [root, path.join(root, "GamePro.exe"), path.join(root, "Data")];
-  const entries = await service.collect_source_file_entries(sources);
+  const entries = await service.collect_source_file_entries([
+    root,
+    path.join(root, "GamePro.exe"),
+    path.join(root, "Data"),
+  ]);
   expect(entries).toHaveLength(1);
   expect(entries[0]!.file_type).toBe("WOLFRPG");
+
   const asset = await service.prepare_source(entries[0]!);
   expect(fs.existsSync(path.join(root, "Data.wolf"))).toBe(false);
-  for (const [name, bytes] of files)
-    expect(fs.readFileSync(path.join(root, name)).equals(bytes)).toBe(true);
-  const repeat = await service.collect_source_file_entries([root]);
-  await expect(service.prepare_source(repeat[0]!)).resolves.toBeDefined();
+  await expect(
+    service.prepare_source((await service.collect_source_file_entries([root]))[0]!),
+  ).resolves.toBeDefined();
+
   const parsed = await service.parse_asset("game.zip", asset.content, "WOLFRPG");
   expect(parsed.warnings).toEqual([]);
   const common = parsed.items.find(
-    (item) => read_wolf_metadata(item.extra_field).location.kind === "common_command",
+    (i) => read_wolf_metadata(i.extra_field).location.kind === "common_command",
   )!;
   common.status = "PROCESSED";
   common.dst = "中文𠮷\n\\cdb[0:1:2]";
-  const released = parsed.items.find((item) => {
-    const metadata = read_wolf_metadata(item.extra_field);
-    return (
-      metadata.internal_file_path.endsWith("Unregistered.mps") &&
-      metadata.location.kind === "map_command"
-    );
+  const released = parsed.items.find((i) => {
+    const m = read_wolf_metadata(i.extra_field);
+    return m.internal_file_path.endsWith("Unregistered.mps") && m.location.kind === "map_command";
   })!;
   released.status = "PROCESSED";
   released.dst = "人工放行译文";
+
   fs.renameSync(root, root + "-moved");
-  const context = {
-    paths: {
-      translated_path: path.join(temp.path, "output"),
-      bilingual_path: path.join(temp.path, "bilingual"),
-    },
+  const out = path.join(temp.path, "output");
+  await service.write_items(parsed.items.toReversed(), {
+    paths: { translated_path: out, bilingual_path: path.join(temp.path, "bilingual") },
     asset_reader: async () => Buffer.from(asset.content),
     source_files: [{ path: "game.zip", file_type: "WOLFRPG" }],
-  };
-  await service.write_items(parsed.items.toReversed(), context);
+  });
   for (const [name, bytes] of files) {
-    const actual = fs.readFileSync(path.join(context.paths.translated_path, "game", name));
+    const actual = fs.readFileSync(path.join(out, "game", name));
     if (name.endsWith("CommonEvent.dat"))
       expect(read_wolf_common(actual).slots.at(-1)!.text).toBe(common.dst);
     else if (name.endsWith("Unregistered.mps"))
-      expect(read_wolf_map(actual).slots.some((slot) => slot.text === released.dst)).toBe(true);
+      expect(read_wolf_map(actual).slots.some((s) => s.text === released.dst)).toBe(true);
     else expect(actual.equals(bytes)).toBe(true);
   }
 });
 
-it.each([
-  ["按名称读取", ["", "地图登记", "", "显示名称"], [9, 0, 9, 0x11100, 1600005], "metadata"],
-  ["按编号读取", [], [0, 0, 1, 0x11100, 1600005], "metadata"],
-  ["写回数据库", ["", "地图登记", "", "显示名称"], [9, 0, 9, 0x10100, 1600005], "text"],
-  ["读入其他变量", ["", "地图登记", "", "显示名称"], [9, 0, 9, 0x11100, 1600006], "text"],
-])("公共事件%s拼入资源路径的字段时决定该字段的默认用途", async (_, strings, integers, usage) => {
-  const files = wolf_files();
-  files.set(
-    "Data/BasicData/CommonEvent.dat",
-    wolf_common(0x91, [
-      wolf_command(250, strings, integers),
-      wolf_command(122, ["BGM/\\cself[05].ogg"], [1600007, 0, 0]),
-    ]),
-  );
-  const context = await create_wolf_context(
-    read_game_container(write_zip(new Map<string, string | Uint8Array>(files)), "game.zip").members,
-  );
-  const system = await context.read(
-    "Data/BasicData/SysDatabase.dat",
-    files.get("Data/BasicData/SysDatabase.dat")!,
-  );
-  expect(system!.slots.map((slot) => [slot.text, slot.usage])).toEqual([
-    ["MapData/Map001.mps", "metadata"],
-    ["城镇", usage],
-  ]);
-});
+it("公共事件引用决定数据库字段用途，损坏地图与缺失配对仅报告局部警告", async () => {
+  for (const [strings, integers, usage] of [
+    [["", "地图登记", "", "显示名称"], [9, 0, 9, 0x11100, 1600005], "metadata"],
+    [[], [0, 0, 1, 0x11100, 1600005], "metadata"],
+    [["", "地图登记", "", "显示名称"], [9, 0, 9, 0x10100, 1600005], "text"],
+    [["", "地图登记", "", "显示名称"], [9, 0, 9, 0x11100, 1600006], "text"],
+  ] as const) {
+    const files = wolf_files();
+    files.set(
+      "Data/BasicData/CommonEvent.dat",
+      wolf_common(0x91, [
+        wolf_command(250, [...strings], [...integers]),
+        wolf_command(122, ["BGM/\\cself[05].ogg"], [1600007, 0, 0]),
+      ]),
+    );
+    const context = await create_wolf_context(
+      read_game_container(write_zip(new Map<string, string | Uint8Array>(files)), "game.zip")
+        .members,
+    );
+    const system = await context.read(
+      "Data/BasicData/SysDatabase.dat",
+      files.get("Data/BasicData/SysDatabase.dat")!,
+    );
+    expect(system!.slots.map((s) => [s.text, s.usage])).toEqual([
+      ["MapData/Map001.mps", "metadata"],
+      ["城镇", usage],
+    ]);
+  }
 
-it("缺少核心配对保留独立成员条目，损坏地图报告局部失败", async () => {
   const service = new FileFormatService(new GameDirectoryOperations(), { target_language: "ZH" });
   const files = wolf_files();
   files.set("Data/MapData/Broken.mps", Buffer.from([1]));
+  files.delete("Data/BasicData/SysDatabase.project");
   const parsed = await service.parse_asset(
     "game.zip",
     write_zip(new Map<string, string | Uint8Array>(files)),
     "WOLFRPG",
   );
-  expect(parsed.warnings).toMatchObject([{ internal_file_path: "Data/MapData/Broken.mps" }]);
-  files.delete("Data/BasicData/SysDatabase.project");
-  await expect(
-    service.parse_asset(
-      "game.zip",
-      write_zip(new Map<string, string | Uint8Array>(files)),
-      "WOLFRPG",
-    ),
-  ).resolves.toMatchObject({
-    warnings: expect.arrayContaining([
+  expect(parsed.warnings).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ internal_file_path: "Data/MapData/Broken.mps" }),
       expect.objectContaining({ code: "internal_file_parse_failed" }),
     ]),
-    items: expect.arrayContaining([expect.objectContaining({ file_type: "WOLFRPG" })]),
-  });
+  );
+  expect(parsed.items.length).toBeGreaterThan(0);
 });

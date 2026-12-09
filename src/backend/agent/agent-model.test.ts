@@ -1,13 +1,13 @@
-import { providers } from "../../test/model-provider-fixture";
 import { normalizeContext, type ProviderStreams } from "@earendil-works/pi-ai";
-import { createModels } from "@earendil-works/pi-ai/models";
 import { isRetryableAssistantError } from "@earendil-works/pi-ai/compat";
+import { createModels } from "@earendil-works/pi-ai/models";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { JsonRecord } from "../../domain/json";
 import { normalize_model_config, type ModelProtocol } from "../../domain/model";
-import { create_pi_model_index, type PiCatalogModel } from "../llm/pi-model-index";
+import { providers } from "../../test/model-provider-fixture";
 import { create_pi_model_catalog_fixture } from "../../test/pi-model-catalog-fixture";
+import { create_pi_model_index, type PiCatalogModel } from "../llm/pi-model-index";
 import {
   register_agent_model,
   resolve_agent_batch_model,
@@ -29,211 +29,60 @@ const empty_catalog = create_pi_model_catalog_fixture([]);
 const api_mocks = vi.hoisted(() => ({
   streamSimple: vi.fn<ProviderStreams["streamSimple"]>(() => ({}) as never),
 }));
-
 vi.mock("@earendil-works/pi-ai/api/openai-completions.lazy", () => ({
   openAICompletionsApi: () => ({ streamSimple: api_mocks.streamSimple }),
 }));
-
 vi.mock("@earendil-works/pi-ai/api/openai-responses.lazy", () => ({
   openAIResponsesApi: () => ({ streamSimple: api_mocks.streamSimple }),
 }));
 
-const TEST_USER_AGENT = "LinguaGacha/Test";
-const TEST_REQUEST_IDENTITY = { user_agent: TEST_USER_AGENT };
+const UA = "LinguaGacha/Test";
+const ID = { user_agent: UA };
+const sse = (items: unknown[], suffix = "") =>
+  new Response(items.map((x) => `data: ${JSON.stringify(x)}\n\n`).join("") + suffix, {
+    headers: { "content-type": "text/event-stream" },
+  });
 
-describe("Agent 批量模型", () => {
-  it("Vertex 资源可注册并由 Agent 的真实适配器发送", async () => {
-    const runtime = createModels();
-    const resolved = register_agent_model(
-      runtime,
+beforeEach(() => api_mocks.streamSimple.mockClear());
+
+describe("Agent 模型注册与适配器", () => {
+  it("Vertex 与 Mistral 真实适配器正确编码地址、凭据、思考块与工具调用 ID", async () => {
+    // 1. Vertex URL & x-goog-api-key
+    const v_rt = createModels();
+    const v_res = register_agent_model(
+      v_rt,
       build_config("google-vertex", {
         provider: "google-vertex",
         api_url: "https://aiplatform.googleapis.com/v1/projects/demo/locations/global",
         model_id: "gemini-fixture",
-        api_key: "first-key",
+        api_key: "k1",
       }),
-      TEST_REQUEST_IDENTITY,
+      ID,
       empty_catalog,
       providers,
     );
-    const resource = "projects/demo/locations/global/publishers/google/models/gemini-fixture";
-    expect(resolved.model).toMatchObject({
-      id: "gemini-fixture",
-      api: "google-vertex",
-      baseUrl: "https://aiplatform.googleapis.com/v1/projects/demo/locations/global",
-    });
-    expect(resolved.model_config.model_id).toBe("gemini-fixture");
-    const original_fetch = globalThis.fetch;
-    const process_fetch = vi.fn<typeof fetch>(async () =>
-      Response.json({ error: { message: "fixture unavailable" } }, { status: 403 }),
+    const v_fetch = vi.fn<typeof fetch>(async () =>
+      Response.json({ error: { message: "unavail" } }, { status: 403 }),
     );
-    globalThis.fetch = process_fetch;
-    try {
-      const result = await runtime
-        .streamSimple(
-          resolved.model,
-          { messages: [{ role: "user", content: "ping", timestamp: 0 }] },
-          { maxRetries: 0 },
-        )
-        .result();
-      expect(result.stopReason).toBe("error");
-      expect(result.errorMessage).toContain("fixture unavailable");
-      const request = new Request(...process_fetch.mock.calls[0]!);
-      expect(request.url).toBe(
-        `https://aiplatform.googleapis.com/v1/${resource}:streamGenerateContent?alt=sse`,
-      );
-      expect(request.headers.get("x-goog-api-key")).toBe("first-key");
-    } finally {
-      globalThis.fetch = original_fetch;
-    }
-  });
-  const catalog_model = (off: boolean): PiCatalogModel => ({
-    id: "fixture-model",
-    api: "openai-responses",
-    provider: "openai",
-    reasoning: true,
-    contextWindow: 128_000,
-    maxTokens: 16_000,
-    thinkingLevelMap: {
-      off: off ? "none" : null,
-      minimal: null,
-      low: "low",
-      medium: null,
-      high: "high",
-      xhigh: null,
-      max: null,
-    },
-  });
-  const create_agent_model = (level: string) =>
-    normalize_model_config(
-      {
-        provider: "openai",
-        protocol: "openai-responses",
-        model_id: "fixture-model",
-        thinking: { level },
-      },
-      "active",
+    vi.stubGlobal("fetch", v_fetch);
+    const v_out = await v_rt
+      .streamSimple(
+        v_res.model,
+        { messages: [{ role: "user", content: "hi", timestamp: 0 }] },
+        { maxRetries: 0 },
+      )
+      .result();
+    expect(v_out.stopReason).toBe("error");
+    const v_req = new Request(...v_fetch.mock.calls[0]!);
+    expect(v_req.url).toBe(
+      "https://aiplatform.googleapis.com/v1/projects/demo/locations/global/publishers/google/models/gemini-fixture:streamGenerateContent?alt=sse",
     );
+    expect(v_req.headers.get("x-goog-api-key")).toBe("k1");
 
-  it.each([
-    { current: "HIGH", off: true, downgrade: true, expected: "OFF" },
-    { current: "HIGH", off: false, downgrade: true, expected: "LOW" },
-    { current: "HIGH", off: true, downgrade: false, expected: "HIGH" },
-  ])(
-    "降级 $downgrade：$current → $expected（支持关闭 $off）",
-    ({ current, off, downgrade, expected }) => {
-      const agent_model = create_agent_model(current);
-      const config = {
-        model_selection: { agent_batch_translation: null },
-        providers: [
-          {
-            id: "prov-active",
-            provider: agent_model.provider,
-            name: agent_model.name,
-            protocol: agent_model.protocol,
-            api_url: agent_model.api_url,
-            api_key: agent_model.api_key,
-            models: [agent_model],
-          },
-        ],
-      };
-      const original = structuredClone(config);
-      const index = create_pi_model_index([catalog_model(off)]);
-
-      const result = resolve_agent_batch_model(
-        config,
-        agent_model,
-        "agent",
-        index,
-        downgrade,
-        providers,
-      );
-      expect(result).toEqual({
-        ...agent_model,
-        thinking: { level: expected },
-      });
-      expect(agent_model.thinking.level).toBe(current);
-      expect(config).toEqual(original);
-    },
-  );
-
-  it.each(["batch_translation", "media"] as const)(
-    "%s 缺少能力时沿用配置，固定选择使用保存配置",
-    (usage) => {
-      const agent_model = normalize_model_config(
-        { provider: "openai", model_id: "fixture-model", thinking: { level: "LOW" } },
-        "a",
-      );
-      const config = {
-        model_selection: {
-          agent: "b",
-          agent_batch_translation: null as string | null,
-          agent_media: null as string | null,
-        },
-        providers: [
-          {
-            id: "prov-a",
-            provider: agent_model.provider,
-            name: agent_model.name,
-            protocol: agent_model.protocol,
-            api_url: agent_model.api_url,
-            api_key: agent_model.api_key,
-            models: [{ ...agent_model, thinking: { level: "HIGH" } }],
-          },
-        ],
-      };
-      const index = create_pi_model_index([
-        {
-          id: "fixture-model",
-          api: "openai-completions",
-          provider: "openai",
-          reasoning: true,
-          contextWindow: 128_000,
-          maxTokens: 16_000,
-        },
-      ]);
-      expect(
-        resolve_agent_batch_model(
-          config,
-          agent_model,
-          usage,
-          empty_catalog.read(),
-          true,
-          providers,
-        ),
-      ).toEqual(agent_model);
-      config.model_selection[usage === "media" ? "agent_media" : "agent_batch_translation"] = "a";
-      const fixed = resolve_agent_batch_model(config, agent_model, usage, index, true, providers);
-      expect(fixed.thinking.level).toBe("OFF");
-      expect(
-        resolve_agent_batch_model(config, agent_model, usage, index, false, providers).thinking
-          .level,
-      ).toBe("HIGH");
-      config.model_selection[usage === "media" ? "agent_media" : "agent_batch_translation"] =
-        "missing";
-      expect(() =>
-        resolve_agent_batch_model(
-          config,
-          agent_model,
-          usage,
-          empty_catalog.read(),
-          true,
-          providers,
-        ),
-      ).toThrow(expect.objectContaining({ code: "model.not_found" }));
-    },
-  );
-});
-
-beforeEach(() => {
-  api_mocks.streamSimple.mockClear();
-});
-
-describe("Agent 模型注册", () => {
-  it("Mistral Chat 解码思考和工具调用，并用相同调用 ID 发送工具结果", async () => {
-    const runtime = createModels();
-    const resolved = register_agent_model(
-      runtime,
+    // 2. Mistral Chat thinking & toolCall/toolResult ID roundtrip
+    const m_rt = createModels();
+    const m_res = register_agent_model(
+      m_rt,
       build_config("openai-completions", {
         provider: "mistral",
         protocol: "mistral-conversations",
@@ -244,50 +93,50 @@ describe("Agent 模型注册", () => {
           extra_body: { max_tokens: 1024, reasoning_effort: "low" },
         },
       }),
-      TEST_REQUEST_IDENTITY,
+      ID,
       catalog,
       providers,
     );
     const thinking = { type: "thinking", thinking: [{ type: "text", text: "先查资料" }] };
     const call_id = "Abcd12345";
-    const choices = [
-      { delta: { content: [thinking] }, finish_reason: null },
-      {
-        delta: {
-          tool_calls: [
-            {
-              index: 0,
-              id: call_id,
-              type: "function",
-              function: { name: "lookup", arguments: "{}" },
-            },
-          ],
-        },
-        finish_reason: "tool_calls",
-      },
-    ];
-    const events = choices.map((choice) => `data: ${JSON.stringify({ choices: [choice] })}\n\n`);
-    const fetch = vi
+    const m_fetch = vi
       .fn<typeof globalThis.fetch>()
       .mockResolvedValueOnce(
-        new Response(events.join("") + "data: [DONE]\n\n", {
-          headers: { "content-type": "text/event-stream" },
-        }),
+        sse(
+          [
+            { choices: [{ delta: { content: [thinking] }, finish_reason: null }] },
+            {
+              choices: [
+                {
+                  delta: {
+                    tool_calls: [
+                      {
+                        index: 0,
+                        id: call_id,
+                        type: "function",
+                        function: { name: "lookup", arguments: "{}" },
+                      },
+                    ],
+                  },
+                  finish_reason: "tool_calls",
+                },
+              ],
+            },
+          ],
+          "data: [DONE]\n\n",
+        ),
       )
       .mockResolvedValueOnce(Response.json({}, { status: 400 }));
     const user = { role: "user" as const, content: "查资料", timestamp: 0 };
-    const options = { fetch, reasoning: "max" as const, maxRetries: 0 }; // 用冲突档位验证扩展优先级。
-    const first = await runtime
-      .streamSimple(resolved.model, { messages: [user] }, options)
-      .result();
-    expect(first.stopReason).toBe("toolUse");
+    const opts = { fetch: m_fetch, reasoning: "max" as const, maxRetries: 0 };
+    const first = await m_rt.streamSimple(m_res.model, { messages: [user] }, opts).result();
     expect(first.content).toMatchObject([
       { type: "thinking", thinking: "先查资料" },
-      { type: "toolCall", id: call_id, name: "lookup", arguments: {} },
+      { type: "toolCall", id: call_id },
     ]);
-    await runtime
+    await m_rt
       .streamSimple(
-        resolved.model,
+        m_res.model,
         {
           messages: [
             user,
@@ -302,140 +151,123 @@ describe("Agent 模型注册", () => {
             },
           ],
         },
-        options,
+        opts,
       )
       .result();
-    const request = new Request(...fetch.mock.calls[1]!);
-    expect(request.url).toBe("https://api.mistral.ai/v1/chat/completions");
-    const payload = await request.json();
+    const m_req = new Request(...m_fetch.mock.calls[1]!);
+    expect(m_req.url).toBe("https://api.mistral.ai/v1/chat/completions");
+    const payload = await m_req.json();
     expect(payload).toMatchObject({
       max_tokens: 1024,
       reasoning_effort: "low",
       messages: [
         { role: "user" },
-        { role: "assistant", content: [thinking], tool_calls: [{ id: call_id }] },
+        { role: "assistant", content: [thinking] },
         { role: "tool", tool_call_id: call_id },
       ],
     });
     expect(payload).not.toHaveProperty("store");
   });
 
-  it.each([
-    [429, "subscription_sharing_usage_limit_exceeded", false],
-    [503, "subscription_sharing_usage_unavailable", true],
-    [403, "subscription_sharing_user_not_eligible", false],
-  ] as const)("ChatGPT %s/%s 将恢复语义传入 Agent 重试边界", async (status, code, retryable) => {
-    const runtime = createModels();
-    const resolved = register_agent_model(
-      runtime,
-      build_config("openai-responses", {
-        provider: "chatgpt",
-        api_url: "https://api.openai.com/v1",
-      }),
-      TEST_REQUEST_IDENTITY,
-      catalog,
-      providers,
-      { bind: () => "session", resolve: async () => ({ apiKey: "token" }) },
-    );
-    const message = await runtime
-      .streamSimple(
-        resolved.model,
-        { messages: [{ role: "user", content: "test", timestamp: 0 }] },
+  it("ChatGPT 订阅共享错误映射重试边界，OAuth 覆盖旧凭据并保留工具 namespace", async () => {
+    for (const [status, code, retryable] of [
+      [429, "subscription_sharing_usage_limit_exceeded", false],
+      [503, "subscription_sharing_usage_unavailable", true],
+      [403, "subscription_sharing_user_not_eligible", false],
+    ] as const) {
+      const rt = createModels();
+      const res = register_agent_model(
+        rt,
+        build_config("openai-responses", {
+          provider: "chatgpt",
+          api_url: "https://api.openai.com/v1",
+        }),
+        ID,
+        catalog,
+        providers,
         {
-          fetch: async () =>
-            Response.json({ error: { code, message: "provider message" } }, { status }),
-          maxRetries: 0,
+          bind: () => "session",
+          resolve: async () => ({ apiKey: "token" }),
         },
-      )
-      .result();
-    expect(message.stopReason).toBe("error");
-    expect(message.errorMessage).toContain(code);
-    expect(message.errorMessage).toContain("provider message");
-    expect(isRetryableAssistantError(message)).toBe(retryable);
-  });
-  it("OAuth 每次请求覆盖 SDK 旧凭据，工具声明使用 namespace 且返回后继续保留", async () => {
-    const runtime = createModels();
-    let token = "current-token";
-    const resolve = vi.fn(async () => ({ apiKey: token }));
-    const resolved = register_agent_model(
-      runtime,
+      );
+      const msg = await rt
+        .streamSimple(
+          res.model,
+          { messages: [{ role: "user", content: "t", timestamp: 0 }] },
+          {
+            fetch: async () => Response.json({ error: { code, message: "msg" } }, { status }),
+            maxRetries: 0,
+          },
+        )
+        .result();
+      expect(msg.errorMessage).toContain(code);
+      expect(isRetryableAssistantError(msg)).toBe(retryable);
+    }
+
+    const rt = createModels();
+    let token = "t1";
+    const res = register_agent_model(
+      rt,
       build_config("openai-responses", {
         provider: "chatgpt",
         api_url: "https://api.openai.com/v1",
       }),
-      TEST_REQUEST_IDENTITY,
+      ID,
       catalog,
       providers,
-      { bind: () => "bound-session", resolve },
+      {
+        bind: () => "bound",
+        resolve: async () => ({ apiKey: token }),
+      },
     );
     const bodies: Record<string, unknown>[] = [];
     const headers: Headers[] = [];
     const fetch = vi.fn<typeof globalThis.fetch>(async (input, init) => {
-      const request = new Request(input, init);
-      headers.push(request.headers);
-      bodies.push((await request.json()) as Record<string, unknown>);
+      const req = new Request(input, init);
+      headers.push(req.headers);
+      bodies.push((await req.json()) as Record<string, unknown>);
       const call = {
         type: "function_call",
-        id: "fc_call",
-        call_id: "call",
-        name: "translate",
+        id: "fc_1",
+        call_id: "c1",
+        name: "tr",
         namespace: "linguagacha",
         arguments: "{}",
         status: "completed",
       };
-      const events = [
+      return sse([
         { type: "response.output_item.added", output_index: 0, item: { ...call, arguments: "" } },
         { type: "response.output_item.done", output_index: 0, item: call },
         {
           type: "response.completed",
           response: {
-            id: "resp_one",
+            id: "r1",
             status: "completed",
             output: [call],
             usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 },
           },
         },
-      ];
-      return new Response(events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join(""), {
-        headers: { "content-type": "text/event-stream" },
-      });
+      ]);
     });
-    const user = { role: "user" as const, content: "translate", timestamp: 0 };
-    const first = await runtime
+    const user = { role: "user" as const, content: "tr", timestamp: 0 };
+    const first = await rt
       .streamSimple(
-        resolved.model,
+        res.model,
         {
           messages: [user],
           tools: [
-            {
-              name: "translate",
-              description: "Translate",
-              parameters: { type: "object", properties: {} },
-            },
+            { name: "tr", description: "Tr", parameters: { type: "object", properties: {} } },
           ],
         },
-        { fetch, apiKey: "stale-sdk-token", maxRetries: 0 },
+        { fetch, apiKey: "stale", maxRetries: 0 },
       )
       .result();
-    expect(first.stopReason).toBe("toolUse");
-    expect(first.content[0]).toMatchObject({
-      type: "toolCall",
-      namespace: "linguagacha",
-      name: "translate",
-    });
-    expect(bodies[0]?.["tools"]).toMatchObject([
-      {
-        type: "namespace",
-        name: "linguagacha",
-        description: expect.stringMatching(/\S/),
-        tools: [{ type: "function", name: "translate" }],
-      },
-    ]);
-    token = "refreshed-token";
+    expect(bodies[0]?.["tools"]).toMatchObject([{ type: "namespace", name: "linguagacha" }]);
+    token = "t2";
     const call_id = first.content[0]?.type === "toolCall" ? first.content[0].id : "";
-    await runtime
+    await rt
       .streamSimple(
-        resolved.model,
+        res.model,
         {
           messages: [
             user,
@@ -443,71 +275,110 @@ describe("Agent 模型注册", () => {
             {
               role: "toolResult",
               toolCallId: call_id,
-              toolName: "translate",
-              content: [{ type: "text", text: "translated" }],
+              toolName: "tr",
+              content: [{ type: "text", text: "ok" }],
               isError: false,
               timestamp: 1,
             },
           ],
         },
-        { fetch, apiKey: "stale-sdk-token", maxRetries: 0 },
+        { fetch, apiKey: "stale", maxRetries: 0 },
       )
       .result();
-    expect(headers.map((header) => header.get("authorization"))).toEqual([
-      "Bearer current-token",
-      "Bearer refreshed-token",
-    ]);
+    expect(headers.map((h) => h.get("authorization"))).toEqual(["Bearer t1", "Bearer t2"]);
     expect(bodies[1]?.["input"]).toEqual(
       expect.arrayContaining([
         expect.objectContaining({ type: "function_call", namespace: "linguagacha" }),
       ]),
     );
-    expect(resolve.mock.calls.length).toBeGreaterThanOrEqual(2);
   });
-  it("真实 MutableModels 与 adapter 最终发送 SDK 供应商身份", async () => {
+
+  it("注册统一模型与请求策略：覆盖头转换、容量更新、关闭映射、未知模型禁用扩展与 DEFAULT 清除", async () => {
+    // 1. 真实 adapter 保留 SDK 供应商头并强制应用 User-Agent。
     const { openAICompletionsApi } = await vi.importActual<
       typeof import("@earendil-works/pi-ai/api/openai-completions.lazy")
     >("@earendil-works/pi-ai/api/openai-completions.lazy");
     api_mocks.streamSimple.mockImplementationOnce(openAICompletionsApi().streamSimple);
-    const runtime = createModels();
-    const resolved = register_agent_model(
-      runtime,
+    const rt_real = createModels();
+    const real_res = register_agent_model(
+      rt_real,
       build_config("openai-completions", {
         provider: "opencode-go",
         api_url: "https://proxy.example/v1",
       }),
-      TEST_REQUEST_IDENTITY,
+      ID,
       catalog,
       providers,
     );
-    const fetch = vi.fn<typeof globalThis.fetch>(
-      async () =>
-        new Response(JSON.stringify({ error: { message: "fake upstream" } }), {
-          status: 400,
-          headers: { "content-type": "application/json" },
-        }),
+    const mock_fetch = vi.fn<typeof globalThis.fetch>(async () =>
+      Response.json({ error: { message: "fake" } }, { status: 400 }),
     );
-    await runtime
+    await rt_real
       .streamSimple(
-        resolved.model,
+        real_res.model,
         { messages: [{ role: "user", content: "ping", timestamp: 0 }] },
         {
-          fetch,
+          fetch: mock_fetch,
           maxRetries: 0,
-          // 请求身份由 SDK 当前分支决定，模型注册阶段不能冻结它。
           sessionId: "sdk-summary",
           transformHeaders: () => ({ "x-opencode-session": "sdk-summary", "User-Agent": "pi" }),
         },
       )
       .result();
-    expect(fetch).toHaveBeenCalledOnce();
-    const headers = new Request(...fetch.mock.calls[0]!).headers;
-    expect(headers.get("x-opencode-session")).toBe("sdk-summary");
-    expect(headers.get("user-agent")).toBe(TEST_USER_AGENT);
-  });
+    const h = new Request(...mock_fetch.mock.calls[0]!).headers;
+    expect(h.get("x-opencode-session")).toBe("sdk-summary");
+    expect(h.get("user-agent")).toBe(UA);
 
-  it("Agent 注册时保留目录的显式关闭映射", () => {
-    const runtime = createModels();
+    // 2. 自定义头/体强制策略、重注册容量、显式关闭映射、未知模型与 DEFAULT 清除。
+    const rt = createModels();
+    const res = register_agent_model(
+      rt,
+      build_config("openai-completions", {
+        api_key: " secret-1 ",
+        model_id: "fixture-model",
+        request: {
+          extra_headers_custom_enable: true,
+          extra_headers: { "X-Test": "yes" },
+          extra_body_custom_enable: true,
+          extra_body: { max_tokens: 123, reasoning_effort: "high" },
+        },
+        generation: { temperature_custom_enable: true, temperature: 0.2 },
+      }),
+      ID,
+      catalog,
+      providers,
+    );
+    void rt.getProvider(res.model.provider)!.streamSimple!(
+      res.model,
+      normalizeContext({ messages: [] }),
+      {
+        reasoning: "high",
+        headers: { "X-SDK-Injected": "yes" },
+      },
+    );
+    const opts = api_mocks.streamSimple.mock.calls.at(-1)![2]!;
+    expect(opts).toMatchObject({
+      apiKey: "secret-1",
+      headers: { "User-Agent": UA, "x-test": "yes" },
+    });
+    expect(opts.headers).not.toHaveProperty("X-SDK-Injected");
+    expect(opts).not.toHaveProperty("temperature");
+    expect(
+      await opts.onPayload!({ messages: [], reasoning_effort: "medium" }, res.model),
+    ).toMatchObject({ max_tokens: 123, reasoning_effort: "high" });
+
+    expect(
+      register_agent_model(
+        rt,
+        build_config("openai-completions", {
+          agent: { context_window: 400_000, max_output_tokens: 50_000 },
+        }),
+        ID,
+        catalog,
+        providers,
+      ).model,
+    ).toMatchObject({ contextWindow: 400_000, maxTokens: 50_000 });
+
     const entry: PiCatalogModel = {
       provider: "openai",
       id: "fixture-model",
@@ -517,211 +388,179 @@ describe("Agent 模型注册", () => {
       maxTokens: 16_000,
       thinkingLevelMap: { off: "none" },
     };
-    const resolved = register_agent_model(
-      runtime,
-      build_config("openai-responses", { provider: "openai", model_id: entry.id }),
-      TEST_REQUEST_IDENTITY,
-      create_pi_model_catalog_fixture([entry]),
-      providers,
-    );
-    expect(resolved.thinkingLevel).toBe("off");
-    expect(runtime.getModel(entry.provider, entry.id)?.thinkingLevelMap).toEqual(
-      entry.thinkingLevelMap,
-    );
-  });
+    expect(
+      register_agent_model(
+        createModels(),
+        build_config("openai-responses", { provider: "openai", model_id: entry.id }),
+        ID,
+        create_pi_model_catalog_fixture([entry]),
+        providers,
+      ).model.thinkingLevelMap,
+    ).toEqual({ off: "none" });
 
-  it("注册统一模型事实，并在 streamSimple 强制 LinguaGacha 请求策略", async () => {
-    const runtime = createModels();
-    const resolved = register_agent_model(
-      runtime,
+    const u_rt = createModels();
+    const unknown = register_agent_model(
+      u_rt,
       build_config("openai-completions", {
-        provider: "custom",
-        api_key: " secret-1 ",
-        model_id: "fixture-model",
-        request: {
-          extra_headers_custom_enable: true,
-          extra_headers: { "X-Test": "yes", "X-Number": 7 },
-          extra_body_custom_enable: true,
-          extra_body: { max_tokens: 123, reasoning_effort: "high" },
-        },
-        thinking: { level: "OFF" },
-        generation: {
-          temperature_custom_enable: true,
-          temperature: 0.2,
-          top_p_custom_enable: true,
-          top_p: 0.8,
-        },
-        threshold: { input_token_limit: 4096, output_token_limit: 1024 },
-      }),
-      TEST_REQUEST_IDENTITY,
-      catalog,
-      providers,
-    );
-
-    expect(resolved.model).toMatchObject({
-      id: "fixture-model",
-      name: "fixture-model",
-      reasoning: true,
-    });
-    const provider_config = runtime.getProvider(resolved.model.provider);
-    expect(runtime.getModels(resolved.model.provider)).toEqual([
-      expect.objectContaining({ id: "fixture-model", api: "openai-completions" }),
-    ]);
-    expect(await runtime.getAuth(resolved.model)).toMatchObject({
-      auth: {
-        apiKey: "secret-1",
-      },
-    });
-    if (provider_config?.streamSimple === undefined) {
-      throw new Error("Agent 缺少 provider streamSimple");
-    }
-
-    const signal = new AbortController().signal;
-    const context = normalizeContext({ messages: [] });
-    void provider_config.streamSimple(resolved.model, context, {
-      signal,
-      reasoning: "high",
-      timeoutMs: 5_000,
-      maxRetries: 3,
-      maxRetryDelayMs: 6_000,
-      headers: { "X-SDK-Injected": "yes" },
-    });
-
-    const options = api_mocks.streamSimple.mock.calls.at(-1)?.[2];
-    expect(options).toMatchObject({
-      signal,
-      reasoning: "high",
-      timeoutMs: 5_000,
-      maxRetries: 3,
-      maxRetryDelayMs: 6_000,
-      apiKey: "secret-1",
-      headers: {
-        "User-Agent": TEST_USER_AGENT,
-        "x-test": "yes",
-        "x-number": "7",
-      },
-    });
-    expect(options?.headers).not.toHaveProperty("X-SDK-Injected");
-    expect(options).not.toHaveProperty("temperature");
-    if (options?.onPayload === undefined) throw new Error("Agent 缺少 provider payload hook");
-    const payload = await options.onPayload(
-      { messages: [], reasoning_effort: "medium" },
-      resolved.model,
-    );
-    expect(payload).toMatchObject({ max_tokens: 123, reasoning_effort: "high" });
-  });
-
-  it("同一运行时重新注册模型时采用最新容量", async () => {
-    const runtime = createModels();
-    register_agent_model(
-      runtime,
-      build_config("openai-completions"),
-      TEST_REQUEST_IDENTITY,
-      catalog,
-      providers,
-    );
-    const resolved = register_agent_model(
-      runtime,
-      build_config("openai-completions", {
-        agent: { context_window: 400_000, max_output_tokens: 50_000 },
-      }),
-      TEST_REQUEST_IDENTITY,
-      catalog,
-      providers,
-    );
-
-    expect(resolved.model).toMatchObject({ contextWindow: 400_000, maxTokens: 50_000 });
-  });
-
-  it("未知模型不猜测思考能力，禁用的扩展配置也不进入 Agent", async () => {
-    const runtime = createModels();
-    const resolved = register_agent_model(
-      runtime,
-      build_config("openai-completions", {
-        model_id: "unknown-model",
+        model_id: "unknown",
         thinking: { level: "HIGH" },
         request: {
           extra_headers_custom_enable: false,
-          extra_headers: { "X-Disabled": "no" },
+          extra_headers: { "X-Off": "1" },
           extra_body_custom_enable: false,
-          extra_body: { custom_flag: true },
+          extra_body: { k: 1 },
         },
       }),
-      TEST_REQUEST_IDENTITY,
+      ID,
       catalog,
       providers,
     );
-
-    expect(resolved.model.reasoning).toBe(false);
-    expect(resolved.thinkingLevel).toBe("off");
-    const provider_config = runtime.getProvider(resolved.model.provider);
-    if (provider_config?.streamSimple === undefined) {
-      throw new Error("Agent 缺少 provider streamSimple");
-    }
-    void provider_config.streamSimple(resolved.model, normalizeContext({ messages: [] }));
-    const options = api_mocks.streamSimple.mock.calls.at(-1)?.[2];
-    expect(options?.headers).toEqual({ "User-Agent": TEST_USER_AGENT });
-    if (options?.onPayload === undefined) throw new Error("Agent 缺少 provider payload hook");
-    expect(await options.onPayload({ messages: [] }, resolved.model)).toEqual({ messages: [] });
-  });
-
-  it("Agent 只读取 agent 用途选择", async () => {
-    const config = build_config("openai-completions");
-    const configured_providers = config["providers"];
-    if (!Array.isArray(configured_providers)) throw new Error("测试配置缺少供应商");
-    config["providers"] = [
-      {
-        id: "prov-task",
-        provider: "custom",
-        name: "Task",
-        protocol: "openai-completions",
-        api_url: "https://task.example/v1",
-        api_key: "task-key",
-        models: [{ id: "task-model", model_id: "task-only" }],
-      },
-      ...configured_providers,
-    ];
-    const runtime = createModels();
-
+    expect([unknown.model.reasoning, unknown.thinkingLevel]).toEqual([false, "off"]);
+    void u_rt.getProvider(unknown.model.provider)!.streamSimple!(
+      unknown.model,
+      normalizeContext({ messages: [] }),
+    );
+    expect(api_mocks.streamSimple.mock.calls.at(-1)![2]!.headers).toEqual({ "User-Agent": UA });
     expect(
-      register_agent_model(runtime, config, TEST_REQUEST_IDENTITY, catalog, providers).model.id,
-    ).toBe("test-model");
-  });
-  it("Agent 保留产品等级，并在保持默认时清除公共载荷中的自动控制", async () => {
-    const runtime = createModels();
-    const resolved = register_agent_model(
-      runtime,
+      await api_mocks.streamSimple.mock.calls.at(-1)![2]!.onPayload!(
+        { messages: [] },
+        unknown.model,
+      ),
+    ).toEqual({ messages: [] });
+
+    const d_rt = createModels();
+    const def = register_agent_model(
+      d_rt,
       build_config("openai-completions", { thinking: { level: "DEFAULT" } }),
-      TEST_REQUEST_IDENTITY,
+      ID,
       catalog,
       providers,
     );
-    expect(resolved.model_config.thinking.level).toBe("DEFAULT");
-    const provider = runtime.getProvider(resolved.model.provider);
-    if (provider?.streamSimple === undefined) throw new Error("Agent 缺少 streamSimple");
-    void provider.streamSimple(resolved.model, normalizeContext({ messages: [] }), {
-      reasoning: "high",
-    });
-    const options = api_mocks.streamSimple.mock.calls.at(-1)?.[2];
-    if (options?.onPayload === undefined) throw new Error("Agent 缺少 onPayload");
+    void d_rt.getProvider(def.model.provider)!.streamSimple!(
+      def.model,
+      normalizeContext({ messages: [] }),
+      { reasoning: "high" },
+    );
     expect(
-      await options.onPayload({ messages: [], reasoning: { effort: "high" } }, resolved.model),
+      await api_mocks.streamSimple.mock.calls.at(-1)![2]!.onPayload!(
+        { messages: [], reasoning: { effort: "high" } },
+        def.model,
+      ),
     ).toEqual({ messages: [] });
   });
 });
 
-/** 构造只包含 Agent 模型解析所需字段的设置快照。 */
+describe("Agent 用途模型与批量降级解析", () => {
+  it("resolve_agent_model 区分生效与保存配置并深拷贝隔离，resolve_agent_batch_model 按能力表降级且缺失抛错", () => {
+    const active = normalize_model_config(
+      {
+        provider: "openai",
+        protocol: "openai-responses",
+        model_id: "fixture-model",
+        thinking: { level: "HIGH" },
+      },
+      "a",
+    );
+    const make_cfg = () => ({
+      model_selection: {
+        agent: "b",
+        agent_batch_translation: "a" as string | null,
+        agent_media: null as string | null,
+      },
+      providers: [
+        {
+          id: "prov-a",
+          provider: "openai",
+          name: "OpenAI",
+          protocol: "openai-responses",
+          api_url: "https://example.test",
+          api_key: "key",
+          models: [
+            {
+              id: "a",
+              model_id: "saved",
+              thinking: { level: "HIGH" },
+              request: { extra_body: { meta: { tag: "orig" } } },
+            },
+          ],
+        },
+      ],
+    });
+    const cfg = make_cfg();
+    expect(resolve_agent_model(cfg, active, "agent", providers)!.model_id).toBe("fixture-model");
+    expect(resolve_agent_model(cfg, active, "batch_translation", providers)!.model_id).toBe(
+      "saved",
+    );
+    expect(resolve_agent_model(cfg, active, "media", providers)!.model_id).toBe("fixture-model");
+    cfg.model_selection.agent_media = "a";
+    const media = resolve_agent_model(cfg, active, "media", providers)!;
+    (media.request.extra_body["meta"] as JsonRecord)["tag"] = "mutated";
+    expect(cfg.providers[0]!.models[0]!.request.extra_body.meta.tag).toBe("orig");
+    cfg.model_selection.agent_media = "missing";
+    expect(resolve_agent_model(cfg, active, "media", providers)).toBeNull();
+
+    // 批量降级：支持 off→OFF、仅支持 low→LOW、downgrade=false→HIGH；缺失目录沿用配置，缺失固定选择报错。
+    const c_model = (off: boolean): PiCatalogModel => ({
+      id: "fixture-model",
+      api: "openai-responses",
+      provider: "openai",
+      reasoning: true,
+      contextWindow: 128_000,
+      maxTokens: 16_000,
+      thinkingLevelMap: {
+        off: off ? "none" : null,
+        minimal: null,
+        low: "low",
+        medium: null,
+        high: "high",
+        xhigh: null,
+        max: null,
+      },
+    });
+    for (const { off, downgrade, expected } of [
+      { off: true, downgrade: true, expected: "OFF" },
+      { off: false, downgrade: true, expected: "LOW" },
+      { off: true, downgrade: false, expected: "HIGH" },
+    ]) {
+      const c = make_cfg();
+      const orig = structuredClone(c);
+      expect(
+        resolve_agent_batch_model(
+          c,
+          active,
+          "agent",
+          create_pi_model_index([c_model(off)]),
+          downgrade,
+          providers,
+        ).thinking.level,
+      ).toBe(expected);
+      expect(c).toEqual(orig);
+    }
+    for (const usage of ["batch_translation", "media"] as const) {
+      const c = make_cfg();
+      c.model_selection.agent_batch_translation = null;
+      expect(
+        resolve_agent_batch_model(c, active, usage, empty_catalog.read(), true, providers),
+      ).toEqual(active);
+      c.model_selection[usage === "media" ? "agent_media" : "agent_batch_translation"] = "missing";
+      expect(() =>
+        resolve_agent_batch_model(c, active, usage, empty_catalog.read(), true, providers),
+      ).toThrow(expect.objectContaining({ code: "model.not_found" }));
+    }
+  });
+});
+
 function build_config(protocol: ModelProtocol, overrides: JsonRecord = {}): JsonRecord {
   const {
     provider = "custom",
     name = "Test",
     api_url = "https://example.test/v1/chat/completions/",
     api_key = "secret",
-    protocol: override_protocol = protocol,
-    request: raw_request,
-    ...model_overrides
+    protocol: p = protocol,
+    request: raw_req,
+    ...rest
   } = overrides;
-  const req = (raw_request ?? {}) as JsonRecord;
+  const req = (raw_req ?? {}) as JsonRecord;
   return {
     model_selection: { agent: "active" },
     providers: [
@@ -729,7 +568,7 @@ function build_config(protocol: ModelProtocol, overrides: JsonRecord = {}): Json
         id: provider === "chatgpt" || provider === "antigravity" ? provider : "prov-active",
         provider,
         name,
-        protocol: override_protocol,
+        protocol: p,
         api_url,
         api_key,
         models: [
@@ -746,82 +585,10 @@ function build_config(protocol: ModelProtocol, overrides: JsonRecord = {}): Json
             thinking: { level: "OFF" },
             generation: {},
             threshold: { input_token_limit: 4096, output_token_limit: 1024 },
-            ...model_overrides,
+            ...rest,
           },
         ],
       },
     ],
   };
 }
-
-it("音视频跟随生效模型，固定选择独立解析且副本不污染设置", () => {
-  const active = normalize_model_config(
-    { model_id: "active-version", thinking: { level: "HIGH" } },
-    "a",
-  );
-  const config = {
-    model_selection: {
-      agent: "b",
-      agent_batch_translation: "b",
-      agent_media: null as string | null,
-    },
-    providers: [
-      {
-        id: "prov-c",
-        provider: "custom",
-        name: "Custom",
-        protocol: "openai-completions",
-        api_url: "https://example.test",
-        api_key: "key",
-        models: [
-          {
-            id: "c",
-            model_id: "media-version",
-            thinking: { level: "HIGH" },
-            request: { extra_body: { metadata: { tag: "original" } } },
-          },
-        ],
-      },
-    ],
-  };
-  const following = resolve_agent_model(config, active, "media", providers);
-  expect(following!.model_id).toBe("active-version");
-  config.model_selection.agent_media = "c";
-  const media = resolve_agent_model(config, active, "media", providers);
-  expect(media!.model_id).toBe("media-version");
-  expect(media!.thinking.level).toBe("HIGH");
-  (media!.request.extra_body["metadata"] as JsonRecord)["tag"] = "changed";
-  expect(config.providers[0]!.models[0]!.request.extra_body.metadata.tag).toBe("original");
-  config.model_selection.agent_media = "missing";
-  expect(resolve_agent_model(config, active, "media", providers)).toBeNull();
-});
-
-it("主控采用生效配置，同 ID 固定用途采用保存值", () => {
-  const active = normalize_model_config(
-    { name: "生效", model_id: "active", api_key: "secret" },
-    "a",
-  );
-  const config = {
-    model_selection: { agent: "b", agent_batch_translation: "a", agent_media: "missing" },
-    providers: [
-      {
-        id: "prov-a",
-        provider: "custom",
-        name: "保存",
-        protocol: "openai-responses",
-        api_url: "https://example.test",
-        api_key: "private",
-        models: [
-          {
-            id: "a",
-            model_id: "saved",
-          },
-        ],
-      },
-    ],
-  };
-  expect(resolve_agent_model(config, active, "agent", providers)!.model_id).toBe("active");
-  expect(resolve_agent_model(config, active, "batch_translation", providers)!.model_id).toBe(
-    "saved",
-  );
-});

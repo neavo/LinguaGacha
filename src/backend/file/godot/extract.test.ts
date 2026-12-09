@@ -1,14 +1,14 @@
 import { expect, it } from "vitest";
-import { create_text_extractor } from "./extract";
 import {
   build_resource,
-  gdsc_fixture,
   create_godot_fixture,
+  gdsc_fixture,
   godot_nested_scene_fixture,
 } from "../../../test/godot-fixture";
+import { create_text_extractor } from "./extract";
 import { resource_string } from "./resource";
 
-it.each([100, 101])("候选漏斗按 GDSC %s 的 COLON 编号和显示用途分类", (version) => {
+it.each([100, 101])("GDSC %s 候选漏斗按 COLON 编号、语法上下文与过滤规则分类", (version) => {
   const colon = version === 100 ? 83 : 84;
   const cases: [string, readonly [number, number][], readonly string[], boolean | null][] = [
     [
@@ -98,68 +98,64 @@ it.each([100, 101])("候选漏斗按 GDSC %s 的 COLON 编号和显示用途分�
       gdsc_fixture(version, tokens, [text], identifiers),
     );
     expect(
-      entries.map((entry) => entry.eligible),
+      entries.map((e) => e.eligible),
       text,
     ).toEqual(eligible === null ? [] : [eligible]);
   }
 });
 
-it("语言表消息键跳过，优化表译文与显示属性分别提取", () => {
-  const files = create_godot_fixture(),
-    extractor = create_text_extractor(files);
+it("语言表消息键跳过、源码/Resource 提取筛选与场景字典键子树保护", () => {
+  const files = create_godot_fixture();
+  const extractor = create_text_extractor(files);
   expect(extractor.extract("main.gd", Buffer.from('var text = "Shared"'))[0]!.eligible).toBe(false);
   expect(
     extractor
       .extract("main.gdc", files.get("main.gdc")!)
-      .filter((entry) => entry.original === "Shared")
-      .every((entry) => !entry.eligible),
+      .filter((e) => e.original === "Shared")
+      .every((e) => !e.eligible),
   ).toBe(true);
   expect(
     extractor
       .extract("messages.translation", files.get("messages.translation")!)
-      .map((entry) => entry.original)
+      .map((e) => e.original)
       .sort(),
   ).toEqual(["Shared message", "Translated message"]);
   expect(
     extractor
       .extract("scene.scn", files.get("scene.scn")!)
-      .filter((entry) => entry.original === "Shared")
-      .every((entry) => !entry.eligible),
+      .filter((e) => e.original === "Shared")
+      .every((e) => !e.eligible),
   ).toBe(true);
+  expect(
+    create_text_extractor(new Map())
+      .extract("scene.scn", files.get("scene.scn")!)
+      .filter((e) => e.original === "Shared")
+      .every((e) => e.eligible),
+  ).toBe(true);
+
   const standalone = create_text_extractor(new Map());
   expect(
     standalone
-      .extract("scene.scn", files.get("scene.scn")!)
-      .filter((entry) => entry.original === "Shared")
-      .every((entry) => entry.eligible),
-  ).toBe(true);
-});
-
-it("源码与自定义 Resource 收集文字，内置非文本资源忽略", () => {
-  const extractor = create_text_extractor(new Map());
-  const source = Buffer.from(
-    'var x = {"Dictionary key": "Hello world"}\nvar key = &"Identifier"\n# "comment"\n',
-  );
-  expect(
-    extractor.extract("main.gd", source).map((entry) => [entry.original, entry.eligible]),
+      .extract(
+        "main.gd",
+        Buffer.from(
+          'var x = {"Dictionary key": "Hello world"}\nvar key = &"Identifier"\n# "comment"\n',
+        ),
+      )
+      .map((e) => [e.original, e.eligible]),
   ).toEqual([
     ["Dictionary key", false],
     ["Hello world", true],
   ]);
-  const properties = new Map([["caption", resource_string("Hello world")]]);
+  const props = new Map([["caption", resource_string("Hello world")]]);
   expect(
-    extractor
-      .extract("data.res", build_resource("Resource", properties))
-      .map((entry) => entry.original),
+    standalone.extract("data.res", build_resource("Resource", props)).map((e) => e.original),
   ).toEqual(["Hello world"]);
-  expect(extractor.extract("font.res", build_resource("FontFile", properties))).toEqual([]);
-});
+  expect(standalone.extract("font.res", build_resource("FontFile", props))).toEqual([]);
 
-it("场景容器保护整个字典键子树，嵌套键名不赋予显示语义", () => {
-  const files = create_godot_fixture();
-  const entries = create_text_extractor(files).extract("nested.scn", godot_nested_scene_fixture());
+  const nested = extractor.extract("nested.scn", godot_nested_scene_fixture());
   expect(
-    entries
+    nested
       .filter((e) => e.location.kind === "scene_value" && e.location.node === 1)
       .map((e) => [e.original, e.eligible]),
   ).toEqual([
@@ -174,5 +170,5 @@ it("场景容器保护整个字典键子树，嵌套键名不赋予显示语义"
     ["Named value", false],
     ["Shared", false],
   ]);
-  expect(entries).toHaveLength(20);
+  expect(nested).toHaveLength(20);
 });

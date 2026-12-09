@@ -4,29 +4,27 @@ import path from "node:path";
 import { expect, it } from "vitest";
 import { NativeFs } from "../../../native/native-fs";
 import { archive_fixture } from "../../../test/renpy-fixture";
-import { read_archive, read_archive_member, copy_archive_member } from "./archive";
+import { copy_archive_member, read_archive, read_archive_member } from "./archive";
 
-it.each([2, 3])("RPA-%s 的读取和流式复制都保留片段前缀", async (version) => {
+it("RPA-2/3 读取与流式复制保留前缀并拒绝索引大小写冲突", async () => {
   using temp = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-renpy-archive-"));
-  const native = new NativeFs(),
-    original = Buffer.from("fragmented resource");
+  const native = new NativeFs();
+  const original = Buffer.from("fragmented resource");
+  for (const version of [2, 3]) {
+    const rpa = path.join(temp.path, `v${version}.rpa`);
+    const out = path.join(temp.path, `v${version}.bin`);
+    native.write_file_sync(rpa, archive_fixture(new Map([["asset.bin", original]]), version));
+    await using input = await native.open_file(rpa, "r");
+    await using output = await native.open_file(out, "wx");
+    const member = (await read_archive(input)).get("asset.bin")!;
+    expect((await read_archive_member(input, member)).equals(original)).toBe(true);
+    await copy_archive_member(input, output, member);
+    expect(native.read_file(out).equals(original)).toBe(true);
+  }
+
+  const conflict = path.join(temp.path, "conflict.rpa");
   native.write_file_sync(
-    path.join(temp.path, "archive.rpa"),
-    archive_fixture(new Map([["asset.bin", original]]), version),
-  );
-  await using input = await native.open_file(path.join(temp.path, "archive.rpa"), "r");
-  await using output = await native.open_file(path.join(temp.path, "output.bin"), "wx");
-  const member = (await read_archive(input)).get("asset.bin")!;
-  expect(await read_archive_member(input, member)).toEqual(original);
-  await copy_archive_member(input, output, member);
-  expect(native.read_file(path.join(temp.path, "output.bin"))).toEqual(original);
-});
-it("归档索引拒绝大小写冲突", async () => {
-  using temp = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-renpy-index-"));
-  const native = new NativeFs(),
-    file = path.join(temp.path, "archive.rpa");
-  native.write_file_sync(
-    file,
+    conflict,
     archive_fixture(
       new Map([
         ["A.txt", Buffer.from("a")],
@@ -34,6 +32,6 @@ it("归档索引拒绝大小写冲突", async () => {
       ]),
     ),
   );
-  await using input = await native.open_file(file, "r");
+  await using input = await native.open_file(conflict, "r");
   await expect(read_archive(input)).rejects.toThrow();
 });

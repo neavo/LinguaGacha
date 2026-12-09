@@ -5,28 +5,7 @@ import { MESSAGEJSONFormat } from "./messagejson-format";
 const format = new MESSAGEJSONFormat();
 
 describe("MESSAGEJSONFormat", () => {
-  it("导入只提取当前姓名和有效台词序号", () => {
-    const source: JsonValue = [
-      { command: "wait" },
-      { name: "Alice", names: ["ignored"], message: "one" },
-      null,
-      { names: [123, "Bob", "tail"], message: "two" },
-      { names: [false], message: "three" },
-      { name: "", names: ["ignored"], message: "four" },
-    ];
-    const items = format.read_items(source, "m.json");
-    expect(
-      items.map(({ row, src, name_src, name_dst, dst }) => ({ row, src, name_src, name_dst, dst })),
-    ).toEqual([
-      { row: 0, src: "one", name_src: "Alice", name_dst: null, dst: "" },
-      { row: 1, src: "two", name_src: "Bob", name_dst: null, dst: "" },
-      { row: 2, src: "three", name_src: null, name_dst: null, dst: "" },
-      { row: 3, src: "four", name_src: "", name_dst: null, dst: "" },
-    ]);
-    expect(format.read_items({ message: "one" }, "m.json")).toEqual([]);
-  });
-
-  it("按有效台词序号写回并保留所有源字段和未参与翻译的元素", () => {
+  it("提取姓名与有效台词序号，并按序号写回保留源字段与未参与元素", () => {
     const source: JsonValue = [
       { command: "wait" },
       { name: "Alice", names: ["ignored"], message: "same", voice: "001" },
@@ -34,10 +13,23 @@ describe("MESSAGEJSONFormat", () => {
       { names: [123, "Bob", "tail"], message: "same", flag: true },
       { names: [false, { private: true }], message: "three" },
       { name: 42, message: "four" },
-      { names: [123, "", "tail"], message: "five" },
+      { name: "", names: ["ignored"], message: "five" },
       { message: "untouched", extra: [1, 2] },
     ];
     const items = format.read_items(source, "m.json");
+    expect(
+      items
+        .slice(0, 6)
+        .map(({ row, src, name_src, name_dst, dst }) => ({ row, src, name_src, name_dst, dst })),
+    ).toEqual([
+      { row: 0, src: "same", name_src: "Alice", name_dst: null, dst: "" },
+      { row: 1, src: "same", name_src: "Bob", name_dst: null, dst: "" },
+      { row: 2, src: "three", name_src: null, name_dst: null, dst: "" },
+      { row: 3, src: "four", name_src: null, name_dst: null, dst: "" },
+      { row: 4, src: "five", name_src: "", name_dst: null, dst: "" },
+      { row: 5, src: "untouched", name_src: null, name_dst: null, dst: "" },
+    ]);
+
     const updates = [
       { ...items[3]!, name_dst: "四" },
       { ...items[1]!, status: "PROCESSED" as const, dst: "第二句", name_dst: "鲍勃" },
@@ -52,12 +44,13 @@ describe("MESSAGEJSONFormat", () => {
       { names: [123, "鲍勃", "tail"], message: "第二句", flag: true },
       { names: ["三", false, { private: true }], message: "three" },
       { name: "四", message: "four" },
-      { names: [123, "", "tail"], message: "five" },
+      { name: "", names: ["ignored"], message: "five" },
       { message: "untouched", extra: [1, 2] },
     ]);
   });
 
-  it("拒绝非数组源结构", () => {
+  it("忽略非数组导入，写回时拒绝非数组源结构", () => {
+    expect(format.read_items({ message: "one" }, "m.json")).toEqual([]);
     expect(() => format.render_text("{}", [], "m.json")).toThrow(
       expect.objectContaining({ code: "file.invalid_structure" }),
     );

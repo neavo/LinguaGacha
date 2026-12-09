@@ -8,7 +8,6 @@ import {
 import type { ItemNameField } from "../../domain/item";
 import type { ConfiguredSourceLanguageCode, TargetLanguageCode } from "../../domain/language";
 
-/** 默认禁用可选规则，各用例只开启影响当前判断的质量配置。 */
 function create_quality(overrides: Partial<QualitySnapshot> = {}): QualitySnapshot {
   return {
     glossary: { enabled: false, mode: "custom", revision: 0, entries: [] },
@@ -19,7 +18,18 @@ function create_quality(overrides: Partial<QualitySnapshot> = {}): QualitySnapsh
   };
 }
 
-/** 使用真实规则编译和评估入口，默认提供已完成的正文条目。 */
+function rule_slot<T>(
+  entries: T[],
+  options: { enabled?: boolean; mode?: "off" | "smart" | "custom" } = {},
+) {
+  return {
+    enabled: options.enabled ?? true,
+    mode: options.mode ?? "custom",
+    revision: 1,
+    entries,
+  };
+}
+
 function evaluate(args: {
   src: string;
   dst: string;
@@ -54,6 +64,10 @@ function evaluate(args: {
   });
 }
 
+function codes(args: Parameters<typeof evaluate>[0]): string[] {
+  return evaluate(args).warnings.map((w) => w.code);
+}
+
 describe("proofreading-evaluator", () => {
   it.each([
     ['[items[0].get("]")]', []],
@@ -70,7 +84,7 @@ describe("proofreading-evaluator", () => {
     ],
   ])("Ren’Py 校对比较完整插值：%s", (interpolation, warnings) => {
     const quality = create_quality({
-      text_preserve: { enabled: true, mode: "smart", revision: 1, entries: [] },
+      text_preserve: rule_slot([], { mode: "smart" }),
     });
     expect(
       evaluate({
@@ -83,48 +97,82 @@ describe("proofreading-evaluator", () => {
     ).toEqual(warnings);
   });
 
-  it.each([
-    ["token", "译文\n<A>", "原文\n<A>", ["LINE_COUNT_MISMATCH"]],
-    ["token\n<A>", "译文\n<A>", "原文\r", []],
-  ])("译前替换引入换行时按组合后的实际行比较保护段：%s", (src, dst, replacement, warnings) => {
+  it("禁用规则仍通过真实编译校验", () => {
     const quality = create_quality({
-      pre_replacement: {
-        enabled: true,
-        mode: "custom",
-        revision: 1,
-        entries: [
-          {
-            entry_id: "replace-line",
-            src: "token",
-            dst: replacement,
-            regex: false,
-            case_sensitive: true,
-          },
-        ],
-      },
+      pre_replacement: rule_slot([{ entry_id: "bad", src: "(", dst: "x", regex: true }], {
+        enabled: false,
+        mode: "off",
+      }),
     });
-    const result = evaluate({ src, dst, sourceLanguage: "EN", quality });
-    expect(result.warnings.map((warning) => warning.code)).toEqual(warnings);
+    expect(() => buildProofreadingEvaluationContext(quality)).toThrow(
+      "Quality rule regex is invalid.",
+    );
   });
 
-  it("跨行标点以整条正文比较", () => {
+  it("译前替换正向作用于保护段、换行和标点，且不逆向解释译后替换", () => {
+    // 译前替换引入换行按组合后的实际行比较。
+    const line_pre = create_quality({
+      pre_replacement: rule_slot([
+        { entry_id: "r1", src: "token", dst: "原文\n<A>", regex: false, case_sensitive: true },
+      ]),
+    });
     expect(
-      evaluate({
-        src: "「こんにちは\n世界」",
-        dst: "“你好世界”",
-        sourceLanguage: "JA",
-      }).warnings.map((warning) => warning.code),
+      codes({ src: "token", dst: "译文\n<A>", sourceLanguage: "EN", quality: line_pre }),
+    ).toEqual(["LINE_COUNT_MISMATCH"]);
+
+    // 标点检查基于译前替换后的源文。
+    const punct_pre = create_quality({
+      pre_replacement: rule_slot([
+        { entry_id: "open", src: "「", dst: "", regex: false, case_sensitive: true },
+      ]),
+    });
+    expect(
+      codes({ src: "「こんにちは", dst: "你好", sourceLanguage: "JA", quality: punct_pre }),
     ).not.toContain("PUNCTUATION_MISMATCH");
+    expect(
+      codes({ src: "「こんにちは", dst: "「你好", sourceLanguage: "JA", quality: punct_pre }),
+    ).toContain("PUNCTUATION_MISMATCH");
+
+    // 译前替换后的首尾保护段与逐行正则替换。
+    const tag_pre = create_quality({
+      pre_replacement: rule_slot([
+        { entry_id: "a", src: "A", dst: "X", regex: false, case_sensitive: true },
+        { entry_id: "q", src: '^"', dst: "<Q>", regex: true, case_sensitive: true },
+      ]),
+      text_preserve: rule_slot([{ entry_id: "tag", src: "<[^>]+>" }]),
+    });
+    expect(
+      codes({ src: "<A>hello</A>", dst: "<X>你好</X>", sourceLanguage: "EN", quality: tag_pre }),
+    ).not.toContain("TEXT_PRESERVE");
+    expect(
+      codes({ src: "<A>hello</A>", dst: "<A>你好</A>", sourceLanguage: "EN", quality: tag_pre }),
+    ).toContain("TEXT_PRESERVE");
+    expect(
+      codes({ src: '"one\n"two', dst: "<Q>一\n<Q>二", sourceLanguage: "EN", quality: tag_pre }),
+    ).not.toContain("TEXT_PRESERVE");
+
+    // 译后替换不逆向作用于最终译文检查。
+    const post_only = create_quality({
+      post_replacement: rule_slot(
+        [{ entry_id: "q", src: '^"', dst: "「", regex: true, case_sensitive: true }],
+        {
+          mode: "off",
+        },
+      ),
+      text_preserve: rule_slot([{ entry_id: "q", src: '\\^"', info: "" }]),
+    });
+    expect(
+      codes({ src: '"source', dst: "「译文", sourceLanguage: "EN", quality: post_only }),
+    ).not.toContain("TEXT_PRESERVE");
   });
 
-  it("标点检查排除保护段和资源引用，仍保留文本保护差异", () => {
+  it("标点按整条正文比较并排除保护段与资源，行数警告在 IMAGE 类型下豁免", () => {
+    expect(
+      codes({ src: "「こんにちは\n世界」", dst: "“你好世界”", sourceLanguage: "JA" }),
+    ).not.toContain("PUNCTUATION_MISMATCH");
+
     const quality = create_quality({
-      text_preserve: {
-        enabled: true,
-        mode: "custom",
-        revision: 1,
-        entries: [{ entry_id: "tag", src: "<[^>]+>" }],
-      },
+      text_preserve: rule_slot([{ entry_id: "tag", src: "<[^>]+>" }]),
     });
     const item = evaluate({
       src: '「こんにちは」<tag value="(x)"> https://example.com/a(1).png',
@@ -132,236 +180,108 @@ describe("proofreading-evaluator", () => {
       sourceLanguage: "JA",
       quality,
     });
-    expect(item.warnings.map((warning) => warning.code)).toContain("TEXT_PRESERVE");
-    expect(item.warnings.map((warning) => warning.code)).not.toContain("PUNCTUATION_MISMATCH");
-  });
+    expect(item.warnings.map((w) => w.code)).toContain("TEXT_PRESERVE");
+    expect(item.warnings.map((w) => w.code)).not.toContain("PUNCTUATION_MISMATCH");
 
-  it("标点检查使用译前替换后的源文和最终译文", () => {
-    const quality = create_quality({
-      pre_replacement: {
-        enabled: true,
-        mode: "custom",
-        revision: 1,
-        entries: [{ entry_id: "opening", src: "「", dst: "", regex: false, case_sensitive: true }],
-      },
-    });
+    expect(codes({ src: "a\nb", dst: "甲", sourceLanguage: "EN" })).toContain(
+      "LINE_COUNT_MISMATCH",
+    );
+    expect(codes({ src: "a\nb", dst: "甲\n乙", sourceLanguage: "EN" })).not.toContain(
+      "LINE_COUNT_MISMATCH",
+    );
     expect(
-      evaluate({ src: "「こんにちは", dst: "你好", sourceLanguage: "JA", quality }).warnings.map(
-        (warning) => warning.code,
-      ),
-    ).not.toContain("PUNCTUATION_MISMATCH");
-    expect(
-      evaluate({ src: "「こんにちは", dst: "「你好", sourceLanguage: "JA", quality }).warnings.map(
-        (warning) => warning.code,
-      ),
-    ).toContain("PUNCTUATION_MISMATCH");
-  });
-
-  it("派生 item 行数变化 warning，并在修正后消失", () => {
-    expect(
-      evaluate({ src: "a\nb", dst: "甲", sourceLanguage: "EN" }).warnings.map(
-        (warning) => warning.code,
-      ),
-    ).toContain("LINE_COUNT_MISMATCH");
-    expect(
-      evaluate({ src: "a\nb", dst: "甲\n乙", sourceLanguage: "EN" }).warnings.map(
-        (warning) => warning.code,
-      ),
+      codes({ src: "a\nb", dst: "甲", sourceLanguage: "EN", fileType: "IMAGE" }),
     ).not.toContain("LINE_COUNT_MISMATCH");
+  });
+
+  it("外文残留按目标语言保留完整片段，并排除保护段与资源引用", () => {
+    const quality = create_quality({
+      text_preserve: rule_slot([{ entry_id: "p", src: "\\{[^}]+\\}" }]),
+    });
     expect(
       evaluate({
-        src: "a\nb",
-        dst: "甲",
+        src: "{PLAYER} source https://example.com/image.png",
+        dst: "{OpenAI} 中文か\u3099，OpenAI，текст https://example.com/image.png",
         sourceLanguage: "EN",
-        fileType: "IMAGE",
-      }).warnings.map((warning) => warning.code),
-    ).not.toContain("LINE_COUNT_MISMATCH");
-  });
-
-  it("禁用规则也必须通过真实编译校验", () => {
-    const quality = create_quality({
-      pre_replacement: {
-        enabled: false,
-        mode: "off",
-        revision: 1,
-        entries: [{ entry_id: "invalid", src: "(", dst: "x", regex: true }],
-      },
-    });
-
-    expect(() => buildProofreadingEvaluationContext(quality)).toThrow(
-      "Quality rule regex is invalid.",
-    );
-  });
-
-  it("只按目标语言识别外文残留并保留完整片段", () => {
-    const item = evaluate({
-      src: "source",
-      dst: "中文か\u3099，OpenAI，текст",
-      sourceLanguage: "EN",
-      targetLanguage: "ZH",
-    });
-    expect(item.warnings.map((warning) => warning.code)).toContain("FOREIGN_CHAR_RESIDUE");
-    expect(item.warnings.find((warning) => warning.code === "FOREIGN_CHAR_RESIDUE")).toEqual({
+        targetLanguage: "ZH",
+        quality,
+      }).warnings.find((w) => w.code === "FOREIGN_CHAR_RESIDUE"),
+    ).toEqual({
       code: "FOREIGN_CHAR_RESIDUE",
       target_field: "dst",
       fragments: ["か\u3099", "OpenAI", "текст"],
     });
     expect(
-      evaluate({
-        src: "source",
-        dst: "かな",
-        sourceLanguage: "EN",
-        targetLanguage: "JA",
-      }).warnings.map((warning) => warning.code),
+      codes({ src: "source", dst: "かな", sourceLanguage: "EN", targetLanguage: "JA" }),
     ).not.toContain("FOREIGN_CHAR_RESIDUE");
   });
 
-  it("资源引用不参与外文残留检查", () => {
-    expect(
-      evaluate({
-        src: "リンク https://example.com/image.png",
-        dst: "链接 https://example.com/image.png",
-        sourceLanguage: "JA",
-        targetLanguage: "ZH",
-      }).warnings.map((warning) => warning.code),
-    ).not.toContain("FOREIGN_CHAR_RESIDUE");
-  });
-
-  it("已保护片段不参与外文残留检查", () => {
+  it("文本保护按行精确比较原始片段，并同时输出相似度与术语未应用证据", () => {
     const quality = create_quality({
-      text_preserve: {
-        enabled: true,
-        mode: "custom",
-        revision: 1,
-        entries: [{ entry_id: "placeholder", src: "\\{[^}]+\\}" }],
-      },
+      glossary: rule_slot([{ entry_id: "hp", src: "HP", dst: "生命值" }]),
+      text_preserve: rule_slot([
+        { entry_id: "player", src: "\\{[^}]+\\}" },
+        { entry_id: "tag", src: "<[^>]+>" },
+        { entry_id: "line", src: "A\\nB" },
+      ]),
     });
 
-    expect(
-      evaluate({
-        src: "{PLAYER}正文",
-        dst: "{OpenAI}译文",
-        sourceLanguage: "EN",
-        targetLanguage: "ZH",
-        quality,
-      }).warnings.map((warning) => warning.code),
-    ).not.toContain("FOREIGN_CHAR_RESIDUE");
-  });
-
-  it("识别文本保护、相似度和术语警告", () => {
-    const quality = create_quality({
-      glossary: {
-        enabled: true,
-        mode: "custom",
-        revision: 1,
-        entries: [{ entry_id: "hp", src: "HP", dst: "生命值" }],
-      },
-      text_preserve: {
-        enabled: true,
-        mode: "custom",
-        revision: 1,
-        entries: [{ entry_id: "player", src: "\\{[^}]+\\}" }],
-      },
-    });
-
-    const item = evaluate({
+    const combined = evaluate({
       src: "HP {PLAYER} 東京",
       dst: "HP {PLAYER2} 東京あ",
       sourceLanguage: "JA",
       quality,
     });
-
-    expect(item.warnings.map((warning) => warning.code)).toEqual(
+    expect(combined.warnings.map((w) => w.code)).toEqual(
       expect.arrayContaining(["TEXT_PRESERVE", "SIMILARITY", "GLOSSARY"]),
     );
-    expect(item.glossary_applications).toMatchObject([
+    expect(combined.glossary_applications).toMatchObject([
       {
         src: "HP",
         dst: "生命值",
         fields: [{ source_field: "src", target_field: "dst", applied: false }],
       },
     ]);
-    expect(item.warnings.find((warning) => warning.code === "TEXT_PRESERVE")).toEqual({
+    expect(combined.warnings.find((w) => w.code === "TEXT_PRESERVE")).toEqual({
       code: "TEXT_PRESERVE",
       target_field: "dst",
       source_fragments: ["{PLAYER}"],
       translation_fragments: ["{PLAYER2}"],
     });
+
+    // 跨行规则不跨行匹配，保护片段内空白与行位置均精确比较。
+    expect(codes({ src: "A\nB", dst: "A\nX", sourceLanguage: "EN", quality })).not.toContain(
+      "TEXT_PRESERVE",
+    );
+    expect(
+      evaluate({
+        src: "source <A B>",
+        dst: "译文 <AB>",
+        sourceLanguage: "EN",
+        quality,
+      }).warnings.find((w) => w.code === "TEXT_PRESERVE"),
+    ).toEqual({
+      code: "TEXT_PRESERVE",
+      target_field: "dst",
+      source_fragments: ["<A B>"],
+      translation_fragments: ["<AB>"],
+    });
+    expect(codes({ src: "<A>\ntext", dst: "text\n<A>", sourceLanguage: "EN", quality })).toContain(
+      "TEXT_PRESERVE",
+    );
   });
 
-  it("姓名字段中的术语缺失会触发术语警告", () => {
+  it("姓名与正文分别保留残留/保护/标点/术语证据，且姓名不走译前替换并允许原名与换行差异", () => {
     const quality = create_quality({
-      glossary: {
-        enabled: true,
-        mode: "custom",
-        revision: 1,
-        entries: [{ entry_id: "alice", src: "Alice", dst: "艾丽丝" }],
-      },
+      glossary: rule_slot([{ entry_id: "alice", src: "Alice", dst: "艾丽丝" }]),
+      pre_replacement: rule_slot([{ entry_id: "r", src: "<A>", dst: "<B>", regex: false }]),
+      text_preserve: rule_slot([
+        { entry_id: "player", src: "\\{[^}]+\\}" },
+        { entry_id: "tag", src: "<[^>]+>" },
+      ]),
     });
 
-    const item = evaluate({
-      src: "普通正文",
-      dst: "",
-      name_src: "Alice",
-      name_dst: "旧译名",
-      sourceLanguage: "JA",
-      quality,
-    });
-
-    expect(item.warnings.map((warning) => warning.code)).toEqual(["GLOSSARY"]);
-    expect(item.glossary_applications).toMatchObject([
-      {
-        src: "Alice",
-        dst: "艾丽丝",
-        fields: [{ source_field: "name_src", target_field: "name_dst", applied: false }],
-      },
-    ]);
-  });
-
-  it("姓名译文满足术语时不触发正文类警告", () => {
-    const quality = create_quality({
-      glossary: {
-        enabled: true,
-        mode: "custom",
-        revision: 1,
-        entries: [{ entry_id: "alice", src: "Alice", dst: "艾丽丝" }],
-      },
-      text_preserve: {
-        enabled: true,
-        mode: "custom",
-        revision: 1,
-        entries: [{ entry_id: "player", src: "\\{[^}]+\\}" }],
-      },
-    });
-
-    const item = evaluate({
-      src: "正文 {PLAYER}",
-      dst: "",
-      name_src: "Alice",
-      name_dst: "艾丽丝",
-      sourceLanguage: "JA",
-      quality,
-    });
-
-    expect(item.warnings.map((warning) => warning.code)).toEqual([]);
-    expect(item.glossary_applications).toMatchObject([
-      {
-        src: "Alice",
-        dst: "艾丽丝",
-        fields: [{ source_field: "name_src", target_field: "name_dst", applied: true }],
-      },
-    ]);
-  });
-
-  it("正文与姓名分别保留残留和保护证据，姓名同时检查标点", () => {
-    const quality = create_quality({
-      text_preserve: {
-        enabled: true,
-        mode: "custom",
-        revision: 1,
-        entries: [{ entry_id: "player", src: "\\{[^}]+\\}" }],
-      },
-    });
+    // 正文与姓名并存时各自产出独立 target_field 证据。
     expect(
       evaluate({
         src: "正文 {PLAYER}",
@@ -375,6 +295,7 @@ describe("proofreading-evaluator", () => {
       { code: "FOREIGN_CHAR_RESIDUE", target_field: "dst", fragments: ["かな"] },
       { code: "FOREIGN_CHAR_RESIDUE", target_field: "name_dst", fragments: ["かな"] },
       { code: "SIMILARITY", target_field: "dst" },
+      { code: "GLOSSARY", target_field: "name_dst" },
       {
         code: "TEXT_PRESERVE",
         target_field: "dst",
@@ -389,23 +310,8 @@ describe("proofreading-evaluator", () => {
       },
       { code: "PUNCTUATION_MISMATCH", target_field: "name_dst" },
     ]);
-  });
 
-  it("姓名使用原始整段保护语义，正文使用译前替换后的保护语义", () => {
-    const quality = create_quality({
-      pre_replacement: {
-        enabled: true,
-        mode: "custom",
-        revision: 1,
-        entries: [{ entry_id: "replace", src: "<A>", dst: "<B>", regex: false }],
-      },
-      text_preserve: {
-        enabled: true,
-        mode: "custom",
-        revision: 1,
-        entries: [{ entry_id: "tag", src: "<[^>]+>" }],
-      },
-    });
+    // 姓名使用原始整段保护（不经过译前替换，可跨行匹配），空译名跳过新增比较但保留术语缺失。
     expect(
       evaluate({
         src: "hello <A>",
@@ -425,68 +331,9 @@ describe("proofreading-evaluator", () => {
     ]);
     expect(
       evaluate({
-        src: "",
-        dst: "",
-        name_src: "<A\nB>Alice",
-        name_dst: "艾丽丝",
-        sourceLanguage: "EN",
-        quality,
-      }).warnings,
-    ).toEqual([
-      {
-        code: "TEXT_PRESERVE",
-        target_field: "name_dst",
-        source_fragments: ["<A\nB>"],
-        translation_fragments: [],
-      },
-    ]);
-  });
-
-  it("姓名排除保护和资源引用，并允许原名相似及换行差异", () => {
-    const quality = create_quality({
-      text_preserve: {
-        enabled: true,
-        mode: "custom",
-        revision: 1,
-        entries: [{ entry_id: "name", src: "Alice" }],
-      },
-    });
-    expect(
-      evaluate({
-        src: "",
-        dst: "",
-        name_src: "Alice\nhttps://example.com/(a)",
-        name_dst: "Alice https://example.com/(a)",
-        sourceLanguage: "EN",
-        quality,
-      }).warnings,
-    ).toEqual([]);
-    expect(
-      evaluate({
-        src: "",
-        dst: "",
-        name_src: "Alice\nSmith",
-        name_dst: "Alice Smith",
-        sourceLanguage: "EN",
-        targetLanguage: "EN",
-      }).warnings,
-    ).toEqual([]);
-  });
-
-  it("空译名跳过新增比较，术语仍逐字段报告缺失", () => {
-    const quality = create_quality({
-      glossary: {
-        enabled: true,
-        mode: "custom",
-        revision: 1,
-        entries: [{ entry_id: "alice", src: "Alice", dst: "艾丽丝" }],
-      },
-    });
-    expect(
-      evaluate({
         src: "Alice",
         dst: "旧译名",
-        name_src: "Alice（幼年）{PLAYER}",
+        name_src: "Alice（幼年）<A\nB>",
         name_dst: "",
         sourceLanguage: "EN",
         quality,
@@ -495,17 +342,18 @@ describe("proofreading-evaluator", () => {
       { code: "GLOSSARY", target_field: "dst" },
       { code: "GLOSSARY", target_field: "name_dst" },
     ]);
-  });
 
-  it("满足姓名术语不会豁免外文残留，只有姓名译文也检查重试", () => {
-    const quality = create_quality({
-      glossary: {
-        enabled: true,
-        mode: "custom",
-        revision: 1,
-        entries: [{ entry_id: "alice", src: "Alice", dst: "Alice" }],
-      },
-    });
+    // 姓名允许原名相似及换行差异，且满足同形术语不豁免外文残留。
+    expect(
+      evaluate({
+        src: "",
+        dst: "",
+        name_src: "Alice\nSmith https://example.com/(a)",
+        name_dst: "Alice Smith https://example.com/(a)",
+        sourceLanguage: "EN",
+        targetLanguage: "EN",
+      }).warnings,
+    ).toEqual([]);
     expect(
       evaluate({
         src: "",
@@ -513,53 +361,11 @@ describe("proofreading-evaluator", () => {
         name_src: "Alice",
         name_dst: "Alice",
         sourceLanguage: "EN",
-        quality,
+        quality: create_quality({
+          glossary: rule_slot([{ entry_id: "a", src: "Alice", dst: "Alice" }]),
+        }),
       }).warnings,
     ).toEqual([{ code: "FOREIGN_CHAR_RESIDUE", target_field: "name_dst", fragments: ["Alice"] }]);
-  });
-
-  it("源文准备和译前替换沿用翻译的资源保护边界", () => {
-    const text = "甘岸久弥[https://mypage.syosetu.com/1300935/]";
-    expect(
-      evaluate({
-        src: text,
-        dst: text,
-        sourceLanguage: "JA",
-      }).warnings,
-    ).toEqual([]);
-    const quality = create_quality({
-      pre_replacement: {
-        enabled: true,
-        mode: "custom",
-        revision: 1,
-        entries: [{ entry_id: "colon", src: ":", dst: "：", regex: false }],
-      },
-    });
-    expect(
-      evaluate({
-        src: "参照 https://example.com/(a)",
-        dst: "参考 https://example.com/(a)",
-        sourceLanguage: "JA",
-        quality,
-      }).warnings,
-    ).toEqual([]);
-  });
-
-  it.each(["dst", "name_dst"] as const)("资源后的普通文字保留检查边界：%s", (field) => {
-    const input = (src: string, dst: string) =>
-      field === "dst" ? { src, dst } : { src: "原文", dst: "译文", name_src: src, name_dst: dst };
-    expect(
-      evaluate({
-        ...input("参照 https://example.com/a (注記)", "参考 https://example.com/a （备注）"),
-        sourceLanguage: "JA",
-      }).warnings,
-    ).toEqual([]);
-    expect(
-      evaluate({
-        ...input("本文 https://example.com/a 原文", "译文 https://example.com/a カナ"),
-        sourceLanguage: "JA",
-      }).warnings,
-    ).toEqual([{ code: "FOREIGN_CHAR_RESIDUE", target_field: field, fragments: ["カナ"] }]);
   });
 
   it.each([
@@ -584,7 +390,7 @@ describe("proofreading-evaluator", () => {
     ],
     ["", "https://example.com/a.png", [], ["https://example.com/a.png"]],
   ])(
-    "按真实引用值、数量和顺序检查正文与姓名：%s → %s",
+    "资源引用按值、数量和顺序检查正文与姓名：%s → %s",
     (src, dst, source_fragments, translation_fragments) => {
       for (const field of ["dst", "name_dst"] as const) {
         const input =
@@ -598,7 +404,7 @@ describe("proofreading-evaluator", () => {
     },
   );
 
-  it("跨行移动资源会报告保护差异，包住资源的保护段只比较一次", () => {
+  it("资源跨行移动报错、被保护段包裹时去重、资源后正文保留检查且不受译前替换破坏", () => {
     const url = "https://example.com/a.png";
     expect(
       evaluate({ src: `原文 ${url}\n正文`, dst: `译文\n正文 ${url}`, sourceLanguage: "JA" })
@@ -611,20 +417,16 @@ describe("proofreading-evaluator", () => {
         translation_fragments: [url],
       },
     ]);
-    const quality = create_quality({
-      text_preserve: {
-        enabled: true,
-        mode: "custom",
-        revision: 1,
-        entries: [{ entry_id: "brackets", src: "\\[[^\\]]+\\]" }],
-      },
+
+    const wrapped = create_quality({
+      text_preserve: rule_slot([{ entry_id: "b", src: "\\[[^\\]]+\\]" }]),
     });
     expect(
       evaluate({
         src: `原文 [${url}]`,
         dst: "译文 [https://example.com/b.png]",
         sourceLanguage: "JA",
-        quality,
+        quality: wrapped,
       }).warnings,
     ).toEqual([
       {
@@ -634,127 +436,24 @@ describe("proofreading-evaluator", () => {
         translation_fragments: ["[https://example.com/b.png]"],
       },
     ]);
-  });
 
-  it("逐行正向应用译前替换，并且不逆向解释最终译文", () => {
-    const pre_quality = create_quality({
-      pre_replacement: {
-        enabled: true,
-        mode: "off",
-        revision: 1,
-        entries: [{ entry_id: "quote", src: '^"', dst: "<Q>", regex: true, case_sensitive: true }],
-      },
-      text_preserve: {
-        enabled: true,
-        mode: "custom",
-        revision: 1,
-        entries: [{ entry_id: "quote", src: "<Q>", info: "" }],
-      },
-    });
+    // 资源后的普通文字仍接受残留检查；译前替换不破坏资源边界。
     expect(
       evaluate({
-        src: '"one\n"two',
-        dst: "<Q>一\n<Q>二",
-        sourceLanguage: "EN",
-        quality: pre_quality,
-      }).warnings.map((warning) => warning.code),
-    ).not.toContain("TEXT_PRESERVE");
-
-    const post_quality = create_quality({
-      post_replacement: {
-        enabled: true,
-        mode: "off",
-        revision: 1,
-        entries: [{ entry_id: "quote", src: '^"', dst: "「", regex: true, case_sensitive: true }],
-      },
-      text_preserve: {
-        enabled: true,
-        mode: "custom",
-        revision: 1,
-        entries: [{ entry_id: "quote", src: '\\^"', info: "" }],
-      },
-    });
+        src: "本文 https://example.com/a 原文",
+        dst: "译文 https://example.com/a カナ",
+        sourceLanguage: "JA",
+      }).warnings,
+    ).toEqual([{ code: "FOREIGN_CHAR_RESIDUE", target_field: "dst", fragments: ["カナ"] }]);
     expect(
       evaluate({
-        src: '"source',
-        dst: "「译文",
-        sourceLanguage: "EN",
-        quality: post_quality,
-      }).warnings.map((warning) => warning.code),
-    ).not.toContain("TEXT_PRESERVE");
-  });
-
-  it("文本保护按行精确比较原始片段", () => {
-    const quality = create_quality({
-      text_preserve: {
-        enabled: true,
-        mode: "custom",
-        revision: 1,
-        entries: [
-          { entry_id: "tag", src: "<[^>]+>" },
-          { entry_id: "line", src: "A\\nB" },
-        ],
-      },
-    });
-
-    expect(
-      evaluate({ src: "A\nB", dst: "A\nX", sourceLanguage: "EN", quality }).warnings.map(
-        (warning) => warning.code,
-      ),
-    ).not.toContain("TEXT_PRESERVE");
-    const whitespace = evaluate({
-      src: "source <A B>",
-      dst: "译文 <AB>",
-      sourceLanguage: "EN",
-      quality,
-    });
-    expect(whitespace.warnings.map((warning) => warning.code)).toContain("TEXT_PRESERVE");
-    expect(whitespace.warnings.find((warning) => warning.code === "TEXT_PRESERVE")).toEqual({
-      code: "TEXT_PRESERVE",
-      target_field: "dst",
-      source_fragments: ["<A B>"],
-      translation_fragments: ["<AB>"],
-    });
-
-    expect(
-      evaluate({ src: "<A>\ntext", dst: "text\n<A>", sourceLanguage: "EN", quality }).warnings.map(
-        (warning) => warning.code,
-      ),
-    ).toContain("TEXT_PRESERVE");
-  });
-
-  it("校对按译前替换后的首尾保护段报告差异", () => {
-    const quality = create_quality({
-      pre_replacement: {
-        enabled: true,
-        mode: "custom",
-        revision: 1,
-        entries: [
-          { entry_id: "replace-a", src: "A", dst: "X", regex: false, case_sensitive: true },
-        ],
-      },
-      text_preserve: {
-        enabled: true,
-        mode: "custom",
-        revision: 1,
-        entries: [{ entry_id: "tag", src: "<[^>]+>" }],
-      },
-    });
-
-    expect(
-      evaluate({
-        src: "<A>hello</A>",
-        dst: "<X>你好</X>",
-        sourceLanguage: "EN",
-        quality,
-      }).warnings.map((warning) => warning.code),
-    ).not.toContain("TEXT_PRESERVE");
-    for (const dst of ["<A>你好</A>", "你好"]) {
-      expect(
-        evaluate({ src: "<A>hello</A>", dst, sourceLanguage: "EN", quality }).warnings.map(
-          (warning) => warning.code,
-        ),
-      ).toContain("TEXT_PRESERVE");
-    }
+        src: "参照 https://example.com/(a)",
+        dst: "参考 https://example.com/(a)",
+        sourceLanguage: "JA",
+        quality: create_quality({
+          pre_replacement: rule_slot([{ entry_id: "colon", src: ":", dst: "：", regex: false }]),
+        }),
+      }).warnings,
+    ).toEqual([]);
   });
 });

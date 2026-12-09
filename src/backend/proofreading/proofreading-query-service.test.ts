@@ -5,20 +5,19 @@ import type { JsonRecord } from "../../domain/json";
 import type { ProofreadingCache } from "../cache/proofreading-cache";
 import { ProofreadingQueryService } from "./proofreading-query-service";
 
-/** 固定校对计算结果，让查询测试只观察协议适配。 */
 function create_cache(): ProofreadingCache {
-  const base_result = {
+  const base = {
     projectPath: "E:/Project/demo.lg",
     sectionRevisions: { items: 3, quality: 2, proofreading: 1 },
   };
   return {
     rawItem: vi.fn(() => ({
-      ...base_result,
+      ...base,
       sectionRevisions: { items: 9 },
       data: build_project_item_public_record(create_item({ id: 1, row: 1 })),
     })),
     sync: vi.fn(async () => ({
-      ...base_result,
+      ...base,
       data: {
         projectId: "E:/Project/demo.lg",
         sourceLanguage: "JA",
@@ -33,7 +32,7 @@ function create_cache(): ProofreadingCache {
       },
     })),
     list: vi.fn(async () => ({
-      ...base_result,
+      ...base,
       data: {
         projectId: "E:/Project/demo.lg",
         revisions: { files: 4, items: 3, quality: 2, proofreading: 1 },
@@ -44,29 +43,22 @@ function create_cache(): ProofreadingCache {
         invalid_regex_message: null,
       },
     })),
-    warningCount: vi.fn(async () => ({ ...base_result, data: 3 })),
+    warningCount: vi.fn(async () => ({ ...base, data: 3 })),
     warnings: vi.fn(async (query) => ({
-      ...base_result,
+      ...base,
       data: { total_item_count: 0, items: [], query },
     })),
     window: vi.fn(),
     rowIdsRange: vi.fn(),
     rowIndex: vi.fn(),
     itemsByRowIds: vi.fn(async () => ({
-      ...base_result,
+      ...base,
       data: [{ item_id: 1, src: "原文", dst: "译文" }],
     })),
     context: vi.fn(async () => ({
-      ...base_result,
+      ...base,
       data: [
-        {
-          row_id: "1",
-          row_number: 1,
-          src: "原文",
-          dst: "译文",
-          name_src: null,
-          name_dst: null,
-        },
+        { row_id: "1", row_number: 1, src: "原文", dst: "译文", name_src: null, name_dst: null },
       ],
     })),
     filterPanel: vi.fn(),
@@ -74,150 +66,84 @@ function create_cache(): ProofreadingCache {
 }
 
 describe("ProofreadingQueryService", () => {
-  it("警告总数查询携带工程身份与计算修订", async () => {
+  it("适配 sync、list、row/context、warning_count、raw_item 及文件选择查询", async () => {
     const cache = create_cache();
-    const service = new ProofreadingQueryService({
-      projectPath: "E:/Project/demo.lg",
-      cache,
-    });
+    const service = new ProofreadingQueryService({ projectPath: "E:/Project/demo.lg", cache });
+
     await expect(service.query({ action: "warning_count" })).resolves.toMatchObject({
       projectPath: "E:/Project/demo.lg",
       sectionRevisions: { items: 3, quality: 2, proofreading: 1 },
       warningCount: 3,
     });
-  });
-
-  it("完整条目查询交给缓存并保留对应工程修订", async () => {
-    const cache = create_cache();
-    const service = new ProofreadingQueryService({
-      projectPath: "E:/Project/demo.lg",
-      cache,
-    });
-    const result = await service.query({
-      action: "raw_item",
-      row_id: "1",
-      project_path: "E:/Project/demo.lg",
-    });
-    expect(cache.rawItem).toHaveBeenCalledWith(1);
-    expect(result).toEqual({
+    await expect(
+      service.query({ action: "raw_item", row_id: "1", project_path: "E:/Project/demo.lg" }),
+    ).resolves.toEqual({
       projectPath: "E:/Project/demo.lg",
       sectionRevisions: { items: 9 },
       item: build_project_item_public_record(create_item({ id: 1, row: 1 })),
     });
-  });
-
-  it("拒绝无效条目身份与旧工程请求", async () => {
-    const cache = create_cache();
-    const request = { action: "raw_item", row_id: "1", project_path: "E:/Project/demo.lg" };
-    const service = new ProofreadingQueryService({
-      projectPath: request.project_path,
-      cache,
-    });
-    for (const row_id of ["", "0", "-1", "1.5", "01", "NaN", "9007199254740992", 1, null]) {
-      await expect(service.query({ ...request, row_id })).rejects.toMatchObject({
-        diagnostic_context: { field: "row_id" },
-      });
-    }
-    await expect(service.query({ ...request, project_path: "old.lg" })).rejects.toMatchObject({
-      diagnostic_context: { reason: "stale_proofreading_project" },
-    });
-    expect(cache.rawItem).not.toHaveBeenCalled();
-  });
-  it("把 sync 请求收窄后交给 ProofreadingCache 并保留公开响应形状", async () => {
-    const cache = create_cache();
-    const service = new ProofreadingQueryService({
-      projectPath: "E:/Project/demo.lg",
-      cache,
+    await expect(
+      service.query({ action: "sync", source_language: "JA", target_language: "ZH" }),
+    ).resolves.toMatchObject({
+      syncState: { sourceLanguage: "JA", targetLanguage: "ZH" },
+      defaultFilters: { outcomes: ["GLOSSARY"] },
     });
 
-    const result = await service.query({
-      action: "sync",
-      source_language: "JA",
-      target_language: "ZH",
-    });
-
-    expect(result).toMatchObject({
-      projectPath: "E:/Project/demo.lg",
-      sectionRevisions: { items: 3, quality: 2, proofreading: 1 },
-      syncState: {
-        sourceLanguage: "JA",
-        targetLanguage: "ZH",
+    const selections: JsonRecord[] = [
+      { mode: "default" },
+      { mode: "selected", values: [] },
+      {
+        mode: "selected",
+        values: [{ file_path: "book.epub", internal_file_path: "Text/01.xhtml" }],
       },
-      defaultFilters: {
-        outcomes: ["GLOSSARY"],
-      },
-    });
-  });
-
-  it("列表和行回读 action 只返回对应轻量字段", async () => {
-    const cache = create_cache();
-    const service = new ProofreadingQueryService({
-      projectPath: "E:/Project/demo.lg",
-      cache,
-    });
-
-    const view = await service.query({
-      action: "list",
-      query: {
-        filters: {
-          outcomes: ["NO_WARNING", "NONE"],
+    ];
+    for (const files of selections) {
+      await service.query({
+        action: "list",
+        query: {
+          filters: { outcomes: ["NO_WARNING", "NONE"], files },
+          keyword: "原文",
+          window_anchor: { row_id: "17", offset: 7 },
+          window_count: 11,
         },
-        keyword: "原文",
-        window_anchor: { row_id: "17", offset: 7 },
-        window_count: 11,
-      },
-    });
-    const rows = await service.query({ action: "items_by_row_ids", row_ids: ["1"] });
-    const context = await service.query({ action: "context", row_id: "1" });
+      });
+      expect(cache.list).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          filters: expect.objectContaining({ outcomes: ["NO_WARNING", "NONE"], files }),
+          window_anchor: { row_id: "17", offset: 7 },
+          window_count: 11,
+        }),
+      );
+    }
 
-    expect(view).toMatchObject({
-      projectPath: "E:/Project/demo.lg",
-      view: { view_id: "view-1" },
-    });
-    expect(rows).toMatchObject({
-      projectPath: "E:/Project/demo.lg",
+    await expect(
+      service.query({ action: "items_by_row_ids", row_ids: ["1"] }),
+    ).resolves.toMatchObject({
       rows: [{ item_id: 1, src: "原文", dst: "译文" }],
     });
-    expect(context).toMatchObject({
-      projectPath: "E:/Project/demo.lg",
-      rows: [{ row_id: "1", row_number: 1, src: "原文", dst: "译文" }],
+    await expect(service.query({ action: "context", row_id: "1" })).resolves.toMatchObject({
+      rows: [{ row_id: "1", src: "原文", dst: "译文" }],
     });
-    expect(cache.context).toHaveBeenCalledWith({ row_id: "1" });
-    expect(cache.list).toHaveBeenCalledWith(
-      expect.objectContaining({
-        filters: expect.objectContaining({ outcomes: ["NO_WARNING", "NONE"] }),
-        window_anchor: { row_id: "17", offset: 7 },
-        window_count: 11,
-      }),
-    );
   });
-});
 
-it("文件选择通过 JSON 边界保留内部身份、默认意图与显式空集", async () => {
-  const cache = create_cache();
-  const service = new ProofreadingQueryService({
-    projectPath: "E:/Project/demo.lg",
-    cache,
+  it("拒绝无效 row_id、过期工程路径与缺少内部路径的文件选择", async () => {
+    const cache = create_cache();
+    const service = new ProofreadingQueryService({ projectPath: "E:/Project/demo.lg", cache });
+    for (const row_id of ["", "0", "-1", "1.5", "01", "NaN", "9007199254740992", 1, null]) {
+      await expect(
+        service.query({ action: "raw_item", row_id, project_path: "E:/Project/demo.lg" }),
+      ).rejects.toMatchObject({ diagnostic_context: { field: "row_id" } });
+    }
+    await expect(
+      service.query({ action: "raw_item", row_id: "1", project_path: "old.lg" }),
+    ).rejects.toMatchObject({ diagnostic_context: { reason: "stale_proofreading_project" } });
+    expect(cache.rawItem).not.toHaveBeenCalled();
+
+    await expect(
+      service.query({
+        action: "list",
+        query: { filters: { files: { mode: "selected", values: [{ file_path: "book.epub" }] } } },
+      }),
+    ).rejects.toMatchObject({ code: "request.validation_failed" });
   });
-  const selections: JsonRecord[] = [
-    { mode: "default" },
-    { mode: "selected", values: [] },
-    { mode: "selected", values: [{ file_path: "book.epub", internal_file_path: "Text/01.xhtml" }] },
-  ];
-  for (const files of selections) {
-    await service.query({ action: "list", query: { filters: { files } } });
-    expect(cache.list).toHaveBeenLastCalledWith(
-      expect.objectContaining({ filters: expect.objectContaining({ files }) }),
-    );
-  }
-  await expect(
-    service.query({
-      action: "list",
-      query: {
-        filters: {
-          files: { mode: "selected", values: [{ file_path: "book.epub" }] },
-        },
-      },
-    }),
-  ).rejects.toMatchObject({ code: "request.validation_failed" });
 });

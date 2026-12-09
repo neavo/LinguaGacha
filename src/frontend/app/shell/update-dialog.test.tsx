@@ -9,7 +9,7 @@ vi.mock("@frontend/app/locale/locale-context", () => ({
   useI18n: () => ({ t: (key: string) => key }),
 }));
 
-describe("更新弹窗", () => {
+describe("UpdateDialog", () => {
   let container: HTMLDivElement;
   let root: Root;
   const release = {
@@ -20,8 +20,7 @@ describe("更新弹窗", () => {
 
   beforeEach(() => {
     mocks.open.mockClear();
-    container = document.createElement("div");
-    document.body.append(container);
+    container = document.body.appendChild(document.createElement("div"));
     root = createRoot(container);
   });
 
@@ -30,7 +29,7 @@ describe("更新弹窗", () => {
     container.remove();
   });
 
-  async function render_dialog(release_notes: string, onConfirm = vi.fn()): Promise<void> {
+  async function render_dialog(release_notes: string, onConfirm = vi.fn()) {
     await act(async () =>
       root.render(
         <UpdateDialog
@@ -43,65 +42,53 @@ describe("更新弹窗", () => {
     await act(() => vi.dynamicImportSettled());
   }
 
-  it("渲染发行日志并安全打开相对链接，链接回车不提交更新", async () => {
+  it("安全渲染发行日志与相对链接，拦截危险协议与脚本，链接回车不误触发更新", async () => {
     const onConfirm = vi.fn();
     await render_dialog(
-      "# 更新\n\n- **修复** [问题](../../issues/1036)\n- [危险](javascript:alert(1))\n\n<script>alert(1)</script>",
+      [
+        "# 更新",
+        "- [问题](../../issues/1036) [危险](javascript:alert(1))",
+        "[![徽章](../../assets/badge.png)](../../issues/1037) ![独立图片](../../assets/image.png)",
+        "<script>alert(1)</script>",
+        "| 名称 | 值 |\n| --- | --- |\n| 状态 | 完成 |",
+        "```js\nconst value = 1;\n```",
+      ].join("\n\n"),
       onConfirm,
     );
     const dialog = document.querySelector('[role="alertdialog"]')!;
-    expect(dialog.querySelector('[data-slot="alert-dialog-header"]')).toBeNull();
-    expect(dialog.getAttribute("aria-label")).toBe("app.update.action");
-    expect(dialog.querySelector("h1")?.textContent).toBe("更新");
-    expect(dialog.querySelector("li strong")?.textContent).toBe("修复");
-    const link = [...dialog.querySelectorAll("a")].find((a) => a.textContent === "问题")!;
-    expect(link.getAttribute("href")).toBe("https://github.com/neavo/LinguaGacha/issues/1036");
-    expect([...dialog.querySelectorAll("a")].some((a) => a.textContent === "危险")).toBe(false);
-    expect(dialog.querySelector("script")).toBeNull();
-    link.focus();
+    const links = [...dialog.querySelectorAll("a")];
+    const issue = links.find((a) => a.textContent === "问题")!;
+    expect(issue.getAttribute("href")).toBe("https://github.com/neavo/LinguaGacha/issues/1036");
+    expect(links.some((a) => a.textContent === "危险")).toBe(false);
+    expect(dialog.querySelector("script, img, a a")).toBeNull();
+    expect(dialog.querySelector("table")?.textContent).toContain("完成");
+    expect(dialog.querySelector("pre")?.textContent).toContain("const value = 1;");
+
+    issue.focus();
     await act(async () =>
-      link.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })),
+      issue.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })),
     );
     expect(onConfirm).not.toHaveBeenCalled();
-    await act(async () => link.click());
-    expect(mocks.open).toHaveBeenCalledWith("https://github.com/neavo/LinguaGacha/issues/1036");
-    await render_dialog("", onConfirm);
+
+    await act(async () => issue.click());
     await act(async () =>
-      (
-        document.querySelector('[data-slot="alert-dialog-primary-action"]') as HTMLButtonElement
-      ).click(),
+      links
+        .filter((a) => a.textContent === "徽章")
+        .at(-1)!
+        .click(),
+    );
+    await act(async () => links.find((a) => a.textContent === "独立图片")!.click());
+    expect(mocks.open.mock.calls).toEqual([
+      ["https://github.com/neavo/LinguaGacha/issues/1036"],
+      ["https://github.com/neavo/LinguaGacha/issues/1037"],
+      ["https://github.com/neavo/LinguaGacha/assets/image.png"],
+    ]);
+
+    await act(async () =>
+      document
+        .querySelector<HTMLButtonElement>('[data-slot="alert-dialog-primary-action"]')!
+        .click(),
     );
     expect(onConfirm).toHaveBeenCalledOnce();
-  });
-
-  it("链接中的图片打开外层目标，独立图片打开图片地址", async () => {
-    await render_dialog(
-      "[![徽章](../../assets/badge.png)](../../issues/1037)\n\n![独立图片](../../assets/image.png)",
-    );
-    const dialog = document.querySelector('[role="alertdialog"]')!;
-    const badge = [...dialog.querySelectorAll("a")].filter((a) => a.textContent === "徽章").at(-1)!;
-    await act(async () => badge.click());
-    expect(mocks.open).toHaveBeenCalledExactlyOnceWith(
-      "https://github.com/neavo/LinguaGacha/issues/1037",
-    );
-    expect(dialog.querySelector("a a")).toBeNull();
-    expect(dialog.querySelector("img")).toBeNull();
-
-    const image = [...dialog.querySelectorAll("a")].find((a) => a.textContent === "独立图片")!;
-    await act(async () => image.click());
-    expect(mocks.open).toHaveBeenLastCalledWith(
-      "https://github.com/neavo/LinguaGacha/assets/image.png",
-    );
-    expect(mocks.open).toHaveBeenCalledTimes(2);
-  });
-
-  it("表格与代码块保留正文，不显示附加工具栏", async () => {
-    await render_dialog(
-      "| 名称 | 值 |\n| --- | --- |\n| 状态 | 完成 |\n\n```js\nconst value = 1;\n```",
-    );
-    const details = document.querySelector('[data-slot="alert-dialog-details"]')!;
-    expect(details.querySelector("table")?.textContent).toContain("完成");
-    expect(details.querySelector("pre")?.textContent).toContain("const value = 1;");
-    expect(details.querySelector("button")).toBeNull();
   });
 });

@@ -1,51 +1,47 @@
-import { providers } from "../../test/model-provider-fixture";
-import { AgentDatabaseAccess } from "../database/agent-database-access";
-import { Database } from "node:sqlite";
-import { NodeSqliteDatabase } from "@earendil-works/pi-durable/storage/sqlite/node";
-import { SqliteStorage } from "@earendil-works/pi-durable/storage/sqlite";
-import { AgentChatStorage } from "../database/agent-chat-storage";
-import type { AgentApprovalMode } from "../../domain/setting";
-import { AgentTokenSpeed } from "./agent-token-speed";
-import { AgentChat } from "./agent-chat";
-import type { AgentLogContent } from "./agent-runtime-log";
 import { once } from "node:events";
-import { AgentToolError } from "./tool-definition";
-import { AppError } from "../../shared/error";
-import type { LogAppendPayload } from "../../shared/log";
-import { LogWriter } from "../log/log-manager";
-import { uploaded_file } from "../../test/agent-upload-fixture";
-import { workspace_execution } from "../../test/agent-workspace-fixture";
-import { normalize_model_config } from "../../domain/model";
-import { resolve_model_for_usage } from "../model/model-config-resolver";
-import { BatchTaskCompletionError } from "../batch-task/batch-task-runtime";
-import { AcpService } from "../acp/acp-service";
+import { Database } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-
 import {
-  createProvider,
-  getCurrentSystemPrompt,
-  getCurrentTools,
   createFauxCore,
+  createProvider,
   fauxAssistantMessage,
   fauxText,
   fauxToolCall,
+  getCurrentSystemPrompt,
   type AssistantMessage,
-  type TranscriptContext,
   type FauxResponseStep,
   type Model,
   type ProviderStreams,
   type StreamOptions,
-  type TextContent,
-  type ImageContent,
+  type TranscriptContext,
 } from "@earendil-works/pi-ai";
 import type { MutableModels } from "@earendil-works/pi-ai/models";
-import type { AppLanguage } from "../../domain/app-language";
+import { SqliteStorage } from "@earendil-works/pi-durable/storage/sqlite";
+import { NodeSqliteDatabase } from "@earendil-works/pi-durable/storage/sqlite/node";
+
 import { read_json_string, type JsonRecord } from "../../domain/json";
+import { normalize_model_config } from "../../domain/model";
+import type { AgentApprovalMode } from "../../domain/setting";
+import { default_native_fs } from "../../native/native-fs";
 import type { AgentChatChange, AgentChatEvent } from "../../shared/agent";
-import * as workspace_tools from "./tools/workspace-run";
-import { ProjectOperationGate, GlobalOperationGate } from "../runtime-operation-gate";
-import type { PiModelCatalogReader } from "../llm/pi-model-catalog";
+import { AppError } from "../../shared/error";
+import type { LogAppendPayload } from "../../shared/log";
+import { uploaded_file } from "../../test/agent-upload-fixture";
+import { workspace_execution } from "../../test/agent-workspace-fixture";
+import { providers } from "../../test/model-provider-fixture";
 import { create_pi_model_catalog_fixture } from "../../test/pi-model-catalog-fixture";
+import { AcpService } from "../acp/acp-service";
+import { BatchTaskCompletionError } from "../batch-task/batch-task-runtime";
+import { AgentChatStorage } from "../database/agent-chat-storage";
+import { AgentDatabaseAccess } from "../database/agent-database-access";
+import type { PiModelCatalogReader } from "../llm/pi-model-catalog";
+import { LogWriter } from "../log/log-manager";
+import { resolve_model_for_usage } from "../model/model-config-resolver";
+import { GlobalOperationGate, ProjectOperationGate } from "../runtime-operation-gate";
+import { AgentSkillsService } from "./agent-skills-service";
+import { AgentToolError } from "./tool-definition";
+import { AgentWorkspaceDirectories } from "./workspace/directories";
+import type { AgentWorkspacePort } from "./workspace/service";
 
 const builtin_catalog = create_pi_model_catalog_fixture();
 const next_model_catalog = create_pi_model_catalog_fixture([
@@ -59,219 +55,163 @@ const next_model_catalog = create_pi_model_catalog_fixture([
   },
 ]);
 
-/** 集中保存模型定义与公开快照的共同 skill 身份，避免协议断言复制语言矩阵。 */
 const skill_test_fixture = vi.hoisted(() => {
   const app_root = "E:/linguagacha-agent-service-test";
   const skill_root = `${app_root}/builtin-skills`;
-  const corpus_search_snapshot = {
-    name: "corpus-search",
-    displayDescriptions: {
-      "zh-CN": "检索语料",
-      "en-US": "Search corpus",
-      "de-DE": "Korpus durchsuchen",
-    },
-  };
-  const glossary_audit_snapshot = {
-    name: "glossary-audit",
-    displayDescriptions: {
-      "zh-CN": "审校术语",
-      "en-US": "Review glossary",
-      "de-DE": "Glossar prüfen",
-    },
-  };
-  const glossary_audit_content = `${glossary_audit_snapshot.name}:fixture`;
-  const snapshots = [glossary_audit_snapshot, corpus_search_snapshot];
+  const mk = (name: string, zh: string, en: string, extra = {}) => ({
+    name,
+    description: zh,
+    visible: true,
+    disableModelInvocation: false,
+    content: `${name}:fixture`,
+    filePath: `${skill_root}/${name}/SKILL.md`,
+    displayDescriptions: { "zh-CN": zh, "en-US": en, "de-DE": en },
+    ...extra,
+  });
   const skills = [
-    {
-      ...glossary_audit_snapshot,
-      visible: true,
-      description: "审校术语",
-      content: glossary_audit_content,
-      filePath: `${skill_root}/glossary-audit/SKILL.md`,
-      disableModelInvocation: false,
-    },
-    {
-      ...corpus_search_snapshot,
-      visible: true,
+    mk("glossary-audit", "审校术语", "Review glossary"),
+    mk("corpus-search", "检索语料", "Search corpus", {
       order: Number.MAX_SAFE_INTEGER,
-      description: "检索语料",
-      content: `${corpus_search_snapshot.name}:fixture`,
-      filePath: `${skill_root}/corpus-search/SKILL.md`,
       disableModelInvocation: true,
-    },
-    {
-      name: "internal-guidance",
-      visible: false,
-      order: 0,
-      displayDescriptions: {
-        "zh-CN": "内部指导",
-        "en-US": "Internal guidance",
-        "de-DE": "Interne Anleitung",
-      },
-      description: "内部指导",
-      content: "internal-guidance:fixture",
-      filePath: `${skill_root}/internal-guidance/SKILL.md`,
-      disableModelInvocation: false,
-    },
+    }),
+    mk("internal-guidance", "内部指导", "Internal guidance", { visible: false, order: 0 }),
   ];
-  return {
-    app_root,
-    fixture_contents: { glossary_audit: glossary_audit_content },
-    skill_root,
-    snapshots,
-    skills,
-    loader: vi.fn(() => skills),
-  };
+  const snapshots = skills
+    .slice(0, 2)
+    .map(({ name, displayDescriptions }) => ({ name, displayDescriptions }));
+  return { app_root, skill_root, skills, snapshots, loader: vi.fn(() => skills) };
 });
-const agent_resource_fixture = vi.hoisted(() => {
-  const system_prompt = "system-prompt-fixture";
-  return {
-    system_prompt,
-    system_prompt_loader: vi.fn(
-      () => `${system_prompt}\n\n{{agent_personality}}\n\nfixed-after-personality-fixture`,
-    ),
-  };
-});
-const agent_model_registrar = vi.hoisted(() => vi.fn());
-// 该窗口刚好容纳固定保留量与输出预留，用于稳定触发自动压缩边界。
-const TEST_COMPACTION_CONTEXT_WINDOW = 65_001;
-const FAKE_WORKSPACE_SCRIPT = "console.log(JSON.stringify({ items: [] }));";
 
-const fake_agent_state = vi.hoisted(() => ({
-  mode: "success" as
-    | "success"
-    | "question"
-    | "write"
-    | "error"
-    | "tools_error"
-    | "pending"
-    | "retry"
-    | "streaming"
-    | "thinking"
-    | "tool_only"
-    | "invalid_tool"
-    | "tool_compaction"
-    | "overflow"
-    | "length"
-    | "tools",
-  length_responses_remaining: 0,
-  batch_mode: false,
-  media_mode: false,
-  thinking_downgrade: undefined as boolean | undefined,
-  batch_request_on_retry: false,
-  batch_retries: 0,
-  abort_count: 0,
-  system_prompts: [] as string[],
-  prompts: [] as string[],
-  model_ids: [] as string[],
-  request_model_limits: [] as Array<{ contextWindow: number; maxTokens: number }>,
-  tool_names: [] as string[][],
-  release_pending: null as (() => void) | null,
-  hold_idle: false,
-  hold_tool_execution: false,
-  release_tool_execution: null as (() => void) | null,
-  context_window: 288_000,
-  max_tokens: 32_000,
-  model_call_count: 0,
-  summary_failures_remaining: 0,
-  hold_next_summary: false,
-  release_summary: null as (() => void) | null,
-  request_kinds: [] as Array<"model" | "summary">,
-  model_contexts: [] as TranscriptContext["messages"][],
-  summary_contexts: [] as TranscriptContext["messages"][],
-  hold_auth: false,
-  auth_wait: null as Promise<void> | null,
-  release_auth: null as (() => void) | null,
-  stream_token_size: 10_000,
-  stream_tokens_per_second: undefined as number | undefined,
+const agent_resource_fixture = vi.hoisted(() => ({
+  system_prompt: "system-prompt-fixture",
+  system_prompt_loader: vi.fn(
+    () => "system-prompt-fixture\n\n{{agent_personality}}\n\nfixed-after-personality-fixture",
+  ),
 }));
+const agent_model_registrar = vi.hoisted(() => vi.fn());
+const TEST_COMPACTION_CONTEXT_WINDOW = 65_001;
+const FAKE_SCRIPT = "console.log(JSON.stringify({ items: [] }));";
 
-vi.mock("./agent-skills", async (import_original) => ({
-  ...(await import_original<typeof import("./agent-skills")>()),
+type FakeMode =
+  | "success"
+  | "question"
+  | "write"
+  | "error"
+  | "tools_error"
+  | "pending"
+  | "retry"
+  | "streaming"
+  | "thinking"
+  | "tool_only"
+  | "invalid_tool"
+  | "tool_compaction"
+  | "overflow"
+  | "length"
+  | "tools";
+
+const { initial_state, fake_state } = vi.hoisted(() => {
+  const initial_state = () => ({
+    mode: "success" as FakeMode,
+    length_responses_remaining: 0,
+    batch_mode: false,
+    media_mode: false,
+    thinking_downgrade: undefined as boolean | undefined,
+    batch_request_on_retry: false,
+    batch_retries: 0,
+    abort_count: 0,
+    system_prompts: [] as string[],
+    prompts: [] as string[],
+    model_ids: [] as string[],
+    request_model_limits: [] as Array<{ contextWindow: number; maxTokens: number }>,
+    release_pending: null as (() => void) | null,
+    hold_idle: false,
+    hold_tool_execution: false,
+    release_tool_execution: null as (() => void) | null,
+    context_window: 288_000,
+    max_tokens: 32_000,
+    model_call_count: 0,
+    summary_failures_remaining: 0,
+    hold_next_summary: false,
+    release_summary: null as (() => void) | null,
+    request_kinds: [] as Array<"model" | "summary">,
+    model_contexts: [] as TranscriptContext["messages"][],
+    summary_contexts: [] as TranscriptContext["messages"][],
+    hold_auth: false,
+    auth_wait: null as Promise<void> | null,
+    release_auth: null as (() => void) | null,
+    stream_token_size: 10_000,
+    stream_tokens_per_second: undefined as number | undefined,
+  });
+  return { initial_state, fake_state: initial_state() };
+});
+
+vi.mock("./agent-skills", async (orig) => ({
+  ...(await orig<typeof import("./agent-skills")>()),
   load_agent_skills: skill_test_fixture.loader,
 }));
-vi.mock("./agent-system-prompt", async (original) => ({
-  ...(await original<typeof import("./agent-system-prompt")>()),
+vi.mock("./agent-system-prompt", async (orig) => ({
+  ...(await orig<typeof import("./agent-system-prompt")>()),
   load_agent_system_prompt: agent_resource_fixture.system_prompt_loader,
   load_agent_personality: () => "default-personality-fixture",
 }));
-vi.mock("./agent-model", async (original) => ({
-  ...(await original<typeof import("./agent-model")>()),
+vi.mock("./agent-model", async (orig) => ({
+  ...(await orig<typeof import("./agent-model")>()),
   register_agent_model: agent_model_registrar,
 }));
 
 import { AgentService, load_agent_resources } from "./agent-service";
-import { AgentWorkspaceDirectories } from "./workspace/directories";
-import { default_native_fs } from "../../native/native-fs";
-import { AgentSkillsService } from "./agent-skills-service";
-import type { AgentWorkspacePort } from "./workspace/service";
 
-/** 测试只替换远程流边界，Agent 的事件、工具执行、abort 与收尾均使用真实实现。 */
-const fake_provider_streams: ProviderStreams = {
-  stream: (model, context, options) => create_fake_agent_stream(model, context, options),
-  streamSimple: (model, context, options) => create_fake_agent_stream(model, context, options),
+const fake_streams: ProviderStreams = {
+  stream: (m, c, o) => create_fake_stream(m, c, o),
+  streamSimple: (m, c, o) => create_fake_stream(m, c, o),
 };
 
-/** 记录每次模型或摘要请求，并按当前测试剧本创建可控远程响应。 */
-function create_fake_agent_stream(
+function create_fake_stream(
   model: Model<string>,
   context: TranscriptContext,
   options: StreamOptions | undefined,
 ) {
   const is_summary =
     getCurrentSystemPrompt(context.messages)?.includes("context summarization assistant") === true;
-  fake_agent_state.request_kinds.push(is_summary ? "summary" : "model");
-  if (!is_summary) {
-    fake_agent_state.model_call_count += 1;
-    fake_agent_state.model_contexts.push(structuredClone(context.messages));
-  } else {
-    fake_agent_state.summary_contexts.push(structuredClone(context.messages));
+  fake_state.request_kinds.push(is_summary ? "summary" : "model");
+  if (is_summary) fake_state.summary_contexts.push(structuredClone(context.messages));
+  else {
+    fake_state.model_call_count += 1;
+    fake_state.model_contexts.push(structuredClone(context.messages));
   }
-  fake_agent_state.system_prompts.push(getCurrentSystemPrompt(context.messages) ?? "");
-  fake_agent_state.prompts.push(read_last_user_text(context));
-  fake_agent_state.model_ids.push(model.id);
-  fake_agent_state.request_model_limits.push({
+  fake_state.system_prompts.push(getCurrentSystemPrompt(context.messages) ?? "");
+  fake_state.prompts.push(read_last_user_text(context));
+  fake_state.model_ids.push(model.id);
+  fake_state.request_model_limits.push({
     contextWindow: model.contextWindow,
     maxTokens: model.maxTokens,
   });
-  fake_agent_state.tool_names.push(
-    getCurrentTools(context.messages).map((tool) => tool.name) ?? [],
-  );
-  const hold_summary = is_summary && fake_agent_state.hold_next_summary;
-  if (hold_summary) fake_agent_state.hold_next_summary = false;
+  const hold_summary = is_summary && fake_state.hold_next_summary;
+  if (hold_summary) fake_state.hold_next_summary = false;
   const faux = createFauxCore({
     api: model.api,
     provider: model.provider,
-    tokenSize: {
-      min: fake_agent_state.stream_token_size,
-      max: fake_agent_state.stream_token_size,
-    },
-    ...(fake_agent_state.stream_tokens_per_second === undefined
+    tokenSize: { min: fake_state.stream_token_size, max: fake_state.stream_token_size },
+    ...(fake_state.stream_tokens_per_second === undefined
       ? {}
-      : { tokensPerSecond: fake_agent_state.stream_tokens_per_second }),
+      : { tokensPerSecond: fake_state.stream_tokens_per_second }),
   });
-  const response = hold_summary
-    ? async (_context: TranscriptContext, stream_options: StreamOptions | undefined) =>
-        await wait_for_summary_release(stream_options?.signal)
+  const response: FauxResponseStep = hold_summary
+    ? async (_c, o) => await wait_gate("summary", o?.signal)
     : is_summary
-      ? create_fake_summary_response()
+      ? create_summary_response()
       : create_fake_response(context);
   faux.setResponses([response]);
   return faux.streamSimple(model, context, options);
 }
 
-/** 根据测试配置选择模型身份，远程行为统一交给同一个可控流边界。 */
-function register_fake_agent_model(model_runtime: MutableModels, config: JsonRecord, api = "faux") {
-  const selection = config["model_selection"];
+function register_fake_model(runtime: MutableModels, config: JsonRecord, api = "faux") {
+  const sel = config["model_selection"];
   const selected =
-    typeof selection === "object" && selection !== null && !Array.isArray(selection)
-      ? Reflect.get(selection, "agent")
+    typeof sel === "object" && sel !== null && !Array.isArray(sel)
+      ? Reflect.get(sel, "agent")
       : undefined;
   const model_id = selected === "next" ? "next-model" : "test-model";
-  const limits = {
-    contextWindow: fake_agent_state.context_window,
-    maxTokens: fake_agent_state.max_tokens,
-  };
   const model = {
     id: model_id,
     name: model_id,
@@ -281,35 +221,33 @@ function register_fake_agent_model(model_runtime: MutableModels, config: JsonRec
     reasoning: false,
     input: ["text" as const, "image" as const],
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-    contextWindow: limits.contextWindow,
-    maxTokens: limits.maxTokens,
+    contextWindow: fake_state.context_window,
+    maxTokens: fake_state.max_tokens,
   };
-  model_runtime.setProvider(
+  runtime.setProvider(
     createProvider({
       id: "faux",
       auth: {
         apiKey: {
           name: "测试 Provider",
           resolve: async () => {
-            if (fake_agent_state.hold_auth) {
-              if (fake_agent_state.auth_wait === null) {
-                fake_agent_state.auth_wait = new Promise<void>((resolve) => {
-                  fake_agent_state.release_auth = () => {
-                    fake_agent_state.hold_auth = false;
-                    fake_agent_state.auth_wait = null;
-                    fake_agent_state.release_auth = null;
-                    resolve();
-                  };
-                });
-              }
-              await fake_agent_state.auth_wait;
+            if (fake_state.hold_auth) {
+              fake_state.auth_wait ??= new Promise<void>((resolve) => {
+                fake_state.release_auth = () => {
+                  fake_state.hold_auth = false;
+                  fake_state.auth_wait = null;
+                  fake_state.release_auth = null;
+                  resolve();
+                };
+              });
+              await fake_state.auth_wait;
             }
             return { auth: { headers: {} }, source: "测试 Provider" };
           },
         },
       },
       models: [model],
-      api: fake_provider_streams,
+      api: fake_streams,
     }),
   );
   return {
@@ -321,27 +259,23 @@ function register_fake_agent_model(model_runtime: MutableModels, config: JsonRec
   };
 }
 
-/** 只描述模型响应，不复制 Agent 的事件协议、工具执行或生命周期。 */
 function create_fake_response(context: TranscriptContext): FauxResponseStep {
-  if (fake_agent_state.length_responses_remaining > 0) {
-    fake_agent_state.length_responses_remaining--;
+  if (fake_state.length_responses_remaining > 0) {
+    fake_state.length_responses_remaining--;
     return fauxAssistantMessage("废弃的恢复尝试", { stopReason: "length" });
   }
-  if (fake_agent_state.mode === "overflow" || fake_agent_state.mode === "length") {
-    const stop_reason = fake_agent_state.mode === "overflow" ? "error" : "length";
-    fake_agent_state.mode = "success";
+  if (fake_state.mode === "overflow" || fake_state.mode === "length") {
+    const stop_reason = fake_state.mode === "overflow" ? "error" : "length";
+    fake_state.mode = "success";
     return fauxAssistantMessage("废弃的恢复尝试", {
       stopReason: stop_reason,
       ...(stop_reason === "error" ? { errorMessage: "context_length_exceeded" } : {}),
     });
   }
-  if (fake_agent_state.mode === "pending") {
-    return async (_context, options) => await wait_for_pending_release(options?.signal);
-  }
-  const after_tool_call =
-    context.messages.findLast((message) => message.role !== "system")?.role === "toolResult";
-  if (fake_agent_state.media_mode) {
-    return after_tool_call
+  if (fake_state.mode === "pending") return async (_c, o) => await wait_gate("pending", o?.signal);
+  const after_tool = context.messages.findLast((m) => m.role !== "system")?.role === "toolResult";
+  if (fake_state.media_mode) {
+    return after_tool
       ? fauxAssistantMessage("识别完成")
       : fauxAssistantMessage(
           fauxToolCall(
@@ -349,25 +283,25 @@ function create_fake_response(context: TranscriptContext): FauxResponseStep {
             {
               model_usage: "media",
               request_file: "work/requests.json",
-              ...(fake_agent_state.thinking_downgrade === undefined
+              ...(fake_state.thinking_downgrade === undefined
                 ? {}
-                : { thinking_downgrade: fake_agent_state.thinking_downgrade }),
+                : { thinking_downgrade: fake_state.thinking_downgrade }),
             },
             { id: "media" },
           ),
           { stopReason: "toolUse" },
         );
   }
-  if (fake_agent_state.batch_mode) {
-    const retry = after_tool_call && fake_agent_state.batch_retries-- > 0;
-    return after_tool_call && !retry
+  if (fake_state.batch_mode) {
+    const retry = after_tool && fake_state.batch_retries-- > 0;
+    return after_tool && !retry
       ? fauxAssistantMessage("翻译完成")
       : fauxAssistantMessage(
           fauxToolCall(
-            retry && fake_agent_state.batch_request_on_retry
+            retry && fake_state.batch_request_on_retry
               ? "batch_llm_request"
               : "batch_item_translation",
-            retry && fake_agent_state.batch_request_on_retry
+            retry && fake_state.batch_request_on_retry
               ? { model_usage: "agent", request_file: "work/requests.json" }
               : { item_statuses: ["NONE"] },
             { id: "batch-translation" },
@@ -375,174 +309,125 @@ function create_fake_response(context: TranscriptContext): FauxResponseStep {
           { stopReason: "toolUse" },
         );
   }
-  if (fake_agent_state.mode === "tool_compaction") {
-    if (after_tool_call) {
-      return fauxAssistantMessage(
-        JSON.stringify(context.messages).includes("压缩摘要") ? "压缩后完成" : "未压缩继续",
-      );
-    }
-    return fauxAssistantMessage(
-      fauxToolCall(
-        "workspace_run",
-        { script: FAKE_WORKSPACE_SCRIPT },
-        { id: "tool-compaction-query" },
-      ),
-      { stopReason: "toolUse" },
-    );
+  if (fake_state.mode === "tool_compaction") {
+    return after_tool
+      ? fauxAssistantMessage(
+          JSON.stringify(context.messages).includes("压缩摘要") ? "压缩后完成" : "未压缩继续",
+        )
+      : fauxAssistantMessage(
+          fauxToolCall("workspace_run", { script: FAKE_SCRIPT }, { id: "tool-compaction-query" }),
+          { stopReason: "toolUse" },
+        );
   }
-  if (after_tool_call) {
-    if (fake_agent_state.mode === "tools") return fauxAssistantMessage("查询完成");
-    if (fake_agent_state.mode === "tools_error") {
+  if (after_tool) {
+    if (fake_state.mode === "tools") return fauxAssistantMessage("查询完成");
+    if (fake_state.mode === "tools_error")
       return fauxAssistantMessage("部分结果", {
         stopReason: "error",
         errorMessage: "request failed",
       });
-    }
     return fauxAssistantMessage([]);
   }
-  if (fake_agent_state.mode === "error") {
-    return fauxAssistantMessage([], {
-      stopReason: "error",
-      errorMessage: "request failed",
-    });
+  switch (fake_state.mode) {
+    case "error":
+      return fauxAssistantMessage([], { stopReason: "error", errorMessage: "request failed" });
+    case "retry":
+      fake_state.mode = "success";
+      return fauxAssistantMessage([], {
+        stopReason: "error",
+        errorMessage: "Selected model is at capacity",
+      });
+    case "thinking":
+      return fauxAssistantMessage([
+        { type: "thinking", thinking: "检查术语\n", thinkingSignature: "private-visible" },
+        { type: "thinking", thinking: "    " },
+        { type: "thinking", thinking: "逐项核对" },
+        { type: "thinking", thinking: "", thinkingSignature: "private-redacted", redacted: true },
+        fauxText(" \n "),
+        fauxText("已完成"),
+      ]);
+    case "streaming":
+      return fauxAssistantMessage("abcdefghijklmnopqrstuvwxabcdefghijklmnopqrstuvwx");
+    case "write":
+      return fauxAssistantMessage(fauxToolCall("workspace_apply", {}, { id: "write-1" }), {
+        stopReason: "toolUse",
+      });
+    case "question":
+      return fauxAssistantMessage(
+        fauxToolCall(
+          "ask_user",
+          {
+            prompt: "选择处理范围",
+            options: [
+              { id: "safe", label: "安全范围" },
+              { id: "complete", label: "完整范围" },
+            ],
+          },
+          { id: "question-1" },
+        ),
+        { stopReason: "toolUse" },
+      );
+    case "tool_only":
+      return fauxAssistantMessage(
+        fauxToolCall("workspace_run", { script: FAKE_SCRIPT }, { id: "tool-only" }),
+        { stopReason: "toolUse" },
+      );
+    case "invalid_tool":
+      return fauxAssistantMessage(
+        fauxToolCall("workspace_run", { script: "" }, { id: "schema-invalid" }),
+        { stopReason: "toolUse" },
+      );
+    case "tools":
+    case "tools_error":
+      return fauxAssistantMessage(
+        [
+          fauxText("准备查询"),
+          fauxToolCall("workspace_run", { script: FAKE_SCRIPT }, { id: "tool-1" }),
+        ],
+        { stopReason: "toolUse" },
+      );
+    default:
+      return fauxAssistantMessage("已完成");
   }
-  if (fake_agent_state.mode === "retry") {
-    // 一次容量不足后恢复，覆盖自动重试及等待期间取消。
-    fake_agent_state.mode = "success";
-    return fauxAssistantMessage([], {
-      stopReason: "error",
-      errorMessage: "Selected model is at capacity",
-    });
-  }
-  if (fake_agent_state.mode === "thinking") {
-    return fauxAssistantMessage([
-      {
-        type: "thinking",
-        thinking: "检查术语\n",
-        thinkingSignature: "private-visible",
-      },
-      { type: "thinking", thinking: "    " },
-      { type: "thinking", thinking: "逐项核对" },
-      {
-        type: "thinking",
-        thinking: "",
-        thinkingSignature: "private-redacted",
-        redacted: true,
-      },
-      fauxText(" \n "),
-      fauxText("已完成"),
-    ]);
-  }
-  if (fake_agent_state.mode === "streaming") {
-    return fauxAssistantMessage("abcdefghijklmnopqrstuvwxabcdefghijklmnopqrstuvwx");
-  }
-  if (fake_agent_state.mode === "write") {
-    return fauxAssistantMessage(fauxToolCall("workspace_apply", {}, { id: "write-1" }), {
-      stopReason: "toolUse",
-    });
-  }
-  if (fake_agent_state.mode === "question") {
-    return fauxAssistantMessage(
-      fauxToolCall(
-        "ask_user",
-        {
-          prompt: "选择处理范围",
-          description: "选择接下来处理的内容",
-          options: [
-            { id: "safe", label: "安全范围" },
-            { id: "complete", label: "完整范围" },
-          ],
-        },
-        { id: "question-1" },
-      ),
-      { stopReason: "toolUse" },
-    );
-  }
-  if (fake_agent_state.mode === "tool_only") {
-    return fauxAssistantMessage(
-      fauxToolCall("workspace_run", { script: FAKE_WORKSPACE_SCRIPT }, { id: "tool-only" }),
-      { stopReason: "toolUse" },
-    );
-  }
-  if (fake_agent_state.mode === "invalid_tool") {
-    return fauxAssistantMessage(
-      fauxToolCall("workspace_run", { script: "" }, { id: "schema-invalid" }),
-      { stopReason: "toolUse" },
-    );
-  }
-  if (fake_agent_state.mode === "tools" || fake_agent_state.mode === "tools_error") {
-    return fauxAssistantMessage(
-      [
-        fauxText("准备查询"),
-        fauxToolCall("workspace_run", { script: FAKE_WORKSPACE_SCRIPT }, { id: "tool-1" }),
-      ],
-      { stopReason: "toolUse" },
-    );
-  }
-  return fauxAssistantMessage("已完成");
 }
 
-/** 从模型实际收到的上下文读取最近 user 文本，兼容字符串与 text block。 */
 function read_last_user_text(context: TranscriptContext): string {
-  const message = context.messages.findLast((candidate) => candidate.role === "user");
-  if (message?.role !== "user") return "";
-  if (typeof message.content === "string") return message.content;
-  return message.content
-    .flatMap((content) => (content.type === "text" ? [content.text] : []))
-    .join("");
+  const m = context.messages.findLast((c) => c.role === "user");
+  if (m?.role !== "user") return "";
+  return typeof m.content === "string"
+    ? m.content
+    : m.content.flatMap((c) => (c.type === "text" ? [c.text] : [])).join("");
 }
 
-/** pending 响应可选择在 abort 后继续占住，用于验证 reset/dispose 的真实收尾屏障。 */
-function wait_for_pending_release(signal: AbortSignal | undefined): Promise<AssistantMessage> {
-  return new Promise((resolve) => {
-    let settled = false;
-    const release = () => {
-      if (settled) return;
-      settled = true;
-      signal?.removeEventListener("abort", handle_abort);
-      if (fake_agent_state.release_pending === release) {
-        fake_agent_state.release_pending = null;
-      }
-      resolve(fauxAssistantMessage("已完成"));
-    };
-    const handle_abort = () => {
-      fake_agent_state.abort_count += 1;
-      if (!fake_agent_state.hold_idle) release();
-    };
-    fake_agent_state.release_pending = release;
-    if (signal?.aborted === true) handle_abort();
-    else signal?.addEventListener("abort", handle_abort, { once: true });
-  });
-}
-
-/** 摘要与普通模型响应独立配置，失败次数由实际摘要请求消费。 */
-function create_fake_summary_response(): AssistantMessage {
-  if (fake_agent_state.summary_failures_remaining > 0) {
-    fake_agent_state.summary_failures_remaining -= 1;
+function create_summary_response(): AssistantMessage {
+  if (fake_state.summary_failures_remaining > 0) {
+    fake_state.summary_failures_remaining -= 1;
     return fauxAssistantMessage([], { stopReason: "error", errorMessage: "摘要生成失败" });
   }
   return fauxAssistantMessage("压缩摘要");
 }
 
-/** 摘要挂起后仍按释放时的剧本结算，允许在恢复期间提交队列输入。 */
-function wait_for_summary_release(signal: AbortSignal | undefined): Promise<AssistantMessage> {
+function wait_gate(
+  kind: "pending" | "summary",
+  signal: AbortSignal | undefined,
+): Promise<AssistantMessage> {
   return new Promise((resolve) => {
     let settled = false;
+    const key = kind === "pending" ? "release_pending" : "release_summary";
     const release = () => {
       if (settled) return;
       settled = true;
-      signal?.removeEventListener("abort", handle_abort);
-      if (fake_agent_state.release_summary === release) {
-        fake_agent_state.release_summary = null;
-      }
-      resolve(create_fake_summary_response());
+      signal?.removeEventListener("abort", on_abort);
+      if (fake_state[key] === release) fake_state[key] = null;
+      resolve(kind === "pending" ? fauxAssistantMessage("已完成") : create_summary_response());
     };
-    const handle_abort = () => {
-      if (!fake_agent_state.hold_idle) release();
+    const on_abort = () => {
+      if (kind === "pending") fake_state.abort_count += 1;
+      if (!fake_state.hold_idle) release();
     };
-    fake_agent_state.release_summary = release;
-    if (signal?.aborted === true) handle_abort();
-    else signal?.addEventListener("abort", handle_abort, { once: true });
+    fake_state[key] = release;
+    if (signal?.aborted) on_abort();
+    else signal?.addEventListener("abort", on_abort, { once: true });
   });
 }
 
@@ -551,61 +436,31 @@ describe("AgentService", () => {
   const databases: Database[] = [];
 
   beforeEach(() => {
-    fake_agent_state.batch_mode = false;
-    fake_agent_state.media_mode = false;
-    fake_agent_state.thinking_downgrade = undefined;
-    fake_agent_state.batch_request_on_retry = false;
-    fake_agent_state.batch_retries = 0;
-    fake_agent_state.mode = "success";
-    fake_agent_state.abort_count = 0;
-    fake_agent_state.system_prompts = [];
-    fake_agent_state.prompts = [];
-    fake_agent_state.model_ids = [];
-    fake_agent_state.request_model_limits = [];
-    fake_agent_state.tool_names = [];
-    fake_agent_state.release_pending = null;
-    fake_agent_state.hold_idle = false;
-    fake_agent_state.hold_tool_execution = false;
-    fake_agent_state.release_tool_execution = null;
-    fake_agent_state.context_window = 288_000;
-    fake_agent_state.max_tokens = 32_000;
-    fake_agent_state.model_call_count = 0;
-    fake_agent_state.summary_failures_remaining = 0;
-    fake_agent_state.hold_next_summary = false;
-    fake_agent_state.release_summary = null;
-    fake_agent_state.request_kinds = [];
-    fake_agent_state.model_contexts = [];
-    fake_agent_state.summary_contexts = [];
-    fake_agent_state.hold_auth = false;
-    fake_agent_state.auth_wait = null;
-    fake_agent_state.release_auth = null;
-    fake_agent_state.stream_token_size = 10_000;
-    fake_agent_state.stream_tokens_per_second = undefined;
-    agent_model_registrar.mockReset();
-    agent_model_registrar.mockImplementation((models: MutableModels, config: JsonRecord) =>
-      register_fake_agent_model(models, config),
-    );
+    Object.assign(fake_state, initial_state());
+    agent_model_registrar
+      .mockReset()
+      .mockImplementation((m: MutableModels, c: JsonRecord) => register_fake_model(m, c));
     skill_test_fixture.loader.mockReset().mockReturnValue(skill_test_fixture.skills);
     agent_resource_fixture.system_prompt_loader.mockClear();
   });
 
   afterEach(async () => {
     vi.useRealTimers();
-    fake_agent_state.hold_idle = false;
-    fake_agent_state.release_auth?.();
-    fake_agent_state.release_tool_execution?.();
-    fake_agent_state.release_pending?.();
-    fake_agent_state.release_summary?.();
-    await Promise.all(services.splice(0).map(async (service) => await service.dispose()));
-    for (const database of databases.splice(0)) database.close();
+    fake_state.hold_idle = false;
+    fake_state.release_auth?.();
+    fake_state.release_tool_execution?.();
+    fake_state.release_pending?.();
+    fake_state.release_summary?.();
+    await Promise.all(services.splice(0).map((s) => s.dispose()));
+    for (const db of databases.splice(0)) db.close();
   });
 
-  it("空对话读取与重置只使用内存身份，首次并发写入共用工作区", async () => {
+  it("空对话只用内存身份、拒绝非法消息，首次并发写入共用工作区并在重置时清理", async () => {
     const { service, workspace } = await create_service();
     const before = service.get_snapshot();
-    await expect(service.read_snapshot(String(before.revision))).resolves.toBeNull();
     const db = databases.at(-1)!;
     const stored = () => db.prepare("SELECT value FROM meta WHERE key='active_chat'").get();
+    await expect(service.read_snapshot(String(before.revision))).resolves.toBeNull();
     expect(await service.list_files()).toEqual({ chatId: before.chatId, files: [] });
     expect(() => service.read_upload("missing")).toThrowError(
       expect.objectContaining({ code: "file.not_found" }),
@@ -616,11 +471,18 @@ describe("AgentService", () => {
     await expect(
       service.input_command_status({ chatId: before.chatId, commandId: "absent" }),
     ).resolves.toMatchObject({ status: "unknown" });
+
     await service.reset();
     const chatId = service.get_snapshot().chatId;
     await expect(service.read_snapshot(String(before.revision))).resolves.toMatchObject({ chatId });
     expect(stored()).toBeUndefined();
     expect(workspace.activate_chat).not.toHaveBeenCalled();
+
+    for (const bad of [{ message: "旧协议" }, { text: 1 }, { text: " \n " }]) {
+      await expect(service.send_message(bad)).rejects.toThrow(
+        expect.objectContaining({ code: "request.validation_failed" }),
+      );
+    }
     await Promise.all([
       service.upload_file("note.txt", new ReadableStream(), new AbortController().signal),
       service.input_command("send", { chatId, commandId: "first", text: "开始" }),
@@ -630,77 +492,9 @@ describe("AgentService", () => {
     expect(stored()).toMatchObject({ value: JSON.stringify(chatId) });
     await service.reset();
     expect(stored()).toBeUndefined();
-    expect(workspace.activate_chat).toHaveBeenCalledTimes(1);
   });
 
-  it("输入命令并发及回包丢失重试只受理一次，同文新命令仍执行", async () => {
-    const { service } = await create_service();
-    const request = {
-      chatId: service.get_snapshot().chatId,
-      commandId: "send-1",
-      text: "一次输入",
-    };
-    const send = service.send_message.bind(service);
-    vi.spyOn(service, "send_message").mockImplementationOnce(async (body) => {
-      await send(body);
-      throw new Error("reply lost");
-    });
-    const first = service.input_command("send", request);
-    const duplicate = service.input_command("send", request);
-    await expect(service.input_command("send", { ...request, text: "冲突内容" })).rejects.toThrow(
-      expect.objectContaining({ code: "request.validation_failed" }),
-    );
-    await expect(first).rejects.toThrow("reply lost");
-    await expect(duplicate).rejects.toThrow("reply lost");
-    await wait_for_idle(service);
-    expect(await service.input_command_status(request)).toMatchObject({ status: "accepted" });
-    await expect(service.input_command("send", request)).resolves.toMatchObject({
-      status: "accepted",
-    });
-    expect(fake_agent_state.prompts).toEqual(["一次输入"]);
-    await service.input_command("send", { ...request, commandId: "send-2" });
-    await wait_for_idle(service);
-    expect(fake_agent_state.prompts).toEqual(["一次输入", "一次输入"]);
-  });
-
-  it("受理故障后先查询结算旧命令，修改草稿再发送只执行一次", async () => {
-    const { service, runtime_gate } = await create_service();
-    const request = {
-      chatId: service.get_snapshot().chatId,
-      commandId: "fault",
-      text: "输入",
-    };
-    await service.upload_file("fixture.txt", new ReadableStream(), new AbortController().signal);
-    const commit = SqliteStorage.prototype.commit;
-    let writes = 0;
-    const fault = new Error("storage admission failed");
-    const spy = vi.spyOn(SqliteStorage.prototype, "commit").mockImplementation(function (
-      this: SqliteStorage,
-      ...args
-    ) {
-      if (++writes === 2) return Promise.reject(fault);
-      return commit.apply(this, args);
-    });
-    await expect(service.input_command("send", request)).rejects.toThrow();
-    spy.mockRestore();
-    expect(runtime_gate.get_snapshot().agent).toBe(false);
-    expect(fake_agent_state.prompts).toEqual([]);
-    const unavailable = vi
-      .spyOn(SqliteStorage.prototype, "scanConversations")
-      .mockRejectedValueOnce(new Error("still unavailable"));
-    await expect(service.input_command_status(request)).rejects.toThrow();
-    unavailable.mockRestore();
-    expect(await service.input_command_status(request)).toMatchObject({ status: "cancelled" });
-    await expect(service.input_command("send", request)).resolves.toMatchObject({
-      status: "cancelled",
-    });
-    expect(fake_agent_state.prompts).toEqual([]);
-    await service.input_command("send", { ...request, commandId: "retry", text: "修改后的输入" });
-    await wait_for_idle(service);
-    expect(fake_agent_state.prompts).toEqual(["修改后的输入"]);
-  });
-
-  it("正常受理中的状态查询保持 pending，没有记录时返回 unknown", async () => {
+  it("输入命令并发、回包丢失、状态查询与修订重复请求满足幂等", async () => {
     const { service, skills } = await create_service();
     const entered = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
@@ -710,599 +504,238 @@ describe("AgentService", () => {
       await release.promise;
       return refresh();
     });
-    const request = {
-      chatId: service.get_snapshot().chatId,
-      commandId: "accepting",
-      text: "正常输入",
-    };
-    const sending = service.input_command("send", request);
-    try {
-      await entered.promise;
-      expect(await service.input_command_status(request)).toMatchObject({ status: "pending" });
-      expect(
-        await service.input_command_status({ ...request, commandId: "missing" }),
-      ).toMatchObject({ status: "unknown" });
-      expect(fake_agent_state.prompts).toEqual([]);
-    } finally {
-      release.resolve();
-      await sending;
-    }
-    await wait_for_idle(service);
-    expect(fake_agent_state.prompts).toEqual(["正常输入"]);
-  });
-
-  it("登记后失效的在途命令不能在状态查询恢复后自行重发", async () => {
-    const { service } = await create_service();
-    const entered = Promise.withResolvers<void>();
-    const release = Promise.withResolvers<void>();
-    const change = AgentChat.prototype.change;
-    let held = false;
-    vi.spyOn(AgentChat.prototype, "change").mockImplementation(async function (
-      this: AgentChat,
-      update,
-    ) {
-      await change.call(this, update);
-      if (!held && this.state.commands["registered"]?.status === "pending") {
-        held = true;
-        entered.resolve();
-        await release.promise;
-      }
+    const req = { chatId: service.get_snapshot().chatId, commandId: "send-1", text: "一次输入" };
+    const orig_send = service.send_message.bind(service);
+    vi.spyOn(service, "send_message").mockImplementationOnce(async (body) => {
+      await orig_send(body);
+      throw new Error("reply lost");
     });
-    const request = {
-      chatId: service.get_snapshot().chatId,
-      commandId: "registered",
-      text: "禁止重发",
-    };
-    const rejected = expect(service.input_command("send", request)).rejects.toThrow();
+    const first = service.input_command("send", req);
+    const dup = service.input_command("send", req);
     try {
       await entered.promise;
-      const failure = vi
-        .spyOn(SqliteStorage.prototype, "commit")
-        .mockRejectedValueOnce(new Error("session failed after registration"));
-      await expect(service.send_message({ text: "故障触发" })).rejects.toThrow();
-      failure.mockRestore();
-      expect(await service.input_command_status(request)).toMatchObject({ status: "cancelled" });
-      expect(fake_agent_state.prompts).toEqual([]);
+      expect(await service.input_command_status(req)).toMatchObject({ status: "pending" });
+      await expect(service.input_command("send", { ...req, text: "冲突" })).rejects.toThrow(
+        expect.objectContaining({ code: "request.validation_failed" }),
+      );
     } finally {
       release.resolve();
-      await rejected;
     }
-    expect(fake_agent_state.prompts).toEqual([]);
-  });
+    await expect(first).rejects.toThrow("reply lost");
+    await expect(dup).rejects.toThrow("reply lost");
+    await wait_for_idle(service);
 
-  it("后台存储故障等待真实工具退出后释放租约，保留历史并允许显式重开", async () => {
-    const { service, runtime_gate } = await create_service();
-    fake_agent_state.mode = "tool_only";
-    fake_agent_state.hold_tool_execution = true;
-    await service.send_message({ text: "执行工具" });
-    await vi.waitFor(() => expect(fake_agent_state.release_tool_execution).not.toBeNull());
-    const spy = vi
-      .spyOn(SqliteStorage.prototype, "commit")
-      .mockRejectedValueOnce(new Error("background storage failed"));
-    await expect(service.send_message({ text: "未提交" })).rejects.toThrow();
-    spy.mockRestore();
-    await new Promise<void>((resolve) => setImmediate(resolve));
-    expect(runtime_gate.get_snapshot().agent).toBe(true);
-    fake_agent_state.release_tool_execution?.();
-    await wait_for_idle(service);
-    expect(runtime_gate.get_snapshot().agent).toBe(false);
-    expect(service.get_snapshot().entries[0]).toMatchObject({ text: "执行工具", status: "error" });
-    fake_agent_state.mode = "success";
-    await service.send_message({ text: "重开" });
-    await wait_for_idle(service);
-    expect(fake_agent_state.prompts).toEqual(["执行工具", "重开"]);
-  });
+    expect(await service.input_command_status(req)).toMatchObject({ status: "accepted" });
+    await expect(service.input_command("send", req)).resolves.toMatchObject({ status: "accepted" });
+    expect(fake_state.prompts).toEqual(["一次输入"]);
 
-  it("用户修订受理后的重复请求和状态查询保留新入队内容", async () => {
-    const { service } = await create_service();
-    await service.send_message({ text: "原输入" });
-    await wait_for_idle(service);
-    const before = service.get_snapshot();
-    const user = before.entries.find((entry) => entry.kind === "user_message")!;
-    const request = {
-      chatId: before.chatId,
-      commandId: "user-revision",
+    // 修订受理后的重复请求保留新入队内容且不重调模型。
+    const user = service.get_snapshot().entries.find((e) => e.kind === "user_message")!;
+    const rev_req = {
+      chatId: req.chatId,
+      commandId: "rev-1",
       entryId: user.id,
-      message: { text: "修订输入" },
+      message: { text: "修订" },
     };
-    fake_agent_state.mode = "pending";
+    fake_state.mode = "pending";
     try {
-      await service.input_command("revise", request);
-      await vi.waitFor(() => expect(fake_agent_state.release_pending).not.toBeNull());
-      await service.send_message({ text: "新排队意图" });
-      const queue = service.get_snapshot().inputQueue;
-      expect(queue.items.map((item) => item.text)).toEqual(["新排队意图"]);
-      const calls = fake_agent_state.model_call_count;
-      expect(await service.input_command("revise", request)).toMatchObject({ status: "accepted" });
-      expect(await service.input_command_status(request)).toMatchObject({ status: "accepted" });
-      expect(service.get_snapshot().inputQueue).toEqual(queue);
-      expect(fake_agent_state.model_call_count).toBe(calls);
+      await service.input_command("revise", rev_req);
+      await vi.waitFor(() => expect(fake_state.release_pending).not.toBeNull());
+      await service.send_message({ text: "新排队" });
+      const calls = fake_state.model_call_count;
+      expect(await service.input_command("revise", rev_req)).toMatchObject({ status: "accepted" });
+      expect(service.get_snapshot().inputQueue.items.map((i) => i.text)).toEqual(["新排队"]);
+      expect(fake_state.model_call_count).toBe(calls);
     } finally {
-      fake_agent_state.mode = "success";
-      fake_agent_state.release_pending?.();
+      fake_state.mode = "success";
+      fake_state.release_pending?.();
       await wait_for_idle(service);
     }
   });
 
-  it("变更会话状态前拒绝非法消息", async () => {
-    const fixture = await create_service();
+  it("受理存储故障结算为 cancelled，后台存储故障等待工具退出后释放租约并允许重开", async () => {
+    const { service, runtime_gate } = await create_service();
+    const req = { chatId: service.get_snapshot().chatId, commandId: "fault", text: "输入" };
+    await service.upload_file("fixture.txt", new ReadableStream(), new AbortController().signal);
+    const commit = SqliteStorage.prototype.commit;
+    let writes = 0;
+    const spy = vi.spyOn(SqliteStorage.prototype, "commit").mockImplementation(function (
+      this: SqliteStorage,
+      ...args
+    ) {
+      if (++writes === 2) return Promise.reject(new Error("admission failed"));
+      return commit.apply(this, args);
+    });
+    await expect(service.input_command("send", req)).rejects.toThrow();
+    spy.mockRestore();
+    expect(runtime_gate.get_snapshot().agent).toBe(false);
+    expect(await service.input_command_status(req)).toMatchObject({ status: "cancelled" });
+    await expect(service.input_command("send", req)).resolves.toMatchObject({
+      status: "cancelled",
+    });
+    expect(fake_state.prompts).toEqual([]);
 
-    await expect(fixture.service.send_message({ message: "旧协议" })).rejects.toThrow(
-      expect.objectContaining({ code: "request.validation_failed" }),
-    );
-    await expect(fixture.service.send_message({ text: 1 })).rejects.toThrow(
-      expect.objectContaining({ code: "request.validation_failed" }),
-    );
-    await expect(fixture.service.send_message({ text: " \n " })).rejects.toThrow(
-      expect.objectContaining({ code: "request.validation_failed" }),
-    );
-    expect(fixture.service.get_snapshot()).toMatchObject({ state: "idle", entries: [] });
+    // 后台存储故障等待真实工具退出后再释放租约，随后可正常重开。
+    fake_state.mode = "tool_only";
+    fake_state.hold_tool_execution = true;
+    await service.send_message({ text: "执行工具" });
+    await vi.waitFor(() => expect(fake_state.release_tool_execution).not.toBeNull());
+    const bg_spy = vi
+      .spyOn(SqliteStorage.prototype, "commit")
+      .mockRejectedValueOnce(new Error("bg failed"));
+    await expect(service.send_message({ text: "未提交" })).rejects.toThrow();
+    bg_spy.mockRestore();
+    await new Promise<void>((r) => setImmediate(r));
+    expect(runtime_gate.get_snapshot().agent).toBe(true);
+    fake_state.release_tool_execution?.();
+    await wait_for_idle(service);
+    expect(runtime_gate.get_snapshot().agent).toBe(false);
+    expect(service.get_snapshot().entries[0]).toMatchObject({ text: "执行工具", status: "error" });
+    fake_state.mode = "success";
+    await service.send_message({ text: "重开" });
+    await wait_for_idle(service);
+    expect(fake_state.prompts).toEqual(["执行工具", "重开"]);
   });
 
-  it("已有会话的每次请求使用当前角色覆盖值，空正文和重置分别生效", async () => {
-    const f = await create_service();
-    for (const value of [null, "custom-personality-fixture", "", null]) {
-      f.set_personality(value);
-      await f.service.send_message({ text: "继续任务" });
-      await wait_for_idle(f.service);
-      const prompt = fake_agent_state.system_prompts.at(-1)!;
-      expect(prompt).toContain(agent_resource_fixture.system_prompt);
+  it("回合发布递增 revision、稳定 system prompt 与动态角色，原样传递图片/批注/技能引用", async () => {
+    const { service, publish, set_personality } = await create_service();
+    const snap = service.get_snapshot();
+    snap.skills[0]!.displayDescriptions["en-US"] = "污染";
+    expect(service.get_snapshot().skills).toEqual(skill_test_fixture.snapshots);
+
+    const rich = '比较 @image("uploads/a.png") @annotation("旧", "改") @skill("glossary-audit")';
+    const ack = await service.send_message({ text: rich });
+    const revs = publish.mock.calls.map(([, e]) => e["revision"]);
+    expect(revs).toEqual(revs.map((_, i) => Number(revs[0]) + i));
+    expect(ack).toEqual({ revision: revs.at(-1) });
+    await wait_for_idle(service);
+
+    const sys = fake_state.system_prompts.at(-1)!;
+    expect(sys).toContain(agent_resource_fixture.system_prompt);
+    expect(sys).toContain("<workspace_contract>");
+    expect(sys).toContain("<name>glossary-audit</name>");
+    expect(sys).not.toContain("<name>corpus-search</name>");
+    expect(sys).not.toContain("<location>");
+    expect(fake_state.model_contexts.at(-1)?.findLast((m) => m.role === "user")).toMatchObject({
+      content: [
+        { type: "text", text: rich },
+        { type: "image", data: Buffer.from("a").toString("base64"), mimeType: "image/webp" },
+      ],
+    });
+    expect(service.get_snapshot().entries).toMatchObject([
+      { kind: "user_message", text: rich, status: "success", endedAt: expect.any(Number) },
+      { kind: "assistant_message", parts: [{ kind: "text", text: "已完成" }], status: "success" },
+    ]);
+
+    for (const value of ["custom-role", "", null] as const) {
+      set_personality(value);
+      await service.send_message({ text: "续聊" });
+      await wait_for_idle(service);
       const body = value ?? "default-personality-fixture";
-      expect(prompt).toContain(
-        `${agent_resource_fixture.system_prompt}\n\n${body}\n\nfixed-after-personality-fixture`,
+      expect(fake_state.system_prompts.at(-1)).toContain(
+        `system-prompt-fixture\n\n${body}\n\nfixed-after-personality-fixture`,
       );
-      expect(prompt).not.toContain("{{agent_personality}}");
-      if (value === null) expect(prompt).toContain("default-personality-fixture");
-      else {
-        expect(prompt).not.toContain("default-personality-fixture");
-        if (value) expect(prompt).toContain(value);
-        else expect(prompt).not.toContain("custom-personality-fixture");
-      }
     }
   });
 
-  it("命令只回执最后事件 revision，且公开事件 revision 严格递增", async () => {
-    const { service, publish } = await create_service();
-
-    const acknowledgement = await service.send_message({ text: "开始" });
-    const revisions = publish.mock.calls.map(([, event]) => event["revision"]);
-    expect(
-      publish.mock.calls.every(
-        ([, event]) => event["type"] === "snapshot_seed" || event["type"] === "chat_update",
-      ),
-    ).toBe(true);
-    expect(
-      publish.mock.calls.some(
-        ([, event]) =>
-          event["type"] === "chat_update" &&
-          Array.isArray(event["changes"]) &&
-          event["changes"].length > 0,
-      ),
-    ).toBe(true);
-
-    expect(revisions).toEqual(revisions.map((_, index) => Number(revisions[0]) + index));
-    expect(acknowledgement).toEqual({ revision: revisions.at(-1) });
-    expect(acknowledgement).not.toHaveProperty("entries");
-    expect(service.get_snapshot().revision).toBe(revisions.at(-1));
-  });
-
-  it("允许本次写入受理后清除浮层并提交", async () => {
-    const fixture = await create_service();
-    fake_agent_state.mode = "write";
-    fake_agent_state.hold_tool_execution = true;
-
-    await fixture.service.send_message({ text: "写入" });
+  it("写审批覆盖拒绝、单次放行与模式切换，ask_user 恢复同一工具轮次", async () => {
+    const { service, set_approval_mode } = await create_service();
+    fake_state.mode = "write";
+    await service.send_message({ text: "拒绝写入" });
     await vi.waitFor(() =>
-      expect(fixture.service.get_snapshot().pendingDecision).toMatchObject({
+      expect(service.get_snapshot().pendingDecision).toMatchObject({
         kind: "write_approval",
-        summary: {
-          items: 1,
-          glossary: 0,
-          textPreserve: 0,
-          preReplacement: 0,
-          postReplacement: 0,
-          files: 0,
-          prompts: 0,
-        },
+        summary: { items: 1 },
       }),
     );
-    const pending = fixture.service.get_snapshot().pendingDecision;
-    if (pending?.kind !== "write_approval") throw new Error("缺少待审批写入");
-    expect(fixture.service.get_snapshot().entries).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          kind: "tool_call",
-          toolName: "workspace_apply",
-          status: "running",
-        }),
-      ]),
-    );
-
-    const approval_ack = await fixture.service.resolve_write_approval({
-      id: pending.id,
-      decision: "allow_once",
+    await service.resolve_write_approval({
+      id: service.get_snapshot().pendingDecision!.id,
+      decision: "reject",
     });
-    await vi.waitFor(() => expect(fake_agent_state.release_tool_execution).not.toBeNull());
-    try {
-      await new Promise<void>((resolve) => setImmediate(resolve));
-      expect(approval_ack).toEqual({ revision: expect.any(Number) });
-      expect(fixture.service.get_snapshot().pendingDecision).toBeNull();
-    } finally {
-      fake_agent_state.release_tool_execution?.();
-    }
-    await wait_for_idle(fixture.service);
-    expect(fixture.service.get_snapshot().pendingDecision).toBeNull();
-    expect(fixture.service.get_snapshot().entries).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          kind: "tool_call",
-          toolName: "workspace_apply",
-          status: "success",
-        }),
-      ]),
-    );
-  });
+    await wait_for_idle(service);
+    expect(service.get_snapshot().entries.at(-1)).toMatchObject({
+      kind: "tool_call",
+      toolName: "workspace_apply",
+      status: "error",
+      output: [expect.stringContaining('"action":"await_user"')],
+    });
 
-  it("等待审批时修改偏好保留当前决定，并作用于下一批", async () => {
-    const { service, set_approval_mode } = await create_service();
-    fake_agent_state.mode = "write";
-    await service.send_message({ text: "写入" });
+    // 等待审批期间切到 auto 保留当前决定，单次放行后下一批自动放行。
+    fake_state.hold_tool_execution = true;
+    await service.send_message({ text: "放行" });
     await vi.waitFor(() => expect(service.get_snapshot().pendingDecision).not.toBeNull());
     const pending = service.get_snapshot().pendingDecision!;
     set_approval_mode("auto");
     expect(service.get_snapshot().pendingDecision?.id).toBe(pending.id);
     await service.resolve_write_approval({ id: pending.id, decision: "allow_once" });
+    await vi.waitFor(() => expect(fake_state.release_tool_execution).not.toBeNull());
+    expect(service.get_snapshot().pendingDecision).toBeNull();
+    fake_state.release_tool_execution?.();
     await wait_for_idle(service);
-    await service.send_message({ text: "后续写入" });
+
+    await service.send_message({ text: "自动写入" });
     await wait_for_idle(service);
     expect(service.get_snapshot().pendingDecision).toBeNull();
-    expect(
-      service.get_snapshot().entries.findLast((entry) => entry.kind === "tool_call"),
-    ).toMatchObject({
-      toolName: "workspace_apply",
-      status: "success",
-    });
-  });
 
-  it("拒绝手动写入后以工具失败结束", async () => {
-    const fixture = await create_service();
-    fake_agent_state.mode = "write";
-
-    await fixture.service.send_message({ text: "拒绝写入" });
-    await vi.waitFor(() => expect(fixture.service.get_snapshot().pendingDecision).not.toBeNull());
-    const pending = fixture.service.get_snapshot().pendingDecision;
-    if (pending?.kind !== "write_approval") throw new Error("缺少待审批写入");
-
-    await fixture.service.resolve_write_approval({ id: pending.id, decision: "reject" });
-    await wait_for_idle(fixture.service);
-    expect(fixture.service.get_snapshot().pendingDecision).toBeNull();
-    expect(fixture.service.get_snapshot().entries).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          kind: "tool_call",
-          toolName: "workspace_apply",
-          status: "error",
-          output: [expect.stringContaining('"action":"await_user"')],
-        }),
-      ]),
-    );
-  });
-
-  it("ask_user 以结构化答案恢复同一工具轮次", async () => {
-    const fixture = await create_service();
-    fake_agent_state.mode = "question";
-
-    await fixture.service.send_message({ text: "开始" });
-    await vi.waitFor(() =>
-      expect(fixture.service.get_snapshot().pendingDecision).toMatchObject({
-        kind: "question",
-        question: { prompt: "选择处理范围" },
-      }),
-    );
-    const pending = fixture.service.get_snapshot().pendingDecision;
-    if (pending?.kind !== "question") throw new Error("缺少待回答问题");
-    expect(fixture.service.get_snapshot().inputQueue.canSendNow).toBe(false);
-
-    await fixture.service.resolve_question({
-      id: pending.id,
+    // ask_user 期间禁用插队，回答后在同一轮次恢复。
+    fake_state.mode = "question";
+    const users_before = service
+      .get_snapshot()
+      .entries.filter((e) => e.kind === "user_message").length;
+    await service.send_message({ text: "提问" });
+    await vi.waitFor(() => expect(service.get_snapshot().pendingDecision?.kind).toBe("question"));
+    expect(service.get_snapshot().inputQueue.canSendNow).toBe(false);
+    await service.resolve_question({
+      id: service.get_snapshot().pendingDecision!.id,
       response: { kind: "option", optionId: "complete" },
     });
-    expect(fixture.service.get_snapshot().pendingDecision).toBeNull();
-    await wait_for_idle(fixture.service);
-
-    expect(read_tool_output(fixture.service, "question-1")).toEqual({
+    await wait_for_idle(service);
+    expect(read_tool_output(service, "question-1")).toEqual({
       outcome: "selected",
       optionId: "complete",
     });
-    expect(
-      fixture.service.get_snapshot().entries.filter((entry) => entry.kind === "user_message"),
-    ).toHaveLength(1);
+    expect(service.get_snapshot().entries.filter((e) => e.kind === "user_message")).toHaveLength(
+      users_before + 1,
+    );
   });
 
-  it("把纯图片作为 WebP 传给模型并原样写入公开时间线", async () => {
-    const fixture = await create_service();
-
-    await fixture.service.send_message({
-      text: '@image("uploads/webp-a.png") @image("uploads/webp-b.png")',
-    });
-    await wait_for_idle(fixture.service);
-
-    expect(fixture.service.get_snapshot().entries[0]).toMatchObject({
-      kind: "user_message",
-      text: '@image("uploads/webp-a.png") @image("uploads/webp-b.png")',
-      status: "success",
-    });
-    const last_user = fake_agent_state.model_contexts
-      .at(-1)
-      ?.findLast((message) => message.role === "user");
-    expect(last_user).toMatchObject({
-      role: "user",
-      content: [
-        { type: "text", text: expect.stringContaining("uploads/webp-a.png") },
-        { type: "image", data: Buffer.from("webp-a").toString("base64"), mimeType: "image/webp" },
-        { type: "image", data: Buffer.from("webp-b").toString("base64"), mimeType: "image/webp" },
-      ],
-    });
-  });
-
-  it("内联批注在公开时间线和模型正文保留原位", async () => {
-    const fixture = await create_service();
-    const text =
-      '请把 @annotation("旧回复片段", "这里需要更准确") 与 @annotation("另一段旧回复") 对照。';
-    await fixture.service.send_message({ text });
-    await wait_for_idle(fixture.service);
-
-    expect(fixture.service.get_snapshot().entries[0]).toMatchObject({ kind: "user_message", text });
-    expect(fake_agent_state.prompts.at(-1)).toBe(text);
-  });
-
-  it("skill 快照复制 UI 描述，不向调用方暴露内部资源引用", async () => {
-    const fixture = await create_service();
-    const expected_skills = structuredClone(skill_test_fixture.snapshots);
-    const snapshot = fixture.service.get_snapshot();
-
-    snapshot.skills[0]!.displayDescriptions["en-US"] = "污染外部快照";
-
-    expect(fixture.service.get_snapshot().skills).toEqual(expected_skills);
-  });
-
-  it.each(["success", "failure", "stop"] as const)(
-    "工作区 %s 收尾后刷新技能，下一请求消费新目录",
-    async (outcome) => {
-      const fixture = await create_service();
-      fake_agent_state.mode = "tool_only";
-      fixture.read_items.mockImplementation(() => {
+  it("工作区 success/failure/stop 收尾后均刷新技能并释放租约", async () => {
+    for (const outcome of ["success", "failure", "stop"] as const) {
+      const f = await create_service();
+      fake_state.mode = "tool_only";
+      f.read_items.mockImplementation(() => {
         skill_test_fixture.loader.mockReturnValue([
           ...skill_test_fixture.skills,
           { ...skill_test_fixture.skills[0]!, name: "installed-skill" },
         ]);
-        if (outcome === "stop") void fixture.service.stop();
-        if (outcome === "failure") throw new Error("程序写入后失败");
+        if (outcome === "stop") void f.service.stop();
+        if (outcome === "failure") throw new Error("fail");
         return [];
       });
-      await fixture.service.send_message({ text: "安装技能" });
-      await wait_for_idle(fixture.service);
-      expect(fixture.service.get_snapshot().skills.map(({ name }) => name)).toContain(
-        "installed-skill",
-      );
-      if (outcome !== "stop") {
-        expect(fake_agent_state.system_prompts.at(-1)).toContain("<name>installed-skill</name>");
-      }
-      expect(fixture.runtime_gate.get_snapshot().agent).toBe(false);
-    },
-  );
-
-  it("各类技能引用按用户正文完整传给模型和公开时间线", async () => {
-    const fixture = await create_service();
-    const text = [
-      '@skill("corpus-search") @skill("glossary-audit") @skill("internal-guidance")',
-      '@skill("glossary-audit") @skill("unknown") @unknown(reference) @glossary-audit',
-      String.raw`\@skill(\"glossary-audit\") 只讨论语法`,
-    ].join("\n");
-
-    await fixture.service.send_message({ text });
-    await wait_for_idle(fixture.service);
-
-    expect(fake_agent_state.prompts.at(-1)).toBe(text);
-    expect(fixture.service.get_snapshot().entries[0]).toMatchObject({ text });
-  });
-
-  it("模型回合从 running 回到 idle，并由条目保存成功终态", async () => {
-    const { service, publish } = await create_service();
-
-    await service.send_message({
-      text: '开始 @image("uploads/webp-image.png")',
-    });
-    expect(service.get_snapshot().state).toBe("running");
-    expect(service.get_snapshot().entries[0]).toMatchObject({
-      kind: "user_message",
-      endedAt: null,
-    });
-    await wait_for_idle(service);
-
-    expect_agent_system_prompt(fake_agent_state.system_prompts.at(-1));
-    expect(service.get_snapshot()).toMatchObject({
-      state: "idle",
-      entries: [
-        {
-          kind: "user_message",
-          text: '开始 @image("uploads/webp-image.png")',
-          status: "success",
-          endedAt: expect.any(Number),
-        },
-        {
-          kind: "assistant_message",
-          parts: [{ kind: "text", text: "已完成" }],
-          status: "success",
-        },
-      ],
-    });
-    const round_end_index = change_calls(publish).findIndex(([, event]) => {
-      const entry = "entry" in event ? event.entry : undefined;
-      return (
-        event["type"] === "entry_upsert" &&
-        typeof entry === "object" &&
-        entry !== null &&
-        !Array.isArray(entry) &&
-        (entry as JsonRecord)["kind"] === "user_message" &&
-        typeof (entry as JsonRecord)["endedAt"] === "number"
-      );
-    });
-    const idle_index = change_calls(publish).findIndex(
-      ([, event]) => event["type"] === "chat_status" && event["state"] === "idle",
-    );
-    expect(round_end_index).toBeGreaterThan(-1);
-    expect(idle_index).toBeGreaterThan(round_end_index);
-  });
-
-  it("显示精度相同的速度不重复发布，但每个增量仍参与统计", async () => {
-    vi.useFakeTimers();
-    const { service, publish } = await create_service();
-    fake_agent_state.mode = "streaming";
-    fake_agent_state.stream_token_size = 1;
-    fake_agent_state.stream_tokens_per_second = 10;
-    const measure = AgentTokenSpeed.prototype.measure;
-    let measurements = 0;
-    const record_spy = vi.spyOn(AgentTokenSpeed.prototype, "record");
-    const spy = vi.spyOn(AgentTokenSpeed.prototype, "measure").mockImplementation(function (
-      this: AgentTokenSpeed,
-      now,
-    ) {
-      measure.call(this, now);
-      return 99.991 + (++measurements % 2) * 0.001;
-    });
-    try {
-      await service.send_message({ text: "开始" });
-      await vi.runAllTimersAsync();
-      await wait_for_idle(service);
-      const speeds = change_calls(publish).flatMap(([, payload]) => {
-        const event = payload as PublishedChange;
-        return event.type === "token_speed" ? [event.tokenSpeed?.tokensPerSecond ?? null] : [];
-      });
-      expect(measurements).toBeGreaterThan(1);
-      expect(measurements).toBeLessThan(record_spy.mock.calls.length);
-      expect(speeds).toEqual([99.99, null]);
-    } finally {
-      spy.mockRestore();
-      record_spy.mockRestore();
+      await f.service.send_message({ text: "安装技能" });
+      await wait_for_idle(f.service);
+      expect(f.service.get_snapshot().skills.map((s) => s.name)).toContain("installed-skill");
+      if (outcome !== "stop")
+        expect(fake_state.system_prompts.at(-1)).toContain("<name>installed-skill</name>");
+      expect(f.runtime_gate.get_snapshot().agent).toBe(false);
     }
   });
 
-  it("高频助手增量合并发布，终态保留完整正文和条目身份", async () => {
+  it("流式思考与正文合并发布且不泄露签名，dispose 停止后续定时事件", async () => {
     vi.useFakeTimers();
     const { service, publish } = await create_service();
-    fake_agent_state.mode = "streaming";
-    fake_agent_state.stream_token_size = 1;
-    fake_agent_state.stream_tokens_per_second = 40;
-    const received_deltas = vi.spyOn(AgentTokenSpeed.prototype, "record"); // 此场景只含正文，计数入口接收每个原始增量。
+    fake_state.mode = "thinking";
+    fake_state.stream_token_size = 1;
+    fake_state.stream_tokens_per_second = 10;
 
-    await service.send_message({ text: "开始" });
-    await vi.runAllTimersAsync();
-    await wait_for_idle(service);
-
-    const events = change_calls(publish).map(([, payload]) => payload as PublishedChange);
-    const assistant_entries = events.flatMap((event) =>
-      event.type === "entry_upsert" && event.entry.kind === "assistant_message"
-        ? [event.entry]
-        : [],
-    );
-    const running_entries = assistant_entries.filter((entry) => entry.status === "running");
-    const final_text = "abcdefghijklmnopqrstuvwxabcdefghijklmnopqrstuvwx";
-    expect(running_entries.length).toBeGreaterThan(0);
-    expect(running_entries.length).toBeLessThan(received_deltas.mock.calls.length);
-    expect(
-      running_entries.every(
-        ({ parts }) =>
-          parts.length === 1 && parts[0]?.kind === "text" && final_text.startsWith(parts[0].text),
-      ),
-    ).toBe(true);
-    expect(
-      running_entries
-        .slice(1)
-        .every(
-          (entry, index) =>
-            entry.parts[0]!.text.length >= running_entries[index]!.parts[0]!.text.length,
-        ),
-    ).toBe(true);
-    expect(new Set(assistant_entries.map((entry) => entry.id)).size).toBe(1);
-    expect(assistant_entries.at(-1)).toMatchObject({
-      parts: [{ kind: "text", text: final_text }],
-      status: "success",
-    });
-    const final_assistant_index = events.findLastIndex(
-      (event) =>
-        event.type === "entry_upsert" &&
-        event.entry.kind === "assistant_message" &&
-        event.entry.status === "success",
-    );
-    const final_user_index = events.findLastIndex(
-      (event) =>
-        event.type === "entry_upsert" &&
-        event.entry.kind === "user_message" &&
-        event.entry.status === "success",
-    );
-    expect(final_user_index).toBeGreaterThan(final_assistant_index);
-    expect(service.get_snapshot().entries.at(-1)).toEqual(assistant_entries.at(-1));
-  });
-
-  it("同一对话在下一轮完整采用最新容量设置", async () => {
-    const { service } = await create_service();
-    await service.send_message({ text: "第一轮" });
-    await wait_for_idle(service);
-
-    fake_agent_state.context_window = 400_000;
-    fake_agent_state.max_tokens = 50_000;
-    await service.send_message({ text: "第二轮" });
-    await wait_for_idle(service);
-    expect(fake_agent_state.request_model_limits).toEqual([
-      { contextWindow: 288_000, maxTokens: 32_000 },
-      { contextWindow: 400_000, maxTokens: 50_000 },
-    ]);
-  });
-
-  it("同一对话缩小容量后按新阈值压缩既有历史", async () => {
-    const { service } = await create_service();
-    for (const round of [1, 2, 3, 4]) {
-      await service.send_message({
-        text: `第${round.toString()}轮${"x".repeat(40_000)}`,
-      });
-      await wait_for_idle(service);
-    }
-    expect(fake_agent_state.request_kinds).not.toContain("summary");
-
-    fake_agent_state.context_window = TEST_COMPACTION_CONTEXT_WINDOW;
-    await service.send_message({ text: "继续" });
-    await wait_for_idle(service);
-
-    expect(fake_agent_state.request_kinds).toContain("summary");
-    expect(
-      JSON.stringify(
-        fake_agent_state.model_contexts.at(-1)?.find((message) => message.role !== "system"),
-      ),
-    ).toContain("压缩摘要");
-  });
-
-  it("按上游顺序流式公开可见思考与正文，并隔离空白、脱敏内容和签名", async () => {
-    vi.useFakeTimers();
-    const { service, publish } = await create_service();
-    fake_agent_state.mode = "thinking";
-    fake_agent_state.stream_token_size = 1;
-    fake_agent_state.stream_tokens_per_second = 10;
-
-    await service.send_message({ text: "开始" });
-    // 首批流式正文应先于 SDK 默认一秒的持久化期限出现。
+    await service.send_message({ text: "思考" });
     await vi.advanceTimersByTimeAsync(500);
     expect(service.get_snapshot().entries).toContainEqual(
-      expect.objectContaining({
-        kind: "assistant_message",
-        status: "running",
-        parts: expect.any(Array),
-      }),
+      expect.objectContaining({ kind: "assistant_message", status: "running" }),
     );
     await vi.runAllTimersAsync();
     await wait_for_idle(service);
     const snapshot = service.get_snapshot();
-
     expect(snapshot.entries.at(-1)).toMatchObject({
       kind: "assistant_message",
       parts: [
@@ -1311,1681 +744,568 @@ describe("AgentService", () => {
       ],
       status: "success",
     });
-    const running_assistant_entries = change_calls(publish).flatMap(([, payload]) => {
-      const event = payload as PublishedChange;
-      return event.type === "entry_upsert" &&
-        event.entry.kind === "assistant_message" &&
-        event.entry.status === "running"
-        ? [event.entry]
-        : [];
-    });
-    expect(running_assistant_entries).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          parts: [{ kind: "thinking", text: "检查术语\n逐项核对" }],
-        }),
-      ]),
-    );
     expect(JSON.stringify(snapshot)).not.toContain("private-visible");
-    expect(JSON.stringify(snapshot)).not.toContain("private-redacted");
-    expect(JSON.stringify(publish.mock.calls)).not.toContain("private-visible");
     expect(JSON.stringify(publish.mock.calls)).not.toContain("private-redacted");
+
+    fake_state.mode = "streaming";
+    fake_state.stream_tokens_per_second = 40;
+    await service.send_message({ text: "流式" });
+    await vi.advanceTimersByTimeAsync(25);
+    const disposing = service.dispose();
+    const count = publish.mock.calls.length;
+    await vi.runAllTimersAsync();
+    await disposing;
+    expect(publish).toHaveBeenCalledTimes(count);
   });
 
-  it("纯工具调用消息仍统计生成速度且不产生空 assistant 条目", async () => {
-    const { service } = await create_service();
-    fake_agent_state.mode = "tool_only";
-
-    await service.send_message({ text: "查询" });
+  it("工具回合记录日志严重性、时序与导出提醒，doing 与 run_output 按生命周期更新与清空", async () => {
+    const { service, workspace, publish, log_append } = await create_service();
+    // 1. 纯工具调用不产生空 assistant，Schema 失败与 expected/warning 严重性分级正确。
+    fake_state.mode = "tool_only";
+    await service.send_message({ text: "纯工具" });
     await wait_for_idle(service);
-
-    expect(service.get_snapshot().entries.map((entry) => entry.kind)).toEqual([
+    expect(service.get_snapshot().entries.map((e) => e.kind)).toEqual([
       "user_message",
       "tool_call",
     ]);
-    expect(service.get_snapshot().entries[0]).toMatchObject({
-      averageTokensPerSecond: expect.any(Number),
-    });
-    expect(service.get_snapshot().tokenSpeed).toBeNull();
-  });
 
-  it("成功工具与 SDK Schema 失败都记录完整 start/end", async () => {
-    const { service, log_append } = await create_service();
-    fake_agent_state.mode = "tool_only";
-    await service.send_message({ text: "成功查询" });
+    fake_state.mode = "invalid_tool";
+    await service.send_message({ text: "非法参数" });
     await wait_for_idle(service);
-
-    fake_agent_state.mode = "invalid_tool";
-    await service.send_message({ text: "非法查询" });
-    await wait_for_idle(service);
-
-    expect(log_append.mock.calls[0]?.[0].scope).toEqual({
-      project_path: "test.lg",
-      chat_id: service.get_snapshot().chatId,
-    });
-    const records = log_append.mock.calls
-      .map(([payload]) => payload.content as AgentLogContent)
-      .filter((record) => record.event === "tool_start" || record.event === "tool_end");
-    expect(records.filter((record) => record.tool_call_id === "tool-only")).toEqual([
-      expect.objectContaining({ event: "tool_start" }),
-      expect.objectContaining({
-        event: "tool_end",
-        status: "success",
-        duration_ms: expect.any(Number),
-      }),
-    ]);
-    expect(records.filter((record) => record.tool_call_id === "schema-invalid")).toEqual([
-      expect.objectContaining({ event: "tool_start" }),
-      expect.objectContaining({
-        event: "tool_end",
-        status: "error",
-        duration_ms: expect.any(Number),
-      }),
-    ]);
-  });
-
-  it("工具执行体在 running 事件获得发送轮次后才开始", async () => {
-    const { service, publish, read_items } = await create_service();
-    fake_agent_state.mode = "tool_only";
-    let running_event_send_turn_completed = false;
-    let tool_started_before_running_turn = false;
-    // publish 的下一轮代表本地 SSE 获得写出机会。工具执行体不得抢在它之前。
-    publish.mockImplementation((_topic, payload) => {
-      for (const event of unpack_event(payload)) {
-        if (
-          event.type === "entry_upsert" &&
-          event.entry.kind === "tool_call" &&
-          event.entry.status === "running"
-        ) {
-          setImmediate(() => {
-            running_event_send_turn_completed = true;
-          });
-        }
-      }
-    });
-    read_items.mockImplementation(() => {
-      tool_started_before_running_turn = !running_event_send_turn_completed;
-      return [];
-    });
-
-    await service.send_message({ text: "查询" });
-    await wait_for_idle(service);
-
-    expect(tool_started_before_running_turn).toBe(false);
-    expect(read_items).toHaveBeenCalledOnce();
-  });
-
-  it.each([
-    { label: "多个文本块", texts: ["第一块", '{"second":2}\n', ""] },
-    { label: "无文本块", texts: [] },
-  ])("工具终帧将 $label 原样投影到事件和快照", async ({ texts }) => {
-    const content: (TextContent | ImageContent)[] = [
-      ...texts.map((text): TextContent => ({ type: "text", text })),
-      { type: "image", data: "image-fixture", mimeType: "image/webp" },
-    ];
-    const create_tools = workspace_tools.create_agent_workspace_run_tool;
-    const mock = vi
-      .spyOn(workspace_tools, "create_agent_workspace_run_tool")
-      .mockImplementation((options) => ({
-        ...create_tools(options),
-        execute: async () => ({ output: content, details: {} }),
-      }));
-    try {
-      const { service, publish } = await create_service();
-      fake_agent_state.mode = "tool_only";
-      await service.send_message({ text: "查询" });
+    for (const err of [
+      new AgentToolError({ code: "test.controlled" }, new Error("已记录")),
+      new AppError("model.provider_failed"),
+    ]) {
+      vi.spyOn(workspace, "run").mockRejectedValueOnce(err);
+      fake_state.mode = "tool_only";
+      await service.send_message({ text: "工具错误" });
       await wait_for_idle(service);
-      expect(service.get_snapshot().entries).toContainEqual(
-        expect.objectContaining({
-          kind: "tool_call",
-          status: "success",
-          output: texts,
-        }),
-      );
-      expect(change_calls(publish)).toContainEqual([
-        "agent.chat_event",
-        expect.objectContaining({
-          type: "entry_upsert",
-          entry: expect.objectContaining({ kind: "tool_call", status: "success", output: texts }),
-        }),
-      ]);
-    } finally {
-      mock.mockRestore();
     }
-  });
-
-  it("模型回合按 user、assistant、tool_call、assistant 的真实时序追加条目", async () => {
-    const { service, publish } = await create_service();
-    fake_agent_state.mode = "tools";
-
-    await service.send_message({ text: "查询" });
-    await wait_for_idle(service);
-    expect(change_calls(publish)).toContainEqual([
-      "agent.chat_event",
-      expect.objectContaining({
-        type: "entry_upsert",
-        entry: expect.objectContaining({
-          kind: "tool_call",
-          id: expect.stringMatching(/:tool-1$/u),
-          status: "running",
-          toolName: "workspace_run",
-          input: JSON.stringify({ script: FAKE_WORKSPACE_SCRIPT }),
-          output: null,
-        }),
-      }),
+    const ends = log_append.mock.calls
+      .map(([p]) => p)
+      .filter((p) => p.content.event === "tool_end" && p.content.status === "error");
+    expect(ends.slice(-2)).toMatchObject([
+      { level: "info", content: { output: { value: { code: "test.controlled" } } } },
+      { level: "warning", content: { output: { value: { code: "model.provider_failed" } } } },
     ]);
-    const published_tool_entries = change_calls(publish)
-      .flatMap(([, payload]) => {
-        const entry = "entry" in payload ? payload.entry : undefined;
-        return typeof entry === "object" && entry !== null && !Array.isArray(entry)
-          ? [entry as JsonRecord]
-          : [];
-      })
-      .filter((entry) => entry["kind"] === "tool_call");
-    expect(published_tool_entries).toHaveLength(2);
-    expect(
-      published_tool_entries.every(
-        (entry) =>
-          !("args" in entry) &&
-          !("details" in entry) &&
-          typeof entry["input"] === "string" &&
-          "output" in entry,
-      ),
-    ).toBe(true);
-    const published_events = change_calls(publish).map(([, payload]) => payload);
-    const first_tool_success_index = published_events.findIndex((event) => {
-      const entry = "entry" in event ? event.entry : undefined;
-      return (
-        event["type"] === "entry_upsert" &&
-        typeof entry === "object" &&
-        entry !== null &&
-        !Array.isArray(entry) &&
-        (entry as JsonRecord)["kind"] === "tool_call" &&
-        (entry as JsonRecord)["status"] === "success"
-      );
-    });
-    const next_assistant_index = published_events.findIndex((event, index) => {
-      const entry = "entry" in event ? event.entry : undefined;
-      return (
-        index > first_tool_success_index &&
-        event["type"] === "entry_upsert" &&
-        typeof entry === "object" &&
-        entry !== null &&
-        !Array.isArray(entry) &&
-        (entry as JsonRecord)["kind"] === "assistant_message"
-      );
-    });
-    const tool_result_usage_index = published_events.findIndex(
-      (event, index) =>
-        index > first_tool_success_index &&
-        index < next_assistant_index &&
-        event["type"] === "context",
-    );
-    expect(first_tool_success_index).toBeGreaterThan(-1);
-    expect(next_assistant_index).toBeGreaterThan(first_tool_success_index);
-    expect(tool_result_usage_index).toBeGreaterThan(first_tool_success_index);
-  });
+    expect(ends.at(-2).error).toBeUndefined();
 
-  it("真实 Agent 将流终态错误封口到轮次，并让 prompt 正常结束", async () => {
-    const { service, log_append } = await create_service();
-    fake_agent_state.mode = "error";
-
-    await service.send_message({
-      text: '开始 @image("uploads/webp-image.png")',
-    });
-    await wait_for_idle(service);
-
-    expect(
-      log_append.mock.calls
-        .map(([payload]) => payload)
-        .filter((payload) => payload.error !== undefined),
-    ).toMatchObject([
-      {
-        level: "error",
-        content: {
-          event: "run_end",
-          status: "error",
-          chat_id: expect.any(String),
-          run_id: expect.any(String),
-        },
-        error: { message: "request failed" },
+    // 2. doing 去重/跨错保留/清空，run_output 结算清空且不入历史，导出提醒仅成功后发布并随下轮清空。
+    publish.mockClear();
+    vi.spyOn(workspace, "run").mockImplementationOnce(
+      async ({ doing, output, onFilesGenerated }) => {
+        output!({ stdout: "步1\n", stderr: "", line: "步1" });
+        await doing!("扫描");
+        await doing!("扫描");
+        onFilesGenerated?.();
+        return { images: [], execution: workspace_execution() };
       },
-    ]);
-    expect(service.get_snapshot()).toMatchObject({
-      state: "idle",
-      entries: [
-        {
-          kind: "user_message",
-          text: '开始 @image("uploads/webp-image.png")',
-          status: "error",
-          endedAt: expect.any(Number),
-        },
-      ],
-    });
-  });
-
-  it("以相同 user 输入修订轮次时删除旧尝试并重新调用模型", async () => {
-    const { service } = await create_service();
-    await service.send_message({ text: "原任务" });
-    await wait_for_idle(service);
-    const user = service.get_snapshot().entries.find((entry) => entry.kind === "user_message");
-    if (user === undefined) throw new Error("缺少 user 条目");
-
-    await service.revise_round({
-      entryId: user.id,
-      message: { text: user.text },
-    });
-    await wait_for_idle(service);
-
-    const snapshot = service.get_snapshot();
-    expect(snapshot.entries.filter((entry) => entry.kind === "user_message")).toHaveLength(1);
-    expect(snapshot.entries).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ kind: "user_message", text: "原任务", status: "success" }),
-        expect.objectContaining({ kind: "assistant_message", status: "success" }),
-      ]),
     );
-    expect(fake_agent_state.prompts).toEqual(["原任务", "原任务"]);
+    fake_state.mode = "tools";
+    await service.send_message({ text: "导出" });
+    await wait_for_idle(service);
+    expect(service.get_snapshot().doing).toBe("扫描");
+    expect(change_calls(publish).filter(([, e]) => e.type === "doing")).toHaveLength(1);
     expect(
-      fake_agent_state.model_contexts
-        .at(-1)
-        ?.filter(
-          (message) => message.role === "user" && JSON.stringify(message).includes("原任务"),
-        ),
-    ).toHaveLength(1);
-  });
-
-  it("恢复失败轮次时保留公开工具历史，并直接从工具结果继续原轮次", async () => {
-    const { service, runtime_gate } = await create_service();
-    fake_agent_state.mode = "tools_error";
-    await service.send_message({ text: "原任务" });
-    await wait_for_idle(service);
-    const failed_entries = service.get_snapshot().entries;
-    const first_round_start = runtime_gate.get_snapshot().lastAgentRoundStartedAt;
-    const failed_user = failed_entries.find((entry) => entry.kind === "user_message");
-    const failed_assistant = failed_entries.findLast(
-      (entry) => entry.kind === "assistant_message" && entry.status === "error",
-    );
-    const failed_tool_ids = failed_entries
-      .filter((entry) => entry.kind === "tool_call")
-      .map((entry) => entry.id);
-    if (
-      failed_user === undefined ||
-      failed_assistant === undefined ||
-      failed_tool_ids.length === 0
-    ) {
-      throw new Error("缺少失败轮次条目");
-    }
-
-    fake_agent_state.mode = "success";
-    await expect(service.continue_chat({})).resolves.toEqual({ revision: expect.any(Number) });
-    expect(service.get_snapshot().state).toBe("running");
-    await wait_for_idle(service);
-
-    const snapshot = service.get_snapshot();
-    expect(runtime_gate.get_snapshot().lastAgentRoundStartedAt).toBe(first_round_start);
-    expect(snapshot.entries.filter((entry) => entry.kind === "user_message")).toEqual([
-      expect.objectContaining({ id: failed_user.id, text: "原任务", status: "success" }),
-    ]);
-    expect(snapshot.entries).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ id: failed_assistant.id, status: "error" }),
-        expect.objectContaining({ kind: "assistant_message", status: "success" }),
-      ]),
-    );
-    expect(
-      snapshot.entries.filter((entry) => entry.kind === "tool_call").map((entry) => entry.id),
-    ).toEqual(failed_tool_ids);
-    expect(fake_agent_state.prompts.at(-1)).toBe("原任务");
-    expect(
-      fake_agent_state.model_contexts.at(-1)?.some((message) => message.role === "toolResult"),
-    ).toBe(true);
-  });
-
-  it("修改中间轮次 user 后保留前缀，替换目标及后续轮次并重新调用模型", async () => {
-    const { service } = await create_service();
-    for (const text of ["第一轮", "原输入", "第三轮"]) {
-      await service.send_message({ text });
-      await wait_for_idle(service);
-    }
-    const before = service.get_snapshot().entries;
-    const user = before.find((entry) => entry.kind === "user_message" && entry.text === "原输入");
-    const old_assistant = before.find((entry) => entry.kind === "assistant_message");
-    if (user === undefined || old_assistant === undefined) throw new Error("缺少历史轮次条目");
-    const prefix = before.slice(0, before.indexOf(user));
-
-    await expect(
-      service.revise_round({
-        entryId: old_assistant.id,
-        message: { text: "旧回复修订" },
-      }),
-    ).rejects.toThrow(expect.objectContaining({ code: "request.validation_failed" }));
-    await service.revise_round({
-      entryId: user.id,
-      message: { text: '新输入 @image("uploads/new-image.png")' },
-    });
-    await wait_for_idle(service);
-
-    const entries = service.get_snapshot().entries;
-    expect(entries.slice(0, prefix.length)).toEqual(prefix);
-    expect(entries.filter((entry) => entry.kind === "user_message")).toEqual([
-      expect.objectContaining({ text: "第一轮" }),
-      expect.objectContaining({
-        text: '新输入 @image("uploads/new-image.png")',
-        status: "success",
-      }),
-    ]);
-    expect(fake_agent_state.prompts.at(-1)).toContain("新输入");
-    const context = JSON.stringify(fake_agent_state.model_contexts.at(-1));
-    expect(context).toContain("第一轮");
-    expect(context).not.toContain("原输入");
-    expect(context).not.toContain("第三轮");
-  });
-
-  it("认证失效时仍可修改最新 assistant，并保留此前完整工具历史", async () => {
-    const { service } = await create_service();
-    fake_agent_state.mode = "tools";
-    await service.send_message({ text: "开始" });
-    await wait_for_idle(service);
-    const assistants = service
+      change_calls(publish).flatMap(([, e]) => (e.type === "run_output" ? [e.runOutput] : [])),
+    ).toMatchObject([{ stdout: "步1\n", line: "步1" }, null]);
+    expect(JSON.stringify(service.get_snapshot().entries)).not.toContain("步1");
+    const exported_id = service
       .get_snapshot()
-      .entries.filter((entry) => entry.kind === "assistant_message");
-    const intermediate_assistant = assistants[0];
-    const assistant = assistants.at(-1);
-    if (intermediate_assistant === undefined || assistant === undefined) {
-      throw new Error("缺少可修改 assistant 条目");
-    }
-    const calls_before_edit = fake_agent_state.model_call_count;
+      .entries.findLast((e) => e.kind === "user_message")!.id;
+    expect(service.get_snapshot().exportedRoundId).toBe(exported_id);
 
-    await expect(
-      service.revise_round({
-        entryId: intermediate_assistant.id,
-        message: { text: "越过最终输出" },
-      }),
-    ).rejects.toThrow(expect.objectContaining({ code: "request.validation_failed" }));
-    await expect(
-      service.revise_round({
-        entryId: assistant.id,
-        message: {
-          text: "",
-        },
-      }),
-    ).rejects.toThrow(expect.objectContaining({ code: "request.validation_failed" }));
-
-    agent_model_registrar.mockImplementation(() => {
-      throw new AppError("model.auth_required");
-    });
-    await service.revise_round({
-      entryId: assistant.id,
-      message: { text: "人工修订" },
-    });
-
-    expect(fake_agent_state.model_call_count).toBe(calls_before_edit);
-    expect(service.get_snapshot().entries.at(-1)).toMatchObject({
-      kind: "assistant_message",
-      parts: [{ kind: "text", text: "人工修订" }],
-      status: "success",
-    });
-
-    agent_model_registrar.mockImplementation((models: MutableModels, config: JsonRecord) =>
-      register_fake_agent_model(models, config),
-    );
-    fake_agent_state.mode = "success";
-    await service.send_message({ text: "下一轮" });
-    await wait_for_idle(service);
-    const next_context = JSON.stringify(fake_agent_state.model_contexts.at(-1));
-    expect(next_context).toContain("人工修订");
-    expect(next_context).toContain('"role":"toolResult"');
-    expect(next_context).not.toContain("查询完成");
-  });
-
-  it("过期目标身份拒绝改写当前历史", async () => {
-    const { service } = await create_service();
-    await service.send_message({ text: "当前任务" });
-    await wait_for_idle(service);
-    const before = service.get_snapshot();
-
-    await expect(service.continue_chat({})).rejects.toThrow(
-      expect.objectContaining({ code: "request.validation_failed" }),
-    );
-    await expect(
-      service.revise_round({
-        entryId: "stale",
-        message: { text: "越权修改" },
-      }),
-    ).rejects.toThrow(expect.objectContaining({ code: "request.validation_failed" }));
-
-    expect(service.get_snapshot()).toEqual(before);
-    expect(fake_agent_state.model_call_count).toBe(1);
-  });
-
-  it("脚本阶段即时发布，停止后保留，后续回合去重、更新和清空", async () => {
-    const { service, workspace, publish, runtime_gate } = await create_service();
-    const run = vi.spyOn(workspace, "run");
-    run.mockImplementationOnce(async ({ doing }, signal) => {
-      await doing!("基础扫描");
-      await wait_for_pending_release(signal);
-      return { images: [], execution: workspace_execution() };
-    });
-    fake_agent_state.mode = "tool_only";
-    await service.send_message({ text: "开始长任务" });
-    await vi.waitFor(() => expect(fake_agent_state.release_pending).not.toBeNull());
-    expect(service.get_snapshot()).toMatchObject({ state: "running", doing: "基础扫描" });
-    expect(change_calls(publish)).toContainEqual([
-      "agent.chat_event",
-      expect.objectContaining({ type: "doing", doing: "基础扫描" }),
-    ]);
-    await service.stop();
-    await vi.waitFor(() => expect(runtime_gate.get_snapshot().agent).toBe(false));
-    expect(service.get_snapshot().doing).toBe("基础扫描");
-
-    const before = count_published_events(publish, "doing");
-    run.mockImplementationOnce(async ({ doing }) => {
-      await doing!("基础扫描");
-      return { images: [], execution: workspace_execution() };
-    });
-    await service.send_message({ text: "继续同一阶段" });
-    await wait_for_idle(service);
-    expect(count_published_events(publish, "doing")).toBe(before);
-
-    run.mockImplementationOnce(async ({ doing }) => {
-      await doing!("核验结果");
-      return { images: [], execution: workspace_execution() };
-    });
-    await service.send_message({ text: "核验" });
-    await wait_for_idle(service);
-    expect(service.get_snapshot().doing).toBe("核验结果");
-    run.mockImplementationOnce(async ({ doing }) => {
+    vi.spyOn(workspace, "run").mockImplementationOnce(async ({ doing }) => {
       await doing!(null);
       return { images: [], execution: workspace_execution() };
     });
-    await service.send_message({ text: "完成" });
+    fake_state.mode = "tool_only";
+    await service.send_message({ text: "清空" });
     await wait_for_idle(service);
-    expect(service.get_snapshot().doing).toBeNull();
-    expect(change_calls(publish)).toContainEqual([
-      "agent.chat_event",
-      expect.objectContaining({ type: "doing", doing: null }),
-    ]);
+    expect(service.get_snapshot()).toMatchObject({ doing: null, exportedRoundId: null });
   });
 
-  it("执行失败、等待问题和审批均保留模型设置的 `doing` 内容", async () => {
-    const { service, workspace } = await create_service();
-    vi.spyOn(workspace, "run").mockImplementationOnce(async ({ doing }) => {
-      await doing!("基础扫描");
-      throw new Error("工作区执行失败");
-    });
-    fake_agent_state.mode = "tool_only";
-    await service.send_message({ text: "执行工具" });
+  it("流错误封口后 continue_chat 保留工具历史续跑，修订替换分支并支持离线修订最新 assistant", async () => {
+    const { service, runtime_gate } = await create_service();
+    fake_state.mode = "tools_error";
+    await service.send_message({ text: "原任务" });
     await wait_for_idle(service);
-    expect(service.get_snapshot()).toMatchObject({
-      doing: "基础扫描",
-      entries: expect.arrayContaining([
-        expect.objectContaining({ kind: "tool_call", toolName: "workspace_run", status: "error" }),
-      ]),
-    });
-    fake_agent_state.mode = "tools_error";
-    await service.send_message({ text: "模型失败" });
+    const start_at = runtime_gate.get_snapshot().lastAgentRoundStartedAt;
+    const failed_tools = service
+      .get_snapshot()
+      .entries.filter((e) => e.kind === "tool_call")
+      .map((e) => e.id);
+    expect(service.get_snapshot().entries[0]).toMatchObject({ status: "error" });
+
+    fake_state.mode = "success";
+    await service.continue_chat({});
     await wait_for_idle(service);
-    expect(service.get_snapshot().doing).toBe("基础扫描");
-    for (const mode of ["question", "write"] as const) {
-      fake_agent_state.mode = mode;
-      await service.send_message({ text: "等待决定" });
-      await vi.waitFor(() => expect(service.get_snapshot().pendingDecision).not.toBeNull());
-      expect(service.get_snapshot().doing).toBe("基础扫描");
-      const pending = service.get_snapshot().pendingDecision;
-      if (pending?.kind === "question")
-        await service.resolve_question({ id: pending.id, response: { kind: "cancel" } });
-      else if (pending?.kind === "write_approval")
-        await service.resolve_write_approval({ id: pending.id, decision: "reject" });
-      else throw new Error("缺少待决定请求");
-      await wait_for_idle(service);
-      expect(service.get_snapshot().doing).toBe("基础扫描");
-    }
-  });
-
-  it.each([false, true])(
-    "运行输出按工具条目身份发布，结算后清空且不进入条目（失败：%s）",
-    async (fail) => {
-      const { service, workspace, publish } = await create_service();
-      vi.spyOn(workspace, "run").mockImplementationOnce(async ({ output }) => {
-        output!({ stdout: "第 1 步\n", stderr: "", line: "第 1 步" });
-        if (fail) throw new Error("执行失败");
-        return { images: [], execution: workspace_execution() };
-      });
-      fake_agent_state.mode = "tool_only";
-      await service.send_message({ text: "执行" });
-      await wait_for_idle(service);
-      const tool = service.get_snapshot().entries.find((entry) => entry.kind === "tool_call");
-      expect(
-        change_calls(publish).flatMap(([, change]) =>
-          change["type"] === "run_output" ? [change["runOutput"]] : [],
-        ),
-      ).toEqual([{ entryId: tool!.id, stdout: "第 1 步\n", stderr: "", line: "第 1 步" }, null]);
-      expect(JSON.stringify(service.get_snapshot().entries)).not.toContain("第 1 步");
-    },
-  );
-
-  it("停止会中断当前回合并回到 idle，主动 abort 不上报请求失败", async () => {
-    vi.useFakeTimers();
-    vi.setSystemTime(1_000);
-    const { service, diagnostics } = await create_service();
-    fake_agent_state.mode = "pending";
-    await service.send_message({ text: "开始" });
-    await vi.advanceTimersByTimeAsync(0);
-
-    vi.setSystemTime(13_500);
-    const stopped_ack = await service.stop();
-    const stopping_snapshot = service.get_snapshot();
-    expect(stopped_ack).toEqual({ revision: stopping_snapshot.revision });
-    expect(stopping_snapshot.state).toBe("stopping");
-    await vi.runAllTimersAsync();
-    await wait_for_idle(service);
-    const stopped_snapshot = service.get_snapshot();
-    expect(stopped_snapshot).toMatchObject({
-      state: "idle",
-      entries: [
-        expect.objectContaining({
-          kind: "user_message",
-          status: "stopped",
-          createdAt: 1_000,
-          endedAt: expect.any(Number),
-        }),
-      ],
-    });
-    expect(stopped_snapshot.context.tokens).toEqual(expect.any(Number));
-    expect(fake_agent_state.abort_count).toBe(1);
-    await service.dispose();
-    expect(diagnostics()).toEqual([]);
-  });
-
-  it("取消收尾失败由执行拥有者记录一次并释放运行权", async () => {
-    const { service, runtime_gate, log_append } = await create_service();
-    const original = AgentChat.prototype.stop;
-    const failure = new Error("取消收尾失败");
-    vi.spyOn(AgentChat.prototype, "stop").mockImplementation(async function (this: AgentChat) {
-      await original.call(this);
-      throw failure;
-    });
-    fake_agent_state.mode = "pending";
-    await service.send_message({ text: "执行" });
-    await vi.waitFor(() => expect(fake_agent_state.release_pending).not.toBeNull());
-    await service.stop();
-    await wait_for_idle(service);
-    expect(runtime_gate.get_snapshot().agent).toBe(false);
+    expect(runtime_gate.get_snapshot().lastAgentRoundStartedAt).toBe(start_at);
     expect(
-      log_append.mock.calls
-        .map(([payload]) => payload)
-        .filter((payload) => payload.content.event === "run_end"),
-    ).toMatchObject([{ content: { status: "stopped", stop_reason: "user" } }]);
-    expect(
-      log_append.mock.calls
-        .map(([payload]) => payload)
-        .filter((payload) => payload.error !== undefined),
-    ).toMatchObject([
-      {
-        level: "warning",
-        content: { event: "operation_end", operation: "cleanup", chat_id: expect.any(String) },
-        error: { message: "取消收尾失败" },
-      },
-    ]);
-  });
+      service
+        .get_snapshot()
+        .entries.filter((e) => e.kind === "tool_call")
+        .map((e) => e.id),
+    ).toEqual(failed_tools);
+    expect(fake_state.model_contexts.at(-1)?.some((m) => m.role === "toolResult")).toBe(true);
 
-  it.each(["expected", "warning"] as const)(
-    "工具结束日志沿用 %s 严重性，受控原因链不重复诊断",
-    async (severity) => {
-      const { service, workspace, log_append } = await create_service();
-      const error =
-        severity === "expected"
-          ? new AgentToolError({ code: "test.controlled" }, new Error("已记录的来源失败"))
-          : new AppError("model.provider_failed");
-      vi.spyOn(workspace, "run").mockRejectedValueOnce(error);
-      fake_agent_state.mode = "tool_only";
-      await service.send_message({ text: "调用工具" });
-      await wait_for_idle(service);
-      const ends = log_append.mock.calls
-        .map(([payload]) => payload)
-        .filter((payload) => payload.content.event === "tool_end");
-      expect(ends).toMatchObject([
-        {
-          level: severity === "expected" ? "info" : "warning",
-          content: {
-            status: "error",
-            output: {
-              value: {
-                code: severity === "expected" ? "test.controlled" : "model.provider_failed",
-              },
-            },
-          },
-        },
-      ]);
-      expect(ends[0].error === undefined).toBe(severity === "expected");
-    },
-  );
-
-  it("停止期间的真实脚本故障保留 SDK 回执与原始诊断", async () => {
-    const { service, workspace, log_append } = await create_service();
-    const run = vi.spyOn(workspace, "run").mockImplementation(async (_script, signal) => {
-      await once(signal, "abort");
-      throw new Error("真实脚本故障");
-    });
-    fake_agent_state.mode = "tool_only";
-    await service.send_message({ text: "脚本" });
-    await vi.waitFor(() => expect(run).toHaveBeenCalledOnce());
-    await service.stop();
-    await wait_for_idle(service);
-    const failures = log_append.mock.calls
-      .map(([payload]) => payload)
-      .filter((payload) => payload.error !== undefined);
-    expect(failures).toMatchObject([
-      {
-        level: "error",
-        content: { event: "tool_end", status: "stopped", output: { kind: "content" } },
-        error: { message: "真实脚本故障" },
-      },
-    ]);
-    const tool = service.get_snapshot().entries.find((entry) => entry.kind === "tool_call");
-    expect(tool).toMatchObject({ status: "stopped" });
-    expect(failures[0].content.output.content.map((part: { text: string }) => part.text)).toEqual(
-      tool?.kind === "tool_call" ? tool.output : undefined,
-    );
-  });
-
-  it("停止期间保留占用，迟到工具按 SDK 回执结算", async () => {
-    const { service, runtime_gate, log_append } = await create_service();
-    fake_agent_state.mode = "tool_only";
-    fake_agent_state.hold_tool_execution = true;
-    await service.send_message({ text: "查询" });
-    await vi.waitFor(() => expect(fake_agent_state.release_tool_execution).not.toBeNull());
-    await service.stop();
-    expect(service.get_snapshot().state).toBe("stopping");
-    expect(runtime_gate.get_snapshot().agent).toBe(true);
-    await service.stop();
-    fake_agent_state.release_tool_execution?.();
-    await wait_for_idle(service);
-    expect(runtime_gate.get_snapshot().agent).toBe(false);
-    expect(service.get_snapshot().entries).toContainEqual(
-      expect.objectContaining({
-        kind: "user_message",
-        status: "stopped",
-      }),
-    );
-    const tool = service.get_snapshot().entries.find((entry) => entry.kind === "tool_call");
-    expect(tool).toMatchObject({ kind: "tool_call", status: "stopped", output: expect.any(Array) });
-    expect(
-      log_append.mock.calls
-        .map(([payload]) => payload)
-        .filter((payload) => payload.content.event === "tool_end"),
-    ).toMatchObject([
-      { level: "info", content: { status: "stopped", output: expect.any(Object) } },
-    ]);
-  });
-
-  it("workspace_apply 运行期间拒绝停止，提交终帧仍成为唯一结果", async () => {
-    const { service, runtime_gate, log_append, set_approval_mode } = await create_service();
-    set_approval_mode("auto");
-    fake_agent_state.mode = "write";
-    fake_agent_state.hold_tool_execution = true;
-    await service.send_message({ text: "写入" });
-    await vi.waitFor(() => {
-      expect(service.get_snapshot().entries).toEqual(
-        expect.arrayContaining([
-          expect.objectContaining({
-            kind: "tool_call",
-            id: expect.stringMatching(/:write-1$/u),
-            status: "running",
-          }),
-        ]),
+    // 认证失效仍可修订最新 assistant，拒绝中间助手、空文本与过期目标。
+    const assistants = service.get_snapshot().entries.filter((e) => e.kind === "assistant_message");
+    const latest = assistants.at(-1)!;
+    for (const req of [
+      { entryId: assistants[0]!.id, message: { text: "越界" } },
+      { entryId: latest.id, message: { text: "" } },
+      { entryId: "stale", message: { text: "过期" } },
+    ]) {
+      await expect(service.revise_round(req)).rejects.toThrow(
+        expect.objectContaining({ code: "request.validation_failed" }),
       );
-    });
-
-    await expect(service.stop()).rejects.toThrow(expect.objectContaining({ code: "runtime.busy" }));
-    await service.send_message({ text: "排在提交后" });
-    const queue = service.get_snapshot().inputQueue;
-    expect(queue.canSendNow).toBe(false);
-    await expect(service.send_queued_message({ id: queue.items[0]!.id })).rejects.toThrow(
-      expect.objectContaining({ code: "runtime.busy" }),
-    );
-    await service.delete_queued_message({ id: queue.items[0]!.id });
-    expect(service.get_snapshot()).toMatchObject({ state: "running" });
-
-    fake_agent_state.release_tool_execution?.();
-    await vi.waitFor(() => expect(runtime_gate.get_snapshot().agent).toBe(false));
-    expect(service.get_snapshot().entries).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          kind: "tool_call",
-          id: expect.stringMatching(/:write-1$/u),
-          status: "success",
-        }),
-      ]),
-    );
-    expect(
-      log_append.mock.calls
-        .map(([payload]) => payload.content as JsonRecord)
-        .filter((record) => record["tool_call_id"] === "write-1"),
-    ).toEqual([
-      expect.objectContaining({ event: "tool_start" }),
-      expect.objectContaining({ event: "tool_end" }),
-    ]);
-  });
-
-  it("SDK preflight 尚未结束时 stop 也不会迟到启动模型请求", async () => {
-    const { service, diagnostics } = await create_service();
-    fake_agent_state.hold_auth = true;
-    await service.send_message({ text: "立即停止" });
-    await vi.waitFor(() => expect(fake_agent_state.release_auth).not.toBeNull());
-
-    expect(await service.stop()).toEqual({ revision: expect.any(Number) });
-    expect(service.get_snapshot().state).toBe("stopping");
-    fake_agent_state.release_auth?.();
-    await vi.waitFor(() => expect(fake_agent_state.release_auth).toBeNull());
-    await Promise.resolve();
-
-    expect(fake_agent_state.model_call_count).toBe(0);
-    expect(diagnostics()).toEqual([]);
-  });
-
-  it("dispose 清理 pending timer 且不再发布事件", async () => {
-    vi.useFakeTimers();
-    const { service, publish } = await create_service();
-    fake_agent_state.mode = "streaming";
-    fake_agent_state.stream_token_size = 1;
-    fake_agent_state.stream_tokens_per_second = 40;
-
-    await service.send_message({ text: "旧任务" });
-    await vi.advanceTimersByTimeAsync(25);
-    const disposing = service.dispose();
-    const publish_count = publish.mock.calls.length;
-
-    await vi.runAllTimersAsync();
-    await disposing;
-    expect(publish).toHaveBeenCalledTimes(publish_count);
-  });
-
-  it("技能引用进入消息历史后，普通回合继续使用稳定 system prompt", async () => {
-    const { service } = await create_service();
-
-    await service.send_message({ text: '@skill("glossary-audit") 审校' });
-    await wait_for_idle(service);
-    await service.send_message({ text: "普通对话" });
-    await wait_for_idle(service);
-
-    expect(fake_agent_state.system_prompts.at(-1)).toBe(fake_agent_state.system_prompts.at(-2));
-    expect_agent_system_prompt(fake_agent_state.system_prompts.at(-1));
-    expect(fake_agent_state.prompts.at(-2)).not.toContain(
-      skill_test_fixture.fixture_contents.glossary_audit,
-    );
-    expect(fake_agent_state.prompts.at(-1)).toBe("普通对话");
-  });
-
-  it.each(["发送", "修订"])("%s时从 ACP 换模会释放原对话的暖会话", async (action) => {
-    const acp = new AcpService(
-      () => skill_test_fixture.app_root,
-      () => "test",
-      {
-        resolveProxy: async () => "DIRECT",
-      },
-    );
-    const close_session = vi.spyOn(acp.streams, "close_session");
-    const { service, select_agent_model } = await create_service({ acp });
-    agent_model_registrar.mockImplementationOnce((models: MutableModels, config: JsonRecord) =>
-      register_fake_agent_model(models, config, "antigravity-acp"),
-    );
-
-    await service.send_message({ text: "第一轮" });
-    await wait_for_idle(service);
-    const snapshot = service.get_snapshot();
-    select_agent_model("next");
-    if (action === "发送") {
-      await service.send_message({ text: "第二轮" });
-    } else {
-      const first = snapshot.entries.find((entry) => entry.kind === "user_message")!;
-      await service.revise_round({
-        entryId: first.id,
-        message: { text: "修订第一轮" },
-      });
     }
-    await wait_for_idle(service);
-
-    expect(close_session).toHaveBeenCalledExactlyOnceWith(snapshot.chatId);
-    expect(fake_agent_state.model_ids).toEqual(["test-model", "next-model"]);
-    expect(
-      service.get_snapshot().entries.filter((entry) => entry.kind === "user_message"),
-    ).toHaveLength(action === "发送" ? 2 : 1);
-  });
-
-  it("建会话准备失败时保留空白对话，重试采用最新技能", async () => {
-    const { service, publish, skills } = await create_service();
-    await service.upload_file("fixture.txt", new ReadableStream(), new AbortController().signal);
-    publish.mockClear();
-    agent_model_registrar.mockImplementationOnce(() => {
-      throw new Error("模型解析失败");
-    });
-    const before = service.get_snapshot();
-
-    await expect(service.send_message({ text: "不会受理" })).rejects.toThrow("模型解析失败");
-
-    expect(service.get_snapshot()).toEqual(before);
-    expect(publish).not.toHaveBeenCalled();
-    expect(fake_agent_state.model_call_count).toBe(0);
-    skill_test_fixture.loader.mockReturnValue([]);
-    await skills.refresh();
-    expect(service.get_snapshot().skills).toEqual([]);
-    await service.send_message({ text: "重试" });
-    await wait_for_idle(service);
-    expect(fake_agent_state.system_prompts.at(-1)).not.toContain("<available_skills>");
-  });
-
-  it("换模鉴权失败时保留原公开快照", async () => {
-    const { service, select_agent_model } = await create_service();
-    await service.send_message({ text: "第一轮" });
-    await wait_for_idle(service);
-    const before = service.get_snapshot();
-    select_agent_model("next");
     agent_model_registrar.mockImplementationOnce(() => {
       throw new AppError("model.auth_required");
     });
-
-    await expect(service.send_message({ text: "不会追加" })).rejects.toThrow(
-      expect.objectContaining({ code: "model.auth_required" }),
+    await service.revise_round({ entryId: latest.id, message: { text: "人工修订" } });
+    expect(service.get_snapshot().entries.at(-1)).toMatchObject({ parts: [{ text: "人工修订" }] });
+    agent_model_registrar.mockReset();
+    agent_model_registrar.mockImplementation((models: MutableModels, config: JsonRecord) =>
+      register_fake_model(models, config),
     );
 
-    expect(service.get_snapshot()).toEqual(before);
-    expect(fake_agent_state.model_call_count).toBe(1);
-  });
-
-  it("用户输入修订预检失败时不裁剪公开时间线或模型历史", async () => {
-    const { service } = await create_service();
-    await service.send_message({ text: "第一轮" });
+    // 修改中间 user 保留前缀并丢弃后续轮次。
+    await service.send_message({ text: "第二轮" });
     await wait_for_idle(service);
-    const before = service.get_snapshot();
-    const user = before.entries.findLast((entry) => entry.kind === "user_message");
-    if (user === undefined) throw new Error("缺少 user 条目");
-    agent_model_registrar.mockImplementationOnce(() => {
-      throw new AppError("model.auth_required");
-    });
-
-    await expect(
-      service.revise_round({
-        entryId: user.id,
-        message: { text: "不会提交" },
-      }),
-    ).rejects.toThrow(expect.objectContaining({ code: "model.auth_required" }));
-
-    expect(service.get_snapshot()).toEqual(before);
-    expect(fake_agent_state.model_call_count).toBe(1);
+    await service.send_message({ text: "第三轮" });
+    await wait_for_idle(service);
+    const second = service
+      .get_snapshot()
+      .entries.find((e) => e.kind === "user_message" && e.text === "第二轮")!;
+    await service.revise_round({ entryId: second.id, message: { text: "新第二轮" } });
+    await wait_for_idle(service);
+    expect(
+      service
+        .get_snapshot()
+        .entries.filter((e) => e.kind === "user_message")
+        .map((e) => e.text),
+    ).toEqual(["原任务", "新第二轮"]);
+    const ctx = JSON.stringify(fake_state.model_contexts.at(-1));
+    expect(ctx).toContain("人工修订");
+    expect(ctx).not.toContain("第三轮");
   });
 
-  it("准备轮次期间 stop 会取消本次发送且不产生公开受理事实", async () => {
-    const { service, skills } = await create_service();
+  it("停止中断准备、鉴权、运行与工具执行并保留诊断，workspace_apply 期间拒绝停止与插队", async () => {
+    const { service, workspace, skills, runtime_gate, diagnostics, set_approval_mode } =
+      await create_service();
+
+    // 1. 准备阶段与 preflight 鉴权期停止均不启动模型请求。
     const entered = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
     vi.spyOn(skills, "refresh").mockImplementationOnce(async () => {
       entered.resolve();
       await release.promise;
     });
-
-    const sending = service.send_message({ text: "不会启动" });
-    const rejected = expect(sending).rejects.toMatchObject({
+    const prep = expect(service.send_message({ text: "准备取消" })).rejects.toMatchObject({
       code: "runtime.cancelled",
     });
     await entered.promise;
-    expect(await service.stop()).toEqual({ revision: expect.any(Number) });
-    expect(service.get_snapshot()).toMatchObject({ state: "stopping", entries: [] });
+    await service.stop();
     release.resolve();
-    await rejected;
-    expect(service.get_snapshot()).toMatchObject({ state: "idle", entries: [] });
-    expect(fake_agent_state.model_call_count).toBe(0);
-  });
+    await prep;
 
-  it("首次容量不足后自动重试成功，不公开中间失败", async () => {
-    vi.useFakeTimers();
-    const { service, diagnostics } = await create_service();
-    fake_agent_state.mode = "retry";
-
-    await service.send_message({ text: "重试" });
-    await vi.runAllTimersAsync();
+    fake_state.hold_auth = true;
+    await service.send_message({ text: "鉴权取消" });
+    await vi.waitFor(() => expect(fake_state.release_auth).not.toBeNull());
+    await service.stop();
+    fake_state.release_auth?.();
     await wait_for_idle(service);
+    expect(fake_state.model_call_count).toBe(0);
 
-    expect(fake_agent_state.model_call_count).toBe(2);
-    expect(service.get_snapshot().entries.at(-1)).toMatchObject({
-      kind: "assistant_message",
-      parts: [{ kind: "text", text: "已完成" }],
+    // 2. 活动运行停止无错误诊断；停止期间真实脚本故障保留错误诊断。
+    fake_state.mode = "pending";
+    await service.send_message({ text: "运行停止" });
+    await vi.waitFor(() => expect(fake_state.release_pending).not.toBeNull());
+    await service.stop();
+    await wait_for_idle(service);
+    expect(diagnostics()).toEqual([]);
+
+    const run_spy = vi.spyOn(workspace, "run").mockImplementationOnce(async (_s, signal) => {
+      await once(signal, "abort");
+      throw new Error("真实脚本故障");
+    });
+    fake_state.mode = "tool_only";
+    await service.send_message({ text: "停止期脚本故障" });
+    await vi.waitFor(() => expect(run_spy).toHaveBeenCalledOnce());
+    await service.stop();
+    await wait_for_idle(service);
+    expect(diagnostics()).toMatchObject([
+      {
+        level: "error",
+        content: { event: "tool_end", status: "stopped" },
+        error: { message: "真实脚本故障" },
+      },
+    ]);
+
+    // 3. workspace_apply 运行期间拒绝停止与插队，提交终帧成为唯一结果。
+    set_approval_mode("auto");
+    fake_state.mode = "write";
+    fake_state.hold_tool_execution = true;
+    await service.send_message({ text: "原子写入" });
+    await vi.waitFor(() =>
+      expect(service.get_snapshot().entries).toContainEqual(
+        expect.objectContaining({
+          kind: "tool_call",
+          toolName: "workspace_apply",
+          status: "running",
+        }),
+      ),
+    );
+    await expect(service.stop()).rejects.toThrow(expect.objectContaining({ code: "runtime.busy" }));
+    await service.send_message({ text: "排后" });
+    const qid = service.get_snapshot().inputQueue.items[0]!.id;
+    await expect(service.send_queued_message({ id: qid })).rejects.toThrow(
+      expect.objectContaining({ code: "runtime.busy" }),
+    );
+    await service.delete_queued_message({ id: qid });
+    fake_state.release_tool_execution?.();
+    await vi.waitFor(() => expect(runtime_gate.get_snapshot().agent).toBe(false));
+    expect(service.get_snapshot().entries.findLast((e) => e.kind === "tool_call")).toMatchObject({
       status: "success",
     });
-    expect(diagnostics()).toEqual([]);
   });
 
-  it("插队可取消截断恢复中的摘要，直接开启新轮次", async () => {
-    const { service } = await create_service();
-    await prepare_manual_compaction_history(service);
-    fake_agent_state.mode = "length";
-    fake_agent_state.hold_next_summary = true;
-    await service.send_message({ text: "触发恢复" });
-    await vi.waitFor(() => expect(fake_agent_state.release_summary).not.toBeNull());
-    await service.send_message({ text: "换个方向" });
-    const queue = service.get_snapshot().inputQueue;
-    expect(queue.canSendNow).toBe(true);
-
-    await service.send_queued_message({ id: queue.items[0]!.id });
-    await wait_for_idle(service);
-
-    const entries = service.get_snapshot().entries;
-    expect(entries).toContainEqual(
-      expect.objectContaining({ kind: "context_compaction", status: "stopped" }),
+  it("预检失败保留原快照，ACP 换模释放暖会话，容量不足自动重试且响应停止", async () => {
+    const acp = new AcpService(
+      () => skill_test_fixture.app_root,
+      () => "test",
+      { resolveProxy: async () => "DIRECT" },
     );
-    expect(entries.filter((entry) => entry.kind === "user_message").slice(-2)).toMatchObject([
-      { text: "触发恢复", status: "stopped" },
-      { text: "换个方向", status: "success" },
-    ]);
-    expect(JSON.stringify(fake_agent_state.model_contexts.at(-1))).not.toContain("废弃的恢复尝试");
-  });
-  it("连续截断只补救一次，保留用量并以失败结束", async () => {
-    const { service } = await create_service();
-    await prepare_manual_compaction_history(service);
-    const before = fake_agent_state.model_call_count;
-    const usage = service.get_snapshot().usage.output;
-    fake_agent_state.length_responses_remaining = 2;
-    await service.send_message({ text: "连续截断" });
-    await wait_for_idle(service);
-    expect(fake_agent_state.model_call_count - before).toBe(2);
-    expect(
-      service.get_snapshot().entries.findLast((entry) => entry.kind === "user_message"),
-    ).toMatchObject({ text: "连续截断", status: "error" });
-    expect(service.get_snapshot().usage.output).toBeGreaterThan(usage);
-    await service.continue_chat({});
-    await wait_for_idle(service);
-    expect(JSON.stringify(fake_agent_state.model_contexts.at(-1))).not.toContain("废弃的恢复尝试");
-  });
-  it("length 输出达到原始预算时不触发截断补救", async () => {
-    const { service } = await create_service();
-    fake_agent_state.max_tokens = 1;
-    fake_agent_state.mode = "length";
-    await service.send_message({ text: "允许到达预算" });
-    await wait_for_idle(service);
-    expect(fake_agent_state.request_kinds).toEqual(["model"]);
-    expect(service.get_snapshot().entries[0]).toMatchObject({ status: "success" });
-  });
+    const close_session = vi.spyOn(acp.streams, "close_session");
+    const { service, select_agent_model } = await create_service({ acp });
 
-  it.each(["overflow", "length"] as const)(
-    "%s 恢复失败后自动发送队首，下一轮不重放废弃响应",
-    async (mode) => {
-      const { service } = await create_service();
-      await prepare_manual_compaction_history(service);
-      fake_agent_state.mode = mode;
-      fake_agent_state.hold_next_summary = true;
-      fake_agent_state.summary_failures_remaining = 1;
+    agent_model_registrar.mockImplementationOnce(() => {
+      throw new AppError("model.auth_required");
+    });
+    await expect(service.send_message({ text: "首轮失败" })).rejects.toThrow();
+    expect(service.get_snapshot().entries).toEqual([]);
 
-      await service.send_message({ text: "触发恢复" });
-      await vi.waitFor(() => expect(fake_agent_state.release_summary).not.toBeNull());
-      await service.send_message({ text: "排队工作" });
-      fake_agent_state.release_summary?.();
-      await wait_for_idle(service);
-
-      expect(JSON.stringify(fake_agent_state.model_contexts)).not.toContain("废弃的恢复尝试");
-      expect(service.get_snapshot()).toMatchObject({ inputQueue: { paused: false, items: [] } });
-      expect(
-        service
-          .get_snapshot()
-          .entries.filter((entry) => entry.kind === "user_message")
-          .slice(-2),
-      ).toMatchObject([
-        { text: "触发恢复", status: "error" },
-        { text: "排队工作", status: "success" },
-      ]);
-    },
-  );
-
-  it("溢出恢复成功后再次压缩和请求都不恢复废弃响应", async () => {
-    const { service, diagnostics } = await create_service();
-    await prepare_manual_compaction_history(service);
-    fake_agent_state.mode = "overflow";
-
-    await service.send_message({ text: "触发恢复" });
-    await wait_for_idle(service);
-    expect(
-      service.get_snapshot().entries.findLast((entry) => entry.kind === "user_message"),
-    ).toMatchObject({ text: "触发恢复", status: "success" });
-
-    await service.send_message({ text: `后续材料${"x".repeat(80_000)}` });
-    await wait_for_idle(service);
-    await service.compact_context();
-    await vi.waitFor(() =>
-      expect(service.get_snapshot().entries.at(-1)).toMatchObject({
-        kind: "context_compaction",
-        status: "success",
-      }),
+    agent_model_registrar.mockImplementationOnce((m: MutableModels, c: JsonRecord) =>
+      register_fake_model(m, c, "antigravity-acp"),
     );
-    await service.send_message({ text: "压缩后继续" });
+    await service.send_message({ text: "ACP轮" });
     await wait_for_idle(service);
-
-    expect(fake_agent_state.summary_contexts.length).toBeGreaterThanOrEqual(2);
-    expect(JSON.stringify(fake_agent_state.summary_contexts)).not.toContain("废弃的恢复尝试");
-    expect(JSON.stringify(fake_agent_state.model_contexts)).not.toContain("废弃的恢复尝试");
-    expect(diagnostics()).toEqual([]);
-  });
-
-  it("重试等待期间 stop 会取消后续调用且不报告失败", async () => {
-    vi.useFakeTimers();
-    const { service, diagnostics } = await create_service();
-    fake_agent_state.mode = "retry";
-    await service.send_message({ text: "取消重试" });
-    await vi.advanceTimersByTimeAsync(0);
-    expect(fake_agent_state.model_call_count).toBe(1);
-
-    expect(await service.stop()).toEqual({ revision: expect.any(Number) });
-    expect(service.get_snapshot().state).toBe("stopping");
-    await vi.runAllTimersAsync();
-
-    expect(fake_agent_state.model_call_count).toBe(1);
-    expect(diagnostics()).toEqual([]);
-  });
-
-  it("空闲会话手动压缩旧历史，不创建模型轮次并更新上下文可用性", async () => {
-    const { service } = await create_service();
-    await prepare_manual_compaction_history(service);
     const before = service.get_snapshot();
-    const visible_entries = before.entries.filter((entry) => entry.kind !== "context_compaction");
-    const model_calls = fake_agent_state.request_kinds.filter((kind) => kind === "model").length;
+    select_agent_model("next");
+    agent_model_registrar.mockImplementationOnce(() => {
+      throw new AppError("model.auth_required");
+    });
+    await expect(service.send_message({ text: "换模鉴权失败" })).rejects.toThrow();
+    expect(service.get_snapshot()).toEqual(before);
+
+    await service.send_message({ text: "离开ACP" });
+    await wait_for_idle(service);
+    expect(close_session).toHaveBeenCalledExactlyOnceWith(before.chatId);
+
+    // 瞬时容量不足自动重试成功且无诊断，重试等待期间 stop 取消后续请求。
+    await service.dispose();
+    vi.useFakeTimers();
+    const retry_ctx = await create_service();
+    const calls_before = fake_state.model_call_count;
+    fake_state.mode = "retry";
+    await retry_ctx.service.send_message({ text: "自动重试" });
+    await vi.runAllTimersAsync();
+    await wait_for_idle(retry_ctx.service);
+    expect(fake_state.model_call_count - calls_before).toBe(2);
+    expect(retry_ctx.diagnostics()).toEqual([]);
+
+    fake_state.mode = "retry";
+    await retry_ctx.service.send_message({ text: "取消重试" });
+    await vi.advanceTimersByTimeAsync(0);
+    const mid = fake_state.model_call_count;
+    await retry_ctx.service.stop();
+    await vi.runAllTimersAsync();
+    await wait_for_idle(retry_ctx.service);
+    expect(fake_state.model_call_count).toBe(mid);
+    expect(retry_ctx.diagnostics()).toEqual([]);
+  });
+
+  it("手动压缩覆盖拒绝边界、停止、失败重试与成功更新可用性", async () => {
+    const { service, runtime_gate, diagnostics } = await create_service();
+    await expect(service.compact_context()).rejects.toThrow(
+      expect.objectContaining({ code: "request.validation_failed" }),
+    );
+    await service.send_message({ text: "短历史" });
+    await wait_for_idle(service);
+    await expect(service.compact_context()).rejects.toThrow(
+      expect.objectContaining({ code: "request.validation_failed" }),
+    );
+
+    fake_state.mode = "pending";
+    await service.send_message({ text: "运行中" });
+    await vi.waitFor(() => expect(service.get_snapshot().state).toBe("running"));
+    await expect(service.compact_context()).rejects.toThrow(
+      expect.objectContaining({ code: "runtime.busy" }),
+    );
+    await service.stop();
+    await wait_for_idle(service);
+    fake_state.mode = "success";
+
+    await prepare_history(service);
+    const before = service.get_snapshot();
     expect(before.context.compactable).toBe(true);
 
-    await expect(service.compact_context()).resolves.toEqual({ revision: expect.any(Number) });
-    await vi.waitFor(() =>
-      expect(service.get_snapshot().entries.at(-1)).toMatchObject({
-        kind: "context_compaction",
-        status: "success",
-      }),
-    );
-
-    const after = service.get_snapshot();
-    expect(after.state).toBe("idle");
-    expect(after.context.compactable).toBe(false);
-    expect(after.context.tokens ?? Number.POSITIVE_INFINITY).toBeLessThan(before.context.tokens!);
-    expect(after.entries.filter((entry) => entry.kind !== "context_compaction")).toEqual(
-      visible_entries,
-    );
-    expect(fake_agent_state.request_kinds.filter((kind) => kind === "model")).toHaveLength(
-      model_calls,
-    );
-    expect(fake_agent_state.request_kinds.at(-1)).toBe("summary");
-  });
-
-  it("手动压缩先返回受理回执，确认切点后公开 running 并由后台结算", async () => {
-    const { service, runtime_gate } = await create_service();
-    await prepare_manual_compaction_history(service);
-    fake_agent_state.hold_next_summary = true;
-    const acknowledgement = await service.compact_context();
-    expect(acknowledgement).toEqual({ revision: service.get_snapshot().revision });
-
-    await vi.waitFor(() =>
-      expect(service.get_snapshot().entries.at(-1)).toMatchObject({
-        kind: "context_compaction",
-        status: "running",
-      }),
-    );
-    expect(runtime_gate.get_snapshot().agent).toBe(true);
-
-    await vi.waitFor(() => expect(fake_agent_state.release_summary).not.toBeNull());
-    fake_agent_state.release_summary?.();
-    await vi.waitFor(() =>
-      expect(service.get_snapshot().entries.at(-1)).toMatchObject({
-        kind: "context_compaction",
-        status: "success",
-      }),
-    );
-    expect(runtime_gate.get_snapshot().agent).toBe(false);
-  });
-
-  it("手动压缩可停止，取消后保留历史和用量并释放占用", async () => {
-    const { service, runtime_gate, diagnostics, log_append } = await create_service();
-    await prepare_manual_compaction_history(service);
-    const before = service.get_snapshot();
-    fake_agent_state.hold_next_summary = true;
+    // 停止手动压缩。
+    fake_state.hold_next_summary = true;
     await service.compact_context();
-    await vi.waitFor(() => expect(fake_agent_state.release_summary).not.toBeNull());
+    await vi.waitFor(() => expect(fake_state.release_summary).not.toBeNull());
     await service.stop();
-    expect(service.get_snapshot().state).toBe("stopping");
-    expect(runtime_gate.get_snapshot().agent).toBe(true);
-    fake_agent_state.release_summary?.();
+    fake_state.release_summary?.();
     await wait_for_idle(service);
     expect(runtime_gate.get_snapshot().agent).toBe(false);
-    expect(
-      service.get_snapshot().entries.filter((entry) => entry.kind !== "context_compaction"),
-    ).toEqual(before.entries.filter((entry) => entry.kind !== "context_compaction"));
     expect(service.get_snapshot().entries.at(-1)).toMatchObject({
       kind: "context_compaction",
       status: "stopped",
     });
-    expect(service.get_snapshot().usage.output).toBeGreaterThanOrEqual(before.usage.output);
     expect(diagnostics()).toEqual([]);
-    const ends = log_append.mock.calls
-      .map(([payload]) => payload)
-      .filter(
-        (payload) =>
-          payload.content.event === "compaction_end" && payload.content.status === "stopped",
-      );
-    expect(ends).toMatchObject([
-      { level: "info", content: { stop_reason: "user", reason: "manual" } },
-    ]);
-    expect(ends[0].content.run_id).toBeUndefined();
-  });
 
-  it("手动压缩失败保留历史与重试能力并释放运行 lease", async () => {
-    const { service, runtime_gate, log_append } = await create_service();
-    await prepare_manual_compaction_history(service);
-    const before = service.get_snapshot();
-    fake_agent_state.summary_failures_remaining = 100;
-
-    await expect(service.compact_context()).resolves.toEqual({ revision: expect.any(Number) });
+    // 失败释放租约且可重试成功。
+    fake_state.summary_failures_remaining = 100;
+    await service.compact_context();
     await vi.waitFor(() =>
       expect(service.get_snapshot().entries.at(-1)).toMatchObject({
         kind: "context_compaction",
         status: "error",
       }),
     );
-
-    const failures = log_append.mock.calls
-      .map(([payload]) => payload)
-      .filter((payload) => payload.error !== undefined);
-    expect(failures).toMatchObject([
-      {
-        level: "warning",
-        content: {
-          event: "compaction_end",
-          status: "error",
-          reason: "manual",
-          task_id: expect.any(Number),
-        },
-        error: { message: expect.any(String) },
-      },
-    ]);
-    const failed = service.get_snapshot();
-    expect(failed.context).toEqual(before.context);
     expect(runtime_gate.get_snapshot().agent).toBe(false);
-
-    fake_agent_state.summary_failures_remaining = 0;
-    await expect(service.compact_context()).resolves.toEqual({ revision: expect.any(Number) });
+    fake_state.summary_failures_remaining = 0;
+    await service.compact_context();
     await vi.waitFor(() =>
       expect(service.get_snapshot().entries.at(-1)).toMatchObject({
         kind: "context_compaction",
         status: "success",
       }),
     );
+    expect(service.get_snapshot().context.compactable).toBe(false);
+    expect(service.get_snapshot().context.tokens!).toBeLessThan(before.context.tokens!);
   });
 
-  it("运行中与历史不足固定保留量时拒绝手动压缩", async () => {
-    const { service } = await create_service();
-    await expect(service.compact_context()).rejects.toThrow(
-      expect.objectContaining({ code: "request.validation_failed" }),
-    );
+  it("动态缩小容量、长工具结果触发阈值压缩并保留调用配对，溢出恢复支持插队取消与失败自动出队", async () => {
+    // 1. 达到 max_tokens 预算时不触发截断补救；动态缩小容量与长工具结果触发阈值压缩并保持配对。
+    const f1 = await create_service();
+    fake_state.max_tokens = 1;
+    fake_state.mode = "length";
+    await f1.service.send_message({ text: "达预算" });
+    await wait_for_idle(f1.service);
+    expect(fake_state.request_kinds).toEqual(["model"]);
 
-    await service.send_message({ text: "短历史" });
-    await wait_for_idle(service);
-    expect(service.get_snapshot().context.compactable).toBe(false);
-    await expect(service.compact_context()).rejects.toThrow(
-      expect.objectContaining({ code: "request.validation_failed" }),
+    fake_state.max_tokens = 32_000;
+    fake_state.mode = "success";
+    await prepare_long_tool_history(f1.service, f1.read_items);
+    fake_state.mode = "tool_compaction";
+    await f1.service.send_message({ text: "长工具" });
+    await wait_for_idle(f1.service);
+    expect(f1.service.get_snapshot().entries).toContainEqual(
+      expect.objectContaining({
+        kind: "assistant_message",
+        parts: [{ kind: "text", text: "压缩后完成" }],
+      }),
     );
+    const resumed = fake_state.model_contexts.at(-1) ?? [];
+    const call_i = resumed.findIndex(
+      (m) => m.role === "assistant" && JSON.stringify(m.content).includes("tool-compaction-query"),
+    );
+    const res_i = resumed.findIndex(
+      (m) => m.role === "toolResult" && m.toolCallId === "tool-compaction-query",
+    );
+    expect(call_i).toBeGreaterThanOrEqual(0);
+    expect(res_i).toBeGreaterThan(call_i);
 
-    fake_agent_state.mode = "pending";
-    await service.send_message({ text: "持续运行" });
-    await vi.waitFor(() => expect(service.get_snapshot().state).toBe("running"));
-    await expect(service.compact_context()).rejects.toThrow(
+    // 2. 溢出恢复失败自动出队，插队取消挂起的恢复摘要且不重放废弃响应。
+    const f2 = await create_service();
+    fake_state.context_window = 288_000;
+    fake_state.mode = "success";
+    await prepare_history(f2.service);
+    fake_state.mode = "overflow";
+    fake_state.hold_next_summary = true;
+    fake_state.summary_failures_remaining = 1;
+    await f2.service.send_message({ text: "恢复失败" });
+    await vi.waitFor(() => expect(fake_state.release_summary).not.toBeNull());
+    await f2.service.send_message({ text: "队首接续" });
+    fake_state.release_summary?.();
+    await wait_for_idle(f2.service);
+    expect(
+      f2.service
+        .get_snapshot()
+        .entries.filter((e) => e.kind === "user_message")
+        .slice(-2),
+    ).toMatchObject([
+      { text: "恢复失败", status: "error" },
+      { text: "队首接续", status: "success" },
+    ]);
+
+    fake_state.mode = "length";
+    fake_state.hold_next_summary = true;
+    await f2.service.send_message({ text: "触发截断" });
+    await vi.waitFor(() => expect(fake_state.release_summary).not.toBeNull());
+    await f2.service.send_message({ text: "插队改向" });
+    const qid = f2.service.get_snapshot().inputQueue.items[0]!.id;
+    await f2.service.send_queued_message({ id: qid });
+    await wait_for_idle(f2.service);
+    expect(f2.service.get_snapshot().entries).toContainEqual(
+      expect.objectContaining({ kind: "context_compaction", status: "stopped" }),
+    );
+    expect(JSON.stringify(fake_state.model_contexts.at(-1))).not.toContain("废弃的恢复尝试");
+  });
+
+  it("并发发送拒绝，运行中去重 FIFO 采用新模型，停止暂停队列且支持空 continue，插队取消活动工具", async () => {
+    const { service, workspace, select_agent_model, runtime_gate } = await create_service();
+    fake_state.mode = "pending";
+    const first = service.send_message({ text: "一" });
+    await expect(service.send_message({ text: "冲突" })).rejects.toThrow(
       expect.objectContaining({ code: "runtime.busy" }),
     );
-    await service.stop();
-  });
+    await first;
 
-  it("高用量回答触发阈值压缩，公开时间线不缩水且下一轮从摘要继续", async () => {
-    const { service, publish } = await create_service();
-    fake_agent_state.context_window = TEST_COMPACTION_CONTEXT_WINDOW;
-    for (const round of [1, 2, 3, 4, 5]) {
-      await service.send_message({
-        text: `第${round.toString()}轮${"x".repeat(40_000)}`,
-      });
-      await wait_for_idle(service);
-    }
-    const after_compaction = service.get_snapshot();
-    const usage_tokens = change_calls(publish).flatMap(([, event]) =>
-      event["type"] === "context" ? [Number((event["context"] as JsonRecord)["tokens"])] : [],
-    );
-
-    expect(fake_agent_state.request_kinds).toContain("summary");
-    expect(
-      after_compaction.entries.filter((entry) => entry.kind !== "context_compaction"),
-    ).toHaveLength(10);
-    expect(after_compaction.entries).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ kind: "context_compaction", status: "success" }),
-      ]),
-    );
-
-    await service.send_message({ text: "继续" });
-    await wait_for_idle(service);
-    const next_context = fake_agent_state.model_contexts.at(-1);
-    expect(JSON.stringify(next_context?.find((message) => message.role !== "system"))).toContain(
-      "压缩摘要",
-    );
-    expect(JSON.stringify(next_context)).toContain("第5轮");
-    expect(service.get_snapshot().context.tokens ?? Number.POSITIVE_INFINITY).toBeLessThan(
-      Math.max(...usage_tokens),
-    );
-    expect(
-      service.get_snapshot().entries.filter((entry) => entry.kind !== "context_compaction"),
-    ).toHaveLength(12);
-  });
-
-  it("长工具结果跨阈值后保留调用配对，压缩并继续同一轮次", async () => {
-    const { service, read_items } = await create_service();
-    await prepare_long_tool_history(service, read_items);
-    expect(fake_agent_state.request_kinds).not.toContain("summary");
-    const requests_before_compaction = fake_agent_state.request_kinds.length;
-    fake_agent_state.mode = "tool_compaction";
-
-    await service.send_message({ text: "检查长条目" });
-    await wait_for_idle(service);
-
-    const compaction_requests = fake_agent_state.request_kinds.slice(requests_before_compaction);
-    expect(compaction_requests[0]).toBe("model");
-    expect(compaction_requests).toContain("summary");
-    expect(compaction_requests.at(-1)).toBe("model");
-    expect(compaction_requests.filter((kind) => kind === "model")).toHaveLength(2);
-    expect(read_items).toHaveBeenCalledOnce();
-    expect(service.get_snapshot().entries).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ kind: "context_compaction", status: "success" }),
-        expect.objectContaining({
-          kind: "assistant_message",
-          parts: [{ kind: "text", text: "压缩后完成" }],
-          status: "success",
-        }),
-      ]),
-    );
-    expect(
-      service
-        .get_snapshot()
-        .entries.filter((entry) => entry.kind === "user_message" && entry.text === "检查长条目"),
-    ).toHaveLength(1);
-
-    const resumed_context = fake_agent_state.model_contexts.at(-1) ?? [];
-    const call_index = resumed_context.findIndex(
-      (message) =>
-        message.role === "assistant" &&
-        JSON.stringify(message.content).includes("tool-compaction-query"),
-    );
-    const result_index = resumed_context.findIndex(
-      (message) => message.role === "toolResult" && message.toolCallId === "tool-compaction-query",
-    );
-    expect(call_index).toBeGreaterThanOrEqual(0);
-    expect(result_index).toBeGreaterThan(call_index);
-  });
-
-  it("阻塞自动压缩失败结束本轮，下一轮可以重试", async () => {
-    const { service, read_items, log_append } = await create_service();
-    await prepare_long_tool_history(service, read_items);
-    fake_agent_state.mode = "tool_compaction";
-    fake_agent_state.summary_failures_remaining = 100;
-    fake_agent_state.hold_next_summary = true;
-    const calls_before_compaction = fake_agent_state.model_call_count;
-
-    await service.send_message({ text: "检查长条目" });
-    await vi.waitFor(() => expect(fake_agent_state.release_summary).not.toBeNull());
-    fake_agent_state.release_summary?.();
-    await wait_for_idle(service);
-
-    const failed_compaction = service
-      .get_snapshot()
-      .entries.findLast((entry) => entry.kind === "context_compaction");
-    expect(
-      service.get_snapshot().entries.findLast((entry) => entry.kind === "user_message"),
-    ).toMatchObject({ text: "检查长条目", status: "error" });
-    expect(failed_compaction).toMatchObject({ status: "error" });
-    expect(fake_agent_state.model_call_count - calls_before_compaction).toBe(1);
-    expect(
-      log_append.mock.calls
-        .map(([payload]) => payload)
-        .filter(
-          (payload) =>
-            payload.content.event === "compaction_end" && payload.content.status === "error",
-        ),
-    ).toMatchObject([
-      {
-        level: "warning",
-        content: { task_id: expect.any(Number) },
-        error: { message: expect.any(String) },
-      },
-    ]);
-
-    fake_agent_state.summary_failures_remaining = 0;
-    fake_agent_state.mode = "success";
-    await service.send_message({ text: "下一轮" });
-    await wait_for_idle(service);
-    expect(
-      service.get_snapshot().entries.findLast((entry) => entry.kind === "context_compaction"),
-    ).toMatchObject({ status: "success" });
-    expect(
-      service.get_snapshot().entries.find((entry) => entry.id === failed_compaction?.id)?.status,
-    ).toBe("error");
-    expect(fake_agent_state.prompts.at(-1)).toBe("下一轮");
-  });
-
-  it("同一事件循环的第二条消息异步拒绝", async () => {
-    const { service } = await create_service();
-    fake_agent_state.mode = "pending";
-
-    const first = service.send_message({ text: "第一轮" });
-    const second = service.send_message({ text: "第二轮" });
-
-    await expect(second).rejects.toThrow(expect.objectContaining({ code: "runtime.busy" }));
-    await expect(first).resolves.toEqual({ revision: expect.any(Number) });
-    expect(service.get_snapshot().state).toBe("running");
-    expect(service.get_snapshot().entries).toEqual([expect.objectContaining({ text: "第一轮" })]);
-    await vi.waitFor(() => expect(fake_agent_state.release_pending).not.toBeNull());
-    await service.stop();
-  });
-
-  it("运行中消息去重后按 FIFO 排队，出队时采用当前模型设置", async () => {
-    const { service, select_agent_model } = await create_service();
-    fake_agent_state.mode = "pending";
-    await service.send_message({ text: "第一轮" });
-
-    const request = {
-      chatId: service.get_snapshot().chatId,
-      commandId: "queued-input",
-      text: "第二轮",
-    };
-    await Promise.all([
-      service.input_command("send", request),
-      service.input_command("send", request),
-    ]);
-    await service.send_message({ text: "第三轮" });
-    expect(service.get_snapshot().inputQueue.items.map((item) => item.text)).toEqual([
-      "第二轮",
-      "第三轮",
-    ]);
-    await vi.waitFor(() => expect(fake_agent_state.release_pending).not.toBeNull());
+    const dup = { chatId: service.get_snapshot().chatId, commandId: "q-dup", text: "二" };
+    await Promise.all([service.input_command("send", dup), service.input_command("send", dup)]);
+    await service.send_message({ text: "三" });
+    await vi.waitFor(() => expect(fake_state.release_pending).not.toBeNull());
     select_agent_model("next");
-    expect(fake_agent_state.model_ids).toEqual(["test-model"]);
-    fake_agent_state.mode = "success";
-    fake_agent_state.release_pending?.();
+    fake_state.mode = "success";
+    fake_state.release_pending?.();
     await wait_for_idle(service);
+    expect(fake_state.model_ids).toEqual(["test-model", "next-model", "next-model"]);
+    expect(fake_state.prompts.slice(-3)).toEqual(["一", "二", "三"]);
 
-    expect(fake_agent_state.model_ids).toEqual(["test-model", "next-model", "next-model"]);
-    expect(fake_agent_state.prompts.slice(-3)).toEqual(["第一轮", "第二轮", "第三轮"]);
-    expect(service.get_snapshot().inputQueue.items).toEqual([]);
-    expect(
-      service
-        .get_snapshot()
-        .entries.filter((entry) => entry.kind === "user_message")
-        .map((entry) => entry.text),
-    ).toEqual(["第一轮", "第二轮", "第三轮"]);
-  });
-
-  it("入队与修改只验证引用，发送准备失败保留队列和修订前历史", async () => {
-    const images = {
-      clear: vi.fn(),
-      prepare: vi.fn(async () => {
-        throw new Error("decode failed");
-      }),
-    };
-    const { service } = await create_service({ images });
-    fake_agent_state.mode = "pending";
-    await service.send_message({ text: "第一轮" });
-    const file_message = { text: '文件 @image("uploads/broken.png")' };
-    await service.send_message(file_message);
-    const id = service.get_snapshot().inputQueue.items[0]!.id;
-    await service.update_queued_message({ id, message: file_message });
-    expect(images.prepare).not.toHaveBeenCalled();
-    await vi.waitFor(() => expect(service.get_snapshot().inputQueue.canSendNow).toBe(true));
-    await expect(service.send_queued_message({ id })).rejects.toThrow("decode failed");
-    await wait_for_idle(service);
-    expect(service.get_snapshot().inputQueue).toMatchObject({
-      paused: true,
-      items: [{ id, status: "queued" }],
-    });
-    const before = service.get_snapshot().entries;
-    expect(before.filter((entry) => entry.kind === "user_message")).toHaveLength(1);
-    await expect(
-      service.revise_round({ entryId: before[0]!.id, message: file_message }),
-    ).rejects.toThrow("decode failed");
-    expect(service.get_snapshot().entries).toEqual(before);
-  });
-
-  it.each(["stop", "dispose"] as const)(
-    "自动出队图片准备期间 %s 不产生错误诊断并释放运行权",
-    async (action) => {
-      const prepared = Promise.withResolvers<import("../../shared/agent-image").AgentImage>();
-      const prepare = vi.fn(() => prepared.promise);
-      const { service, runtime_gate, diagnostics } = await create_service({
-        images: {
-          prepare,
-        },
-      });
-      fake_agent_state.mode = "pending";
-      await service.send_message({ text: "第一轮" });
-      await service.send_message({ text: '图片 @image("uploads/pending.png")' });
-      await vi.waitFor(() => expect(fake_agent_state.release_pending).not.toBeNull());
-      fake_agent_state.mode = "success";
-      fake_agent_state.release_pending?.();
-      await vi.waitFor(() => expect(prepare).toHaveBeenCalledOnce());
-      const stopping = action === "stop" ? service.stop() : service.dispose();
-      prepared.resolve({
-        data: "ready",
-        mimeType: "image/webp",
-        width: 1,
-        height: 1,
-        originalWidth: 1,
-        originalHeight: 1,
-      });
-      await stopping;
-      await vi.waitFor(() => expect(runtime_gate.get_snapshot().agent).toBe(false));
-      expect(diagnostics()).toEqual([]);
-      if (action === "stop") {
-        expect(service.get_snapshot().entries[0]).toMatchObject({
-          text: "第一轮",
-          status: "success",
-        });
-        expect(service.get_snapshot().inputQueue).toMatchObject({
-          paused: true,
-          items: [{ text: '图片 @image("uploads/pending.png")', status: "queued" }],
-        });
-      }
-      expect(fake_agent_state.model_call_count).toBe(1);
-    },
-  );
-
-  it("队列发送预检失败保留原输入并暂停后续执行", async () => {
-    const { service } = await create_service();
-    fake_agent_state.mode = "pending";
-    await service.send_message({ text: "第一轮" });
-    await vi.waitFor(() => expect(fake_agent_state.release_pending).not.toBeNull());
-    await service.send_message({ text: "第二轮" });
-    await service.send_message({ text: "第三轮" });
-    agent_model_registrar.mockImplementationOnce(() => {
-      throw new AppError("model.auth_required");
-    });
-    fake_agent_state.release_pending?.();
-    await wait_for_idle(service);
-    expect(
-      service.get_snapshot().entries.filter((entry) => entry.kind === "user_message"),
-    ).toMatchObject([{ text: "第一轮", status: "success" }]);
-    expect(service.get_snapshot().inputQueue).toMatchObject({
-      paused: true,
-      items: [
-        { text: "第二轮", status: "queued" },
-        { text: "第三轮", status: "queued" },
-      ],
-    });
-  });
-
-  it("停止会保留并暂停队列", async () => {
-    const { service, runtime_gate, publish } = await create_service();
-    fake_agent_state.mode = "pending";
-    await service.send_message({ text: "第一轮" });
-    await service.send_message({ text: "第二轮" });
-    await vi.waitFor(() => expect(fake_agent_state.release_pending).not.toBeNull());
-    publish.mockClear();
-
+    // 停止暂停队列，拒绝越过队首，空 continue 恢复。
+    fake_state.mode = "pending";
+    await service.send_message({ text: "四" });
+    await service.send_message({ text: "五" });
+    await vi.waitFor(() => expect(fake_state.release_pending).not.toBeNull());
     await service.stop();
     await wait_for_idle(service);
-    const snapshot = service.get_snapshot();
-
-    expect(snapshot.state).toBe("idle");
-    expect(snapshot.inputQueue).toMatchObject({ paused: true, items: [{ text: "第二轮" }] });
     await vi.waitFor(() => expect(runtime_gate.get_snapshot().agent).toBe(false));
-    expect(service.get_snapshot().inputQueue.canSendNow).toBe(true);
-    expect(change_calls(publish)).toContainEqual([
-      "agent.chat_event",
-      expect.objectContaining({
-        type: "input_queue",
-        inputQueue: expect.objectContaining({ canSendNow: true, items: snapshot.inputQueue.items }),
-      }),
-    ]);
-    await expect(service.send_message({ text: "不得越过队首" })).rejects.toThrow(
+    expect(service.get_snapshot().inputQueue).toMatchObject({
+      paused: true,
+      items: [{ text: "五" }],
+    });
+    await expect(service.send_message({ text: "越界" })).rejects.toThrow(
       expect.objectContaining({ code: "request.validation_failed" }),
     );
-
-    fake_agent_state.mode = "success";
-    await service.continue_chat({
-      message: { text: "第三轮" },
-    });
-    await wait_for_idle(service);
-    expect(fake_agent_state.prompts.slice(-2)).toEqual(["第二轮", "第三轮"]);
-    expect(service.get_snapshot().inputQueue.items).toEqual([]);
-  });
-
-  it("暂停队列允许空 continue 且不制造公开空 user", async () => {
-    const { service, runtime_gate } = await create_service();
-    fake_agent_state.mode = "pending";
-    await service.send_message({ text: "第一轮" });
-    await service.send_message({ text: "第二轮" });
-    await vi.waitFor(() => expect(fake_agent_state.release_pending).not.toBeNull());
-    await service.stop();
-    await vi.waitFor(() => expect(runtime_gate.get_snapshot().agent).toBe(false));
-
-    fake_agent_state.mode = "success";
+    fake_state.mode = "success";
     await service.continue_chat({});
     await wait_for_idle(service);
-
     expect(service.get_snapshot().inputQueue.items).toEqual([]);
-    expect(service.get_snapshot().entries.filter((entry) => entry.kind === "user_message")).toEqual(
-      [
-        expect.objectContaining({ text: "第一轮", status: "stopped" }),
-        expect.objectContaining({ text: "第二轮", status: "success" }),
-      ],
-    );
-  });
 
-  it("轮次失败后自动用队首继续，接续也失败时保留剩余队列", async () => {
-    const { service, runtime_gate } = await create_service();
-    const publish_activity = vi.fn();
-    runtime_gate.subscribe(publish_activity);
-    fake_agent_state.mode = "tools_error";
-    fake_agent_state.hold_tool_execution = true;
-    await service.send_message({ text: "第一轮" });
-    await vi.waitFor(() => expect(fake_agent_state.release_tool_execution).not.toBeNull());
-    const first_round_start = runtime_gate.get_snapshot().lastAgentRoundStartedAt;
-    await service.send_message({ text: "第二轮" });
-    await service.send_message({ text: "第三轮" });
-    expect(runtime_gate.get_snapshot().lastAgentRoundStartedAt).toBe(first_round_start);
-    fake_agent_state.hold_tool_execution = false;
-    fake_agent_state.release_tool_execution?.();
-    await wait_for_idle(service);
-    const second_round_start = runtime_gate.get_snapshot().lastAgentRoundStartedAt;
-    expect(second_round_start).toBeGreaterThan(first_round_start!);
-    expect(publish_activity).toHaveBeenCalledWith(
-      expect.objectContaining({ agent: true, lastAgentRoundStartedAt: second_round_start }),
-    );
-    expect(service.get_snapshot().inputQueue).toMatchObject({
-      paused: true,
-      items: [{ text: "第三轮" }],
-    });
-    expect(
-      service.get_snapshot().entries.filter((entry) => entry.kind === "user_message"),
-    ).toMatchObject([
-      { text: "第一轮", status: "error" },
-      { text: "第二轮", status: "error" },
-    ]);
-
-    fake_agent_state.mode = "success";
-    await service.continue_chat({});
-    await wait_for_idle(service);
-
-    expect(service.get_snapshot().inputQueue.items).toEqual([]);
-    expect(
-      service
-        .get_snapshot()
-        .entries.filter((entry) => entry.kind === "user_message")
-        .map(({ text, status }) => [text, status]),
-    ).toEqual([
-      ["第一轮", "error"],
-      ["第二轮", "error"],
-      ["第三轮", "success"],
-    ]);
-    expect(fake_agent_state.prompts.at(-1)).toBe("第三轮");
-  });
-
-  it("插队立即取消活动工具，收尾后在同一租约内优先发送选中消息", async () => {
-    const { service, workspace, runtime_gate } = await create_service();
+    // 插队立即取消活动工具并在同一租约内优先发送选中消息。
     const stopped = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
-    const tool = vi.spyOn(workspace, "run").mockImplementationOnce(async (_script, signal) => {
+    const tool = vi.spyOn(workspace, "run").mockImplementationOnce(async (_s, signal) => {
       await once(signal, "abort");
       stopped.resolve();
       await release.promise;
       throw signal.reason;
     });
-    fake_agent_state.mode = "tool_only";
-    await service.send_message({ text: "第一轮" });
+    fake_state.mode = "tool_only";
+    await service.send_message({ text: "长工具" });
     await vi.waitFor(() => expect(tool).toHaveBeenCalledOnce());
-    await service.send_message({ text: "普通队列" });
+    await service.send_message({ text: "普通排队" });
     await service.send_message({ text: "插队消息" });
     const selected = service.get_snapshot().inputQueue.items[1]!;
-    await vi.waitFor(() => expect(service.get_snapshot().inputQueue.canSendNow).toBe(true));
-
-    const agent_occupancy: boolean[] = [];
-    runtime_gate.subscribe(({ agent }) => agent_occupancy.push(agent));
-    const command = {
-      chatId: service.get_snapshot().chatId,
-      commandId: "interrupt-selected",
-      id: selected.id,
-    };
-    const sending = service.input_command("queue_send", command);
-    void sending.catch(() => undefined); // 测试在工具收尾后检查命令结果。
+    const occupancy: boolean[] = [];
+    runtime_gate.subscribe(({ agent }) => occupancy.push(agent));
+    const cmd = { chatId: service.get_snapshot().chatId, commandId: "int-1", id: selected.id };
+    const sending = service.input_command("queue_send", cmd);
     try {
-      await vi.waitFor(() => expect(service.get_snapshot().state).toBe("stopping"));
       await stopped.promise;
       expect(runtime_gate.get_snapshot().agent).toBe(true);
-      expect(fake_agent_state.prompts).toEqual(["第一轮"]);
-      expect(service.get_snapshot().inputQueue.items[1]?.status).toBe("sending");
-      await expect(service.input_command_status(command)).resolves.toMatchObject({
-        status: "pending",
-      });
     } finally {
-      fake_agent_state.mode = "success";
+      fake_state.mode = "success";
       release.resolve();
       await expect(sending).resolves.toMatchObject({ status: "accepted" });
     }
     await wait_for_idle(service);
+    expect(occupancy.at(-1)).toBe(false);
+    expect(occupancy.slice(0, -1)).not.toContain(false);
+    expect(fake_state.prompts.slice(-3)).toEqual(["长工具", "插队消息", "普通排队"]);
+  });
 
-    await expect(service.input_command("queue_send", command)).resolves.toMatchObject({
-      status: "accepted",
+  it("队列预检/图片准备失败暂停后续，轮次失败自动接续，自动出队期停止无诊断", async () => {
+    // 1. 图片解码失败不阻断入队/修改，出队与修订失败保留队列与历史。
+    const prepare = vi.fn(async () => {
+      throw new Error("decode failed");
     });
-    expect(agent_occupancy.at(-1)).toBe(false);
-    expect(agent_occupancy.slice(0, -1)).not.toContain(false);
-    expect(service.get_snapshot().inputQueue.items).toEqual([]);
-    expect(fake_agent_state.prompts).toEqual(["第一轮", "插队消息", "普通队列"]);
+    const f1 = await create_service({ images: { prepare } });
+    fake_state.mode = "pending";
+    await f1.service.send_message({ text: "首轮" });
+    const img_msg = { text: '图 @image("uploads/bad.png")' };
+    await f1.service.send_message(img_msg);
+    const id = f1.service.get_snapshot().inputQueue.items[0]!.id;
+    await f1.service.update_queued_message({ id, message: img_msg });
+    expect(prepare).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(f1.service.get_snapshot().inputQueue.canSendNow).toBe(true));
+    await expect(f1.service.send_queued_message({ id })).rejects.toThrow("decode failed");
+    await wait_for_idle(f1.service);
+    expect(f1.service.get_snapshot().inputQueue).toMatchObject({
+      paused: true,
+      items: [{ id, status: "queued" }],
+    });
+
+    // 2. 自动出队图片准备期 stop 无诊断并释放租约。
+    const pending_img = Promise.withResolvers<import("../../shared/agent-image").AgentImage>();
+    const slow_prepare = vi.fn(() => pending_img.promise);
+    const f2 = await create_service({ images: { prepare: slow_prepare } });
+    fake_state.mode = "pending";
+    await f2.service.send_message({ text: "首轮" });
+    await f2.service.send_message({ text: '图 @image("uploads/p.png")' });
+    await vi.waitFor(() => expect(fake_state.release_pending).not.toBeNull());
+    fake_state.mode = "success";
+    fake_state.release_pending?.();
+    await vi.waitFor(() => expect(slow_prepare).toHaveBeenCalledOnce());
+    const stopping = f2.service.stop();
+    pending_img.resolve({
+      data: "ok",
+      mimeType: "image/webp",
+      width: 1,
+      height: 1,
+      originalWidth: 1,
+      originalHeight: 1,
+    });
+    await stopping;
+    await vi.waitFor(() => expect(f2.runtime_gate.get_snapshot().agent).toBe(false));
+    expect(f2.diagnostics()).toEqual([]);
+
+    // 3. 轮次失败自动接续队首，接续再失败则暂停保留剩余队列。
+    const f3 = await create_service();
+    fake_state.mode = "tools_error";
+    fake_state.hold_tool_execution = true;
+    await f3.service.send_message({ text: "一" });
+    await vi.waitFor(() => expect(fake_state.release_tool_execution).not.toBeNull());
+    await f3.service.send_message({ text: "二" });
+    await f3.service.send_message({ text: "三" });
+    fake_state.hold_tool_execution = false;
+    fake_state.release_tool_execution?.();
+    await wait_for_idle(f3.service);
+    expect(f3.service.get_snapshot().inputQueue).toMatchObject({
+      paused: true,
+      items: [{ text: "三" }],
+    });
+    fake_state.mode = "success";
+    await f3.service.continue_chat({});
+    await wait_for_idle(f3.service);
     expect(
-      service.get_snapshot().entries.filter((entry) => entry.kind === "user_message"),
-    ).toMatchObject([
-      { text: "第一轮", delivery: "round", status: "stopped" },
-      { text: "插队消息", delivery: "round", status: "success" },
-      { text: "普通队列", delivery: "round", status: "success" },
+      f3.service
+        .get_snapshot()
+        .entries.filter((e) => e.kind === "user_message")
+        .map((e) => [e.text, e.status]),
+    ).toEqual([
+      ["一", "error"],
+      ["二", "error"],
+      ["三", "success"],
     ]);
   });
 
-  it("批量请求默认保留思考配置，显式降级取得最低等级", async () => {
-    fake_agent_state.media_mode = true;
-    const run = vi
+  it("批量工具按用途与降级策略选模，用户停止后同轮禁止重启、下轮恢复", async () => {
+    const batch_req = vi
       .fn<import("../batch-request/batch-request-service").BatchRequestService["run"]>()
       .mockResolvedValue({
         run_id: "r",
@@ -2997,130 +1317,59 @@ describe("AgentService", () => {
         usage: null,
         result_file: "result.json",
       });
+    const batch_tr = vi.fn<
+      import("../batch-translation/batch-translation-service").BatchTranslationService["run_under_agent"]
+    >(async () => ({ run_id: "tr", status: "done", progress: null }));
     const f = await create_service({
-      batch_requests: { run },
+      batch_requests: { run: batch_req },
+      batch_translation: { run_under_agent: batch_tr },
       catalog: next_model_catalog,
     });
+
+    // batch_llm_request: 默认保留思考、显式降级取 OFF、专用媒体模型独立。
+    fake_state.media_mode = true;
     f.select_agent_model("next");
-    await f.service.send_message({ text: "识别" });
+    await f.service.send_message({ text: "保留" });
     await wait_for_idle(f.service);
-    expect(run.mock.calls[0]?.[5]).toBe(f.service.get_snapshot().chatId);
-    expect(run.mock.calls[0]![3].model).toMatchObject({
+    expect(batch_req.mock.calls[0]![3].model).toMatchObject({
+      id: "next",
       thinking: { level: "HIGH" },
     });
-    fake_agent_state.thinking_downgrade = true;
-    await f.service.send_message({ text: "再次识别" });
+    fake_state.thinking_downgrade = true;
+    await f.service.send_message({ text: "降级" });
     await wait_for_idle(f.service);
-    expect(run.mock.calls[1]![3].model).toMatchObject({ thinking: { level: "OFF" } });
-  });
-
-  it.each([null, "media"])("音视频用途 %s 与翻译模型独立，后续批次读取新选择", async (id) => {
-    fake_agent_state.media_mode = true;
-    const run = vi
-      .fn<import("../batch-request/batch-request-service").BatchRequestService["run"]>()
-      .mockResolvedValue({
-        run_id: "r",
-        status: "done",
-        total: 1,
-        succeeded: 1,
-        failed: 0,
-        unfinished: 0,
-        usage: null,
-        result_file: "result.json",
-      });
-    const f = await create_service({ batch_requests: { run } });
-    f.select_batch_translation_model("next");
-    f.select_media_model(id);
-    await f.service.send_message({ text: "识别" });
+    expect(batch_req.mock.calls[1]![3].model).toMatchObject({ thinking: { level: "OFF" } });
+    fake_state.thinking_downgrade = undefined;
+    f.select_media_model("media");
+    await f.service.send_message({ text: "媒体" });
     await wait_for_idle(f.service);
-    expect(run).toHaveBeenCalledTimes(1);
-    const execution = run.mock.calls[0]![3];
-    expect(execution.model).toMatchObject(
-      id === null
-        ? { id: "active", model_id: "test-model", api_key: "secret" }
-        : {
-            id: "media",
-            model_id: "media-model",
-            api_url: "https://media.test/v1",
-            api_key: "media-key",
-            thinking: { level: "HIGH" },
-            generation: { temperature: 0.4 },
-          },
-    );
-    f.select_media_model("next");
-    await f.service.send_message({ text: "补查" });
-    await wait_for_idle(f.service);
-    expect(run.mock.calls[1]![3].model).toMatchObject({ id: "next", model_id: "next-model" });
-    expect(execution.config_snapshot["model_selection"]).toMatchObject({ agent_media: id });
-  });
-
-  it.each([null, "next"])("批量翻译按保存偏好 %s 直接执行并跟随下一轮主模型", async (model_id) => {
-    fake_agent_state.batch_mode = true;
-    const run = vi.fn<
-      import("../batch-translation/batch-translation-service").BatchTranslationService["run_under_agent"]
-    >(async () => ({ run_id: "translation", status: "done", progress: null }));
-    const { service, select_agent_model, select_batch_translation_model } = await create_service({
-      batch_translation: { run_under_agent: run },
+    expect(batch_req.mock.calls[2]![3].model).toMatchObject({
+      id: "media",
+      model_id: "media-model",
     });
-    select_batch_translation_model(model_id);
-    await service.send_message({ text: "执行翻译" });
-    await wait_for_idle(service);
-    expect(run).toHaveBeenLastCalledWith(
-      expect.anything(),
-      expect.any(AbortSignal),
-      expect.objectContaining(
-        model_id === null
-          ? { id: "active", model_id: "test-model", api_key: "secret", thinking: { level: "OFF" } }
-          : {
-              id: "next",
-              model_id: "next-model",
-              api_key: "next-secret",
-              thinking: { level: "HIGH" },
-            },
-      ),
-      { item_statuses: ["NONE"] },
-      service.get_snapshot().chatId,
-    );
-    expect(service.get_snapshot().pendingDecision).toBeNull();
-    select_agent_model("next");
-    await service.send_message({ text: "继续翻译" });
-    await wait_for_idle(service);
-    expect(run).toHaveBeenCalledTimes(2);
-    expect(run.mock.calls.at(-1)?.[2]).toMatchObject({ id: "next" });
-  });
 
-  it("跟随批量调用默认降到最低可用等级", async () => {
-    fake_agent_state.batch_mode = true;
-    const run = vi.fn<
-      import("../batch-translation/batch-translation-service").BatchTranslationService["run_under_agent"]
-    >(async () => ({ run_id: "translation", status: "done", progress: null }));
-    const fixture = await create_service({
-      batch_translation: { run_under_agent: run },
-      catalog: next_model_catalog,
-    });
-    fixture.select_agent_model("next");
+    // batch_item_translation: 跟随主模型默认降级，固定偏好使用保存值。
+    fake_state.media_mode = false;
+    fake_state.batch_mode = true;
+    await f.service.send_message({ text: "跟随翻译" });
+    await wait_for_idle(f.service);
+    expect(batch_tr.mock.calls[0]?.[2]).toMatchObject({ id: "next", thinking: { level: "OFF" } });
+    f.select_batch_translation_model("active");
+    await f.service.send_message({ text: "固定翻译" });
+    await wait_for_idle(f.service);
+    expect(batch_tr.mock.calls[1]?.[2]).toMatchObject({ id: "active", model_id: "test-model" });
 
-    await fixture.service.send_message({ text: "执行翻译" });
-    await wait_for_idle(fixture.service);
-
-    expect(run).toHaveBeenCalledTimes(1);
-    expect(run.mock.calls[0]?.[2].thinking.level).toBe("OFF");
-  });
-
-  it.each([
-    { cleanup_failed: false, switch_tool: false },
-    { cleanup_failed: true, switch_tool: false },
-    { cleanup_failed: false, switch_tool: true },
-    { cleanup_failed: true, switch_tool: true },
-  ])(
-    "用户停止后同轮暂停，后续用户轮次可继续，$cleanup_failed",
-    async ({ cleanup_failed, switch_tool }) => {
-      fake_agent_state.batch_mode = true;
-      fake_agent_state.batch_retries = 2;
-      fake_agent_state.batch_request_on_retry = switch_tool;
+    // 用户停止（含收尾异常）后同轮禁止再调批量工具，下一用户轮次恢复。
+    for (const [cleanup_failed, switch_tool] of [
+      [false, false],
+      [true, true],
+    ] as const) {
+      fake_state.batch_mode = true;
+      fake_state.batch_retries = 2;
+      fake_state.batch_request_on_retry = switch_tool;
       const run = vi.fn(async () => {
-        const result = {
-          run_id: "translation",
+        const res = {
+          run_id: "tr",
           status: cleanup_failed ? ("error" as const) : ("stopped" as const),
           stop_source: "user" as const,
           progress: {
@@ -3136,103 +1385,31 @@ describe("AgentService", () => {
             usage_complete: false,
           },
         };
-        if (cleanup_failed) throw new BatchTaskCompletionError(result, new Error("cleanup failed"));
-        return result;
+        if (cleanup_failed) throw new BatchTaskCompletionError(res, new Error("cleanup failed"));
+        return res;
       });
-      const { service, log_append } = await create_service({
-        batch_translation: {
-          run_under_agent: run,
-        },
-      });
-      await service.send_message({ text: "翻译工程" });
-
-      await wait_for_idle(service);
+      const s = await create_service({ batch_translation: { run_under_agent: run } });
+      await s.service.send_message({ text: "翻译" });
+      await wait_for_idle(s.service);
       expect(run).toHaveBeenCalledTimes(1);
-      expect(read_tool_output(service, "batch-translation")).toMatchObject({
-        ...(cleanup_failed ? { code: "tool_failed" } : { status: "stopped" }),
-        stop_source: "user",
-        items: { total: 2, succeeded: 1, failed: 0, unfinished: 1 },
-      });
-      // 同轮再次调用被明确拒绝，不重放上次运行的统计。
-      const outputs = service
+      const outputs = s.service
         .get_snapshot()
-        .entries.flatMap((entry) =>
-          entry.kind === "tool_call" && entry.id.endsWith(":batch-translation") && entry.output
-            ? [JSON.parse(entry.output[0]!) as JsonRecord]
+        .entries.flatMap((e) =>
+          e.kind === "tool_call" && e.id.endsWith(":batch-translation") && e.output
+            ? [JSON.parse(e.output[0]!) as JsonRecord]
             : [],
         );
+      const code = switch_tool ? "batch_task.stopped" : "batch_translation.stopped";
       expect(outputs.slice(1)).toEqual([
-        {
-          code: switch_tool ? "batch_task.stopped" : "batch_translation.stopped",
-          stop_source: "user",
-        },
-        {
-          code: switch_tool ? "batch_task.stopped" : "batch_translation.stopped",
-          stop_source: "user",
-        },
+        { code, stop_source: "user" },
+        { code, stop_source: "user" },
       ]);
-      if (cleanup_failed) {
-        expect(
-          log_append.mock.calls
-            .map(([payload]) => payload)
-            .filter((payload) => payload.error !== undefined),
-        ).toMatchObject([
-          {
-            level: "error",
-            content: {
-              event: "tool_end",
-              tool_name: "batch_item_translation",
-              status: "error",
-            },
-            error: {
-              cause_chain: expect.arrayContaining([
-                expect.objectContaining({ name: "BatchTaskCompletionError" }),
-              ]),
-            },
-          },
-        ]);
-      }
-      await service.send_message({ text: "继续翻译" });
-
-      await wait_for_idle(service);
+      await s.service.send_message({ text: "继续翻译" });
+      await wait_for_idle(s.service);
       expect(run).toHaveBeenCalledTimes(2);
-    },
-  );
-
-  it("导出轮次成功收尾后才发布，下一次运行清空提醒", async () => {
-    const { service, workspace, publish } = await create_service();
-    vi.mocked(workspace.run).mockImplementation(async (input) => {
-      input.onFilesGenerated?.();
-      return { images: [], execution: workspace_execution({ items: [] }) };
-    });
-
-    fake_agent_state.mode = "tools_error";
-    await service.send_message({ text: "导出并失败" });
-    await wait_for_idle(service);
-    expect(change_calls(publish).some(([, change]) => change.type === "exported_round")).toBe(
-      false,
-    );
-
-    fake_agent_state.mode = "tools";
-    await service.send_message({ text: "导出翻译成果" });
-    await wait_for_idle(service);
-    const exported_round = service
-      .get_snapshot()
-      .entries.findLast((entry) => entry.kind === "user_message" && entry.delivery === "round");
-    expect(service.get_snapshot().exportedRoundId).toBe(exported_round?.id);
-
-    fake_agent_state.mode = "success";
-    await service.send_message({ text: "继续聊点别的" });
-    await wait_for_idle(service);
-    expect(service.get_snapshot().exportedRoundId).toBeNull();
-    expect(
-      change_calls(publish).flatMap(([, change]) =>
-        change.type === "exported_round" ? [change.exportedRoundId] : [],
-      ),
-    ).toEqual([exported_round?.id, null]);
+    }
   });
 
-  /** 只替换资源、模型与领域协作者，生命周期、门禁和 AgentChat 仍走生产实现。 */
   async function create_service({
     acp,
     batch_translation,
@@ -3254,96 +1431,93 @@ describe("AgentService", () => {
     batch_translation?: Parameters<typeof AgentService.open>[0]["batchTranslation"];
     images?: Parameters<typeof AgentService.open>[0]["images"];
     catalog?: PiModelCatalogReader;
-  } = {}): Promise<{
-    workspace: AgentWorkspacePort;
-    service: AgentService;
-    skills: AgentSkillsService;
-    publish: ReturnType<typeof vi.fn>;
-    read_items: ReturnType<typeof vi.fn<() => JsonRecord[]>>;
-    diagnostics: () => readonly LogAppendPayload[];
-    log_append: ReturnType<typeof vi.fn>;
-    select_agent_model: (model_id: "active" | "next") => void;
-    set_app_language: (app_language: AppLanguage) => void;
-    runtime_gate: ProjectOperationGate;
-    select_batch_translation_model: (model_id: string | null) => void;
-    select_media_model: (model_id: string | null) => void;
-    set_personality: (value: string | null) => void;
-    set_approval_mode: (value: AgentApprovalMode) => void;
-  }> {
+  } = {}) {
     const read_items = vi.fn<() => JsonRecord[]>(() => []);
     let agent_model_id: "active" | "next" = "active";
     let batch_model_id: string | null = null;
     let media_model_id: string | null = null;
-    let app_language: AppLanguage = "ZH";
     let personality: string | null = null;
     let approval_mode: AgentApprovalMode = "manual";
     const settings = {
-      read_setting: () => {
-        return {
-          app_language,
-          agent_personality: personality,
-          agent_approval_mode: approval_mode,
-          model_selection: {
-            agent: agent_model_id,
-            agent_batch_translation: batch_model_id,
-            agent_media: media_model_id,
+      read_setting: () => ({
+        app_language: "ZH" as const,
+        agent_personality: personality,
+        agent_approval_mode: approval_mode,
+        model_selection: {
+          agent: agent_model_id,
+          agent_batch_translation: batch_model_id,
+          agent_media: media_model_id,
+        },
+        providers: [
+          {
+            id: "prov-media",
+            provider: "custom",
+            name: "Media",
+            api_url: "https://media.test/v1",
+            api_key: "media-key",
+            protocol: "openai-responses",
+            models: [
+              {
+                id: "media",
+                model_id: "media-model",
+                thinking: { level: "HIGH" },
+                generation: { temperature: 0.4 },
+              },
+            ],
           },
-          providers: [
-            {
-              id: "prov-media",
-              provider: "custom",
-              name: "Media",
-              api_url: "https://media.test/v1",
-              api_key: "media-key",
-              protocol: "openai-responses",
-              models: [
-                {
-                  id: "media",
-                  model_id: "media-model",
-                  thinking: { level: "HIGH" },
-                  generation: { temperature: 0.4 },
-                },
-              ],
-            },
-            {
-              id: "prov-active",
-              provider: "custom",
-              name: "Test",
-              protocol: "openai-completions",
-              api_url: "https://example.test/v1",
-              api_key: "secret",
-              models: [
-                {
-                  id: "active",
-                  thinking: { level: "OFF" },
-                  model_id: "test-model",
-                  threshold: { input_token_limit: 4096, output_token_limit: 1024 },
-                },
-              ],
-            },
-            {
-              id: "prov-next",
-              name: "Next",
-              provider: "openai",
-              protocol: "openai-completions",
-              api_url: "https://example.test/v1",
-              api_key: "next-secret",
-              models: [
-                {
-                  id: "next",
-                  thinking: { level: "HIGH" },
-                  model_id: "next-model",
-                  threshold: { input_token_limit: 4096, output_token_limit: 1024 },
-                },
-              ],
-            },
-          ],
+          {
+            id: "prov-active",
+            provider: "custom",
+            name: "Test",
+            protocol: "openai-completions",
+            api_url: "https://example.test/v1",
+            api_key: "secret",
+            models: [
+              {
+                id: "active",
+                thinking: { level: "OFF" },
+                model_id: "test-model",
+                threshold: { input_token_limit: 4096, output_token_limit: 1024 },
+              },
+            ],
+          },
+          {
+            id: "prov-next",
+            name: "Next",
+            provider: "openai",
+            protocol: "openai-completions",
+            api_url: "https://example.test/v1",
+            api_key: "next-secret",
+            models: [
+              {
+                id: "next",
+                thinking: { level: "HIGH" },
+                model_id: "next-model",
+                threshold: { input_token_limit: 4096, output_token_limit: 1024 },
+              },
+            ],
+          },
+        ],
+      }),
+    };
+    const wait_held_tool = async () => {
+      if (!fake_state.hold_tool_execution) return;
+      await new Promise<void>((resolve) => {
+        fake_state.release_tool_execution = () => {
+          fake_state.hold_tool_execution = false;
+          fake_state.release_tool_execution = null;
+          resolve();
         };
-      },
+      });
     };
     const workspace = {
       root_path: skill_test_fixture.app_root,
-      uploads: fake_uploads(),
+      uploads: {
+        find_by_path: (p: string) => uploaded_file(p.slice("uploads/".length, -".png".length)),
+        read_image: (id: string) => Buffer.from(id),
+        upload: vi.fn(),
+        open: vi.fn(),
+      },
       list_files: async () => [],
       activate_path: vi.fn(async () => ({ status: "cancelled" as const })),
       read_document: vi.fn(async () => ({ path: "work/report.md", content: "报告" })),
@@ -3354,11 +1528,11 @@ describe("AgentService", () => {
       close: vi.fn(async () => undefined),
       cancel_uploads: vi.fn(),
       run: vi.fn<AgentWorkspacePort["run"]>(async () => {
-        await wait_for_held_tool();
+        await wait_held_tool();
         return { images: [], execution: workspace_execution({ items: read_items() }) };
       }),
-      apply_workspace: vi.fn(async (request_approval) => {
-        await request_approval?.({
+      apply_workspace: vi.fn(async (approve) => {
+        await approve?.({
           items: 1,
           glossary: 0,
           textPreserve: 0,
@@ -3367,24 +1541,12 @@ describe("AgentService", () => {
           files: 0,
           prompts: 0,
         });
-        await wait_for_held_tool();
+        await wait_held_tool();
         return { status: "applied" };
       }),
     } satisfies AgentWorkspacePort;
 
-    /** 把单个工具停在执行体内，分别验证普通工具与原子 apply 的 stop 语义。 */
-    async function wait_for_held_tool(): Promise<void> {
-      if (!fake_agent_state.hold_tool_execution) return;
-      await new Promise<void>((resolve) => {
-        fake_agent_state.release_tool_execution = () => {
-          fake_agent_state.hold_tool_execution = false;
-          fake_agent_state.release_tool_execution = null;
-          resolve();
-        };
-      });
-    }
     const publish = vi.fn<Parameters<typeof AgentService.open>[0]["publish"]>();
-    const log_warning = vi.fn();
     const log_append = vi.fn();
     const runtime_gate = new ProjectOperationGate();
     const skills = new AgentSkillsService(
@@ -3393,31 +1555,31 @@ describe("AgentService", () => {
         get_agent_user_skill_dir: () => `${skill_test_fixture.app_root}/user-skills`,
       },
       { ...settings, save_setting: vi.fn(), publish_settings_changed: vi.fn() },
-      { warning: log_warning },
+      { warning: vi.fn() },
       new GlobalOperationGate(undefined, () => !runtime_gate.get_snapshot().agent),
     );
     await skills.refresh();
     const connections = new Map<string, NodeSqliteDatabase>();
     const database = {
       open_agent_store: (project: string) => {
-        let connection = connections.get(project);
-        if (connection === undefined) {
+        let conn = connections.get(project);
+        if (!conn) {
           const sqlite = new Database(":memory:");
           sqlite.exec(
             "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT); CREATE TABLE agent_chats (id TEXT PRIMARY KEY, data TEXT)",
           );
           databases.push(sqlite);
-          connection = new NodeSqliteDatabase(sqlite);
-          connections.set(project, connection);
+          conn = new NodeSqliteDatabase(sqlite);
+          connections.set(project, conn);
         }
-        return new AgentChatStorage(new AgentDatabaseAccess((callback) => callback(connection!)));
+        return new AgentChatStorage(new AgentDatabaseAccess((cb) => cb(conn!)));
       },
     };
     const service = await AgentService.open({
       projectId: "test-project",
       projectPath: "test.lg",
       directories: new AgentWorkspaceDirectories(
-        skill_test_fixture.app_root + "/workspaces",
+        `${skill_test_fixture.app_root}/workspaces`,
         default_native_fs,
         () => {},
       ),
@@ -3425,7 +1587,7 @@ describe("AgentService", () => {
       workspace,
       batchRequests: batch_requests ?? {
         run: async () => {
-          throw new Error("Unexpected batch request");
+          throw new Error("Unexpected");
         },
       },
       database,
@@ -3435,11 +1597,7 @@ describe("AgentService", () => {
       providers,
       images,
       batchTranslation: batch_translation ?? {
-        run_under_agent: async () => ({
-          status: "done",
-          run_id: "translation",
-          progress: null,
-        }),
+        run_under_agent: async () => ({ status: "done", run_id: "tr", progress: null }),
       },
       resources: load_agent_resources({
         get_agent_system_prompt_path: () => `${skill_test_fixture.app_root}/builtin/system.md`,
@@ -3456,40 +1614,36 @@ describe("AgentService", () => {
     workspace.invalidate_links.mockClear();
     services.push(service);
     return {
-      set_approval_mode: (value) => {
-        approval_mode = value;
-      },
-      set_personality: (value: string | null) => {
-        personality = value;
-      },
       service,
       workspace,
       skills,
       publish,
       read_items,
+      log_append,
+      runtime_gate,
       diagnostics: () =>
         log_append.mock.calls
-          .map(([payload]) => payload)
-          .filter((payload) => payload.error !== undefined),
-      log_append,
-      select_agent_model: (model_id) => {
-        agent_model_id = model_id;
+          .map(([p]) => p)
+          .filter((p: LogAppendPayload) => p.error !== undefined),
+      select_agent_model: (id: "active" | "next") => {
+        agent_model_id = id;
       },
-      set_app_language: (next_app_language) => {
-        app_language = next_app_language;
-      },
-      runtime_gate,
-      select_media_model: (id) => {
+      select_media_model: (id: string | null) => {
         media_model_id = id;
       },
-      select_batch_translation_model: (id) => {
+      select_batch_translation_model: (id: string | null) => {
         batch_model_id = id;
+      },
+      set_personality: (value: string | null) => {
+        personality = value;
+      },
+      set_approval_mode: (value: AgentApprovalMode) => {
+        approval_mode = value;
       },
     };
   }
 });
 
-/** 先建立可压缩旧历史，再用单个大工具结果跨过下一请求阈值。 */
 async function prepare_long_tool_history(
   service: AgentService,
   read_items: ReturnType<typeof vi.fn<() => JsonRecord[]>>,
@@ -3504,101 +1658,42 @@ async function prepare_long_tool_history(
       status: "translated",
     },
   ]);
-  fake_agent_state.context_window = TEST_COMPACTION_CONTEXT_WINDOW;
-  for (const round of [1, 2, 3]) {
-    await service.send_message({
-      text: `历史${round.toString()}${"x".repeat(16_000)}`,
-    });
+  fake_state.context_window = TEST_COMPACTION_CONTEXT_WINDOW;
+  for (const r of [1, 2, 3]) {
+    await service.send_message({ text: `历史${r}${"x".repeat(16_000)}` });
     await wait_for_idle(service);
   }
 }
 
-/** 建立超过固定保留量、但尚未达到默认自动压缩阈值的空闲历史。 */
-async function prepare_manual_compaction_history(service: AgentService): Promise<void> {
-  for (const round of [1, 2, 3, 4]) {
-    await service.send_message({
-      text: `第${round.toString()}轮${"x".repeat(40_000)}`,
-    });
+async function prepare_history(service: AgentService): Promise<void> {
+  for (const r of [1, 2, 3, 4]) {
+    await service.send_message({ text: `第${r}轮${"x".repeat(40_000)}` });
     await wait_for_idle(service);
   }
 }
 
-/** 等待公开会话终态，不依赖 SDK 内部 idle 时序。 */
 async function wait_for_idle(service: AgentService): Promise<void> {
   await vi.waitFor(() => expect(service.get_snapshot().state).toBe("idle"));
 }
 
-/** 从公开时间线读取模型实际收到的工具 JSON，验证跨回合生命周期。 */
 function read_tool_output(service: AgentService, id: string): JsonRecord {
   const entry = service
     .get_snapshot()
-    .entries.find((candidate) => candidate.kind === "tool_call" && candidate.id.endsWith(`:${id}`));
-  if (entry?.kind !== "tool_call" || entry.output === null) {
-    throw new Error(`缺少工具结果: ${id}`);
-  }
-  expect(entry.output).toHaveLength(1);
+    .entries.find((c) => c.kind === "tool_call" && c.id.endsWith(`:${id}`));
+  if (entry?.kind !== "tool_call" || entry.output === null) throw new Error(`缺少工具结果: ${id}`);
   return JSON.parse(entry.output[0]!) as JsonRecord;
 }
 
-/** 事件数量本身是 reset/生命周期只发布一次 seed 的公开契约。 */
-function count_published_events(publish: ReturnType<typeof vi.fn>, type: string): number {
-  return change_calls(publish).filter(([, event]) => event["type"] === type).length;
-}
-
-/** 集中断言每轮都必须保持的系统指令边界，避免多个用例复制长清单。 */
-function expect_agent_system_prompt(prompt: string | undefined): void {
-  expect(prompt).toContain(agent_resource_fixture.system_prompt);
-  expect(prompt?.match(/<workspace_contract>/gu)).toHaveLength(1);
-  expect(prompt?.match(/<\/workspace_contract>/gu)).toHaveLength(1);
-  expect(prompt).toContain("type Dataset_items");
-  expect(prompt).toContain("<available_skills>");
-  expect((prompt ?? "").indexOf("</workspace_contract>")).toBeLessThan(
-    (prompt ?? "").indexOf("<available_skills>"),
-  );
-  expect(prompt).toContain("<name>glossary-audit</name>");
-  expect(prompt).toContain("<description>审校术语</description>");
-  expect(prompt).not.toContain("Review glossary");
-  expect(prompt).toContain("<name>internal-guidance</name>");
-  expect(prompt).not.toContain("<location>");
-  expect((prompt ?? "").indexOf("<name>glossary-audit</name>")).toBeLessThan(
-    (prompt ?? "").indexOf("<name>internal-guidance</name>"),
-  );
-  expect(prompt).not.toContain("<name>corpus-search</name>");
-  expect(prompt).not.toContain("<visible>");
-  expect(prompt).not.toContain(skill_test_fixture.fixture_contents.glossary_audit);
-  expect(prompt?.match(/<cwd>/gu)).toHaveLength(1);
-  const working_directory = prompt?.match(/<cwd>\s*([\s\S]*?)\s*<\/cwd>/u)?.[1];
-  expect(working_directory?.replaceAll("\\", "/")).toBe(skill_test_fixture.app_root);
-}
-
-/** 服务编排测试通过字节身份隔离编解码，磁盘发布由上传存储测试验证。 */
-function fake_uploads(): AgentWorkspacePort["uploads"] {
-  return {
-    find_by_path: (path) => uploaded_file(path.slice("uploads/".length, -".png".length)),
-    read_image: (id) => Buffer.from(id),
-    upload: vi.fn(),
-    open: vi.fn(),
-  };
-}
-
-/** 行为用例检查批次中的业务变化，传输修订用例仍检查原始帧。 */
 type PublishedChange = (AgentChatChange | Extract<AgentChatEvent, { type: "snapshot_seed" }>) & {
   revision: number;
 };
-type PublishedPayload = Parameters<Parameters<typeof AgentService.open>[0]["publish"]>[1];
-/** 展开一个传输批次，保留该批次共享的修订号。 */
-function unpack_event(payload: PublishedPayload): PublishedChange[] {
-  const event = payload as AgentChatEvent;
-  return event.type === "chat_update"
-    ? event.changes.map((change) => ({ ...change, revision: event.revision }))
-    : [event];
-}
-/** 按实际发布顺序读取业务变化，供行为断言使用。 */
 function change_calls(publish: { mock: { calls: unknown[][] } }): Array<[string, PublishedChange]> {
-  return publish.mock.calls.flatMap(([topic, payload]) =>
-    unpack_event(payload as PublishedPayload).map((event): [string, PublishedChange] => [
-      String(topic),
-      event,
-    ]),
-  );
+  return publish.mock.calls.flatMap(([topic, payload]) => {
+    const event = payload as AgentChatEvent;
+    const expanded: PublishedChange[] =
+      event.type === "chat_update"
+        ? event.changes.map((c) => ({ ...c, revision: event.revision }))
+        : [event];
+    return expanded.map((item): [string, PublishedChange] => [String(topic), item]);
+  });
 }

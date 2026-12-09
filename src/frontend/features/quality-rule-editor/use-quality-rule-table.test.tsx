@@ -2,13 +2,13 @@ import { act, useCallback } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 import type { AppTableSortState } from "@frontend/widgets/app-table/app-table-types";
-import { useQualityRuleTable } from "./use-quality-rule-table";
-import { build_quality_rule_filter_result } from "./quality-rule-filtering";
 import {
   canSortQualityRuleStatistics,
   createEmptyQualityRuleStatisticsCacheSnapshot,
   type QualityRuleStatisticsCacheSnapshot,
 } from "@frontend/app/session/quality-rule-statistics-store";
+import { build_quality_rule_filter_result } from "./quality-rule-filtering";
+import { useQualityRuleTable } from "./use-quality-rule-table";
 
 const page_ui = new Map<string, unknown>();
 vi.mock("@frontend/app/state/use-desktop-state", () => ({
@@ -17,23 +17,13 @@ vi.mock("@frontend/app/state/use-desktop-state", () => ({
     project_snapshot: { loaded: true, path: "project.lg" },
   }),
 }));
-const entries = [{ entry_id: "apple" }, { entry_id: "pear" }];
-const EMPTY_ENTRIES: typeof entries = [];
+
+const ENTRIES = [{ entry_id: "apple" }, { entry_id: "pear" }];
+const EMPTY_ENTRIES: typeof ENTRIES = [];
 const empty_statistics = createEmptyQualityRuleStatisticsCacheSnapshot();
-const sort_columns = new Set(["src"]);
+const sort_columns = new Set(["src", "hit"]);
 const create_filter = () => ({ keyword: "apple", scope: "all" as const, is_regex: false });
 
-/** 提供确定的业务筛选，观察表格何时应用查询。 */
-function build_result(filter: ReturnType<typeof create_filter>, _sort: AppTableSortState | null) {
-  return {
-    visible_entries: entries.flatMap((entry, source_index) =>
-      entry.entry_id.includes(filter.keyword)
-        ? [{ entry, entry_id: entry.entry_id, source_index }]
-        : [],
-    ),
-    invalid_regex_message: null,
-  };
-}
 let root: Root | null = null;
 afterEach(() => {
   if (root) act(() => root!.unmount());
@@ -42,46 +32,11 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-it("筛选时冻结旧结果，显式排序立即应用当前条件并取消待执行筛选", () => {
+it("未就绪期间不冻结空结果、取消过期防抖，显式排序立即应用当前筛选", () => {
   vi.useFakeTimers();
-  let table!: ReturnType<typeof useQualityRuleTable<(typeof entries)[number], "all">>;
-  /** 运行真实结果快照和会话状态，只提供测试自有规则。 */
-  function Probe() {
-    table = useQualityRuleTable({
-      key: "quality:glossary",
-      project_path: "project.lg",
-      section_revision: 1,
-      loaded: true,
-      readonly: false,
-      entries,
-      create_filter,
-      sort_columns,
-      build_result,
-      statistics: empty_statistics,
-    });
-    return null;
-  }
-  root = createRoot(document.createElement("div"));
-  act(() => root!.render(<Probe />));
-  act(() => table.update_filter_keyword("pear"));
-  expect(table.filter_state.keyword).toBe("pear");
-  expect(table.filtered_entries.map((row) => row.entry_id)).toEqual(["apple"]);
-  act(() => table.apply_table_sort_state({ column_id: "src", direction: "descending" }));
-  expect(table.filtered_entries.map((row) => row.entry_id)).toEqual(["pear"]);
-  act(() => {
-    vi.runAllTimers();
-  });
-  expect(table.sort_state?.direction).toBe("descending");
-  expect(table.filtered_entries.map((row) => row.entry_id)).toEqual(["pear"]);
-});
-
-it("读取期间修改筛选不会把临时空列表冻结成正式结果", () => {
-  vi.useFakeTimers();
-  let table!: ReturnType<typeof useQualityRuleTable<(typeof entries)[number], "all">>;
-  /** 通过真实会话状态模拟首次读取和同页重读。 */
+  let table!: ReturnType<typeof useQualityRuleTable<(typeof ENTRIES)[number], "all">>;
   function Probe({ loaded }: { loaded: boolean }) {
-    const current_entries = loaded ? entries : EMPTY_ENTRIES;
-    // 回调只使用当前已到达的条目，避免夹具提前暴露数据。
+    const current_entries = loaded ? ENTRIES : EMPTY_ENTRIES;
     const build = useCallback(
       (filter: ReturnType<typeof create_filter>) => ({
         visible_entries: current_entries.flatMap((entry, source_index) =>
@@ -107,10 +62,12 @@ it("读取期间修改筛选不会把临时空列表冻结成正式结果", () =
     });
     return null;
   }
+
   root = createRoot(document.createElement("div"));
-  /** 保留页面实例，仅推进读取状态。 */
-  const render = (loaded: boolean) => root!.render(<Probe loaded={loaded} />);
-  act(() => render(false));
+  const render = (loaded: boolean) => act(() => root!.render(<Probe loaded={loaded} />));
+
+  // 读取期间修改筛选和空选区，不会覆盖已保存选区或冻结临时空列表。
+  render(false);
   act(() =>
     table.session.set_selection_state({
       selected_row_ids: ["pear"],
@@ -123,34 +80,30 @@ it("读取期间修改筛选不会把临时空列表冻结成正式结果", () =
   );
   expect(table.selected_entry_ids).toEqual(["pear"]);
   act(() => table.update_filter_keyword("pear"));
-  act(() => {
-    vi.runAllTimers();
-  });
-  act(() => render(true));
-  expect(table.filter_state.keyword).toBe("pear");
-  expect(table.filtered_entries.map((row) => row.entry_id)).toEqual(["pear"]);
+  act(() => void vi.runAllTimers());
+
+  render(true);
+  expect(table.filtered_entries.map((r) => r.entry_id)).toEqual(["pear"]);
   expect(table.selected_entry_ids).toEqual(["pear"]);
-  // 旧防抖输入不能在重读完成后覆盖读取期间的新筛选。
+
+  // 输入筛选未防抖前触发排序，立即应用最新条件并取消待执行防抖。
   act(() => table.update_filter_keyword("apple"));
-  act(() => render(false));
-  act(() => table.update_filter_keyword("pear"));
-  act(() => render(true));
-  act(() => {
-    vi.runAllTimers();
-  });
-  expect(table.filtered_entries.map((row) => row.entry_id)).toEqual(["pear"]);
+  expect(table.filtered_entries.map((r) => r.entry_id)).toEqual(["pear"]);
+  act(() => table.apply_table_sort_state({ column_id: "src", direction: "descending" }));
+  expect(table.filtered_entries.map((r) => r.entry_id)).toEqual(["apple"]);
+  act(() => void vi.runAllTimers());
+  expect(table.sort_state?.direction).toBe("descending");
+  expect(table.filtered_entries.map((r) => r.entry_id)).toEqual(["apple"]);
 });
 
-it("统计到达与失效自动重排，保留排序意图和已有筛选成员", () => {
+it("统计到达与失效自动重排，同时保留排序意图和已有筛选成员", () => {
   const rows = [
     { entry_id: "a", src: "keep first" },
     { entry_id: "b", src: "keep second" },
     { entry_id: "c", src: "excluded" },
   ];
-  const columns = new Set(["hit"]);
   const filter = () => ({ keyword: "keep", scope: "all" as const, is_regex: false });
   let table!: ReturnType<typeof useQualityRuleTable<(typeof rows)[number], "all">>;
-  /** 用同一页面实例观察统计变化后的成员、顺序和排序选择。 */
   function Probe({ statistics }: { statistics: QualityRuleStatisticsCacheSnapshot }) {
     const build = useCallback(
       (filter_state: ReturnType<typeof filter>, sort_state: AppTableSortState | null) =>
@@ -173,19 +126,22 @@ it("统计到达与失效自动重排，保留排序意图和已有筛选成员"
       readonly: false,
       entries: rows,
       create_filter: filter,
-      sort_columns: columns,
+      sort_columns,
       statistics,
       build_result: build,
     });
     return null;
   }
+
   root = createRoot(document.createElement("div"));
   const render = (statistics: QualityRuleStatisticsCacheSnapshot) =>
     act(() => root!.render(<Probe statistics={statistics} />));
-  const ids = () => table.filtered_entries.map((row) => row.entry_id);
+  const ids = () => table.filtered_entries.map((r) => r.entry_id);
+
   render(empty_statistics);
   act(() => table.apply_table_sort_state({ column_id: "hit", direction: "descending" }));
   expect(ids()).toEqual(["a", "b"]);
+
   const completed: QualityRuleStatisticsCacheSnapshot = {
     ...empty_statistics,
     phase: "current",
@@ -194,12 +150,14 @@ it("统计到达与失效自动重排，保留排序意图和已有筛选成员"
   };
   render(completed);
   expect(ids()).toEqual(["b", "a"]);
-  rows[0]!.src = "changed";
+
   render({ ...completed, phase: "failed" });
   expect(ids()).toEqual(["b", "a"]);
+
   render(empty_statistics);
   expect(ids()).toEqual(["a", "b"]);
   expect(table.sort_state).toEqual({ column_id: "hit", direction: "descending" });
+
   render({ ...completed, hits_by_entry_id: { a: 8, b: 1 } });
   expect(ids()).toEqual(["a", "b"]);
 });

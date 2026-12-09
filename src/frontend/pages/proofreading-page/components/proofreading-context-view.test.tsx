@@ -1,13 +1,10 @@
-import { type JSX, act } from "react";
+import { act, type JSX } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
-
 import { ProofreadingContextView } from "./proofreading-context-view";
 
 vi.mock("@frontend/app/locale/locale-context", () => ({
-  useI18n: () => ({
-    t: (key: string) => key,
-  }),
+  useI18n: () => ({ t: (key: string) => key }),
 }));
 
 describe("ProofreadingContextView", () => {
@@ -15,107 +12,66 @@ describe("ProofreadingContextView", () => {
   let root: Root | null = null;
 
   afterEach(() => {
-    if (root !== null) {
-      act(() => root?.unmount());
-    }
+    if (root) act(() => root?.unmount());
     container?.remove();
     container = null;
     root = null;
   });
 
-  it("编辑按钮传递目标条目，忙碌时禁用", () => {
-    const on_open_item = vi.fn(async () => {});
-    const view = (disabled: boolean) => (
-      <ProofreadingContextView
-        disabled={disabled}
-        on_open_item={on_open_item}
-        target_row_id="1"
-        draft_item={{ dst: "草稿", name_dst: "" }}
-        items={[1, 2].map((id) => ({
-          row_id: String(id),
-          row_number: id,
-          src: "原文",
-          dst: "译文",
-          name_src: null,
-          name_dst: null,
-        }))}
-      />
-    );
-    const rendered = render_view(view(false));
-    act(() => {
-      rendered.querySelectorAll<HTMLButtonElement>("button")[1]!.click();
-    });
-    expect(on_open_item).toHaveBeenCalledWith("2");
-    render_view(view(true));
-    expect(
-      [...rendered.querySelectorAll<HTMLButtonElement>("button")].every(
-        (button) => button.disabled,
-      ),
-    ).toBe(true);
-  });
-
-  // 复用同一 React root，验证条目与忙碌状态变化。
   function render_view(element: JSX.Element): HTMLDivElement {
-    container ??= document.createElement("div");
-    if (!container.isConnected) {
-      document.body.append(container);
-    }
+    container ??= document.body.appendChild(document.createElement("div"));
     root ??= createRoot(container);
     act(() => root?.render(element));
     return container;
   }
 
-  it("当前条目展示草稿译文和译名，正文保留可复制的空白", () => {
-    const rendered = render_view(
-      <ProofreadingContextView
-        disabled={false}
-        on_open_item={async () => {}}
-        items={[
-          {
-            row_id: "19",
-            row_number: 19,
-            src: "前文",
-            dst: "前译",
-            name_src: "甲",
-            name_dst: "A",
-          },
-          {
-            row_id: "20",
-            row_number: 20,
-            src: "目标 原文　含\t缩进",
-            dst: "旧译文",
-            name_src: "乙",
-            name_dst: "旧姓名",
-          },
-          {
-            row_id: "21",
-            row_number: 21,
-            src: "后文",
-            dst: "后译",
-            name_src: null,
-            name_dst: null,
-          },
-        ]}
-        target_row_id="20"
-        draft_item={{ dst: "草稿译文", name_dst: "新姓名" }}
-      />,
-    );
+  it("当前条目优先展示草稿并保留可复制空白，邻近条目可点击跳转并在忙碌时禁用", () => {
+    const on_open_item = vi.fn(async () => {});
+    const items = [
+      { row_id: "19", row_number: 19, src: "前文", dst: "前译", name_src: "甲", name_dst: "A" },
+      {
+        row_id: "20",
+        row_number: 20,
+        src: "目标 原文　含\t缩进",
+        dst: "旧译文",
+        name_src: "乙",
+        name_dst: "旧姓名",
+      },
+      { row_id: "21", row_number: 21, src: "后文", dst: "后译", name_src: null, name_dst: null },
+    ];
+    const render = (disabled: boolean) =>
+      render_view(
+        <ProofreadingContextView
+          disabled={disabled}
+          on_open_item={on_open_item}
+          items={items}
+          target_row_id="20"
+          draft_item={{ dst: "草稿译文", name_dst: "新姓名" }}
+        />,
+      );
 
-    const current = rendered.querySelector("li[aria-current='true']");
-    expect(current?.textContent).toContain("目标 原文　含\t缩进");
-    expect(current?.textContent).toContain("草稿译文");
-    expect(current?.textContent).toContain("新姓名");
-    expect(current?.textContent).not.toContain("旧译文");
-    expect(current?.textContent).not.toContain("旧姓名");
+    const rendered = render(false);
+    const current = rendered.querySelector("li[aria-current='true']")!;
+    expect(current.textContent).toContain("目标 原文　含\t缩进");
+    expect(current.textContent).toContain("草稿译文");
+    expect(current.textContent).toContain("新姓名");
+    expect(current.textContent).not.toContain("旧译文");
     expect(
-      current?.querySelector(".proofreading-page__context-whitespace--space")?.textContent,
+      current.querySelector(".proofreading-page__context-whitespace--space")?.textContent,
     ).toBe(" ");
     expect(
-      current?.querySelector(".proofreading-page__context-whitespace--fullwidth-space")
-        ?.textContent,
+      current.querySelector(".proofreading-page__context-whitespace--fullwidth-space")?.textContent,
     ).toBe("　");
-    expect(current?.querySelector(".proofreading-page__context-whitespace--tab")?.textContent).toBe(
+    expect(current.querySelector(".proofreading-page__context-whitespace--tab")?.textContent).toBe(
       "\t",
     );
+
+    act(() => rendered.querySelectorAll<HTMLButtonElement>("button")[0]!.click());
+    expect(on_open_item).toHaveBeenCalledWith("19");
+
+    render(true);
+    expect(
+      [...rendered.querySelectorAll<HTMLButtonElement>("button")].every((b) => b.disabled),
+    ).toBe(true);
   });
 });

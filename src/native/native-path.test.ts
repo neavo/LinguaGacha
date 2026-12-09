@@ -1,56 +1,25 @@
 import path from "node:path";
-
-import { describe, expect, it } from "vitest";
-
+import { expect, it } from "vitest";
 import { NativePathPolicy } from "./native-path";
 
-describe("原生路径策略", () => {
-  it("Windows 绝对路径转换为 namespaced 路径", () => {
-    const policy = new NativePathPolicy("win32");
-
-    const result = policy.to_native_path("C:\\very\\deep\\file.txt");
-
-    expect(result).toBe("\\\\?\\C:\\very\\deep\\file.txt");
-  });
-
-  it("非 Windows 平台保持原路径不变", () => {
-    const policy = new NativePathPolicy("linux");
-
-    const result = policy.to_native_path("/tmp/very/deep/file.txt");
-
-    expect(result).toBe("/tmp/very/deep/file.txt");
-  });
-
-  it("Windows 路径身份按解析后的小写路径比较", () => {
-    const policy = new NativePathPolicy("win32");
-
-    const result = policy.to_identity_path("C:\\Project\\Demo.lg");
-
-    expect(result).toBe(path.win32.resolve("C:\\Project\\Demo.lg").toLowerCase());
-  });
-
-  it.each([
+it("按平台处理长路径命名空间、大小写身份与根目录判定", () => {
+  const win = new NativePathPolicy("win32");
+  expect(win.to_native_path("C:\\very\\deep\\file.txt")).toBe("\\\\?\\C:\\very\\deep\\file.txt");
+  expect(win.to_identity_path("C:\\Project\\Demo.lg")).toBe(
+    path.win32.resolve("C:\\Project\\Demo.lg").toLowerCase(),
+  );
+  for (const [p, expected] of [
     ["C:\\", true],
     ["C:/", true],
     ["C:\\Project\\Demo.lg", false],
     ["\\\\server\\share\\", true],
     ["\\\\server\\share\\Demo.lg", false],
-  ] as const)("按 Windows 规则判断文件系统根目录：%s", (target_path, expected) => {
-    const policy = new NativePathPolicy("win32");
+  ] as const) {
+    expect(win.is_filesystem_root(p)).toBe(expected);
+  }
 
-    const result = policy.is_filesystem_root(target_path);
-
-    expect(result).toBe(expected);
-  });
-
-  it.each([
-    ["/", true],
-    ["/tmp/demo.lg", false],
-  ] as const)("按 POSIX 规则判断文件系统根目录：%s", (target_path, expected) => {
-    const policy = new NativePathPolicy("linux");
-
-    const result = policy.is_filesystem_root(target_path);
-
-    expect(result).toBe(expected);
-  });
+  const linux = new NativePathPolicy("linux");
+  expect(linux.to_native_path("/tmp/file.txt")).toBe("/tmp/file.txt");
+  expect(linux.is_filesystem_root("/")).toBe(true);
+  expect(linux.is_filesystem_root("/tmp/demo.lg")).toBe(false);
 });

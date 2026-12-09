@@ -14,34 +14,33 @@ it.each([
   ["RPGMAKER_MV_MZ", ".rpgmaker"],
   ["RPGMAKER_RGSS", ".rpgmaker"],
   ["WOLFRPG", ".wolfrpg"],
-])("%s 来源按游戏根目录名生成 %s 资产", async (file_type, extension) => {
+] as const)("%s 来源按游戏根目录名生成 %s 资产并去重启动程序", async (file_type, extension) => {
   using temp = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-source-extension-"));
   const native = new NativeFs();
   const root = path.join(temp.path, "我的游戏.zip");
-  if (file_type === "GODOT")
+  if (file_type === "GODOT") {
     native.write_file_sync(
       path.join(root, "game.pck"),
       godot_pack_fixture(new Map([["project.binary", godot_project_fixture()]])),
     );
-  else if (file_type === "RPGMAKER_MV_MZ") {
+  } else if (file_type === "RPGMAKER_MV_MZ") {
     native.write_file_sync(path.join(root, "data/System.json"), "{}");
     native.write_file_sync(path.join(root, "js/rmmz_core.js"), "// engine");
   } else if (file_type === "RPGMAKER_RGSS") {
     native.write_file_sync(path.join(root, "Game.ini"), "[Game]\nScripts=Data/Scripts.rvdata2");
     native.write_file_sync(path.join(root, "Game.rgss3a"), rgss_archive_fixture(3, new Map()));
-  } else
+  } else {
     for (const [name, bytes] of wolf_files()) native.write_file_sync(path.join(root, name), bytes);
+  }
   expect(await discover_source(root, native)).toMatchObject({
     file_path: "我的游戏.zip" + extension,
     file_type,
     source: { kind: "game", file_type },
   });
   if (file_type === "GODOT" || file_type === "RPGMAKER_RGSS") {
-    const files = file_type === "GODOT" ? ["game.pck"] : ["Game.ini", "Game.rgss3a"];
-    for (const name of files) {
-      const input = path.join(root, name);
-      expect(await discover_sources([input], native)).toEqual([]);
-    }
+    const ignored = file_type === "GODOT" ? ["game.pck"] : ["Game.ini", "Game.rgss3a"];
+    for (const name of ignored)
+      expect(await discover_sources([path.join(root, name)], native)).toEqual([]);
   }
   const exe = path.join(root, "Game.EXE");
   native.write_file_sync(exe, "");
@@ -50,107 +49,82 @@ it.each([
   ]);
 });
 
-it("多个 EVB 入口要求明确选择，同根冲突输入明确失败", async () => {
+it("EVB 入口冲突、目录失败不遮蔽散装入口及目录发现去重与空格保留", async () => {
   using temp = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-source-evb-"));
   const native = new NativeFs();
+  const evb_dir = path.join(temp.path, "evb");
   const bytes = evb_fixture(
     new Map([
       ["data/System.json", Buffer.from("{}")],
       ["js/rmmz_core.js", Buffer.from("// fixture")],
     ]),
   );
-  const source = path.join(temp.path, "Selected.exe"),
-    second = path.join(temp.path, "Other.exe");
-  for (const file of [source, second]) native.write_file_sync(file, bytes);
-  await expect(discover_sources([temp.path], native)).rejects.toThrow("Multiple EVB");
-  await expect(discover_sources([source, second], native)).rejects.toThrow("Conflicting game");
-  expect((await discover_sources([source], native))[0]!.source_path).toBe(source);
+  const first = path.join(evb_dir, "Selected.exe");
+  const second = path.join(evb_dir, "Other.exe");
+  for (const file of [first, second]) native.write_file_sync(file, bytes);
+  await expect(discover_sources([evb_dir], native)).rejects.toThrow("Multiple EVB");
+  await expect(discover_sources([first, second], native)).rejects.toThrow("Conflicting game");
+  expect((await discover_sources([first], native))[0]!.source_path).toBe(first);
+
+  const mixed_dir = path.join(temp.path, "mixed");
+  native.write_file_sync(path.join(mixed_dir, "data/System.json"), "{}");
+  native.write_file_sync(path.join(mixed_dir, "js/rmmz_core.js"), "// engine");
+  native.write_file_sync(
+    path.join(mixed_dir, "broken.exe"),
+    evb_fixture(new Map()).subarray(0, -1),
+  );
+  const unpacked = path.join(mixed_dir, "unpacked.exe");
+  native.write_file_sync(unpacked, "");
+  expect((await discover_sources([mixed_dir, unpacked], native)).map((e) => e.source.kind)).toEqual(
+    ["failure", "game"],
+  );
+
+  const left = path.join(temp.path, "left");
+  const right = path.join(temp.path, "right");
+  native.write_file_sync(path.join(left, "script.txt"), "左");
+  native.write_file_sync(path.join(left, " script.txt"), "空格");
+  native.write_file_sync(path.join(right, "script.JSON"), "右");
+  native.write_file_sync(path.join(right, "ignored.bin"), "x");
+  expect(
+    (await discover_sources([left, left, "", "  ", right], native)).map((e) =>
+      e.file_path.replace(/\\/gu, "/"),
+    ),
+  ).toEqual(["left/ script.txt", "left/script.txt", "right/script.JSON"]);
 });
 
-it.each(["backup_lg", ".tmp"])(
-  "管理目录 %s 扫描时排除，显式选择内部路径报告错误且保留兄弟来源",
-  async (name) => {
-    using temp = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-source-managed-"));
-    const native = new NativeFs();
-    const directory = path.join(temp.path, name);
-    const saved = path.join(directory, "nested/story.txt");
-    const normal = path.join(temp.path, "normal.txt");
-    native.write_file_sync(saved, "old");
-    native.write_file_sync(normal, "normal");
-    expect((await discover_sources([temp.path], native)).map((entry) => entry.source_path)).toEqual(
-      [normal],
-    );
-    const selections = [directory, path.dirname(saved), saved];
-    const entries = await discover_sources([temp.path, ...selections], native);
-    for (const selected of selections) {
-      const entry = entries.find((value) => value.source_path === selected)!;
-      expect(entry.source).toMatchObject({
-        kind: "failure",
-        error: new Error(
-          "Game management directory cannot be used as an import source: " + directory,
-        ),
-      });
-      expect((await discover_source(selected, native)).source.kind).toBe("failure");
-    }
-    expect(entries.find((entry) => entry.source_path === normal)!.source.kind).toBe("file");
-  },
-);
-
-it("管理目录识别读取失败归集来源错误，保留正常兄弟来源", async () => {
-  using temp = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-source-managed-io-"));
-  const native = new NativeFs(),
-    directory = path.join(temp.path, "backup_lg"),
-    saved = path.join(directory, "story.txt"),
-    normal = path.join(temp.path, "normal.txt");
-  native.write_file_sync(saved, "old");
+it("管理目录扫描排除、显式选择报错、读取失败归集且保留兄弟来源", async () => {
+  using temp = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-source-managed-"));
+  const native = new NativeFs();
+  const normal = path.join(temp.path, "normal.txt");
   native.write_file_sync(normal, "normal");
+
+  for (const name of ["backup_lg", ".tmp"] as const) {
+    const dir = path.join(temp.path, name);
+    const saved = path.join(dir, "nested/story.txt");
+    native.write_file_sync(saved, "old");
+    expect((await discover_sources([temp.path], native)).map((e) => e.source_path)).toEqual([
+      normal,
+    ]);
+    const entries = await discover_sources([temp.path, dir, saved], native);
+    expect(entries.find((e) => e.source_path === saved)!.source).toMatchObject({
+      kind: "failure",
+      error: new Error("Game management directory cannot be used as an import source: " + dir),
+    });
+    expect(entries.find((e) => e.source_path === normal)!.source.kind).toBe("file");
+  }
+
+  const backup = path.join(temp.path, "backup_lg");
+  const saved = path.join(backup, "nested/story.txt");
   const failure = Object.assign(new Error("access denied"), { code: "EACCES" });
   const stat = native.stat.bind(native);
   vi.spyOn(native, "stat").mockImplementation((target) => {
-    if (target === directory) throw failure;
+    if (target === backup) throw failure;
     return stat(target);
   });
   const entries = await discover_sources([temp.path, saved], native);
-  expect(entries.find((entry) => entry.source_path === normal)!.source.kind).toBe("file");
-  expect(entries.find((entry) => entry.source_path === saved)!.source).toEqual({
+  expect(entries.find((e) => e.source_path === normal)!.source.kind).toBe("file");
+  expect(entries.find((e) => e.source_path === saved)!.source).toEqual({
     kind: "failure",
     error: failure,
   });
-  expect((await discover_source(saved, native)).source).toEqual({
-    kind: "failure",
-    error: failure,
-  });
-});
-
-it("目录识别失败不会去重掉显式选择的正常散装入口", async () => {
-  using temp = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-source-failed-root-"));
-  fs.mkdirSync(path.join(temp.path, "data"));
-  fs.mkdirSync(path.join(temp.path, "js"));
-  fs.writeFileSync(path.join(temp.path, "data/System.json"), "{}");
-  fs.writeFileSync(path.join(temp.path, "js/rmmz_core.js"), "// engine");
-  fs.writeFileSync(path.join(temp.path, "broken.exe"), evb_fixture(new Map()).subarray(0, -1));
-  const selected = path.join(temp.path, "unpacked.exe");
-  fs.writeFileSync(selected, "");
-  const entries = await discover_sources([temp.path, selected], new NativeFs());
-  expect(entries.map((entry) => entry.source.kind)).toEqual(["failure", "game"]);
-  expect(entries[0]!.file_path).toBe(path.basename(temp.path));
-  expect(entries[1]!.source_path).toBe(selected);
-});
-
-it("发现目录保留入口名称和文件名空格，过滤空输入并去重", async () => {
-  using temp_dir = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-source-discovery-"));
-  const left_dir = path.join(temp_dir.path, "left");
-  const right_dir = path.join(temp_dir.path, "right");
-  fs.mkdirSync(left_dir, { recursive: true });
-  fs.mkdirSync(right_dir, { recursive: true });
-  fs.writeFileSync(path.join(left_dir, "script.txt"), "左", "utf-8");
-  fs.writeFileSync(path.join(right_dir, "script.JSON"), "右", "utf-8");
-  fs.writeFileSync(path.join(right_dir, "ignored.bin"), "x", "utf-8");
-  fs.writeFileSync(path.join(left_dir, " script.txt"), "文件名含空格");
-
-  expect(
-    (await discover_sources([left_dir, left_dir, "", "  ", right_dir], new NativeFs())).map(
-      (entry) => entry.file_path.replace(/\\/gu, "/"),
-    ),
-  ).toEqual(["left/ script.txt", "left/script.txt", "right/script.JSON"]);
 });

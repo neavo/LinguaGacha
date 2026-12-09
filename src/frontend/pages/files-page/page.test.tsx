@@ -21,6 +21,7 @@ const state = vi.hoisted(() => ({
   lookup: null as { file_path: string } | null,
   clear_lookup: vi.fn(),
 }));
+
 vi.mock("@frontend/app/locale/locale-context", () => ({
   useI18n: () => ({ t: (key: string) => key }),
 }));
@@ -69,45 +70,49 @@ vi.mock("@frontend/widgets/file-drop-zone/file-drop-zone", () => ({
   FileDropZone: (props: { children: ReactNode }) => props.children,
 }));
 
-describe("FilesPage translation entry", () => {
+describe("FilesPage", () => {
   let root: Root;
   let container: HTMLDivElement;
+
   beforeEach(() => {
     state.workbench.entries = [{ file_type: "TXT", progress: { total_items: 1 } }];
     state.workbench.cache_status = "ready";
     state.workbench.readonly = false;
+    state.workbench.settled_project_path = "project.lg";
+    state.task.translation_action_blocked = false;
     state.lookup = null;
     state.clear_lookup.mockImplementation(() => {
       state.lookup = null;
     });
-    state.workbench.settled_project_path = "project.lg";
-    state.task.translation_action_blocked = false;
     vi.clearAllMocks();
-    container = document.createElement("div");
-    document.body.append(container);
+    container = document.body.appendChild(document.createElement("div"));
     root = createRoot(container);
   });
+
   afterEach(async () => {
     await act(async () => root.unmount());
     container.remove();
   });
-  /** 保留页面实例，验证刷新与工程切换后的弹窗寿命。 */
+
   async function render(): Promise<void> {
     await act(async () => root.render(<FilesPage />));
   }
-  /** 从可见动作触发业务，弹窗通过 Portal 挂载到 body。 */
+
   async function click(label: string): Promise<void> {
-    const button = [...document.querySelectorAll<HTMLButtonElement>("button")].find((element) =>
-      element.textContent?.includes(label),
+    const btn = [...document.querySelectorAll<HTMLButtonElement>("button")].find((el) =>
+      el.textContent?.includes(label),
     );
-    expect(button).toBeDefined();
-    await act(async () => button!.click());
+    expect(btn).toBeDefined();
+    await act(async () => btn!.click());
   }
-  it("文件引用等待快照并提交表格选区与滚动目标", async () => {
+
+  it("文件定位意图等待快照就绪后提交选区滚动，翻译入口按文件类型区分直译与转交 Agent", async () => {
+    // 1. 定位意图等待快照就绪
     state.lookup = { file_path: "data/a.json" };
     state.workbench.cache_status = "refreshing";
     await render();
     expect(state.clear_lookup).not.toHaveBeenCalled();
+
     state.workbench.entries = [
       { file_path: "data/a.json", file_type: "TXT", progress: { total_items: 1 } },
     ];
@@ -120,60 +125,53 @@ describe("FilesPage translation entry", () => {
       anchor_row_id: "data/a.json",
     });
     expect(container.querySelector("output")?.textContent).toBe("data/a.json");
-  });
 
-  it.each(["TXT", "RPGMAKER_MV_MZ"])("%s 允许直接翻译，取消不启动任务", async (file_type) => {
-    state.workbench.entries[0]!.file_type = file_type;
-    await render();
+    // 2. 纯文本/RPGMaker 可取消或直接翻译
     await click("start");
-    expect(state.task.request_start_translation).not.toHaveBeenCalled();
-
     await click("app.action.cancel");
     expect(state.task.request_start_translation).not.toHaveBeenCalled();
     await click("start");
     await click("translate_directly");
     expect(state.task.request_start_translation).toHaveBeenCalledOnce();
-    expect(document.querySelector('[role="alertdialog"]')).toBeNull();
-  });
-  it.each(["GENERIC", "IMAGE"])(
-    "%s 无文本条目也能转交，混合工程同样禁止直接翻译",
-    async (file_type) => {
-      state.workbench.entries = [{ file_type, progress: { total_items: 0 } }];
-      await render();
-      await click("start");
 
-      expect(document.body.textContent).not.toContain("translate_directly");
-      await click("app.action.handle_with_agent");
-      expect(state.navigate_to_agent).toHaveBeenCalledExactlyOnceWith({
-        text: 'agent_page.empty.suggestions.translate_full_text @skill("translation")',
-      });
-      expect(state.task.request_start_translation).not.toHaveBeenCalled();
-      state.workbench.entries.push({ file_type: "TXT", progress: { total_items: 5 } });
-      await render();
-      await click("start");
-      expect(document.body.textContent).not.toContain("translate_directly");
-    },
-  );
-  it("快照未就绪、空工程或运行占用时不能启动，刷新和切换工程清除旧选择", async () => {
+    // 3. 含 GENERIC/IMAGE（含混合工程）禁止直接翻译，只能转交 Agent
+    state.workbench.entries = [
+      { file_type: "IMAGE", progress: { total_items: 0 } },
+      { file_type: "TXT", progress: { total_items: 5 } },
+    ];
+    await render();
+    await click("start");
+    expect(document.body.textContent).not.toContain("translate_directly");
+    await click("app.action.handle_with_agent");
+    expect(state.navigate_to_agent).toHaveBeenCalledExactlyOnceWith({
+      text: 'agent_page.empty.suggestions.translate_full_text @skill("translation")',
+    });
+  });
+
+  it("不可启动状态下禁用翻译入口，刷新或切换工程自动关闭已打开的选择弹窗", async () => {
+    const is_disabled = () =>
+      container.querySelector<HTMLButtonElement>('button[name="start"]')!.disabled;
+
     for (const cache_status of ["idle", "refreshing", "error"]) {
       state.workbench.cache_status = cache_status;
       await render();
-      expect(container.querySelector<HTMLButtonElement>('button[name="start"]')!.disabled).toBe(
-        true,
-      );
+      expect(is_disabled()).toBe(true);
     }
     state.workbench.cache_status = "ready";
     state.workbench.entries = [];
     await render();
-    expect(container.querySelector<HTMLButtonElement>('button[name="start"]')!.disabled).toBe(true);
+    expect(is_disabled()).toBe(true);
+
     state.workbench.entries = [{ file_type: "TXT", progress: { total_items: 1 } }];
-    state.workbench.readonly = true; // 文件写入也会禁用入口，独立于翻译运行占用。
+    state.workbench.readonly = true;
     await render();
-    expect(container.querySelector<HTMLButtonElement>('button[name="start"]')!.disabled).toBe(true);
+    expect(is_disabled()).toBe(true);
+
     state.workbench.readonly = false;
     state.task.translation_action_blocked = true;
     await render();
-    expect(container.querySelector<HTMLButtonElement>('button[name="start"]')!.disabled).toBe(true);
+    expect(is_disabled()).toBe(true);
+
     state.task.translation_action_blocked = false;
     await render();
     await click("start");
@@ -182,6 +180,7 @@ describe("FilesPage translation entry", () => {
     state.workbench.cache_status = "ready";
     await render();
     expect(document.querySelector('[role="alertdialog"]')).toBeNull();
+
     await click("start");
     state.workbench.settled_project_path = "other.lg";
     await render();

@@ -1,290 +1,122 @@
-import { type JSX, act, useEffect } from "react";
+import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
-
+import { AppError } from "@shared/error";
 import {
   normalize_project_write_result,
   useProjectWriteCommitter,
   type ProjectWriteCommitter,
   type ProjectWriteResult,
 } from "./desktop-project-write";
-import { AppError } from "@shared/error";
 
-let root: Root | null = null;
-let container: HTMLDivElement | null = null;
+describe("desktop-project-write", () => {
+  let root: Root | null = null;
 
-type CommitterProbeProps = {
-  applyProjectWriteChanges: (result: ProjectWriteResult) => Promise<void>;
-  reportStateError: (error: unknown, args: unknown) => void;
-  refreshProjectStateAfterError: (
-    reason: string,
-    triggering_event: unknown,
-    recovery_context?: unknown,
-  ) => Promise<void>;
-  onCommitter: (committer: ProjectWriteCommitter) => void;
-};
-
-function CommitterProbe(props: CommitterProbeProps): JSX.Element | null {
-  const committer = useProjectWriteCommitter({
-    applyProjectWriteChanges: props.applyProjectWriteChanges,
-    recovery: {
-      report_state_error: props.reportStateError,
-      refresh_project_state_after_error: props.refreshProjectStateAfterError,
-    },
-  });
-
-  useEffect(() => {
-    props.onCommitter(committer);
-  }, [committer, props]);
-
-  return null;
-}
-
-function capture_internal_invariant(operation: () => unknown): AppError {
-  try {
-    operation();
-  } catch (error) {
-    expect(error).toMatchObject({ code: "runtime.internal_invariant" });
-    return error as AppError;
-  }
-  throw new Error("Expected an internal invariant error.");
-}
-
-// wait_for_expectation 构造测试所需的稳定夹具，避免每个用例重复铺设环境。
-async function wait_for_expectation(predicate: () => boolean): Promise<void> {
-  // 写入 catch 链路跨多个 Promise 边界，测试只等待公开恢复调用出现。
-  for (let attempt = 0; attempt < 10; attempt += 1) {
-    if (predicate()) {
-      return;
-    }
-    await Promise.resolve();
-  }
-  throw new Error("等待 write 提交状态收敛失败。");
-}
-
-describe("useProjectWriteCommitter", () => {
   afterEach(async () => {
-    if (root !== null) {
-      await act(async () => {
-        root?.unmount();
-      });
-    }
-    container?.remove();
+    if (root !== null) await act(async () => root?.unmount());
     root = null;
-    container = null;
   });
 
-  it("通过显式 operation 提交 write 并返回规范化结果", async () => {
-    const state: { committer: ProjectWriteCommitter | null } = { committer: null };
-    const apply_project_write_changes = vi.fn(async () => undefined);
-    container = document.createElement("div");
-    root = createRoot(container);
-
-    await act(async () => {
-      root?.render(
-        <CommitterProbe
-          applyProjectWriteChanges={apply_project_write_changes}
-          reportStateError={vi.fn()}
-          refreshProjectStateAfterError={vi.fn(async () => undefined)}
-          onCommitter={(next_committer) => (state.committer = next_committer)}
-        />,
-      );
-    });
-
-    const committer = state.committer;
-    if (committer === null) {
-      throw new Error("write committer 未初始化。");
+  async function mount_committer(args: {
+    apply: (result: ProjectWriteResult) => Promise<void>;
+    report?: ReturnType<typeof vi.fn<(...args: unknown[]) => void>>;
+    refresh?: ReturnType<typeof vi.fn<(...args: unknown[]) => Promise<void>>>;
+  }) {
+    const report = args.report ?? vi.fn<(...args: unknown[]) => void>();
+    const refresh =
+      args.refresh ?? vi.fn<(...args: unknown[]) => Promise<void>>(async () => undefined);
+    let committer!: ProjectWriteCommitter;
+    function Probe() {
+      committer = useProjectWriteCommitter({
+        applyProjectWriteChanges: args.apply,
+        recovery: { report_state_error: report, refresh_project_state_after_error: refresh },
+      });
+      return null;
     }
+    root = createRoot(document.createElement("div"));
+    await act(async () => root?.render(<Probe />));
+    return { committer, report, refresh };
+  }
+
+  it("按 prepare -> apply 顺序提交并返回规范化结果", async () => {
+    const order: string[] = [];
+    const apply = vi.fn(async () => {
+      order.push("apply");
+    });
+    const { committer } = await mount_committer({ apply });
+    const payload = { accepted: true, changes: [] };
 
     const result = await committer({
       operation: "glossary.entries_save",
-      run: async () => ({
-        accepted: true,
-        changes: [],
-      }),
-    });
-
-    expect(apply_project_write_changes).toHaveBeenCalledWith({
-      accepted: true,
-      changes: [],
-    });
-    expect(result).toEqual({
-      payload: {
-        accepted: true,
-        changes: [],
-      },
-      write_result: {
-        accepted: true,
-        changes: [],
-      },
-    });
-  });
-
-  it("先执行提交前准备再回灌项目变更", async () => {
-    const state: { committer: ProjectWriteCommitter | null } = { committer: null };
-    const execution_order: string[] = [];
-    const apply_project_write_changes = vi.fn(async () => {
-      execution_order.push("apply");
-    });
-    container = document.createElement("div");
-    root = createRoot(container);
-
-    await act(async () => {
-      root?.render(
-        <CommitterProbe
-          applyProjectWriteChanges={apply_project_write_changes}
-          reportStateError={vi.fn()}
-          refreshProjectStateAfterError={vi.fn(async () => undefined)}
-          onCommitter={(next_committer) => (state.committer = next_committer)}
-        />,
-      );
-    });
-
-    const committer = state.committer;
-    if (committer === null) {
-      throw new Error("write committer 未初始化。");
-    }
-
-    await committer({
-      operation: "glossary.entries_save",
-      run: async () => ({
-        accepted: true,
-        changes: [],
-      }),
+      run: async () => payload,
       prepare: () => {
-        execution_order.push("prepare");
+        order.push("prepare");
       },
     });
-
-    expect(execution_order).toEqual(["prepare", "apply"]);
+    expect(order).toEqual(["prepare", "apply"]);
+    expect(apply).toHaveBeenCalledWith(payload);
+    expect(result).toEqual({ payload, write_result: payload });
   });
 
-  it("提交前准备失败时不回灌项目变更并进入恢复", async () => {
-    const state: { committer: ProjectWriteCommitter | null } = { committer: null };
-    const original_error = new Error("prepare failed");
-    const apply_project_write_changes = vi.fn(async () => undefined);
-    const report_state_error = vi.fn();
-    const refresh_project_state_after_error = vi.fn(async () => undefined);
-    container = document.createElement("div");
-    root = createRoot(container);
-
-    await act(async () => {
-      root?.render(
-        <CommitterProbe
-          applyProjectWriteChanges={apply_project_write_changes}
-          reportStateError={report_state_error}
-          refreshProjectStateAfterError={refresh_project_state_after_error}
-          onCommitter={(next_committer) => (state.committer = next_committer)}
-        />,
-      );
-    });
-
-    const committer = state.committer;
-    if (committer === null) {
-      throw new Error("write committer 未初始化。");
-    }
+  it("prepare 或 apply 失败时上报错误、等待恢复完成后再抛出原异常", async () => {
+    const prepare_error = new Error("prepare failed");
+    const apply_ok = vi.fn(async () => undefined);
+    const first = await mount_committer({ apply: apply_ok });
 
     await expect(
-      committer({
+      first.committer({
         operation: "glossary.entries_save",
-        run: async () => ({
-          accepted: true,
-          changes: [],
-        }),
+        run: async () => ({ accepted: true, changes: [] }),
         prepare: () => {
-          throw original_error;
+          throw prepare_error;
         },
       }),
-    ).rejects.toBe(original_error);
-
-    expect(apply_project_write_changes).not.toHaveBeenCalled();
-    expect(report_state_error).toHaveBeenCalledWith(
-      original_error,
-      expect.objectContaining({
-        source: "project-write",
-      }),
+    ).rejects.toBe(prepare_error);
+    expect(apply_ok).not.toHaveBeenCalled();
+    expect(first.report).toHaveBeenCalledWith(
+      prepare_error,
+      expect.objectContaining({ source: "project-write" }),
     );
-    expect(refresh_project_state_after_error).toHaveBeenCalledWith(
+    expect(first.refresh).toHaveBeenCalledWith(
       "project_write_failed",
-      expect.objectContaining({
-        operation: "glossary.entries_save",
-      }),
-      expect.objectContaining({
-        phase: "prepare",
-      }),
+      expect.objectContaining({ operation: "glossary.entries_save" }),
+      expect.objectContaining({ phase: "prepare" }),
     );
+    await act(async () => root?.unmount());
+    root = null;
+
+    const apply_error = new Error("apply failed");
+    const recovery = Promise.withResolvers<void>();
+    const refresh = vi.fn(() => recovery.promise);
+    const second = await mount_committer({
+      apply: async () => {
+        throw apply_error;
+      },
+      refresh,
+    });
+    let settled = false;
+    const pending = second
+      .committer({
+        operation: "glossary.entries_save",
+        run: async () => ({ accepted: true, changes: [] }),
+      })
+      .catch((error: unknown) => {
+        settled = true;
+        return error;
+      });
+    await vi.waitFor(() => expect(refresh).toHaveBeenCalledOnce());
+    expect(settled).toBe(false);
+    expect(refresh).toHaveBeenCalledWith(
+      "project_write_failed",
+      expect.objectContaining({ operation: "glossary.entries_save" }),
+      expect.objectContaining({ phase: "apply" }),
+    );
+    recovery.resolve();
+    await expect(pending).resolves.toBe(apply_error);
   });
 
-  it("回灌失败时等待项目恢复完成并重新抛出原始错误", async () => {
-    const state: { committer: ProjectWriteCommitter | null } = { committer: null };
-    const original_error = new Error("apply failed");
-    let finish_recovery = (): void => {
-      throw new Error("项目恢复尚未启动。");
-    };
-    const recovery_promise = new Promise<void>((resolve) => {
-      finish_recovery = resolve;
-    });
-    const report_state_error = vi.fn();
-    const refresh_project_state_after_error = vi.fn(() => recovery_promise);
-    container = document.createElement("div");
-    root = createRoot(container);
-
-    await act(async () => {
-      root?.render(
-        <CommitterProbe
-          applyProjectWriteChanges={async () => {
-            throw original_error;
-          }}
-          reportStateError={report_state_error}
-          refreshProjectStateAfterError={refresh_project_state_after_error}
-          onCommitter={(next_committer) => (state.committer = next_committer)}
-        />,
-      );
-    });
-
-    const committer = state.committer;
-    if (committer === null) {
-      throw new Error("write committer 未初始化。");
-    }
-
-    let rejected = false;
-    const commit_promise = committer({
-      operation: "glossary.entries_save",
-      run: async () => ({
-        accepted: true,
-        changes: [],
-      }),
-    }).catch((error: unknown) => {
-      rejected = true;
-      return error;
-    });
-    await wait_for_expectation(() => refresh_project_state_after_error.mock.calls.length === 1);
-
-    expect(report_state_error).toHaveBeenCalledWith(
-      original_error,
-      expect.objectContaining({
-        source: "project-write",
-      }),
-    );
-    expect(refresh_project_state_after_error).toHaveBeenCalledWith(
-      "project_write_failed",
-      expect.objectContaining({
-        operation: "glossary.entries_save",
-      }),
-      expect.objectContaining({
-        phase: "apply",
-      }),
-    );
-    expect(rejected).toBe(false);
-
-    finish_recovery();
-    await expect(commit_promise).resolves.toBe(original_error);
-  });
-});
-
-describe("normalize_project_write_result", () => {
-  it("只接受后端 canonical changes 数组并规范化为项目状态事件", () => {
-    const result = normalize_project_write_result({
+  it("normalize_project_write_result 校验载荷结构并拒绝非法变更", () => {
+    const valid = normalize_project_write_result({
       accepted: true,
       changes: [
         {
@@ -294,66 +126,46 @@ describe("normalize_project_write_result", () => {
           projectPath: "E:/demo/demo.lg",
           projectRevision: 2,
           updatedSections: ["quality"],
-          sectionRevisions: {
-            quality: 2,
-          },
+          sectionRevisions: { quality: 2 },
           qualityStatisticsScope: "all",
         },
       ],
     });
+    expect(valid.changes[0]).toMatchObject({
+      eventId: "write-quality-1",
+      updatedSections: ["quality"],
+    });
 
-    expect(result).toMatchObject({
-      accepted: true,
-      changes: [
+    for (const [payload, reason] of [
+      [{ changes: [] }, "invalid_project_write_result_payload"],
+      [{ accepted: true, changes: {} }, "invalid_project_write_result_payload"],
+      [
         {
-          eventId: "write-quality-1",
-          source: "quality_rule_update",
-          projectId: "project",
-          projectPath: "E:/demo/demo.lg",
-          projectRevision: 2,
-          updatedSections: ["quality"],
-          sectionRevisions: {
-            quality: 2,
-          },
+          accepted: true,
+          changes: [
+            {
+              eventId: "bad",
+              source: "invalid",
+              projectId: "project",
+              projectPath: "E:/demo/demo.lg",
+              projectRevision: 2,
+              updatedSections: [],
+              qualityStatisticsScope: "all",
+              sectionRevisions: {},
+            },
+          ],
         },
+        "invalid_project_write_change_payload",
       ],
-    });
-    expect(result.changes[0]?.updatedSections).toEqual(["quality"]);
-  });
-
-  it.each([
-    ["缺少 accepted=true", { changes: [] }],
-    ["changes 不是数组", { accepted: true, changes: {} }],
-  ] as const)("拒绝%s的写入结果", (_name, payload) => {
-    const error = capture_internal_invariant(() => normalize_project_write_result(payload));
-
-    expect(error.diagnostic_context).toMatchObject({
-      reason: "invalid_project_write_result_payload",
-    });
-  });
-
-  it("拒绝无法规范化为项目数据变更的 change 载荷", () => {
-    const error = capture_internal_invariant(() =>
-      normalize_project_write_result({
-        accepted: true,
-        changes: [
-          {
-            eventId: "write-invalid-1",
-            source: "invalid",
-            projectId: "project",
-            projectPath: "E:/demo/demo.lg",
-            projectRevision: 2,
-            updatedSections: [],
-            qualityStatisticsScope: "all",
-            sectionRevisions: {},
-          },
-        ],
-      }),
-    );
-
-    expect(error.diagnostic_context).toMatchObject({
-      reason: "invalid_project_write_change_payload",
-      index: 0,
-    });
+    ] as const) {
+      let caught: unknown;
+      try {
+        normalize_project_write_result(payload);
+      } catch (error) {
+        caught = error;
+      }
+      expect(caught).toBeInstanceOf(AppError);
+      expect((caught as AppError).diagnostic_context).toMatchObject({ reason });
+    }
   });
 });

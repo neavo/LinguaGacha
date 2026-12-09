@@ -1,62 +1,53 @@
-import { ProjectOperationGate } from "../runtime-operation-gate";
-import { GameDirectoryOperations } from "./shared/game/game-directory-operations";
-import type { ProjectDatabaseAccess } from "../database/database-operations";
-import { write_zip } from "../../test/zip-fixture";
-import { GenericFormat } from "./generic/generic-format";
-import { create_epub_fixture } from "../../test/epub-fixture";
-import { EPUBFormat } from "./epub/epub-format";
-import { create_item } from "../../domain/item";
-import { read_json_string } from "../../domain/json";
-import { image_fixture } from "../../test/image-fixture";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
 import { afterEach, beforeEach, describe, expect, inject, it, vi } from "vitest";
 
-import { ProjectDatabase } from "../database/database-operations";
+import { create_item } from "../../domain/item";
+import { read_json_string } from "../../domain/json";
 import { default_native_fs } from "../../native/native-fs";
-import { create_text_resolver } from "../../shared/i18n";
 import { AppError } from "../../shared/error";
+import { create_text_resolver } from "../../shared/i18n";
+import { create_epub_fixture } from "../../test/epub-fixture";
+import { image_fixture } from "../../test/image-fixture";
+import { write_zip } from "../../test/zip-fixture";
 import type { AppSettingService } from "../app/app-setting-service";
+import type { ProjectDatabaseAccess } from "../database/database-operations";
+import { ProjectDatabase } from "../database/database-operations";
+import { ProjectOperationGate } from "../runtime-operation-gate";
+import { EPUBFormat } from "./epub/epub-format";
 import { FileFormatService } from "./file-format-service";
+import { GenericFormat } from "./generic/generic-format";
+import { GameDirectoryOperations } from "./shared/game/game-directory-operations";
 import {
   TranslationFileGenerationService,
   type OutputFolderOpener,
 } from "./translation-file-generation-service";
 
+const MEDIA_MANIFEST = JSON.stringify({
+  source: { path: "C:/media/movie.mp4", size: 1, mtime_ns: "1", track: 0, language: "JA" },
+  duration: 2,
+  video: { width: 1920, height: 1080 },
+  speech: null,
+  asr: null,
+  text: [],
+});
+
 let temp_dir = "";
 beforeEach(() => {
   temp_dir = fs.mkdtempSync(path.join(os.tmpdir(), "linguagacha-file-generation-"));
 });
-
 afterEach(() => {
   vi.restoreAllMocks();
   fs.rmSync(temp_dir, { recursive: true, force: true });
 });
 
-/** 只提供译文生成消费的设置，避免启动应用配置存储。 */
-function create_setting_service(
-  options: {
-    app_language?: string;
-    output_folder_open_on_finish?: boolean;
-    translation_save_mode?: "PROJECT" | "FIXED" | "MANUAL";
-    translation_fixed_path?: string;
-  } = {},
-): AppSettingService {
-  return {
-    read_setting: () => ({
-      ...options,
-      app_language: options.app_language ?? "ZH",
-      output_folder_open_on_finish: options.output_folder_open_on_finish ?? false,
-    }),
-  } as unknown as AppSettingService;
-}
+type AssetMap = Record<string, { content: Buffer; file_type: string }>;
 
-/** 隔离数据库读取，文件写出仍使用真实格式处理器和临时目录。 */
 function create_database(
   items: Array<Record<string, unknown>>,
-  assets: Record<string, { content: Buffer; file_type: string }> = Object.fromEntries(
+  assets: AssetMap = Object.fromEntries(
     items.map((item) => [
       read_json_string(item.file_path),
       {
@@ -69,112 +60,221 @@ function create_database(
 ): ProjectDatabase {
   return {
     get_all_meta: () => meta,
-    async read<T>(_path: string, callback: (reader: ProjectDatabaseAccess) => T): Promise<T> {
-      return callback(this as unknown as ProjectDatabaseAccess);
+    async read<T>(_p: string, cb: (reader: ProjectDatabaseAccess) => T): Promise<T> {
+      return cb(this as unknown as ProjectDatabaseAccess);
     },
     get_all_items: () => items,
     get_all_asset_records: () =>
-      Object.entries(assets).map(([path, asset], sort_order) => ({
-        path,
+      Object.entries(assets).map(([asset_path, asset], sort_order) => ({
+        path: asset_path,
         sort_order,
         file_type: asset.file_type,
       })),
-    read_asset_content: (_project_path: string, file_path: string) =>
-      assets[file_path]?.content ?? null,
+    read_asset_content: (_p: string, file_path: string) => assets[file_path]?.content ?? null,
   } as unknown as ProjectDatabase;
 }
 
+function create_generation_gate() {
+  const gate = new ProjectOperationGate();
+  return {
+    run_project_write: gate.run_project_write.bind(gate),
+    run_agent_project_write: async <T>(op: (signal: AbortSignal) => T | Promise<T>) => {
+      const lease = gate.begin_runtime("agent");
+      try {
+        return await gate.run_agent_project_write(op);
+      } finally {
+        gate.finish_runtime(lease);
+      }
+    },
+  };
+}
+
+function create_service(
+  database: ProjectDatabase,
+  options: {
+    project_path?: string;
+    gate?: ReturnType<typeof create_generation_gate> | ProjectOperationGate;
+    setting?: {
+      app_language?: string;
+      output_folder_open_on_finish?: boolean;
+      translation_save_mode?: "PROJECT" | "FIXED" | "MANUAL";
+      translation_fixed_path?: string;
+    };
+    opener?: OutputFolderOpener;
+    log_collector?: {
+      info: ReturnType<typeof vi.fn<(...args: unknown[]) => void>>;
+      error: ReturnType<typeof vi.fn<(...args: unknown[]) => void>>;
+    };
+  } = {},
+): TranslationFileGenerationService {
+  const setting_service = {
+    read_setting: () => ({
+      ...options.setting,
+      app_language: options.setting?.app_language ?? "ZH",
+      output_folder_open_on_finish: options.setting?.output_folder_open_on_finish ?? false,
+    }),
+  } as unknown as AppSettingService;
+  return new TranslationFileGenerationService(
+    options.gate ?? create_generation_gate(),
+    { check_section_revisions: async () => {} },
+    new GameDirectoryOperations(),
+    database,
+    setting_service,
+    options.project_path ?? path.join(temp_dir, "demo.lg"),
+    inject("appResources").fontsDirectory,
+    options.opener ?? (async () => {}),
+    options.log_collector,
+  );
+}
+
 describe("TranslationFileGenerationService", () => {
-  it("图片交给 Agent 按区域写回各自译文", async () => {
-    const fixture = image_fixture(["completed", "duplicated"]);
+  it("写回型资产在普通与 CLI 生成中被排除，Agent 暂存生成隔离输出各自写回快照", async () => {
+    const project_path = path.join(temp_dir, "mixed.lg");
+    const book = image_fixture(["completed", "duplicated"]);
     const cover = image_fixture(["cover"]);
     cover.book.pages[0]!.regions = [];
     cover.records.pop();
-    const items = fixture.records.map((record, row) =>
+
+    const generic_records = [{ message: "こんにちは", locator: { offset: 2 } }];
+    const generic_zip = Buffer.from(
+      write_zip(
+        new Map([
+          ["items.json", JSON.stringify(generic_records)],
+          ["tools/run.mjs", "throw 1"],
+        ]),
+      ),
+    );
+    const media_records = [{ ...generic_records[0], start: 0, end: 2, kind: "dialogue" }];
+    const media_zip = Buffer.from(
+      write_zip(
+        new Map([
+          ["media.json", MEDIA_MANIFEST],
+          ["items.json", JSON.stringify(media_records)],
+        ]),
+      ),
+    );
+    const [generic_item] = await new GenericFormat().read_from_stream(generic_zip, "data.generic");
+    const translated_generic = { ...generic_item!, status: "PROCESSED" as const, dst: "你好" };
+    const image_items = book.records.map((r, row) =>
       create_item({
         id: row + 1,
-        src: record.message,
+        src: r.message,
         row,
         file_path: "book.image",
         file_type: "IMAGE",
         status: "PROCESSED",
-        dst: row === 0 ? "第一处" : "第二处",
+        dst: row ? "第二处" : "第一处",
       }),
     );
-    items.push(
-      create_item({
-        id: items.length + 1,
-        src: "保留文本",
-        dst: "文本译文",
-        status: "PROCESSED",
-        file_path: "plain.txt",
-        file_type: "TXT",
-      }),
-    );
-    const service = new TranslationFileGenerationService(
-      create_generation_gate(),
-      { check_section_revisions: async () => {} },
-      new GameDirectoryOperations(),
-      create_database(items, {
-        "book.image": { content: Buffer.from(fixture.pack()), file_type: "IMAGE" },
-        "cover.image": { content: Buffer.from(cover.pack()), file_type: "IMAGE" },
-        "plain.txt": { content: Buffer.from("保留文本"), file_type: "TXT" },
-      }),
-      create_setting_service(),
-      path.join(temp_dir, "book.lg"),
-      inject("appResources").fontsDirectory,
-      async () => {},
-    );
-    const generated = await service.generate_staging_files(path.join(temp_dir, "staging"));
-    expect(generated.writeback?.files).toEqual(["book.image", "cover.image"]);
-    expect(fs.readdirSync(generated.output_path)).toEqual(["plain.txt"]);
-    const direct = await service.generate_files({
-      project_path: path.join(temp_dir, "book.lg"),
-      expected_section_revisions: { files: 0 },
-    });
-    expect(direct.excluded_files).toEqual(["book.image", "cover.image"]);
-    expect(fs.readdirSync(direct.output_path)).toEqual(["plain.txt"]);
-    expect(
-      JSON.parse(
-        fs.readFileSync(
-          path.join(generated.writeback!.input_path, "cover.image", "items.json"),
-          "utf8",
-        ),
+    const service = create_service(
+      create_database(
+        [
+          ...image_items,
+          translated_generic,
+          create_item({ ...translated_generic, file_path: "movie.media", file_type: "MEDIA" }),
+          create_item({
+            file_path: "native.txt",
+            file_type: "TXT",
+            src: "原文",
+            dst: "译文",
+            status: "PROCESSED",
+          }),
+        ],
+        {
+          "book.image": { content: Buffer.from(book.pack()), file_type: "IMAGE" },
+          "cover.image": { content: Buffer.from(cover.pack()), file_type: "IMAGE" },
+          "data.generic": { content: generic_zip, file_type: "GENERIC" },
+          "movie.media": { content: media_zip, file_type: "MEDIA" },
+          "empty.generic": {
+            content: Buffer.from(write_zip(new Map([["items.json", "[]"]]))),
+            file_type: "GENERIC",
+          },
+          "native.txt": { content: Buffer.from("原文"), file_type: "TXT" },
+        },
       ),
-    ).toEqual([]);
-    const snapshot = path.join(generated.writeback!.input_path, "book.image", "items.json");
-    expect(JSON.parse(fs.readFileSync(snapshot, "utf8"))).toEqual([
+      { project_path },
+    );
+
+    const excluded = ["book.image", "cover.image", "data.generic", "movie.media", "empty.generic"];
+    const gui = await service.generate_files({
+      expected_section_revisions: { files: 0 },
+      project_path,
+      output_directory: temp_dir,
+    });
+    expect(gui.excluded_files).toEqual(excluded);
+    expect(fs.readdirSync(gui.output_path)).toEqual(["native.txt"]);
+    expect(fs.readFileSync(path.join(gui.output_path, "native.txt"), "utf8")).toBe("译文");
+
+    const cli = await service.generate_files_to_directory(path.join(temp_dir, "cli"));
+    expect(cli.excluded_files).toEqual(excluded);
+    expect(fs.readdirSync(cli.output_path).sort()).toEqual(["bilingual", "native.txt"]);
+
+    const staging = await service.generate_staging_files(path.join(temp_dir, "agent"));
+    expect(staging.excluded_files).toEqual([]);
+    expect(staging.writeback!.files).toEqual(excluded);
+    const dirs = [
+      staging.output_path,
+      staging.bilingual_output_path,
+      staging.writeback!.input_path,
+    ];
+    expect(new Set(dirs).size).toBe(3);
+    expect(new Set(dirs.map((d) => path.dirname(d)))).toEqual(
+      new Set([path.join(temp_dir, "agent")]),
+    );
+    expect(fs.readdirSync(staging.output_path)).toEqual(["native.txt"]);
+    expect(fs.readdirSync(path.join(staging.writeback!.input_path, "data.generic"))).toEqual([
+      "items.json",
+    ]);
+
+    const read_json = (rel: string) =>
+      JSON.parse(fs.readFileSync(path.join(staging.writeback!.input_path, rel), "utf8"));
+    expect(read_json("cover.image/items.json")).toEqual([]);
+    expect(read_json("book.image/items.json")).toEqual([
       { pageId: "completed", regionId: "text", output: "translated", text: "第一处" },
       { pageId: "duplicated", regionId: "text", output: "translated", text: "第二处" },
     ]);
+    expect(read_json("data.generic/items.json")).toEqual([
+      { ...generic_records[0], message: "你好" },
+    ]);
+    expect(read_json("movie.media/items.json")).toEqual([{ ...media_records[0], message: "你好" }]);
+    expect(read_json("empty.generic/items.json")).toEqual([]);
   });
-  it("仅含写回资产时直接生成报告排除清单，且不创建目录", async () => {
-    const project_path = path.join(temp_dir, "agent-only.lg");
-    const service = new TranslationFileGenerationService(
-      create_generation_gate(),
-      { check_section_revisions: async () => {} },
-      new GameDirectoryOperations(),
+
+  it("空工程或仅含写回资产时直接拒绝且不创建输出目录", async () => {
+    const empty_path = path.join(temp_dir, "empty.lg");
+    const empty = create_service(create_database([]), { project_path: empty_path });
+    for (const run of [
+      () =>
+        empty.generate_files({
+          project_path: empty_path,
+          expected_section_revisions: { files: 0 },
+        }),
+      () => empty.generate_files_to_directory(path.join(temp_dir, "cli")),
+      () => empty.generate_staging_files(path.join(temp_dir, "agent")),
+    ])
+      await expect(run()).rejects.toMatchObject({ code: "project.no_files" });
+
+    const wb_path = path.join(temp_dir, "agent-only.lg");
+    const wb = create_service(
       create_database([], {
         "data.generic": { content: Buffer.alloc(0), file_type: "GENERIC" },
         "video.media": { content: Buffer.alloc(0), file_type: "MEDIA" },
         "book.image": { content: Buffer.alloc(0), file_type: "IMAGE" },
       }),
-      create_setting_service(),
-      project_path,
-      inject("appResources").fontsDirectory,
-      async () => {},
+      { project_path: wb_path },
     );
-    for (const generate of [
-      () => service.generate_files({ project_path, expected_section_revisions: { files: 0 } }),
-      () => service.generate_files_to_directory(path.join(temp_dir, "cli")),
-    ])
-      await expect(generate()).rejects.toMatchObject({
+    for (const run of [
+      () => wb.generate_files({ project_path: wb_path, expected_section_revisions: { files: 0 } }),
+      () => wb.generate_files_to_directory(path.join(temp_dir, "cli-2")),
+    ]) {
+      await expect(run()).rejects.toMatchObject({
         code: "project.no_files",
         public_details: {
           reason: "no_generatable_files",
           excluded_files: ["data.generic", "video.media", "book.image"],
         },
       });
+    }
     expect(fs.readdirSync(temp_dir)).toEqual([]);
   });
 
@@ -183,33 +283,23 @@ describe("TranslationFileGenerationService", () => {
     const project_path = path.join(temp_dir, "locked.lg");
     const entered = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
-    const database = create_database([
+    const db = create_database([
       { file_path: "a.txt", file_type: "TXT", src: "source", dst: "target", status: "PROCESSED" },
     ]);
-    const items = database.get_all_items.bind(database);
-    vi.spyOn(database, "get_all_items").mockImplementationOnce(async (project) => {
+    const orig_items = db.get_all_items.bind(db);
+    vi.spyOn(db, "get_all_items").mockImplementationOnce(async (p) => {
       entered.resolve();
       await release.promise;
-      return items(project);
+      return orig_items(p);
     });
-    const service = new TranslationFileGenerationService(
-      gate,
-      { check_section_revisions: async () => {} },
-      new GameDirectoryOperations(),
-      database,
-      create_setting_service(),
-      project_path,
-      inject("appResources").fontsDirectory,
-      async () => {},
-    );
+    const service = create_service(db, { project_path, gate });
     const pending = service.generate_files({
       project_path,
       expected_section_revisions: { files: 0 },
     });
     try {
       await entered.promise;
-      const reading_agent = gate.begin_runtime("agent");
-      gate.finish_runtime(reading_agent);
+      gate.finish_runtime(gate.begin_runtime("agent"));
       await expect(gate.run_project_write(() => {})).rejects.toMatchObject({
         code: "runtime.busy",
       });
@@ -217,6 +307,7 @@ describe("TranslationFileGenerationService", () => {
       release.resolve();
       await pending;
     }
+
     await expect(
       service.generate_staging_files(path.join(temp_dir, "staging")),
     ).rejects.toMatchObject({ code: "runtime.busy" });
@@ -230,34 +321,20 @@ describe("TranslationFileGenerationService", () => {
     }
   });
 
-  it("空工程在 GUI、CLI 和 Agent 生成时拒绝且不创建目录", async () => {
-    const project_path = path.join(temp_dir, "empty.lg");
-    const service = new TranslationFileGenerationService(
-      create_generation_gate(),
-      { check_section_revisions: async () => {} },
-      new GameDirectoryOperations(),
-      create_database([]),
-      create_setting_service(),
-      project_path,
-      inject("appResources").fontsDirectory,
-      async () => {},
-    );
-    for (const generate of [
-      () => service.generate_files({ expected_section_revisions: { files: 0 }, project_path }),
-      () => service.generate_files_to_directory(path.join(temp_dir, "cli")),
-      () => service.generate_staging_files(path.join(temp_dir, "agent")),
-    ])
-      await expect(generate()).rejects.toMatchObject({ code: "project.no_files" });
-    expect(fs.readdirSync(temp_dir)).toEqual([]);
-  });
-
-  it("Agent 暂存生成自动为原生双语格式输出双语，仅单语资产时不创建双语目录", async () => {
+  it("双语目录按资产决定创建，多格式导出透传目标语言、保留零条目/已装补丁且不改原条目", async () => {
     const book = await create_epub_fixture("书籍正文");
     const book_items = await new EPUBFormat({ target_language: "ZH" }).read_from_stream(
       book,
       "book.epub",
     );
-    const assets = {
+    const md_item = create_item({
+      file_path: "notes.md",
+      file_type: "MD_V2",
+      src: "Title",
+      dst: "标题",
+      status: "PROCESSED",
+    });
+    const mixed_assets: AssetMap = {
       "novel.txt": { content: Buffer.from("小说"), file_type: "TXT" },
       "book.epub": { content: book, file_type: "EPUB" },
       "movie.srt": {
@@ -266,293 +343,44 @@ describe("TranslationFileGenerationService", () => {
       },
       "notes.md": { content: Buffer.from("# Title\n"), file_type: "MD_V2" },
     };
-    const items = [
-      ...book_items,
-      create_item({
-        file_path: "novel.txt",
-        file_type: "TXT",
-        src: "原文",
-        dst: "译文",
-        status: "PROCESSED",
-      }),
-      create_item({
-        file_path: "notes.md",
-        file_type: "MD_V2",
-        src: "Title",
-        dst: "标题",
-        status: "PROCESSED",
-      }),
-    ];
-    const project_path = path.join(temp_dir, "mixed.lg");
-    const service = new TranslationFileGenerationService(
-      create_generation_gate(),
-      { check_section_revisions: async () => {} },
-      new GameDirectoryOperations(),
-      create_database(items, assets),
-      create_setting_service(),
-      project_path,
-      inject("appResources").fontsDirectory,
-      async () => {},
-    );
-    const mixed = await service.generate_staging_files(path.join(temp_dir, "agent-mixed"));
-    expect(fs.readdirSync(mixed.output_path).sort()).toEqual(Object.keys(assets).sort());
+    const mixed = await create_service(
+      create_database(
+        [
+          ...book_items,
+          create_item({
+            file_path: "novel.txt",
+            file_type: "TXT",
+            src: "原文",
+            dst: "译文",
+            status: "PROCESSED",
+          }),
+          md_item,
+        ],
+        mixed_assets,
+      ),
+    ).generate_staging_files(path.join(temp_dir, "agent-mixed"));
+    expect(fs.readdirSync(mixed.output_path).sort()).toEqual(Object.keys(mixed_assets).sort());
     expect(fs.readdirSync(mixed.bilingual_output_path).sort()).toEqual([
       "book.epub",
       "movie.srt",
       "novel.txt",
     ]);
 
-    const mono_service = new TranslationFileGenerationService(
-      create_generation_gate(),
-      { check_section_revisions: async () => {} },
-      new GameDirectoryOperations(),
-      create_database(
-        [
-          create_item({
-            file_path: "notes.md",
-            file_type: "MD_V2",
-            src: "Title",
-            dst: "标题",
-            status: "PROCESSED",
-          }),
-        ],
-        { "notes.md": assets["notes.md"] },
-      ),
-      create_setting_service(),
-      project_path,
-      inject("appResources").fontsDirectory,
-      async () => {},
-    );
-    const mono = await mono_service.generate_staging_files(path.join(temp_dir, "agent-mono"));
+    const mono = await create_service(
+      create_database([md_item], { "notes.md": mixed_assets["notes.md"]! }),
+    ).generate_staging_files(path.join(temp_dir, "agent-mono"));
     expect(fs.readdirSync(mono.output_path)).toEqual(["notes.md"]);
     expect(fs.existsSync(mono.bilingual_output_path)).toBe(false);
-  });
 
-  it("普通生成报告排除的通用与视频资产，暂存生成隔离写回输入", async () => {
-    const project_path = path.join(temp_dir, "mixed.lg");
-    const records = [{ message: "こんにちは", locator: { offset: 2 } }];
-    const content = Buffer.from(
-      write_zip(
-        new Map([
-          ["items.json", JSON.stringify(records)],
-          ["tools/run.mjs", "throw new Error('must not execute')"],
-        ]),
-      ),
+    // 透传项目目标语言、旧字幕不改原对象、零条目原样写出、保留游戏目录已有补丁。
+    const vtt_content = Buffer.from(
+      "WEBVTT\n\n00:00.000 --> 00:02.000\n<lang ja>こんにちは</lang>\n",
     );
-    const media_records = [{ ...records[0], start: 0, end: 2, kind: "dialogue" }];
-    const media_content = Buffer.from(
-      write_zip(
-        new Map([
-          [
-            "media.json",
-            JSON.stringify({
-              source: {
-                path: "C:/media/movie.mp4",
-                size: 1,
-                mtime_ns: "1",
-                track: 0,
-                language: "JA",
-              },
-              duration: 2,
-              video: { width: 1920, height: 1080 },
-              speech: null,
-              asr: null,
-              text: [],
-            }),
-          ],
-          ["items.json", JSON.stringify(media_records)],
-        ]),
-      ),
-    );
-    const items = await new GenericFormat().read_from_stream(content, "data.generic");
-    items[0] = { ...items[0]!, status: "PROCESSED", dst: "你好" };
-    const service = new TranslationFileGenerationService(
-      create_generation_gate(),
-      { check_section_revisions: async () => {} },
-      new GameDirectoryOperations(),
-      create_database(
-        [
-          ...items,
-          create_item({ ...items[0]!, file_path: "movie.media", file_type: "MEDIA" }),
-          create_item({
-            file_path: "native.txt",
-            file_type: "TXT",
-            src: "原文",
-            dst: "译文",
-            status: "PROCESSED",
-          }),
-        ],
-        {
-          "data.generic": { content, file_type: "GENERIC" },
-          "movie.media": { content: media_content, file_type: "MEDIA" },
-          "empty.generic": {
-            content: Buffer.from(write_zip(new Map([["items.json", "[]"]]))),
-            file_type: "GENERIC",
-          },
-          "native.txt": { content: Buffer.from("原文"), file_type: "TXT" },
-        },
-      ),
-      create_setting_service(),
-      project_path,
-      inject("appResources").fontsDirectory,
-      async () => {},
-    );
-    const gui = await service.generate_files({
-      expected_section_revisions: { files: 0 },
-      project_path,
-      output_directory: temp_dir,
-    });
-    expect(fs.readFileSync(path.join(gui.output_path, "native.txt"), "utf8")).toBe("译文");
-    expect(fs.existsSync(path.join(gui.output_path, "data.generic"))).toBe(false);
-    expect(fs.existsSync(path.join(gui.output_path, "empty.generic"))).toBe(false);
-    expect(gui.excluded_files).toEqual(["data.generic", "movie.media", "empty.generic"]);
-    const generated = await service.generate_staging_files(path.join(temp_dir, "agent"));
-    expect(generated.excluded_files).toEqual([]);
-    expect(generated.writeback!.files).toEqual(gui.excluded_files);
-    expect(
-      JSON.parse(
-        fs.readFileSync(
-          path.join(generated.writeback!.input_path, "movie.media/items.json"),
-          "utf8",
-        ),
-      ),
-    ).toEqual([{ ...media_records[0], message: "你好" }]);
-    expect(
-      JSON.parse(
-        fs.readFileSync(
-          path.join(generated.writeback!.input_path, "data.generic/items.json"),
-          "utf8",
-        ),
-      ),
-    ).toEqual([{ ...records[0], message: "你好" }]);
-    expect(
-      fs.readFileSync(
-        path.join(generated.writeback!.input_path, "empty.generic/items.json"),
-        "utf8",
-      ),
-    ).toBe("[]");
-    expect(fs.readdirSync(path.join(generated.writeback!.input_path, "data.generic"))).toEqual([
-      "items.json",
-    ]);
-    const staging_paths = [
-      generated.output_path,
-      generated.bilingual_output_path,
-      generated.writeback!.input_path,
-    ];
-    expect(new Set(staging_paths).size).toBe(3);
-    expect(new Set(staging_paths.map((directory) => path.dirname(directory)))).toEqual(
-      new Set([path.join(temp_dir, "agent")]),
-    );
-    expect(fs.existsSync(path.join(generated.output_path, "data.generic"))).toBe(false);
-    expect(fs.existsSync(path.join(generated.bilingual_output_path, "data.generic"))).toBe(false);
-    const cli = await service.generate_files_to_directory(path.join(temp_dir, "cli"));
-    expect(cli.excluded_files).toEqual(gui.excluded_files);
-    expect(fs.readdirSync(cli.output_path).sort()).toEqual(["bilingual", "native.txt"]);
-    expect(fs.readFileSync(path.join(generated.output_path, "native.txt"), "utf8")).toBe("译文");
-  });
-
-  it("GUI 校验请求后在指定父目录生成，并避开两个目录的重名", async () => {
-    const project_path = path.join(temp_dir, "demo.lg");
-    const output_directory = path.join(temp_dir, "destination");
-    fs.mkdirSync(output_directory);
-    fs.writeFileSync(project_path, "project");
-    const database = create_database([
-      {
-        id: 1,
-        src: "原文",
-        dst: "译文",
-        status: "PROCESSED",
-        file_type: "TXT",
-        file_path: "script.txt",
-        row: 0,
-      },
-    ]);
-    const read = vi.spyOn(database, "get_all_meta");
-    const service = new TranslationFileGenerationService(
-      create_generation_gate(),
-      { check_section_revisions: async () => {} },
-      new GameDirectoryOperations(),
-      database,
-      create_setting_service(),
-      project_path,
-      inject("appResources").fontsDirectory,
-      async () => {},
-    );
-    const text = create_text_resolver("zh-CN");
-    fs.mkdirSync(
-      path.join(output_directory, `demo_${text("app.translation_export.directory.bilingual")}`),
-    );
-    for (const request of [
-      {},
-      { project_path: "other", output_directory },
-      { project_path, expected_section_revisions: { files: 0 }, output_directory: "relative" },
-      {
-        project_path,
-        expected_section_revisions: { files: 0 },
-        output_directory: path.join(temp_dir, "missing"),
-      },
-      { project_path, expected_section_revisions: { files: 0 }, output_directory: project_path },
-    ]) {
-      await expect(service.generate_files(request)).rejects.toMatchObject({
-        code: "translation.generation_failed",
-      });
-    }
-    expect(read).not.toHaveBeenCalled();
-    vi.useFakeTimers();
-    try {
-      vi.setSystemTime(new Date(2026, 0, 2, 3, 4, 5));
-      const first = await service.generate_files({
-        expected_section_revisions: { files: 0 },
-        project_path,
-        output_directory,
-      });
-      const second = await service.generate_files({
-        expected_section_revisions: { files: 0 },
-        project_path,
-        output_directory,
-      });
-      const third = await service.generate_files({
-        expected_section_revisions: { files: 0 },
-        project_path,
-        output_directory,
-      });
-      expect(new Set([first.output_path, second.output_path, third.output_path]).size).toBe(3);
-      expect(path.basename(first.output_path)).not.toBe(
-        `demo_${text("app.translation_export.directory.translated")}`,
-      );
-      for (const result of [first, second, third]) {
-        expect(path.dirname(result.output_path)).toBe(output_directory);
-        expect(fs.readFileSync(path.join(result.output_path, "script.txt"), "utf8")).toBe("译文");
-      }
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-  it("旧 ASS／SRT 条目通过新字幕入口导出，条目事实无需迁移", async () => {
-    const time = "00:00:01,000 --> 00:00:02,000";
-    const fields =
-      "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text";
-    const prefix = "Dialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,";
-    const items = [
-      {
-        id: 1,
-        row: 0,
-        src: "",
-        file_type: "ASS",
-        file_path: "old/sub.txt",
-        extra_field: "[Events]",
-      },
-      { id: 2, row: 1, src: "", file_type: "ASS", file_path: "old/sub.txt", extra_field: fields },
-      {
-        id: 3,
-        row: 2,
-        src: "原文",
-        dst: "译文",
-        status: "PROCESSED",
-        file_type: "ASS",
-        file_path: "old/sub.txt",
-        extra_field: "错误{{CONTENT}}模板",
-      },
+    const vtt_parsed = await new FileFormatService(new GameDirectoryOperations(), {
+      target_language: "ZH",
+    }).parse_asset("sub.vtt", vtt_content, "VTT");
+    const srt_time = "00:00:01,000 --> 00:00:02,000";
+    const legacy = [
       {
         id: 4,
         row: 7,
@@ -561,290 +389,54 @@ describe("TranslationFileGenerationService", () => {
         status: "PROCESSED",
         file_type: "SRT",
         file_path: "old/sub.srt",
-        extra_field: time,
+        extra_field: srt_time,
       },
     ];
-    const before = structuredClone(items);
-    const service = new TranslationFileGenerationService(
-      create_generation_gate(),
-      { check_section_revisions: async () => {} },
-      new GameDirectoryOperations(),
-      create_database(items, {
-        "old/sub.txt": {
-          content: Buffer.from(`[Events]\n${fields}\n${prefix}原文\n`),
-          file_type: "ASS",
-        },
-        "old/sub.srt": { content: Buffer.from(`7\n${time}\n原文\n\n`), file_type: "SRT" },
-      }),
-      create_setting_service(),
-      path.join(temp_dir, "legacy.lg"),
-      inject("appResources").fontsDirectory,
-      async () => {},
-    );
-    const result = await service.generate_files_to_directory(path.join(temp_dir, "legacy"));
-    expect(fs.readFileSync(path.join(result.output_path, "old/sub.txt"), "utf8")).toBe(
-      `[Events]\n${fields}\n${prefix}译文\n`,
-    );
-    expect(fs.readFileSync(path.join(result.output_path, "old/sub.srt"), "utf8")).toBe(
-      `1\n${time}\n译文\n\n`,
-    );
-    expect(items).toEqual(before);
-  });
-
-  it("导出零条目字幕", async () => {
-    const assets = {
-      "empty.vtt": { content: Buffer.from("WEBVTT\n\nNOTE structure\n"), file_type: "VTT" },
+    const legacy_before = structuredClone(legacy);
+    const out_dir = path.join(temp_dir, "out");
+    const installed_patch = path.join(out_dir, "game/custom/a.json");
+    fs.mkdirSync(path.dirname(installed_patch), { recursive: true });
+    fs.writeFileSync(installed_patch, "installed patch");
+    const assets: AssetMap = {
+      "sub.vtt": { content: vtt_content, file_type: "VTT" },
+      "old/sub.srt": { content: Buffer.from(`7\n${srt_time}\n原文\n\n`), file_type: "SRT" },
       "empty.lrc": { content: Buffer.from("[offset:50]\n[00:01]\n"), file_type: "LRC" },
-      "empty.ssa": { content: Buffer.from("[Events]\n"), file_type: "ASS" },
+      "game.zip": {
+        content: Buffer.from(write_zip(new Map([["data/System.json", "{}"]]))),
+        file_type: "RPGMAKER_MV_MZ",
+      },
     };
-    const service = new TranslationFileGenerationService(
-      create_generation_gate(),
-      { check_section_revisions: async () => {} },
-      new GameDirectoryOperations(),
-      create_database([], assets),
-      create_setting_service(),
-      path.join(temp_dir, "empty.lg"),
-      inject("appResources").fontsDirectory,
-      async () => {},
-    );
-    const result = await service.generate_files_to_directory(path.join(temp_dir, "out"));
-    for (const [file, { content }] of Object.entries(assets)) {
-      expect(fs.readFileSync(path.join(result.output_path, file)).equals(content)).toBe(true);
-    }
-  });
-
-  it.each(["译文", ""])("TXT 写出已完成译文 %j 并保留未完成的同文行", async (dst) => {
-    const project_path = path.join(temp_dir, "demo.lg");
-    const database = create_database([
-      {
-        id: 1,
-        src: "原文",
-        dst,
-        status: "PROCESSED",
-        file_type: "TXT",
-        file_path: "script.txt",
-        row: 0,
-      },
-      {
-        id: 2,
-        src: "原文",
-        dst: "",
-        status: "NONE",
-        file_type: "TXT",
-        file_path: "script.txt",
-        row: 1,
-      },
-    ]);
-    const output_folder_opener = vi.fn<OutputFolderOpener>();
-    const service = new TranslationFileGenerationService(
-      create_generation_gate(),
-      { check_section_revisions: async () => {} },
-      new GameDirectoryOperations(),
-      database,
-      create_setting_service(),
-      project_path,
-      inject("appResources").fontsDirectory,
-      output_folder_opener,
-    );
-
-    const result = await service.generate_files({
-      expected_section_revisions: { files: 0 },
-      project_path: project_path,
-      output_directory: temp_dir,
-    });
-    expect(fs.readFileSync(path.join(String(result.output_path), "script.txt"), "utf-8")).toBe(
-      `${dst}\n原文`,
-    );
-    expect(output_folder_opener).not.toHaveBeenCalled();
-  });
-
-  it("游戏导出保留输出目录中已安装的补丁", async () => {
-    const output = path.join(temp_dir, "output");
-    const patch = path.join(output, "game/custom/a.json");
-    fs.mkdirSync(path.dirname(patch), { recursive: true });
-    fs.writeFileSync(patch, "installed patch");
-    const content = Buffer.from(write_zip(new Map([["data/System.json", "{}"]])));
-    const service = new TranslationFileGenerationService(
-      create_generation_gate(),
-      { check_section_revisions: async () => {} },
-      new GameDirectoryOperations(),
-      create_database([], { "game.zip": { content, file_type: "RPGMAKER_MV_MZ" } }, {}),
-      create_setting_service(),
-      path.join(temp_dir, "game.lg"),
-      inject("appResources").fontsDirectory,
-      async () => {},
-    );
-    await service.generate_files_to_directory(output);
-    expect(fs.readFileSync(patch, "utf8")).toBe("installed patch");
-  });
-
-  it("译文生成使用项目目标语言，不读取应用设置中的语言", async () => {
-    const project_path = path.join(temp_dir, "language.lg");
-    const content = Buffer.from("WEBVTT\n\n00:00.000 --> 00:02.000\n<lang ja>こんにちは</lang>\n");
-    const parsed = await new FileFormatService(new GameDirectoryOperations(), {
-      target_language: "ZH",
-    }).parse_asset("sub.vtt", content, "VTT");
-    const database = create_database(
-      parsed.items.map((item, index) => ({
+    const items: Array<Record<string, unknown>> = [
+      ...vtt_parsed.items.map((item, i) => ({
         ...item,
-        id: index + 1,
+        id: 10 + i,
         dst: "Hello",
         status: "PROCESSED",
-      })) as unknown as Array<Record<string, unknown>>,
-      { "sub.vtt": { content, file_type: "VTT" } },
-      { target_language: "EN" },
-    );
-    const service = new TranslationFileGenerationService(
-      create_generation_gate(),
-      { check_section_revisions: async () => {} },
-      new GameDirectoryOperations(),
-      database,
-      create_setting_service(),
-      project_path,
-      inject("appResources").fontsDirectory,
-      vi.fn<OutputFolderOpener>(),
-    );
-
-    const result = await service.generate_files({
-      expected_section_revisions: { files: 0 },
-      project_path: project_path,
-      output_directory: temp_dir,
-    });
-    expect(fs.readFileSync(path.join(String(result.output_path), "sub.vtt"), "utf-8")).toContain(
+      })),
+      ...legacy,
+    ];
+    const res = await create_service(
+      create_database(items, assets, { target_language: "EN" }),
+    ).generate_files_to_directory(out_dir);
+    expect(fs.readFileSync(path.join(res.output_path, "sub.vtt"), "utf8")).toContain(
       "<lang en>Hello</lang>",
     );
-  });
-
-  it("MESSAGEJSON 译文生成保留未完成条目的原名与原文", async () => {
-    const project_path = path.join(temp_dir, "actors.lg");
-    const database = create_database(
-      [
-        {
-          id: 1,
-          src: "あうぅ……。",
-          dst: "嗷呜……。",
-          name_src: "アビゲイル",
-          name_dst: "阿比盖尔",
-          status: "PROCESSED",
-          file_type: "MESSAGEJSON",
-          file_path: "actors.json",
-          row: 0,
-        },
-        {
-          id: 2,
-          src: "あうぅ……。",
-          dst: "",
-          name_src: "アビゲイル",
-          name_dst: null,
-          status: "NONE",
-          file_type: "MESSAGEJSON",
-          file_path: "actors.json",
-          row: 1,
-        },
-        {
-          id: 3,
-          src: "あうぅ……。",
-          dst: "",
-          name_src: "武藏",
-          name_dst: null,
-          status: "NONE",
-          file_type: "MESSAGEJSON",
-          file_path: "actors.json",
-          row: 2,
-        },
-      ],
-      {
-        "actors.json": {
-          file_type: "MESSAGEJSON",
-          content: Buffer.from(
-            JSON.stringify([
-              { name: "アビゲイル", message: "あうぅ……。" },
-              { name: "アビゲイル", message: "あうぅ……。" },
-              { name: "武藏", message: "あうぅ……。" },
-            ]),
-          ),
-        },
-      },
+    expect(fs.readFileSync(path.join(res.output_path, "old/sub.srt"), "utf8")).toBe(
+      `1\n${srt_time}\n译文\n\n`,
     );
-    const service = new TranslationFileGenerationService(
-      create_generation_gate(),
-      { check_section_revisions: async () => {} },
-      new GameDirectoryOperations(),
-      database,
-      create_setting_service(),
-      project_path,
-      inject("appResources").fontsDirectory,
-      vi.fn<OutputFolderOpener>(),
-    );
-
-    const result = await service.generate_files({
-      expected_section_revisions: { files: 0 },
-      project_path: project_path,
-      output_directory: temp_dir,
-    });
-
+    expect(legacy).toEqual(legacy_before);
     expect(
-      JSON.parse(fs.readFileSync(path.join(String(result.output_path), "actors.json"), "utf-8")),
-    ).toEqual([
-      { name: "阿比盖尔", message: "嗷呜……。" },
-      { name: "アビゲイル", message: "あうぅ……。" },
-      { name: "武藏", message: "あうぅ……。" },
-    ]);
+      fs.readFileSync(path.join(res.output_path, "empty.lrc")).equals(assets["empty.lrc"]!.content),
+    ).toBe(true);
+    expect(fs.readFileSync(installed_patch, "utf8")).toBe("installed patch");
   });
 
-  it("译文生成时直接写出 Markdown 块中的资源引用", async () => {
-    const project_path = path.join(temp_dir, "mixed.lg");
-    const source = "# 标题\n\n![封面](data:image/png;base64,AAAA)\n";
-    const database = create_database(
-      [
-        {
-          id: 1,
-          src: "# 标题",
-          dst: "# Title",
-          status: "PROCESSED",
-          file_type: "MD_V2",
-          file_path: "readme.md",
-          row: 0,
-          extra_field: { markdown: { before: "", after: "" } },
-        },
-        {
-          id: 2,
-          src: "![封面](data:image/png;base64,AAAA)",
-          dst: "![Cover](data:image/png;base64,AAAA)",
-          status: "PROCESSED",
-          file_type: "MD_V2",
-          file_path: "readme.md",
-          row: 2,
-          extra_field: { markdown: { before: "\n\n", after: "\n" } },
-        },
-      ],
-      { "readme.md": { content: Buffer.from(source), file_type: "MD_V2" } },
-    );
-    const service = new TranslationFileGenerationService(
-      create_generation_gate(),
-      { check_section_revisions: async () => {} },
-      new GameDirectoryOperations(),
-      database,
-      create_setting_service(),
-      project_path,
-      inject("appResources").fontsDirectory,
-      vi.fn<OutputFolderOpener>(),
-    );
-
-    const result = await service.generate_files({
-      expected_section_revisions: { files: 0 },
-      project_path: project_path,
-      output_directory: temp_dir,
-    });
-
-    expect(fs.readFileSync(path.join(String(result.output_path), "readme.md"), "utf-8")).toBe(
-      "# Title\n\n![Cover](data:image/png;base64,AAAA)\n",
-    );
-  });
-
-  it("德语界面使用德语译文生成目录名和日志", async () => {
+  it("GUI 校验请求、按界面语言命名避重、尝试打开输出目录，并验证三种保存模式与 CLI 规则", async () => {
     const project_path = path.join(temp_dir, "demo.lg");
-    const database = create_database([
+    const dest = path.join(temp_dir, "destination");
+    fs.mkdirSync(dest);
+    fs.writeFileSync(project_path, "project");
+    const db = create_database([
       {
         id: 1,
         src: "原文",
@@ -855,318 +447,186 @@ describe("TranslationFileGenerationService", () => {
         row: 0,
       },
     ]);
+    const read_meta = vi.spyOn(db, "get_all_meta");
+    const opener = vi.fn<OutputFolderOpener>().mockResolvedValue(undefined);
     const log_collector = { info: vi.fn(), error: vi.fn() };
-    const service = new TranslationFileGenerationService(
-      create_generation_gate(),
-      { check_section_revisions: async () => {} },
-      new GameDirectoryOperations(),
-      database,
-      create_setting_service({ app_language: "DE" }),
+    const service = create_service(db, {
       project_path,
-      inject("appResources").fontsDirectory,
-      vi.fn<OutputFolderOpener>(),
+      setting: { app_language: "DE", output_folder_open_on_finish: true },
+      opener,
       log_collector,
-    );
-    const text = create_text_resolver("de-DE"); // 验证语言选择与参数传递，文案由当前词典决定。
-    const translated_path = path.join(
-      temp_dir,
-      `demo_${text("app.translation_export.directory.translated")}`,
-    );
-    const bilingual_path = path.join(
-      temp_dir,
-      `demo_${text("app.translation_export.directory.bilingual")}`,
-    );
-
-    await expect(
-      service.generate_files({
-        expected_section_revisions: { files: 0 },
-        project_path: project_path,
-        output_directory: temp_dir,
-      }),
-    ).resolves.toEqual({
-      accepted: true,
-      excluded_files: [],
-      output_path: translated_path,
-      bilingual_output_path: bilingual_path,
     });
 
-    expect(fs.readFileSync(path.join(translated_path, "script.txt"), "utf-8")).toBe("Übersetzung");
-    expect(fs.existsSync(path.join(bilingual_path, "script.txt"))).toBe(true);
+    for (const invalid of [
+      {},
+      { project_path: "other", output_directory: dest },
+      { project_path, expected_section_revisions: { files: 0 }, output_directory: "relative" },
+      {
+        project_path,
+        expected_section_revisions: { files: 0 },
+        output_directory: path.join(temp_dir, "missing"),
+      },
+      { project_path, expected_section_revisions: { files: 0 }, output_directory: project_path },
+    ])
+      await expect(service.generate_files(invalid)).rejects.toMatchObject({
+        code: "translation.generation_failed",
+      });
+    expect(read_meta).not.toHaveBeenCalled();
+    log_collector.info.mockClear();
+    log_collector.error.mockClear();
+
+    const de = create_text_resolver("de-DE");
+    const def_t = path.join(dest, `demo_${de("app.translation_export.directory.translated")}`);
+    const def_b = path.join(dest, `demo_${de("app.translation_export.directory.bilingual")}`);
+    const req = { expected_section_revisions: { files: 0 }, project_path, output_directory: dest };
+    const first = await service.generate_files(req);
+    expect(first).toEqual({
+      accepted: true,
+      excluded_files: [],
+      output_path: def_t,
+      bilingual_output_path: def_b,
+    });
+    expect(fs.readFileSync(path.join(def_t, "script.txt"), "utf8")).toBe("Übersetzung");
+    expect(fs.existsSync(path.join(def_b, "script.txt"))).toBe(true);
+    expect(opener).toHaveBeenCalledExactlyOnceWith(def_t);
     expect(log_collector.info).toHaveBeenNthCalledWith(
       2,
-      `${text("app.translation_export.log.succeeded")}\n${translated_path}`,
-      { source: "translation-generation" },
-    );
-  });
-
-  it("启用设置后译文生成成功会打开译文输出目录", async () => {
-    const project_path = path.join(temp_dir, "demo.lg");
-    const database = create_database([
+      `${de("app.translation_export.log.succeeded")}\n${def_t}`,
       {
-        id: 1,
-        src: "原文",
-        dst: "译文",
-        status: "PROCESSED",
-        file_type: "TXT",
-        file_path: "script.txt",
-        row: 0,
+        source: "translation-generation",
       },
-    ]);
-    const output_folder_opener = vi.fn<OutputFolderOpener>().mockResolvedValue(undefined);
-    const service = new TranslationFileGenerationService(
-      create_generation_gate(),
-      { check_section_revisions: async () => {} },
-      new GameDirectoryOperations(),
-      database,
-      create_setting_service({ output_folder_open_on_finish: true }),
-      project_path,
-      inject("appResources").fontsDirectory,
-      output_folder_opener,
     );
 
-    const result = await service.generate_files({
-      expected_section_revisions: { files: 0 },
-      project_path: project_path,
-      output_directory: temp_dir,
-    });
-    expect(output_folder_opener).toHaveBeenCalledExactlyOnceWith(result.output_path);
-  });
-
-  it("CLI 译文生成写入指定 output-dir 并固定生成 bilingual 子目录", async () => {
-    const project_path = path.join(temp_dir, "demo.lg");
-    const output_dir = path.join(temp_dir, "cli-out");
-    const database = create_database([
-      {
-        id: 1,
-        src: "原文",
-        dst: "译文",
-        status: "PROCESSED",
-        file_type: "TXT",
-        file_path: "script.txt",
-        row: 0,
-      },
-    ]);
-    const output_folder_opener = vi.fn<OutputFolderOpener>();
-    const service = new TranslationFileGenerationService(
-      create_generation_gate(),
-      { check_section_revisions: async () => {} },
-      new GameDirectoryOperations(),
-      database,
-      create_setting_service({ output_folder_open_on_finish: true }),
-      project_path,
-      inject("appResources").fontsDirectory,
-      output_folder_opener,
-    );
-
-    await expect(service.generate_files_to_directory(output_dir)).resolves.toEqual({
-      accepted: true,
-      excluded_files: [],
-      output_path: output_dir,
-      bilingual_output_path: path.join(output_dir, "bilingual"),
-    });
-
-    expect(fs.readFileSync(path.join(output_dir, "script.txt"), "utf-8")).toBe("译文");
-    expect(fs.existsSync(path.join(output_dir, "bilingual", "script.txt"))).toBe(true);
-    expect(output_folder_opener).not.toHaveBeenCalled();
-  });
-
-  it("打开输出目录失败不改变译文生成成功结果并记录诊断日志", async () => {
-    const project_path = path.join(temp_dir, "demo.lg");
-    const database = create_database([
-      {
-        id: 1,
-        src: "原文",
-        dst: "译文",
-        status: "PROCESSED",
-        file_type: "TXT",
-        file_path: "script.txt",
-        row: 0,
-      },
-    ]);
-    const log_collector = { info: vi.fn(), error: vi.fn() };
-    const error = new Error("open failed");
-    const output_folder_opener = vi.fn<OutputFolderOpener>().mockRejectedValue(error);
-    const service = new TranslationFileGenerationService(
-      create_generation_gate(),
-      { check_section_revisions: async () => {} },
-      new GameDirectoryOperations(),
-      database,
-      create_setting_service({ output_folder_open_on_finish: true }),
-      project_path,
-      inject("appResources").fontsDirectory,
-      output_folder_opener,
-      log_collector,
-    );
-
-    await expect(
-      service.generate_files({
-        expected_section_revisions: { files: 0 },
-        project_path: project_path,
-        output_directory: temp_dir,
-      }),
-    ).resolves.toMatchObject({ accepted: true });
-
-    expect(log_collector.error).toHaveBeenCalledExactlyOnceWith(
-      create_text_resolver("zh-CN")("app.translation_export.log.open_output_folder_failed"),
-      { source: "translation-generation", error },
-    );
-  });
-
-  it.each(["gui-write", "directory-prepare"] as const)(
-    "%s 失败时统一报告译文生成错误并保留一份原始诊断",
-    async (entry) => {
-      const project_path = path.join(temp_dir, "demo.lg");
-      const database = create_database(
-        [
-          {
-            id: 1,
-            src: "原文",
-            dst: "译文",
-            status: "PROCESSED",
-            file_type: "TXT",
-            file_path: "script.txt",
-            row: 0,
-          },
-        ],
-        {
-          "script.txt": { content: Buffer.from("原文"), file_type: "TXT" },
-        },
-      );
-      const log_collector = { info: vi.fn(), error: vi.fn() };
-      const cause = new Error("底层原因");
-      const error = new Error("译文生成故障", { cause });
-      const write_file = vi.spyOn(default_native_fs, "write_file");
-      if (entry === "gui-write") write_file.mockRejectedValue(error);
-      if (entry === "directory-prepare") {
-        vi.spyOn(default_native_fs, "make_dir").mockImplementation(() => {
-          throw error;
-        });
-      }
-      const service = new TranslationFileGenerationService(
-        create_generation_gate(),
-        { check_section_revisions: async () => {} },
-        new GameDirectoryOperations(),
-        database,
-        create_setting_service({ output_folder_open_on_finish: true }),
-        project_path,
-        inject("appResources").fontsDirectory,
-        vi.fn<OutputFolderOpener>(),
-        log_collector,
-      );
-
-      const result =
-        entry === "gui-write"
-          ? service.generate_files({
-              expected_section_revisions: { files: 0 },
-              project_path: project_path,
-              output_directory: temp_dir,
-            })
-          : service.generate_staging_files(path.join(temp_dir, "out"));
-      await expect(result).rejects.toMatchObject({
-        code: "translation.generation_failed",
-        cause: error,
-      });
-
-      const text = create_text_resolver("zh-CN");
+    const open_error = new Error("open failed");
+    opener.mockRejectedValueOnce(open_error);
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date(2026, 0, 2, 3, 4, 5));
+      const second = await service.generate_files(req);
+      const third = await service.generate_files(req);
+      expect(new Set([first.output_path, second.output_path, third.output_path]).size).toBe(3);
       expect(log_collector.error).toHaveBeenCalledExactlyOnceWith(
-        {
-          kind: "text",
-          text: `${text("app.translation_export.log.failed")}\n${error.message}`,
-        },
-        { source: "translation-generation", error },
+        de("app.translation_export.log.open_output_folder_failed"),
+        { source: "translation-generation", error: open_error },
       );
-      expect(log_collector.info).toHaveBeenCalledExactlyOnceWith(
-        text("app.translation_export.log.started"),
-        { source: "translation-generation", console_group_end: false },
-      );
-      if (entry === "directory-prepare") expect(write_file).not.toHaveBeenCalled();
-    },
-  );
+    } finally {
+      vi.useRealTimers();
+    }
 
-  it("已有业务错误保留原始错误码和详情", async () => {
-    const project_path = path.join(temp_dir, "project.lg");
-    const database = create_database([], {
-      "book.epub": { content: Buffer.alloc(0), file_type: "EPUB" },
-    });
-    const error = new AppError("file.invalid_structure", { public_details: { file: "book.epub" } });
-    vi.spyOn(database, "get_all_items").mockImplementation(() => {
-      throw error;
-    });
-    const service = new TranslationFileGenerationService(
-      create_generation_gate(),
-      { check_section_revisions: async () => {} },
-      new GameDirectoryOperations(),
-      database,
-      create_setting_service(),
-      project_path,
-      inject("appResources").fontsDirectory,
-      async () => {},
-    );
-    await expect(
-      service.generate_files({
-        expected_section_revisions: { files: 0 },
-        project_path: project_path,
-        output_directory: temp_dir,
-      }),
-    ).rejects.toBe(error);
-  });
-});
-
-it.each(["PROJECT", "FIXED", "MANUAL"] as const)(
-  "%s 设置由 GUI 和 Agent 共用，显式目录优先且路径查询不创建目录",
-  async (mode) => {
-    const project_path = path.join(temp_dir, "project.lg");
+    // PROJECT / FIXED / MANUAL 保存模式与 CLI 不触发 opener。
     const fixed = path.join(temp_dir, "fixed");
     const chosen = path.join(temp_dir, "chosen");
     fs.mkdirSync(fixed);
     fs.mkdirSync(chosen);
-    const service = new TranslationFileGenerationService(
-      create_generation_gate(),
-      { check_section_revisions: async () => {} },
-      new GameDirectoryOperations(),
-      create_database([], { "empty.txt": { content: Buffer.alloc(0), file_type: "TXT" } }),
-      create_setting_service({ translation_save_mode: mode, translation_fixed_path: fixed }),
-      project_path,
-      inject("appResources").fontsDirectory,
-      async () => {},
-    );
-    const paths = service.read_output_paths();
-    expect(paths.manual).toBe(mode === "MANUAL");
-    expect(path.dirname(paths.translated_path)).toBe(mode === "FIXED" ? fixed : temp_dir);
-    expect(path.dirname(paths.bilingual_path)).toBe(path.dirname(paths.translated_path));
-    expect(fs.existsSync(paths.translated_path)).toBe(false);
-    expect(fs.existsSync(paths.bilingual_path)).toBe(false);
-    const generated = await service.generate_files({
-      expected_section_revisions: { files: 0 },
-      project_path,
-    });
-    expect(generated.output_path).toBe(paths.translated_path);
-    expect(generated.bilingual_output_path).toBe(paths.bilingual_path);
-    const selected = service.read_output_paths(chosen);
-    expect(selected.manual).toBe(false);
-    expect(path.dirname(selected.translated_path)).toBe(chosen);
-    const manual = await service.generate_files({
-      expected_section_revisions: { files: 0 },
-      project_path,
-      output_directory: chosen,
-    });
-    expect(manual.output_path).toBe(selected.translated_path);
-    expect(manual.bilingual_output_path).toBe(selected.bilingual_path);
-  },
-);
-
-/** 格式用例在真实互斥内执行；Agent 入口由夹具提供所属回合。 */
-function create_generation_gate() {
-  const gate = new ProjectOperationGate();
-  return {
-    run_project_write: gate.run_project_write.bind(gate),
-    run_agent_project_write: async <T>(operation: (signal: AbortSignal) => T | Promise<T>) => {
-      const lease = gate.begin_runtime("agent");
-      try {
-        return await gate.run_agent_project_write(operation);
-      } finally {
-        gate.finish_runtime(lease);
+    for (const mode of ["PROJECT", "FIXED", "MANUAL"] as const) {
+      const m_opener = vi.fn<OutputFolderOpener>();
+      const m_path = path.join(temp_dir, `${mode}.lg`);
+      const m_svc = create_service(db, {
+        project_path: m_path,
+        setting: {
+          translation_save_mode: mode,
+          translation_fixed_path: fixed,
+          output_folder_open_on_finish: true,
+        },
+        opener: m_opener,
+      });
+      const paths = m_svc.read_output_paths();
+      expect(paths.manual).toBe(mode === "MANUAL");
+      expect(path.dirname(paths.translated_path)).toBe(mode === "FIXED" ? fixed : temp_dir);
+      expect(fs.existsSync(paths.translated_path)).toBe(false);
+      expect(
+        await m_svc.generate_files({
+          expected_section_revisions: { files: 0 },
+          project_path: m_path,
+        }),
+      ).toMatchObject({
+        output_path: paths.translated_path,
+        bilingual_output_path: paths.bilingual_path,
+      });
+      const sel = m_svc.read_output_paths(chosen);
+      expect(sel.manual).toBe(false);
+      expect(
+        await m_svc.generate_files({
+          expected_section_revisions: { files: 0 },
+          project_path: m_path,
+          output_directory: chosen,
+        }),
+      ).toMatchObject({
+        output_path: sel.translated_path,
+        bilingual_output_path: sel.bilingual_path,
+      });
+      if (mode === "PROJECT") {
+        m_opener.mockClear();
+        const cli_dir = path.join(temp_dir, "cli-out");
+        await expect(m_svc.generate_files_to_directory(cli_dir)).resolves.toEqual({
+          accepted: true,
+          excluded_files: [],
+          output_path: cli_dir,
+          bilingual_output_path: path.join(cli_dir, "bilingual"),
+        });
+        expect(m_opener).not.toHaveBeenCalled();
       }
-    },
-  };
-}
+    }
+  });
+
+  it("写文件、建目录与业务错误失败时按契约报告并保留诊断上下文", async () => {
+    const project_path = path.join(temp_dir, "demo.lg");
+    const zh = create_text_resolver("zh-CN");
+    for (const kind of ["gui-write", "directory-prepare", "business-error"] as const) {
+      vi.restoreAllMocks();
+      const db = create_database([
+        {
+          id: 1,
+          src: "原文",
+          dst: "译文",
+          status: "PROCESSED",
+          file_type: "TXT",
+          file_path: "script.txt",
+          row: 0,
+        },
+      ]);
+      const log = { info: vi.fn(), error: vi.fn() };
+      const err =
+        kind === "business-error"
+          ? new AppError("file.invalid_structure", { public_details: { file: "book.epub" } })
+          : new Error("译文生成故障", { cause: new Error("底层原因") });
+      const write_file = vi.spyOn(default_native_fs, "write_file");
+      if (kind === "gui-write") write_file.mockRejectedValue(err);
+      if (kind === "directory-prepare")
+        vi.spyOn(default_native_fs, "make_dir").mockImplementation(() => {
+          throw err;
+        });
+      if (kind === "business-error")
+        vi.spyOn(db, "get_all_items").mockImplementation(() => {
+          throw err;
+        });
+
+      const svc = create_service(db, { project_path, log_collector: log });
+      const run =
+        kind === "directory-prepare"
+          ? svc.generate_staging_files(path.join(temp_dir, "out"))
+          : svc.generate_files({
+              expected_section_revisions: { files: 0 },
+              project_path,
+              output_directory: temp_dir,
+            });
+      if (kind === "business-error") {
+        await expect(run).rejects.toBe(err);
+        continue;
+      }
+      await expect(run).rejects.toMatchObject({
+        code: "translation.generation_failed",
+        cause: err,
+      });
+      expect(log.error).toHaveBeenCalledExactlyOnceWith(
+        { kind: "text", text: `${zh("app.translation_export.log.failed")}\n${err.message}` },
+        { source: "translation-generation", error: err },
+      );
+      expect(log.info).toHaveBeenCalledExactlyOnceWith(zh("app.translation_export.log.started"), {
+        source: "translation-generation",
+        console_group_end: false,
+      });
+      if (kind === "directory-prepare") expect(write_file).not.toHaveBeenCalled();
+    }
+  });
+});

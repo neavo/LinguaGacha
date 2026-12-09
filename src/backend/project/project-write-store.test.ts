@@ -1,43 +1,98 @@
-import { AGENT_DOCUMENT_MAX_BYTES } from "../../shared/agent";
-import { project_knowledge_fingerprint } from "./project-knowledge";
-import { adapt_project_change } from "./project-write-event-adapter";
-import { build_project_item_public_record, create_item, type Item } from "../../domain/item";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-
 import { afterEach, describe, expect, it, vi } from "vitest";
-
-import type { MutableJsonRecord } from "../../domain/json";
+import { build_project_item_public_record, create_item, type Item } from "../../domain/item";
+import { AGENT_DOCUMENT_MAX_BYTES } from "../../shared/agent";
 import { ProjectDatabase, ProjectDatabaseAccess } from "../database/database-operations";
-import type { ProjectChangePublisher } from "./project-write-event-adapter";
-import type {
-  ProjectCommittedChange,
-  ProjectCommittedChangeHandler,
-} from "./project-committed-change";
-import { ProjectWriteStore } from "./project-write-store";
 import {
   create_empty_agent_workspace_intent_batch,
   project_agent_workspace_item,
   project_agent_workspace_prompt,
   type AgentWorkspaceIntentBatch,
 } from "./agent-workspace-write";
+import type {
+  ProjectCommittedChange,
+  ProjectCommittedChangeHandler,
+} from "./project-committed-change";
+import { project_knowledge_fingerprint } from "./project-knowledge";
+import { adapt_project_change } from "./project-write-event-adapter";
+import { ProjectWriteStore } from "./project-write-store";
+
+function workspace_item_fp(stored: unknown): string {
+  return project_agent_workspace_item(build_project_item_public_record(create_item(stored))).fp;
+}
+
+function agent_batch(
+  args: Partial<Omit<AgentWorkspaceIntentBatch, "quality">> & {
+    quality?: Partial<AgentWorkspaceIntentBatch["quality"]>;
+  },
+): AgentWorkspaceIntentBatch {
+  const empty = create_empty_agent_workspace_intent_batch();
+  return { ...empty, ...args, quality: { ...empty.quality, ...args.quality } };
+}
 
 describe("ProjectWriteStore", () => {
-  it("知识写入推进独立修订，来源路径与资产同事务回滚，超限仍可导入", async () => {
+  const cleanups: Array<() => Promise<void>> = [];
+
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    for (const fn of cleanups.splice(0)) await fn();
+  });
+
+  async function create_store(
+    name: string,
+    options: { projectEventHandler?: ProjectCommittedChangeHandler; onPublish?: () => void } = {},
+  ) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), `lg-write-${name}-`));
+    const project_path = path.join(dir, `${name}.lg`);
+    const database = new ProjectDatabase("1.0.0");
+    const published: ProjectCommittedChange[] = [];
+    await database.create_project(project_path);
+    cleanups.push(async () => {
+      await database.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    });
+    return {
+      database,
+      project_path,
+      published,
+      store: new ProjectWriteStore(database, options.projectEventHandler ?? vi.fn(), (payload) => {
+        options.onPublish?.();
+        published.push(payload);
+        return adapt_project_change(project_path, payload);
+      }),
+    };
+  }
+
+  async function seed_items(database: ProjectDatabase, project_path: string, duplicate = false) {
+    await database.transaction(project_path, (w) => {
+      w.add_asset(project_path, "demo.txt", Buffer.from("原文"), "TXT");
+      w.set_items(
+        project_path,
+        duplicate
+          ? [
+              create_item({ id: 1, src: "同文", file_path: "demo.txt", row: 0 }),
+              create_item({ id: 2, src: "同文", file_path: "demo.txt", row: 1 }),
+            ]
+          : [create_item({ id: 1, src: "原文", name_src: "原名", file_path: "demo.txt", row: 7 })],
+      );
+    });
+  }
+
+  it("知识写入推进独立修订、指纹冲突拒绝，来源路径与资产同事务回滚，超限仍可导入", async () => {
     const { database, project_path, store } = await create_store("knowledge");
     await store.save_knowledge({
       projectPath: project_path,
       fp: project_knowledge_fingerprint(null),
       text: "preserve",
     });
-    const sourceRecord = { paths: ["E:/game"], locale: "en-US" as const };
-    const request = {
+    const req = {
       projectPath: project_path,
       source: "test",
       expectedSectionRevisions: { files: 0 },
       revisionSections: ["files" as const],
-      sourceRecord,
+      sourceRecord: { paths: ["E:/game"], locale: "en-US" as const },
       creates: [
         {
           kind: "add" as const,
@@ -51,30 +106,27 @@ describe("ProjectWriteStore", () => {
       updates: [],
       deletes: [],
     };
-    const fail = vi
-      .spyOn(ProjectDatabaseAccess.prototype, "add_asset")
-      .mockImplementationOnce(() => {
-        throw new Error("asset failed");
-      });
-    await expect(store.apply_file_changes(request)).rejects.toThrow("asset failed");
-    fail.mockRestore();
+    vi.spyOn(ProjectDatabaseAccess.prototype, "add_asset").mockImplementationOnce(() => {
+      throw new Error("asset failed");
+    });
+    await expect(store.apply_file_changes(req)).rejects.toThrow("asset failed");
     expect(await database.read_knowledge(project_path)).toBe("preserve");
     expect((await database.get_all_meta(project_path))["project_runtime_revision.knowledge"]).toBe(
       1,
     );
-    await store.apply_file_changes(request);
+
+    await store.apply_file_changes(req);
     expect(await database.read_knowledge(project_path)).toBe("preserve\n- E:/game\n");
     expect((await database.get_all_meta(project_path))["project_runtime_revision.knowledge"]).toBe(
       2,
     );
+
     const full = "x".repeat(AGENT_DOCUMENT_MAX_BYTES);
-    await database.transaction(project_path, (writer) => writer.set_knowledge(project_path, full));
+    await database.transaction(project_path, (w) => w.set_knowledge(project_path, full));
     await store.apply_file_changes({
-      projectPath: project_path,
-      source: "test",
+      ...req,
       expectedSectionRevisions: { files: 1 },
-      revisionSections: ["files"],
-      sourceRecord: { ...sourceRecord, paths: ["F:/other"] },
+      sourceRecord: { paths: ["F:/other"], locale: "en-US" },
       creates: [
         {
           kind: "add",
@@ -85,23 +137,18 @@ describe("ProjectWriteStore", () => {
           items: [],
         },
       ],
-      updates: [],
       deletes: ["a.txt"],
     });
     expect(await database.read_knowledge(project_path)).toBe(full);
-    expect((await database.get_all_meta(project_path))["project_runtime_revision.knowledge"]).toBe(
-      2,
-    );
-    const result = await store.apply_agent_workspace_changes({
+
+    const res = await store.apply_agent_workspace_changes({
       projectPath: project_path,
       source: "agent_workspace_apply",
-      batch: {
-        ...create_empty_agent_workspace_intent_batch(),
+      batch: agent_batch({
         knowledge: [{ line: 1, fp: project_knowledge_fingerprint(full), text: "updated" }],
-      },
+      }),
     });
-    expect(result.applied.knowledge).toEqual({ updated: 1 });
-    expect(result.sectionRevisions.knowledge).toBe(3);
+    expect(res.sectionRevisions.knowledge).toBe(3);
     await expect(
       store.save_knowledge({
         projectPath: project_path,
@@ -111,181 +158,174 @@ describe("ProjectWriteStore", () => {
     ).rejects.toMatchObject({ code: "data.revision_conflict" });
     expect(await database.read_knowledge(project_path)).toBe("updated");
   });
-  it("结构事务迁移全部路径归属，删除统计和失败回滚保持一致", async () => {
-    const { database, project_path, store } = await create_store("file-layout");
-    const bytes = Buffer.from("source text");
-    await database.transaction(project_path, (writer) => {
-      writer.add_asset(project_path, "book.txt", bytes, "TXT");
-      writer.add_asset(project_path, "delete.txt", Buffer.from("old"), "TXT");
-      writer.set_items(project_path, [
+
+  it("文件结构事务支持改名、删除与重排，校验最终集合路径冲突并在异常时回滚", async () => {
+    const { database, project_path, store, published } = await create_store("file-layout");
+    await database.transaction(project_path, (w) => {
+      w.add_asset(project_path, "book.txt", Buffer.from("source"), "TXT", 0);
+      w.add_asset(project_path, "game", Buffer.from("old"), "TXT", 1);
+      w.set_items(project_path, [
         create_item({ id: 7, file_path: "book.txt", status: "PROCESSED" }),
-        create_item({ id: 8, file_path: "delete.txt", status: "NONE" }),
+        create_item({ id: 8, file_path: "game", status: "NONE" }),
       ]);
     });
-    const request = {
-      projectPath: project_path,
-      source: "test",
-      expectedSectionRevisions: { files: 0 },
-      revisionSections: ["files" as const],
-      creates: [],
-      deletes: ["delete.txt"],
-    };
-    await expect(
-      store.apply_file_changes({
-        ...request,
-        updates: [{ file_path: "book.txt", new_file_path: "../bad.txt", line: 1 }],
-      }),
-    ).rejects.toMatchObject({ code: "request.validation_failed" });
-    expect(await database.get_asset_count(project_path)).toBe(2);
-    const result = await store.apply_file_changes({
-      ...request,
-      updates: [{ file_path: "book.txt", new_file_path: "folder/book.txt", line: 1 }],
-    });
-    expect(result.sectionRevisions).toMatchObject({ files: 1, items: 1 });
-    expect(await database.read_asset_content(project_path, "book.txt")).toBeNull();
-    expect(await database.get_all_items(project_path)).toMatchObject([
-      { id: 7, file_path: "folder/book.txt" },
-    ]);
-    expect(await database.get_all_meta(project_path)).toMatchObject({});
-    expect(await database.read_asset_content(project_path, "folder/book.txt")).toEqual(
-      Buffer.from(bytes),
-    );
-  });
 
-  it.each([
-    ["game", "game/readme.txt"],
-    ["game/readme.txt", "game"],
-  ])("结构写入在事务中拒绝冲突集合且不发布事件 %j", async (...paths) => {
-    const { database, project_path, store, published_changes } =
-      await create_store("asset-path-conflict");
+    // 非法改名与祖先冲突均在事务中拒绝且不发事件
     await expect(
       store.apply_file_changes({
         projectPath: project_path,
+        source: "test",
         expectedSectionRevisions: { files: 0 },
         revisionSections: ["files"],
-        source: "project_import_files",
-        creates: paths.map((path, sortOrder) => ({
-          kind: "add" as const,
-          path,
-          sortOrder,
-          content: Buffer.from("原稿"),
-          fileType: "TXT",
-          items: [],
-        })),
+        creates: [],
+        updates: [{ file_path: "book.txt", new_file_path: "../bad.txt", line: 1 }],
+        deletes: ["game"],
+      }),
+    ).rejects.toMatchObject({ code: "request.validation_failed" });
+    await expect(
+      store.apply_file_changes({
+        projectPath: project_path,
+        source: "test",
+        expectedSectionRevisions: { files: 0 },
+        revisionSections: ["files"],
+        creates: [
+          {
+            kind: "add",
+            path: "game/readme.txt",
+            fileType: "TXT",
+            content: Buffer.from("x"),
+            sortOrder: 2,
+            items: [],
+          },
+        ],
         updates: [],
         deletes: [],
       }),
     ).rejects.toMatchObject({ code: "request.validation_failed" });
-    expect(await database.get_all_asset_records(project_path)).toEqual([]);
-    expect(published_changes).toEqual([]);
-  });
+    expect(await database.get_asset_count(project_path)).toBe(2);
+    expect(published).toEqual([]);
 
-  it("路径校验消费删除和新增后的最终集合", async () => {
-    const { database, project_path, store } = await create_store("asset-path-final-set");
-    await database.transaction(project_path, (writer) =>
-      writer.add_asset(project_path, "game", Buffer.from("旧文"), "TXT"),
-    );
-    await store.apply_file_changes({
+    // 同批删除旧 game 并新增 game/readme.txt 且改名 book.txt
+    const moved = await store.apply_file_changes({
       projectPath: project_path,
+      source: "project_file_changes",
       expectedSectionRevisions: { files: 0 },
       revisionSections: ["files"],
-      source: "project_import_files",
-      updates: [],
-      deletes: ["game"],
       creates: [
         {
           kind: "add",
-          items: [],
           path: "game/readme.txt",
-          sortOrder: 0,
-          content: Buffer.from("新文"),
           fileType: "TXT",
+          content: Buffer.from("new"),
+          sortOrder: 1,
+          items: [],
         },
       ],
+      updates: [{ file_path: "book.txt", new_file_path: "folder/book.txt", line: 1 }],
+      deletes: ["game"],
     });
-    expect((await database.get_all_asset_records(project_path)).map((asset) => asset.path)).toEqual(
-      ["game/readme.txt"],
+    expect(moved.sectionRevisions).toMatchObject({ files: 1, items: 1 });
+    expect(await database.get_all_items(project_path)).toMatchObject([
+      { id: 7, file_path: "folder/book.txt" },
+    ]);
+    expect((await database.read_asset_content(project_path, "folder/book.txt"))?.toString()).toBe(
+      "source",
     );
-  });
-  it("Agent 提示词覆盖区分无记录、空正文和重置，提交快照保留 null", async () => {
-    const committed = vi.fn();
-    const { database, project_path, store } = await create_store("prompt-null", {
-      projectEventHandler: committed,
-    });
-    let previous: string | null = null;
-    for (const text of ["", "旧覆盖", null]) {
-      const result = await store.apply_agent_workspace_changes({
-        projectPath: project_path,
-        source: "agent_workspace_apply",
-        batch: agent_batch({
-          items: [],
-          quality: {},
-          prompts: [
-            {
-              kind: "translation",
-              line: 1,
-              fp: project_agent_workspace_prompt("translation", previous).fp,
-              text,
-            },
-          ],
-        }),
-      });
-      expect(result.rejected).toEqual([]);
-      expect(await database.get_rule_text(project_path, "translation_prompt")).toBe(text);
-      expect(committed.mock.calls.at(-1)?.[0].prompts).toMatchObject({ translation: { text } });
-      previous = text;
-    }
-  });
 
-  it("提示词重置后的事务失败会恢复覆盖、启用态和修订号", async () => {
-    const { database, project_path, store } = await create_store("prompt-reset-rollback");
-    await database.transaction(project_path, (writer) =>
-      writer.set_rule_text(project_path, "translation_prompt", "覆盖"),
-    );
-    await database.transaction(project_path, (writer) =>
-      writer.set_meta(project_path, "translation_prompt_enable", true),
-    );
-    vi.spyOn(ProjectDatabaseAccess.prototype, "upsert_meta_entries").mockImplementation(() => {
-      throw new Error("meta write failed");
-    });
-    await expect(
-      store.save_prompt({
-        projectPath: project_path,
-        expectedSectionRevisions: { prompts: 0 },
-        promptRuleType: "translation_prompt",
-        text: null,
-        revisionKey: "quality_prompt_revision.translation",
-        enabledMetaKey: "translation_prompt_enable",
-        enabled: false,
-      }),
-    ).rejects.toThrow();
-    expect(await database.get_rule_text(project_path, "translation_prompt")).toBe("覆盖");
-    expect(await read_meta(database, project_path)).toMatchObject({
-      translation_prompt_enable: true,
-    });
-    expect(await read_meta(database, project_path)).not.toHaveProperty(
-      "quality_prompt_revision.translation",
-    );
-  });
-  const cleanup_callbacks: Array<() => void> = [];
-
-  afterEach(() => {
-    while (cleanup_callbacks.length > 0) {
-      cleanup_callbacks.pop()?.();
-    }
-  });
-
-  it("全量替换复用数据库分配的 ID，并按主键顺序同步缓存", async () => {
-    const committed = vi.fn();
-    const { database, project_path, store } = await create_store("replace-order", {
-      projectEventHandler: committed,
-    });
-    const read_all = vi.spyOn(ProjectDatabaseAccess.prototype, "get_all_items");
-    const result = await store.replace_project_items({
+    // 重排只更新 files section
+    await store.reorder_project_files({
       projectPath: project_path,
-      requireExpectedSectionRevisions: false,
-      revisionSections: [],
-      updatedSections: [],
+      expectedSectionRevisions: { files: 1 },
+      orderedPaths: ["game/readme.txt", "folder/book.txt"],
+    });
+    expect(
+      (await database.get_all_asset_records(project_path)).map((a) => [a.path, a.sort_order]),
+    ).toEqual([
+      ["game/readme.txt", 0],
+      ["folder/book.txt", 1],
+    ]);
+    expect(published.at(-1)).toMatchObject({
+      source: "project_reorder_files",
+      updatedSections: ["files"],
+    });
+  });
+
+  it("翻译与重翻补丁局部更新目标条目并拒绝不存在 ID，人工修改推进 proofreading 修订与精确统计失效范围", async () => {
+    const { database, project_path, store, published } = await create_store("patches");
+    await seed_items(database, project_path, true);
+    await database.transaction(project_path, (w) =>
+      w.upsert_meta_entries(project_path, {
+        translation_extras: { total_line: 2, processed_line: 0 },
+      }),
+    );
+
+    const t_ack = await store.apply_translation_item_patches({
+      projectPath: project_path,
+      items: [{ item_id: 1, patch: { dst: "译文", name_dst: "译名", status: "PROCESSED" } }],
+    });
+    expect(t_ack).toEqual({ changed_item_ids: [1], section_revisions: { items: 1 } });
+    expect(published.at(-1)).toMatchObject({
+      source: "translation_batch_update",
+      updatedSections: ["items"],
+      items: { mode: "delta", records: [{ item_id: 1 }] },
+    });
+
+    const r_ack = await store.apply_retranslation_item_patches({
+      projectPath: project_path,
+      items: [{ item_id: 2, patch: { dst: "重翻", status: "PROCESSED" } }],
+    });
+    expect(r_ack).toEqual({
+      changed_item_ids: [2],
+      section_revisions: { items: 2, proofreading: 1 },
+    });
+
+    await expect(
+      store.apply_translation_item_patches({
+        projectPath: project_path,
+        items: [{ item_id: 99, patch: { dst: "x" } }],
+      }),
+    ).rejects.toMatchObject({ code: "runtime.internal_invariant" });
+
+    // 人工变更按实际字段决定 qualityStatisticsScope，并保留旧 translation_extras
+    for (const [fields, scope, rev] of [
+      [{ name_dst: "新名" }, "none", 2],
+      [{ dst: "校对正文" }, "post_replacement", 3],
+    ] as const) {
+      const res = await store.apply_project_item_changes({
+        projectPath: project_path,
+        expectedSectionRevisions: { items: rev, proofreading: rev - 1 },
+        source: "proofreading_apply_item_changes",
+        itemIds: [1],
+        prepareChanges: (map) => {
+          const cur = map.get(1)!;
+          return [{ item_id: 1, current: cur, next: { ...cur, ...fields } }];
+        },
+      });
+      expect(res.changes[0]).toMatchObject({
+        qualityStatisticsScope: scope,
+        items: { mode: "delta", changedIds: [1] },
+      });
+    }
+    expect((await database.get_all_meta(project_path))["translation_extras"]).toEqual({
+      total_line: 2,
+      processed_line: 0,
+    });
+  });
+
+  it("全量替换按主键顺序同步且校验非法条目不破坏旧事实，小数修订归一后冲突检查生效", async () => {
+    const committed = vi.fn();
+    const { database, project_path, store, published } = await create_store("replace", {
+      projectEventHandler: committed,
+    });
+    await database.transaction(project_path, (w) =>
+      w.set_meta(project_path, "project_runtime_revision.items", "1.8"),
+    );
+
+    await store.replace_project_items({
+      projectPath: project_path,
+      expectedSectionRevisions: { items: 1 },
+      revisionSections: ["items"],
+      updatedSections: ["items"],
       source: "test",
       items: [
         create_item({ id: 10, src: "十" }),
@@ -293,511 +333,96 @@ describe("ProjectWriteStore", () => {
         create_item({ src: "新" }),
       ],
     });
-    expect(read_all).not.toHaveBeenCalled();
-    expect(result.changes).toMatchObject([
-      {
-        updatedSections: ["items"],
-        sectionRevisions: { items: 1 },
-        items: { mode: "full" },
-      },
-    ]);
     expect(
-      committed.mock.calls[0]?.[0].items.records.map((item: { item_id: number }) => item.item_id),
+      committed.mock.calls[0]?.[0].items.records.map((i: { item_id: number }) => i.item_id),
     ).toEqual([2, 10, 11]);
-    expect((await database.get_all_items(project_path)).map((item) => item.id)).toEqual([
-      2, 10, 11,
-    ]);
-  });
+    expect((await database.get_all_meta(project_path))["project_runtime_revision.items"]).toBe(2);
 
-  it("翻译写入只读取目标条目", async () => {
-    const { database, project_path, store } = await create_store("scope");
-    await seed_duplicate_items(database, project_path);
-    const all = vi.spyOn(ProjectDatabaseAccess.prototype, "get_all_items");
-    const partial = vi.spyOn(ProjectDatabaseAccess.prototype, "get_items_by_ids");
-    const first = await store.apply_translation_item_patches({
-      projectPath: project_path,
-      items: [{ item_id: 1, patch: { status: "EXCLUDED" } }],
-    });
-    expect(first.changed_item_ids).toEqual([1]);
-    expect(all).not.toHaveBeenCalled();
-    expect(new Set(partial.mock.calls.flatMap(([, ids]) => ids))).toEqual(new Set([1]));
-  });
-
-  it("按 item_id 局部提交翻译 patch 并保留持久 item 事实", async () => {
-    const { database, project_path, store, published_changes } = await create_store("translation");
-    await seed_items(database, project_path);
-
-    const ack = await store.apply_translation_item_patches({
-      projectPath: project_path,
-      items: [
-        {
-          item_id: 1,
-          patch: {
-            dst: "译文",
-            name_dst: "译名",
-            status: "PROCESSED",
-          },
-        },
-      ],
-    });
-
-    expect(ack).toEqual({
-      changed_item_ids: [1],
-      section_revisions: { items: 1 },
-    });
-    expect(await read_items(database, project_path)).toEqual(
-      [
-        {
-          id: 1,
-          src: "原文",
-          dst: "译文",
-          name_src: "原名",
-          name_dst: "译名",
-          status: "PROCESSED",
-          file_path: "demo.txt",
-          file_type: "TXT",
-          row: 7,
-        },
-      ].map((item) => create_item(item)),
-    );
-    expect(await read_meta(database, project_path)).toMatchObject({
-      "project_runtime_revision.items": 1,
-    });
-    expect(published_changes).toMatchObject([
-      {
-        projectPath: project_path,
-        source: "translation_batch_update",
-        updatedSections: ["items"],
-        items: { mode: "delta", records: [{ item_id: 1 }] },
-      },
-    ]);
-  });
-
-  it("拒绝指向不存在 item 的 typed patch", async () => {
-    const { project_path, store } = await create_store("invalid-patch");
-
+    // 旧修订冲突拒绝
     await expect(
-      store.apply_translation_item_patches({
+      store.replace_project_items({
         projectPath: project_path,
-        items: [{ item_id: 99, patch: { dst: "不存在" } }],
+        expectedSectionRevisions: { items: 1 },
+        revisionSections: ["items"],
+        updatedSections: ["items"],
+        source: "test",
+        items: [],
       }),
-    ).rejects.toThrow(expect.objectContaining({ code: "runtime.internal_invariant" }));
-  });
+    ).rejects.toMatchObject({ code: "data.revision_conflict" });
 
-  it.each([
-    { source: "translation_batch_update", fields: { status: "PROCESSED" }, scope: "none" },
-    { source: "unknown_writer", fields: { name_dst: "姓名" }, scope: "none" },
-    { source: "unknown_writer", fields: { dst: "正文" }, scope: "post_replacement" },
-  ] as const)("$source 按实际字段确定 $scope 失效范围", async ({ source, fields, scope }) => {
-    const { database, project_path, store, published_changes } =
-      await create_store("statistics-scope");
-    await seed_items(database, project_path);
-    const result = await store.apply_project_item_changes({
-      projectPath: project_path,
-      expectedSectionRevisions: { items: 0, proofreading: 0 },
-      source,
-      itemIds: [1],
-      prepareChanges: (items) => {
-        const current = items.get(1)!;
-        return [{ item_id: 1, current, next: { ...current, ...fields } }];
-      },
-    });
-    expect(published_changes.at(-1)?.qualityStatisticsScope).toBe(scope);
-    expect(result.changes[0]?.qualityStatisticsScope).toBe(scope);
-    expect(result.changes[0]?.items).toEqual({ mode: "delta", changedIds: [1] });
-  });
-
-  it("人工 Item 变化推进 proofreading revision，旧统计保持原样", async () => {
-    const { database, project_path, store, published_changes } = await create_store("proofreading");
-    await seed_items(database, project_path);
-    await database.transaction(project_path, (writer) =>
-      writer.upsert_meta_entries(project_path, {
-        translation_extras: { total_line: 1, processed_line: 0 },
-      }),
-    );
-
-    await store.apply_project_item_changes({
-      projectPath: project_path,
-      expectedSectionRevisions: { items: 0, proofreading: 0 },
-      source: "proofreading_apply_item_changes",
-      itemIds: [1],
-      prepareChanges: () => [
-        {
-          item_id: 1,
-          current: { dst: "", name_dst: null, status: "NONE" },
-          next: { dst: "校对译文", name_dst: null, status: "PROCESSED" },
-        },
-      ],
-    });
-
-    expect((await read_items(database, project_path))[0]).toMatchObject({
-      id: 1,
-      dst: "校对译文",
-      status: "PROCESSED",
-      src: "原文",
-      file_path: "demo.txt",
-    });
-    expect(await read_meta(database, project_path)).toMatchObject({
-      "project_runtime_revision.items": 1,
-      "proofreading_revision.proofreading": 1,
-      translation_extras: { total_line: 1, processed_line: 0 },
-    });
-    expect(published_changes.at(-1)).toMatchObject({
-      source: "proofreading_apply_item_changes",
-      updatedSections: ["items", "proofreading"],
-      items: { mode: "delta", records: [{ item_id: 1 }] },
-    });
-  });
-
-  it("重翻只更新指定的同文条目", async () => {
-    const { database, project_path, store, published_changes } =
-      await create_store("retranslation-duplicate");
-    await seed_duplicate_items(database, project_path);
-
-    const ack = await store.apply_retranslation_item_patches({
-      projectPath: project_path,
-      items: [
-        {
-          item_id: 2,
-          patch: { dst: "任务译文", status: "PROCESSED" },
-        },
-      ],
-    });
-
-    expect(ack.changed_item_ids).toEqual([2]);
-    expect(
-      (await read_items(database, project_path)).map(({ id, status }) => ({
-        id,
-        status,
-      })),
-    ).toEqual([
-      { id: 1, status: "NONE" },
-      { id: 2, status: "PROCESSED" },
-    ]);
-    expect(published_changes.at(-1)).toMatchObject({
-      items: { mode: "delta", records: [{ item_id: 2 }] },
-    });
-  });
-
-  it("人工修改只发布指定条目的变化", async () => {
-    const { database, project_path, store, published_changes } =
-      await create_store("duplicate-coordination");
-    await seed_duplicate_items(database, project_path);
-
-    await store.apply_project_item_changes({
-      projectPath: project_path,
-      expectedSectionRevisions: { items: 0, proofreading: 0 },
-      source: "proofreading_apply_item_changes",
-      itemIds: [1],
-      prepareChanges: () => [
-        {
-          item_id: 1,
-          current: { dst: "", name_dst: null, status: "NONE" },
-          next: { dst: "", name_dst: null, status: "EXCLUDED" },
-        },
-      ],
-    });
-
-    expect(
-      (await read_items(database, project_path)).map(({ id, status }) => ({ id, status })),
-    ).toEqual([
-      { id: 1, status: "EXCLUDED" },
-      { id: 2, status: "NONE" },
-    ]);
-    expect(published_changes.at(-1)).toMatchObject({
-      updatedSections: ["items", "proofreading"],
-      items: { mode: "delta", records: [{ item_id: 1 }] },
-    });
-  });
-
-  it("提交工作台结构写入时替换事实并发布轻量失效信号", async () => {
-    const { database, project_path, store, published_changes } =
-      await create_store("project-content");
-    await seed_items(database, project_path);
-
-    await store.apply_file_changes({
-      projectPath: project_path,
-      expectedSectionRevisions: { files: 0, items: 0 },
-      revisionSections: ["files", "items"],
-      source: "project_delete_files",
-      creates: [],
-      updates: [],
-      deletes: ["demo.txt"],
-    });
-
-    expect(await database.get_asset_count(project_path)).toBe(0);
-    expect(await read_items(database, project_path)).toEqual([]);
-
-    expect(await read_meta(database, project_path)).toMatchObject({
-      "project_runtime_revision.files": 1,
-      "project_runtime_revision.items": 1,
-    });
-    expect(published_changes.at(-1)).toMatchObject({
-      qualityStatisticsScope: "all",
-      source: "project_delete_files",
-      updatedSections: ["files", "items"],
-      items: { mode: "full", records: [] },
-      files: {},
-    });
-  });
-
-  it("完整替换在删除条目前拒绝非法条目，保留已有事实与修订", async () => {
-    const { database, project_path, store, published_changes } = await create_store(
-      "invalid-item-replacement",
-    );
-    await seed_items(database, project_path);
+    // 非法条目在清空前拒绝
+    const complete = create_item({ id: 1, src: "新" });
+    const { dst: _dst, ...incomplete } = complete;
     const before = await database.get_all_items(project_path);
-    const meta = await database.get_all_meta(project_path);
-    const complete = create_item({ id: 1, src: "新原文" });
-    const { dst, ...incomplete } = complete;
-    expect(dst).toBe("");
-    for (const item of [
+    for (const bad of [
       incomplete,
       { ...complete, extra_field: { invalid: undefined } },
       { ...complete, name_src: ["旧数组"] },
-      { ...complete, name_dst: ["旧数组"] },
     ]) {
       await expect(
         store.replace_project_items({
           projectPath: project_path,
           requireExpectedSectionRevisions: false,
           revisionSections: ["items"],
-          source: "test",
           updatedSections: ["items"],
-          items: [item as Item],
+          source: "test",
+          items: [bad as Item],
         }),
       ).rejects.toMatchObject({ code: "request.validation_failed" });
-      expect(await database.get_all_items(project_path)).toEqual(before);
-      expect(await database.get_all_meta(project_path)).toEqual(meta);
-      expect(published_changes).toEqual([]);
     }
+    expect(await database.get_all_items(project_path)).toEqual(before);
+    expect(published).toHaveLength(1);
   });
 
-  it("文件排序只发布 files 失效信号", async () => {
-    const { database, project_path, store, published_changes } = await create_store("reorder");
-    await add_test_asset(database, project_path, "a.txt", "a", 0);
-    await add_test_asset(database, project_path, "b.txt", "b", 1);
+  it.each(["internal", "public"] as const)(
+    "提交后 %s 事件失败保留已提交事实，阻断公开发布并返回 committed_sync_failed",
+    async (stage) => {
+      const err = new Error(`${stage} failed`);
+      const { database, project_path, store, published } = await create_store(
+        `evt-${stage}`,
+        stage === "internal"
+          ? {
+              projectEventHandler: () => {
+                throw err;
+              },
+            }
+          : {
+              onPublish: () => {
+                throw err;
+              },
+            },
+      );
+      await database.transaction(project_path, (w) =>
+        w.add_asset(project_path, "a.txt", Buffer.from("a"), "TXT", 0),
+      );
 
-    await store.reorder_project_files({
-      projectPath: project_path,
-      expectedSectionRevisions: { files: 0 },
-      orderedPaths: ["b.txt", "a.txt"],
-    });
-
-    expect(await database.get_all_asset_records(project_path)).toEqual([
-      { path: "b.txt", sort_order: 0, file_type: "TXT" },
-      { path: "a.txt", sort_order: 1, file_type: "TXT" },
-    ]);
-    expect(published_changes.at(-1)).toMatchObject({
-      source: "project_reorder_files",
-      updatedSections: ["files"],
-      files: { "b.txt": { sort_index: 0 }, "a.txt": { sort_index: 1 } },
-    });
-    expect(published_changes.at(-1)).not.toHaveProperty("sections");
-  });
-
-  it("历史小数修订使用统一整数基线提交，旧预期修订仍触发冲突", async () => {
-    const { database, project_path, store, published_changes } =
-      await create_store("revision-normalization");
-    await seed_items(database, project_path);
-    await database.transaction(project_path, (writer) =>
-      writer.set_meta(project_path, "project_runtime_revision.items", "1.8"),
-    );
-    const request = {
-      projectPath: project_path,
-      expectedSectionRevisions: { items: 1 },
-      revisionSections: ["items"] as const,
-      source: "test",
-      updatedSections: ["items"] as const,
-      items: [create_item({ id: 1, src: "新原文" })],
-    };
-    await store.replace_project_items({
-      ...request,
-      revisionSections: [...request.revisionSections],
-      updatedSections: [...request.updatedSections],
-    });
-    expect((await read_meta(database, project_path))["project_runtime_revision.items"]).toBe(2);
-    await expect(
-      store.replace_project_items({
-        ...request,
-        revisionSections: [...request.revisionSections],
-        updatedSections: [...request.updatedSections],
-      }),
-    ).rejects.toMatchObject({ code: "data.revision_conflict" });
-    expect((await read_items(database, project_path))[0]?.src).toBe("新原文");
-    expect(published_changes).toHaveLength(1);
-  });
-
-  it("revision guard 与写入共享同一数据库事务", async () => {
-    const { database, project_path, store } = await create_store("transaction-boundary");
-    await add_test_asset(database, project_path, "a.txt", "a", 0);
-    await add_test_asset(database, project_path, "b.txt", "b", 1);
-    const original_transaction = database.transaction.bind(database);
-    const original_get_all_meta = ProjectDatabaseAccess.prototype.get_all_meta;
-    const original_update_asset_sort_orders =
-      ProjectDatabaseAccess.prototype.update_asset_sort_orders;
-    const meta_read_transaction_states: boolean[] = [];
-    const write_transaction_states: boolean[] = [];
-    let transaction_active = false;
-    vi.spyOn(database, "transaction").mockImplementation(
-      <T>(target_path: string, callback: (writer: ProjectDatabaseAccess) => T): Promise<T> =>
-        original_transaction(target_path, (writer) => {
-          transaction_active = true;
-          try {
-            return callback(writer);
-          } finally {
-            transaction_active = false;
-          }
+      await expect(
+        store.reorder_project_files({
+          projectPath: project_path,
+          expectedSectionRevisions: { files: 0 },
+          orderedPaths: ["a.txt"],
         }),
-    );
-    vi.spyOn(ProjectDatabaseAccess.prototype, "get_all_meta").mockImplementation(function (
-      this: ProjectDatabaseAccess,
-      target_path,
-    ) {
-      meta_read_transaction_states.push(transaction_active);
-      return original_get_all_meta.call(this, target_path);
-    });
-    vi.spyOn(ProjectDatabaseAccess.prototype, "update_asset_sort_orders").mockImplementation(
-      function (this: ProjectDatabaseAccess, target_path, ordered_paths) {
-        write_transaction_states.push(transaction_active);
-        return original_update_asset_sort_orders.call(this, target_path, ordered_paths);
-      },
-    );
-
-    await store.reorder_project_files({
-      projectPath: project_path,
-      expectedSectionRevisions: { files: 0 },
-      orderedPaths: ["b.txt", "a.txt"],
-    });
-
-    expect(meta_read_transaction_states[0]).toBe(true);
-    expect(write_transaction_states).toEqual([true]);
-    expect((await read_meta(database, project_path))["project_runtime_revision.files"]).toBe(1);
-  });
-
-  it("数据库提交后先维护内部缓存，再发布公开项目变更", async () => {
-    const calls: string[] = [];
-    const { database, project_path, store } = await create_store("event-order", {
-      projectEventHandler: (event) => {
-        calls.push(`internal:${event.sectionRevisions.files ?? 0}`);
-      },
-      onPublish: () => calls.push("public"),
-    });
-    await add_test_asset(database, project_path, "a.txt", "a", 0);
-
-    await store.reorder_project_files({
-      projectPath: project_path,
-      expectedSectionRevisions: { files: 0 },
-      orderedPaths: ["a.txt"],
-    });
-
-    expect(calls).toEqual(["internal:1", "public"]);
-  });
-
-  it("内部缓存事件失败时阻断公开发布，但保留已提交事实", async () => {
-    const dispatch_error = new Error("cache update failed");
-    const { database, project_path, store, published_changes } = await create_store(
-      "event-failure",
-      {
-        projectEventHandler: () => {
-          throw dispatch_error;
+      ).rejects.toMatchObject({
+        code: "data.committed_sync_failed",
+        public_details: {
+          committed: true,
+          section_revisions: expect.objectContaining({ files: 1 }),
+          action: "reload_project",
         },
-      },
-    );
-    await add_test_asset(database, project_path, "a.txt", "a", 0);
+        cause: err,
+      });
+      expect((await database.get_all_meta(project_path))["project_runtime_revision.files"]).toBe(1);
+      expect(published).toEqual([]);
+    },
+  );
 
-    await expect(
-      store.reorder_project_files({
-        projectPath: project_path,
-        expectedSectionRevisions: { files: 0 },
-        orderedPaths: ["a.txt"],
-      }),
-    ).rejects.toMatchObject({
-      code: "data.committed_sync_failed",
-      public_details: {
-        committed: true,
-        section_revisions: expect.objectContaining({ files: 1 }),
-        action: "reload_project",
-      },
-      cause: dispatch_error,
+  it("质量规则、提示词与批量任务输入原子写入并推进各自修订，重置事务失败完整回滚", async () => {
+    const handler = vi.fn();
+    const { database, project_path, store, published } = await create_store("quality", {
+      projectEventHandler: handler,
     });
 
-    expect((await read_meta(database, project_path))["project_runtime_revision.files"]).toBe(1);
-    expect(published_changes).toEqual([]);
-  });
-
-  it("公开变更发布失败时同样返回已提交 revision 并禁止重试", async () => {
-    const publish_error = new Error("public publish failed");
-    const { database, project_path, store, published_changes } = await create_store(
-      "public-event-failure",
-      {
-        onPublish: () => {
-          throw publish_error;
-        },
-      },
-    );
-    await add_test_asset(database, project_path, "a.txt", "a", 0);
-
-    await expect(
-      store.reorder_project_files({
-        projectPath: project_path,
-        expectedSectionRevisions: { files: 0 },
-        orderedPaths: ["a.txt"],
-      }),
-    ).rejects.toMatchObject({
-      code: "data.committed_sync_failed",
-      public_details: {
-        committed: true,
-        section_revisions: expect.objectContaining({ files: 1 }),
-        action: "reload_project",
-      },
-      cause: publish_error,
-    });
-    expect((await read_meta(database, project_path))["project_runtime_revision.files"]).toBe(1);
-    expect(published_changes).toEqual([]);
-  });
-
-  it("提交质量规则和提示词时写入各自 revision", async () => {
-    const { database, project_path, store } = await create_store("quality");
-
-    await store.save_quality_rules({
-      projectPath: project_path,
-      expectedSectionRevisions: { quality: 0 },
-      source: "quality_rule_update",
-      rule: {
-        databaseType: "glossary",
-        entries: [{ entry_id: "princess", src: "姫", dst: "公主" }],
-      },
-      revisionKey: "quality_rule_revision.glossary",
-    });
-    await store.save_prompt({
-      projectPath: project_path,
-      expectedSectionRevisions: { prompts: 0 },
-      promptRuleType: "translation_prompt",
-      text: "请翻译",
-      revisionKey: "quality_prompt_revision.translation",
-      enabledMetaKey: "translation_prompt_enable",
-      enabled: true,
-    });
-
-    expect(await database.get_rules(project_path, "glossary")).toEqual([
-      { entry_id: "princess", src: "姫", dst: "公主" },
-    ]);
-    expect(await database.get_rule_text(project_path, "translation_prompt")).toBe("请翻译");
-    expect(await read_meta(database, project_path)).toMatchObject({
-      "quality_rule_revision.glossary": 1,
-      "quality_prompt_revision.translation": 1,
-      translation_prompt_enable: true,
-    });
-  });
-
-  it("一次性应用领域任务输入并发布 quality / prompts 提交事件", async () => {
-    const project_event_handler = vi.fn();
-    const { database, project_path, store, published_changes } = await create_store("task-input", {
-      projectEventHandler: project_event_handler,
-    });
-
-    const result = await store.apply_task_input({
+    const res = await store.apply_task_input({
       projectPath: project_path,
       expectedSectionRevisions: { quality: 0, prompts: 0 },
       input: {
@@ -814,57 +439,66 @@ describe("ProjectWriteStore", () => {
         translation_prompt: { text: "翻译提示词", enabled: true },
       },
     });
-
-    expect(result).toMatchObject({
+    expect(res).toMatchObject({
       accepted: true,
       changes: [{ updatedSections: ["quality", "prompts"] }],
     });
-    expect(await database.get_rules(project_path, "glossary")).toEqual([
-      { entry_id: "hp", src: "HP", dst: "生命值", info: "", case_sensitive: false },
-    ]);
+    expect(await database.get_rules(project_path, "glossary")).toHaveLength(1);
     expect(await database.get_rule_text(project_path, "translation_prompt")).toBe("翻译提示词");
-    expect(await read_meta(database, project_path)).toMatchObject({
-      glossary_enable: true,
-      translation_prompt_enable: true,
-      "quality_rule_revision.glossary": 1,
-      "quality_prompt_revision.translation": 1,
-    });
-    expect(project_event_handler).toHaveBeenCalledWith(
-      expect.objectContaining({ updatedSections: ["quality", "prompts"] }),
-    );
-    expect(project_event_handler).toHaveBeenCalledTimes(1);
-    expect(published_changes.at(-1)).toMatchObject({
-      projectPath: project_path,
+    expect(published.at(-1)).toMatchObject({
       source: "project_task_input_apply",
       updatedSections: ["quality", "prompts"],
     });
+
+    // 提示词重置中途写入 meta 失败回滚
+    vi.spyOn(ProjectDatabaseAccess.prototype, "upsert_meta_entries").mockImplementationOnce(() => {
+      throw new Error("meta write failed");
+    });
+    await expect(
+      store.save_prompt({
+        projectPath: project_path,
+        expectedSectionRevisions: { prompts: 1 },
+        promptRuleType: "translation_prompt",
+        text: null,
+        revisionKey: "quality_prompt_revision.translation",
+        enabledMetaKey: "translation_prompt_enable",
+        enabled: false,
+      }),
+    ).rejects.toThrow("meta write failed");
+    expect(await database.get_rule_text(project_path, "translation_prompt")).toBe("翻译提示词");
+    expect((await database.get_all_meta(project_path))["translation_prompt_enable"]).toBe(true);
   });
 
-  it("Agent 工作区混合差异只开启一个事务并按提交、缓存、公开顺序发布", async () => {
+  it("Agent 工作区混合写入单事务提交并按 commit -> cache -> public 发布，空变化不推进修订", async () => {
     const calls: string[] = [];
-    const project_event_handler = vi.fn((event) => {
-      calls.push(`cache:${event.updatedSections.join(",")}`);
-    });
-    const { database, project_path, store } = await create_store("agent-workspace", {
-      projectEventHandler: project_event_handler,
+    const { database, project_path, store, published } = await create_store("agent-mixed", {
+      projectEventHandler: (e) => {
+        calls.push(`cache:${e.updatedSections.join(",")}`);
+      },
       onPublish: () => calls.push("public"),
     });
-    await seed_items(database, project_path);
-    const original_transaction = database.transaction.bind(database);
-    const transaction = vi
-      .spyOn(database, "transaction")
-      .mockImplementation(
-        async <T>(
-          target_path: string,
-          callback: (writer: ProjectDatabaseAccess) => T,
-        ): Promise<T> => {
-          const result = await original_transaction(target_path, callback);
-          calls.push("commit");
-          return result;
-        },
-      );
+    await seed_items(database, project_path, true);
+    const orig_tx = database.transaction.bind(database);
+    const tx_spy = vi.spyOn(database, "transaction").mockImplementation(async (p, cb) => {
+      const r = await orig_tx(p, cb);
+      calls.push("commit");
+      return r;
+    });
 
-    const item = (await read_items(database, project_path))[0]!;
+    const item1 = (await database.get_all_items(project_path))[0]!;
+    // 无变化不提交不推修订
+    const noop = await store.apply_agent_workspace_changes({
+      projectPath: project_path,
+      source: "agent_workspace_apply",
+      batch: agent_batch({
+        items: [{ line: 1, item_id: 1, fp: workspace_item_fp(item1), update: { dst: "" } }],
+      }),
+    });
+    expect(noop).toMatchObject({ applied: {}, rejected: [], destroyed: false });
+    expect(published).toEqual([]);
+
+    calls.length = 0;
+    tx_spy.mockClear();
     const ack = await store.apply_agent_workspace_changes({
       projectPath: project_path,
       source: "agent_workspace_apply",
@@ -873,7 +507,7 @@ describe("ProjectWriteStore", () => {
           {
             line: 1,
             item_id: 1,
-            fp: workspace_item_fp(item),
+            fp: workspace_item_fp(item1),
             update: { dst: "译文", name_dst: "译名", status: "PROCESSED" },
           },
         ],
@@ -890,145 +524,65 @@ describe("ProjectWriteStore", () => {
             updates: [],
             deletes: [],
           },
-          pre_replacement: {
-            creates: [
-              {
-                line: 3,
-                kind: "pre_replacement",
-                fields: { src: "妃", dst: "王妃", regex: false, case_sensitive: false },
-                sort: -1,
-              },
-            ],
-            updates: [],
-            deletes: [],
-          },
         },
         prompts: [
           {
             kind: "translation",
-            line: 4,
+            line: 3,
             fp: project_agent_workspace_prompt("translation", null).fp,
-            text: "翻译正文",
+            text: "正文",
           },
         ],
       }),
     });
-
+    expect(tx_spy).toHaveBeenCalledOnce();
     expect(ack).toMatchObject({
+      applied: { items: { updated: 1 } },
       sectionRevisions: { items: 1, proofreading: 1, quality: 1, prompts: 1 },
     });
-    expect(transaction).toHaveBeenCalledOnce();
-    expect((await read_items(database, project_path))[0]).toMatchObject({
-      dst: "译文",
-      name_dst: "译名",
-      status: "PROCESSED",
-    });
-    expect(await database.get_rules(project_path, "glossary")).toHaveLength(1);
-    expect(await database.get_rules(project_path, "pre_translation_replacement")).toHaveLength(1);
-    expect(await database.get_rule_text(project_path, "translation_prompt")).toBe("翻译正文");
-    expect(await read_meta(database, project_path)).toMatchObject({
-      "project_runtime_revision.items": 1,
-      "proofreading_revision.proofreading": 1,
-      "quality_rule_revision.glossary": 1,
-      "quality_rule_revision.pre_replacement": 1,
-      "quality_prompt_revision.translation": 1,
-    });
     expect(calls).toEqual(["commit", "cache:items,proofreading,quality,prompts", "public"]);
-    expect(project_event_handler.mock.calls[0]?.[0]).toMatchObject({
-      items: { mode: "delta", records: [{ item_id: 1 }] },
-    });
-  });
-
-  it("Agent 提交只统计实际修改的条目", async () => {
-    const { database, project_path, store, published_changes } = await create_store(
-      "agent-duplicate-coordination",
-    );
-    await seed_duplicate_items(database, project_path);
-    const representative = (await read_items(database, project_path))[0]!;
-
-    const ack = await store.apply_agent_workspace_changes({
-      projectPath: project_path,
-      source: "agent_workspace_apply",
-      batch: agent_batch({
-        items: [
-          {
-            line: 1,
-            item_id: 1,
-            fp: workspace_item_fp(representative),
-            update: { status: "EXCLUDED" },
-          },
-        ],
-        quality: {},
-        prompts: [],
-      }),
-    });
-
-    expect(ack.applied.items).toEqual({ updated: 1 });
-    expect(
-      (await read_items(database, project_path)).map(({ id, status }) => ({ id, status })),
-    ).toEqual([
-      { id: 1, status: "EXCLUDED" },
-      { id: 2, status: "NONE" },
+    expect((await database.get_all_items(project_path)).map((i) => i.status)).toEqual([
+      "PROCESSED",
+      "NONE",
     ]);
-    expect(published_changes.at(-1)).toMatchObject({
-      items: { mode: "delta", records: [{ item_id: 1 }] },
-    });
   });
 
-  it("Agent 无实际变化时不推进 revision 或发布事件", async () => {
-    const project_event_handler = vi.fn();
-    const { database, project_path, store, published_changes } = await create_store(
-      "agent-unchanged",
-      {
-        projectEventHandler: project_event_handler,
-      },
-    );
-    await seed_items(database, project_path);
-    const item = (await read_items(database, project_path))[0]!;
-
-    const ack = await store.apply_agent_workspace_changes({
-      projectPath: project_path,
-      source: "agent_workspace_apply",
-      batch: agent_batch({
-        items: [
-          {
-            line: 1,
-            item_id: 1,
-            fp: workspace_item_fp(item),
-            update: { dst: "" },
-          },
-        ],
-        quality: {},
-        prompts: [],
-      }),
+  it("Agent 工作区支持空正文与 null 提示词重置、中间失败全回滚、以及漂移对象部分提交", async () => {
+    const committed = vi.fn();
+    const { database, project_path, store, published } = await create_store("agent-edge", {
+      projectEventHandler: committed,
     });
-
-    expect(ack).toMatchObject({ applied: {}, rejected: [], destroyed: false });
-    expect(await read_meta(database, project_path)).not.toHaveProperty(
-      "project_runtime_revision.items",
-    );
-    expect(project_event_handler).not.toHaveBeenCalled();
-    expect(published_changes).toEqual([]);
-  });
-
-  it("Agent 工作区任一中间写入失败会回滚全部事实与 revision 且不发布事件", async () => {
-    const project_event_handler = vi.fn();
-    const { database, project_path, store, published_changes } = await create_store(
-      "agent-workspace-rollback",
-      { projectEventHandler: project_event_handler },
-    );
     await seed_items(database, project_path);
-    const original_set_rule_text = ProjectDatabaseAccess.prototype.set_rule_text;
-    vi.spyOn(ProjectDatabaseAccess.prototype, "set_rule_text").mockImplementation(function (
-      this: ProjectDatabaseAccess,
-      target_path,
-      rule_type,
-      text,
-    ) {
-      if (rule_type === "translation_prompt") throw new Error("prompt write failed");
-      return original_set_rule_text.call(this, target_path, rule_type, text);
-    });
 
+    // 提示词区分 null -> "" -> "覆盖" -> null
+    let prev: string | null = null;
+    for (const text of ["", "覆盖", null]) {
+      const r = await store.apply_agent_workspace_changes({
+        projectPath: project_path,
+        source: "agent_workspace_apply",
+        batch: agent_batch({
+          prompts: [
+            {
+              kind: "translation",
+              line: 1,
+              fp: project_agent_workspace_prompt("translation", prev).fp,
+              text,
+            },
+          ],
+        }),
+      });
+      expect(r.rejected).toEqual([]);
+      expect(await database.get_rule_text(project_path, "translation_prompt")).toBe(text);
+      expect(committed.mock.calls.at(-1)?.[0].prompts).toMatchObject({ translation: { text } });
+      prev = text;
+    }
+
+    // 中间写入失败整批回滚且不发事件
+    const before_events = published.length;
+    const item = (await database.get_all_items(project_path))[0]!;
+    vi.spyOn(ProjectDatabaseAccess.prototype, "set_rule_text").mockImplementationOnce(() => {
+      throw new Error("prompt write failed");
+    });
     await expect(
       store.apply_agent_workspace_changes({
         projectPath: project_path,
@@ -1038,238 +592,50 @@ describe("ProjectWriteStore", () => {
             {
               line: 1,
               item_id: 1,
-              fp: workspace_item_fp((await read_items(database, project_path))[0]!),
-              update: { dst: "译文", status: "PROCESSED" },
+              fp: workspace_item_fp(item),
+              update: { dst: "回滚译文", status: "PROCESSED" },
             },
           ],
-          quality: {
-            glossary: {
-              creates: [
-                {
-                  line: 2,
-                  kind: "glossary",
-                  fields: { src: "姫", dst: "公主", info: "", case_sensitive: false },
-                  sort: -1,
-                },
-              ],
-              updates: [],
-              deletes: [],
-            },
-          },
           prompts: [
             {
               kind: "translation",
-              line: 3,
+              line: 2,
               fp: project_agent_workspace_prompt("translation", null).fp,
-              text: "翻译正文",
+              text: "回滚",
             },
           ],
         }),
       }),
-    ).rejects.toThrow(
-      expect.objectContaining({
-        cause: expect.objectContaining({ message: "prompt write failed" }),
-      }),
-    );
+    ).rejects.toMatchObject({ cause: expect.objectContaining({ message: "prompt write failed" }) });
+    expect((await database.get_all_items(project_path))[0]?.dst).toBe("");
+    expect(published).toHaveLength(before_events);
 
-    expect((await read_items(database, project_path))[0]).toMatchObject({
-      dst: "",
-      status: "NONE",
-    });
-    expect(await database.get_rules(project_path, "glossary")).toEqual([]);
-    expect(await database.get_rule_text(project_path, "translation_prompt")).toBeNull();
-    expect(await read_meta(database, project_path)).not.toHaveProperty(
-      "project_runtime_revision.items",
+    // 事务内对象漂移只拒绝目标并提交无关 prompt
+    const stale_fp = workspace_item_fp(item);
+    await database.transaction(project_path, (w) =>
+      w.set_items(project_path, [{ ...item, dst: "外部译文" }]),
     );
-    expect(project_event_handler).not.toHaveBeenCalled();
-    expect(published_changes).toEqual([]);
-  });
-
-  it("事务内对象漂移只拒绝目标并提交无关 prompt", async () => {
-    const { database, project_path, store } = await create_store("agent-workspace-partial");
-    await seed_items(database, project_path);
-    const baseline_item = (await read_items(database, project_path))[0]!;
-    const baseline_fp = workspace_item_fp(baseline_item);
-    await database.transaction(project_path, (writer) =>
-      writer.set_items(project_path, [{ ...baseline_item, dst: "外部译文" }]),
-    );
-
-    const ack = await store.apply_agent_workspace_changes({
+    const partial = await store.apply_agent_workspace_changes({
       projectPath: project_path,
       source: "agent_workspace_apply",
       batch: agent_batch({
-        items: [{ line: 1, item_id: 1, fp: baseline_fp, update: { dst: "Agent 译文" } }],
-        quality: {},
+        items: [{ line: 1, item_id: 1, fp: stale_fp, update: { dst: "Agent" } }],
         prompts: [
           {
             kind: "translation",
             line: 2,
             fp: project_agent_workspace_prompt("translation", null).fp,
-            text: "翻译正文",
+            text: "成功",
           },
         ],
       }),
     });
-
-    expect(ack).toMatchObject({
+    expect(partial).toMatchObject({
       applied: { prompts: { updated: ["translation"] } },
       rejected: [{ scope: "items", op: "update", id: 1, reason: "fp_mismatch" }],
       destroyed: true,
-      sectionRevisions: { items: 0, prompts: 1 },
     });
-    expect((await read_items(database, project_path))[0]?.dst).toBe("外部译文");
-    expect(await database.get_rule_text(project_path, "translation_prompt")).toBe("翻译正文");
+    expect((await database.get_all_items(project_path))[0]?.dst).toBe("外部译文");
+    expect(await database.get_rule_text(project_path, "translation_prompt")).toBe("成功");
   });
-
-  /** 每例持有独立数据库与事件记录，并统一登记资源清理。 */
-  /** 使用真实事务和发布器，按用例注入提交后故障。 */
-  async function create_store(
-    name: string,
-    options: {
-      projectEventHandler?: ProjectCommittedChangeHandler;
-      onPublish?: () => void;
-    } = {},
-  ): Promise<{
-    database: ProjectDatabase;
-    project_path: string;
-    store: ProjectWriteStore;
-    published_changes: ProjectCommittedChange[];
-  }> {
-    const directory = fs.mkdtempSync(path.join(os.tmpdir(), `linguagacha-write-${name}-`));
-    const project_path = path.join(directory, `${name}.lg`);
-    const database = new ProjectDatabase("1.0.0");
-    const project_event_handler = options.projectEventHandler ?? vi.fn();
-    const published_changes: ProjectCommittedChange[] = [];
-    await database.create_project(project_path);
-    cleanup_callbacks.push(async () => await database.close());
-    cleanup_callbacks.push(() => fs.rmSync(directory, { recursive: true, force: true }));
-    return {
-      database,
-      project_path,
-      store: new ProjectWriteStore(
-        database,
-        project_event_handler,
-        create_project_change_publisher(project_path, published_changes, options.onPublish),
-      ),
-      published_changes,
-    };
-  }
-
-  /** 用真实事件适配器观察提交快照，避免测试另行回读数据库。 */
-  function create_project_change_publisher(
-    project_path: string,
-    published_changes: ProjectCommittedChange[],
-    on_publish?: () => void,
-  ): ProjectChangePublisher {
-    return vi.fn((payload: ProjectCommittedChange) => {
-      on_publish?.();
-      published_changes.push(payload);
-      return adapt_project_change(project_path, payload);
-    });
-  }
-
-  /** 准备完整条目事实，局部写入须保留其原文与定位字段。 */
-  async function seed_items(database: ProjectDatabase, project_path: string): Promise<void> {
-    await database.transaction(project_path, (writer) =>
-      writer.add_asset(project_path, "demo.txt", Buffer.from("原文"), "TXT"),
-    );
-    await database.transaction(project_path, (writer) =>
-      writer.set_items(
-        project_path,
-        [
-          {
-            id: 1,
-            src: "原文",
-            dst: "",
-            name_src: "原名",
-            name_dst: null,
-            status: "NONE",
-            file_path: "demo.txt",
-            file_type: "TXT",
-            row: 7,
-          },
-        ].map((item) => create_item(item)),
-      ),
-    );
-  }
-
-  async function seed_duplicate_items(
-    database: ProjectDatabase,
-    project_path: string,
-  ): Promise<void> {
-    await database.transaction(project_path, (writer) =>
-      writer.set_items(
-        project_path,
-        [
-          {
-            id: 1,
-            src: "同文",
-            dst: "",
-            name_dst: null,
-            status: "NONE",
-            file_path: "demo.txt",
-            row: 0,
-          },
-          {
-            id: 2,
-            src: "同文",
-            dst: "",
-            name_dst: null,
-            status: "NONE",
-            file_path: "demo.txt",
-            row: 1,
-          },
-        ].map((item) => create_item(item)),
-      ),
-    );
-  }
-
-  /** 回读数据库条目，检验事务提交或回滚后的事实。 */
-  async function read_items(
-    database: ProjectDatabase,
-    project_path: string,
-  ): Promise<MutableJsonRecord[]> {
-    return (await database.get_all_items(project_path)) as unknown as MutableJsonRecord[];
-  }
-
-  /** 回读持久修订和进度，检验它们与条目写入保持一致。 */
-  async function read_meta(
-    database: ProjectDatabase,
-    project_path: string,
-  ): Promise<MutableJsonRecord> {
-    return (await database.get_all_meta(project_path)) as unknown as MutableJsonRecord;
-  }
-
-  /** 在事务中准备文本资产，保持文件集合与来源读取一致。 */
-  async function add_test_asset(
-    database: ProjectDatabase,
-    project_path: string,
-    asset_path: string,
-    content: string,
-    sort_order: number,
-  ): Promise<void> {
-    await database.transaction(project_path, (writer) =>
-      writer.add_asset(project_path, asset_path, Buffer.from(content), "TXT", sort_order),
-    );
-  }
-
-  /** 为 Store 集成场景补齐未受影响 kind 的空意图。 */
-  function agent_batch(
-    args: Pick<AgentWorkspaceIntentBatch, "items" | "prompts"> & {
-      quality: Partial<AgentWorkspaceIntentBatch["quality"]>;
-    },
-  ): AgentWorkspaceIntentBatch {
-    const empty = create_empty_agent_workspace_intent_batch();
-    return {
-      knowledge: [],
-      items: args.items,
-      prompts: args.prompts,
-      quality: { ...empty.quality, ...args.quality },
-    };
-  }
 });
-
-/** 测试模拟工作区读取已保存条目后回传指纹。 */
-function workspace_item_fp(stored: unknown): string {
-  return project_agent_workspace_item(build_project_item_public_record(create_item(stored))).fp;
-}

@@ -14,14 +14,12 @@ vi.mock("@frontend/app/locale/locale-context", () => ({
   useI18n: () => ({ t: (key: string) => key }),
 }));
 
-/** 构造命令栏公开契约所需的最小完整状态。 */
-function create_workbench_command_bar_props(): ComponentProps<typeof WorkbenchCommandBar> {
-  const metrics = batch_task_metrics(empty_batch_task_list_snapshot(), 0);
+function make_props(): ComponentProps<typeof WorkbenchCommandBar> {
   return {
     can_start_translation: true,
     on_request_start_translation: vi.fn(),
     batch_task: {
-      metrics,
+      metrics: batch_task_metrics(empty_batch_task_list_snapshot(), 0),
       summary: {
         status_text: "无任务",
         speed_text: null,
@@ -40,14 +38,12 @@ function create_workbench_command_bar_props(): ComponentProps<typeof WorkbenchCo
       confirm_task_action: async () => {},
       close_task_action_confirmation: () => {},
     },
-
     translation_stats: null,
-
     can_edit_files: true,
     can_delete_selected_files: true,
     can_export_translation: true,
-    on_add_file: () => {},
-    on_delete_selected: () => {},
+    on_add_file: vi.fn(),
+    on_delete_selected: vi.fn(),
     on_export_translation: () => {},
   };
 }
@@ -63,13 +59,13 @@ describe("WorkbenchCommandBar", () => {
     root = null;
   });
 
-  /** 挂载命令栏并保留共用浮层环境。 */
-  async function render_command_bar(
-    props = create_workbench_command_bar_props(),
+  async function render_bar(
+    props = make_props(),
   ): Promise<ComponentProps<typeof WorkbenchCommandBar>> {
-    container = document.createElement("div");
-    document.body.append(container);
-    root = createRoot(container);
+    if (!container) {
+      container = document.body.appendChild(document.createElement("div"));
+      root = createRoot(container);
+    }
     await act(async () => {
       root?.render(
         <TooltipProvider>
@@ -80,22 +76,20 @@ describe("WorkbenchCommandBar", () => {
     return props;
   }
 
-  /** 按用户可见名称定位按钮，避免依赖组件内部层级。 */
   function find_button(label: string): HTMLButtonElement {
-    const button = [...document.querySelectorAll<HTMLButtonElement>("button")].find((candidate) =>
-      candidate.textContent?.includes(label),
+    const button = [...document.querySelectorAll<HTMLButtonElement>("button")].find((el) =>
+      el.textContent?.includes(label),
     );
-    if (button === undefined) throw new Error(`找不到按钮：${label}`);
+    if (!button) throw new Error(`找不到按钮：${label}`);
     return button;
   }
 
-  it("删除按钮只消费上游删除权限", async () => {
-    const props = create_workbench_command_bar_props();
+  it("禁用权限拦截按钮点击与快捷键，重置入口受阻塞保护并保留悬停提示", async () => {
+    const props = make_props();
     props.can_delete_selected_files = false;
     props.can_edit_files = false;
-    props.on_add_file = vi.fn();
-    props.on_delete_selected = vi.fn();
-    await render_command_bar(props);
+    props.batch_task.translation_action_blocked = true;
+    await render_bar(props);
 
     expect(find_button("app.action.delete").disabled).toBe(true);
     await act(async () => {
@@ -106,20 +100,7 @@ describe("WorkbenchCommandBar", () => {
     });
     expect(props.on_add_file).not.toHaveBeenCalled();
     expect(props.on_delete_selected).not.toHaveBeenCalled();
-  });
 
-  it("重置按钮请求会话确认", async () => {
-    const props = await render_command_bar();
-    await act(async () => find_button("app.action.reset").click());
-    expect(props.batch_task.request_task_action_confirmation).toHaveBeenCalledExactlyOnceWith(
-      "reset-all",
-    );
-  });
-
-  it("翻译运行时禁用重置，仍可悬停查看用途", async () => {
-    const props = create_workbench_command_bar_props();
-    props.batch_task.translation_action_blocked = true;
-    await render_command_bar(props);
     const reset = find_button("app.action.reset");
     expect(reset.disabled).toBe(true);
     await act(async () => {
@@ -128,18 +109,15 @@ describe("WorkbenchCommandBar", () => {
     expect(document.querySelector('[role="tooltip"][data-open]')).not.toBeNull();
   });
 
-  it("运行摘要使用同一批量任务的类型与完成率", async () => {
-    const props = create_workbench_command_bar_props();
+  it("重置请求触发会话确认，运行态摘要展示批量任务完成率", async () => {
+    const props = make_props();
     const snapshot = {
       ...create_batch_task_snapshot("fixture", "request", "agent"),
       status: "running" as const,
       progress: { ...empty_batch_task_progress("request", 10), succeeded: 3 },
     };
     props.batch_task.metrics = batch_task_metrics(
-      {
-        ...empty_batch_task_list_snapshot(),
-        tasks: [snapshot],
-      },
+      { ...empty_batch_task_list_snapshot(), tasks: [snapshot] },
       0,
     );
     props.batch_task.summary = {
@@ -148,9 +126,12 @@ describe("WorkbenchCommandBar", () => {
       tone: "success",
       detail_tooltip_text: "查看详情",
     };
-    await render_command_bar(props);
+    await render_bar(props);
 
-    expect(find_button("app.action.reset").disabled).toBe(false);
+    await act(async () => find_button("app.action.reset").click());
+    expect(props.batch_task.request_task_action_confirmation).toHaveBeenCalledExactlyOnceWith(
+      "reset-all",
+    );
     expect(find_button("请求运行摘要")).toBeDefined();
     expect(container?.querySelector('[role="progressbar"]')?.getAttribute("aria-valuenow")).toBe(
       "30",

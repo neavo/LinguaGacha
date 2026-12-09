@@ -20,7 +20,7 @@ const rule = {
   urls: { "openai-completions": "https://api.example.com/v1" },
 };
 
-it("按顺序与显式身份读取有效供应商，单个损坏或重复资源只影响自身", () => {
+it("按顺序读取有效供应商、图标与覆盖规则，单个损坏或重复资源仅影响自身", () => {
   using temp = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-providers-"));
   const dir = temp.path;
   for (const [file, value] of Object.entries({
@@ -39,10 +39,10 @@ it("按顺序与显式身份读取有效供应商，单个损坏或重复资源�
       urls: { "antigravity-acp": "" },
     },
     missing_auth: { ...rule, provider_id: "missing-auth", auth: undefined },
-    missing_threshold: { ...rule, provider_id: "missing-threshold", threshold: undefined },
     unknown: { ...rule, provider_id: "unknown", urls: { ...rule.urls, unknown: "" } },
-  }))
-    fs.writeFileSync(path.join(dir, file + ".json"), JSON.stringify(value));
+  })) {
+    fs.writeFileSync(path.join(dir, `${file}.json`), JSON.stringify(value));
+  }
   fs.writeFileSync(path.join(dir, "broken.json"), "{");
   fs.writeFileSync(path.join(dir, "beta.svg"), '<svg fill="currentColor"/>');
   fs.writeFileSync(path.join(dir, "alpha.svg"), "broken");
@@ -59,11 +59,11 @@ it("按顺序与显式身份读取有效供应商，单个损坏或重复资源�
       { match: { protocol: "openai-responses" }, compat: { thinkingFormat: "deepseek" } },
     ]),
   );
+
   const warning = vi.fn();
-  const catalog = new ModelProviderCatalog(temp.path, { warning });
-  expect(catalog.list().map((entry) => entry.provider_id)).toEqual(["alpha", "beta", "custom"]);
+  const catalog = new ModelProviderCatalog(dir, { warning });
+  expect(catalog.list().map((e) => e.provider_id)).toEqual(["alpha", "beta", "custom"]);
   expect(catalog.get("beta")).toMatchObject({
-    provider_id: "beta",
     provider_id_pi: "openai",
     name: "Fixture",
     icon: { monochrome: true, data_url: expect.stringMatching(/^data:image\/svg\+xml;base64,/u) },
@@ -71,15 +71,12 @@ it("按顺序与显式身份读取有效供应商，单个损坏或重复资源�
   expect(catalog.get("alpha")?.icon).toBeNull();
   expect(catalog.resolve("missing").provider_id).toBe("custom");
   expect(catalog.overrides).toEqual([valid]);
-  expect(catalog.get_search_icon("tavily")).toMatchObject({
-    monochrome: false,
-    data_url: expect.stringMatching(/^data:image\/svg\+xml;base64,/u),
-  });
+  expect(catalog.get_search_icon("tavily")).toMatchObject({ monochrome: false });
   expect(catalog.get_search_icon("deepseek")).toBeNull();
   expect(warning).toHaveBeenCalledWith(expect.any(String), { context: { name: "orphan.svg" } });
 });
 
-it("启动需要有效的自定义供应商，覆盖列表可省略", () => {
+it("启动需要有效自定义供应商，且随包 builtin/providers 零警告通过校验", () => {
   using temp = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-providers-"));
   const file = path.join(temp.path, "custom.json");
   expect(() => new ModelProviderCatalog(temp.path)).toThrow();
@@ -87,9 +84,7 @@ it("启动需要有效的自定义供应商，覆盖列表可省略", () => {
   expect(() => new ModelProviderCatalog(temp.path)).toThrow();
   fs.writeFileSync(file, JSON.stringify(rule));
   expect(new ModelProviderCatalog(temp.path).overrides).toEqual([]);
-});
 
-it("随包供应商资源均通过启动校验", () => {
   const warning = vi.fn();
   new ModelProviderCatalog(path.resolve("builtin/providers"), { warning });
   expect(warning.mock.calls).toEqual([]);

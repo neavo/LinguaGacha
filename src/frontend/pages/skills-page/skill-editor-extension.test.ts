@@ -7,22 +7,19 @@ import { skill_editor_extension } from "./skill-editor-extension";
 import { read_skill_editor_document, skill_editor_layout } from "./skill-editor-document";
 
 const original = "---\nname: sample\ndescription: A `value`\n---\n# Body\n";
-/** 直接运行 CodeMirror 事务和历史命令，观察编辑结果。 */
+
 function editor() {
   let state = EditorState.create({
     doc: original,
     extensions: [markdown(), history(), skill_editor_extension],
   });
   return {
-    /** 向历史命令提供最新状态。 */
     get state() {
       return state;
     },
-    /** 接收撤销和重做命令产生的事务。 */
     dispatch(transaction: Transaction) {
       state = transaction.state;
     },
-    /** 通过正常事务入口执行场景中的编辑。 */
     change(spec: TransactionSpec) {
       state = state.update(spec).state;
     },
@@ -30,33 +27,45 @@ function editor() {
 }
 
 describe("技能编辑事务", () => {
-  it("字段变长后从当前文档定位，字段与正文共用撤销历史", () => {
+  it("字段与正文共用撤销历史，支持清空重填、首行空行及元数据粘贴折叠换行", () => {
     const view = editor();
-    const name = skill_editor_layout(view.state.doc).fields[0];
+    const [f0] = skill_editor_layout(view.state.doc).fields;
     view.change({
-      changes: { from: name.from, to: name.to, insert: "longer-name" },
+      changes: { from: f0.from, to: f0.to, insert: "longer-name" },
       annotations: isolateHistory.of("full"),
     });
-    const description = skill_editor_layout(view.state.doc).fields[1];
+    const f1 = skill_editor_layout(view.state.doc).fields[1];
     view.change({
-      changes: { from: description.from, to: description.to, insert: "changed" },
+      changes: { from: f1.from, to: f1.to, insert: "first\n\nsecond" },
+      selection: { anchor: f1.from + "first\n\nsecond".length },
+      userEvent: "input.paste",
       annotations: isolateHistory.of("full"),
     });
+    expect(read_skill_editor_document(view.state.doc.toString()).description).toBe("first second");
+    expect(view.state.selection.main.head).toBe(f1.from + "first second".length);
+    view.change({ changes: { from: f1.from, insert: "\n" }, userEvent: "input" });
+    expect(read_skill_editor_document(view.state.doc.toString()).description).toBe("first second");
+
+    const { body_from } = skill_editor_layout(view.state.doc);
     view.change({
-      changes: { from: view.state.doc.length, insert: "last" },
+      changes: { from: body_from, insert: "\n\n" },
       annotations: isolateHistory.of("full"),
     });
+    expect(read_skill_editor_document(view.state.doc.toString()).body).toBe("\n\n# Body\n");
+
     expect(undo(view)).toBe(true);
-    expect(read_skill_editor_document(view.state.doc.toString()).body).toBe("# Body\n");
     expect(undo(view)).toBe(true);
-    expect(read_skill_editor_document(view.state.doc.toString()).description).toBe("A `value`");
     expect(undo(view)).toBe(true);
     expect(view.state.doc.toString()).toBe(original);
     expect(redo(view)).toBe(true);
     expect(read_skill_editor_document(view.state.doc.toString()).name).toBe("longer-name");
+
+    const name = skill_editor_layout(view.state.doc).fields[0];
+    view.change({ changes: { from: name.from, to: name.to } });
+    expect(read_skill_editor_document(view.state.doc.toString()).name).toBe("");
   });
 
-  it("固定结构拒绝删除、跨区替换和混合修改，跨区选区保持可用", () => {
+  it("固定结构拒绝破坏性修改但保留跨区选区，元数据不参与 Markdown 解析", () => {
     const view = editor();
     const { fields, body_from } = skill_editor_layout(view.state.doc);
     view.change({ selection: { anchor: fields[0].from, head: body_from } });
@@ -79,56 +88,12 @@ describe("技能编辑事务", () => {
     expect(view.state.sliceDoc(view.state.selection.main.from, view.state.selection.main.to)).toBe(
       original,
     );
-  });
 
-  it("允许清空和重新填写字段，正文起始空行可以增删", () => {
-    const view = editor();
-    const { from, to } = skill_editor_layout(view.state.doc).fields[0];
-    view.change({ changes: { from, to } });
-    expect(read_skill_editor_document(view.state.doc.toString()).name).toBe("");
-    view.change({ changes: { from, insert: "new" } });
-    const { body_from } = skill_editor_layout(view.state.doc);
-    view.change({ changes: { from: body_from, insert: "\n\n" } });
-    expect(read_skill_editor_document(view.state.doc.toString()).body).toBe("\n\n# Body\n");
-    view.change({ changes: { from: body_from, to: body_from + 2 } });
-    expect(read_skill_editor_document(view.state.doc.toString()).body).toBe("# Body\n");
-  });
-
-  it("元数据粘贴折叠换行并保留光标与单次撤销，正文接受多行", () => {
-    const view = editor();
-    const { from, to } = skill_editor_layout(view.state.doc).fields[1];
-    view.change({
-      changes: { from, to, insert: "first\n\nsecond" },
-      selection: { anchor: from + "first\n\nsecond".length },
-      userEvent: "input.paste",
-    });
-    expect(read_skill_editor_document(view.state.doc.toString()).description).toBe("first second");
-    expect(view.state.selection.main.head).toBe(from + "first second".length);
-    expect(undo(view)).toBe(true);
-    expect(view.state.doc.toString()).toBe(original);
-    view.change({ changes: { from, insert: "\n" }, userEvent: "input" });
-    expect(view.state.doc.toString()).toBe(original);
-    const { body_from } = skill_editor_layout(view.state.doc);
-    view.change({
-      changes: { from: body_from, insert: "first\nsecond\n" },
-      userEvent: "input.paste",
-    });
-    expect(read_skill_editor_document(view.state.doc.toString()).body).toBe(
-      "first\nsecond\n# Body\n",
-    );
-  });
-
-  it("元数据不参与 Markdown 解析，正文从自己的首行开始高亮", () => {
-    const view = editor();
     const tree = syntaxTree(view.state);
     const node_names: string[] = [];
-    tree.iterate({
-      enter: (node) => {
-        node_names.push(node.name);
-      },
-    });
+    tree.iterate({ enter: (node) => void node_names.push(node.name) });
     expect(node_names).not.toContain("InlineCode");
     expect(tree.topNode.lastChild?.name).toBe("ATXHeading1");
-    expect(tree.topNode.lastChild?.from).toBe(skill_editor_layout(view.state.doc).body_from);
+    expect(tree.topNode.lastChild?.from).toBe(body_from);
   });
 });

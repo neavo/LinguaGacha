@@ -10,8 +10,7 @@ describe("NumberSettingRow", () => {
   const save = vi.fn(async (_value: number) => {});
 
   beforeEach(() => {
-    container = document.createElement("div");
-    document.body.append(container);
+    container = document.body.appendChild(document.createElement("div"));
     root = createRoot(container);
     props = {
       title: "数量",
@@ -31,13 +30,11 @@ describe("NumberSettingRow", () => {
     save.mockReset();
   });
 
-  /** 重渲染模拟设置快照与保存状态变化。 */
   async function render(): Promise<HTMLInputElement> {
     await act(async () => root.render(<NumberSettingRow {...props} />));
     return container.querySelector("input")!;
   }
 
-  /** 原生 setter 触发 React 受控输入更新。 */
   async function edit(input: HTMLInputElement, value: string): Promise<void> {
     await act(async () => {
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
@@ -45,35 +42,37 @@ describe("NumberSettingRow", () => {
     });
   }
 
-  it("无效草稿保留并提示，合法整数失焦后提交", async () => {
+  const blur_out = (input: HTMLInputElement) =>
+    act(async () => input.dispatchEvent(new FocusEvent("focusout", { bubbles: true })));
+
+  it("无效草稿保留并标错，合法整数与非整数模式均在失焦后提交", async () => {
     const input = await render();
     await edit(input, "1.5");
-    await act(async () => input.dispatchEvent(new FocusEvent("focusout", { bubbles: true })));
+    await blur_out(input);
     expect(input.value).toBe("1.5");
     expect(input.getAttribute("aria-invalid")).toBe("true");
-    await edit(input, "7");
     expect(save).not.toHaveBeenCalled();
-    await act(async () => input.dispatchEvent(new FocusEvent("focusout", { bubbles: true })));
+
+    await edit(input, "7");
+    await blur_out(input);
     expect(save).toHaveBeenCalledExactlyOnceWith(7);
-  });
 
-  it("非整数设置允许小数", async () => {
     props.integer = false;
-    const input = await render();
+    await render();
     await edit(input, "1.5");
-    await act(async () => input.dispatchEvent(new FocusEvent("focusout", { bubbles: true })));
-    expect(save).toHaveBeenCalledExactlyOnceWith(1.5);
+    await blur_out(input);
+    expect(save).toHaveBeenLastCalledWith(1.5);
   });
 
-  it("Enter 与失焦只提交一次，保存结束后采用权威值", async () => {
-    let release!: () => void;
-    save.mockImplementation(
-      async () =>
-        new Promise<void>((resolve) => {
-          release = resolve;
-        }),
-    );
+  it("Enter 与失焦只提交一次，失败回滚权威值，同值与仅聚焦外部更新免回写", async () => {
+    const pending = Promise.withResolvers<void>();
+    save.mockImplementationOnce(() => pending.promise);
     const input = await render();
+
+    await edit(input, "3");
+    await blur_out(input);
+    expect(save).not.toHaveBeenCalled();
+
     await edit(input, "7");
     await act(async () => {
       input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
@@ -82,37 +81,30 @@ describe("NumberSettingRow", () => {
     props.pending = true;
     await render();
     expect(input.disabled).toBe(true);
-    await act(async () => release());
+
+    await act(async () => pending.resolve());
     props.pending = false;
-    props.value = 3; // 保存失败时，编辑器恢复提交前的权威值。
+    props.value = 3;
     await render();
-    await act(async () => input.dispatchEvent(new FocusEvent("focusout", { bubbles: true })));
+    await blur_out(input);
     expect(save).toHaveBeenCalledExactlyOnceWith(7);
     expect(input.value).toBe("3");
-  });
 
-  it("同值免提交，正在编辑的草稿保留外部更新", async () => {
-    const input = await render();
-    await edit(input, "3");
-    await act(async () => input.dispatchEvent(new FocusEvent("focusout", { bubbles: true })));
-    expect(save).not.toHaveBeenCalled();
-    await edit(input, "7");
-    props.value = 5;
-    await render();
-    expect(input.value).toBe("7");
-    await act(async () => input.dispatchEvent(new FocusEvent("focusout", { bubbles: true })));
-    expect(save).toHaveBeenCalledExactlyOnceWith(7);
-    expect(input.value).toBe("5");
-  });
-
-  it("仅聚焦后收到新快照，失焦时采用新值且不回写旧值", async () => {
-    const input = await render();
+    // 仅聚焦未改动时收到外部快照，失焦采用新值且不提交；编辑中草稿不被外部覆盖。
     await act(async () => input.focus());
     props.value = 5;
     await render();
     expect(input.value).toBe("3");
     await act(async () => input.blur());
     expect(input.value).toBe("5");
-    expect(save).not.toHaveBeenCalled();
+    expect(save).toHaveBeenCalledTimes(1);
+
+    await edit(input, "8");
+    props.value = 6;
+    await render();
+    expect(input.value).toBe("8");
+    await blur_out(input);
+    expect(save).toHaveBeenLastCalledWith(8);
+    expect(input.value).toBe("6");
   });
 });

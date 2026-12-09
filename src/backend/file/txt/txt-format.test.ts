@@ -8,22 +8,19 @@ import { create_item } from "../../../domain/item";
 import { TXTFormat } from "./txt-format";
 
 describe("TXTFormat", () => {
-  it("按不同换行符拆分 TXT 流并标记文件类型", async () => {
+  it("按换行符读取 TXT 并写出单语/双语（含同文去重与完成空译文）", async () => {
+    using temp = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "linguagacha-txt-format-"));
     const format = new TXTFormat();
-
-    const items = await format.read_from_stream(
+    const parsed = await format.read_from_stream(
       new TextEncoder().encode("第一行\r\n第二行\n第三行"),
       "a.txt",
     );
+    expect(parsed.map((item) => [item.row, item.src, item.file_type])).toEqual([
+      [0, "第一行", "TXT"],
+      [1, "第二行", "TXT"],
+      [2, "第三行", "TXT"],
+    ]);
 
-    expect(items.map((item) => item.src)).toEqual(["第一行", "第二行", "第三行"]);
-    expect(items.every((item) => item.file_type === "TXT")).toBe(true);
-    expect(items.map((item) => item.row)).toEqual([0, 1, 2]);
-  });
-
-  it("写出译文和双语 TXT 文件", async () => {
-    using temp_dir = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "linguagacha-txt-format-"));
-    const format = new TXTFormat();
     await format.write_to_path(
       [
         create_item({
@@ -42,55 +39,26 @@ describe("TXTFormat", () => {
           file_type: "TXT",
           file_path: "story/dialog.txt",
         }),
-      ],
-      {
-        translated_path: path.join(temp_dir.path, "translated"),
-        bilingual_path: path.join(temp_dir.path, "bilingual"),
-      },
-    );
-
-    expect(
-      fs.readFileSync(path.join(temp_dir.path, "translated", "story", "dialog.txt"), "utf-8"),
-    ).toBe("同文\n译文");
-    expect(
-      fs.readFileSync(path.join(temp_dir.path, "bilingual", "story", "dialog.txt"), "utf-8"),
-    ).toBe("同文\n原文\n译文");
-  });
-
-  it("完成空译文写空行，双语只保留原文", async () => {
-    using temp_dir = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "linguagacha-txt-format-"));
-    const format = new TXTFormat();
-
-    await format.write_to_path(
-      [
         create_item({
           status: "PROCESSED",
-          src: "原文",
-          dst: "译文",
-          row: 0,
-          file_type: "TXT",
-          file_path: "script.txt",
-        }),
-        create_item({
-          status: "PROCESSED",
-          src: "同文",
+          src: "清行",
           dst: "",
-          row: 1,
+          row: 2,
           file_type: "TXT",
-          file_path: "script.txt",
+          file_path: "story/dialog.txt",
         }),
       ],
       {
-        translated_path: path.join(temp_dir.path, "demo_译文"),
-        bilingual_path: path.join(temp_dir.path, "demo_译文_双语对照"),
+        translated_path: path.join(temp.path, "translated"),
+        bilingual_path: path.join(temp.path, "bilingual"),
       },
     );
 
-    expect(fs.readFileSync(path.join(temp_dir.path, "demo_译文", "script.txt"), "utf-8")).toBe(
-      "译文\n",
+    expect(fs.readFileSync(path.join(temp.path, "translated/story/dialog.txt"), "utf-8")).toBe(
+      "同文\n译文\n",
     );
-    expect(
-      fs.readFileSync(path.join(temp_dir.path, "demo_译文_双语对照", "script.txt"), "utf-8"),
-    ).toBe("原文\n译文\n同文");
+    expect(fs.readFileSync(path.join(temp.path, "bilingual/story/dialog.txt"), "utf-8")).toBe(
+      "同文\n原文\n译文\n清行",
+    );
   });
 });

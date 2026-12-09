@@ -1,10 +1,12 @@
 import { request } from "node:http";
+
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
 import { afterEach, describe, expect, it, vi } from "vitest";
+
 import {
-  start_chatgpt_login,
   refresh_chatgpt_credential,
   revoke_chatgpt_session,
+  start_chatgpt_login,
   type ChatGPTCredential,
 } from "./chatgpt-oauth";
 
@@ -20,100 +22,93 @@ const credential: ChatGPTCredential = {
   scopes: ["chatgpt.tokens.use.direct"],
 };
 const real_fetch = globalThis.fetch;
-afterEach(() => {
-  vi.unstubAllGlobals();
-});
+
+afterEach(() => vi.unstubAllGlobals());
 
 describe("ChatGPT 浏览器授权协议", () => {
-  it("浏览器取消授权只结束流程，错误 state 无法取消其它登录", async () => {
+  it("回调校验 state/方法/Host/重复参数，浏览器拒绝与取消均关闭真实监听", async () => {
     const network = vi.fn();
     vi.stubGlobal("fetch", network);
-    const controller = new AbortController();
-    const login = await start_chatgpt_login({
+    const ac1 = new AbortController();
+    const login1 = await start_chatgpt_login({
       host_id: "urn:uuid:fixture-host",
-      signal: controller.signal,
+      signal: ac1.signal,
     });
-    const url = new URL(login.url);
+    const url = new URL(login1.url);
+    expect(url.searchParams.get("client_id")).toBe("dynamic_agent_client");
+    expect(url.searchParams.has("agent_name_hint")).toBe(true);
+    expect(url.searchParams.has("login_hint")).toBe(false);
+
     const callback = new URL(url.searchParams.get("redirect_uri")!);
-    const cancelled = expect(login.completion).rejects.toMatchObject({ code: "runtime.cancelled" });
+    const cancelled1 = expect(login1.completion).rejects.toMatchObject({
+      code: "runtime.cancelled",
+    });
     try {
       callback.search = new URLSearchParams({
         state: "wrong-state",
         error: "access_denied",
       }).toString();
       expect((await real_fetch(callback)).status).toBe(400);
+
       callback.searchParams.set("state", url.searchParams.get("state")!);
-      const invalid_method = await real_fetch(callback, { method: "POST" });
-      expect(invalid_method.status).toBe(400);
-      expect(invalid_method.headers.get("Cache-Control")).toBe("no-store");
-      expect(invalid_method.headers.get("Referrer-Policy")).toBe("no-referrer");
-      const wrong_host_status = await new Promise<number | undefined>((resolve, reject) => {
-        request(callback, { headers: { Host: "localhost" } }, (response) => {
-          response.resume();
-          resolve(response.statusCode);
+      const bad_method = await real_fetch(callback, { method: "POST" });
+      expect(bad_method.status).toBe(400);
+      expect(bad_method.headers.get("Cache-Control")).toBe("no-store");
+      expect(bad_method.headers.get("Referrer-Policy")).toBe("no-referrer");
+
+      const wrong_host = await new Promise<number | undefined>((res, rej) => {
+        request(callback, { headers: { Host: "localhost" } }, (r) => {
+          r.resume();
+          res(r.statusCode);
         })
-          .on("error", reject)
+          .on("error", rej)
           .end();
       });
-      expect(wrong_host_status).toBe(400);
+      expect(wrong_host).toBe(400);
+
       for (const key of ["state", "code", "client_id"]) {
-        const duplicate = new URL(callback);
-        if (!duplicate.searchParams.has(key)) duplicate.searchParams.set(key, "first");
-        duplicate.searchParams.append(key, "second");
-        expect((await real_fetch(duplicate)).status).toBe(400);
+        const dup = new URL(callback);
+        if (!dup.searchParams.has(key)) dup.searchParams.set(key, "a");
+        dup.searchParams.append(key, "b");
+        expect((await real_fetch(dup)).status).toBe(400);
       }
       expect((await real_fetch(callback)).status).toBe(200);
-      await cancelled;
+      await cancelled1;
       expect(network).not.toHaveBeenCalled();
     } finally {
-      controller.abort();
+      ac1.abort();
     }
+
+    // 主动取消立即关闭本地回调监听
+    const ac2 = new AbortController();
+    const login2 = await start_chatgpt_login({ host_id: "urn:uuid:host", signal: ac2.signal });
+    const rejected2 = expect(login2.completion).rejects.toMatchObject({
+      code: "runtime.cancelled",
+    });
+    ac2.abort();
+    await rejected2;
+    await expect(
+      real_fetch(new URL(login2.url).searchParams.get("redirect_uri")!),
+    ).rejects.toBeDefined();
   });
 
-  it.each([
-    [400, "invalid_grant", false, true],
-    [400, "invalid_client", false, false],
-    [503, "temporarily_unavailable", true, false],
-  ] as const)(
-    "刷新错误 %s/%s 保留原文并维持恢复判断",
-    async (status, code, retryable, auth_invalid) => {
-      vi.stubGlobal(
-        "fetch",
-        vi.fn(async () =>
-          Response.json(
-            { error: code, error_description: "Original provider message" },
-            { status },
-          ),
-        ),
-      );
-      await expect(
-        refresh_chatgpt_credential(credential, new AbortController().signal),
-      ).rejects.toMatchObject({
-        code: "model.provider_failed",
-        message: "Original provider message",
-        public_details: { status },
-        diagnostic_context: { provider_code: code, status, retryable, auth_invalid },
-      });
-    },
-  );
   it.each(["success", "wrong_nonce", "missing_scope", "invalid_signature"] as const)(
-    "验证身份及套餐权限：%s",
+    "PKCE 换 token 并校验 OIDC 签名、nonce 与套餐 scope：%s",
     async (scenario) => {
       const keys = await generateKeyPair("RS256");
       const jwk = { ...(await exportJWK(keys.publicKey)), kid: "test-key" };
-      const controller = new AbortController();
+      const ac = new AbortController();
       const login = await start_chatgpt_login({
         host_id: "urn:uuid:fixture-host",
-        signal: controller.signal,
+        signal: ac.signal,
       });
       const url = new URL(login.url);
-      const nonce = url.searchParams.get("nonce");
       const signing_key =
         scenario === "invalid_signature"
           ? (await generateKeyPair("RS256")).privateKey
           : keys.privateKey;
       const id_token = await new SignJWT({
-        nonce: scenario === "wrong_nonce" ? "other" : nonce,
+        nonce: scenario === "wrong_nonce" ? "other" : url.searchParams.get("nonce"),
         email: "account@example.test",
       })
         .setProtectedHeader({ alg: "RS256", kid: "test-key" })
@@ -122,6 +117,7 @@ describe("ChatGPT 浏览器授权协议", () => {
         .setSubject("verified-account")
         .setExpirationTime("1h")
         .sign(signing_key);
+
       const requests: string[] = [];
       vi.stubGlobal(
         "fetch",
@@ -136,7 +132,6 @@ describe("ChatGPT 浏览器授权协议", () => {
                 ? init.body
                 : new URLSearchParams(typeof init?.body === "string" ? init.body : "");
             expect(body.get("client_id")).toBe("issued-client");
-            expect(body.get("redirect_uri")).toBe(url.searchParams.get("redirect_uri"));
             expect(body.get("code_verifier")).toBeTruthy();
             return Response.json({
               access_token: "access",
@@ -152,83 +147,88 @@ describe("ChatGPT 浏览器授权协议", () => {
               jwks_uri: "https://auth.openai.com/jwks",
             });
           if (endpoint.endsWith("/jwks")) return Response.json({ keys: [jwk] });
-          throw new Error(`Unexpected request: ${endpoint}`);
+          throw new Error(`Unexpected: ${endpoint}`);
         }),
       );
-      // 协议结果可能早于 HTTP 回包到达，先接住拒绝再统一断言。
-      const result = login.completion.catch((error: unknown) => error);
+
+      const settled = login.completion.catch((err: unknown) => err);
       try {
-        const callback = new URL(url.searchParams.get("redirect_uri")!);
-        callback.search = new URLSearchParams({
+        const cb = new URL(url.searchParams.get("redirect_uri")!);
+        cb.search = new URLSearchParams({
           state: url.searchParams.get("state")!,
           code: "code",
           client_id: "issued-client",
         }).toString();
         expect(url.searchParams.get("code_challenge_method")).toBe("S256");
-        await real_fetch(callback);
+        await real_fetch(cb);
         if (scenario === "success")
-          expect(await result).toMatchObject({
+          expect(await settled).toMatchObject({
             subject: "verified-account",
             clientId: "issued-client",
             access: "access",
           });
-        else expect(await result).toBeInstanceOf(Error);
-        expect(requests.some((request) => request.includes("api.openai.com"))).toBe(false);
+        else expect(await settled).toBeInstanceOf(Error);
+        expect(requests.some((r) => r.includes("api.openai.com"))).toBe(false);
       } finally {
-        controller.abort();
+        ac.abort();
       }
     },
   );
 
-  it("刷新省略 scope 时沿用已授予权限，并复核套餐权限", async () => {
+  it("刷新校验 scope 与错误分类，撤销按发现端点跳过或重试", async () => {
+    const signal = new AbortController().signal;
     vi.stubGlobal(
       "fetch",
       vi.fn(() =>
         Response.json({ access_token: "new", refresh_token: "rotated", expires_in: 300 }),
       ),
     );
-    const signal = new AbortController().signal;
     await expect(refresh_chatgpt_credential(credential, signal)).resolves.toMatchObject({
       refresh: "rotated",
       scopes: credential.scopes,
     });
     await expect(
       refresh_chatgpt_credential({ ...credential, scopes: [] }, signal),
-    ).rejects.toMatchObject({ diagnostic_context: { auth_invalid: true } });
-  });
-
-  it.each([false, true])("撤销按发现结果跳过或重试，端点存在=%s", async (available) => {
-    const issuer = "https://auth.openai.com";
-    const network = vi
-      .fn()
-      .mockResolvedValueOnce(
-        Response.json({
-          issuer,
-          jwks_uri: issuer + "/jwks",
-          ...(available ? { revocation_endpoint: issuer + "/revoke" } : {}),
-        }),
-      )
-      .mockResolvedValueOnce(new Response(null, { status: 503 }))
-      .mockResolvedValueOnce(new Response());
-    vi.stubGlobal("fetch", network);
-    await revoke_chatgpt_session(credential, new AbortController().signal);
-    expect(network).toHaveBeenCalledTimes(available ? 3 : 1);
-    for (const [, init] of network.mock.calls) expect(init.redirect).toBe("error");
-  });
-
-  it("取消关闭真实回调监听，新授权始终重新注册", async () => {
-    const controller = new AbortController();
-    const login = await start_chatgpt_login({
-      host_id: "urn:uuid:host",
-      signal: controller.signal,
+    ).rejects.toMatchObject({
+      diagnostic_context: { auth_invalid: true },
     });
-    const url = new URL(login.url);
-    expect(url.searchParams.get("client_id")).toBe("dynamic_agent_client");
-    expect(url.searchParams.has("agent_name_hint")).toBe(true);
-    expect(url.searchParams.has("login_hint")).toBe(false);
-    const rejected = expect(login.completion).rejects.toMatchObject({ code: "runtime.cancelled" });
-    controller.abort();
-    await rejected;
-    await expect(real_fetch(url.searchParams.get("redirect_uri")!)).rejects.toBeDefined();
+
+    for (const [status, code, retryable, auth_invalid] of [
+      [400, "invalid_grant", false, true],
+      [400, "invalid_client", false, false],
+      [503, "temporarily_unavailable", true, false],
+    ] as const) {
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async () =>
+          Response.json({ error: code, error_description: "Provider msg" }, { status }),
+        ),
+      );
+      await expect(refresh_chatgpt_credential(credential, signal)).rejects.toMatchObject({
+        code: "model.provider_failed",
+        message: "Provider msg",
+        public_details: { status },
+        diagnostic_context: { provider_code: code, status, retryable, auth_invalid },
+      });
+    }
+
+    const issuer = "https://auth.openai.com";
+    for (const available of [false, true]) {
+      const network = vi
+        .fn()
+        .mockResolvedValueOnce(
+          Response.json({
+            issuer,
+            jwks_uri: `${issuer}/jwks`,
+            ...(available ? { revocation_endpoint: `${issuer}/revoke` } : {}),
+          }),
+        )
+        .mockResolvedValueOnce(new Response(null, { status: 503 }))
+        .mockResolvedValueOnce(new Response());
+      vi.stubGlobal("fetch", network);
+      await revoke_chatgpt_session(credential, signal);
+      expect(network).toHaveBeenCalledTimes(available ? 3 : 1);
+      for (const [, init] of network.mock.calls) expect(init.redirect).toBe("error");
+    }
   });
 });

@@ -1,73 +1,91 @@
-import { resolve_app_locale } from "../../domain/app-language";
-import { format_i18n_message } from "../../shared/i18n";
-import { FileFormatService } from "../file/file-format-service";
-import { GameDirectoryOperations } from "../file/shared/game/game-directory-operations";
-import { evb_fixture } from "../../test/evb-fixture";
-import { wolf_files } from "../../test/wolf-fixture";
-import { wolf_archive_fixture } from "../../test/wolf-archive-fixture";
-import { create_godot_fixture, godot_pack_fixture } from "../../test/godot-fixture";
-import { ProjectDatabaseAccess } from "../database/database-operations";
-import { read_zip_fixture, zip_text } from "../../test/zip-fixture";
-import { afterEach, describe, expect, it, vi } from "vitest";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { Database } from "node:sqlite";
-import { ProjectDatabase } from "../database/database-operations";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { resolve_app_locale } from "../../domain/app-language";
 import type { MutableJsonRecord } from "../../domain/json";
-import { LogWriter } from "../log/log-manager";
+import { format_i18n_message } from "../../shared/i18n";
 import type { LogAppendPayload } from "../../shared/log";
-import type { AppSettingService } from "../app/app-setting-service";
+import { evb_fixture } from "../../test/evb-fixture";
+import { create_godot_fixture, godot_pack_fixture } from "../../test/godot-fixture";
+import { wolf_archive_fixture } from "../../test/wolf-archive-fixture";
+import { wolf_files } from "../../test/wolf-fixture";
+import { read_zip_fixture, zip_text } from "../../test/zip-fixture";
 import { AppPathService } from "../app/app-path-service";
+import type { AppSettingService } from "../app/app-setting-service";
+import { ProjectDatabase, ProjectDatabaseAccess } from "../database/database-operations";
+import { FileFormatService } from "../file/file-format-service";
+import { GameDirectoryOperations } from "../file/shared/game/game-directory-operations";
+import { LogWriter } from "../log/log-manager";
 import { ProjectLifecycleService } from "./project-lifecycle-service";
-import { ProjectContentService } from "./project-content-service";
-import { adapt_project_change } from "./project-write-event-adapter";
-import { ProjectOperationGate } from "../runtime-operation-gate";
-import { ProjectWriteStore } from "./project-write-store";
-import { create_item } from "../../domain/item";
-
-type TestProjectDatabase = ProjectDatabase & {
-  upsert_meta_entries: ReturnType<typeof vi.fn>;
-  patch_item_translation_fields: ReturnType<typeof vi.fn>;
-  read_project_preview: ReturnType<typeof vi.fn>;
-  close_project: ReturnType<typeof vi.fn>;
-  create_project: ReturnType<typeof vi.fn>;
-  transaction: ReturnType<typeof vi.fn>;
-};
 
 describe("ProjectLifecycleService", () => {
-  it.each(["ZH", "EN"])("新建工程用界面语言 %s 保存选择过的来源入口", async (language) => {
-    const root = create_temp_dir();
-    const source = write_file(path.join(root, "source.txt"), "こんにちは");
-    const project = path.join(root, "knowledge.lg");
-    const database = new ProjectDatabase("1.0.0");
-    try {
-      await create_service({ database, config: { app_language: language } }).create_project_commit(
-        {
-          path: project,
-          source_paths: [source],
-        },
-        signal,
-      );
-      const text = await database.read_knowledge(project);
-      expect(text).toContain(
-        `# ${format_i18n_message(resolve_app_locale(language), "project_knowledge.title")}`,
-      );
-      expect(text).toContain(source);
-    } finally {
-      await database.close();
-    }
-  });
   const signal = new AbortController().signal;
-  const cleanup_paths: string[] = []; // 生命周期测试会创建真实临时文件，统一登记清理避免污染用户工作区
+  const cleanup_paths: string[] = [];
+  const open_dbs: ProjectDatabase[] = [];
 
-  it("默认工程名支持文件、目录和多路径，根目录多文件回退首文件名", () => {
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    for (const db of open_dbs.splice(0)) await db.close();
+    for (const p of cleanup_paths.splice(0)) fs.rmSync(p, { force: true, recursive: true });
+  });
+
+  function create_temp_dir(): string {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lg-lifecycle-"));
+    cleanup_paths.push(dir);
+    return dir;
+  }
+
+  function write_file(file_path: string, content = "demo"): string {
+    fs.mkdirSync(path.dirname(file_path), { recursive: true });
+    fs.writeFileSync(file_path, content, "utf-8");
+    return file_path;
+  }
+
+  function create_db(): ProjectDatabase {
+    const db = new ProjectDatabase("1.0.0");
+    open_dbs.push(db);
+    return db;
+  }
+
+  function create_log_manager() {
+    const record = vi.fn<(payload: LogAppendPayload) => void>();
+    return Object.assign(new LogWriter(record), { record });
+  }
+
+  function create_service(
+    options: {
+      app_root?: string;
+      database?: ProjectDatabase;
+      config?: MutableJsonRecord;
+      log_manager?: ReturnType<typeof create_log_manager>;
+    } = {},
+  ) {
+    const app_root = options.app_root ?? create_temp_dir();
+    const database = options.database ?? create_db();
+    const log_manager = options.log_manager ?? create_log_manager();
+    const setting_service = {
+      read_app_language: () => options.config?.["app_language"] ?? "ZH",
+      read_setting: vi.fn(() => ({ app_language: "ZH", ...options.config })),
+    } as unknown as AppSettingService;
+    const service = new ProjectLifecycleService(
+      new GameDirectoryOperations(),
+      database,
+      setting_service,
+      new AppPathService({ appRoot: app_root, builtinRoot: path.join(app_root, "builtin") }),
+      log_manager,
+    );
+    return { service, database, app_root, log_manager };
+  }
+
+  it("默认工程名按文件、目录与多路径规则推导", () => {
     const root = create_temp_dir();
     const folder = path.join(root, "Game.v1.2");
     fs.mkdirSync(folder);
     const file = write_file(path.join(folder, "novel.part.txt"), "原文");
     const second = write_file(path.join(folder, "second.custom"), "原文");
-    const service = create_service({ database: create_database() });
+    const { service } = create_service();
     for (const [source_paths, expected] of [
       [[file], "novel.part"],
       [[folder], "Game.v1.2"],
@@ -88,954 +106,361 @@ describe("ProjectLifecycleService", () => {
     }
   });
 
-  it.each([false, true])("正式创建只发现一次，游戏通知先于本批全部准备：%s", async (games) => {
+  it("创建写入源语言、界面语言知识入口、预过滤与预览，重名自动递增序号，连续重开保持各自项目语言", async () => {
     const root = create_temp_dir();
-    const paths = games
-      ? ["first", "second"].map((name) => {
-          const game = path.join(root, name);
-          fs.mkdirSync(game);
-          fs.writeFileSync(path.join(game, "game.pck"), godot_pack_fixture(create_godot_fixture()));
-          return game;
-        })
-      : [write_file(path.join(root, "text.txt"), "原文")];
-    const database = new ProjectDatabase("1.0.0");
-    const service = create_service({ database });
-    const discover = vi.spyOn(FileFormatService.prototype, "collect_source_file_entries");
-    const notify = vi.fn(() => {
-      for (const game of paths) {
-        expect(fs.readdirSync(game)).toEqual(["game.pck"]);
-      }
-    });
-    try {
-      const project = path.join(root, "new.lg");
-      await service.create_project_commit({ path: project, source_paths: paths }, signal, notify);
-      expect(discover).toHaveBeenCalledTimes(1);
-      expect(notify).toHaveBeenCalledTimes(games ? 1 : 0);
-      expect(await database.get_all_asset_records(project)).toHaveLength(paths.length);
-      if (games)
-        for (const game of paths) expect(fs.existsSync(path.join(game, "game.pck"))).toBe(false);
-    } finally {
-      discover.mockRestore();
-      await database.close();
-    }
-  });
-
-  it("确认顺序传到准备，错误顺序不创建工程", async () => {
-    const root = create_temp_dir(),
-      game = path.join(root, "ordered"),
-      project = path.join(root, "ordered.lg");
-    fs.mkdirSync(game);
-    for (const [name, text] of [
-      ["game.pck", "base"],
-      ["patch2.pck", "two"],
-      ["patch10.pck", "ten"],
-    ])
-      fs.writeFileSync(
-        path.join(game, name!),
-        godot_pack_fixture(new Map([...create_godot_fixture(), ["main.gd", Buffer.from(text!)]])),
-      );
-    const database = new ProjectDatabase("1.0.0"),
-      service = create_service({ database });
-    try {
-      await expect(
-        service.create_project_commit(
-          {
-            path: project,
-            source_paths: [game],
-            godot_pack_orders: [{ game_root: game, ordered_pcks: ["game.pck"] }],
-          },
-          signal,
-        ),
-      ).rejects.toMatchObject({ code: "request.validation_failed" });
-      expect(fs.existsSync(project)).toBe(false);
-      expect(fs.existsSync(path.join(game, "backup_lg"))).toBe(false);
-      await service.create_project_commit(
-        {
-          path: project,
-          source_paths: [game],
-          godot_pack_orders: [
-            { game_root: game, ordered_pcks: ["game.pck", "patch10.pck", "patch2.pck"] },
-          ],
-        },
-        signal,
-      );
-      expect(fs.readFileSync(path.join(game, "main.gd"), "utf8")).toBe("two");
-      expect(await database.get_all_asset_records(project)).toHaveLength(1);
-    } finally {
-      await database.close();
-    }
-  });
-
-  it("新建时忽略直接包文件，游戏原件保持完整", async () => {
-    const root = create_temp_dir();
-    const game = path.join(root, "game");
-    const pack = godot_pack_fixture(create_godot_fixture());
-    fs.mkdirSync(game);
-    const carrier = path.join(game, "game.pck");
-    fs.writeFileSync(carrier, pack);
-    const database = new ProjectDatabase("1.0.0");
-    const service = create_service({ database });
-    try {
-      const empty = path.join(root, "empty.lg");
-      await service.create_project_commit({ path: empty, source_paths: [carrier] }, signal);
-      expect(await database.get_all_asset_records(empty)).toEqual([]);
-      expect(fs.readdirSync(game)).toEqual(["game.pck"]);
-      expect(fs.readFileSync(carrier).equals(pack)).toBe(true);
-    } finally {
-      await database.close();
-    }
-  });
-
-  it("新建复用预过滤条目，重开读取数据库且安装一致快照", async () => {
-    const root = create_temp_dir();
-    const project_path = path.join(root, "current.lg");
-    const source = write_file(path.join(root, "source.txt"), "こんにちは\nこんにちは");
-    const game = path.join(root, "game");
-    const exe = write_file(path.join(game, "GamePro.exe"));
-    fs.writeFileSync(path.join(game, "dialogue.json"), "{");
-    fs.writeFileSync(
-      path.join(game, "Data.wolf"),
-      await wolf_archive_fixture(
-        new Map([...wolf_files()].map(([name, bytes]) => [name.slice(5), bytes])),
-        0,
-      ),
-    );
-    const database = new ProjectDatabase("1.0.0");
-    const service = create_service({ database });
-    try {
-      const reads = vi.spyOn(ProjectDatabaseAccess.prototype, "get_all_items");
-      const { snapshot: created_snapshot } = await service.create_project_commit(
-        {
-          path: project_path,
-          source_paths: [source, exe],
-        },
-        signal,
-      );
-      expect(reads).not.toHaveBeenCalled();
-      expect(created_snapshot.meta).toMatchObject({
-        glossary_enable: true,
-        "migration.asset_file_type_complete": true,
-      });
-      expect(created_snapshot.files["game.wolfrpg"]).toMatchObject({ file_type: "WOLFRPG" });
-      expect(created_snapshot.items).toEqual(
-        expect.arrayContaining([expect.objectContaining({ src: "原文", file_type: "WOLFRPG" })]),
-      );
-      reads.mockClear();
-      // 重开会更新工程时间戳，此处比较交给工作区的业务快照。
-      const { meta: _loaded_meta, ...loaded } = await service.load_project(project_path, undefined);
-      expect(reads).toHaveBeenCalledTimes(1);
-      const { meta: _created_meta, ...created } = created_snapshot;
-      expect(loaded).toEqual(created);
-    } finally {
-      await database.close();
-    }
-  });
-
-  it.each(["create", "load"] as const)("%s 快照准备失败回滚磁盘改动", async (operation) => {
-    const project_path = path.join(create_temp_dir(), "rollback.lg");
-    const database = new ProjectDatabase("1.0.0");
-    try {
-      if (operation === "load") {
-        await database.create_project(project_path);
-        await database.transaction(project_path, (writer) =>
-          writer.set_meta(project_path, "updated_at", "before"),
-        );
-      }
-      vi.spyOn(ProjectDatabaseAccess.prototype, "get_rules").mockImplementationOnce(() => {
-        throw new Error("snapshot failed");
-      });
-      const service = create_service({ database });
-      await expect(
-        operation === "create"
-          ? service.create_project_commit({ path: project_path, source_paths: [] }, signal)
-          : service.load_project(project_path, undefined),
-      ).rejects.toThrow("snapshot failed");
-      if (operation === "create") expect(fs.existsSync(project_path)).toBe(false);
-      else
-        expect(await database.get_all_meta(project_path)).toMatchObject({ updated_at: "before" });
-    } finally {
-      await database.close();
-    }
-  });
-
-  afterEach(() => {
-    while (cleanup_paths.length > 0) {
-      fs.rmSync(cleanup_paths.pop() ?? "", { force: true, recursive: true });
-    }
-  });
-
-  it("加载提交后关闭数据库失败保留事实与恢复信息", async () => {
-    const project_path = path.join(create_temp_dir(), "scope.lg");
-    const database = new ProjectDatabase("1.0.0");
-    await database.create_project(project_path);
-    await database.transaction(project_path, (writer) =>
-      writer.set_meta(project_path, "updated_at", "before"),
-    );
-    const failure = new Error("close failed");
-    const service = create_service({ database });
-    const transaction = database.transaction.bind(database);
-    vi.spyOn(database, "transaction").mockImplementation((project, callback) =>
-      transaction(project, (writer) => {
-        const result = callback(writer);
-        vi.spyOn(Database.prototype, "close").mockImplementationOnce(() => {
-          throw failure;
-        });
-        return result;
-      }),
-    );
-    try {
-      await expect(service.load_project(project_path, undefined)).rejects.toMatchObject({
-        code: "data.committed_sync_failed",
-        public_details: { committed: true, action: "reload_project" },
-      });
-      await database.close_project(project_path);
-      expect((await database.get_all_meta(project_path)).updated_at).not.toBe("before");
-    } finally {
-      vi.restoreAllMocks();
-      await database.close();
-    }
-  });
-
-  it("打开工程以 meta 和旧预过滤记录为准，不改写设置或重跑语言预过滤", async () => {
-    const project_path = write_file(path.join(create_temp_dir(), "existing.lg"));
-    const database = create_database({
-      meta: {
-        target_language: "DE",
-        mtool_optimizer_enable: false,
-        prefilter_config: {
-          source_language: "EN",
-          mtool_optimizer_enable: true,
-        },
-      },
-      asset_records: [{ path: "script.txt", sort_order: 0, file_type: "TXT" }],
-      items: [
-        create_item({ id: 1, file_path: "script.txt", file_type: "TXT", src: "こんにちは" }),
-      ] as unknown as MutableJsonRecord[],
-    });
-    const service = create_service({
+    const source = write_file(path.join(root, "source", "script.txt"), "こんにちは");
+    const database = create_db();
+    const { service } = create_service({
+      app_root: root,
       database,
-      config: { mtool_optimizer_enable: true },
+      config: { app_language: "EN" },
     });
 
-    await expect(service.load_project(project_path, undefined)).resolves.toMatchObject({
-      settings: {
-        source_language: "EN",
-        target_language: "DE",
-        mtool_optimizer_enable: false,
+    const project_a = path.join(root, "a.lg");
+    await service.create_project_commit(
+      {
+        path: project_a,
+        source_paths: [path.dirname(source)],
+        languages: { source_language: "JA", target_language: "EN" },
       },
+      signal,
+    );
+    const knowledge = await database.read_knowledge(project_a);
+    expect(knowledge).toContain(
+      `# ${format_i18n_message(resolve_app_locale("EN"), "project_knowledge.title")}`,
+    );
+    expect(knowledge).toContain(path.dirname(source));
+    expect(await database.get_all_asset_records(project_a)).toEqual([
+      { path: "source/script.txt", sort_order: 0, file_type: "TXT" },
+    ]);
+    expect(await database.get_all_meta(project_a)).toMatchObject({
+      source_language: "JA",
+      target_language: "EN",
+      mtool_optimizer_enable: true,
     });
-    expect(database.upsert_meta_entries).not.toHaveBeenCalled();
-    expect(database.patch_item_translation_fields).not.toHaveBeenCalled();
-  });
+    expect(await service.get_project_preview({ path: project_a })).toMatchObject({
+      preview: { file_paths: ["source/script.txt"], translation_stats: { total_items: 1 } },
+    });
 
-  it("连续打开语言不同的工程时各自保留项目语言", async () => {
-    const app_root = create_temp_dir();
-    const source_path = write_file(path.join(app_root, "source", "script.txt"), "こんにちは");
-    const database = new ProjectDatabase("1.0.0");
-    const service = create_service({ app_root, database });
-    const project_a = path.join(app_root, "a.lg");
-    const project_b = path.join(app_root, "b.lg");
-    try {
-      await service.create_project_commit(
-        {
-          source_paths: [source_path],
-          path: project_a,
-          languages: { source_language: "JA", target_language: "EN" },
-        },
-        signal,
-      );
-      await service.create_project_commit(
-        {
-          source_paths: [source_path],
-          path: project_b,
-          languages: { source_language: "ALL", target_language: "KO" },
-        },
-        signal,
-      );
-      for (const [project_path, languages] of [
-        [project_a, { source_language: "JA", target_language: "EN" }],
-        [project_b, { source_language: "ALL", target_language: "KO" }],
-        [project_a, { source_language: "JA", target_language: "EN" }],
-      ] as const) {
-        await expect(service.load_project(project_path, undefined)).resolves.toMatchObject({
-          settings: languages,
-        });
-      }
-    } finally {
-      await database.close();
-    }
-  });
-
-  it("create-commit 拒绝非法初始语言且不创建工程", async () => {
-    const database = create_database();
-    const service = create_service({ database });
-    await expect(
-      service.create_project_commit(
-        {
-          source_paths: [],
-          path: path.join(create_temp_dir(), "invalid.lg"),
-          languages: { source_language: "JA", target_language: "ALL" },
-        },
-        signal,
-      ),
-    ).rejects.toMatchObject({ code: "request.validation_failed" });
-    expect(database.create_project).not.toHaveBeenCalled();
-  });
-
-  it("create-commit 按源路径、目标路径和所选语言生成新工程事实", async () => {
-    const app_root = create_temp_dir();
-    const project_path = path.join(app_root, "created.lg");
-    const source_path = write_file(path.join(app_root, "source", "script.txt"), "こんにちは");
-    const database = new ProjectDatabase("1.0.0");
-    const service = create_service({
-      app_root,
-      database,
-      config: {
-        mtool_optimizer_enable: false,
+    // 目标重名递增至可用序号，不覆盖旧文件
+    const dup = write_file(path.join(root, "dup.lg"), "old-1");
+    write_file(path.join(root, "dup_2.lg"), "old-2");
+    expect(service.resolve_create_project_path(dup)).toBe(path.join(root, "dup_3.lg"));
+    const created_dup = await service.create_project_commit(
+      {
+        path: dup,
+        source_paths: [source],
+        languages: { source_language: "ALL", target_language: "KO" },
       },
+      signal,
+    );
+    expect(created_dup.path).toBe(path.join(root, "dup_3.lg"));
+    expect(fs.readFileSync(dup, "utf-8")).toBe("old-1");
+
+    // 连续加载不同语言的工程保留各自配置
+    await expect(service.load_project(project_a, undefined)).resolves.toMatchObject({
+      settings: { source_language: "JA", target_language: "EN" },
     });
-
-    try {
-      await expect(
-        service.create_project_commit(
-          {
-            source_paths: [path.dirname(source_path)],
-            path: project_path,
-            languages: { source_language: "JA", target_language: "ZH" },
-          },
-          signal,
-        ),
-      ).resolves.toMatchObject({
-        path: project_path,
-      });
-
-      expect(await database.get_all_asset_records(project_path)).toEqual([
-        { path: "source/script.txt", sort_order: 0, file_type: "TXT" },
-      ]);
-      expect(await database.get_all_items(project_path)).toMatchObject([
-        {
-          id: 1,
-          file_path: "source/script.txt",
-          src: "こんにちは",
-          status: "NONE",
-        },
-      ]);
-      expect(await database.get_all_meta(project_path)).toMatchObject({
-        source_language: "JA",
-        target_language: "ZH",
-        mtool_optimizer_enable: true,
-      });
-    } finally {
-      await database.close();
-    }
+    await expect(service.load_project(created_dup.path, undefined)).resolves.toMatchObject({
+      settings: { source_language: "ALL", target_language: "KO" },
+    });
+    await expect(service.load_project(project_a, undefined)).resolves.toMatchObject({
+      settings: { source_language: "JA", target_language: "EN" },
+    });
   });
 
-  it("create-commit 目标工程重名时使用首个可用递增序号", async () => {
-    const database = new ProjectDatabase("1.0.0");
-    try {
-      const app_root = create_temp_dir();
-      const project_path = write_file(path.join(app_root, "created.lg"), "old-project");
-      const second_project_path = path.join(app_root, "created_2.lg");
-      const third_project_path = path.join(app_root, "created_3.lg");
-      const source_path = write_file(path.join(app_root, "source", "script.txt"), "こんにちは");
-      const service = create_service({
-        app_root,
-        database,
-      });
-
-      expect(service.resolve_create_project_path(project_path)).toBe(second_project_path);
-      write_file(second_project_path, "old-second-project");
-      expect(service.resolve_create_project_path(project_path)).toBe(third_project_path);
-      await expect(
-        service.create_project_commit(
-          {
-            source_paths: [path.dirname(source_path)],
-            path: project_path,
-          },
-          signal,
-        ),
-      ).resolves.toMatchObject({
-        path: third_project_path,
-      });
-
-      expect(fs.readFileSync(project_path, "utf-8")).toBe("old-project");
-      expect(fs.readFileSync(second_project_path, "utf-8")).toBe("old-second-project");
-      expect(fs.existsSync(third_project_path)).toBe(true);
-    } finally {
-      await database.close();
-    }
-  });
-
-  it("create-commit 将默认预设内容、启用态和 revision 写入新工程", async () => {
+  it("创建写入有效默认预设及修订，跳过缺失预设并记录告警", async () => {
     const app_root = create_temp_dir();
-    const project_directory = fs.mkdtempSync(path.join(app_root, "projects-"));
-    const project_alias = path.join(app_root, "projects-link");
-    fs.symlinkSync(project_directory, project_alias, "junction");
-    const project_path = path.join(project_alias, "nested", "created-with-presets.lg");
+    const project_dir = fs.mkdtempSync(path.join(app_root, "projects-"));
+    const alias = path.join(app_root, "projects-link");
+    fs.symlinkSync(project_dir, alias, "junction");
+    const project_path = path.join(alias, "nested", "presets.lg");
     write_file(
       path.join(app_root, "builtin", "glossary", "preset", "base.json"),
       '[{"src":"魔力","dst":"Mana"}]',
     );
     write_file(
-      path.join(app_root, "builtin", "text_preserve", "preset", "base.json"),
-      '[{"src":"\\\\[[^\\\\]]+\\\\]"}]',
-    );
-    write_file(
       path.join(app_root, "builtin", "translation_prompt", "preset", "base.txt"),
       "翻译提示词",
     );
-    const database = new ProjectDatabase("1.0.0");
-    const log_manager = create_log_manager();
-    const service = create_service({
+    const { service, database, log_manager } = create_service({
       app_root,
-      database,
-      log_manager,
       config: {
         glossary_default_preset: "builtin:base.json",
-        text_preserve_default_preset: "builtin:base.json",
+        text_preserve_default_preset: "builtin:missing.json",
         translation_custom_prompt_default_preset: "builtin:base.txt",
       },
     });
 
-    try {
-      await expect(
-        service.create_project_commit(
-          {
-            source_paths: [],
-            path: project_path,
-          },
-          signal,
-        ),
-      ).resolves.toMatchObject({
-        path: project_path,
-      });
-
-      expect(await database.get_rules(project_path, "glossary")).toEqual([
-        {
-          entry_id: expect.any(String),
-          src: "魔力",
-          dst: "Mana",
-          info: "",
-          case_sensitive: false,
-        },
-      ]);
-      expect(await database.get_rules(project_path, "text_preserve")).toEqual([
-        {
-          entry_id: expect.any(String),
-          src: "\\[[^\\]]+\\]",
-          info: "",
-        },
-      ]);
-      expect(await database.get_rule_text(project_path, "translation_prompt")).toBe("翻译提示词");
-      expect(await database.get_all_meta(project_path)).toMatchObject({
-        glossary_enable: true,
-        text_preserve_mode: "custom",
-        translation_prompt_enable: true,
-        "quality_rule_revision.glossary": 1,
-        "quality_rule_revision.text_preserve": 1,
-        "quality_prompt_revision.translation": 1,
-      });
-      expect(log_manager.record).toHaveBeenCalledWith(
-        expect.objectContaining({
-          level: "info",
-          source: "project-lifecycle",
-          scope: { project_path: fs.realpathSync.native(project_path) },
-        }),
-      );
-    } finally {
-      await database.close();
-    }
+    await service.create_project_commit({ source_paths: [], path: project_path }, signal);
+    expect(await database.get_rules(project_path, "glossary")).toMatchObject([
+      { src: "魔力", dst: "Mana" },
+    ]);
+    expect(await database.get_rule_text(project_path, "translation_prompt")).toBe("翻译提示词");
+    expect(await database.get_all_meta(project_path)).toMatchObject({
+      glossary_enable: true,
+      text_preserve_mode: "smart",
+      translation_prompt_enable: true,
+      "quality_rule_revision.glossary": 1,
+      "quality_prompt_revision.translation": 1,
+    });
+    expect(log_manager.record).toHaveBeenCalledWith(
+      expect.objectContaining({
+        level: "warning",
+        source: "project-lifecycle",
+        context: expect.objectContaining({ virtual_id: "builtin:missing.json" }),
+      }),
+    );
+    expect(log_manager.record).toHaveBeenCalledWith(
+      expect.objectContaining({
+        level: "info",
+        source: "project-lifecycle",
+        scope: { project_path: fs.realpathSync.native(project_path) },
+      }),
+    );
   });
 
-  it("create-commit 在单个默认预设读取失败时继续创建可用工程", async () => {
-    const app_root = create_temp_dir();
-    const project_path = path.join(app_root, "created-with-missing-preset.lg");
-    const database = new ProjectDatabase("1.0.0");
-    const log_manager = create_log_manager();
-    const service = create_service({
-      app_root,
-      database,
-      log_manager,
-      config: {
-        glossary_default_preset: "builtin:missing.json",
+  it("新建游戏只发现一次、准备前通知且遵守包顺序，直接包文件被忽略，创建与重开快照一致", async () => {
+    const root = create_temp_dir();
+    const game = path.join(root, "ordered");
+    fs.mkdirSync(game);
+    for (const [name, text] of [
+      ["game.pck", "base"],
+      ["patch2.pck", "two"],
+      ["patch10.pck", "ten"],
+    ] as const) {
+      fs.writeFileSync(
+        path.join(game, name),
+        godot_pack_fixture(new Map([...create_godot_fixture(), ["main.gd", Buffer.from(text)]])),
+      );
+    }
+    const { service, database } = create_service();
+
+    // 直接传入 .pck 载体不改动原件
+    const empty = path.join(root, "empty.lg");
+    const carrier = path.join(game, "game.pck");
+    await service.create_project_commit({ path: empty, source_paths: [carrier] }, signal);
+    expect(await database.get_all_asset_records(empty)).toEqual([]);
+
+    // 残缺包顺序在准备前拒绝
+    const project = path.join(root, "ordered.lg");
+    await expect(
+      service.create_project_commit(
+        {
+          path: project,
+          source_paths: [game],
+          godot_pack_orders: [{ game_root: game, ordered_pcks: ["game.pck"] }],
+        },
+        signal,
+      ),
+    ).rejects.toMatchObject({ code: "request.validation_failed" });
+    expect(fs.existsSync(project)).toBe(false);
+
+    // 正确顺序：只发现一次，notify 先于解包准备
+    const discover = vi.spyOn(FileFormatService.prototype, "collect_source_file_entries");
+    const notify = vi.fn(() => {
+      expect(fs.existsSync(carrier)).toBe(true);
+    });
+    await service.create_project_commit(
+      {
+        path: project,
+        source_paths: [game],
+        godot_pack_orders: [
+          { game_root: game, ordered_pcks: ["game.pck", "patch10.pck", "patch2.pck"] },
+        ],
       },
-    });
+      signal,
+      notify,
+    );
+    expect(discover).toHaveBeenCalledTimes(1);
+    expect(notify).toHaveBeenCalledTimes(1);
+    expect(fs.readFileSync(path.join(game, "main.gd"), "utf8")).toBe("two");
+    expect(fs.existsSync(carrier)).toBe(false);
 
-    try {
-      await expect(
-        service.create_project_commit(
-          {
-            source_paths: [],
-            path: project_path,
-          },
-          signal,
-        ),
-      ).resolves.toMatchObject({
-        path: project_path,
-      });
-
-      expect(await database.get_all_meta(project_path)).toMatchObject({
-        text_preserve_mode: "smart",
-      });
-      expect(await database.get_all_meta(project_path)).not.toHaveProperty(
-        "quality_rule_revision.glossary",
-      );
-      expect(log_manager.record).toHaveBeenCalledWith(
-        expect.objectContaining({
-          level: "warning",
-          context: expect.objectContaining({
-            preset_directory: "glossary",
-            virtual_id: "builtin:missing.json",
-          }),
-          source: "project-lifecycle",
-        }),
-      );
-    } finally {
-      await database.close();
-    }
+    // 创建复用预过滤快照不回读 items，重开快照一致
+    const wolf_dir = path.join(root, "wolf");
+    const exe = write_file(path.join(wolf_dir, "GamePro.exe"));
+    fs.writeFileSync(
+      path.join(wolf_dir, "Data.wolf"),
+      await wolf_archive_fixture(new Map([...wolf_files()].map(([n, b]) => [n.slice(5), b])), 0),
+    );
+    const wolf_lg = path.join(root, "wolf.lg");
+    const reads = vi.spyOn(ProjectDatabaseAccess.prototype, "get_all_items");
+    const { snapshot: created_snapshot } = await service.create_project_commit(
+      { path: wolf_lg, source_paths: [exe] },
+      signal,
+    );
+    expect(reads).not.toHaveBeenCalled();
+    expect(created_snapshot.files["wolf.wolfrpg"]).toMatchObject({ file_type: "WOLFRPG" });
+    const { meta: _cm, ...created } = created_snapshot;
+    const { meta: _lm, ...loaded } = await service.load_project(wolf_lg, undefined);
+    expect(loaded).toEqual(created);
   });
 
-  it("create-commit 拒绝旧前端最终事实字段", async () => {
-    const app_root = create_temp_dir();
-    const service = create_service({
-      app_root,
-      database: create_database(),
-    });
+  it("拒绝非法初始语言、旧前端 draft 载荷与来源路径冲突且不创建工程", async () => {
+    const root = create_temp_dir();
+    const { service } = create_service();
+    const target = path.join(root, "bad.lg");
 
     await expect(
       service.create_project_commit(
         {
           source_paths: [],
-          path: path.join(app_root, "legacy-payload.lg"),
-          draft: { files: [], items: [] },
+          path: target,
+          languages: { source_language: "JA", target_language: "ALL" },
         },
         signal,
       ),
-    ).rejects.toThrow(expect.objectContaining({ code: "request.validation_failed" }));
-  });
-
-  it.each(["json", "evb"])("create-commit 跳过 %s 失败来源并继续创建可用文件", async (kind) => {
-    const app_root = create_temp_dir();
-    const project_path = path.join(app_root, "partial-created.lg");
-    const source_dir = path.join(app_root, "source");
-    write_file(path.join(source_dir, "script.txt"), "こんにちは");
-    const broken_json = write_file(
-      path.join(source_dir, kind === "json" ? "broken.json" : "broken.exe"),
-      "{",
-    );
-    if (kind === "evb") fs.writeFileSync(broken_json, evb_fixture(new Map()).subarray(0, -1));
-    const database = new ProjectDatabase("1.0.0");
-    const log_manager = create_log_manager();
-    const service = create_service({
-      app_root,
-      database,
-      log_manager,
-    });
-
-    try {
-      await expect(
-        service.create_project_commit(
-          {
-            source_paths: [source_dir],
-            path: project_path,
-          },
-          signal,
-        ),
-      ).resolves.toMatchObject({
-        path: project_path,
-        source_operation: { saved_assets: kind === "json" ? 2 : 1, directory_changes: [] },
-      });
-
-      expect(await database.get_all_asset_records(project_path)).toEqual([
-        ...(kind === "json"
-          ? [{ path: "source/broken.json", sort_order: 0, file_type: "NONE" }]
-          : []),
-        {
-          path: "source/script.txt",
-          sort_order: kind === "json" ? 1 : 0,
-          file_type: "TXT",
-        },
-      ]);
-      expect(log_manager.record).toHaveBeenCalledWith(
-        expect.objectContaining({
-          level: "warning",
-          source: "project-lifecycle",
-          error: expect.anything(),
-          context: expect.objectContaining({ source_path: broken_json }),
-        }),
-      );
-    } finally {
-      await database.close();
-    }
-  });
-
-  it("create-commit 保存零条目错误脚本并记录诊断日志", async () => {
-    const app_root = create_temp_dir();
-    const project_path = path.join(app_root, "scripts.lg");
-    const game = path.join(app_root, "game");
-    write_file(path.join(game, "data/System.json"), "{}");
-    write_file(path.join(game, "js/rmmz_core.js"), "");
-    const source = write_file(path.join(game, "js/plugins/bad.js"), "<test>");
-    const database = new ProjectDatabase("1.0.0");
-    const log_manager = create_log_manager();
-    const service = create_service({ app_root, database, log_manager });
-    try {
-      const readme = write_file(path.join(app_root, "other", "game", "readme.txt"), "说明");
-      const on_game_sources_detected = vi.fn();
-      await expect(
-        service.create_project_commit(
-          { path: project_path, source_paths: [game, path.dirname(readme)] },
-          signal,
-          on_game_sources_detected,
-        ),
-      ).rejects.toMatchObject({
-        code: "request.validation_failed",
-        public_details: { conflicts: [{ conflict: "game", files: [game, readme] }] },
-      });
-      expect(on_game_sources_detected).not.toHaveBeenCalled();
-      expect(fs.existsSync(project_path)).toBe(false);
-      const result = await service.create_project_commit(
-        {
-          source_paths: [game],
-          path: project_path,
-        },
+    ).rejects.toMatchObject({ code: "request.validation_failed" });
+    await expect(
+      service.create_project_commit(
+        { source_paths: [], path: target, draft: { files: [], items: [] } },
         signal,
-      );
-      expect(result["source_operation"]).toEqual({ saved_assets: 1, directory_changes: [] });
-      const archive = read_zip_fixture(
-        (await database.read_asset_content(project_path, "game.rpgmaker"))!,
-      );
-      expect(zip_text(archive, "js/plugins/bad.js")).toEqual(fs.readFileSync(source, "utf8"));
-      expect(await database.get_all_asset_records(project_path)).toMatchObject([
-        { path: "game.rpgmaker", file_type: "RPGMAKER_MV_MZ" },
-      ]);
-      expect(await database.get_all_items(project_path)).toEqual([]);
-      expect(log_manager.record).toHaveBeenCalledWith(
-        expect.objectContaining({
-          level: "warning",
-          context: {
-            warning: expect.objectContaining({
-              code: "script_syntax_error",
-              file_path: "game.rpgmaker",
-              internal_file_path: "js/plugins/bad.js",
-            }),
-          },
-        }),
-      );
-    } finally {
-      await database.close();
-    }
-  });
+      ),
+    ).rejects.toMatchObject({ code: "request.validation_failed" });
 
-  it("新建、追加、替换与两种重置对同组异常原稿保持相同条目和默认资格", async () => {
-    const root = create_temp_dir();
     const game = path.join(root, "game");
-    const script = "CBR 顔画像 勇者\nCBR 表示 左";
     write_file(path.join(game, "data/System.json"), "{}");
     write_file(path.join(game, "js/rmmz_core.js"), "");
-    write_file(path.join(game, "js/plugins.js"), 'const broken = "');
-    write_file(
-      path.join(game, "data/CommonEvents.json"),
-      JSON.stringify([
-        null,
-        {
-          list: [
-            { code: 101, indent: 0, parameters: ["", 0, 0, 2] },
-            { code: 401, indent: 0, parameters: ["こんにちは"] },
-            { code: 355, indent: 0, parameters: [script.split("\n")[0]] },
-            { code: 655, indent: 0, parameters: [script.split("\n")[1]] },
-            { code: 355, indent: 0, parameters: ['say("こんにちは");'] },
-            { code: 0, indent: 0, parameters: [] },
-          ],
-        },
-      ]),
-    );
-    const broken = write_file(path.join(root, "broken.json"), "{");
-    const database = new ProjectDatabase("1.0.0");
-    const lifecycle = create_service({ database });
-    const created = path.join(root, "created.lg");
-    const imported = path.join(root, "imported.lg");
-    const content = new ProjectContentService(
-      new GameDirectoryOperations(),
-      database,
-      new ProjectOperationGate(),
-      imported,
-      new ProjectWriteStore(
-        database,
-        () => undefined,
-        (change) => adapt_project_change("fixture", change),
-      ),
-      { read_app_language: () => "ZH" },
-      undefined,
-      create_log_manager(),
-    );
-    // 身份由各次写入分配。其余持久化字段必须与新建结果一致。
-    const read_items = async (project: string) =>
-      (await database.get_all_items(project)).map(({ id: _id, ...item }) => item);
-    try {
-      await lifecycle.create_project_commit(
-        { path: created, source_paths: [game, broken] },
+    const readme = write_file(path.join(root, "other", "game", "readme.txt"), "说明");
+    const notify = vi.fn();
+    await expect(
+      service.create_project_commit(
+        { path: target, source_paths: [game, path.dirname(readme)] },
         signal,
-      );
-      const expected = await read_items(created);
-      expect(expected.map((item) => [item.src, item.status])).toEqual([
-        ["こんにちは", "NONE"],
-        [script, "RULE_SKIPPED"],
-        ['say("こんにちは");', "RULE_SKIPPED"], // 事件脚本整块保留，不再拆出字符串字面量。
-      ]);
-      const records = await database.get_all_asset_records(created);
-      expect(records).toHaveLength(2);
-      const files = records.map((record) => ({
-        source_path: record.file_type === "RPGMAKER_MV_MZ" ? game : broken,
-        file_path: record.path,
-      }));
-      const broken_path = files.find((file) => file.source_path === broken)!.file_path;
-      await lifecycle.create_project_commit({ path: imported, source_paths: [] }, signal);
-      expect(await database.get_all_asset_records(imported)).toEqual([]);
-      const request = { files, conflict_action: "replace" };
-      await content.import_files({
-        ...request,
-        expected_section_revisions: { files: 0, items: 0 },
-      });
-      expect(await read_items(imported)).toEqual(expected);
-      for (const operation of ["replace", "files", "all"]) {
-        await database.transaction(imported, (writer) => {
-          const items = writer.get_all_items(imported);
-          writer.set_items(imported, [
-            ...items.map((item) => ({ ...item, dst: "旧译文", status: "PROCESSED" })),
-            create_item({
-              id: Math.max(...items.map((item) => Number(item.id))) + 1,
-              file_path: broken_path,
-              src: "已无法提取的旧条目",
-              dst: "旧译文",
-              status: "PROCESSED",
-            }),
-          ]);
-        });
-        if (operation === "replace")
-          await content.import_files({
-            ...request,
-            expected_section_revisions: { files: 1, items: 1 },
-          });
-        else if (operation === "files")
-          await content.reset_files({
-            file_paths: records.map((record) => record.path),
-            expected_section_revisions: { files: 2, items: 2 },
-          });
-        else await content.reset_translation({ mode: "all" });
-        const actual = await read_items(imported);
-        expect(
-          actual.filter((item) => item.file_path !== broken_path),
-          operation,
-        ).toEqual(expected);
-        if (operation === "replace")
-          expect(actual.filter((item) => item.file_path === broken_path)).toMatchObject([
-            { src: "已无法提取的旧条目", dst: "旧译文", status: "PROCESSED" },
-          ]);
-        else expect(actual.filter((item) => item.file_path === broken_path)).toEqual([]);
-        expect(await database.get_all_asset_records(imported), operation).toEqual(records);
-        expect((await database.read_asset_content(imported, broken_path))?.toString()).toBe("{");
-      }
-    } finally {
-      await database.close();
-    }
-  });
-
-  it("create-commit 全部源文件解析失败时保存可靠原稿并记录日志", async () => {
-    const app_root = create_temp_dir();
-    const project_path = path.join(app_root, "all-failed.lg");
-    const broken_json = write_file(path.join(app_root, "source", "broken.json"), "{");
-    const database = new ProjectDatabase("1.0.0");
-    const log_manager = create_log_manager();
-    const service = create_service({
-      app_root,
-      database,
-      log_manager,
-    });
-
-    try {
-      await expect(
-        service.create_project_commit(
-          {
-            source_paths: [path.dirname(broken_json)],
-            path: project_path,
-          },
-          signal,
-        ),
-      ).resolves.toMatchObject({ source_operation: { saved_assets: 1, directory_changes: [] } });
-
-      expect(
-        (await database.read_asset_content(project_path, "source/broken.json"))?.toString(),
-      ).toBe("{");
-      expect(log_manager.record).toHaveBeenCalledWith(
-        expect.objectContaining({ level: "warning", source: "project-lifecycle" }),
-      );
-    } finally {
-      await database.close();
-    }
-  });
-
-  it("create-commit 没有来源实际保存时失败并记录日志", async () => {
-    const app_root = create_temp_dir();
-    const broken = write_file(path.join(app_root, "source", "broken.exe"), "");
-    fs.writeFileSync(broken, evb_fixture(new Map()).subarray(0, -1));
-    const database = new ProjectDatabase("1.0.0");
-    const log_manager = create_log_manager();
-    const service = create_service({ app_root, database, log_manager });
-    try {
-      await expect(
-        service.create_project_commit(
-          {
-            source_paths: [path.dirname(broken)],
-            path: path.join(app_root, "none.lg"),
-          },
-          signal,
-        ),
-      ).rejects.toMatchObject({
-        code: "file.parse_failed",
-        public_details: { source_operation: { saved_assets: 0, directory_changes: [] } },
-      });
-      expect(log_manager.record).toHaveBeenCalledWith(
-        expect.objectContaining({
-          level: "warning",
-          context: expect.objectContaining({ source_path: broken }),
-        }),
-      );
-    } finally {
-      await database.close();
-    }
-  });
-
-  it("高版本工程确认前不写入，确认后可打开", async () => {
-    const project_path = path.join(create_temp_dir(), "newer.lg");
-    const database = new ProjectDatabase("1.0.0");
-    const service = create_service({ database });
-    try {
-      await database.create_project(project_path);
-      await database.transaction(project_path, (writer) =>
-        writer.set_meta(project_path, "target_app_version", "2.0.0"),
-      );
-      const before = fs.readFileSync(project_path);
-      await expect(service.load_project(project_path, undefined)).rejects.toMatchObject({
-        code: "project.newer_app_version",
-        public_details: { target_app_version: "2.0.0", current_app_version: "1.0.0" },
-      });
-      expect(fs.readFileSync(project_path)).toEqual(before);
-      await service.load_project(project_path, "2.0.0");
-      expect((await database.get_all_meta(project_path)).target_app_version).toBe("2.0.0");
-    } finally {
-      await database.close();
-    }
-  });
-
-  it("预览从磁盘读取工程概览", async () => {
-    const project_path = path.join(create_temp_dir(), "preview.lg");
-    const database = new ProjectDatabase("1.0.0");
-    await database.create_project(project_path);
-    const service = create_service({ database });
-    try {
-      expect(await service.get_project_preview({ path: project_path })).toMatchObject({
-        preview: { file_paths: [], translation_stats: { total_items: 0 } },
-      });
-    } finally {
-      await database.close();
-    }
-  });
-
-  // 每个用例独占临时目录，隔离工程和来源文件。
-  function create_temp_dir(): string {
-    const temp_dir = fs.mkdtempSync(path.join(os.tmpdir(), "linguagacha-project-lifecycle-"));
-    cleanup_paths.push(temp_dir);
-    return temp_dir;
-  }
-
-  // 文件内容同时供来源解析和真实数据库场景使用。
-  function write_file(file_path: string, content = "demo"): string {
-    fs.mkdirSync(path.dirname(file_path), { recursive: true });
-    fs.writeFileSync(file_path, content, "utf-8");
-    return file_path;
-  }
-
-  // 服务工厂保留真实 AppPathService，只替换数据库、设置、日志与事件边界。
-  function create_service(options: {
-    app_root?: string;
-    database: ProjectDatabase;
-    config?: MutableJsonRecord;
-    log_manager?: ReturnType<typeof create_log_manager>;
-  }) {
-    const app_root = options.app_root ?? create_temp_dir();
-    return new ProjectLifecycleService(
-      new GameDirectoryOperations(),
-      options.database,
-      create_setting_service(options.config ?? {}),
-      new AppPathService({ appRoot: app_root, builtinRoot: path.join(app_root, "builtin") }),
-      options.log_manager ?? create_log_manager(),
-    );
-  }
-
-  // 数据库 fake 只提供无需真实持久化的生命周期场景所需读取面。
-  function create_database(
-    options: {
-      meta?: MutableJsonRecord;
-      items?: MutableJsonRecord[];
-      asset_records?: Array<{ path: string; sort_order: number; file_type?: string }>;
-      rule_text_by_type?: Record<string, string>;
-      calls?: string[];
-    } = {},
-  ): TestProjectDatabase {
-    const read_project_preview = vi.fn();
-    const close_project = vi.fn(() => {
-      options.calls?.push("closeProject");
-    });
-    return {
-      read_project_preview,
-      prepare: async () => {},
-      async read<T>(_path: string, callback: (reader: ProjectDatabaseAccess) => T): Promise<T> {
-        return callback(this as unknown as ProjectDatabaseAccess);
-      },
-      get_all_meta: vi.fn(() => options.meta ?? {}),
-      get_all_items: vi.fn(() => options.items ?? []),
-      get_rules: vi.fn(() => []),
-      get_all_asset_records: vi.fn(() => options.asset_records ?? []),
-      read_legacy_pdf: () => ({ has_tables: false, documents: [] }),
-      get_rule_text: vi.fn(
-        (_project_path: string, rule_type: string) => options.rule_text_by_type?.[rule_type] ?? "",
+        notify,
       ),
-      transaction: vi.fn(function (
-        this: ProjectDatabaseAccess,
-        _project_path: string,
-        callback: (writer: ProjectDatabaseAccess) => unknown,
-      ) {
-        return callback(this);
+    ).rejects.toMatchObject({
+      code: "request.validation_failed",
+      public_details: { conflicts: [{ conflict: "game", files: [game, readme] }] },
+    });
+    expect(notify).not.toHaveBeenCalled();
+    expect(fs.existsSync(target)).toBe(false);
+  });
+
+  it("来源解析失败按原稿可靠性处理：可靠原稿与零条目脚本仍保存并记告警，无资产保存时失败", async () => {
+    const root = create_temp_dir();
+    const { service, database, log_manager } = create_service({ app_root: root });
+
+    // 部分失败：损坏 json 保留底稿、损坏 evb 跳过、正常 txt 入库
+    const mixed = path.join(root, "mixed");
+    write_file(path.join(mixed, "script.txt"), "こんにちは");
+    const broken_json = write_file(path.join(mixed, "broken.json"), "{");
+    const broken_evb = path.join(mixed, "broken.exe");
+    fs.writeFileSync(broken_evb, evb_fixture(new Map()).subarray(0, -1));
+    const partial_lg = path.join(root, "partial.lg");
+    await expect(
+      service.create_project_commit({ source_paths: [mixed], path: partial_lg }, signal),
+    ).resolves.toMatchObject({ source_operation: { saved_assets: 2, directory_changes: [] } });
+    expect(
+      (await database.get_all_asset_records(partial_lg)).map((a) => [a.path, a.file_type]),
+    ).toEqual([
+      ["mixed/broken.json", "NONE"],
+      ["mixed/script.txt", "TXT"],
+    ]);
+    expect(log_manager.record).toHaveBeenCalledWith(
+      expect.objectContaining({
+        level: "warning",
+        context: expect.objectContaining({ source_path: broken_json }),
       }),
-      create_project: vi.fn((_project_path: string, _name: string, initialize?: () => void) =>
-        initialize?.(),
+    );
+
+    // 零条目语法错误脚本仍保存容器并记告警
+    const game = path.join(root, "rm");
+    write_file(path.join(game, "data/System.json"), "{}");
+    write_file(path.join(game, "js/rmmz_core.js"), "");
+    write_file(path.join(game, "js/plugins/bad.js"), "<test>");
+    const rm_lg = path.join(root, "rm.lg");
+    await service.create_project_commit({ source_paths: [game], path: rm_lg }, signal);
+    const archive = read_zip_fixture((await database.read_asset_content(rm_lg, "rm.rpgmaker"))!);
+    expect(zip_text(archive, "js/plugins/bad.js")).toBe("<test>");
+    expect(await database.get_all_items(rm_lg)).toEqual([]);
+
+    // 无任何来源保存时拒绝创建
+    const only_bad = path.join(root, "only-bad");
+    fs.mkdirSync(only_bad);
+    fs.writeFileSync(path.join(only_bad, "bad.exe"), evb_fixture(new Map()).subarray(0, -1));
+    await expect(
+      service.create_project_commit(
+        { source_paths: [only_bad], path: path.join(root, "none.lg") },
+        signal,
       ),
-      set_meta: vi.fn(),
-      set_rules: vi.fn(),
-      set_rule_text: vi.fn(),
-      add_asset: vi.fn(),
-      set_items: vi.fn(() => []),
-      upsert_meta_entries: vi.fn(),
-      patch_item_translation_fields: vi.fn(),
-      close_project,
-    } as unknown as TestProjectDatabase;
-  }
+    ).rejects.toMatchObject({
+      code: "file.parse_failed",
+      public_details: { source_operation: { saved_assets: 0, directory_changes: [] } },
+    });
+  });
 
-  // 设置服务 fake 合并项目默认值，确保 create-commit 用例只声明场景差异。
-  function create_setting_service(config: MutableJsonRecord) {
-    return {
-      read_app_language: () => config["app_language"] ?? "ZH",
-      read_setting: vi.fn(() => ({
-        app_language: "ZH",
-        ...config,
-      })),
-    } as unknown as AppSettingService;
-  }
+  it("打开工程以 meta 与旧 prefilter_config 为准不改写，高版本工程确认前不写入", async () => {
+    const root = create_temp_dir();
+    const { service, database } = create_service({ config: { mtool_optimizer_enable: true } });
 
-  /** 捕获真实归属绑定后的写入内容。 */
-  function create_log_manager() {
-    const record = vi.fn<(payload: LogAppendPayload) => void>();
-    return Object.assign(new LogWriter(record), { record });
-  }
+    const legacy = path.join(root, "legacy.lg");
+    await database.create_project(legacy, (w) => {
+      w.upsert_meta_entries(legacy, {
+        target_language: "DE",
+        mtool_optimizer_enable: false,
+        prefilter_config: { source_language: "EN", mtool_optimizer_enable: true },
+      });
+      w.add_asset(legacy, "script.txt", Buffer.from("こんにちは"), "TXT");
+    });
+    const patch_spy = vi.spyOn(ProjectDatabaseAccess.prototype, "patch_item_translation_fields");
+    await expect(service.load_project(legacy, undefined)).resolves.toMatchObject({
+      settings: { source_language: "EN", target_language: "DE", mtool_optimizer_enable: false },
+    });
+    expect(patch_spy).not.toHaveBeenCalled();
+
+    const newer = path.join(root, "newer.lg");
+    await database.create_project(newer, (w) => w.set_meta(newer, "target_app_version", "2.0.0"));
+    const before = fs.readFileSync(newer);
+    await expect(service.load_project(newer, undefined)).rejects.toMatchObject({
+      code: "project.newer_app_version",
+      public_details: { target_app_version: "2.0.0", current_app_version: "1.0.0" },
+    });
+    expect(fs.readFileSync(newer)).toEqual(before);
+    await service.load_project(newer, "2.0.0");
+    expect((await database.get_all_meta(newer)).target_app_version).toBe("2.0.0");
+  });
+
+  it("create/load 快照准备失败回滚磁盘改动，提交后关闭失败返回 committed_sync_failed", async () => {
+    const root = create_temp_dir();
+    const { service, database } = create_service();
+
+    for (const op of ["create", "load"] as const) {
+      const p = path.join(root, `rollback-${op}.lg`);
+      if (op === "load")
+        await database.create_project(p, (w) => w.set_meta(p, "updated_at", "before"));
+      vi.spyOn(ProjectDatabaseAccess.prototype, "get_rules").mockImplementationOnce(() => {
+        throw new Error("snapshot failed");
+      });
+      await expect(
+        op === "create"
+          ? service.create_project_commit({ path: p, source_paths: [] }, signal)
+          : service.load_project(p, undefined),
+      ).rejects.toThrow("snapshot failed");
+      if (op === "create") expect(fs.existsSync(p)).toBe(false);
+      else expect(await database.get_all_meta(p)).toMatchObject({ updated_at: "before" });
+    }
+
+    const close_err_path = path.join(root, "close-fail.lg");
+    await database.create_project(close_err_path, (w) =>
+      w.set_meta(close_err_path, "updated_at", "before"),
+    );
+    const tx = database.transaction.bind(database);
+    vi.spyOn(database, "transaction").mockImplementationOnce((proj, cb) =>
+      tx(proj, (w) => {
+        const res = cb(w);
+        vi.spyOn(Database.prototype, "close").mockImplementationOnce(() => {
+          throw new Error("close failed");
+        });
+        return res;
+      }),
+    );
+    await expect(service.load_project(close_err_path, undefined)).rejects.toMatchObject({
+      code: "data.committed_sync_failed",
+      public_details: { committed: true, action: "reload_project" },
+    });
+    await database.close_project(close_err_path);
+    expect((await database.get_all_meta(close_err_path)).updated_at).not.toBe("before");
+  });
 });

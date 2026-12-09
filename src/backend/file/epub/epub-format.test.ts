@@ -8,58 +8,30 @@ import { create_epub_fixture, read_epub_entry_text } from "../../../test/epub-fi
 import { create_item } from "../../../domain/item";
 import { EPUBFormat } from "./epub-format";
 
-/**
- * 测试格式实例使用显式配置，避免依赖应用设置服务
- */
-function create_format(): EPUBFormat {
-  return new EPUBFormat({
-    target_language: "ZH",
-  });
-}
-
 describe("EPUBFormat", () => {
-  it("原始资产缺失时拒绝导出", async () => {
-    using temp_dir = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "linguagacha-epub-format-"));
+  it("缺失原资产时拒绝导出，长文件名正常写出单语与双语产物", async () => {
+    using temp = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "linguagacha-epub-format-"));
+    const format = new EPUBFormat({ target_language: "ZH" });
+
     await expect(
-      create_format().write_to_path(
-        [
-          create_item({
-            file_type: "EPUB",
-            file_path: "book.epub",
-            src: "原文",
-            dst: "译文",
-          }),
-        ],
-        { translated_path: temp_dir.path, bilingual_path: path.join(temp_dir.path, "bilingual") },
+      format.write_to_path(
+        [create_item({ file_type: "EPUB", file_path: "book.epub", src: "原文", dst: "译文" })],
+        { translated_path: temp.path, bilingual_path: path.join(temp.path, "bilingual") },
         () => null,
       ),
     ).rejects.toMatchObject({ code: "file.not_found", public_details: { file: "book.epub" } });
-    expect(fs.readdirSync(temp_dir.path)).toEqual([]);
-  });
+    expect(fs.readdirSync(temp.path)).toEqual([]);
 
-  it("长文件名写回保留单语译文与双语原文", async () => {
-    using temp_dir = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "linguagacha-epub-format-"));
-    const format = create_format();
     const file_name =
       "Stalingradas tragedija prie Volgos -- Joachim Wieder -- Anna Archive sample.epub";
     const epub_asset = await create_epub_fixture("章节");
-    const [parsed_item] = await format.read_from_stream(epub_asset, file_name);
-    if (parsed_item === undefined) {
-      throw new Error("EPUB fixture 未生成正文条目。");
-    }
+    const [parsed] = await format.read_from_stream(epub_asset, file_name);
     const paths = {
-      translated_path: path.join(temp_dir.path, "translated-long-name"),
-      bilingual_path: path.join(temp_dir.path, "bilingual-long-name"),
+      translated_path: path.join(temp.path, "translated"),
+      bilingual_path: path.join(temp.path, "bilingual"),
     };
-
     await format.write_to_path(
-      [
-        create_item({
-          ...parsed_item,
-          dst: "译文",
-          status: "PROCESSED",
-        }),
-      ],
+      [create_item({ ...parsed!, dst: "译文", status: "PROCESSED" })],
       paths,
       (file_path) => (file_path === file_name ? epub_asset : null),
     );

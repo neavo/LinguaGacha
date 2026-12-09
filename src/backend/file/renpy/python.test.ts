@@ -1,34 +1,38 @@
-import { inject, expect, it } from "vitest";
-import { encode_python, decode_python, paragraph_text } from "./python";
+import { expect, inject, it } from "vitest";
+import { decode_python, encode_python, paragraph_text } from "./python";
 import { configure_python_parser, PythonSession } from "./python-syntax";
 
 configure_python_parser(inject("appResources").backendParsersDirectory);
 
-it.each([
-  ["A  B", "A  B"],
-  ["A{p}\nB", "A{p}B"],
-  ["A{p=1.0}\n B", "A{p=1.0}B"],
-  ["\n A\n B\n\n C\n", "A B\n\nC"],
-  ["\n\nA\n\n", "\n\nA\n\n"],
-])("_p 段落语义：%j", (source, expected) => {
-  expect(paragraph_text(source!)).toBe(expected);
-});
-it.each(['中文🙂 "quote" \\', "first\nsecond\tline", "{#context} [a[0]] 25%", "\x07\b\f\r"])(
-  "Unicode 编码往返：%s",
-  async (text) => {
-    using session = await PythonSession.create();
+it("_p 段落语义、Unicode 往返编码与不支持字面量拒绝", async () => {
+  for (const [src, expected] of [
+    ["A  B", "A  B"],
+    ["A{p}\nB", "A{p}B"],
+    ["A{p=1.0}\n B", "A{p=1.0}B"],
+    ["\n A\n B\n\n C\n", "A B\n\nC"],
+    ["\n\nA\n\n", "\n\nA\n\n"],
+  ] as const) {
+    expect(paragraph_text(src)).toBe(expected);
+  }
+
+  using session = await PythonSession.create();
+  for (const text of [
+    '中文🙂 "quote" \\',
+    "first\nsecond\tline",
+    "{#context} [a[0]] 25%",
+    "\x07\b\f\r",
+  ]) {
     expect(
       (await session.analyze({ source: encode_python(text), mode: "eval" })).constants[0]?.value,
     ).toBe(text);
-  },
-);
-it.each([
-  ["", "\\xe7", true],
-  ["", "\\u0061", true],
-  ["ur", "\\u0061", false],
-  ["u", "\\N{LATIN SMALL LETTER A}", false],
-])("不确定或未支持的字面量明确失败：%s %s", (prefix, body, python2) => {
-  expect(() =>
-    decode_python({ prefix: String(prefix), body: String(body) }, Boolean(python2)),
-  ).toThrow();
+  }
+
+  for (const [prefix, body, python2] of [
+    ["", "\\xe7", true],
+    ["", "\\u0061", true],
+    ["ur", "\\u0061", false],
+    ["u", "\\N{LATIN SMALL LETTER A}", false],
+  ] as const) {
+    expect(() => decode_python({ prefix, body }, python2)).toThrow();
+  }
 });

@@ -12,7 +12,8 @@ const manifest = {
   text: [],
 };
 
-it("媒体包读取正式清单并保留记录私有字段", async () => {
+it("媒体包读写回保留私有字段，损坏清单报结构错误", async () => {
+  const format = new MediaFormat();
   const records = [
     { message: "原文", start: 0, end: 2, kind: "dialogue", private_locator: { cue: 1 } },
   ];
@@ -22,7 +23,6 @@ it("媒体包读取正式清单并保留记录私有字段", async () => {
       ["items.json", JSON.stringify(records)],
     ]),
   );
-  const format = new MediaFormat();
   const items = await format.read_from_stream(content, "movie.media");
   expect(items.map((item) => [item.src, item.row, item.file_type])).toEqual([["原文", 0, "MEDIA"]]);
   expect(
@@ -34,16 +34,14 @@ it("媒体包读取正式清单并保留记录私有字段", async () => {
       ),
     ),
   ).toEqual([{ ...records[0], message: "译文" }]);
-});
 
-it("媒体格式把清单错误归入文件结构错误", async () => {
-  const content = write_zip(
+  const bad = write_zip(
     new Map([
       ["media.json", JSON.stringify({ ...manifest, text: undefined })],
       ["items.json", "[]"],
     ]),
   );
-  await expect(new MediaFormat().read_from_stream(content, "bad.media")).rejects.toMatchObject({
+  await expect(format.read_from_stream(bad, "bad.media")).rejects.toMatchObject({
     code: "file.invalid_structure",
   });
 });

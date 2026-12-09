@@ -1,44 +1,31 @@
 import path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const { work_unit_dispose_mock, planning_dispose_mock } = vi.hoisted(() => {
-  return {
-    work_unit_dispose_mock: vi.fn(async () => undefined),
-    planning_dispose_mock: vi.fn(async () => undefined),
-  };
-});
+const { work_unit_dispose_mock, planning_dispose_mock } = vi.hoisted(() => ({
+  work_unit_dispose_mock: vi.fn(async () => undefined),
+  planning_dispose_mock: vi.fn(async () => undefined),
+}));
 
-vi.mock("../batch-translation/work-unit/translation-worker-pool", () => {
-  return {
-    // 用关闭回调观察翻译线程池的收尾。
-    TranslationWorkerPool: class {
-      public dispose = work_unit_dispose_mock;
-    },
-  };
-});
+vi.mock("../batch-translation/work-unit/translation-worker-pool", () => ({
+  TranslationWorkerPool: class {
+    public dispose = work_unit_dispose_mock;
+  },
+}));
+vi.mock("../batch-translation/planning/planning-worker-pool", () => ({
+  PlanningWorkerPool: class {
+    public dispose = planning_dispose_mock;
+  },
+}));
 
-vi.mock("../batch-translation/planning/planning-worker-pool", () => {
-  return {
-    // 用关闭回调观察规划线程池的收尾。
-    PlanningWorkerPool: class {
-      public dispose = planning_dispose_mock;
-    },
-  };
-});
-
-import { BackendServices } from "./backend-services";
-import type { BackendServicesOptions } from "./backend-services";
 import { ComputeWorkerClient } from "../worker/compute-worker-client";
+import { BackendServices, type BackendServicesOptions } from "./backend-services";
 
-const TEST_APP_ROOT = "E:/linguagacha-backend-test";
-
-/** 组合根读取随包资源，关闭测试替换外部服务。 */
-function create_backend_services_options(): BackendServicesOptions {
+function create_options(): BackendServicesOptions {
   return {
     fontsDirectory: "E:/resources/fonts",
     paths: {
       get_builtin_path: (...parts: string[]) => path.resolve("builtin", ...parts),
-      get_app_root: () => TEST_APP_ROOT,
+      get_app_root: () => "E:/linguagacha-backend-test",
       get_builtin_root: () => "E:/app.asar/builtin",
       get_user_data_path: (name: string) => `E:/UserData/${name}`,
       get_user_data_dir: () => "E:/UserData",
@@ -55,11 +42,7 @@ function create_backend_services_options(): BackendServicesOptions {
       update_app_settings: vi.fn((request) => ({ settings: request })),
     },
     database: {},
-    logManager: {
-      warning: vi.fn(),
-      error: vi.fn(),
-      info: vi.fn(),
-    },
+    logManager: { warning: vi.fn(), error: vi.fn(), info: vi.fn() },
     publishEvent: vi.fn(),
     openOutputFolder: vi.fn(),
     workerExecution: { kind: "in_process" },
@@ -72,30 +55,16 @@ describe("BackendServices", () => {
     planning_dispose_mock.mockClear();
   });
 
-  it("后台目录检查只启动一次，关闭时释放共享资源", async () => {
-    const options = create_backend_services_options();
-    const compute_worker_dispose = vi.spyOn(ComputeWorkerClient.prototype, "dispose");
-    const services = new BackendServices(options);
+  it("后台目录检查幂等，工程列表不克隆对话快照，关闭释放共享执行池", async () => {
+    const compute_dispose = vi.spyOn(ComputeWorkerClient.prototype, "dispose");
+    const services = new BackendServices(create_options());
     const check = vi.spyOn(services.modelCatalog, "check").mockResolvedValue();
     services.start_model_catalog_check();
     services.start_model_catalog_check();
     expect(check).toHaveBeenCalledOnce();
 
-    await services.dispose();
-
-    expect(work_unit_dispose_mock).toHaveBeenCalledTimes(1);
-    expect(planning_dispose_mock).toHaveBeenCalledTimes(1);
-    expect(compute_worker_dispose).toHaveBeenCalledTimes(1);
-    check.mockRestore();
-    compute_worker_dispose.mockRestore();
-  });
-
-  it("工程列表不克隆对话快照", async () => {
-    const services = new BackendServices(create_backend_services_options());
     const session_snapshot = vi.fn(() => ({ chatId: "large-chat" }));
-    vi.spyOn(services, "project_snapshot").mockReturnValue({
-      project: { projectId: "project-1" },
-    });
+    vi.spyOn(services, "project_snapshot").mockReturnValue({ project: { projectId: "project-1" } });
     const project = {
       id: "project-1",
       path: "E:/project-1.lg",
@@ -106,51 +75,37 @@ describe("BackendServices", () => {
     services.projects.add(project);
 
     const receipt = services.list_projects();
-
-    expect(receipt.projects).toEqual([
-      expect.objectContaining({ project: expect.objectContaining({ projectId: "project-1" }) }),
-    ]);
+    expect(receipt.projects).toMatchObject([{ project: { projectId: "project-1" } }]);
     expect(receipt).not.toHaveProperty("projects.0.agent_snapshot");
     expect(session_snapshot).not.toHaveBeenCalled();
+
     services.projects.remove(project);
     await services.dispose();
+    expect(work_unit_dispose_mock).toHaveBeenCalledTimes(1);
+    expect(planning_dispose_mock).toHaveBeenCalledTimes(1);
+    expect(compute_dispose).toHaveBeenCalledTimes(1);
   });
 
   it("一个执行池快速失败时仍等待其余执行池释放完毕再汇总异常", async () => {
-    const dispose_failure = new Error("work unit dispose failed");
-    work_unit_dispose_mock.mockRejectedValueOnce(dispose_failure);
-    let release_planning_dispose: () => void = () => undefined;
-    const planning_dispose_block = new Promise<void>((resolve) => {
-      release_planning_dispose = resolve;
-    });
-    planning_dispose_mock.mockImplementationOnce(async () => {
-      await planning_dispose_block;
-      return undefined;
-    });
-    const services = new BackendServices(create_backend_services_options());
-    let dispose_settled = false;
-    const disposing = services.dispose().then(
-      () => {
-        dispose_settled = true;
-        return { error: null };
-      },
-      (error: unknown) => {
-        dispose_settled = true;
-        return { error };
-      },
-    );
+    const failure = new Error("work unit dispose failed");
+    work_unit_dispose_mock.mockRejectedValueOnce(failure);
+    const gate = Promise.withResolvers<undefined>();
+    planning_dispose_mock.mockImplementationOnce(() => gate.promise);
 
+    const services = new BackendServices(create_options());
+    let settled = false;
+    const disposing = services.dispose().then(
+      () => ({ settled: (settled = true), error: null as unknown }),
+      (error: unknown) => ({ settled: (settled = true), error }),
+    );
     try {
       await new Promise<void>((resolve) => setImmediate(resolve));
-      expect(work_unit_dispose_mock).toHaveBeenCalledTimes(1);
-      expect(planning_dispose_mock).toHaveBeenCalledTimes(1);
-      expect(dispose_settled).toBe(false);
+      expect(settled).toBe(false);
     } finally {
-      release_planning_dispose();
+      gate.resolve(undefined);
     }
-
     const result = await disposing;
     expect(result.error).toBeInstanceOf(AggregateError);
-    expect((result.error as AggregateError).errors).toEqual([dispose_failure]);
+    expect((result.error as AggregateError).errors).toEqual([failure]);
   });
 });

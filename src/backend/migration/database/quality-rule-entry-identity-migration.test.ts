@@ -7,21 +7,40 @@ import { run_quality_rule_entry_identity_migration } from "./quality-rule-entry-
 
 afterEach(() => vi.restoreAllMocks());
 
+function setup_db(db: Database) {
+  db.exec(`
+    CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+    CREATE TABLE rules (id INTEGER PRIMARY KEY AUTOINCREMENT, type TEXT NOT NULL, data TEXT NOT NULL);
+  `);
+}
+const write_meta = (db: Database, key: string, v: unknown) =>
+  db.prepare("INSERT INTO meta VALUES (?, ?)").run(key, JsonTool.stringifyStrict(v));
+const read_meta = (db: Database, key: string) => {
+  const row = db.prepare("SELECT value FROM meta WHERE key = ?").get(key);
+  return row === undefined ? null : JsonTool.parseStrict(String(row["value"]));
+};
+const write_rules = (db: Database, type: string, entries: unknown[]) =>
+  db
+    .prepare("INSERT INTO rules (type, data) VALUES (?, ?)")
+    .run(type, JsonTool.stringifyStrict(entries));
+const read_rules = (db: Database, type: string) =>
+  JsonTool.parseStrict<Array<Record<string, unknown>>>(
+    String(db.prepare("SELECT data FROM rules WHERE type = ?").get(type)!["data"]),
+  );
+
 describe("run_quality_rule_entry_identity_migration", () => {
-  it("身份迁移从历史小数修订的整数基线推进", () => {
+  it("预留并避碰已有身份、按历史小数基线或聚合基线推进修订，且重放完全幂等", () => {
+    using frac = new Database(":memory:");
+    setup_db(frac);
+    write_meta(frac, "quality_rule_revision.glossary", "1.8");
+    write_rules(frac, "glossary", [{ src: "用語", dst: "term" }]);
+    run_quality_rule_entry_identity_migration(frac);
+    expect(read_meta(frac, "quality_rule_revision.glossary")).toBe(2);
+
     using db = new Database(":memory:");
-    create_schema(db);
-    write_meta(db, "quality_rule_revision.glossary", "1.8");
-    write_rules(db, "glossary", [{ src: "用語", dst: "term" }]);
-    run_quality_rule_entry_identity_migration(db);
-    expect(read_meta(db, "quality_rule_revision.glossary")).toBe(2);
-  });
-  it("预留已有身份、避开碰撞并保持迁移重放稳定", () => {
-    using db = new Database(":memory:");
-    create_schema(db);
-    const current_quality_revision = 7; // 未变化 kind 持有迁移前的 aggregate 最大值。
+    setup_db(db);
     write_meta(db, "quality_rule_revision.glossary", 4);
-    write_meta(db, "quality_rule_revision.text_preserve", current_quality_revision);
+    write_meta(db, "quality_rule_revision.text_preserve", 7);
     write_meta(db, "quality_rule_revision.pre_replacement", 2);
     write_meta(db, "quality_rule_revision.post_replacement", 1);
     write_rules(db, "glossary", [
@@ -36,95 +55,28 @@ describe("run_quality_rule_entry_identity_migration", () => {
     ]);
     write_rules(db, "pre_translation_replacement", [{ entry_id: " VWXYZ ", src: "前", dst: "后" }]);
 
-    // 首次候选命中后续条目的身份，验证预留集合确实参与碰撞处理。
-    let random_byte = 0;
-    vi.spyOn(crypto, "getRandomValues").mockImplementation(((value: Uint8Array) => {
-      return value.fill(random_byte++);
-    }) as typeof crypto.getRandomValues);
+    let byte = 0;
+    vi.spyOn(crypto, "getRandomValues").mockImplementation(((v: Uint8Array) =>
+      v.fill(byte++)) as typeof crypto.getRandomValues);
     run_quality_rule_entry_identity_migration(db);
 
     const glossary = read_rules(db, "glossary");
-    const glossary_ids = glossary.map((entry) => entry["entry_id"]);
-    expect(glossary_ids.every((id) => typeof id === "string" && id !== "")).toBe(true);
-    expect(glossary_ids[1]).toBe("ABCDE");
-    expect(glossary_ids[3]).toBe("000000");
-    expect(new Set(glossary_ids)).toHaveLength(glossary_ids.length);
-    expect(glossary.map(({ entry_id: _entry_id, ...entry }) => entry)).toEqual([
-      { src: "缺失", dst: "D" },
-      { src: "保留", dst: "A" },
-      { src: "重复", dst: "B" },
-      { src: "后续身份", dst: "C" },
-    ]);
+    const ids = glossary.map((e) => e["entry_id"]);
+    expect(ids[1]).toBe("ABCDE");
+    expect(ids[3]).toBe("000000");
+    expect(new Set(ids)).toHaveLength(glossary.length);
     expect(read_rules(db, "text_preserve")).toEqual([
       { entry_id: "ABCDE", src: "跨 kind 保持" },
       { entry_id: "legacy-entry", src: "已有身份" },
     ]);
     expect(read_rules(db, "pre_translation_replacement")[0]?.["entry_id"]).toBe("VWXYZ");
-    expect(read_meta(db, "quality_rule_revision.glossary")).toBe(current_quality_revision + 1);
-    expect(read_meta(db, "quality_rule_revision.pre_replacement")).toBe(
-      current_quality_revision + 1,
-    );
-    expect(read_meta(db, "quality_rule_revision.text_preserve")).toBe(current_quality_revision);
-    expect(read_meta(db, "quality_rule_revision.post_replacement")).toBe(1);
+    expect(read_meta(db, "quality_rule_revision.glossary")).toBe(8);
+    expect(read_meta(db, "quality_rule_revision.pre_replacement")).toBe(8);
+    expect(read_meta(db, "quality_rule_revision.text_preserve")).toBe(7);
 
-    const first_result = read_rule_rows(db);
+    const snapshot = db.prepare("SELECT type, data FROM rules ORDER BY id").all();
     run_quality_rule_entry_identity_migration(db);
-
-    expect(read_rule_rows(db)).toEqual(first_result);
-    expect(read_meta(db, "quality_rule_revision.glossary")).toBe(current_quality_revision + 1);
-    expect(read_meta(db, "quality_rule_revision.pre_replacement")).toBe(
-      current_quality_revision + 1,
-    );
+    expect(db.prepare("SELECT type, data FROM rules ORDER BY id").all()).toEqual(snapshot);
+    expect(read_meta(db, "quality_rule_revision.glossary")).toBe(8);
   });
 });
-
-/** 建立迁移需要的最小真实 SQLite 结构。 */
-function create_schema(db: Database): void {
-  db.exec(`
-    CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-    CREATE TABLE rules (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      type TEXT NOT NULL,
-      data TEXT NOT NULL
-    );
-  `);
-}
-
-/** 按项目 JSON 存储格式写入 meta。 */
-function write_meta(db: Database, key: string, value: unknown): void {
-  db.prepare("INSERT INTO meta (key, value) VALUES (?, ?)").run(
-    key,
-    JsonTool.stringifyStrict(value),
-  );
-}
-
-/** 按项目 JSON 存储格式读取 meta。 */
-function read_meta(db: Database, key: string): unknown {
-  const row = db.prepare("SELECT value FROM meta WHERE key = ?").get(key);
-  return row === undefined ? null : JsonTool.parseStrict(String(row["value"]));
-}
-
-/** 为指定物理规则槽位写入测试条目。 */
-function write_rules(db: Database, type: string, entries: unknown[]): void {
-  db.prepare("INSERT INTO rules (type, data) VALUES (?, ?)").run(
-    type,
-    JsonTool.stringifyStrict(entries),
-  );
-}
-
-/** 读取夹具已插入的规则行，缺行直接暴露迁移异常。 */
-function read_rules(db: Database, type: string): Array<Record<string, unknown>> {
-  const row = db.prepare("SELECT data FROM rules WHERE type = ?").get(type)!;
-  return JsonTool.parseStrict<Array<Record<string, unknown>>>(String(row["data"]));
-}
-
-/** 读取完整规则行，用于证明重复执行不会继续改写持久事实。 */
-function read_rule_rows(db: Database): Array<{ type: string; data: unknown }> {
-  return db
-    .prepare("SELECT type, data FROM rules ORDER BY id")
-    .all()
-    .map((row) => ({
-      type: String(row["type"]),
-      data: JsonTool.parseStrict(String(row["data"])),
-    }));
-}

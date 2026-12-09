@@ -1,31 +1,18 @@
 import { describe, expect, it, vi } from "vitest";
-
 import { QualityRule } from "../../domain/quality";
 import type { ProjectDatabaseAccess } from "../database/database-operations";
-
 import {
   build_section_revisions_from_meta,
   get_section_revision,
   ProjectDataReader,
 } from "./project-data-reader";
 
-type ProjectDataDatabase = Pick<
-  ProjectDatabaseAccess,
-  | "get_all_meta"
-  | "get_all_items"
-  | "get_all_asset_records"
-  | "get_asset_count"
-  | "get_item_count"
-  | "get_items_by_ids"
-  | "get_rules"
-  | "get_rule_text"
->;
-
-/** 仅提供本文件读取契约所需的数据库替身。 */
-function create_database_stub(overrides: Partial<ProjectDataDatabase> = {}): ProjectDatabaseAccess {
+function stub_db(overrides: Partial<ProjectDatabaseAccess> = {}): ProjectDatabaseAccess {
   return {
     get_all_meta: () => ({}),
-    get_all_items: () => [],
+    get_all_items: () => {
+      throw new Error("不应扫描全量 items");
+    },
     get_all_asset_records: () => [],
     get_asset_count: () => 0,
     get_item_count: () => 0,
@@ -36,12 +23,11 @@ function create_database_stub(overrides: Partial<ProjectDataDatabase> = {}): Pro
   } as unknown as ProjectDatabaseAccess;
 }
 
-describe("project section revision", () => {
-  it("从 meta 归一项目数据 section revision 并过滤坏值", () => {
+describe("ProjectDataReader", () => {
+  it("归一 meta 修订并过滤负值、小数和坏值", () => {
     const meta = {
       "project_runtime_revision.files": -1,
       "project_runtime_revision.items": "9.7",
-
       "proofreading_revision.proofreading": "6.2",
       "quality_rule_revision.glossary": 2,
       "quality_rule_revision.text_preserve": "5.9",
@@ -49,101 +35,45 @@ describe("project section revision", () => {
       "quality_rule_revision.post_replacement": 3,
       "quality_prompt_revision.translation": "8.8",
     };
-
-    expect(get_section_revision(meta, "files")).toBe(0);
-    expect(get_section_revision(meta, "items")).toBe(9);
-    expect(get_section_revision(meta, "proofreading")).toBe(6);
     expect(get_section_revision(meta, "quality:glossary")).toBe(2);
-    expect(get_section_revision(meta, "quality")).toBe(5);
-    expect(get_section_revision(meta, "prompts:translation")).toBe(8);
-    expect(get_section_revision(meta, "prompts")).toBe(8);
     expect(get_section_revision(meta, "unknown")).toBe(0);
-  });
-
-  it("构建完整 section revision 快照", () => {
-    expect(
-      build_section_revisions_from_meta({
-        "project_runtime_revision.files": 3,
-        "project_runtime_revision.items": 9,
-
-        "proofreading_revision.proofreading": 6,
-        "quality_rule_revision.glossary": 2,
-        "quality_prompt_revision.translation": 8,
-      }),
-    ).toEqual({
+    expect(build_section_revisions_from_meta(meta)).toEqual({
       knowledge: 0,
       project: 0,
-      files: 3,
+      files: 0,
       items: 9,
-      quality: 2,
+      quality: 5,
       prompts: 8,
-
       proofreading: 6,
     });
   });
-});
 
-describe("ProjectDataReader", () => {
-  it("质量与提示词读取沿用领域默认值并跳过条目扫描", () => {
-    const get_all_items = vi.fn(() => {
-      throw new Error("不应读取 items");
-    });
-    const get_all_meta = vi.fn(() => ({ text_preserve_enable: true }));
-    const get_rules = vi.fn(() => []);
-    const get_rule_text = vi.fn(() => "");
-    const service = new ProjectDataReader(
-      create_database_stub({ get_all_items, get_all_meta, get_rules, get_rule_text }),
-    );
-
-    const meta = service.get_all_meta("E:/demo/demo.lg");
-    const quality = service.build_quality_block("E:/demo/demo.lg", meta);
-    service.build_prompts_block("E:/demo/demo.lg", meta);
-
-    expect(get_all_meta).toHaveBeenCalled();
-    expect(get_rules).toHaveBeenCalled();
-    expect(get_rule_text).toHaveBeenCalled();
-    expect(get_all_items).not.toHaveBeenCalled();
-    expect(quality.text_preserve.mode).toBe(QualityRule.from_json("text_preserve").default_mode);
-    expect(quality.glossary.enabled).toBe(QualityRule.from_json("glossary").default_enabled);
-  });
-
-  it("prompts section 使用顶层 enabled 表达自定义提示词启用态", () => {
-    const service = new ProjectDataReader(
-      create_database_stub({
+  it("质量、提示词与 manifest 聚合读取沿用领域默认值且不扫描全量条目", () => {
+    const reader = new ProjectDataReader(
+      stub_db({
         get_all_meta: () => ({
+          text_preserve_enable: true,
           translation_prompt_enable: true,
-
           "quality_prompt_revision.translation": 4,
         }),
-        get_rule_text: (_project_path, rule_type) =>
-          rule_type === "translation_prompt" ? "翻译提示词" : "分析提示词",
+        get_rule_text: (_p, type) => (type === "translation_prompt" ? "翻译提示词" : ""),
+        get_asset_count: () => 2,
+        get_item_count: () => 5,
       }),
     );
-
-    const prompts = service.build_prompts_block(
-      "E:/demo/demo.lg",
-      service.get_all_meta("E:/demo/demo.lg"),
-    );
-
-    expect(prompts["translation"]).toEqual({
+    const meta = reader.get_all_meta("demo.lg");
+    const quality = reader.build_quality_block("demo.lg", meta);
+    expect(quality.text_preserve.mode).toBe(QualityRule.from_json("text_preserve").default_mode);
+    expect(quality.glossary.enabled).toBe(QualityRule.from_json("glossary").default_enabled);
+    expect(reader.build_prompts_block("demo.lg", meta)["translation"]).toEqual({
       revision: 4,
       enabled: true,
       text: "翻译提示词",
     });
+    expect(reader.build_manifest("demo.lg")["counts"]).toEqual({ files: 2, items: 5 });
   });
 
-  it("manifest 计数使用聚合读取，不扫描完整 item payload", () => {
-    const get_all_items = vi.fn(() => {
-      throw new Error("不应读取 items");
-    });
-    const service = new ProjectDataReader(
-      create_database_stub({ get_all_items, get_asset_count: () => 2, get_item_count: () => 5 }),
-    );
-
-    expect(service.build_manifest("E:/demo/demo.lg")["counts"]).toEqual({ files: 2, items: 5 });
-  });
-
-  it("按 id 读取 item 时只返回后端规范行 DTO", () => {
+  it("按 id 读取条目返回规范行 DTO", () => {
     const get_items_by_ids = vi.fn(() => [
       {
         id: 2,
@@ -159,18 +89,8 @@ describe("ProjectDataReader", () => {
         status: "NONE",
       },
     ]);
-    const service = new ProjectDataReader(
-      create_database_stub({
-        get_all_meta: () => ({
-          "project_runtime_revision.items": 7,
-          "project_runtime_revision.files": 3,
-          "proofreading_revision.proofreading": 5,
-        }),
-        get_items_by_ids,
-      }),
-    );
-
-    expect(service.build_item_records_by_ids("E:/demo/demo.lg", [2, 3])).toMatchObject([
+    const reader = new ProjectDataReader(stub_db({ get_items_by_ids }));
+    expect(reader.build_item_records_by_ids("demo.lg", [2, 3])).toMatchObject([
       {
         item_id: 2,
         file_path: "chapter02.txt",
@@ -181,6 +101,6 @@ describe("ProjectDataReader", () => {
         tag: "line",
       },
     ]);
-    expect(get_items_by_ids).toHaveBeenCalledWith("E:/demo/demo.lg", [2, 3]);
+    expect(get_items_by_ids).toHaveBeenCalledWith("demo.lg", [2, 3]);
   });
 });

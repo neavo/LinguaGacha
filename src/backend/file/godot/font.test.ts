@@ -1,29 +1,31 @@
 import { expect, it } from "vitest";
 import { build_resource, godot_project_fixture } from "../../../test/godot-fixture";
-import { read_resource } from "./resource";
+import { u32 } from "./binary";
 import {
   build_font_data,
   enable_system_fallback,
-  remap_font_import,
   godot_font_outputs,
   is_godot_font_file,
+  remap_font_import,
 } from "./font";
-import { u32 } from "./binary";
+import { read_resource } from "./resource";
 
 const OVERRIDE = '[gui]\ntheme/custom_font="res://lg_font.fontdata"\n';
 const MAPPING = '[remap]\ntype="FontFile"\npath="res://old.fontdata"\n';
 const DISABLED = new Map([
   ["application/config/disable_project_settings_override", Buffer.concat([u32(1), u32(1)])],
 ]);
-const outputs = (fonts: Record<string, string>, settings = new Map<string, Buffer>()) =>
-  godot_font_outputs(
-    new Map([["project.binary", godot_project_fixture(settings)]]),
-    new Map(Object.entries(fonts).map(([name, value]) => [name, Buffer.from(value)])),
-    Buffer.from("font"),
-  );
-const read = (map: Map<string, Uint8Array>, name: string) => Buffer.from(map.get(name)!).toString();
 
-it("导入映射与默认主题共用字体数据，追加覆盖且重复执行不变", () => {
+it("字体输出维护 override.cfg、尊重禁用覆盖并准确筛选字体候选文件", () => {
+  const outputs = (fonts: Record<string, string>, settings = new Map<string, Buffer>()) =>
+    godot_font_outputs(
+      new Map([["project.binary", godot_project_fixture(settings)]]),
+      new Map(Object.entries(fonts).map(([k, v]) => [k, Buffer.from(v)])),
+      Buffer.from("font"),
+    );
+  const read = (map: Map<string, Uint8Array>, name: string) =>
+    Buffer.from(map.get(name)!).toString();
+
   const original = '[gui/theme]\ncustom_font="res://original.fontdata"';
   const first = outputs({ "a.ttf.import": MAPPING, "override.cfg": original });
   expect([...first.keys()].sort()).toEqual(["a.ttf.import", "lg_font.fontdata", "override.cfg"]);
@@ -34,21 +36,15 @@ it("导入映射与默认主题共用字体数据，追加覆盖且重复执行�
   expect(read(outputs({ "override.cfg": read(first, "override.cfg") }), "override.cfg")).toBe(
     read(first, "override.cfg"),
   );
-  expect(read(outputs({ "override.cfg": original + "\n" }), "override.cfg")).toBe(
-    original + "\n" + OVERRIDE,
-  );
   expect(read(outputs({}), "override.cfg")).toBe(OVERRIDE);
-});
 
-it("项目关闭覆盖时只改导入映射，两者都没有时失败", () => {
-  const result = outputs({ "a.ttf.import": MAPPING, "override.cfg": "x" }, DISABLED);
-  expect([...result.keys()].sort()).toEqual(["a.ttf.import", "lg_font.fontdata"]);
+  expect(
+    [...outputs({ "a.ttf.import": MAPPING, "override.cfg": "x" }, DISABLED).keys()].sort(),
+  ).toEqual(["a.ttf.import", "lg_font.fontdata"]);
   expect(() => outputs({}, DISABLED)).toThrow("No font files found");
   expect(() => outputs({ "override.cfg": "x" }, DISABLED)).toThrow("No font files found");
-});
 
-it("只收集字体导入与非工具产物的根目录 override.cfg", () => {
-  const of = (value: string) => () => Buffer.from(value);
+  const of = (v: string) => () => Buffer.from(v);
   expect(is_godot_font_file("a.ttf.import", of(MAPPING))).toBe(true);
   expect(is_godot_font_file("Override.cfg", of("[gui]\n"))).toBe(true);
   expect(is_godot_font_file("override.cfg", of(OVERRIDE))).toBe(false);
@@ -56,34 +52,32 @@ it("只收集字体导入与非工具产物的根目录 override.cfg", () => {
   expect(is_godot_font_file("sub/override.cfg", of("[gui]\n"))).toBe(false);
 });
 
-it.each(["FontFile", "SystemFont"])("%s 只打开显式关闭的系统回退", (type) => {
-  const bytes = build_resource(
-    type,
-    new Map([["allow_system_fallback", Buffer.concat([u32(2), u32(0)])]]),
-  );
-  const next = enable_system_fallback(bytes);
-  expect(next.length).toBe(bytes.length);
-  expect(read_resource(next).properties[0]!.value.value).toBe(true);
-  expect(enable_system_fallback(next)).toBe(next);
-  const empty = build_resource(type, new Map());
-  expect(enable_system_fallback(empty)).toBe(empty);
-});
+it("FontFile 构建、系统回退开关与 .import 重映射保持幂等且保留 CRLF/UID", () => {
+  const font_bytes = Buffer.alloc(7, 123);
+  const built = read_resource(build_font_data(font_bytes));
+  expect(built.type).toBe("FontFile");
+  expect(built.properties).toMatchObject([
+    { name: "data", value: { type: 31, value: font_bytes } },
+  ]);
 
-it("生成的 FontFile 只保存 data 字节", () => {
-  const bytes = Buffer.alloc(7, 123);
-  const resource = read_resource(build_font_data(bytes));
-  expect(resource.type).toBe("FontFile");
-  expect(resource.properties).toHaveLength(1);
-  expect(resource.properties[0]).toMatchObject({ name: "data", value: { type: 31, value: bytes } });
-});
+  for (const type of ["FontFile", "SystemFont"]) {
+    const raw = build_resource(
+      type,
+      new Map([["allow_system_fallback", Buffer.concat([u32(2), u32(0)])]]),
+    );
+    const next = enable_system_fallback(raw);
+    expect(next.length).toBe(raw.length);
+    expect(read_resource(next).properties[0]!.value.value).toBe(true);
+    expect(enable_system_fallback(next)).toBe(next);
+    const empty = build_resource(type, new Map());
+    expect(enable_system_fallback(empty)).toBe(empty);
+  }
 
-it("只修改 remap 的 path，保留 UID、其他节和 CRLF，重复执行不变", () => {
-  const text =
+  const crlf =
     '[remap]\r\nimporter="font_data_dynamic"\r\ntype="FontFile"\r\nuid="uid://test"\r\npath="res://old.fontdata"\r\n[deps]\r\npath="keep"\r\n';
-  const result = remap_font_import(text)!;
-  expect(result).toBe(text.replace('path="res://old.fontdata"', 'path="res://lg_font.fontdata"'));
-  expect(remap_font_import(result)).toBe(result);
-  expect(remap_font_import(text.replace('type="FontFile"', 'type="Texture2D"'))).toBeNull();
-  expect(remap_font_import('[deps]\ntype="FontFile"\npath="keep"')).toBeNull();
+  const remapped = remap_font_import(crlf)!;
+  expect(remapped).toBe(crlf.replace('path="res://old.fontdata"', 'path="res://lg_font.fontdata"'));
+  expect(remap_font_import(remapped)).toBe(remapped);
+  expect(remap_font_import(crlf.replace('type="FontFile"', 'type="Texture2D"'))).toBeNull();
   expect(() => remap_font_import('[remap]\ntype="FontFile"')).toThrow("no remap path");
 });

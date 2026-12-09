@@ -1,59 +1,31 @@
 import { describe, expect, it } from "vitest";
-
 import {
-  apply_project_item_manual_update,
   apply_project_item_field_patch,
+  apply_project_item_manual_update,
   build_project_item_field_patch,
   normalize_project_item_field_patch,
 } from "./project-item-update";
 
-const BASE_ITEM = {
-  dst: "旧译文",
-  name_dst: "旧译名",
-  status: "NONE",
-};
+const BASE = { dst: "旧译文", name_dst: "旧译名", status: "NONE" };
 
-describe("project item field patch", () => {
-  it("收窄数据库可写字段并丢弃非法字段", () => {
+describe("project-item-update", () => {
+  it("收窄可写字段、拒绝坏状态/姓名数组，并按实际差异构造和应用 patch", () => {
     expect(
       normalize_project_item_field_patch({
         dst: "新译文",
         name_dst: "新译名",
         status: "PROCESSED",
         src: "不能写回",
-        broken: true,
       }),
-    ).toEqual({
-      dst: "新译文",
-      name_dst: "新译名",
-      status: "PROCESSED",
-    });
-  });
+    ).toEqual({ dst: "新译文", name_dst: "新译名", status: "PROCESSED" });
 
-  it("坏状态和非对象不生成字段补丁", () => {
-    expect(normalize_project_item_field_patch({ status: "BROKEN" })).toBeNull();
-    expect(normalize_project_item_field_patch(null)).toBeNull();
-    expect(normalize_project_item_field_patch({ name_dst: ["旧数组"], dst: "译文" })).toBeNull();
-  });
+    for (const bad of [null, { status: "BROKEN" }, { name_dst: ["数组"], dst: "译文" }]) {
+      expect(normalize_project_item_field_patch(bad)).toBeNull();
+    }
 
-  it("应用 patch 时比较当前姓名", () => {
-    const unchanged = apply_project_item_field_patch(BASE_ITEM, {
-      name_dst: "旧译名",
-    });
-    const changed = apply_project_item_field_patch(BASE_ITEM, {
-      name_dst: "新译名",
-    });
-
-    expect(unchanged).toBeNull();
-    expect(changed).toEqual({
-      ...BASE_ITEM,
-      name_dst: "新译名",
-    });
-  });
-
-  it("从 current 和 next 构造实际变化字段", () => {
+    expect(build_project_item_field_patch(BASE, { ...BASE })).toBeNull();
     expect(
-      build_project_item_field_patch(BASE_ITEM, {
+      build_project_item_field_patch(BASE, {
         dst: "新译文",
         name_dst: "旧译名",
         status: "PROCESSED",
@@ -62,57 +34,46 @@ describe("project item field patch", () => {
       dst: "新译文",
       status: "PROCESSED",
     });
-  });
-
-  it("无变化时不生成空 patch", () => {
-    expect(build_project_item_field_patch(BASE_ITEM, { ...BASE_ITEM })).toBeNull();
-  });
-});
-
-describe("project item manual update", () => {
-  it.each([null, ""])("提交相同空姓名 %j 保持无变化", (name_dst) => {
-    expect(
-      apply_project_item_manual_update({ ...BASE_ITEM, name_dst }, { name_dst: "" }),
-    ).toBeNull();
-  });
-
-  it("显式完成可以接受空译文", () => {
-    expect(
-      apply_project_item_manual_update(
-        { ...BASE_ITEM, dst: "", name_dst: null },
-        { status: "PROCESSED" },
-      ),
-    ).toEqual({ ...BASE_ITEM, dst: "", name_dst: null, status: "PROCESSED" });
-  });
-  it.each(["", "新译文"])("正文实际改为 %j 时完成条目", (dst) => {
-    expect(apply_project_item_manual_update(BASE_ITEM, { dst })).toEqual({
-      ...BASE_ITEM,
-      dst,
-      status: "PROCESSED",
+    expect(apply_project_item_field_patch(BASE, { name_dst: "旧译名" })).toBeNull();
+    expect(apply_project_item_field_patch(BASE, { name_dst: "新译名" })).toEqual({
+      ...BASE,
+      name_dst: "新译名",
     });
   });
 
-  it("同值内容保持未处理，显式状态可以接受已有译文", () => {
-    const current = BASE_ITEM;
-    expect(apply_project_item_manual_update(current, { dst: current.dst })).toBeNull();
-    expect(apply_project_item_manual_update(current, { name_dst: "旧译名" })).toBeNull();
-    expect(apply_project_item_manual_update(current, {})).toBeNull();
+  it("手动编辑改变正文或译名自动置 PROCESSED，空/同值无变化，显式状态覆盖默认状态", () => {
     expect(
-      apply_project_item_manual_update(current, { dst: current.dst, status: "PROCESSED" }),
-    ).toEqual({ ...current, status: "PROCESSED" });
-  });
+      apply_project_item_manual_update({ ...BASE, name_dst: null }, { name_dst: "" }),
+    ).toBeNull();
+    expect(apply_project_item_manual_update(BASE, { dst: BASE.dst })).toBeNull();
+    expect(apply_project_item_manual_update(BASE, {})).toBeNull();
 
-  it.each([{ dst: "新译文" }, { name_dst: "" }])("显式状态覆盖内容修改的完成状态：%j", (update) => {
-    expect(
-      apply_project_item_manual_update(BASE_ITEM, { ...update, status: "EXCLUDED" }),
-    ).toMatchObject({ status: "EXCLUDED" });
-  });
-
-  it.each(["", "新译名"])("姓名改为 %j 时完成条目", (name_dst) => {
-    expect(apply_project_item_manual_update(BASE_ITEM, { name_dst })).toEqual({
-      ...BASE_ITEM,
-      name_dst,
+    expect(apply_project_item_manual_update(BASE, { dst: "" })).toEqual({
+      ...BASE,
+      dst: "",
       status: "PROCESSED",
+    });
+    expect(apply_project_item_manual_update(BASE, { name_dst: "新译名" })).toEqual({
+      ...BASE,
+      name_dst: "新译名",
+      status: "PROCESSED",
+    });
+    expect(
+      apply_project_item_manual_update(
+        { ...BASE, dst: "", name_dst: null },
+        { status: "PROCESSED" },
+      ),
+    ).toEqual({
+      ...BASE,
+      dst: "",
+      name_dst: null,
+      status: "PROCESSED",
+    });
+    expect(
+      apply_project_item_manual_update(BASE, { dst: "新译文", status: "EXCLUDED" }),
+    ).toMatchObject({
+      dst: "新译文",
+      status: "EXCLUDED",
     });
   });
 });

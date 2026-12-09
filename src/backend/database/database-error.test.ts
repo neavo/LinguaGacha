@@ -3,7 +3,7 @@ import { AppError } from "../../shared/error";
 import { database_error } from "./database-error";
 
 describe("database_error", () => {
-  it("扩展忙码保留原码，内部锁错误保留故障语义", () => {
+  it("按 SQLite 扩展码映射业务错误，保留已有业务错误且不按消息猜测锁冲突", () => {
     for (const [errcode, code] of [
       [5, "database.busy"],
       [517, "database.busy"],
@@ -21,12 +21,9 @@ describe("database_error", () => {
         },
       });
     }
-  });
-
-  it("已有业务错误保持身份，普通异常不按消息猜测锁冲突", () => {
     const expected = new AppError("request.validation_failed");
-    expect(database_error(expected, "project.lg", "operation")).toBe(expected);
-    expect(database_error(new Error("database is locked"), "project.lg", "operation").code).toBe(
+    expect(database_error(expected, "project.lg", "op")).toBe(expected);
+    expect(database_error(new Error("database is locked"), "project.lg", "op").code).toBe(
       "runtime.internal_invariant",
     );
   });

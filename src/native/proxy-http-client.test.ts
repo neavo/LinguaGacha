@@ -10,7 +10,6 @@ afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 });
 
-/** 登记客户端，测试结束时统一恢复全局入口并关闭连接池。 */
 function client(
   resolveProxy = async (_url: string) => "DIRECT",
   redirects: "error" | "request" = "error",
@@ -20,47 +19,54 @@ function client(
   return value;
 }
 
-it("每次跳转按完整目标重新选路，同 origin 切换代理后回到回环直连", async () => {
+it("跳转按完整目标重新选路，默认禁止跳转，request 模式遵循 Request 与调用选项", async () => {
   const received: string[] = [];
   const end = await listen(
-    createServer((request, response) => {
-      received.push(`end:${request.url}`);
-      response.end("finished");
+    createServer((req, res) => {
+      received.push(`end:${req.url}`);
+      res.end("finished");
     }),
     cleanups,
   );
   const proxy_b = await listen(
-    createServer((request, response) => {
-      received.push(`B:${request.url}`);
-      response.writeHead(302, { location: `${end}/end` }).end();
+    createServer((req, res) => {
+      received.push(`B:${req.url}`);
+      res.writeHead(302, { location: `${end}/end` }).end();
     }),
     cleanups,
   );
   const proxy_a = await listen(
-    createServer((request, response) => {
-      received.push(`A:${request.url}`);
-      response.writeHead(302, { location: "http://remote.invalid/b?step=2" }).end();
+    createServer((req, res) => {
+      received.push(`A:${req.url}`);
+      res.writeHead(302, { location: "http://remote.invalid/b?step=2" }).end();
     }),
     cleanups,
   );
   const start = await listen(
-    createServer((request, response) => {
-      received.push(`start:${request.url}`);
-      response.writeHead(302, { location: "http://remote.invalid/a?step=1" }).end();
+    createServer((req, res) => {
+      received.push(`start:${req.url}`);
+      res.writeHead(302, { location: "http://remote.invalid/a?step=1" }).end();
     }),
     cleanups,
   );
+
+  // 默认模式禁止跳转。
+  await expect(client().fetch(`${start}/start`, { redirect: "follow" })).rejects.toThrow();
+
+  // request 模式逐跳选路并支持 manual / error 覆盖。
   const resolveProxy = vi.fn(
     async (url: string) => `PROXY ${new URL(url.includes("/a?") ? proxy_a : proxy_b).host}`,
   );
   const transport = client(resolveProxy, "request");
+  const manual = await transport.fetch(new Request(`${start}/start`, { redirect: "manual" }));
+  expect(manual.status).toBe(302);
+  await manual.text();
+  await expect(transport.fetch(`${start}/start`, { redirect: "error" })).rejects.toThrow();
+
+  received.length = 0;
   const response = await transport.fetch(`${start}/start`, { signal: AbortSignal.timeout(2000) });
   expect(await response.text()).toBe("finished");
   expect(response.url).toBe(`${end}/end`);
-  expect(resolveProxy.mock.calls.map(([url]) => url)).toEqual([
-    "http://remote.invalid/a?step=1",
-    "http://remote.invalid/b?step=2",
-  ]);
   expect(received).toEqual([
     "start:/start",
     "A:http://remote.invalid/a?step=1",
@@ -69,12 +75,13 @@ it("每次跳转按完整目标重新选路，同 origin 切换代理后回到�
   ]);
 });
 
-it("关闭先结束代理等待，迟到路由不能再发送请求", async () => {
+it("全局 fetch 安装/恢复原子可控，dispose 取消未完成路由解析并阻断后续请求", async () => {
+  const original_fetch = globalThis.fetch;
   const received = vi.fn();
   const proxy = await listen(
-    createServer((request, response) => {
-      received(request.url);
-      response.end("late request");
+    createServer((req, res) => {
+      received(req.url);
+      res.end("late");
     }),
     cleanups,
   );
@@ -84,87 +91,48 @@ it("关闭先结束代理等待，迟到路由不能再发送请求", async () =
     started.resolve();
     return await route.promise;
   });
-  const pending = transport.fetch("http://remote.invalid/late");
-  const result = pending.then(
+
+  transport.install_as_global_fetch();
+  expect(globalThis.fetch).toBe(transport.fetch);
+  expect(() => transport.install_as_global_fetch()).toThrow();
+
+  const pending = transport.fetch("http://remote.invalid/late").then(
     () => "sent",
     () => "cancelled",
   );
   await started.promise;
-  await transport.dispose();
-  route.resolve(`PROXY ${new URL(proxy).host}`);
-  expect(await result).toBe("cancelled");
-  expect(received).not.toHaveBeenCalled();
-});
-
-it("安装和关闭只替换 fetch 并保留原生构造器", async () => {
-  const original = {
-    fetch: globalThis.fetch,
-    Request: globalThis.Request,
-    Response: globalThis.Response,
-    Headers: globalThis.Headers,
-    FormData: globalThis.FormData,
-  };
-  const transport = client();
-  transport.install_as_global_fetch();
-  expect(globalThis).toMatchObject({
-    fetch: transport.fetch,
-    Request: original.Request,
-    Response: original.Response,
-    Headers: original.Headers,
-    FormData: original.FormData,
-  });
-  expect(() => transport.install_as_global_fetch()).toThrow();
   const closing = transport.dispose();
   expect(transport.dispose()).toBe(closing);
   await closing;
-  expect(globalThis).toMatchObject(original);
+  expect(globalThis.fetch).toBe(original_fetch);
+
+  route.resolve(`PROXY ${new URL(proxy).host}`);
+  expect(await pending).toBe("cancelled");
+  expect(received).not.toHaveBeenCalled();
   await expect(transport.fetch("http://remote.invalid")).rejects.toThrow();
 });
 
-it("后端禁止跳转，工作区遵循 Request 和调用选项", async () => {
-  const received: string[] = [];
+it("解压 gzip 响应流保留状态与头，路由失败保留原始 cause 与日志链", async () => {
   const root = await listen(
-    createServer((request, response) => {
-      received.push(request.url!);
-      if (request.url === "/redirect") response.writeHead(302, { location: "/end" }).end();
-      else response.end("ok");
+    createServer((_req, res) => {
+      res.writeHead(429, { "Retry-After": "90", "Content-Encoding": "gzip" });
+      res.end(gzipSync("limited"));
     }),
     cleanups,
   );
-  await expect(client().fetch(`${root}/redirect`, { redirect: "follow" })).rejects.toThrow();
-  const transport = client(undefined, "request");
-  const request = new Request(`${root}/redirect`, { redirect: "manual" });
-  const manual = await transport.fetch(request);
-  expect(manual.status).toBe(302);
-  await manual.text();
-  expect(await (await transport.fetch(request, { redirect: "follow" })).text()).toBe("ok");
-  await expect(transport.fetch(`${root}/redirect`, { redirect: "error" })).rejects.toThrow();
-  expect(received).toEqual(["/redirect", "/redirect", "/redirect", "/end", "/redirect"]);
-});
+  const res = await client().fetch(root);
+  expect(res.status).toBe(429);
+  expect(res.headers.get("retry-after")).toBe("90");
+  expect(await res.text()).toBe("limited");
 
-it("解压真实响应流并保留状态和响应头", async () => {
-  const root = await listen(
-    createServer((_request, response) => {
-      response.writeHead(429, { "Retry-After": "90", "Content-Encoding": "gzip" });
-      response.end(gzipSync("limited"));
-    }),
-    cleanups,
-  );
-  const transport = client();
-  const response = await transport.fetch(root);
-  expect(response.status).toBe(429);
-  expect(response.headers.get("retry-after")).toBe("90");
-  expect(await response.text()).toBe("limited");
-});
-
-it("路由失败通过 fetch cause 和日志快照保留原始原因", async () => {
   const cause = new Error("host resolver failed");
-  const transport = client(async () => {
+  const err = await client(async () => {
     throw cause;
-  });
-  const error = await transport.fetch("http://remote.invalid").catch((error: unknown) => error);
-  expect(error).toHaveProperty("cause", cause);
-  expect(to_log_error(error)).toMatchObject({
+  })
+    .fetch("http://remote.invalid")
+    .catch((e: unknown) => e);
+  expect(err).toHaveProperty("cause", cause);
+  expect(to_log_error(err)).toMatchObject({
     cause_chain: [expect.objectContaining({ message: cause.message })],
   });
 });

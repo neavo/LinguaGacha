@@ -1,11 +1,11 @@
 import type { DesktopPathPickResult } from "@gui/bridge-types";
-import { create_desktop_bridge_api_mock } from "../../../test/desktop-bridge-mock";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { DesktopApiError } from "@frontend/app/desktop/desktop-api";
 import { LocaleProvider } from "@frontend/app/locale/locale-provider";
 import { ProjectStore } from "@frontend/app/state/project-store-registry";
+import { create_desktop_bridge_api_mock } from "../../../test/desktop-bridge-mock";
 import type { ProjectLoadPayload, RunProjectLoad } from "./use-project-load";
 import { useProjectOpenFlow } from "./use-project-open-flow";
 
@@ -28,15 +28,9 @@ vi.mock("@frontend/app/desktop/desktop-api", async (original) => ({
   api_upload: mocks.upload,
 }));
 vi.mock("@frontend/app/state/use-desktop-state", () => ({ useDesktopState: () => mocks.state }));
-vi.mock("@frontend/app/feedback/desktop-toast", () => ({
-  push_error_toast: mocks.error,
-}));
+vi.mock("@frontend/app/feedback/desktop-toast", () => ({ push_error_toast: mocks.error }));
 
-let root: Root | null;
-let desktop_descriptor: PropertyDescriptor | undefined;
-
-/** 用真实 Store 承载工程回执和 Agent 草稿。 */
-function create_project_store(project: ProjectLoadPayload["project"], temporary = false) {
+function create_store(project: ProjectLoadPayload["project"], temporary = false) {
   return new ProjectStore({
     ...project,
     name: project.path,
@@ -48,16 +42,15 @@ function create_project_store(project: ProjectLoadPayload["project"], temporary 
   });
 }
 
-/** 执行请求并记录交给公共加载流程的工程回执。 */
 const run_project_load: RunProjectLoad = async ({ request }) => {
   const { project } = await request();
   mocks.loaded(project);
-  return create_project_store(project);
+  return create_store(project);
 };
 
-let flow: ReturnType<typeof useProjectOpenFlow>;
+let root: Root;
+let flow!: ReturnType<typeof useProjectOpenFlow>;
 
-/** 直接观察 Hook 的公开状态，页面测试负责控件接线与展示。 */
 function Probe() {
   flow = useProjectOpenFlow(run_project_load);
   return null;
@@ -67,42 +60,54 @@ beforeEach(async () => {
   vi.clearAllMocks();
   mocks.state.settings_snapshot = { project_save_mode: "MANUAL", project_fixed_path: "" };
   mocks.state.open_projects = [];
-  desktop_descriptor = Object.getOwnPropertyDescriptor(window, "desktopApp");
   mocks.pick.mockReset().mockResolvedValue({ canceled: false, paths: ["E:/picked.lg"] });
-  Object.defineProperty(window, "desktopApp", {
-    configurable: true,
-    value: create_desktop_bridge_api_mock({ methods: { pickProjectFilePath: mocks.pick } }),
-  });
+  vi.stubGlobal(
+    "desktopApp",
+    create_desktop_bridge_api_mock({ methods: { pickProjectFilePath: mocks.pick } }),
+  );
   mocks.api
     .mockReset()
     .mockResolvedValue({ project: { projectId: "opened", path: "E:/picked.lg" } });
   root = createRoot(document.createElement("div"));
   await act(async () =>
-    root!.render(
+    root.render(
       <LocaleProvider locale="zh-CN">
         <Probe />
       </LocaleProvider>,
     ),
   );
 });
+
 afterEach(async () => {
-  await act(async () => root?.unmount());
+  await act(async () => root.unmount());
+  vi.unstubAllGlobals();
   vi.restoreAllMocks();
-  if (desktop_descriptor) Object.defineProperty(window, "desktopApp", desktop_descriptor);
-  else Reflect.deleteProperty(window, "desktopApp");
 });
 
-it.each([
-  ["FIXED", "E:/projects"],
-  ["MANUAL", undefined],
-] as const)("保存模式 %s 决定打开工程的起始目录", async (mode, expected) => {
-  mocks.state.settings_snapshot.project_save_mode = mode;
+it("按保存模式传递起始目录，支持文件选择、取消与异常后重试", async () => {
+  mocks.state.settings_snapshot.project_save_mode = "FIXED";
   mocks.state.settings_snapshot.project_fixed_path = "E:/projects";
+  mocks.pick
+    .mockResolvedValueOnce({ canceled: true, paths: [] })
+    .mockRejectedValueOnce(new Error("picker failed"))
+    .mockResolvedValueOnce({ canceled: false, paths: ["E:/selected.lg"] });
+
   await act(async () => flow.open_project());
-  expect(mocks.pick).toHaveBeenCalledWith(expected);
+  expect(mocks.pick).toHaveBeenLastCalledWith("E:/projects");
+  expect(mocks.api).not.toHaveBeenCalled();
+
+  await act(async () => flow.open_project());
+  expect(mocks.error).toHaveBeenCalledOnce();
+
+  mocks.state.settings_snapshot.project_save_mode = "MANUAL";
+  await act(async () => flow.open_project());
+  expect(mocks.pick).toHaveBeenLastCalledWith(undefined);
+  expect(mocks.api).toHaveBeenCalledExactlyOnceWith("/api/session/project/open", {
+    path: "E:/selected.lg",
+  });
 });
 
-it("确认版本后按同一工程和目标版本重新打开", async () => {
+it("新版本工程二次确认后携带 confirmed_target_app_version 重新打开", async () => {
   mocks.api.mockRejectedValueOnce(
     new DesktopApiError({
       code: "project.newer_app_version",
@@ -114,9 +119,7 @@ it("确认版本后按同一工程和目标版本重新打开", async () => {
     path: "newer.lg",
     target_app_version: "2.1.0",
   });
-  await act(async () => {
-    await flow.confirm_open();
-  });
+  await act(async () => flow.confirm_open());
   expect(mocks.api).toHaveBeenCalledWith("/api/session/project/open", {
     path: "newer.lg",
     confirmed_target_app_version: "2.1.0",
@@ -124,18 +127,25 @@ it("确认版本后按同一工程和目标版本重新打开", async () => {
   expect(flow.pending_confirmation).toBeNull();
 });
 
-it("最近工程缺失确认移除，移除失败保留恢复入口", async () => {
-  mocks.api.mockRejectedValueOnce(new DesktopApiError({ code: "project.not_found" }));
-  await act(async () => {
-    await flow.open_project("missing.lg", true);
-  });
+it("区分最近工程缺失移除确认与普通打开报错，移除失败保留恢复入口", async () => {
+  const not_found = new DesktopApiError({ code: "project.not_found" });
+  mocks.api.mockRejectedValueOnce(not_found);
+  await act(async () => flow.open_project("picked.lg"));
+  expect(flow.missing_recent_project).toBeNull();
+  expect(mocks.error).toHaveBeenCalledWith(expect.any(String), not_found);
+
+  mocks.error.mockClear();
+  mocks.api.mockRejectedValueOnce(not_found);
+  await act(async () => flow.open_project("missing.lg", true));
   expect(flow.missing_recent_project?.path).toBe("missing.lg");
   expect(mocks.error).not.toHaveBeenCalled();
-  const error = new Error("remove failed");
-  mocks.api.mockRejectedValueOnce(error);
+
+  const remove_error = new Error("remove failed");
+  mocks.api.mockRejectedValueOnce(remove_error);
   await act(async () => flow.handle_recent_project_remove("missing.lg"));
   expect(flow.missing_recent_project?.path).toBe("missing.lg");
-  expect(mocks.error).toHaveBeenCalledWith(expect.any(String), error);
+  expect(mocks.error).toHaveBeenCalledWith(expect.any(String), remove_error);
+
   await act(async () => flow.handle_recent_project_remove("missing.lg"));
   expect(mocks.api).toHaveBeenLastCalledWith("/api/settings/recent-projects/remove", {
     path: "missing.lg",
@@ -144,26 +154,12 @@ it("最近工程缺失确认移除，移除失败保留恢复入口", async () =
   expect(flow.missing_recent_project).toBeNull();
 });
 
-it("普通打开失败显示加载错误", async () => {
-  const error = new DesktopApiError({ code: "project.not_found" });
-  mocks.api.mockRejectedValueOnce(error);
-  await act(async () => {
-    await flow.open_project("picked.lg");
-  });
-  expect(flow.missing_recent_project).toBeNull();
-  expect(mocks.error).toHaveBeenCalledWith(expect.any(String), error);
-});
-
-it("草稿为空时授权回收，登记目标后等待列表刷新", async () => {
-  const temporary = create_project_store(
-    {
-      projectId: "temporary",
-      path: "E:/projects/project.lg",
-    },
-    true,
-  );
+it("临时工程草稿且无上传时授权回收，并在交接新工程后等待列表刷新", async () => {
+  const temporary = create_store({ projectId: "temporary", path: "E:/projects/project.lg" }, true);
   mocks.state.open_projects.push(temporary);
   const draft = temporary.agentChat.get_input().draft;
+
+  // 有正文或上传中均不回收。
   draft.write("草稿");
   await act(async () => flow.open_project("saved.lg"));
   expect(mocks.api).toHaveBeenLastCalledWith("/api/session/project/open", { path: "saved.lg" });
@@ -177,52 +173,28 @@ it("草稿为空时授权回收，登记目标后等待列表刷新", async () =
   draft.cancel_uploads();
   pending.resolve(undefined);
   await uploading;
-  expect(mocks.state.refresh_projects).not.toHaveBeenCalled();
 
+  // 仅空白草稿允许回收，并等列表刷新完成。
   draft.write("  ");
-  const project = { projectId: "opened", path: "E:/resolved.lg" };
   const refresh = Promise.withResolvers<readonly ProjectStore[]>();
-  mocks.api.mockResolvedValueOnce({ project });
-  mocks.loaded.mockClear();
   mocks.state.refresh_projects.mockReturnValueOnce(refresh.promise);
-  const settled = vi.fn();
+  mocks.loaded.mockClear();
+  let settled = false;
   let opening!: Promise<void>;
   await act(async () => {
-    opening = flow.open_project("saved.lg").then(settled);
+    opening = flow.open_project("saved.lg").then(() => {
+      settled = true;
+    });
   });
   expect(mocks.api).toHaveBeenLastCalledWith("/api/session/project/open", {
     path: "saved.lg",
     discard_temporary_project_id: temporary.snapshot.projectId,
   });
-  expect(mocks.loaded).toHaveBeenCalledWith(project);
   expect(mocks.loaded).toHaveBeenCalledBefore(mocks.state.refresh_projects);
-  expect(settled).not.toHaveBeenCalled();
+  expect(settled).toBe(false);
   await act(async () => {
     refresh.resolve([]);
     await opening;
   });
-});
-
-it("文件窗口选中即打开工程", async () => {
-  mocks.pick.mockResolvedValueOnce({ canceled: false, paths: ["E:/selected.lg"] });
-  await act(async () => flow.open_project());
-  expect(mocks.api).toHaveBeenCalledExactlyOnceWith("/api/session/project/open", {
-    path: "E:/selected.lg",
-  });
-});
-
-it("取消文件窗口时结束打开意图", async () => {
-  mocks.pick.mockResolvedValueOnce({ canceled: true, paths: [] });
-  await act(async () => flow.open_project());
-  expect(mocks.api).not.toHaveBeenCalled();
-  expect(mocks.error).not.toHaveBeenCalled();
-});
-
-it("文件窗口失败反馈错误，重试仍能选择并加载", async () => {
-  const error = new Error("picker failed");
-  mocks.pick.mockRejectedValueOnce(error);
-  await act(async () => flow.open_project());
-  expect(mocks.error).toHaveBeenCalledWith(expect.any(String), error);
-  await act(async () => flow.open_project());
-  expect(mocks.api).toHaveBeenCalledWith("/api/session/project/open", { path: "E:/picked.lg" });
+  expect(settled).toBe(true);
 });

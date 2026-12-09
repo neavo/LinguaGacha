@@ -4,318 +4,13 @@ import type {
   TextQualitySnapshot,
 } from "../../../../shared/text/text-processing";
 import { TranslationPostPipeline } from "./translation-post-pipeline";
-import {
-  TranslationPrePipeline,
-  type TranslationPrePipelineContext,
-} from "./translation-pre-pipeline";
+import { TranslationPrePipeline } from "./translation-pre-pipeline";
 
-describe("TranslationPostPipeline", () => {
-  it.each([
-    ["<b>你好</b>", "<b>你好</b>"],
-    ["你好", "你好"],
-    ["<b><b>你好</b></b>", "<b>你好</b>"],
-  ])("按完整请求中的保护段处理模型响应：%s", (response, expected) => {
-    const { pre, post } = create_pipeline_pair(
-      create_config(),
-      create_quality_snapshot({
-        text_preserve_mode: "custom",
-        text_preserve_entries: [{ src: "<[^>]+>", info: "" }],
-      }),
-    );
-    const context = pre.process_item({ src: "<b>hello</b>", text_type: "TXT" });
-
-    expect(process_text(post, context, [response])).toBe(expected);
-  });
-
-  it("译前和译后替换覆盖首尾保护段", () => {
-    const { pre, post } = create_pipeline_pair(
-      create_config(),
-      create_quality_snapshot({
-        text_preserve_mode: "custom",
-        text_preserve_entries: [{ src: "<[^>]+>", info: "" }],
-        pre_replacement_enable: true,
-        pre_replacement_entries: [{ src: "A", dst: "B", regex: false, case_sensitive: true }],
-        post_replacement_enable: true,
-        post_replacement_entries: [{ src: "B", dst: "C", regex: false, case_sensitive: true }],
-      }),
-    );
-    const context = pre.process_item({ src: "<A>hello</A>", text_type: "TXT" });
-
-    expect(context.request_item?.text_src).toBe("<B>hello</B>");
-    expect(process_text(post, context, ["<B>你好</B>"])).toBe("<C>你好</C>");
-  });
-
-  it("使用包含保护段的源文恢复标点和圆圈数字", () => {
-    const { pre, post } = create_pipeline_pair(
-      create_config(),
-      create_quality_snapshot({
-        text_preserve_mode: "custom",
-        text_preserve_entries: [{ src: "\\\\n\\[\\d+\\]", info: "" }],
-      }),
-    );
-    const context = pre.process_item({
-      src: "  \\n[7]「①」\\n[8]  ",
-      text_type: "TXT",
-    });
-
-    expect(process_text(post, context, ['\\n[7]"1"\\n[8]'])).toBe("  \\n[7]「①」\\n[8]  ");
-  });
-
-  it.each([
-    ["line\n \n<skip>", "ok\n模型改写空行\n<changed>", "ok\n \n<skip>"],
-    ["\r\n「…………」\r\n", "模型改写\n成其他行数", "\r\n「…………」\r\n"],
-    ["<skip>", "模型改写\n成其他行数", "<skip>"],
-  ])("按译前保留状态恢复正文与原始换行：%j", (src, translation, expected) => {
-    const { pre, post } = create_pipeline_pair(
-      create_config(),
-      create_quality_snapshot({
-        text_preserve_mode: "custom",
-        text_preserve_entries: [{ src: "<[^>]+>", info: "" }],
-      }),
-    );
-    const context = pre.process_item({
-      src,
-      name_src: "Alice",
-      text_type: "TXT",
-    });
-
-    const result = post.process_item(context, {
-      request_id: 0,
-      text_dst: translation,
-      actor_dst: "爱丽丝",
-    });
-
-    expect(result.dst).toBe(expected);
-  });
-
-  it("译后会移除模型额外添加的头尾空白再恢复原始空白", () => {
-    const { pre, post } = create_pipeline_pair(
-      create_config(),
-      create_quality_snapshot({ text_preserve_mode: "off" }),
-    );
-    const context = pre.process_item({
-      src: "  line  ",
-      text_type: "TXT",
-    });
-
-    const result = process_text(post, context, ["  ok  "]);
-
-    expect(result).toBe("  ok  ");
-  });
-
-  it("混合多行文本保留模型标签并恢复空白", () => {
-    const { pre, post } = create_pipeline_pair(
-      create_config(),
-      create_quality_snapshot({
-        text_preserve_mode: "custom",
-        text_preserve_entries: [{ src: "<[^>]+>", info: "" }],
-      }),
-    );
-
-    const context = pre.process_item({
-      src: "  <b>one</b>  \n\n  two  ",
-      name_src: "Alice",
-      text_type: "TXT",
-    });
-    const result = process_text(post, context, ["<b>uno</b>", "", "dos"]);
-
-    expect(result).toBe("  <b>uno</b>  \n\n  dos  ");
-  });
-
-  it("译后替换按质量快照开关执行", () => {
-    const { pre, post } = create_pipeline_pair(
-      create_config(),
-      create_quality_snapshot({
-        text_preserve_mode: "off",
-        post_replacement_enable: true,
-        post_replacement_entries: [
-          {
-            src: "u",
-            dst: "U",
-            regex: false,
-            case_sensitive: true,
-          },
-        ],
-      }),
-    );
-
-    const context = pre.process_item({
-      src: "  foo  \nbar",
-      text_type: "TXT",
-    });
-    const result = process_text(post, context, ["a u", "b u"]);
-
-    expect(result).toBe("  a U  \nb U");
-  });
-
-  it("在译后处理末尾恢复正文和姓名中的临时引用", () => {
-    const { pre, post } = create_pipeline_pair(create_config(), create_quality_snapshot());
-    const context = pre.process_item({
-      src: "查看 https://example.com/guide",
-      name_src: "Alice data:image/png;base64,AAAA",
-      text_type: "TXT",
-    });
-
-    const result = post.process_item(context, {
-      request_id: 0,
-      text_dst: "请看 lg-uri/1",
-      actor_dst: "爱丽丝 lg-uri/0",
-    });
-
-    expect(result).toEqual({
-      dst: "请看 https://example.com/guide",
-      name_dst: "爱丽丝 data:image/png;base64,AAAA",
-    });
-  });
-
-  it("译前和译后替换不改写临时引用", () => {
-    const { pre, post } = create_pipeline_pair(
-      create_config(),
-      create_quality_snapshot({
-        pre_replacement_enable: true,
-        pre_replacement_entries: [{ src: "uri", dst: "URI", regex: false, case_sensitive: true }],
-        post_replacement_enable: true,
-        post_replacement_entries: [{ src: "uri", dst: "URI", regex: false, case_sensitive: true }],
-      }),
-    );
-    const context = pre.process_item({
-      src: "uri https://example.com",
-      text_type: "TXT",
-    });
-
-    expect(context.request_item?.text_src).toBe("URI lg-uri/0");
-    expect(process_text(post, context, ["uri lg-uri/0"])).toBe("URI https://example.com");
-  });
-
-  it("混合姓名请求不会把无姓名源行的模型 actor 写回姓名", () => {
-    const { pre, post } = create_pipeline_pair(create_config(), create_quality_snapshot());
-    const context = pre.process_item(
-      {
-        src: "hello",
-        text_type: "TXT",
-      },
-      0,
-      2,
-    );
-
-    const result = post.process_item(context, { request_id: 2, text_dst: "hi", actor_dst: "旁白" });
-
-    expect(result).toEqual({ dst: "hi" });
-  });
-
-  it("组合应用代码和数字修复后返回最终译文", () => {
-    const { pre, post } = create_pipeline_pair(
-      create_config(),
-      create_quality_snapshot({
-        text_preserve_mode: "custom",
-        text_preserve_entries: [{ src: "<[^>]+>", info: "" }],
-      }),
-    );
-    const context = pre.process_item({ src: "A<1>①", text_type: "TXT" });
-
-    expect(process_text(post, context, ["B<x><1>1"])).toBe("B<1>①");
-  });
-
-  it("保护段使用模型源文，数字形式使用恢复源文", () => {
-    const { pre, post } = create_pipeline_pair(
-      create_config(),
-      create_quality_snapshot({
-        text_preserve_mode: "custom",
-        text_preserve_entries: [{ src: "<[^>]+>", info: "" }],
-        pre_replacement_enable: true,
-        pre_replacement_entries: [{ src: "①", dst: "<Q>1", regex: false, case_sensitive: true }],
-      }),
-    );
-    const context = pre.process_item({ src: "甲①", text_type: "TXT" });
-
-    expect(process_text(post, context, ["译<Q>1"])).toBe("译<Q>①");
-  });
-
-  it("行数不一致时不执行缺少逐行证据的自动恢复", () => {
-    const { pre, post } = create_pipeline_pair(create_config(), create_quality_snapshot());
-    const context = pre.process_item({ src: "甲①\n乙②", text_type: "TXT" });
-
-    const result = post.process_item(context, { request_id: 0, text_dst: "1", actor_dst: null });
-
-    expect(result.dst).toBe("1");
-  });
-
-  it("行数不一致时仍按 Item 恢复临时引用", () => {
-    const { pre, post } = create_pipeline_pair(create_config(), create_quality_snapshot());
-    const context = pre.process_item({
-      src: "第一行 https://example.com\n第二行",
-      text_type: "TXT",
-    });
-
-    const result = post.process_item(context, {
-      request_id: 0,
-      text_dst: "合并 lg-uri/0",
-      actor_dst: null,
-    });
-
-    expect(result.dst).toBe("合并 https://example.com");
-  });
-
-  it("保留模型返回的语言字符并交给校对判断", () => {
-    const cases = [
-      { source_language: "JA", dst: "AっB", expected: "AっB" },
-      { source_language: "KO", dst: "A뿅B", expected: "A뿅B" },
-      { source_language: "EN", dst: "AっB뿅C", expected: "AっB뿅C" },
-    ] as const;
-
-    for (const { source_language, dst, expected } of cases) {
-      const { pre, post } = create_pipeline_pair(
-        create_config({ source_language }),
-        create_quality_snapshot(),
-      );
-      const context = pre.process_item({ src: "source", text_type: "TXT" });
-
-      expect(process_text(post, context, [dst])).toBe(expected);
-    }
-  });
-});
-
-/**
- * 构造译前和译后 pipeline，确保同一用例共享同一批配置快照。
- */
-function create_pipeline_pair(config: TextProcessingConfig, quality_snapshot: TextQualitySnapshot) {
-  return {
-    pre: new TranslationPrePipeline(quality_snapshot),
-    post: new TranslationPostPipeline(config, quality_snapshot),
-  };
-}
-
-/** 以完整模型响应执行译后流程，测试输入显式包含每一行。 */
-function process_text(
-  post_pipeline: TranslationPostPipeline,
-  context: TranslationPrePipelineContext,
-  dsts: string[],
-): string {
-  return post_pipeline.process_item(context, {
-    request_id: context.request_item?.request_id ?? 0,
-    text_dst: dsts.join("\n"),
-    actor_dst: null,
-  }).dst;
-}
-
-/**
- * 生成翻译 pipeline 默认配置，测试通过 overrides 聚焦单个规则分支。
- */
-function create_config(overrides: Partial<TextProcessingConfig> = {}): TextProcessingConfig {
-  return {
-    source_language: "JA",
-    target_language: "ZH",
-    ...overrides,
-  };
-}
-
-/**
- * 生成默认质量快照，避免每个用例重复书写完整规则结构。
- */
-function create_quality_snapshot(
-  overrides: Partial<TextQualitySnapshot> = {},
-): TextQualitySnapshot {
-  return {
+function pair(
+  quality_overrides: Partial<TextQualitySnapshot> = {},
+  config_overrides: Partial<TextProcessingConfig> = {},
+) {
+  const quality: TextQualitySnapshot = {
     glossary_enable: true,
     glossary_entries: [],
     text_preserve_mode: "off",
@@ -326,7 +21,126 @@ function create_quality_snapshot(
     post_replacement_entries: [],
     translation_prompt_enable: false,
     translation_prompt: "",
-
-    ...overrides,
+    ...quality_overrides,
+  };
+  const config: TextProcessingConfig = {
+    source_language: "JA",
+    target_language: "ZH",
+    ...config_overrides,
+  };
+  return {
+    pre: new TranslationPrePipeline(quality),
+    post: new TranslationPostPipeline(config, quality),
   };
 }
+
+describe("TranslationPostPipeline", () => {
+  it("处理保护段、首尾空白、多行保留行与复合修复", () => {
+    const { pre, post } = pair({
+      text_preserve_mode: "custom",
+      text_preserve_entries: [{ src: "<[^>]+>|\\\\n\\[\\d+\\]", info: "" }],
+    });
+    const run = (src: string, text_dst: string, name_src?: string) =>
+      post.process_item(
+        pre.process_item({
+          src,
+          ...(name_src === undefined ? {} : { name_src }),
+          text_type: "TXT",
+        }),
+        {
+          request_id: 0,
+          text_dst,
+          actor_dst: name_src ? "爱丽丝" : null,
+        },
+      ).dst;
+
+    expect(run("<b>hello</b>", "<b><b>你好</b></b>")).toBe("<b>你好</b>");
+    expect(run("  \\n[7]「①」\\n[8]  ", '  \\n[7]"1"\\n[8]  ')).toBe("  \\n[7]「①」\\n[8]  ");
+    expect(run("A<1>①", "B<x><1>1")).toBe("B<1>①");
+    expect(run("  <b>one</b>  \n\n  two  ", "<b>uno</b>\n\ndos", "Alice")).toBe(
+      "  <b>uno</b>  \n\n  dos  ",
+    );
+    expect(run("line\n \n<skip>", "ok\n模型改写空行\n<changed>", "Alice")).toBe("ok\n \n<skip>");
+    expect(run("\r\n「…………」\r\n", "模型改写\n成其他行数", "Alice")).toBe("\r\n「…………」\r\n");
+    expect(run("<skip>", "模型改写\n成其他行数", "Alice")).toBe("<skip>");
+  });
+
+  it("译前/译后替换覆盖保护段，数字形式按恢复源文处理", () => {
+    const { pre, post } = pair({
+      text_preserve_mode: "custom",
+      text_preserve_entries: [{ src: "<[^>]+>", info: "" }],
+      pre_replacement_enable: true,
+      pre_replacement_entries: [
+        { src: "A", dst: "B", regex: false, case_sensitive: true },
+        { src: "①", dst: "<Q>1", regex: false, case_sensitive: true },
+      ],
+      post_replacement_enable: true,
+      post_replacement_entries: [{ src: "B", dst: "C", regex: false, case_sensitive: true }],
+    });
+
+    const replaced = pre.process_item({ src: "<A>hello</A>", text_type: "TXT" });
+    expect(replaced.request_item?.text_src).toBe("<B>hello</B>");
+    expect(
+      post.process_item(replaced, { request_id: 0, text_dst: "<B>你好</B>", actor_dst: null }).dst,
+    ).toBe("<C>你好</C>");
+
+    const circled = pre.process_item({ src: "甲①", text_type: "TXT" });
+    expect(
+      post.process_item(circled, { request_id: 0, text_dst: "译<Q>1", actor_dst: null }).dst,
+    ).toBe("译<Q>①");
+  });
+
+  it("在末尾恢复正文与姓名临时引用且不受替换改写，行数不一致时仍按 Item 恢复引用但跳过逐行数字恢复", () => {
+    const { pre, post } = pair({
+      pre_replacement_enable: true,
+      pre_replacement_entries: [{ src: "uri", dst: "URI", regex: false, case_sensitive: true }],
+      post_replacement_enable: true,
+      post_replacement_entries: [{ src: "uri", dst: "URI", regex: false, case_sensitive: true }],
+    });
+
+    const ref_ctx = pre.process_item({
+      src: "uri https://example.com/guide",
+      name_src: "Alice data:image/png;base64,AAAA",
+      text_type: "TXT",
+    });
+    expect(ref_ctx.request_item?.text_src).toBe("URI lg-uri/1");
+    expect(
+      post.process_item(ref_ctx, {
+        request_id: 0,
+        text_dst: "uri lg-uri/1",
+        actor_dst: "爱丽丝 lg-uri/0",
+      }),
+    ).toEqual({
+      dst: "URI https://example.com/guide",
+      name_dst: "爱丽丝 data:image/png;base64,AAAA",
+    });
+
+    const mismatch_ref = pre.process_item({
+      src: "第一行 https://example.com\n第二行",
+      text_type: "TXT",
+    });
+    expect(
+      post.process_item(mismatch_ref, { request_id: 0, text_dst: "合并 lg-uri/2", actor_dst: null })
+        .dst,
+    ).toBe("合并 https://example.com");
+
+    const mismatch_num = pre.process_item({ src: "甲①\n乙②", text_type: "TXT" });
+    expect(
+      post.process_item(mismatch_num, { request_id: 0, text_dst: "1", actor_dst: null }).dst,
+    ).toBe("1");
+  });
+
+  it("无姓名源行丢弃模型 actor，且保留语言残留字符交给校对判断", () => {
+    for (const [source_language, dst] of [
+      ["JA", "AっB"],
+      ["KO", "A뿅B"],
+      ["EN", "AっB뿅C"],
+    ] as const) {
+      const { pre, post } = pair({}, { source_language });
+      const ctx = pre.process_item({ src: "hello", text_type: "TXT" }, 0, 2);
+      expect(post.process_item(ctx, { request_id: 2, text_dst: dst, actor_dst: "旁白" })).toEqual({
+        dst,
+      });
+    }
+  });
+});

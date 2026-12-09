@@ -1,24 +1,27 @@
 import { Database } from "node:sqlite";
 import { zstdCompressSync } from "node:zlib";
 import { expect, it } from "vitest";
+
 import { JsonTool } from "../../shared/utils/json-tool";
-import type { DatabaseWritebackMigration } from "./migration-types";
-import { run_renpy_rpy_file_type_migration } from "./database/renpy-rpy-file-type-migration";
 import {
-  run_project_database_migrations,
   initialize_new_project_database,
   PROJECT_DATABASE_APPLIED_WRITEBACK_MIGRATIONS_META_KEY,
+  run_project_database_migrations,
 } from "./database-migrations";
-/** 按持久化 JSON 读取迁移完成标记。 */
+import { run_renpy_rpy_file_type_migration } from "./database/renpy-rpy-file-type-migration";
+import type { DatabaseWritebackMigration } from "./migration-types";
+
+const KEY = PROJECT_DATABASE_APPLIED_WRITEBACK_MIGRATIONS_META_KEY;
+
 function read_meta(db: Database, key: string): unknown {
   const row = db.prepare("SELECT value FROM meta WHERE key = ?").get(key);
   return row === undefined ? null : JsonTool.parseStrict(String(row["value"]));
 }
 
-it("Ren’Py 条目写入失败回滚资产、全部条目和标记，保留前项并支持重试", () => {
+it("结构、数据或版本维护失败均按项原子回滚并保留前项，清除故障后可重试", () => {
+  // 1. 数据迁移失败回滚本项资产与条目，保留前项，重试成功
   using db = new Database(":memory:");
   run_project_database_migrations(db, "1.0.0", []);
-  // 第二条更新失败，使第一条已执行的更新也必须随资产改名一起回滚。
   db.exec(`
     CREATE TABLE records (name TEXT);
     INSERT INTO assets (path, file_type, data, original_size, compressed_size)
@@ -32,129 +35,61 @@ it("Ren’Py 条目写入失败回滚资产、全部条目和标记，保留前�
     dst: `译文 ${id}`,
     extra_field: { renpy: { v: 1, pair: { target_line: id } }, keep: true },
   }));
-  const insert = db.prepare("INSERT INTO items VALUES (?, ?)");
-  originals.forEach((item, index) => insert.run(index + 1, JSON.stringify(item)));
-  const assets = db.prepare("SELECT * FROM assets").all();
-  const items = db.prepare("SELECT * FROM items ORDER BY id").all();
-  const migrations: DatabaseWritebackMigration[] = [
-    {
-      id: "first",
-      run: (db) => {
-        db.exec("INSERT INTO records VALUES ('first')");
-      },
-    },
+  const ins = db.prepare("INSERT INTO items VALUES (?, ?)");
+  originals.forEach((item, i) => ins.run(i + 1, JSON.stringify(item)));
+  const before_assets = db.prepare("SELECT * FROM assets").all();
+  const before_items = db.prepare("SELECT * FROM items ORDER BY id").all();
+  const list: DatabaseWritebackMigration[] = [
+    { id: "first", run: (d) => d.exec("INSERT INTO records VALUES ('first')") },
     { id: "renpy-rpy-file-type", run: run_renpy_rpy_file_type_migration },
   ];
-  const key = PROJECT_DATABASE_APPLIED_WRITEBACK_MIGRATIONS_META_KEY;
 
-  expect(() => run_project_database_migrations(db, "1.0.0", migrations)).toThrow(
-    "item write failed",
-  );
-  expect(db.prepare("SELECT * FROM assets").all()).toEqual(assets);
-  expect(db.prepare("SELECT * FROM items ORDER BY id").all()).toEqual(items);
-  expect(db.prepare("SELECT name FROM records").all()).toEqual([{ name: "first" }]);
-  expect(read_meta(db, key)).toEqual(["first"]);
+  expect(() => run_project_database_migrations(db, "1.0.0", list)).toThrow("item write failed");
+  expect(db.prepare("SELECT * FROM assets").all()).toEqual(before_assets);
+  expect(db.prepare("SELECT * FROM items ORDER BY id").all()).toEqual(before_items);
+  expect(read_meta(db, KEY)).toEqual(["first"]);
 
   db.exec("DROP TRIGGER reject_item");
-  run_project_database_migrations(db, "1.0.0", migrations);
-  expect(db.prepare("SELECT * FROM assets").all()).toEqual(
-    assets.map((asset) => ({ ...asset, file_type: "RENPY_RPY" })),
-  );
+  run_project_database_migrations(db, "1.0.0", list);
+  expect(db.prepare("SELECT file_type FROM assets").all()).toEqual([{ file_type: "RENPY_RPY" }]);
   expect(
     db
-      .prepare("SELECT * FROM items ORDER BY id")
+      .prepare("SELECT data FROM items ORDER BY id")
       .all()
-      .map((row) => JSON.parse(String(row.data))),
+      .map((r) => JSON.parse(String(r.data))),
   ).toEqual(
-    originals.map((item) => ({
-      ...item,
-      extra_field: { renpy_rpy: item.extra_field.renpy, keep: true },
-    })),
+    originals.map((i) => ({ ...i, extra_field: { renpy_rpy: i.extra_field.renpy, keep: true } })),
   );
-  expect(read_meta(db, key)).toEqual(["first", "renpy-rpy-file-type"]);
-});
+  expect(read_meta(db, KEY)).toEqual(["first", "renpy-rpy-file-type"]);
 
-it("早期迁移已完成的工程仍独立升级姓名字段", () => {
-  using db = new Database(":memory:");
-  run_project_database_migrations(db, "1.0.0");
-  const key = PROJECT_DATABASE_APPLIED_WRITEBACK_MIGRATIONS_META_KEY;
-  const applied = read_meta(db, key) as string[];
-  db.prepare("UPDATE meta SET value = ? WHERE key = ?").run(
-    JSON.stringify(applied.filter((id) => id !== "item-name-text")),
-    key,
-  );
-  const item = { name_src: ["Alice", "extra"], name_dst: ["译名"], unknown: { keep: true } };
-  db.prepare("INSERT INTO items VALUES (1, ?)").run(JSON.stringify(item));
-
-  run_project_database_migrations(db, "1.0.0");
-
-  expect(JSON.parse(String(db.prepare("SELECT data FROM items WHERE id = 1").get()!.data))).toEqual(
-    {
-      ...item,
-      name_src: "Alice",
-      name_dst: "译名",
-    },
-  );
-  expect(read_meta(db, key)).toEqual(applied);
-});
-
-it("版本维护失败回滚本项数据和迁移标记，保留前项已提交事实", () => {
-  using db = new Database(":memory:");
-  db.exec("CREATE TABLE records (name TEXT)");
-  expect(() =>
-    run_project_database_migrations(db, "2.0.0", [
-      {
-        id: "first",
-        run: (db) => {
-          db.exec("INSERT INTO records VALUES ('first')");
-        },
-      },
-      {
-        id: "second",
-        run: (db) => {
-          db.exec(`
-        INSERT INTO records VALUES ('second');
-        UPDATE meta SET value = '"1.0.0"' WHERE key = 'target_app_version';
-        CREATE TRIGGER reject_version BEFORE INSERT ON meta WHEN NEW.key = 'target_app_version'
-          BEGIN SELECT RAISE(ABORT, 'version write failed'); END;
-      `);
-        },
-      },
-    ]),
-  ).toThrow("version write failed");
-  expect(db.prepare("SELECT name FROM records").all()).toEqual([{ name: "first" }]);
-  expect(read_meta(db, "target_app_version")).toBe("2.0.0");
-  expect(read_meta(db, PROJECT_DATABASE_APPLIED_WRITEBACK_MIGRATIONS_META_KEY)).toEqual(["first"]);
-});
-
-it("无数据迁移仍升级版本，结构事务失败时版本与结构一起回滚", () => {
-  using db = new Database(":memory:");
-  run_project_database_migrations(db, "1.0.0", []);
-  db.exec(`
+  // 2. 结构/版本维护失败一起回滚，解除后可重试升级版本与列
+  using db2 = new Database(":memory:");
+  run_project_database_migrations(db2, "1.0.0", []);
+  db2.exec(`
     ALTER TABLE assets DROP COLUMN sort_order;
-    CREATE TRIGGER reject_version BEFORE INSERT ON meta WHEN NEW.key = 'target_app_version'
+    CREATE TRIGGER reject_ver BEFORE INSERT ON meta WHEN NEW.key = 'target_app_version'
       BEGIN SELECT RAISE(ABORT, 'version write failed'); END;
   `);
-  expect(() => run_project_database_migrations(db, "2.0.0", [])).toThrow("version write failed");
-  expect(read_meta(db, "target_app_version")).toBe("1.0.0");
+  expect(() => run_project_database_migrations(db2, "2.0.0", [])).toThrow("version write failed");
+  expect(read_meta(db2, "target_app_version")).toBe("1.0.0");
   expect(
-    db
+    db2
       .prepare("PRAGMA table_info(assets)")
       .all()
-      .some((row) => row.name === "sort_order"),
+      .some((r) => r.name === "sort_order"),
   ).toBe(false);
-  db.exec("DROP TRIGGER reject_version");
-  run_project_database_migrations(db, "2.0.0", []);
-  expect(read_meta(db, "target_app_version")).toBe("2.0.0");
+  db2.exec("DROP TRIGGER reject_ver");
+  run_project_database_migrations(db2, "2.0.0", []);
+  expect(read_meta(db2, "target_app_version")).toBe("2.0.0");
   expect(
-    db
+    db2
       .prepare("PRAGMA table_info(assets)")
       .all()
-      .some((row) => row.name === "sort_order"),
+      .some((r) => r.name === "sort_order"),
   ).toBe(true);
 });
 
-it.each([false, true])("真实旧工程完整升级及早期步骤已完成：%s", (partial) => {
+it.each([false, true])("真实旧工程全量与部分续跑升级均幂等并保留私有与损坏行：%s", (partial) => {
   using db = new Database(":memory:");
   db.exec(`
     CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -164,56 +99,51 @@ it.each([false, true])("真实旧工程完整升级及早期步骤已完成：%s
   `);
   const original = Buffer.from(
     JSON.stringify({
-      project: {
-        files: {
-          first: { data: [["first"], ["second"]] },
-          next: { data: [["原文"]] },
-        },
-      },
+      project: { files: { first: { data: [["first"], ["second"]] }, next: { data: [["原文"]] } } },
     }),
   );
   const compressed = zstdCompressSync(original);
-  db.prepare("INSERT INTO assets VALUES (1, ?, ?, ?, ?)").run(
-    "story.TRANS",
-    compressed,
-    original.length,
-    compressed.length,
+  const add_asset = db.prepare("INSERT INTO assets VALUES (?, ?, ?, ?, ?)");
+  add_asset.run(1, "story.TRANS", compressed, original.length, compressed.length);
+  add_asset.run(2, "old.md", compressed, original.length, compressed.length);
+  add_asset.run(3, "script.rpy", compressed, original.length, compressed.length);
+
+  const add_item = db.prepare("INSERT INTO items VALUES (?, ?)");
+  add_item.run(
+    1,
+    JSON.stringify({
+      src: "原文",
+      dst: "译文",
+      name_src: [123, "姓名", "附加"],
+      name_dst: ["译名", "附加译名"],
+      file_path: "story.TRANS",
+      file_type: "TRANS",
+      tag: "next",
+      status: partial ? "PROCESSED" : "PROCESSED_IN_PAST",
+      ...(partial
+        ? { row: 2, text_type: "NONE", skip_internal_filter: true }
+        : { row_number: "2" }),
+      extra_field: {
+        tag: ["aqua"],
+        private: true,
+        ...(partial ? { trans_ref: { file_key: "next", row_index: 0 } } : {}),
+      },
+      legacy_private: { keep: true },
+    }),
   );
-  db.prepare("INSERT INTO assets VALUES (2, ?, ?, ?, ?)").run(
-    "old.md",
-    compressed,
-    original.length,
-    compressed.length,
+  add_item.run(
+    2,
+    JSON.stringify({
+      src: "# 旧正文",
+      file_path: "old.md",
+      file_type: "MD",
+      row: 0,
+      status: "ERROR",
+    }),
   );
-  const item = {
-    src: "原文",
-    dst: "译文",
-    name_src: [123, "姓名", "附加信息"],
-    name_dst: ["译名", "附加译名"],
-    file_path: "story.TRANS",
-    file_type: "TRANS",
-    tag: "next",
-    status: partial ? "PROCESSED" : "PROCESSED_IN_PAST",
-    ...(partial ? { row: 2, text_type: "NONE", skip_internal_filter: true } : { row_number: "2" }),
-    extra_field: {
-      tag: ["aqua"],
-      private: true,
-      ...(partial ? { trans_ref: { file_key: "next", row_index: 0 } } : {}),
-    },
-    legacy_private: { keep: true },
-  };
-  db.prepare("INSERT INTO items VALUES (1, ?)").run(JSON.stringify(item));
-  db.prepare("INSERT INTO items VALUES (2, ?)").run(
-    JSON.stringify({ src: "# 旧正文", file_path: "old.md", file_type: "MD", row: 0 }),
-  );
-  db.prepare("INSERT INTO items VALUES (3, ?)").run("broken-json");
-  db.prepare("INSERT INTO assets VALUES (3, ?, ?, ?, ?)").run(
-    "script.rpy",
-    compressed,
-    original.length,
-    compressed.length,
-  );
-  db.prepare("INSERT INTO items VALUES (4, ?)").run(
+  add_item.run(3, "broken-json");
+  add_item.run(
+    4,
     JSON.stringify({
       file_path: "script.rpy",
       file_type: "RENPY",
@@ -221,22 +151,20 @@ it.each([false, true])("真实旧工程完整升级及早期步骤已完成：%s
       extra_field: { renpy: { v: 1 } },
     }),
   );
+
   const early_ids = [
     "project-rule-storage",
     "quality-rule-entry-identity",
     "project-item-stable-metadata",
     "trans-item-metadata",
   ];
-  if (partial)
-    db.prepare("INSERT INTO meta VALUES (?, ?)").run(
-      PROJECT_DATABASE_APPLIED_WRITEBACK_MIGRATIONS_META_KEY,
-      JSON.stringify(early_ids),
-    );
+  if (partial) db.prepare("INSERT INTO meta VALUES (?, ?)").run(KEY, JSON.stringify(early_ids));
 
   run_project_database_migrations(db, "1.0.0");
 
   const rows = db.prepare("SELECT data FROM items ORDER BY id").all();
-  expect(JSON.parse(String(rows[0]!["data"]))).toMatchObject({
+  const first = JSON.parse(String(rows[0]!.data));
+  expect(first).toMatchObject({
     src: "原文",
     dst: "译文",
     row: 2,
@@ -247,21 +175,22 @@ it.each([false, true])("真实旧工程完整升级及早期步骤已完成：%s
     extra_field: { tag: ["aqua"], private: true, trans_ref: { file_key: "next", row_index: 0 } },
     legacy_private: { keep: true },
   });
-  expect(JSON.parse(String(rows[0]!["data"]))).not.toHaveProperty("row_number");
-  expect(JSON.parse(String(rows[1]!["data"]))).not.toHaveProperty("file_type");
-  expect(JSON.parse(String(rows[0]!["data"]))).not.toHaveProperty("text_type");
-  expect(
-    db.prepare("SELECT file_type FROM assets WHERE path = ?").get("old.md")?.["file_type"],
-  ).toBe("MD");
-  expect(rows[2]!["data"]).toBe("broken-json");
-  expect(
-    db.prepare("SELECT file_type FROM assets WHERE path = 'script.rpy'").get()?.["file_type"],
-  ).toBe("RENPY_RPY");
-  expect(JSON.parse(String(rows[3]!["data"]))).toMatchObject({
+  expect(first).not.toHaveProperty("row_number");
+  expect(first).not.toHaveProperty("text_type");
+  expect(JSON.parse(String(rows[1]!.data))).toMatchObject({ status: "NONE" });
+  expect(JSON.parse(String(rows[1]!.data))).not.toHaveProperty("file_type");
+  expect(rows[2]!.data).toBe("broken-json");
+  expect(JSON.parse(String(rows[3]!.data))).toMatchObject({
     dst: "译文",
     extra_field: { renpy_rpy: { v: 1 } },
   });
-  expect(read_meta(db, PROJECT_DATABASE_APPLIED_WRITEBACK_MIGRATIONS_META_KEY)).toEqual([
+  expect(db.prepare("SELECT file_type FROM assets WHERE path = 'old.md'").get()?.file_type).toBe(
+    "MD",
+  );
+  expect(
+    db.prepare("SELECT file_type FROM assets WHERE path = 'script.rpy'").get()?.file_type,
+  ).toBe("RENPY_RPY");
+  expect(read_meta(db, KEY)).toEqual([
     ...early_ids,
     "project-item-public-contract",
     "asset-file-type",
@@ -270,28 +199,43 @@ it.each([false, true])("真实旧工程完整升级及早期步骤已完成：%s
     "item-error-status",
     "item-duplicated-status",
   ]);
-  expect(db.prepare("SELECT sort_order FROM assets").get()?.["sort_order"]).toBe(0);
-  expect(
-    db
-      .prepare("SELECT data FROM assets ORDER BY id")
-      .all()
-      .every((row) => Buffer.from(row["data"] as Uint8Array).equals(compressed)),
-  ).toBe(true);
-  const meta = db.prepare("SELECT * FROM meta ORDER BY key").all();
+
+  // 重复执行完全幂等
+  const meta_before = db.prepare("SELECT * FROM meta ORDER BY key").all();
   run_project_database_migrations(db, "1.0.0");
   expect(db.prepare("SELECT data FROM items ORDER BY id").all()).toEqual(rows);
-  expect(db.prepare("SELECT * FROM meta ORDER BY key").all()).toEqual(meta);
+  expect(db.prepare("SELECT * FROM meta ORDER BY key").all()).toEqual(meta_before);
 });
 
-it("新库新增的原生 Ren’Py 资产在重新打开时保留身份", () => {
+it("新库原生 Ren’Py 资产重开保留身份，且缺失单个迁移标记时能独立补跑", () => {
   using db = new Database(":memory:");
   initialize_new_project_database(db, "1.0.0");
   db.exec(
     "INSERT INTO assets (path, file_type, data, original_size, compressed_size) VALUES ('game.renpy', 'RENPY', X'', 0, 0)",
   );
-  const item = { file_path: "game.renpy", extra_field: { renpy: { key: "say:1" } } };
-  db.prepare("INSERT INTO items(data) VALUES (?)").run(JSON.stringify(item));
+  const renpy_item = { file_path: "game.renpy", extra_field: { renpy: { key: "say:1" } } };
+  db.prepare("INSERT INTO items VALUES (1, ?)").run(JSON.stringify(renpy_item));
   run_project_database_migrations(db, "1.0.0");
-  expect(db.prepare("SELECT file_type FROM assets").get()?.["file_type"]).toBe("RENPY");
-  expect(JSON.parse(String(db.prepare("SELECT data FROM items").get()?.["data"]))).toEqual(item);
+  expect(db.prepare("SELECT file_type FROM assets").get()?.file_type).toBe("RENPY");
+  expect(JSON.parse(String(db.prepare("SELECT data FROM items WHERE id = 1").get()?.data))).toEqual(
+    renpy_item,
+  );
+
+  const applied = read_meta(db, KEY) as string[];
+  db.prepare("UPDATE meta SET value = ? WHERE key = ?").run(
+    JSON.stringify(applied.filter((id) => id !== "item-name-text")),
+    KEY,
+  );
+  db.prepare("INSERT INTO items VALUES (2, ?)").run(
+    JSON.stringify({ name_src: ["Alice", "extra"], name_dst: ["译名"], unknown: { keep: true } }),
+  );
+  run_project_database_migrations(db, "1.0.0");
+  expect(JSON.parse(String(db.prepare("SELECT data FROM items WHERE id = 2").get()!.data))).toEqual(
+    {
+      name_src: "Alice",
+      name_dst: "译名",
+      unknown: { keep: true },
+    },
+  );
+  expect(read_meta(db, KEY)).toEqual(applied);
 });

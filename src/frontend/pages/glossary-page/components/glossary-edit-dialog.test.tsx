@@ -26,42 +26,9 @@ describe("GlossaryEditDialog", () => {
     container.remove();
   });
 
-  it("点击各字段正文与标题时保持换行设置", async () => {
-    await act(async () => {
-      root.render(
-        <GlossaryEditDialog
-          error_message={null}
-          open
-          entry={{ src: "hero", dst: "勇者", info: "主角", case_sensitive: false }}
-          saving={false}
-          readonly={false}
-          on_change={vi.fn()}
-          on_save={vi.fn(async () => undefined)}
-          on_close={vi.fn(async () => undefined)}
-        />,
-      );
-    });
-
-    const sections = document.querySelectorAll<HTMLElement>(".glossary-page__dialog-section");
-    expect(sections.length).toBeGreaterThan(0);
-    for (const section of sections) {
-      const content = section.querySelector<HTMLElement>(".cm-line")!;
-      const wrap_action = section.querySelector<HTMLButtonElement>("button[aria-pressed]")!;
-      const initial_wrap_state = wrap_action.getAttribute("aria-pressed");
-
-      await act(async () => content.click());
-      expect(wrap_action.getAttribute("aria-pressed")).toBe(initial_wrap_state);
-      await act(async () =>
-        section.querySelector<HTMLElement>(".glossary-page__dialog-section-title")!.click(),
-      );
-      expect(wrap_action.getAttribute("aria-pressed")).toBe(initial_wrap_state);
-    }
-  });
-
-  it("切换术语规则并保存，只读时禁用编辑与保存", async () => {
+  it("支持切换大小写规则与保存、点击编辑区不误触换行，且只读态禁用编辑与保存", async () => {
     const on_change = vi.fn();
     const on_save = vi.fn(async () => undefined);
-    // 在同一次挂载中切换只读态，验证控件随运行状态更新。
     const render_dialog = async (readonly: boolean): Promise<void> => {
       await act(async () => {
         root.render(
@@ -80,13 +47,25 @@ describe("GlossaryEditDialog", () => {
     };
 
     await render_dialog(false);
+
+    const section = document.querySelector<HTMLElement>(".glossary-page__dialog-section")!;
+    const wrap_btn = section.querySelector<HTMLButtonElement>("button[aria-pressed]")!;
+    const initial_wrap = wrap_btn.getAttribute("aria-pressed");
+    await act(async () => {
+      section.querySelector<HTMLElement>(".cm-line")!.click();
+      section.querySelector<HTMLElement>(".glossary-page__dialog-section-title")!.click();
+    });
+    expect(wrap_btn.getAttribute("aria-pressed")).toBe(initial_wrap);
+
     await act(async () => {
       document
         .querySelector<HTMLButtonElement>(
           '[aria-label="quality_rule_editor.rule.case_sensitive"] button[aria-pressed="false"]',
         )
         ?.click();
-      find_button("app.action.save")?.click();
+      [...document.querySelectorAll<HTMLButtonElement>("button")]
+        .find((b) => b.textContent?.startsWith("app.action.save"))
+        ?.click();
     });
     expect(on_change).toHaveBeenCalledWith({ case_sensitive: true });
     expect(on_save).toHaveBeenCalledOnce();
@@ -97,13 +76,10 @@ describe("GlossaryEditDialog", () => {
         .querySelector<HTMLElement>('.cm-content[aria-label="quality_rule_editor.fields.source"]')
         ?.getAttribute("contenteditable"),
     ).toBe("false");
-    expect(find_button("app.action.save")?.disabled).toBe(true);
+    expect(
+      [...document.querySelectorAll<HTMLButtonElement>("button")].find((b) =>
+        b.textContent?.startsWith("app.action.save"),
+      )?.disabled,
+    ).toBe(true);
   });
 });
-
-/** 按可见动作文字查找按钮，允许按钮同时展示快捷键提示。 */
-function find_button(text: string): HTMLButtonElement | undefined {
-  return [...document.querySelectorAll<HTMLButtonElement>("button")].find((button) =>
-    button.textContent?.startsWith(text),
-  );
-}

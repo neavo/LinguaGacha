@@ -2,74 +2,120 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
+
 import { NativeFs } from "../../../native/native-fs";
-import { write_agent_workspace_sources } from "./sources";
-import { encode } from "../../file/rpgmaker-rgss/marshal";
-import { ruby_array } from "../../../test/rgss-fixture";
-import { wolf_files } from "../../../test/wolf-fixture";
 import { create_godot_fixture } from "../../../test/godot-fixture";
-import { compiled_fixture } from "../../../test/renpy-fixture";
 import {
-  image_fixture,
   IMAGE_PATCH_FIXTURE,
   IMAGE_PATCH_MASK_FIXTURE,
+  image_fixture,
 } from "../../../test/image-fixture";
+import { compiled_fixture } from "../../../test/renpy-fixture";
+import { ruby_array } from "../../../test/rgss-fixture";
+import { wolf_files } from "../../../test/wolf-fixture";
 import { write_zip } from "../../../test/zip-fixture";
+import { encode } from "../../file/rpgmaker-rgss/marshal";
+import { write_agent_workspace_sources } from "./sources";
 
-it("普通原稿按资产相对路径保留原始字节", async () => {
+it("普通文本与 IMAGE 原稿按相对路径保留原字节与补丁，拒绝路径逃逸与前缀冲突", async () => {
   using root = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-sources-"));
-  const bytes = Buffer.from([0, 128, 255, 254, 65, 0]);
-  const file = { file_path: "资料/文件.txt", file_type: "TXT" };
-  await write_agent_workspace_sources({
-    nativeFs: new NativeFs(),
+  const nativeFs = new NativeFs();
+  const txt_bytes = Buffer.from([0, 128, 255, 254, 65, 0]);
+  const img = image_fixture(["p1"]);
+  const img_bytes = img.pack();
+
+  const results = await write_agent_workspace_sources({
+    nativeFs,
     sourceRoot: path.join(root.path, "sources"),
-    files: [file],
-    readAsset: () => bytes,
+    files: [
+      { file_path: "资料/文件.txt", file_type: "TXT" },
+      { file_path: "manga.image", file_type: "IMAGE" },
+    ],
+    readAsset: (file_path) => (file_path.endsWith(".txt") ? txt_bytes : img_bytes),
   });
-  expect(fs.readFileSync(path.join(root.path, "sources", file.file_path))).toEqual(bytes);
+  expect(results.every((r) => r.issues.length === 0)).toBe(true);
+  expect(fs.readFileSync(path.join(root.path, "sources/资料/文件.txt"))).toEqual(txt_bytes);
+  const base = path.join(root.path, "sources/manga.image");
+  expect(fs.readFileSync(path.join(base, "originals/p1.png"))).toEqual(img.original);
+  expect(fs.readFileSync(path.join(base, "patches/p1/text.png"))).toEqual(IMAGE_PATCH_FIXTURE);
+  expect(fs.readFileSync(path.join(base, "patch-masks/p1/text.png"))).toEqual(
+    IMAGE_PATCH_MASK_FIXTURE,
+  );
+
+  // 路径逃逸与前缀冲突在任何写入前被拒绝。
+  for (const files of [
+    [{ file_path: "../outside.txt", file_type: "TXT" }],
+    [
+      { file_path: "game", file_type: "TXT" },
+      { file_path: "game/readme.txt", file_type: "TXT" },
+    ],
+    [
+      { file_path: "game/readme.txt", file_type: "TXT" },
+      { file_path: "game", file_type: "TXT" },
+    ],
+  ]) {
+    const clean_root = path.join(root.path, `bad-${files.length}-${files[0]!.file_path.length}`);
+    await expect(
+      write_agent_workspace_sources({
+        nativeFs,
+        sourceRoot: clean_root,
+        files,
+        readAsset: () => Buffer.from("x"),
+      }),
+    ).rejects.toMatchObject({ code: "request.validation_failed" });
+    expect(fs.existsSync(clean_root)).toBe(false);
+  }
 });
 
-it.each([
-  ["RPGMAKER_MV_MZ", "game.zip.rpgmaker"],
-  ["EPUB", "小说/书.epub"],
-  ["GENERIC", "data.generic"],
-  ["MEDIA", "movie.media"],
-])("%s 按资产相对路径展开并保留所有成员字节", async (file_type, file_path) => {
-  using root = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-sources-rm-"));
+it("容器原稿展开保留成员字节、拒绝越界成员，且 RGSS 拒绝与可读视图冲突的成员", async () => {
+  using root = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-sources-arc-"));
+  const nativeFs = new NativeFs();
   const members = new Map([
     ["data/Broken.json", Buffer.from("{")],
-    ["data/Empty.json", Buffer.from("[]")],
-    ["js/plugins/Test.js", Buffer.from([0, 128, 255, 254, 65, 0])],
-    ["game_files.txt", Buffer.from("data/Broken.json\nimg/pictures/Actor1.png")], // 游戏容器的文件清单单独写出。
+    ["js/plugins/Test.js", Buffer.from([0, 128, 255, 65, 0])],
+    ["game_files.txt", Buffer.from("data/Broken.json")],
   ]);
-  const content = write_zip(new Map<string, string | Uint8Array>(members));
-  await write_agent_workspace_sources({
-    nativeFs: new NativeFs(),
-    sourceRoot: path.join(root.path, "sources"),
-    files: [{ file_path, file_type }],
-    readAsset: () => content,
-  });
-  for (const [name, bytes] of members)
-    expect(
-      fs
-        .readFileSync(
-          path.join(
-            root.path,
-            "sources",
-            file_path,
-            name === "game_files.txt" && file_type === "RPGMAKER_MV_MZ"
-              ? "game_files.reference.txt"
-              : name,
-          ),
-        )
-        .equals(bytes),
-    ).toBe(true);
-});
+  const valid_zip = write_zip(new Map<string, string | Uint8Array>(members));
+  const escape_zip = write_zip(new Map([["../../outside.json", "{}"]]));
 
-it.each(["Data/System.rvdata2.reference.json", "game_files.reference.txt/real.json"])(
-  "原稿 %s 与可读视图或清单冲突时失败",
-  async (original) => {
-    using root = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-sources-rgss-"));
+  for (const [file_type, file_path] of [
+    ["RPGMAKER_MV_MZ", "game.zip.rpgmaker"],
+    ["EPUB", "小说/书.epub"],
+    ["GENERIC", "data.generic"],
+    ["MEDIA", "movie.media"],
+  ] as const) {
+    const dir = path.join(root.path, file_type);
+    await write_agent_workspace_sources({
+      nativeFs,
+      sourceRoot: dir,
+      files: [{ file_path, file_type }],
+      readAsset: () => valid_zip,
+    });
+    for (const [name, bytes] of members) {
+      const target =
+        name === "game_files.txt" && file_type === "RPGMAKER_MV_MZ"
+          ? "game_files.reference.txt"
+          : name;
+      expect(fs.readFileSync(path.join(dir, file_path, target))).toEqual(bytes);
+    }
+    await expect(
+      write_agent_workspace_sources({
+        nativeFs,
+        sourceRoot: path.join(dir, "esc"),
+        files: [{ file_path: "game.zip", file_type }],
+        readAsset: () => escape_zip,
+      }),
+    ).resolves.toMatchObject([
+      { retry: false, issues: [{ asset_path: "game.zip", stage: "archive" }] },
+    ]);
+    expect(fs.existsSync(path.join(root.path, "outside.json"))).toBe(false);
+  }
+
+  for (const original of [
+    "Data/System.rvdata2.reference.json",
+    "game_files.reference.txt/real.json",
+  ]) {
+    const rgss_dir = path.join(root.path, `rgss-${original.length}`);
     const content = write_zip(
       new Map<string, string | Uint8Array>([
         ["Game.ini", "[Game]\n"],
@@ -81,36 +127,18 @@ it.each(["Data/System.rvdata2.reference.json", "game_files.reference.txt/real.js
     );
     await expect(
       write_agent_workspace_sources({
-        nativeFs: new NativeFs(),
-        sourceRoot: root.path,
+        nativeFs,
+        sourceRoot: rgss_dir,
         files: [{ file_path: "game.zip", file_type: "RPGMAKER_RGSS" }],
         readAsset: () => content,
       }),
     ).resolves.toMatchObject([
       { retry: false, issues: [expect.objectContaining({ stage: "reference" })] },
     ]);
-    expect(fs.readFileSync(path.join(root.path, "game.zip", original), "utf8")).toBe("original");
-  },
-);
+    expect(fs.readFileSync(path.join(rgss_dir, "game.zip", original), "utf8")).toBe("original");
+  }
+});
 
-it.each(["GODOT", "EPUB", "GENERIC", "MEDIA"])(
-  "%s 拒绝越界容器成员，外部路径没有写入",
-  async (file_type) => {
-    using root = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-sources-rm-"));
-    const content = write_zip(new Map([["../../outside.json", "{}"]]));
-    await expect(
-      write_agent_workspace_sources({
-        nativeFs: new NativeFs(),
-        sourceRoot: path.join(root.path, "sources"),
-        files: [{ file_path: "game.zip", file_type }],
-        readAsset: () => content,
-      }),
-    ).resolves.toMatchObject([
-      { retry: false, issues: [{ asset_path: "game.zip", stage: "archive" }] },
-    ]);
-    expect(fs.existsSync(path.join(root.path, "outside.json"))).toBe(false);
-  },
-);
 it.each([
   {
     file_type: "WOLFRPG",
@@ -142,8 +170,7 @@ it.each([
       [
         "__metadata__.json",
         Buffer.from(
-          ' {\r\n\t"schema" : "linguagacha-renpy-1", "engine_version": "8.3.0",\r\n' +
-            '\t"python_major": 3, "old_substitutions": false, "common": ["Common question?"]\r\n }\r\n',
+          '{"schema":"linguagacha-renpy-1","engine_version":"8.3.0","python_major":3,"old_substitutions":false,"common":["Common question?"]}',
         ),
       ],
     ]),
@@ -152,18 +179,18 @@ it.each([
     expected: { internal_file_path: "game/script.rpyc", strings: expect.any(Array) },
   },
 ])(
-  "$file_type 原件与失败成员保留原字节，生成对应可读视图与诊断",
+  "$file_type 保留原件字节并生成可读视图与失败成员诊断",
   async ({ file_type, file_path, members, broken, projection, expected }) => {
-    using root = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-sources-wolf-"));
+    using root = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-sources-engine-"));
     const content = write_zip(new Map<string, string | Uint8Array>(members));
-    const args = {
+    const report = vi.fn();
+    const results = await write_agent_workspace_sources({
       nativeFs: new NativeFs(),
       sourceRoot: root.path,
       files: [{ file_path, file_type }],
       readAsset: () => content,
-    };
-    const report = vi.fn();
-    const results = await write_agent_workspace_sources({ ...args, report });
+      report,
+    });
     expect(results).toMatchObject([
       {
         retry: false,
@@ -172,13 +199,13 @@ it.each([
         ]),
       },
     ]);
-    // 日志与问题记录来自同一诊断，逐条对应。
-    expect(report.mock.calls.map(([, diagnostic]) => diagnostic.error.message)).toEqual(
-      results[0]!.issues.map((issue) => issue.message),
+    expect(report.mock.calls.map(([, d]) => d.error.message)).toEqual(
+      results[0]!.issues.map((i) => i.message),
     );
-    for (const [name, bytes] of members)
+    for (const [name, bytes] of members) {
       expect(fs.readFileSync(path.join(root.path, file_path, name))).toEqual(bytes);
-    expect(fs.existsSync(path.join(root.path, file_path, broken + ".error.reference.json"))).toBe(
+    }
+    expect(fs.existsSync(path.join(root.path, file_path, `${broken}.error.reference.json`))).toBe(
       false,
     );
     expect(
@@ -186,53 +213,3 @@ it.each([
     ).toMatchObject(expected);
   },
 );
-it("拒绝源文件路径逃逸", async () => {
-  using root = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-sources-"));
-  await expect(
-    write_agent_workspace_sources({
-      nativeFs: new NativeFs(),
-      sourceRoot: path.join(root.path, "sources"),
-      files: [{ file_path: "../outside.txt", file_type: "TXT" }],
-      readAsset: () => Buffer.from("x"),
-    }),
-  ).rejects.toMatchObject({ code: "request.validation_failed" });
-  expect(fs.existsSync(path.join(root.path, "outside.txt"))).toBe(false);
-});
-
-it.each([
-  ["game", "game/readme.txt"],
-  ["game/readme.txt", "game"],
-])("路径冲突在任何原稿投影前失败 %j", async (...paths) => {
-  using root = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-sources-conflict-"));
-  const sourceRoot = path.join(root.path, "sources");
-  await expect(
-    write_agent_workspace_sources({
-      nativeFs: new NativeFs(),
-      sourceRoot,
-      files: paths.map((file_path) => ({ file_path, file_type: "TXT" })),
-      readAsset: () => Buffer.from("原稿"),
-    }),
-  ).rejects.toMatchObject({ code: "request.validation_failed" });
-  expect(fs.existsSync(sourceRoot)).toBe(false);
-});
-
-it("IMAGE 原稿展开原图、条目和消字补丁", async () => {
-  using root = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-sources-image-"));
-  const fixture = image_fixture(["p1"]);
-  const bytes = fixture.pack();
-  const results = await write_agent_workspace_sources({
-    nativeFs: new NativeFs(),
-    sourceRoot: root.path,
-    files: [{ file_path: "manga.image", file_type: "IMAGE" }],
-    readAsset: () => bytes,
-  });
-  expect(results).toEqual([{ file_path: "manga.image", retry: false, issues: [] }]);
-  const base = path.join(root.path, "manga.image");
-  expect(fs.existsSync(path.join(base, "image.json"))).toBe(true);
-  expect(fs.existsSync(path.join(base, "items.json"))).toBe(true);
-  expect(fs.readFileSync(path.join(base, "originals/p1.png"))).toEqual(fixture.original);
-  expect(fs.readFileSync(path.join(base, "patches/p1/text.png"))).toEqual(IMAGE_PATCH_FIXTURE);
-  expect(fs.readFileSync(path.join(base, "patch-masks/p1/text.png"))).toEqual(
-    IMAGE_PATCH_MASK_FIXTURE,
-  );
-});

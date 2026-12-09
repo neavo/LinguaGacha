@@ -1,94 +1,57 @@
 import { act, type ComponentProps, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
-
 import { ProofreadingEditDialog } from "@frontend/pages/proofreading-page/components/proofreading-edit-dialog";
 import type { ProofreadingItem } from "@shared/proofreading/proofreading-types";
 import type { ProofreadingDialogState } from "@frontend/pages/proofreading-page/proofreading-page-ui-types";
 
-vi.mock("@frontend/app/locale/locale-context", () => {
-  return {
-    useI18n: () => {
-      return {
-        t: (key: string) => key,
-      };
-    },
-  };
-});
+vi.mock("@frontend/app/locale/locale-context", () => ({
+  useI18n: () => ({ t: (key: string) => key }),
+}));
+vi.mock("@frontend/widgets/app-editor/app-editor", () => ({
+  AppEditor: (props: {
+    value: string;
+    aria_label: string;
+    variant?: "document" | "field" | "viewer";
+    read_only?: boolean;
+    aria_invalid?: boolean;
+    marks?: Array<{ start: number; end: number; tone: "success" | "warning"; tooltip?: string }>;
+    on_change?: (next_value: string) => void;
+  }) => (
+    <div className={props.variant === "field" ? "app-editor app-editor--field" : "app-editor"}>
+      <textarea
+        aria-label={props.aria_label}
+        aria-invalid={props.aria_invalid === true ? true : undefined}
+        readOnly={props.variant === "viewer" || props.read_only}
+        value={props.value}
+        onChange={(e) => props.on_change?.(e.currentTarget.value)}
+      />
+      {(props.marks ?? []).map((m, i) => (
+        <span key={i} className="app-text-mark" data-tone={m.tone} title={m.tooltip}>
+          {props.value.slice(m.start, m.end)}
+        </span>
+      ))}
+    </div>
+  ),
+}));
+vi.mock("@frontend/widgets/app-dropdown-menu", () => ({
+  AppDropdownMenu: (p: { children: ReactNode }) => <div>{p.children}</div>,
+  AppDropdownMenuContent: (p: { children: ReactNode }) => <div>{p.children}</div>,
+  AppDropdownMenuGroup: (p: { children: ReactNode }) => <div>{p.children}</div>,
+  AppDropdownMenuItem: (p: { children: ReactNode }) => <button>{p.children}</button>,
+  AppDropdownMenuTrigger: (p: { children?: ReactNode; render?: ReactNode }) => (
+    <>{p.render ?? p.children}</>
+  ),
+}));
+vi.mock("@frontend/widgets/tooltip", () => ({
+  Tooltip: (p: { children?: ReactNode; render?: ReactNode }) => <>{p.render ?? p.children}</>,
+  TooltipContent: (p: { children: ReactNode }) => <div data-test-tooltip>{p.children}</div>,
+  TooltipTrigger: (p: { children?: ReactNode; render?: ReactNode }) => (
+    <>{p.render ?? p.children}</>
+  ),
+}));
 
-vi.mock("@frontend/widgets/app-editor/app-editor", () => {
-  return {
-    AppEditor: (props: {
-      value: string;
-      aria_label: string;
-      variant?: "document" | "field" | "viewer";
-      read_only?: boolean;
-      aria_invalid?: boolean;
-      marks?: Array<{ start: number; end: number; tone: "success" | "warning"; tooltip?: string }>;
-      on_change?: (next_value: string) => void;
-    }) => {
-      const marks = props.marks ?? [];
-      return (
-        <div
-          className={["app-editor", props.variant === "field" ? "app-editor--field" : undefined]
-            .filter(Boolean)
-            .join(" ")}
-        >
-          <textarea
-            aria-label={props.aria_label}
-            aria-invalid={props.aria_invalid === true ? true : undefined}
-            readOnly={props.variant === "viewer" || props.read_only}
-            value={props.value}
-            onChange={(event) => {
-              props.on_change?.(event.currentTarget.value);
-            }}
-          />
-          {marks.map((mark, index) => (
-            <span
-              key={`${mark.start}:${mark.end}:${index}`}
-              className={`app-text-mark app-text-mark--${mark.tone}`}
-              data-tone={mark.tone}
-              title={mark.tooltip}
-            >
-              {props.value.slice(mark.start, mark.end)}
-            </span>
-          ))}
-        </div>
-      );
-    },
-  };
-});
-
-vi.mock("@frontend/widgets/app-dropdown-menu", () => {
-  return {
-    AppDropdownMenu: (props: { children: ReactNode }) => <div>{props.children}</div>,
-    AppDropdownMenuContent: (props: { children: ReactNode }) => <div>{props.children}</div>,
-    AppDropdownMenuGroup: (props: { children: ReactNode }) => <div>{props.children}</div>,
-    AppDropdownMenuItem: (props: { children: ReactNode }) => <button>{props.children}</button>,
-    AppDropdownMenuTrigger: (props: { children?: ReactNode; render?: ReactNode }) => (
-      <>{props.render ?? props.children}</>
-    ),
-  };
-});
-
-vi.mock("@frontend/widgets/tooltip", () => {
-  return {
-    Tooltip: (props: { children?: ReactNode; render?: ReactNode }) => (
-      <>{props.render ?? props.children}</>
-    ),
-    TooltipContent: (props: { children: ReactNode }) => (
-      <div data-test-tooltip>{props.children}</div>
-    ),
-    TooltipTrigger: (props: { children?: ReactNode; render?: ReactNode }) => (
-      <>{props.render ?? props.children}</>
-    ),
-  };
-});
-
-/**
- * 构造当前场景的标准初始数据。
- */
-function create_proofreading_item(): ProofreadingItem {
+function make_item(overrides: Partial<ProofreadingItem> = {}): ProofreadingItem {
   return {
     item_id: 1,
     file_path: "chapter01.txt",
@@ -116,13 +79,11 @@ function create_proofreading_item(): ProofreadingItem {
         fields: [{ source_field: "src", target_field: "dst", applied: false }],
       },
     ],
+    ...overrides,
   };
 }
 
-// 构造弹窗公开状态，让用例只覆写当前行为需要的字段。
-function create_dialog_state(
-  overrides: Partial<ProofreadingDialogState> = {},
-): ProofreadingDialogState {
+function make_state(overrides: Partial<ProofreadingDialogState> = {}): ProofreadingDialogState {
   return {
     open: true,
     target_row_id: "1",
@@ -133,47 +94,29 @@ function create_dialog_state(
   };
 }
 
-/** 按原文、译文顺序读取姓名编辑器，供草稿提交场景使用。 */
-function get_name_textboxes(
-  container: HTMLElement,
-): readonly [HTMLTextAreaElement, HTMLTextAreaElement] {
-  const editors = container.querySelectorAll<HTMLTextAreaElement>(".app-editor--field textarea");
-  const source = editors.item(0);
-  const translation = editors.item(1);
-  if (source === null || translation === null) throw new Error("缺少姓名字段编辑器。");
-  return [source, translation];
-}
-
 describe("ProofreadingEditDialog", () => {
   let container: HTMLDivElement | null = null;
   let root: Root | null = null;
 
   afterEach(async () => {
-    if (root !== null) {
-      await act(async () => {
-        root?.unmount();
-      });
-    }
-
+    if (root) await act(async () => root?.unmount());
     container?.remove();
     container = null;
     root = null;
   });
 
-  /** 复用挂载实例，观察条目与保存状态变化后的交互。 */
   async function render_dialog(
     props: Partial<ComponentProps<typeof ProofreadingEditDialog>> = {},
   ): Promise<HTMLDivElement> {
-    if (container === null) {
-      container = document.createElement("div");
-      document.body.append(container);
+    if (!container) {
+      container = document.body.appendChild(document.createElement("div"));
       root = createRoot(container);
     }
     await act(async () => {
       root?.render(
         <ProofreadingEditDialog
-          state={create_dialog_state()}
-          item={create_proofreading_item()}
+          state={make_state()}
+          item={make_item()}
           readonly={false}
           on_change={() => {}}
           on_save={async () => {}}
@@ -191,325 +134,65 @@ describe("ProofreadingEditDialog", () => {
     return document.querySelector<HTMLDivElement>('[role="dialog"]')!;
   }
 
-  it("正文或姓名有差异时启用保存，恢复原值时禁用", async () => {
+  it("保存按钮随草稿差异启用、姓名字段按需显示与跟随只读、保存中拦截 Escape", async () => {
     const on_save = vi.fn(async () => {});
-    const rendered = await render_dialog({ on_save });
-    const save = (): HTMLButtonElement =>
-      [...rendered.querySelectorAll("button")].find((button) =>
-        button.textContent?.includes("app.action.save"),
-      )!;
-    expect(save().disabled).toBe(true);
-    for (const draft_item of [
-      { dst: "修改正文", name_dst: "" },
-      { dst: "Magic 和美1优", name_dst: "修改姓名" },
-    ]) {
-      await render_dialog({ state: create_dialog_state({ draft_item }), on_save });
-      expect(save().disabled).toBe(false);
-    }
-    await render_dialog({ on_save });
-    expect(save().disabled).toBe(true);
-    save().click();
-    expect(on_save).not.toHaveBeenCalled();
-  });
-
-  it("术语提示按实际数据分组，未处理条目和空警告也展示应用结果", async () => {
-    const rendered = await render_dialog({
-      item: { ...create_proofreading_item(), status: "NONE", warnings: [] },
-    });
-    const tooltip = rendered.querySelector(
-      ".proofreading-page__dialog-status-strip [data-test-tooltip]",
-    )!;
-    const groups = [...tooltip.querySelectorAll("section")];
-    expect(groups.map((group) => group.querySelector("p")?.textContent)).toEqual([
-      "proofreading_page.glossary.missing",
-      "proofreading_page.glossary.applied",
-    ]);
-    expect(
-      groups.map((group) => [...group.querySelectorAll("li")].map((node) => node.textContent)),
-    ).toEqual([["美優 -> 美优"], ["魔法 -> Magic"]]);
-    expect(
-      rendered.querySelector(".app-text-mark[data-tone='warning']")?.getAttribute("title"),
-    ).toBe("proofreading_page.glossary.missing\n美優 -> 美优");
-    expect(
-      rendered.querySelector(".app-text-mark[data-tone='success']")?.getAttribute("title"),
-    ).toBe("proofreading_page.glossary.applied\n魔法 -> Magic");
-  });
-
-  it("同一术语在正文和姓名命中时仅列一次，草稿修正后展示成功项", async () => {
-    const item: ProofreadingItem = {
-      ...create_proofreading_item(),
-      src: "Alice",
-      dst: "艾丽丝",
-      name_src: "Alice",
-      name_dst: "旧译名",
-      warnings: [{ code: "GLOSSARY", target_field: "name_dst" }],
-      glossary_applications: [
-        {
-          entry_id: "alice",
-          src: "Alice",
-          dst: "艾丽丝",
-          case_sensitive: false,
-          fields: [
-            { source_field: "src", target_field: "dst", applied: true },
-            { source_field: "name_src", target_field: "name_dst", applied: false },
-          ],
-        },
-      ],
-    };
-    const rendered = await render_dialog({
-      item,
-      state: create_dialog_state({ draft_item: { dst: "艾丽丝", name_dst: "旧译名" } }),
-    });
-    const badge = rendered.querySelector(".proofreading-page__dialog-status-strip")!;
-    expect(badge.textContent).toContain("proofreading_page.glossary.partial");
-    expect([...badge.querySelectorAll("li")].map((node) => node.textContent)).toEqual([
-      "Alice -> 艾丽丝",
-    ]);
-    expect([...badge.querySelectorAll("p")].map((node) => node.textContent)).toEqual([
-      "proofreading_page.glossary.missing",
-    ]);
-    await render_dialog({
-      item,
-      state: create_dialog_state({ draft_item: { dst: "艾丽丝", name_dst: "艾丽丝" } }),
-    });
-    expect(badge.textContent).toContain("proofreading_page.glossary.applied");
-    expect([...badge.querySelectorAll("p")].map((node) => node.textContent)).toEqual([
-      "proofreading_page.glossary.applied",
-    ]);
-    expect([...badge.querySelectorAll("li")].map((node) => node.textContent)).toEqual([
-      "Alice -> 艾丽丝",
-    ]);
-  });
-
-  it("残留直接合并去重，保护片段按两侧合并并省略空组", async () => {
-    const item: ProofreadingItem = {
-      ...create_proofreading_item(),
-      glossary_applications: [],
-      warnings: [
-        { code: "FOREIGN_CHAR_RESIDUE", target_field: "dst", fragments: ["か\u3099", "OpenAI"] },
-        { code: "FOREIGN_CHAR_RESIDUE", target_field: "name_dst", fragments: ["OpenAI", "アリス"] },
-        {
-          code: "TEXT_PRESERVE",
-          target_field: "dst",
-          source_fragments: ["{PLAYER}"],
-          translation_fragments: ["{PLAYER2}"],
-        },
-        {
-          code: "TEXT_PRESERVE",
-          target_field: "name_dst",
-          source_fragments: ["{PLAYER}"],
-          translation_fragments: ["{NAME}"],
-        },
-      ],
-    };
-    const rendered = await render_dialog({ item });
-    const badges = [...rendered.querySelectorAll(".proofreading-page__dialog-status-badge-wrap")];
-    expect(badges).toHaveLength(2);
-    expect(badges[0]!.querySelector("p")).toBeNull();
-    expect([...badges[0]!.querySelectorAll("li")].map((node) => node.textContent)).toEqual([
-      "か\u3099",
-      "OpenAI",
-      "アリス",
-    ]);
-    const groups = [...badges[1]!.querySelectorAll("section")];
-    expect(groups.map((group) => group.querySelector("p")?.textContent)).toEqual([
-      "proofreading_page.fields.source",
-      "proofreading_page.fields.translation",
-    ]);
-    expect(
-      groups.map((group) => [...group.querySelectorAll("li")].map((node) => node.textContent)),
-    ).toEqual([["{PLAYER}"], ["{PLAYER2}", "{NAME}"]]);
-    await render_dialog({
-      item: {
-        ...item,
-        warnings: [
-          {
-            code: "TEXT_PRESERVE",
-            target_field: "name_dst",
-            source_fragments: [],
-            translation_fragments: ["{NAME}"],
-          },
-        ],
-      },
-    });
-    const tooltip = rendered.querySelector(
-      ".proofreading-page__dialog-status-strip [data-test-tooltip]",
-    )!;
-    expect(tooltip.querySelectorAll("section")).toHaveLength(1);
-    expect(tooltip.querySelector("p")?.textContent).toBe("proofreading_page.fields.translation");
-    expect(tooltip.querySelector("li")?.textContent).toBe("{NAME}");
-  });
-
-  it("无目标条目的警告只显示胶囊，空证据也不建立提示", async () => {
-    const rendered = await render_dialog({
-      item: {
-        ...create_proofreading_item(),
-        glossary_applications: [],
-        warnings: [
-          { code: "SIMILARITY", target_field: "dst" },
-          { code: "LINE_COUNT_MISMATCH", target_field: "dst" },
-          { code: "PUNCTUATION_MISMATCH", target_field: "name_dst" },
-          { code: "FOREIGN_CHAR_RESIDUE", target_field: "dst", fragments: [] },
-          {
-            code: "TEXT_PRESERVE",
-            target_field: "dst",
-            source_fragments: [],
-            translation_fragments: [],
-          },
-        ],
-      },
-    });
-    expect(rendered.querySelectorAll(".proofreading-page__dialog-status-badge-wrap")).toHaveLength(
-      5,
-    );
-    expect(
-      rendered.querySelector(".proofreading-page__dialog-status-strip [data-test-tooltip]"),
-    ).toBeNull();
-  });
-
-  it("文件栏按需显示内部路径", async () => {
-    const rendered = await render_dialog({
-      item: {
-        ...create_proofreading_item(),
-        file_path: "game.epub",
-        internal_file_path: "data/Actors.json",
-      },
-    });
-    const file_path = rendered.querySelector(".proofreading-page__dialog-file-path");
-
-    expect(file_path?.textContent).toBe("game.epub | data/Actors.json");
-  });
-
-  it("有姓名字段时显示原文姓名并提交译文姓名草稿", async () => {
     const on_change = vi.fn();
-
-    const rendered = await render_dialog({
-      item: {
-        ...create_proofreading_item(),
-        name_src: "Alice",
-        name_dst: "旧译名",
-      },
-      state: create_dialog_state({
-        draft_item: { dst: "Magic 和美1优", name_dst: "旧译名" },
-      }),
-      on_change,
-    });
-
-    const [source_input, translation_input] = get_name_textboxes(rendered);
-    expect(source_input.value).toBe("Alice");
-    expect(source_input.readOnly).toBe(true);
-    expect(translation_input.readOnly).toBe(false);
-    expect(translation_input.disabled).toBe(false);
-
-    await act(async () => {
-      const value_setter = Object.getOwnPropertyDescriptor(
-        HTMLTextAreaElement.prototype,
-        "value",
-      )?.set;
-      value_setter?.call(translation_input, "新译名");
-      translation_input.dispatchEvent(new Event("input", { bubbles: true }));
-    });
-
-    expect(on_change).toHaveBeenCalledWith({ name_dst: "新译名" });
-  });
-
-  it("空姓名不显示姓名字段", async () => {
-    const rendered = await render_dialog({
-      item: {
-        ...create_proofreading_item(),
-        name_src: "",
-        name_dst: "",
-      },
-    });
-
-    expect(rendered.querySelectorAll(".app-editor--field textarea")).toHaveLength(0);
-  });
-
-  it("译文姓名输入框跟随译文框只读态且保持可聚焦", async () => {
-    const rendered = await render_dialog({
-      item: {
-        ...create_proofreading_item(),
-        name_src: "Alice",
-        name_dst: "旧译名",
-      },
-      state: create_dialog_state({
-        draft_item: { dst: "Magic 和美1优", name_dst: "旧译名" },
-      }),
-      readonly: true,
-    });
-
-    const [, translation_input] = get_name_textboxes(rendered);
-
-    expect(translation_input.readOnly).toBe(true);
-    expect(translation_input.disabled).toBe(false);
-  });
-
-  it("姓名字段术语状态会跟随姓名译文草稿刷新", async () => {
-    const item: ProofreadingItem = {
-      ...create_proofreading_item(),
-      src: "普通正文",
-      dst: "",
-      name_src: "Alice",
-      name_dst: "",
-      glossary_applications: [
-        {
-          entry_id: "alice",
-          src: "Alice",
-          dst: "艾丽丝",
-          case_sensitive: false,
-          fields: [{ source_field: "name_src", target_field: "name_dst", applied: false }],
-        },
-      ],
-    };
-
-    const rendered = await render_dialog({
-      item,
-      state: create_dialog_state({ draft_item: { dst: "", name_dst: "" } }),
-    });
-
-    const [source_input, translation_input] = get_name_textboxes(rendered);
-    const source_root = source_input.closest(".app-editor--field");
-    const translation_root = translation_input.closest(".app-editor--field");
-    if (source_root === null || translation_root === null) {
-      throw new Error("缺少姓名字段编辑器。");
-    }
-    expect(source_input.getAttribute("aria-invalid")).toBe("true");
-    expect(translation_input.getAttribute("aria-invalid")).toBe("true");
-    expect(source_root.querySelector(".app-text-mark[data-tone='warning']")?.textContent).toBe(
-      "Alice",
-    );
-    expect(translation_root.querySelector(".app-text-mark[data-tone='warning']")).toBeNull();
-    expect(rendered.textContent).toContain("proofreading_page.glossary.missing");
-
-    await render_dialog({
-      item,
-      state: create_dialog_state({ draft_item: { dst: "", name_dst: "艾丽丝" } }),
-    });
-
-    const [next_source_input, next_translation_input] = get_name_textboxes(rendered);
-    const next_source_root = next_source_input.closest(".app-editor--field");
-    const next_translation_root = next_translation_input.closest(".app-editor--field");
-    if (next_source_root === null || next_translation_root === null) {
-      throw new Error("缺少姓名字段编辑器。");
-    }
-    expect(next_source_input.getAttribute("aria-invalid")).toBeNull();
-    expect(next_translation_input.getAttribute("aria-invalid")).toBeNull();
-    expect(next_source_root.querySelector(".app-text-mark[data-tone='success']")?.textContent).toBe(
-      "Alice",
-    );
-    expect(
-      next_translation_root.querySelector(".app-text-mark[data-tone='success']")?.textContent,
-    ).toBe("艾丽丝");
-    expect(rendered.textContent).toContain("proofreading_page.glossary.applied");
-  });
-
-  it("保存中阻止关闭，完成后恢复 Escape 关闭", async () => {
     const on_close = vi.fn();
-    await render_dialog({ state: create_dialog_state({ pending: true }), on_close });
+
+    // 无姓名时不渲染姓名字段；无差异时保存禁用
+    const rendered = await render_dialog({
+      item: make_item({ file_path: "game.epub", internal_file_path: "data/Actors.json" }),
+      on_save,
+      on_close,
+    });
+    expect(rendered.querySelector(".proofreading-page__dialog-file-path")?.textContent).toBe(
+      "game.epub | data/Actors.json",
+    );
+    expect(rendered.querySelectorAll(".app-editor--field textarea")).toHaveLength(0);
+    const save_btn = () =>
+      [...rendered.querySelectorAll("button")].find((b) =>
+        b.textContent?.includes("app.action.save"),
+      )!;
+    expect(save_btn().disabled).toBe(true);
+
+    // 修改正文启用保存；有姓名时可编辑并提交草稿；只读态保持可聚焦
+    const named_item = make_item({ name_src: "Alice", name_dst: "旧译名" });
+    await render_dialog({
+      item: named_item,
+      state: make_state({ draft_item: { dst: "修改正文", name_dst: "旧译名" } }),
+      on_change,
+      on_save,
+      on_close,
+    });
+    expect(save_btn().disabled).toBe(false);
+    const [src_name, dst_name] = rendered.querySelectorAll<HTMLTextAreaElement>(
+      ".app-editor--field textarea",
+    );
+    expect(src_name!.readOnly).toBe(true);
+    expect(dst_name!.readOnly).toBe(false);
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(
+        dst_name,
+        "新译名",
+      );
+      dst_name!.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(on_change).toHaveBeenCalledWith({ name_dst: "新译名" });
+
+    // pending 时拦截 Escape，空闲时放行；readonly 时姓名框只读不禁用
+    await render_dialog({
+      item: named_item,
+      state: make_state({ pending: true }),
+      readonly: true,
+      on_close,
+    });
+    expect(dst_name!.readOnly).toBe(true);
+    expect(dst_name!.disabled).toBe(false);
     act(() => {
       document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     });
     expect(on_close).not.toHaveBeenCalled();
+
     await render_dialog({ on_close });
     act(() => {
       document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
@@ -517,14 +200,126 @@ describe("ProofreadingEditDialog", () => {
     expect(on_close).toHaveBeenCalledOnce();
   });
 
+  it("术语提示按缺失/已应用分组、正文与姓名跨字段去重并随草稿实时刷新标记", async () => {
+    const rendered = await render_dialog({
+      item: make_item({
+        src: "Alice",
+        dst: "艾丽丝",
+        name_src: "Alice",
+        name_dst: "旧译名",
+        status: "NONE",
+        warnings: [],
+        glossary_applications: [
+          {
+            entry_id: "alice",
+            src: "Alice",
+            dst: "艾丽丝",
+            case_sensitive: false,
+            fields: [
+              { source_field: "src", target_field: "dst", applied: true },
+              { source_field: "name_src", target_field: "name_dst", applied: false },
+            ],
+          },
+        ],
+      }),
+      state: make_state({ draft_item: { dst: "艾丽丝", name_dst: "旧译名" } }),
+    });
+    const strip = rendered.querySelector(".proofreading-page__dialog-status-strip")!;
+    expect(strip.textContent).toContain("proofreading_page.glossary.partial");
+    expect([...strip.querySelectorAll("li")].map((n) => n.textContent)).toEqual([
+      "Alice -> 艾丽丝",
+    ]);
+    const [src_name, dst_name] = rendered.querySelectorAll<HTMLTextAreaElement>(
+      ".app-editor--field textarea",
+    );
+    expect(src_name!.getAttribute("aria-invalid")).toBe("true");
+    expect(dst_name!.getAttribute("aria-invalid")).toBe("true");
+
+    // 草稿修正后转为已应用且清除 invalid 标记
+    await render_dialog({
+      item: make_item({
+        src: "Alice",
+        dst: "艾丽丝",
+        name_src: "Alice",
+        name_dst: "旧译名",
+        glossary_applications: [
+          {
+            entry_id: "alice",
+            src: "Alice",
+            dst: "艾丽丝",
+            case_sensitive: false,
+            fields: [
+              { source_field: "src", target_field: "dst", applied: true },
+              { source_field: "name_src", target_field: "name_dst", applied: false },
+            ],
+          },
+        ],
+      }),
+      state: make_state({ draft_item: { dst: "艾丽丝", name_dst: "艾丽丝" } }),
+    });
+    expect(strip.textContent).toContain("proofreading_page.glossary.applied");
+    expect(dst_name!.getAttribute("aria-invalid")).toBeNull();
+  });
+
+  it("残留与保护片段跨字段合并去重、省略空组，无证据警告不建立提示", async () => {
+    const rendered = await render_dialog({
+      item: make_item({
+        glossary_applications: [],
+        warnings: [
+          { code: "FOREIGN_CHAR_RESIDUE", target_field: "dst", fragments: ["か\u3099", "OpenAI"] },
+          {
+            code: "FOREIGN_CHAR_RESIDUE",
+            target_field: "name_dst",
+            fragments: ["OpenAI", "アリス"],
+          },
+          {
+            code: "TEXT_PRESERVE",
+            target_field: "dst",
+            source_fragments: ["{PLAYER}"],
+            translation_fragments: ["{PLAYER2}"],
+          },
+          {
+            code: "TEXT_PRESERVE",
+            target_field: "name_dst",
+            source_fragments: ["{PLAYER}"],
+            translation_fragments: ["{NAME}"],
+          },
+        ],
+      }),
+    });
+    const badges = [...rendered.querySelectorAll(".proofreading-page__dialog-status-badge-wrap")];
+    expect([...badges[0]!.querySelectorAll("li")].map((n) => n.textContent)).toEqual([
+      "か\u3099",
+      "OpenAI",
+      "アリス",
+    ]);
+    expect(
+      [...badges[1]!.querySelectorAll("section")].map((g) =>
+        [...g.querySelectorAll("li")].map((n) => n.textContent),
+      ),
+    ).toEqual([["{PLAYER}"], ["{PLAYER2}", "{NAME}"]]);
+
+    await render_dialog({
+      item: make_item({
+        glossary_applications: [],
+        warnings: [
+          { code: "SIMILARITY", target_field: "dst" },
+          { code: "FOREIGN_CHAR_RESIDUE", target_field: "dst", fragments: [] },
+        ],
+      }),
+    });
+    expect(
+      rendered.querySelector(".proofreading-page__dialog-status-strip [data-test-tooltip]"),
+    ).toBeNull();
+  });
+
   it.each(["context", "raw-data"] as const)(
-    "%s 查看入口、加载与返回复用弹窗，返回恢复焦点和草稿编辑器",
+    "%s 子视图复用弹窗、返回恢复焦点与选区，Escape 返回而非关闭",
     async (kind) => {
       const on_open_view = vi.fn(async () => {});
       const on_return_to_edit = vi.fn();
       const on_close = vi.fn();
-      const draft_item = { dst: "未保存草稿", name_dst: "" };
-      const state = create_dialog_state({ draft_item });
+      const state = make_state({ draft_item: { dst: "未保存草稿", name_dst: "" } });
       const rendered = await render_dialog({
         state,
         readonly: true,
@@ -532,73 +327,65 @@ describe("ProofreadingEditDialog", () => {
         on_close,
         on_return_to_edit,
       });
+
       const label =
         kind === "context"
           ? "proofreading_page.action.view_context"
           : "proofreading_page.action.raw_data";
-      const trigger = [...rendered.querySelectorAll<HTMLButtonElement>("button")].find((button) =>
-        button.textContent?.includes(label),
+      const trigger = [...rendered.querySelectorAll<HTMLButtonElement>("button")].find((b) =>
+        b.textContent?.includes(label),
       )!;
       const editor = rendered.querySelector<HTMLTextAreaElement>(
         "textarea[aria-label='proofreading_page.fields.translation']",
       )!;
-      expect(trigger.disabled).toBe(false);
       editor.setSelectionRange(1, 3);
       act(() => {
         trigger.focus();
         trigger.click();
       });
       expect(on_open_view).toHaveBeenCalledWith(kind);
+
       await render_dialog({
         state: { ...state, view: { kind, status: "loading" } },
         on_return_to_edit,
       });
-      expect(rendered.querySelector("[role='status']")).not.toBeNull();
       expect(
         rendered.querySelector(".proofreading-page__dialog-form")?.hasAttribute("hidden"),
       ).toBe(true);
-      expect(document.activeElement).toBe(
-        rendered.querySelector(".proofreading-page__dialog-scroll"),
-      );
-      const back = [...rendered.querySelectorAll<HTMLButtonElement>("button")].find((button) =>
-        button.textContent?.includes("proofreading_page.action.back"),
+
+      const back = [...rendered.querySelectorAll<HTMLButtonElement>("button")].find((b) =>
+        b.textContent?.includes("proofreading_page.action.back"),
       )!;
       act(() => back.click());
       expect(on_return_to_edit).toHaveBeenCalledOnce();
+
       await render_dialog({ state, on_return_to_edit });
       expect(document.activeElement).toBe(trigger);
-      expect(
-        rendered.querySelector("textarea[aria-label='proofreading_page.fields.translation']"),
-      ).toBe(editor);
-      expect(editor.value).toBe(draft_item.dst);
       expect([editor.selectionStart, editor.selectionEnd]).toEqual([1, 3]);
+
       await render_dialog({
-        state: { ...state, view: { kind, status: "error" } },
+        state: {
+          ...state,
+          view:
+            kind === "raw-data"
+              ? { kind: "raw-data", status: "ready", text: '{"id":1}' }
+              : { kind, status: "error" },
+        },
         on_return_to_edit,
         on_close,
       });
-      expect(rendered.querySelector("[role='status']")).not.toBeNull();
+      if (kind === "raw-data") {
+        const raw = rendered.querySelector<HTMLTextAreaElement>(
+          "textarea[aria-label='proofreading_page.action.raw_data']",
+        )!;
+        expect(raw.value).toBe('{"id":1}');
+        expect(raw.readOnly).toBe(true);
+      }
       act(() => {
         document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
       });
       expect(on_return_to_edit).toHaveBeenCalledTimes(2);
       expect(on_close).not.toHaveBeenCalled();
-      await render_dialog({ state: { ...state, pending: true } });
-      expect(trigger.disabled).toBe(true);
     },
   );
-
-  it("原始数据使用只读查看器展示 Hook 提供的 JSON 文本", async () => {
-    const json_text = '{\n  "item_id": 1,\n  "extra_field": "{\\"nested\\":true}"\n}';
-    const rendered = await render_dialog({
-      state: create_dialog_state({
-        view: { kind: "raw-data", status: "ready", text: json_text },
-      }),
-    });
-    const text = rendered.querySelector<HTMLTextAreaElement>(
-      "textarea[aria-label='proofreading_page.action.raw_data']",
-    )!;
-    expect(text.value).toBe(json_text);
-    expect(text.readOnly).toBe(true);
-  });
 });

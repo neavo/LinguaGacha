@@ -1,11 +1,11 @@
 import { expect, it, vi } from "vitest";
+
 import { AgentPackageSources } from "./package-source";
 
-const TEST_IP = "203.0.113.1"; // 两路响应共用测试 IP，供日志脱敏断言。
+const TEST_IP = "203.0.113.1";
 const IPIP = (location: string) => `当前 IP：${TEST_IP}  来自于：${location}\n`;
 type Reply = string | Error | Response;
 
-/** 按地址返回固定响应，`Error` 表示网络或超时失败。 */
 function create_sources(replies: Readonly<{ ipip: Reply; ipwho: Reply }>) {
   const fetch = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
     init?.signal?.throwIfAborted();
@@ -19,57 +19,25 @@ function create_sources(replies: Readonly<{ ipip: Reply; ipwho: Reply }>) {
   return { sources, fetch, log };
 }
 
-it.each([
-  [
-    "IPIP 港澳台归大陆以外",
-    IPIP("中国 香港"),
-    JSON.stringify({ success: true, country_code: "HK" }),
-    "official",
-  ],
-  [
-    "IPIP 失败时采用另一路有效结果",
-    new Error("timeout"),
-    JSON.stringify({ success: true, country_code: "US" }),
-    "official",
-  ],
-  [
-    "ipwho 业务失败时采用另一路",
-    IPIP("新加坡"),
-    JSON.stringify({ success: false, message: "limit" }),
-    "official",
-  ],
-  [
-    "ipwho 报告大陆",
-    IPIP("日本 东京"),
-    JSON.stringify({ success: true, country_code: "CN" }),
-    "mirror",
-  ],
-  [
-    "两路都失败，HTTP 错误的正文不参与判定",
-    new Error("offline"),
-    new Response(JSON.stringify({ success: true, country_code: "US" }), { status: 429 }),
-    "mirror",
-  ],
-  [
-    "无法识别的文本与代码不算海外",
-    "blocked",
-    JSON.stringify({ success: true, country_code: "XX" }),
-    "mirror",
-  ],
-  ["未知国家名不算海外", IPIP("火星 基地"), "not json", "mirror"],
-  [
-    "未知地区代码不算海外",
-    "blocked",
-    JSON.stringify({ success: true, country_code: "ZZ" }),
-    "mirror",
-  ],
-  ["三位数字地区代码不算海外", "blocked", '{"success":true,"country_code":"419"}', "mirror"],
-] as const)("%s", async (_name, ipip, ipwho, expected) => {
-  const { sources } = create_sources({ ipip, ipwho });
-  await expect(sources.resolve(new AbortController().signal)).resolves.toBe(expected);
-});
+it("两路地区判定覆盖港澳台、单路失败、冲突回退镜像与非法代码，日志脱敏公网 IP", async () => {
+  for (const [ipip, ipwho, expected] of [
+    [IPIP("中国 香港"), JSON.stringify({ success: true, country_code: "HK" }), "official"],
+    [new Error("timeout"), JSON.stringify({ success: true, country_code: "US" }), "official"],
+    [IPIP("新加坡"), JSON.stringify({ success: false, message: "limit" }), "official"],
+    [IPIP("日本 东京"), JSON.stringify({ success: true, country_code: "CN" }), "mirror"],
+    [
+      new Error("offline"),
+      new Response(JSON.stringify({ success: true, country_code: "US" }), { status: 429 }),
+      "mirror",
+    ],
+    ["blocked", JSON.stringify({ success: true, country_code: "XX" }), "mirror"],
+    [IPIP("火星 基地"), "not json", "mirror"],
+    ["blocked", '{"success":true,"country_code":"419"}', "mirror"],
+  ] as const) {
+    const { sources } = create_sources({ ipip, ipwho });
+    await expect(sources.resolve(new AbortController().signal)).resolves.toBe(expected);
+  }
 
-it("两路地区不一致时选镜像，合并地区标签和本地化结论，省略公网 IP", async () => {
   const { sources, log } = create_sources({
     ipip: IPIP("中国 湖北 武汉  电信"),
     ipwho: JSON.stringify({ success: true, country_code: "US", ip: TEST_IP }),
@@ -82,18 +50,7 @@ it("两路地区不一致时选镜像，合并地区标签和本地化结论，�
   );
 });
 
-it("应用中并发脚本与后续调用共用一次查询", async () => {
-  const { sources, fetch } = create_sources({
-    ipip: IPIP("中国 北京"),
-    ipwho: JSON.stringify({ success: true, country_code: "CN" }),
-  });
-  const signal = new AbortController().signal;
-  await Promise.all([sources.resolve(signal), sources.resolve(signal)]);
-  await sources.resolve(signal);
-  expect(fetch).toHaveBeenCalledTimes(2);
-});
-
-it("取消一个脚本的查询不会影响其他脚本，应用关闭后拒绝查询", async () => {
+it("并发与后续调用共享一次查询，单边取消不影响其它脚本，关闭后拒绝查询", async () => {
   const { sources, fetch } = create_sources({
     ipip: IPIP("美国"),
     ipwho: JSON.stringify({ success: true, country_code: "US" }),

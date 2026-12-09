@@ -1,9 +1,9 @@
-import { splice } from "../shared/splice";
-import { expect, it } from "vitest";
-import { read_pickle, resolve_node, node_string, edge_edit, pickle_string } from "./pickle";
 import { setImmediate } from "node:timers";
+import { expect, it } from "vitest";
+import { splice } from "../shared/splice";
+import { edge_edit, node_string, pickle_string, read_pickle, resolve_node } from "./pickle";
 
-it("共享 memo 的字典键与消费值分别修改，不改变其他引用", async () => {
+it("共享 memo 的键值可独立修改，不执行 reducer 且拒绝畸形流", async () => {
   const raw = Buffer.from(
     "80027d710028580400000073616d657101680158050000006f7468657271026801752e",
     "hex",
@@ -21,26 +21,26 @@ it("共享 memo 的字典键与消费值分别修改，不改变其他引用", a
     "other key",
     "same",
   ]);
-  expect(output.subarray(0, edits[0]!.start)).toEqual(raw.subarray(0, edits[0]!.start));
-  for (const index of [0, 1, 3]) {
-    const result = await read_pickle(
-      splice(raw, [edge_edit(entries[index]!, pickle_string("译文🙂"))]),
-    );
-    expect(resolve_node(result.root).children.map(node_string)).toEqual(
-      ["same", "same", "other", "same"].map((text, at) => (at === index ? "译文🙂" : text)),
-    );
-  }
-});
-it("不执行 reducer，拒绝未知指令、截断和未定义引用", async () => {
-  const graph = await read_pickle(Buffer.from("cos\nsystem\n)R.", "ascii"));
-  expect(graph.root.kind).toBe("object");
-  for (const bytes of [
+  expect(output.subarray(0, edits[0]!.start).equals(raw.subarray(0, edits[0]!.start))).toBe(true);
+
+  const single = await read_pickle(splice(raw, [edge_edit(entries[3]!, pickle_string("译文🙂"))]));
+  expect(resolve_node(single.root).children.map(node_string)).toEqual([
+    "same",
+    "same",
+    "other",
+    "译文🙂",
+  ]);
+
+  expect((await read_pickle(Buffer.from("cos\nsystem\n)R.", "ascii"))).root.kind).toBe("object");
+  for (const bad of [
     Buffer.from([0x80, 2, 0xff]),
     Buffer.from([0x68, 1, 0x2e]),
     Buffer.from([0x58, 0xff]),
-  ])
-    await expect(read_pickle(bytes)).rejects.toThrow();
+  ]) {
+    await expect(read_pickle(bad)).rejects.toThrow();
+  }
 });
+
 it("大索引解析让出事件循环并响应取消", async () => {
   const bytes = Buffer.concat([
     Buffer.from([0x80, 2, 0x5d, 0x28]),

@@ -1,7 +1,6 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
-
 import { WorkbenchDialogs } from "./workbench-dialogs";
 
 vi.mock("@frontend/app/locale/locale-context", () => ({
@@ -13,83 +12,22 @@ describe("WorkbenchDialogs", () => {
   let root: Root | null = null;
 
   afterEach(() => {
-    if (root !== null) {
-      act(() => root?.unmount());
-    }
+    if (root) act(() => root?.unmount());
     container?.remove();
     container = null;
     root = null;
     vi.useRealTimers();
   });
 
-  it.each([
-    ["delete-file", false],
-    ["reset-file", true],
-  ] as const)("%s 的确认受理遵循译文清空保护", (kind, delayed) => {
-    vi.useFakeTimers();
-    const on_confirm = vi.fn();
-    render_dialog(
-      {
-        kind,
-        file_paths: ["demo.txt"],
-        pending_path: null,
-        submitting: false,
-      },
-      on_confirm,
-      vi.fn(),
-    );
-    const confirm = document.body.querySelector<HTMLButtonElement>(
-      '[data-slot="alert-dialog-primary-action"]',
-    )!;
-    act(() => confirm.click());
-    if (delayed) {
-      expect(on_confirm).not.toHaveBeenCalled();
-      act(() => {
-        vi.advanceTimersByTime(Number.parseInt(confirm.textContent!, 10) * 1_000);
-      });
-      act(() => confirm.click());
-    }
-
-    expect(on_confirm).toHaveBeenCalledOnce();
-  });
-
-  it("继承询问分别提交填充与不填充动作", () => {
-    const on_confirm = vi.fn();
-    const on_secondary = vi.fn();
-    render_dialog(
-      {
-        kind: "inherit-import-files",
-        file_paths: ["demo.txt"],
-        pending_path: "E:/demo.txt",
-        submitting: false,
-      },
-      on_confirm,
-      on_secondary,
-    );
-
-    act(() =>
-      document.body
-        .querySelector<HTMLButtonElement>('[data-slot="alert-dialog-primary-action"]')
-        ?.click(),
-    );
-    act(() =>
-      document.body
-        .querySelector<HTMLButtonElement>('[data-slot="alert-dialog-secondary-action"]')
-        ?.click(),
-    );
-    expect(on_confirm).toHaveBeenCalledOnce();
-    expect(on_secondary).toHaveBeenCalledOnce();
-  });
-
-  /** 挂载真实确认控件，观察业务动作的受理时机。 */
   function render_dialog(
     dialog_state: Parameters<typeof WorkbenchDialogs>[0]["dialog_state"],
     on_confirm: () => void,
-    on_secondary: () => void,
+    on_secondary = vi.fn(),
   ): void {
-    container = document.createElement("div");
-    document.body.append(container);
-    root = createRoot(container);
+    if (!container) {
+      container = document.body.appendChild(document.createElement("div"));
+      root = createRoot(container);
+    }
     act(() => {
       root?.render(
         <WorkbenchDialogs
@@ -103,4 +41,50 @@ describe("WorkbenchDialogs", () => {
       );
     });
   }
+
+  it("reset-file 遵循倒计时清空保护，delete-file 立即确认，inherit-import-files 分别触发主次动作", () => {
+    vi.useFakeTimers();
+    const on_confirm = vi.fn();
+    const on_secondary = vi.fn();
+
+    render_dialog(
+      { kind: "reset-file", file_paths: ["demo.txt"], pending_path: null, submitting: false },
+      on_confirm,
+    );
+    const primary = () =>
+      document.body.querySelector<HTMLButtonElement>('[data-slot="alert-dialog-primary-action"]')!;
+    act(() => primary().click());
+    expect(on_confirm).not.toHaveBeenCalled();
+    act(() => {
+      vi.advanceTimersByTime(Number.parseInt(primary().textContent!, 10) * 1_000);
+    });
+    act(() => primary().click());
+    expect(on_confirm).toHaveBeenCalledTimes(1);
+
+    render_dialog(
+      { kind: "delete-file", file_paths: ["demo.txt"], pending_path: null, submitting: false },
+      on_confirm,
+    );
+    act(() => primary().click());
+    expect(on_confirm).toHaveBeenCalledTimes(2);
+
+    render_dialog(
+      {
+        kind: "inherit-import-files",
+        file_paths: ["demo.txt"],
+        pending_path: "E:/demo.txt",
+        submitting: false,
+      },
+      on_confirm,
+      on_secondary,
+    );
+    act(() => primary().click());
+    act(() =>
+      document.body
+        .querySelector<HTMLButtonElement>('[data-slot="alert-dialog-secondary-action"]')
+        ?.click(),
+    );
+    expect(on_confirm).toHaveBeenCalledTimes(3);
+    expect(on_secondary).toHaveBeenCalledOnce();
+  });
 });

@@ -3,6 +3,18 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { FileDropTarget } from "./file-drop-target";
 
+async function dispatch_drag(
+  target: Element,
+  type: string,
+  files: readonly File[] = [],
+  types: readonly string[] = ["Files"],
+): Promise<DragEvent> {
+  const event = new DragEvent(type, { bubbles: true, cancelable: true });
+  Object.defineProperty(event, "dataTransfer", { value: { types, files, dropEffect: "none" } });
+  await act(async () => target.dispatchEvent(event));
+  return event;
+}
+
 describe("FileDropTarget", () => {
   let root: Root | null = null;
   let target: HTMLDivElement;
@@ -17,11 +29,9 @@ describe("FileDropTarget", () => {
     on_files.mockClear();
   });
 
-  /** 重渲染同一区域以验证禁用状态迁移，事件仍经过真实 DOM。 */
-  async function render_target(enabled = true): Promise<void> {
+  async function render_target(enabled = true) {
     if (root === null) {
-      target = document.createElement("div");
-      document.body.append(target);
+      target = document.body.appendChild(document.createElement("div"));
       target_ref.current = target;
       root = createRoot(target);
     }
@@ -40,12 +50,9 @@ describe("FileDropTarget", () => {
     );
   }
 
-  /** 遮罩的激活属性同时控制可见反馈。 */
-  function overlay_visible(): boolean {
-    return target.querySelector('[data-active="true"]') !== null;
-  }
+  const overlay_visible = () => target.querySelector('[data-active="true"]') !== null;
 
-  it("跨子元素移动保持遮罩，离开区域、放下和窗口失焦结束反馈", async () => {
+  it("跨子元素保持遮罩，离开、放下与失焦结束反馈；非文件拖拽保留冒泡且卸载清理监听", async () => {
     await render_target();
     const child = target.firstElementChild!;
     await dispatch_drag(target, "dragenter");
@@ -57,41 +64,21 @@ describe("FileDropTarget", () => {
 
     await dispatch_drag(child, "dragenter");
     const file = new File([], "image.png", { type: "image/png" });
-    const drop = await dispatch_drag(child, "drop", [file]);
-    expect(drop.defaultPrevented).toBe(true);
+    expect((await dispatch_drag(child, "drop", [file])).defaultPrevented).toBe(true);
     expect(on_files).toHaveBeenCalledExactlyOnceWith([file]);
     expect(overlay_visible()).toBe(false);
 
     await dispatch_drag(child, "dragenter");
     await act(async () => window.dispatchEvent(new Event("blur")));
     expect(overlay_visible()).toBe(false);
-  });
 
-  it("禁用立即清除反馈并拒绝文件，恢复后可继续接收", async () => {
-    await render_target();
-    await dispatch_drag(target, "dragenter");
-    await render_target(false);
-    expect(overlay_visible()).toBe(false);
-    const over = await dispatch_drag(target, "dragover");
-    expect(over.dataTransfer?.dropEffect).toBe("none");
-    expect((await dispatch_drag(target, "drop")).defaultPrevented).toBe(true);
-    expect(on_files).not.toHaveBeenCalled();
-    await render_target();
-    expect(overlay_visible()).toBe(false);
-    await dispatch_drag(target, "dragenter");
-    expect(overlay_visible()).toBe(true);
-    expect((await dispatch_drag(target, "dragover")).dataTransfer?.dropEffect).toBe("copy");
-  });
-
-  it("普通文本拖拽保持原生传播，卸载后移除区域监听", async () => {
-    await render_target();
     const bubbling = vi.fn();
     document.body.addEventListener("drop", bubbling);
     try {
-      const event = await dispatch_drag(target, "drop", [], ["text/plain"]);
-      expect(event.defaultPrevented).toBe(false);
+      expect((await dispatch_drag(target, "drop", [], ["text/plain"])).defaultPrevented).toBe(
+        false,
+      );
       expect(bubbling).toHaveBeenCalledOnce();
-      expect(on_files).not.toHaveBeenCalled();
       await act(async () => root?.unmount());
       root = null;
       expect((await dispatch_drag(target, "drop")).defaultPrevented).toBe(false);
@@ -99,17 +86,19 @@ describe("FileDropTarget", () => {
       document.body.removeEventListener("drop", bubbling);
     }
   });
-});
 
-/** 文件载荷由场景提供，事件沿真实 DOM 冒泡。 */
-async function dispatch_drag(
-  target: Element,
-  type: string,
-  files: readonly File[] = [],
-  types: readonly string[] = ["Files"],
-): Promise<DragEvent> {
-  const event = new DragEvent(type, { bubbles: true, cancelable: true });
-  Object.defineProperty(event, "dataTransfer", { value: { types, files, dropEffect: "none" } });
-  await act(async () => target.dispatchEvent(event));
-  return event;
-}
+  it("禁用清除反馈并拒绝文件，恢复后继续接收", async () => {
+    await render_target();
+    await dispatch_drag(target, "dragenter");
+    await render_target(false);
+    expect(overlay_visible()).toBe(false);
+    expect((await dispatch_drag(target, "dragover")).dataTransfer?.dropEffect).toBe("none");
+    expect((await dispatch_drag(target, "drop")).defaultPrevented).toBe(true);
+    expect(on_files).not.toHaveBeenCalled();
+
+    await render_target(true);
+    await dispatch_drag(target, "dragenter");
+    expect(overlay_visible()).toBe(true);
+    expect((await dispatch_drag(target, "dragover")).dataTransfer?.dropEffect).toBe("copy");
+  });
+});

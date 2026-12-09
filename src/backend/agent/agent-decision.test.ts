@@ -1,82 +1,50 @@
 import { describe, expect, it, vi } from "vitest";
 
+import type { AgentQuestion } from "../../shared/agent";
 import { AgentDecisionCoordinator } from "./agent-decision";
 
+const question: AgentQuestion = {
+  prompt: "选择范围",
+  options: [
+    { id: "safe", label: "安全范围" },
+    { id: "all", label: "完整范围" },
+  ],
+};
+
 describe("AgentDecisionCoordinator", () => {
-  it("公开问题并以用户选择原子结束等待", async () => {
-    const changes: unknown[] = [];
-    const coordinator = new AgentDecisionCoordinator(() =>
-      changes.push(coordinator.read_pending()),
-    );
-    const result = coordinator.wait_for_question(
-      "question-1",
-      {
-        prompt: "选择范围",
-        options: [
-          { id: "safe", label: "安全范围" },
-          { id: "all", label: "完整范围" },
-        ],
-      },
-      undefined,
-    );
-
-    expect(coordinator.read_pending()).toMatchObject({
-      kind: "question",
-      id: "question-1",
-      question: { prompt: "选择范围" },
-    });
-    coordinator.resolve_question({
-      id: "question-1",
-      response: { kind: "option", optionId: "all" },
-    });
-    expect(coordinator.read_pending()).toBeNull();
-    await expect(result).resolves.toEqual({
-      outcome: "selected",
-      optionId: "all",
-    });
-    expect(changes).toHaveLength(2);
-  });
-
-  it("接受裁剪后的自定义答案与显式取消", async () => {
+  it("问题决策支持选项、裁剪自定义文本与取消，拒绝过期身份与无效答案并在 reset 时取消", async () => {
     const on_change = vi.fn();
     const coordinator = new AgentDecisionCoordinator(on_change);
-    const custom = coordinator.wait_for_question(
-      "custom",
-      {
-        prompt: "如何处理",
-        options: [
-          { id: "focused", label: "处理当前章节" },
-          { id: "complete", label: "处理全部章节" },
-        ],
-      },
-      undefined,
-    );
-    coordinator.resolve_question({
-      id: "custom",
-      response: { kind: "custom", text: "  按章节处理  " },
-    });
-    await expect(custom).resolves.toEqual({ outcome: "custom", text: "按章节处理" });
 
-    const cancelled = coordinator.wait_for_question(
-      "cancel",
-      {
-        prompt: "如何继续",
-        options: [
-          { id: "continue", label: "继续处理" },
-          { id: "stop", label: "停止处理" },
-        ],
-      },
-      undefined,
-    );
-    coordinator.resolve_question({ id: "cancel", response: { kind: "cancel" } });
-    await expect(cancelled).resolves.toEqual({
-      outcome: "cancelled",
-    });
+    const opt = coordinator.wait_for_question("q1", question, undefined);
+    expect(coordinator.read_pending()).toMatchObject({ kind: "question", id: "q1" });
+    expect(() =>
+      coordinator.resolve_question({ id: "old", response: { kind: "option", optionId: "safe" } }),
+    ).toThrow(expect.objectContaining({ code: "runtime.busy" }));
+    expect(() =>
+      coordinator.resolve_question({ id: "q1", response: { kind: "option", optionId: "unknown" } }),
+    ).toThrow(expect.objectContaining({ code: "request.validation_failed" }));
+    coordinator.resolve_question({ id: "q1", response: { kind: "option", optionId: "all" } });
     expect(coordinator.read_pending()).toBeNull();
-    expect(on_change).toHaveBeenCalledTimes(4);
+    await expect(opt).resolves.toEqual({ outcome: "selected", optionId: "all" });
+
+    const custom = coordinator.wait_for_question("q2", question, undefined);
+    coordinator.resolve_question({ id: "q2", response: { kind: "custom", text: "  按章节  " } });
+    await expect(custom).resolves.toEqual({ outcome: "custom", text: "按章节" });
+
+    const cancelled = coordinator.wait_for_question("q3", question, undefined);
+    coordinator.resolve_question({ id: "q3", response: { kind: "cancel" } });
+    await expect(cancelled).resolves.toEqual({ outcome: "cancelled" });
+
+    const reset_pending = coordinator.wait_for_question("q4", question, undefined);
+    coordinator.reset();
+    await expect(reset_pending).rejects.toThrow(
+      expect.objectContaining({ code: "runtime.cancelled" }),
+    );
+    expect(on_change).toHaveBeenCalledTimes(8);
   });
 
-  it("写入授权由宿主回答结束等待，并拒绝重复裁决", async () => {
+  it("写入授权拒绝非法裁决与重复裁决并原子结束等待", async () => {
     const coordinator = new AgentDecisionCoordinator(() => undefined);
     const result = coordinator.wait_for_write_approval(
       "write-1",
@@ -102,36 +70,5 @@ describe("AgentDecisionCoordinator", () => {
     expect(() => coordinator.resolve_write_approval({ id: "write-1", decision: "reject" })).toThrow(
       expect.objectContaining({ code: "runtime.busy" }),
     );
-  });
-
-  it("拒绝过期身份和无效答案且保留当前决定", async () => {
-    const coordinator = new AgentDecisionCoordinator(() => undefined);
-    const pending = coordinator.wait_for_question(
-      "question-1",
-      {
-        prompt: "选择范围",
-        options: [
-          { id: "safe", label: "安全范围" },
-          { id: "all", label: "完整范围" },
-        ],
-      },
-      undefined,
-    );
-
-    expect(() =>
-      coordinator.resolve_question({
-        id: "old-question",
-        response: { kind: "option", optionId: "safe" },
-      }),
-    ).toThrow(expect.objectContaining({ code: "runtime.busy" }));
-    expect(() =>
-      coordinator.resolve_question({
-        id: "question-1",
-        response: { kind: "option", optionId: "unknown" },
-      }),
-    ).toThrow(expect.objectContaining({ code: "request.validation_failed" }));
-    expect(coordinator.read_pending()).toMatchObject({ id: "question-1" });
-    coordinator.reset();
-    await expect(pending).rejects.toThrow(expect.objectContaining({ code: "runtime.cancelled" }));
   });
 });

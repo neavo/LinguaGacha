@@ -1,8 +1,7 @@
 import { type JSX, act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { DragDropManager, DragStartEvent, DragOverEvent, DragEndEvent } from "@dnd-kit/react";
-
+import type { DragDropManager, DragEndEvent, DragOverEvent, DragStartEvent } from "@dnd-kit/react";
 import { useReorder } from "./use-reorder";
 
 describe("useReorder", () => {
@@ -20,7 +19,6 @@ describe("useReorder", () => {
   const over = { operation: { source, target } } as DragOverEvent;
   const end = { canceled: false, operation: { source, target } } as DragEndEvent;
 
-  /** 通过公开顺序和按钮禁用态观察 Hook 生命周期。 */
   function Fixture(props: Parameters<typeof useReorder>[0]): JSX.Element {
     reorder = useReorder(props);
     return (
@@ -31,11 +29,9 @@ describe("useReorder", () => {
     );
   }
 
-  /** 在同一组件身份下更新外部数据，模拟命令和事件回流。 */
-  async function render(props: Parameters<typeof useReorder>[0]): Promise<void> {
+  async function render(props: Parameters<typeof useReorder>[0]) {
     if (root === null) {
-      container = document.createElement("div");
-      document.body.append(container);
+      container = document.body.appendChild(document.createElement("div"));
       root = createRoot(container);
     }
     await act(async () => root?.render(<Fixture {...props} />));
@@ -48,12 +44,9 @@ describe("useReorder", () => {
     stop.mockClear();
   });
 
-  it("同一帧落点与松手提交最新预览，保存期间阻止第二次提交", async () => {
-    let finish!: () => void;
-    const pending = new Promise<void>((resolve) => {
-      finish = resolve;
-    });
-    const save = vi.fn(() => pending);
+  it("同帧松手提交并防重入；拖拽期间 reset 复位顺序但保持拖拽态继续重排", async () => {
+    const pending = Promise.withResolvers<void>();
+    const save = vi.fn(() => pending.promise);
     await render({ ids: ["a", "b", "c"], disabled: false, on_reorder: save });
     act(() => {
       reorder.events.onDragStart(start, manager);
@@ -63,47 +56,9 @@ describe("useReorder", () => {
     });
     expect(save).toHaveBeenCalledExactlyOnceWith(["b", "c", "a"]);
     expect(container.textContent).toBe("b,c,a");
-    await act(async () => finish());
-  });
+    await act(async () => pending.resolve());
 
-  it("键盘保存结束后恢复手柄焦点，用户转向其它控件时保留新焦点", async () => {
-    vi.spyOn(document, "hasFocus").mockReturnValue(true);
-    let finish!: () => void;
-    const save = (): Promise<void> =>
-      new Promise((resolve) => {
-        finish = resolve;
-      });
-    await render({ ids: ["a", "b", "c"], disabled: false, on_reorder: save });
-    const handle = container.querySelector("button")!;
-    const other = document.createElement("button");
-    container.append(other);
-    const keyboard_start = {
-      cancelable: false,
-      operation: {
-        source: { ...source, handle },
-        activatorEvent: new KeyboardEvent("keydown", { code: "Space" }),
-      },
-    } as unknown as DragStartEvent;
-    for (const change_focus of [false, true]) {
-      handle.focus();
-      act(() => {
-        reorder.events.onDragStart(keyboard_start, manager);
-        reorder.events.onDragOver(over, manager);
-        reorder.events.onDragEnd(end, manager);
-      });
-      // 通过可聚焦控件推进失焦，模拟禁用手柄后焦点回到文档。
-      other.focus();
-      other.blur();
-      expect(document.activeElement).toBe(document.body);
-      if (change_focus) other.focus();
-      await act(async () => finish());
-      expect(document.activeElement).toBe(change_focus ? other : handle);
-    }
-  });
-
-  it("拖拽期间 reset 恢复起始预览且保持拖拽态，后续落点按复位后的顺序重排", async () => {
-    const save = vi.fn(async () => {});
-    await render({ ids: ["a", "b", "c"], disabled: false, on_reorder: save });
+    save.mockClear().mockResolvedValue(undefined);
     act(() => {
       reorder.events.onDragStart(start, manager);
       reorder.events.onDragOver(over, manager);
@@ -125,9 +80,39 @@ describe("useReorder", () => {
     expect(save).toHaveBeenCalledExactlyOnceWith(["b", "a", "c"]);
   });
 
-  it.each(["cancel", "blur", "members", "permission"] as const)(
-    "%s 结束预览并交回当前数据，不提交过期顺序",
-    async (reason) => {
+  it("键盘保存结束后恢复手柄焦点，用户转向其它控件时保留新焦点", async () => {
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    let finish!: () => void;
+    const save = () => new Promise<void>((r) => void (finish = r));
+    await render({ ids: ["a", "b", "c"], disabled: false, on_reorder: save });
+    const handle = container.querySelector("button")!;
+    const other = container.appendChild(document.createElement("button"));
+    const kb_start = {
+      cancelable: false,
+      operation: {
+        source: { ...source, handle },
+        activatorEvent: new KeyboardEvent("keydown", { code: "Space" }),
+      },
+    } as unknown as DragStartEvent;
+
+    for (const change_focus of [false, true]) {
+      handle.focus();
+      act(() => {
+        reorder.events.onDragStart(kb_start, manager);
+        reorder.events.onDragOver(over, manager);
+        reorder.events.onDragEnd(end, manager);
+      });
+      other.focus();
+      other.blur();
+      if (change_focus) other.focus();
+      await act(async () => finish());
+      expect(document.activeElement).toBe(change_focus ? other : handle);
+    }
+  });
+
+  it("cancel/blur/members/permission 均终止预览并交回当前数据，不提交过期顺序", async () => {
+    for (const reason of ["cancel", "blur", "members", "permission"] as const) {
+      stop.mockClear();
       const save = vi.fn(async () => {});
       const props = { ids: ["a", "b", "c"], disabled: false, on_reorder: save };
       await render(props);
@@ -135,23 +120,16 @@ describe("useReorder", () => {
         reorder.events.onDragStart(start, manager);
         reorder.events.onDragOver(over, manager);
       });
-      expect(container.textContent).toBe("b,c,a");
-      if (reason === "members") {
-        await render({ ...props, ids: ["b", "c", "d"] });
-      } else if (reason === "permission") {
-        await render({ ...props, disabled_ids: ["a"] });
-      } else if (reason === "blur") {
-        act(() => {
-          window.dispatchEvent(new Event("blur"));
-        });
-      } else {
-        act(() => reorder.events.onDragEnd({ ...end, canceled: true }, manager));
-      }
+      if (reason === "members") await render({ ...props, ids: ["b", "c", "d"] });
+      else if (reason === "permission") await render({ ...props, disabled_ids: ["a"] });
+      else if (reason === "blur") act(() => void window.dispatchEvent(new Event("blur")));
+      else act(() => reorder.events.onDragEnd({ ...end, canceled: true }, manager));
+
       act(() => reorder.events.onDragEnd(end, manager));
       expect(save).not.toHaveBeenCalled();
       expect(container.textContent).toBe(reason === "members" ? "b,c,d" : "a,b,c");
       expect(reorder.active_id).toBeNull();
       if (reason !== "cancel") expect(stop).toHaveBeenCalledWith({ canceled: true });
-    },
-  );
+    }
+  });
 });

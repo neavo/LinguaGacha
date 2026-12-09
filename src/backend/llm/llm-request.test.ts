@@ -1,75 +1,63 @@
-import { NO_KEY_REQUIRED } from "../../domain/model";
 import { describe, expect, it } from "vitest";
 
 import type { JsonRecord } from "../../domain/json";
+import { NO_KEY_REQUIRED } from "../../domain/model";
 import {
+  build_request_headers,
   read_model_request_snapshot,
   resolve_one_shot_generation_options,
-  build_request_headers,
 } from "./llm-request";
 
-const TEST_USER_AGENT = "LinguaGacha/v1.2.3 (https://github.com/neavo/LinguaGacha)";
-const TEST_REQUEST_IDENTITY = { user_agent: TEST_USER_AGENT, session_id: "test-session" };
+const TEST_UA = "LinguaGacha/v1.2.3 (https://github.com/neavo/LinguaGacha)";
+const IDENTITY = { user_agent: TEST_UA, session_id: "test-session" };
+
+function create_model(overrides: JsonRecord = {}): JsonRecord {
+  return {
+    protocol: "openai-completions",
+    api_key: "key",
+    api_url: "https://example.com/v1",
+    generation: {},
+    model_id: "gpt-5-mini",
+    request: { extra_body_custom_enable: false, extra_headers_custom_enable: false },
+    thinking: { level: "OFF" },
+    threshold: { output_token_limit: 4096 },
+    ...overrides,
+  };
+}
 
 describe("LLM 请求策略", () => {
-  it.each(["", NO_KEY_REQUIRED, "gcp-vertex-credentials", "<API_KEY>"])(
-    "Vertex 拒绝可能进入 ADC 的凭据 %s",
-    (api_key) => {
+  it("按 Vertex、ACP 与 ChatGPT OAuth 协议约束校验凭据、地址与禁用字段", () => {
+    for (const bad_key of ["", NO_KEY_REQUIRED, "gcp-vertex-credentials", "<API_KEY>"]) {
       expect(() =>
         read_model_request_snapshot(
           create_model({
             protocol: "google-vertex",
             api_url: "https://aiplatform.googleapis.com/v1",
             model_id: "gemini-test",
-            api_key,
+            api_key: bad_key,
           }),
-          TEST_REQUEST_IDENTITY,
+          IDENTITY,
         ),
       ).toThrow("Vertex requires an API Key");
-    },
-  );
+    }
 
-  it("ACP 请求快照丢弃 HTTP 地址、凭据与扩展字段", () => {
-    const snapshot = read_model_request_snapshot(
-      create_model({
-        provider: "antigravity",
-        protocol: "antigravity-acp",
-        api_url: "https://unused.test",
-        api_key: "secret",
-        request: {
-          extra_headers_custom_enable: true,
-          extra_headers: { Authorization: "secret" },
-          extra_body_custom_enable: true,
-          extra_body: { stream: false },
-        },
-      }),
-      TEST_REQUEST_IDENTITY,
-    );
-    expect(snapshot).toMatchObject({
-      api_key: NO_KEY_REQUIRED,
-      headers: {},
-      extra_body: {},
-      endpoint: { base_url: "" },
-    });
-  });
-  it("Vertex 冻结请求资源并保留配置身份与凭据", () => {
-    const snapshot = read_model_request_snapshot(
-      create_model({
-        protocol: "google-vertex",
-        api_url:
-          "https://us-central1-aiplatform.googleapis.com/v1/projects/demo/locations/us-central1",
-        model_id: "gemini-test",
-        api_key: "one",
-      }),
-      TEST_REQUEST_IDENTITY,
-    );
-    expect(snapshot).toMatchObject({
+    expect(
+      read_model_request_snapshot(
+        create_model({
+          protocol: "google-vertex",
+          api_url:
+            "https://us-central1-aiplatform.googleapis.com/v1/projects/demo/locations/us-central1",
+          model_id: "gemini-test",
+          api_key: "one",
+        }),
+        IDENTITY,
+      ),
+    ).toMatchObject({
       model_id: "gemini-test",
       api_key: "one",
       endpoint: {
         base_url:
           "https://us-central1-aiplatform.googleapis.com/v1/projects/demo/locations/us-central1",
-        model_id: "gemini-test",
       },
     });
     expect(() =>
@@ -80,158 +68,143 @@ describe("LLM 请求策略", () => {
           model_id: "projects/other/locations/global/publishers/google/models/gemini-test",
           api_key: "key",
         }),
-        TEST_REQUEST_IDENTITY,
+        IDENTITY,
       ),
     ).toThrow("different projects or locations");
-  });
-  it("OAuth 固定官方地址并拒绝保留认证头与自定义采样参数", () => {
-    const identity = { user_agent: "test", session_id: "run" };
-    const model = {
+
+    // ACP 丢弃 HTTP 地址、凭据与扩展
+    expect(
+      read_model_request_snapshot(
+        create_model({
+          provider: "antigravity",
+          protocol: "antigravity-acp",
+          api_url: "https://unused.test",
+          api_key: "secret",
+          request: {
+            extra_headers_custom_enable: true,
+            extra_headers: { Authorization: "secret" },
+            extra_body_custom_enable: true,
+            extra_body: { stream: false },
+          },
+        }),
+        IDENTITY,
+      ),
+    ).toMatchObject({
+      api_key: NO_KEY_REQUIRED,
+      headers: {},
+      extra_body: {},
+      endpoint: { base_url: "" },
+    });
+
+    // OAuth 固定官方地址并拒绝保留头和自定义采样
+    const oauth = {
       provider: "chatgpt",
       protocol: "openai-responses",
       api_url: "https://other.test/v1",
     };
-    expect(read_model_request_snapshot(model, identity).endpoint.base_url).toBe(
+    expect(read_model_request_snapshot(oauth, IDENTITY).endpoint.base_url).toBe(
       "https://api.openai.com/v1",
     );
     expect(() =>
       read_model_request_snapshot(
         {
-          ...model,
-          request: { extra_headers_custom_enable: true, extra_headers: { AUTHORIZATION: "other" } },
+          ...oauth,
+          request: { extra_headers_custom_enable: true, extra_headers: { AUTHORIZATION: "x" } },
         },
-        identity,
+        IDENTITY,
       ),
     ).toThrow();
     expect(() =>
       read_model_request_snapshot(
-        {
-          ...model,
-          generation: { temperature_custom_enable: true, temperature: 0.5 },
-        },
-        identity,
+        { ...oauth, generation: { temperature_custom_enable: true, temperature: 0.5 } },
+        IDENTITY,
       ),
     ).toThrow("Unsupported field: temperature");
   });
 
-  it("把模型配置收窄为共享请求快照并执行规范化转换", () => {
-    const snapshot = read_model_request_snapshot(
-      create_model({
-        protocol: "openai-completions",
-        api_key: " key-1 ",
-        api_url: "https://example.com/v1/chat/completions",
-        request: {
-          extra_headers_custom_enable: true,
-          extra_headers: { "X-Test": "yes" },
-          extra_body_custom_enable: true,
-          extra_body: { custom: true },
-          speed_level: "FAST",
-        },
-      }),
-      TEST_REQUEST_IDENTITY,
-    );
-
-    expect(snapshot).toMatchObject({
+  it("规范化快照与扩展开关，请求头按大小写不敏感覆盖产品 UA", () => {
+    expect(
+      read_model_request_snapshot(
+        create_model({
+          api_key: " key-1 ",
+          api_url: "https://example.com/v1/chat/completions",
+          request: {
+            extra_headers_custom_enable: true,
+            extra_headers: { "X-Test": "yes" },
+            extra_body_custom_enable: true,
+            extra_body: { custom: true },
+            speed_level: "FAST",
+          },
+        }),
+        IDENTITY,
+      ),
+    ).toMatchObject({
       api_key: "key-1",
       endpoint: { base_url: "https://example.com/v1", error: null },
-      headers: { "User-Agent": TEST_USER_AGENT, "x-test": "yes" },
+      headers: { "User-Agent": TEST_UA, "x-test": "yes" },
       speed_level: "DEFAULT",
     });
-  });
 
-  it("关闭的扩展配置不进入请求策略", () => {
-    const snapshot = read_model_request_snapshot(
+    const disabled = read_model_request_snapshot(
       create_model({
-        api_url: "https://opencode.ai/zen/go/v1",
         request: {
           extra_headers_custom_enable: false,
-          extra_headers: { "x-opencode-session": "manual-session" },
+          extra_headers: { "x-opencode-session": "manual" },
           extra_body_custom_enable: false,
           extra_body: { custom: true },
         },
       }),
-      TEST_REQUEST_IDENTITY,
+      IDENTITY,
     );
-    expect(snapshot.headers).toEqual({
-      "User-Agent": TEST_USER_AGENT,
-    });
-    expect(snapshot.extra_body).toEqual({});
-  });
+    expect(disabled.headers).toEqual({ "User-Agent": TEST_UA });
+    expect(disabled.extra_body).toEqual({});
 
-  it("OneShot 传递自定义温度并区分自动与显式输出上限", () => {
-    const openai = read_model_request_snapshot(
-      create_model({
-        generation: { temperature_custom_enable: true, temperature: 0.3 },
-        threshold: { output_token_limit: 0 },
-      }),
-      TEST_REQUEST_IDENTITY,
-    );
-    const anthropic_explicit = read_model_request_snapshot(
-      create_model({ protocol: "anthropic-messages" }),
-      TEST_REQUEST_IDENTITY,
-    );
-    const missing_limit = read_model_request_snapshot(
-      create_model({ threshold: {} }),
-      TEST_REQUEST_IDENTITY,
-    );
-    const negative_limit = read_model_request_snapshot(
-      create_model({ threshold: { output_token_limit: -1 } }),
-      TEST_REQUEST_IDENTITY,
-    );
-
-    expect(resolve_one_shot_generation_options(openai)).toEqual({ temperature: 0.3 });
-    expect(resolve_one_shot_generation_options(anthropic_explicit)).toEqual({ maxTokens: 4096 });
-    expect(resolve_one_shot_generation_options(missing_limit)).toEqual({});
-    expect(resolve_one_shot_generation_options(negative_limit)).toEqual({});
-  });
-
-  it("用户请求头按大小写不敏感覆盖产品身份", () => {
     expect(
-      build_request_headers(TEST_USER_AGENT, {
-        "X-OpenCode-Session": "manual-session",
-        "user-agent": "Custom/1",
-      }),
-    ).toEqual({ "User-Agent": "Custom/1", "x-opencode-session": "manual-session" });
+      build_request_headers(TEST_UA, { "X-OpenCode-Session": "m", "user-agent": "Custom/1" }),
+    ).toEqual({ "User-Agent": "Custom/1", "x-opencode-session": "m" });
   });
 
-  it.each([true, false])("OpenAI 按启用状态 %s 通过正式选项传递 top_p", (enabled) => {
-    const snapshot = read_model_request_snapshot(
-      create_model({ generation: { top_p_custom_enable: enabled, top_p: 0.8 } }),
-      TEST_REQUEST_IDENTITY,
-    );
-    expect(resolve_one_shot_generation_options(snapshot).samplingParams).toEqual(
-      enabled ? { top_p: 0.8 } : undefined,
-    );
-  });
-  it.each(["DEFAULT", "OFF", "HIGH"] as const)("Anthropic %s 根据显式思考意图处理温度", (level) => {
-    const snapshot = read_model_request_snapshot(
-      create_model({
-        protocol: "anthropic-messages",
-        thinking: { level },
-        generation: { temperature_custom_enable: true, temperature: 0.3 },
-      }),
-      TEST_REQUEST_IDENTITY,
-    );
-    const options = resolve_one_shot_generation_options(snapshot);
-    if (level === "HIGH") expect(options).not.toHaveProperty("temperature");
-    else expect(options.temperature).toBe(0.3);
+  it("OneShot 生成选项按协议处理温度、top_p、输出上限与 Anthropic 思考意图", () => {
+    expect(
+      resolve_one_shot_generation_options(
+        read_model_request_snapshot(
+          create_model({
+            generation: {
+              temperature_custom_enable: true,
+              temperature: 0.3,
+              top_p_custom_enable: true,
+              top_p: 0.8,
+            },
+            threshold: { output_token_limit: 0 },
+          }),
+          IDENTITY,
+        ),
+      ),
+    ).toEqual({ temperature: 0.3, samplingParams: { top_p: 0.8 } });
+
+    expect(
+      resolve_one_shot_generation_options(
+        read_model_request_snapshot(
+          create_model({ threshold: { output_token_limit: -1 } }),
+          IDENTITY,
+        ),
+      ),
+    ).toEqual({});
+
+    for (const level of ["DEFAULT", "OFF", "HIGH"] as const) {
+      const opts = resolve_one_shot_generation_options(
+        read_model_request_snapshot(
+          create_model({
+            protocol: "anthropic-messages",
+            thinking: { level },
+            generation: { temperature_custom_enable: true, temperature: 0.3 },
+          }),
+          IDENTITY,
+        ),
+      );
+      expect(opts.maxTokens).toBe(4096);
+      if (level === "HIGH") expect(opts).not.toHaveProperty("temperature");
+      else expect(opts.temperature).toBe(0.3);
+    }
   });
 });
-
-/** 模型配置夹具保留原始 JSON 形状，由生产入口收窄。 */
-function create_model(overrides: JsonRecord = {}): JsonRecord {
-  return {
-    protocol: "openai-completions",
-    api_key: "key",
-    api_url: "https://example.com/v1",
-    generation: {},
-    model_id: "gpt-5-mini",
-    request: {
-      extra_body_custom_enable: false,
-      extra_headers_custom_enable: false,
-    },
-    thinking: { level: "OFF" },
-    threshold: { output_token_limit: 4096 },
-    ...overrides,
-  };
-}

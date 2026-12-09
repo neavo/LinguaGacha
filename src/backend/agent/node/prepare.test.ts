@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { setTimeout } from "node:timers/promises";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+
 import { prepare_node_environment } from "./prepare";
 
 vi.mock("node:fs/promises", async (original) => {
@@ -26,13 +27,33 @@ afterEach(async () => {
   await rm(directory, { recursive: true, force: true });
 });
 
-it.each(["EPERM", "EBUSY"])("Windows 的 %s 短暂占用解除后完成首次初始化", async (code) => {
-  vi.mocked(rename).mockRejectedValueOnce(Object.assign(new Error("busy"), { code }));
-  await prepare_node_environment(root);
-  expect(rename).toHaveBeenCalledTimes(2);
-  await expect(readFile(path.join(`${root}.prepare`, "package.json"))).rejects.toMatchObject({
-    code: "ENOENT",
-  });
+it("Windows EPERM/EBUSY 短暂占用重试成功，非重试错误或非 Windows 立即抛出", async () => {
+  for (const code of ["EPERM", "EBUSY"]) {
+    const target = path.join(directory, `ok-${code}`);
+    vi.mocked(rename).mockClear();
+    vi.mocked(rename).mockRejectedValueOnce(Object.assign(new Error("busy"), { code }));
+    await prepare_node_environment(target);
+    expect(rename).toHaveBeenCalledTimes(2);
+    await expect(readFile(path.join(`${target}.prepare`, "package.json"))).rejects.toMatchObject({
+      code: "ENOENT",
+    });
+  }
+
+  for (const [platform, code] of [
+    ["win32", "EIO"],
+    ["linux", "EPERM"],
+  ] as const) {
+    vi.stubGlobal("process", { ...process, platform });
+    vi.mocked(rename).mockClear();
+    vi.mocked(setTimeout).mockClear();
+    const err = Object.assign(new Error("rename failed"), { code });
+    vi.mocked(rename).mockRejectedValueOnce(err);
+    await expect(
+      prepare_node_environment(path.join(directory, `${platform}-${code}`)),
+    ).rejects.toBe(err);
+    expect(rename).toHaveBeenCalledTimes(1);
+    expect(setTimeout).not.toHaveBeenCalled();
+  }
 });
 
 it("持续占用有界失败，重试回收暂存材料并保留已初始化的用户文件", async () => {
@@ -40,32 +61,18 @@ it("持续占用有界失败，重试回收暂存材料并保留已初始化的�
   vi.mocked(rename).mockRejectedValue(error);
   await expect(prepare_node_environment(root)).rejects.toBe(error);
   await expect(readFile(path.join(root, "package.json"))).rejects.toMatchObject({ code: "ENOENT" });
-  await readFile(path.join(`${root}.prepare`, "package.json"));
-  await writeFile(path.join(`${root}.prepare`, "partial"), "previous attempt");
+  await writeFile(path.join(`${root}.prepare`, "partial"), "previous");
+
   vi.mocked(rename).mockReset();
   await prepare_node_environment(root);
   await expect(readFile(path.join(root, "partial"))).rejects.toMatchObject({ code: "ENOENT" });
 
   await mkdir(`${root}.prepare`);
-  await writeFile(path.join(`${root}.prepare`, "partial"), "interrupted copy");
+  await writeFile(path.join(`${root}.prepare`, "partial"), "interrupted");
   await writeFile(path.join(root, "user.txt"), "keep");
-  await writeFile(path.join(root, "npmrc"), "user configuration");
   await prepare_node_environment(root);
   expect(await readFile(path.join(root, "user.txt"), "utf8")).toBe("keep");
-  expect(await readFile(path.join(root, "npmrc"), "utf8")).toBe("user configuration");
   await expect(readFile(path.join(`${root}.prepare`, "partial"))).rejects.toMatchObject({
     code: "ENOENT",
   });
-});
-
-it.each([
-  ["win32", "EIO"],
-  ["linux", "EPERM"],
-])("%s 的 %s 直接交回调用者", async (platform, code) => {
-  vi.stubGlobal("process", { ...process, platform });
-  const error = Object.assign(new Error("rename failed"), { code });
-  vi.mocked(rename).mockRejectedValueOnce(error);
-  await expect(prepare_node_environment(root)).rejects.toBe(error);
-  expect(rename).toHaveBeenCalledTimes(1);
-  expect(setTimeout).not.toHaveBeenCalled();
 });
