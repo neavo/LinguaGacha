@@ -11,7 +11,11 @@ import { BatchTaskSessionContext } from "@frontend/app/session/batch-task/batch-
 import type { BatchTask } from "@frontend/app/session/batch-task/use-batch-task";
 import { create_desktop_bridge_api_mock } from "../../../../test/desktop-bridge-mock";
 import { AgentMascot } from "./agent-mascot";
-import { MASCOT_TIMING, reset_session_mascot_tips_for_tests } from "./lingua-mascot-state";
+import {
+  MASCOT_ROUTINE_PROFILES,
+  MASCOT_TIMING,
+  reset_session_mascot_tips_for_tests,
+} from "./lingua-mascot-state";
 
 const APPEARANCE_FIXTURE: AppearanceContextValue = {
   theme_preference: "light",
@@ -56,6 +60,20 @@ function dispatch_primary_pointer(
   Object.defineProperty(event, "isPrimary", { value: true });
   Object.defineProperty(event, "pointerId", { value: 1 });
   target.dispatchEvent(event);
+}
+
+/** 为 jsdom 注入固定横轨尺寸以驱动自主走动步进，返回恢复函数。 */
+function stub_mascot_rail_rect(width = 456): () => void {
+  const original_rect = HTMLElement.prototype.getBoundingClientRect;
+  HTMLElement.prototype.getBoundingClientRect = function (): DOMRect {
+    if (this.classList.contains("agent-mascot-rail")) {
+      return new DOMRect(0, 420, width, 0);
+    }
+    return original_rect.call(this);
+  };
+  return () => {
+    HTMLElement.prototype.getBoundingClientRect = original_rect;
+  };
 }
 
 describe("AgentMascot", () => {
@@ -358,13 +376,7 @@ describe("AgentMascot", () => {
   it("空闲自主散步后留在新位置且不回原位，中途摸头原地停下也不改写本机停靠偏好", () => {
     vi.useFakeTimers();
     const random_spy = vi.spyOn(Math, "random").mockReturnValue(0.2);
-    const original_rect = HTMLElement.prototype.getBoundingClientRect;
-    HTMLElement.prototype.getBoundingClientRect = function (): DOMRect {
-      if (this.classList.contains("agent-mascot-rail")) {
-        return new DOMRect(0, 420, 456, 0);
-      }
-      return original_rect.call(this);
-    };
+    const restore_rect = stub_mascot_rail_rect();
 
     try {
       window.localStorage.setItem("lg-agent-mascot-x-ratio", "0.1");
@@ -372,11 +384,12 @@ describe("AgentMascot", () => {
       const mascot = container.querySelector<HTMLDivElement>(".agent-mascot")!;
       const initial_left = Number.parseInt(mascot.style.left, 10);
 
-      // 空闲超过起点后进入随机散步，并在若干拍后明显离开原位。
+      // 空闲超过起点后进入短步随机散步，并在若干拍后明显离开原位。
       act(() => {
-        vi.advanceTimersByTime(MASCOT_TIMING.IDLE_ROUTINE_START_MS + 1_500);
+        vi.advanceTimersByTime(MASCOT_TIMING.IDLE_ROUTINE_START_MS + 1_000);
       });
-      expect(mascot.dataset.pose).toBe("stroll");
+      expect(mascot.dataset.pose).toBe("idle");
+      expect(mascot.dataset.stance).toBe("walk");
       const moved_left = Number.parseInt(mascot.style.left, 10);
       expect(moved_left).not.toBe(initial_left);
 
@@ -386,10 +399,67 @@ describe("AgentMascot", () => {
         dispatch_primary_pointer(mascot, "pointerup");
       });
       expect(mascot.dataset.pose).toBe("happy");
+      expect(mascot.dataset.stance).toBe("stand");
       expect(Number.parseInt(mascot.style.left, 10)).toBe(moved_left);
       expect(window.localStorage.getItem("lg-agent-mascot-x-ratio")).toBe("0.1");
     } finally {
-      HTMLElement.prototype.getBoundingClientRect = original_rect;
+      restore_rect();
+      random_spy.mockRestore();
+    }
+  });
+
+  it("任务执行期窗口失焦仍正常继续动画、短步自主活动并偶尔冒泡，页面隐藏后才停表", () => {
+    vi.useFakeTimers();
+    const random_spy = vi.spyOn(Math, "random").mockReturnValue(0.2);
+    const restore_rect = stub_mascot_rail_rect();
+    const hidden_descriptor = Object.getOwnPropertyDescriptor(document, "hidden");
+    let hidden = false;
+    Object.defineProperty(document, "hidden", { configurable: true, get: () => hidden });
+
+    try {
+      render_mascot({ agent_running: true, chat_running: true });
+      const mascot = container.querySelector<HTMLDivElement>(".agent-mascot")!;
+      const initial_left = Number.parseInt(mascot.style.left, 10);
+
+      // 窗口失焦但仍可见（分屏看任务跑）：不冻死，先原位稳住再短步踱步。
+      act(() => {
+        window.dispatchEvent(new Event("blur"));
+        vi.advanceTimersByTime(MASCOT_ROUTINE_PROFILES.working.first_rest_min_ms + 900);
+      });
+      expect(mascot.dataset.pose).toBe("working");
+      expect(mascot.dataset.stance).toBe("walk");
+      expect(Number.parseInt(mascot.style.left, 10)).not.toBe(initial_left);
+      expect(container.querySelector(".agent-mascot-bubble")).toBeNull();
+
+      // 长任务推进到首次反馈窗口后冒出一句工作台词，并在 3.5 秒后自动收起。
+      act(() => {
+        vi.advanceTimersByTime(MASCOT_TIMING.WORK_SPEECH_FIRST_MIN_MS);
+      });
+      expect(container.querySelector(".agent-mascot-bubble__line")?.textContent).toBeTruthy();
+
+      act(() => {
+        vi.advanceTimersByTime(MASCOT_TIMING.WORK_SPEECH_DURATION_MS + 200);
+      });
+      expect(container.querySelector(".agent-mascot-bubble")).toBeNull();
+
+      // 页面真正隐藏后才停表并复位自主节律。
+      act(() => {
+        hidden = true;
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+      const paused_left = Number.parseInt(mascot.style.left, 10);
+      expect(mascot.dataset.stance).toBe("stand");
+      act(() => {
+        vi.advanceTimersByTime(10_000);
+      });
+      expect(Number.parseInt(mascot.style.left, 10)).toBe(paused_left);
+    } finally {
+      if (hidden_descriptor) {
+        Object.defineProperty(document, "hidden", hidden_descriptor);
+      } else {
+        Reflect.deleteProperty(document, "hidden");
+      }
+      restore_rect();
       random_spy.mockRestore();
     }
   });

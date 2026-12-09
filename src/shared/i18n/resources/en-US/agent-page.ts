@@ -226,6 +226,16 @@ export const en_us_agent_page = {
       a: "Ugh… everything's spinning…",
       b: "Aibō, that was way too high!",
     },
+    working: {
+      a: "Hmm… let me figure out the best way~",
+      b: "Working on it carefully, hang tight~",
+      c: "No rush, Aibō, leave it to me~",
+    },
+    batch_working: {
+      a: "Translating at full speed!",
+      b: "One after another, making steady progress~",
+      c: "Hmph, a batch like this is nothing!",
+    },
     tips: {
       search_model: {
         a: "💡 Set up a search model so I can look things up online for you~",

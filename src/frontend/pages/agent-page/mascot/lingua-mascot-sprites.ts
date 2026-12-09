@@ -247,33 +247,36 @@ const ARMS_SPREAD: SpriteLayer = Object.freeze({
   rows: [".ou..........uo.", "ocs..........sco", "os............so", ".o............o."],
 });
 
-/** Agent 思考（working）：身侧手执迷你鹅毛羽毛笔轻点，不遮挡胸口水手领结。 */
+/** Agent 思考与处理（working）：抬笔思考 ↔ 落笔挥写（带暖橙笔箍与落笔墨光），清晰不遮胸口领结。 */
 const ARMS_QUILL_0: SpriteLayer = Object.freeze({
-  x: 3,
-  y: 15,
+  x: 2,
+  y: 13,
   rows: [
-    ".................oww.",
-    "................owhw.",
-    "...............owwo..",
-    "...............oyo...",
-    ".ou..........uoyo....",
-    "ouc..........cso.....",
-    "os............o......",
-    ".o...................",
+    "...................oo..",
+    "..................owwo.",
+    ".................owhwo.",
+    "................owhwo..",
+    "...............oyywo...",
+    "...............oyso....",
+    "..ou..........uoco.....",
+    ".ouc..........uuo......",
+    ".oso...................",
+    "..oo...................",
   ],
 });
 
 const ARMS_QUILL_1: SpriteLayer = Object.freeze({
-  x: 3,
-  y: 16,
+  x: 2,
+  y: 15,
   rows: [
-    ".................oww.",
-    "................owhw.",
-    "...............owwo..",
-    ".ou..........uoyo....",
-    "ouc..........cso.....",
-    "os............o......",
-    ".o...................",
+    ".....................oo..",
+    "....................owwo.",
+    "...................owhwo.",
+    "..................owhwo..",
+    "..ou..........uo.oyywo...",
+    ".ouc..........cuoyso.....",
+    ".os............o.oy..y...",
+    "..o...............y.y....",
   ],
 });
 
@@ -454,10 +457,13 @@ export function resolve_mascot_layers(frame: MascotFrame): readonly SpriteLayer[
     case "batch_working":
       head = fast === 0 ? HEAD_BASE_0 : HEAD_BASE_1;
       arms = fast === 0 ? ARMS_BUSY_0 : ARMS_BUSY_1;
+      legs = fast === 0 ? LEGS_STAND : LEGS_WALK_0; // 原位赶工时轻踏节拍，打破下半身僵直
       symbol = fast === 0 ? SYMBOLS.spark_0 : SYMBOLS.spark_1;
       break;
     case "working":
       head = mid === 0 ? HEAD_BASE_0 : HEAD_BASE_1;
+      // 原位落笔瞬间微点头 1px，坐姿与踱步时保持重心稳重。
+      head_dy = frame.stance === "stand" && mid === 1 ? 1 : 0;
       arms = mid === 0 ? ARMS_QUILL_0 : ARMS_QUILL_1;
       symbol = mid === 0 ? SYMBOLS.bulb_0 : SYMBOLS.bulb_1;
       break;
@@ -481,28 +487,26 @@ export function resolve_mascot_layers(frame: MascotFrame): readonly SpriteLayer[
       face = FACE_YAWN;
       arms = ARMS_STRETCH;
       break;
-    case "sit":
-      head = slow === 0 ? HEAD_BASE_0 : HEAD_BASE_1;
-      body_dy = 1;
-      legs = slow === 0 ? LEGS_SIT_0 : LEGS_SIT_1;
-      break;
-    case "stroll":
-      head = fast === 0 ? HEAD_BASE_0 : HEAD_BASE_1;
-      legs = fast === 0 ? LEGS_WALK_0 : LEGS_WALK_1;
-      break;
     case "idle":
       break;
   }
 
+  // 空闲与工作态正交叠加地面自主姿势（坐边晃脚 / 小碎步走动），避免姿态笛卡尔积膨胀。
+  const supports_stance =
+    frame.pose === "idle" || frame.pose === "working" || frame.pose === "batch_working";
+  if (supports_stance) {
+    if (frame.stance === "sit") {
+      body_dy = 1;
+      const sit_phase = frame.pose === "batch_working" ? fast : slow;
+      legs = sit_phase === 0 ? LEGS_SIT_0 : LEGS_SIT_1;
+    } else if (frame.stance === "walk") {
+      head = fast === 0 ? HEAD_BASE_0 : HEAD_BASE_1;
+      legs = fast === 0 ? LEGS_WALK_0 : LEGS_WALK_1;
+    }
+  }
+
   // 常规睁眼姿态在眨眼节拍叠加眨眼层，保持自然呼吸感。
-  if (
-    frame.blink &&
-    (frame.pose === "idle" ||
-      frame.pose === "working" ||
-      frame.pose === "batch_working" ||
-      frame.pose === "sit" ||
-      frame.pose === "stroll")
-  ) {
+  if (frame.blink && supports_stance) {
     face = FACE_BLINK;
   }
 
