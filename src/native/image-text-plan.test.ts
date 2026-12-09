@@ -85,9 +85,11 @@ function make_region(
   width: number,
   height: number,
   fontSize?: number,
+  kind: ImageTextRegion["kind"] = "bubble",
 ): ImageTextRegion {
   return {
     regionId: "r1",
+    kind,
     text,
     direction,
     textColor: [0, 0, 0],
@@ -263,4 +265,42 @@ it("非对称凹口气泡通过偏移搜索避开居中空洞完成排布", () =
     const insideBottom = line.slot.blockStart >= 105;
     expect(insideTop || insideBottom).toBe(true);
   }
+});
+
+it("无框薄条与高矩形旁白框按容器形态放宽占比与留白，不沿用椭圆小字天花板", () => {
+  const bannerText = "突发新闻";
+  const bannerDistance = rect_distance(200, 30);
+  const bubbleBanner = plan_image_text(
+    make_region("horizontal-tb", bannerText, 200, 30, undefined, "bubble"),
+    bannerDistance,
+    new Map(),
+    measure_text,
+  );
+  const unframedBanner = plan_image_text(
+    make_region("horizontal-tb", bannerText, 200, 30, undefined, "unframed"),
+    bannerDistance,
+    new Map(),
+    measure_text,
+  );
+  expect(bubbleBanner).toBeDefined();
+  expect(unframedBanner).toBeDefined();
+  expect(unframedBanner!.fontSize).toBeGreaterThan(bubbleBanner!.fontSize);
+
+  // 同面积下矩形旁白框（200×68）比椭圆气泡（226×77）拥有更高目标覆盖率，字号应更饱满。
+  const captionText = "全国进入高度戒备，袭击的幕后主使仍不明朗。";
+  const rectCaption = plan_image_text(
+    make_region("horizontal-tb", captionText, 200, 68, undefined, "bubble"),
+    rect_distance(200, 68),
+    new Map(),
+    measure_text,
+  );
+  const ovalBubble = plan_image_text(
+    make_region("horizontal-tb", captionText, 226, 77, undefined, "bubble"),
+    ellipse_distance(226, 77),
+    new Map(),
+    measure_text,
+  );
+  expect(rectCaption).toBeDefined();
+  expect(ovalBubble).toBeDefined();
+  expect(rectCaption!.fontSize).toBeGreaterThan(ovalBubble!.fontSize);
 });

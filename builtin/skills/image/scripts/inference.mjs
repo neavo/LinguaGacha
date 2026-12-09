@@ -251,7 +251,7 @@ export function pixels(command, args, device = "cpu") {
     if (shutdown_failure) throw shutdown_failure;
     const release = device === "gpu" ? await ws.acquireResource("gpu") : undefined;
     const checked = new Set(); // 同一作业按首次使用检查模型，保留缺失文件的明确报错。
-    const needsModels = command === "scan" || command === "prepare";
+    const needsModels = command === "scan" || command === "prepare" || command === "edit_regions";
     let client;
     try {
       return await run_helper(

@@ -67,7 +67,13 @@ export class ImageFormat {
     const writeback = records.flatMap<ImageWritebackItem>(({ pageId, regionId }, row) => {
       if (!regions.has(pageId + "/" + regionId)) return [];
       const item = byRow.get(row);
-      if (item?.status === "EXCLUDED") return { pageId, regionId, output: "original" };
+      if (
+        item?.status === "EXCLUDED" ||
+        item?.status === "RULE_SKIPPED" ||
+        item?.status === "LANGUAGE_SKIPPED"
+      ) {
+        return { pageId, regionId, output: "original" }; // 排除与预过滤跳过均保留原图，避免触发待译告警。
+      }
       const text = item && read_translation_for_generation(item);
       return text === undefined
         ? { pageId, regionId, output: null }
