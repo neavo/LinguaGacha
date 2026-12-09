@@ -112,17 +112,17 @@ export const vi_vn_model_page = {
     api_url: {
       title: "Địa chỉ API",
       description: "Địa chỉ yêu cầu {URL}",
-      placeholder: "Hãy nhập địa chỉ API …",
+      placeholder: "Nhập địa chỉ API …",
     },
     api_key: {
       title: "Khóa API",
       description: "Nhập khóa API của nhà cung cấp này",
-      placeholder: "Hãy nhập khóa API …",
+      placeholder: "Nhập khóa API …",
     },
     model_id: {
-      title: "Mã định danh mô hình",
-      description: "Mã định danh mô hình gửi tới nhà cung cấp",
-      placeholder: "Hãy nhập mã định danh mô hình …",
+      title: "ID mô hình",
+      description: "ID mô hình từ xa gửi tới nhà cung cấp",
+      placeholder: "Nhập ID mô hình …",
     },
     thinking: {
       title: "Mức suy nghĩ",

@@ -19,7 +19,11 @@ import { Shrink } from "lucide-react";
 import { deleteCharBackward, undo } from "@codemirror/commands";
 import { EditorSelection, Transaction } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
-import { AGENT_MESSAGE_IMAGE_LIMIT, type AgentChatSnapshot } from "@shared/agent";
+import {
+  AGENT_MESSAGE_IMAGE_LIMIT,
+  create_agent_skill_display_descriptions,
+  type AgentChatSnapshot,
+} from "@shared/agent";
 import type { AgentInputState } from "@frontend/app/session/agent/agent-chat-context";
 import { TooltipProvider } from "@frontend/widgets/tooltip";
 
@@ -80,27 +84,15 @@ vi.mock("@frontend/app/locale/locale-context", () => ({
 const skills = [
   {
     name: "glossary-audit",
-    displayDescriptions: {
-      "zh-CN": "审校术语",
+    displayDescriptions: create_agent_skill_display_descriptions("审校术语", {
       "en-US": "Review glossary",
-      "de-DE": "Glossar prüfen",
-      "ja-JP": "Glossar prüfen",
-      "ko-KR": "Glossar prüfen",
-      "pt-BR": "Revisar glossário",
-      "vi-VN": "Rà soát thuật ngữ",
-    },
+    }),
   },
   {
     name: "corpus-search",
-    displayDescriptions: {
-      "zh-CN": "检索语料",
+    displayDescriptions: create_agent_skill_display_descriptions("检索语料", {
       "en-US": "Search corpus",
-      "de-DE": "Korpus durchsuchen",
-      "ja-JP": "Korpus durchsuchen",
-      "ko-KR": "Korpus durchsuchen",
-      "pt-BR": "Pesquisar corpus",
-      "vi-VN": "Tra cứu kho ngữ liệu",
-    },
+    }),
   },
 ];
 
@@ -394,15 +386,9 @@ describe("AgentMessageEditor", () => {
       const view = await render_editor({
         skills: Array.from({ length: 24 }, (_, index) => ({
           name: `skill-${index.toString()}`,
-          displayDescriptions: {
+          displayDescriptions: create_agent_skill_display_descriptions("", {
             "zh-CN": `角色能力 ${index.toString()}`,
-            "en-US": "",
-            "de-DE": "",
-            "ja-JP": "",
-            "ko-KR": "",
-            "pt-BR": "",
-            "vi-VN": "",
-          },
+          }),
         })),
       });
       const editor = get_editor(view);

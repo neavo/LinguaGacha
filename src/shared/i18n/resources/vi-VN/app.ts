@@ -45,11 +45,11 @@ export const vi_vn_app = {
     thinking_level: {
       default: "Giữ mặc định",
       default_description: "Không gửi mức suy nghĩ, dùng thiết lập mặc định của nền tảng",
-      off: "Tắt",
-      low: "Thấp",
-      medium: "Vừa",
-      high: "Cao",
-      xhigh: "Rất cao",
+      off: "Off",
+      low: "Low",
+      medium: "Medium",
+      high: "High",
+      xhigh: "Extra High",
       max: "MAX",
     },
   },
@@ -144,13 +144,13 @@ export const vi_vn_app = {
   },
   toggle: {
     option: {
-      disabled: "TẮT",
-      enabled: "BẬT",
+      disabled: "OFF",
+      enabled: "ON",
     },
   },
   state: {
-    disabled: "TẮT",
-    enabled: "BẬT",
+    disabled: "OFF",
+    enabled: "ON",
   },
   editor: {
     line_wrap: "Tự xuống dòng",
@@ -246,7 +246,7 @@ export const vi_vn_app = {
       check_failed:
         "Không kiểm tra được tệp dự án hoặc cảnh báo hiệu đính. Hãy kiểm tra lại hoặc giao cho AGENT xử lý …",
       warning_description:
-        "Phát hiện {COUNT} cảnh báo hiệu đính. Cảnh báo không hẳn là lỗi, nhưng nên cho AGENT rà soát tự động ít nhất một lần trước. Tiếp tục …?",
+        "Phát hiện {COUNT} cảnh báo hiệu đính. Cảnh báo không hẳn là lỗi, nhưng nên cho AGENT rà soát tự động ít nhất một lần trước. Xác nhận tiếp tục …?",
       retry_check: "Kiểm tra lại",
       export_supported: "Chỉ xuất tệp được hỗ trợ",
       export_directly: "Xuất trực tiếp",
@@ -291,7 +291,7 @@ export const vi_vn_app = {
     renderer: {
       main_frame_load_failed: "Renderer tải khung chính thất bại …",
       process_exited: "Tiến trình Renderer đã thoát …",
-      reported_error: "Renderer ghi nhận lỗi trạng thái giao diện …",
+      reported_error: "Renderer ghi nhận lỗi khi chạy giao diện …",
       subframe_load_failed: "Renderer tải khung con thất bại …",
       window_unresponsive: "Cửa sổ không phản hồi …",
     },

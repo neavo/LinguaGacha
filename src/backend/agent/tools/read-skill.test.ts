@@ -6,6 +6,7 @@ import { pathToFileURL } from "node:url";
 
 import { describe, expect, it } from "vitest";
 
+import { create_agent_skill_display_descriptions } from "../../../shared/agent";
 import { type AgentSkillDefinition } from "../agent-skills";
 import { create_agent_read_skill_tool } from "./read-skill";
 
@@ -115,15 +116,7 @@ function create_fixture(source: "user" | "builtin", name: string, body: string) 
         description: `${name} 描述`,
         filePath: skill_path.replaceAll("\\", "/"),
         visible: true,
-        displayDescriptions: {
-          "zh-CN": `${name} 描述`,
-          "en-US": `${name} 描述`,
-          "de-DE": `${name} 描述`,
-          "ja-JP": `${name} 描述`,
-          "ko-KR": `${name} 描述`,
-          "pt-BR": `${name} 描述`,
-          "vi-VN": `${name} 描述`,
-        },
+        displayDescriptions: create_agent_skill_display_descriptions(`${name} 描述`),
         disableModelInvocation: false,
       },
     ],

@@ -30,7 +30,7 @@ export const vi_vn_agent_page = {
   image: { title: "Hình ảnh" },
   loading: "Đang khôi phục phiên …",
   empty: {
-    message: "「Cộng sự」, tiếp theo mình làm gì nào  ( •̀ ᗜ •́ )つ▱",
+    message: "「Aibō」, tiếp theo mình làm gì nào  ( •̀ ᗜ •́ )つ▱",
     suggestions: {
       capabilities: "Giới thiệu khả năng của bạn",
       roleplay: "Bắt đầu nhập vai",
@@ -99,12 +99,12 @@ export const vi_vn_agent_page = {
     manual_short: "Thủ công",
     auto_short: "Tự động",
     tooltip: "Chế độ duyệt quyền ghi",
-    title: "Ghi dữ liệu dự án",
+    title: "Đang ghi dữ liệu dự án",
     summary: {
       files: "{count} tệp",
       items: "Dữ liệu mục: {count} mục",
       glossary: "{count} quy tắc thuật ngữ",
-      text_preserve: "{count} quy tắc giữ nguyên văn bản",
+      text_preserve: "{count} quy tắc bảo vệ văn bản",
       pre_replacement: "{count} quy tắc thay thế trước khi dịch",
       post_replacement: "{count} quy tắc thay thế sau khi dịch",
       knowledge: "Kiến thức dự án: {count} tài liệu",
@@ -151,7 +151,7 @@ export const vi_vn_agent_page = {
     full: "Hàng chờ tin nhắn đã đầy · {count}/{limit}",
   },
   confirm: {
-    fork: "Tạo cuộc trò chuyện mới bằng cách tách nhánh từ phản hồi này?",
+    fork: "Xác nhận tạo cuộc trò chuyện mới bằng cách tách nhánh từ phản hồi này?",
     thinking_off:
       "Khi tắt chế độ suy nghĩ của mô hình, AGENT sẽ kém thông minh đi rất nhiều. Xác nhận tiếp tục …?",
   },
@@ -169,7 +169,7 @@ export const vi_vn_agent_page = {
   },
   round: {
     no_message_text: "Không có nội dung tin nhắn",
-    running: "Đang xử lý {duration}",
+    running: "Đang xử lý · {duration}",
     success: "Hoàn thành · {duration}",
     error: "Thất bại · {duration}",
     stopped: "Đã dừng · {duration}",
@@ -203,32 +203,47 @@ export const vi_vn_agent_page = {
   mascot: {
     celebrate: {
       a: "Hoàn thành nhiệm vụ!",
-      b: "Xong hết rồi, cộng sự~",
-      c: "Hừm, dễ ợt!",
-      d: "Cứ trông cậy vào tôi!",
+      b: "Xong hết rồi, Aibō~",
+      c: "Hừm, dễ như trở bàn tay!",
+      d: "Giao cho mình là chuẩn rồi!",
     },
     happy: {
-      a: "Ưm… xoa đầu thêm một cái cũng được",
-      b: "Sao thế, cộng sự~",
+      a: "Ưm… xoa đầu thêm một cái nữa cũng được",
+      b: "Sao thế, Aibō~",
       c: "Hehe~",
     },
     pout: {
-      a: "Này, đừng chọc tôi nữa!",
-      b: "T-tôi đâu có đỏ mặt!",
-      c: "Chọc nữa là tôi mặc kệ đấy, hừ!",
+      a: "Này, đừng chọc mình nữa!",
+      b: "M-mình đâu có đỏ mặt!",
+      c: "Chọc nữa là mình dỗi thật đấy, hừ!",
+    },
+    bump: {
+      a: "Ái chà~",
+      b: "Ui, suýt thì cụng đầu rồi!",
+      c: "Ném mình nhẹ tay thôi chứ, Aibō~",
     },
     dizzy: {
-      a: "Ư… mọi thứ quay mòng mòng…",
-      b: "Cộng sự, cao quá đi mất!",
+      a: "Ư… quay mòng mòng hết cả rồi…",
+      b: "Aibō, thả cao quá đi mất!",
+    },
+    working: {
+      a: "Ưm… để mình nghĩ cách làm tốt nhất nhé~",
+      b: "Đang làm cẩn thận đây, chờ chút nhé~",
+      c: "Đừng vội, Aibō, cứ giao cho mình~",
+    },
+    batch_working: {
+      a: "Đang dịch hết công suất!",
+      b: "Từng mục một, tiến triển rất ổn nhé~",
+      c: "Hừm, từng này dịch hàng loạt có là gì đâu!",
     },
     tips: {
       search_model: {
-        a: "💡 Cài mô hình tìm kiếm để tôi tra cứu trên mạng giúp bạn nhé~",
-        b: "💡 Có mô hình tìm kiếm, tôi sẽ dịch tên nhân vật và thiết lập thế giới chuẩn hơn nhiều!",
+        a: "💡 Cài mô hình tìm kiếm để mình tra cứu trên mạng và làm được nhiều việc hơn nhé~",
+        b: "💡 Có mô hình tìm kiếm, mình sẽ dịch tên nhân vật và thiết lập thế giới chuẩn hơn nhiều!",
       },
       media_model: {
-        a: "💡 Đặt Gemini hoặc mô hình tương tự làm mô hình nghe nhìn để xử lý âm thanh & video tốt hơn~",
-        b: "💡 Đặt mô hình nghe nhìn là Gemini, tôi sẽ nhận diện âm thanh & video chính xác hơn nhiều!",
+        a: "💡 Đặt Gemini hoặc mô hình tương tự làm mô hình nghe nhìn để xử lý âm thanh & video tốt hơn nhé~",
+        b: "💡 Đặt mô hình nghe nhìn là Gemini, mình sẽ nhận diện âm thanh & video chính xác hơn nhiều!",
       },
     },
   },

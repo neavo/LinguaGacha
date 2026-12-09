@@ -9,7 +9,7 @@ export const vi_vn_batch_translation = {
     translation: { running: "Đang dịch hàng loạt", stopping: "Đang dừng dịch hàng loạt" },
     request: { running: "Đang gửi yêu cầu hàng loạt", stopping: "Đang dừng gửi yêu cầu hàng loạt" },
     mixed: { running: "Đang chạy tác vụ hàng loạt", stopping: "Đang dừng tác vụ hàng loạt" },
-    empty: "Rảnh",
+    empty: "Không có tác vụ",
     stopping: "Đang dừng",
     detail_tooltip: "Bấm để xem chi tiết",
   },
@@ -39,7 +39,7 @@ export const vi_vn_batch_translation = {
   },
   confirm: {
     reset_all_description: "Xác nhận đặt lại tiến độ dịch của toàn bộ dự án …?",
-    stop_description: "Dừng các tác vụ hàng loạt hiện tại …?",
+    stop_description: "Xác nhận dừng các tác vụ hàng loạt hiện tại …?",
   },
   action: { stop: "Dừng" },
 } satisfies LocaleMessageSchema<typeof zh_cn_batch_translation>;

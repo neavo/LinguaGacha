@@ -23,7 +23,7 @@ export const vi_vn_log_window_page = {
     return_to_top: "Về đầu trang",
   },
   search: {
-    placeholder: "Tìm trong nhật ký đã tải…",
+    placeholder: "Tìm trong nhật ký đã tải …",
     clear: "Xóa",
     regex: "Regex",
     regex_tooltip_label: "Chế độ regex",
@@ -41,8 +41,7 @@ export const vi_vn_log_window_page = {
     minimize: "Thu nhỏ",
     empty: "Chọn một mục nhật ký để xem chi tiết …",
     loading: "Đang tải chi tiết nhật ký …",
-    unavailable:
-      "Chi tiết nhật ký đã được giải phóng khỏi bộ nhớ của tiến trình hiện tại. Hãy xem tệp nhật ký …",
+    unavailable: "Tệp nhật ký đã bị dọn hoặc bản ghi không khả dụng …",
     content: {
       source_text: "Nguyên văn",
       translated_text: "Bản dịch",

@@ -43,7 +43,7 @@ export const vi_vn_proofreading_page = {
   },
   warning: {
     foreign_char_residue: "Còn sót ký tự nước ngoài",
-    text_preserve: "Giữ nguyên văn bản thất bại",
+    text_preserve: "Bảo vệ văn bản thất bại",
     similarity: "Độ giống cao",
     glossary: "Chưa áp dụng thuật ngữ",
     punctuation_mismatch: "Cấu trúc dấu câu không khớp",

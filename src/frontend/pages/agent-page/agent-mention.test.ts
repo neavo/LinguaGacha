@@ -1,5 +1,6 @@
 import { Shrink } from "lucide-react";
 import { describe, expect, it } from "vitest";
+import { create_agent_skill_display_descriptions } from "@shared/agent";
 import type { AgentFileCandidate } from "@shared/agent-reference";
 
 import { create_agent_mention_candidates } from "./agent-mention";
@@ -7,15 +8,10 @@ import { create_agent_mention_candidates } from "./agent-mention";
 const skills = [
   {
     name: "glossary-review",
-    displayDescriptions: {
-      "zh-CN": "审校术语",
+    displayDescriptions: create_agent_skill_display_descriptions("审校术语", {
       "en-US": "Review glossary",
-      "de-DE": "Glossar prüfen",
       "ja-JP": "用語を校正",
-      "ko-KR": "용어 교정",
-      "pt-BR": "Revisar glossário",
-      "vi-VN": "Rà soát thuật ngữ",
-    },
+    }),
   },
 ];
 

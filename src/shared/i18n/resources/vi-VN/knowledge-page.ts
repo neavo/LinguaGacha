@@ -1,12 +1,12 @@
 export const vi_vn_knowledge_page = {
   builtin: "Kỹ năng có sẵn",
-  user: "Kỹ năng của người dùng",
+  user: "Kỹ năng người dùng",
   knowledge: "Kiến thức dự án",
   readonly: "Chỉ đọc",
   personality_description: "Thiết lập tính cách cho trợ lý thông minh của bạn",
   install: {
     title: "Hướng dẫn cài đặt",
-    description: "Gửi liên kết kỹ năng cho AGENT và nhờ nó cài đặt",
+    description: "Gửi liên kết kỹ năng cho AGENT và yêu cầu cài đặt",
     placeholder: "[Nhập liên kết kỹ năng vào đây]",
     request: "Hãy cài kỹ năng này giúp tôi: {PLACEHOLDER}",
   },

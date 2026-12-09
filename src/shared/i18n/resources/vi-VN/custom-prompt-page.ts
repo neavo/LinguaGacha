@@ -8,7 +8,7 @@ export const vi_vn_custom_prompt_page = {
   },
   title: "Prompt tùy chỉnh",
   header: {
-    description_html: "Thêm yêu cầu dịch như bối cảnh truyện, văn phong… bằng prompt tùy chỉnh",
+    description_html: "Thêm yêu cầu dịch như bối cảnh truyện, văn phong … bằng prompt tùy chỉnh",
   },
   section: {
     prefix_label: "Phần đầu cố định",
