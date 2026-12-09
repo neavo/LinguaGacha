@@ -3,8 +3,8 @@
   "provider_id_pi": "",
   "name": "SakuraLLM",
   "name_zh": "",
-  "order": 300,
-  "group": "llm_preset",
+  "order": 1710,
+  "group": "llm_user",
   "auth": "key",
   "protocol": "openai-completions",
   "urls": {
@@ -18,7 +18,7 @@
   },
   "threshold": {
     "input_token_limit": 384,
-    "output_token_limit": 768,
+    "output_token_limit": 1024,
     "concurrency_limit": 0,
     "rpm_limit": 0
   }

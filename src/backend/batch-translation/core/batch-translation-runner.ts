@@ -1,4 +1,4 @@
-import { is_sakura_model } from "../../../domain/model";
+import { resolve_dedicated_translation_provider } from "../../../domain/model";
 import { read_request_timeout_ms } from "../../llm/llm-request";
 import type { LLMRequestBody, LLMRequestResult, LLMClientPort } from "../../llm/llm-types";
 import type { ChatGPTAuthService } from "../../auth/chatgpt-auth-service";
@@ -299,7 +299,7 @@ export class BatchTranslationRunner {
   }
 
   /**
-   * 按本轮快照输出主提示词，Sakura 复用实际请求的系统指令。
+   * 按本轮快照输出主提示词，专用翻译模型输出对应中文主指令摘要。
    */
   private log_task_run_start(
     log: Pick<LogWriter, "append">,
@@ -313,9 +313,11 @@ export class BatchTranslationRunner {
       quality_snapshot,
       [],
     );
-    const prompt_text = is_sakura_model(run_context.model)
-      ? builder.generate_prompt_sakura("").messages[0]!.content
-      : builder.build_main();
+    const dedicated_provider = resolve_dedicated_translation_provider(run_context.model);
+    const prompt_text =
+      dedicated_provider !== null
+        ? builder.build_dedicated_log_preview(dedicated_provider)
+        : builder.build_main();
     log_batch_task_start(log, "engine", run_context.model, t);
     if (prompt_text.trim() !== "")
       log.append({ level: "info", source: "engine", content: prompt_text.trim() });

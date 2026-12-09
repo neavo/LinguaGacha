@@ -1,4 +1,8 @@
-import { is_google_protocol, type EffectiveModelRequest } from "../../domain/model";
+import {
+  is_google_protocol,
+  read_model_connection,
+  type EffectiveModelRequest,
+} from "../../domain/model";
 import { contentText, type AssistantMessage } from "@earendil-works/pi-ai";
 import { is_json_record, read_json_record, read_json_integer } from "../../domain/json";
 
@@ -88,13 +92,30 @@ export class LLMClient implements LLMClientPort {
     const request_signal = AbortSignal.any([signal, deadline.signal]);
     const timer = setTimeout(() => deadline.abort(), read_request_timeout_ms(body.config_snapshot));
     try {
+      const model_record = read_json_record(body.model);
+      const rule = this.options.providers.resolve(model_record["provider"]);
+      const connection = read_model_connection(model_record, rule);
+      const capability =
+        connection.protocol === "antigravity-acp"
+          ? undefined
+          : resolve_model_capability(
+              {
+                provider: connection.provider,
+                protocol: connection.protocol,
+                api_url: connection.api_url,
+                model_id: connection.model_id,
+                agent: normalize_model_agent_config(model_record["agent"]).config, // 供 Anthropic 自动输出上限读取用户配置的模型最大输出
+              },
+              this.options.catalog.read(),
+              this.options.providers,
+            );
       snapshot = read_model_request_snapshot(
         body.model,
         {
-          user_agent: this.options.userAgent,
+          user_agent: capability?.request?.user_agent ?? this.options.userAgent,
           session_id: body.run_id,
         },
-        this.options.providers.resolve(read_json_record(body.model)["provider"]),
+        rule,
       );
       if (snapshot.protocol === "antigravity-acp") {
         if (!this.options.acp) throw new AppError("runtime.internal_invariant");
@@ -104,22 +125,11 @@ export class LLMClient implements LLMClientPort {
         });
         return await this.options.acp.complete_one_shot(snapshot, body.messages, request_signal);
       }
-      const capability = resolve_model_capability(
-        {
-          provider: snapshot.provider,
-          protocol: snapshot.protocol,
-          api_url: snapshot.endpoint.base_url,
-          model_id: snapshot.model_id,
-          agent: normalize_model_agent_config(read_json_record(body.model)["agent"]).config, // 供 Anthropic 自动输出上限读取用户配置的模型最大输出
-        },
-        this.options.catalog.read(),
-        this.options.providers,
-      );
       const request = resolve_one_shot_pi_request(
         snapshot,
         body.messages,
         request_signal,
-        capability,
+        capability!,
         on_effective_model,
       );
       request.options.fetch = request_fetch;

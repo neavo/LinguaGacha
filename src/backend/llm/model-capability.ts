@@ -8,7 +8,7 @@ import {
 
 import {
   MODEL_THINKING_LEVELS,
-  is_sakura_model,
+  is_dedicated_translation_model,
   type ModelConfig,
   type ModelProtocol,
   type ModelRequestPolicy,
@@ -31,6 +31,7 @@ export type ModelCapabilityOverrideRule = Readonly<{
   match: {
     provider?: string;
     protocol?: ModelProtocol;
+    host?: string;
     model?: string | readonly string[];
   };
   reasoning?: boolean;
@@ -102,7 +103,8 @@ export function resolve_model_capability(
   const endpoint = resolve_model_endpoint(model.api_url, model.protocol, model.model_id, rule.auth);
   const model_id = endpoint.model_id;
   const provider_id_pi = rule.provider_id_pi;
-  const matches = is_acp || is_sakura_model(model) ? [] : catalog.match_models(model_id); // 本机模型不继承同名云端规格。
+  const matches =
+    is_acp || is_dedicated_translation_model(model) ? [] : catalog.match_models(model_id); // 专用翻译模型不继承同名云端规格。
   const protocol = model.protocol;
   // 本供应商精确记录优先决定思考能力，compat 只采用同供应商同协议的精确记录。
   const own_entry = provider_id_pi
@@ -129,11 +131,13 @@ export function resolve_model_capability(
   let request: ModelRequestPolicy | undefined;
   const match_id = model_id.toLowerCase();
   const match_provider = model.provider.toLowerCase();
+  const match_host = URL.parse(endpoint.base_url)?.hostname.toLowerCase() ?? "";
   for (const override of providers.overrides) {
     const { match } = override;
     if (
       (match.provider && match.provider.trim().toLowerCase() !== match_provider) ||
       (match.protocol && match.protocol !== protocol) ||
+      (match.host && match.host.trim().toLowerCase() !== match_host) ||
       (match.model !== undefined && !match_model_patterns(match.model, match_id))
     )
       continue;
@@ -147,7 +151,15 @@ export function resolve_model_capability(
     // 指定协议的规则已在加载时校验，跨协议规则要等实际传输协议确定。
     if (override.compat && (match.protocol || valid_compat(protocol, override.compat, true)))
       compat = { ...compat, ...override.compat };
-    if (override.request) request = { ...request, ...override.request };
+    if (override.request) {
+      request = {
+        ...request,
+        ...override.request,
+        ...(request?.default_body || override.request.default_body
+          ? { default_body: { ...request?.default_body, ...override.request.default_body } }
+          : {}),
+      };
+    }
   }
   const automatic_agent_limits = resolve_automatic_agent_limits(
     is_acp

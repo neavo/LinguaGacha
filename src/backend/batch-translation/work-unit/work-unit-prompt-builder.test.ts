@@ -209,18 +209,26 @@ describe("PromptBuilder", () => {
     expect(user_prompt).not.toContain("ABC -> 甲");
   });
 
-  it("Sakura 已激活术语使用无空格箭头格式", () => {
+  it("专用翻译模型强制按中文语言全称生成提示词与日志预览，不受界面语言影响", () => {
     const builder = new PromptBuilder(
       "unused",
-      { app_language: "ZH", target_language: "ZH" },
+      { app_language: "EN", source_language: "JA", target_language: "ZH-HANT" },
       create_quality_snapshot(),
-      [{ entry_id: "hp", src: "HP", dst: "生命值", info: "stat", case_sensitive: true }],
+      [{ entry_id: "hp", src: "HP", dst: "生命值", info: "属性", case_sensitive: true }],
     );
 
-    const result = builder.generate_prompt_sakura("HP");
+    const result = builder.generate_dedicated_prompt(
+      "index-translate",
+      [create_line({ text_src: "HP" })],
+      ["{v0}"],
+    );
 
-    expect(result.console_log).toEqual(["HP->生命值 #stat"]);
-    expect(result.messages[1]?.content).toContain("HP->生命值 #stat");
+    expect(result.messages).toHaveLength(1);
+    expect(result.messages[0]?.content).toContain("请将以下日文文本翻译成中文（繁体）");
+    expect(result.console_log).toContain("【硬性要求】专名/术语对照: HP→生命值");
+    expect(builder.build_dedicated_log_preview("index-translate")).toContain(
+      "请将以下日文文本翻译为中文（繁体）",
+    );
   });
 
   it("普通提示词没有已激活术语时不写入术语段", async () => {

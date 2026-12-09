@@ -7,7 +7,8 @@ import {
 import { execute_search } from "./search-request";
 
 import crypto from "node:crypto";
-import { is_sakura_model, type ModelConfig } from "../../domain/model";
+import { resolve_dedicated_translation_provider, type ModelConfig } from "../../domain/model";
+import { build_dedicated_translation_test_messages } from "../batch-translation/work-unit/dedicated-translation-prompt";
 import type { JsonRecord } from "../../domain/json";
 import { resolve_app_locale } from "../../domain/app-language";
 import { format_i18n_message, type LocaleKey } from "../../shared/i18n";
@@ -173,20 +174,11 @@ export class ModelTest {
   }
 }
 
-/** Sakura 用纯文本测试翻译，其余模型用 JSON。 */
+/** 专用翻译模型复用纯文本测试指令，其余模型用 JSON。 */
 function build_test_messages(model: ModelConfig): LLMTextMessage[] {
-  if (is_sakura_model(model)) {
-    return [
-      {
-        role: "system",
-        content:
-          "你是一个轻小说翻译模型，可以流畅通顺地以日本轻小说的风格将日文翻译成简体中文，并联系上下文正确使用人称代词，不擅自添加原文中没有的代词。",
-      },
-      {
-        role: "user",
-        content: "将下面的日文文本翻译成中文：魔導具師ダリヤはうつむかない",
-      },
-    ];
+  const dedicated_provider = resolve_dedicated_translation_provider(model);
+  if (dedicated_provider !== null) {
+    return build_dedicated_translation_test_messages(dedicated_provider);
   }
   return [
     {

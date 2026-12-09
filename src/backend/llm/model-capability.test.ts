@@ -148,22 +148,45 @@ describe("统一模型能力", () => {
     });
   });
 
-  it("Sakura 跳过同名云端能力并使用本地默认值", () => {
+  it("专用翻译模型跳过同名云端能力且不暴露手动思考档位，Index-Translate 仅官方域名附带 UA", () => {
     const entry = { ...create_catalog_model("fixture-model"), contextWindow: 128_000 };
-    const capability = resolve_model_capability(
-      { ...create_model("openai-responses", entry.id), provider: "sakura" },
+    const sakura = resolve_model_capability(
+      { ...create_model("openai-completions", entry.id), provider: "sakura" },
       create_pi_model_index([entry]),
       providers,
     );
+    expect(sakura.reasoning).toBe(false);
+    expect(sakura.available_thinking_levels).toEqual(["DEFAULT"]);
+    expect(sakura.agent_limits.max_output_tokens).toBeLessThan(sakura.agent_limits.context_window);
+    expect(resolve_pi_thinking_level("HIGH", sakura.available_thinking_levels)).toBe("off");
 
-    expect(capability.reasoning).toBe(false);
-    expect(capability.available_thinking_levels).toEqual(["DEFAULT"]);
-    expect(capability.agent_limits.context_window).toBeGreaterThan(0);
-    expect(capability.agent_limits.max_output_tokens).toBeGreaterThan(0);
-    expect(capability.agent_limits.max_output_tokens).toBeLessThan(
-      capability.agent_limits.context_window,
+    const local_index = resolve_model_capability(
+      {
+        ...create_model("openai-completions", entry.id),
+        provider: "index-translate",
+        api_url: "http://127.0.0.1:8000/v1",
+      },
+      create_pi_model_index([entry]),
+      providers,
     );
-    expect(resolve_pi_thinking_level("HIGH", capability.available_thinking_levels)).toBe("off");
+    expect(local_index.available_thinking_levels).toEqual(["DEFAULT"]);
+    expect(local_index.request).toEqual({
+      default_body: { chat_template_kwargs: { enable_thinking: false } },
+    });
+
+    const official_index = resolve_model_capability(
+      {
+        ...create_model("openai-completions", entry.id),
+        provider: "index-translate",
+        api_url: "https://index-translate.bilibili.com/v1",
+      },
+      create_pi_model_index([entry]),
+      providers,
+    );
+    expect(official_index.request).toEqual({
+      user_agent: "Index-Translate-Client/1.0",
+      default_body: { chat_template_kwargs: { enable_thinking: false } },
+    });
   });
 
   it.each([

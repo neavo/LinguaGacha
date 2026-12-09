@@ -24,12 +24,14 @@ it("关闭时取消在途测试，释放运行租约并拒绝新测试", async (
   await expect(test.run({}, model)).rejects.toMatchObject({ code: "runtime.disposed" });
 });
 
-it("Sakura 测试发送纯文本，空响应摘要同时供界面与日志使用", async () => {
+it("专用翻译模型测试发送无 system 纯文本，空响应摘要同时供界面与日志使用", async () => {
   const warning = vi.fn();
   const test = new ModelTest(
     {
       request: async (body) => {
-        const content = body.messages.at(-1)?.content;
+        expect(body.messages).toHaveLength(1);
+        expect(body.messages[0]?.role).toBe("user");
+        const content = body.messages[0]?.content;
         expect.assert(typeof content === "string");
         expect(() => JSON.parse(content)).toThrow();
         return {
@@ -51,7 +53,7 @@ it("Sakura 测试发送纯文本，空响应摘要同时供界面与日志使用
     {
       ...model,
       provider: "sakura",
-      protocol: "openai-responses",
+      protocol: "openai-completions",
     },
   );
   expect(result.success).toBe(false);

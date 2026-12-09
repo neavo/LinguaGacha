@@ -92,18 +92,18 @@ export function register_agent_model(
 } {
   const configured_model = resolve_model_for_usage(config, "agent", providers);
   if (configured_model === null) throw new AppErrors.AppError("model.not_found");
-  const snapshot = read_model_request_snapshot(
-    configured_model,
-    {
-      user_agent: identity.user_agent,
-    },
-    providers.resolve(configured_model.provider),
-  );
   const capability = resolve_model_capability(
     configured_model,
     catalog.read(),
     providers,
     acp?.service,
+  );
+  const snapshot = read_model_request_snapshot(
+    configured_model,
+    {
+      user_agent: capability.request?.user_agent ?? identity.user_agent,
+    },
+    providers.resolve(configured_model.provider),
   );
   const api_key = snapshot.api_key || NO_KEY_REQUIRED;
   if (snapshot.protocol === "antigravity-acp") {

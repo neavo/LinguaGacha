@@ -847,7 +847,8 @@ describe("BatchTranslationRunner", () => {
         llmClient: {
           request: async (body) => {
             const response_result = responses[prompts.length] ?? "";
-            const content = body.messages[1]?.content;
+            expect(body.messages).toHaveLength(1);
+            const content = body.messages[0]?.content;
             expect.assert(typeof content === "string");
             prompts.push(content);
             return {

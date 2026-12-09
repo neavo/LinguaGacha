@@ -1,5 +1,5 @@
 import type { JsonValue } from "../../../../domain/json";
-import { is_sakura_model } from "../../../../domain/model";
+import { resolve_dedicated_translation_provider } from "../../../../domain/model";
 import {
   read_text_processing_config,
   type TextProcessingConfig,
@@ -31,7 +31,7 @@ import {
 import { PromptBuilder, type PromptBuilderConfig } from "../work-unit-prompt-builder";
 import {
   split_translation_response,
-  decode_sakura,
+  decode_plain_text,
   decode_translation,
 } from "../response/response-decoder";
 import type { LLMRequestResult } from "../../../llm/llm-types";
@@ -126,7 +126,7 @@ export class TranslationWorkUnitRunner {
       request.followings,
     );
     if (prepared.done) return prepared.result;
-    const is_sakura = is_sakura_model(request.model);
+    const dedicated_provider = resolve_dedicated_translation_provider(request.model);
     const result = this.empty_result(items); // 多次请求共用用量与日志，字段写回在执行完成后进行。
     /** 单次请求完成解码、字段校验和日志结算，取消以 null 返回。 */
     const request_once = async (
@@ -134,17 +134,20 @@ export class TranslationWorkUnitRunner {
     ): Promise<TranslationDecodedItem[] | null> => {
       if (signal.aborted) return null;
       const mode = resolve_translation_prompt_mode(request_items);
-      const prompt = is_sakura
-        ? prepared.builder.generate_prompt_sakura(
-            request_items.map((item) => item.text_src).join("\n"),
-          )
-        : prepared.builder.generate_prompt(
-            request_items,
-            mode,
-            prepared.samples,
-            prepared.projected_precedings,
-            prepared.projected_followings,
-          );
+      const prompt =
+        dedicated_provider !== null
+          ? prepared.builder.generate_dedicated_prompt(
+              dedicated_provider,
+              request_items,
+              prepared.samples,
+            )
+          : prepared.builder.generate_prompt(
+              request_items,
+              mode,
+              prepared.samples,
+              prepared.projected_precedings,
+              prepared.projected_followings,
+            );
       const start_time = Date.now();
       const response = await this.llm_client.request(
         {
@@ -164,13 +167,13 @@ export class TranslationWorkUnitRunner {
       const failed = request_error !== undefined || response.timeout;
       const parts = failed
         ? { translation_text: "", rule_analysis_text: "" }
-        : is_sakura
+        : dedicated_provider !== null
           ? { translation_text: response.response_result, rule_analysis_text: "" }
           : split_translation_response(response.response_result);
       const decoded = failed
         ? []
-        : is_sakura
-          ? decode_sakura(parts.translation_text, request_items)
+        : dedicated_provider !== null
+          ? decode_plain_text(parts.translation_text, request_items)
           : await decode_translation(parts.translation_text, mode);
       const valid = this.read_valid_results(request_items, prepared.pipeline_contexts, decoded);
       const by_id = new Map(valid.map((item) => [item.request_id, item]));
@@ -194,13 +197,14 @@ export class TranslationWorkUnitRunner {
       );
       return valid;
     };
-    const decoded = is_sakura
-      ? await this.execute_sakura_translation(
-          prepared.request_items,
-          prepared.pipeline_contexts,
-          request_once,
-        )
-      : await request_once(prepared.request_items);
+    const decoded =
+      dedicated_provider !== null
+        ? await this.execute_plain_text_translation(
+            prepared.request_items,
+            prepared.pipeline_contexts,
+            request_once,
+          )
+        : await request_once(prepared.request_items);
     if (decoded === null || signal.aborted) return { ...result, items: [], stopped: true };
     const by_id = new Map(decoded.map((item) => [item.request_id, item]));
     const post = new TranslationPostPipeline(config, quality);
@@ -278,8 +282,8 @@ export class TranslationWorkUnitRunner {
     };
   }
 
-  /** 正文合批，姓名独立请求。null 表示取消，字段结果只在条目完整时提交。 */
-  private async execute_sakura_translation(
+  /** 专用翻译模型纯文本协议：正文合批，姓名独立请求。null 表示取消，字段结果只在条目完整时提交。 */
+  private async execute_plain_text_translation(
     items: readonly TranslationRequestItem[],
     contexts: readonly TranslationPrePipelineContext[],
     request: (items: TranslationRequestItem[]) => Promise<TranslationDecodedItem[] | null>,

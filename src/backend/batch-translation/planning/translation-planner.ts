@@ -4,7 +4,10 @@ import crypto from "node:crypto";
 import { read_item_source_text_parts } from "../../../shared/item-text";
 
 import { read_json_integer, read_json_record, type MutableJsonRecord } from "../../../domain/json";
-import { DEFAULT_MODEL_THRESHOLD_CONFIG, is_sakura_model } from "../../../domain/model";
+import {
+  DEFAULT_MODEL_THRESHOLD_CONFIG,
+  is_dedicated_translation_model,
+} from "../../../domain/model";
 import { project_text_resource_references } from "../../../shared/text/text-resource-reference";
 import type { PlanningWorkerPool } from "./planning-worker-pool";
 import { TokenCountCache } from "./token-count-cache";
@@ -54,7 +57,7 @@ export class TranslationPlanner {
         DEFAULT_MODEL_THRESHOLD_CONFIG.input_token_limit,
       ),
     );
-    const is_sakura = is_sakura_model(model); // Sakura 专用提示词仅消费本批正文，不使用额外前后文。
+    const is_dedicated = is_dedicated_translation_model(model); // 专用翻译模型仅消费本批正文，不附带前后文。
     const metrics = await this.resolve_item_metrics(
       target_ids === undefined
         ? items
@@ -65,8 +68,8 @@ export class TranslationPlanner {
       items,
       metrics,
       input_token_limit,
-      is_sakura ? 0 : normalize_context_lines_threshold(config["preceding_lines_threshold"]),
-      is_sakura ? 0 : normalize_context_lines_threshold(config["following_lines_threshold"]),
+      is_dedicated ? 0 : normalize_context_lines_threshold(config["preceding_lines_threshold"]),
+      is_dedicated ? 0 : normalize_context_lines_threshold(config["following_lines_threshold"]),
       signal,
     );
     return chunks.map(({ chunk_items, precedings, followings }) => ({
