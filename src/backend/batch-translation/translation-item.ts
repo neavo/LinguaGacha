@@ -1,10 +1,10 @@
-import { read_json_integer, type MutableJsonRecord } from "../../domain/json";
+import { read_json_integer, read_json_string, type MutableJsonRecord } from "../../domain/json";
 
 /**
  * 读取任务项当前状态事实。
  */
 export function read_task_item_status(item: MutableJsonRecord): string {
-  return String(item["status"] ?? "NONE");
+  return read_json_string(item["status"], "NONE");
 }
 
 /**

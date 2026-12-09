@@ -7,6 +7,7 @@ import { t_main_log } from "../log/log-text";
 import type { NativeFs } from "../../native/native-fs";
 import * as AppErrors from "../../shared/error";
 import { JsonTool } from "../../shared/utils/json-tool";
+import { read_json_string } from "../../domain/json";
 import { TRANSLATION_PROMPT } from "../../domain/prompt";
 import { QualityRule, type QualityRuleEntry } from "../../domain/quality";
 import { create_quality_rule_entries } from "../../shared/quality/quality-rule-entry";
@@ -36,7 +37,7 @@ export class ProjectDefaultPresetReader {
 
     // 质量规则从领域模型派生目录与设置 key，输出只保留公开 kind 和领域值。
     for (const rule of QualityRule.all()) {
-      const virtual_id = String(config[rule.default_preset_setting_key] ?? "");
+      const virtual_id = read_json_string(config[rule.default_preset_setting_key]);
       if (virtual_id === "") {
         continue;
       }
@@ -52,7 +53,7 @@ export class ProjectDefaultPresetReader {
       }
     }
 
-    const prompt_id = String(config[TRANSLATION_PROMPT.default_preset_setting_key] ?? "");
+    const prompt_id = read_json_string(config[TRANSLATION_PROMPT.default_preset_setting_key]);
     if (prompt_id !== "") {
       try {
         translation_prompt = { text: this.read_prompt_preset(prompt_id), enabled: true };

@@ -1,6 +1,6 @@
 import { RPGMAKER_EVENT } from "../shared/rpgmaker-event";
 import type { Item } from "../../../domain/item";
-import type { JsonValue } from "../../../domain/json";
+import { read_json_string, type JsonValue } from "../../../domain/json";
 import { create_rpgmaker_extractor } from "./extractor";
 import type { JsonPath, RPGMakerLocation } from "./types";
 import type { SourceFileParseWarning } from "../file-format-types";
@@ -93,7 +93,7 @@ export function read_rpgmaker_json(
         };
         const text = list
           .slice(first, end)
-          .map((entry) => String(entry.parameters[0] ?? ""))
+          .map((entry) => read_json_string(entry.parameters[0]))
           .join("\n");
         const name =
           command.code === RPGMAKER_EVENT.MESSAGE && typeof command.parameters[4] === "string"

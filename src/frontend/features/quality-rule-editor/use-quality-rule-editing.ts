@@ -164,7 +164,7 @@ export function useQualityRuleEditing<K extends QualityRuleKind>(options: {
         if (token === generation.current) busy.current = false;
       }
     },
-    [commit_project_write, report],
+    [commit_project_write, report, update_quality_rule],
   );
 
   /** 元信息和条目共用同一快照版本及提交互斥；模式切换的等待反馈由页面拥有。 */
@@ -189,7 +189,7 @@ export function useQualityRuleEditing<K extends QualityRuleKind>(options: {
         if (token === generation.current) busy.current = false;
       }
     },
-    [commit_project_write],
+    [commit_project_write, update_quality_rule],
   );
   /** 按页面规则类型提交元信息并反馈失败。 */
   const update_meta_with_feedback = useCallback(
@@ -222,11 +222,18 @@ export function useQualityRuleEditing<K extends QualityRuleKind>(options: {
     apply_entries,
   });
   const { reset_import_confirmation } = duplicates;
+  const scope_key = `${options.project_path}\0${options.rule_type}`;
+  const [prev_scope_key, set_prev_scope_key] = useState(scope_key);
+  // 切换工程或规则类型时在渲染期收起弹窗，保证切换首帧不残留旧范围的编辑与确认框。
+  if (prev_scope_key !== scope_key) {
+    set_prev_scope_key(scope_key);
+    set_dialog_state((state) => ({ ...state, open: false, saving: false }));
+    set_confirm_state(create_empty_quality_rule_confirm_state());
+  }
+  // 世代号、提交锁和子 Hook 重复确认状态在提交阶段统一复位，使在途异步回调失效。
   useLayoutEffect(() => {
     generation.current += 1;
     busy.current = false;
-    set_dialog_state((state) => ({ ...state, open: false, saving: false }));
-    set_confirm_state(create_empty_quality_rule_confirm_state());
     reset_import_confirmation();
     return () => {
       generation.current += 1;

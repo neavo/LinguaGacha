@@ -19,6 +19,8 @@ export function FileDropTarget({
   const [active, set_active] = useState(false);
   const depth_ref = useRef(0); // 子元素间移动也会产生 enter / leave，归零才代表离开区域
 
+  if (!enabled && active) set_active(false);
+
   /** 禁用、失焦和放下文件共用同一清理入口。 */
   function reset(): void {
     depth_ref.current = 0;
@@ -27,7 +29,7 @@ export function FileDropTarget({
 
   useWindowDeactivation(reset);
   useEffect(() => {
-    if (!enabled) reset();
+    if (!enabled) depth_ref.current = 0;
   }, [enabled]);
 
   /** 文件禁用时也阻止默认打开；文本拖选和队列排序保留原生传播。 */

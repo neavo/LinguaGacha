@@ -76,7 +76,8 @@ export function read_translation_worker_result(value: unknown): WorkUnitExecutio
     !is_json_record(value) ||
     typeof value["unit_id"] !== "string" ||
     value["kind"] !== "translation" ||
-    !["success", "failed", "stopped"].includes(String(value["outcome"]))
+    typeof value["outcome"] !== "string" ||
+    !["success", "failed", "stopped"].includes(value["outcome"])
   )
     throw new AppError("worker.execution_failed");
   const metrics = value["metrics"];
@@ -94,7 +95,11 @@ export function read_translation_worker_result(value: unknown): WorkUnitExecutio
     !output["items"].every(is_json_record) ||
     !Array.isArray(logs) ||
     !logs.every((log) => {
-      if (!is_json_record(log) || !["info", "warning", "error"].includes(String(log["level"])))
+      if (
+        !is_json_record(log) ||
+        typeof log["level"] !== "string" ||
+        !["info", "warning", "error"].includes(log["level"])
+      )
         return false;
       const content = read_log_content(log["content"]);
       return (

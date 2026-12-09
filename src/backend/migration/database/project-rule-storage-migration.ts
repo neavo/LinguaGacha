@@ -1,7 +1,7 @@
 import type { Database } from "node:sqlite";
 
 import { JsonTool } from "../../../shared/utils/json-tool";
-import { is_json_record, read_json_record } from "../../../domain/json";
+import { is_json_record, read_json_record, read_json_string } from "../../../domain/json";
 import { row_number, row_text } from "../migration-row";
 
 type RuleMigrationRow = Record<string, unknown>;
@@ -136,7 +136,7 @@ function deserialize_rule_text(raw_data: string): string {
     return data;
   }
   const text = read_json_record(data)["text"];
-  return typeof text === "string" ? text : String(text ?? "");
+  return read_json_string(text);
 }
 
 /**

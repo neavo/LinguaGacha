@@ -1,10 +1,11 @@
 import {
   is_json_record,
+  read_json_record,
+  read_json_string,
   type JsonRecord,
   type JsonValue,
   type MutableJsonRecord,
 } from "../../domain/json";
-import { read_json_record } from "../../domain/json";
 import type { ProofreadingCache, ProofreadingCacheResult } from "../cache/proofreading-cache";
 import * as AppErrors from "../../shared/error";
 import type {
@@ -46,7 +47,7 @@ export class ProofreadingQueryService {
    */
   public async query(request: JsonRecord): Promise<MutableJsonRecord> {
     const project_path = this.project_path;
-    const action = String(request["action"] ?? "sync");
+    const action = read_json_string(request["action"], "sync");
     if (action === "raw_item") {
       const row_id = request["row_id"];
       const item_id = typeof row_id === "string" ? Number(row_id) : NaN;
@@ -76,7 +77,7 @@ export class ProofreadingQueryService {
     }
     if (action === "window") {
       const result = await this.cache.window({
-        view_id: String(request["view_id"] ?? ""),
+        view_id: read_json_string(request["view_id"]),
         start: this.read_number(request["start"], 0),
         count: this.read_number(request["count"], 160),
       });
@@ -84,7 +85,7 @@ export class ProofreadingQueryService {
     }
     if (action === "row_ids_range") {
       const result = await this.cache.rowIdsRange({
-        view_id: String(request["view_id"] ?? ""),
+        view_id: read_json_string(request["view_id"]),
         start: this.read_number(request["start"], 0),
         count: this.read_number(request["count"], 160),
       });
@@ -92,8 +93,8 @@ export class ProofreadingQueryService {
     }
     if (action === "row_index") {
       const result = await this.cache.rowIndex({
-        view_id: String(request["view_id"] ?? ""),
-        row_id: String(request["row_id"] ?? ""),
+        view_id: read_json_string(request["view_id"]),
+        row_id: read_json_string(request["row_id"]),
       });
       return this.with_revision(result, { row_index: result.data });
     }
@@ -105,7 +106,7 @@ export class ProofreadingQueryService {
     }
     if (action === "context") {
       const result = await this.cache.context({
-        row_id: String(request["row_id"] ?? ""),
+        row_id: read_json_string(request["row_id"]),
       });
       return this.with_revision(result, { rows: result.data as unknown as JsonValue });
     }
@@ -147,10 +148,10 @@ export class ProofreadingQueryService {
   private read_list_query(value: JsonValue | undefined): ProofreadingListViewQuery {
     const record = read_json_record(value);
     const window_anchor_record = read_json_record(record["window_anchor"]);
-    const window_anchor_row_id = String(window_anchor_record["row_id"] ?? "");
+    const window_anchor_row_id = read_json_string(window_anchor_record["row_id"]);
     return {
       filters: this.read_filters(record["filters"] as JsonValue | undefined),
-      keyword: String(record["keyword"] ?? ""),
+      keyword: read_json_string(record["keyword"]),
       scope: this.read_scope(record["scope"]),
       is_regex: record["is_regex"] === true,
       sort_state: this.read_sort_state(record["sort_state"]),
@@ -222,7 +223,7 @@ export class ProofreadingQueryService {
       return null;
     }
     return {
-      column_id: String(record["column_id"] ?? ""),
+      column_id: read_json_string(record["column_id"]),
       direction,
     };
   }
@@ -238,7 +239,7 @@ export class ProofreadingQueryService {
    * 多选过滤统一转换为字符串数组。
    */
   private read_string_array(value: JsonValue | undefined): string[] {
-    return Array.isArray(value) ? value.map((entry) => String(entry)) : [];
+    return Array.isArray(value) ? value.map((entry) => read_json_string(entry)) : [];
   }
 
   /**

@@ -1,4 +1,4 @@
-import { is_json_record, type JsonRecord } from "../../domain/json";
+import { is_json_record, read_json_string, type JsonRecord } from "../../domain/json";
 import type { LogResultContent, LogTextSection } from "../../shared/log";
 import type { TextResolver } from "../../shared/i18n";
 import type { LLMRequestFacts } from "../llm/llm-types";
@@ -11,8 +11,8 @@ function message_text(content: unknown): string {
     .filter(is_json_record)
     .map((part) =>
       part["type"] === "text"
-        ? String(part["text"] ?? "")
-        : `[${String(part["type"])}: ${String(part["mime_type"])}]`,
+        ? read_json_string(part["text"])
+        : `[${read_json_string(part["type"])}: ${read_json_string(part["mime_type"])}]`,
     )
     .join("\n");
 }
@@ -35,7 +35,9 @@ export function build_batch_request_result_log(input: {
       title: t("app.log.request_messages"),
       text: messages
         .filter(is_json_record)
-        .map((message) => `${String(message["role"])}: ${message_text(message["content"])}`)
+        .map(
+          (message) => `${read_json_string(message["role"])}: ${message_text(message["content"])}`,
+        )
         .join("\n\n"),
     });
   for (const [field, title] of [

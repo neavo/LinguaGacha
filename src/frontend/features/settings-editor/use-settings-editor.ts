@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { api_fetch } from "@frontend/app/desktop/desktop-api";
 import { push_error_toast } from "@frontend/app/feedback/desktop-toast";
 import { useI18n } from "@frontend/app/locale/locale-context";
@@ -44,37 +44,39 @@ export function useSettingsEditor<
   const { settings_snapshot, apply_settings_snapshot, refresh_settings } = useDesktopState();
 
   const { t } = useI18n();
-  const [snapshot, set_snapshot] = useState(() => options.select_snapshot(settings_snapshot));
-  const [pending_state, set_pending_state] = useState(() =>
-    create_pending_state(options.pending_fields),
-  );
+  const { select_snapshot, pending_fields } = options;
+  const [optimistic, set_optimistic] = useState<{
+    base: SettingsSnapshot;
+    snapshot: Snapshot;
+  } | null>(null);
+  const [pending_state, set_pending_state] = useState(() => create_pending_state(pending_fields));
+
+  const snapshot =
+    optimistic?.base === settings_snapshot
+      ? optimistic.snapshot
+      : select_snapshot(settings_snapshot);
+
+  const settings_ref = useRef(settings_snapshot);
   const snapshot_ref = useRef(snapshot);
-
-  const sync_snapshot = useCallback(
-    (next_settings_snapshot: SettingsSnapshot): void => {
-      const next_snapshot = options.select_snapshot(next_settings_snapshot);
-      snapshot_ref.current = next_snapshot;
-      set_snapshot(next_snapshot);
-    },
-    [options.select_snapshot],
-  );
-
-  useEffect(() => {
-    sync_snapshot(settings_snapshot);
-  }, [settings_snapshot, sync_snapshot]);
+  useLayoutEffect(() => {
+    settings_ref.current = settings_snapshot;
+    snapshot_ref.current = snapshot;
+  }, [settings_snapshot, snapshot]);
 
   useEffect(() => {
     void (async (): Promise<void> => {
       try {
-        sync_snapshot(await refresh_settings());
+        await refresh_settings();
+        set_optimistic(null);
       } catch (error) {
         push_error_toast(t("app.feedback.refresh_failed"), error);
       }
     })();
-  }, [refresh_settings, sync_snapshot, t]);
+  }, [refresh_settings, t]);
 
   const commit_update = useCallback(
     async (field: PendingField, patch: Partial<Snapshot>): Promise<SettingsSnapshot | null> => {
+      const base = settings_ref.current;
       const previous_snapshot = snapshot_ref.current;
       const optimistic_snapshot = {
         ...previous_snapshot,
@@ -82,7 +84,7 @@ export function useSettingsEditor<
       };
       // ref 始终指向最新乐观快照，失败请求只回滚自己的字段，不抹掉其它并发字段。
       snapshot_ref.current = optimistic_snapshot;
-      set_snapshot(optimistic_snapshot);
+      set_optimistic({ base, snapshot: optimistic_snapshot });
       set_pending_state((previous_state) => ({
         ...previous_state,
         [field]: true,
@@ -94,14 +96,16 @@ export function useSettingsEditor<
           patch as Record<string, unknown>,
         );
         const next_settings_snapshot = apply_settings_snapshot(payload);
-        sync_snapshot(next_settings_snapshot);
+        snapshot_ref.current = select_snapshot(next_settings_snapshot);
+        set_optimistic(null);
         return next_settings_snapshot;
       } catch (error) {
         const restored_patch = Object.fromEntries(
           Object.keys(patch).map((key) => [key, previous_snapshot[key as keyof Snapshot]]),
         );
-        snapshot_ref.current = { ...snapshot_ref.current, ...restored_patch };
-        set_snapshot(snapshot_ref.current);
+        const restored_snapshot = { ...snapshot_ref.current, ...restored_patch };
+        snapshot_ref.current = restored_snapshot;
+        set_optimistic({ base: settings_ref.current, snapshot: restored_snapshot });
         push_error_toast(t("app.feedback.save_failed"), error);
         return null;
       } finally {
@@ -111,7 +115,7 @@ export function useSettingsEditor<
         }));
       }
     },
-    [apply_settings_snapshot, sync_snapshot, t],
+    [apply_settings_snapshot, select_snapshot, t],
   );
 
   return {

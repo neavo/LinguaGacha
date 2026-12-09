@@ -10,7 +10,7 @@ import os from "node:os";
 import path from "node:path";
 import { Database } from "node:sqlite";
 
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
 
 import { AppError } from "../../shared/error";
 import { JsonTool } from "../../shared/utils/json-tool";
@@ -773,7 +773,7 @@ describe("ProjectDatabase", () => {
     const lg_path = project_path("open-failed.lg");
     fs.writeFileSync(lg_path, "");
     const open_failure = new Error("migration failed");
-    let connection_close: ReturnType<typeof vi.spyOn> | null = null;
+    let connection_close: MockInstance | null = null;
     vi.spyOn(migrations, "run_project_database_migrations").mockImplementationOnce((db) => {
       connection_close = vi.spyOn(db, "close");
       throw open_failure;

@@ -6,6 +6,7 @@ import {
   read_json_integer,
   read_json_number,
   read_json_record,
+  read_json_string,
 } from "./json";
 
 describe("JSON 领域值", () => {
@@ -44,5 +45,16 @@ describe("JSON 领域值", () => {
     ["invalid", true, true],
   ])("将持久化边界值 %j 收窄为布尔值 %j", (value, fallback, expected) => {
     expect(read_json_boolean(value, fallback)).toBe(expected);
+  });
+
+  it("仅将标量值转为字符串，拒绝对象、数组、空值与非有限数值", () => {
+    expect(read_json_string("abc", "fallback")).toBe("abc");
+    expect(read_json_string("", "fallback")).toBe("");
+    expect(read_json_string(42, "fallback")).toBe("42");
+    expect(read_json_string(false, "fallback")).toBe("false");
+    for (const value of [null, undefined, {}, ["a"], Number.NaN, Infinity]) {
+      expect(read_json_string(value, "fallback")).toBe("fallback");
+    }
+    expect(read_json_string(undefined)).toBe("");
   });
 });

@@ -431,12 +431,16 @@ function create_item(
 }
 
 /** 构造存量术语，保留显式身份以测试更新与重排。 */
-function quality_entry(id: string, src: string, extra: JsonRecord = {}): QualityRuleGlossaryEntry {
+function quality_entry(
+  id: string,
+  src: string,
+  extra: Partial<Pick<QualityRuleGlossaryEntry, "dst" | "info">> = {},
+): QualityRuleGlossaryEntry {
   return {
     entry_id: id,
     src,
-    dst: String(extra["dst"] ?? src),
-    info: String(extra["info"] ?? ""),
+    dst: extra.dst ?? src,
+    info: extra.info ?? "",
     case_sensitive: false,
   };
 }
@@ -480,10 +484,10 @@ function item_fp(item: ProjectItemPublicRecord): string {
 
 /** 从真实规则投影取得指纹，使用同一读取基线。 */
 function quality_fp(kind: QualityRuleKind, entry: QualityRuleEntry): string {
-  return String(project_agent_workspace_quality_entry(kind, entry, 0)["fp"]);
+  return project_agent_workspace_quality_entry(kind, entry, 0).fp;
 }
 
 /** 从真实提示词投影取得指纹，供写入冲突测试使用。 */
 function prompt_fp(kind: PromptKind, text: string): string {
-  return String(project_agent_workspace_prompt(kind, text)["fp"]);
+  return project_agent_workspace_prompt(kind, text).fp;
 }

@@ -8,7 +8,7 @@ import { agent_workspace_fingerprint } from "./agent-workspace-fingerprint";
 import { isDeepStrictEqual } from "node:util";
 
 import type { ProjectItemPublicRecord } from "../../domain/item";
-import { type JsonRecord, type JsonValue } from "../../domain/json";
+import { read_json_string, type JsonRecord, type JsonValue } from "../../domain/json";
 import { PROMPT_KINDS, type PromptKind } from "../../domain/prompt";
 import {
   QualityRule,
@@ -30,7 +30,7 @@ import {
 } from "../../shared/project/project-item-update";
 import type { ProjectItemWriteChange } from "./project-write-request";
 
-export type AgentWorkspaceRejectionReason =
+type AgentWorkspaceRejectionReason =
   | "invalid_change"
   | "fp_mismatch"
   | "target_missing"
@@ -107,7 +107,7 @@ export type AgentWorkspaceCurrentFacts = Readonly<{
   prompts: Partial<Record<PromptKind, string | null>>; // 本批涉及的提示词覆盖
 }>;
 
-export type AgentWorkspaceQualitySummary = Readonly<{
+type AgentWorkspaceQualitySummary = Readonly<{
   created: number;
   updated: number;
   deleted: number;
@@ -121,17 +121,17 @@ export type AgentWorkspaceAppliedSummary = Readonly<{
   prompts?: Readonly<{ updated: PromptKind[] }>;
 }>;
 
-export type AgentWorkspaceQualityWrite = Readonly<{
+type AgentWorkspaceQualityWrite = Readonly<{
   kind: QualityRuleKind;
   entries: readonly JsonRecord[];
 }>;
 
-export type AgentWorkspacePromptWrite = Readonly<{
+type AgentWorkspacePromptWrite = Readonly<{
   kind: PromptKind;
   text: string | null;
 }>;
 
-export type AgentWorkspaceWriteResolution = Readonly<{
+type AgentWorkspaceWriteResolution = Readonly<{
   knowledgeChange: string | null;
   itemChanges: ProjectItemWriteChange[];
   qualityChanges: AgentWorkspaceQualityWrite[];
@@ -186,31 +186,35 @@ export function project_agent_workspace_item(item: ProjectItemPublicRecord) {
   return { ...row, fp: workspace_fingerprint(fingerprint) };
 }
 
+type AgentWorkspaceQualityEntryProjection = JsonRecord & {
+  id: string;
+  fp: string;
+  sort: number;
+};
+
 /** 把 quality entry 的内部身份与业务字段投影为带当前位置的工作区对象。 */
 export function project_agent_workspace_quality_entry(
   kind: QualityRuleKind,
   entry: QualityRuleEntry,
   sort: number,
-): JsonRecord {
+): AgentWorkspaceQualityEntryProjection {
   const fields: JsonRecord = entry;
-  const row = {
-    id: entry.entry_id,
-    ...Object.fromEntries(
-      Object.keys(QUALITY_RULE_BUSINESS_SCHEMAS[kind].properties).map((field) => [
-        field,
-        fields[field],
-      ]),
-    ),
-  };
+  const business_fields: JsonRecord = Object.fromEntries(
+    Object.keys(QUALITY_RULE_BUSINESS_SCHEMAS[kind].properties).flatMap((field) => {
+      const value = fields[field];
+      return value === undefined ? [] : [[field, value]];
+    }),
+  );
   return {
-    ...row,
+    id: entry.entry_id,
+    ...business_fields,
     fp: quality_fingerprint(kind, entry),
     sort,
   };
 }
 
 /** prompt 指纹同时绑定 kind 与正文，避免不同提示词共享同一事实身份。 */
-export function project_agent_workspace_prompt(kind: PromptKind, text: string | null): JsonRecord {
+export function project_agent_workspace_prompt(kind: PromptKind, text: string | null) {
   return { fp: workspace_fingerprint(["prompt", kind, text]), text };
 }
 
@@ -420,7 +424,7 @@ function resolve_prompts(
       rejected.push(prompt_rejection(kind, "target_missing"));
       continue;
     }
-    const current_fp = String(project_agent_workspace_prompt(kind, text)["fp"]);
+    const current_fp = project_agent_workspace_prompt(kind, text).fp;
     if (group.some((intent) => intent.fp !== current_fp)) {
       rejected.push(prompt_rejection(kind, "fp_mismatch"));
       continue;
@@ -770,7 +774,7 @@ function preview_entry_id(entry_ids: Set<string>, line: number): string {
 
 /** 读取项目领域身份，工作区 id 的映射在投影入口完成。 */
 function read_entry_id(entry: JsonRecord): string {
-  return String(entry["entry_id"] ?? "");
+  return read_json_string(entry["entry_id"]);
 }
 
 /** 以条目身份生成对象级拒绝回执。 */

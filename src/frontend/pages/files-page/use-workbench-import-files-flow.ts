@@ -128,15 +128,23 @@ export function useWorkbenchImportFilesFlow(
   const api_fetch = useProjectFetch();
   const godot_pack_order = useGodotPackOrder();
   const game_backup_confirm = useGameBackupConfirm();
+  const { finish: finish_godot_pack_order, request_order: request_godot_pack_order } =
+    godot_pack_order;
+  const { finish: finish_game_backup_confirm, request_confirm: request_game_backup_confirm } =
+    game_backup_confirm;
+  const project_path = options.project?.path;
   const [pending_import_files_request, set_pending_import_files_request] =
     useState<PendingImportFilesRequest | null>(null);
-
-  useEffect(() => {
+  const [prev_project_path, set_prev_project_path] = useState(project_path);
+  if (project_path !== prev_project_path) {
+    set_prev_project_path(project_path);
     set_pending_import_files_request(null);
+  }
+  useEffect(() => {
     dismiss_toast(IMPORT_CONFLICT_TOAST_ID);
-    game_backup_confirm.finish(false);
-    godot_pack_order.finish(null);
-  }, [options.project?.path, game_backup_confirm.finish, godot_pack_order.finish]);
+    finish_game_backup_confirm(false);
+    finish_godot_pack_order(null);
+  }, [project_path, finish_game_backup_confirm, finish_godot_pack_order]);
 
   /**
    * 打开译文继承确认对话框，按冲突策略筛出本次真正会导入的文件。
@@ -213,8 +221,8 @@ export function useWorkbenchImportFilesFlow(
         return;
       }
 
-      if (!(await game_backup_confirm.request_confirm(import_preview.contains_game))) return;
-      const godot_pack_orders = await godot_pack_order.request_order(import_preview.godot_packs);
+      if (!(await request_game_backup_confirm(import_preview.contains_game))) return;
+      const godot_pack_orders = await request_godot_pack_order(import_preview.godot_packs);
       if (godot_pack_orders === null) return;
       const pending_request: PendingImportFilesRequest = {
         godot_pack_orders,
@@ -237,10 +245,11 @@ export function useWorkbenchImportFilesFlow(
       open_import_inheritance_dialog(pending_request, "skip");
     },
     [
+      api_fetch,
       open_import_inheritance_dialog,
       options,
-      game_backup_confirm.request_confirm,
-      godot_pack_order.request_order,
+      request_game_backup_confirm,
+      request_godot_pack_order,
     ],
   );
 
@@ -321,7 +330,7 @@ export function useWorkbenchImportFilesFlow(
       set_pending_import_files_request(null);
       options.set_dialog_state(close_dialog_state());
     },
-    [options, request_add_files_from_paths],
+    [api_fetch, options, request_add_files_from_paths],
   );
 
   /** 两类按钮共享提交与错误处理，阶段只决定用户选择。 */

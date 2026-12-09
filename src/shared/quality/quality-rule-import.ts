@@ -1,4 +1,4 @@
-import { is_json_record, type JsonRecord } from "../../domain/json";
+import { is_json_record, read_json_string, type JsonRecord } from "../../domain/json";
 import { normalizeLiteralText } from "../text/literal-matcher";
 
 const QUALITY_RULE_IMPORT_RULE_TYPES = [
@@ -157,7 +157,7 @@ function ingest_import_rows(
     }
 
     const entry = normalize_quality_rule_import_entry(raw_entry);
-    if (String(entry["src"] ?? "") === "") {
+    if (read_json_string(entry["src"]) === "") {
       return [];
     }
 
@@ -284,8 +284,8 @@ function normalize_quality_rule_import_entry(entry: JsonRecord): JsonRecord {
   return {
     ...entry,
     src: normalize_quality_rule_import_src(entry["src"]),
-    dst: String(entry["dst"] ?? "").trim(),
-    info: String(entry["info"] ?? "").trim(),
+    dst: read_json_string(entry["dst"]).trim(),
+    info: read_json_string(entry["info"]).trim(),
     regex: Boolean(entry["regex"] ?? false),
     case_sensitive: Boolean(entry["case_sensitive"] ?? false),
   };
@@ -303,12 +303,12 @@ function get_overwrite_fields(rule_type: QualityRuleImportRuleType) {
 /** 按规则类型读取供重复分类使用的目标文本。 */
 function read_target_text(rule_type: QualityRuleImportRuleType, entry: JsonRecord): string {
   const field = rule_type === "TEXT_PRESERVE" ? "info" : "dst";
-  return String(entry[field] ?? "").trim();
+  return read_json_string(entry[field]).trim();
 }
 
 /** 读取并裁去比较字段的首尾空白。 */
 function read_text(record: JsonRecord, field: string): string {
-  return String(record[field] ?? "").trim();
+  return read_json_string(record[field]).trim();
 }
 
 /** 判重沿用正则和大小写语义，字面量按匹配规则归一。 */

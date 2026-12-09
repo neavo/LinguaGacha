@@ -30,8 +30,8 @@ it("Sakura 测试发送纯文本，空响应摘要同时供界面与日志使用
     {
       request: async (body) => {
         const content = body.messages.at(-1)?.content;
-        expect(content).toEqual(expect.any(String));
-        expect(() => JSON.parse(String(content))).toThrow();
+        expect.assert(typeof content === "string");
+        expect(() => JSON.parse(content)).toThrow();
         return {
           cancelled: false,
           timeout: false,

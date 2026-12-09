@@ -7,7 +7,7 @@ import {
   type ProjectItemWriteChange,
 } from "../project/project-write-request";
 import { is_item_manual_status, type ItemManualStatus } from "../../domain/item";
-import { is_json_record } from "../../domain/json";
+import { is_json_record, read_json_string } from "../../domain/json";
 import type { ProjectWriteResult } from "../../shared/project-event";
 import {
   apply_project_item_manual_update,
@@ -102,7 +102,7 @@ export class ProofreadingService {
     const expected_section_revisions = this.prepare_write_context(request);
     const item_ids = this.normalize_item_ids(request["item_ids"]);
     const pattern = compile_text_pattern({
-      source_text: String(request["search_text"] ?? ""),
+      source_text: read_json_string(request["search_text"]),
       mode: (request["is_regex"] ?? false) ? "regex" : "literal",
       case_sensitive: false,
       global: true,
@@ -111,6 +111,7 @@ export class ProofreadingService {
     if (pattern === null) {
       return { accepted: true, changes: [] };
     }
+    const replace_text = read_json_string(request["replace_text"]);
     return await this.write_store.apply_project_item_changes({
       projectPath: project_path,
       expectedSectionRevisions: expected_section_revisions,
@@ -126,14 +127,14 @@ export class ProofreadingService {
           const dst_replace_result = replace_text_pattern({
             text: String(item["dst"] ?? ""),
             pattern,
-            replacement_text: String(request["replace_text"] ?? ""),
+            replacement_text: replace_text,
             replacement_syntax: (request["is_regex"] ?? false) ? "javascript" : "literal",
           });
           const current_name_dst = item["name_dst"] ?? "";
           const name_replace_result = replace_text_pattern({
             text: current_name_dst,
             pattern,
-            replacement_text: String(request["replace_text"] ?? ""),
+            replacement_text: replace_text,
             replacement_syntax: (request["is_regex"] ?? false) ? "javascript" : "literal",
           });
           const next_item = apply_project_item_manual_update(item, {

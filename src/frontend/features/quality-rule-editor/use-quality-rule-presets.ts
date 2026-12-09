@@ -61,15 +61,20 @@ export function useQualityRulePresets<K extends QualityRuleKind>(
     create_empty_quality_rule_confirm_state,
   );
 
+  const scope_key = `${project_snapshot.path}\0${rule_type}`;
+  const [prev_scope_key, set_prev_scope_key] = useState(scope_key);
+  if (prev_scope_key !== scope_key) {
+    set_prev_scope_key(scope_key);
+    set_preset_menu_open(false);
+    set_preset_input_state(create_empty_preset_input_state());
+    set_confirm_state(create_empty_quality_rule_confirm_state());
+    set_preset_snapshot({ builtin_presets: [], user_presets: [] });
+  }
   const generation = useRef(0); // 项目或规则页切换使旧操作的界面收尾失效。
   const busy = useRef(false); // 文件操作受理到收尾期间禁止重复提交。
   useLayoutEffect(() => {
     generation.current += 1;
     busy.current = false;
-    set_preset_menu_open(false);
-    set_preset_input_state(create_empty_preset_input_state());
-    set_confirm_state(create_empty_quality_rule_confirm_state());
-    set_preset_snapshot({ builtin_presets: [], user_presets: [] });
     return () => {
       generation.current += 1;
     };

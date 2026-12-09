@@ -397,7 +397,7 @@ describe("ProofreadingCache", () => {
     revisions.items = 2;
     items[0] = { ...items[0]!, dst: "生命值" };
 
-    await cache.applyChange({
+    cache.applyChange({
       ...create_delta_change({ items: { mode: "delta", records: items } }),
       sectionRevisions: revisions,
     });
@@ -456,7 +456,7 @@ describe("ProofreadingCache", () => {
     revisions.items = 2;
     items[1] = { ...items[1]!, dst: "A", status: "PROCESSED" };
 
-    await cache.applyChange({
+    cache.applyChange({
       ...create_delta_change({
         items: {
           mode: "delta",
@@ -491,7 +491,7 @@ describe("ProofreadingCache", () => {
     await cache.sync();
     revisions.quality = 2;
 
-    await cache.applyChange({
+    cache.applyChange({
       ...create_delta_change({
         updatedSections: ["quality"],
       }),
@@ -584,7 +584,7 @@ it("热同步响应的修订号绑定返回快照，不借用等待期间发生�
   await service.sync();
   const pending = service.sync();
   revisions.files = 2;
-  await service.applyChange({
+  service.applyChange({
     ...create_delta_change({ updatedSections: ["files"] }),
     sectionRevisions: revisions,
   });

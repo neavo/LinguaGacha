@@ -1,5 +1,5 @@
 import { AGENT_SKILL_MAIN_FILE } from "@shared/agent-skills";
-import { type JSX, useEffect, useState, type DragEvent, type KeyboardEvent } from "react";
+import { type JSX, useState, type DragEvent, type KeyboardEvent } from "react";
 import {
   ChevronDown,
   ChevronRight,
@@ -38,28 +38,35 @@ const parent_path = (value: string) => value.slice(0, Math.max(0, value.lastInde
 /** 在选中的父目录下组合新名称。 */
 const join_path = (parent: string, name: string) => (parent ? `${parent}/${name}` : name);
 
+/** 收集路径的所有上级目录，供文件树自动展开。 */
+function ancestor_directories(path: string): string[] {
+  const parts = path.split("/");
+  return parts.slice(0, -1).map((_, index) => parts.slice(0, index + 1).join("/"));
+}
+
 /** 文件树持有导航、名称弹窗与拖拽状态。编辑页管理文件事实及保存顺序。 */
 export function SkillFileTree(props: Props): JSX.Element {
   const { t } = useI18n();
-  const [expanded, set_expanded] = useState<Set<string>>(new Set());
-  const [selected, set_selected] = useState<string | null>(null); // 空路径选中根目录，null 跟随当前文件。
+  const [expanded, set_expanded] = useState<Set<string>>(
+    () => new Set(ancestor_directories(props.path)),
+  );
+  const [selected, set_selected] = useState<string | null>(props.path); // 空路径选中根目录，null 跟随当前文件。
+  const [prev_path, set_prev_path] = useState(props.path);
   const [input, set_input] = useState<InputAction | null>(null);
   const [deleting, set_deleting] = useState<AgentSkillFileEntry | null>(null);
   const [cut, set_cut] = useState<string | null>(null); // 剪切只记录来源，粘贴成功后才清除。
   const [dragging, set_dragging] = useState<string | null>(null); // 原生拖拽来源同时控制条目提示显隐。
   const [drop_target, set_drop_target] = useState<string | null>(null);
   const disabled = props.busy || props.readonly;
-  useEffect(() => {
-    const parts = props.path.split("/");
-    set_expanded(
-      (previous) =>
-        new Set([
-          ...previous,
-          ...parts.slice(0, -1).map((_, index) => parts.slice(0, index + 1).join("/")),
-        ]),
-    );
+  // 外部切换当前打开文件时在渲染期展开其上级目录并同步选中态。
+  if (props.path !== prev_path) {
+    set_prev_path(props.path);
+    const ancestors = ancestor_directories(props.path);
+    if (ancestors.some((dir) => !expanded.has(dir))) {
+      set_expanded(new Set([...expanded, ...ancestors]));
+    }
     set_selected(props.path);
-  }, [props.path]);
+  }
   const selection = props.entries.find((entry) => entry.path === (selected ?? props.path));
   const new_parent =
     selection?.kind === "directory" ? selection.path : parent_path(selection?.path ?? "");

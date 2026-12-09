@@ -68,7 +68,9 @@ it("筛选时冻结旧结果，显式排序立即应用当前条件并取消待�
   expect(table.filtered_entries.map((row) => row.entry_id)).toEqual(["apple"]);
   act(() => table.apply_table_sort_state({ column_id: "src", direction: "descending" }));
   expect(table.filtered_entries.map((row) => row.entry_id)).toEqual(["pear"]);
-  act(() => vi.runAllTimers());
+  act(() => {
+    vi.runAllTimers();
+  });
   expect(table.sort_state?.direction).toBe("descending");
   expect(table.filtered_entries.map((row) => row.entry_id)).toEqual(["pear"]);
 });
@@ -121,7 +123,9 @@ it("读取期间修改筛选不会把临时空列表冻结成正式结果", () =
   );
   expect(table.selected_entry_ids).toEqual(["pear"]);
   act(() => table.update_filter_keyword("pear"));
-  act(() => vi.runAllTimers());
+  act(() => {
+    vi.runAllTimers();
+  });
   act(() => render(true));
   expect(table.filter_state.keyword).toBe("pear");
   expect(table.filtered_entries.map((row) => row.entry_id)).toEqual(["pear"]);
@@ -131,7 +135,9 @@ it("读取期间修改筛选不会把临时空列表冻结成正式结果", () =
   act(() => render(false));
   act(() => table.update_filter_keyword("pear"));
   act(() => render(true));
-  act(() => vi.runAllTimers());
+  act(() => {
+    vi.runAllTimers();
+  });
   expect(table.filtered_entries.map((row) => row.entry_id)).toEqual(["pear"]);
 });
 

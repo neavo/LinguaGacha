@@ -5,6 +5,7 @@ import {
   read_json_integer,
   read_json_number,
   read_json_record,
+  read_json_string,
   type JsonRecord,
 } from "./json";
 import { normalize_model_agent_config, type ModelAgentConfig } from "./model-agent";
@@ -311,12 +312,13 @@ export function normalize_model_config(
 ): ModelConfig {
   const record = read_json_record(payload);
   const connection = read_model_connection(record, rule);
-  const id = String(record["id"] ?? fallback_id);
-  const provider_id = String(
-    record["provider_id"] ?? (rule?.group === "llm_preset" ? rule.provider_id : id),
+  const id = read_json_string(record["id"], fallback_id);
+  const provider_id = read_json_string(
+    record["provider_id"],
+    rule?.group === "llm_preset" ? rule.provider_id : id,
   );
-  const raw_name = String(record["name"] ?? "");
-  const provider_name = String(record["provider_name"] ?? raw_name);
+  const raw_name = read_json_string(record["name"]);
+  const provider_name = read_json_string(record["provider_name"], raw_name);
   return {
     id,
     provider_id,

@@ -48,6 +48,8 @@ function read_node_error_code(error: unknown): string {
 /** 公开文件定位使用末段名称，完整路径由原始异常提供。 */
 function safe_path_detail(error: unknown): AppErrorPublicDetails {
   const candidate =
-    typeof error === "object" && error !== null && "path" in error ? String(error.path ?? "") : "";
+    typeof error === "object" && error !== null && "path" in error && typeof error.path === "string"
+      ? error.path
+      : "";
   return candidate === "" ? {} : { filename: path.basename(candidate) };
 }

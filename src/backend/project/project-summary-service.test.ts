@@ -114,7 +114,7 @@ describe("ProjectSummaryService", () => {
       ],
     );
 
-    const result = await service.read();
+    const result = service.read();
 
     expect(result).toMatchObject({
       snapshot: {
@@ -151,7 +151,7 @@ describe("ProjectSummaryService", () => {
         completion_percent: 50,
       },
     });
-    expect((await service.read()).snapshot.entries.map((entry) => entry.progress)).toEqual([
+    expect(service.read().snapshot.entries.map((entry) => entry.progress)).toEqual([
       {
         total_items: 3,
         completed_count: 1,

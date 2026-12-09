@@ -40,7 +40,7 @@ import {
 import { TranslationPlanner } from "../planning/translation-planner";
 import { AppError } from "../../../shared/error";
 import { format_log_content_text, type LogAppendPayload } from "../../../shared/log";
-import type { JsonRecord, MutableJsonRecord } from "../../../domain/json";
+import { read_json_string, type JsonRecord, type MutableJsonRecord } from "../../../domain/json";
 import {
   createAssistantMessageEventStream,
   type AssistantMessage,
@@ -101,7 +101,7 @@ describe("BatchTranslationRunner", () => {
         (error: BatchTaskCompletionError) => ({ result: error.result, error }),
       );
       const result = settled.result;
-      const snapshot = await runtime.build_snapshot();
+      const snapshot = runtime.build_snapshot();
       expect(snapshot.last_translation?.status).toBe(preparation_failed ? "error" : "done");
       if (preparation_failed) {
         expect(settled.error?.cause).toMatchObject({ message: "preparation failed" });
@@ -495,7 +495,7 @@ describe("BatchTranslationRunner", () => {
       executorClient: create_unused_executor(),
       taskPlanner: {
         build_translation_plan: async (_items, _config, model) => {
-          model_ids.push(String(model.id));
+          model_ids.push(read_json_string(model.id));
           return [];
         },
       },
@@ -847,7 +847,9 @@ describe("BatchTranslationRunner", () => {
         llmClient: {
           request: async (body) => {
             const response_result = responses[prompts.length] ?? "";
-            prompts.push(String(body.messages[1]?.content ?? ""));
+            const content = body.messages[1]?.content;
+            expect.assert(typeof content === "string");
+            prompts.push(content);
             return {
               response_think: "",
               response_result,
@@ -921,7 +923,7 @@ describe("BatchTranslationRunner", () => {
           return create_translation_worker_result(
             items.map((item) => ({
               ...item,
-              dst: `译文${String(item["id"] ?? "")}`,
+              dst: `译文${read_json_string(item["id"])}`,
               status: "PROCESSED",
             })),
             1,

@@ -88,7 +88,9 @@ describe("GameFontPage", () => {
     )!;
     expect(primary.disabled).toBe(true); // 备份提示倒计时结束前不能开始。
     const seconds = Number.parseInt(primary.textContent!, 10);
-    act(() => vi.advanceTimersByTime(seconds * 1_000));
+    act(() => {
+      vi.advanceTimersByTime(seconds * 1_000);
+    });
     expect(primary.disabled).toBe(false);
     expect(api_fetch).not.toHaveBeenCalledWith("/api/toolbox/game-font/apply", paths);
     await act(async () => primary.click());

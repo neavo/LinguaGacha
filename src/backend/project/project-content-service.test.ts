@@ -284,7 +284,7 @@ describe("ProjectContentService", () => {
           ["originals/data.bin", binary],
         ]),
       );
-    const original = await pack(["こんにちは", "さようなら"]);
+    const original = pack(["こんにちは", "さようなら"]);
     fs.writeFileSync(source, original);
     try {
       await service.import_files({
@@ -319,7 +319,7 @@ describe("ProjectContentService", () => {
           })),
         ),
       );
-      fs.writeFileSync(source, await pack(["さようなら", "こんにちは", "新しい"]));
+      fs.writeFileSync(source, pack(["さようなら", "こんにちは", "新しい"]));
       const request = {
         projectPath: lg_path,
         source: "agent_workspace_apply",
@@ -2394,7 +2394,7 @@ describe("ProjectContentService", () => {
       /** 从真实缓存查询获取命令路径与修订，覆盖持久化后的消费链。 */
       async function read_planning_state() {
         await cache.refresh();
-        const result = await summary.read();
+        const result = summary.read();
         return { files: result.snapshot.entries, section_revisions: result.sectionRevisions };
       }
       let state = await read_planning_state();
@@ -2695,7 +2695,7 @@ it("图片替换保留同文不同译法、空译文及排除状态，坏包失�
   const { database, service, lg_path } = await create_service();
   const f = image_fixture(["first", "second", "empty", "excluded"]);
   const source = project_path("book.image");
-  fs.writeFileSync(source, await f.pack());
+  fs.writeFileSync(source, f.pack());
   const request = {
     projectPath: lg_path,
     source: "test",
@@ -2728,7 +2728,7 @@ it("图片替换保留同文不同译法、空译文及排除状态，坏包失�
     f.book.pages.reverse();
     f.records.reverse();
     f.book.pages[2]!.regions[0]!.fontSize = 19;
-    fs.writeFileSync(source, await f.pack());
+    fs.writeFileSync(source, f.pack());
     const result = await service.apply_file_changes({
       ...request,
       replaces: [{ file_path: "book.image", source_path: source, inheritance_mode: "inherit" }],
@@ -2759,7 +2759,7 @@ it("图片替换保留同文不同译法、空译文及排除状态，坏包失�
       }),
     ).toMatchObject({ kind: "source_failed" });
     expect(await database.read_asset_content(lg_path, "book.image")).toEqual(asset);
-    fs.writeFileSync(source, await f.pack());
+    fs.writeFileSync(source, f.pack());
     await service.apply_file_changes({
       ...request,
       replaces: [{ file_path: "book.image", source_path: source, inheritance_mode: "none" }],

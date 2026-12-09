@@ -119,7 +119,7 @@ export class QualityRule<K extends QualityRuleKind = QualityRuleKind> {
       return new QualityRule(value);
     }
     throw new AppError("quality.unknown_rule_type", {
-      diagnostic_context: { value: String(value) },
+      diagnostic_context: { value },
     });
   }
 
@@ -269,7 +269,7 @@ export class QualityRule<K extends QualityRuleKind = QualityRuleKind> {
   /**
    * 归一页面 meta 值，兼容旧项目缺失字段
    */
-  public normalize_meta_value(key: string, value: unknown): boolean | TextPreserveMode | unknown {
+  public normalize_meta_value(key: string, value: unknown): unknown {
     if (key === "enabled") {
       return read_json_boolean(value, false);
     }

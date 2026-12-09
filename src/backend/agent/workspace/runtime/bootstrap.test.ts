@@ -850,7 +850,7 @@ it("根脚本可调用 uv，子进程和 worker 作为标准 Node 运行", async
     console.log(typeof ws);
   `);
   expect(result.exitCode).toBe(0);
-  expect(String(output_content(result.stdout)).trim().split(/\r?\n/u).sort()).toEqual([
+  expect(output_text(result.stdout).trim().split(/\r?\n/u).sort()).toEqual([
     "object",
     "undefined",
     "undefined",
@@ -925,7 +925,7 @@ it("真实 uv 安装本地 wheel，搬移后恢复并取消后代", async () => 
   `,
     AbortSignal.timeout(30_000),
   );
-  expect(String(output_content(recovered.stdout)).trim()).toBe("搭档的 Python");
+  expect(output_text(recovered.stdout).trim()).toBe("搭档的 Python");
 
   // 模拟老用户原地升级后留下的失效 editable lg-runtime 声明，离线环境下应由 uv 无痛摘除。
   const legacy_manifest = path.join(python_root, "project", "pyproject.toml");
@@ -939,7 +939,7 @@ it("真实 uv 安装本地 wheel，搬移后恢复并取消后代", async () => 
     `import { uv } from '@lg/uv'; await uv.run(['sync', '--offline']); console.log('migrated');`,
     AbortSignal.timeout(30_000),
   );
-  expect(String(output_content(migrated.stdout)).trim()).toBe("migrated");
+  expect(output_text(migrated.stdout).trim()).toBe("migrated");
   expect(await readFile(legacy_manifest, "utf8")).not.toContain("lg-runtime");
 
   const pids_path = path.join(workspace, "work/python-pids.json");
@@ -1012,6 +1012,13 @@ async function run(
 function output_content(output: AgentProcessOutput) {
   if (!("content" in output)) throw new Error(output.message);
   return output.content;
+}
+
+/** 需要按文本断言时显式收窄输出类型。 */
+function output_text(output: AgentProcessOutput): string {
+  const value = output_content(output);
+  expect.assert(typeof value === "string");
+  return value;
 }
 
 /** 应用目录可切换，用户工程与跨进程锁保持一致。 */

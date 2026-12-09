@@ -22,7 +22,7 @@ import { write_zip } from "../../../test/zip-fixture";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { ProjectItemPublicRecord } from "../../../domain/item";
-import { read_json_record, type JsonRecord } from "../../../domain/json";
+import { read_json_record, read_json_string, type JsonRecord } from "../../../domain/json";
 import { QUALITY_RULE_KINDS, type QualityRuleKind } from "../../../domain/quality";
 import * as AppErrors from "../../../shared/error";
 import { type ProjectDataSectionRevisions } from "../../../shared/project-event";
@@ -1676,7 +1676,7 @@ async function create_fixture(temp_dir: string, native_fs?: NativeFs) {
     };
   });
   const runtime_gate = vi.fn();
-  const warning_item = items[0] as JsonRecord;
+  const warning_item = items[0]!;
   const languages: { source_language: "JA"; target_language: "ZH" | "EN" } = {
     source_language: "JA",
     target_language: "ZH",
@@ -1693,7 +1693,7 @@ async function create_fixture(temp_dir: string, native_fs?: NativeFs) {
           file_path: "script.txt",
           internal_file_path: null,
           row_number: 0,
-          src: String(warning_item["src"]),
+          src: warning_item.src,
           dst: "",
           name_src: null,
           name_dst: null,
@@ -1872,7 +1872,7 @@ function item_fp(workspace_path: string, item_id: number): string {
   const row = read_jsonl(path.join(workspace_path, AGENT_WORKSPACE_PATHS.items)).find(
     (item) => item["item_id"] === item_id,
   );
-  return String(row?.["fp"] ?? "");
+  return read_json_string(row?.["fp"]);
 }
 
 /** 从对应 quality 数据集复制既有 entry fp。 */
@@ -1880,13 +1880,13 @@ function quality_fp(workspace_path: string, kind: QualityRuleKind, entry_id: str
   const row = read_jsonl(path.join(workspace_path, AGENT_WORKSPACE_QUALITY_ENTRY_PATHS[kind])).find(
     (entry) => entry["id"] === entry_id,
   );
-  return String(row?.["fp"] ?? "");
+  return read_json_string(row?.["fp"]);
 }
 
 /** prompts.json 以对象形式暴露每个 kind 的 fp 与正文。 */
 function prompt_fp(workspace_path: string, kind: "translation" | "analysis"): string {
   const prompts = read_json(path.join(workspace_path, AGENT_WORKSPACE_PATHS.prompts));
-  return String(read_json_record(prompts[kind])["fp"] ?? "");
+  return read_json_string(read_json_record(prompts[kind])["fp"]);
 }
 
 /** 直接准备显式提交批次，文件读写权限由真实 Node 测试负责。 */

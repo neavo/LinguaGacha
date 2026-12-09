@@ -140,10 +140,18 @@ export class ProjectStore {
 /** 工程列表刷新时保留仍处于同一打开周期的 Store。 */
 export class ProjectStoreRegistry {
   private stores = new Map<string, ProjectStore>();
-  private readonly on_agent_error: AgentErrorHandler;
+  private on_agent_error: AgentErrorHandler;
+  private readonly handle_agent_error: AgentErrorHandler = (error, kind) => {
+    this.on_agent_error(error, kind);
+  };
 
-  constructor(on_agent_error: AgentErrorHandler) {
+  constructor(on_agent_error: AgentErrorHandler = () => {}) {
     this.on_agent_error = on_agent_error;
+  }
+
+  /** 更新应用级错误反馈处理器，已有与新建工程共同生效。 */
+  public set_agent_error_handler(handler: AgentErrorHandler): void {
+    this.on_agent_error = handler;
   }
 
   /** 应用卸载时释放全部工程的 Agent 订阅和上传。 */
@@ -196,7 +204,7 @@ export class ProjectStoreRegistry {
     if (previous === undefined || snapshot.projectId === previous_id)
       return this.apply_snapshot(snapshot, payload);
 
-    const store = new ProjectStore(snapshot, this.on_agent_error);
+    const store = new ProjectStore(snapshot, this.handle_agent_error);
     store.select_route(previous.get_active_route());
     previous.agentChat.get_input().draft.copy_to(store.agentChat.get_input().draft);
     this.start_session(store, payload);
@@ -229,7 +237,7 @@ export class ProjectStoreRegistry {
       if (payload.batch_tasks !== undefined) previous.update_task(payload);
       return previous;
     }
-    const store = new ProjectStore(snapshot, this.on_agent_error);
+    const store = new ProjectStore(snapshot, this.handle_agent_error);
     this.start_session(store, payload);
     this.stores.set(snapshot.projectId, store);
     return store;

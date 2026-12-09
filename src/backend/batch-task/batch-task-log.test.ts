@@ -19,7 +19,7 @@ it("启动日志分别输出供应商名称与模型标识", () => {
     },
     t,
   );
-  const content = String(append.mock.calls[0]![0].content);
+  const content = format_log_readable_text({ content: append.mock.calls[0]![0].content });
   expect(content).toContain(`${t("app.log.provider")} - My OpenAI`);
   expect(content).toContain(`${t("app.log.model_id")} - gpt-4.1`);
 });

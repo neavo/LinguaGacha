@@ -6,6 +6,7 @@ import {
   useCallback,
   useEffect,
   useEffectEvent,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -66,17 +67,17 @@ export function DesktopStateProvider({ children }: { children: ReactNode }): JSX
     }),
   );
   const app_language = useRef(settings.app_language);
-  app_language.current = settings.app_language;
-  const [registry] = useState(
-    () =>
-      new ProjectStoreRegistry((error, kind) => {
-        const t = create_text_resolver(resolve_app_locale(app_language.current));
-        push_error_toast(
-          t(kind === "restore" ? "agent_page.error.restore" : "agent_page.error.decision"),
-          error,
-        );
-      }),
-  );
+  const [registry] = useState(() => new ProjectStoreRegistry());
+  useLayoutEffect(() => {
+    app_language.current = settings.app_language;
+    const t = create_text_resolver(resolve_app_locale(settings.app_language));
+    registry.set_agent_error_handler((error, kind) => {
+      push_error_toast(
+        t(kind === "restore" ? "agent_page.error.restore" : "agent_page.error.decision"),
+        error,
+      );
+    });
+  }, [registry, settings.app_language]);
   const [active_id, set_active_id] = useState<string>();
   const [open_projects, set_open_projects] = useState(() => registry.values());
   const [language_updating, set_language_updating] = useState(false);
@@ -331,28 +332,37 @@ export function DesktopStateProvider({ children }: { children: ReactNode }): JSX
     recovery,
   });
 
+  const run_initial_load = useCallback(
+    async (is_active: () => boolean) => {
+      try {
+        await Promise.all([refresh_projects(), refresh_runtime(), refresh_settings()]);
+        if (is_active()) set_status("ready");
+      } catch (error) {
+        if (!is_active()) return;
+        report_state_error(error, {
+          source: "state-recovery",
+          context: { stage: "load_initial_state" },
+        });
+        set_status("error");
+      }
+    },
+    [refresh_projects, refresh_runtime, refresh_settings, report_state_error],
+  );
+
   const load_initial_state = useCallback(async () => {
     const token = ++initial_request.current;
     set_status("loading");
-    try {
-      await Promise.all([refresh_projects(), refresh_runtime(), refresh_settings()]);
-      if (token === initial_request.current) set_status("ready");
-    } catch (error) {
-      if (token !== initial_request.current) return;
-      report_state_error(error, {
-        source: "state-recovery",
-        context: { stage: "load_initial_state" },
-      });
-      set_status("error");
-    }
-  }, [refresh_projects, refresh_runtime, refresh_settings, report_state_error]);
+    await run_initial_load(() => token === initial_request.current);
+  }, [run_initial_load]);
 
   useEffect(() => {
-    void load_initial_state();
+    let cancelled = false;
+    const token = ++initial_request.current;
+    void run_initial_load(() => !cancelled && token === initial_request.current);
     return () => {
-      initial_request.current++;
+      cancelled = true;
     };
-  }, [load_initial_state]);
+  }, [run_initial_load]);
 
   const report_stream_error = useEffectEvent((error: unknown) =>
     report_state_error(error, { source: "sse" }),

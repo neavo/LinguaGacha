@@ -44,6 +44,7 @@ vi.mock("@frontend/app/state/use-desktop-state", () => ({
   useDesktopState: () => ({
     active_project: { pageUi: page_ui },
     project_snapshot: project,
+    project_session_status: "ready",
     settings_snapshot: settings,
     commit_project_write: useProjectWriteCommitter(writes),
   }),

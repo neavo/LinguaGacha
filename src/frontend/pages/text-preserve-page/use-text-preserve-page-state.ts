@@ -137,7 +137,7 @@ export function useTextPreservePageState() {
   const { t } = useI18n();
 
   const { navigate_to_route, push_proofreading_lookup_intent } = useAppNavigation();
-  const { project_snapshot, project_session_status = "ready" } = useDesktopState();
+  const { project_snapshot, project_session_status } = useDesktopState();
   const runtime_snapshot = useProjectRuntimeSnapshot();
   /** 将查询失败交给页面反馈入口。 */
   const handle_quality_rule_load_error = useCallback(
@@ -252,7 +252,7 @@ export function useTextPreservePageState() {
     (error: unknown): void => {
       push_error_toast(unknown_error_message, error);
     },
-    [t, unknown_error_message],
+    [unknown_error_message],
   );
 
   /** 串行切换保护模式，并等待质量快照刷新。 */

@@ -134,13 +134,13 @@ interface EngineDefinition<G> {
     signal?: AbortSignal,
   ): AsyncIterable<ReadableFile>;
   /** 新建导入消费本次快照，固化离线解析需要的语义并交付已完成的读取。来源遗漏由格式按实际依赖解释。 */
-  prepare_import?(
+  prepare_import?: (
     game: G,
     sources: GameImportSources,
     fs: NativeFs,
     signal?: AbortSignal,
     report?: (diagnostic: SourceDiagnostic) => void,
-  ): Promise<GameImport>;
+  ) => Promise<GameImport>;
   font?: {
     /** 字体工具单独收集配置与字体，避免触发文本提取。 */
     collect(

@@ -258,7 +258,7 @@ export function run_gui_entry(options: GuiEntryOptions): void {
   });
 
   // Electron ready 后才能启动 Backend 和创建窗口，保证 app API 与原生资源都已可用。
-  app.whenReady().then(async () => {
+  void app.whenReady().then(async () => {
     let backend_started = false; // 启动失败时，已就绪的后端负责记录诊断。
     try {
       await configure_app_proxy();

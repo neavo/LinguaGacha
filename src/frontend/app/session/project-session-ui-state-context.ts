@@ -164,46 +164,41 @@ export function useProjectSessionTableUiState<FilterState, SortState>(
   } = options;
   const { get_page_ui_state, set_page_ui_state } = useProjectSessionUiState();
   // 只在首帧读取 session 快照，避免后续渲染把本页编辑中的状态覆盖掉。
-  const initial_ui_state_ref = useRef<ProjectSessionTableUiState<FilterState, SortState> | null>(
-    null,
-  );
-  const initial_ui_state_loaded_ref = useRef(false);
-
-  if (!initial_ui_state_loaded_ref.current) {
-    const stored_ui_state =
-      get_page_ui_state<ProjectSessionTableUiState<FilterState, SortState>>(key);
-    initial_ui_state_ref.current =
-      stored_ui_state === null
+  const [initial_ui_state] = useState<ProjectSessionTableUiState<FilterState, SortState> | null>(
+    () => {
+      const stored_ui_state =
+        get_page_ui_state<ProjectSessionTableUiState<FilterState, SortState>>(key);
+      return stored_ui_state === null
         ? null
         : clone_project_session_table_ui_state(stored_ui_state, {
             clone_filter_state,
             normalize_sort_state,
           });
-    initial_ui_state_loaded_ref.current = true;
-  }
+    },
+  );
 
   const [filter_state, set_filter_state_snapshot] = useState<FilterState>(() => {
-    return initial_ui_state_ref.current === null
+    return initial_ui_state === null
       ? create_default_filter_state()
-      : clone_filter_state(initial_ui_state_ref.current.filter_state);
+      : clone_filter_state(initial_ui_state.filter_state);
   });
   const [sort_state, set_sort_state_snapshot] = useState<SortState>(() => {
-    return initial_ui_state_ref.current === null
+    return initial_ui_state === null
       ? create_default_sort_state()
-      : normalize_sort_state(initial_ui_state_ref.current.sort_state);
+      : normalize_sort_state(initial_ui_state.sort_state);
   });
   const [selected_row_ids, set_selected_row_ids_snapshot] = useState<string[]>(() => {
-    return initial_ui_state_ref.current?.selected_row_ids ?? [];
+    return initial_ui_state?.selected_row_ids ?? [];
   });
   const [active_row_id, set_active_row_id_snapshot] = useState<string | null>(() => {
-    return initial_ui_state_ref.current?.active_row_id ?? null;
+    return initial_ui_state?.active_row_id ?? null;
   });
   const [anchor_row_id, set_anchor_row_id_snapshot] = useState<string | null>(() => {
-    return initial_ui_state_ref.current?.anchor_row_id ?? null;
+    return initial_ui_state?.anchor_row_id ?? null;
   });
   const [restore_scroll_row_id, set_restore_scroll_row_id_snapshot] = useState<string | null>(
     () => {
-      return resolve_project_session_table_restore_scroll_row_id(initial_ui_state_ref.current);
+      return resolve_project_session_table_restore_scroll_row_id(initial_ui_state);
     },
   );
 
@@ -357,7 +352,7 @@ export function useProjectSessionTableUiState<FilterState, SortState>(
   );
 
   return {
-    initial_ui_state: initial_ui_state_ref.current,
+    initial_ui_state,
     filter_state,
     sort_state,
     selected_row_ids,

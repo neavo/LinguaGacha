@@ -1,6 +1,6 @@
 import type { Database } from "node:sqlite";
 
-import { read_json_integer } from "../../../domain/json";
+import { read_json_integer, read_json_string } from "../../../domain/json";
 import {
   is_legacy_item_status,
   write_item_migration,
@@ -20,15 +20,15 @@ import {
 export function run_project_item_public_contract_migration(db: Database): void {
   write_item_migration(db, (item) => {
     const fields = {
-      src: String(item["src"] ?? ""),
-      dst: String(item["dst"] ?? ""),
+      src: read_json_string(item["src"]),
+      dst: read_json_string(item["dst"]),
       name_src: normalize_legacy_item_name(item["name_src"]),
       name_dst: normalize_legacy_item_name(item["name_dst"]),
       extra_field: item["extra_field"] === undefined ? "" : item["extra_field"],
-      tag: String(item["tag"] ?? ""),
+      tag: read_json_string(item["tag"]),
       row: read_json_integer(item["row"] ?? item["row_number"], 0),
       file_type: normalize_migration_file_type(item["file_type"]),
-      file_path: String(item["file_path"] ?? ""),
+      file_path: read_json_string(item["file_path"]),
       status: is_legacy_item_status(item["status"]) ? item["status"] : "NONE",
       skip_internal_filter: item["skip_internal_filter"] === true,
     };
@@ -49,5 +49,5 @@ function normalize_legacy_item_name(value: unknown): string | string[] | null {
     if (value.every((entry): entry is string => typeof entry === "string")) return value;
     return value.filter((entry): entry is string => typeof entry === "string");
   }
-  return String(value);
+  return read_json_string(value);
 }

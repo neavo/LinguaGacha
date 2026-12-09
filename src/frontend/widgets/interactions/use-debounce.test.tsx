@@ -13,12 +13,12 @@ type DebouncedValueProbeProps = {
   on_value: (value: string) => void;
 };
 
-function DebouncedValueProbe(props: DebouncedValueProbeProps): JSX.Element | null {
-  const debounced_value = useDebouncedValue(props.value);
+function DebouncedValueProbe({ value, on_value }: DebouncedValueProbeProps): JSX.Element | null {
+  const debounced_value = useDebouncedValue(value);
 
   useEffect(() => {
-    props.on_value(debounced_value);
-  }, [debounced_value, props.on_value]);
+    on_value(debounced_value);
+  }, [debounced_value, on_value]);
 
   return null;
 }
@@ -34,14 +34,17 @@ type DebouncedCallbackProbeProps = {
 
 type DebouncedCallbackProbeApi = Parameters<DebouncedCallbackProbeProps["on_ready"]>[0];
 
-function DebouncedCallbackProbe(props: DebouncedCallbackProbeProps): JSX.Element | null {
+function DebouncedCallbackProbe({
+  on_ready,
+  on_run,
+}: DebouncedCallbackProbeProps): JSX.Element | null {
   const debounced_callback = useDebouncedCallback((value: string) => {
-    props.on_run(value);
+    on_run(value);
   });
 
   useEffect(() => {
-    props.on_ready(debounced_callback);
-  }, [debounced_callback, props.on_ready]);
+    on_ready(debounced_callback);
+  }, [debounced_callback, on_ready]);
 
   return null;
 }

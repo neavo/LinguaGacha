@@ -1,6 +1,6 @@
 import type { Database } from "node:sqlite";
 
-import { read_json_record } from "../../../domain/json";
+import { read_json_record, read_json_string } from "../../../domain/json";
 import { JsonTool } from "../../../shared/utils/json-tool";
 import { row_text } from "../migration-row";
 import { write_item_migration } from "./item-migration";
@@ -38,7 +38,7 @@ export class TransItemMetadataAssetIndex {
    * 旧 item 只有 file_path/tag/row/src 时，必须四项同时命中才补 trans_ref。
    */
   public resolve(item_data: TransMetadataRecord): TransItemReference | null {
-    const file_path = String(item_data["file_path"] ?? "");
+    const file_path = read_json_string(item_data["file_path"]);
     if (file_path === "") {
       return null;
     }
@@ -50,8 +50,8 @@ export class TransItemMetadataAssetIndex {
     if (row === null) {
       return null;
     }
-    const tag = String(item_data["tag"] ?? "");
-    const src = String(item_data["src"] ?? "");
+    const tag = read_json_string(item_data["tag"]);
+    const src = read_json_string(item_data["src"]);
     // 生产索引按每一原始行连续建立，全局行号即数组下标。
     const ref = refs[row];
     return ref === undefined || ref.file_key !== tag || ref.src !== src

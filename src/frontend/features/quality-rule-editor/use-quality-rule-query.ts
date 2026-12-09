@@ -1,5 +1,4 @@
-import { useMemo } from "react";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useDesktopState, useProjectChangeSignal } from "@frontend/app/state/use-desktop-state";
 import { resolveProjectChangeSeqForSections } from "@frontend/app/state/project-change-signal";
 import { createQualityRuleApi } from "@frontend/features/quality-rule-editor/quality-rule-api-client";
@@ -42,34 +41,58 @@ export function useQualityRuleQuery<TType extends QualityRuleKind, TSlice>(
     project_change_signal,
     QUALITY_RULE_REFRESH_SECTIONS,
   );
-  const [state, set_state] = useState<QueryState<TSlice>>({ status: "idle" });
-  const state_ref = useRef(state); // 异步重试读取当前成功快照，保持刷新入口稳定。
-  const request_token_ref = useRef(0); // 请求、项目切换与卸载共用失效世代。
-  const loaded_seq_ref = useRef<number | undefined>(undefined); // 记录上次已刷新信号，后台保活时延后到切回再补刷。
   const cache = useDesktopState().active_project?.pageSnapshots;
   const key = `quality:${rule_type}` as const;
   const query_enabled = project_path !== "" && session_ready;
+  const initial = useMemo((): {
+    cached_seq: number | undefined;
+    initial_state: QueryState<TSlice>;
+  } => {
+    const entry = project_path !== "" && session_ready ? cache?.get(key) : undefined;
+    return {
+      cached_seq: entry?.seq,
+      initial_state: entry ? { status: "ready", slice: entry.data as TSlice } : { status: "idle" },
+    };
+  }, [cache, key, project_path, session_ready]);
+  const [scoped_state, set_scoped_state] = useState(() => ({
+    project_path,
+    rule_type,
+    session_ready,
+    cache,
+    state: initial.initial_state,
+  }));
+
+  let state = scoped_state.state;
+  if (
+    scoped_state.project_path !== project_path ||
+    scoped_state.rule_type !== rule_type ||
+    scoped_state.session_ready !== session_ready ||
+    scoped_state.cache !== cache
+  ) {
+    state = initial.initial_state;
+    set_scoped_state({
+      project_path,
+      rule_type,
+      session_ready,
+      cache,
+      state: initial.initial_state,
+    });
+  }
+
+  const state_ref = useRef(state); // 异步重试读取当前成功快照，保持刷新入口稳定。
+  const request_token_ref = useRef(0); // 请求、项目切换与卸载共用失效世代。
+  const loaded_seq_ref = useRef<number | undefined>(initial.cached_seq); // 记录上次已刷新信号，后台保活时延后到切回再补刷。
   /** 同步 React 展示与异步入口读取的当前状态。 */
   const apply_state = useCallback((next: QueryState<TSlice>): void => {
     state_ref.current = next;
-    set_state(next);
+    set_scoped_state((current) => ({ ...current, state: next }));
   }, []);
 
   useLayoutEffect(() => {
     request_token_ref.current += 1;
-    const cached = query_enabled ? cache?.get(key) : undefined;
-    loaded_seq_ref.current = cached?.seq;
-    apply_state(cached ? { status: "ready", slice: cached.data as TSlice } : { status: "idle" });
-  }, [
-    apply_state,
-    project_path,
-    rule_type,
-    session_ready,
-    default_slice,
-    cache,
-    key,
-    query_enabled,
-  ]);
+    loaded_seq_ref.current = initial.cached_seq;
+    state_ref.current = initial.initial_state;
+  }, [initial]);
 
   /** 显式刷新向调用方返回快照或当前请求的错误。 */
   const refresh_quality_rule_snapshot = useCallback(async (): Promise<TSlice> => {

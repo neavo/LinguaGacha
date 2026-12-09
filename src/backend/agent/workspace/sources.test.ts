@@ -219,7 +219,7 @@ it.each([
 it("IMAGE 原稿展开原图、条目和消字补丁", async () => {
   using root = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-sources-image-"));
   const fixture = image_fixture(["p1"]);
-  const bytes = await fixture.pack();
+  const bytes = fixture.pack();
   const results = await write_agent_workspace_sources({
     nativeFs: new NativeFs(),
     sourceRoot: root.path,

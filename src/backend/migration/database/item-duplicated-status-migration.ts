@@ -1,4 +1,5 @@
 import type { Database } from "node:sqlite";
+import { read_json_string } from "../../../domain/json";
 import { JsonTool } from "../../../shared/utils/json-tool";
 import { read_migration_items, type ItemMigrationPayload } from "./item-migration";
 
@@ -20,14 +21,14 @@ export function run_item_duplicated_status_migration(db: Database): void {
     if (status !== "PROCESSED" && status !== "DUPLICATED") continue;
     const name = data["name_src"];
     const key = JSON.stringify([
-      String(data["file_path"] ?? ""),
-      String(data["src"] ?? ""),
+      read_json_string(data["file_path"]),
+      read_json_string(data["src"]),
       typeof name === "string" && name !== "" ? name : null,
     ]);
     if (status === "DUPLICATED") pending.push({ id, data, key });
     else if (!representatives.has(key))
       representatives.set(key, {
-        dst: String(data["dst"] ?? ""),
+        dst: read_json_string(data["dst"]),
         name_dst: typeof data["name_dst"] === "string" ? data["name_dst"] : null,
       });
   }

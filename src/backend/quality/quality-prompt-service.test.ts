@@ -78,9 +78,9 @@ describe("QualityPromptService", () => {
   const cleanup_paths: string[] = [];
   const cleanup_databases: ProjectDatabase[] = [];
 
-  afterEach(() => {
+  afterEach(async () => {
     while (cleanup_databases.length > 0) {
-      cleanup_databases.pop()?.close();
+      await cleanup_databases.pop()?.close();
     }
     while (cleanup_paths.length > 0) {
       fs.rmSync(cleanup_paths.pop() ?? "", { recursive: true, force: true });

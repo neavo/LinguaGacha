@@ -1,7 +1,7 @@
 import type { ItemMigrationPayload } from "./item-migration";
 import type { Database } from "node:sqlite";
 
-import { read_json_integer } from "../../../domain/json";
+import { read_json_integer, read_json_string } from "../../../domain/json";
 import {
   write_item_migration,
   normalize_migration_file_type,
@@ -77,7 +77,7 @@ function normalize_item_payload(item_data: ItemMigrationPayload): {
  * 旧运行中状态不能进入持久事实，统一折叠到当前稳定 item 状态。
  */
 function normalize_item_status_value(value: unknown): string {
-  const raw_value = String(value ?? "");
+  const raw_value = read_json_string(value);
   if (raw_value === LEGACY_PROCESSED_IN_PAST) {
     return CURRENT_PROCESSED;
   }

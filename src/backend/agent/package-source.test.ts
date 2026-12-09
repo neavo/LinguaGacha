@@ -9,7 +9,8 @@ type Reply = string | Error | Response;
 function create_sources(replies: Readonly<{ ipip: Reply; ipwho: Reply }>) {
   const fetch = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
     init?.signal?.throwIfAborted();
-    const reply = String(url).includes("ipip") ? replies.ipip : replies.ipwho;
+    const target = typeof url === "string" ? url : url instanceof URL ? url.href : url.url;
+    const reply = target.includes("ipip") ? replies.ipip : replies.ipwho;
     if (reply instanceof Error) throw reply;
     return reply instanceof Response ? reply : new Response(reply);
   });

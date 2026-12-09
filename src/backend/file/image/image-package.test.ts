@@ -5,7 +5,7 @@ import { image_fixture } from "../../../test/image-fixture";
 import { read_image_package } from "./image-package";
 
 it("入库要求补丁掩码存在且没有额外文件", async () => {
-  const archive = new ZipBuffer(await image_fixture(["page"]).pack());
+  const archive = new ZipBuffer(image_fixture(["page"]).pack());
   const mask = "patch-masks/page/text.png";
   const bytes = archive.get(mask).contentSync();
   const read = () => read_image_package(archive.toBufferSync(), "book.image");
@@ -22,7 +22,7 @@ it("入库读取 AVIF 原图清单，像素解码由工作区负责", async () =
     original: "originals/page.avif",
     relativePath: "page.avif",
   });
-  expect(read_image_package(await fixture.pack(), "book.image")).toEqual({
+  expect(read_image_package(fixture.pack(), "book.image")).toEqual({
     book: fixture.book,
     records: fixture.records,
   });

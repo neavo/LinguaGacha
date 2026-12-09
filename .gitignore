@@ -22,5 +22,6 @@ __pycache__
 /*.json
 
 # extra
+!/.oxlintrc.json
 !/tsconfig*.json
 !/package-lock.json

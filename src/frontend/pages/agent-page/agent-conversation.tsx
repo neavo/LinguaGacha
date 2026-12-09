@@ -154,71 +154,75 @@ function useAgentApprovalMode() {
 }
 
 /** 压缩直接执行会话命令，其余指令在空态与会话态都可预置草稿。 */
-function build_agent_instructions(options: {
+function useAgentInstructions(options: {
   t: ReturnType<typeof useI18n>["t"];
   compactable: boolean | null; // 没有空闲会话时为 null，无法判断是否需要压缩。
-  append_draft: (text: string, selection?: { from: number; to: number }) => void;
+  composer_ref: RefObject<AgentComposerHandle | null>;
   on_compact: () => void;
 }): readonly AgentMentionInstruction[] {
-  const { t } = options;
-  return [
-    {
-      id: "compact_context",
-      icon: Shrink,
-      title: t("agent_page.mention.instructions.compact_context.title"),
-      description: t(
-        options.compactable === false
-          ? "agent_page.mention.instructions.compact_context.unnecessary"
-          : "agent_page.mention.instructions.compact_context.description",
-      ),
-      disabled: options.compactable !== true,
-      execute: options.on_compact,
-    },
-    {
-      id: "update_file",
-      icon: FileDiff,
-      title: t("agent_page.mention.instructions.update_file.title"),
-      description: t("agent_page.mention.instructions.update_file.description"),
-      execute: () => {
-        const request = format_agent_path_request(
-          t,
-          `${format_agent_reference({ kind: "skill", name: "project-operation" })}\n${t("agent_page.mention.instructions.update_file.request")}`,
-          [],
-        );
-        options.append_draft(request.text, request.selection);
-      },
-    },
-    {
-      id: "change_game_font",
-      icon: Type,
-      title: t("game_font_page.title"),
-      description: t("agent_page.mention.instructions.change_game_font.description"),
-      execute: () => {
-        const request = format_agent_path_request(
-          t,
-          t("agent_page.mention.instructions.change_game_font.font_file"),
-          [],
-          format_agent_path_request(
-            t,
-            t("agent_page.mention.instructions.change_game_font.game_path"),
-            [],
-            t("agent_page.mention.instructions.change_game_font.request"),
-          ).text,
-        );
-        options.append_draft(request.text, request.selection);
-      },
-    },
-    {
-      id: "export_translation",
-      icon: FileOutput,
-      title: t("app.translation_export.action"),
-      description: t("agent_page.mention.instructions.export_translation.description"),
-      execute: () =>
-        options.append_draft(
-          `${t("app.translation_export.agent_request")} ${format_agent_reference({ kind: "skill", name: "project-operation" })}`,
+  const { t, compactable, composer_ref, on_compact } = options;
+  return useMemo(
+    () => [
+      {
+        id: "compact_context",
+        icon: Shrink,
+        title: t("agent_page.mention.instructions.compact_context.title"),
+        description: t(
+          compactable === false
+            ? "agent_page.mention.instructions.compact_context.unnecessary"
+            : "agent_page.mention.instructions.compact_context.description",
         ),
-    },
-  ];
+        disabled: compactable !== true,
+        execute: on_compact,
+      },
+      {
+        id: "update_file",
+        icon: FileDiff,
+        title: t("agent_page.mention.instructions.update_file.title"),
+        description: t("agent_page.mention.instructions.update_file.description"),
+        execute: () => {
+          const request = format_agent_path_request(
+            t,
+            `${format_agent_reference({ kind: "skill", name: "project-operation" })}\n${t("agent_page.mention.instructions.update_file.request")}`,
+            [],
+          );
+          composer_ref.current?.append_draft(request.text, request.selection);
+        },
+      },
+      {
+        id: "change_game_font",
+        icon: Type,
+        title: t("game_font_page.title"),
+        description: t("agent_page.mention.instructions.change_game_font.description"),
+        execute: () => {
+          const request = format_agent_path_request(
+            t,
+            t("agent_page.mention.instructions.change_game_font.font_file"),
+            [],
+            format_agent_path_request(
+              t,
+              t("agent_page.mention.instructions.change_game_font.game_path"),
+              [],
+              t("agent_page.mention.instructions.change_game_font.request"),
+            ).text,
+          );
+          composer_ref.current?.append_draft(request.text, request.selection);
+        },
+      },
+      {
+        id: "export_translation",
+        icon: FileOutput,
+        title: t("app.translation_export.action"),
+        description: t("agent_page.mention.instructions.export_translation.description"),
+        execute: () => {
+          composer_ref.current?.append_draft(
+            `${t("app.translation_export.agent_request")} ${format_agent_reference({ kind: "skill", name: "project-operation" })}`,
+          );
+        },
+      },
+    ],
+    [compactable, composer_ref, on_compact, t],
+  );
 }
 
 /** 只警告支持思考且明确关闭思考的模型。 */
@@ -357,7 +361,7 @@ export function AgentConversation({
     following: follow_latest,
     follow_content: follow_conversation_content,
     scroll_to_end: scroll_conversation_to_end,
-    sync_scroll_top: sync_conversation_scroll_top,
+    scroll_to_top: scroll_conversation_to_top,
     activate: activate_conversation_follow,
     deactivate: deactivate_conversation_follow,
     handle_scroll: handle_conversation_scroll,
@@ -369,12 +373,10 @@ export function AgentConversation({
   /** 页面只允许一个历史或队列目标进入原位编辑，普通 Composer 始终保持独立草稿。 */
   const [active_inline_edit, set_active_inline_edit] = useState<AgentInlineEditTarget | null>(null);
 
-  useEffect(() => {
-    if (!active) {
-      set_fork_round_id(null);
-      set_pending_thinking_off_action(null);
-    }
-  }, [active]);
+  if (!active) {
+    if (fork_round_id !== null) set_fork_round_id(null);
+    if (pending_thinking_off_action !== null) set_pending_thinking_off_action(null);
+  }
 
   const persist_reading = useCallback(
     (reading: AgentConversationReadingPosition): void => {
@@ -395,7 +397,7 @@ export function AgentConversation({
     conversation_ref,
     activate_follow: activate_conversation_follow,
     deactivate_follow: deactivate_conversation_follow,
-    sync_scroll_top: sync_conversation_scroll_top,
+    scroll_to_top: scroll_conversation_to_top,
     on_reading_change: persist_reading,
   });
 
@@ -448,14 +450,15 @@ export function AgentConversation({
       ? latest_round.id
       : null; // 仅统计成功结束的最新轮次，排除停止与失败
   // 换对话、换工程或其它入口替换历史后，原位编辑目标失去事实即自动退出。
-  useEffect(() => {
-    if (active_inline_edit === null) return;
-    const target_exists =
-      active_inline_edit.kind === "queue"
+  const inline_edit_target_exists =
+    active_inline_edit === null
+      ? true
+      : active_inline_edit.kind === "queue"
         ? inputQueue.items.some((item) => item.id === active_inline_edit.itemId)
         : edit_entry !== undefined;
-    if (!target_exists) set_active_inline_edit(null);
-  }, [active_inline_edit, edit_entry, inputQueue.items]);
+  if (active_inline_edit !== null && !inline_edit_target_exists) {
+    set_active_inline_edit(null);
+  }
 
   /** 开启跟随时在布局阶段归底。后续内容变化由统一观察入口接管。 */
   useLayoutEffect(() => {
@@ -568,10 +571,10 @@ export function AgentConversation({
       show_command_error(error, "agent_page.error.compact");
     });
   }, [agent_actions, show_command_error]);
-  const instructions = build_agent_instructions({
+  const instructions = useAgentInstructions({
     t,
     compactable,
-    append_draft: (text, selection) => composer_ref.current?.append_draft(text, selection),
+    composer_ref,
     on_compact: compact_context,
   });
 
@@ -636,7 +639,7 @@ export function AgentConversation({
         input.replace_history(target.message.text, message.text);
       }
     },
-    [active_inline_edit, agent_actions, input],
+    [agent_actions, active_inline_edit, input],
   );
 
   /** 保存成功和取消共用同一关闭入口。失败由原位编辑器保留草稿。 */

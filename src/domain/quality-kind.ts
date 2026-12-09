@@ -1,4 +1,4 @@
-import { read_json_record } from "./json";
+import { read_json_record, read_json_string } from "./json";
 export const TEXT_PRESERVE_MODES = ["off", "smart", "custom"] as const; // 文本保护模式是公开 meta、页面状态和规则执行共同使用的稳定值域
 
 export type TextPreserveMode = (typeof TEXT_PRESERVE_MODES)[number];
@@ -70,9 +70,7 @@ export function normalize_text_preserve_mode(
   fallback: TextPreserveMode = "off",
 ): TextPreserveMode {
   const normalized_value = read_json_record(value)["value"] ?? value;
-  const normalized = String(normalized_value ?? "")
-    .trim()
-    .toLowerCase();
+  const normalized = read_json_string(normalized_value).trim().toLowerCase();
   return is_text_preserve_mode(normalized) ? normalized : fallback;
 }
 

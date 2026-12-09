@@ -50,11 +50,16 @@ function useProjectTranslationStatsSync(): ProjectTranslationStats | null {
   const ready = project_snapshot.loaded && project_session_status === "ready";
   const project_path = project_snapshot.path;
   const [snapshot, set_snapshot] = useState<{
+    project: typeof active_project;
     path: string;
     stats: ProjectTranslationStats;
   } | null>(null);
   const refresh_ref = useRef<(() => void) | null>(null);
   const consumed_seq = useRef(change_seq);
+
+  if (!ready && snapshot !== null) {
+    set_snapshot(null);
+  }
 
   const report_error = useEffectEvent((error: unknown, retry: () => void): void => {
     push_error_toast(t("batch_translation.feedback.stats_refresh_failed"), error, {
@@ -63,11 +68,6 @@ function useProjectTranslationStatsSync(): ProjectTranslationStats | null {
   });
 
   useLayoutEffect(() => {
-    set_snapshot(
-      active_project?.translationStats
-        ? { path: project_path, stats: active_project.translationStats }
-        : null,
-    );
     if (!ready) return;
     // 每次工程加载拥有独立请求闭包，关闭、切换和同路径重载都会使旧回包及重试失效。
     let disposed = false;
@@ -84,7 +84,7 @@ function useProjectTranslationStatsSync(): ProjectTranslationStats | null {
           );
           if (!disposed && !requested && result.projectPath === project_path) {
             if (active_project) active_project.translationStats = result.stats;
-            set_snapshot({ path: project_path, stats: result.stats });
+            set_snapshot({ project: active_project, path: project_path, stats: result.stats });
           }
         } catch (error) {
           if (!disposed && !requested) report_error(error, refresh);
@@ -111,7 +111,11 @@ function useProjectTranslationStatsSync(): ProjectTranslationStats | null {
     refresh_ref.current?.();
   }, [change_seq]);
 
-  return ready && snapshot?.path === project_path ? snapshot.stats : null;
+  if (!ready) return null;
+  if (snapshot !== null && snapshot.project === active_project && snapshot.path === project_path) {
+    return snapshot.stats;
+  }
+  return active_project?.translationStats ?? null;
 }
 
 /** 工程级批量任务详情与危险动作确认共用同一浮层层级。 */

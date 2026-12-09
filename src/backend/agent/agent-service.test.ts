@@ -40,7 +40,7 @@ import {
 } from "@earendil-works/pi-ai";
 import type { MutableModels } from "@earendil-works/pi-ai/models";
 import type { AppLanguage } from "../../domain/app-language";
-import type { JsonRecord } from "../../domain/json";
+import { read_json_string, type JsonRecord } from "../../domain/json";
 import type { AgentChatChange, AgentChatEvent } from "../../shared/agent";
 import * as workspace_tools from "./tools/workspace-run";
 import { ProjectOperationGate, GlobalOperationGate } from "../runtime-operation-gate";
@@ -317,7 +317,7 @@ function register_fake_agent_model(model_runtime: MutableModels, config: JsonRec
     thinkingLevel: "off" as const,
     model_config:
       resolve_model_for_usage(config, "agent", providers) ??
-      normalize_model_config(null, String(selected)),
+      normalize_model_config(null, read_json_string(selected)),
   };
 }
 
@@ -597,7 +597,7 @@ describe("AgentService", () => {
     fake_agent_state.release_pending?.();
     fake_agent_state.release_summary?.();
     await Promise.all(services.splice(0).map(async (service) => await service.dispose()));
-    for (const database of databases.splice(0)) await database.close();
+    for (const database of databases.splice(0)) database.close();
   });
 
   it("空对话读取与重置只使用内存身份，首次并发写入共用工作区", async () => {

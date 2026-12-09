@@ -165,9 +165,9 @@ async function probe_mirror(
       headers: { Range: `bytes=0-${MIRROR_PROBE_BYTES - 1}` },
       signal: probe_signal,
     });
-  } catch (error) {
+  } catch {
     if (external_signal?.aborted) throw external_signal.reason;
-    void error; // 探针只负责排序，网络错误留待正式下载报告。
+    // 探针只负责排序，网络错误留待正式下载报告。
     return null;
   }
 
@@ -213,9 +213,9 @@ async function probe_mirror(
         break;
       }
     }
-  } catch (error) {
+  } catch {
     if (external_signal?.aborted) throw external_signal.reason;
-    void error; // 总时间帽或他源早退中止读流时，保留已收到的部分样本参与排序。
+    // 总时间帽或他源早退中止读流时，保留已收到的部分样本参与排序。
   } finally {
     void reader.cancel().catch(() => undefined);
   }

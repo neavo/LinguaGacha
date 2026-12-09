@@ -36,7 +36,9 @@ it.each([
       },
     }),
   );
-  expect(JSON.parse(String(fetcher.mock.calls[0]![1]?.body))).toEqual(body);
+  const raw_body = fetcher.mock.calls[0]![1]?.body;
+  expect.assert(typeof raw_body === "string");
+  expect(JSON.parse(raw_body)).toEqual(body);
 });
 
 it("HTTP 错误保留响应且不自动换源，网络失败继续抛出", async () => {

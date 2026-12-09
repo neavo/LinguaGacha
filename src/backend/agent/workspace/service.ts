@@ -30,7 +30,12 @@ import { random_id } from "../../../shared/utils/identifier";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 
-import { is_json_record, read_json_integer, type JsonRecord } from "../../../domain/json";
+import {
+  is_json_record,
+  read_json_integer,
+  read_json_string,
+  type JsonRecord,
+} from "../../../domain/json";
 import {
   TRANSLATION_PROMPT,
   PROMPT_KINDS,
@@ -1149,7 +1154,7 @@ function normalize_workspace_rejections(
           read_workspace_jsonl(
             native_fs,
             path.join(workspace_path, AGENT_WORKSPACE_PATHS.items),
-          ).map((row) => [read_json_integer(row["item_id"], 0), String(row["fp"] ?? "")]),
+          ).map((row) => [read_json_integer(row["item_id"], 0), read_json_string(row["fp"])]),
         );
   const quality_kinds = new Set(
     drift_candidates.flatMap((rejection) =>
@@ -1167,7 +1172,7 @@ function normalize_workspace_rejections(
         read_workspace_jsonl(
           native_fs,
           path.join(workspace_path, AGENT_WORKSPACE_QUALITY_ENTRY_PATHS[kind]),
-        ).map((row) => [String(row["id"] ?? ""), String(row["fp"] ?? "")]),
+        ).map((row) => [read_json_string(row["id"]), read_json_string(row["fp"])]),
       ),
     ]),
   ) as Partial<Record<QualityRuleKind, Map<string, string>>>;
@@ -1181,9 +1186,10 @@ function normalize_workspace_rejections(
         "knowledge"
       ]
     : undefined;
-  const baseline_knowledge = is_json_record(knowledge_meta)
-    ? String(knowledge_meta["fp"])
-    : undefined;
+  const baseline_knowledge =
+    is_json_record(knowledge_meta) && typeof knowledge_meta["fp"] === "string"
+      ? knowledge_meta["fp"]
+      : undefined;
   return rejections.map((rejection) => {
     if (rejection.reason !== "fp_mismatch" && rejection.reason !== "target_missing")
       return rejection;
@@ -1230,7 +1236,7 @@ function read_rejection_baseline_fp(
     (PROMPT_KINDS as readonly string[]).includes(rejection.kind)
   ) {
     const prompt = baseline_prompts_entry(prompts, rejection.kind as PromptKind);
-    return prompt === undefined ? undefined : String(prompt["fp"] ?? "");
+    return prompt === undefined ? undefined : read_json_string(prompt["fp"]);
   }
   return undefined;
 }

@@ -133,7 +133,7 @@ describe("AppSettingService", () => {
     expect(saved).toHaveProperty("models");
   });
 
-  it("更新应用设置时只写白名单字段并发布 settings.changed 快照", async () => {
+  it("更新应用设置时只写白名单字段并发布 settings.changed 快照", () => {
     const { service, config_path, events } = create_service();
     write_config(config_path, {
       app_language: "ZH",
@@ -145,7 +145,7 @@ describe("AppSettingService", () => {
       mtool_optimizer_enable: false,
     });
 
-    const result = await service.update_app_settings({
+    const result = service.update_app_settings({
       app_language: "en",
       request_timeout: "45",
       project_save_mode: "FIXED",
@@ -243,15 +243,15 @@ describe("AppSettingService", () => {
     });
   });
 
-  it("最近项目写入口会去重置顶、写入本地时间并发布设置事件", async () => {
+  it("最近项目写入口会去重置顶、写入本地时间并发布设置事件", () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date(2026, 4, 16, 9, 30, 5, 12));
     const { service, events } = create_service();
 
-    await service.add_recent_project({ path: "E:/Novel/alpha.lg" });
-    await service.add_recent_project({ path: "E:/Novel/beta.lg" });
-    const add_result = await service.add_recent_project({ path: "E:/Novel/alpha.lg" });
-    const remove_result = await service.remove_recent_project({ path: "E:/Novel/beta.lg" });
+    service.add_recent_project({ path: "E:/Novel/alpha.lg" });
+    service.add_recent_project({ path: "E:/Novel/beta.lg" });
+    const add_result = service.add_recent_project({ path: "E:/Novel/alpha.lg" });
+    const remove_result = service.remove_recent_project({ path: "E:/Novel/beta.lg" });
 
     expect(add_result["settings"]).toMatchObject({
       recent_projects: [

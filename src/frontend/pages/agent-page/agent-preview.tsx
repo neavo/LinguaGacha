@@ -7,7 +7,15 @@ import type { AppViewerRange } from "@frontend/widgets/app-editor/app-editor-cod
 import { MediaViewport } from "@frontend/features/media-preview/media-viewport";
 import { useI18n } from "@frontend/app/locale/locale-context";
 import { AgentFileContext } from "./agent-file-context";
-import { useLayoutEffect, useRef, useEffect, useState, useContext, type JSX } from "react";
+import {
+  useContext,
+  useEffect,
+  useEffectEvent,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type JSX,
+} from "react";
 import { AgentMarkdown } from "./lazy-agent-markdown";
 import { format_agent_json_preview } from "./agent-json-preview";
 import type { OpenAgentPreview } from "./use-agent-previews";
@@ -22,24 +30,30 @@ type AgentPreviewContent = { activation: number } & (
 export function AgentPreviewPage({
   document,
   active,
-  scroll,
+  initial_scroll_top = 0,
+  on_scroll_change,
 }: {
   document: OpenAgentPreview;
   active: boolean;
-  scroll: Record<string, number>;
+  initial_scroll_top?: number;
+  on_scroll_change?: (top: number) => void;
 }): JSX.Element {
   const { post: api_fetch, blob: api_blob } = useAgentApi();
   const { t } = useI18n();
   const chat_id = useContext(AgentFileContext)?.chat_id;
   // 内容与读取意图一起发布，旧正文不能消费新锚点，图片 MIME 与 URL 保持同批次。
   const [content, set_content] = useState<AgentPreviewContent | null>(null);
-  const [failed, set_failed] = useState(false);
-  const text = useRef(t); // 在途请求的反馈使用当前界面语言。
-  text.current = t;
+  // 按请求身份绑定失败态，切换文档或重新激活时自动复位错误态。
+  const request_key = `${chat_id ?? ""}\0${document.path}\0${document.preview}\0${String(document.activation)}`;
+  const [failed_key, set_failed_key] = useState<string | null>(null);
+  const failed = failed_key === request_key;
+  // 在途请求的反馈使用当前界面语言，不因语言切换重启读取。
+  const notify_read_failed = useEffectEvent((error: unknown) => {
+    push_error_toast(t("app.feedback.read_failed"), error);
+  });
   useEffect(() => {
     const controller = new AbortController();
     let url: string | null = null;
-    set_failed(false);
     void (async () => {
       if (document.preview === "image") {
         const query = new URLSearchParams({ path: document.path, chatId: chat_id ?? "" });
@@ -68,15 +82,23 @@ export function AgentPreviewPage({
     })().catch((error: unknown) => {
       if (!controller.signal.aborted) {
         set_content(null);
-        set_failed(true);
-        push_error_toast(text.current("app.feedback.read_failed"), error);
+        set_failed_key(request_key);
+        notify_read_failed(error);
       }
     });
     return () => {
       controller.abort();
       if (url) URL.revokeObjectURL(url);
     };
-  }, [api_fetch, api_blob, document.path, document.preview, document.activation, chat_id]);
+  }, [
+    api_fetch,
+    api_blob,
+    document.path,
+    document.preview,
+    document.activation,
+    chat_id,
+    request_key,
+  ]);
   if (failed) return <AppContentState status="error" />;
   if (content === null)
     return (
@@ -101,9 +123,9 @@ export function AgentPreviewPage({
           ranges={content.ranges}
           aria_label={document.name}
           active={active}
-          initial_scroll_top={scroll[document.path] ?? 0}
+          initial_scroll_top={initial_scroll_top}
           on_scroll={(top) => {
-            scroll[document.path] = top;
+            on_scroll_change?.(top);
           }}
         />
       </div>
@@ -112,7 +134,8 @@ export function AgentPreviewPage({
     <AgentMarkdownPreview
       document={document}
       active={active}
-      scroll={scroll}
+      initial_scroll_top={initial_scroll_top}
+      on_scroll_change={on_scroll_change}
       text={content.text}
       activation={content.activation}
     />
@@ -123,21 +146,24 @@ export function AgentPreviewPage({
 function AgentMarkdownPreview({
   document,
   active,
-  scroll,
+  initial_scroll_top,
+  on_scroll_change,
   text,
   activation,
 }: {
   document: OpenAgentPreview;
   active: boolean;
-  scroll: Record<string, number>;
+  initial_scroll_top: number;
+  on_scroll_change?: ((top: number) => void) | undefined;
   text: string;
   activation: number;
 }): JSX.Element {
   const viewport = useRef<HTMLDivElement>(null);
+  const saved_scroll_top = useRef(initial_scroll_top); // 保活切换回前台时恢复本实例的阅读位置。
   const applied_activation = useRef(-1); // 普通切回保持阅读位置，同一打开意图只定位一次。
   useLayoutEffect(() => {
     if (!active || !viewport.current || activation !== document.activation) return;
-    viewport.current.scrollTop = scroll[document.path] ?? 0;
+    viewport.current.scrollTop = saved_scroll_top.current;
     if (document.anchor !== null && applied_activation.current !== document.activation) {
       applied_activation.current = document.activation;
       let anchor: string;
@@ -151,13 +177,16 @@ function AgentMarkdownPreview({
       );
       target?.scrollIntoView({ block: "start" });
     }
-  }, [active, document.activation, document.anchor, document.path, scroll, activation, text]);
+  }, [active, document.activation, document.anchor, activation, text]);
   return (
     <div
       ref={viewport}
       className="agent-document"
       onScroll={(event) => {
-        if (active) scroll[document.path] = event.currentTarget.scrollTop;
+        if (!active) return;
+        const top = event.currentTarget.scrollTop;
+        saved_scroll_top.current = top;
+        on_scroll_change?.(top);
       }}
     >
       <div className="agent-document__body">

@@ -63,16 +63,16 @@ function validate_container(value: unknown): void {
 /** 持久定位在消费边界收窄，Ruby 的派生语法信息由原稿提供。 */
 export function read_rgss_metadata(extra: Item["extra_field"]): RGSSMetadata {
   const value = read_json_record(read_json_record(extra)["rpgmaker_rgss"]);
+  const location = read_json_record(value["location"]);
+  const kind = location["kind"];
   if (
     typeof value["internal_file_path"] !== "string" ||
     value["internal_file_path"] === "" ||
     typeof value["usage"] !== "string" ||
-    !["field", "block", "archive", "ruby"].includes(
-      String(read_json_record(value["location"])["kind"]),
-    )
+    typeof kind !== "string" ||
+    !["field", "block", "archive", "ruby"].includes(kind)
   )
     throw new Error("Invalid RGSS metadata");
-  const location = read_json_record(value["location"]);
   if (location["kind"] === "ruby") {
     validate_container(location["container"]);
     const span = read_json_record(location["span"]);

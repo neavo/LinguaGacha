@@ -1,4 +1,4 @@
-import type { JsonRecord } from "./json";
+import { read_json_string, type JsonRecord } from "./json";
 import type { ModelConfig } from "./model";
 
 export const MODEL_AUTH_MODES = ["key", "siwc", "agyacp"] as const; // 供应商支持的认证方式
@@ -139,14 +139,14 @@ export function read_model_connection(record: JsonRecord, rule?: ProviderRule) {
     // 非 `key` 供应商始终显式回显模板固定地址与占位密钥；`key` 供应商读取旧空串时按模板默认值回落。
     api_url:
       auth === "key"
-        ? String(record["api_url"] ?? "").trim() || rule?.urls[protocol] || ""
+        ? read_json_string(record["api_url"]).trim() || rule?.urls[protocol] || ""
         : (rule?.urls[protocol] ??
           (protocol === "antigravity-acp" ? NO_URL_REQUIRED : CHATGPT_BASE_URL)),
     api_key:
       auth === "key"
-        ? String(record["api_key"] ?? "").trim() || rule?.api_key || ""
+        ? read_json_string(record["api_key"]).trim() || rule?.api_key || ""
         : rule?.api_key || NO_KEY_REQUIRED,
-    model_id: String(record["model_id"] ?? ""),
+    model_id: read_json_string(record["model_id"]),
   };
 }
 

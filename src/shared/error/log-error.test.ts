@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { AppError } from "./app-error";
 import {
+  format_diagnostic_value,
   log_error_from_message,
   normalize_log_error,
   restore_app_error,
@@ -205,5 +206,21 @@ describe("log error", () => {
         elapsed_ms: "NaN",
       },
     });
+  });
+
+  it("诊断格式化支持非 Error 对象与 symbol/function/bigint 值", () => {
+    function named_handler(): void {}
+
+    expect(format_diagnostic_value({ status: 503, tag: Symbol("retry") })).toBe(
+      '{"status":503,"tag":"Symbol(retry)"}',
+    );
+    expect(format_diagnostic_value(Symbol("boom"))).toBe("Symbol(boom)");
+    expect(format_diagnostic_value(named_handler)).toBe("[function named_handler]");
+    expect(format_diagnostic_value(() => undefined)).toBe("[function]");
+    expect(format_diagnostic_value(42n)).toBe("42");
+    expect(format_diagnostic_value(null, "fallback")).toBe("fallback");
+    expect(to_log_error(Symbol("fatal"))).toEqual({ message: "Symbol(fatal)" });
+    expect(to_log_error(99n)).toEqual({ message: "99" });
+    expect(to_log_error(named_handler)).toEqual({ message: "[function named_handler]" });
   });
 });

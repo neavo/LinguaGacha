@@ -1,3 +1,5 @@
+import { read_json_string } from "../../domain/json";
+
 /**
  * node:sqlite 行值在不同运行时可能包含 string、number 或 bigint。
  */
@@ -8,7 +10,7 @@ export type MigrationRow = Record<string, unknown>;
  */
 export function row_text(row: MigrationRow, key: string): string {
   const value = row[key];
-  return typeof value === "string" ? value : String(value ?? "");
+  return typeof value === "bigint" ? String(value) : read_json_string(value);
 }
 
 /**

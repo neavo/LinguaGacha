@@ -11,11 +11,14 @@ type FollowLatestProbeProps = {
 };
 
 /** 只暴露 Hook 的公开归底 API，不复制其内部调度状态。 */
-function FollowLatestProbe(props: FollowLatestProbeProps): JSX.Element | null {
-  const api = useAgentFollowLatest(props.initial_following);
+function FollowLatestProbe({
+  initial_following,
+  on_ready,
+}: FollowLatestProbeProps): JSX.Element | null {
+  const api = useAgentFollowLatest(initial_following);
   useEffect(() => {
-    props.on_ready(api);
-  }, [api, props.on_ready]);
+    on_ready(api);
+  }, [api, on_ready]);
   return null;
 }
 

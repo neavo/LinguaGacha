@@ -1,4 +1,4 @@
-import { read_json_record } from "./json";
+import { read_json_record, read_json_string } from "./json";
 import { TRANSLATION_PROMPT } from "./translation-prompt";
 export * from "./translation-prompt";
 import { Type, type Static } from "typebox";
@@ -21,7 +21,7 @@ const EMPTY_TRANSLATION_PROMPT_SLICE: Readonly<TranslationPromptSlice> = Object.
 export function normalize_translation_prompt_slice(value: unknown): TranslationPromptSlice {
   const record = read_json_record(value);
   return {
-    text: record["text"] == null ? null : String(record["text"]),
+    text: record["text"] == null ? null : read_json_string(record["text"]),
     enabled: Boolean(record["enabled"] ?? EMPTY_TRANSLATION_PROMPT_SLICE.enabled),
     revision: read_project_revision(record["revision"]),
   };

@@ -9,7 +9,7 @@ import type { LogWriter } from "../log/log-manager";
 import { AppError } from "../../shared/error";
 import path from "node:path";
 import { Type } from "typebox";
-import { is_json_record, type JsonRecord } from "../../domain/json";
+import { is_json_record, read_json_string, type JsonRecord } from "../../domain/json";
 import {
   empty_batch_task_progress,
   type BatchTaskProgress,
@@ -161,7 +161,7 @@ export class BatchRequestService {
     signal.throwIfAborted();
     const { model, config_snapshot: settings } = execution;
     const t = create_text_resolver(resolve_app_locale(settings["app_language"]));
-    const model_config_id = String(model["id"] ?? "");
+    const model_config_id = read_json_string(model["id"]);
     const rule = this.providers.resolve(model["provider"]);
     const config = read_model_request_snapshot(model, { user_agent: "" }, rule);
     const secrets = [
@@ -228,7 +228,7 @@ export class BatchRequestService {
           const limits = resolve_request_limits(model["threshold"], config.auth);
           const config_summary = {
             model_config_id,
-            model_name: String(model["name"] ?? ""),
+            model_name: read_json_string(model["name"]),
             model_id: config.model_id,
             thinking_level: config.thinking_level,
             concurrency_limit: limits.concurrency_limit,
@@ -426,7 +426,7 @@ export class BatchRequestService {
           } catch {
             controller.abort(); // 失败请求保留在 pending 中，统一等待后读取原始异常。
           }
-          const settled = await Promise.allSettled(pending).finally(session.close);
+          const settled = await Promise.allSettled(pending).finally(() => session.close());
           const errors = new Set(
             settled.flatMap((result) => {
               if (result.status !== "rejected") return [];

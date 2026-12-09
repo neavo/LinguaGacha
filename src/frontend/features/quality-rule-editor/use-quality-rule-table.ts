@@ -232,10 +232,10 @@ export function useQualityRuleTable<E extends { entry_id: string }, Scope extend
   );
   /** 空列表尚未就绪时，忽略表格回调以保留待恢复的选区。 */
   const apply_table_selection = useCallback(
-    (payload: Parameters<typeof session.set_selection_state>[0]) => {
-      if (options.loaded) session.set_selection_state(payload);
+    (payload: Parameters<typeof set_selection_state>[0]) => {
+      if (options.loaded) set_selection_state(payload);
     },
-    [options.loaded, session.set_selection_state],
+    [options.loaded, set_selection_state],
   );
   return {
     update_filter_keyword: (keyword: string) => update_filter({ ...filter_state, keyword }),

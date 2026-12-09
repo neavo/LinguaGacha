@@ -7,6 +7,7 @@ import { write_zip, read_zip_fixture, zip_text } from "../../../test/zip-fixture
 
 import { create_epub_fixture, read_epub_entry_text } from "../../../test/epub-fixture";
 import { type Item, create_item } from "../../../domain/item";
+import { read_json_string } from "../../../domain/json";
 import { EpubAst, read_epub_extra } from "./epub-ast";
 import { distribute_text_to_slots, EpubWriter } from "./epub-writer";
 
@@ -594,7 +595,7 @@ it("EPUB 空目录标签回退源文本且正常导出", async () => {
   const out = path.join(dir.path, "x.epub");
   await create_writer().build_epub(asset, items, out, false);
   const zip = read_zip_fixture(fs.readFileSync(out));
-  expect(zip_text(zip, String(read_epub_extra(nav)!["doc_path"]))).toContain(nav.src);
+  expect(zip_text(zip, read_json_string(read_epub_extra(nav)!["doc_path"]))).toContain(nav.src);
   expect(nav.dst).toBe("");
 });
 

@@ -3,6 +3,7 @@ import { read_translation_for_generation } from "../shared/translation-generatio
 import { decode_text_content } from "../../../shared/utils/text-tool";
 import { split_text_lines_for_items } from "../shared/file-format-helpers";
 import { type Item, create_item } from "../../../domain/item";
+import { read_json_string } from "../../../domain/json";
 import { AppError } from "../../../shared/error";
 import { split_text_lines } from "../../../shared/text/text-lines";
 import { needs_bilingual_text, type SubtitleOutput } from "./subtitle-text";
@@ -60,7 +61,7 @@ export class SRTFormat {
     let translated_row = 0; // 单语序号只计实际输出的字幕块。
     for (const item of items) {
       const row = String(item.row);
-      const time_code = String(item.extra_field ?? "");
+      const time_code = read_json_string(item.extra_field);
       const item_dst = read_translation_for_generation(item) ?? item.src;
       // 空正文省略单语字幕块，输出序号连续；双语版仍保留原文和原时间轴。
       const content = needs_bilingual_text(item.src, item_dst)

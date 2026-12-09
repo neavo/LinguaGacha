@@ -15,6 +15,7 @@ import {
 import {
   is_json_record,
   read_json_record,
+  read_json_string,
   type JsonRecord,
   type JsonValue,
   type MutableJsonRecord,
@@ -61,11 +62,6 @@ function json_parse(raw_value: unknown): JsonValue {
   return JsonTool.parseStrict<JsonValue>(raw_value);
 }
 
-/** 将 SQLite 文本值收窄为稳定文本。 */
-function text_value(value: unknown): string {
-  return typeof value === "string" ? value : String(value ?? "");
-}
-
 /** 将 SQLite number、bigint 或文本数字统一为 JavaScript number。 */
 function number_value(value: unknown): number {
   if (typeof value === "number") return value;
@@ -77,7 +73,7 @@ function number_value(value: unknown): number {
  * 将 SQLite 行字段收窄为稳定文本。
  */
 function row_text(row: DatabaseRow, key: string): string {
-  return text_value(row[key]);
+  return read_json_string(row[key]);
 }
 
 /**
@@ -358,7 +354,7 @@ export class ProjectDatabaseAccess {
     const statement = db.prepare("SELECT key, value FROM meta");
     statement.setReturnArrays(true);
     for (const [key, value] of statement.all() as unknown as [unknown, unknown][]) {
-      result[text_value(key)] = json_parse(value);
+      result[read_json_string(key)] = json_parse(value);
     }
     return result;
   }
@@ -476,9 +472,9 @@ export class ProjectDatabaseAccess {
     statement.setReturnArrays(true);
     return (statement.all() as unknown as [unknown, unknown, unknown][]).map(
       ([path, sort_order, file_type]) => ({
-        path: text_value(path),
+        path: read_json_string(path),
         sort_order: number_value(sort_order),
-        file_type: text_value(file_type),
+        file_type: read_json_string(file_type),
       }),
     );
   }
@@ -689,7 +685,7 @@ export class ProjectDatabaseAccess {
     return {
       ...item,
       id: number_value(id),
-      file_type: file_types.get(String(item["file_path"] ?? "")) ?? "NONE",
+      file_type: file_types.get(read_json_string(item["file_path"])) ?? "NONE",
     };
   }
 }

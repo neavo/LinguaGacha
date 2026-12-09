@@ -1,4 +1,4 @@
-import { is_json_record } from "../../../domain/json";
+import { is_json_record, read_json_string } from "../../../domain/json";
 import type { Database } from "node:sqlite";
 import { normalize_migration_file_type, write_item_migration } from "./item-migration";
 
@@ -22,8 +22,8 @@ export function run_asset_file_type_migration(db: Database): void {
     const item = JSON.parse(String(row["data"]));
     if (!is_json_record(item)) continue;
     const type = normalize_migration_file_type(item.file_type);
-    if (type !== "NONE" && !types.has(String(item.file_path ?? "")))
-      types.set(String(item.file_path ?? ""), type);
+    const file_path = read_json_string(item.file_path);
+    if (type !== "NONE" && !types.has(file_path)) types.set(file_path, type);
   }
   const pdf = new Set(
     db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'pdf_documents'").get()

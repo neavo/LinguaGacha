@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { DesktopApiError } from "@frontend/app/desktop/desktop-api";
 import { push_error_toast } from "@frontend/app/feedback/desktop-toast";
 import { useI18n } from "@frontend/app/locale/locale-context";
@@ -29,7 +29,9 @@ export function useAutosaveDocument<File>(options: {
 }) {
   const { t } = useI18n();
   const environment = useRef({ ...options, t }); // 在途保存读取最新占用和语言。
-  environment.current = { ...options, t };
+  useLayoutEffect(() => {
+    environment.current = { ...options, t };
+  }, [options, t]);
   const [state, set_state] = useState<DocumentEditorState<File>>(() => ({
     file: null,
     draft: "",

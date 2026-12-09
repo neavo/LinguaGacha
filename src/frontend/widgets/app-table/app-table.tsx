@@ -578,7 +578,7 @@ export function AppTable<Row>(props: AppTableProps<Row>): JSX.Element {
 
   useEffect(() => {
     virtualizer.measure();
-  }, [row_count, row_height, viewport_height]);
+  }, [row_count, row_height, viewport_height, virtualizer]);
 
   const virtual_rows = virtualizer.getVirtualItems();
   useEffect(() => {

@@ -2,7 +2,7 @@ import {
   clone_content_filters,
   type ProofreadingContentFilters,
 } from "@frontend/pages/proofreading-page/proofreading-filter-state";
-import { type JSX, useEffect, useMemo, useState } from "react";
+import { type JSX, useMemo, useState } from "react";
 import { Check, LoaderCircle, Minus } from "lucide-react";
 
 import { useI18n } from "@frontend/app/locale/locale-context";
@@ -175,17 +175,18 @@ function FilterListRow(props: {
 /** 弹窗持有局部搜索词，筛选结果与提交动作交由页面管理。 */
 export function ProofreadingFilterDialog(props: ProofreadingFilterDialogProps): JSX.Element {
   const { t } = useI18n();
+  const [prev_open, set_prev_open] = useState(props.open);
   const [term_keyword, set_term_keyword] = useState("");
   const [submitting, set_submitting] = useState(false);
 
-  useEffect(() => {
-    if (!props.open) {
-      return;
+  // 弹窗重新打开时在渲染期重置本地搜索词与提交态，避免 effect 同步 setState 触发二次渲染。
+  if (props.open !== prev_open) {
+    set_prev_open(props.open);
+    if (props.open) {
+      set_term_keyword("");
+      set_submitting(false);
     }
-
-    set_term_keyword("");
-    set_submitting(false);
-  }, [props.open]);
+  }
 
   const visible_term_entries = useMemo(() => {
     const normalized_keyword = term_keyword.trim().toLocaleLowerCase();

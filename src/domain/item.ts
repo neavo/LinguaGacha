@@ -1,7 +1,7 @@
 import { Type, type Static } from "typebox";
 import { Compile } from "typebox/compile";
 import { JSON_VALUE_SCHEMA } from "./json-schema";
-import { read_json_record, read_json_integer } from "./json";
+import { read_json_record, read_json_integer, read_json_string } from "./json";
 
 import {
   ITEM_FILE_TYPES,
@@ -76,19 +76,19 @@ const DEFAULT_ITEM: Omit<Item, "id"> = {
 /** 格式输入与历史 JSON 在此补齐字段，已收窄的内部条目直接传递。 */
 export function create_item(payload: unknown = {}): Item {
   const record = read_json_record(payload);
-  const src = String(record["src"] ?? DEFAULT_ITEM.src);
+  const src = read_json_string(record["src"], DEFAULT_ITEM.src);
   const file_type = normalize_item_file_type(record["file_type"]);
   return {
     ...(record["id"] === undefined ? {} : { id: read_json_integer(record["id"], 0) }),
     src,
-    dst: String(record["dst"] ?? DEFAULT_ITEM.dst),
+    dst: read_json_string(record["dst"], DEFAULT_ITEM.dst),
     name_src: typeof record["name_src"] === "string" ? record["name_src"] : null,
     name_dst: typeof record["name_dst"] === "string" ? record["name_dst"] : null,
     extra_field: record["extra_field"] ?? DEFAULT_ITEM.extra_field,
-    tag: String(record["tag"] ?? DEFAULT_ITEM.tag),
+    tag: read_json_string(record["tag"], DEFAULT_ITEM.tag),
     row: read_json_integer(record["row"] ?? record["row_number"], DEFAULT_ITEM.row),
     file_type,
-    file_path: String(record["file_path"] ?? DEFAULT_ITEM.file_path),
+    file_path: read_json_string(record["file_path"], DEFAULT_ITEM.file_path),
     status: normalize_item_status(record["status"]),
   };
 }

@@ -263,7 +263,9 @@ describe("run_gui_entry", () => {
       vi.setSystemTime(new Date("2026-12-03T16:00:01Z"));
       mocks.app_listeners.get("browser-window-focus")!();
       await vi.waitFor(() => expect(mocks.session_fetch).toHaveBeenCalledTimes(2));
-      expect(JSON.parse(String(mocks.session_fetch.mock.calls[1]![1]?.body))).toMatchObject({
+      const request_body = mocks.session_fetch.mock.calls[1]![1]?.body;
+      expect(typeof request_body).toBe("string");
+      expect(JSON.parse(request_body as string)).toMatchObject({
         language: "EN",
       });
       const signal = mocks.session_fetch.mock.calls[1]![1]?.signal;

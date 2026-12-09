@@ -13,7 +13,7 @@ type AgentFollowLatest = {
   following: boolean;
   follow_content: (target: HTMLElement) => void;
   scroll_to_end: (target: HTMLElement) => void;
-  sync_scroll_top: (target: HTMLElement) => void;
+  scroll_to_top: (target: HTMLElement, top: number) => void;
   activate: (target: HTMLElement | null) => void;
   deactivate: () => void;
   handle_scroll: (target: HTMLElement) => boolean;
@@ -28,7 +28,6 @@ export function useAgentFollowLatest(initial_following: boolean): AgentFollowLat
   const following_ref = useRef(initial_following);
   const last_scroll_top_ref = useRef<number | null>(null);
   const pending_follow_frame_ref = useRef<number | null>(null);
-  following_ref.current = following;
 
   /** 归底后记录浏览器实际接受的位置，供滚动方向判断使用。 */
   const write_scroll_end = useCallback((target: HTMLElement): void => {
@@ -64,8 +63,9 @@ export function useAgentFollowLatest(initial_following: boolean): AgentFollowLat
     [clear_pending_follow, write_scroll_end],
   );
 
-  /** 同步程序定位后的滚动位置，避免后续方向判断混入旧基线。 */
-  const sync_scroll_top = useCallback((target: HTMLElement): void => {
+  /** 写入程序定位的滚动高度并同步方向基线，避免后续滚动误判方向。 */
+  const scroll_to_top = useCallback((target: HTMLElement, top: number): void => {
+    target.scrollTop = top;
     last_scroll_top_ref.current = target.scrollTop;
   }, []);
 
@@ -117,7 +117,7 @@ export function useAgentFollowLatest(initial_following: boolean): AgentFollowLat
     following,
     follow_content,
     scroll_to_end,
-    sync_scroll_top,
+    scroll_to_top,
     activate,
     deactivate,
     handle_scroll,

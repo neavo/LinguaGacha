@@ -25,7 +25,7 @@ import {
 const electron_mock = vi.hoisted(() => {
   type IpcEvent = { sender: unknown };
   type IpcListener = (event: IpcEvent, ...args: unknown[]) => unknown;
-  type IpcInvokeHandler = (event: IpcEvent, ...args: unknown[]) => Promise<unknown> | unknown;
+  type IpcInvokeHandler = (event: IpcEvent, ...args: unknown[]) => unknown;
 
   const send_handlers = new Map<string, IpcListener>();
   const invoke_handlers = new Map<string, IpcInvokeHandler>();
@@ -71,7 +71,7 @@ vi.mock("electron", () => {
       },
       handle: (
         channel: string,
-        handler: (event: { sender: unknown }, ...args: unknown[]) => Promise<unknown> | unknown,
+        handler: (event: { sender: unknown }, ...args: unknown[]) => unknown,
       ) => {
         electron_mock.invoke_handlers.set(channel, handler);
       },
@@ -481,7 +481,7 @@ describe("桌面 IPC 宿主", () => {
 async function register_handlers(
   options: {
     trayHost?: import("./desktop-ipc-host").DesktopIpcHandlerOptions["trayHost"];
-    mainWindow?: unknown | null;
+    mainWindow?: unknown;
     logWindowHost?: { toggle: () => void } | null;
     recordRendererDiagnostics?: (sender: unknown, payload: unknown) => void;
     readAppLanguage?: () => Promise<AppLanguage>;

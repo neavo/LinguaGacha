@@ -224,7 +224,7 @@ describe("ProjectWriteStore", () => {
             {
               kind: "translation",
               line: 1,
-              fp: String(project_agent_workspace_prompt("translation", previous)["fp"]),
+              fp: project_agent_workspace_prompt("translation", previous).fp,
               text,
             },
           ],
@@ -907,7 +907,7 @@ describe("ProjectWriteStore", () => {
           {
             kind: "translation",
             line: 4,
-            fp: String(project_agent_workspace_prompt("translation", null)["fp"]),
+            fp: project_agent_workspace_prompt("translation", null).fp,
             text: "翻译正文",
           },
         ],
@@ -1060,7 +1060,7 @@ describe("ProjectWriteStore", () => {
             {
               kind: "translation",
               line: 3,
-              fp: String(project_agent_workspace_prompt("translation", null)["fp"]),
+              fp: project_agent_workspace_prompt("translation", null).fp,
               text: "翻译正文",
             },
           ],
@@ -1104,7 +1104,7 @@ describe("ProjectWriteStore", () => {
           {
             kind: "translation",
             line: 2,
-            fp: String(project_agent_workspace_prompt("translation", null)["fp"]),
+            fp: project_agent_workspace_prompt("translation", null).fp,
             text: "翻译正文",
           },
         ],

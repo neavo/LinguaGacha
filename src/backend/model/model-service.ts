@@ -50,7 +50,12 @@ import {
   type ProviderConfig,
   type ProviderModelConfig,
 } from "../../domain/model";
-import { is_json_record, type JsonRecord, type MutableJsonRecord } from "../../domain/json";
+import {
+  is_json_record,
+  read_json_string,
+  type JsonRecord,
+  type MutableJsonRecord,
+} from "../../domain/json";
 import { ModelTest } from "./model-test";
 import { read_config_provider_records } from "./model-config-resolver";
 import { resolve_app_locale } from "../../domain/app-language";
@@ -308,7 +313,7 @@ export class ModelService {
 
   /** 更新供应商级连接与显示名，协议切换时同步联动旗下所有模型能力与速度档位。 */
   public update_provider(request: JsonRecord): ModelPageSnapshotResponse {
-    const provider_id = String(request["provider_id"] ?? "").trim();
+    const provider_id = read_json_string(request["provider_id"]).trim();
     const patch = request["patch"];
     if (!is_json_record(patch)) {
       fail_validation();
@@ -399,7 +404,7 @@ export class ModelService {
 
   /** 深拷贝用户供应商及旗下全部模型（全部生成新 UUID），插在源供应商紧后一位。 */
   public copy_provider(request: JsonRecord): ModelPageSnapshotResponse {
-    const provider_id = String(request["provider_id"] ?? "").trim();
+    const provider_id = read_json_string(request["provider_id"]).trim();
     const { config, providers } = this.load_setting_with_providers();
     const { index, entry } = this.find_provider_or_raise(providers, provider_id);
     if (entry.rule.group === "llm_preset") {
@@ -426,7 +431,7 @@ export class ModelService {
 
   /** 删除用户供应商（至少保留 1 个用户供应商），并自动修复被级联删除模型的用途槽。 */
   public delete_provider(request: JsonRecord): ModelPageSnapshotResponse {
-    const provider_id = String(request["provider_id"] ?? "").trim();
+    const provider_id = read_json_string(request["provider_id"]).trim();
     const { config, providers } = this.load_setting_with_providers();
     const { index, entry } = this.find_provider_or_raise(providers, provider_id);
     if (entry.rule.group === "llm_preset") {
@@ -450,7 +455,7 @@ export class ModelService {
 
   /** 重置预设供应商连接与默认单模型，并平滑修复指向该预设旧模型的用途槽。 */
   public reset_preset_provider(request: JsonRecord): ModelPageSnapshotResponse {
-    const provider_id = String(request["provider_id"] ?? "").trim();
+    const provider_id = read_json_string(request["provider_id"]).trim();
     const { config, providers } = this.load_setting_with_providers();
     const { index, entry } = this.find_provider_or_raise(providers, provider_id);
     if (entry.rule.group !== "llm_preset") {
@@ -488,7 +493,7 @@ export class ModelService {
     if (!Array.isArray(ordered_ids_raw) || ordered_ids_raw.length === 0) {
       fail_validation();
     }
-    const first_id = String(ordered_ids_raw[0] ?? "").trim();
+    const first_id = read_json_string(ordered_ids_raw[0]).trim();
     if (!first_id) {
       fail_validation();
     }
@@ -544,7 +549,7 @@ export class ModelService {
 
   /** 向指定供应商批量追加 1..N 个模型（自动去重已有项，净新增为空时拒绝）。 */
   public add_provider_models(request: JsonRecord): ModelPageSnapshotResponse {
-    const provider_id = String(request["provider_id"] ?? "").trim();
+    const provider_id = read_json_string(request["provider_id"]).trim();
     const raw_model_ids = request["model_ids"];
     if (!Array.isArray(raw_model_ids) || raw_model_ids.length === 0) {
       fail_validation("model_ids");
@@ -579,8 +584,8 @@ export class ModelService {
 
   /** 更新供应商下单个模型参数（支持全模型修改 `model_id`，校验同供应商唯一性并重算能力）。 */
   public update_provider_model(request: JsonRecord): ModelPageSnapshotResponse {
-    const provider_id = String(request["provider_id"] ?? "").trim();
-    const entry_id = String(request["id"] ?? "").trim();
+    const provider_id = read_json_string(request["provider_id"]).trim();
+    const entry_id = read_json_string(request["id"]).trim();
     const patch = request["patch"];
     if (!is_json_record(patch)) {
       fail_validation();
@@ -702,8 +707,8 @@ export class ModelService {
 
   /** 删除供应商下的单条模型（禁止删最后 1 个，悬空用途槽安全回退）。 */
   public delete_provider_model(request: JsonRecord): ModelPageSnapshotResponse {
-    const provider_id = String(request["provider_id"] ?? "").trim();
-    const entry_id = String(request["id"] ?? "").trim();
+    const provider_id = read_json_string(request["provider_id"]).trim();
+    const entry_id = read_json_string(request["id"]).trim();
     const { config, providers } = this.load_setting_with_providers();
     const { entry: provider_entry } = this.find_provider_or_raise(providers, provider_id);
     const { index: model_index } = this.find_model_in_provider_or_raise(provider_entry, entry_id);
@@ -722,7 +727,7 @@ export class ModelService {
 
   /** 按提交顺序重排指定供应商下的全部模型，要求完整覆盖且无重复。 */
   public reorder_provider_models(request: JsonRecord): ModelPageSnapshotResponse {
-    const provider_id = String(request["provider_id"] ?? "").trim();
+    const provider_id = read_json_string(request["provider_id"]).trim();
     const { config, providers } = this.load_setting_with_providers();
     const { entry: provider_entry } = this.find_provider_or_raise(providers, provider_id);
     provider_entry.models = this.reorder_by_ids(
@@ -737,7 +742,7 @@ export class ModelService {
   /** 组合供应商连接与目标模型配置，按当前目录校正后执行连通测试。 */
   public async test_provider_model(request: JsonRecord): Promise<ModelTestResponse> {
     const { config, provider, rule } = this.read_provider(request);
-    const entry_id = String(request["id"] ?? "").trim();
+    const entry_id = read_json_string(request["id"]).trim();
     const model = provider.models.find((item) => item.id === entry_id);
     if (!model) throw new AppErrors.AppError("model.not_found");
     // 测试前按最新能力目录校正思考等级与容量，确保与正式任务执行口径一致。
@@ -825,9 +830,9 @@ export class ModelService {
   /** 列表与测试请求只解析选定的供应商。 */
   private read_provider(request: JsonRecord) {
     const config = this.app_setting_service.read_setting();
-    const provider_id = String(request["provider_id"] ?? "").trim();
+    const provider_id = read_json_string(request["provider_id"]).trim();
     const record = read_config_provider_records(config).find(
-      (item) => String(item["id"] ?? "").trim() === provider_id,
+      (item) => read_json_string(item["id"]).trim() === provider_id,
     );
     if (!record) throw new AppErrors.AppError("model.not_found");
     const rule = this.providers.resolve(record["provider"]);

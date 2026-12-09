@@ -5,7 +5,11 @@ import {
   normalize_section_revisions,
 } from "@frontend/app/state/desktop-event-payload";
 import type { ProjectChangeEventForState } from "@frontend/app/state/desktop-project-change-types";
-import { summarize_log_error_path, type LogErrorContext } from "@shared/error";
+import {
+  format_diagnostic_value,
+  summarize_log_error_path,
+  type LogErrorContext,
+} from "@shared/error";
 
 type RuntimeProjectDiagnosticsInput = {
   loaded: boolean;
@@ -76,9 +80,9 @@ export function summarize_project_change_payload_for_diagnostics(
   payload: ProjectChangePayloadDiagnosticsInput,
 ): LogErrorContext {
   return {
-    eventId: String(payload.eventId ?? ""),
-    source: String(payload.source ?? ""),
-    projectPath: summarize_log_error_path(String(payload.projectPath ?? "")),
+    eventId: format_diagnostic_value(payload.eventId),
+    source: format_diagnostic_value(payload.source),
+    projectPath: summarize_log_error_path(format_diagnostic_value(payload.projectPath)),
     projectRevision: Number(payload.projectRevision ?? 0),
     updatedSections: normalize_section_array(payload.updatedSections),
     sectionRevisions: normalize_section_revisions(payload.sectionRevisions) ?? {},

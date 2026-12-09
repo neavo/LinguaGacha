@@ -1,6 +1,6 @@
 import path from "node:path";
 
-import type { JsonRecord, JsonValue } from "../../domain/json";
+import { read_json_string, type JsonRecord, type JsonValue } from "../../domain/json";
 import {
   resolve_new_user_preset_file,
   resolve_preset_file,
@@ -113,7 +113,7 @@ export class QualityPromptService {
    * 读取外部提示词文本。
    */
   public read_import_text(request: JsonRecord): JsonRecord {
-    return { text: this.read_text_file(String(request["path"] ?? "")) };
+    return { text: this.read_text_file(read_json_string(request["path"])) };
   }
 
   /**
@@ -122,7 +122,7 @@ export class QualityPromptService {
   public async export(request: JsonRecord): Promise<JsonRecord> {
     const prompt = TRANSLATION_PROMPT;
     const project_path = this.project_path;
-    const output_path = this.ensure_txt_suffix(String(request["path"] ?? ""));
+    const output_path = this.ensure_txt_suffix(read_json_string(request["path"]));
     const text =
       (await this.database.get_rule_text(project_path, prompt.database_type)) ??
       this.get_template({}).template.default_text;
@@ -153,7 +153,7 @@ export class QualityPromptService {
   public read_preset(request: JsonRecord): JsonRecord {
     return {
       text: this.read_text_file(
-        this.resolve_prompt_preset_file(String(request["virtual_id"] ?? "")).file_path,
+        this.resolve_prompt_preset_file(read_json_string(request["virtual_id"])).file_path,
       ),
     };
   }
@@ -162,9 +162,9 @@ export class QualityPromptService {
    * 保存用户提示词预设。
    */
   public save_preset(request: JsonRecord): JsonRecord {
-    const file_path = this.resolve_user_preset_path(String(request["name"] ?? ""));
+    const file_path = this.resolve_user_preset_path(read_json_string(request["name"]));
     this.native_fs.make_dir(path.dirname(file_path));
-    this.native_fs.write_file_sync(file_path, String(request["text"] ?? "").trim());
+    this.native_fs.write_file_sync(file_path, read_json_string(request["text"]).trim());
     return { path: file_path.replace(/\\/g, "/") };
   }
 
@@ -172,11 +172,11 @@ export class QualityPromptService {
    * 重命名用户提示词预设。
    */
   public rename_preset(request: JsonRecord): JsonRecord {
-    const current_file = this.resolve_prompt_preset_file(String(request["virtual_id"] ?? ""));
+    const current_file = this.resolve_prompt_preset_file(read_json_string(request["virtual_id"]));
     if (current_file.source !== "user") {
       throw new AppErrors.AppError("request.validation_failed");
     }
-    const file_path = this.resolve_user_preset_path(String(request["new_name"] ?? ""));
+    const file_path = this.resolve_user_preset_path(read_json_string(request["new_name"]));
     this.native_fs.rename(current_file.file_path, file_path);
     return {
       item: this.build_preset_item("user", path.basename(file_path), path.dirname(file_path)),
@@ -187,7 +187,7 @@ export class QualityPromptService {
    * 删除用户提示词预设。
    */
   public async delete_preset(request: JsonRecord): Promise<JsonRecord> {
-    const preset_file = this.resolve_prompt_preset_file(String(request["virtual_id"] ?? ""));
+    const preset_file = this.resolve_prompt_preset_file(read_json_string(request["virtual_id"]));
     if (preset_file.source !== "user") {
       throw new AppErrors.AppError("request.validation_failed");
     }
