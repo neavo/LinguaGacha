@@ -180,7 +180,7 @@ export async function prepare_book(directory, selected, output, options = {}, co
           if (replacement) {
             replacements.delete(region.regionId);
             region.patch = replacement.patch;
-            region.backgroundColor = replacement.backgroundColor;
+            region.textColor = replacement.textColor;
           } else if (region.patch) {
             members.push(region.patch.path, region.patch.mask);
           }
@@ -267,5 +267,25 @@ export function set_image_font_sizes(directory, fontSizes) {
       else if (size !== undefined) region.fontSize = size;
     }
   }
+  save_book(root, book);
+}
+
+/** 先核对整批文字颜色目标与 RGB 契约，再一次保存清单。 */
+export function set_image_text_colors(directory, textColors) {
+  if (!Array.isArray(textColors)) throw new Error("Invalid image text colors");
+  const root = path.resolve(directory, "package");
+  const { book, records } = read_image_package_manifest(root);
+  const targets = new Map(
+    book.pages.flatMap((page) =>
+      page.regions.map((region) => [page.pageId + "/" + region.regionId, region]),
+    ),
+  );
+  for (const { pageId, regionId, textColor } of textColors) {
+    const key = pageId + "/" + regionId;
+    const region = targets.get(key);
+    if (!targets.delete(key)) throw new Error("Unknown or duplicate image text color target");
+    region.textColor = textColor;
+  }
+  read_image_book(book, records); // 复用包契约校验 RGB 三通道整数范围。
   save_book(root, book);
 }

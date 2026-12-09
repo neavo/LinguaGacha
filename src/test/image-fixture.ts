@@ -35,7 +35,7 @@ export function image_fixture(ids: string[] = ["first", "second"]) {
           box: [0, 0, 1, 1],
         },
         direction: "vertical-rl",
-        backgroundColor: [255, 255, 255],
+        textColor: [0, 0, 0],
       },
     ],
   }));

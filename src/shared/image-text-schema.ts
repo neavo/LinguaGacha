@@ -9,7 +9,7 @@ const REGION = Type.Object(
     size: SIZE,
     distance: Type.String(),
     direction: IMAGE_DIRECTION_SCHEMA,
-    backgroundColor: IMAGE_COLOR_SCHEMA,
+    textColor: IMAGE_COLOR_SCHEMA,
     text: Type.String(),
     fontSize: Type.Optional(IMAGE_FONT_SIZE_SCHEMA),
   },

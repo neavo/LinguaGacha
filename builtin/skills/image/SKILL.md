@@ -204,8 +204,9 @@ const preview = await image.render({
 |已译区域符合「内容取舍」排除类别|非目标区域被误译或误擦除|将对应条目设为 `EXCLUDED` 恢复原图|
 |应译正文或关键线索保持原图未译|无框文字默认 `EXCLUDED`|将对应条目设为 `NONE` 并补译|
 |黄色框标出且图上仍为原文|条目处于待译状态|应译则补齐译文，不应译则设为 `EXCLUDED`|
-|红色框保留原图且报告提示 `layout_no_fit`|排版放不下（字数过多、断行不当或字号过大）|按「字号与排版微调」调整断行、精简译文或试排字号；复杂连体气泡转分格|
-|字号明显偏大／偏小，或断行、错顶异常|自动排版与气泡形状不匹配|按「字号与排版微调」调整断行、译文或固定字号|
+|红色框保留原图且报告提示 `layout_no_fit`|排版放不下（字数过多、断行不当或字号过大）|按「字号、排版与字色微调」调整断行、精简译文或试排字号；复杂连体气泡转分格|
+|字号明显偏大／偏小，或断行、错顶异常|自动排版与气泡形状不匹配|按「字号、排版与字色微调」调整断行、译文或固定字号|
+|译文字色与原图明显冲突（如强光晕误取描边色或双态按钮图）|自动取色受强光晕、复杂纹理或多色并存干扰|常规区域已自动同步原文文字颜色，仅明显失真时按「字号、排版与字色微调」修正字色|
 |无框文字外框覆盖插图或其他图面|外框圈入非文本区域|不应译则设为 `EXCLUDED`；确需翻译则收紧 `layout-areas/<pageId>/<regionId>.png` 掩码，重封包替换资产|
 |消字处有原字残留、网点破损、明显涂抹，或报告提示 `erase_failed`|背景复杂导致消字效果差|按「补做轮廓填字与封包」，用 `prepareAndPack`（带 `update`）补做消字|
 |多气泡或跨分镜区域被合排（挤在一侧、穿腰长条或跨框线）|区域未分格排版|按「已知格界的气泡拆合」或「重新划分格界与封包」拆格后补译|
@@ -253,17 +254,18 @@ const result = await image.repartitionAndPack(
 目视发现残字、补丁破损或报告 `erase_failed` 时，作为降级措施用笔画周围背景色填补（网点与纹理处需复核接缝）：
 
 1. 复用同次扫描，将目标标记为 `{ pageId, regionId, contour: true }`。
-2. 调用 `image.prepareAndPack`，将最新成功的准备目录传给 `update` 以沿用已有排版掩码（遇排版或字号问题转入「字号与排版微调」）。
+2. 调用 `image.prepareAndPack`，将最新成功的准备目录传给 `update` 以沿用已有排版掩码（遇排版或字号问题转入「字号、排版与字色微调」）。
 3. 通过 `files.replaces` 替换资产并选页复核。
 
-### 4. 字号与排版微调
+### 4. 字号、排版与字色微调
 
-1. 先调整显式换行或精简译文，选页复核。
-2. 以 `report.json` 中的 `fontSize` 为基准，在 `image.render` 中传入 `pageIds` 与 `fontSizes`（原图像素整数 `>= 4`，`null` 恢复自动）批量试排预览，不改动工程与资产。
-3. 满意后固化到准备目录并重封包替换：
+- **排版与字号**：先调整显式换行或精简译文并选页复核；仍需固定字号时，以 `report.json` 的 `fontSize` 为基准，在 `image.render` 中传入 `pageIds` 与 `fontSizes`（原图像素整数 `>= 4`，`null` 恢复自动）批量试排，满意后用 `image.setFontSizes` 固化到准备目录。
+- **字色修正**：准备阶段已自动同步原文文字颜色，仅在强光晕误取描边色或双态按钮图等明显失真场景下，用 `image.setTextColors` 指定 RGB 整数三元组（`[r, g, b]`）修正。
+- 固化修改后重封包，按 `files.replaces` 替换资产并选页复核：
 
 ```js
 image.setFontSizes(preparedDir, [{ pageId, regionId, fontSize: 18 }]);
+image.setTextColors(preparedDir, [{ pageId, regionId, textColor: [255, 162, 0] }]);
 await image.pack(preparedDir, 'work/image/book.image');
 ```
 

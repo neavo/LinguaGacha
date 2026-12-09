@@ -1,5 +1,5 @@
 import {
-  image_text_color,
+  image_text_stroke_color,
   image_text_stroke_width,
   type ImageTextPage,
   type ImageTextRect,
@@ -125,8 +125,9 @@ export function mount_sheet(sheetIndex: number): void {
   for (const { pageIndex, region, planned, rect } of sheet.items) {
     const [x, y, width, height] = rect;
     const vertical = planned.direction === "vertical-rl";
-    const ink = image_text_color(region.backgroundColor);
-    const stroke = ink === "black" ? "white" : "black";
+    const [r, g, b] = region.textColor;
+    const ink = `rgb(${r} ${g} ${b})`;
+    const stroke = image_text_stroke_color(region.textColor);
     const strokeWidth = image_text_stroke_width(planned.fontSize);
 
     const cell = document.createElement("div");

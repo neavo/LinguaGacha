@@ -90,7 +90,7 @@ function make_region(
     regionId: "r1",
     text,
     direction,
-    backgroundColor: [255, 255, 255],
+    textColor: [0, 0, 0],
     size: [width, height],
     distance: "",
     ...(fontSize === undefined ? {} : { fontSize }),

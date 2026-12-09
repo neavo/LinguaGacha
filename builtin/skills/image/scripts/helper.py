@@ -734,15 +734,20 @@ def _prepare_group(
         blocks.append((candidate, pick, box, local, area))
     if not blocks:
         return
-    mode, color, target, opaque_only = fill.analyze_background(
-        image, selection, occupied
-    )
+    mode, target, opaque_only = fill.analyze_background(image, selection, occupied)
     stroke_image = inference[group]
     use_fill = mode == "fill"
     if opaque_only:
         opaque = image[:, :, 3] == 255
-    dark_background = (
-        cv2.cvtColor(np.uint8([[color[::-1]]]), cv2.COLOR_BGR2GRAY)[0, 0] < 128
+    dark_background = False if target is None else fill.median_luma(target[:3]) < 128
+    # 汇总同组 OCR 字框，确保各区域外环背景采样避开相邻行文字。
+    all_boxes = _box_mask(
+        shape,
+        [
+            np.asarray(line["box"], np.int32) - np.array([left, top], np.int32)
+            for candidate in candidates
+            for line in candidate["lines"]
+        ],
     )
     masks = {}
     automatic = np.zeros(shape, np.uint8)  # 同组共用一次自动填色或 LaMa 修复。
@@ -807,7 +812,6 @@ def _prepare_group(
     part_records = []
     for candidate, pick, box, _, area in blocks:
         rid = candidate["regionId"]
-        background_color = color
         patch = None
         if rid in masks:
             mask, method = masks[rid]
@@ -817,10 +821,6 @@ def _prepare_group(
                     image, mask, occupied, target, opaque_only=opaque_only
                 )
                 repaired[mask > 0] = sampled
-                if (
-                    image.shape[2] == 3 or opaque_only
-                ):  # 半透明底沿用按原字反推的参考色。
-                    background_color = sampled[:3][::-1].tolist()
             patch = _save_patch(
                 output,
                 page_id,
@@ -831,12 +831,22 @@ def _prepare_group(
                 origin,
                 omit_unchanged=method == "lama",
             )
+        text_color = fill.sample_text_color(
+            image,
+            area,
+            candidate["lines"],
+            origin,
+            all_boxes,
+            mode=mode,
+            target=target,
+            opaque_only=opaque_only,
+        )
         x, y, w, h = box
         region = dict(
             regionId=rid,
             kind=candidate["kind"],
             direction=candidate["direction"],
-            backgroundColor=background_color,
+            textColor=text_color,
             box=[left + x, top + y, w, h],
             patch=patch,
         )
@@ -853,13 +863,23 @@ def _prepare_group(
         part_ids = [record["regionId"] for record in part_records]
         whole_id = candidates[0]["group"]
         lines = [line for candidate in candidates for line in candidate["lines"]]
+        whole_color = fill.sample_text_color(
+            image,
+            selection,
+            lines,
+            origin,
+            all_boxes,
+            mode=mode,
+            target=target,
+            opaque_only=opaque_only,
+        )
         x, y, w, h = _box_union([block[2] for block in blocks])
         yield (
             dict(
                 regionId=whole_id,
                 kind="bubble",
                 direction=text_direction(lines),
-                backgroundColor=color,
+                textColor=whole_color,
                 box=[left + x, top + y, w, h],
                 patch=None,
                 parts=part_ids,
@@ -1138,7 +1158,9 @@ def prepare(args, channel):
             )
         ]
         # 气泡具有明确物理边界，先于无框区域占位写入 writing，输出仍按原阅读顺序回填。
-        grouped.sort(key=lambda item: (0 if item[2][0]["kind"] == "bubble" else 1, item[0]))
+        grouped.sort(
+            key=lambda item: (0 if item[2][0]["kind"] == "bubble" else 1, item[0])
+        )
         ordered_outputs = [[] for _ in grouped]
         for order, group_id, group in grouped:
             if repairing and group_id != target["group"]:
@@ -1368,7 +1390,9 @@ def split_bubble(selection, members, direction):
         cv2.fillConvexPoly(support, points.astype(np.int32), 1)
         supports.append(support != 0)
 
-    choices = [components]  # 入口已剥离孤立毛刺；若含多个独立主体则直接以其作为初始分格。
+    choices = [
+        components
+    ]  # 入口已剥离孤立毛刺；若含多个独立主体则直接以其作为初始分格。
     seen = set()
     best, best_key = None, None
     if len(components) >= 2:
@@ -1468,7 +1492,7 @@ def _write_text_layout(root, job, maximum_bytes):
                 target,
                 size=[w, h],
                 direction=region["direction"],
-                backgroundColor=region["backgroundColor"],
+                textColor=region["textColor"],
                 distance=_distance_field(crop),
             )
         )
@@ -1549,7 +1573,9 @@ def _compose_text(result, layers_path, root, sheets):
         rx, ry, rw, rh = paint["rect"]
         # 拦截负坐标防回绕；通道数、尺寸与右/下越界由 _layer_destination 统一校验。
         overlay = (
-            None if sheet is None or min(rx, ry) < 0 else sheet[ry : ry + rh, rx : rx + rw]
+            None
+            if sheet is None or min(rx, ry) < 0
+            else sheet[ry : ry + rh, rx : rx + rw]
         )
         _apply_overlay(result, overlay, paint["box"])
 
