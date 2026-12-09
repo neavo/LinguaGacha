@@ -7,6 +7,7 @@
   --agent-composer-padding-inline-end: 6px;
 
   position: relative;
+  isolation: isolate; /* 收敛页内层级，避免与工作区顶栏及右侧工具栏串层。 */
   box-sizing: border-box;
   display: flex;
   width: 100%;
@@ -19,6 +20,7 @@
 }
 
 .agent-page__conversation {
+  isolation: isolate; /* 隔离正文与第三方 Markdown 控件的内部层级，避免压过前景桌宠。 */
   box-sizing: border-box;
   display: flex;
   width: 100%;
@@ -689,8 +691,6 @@
 
 .agent-page__status-zone {
   position: relative;
-  z-index: 2;
-  pointer-events: none;
   --agent-status-row-height: 28px;
   /* 对称侧轨为跟随按钮保留间隔，并让队列相对输入器保持居中。 */
   --agent-status-side-rail: 36px;
@@ -698,19 +698,12 @@
 
   display: flex;
   flex-direction: column;
-  container-type: inline-size;
   gap: 8px;
   min-height: var(--agent-status-row-height);
 }
 
-/* 状态区空白透传鼠标事件给下方桌宠，仅真实业务控件保留优先响应。 */
-.agent-page__status-zone > * {
-  pointer-events: auto;
-}
-
 .agent-page__operation-zone {
   position: relative;
-  container-type: inline-size;
   margin-top: 8px;
 }
 
@@ -761,13 +754,11 @@
   grid-template-columns: var(--agent-status-side-rail) minmax(0, 1fr) var(--agent-status-side-rail);
   align-items: center;
   column-gap: 8px;
-  pointer-events: none;
 }
 
 .agent-page__status-queue-row > .agent-input-queue {
   grid-column: 2;
   min-width: 0;
-  pointer-events: auto;
 }
 
 .agent-input-queue__item:not(.agent-input-queue__item--editing):hover,
@@ -1670,7 +1661,7 @@ button.agent-mention-token {
   top: max(120px, 40%);
   /* 贴齐工作区左缘，避开左侧栏拖拽热区且不随宽态阅读栏留白移动。 */
   left: 8px;
-  z-index: 10;
+  z-index: 1; /* 位于消息流之上、前景桌宠之下。 */
   display: flex;
   flex-direction: column;
   align-items: center;

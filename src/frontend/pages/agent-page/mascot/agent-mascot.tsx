@@ -488,10 +488,9 @@ export function AgentMascot(props: AgentMascotProps): JSX.Element {
     attention: props.attention,
     has_error: props.has_error,
   };
-  const elevated = airborne.mode !== "grounded";
   const pose: MascotPose = resolve_mascot_pose(
     signals,
-    { ...interaction_ref.current, dragging: elevated },
+    { ...interaction_ref.current, dragging: airborne.mode !== "grounded" },
     now,
   );
   const show_star =
@@ -506,7 +505,6 @@ export function AgentMascot(props: AgentMascotProps): JSX.Element {
     speech: interaction_ref.current.speech,
     show_star,
     active_tip,
-    elevated,
     now,
   });
   const tip_paused = bubble?.kind === "tip" && tip_hovered; // 小 Tip 被高优先级气泡顶掉时不冻结倒计时
@@ -584,7 +582,7 @@ export function AgentMascot(props: AgentMascotProps): JSX.Element {
   const max_left = Math.max(0, rail_width - MASCOT_CANVAS_CSS_SIZE);
   const base_left = Math.round(clamp_x_ratio(x_ratio) * max_left);
   const stroll_offset =
-    pose === "stroll" && !elevated && !reduced_motion
+    pose === "stroll" && !reduced_motion
       ? resolve_stroll_offset_px(Math.max(0, now - interaction_ref.current.last_active_at))
       : 0;
   const effective_left =
@@ -746,7 +744,6 @@ export function AgentMascot(props: AgentMascotProps): JSX.Element {
         ref={rail_ref}
         className="agent-mascot-rail"
         data-docked={props.has_queue && dock_lift_px > 0 ? "queue" : undefined}
-        data-elevated={elevated || undefined}
         style={rail_style}
       >
         {bubble !== null ? (

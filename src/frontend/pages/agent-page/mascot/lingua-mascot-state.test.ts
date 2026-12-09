@@ -176,12 +176,11 @@ describe("lingua-mascot-state", () => {
 
     expect(
       resolve_mascot_bubble({
-        pose: "happy",
+        pose: "dragging",
         interaction: { celebrating: true, happy_until: 0 },
         speech: celebrate_speech,
         show_star: true,
         active_tip: tip_a,
-        elevated: true,
         now,
       }),
     ).toBeNull();
@@ -192,7 +191,6 @@ describe("lingua-mascot-state", () => {
         speech: celebrate_speech,
         show_star: true,
         active_tip: tip_a,
-        elevated: false,
         now,
       }),
     ).toEqual({ kind: "star", speech_key: first_speech });
@@ -203,7 +201,6 @@ describe("lingua-mascot-state", () => {
         speech: pout_speech,
         show_star: true,
         active_tip: tip_a,
-        elevated: false,
         now,
       }),
     ).toEqual({ kind: "speech", speech_key: first_speech });
@@ -214,7 +211,6 @@ describe("lingua-mascot-state", () => {
         speech: bump_speech,
         show_star: true,
         active_tip: tip_a,
-        elevated: false,
         now,
       }),
     ).toEqual({ kind: "speech", speech_key: bump_key });
@@ -225,7 +221,6 @@ describe("lingua-mascot-state", () => {
         speech: pout_speech,
         show_star: true,
         active_tip: tip_a,
-        elevated: false,
         now,
       }),
     ).toEqual({ kind: "star", speech_key: null });
@@ -236,7 +231,6 @@ describe("lingua-mascot-state", () => {
         speech: null,
         show_star: false,
         active_tip: tip_a,
-        elevated: false,
         now,
       }),
     ).toEqual({ kind: "tip", tip: tip_a });
@@ -247,7 +241,6 @@ describe("lingua-mascot-state", () => {
         speech: celebrate_speech,
         show_star: false,
         active_tip: null,
-        elevated: false,
         now,
       }),
     ).toBeNull();

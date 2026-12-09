@@ -307,7 +307,7 @@ describe("AgentMascot", () => {
         dispatch_primary_pointer(mascot, "pointermove", { clientX: 80, clientY: 420 });
         dispatch_primary_pointer(mascot, "pointerup", { clientX: 80, clientY: 420 });
       });
-      expect(rail.dataset.elevated).toBeUndefined();
+      expect(mascot.dataset.pose).toBe("idle");
       expect(page.querySelector(".agent-mascot-bubble")).toBeNull();
 
       // 2. 先拖到横轨内侧停稳，再向左用力横甩撞左侧壁反弹（缩放后 vx ≈ -812 px/s）：不晕但弹轻撞台词。
@@ -323,13 +323,11 @@ describe("AgentMascot", () => {
         dispatch_primary_pointer(mascot, "pointermove", { clientX: 50, clientY: 420 });
         dispatch_primary_pointer(mascot, "pointerup", { clientX: 50, clientY: 420 });
       });
-      expect(rail.dataset.elevated).toBe("true");
       expect(mascot.dataset.pose).toBe("dragging");
 
       act(() => {
         vi.advanceTimersByTime(1_000);
       });
-      expect(rail.dataset.elevated).toBeUndefined();
       expect(mascot.dataset.pose).toBe("pout");
       expect(page.querySelector(".agent-mascot-bubble__line")?.textContent).toBeTruthy();
 
