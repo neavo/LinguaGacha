@@ -239,7 +239,7 @@ it("停止绘字脚本时向宿主传递取消并等待窗口收尾", async () =
     import assert from 'node:assert/strict';
     import { writeFile } from 'node:fs/promises';
     const file = 'work/lettering.json';
-    const region = { regionId: 'r1', size: [64,76], distance: Buffer.alloc(64*76*4).toString('base64'), direction: 'vertical-rl', backgroundColor: [255,255,255], text: '译文', fontSize: 20 };
+    const region = { regionId: 'r1', kind: 'bubble', size: [64,76], distance: Buffer.alloc(64*76*4).toString('base64'), direction: 'vertical-rl', textColor: [0,0,0], text: '译文', fontSize: 20 };
     await writeFile(file, JSON.stringify([{...region, fontSize:3}]));
     await assert.rejects(render_image_text([file]), /Invalid workspace render_image_text request/);
     await assert.rejects(render_image_text(['package.json']), /outside the workspace/);

@@ -581,6 +581,7 @@ it.skipIf(process.platform !== "win32")(
         <script type="module">
           import '/src/frontend/index.css';
           import '/src/frontend/app/shell/app-titlebar.css';
+          import '/src/frontend/app/feedback/desktop-toaster.css';
           import { APP_MENU_POSITIONER_CLASS_NAME } from '/src/frontend/widgets/app-menu.ts';
           window.menuClass = APP_MENU_POSITIONER_CLASS_NAME;
         </script>
