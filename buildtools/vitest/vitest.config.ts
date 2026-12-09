@@ -1,23 +1,12 @@
+import os from "node:os";
 import { defineConfig } from "vitest/config";
 
 import { image_text_renderer_plugin } from "../vite/image-text-renderer-plugin.js";
 import { pi_model_data_generated_at } from "../vite/pi-model-data.js";
 import { frontend_resolve_alias } from "../vite/project-paths.js";
 
-// 部署资源与真实宿主测试统一在普通测试结束后运行，避免进程启动与批量编译争抢资源。
-const INTEGRATION_TESTS = [
-  "src/backend/agent/npm/index.test.ts",
-  "src/backend/agent/workspace/runtime/bootstrap.test.ts",
-  "src/backend/agent/workspace/runtime/module-resolution.test.ts",
-  "src/backend/file/shared/javascript.test.ts",
-  "src/backend/file/rpgmaker-rgss/ruby.test.ts",
-  "src/backend/file/shared/game/prepare-worker.test.ts",
-  "src/gui/shell/desktop-update-service.test.ts",
-  "src/native/pdf-host.test.ts",
-  "src/native/image-text-host.test.ts",
-  "src/native/app-locale.test.ts",
-  "src/native/native-fs.test.ts",
-];
+const INTEGRATION_TEST_PATTERN = "src/**/*.integration.test.{ts,tsx}"; // 真实 Electron 宿主或部署资源测试统一按后缀路由
+const INTEGRATION_MAX_WORKERS = Math.min(4, Math.max(2, Math.floor(os.availableParallelism() / 4))); // 限制集成并发数（2~4），防 Electron 启动争抢 CPU/磁盘
 
 export default defineConfig({
   define: {
@@ -44,7 +33,7 @@ export default defineConfig({
           exclude: [
             "src/frontend/**/*.test.{ts,tsx}",
             "src/gui/preload/**/*.test.{ts,tsx}",
-            ...INTEGRATION_TESTS,
+            INTEGRATION_TEST_PATTERN,
           ],
         },
       },
@@ -53,8 +42,10 @@ export default defineConfig({
           name: "integration",
           environment: "node",
           globalSetup: ["./buildtools/vitest/global-setup.mjs"],
-          include: INTEGRATION_TESTS,
-          sequence: { groupOrder: 1 }, // 宿主进程和环境初始化独占一个阶段，避免与普通测试争抢资源。
+          include: [INTEGRATION_TEST_PATTERN],
+          // 真实 Electron 宿主与部署资源测试独占后置阶段并限制并发，避免与单测或实例间互抢 CPU 与磁盘。
+          sequence: { groupOrder: 1 },
+          maxWorkers: INTEGRATION_MAX_WORKERS,
           testTimeout: 30_000, // 晚于工作区执行的 15 秒取消信号，留出进程和租约收尾时间。
         },
       },
@@ -65,6 +56,7 @@ export default defineConfig({
           pool: "vmForks", // 逐文件 VM 隔离并复用依赖加载，降低 DOM 测试的启动成本。
           setupFiles: ["./src/test/renderer-setup.ts"],
           include: ["src/frontend/**/*.test.{ts,tsx}", "src/gui/preload/**/*.test.{ts,tsx}"],
+          exclude: [INTEGRATION_TEST_PATTERN],
           deps: {
             optimizer: {
               client: {

@@ -1,6 +1,11 @@
 import path from "node:path";
 
-import { is_test_file, is_typescript_source, index_source_module_paths } from "./core.mjs";
+import {
+  find_pattern_errors,
+  is_test_file,
+  is_typescript_source,
+  index_source_module_paths,
+} from "./core.mjs";
 
 const HOST_MODULES = new Set([
   "fs",
@@ -113,6 +118,40 @@ export function create_shared_boundary_rules() {
           }
         }
         if (source_files.has(entry)) visit(entry);
+        return errors;
+      },
+    },
+    {
+      name: "集成测试归属",
+      /** 真实 Electron 宿主或部署资源测试须命名为 *.integration.test.ts，避免混入普通并发阶段。 */
+      check(context) {
+        const electron_fixture = path.join(context.project_root, "src/test/electron-fixture"); // 统一 Electron 集成探针入口
+        const direct_electron_pattern =
+          /\b(?:createRequire\([^)]*\)|require)\(\s*["']electron["']\s*\)|\bLINGUAGACHA_TEST_(?:ELECTRON|RESOURCES)\b/gu; // 绕过夹具直启 Electron 或引用发行资源的模式
+        const errors = [];
+        for (const file of context.files.filter(
+          (file) => is_typescript_source(file) && is_test_file(file),
+        )) {
+          const relative_path = context.relative_path(file);
+          if (/\.integration\.test\.tsx?$/u.test(relative_path)) continue;
+          for (const entry of context.read_imports(file)) {
+            if (context.resolve_import(file, entry.specifier) === electron_fixture) {
+              errors.push({
+                relative_path,
+                line: entry.line,
+                message: "使用真实 Electron 宿主的测试必须命名为 *.integration.test.ts",
+              });
+            }
+          }
+          for (const error of find_pattern_errors(
+            context.read_file(file),
+            direct_electron_pattern,
+            () =>
+              "真实 Electron 宿主或发行资源测试必须命名为 *.integration.test.ts 并通过 src/test/electron-fixture.ts 启动",
+          )) {
+            errors.push({ relative_path, ...error });
+          }
+        }
         return errors;
       },
     },

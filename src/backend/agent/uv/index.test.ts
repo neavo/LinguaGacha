@@ -167,3 +167,11 @@ it("只给取包命令补默认索引，显式来源、本地操作与程序参�
   expect(await index(["sync"])).toBe(UV_INDEXES.official);
   expect(call).toHaveBeenCalledWith({ kind: "resolve_package_source" });
 });
+
+it("uv.missing 纯只读检查依赖，不创建工程目录、不抢锁且不启动进程", async () => {
+  const uv = await load_uv();
+  expect(uv.missing(["numpy==2.5.5"])).toEqual(["numpy==2.5.5"]);
+  expect(fs.existsSync(uv.directory)).toBe(false);
+  expect(call).not.toHaveBeenCalled();
+  expect(spawn).not.toHaveBeenCalled();
+});

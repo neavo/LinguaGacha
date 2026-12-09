@@ -1,32 +1,20 @@
-import { execFile } from "node:child_process";
-import { promisify } from "node:util";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { createRequire } from "node:module";
 import { pathToFileURL } from "node:url";
-import { build } from "vite";
 import { expect, inject, it } from "vitest";
 import { image_text_renderer_plugin } from "../../buildtools/vite/image-text-renderer-plugin";
+import { bundle_electron_modules, run_electron_app } from "../test/electron-fixture";
 
 it("真实 Chromium 保持排版、像素门禁和取消回收", async () => {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), "lg-image-text-host-"));
   try {
-    await build({
-      configFile: false,
-      logLevel: "silent",
+    await bundle_electron_modules({
+      entry: path.resolve("src/native/image-text-host.ts"),
+      outDir: path.join(directory, "bundle"),
+      fileName: "host.mjs",
       publicDir: false,
       plugins: [image_text_renderer_plugin()],
-      build: {
-        outDir: path.join(directory, "bundle"),
-        minify: false,
-        lib: {
-          entry: path.resolve("src/native/image-text-host.ts"),
-          formats: ["es"],
-          fileName: () => "host.mjs",
-        },
-        rolldownOptions: { external: ["electron", /^node:/u], platform: "node" },
-      },
     });
     const report = process.env.LINGUAGACHA_IMAGE_TEXT_QA_DIR;
     if (report) await fs.mkdir(report, { recursive: true });
@@ -38,8 +26,6 @@ it("真实 Chromium 保持排版、像素门禁和取消回收", async () => {
       import fs from 'node:fs/promises';
       import assert from 'node:assert/strict';
       import { create_image_text_host } from ${JSON.stringify(pathToFileURL(path.join(directory, "bundle/host.mjs")).href)};
-      app.setPath('userData', ${JSON.stringify(path.join(directory, "user-data"))});
-      app.commandLine.appendSwitch('disable-gpu');
       void (async () => {
         await app.whenReady(); app.on('window-all-closed', () => {});
         const host = create_image_text_host(${JSON.stringify({
@@ -287,20 +273,9 @@ it("真实 Chromium 保持排版、像素门禁和取消回收", async () => {
       })();
     `,
     );
-    const environment: NodeJS.ProcessEnv = { ...process.env, NODE_OPTIONS: "" };
-    delete environment.ELECTRON_RUN_AS_NODE;
-    const result = await promisify(execFile)(
-      createRequire(import.meta.url)("electron") as string,
-      [entry],
-      {
-        windowsHide: true,
-        timeout: 240_000,
-        env: environment,
-        maxBuffer: 2 * 1024 * 1024,
-      },
-    );
+    const result = await run_electron_app(entry, [], { timeout: 120_000 });
     expect(result.stdout).toContain("IMAGE_TEXT_HOST_OK");
   } finally {
     await fs.rm(directory, { recursive: true, force: true });
   }
-}, 250_000);
+}, 150_000);

@@ -26,22 +26,27 @@ description: 翻译、审校、分析、修改独立图片、漫画、用户指�
 
 ## 环境与设备
 
-常规入口统一从 `read_skill` 返回的 `base_url` 动态导入 `scripts/image.mjs`：
+常规入口统一从 `read_skill` 返回的 `base_url` 动态导入 `scripts/image.mjs`。任何阶段首次使用推理前，先在独立调用中核对依赖与模型缺口：
 
 ```js
 import { npm } from '@lg/npm';
 import { uv } from '@lg/uv';
 
 const image = await import(new URL('scripts/image.mjs', base_url).href);
-const missing = image.missing_models();
-if (missing.length) {
-  await npm.run(['install', '--save-exact', ...image.NPM_DEPENDENCIES]);
-  await uv.run(['add', ...image.PIP_DEPENDENCIES]);
-  await image.prepare_models();
-}
+console.log({
+  missingNpm: npm.missing(image.NPM_DEPENDENCIES),
+  missingPip: uv.missing(image.PIP_DEPENDENCIES),
+  missingModels: image.missing_models(),
+});
 ```
 
-- `image.missing_models()` 返回缺失的资源标识数组；存在缺口时，先告知用户「首次使用需要下载约 300 MB 的依赖与模型，后续重复使用」，再安装共享依赖并调用 `image.prepare_models()`。准备失败时如实报告实际错误。
+1. **跳过或告知**：三项均为空时直接进入后续步骤；存在缺口时先告知用户（含模型缺口说明「首次使用需要下载约 300 MB 的依赖与模型，后续重复使用」；仅依赖缺口说明将按清单更新共享依赖）。
+2. **按缺口补齐**：在独立调用中仅补齐存在缺口的项（忽略 npm 拦截 `onnxruntime-node` 安装脚本的警告，不要批准；准备失败时如实报告实际错误）：
+   - npm：`await npm.run(['install', '--save-exact', ...missingNpm])`
+   - Python：`await uv.run(['add', ...missingPip])`
+   - 模型：`await image.prepare_models()`
+3. **跨调用生效**：安装或升级依赖后，在**下一次** `workspace_run` 调用中再运行推理脚本。
+
 - **设备与降级**：默认使用 GPU，技能脚本内部管理共享 `gpu` 租约（同一资源不可重入，调用方不要重复申请）：
   - 多工程并发使用 GPU 时会排队等待租约，期间可能较久无输出；排队等待或超时不属于脚本卡死或 `DeviceFailure`，不得因此切到 CPU。
   - 仅真实捕获 `image.DeviceFailure` 时，告知用户切换至 CPU，改用 CPU 重试失败步骤，且本次任务后续统一使用 CPU（其他异常原样抛出）：

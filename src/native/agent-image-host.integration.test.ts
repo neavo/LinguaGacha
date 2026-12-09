@@ -1,33 +1,20 @@
-import { execFile } from "node:child_process";
-import { promisify } from "node:util";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { createRequire } from "node:module";
 import { pathToFileURL } from "node:url";
-import { build } from "vite";
 import { expect, it } from "vitest";
 import { AGENT_IMAGE_MAX_EDGE } from "../shared/agent-image";
+import { bundle_electron_modules, run_electron_app } from "../test/electron-fixture";
 
 it("真实 Chromium 常驻热窗口转换、缩小、透明度、规范字节复用、取消重建与 dispose 释放", async () => {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), "linguagacha-image-"));
   try {
-    await build({
-      configFile: false,
-      logLevel: "silent",
-      build: {
-        outDir: path.join(directory, "bundle"),
-        lib: {
-          entry: {
-            host: path.resolve("src/native/agent-image-host.ts"),
-            service: path.resolve("src/backend/agent/agent-image-service.ts"),
-          },
-          formats: ["es"],
-          fileName: (_format, name) => `${name}.mjs`,
-        },
-        rolldownOptions: { external: ["electron", /^node:/u], platform: "node" },
-        minify: false,
+    await bundle_electron_modules({
+      entry: {
+        host: path.resolve("src/native/agent-image-host.ts"),
+        service: path.resolve("src/backend/agent/agent-image-service.ts"),
       },
+      outDir: path.join(directory, "bundle"),
     });
     const entry = path.join(directory, "main.mjs");
     await fs.writeFile(
@@ -37,7 +24,6 @@ it("真实 Chromium 常驻热窗口转换、缩小、透明度、规范字节复
       import assert from 'node:assert/strict';
       import { create_agent_image_host } from ${JSON.stringify(pathToFileURL(path.join(directory, "bundle/host.mjs")).href)};
       import { AgentImageService, AGENT_IMAGE_POLICY } from ${JSON.stringify(pathToFileURL(path.join(directory, "bundle/service.mjs")).href)};
-      app.commandLine.appendSwitch('disable-gpu');
       app.on('window-all-closed', () => {});
       void (async () => {
         await app.whenReady();
@@ -120,19 +106,9 @@ it("真实 Chromium 常驻热窗口转换、缩小、透明度、规范字节复
       })();
     `,
     );
-    const environment: NodeJS.ProcessEnv = { ...process.env, NODE_OPTIONS: "" };
-    delete environment.ELECTRON_RUN_AS_NODE;
-    const electron =
-      process.env.LINGUAGACHA_TEST_ELECTRON ??
-      (createRequire(import.meta.url)("electron") as string);
-    const result = await promisify(execFile)(electron, [entry], {
-      windowsHide: true,
-      timeout: 60_000,
-      env: environment,
-      maxBuffer: 2 * 1024 * 1024,
-    });
+    const result = await run_electron_app(entry);
     expect(result.stdout).toContain("IMAGE_HOST_OK");
   } finally {
     await fs.rm(directory, { recursive: true, force: true });
   }
-}, 90_000);
+});

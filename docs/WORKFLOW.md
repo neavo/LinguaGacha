@@ -129,11 +129,11 @@ Markdown 与 YAML 使用文本或元数据检查，项目格式化脚本不处�
 
 [vitest.config.ts](../buildtools/vitest/vitest.config.ts) 划分三个项目：
 
-- `node`：后端、CLI、共享逻辑和 Electron main。
-- `integration`：消费完整部署工作区或启动真实 Electron 宿主的测试，文件清单由 Vitest 配置维护。
+- `node`：后端、CLI、共享逻辑和 Electron main 的普通 `*.test.ts`。
+- `integration`：消费完整部署工作区或启动真实 Electron 宿主的 `*.integration.test.ts`，在普通测试完成后限流并发运行；真实 Electron 探针统一经 [electron-fixture.ts](../src/test/electron-fixture.ts) 启动与隔离缓存。
 - `renderer`：前端与 preload 桥接，使用 `jsdom` 和 renderer 初始化。
 
-测试入口自动准备所需资源。`integration` 在普通测试完成后并发运行。
+测试入口自动准备所需资源。`npm run check` 会拦截混入普通 `*.test.ts` 的真实 Electron 宿主测试。
 
 ```powershell
 npm test -- --project node <测试文件路径...>
@@ -149,11 +149,11 @@ npm test -- --project renderer <测试文件路径...>
 
 GUI、preload、native 或 Backend Runtime worker 变化时，先运行相关目标测试。
 
-- 应用代理变化：运行 [app-proxy.test.ts](../src/native/app-proxy.test.ts)。它用真实 Electron 与本地代理验证 Chromium 和 Undici 的路由及传输。
-- 语言资源或启动语言变化：运行 [app-locale.test.ts](../src/native/app-locale.test.ts) 的真实 Electron 测试。
+- 应用代理变化：运行 [app-proxy.integration.test.ts](../src/native/app-proxy.integration.test.ts)。它用真实 Electron 与本地代理验证 Chromium 和 Undici 的路由及传输。
+- 语言资源或启动语言变化：运行 [app-locale.integration.test.ts](../src/native/app-locale.integration.test.ts) 的真实 Electron 测试。
 - 共享资源或生命周期变化：运行 `BackendResources` 与 `GuiBackendBootstrap` 的真实集成测试。
-- 文件删除或清理变化：运行 `src/native/native-fs.test.ts` 与调用者测试。前者在 Windows 用真实 Electron 验证只读文件与目录删除。
-- 用户文件语义变化：运行 `src/native/native-fs.test.ts`。它在 Electron 主进程、后端线程与 `ELECTRON_RUN_AS_NODE` 中验证 ASAR 档案按普通文件处理。普通 Node 测试不识别 ASAR。
+- 文件删除或清理变化：运行 `src/native/native-fs.integration.test.ts` 与调用者测试。前者在 Windows 用真实 Electron 验证只读文件与目录删除。
+- 用户文件语义变化：运行 `src/native/native-fs.integration.test.ts`。它在 Electron 主进程、后端线程与 `ELECTRON_RUN_AS_NODE` 中验证 ASAR 档案按普通文件处理。普通 Node 测试不识别 ASAR。
 - 加载、资源定位或跨进程启动契约变化：低层测试不足时，追加对应真实 Electron 集成或 smoke 验证。
 
 仅在低层验证不足且用户明确同意时，通过 `npm run dev` 执行端到端 UI 真机测试。
@@ -163,23 +163,23 @@ GUI、preload、native 或 Backend Runtime worker 变化时，先运行相关目
 工作区或共享执行运行时变化时，运行 `workspace/`、`tools/` 及受影响的 Backend Runtime / main 测试。
 
 - 数据包契约或容器变化运行对应的共享契约、容器和格式测试。
-- 部署或公开导出变化追加工作区 `bootstrap.test.ts`。
+- 部署或公开导出变化追加工作区 `bootstrap.integration.test.ts`。
 
-加载、子进程、代理或流读取涉及真实环境时，从 [bootstrap.test.ts](../src/backend/agent/workspace/runtime/bootstrap.test.ts) 选择受影响用例。它在仓库外通过生产构建和真实 Electron 验证执行环境。
+加载、子进程、代理或流读取涉及真实环境时，从 [bootstrap.integration.test.ts](../src/backend/agent/workspace/runtime/bootstrap.integration.test.ts) 选择受影响用例。它在仓库外通过生产构建和真实 Electron 验证执行环境。
 
 上传、图片与宿主协议按影响选择：
 
 - 上传行为：存储、消息准备和草稿测试。
 - 工作区图片输出：工作区输出相关测试。
 - 字节传输与关闭：真实 Gateway / Bootstrap 验证。
-- 编解码或 IPC：`src/native/agent-image-host.test.ts` 与工作区 bootstrap 集成测试。
+- 编解码或 IPC：`src/native/agent-image-host.integration.test.ts` 与工作区 bootstrap 集成测试。
 
 发行包入口或资源定位见 [发行包运行验证](#发行包运行验证)。
 
 #### 漫画图片
 
 - 工程契约变化运行 `file/image/{image-package,image-format}.test.ts`、工程内容与原稿测试。译文快照变化追加生成服务测试。
-- 绘字变化运行 `shared/image-text.test.ts` 与真实 Electron 测试 `native/image-text-host.test.ts`。通过 `LINGUAGACHA_IMAGE_TEXT_QA_DIR` 保存字层。协议与取消变化运行 Backend Runtime 与工作区 bootstrap 的对应测试。
+- 绘字变化运行 `shared/image-text.test.ts` 与真实 Electron 测试 `native/image-text-host.integration.test.ts`。通过 `LINGUAGACHA_IMAGE_TEXT_QA_DIR` 保存字层。协议与取消变化运行 Backend Runtime 与工作区 bootstrap 的对应测试。
 
 共享 OCR 前后处理变化时，用两个技能的代表性输入分别验收形状、阈值与识别结果。
 
@@ -187,9 +187,9 @@ GUI、preload、native 或 Backend Runtime worker 变化时，先运行相关目
 
 #### 媒体推理
 
-npm、uv 默认包源变化运行 `package-source.test.ts`、`uv/index.test.ts`、工作区 `service.test.ts`，以及集成测试 `npm/index.test.ts` 和工作区 `bootstrap.test.ts`。它们使用替身判定和关闭的代理端口，不访问地区接口。
+npm、uv 默认包源变化运行 `package-source.test.ts`、`uv/index.test.ts`、工作区 `service.test.ts`，以及集成测试 `npm/index.integration.test.ts` 和工作区 `bootstrap.integration.test.ts`。它们使用替身判定和关闭的代理端口，不访问地区接口。
 
-模型目录注入、公开租约或回收机制变化时，运行 `workspace/runtime/bootstrap.test.ts` 和 `execution/resource-leases.test.ts`。
+模型目录注入、公开租约或回收机制变化时，运行 `workspace/runtime/bootstrap.integration.test.ts` 和 `execution/resource-leases.test.ts`。
 
 媒体技能在仓库外选取短音视频样本，核对设备回退、识别结果和取消后续跑。可视化单独准备 FFmpeg 与 Python 依赖，检查字幕、成片及失败时保留旧输出。长音频涉及容量变化时，记录实际耗时、峰值内存和临时空间，并完整解码成片。
 
@@ -207,7 +207,7 @@ npm、uv 默认包源变化运行 `package-source.test.ts`、`uv/index.test.ts`�
 |文本规则计算|`text-rule-type.test.ts`、翻译译前流程和校对评估|
 |来源或失败边界|`source-discovery.test.ts`、解析流水线、新建与追加导入测试|
 |准备、归档与游戏资产输出提交|对应引擎的准备或导出测试，以及 [目录事务](../src/backend/file/shared/game/directory.test.ts)、`shared/` 下受影响的协议与 IO 测试|
-|准备线程|`shared/game/prepare-worker.test.ts`，它使用正式构建入口验证退出与句柄释放|
+|准备线程|`shared/game/prepare-worker.integration.test.ts`，它使用正式构建入口验证退出与句柄释放|
 |字体工具与引擎字体能力|`game-font-service.test.ts`、`shared/game/font-replace.test.ts`、`shared/game/engines.test.ts` 和对应引擎的字体测试|
 |取消或关闭顺序|`runtime-operation-gate.test.ts` 与 `gui-backend-bootstrap.test.ts`|
 |脚本解析器或准备 worker 的部署|[发行包运行验证](#发行包运行验证)|
@@ -233,10 +233,10 @@ npm、uv 默认包源变化运行 `package-source.test.ts`、`uv/index.test.ts`�
 
 旧工程兼容变化运行 [静态封存测试](../src/backend/migration/project/legacy-pdf-to-generic-migration.test.ts)。PDF 技能脚本变化通过工作区验证新包的提取与写回，以及旧包的译稿继承。
 
-[pdf-host.test.ts](../src/native/pdf-host.test.ts) 验证真实 Electron 打印与取消。集成测试入口自动准备工作区与共享字体：
+[pdf-host.integration.test.ts](../src/native/pdf-host.integration.test.ts) 验证真实 Electron 打印与取消。集成测试入口自动准备工作区与共享字体：
 
 ```powershell
-npm test -- --project integration src/native/pdf-host.test.ts
+npm test -- --project integration src/native/pdf-host.integration.test.ts
 ```
 
 - `LINGUAGACHA_PDF_QA_DIR` 指定视觉检查产物目录。
@@ -266,7 +266,7 @@ Windows 启动器或更新器变化时，在对应的 `cli` 或 `berserker` Go m
 - `runAsNode` fuse 保持开启，供工作区启动 Electron Node 子进程。
 - Windows 启动器和更新器完成对应 Go module 的测试与构建。
 
-Ren’Py 解析测试自动准备所需资源。发行解析资源使用下方 `prepare-worker.test.ts` 入口验证。
+Ren’Py 解析测试自动准备所需资源。发行解析资源使用下方 `prepare-worker.integration.test.ts` 入口验证。
 
 根安装使用 `npm ci`，保证依赖来源可复现。
 
@@ -280,8 +280,8 @@ npm 直接依赖优先使用兼容的最新版本和 `^` 范围，Pi 同仓库�
 
 |变化|验证入口|
 |---|---|
-|Agent 资源部署|统一资源入口，以及 [npm SDK](../src/backend/agent/npm/index.test.ts) 与 [bootstrap](../src/backend/agent/workspace/runtime/bootstrap.test.ts) 的仓库外集成测试|
-|应用入口与合并后的 SDK|[index.test.ts](../src/index.test.ts) 的仓库外 ASAR 集成测试|
+|Agent 资源部署|统一资源入口，以及 [npm SDK](../src/backend/agent/npm/index.integration.test.ts) 与 [bootstrap](../src/backend/agent/workspace/runtime/bootstrap.integration.test.ts) 的仓库外集成测试|
+|应用入口与合并后的 SDK|[index.integration.test.ts](../src/index.integration.test.ts) 的仓库外 ASAR 集成测试|
 |部署后的工作区执行|仓库外 Electron bootstrap 集成测试|
 
 Pi Durable 升级涉及工程对话存储时，先备份 `.lg`。回退到旧版应用时使用升级前的备份。
@@ -296,11 +296,11 @@ Pi Durable 升级涉及工程对话存储时，先备份 `.lg`。回退到旧版
 |变量|指向|使用的测试|
 |---|---|---|
 |`LINGUAGACHA_TEST_RESOURCES`|发行包 `resources` 目录|全部需要发行资源的集成测试|
-|`LINGUAGACHA_TEST_ELECTRON`|发行包可执行文件|`bootstrap.test.ts`、`javascript.test.ts`、`ruby.test.ts`、`prepare-worker.test.ts`|
-|`LINGUAGACHA_TEST_GAME_WORKER`|发行 ASAR 内的 `build/dist-electron/game-prepare-worker-entry.js`|`prepare-worker.test.ts`|
+|`LINGUAGACHA_TEST_ELECTRON`|发行包可执行文件|`bootstrap.integration.test.ts`、`javascript.integration.test.ts`、`ruby.integration.test.ts`、`prepare-worker.integration.test.ts`|
+|`LINGUAGACHA_TEST_GAME_WORKER`|发行 ASAR 内的 `build/dist-electron/game-prepare-worker-entry.js`|`prepare-worker.integration.test.ts`|
 
-- `pdf-host.test.ts` 可只设置发行资源目录，使用默认开发 Electron。
-- 资源部署或字体路径变化时，按上表指向发行包运行 `app-resources.test.ts` 与 `pdf-host.test.ts`。两者分别验证界面与 PDF 加载同一份字体。
+- `pdf-host.integration.test.ts` 可只设置发行资源目录，使用默认开发 Electron。
+- 资源部署或字体路径变化时，按上表指向发行包运行 `app-resources.integration.test.ts` 与 `pdf-host.integration.test.ts`。两者分别验证界面与 PDF 加载同一份字体。
 - 脚本解析器部署还须核对 `backend-parsers/` 中的 `oxc-parser` 平台绑定与 `@ruby/prism` WASM，以及 `web-tree-sitter` 和 `tree-sitter-python/tree-sitter-python.wasm`。Python 语法包的原生 addon 不部署。
 
 ### Agent 共享执行环境
@@ -308,10 +308,10 @@ Pi Durable 升级涉及工程对话存储时，先备份 `.lg`。回退到旧版
 - 环境准备、执行时限与错误回执：`npm test -- src/backend/agent/execution src/backend/agent/node`。
 - npm SDK 与模型声明：`npm test -- src/backend/agent/npm`。
 - uv SDK 与模型声明：`npm test -- src/backend/agent/uv src/backend/agent/workspace/runtime/command.test.ts`。
-- SDK 加载、原生 IPC 与 uv 发布链：`npm test -- src/backend/agent/workspace/runtime/bootstrap.test.ts`。Python 验收自动准备并缓存解释器，首次运行需要联网。用例验证本地 wheel、环境搬移和后代进程取消。
+- SDK 加载、原生 IPC 与 uv 发布链：`npm test -- src/backend/agent/workspace/runtime/bootstrap.integration.test.ts`。Python 验收自动准备并缓存解释器，首次运行需要联网。用例验证本地 wheel、环境搬移和后代进程取消。
 - 默认代理与连接关闭：`npm test -- src/native/local-proxy.test.ts`。
 - 进程监管器 `supervisor`：在 `buildtools/builder/supervisor/` 执行 `go test ./...`，Windows 覆盖租约、正常退出后的后代回收和保留旧 Job 句柄的接管。
 - Windows Node 启动器：在 `buildtools/builder/node/` 执行 `go test ./...`，验证 Unicode、空参数、stdio 和退出码。
-- 构建变化执行 `npm run build`，再设置上表的发行可执行文件与资源目录，运行 `npm/index.test.ts` 和 `bootstrap.test.ts`。检查 npm 运行文件、共享 Node 工程初始化及目标架构的辅助程序。
+- 构建变化执行 `npm run build`，再设置上表的发行可执行文件与资源目录，运行 `npm/index.integration.test.ts` 和 `bootstrap.integration.test.ts`。检查 npm 运行文件、共享 Node 工程初始化及目标架构的辅助程序。
 - 升级 `uv` 时同步更新各平台官方 GitHub Release 的 SHA-256 摘要，部署通过资源构建与上述 uv 集成测试验证；发行 `bin/uv[.exe] --version` 应与 `bundledTools.uv` 一致，Windows 发行验收运行上述工作区集成测试。
 - macOS/Linux 须在对应平台验收共享锁描述符、进程组启动门、正常收尾、停止及监管程序退出。跨平台编译只能证明代码可构建，不能替代平台生命周期实测。

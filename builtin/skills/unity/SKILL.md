@@ -38,7 +38,18 @@ description: 翻译、审校、分析、修改 Unity 或 Naninovel 游戏前必�
 
 # 导入准备
 
-通过 `@lg/uv` 安装 `UnityPy` 读写资源，恢复脚本类型另需 `TypeTreeGeneratorAPI`。
+## 环境与依赖
+
+使用前核对共享 Python 环境是否已安装 `UnityPy`（恢复脚本类型另检查 `TypeTreeGeneratorAPI`），缺失时经 `@lg/uv` 安装：
+
+```js
+import { uv } from '@lg/uv';
+
+const missing = uv.missing(['UnityPy', 'TypeTreeGeneratorAPI']); // 资源自带完整类型树时仅检查 ['UnityPy']
+if (missing.length) await uv.run(['add', ...missing]);
+```
+
+处理已有 `.generic` 包时，按包内记录的依赖版本核对；不同依赖版本的样本核验要求见下文「生成类型树的已知缺陷」。
 
 ## 读取入口
 

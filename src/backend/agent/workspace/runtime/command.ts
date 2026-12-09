@@ -1,11 +1,17 @@
 import { spawn } from "node:child_process";
 
 /** 入队前复制并校验参数，数组空位也参与校验，后续调用方修改不影响已受理的调用。 */
-export function command_arguments(args: readonly string[], name: string): string[] {
+export function command_arguments(
+  args: readonly string[],
+  name: string,
+  options?: Readonly<{ rejectBlank?: boolean }>,
+): string[] {
   if (!Array.isArray(args)) throw new TypeError(`${name} arguments must be an array.`);
   const argv = [...args];
   if (argv.some((value) => typeof value !== "string" || value.includes("\0")))
     throw new TypeError(`${name} arguments must be strings without NUL.`);
+  if (options?.rejectBlank && argv.some((value) => !value.trim()))
+    throw new TypeError(`${name} arguments must be non-empty strings.`);
   return argv;
 }
 

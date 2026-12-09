@@ -31,9 +31,10 @@ import { DEFAULT_PYTHON_VERSION } from "../../uv/runtime";
 import { create_image_text_renderer } from "../../tools/render-image-text";
 import { default_native_fs } from "../../../../native/native-fs";
 import { resolve_app_resources, type AppResources } from "../../../../native/app-resources";
+import { resolve_test_electron_path } from "../../../../test/electron-fixture";
 
 const require = createRequire(import.meta.url);
-const electron_path = process.env.LINGUAGACHA_TEST_ELECTRON ?? (require("electron") as string);
+const electron_path = resolve_test_electron_path();
 const electron_version = (require("electron/package.json") as { version: string }).version;
 const RUN_TIMEOUT_MS = 15_000; // 早于测试超时回收子进程，失败后目录清理也能完成
 const EXECUTION_TIMEOUT_MS = 60_000; // 晚于外部取消信号，测试失败沿取消路径收尾

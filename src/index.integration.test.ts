@@ -1,8 +1,5 @@
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
 import { cp, mkdtemp, writeFile, rm } from "node:fs/promises";
-import { createRequire } from "node:module";
-import { promisify } from "node:util";
 import { createPackageWithOptions } from "@electron/asar";
 import { loadConfigFromFile, MainConfigFactory } from "electron-vite";
 import { build } from "vite";
@@ -12,6 +9,7 @@ import path from "node:path";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BackendWorkerExecution } from "./backend/worker/worker-execution";
+import { run_electron_app, run_electron_node } from "./test/electron-fixture";
 
 const original_argv = process.argv;
 const original_exit_code = process.exitCode;
@@ -144,22 +142,17 @@ it("主进程 ESM 分包均可编译，仓库外 ASAR 可启动 CLI、读取 SDK
     const archive = path.join(root, "app.asar");
     await createPackageWithOptions(source, archive, {});
     const packaged_bundle = path.join(archive, "build/dist-electron");
-    const electron_path = createRequire(import.meta.url)("electron") as string;
-    const env = { ...process.env };
-    delete env.ELECTRON_RUN_AS_NODE;
-    const run = promisify(execFile);
-    const cli = await run(
-      electron_path,
-      [path.join(packaged_bundle, "index.js"), "--cli", "--help"],
-      { cwd: root, env, windowsHide: true, timeout: 20_000 },
+    const cli = await run_electron_app(
+      path.join(packaged_bundle, "index.js"),
+      ["--cli", "--help"],
+      { cwd: root, timeout: 20_000 },
     );
     assert.match(cli.stdout, /--help/);
     const provider = "builtin/providers/custom.json";
     await cp(path.resolve(provider), path.join(root, provider));
-    await run(
-      electron_path,
+    await run_electron_node(
       ["--experimental-vm-modules", path.join(packaged_bundle, "release-probe.js")],
-      { cwd: root, env: { ...env, ELECTRON_RUN_AS_NODE: "1" }, windowsHide: true, timeout: 20_000 },
+      { cwd: root, timeout: 20_000, allowDeployed: false },
     );
   } finally {
     await rm(root, { recursive: true, force: true });

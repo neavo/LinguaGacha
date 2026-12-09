@@ -43,7 +43,8 @@ if ((await stat(source)).isDirectory()) {
 ```js
 import { uv } from '@lg/uv';
 
-await uv.run(['add', ...image.PIP_DEPENDENCIES.filter((value) => value.startsWith('pillow=='))]);
+const missingPillow = uv.missing(image.PIP_DEPENDENCIES.filter((value) => value.startsWith('pillow==')));
+if (missingPillow.length) await uv.run(['add', ...missingPillow]);
 await uv.run(['run', 'python', '-I', '-B', '-X', 'utf8', 'work/migrate-image-package.py', `${directory}/package`]);
 console.log(await image.pack(directory, 'work/migrated.image'));
 ```

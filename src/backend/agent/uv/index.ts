@@ -4,6 +4,7 @@ import { request_package_source } from "../package-source";
 import { command_arguments, create_command_queue, run_command } from "../workspace/runtime/command";
 import { acquire_workspace_resource } from "../workspace/runtime/request-channel";
 import { DEFAULT_PYTHON_VERSION, UV_INDEXES, uv_configuration } from "./runtime";
+import { find_missing_python_specs } from "./dependencies";
 import type { UvApi } from "./types";
 
 const enqueue = create_command_queue(); // 初始化与命令共用队列，避免并发创建共享工程。
@@ -220,6 +221,11 @@ export const uv: UvApi = Object.freeze({
   /** 查询路径不创建工程，调用者可先检查或修复声明。 */
   get directory() {
     return path.join(uv_configuration().pythonRoot, "project");
+  },
+  /** 只读检查共享工程 `.venv` 中的实际安装版本，返回缺失或版本不满足要求的 spec。 */
+  missing(specs: readonly string[]): string[] {
+    const items = command_arguments(specs, "uv.missing", { rejectBlank: true });
+    return find_missing_python_specs(uv.directory, items);
   },
   /** 受理时固定参数与路径，初始化成功后再启动 uv。 */
   async run(args: readonly string[]): Promise<void> {

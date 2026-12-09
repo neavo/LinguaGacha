@@ -1,17 +1,14 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { createRequire } from "node:module";
 import { pathToFileURL } from "node:url";
-import { execFile } from "node:child_process";
-import { promisify } from "node:util";
-import { build } from "vite";
 import { inject, expect, it } from "vitest";
 import {
   configure_javascript_parser,
   decode_javascript_string,
   read_javascript_strings,
 } from "./javascript";
+import { bundle_electron_script, run_electron_node } from "../../../test/electron-fixture";
 /** 成功用例统一解包，语法诊断仍使测试失败。 */
 function read_strings(source: string) {
   const result = read_javascript_strings(source);
@@ -60,9 +57,6 @@ it("普通字符串与模板片段保留 UTF-16 范围及完整性", () => {
 it("仓库外 Electron 从部署目录加载原生绑定并生成可解析的字符串写回", async () => {
   using temp = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-js-deployment-"));
   const runtime = inject("appResources").backendParsersDirectory;
-  const electron =
-    process.env["LINGUAGACHA_TEST_ELECTRON"] ??
-    (createRequire(import.meta.url)("electron") as string);
   const entry = path.join(temp.path, "entry.ts");
   const module = pathToFileURL(path.resolve("src/backend/file/shared/javascript.ts")).href;
   fs.writeFileSync(
@@ -87,29 +81,13 @@ it("仓库外 Electron 从部署目录加载原生绑定并生成可解析的字
     console.log("javascript-deployment-ok");
   `,
   );
-  await build({
-    configFile: false,
-    logLevel: "silent",
-    build: {
-      ssr: entry,
-      target: "node26",
-      outDir: path.join(temp.path, "bundle"),
-      rolldownOptions: { output: { entryFileNames: "smoke.mjs" } },
-    },
-    ssr: { noExternal: true },
+  const bundled = await bundle_electron_script({
+    entry,
+    outDir: path.join(temp.path, "bundle"),
   });
-  const result = await promisify(execFile)(
-    electron,
-    [path.join(temp.path, "bundle/smoke.mjs"), runtime],
-    {
-      cwd: temp.path,
-      windowsHide: true,
-      timeout: 30000,
-      env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" },
-    },
-  );
+  const result = await run_electron_node([bundled, runtime], { cwd: temp.path });
   expect(result.stdout).toContain("javascript-deployment-ok");
-}, 60000);
+});
 
 it.each(['"原文"; call(); "另一段"', "`原文`"])(
   "普通字面量解码拒绝多语句或错误模板类型：%s",

@@ -1,12 +1,10 @@
 import path from "node:path";
 import fs from "node:fs";
 import os from "node:os";
-import { createRequire } from "node:module";
-import { execFile } from "node:child_process";
-import { promisify } from "node:util";
 import { listPackage } from "@electron/asar";
 import { expect, it } from "vitest";
 import { resolve_app_resources } from "./app-resources";
+import { run_electron_app } from "../test/electron-fixture";
 
 it.skipIf(!process.env.LINGUAGACHA_TEST_RESOURCES)(
   "发行资源独立部署，实际界面加载共享字体",
@@ -43,18 +41,7 @@ it.skipIf(!process.env.LINGUAGACHA_TEST_RESOURCES)(
     });
   `,
     );
-    const env = { ...process.env };
-    delete env.ELECTRON_RUN_AS_NODE;
-    const result = await promisify(execFile)(
-      createRequire(import.meta.url)("electron") as string,
-      [entry],
-      {
-        env,
-        timeout: 30_000,
-        windowsHide: true,
-      },
-    );
+    const result = await run_electron_app(entry);
     expect(result.stdout).toContain("release-fonts-ok");
   },
-  40_000,
 );

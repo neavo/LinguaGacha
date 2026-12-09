@@ -10,7 +10,7 @@
 - `items.json` 为空数组 `[]`。
 - 存在 `source.pdf`。
 
-执行迁移前，先按主技能「环境与依赖」检查 `pdf.missingDependencies()` 并补齐缺失的 npm 依赖。
+执行迁移前，先按主技能「环境与依赖」用 `npm.missing(pdf.NPM_DEPENDENCIES)` 核对共享 npm 环境，补齐缺失或版本不符的依赖。
 
 ## 2. 生成正式通用包与恢复文件
 

@@ -1,11 +1,9 @@
-import { execFile } from "node:child_process";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { createRequire } from "node:module";
-import { promisify } from "node:util";
 import { expect, it } from "vitest";
 import { VTTFormat } from "./vtt-format";
+import { run_electron_app } from "../../../test/electron-fixture";
 
 const format = new VTTFormat({ target_language: "ZH" });
 
@@ -112,7 +110,6 @@ it("Chromium 原生解析保留同标识字幕，并接受逐字降级与双语�
       entry,
       `
       import { app, BrowserWindow } from 'electron';
-      app.commandLine.appendSwitch('disable-gpu');
       void (async () => {
       await app.whenReady();
       try {
@@ -144,14 +141,7 @@ it("Chromium 原生解析保留同标识字幕，并接受逐字降级与双语�
       })();
     `,
     );
-    const electron = createRequire(import.meta.url)("electron") as string;
-    const environment: NodeJS.ProcessEnv = { ...process.env, NODE_OPTIONS: "" };
-    delete environment.ELECTRON_RUN_AS_NODE;
-    const result = await promisify(execFile)(electron, [entry], {
-      env: environment,
-      timeout: 15000,
-      windowsHide: true,
-    });
+    const result = await run_electron_app(entry);
     const record = result.stdout.split(/\r?\n/u).find((line) => line.startsWith("VTT_RESULT:"));
     expect(record).toBeDefined();
     const parsed = JSON.parse(record!.slice("VTT_RESULT:".length));
@@ -165,4 +155,4 @@ it("Chromium 原生解析保留同标识字幕，并接受逐字降级与双语�
   } finally {
     await fs.rm(directory, { recursive: true, force: true });
   }
-}, 20000);
+});

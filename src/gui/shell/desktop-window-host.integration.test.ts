@@ -1,8 +1,5 @@
-import { execFile } from "node:child_process";
 import fs from "node:fs/promises";
-import { createRequire } from "node:module";
 import os from "node:os";
-import { promisify } from "node:util";
 import tailwindcss from "@tailwindcss/vite";
 import { createServer } from "vite";
 import path from "node:path";
@@ -12,6 +9,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { build_backend_api_base_url_argument } from "../../shared/backend-api";
 import { IPC_CHANNEL_RENDERER_READY, IPC_CHANNEL_WINDOW_CLOSE_REQUEST } from "../gui-ipc-contract";
 import type { RendererProcessDiagnosticsRegistry } from "./renderer-process-diagnostics";
+import { run_electron_app } from "../../test/electron-fixture";
 
 const record_host_diagnostic = vi.fn(async () => undefined);
 
@@ -312,7 +310,6 @@ ConvertTo-Json -Compress -InputObject @($results)
       const { promisify } = require('node:util');
       const path = require('node:path');
       const assert = require('node:assert/strict');
-      app.setPath('userData', path.join(__dirname, 'profile'));
       app.commandLine.appendSwitch('force-device-scale-factor', '1.25');
       const HTCLIENT = 1, HTCAPTION = 2;
       // 有界重试让 Electron 的区域更新消息先完成。
@@ -387,13 +384,8 @@ ConvertTo-Json -Compress -InputObject @($results)
       })().catch(error => { console.error(error); app.exit(1); });
     `,
       );
-      const electron = createRequire(import.meta.url)("electron") as string;
-      const env: NodeJS.ProcessEnv = { ...process.env, NODE_OPTIONS: "" };
-      delete env.ELECTRON_RUN_AS_NODE;
-      const result = await promisify(execFile)(electron, [path.join(directory, "main.cjs")], {
-        windowsHide: true,
-        timeout: 60_000,
-        env,
+      const result = await run_electron_app(path.join(directory, "main.cjs"), [], {
+        timeout: 45_000,
       });
       expect(result.stdout).toContain("DRAG_REGIONS_OK");
     } finally {
@@ -402,5 +394,5 @@ ConvertTo-Json -Compress -InputObject @($results)
       await fs.rm(directory, { recursive: true, force: true });
     }
   },
-  90_000,
+  60_000,
 );

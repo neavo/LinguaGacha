@@ -1,8 +1,5 @@
-import { execFile, execFileSync } from "node:child_process";
-import { promisify } from "node:util";
-import { createRequire } from "node:module";
+import { execFileSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
-import { build } from "vite";
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
@@ -10,6 +7,7 @@ import { setTimeout } from "node:timers/promises";
 import { inject, beforeAll, afterAll, expect, it, vi } from "vitest";
 import { GamePrepareWorker } from "./prepare-worker";
 import { build_worker_threads_backend_worker_execution_from_desktop_bundle_dir } from "../../../worker/worker-execution";
+import { bundle_electron_script, run_electron_node } from "../../../../test/electron-fixture";
 import { evb_fixture } from "../../../../test/evb-fixture";
 import { wolf_files } from "../../../../test/wolf-fixture";
 import { wolf_archive_fixture } from "../../../../test/wolf-archive-fixture";
@@ -383,36 +381,16 @@ it("仓库外真实 Electron 加载部署准备线程并等待退出", async () 
     console.log('game-worker-deployment-ok');
   `,
   );
-  await build({
-    configFile: false,
-    logLevel: "silent",
-    build: {
-      ssr: entry,
-      target: "node26",
-      outDir: path.join(temp.path, "bundle"),
-      rolldownOptions: { output: { entryFileNames: "smoke.mjs" } },
-    },
-    ssr: { noExternal: true },
+  const bundled = await bundle_electron_script({
+    entry,
+    outDir: path.join(temp.path, "bundle"),
   });
-  const electron =
-    process.env["LINGUAGACHA_TEST_ELECTRON"] ??
-    (createRequire(import.meta.url)("electron") as string);
   const worker_entry =
     process.env["LINGUAGACHA_TEST_GAME_WORKER"] ??
     path.join(runtime, "main/game-prepare-worker-entry.js");
-  const result = await promisify(execFile)(
-    electron,
-    [
-      path.join(temp.path, "bundle/smoke.mjs"),
-      worker_entry,
-      inject("appResources").backendParsersDirectory,
-    ],
-    {
-      cwd: temp.path,
-      windowsHide: true,
-      timeout: 30000,
-      env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" },
-    },
+  const result = await run_electron_node(
+    [bundled, worker_entry, inject("appResources").backendParsersDirectory],
+    { cwd: temp.path },
   );
   expect(result.stdout).toContain("game-worker-deployment-ok");
-}, 60000);
+}, 45_000);
