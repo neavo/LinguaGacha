@@ -1,6 +1,6 @@
 import type { ModelAgentLimits } from "../domain/model-agent";
 import { is_json_record, type JsonRecord } from "../domain/json";
-import type { Locale } from "../domain/app-language";
+import { LOCALES, type Locale } from "../domain/app-language";
 
 /** 工程知识和工作区预览共用 UTF-8 文档字节上限。 */
 export const AGENT_DOCUMENT_MAX_BYTES = 2 * 1024 * 1024;
@@ -13,6 +13,22 @@ export type AgentWorkspaceLinkResult = Readonly<{ status: "saved" | "opened" | "
 
 /** skill 展示描述是按应用支持语言补全的 UI 值，不参与模型能力判断。 */
 export type AgentSkillDisplayDescriptions = JsonRecord & Record<Locale, string>;
+
+/** 按应用支持语言构造完整的技能展示描述映射，未单独指定的语言回退到默认文案。 */
+export function create_agent_skill_display_descriptions(
+  fallback: string,
+  overrides?: Partial<Record<Locale, string>>,
+): AgentSkillDisplayDescriptions {
+  const descriptions = Object.fromEntries(
+    LOCALES.map((locale) => [locale, fallback]),
+  ) as AgentSkillDisplayDescriptions;
+  if (overrides === undefined) return descriptions;
+  for (const locale of LOCALES) {
+    const value = overrides[locale];
+    if (value !== undefined) descriptions[locale] = value;
+  }
+  return descriptions;
+}
 
 /** 可引用技能仅公开补全所需的稳定名称与 UI 描述。 */
 export type AgentSkillSnapshot = JsonRecord & {

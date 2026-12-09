@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { AgentSkillSnapshot } from "@shared/agent";
+import { create_agent_skill_display_descriptions, type AgentSkillSnapshot } from "@shared/agent";
 import {
   create_reference_icon_svg,
   describe_agent_reference_tooltip,
@@ -9,14 +9,9 @@ import {
 const skills: AgentSkillSnapshot[] = [
   {
     name: "review",
-    displayDescriptions: {
-      "zh-CN": "审校译文",
+    displayDescriptions: create_agent_skill_display_descriptions("审校译文", {
       "en-US": "Review translation",
-      "ja-JP": "訳文を校正",
-      "ko-KR": "번역 검수",
-      "de-DE": "Übersetzung prüfen",
-      "pt-BR": "Revisar tradução",
-    },
+    }),
   },
 ];
 

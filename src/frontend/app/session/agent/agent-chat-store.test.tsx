@@ -22,6 +22,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   AGENT_CHAT_EVENT_TOPIC,
+  create_agent_skill_display_descriptions,
   type AgentPendingDecision,
   type AgentEntry,
   type AgentEntryStatus,
@@ -90,25 +91,15 @@ function useAgentChat() {
 const TEST_SKILLS: AgentChatSnapshot["skills"] = [
   {
     name: "glossary-audit",
-    displayDescriptions: {
-      "zh-CN": "审校术语",
+    displayDescriptions: create_agent_skill_display_descriptions("审校术语", {
       "en-US": "Review glossary",
-      "de-DE": "Glossar prüfen",
-      "ja-JP": "Glossar prüfen",
-      "ko-KR": "Glossar prüfen",
-      "pt-BR": "Revisar glossário",
-    },
+    }),
   },
   {
     name: "corpus-search",
-    displayDescriptions: {
-      "zh-CN": "检索语料",
+    displayDescriptions: create_agent_skill_display_descriptions("检索语料", {
       "en-US": "Search corpus",
-      "de-DE": "Korpus durchsuchen",
-      "ja-JP": "Korpus durchsuchen",
-      "ko-KR": "Korpus durchsuchen",
-      "pt-BR": "Pesquisar corpus",
-    },
+    }),
   },
 ];
 
