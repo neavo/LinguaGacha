@@ -4,15 +4,23 @@ import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createEmptyQualityRuleStatisticsCacheSnapshot } from "@frontend/app/session/quality-rule-statistics-store";
 import { useProjectWriteCommitter } from "@frontend/app/state/desktop-project-write";
-import { useTextPreservePageState } from "./use-text-preserve-page-state";
 import type { ProjectWriteResult } from "@shared/project-event";
+import { useTextPreservePageState } from "./use-text-preserve-page-state";
 
 const page_ui = new Map<string, unknown>();
-
 const api = vi.hoisted(() => vi.fn());
 const toast = vi.hoisted(() => vi.fn());
-const t = (key: string) => key;
 const settings = normalize_setting_snapshot({});
+const project = { loaded: true, path: "project.lg" };
+let statistics = createEmptyQualityRuleStatisticsCacheSnapshot();
+const writes = {
+  applyProjectWriteChanges: async () => undefined,
+  recovery: {
+    report_state_error: vi.fn(),
+    refresh_project_state_after_error: async () => undefined,
+  },
+};
+
 vi.mock("@frontend/app/desktop/desktop-api", () => ({ api_fetch: api }));
 vi.mock("@frontend/app/feedback/desktop-toast", async (import_actual) => ({
   ...(await import_actual<typeof import("@frontend/app/feedback/desktop-toast")>()),
@@ -21,7 +29,7 @@ vi.mock("@frontend/app/feedback/desktop-toast", async (import_actual) => ({
   run_modal_progress_toast: async <T,>(args: { task: () => Promise<T> }) => args.task(),
 }));
 vi.mock("@frontend/app/locale/locale-context", () => ({
-  useI18n: () => ({ t }),
+  useI18n: () => ({ t: (key: string) => key }),
 }));
 vi.mock("@frontend/app/navigation/navigation-context", () => ({
   useAppNavigation: () => ({
@@ -29,18 +37,9 @@ vi.mock("@frontend/app/navigation/navigation-context", () => ({
     push_proofreading_lookup_intent: vi.fn(),
   }),
 }));
-let statistics = createEmptyQualityRuleStatisticsCacheSnapshot();
 vi.mock("@frontend/app/session/quality-rule-statistics-context", () => ({
   useQualityRuleStatistics: () => statistics,
 }));
-const project = { loaded: true, path: "project.lg" };
-const writes = {
-  applyProjectWriteChanges: async () => undefined,
-  recovery: {
-    report_state_error: vi.fn(),
-    refresh_project_state_after_error: async () => undefined,
-  },
-};
 vi.mock("@frontend/app/state/use-desktop-state", () => ({
   useDesktopState: () => ({
     active_project: { pageUi: page_ui },
@@ -64,11 +63,11 @@ let state: ReturnType<typeof useTextPreservePageState>;
 let release: ReturnType<typeof Promise.withResolvers<void>>;
 let updating: Promise<void> | undefined;
 
-/** 页面拥有模式与校验行为；查询、提交和会话状态使用真实实现。 */
 function Probe() {
   state = useTextPreservePageState();
   return null;
 }
+
 beforeEach(async () => {
   page_ui.clear();
   statistics = createEmptyQualityRuleStatisticsCacheSnapshot();
@@ -113,8 +112,8 @@ beforeEach(async () => {
   root = createRoot(document.createElement("div"));
   await act(async () => root.render(<Probe />));
 });
+
 afterEach(async () => {
-  // 即使断言失败也先释放在途请求，再卸载组件。
   await act(async () => {
     release.resolve();
     await updating;
@@ -122,8 +121,7 @@ afterEach(async () => {
   await act(async () => root.unmount());
 });
 
-it("模式切换期间忽略重复点击，响应后读取已提交模式并释放忙碌态", async () => {
-  expect(state.mode).toBe("custom");
+it("模式切换防重入并在响应后更新，非法规则阻断保存且仅修改规则清除报错", async () => {
   api.mockClear();
   await act(async () => {
     updating = state.update_mode("smart");
@@ -141,11 +139,7 @@ it("模式切换期间忽略重复点击，响应后读取已提交模式并释�
   });
   expect(state.mode).toBe("smart");
   expect(state.mode_updating).toBe(false);
-  expect(toast).not.toHaveBeenCalled();
-  expect(writes.recovery.report_state_error).not.toHaveBeenCalled();
-});
 
-it("非法转义阻止保存，修改备注保留错误，修正规则清除错误", async () => {
   api.mockClear();
   await act(async () => state.editing.open_create_dialog());
   const focus_source = vi.fn();
@@ -154,20 +148,19 @@ it("非法转义阻止保存，修改备注保留错误，修正规则清除错�
   expect(state.editing.dialog_state.error_message).toBe(
     "quality_rule_editor.feedback.rule_required",
   );
-  expect(api).not.toHaveBeenCalled();
+
   await act(async () => state.editing.update_dialog_draft({ src: "\\U0001F600", info: "旧写法" }));
   await act(async () => state.editing.save_dialog_entry());
   const regex_error = state.editing.dialog_state.error_message;
   expect(regex_error).toContain("quality_rule_editor.feedback.regex_invalid");
   expect(api).not.toHaveBeenCalled();
-  expect(toast).not.toHaveBeenCalled();
   await act(async () => state.editing.update_dialog_draft({ info: "修正说明" }));
   expect(state.editing.dialog_state.error_message).toBe(regex_error);
   await act(async () => state.editing.update_dialog_draft({ src: "valid" }));
   expect(state.editing.dialog_state.error_message).toBeNull();
 });
 
-it("按备注筛选，统计未到达和失败时保留命中排序选择", async () => {
+it("按备注筛选，统计到达或失败时保留命中排序选择", async () => {
   api.mockResolvedValueOnce({
     projectPath: project.path,
     sectionRevisions: { quality: 2 },

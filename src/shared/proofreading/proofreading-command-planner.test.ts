@@ -2,14 +2,12 @@ import { describe, expect, it } from "vitest";
 
 import type { ProjectItemPublicRecord } from "../../domain/item";
 import {
+  create_apply_item_changes_plan,
   create_clear_translations_plan,
   create_replace_all_plan,
-  create_apply_item_changes_plan,
-  type ProofreadingCommandSnapshot,
 } from "./proofreading-command-planner";
 
-/** 提供完整公开条目，让命令规划直接消费跨层契约。 */
-function create_test_item(overrides: Partial<ProjectItemPublicRecord>): ProjectItemPublicRecord {
+function item(overrides: Partial<ProjectItemPublicRecord>): ProjectItemPublicRecord {
   return {
     item_id: 1,
     src: "",
@@ -26,85 +24,60 @@ function create_test_item(overrides: Partial<ProjectItemPublicRecord>): ProjectI
   };
 }
 
-/** 使用不同分区修订号，检验命令携带对应的并发约束。 */
-function create_test_snapshot(items: ProjectItemPublicRecord[]): ProofreadingCommandSnapshot {
-  return { items, section_revisions: { items: 4, proofreading: 2 } };
-}
-
 describe("proofreading command planner", () => {
-  it("批量译文、译名和状态变化统一提交 changes 与 revision 锁", () => {
-    const plan = create_apply_item_changes_plan({
-      snapshot: create_test_snapshot([
-        create_test_item({ item_id: 1, dst: "旧正文", name_dst: "旧译名" }),
-        create_test_item({ item_id: 2, status: "NONE" }),
-      ]),
-      changes: [
-        { item_id: 1, dst: "新正文", name_dst: "新译名" },
-        { item_id: 2, status: "PROCESSED" },
+  it("批量变更携带 revision 锁，省略无变化提交并尊重显式状态覆盖", () => {
+    const snapshot = {
+      items: [
+        item({ item_id: 1, dst: "旧正文", name_dst: "旧译名", status: "EXCLUDED" }),
+        item({ item_id: 2, status: "PROCESSED" }),
       ],
-    });
+      section_revisions: { items: 4, proofreading: 2 },
+    };
 
-    expect(plan).toEqual({
+    expect(
+      create_apply_item_changes_plan({
+        snapshot,
+        changes: [
+          { item_id: 1, dst: "旧正文", name_dst: "旧译名" },
+          { item_id: 2, status: "PROCESSED" },
+        ],
+      }),
+    ).toBeNull();
+
+    expect(
+      create_apply_item_changes_plan({
+        snapshot,
+        changes: [
+          { item_id: 1, dst: "新正文", name_dst: "新译名", status: "EXCLUDED" },
+          { item_id: 2, status: "NONE" },
+        ],
+      }),
+    ).toEqual({
       changed_item_ids: [1, 2],
       request_body: {
         changes: [
-          { item_id: 1, dst: "新正文", name_dst: "新译名" },
-          { item_id: 2, status: "PROCESSED" },
+          { item_id: 1, dst: "新正文", name_dst: "新译名", status: "EXCLUDED" },
+          { item_id: 2, status: "NONE" },
         ],
         expected_section_revisions: { items: 4, proofreading: 2 },
       },
     });
   });
 
-  it("姓名无最终变化时省略命令", () => {
-    const snapshot = create_test_snapshot([
-      create_test_item({
-        item_id: 1,
-        dst: "正文",
-        name_dst: "译名",
-        status: "PROCESSED",
-      }),
-    ]);
+  it("打包全局替换与清空译文命令并保留正则与状态重置意图", () => {
+    const snapshot = {
+      items: [item({ item_id: 1, dst: "Name: Alice" })],
+      section_revisions: { items: 4, proofreading: 2 },
+    };
     expect(
-      create_apply_item_changes_plan({
+      create_replace_all_plan({
         snapshot,
-        changes: [{ item_id: 1, dst: "正文", name_dst: "译名" }],
+        item_ids: [1],
+        search_text: "Name: (.+)",
+        replace_text: "$1",
+        is_regex: true,
       }),
-    ).toBeNull();
-    expect(
-      create_apply_item_changes_plan({
-        snapshot,
-        changes: [{ item_id: 1, name_dst: "新译名" }],
-      })?.request_body.changes,
-    ).toEqual([{ item_id: 1, name_dst: "新译名" }]);
-  });
-
-  it("显式状态覆盖内容修改的默认状态，同值状态省略命令", () => {
-    const plan = create_apply_item_changes_plan({
-      snapshot: create_test_snapshot([
-        create_test_item({ item_id: 1, dst: "旧", status: "EXCLUDED" }),
-      ]),
-      changes: [{ item_id: 1, dst: "新", status: "EXCLUDED" }],
-    });
-    expect(plan?.request_body.changes).toEqual([{ item_id: 1, dst: "新", status: "EXCLUDED" }]);
-
-    expect(
-      create_apply_item_changes_plan({
-        snapshot: create_test_snapshot([create_test_item({ item_id: 1, status: "PROCESSED" })]),
-        changes: [{ item_id: 1, status: "PROCESSED" }],
-      }),
-    ).toBeNull();
-  });
-
-  it("正则全部替换仍只提交后端搜索命令", () => {
-    const plan = create_replace_all_plan({
-      snapshot: create_test_snapshot([create_test_item({ item_id: 1, dst: "Name: Alice" })]),
-      item_ids: [1],
-      search_text: "Name: (.+)",
-      replace_text: "$1",
-      is_regex: true,
-    });
-    expect(plan).toMatchObject({
+    ).toMatchObject({
       changed_item_ids: [1],
       request_body: {
         item_ids: [1],
@@ -113,22 +86,22 @@ describe("proofreading command planner", () => {
         is_regex: true,
       },
     });
-  });
 
-  it.each([false, true])("清空译文显式打包状态重置意图：%s", (reset_status) => {
-    expect(
-      create_clear_translations_plan({
-        section_revisions: { items: 4, proofreading: 2 },
-        item_ids: [1],
-        reset_status,
-      }),
-    ).toEqual({
-      changed_item_ids: [1],
-      request_body: {
-        item_ids: [1],
-        reset_status,
-        expected_section_revisions: { items: 4, proofreading: 2 },
-      },
-    });
+    for (const reset_status of [false, true]) {
+      expect(
+        create_clear_translations_plan({
+          section_revisions: { items: 4, proofreading: 2 },
+          item_ids: [1],
+          reset_status,
+        }),
+      ).toEqual({
+        changed_item_ids: [1],
+        request_body: {
+          item_ids: [1],
+          reset_status,
+          expected_section_revisions: { items: 4, proofreading: 2 },
+        },
+      });
+    }
   });
 });

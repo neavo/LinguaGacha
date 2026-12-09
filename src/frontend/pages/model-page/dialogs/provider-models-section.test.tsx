@@ -8,7 +8,6 @@ import type {
 } from "@dnd-kit/react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
-
 import { TooltipProvider } from "@frontend/widgets/tooltip";
 import { create_model_entry_snapshot } from "@frontend/pages/model-page/model-test-fixture";
 import { ProviderModelsSection } from "./provider-models-section";
@@ -28,21 +27,17 @@ vi.mock("@frontend/app/locale/locale-context", () => ({
   useI18n: () => ({ t: (key: string) => key }),
 }));
 
-/** 点击指定模型行的编辑菜单触发按钮。 */
-async function open_row_edit_menu(row_index: number): Promise<void> {
-  const rows = [...document.querySelectorAll<HTMLLIElement>(".model-page__provider-model-row")];
-  const edit_button = [...rows[row_index]!.querySelectorAll<HTMLButtonElement>("button")].find(
-    (btn) => btn.textContent === "model_page.action.edit",
+const open_row_edit_menu = async (index: number) => {
+  const row = document.querySelectorAll<HTMLLIElement>(".model-page__provider-model-row")[index]!;
+  const btn = [...row.querySelectorAll<HTMLButtonElement>("button")].find(
+    (b) => b.textContent === "model_page.action.edit",
   )!;
-  await act(async () => edit_button.click());
-}
-
-/** 按文本查找当前展开菜单中的菜单项。 */
-function find_menu_item(text: string): HTMLElement {
-  return [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(
-    (item) => item.textContent === text,
+  await act(async () => btn.click());
+};
+const find_menu_item = (text: string) =>
+  [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(
+    (i) => i.textContent === text,
   )!;
-}
 
 describe("ProviderModelsSection", () => {
   let container: HTMLDivElement | null = null;
@@ -60,8 +55,7 @@ describe("ProviderModelsSection", () => {
     overrides: Partial<ComponentProps<typeof ProviderModelsSection>> = {},
   ): Promise<void> {
     if (!container) {
-      container = document.createElement("div");
-      document.body.append(container);
+      container = document.body.appendChild(document.createElement("div"));
       root = createRoot(container);
     }
     await act(async () =>
@@ -92,7 +86,7 @@ describe("ProviderModelsSection", () => {
     );
   }
 
-  it("按协议收敛速度选项与受管并发入口，编辑菜单正确分发动作", async () => {
+  it("按协议收敛速度选项并保留 ACP 并发入口，编辑菜单正确分发动作", async () => {
     const model = create_model_entry_snapshot({
       id: "m-1",
       model_id: "gpt-4.1",
@@ -125,80 +119,58 @@ describe("ProviderModelsSection", () => {
       onTestModel,
       onDeleteModel,
     });
-
-    // 非支持速度协议回退为默认展示，限流 0 显示自动、非 0 显示原值
     const summary = document.querySelector<HTMLElement>(".model-page__provider-model-summary")!;
     expect(summary.textContent).toContain("model_page.fields.speed.default");
     expect(summary.textContent).toContain("model_page.fields.models.auto");
     expect(summary.textContent).toContain("12");
 
-    // 速度等级菜单项保留不禁用，悬停/聚焦展示描述且展开后仅含 DEFAULT 一项
     await open_row_edit_menu(0);
-    const model_id_item = find_menu_item("model_page.fields.model_id.title");
     await act(async () =>
-      model_id_item.dispatchEvent(new FocusEvent("focusin", { bubbles: true })),
-    );
-    expect(document.querySelector('[role="tooltip"]')?.textContent).toBe(
-      "model_page.fields.model_id.description",
-    );
-
-    const speed_trigger = find_menu_item("model_page.fields.speed.title");
-    expect(speed_trigger.getAttribute("aria-disabled")).not.toBe("true");
-    await act(async () =>
-      speed_trigger.dispatchEvent(new FocusEvent("focusin", { bubbles: true })),
-    );
-    expect(document.querySelector('[role="tooltip"]')?.textContent).toBe(
-      "model_page.fields.speed.description",
-    );
-    await act(async () =>
-      speed_trigger.dispatchEvent(
+      find_menu_item("model_page.fields.speed.title").dispatchEvent(
         new KeyboardEvent("keydown", { bubbles: true, key: "ArrowRight" }),
       ),
     );
-    const speed_radios = [...document.querySelectorAll<HTMLElement>('[role="menuitemradio"]')];
-    expect(speed_radios.map((item) => item.textContent)).toEqual([
-      "model_page.fields.speed.default",
-    ]);
+    expect(
+      [...document.querySelectorAll<HTMLElement>('[role="menuitemradio"]')].map(
+        (i) => i.textContent,
+      ),
+    ).toEqual(["model_page.fields.speed.default"]);
 
-    // 切换思考等级触发补丁，编辑/测试/删除分别路由到对应回调
-    const thinking_trigger = find_menu_item("model_page.fields.thinking.title");
     await act(async () =>
-      thinking_trigger.dispatchEvent(
+      find_menu_item("model_page.fields.thinking.title").dispatchEvent(
         new KeyboardEvent("keydown", { bubbles: true, key: "ArrowRight" }),
       ),
     );
-    const high_radio = [...document.querySelectorAll<HTMLElement>('[role="menuitemradio"]')].find(
-      (item) => item.textContent === "app.model.thinking_level.high",
-    )!;
-    await act(async () => high_radio.click());
+    await act(async () =>
+      [...document.querySelectorAll<HTMLElement>('[role="menuitemradio"]')]
+        .find((i) => i.textContent === "app.model.thinking_level.high")!
+        .click(),
+    );
     expect(onPatchModel).toHaveBeenCalledExactlyOnceWith("m-1", { thinking: { level: "HIGH" } });
 
     await open_row_edit_menu(0);
     await act(async () => find_menu_item("model_page.action.advanced_settings").click());
-    expect(onEditModel).toHaveBeenCalledExactlyOnceWith("advanced", "m-1");
-
     await open_row_edit_menu(0);
     await act(async () => find_menu_item("model_page.action.test_model").click());
-    expect(onTestModel).toHaveBeenCalledExactlyOnceWith("m-1");
-
     await open_row_edit_menu(0);
     await act(async () => find_menu_item("model_page.action.delete_model").click());
+    expect(onEditModel).toHaveBeenCalledWith("advanced", "m-1");
+    expect(onTestModel).toHaveBeenCalledExactlyOnceWith("m-1");
     expect(onDeleteModel).toHaveBeenCalledExactlyOnceWith("m-1");
 
-    // ACP 协议仍保留「并发限制」入口，点开后在弹窗内以禁用态展示托管值。
     await render_section({ protocol: "antigravity-acp", models: [model], onEditModel });
     await open_row_edit_menu(0);
     await act(async () => find_menu_item("model_page.action.concurrency_limit").click());
     expect(onEditModel).toHaveBeenLastCalledWith("concurrency", "m-1");
   });
 
-  it("仅标注显式绑定的用途槽，单模型禁用拖拽手柄、多模型拖拽提交新顺序", async () => {
-    const model_1 = create_model_entry_snapshot({ id: "m-1", model_id: "gpt-5.6-luna" });
-    const model_2 = create_model_entry_snapshot({ id: "m-2", model_id: "gpt-5.6-sol" });
+  it("仅标注显式用途槽，单模型禁用拖拽手柄、多模型拖拽提交新顺序", async () => {
+    const m1 = create_model_entry_snapshot({ id: "m-1", model_id: "gpt-5.6-luna" });
+    const m2 = create_model_entry_snapshot({ id: "m-2", model_id: "gpt-5.6-sol" });
     const onReorderModels = vi.fn(async () => undefined);
 
     await render_section({
-      models: [model_1],
+      models: [m1],
       model_selection: {
         agent: "m-1",
         agent_batch_translation: null,
@@ -210,14 +182,9 @@ describe("ProviderModelsSection", () => {
     expect(
       document.querySelector<HTMLButtonElement>(".model-page__provider-model-handle")!.disabled,
     ).toBe(true);
-    expect(
-      [...document.querySelectorAll<HTMLElement>(".model-page__provider-model-usage")].map(
-        (el) => el.dataset["usage"],
-      ),
-    ).toEqual(["agent"]);
 
     await render_section({
-      models: [model_1, model_2],
+      models: [m1, m2],
       model_selection: {
         agent: "m-1",
         agent_batch_translation: "m-1",

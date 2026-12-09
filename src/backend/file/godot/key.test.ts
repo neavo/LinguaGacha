@@ -1,149 +1,137 @@
-import { BINARY_IO_CHUNK_BYTES } from "../shared/binary";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
 import { NativeFs } from "../../../native/native-fs";
 import { godot_executable_fixture, godot_pack_fixture } from "../../../test/godot-fixture";
-import { read_pack, read_pack_header } from "./pack";
-import { create_pack_key_finder } from "./key";
+import { BINARY_IO_CHUNK_BYTES } from "../shared/binary";
 import { GODOT_CRYPT_HEADER_BYTES } from "./crypt";
+import { create_pack_key_finder } from "./key";
+import { read_pack, read_pack_header } from "./pack";
 
-it.each(["simd", "pointer", "cross-chunk"])(
+it.each(["simd", "pointer", "cross-chunk"] as const)(
   "自动密钥候选与扫描：%s",
   async (kind) => {
     using temp = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-godot-key-scan-"));
-    const native = new NativeFs(),
-      key = Buffer.alloc(32, 91);
-    const scan = kind === "cross-chunk";
+    const native = new NativeFs();
+    const key = Buffer.alloc(32, 91);
     const key_offset = kind === "cross-chunk" ? 1536 + BINARY_IO_CHUNK_BYTES - 16 : 1600;
-    const exe = godot_executable_fixture(key, key_offset, scan);
+    const exe = godot_executable_fixture(key, key_offset, kind === "cross-chunk");
     if (kind === "pointer") {
       exe.writeBigUInt64LE(BigInt(0x140000000 + key_offset + 3584), 1536);
       exe.writeInt32LE(1536 - 535, 531);
     }
-    const executable = path.join(temp.path, "game.exe"),
-      pack = path.join(temp.path, "game.pck");
-    fs.writeFileSync(executable, exe);
+    const exe_path = path.join(temp.path, "game.exe");
+    const pck_path = path.join(temp.path, "game.pck");
+    fs.writeFileSync(exe_path, exe);
     fs.writeFileSync(
-      pack,
+      pck_path,
       godot_pack_fixture(new Map([["name", Buffer.from("payload")]]), {
         encryption_key: key,
         encrypt_directory: true,
         resource_prefix: false,
       }),
     );
-    const input = await native.open_file(executable, "r"),
-      payload = await native.open_file(pack, "r");
-    try {
-      const header = await read_pack_header(payload);
-      const pending = create_pack_key_finder(
+    await using input = await native.open_file(exe_path, "r");
+    await using payload = await native.open_file(pck_path, "r");
+    const header = await read_pack_header(payload);
+    expect(
+      await create_pack_key_finder(
         input,
         exe.length,
-      )({ payload, offset: header.directory + 4, end: header.end, kind: "directory" });
-      expect(await pending).toEqual(key);
-    } finally {
-      await input.close();
-      await payload.close();
-    }
+      )({
+        payload,
+        offset: header.directory + 4,
+        end: header.end,
+        kind: "directory",
+      }),
+    ).toEqual(key);
   },
   15000,
 );
 
-it.each(["directory", "project", "unknown", "broken-prefix", "digest-mismatch"])(
-  "任务内密钥复用与重新发现：%s",
-  async (kind) => {
-    using temp = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-godot-key-reuse-"));
-    const native = new NativeFs(),
-      first = Buffer.alloc(32, 19),
-      second = Buffer.alloc(32, 27);
-    const exe = godot_executable_fixture(first);
-    second.copy(exe, 1700);
-    native.write_file_sync(path.join(temp.path, "game.exe"), exe);
-    const executable = await native.open_file(path.join(temp.path, "game.exe"), "r");
+it("任务内密钥复用、重新发现与错误传播（MD5 错配/取消/IO/截断）", async () => {
+  using temp = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-godot-key-reuse-"));
+  const native = new NativeFs();
+  const first = Buffer.alloc(32, 19);
+  const second = Buffer.alloc(32, 27);
+  const exe = godot_executable_fixture(first);
+  second.copy(exe, 1700);
+  native.write_file_sync(path.join(temp.path, "game.exe"), exe);
+
+  for (const kind of [
+    "directory",
+    "project",
+    "unknown",
+    "broken-prefix",
+    "digest-mismatch",
+  ] as const) {
+    await using executable = await native.open_file(path.join(temp.path, "game.exe"), "r");
     const reads = vi.spyOn(executable, "read");
     const find = create_pack_key_finder(executable, exe.length);
-    try {
-      for (const [index, key] of [first, first, second, second].entries()) {
-        const directory = kind === "directory";
-        const bytes = godot_pack_fixture(
-          new Map([
-            [
-              "project.binary",
-              Buffer.from(kind === "broken-prefix" ? "BAD!payload" : "ECFGpayload"),
-            ],
-          ]),
-          {
-            encryption_key: key,
-            encrypt_directory: directory,
-            encrypted_members: ["project.binary"],
-          },
-        );
-        native.write_file_sync(path.join(temp.path, "probe.pck"), bytes);
-        const payload = await native.open_file(path.join(temp.path, "probe.pck"), "r+");
-        try {
-          const header = await read_pack_header(payload);
-          const offset = directory
-            ? header.directory + 4
-            : (await read_pack(payload)).members[0]!.offset;
-          const probe = {
-            payload,
-            offset,
-            end: header.end,
-            kind: directory
-              ? ("directory" as const)
-              : kind === "unknown"
-                ? ("unknown" as const)
-                : ("project" as const),
-          };
-          const previous_reads = reads.mock.calls.length;
-          if (kind === "digest-mismatch" && index === 1) {
-            // 修改实际密文，前四字节仍为 ECFG，但完整 MD5 必须拒绝候选。
-            const damaged = offset + GODOT_CRYPT_HEADER_BYTES + 6;
-            await payload.write(Buffer.from([bytes[damaged]! ^ 1]), 0, 1, damaged);
-            await expect(find(probe)).rejects.toThrow(
-              "Could not locate a valid Godot encryption key",
-            );
-          } else {
-            expect(await find(probe)).toEqual(key);
-            if (index === 1 || index === 3) expect(reads.mock.calls.length).toBe(previous_reads);
-          }
-        } finally {
-          await payload.close();
-        }
+    for (const [index, key] of [first, first, second, second].entries()) {
+      const directory = kind === "directory";
+      const bytes = godot_pack_fixture(
+        new Map([
+          ["project.binary", Buffer.from(kind === "broken-prefix" ? "BAD!payload" : "ECFGpayload")],
+        ]),
+        {
+          encryption_key: key,
+          encrypt_directory: directory,
+          encrypted_members: ["project.binary"],
+        },
+      );
+      const pck = path.join(temp.path, "probe.pck");
+      native.write_file_sync(pck, bytes);
+      await using payload = await native.open_file(pck, "r+");
+      const header = await read_pack_header(payload);
+      const offset = directory
+        ? header.directory + 4
+        : (await read_pack(payload)).members[0]!.offset;
+      const probe = {
+        payload,
+        offset,
+        end: header.end,
+        kind: directory
+          ? ("directory" as const)
+          : kind === "unknown"
+            ? ("unknown" as const)
+            : ("project" as const),
+      };
+      const before_reads = reads.mock.calls.length;
+      if (kind === "digest-mismatch" && index === 1) {
+        const damaged = offset + GODOT_CRYPT_HEADER_BYTES + 6;
+        await payload.write(Buffer.from([bytes[damaged]! ^ 1]), 0, 1, damaged);
+        await expect(find(probe)).rejects.toThrow("Could not locate a valid Godot encryption key");
+      } else {
+        expect(await find(probe)).toEqual(key);
+        if (index === 1 || index === 3) expect(reads.mock.calls.length).toBe(before_reads);
       }
-    } finally {
-      await executable.close();
     }
-  },
-);
+  }
 
-it.each(["cancel", "io", "truncated"])("复用密钥仍传播 %s", async (kind) => {
-  using temp = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-godot-key-error-"));
-  const native = new NativeFs(),
-    key = Buffer.alloc(32, 61),
-    exe = godot_executable_fixture(key),
-    controller = new AbortController();
-  native.write_file_sync(path.join(temp.path, "game.exe"), exe);
-  native.write_file_sync(
-    path.join(temp.path, "game.pck"),
-    godot_pack_fixture(new Map([["project.binary", Buffer.from("ECFGpayload")]]), {
-      encryption_key: key,
-      encrypted_members: ["project.binary"],
-    }),
-  );
-  const executable = await native.open_file(path.join(temp.path, "game.exe"), "r"),
-    payload = await native.open_file(path.join(temp.path, "game.pck"), "r+");
-  try {
-    const pack = await read_pack(payload),
-      find = create_pack_key_finder(executable, exe.length, controller.signal);
+  // 复用路径仍传播取消、IO 失败与截断。
+  for (const kind of ["cancel", "io", "truncated"] as const) {
+    const controller = new AbortController();
+    const pck = path.join(temp.path, `err-${kind}.pck`);
+    native.write_file_sync(
+      pck,
+      godot_pack_fixture(new Map([["project.binary", Buffer.from("ECFGpayload")]]), {
+        encryption_key: first,
+        encrypted_members: ["project.binary"],
+      }),
+    );
+    await using executable = await native.open_file(path.join(temp.path, "game.exe"), "r");
+    await using payload = await native.open_file(pck, "r+");
+    const pack = await read_pack(payload);
+    const find = create_pack_key_finder(executable, exe.length, controller.signal);
     const probe = {
       payload,
       offset: pack.members[0]!.offset,
       end: pack.end,
       kind: "project" as const,
     };
-    expect(await find(probe)).toEqual(key);
+    expect(await find(probe)).toEqual(first);
     if (kind === "cancel") controller.abort(new Error("key scan cancelled"));
     if (kind === "io")
       vi.spyOn(payload, "read").mockRejectedValueOnce(new Error("probe IO failure"));
@@ -155,8 +143,5 @@ it.each(["cancel", "io", "truncated"])("复用密钥仍传播 %s", async (kind) 
           ? "probe IO failure"
           : "Truncated game file",
     );
-  } finally {
-    await executable.close();
-    await payload.close();
   }
 });

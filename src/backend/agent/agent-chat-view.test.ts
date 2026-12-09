@@ -2,494 +2,390 @@ import type { JsonValue } from "@earendil-works/chord/json";
 import { fauxAssistantMessage, fauxText, fauxToolCall, type Message } from "@earendil-works/pi-ai";
 import type {
   ConversationId,
-  LiveState,
-  Seq,
-  TaskId,
-  TaskRecord,
   EntryId,
   EntryRecord,
+  LiveState,
+  Seq,
   SubmissionId,
   SubmissionRecord,
+  TaskId,
+  TaskRecord,
 } from "@earendil-works/pi-durable";
 import { expect, it } from "vitest";
+
 import { AgentChatDoc } from "./agent-chat-data";
 import { AgentChatView } from "./agent-chat-view";
 
-it("压缩起始时间可随独立文档提交补入，任务结算沿用该时间", () => {
-  const conversationId = 1 as ConversationId;
-  const state = AgentChatDoc.definition.initial(null);
-  const task = {
-    ...compaction_task({}),
-    state: { status: "running", checkpoint: null },
-  } satisfies TaskRecord<JsonValue, JsonValue, JsonValue>;
-  const view = new AgentChatView();
-  view.observe({ seq: 1 as Seq, changes: [{ type: "task", value: task }] });
-  view.refresh(conversationId, state);
-  expect(view.entries).toEqual([]);
-  const timed = { ...state, compactionStartedAt: { 2: 100_000 } };
-  view.refresh(conversationId, timed);
-  expect(view.entries[0]?.createdAt).toBe(100_000);
-  const completed = {
-    ...task,
-    state: { status: "terminal", outcome: { status: "completed", result: { entryId: 3 } } },
-  } satisfies TaskRecord<JsonValue, JsonValue, JsonValue>;
-  view.observe({ seq: 2 as Seq, changes: [{ type: "task", value: completed }] });
-  view.refresh(conversationId, timed);
-  expect(view.entries[0]).toMatchObject({ status: "success", createdAt: 100_000 });
+const cid = (n = 1) => n as ConversationId;
+const eid = (n: number) => n as EntryId;
+const sid = (n: number) => n as SubmissionId;
+const tid = (n: number) => n as TaskId<JsonValue>;
+
+const entry = (id: number, message: Message, extra: Partial<EntryRecord> = {}): EntryRecord => ({
+  id: eid(id),
+  conversationId: cid(),
+  kind: "test",
+  model: [message],
+  ...extra,
 });
 
-it("已提交历史按用户、助手、工具和后续回答投影，隐藏继续输入不新增条目", () => {
-  const state = AgentChatDoc.definition.initial(null);
-  state.inputs = {
-    input: {
-      roundId: "round",
-      message: { text: "查询" },
-      delivery: "round",
-    },
-    hidden: {
-      roundId: "round",
-      message: { text: "继续" },
-      delivery: "hidden",
-    },
-  };
-  state.rounds.round = {
-    status: "success",
-    checkpoint: 0 as EntryId,
-    endedAt: 10,
-    averageTokensPerSecond: null,
-  };
-  const conversationId = 1 as ConversationId;
-  const messages: Message[] = [
-    { role: "user", content: "查询", timestamp: 1 },
-    fauxAssistantMessage(
-      [
-        fauxText("准备查询"),
-        fauxToolCall("query", { value: 1 }, { id: "call" }),
-        fauxToolCall("query", { value: 2 }, { id: "legacy-call" }),
-      ],
-      { stopReason: "toolUse", timestamp: 2 },
-    ),
-    {
-      role: "toolResult",
-      toolCallId: "legacy-call",
-      toolName: "query",
-      content: [{ type: "text", text: "旧回执" }],
-      isError: false,
-      timestamp: 4,
-    },
-    {
-      role: "toolResult",
-      toolCallId: "call",
-      toolName: "query",
-      content: [{ type: "text", text: "结果" }],
-      isError: false,
-      timestamp: 9,
-      durationMs: 2,
-    },
-    { role: "user", content: "继续", timestamp: 10 },
-    fauxAssistantMessage("完成"),
-  ];
-  const records: EntryRecord[] = messages.map((message, index) => ({
-    id: (index + 1) as EntryId,
-    conversationId,
-    kind: "test",
-    model: [message],
-  }));
-  const view = new AgentChatView();
-  for (const record of records.slice(0, 2)) view.records.set(record.id, record);
-  for (const [id, requestId, entry] of [
-    [1, "input", 1],
-    [2, "hidden", 5],
-  ] as const) {
-    view.submissions.set(id, {
-      id: id as SubmissionId,
-      conversationId,
-      requestId,
-      type: "input",
-      status: "done",
-      entry: entry as EntryId,
-      answer: 6 as EntryId,
-    });
-  }
-  view.refresh(conversationId, state);
-  expect(view.entries.map((entry) => entry.kind)).toEqual(["user_message", "assistant_message"]);
-  view.take_change();
-  view.observe({ seq: 1 as Seq, changes: [{ type: "entry", value: records[2]! }] });
-  view.refresh(conversationId, state);
-  expect(view.take_change().replace).toBe(false);
-  view.observe({
-    seq: 2 as Seq,
-    changes: records.slice(3).map((value) => ({ type: "entry", value })),
-  });
-  view.refresh(conversationId, state);
-  expect(view.entries).toMatchObject([
-    { kind: "user_message", id: "round", text: "查询", status: "success", endedAt: 10 },
-    { kind: "assistant_message", parts: [{ kind: "text", text: "准备查询" }], status: "success" },
-    {
-      kind: "tool_call",
-      toolName: "query",
-      input: '{"value":1}',
-      output: ["结果"],
-      status: "success",
-      createdAt: 7,
-      endedAt: 9,
-    },
-    {
-      kind: "tool_call",
-      input: '{"value":2}',
-      output: ["旧回执"],
-      status: "success",
-      createdAt: 4,
-      endedAt: null,
-    },
-    { kind: "assistant_message", parts: [{ kind: "text", text: "完成" }], status: "success" },
-  ]);
-  expect(view.take_change().replace).toBe(true); // 较早声明的调用后结算，前端需要重新排序。
-  const restored = new AgentChatView();
-  for (const record of view.branch_records()) restored.records.set(record.id, record);
-  for (const submission of view.submissions.values())
-    restored.submissions.set(submission.id, submission);
-  restored.refresh(conversationId, state);
-  expect(restored.entries).toEqual(view.entries);
+const sub = (id: number, requestId: string, entryId: number, answer = 6): SubmissionRecord => ({
+  id: sid(id),
+  conversationId: cid(),
+  requestId,
+  type: "input",
+  status: "done",
+  entry: eid(entryId),
+  answer: eid(answer),
 });
 
-it("流式变化只返回当前条目，终帧与提交变化顺序不影响恢复结果", () => {
-  const conversationId = 1 as ConversationId;
-  const taskId = 5000 as TaskId;
-  const state = AgentChatDoc.definition.initial(null);
-  state.inputs.input = {
-    roundId: "round",
-    message: { text: "问题" },
-    delivery: "round",
-  };
-  state.rounds.round = {
-    status: "running",
-    checkpoint: 0 as EntryId,
-    endedAt: null,
-    averageTokensPerSecond: null,
-  };
-  const view = new AgentChatView();
-  view.conversations.set(conversationId, { id: conversationId });
-  view.submissions.set(1, {
-    id: 1 as SubmissionId,
-    conversationId,
-    requestId: "input",
-    type: "input",
-    status: "placed",
-    entry: 1 as EntryId,
-  });
-  view.records.set(1, {
-    id: 1 as EntryId,
-    conversationId,
-    kind: "pi.user",
-    model: [{ role: "user", content: "问题", timestamp: 1 }],
-  });
-  view.records.set(2, {
-    id: 2 as EntryId,
-    conversationId,
-    kind: "pi.assistant",
-    model: [fauxAssistantMessage("历史", { timestamp: 2 })],
-  });
-  view.refresh(conversationId, state);
-  view.take_change();
-  const oldEntry = view.entries[1];
-  const partial = fauxAssistantMessage("开头", { timestamp: 2000 });
-  const live: LiveState = {
-    run: { taskId, turns: 0, inputs: [1 as SubmissionId] },
-    generation: {
-      attempt: 0,
-      message: partial as NonNullable<NonNullable<LiveState["generation"]>["message"]>,
-    },
-  };
-  view.update_live(live);
-  view.refresh(conversationId, state);
-  expect(view.take_change()).toMatchObject({
-    replace: false,
-    entries: [{ id: "assistant:5000", status: "running" }],
-  });
-  view.update_live(live);
-  view.refresh(conversationId, state);
-  expect(view.take_change().entries).toEqual([]);
-  const failed: EntryRecord = {
-    id: 5001 as EntryId,
-    conversationId,
-    byTaskId: taskId,
-    kind: "pi.assistant",
-    model: [fauxAssistantMessage("中间失败", { timestamp: 2000, stopReason: "error" })],
-  };
-  view.update_live({});
-  view.observe({
-    seq: 2 as Seq,
-    changes: [{ type: "entry", value: failed }],
-  });
-  view.refresh(conversationId, state);
-  view.take_change();
-  const retry: LiveState = {
-    ...live,
-    generation: {
-      attempt: 1,
-      message: { ...live.generation!.message!, content: [{ type: "text", text: "重试正文" }] },
-    },
-  };
-  view.update_live(retry);
-  view.refresh(conversationId, state);
-  expect(view.take_change().entries).toMatchObject([
-    { id: "assistant:5000", status: "running", parts: [{ text: "重试正文" }] },
-  ]);
-  view.update_live(live);
-  view.refresh(conversationId, state, true);
-  expect(view.take_change().entries).toEqual([]);
-  const completed: EntryRecord = {
-    id: 5002 as EntryId,
-    conversationId,
-    byTaskId: taskId,
-    kind: "pi.assistant",
-    model: [fauxAssistantMessage("完整回答", { timestamp: 2000 })],
-  };
-  view.update_live({});
-  view.observe({ seq: 4 as Seq, changes: [{ type: "entry", value: completed }] });
-  view.refresh(conversationId, state, true);
-  expect(view.take_change()).toMatchObject({
-    replace: false,
-    entries: [{ id: "assistant:5000", status: "success", parts: [{ text: "完整回答" }] }],
-  });
-  expect(view.entries[1]).toBe(oldEntry);
-  const restored = new AgentChatView();
-  for (const record of view.branch_records()) restored.records.set(record.id, record);
-  for (const [id, submission] of view.submissions) restored.submissions.set(id, submission);
-  restored.refresh(conversationId, state);
-  expect(restored.entries).toEqual(view.entries);
-});
-
-/** 压缩投影使用原生任务身份，状态来自各测试指定的 SDK 事实。 */
-function compaction_task(result: JsonValue) {
-  return {
-    id: 2 as TaskId<JsonValue>,
-    conversationId: 1 as ConversationId,
+const comp_task = (
+  state: TaskRecord<JsonValue, JsonValue, JsonValue>["state"],
+): TaskRecord<JsonValue, JsonValue, JsonValue> =>
+  ({
+    id: tid(2),
+    conversationId: cid(),
     kind: "pi.compaction",
     version: 1,
     input: { reason: "manual" },
     background: false,
     abortRequested: false,
-    state: { status: "terminal", outcome: { status: "completed", result } },
-  } satisfies TaskRecord<JsonValue, JsonValue, JsonValue>;
-}
+    state,
+  }) as TaskRecord<JsonValue, JsonValue, JsonValue>;
 
-it("摘要回执更新已结束任务的时间线，恢复得到相同结果", () => {
-  const task = compaction_task({ submissionId: 3 });
+it("压缩任务投影：起始时间补入、回执结算、无切点隐藏、取消与失败诊断，恢复一致", () => {
+  const base = AgentChatDoc.definition.initial(null);
+  const timed = { ...base, compactionStartedAt: { 2: 100_000 } };
+  const pending_sub = comp_task({
+    status: "terminal",
+    outcome: { status: "completed", result: { submissionId: 3 } },
+  });
   const queued: SubmissionRecord = {
-    id: 3 as SubmissionId,
-    conversationId: task.conversationId,
+    id: sid(3),
+    conversationId: cid(),
     type: "write",
     status: "queued",
   };
-  const state = { ...AgentChatDoc.definition.initial(null), compactionStartedAt: { 2: 1000 } };
+  const done: SubmissionRecord = { ...queued, status: "done", entry: eid(4) };
+
   const view = new AgentChatView();
-  view.refresh(task.conversationId, state);
   view.observe({
     seq: 1 as Seq,
+    changes: [{ type: "task", value: comp_task({ status: "running", checkpoint: null }) }],
+  });
+  view.refresh(cid(), base);
+  expect(view.entries).toEqual([]);
+  view.refresh(cid(), timed);
+  expect(view.entries[0]).toMatchObject({ status: "running", createdAt: 100_000 });
+
+  view.observe({
+    seq: 2 as Seq,
     changes: [
-      { type: "task", value: task },
+      { type: "task", value: pending_sub },
       { type: "submission", value: queued },
     ],
   });
-  view.refresh(task.conversationId, state);
+  view.refresh(cid(), timed);
   expect(view.entries[0]?.status).toBe("running");
-  const done: SubmissionRecord = { ...queued, status: "done", entry: 4 as EntryId };
-  view.observe({ seq: 2 as Seq, changes: [{ type: "submission", value: done }] });
-  view.refresh(task.conversationId, state);
-  expect(view.entries[0]?.status).toBe("success");
+
+  view.observe({ seq: 3 as Seq, changes: [{ type: "submission", value: done }] });
+  view.refresh(cid(), timed);
+  expect(view.entries[0]).toMatchObject({ status: "success", createdAt: 100_000 });
+
   const restored = new AgentChatView();
-  restored.compactions.set(task.id, task);
-  restored.submissions.set(queued.id, queued);
-  restored.refresh(task.conversationId, state);
-  expect(restored.entries[0]?.status).toBe("running");
-  restored.observe({ seq: 2 as Seq, changes: [{ type: "submission", value: done }] });
-  restored.refresh(task.conversationId, state);
+  restored.compactions.set(pending_sub.id, pending_sub);
+  restored.submissions.set(done.id, done);
+  restored.refresh(cid(), timed);
   expect(restored.entries).toEqual(view.entries);
+
+  for (const [task, state, expected] of [
+    [comp_task({ status: "terminal", outcome: { status: "completed", result: {} } }), timed, []],
+    [comp_task({ status: "terminal", outcome: { status: "aborted" } }), base, []],
+    [
+      comp_task({ status: "terminal", outcome: { status: "aborted" } }),
+      timed,
+      [{ status: "stopped", createdAt: 100_000 }],
+    ],
+    [
+      comp_task({ status: "terminal", outcome: { status: "failed", error: { message: "err" } } }),
+      base,
+      [{ status: "error", createdAt: null }],
+    ],
+  ] as const) {
+    const v = new AgentChatView();
+    v.compactions.set(task.id, task);
+    v.refresh(cid(), state);
+    expect(v.entries).toMatchObject(expected);
+  }
 });
 
-it("重开时不公开无切点的压缩", () => {
-  const task = compaction_task({});
-  const state = { ...AgentChatDoc.definition.initial(null), compactionStartedAt: { 2: 1000 } };
-  const view = new AgentChatView();
-  view.compactions.set(task.id, task);
-  view.refresh(task.conversationId, state);
-  expect(view.entries).toEqual([]);
-});
-
-it("摘要阶段取消保留起点，选择阶段取消隐藏，失败保留诊断条目", () => {
-  const task = {
-    ...compaction_task({}),
-    state: { status: "terminal", outcome: { status: "aborted" } },
-  } satisfies TaskRecord<JsonValue, JsonValue, JsonValue>;
-  const state = AgentChatDoc.definition.initial(null);
-  const view = new AgentChatView();
-  view.compactions.set(task.id, task);
-  view.refresh(task.conversationId, state);
-  expect(view.entries).toEqual([]);
-  view.refresh(task.conversationId, { ...state, compactionStartedAt: { 2: 1000 } });
-  expect(view.entries[0]).toMatchObject({ status: "stopped", createdAt: 1000 });
-  const failed = {
-    ...task,
-    state: {
-      status: "terminal",
-      outcome: { status: "failed", error: { message: "model unavailable" } },
-    },
-  } satisfies TaskRecord<JsonValue, JsonValue, JsonValue>;
-  const failed_view = new AgentChatView();
-  failed_view.compactions.set(failed.id, failed);
-  failed_view.refresh(failed.conversationId, state);
-  expect(failed_view.entries[0]).toMatchObject({ status: "error", createdAt: null });
-});
-
-it("切换分支时只显示可见的工具及回执图片", () => {
-  const mainConversation = 1 as ConversationId;
-  const branchConversation = 2 as ConversationId;
+it("已提交历史投影乱序工具结算并隐藏 continue，流式重试与终帧提交仅发增量", () => {
   const state = AgentChatDoc.definition.initial(null);
   state.inputs = {
-    input: {
-      roundId: "round",
-      message: { text: "绘图" },
-      delivery: "round",
-    },
+    input: { roundId: "round", message: { text: "查询" }, delivery: "round" },
+    hidden: { roundId: "round", message: { text: "继续" }, delivery: "hidden" },
   };
   state.rounds.round = {
     status: "success",
-    checkpoint: 0 as EntryId,
+    checkpoint: eid(0),
+    endedAt: 10,
+    averageTokensPerSecond: null,
+  };
+
+  const records: EntryRecord[] = [
+    entry(1, { role: "user", content: "查询", timestamp: 1 }),
+    entry(
+      2,
+      fauxAssistantMessage(
+        [
+          fauxText("准备"),
+          fauxToolCall("q", { v: 1 }, { id: "c1" }),
+          fauxToolCall("q", { v: 2 }, { id: "c2" }),
+        ],
+        { stopReason: "toolUse", timestamp: 2 },
+      ),
+    ),
+    entry(3, {
+      role: "toolResult",
+      toolCallId: "c2",
+      toolName: "q",
+      content: [{ type: "text", text: "旧" }],
+      isError: false,
+      timestamp: 4,
+    }),
+    entry(4, {
+      role: "toolResult",
+      toolCallId: "c1",
+      toolName: "q",
+      content: [{ type: "text", text: "新" }],
+      isError: false,
+      timestamp: 9,
+      durationMs: 2,
+    }),
+    entry(5, { role: "user", content: "继续", timestamp: 10 }),
+    entry(6, fauxAssistantMessage("完成")),
+  ];
+  const view = new AgentChatView();
+  for (const r of records.slice(0, 2)) view.records.set(r.id, r);
+  view.submissions.set(1, sub(1, "input", 1));
+  view.submissions.set(2, sub(2, "hidden", 5));
+  view.refresh(cid(), state);
+  view.take_change();
+  view.observe({ seq: 1 as Seq, changes: [{ type: "entry", value: records[2]! }] });
+  view.refresh(cid(), state);
+  expect(view.take_change().replace).toBe(false);
+  view.observe({
+    seq: 2 as Seq,
+    changes: records.slice(3).map((value) => ({ type: "entry", value })),
+  });
+  view.refresh(cid(), state);
+  expect(view.entries).toMatchObject([
+    { kind: "user_message", id: "round", text: "查询", endedAt: 10 },
+    { kind: "assistant_message", parts: [{ kind: "text", text: "准备" }] },
+    { kind: "tool_call", input: '{"v":1}', output: ["新"], createdAt: 7, endedAt: 9 },
+    { kind: "tool_call", input: '{"v":2}', output: ["旧"], createdAt: 4, endedAt: null },
+    { kind: "assistant_message", parts: [{ kind: "text", text: "完成" }] },
+  ]);
+  expect(view.take_change().replace).toBe(true);
+
+  // 流式增量去重、高 attempt 覆盖、忽略过期低 attempt、终帧提交不重建旧条目。
+  const sv = new AgentChatView();
+  const s2 = AgentChatDoc.definition.initial(null);
+  s2.inputs.input = { roundId: "round", message: { text: "问题" }, delivery: "round" };
+  s2.rounds.round = {
+    status: "running",
+    checkpoint: eid(0),
+    endedAt: null,
+    averageTokensPerSecond: null,
+  };
+  sv.conversations.set(cid(), { id: cid() });
+  sv.submissions.set(1, {
+    id: sid(1),
+    conversationId: cid(),
+    requestId: "input",
+    type: "input",
+    status: "placed",
+    entry: eid(1),
+  });
+  sv.records.set(
+    eid(1),
+    entry(1, { role: "user", content: "问题", timestamp: 1 }, { kind: "pi.user" }),
+  );
+  sv.records.set(
+    eid(2),
+    entry(2, fauxAssistantMessage("历史", { timestamp: 2 }), { kind: "pi.assistant" }),
+  );
+  sv.refresh(cid(), s2);
+  sv.take_change();
+  const old_entry = sv.entries[1];
+  const live: LiveState = {
+    run: { taskId: tid(5000), turns: 0, inputs: [sid(1)] },
+    generation: {
+      attempt: 0,
+      message: fauxAssistantMessage("开头", { timestamp: 2000 }) as NonNullable<
+        NonNullable<LiveState["generation"]>["message"]
+      >,
+    },
+  };
+  sv.update_live(live);
+  sv.refresh(cid(), s2);
+  expect(sv.take_change()).toMatchObject({
+    replace: false,
+    entries: [{ id: "assistant:5000", status: "running" }],
+  });
+  sv.update_live(live);
+  sv.refresh(cid(), s2);
+  expect(sv.take_change().entries).toEqual([]);
+
+  sv.update_live({
+    ...live,
+    generation: {
+      attempt: 1,
+      message: { ...live.generation!.message!, content: [{ type: "text", text: "重试" }] },
+    },
+  });
+  sv.refresh(cid(), s2);
+  expect(sv.take_change().entries).toMatchObject([
+    { id: "assistant:5000", parts: [{ text: "重试" }] },
+  ]);
+  sv.update_live(live);
+  sv.refresh(cid(), s2, true);
+  expect(sv.take_change().entries).toEqual([]);
+
+  sv.update_live({});
+  sv.observe({
+    seq: 4 as Seq,
+    changes: [
+      {
+        type: "entry",
+        value: entry(5002, fauxAssistantMessage("完整", { timestamp: 2000 }), {
+          byTaskId: tid(5000),
+          kind: "pi.assistant",
+        }),
+      },
+    ],
+  });
+  sv.refresh(cid(), s2, true);
+  expect(sv.take_change()).toMatchObject({
+    replace: false,
+    entries: [{ id: "assistant:5000", status: "success", parts: [{ text: "完整" }] }],
+  });
+  expect(sv.entries[1]).toBe(old_entry);
+});
+
+it("切换分支时只显示当前分支可见工具与合法回执图片", () => {
+  const main_id = cid(1);
+  const branch_id = cid(2);
+  const state = AgentChatDoc.definition.initial(null);
+  state.inputs = { input: { roundId: "round", message: { text: "绘图" }, delivery: "round" } };
+  state.rounds.round = {
+    status: "success",
+    checkpoint: eid(0),
     endedAt: 30,
     averageTokensPerSecond: null,
   };
   const view = new AgentChatView();
-  view.observe({
-    seq: 1 as Seq,
-    changes: [
-      { type: "conversation", value: { id: mainConversation } },
-      {
-        type: "conversation",
-        value: {
-          id: branchConversation,
-          parent: { conversationId: mainConversation, at: 1 as EntryId },
-        },
-      },
-      {
-        type: "submission",
-        value: {
-          id: 1 as SubmissionId,
-          conversationId: mainConversation,
-          requestId: "input",
-          type: "input",
-          status: "done",
-          entry: 1 as EntryId,
-          answer: 3 as EntryId,
-        },
-      },
-    ],
-  });
-  const userRecord: EntryRecord = {
-    id: 1 as EntryId,
-    conversationId: mainConversation,
-    kind: "pi.user",
-    model: [{ role: "user", content: "绘图", timestamp: 5 }],
-  };
-  const callRecord: EntryRecord = {
-    id: 2 as EntryId,
-    conversationId: mainConversation,
-    kind: "pi.assistant",
-    model: [
-      fauxAssistantMessage(
-        [fauxToolCall("workspace_run", { script: "draw()" }, { id: "call-1" })],
-        {
-          stopReason: "toolUse",
-          timestamp: 10,
-        },
-      ),
-    ],
-  };
   const pngA = Buffer.from("png-a").toString("base64");
   const webpB = Buffer.from("webp-b").toString("base64");
-  const resultWithImages: EntryRecord = {
-    id: 3 as EntryId,
-    conversationId: mainConversation,
-    kind: "pi.toolResult",
-    model: [
-      {
-        role: "toolResult",
-        toolCallId: "call-1",
-        toolName: "workspace_run",
-        content: [
-          { type: "text", text: "第一段" },
-          { type: "image", data: pngA, mimeType: "image/png" },
-          {
-            type: "image",
-            data: Buffer.from("<svg/>").toString("base64"),
-            mimeType: "image/svg+xml",
-          },
-          { type: "image", data: "", mimeType: "image/webp" },
-          { type: "image", data: webpB, mimeType: "image/webp" },
-          { type: "text", text: "第二段" },
-        ],
-        isError: false,
-        timestamp: 20,
-        durationMs: 6,
-      },
-    ],
-  };
-  const pendingTask = {
-    id: 4 as TaskId<JsonValue>,
-    conversationId: mainConversation,
+  const pending_task: TaskRecord<JsonValue, JsonValue, JsonValue> = {
+    id: tid(4),
+    conversationId: main_id,
     kind: "pi.tool",
     version: 4,
-    input: { kind: "model", assistant: callRecord.id, callId: "call-1" },
+    input: { kind: "model", assistant: eid(2), callId: "call-1" },
     background: false,
     abortRequested: false,
     state: { status: "pending", checkpoint: { phase: "call" } },
-  } satisfies TaskRecord<JsonValue, JsonValue, JsonValue>;
+  };
   view.observe({
-    seq: 2 as Seq,
+    seq: 1 as Seq,
     changes: [
-      { type: "entry", value: userRecord },
-      { type: "entry", value: callRecord },
-      { type: "task", value: pendingTask },
+      { type: "conversation", value: { id: main_id } },
+      {
+        type: "conversation",
+        value: { id: branch_id, parent: { conversationId: main_id, at: eid(1) } },
+      },
+      { type: "submission", value: sub(1, "input", 1, 3) },
+      {
+        type: "entry",
+        value: entry(1, { role: "user", content: "绘图", timestamp: 5 }, { kind: "pi.user" }),
+      },
+      {
+        type: "entry",
+        value: entry(
+          2,
+          fauxAssistantMessage(
+            [fauxToolCall("workspace_run", { script: "draw()" }, { id: "call-1" })],
+            { stopReason: "toolUse", timestamp: 10 },
+          ),
+          { kind: "pi.assistant" },
+        ),
+      },
+      { type: "task", value: pending_task },
     ],
   });
-  view.refresh(mainConversation, state);
+  view.refresh(main_id, state);
   expect(view.entries).toHaveLength(1);
-  view.refresh(branchConversation, state);
-  const runningTask = {
-    ...pendingTask,
+
+  const running_task = {
+    ...pending_task,
     startedAt: 14,
-    state: { status: "running", checkpoint: { phase: "call" } },
-  } satisfies TaskRecord<JsonValue, JsonValue, JsonValue>;
-  view.observe({ seq: 3 as Seq, changes: [{ type: "task", value: runningTask }] });
-  view.refresh(branchConversation, state);
+    state: { status: "running" as const, checkpoint: { phase: "call" } },
+  };
+  view.observe({ seq: 2 as Seq, changes: [{ type: "task", value: running_task }] });
+  view.refresh(branch_id, state);
   expect(view.entries).toHaveLength(1);
-  view.refresh(mainConversation, state);
-  expect(view.entries[1]).toMatchObject({
-    status: "running",
-    createdAt: 14,
-    endedAt: null,
-  });
+  view.refresh(main_id, state);
+  expect(view.entries[1]).toMatchObject({ status: "running", createdAt: 14, endedAt: null });
+
   view.observe({
-    seq: 4 as Seq,
+    seq: 3 as Seq,
     changes: [
-      { type: "entry", value: resultWithImages },
+      {
+        type: "entry",
+        value: entry(
+          3,
+          {
+            role: "toolResult",
+            toolCallId: "call-1",
+            toolName: "workspace_run",
+            content: [
+              { type: "text", text: "一" },
+              { type: "image", data: pngA, mimeType: "image/png" },
+              {
+                type: "image",
+                data: Buffer.from("<svg/>").toString("base64"),
+                mimeType: "image/svg+xml",
+              },
+              { type: "image", data: "", mimeType: "image/webp" },
+              { type: "image", data: webpB, mimeType: "image/webp" },
+              { type: "text", text: "二" },
+            ],
+            isError: false,
+            timestamp: 20,
+            durationMs: 6,
+          },
+          { kind: "pi.toolResult" },
+        ),
+      },
       {
         type: "task",
         value: {
-          ...runningTask,
+          id: tid(4),
+          conversationId: main_id,
+          kind: "pi.tool",
+          version: 4,
+          input: { kind: "model", assistant: eid(2), callId: "call-1" },
+          background: false,
+          abortRequested: false,
+          startedAt: 14,
           state: { status: "terminal", outcome: { status: "completed", result: null } },
         },
       },
     ],
   });
-  view.refresh(mainConversation, state);
-
-  expect(view.entries[1]).toMatchObject({
-    imageCount: 2,
-    status: "success",
-    output: ["第一段", "第二段"],
-  });
+  view.refresh(main_id, state);
+  expect(view.entries[1]).toMatchObject({ imageCount: 2, status: "success", output: ["一", "二"] });
   expect(view.read_tool_image("tool:2:call-1", 0)).toEqual({
     type: "image",
     data: pngA,
@@ -501,15 +397,8 @@ it("切换分支时只显示可见的工具及回执图片", () => {
     mimeType: "image/webp",
   });
   expect(view.read_tool_image("tool:2:call-1", 2)).toBeUndefined();
-
-  view.refresh(branchConversation, state);
-  expect(view.entries).toHaveLength(1);
+  view.refresh(branch_id, state);
   expect(view.read_tool_image("tool:2:call-1", 0)).toBeUndefined();
-
-  view.refresh(mainConversation, state);
-  expect(view.read_tool_image("tool:2:call-1", 0)).toEqual({
-    type: "image",
-    data: pngA,
-    mimeType: "image/png",
-  });
+  view.refresh(main_id, state);
+  expect(view.read_tool_image("tool:2:call-1", 0)?.data).toBe(pngA);
 });

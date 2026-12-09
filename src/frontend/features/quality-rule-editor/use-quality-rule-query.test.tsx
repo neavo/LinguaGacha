@@ -2,11 +2,9 @@ import { createProjectChangeSignalStore } from "@frontend/app/state/project-chan
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { useQualityRuleQuery } from "./use-quality-rule-query";
 
-const { read_quality_rule_snapshot_mock } = vi.hoisted(() => ({
-  read_quality_rule_snapshot_mock: vi.fn(),
-}));
-
+const read_mock = vi.hoisted(() => vi.fn());
 vi.mock("@frontend/features/quality-rule-editor/quality-rule-api-client", async (import_actual) => {
   const actual =
     await import_actual<
@@ -16,20 +14,17 @@ vi.mock("@frontend/features/quality-rule-editor/quality-rule-api-client", async 
     ...actual,
     createQualityRuleApi: (request: Parameters<typeof actual.createQualityRuleApi>[0]) => ({
       ...actual.createQualityRuleApi(request),
-      read_quality_rule_snapshot: read_quality_rule_snapshot_mock,
+      read_quality_rule_snapshot: read_mock,
     }),
   };
 });
 
 let active_project: { path: string; pageSnapshots: Map<string, unknown> } | undefined;
 let changes = createProjectChangeSignalStore();
-
 vi.mock("@frontend/app/state/use-desktop-state", () => ({
   useDesktopState: () => ({ active_project }),
   useProjectChangeSignal: () => changes.getSnapshot(),
 }));
-
-import { useQualityRuleQuery } from "./use-quality-rule-query";
 
 const DEFAULT_SLICE = { enabled: true, section_revision: 0 };
 const on_load_error = vi.fn();
@@ -38,214 +33,148 @@ const normalize_slice = (slice: { enabled?: unknown } | undefined, section_revis
   section_revision,
 });
 
-let current_state: ReturnType<typeof useQualityRuleQuery<"glossary", typeof DEFAULT_SLICE>> | null =
-  null;
-
-function QueryProbe(props: { project_path: string; session_ready?: boolean }) {
-  if (active_project?.path !== props.project_path)
-    active_project = { path: props.project_path, pageSnapshots: new Map() };
-  current_state = useQualityRuleQuery({
-    rule_type: "glossary",
-    project_path: props.project_path,
-    session_ready: props.session_ready ?? true,
-    default_slice: DEFAULT_SLICE,
-    normalize_slice,
-    on_load_error,
-  });
-  return null;
-}
-
-describe("quality rule query lifecycle", () => {
-  let container: HTMLDivElement;
+describe("useQualityRuleQuery", () => {
   let root: Root;
+  let state!: ReturnType<typeof useQualityRuleQuery<"glossary", typeof DEFAULT_SLICE>>;
+
+  function Probe(props: { project_path: string }) {
+    if (active_project?.path !== props.project_path)
+      active_project = { path: props.project_path, pageSnapshots: new Map() };
+    state = useQualityRuleQuery({
+      rule_type: "glossary",
+      project_path: props.project_path,
+      session_ready: true,
+      default_slice: DEFAULT_SLICE,
+      normalize_slice,
+      on_load_error,
+    });
+    return null;
+  }
 
   beforeEach(() => {
-    read_quality_rule_snapshot_mock.mockReset();
+    read_mock.mockReset();
     on_load_error.mockReset();
-    current_state = null;
     active_project = undefined;
     changes = createProjectChangeSignalStore();
-    container = document.createElement("div");
-    root = createRoot(container);
+    root = createRoot(document.createElement("div"));
   });
 
   afterEach(async () => {
     await act(async () => root.unmount());
   });
 
-  it("只在会话可读且 quality 事实变化时刷新规则切片", async () => {
-    read_quality_rule_snapshot_mock.mockResolvedValue({
-      projectPath: "E:/demo/demo.lg",
-      sectionRevisions: { quality: 3 },
-      qualityRule: { enabled: false },
-    });
-
-    await act(async () => root.render(<QueryProbe project_path="" />));
-    expect(read_quality_rule_snapshot_mock).not.toHaveBeenCalled();
-    expect(current_state).toMatchObject({
-      quality_slice: DEFAULT_SLICE,
-      quality_status: "idle",
-    });
-
-    await act(async () => root.render(<QueryProbe project_path="E:/demo/demo.lg" />));
-    expect(read_quality_rule_snapshot_mock).toHaveBeenCalledTimes(1);
-    expect(current_state).toMatchObject({
-      quality_slice: { enabled: false, section_revision: 3 },
-      quality_status: "ready",
-    });
-
-    changes.applySnapshot({ seq: 1, updated_sections: ["items"], reason: "test", results: [] });
-    await act(async () => root.render(<QueryProbe project_path="E:/demo/demo.lg" />));
-    expect(read_quality_rule_snapshot_mock).toHaveBeenCalledTimes(1);
-
-    changes.applySnapshot({ seq: 2, updated_sections: ["quality"], reason: "test", results: [] });
-    await act(async () => root.render(<QueryProbe project_path="E:/demo/demo.lg" />));
-    expect(read_quality_rule_snapshot_mock).toHaveBeenCalledTimes(2);
-  });
-
-  it("带相同分区序号回切时复用规则，分区变化后保留内容并后台刷新", async () => {
+  it("按 quality 分区变更刷新，同序号回切复用缓存，分区变化后保留旧内容后台刷新", async () => {
     const response = {
       projectPath: "demo.lg",
-      sectionRevisions: { quality: 1 },
+      sectionRevisions: { quality: 3 },
       qualityRule: { enabled: true },
     };
-    read_quality_rule_snapshot_mock.mockResolvedValue(response);
-    const render = () => act(async () => root.render(<QueryProbe project_path="demo.lg" />));
-    await render();
+    read_mock.mockResolvedValue(response);
+
+    await act(async () => root.render(<Probe project_path="" />));
+    expect(read_mock).not.toHaveBeenCalled();
+
+    await act(async () => root.render(<Probe project_path="demo.lg" />));
+    expect(state).toMatchObject({
+      quality_status: "ready",
+      quality_slice: { enabled: true, section_revision: 3 },
+    });
+
+    // 非 quality 分区变更或同序号重挂载均不重复查询。
+    changes.applySnapshot({ seq: 1, updated_sections: ["items"], reason: "test", results: [] });
     await act(async () => root.render(null));
-    await render();
-    expect(read_quality_rule_snapshot_mock).toHaveBeenCalledOnce();
+    await act(async () => root.render(<Probe project_path="demo.lg" />));
+    expect(read_mock).toHaveBeenCalledOnce();
+
+    // quality 变更后回切：先展示缓存并后台刷新。
     await act(async () => root.render(null));
     changes.applySnapshot({ seq: 2, updated_sections: ["quality"], reason: "test", results: [] });
-    changes.applySnapshot({ seq: 3, updated_sections: ["items"], reason: "test", results: [] });
     const pending = Promise.withResolvers<typeof response>();
-    read_quality_rule_snapshot_mock.mockReturnValueOnce(pending.promise);
-    await render();
-    expect(current_state?.quality_status).toBe("ready");
-    expect(read_quality_rule_snapshot_mock).toHaveBeenCalledTimes(2);
+    read_mock.mockReturnValueOnce(pending.promise);
+    await act(async () => root.render(<Probe project_path="demo.lg" />));
+    expect(state.quality_status).toBe("ready");
+    expect(read_mock).toHaveBeenCalledTimes(2);
     await act(async () => pending.resolve({ ...response, qualityRule: { enabled: false } }));
-    expect(current_state?.quality_slice.enabled).toBe(false);
+    expect(state.quality_slice.enabled).toBe(false);
   });
 
-  it("首次失败通知，已有快照刷新失败时保留内容", async () => {
+  it("首次失败进入 error，已有快照刷新失败保留内容并通知错误", async () => {
     const error = new Error("load failed");
-    read_quality_rule_snapshot_mock.mockRejectedValue(error);
-    await act(async () => root.render(<QueryProbe project_path="E:/demo/demo.lg" />));
-    expect(current_state?.quality_status).toBe("error");
+    read_mock.mockRejectedValueOnce(error);
+    await act(async () => root.render(<Probe project_path="demo.lg" />));
+    expect(state.quality_status).toBe("error");
     expect(on_load_error).toHaveBeenCalledExactlyOnceWith(error);
-    on_load_error.mockClear();
 
-    read_quality_rule_snapshot_mock.mockResolvedValue({
-      projectPath: "E:/demo/demo.lg",
+    read_mock.mockResolvedValueOnce({
+      projectPath: "demo.lg",
       sectionRevisions: { quality: 7 },
       qualityRule: { enabled: false },
     });
-    await act(async () => current_state?.reload_quality_rule_snapshot());
-    expect(current_state).toMatchObject({
+    await act(async () => state.reload_quality_rule_snapshot());
+    expect(state).toMatchObject({
       quality_status: "ready",
       quality_slice: { enabled: false, section_revision: 7 },
     });
 
-    read_quality_rule_snapshot_mock.mockRejectedValue(error);
-    await act(async () => current_state?.reload_quality_rule_snapshot());
-    expect(current_state).toMatchObject({
+    on_load_error.mockClear();
+    read_mock.mockRejectedValueOnce(error);
+    await act(async () => state.reload_quality_rule_snapshot());
+    expect(state).toMatchObject({
       quality_status: "ready",
       quality_slice: { enabled: false, section_revision: 7 },
     });
     expect(on_load_error).toHaveBeenCalledExactlyOnceWith(error);
   });
 
-  it("项目切换后不接纳旧项目的迟到响应", async () => {
-    let resolve_old!: (value: unknown) => void;
-    let resolve_new!: (value: unknown) => void;
-    read_quality_rule_snapshot_mock
-      .mockImplementationOnce(
-        () =>
-          new Promise((resolve) => {
-            resolve_old = resolve;
-          }),
-      )
-      .mockImplementationOnce(
-        () =>
-          new Promise((resolve) => {
-            resolve_new = resolve;
-          }),
-      );
+  it("切工程后丢弃旧工程的迟到加载与显式刷新响应", async () => {
+    const old_load = Promise.withResolvers<unknown>();
+    const new_load = Promise.withResolvers<unknown>();
+    read_mock.mockReturnValueOnce(old_load.promise).mockReturnValueOnce(new_load.promise);
 
-    await act(async () => root.render(<QueryProbe project_path="E:/old/old.lg" />));
-    await vi.waitFor(() => expect(read_quality_rule_snapshot_mock).toHaveBeenCalledTimes(1));
-    await act(async () => root.render(<QueryProbe project_path="E:/new/new.lg" />));
-    expect(current_state).toMatchObject({
-      quality_slice: DEFAULT_SLICE,
-      quality_status: "loading",
-    });
-
+    await act(async () => root.render(<Probe project_path="old.lg" />));
+    await act(async () => root.render(<Probe project_path="new.lg" />));
     await act(async () =>
-      resolve_old({
-        projectPath: "E:/old/old.lg",
+      old_load.resolve({
+        projectPath: "old.lg",
         sectionRevisions: { quality: 1 },
         qualityRule: { enabled: true },
       }),
     );
-    expect(current_state).toMatchObject({
-      quality_slice: DEFAULT_SLICE,
-      quality_status: "loading",
-    });
+    expect(state.quality_status).toBe("loading");
 
     await act(async () =>
-      resolve_new({
-        projectPath: "E:/new/new.lg",
+      new_load.resolve({
+        projectPath: "new.lg",
         sectionRevisions: { quality: 4 },
         qualityRule: { enabled: false },
       }),
     );
-    expect(current_state).toMatchObject({
-      quality_slice: { enabled: false, section_revision: 4 },
+    expect(state).toMatchObject({
       quality_status: "ready",
+      quality_slice: { enabled: false, section_revision: 4 },
     });
-  });
 
-  it("显式刷新迟到时不覆盖新工程切片", async () => {
-    read_quality_rule_snapshot_mock.mockResolvedValueOnce({
-      projectPath: "E:/old/old.lg",
-      sectionRevisions: { quality: 1 },
+    // 显式刷新迟到同样不覆盖已切到的新工程。
+    const late_refresh = Promise.withResolvers<unknown>();
+    read_mock.mockReturnValueOnce(late_refresh.promise).mockResolvedValueOnce({
+      projectPath: "third.lg",
+      sectionRevisions: { quality: 9 },
       qualityRule: { enabled: true },
     });
-    await act(async () => root.render(<QueryProbe project_path="E:/old/old.lg" />));
-    await vi.waitFor(() => expect(current_state?.quality_status).toBe("ready"));
-
-    let resolve_refresh!: (value: unknown) => void;
-    read_quality_rule_snapshot_mock.mockImplementationOnce(
-      () =>
-        new Promise((resolve) => {
-          resolve_refresh = resolve;
-        }),
-    );
     let refresh!: Promise<unknown>;
     await act(async () => {
-      refresh = current_state!.refresh_quality_rule_snapshot();
+      refresh = state.refresh_quality_rule_snapshot();
       await Promise.resolve();
     });
-
-    read_quality_rule_snapshot_mock.mockResolvedValueOnce({
-      projectPath: "E:/new/new.lg",
-      sectionRevisions: { quality: 4 },
-      qualityRule: { enabled: false },
-    });
-    await act(async () => root.render(<QueryProbe project_path="E:/new/new.lg" />));
-    await vi.waitFor(() => expect(current_state?.quality_slice.section_revision).toBe(4));
-
+    await act(async () => root.render(<Probe project_path="third.lg" />));
     await act(async () => {
-      resolve_refresh({
-        projectPath: "E:/old/old.lg",
-        sectionRevisions: { quality: 2 },
-        qualityRule: { enabled: true },
+      late_refresh.resolve({
+        projectPath: "new.lg",
+        sectionRevisions: { quality: 5 },
+        qualityRule: { enabled: false },
       });
       await refresh;
     });
-    expect(current_state).toMatchObject({
-      quality_slice: { enabled: false, section_revision: 4 },
-      quality_status: "ready",
-    });
+    expect(state.quality_slice).toEqual({ enabled: true, section_revision: 9 });
   });
 });

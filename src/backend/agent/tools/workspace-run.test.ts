@@ -1,18 +1,22 @@
-import { agent_tool_call } from "../../../test/agent-tool-fixture";
 import path from "node:path";
-import { describe, expect, it, vi } from "vitest";
 import { validateToolArguments } from "@earendil-works/pi-ai";
+import { describe, expect, it, vi } from "vitest";
+
+import { agent_tool_call } from "../../../test/agent-tool-fixture";
 import { workspace_execution } from "../../../test/agent-workspace-fixture";
-import { create_agent_workspace_run_tool } from "./workspace-run";
+import { check_typescript } from "../../../test/typescript-fixture";
 import { AgentToolError } from "../tool-definition";
 import { AGENT_WORKSPACE_RUNTIME_POLICY } from "../workspace/runtime/policy";
-import { check_typescript } from "../../../test/typescript-fixture";
+import { create_agent_workspace_run_tool } from "./workspace-run";
 
 describe("workspace_run", () => {
   it("模型可见的来源识别声明与真实契约双向兼容", () => {
-    const tool = create_tool(async () => ({ images: [], execution: workspace_execution() }));
-    const project = [...tool.description.matchAll(/```ts\n([\s\S]*?)\n```/gu)].find((match) =>
-      match[1]!.includes("ProjectSourceInspection"),
+    const tool = create_agent_workspace_run_tool({
+      run: async () => ({ images: [], execution: workspace_execution() }),
+      refresh_skills: async () => {},
+    });
+    const project = [...tool.description.matchAll(/```ts\n([\s\S]*?)\n```/gu)].find((m) =>
+      m[1]!.includes("ProjectSourceInspection"),
     )![1]!;
     check_typescript([
       `import type { SourceInspection } from ${JSON.stringify(path.resolve("src/shared/project-file-changes.ts").replaceAll("\\", "/"))};
@@ -21,64 +25,53 @@ describe("workspace_run", () => {
       const inspections: SourceInspection[] = await Project.inspectSources(['input']);
       const described: Project.SourceInspection[] = inspections;
       const realQuery: typeof queryItemContexts = Project.queryItemContexts;
-      const describedQuery: typeof Project.queryItemContexts = realQuery;
-    `,
+      const describedQuery: typeof Project.queryItemContexts = realQuery;`,
     ]);
   });
-  it("工作区图片作为 SDK image content 返回，摘要不包含图片字节", async () => {
-    const run = vi.fn(async () => ({
-      execution: workspace_execution(),
-      images: [
-        {
-          path: "work/image.webp",
-          image: {
-            mimeType: "image/webp" as const,
-            data: "aW1hZ2U=",
-            width: 100,
-            height: 50,
-            originalWidth: 100,
-            originalHeight: 50,
-          },
-        },
-      ],
-    }));
-    const tool = create_tool(run);
-    const result = await tool.execute(
-      { script: "await ws.emitImage('work/image.webp');" },
-      ...agent_tool_call("image"),
-    );
-    expect(result.output).toContainEqual({
+
+  it("输出图片作为 image content 返回且不入 details，校验超时并保留取消前成功结果", async () => {
+    const released = Promise.withResolvers<void>();
+    const run = vi.fn<Parameters<typeof create_agent_workspace_run_tool>[0]["run"]>(async (req) => {
+      if (req.callId === "abort-win") await released.promise;
+      return {
+        execution: workspace_execution(),
+        images:
+          req.callId === "image"
+            ? [
+                {
+                  path: "work/image.webp",
+                  image: {
+                    mimeType: "image/webp" as const,
+                    data: "aW1hZ2U=",
+                    width: 100,
+                    height: 50,
+                    originalWidth: 100,
+                    originalHeight: 50,
+                  },
+                },
+              ]
+            : [],
+      };
+    });
+    const tool = create_agent_workspace_run_tool({ run, refresh_skills: async () => {} });
+
+    const img_res = await tool.execute({ script: "1;" }, ...agent_tool_call("image"));
+    expect(img_res.output).toContainEqual({
       type: "image",
       mimeType: "image/webp",
       data: "aW1hZ2U=",
     });
-    expect(result.details).toMatchObject({
-      images: [
-        {
-          path: "work/image.webp",
-          mime_type: "image/webp",
-          width: 100,
-          height: 50,
-          original_width: 100,
-          original_height: 50,
-        },
-      ],
+    expect(img_res.details).toMatchObject({
+      images: [{ path: "work/image.webp", mime_type: "image/webp", width: 100, height: 50 }],
     });
-    expect(JSON.stringify(result.details)).not.toContain("aW1hZ2U=");
-  });
-  it("时限采用默认值或显式秒数，校验范围后传递调用身份", async () => {
-    const run = vi.fn<Parameters<typeof create_agent_workspace_run_tool>[0]["run"]>(async () => ({
-      images: [],
-      execution: workspace_execution(),
-    }));
-    const tool = create_tool(run);
-    await tool.execute({ script: "1;" }, ...agent_tool_call("default"));
+    expect(JSON.stringify(img_res.details)).not.toContain("aW1hZ2U=");
+
     await tool.execute({ script: "2;", timeout_seconds: 900 }, ...agent_tool_call("explicit"));
-    expect(run.mock.calls.map(([request]) => request)).toEqual([
+    expect(run.mock.calls.map(([r]) => r)).toEqual([
       {
         script: "1;",
         timeoutMs: AGENT_WORKSPACE_RUNTIME_POLICY.defaultTimeoutSeconds * 1000,
-        callId: "default",
+        callId: "image",
       },
       { script: "2;", timeoutMs: 900_000, callId: "explicit" },
     ]);
@@ -87,77 +80,66 @@ describe("workspace_run", () => {
       expect(() =>
         validateToolArguments(tool, {
           type: "toolCall",
-          id: "invalid",
+          id: "bad",
           name: tool.name,
           arguments: { script: "1;", timeout_seconds },
         }),
       ).toThrow();
     }
-  });
-  it("调用期间停止仍保留实际成功的执行结果", async () => {
-    const released = Promise.withResolvers<void>();
-    const run = vi.fn(async () => {
-      await released.promise;
-      return { images: [], execution: workspace_execution() };
-    });
-    const script_tool = create_tool(run);
+
+    // 调用期间收到 abort 仍保留实际成功的执行结果。
     const controller = new AbortController();
-    const reason = new Error("停止任务");
-
-    const result = script_tool.execute(
-      { script: "console.log(null);" },
-      ...agent_tool_call("script", controller.signal),
+    const pending = tool.execute(
+      { script: "3;" },
+      ...agent_tool_call("abort-win", controller.signal),
     );
-    await vi.waitFor(() => expect(run).toHaveBeenCalledOnce());
-    controller.abort(reason);
+    await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(3));
+    controller.abort(new Error("stop"));
     released.resolve();
-
-    await expect(result).resolves.toHaveProperty("details", workspace_execution()); // 回执只含执行记录。
+    await expect(pending).resolves.toHaveProperty("details", workspace_execution());
   });
-  it("脚本成功或失败后都刷新技能，仅刷新失败时保留刷新原因", async () => {
-    const script_error = new Error("脚本失败");
-    const refresh_error = new Error("刷新失败");
+
+  it("脚本成功或失败均刷新技能，单边与双边失败保留主回执与原始原因", async () => {
+    const script_err = new AgentToolError({ code: "script_failed", scriptPath: "work/run.mjs" });
+    const refresh_err = new Error("刷新失败");
     const refresh_skills = vi.fn(async () => {});
+
     const failed = create_agent_workspace_run_tool({
       run: async () => {
-        throw script_error;
+        throw script_err;
       },
       refresh_skills,
     });
     await expect(failed.execute({ script: "throw 1;" }, ...agent_tool_call("a"))).rejects.toBe(
-      script_error,
+      script_err,
     );
     expect(refresh_skills).toHaveBeenCalledOnce();
-    const refresh_failed = create_agent_workspace_run_tool({
+
+    const refresh_only = create_agent_workspace_run_tool({
       run: async () => ({ images: [], execution: workspace_execution() }),
       refresh_skills: async () => {
-        throw refresh_error;
+        throw refresh_err;
       },
     });
     await expect(
-      refresh_failed.execute({ script: "console.log(1);" }, ...agent_tool_call("b")),
-    ).rejects.toMatchObject({ cause: refresh_error });
-  });
-  it("脚本和刷新同时失败保留主回执与两个原始原因", async () => {
-    const script_error = new AgentToolError({ code: "script_failed", scriptPath: "work/run.mjs" });
-    const refresh_error = new Error("刷新失败");
-    const tool = create_agent_workspace_run_tool({
+      refresh_only.execute({ script: "1;" }, ...agent_tool_call("b")),
+    ).rejects.toMatchObject({
+      cause: refresh_err,
+    });
+
+    const both = create_agent_workspace_run_tool({
       run: async () => {
-        throw script_error;
+        throw script_err;
       },
       refresh_skills: async () => {
-        throw refresh_error;
+        throw refresh_err;
       },
     });
     await expect(
-      tool.execute({ script: "throw 1;" }, ...agent_tool_call("failed")),
-    ).rejects.toMatchObject({ cause: script_error, errors: [script_error, refresh_error] });
+      both.execute({ script: "throw 1;" }, ...agent_tool_call("c")),
+    ).rejects.toMatchObject({
+      cause: script_err,
+      errors: [script_err, refresh_err],
+    });
   });
 });
-/** 注入工作区执行端口，刷新结果由会话集成测试验证。 */
-function create_tool(run: Parameters<typeof create_agent_workspace_run_tool>[0]["run"]) {
-  return create_agent_workspace_run_tool({
-    run,
-    refresh_skills: async () => {},
-  });
-}

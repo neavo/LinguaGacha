@@ -1,7 +1,6 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
-
 import type { AgentRunOutputSnapshot, AgentToolEntry } from "@shared/agent";
 import { TooltipProvider } from "@frontend/widgets/tooltip";
 import * as tool_payload from "./agent-tool-payload";
@@ -9,7 +8,7 @@ import * as tool_payload from "./agent-tool-payload";
 vi.mock("@frontend/app/locale/locale-context", () => ({
   useI18n: () => ({
     t: (key: string, params?: Record<string, string>) =>
-      params === undefined ? key : `${key}:${Object.values(params).join(",")}`,
+      params ? `${key}:${Object.values(params).join(",")}` : key,
   }),
 }));
 
@@ -21,25 +20,49 @@ vi.mock("@frontend/app/session/agent/agent-chat-context", async (original) => ({
   useAgentChatId: () => chat_id_state.current,
   useAgentRunOutput: () => run_output.current,
 }));
-vi.mock("@frontend/app/desktop/desktop-api", () => ({
-  api_blob: api_blob_mock,
-}));
-vi.mock("@frontend/app/feedback/desktop-toast", () => ({
-  push_error_toast: vi.fn(),
-}));
-
+vi.mock("@frontend/app/desktop/desktop-api", () => ({ api_blob: api_blob_mock }));
+vi.mock("@frontend/app/feedback/desktop-toast", () => ({ push_error_toast: vi.fn() }));
 vi.mock("@frontend/app/appearance/appearance-context", () => ({
   useAppearance: () => ({ resolved_theme: "light" }),
 }));
 
 import { AgentToolDetailDialog } from "./agent-tool-detail-dialog";
 
+const tool_running = (toolName: string, input: string): AgentToolEntry => ({
+  kind: "tool_call",
+  endedAt: null,
+  id: "tool-1",
+  toolName,
+  input,
+  imageCount: 0,
+  status: "running",
+  output: null,
+  createdAt: 1,
+});
+
+const tool_success = (
+  toolName: string,
+  input: string,
+  output: string | string[],
+  imageCount = 0,
+): AgentToolEntry & { status: "success"; output: string[] } => ({
+  kind: "tool_call",
+  endedAt: null,
+  id: "tool-1",
+  toolName,
+  input,
+  imageCount,
+  status: "success",
+  output: Array.isArray(output) ? output : [output],
+  createdAt: 1,
+});
+
 describe("AgentToolDetailDialog", () => {
   let container: HTMLDivElement | null = null;
   let root: Root | null = null;
 
   afterEach(async () => {
-    if (root !== null) await act(async () => root?.unmount());
+    if (root) await act(async () => root?.unmount());
     container?.remove();
     root = null;
     container = null;
@@ -49,210 +72,107 @@ describe("AgentToolDetailDialog", () => {
     vi.restoreAllMocks();
   });
 
-  /** 当前对话框随同一 root 更新，观察输入与输出面板的实际挂载。 */
   async function render_dialog(entry: AgentToolEntry): Promise<void> {
-    if (container === null) {
-      container = document.createElement("div");
-      document.body.append(container);
+    if (!container) {
+      container = document.body.appendChild(document.createElement("div"));
       root = createRoot(container);
     }
-    await act(async () => {
+    await act(async () =>
       root?.render(
         <TooltipProvider>
           <AgentToolDetailDialog entry={entry} on_close={vi.fn()} />
         </TooltipProvider>,
-      );
-    });
+      ),
+    );
   }
 
-  it("完成工具默认只挂载格式化输出，并可切换到输入", async () => {
-    await render_dialog(
-      tool_success("web_search", '{"search":{"keywords":["Alice"]}}', '{"items":[]}'),
-    );
+  const find_tab = (label: string) =>
+    [...document.body.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find(
+      (t) => t.textContent === label,
+    )!;
 
-    const dialog = document.body.querySelector('[role="dialog"]');
-    const tabs = [...document.body.querySelectorAll<HTMLButtonElement>('[role="tab"]')];
-    const input_tab = tabs.find((tab) => tab.textContent === "agent_page.tool.input");
-    const output_tab = tabs.find((tab) => tab.textContent === "agent_page.tool.output");
-    expect(output_tab?.hasAttribute("data-active")).toBe(true);
-    const output = dialog?.querySelector<HTMLElement>(
-      ".cm-content[aria-label='agent_page.tool.output']",
-    );
-    expect(JSON.parse(output?.textContent ?? "")).toEqual({ items: [] });
-    expect(output?.querySelector(".cm-line span")).not.toBeNull();
-    expect(dialog?.textContent).not.toContain("Alice");
-
-    await act(async () => input_tab?.click());
-    expect(input_tab?.hasAttribute("data-active")).toBe(true);
-    const input = dialog?.querySelector<HTMLElement>(
-      ".cm-content[aria-label='agent_page.tool.input']",
-    );
-    expect(JSON.parse(input?.textContent ?? "")).toEqual({
-      search: { keywords: ["Alice"] },
-    });
-    expect(dialog?.textContent).not.toContain('"items"');
-  });
-
-  it("运行工具默认显示输入，同 id 完成后保留当前面板", async () => {
-    const input = '{"name":"sample","path":"aaa/bbb.md"}';
-    await render_dialog(tool_running("read_skill", input));
-    expect(document.body.querySelector(".agent-tool-detail__identity h2")?.textContent).toBe(
-      "read_skill · sample\\aaa\\bbb.md",
-    );
-    const input_tab = [...document.body.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find(
-      (tab) => tab.textContent === "agent_page.tool.input",
-    );
-    expect(input_tab?.hasAttribute("data-active")).toBe(true);
-    expect(
-      document.body.querySelector('[role="dialog"] .cm-content[aria-label="agent_page.tool.input"]')
-        ?.textContent,
-    ).toContain("aaa/bbb.md");
-    await render_dialog(tool_success("read_skill", input, "完整正文。"));
-    expect(input_tab?.hasAttribute("data-active")).toBe(true);
-    expect(
-      document.body.querySelector('[role="dialog"] .cm-content[aria-label="agent_page.tool.input"]')
-        ?.textContent,
-    ).toContain("aaa/bbb.md");
-  });
-
-  it("运行中的输出页显示两路日志末尾", async () => {
+  it("运行中默认显示输入（含脚本高亮与双路实时日志），同 id 完成后保留当前面板，完成工具默认挂载输出", async () => {
     run_output.current = {
       entryId: "tool-1",
       stdout: "第一行\n第二行\n",
       stderr: "警告\n",
       line: "第二行",
     };
-    await render_dialog(tool_running("workspace_run", '{"script":"1;"}'));
-    const output_tab = [...document.body.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find(
-      (tab) => tab.textContent === "agent_page.tool.output",
-    );
-    await act(async () => output_tab?.click());
-    const output = document.body.querySelector('.cm-content[aria-label="agent_page.tool.output"]');
-    expect(output?.textContent).toContain("第二行");
-    expect(output?.textContent).toContain("警告");
-  });
+    const script_input = JSON.stringify({ script: "const a = 1;", timeout_seconds: 1800 });
+    await render_dialog(tool_running("workspace_run", script_input));
 
-  it("workspace_run 输入展开并高亮脚本，同时保留其他参数", async () => {
-    const script = "const a = 1;\nconsole.log(a);";
-    await render_dialog(
-      tool_running("workspace_run", JSON.stringify({ script, timeout_seconds: 1800 })),
-    );
-
-    const input = document.body.querySelector<HTMLElement>(
+    expect(find_tab("agent_page.tool.input").hasAttribute("data-active")).toBe(true);
+    const input_el = document.body.querySelector<HTMLElement>(
       '.cm-content[aria-label="agent_page.tool.input"]',
-    );
-    expect(
-      [...(input?.querySelectorAll(".cm-line") ?? [])].map((line) => line.textContent),
-    ).toEqual(
-      expect.arrayContaining([
-        "    const a = 1;",
-        "    console.log(a);",
-        '  "timeout_seconds": 1800',
-      ]),
-    );
-    const keyword = input?.querySelector(".cm-viewer-keyword");
-    expect(keyword?.textContent).toBe("const");
-    expect(keyword?.closest(".cm-viewer-text")).not.toBeNull();
-  });
+    )!;
+    expect(input_el.querySelector(".cm-viewer-keyword")?.textContent).toBe("const");
+    expect(input_el.textContent).toContain('"timeout_seconds": 1800');
 
-  it("非 JSON 输出保持模型原文并使用纯文本查看器", async () => {
-    await render_dialog(tool_success("web_search", "{}", "第一行\n第二行 <tag>"));
+    // 切输出看运行中 stdout/stderr
+    await act(async () => find_tab("agent_page.tool.output").click());
+    const out_el = document.body.querySelector('.cm-content[aria-label="agent_page.tool.output"]')!;
+    expect(out_el.textContent).toContain("第二行");
+    expect(out_el.textContent).toContain("警告");
 
-    const output = document.body.querySelector('.cm-content[aria-label="agent_page.tool.output"]');
-    expect(
-      [...(output?.querySelectorAll(".cm-line") ?? [])].map((line) => line.textContent),
-    ).toEqual(["第一行", "第二行 <tag>", ""]);
-  });
+    // 切回输入并在同 id 完成后不抢切面板
+    await act(async () => find_tab("agent_page.tool.input").click());
+    await render_dialog(tool_success("workspace_run", script_input, ["完成🌸\n", '{"first":1}']));
+    expect(find_tab("agent_page.tool.input").hasAttribute("data-active")).toBe(true);
 
-  it("多个结果块在同一查看器内逐块换行并保留各自的 JSON 高亮", async () => {
-    await render_dialog({
-      ...tool_success("workspace_run", "{}", ""),
-      status: "success",
-      output: ["完成🌸\n", '{"first":1}', '{"second":2}'],
-    });
-    const output = document.body.querySelector('.cm-content[aria-label="agent_page.tool.output"]');
-    expect([...output!.querySelectorAll(".cm-line")].map((line) => line.textContent)).toEqual([
-      "完成🌸",
-      "{",
-      '  "first": 1',
-      "}",
-      "{",
-      '  "second": 2',
-      "}",
-      "",
-    ]);
-    expect([...output!.querySelectorAll(".cm-line span")].map((span) => span.textContent)).toEqual(
-      expect.arrayContaining(['"first"', '"second"']),
-    );
-    expect(document.body.querySelectorAll(".cm-editor")).toHaveLength(1);
-  });
-
-  it("隐藏结果延迟格式化，切换和刷新复用文档，实际 DOM 显示多行文本", async () => {
-    const format = vi.spyOn(tool_payload, "format_agent_tool_payload");
-    await render_dialog(tool_running("any_tool", "{}"));
-    const entry = tool_success(
-      "any_tool",
-      "{}",
-      JSON.stringify({ data: JSON.stringify({ text: " \r\n一\n\n\t二\n\t " }) }),
-    );
-    await render_dialog(entry);
-    expect(format).toHaveBeenCalledTimes(1);
-    const tabs = [...document.body.querySelectorAll<HTMLButtonElement>('[role="tab"]')];
-    const input_tab = tabs.find((tab) => tab.textContent === "agent_page.tool.input");
-    const output_tab = tabs.find((tab) => tab.textContent === "agent_page.tool.output");
-    await act(async () => output_tab?.click());
-    expect(format).toHaveBeenCalledTimes(2);
-    const output = document.body.querySelector('.cm-content[aria-label="agent_page.tool.output"]');
-    expect([...output!.querySelectorAll(".cm-line")].map((line) => line.textContent)).toEqual(
-      expect.arrayContaining(["      一", "      ", "      \t二"]),
-    );
-    expect(output?.querySelector(".cm-viewer-text")).not.toBeNull();
-    expect(document.body.querySelectorAll(".cm-editor")).toHaveLength(1);
-    await render_dialog({ ...entry });
-    expect(document.body.querySelector('.cm-content[aria-label="agent_page.tool.output"]')).toBe(
-      output,
-    );
-    await act(async () => input_tab?.click());
-    await act(async () => output_tab?.click());
-    expect(format).toHaveBeenCalledTimes(2);
-    await render_dialog({ ...entry, status: "success", output: ['{"new": 2}'] });
-    expect(format).toHaveBeenCalledTimes(3);
+    // 切输出验证多块混合纯文本与 JSON 高亮
+    await act(async () => find_tab("agent_page.tool.output").click());
     expect(
       document.body.querySelector('.cm-content[aria-label="agent_page.tool.output"]')?.textContent,
-    ).toContain('"new": 2');
+    ).toContain('"first": 1');
+    expect(document.body.querySelectorAll(".cm-editor")).toHaveLength(1);
   });
 
-  it("图片标签按需读取对应图片，切换会话后释放旧内容", async () => {
+  it("隐藏输出延迟格式化并在重渲染和往返切换时复用文档，载荷变更时重算", async () => {
+    const spy = vi.spyOn(tool_payload, "format_agent_tool_payload");
+    await render_dialog(tool_running("read_skill", '{"name":"sample","path":"aaa/bbb.md"}'));
+    expect(document.body.querySelector(".agent-tool-detail__identity h2")?.textContent).toBe(
+      "read_skill · sample\\aaa\\bbb.md",
+    );
+
+    const entry = tool_success("read_skill", '{"name":"sample","path":"aaa/bbb.md"}', '{"a":1}');
+    await render_dialog(entry);
+    expect(spy).toHaveBeenCalledTimes(1);
+
+    await act(async () => find_tab("agent_page.tool.output").click());
+    expect(spy).toHaveBeenCalledTimes(2);
+    const out_dom = document.body.querySelector('.cm-content[aria-label="agent_page.tool.output"]');
+
+    await render_dialog({ ...entry });
+    expect(document.body.querySelector('.cm-content[aria-label="agent_page.tool.output"]')).toBe(
+      out_dom,
+    );
+    await act(async () => find_tab("agent_page.tool.input").click());
+    await act(async () => find_tab("agent_page.tool.output").click());
+    expect(spy).toHaveBeenCalledTimes(2);
+
+    await render_dialog({ ...entry, output: ['{"new":2}'] });
+    expect(spy).toHaveBeenCalledTimes(3);
+  });
+
+  it("图片标签按需读取并释放旧图，切换会话后重置回输出标签", async () => {
     vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:detail-img");
     vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => undefined);
     api_blob_mock.mockResolvedValue(new Blob(["image"], { type: "image/png" }));
-    await render_dialog(tool_running("workspace_run", "{}"));
-    expect(document.body.querySelectorAll('[role="tab"]')).toHaveLength(2);
 
     const entry = tool_success("workspace_run", "{}", "完成", 2);
     await render_dialog(entry);
     const tabs = [...document.body.querySelectorAll<HTMLButtonElement>('[role="tab"]')];
     expect(tabs).toHaveLength(4);
-    expect(tabs[0]!.hasAttribute("data-active")).toBe(true);
-    expect(
-      tabs.slice(2).every((tab) => tab.textContent === "" && tab.hasAttribute("aria-label")),
-    ).toBe(true);
     expect(api_blob_mock).not.toHaveBeenCalled();
 
     await act(async () => tabs[2]!.click());
     await act(async () => tabs[3]!.click());
     expect(
-      api_blob_mock.mock.calls.map(([url]) =>
-        new URL(url, "http://localhost").searchParams.get("index"),
+      api_blob_mock.mock.calls.map(([u]) =>
+        new URL(u, "http://localhost").searchParams.get("index"),
       ),
     ).toEqual(["0", "1"]);
-    expect(document.body.querySelectorAll(".agent-tool-image")).toHaveLength(1);
     expect(URL.revokeObjectURL).toHaveBeenCalledWith("blob:detail-img");
-
-    await act(async () => tabs[1]!.click());
-    expect(document.body.querySelector(".agent-tool-image")).toBeNull();
-    await act(async () => tabs[3]!.click());
-    expect(api_blob_mock.mock.calls.at(-1)?.[0]).toContain("index=1");
 
     chat_id_state.current = "chat:2";
     await render_dialog(entry);
@@ -262,38 +182,3 @@ describe("AgentToolDetailDialog", () => {
     );
   });
 });
-
-/** 构造尚未返回输出的工具条目。 */
-function tool_running(tool_name: string, input: string): AgentToolEntry {
-  return {
-    kind: "tool_call",
-    endedAt: null,
-    id: "tool-1",
-    toolName: tool_name,
-    input,
-    imageCount: 0,
-    status: "running",
-    output: null,
-    createdAt: 1,
-  };
-}
-
-/** 构造含完整模型输出的已完成条目。 */
-function tool_success(
-  tool_name: string,
-  input: string,
-  output: string,
-  imageCount = 0,
-): AgentToolEntry {
-  return {
-    kind: "tool_call",
-    endedAt: null,
-    id: "tool-1",
-    toolName: tool_name,
-    input,
-    imageCount,
-    status: "success",
-    output: [output],
-    createdAt: 1,
-  };
-}

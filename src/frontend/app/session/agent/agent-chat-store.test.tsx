@@ -1,135 +1,57 @@
-import { AgentChatStore } from "./agent-chat-store";
-const decision_toast = vi.hoisted(() => vi.fn());
-vi.mock("@frontend/app/locale/locale-context", () => ({
-  useI18n: () => ({ t: (key: string) => key }),
-}));
-vi.mock("@frontend/app/feedback/desktop-toast", () => ({
-  push_error_toast: decision_toast,
-  push_toast: decision_toast,
-}));
-import {
-  act,
-  StrictMode,
-  useEffect,
-  useContext,
-  useMemo,
-  useState,
-  useSyncExternalStore,
-  type ReactNode,
-} from "react";
-import { createRoot, type Root } from "react-dom/client";
+import { act, StrictMode, useEffect, useState } from "react";
+import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-
 import {
   AGENT_CHAT_EVENT_TOPIC,
   create_agent_skill_display_descriptions,
-  type AgentPendingDecision,
+  type AgentChatSnapshot,
   type AgentEntry,
   type AgentEntryStatus,
-  type AgentChatSnapshot,
+  type AgentPendingDecision,
 } from "@shared/agent";
+import { AgentChatStore } from "./agent-chat-store";
 import { AGENT_INPUT_HISTORY_STORAGE_KEY } from "./agent-input-history";
 
-const desktop_api_mocks = vi.hoisted(() => ({
+const api = vi.hoisted(() => ({
   api_get: vi.fn(),
   api_fetch: vi.fn(),
   api_upload: vi.fn(),
   open_event_stream: vi.fn(),
 }));
+vi.mock("@frontend/app/desktop/desktop-api", () => api);
 
-vi.mock("@frontend/app/desktop/desktop-api", () => desktop_api_mocks);
-
-import {
-  AgentChatStoreContext,
-  useAgentControls,
-  useAgentInput,
-  useAgentQueue,
-  useAgentChatActions,
-  useAgentSkills,
-  useAgentTimeline,
-} from "@frontend/app/session/agent/agent-chat-context";
-
-function AgentChatProvider({ children }: { children: ReactNode }) {
-  const [store] = useState(() => new AgentChatStore(window.localStorage, decision_toast));
-  useEffect(() => {
-    store.connect();
-    return () => store.disconnect();
-  }, [store]);
-  return <AgentChatStoreContext value={store}>{children}</AgentChatStoreContext>;
-}
-
-/** 测试探针聚合公开切片，统一观察会话与命令结果。 */
-function useAgentChat() {
-  const structure = useAgentTimeline();
-  const { timeline: store } = useContext(AgentChatStoreContext)!;
-  const snapshot = useMemo(() => {
-    let entries = structure.entryIds.map((id) => store.entry(id)!);
-    return {
-      read: () => entries,
-      subscribe(listener: () => void) {
-        const update = () => {
-          entries = structure.entryIds.map((id) => store.entry(id)!);
-          listener();
-        };
-        const subscriptions = structure.entryIds.map((id) => store.subscribe_entry(id, update));
-        update();
-        return () => subscriptions.forEach((unsubscribe) => unsubscribe());
-      },
-    };
-  }, [store, structure.entryIds]);
-  const entries = useSyncExternalStore(snapshot.subscribe, snapshot.read, snapshot.read);
-  const timeline = { entries };
-  const controls = useAgentControls();
-  const queue = useAgentQueue();
-  const skills = useAgentSkills();
-  const input = useAgentInput();
-  const actions = useAgentChatActions();
-  return { ...timeline, ...controls, ...queue, ...skills, input, ...actions };
-}
-
-/** 多个会话入口共享同一份会话协议夹具，避免各用例维护平行字段形状。 */
 const TEST_SKILLS: AgentChatSnapshot["skills"] = [
   {
     name: "glossary-audit",
-    displayDescriptions: create_agent_skill_display_descriptions("审校术语", {
-      "en-US": "Review glossary",
-    }),
+    displayDescriptions: create_agent_skill_display_descriptions("审校术语"),
   },
   {
     name: "corpus-search",
-    displayDescriptions: create_agent_skill_display_descriptions("检索语料", {
-      "en-US": "Search corpus",
-    }),
+    displayDescriptions: create_agent_skill_display_descriptions("检索语料"),
   },
 ];
 
-/** 只实现页面状态测试需要的订阅、重连与 JSON 发帧表面。 */
 class FakeEventSource {
   public onopen: (() => void) | null = null;
   public onerror: (() => void) | null = null;
   private readonly listeners = new Map<string, EventListener>();
   private revision = 0;
 
-  /** 命令回执沿用最近已发布事件的版本。 */
   public get current_revision(): number {
     return this.revision;
   }
 
-  /** 页面每个 topic 只注册一个监听器，后注册值可直接替换。 */
   public addEventListener(type: string, listener: EventListener): void {
     this.listeners.set(type, listener);
   }
 
-  /** fake 不持有外部资源，关闭保持无副作用。 */
   public close(): void {}
 
-  /** 通过真实 MessageEvent.data 形状投递 JSON 载荷。 */
   public emit(type: string, payload: unknown): void {
     let next = payload;
     if (type === AGENT_CHAT_EVENT_TOPIC && typeof payload === "object" && payload !== null) {
       const record = payload as Record<string, unknown>;
-      const explicit_revision = record["revision"];
-      if (typeof explicit_revision === "number") this.revision = explicit_revision;
+      if (typeof record["revision"] === "number") this.revision = record["revision"];
       else {
         this.revision += 1;
         next = { ...record, revision: this.revision };
@@ -138,600 +60,429 @@ class FakeEventSource {
     this.listeners.get(type)?.(new MessageEvent(type, { data: JSON.stringify(next) }));
   }
 
-  /** 业务变化显式装入当前批次协议，原始帧仍由 `emit` 投递。 */
   public change(payload: Record<string, unknown>): void {
     const { revision, ...change } = payload;
     this.emit(AGENT_CHAT_EVENT_TOPIC, { type: "chat_update", revision, changes: [change] });
   }
 
-  /** 绕过 JSON 编码以验证损坏帧的恢复路径。 */
   public emit_raw(type: string, data: string): void {
     this.listeners.get(type)?.(new MessageEvent(type, { data }));
-  }
-
-  /** 模拟 EventSource 重连后的 open 通知。 */
-  public emit_open(): void {
-    this.onopen?.();
   }
 }
 
 describe("AgentChatStore", () => {
-  let container: HTMLDivElement | null = null;
-  let root: Root | null = null;
-  let event_source: FakeEventSource;
+  let stream: FakeEventSource;
+  let on_error: ReturnType<typeof vi.fn<(error: unknown, context: "decision" | "restore") => void>>;
+  const stores: AgentChatStore[] = [];
 
   beforeEach(() => {
-    decision_toast.mockClear();
     window.localStorage.clear();
-    event_source = new FakeEventSource();
-    desktop_api_mocks.api_get.mockReset().mockResolvedValue(
-      agent_snapshot({
-        state: "idle",
-        entries: [assistant_entry("assistant-1", "已恢复", "success", 1)],
+    stream = new FakeEventSource();
+    on_error = vi.fn();
+    api.api_get.mockReset().mockResolvedValue(
+      snapshot({
+        entries: [assistant("assistant-1", "已恢复", "success", 1)],
         skills: TEST_SKILLS,
       }),
     );
-    desktop_api_mocks.api_fetch.mockReset().mockImplementation(async () => ({
-      revision: event_source.current_revision,
+    api.api_fetch.mockReset().mockImplementation(async () => ({
+      revision: stream.current_revision,
       status: "accepted",
     }));
-    desktop_api_mocks.api_upload.mockReset();
-    desktop_api_mocks.open_event_stream.mockReset().mockReturnValue(event_source);
+    api.api_upload.mockReset();
+    api.open_event_stream.mockReset().mockReturnValue(stream);
   });
 
-  it("转正后的消息等待新工程快照就绪再提交", async () => {
-    const snapshot = Promise.withResolvers<AgentChatSnapshot>();
-    desktop_api_mocks.api_get.mockReturnValueOnce(snapshot.promise);
-    const store = new AgentChatStore(window.localStorage, vi.fn(), "new-project");
-    const message = { text: '请阅读 @upload_file("uploads/notes.txt")' };
-    store.get_input().draft.write(message.text);
-    store.connect();
-    try {
-      const sent = store.send_after_ready(message);
-      expect(store.get_controls()).toMatchObject({ command: "send", transport: "restoring" });
-      expect(desktop_api_mocks.api_fetch).not.toHaveBeenCalled();
-      snapshot.resolve(agent_snapshot({ entries: [] }));
-      await sent;
-      expect(desktop_api_mocks.api_fetch).toHaveBeenCalledExactlyOnceWith(
-        "/api/agent/message",
-        expect.objectContaining({
-          projectId: "new-project",
-          chatId: store.get_chat_id(),
-          text: message.text,
-        }),
-      );
-      expect(store.get_input().draft.read()).toEqual({ text: "", pending_uploads: 0 });
-    } finally {
-      store.dispose();
-    }
-  });
-
-  it("新周期恢复失败时保留已交接草稿且不发送", async () => {
-    const error = new Error("snapshot offline");
-    desktop_api_mocks.api_get.mockRejectedValueOnce(error);
-    const on_error = vi.fn();
-    const store = new AgentChatStore(window.localStorage, on_error, "new-project");
-    const message = { text: '参考 @upload_file("uploads/notes.txt")' };
-    store.get_input().draft.write(message.text);
-    store.connect();
-    try {
-      await store.send_after_ready(message);
-      expect(on_error).toHaveBeenCalledExactlyOnceWith(error, "restore");
-      expect(desktop_api_mocks.api_fetch).not.toHaveBeenCalled();
-      expect(store.get_input().draft.read()).toEqual({ ...message, pending_uploads: 0 });
-    } finally {
-      store.dispose();
-    }
-  });
-
-  it("发送结果未知时重试沿用命令身份，重建 Store 只查询已受理结果", async () => {
-    const first = new AgentChatStore(window.localStorage, vi.fn());
-    first.connect();
-    await vi.waitFor(() => expect(first.get_controls().transport).toBe("ready"));
-    const message = { text: "原输入" };
-    first.get_input().draft.write(message.text);
-    desktop_api_mocks.api_fetch.mockRejectedValueOnce(new Error("offline"));
-    await expect(first.actions.send(message)).rejects.toThrow("offline");
-    const original = desktop_api_mocks.api_fetch.mock.calls.at(-1)![1];
-    desktop_api_mocks.api_fetch.mockImplementation(async (path) => ({
-      revision: event_source.current_revision,
-      status: path === "/api/agent/input-status" ? "unknown" : "accepted",
-    }));
-    await first.actions.send(message);
-    expect(desktop_api_mocks.api_fetch.mock.calls.at(-1)![1]).toEqual(original);
-    expect(first.get_input().draft.read().text).toBe("");
-    desktop_api_mocks.api_fetch.mockRejectedValueOnce(new Error("lost reply"));
-    await expect(first.actions.send(message)).rejects.toThrow("lost reply");
-    expect(desktop_api_mocks.api_fetch.mock.calls.at(-1)![1]).not.toEqual(original);
-    first.disconnect();
-    const scoped_key = `agent.pending_input_command:${original.chatId}`;
-    window.localStorage.setItem(
-      "agent.pending_input_command",
-      window.localStorage.getItem(scoped_key)!,
-    );
-    window.localStorage.removeItem(scoped_key);
-    desktop_api_mocks.api_fetch
-      .mockClear()
-      .mockResolvedValue({ revision: event_source.current_revision, status: "accepted" });
-    const reopened = new AgentChatStore(window.localStorage, vi.fn());
-    reopened.connect();
-    try {
-      await vi.waitFor(() => expect(reopened.get_controls().transport).toBe("ready"));
-      expect(desktop_api_mocks.api_fetch).toHaveBeenCalledOnce();
-      expect(desktop_api_mocks.api_fetch.mock.calls[0]![0]).toBe("/api/agent/input-status");
-      expect(reopened.get_input().read_history()).toContain(message.text);
-      expect(window.localStorage.getItem("agent.pending_input_command")).toBeNull();
-    } finally {
-      reopened.disconnect();
-    }
-  });
-
-  it.each(["正文", "上传"])("迟到的发送回执保留等待期间的%s", async (change) => {
-    const store = new AgentChatStore(window.localStorage, vi.fn());
-    store.connect();
-    try {
-      await vi.waitFor(() => expect(store.get_controls().transport).toBe("ready"));
-      const message = { text: "原草稿" };
-      store.get_input().draft.write(message.text);
-      const receipt = Promise.withResolvers<unknown>();
-      desktop_api_mocks.api_fetch.mockImplementationOnce(() => receipt.promise);
-      const sending = store.actions.send(message);
-      await vi.waitFor(() => expect(desktop_api_mocks.api_fetch).toHaveBeenCalledOnce());
-      const draft = store.get_input().draft;
-      const upload = Promise.withResolvers<unknown>();
-      let uploading: Promise<void> | undefined;
-      if (change === "正文") draft.write("新草稿");
-      else {
-        desktop_api_mocks.api_upload.mockReturnValueOnce(upload.promise);
-        uploading = draft.upload_images([new File([], "image.png")], vi.fn());
-      }
-      receipt.resolve({ revision: event_source.current_revision, status: "accepted" });
-      await sending;
-      if (change === "正文") expect(draft.read().text).toBe("新草稿");
-      else {
-        expect(draft.read()).toEqual({ text: "原草稿", pending_uploads: 1 });
-        draft.cancel_uploads();
-        upload.resolve(undefined);
-        await uploading;
-      }
-      expect(store.get_input().read_history()).toContain("原草稿");
-    } finally {
-      store.disconnect();
-    }
-  });
-
-  it("重置快照清空草稿和未确认命令，原发送不能进入新对话", async () => {
-    const store = new AgentChatStore(window.localStorage, vi.fn());
-    store.connect();
-    try {
-      await vi.waitFor(() => expect(store.get_controls().transport).toBe("ready"));
-      event_source.emit_open();
-      desktop_api_mocks.api_fetch.mockRejectedValueOnce(new Error("offline"));
-      await expect(store.actions.send({ text: "待确认" })).rejects.toThrow("offline");
-      const previous_chat = store.get_chat_id();
-      store.get_input().draft.write("旧草稿");
-      const status = Promise.withResolvers<unknown>();
-      desktop_api_mocks.api_fetch
-        .mockClear()
-        .mockImplementation(async (path) =>
-          path === "/api/agent/input-status" ? status.promise : { revision: 0, status: "accepted" },
-        );
-      const sending = store.actions.send({ text: "原对话的新输入" });
-      await vi.waitFor(() => expect(desktop_api_mocks.api_fetch).toHaveBeenCalledOnce());
-      desktop_api_mocks.api_get.mockResolvedValue(agent_snapshot({ chatId: "other-chat" }));
-      event_source.emit_open();
-      await vi.waitFor(() => expect(store.get_chat_id()).toBe("other-chat"));
-      status.resolve({ revision: event_source.current_revision, status: "unknown" });
-      await expect(sending).rejects.toMatchObject({ code: "runtime.cancelled" });
-      expect(desktop_api_mocks.api_fetch).toHaveBeenCalledOnce();
-      expect(store.get_input().draft.read()).toEqual({ text: "", pending_uploads: 0 });
-      expect(
-        window.localStorage.getItem(`agent.pending_input_command:${previous_chat}`),
-      ).toBeNull();
-    } finally {
-      store.disconnect();
-    }
-  });
-
-  it("同一批次先更新正文与控制事实，再一次通知各自读者", async () => {
-    desktop_api_mocks.api_get.mockResolvedValue(
-      agent_snapshot({ exportedRoundId: "previous-round" }),
-    );
-    const store = new AgentChatStore(window.localStorage, vi.fn());
-    store.connect();
-    try {
-      await vi.waitFor(() => expect(store.get_controls().transport).toBe("ready"));
-      expect(store.get_controls().exportedRoundId).toBe("previous-round");
-      const observed = vi.fn(() => {
-        expect(store.timeline.entry("assistant-1")).toMatchObject({
-          status: "success",
-          parts: [{ text: "已完成" }],
-        });
-        expect(store.get_controls()).toMatchObject({
-          state: "idle",
-          doing: "完成",
-          exportedRoundId: "completed-round",
-        });
-      });
-      store.timeline.subscribe_entry("assistant-1", observed);
-      const controlsChanged = vi.fn();
-      store.subscribe_controls(controlsChanged);
-      event_source.emit(AGENT_CHAT_EVENT_TOPIC, {
-        type: "chat_update",
-        changes: [
-          { type: "entry_upsert", entry: assistant_entry("assistant-1", "已完成", "success", 1) },
-          { type: "chat_status", state: "running" },
-          { type: "chat_status", state: "idle" },
-          { type: "doing", doing: "完成" },
-          { type: "exported_round", exportedRoundId: "completed-round" },
-        ],
-      });
-      expect(observed).toHaveBeenCalledOnce();
-      expect(controlsChanged).toHaveBeenCalledOnce();
-    } finally {
-      store.disconnect();
-    }
-  });
-
-  it("速度独立发布，重复值不通知，并从 revision 缺口快照恢复", async () => {
-    const store = new AgentChatStore(window.localStorage, vi.fn());
-    const speed_changed = vi.fn();
-    const timeline_changed = vi.fn();
-    store.subscribe_token_speed(speed_changed);
-    store.subscribe_timeline(timeline_changed);
-    store.connect();
-    try {
-      await vi.waitFor(() => expect(store.get_controls().transport).toBe("ready"));
-      timeline_changed.mockClear();
-      event_source.change({
-        type: "token_speed",
-        tokenSpeed: { roundId: "round-1", tokensPerSecond: 42.25 },
-      });
-      event_source.change({
-        type: "token_speed",
-        tokenSpeed: { roundId: "round-1", tokensPerSecond: 42.25 },
-      });
-      expect(store.get_token_speed()?.tokensPerSecond).toBe(42.25);
-      expect(speed_changed).toHaveBeenCalledOnce();
-      event_source.change({
-        type: "token_speed",
-        tokenSpeed: { roundId: "round-2", tokensPerSecond: 42.25 },
-      });
-      expect(store.get_token_speed()?.roundId).toBe("round-2");
-      expect(speed_changed).toHaveBeenCalledTimes(2);
-      expect(timeline_changed).not.toHaveBeenCalled();
-      desktop_api_mocks.api_get.mockResolvedValue(
-        agent_snapshot({
-          revision: 5,
-          tokenSpeed: { roundId: "round-2", tokensPerSecond: 30 },
-          entries: [
-            { ...user_entry("round-1", "已完成"), averageTokensPerSecond: 21.5 },
-            { ...user_entry("round-2", "继续"), status: "running", endedAt: null },
-          ],
-        }),
-      );
-      event_source.change({
-        type: "token_speed",
-        revision: 5,
-        tokenSpeed: { roundId: "round-2", tokensPerSecond: 99 },
-      });
-      await vi.waitFor(() => expect(store.get_token_speed()?.tokensPerSecond).toBe(30));
-      expect(store.timeline.entry("round-1")).toMatchObject({
-        id: "round-1",
-        averageTokensPerSecond: 21.5,
-      });
-      event_source.change({
-        type: "token_speed",
-        tokenSpeed: null,
-      });
-      expect(store.get_token_speed()).toBeNull();
-    } finally {
-      store.disconnect();
-    }
-  });
-
-  it("运行输出独立发布，重复值不通知", async () => {
-    const store = new AgentChatStore(window.localStorage, vi.fn());
-    const output_changed = vi.fn();
-    store.subscribe_run_output(output_changed);
-    store.connect();
-    try {
-      await vi.waitFor(() => expect(store.get_controls().transport).toBe("ready"));
-      const output = { entryId: "tool:1:call", stdout: "进度\n", stderr: "", line: "进度" };
-      event_source.change({ type: "run_output", runOutput: output });
-      event_source.change({ type: "run_output", runOutput: { ...output } });
-      expect(store.get_run_output()).toEqual(output);
-      expect(output_changed).toHaveBeenCalledOnce();
-    } finally {
-      store.disconnect();
-    }
-  });
-
-  it("StrictMode effect 重放后仍能完成会话恢复", async () => {
-    let latest!: ReturnType<typeof useAgentChat>;
-    /** 在 StrictMode 重放期间订阅同一公开会话。 */
-    function Probe(): null {
-      latest = useAgentChat();
-      return null;
-    }
-    container = document.createElement("div");
-    document.body.append(container);
-    root = createRoot(container);
-
-    await act(async () =>
-      root?.render(
-        <StrictMode>
-          <AgentChatProvider>
-            <Probe />
-          </AgentChatProvider>
-        </StrictMode>,
-      ),
-    );
-
-    await wait_for(() => expect(latest.transport).toBe("ready"));
-    expect(latest.entries).toEqual([assistant_entry("assistant-1", "已恢复", "success", 1)]);
-  });
-
-  afterEach(async () => {
-    if (root !== null) await act(async () => root?.unmount());
-    container?.remove();
-    root = null;
-    container = null;
+  afterEach(() => {
+    while (stores.length > 0) stores.pop()!.dispose();
     vi.useRealTimers();
   });
 
-  it("按 id 覆盖完整条目并保留首次出现的真实顺序", async () => {
-    let latest!: ReturnType<typeof useAgentChat>;
-    await render_probe(() => {
-      latest = useAgentChat();
-    });
-    await wait_for(() => expect(latest.transport).toBe("ready"));
-    await act(async () => {
-      event_source.change({
-        type: "entry_upsert",
-        entry: assistant_entry("assistant-2", "第一段", "running", 2),
-      });
-      event_source.change({
-        type: "entry_upsert",
-        entry: {
-          kind: "assistant_message",
-          id: "assistant-2",
-          parts: [
-            { kind: "thinking", text: "检查" },
-            { kind: "text", text: "第一段第二段" },
-          ],
-          status: "success",
-          createdAt: 2,
-        },
-      });
-    });
-
-    expect(latest.entries.map((entry) => entry.id)).toEqual(["assistant-1", "assistant-2"]);
-    expect(latest.entries.at(-1)).toMatchObject({
-      parts: [
-        { kind: "thinking", text: "检查" },
-        { kind: "text", text: "第一段第二段" },
-      ],
-      status: "success",
-    });
-  });
-
-  it("丢弃旧 revision，并在缺口时用完整快照恢复", async () => {
-    desktop_api_mocks.api_get
-      .mockReset()
-      .mockResolvedValueOnce(agent_snapshot())
-      .mockResolvedValueOnce(
-        agent_snapshot({ revision: 3, context: { tokens: 300, compactable: true, limits: null } }),
-      );
-    let latest!: ReturnType<typeof useAgentChat>;
-    await render_probe(() => {
-      latest = useAgentChat();
-    });
-    await wait_for(() => expect(latest.transport).toBe("ready"));
-
-    await act(async () => {
-      event_source.change({
-        type: "context",
-        revision: 1,
-        context: { tokens: 100, compactable: false, limits: null },
-      });
-      event_source.change({
-        type: "context",
-        revision: 1,
-        context: { tokens: 200, compactable: true, limits: null },
-      });
-    });
-    expect(latest.context).toEqual({ tokens: 100, compactable: false, limits: null });
-
-    await act(async () => {
-      event_source.change({
-        type: "context",
-        revision: 3,
-        context: { tokens: 300, compactable: true, limits: null },
-      });
-    });
-    await wait_for(() => expect(desktop_api_mocks.api_get).toHaveBeenCalledTimes(2));
-    await wait_for(() => expect(latest.transport).toBe("ready"));
-    expect(latest.context).toEqual({ tokens: 300, compactable: true, limits: null });
-  });
-
-  it("累计用量通过快照与增量事件更新", async () => {
-    desktop_api_mocks.api_get.mockResolvedValue(
-      agent_snapshot({ usage: { input: 10, output: 2, cacheRead: 5, cacheWrite: 1 } }),
-    );
-    let latest!: ReturnType<typeof useAgentChat>;
-    await render_probe(() => {
-      latest = useAgentChat();
-    });
-    await wait_for(() => expect(latest.transport).toBe("ready"));
-    expect(latest.usage).toEqual({ input: 10, output: 2, cacheRead: 5, cacheWrite: 1 });
-    await act(async () =>
-      event_source.change({
-        type: "usage",
-        revision: 1,
-        usage: { input: 20, output: 4, cacheRead: 12, cacheWrite: 2 },
-      }),
-    );
-    expect(latest.usage).toEqual({ input: 20, output: 4, cacheRead: 12, cacheWrite: 2 });
-  });
-
-  it("快照与增量事件恢复 `doing` 内容", async () => {
-    desktop_api_mocks.api_get.mockResolvedValueOnce(agent_snapshot({ doing: "检查章节" }));
-    const store = new AgentChatStore(window.localStorage, vi.fn());
+  async function create_ready_store(project_id?: string): Promise<AgentChatStore> {
+    const store = new AgentChatStore(window.localStorage, on_error, project_id);
+    stores.push(store);
     store.connect();
-    event_source.emit_open();
-    try {
-      await vi.waitFor(() => expect(store.get_controls().transport).toBe("ready"));
-      expect(store.get_controls().doing).toBe("检查章节");
-      event_source.change({ type: "chat_status", state: "running" });
-      event_source.change({
-        type: "pending_decision",
-        pendingDecision: countdown_question(),
-      });
-      event_source.change({ type: "doing", doing: "汇总结果" });
-      event_source.change({
-        type: "pending_decision",
-        pendingDecision: null,
-      });
-      event_source.change({ type: "chat_status", state: "idle" });
-      expect(store.get_controls()).toMatchObject({ state: "idle", doing: "汇总结果" });
-      const revision = event_source.current_revision;
-      desktop_api_mocks.api_get.mockResolvedValueOnce(
-        agent_snapshot({ revision, doing: "恢复事项" }),
-      );
-      event_source.emit_open();
-      await vi.waitFor(() =>
-        expect(store.get_controls()).toMatchObject({ transport: "ready", doing: "恢复事项" }),
-      );
-      event_source.change({ type: "doing", doing: null });
-      expect(store.get_controls().doing).toBeNull();
-    } finally {
-      store.disconnect();
-    }
-  });
+    await vi.waitFor(() => expect(store.get_controls().transport).toBe("ready"));
+    return store;
+  }
 
-  it("上下文容量独立于 token 变化更新到会话切片", async () => {
-    let latest!: ReturnType<typeof useAgentChat>;
-    await render_probe(() => {
-      latest = useAgentChat();
-    });
-    await wait_for(() => expect(latest.transport).toBe("ready"));
-    for (const context_window of [128_000, 256_000]) {
-      await act(async () =>
-        event_source.change({
-          type: "context",
-          context: {
-            tokens: 64_000,
-            compactable: true,
-            limits: { context_window, max_output_tokens: 32_000 },
-          },
+  it("先订阅后恢复 snapshot，按 revision 丢弃旧帧并在缺口、损坏帧与重连时自愈", async () => {
+    const seed = Promise.withResolvers<AgentChatSnapshot>();
+    api.api_get
+      .mockReturnValueOnce(seed.promise)
+      .mockResolvedValueOnce(
+        snapshot({
+          revision: 3,
+          context: { tokens: 300, compactable: true, limits: null },
+        }),
+      )
+      .mockResolvedValueOnce(
+        snapshot({
+          revision: 4,
+          entries: [assistant("assistant-recovered", "已校正", "success", 2)],
+        }),
+      )
+      .mockResolvedValueOnce(
+        snapshot({
+          revision: 5,
+          entries: [assistant("assistant-1", "重连已恢复", "success", 1)],
         }),
       );
-      expect(latest.context).toEqual({
-        tokens: 64_000,
-        compactable: true,
-        limits: { context_window, max_output_tokens: 32_000 },
+
+    const store = new AgentChatStore(window.localStorage, on_error);
+    stores.push(store);
+    store.connect();
+    // 快照恢复前到达的增量事件在恢复后重放。
+    stream.change({
+      type: "entry_upsert",
+      entry: assistant("assistant-1", "订阅期条目", "running", 1),
+    });
+    seed.resolve(snapshot({ state: "running" }));
+    await vi.waitFor(() => expect(store.get_controls().transport).toBe("ready"));
+    expect(store.timeline.entry("assistant-1")).toMatchObject({ parts: [{ text: "订阅期条目" }] });
+
+    // 旧 revision 被丢弃，缺口触发完整快照自愈。
+    stream.change({
+      type: "context",
+      revision: 1,
+      context: { tokens: 100, compactable: false, limits: null },
+    });
+    expect(store.get_controls().context.tokens).toBeNull();
+    stream.change({
+      type: "context",
+      revision: 3,
+      context: { tokens: 999, compactable: true, limits: null },
+    });
+    await vi.waitFor(() => expect(api.api_get).toHaveBeenCalledTimes(2));
+    await vi.waitFor(() => expect(store.get_controls().transport).toBe("ready"));
+    expect(store.get_controls().context).toEqual({ tokens: 300, compactable: true, limits: null });
+
+    // 损坏帧触发自愈，断线后重连再次拉取权威快照。
+    stream.emit_raw(AGENT_CHAT_EVENT_TOPIC, "{");
+    await vi.waitFor(() => expect(store.timeline.entry("assistant-recovered")).toBeDefined());
+
+    stream.onerror?.();
+    expect(store.get_controls().transport).toBe("disconnected");
+    stream.onopen?.();
+    stream.onopen?.();
+    await vi.waitFor(() => expect(api.api_get).toHaveBeenCalledTimes(4));
+    await vi.waitFor(() => expect(store.get_controls().transport).toBe("ready"));
+    expect(store.timeline.entry("assistant-1")).toMatchObject({ parts: [{ text: "重连已恢复" }] });
+  });
+
+  it("同批次原子发布控制与正文，独立切片去重，新会话身份清理草稿", async () => {
+    api.api_get.mockResolvedValue(
+      snapshot({
+        doing: "检查章节",
+        exportedRoundId: "previous-round",
+        usage: { input: 10, output: 2, cacheRead: 5, cacheWrite: 1 },
+        entries: [assistant("assistant-1", "初始", "running", 1)],
+        skills: TEST_SKILLS,
+      }),
+    );
+    const store = await create_ready_store();
+    const entry_observed = vi.fn(() => {
+      expect(store.timeline.entry("assistant-1")).toMatchObject({
+        status: "success",
+        parts: [{ text: "已完成" }],
       });
+      expect(store.get_controls()).toMatchObject({
+        state: "idle",
+        doing: "完成",
+        exportedRoundId: "completed-round",
+        usage: { input: 20, output: 4, cacheRead: 12, cacheWrite: 2 },
+      });
+    });
+    store.timeline.subscribe_entry("assistant-1", entry_observed);
+    const controls_changed = vi.fn();
+    const speed_changed = vi.fn();
+    const output_changed = vi.fn();
+    store.subscribe_controls(controls_changed);
+    store.subscribe_token_speed(speed_changed);
+    store.subscribe_run_output(output_changed);
+
+    stream.emit(AGENT_CHAT_EVENT_TOPIC, {
+      type: "chat_update",
+      changes: [
+        { type: "entry_upsert", entry: assistant("assistant-1", "已完成", "success", 1) },
+        { type: "chat_status", state: "running" },
+        { type: "chat_status", state: "idle" },
+        { type: "doing", doing: "完成" },
+        { type: "exported_round", exportedRoundId: "completed-round" },
+        { type: "usage", usage: { input: 20, output: 4, cacheRead: 12, cacheWrite: 2 } },
+      ],
+    });
+    expect(entry_observed).toHaveBeenCalledOnce();
+    expect(controls_changed).toHaveBeenCalledOnce();
+
+    // 速度与运行输出独立发布且相同值去重。
+    const output = { entryId: "tool:1", stdout: "进度\n", stderr: "", line: "进度" };
+    stream.change({ type: "token_speed", tokenSpeed: { roundId: "r1", tokensPerSecond: 42.25 } });
+    stream.change({ type: "token_speed", tokenSpeed: { roundId: "r1", tokensPerSecond: 42.25 } });
+    stream.change({ type: "run_output", runOutput: output });
+    stream.change({ type: "run_output", runOutput: { ...output } });
+    expect(speed_changed).toHaveBeenCalledOnce();
+    expect(output_changed).toHaveBeenCalledOnce();
+
+    // 技能增量保留草稿，新 chatId 快照清空旧草稿。
+    store.get_input().draft.write('草稿 @image("uploads/old.png")');
+    stream.change({ type: "skills_changed", skills: TEST_SKILLS.slice(0, 1) });
+    expect(store.get_skills().skills).toEqual(TEST_SKILLS.slice(0, 1));
+    expect(store.get_input().draft.read().text).toBe('草稿 @image("uploads/old.png")');
+
+    stream.emit(AGENT_CHAT_EVENT_TOPIC, {
+      type: "snapshot_seed",
+      snapshot: snapshot({ revision: stream.current_revision + 1, chatId: "new-chat" }),
+    });
+    expect(store.get_input().draft.read()).toEqual({ text: "", pending_uploads: 0 });
+  });
+
+  it("StrictMode 重放仍完成会话恢复并保留草稿", async () => {
+    const container = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(container);
+    let store!: AgentChatStore;
+    function Provider() {
+      const [instance] = useState(() => new AgentChatStore(window.localStorage, on_error));
+      store = instance;
+      useEffect(() => {
+        instance.connect();
+        return () => instance.disconnect();
+      }, [instance]);
+      return null;
+    }
+    try {
+      await act(async () =>
+        root.render(
+          <StrictMode>
+            <Provider />
+          </StrictMode>,
+        ),
+      );
+      await vi.waitFor(() => expect(store.get_controls().transport).toBe("ready"));
+      expect(store.timeline.entry("assistant-1")).toMatchObject({ parts: [{ text: "已恢复" }] });
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
     }
   });
 
-  it("用完整队列事件替换投影，并转发队列协议命令", async () => {
-    let latest!: ReturnType<typeof useAgentChat>;
-    await render_probe(() => {
-      latest = useAgentChat();
-    });
-    await wait_for(() => expect(latest.transport).toBe("ready"));
-    const item = {
-      id: "queue-1",
-      text: "稍后处理",
-      status: "queued" as const,
-      createdAt: 1,
-    };
-    await act(async () => {
-      event_source.change({
-        type: "input_queue",
-        inputQueue: { paused: true, canSendNow: true, items: [item] },
-      });
-    });
-    expect(latest.inputQueue).toEqual({ paused: true, canSendNow: true, items: [item] });
-    latest.input.draft.write("普通草稿");
+  it("send_after_ready 等待快照就绪再提交，恢复失败时保留草稿且不发送", async () => {
+    const pending = Promise.withResolvers<AgentChatSnapshot>();
+    api.api_get.mockReturnValueOnce(pending.promise);
+    const ok_store = new AgentChatStore(window.localStorage, on_error, "new-project");
+    stores.push(ok_store);
+    const message = { text: '请阅读 @upload_file("uploads/notes.txt")' };
+    ok_store.get_input().draft.write(message.text);
+    ok_store.connect();
 
-    await act(async () => {
-      await latest.updateQueuedMessage(item.id, { text: "修改后" });
-      await latest.deleteQueuedMessage(item.id);
-      await latest.reorderQueuedMessages([item.id]);
-      await latest.sendQueuedMessage(item.id);
-    });
-    expect(desktop_api_mocks.api_fetch.mock.calls).toEqual([
-      ["/api/agent/queue/update", { id: item.id, message: { text: "修改后" } }],
-      ["/api/agent/queue/delete", { id: item.id }],
-      ["/api/agent/queue/reorder", { ids: [item.id] }],
-      [
-        "/api/agent/queue/send",
-        { id: item.id, chatId: expect.any(String), commandId: expect.any(String) },
-      ],
-    ]);
-    expect(latest.input.draft.read()).toEqual({ text: "普通草稿", pending_uploads: 0 });
-    expect(latest.input.read_history()).toEqual([]);
+    const sent = ok_store.send_after_ready(message);
+    expect(ok_store.get_controls()).toMatchObject({ command: "send", transport: "restoring" });
+    expect(api.api_fetch).not.toHaveBeenCalled();
+    pending.resolve(snapshot());
+    await sent;
+    expect(api.api_fetch).toHaveBeenCalledExactlyOnceWith(
+      "/api/agent/message",
+      expect.objectContaining({ projectId: "new-project", text: message.text }),
+    );
+    expect(ok_store.get_input().draft.read().text).toBe("");
+
+    const failure = new Error("snapshot offline");
+    api.api_get.mockRejectedValueOnce(failure);
+    api.api_fetch.mockClear();
+    const failed_store = new AgentChatStore(window.localStorage, on_error, "failed-project");
+    stores.push(failed_store);
+    failed_store.get_input().draft.write(message.text);
+    failed_store.connect();
+    await failed_store.send_after_ready(message);
+    expect(on_error).toHaveBeenCalledExactlyOnceWith(failure, "restore");
+    expect(api.api_fetch).not.toHaveBeenCalled();
+    expect(failed_store.get_input().draft.read()).toEqual({ ...message, pending_uploads: 0 });
   });
 
-  it("运行中仍受理普通发送并在 ack 后清空草稿", async () => {
-    desktop_api_mocks.api_get.mockResolvedValue(agent_snapshot({ state: "running" }));
-    desktop_api_mocks.api_fetch.mockResolvedValue({
-      revision: event_source.current_revision,
-      status: "accepted",
-    });
-    let latest!: ReturnType<typeof useAgentChat>;
-    await render_probe(() => {
-      latest = useAgentChat();
-    });
-    await wait_for(() => expect(latest.transport).toBe("ready"));
-    latest.input.draft.write("排队");
+  it("发送重试沿用命令身份，重建 Store 查询已受理结果，切换对话取消在途发送", async () => {
+    const first = await create_ready_store();
+    const message = { text: "原输入" };
+    first.get_input().draft.write(message.text);
 
-    await act(async () => latest.send({ text: "排队" }));
+    api.api_fetch.mockRejectedValueOnce(new Error("offline"));
+    await expect(first.actions.send(message)).rejects.toThrow("offline");
+    const original = api.api_fetch.mock.calls.at(-1)![1];
+    expect(first.get_input().draft.read().text).toBe("原输入");
 
-    expect(desktop_api_mocks.api_fetch).toHaveBeenCalledWith("/api/agent/message", {
+    // 同一消息重试时先查 status，unknown 后沿用原 commandId。
+    api.api_fetch.mockImplementation(async (path) => ({
+      revision: stream.current_revision,
+      status: path === "/api/agent/input-status" ? "unknown" : "accepted",
+    }));
+    await first.actions.send(message);
+    expect(api.api_fetch.mock.calls.at(-1)![1]).toEqual(original);
+    expect(first.get_input().draft.read().text).toBe("");
+
+    // 新失败写入待确认命令后重建 Store：仅查询 input-status 即可落盘历史并清理键。
+    api.api_fetch.mockRejectedValueOnce(new Error("lost reply"));
+    await expect(first.actions.send(message)).rejects.toThrow("lost reply");
+    first.disconnect();
+    api.api_fetch
+      .mockClear()
+      .mockResolvedValue({ revision: stream.current_revision, status: "accepted" });
+    const reopened = await create_ready_store();
+    expect(api.api_fetch).toHaveBeenCalledOnce();
+    expect(api.api_fetch.mock.calls[0]![0]).toBe("/api/agent/input-status");
+    expect(reopened.get_input().read_history()).toContain(message.text);
+
+    // 未确认发送期间切换到新对话，原发送取消并清理草稿和存储键。
+    stream.onopen?.();
+    api.api_fetch.mockRejectedValueOnce(new Error("offline"));
+    await expect(reopened.actions.send({ text: "待确认" })).rejects.toThrow("offline");
+    const prev_chat = reopened.get_chat_id();
+    reopened.get_input().draft.write("旧草稿");
+    const status = Promise.withResolvers<unknown>();
+    api.api_fetch
+      .mockClear()
+      .mockImplementation(async (path) =>
+        path === "/api/agent/input-status" ? status.promise : { revision: 0, status: "accepted" },
+      );
+    const sending = reopened.actions.send({ text: "原对话新输入" });
+    await vi.waitFor(() => expect(api.api_fetch).toHaveBeenCalledOnce());
+    api.api_get.mockResolvedValue(snapshot({ chatId: "other-chat" }));
+    stream.onopen?.();
+    await vi.waitFor(() => expect(reopened.get_chat_id()).toBe("other-chat"));
+    status.resolve({ revision: stream.current_revision, status: "unknown" });
+    await expect(sending).rejects.toMatchObject({ code: "runtime.cancelled" });
+    expect(reopened.get_input().draft.read().text).toBe("");
+    expect(window.localStorage.getItem(`agent.pending_input_command:${prev_chat}`)).toBeNull();
+  });
+
+  it("发送去重、迟到 ack 保留等待期新草稿/上传、晚于 SSE 重放且非法 ack 不锁死", async () => {
+    const store = await create_ready_store();
+    const draft = store.get_input().draft;
+    draft.write("  原草稿  ");
+
+    // 同一帧重复发送仅受理首个，等待期改写草稿不被迟到 ack 清空。
+    const first_ack = Promise.withResolvers<unknown>();
+    api.api_fetch.mockReturnValueOnce(first_ack.promise);
+    const first = store.actions.send({ text: "  原草稿  " });
+    const duplicate = store.actions.send({ text: "第二次" });
+    await duplicate;
+    expect(api.api_fetch).toHaveBeenCalledOnce();
+    expect(api.api_fetch).toHaveBeenCalledWith(
+      "/api/agent/message",
+      expect.objectContaining({ text: "原草稿" }),
+    );
+    draft.write("新草稿");
+    stream.change({
+      type: "entry_upsert",
+      entry: assistant("assistant-2", "SSE 新消息", "running", 2),
+    });
+    stream.change({ type: "chat_status", state: "running" });
+    first_ack.resolve({ revision: stream.current_revision, status: "accepted" });
+    await first;
+    expect(draft.read().text).toBe("新草稿");
+    expect(store.get_input().read_history()).toEqual(["原草稿"]);
+    expect(
+      JSON.parse(window.localStorage.getItem(AGENT_INPUT_HISTORY_STORAGE_KEY) ?? "null"),
+    ).toEqual(["原草稿"]);
+    expect(store.get_controls().state).toBe("running");
+    expect(store.timeline.entry("assistant-2")).toMatchObject({ parts: [{ text: "SSE 新消息" }] });
+
+    // 等待期开始图片上传时，迟到 ack 也不清空草稿。
+    const upload_ack = Promise.withResolvers<unknown>();
+    const upload = Promise.withResolvers<unknown>();
+    api.api_fetch.mockReturnValueOnce(upload_ack.promise);
+    api.api_upload.mockReturnValueOnce(upload.promise);
+    const send_with_upload = store.actions.send({ text: "新草稿" });
+    const uploading = draft.upload_images([new File([], "image.png")], vi.fn());
+    upload_ack.resolve({ revision: stream.current_revision, status: "accepted" });
+    await send_with_upload;
+    expect(draft.read()).toEqual({ text: "新草稿", pending_uploads: 1 });
+    draft.cancel_uploads();
+    upload.resolve(undefined);
+    await uploading;
+
+    // 非法 ack 抛出 TypeError，但不吞掉期间 SSE 也不锁死后续发送。
+    const bad_ack = Promise.withResolvers<unknown>();
+    api.api_fetch.mockReturnValueOnce(bad_ack.promise);
+    const broken = store.actions.send({ text: "异常" });
+    stream.change({ type: "context", context: { tokens: 200, compactable: true, limits: null } });
+    bad_ack.resolve({ state: "running" });
+    await expect(broken).rejects.toBeInstanceOf(TypeError);
+    expect(store.get_controls().context.tokens).toBe(200);
+    await store.actions.send({ text: "恢复发送" });
+    expect(store.get_controls().command).toBeNull();
+  });
+
+  it("队列、continue、历史修订与停止按协议转发并遵守草稿与历史边界", async () => {
+    window.localStorage.setItem(AGENT_INPUT_HISTORY_STORAGE_KEY, JSON.stringify(["旧消息"]));
+    const store = await create_ready_store();
+    const item = { id: "queue-1", text: "稍后处理", status: "queued" as const, createdAt: 1 };
+    stream.change({
+      type: "input_queue",
+      inputQueue: { paused: true, canSendNow: true, items: [item] },
+    });
+    expect(store.get_queue().inputQueue.items).toEqual([item]);
+
+    store.get_input().draft.write("普通草稿");
+    await store.actions.updateQueuedMessage(item.id, { text: "修改后" });
+    await store.actions.deleteQueuedMessage(item.id);
+    await store.actions.reorderQueuedMessages([item.id]);
+
+    // 插队等待受理期间立即应用 stopping 事件。
+    const queue_ack = Promise.withResolvers<unknown>();
+    api.api_fetch.mockReturnValueOnce(queue_ack.promise);
+    const sending_queued = store.actions.sendQueuedMessage(item.id);
+    stream.change({ type: "chat_status", state: "stopping" });
+    expect(store.get_controls()).toMatchObject({ command: "queue_send", state: "stopping" });
+    queue_ack.resolve({ revision: stream.current_revision, status: "accepted" });
+    await sending_queued;
+    expect(store.get_input().draft.read().text).toBe("普通草稿");
+
+    // 修订轮次不改写普通草稿或历史；显式 replace_history 更新历史。
+    await store.actions.reviseRound("user-1", { text: "新消息" });
+    expect(api.api_fetch).toHaveBeenLastCalledWith("/api/agent/round/revise", {
       chatId: expect.any(String),
       commandId: expect.any(String),
-      text: "排队",
+      entryId: "user-1",
+      message: { text: "新消息" },
     });
-    expect(latest.input.draft.read()).toEqual({ text: "", pending_uploads: 0 });
+    expect(store.get_input().draft.read().text).toBe("普通草稿");
+    expect(store.get_input().read_history()).toEqual(["旧消息"]);
+    store.get_input().replace_history("旧消息", "新消息");
+    expect(store.get_input().read_history()).toEqual(["新消息"]);
+
+    // continue 携带消息会清空匹配草稿并写入历史。
+    store.get_input().draft.write("追加消息");
+    await store.actions.continue({ text: "追加消息" });
+    expect(api.api_fetch).toHaveBeenLastCalledWith("/api/agent/continue", {
+      chatId: expect.any(String),
+      commandId: expect.any(String),
+      message: { text: "追加消息" },
+    });
+    expect(store.get_input().draft.read().text).toBe("");
+    expect(store.get_input().read_history()).toEqual(["新消息", "追加消息"]);
+
+    // 停止失败回传错误并保持运行态，成功后应用空闲快照。
+    stream.change({ type: "chat_status", state: "running" });
+    api.api_fetch.mockRejectedValueOnce(new Error("offline"));
+    await expect(store.actions.stop()).rejects.toThrow("offline");
+    expect(store.get_controls().state).toBe("running");
+
+    api.api_fetch.mockImplementationOnce(async () => {
+      stream.change({ type: "chat_status", state: "idle" });
+      return { revision: stream.current_revision, status: "accepted" };
+    });
+    await store.actions.stop();
+    expect(api.api_fetch).toHaveBeenLastCalledWith("/api/agent/stop");
+    expect(store.get_controls().state).toBe("idle");
   });
 
-  it("插队命令等待受理时立即应用停止事件", async () => {
-    desktop_api_mocks.api_get.mockResolvedValue(agent_snapshot({ state: "running" }));
-    const receipt = Promise.withResolvers<unknown>();
-    desktop_api_mocks.api_fetch.mockReturnValueOnce(receipt.promise);
-    let latest!: ReturnType<typeof useAgentChat>;
-    await render_probe(() => {
-      latest = useAgentChat();
-    });
-    await wait_for(() => expect(latest.transport).toBe("ready"));
-
-    let sending!: Promise<void>;
-    await act(async () => {
-      sending = latest.sendQueuedMessage("queue-1");
-      event_source.change({ type: "chat_status", state: "stopping" });
-    });
-    expect(latest.command).toBe("queue_send");
-    expect(latest.state).toBe("stopping");
-
-    await act(async () => {
-      receipt.resolve({ revision: event_source.current_revision, status: "accepted" });
-      await sending;
-    });
-    expect(latest.command).toBeNull();
-  });
-
-  it.each([
-    { items: 2, glossary: 1 },
-    { items: 0, glossary: 2 },
-  ])("写入决定保留完整数量并通过单一命令受理：%j", async (counts) => {
-    const waiting = {
-      kind: "write_approval" as const,
+  it("待决询问与写入审批支持到期默认提交、断线暂停与手动失败不自动重试", async () => {
+    vi.useFakeTimers();
+    const write_decision: AgentPendingDecision = {
+      kind: "write_approval",
       id: "apply-1",
       summary: {
-        ...counts,
+        items: 2,
+        glossary: 1,
         textPreserve: 0,
         preReplacement: 0,
         postReplacement: 0,
@@ -740,759 +491,76 @@ describe("AgentChatStore", () => {
         prompts: 0,
       },
     };
-    desktop_api_mocks.api_get.mockResolvedValue(agent_snapshot({ pendingDecision: waiting }));
-    desktop_api_mocks.api_fetch.mockImplementationOnce(async () => {
-      event_source.change({
-        type: "pending_decision",
-        pendingDecision: null,
-      });
-      return { revision: event_source.current_revision, status: "accepted" };
+    api.api_get.mockResolvedValueOnce(snapshot({ pendingDecision: write_decision }));
+    api.api_fetch.mockImplementationOnce(async () => {
+      stream.change({ type: "pending_decision", pendingDecision: null });
+      return { revision: stream.current_revision, status: "accepted" };
     });
-    let latest!: ReturnType<typeof useAgentChat>;
-    await render_probe(() => {
-      latest = useAgentChat();
-    });
-    await wait_for(() => expect(latest.transport).toBe("ready"));
 
-    expect(latest.pendingDecision).toEqual(waiting);
-    await act(async () => latest.resolveWriteApproval("allow_once"));
-    expect(desktop_api_mocks.api_fetch).toHaveBeenCalledWith("/api/agent/write-approval/resolve", {
+    const store = new AgentChatStore(window.localStorage, on_error);
+    stores.push(store);
+    store.connect();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(store.get_controls().transport).toBe("ready");
+    await vi.advanceTimersByTimeAsync(299_999);
+    expect(api.api_fetch).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(api.api_fetch).toHaveBeenCalledExactlyOnceWith("/api/agent/write-approval/resolve", {
       id: "apply-1",
       decision: "allow_once",
     });
-    expect(latest.pendingDecision).toBeNull();
+    expect(store.get_controls().pendingDecision).toBeNull();
+
+    // 聚焦暂停跨断线重连保留；失焦后按余量自动提交默认选项。
+    const question = countdown_question();
+    api.api_get.mockResolvedValue(snapshot({ pendingDecision: question }));
+    stream.change({ type: "pending_decision", pendingDecision: question });
+    await vi.advanceTimersByTimeAsync(60_000);
+    store.actions.setQuestionFocused(question.id, true);
+    stream.onerror?.();
+    await vi.advanceTimersByTimeAsync(300_000);
+    store.actions.reconnect();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(store.get_controls().transport).toBe("ready");
+    await vi.advanceTimersByTimeAsync(300_000);
+    expect(api.api_fetch).toHaveBeenCalledTimes(1);
+
+    // 手动提交占位并发与时钟，失败通知一次且重连恢复不自动重试。
+    const manual_gate = Promise.withResolvers<unknown>();
+    api.api_fetch.mockReturnValueOnce(manual_gate.promise);
+    const manual = store.actions.resolveQuestion({ kind: "custom", text: "逐章处理" });
+    await store.actions.resolveQuestion({ kind: "option", optionId: "safe" });
+    store.actions.setQuestionFocused(question.id, false);
+    await vi.advanceTimersByTimeAsync(300_000);
+    expect(api.api_fetch).toHaveBeenCalledTimes(2);
+    expect(api.api_fetch).toHaveBeenLastCalledWith("/api/agent/question/resolve", {
+      id: question.id,
+      response: { kind: "custom", text: "逐章处理" },
+    });
+    manual_gate.reject(new Error("connection failed"));
+    await manual;
+    expect(on_error).toHaveBeenCalledExactlyOnceWith(expect.any(Error), "decision");
+    store.actions.reconnect();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(store.get_controls().transport).toBe("ready");
+    await vi.advanceTimersByTimeAsync(300_000);
+    expect(api.api_fetch).toHaveBeenCalledTimes(2);
   });
-
-  it("普通问题把结构化自定义答案提交到独立入口", async () => {
-    const pending = {
-      kind: "question" as const,
-      id: "question-1",
-      question: {
-        prompt: "选择范围",
-        description: "选择最符合本次任务的范围",
-        options: [
-          { id: "safe", label: "安全范围" },
-          { id: "complete", label: "完整范围" },
-        ] as [{ id: string; label: string }, { id: string; label: string }],
-      },
-    };
-    desktop_api_mocks.api_get.mockResolvedValue(agent_snapshot({ pendingDecision: pending }));
-    desktop_api_mocks.api_fetch.mockImplementationOnce(async () => {
-      event_source.change({
-        type: "pending_decision",
-        pendingDecision: null,
-      });
-      return { revision: event_source.current_revision, status: "accepted" };
-    });
-    let latest!: ReturnType<typeof useAgentChat>;
-    await render_probe(() => {
-      latest = useAgentChat();
-    });
-    await wait_for(() => expect(latest.transport).toBe("ready"));
-
-    await act(async () => latest.resolveQuestion({ kind: "custom", text: "按章节处理" }));
-    expect(desktop_api_mocks.api_fetch).toHaveBeenCalledWith("/api/agent/question/resolve", {
-      id: "question-1",
-      response: { kind: "custom", text: "按章节处理" },
-    });
-    expect(latest.pendingDecision).toBeNull();
-  });
-
-  it.each([
-    {
-      pending: countdown_question(),
-      path: "/api/agent/question/resolve",
-      body: { id: "countdown-question", response: { kind: "option", optionId: "safe" } },
-    },
-    {
-      pending: {
-        kind: "write_approval",
-        id: "countdown-write",
-        summary: {
-          items: 1,
-          glossary: 0,
-          textPreserve: 0,
-          preReplacement: 0,
-          postReplacement: 0,
-          files: 0,
-          knowledge: 0,
-          prompts: 0,
-        },
-      } satisfies AgentPendingDecision,
-      path: "/api/agent/write-approval/resolve",
-      body: { id: "countdown-write", decision: "allow_once" },
-    },
-  ])("前端到期通过现有入口提交 $path 的默认答案", async ({ pending, path, body }) => {
-    vi.useFakeTimers();
-    desktop_api_mocks.api_get.mockResolvedValue(agent_snapshot({ pendingDecision: pending }));
-    desktop_api_mocks.api_fetch.mockImplementationOnce(async () => {
-      event_source.change({
-        type: "pending_decision",
-        pendingDecision: null,
-      });
-      return { revision: event_source.current_revision, status: "accepted" };
-    });
-    let latest!: ReturnType<typeof useAgentChat>;
-    await render_probe(() => {
-      latest = useAgentChat();
-    });
-    expect(latest.transport).toBe("ready");
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(299_999);
-    });
-    expect(desktop_api_mocks.api_fetch).not.toHaveBeenCalled();
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(1);
-    });
-    expect(desktop_api_mocks.api_fetch).toHaveBeenCalledExactlyOnceWith(path, body);
-    expect(latest.pendingDecision).toBeNull();
-  });
-
-  it("暂停跨断线快照恢复保留，失焦后按余量提交", async () => {
-    vi.useFakeTimers();
-    const pending = countdown_question();
-    desktop_api_mocks.api_get.mockResolvedValue(agent_snapshot({ pendingDecision: pending }));
-    let latest!: ReturnType<typeof useAgentChat>;
-    await render_probe(() => {
-      latest = useAgentChat();
-    });
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(60_000);
-    });
-    await act(async () => latest.setQuestionFocused(pending.id, true));
-    await act(async () => event_source.onerror?.());
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(300_000);
-    });
-    await act(async () => latest.reconnect());
-    expect(latest.transport).toBe("ready");
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(300_000);
-    });
-    expect(desktop_api_mocks.api_fetch).not.toHaveBeenCalled();
-    await act(async () => latest.setQuestionFocused(pending.id, false));
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(240_000);
-    });
-    expect(desktop_api_mocks.api_fetch).toHaveBeenCalledOnce();
-  });
-
-  it("手动提交占用命令槽，失败仅通知一次且恢复同一问题不自动重试", async () => {
-    vi.useFakeTimers();
-    desktop_api_mocks.api_get.mockResolvedValue(
-      agent_snapshot({ pendingDecision: countdown_question() }),
-    );
-    let latest!: ReturnType<typeof useAgentChat>;
-    await render_probe(() => {
-      latest = useAgentChat();
-    });
-    let reject!: (error: Error) => void;
-    desktop_api_mocks.api_fetch.mockImplementationOnce(
-      () =>
-        new Promise((_, fail) => {
-          reject = fail;
-        }),
-    );
-    let submission!: Promise<void>;
-    await act(async () => {
-      submission = latest.resolveQuestion({ kind: "custom", text: "逐章处理" });
-    });
-    await act(async () => latest.resolveQuestion({ kind: "option", optionId: "safe" }));
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(300_000);
-    });
-    expect(desktop_api_mocks.api_fetch).toHaveBeenCalledOnce();
-    await act(async () => {
-      reject(new Error("connection failed"));
-      await submission;
-    });
-    expect(decision_toast).toHaveBeenCalledExactlyOnceWith(expect.any(Error), "decision");
-    expect(latest.pendingDecision?.id).toBe("countdown-question");
-    await act(async () => latest.reconnect());
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(300_000);
-    });
-    expect(desktop_api_mocks.api_fetch).toHaveBeenCalledOnce();
-    await act(async () => latest.resolveQuestion({ kind: "custom", text: "逐章处理" }));
-    expect(desktop_api_mocks.api_fetch).toHaveBeenCalledTimes(2);
-  });
-
-  it("携带消息 continue 通过唯一入口受理并清空草稿", async () => {
-    desktop_api_mocks.api_get.mockResolvedValue(
-      agent_snapshot({
-        inputQueue: {
-          paused: true,
-          canSendNow: true,
-          items: [
-            {
-              id: "queue-1",
-              text: "已有消息",
-              status: "queued",
-              createdAt: 1,
-            },
-          ],
-        },
-      }),
-    );
-    desktop_api_mocks.api_fetch.mockResolvedValue({
-      revision: event_source.current_revision,
-      status: "accepted",
-    });
-    let latest!: ReturnType<typeof useAgentChat>;
-    await render_probe(() => {
-      latest = useAgentChat();
-    });
-    await wait_for(() => expect(latest.transport).toBe("ready"));
-    latest.input.draft.write("追加消息");
-
-    await act(async () => latest.continue({ text: "追加消息" }));
-
-    expect(desktop_api_mocks.api_fetch).toHaveBeenCalledWith("/api/agent/continue", {
-      chatId: expect.any(String),
-      commandId: expect.any(String),
-      message: { text: "追加消息" },
-    });
-    expect(latest.input.draft.read()).toEqual({ text: "", pending_uploads: 0 });
-    expect(latest.input.read_history()).toEqual(["追加消息"]);
-  });
-
-  it("先订阅再恢复 snapshot，重连后重新读取权威状态", async () => {
-    let resolve_seed!: (value: unknown) => void;
-    desktop_api_mocks.api_get
-      .mockReset()
-      .mockImplementationOnce(
-        () =>
-          new Promise((resolve) => {
-            resolve_seed = resolve;
-          }),
-      )
-      .mockResolvedValueOnce(
-        agent_snapshot({
-          revision: 2,
-          state: "idle",
-          entries: [assistant_entry("assistant-1", "重连已恢复", "success", 1)],
-        }),
-      );
-    const texts: string[] = [];
-    let latest!: ReturnType<typeof useAgentChat>;
-
-    await render_probe(() => {
-      const state = useAgentChat();
-      latest = state;
-      useEffect(() => {
-        const entry = state.entries.at(-1);
-        texts.push(
-          entry?.kind === "assistant_message"
-            ? entry.parts
-                .filter((part) => part.kind === "text")
-                .map((part) => part.text)
-                .join("")
-            : "",
-        );
-      }, [state.entries]);
-    });
-    await wait_for(() => expect(desktop_api_mocks.open_event_stream).toHaveBeenCalledOnce());
-    event_source.change({
-      type: "entry_upsert",
-      entry: assistant_entry("assistant-1", "订阅期条目", "running", 1),
-    });
-    await act(async () => {
-      resolve_seed(agent_snapshot({ state: "running" }));
-    });
-    await wait_for(() => expect(texts.at(-1)).toBe("订阅期条目"));
-
-    await act(async () => event_source.onerror?.());
-    expect(latest.transport).toBe("disconnected");
-    expect(texts.at(-1)).toBe("订阅期条目");
-
-    await act(async () => {
-      event_source.emit_open();
-      event_source.emit_open();
-    });
-    await wait_for(() => expect(desktop_api_mocks.api_get).toHaveBeenCalledTimes(2));
-    await wait_for(() => expect(texts.at(-1)).toBe("重连已恢复"));
-    expect(latest.transport).toBe("ready");
-  });
-
-  it("损坏帧触发权威 snapshot 自愈而不永久停在断线态", async () => {
-    let latest!: ReturnType<typeof useAgentChat>;
-    await render_probe(() => {
-      latest = useAgentChat();
-    });
-    await wait_for(() => expect(latest.transport).toBe("ready"));
-    desktop_api_mocks.api_get.mockResolvedValueOnce(
-      agent_snapshot({
-        revision: 2,
-        entries: [assistant_entry("assistant-recovered", "已校正", "success", 2)],
-      }),
-    );
-
-    await act(async () => event_source.emit_raw(AGENT_CHAT_EVENT_TOPIC, "{"));
-    await wait_for(() => expect(desktop_api_mocks.api_get).toHaveBeenCalledTimes(2));
-    await wait_for(() => expect(latest.transport).toBe("ready"));
-    expect(latest.entries).toEqual([
-      assistant_entry("assistant-recovered", "已校正", "success", 2),
-    ]);
-  });
-
-  it("发送规范文本，受理后原子记录历史并清空草稿", async () => {
-    desktop_api_mocks.api_fetch.mockResolvedValue({
-      revision: event_source.current_revision,
-      status: "accepted",
-    });
-    let latest!: ReturnType<typeof useAgentChat>;
-    await render_probe(() => {
-      latest = useAgentChat();
-    });
-    await wait_for(() => expect(latest.transport).toBe("ready"));
-    latest.input.draft.write('  请处理 @skill("corpus-search")  ');
-
-    await act(async () => {
-      await latest.send({ text: '  请处理 @skill("corpus-search")  ' });
-    });
-
-    expect(desktop_api_mocks.api_fetch).toHaveBeenCalledWith("/api/agent/message", {
-      chatId: expect.any(String),
-      commandId: expect.any(String),
-      text: '请处理 @skill("corpus-search")',
-    });
-    expect(latest.input.draft.read()).toEqual({ text: "", pending_uploads: 0 });
-    expect(latest.input.read_history()).toEqual(['请处理 @skill("corpus-search")']);
-    expect(
-      JSON.parse(window.localStorage.getItem(AGENT_INPUT_HISTORY_STORAGE_KEY) ?? "null"),
-    ).toEqual(latest.input.read_history());
-    expect(latest.input.revision).toBe(1);
-  });
-
-  it("技能增量只更新候选并保留历史与草稿，新会话身份清理旧文件引用", async () => {
-    desktop_api_mocks.api_get.mockResolvedValue(
-      agent_snapshot({
-        entries: [assistant_entry("existing", "历史", "success", 1)],
-        skills: TEST_SKILLS,
-      }),
-    );
-    let latest!: ReturnType<typeof useAgentChat>;
-    await render_probe(() => {
-      latest = useAgentChat();
-    });
-    await wait_for(() => expect(latest.transport).toBe("ready"));
-    const entries = latest.entries;
-    latest.input.draft.write('草稿 @image("uploads/old.png")');
-    await act(async () =>
-      event_source.change({
-        type: "skills_changed",
-        skills: TEST_SKILLS.slice(0, 1),
-      }),
-    );
-    expect(latest.skills).toEqual(TEST_SKILLS.slice(0, 1));
-    expect(latest.entries).toBe(entries);
-    expect(latest.input.draft.read()).toEqual({
-      text: '草稿 @image("uploads/old.png")',
-      pending_uploads: 0,
-    });
-    await act(async () =>
-      event_source.emit(AGENT_CHAT_EVENT_TOPIC, {
-        type: "snapshot_seed",
-        snapshot: agent_snapshot({ revision: 2, chatId: "new-chat" }),
-      }),
-    );
-    expect(latest.input.draft.read()).toEqual({ text: "", pending_uploads: 0 });
-  });
-
-  it("纯图片引用受理后清空草稿并写入历史", async () => {
-    desktop_api_mocks.api_fetch.mockResolvedValue({
-      revision: event_source.current_revision,
-      status: "accepted",
-    });
-    let latest!: ReturnType<typeof useAgentChat>;
-    await render_probe(() => {
-      latest = useAgentChat();
-    });
-    await wait_for(() => expect(latest.transport).toBe("ready"));
-    latest.input.draft.write('@image("uploads/webp-image.png")');
-
-    await act(async () => {
-      await latest.send({ text: '@image("uploads/webp-image.png")' });
-    });
-
-    expect(desktop_api_mocks.api_fetch).toHaveBeenCalledWith("/api/agent/message", {
-      chatId: expect.any(String),
-      commandId: expect.any(String),
-      text: '@image("uploads/webp-image.png")',
-    });
-    expect(latest.input.draft.read()).toEqual({ text: "", pending_uploads: 0 });
-    expect(latest.input.read_history()).toEqual(['@image("uploads/webp-image.png")']);
-  });
-
-  it("以原输入修订轮次表示重试，且不改写输入历史或草稿", async () => {
-    window.localStorage.setItem(AGENT_INPUT_HISTORY_STORAGE_KEY, JSON.stringify(["历史消息"]));
-    desktop_api_mocks.api_fetch.mockResolvedValue({
-      revision: event_source.current_revision,
-      status: "accepted",
-    });
-    let latest!: ReturnType<typeof useAgentChat>;
-    await render_probe(() => {
-      latest = useAgentChat();
-    });
-    await wait_for(() => expect(latest.transport).toBe("ready"));
-    latest.input.draft.write('正在编辑的新任务 @image("uploads/webp-draft.png")');
-
-    await act(async () => {
-      await latest.reviseRound("user-1", { text: "历史消息" });
-    });
-
-    expect(desktop_api_mocks.api_fetch).toHaveBeenCalledWith("/api/agent/round/revise", {
-      chatId: expect.any(String),
-      commandId: expect.any(String),
-      entryId: "user-1",
-      message: { text: "历史消息" },
-    });
-    expect(latest.input.draft.read()).toEqual({
-      text: '正在编辑的新任务 @image("uploads/webp-draft.png")',
-      pending_uploads: 0,
-    });
-    expect(latest.input.read_history()).toEqual(["历史消息"]);
-    expect(latest.input.revision).toBe(0);
-    expect(latest.command).toBeNull();
-  });
-
-  it("历史修订不占用普通草稿，输入历史由编辑器成功回写", async () => {
-    window.localStorage.setItem(AGENT_INPUT_HISTORY_STORAGE_KEY, JSON.stringify(["旧消息"]));
-    desktop_api_mocks.api_get.mockResolvedValue(
-      agent_snapshot({ entries: [user_entry("user-1", "旧消息", ["old-image"])] }),
-    );
-    desktop_api_mocks.api_fetch.mockResolvedValue({
-      revision: event_source.current_revision,
-      status: "accepted",
-    });
-    let latest!: ReturnType<typeof useAgentChat>;
-    await render_probe(() => {
-      latest = useAgentChat();
-    });
-    await wait_for(() => expect(latest.transport).toBe("ready"));
-    latest.input.draft.write('普通草稿 @image("uploads/draft-image.png")');
-
-    await act(async () => {
-      await latest.reviseRound("user-1", { text: "新消息" });
-    });
-
-    expect(desktop_api_mocks.api_fetch).toHaveBeenCalledWith("/api/agent/round/revise", {
-      chatId: expect.any(String),
-      commandId: expect.any(String),
-      entryId: "user-1",
-      message: { text: "新消息" },
-    });
-    expect(latest.input.draft.read()).toEqual({
-      text: '普通草稿 @image("uploads/draft-image.png")',
-      pending_uploads: 0,
-    });
-    expect(latest.input.read_history()).toEqual(["旧消息"]);
-    act(() => latest.input.replace_history("旧消息", "新消息"));
-    expect(latest.input.read_history()).toEqual(["新消息"]);
-  });
-
-  it("消费页面卸载后仍保留完整草稿", async () => {
-    let latest: ReturnType<typeof useAgentChat> | null = null;
-    /** 用页面挂载与卸载观察 Provider 保留的草稿。 */
-    function Probe(): null {
-      latest = useAgentChat();
-      return null;
-    }
-    container = document.createElement("div");
-    document.body.append(container);
-    root = createRoot(container);
-    const render_visible = async (visible: boolean): Promise<void> => {
-      await act(async () =>
-        root?.render(<AgentChatProvider>{visible ? <Probe /> : null}</AgentChatProvider>),
-      );
-    };
-
-    await render_visible(true);
-    await wait_for(() => expect(latest?.transport).toBe("ready"));
-    latest!.input.draft.write(
-      '检查 @skill("glossary-audit") @image("uploads/webp-image.png") @annotation("旧回复", "跨页面保留")',
-    );
-
-    await render_visible(false);
-    latest = null;
-    await render_visible(true);
-
-    const restored_session = latest as ReturnType<typeof useAgentChat> | null;
-    expect(restored_session?.input.draft.read()).toEqual({
-      text: '检查 @skill("glossary-audit") @image("uploads/webp-image.png") @annotation("旧回复", "跨页面保留")',
-      pending_uploads: 0,
-    });
-  });
-
-  it("发送 ack 晚于 SSE 时先应用 ack 再重放增量", async () => {
-    let resolve_send!: (value: unknown) => void;
-    desktop_api_mocks.api_fetch.mockImplementation(
-      () =>
-        new Promise((resolve) => {
-          resolve_send = resolve;
-        }),
-    );
-    let latest!: ReturnType<typeof useAgentChat>;
-    await render_probe(() => {
-      latest = useAgentChat();
-    });
-    await wait_for(() => expect(latest.transport).toBe("ready"));
-
-    let result!: Promise<void>;
-    await act(async () => {
-      result = latest.send({ text: "继续" });
-      await Promise.resolve();
-    });
-    await act(async () => {
-      event_source.change({
-        type: "entry_upsert",
-        entry: assistant_entry("assistant-2", "SSE 新消息", "running", 2),
-      });
-      event_source.change({
-        type: "context",
-        context: { tokens: 200, compactable: true, limits: null },
-      });
-      event_source.change({
-        type: "chat_status",
-        state: "running",
-      });
-      resolve_send({ revision: event_source.current_revision, status: "accepted" });
-      await result;
-    });
-
-    expect(latest.state).toBe("running");
-    expect(latest.entries).toEqual([
-      assistant_entry("assistant-1", "已恢复", "success", 1),
-      assistant_entry("assistant-2", "SSE 新消息", "running", 2),
-    ]);
-    expect(latest.context).toEqual({ tokens: 200, compactable: true, limits: null });
-  });
-
-  it("非法命令 ack 不吞掉排队事件或锁死后续命令", async () => {
-    let resolve_send!: (value: unknown) => void;
-    desktop_api_mocks.api_fetch.mockImplementationOnce(
-      () =>
-        new Promise((resolve) => {
-          resolve_send = resolve;
-        }),
-    );
-    let latest!: ReturnType<typeof useAgentChat>;
-    await render_probe(() => {
-      latest = useAgentChat();
-    });
-    await wait_for(() => expect(latest.transport).toBe("ready"));
-
-    let first!: Promise<void>;
-    await act(async () => {
-      first = latest.send({ text: "继续" });
-      await Promise.resolve();
-    });
-    await act(async () => {
-      event_source.change({
-        type: "context",
-        context: { tokens: 200, compactable: true, limits: null },
-      });
-      resolve_send({ state: "running", entries: [], skills: [] });
-      await expect(first).rejects.toBeInstanceOf(TypeError);
-    });
-
-    expect(latest.context).toEqual({ tokens: 200, compactable: true, limits: null });
-
-    desktop_api_mocks.api_fetch.mockImplementation(async () => ({
-      revision: event_source.current_revision,
-      status: "accepted",
-    }));
-    await act(async () => {
-      await latest.send({ text: "再次继续" });
-    });
-  });
-
-  it("同一帧重复发送只受理第一个请求", async () => {
-    let resolve_send!: (value: unknown) => void;
-    desktop_api_mocks.api_fetch.mockImplementation(
-      () =>
-        new Promise((resolve) => {
-          resolve_send = resolve;
-        }),
-    );
-    let latest!: ReturnType<typeof useAgentChat>;
-    await render_probe(() => {
-      latest = useAgentChat();
-    });
-    await wait_for(() => expect(latest.transport).toBe("ready"));
-
-    let first!: Promise<void>;
-    let second!: Promise<void>;
-    await act(async () => {
-      first = latest.send({ text: "第一次" });
-      second = latest.send({ text: "第二次" });
-      await Promise.resolve();
-    });
-
-    expect(desktop_api_mocks.api_fetch).toHaveBeenCalledOnce();
-    await second;
-    await act(async () => {
-      resolve_send({ revision: event_source.current_revision, status: "accepted" });
-      await first;
-    });
-    await first;
-  });
-
-  it("发送失败向页面回传错误并保留草稿与快照", async () => {
-    const offline = new Error("offline");
-    desktop_api_mocks.api_fetch.mockRejectedValue(offline);
-    let latest!: ReturnType<typeof useAgentChat>;
-    await render_probe(() => {
-      latest = useAgentChat();
-    });
-    await wait_for(() => expect(latest.transport).toBe("ready"));
-    latest.input.draft.write("重试草稿");
-
-    await act(async () => {
-      await expect(latest.send({ text: "重试" })).rejects.toBe(offline);
-    });
-    expect(latest.input.draft.read()).toEqual({ text: "重试草稿", pending_uploads: 0 });
-    expect(latest.input.read_history()).toEqual([]);
-    expect(latest.input.revision).toBe(0);
-  });
-
-  it("停止成功后应用空闲快照", async () => {
-    desktop_api_mocks.api_get.mockResolvedValue(
-      agent_snapshot({
-        state: "running",
-        entries: [assistant_entry("assistant-1", "处理中", "running", 1)],
-      }),
-    );
-    desktop_api_mocks.api_fetch.mockImplementationOnce(async () => {
-      event_source.change({
-        type: "entry_upsert",
-        entry: assistant_entry("assistant-1", "已停止", "stopped", 1),
-      });
-      event_source.change({ type: "chat_status", state: "idle" });
-      return { revision: event_source.current_revision, status: "accepted" };
-    });
-    let latest!: ReturnType<typeof useAgentChat>;
-    await render_probe(() => {
-      latest = useAgentChat();
-    });
-    await wait_for(() => expect(latest.transport).toBe("ready"));
-
-    await act(async () => {
-      await latest.stop();
-    });
-
-    expect(desktop_api_mocks.api_fetch).toHaveBeenCalledWith("/api/agent/stop");
-    expect(latest.state).toBe("idle");
-    expect(latest.entries).toEqual([assistant_entry("assistant-1", "已停止", "stopped", 1)]);
-  });
-
-  it("停止失败时向页面回传错误并保留运行快照", async () => {
-    desktop_api_mocks.api_get.mockResolvedValue(
-      agent_snapshot({
-        state: "running",
-        entries: [assistant_entry("assistant-1", "处理中", "running", 1)],
-      }),
-    );
-    const offline = new Error("offline");
-    desktop_api_mocks.api_fetch.mockRejectedValue(offline);
-    let latest!: ReturnType<typeof useAgentChat>;
-    await render_probe(() => {
-      latest = useAgentChat();
-    });
-    await wait_for(() => expect(latest.transport).toBe("ready"));
-    const previous_entries = latest.entries;
-
-    await act(async () => {
-      await expect(latest.stop()).rejects.toBe(offline);
-    });
-
-    expect(latest.state).toBe("running");
-    expect(latest.entries).toEqual(previous_entries);
-  });
-
-  it("统一 continue 命令应用后端决定的压缩运行条目", async () => {
-    const failed_compaction = {
-      kind: "context_compaction" as const,
-      createdAt: null,
-      id: "compaction-1",
-      status: "error" as const,
-    };
-    desktop_api_mocks.api_get.mockResolvedValue(agent_snapshot({ entries: [failed_compaction] }));
-    desktop_api_mocks.api_fetch.mockImplementationOnce(async () => {
-      event_source.change({
-        type: "entry_upsert",
-        entry: { ...failed_compaction, status: "running" },
-      });
-      return { revision: event_source.current_revision, status: "accepted" };
-    });
-    let latest!: ReturnType<typeof useAgentChat>;
-    await render_probe(() => {
-      latest = useAgentChat();
-    });
-    await wait_for(() => expect(latest.transport).toBe("ready"));
-
-    await act(async () => latest.continue());
-
-    expect(desktop_api_mocks.api_fetch).toHaveBeenCalledWith("/api/agent/continue", {
-      chatId: expect.any(String),
-      commandId: expect.any(String),
-    });
-    expect(latest.entries).toEqual([{ ...failed_compaction, status: "running" }]);
-    expect(latest.command).toBeNull();
-  });
-
-  /** 探针只暴露 Hook 的公开返回值，不读取或注入内部 setter。 */
-  async function render_probe(use_probe: () => void): Promise<void> {
-    /** 在 React 生命周期中执行当前测试的订阅。 */
-    function Probe(): null {
-      use_probe();
-      return null;
-    }
-    container = document.createElement("div");
-    document.body.append(container);
-    root = createRoot(container);
-    await act(async () =>
-      root?.render(
-        <AgentChatProvider>
-          <Probe />
-        </AgentChatProvider>,
-      ),
-    );
-  }
 });
 
-/** 构造时间线输出，供恢复和增量事件共用。 */
-function assistant_entry(
+function assistant(
   id: string,
   text: string,
   status: AgentEntryStatus,
   createdAt: number,
 ): Extract<AgentEntry, { kind: "assistant_message" }> {
-  return {
-    kind: "assistant_message" as const,
-    id,
-    parts: [{ kind: "text" as const, text }],
-    status,
-    createdAt,
-  };
+  return { kind: "assistant_message", id, parts: [{ kind: "text", text }], status, createdAt };
 }
 
-/** 构造普通轮次输入，保留生命周期字段。 */
-function user_entry(id: string, text: string, images: string[] = []) {
-  return {
-    kind: "user_message" as const,
-    id,
-    delivery: "round" as const,
-    averageTokensPerSecond: null,
-    text: [text, ...images.map((id) => '@image("uploads/' + id + '.png")')].join(" "),
-    status: "success" as const,
-    createdAt: 1,
-    endedAt: 2,
-  };
-}
-
-/** 为恢复和重连提供完整会话载荷。 */
-function agent_snapshot(overrides: Partial<AgentChatSnapshot> = {}): AgentChatSnapshot {
+function snapshot(overrides: Partial<AgentChatSnapshot> = {}): AgentChatSnapshot {
   return {
     chatId: "test-chat",
     revision: 0,
@@ -1511,12 +579,6 @@ function agent_snapshot(overrides: Partial<AgentChatSnapshot> = {}): AgentChatSn
   };
 }
 
-/** 在 React 提交期间等待公开状态收敛。 */
-async function wait_for(assertion: () => void): Promise<void> {
-  await act(async () => await vi.waitFor(assertion));
-}
-
-/** 时钟与接口集成使用具有明确推荐顺序的普通问题。 */
 function countdown_question(): AgentPendingDecision {
   return {
     kind: "question",

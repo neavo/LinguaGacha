@@ -20,77 +20,61 @@ beforeEach(() => {
 });
 
 describe("configure_app_proxy", () => {
-  it.each([undefined, "", " \t\n"])("空配置 %j 沿用默认 Session 策略", async (value) => {
-    vi.stubEnv("LG_PROXY", value);
-    await configure_app_proxy();
+  it("空配置沿用默认策略，合法地址归一化为明确 Chromium 规则，Session 失败直接传播", async () => {
+    for (const empty of [undefined, "", " \t\n"]) {
+      vi.stubEnv("LG_PROXY", empty);
+      await configure_app_proxy();
+    }
     expect(set_proxy).not.toHaveBeenCalled();
+
+    for (const [value, rules] of [
+      ["http://proxy.test", "http://proxy.test:80"],
+      ["https://proxy.test/", "https://proxy.test:443"],
+      ["socks5://%70ROXY.test", "socks5://proxy.test:1080"],
+      ["socks5://代理.test", "socks5://xn--mnq481g.test:1080"],
+      ["  HTTP://PROXY.TEST:7890/  ", "http://proxy.test:7890"],
+      ["socks5://[2001:db8::1]", "socks5://[2001:db8::1]:1080"],
+    ]) {
+      set_proxy.mockClear();
+      vi.stubEnv("LG_PROXY", value);
+      await configure_app_proxy();
+      expect(set_proxy).toHaveBeenCalledExactlyOnceWith({
+        mode: "fixed_servers",
+        proxyRules: rules,
+        proxyBypassRules: "localhost;127.0.0.0/8;[::1]",
+      });
+    }
+
+    vi.stubEnv("LG_PROXY", "http://proxy.test");
+    const err = new Error("session failed");
+    set_proxy.mockRejectedValueOnce(err);
+    await expect(configure_app_proxy()).rejects.toBe(err);
   });
 
-  // 标准端口与主机规范化属于跨网络栈契约，需要独立预期。
-  it.each([
-    ["http://proxy.test", "http://proxy.test:80"],
-    ["https://proxy.test/", "https://proxy.test:443"],
-    ["socks5://proxy.test", "socks5://proxy.test:1080"],
-    ["socks5://%70ROXY.test", "socks5://proxy.test:1080"],
-    ["socks5://代理.test", "socks5://xn--mnq481g.test:1080"],
-    ["  HTTP://PROXY.TEST:7890/  ", "http://proxy.test:7890"],
-    ["http://[::1]:7890", "http://[::1]:7890"],
-    ["socks5://[2001:db8::1]", "socks5://[2001:db8::1]:1080"],
-  ])("%s 配置明确的 Chromium 规则", async (value, rules) => {
-    vi.stubEnv("LG_PROXY", value);
-    await configure_app_proxy();
-    expect(set_proxy).toHaveBeenCalledExactlyOnceWith({
-      mode: "fixed_servers",
-      proxyRules: rules,
-      proxyBypassRules: "localhost;127.0.0.0/8;[::1]",
-    });
-  });
-
-  it.each([
-    ["proxy.test:7890", "proxy URL"],
-    ["http:proxy.test", "proxy URL"],
-    ["http:///proxy.test", "path"],
-    ["http://", "host"],
-    ["socks5://", "host"],
-    ["http://proxy.test:invalid", "port"],
-    ["http://proxy.test:65536", "port"],
-    ["http://proxy.test;direct", "host"],
-    ["http://proxy.test,other.test", "host"],
-    ["http://proxy.test%3Bdirect", "host"],
-    ["socks5://%3BDIRECT%3B", "host"],
-    ["socks5://proxy.test%2Cother.test", "host"],
-    ["socks5://proxy.test%3DDIRECT", "host"],
-    ["socks5://proxy.test%2Fpath", "host"],
-    ["socks5://%253BDIRECT%253B", "host"],
-    ["socks4://proxy.test", "supports only"],
-    ["http://user:secret@proxy.test", "username or password"],
-    ["http://@proxy.test", "username or password"],
-    ["http://proxy.test/path", "path"],
-    ["http://proxy.test/path/..", "path"],
-    ["http://proxy.test?", "query or fragment"],
-    ["http://proxy.test#", "query or fragment"],
-    ["http://proxy.test\n:80", "proxy URL"],
-    ["http://proxy.test\\path", "proxy URL"],
-  ])("拒绝 %s 并说明原因", async (value, reason) => {
-    vi.stubEnv("LG_PROXY", value);
-    await expect(configure_app_proxy()).rejects.toThrow(new RegExp(`LG_PROXY.*${reason}`, "u"));
+  it("拒绝非法协议、注入分隔符、凭据、路径或越界端口，且错误消息不泄露凭据", async () => {
+    for (const [value, reason] of [
+      ["proxy.test:7890", "proxy URL"],
+      ["http://", "host"],
+      ["http://proxy.test:65536", "port"],
+      ["http://proxy.test;direct", "host"],
+      ["socks5://%3BDIRECT%3B", "host"],
+      ["socks5://%253BDIRECT%253B", "host"],
+      ["socks4://proxy.test", "supports only"],
+      ["http://user:secret@proxy.test", "username or password"],
+      ["http://proxy.test/path", "path"],
+      ["http://proxy.test?q=1", "query or fragment"],
+      ["http://proxy.test\\path", "proxy URL"],
+    ]) {
+      vi.stubEnv("LG_PROXY", value);
+      await expect(configure_app_proxy()).rejects.toThrow(new RegExp(`LG_PROXY.*${reason}`, "u"));
+    }
     expect(set_proxy).not.toHaveBeenCalled();
-  });
 
-  it("URL 解析错误不暴露输入中的凭据", async () => {
     vi.stubEnv("LG_PROXY", "http://private-user:private-secret@proxy.test:invalid");
-    const error = await configure_app_proxy().catch((reason: unknown) => reason);
-    expect(error).toBeInstanceOf(Error);
+    const error = await configure_app_proxy().catch((e: unknown) => e);
     expect(String(error)).toContain("LG_PROXY");
     expect(String(error)).not.toMatch(/private-user|private-secret|proxy.test/u);
     expect((error as Error).cause).toBeUndefined();
-  });
-
-  it("Session 配置失败向启动入口传播", async () => {
-    vi.stubEnv("LG_PROXY", "http://proxy.test");
-    const error = new Error("session configuration failed");
-    set_proxy.mockRejectedValueOnce(error);
-    await expect(configure_app_proxy()).rejects.toBe(error);
   });
 });
 

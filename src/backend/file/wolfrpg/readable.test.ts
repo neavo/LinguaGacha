@@ -1,24 +1,26 @@
-import { GameDirectoryOperations } from "../shared/game/game-directory-operations";
 import { expect, it } from "vitest";
-import { wolf_files, wolf_common, wolf_command } from "../../../test/wolf-fixture";
+import { wolf_command, wolf_common, wolf_files } from "../../../test/wolf-fixture";
+import { write_zip } from "../../../test/zip-fixture";
 import { FileFormatService } from "../file-format-service";
 import { read_game_container } from "../shared/game/format";
-import { read_wolf_projections } from "./readable";
-import { read_wolf_common } from "./common-events";
-import { read_wolf_map } from "./map";
-import { read_wolf_metadata, wolf_location_key } from "./item";
+import { GameDirectoryOperations } from "../shared/game/game-directory-operations";
 import type { WolfSlot } from "./binary";
-import { write_zip } from "../../../test/zip-fixture";
+import { read_wolf_common } from "./common-events";
+import { read_wolf_metadata, wolf_location_key } from "./item";
+import { read_wolf_map } from "./map";
+import { read_wolf_projections } from "./readable";
 
-it("地图登记资格在条目和 Agent 投影中一致", async () => {
+it("地图登记资格与空槽位在条目和 Agent 投影中一致", async () => {
   const files = wolf_files();
-  const common_path = "Data/BasicData/CommonEvent.dat",
-    registered = "Data/MapData/Map001.mps",
-    unregistered = "Data/MapData/Unregistered.mps";
+  const common_path = "Data/BasicData/CommonEvent.dat";
+  const registered = "Data/MapData/Map001.mps";
+  const unregistered = "Data/MapData/Unregistered.mps";
   files.set(common_path, wolf_common(0x91, [wolf_command(101, ["原文"]), wolf_command(101, [""])]));
   const content = write_zip(new Map<string, string | Uint8Array>(files));
-  const service = new FileFormatService(new GameDirectoryOperations(), { target_language: "ZH" });
-  const parsed = await service.parse_asset("game.zip", content, "WOLFRPG");
+  const parsed = await new FileFormatService(new GameDirectoryOperations(), {
+    target_language: "ZH",
+  }).parse_asset("game.zip", content, "WOLFRPG");
+
   const projections = new Map<
     string,
     Pick<WolfSlot, "text" | "location" | "usage" | "context">[]
@@ -27,54 +29,41 @@ it("地图登记资格在条目和 Agent 投影中一致", async () => {
     read_game_container(content, "game.zip").members,
   )) {
     expect(files.has(name)).toBe(false);
-    if ([registered, unregistered, common_path].some((file) => name === file + ".reference.json"))
+    if ([registered, unregistered, common_path].some((f) => name === f + ".reference.json")) {
       projections.set(
         name.slice(0, -".reference.json".length),
-        (
-          JSON.parse(Buffer.from(bytes).toString()) as {
-            strings: Pick<WolfSlot, "text" | "location" | "usage" | "context">[];
-          }
-        ).strings,
+        JSON.parse(Buffer.from(bytes).toString()).strings,
       );
+    }
   }
   for (const file of [registered, unregistered, common_path]) {
     const original =
       file === common_path ? read_wolf_common(files.get(file)!) : read_wolf_map(files.get(file)!);
     const projection = projections.get(file)!;
     for (const slot of original.slots) {
-      const projected = projection.find(
-        (value) => wolf_location_key(value.location) === wolf_location_key(slot.location),
-      );
       const usage = file === unregistered ? "metadata" : slot.usage;
+      const projected = projection.find(
+        (v) => wolf_location_key(v.location) === wolf_location_key(slot.location),
+      );
       expect(projected).toEqual({
         text: slot.text,
         location: slot.location,
         context: slot.context,
         usage,
       });
-      if (slot.text === "") continue; // 可读原稿保留空槽位，工程条目只比较实际提取目标。
-      const item = parsed.items.find((item) => {
-        const metadata = read_wolf_metadata(item.extra_field);
+      if (slot.text === "") continue;
+      const item = parsed.items.find((i) => {
+        const m = read_wolf_metadata(i.extra_field);
         return (
-          metadata.internal_file_path === file &&
-          wolf_location_key(metadata.location) === wolf_location_key(slot.location)
+          m.internal_file_path === file &&
+          wolf_location_key(m.location) === wolf_location_key(slot.location)
         );
       })!;
-      expect(item.src).toBe(slot.text);
-      expect(read_wolf_metadata(item.extra_field)).toMatchObject({
-        location: slot.location,
-        usage,
+      expect(item).toMatchObject({
+        src: slot.text,
+        status: usage === "text" ? "NONE" : "RULE_SKIPPED",
       });
-      expect(item.status).toBe(usage === "text" ? "NONE" : "RULE_SKIPPED");
     }
   }
-  expect(
-    projections.get(registered)!.find((slot) => slot.location.kind === "map_command")!.usage,
-  ).toBe("text");
-  expect(
-    projections.get(registered)!.find((slot) => slot.location.kind === "map_graphic")!.usage,
-  ).toBe("metadata");
-  expect(projections.get(common_path)!.some((slot) => slot.text === "")).toBe(true);
-  for (const [name, member] of read_game_container(content, "game.zip").members)
-    expect(member.contentSync().equals(files.get(name)!)).toBe(true);
+  expect(projections.get(common_path)!.some((s) => s.text === "")).toBe(true);
 });

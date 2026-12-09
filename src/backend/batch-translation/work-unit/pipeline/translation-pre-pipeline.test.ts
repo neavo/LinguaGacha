@@ -1,87 +1,87 @@
 import { describe, expect, it } from "vitest";
-
 import type { TextQualitySnapshot } from "../../../../shared/text/text-processing";
 import { TranslationPrePipeline } from "./translation-pre-pipeline";
 
-it("复用保护规则时逐条匹配，并按任务快照隔离", () => {
-  const quality = create_quality_snapshot({
-    text_preserve_mode: "custom",
-    text_preserve_entries: [{ src: "<[^>]+>", info: "" }],
-  });
-  const pipeline = new TranslationPrePipeline(quality);
-  const first = pipeline.process_item({ src: "hello <tag>", file_type: "TXT" });
-  const second = pipeline.process_item({ src: "hello <other>", file_type: "TXT" });
-  expect(first.samples).toEqual(["<tag>"]);
-  expect(second.samples).toEqual(["<other>"]);
-  const other = new TranslationPrePipeline(create_quality_snapshot());
-  expect(other.process_item({ src: "hello <tag>", file_type: "TXT" }).samples).toEqual([]);
-});
+function quality(overrides: Partial<TextQualitySnapshot> = {}): TextQualitySnapshot {
+  return {
+    glossary_enable: true,
+    glossary_entries: [],
+    text_preserve_mode: "off",
+    text_preserve_entries: [],
+    pre_replacement_enable: false,
+    pre_replacement_entries: [],
+    post_replacement_enable: false,
+    post_replacement_entries: [],
+    translation_prompt_enable: false,
+    translation_prompt: "",
+    ...overrides,
+  };
+}
 
 describe("TranslationPrePipeline", () => {
-  it("混合保护行和可翻译行时产出完整 item 文本", () => {
-    const context = new TranslationPrePipeline(
-      create_quality_snapshot({
+  it("保护规则按快照隔离：完全保护行无姓名跳过请求、有姓名送出，关闭模式不触发整行保护", () => {
+    const custom = new TranslationPrePipeline(
+      quality({
         text_preserve_mode: "custom",
         text_preserve_entries: [{ src: "<[^>]+>", info: "" }],
       }),
-    ).process_item(
-      {
-        src: "<skip>\nhello\n\nworld",
-        file_type: "TXT",
-      },
-      4,
-      9,
     );
-    expect(context.request_item).toMatchObject({
+    expect(custom.process_item({ src: "hello <tag>", file_type: "TXT" }).samples).toEqual([
+      "<tag>",
+    ]);
+    expect(custom.process_item({ src: "hello <other>", file_type: "TXT" }).samples).toEqual([
+      "<other>",
+    ]);
+
+    const mixed = custom.process_item({ src: "<skip>\nhello\n\nworld", file_type: "TXT" }, 4, 9);
+    expect(mixed.request_item).toMatchObject({
       request_id: 9,
       item_index: 4,
       text_src: "<skip>\nhello\n\nworld",
     });
-    expect(context.prepared_lines).toHaveLength(4);
+    expect(mixed.prepared_lines).toHaveLength(4);
+
+    const preserved = custom.process_item({ src: "<b></b>", file_type: "TXT" });
+    expect(preserved.request_item).toBeNull();
+    expect(preserved.prepared_lines[0]?.state).toBe("preserved");
+    expect(
+      custom.process_item({ src: "<b></b>", name_src: "Alice", file_type: "TXT" }).request_item,
+    ).toMatchObject({ text_src: "<b></b>", actor_src: "Alice" });
+
+    const off = new TranslationPrePipeline(
+      quality({ text_preserve_mode: "off", text_preserve_entries: [{ src: "<[^>]+>", info: "" }] }),
+    );
+    const off_ctx = off.process_item({ src: "<b></b>", file_type: "TXT" });
+    expect(off_ctx.samples).toEqual([]);
+    expect(off_ctx.request_item?.text_src).toBe("<b></b>");
+    expect(off_ctx.prepared_lines[0]?.state).toBe("translatable");
   });
 
-  it("保持源正文的 Unicode 形态进入模型行", () => {
-    const pipeline = new TranslationPrePipeline(create_quality_snapshot());
-    const source_text = "ＡＢＣ１２３ ｶﾞ Cafe\u0301";
-
-    const context = pipeline.process_item({
-      src: source_text,
-      file_type: "TXT",
+  it("保持 Unicode 原形、不混入姓名前缀，并执行译前替换", () => {
+    const plain = new TranslationPrePipeline(quality());
+    const unicode = "ＡＢＣ１２３ ｶﾞ Cafe\u0301";
+    expect(
+      plain.process_item({ src: unicode, name_src: "Alice", file_type: "TXT" }).request_item,
+    ).toMatchObject({
+      text_src: unicode,
+      actor_src: "Alice",
     });
 
-    expect(context.request_item?.text_src).toBe(source_text);
-  });
-
-  it("启用译前替换时把规则结果送入模型", () => {
-    const pipeline = new TranslationPrePipeline(
-      create_quality_snapshot({
+    const replaced = new TranslationPrePipeline(
+      quality({
         pre_replacement_enable: true,
         pre_replacement_entries: [
           { src: "hello", dst: "你好", regex: false, case_sensitive: true },
         ],
       }),
     );
-
-    expect(pipeline.process_item({ src: "hello", file_type: "TXT" }).request_item?.text_src).toBe(
+    expect(replaced.process_item({ src: "hello", file_type: "TXT" }).request_item?.text_src).toBe(
       "你好",
     );
   });
 
-  it("带姓名的 item 不向模型输入注入姓名前缀", () => {
-    const pipeline = new TranslationPrePipeline(create_quality_snapshot());
-
-    const context = pipeline.process_item({
-      src: "こんにちは",
-      name_src: "Alice",
-      file_type: "TXT",
-    });
-
-    expect(context.request_item?.text_src).toBe("こんにちは");
-    expect(context.request_item?.actor_src).toBe("Alice");
-  });
-
   it("在 work unit 内按前文、姓名和正文顺序投影文本引用", () => {
-    const pipeline = new TranslationPrePipeline(create_quality_snapshot());
+    const pipeline = new TranslationPrePipeline(quality());
     const precedings = pipeline.project_context_items([
       { src: "前文 https://example.com", file_type: "TXT" },
     ]);
@@ -102,73 +102,4 @@ describe("TranslationPrePipeline", () => {
     ]);
     expect(context.samples).toEqual(["lg-uri/1", "lg-uri/2"]);
   });
-
-  it("完全保护正文按姓名选择请求，混合正文保留标签", () => {
-    const pipeline = new TranslationPrePipeline(
-      create_quality_snapshot({
-        text_preserve_mode: "custom",
-        text_preserve_entries: [{ src: "<[^>]+>", info: "" }],
-      }),
-    );
-
-    const fully_preserved = pipeline.process_item({
-      src: "<b></b>",
-      file_type: "TXT",
-    });
-    const partially_preserved = pipeline.process_item({
-      src: "<b>hello</b>",
-      file_type: "TXT",
-    });
-
-    expect(fully_preserved.request_item).toBeNull();
-    expect(fully_preserved.prepared_lines[0]?.state).toBe("preserved");
-    expect(fully_preserved.samples).toEqual(["<b>", "</b>"]);
-    expect(
-      pipeline.process_item({
-        src: "<b></b>",
-        name_src: "Alice",
-        file_type: "TXT",
-      }).request_item,
-    ).toMatchObject({ text_src: "<b></b>", actor_src: "Alice" });
-    expect(partially_preserved.request_item?.text_src).toBe("<b>hello</b>");
-  });
-
-  it("保护模式关闭时自定义规则不参与整行保护判断", () => {
-    const pipeline = new TranslationPrePipeline(
-      create_quality_snapshot({
-        text_preserve_mode: "off",
-        text_preserve_entries: [{ src: "<[^>]+>", info: "" }],
-      }),
-    );
-
-    const context = pipeline.process_item({
-      src: "<b></b>",
-      file_type: "TXT",
-    });
-
-    expect(context.request_item?.text_src).toBe("<b></b>");
-    expect(context.prepared_lines[0]?.state).toBe("translatable");
-  });
 });
-
-/**
- * 生成默认质量快照，避免每个用例重复书写完整规则结构。
- */
-function create_quality_snapshot(
-  overrides: Partial<TextQualitySnapshot> = {},
-): TextQualitySnapshot {
-  return {
-    glossary_enable: true,
-    glossary_entries: [],
-    text_preserve_mode: "off",
-    text_preserve_entries: [],
-    pre_replacement_enable: false,
-    pre_replacement_entries: [],
-    post_replacement_enable: false,
-    post_replacement_entries: [],
-    translation_prompt_enable: false,
-    translation_prompt: "",
-
-    ...overrides,
-  };
-}

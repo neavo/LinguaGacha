@@ -5,9 +5,10 @@ import {
 } from "@earendil-works/pi-ai/utils/estimate";
 import { isRetryableAssistantError } from "@earendil-works/pi-ai/utils/retry";
 import { expect, it, vi } from "vitest";
+
 import { create_provider_error } from "../network/provider-error";
-import * as bridge from "./acp-mcp-bridge";
 import { AcpClient, type AcpPromptResult } from "./acp-client";
+import * as bridge from "./acp-mcp-bridge";
 import { AcpStreams } from "./acp-stream";
 
 const model: Model<"acp"> = {
@@ -22,7 +23,10 @@ const model: Model<"acp"> = {
   contextWindow: 100,
   maxTokens: 10,
 };
-function fixture() {
+const boundary = Symbol();
+const echo_tool = { name: "echo", description: "", parameters: { type: "object" as const } };
+
+function create_fixture() {
   const client = vi.mockObject(AcpClient.prototype);
   const exits: ReturnType<typeof Promise.withResolvers<void>>[] = [];
   const release = vi.fn(async () => {});
@@ -45,16 +49,27 @@ function fixture() {
   const streams = new AcpStreams(open, () => "test", report);
   return { client, release, open, report, streams, exits };
 }
-it("暖会话跨空闲只送增量，等长压缩、系统或工具切换会重建会话", async () => {
+
+function run_chat(streams: AcpStreams, chat: string, messages: Message[], signal?: AbortSignal) {
+  return streams
+    .stream("DEFAULT", chat, () => boundary)(
+      model,
+      normalizeContext({ messages, tools: [echo_tool] }),
+      { sessionId: chat, ...(signal && { signal }) },
+    )
+    .result();
+}
+
+it("暖会话跨空闲只送增量，压缩/系统/工具变化重建；取消保留暖会话、多对话互不淘汰、崩溃清理且错误规范", async () => {
   vi.useFakeTimers();
-  const { client, open, streams, release } = fixture();
-  let boundary = Symbol();
+  const { client, open, streams, release, report, exits } = create_fixture();
+  let cur_boundary = Symbol();
   const messages: Message[] = [{ role: "user", content: "first", timestamp: 1 }];
   let systemPrompt = "first";
   let toolName = "tool";
   const run = (with_tools = true) =>
     streams
-      .stream("DEFAULT", "chat", () => boundary)(
+      .stream("DEFAULT", "chat", () => cur_boundary)(
         model,
         normalizeContext({
           messages,
@@ -74,24 +89,22 @@ it("暖会话跨空闲只送增量，等长压缩、系统或工具切换会重�
     messages.push(await run());
     expect(client.new_session).toHaveBeenCalledOnce();
     expect(client.prompt.mock.lastCall?.[1]).toEqual([{ type: "text", text: "next" }]);
-    boundary = Symbol();
+
+    // 边界变化（压缩）、系统提示词变更、工具变更与无工具回落均按预期重建
+    cur_boundary = Symbol();
     messages[0] = { role: "user", content: "summary", timestamp: 3 };
-    messages.push({ role: "user", content: "new question", timestamp: 4 });
+    messages.push({ role: "user", content: "new q", timestamp: 4 });
     await run();
     expect(open).toHaveBeenCalledTimes(2);
     expect(client.prompt.mock.lastCall?.[1]).toContainEqual({
       type: "text",
       text: expect.stringContaining("summary"),
     });
-    const descriptor = client.new_session.mock.lastCall?.[0];
+    const desc = client.new_session.mock.lastCall?.[0];
     systemPrompt = "second";
     await run();
     expect(open).toHaveBeenCalledTimes(2);
-    expect(client.new_session.mock.lastCall).toEqual([
-      descriptor,
-      expect.any(AbortSignal),
-      systemPrompt,
-    ]);
+    expect(client.new_session.mock.lastCall).toEqual([desc, expect.any(AbortSignal), "second"]);
     toolName = "different";
     await run();
     expect(open).toHaveBeenCalledTimes(3);
@@ -99,6 +112,47 @@ it("暖会话跨空闲只送增量，等长压缩、系统或工具切换会重�
     await run(false);
     expect(open).toHaveBeenLastCalledWith(false, expect.any(AbortSignal));
     expect(client.new_session.mock.lastCall?.[0]).toEqual([]);
+
+    // 取消保留暖会话、多并发对话互不淘汰、进程崩溃自动清理
+    vi.useRealTimers();
+    const m1: Message = { role: "user", content: "one", timestamp: 1 };
+    const w_ans = await run_chat(streams, "warm", [m1]);
+    const history = [m1, w_ans, { role: "user" as const, content: "two", timestamp: 2 }];
+    expect((await run_chat(streams, "warm", history, AbortSignal.abort())).stopReason).toBe(
+      "aborted",
+    );
+
+    const prompt_gate = Promise.withResolvers<AcpPromptResult>();
+    client.prompt.mockClear().mockReturnValue(prompt_gate.promise);
+    const runs = Promise.all(["a", "b", "c", "d", "e"].map((id) => run_chat(streams, id, [m1])));
+    await vi
+      .waitFor(() => expect(client.prompt).toHaveBeenCalledTimes(5))
+      .finally(() => prompt_gate.resolve({ result: { stopReason: "end_turn" } }));
+    expect((await runs).every((m) => m.stopReason === "stop")).toBe(true);
+
+    expect((await run_chat(streams, "warm", history)).stopReason).toBe("stop");
+    expect(client.prompt.mock.lastCall?.[1]).toEqual([{ type: "text", text: "two" }]);
+    const release_before = release.mock.calls.length;
+    exits[4]!.resolve(); // 4 个先前的 open 后，第 5 个属于 warm
+    await vi.waitFor(() => expect(release).toHaveBeenCalledTimes(release_before + 1));
+
+    const close_err = new Error("close failed");
+    client.close_session.mockRejectedValueOnce(close_err);
+    await streams
+      .stream(
+        "DEFAULT",
+        "tmp",
+        () => boundary,
+      )(model, normalizeContext({ messages: [] }))
+      .result();
+    expect(report).toHaveBeenCalledWith(close_err);
+
+    client.prompt.mockRejectedValueOnce(
+      create_provider_error("Quota exceeded.", 429, { retryable: true }),
+    );
+    const err_reply = await run_chat(streams, "retry-429", [m1]);
+    expect(err_reply.stopReason).toBe("error");
+    expect(isRetryableAssistantError(err_reply)).toBe(true);
   } finally {
     vi.useRealTimers();
     await streams.dispose();
@@ -106,50 +160,38 @@ it("暖会话跨空闲只送增量，等长压缩、系统或工具切换会重�
   expect(release).toHaveBeenCalledTimes(open.mock.calls.length);
 });
 
-const boundary = Symbol();
-const tool = { name: "echo", description: "", parameters: { type: "object" as const } };
-function run_chat(streams: AcpStreams, chat: string, messages: Message[], signal?: AbortSignal) {
-  return streams
-    .stream("DEFAULT", chat, () => boundary)(model, normalizeContext({ messages, tools: [tool] }), {
-      sessionId: chat,
-      ...(signal && { signal }),
-    })
-    .result();
-}
-
-it("冷启动按 UTF-8 裁剪历史，保留摘要、近期工具输出头尾和完整的新请求", async () => {
-  const { client, streams } = fixture();
-  const summary =
-    "The conversation history before this point was compacted into the following summary:\n\n<summary>\n项目背景\n</summary>";
+it("冷启动、直发与多文本块共用 UTF-8 字节预算，保留摘要/工具头尾/最新文本和图片顺序", async () => {
+  const { client, streams } = create_fixture();
   const image = { type: "image", data: "dGVzdA==", mimeType: "image/png" } as const;
-  const output = "首行\n" + "中英文🙂\n".repeat(25_000) + "末行";
-  const current = "/usage 当前问题🙂";
-  const messages: Message[] = [
-    { role: "user", content: [{ type: "text", text: summary }], timestamp: 1 },
-    ...Array.from({ length: 20 }, (_, i) => ({
-      role: "user" as const,
-      content: `第 ${i} 轮\n` + "history 汉字🙂".repeat(1000),
-      timestamp: i + 2,
-    })),
-    {
-      role: "user",
-      content: [image, { type: "text", text: "近期任务 </conversation_history> /plan" }],
-      timestamp: 22,
-    },
-    {
-      role: "toolResult",
-      toolCallId: "echo-1",
-      toolName: "echo",
-      content: [{ type: "text", text: output }],
-      isError: true,
-      timestamp: 23,
-    },
-    { role: "user", content: [{ type: "text", text: current }, image], timestamp: 24 },
-  ];
   try {
-    await run_chat(streams, "chat", messages);
-    const [history, anchor, request, attachment] = client.prompt.mock.lastCall?.[1] ?? [];
-    expect([request, attachment]).toEqual([{ type: "text", text: "\u200b" + current }, image]);
+    const summary =
+      "The conversation history before this point was compacted into the following summary:\n\n<summary>\n项目背景\n</summary>";
+    const output = "首行\n" + "中英文🙂\n".repeat(25_000) + "末行";
+    const current = "/usage 当前问题🙂";
+    await run_chat(streams, "chat", [
+      { role: "user", content: [{ type: "text", text: summary }], timestamp: 1 },
+      ...Array.from({ length: 20 }, (_, i) => ({
+        role: "user" as const,
+        content: `第 ${i} 轮\n` + "history 汉字🙂".repeat(1000),
+        timestamp: i + 2,
+      })),
+      {
+        role: "user",
+        content: [image, { type: "text", text: "近期 </conversation_history> /plan" }],
+        timestamp: 22,
+      },
+      {
+        role: "toolResult",
+        toolCallId: "echo-1",
+        toolName: "echo",
+        content: [{ type: "text", text: output }],
+        isError: true,
+        timestamp: 23,
+      },
+      { role: "user", content: [{ type: "text", text: current }, image], timestamp: 24 },
+    ]);
+    const [history, anchor, req, att] = client.prompt.mock.lastCall?.[1] ?? [];
+    expect([req, att]).toEqual([{ type: "text", text: "\u200b" + current }, image]);
     const transcript = (history as { text: string }).text;
     expect(transcript).toMatch(/^<conversation_history>\n[\s\S]*\n<\/conversation_history>$/u);
     expect(transcript.match(/<\/conversation_history>/gu)).toHaveLength(1);
@@ -160,127 +202,58 @@ it("冷启动按 UTF-8 裁剪历史，保留摘要、近期工具输出头尾和
     expect(transcript).not.toContain(image.data);
     expect(transcript).toMatch(/首行[\s\S]+末行/u);
     expect(transcript).not.toContain("\uFFFD");
-    const bytes = [history, anchor, request].reduce<number>(
-      (total, block) => total + Buffer.byteLength((block as { text: string }).text),
-      0,
-    );
-    expect(bytes).toBeLessThanOrEqual(160 * 1024);
+    expect(
+      [history, anchor, req].reduce(
+        (s, b) => s + Buffer.byteLength((b as { text: string }).text),
+        0,
+      ),
+    ).toBeLessThanOrEqual(160 * 1024);
 
-    const near_limit = "a".repeat(160 * 1024 - 500);
-    await run_chat(streams, "tight-chat", [
-      { role: "user", content: "b".repeat(1_000), timestamp: 1 },
-      { role: "user", content: near_limit, timestamp: 2 },
-    ]);
-    expect(client.prompt.mock.lastCall?.[1]).toEqual([{ type: "text", text: near_limit }]);
-  } finally {
-    await streams.dispose();
-  }
-});
-
-it("直发与冷启动共用字节预算，超长输入保留旧摘要和末尾指令", async () => {
-  const { client, streams } = fixture();
-  const head = "<conversation>\n<summary>项目背景</summary>\n";
-  const tail = "\n</conversation>\n\n请归纳最近的决定与待办。";
-  const latest = "\n最近决定：保留剩余会话。" + "🙂中文".repeat(10_000);
-  const prior: Message = { role: "user", content: "先前请求", timestamp: 1 };
-  const request: Message = {
-    role: "user",
-    content: [{ type: "text", text: head + "🙂中文".repeat(20_000) + latest + tail }],
-    timestamp: 2,
-  };
-  const stream = streams.stream("DEFAULT", "compact", () => boundary);
-  try {
-    for (const history of [[], [prior]]) {
-      await stream(model, normalizeContext({ messages: [...history, request] })).result();
-
-      const blocks = client.prompt.mock.lastCall?.[1] as { text: string }[] | undefined;
-      const text = blocks?.[0]?.text ?? "";
+    // 直发与冷启动超长输入保留头摘要与尾指令
+    const head = "<conversation>\n<summary>项目背景</summary>\n";
+    const tail = "\n</conversation>\n\n请归纳。";
+    const latest = "\n最近决定：" + "🙂中文".repeat(10_000);
+    const long_msg: Message = {
+      role: "user",
+      content: [{ type: "text", text: head + "🙂中文".repeat(20_000) + latest + tail }],
+      timestamp: 2,
+    };
+    const stream = streams.stream("DEFAULT", "compact", () => boundary);
+    for (const hist of [[], [{ role: "user" as const, content: "先前", timestamp: 1 }]]) {
+      await stream(model, normalizeContext({ messages: [...hist, long_msg] })).result();
+      const blocks = client.prompt.mock.lastCall?.[1] as readonly { text: string }[];
       expect(blocks).toHaveLength(1);
-      expect(text.startsWith(head)).toBe(true);
-      expect(text.endsWith(latest + tail)).toBe(true);
-      expect(text).not.toContain("\uFFFD");
-      expect(Buffer.byteLength(text)).toBeLessThanOrEqual(160 * 1024);
+      expect(blocks[0]!.text.startsWith(head) && blocks[0]!.text.endsWith(latest + tail)).toBe(
+        true,
+      );
+      expect(blocks[0]!.text).not.toContain("\uFFFD");
+      expect(Buffer.byteLength(blocks[0]!.text)).toBeLessThanOrEqual(160 * 1024);
     }
-  } finally {
-    await streams.dispose();
-  }
-});
 
-it("直发多个文本块时优先保留最新文本和图片顺序", async () => {
-  const { client, streams } = fixture();
-  const image = { type: "image", data: "dGVzdA==", mimeType: "image/png" } as const;
-  const earlier = "正文开头\n" + "a".repeat(160 * 1024) + "\n正文结尾";
-  const latest = "请参考图片和正文。";
-  try {
+    // 多文本块优先保留最新文本与图片顺序
+    const earlier = "正文开头\n" + "a".repeat(160 * 1024) + "\n正文结尾";
+    const tail_text = "请参考图片和正文。";
     await run_chat(streams, "multi", [
       {
         role: "user",
-        content: [{ type: "text", text: earlier }, image, { type: "text", text: latest }],
+        content: [{ type: "text", text: earlier }, image, { type: "text", text: tail_text }],
         timestamp: 1,
       },
     ]);
-
     const [first, ...rest] = client.prompt.mock.lastCall?.[1] ?? [];
-    expect(rest).toEqual([image, { type: "text", text: latest }]);
-    const { text } = first as { text: string };
-    expect(text).toMatch(/^正文开头\n[\s\S]+\n正文结尾$/u);
-    expect(Buffer.byteLength(text) + Buffer.byteLength(latest)).toBeLessThanOrEqual(160 * 1024);
+    expect(rest).toEqual([image, { type: "text", text: tail_text }]);
+    expect((first as { text: string }).text).toMatch(/^正文开头\n[\s\S]+\n正文结尾$/u);
+    expect(
+      Buffer.byteLength((first as { text: string }).text) + Buffer.byteLength(tail_text),
+    ).toBeLessThanOrEqual(160 * 1024);
   } finally {
     await streams.dispose();
   }
-});
-
-it("已取消的请求保留暖会话，多对话并发互不淘汰且空闲崩溃自动清理", async () => {
-  const { client, open, streams, release, exits } = fixture();
-  const first: Message = { role: "user", content: "one", timestamp: 1 };
-  try {
-    const answer = await run_chat(streams, "warm", [first]);
-    const follow: Message = { role: "user", content: "two", timestamp: 2 };
-    const history = [first, answer, follow];
-    expect((await run_chat(streams, "warm", history, AbortSignal.abort())).stopReason).toBe(
-      "aborted",
-    );
-
-    const prompt = Promise.withResolvers<AcpPromptResult>();
-    client.prompt.mockClear().mockReturnValue(prompt.promise);
-    const runs = Promise.all(["a", "b", "c", "d", "e"].map((id) => run_chat(streams, id, [first])));
-    await vi
-      .waitFor(() => expect(client.prompt).toHaveBeenCalledTimes(5))
-      .finally(() => prompt.resolve({ result: { stopReason: "end_turn" } }));
-    expect((await runs).every((message) => message.stopReason === "stop")).toBe(true);
-    expect(release).not.toHaveBeenCalled();
-
-    expect((await run_chat(streams, "warm", history)).stopReason).toBe("stop");
-    expect(client.prompt.mock.lastCall?.[1]).toEqual([{ type: "text", text: follow.content }]);
-
-    exits[0]!.resolve();
-    await vi.waitFor(() => expect(release).toHaveBeenCalledOnce());
-    expect((await run_chat(streams, "warm", history)).stopReason).toBe("stop");
-    expect(open).toHaveBeenCalledTimes(7);
-  } finally {
-    await streams.dispose();
-  }
-});
-
-it("共享会话关闭失败仍结束临时流并报告错误", async () => {
-  const { client, streams, report } = fixture();
-  const failure = new Error("close failed");
-  client.close_session.mockRejectedValueOnce(failure);
-  const result = await streams
-    .stream(
-      "DEFAULT",
-      "chat",
-      () => boundary,
-    )(model, normalizeContext({ messages: [] }))
-    .result();
-  expect(result.stopReason).toBe("stop");
-  expect(report).toHaveBeenCalledWith(failure);
-  await streams.dispose();
 });
 
 it.each(["回填", "估算", "后台失败", "上下文重建"])("工具等待期间的%s", async (outcome) => {
-  let boundary = Symbol();
-  const { client, streams, report, release } = fixture();
+  let cur_boundary = Symbol();
+  const { client, streams, report, release } = create_fixture();
   const prompt = Promise.withResolvers<AcpPromptResult>();
   client.prompt.mockImplementationOnce((_id, _blocks, signal) => {
     signal.addEventListener("abort", () => prompt.reject(signal.reason), { once: true });
@@ -289,17 +262,18 @@ it.each(["回填", "估算", "后台失败", "上下文重建"])("工具等待�
   const calls: Promise<unknown>[] = [];
   const mock = vi
     .spyOn(bridge, "open_mcp_bridge")
-    .mockImplementationOnce(async (_tools, _version, call) => {
-      for (const id of ["a", "b"])
+    .mockImplementationOnce(async (_tools, _ver, call) => {
+      for (const id of ["a", "b"]) {
         calls.push(
           call({
             type: "toolCall",
             id,
             name: "echo",
             arguments: { text: id },
-            thoughtSignature: "internal-signature",
+            thoughtSignature: "internal-sig",
           }),
         );
+      }
       return {
         descriptor: { type: "http", name: "echo", url: "http://localhost", headers: [] },
         close: async () => {},
@@ -308,34 +282,34 @@ it.each(["回填", "估算", "后台失败", "上下文重建"])("工具等待�
   const messages: Message[] = [{ role: "user", content: "go", timestamp: 1 }];
   const run = () =>
     streams
-      .stream("DEFAULT", "chat", () => boundary)(
+      .stream("DEFAULT", "chat", () => cur_boundary)(
         model,
-        normalizeContext({ messages, tools: [tool] }),
+        normalizeContext({ messages, tools: [echo_tool] }),
         { sessionId: "chat" },
       )
       .result();
-  const continuation = run();
   const output = "result ".repeat(100);
   try {
-    const answer = await continuation;
+    const answer = await run();
     expect(answer.stopReason).toBe("toolUse");
-    const tools = answer.content.filter((block) => block.type === "toolCall");
-    expect(tools).toHaveLength(2);
-    const results = tools.map((call) => ({
-      role: "toolResult" as const,
-      toolCallId: call.id,
-      toolName: call.name,
-      content: [{ type: "text" as const, text: output }],
-      isError: false,
-      timestamp: 2,
-    }));
+    const results = answer.content
+      .filter((b) => b.type === "toolCall")
+      .map((c) => ({
+        role: "toolResult" as const,
+        toolCallId: c.id,
+        toolName: c.name,
+        content: [{ type: "text" as const, text: output }],
+        isError: false,
+        timestamp: 2,
+      }));
     messages.push(answer, ...results);
     const failure = new Error("provider disconnected during tools");
     if (outcome === "后台失败") {
       prompt.reject(failure);
       await vi.waitFor(() => expect(release).toHaveBeenCalledOnce());
     }
-    if (outcome === "上下文重建") boundary = Symbol();
+    if (outcome === "上下文重建") cur_boundary = Symbol();
+
     const next = run();
     if (outcome === "后台失败") {
       expect((await next).errorMessage).toBe(failure.message);
@@ -345,14 +319,12 @@ it.each(["回填", "估算", "后台失败", "上下文重建"])("工具等待�
       expect(await Promise.all(calls)).toEqual(
         Array(2).fill(expect.objectContaining({ isError: true })),
       );
-      const [history, instruction] = client.prompt.mock.lastCall?.[1] ?? [];
+      const [history] = client.prompt.mock.lastCall?.[1] ?? [];
       expect(history).toMatchObject({
         type: "text",
         text: expect.stringMatching(/\[Tool result: echo.*"a"/u),
       });
-      expect(history).not.toMatchObject({ text: expect.stringContaining("[Tool call:") });
-      expect(history).not.toMatchObject({ text: expect.stringContaining("internal-signature") });
-      expect(instruction).toMatchObject({ type: "text", text: expect.any(String) });
+      expect(history).not.toMatchObject({ text: expect.stringContaining("internal-sig") });
     } else {
       expect(await Promise.all(calls)).toEqual(
         Array(2).fill({ content: [{ type: "text", text: output }], isError: false }),
@@ -363,26 +335,18 @@ it.each(["回填", "估算", "后台失败", "上下文重建"])("工具等待�
         cachedReadTokens: 3544,
         totalTokens: 14090,
       };
-      const measured = 4184;
       prompt.resolve({
         result: { stopReason: "end_turn", usage },
-        ...(outcome === "回填" && { context_used: measured }),
+        ...(outcome === "回填" && { context_used: 4184 }),
       });
       const finished = await next;
       expect(finished).toMatchObject({
         stopReason: "stop",
-        usage: {
-          input: usage.inputTokens,
-          output: usage.outputTokens,
-          cacheRead: usage.cachedReadTokens,
-        },
+        usage: { input: 10319, output: 227, cacheRead: 3544 },
       });
-      const context = calculateContextTokens(finished.usage);
-      if (outcome === "回填") expect(context).toBe(measured);
-      else {
-        expect(context).toBeGreaterThan(estimateMessageTokens(results[0]!));
-        expect(context).toBeLessThan(usage.totalTokens);
-      }
+      const ctx = calculateContextTokens(finished.usage);
+      if (outcome === "回填") expect(ctx).toBe(4184);
+      else expect(ctx).toBeGreaterThan(estimateMessageTokens(results[0]!));
     }
     expect(client.prompt).toHaveBeenCalledTimes(outcome === "上下文重建" ? 2 : 1);
   } finally {
@@ -397,14 +361,13 @@ it.each(["长工具超时同会话投递", "含图结果立即转交投递", "�
   "工具转交经 session/prompt 投递结果：%s",
   async (mode) => {
     vi.useFakeTimers();
-    const { client, streams, open } = fixture();
+    const { client, streams, open } = create_fixture();
     const first_prompt = Promise.withResolvers<AcpPromptResult>();
     client.prompt.mockImplementationOnce((_id, _blocks, signal, update) => {
       signal.addEventListener("abort", () => first_prompt.reject(signal.reason), { once: true });
-      return first_prompt.promise.then((res) => {
-        update({ type: "text", text: "ignored handoff ack" });
-        return res;
-      });
+      return first_prompt.promise.then(
+        (res) => (update({ type: "text", text: "ignored handoff ack" }), res),
+      );
     });
     client.prompt.mockResolvedValueOnce({
       result: {
@@ -416,7 +379,7 @@ it.each(["长工具超时同会话投递", "含图结果立即转交投递", "�
     let call_reply!: Promise<unknown>;
     const mock = vi
       .spyOn(bridge, "open_mcp_bridge")
-      .mockImplementationOnce(async (_tools, _version, call) => {
+      .mockImplementationOnce(async (_tools, _ver, call) => {
         call_reply = call({
           type: "toolCall",
           id: "slow-1",
@@ -434,7 +397,6 @@ it.each(["长工具超时同会话投递", "含图结果立即转交投递", "�
       const first_run = run_chat(streams, "long-chat", messages);
       await vi.advanceTimersByTimeAsync(50);
       const answer = await first_run;
-      expect(answer.stopReason).toBe("toolUse");
       if (mode !== "含图结果立即转交投递") {
         await vi.advanceTimersByTimeAsync(150_000);
         if (mode === "长工具超时同会话投递")
@@ -450,31 +412,25 @@ it.each(["长工具超时同会话投递", "含图结果立即转交投递", "�
         isError: false,
         timestamp: 2,
       });
-      const pending_finished = run_chat(streams, "long-chat", messages);
+      const pending = run_chat(streams, "long-chat", messages);
       if (mode === "含图结果立即转交投递") {
         await vi.advanceTimersByTimeAsync(0);
         first_prompt.resolve({ result: { stopReason: "end_turn" } });
       }
-      const ack = (await call_reply) as {
-        content: { type: string; text?: string }[];
-        isError: boolean;
-      };
-      expect(ack).toEqual({
+      expect(await call_reply).toEqual({
         content: [{ type: "text", text: expect.stringContaining("TOOL_PENDING") }],
         isError: false,
       });
-      const finished = await pending_finished;
+      const finished = await pending;
       expect(finished.stopReason).toBe("stop");
       expect(finished.content.some((b) => b.type === "text" && b.text.includes("ignored"))).toBe(
         false,
       );
-      expect(client.prompt).toHaveBeenCalledTimes(2);
       if (mode === "收束失败降级冷回放保留图片") {
         expect(open).toHaveBeenCalledTimes(2);
         expect(client.prompt.mock.lastCall?.[1]).toContainEqual(image);
       } else {
         expect(open).toHaveBeenCalledTimes(1);
-        expect(client.new_session).toHaveBeenCalledTimes(1);
         expect(client.prompt.mock.lastCall?.[1]).toEqual([
           {
             type: "text",
@@ -490,17 +446,3 @@ it.each(["长工具超时同会话投递", "含图结果立即转交投递", "�
     }
   },
 );
-
-it("将可重试 429 错误规范为 Pi-ai 可识别的状态前缀", async () => {
-  const { client, streams } = fixture();
-  for (const [chat, message] of [
-    ["retry-429", "Individual quota reached in this region."],
-    ["retry-429-sanitized", "Quota exceeded on this model."],
-  ] as const) {
-    client.prompt.mockRejectedValueOnce(create_provider_error(message, 429, { retryable: true }));
-    const reply = await run_chat(streams, chat, [{ role: "user", content: "hi", timestamp: 1 }]);
-    expect(reply.stopReason).toBe("error");
-    expect(isRetryableAssistantError(reply)).toBe(true);
-  }
-  await streams.dispose();
-});

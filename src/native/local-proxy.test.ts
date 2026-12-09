@@ -7,52 +7,60 @@ import { apply_local_proxy_env, LocalProxyServer } from "./local-proxy";
 
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => {
+  vi.useRealTimers();
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 });
 
 async function listen(server: net.Server): Promise<number> {
   const sockets = new Set<net.Socket>();
-  server.on("connection", (socket) => {
-    sockets.add(socket);
-    socket.on("error", () => {});
-    socket.once("close", () => sockets.delete(socket));
+  server.on("connection", (s) => {
+    sockets.add(s);
+    s.on("error", () => {});
+    s.once("close", () => sockets.delete(s));
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   cleanups.push(async () => {
-    for (const socket of sockets) socket.destroy();
+    for (const s of sockets) s.destroy();
     await new Promise<void>((resolve) => server.close(() => resolve()));
   });
-  const address = server.address();
-  if (!address || typeof address === "string") throw new Error("Invalid test address");
-  return address.port;
+  return (server.address() as net.AddressInfo).port;
 }
 
-async function proxy(resolveProxy: (url: string) => Promise<string>) {
+async function start_proxy(resolveProxy: (url: string, signal?: AbortSignal) => Promise<string>) {
   const value = await LocalProxyServer.start({ resolveProxy });
   cleanups.push(() => value.close());
   return value;
 }
 
-async function request(proxy: LocalProxyServer, target: string) {
-  return await new Promise<{ status: number; body: string }>((resolve, reject) => {
-    const outgoing = http.request(
+function send_http(proxy: LocalProxyServer, target: string) {
+  return new Promise<{ status: number; body: string }>((resolve, reject) => {
+    const req = http.request(
       proxy.url,
       { path: target, headers: { authorization: "Bearer target" } },
-      (incoming) => {
+      (res) => {
         let body = "";
-        incoming.setEncoding("utf8");
-        incoming.on("data", (chunk) => {
-          body += chunk;
-        });
-        incoming.on("end", () => resolve({ status: incoming.statusCode!, body }));
+        res.setEncoding("utf8");
+        res.on("data", (c) => (body += c));
+        res.on("end", () => resolve({ status: res.statusCode!, body }));
       },
     );
-    outgoing.on("error", reject);
-    outgoing.end();
+    req.on("error", reject);
+    req.end();
   });
 }
 
-it("为外部子进程清理宿主代理环境并注入本机桥", () => {
+function open_tunnel(proxy: LocalProxyServer, target: string): Promise<Duplex> {
+  return new Promise((resolve, reject) => {
+    const req = http.request(proxy.url, { method: "CONNECT", path: target });
+    req.once("error", reject);
+    req.once("connect", (res, socket) =>
+      res.statusCode === 200 ? resolve(socket) : reject(new Error(`CONNECT ${res.statusCode}`)),
+    );
+    req.end();
+  });
+}
+
+it("清理宿主代理环境变量注入本机桥，作用域代理支持取消与并发关闭", async () => {
   expect(
     apply_local_proxy_env(
       {
@@ -71,82 +79,34 @@ it("为外部子进程清理宿主代理环境并注入本机桥", () => {
     HTTPS_PROXY: "http://local",
     https_proxy: "http://local",
   });
-});
 
-it("作用域代理响应取消并允许并发重复关闭", async () => {
   const local = await LocalProxyServer.start({ resolveProxy: async () => "DIRECT" });
   await Promise.all([local.close(), local.close()]);
 
-  const controller = new AbortController();
+  const ctrl = new AbortController();
   const reason = new Error("cancel operation");
   const running = LocalProxyServer.with_server(
     { resolveProxy: async () => "DIRECT" },
-    async () =>
-      await new Promise<never>((_resolve, reject) =>
-        controller.signal.addEventListener("abort", () => reject(controller.signal.reason), {
-          once: true,
-        }),
+    () =>
+      new Promise<never>((_res, rej) =>
+        ctrl.signal.addEventListener("abort", () => rej(ctrl.signal.reason), { once: true }),
       ),
-    controller.signal,
+    ctrl.signal,
   );
-  controller.abort(reason);
+  ctrl.abort(reason);
   await expect(running).rejects.toBe(reason);
 });
 
-async function tunnel(proxy: LocalProxyServer, target: string): Promise<Duplex> {
-  return await new Promise((resolve, reject) => {
-    const outgoing = http.request(proxy.url, {
-      method: "CONNECT",
-      path: target,
-    });
-    outgoing.once("error", reject);
-    outgoing.once("connect", (response, socket) =>
-      response.statusCode === 200
-        ? resolve(socket)
-        : reject(new Error(`CONNECT ${response.statusCode}`)),
-    );
-    outgoing.end();
-  });
-}
-
-it("HTTP 默认转发采用应用路由，保留目标认证，解析失败不直连", async () => {
+it("HTTP 转发与 CONNECT 支持上游认证、回环直连、关闭回收，且选路失败不直连", async () => {
   const received: http.IncomingMessage[] = [];
-  const upstream = http.createServer((request, response) => {
-    received.push(request);
-    response.end("proxied");
+  const echo_port = await listen(net.createServer((s) => s.pipe(s)));
+  let connect_auth: string | undefined;
+  const upstream = http.createServer((req, res) => {
+    received.push(req);
+    res.end("proxied");
   });
-  const port = await listen(upstream);
-  const resolver = vi.fn(async () => `PROXY user:secret@127.0.0.1:${port}`);
-  const local = await proxy(resolver);
-  expect(await request(local, "http://npm.example/pkg")).toEqual({ status: 200, body: "proxied" });
-  expect(received[0]!.url).toBe("http://npm.example/pkg");
-  expect(received[0]!.headers["proxy-authorization"]).toBe(
-    `Basic ${Buffer.from("user:secret").toString("base64")}`,
-  );
-  expect(received[0]!.headers.authorization).toBe("Bearer target");
-  const failed = await proxy(async () => {
-    throw new Error("route unavailable");
-  });
-  expect((await request(failed, "http://npm.example/pkg")).status).toBe(502);
-  expect(received).toHaveLength(1);
-});
-
-it("CONNECT 支持回环直连、HTTP 上游认证和取消中的隧道关闭", async () => {
-  const echo_port = await listen(net.createServer((socket) => socket.pipe(socket)));
-  const direct = await proxy(async () => {
-    throw new Error("loopback must be direct");
-  });
-  const direct_socket = await tunnel(direct, `127.0.0.1:${echo_port}`);
-  const reply = new Promise<string>((resolve) =>
-    direct_socket.once("data", (chunk: Buffer) => resolve(chunk.toString())),
-  );
-  direct_socket.write("hello");
-  expect(await reply).toBe("hello");
-  direct_socket.destroy();
-  let upstream_auth: string | undefined;
-  const upstream = http.createServer();
-  upstream.on("connect", (incoming, socket, head) => {
-    upstream_auth = incoming.headers["proxy-authorization"];
+  upstream.on("connect", (req, socket, head) => {
+    connect_auth = req.headers["proxy-authorization"];
     const target = net.createConnection({ host: "127.0.0.1", port: echo_port }, () => {
       socket.write("HTTP/1.1 200 OK\r\n\r\n");
       if (head.length) target.write(head);
@@ -156,34 +116,50 @@ it("CONNECT 支持回环直连、HTTP 上游认证和取消中的隧道关闭", 
     socket.once("close", () => target.destroy());
   });
   const port = await listen(upstream);
+  const auth = `Basic ${Buffer.from("user:secret").toString("base64")}`;
+
   const local = await LocalProxyServer.start({
     resolveProxy: async () => `PROXY user:secret@127.0.0.1:${port}`,
   });
   try {
-    const socket = await tunnel(local, "npm.example:443");
-    const data = new Promise<string>((resolve) =>
-      socket.once("data", (chunk: Buffer) => resolve(chunk.toString())),
-    );
-    socket.write("tunnel");
-    expect(await data).toBe("tunnel");
-    expect(upstream_auth).toBe(`Basic ${Buffer.from("user:secret").toString("base64")}`);
-    const closed = new Promise<void>((resolve) => {
-      socket.on("error", () => {});
-      socket.once("close", () => resolve());
+    expect(await send_http(local, "http://npm.example/pkg")).toEqual({
+      status: 200,
+      body: "proxied",
     });
+    expect(received[0]!.headers["proxy-authorization"]).toBe(auth);
+    expect(received[0]!.headers.authorization).toBe("Bearer target");
+
+    const socket = await open_tunnel(local, "npm.example:443");
+    const data = once(socket, "data");
+    socket.write("tunnel");
+    expect(String((await data)[0])).toBe("tunnel");
+    expect(connect_auth).toBe(auth);
+    const closed = once(socket, "close");
+    socket.on("error", () => {});
     await local.close();
     await closed;
-  } catch (error) {
+  } catch (e) {
     await local.close();
-    throw error;
+    throw e;
   }
+
+  // 回环直连不查选路；非回环选路失败返回 502 不直连。
+  const fail_local = await start_proxy(async () => {
+    throw new Error("route unavailable");
+  });
+  expect((await send_http(fail_local, "http://npm.example/pkg")).status).toBe(502);
+  const direct_sock = await open_tunnel(fail_local, `127.0.0.1:${echo_port}`);
+  const echo = once(direct_sock, "data");
+  direct_sock.write("hello");
+  expect(String((await echo)[0])).toBe("hello");
+  direct_sock.destroy();
 });
 
-it("上游 CONNECT 握手超时会关闭连接，已建立的隧道继续传输", async () => {
+it("CONNECT 握手超时关闭悬挂连接但保留活跃隧道，客户端提前断开中止选路等待", async () => {
   const stalled = Promise.withResolvers<Duplex>();
   const upstream = http.createServer();
-  upstream.on("connect", (request, socket) => {
-    if (request.url === "stalled.example:443") {
+  upstream.on("connect", (req, socket) => {
+    if (req.url === "stalled.example:443") {
       stalled.resolve(socket);
       socket.once("end", () => socket.end());
       socket.resume();
@@ -193,79 +169,67 @@ it("上游 CONNECT 握手超时会关闭连接，已建立的隧道继续传输"
     socket.pipe(socket);
   });
   const port = await listen(upstream);
-  const local = await proxy(async () => `PROXY 127.0.0.1:${port}`);
+  const local = await start_proxy(async () => `PROXY 127.0.0.1:${port}`);
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-  try {
-    const failed = expect(tunnel(local, "stalled.example:443")).rejects.toThrow();
-    const closed = once(await stalled.promise, "close");
-    const socket = await tunnel(local, "ready.example:443");
-    await vi.runOnlyPendingTimersAsync();
-    await failed;
-    await closed;
+  const failed = expect(open_tunnel(local, "stalled.example:443")).rejects.toThrow();
+  const closed = once(await stalled.promise, "close");
+  const active = await open_tunnel(local, "ready.example:443");
+  await vi.runOnlyPendingTimersAsync();
+  await Promise.all([failed, closed]);
+  vi.useRealTimers();
 
-    const reply = once(socket, "data");
-    socket.write("still connected");
-    const [data] = await reply;
-    expect(String(data)).toBe("still connected");
-    socket.destroy();
-  } finally {
-    vi.useRealTimers();
-  }
+  const reply = once(active, "data");
+  active.write("alive");
+  expect(String((await reply)[0])).toBe("alive");
+  active.destroy();
+
+  // 客户端在选路期间断开时立即中止 resolveProxy 的 AbortSignal。
+  const started = Promise.withResolvers<void>();
+  let route_signal: AbortSignal | undefined;
+  const abort_local = await start_proxy(async (_url, signal) => {
+    route_signal = signal;
+    started.resolve();
+    return await new Promise<string>((_res, rej) =>
+      signal?.addEventListener("abort", () => rej(signal.reason), { once: true }),
+    );
+  });
+  const req = http.request(abort_local.url, { method: "CONNECT", path: "example.invalid:443" });
+  req.on("error", () => {});
+  req.end();
+  await started.promise;
+  req.destroy();
+  await vi.waitFor(() => expect(route_signal?.aborted).toBe(true));
 });
 
-it("SOCKS5 上游经公开客户端完成 CONNECT 并随操作关闭", async () => {
+it("SOCKS5 上游完成 CONNECT 隧道传输", async () => {
   const destinations: string[] = [];
   const server = net.createServer((socket) => {
-    let buffer = Buffer.alloc(0);
-    let greeted = false;
-    let connected = false;
+    let buf = Buffer.alloc(0);
+    let stage = 0;
     socket.on("data", (chunk) => {
-      if (connected) {
+      if (stage === 2) {
         socket.write(chunk);
         return;
       }
-      buffer = Buffer.concat([buffer, Buffer.from(chunk)]);
-      if (!greeted) {
-        if (buffer.length < 2 || buffer.length < buffer[1]! + 2) return;
-        buffer = buffer.subarray(buffer[1]! + 2);
-        greeted = true;
+      buf = Buffer.concat([buf, Buffer.from(chunk)]);
+      if (stage === 0) {
+        if (buf.length < 2 || buf.length < buf[1]! + 2) return;
+        buf = buf.subarray(buf[1]! + 2);
+        stage = 1;
         socket.write(Buffer.from([5, 0]));
       }
-      if (buffer.length < 5 || buffer.length < buffer[4]! + 7) return;
-      destinations.push(buffer.subarray(5, 5 + buffer[4]!).toString());
-      connected = true;
+      if (buf.length < 5 || buf.length < buf[4]! + 7) return;
+      destinations.push(buf.subarray(5, 5 + buf[4]!).toString());
+      stage = 2;
       socket.write(Buffer.from([5, 0, 0, 1, 127, 0, 0, 1, 0, 80]));
     });
   });
   const port = await listen(server);
-  const local = await proxy(async () => `SOCKS5 127.0.0.1:${port}`);
-  const socket = await tunnel(local, "npm.example:443");
-  const reply = new Promise<string>((resolve) =>
-    socket.once("data", (chunk: Buffer) => resolve(chunk.toString())),
-  );
+  const local = await start_proxy(async () => `SOCKS5 127.0.0.1:${port}`);
+  const socket = await open_tunnel(local, "npm.example:443");
+  const reply = once(socket, "data");
   socket.write("socks upstream");
-  expect(await reply).toBe("socks upstream");
+  expect(String((await reply)[0])).toBe("socks upstream");
   expect(destinations).toEqual(["npm.example"]);
   socket.destroy();
-});
-
-it("客户端在代理选路期间断开时，立即中止宿主的路由等待", async () => {
-  const started = Promise.withResolvers<void>();
-  let route_signal: AbortSignal | undefined;
-  const local = await LocalProxyServer.start({
-    resolveProxy: async (_url, signal) => {
-      route_signal = signal;
-      started.resolve();
-      return await new Promise<string>((_resolve, reject) => {
-        signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
-      });
-    },
-  });
-  cleanups.push(() => local.close());
-  const outgoing = http.request(local.url, { method: "CONNECT", path: "example.invalid:443" });
-  outgoing.on("error", () => {});
-  outgoing.end();
-  await started.promise;
-  outgoing.destroy();
-  await vi.waitFor(() => expect(route_signal?.aborted).toBe(true));
 });

@@ -4,7 +4,6 @@ import { decode_static_text, encode_static_text, scan_scene, type SceneSyntax } 
 const LEGACY: SceneSyntax = { parser: "legacy", keep_space: "" };
 const MODERN: SceneSyntax = { parser: "modern", keep_space: "" };
 
-/** 只比较引擎可见的节点种类、名称与取值。 */
 function view(text: string, syntax: SceneSyntax): unknown[] {
   return scan_scene(text, syntax).nodes.map((node) =>
     node.kind === "text"
@@ -17,19 +16,19 @@ function view(text: string, syntax: SceneSyntax): unknown[] {
   );
 }
 
-it.each([
-  ['[ptext text="a b#c"]', LEGACY, { text: "ab=c" }], // 旧版删除引号内空格，并把 `#` 还原为等号。
-  ['[ptext text="a b#c"]', MODERN, { text: "a b#c" }],
-  ['[ptext text="a b"]', { parser: "modern", keep_space: "1" } as const, { text: "ab" }],
-  ["[ptext text=`a b`]", { parser: "modern", keep_space: "1" } as const, { text: "a b" }],
-  ['[ptext text=" a "]', { parser: "modern", keep_space: "3" } as const, { text: " a " }],
-  ['[ptext text="a\\"b" x=1]', MODERN, { text: 'a"b', x: "1" }],
-  ["[ptext text = 'v' size= 2]", LEGACY, { text: "v", size: "2" }],
-])("参数按版本语义解码：%s", (source, syntax, pm) => {
-  expect(view(source, syntax)).toEqual([["ptext", pm]]);
-});
+it("按版本语义解码参数、正文方括号转义与行级/脚本/HTML 语法", () => {
+  for (const [source, syntax, pm] of [
+    ['[ptext text="a b#c"]', LEGACY, { text: "ab=c" }],
+    ['[ptext text="a b#c"]', MODERN, { text: "a b#c" }],
+    ['[ptext text="a b"]', { parser: "modern", keep_space: "1" }, { text: "ab" }],
+    ["[ptext text=`a b`]", { parser: "modern", keep_space: "1" }, { text: "a b" }],
+    ['[ptext text=" a "]', { parser: "modern", keep_space: "3" }, { text: " a " }],
+    ['[ptext text="a\\"b" x=1]', MODERN, { text: 'a"b', x: "1" }],
+    ["[ptext text = 'v' size= 2]", LEGACY, { text: "v", size: "2" }],
+  ] as Array<[string, SceneSyntax, Record<string, string>]>) {
+    expect(view(source, syntax)).toEqual([["ptext", pm]]);
+  }
 
-it("正文转义与方括号只在新版成立", () => {
   expect(view("a\\[b]c", MODERN)).toEqual([["text", "a[b]c"]]);
   expect(view("a\\[b]c", LEGACY)).toEqual([
     ["text", "a\\"],
@@ -40,9 +39,7 @@ it("正文转义与方括号只在新版成立", () => {
     ["t", { k: "]" }],
     ["text", "x"],
   ]);
-});
 
-it("行级语法、脚本与 HTML 模式按引擎顺序识别", () => {
   const source = [
     "/*",
     "注释[p]",
@@ -65,7 +62,7 @@ it("行级语法、脚本与 HTML 模式按引擎顺序识别", () => {
     ["text", "  #前导"],
     ["r", {}],
     ["iscript", {}],
-    ["*", "not_label = 1", ""], // 引擎在脚本模式中仍先识别行首符号。
+    ["*", "not_label = 1", ""],
     ["script", "var s = '[x]';"],
     ["endscript", {}],
     ["html", {}],
@@ -74,25 +71,24 @@ it("行级语法、脚本与 HTML 模式按引擎顺序识别", () => {
   ]);
 });
 
-it("参数范围经单独解码复核，转义状态跨参数延续时不登记", () => {
+it("参数范围复核与静态字符表达式严格往返", () => {
   const text = "[t a=\"x\" b='y z']";
   const [node] = scan_scene(text, MODERN).nodes;
-  expect(
-    node?.kind === "tag" && node.params.map((param) => text.slice(param.start, param.end)),
-  ).toEqual(['"x"', "'y z'"]);
+  expect(node?.kind === "tag" && node.params.map((p) => text.slice(p.start, p.end))).toEqual([
+    '"x"',
+    "'y z'",
+  ]);
   const carried = scan_scene('[t a="\\x" b="y"]', MODERN).nodes[0]!;
-  expect(carried.kind === "tag" && carried.params.map((param) => param.key)).toEqual([]);
-});
+  expect(carried.kind === "tag" && carried.params.map((p) => p.key)).toEqual([]);
 
-it("静态字符表达式往返任意文本，只接受本产品生成的形状", () => {
   for (const value of ["", "a b [x] \"'`\\\n😀", "长".repeat(5000)])
     expect(decode_static_text(encode_static_text(value))).toBe(value);
-  for (const value of [
+  for (const bad of [
     "&String.fromCharCode(065)",
     "&String.fromCharCode(65536)",
     "&String.fromCharCode(65);alert(1)",
     "&eval(1)",
     "String.fromCharCode(65)",
   ])
-    expect(decode_static_text(value)).toBeNull();
+    expect(decode_static_text(bad)).toBeNull();
 });

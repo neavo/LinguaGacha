@@ -3,59 +3,6 @@ import { describe, expect, it } from "vitest";
 import type { ProjectItemPublicRecord } from "../../domain/item";
 import { ItemCache } from "./item-cache";
 
-describe("ItemCache", () => {
-  it("按 item id 和插入顺序维护克隆后的条目索引", () => {
-    const cache = new ItemCache();
-
-    cache.replace([
-      create_item(1, { file_path: "a.txt", src: "A" }),
-      create_item(2, { file_path: "b.txt", src: "B" }),
-    ]);
-    const first = cache.readItems()[0];
-    if (first !== undefined) {
-      first["src"] = "changed";
-    }
-
-    expect(cache.size()).toBe(2);
-    expect(cache.readItem(1)).toMatchObject({ item_id: 1, file_path: "a.txt", src: "A" });
-    expect(cache.readItems().map((item) => item["item_id"])).toEqual([1, 2]);
-  });
-
-  it("规范行增量更新译文并保留顺序与文件元数据", () => {
-    const cache = new ItemCache();
-    cache.replace([
-      create_item(1, { file_path: "a.txt", src: "A" }),
-      create_item(2, { file_path: "a.txt", src: "B" }),
-      create_item(3, { file_path: "b.txt", src: "C" }),
-    ]);
-
-    cache.applyChange({
-      mode: "delta",
-      records: [
-        create_item(1, { file_path: "a.txt", src: "A", dst: "译文 A", status: "PROCESSED" }),
-      ],
-    });
-    cache.applyChange({
-      mode: "delta",
-      records: [
-        create_item(3, { file_path: "c.txt", src: "C", dst: "译文 C" }),
-        create_item(4, { file_path: "c.txt", src: "D", dst: "译文 D" }),
-      ],
-    });
-
-    expect(cache.readItems().map((item) => item["item_id"])).toEqual([1, 2, 3, 4]);
-    expect(cache.readItem(1)?.file_path).toBe("a.txt");
-    expect(cache.readItem(1)).toMatchObject({
-      item_id: 1,
-      file_path: "a.txt",
-      src: "A",
-      dst: "译文 A",
-      status: "PROCESSED",
-    });
-  });
-});
-
-/** 默认文本条目只覆盖用例需要变化的字段。 */
 function create_item(
   item_id: number,
   overrides: Partial<ProjectItemPublicRecord> = {},
@@ -70,8 +17,42 @@ function create_item(
     tag: "",
     row_number: item_id,
     file_type: "TXT",
-    file_path: "",
+    file_path: "a.txt",
     status: "NONE",
     ...overrides,
   };
 }
+
+describe("ItemCache", () => {
+  it("克隆隔离条目索引，增量更新译文并保留既有顺序", () => {
+    const cache = new ItemCache();
+    cache.replace([
+      create_item(1, { src: "A" }),
+      create_item(2, { src: "B" }),
+      create_item(3, { file_path: "b.txt", src: "C" }),
+    ]);
+    cache.readItems()[0]!.src = "mutated";
+    expect(cache.size()).toBe(3);
+    expect(cache.readItem(1)?.src).toBe("A");
+
+    cache.applyChange({
+      mode: "delta",
+      records: [create_item(1, { src: "A", dst: "译文 A", status: "PROCESSED" })],
+    });
+    cache.applyChange({
+      mode: "delta",
+      records: [
+        create_item(3, { file_path: "c.txt", src: "C", dst: "译文 C" }),
+        create_item(4, { file_path: "c.txt", src: "D", dst: "译文 D" }),
+      ],
+    });
+
+    expect(cache.readItems().map((item) => item.item_id)).toEqual([1, 2, 3, 4]);
+    expect(cache.readItem(1)).toMatchObject({
+      item_id: 1,
+      file_path: "a.txt",
+      dst: "译文 A",
+      status: "PROCESSED",
+    });
+  });
+});

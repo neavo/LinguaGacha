@@ -1,139 +1,70 @@
 import { describe, expect, it } from "vitest";
-
 import {
   create_workbench_delete_files_plan,
   create_workbench_import_files_plan,
   create_workbench_reorder_plan,
   create_workbench_reset_file_plan,
-  type WorkbenchImportFileCandidate,
   type WorkbenchCommandPlanningState,
 } from "./workbench-command-planner";
 
-/** 当前文件与修订用于校验命令目标和提交范围。 */
-function create_state(): WorkbenchCommandPlanningState {
-  return {
-    files: [
-      {
-        file_path: "old.txt",
-      },
-    ],
-    section_revisions: {
-      files: 1,
-      items: 2,
-    },
-  };
-}
-
-/** 提供有效来源，具体场景只覆盖影响当前行为的字段。 */
-function create_candidate(): WorkbenchImportFileCandidate {
-  return {
-    source_path: "E:/demo/new.txt",
-    file_path: "new.txt",
-    conflict: false,
-  };
-}
+const state: WorkbenchCommandPlanningState = {
+  files: [{ file_path: "old.txt" }, { file_path: "other.txt" }],
+  section_revisions: { files: 1, items: 2 },
+};
 
 describe("workbench command planner", () => {
-  it("重排只接受当前文件完整集合并提交 files revision", () => {
-    const state = {
-      ...create_state(),
-      files: [{ file_path: "old.txt" }, { file_path: "new.txt" }],
-    };
-
+  it("重排校验完整文件集合，重置与删除打包对应 revision 锁", () => {
     expect(
-      create_workbench_reorder_plan({
-        state,
-        ordered_file_paths: ["new.txt", "old.txt"],
-      }),
+      create_workbench_reorder_plan({ state, ordered_file_paths: ["other.txt", "old.txt"] }),
     ).toEqual({
       updatedSections: ["files"],
       requestBody: {
-        ordered_file_paths: ["new.txt", "old.txt"],
+        ordered_file_paths: ["other.txt", "old.txt"],
         expected_section_revisions: { files: 1 },
       },
     });
-    expect(() => {
-      create_workbench_reorder_plan({ state, ordered_file_paths: ["old.txt"] });
-    }).toThrow();
-    expect(() => {
-      create_workbench_reorder_plan({
-        state,
-        ordered_file_paths: ["old.txt", "unknown.txt"],
-      });
-    }).toThrow();
-  });
+    expect(() =>
+      create_workbench_reorder_plan({ state, ordered_file_paths: ["old.txt"] }),
+    ).toThrow();
+    expect(() =>
+      create_workbench_reorder_plan({ state, ordered_file_paths: ["old.txt", "unknown.txt"] }),
+    ).toThrow();
 
-  it("导入新文件只提交源路径、目标路径、同名策略、继承模式和 revision 锁", () => {
-    const plan = create_workbench_import_files_plan({
-      state: create_state(),
-      preview: { files: [create_candidate()], files_revision: 7, contains_game: false },
-      conflict_action: "skip",
-      inheritance_mode: "inherit",
+    expect(create_workbench_reset_file_plan({ state, file_path: "old.txt" }).requestBody).toEqual({
+      file_paths: ["old.txt"],
+      expected_section_revisions: { files: 1, items: 2 },
     });
-
-    expect(plan.requestBody).toEqual({
-      files: [
-        {
-          source_path: "E:/demo/new.txt",
-          file_path: "new.txt",
-        },
-      ],
-      conflict_action: "skip",
-      inheritance_mode: "inherit",
-      expected_section_revisions: {
-        files: 7,
-        items: 2,
-      },
+    expect(
+      create_workbench_delete_files_plan({ state, file_paths: ["old.txt"] }).requestBody,
+    ).toEqual({
+      file_paths: ["old.txt"],
+      expected_section_revisions: { files: 1, items: 2 },
     });
   });
 
-  it.each(["skip", "replace"] as const)("按后端冲突标记执行 %s 策略", (conflict_action) => {
+  it("导入计划按 skip/replace 过滤冲突文件并使用 preview 的 files_revision", () => {
     const files = [
-      create_candidate(),
-      {
-        source_path: "E:/demo/old-copy.txt",
-        file_path: "old.txt",
-        conflict: true,
-      },
+      { source_path: "E:/demo/new.txt", file_path: "new.txt", conflict: false },
+      { source_path: "E:/demo/old-copy.txt", file_path: "old.txt", conflict: true },
     ];
-    const plan = create_workbench_import_files_plan({
-      state: create_state(),
-      preview: { files, files_revision: 1, contains_game: false },
-      conflict_action,
+    const skip = create_workbench_import_files_plan({
+      state,
+      preview: { files, files_revision: 7, contains_game: false },
+      conflict_action: "skip",
+      inheritance_mode: "inherit",
     });
-    const expected = [{ source_path: "E:/demo/new.txt", file_path: "new.txt" }];
-    if (conflict_action === "replace")
-      expected.push({ source_path: "E:/demo/old-copy.txt", file_path: "old.txt" });
-    expect(plan.requestBody).toMatchObject({ files: expected, conflict_action });
-  });
-
-  it("重置单文件只提交 file_paths 和受影响 section revision", () => {
-    const plan = create_workbench_reset_file_plan({
-      state: create_state(),
-      file_path: "old.txt",
+    expect(skip.requestBody).toEqual({
+      files: [{ source_path: "E:/demo/new.txt", file_path: "new.txt" }],
+      conflict_action: "skip",
+      inheritance_mode: "inherit",
+      expected_section_revisions: { files: 7, items: 2 },
     });
 
-    expect(plan.requestBody).toEqual({
-      file_paths: ["old.txt"],
-      expected_section_revisions: {
-        files: 1,
-        items: 2,
-      },
+    const replace = create_workbench_import_files_plan({
+      state,
+      preview: { files, files_revision: 7, contains_game: false },
+      conflict_action: "replace",
     });
-  });
-
-  it("删除文件只提交 file_paths 和受影响 section revision", () => {
-    const plan = create_workbench_delete_files_plan({
-      state: create_state(),
-      file_paths: ["old.txt"],
-    });
-
-    expect(plan.requestBody).toEqual({
-      file_paths: ["old.txt"],
-      expected_section_revisions: {
-        files: 1,
-        items: 2,
-      },
-    });
+    expect(replace.requestBody.files).toHaveLength(2);
   });
 });

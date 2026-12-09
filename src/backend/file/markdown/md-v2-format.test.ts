@@ -8,22 +8,12 @@ import { create_item } from "../../../domain/item";
 import { MDV2Format } from "./md-v2-format";
 
 describe("MDV2Format", () => {
-  it("文本级 reader 与 stream reader 产生相同块契约", async () => {
+  it("read_text 与 stream 产出一致契约、布局 metadata 与规则跳过状态", async () => {
     const format = new MDV2Format();
-    const text = "# 标题\n\n正文\n";
-
-    expect(format.read_text(text, "demo.md")).toEqual(
-      await format.read_from_stream(new TextEncoder().encode(text), "demo.md"),
-    );
-  });
-
-  it("reader 生成块 Item、规则跳过状态和布局 metadata", async () => {
-    const format = new MDV2Format();
-    const items = await format.read_from_stream(
-      new TextEncoder().encode("# 标题\n\n正文第一行\n正文第二行\n\n```ts\ncode\n```\n"),
-      "docs/readme.md",
-    );
-
+    const data_uri = "data:image/png;base64,AAAA";
+    const source = `# 标题\n\n![封面](${data_uri})\n正文第二行\n\n\`\`\`ts\ncode\n\`\`\`\n`;
+    const items = await format.read_from_stream(new TextEncoder().encode(source), "docs/readme.md");
+    expect(format.read_text(source, "docs/readme.md")).toEqual(items);
     expect(items).toEqual([
       expect.objectContaining({
         src: "# 标题",
@@ -34,7 +24,7 @@ describe("MDV2Format", () => {
         extra_field: { markdown: { before: "", after: "" } },
       }),
       expect.objectContaining({
-        src: "正文第一行\n正文第二行",
+        src: `![封面](${data_uri})\n正文第二行`,
         row: 2,
         status: "NONE",
         extra_field: { markdown: { before: "\n\n", after: "" } },
@@ -48,23 +38,13 @@ describe("MDV2Format", () => {
     ]);
   });
 
-  it("URI 和 Base64 data URI 原样进入块 Item", async () => {
+  it("writer 按 row/id 排序只写单语，容忍非法 metadata 且 write_text 不依赖 file_type", async () => {
+    using temp = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "linguagacha-md-v2-"));
     const format = new MDV2Format();
-    const data_uri = "data:image/png;base64,AAAA";
-
     const items = await format.read_from_stream(
-      new TextEncoder().encode(`![封面](${data_uri})`),
-      "cover.md",
+      new TextEncoder().encode("# 标题\n\n![封面](data:image/png;base64,AAAA)\n"),
+      "docs/demo.md",
     );
-
-    expect(items[0]?.src).toBe(`![封面](${data_uri})`);
-  });
-
-  it("writer 按 row/id 稳定排序并只写单语文件", async () => {
-    using temp_dir = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "linguagacha-md-v2-"));
-    const format = new MDV2Format();
-    const source = "# 标题\n\n![封面](data:image/png;base64,AAAA)\n";
-    const items = await format.read_from_stream(new TextEncoder().encode(source), "docs/demo.md");
     items[0]!.id = 2;
     items[0]!.dst = "# 译题";
     items[0]!.status = "PROCESSED";
@@ -73,20 +53,15 @@ describe("MDV2Format", () => {
     items[1]!.status = "PROCESSED";
 
     await format.write_to_path([...items].reverse(), {
-      translated_path: path.join(temp_dir.path, "translated"),
-      bilingual_path: path.join(temp_dir.path, "bilingual"),
+      translated_path: path.join(temp.path, "translated"),
+      bilingual_path: path.join(temp.path, "bilingual"),
     });
+    expect(fs.readFileSync(path.join(temp.path, "translated", "docs", "demo.md"), "utf-8")).toBe(
+      "# 译题\n\n![译图](data:image/png;base64,AAAA)\n",
+    );
+    expect(fs.existsSync(path.join(temp.path, "bilingual", "docs", "demo.md"))).toBe(false);
 
-    expect(
-      fs.readFileSync(path.join(temp_dir.path, "translated", "docs", "demo.md"), "utf-8"),
-    ).toBe("# 译题\n\n![译图](data:image/png;base64,AAAA)\n");
-    expect(fs.existsSync(path.join(temp_dir.path, "bilingual", "docs", "demo.md"))).toBe(false);
-  });
-
-  it("非法 metadata 不阻止写出 Item 文本", async () => {
-    using temp_dir = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "linguagacha-md-v2-"));
-    const format = new MDV2Format();
-    const item = create_item({
+    const bad_meta = create_item({
       status: "PROCESSED",
       src: "原文",
       dst: "译文",
@@ -95,27 +70,25 @@ describe("MDV2Format", () => {
       file_path: "demo.md",
       extra_field: { markdown: { before: 1, after: null } },
     });
-
-    await format.write_to_path([item], {
-      translated_path: temp_dir.path,
-      bilingual_path: path.join(temp_dir.path, "bilingual"),
+    await format.write_to_path([bad_meta], {
+      translated_path: temp.path,
+      bilingual_path: path.join(temp.path, "bilingual"),
     });
+    expect(fs.readFileSync(path.join(temp.path, "demo.md"), "utf-8")).toBe("译文");
 
-    expect(fs.readFileSync(path.join(temp_dir.path, "demo.md"), "utf-8")).toBe("译文");
-  });
-
-  it("文本级 writer 不依赖 file_type", () => {
-    const item = create_item({
-      status: "PROCESSED",
-      id: 2,
-      src: "[原文](https://example.com)",
-      dst: "[译文](https://example.com)",
-      row: 0,
-      file_type: "NONE",
-      file_path: "demo.md",
-      extra_field: { markdown: { before: "", after: "\n" } },
-    });
-
-    expect(new MDV2Format().write_text([item])).toBe("[译文](https://example.com)\n");
+    expect(
+      format.write_text([
+        create_item({
+          status: "PROCESSED",
+          id: 2,
+          src: "[原文](https://example.com)",
+          dst: "[译文](https://example.com)",
+          row: 0,
+          file_type: "NONE",
+          file_path: "demo.md",
+          extra_field: { markdown: { before: "", after: "\n" } },
+        }),
+      ]),
+    ).toBe("[译文](https://example.com)\n");
   });
 });

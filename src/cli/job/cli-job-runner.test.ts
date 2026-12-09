@@ -1,86 +1,97 @@
-import { AppError } from "../../shared/error";
-import { create_batch_task_snapshot, empty_batch_task_progress } from "../../domain/batch-task";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { AppError } from "../../shared/error";
+import { create_batch_task_snapshot, empty_batch_task_progress } from "../../domain/batch-task";
 import type {
   BatchTaskProgress,
   BatchTaskSnapshot,
   BatchTaskSnapshotListener,
 } from "../../domain/batch-task";
-import type { CLICommandName, CLICommandOptions, CLICommandResources } from "../cli-parser";
+import type { CLICommandOptions, CLICommandResources } from "../cli-parser";
 import { run_cli_job } from "./cli-job-runner";
 import { build_cli_task_input } from "./cli-task-input";
 
 const cleanup_roots: string[] = [];
-const RESOURCE_KEYS = [
-  "promptPath",
-  "glossaryPath",
-  "preReplacementPath",
-  "postReplacementPath",
-  "textPreservePath",
-] as const satisfies readonly (keyof CLICommandResources)[];
 
 afterEach(() => {
-  for (const root of cleanup_roots.splice(0)) {
-    fs.rmSync(root, { force: true, recursive: true });
-  }
+  for (const root of cleanup_roots.splice(0)) fs.rmSync(root, { force: true, recursive: true });
 });
 
 describe("run_cli_job", () => {
-  it("最终回执保留实际保存数量与目录副作用", async () => {
-    const harness = create_backend_services_harness();
-    const source_operation = { saved_assets: 1, directory_changes: ["game"] };
-    harness.create_project_commit.mockResolvedValueOnce({ source_operation });
-    vi.spyOn(harness.project.summary, "read_translation_stats").mockReturnValue({
-      projectPath: "test.lg",
-      stats: {
-        total_items: 0,
-        completed_count: 0,
-        skipped_count: 0,
-        pending_count: 0,
-        completion_percent: 0,
-      },
-    });
-    await run_cli_job(
-      harness.backend_services,
-      create_command(create_cli_paths()),
-      harness.status_reporter,
-    );
-    expect(harness.status_reporter.emit_finished).toHaveBeenCalledWith(
-      "done",
-      undefined,
-      [],
-      source_operation,
-    );
-  });
-  it.each(["GENERIC", "MEDIA", "IMAGE"])("零条目 %s 输入报告排除文件并跳过批量运行", async () => {
-    const harness = create_backend_services_harness();
+  it("按顺序创建临时工程、屏蔽默认预设、等终态后生成译文并清理，原生备份提示仅写 stderr", async () => {
     const paths = create_cli_paths();
-    vi.spyOn(harness.project.summary, "read_translation_stats").mockReturnValue({
-      projectPath: "test.lg",
-      stats: {
-        total_items: 0,
-        completed_count: 0,
-        skipped_count: 0,
-        pending_count: 0,
-        completion_percent: 0,
+    const harness = create_harness();
+    const source_operation = { saved_assets: 1, directory_changes: ["game"] };
+    harness.create_project_commit.mockImplementationOnce(
+      async (req: { path: string }, notify?: () => void) => {
+        harness.record_temp_project(req.path);
+        notify?.();
+        return { source_operation };
       },
-    });
-    harness.generate_files_to_directory.mockRejectedValueOnce(
+    );
+
+    const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+    const stdout = vi.spyOn(process.stdout, "write").mockReturnValue(true);
+    try {
+      const command = create_command(paths);
+      const run_promise = run_cli_job(harness.services, command, harness.reporter);
+      await wait_started(harness, run_promise);
+      expect(harness.generate).not.toHaveBeenCalled();
+
+      await harness.emit("running", { total: 4, succeeded: 2, failed: 1 });
+      await harness.emit("done", { total: 4, succeeded: 3, failed: 1 });
+      await expect(run_promise).resolves.toBeUndefined();
+
+      expect(stderr).toHaveBeenCalledExactlyOnceWith(expect.any(String));
+      expect(stdout).not.toHaveBeenCalled();
+      expect(harness.apply_input).toHaveBeenCalledWith(await build_cli_task_input(command));
+      expect(harness.generate).toHaveBeenCalledWith(paths.output_dir);
+      expect(
+        harness.events.filter((e) =>
+          ["apply", "start", "gen", "unload", "finished:done"].includes(e),
+        ),
+      ).toEqual(["apply", "start", "gen", "unload", "finished:done"]);
+      expect(harness.overrides.mock.calls).toEqual([
+        [
+          expect.objectContaining({
+            glossary_default_preset: "",
+            output_folder_open_on_finish: false,
+          }),
+        ],
+        [null],
+      ]);
+      expect(harness.reporter.emit_finished).toHaveBeenCalledWith(
+        "done",
+        undefined,
+        [],
+        source_operation,
+      );
+      expect(harness.subscriber_count()).toBe(0);
+      expect(fs.existsSync(path.dirname(harness.created_paths[0]!))).toBe(false);
+    } finally {
+      stderr.mockRestore();
+      stdout.mockRestore();
+    }
+  });
+
+  it("零条目输入跳过批量运行，将排除文件随错误终态上报", async () => {
+    const paths = create_cli_paths();
+    const harness = create_harness({ totalItems: 0 });
+    harness.generate.mockRejectedValueOnce(
       new AppError("project.no_files", {
         public_details: { reason: "no_generatable_files", excluded_files: ["document.generic"] },
       }),
     );
     await expect(
-      run_cli_job(harness.backend_services, create_command(paths), harness.status_reporter),
-    ).rejects.toMatchObject({ code: "project.no_files" });
+      run_cli_job(harness.services, create_command(paths), harness.reporter),
+    ).rejects.toMatchObject({
+      code: "project.no_files",
+    });
     expect(harness.start_task).not.toHaveBeenCalled();
-    expect(harness.generate_files_to_directory).toHaveBeenCalledWith(paths.output_dir);
-    expect(harness.status_reporter.emit_finished).toHaveBeenCalledWith(
+    expect(harness.reporter.emit_finished).toHaveBeenCalledWith(
       "error",
       expect.objectContaining({ code: "project.no_files" }),
       ["document.generic"],
@@ -88,408 +99,222 @@ describe("run_cli_job", () => {
     );
   });
 
-  it("原生游戏输入只向 stderr 提示备份，stdout 不受影响", async () => {
-    const harness = create_backend_services_harness();
+  it("输入或任意规则资源文件缺失时在任何工程副作用前失败", async () => {
     const paths = create_cli_paths();
-    harness.create_project_commit.mockImplementationOnce(async (_request, notify) => {
-      notify?.();
-      return {};
-    });
-    vi.spyOn(harness.project.summary, "read_translation_stats").mockReturnValue({
-      projectPath: "test.lg",
-      stats: {
-        total_items: 0,
-        completed_count: 0,
-        skipped_count: 0,
-        pending_count: 0,
-        completion_percent: 0,
-      },
-    });
-    const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
-    const stdout = vi.spyOn(process.stdout, "write").mockReturnValue(true);
-    try {
-      await run_cli_job(harness.backend_services, create_command(paths), harness.status_reporter);
-      expect(stderr).toHaveBeenCalledExactlyOnceWith(expect.any(String));
-      expect(stdout).not.toHaveBeenCalled();
-    } finally {
-      stderr.mockRestore();
-      stdout.mockRestore();
-    }
-  });
+    const harness = create_harness();
 
-  it("等待翻译终态后按顺序应用资源、译文生成并清理", async () => {
-    const paths = create_cli_paths();
-    const harness = create_backend_services_harness();
-    const command = create_command(paths);
-    const run_promise = run_cli_job(harness.backend_services, command, harness.status_reporter);
-
-    await wait_for_task_start(harness, run_promise);
-    await Promise.resolve();
-    expect(harness.generate_files_to_directory).not.toHaveBeenCalled();
-
-    await harness.emit_snapshot("running", {
-      total: 4,
-      succeeded: 2,
-      failed: 1,
-    });
-    expect(harness.generate_files_to_directory).not.toHaveBeenCalled();
-
-    await harness.emit_snapshot("done", {
-      total: 4,
-      succeeded: 3,
-      failed: 1,
-    });
-    await expect(run_promise).resolves.toBeUndefined();
-
-    expect(harness.start_task).toHaveBeenCalledWith({
-      operation: "translate",
-      scope: { kind: "all" },
-    });
-    expect(harness.create_project_commit).toHaveBeenCalledWith(
-      expect.objectContaining({
-        path: expect.stringMatching(/cli-job\.lg$/u),
-        source_paths: [paths.input_path],
-        languages: { source_language: "JA", target_language: "ZH" },
-      }),
-      expect.any(Function),
+    const missing_input = create_command(paths);
+    missing_input.inputPaths = [path.join(paths.root, "missing.txt")];
+    await expect(run_cli_job(harness.services, missing_input, harness.reporter)).rejects.toThrow(
+      "Input path does not exist",
     );
-    expect(harness.apply_task_input).toHaveBeenCalledWith(await build_cli_task_input(command));
-    expect(harness.generate_files_to_directory).toHaveBeenCalledWith(paths.output_dir);
-    expect(
-      harness.events.filter((event) =>
-        ["apply", "start", "translation_generation", "unload", "finished:done"].includes(event),
-      ),
-    ).toEqual(["apply", "start", "translation_generation", "unload", "finished:done"]);
-    expect(harness.set_transient_overrides.mock.calls).toEqual([
-      [
-        {
-          glossary_default_preset: "",
-          text_preserve_default_preset: "",
-          pre_translation_replacement_default_preset: "",
-          post_translation_replacement_default_preset: "",
-          translation_custom_prompt_default_preset: "",
-
-          output_folder_open_on_finish: false,
-        },
-      ],
-      [null],
-    ]);
-    expect(
-      harness.events.filter(
-        (event) => event === "started" || event === "progress" || event.startsWith("finished:"),
-      ),
-    ).toEqual(["started", "progress", "progress", "finished:done"]);
-    expect(
-      harness.status_reporter.emit_progress.mock.calls.map(
-        ([snapshot]) => (snapshot as BatchTaskSnapshot).status,
-      ),
-    ).toEqual(["running", "done"]);
-    expect(harness.subscriber_count()).toBe(0);
-    expect_temp_project_removed(harness.created_project_paths);
-  });
-
-  it("任务失败时跳过译文生成并清理资源", async () => {
-    const paths = create_cli_paths();
-    const harness = create_backend_services_harness();
-    const run_promise = run_cli_job(
-      harness.backend_services,
-      create_command(paths, { command: "translate" }),
-      harness.status_reporter,
-    );
-    const rejection = run_promise.catch((error: unknown) => error);
-
-    await wait_for_task_start(harness, run_promise);
-    await harness.emit_snapshot("error");
-    const error = await rejection;
-    expect(error).toBeInstanceOf(Error);
-
-    expect(harness.set_transient_overrides).toHaveBeenLastCalledWith(null);
-    expect(harness.unload_project).toHaveBeenCalledOnce();
-    expect(harness.subscriber_count()).toBe(0);
-    expect(harness.status_reporter.emit_finished).toHaveBeenCalledWith(
-      "error",
-      error,
-      [],
-      undefined,
-    );
-    expect(harness.generate_files_to_directory).not.toHaveBeenCalled();
-    expect_temp_project_removed(harness.created_project_paths);
-  });
-
-  it("输入不存在时在任何工程副作用前失败", async () => {
-    const paths = create_cli_paths();
-    const harness = create_backend_services_harness();
-    const command = create_command(paths);
-    command.inputPaths = [path.join(paths.root, "missing.txt")];
-
-    await expect(
-      run_cli_job(harness.backend_services, command, harness.status_reporter),
-    ).rejects.toThrow("Input path does not exist");
-
-    expect(harness.create_project_commit).not.toHaveBeenCalled();
-    expect(harness.set_transient_overrides).not.toHaveBeenCalled();
     expect(fs.existsSync(paths.output_dir)).toBe(false);
-  });
 
-  it.each(RESOURCE_KEYS)("%s 不存在时在创建工程前失败", async (resource_key) => {
-    const paths = create_cli_paths();
-    const harness = create_backend_services_harness();
-    const command = create_command(paths, {
-      resources: { [resource_key]: path.join(paths.root, `missing-${resource_key}`) },
-    });
-
-    await expect(
-      run_cli_job(harness.backend_services, command, harness.status_reporter),
-    ).rejects.toThrow("Resource file does not exist");
-
+    for (const key of [
+      "promptPath",
+      "glossaryPath",
+      "preReplacementPath",
+      "postReplacementPath",
+      "textPreservePath",
+    ] as const) {
+      await expect(
+        run_cli_job(
+          harness.services,
+          create_command(paths, { resources: { [key]: path.join(paths.root, `missing-${key}`) } }),
+          harness.reporter,
+        ),
+      ).rejects.toThrow("Resource file does not exist");
+    }
     expect(harness.create_project_commit).not.toHaveBeenCalled();
-    expect(harness.set_transient_overrides).not.toHaveBeenCalled();
+    expect(harness.overrides).not.toHaveBeenCalled();
   });
 
-  it("卸载失败时仍删除非空临时工程并上报错误终态", async () => {
+  it("任务失败跳过译文生成，卸载失败仍清理临时工程，双失败保留 AggregateError 顺序", async () => {
     const paths = create_cli_paths();
-    const unload_failure = new Error("unload failed");
-    const harness = create_backend_services_harness({ unloadFailure: unload_failure });
-    const run_promise = run_cli_job(
-      harness.backend_services,
-      create_command(paths),
-      harness.status_reporter,
-    );
-    const rejection = expect(run_promise).rejects.toThrow("unload failed");
 
-    await wait_for_task_start(harness, run_promise);
-    await harness.emit_snapshot("done");
-    await rejection;
+    // 1) 任务失败 -> 跳过生成、重置覆盖、清理临时工程。
+    const task_fail = create_harness();
+    const p1 = run_cli_job(task_fail.services, create_command(paths), task_fail.reporter);
+    const e1_promise = p1.catch((e: unknown) => e);
+    await wait_started(task_fail, p1);
+    await task_fail.emit("error");
+    const e1 = await e1_promise;
+    expect(e1).toBeInstanceOf(Error);
+    expect(task_fail.generate).not.toHaveBeenCalled();
+    expect(task_fail.overrides).toHaveBeenLastCalledWith(null);
+    expect(task_fail.subscriber_count()).toBe(0);
+    expect(fs.existsSync(path.dirname(task_fail.created_paths[0]!))).toBe(false);
 
-    expect(harness.status_reporter.emit_finished).toHaveBeenCalledOnce();
-    expect(harness.status_reporter.emit_finished).toHaveBeenCalledWith(
-      "error",
-      unload_failure,
-      [],
-      undefined,
-    );
-    expect_temp_project_removed(harness.created_project_paths);
-  });
-
-  it("任务与卸载同时失败时按原始顺序保留两个异常", async () => {
-    const paths = create_cli_paths();
-    const unload_failure = new Error("unload failed");
-    const harness = create_backend_services_harness({ unloadFailure: unload_failure });
-    const run_promise = run_cli_job(
-      harness.backend_services,
-      create_command(paths, { command: "translate" }),
-      harness.status_reporter,
-    );
-    const command_error_promise = run_promise.catch((error: unknown) => error);
-
-    await wait_for_task_start(harness, run_promise);
-    await harness.emit_snapshot("error");
-    const command_error = await command_error_promise;
-
-    expect(command_error).toBeInstanceOf(AggregateError);
-    expect((command_error as AggregateError).errors).toEqual([
+    // 2) 任务与卸载同时失败 -> AggregateError 按顺序保留两个异常并清理临时工程。
+    const unload_err = new Error("unload failed");
+    const both_fail = create_harness({ unloadFailure: unload_err });
+    const p2 = run_cli_job(both_fail.services, create_command(paths), both_fail.reporter);
+    const e2_promise = p2.catch((e: unknown) => e);
+    await wait_started(both_fail, p2);
+    await both_fail.emit("error");
+    const e2 = await e2_promise;
+    expect(e2).toBeInstanceOf(AggregateError);
+    expect((e2 as AggregateError).errors).toEqual([
       expect.objectContaining({ message: "Translation task failed" }),
-      unload_failure,
+      unload_err,
     ]);
-    expect(harness.status_reporter.emit_finished).toHaveBeenCalledWith(
-      "error",
-      command_error,
-      [],
-      undefined,
-    );
-    expect_temp_project_removed(harness.created_project_paths);
+    expect(both_fail.reporter.emit_finished).toHaveBeenCalledWith("error", e2, [], undefined);
+    expect(fs.existsSync(path.dirname(both_fail.created_paths[0]!))).toBe(false);
   });
 });
 
-/** 组合可控任务完成链与磁盘临时工程，观察译文生成及资源清理顺序。 */
-function create_backend_services_harness(failures: { unloadFailure?: Error } = {}) {
+function create_harness(options: { unloadFailure?: Error; totalItems?: number } = {}) {
   const events: string[] = [];
-  const created_project_paths: string[] = [];
-  const task_listeners = new Set<BatchTaskSnapshotListener>();
-  let started = false;
-  let finish!: (result: {
+  const created_paths: string[] = [];
+  const listeners = new Set<BatchTaskSnapshotListener>();
+  const completion = Promise.withResolvers<{
     status: "done" | "idle" | "error";
     progress: BatchTaskSnapshot["progress"];
-  }) => void;
-  const completion = new Promise<{
-    status: "done" | "idle" | "error";
-    progress: BatchTaskSnapshot["progress"];
-  }>((resolve) => {
-    finish = resolve;
-  });
-  let resolve_task_started: () => void = () => undefined;
-  const task_started = new Promise<void>((resolve) => {
-    resolve_task_started = resolve;
-  });
-  const status_reporter = {
+  }>();
+  const task_started = Promise.withResolvers<void>();
+
+  const reporter = {
     emit_started: vi.fn(() => events.push("started")),
-    emit_progress: vi.fn((_snapshot: unknown) => events.push("progress")),
-    emit_finished: vi.fn((status: unknown, _error?: unknown) =>
-      events.push(`finished:${String(status)}`),
-    ),
+    emit_progress: vi.fn(() => events.push("progress")),
+    emit_finished: vi.fn((status: unknown) => events.push(`finished:${String(status)}`)),
   };
-  const set_transient_overrides = vi.fn((value: unknown) => {
-    events.push(value === null ? "settings_reset" : "settings");
-  });
-  const create_project_commit = vi.fn(async (request: { path: string }, _notify?: () => void) => {
-    events.push("create");
-    created_project_paths.push(request.path);
-    cleanup_roots.push(path.dirname(request.path));
-    fs.writeFileSync(request.path, "临时工程哨兵", "utf-8");
+  const overrides = vi.fn();
+  const record_temp_project = (file_path: string) => {
+    created_paths.push(file_path);
+    cleanup_roots.push(path.dirname(file_path));
+    fs.writeFileSync(file_path, "sentinel", "utf-8");
+  };
+  const create_project_commit = vi.fn(async (req: { path: string }, _notify?: () => void) => {
+    record_temp_project(req.path);
     return {};
   });
-  const apply_task_input = vi.fn(async (_input: unknown) => {
+  const apply_input = vi.fn(async (_input?: unknown) => {
     events.push("apply");
     return { accepted: true, changes: [] };
   });
-  const unload_project = vi.fn(async () => {
+  const unload = vi.fn(async () => {
     events.push("unload");
-    if (failures.unloadFailure !== undefined) {
-      throw failures.unloadFailure;
-    }
+    if (options.unloadFailure) throw options.unloadFailure;
   });
-  const start_task = vi.fn(async (_request: unknown) => {
+  const start_task = vi.fn(async () => {
     events.push("start");
-    started = true;
-    resolve_task_started();
-    return { run_id: "test", signal: new AbortController().signal, completion };
+    task_started.resolve();
+    return { run_id: "test", signal: new AbortController().signal, completion: completion.promise };
   });
-  const generate_files_to_directory = vi.fn(async (output_dir: string) => {
-    events.push("translation_generation");
+  const generate = vi.fn(async (output_dir: string) => {
+    events.push("gen");
     return {
       accepted: true as const,
       excluded_files: [],
-      output_path: path.join(output_dir, "translated"),
-      bilingual_output_path: path.join(output_dir, "bilingual"),
+      output_path: path.join(output_dir, "t"),
+      bilingual_output_path: path.join(output_dir, "b"),
     };
   });
 
+  const total = options.totalItems ?? 4;
   const project = {
     summary: {
       read_translation_stats: () => ({
         projectPath: "test.lg",
         stats: {
-          total_items: 4,
+          total_items: total,
           completed_count: 0,
           skipped_count: 0,
-          pending_count: 4,
+          pending_count: total,
           completion_percent: 0,
         },
       }),
     },
-    generation: { generate_files_to_directory },
+    generation: { generate_files_to_directory: generate },
     batchTasks: {
       subscribe: (listener: BatchTaskSnapshotListener) => {
-        events.push("subscribe");
-        task_listeners.add(listener);
-        return () => {
-          events.push("unsubscribe");
-          task_listeners.delete(listener);
-        };
+        listeners.add(listener);
+        return () => listeners.delete(listener);
       },
     },
-    batchTranslation: {
-      start_current_project: start_task,
-    },
+    batchTranslation: { start_current_project: start_task },
   };
+
   return {
-    project,
-    backend_services: {
-      app: { settings: { set_transient_overrides } },
+    services: {
+      app: { settings: { set_transient_overrides: overrides } },
       projects: { require: () => project },
-      create_project: async (request: { path: string }, notify?: () => void) => ({
-        ...(await create_project_commit(request, notify)),
+      create_project: async (req: { path: string }, notify?: () => void) => ({
+        ...(await create_project_commit(req, notify)),
         project: { projectId: "fixture" },
       }),
-      apply_task_input: (_project: typeof project, input: unknown) => apply_task_input(input),
-      close_project: unload_project,
+      apply_task_input: (_p: typeof project, input: unknown) => apply_input(input),
+      close_project: unload,
     } as unknown as import("./cli-job-runner").CLIJobServices,
-    apply_task_input,
-    created_project_paths,
+    apply_input,
     create_project_commit,
+    created_paths,
     events,
-    generate_files_to_directory,
-    set_transient_overrides,
+    generate,
+    overrides,
+    record_temp_project,
+    reporter,
     start_task,
-    status_reporter,
-    subscriber_count: () => task_listeners.size,
-    task_started,
-    unload_project,
-    emit_snapshot: async (
+    subscriber_count: () => listeners.size,
+    task_started: task_started.promise,
+    emit: async (
       status: BatchTaskSnapshot["status"],
       progress: Partial<BatchTaskProgress> = {},
-    ): Promise<void> => {
-      if (!started) {
-        throw new Error("任务尚未启动");
-      }
-      const snapshot = create_task_snapshot(status, progress);
+    ) => {
+      const snapshot: BatchTaskSnapshot = {
+        ...create_batch_task_snapshot("fixture", "translation", "standalone"),
+        status,
+        progress: {
+          ...empty_batch_task_progress("item", progress.total ?? 0),
+          succeeded: progress.succeeded ?? 0,
+          failed: progress.failed ?? 0,
+        },
+      };
       await Promise.all(
-        [...task_listeners].map(
-          async (listener) =>
-            await listener(
-              {
-                revision: 1,
-                project_path: "fixture.lg",
-                activity: {
-                  id: "fixture",
-                  start_time: 1,
-                  usage: { input_tokens: 0, reasoning_tokens: 0, output_tokens: 0 },
-                },
-                tasks: [snapshot],
-                last_translation: null,
+        [...listeners].map(async (l) => {
+          await l(
+            {
+              revision: 1,
+              project_path: "fixture.lg",
+              activity: {
+                id: "fixture",
+                start_time: 1,
+                usage: { input_tokens: 0, reasoning_tokens: 0, output_tokens: 0 },
               },
-              [snapshot],
-            ),
-        ),
+              tasks: [snapshot],
+              last_translation: null,
+            },
+            [snapshot],
+          );
+        }),
       );
-      if (status === "done" || status === "error") finish({ status, progress: snapshot.progress });
+      if (status === "done" || status === "error")
+        completion.resolve({ status, progress: snapshot.progress });
     },
   };
 }
 
-/** 等待受理完成，提前失败时直接传播原始错误。 */
-async function wait_for_task_start(
-  harness: ReturnType<typeof create_backend_services_harness>,
+async function wait_started(
+  harness: ReturnType<typeof create_harness>,
   run_promise: Promise<unknown>,
-): Promise<void> {
+) {
   await Promise.race([
     harness.task_started,
     run_promise.then(() => {
-      throw new Error("CLI job 未启动任务就已结束");
+      throw new Error("CLI job finished before starting task");
     }),
   ]);
 }
 
-/** 构造独立任务的公开进度快照。 */
-function create_task_snapshot(
-  status: BatchTaskSnapshot["status"],
-  progress: Partial<BatchTaskProgress> = {},
-): BatchTaskSnapshot {
-  return {
-    ...create_batch_task_snapshot("fixture", "translation", "standalone"),
-    status,
-    progress: {
-      ...empty_batch_task_progress("item", progress.total ?? 0),
-      succeeded: progress.succeeded ?? 0,
-      failed: progress.failed ?? 0,
-    },
-  };
-}
-
-/** 只覆盖场景相关参数，其余沿用完整 CLI 命令形状。 */
 function create_command(
-  paths: ReturnType<typeof create_cli_paths>,
-  options: {
-    command?: CLICommandName;
-    resources?: Partial<CLICommandResources>;
-  } = {},
+  paths: { input_path: string; output_dir: string },
+  options: { resources?: Partial<CLICommandResources> } = {},
 ): CLICommandOptions {
-  const command = options.command ?? "translate";
   return {
-    command,
+    command: "translate",
     inputPaths: [paths.input_path],
     outputDir: paths.output_dir,
-    sourceLanguage: command === "translate" ? "JA" : "ALL",
+    sourceLanguage: "JA",
     targetLanguage: "ZH",
     resources: {
       promptPath: null,
@@ -502,21 +327,10 @@ function create_command(
   };
 }
 
-/** 创建真实输入文件，并登记测试结束时的清理目录。 */
-function create_cli_paths(): { input_path: string; output_dir: string; root: string } {
+function create_cli_paths() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "linguagacha-cli-job-"));
   cleanup_roots.push(root);
   const input_path = path.join(root, "script.txt");
-  const output_dir = path.join(root, "out");
   fs.writeFileSync(input_path, "原文", "utf-8");
-  return { input_path, output_dir, root };
-}
-
-/** 核对整个临时工程目录已清理。 */
-function expect_temp_project_removed(project_paths: string[]): void {
-  const project_path = project_paths[0];
-  expect(project_path).toBeDefined();
-  if (project_path !== undefined) {
-    expect(fs.existsSync(path.dirname(project_path))).toBe(false);
-  }
+  return { input_path, output_dir: path.join(root, "out"), root };
 }

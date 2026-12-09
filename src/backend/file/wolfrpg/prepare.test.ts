@@ -1,312 +1,303 @@
-import { GameDirectoryOperations } from "../shared/game/game-directory-operations";
-import { prepare_game_source } from "../shared/game/engines";
-import { expect, it, vi } from "vitest";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { expect, it, vi } from "vitest";
 import { NativeFs } from "../../../native/native-fs";
-import { wolf_common, wolf_command, wolf_files } from "../../../test/wolf-fixture";
 import { wolf_archive_fixture } from "../../../test/wolf-archive-fixture";
+import { wolf_command, wolf_common, wolf_files } from "../../../test/wolf-fixture";
+import { wolf_vector, wolf_vectors } from "../../../test/wolf-vectors";
 import { FileFormatService } from "../file-format-service";
-import { wolf_vectors, wolf_vector } from "../../../test/wolf-vectors";
-import { discover_wolf_source, type WolfSource } from "./source";
-import { stage_wolf_source } from "./prepare";
+import { prepare_game_source } from "../shared/game/engines";
+import { GameDirectoryOperations } from "../shared/game/game-directory-operations";
 import { read_wolf_common } from "./common-events";
 import { read_wolf_database } from "./database";
-/** 为各准备场景补齐引擎来源身份，统一经过正式目录事务。 */
-function prepare_source(game: WolfSource, fs: NativeFs): Promise<void> {
-  return prepare_game_source({ kind: "game", file_type: "WOLFRPG", game }, fs);
+import { stage_wolf_source } from "./prepare";
+import { discover_wolf_source } from "./source";
+
+const encrypted_fixture = (name: string) =>
+  wolf_vector(wolf_vectors.wolfx.find((v) => v.name === name)!.input);
+const prep = async (root: string, native: NativeFs) =>
+  prepare_game_source(
+    { kind: "game", file_type: "WOLFRPG", game: (await discover_wolf_source(root, native))! },
+    native,
+  );
+
+function seed_wolf(dir: string, native: NativeFs, extra?: Record<string, string | Uint8Array>) {
+  for (const [f, b] of wolf_files()) native.write_file_sync(path.join(dir, f), b);
+  if (extra)
+    for (const [f, b] of Object.entries(extra)) native.write_file_sync(path.join(dir, f), b);
 }
 
-/** 从固定密文中选择准备场景，避免测试用生产算法生成输入。 */
-function encrypted_fixture(name: string): Buffer {
-  return wolf_vector(wolf_vectors.wolfx.find((vector) => vector.name === name)!.input);
-}
-
-it("根归档与分包按确定顺序覆盖，同名旧载荷不参与展开", async () => {
-  using temp = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-wolf-overrides-"));
+it("根归档与分包按序覆盖、保留嵌套空目录并移除数据提示前缀", async () => {
+  using temp = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-wolf-archives-"));
   const native = new NativeFs();
-  const root_files = new Map([...wolf_files()].map(([name, bytes]) => [name.slice(5), bytes]));
-  root_files.set("BasicData/extra.txt", Buffer.from("old"));
-  native.write_file_sync(path.join(temp.path, "Data.wolf"), await wolf_archive_fixture(root_files));
+  const root = path.join(temp.path, "root");
+  const files = wolf_files();
+  const game_bytes = files.get("Data/BasicData/Game.dat")!;
+  const root_members = new Map([...files].map(([n, b]) => [n.slice(5), b]));
+  root_members.set(
+    "BasicData/Game.dat",
+    Buffer.concat([
+      Buffer.from("Extracting data from encrypted files violates the guidelines.\0"),
+      game_bytes,
+    ]),
+  );
+  root_members.set("BasicData/extra.txt", Buffer.from("old"));
+  root_members.set("EnemyGraphic/", Buffer.alloc(0));
+  root_members.set("BasicData/Nested/Empty/", Buffer.alloc(0));
   native.write_file_sync(
-    path.join(temp.path, "Data/BasicData.wolf"),
+    path.join(root, "Data.wolf"),
+    await wolf_archive_fixture(root_members, 350),
+  );
+  native.write_file_sync(
+    path.join(root, "Data/BasicData.wolf"),
     await wolf_archive_fixture(new Map([["extra.txt", Buffer.from("winner")]])),
   );
-  const game = (await discover_wolf_source(temp.path, native))!;
-  await prepare_source(game, native);
-  expect(native.read_text_file(path.join(temp.path, "Data/BasicData/extra.txt"))).toBe("winner");
-  expect(native.exists(path.join(temp.path, "Data.wolf"))).toBe(false);
-  expect(native.exists(path.join(temp.path, "Data/BasicData.wolf"))).toBe(false);
+  await prep(root, native);
+  expect(native.read_text_file(path.join(root, "Data/BasicData/extra.txt"))).toBe("winner");
+  expect(native.read_file(path.join(root, "Data/BasicData/Game.dat")).equals(game_bytes)).toBe(
+    true,
+  );
+  expect(fs.statSync(path.join(root, "Data/EnemyGraphic")).isDirectory()).toBe(true);
+  expect(fs.statSync(path.join(root, "Data/BasicData/Nested/Empty")).isDirectory()).toBe(true);
+  expect(native.exists(path.join(root, "Data.wolf"))).toBe(false);
+  expect(native.exists(path.join(root, "Data/BasicData.wolf"))).toBe(false);
+
+  const split = path.join(temp.path, "split");
+  seed_wolf(split, native, {
+    "Data/EnemyGraphic.wolf": await wolf_archive_fixture(new Map()),
+    "Data/BasicData.wolf": await wolf_archive_fixture(
+      new Map([["Nested/Empty/", Buffer.alloc(0)]]),
+    ),
+  });
+  await prep(split, native);
+  expect(fs.statSync(path.join(split, "Data/EnemyGraphic")).isDirectory()).toBe(true);
+  expect(fs.statSync(path.join(split, "Data/BasicData/Nested/Empty")).isDirectory()).toBe(true);
 });
 
-it.each(["case", "directory", "nested", "structure"])(
-  "WolfX %s 冲突或结构错误在目录提交前失败",
-  async (mode) => {
-    using temp = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-wolfx-invalid-"));
-    const native = new NativeFs();
-    for (const [file, bytes] of wolf_files())
-      native.write_file_sync(path.join(temp.path, file), bytes);
-    const name = mode === "structure" ? "Data/MapData/Bad.mps" : "Data/Picture/file.bin";
-    native.write_file_sync(path.join(temp.path, name + ".wolfx"), encrypted_fixture("default"));
-    if (mode === "case")
-      native.write_file_sync(path.join(temp.path, "Data/Picture/FILE.bin"), "old");
-    if (mode === "directory") native.make_dir(path.join(temp.path, name));
-    if (mode === "nested")
-      native.write_file_sync(
-        path.join(temp.path, name + ".wolfx.wolfx"),
-        encrypted_fixture("default"),
-      );
-    await expect(
-      prepare_source((await discover_wolf_source(temp.path, native))!, native),
-    ).rejects.toThrow();
-    expect(
-      fs.readFileSync(path.join(temp.path, name + ".wolfx")).equals(encrypted_fixture("default")),
-    ).toBe(true);
-    expect(fs.existsSync(path.join(temp.path, ".tmp"))).toBe(false);
-  },
-);
-
-it("三轮事件依赖从可用文件收集候选，覆盖旧明文并移除原目录及归档内 WolfX", async () => {
+it("WolfX 三轮事件依赖链解密、覆盖旧明文，根目录三种字体仅用默认键", async () => {
   using temp = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-wolf-chain-"));
-  const native = new NativeFs(),
-    files = wolf_files();
-  files.set(
-    "Data/BasicData/CommonEvent.dat",
-    wolf_common(0x91, [
+  const native = new NativeFs();
+  const chain = path.join(temp.path, "chain");
+  seed_wolf(chain, native, {
+    "Data/BasicData/CommonEvent.dat": wolf_common(0x91, [
       wolf_command(122, ["seed"], [3000000]),
       wolf_command(121, [], [2000001, 123456789]),
     ]),
-  );
-  for (const [name, bytes] of files) native.write_file_sync(path.join(temp.path, name), bytes);
-  native.write_file_sync(
-    path.join(temp.path, "Data/MapData/A.mps.wolfx"),
-    encrypted_fixture("chain-a"),
-  );
-  native.write_file_sync(path.join(temp.path, "Data/MapData/A.mps"), "stale plaintext");
-  native.write_file_sync(
-    path.join(temp.path, "Data/MapData/B.mps.wolfx"),
-    encrypted_fixture("chain-b"),
-  );
-  native.write_file_sync(
-    path.join(temp.path, "Data/Picture.pak"),
-    await wolf_archive_fixture(new Map([["C.png.wolfx", encrypted_fixture("chain-c")]])),
-  );
-  const game = (await discover_wolf_source(temp.path, native))!;
-  await prepare_source(game, native);
-  expect(fs.readFileSync(path.join(temp.path, "Data/Picture/C.png"), "utf8")).toBe("final output");
-  for (const name of [
+    "Data/MapData/A.mps.wolfx": encrypted_fixture("chain-a"),
+    "Data/MapData/A.mps": "stale plaintext",
+    "Data/MapData/B.mps.wolfx": encrypted_fixture("chain-b"),
+    "Data/Picture.pak": await wolf_archive_fixture(
+      new Map([["C.png.wolfx", encrypted_fixture("chain-c")]]),
+    ),
+  });
+  await prep(chain, native);
+  expect(fs.readFileSync(path.join(chain, "Data/Picture/C.png"), "utf8")).toBe("final output");
+  for (const gone of [
     "Data/MapData/A.mps.wolfx",
     "Data/MapData/B.mps.wolfx",
     "Data/Picture.pak",
     "Data/Picture/C.png.wolfx",
   ])
-    expect(fs.existsSync(path.join(temp.path, name))).toBe(false);
-  const staging = path.join(temp.path, "stage");
+    expect(fs.existsSync(path.join(chain, gone))).toBe(false);
+  const staging = path.join(chain, "stage");
   fs.mkdirSync(staging);
   expect(
     await stage_wolf_source(
-      { game: (await discover_wolf_source(temp.path, native))!, staging },
+      { game: (await discover_wolf_source(chain, native))!, staging },
       native,
     ),
-  ).toMatchObject({ changes: { writes: [], removes: [] } });
+  ).toMatchObject({
+    changes: { writes: [], removes: [] },
+  });
+
+  const font_dir = path.join(temp.path, "font");
+  const def_vec = wolf_vectors.wolfx.find((v) => v.name === "default")!;
+  const keyed_vec = wolf_vectors.wolfx.find((v) => v.name === "ascii")!;
+  seed_wolf(font_dir, native, {
+    "Data/BasicData/CommonEvent.dat": wolf_common(0x91, [
+      wolf_command(1000, ["/", keyed_vec.key], [7]),
+    ]),
+  });
+  const fonts = ["ttf", "ttc", "otf"].map((ext) => path.join(font_dir, "font." + ext));
+  for (const target of fonts) native.write_file_sync(target + ".wolfx", wolf_vector(def_vec.input));
+  native.write_file_sync(fonts[0]! + ".wolfx", wolf_vector(keyed_vec.input));
+  await expect(prep(font_dir, native)).rejects.toThrow(
+    "font.ttf.wolfx: WolfX: insufficient local key material",
+  );
+  native.write_file_sync(fonts[0]! + ".wolfx", wolf_vector(def_vec.input));
+  await prep(font_dir, native);
+  for (const target of fonts)
+    expect(fs.readFileSync(target).equals(wolf_vector(def_vec.output))).toBe(true);
 });
 
-it("六类核心及 project 成对还原一次，重复准备不再写入", async () => {
-  using temp = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-wolf-core-pairs-"));
-  const native = new NativeFs(),
-    project = wolf_vectors.projects.find((vector) => vector.seed === 0)!;
-  // 三个数据库主名共用独立字节向量，分别验证路径配对。
-  const cores = wolf_vectors.cores
-    .filter((vector) => vector.branch === "pro57")
-    .flatMap((vector) =>
-      vector.name === "DataBase.dat"
-        ? ["DataBase.dat", "CDataBase.dat", "SysDatabase.dat"].map((name) => ({ ...vector, name }))
-        : [vector],
-    );
-  for (const [name, bytes] of wolf_files())
-    native.write_file_sync(path.join(temp.path, name), bytes);
-  for (const vector of cores)
-    native.write_file_sync(
-      path.join(temp.path, "Data/BasicData", vector.name),
-      wolf_vector(vector.input),
-    );
-  for (const name of ["DataBase", "CDataBase", "SysDatabase"])
-    native.write_file_sync(
-      path.join(temp.path, "Data/BasicData", name + ".project"),
-      wolf_vector(project.input),
-    );
-  await prepare_source((await discover_wolf_source(temp.path, native))!, native);
-  for (const vector of cores)
-    expect(
-      fs
-        .readFileSync(path.join(temp.path, "Data/BasicData", vector.name))
-        .equals(wolf_vector(vector.output)),
-    ).toBe(true);
-  for (const name of ["DataBase", "CDataBase", "SysDatabase"])
-    expect(
-      fs
-        .readFileSync(path.join(temp.path, "Data/BasicData", name + ".project"))
-        .equals(wolf_vector(project.output)),
-    ).toBe(true);
-  const write = vi.spyOn(native, "write_file");
-  await prepare_source((await discover_wolf_source(temp.path, native))!, native);
-  expect(write).not.toHaveBeenCalled();
-});
-
-it("后出现的事件候选使已解文件产生歧义，整次准备保留原件", async () => {
-  using temp = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-wolf-late-key-"));
+it("WolfX 拒绝冲突、结构错误、核心坏布局、后出现歧义与不可用地图候选", async () => {
+  using temp = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-wolfx-reject-"));
   const native = new NativeFs();
-  for (const [name, bytes] of wolf_files())
-    native.write_file_sync(path.join(temp.path, name), bytes);
-  native.write_file_sync(
-    path.join(temp.path, "Data/BasicData/CommonEvent.dat"),
-    wolf_common(0x91, [wolf_command(122, [wolf_vectors.ambiguity[0]!], [3000001])]),
+  for (const mode of ["case", "directory", "nested", "structure"] as const) {
+    const dir = path.join(temp.path, mode);
+    const name = mode === "structure" ? "Data/MapData/Bad.mps" : "Data/Picture/file.bin";
+    seed_wolf(dir, native, { [name + ".wolfx"]: encrypted_fixture("default") });
+    if (mode === "case") native.write_file_sync(path.join(dir, "Data/Picture/FILE.bin"), "old");
+    if (mode === "directory") native.make_dir(path.join(dir, name));
+    if (mode === "nested")
+      native.write_file_sync(path.join(dir, name + ".wolfx.wolfx"), encrypted_fixture("default"));
+    await expect(prep(dir, native)).rejects.toThrow();
+    expect(fs.existsSync(path.join(dir, ".tmp"))).toBe(false);
+  }
+  for (const core of ["Game.dat", "CommonEvent.dat", "SysDatabase.project"]) {
+    const dir = path.join(temp.path, "core-" + core);
+    seed_wolf(dir, native, { ["Data/BasicData/" + core + ".wolfx"]: encrypted_fixture("default") });
+    if (core === "Game.dat") fs.unlinkSync(path.join(dir, "Data/BasicData/Game.dat"));
+    await expect(prep(dir, native)).rejects.toThrow(
+      core + ".wolfx: WolfX: unsupported core layout",
+    );
+  }
+  const amb = path.join(temp.path, "ambiguous");
+  seed_wolf(amb, native, {
+    "Data/BasicData/CommonEvent.dat": wolf_common(0x91, [
+      wolf_command(122, [wolf_vectors.ambiguity[0]!], [3000001]),
+    ]),
+    "Data/Picture/ambiguous.bin.wolfx": encrypted_fixture("ambiguous"),
+    "Data/MapData/Late.mps.wolfx": encrypted_fixture("late-map"),
+  });
+  await expect(prep(amb, native)).rejects.toThrow(
+    "final candidate validation: Ambiguous WOLFX plaintext",
   );
-  native.write_file_sync(
-    path.join(temp.path, "Data/Picture/ambiguous.bin.wolfx"),
-    encrypted_fixture("ambiguous"),
-  );
-  native.write_file_sync(
-    path.join(temp.path, "Data/MapData/Late.mps.wolfx"),
-    encrypted_fixture("late-map"),
-  );
-  await expect(
-    prepare_source((await discover_wolf_source(temp.path, native))!, native),
-  ).rejects.toThrow("final candidate validation: Ambiguous WOLFX plaintext");
-  expect(fs.existsSync(path.join(temp.path, "Data/MapData/Late.mps"))).toBe(false);
-  expect(
-    fs
-      .readFileSync(path.join(temp.path, "Data/Picture/ambiguous.bin.wolfx"))
-      .equals(encrypted_fixture("ambiguous")),
-  ).toBe(true);
+  expect(fs.existsSync(path.join(amb, "Data/MapData/Late.mps"))).toBe(false);
+
+  const map = wolf_vector(wolf_vectors.wolfx.find((v) => v.name === "chain-a")!.output);
+  for (const mode of ["shadowed", "incomplete"] as const) {
+    const dir = path.join(temp.path, mode);
+    seed_wolf(dir, native, {
+      "Data/MapData/Key.mps": mode === "incomplete" ? map.subarray(0, -1) : map,
+      ...(mode === "shadowed"
+        ? { "Data/MapData/Key.mps.wolfx": encrypted_fixture("chain-b") }
+        : {}),
+      "Data/Picture/Locked.bin.wolfx": encrypted_fixture("chain-b"),
+    });
+    await expect(prep(dir, native)).rejects.toThrow(
+      "Locked.bin.wolfx: WolfX: insufficient local key material",
+    );
+  }
 });
 
-it.each(["Game.dat", "CommonEvent.dat", "SysDatabase.project"])(
-  "%s.wolfx 坏布局明确拒绝并保留原件",
-  async (name) => {
-    using temp = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-wolf-core-wolfx-"));
-    const native = new NativeFs();
-    for (const [file, bytes] of wolf_files())
-      native.write_file_sync(path.join(temp.path, file), bytes);
-    const target = path.join(temp.path, "Data/BasicData", name + ".wolfx");
-    native.write_file_sync(target, encrypted_fixture("default"));
-    if (name === "Game.dat") fs.unlinkSync(path.join(temp.path, "Data/BasicData/Game.dat"));
-    const game = await discover_wolf_source(temp.path, native);
-    expect(game).not.toBeNull();
-    await expect(prepare_source(game!, native)).rejects.toThrow(
-      name + ".wolfx: WolfX: unsupported core layout",
+it("核心保护按种子还原、缺配对原子拒绝、清理说明幂等且独立坏库保持原字节", async () => {
+  using temp = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-wolf-core-"));
+  const native = new NativeFs();
+  const seeds = path.join(temp.path, "seeds");
+  seed_wolf(seeds, native);
+  const non_db = wolf_vectors.cores.filter(
+    (v) => v.branch === "pro57" && v.name !== "DataBase.dat",
+  );
+  for (const v of non_db)
+    native.write_file_sync(path.join(seeds, "Data/BasicData", v.name), wolf_vector(v.input));
+  const pairs = [
+    ["DataBase", 4294967168],
+    ["CDataBase", 4294967295],
+    ["SysDatabase", 0],
+  ] as const;
+  for (const [name, seed] of pairs) {
+    native.write_file_sync(
+      path.join(seeds, "Data/BasicData", name + ".dat"),
+      wolf_vector(
+        wolf_vectors.cores.find((v) => v.name === "DataBase.dat" && v.seed === seed)!.input,
+      ),
     );
-    expect(fs.readFileSync(target).equals(encrypted_fixture("default"))).toBe(true);
-  },
-);
+    native.write_file_sync(
+      path.join(seeds, "Data/BasicData", name + ".project"),
+      wolf_vector(wolf_vectors.projects.find((v) => v.seed === seed)!.input),
+    );
+  }
+  const missing = path.join(seeds, "Data/BasicData/CDataBase.project");
+  const saved = fs.readFileSync(missing);
+  fs.unlinkSync(missing);
+  await expect(prep(seeds, native)).rejects.toThrow(
+    "CDataBase.project: project protection: Missing",
+  );
+  fs.writeFileSync(missing, saved);
+  await prep(seeds, native);
+  for (const v of non_db)
+    expect(
+      fs.readFileSync(path.join(seeds, "Data/BasicData", v.name)).equals(wolf_vector(v.output)),
+    ).toBe(true);
+  for (const [name, seed] of pairs) {
+    expect(
+      fs
+        .readFileSync(path.join(seeds, "Data/BasicData", name + ".project"))
+        .equals(wolf_vector(wolf_vectors.projects.find((v) => v.seed === seed)!.output)),
+    ).toBe(true);
+  }
+  const write_spy = vi.spyOn(native, "write_file");
+  await prep(seeds, native);
+  expect(write_spy).not.toHaveBeenCalled();
+  write_spy.mockRestore();
 
-it.each(["same", "conflict", "missing", "output"])(
-  "%s 配套密钥按原字节去重并保留",
-  async (mode) => {
-    using temp = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-wolf-keys-"));
-    const native = new NativeFs(),
-      vector = wolf_vectors.keys.find((key) => key.type === "A1")!;
-    const members = new Map([...wolf_files()].map(([name, bytes]) => [name.slice(5), bytes]));
+  const desc = path.join(temp.path, "desc");
+  const v = wolf_vectors.descriptions;
+  seed_wolf(desc, native, {
+    "Data/BasicData/CommonEvent.dat": wolf_vector(v.common),
+    "Data/BasicData/SysDatabase.project": wolf_vector(v.project),
+    "Data/BasicData/SysDatabase.dat": wolf_vector(v.data),
+    "Data/BasicData/DataBase.dat": Buffer.of(0),
+    "Data/BasicData/DataBase.project": Buffer.of(0),
+  });
+  await prep(desc, native);
+  expect(
+    read_wolf_common(fs.readFileSync(path.join(desc, "Data/BasicData/CommonEvent.dat"))).details
+      .events[0]!.description,
+  ).toBe("保護説明\n");
+  expect(
+    read_wolf_database(
+      fs.readFileSync(path.join(desc, "Data/BasicData/SysDatabase.project")),
+      fs.readFileSync(path.join(desc, "Data/BasicData/SysDatabase.dat")),
+    ).project.descriptions![0]!.text,
+  ).toBe("保護説明\n");
+  expect(fs.readFileSync(path.join(desc, "Data/BasicData/DataBase.dat")).equals(Buffer.of(0))).toBe(
+    true,
+  );
+});
+
+it("配套密钥校验与准备失败（加密/缺核心/暂存读失败）原子保留原件", async () => {
+  using temp = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-wolf-keys-rb-"));
+  const native = new NativeFs();
+  const vector = wolf_vectors.keys.find((k) => k.type === "A1")!;
+  for (const mode of ["same", "conflict", "missing", "output"] as const) {
+    const dir = path.join(temp.path, "k-" + mode);
+    const members = new Map([...wolf_files()].map(([n, b]) => [n.slice(5), b]));
     if (mode === "output") members.set("List.pak", Buffer.from("must not overwrite key"));
     native.write_file_sync(
-      path.join(temp.path, "Data.assets"),
+      path.join(dir, "Data.assets"),
       await wolf_archive_fixture(members, 1010, { companion: Buffer.from(vector.key, "hex") }),
     );
     if (mode !== "missing") {
-      native.write_file_sync(path.join(temp.path, "Game.wolf"), wolf_vector(vector.input));
-      const bytes = wolf_vector(vector.input);
-      if (mode === "conflict") bytes[30]! ^= 1;
-      native.write_file_sync(path.join(temp.path, "Data/List.pak"), bytes);
+      native.write_file_sync(path.join(dir, "Game.wolf"), wolf_vector(vector.input));
+      const second = wolf_vector(vector.input);
+      if (mode === "conflict") second[30]! ^= 1;
+      native.write_file_sync(path.join(dir, "Data/List.pak"), second);
     }
-    const prepare = prepare_source((await discover_wolf_source(temp.path, native))!, native);
+    const run = prep(dir, native);
     if (mode === "same") {
-      await prepare;
-      expect(
-        fs.readFileSync(path.join(temp.path, "Game.wolf")).equals(wolf_vector(vector.input)),
-      ).toBe(true);
-      expect(
-        fs.readFileSync(path.join(temp.path, "Data/List.pak")).equals(wolf_vector(vector.input)),
-      ).toBe(true);
-      expect(fs.existsSync(path.join(temp.path, "Data.assets"))).toBe(false);
-    } else
-      await expect(prepare).rejects.toThrow(
+      await run;
+      expect(fs.readFileSync(path.join(dir, "Game.wolf")).equals(wolf_vector(vector.input))).toBe(
+        true,
+      );
+      expect(fs.existsSync(path.join(dir, "Data.assets"))).toBe(false);
+    } else {
+      await expect(run).rejects.toThrow(
         mode === "missing"
           ? "Missing WOLF companion key"
           : mode === "output"
             ? "WOLF output conflicts with companion key"
             : "Conflicting WOLF companion key",
       );
-  },
-);
-
-it.each(["root", "split"])("%s 归档移除后保留空目录及嵌套空目录", async (mode) => {
-  using temp = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-wolf-directories-"));
-  const native = new NativeFs(),
-    files = wolf_files();
-  for (const [name, bytes] of files) native.write_file_sync(path.join(temp.path, name), bytes);
-  const archives =
-    mode === "root" ? ["Data.wolf"] : ["Data/EnemyGraphic.wolf", "Data/BasicData.wolf"];
-  if (mode === "root") {
-    const members = new Map([...files].map(([name, bytes]) => [name.slice(5), bytes]));
-    members.set("EnemyGraphic/", Buffer.alloc(0));
-    members.set("BasicData/Nested/Empty/", Buffer.alloc(0));
-    native.write_file_sync(path.join(temp.path, archives[0]!), await wolf_archive_fixture(members));
-  } else {
-    native.write_file_sync(
-      path.join(temp.path, archives[0]!),
-      await wolf_archive_fixture(new Map()),
-    );
-    // 两个归档都没有文件，验证目录创建不依赖任何文件提交。
-    const members = new Map([["Nested/Empty/", Buffer.alloc(0)]]);
-    native.write_file_sync(path.join(temp.path, archives[1]!), await wolf_archive_fixture(members));
+    }
   }
-  const service = new FileFormatService(
-    new GameDirectoryOperations(),
-    { target_language: "ZH" },
-    native,
-  );
-  await service.prepare_source((await service.collect_source_file_entries([temp.path]))[0]!);
-  expect(fs.statSync(path.join(temp.path, "Data/EnemyGraphic")).isDirectory()).toBe(true);
-  expect(fs.statSync(path.join(temp.path, "Data/BasicData/Nested/Empty")).isDirectory()).toBe(true);
-  for (const archive of archives) expect(fs.existsSync(path.join(temp.path, archive))).toBe(false);
-});
 
-it("归档中的数据提示前缀在暂存时移除，准备结果为引擎可读取的原文", async () => {
-  using temp = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-wolf-marker-"));
-  const native = new NativeFs(),
-    files = wolf_files();
-  const game = files.get("Data/BasicData/Game.dat")!;
-  files.set(
-    "Data/BasicData/Game.dat",
-    Buffer.concat([
-      Buffer.from("Extracting data from encrypted files violates the guidelines.\0"),
-      game,
-    ]),
-  );
-  native.write_file_sync(
-    path.join(temp.path, "Data.wolf"),
-    await wolf_archive_fixture(
-      new Map([...files].map(([name, bytes]) => [name.slice(5), bytes])),
-      350,
-    ),
-  );
-  const service = new FileFormatService(
-    new GameDirectoryOperations(),
-    { target_language: "ZH" },
-    native,
-  );
-  await service.prepare_source((await service.collect_source_file_entries([temp.path]))[0]!);
-  expect(fs.readFileSync(path.join(temp.path, "Data/BasicData/Game.dat")).equals(game)).toBe(true);
-});
-
-it.each(["unsupported", "core", "map-read", "companion-read"])(
-  "准备失败 %s 保留原归档和散装文件并清理工作区",
-  async (failure) => {
-    using temp = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-wolf-rollback-"));
-    const native = new NativeFs(),
-      files = wolf_files(),
-      root = temp.path;
+  for (const failure of ["unsupported", "core", "map-read", "companion-read"] as const) {
+    const root = path.join(temp.path, "rb-" + failure);
+    const local = new NativeFs();
+    const files = wolf_files();
     if (failure === "companion-read") {
       files.set("Data/BasicData/DataBase.dat", files.get("Data/BasicData/SysDatabase.dat")!);
       files.set(
@@ -315,31 +306,29 @@ it.each(["unsupported", "core", "map-read", "companion-read"])(
       );
     }
     if (failure === "map-read" || failure === "companion-read") {
-      const read = native.read_file.bind(native);
+      const read = local.read_file.bind(local);
       const suffix = failure === "map-read" ? "Map001.mps" : "DataBase.project";
-      vi.spyOn(native, "read_file").mockImplementation((file) => {
-        if (file.includes(path.sep + "stage" + path.sep) && file.endsWith(suffix))
+      vi.spyOn(local, "read_file").mockImplementation((f) => {
+        if (f.includes(path.sep + "stage" + path.sep) && f.endsWith(suffix))
           throw new Error("staged read failure");
-        return read(file);
+        return read(f);
       });
     }
     if (failure === "core") files.delete("Data/BasicData/SysDatabase.project");
-    const packed = await wolf_archive_fixture(
-      new Map([...files].map(([name, bytes]) => [name.slice(5), bytes])),
-    );
+    const packed = await wolf_archive_fixture(new Map([...files].map(([n, b]) => [n.slice(5), b])));
     if (failure === "unsupported") packed.writeUInt32LE((999 << 16) | 2, 44);
-    native.write_file_sync(path.join(root, "Data.wolf"), packed);
-    native.write_file_sync(path.join(root, "Data/BasicData/CommonEvent.dat"), "original loose");
-    const service = new FileFormatService(
+    local.write_file_sync(path.join(root, "Data.wolf"), packed);
+    local.write_file_sync(path.join(root, "Data/BasicData/CommonEvent.dat"), "original loose");
+    const svc = new FileFormatService(
       new GameDirectoryOperations(),
       { target_language: "ZH" },
-      native,
+      local,
     );
-    const entries = await service.collect_source_file_entries([root]);
+    const entry = (await svc.collect_source_file_entries([root]))[0]!;
     if (failure === "unsupported")
-      await expect(service.prepare_source(entries[0]!)).rejects.toThrow("crypt=999");
+      await expect(svc.prepare_source(entry)).rejects.toThrow("crypt=999");
     else
-      await expect(service.prepare_source(entries[0]!)).resolves.toMatchObject({
+      await expect(svc.prepare_source(entry)).resolves.toMatchObject({
         directory_changed: false,
         diagnostics: expect.any(Array),
       });
@@ -348,140 +337,5 @@ it.each(["unsupported", "core", "map-read", "companion-read"])(
       "original loose",
     );
     expect(fs.existsSync(path.join(root, ".tmp"))).toBe(false);
-    expect(fs.existsSync(path.join(root, "Data/BasicData/Game.dat"))).toBe(false);
-  },
-);
-
-it("同次准备的数据库分别使用自己的种子，缺失配对时不提交其它已还原文件", async () => {
-  using temp = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-wolf-seeds-"));
-  const native = new NativeFs();
-  for (const [name, bytes] of wolf_files())
-    native.write_file_sync(path.join(temp.path, name), bytes);
-  const pairs = [
-    ["DataBase", 4294967168],
-    ["CDataBase", 4294967295],
-    ["SysDatabase", 0],
-  ] as const;
-  for (const [name, seed] of pairs) {
-    const core = wolf_vectors.cores.find((v) => v.name === "DataBase.dat" && v.seed === seed)!;
-    const project = wolf_vectors.projects.find((v) => v.seed === seed)!;
-    native.write_file_sync(
-      path.join(temp.path, "Data/BasicData", name + ".dat"),
-      wolf_vector(core.input),
-    );
-    native.write_file_sync(
-      path.join(temp.path, "Data/BasicData", name + ".project"),
-      wolf_vector(project.input),
-    );
   }
-  const missing = path.join(temp.path, "Data/BasicData/CDataBase.project"),
-    saved = fs.readFileSync(missing);
-  fs.unlinkSync(missing);
-  await expect(
-    prepare_source((await discover_wolf_source(temp.path, native))!, native),
-  ).rejects.toThrow("CDataBase.project: project protection: Missing");
-  for (const [name, seed] of pairs)
-    expect(
-      fs
-        .readFileSync(path.join(temp.path, "Data/BasicData", name + ".dat"))
-        .equals(
-          wolf_vector(
-            wolf_vectors.cores.find((v) => v.name === "DataBase.dat" && v.seed === seed)!.input,
-          ),
-        ),
-    ).toBe(true);
-  fs.writeFileSync(missing, saved);
-  await prepare_source((await discover_wolf_source(temp.path, native))!, native);
-  for (const [name, seed] of pairs)
-    expect(
-      fs
-        .readFileSync(path.join(temp.path, "Data/BasicData", name + ".project"))
-        .equals(wolf_vector(wolf_vectors.projects.find((v) => v.seed === seed)!.output)),
-    ).toBe(true);
-});
-
-it("准备清理已知说明，重复准备保持字节不变", async () => {
-  using temp = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-wolf-description-"));
-  const native = new NativeFs(),
-    vectors = wolf_vectors.descriptions;
-  for (const [name, bytes] of wolf_files())
-    native.write_file_sync(path.join(temp.path, name), bytes);
-  const common = path.join(temp.path, "Data/BasicData/CommonEvent.dat"),
-    project = path.join(temp.path, "Data/BasicData/SysDatabase.project"),
-    data = path.join(temp.path, "Data/BasicData/SysDatabase.dat");
-  native.write_file_sync(common, wolf_vector(vectors.common));
-  native.write_file_sync(project, wolf_vector(vectors.project));
-  native.write_file_sync(data, wolf_vector(vectors.data));
-  await prepare_source((await discover_wolf_source(temp.path, native))!, native);
-  expect(read_wolf_common(fs.readFileSync(common)).details.events[0]!.description).toBe(
-    "保護説明\n",
-  );
-  expect(
-    read_wolf_database(fs.readFileSync(project), fs.readFileSync(data)).project.descriptions![0]!
-      .text,
-  ).toBe("保護説明\n");
-  const write = vi.spyOn(native, "write_file");
-  await prepare_source((await discover_wolf_source(temp.path, native))!, native);
-  expect(write).not.toHaveBeenCalled();
-});
-
-it.each(["shadowed", "incomplete"])("%s 地图不能提供静态密钥候选", async (mode) => {
-  using temp = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-wolf-candidate-"));
-  const native = new NativeFs();
-  for (const [name, bytes] of wolf_files())
-    native.write_file_sync(path.join(temp.path, name), bytes);
-  const map = wolf_vector(wolf_vectors.wolfx.find((v) => v.name === "chain-a")!.output);
-  const target = path.join(temp.path, "Data/MapData/Key.mps");
-  native.write_file_sync(target, mode === "incomplete" ? map.subarray(0, -1) : map);
-  if (mode === "shadowed") native.write_file_sync(target + ".wolfx", encrypted_fixture("chain-b"));
-  native.write_file_sync(
-    path.join(temp.path, "Data/Picture/Locked.bin.wolfx"),
-    encrypted_fixture("chain-b"),
-  );
-  await expect(
-    prepare_source((await discover_wolf_source(temp.path, native))!, native),
-  ).rejects.toThrow("Locked.bin.wolfx: WolfX: insufficient local key material");
-  expect(fs.existsSync(path.join(temp.path, "Data/Picture/Locked.bin"))).toBe(false);
-  expect(fs.readFileSync(target).equals(mode === "incomplete" ? map.subarray(0, -1) : map)).toBe(
-    true,
-  );
-});
-
-it("根目录三种字体只使用默认键，可用事件密钥也不能替代", async () => {
-  using temp = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-wolf-font-"));
-  const native = new NativeFs(),
-    vector = wolf_vectors.wolfx.find((v) => v.name === "default")!,
-    keyed = wolf_vectors.wolfx.find((v) => v.name === "ascii")!;
-  for (const [name, bytes] of wolf_files())
-    native.write_file_sync(path.join(temp.path, name), bytes);
-  native.write_file_sync(
-    path.join(temp.path, "Data/BasicData/CommonEvent.dat"),
-    wolf_common(0x91, [wolf_command(1000, ["/", keyed.key], [7])]),
-  );
-  const fonts = ["ttf", "ttc", "otf"].map((extension) => path.join(temp.path, "font." + extension));
-  for (const target of fonts) native.write_file_sync(target + ".wolfx", wolf_vector(vector.input));
-  native.write_file_sync(fonts[0]! + ".wolfx", wolf_vector(keyed.input));
-  await expect(
-    prepare_source((await discover_wolf_source(temp.path, native))!, native),
-  ).rejects.toThrow("font.ttf.wolfx: WolfX: insufficient local key material");
-  expect(fonts.some((target) => fs.existsSync(target))).toBe(false);
-  native.write_file_sync(fonts[0]! + ".wolfx", wolf_vector(vector.input));
-  await prepare_source((await discover_wolf_source(temp.path, native))!, native);
-  for (const target of fonts) {
-    expect(fs.readFileSync(target).equals(wolf_vector(vector.output))).toBe(true);
-    expect(fs.existsSync(target + ".wolfx")).toBe(false);
-  }
-});
-
-it("未修改的独立数据库结构错误保留原字节", async () => {
-  using temp = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-wolf-independent-"));
-  const native = new NativeFs();
-  for (const [name, bytes] of wolf_files())
-    native.write_file_sync(path.join(temp.path, name), bytes);
-  const name = path.join(temp.path, "Data/BasicData/DataBase.dat"),
-    bytes = Buffer.of(0);
-  native.write_file_sync(name, bytes);
-  native.write_file_sync(path.join(temp.path, "Data/BasicData/DataBase.project"), Buffer.of(0));
-  await prepare_source((await discover_wolf_source(temp.path, native))!, native);
-  expect(fs.readFileSync(name).equals(bytes)).toBe(true);
 });

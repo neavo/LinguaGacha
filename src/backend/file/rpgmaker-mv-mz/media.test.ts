@@ -1,51 +1,44 @@
-import { encrypted_media, MEDIA_KEY } from "../../../test/media-fixture";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { expect, it } from "vitest";
 import { NativeFs } from "../../../native/native-fs";
+import { encrypted_media, MEDIA_KEY } from "../../../test/media-fixture";
 import { BINARY_IO_CHUNK_BYTES } from "../shared/binary";
 import { decrypt_media } from "./media";
 
-it("固定向量只还原载荷前十六字节，其余字节原样保留", async () => {
-  using temp = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-media-vector-"));
-  const source = path.join(temp.path, "asset.png_"),
-    target = path.join(temp.path, "asset.png");
-  fs.writeFileSync(
-    source,
-    Buffer.from("5250474d560000000003010000000000" + "ffc9ddd344452c31c1dfaabacdddeefe00", "hex"),
-  );
-  await decrypt_media(source, target, MEDIA_KEY, new NativeFs());
-  expect(fs.readFileSync(target).toString("hex")).toBe("ffd8ffe000104a46494600010100000100");
-});
-
-it.each([
-  [0, "png"],
-  [1, "ogg"],
-  [15, "m4a"],
-  [16, "png"],
-  [17, "ogg"],
-  [BINARY_IO_CHUNK_BYTES + 17, "m4a"],
-])("%i 字节载荷输出为 .%s 时按原字节还原，不受扩展名约束", async (length, extension) => {
+it("固定向量、多边界长度载荷解密完整，无效密钥/头部/截断在建文件前拒绝", async () => {
   using temp = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-media-"));
-  const plain = Buffer.from(Array.from({ length }, (_, index) => (index * 37 + 11) & 255));
-  const source = path.join(temp.path, "encrypted"),
-    target = path.join(temp.path, "asset." + extension);
-  fs.writeFileSync(source, encrypted_media(plain));
-  await decrypt_media(source, target, MEDIA_KEY, new NativeFs());
-  expect(fs.readFileSync(target).equals(plain)).toBe(true);
-});
+  const native = new NativeFs();
 
-it.each(["key", "header", "truncated"])("无效 %s 在创建输出前失败", async (kind) => {
-  using temp = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-media-bad-"));
-  let bytes = encrypted_media(Buffer.alloc(16));
-  if (kind === "truncated") bytes = bytes.subarray(0, 15);
-  if (kind === "header") bytes[0] = 0;
-  const source = path.join(temp.path, "asset.png_"),
-    target = path.join(temp.path, "asset.png");
-  fs.writeFileSync(source, bytes);
-  await expect(
-    decrypt_media(source, target, kind === "key" ? "bad" : MEDIA_KEY, new NativeFs()),
-  ).rejects.toThrow();
-  expect(fs.existsSync(target)).toBe(false);
+  const vec_src = path.join(temp.path, "vec.png_");
+  const vec_dst = path.join(temp.path, "vec.png");
+  fs.writeFileSync(
+    vec_src,
+    Buffer.from("5250474d560000000003010000000000ffc9ddd344452c31c1dfaabacdddeefe00", "hex"),
+  );
+  await decrypt_media(vec_src, vec_dst, MEDIA_KEY, native);
+  expect(fs.readFileSync(vec_dst).toString("hex")).toBe("ffd8ffe000104a46494600010100000100");
+
+  for (const length of [0, 1, 15, 16, 17, BINARY_IO_CHUNK_BYTES + 17]) {
+    const plain = Buffer.from(Array.from({ length }, (_, i) => (i * 37 + 11) & 255));
+    const src = path.join(temp.path, `enc-${length}`);
+    const dst = path.join(temp.path, `out-${length}.bin`);
+    fs.writeFileSync(src, encrypted_media(plain));
+    await decrypt_media(src, dst, MEDIA_KEY, native);
+    expect(fs.readFileSync(dst).equals(plain)).toBe(true);
+  }
+
+  for (const kind of ["key", "header", "truncated"] as const) {
+    let bytes = encrypted_media(Buffer.alloc(16));
+    if (kind === "truncated") bytes = bytes.subarray(0, 15);
+    if (kind === "header") bytes[0] = 0;
+    const src = path.join(temp.path, `bad-${kind}.png_`);
+    const dst = path.join(temp.path, `bad-${kind}.png`);
+    fs.writeFileSync(src, bytes);
+    await expect(
+      decrypt_media(src, dst, kind === "key" ? "bad" : MEDIA_KEY, native),
+    ).rejects.toThrow();
+    expect(fs.existsSync(dst)).toBe(false);
+  }
 });

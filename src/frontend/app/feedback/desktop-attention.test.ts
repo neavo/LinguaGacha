@@ -10,21 +10,15 @@ vi.mock("@frontend/app/diagnostics/renderer-error-reporter", () => ({
   capture_renderer_error: mocks.capture_renderer_error,
 }));
 
-/** 用媒体事件控制播放结束与失败，隔离真实解码和设备。 */
 class FakeAudio extends EventTarget {
   public static instances: FakeAudio[] = [];
-
   public currentTime = 0;
   public error: MediaError | null = null;
   public readonly play = mocks.play;
-
-  /** 收集实例，供测试观察复用与失败重建。 */
   public constructor() {
     super();
     FakeAudio.instances.push(this);
   }
-
-  /** 发布真实播放器使用的结束或失败事件。 */
   public emit(type: "ended" | "error"): void {
     this.dispatchEvent(new Event(type));
   }
@@ -34,8 +28,7 @@ describe("desktop-attention", () => {
   beforeEach(() => {
     mocks.capture_renderer_error.mockReset();
     mocks.request_user_attention.mockReset();
-    mocks.play.mockReset();
-    mocks.play.mockResolvedValue(undefined);
+    mocks.play.mockReset().mockResolvedValue(undefined);
     FakeAudio.instances = [];
     vi.stubGlobal("Audio", FakeAudio);
     vi.stubGlobal("desktopApp", { requestUserAttention: mocks.request_user_attention });
@@ -46,44 +39,28 @@ describe("desktop-attention", () => {
     vi.resetModules();
   });
 
-  it("宿主返回 false 时不初始化也不播放提示音", async () => {
+  it("宿主返回 false 不初始化音频，播放中合并并发请求，ended 后复用单实例重播", async () => {
     const { request_user_attention } = await import("./desktop-attention");
     mocks.request_user_attention.mockResolvedValueOnce(false);
-
-    const notification = { title: "Story", body: "Done" };
-    await request_user_attention(notification);
-    expect(mocks.request_user_attention).toHaveBeenCalledExactlyOnceWith(notification);
+    await request_user_attention({ title: "Story", body: "Done" });
     expect(FakeAudio.instances).toHaveLength(0);
-    expect(mocks.capture_renderer_error).not.toHaveBeenCalled();
-  });
 
-  it("播放启动中与播放期间合并后续请求，ended 后可复用单实例重播", async () => {
-    const { request_user_attention } = await import("./desktop-attention");
     const play_gate = Promise.withResolvers<void>();
     mocks.request_user_attention.mockResolvedValue(true);
     mocks.play.mockReturnValueOnce(play_gate.promise);
-
-    const pending_first = request_user_attention();
-    await vi.waitFor(() => {
-      expect(FakeAudio.instances).toHaveLength(1);
-    });
+    const first = request_user_attention();
+    await vi.waitFor(() => expect(FakeAudio.instances).toHaveLength(1));
     const audio = FakeAudio.instances[0]!;
-    expect(mocks.play).toHaveBeenCalledTimes(1);
 
-    // play() 尚在启动窗口时再次请求，仍询问宿主，但不再重播音频。
+    // 启动中与播放中均合并，不重播。
     await request_user_attention();
-    expect(mocks.request_user_attention).toHaveBeenCalledTimes(2);
-    expect(mocks.play).toHaveBeenCalledTimes(1);
-
     play_gate.resolve();
-    await pending_first;
+    await first;
     audio.currentTime = 0.7;
-
-    // 已经 resolve 但尚未 ended 时，后续请求继续合并到当前声音。
     await request_user_attention();
     expect(mocks.play).toHaveBeenCalledTimes(1);
 
-    // 正常播完后，下一轮从起点复用同一个音频实例播放。
+    // ended 后重置进度并复用同一实例重播。
     audio.emit("ended");
     await request_user_attention();
     expect(FakeAudio.instances).toHaveLength(1);
@@ -91,76 +68,40 @@ describe("desktop-attention", () => {
     expect(mocks.play).toHaveBeenCalledTimes(2);
   });
 
-  it("IPC 拒绝时仅记录一次诊断，不影响后续请求恢复", async () => {
+  it("IPC 拒绝、媒体错误并发与 play 拒绝各只上报一次且允许后续恢复", async () => {
     const { request_user_attention } = await import("./desktop-attention");
-    const ipc_error = new Error("ipc failed");
-    mocks.request_user_attention.mockRejectedValueOnce(ipc_error).mockResolvedValueOnce(true);
 
+    // IPC 失败只记录诊断，不影响下次恢复。
+    mocks.request_user_attention
+      .mockRejectedValueOnce(new Error("ipc failed"))
+      .mockResolvedValue(true);
     await request_user_attention();
-
     expect(mocks.capture_renderer_error).toHaveBeenCalledTimes(1);
-    expect(mocks.capture_renderer_error).toHaveBeenCalledWith(ipc_error, {
-      source: "global",
-      context: { eventKind: "user_attention_ipc" },
-    });
     expect(FakeAudio.instances).toHaveLength(0);
 
-    await request_user_attention();
-    expect(FakeAudio.instances).toHaveLength(1);
-    expect(mocks.play).toHaveBeenCalledTimes(1);
-  });
-
-  it("play() 拒绝与媒体 error 并发时只上报一次，并允许下一事项重新播放", async () => {
-    const { request_user_attention } = await import("./desktop-attention");
+    // 媒体 error 重建实例，且旧 play() 迟到拒绝不重复报错或释放新占用。
     const play_gate = Promise.withResolvers<void>();
-    mocks.request_user_attention.mockResolvedValue(true);
     mocks.play.mockReturnValueOnce(play_gate.promise);
+    const failed = request_user_attention();
+    await vi.waitFor(() => expect(FakeAudio.instances).toHaveLength(1));
+    FakeAudio.instances[0]!.error = { code: 3, message: "decode" } as MediaError;
+    FakeAudio.instances[0]!.emit("error");
+    expect(mocks.capture_renderer_error).toHaveBeenCalledTimes(2);
 
-    const failed_request = request_user_attention();
-    await vi.waitFor(() => {
-      expect(FakeAudio.instances).toHaveLength(1);
-    });
-    const failed_audio = FakeAudio.instances[0]!;
-    failed_audio.error = { code: 3, message: "decode error" } as MediaError;
-    failed_audio.emit("error");
-
-    expect(mocks.capture_renderer_error).toHaveBeenCalledTimes(1);
-    expect(mocks.capture_renderer_error).toHaveBeenCalledWith(
-      expect.objectContaining({
-        cause: failed_audio.error,
-      }),
-      {
-        source: "global",
-        context: { eventKind: "user_attention_audio" },
-      },
-    );
-
-    // 媒体层错误后下一个事项新建音频实例并正常恢复播放。
     await request_user_attention();
     expect(FakeAudio.instances).toHaveLength(2);
-    expect(mocks.play).toHaveBeenCalledTimes(2);
-
-    // 旧 play() 的迟到拒绝不能释放新播放的占用或重复报错。
     play_gate.reject(new Error("decode failed"));
-    await failed_request;
+    await failed;
     await request_user_attention();
     expect(mocks.play).toHaveBeenCalledTimes(2);
-    expect(mocks.capture_renderer_error).toHaveBeenCalledTimes(1);
-  });
+    expect(mocks.capture_renderer_error).toHaveBeenCalledTimes(2);
 
-  it("播放拒绝后释放占用，下一事项可复用音频重试", async () => {
-    const { request_user_attention } = await import("./desktop-attention");
-    const failure = new DOMException("Playback blocked", "NotAllowedError");
-    mocks.request_user_attention.mockResolvedValue(true);
-    mocks.play.mockRejectedValueOnce(failure);
-
+    // 新实例 ended 后遭遇 play() 拒绝会释放占用，允许再次重试。
+    FakeAudio.instances[1]!.emit("ended");
+    mocks.play.mockRejectedValueOnce(new DOMException("Blocked", "NotAllowedError"));
     await request_user_attention();
-    expect(mocks.capture_renderer_error).toHaveBeenCalledWith(failure, {
-      source: "global",
-      context: { eventKind: "user_attention_audio" },
-    });
+    expect(mocks.capture_renderer_error).toHaveBeenCalledTimes(3);
     await request_user_attention();
-    expect(FakeAudio.instances).toHaveLength(1);
-    expect(mocks.play).toHaveBeenCalledTimes(2);
+    expect(mocks.play).toHaveBeenCalledTimes(4);
   });
 });

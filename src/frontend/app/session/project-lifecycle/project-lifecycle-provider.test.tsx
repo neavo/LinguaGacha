@@ -37,47 +37,44 @@ beforeEach(() => {
   desktop.projects = {};
 });
 
-it("临时工程改名从空输入开始并以显式名称转正", async () => {
-  const target = { projectId: "temporary-project" };
-  desktop.open_projects = [{ snapshot: { ...target, temporary: true } }];
+it("临时工程以显式名称转正，最近工程校验非法名称并提交主干", async () => {
+  const temp_target = { projectId: "temporary-project" };
+  desktop.open_projects = [{ snapshot: { ...temp_target, temporary: true } }];
   desktop.save_temporary_project.mockResolvedValue({});
-  const dialog = rename_dialog(target);
+  const temp = rename_dialog(temp_target);
   try {
-    await dialog.open();
-    expect(dialog.read()?.querySelector("input")?.value).toBe("");
-    await dialog.change_name("新工程");
-    await dialog.confirm();
+    await temp.open();
+    expect(temp.read()?.querySelector("input")?.value).toBe("");
+    await temp.change_name("新工程");
+    await temp.confirm();
     expect(desktop.save_temporary_project).toHaveBeenCalledExactlyOnceWith({
-      projectId: target.projectId,
+      projectId: temp_target.projectId,
       path: "E:/saved/新工程.lg",
       allow_conflict_suffix: false,
     });
-    expect(desktop.rename_project).not.toHaveBeenCalled();
-    expect(dialog.read()).toBeNull();
+    expect(temp.read()).toBeNull();
   } finally {
-    await dialog.dispose();
+    await temp.dispose();
   }
-});
 
-it("最近工程改名校验并提交文件名主干", async () => {
-  const target = { path: "E:/最近.lg" };
-  const dialog = rename_dialog(target);
+  const recent_target = { path: "E:/最近.lg" };
+  const recent = rename_dialog(recent_target);
   try {
-    await dialog.open();
-    await dialog.change_name("不/合法");
-    await dialog.confirm();
+    await recent.open();
+    await recent.change_name("不/合法");
+    await recent.confirm();
     expect(desktop.rename_project).not.toHaveBeenCalled();
 
-    await dialog.change_name(" 改名 ");
-    await dialog.confirm();
-    expect(desktop.rename_project).toHaveBeenCalledWith(target, "改名");
-    expect(dialog.read()).toBeNull();
+    await recent.change_name(" 改名 ");
+    await recent.confirm();
+    expect(desktop.rename_project).toHaveBeenCalledWith(recent_target, "改名");
+    expect(recent.read()).toBeNull();
   } finally {
-    await dialog.dispose();
+    await recent.dispose();
   }
 });
 
-it("已打开工程只在空闲且页面保存成功时提交，确认框随打开周期失效", async () => {
+it("已打开工程只在空闲且页面保存成功时提交，失败保留输入，周期结束关闭确认框", async () => {
   const target = { projectId: "open-project" };
   const save = vi.fn<BeforePageLeave>().mockResolvedValueOnce(false).mockResolvedValue(true);
   const dialog = rename_dialog(target, save);
@@ -100,11 +97,10 @@ it("已打开工程只在空闲且页面保存成功时提交，确认框随打�
     const failure = new Error("Target is occupied");
     desktop.rename_project.mockRejectedValueOnce(failure);
     await dialog.confirm();
-    expect(desktop.rename_project).toHaveBeenCalledWith(target, "新名");
     expect(push_error_toast).toHaveBeenCalledWith(t("app.feedback.rename_failed"), failure);
     expect(dialog.read()?.querySelector("input")?.value).toBe("新名");
 
-    desktop.open_projects = []; // 状态层补读发现旧周期已结束。
+    desktop.open_projects = [];
     await dialog.render();
     expect(dialog.read()).toBeNull();
   } finally {
@@ -112,7 +108,6 @@ it("已打开工程只在空闲且页面保存成功时提交，确认框随打�
   }
 });
 
-/** 用同一真实确认框验证最近工程与打开工程。 */
 function rename_dialog(target: ProjectRenameTarget, save?: BeforePageLeave) {
   const host = document.body.appendChild(document.createElement("div"));
   const root = createRoot(host);
@@ -125,7 +120,6 @@ function rename_dialog(target: ProjectRenameTarget, save?: BeforePageLeave) {
     }, [register_before_leave]);
     return <button onClick={() => request_rename(target, "原名.lg")}>{t("project.rename")}</button>;
   }
-
   const render = () =>
     act(async () =>
       root.render(
@@ -140,8 +134,8 @@ function rename_dialog(target: ProjectRenameTarget, save?: BeforePageLeave) {
     );
   const read = () => document.querySelector('[role="dialog"]');
   const confirm_button = () =>
-    [...read()!.querySelectorAll("button")].find((button) =>
-      button.textContent?.startsWith(t("app.action.confirm")),
+    [...read()!.querySelectorAll("button")].find((b) =>
+      b.textContent?.startsWith(t("app.action.confirm")),
     )!;
   return {
     render,

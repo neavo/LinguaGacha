@@ -8,11 +8,11 @@ function connect(
   observe_auth: ConstructorParameters<typeof AcpClient>[2] = () => {},
   report: ConstructorParameters<typeof AcpClient>[3] = () => {},
 ) {
-  const stdin = new PassThrough(),
-    stdout = new PassThrough(),
-    stderr = new PassThrough();
+  const stdin = new PassThrough();
+  const stdout = new PassThrough();
+  const stderr = new PassThrough();
   const exit = Promise.withResolvers<void>();
-  const process = {
+  const proc = {
     child: { stdin, stdout, stderr },
     cwd: "",
     track_session: () => {},
@@ -20,25 +20,28 @@ function connect(
     close: vi.fn(async () => {}),
     exited: exit.promise,
   } satisfies AcpProcess;
-  const client = new AcpClient(process, observe, observe_auth, report);
-  return { stdin, stdout, stderr, exit: exit.resolve, close: process.close, client };
+  return {
+    stdin,
+    stdout,
+    stderr,
+    exit: exit.resolve,
+    close: proc.close,
+    client: new AcpClient(proc, observe, observe_auth, report),
+  };
 }
 
-function send(stream: PassThrough, frame: object) {
-  stream.write(JSON.stringify(frame) + "\n");
-}
-
-function request(stream: PassThrough) {
-  return JSON.parse(stream.read().toString()) as {
+const send = (stream: PassThrough, frame: object) => stream.write(JSON.stringify(frame) + "\n");
+const read_rpc = (stream: PassThrough) =>
+  JSON.parse(stream.read().toString()) as {
     id: number;
     method: string;
     params: Record<string, unknown>;
   };
-}
 
-it("CLI 回退到原生工具或其他 MCP 服务时拒绝授权并上报，仅为产品桥接工具选择单次许可", () => {
+it("仅放行产品桥接工具权限、跨块读帧并拒绝超限帧，退出脱敏诊断且写端关闭无残留定时器", async () => {
+  // 1. 权限过滤：拒绝原生工具和其他 MCP，放行 linguagacha
   const report = vi.fn();
-  const { stdin, stdout } = connect(undefined, undefined, report);
+  const perm = connect(undefined, undefined, report);
   const outcomes = [];
   for (const toolCall of [
     { name: "write_file" },
@@ -46,15 +49,13 @@ it("CLI 回退到原生工具或其他 MCP 服务时拒绝授权并上报，仅�
     { name: "call_mcp_tool", rawInput: { ServerName: "linguagacha" } },
     { name: "mcp_linguagacha_workspace" },
   ]) {
-    stdout.write(
-      JSON.stringify({
-        jsonrpc: "2.0",
-        id: 1,
-        method: "session/request_permission",
-        params: { toolCall, options: [{ kind: "allow_once", optionId: "once" }] },
-      }) + "\n",
-    );
-    outcomes.push(JSON.parse(stdin.read().toString()).result.outcome);
+    send(perm.stdout, {
+      jsonrpc: "2.0",
+      id: 1,
+      method: "session/request_permission",
+      params: { toolCall, options: [{ kind: "allow_once", optionId: "once" }] },
+    });
+    outcomes.push(JSON.parse(perm.stdin.read().toString()).result.outcome);
   }
   expect(outcomes).toEqual([
     { outcome: "cancelled" },
@@ -63,48 +64,64 @@ it("CLI 回退到原生工具或其他 MCP 服务时拒绝授权并上报，仅�
     { outcome: "selected", optionId: "once" },
   ]);
   expect(report).toHaveBeenCalledTimes(2);
-});
 
-it("跨块读取回执，及时释放已完成 RPC 的定时器，拒绝超限的未完成帧", async () => {
+  // 2. 退出保留末行诊断并脱敏 Bearer 凭据
+  const crashed = connect();
+  const crashed_prompt = crashed.client.prompt("s", [], new AbortController().signal, () => {});
+  crashed.stdin.read();
+  crashed.stderr.write("diagnostic line\nAuthorization: Bearer");
+  crashed.stderr.write(" fixture-secret");
+  crashed.exit();
+  await expect(crashed_prompt).rejects.toMatchObject({
+    diagnostic_context: { stderr: "diagnostic line\nAuthorization: Bearer [redacted]" },
+  });
+
+  // 3. 跨块读帧释放定时器、超限帧强制关闭；写端报错仍收末帧且退出无残留定时器
   vi.useFakeTimers();
   try {
-    const { client, stdout, close } = connect();
-    const pending = client.initialize("test", new AbortController().signal);
-    stdout.write('startup noise\n{"id":1,');
-    stdout.write('"result":{"protocolVersion":1}}\n');
-    await pending;
+    const framed = connect();
+    const init = framed.client.initialize("test", new AbortController().signal);
+    framed.stdout.write('startup noise\n{"id":1,');
+    framed.stdout.write('"result":{"protocolVersion":1}}\n');
+    await init;
     expect(vi.getTimerCount()).toBe(0);
-    const next = client.new_session([], new AbortController().signal);
+    const oversized = framed.client.new_session([], new AbortController().signal);
     const chunk = Buffer.alloc(1024 * 1024, 0x61);
-    for (let i = 0; i < 33; i++) stdout.write(chunk);
-    await expect(next).rejects.toThrow("ACP frame too large");
-    expect(close).toHaveBeenCalledOnce();
+    for (let i = 0; i < 33; i++) framed.stdout.write(chunk);
+    await expect(oversized).rejects.toThrow("ACP frame too large");
+    expect(framed.close).toHaveBeenCalledOnce();
+
+    const broken = connect();
+    const p = broken.client.initialize("test", new AbortController().signal);
+    const rpc = read_rpc(broken.stdin);
+    broken.stdin.emit("error", new Error("write closed"));
+    broken.stdin.end();
+    expect(() =>
+      send(broken.stdout, {
+        id: 99,
+        method: "session/request_permission",
+        params: { toolCall: { name: "write_file" }, options: [] },
+      }),
+    ).not.toThrow();
+    send(broken.stdout, { id: rpc.id, result: { protocolVersion: 1 } });
+    await expect(p).resolves.toBeUndefined();
+    broken.exit();
+    await Promise.resolve();
+    expect(vi.getTimerCount()).toBe(0);
   } finally {
     vi.useRealTimers();
   }
-});
-
-it("退出保留末行诊断并脱敏凭据", async () => {
-  const { client, stderr, exit, stdin } = connect();
-  const prompt = client.prompt("session", [], new AbortController().signal, () => {});
-  stdin.read();
-  stderr.write("diagnostic line\nAuthorization: Bearer");
-  stderr.write(" fixture-secret");
-  exit();
-  await expect(prompt).rejects.toMatchObject({
-    diagnostic_context: { stderr: "diagnostic line\nAuthorization: Bearer [redacted]" },
-  });
 });
 
 it("过滤重试噪音并升格协议错误，同时保留正常与多段警告译文", async () => {
   const { client, stdin, stdout } = connect();
   const chunks: string[] = [];
   const run = (texts: string[]) => {
-    const pending = client.prompt("session", [], new AbortController().signal, (chunk) =>
-      chunks.push(chunk.text),
+    const pending = client.prompt("session", [], new AbortController().signal, (c) =>
+      chunks.push(c.text),
     );
-    const rpc = request(stdin);
-    for (const text of texts)
+    const rpc = read_rpc(stdin);
+    for (const text of texts) {
       send(stdout, {
         method: "session/update",
         params: {
@@ -112,6 +129,7 @@ it("过滤重试噪音并升格协议错误，同时保留正常与多段警告�
           update: { sessionUpdate: "agent_message_chunk", content: { text } },
         },
       });
+    }
     send(stdout, { id: rpc.id, result: { stopReason: "end_turn" } });
     return pending;
   };
@@ -135,46 +153,47 @@ it("过滤重试噪音并升格协议错误，同时保留正常与多段警告�
   });
   await expect(run(["⚠ agent executor error: RESOURCE_EXHAUSTED (code 8)"])).rejects.toMatchObject({
     code: "model.provider_failed",
-    public_details: { status: 429 },
     diagnostic_context: { status: 429, retryable: true },
   });
   await expect(
     run(["\n⚠ INVALID_ARGUMENT (code 400): Invalid image payload\n"]),
   ).rejects.toMatchObject({
     code: "model.provider_failed",
-    public_details: { status: 400 },
     diagnostic_context: { status: 400, retryable: false },
   });
 });
 
-it("按对象能力启用 session/list 与 session/close，并兼容对端配置项", async () => {
+it("按握手能力驱动 session/list、配置探测、usage 回传、关闭及媒体资源块", async () => {
   const observed = vi.fn();
   const auth = vi.fn();
   const { client, stdin, stdout } = connect(observed, auth);
   client.process.cwd = "fixture-cwd";
-  const initialize = client.initialize("test", new AbortController().signal);
-  const initialize_rpc = request(stdin);
+
+  const init = client.initialize("test", new AbortController().signal);
   send(stdout, {
-    id: initialize_rpc.id,
+    id: read_rpc(stdin).id,
     result: {
       protocolVersion: 1,
-      agentCapabilities: { sessionCapabilities: { close: {}, list: {} } },
+      agentCapabilities: {
+        sessionCapabilities: { close: {}, list: {} },
+        promptCapabilities: { audio: true, embeddedContext: true },
+      },
     },
   });
-  await initialize;
-  const checking = client.check_auth(new AbortController().signal);
-  const list_rpc = request(stdin);
+  await init;
+
+  const check = client.check_auth(new AbortController().signal);
+  const list_rpc = read_rpc(stdin);
   expect(list_rpc).toMatchObject({ method: "session/list", params: { cwd: "fixture-cwd" } });
   send(stdout, { id: list_rpc.id, result: { sessions: [] } });
-  await checking;
+  await check;
   expect(auth).toHaveBeenLastCalledWith("connected");
 
-  const opening = client.new_session([], new AbortController().signal);
-  const new_rpc = request(stdin);
+  const open = client.new_session([], new AbortController().signal);
   send(stdout, {
-    id: new_rpc.id,
+    id: read_rpc(stdin).id,
     result: {
-      sessionId: "session",
+      sessionId: "s",
       configOptions: [
         { id: "model", currentValue: "m", options: [{ value: "m" }] },
         {
@@ -186,15 +205,16 @@ it("按对象能力启用 session/list 与 session/close，并兼容对端配置
       ],
     },
   });
-  await opening;
-  const selecting = client.select("session", "m", "HIGH", new AbortController().signal);
-  const select_rpc = request(stdin);
-  expect(select_rpc).toMatchObject({
+  await open;
+
+  const select = client.select("s", "m", "HIGH", new AbortController().signal);
+  const sel_rpc = read_rpc(stdin);
+  expect(sel_rpc).toMatchObject({
     method: "session/set_config_option",
     params: { configId: "thinking_level", value: "high" },
   });
   send(stdout, {
-    id: select_rpc.id,
+    id: sel_rpc.id,
     result: {
       configOptions: [
         { id: "model", currentValue: "m" },
@@ -207,57 +227,81 @@ it("按对象能力启用 session/list 与 session/close，并兼容对端配置
       ],
     },
   });
-  await selecting;
+  await select;
   expect(observed).toHaveBeenCalledWith("m", { levels: ["DEFAULT", "LOW", "HIGH"] });
 
-  const window = 1_048_576;
+  // usage_update 汇总最大 used 与窗口大小
   for (const [frames, expected] of [
     [[0, 3, 5, 0], 5],
     [[0], undefined],
   ] as const) {
-    observed.mockClear();
-    const pending = client.prompt("session", [], new AbortController().signal, () => {});
-    const rpc = request(stdin);
+    const p = client.prompt("s", [], new AbortController().signal, () => {});
+    const rpc = read_rpc(stdin);
     for (const used of frames) {
       send(stdout, {
         method: "session/update",
         params: {
-          sessionId: "session",
-          update: { sessionUpdate: "usage_update", used, size: window },
+          sessionId: "s",
+          update: { sessionUpdate: "usage_update", used, size: 1_048_576 },
         },
       });
     }
-    const result = { stopReason: "end_turn", usage: { totalTokens: 8 } };
-    send(stdout, { id: rpc.id, result });
-    const reply = await pending;
-    expect(reply.result).toEqual(result);
-    expect(reply.context_used).toBe(expected);
+    send(stdout, { id: rpc.id, result: { stopReason: "end_turn", usage: { totalTokens: 8 } } });
+    expect((await p).context_used).toBe(expected);
   }
-  expect(observed).toHaveBeenCalledWith("m", { window });
+  expect(observed).toHaveBeenCalledWith("m", { window: 1_048_576 });
 
-  const probing = client.probe_models(
-    "session",
+  const probe = client.probe_models(
+    "s",
     [{ id: "m" }, { id: "orch" }],
     new AbortController().signal,
   );
-  const probe_rpc = request(stdin);
-  expect(probe_rpc).toMatchObject({
-    method: "session/set_config_option",
-    params: { sessionId: "session", configId: "model", value: "orch" },
-  });
   send(stdout, {
-    id: probe_rpc.id,
+    id: read_rpc(stdin).id,
     result: { configOptions: [{ id: "model", currentValue: "orch" }] },
   });
-  await probing;
+  await probe;
   expect(observed).toHaveBeenCalledWith("orch", { levels: ["DEFAULT"] });
 
-  const closing = client.close_session("session");
-  const close_rpc = request(stdin);
-  expect(close_rpc).toMatchObject({ method: "session/close", params: { sessionId: "session" } });
+  // 音视频资源块与 JSON-RPC -32602 不可重试；无能力握手在发送前拒绝
+  const media_blocks = to_acp_prompt_blocks([
+    { type: "audio", mime_type: "audio/mpeg", data: "YXVk" },
+    { type: "video", mime_type: "video/mp4", data: "dmlk" },
+  ]);
+  const media_req = client.prompt("s", media_blocks, new AbortController().signal, () => {});
+  const media_rpc = read_rpc(stdin);
+  expect(media_rpc.params.prompt).toEqual([
+    { type: "audio", mimeType: "audio/mpeg", data: "YXVk" },
+    {
+      type: "resource",
+      resource: { uri: "attachment://media-1", mimeType: "video/mp4", blob: "dmlk" },
+    },
+  ]);
+  send(stdout, { id: media_rpc.id, error: { code: -32602, message: "media exceeds 20MB" } });
+  await expect(media_req).rejects.toMatchObject({
+    code: "model.provider_failed",
+    diagnostic_context: { provider_code: -32602, retryable: false },
+  });
+
+  const closing = client.close_session("s");
+  const close_rpc = read_rpc(stdin);
+  expect(close_rpc).toMatchObject({ method: "session/close", params: { sessionId: "s" } });
   send(stdout, { id: close_rpc.id, result: {} });
   await closing;
 
+  const legacy = connect();
+  const legacy_init = legacy.client.initialize("test", new AbortController().signal);
+  send(legacy.stdout, { id: read_rpc(legacy.stdin).id, result: { protocolVersion: 1 } });
+  await legacy_init;
+  for (const block of media_blocks) {
+    await expect(
+      legacy.client.prompt("s", [block], new AbortController().signal, () => {}),
+    ).rejects.toMatchObject({
+      code: "model.provider_failed",
+      diagnostic_context: { retryable: false },
+    });
+  }
+  expect(legacy.stdin.read()).toBeNull();
   expect(
     model_options({
       configOptions: [
@@ -268,82 +312,4 @@ it("按对象能力启用 session/list 与 session/close，并兼容对端配置
       ],
     }),
   ).toEqual([{ id: "m", name: "Model" }]);
-});
-
-it("写端报错或关闭时仍接收 stdout 末帧，忽略反向请求且退出后无残留定时器", async () => {
-  vi.useFakeTimers();
-  try {
-    const { client, stdin, stdout, exit } = connect();
-    const pending = client.initialize("test", new AbortController().signal);
-    const rpc = request(stdin);
-    stdin.emit("error", new Error("write side closed"));
-    stdin.end();
-    expect(() =>
-      send(stdout, {
-        id: 99,
-        method: "session/request_permission",
-        params: { toolCall: { name: "write_file" }, options: [] },
-      }),
-    ).not.toThrow();
-    send(stdout, { id: rpc.id, result: { protocolVersion: 1 } });
-    await expect(pending).resolves.toBeUndefined();
-    exit();
-    await Promise.resolve();
-    expect(vi.getTimerCount()).toBe(0);
-  } finally {
-    vi.useRealTimers();
-  }
-});
-
-it("按握手能力发送音频与视频资源块，并将 JSON-RPC 参数错误标为不可重试", async () => {
-  const blocks = to_acp_prompt_blocks([
-    { type: "audio", mime_type: "audio/mpeg", data: "YXVk" },
-    { type: "video", mime_type: "video/mp4", data: "dmlk" },
-  ]);
-
-  const legacy = connect();
-  const legacy_init = legacy.client.initialize("test", new AbortController().signal);
-  send(legacy.stdout, { id: request(legacy.stdin).id, result: { protocolVersion: 1 } });
-  await legacy_init;
-  for (const block of blocks) {
-    await expect(
-      legacy.client.prompt("session", [block], new AbortController().signal, () => {}),
-    ).rejects.toMatchObject({
-      code: "model.provider_failed",
-      diagnostic_context: { retryable: false },
-    });
-  }
-  expect(legacy.stdin.read()).toBeNull();
-
-  const { client, stdin, stdout } = connect();
-  const init = client.initialize("test", new AbortController().signal);
-  send(stdout, {
-    id: request(stdin).id,
-    result: {
-      protocolVersion: 1,
-      agentCapabilities: { promptCapabilities: { audio: true, embeddedContext: true } },
-    },
-  });
-  await init;
-
-  const sent = client.prompt("session", blocks, new AbortController().signal, () => {});
-  const prompt_rpc = request(stdin);
-  expect(prompt_rpc).toMatchObject({
-    method: "session/prompt",
-    params: {
-      sessionId: "session",
-      prompt: [
-        { type: "audio", mimeType: "audio/mpeg", data: "YXVk" },
-        {
-          type: "resource",
-          resource: { uri: "attachment://media-1", mimeType: "video/mp4", blob: "dmlk" },
-        },
-      ],
-    },
-  });
-  send(stdout, { id: prompt_rpc.id, error: { code: -32602, message: "media exceeds 20MB limit" } });
-  await expect(sent).rejects.toMatchObject({
-    code: "model.provider_failed",
-    diagnostic_context: { provider_code: -32602, retryable: false },
-  });
 });

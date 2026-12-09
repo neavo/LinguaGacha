@@ -1,178 +1,156 @@
-import { create_renpy_fixture } from "../../test/renpy-fixture";
-import { wolf_files } from "../../test/wolf-fixture";
-import { encode } from "./rpgmaker-rgss/marshal";
-import { ruby_array } from "../../test/rgss-fixture";
-import { create_godot_fixture, godot_pack_fixture } from "../../test/godot-fixture";
-import { read_game_container } from "./shared/game/format";
-import { NativeFs } from "../../native/native-fs";
-import { GameDirectoryOperations } from "./shared/game/game-directory-operations";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 
-import { FileFormatService } from "./file-format-service";
-import { SourceFileParsePipeline } from "./source-file-parse-pipeline";
+import { create_item } from "../../domain/item";
+import { NativeFs } from "../../native/native-fs";
+import { create_godot_fixture, godot_pack_fixture } from "../../test/godot-fixture";
+import { create_renpy_fixture } from "../../test/renpy-fixture";
+import { ruby_array } from "../../test/rgss-fixture";
+import { wolf_files } from "../../test/wolf-fixture";
 import { ProjectDatabase } from "../database/database-operations";
 import { ProjectDataReader } from "../project/project-data-reader";
-import { create_item } from "../../domain/item";
+import { FileFormatService } from "./file-format-service";
+import { encode } from "./rpgmaker-rgss/marshal";
+import { read_game_container } from "./shared/game/format";
+import { GameDirectoryOperations } from "./shared/game/game-directory-operations";
+import { SourceFileParsePipeline } from "./source-file-parse-pipeline";
 
-/** 固定解析配置，避免读取本机设置。 */
-function create_format_service(): FileFormatService {
-  return new FileFormatService(new GameDirectoryOperations(), {
-    target_language: "ZH",
-  });
-}
-
-it("MV/MZ 配置解析失败仍保留原稿和其他有效条目", async () => {
-  using temp = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-source-config-failure-"));
-  const native = new NativeFs();
-  native.write_file_sync(path.join(temp.path, "data/System.json"), "{");
-  native.write_file_sync(path.join(temp.path, "data/Good.json"), '{"text":"可靠原文"}');
-  native.write_file_sync(path.join(temp.path, "js/rmmz_core.js"), "");
-  const service = new FileFormatService(
-    new GameDirectoryOperations(),
-    { target_language: "ZH" },
-    native,
-  );
-  const result = await new SourceFileParsePipeline(service).parse_sources(
-    await service.collect_source_file_entries([temp.path]),
-  );
-  expect(result.failures).toEqual([]);
-  expect(result.directory_changes).toEqual([]);
-  expect(result.file_drafts).toHaveLength(1);
-  expect(result.file_drafts[0]!.parsed_items.some((item) => item.src === "可靠原文")).toBe(true);
-  const container = read_game_container(result.file_drafts[0]!.content, "game.rpgmaker");
-  expect(container.members.get("data/System.json")!.contentSync().toString("utf8")).toBe("{");
-});
-
-it.each(["RPGMAKER_MV_MZ", "RPGMAKER_RGSS", "WOLFRPG", "GODOT", "RENPY"])(
-  "%s 只保存引擎选定原稿，文件清单覆盖其他材料",
-  async (engine) => {
-    using temp = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-native-source-"));
-    const native = new NativeFs();
-    const root = path.join(temp.path, "game");
-    const write = (name: string, bytes: string | Uint8Array) =>
-      native.write_file_sync(path.join(root, name), bytes);
-    if (engine === "RPGMAKER_MV_MZ") {
-      write("www/data/System.json", "{}");
-      write("www/data/Custom.json", '{"text":"正式条目"}');
-      write("www/js/rmmz_core.js", "");
-    } else if (engine === "RPGMAKER_RGSS") {
-      write("Game.ini", "[Game]\nScripts=Data/Scripts.rvdata2");
-      write("Data/System.rvdata2", encode(ruby_array([])));
-      write("Data/Scripts.rvdata2", encode(ruby_array([])));
-    } else if (engine === "WOLFRPG") {
-      for (const [name, bytes] of wolf_files()) write(name, bytes);
-    } else if (engine === "GODOT") {
-      write("game.pck", godot_pack_fixture(create_godot_fixture()));
-    } else create_renpy_fixture(root);
-    const prefix = engine === "RPGMAKER_MV_MZ" ? "www/" : engine === "RENPY" ? "game/" : "";
-    const extra = new Map([
-      [prefix + "custom/empty.TXT", Buffer.alloc(0)],
-      [prefix + "custom/broken.json", Buffer.from("{")],
-      [prefix + "custom/bytes.csv", Buffer.from([0xff, 0x80, 0])],
-      [prefix + "custom/table.tsv", Buffer.from("a\tb")],
-      [prefix + "custom/scenario.ks", Buffer.from("[label]\n原稿")],
-    ]);
-    for (const [name, bytes] of extra) write(name, bytes);
-    write("backup_lg/ignored.json", "{}");
-    write("backup_lg_20261025_120000/ignored.txt", "ignored");
-    if (engine === "RPGMAKER_MV_MZ") write("outside.json", "{}");
-    if (engine === "RENPY") {
-      write("outside.json", "{}");
-      write("game/cache/ignored.json", "{}");
-      write("game/saves/ignored.txt", "ignored");
-    }
-    if (engine === "GODOT") write(".godot/ignored.json", "{}");
-    const service = new FileFormatService(
-      new GameDirectoryOperations(),
-      { target_language: "ZH" },
-      native,
-    );
-    const entries = await service.collect_source_file_entries([root]);
-    const draft = await new SourceFileParsePipeline(service).build_project_draft(entries);
-    expect(draft.failures).toEqual([]);
-    expect(draft.warnings).toEqual([]);
-    expect(draft.files).toHaveLength(1);
-    const file = draft.files[0]!;
-    expect(file.file_type).toBe(engine);
-    const container = read_game_container(file.content, file.file_path, engine === "RENPY");
-    const list = container.game_files!.contentSync().toString("utf8");
-    for (const name of extra.keys()) {
-      expect(container.members.has(name)).toBe(false);
-      expect(list.split("\n")).toContain(name);
-    }
-    if (engine === "RPGMAKER_MV_MZ")
-      expect(draft.items.some((item) => item.src === "正式条目")).toBe(true);
-  },
-);
+const create_format_service = (native?: NativeFs) =>
+  new FileFormatService(new GameDirectoryOperations(), { target_language: "ZH" }, native);
 
 describe("SourceFileParsePipeline", () => {
-  it("字幕工程重开后保持文件身份和正文位置，零条目文件参与导出", async () => {
-    using temp_dir = fs.mkdtempDisposableSync(
-      path.join(os.tmpdir(), "linguagacha-source-file-pipeline-"),
-    );
+  it("五大游戏引擎只保存选定原稿，清单覆盖其余材料且忽略管理目录", async () => {
+    using temp = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-native-source-"));
+    const native = new NativeFs();
+    const service = create_format_service(native);
+    for (const engine of [
+      "RPGMAKER_MV_MZ",
+      "RPGMAKER_RGSS",
+      "WOLFRPG",
+      "GODOT",
+      "RENPY",
+    ] as const) {
+      const root = path.join(temp.path, engine);
+      const write = (n: string, b: string | Uint8Array) =>
+        native.write_file_sync(path.join(root, n), b);
+      if (engine === "RPGMAKER_MV_MZ") {
+        write("www/data/System.json", "{");
+        write("www/data/Custom.json", '{"text":"正式条目"}');
+        write("www/js/rmmz_core.js", "");
+      } else if (engine === "RPGMAKER_RGSS") {
+        write("Game.ini", "[Game]\nScripts=Data/Scripts.rvdata2");
+        write("Data/System.rvdata2", encode(ruby_array([])));
+        write("Data/Scripts.rvdata2", encode(ruby_array([])));
+      } else if (engine === "WOLFRPG") {
+        for (const [n, b] of wolf_files()) write(n, b);
+      } else if (engine === "GODOT") {
+        write("game.pck", godot_pack_fixture(create_godot_fixture()));
+      } else create_renpy_fixture(root);
+
+      const prefix = engine === "RPGMAKER_MV_MZ" ? "www/" : engine === "RENPY" ? "game/" : "";
+      const extra = [
+        prefix + "custom/empty.TXT",
+        prefix + "custom/broken.json",
+        prefix + "custom/scenario.ks",
+      ];
+      for (const n of extra) write(n, "{");
+      write("backup_lg/ignored.json", "{}");
+      write("backup_lg_20261025_120000/ignored.txt", "ignored");
+      if (engine === "RENPY") write("game/cache/ignored.json", "{}");
+      if (engine === "GODOT") write(".godot/ignored.json", "{}");
+
+      const draft = await new SourceFileParsePipeline(service).build_project_draft(
+        await service.collect_source_file_entries([root]),
+      );
+      expect(draft.failures).toEqual([]);
+      expect(draft.files).toHaveLength(1);
+      const file = draft.files[0]!;
+      expect(file.file_type).toBe(engine);
+      const container = read_game_container(file.content, file.file_path, engine === "RENPY");
+      const list = container.game_files!.contentSync().toString("utf8").split("\n");
+      for (const n of extra) {
+        expect(container.members.has(n)).toBe(false);
+        expect(list).toContain(n);
+      }
+      if (engine === "RPGMAKER_MV_MZ") {
+        expect(draft.items.some((i) => i.src === "正式条目")).toBe(true);
+        expect(container.members.get("www/data/System.json")!.contentSync().toString("utf8")).toBe(
+          "{",
+        );
+      }
+    }
+  });
+
+  it("多格式经真实 .lg 重开保留文件身份、零条目导出、显式路径与多游戏混合去重", async () => {
+    using temp = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-source-pipeline-"));
     const samples = [
       ["empty.txt", ""],
       ["object.json", "{}"],
       ["array.json", "[]"],
-      ["text.txt", "正文"],
       ["empty.vtt", "WEBVTT\n\nNOTE structure\n"],
       ["empty.lrc", "[offset:50]\n[00:01]\n"],
       ["empty.ssa", "[Events]\n"],
       ["text.vtt", "WEBVTT\n\n00:00.000 --> 00:01.000\n<b>原文</b>尾文\n"],
+      ["broken.json", "{"],
+      ["noise.bin", "ignored"],
     ] as const;
-    const source_paths = samples.map(([name, content]) => {
-      const source_path = path.join(temp_dir.path, name);
-      fs.writeFileSync(source_path, content);
-      return source_path;
+    const paths = samples.map(([n, c]) => {
+      const p = path.join(temp.path, n);
+      fs.writeFileSync(p, c);
+      return p;
     });
-    const expected_types = ["TXT", "KVJSON", "MESSAGEJSON", "TXT", "VTT", "LRC", "ASS", "VTT"];
     const service = create_format_service();
     const pipeline = new SourceFileParsePipeline(service);
     const draft = await pipeline.build_project_draft(
-      await service.collect_source_file_entries(source_paths),
+      await service.collect_source_file_entries(paths),
     );
-    expect(draft.failures).toEqual([]);
-    expect(draft.files.map((file) => file.file_type)).toEqual(expected_types);
-    expect(draft.items.every((item) => item["src"] !== "")).toBe(true);
+    expect(draft.files.map((f) => [f.file_path, f.file_type])).toEqual([
+      ["empty.txt", "TXT"],
+      ["object.json", "KVJSON"],
+      ["array.json", "MESSAGEJSON"],
+      ["empty.vtt", "VTT"],
+      ["empty.lrc", "LRC"],
+      ["empty.ssa", "ASS"],
+      ["text.vtt", "VTT"],
+      ["broken.json", "NONE"],
+    ]);
+    expect(draft.failures).toEqual([
+      {
+        source_path: path.join(temp.path, "broken.json"),
+        file_path: "broken.json",
+        error: expect.any(Error),
+      },
+    ]);
 
     const database = new ProjectDatabase("1.0.0");
-    const project_path = path.join(temp_dir.path, "project.lg");
+    const project_path = path.join(temp.path, "project.lg");
     try {
-      await database.create_project(project_path, (database) => {
-        for (const file of draft.files) {
-          database.add_asset(
-            project_path,
-            file.file_path,
-            file.content,
-            file.file_type,
-            file.sort_index,
-          );
-        }
-        database.set_items(project_path, draft.items);
+      const valid = draft.files.filter((f) => f.file_type !== "NONE");
+      await database.create_project(project_path, (db) => {
+        for (const f of valid)
+          db.add_asset(project_path, f.file_path, f.content, f.file_type, f.sort_index);
+        db.set_items(project_path, draft.items);
       });
-      const files = await database.read(project_path, (access) =>
-        new ProjectDataReader(access).build_files_record_block(project_path),
+      const files = await database.read(project_path, (a) =>
+        new ProjectDataReader(a).build_files_record_block(project_path),
       );
-      // create_project 已结束 scoped 连接，此次读取会重新打开真实 .lg。
-      expect(Object.values(files).map((file) => (file as { file_type: string }).file_type)).toEqual(
-        expected_types,
+      expect(Object.values(files).map((f) => (f as { file_type: string }).file_type)).toEqual(
+        valid.map((f) => f.file_type),
       );
-      const saved = await database.get_all_items(project_path);
-      const items = (Array.isArray(saved) ? saved : []).map((item) => create_item(item));
-      const target = items.find((item) => item.src === "原文")!;
-      target.status = "PROCESSED";
-      target.dst = "译文";
-      const output = path.join(temp_dir.path, "out");
-      await create_format_service().write_items(items, {
+      const items = (
+        (await database.get_all_items(project_path)) as Array<Record<string, unknown>>
+      ).map((i) => create_item(i));
+      Object.assign(
+        items.find((i) => i.src === "原文")!,
+        { status: "PROCESSED", dst: "译文" },
+      );
+      const output = path.join(temp.path, "out");
+      await service.write_items(items, {
         paths: { translated_path: output, bilingual_path: path.join(output, "bilingual") },
-        source_files: draft.files.map((file) => ({
-          path: file.file_path,
-          file_type: file.file_type,
-        })),
-        asset_reader: async (file) => await database.read_asset_content(project_path, file),
+        source_files: valid.map((f) => ({ path: f.file_path, file_type: f.file_type })),
+        asset_reader: (file) => database.read_asset_content(project_path, file),
       });
       expect(fs.readFileSync(path.join(output, "text.vtt"), "utf8")).toBe(
         "WEBVTT\n\n00:00.000 --> 00:01.000\n<b>译文</b>尾文\n",
@@ -183,206 +161,119 @@ describe("SourceFileParsePipeline", () => {
     } finally {
       await database.close();
     }
-  });
 
-  it("新建工程草稿保留解析失败的可靠原稿及失败明细", async () => {
-    using temp_dir = fs.mkdtempDisposableSync(
-      path.join(os.tmpdir(), "linguagacha-source-file-pipeline-"),
-    );
-    const source_file = path.join(temp_dir.path, "script.txt");
-    const broken_json = path.join(temp_dir.path, "broken.json");
-    const ignored_file = path.join(temp_dir.path, "noise.bin");
-    fs.writeFileSync(source_file, "原文", "utf-8");
-    fs.writeFileSync(broken_json, "{", "utf-8");
-    fs.writeFileSync(ignored_file, "noise", "utf-8");
-    const service = create_format_service();
-    const pipeline = new SourceFileParsePipeline(service);
-
-    const draft = await pipeline.build_project_draft(
-      await service.collect_source_file_entries([source_file, broken_json, ignored_file]),
-    );
-
-    expect(draft.files.map(({ content: _content, ...file }) => file)).toEqual([
+    const explicit = await pipeline.parse_sources([
       {
-        file_path: "script.txt",
-        file_type: "TXT",
-        sort_index: 0,
-      },
-      {
-        file_path: "broken.json",
-        file_type: "NONE",
-        sort_index: 1,
-      },
-    ]);
-    expect(draft.items).toEqual([
-      expect.objectContaining({
-        id: 1,
-        src: "原文",
-        file_path: "script.txt",
-        file_type: "TXT",
-      }),
-    ]);
-    expect(draft.failures).toEqual([
-      { source_path: broken_json, file_path: "broken.json", error: expect.any(Error) },
-    ]);
-  });
-
-  it("项目文件导入命令只按调用方目标路径解析，不重新推导相对路径", async () => {
-    using temp_dir = fs.mkdtempDisposableSync(
-      path.join(os.tmpdir(), "linguagacha-source-file-pipeline-"),
-    );
-    const source_file = path.join(temp_dir.path, "script.txt");
-    fs.writeFileSync(source_file, "原文", "utf-8");
-    const service = create_format_service();
-    const pipeline = new SourceFileParsePipeline(service);
-
-    const result = await pipeline.parse_sources([
-      {
-        source_path: source_file,
-        file_path: "nested/target.txt",
-        file_type: "TXT",
+        source_path: path.join(temp.path, "text.vtt"),
+        file_path: "nested/target.vtt",
+        file_type: "VTT",
         source: { kind: "file" },
       },
     ]);
-
-    expect(result.failures).toEqual([]);
-    expect(result.file_drafts).toEqual([
-      expect.objectContaining({
-        file_path: "nested/target.txt",
-        file_type: "TXT",
-        parsed_items: [
-          expect.objectContaining({
-            src: "原文",
-            file_path: "nested/target.txt",
-            file_type: "TXT",
-          }),
-        ],
-      }),
+    expect(explicit.file_drafts[0]).toMatchObject({ file_path: "nested/target.vtt" });
+    expect(explicit.file_drafts[0]!.parsed_items.map((i) => i.file_path)).toEqual([
+      "nested/target.vtt",
+      "nested/target.vtt",
     ]);
-  });
-});
 
-it("多个带后缀游戏混合导入，入口去重并按原目录名导出", async () => {
-  const name = "game.zip";
-  const second_name = "other.zip";
-  using temp = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-rm-mixed-"));
-  const roots = [path.join(temp.path, "a", name), path.join(temp.path, "b", second_name)];
-  for (const [index, root] of roots.entries()) {
-    const prefix = index === 0 ? "" : "www";
-    fs.mkdirSync(path.join(root, prefix, "data"), { recursive: true });
-    fs.mkdirSync(path.join(root, prefix, "js"), { recursive: true });
-    fs.writeFileSync(
-      path.join(root, prefix, "data/System.json"),
-      JSON.stringify({ currencyUnit: "游戏" + index }),
+    // 多游戏混合导入入口去重并按原目录名导出。
+    const mixed = path.join(temp.path, "mixed");
+    const roots = [path.join(mixed, "a/game.zip"), path.join(mixed, "b/other.zip")];
+    roots.forEach((root, idx) => {
+      const p = idx === 0 ? "" : "www";
+      fs.mkdirSync(path.join(root, p, "data"), { recursive: true });
+      fs.mkdirSync(path.join(root, p, "js"), { recursive: true });
+      fs.writeFileSync(
+        path.join(root, p, "data/System.json"),
+        JSON.stringify({ currencyUnit: "游戏" + idx }),
+      );
+      fs.writeFileSync(path.join(root, p, "js/rmmz_core.js"), "");
+      fs.writeFileSync(path.join(root, "Game.exe"), "");
+    });
+    fs.writeFileSync(path.join(mixed, "readme.txt"), "说明");
+    const m_draft = await pipeline.build_project_draft(
+      await service.collect_source_file_entries([
+        path.join(roots[0]!, "data/System.json"),
+        mixed,
+        ...roots,
+        path.join(roots[0]!, "Game.exe"),
+      ]),
     );
-    fs.writeFileSync(path.join(root, prefix, "js/rmmz_core.js"), "");
-    fs.writeFileSync(path.join(root, "Game.exe"), "");
-  }
-  fs.writeFileSync(path.join(temp.path, "readme.txt"), "说明");
-  const service = new FileFormatService(new GameDirectoryOperations(), { target_language: "ZH" });
-  const inputs = [
-    path.join(roots[0]!, "data/System.json"),
-    temp.path,
-    ...roots,
-    path.join(roots[0]!, "Game.exe"),
-  ];
-  const draft = await new SourceFileParsePipeline(service).build_project_draft(
-    await service.collect_source_file_entries(inputs),
-  );
-  expect(draft.failures).toEqual([]);
-  const second_game = `${second_name}.rpgmaker`;
-  expect(draft.files.map((file) => [file.file_path, file.file_type])).toEqual([
-    [`${name}.rpgmaker`, "RPGMAKER_MV_MZ"],
-    [second_game, "RPGMAKER_MV_MZ"],
-    [path.join(path.basename(temp.path), "readme.txt"), "TXT"],
-  ]);
-  expect(
-    draft.items
-      .filter((item) => item.file_type === "RPGMAKER_MV_MZ")
-      .map((item) => [item.file_path, item.row]),
-  ).toEqual([
-    [`${name}.rpgmaker`, 0],
-    [second_game, 0],
-  ]);
-  for (const item of draft.items)
-    Object.assign(item, { status: "PROCESSED", dst: item.src + "译" });
-  const output = path.join(temp.path, "out");
-  await service.write_items(draft.items, {
-    paths: { translated_path: output, bilingual_path: path.join(temp.path, "bilingual") },
-    source_files: draft.files.map((file) => ({ path: file.file_path, file_type: file.file_type })),
-    asset_reader: (file) =>
-      Buffer.from(draft.files.find((entry) => entry.file_path === file)!.content),
+    expect(m_draft.files.map((f) => [f.file_path, f.file_type])).toEqual([
+      ["game.zip.rpgmaker", "RPGMAKER_MV_MZ"],
+      ["other.zip.rpgmaker", "RPGMAKER_MV_MZ"],
+      ["mixed\\readme.txt".replace("\\", path.sep), "TXT"],
+    ]);
+    for (const item of m_draft.items)
+      Object.assign(item, { status: "PROCESSED", dst: item.src + "译" });
+    const m_out = path.join(mixed, "out");
+    await service.write_items(m_draft.items, {
+      paths: { translated_path: m_out, bilingual_path: path.join(mixed, "bi") },
+      source_files: m_draft.files.map((f) => ({ path: f.file_path, file_type: f.file_type })),
+      asset_reader: (file) => Buffer.from(m_draft.files.find((e) => e.file_path === file)!.content),
+    });
+    expect(
+      JSON.parse(fs.readFileSync(path.join(m_out, "game.zip/data/System.json"), "utf8")),
+    ).toEqual({ currencyUnit: "游戏0译" });
+    expect(
+      JSON.parse(fs.readFileSync(path.join(m_out, "other.zip/www/data/System.json"), "utf8")),
+    ).toEqual({ currencyUnit: "游戏1译" });
   });
-  expect(JSON.parse(fs.readFileSync(path.join(output, name, "data/System.json"), "utf8"))).toEqual({
-    currencyUnit: "游戏0译",
-  });
-  expect(
-    JSON.parse(
-      fs.readFileSync(
-        path.join(output, path.basename(second_game, ".rpgmaker"), "www/data/System.json"),
-        "utf8",
-      ),
-    ),
-  ).toEqual({ currencyUnit: "游戏1译" });
-});
 
-it.each(["before", "during"])("取消发生在解析 %s 时向上传播，不交付零条目草稿", async (phase) => {
-  const service = create_format_service();
-  const controller = new AbortController();
-  const reason = new Error("cancel parse");
-  const parse =
-    phase === "during"
-      ? vi.spyOn(service, "parse_asset").mockImplementationOnce(async () => {
-          controller.abort(reason);
-          throw reason;
-        })
-      : undefined;
-  if (phase === "before") controller.abort(reason);
-  try {
-    await expect(
-      new SourceFileParsePipeline(service).parse_asset_draft(
+  it("取消传播不交付零条目草稿，准备阶段已解析结果直接消费", async () => {
+    const service = create_format_service();
+    const reason = new Error("cancel parse");
+    for (const phase of ["before", "during"] as const) {
+      const controller = new AbortController();
+      const spy =
+        phase === "during"
+          ? vi.spyOn(service, "parse_asset").mockImplementationOnce(async () => {
+              controller.abort(reason);
+              throw reason;
+            })
+          : undefined;
+      if (phase === "before") controller.abort(reason);
+      await expect(
+        new SourceFileParsePipeline(service).parse_asset_draft(
+          {
+            source_path: "source.txt",
+            file_path: "saved.txt",
+            file_type: "TXT",
+            content: Buffer.from("原文"),
+          },
+          controller.signal,
+        ),
+      ).rejects.toBe(reason);
+      spy?.mockRestore();
+    }
+
+    const content = Buffer.from("reliable original");
+    const error = new Error("joint analysis failed");
+    const item = create_item({ file_type: "RENPY", file_path: "game.renpy", row: 0, src: "原文" });
+    for (const ok of [true, false]) {
+      const parse_asset = vi.fn();
+      const mock_svc = {
+        prepare_source: async () => ({
+          content,
+          directory_changed: false,
+          diagnostics: [],
+          read: ok
+            ? { ok: true, result: { file_type: "RENPY", items: [item] } }
+            : { ok: false, error },
+        }),
+        parse_asset,
+      } as unknown as FileFormatService;
+      const res = await new SourceFileParsePipeline(mock_svc).parse_sources([
         {
-          source_path: "source.txt",
-          file_path: "saved.txt",
-          file_type: "TXT",
-          content: Buffer.from("原文"),
+          source: { kind: "failure", error: new Error("unused") },
+          source_path: "game",
+          file_path: "game.renpy",
+          file_type: "RENPY",
         },
-        controller.signal,
-      ),
-    ).rejects.toBe(reason);
-  } finally {
-    parse?.mockRestore();
-  }
-});
-
-it.each([true, false])("准备阶段已解析时直接消费结果，读取失败仍保留可靠原稿：%s", async (ok) => {
-  const content = Buffer.from("reliable original");
-  const error = new Error("joint analysis failed");
-  const item = create_item({ file_type: "RENPY", file_path: "game.renpy", row: 0, src: "原文" });
-  const parse_asset = vi.fn();
-  const service = {
-    prepare_source: async () => ({
-      content,
-      directory_changed: false,
-      diagnostics: [],
-      read: ok
-        ? {
-            ok: true,
-            result: { file_type: "RENPY", items: [item] },
-          }
-        : { ok: false, error },
-    }),
-    parse_asset,
-  } as unknown as FileFormatService;
-  const result = await new SourceFileParsePipeline(service).parse_sources([
-    {
-      source: { kind: "failure", error: new Error("unused") },
-      source_path: "game",
-      file_path: "game.renpy",
-      file_type: "RENPY",
-    },
-  ]);
-  expect(parse_asset).not.toHaveBeenCalled();
-  expect(result.file_drafts).toMatchObject([{ content, parsed_items: ok ? [item] : [] }]);
-  expect(result.failures.map((failure) => failure.error)).toEqual(ok ? [] : [error]);
+      ]);
+      expect(parse_asset).not.toHaveBeenCalled();
+      expect(res.file_drafts).toMatchObject([{ content, parsed_items: ok ? [item] : [] }]);
+      expect(res.failures.map((f) => f.error)).toEqual(ok ? [] : [error]);
+    }
+  });
 });

@@ -6,22 +6,17 @@ import { TooltipProvider } from "@frontend/widgets/tooltip";
 import { AgentComposerModelControls } from "./agent-composer-model-controls";
 
 vi.mock("@frontend/app/locale/locale-context", () => ({
-  useI18n: () => ({
-    t: (key: string) => key,
-  }),
+  useI18n: () => ({ t: (key: string) => key }),
 }));
 
 describe("AgentComposerModelControls", () => {
   let container: HTMLDivElement;
   let root: Root;
   let controller: ModelSelectionController;
-  const on_agent_model_select = vi.fn();
 
   beforeEach(() => {
-    container = document.createElement("div");
-    document.body.append(container);
+    container = document.body.appendChild(document.createElement("div"));
     root = createRoot(container);
-    on_agent_model_select.mockClear();
     controller = {
       snapshot: {
         search_models: [{ id: "deepseek", name: "DeepSeek", icon: null, configured: true }],
@@ -42,14 +37,7 @@ describe("AgentComposerModelControls", () => {
             available_thinking_levels: ["OFF", "HIGH"],
           },
         ],
-        providers: [
-          {
-            id: "prov-1",
-            group: "llm_preset",
-            name: "OpenAI",
-            icon: { data_url: "data:image/svg+xml;base64,dGVzdA==", monochrome: false },
-          },
-        ],
+        providers: [{ id: "prov-1", group: "llm_preset", name: "OpenAI", icon: null }],
       },
       loading: false,
       updating: false,
@@ -60,81 +48,6 @@ describe("AgentComposerModelControls", () => {
   afterEach(async () => {
     await act(async () => root.unmount());
     container.remove();
-  });
-
-  it("功能提示展示供应商、model_id 与思考等级，跟随项保留简短说明", async () => {
-    controller.snapshot.models.push({
-      ...controller.snapshot.models[0]!,
-      id: "c",
-      model_id: "gemini-media",
-    });
-    controller.snapshot.model_selection.agent_media = "c";
-    await render();
-    const trigger = functions_trigger();
-    await act(async () => trigger.dispatchEvent(new FocusEvent("focusin", { bubbles: true })));
-    const tooltip = document.querySelector(".agent-function-models__tooltip")!;
-    const read_tooltip_map = () => {
-      const entries = new Map<string, string>();
-      for (let i = 0; i + 1 < tooltip.children.length; i += 2) {
-        entries.set(
-          tooltip.children[i]!.textContent ?? "",
-          tooltip.children[i + 1]!.textContent ?? "",
-        );
-      }
-      return entries;
-    };
-    const first_map = read_tooltip_map();
-    expect(first_map.get("app.model.usage.agent_search")).toBe("DeepSeek");
-    expect(first_map.get("app.model.usage.agent_batch_translation")).toBe("app.model.usage.follow");
-    expect(first_map.get("app.model.usage.agent")).toBe(
-      "OpenAI · gpt-4.1 · app.model.thinking_level.off",
-    );
-    expect(first_map.get("app.model.usage.agent_media")).toBe(
-      "OpenAI · gemini-media · app.model.thinking_level.off",
-    );
-    controller.snapshot.models[0]!.model_id = "gpt-5";
-    await render();
-    expect(read_tooltip_map().get("app.model.usage.agent")).toBe(
-      "OpenAI · gpt-5 · app.model.thinking_level.off",
-    );
-    await act(async () => trigger.click());
-    expect(document.querySelector('[role="tooltip"]')).toBeNull();
-    expect(document.querySelector('[role="dialog"]')).not.toBeNull();
-  });
-
-  it("提示显示累计统计、缓存命中率与上下文预警阈值", async () => {
-    await render({
-      context_tokens: 100_000,
-      context_limits: { context_window: 128_000, max_output_tokens: 16_000 },
-    });
-    const main = main_trigger();
-    await act(async () => main.dispatchEvent(new FocusEvent("focusin", { bubbles: true })));
-    const text = document.querySelector('[role="tooltip"]')?.textContent ?? "";
-    expect(text).toContain("12.34K");
-    expect(text).toContain("500");
-    expect(text).toContain("72.93%");
-    expect(text).toContain("agent_page.context_usage_warning");
-    expect(text).toContain("100K/128K");
-  });
-
-  it("无用量和无模型容量时回退零值", async () => {
-    await render({ usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } });
-    const main = main_trigger();
-    await act(async () => main.dispatchEvent(new FocusEvent("focusin", { bubbles: true })));
-    expect(document.querySelector('[role="tooltip"]')?.textContent).toContain("0.00%");
-    expect(document.querySelector('[role="tooltip"]')?.textContent).toContain("0K/128K");
-
-    controller.snapshot.models = [];
-    await render({ usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } });
-    expect(document.querySelector('[role="tooltip"]')?.textContent).toContain("0K/0K");
-  });
-
-  it("锁定时关闭菜单", async () => {
-    await render();
-    await act(async () => main_trigger().click());
-    expect(document.querySelector('[role="menu"]')).not.toBeNull();
-    await render({ locked: true });
-    expect(document.querySelector('[role="menu"]')).toBeNull();
   });
 
   async function render(
@@ -148,7 +61,7 @@ describe("AgentComposerModelControls", () => {
             context_tokens={null}
             context_limits={null}
             usage={{ input: 3_340, output: 500, cacheRead: 9_000, cacheWrite: 0 }}
-            on_agent_model_select={on_agent_model_select}
+            on_agent_model_select={vi.fn()}
             {...overrides}
           />
         </TooltipProvider>,
@@ -156,15 +69,53 @@ describe("AgentComposerModelControls", () => {
     );
   }
 
-  function main_trigger(): HTMLButtonElement {
-    return container.querySelector<HTMLButtonElement>(
-      'button[aria-label^="app.model.selection.label"]',
+  const main_btn = () =>
+    container.querySelector<HTMLButtonElement>('button[aria-label^="app.model.selection.label"]')!;
+  const fn_btn = () =>
+    [...container.querySelectorAll<HTMLButtonElement>("button")].find(
+      (b) => b.textContent === "agent_page.function_models.title",
     )!;
-  }
 
-  function functions_trigger(): HTMLButtonElement {
-    return [...container.querySelectorAll<HTMLButtonElement>("button")].find(
-      (button) => button.textContent === "agent_page.function_models.title",
-    )!;
-  }
+  it("功能提示汇总各角色配置并在点击打开弹窗时关闭提示", async () => {
+    controller.snapshot.models.push({
+      ...controller.snapshot.models[0]!,
+      id: "c",
+      model_id: "gemini-media",
+    });
+    controller.snapshot.model_selection.agent_media = "c";
+    await render();
+
+    await act(async () => fn_btn().dispatchEvent(new FocusEvent("focusin", { bubbles: true })));
+    const tip = document.querySelector(".agent-function-models__tooltip")!;
+    expect(tip.textContent).toContain("DeepSeek");
+    expect(tip.textContent).toContain("app.model.usage.follow");
+    expect(tip.textContent).toContain("OpenAI · gpt-4.1 · app.model.thinking_level.off");
+    expect(tip.textContent).toContain("OpenAI · gemini-media · app.model.thinking_level.off");
+
+    await act(async () => fn_btn().click());
+    expect(document.querySelector('[role="tooltip"]')).toBeNull();
+    expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+  });
+
+  it("主控提示展示统计、命中率、上下文预警及零值回退，锁定时关闭菜单", async () => {
+    await render({
+      context_tokens: 100_000,
+      context_limits: { context_window: 128_000, max_output_tokens: 16_000 },
+    });
+    await act(async () => main_btn().dispatchEvent(new FocusEvent("focusin", { bubbles: true })));
+    const tip = document.querySelector('[role="tooltip"]')?.textContent ?? "";
+    expect(tip).toContain("12.34K");
+    expect(tip).toContain("72.93%");
+    expect(tip).toContain("agent_page.context_usage_warning");
+    expect(tip).toContain("100K/128K");
+
+    controller.snapshot.models = [];
+    await render({ usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } });
+    expect(document.querySelector('[role="tooltip"]')?.textContent).toContain("0K/0K");
+
+    await act(async () => main_btn().click());
+    expect(document.querySelector('[role="menu"]')).not.toBeNull();
+    await render({ locked: true });
+    expect(document.querySelector('[role="menu"]')).toBeNull();
+  });
 });

@@ -8,13 +8,16 @@ import type {
   ProofreadingClientItem,
   ProofreadingContextItem,
 } from "@shared/proofreading/proofreading-types";
-import { build_project_item_public_record, create_item } from "@domain/item";
-import type { ProjectItemPublicRecord } from "@domain/item";
+import {
+  build_project_item_public_record,
+  create_item,
+  type ProjectItemPublicRecord,
+} from "@domain/item";
 
 const push_toast = vi.hoisted(() => vi.fn());
 vi.mock("@frontend/app/feedback/desktop-toast", () => ({ push_error_toast: push_toast }));
 
-const item: ProofreadingClientItem = {
+const base_item: ProofreadingClientItem = {
   item_id: 1,
   row_id: "1",
   file_path: "chapter.txt",
@@ -29,14 +32,8 @@ const item: ProofreadingClientItem = {
   glossary_applications: [],
 };
 
-const saved_item = build_project_item_public_record(
-  create_item({
-    id: 1,
-    row: 1,
-    src: "原文",
-    dst: "已保存译文",
-    name_src: "角色",
-  }),
+const saved_record = build_project_item_public_record(
+  create_item({ id: 1, row: 1, src: "原文", dst: "已保存译文", name_src: "角色" }),
 );
 
 describe("useProofreadingDialogActions", () => {
@@ -47,15 +44,14 @@ describe("useProofreadingDialogActions", () => {
   const read_context = vi.fn<() => Promise<ProofreadingContextItem[]>>();
   const options = {
     list_revisions: { items: 7, proofreading: 1 },
-    visible_item_by_id: new Map([["1", item]]),
+    visible_item_by_id: new Map([["1", base_item]]),
     read_items_by_row_ids: read_items,
     read_context,
-    read_raw_item: vi.fn<() => Promise<ProjectItemPublicRecord>>(async () => saved_item),
+    read_raw_item: vi.fn<() => Promise<ProjectItemPublicRecord>>(async () => saved_record),
     run_project_write: vi.fn<ProofreadingProjectWriteRunner>(async () => true),
     t: (key: string) => key,
   };
 
-  /** 直接观察弹窗 Hook，让请求隔离用例只依赖它拥有的状态。 */
   function Probe(): null {
     state = useProofreadingDialogActions(options);
     return null;
@@ -63,170 +59,109 @@ describe("useProofreadingDialogActions", () => {
 
   beforeEach(() => {
     state = null;
-    read_items.mockReset().mockResolvedValue([item]);
+    read_items.mockReset().mockResolvedValue([base_item]);
     read_context.mockReset().mockResolvedValue([]);
-    options.read_raw_item.mockReset().mockResolvedValue(saved_item);
+    options.read_raw_item.mockReset().mockResolvedValue(saved_record);
     options.run_project_write.mockReset().mockResolvedValue(true);
     push_toast.mockReset();
     container = document.createElement("div");
     root = createRoot(container);
   });
+
   afterEach(async () => {
     await act(async () => root.unmount());
     container.remove();
   });
-  /** 挂载并等待 Hook 的初始化状态。 */
+
   async function render_hook(): Promise<void> {
-    await act(async () => {
-      root.render(createElement(Probe));
-    });
+    await act(async () => root.render(createElement(Probe)));
   }
 
-  it("保存姓名差异后完成条目并关闭弹窗", async () => {
-    const current = { ...item, status: "NONE", name_dst: "旧名" };
+  it("无差异时跳过写入，有姓名差异时提交并标记完成，保存失败保留弹窗", async () => {
+    const current = { ...base_item, status: "NONE", name_dst: "旧名" };
     read_items.mockResolvedValue([current]);
     await render_hook();
-    await act(async () => {
-      await state?.open_edit_dialog("1");
-    });
-    act(() => state?.update_dialog_draft({ name_dst: "新名" }));
-    await act(async () => {
-      await state?.save_dialog_entry();
-    });
-    const change = options.run_project_write.mock.calls[0]![0].plan!.request_body.changes![0]!;
-    expect(change).toEqual({ item_id: 1, name_dst: "新名" });
-    const saved = apply_project_item_manual_update(current, change)!;
-    expect(saved.status).toBe("PROCESSED");
-    expect(saved.name_dst).toBe("新名");
-    expect(state?.dialog_state.open).toBe(false);
-  });
 
-  it.each(["navigate", "save"] as const)("无内容变化时 %s 保持未处理且省略提交", async (action) => {
-    read_items.mockResolvedValue([{ ...item, status: "NONE" }]);
-    await render_hook();
+    await act(async () => state?.open_edit_dialog("1"));
     await act(async () => {
-      await state?.open_edit_dialog("1");
-    });
-    await act(async () => {
-      if (action === "save") await state?.save_dialog_entry();
-      else expect(await state?.save_dialog_draft()).toBe(true);
+      expect(await state?.save_dialog_draft()).toBe(true);
     });
     expect(options.run_project_write).not.toHaveBeenCalled();
-    expect(state?.dialog_state.open).toBe(action === "navigate");
-  });
+    expect(state?.dialog_state.open).toBe(true);
 
-  it("内容保存失败时保留弹窗", async () => {
-    options.run_project_write.mockResolvedValue(false);
-    await render_hook();
-    await act(async () => {
-      await state?.open_edit_dialog("1");
-    });
-    act(() => state?.update_dialog_draft({ dst: "新译文" }));
-    await act(async () => {
-      await state?.save_dialog_entry();
-    });
+    options.run_project_write.mockResolvedValueOnce(false);
+    act(() => state?.update_dialog_draft({ name_dst: "新名" }));
+    await act(async () => state?.save_dialog_entry());
     expect(state?.dialog_state).toMatchObject({
       open: true,
       pending: false,
-      draft_item: { dst: "新译文" },
+      draft_item: { name_dst: "新名" },
     });
+
+    await act(async () => state?.save_dialog_entry());
+    const change = options.run_project_write.mock.calls.at(-1)![0].plan!.request_body.changes![0]!;
+    expect(change).toEqual({ item_id: 1, name_dst: "新名" });
+    expect(apply_project_item_manual_update(current, change)).toMatchObject({
+      status: "PROCESSED",
+      name_dst: "新名",
+    });
+    expect(state?.dialog_state.open).toBe(false);
   });
 
-  it("保存读取同步互斥，卸载后不继续提交", async () => {
+  it("详情读取失败提示并保留编辑态，并发保存互斥且卸载后中止提交", async () => {
+    read_items.mockRejectedValueOnce(new Error("详情失败"));
     await render_hook();
-    await act(async () => {
-      await state?.open_edit_dialog("1");
-    });
-    act(() => {
-      state?.update_dialog_draft({ dst: "未保存译文" });
-    });
-    const request = Promise.withResolvers<ProofreadingClientItem[]>();
-    read_items.mockReturnValueOnce(request.promise);
+    await act(async () => state?.open_edit_dialog("1"));
+    expect(state?.dialog_state.open).toBe(false);
+    expect(push_toast).toHaveBeenCalledTimes(1);
+
+    push_toast.mockClear();
+    await act(async () => state?.open_edit_dialog("1"));
+    act(() => state?.update_dialog_draft({ dst: "未保存译文" }));
+    read_items.mockRejectedValueOnce(new Error("读取失败"));
+    await act(async () => state?.save_dialog_entry());
+    expect(push_toast).toHaveBeenCalledTimes(1);
+    expect(state?.dialog_state).toMatchObject({ open: true, draft_item: { dst: "未保存译文" } });
+
+    push_toast.mockClear();
+    const pending_read = Promise.withResolvers<ProofreadingClientItem[]>();
+    read_items.mockReturnValueOnce(pending_read.promise);
     let saving: Promise<void> | undefined;
     await act(async () => {
       saving = state?.save_dialog_entry();
       await state?.save_dialog_entry();
     });
-    expect(read_items).toHaveBeenCalledTimes(2);
+    expect(read_items).toHaveBeenCalledTimes(4);
+
+    await act(async () => root.unmount());
     await act(async () => {
-      root.unmount();
-    });
-    await act(async () => {
-      request.resolve([item]);
+      pending_read.resolve([base_item]);
       await saving;
     });
     expect(options.run_project_write).not.toHaveBeenCalled();
     expect(push_toast).not.toHaveBeenCalled();
   });
 
-  it("详情读取失败时通知一次并保留当前编辑状态", async () => {
-    read_items.mockRejectedValueOnce(new Error("详情读取失败"));
-    await render_hook();
-
-    await act(async () => {
-      await state?.open_edit_dialog("1");
-    });
-
-    expect(state?.dialog_state.open).toBe(false);
-    expect(push_toast).toHaveBeenCalledWith(expect.any(String), expect.any(Error));
-    push_toast.mockClear();
-    await act(async () => {
-      await state?.open_edit_dialog("1");
-    });
-    act(() => {
-      state?.update_dialog_draft({ dst: "未保存译文" });
-    });
-    read_items.mockRejectedValueOnce(new Error("详情读取失败"));
-    await act(async () => {
-      await state?.save_dialog_entry();
-    });
-    expect(push_toast).toHaveBeenCalledTimes(1);
-    expect(state?.dialog_state).toMatchObject({
-      open: true,
-      pending: false,
-      draft_item: { dst: "未保存译文" },
-    });
-  });
-
-  it("上下文读取失败后可重试", async () => {
-    const context_item: ProofreadingContextItem = {
+  it("上下文视图支持失败重试并丢弃重开前的迟到请求", async () => {
+    const stale = Promise.withResolvers<ProofreadingContextItem[]>();
+    const fresh = Promise.withResolvers<ProofreadingContextItem[]>();
+    const ctx_item: ProofreadingContextItem = {
       row_id: "1",
       row_number: 1,
-      src: "原文",
-      dst: "译文",
+      src: "当前原文",
+      dst: "当前译文",
       name_src: null,
       name_dst: null,
     };
-    read_context.mockRejectedValueOnce(new Error("failed")).mockResolvedValueOnce([context_item]);
-    await render_hook();
-    await act(async () => {
-      await state?.open_edit_dialog("1");
-    });
-    await act(async () => {
-      await state?.open_dialog_view("context");
-    });
-    expect(state?.dialog_state.view).toMatchObject({ kind: "context", status: "error" });
-
-    await act(async () => {
-      await state?.open_dialog_view("context");
-    });
-    expect(state?.dialog_state.view).toEqual({
-      kind: "context",
-      status: "ready",
-      items: [context_item],
-    });
-  });
-
-  it("重新打开上下文后忽略旧请求结果", async () => {
-    const stale_request = Promise.withResolvers<ProofreadingContextItem[]>();
-    const current_request = Promise.withResolvers<ProofreadingContextItem[]>();
     read_context
-      .mockReturnValueOnce(stale_request.promise)
-      .mockReturnValueOnce(current_request.promise);
+      .mockRejectedValueOnce(new Error("failed"))
+      .mockReturnValueOnce(stale.promise)
+      .mockReturnValueOnce(fresh.promise);
+
     await render_hook();
-    await act(async () => {
-      await state?.open_edit_dialog("1");
-    });
+    await act(async () => state?.open_edit_dialog("1"));
+    await act(async () => state?.open_dialog_view("context"));
+    expect(state?.dialog_state.view).toMatchObject({ kind: "context", status: "error" });
 
     let first: Promise<void> | undefined;
     let second: Promise<void> | undefined;
@@ -236,86 +171,63 @@ describe("useProofreadingDialogActions", () => {
       second = state?.open_dialog_view("context");
     });
     await act(async () => {
-      stale_request.resolve([]);
+      stale.resolve([]);
       await first;
     });
     expect(state?.dialog_state.view).toMatchObject({ kind: "context", status: "loading" });
 
-    const current_item: ProofreadingContextItem = {
-      row_id: "1",
-      row_number: 1,
-      src: "当前原文",
-      dst: "当前译文",
-      name_src: null,
-      name_dst: null,
-    };
     await act(async () => {
-      current_request.resolve([current_item]);
+      fresh.resolve([ctx_item]);
       await second;
     });
     expect(state?.dialog_state.view).toEqual({
       kind: "context",
       status: "ready",
-      items: [current_item],
+      items: [ctx_item],
     });
   });
 
-  it("原始数据失败只通知一次，展示已保存快照，返回保留草稿，重进读取当前值", async () => {
-    const current_item = { ...saved_item, extra_field: { nested: [null, "", false] } };
-    const updated_item = { ...saved_item, dst: "新保存译文", extra_field: '{"updated":true}' };
+  it("原始数据展示已保存快照并保留编辑草稿，离场/切换目标/切换视图后忽略迟到响应", async () => {
+    const current_item = { ...saved_record, extra_field: { nested: [null, "", false] } };
+    const updated_item = { ...saved_record, dst: "新保存译文" };
     options.read_raw_item
       .mockRejectedValueOnce(new Error("读取失败"))
       .mockResolvedValueOnce(current_item)
       .mockResolvedValueOnce(updated_item);
+
     await render_hook();
-    await act(async () => {
-      await state?.open_edit_dialog("1");
-    });
+    await act(async () => state?.open_edit_dialog("1"));
     act(() => state?.update_dialog_draft({ dst: "草稿", name_dst: "草稿姓名" }));
-    await act(async () => {
-      await state?.open_dialog_view("raw-data");
-    });
+
+    await act(async () => state?.open_dialog_view("raw-data"));
     expect(state?.dialog_state.view).toEqual({ kind: "raw-data", status: "error" });
     expect(push_toast).toHaveBeenCalledTimes(1);
-    act(() => state?.return_to_edit());
-    expect(state?.dialog_state).toMatchObject({
-      view: { kind: "edit" },
-      draft_item: { dst: "草稿", name_dst: "草稿姓名" },
-    });
-    await act(async () => {
-      await state?.open_dialog_view("raw-data");
-    });
+
+    await act(async () => state?.open_dialog_view("raw-data"));
     expect(state?.dialog_state.view).toEqual({
       kind: "raw-data",
       status: "ready",
       text: JSON.stringify(current_item, null, 2),
     });
-    current_item.dst = "后台已更新";
-    act(() => state?.update_dialog_draft({ dst: "继续编辑草稿" }));
+    act(() => {
+      state?.return_to_edit();
+      state?.update_dialog_draft({ dst: "继续编辑" });
+    });
+    await act(async () => state?.open_dialog_view("raw-data"));
     expect(state?.dialog_state.view).toMatchObject({
-      text: expect.stringContaining('"dst": "已保存译文"'),
+      kind: "raw-data",
+      status: "ready",
+      text: JSON.stringify(updated_item, null, 2),
     });
     act(() => state?.return_to_edit());
-    await act(async () => {
-      await state?.open_dialog_view("raw-data");
-    });
-    const view = state?.dialog_state.view;
-    if (view?.kind !== "raw-data" || view.status !== "ready") throw new Error("原始数据未就绪");
-    expect(JSON.parse(view.text)).toEqual(updated_item);
-    expect(view.text).toContain('\n  "item_id": 1');
-    act(() => state?.return_to_edit());
-    expect(state?.dialog_state.draft_item).toEqual({ dst: "继续编辑草稿", name_dst: "草稿姓名" });
-  });
+    expect(state?.dialog_state.draft_item).toEqual({ dst: "继续编辑", name_dst: "草稿姓名" });
 
-  it.each(["return", "close", "target", "view"] as const)(
-    "%s 后迟到的原始数据无法覆盖视图或通知",
-    async (action) => {
-      await render_hook();
-      await act(async () => {
-        await state?.open_edit_dialog("1");
-      });
-      const request = Promise.withResolvers<ProjectItemPublicRecord>();
-      options.read_raw_item.mockReturnValueOnce(request.promise);
+    // 返回/切视图/切目标/关闭后迟到失败不覆盖视图也不弹窗
+    push_toast.mockClear();
+    for (const action of ["return", "view", "target", "close"] as const) {
+      if (!state?.dialog_state.open) await act(async () => state?.open_edit_dialog("1"));
+      const req = Promise.withResolvers<ProjectItemPublicRecord>();
+      options.read_raw_item.mockReturnValueOnce(req.promise);
       let reading: Promise<void> | undefined;
       act(() => {
         reading = state?.open_dialog_view("raw-data");
@@ -323,22 +235,20 @@ describe("useProofreadingDialogActions", () => {
       if (action === "return") act(() => state?.return_to_edit());
       if (action === "close") act(() => state?.reset_dialog());
       if (action === "target")
-        act(() => state?.show_dialog_item({ ...item, item_id: 2, row_id: "2" }));
+        act(() => state?.show_dialog_item({ ...base_item, item_id: 2, row_id: "2" }));
       if (action === "view") {
-        read_context.mockResolvedValue([
+        read_context.mockResolvedValueOnce([
           { row_id: "1", row_number: 1, src: "原文", dst: "译文", name_src: null, name_dst: null },
         ]);
-        await act(async () => {
-          await state?.open_dialog_view("context");
-        });
+        await act(async () => state?.open_dialog_view("context"));
       }
-      const current = state?.dialog_state;
+      const snap = state?.dialog_state;
       await act(async () => {
-        request.reject(new Error("旧请求失败"));
+        req.reject(new Error("迟到失败"));
         await reading;
       });
-      expect(state?.dialog_state).toEqual(current);
+      expect(state?.dialog_state).toEqual(snap);
       expect(push_toast).not.toHaveBeenCalled();
-    },
-  );
+    }
+  });
 });

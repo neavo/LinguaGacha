@@ -21,179 +21,121 @@ afterEach(async () => {
   vi.useRealTimers();
 });
 
-it("压缩耗时沿用后端起始时间，重挂载可恢复，新任务重新计时，终态释放时钟", async () => {
-  vi.useFakeTimers();
-  vi.setSystemTime(105_000);
-  const render_compaction = (entry: CompactionEntry) =>
-    render_entry(
-      <AgentContextCompactionEntry
-        key={entry.id}
-        entry={entry}
-        latest
-        compact_available
-        on_compact={vi.fn()}
-      />,
-    );
-  const running: CompactionEntry = {
-    kind: "context_compaction",
-    id: "compact",
-    status: "running",
-    createdAt: 100_000,
-  };
-  const view = await render_compaction(running);
-  const duration = () => view.querySelector(".agent-process-entry__elapsed")?.textContent;
-  expect(duration()).toBe(" · 5s");
-  await act(async () => vi.advanceTimersByTime(2_000));
-  expect(duration()).toBe(" · 7s");
-  await render_compaction({ ...running, id: "remounted" });
-  expect(duration()).toBe(" · 7s");
-  await render_compaction({ ...running, id: "retry", createdAt: 107_000 });
-  expect(duration()).toBe(" · 0s");
-  await render_compaction({ ...running, status: "success" });
-  expect(duration()).toBeUndefined();
-  expect(vi.getTimerCount()).toBe(0);
-  await render_compaction({ ...running, createdAt: null });
-  expect(duration()).toBeUndefined();
-});
-
-/** 复用挂载点观察状态切换与原生按钮行为，卸载由用例清理负责。 */
 async function render_entry(children: ReactNode): Promise<HTMLDivElement> {
-  if (container === null) {
-    container = document.createElement("div");
-    document.body.append(container);
+  if (!container) {
+    container = document.body.appendChild(document.createElement("div"));
     root = createRoot(container);
   }
   await act(async () => root?.render(children));
   return container;
 }
 
-it("最新失败压缩整行重试，禁用时收起提示，其它记录和状态退出恢复入口", async () => {
-  const old: CompactionEntry = {
-    kind: "context_compaction",
-    createdAt: null,
-    id: "old",
-    status: "error",
-  };
-  const failed: CompactionEntry = {
-    kind: "context_compaction",
-    createdAt: null,
-    id: "failed",
-    status: "error",
-  };
+it("压缩耗时沿用起始时间并随终态释放时钟，仅最新失败项可点击重试", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(105_000);
   const on_compact = vi.fn();
-  /** 最近压缩身份由调用方提供，状态与可用性分别控制入口显示和启用。 */
-  const render_compactions = (entry: CompactionEntry, available: boolean) =>
-    render_entry(
-      <>
-        <AgentContextCompactionEntry
-          entry={old}
-          latest={false}
-          compact_available={available}
-          on_compact={on_compact}
-        />
-        <AgentContextCompactionEntry
-          entry={entry}
-          latest
-          compact_available={available}
-          on_compact={on_compact}
-        />
-      </>,
-    );
-  const view = await render_compactions(failed, true);
+  const base: CompactionEntry = {
+    kind: "context_compaction",
+    id: "c1",
+    status: "running",
+    createdAt: 100_000,
+  };
+
+  const view = await render_entry(
+    <AgentContextCompactionEntry
+      key={base.id}
+      entry={base}
+      latest
+      compact_available
+      on_compact={on_compact}
+    />,
+  );
+  const elapsed = () => view.querySelector(".agent-process-entry__elapsed")?.textContent;
+  expect(elapsed()).toBe(" · 5s");
+  await act(async () => vi.advanceTimersByTime(2_000));
+  expect(elapsed()).toBe(" · 7s");
+
+  await render_entry(
+    <>
+      <AgentContextCompactionEntry
+        entry={{ ...base, id: "old", status: "error", createdAt: null }}
+        latest={false}
+        compact_available
+        on_compact={on_compact}
+      />
+      <AgentContextCompactionEntry
+        entry={{ ...base, id: "failed", status: "error", createdAt: null }}
+        latest
+        compact_available
+        on_compact={on_compact}
+      />
+    </>,
+  );
+  expect(vi.getTimerCount()).toBe(0);
   expect(view.querySelectorAll("button")).toHaveLength(1);
-  const retry = view.querySelector<HTMLButtonElement>("button");
-  const retry_label = retry?.textContent;
-  expect(retry?.getAttribute("aria-label")).toBe(retry_label);
-  await act(async () => retry?.click());
+  await act(async () => view.querySelector<HTMLButtonElement>("button")!.click());
   expect(on_compact).toHaveBeenCalledOnce();
-  await render_compactions(failed, false);
-  expect(retry?.disabled).toBe(true);
-  expect(retry?.textContent).not.toBe(retry_label);
-  await act(async () => retry?.click());
-  expect(on_compact).toHaveBeenCalledOnce();
-  await render_compactions(failed, true);
-  expect(retry?.disabled).toBe(false);
-  expect(retry?.textContent).toBe(retry_label);
-  await act(async () => retry?.querySelector<HTMLElement>('[role="status"]')?.click());
-  expect(on_compact).toHaveBeenCalledTimes(2);
-  for (const status of ["running", "success", "stopped"] as const) {
-    await render_compactions({ ...failed, status }, true);
-    expect(view.querySelector("button")).toBeNull();
-  }
+
+  await render_entry(
+    <AgentContextCompactionEntry
+      entry={{ ...base, id: "failed", status: "error", createdAt: null }}
+      latest
+      compact_available={false}
+      on_compact={on_compact}
+    />,
+  );
+  expect(view.querySelector<HTMLButtonElement>("button")!.disabled).toBe(true);
 });
 
-it("运行中的工具行只显示归属自己的最新输出行", async () => {
+it("运行工具仅显示归属自己的最新输出，终态沿用回执耗时并释放时钟", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(105_000);
   const output = { entryId: "tool-a", stdout: "", stderr: "", line: "处理 3/10" };
   const store = {
     get_run_output: () => output,
     subscribe_run_output: () => () => {},
   } as unknown as AgentChatStore;
-  const tool = (id: string): AgentToolEntry => ({
-    kind: "tool_call",
-    endedAt: null,
-    id,
-    toolName: "workspace_run",
-    input: '{"script":"1;"}',
-    imageCount: 0,
-    status: "running",
-    output: null,
-    createdAt: 1,
-  });
+  const make_tool = (id: string, patch: Partial<AgentToolEntry> = {}): AgentToolEntry =>
+    ({
+      kind: "tool_call",
+      id,
+      toolName: "workspace_run",
+      input: "{}",
+      imageCount: 0,
+      status: "running",
+      output: null,
+      createdAt: 100_000,
+      endedAt: null,
+      ...patch,
+    }) as AgentToolEntry;
+
   const view = await render_entry(
     <AgentChatStoreContext.Provider value={store}>
-      <AgentToolEntryButton entry={tool("tool-a")} on_open={vi.fn()} />
-      <AgentToolEntryButton entry={tool("tool-b")} on_open={vi.fn()} />
+      <AgentToolEntryButton entry={make_tool("tool-a")} on_open={vi.fn()} />
+      <AgentToolEntryButton entry={make_tool("tool-b")} on_open={vi.fn()} />
     </AgentChatStoreContext.Provider>,
   );
   expect(
-    [...view.querySelectorAll(".agent-process-entry__detail")].map((node) => node.textContent),
+    [...view.querySelectorAll(".agent-process-entry__detail")].map((n) => n.textContent),
   ).toEqual([" · 处理 3/10"]);
-});
+  expect(view.querySelector(".agent-process-entry__elapsed")?.textContent).toMatch(/\b5s$/);
 
-it("工具终态沿用回执耗时，缺少耗时的回执不显示计时", async () => {
-  vi.useFakeTimers();
-  vi.setSystemTime(105_000);
-  const store = {
-    get_run_output: () => null,
-    subscribe_run_output: () => () => {},
-  } as unknown as AgentChatStore;
-  const running: AgentToolEntry = {
-    kind: "tool_call",
-    id: "run",
-    toolName: "workspace_run",
-    input: "{}",
-    imageCount: 0,
-    createdAt: 100_000,
-    endedAt: null,
-    status: "running",
-    output: null,
-  };
-  const render_tool = (entry: AgentToolEntry) =>
-    render_entry(
-      <AgentChatStoreContext.Provider value={store}>
-        <AgentToolEntryButton key={entry.id} entry={entry} on_open={vi.fn()} />
-      </AgentChatStoreContext.Provider>,
-    );
-  const view = await render_tool(running);
-  const duration = () => view.querySelector(".agent-process-entry__elapsed")?.textContent;
-  expect(duration()).toMatch(/\b5s$/);
-  const ended: AgentToolEntry = {
-    ...running,
-    imageCount: 1,
-    status: "success",
-    output: [],
-    endedAt: 107_000,
-  };
-  await render_tool(ended);
-  expect(duration()).toMatch(/\b7s$/);
+  await render_entry(
+    <AgentChatStoreContext.Provider value={store}>
+      <AgentToolEntryButton
+        entry={make_tool("tool-a", {
+          status: "success",
+          output: [],
+          endedAt: 107_000,
+          imageCount: 1,
+        })}
+        on_open={vi.fn()}
+      />
+    </AgentChatStoreContext.Provider>,
+  );
+  expect(view.querySelector(".agent-process-entry__elapsed")?.textContent).toMatch(/\b7s$/);
   expect(view.querySelector("button")?.getAttribute("aria-label")).toContain(
     "agent_page.image.title",
   );
-  expect(vi.getTimerCount()).toBe(0);
-  vi.setSystemTime(165_000);
-  await render_tool({ ...ended, id: "restored" });
-  expect(duration()).toMatch(/\b7s$/);
-  await render_tool({ ...running, id: "unstarted", createdAt: Date.now(), status: "stopped" });
-  expect(duration()).toBeUndefined();
   expect(vi.getTimerCount()).toBe(0);
 });

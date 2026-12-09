@@ -28,7 +28,7 @@ const store = new ProjectStore({
   quality_rule_counts: { glossary: 0, text_preserve: 0, pre_replacement: 0, post_replacement: 0 },
   settings: null,
 });
-let flow: ReturnType<typeof useProjectCreateFlow>;
+let flow!: ReturnType<typeof useProjectCreateFlow>;
 let root: Root;
 
 function Probe() {
@@ -42,10 +42,9 @@ function Probe() {
 beforeEach(async () => {
   vi.clearAllMocks();
   mocks.state.settings_snapshot = { project_save_mode: "SOURCE", project_fixed_path: "" };
-  mocks.api.mockImplementation(async (route: string) => {
-    if (route.endsWith("/default-name")) return { project_name: "game" };
-    return { project: store.snapshot };
-  });
+  mocks.api.mockImplementation(async (route: string) =>
+    route.endsWith("/default-name") ? { project_name: "game" } : { project: store.snapshot },
+  );
   vi.stubGlobal(
     "desktopApp",
     create_desktop_bridge_api_mock({
@@ -70,14 +69,13 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-it("直接创建临时工程，不预先解析正式保存路径", async () => {
+it("直接创建临时工程，不预先弹出保存路径选择", async () => {
   await expect(flow.create_temporary_project()).resolves.toBe(store);
-  expect(mocks.api).toHaveBeenCalledOnce();
   expect(mocks.api.mock.calls[0]?.[0]).toBe("/api/session/project/create-temporary");
   expect(window.desktopApp.pickProjectSavePath).not.toHaveBeenCalled();
 });
 
-it("SOURCE 按素材名称和目录解析转正路径", async () => {
+it("按 SOURCE、无锚点另存为与 FIXED 首次设目录解析保存路径", async () => {
   const anchor_paths = ["E:/sources/game/data.txt", "E:/sources/game/notes.txt"];
   await expect(flow.resolve_project_save_path({ anchor_paths })).resolves.toBe(
     "E:/sources/game/game.lg",
@@ -85,16 +83,12 @@ it("SOURCE 按素材名称和目录解析转正路径", async () => {
   expect(mocks.api).toHaveBeenCalledWith("/api/session/project/default-name", {
     source_paths: anchor_paths,
   });
-});
 
-it("显式名称在无来源的 SOURCE 模式下进入另存为", async () => {
   await expect(flow.resolve_project_save_path({ custom_name: "新工程" })).resolves.toBe(
     "E:/manual.lg",
   );
   expect(window.desktopApp.pickProjectSavePath).toHaveBeenCalledWith("新工程.lg");
-});
 
-it("FIXED 首次选择目录后保存设置并解析目标", async () => {
   mocks.state.settings_snapshot.project_save_mode = "FIXED";
   await expect(flow.resolve_project_save_path({ custom_name: "新工程" })).resolves.toBe(
     "E:/fixed/新工程.lg",

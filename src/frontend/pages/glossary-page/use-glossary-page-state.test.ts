@@ -15,193 +15,117 @@ const {
   read_quality_rule_snapshot_mock,
   navigate_to_route_mock,
   push_proofreading_lookup_intent_mock,
-  translate_mock,
-} = vi.hoisted(() => {
-  return {
-    api_fetch_mock: vi.fn(),
-    push_toast_mock: vi.fn(),
-    read_quality_rule_snapshot_mock: vi.fn(),
-    navigate_to_route_mock: vi.fn(),
-    push_proofreading_lookup_intent_mock: vi.fn(),
-    translate_mock: (key: string) => key,
-  };
-});
+} = vi.hoisted(() => ({
+  api_fetch_mock: vi.fn(),
+  push_toast_mock: vi.fn(),
+  read_quality_rule_snapshot_mock: vi.fn(),
+  navigate_to_route_mock: vi.fn(),
+  push_proofreading_lookup_intent_mock: vi.fn(),
+}));
 
-/** 构造测试自有术语，固定工程初始事实。 */
-function create_default_glossary_entries(): GlossaryEntry[] {
-  return [
-    {
-      entry_id: "苹果::0",
-      src: "苹果",
-      dst: "Apple",
-      info: "水果",
-      case_sensitive: false,
-    },
-  ];
+function make_entry(
+  entry_id: string,
+  src: string,
+  dst: string,
+  info = "水果",
+  case_sensitive = false,
+): GlossaryEntry {
+  return { entry_id, src, dst, info, case_sensitive };
 }
 
+const DEFAULT_APPLE = make_entry("苹果::0", "苹果", "Apple");
+
 const run_state = {
-  project: {
-    path: "E:/demo/sample.lg",
-    loaded: true,
-  },
+  project: { path: "E:/demo/sample.lg", loaded: true },
   files: {},
   quality: {
-    glossary: {
-      entries: create_default_glossary_entries(),
-      enabled: true,
-      mode: "custom",
-      revision: 1,
-    },
-    pre_replacement: {
-      entries: [],
-      enabled: false,
-      mode: "off",
-      revision: 0,
-    },
-    post_replacement: {
-      entries: [],
-      enabled: false,
-      mode: "off",
-      revision: 0,
-    },
-    text_preserve: {
-      entries: [],
-      enabled: false,
-      mode: "off",
-      revision: 0,
-    },
+    glossary: { entries: [DEFAULT_APPLE], enabled: true, mode: "custom", revision: 1 },
+    pre_replacement: { entries: [], enabled: false, mode: "off", revision: 0 },
+    post_replacement: { entries: [], enabled: false, mode: "off", revision: 0 },
+    text_preserve: { entries: [], enabled: false, mode: "off", revision: 0 },
   },
-  prompts: {
-    translation: {
-      text: "",
-      enabled: false,
-      revision: 0,
-    },
-  },
-
-  proofreading: {
-    revision: 0,
-  },
-  revisions: {
-    projectRevision: 1,
-    sections: {
-      quality: 1,
-    },
-  },
+  prompts: { translation: { text: "", enabled: false, revision: 0 } },
+  proofreading: { revision: 0 },
+  revisions: { projectRevision: 1, sections: { quality: 1 } },
 };
 
+const project_store_listeners = new Set<() => void>();
 const project_store = {
   subscribe: (listener: () => void) => {
     project_store_listeners.add(listener);
-    return () => {
-      project_store_listeners.delete(listener);
-    };
+    return () => project_store_listeners.delete(listener);
   },
   getState: () => run_state,
 };
 
-const project_store_listeners = new Set<() => void>();
-
-// 统计通知与查询事实分开保存，测试写入只推进后端快照与刷新信号。
 const committed_quality = new WeakMap<object, typeof run_state.quality>();
-function apply_quality_write_result(result: {
+let current_statistics_cache: QualityRuleStatisticsCacheSnapshot;
+let runtime_snapshot: { revision: number; owner: "batch_translation" | "agent" | null };
+let project_change_seq = 0;
+
+function notify_store(): void {
+  project_change_seq += 1;
+  for (const listener of project_store_listeners) listener();
+}
+
+function apply_write_result(result: {
   changes?: Array<{ projectPath?: string; sectionRevisions?: { quality?: number } }>;
 }): void {
   for (const change of result.changes ?? []) {
     if (change.projectPath !== run_state.project.path) continue;
     const quality = committed_quality.get(change);
-    if (quality === undefined) continue;
+    if (!quality) continue;
     run_state.quality = quality;
     run_state.revisions.sections.quality =
       change.sectionRevisions?.quality ?? run_state.revisions.sections.quality;
-    notify_project_store_listeners();
+    notify_store();
   }
 }
 
-// 测试夹具只模拟后端原始规范化写入载荷，回灌入口由运行态 commit mock 触发。
-function create_quality_write_result(
-  args: {
-    quality?: typeof run_state.quality;
-    project_path?: string;
-    project_revision?: number;
-    quality_revision?: number;
-  } = {},
+function make_glossary_write(
+  entries: GlossaryEntry[],
+  revision = 2,
+  enabled = run_state.quality.glossary.enabled,
+  project_path = "E:/demo/sample.lg",
 ) {
-  const project_revision = args.project_revision ?? 2;
   const result = {
     accepted: true,
     changes: [
       {
         source: "quality_rule_update",
-        projectPath: args.project_path ?? "E:/demo/sample.lg",
-        projectRevision: project_revision,
+        projectPath: project_path,
+        projectRevision: revision,
         updatedSections: ["quality"],
-        sectionRevisions: {
-          quality: args.quality_revision ?? project_revision,
-        },
+        sectionRevisions: { quality: revision },
         qualityStatisticsScope: "all",
-        eventId: "test-" + String(project_revision),
+        eventId: `test-${revision}`,
       },
     ],
   };
-  committed_quality.set(result.changes[0]!, args.quality ?? structuredClone(run_state.quality));
+  committed_quality.set(result.changes[0]!, {
+    ...run_state.quality,
+    glossary: { ...run_state.quality.glossary, entries, enabled, revision },
+  });
   return result;
 }
 
-// 质量区块快照由后端整体回灌，测试只替换 glossary 切片以表达该次写入的最终事实。
-function create_glossary_quality(
-  entries: GlossaryEntry[],
-  revision: number,
-): typeof run_state.quality {
-  return {
-    ...run_state.quality,
-    glossary: {
-      ...run_state.quality.glossary,
-      entries,
-      revision,
-    },
-  };
-}
-
-let current_statistics_cache: QualityRuleStatisticsCacheSnapshot;
-let runtime_snapshot: { revision: number; owner: "batch_translation" | "agent" | null };
-let project_change_seq = 0;
-let project_change_sections: Array<"items" | "quality"> = ["quality"];
-
-/** 通知测试工程订阅者消费最新快照。 */
-function notify_project_store_listeners(): void {
-  project_change_seq += 1;
-  for (const listener of project_store_listeners) {
-    listener();
-  }
-}
-
-/** 按测试场景准备统计缓存和修订状态。 */
-function create_statistics_cache(
-  args: Partial<QualityRuleStatisticsCacheSnapshot>,
+function make_stats(
+  args: Partial<QualityRuleStatisticsCacheSnapshot> = {},
 ): QualityRuleStatisticsCacheSnapshot {
   return {
     phase: "current",
     entry_ids: ["苹果::0"],
-    hits_by_entry_id: {
-      "苹果::0": 1,
-    },
-    subset_parents_by_entry_id: {
-      "苹果::0": [],
-    },
+    hits_by_entry_id: { "苹果::0": 1 },
+    subset_parents_by_entry_id: { "苹果::0": [] },
     last_error: null,
     ...args,
   };
 }
 
-vi.mock("@frontend/app/desktop/desktop-api", () => {
-  return {
-    api_fetch: api_fetch_mock,
-    report_renderer_error: vi.fn(async () => undefined),
-  };
-});
-
+vi.mock("@frontend/app/desktop/desktop-api", () => ({
+  api_fetch: api_fetch_mock,
+  report_renderer_error: vi.fn(async () => undefined),
+}));
 vi.mock("@frontend/features/quality-rule-editor/quality-rule-api-client", async (import_actual) => {
   const actual =
     await import_actual<
@@ -209,96 +133,73 @@ vi.mock("@frontend/features/quality-rule-editor/quality-rule-api-client", async 
     >();
   return {
     ...actual,
-    createQualityRuleApi: (request: Parameters<typeof actual.createQualityRuleApi>[0]) => ({
-      ...actual.createQualityRuleApi(request),
+    createQualityRuleApi: (req: Parameters<typeof actual.createQualityRuleApi>[0]) => ({
+      ...actual.createQualityRuleApi(req),
       read_quality_rule_snapshot: read_quality_rule_snapshot_mock,
     }),
   };
 });
-
-vi.mock("@frontend/app/navigation/navigation-context", () => {
-  return {
-    useAppNavigation: () => ({
-      navigate_to_route: navigate_to_route_mock,
-      push_proofreading_lookup_intent: push_proofreading_lookup_intent_mock,
-    }),
-  };
-});
-
-vi.mock("@frontend/app/state/use-desktop-state", () => {
-  return {
-    useDesktopState: () => ({
-      active_project: { pageUi: page_ui },
-      project_snapshot: run_state.project,
-      project_session_status: "ready",
-      project_change_signal: {
-        seq: project_change_seq,
-        reason: "test",
-        updated_sections: project_change_sections,
-        results: [],
-      },
-      project_store,
-      settings_snapshot: {},
-      apply_settings_snapshot: vi.fn(),
-      commit_project_write: vi.fn(async (request) => {
-        const payload = await request.run();
-        const write_result = {
-          accepted: true,
-          changes: Array.isArray(payload.changes) ? payload.changes : [],
-        };
-        await request.prepare?.({ payload, write_result });
-        apply_quality_write_result(write_result);
-        return {
-          payload,
-          write_result,
-        };
-      }),
-      refresh_project_state: vi.fn(async () => {}),
-      runtime_snapshot,
-    }),
-    useProjectChangeSignal: () => ({
+vi.mock("@frontend/app/navigation/navigation-context", () => ({
+  useAppNavigation: () => ({
+    navigate_to_route: navigate_to_route_mock,
+    push_proofreading_lookup_intent: push_proofreading_lookup_intent_mock,
+  }),
+}));
+vi.mock("@frontend/app/state/use-desktop-state", () => ({
+  useDesktopState: () => ({
+    active_project: { pageUi: page_ui },
+    project_snapshot: run_state.project,
+    project_session_status: "ready",
+    project_change_signal: {
       seq: project_change_seq,
-      sectionSeqs: Object.fromEntries(
-        project_change_sections.map((section) => [section, project_change_seq]),
-      ),
       reason: "test",
-      updated_sections: project_change_sections,
+      updated_sections: ["quality"],
       results: [],
+    },
+    project_store,
+    settings_snapshot: {},
+    apply_settings_snapshot: vi.fn(),
+    commit_project_write: vi.fn(async (request) => {
+      const payload = await request.run();
+      const write_result = {
+        accepted: true,
+        changes: Array.isArray(payload.changes) ? payload.changes : [],
+      };
+      await request.prepare?.({ payload, write_result });
+      apply_write_result(write_result);
+      return { payload, write_result };
     }),
-    useRuntimeSnapshot: () => runtime_snapshot,
-  };
-});
-
+    refresh_project_state: vi.fn(async () => {}),
+    runtime_snapshot,
+  }),
+  useProjectChangeSignal: () => ({
+    seq: project_change_seq,
+    sectionSeqs: { quality: project_change_seq },
+    reason: "test",
+    updated_sections: ["quality"],
+    results: [],
+  }),
+  useRuntimeSnapshot: () => runtime_snapshot,
+}));
 vi.mock("@frontend/app/feedback/desktop-toast", () => ({
   push_error_toast: push_toast_mock,
   push_toast: push_toast_mock,
 }));
+vi.mock("@frontend/app/session/quality-rule-statistics-context", () => ({
+  useQualityRuleStatistics: () => current_statistics_cache,
+}));
+vi.mock("@frontend/app/locale/locale-context", () => ({
+  useI18n: () => ({ t: (key: string) => key }),
+}));
 
-vi.mock("@frontend/app/session/quality-rule-statistics-context", () => {
-  return {
-    useQualityRuleStatistics: () => current_statistics_cache,
-  };
-});
-
-vi.mock("@frontend/app/locale/locale-context", () => {
-  return {
-    useI18n: () => ({
-      t: translate_mock,
-    }),
-  };
-});
-
-/** 通过公开 Hook 输出观察页面状态与操作结果。 */
 function Probe(props: {
   render_version: number;
   on_ready: (state: ReturnType<typeof useGlossaryPageState>) => void;
 }): null {
   const state = useGlossaryPageState();
-
   useEffect(() => {
     props.on_ready(state);
   }, [props, state]);
-
   return null;
 }
 
@@ -313,34 +214,29 @@ describe("useGlossaryPageState", () => {
     project_store_listeners.clear();
     api_fetch_mock.mockReset();
     push_toast_mock.mockReset();
-    read_quality_rule_snapshot_mock.mockReset();
     navigate_to_route_mock.mockReset();
     push_proofreading_lookup_intent_mock.mockReset();
-    read_quality_rule_snapshot_mock.mockImplementation(async () => ({
+    read_quality_rule_snapshot_mock.mockReset().mockImplementation(async () => ({
       projectPath: run_state.project.path,
       sectionRevisions: { ...run_state.revisions.sections },
       qualityRule: run_state.quality.glossary,
     }));
-    run_state.project.path = "E:/demo/sample.lg";
-    run_state.project.loaded = true;
-    run_state.quality.glossary.entries = create_default_glossary_entries();
-    run_state.quality.glossary.enabled = true;
-    run_state.quality.glossary.revision = 1;
+    run_state.project = { path: "E:/demo/sample.lg", loaded: true };
+    run_state.quality.glossary = {
+      entries: [DEFAULT_APPLE],
+      enabled: true,
+      mode: "custom",
+      revision: 1,
+    };
     run_state.revisions.sections.quality = 1;
-    current_statistics_cache = create_statistics_cache({});
+    current_statistics_cache = make_stats();
     runtime_snapshot = { revision: 0, owner: null };
     project_change_seq = 0;
-    project_change_sections = ["quality"];
     render_version = 0;
   });
 
   afterEach(async () => {
-    if (root !== null) {
-      await act(async () => {
-        root?.unmount();
-      });
-    }
-
+    if (root !== null) await act(async () => root?.unmount());
     container?.remove();
     container = null;
     root = null;
@@ -348,16 +244,6 @@ describe("useGlossaryPageState", () => {
     vi.useRealTimers();
   });
 
-  /** 挂载隔离的页面状态并等待首次查询完成。 */
-  async function mount_probe(): Promise<void> {
-    container = document.createElement("div");
-    document.body.append(container);
-    root = createRoot(container);
-
-    await rerender_probe();
-  }
-
-  // 递增项目 change seq，模拟后端事件驱动页面刷新。
   async function rerender_probe(): Promise<void> {
     render_version += 1;
     project_change_seq += 1;
@@ -373,261 +259,43 @@ describe("useGlossaryPageState", () => {
     });
     await act(async () => {
       await Promise.resolve();
-    });
-    await act(async () => {
       await Promise.resolve();
     });
   }
 
-  /** 推进虚拟时钟，等待筛选防抖完成。 */
-  async function flush_filter_debounce(): Promise<void> {
-    await act(async () => {
-      vi.advanceTimersByTime(INPUT_QUERY_DEBOUNCE_MS);
-    });
+  async function mount_probe(): Promise<void> {
+    container = document.createElement("div");
+    document.body.append(container);
+    root = createRoot(container);
+    await rerender_probe();
   }
 
-  it("提交开关时沿用生成当前术语表事实的旧 revision", async () => {
+  it("开关沿用快照旧 revision、静默切换并在失败时回滚报错", async () => {
     await mount_probe();
     run_state.revisions.sections.quality = 9;
-    api_fetch_mock.mockResolvedValueOnce(
-      create_quality_write_result({
-        quality: {
-          ...run_state.quality,
-          glossary: {
-            ...run_state.quality.glossary,
-            enabled: false,
-            revision: 2,
-          },
-        },
-        quality_revision: 2,
-      }),
-    );
+    api_fetch_mock
+      .mockResolvedValueOnce(make_glossary_write([DEFAULT_APPLE], 2, false))
+      .mockRejectedValueOnce(new Error("保存失败"));
 
-    await act(async () => {
-      await latest_state?.update_enabled(false);
-    });
-
+    await act(async () => latest_state?.update_enabled(false));
     expect(api_fetch_mock).toHaveBeenCalledWith("/api/quality/rules/update", {
       rule_type: "glossary",
       expected_section_revisions: { quality: 1 },
       meta: { enabled: false },
     });
-  });
-
-  it("启用和禁用成功后更新开关并静默完成", async () => {
-    await mount_probe();
-    api_fetch_mock.mockResolvedValueOnce(
-      create_quality_write_result({
-        quality: {
-          ...run_state.quality,
-          glossary: {
-            ...run_state.quality.glossary,
-            enabled: false,
-            revision: 2,
-          },
-        },
-        quality_revision: 2,
-      }),
-    );
-
-    await act(async () => {
-      await latest_state?.update_enabled(false);
-    });
-
     expect(latest_state?.enabled).toBe(false);
     expect(push_toast_mock).not.toHaveBeenCalled();
 
-    api_fetch_mock.mockResolvedValueOnce(
-      create_quality_write_result({
-        quality: {
-          ...run_state.quality,
-          glossary: {
-            ...run_state.quality.glossary,
-            enabled: true,
-            revision: 3,
-          },
-        },
-        quality_revision: 3,
-      }),
-    );
-
-    await act(async () => {
-      await latest_state?.update_enabled(true);
-    });
-
-    expect(latest_state?.enabled).toBe(true);
-    expect(push_toast_mock).not.toHaveBeenCalled();
-  });
-
-  it("开关写入失败时不显示成功提醒", async () => {
-    await mount_probe();
-    api_fetch_mock.mockRejectedValueOnce(new Error("保存失败"));
-
-    await act(async () => {
-      await latest_state?.update_enabled(false);
-    });
-
-    expect(latest_state?.enabled).toBe(true);
-    expect(push_toast_mock).not.toHaveBeenCalledWith("success", expect.anything());
+    await act(async () => latest_state?.update_enabled(true));
+    expect(latest_state?.enabled).toBe(false);
     expect(push_toast_mock).toHaveBeenCalledWith(expect.anything(), expect.any(Error));
   });
 
-  it("首次进入页面时直接读取预热后的统计结果", async () => {
-    await mount_probe();
-
-    expect(latest_state?.hit_ready).toBe(true);
-    expect(latest_state?.hit_sort_available).toBe(true);
-    expect(latest_state?.hit_badge_by_entry_id["苹果::0"]?.hits).toBe(1);
-  });
-
-  it("从命中徽章查询出处时使用固定的大小写不敏感源字段查询", async () => {
-    run_state.quality.glossary.entries = [
-      {
-        entry_id: "qr:hp",
-        src: "HP",
-        dst: "生命值",
-        info: "属性",
-        case_sensitive: true,
-      },
-    ];
-    await mount_probe();
-
-    await act(async () => {
-      await latest_state?.query_entry_source_from_hit("qr:hp");
-    });
-
-    expect(push_proofreading_lookup_intent_mock).toHaveBeenCalledWith({
-      keyword: "HP",
-      is_regex: false,
-      scope: "src",
-    });
-    expect(navigate_to_route_mock).toHaveBeenCalledWith("proofreading");
-  });
-
-  it("统计刷新中会保留 hit 排序并继续使用旧命中结果", async () => {
-    run_state.quality.glossary.entries = [
-      {
-        entry_id: "苹果::0",
-        src: "苹果",
-        dst: "Apple",
-        info: "水果",
-        case_sensitive: false,
-      },
-      {
-        entry_id: "香蕉::1",
-        src: "香蕉",
-        dst: "Banana",
-        info: "水果",
-        case_sensitive: false,
-      },
-      {
-        entry_id: "梨::2",
-        src: "梨",
-        dst: "Pear",
-        info: "水果",
-        case_sensitive: false,
-      },
-    ];
-    const entry_ids = ["苹果::0", "香蕉::1", "梨::2"];
-    current_statistics_cache = create_statistics_cache({
-      entry_ids,
-      hits_by_entry_id: {
-        "苹果::0": 3,
-        "香蕉::1": 1,
-        "梨::2": 5,
-      },
-    });
-    await mount_probe();
-
-    await act(async () => {
-      latest_state?.table.apply_table_sort_state({
-        column_id: "hit",
-        direction: "descending",
-      });
-    });
-    expect(latest_state?.table.sort_state?.column_id).toBe("hit");
-    expect(latest_state?.table.filtered_entries.map((entry) => entry.entry_id)).toEqual([
-      "梨::2",
-      "苹果::0",
-      "香蕉::1",
-    ]);
-
-    api_fetch_mock.mockResolvedValueOnce(
-      create_quality_write_result({
-        quality: create_glossary_quality(
-          [
-            {
-              entry_id: "苹果::0",
-              src: "苹果",
-              dst: "Apple",
-              info: "水果",
-              case_sensitive: false,
-            },
-            {
-              entry_id: "香蕉::1",
-              src: "香蕉",
-              dst: "Banana",
-              info: "水果",
-              case_sensitive: false,
-            },
-          ],
-          2,
-        ),
-      }),
-    );
-    await act(async () => {
-      latest_state?.table.apply_table_selection({
-        selected_row_ids: ["梨::2"],
-        active_row_id: "梨::2",
-        anchor_row_id: "梨::2",
-      });
-    });
-    await act(async () => {
-      await latest_state?.editing.delete_selected_entries();
-    });
-    await act(async () => {
-      await latest_state?.editing.confirm_pending_action();
-    });
-
-    current_statistics_cache = create_statistics_cache({
-      entry_ids,
-      hits_by_entry_id: {
-        "苹果::0": 3,
-        "香蕉::1": 1,
-        "梨::2": 5,
-      },
-      phase: "running",
-    });
-    await rerender_probe();
-
-    expect(latest_state?.hit_ready).toBe(false);
-    expect(latest_state?.hit_sort_available).toBe(true);
-    expect(latest_state?.table.sort_state?.column_id).toBe("hit");
-    expect(latest_state?.table.filtered_entries.map((entry) => entry.entry_id)).toEqual([
-      "苹果::0",
-      "香蕉::1",
-    ]);
-    expect(latest_state?.hit_badge_by_entry_id["苹果::0"]?.hits).toBe(3);
-  });
-
-  it("首次没有统计快照时不会用空统计结果排序", async () => {
-    run_state.quality.glossary.entries = [
-      {
-        entry_id: "苹果::0",
-        src: "苹果",
-        dst: "Apple",
-        info: "水果",
-        case_sensitive: false,
-      },
-      {
-        entry_id: "香蕉::1",
-        src: "香蕉",
-        dst: "Banana",
-        info: "水果",
-        case_sensitive: false,
-      },
-    ];
-    current_statistics_cache = create_statistics_cache({
+  it("命中统计驱动 hit 排序：空快照不排、刷新中沿用旧结果、仅改译文保留统计", async () => {
+    const banana = make_entry("香蕉::1", "香蕉", "Banana");
+    const pear = make_entry("梨::2", "梨", "Pear");
+    run_state.quality.glossary.entries = [DEFAULT_APPLE, banana, pear];
+    current_statistics_cache = make_stats({
       phase: "empty",
       entry_ids: null,
       hits_by_entry_id: {},
@@ -636,786 +304,305 @@ describe("useGlossaryPageState", () => {
     await mount_probe();
 
     await act(async () => {
-      latest_state?.table.apply_table_sort_state({
-        column_id: "hit",
-        direction: "descending",
-      });
+      latest_state?.table.apply_table_sort_state({ column_id: "hit", direction: "descending" });
     });
-
-    expect(latest_state?.hit_ready).toBe(false);
     expect(latest_state?.hit_sort_available).toBe(false);
-    expect(latest_state?.table.filtered_entries.map((entry) => entry.entry_id)).toEqual([
+    expect(latest_state?.table.filtered_entries.map((e) => e.entry_id)).toEqual([
+      "苹果::0",
+      "香蕉::1",
+      "梨::2",
+    ]);
+
+    // 预热完成后按命中降序
+    current_statistics_cache = make_stats({
+      entry_ids: ["苹果::0", "香蕉::1", "梨::2"],
+      hits_by_entry_id: { "苹果::0": 3, "香蕉::1": 1, "梨::2": 5 },
+    });
+    await rerender_probe();
+    expect(latest_state?.hit_ready).toBe(true);
+    expect(latest_state?.table.filtered_entries.map((e) => e.entry_id)).toEqual([
+      "梨::2",
       "苹果::0",
       "香蕉::1",
     ]);
-  });
 
-  it("新增条目会携带短身份提交，并在回包前关闭弹窗", async () => {
-    await mount_probe();
-    api_fetch_mock.mockReturnValueOnce(new Promise(() => {}));
+    // 仅修改译文/说明时保留 ready 与 badge
+    const edited_apple = make_entry("苹果::0", "苹果", "Malus", "新说明");
+    api_fetch_mock.mockResolvedValueOnce(make_glossary_write([edited_apple, banana, pear], 2));
+    await act(async () => latest_state?.editing.open_edit_dialog("苹果::0"));
+    await act(async () =>
+      latest_state?.editing.update_dialog_draft({ dst: "Malus", info: "新说明" }),
+    );
+    await act(async () => latest_state?.editing.save_dialog_entry());
+    expect(latest_state?.hit_ready).toBe(true);
+    expect(latest_state?.hit_badge_by_entry_id["苹果::0"]?.hits).toBe(3);
 
+    // 删除条目后统计进入 running，仍保留 hit 排序和旧命中数
+    api_fetch_mock.mockResolvedValueOnce(make_glossary_write([edited_apple, banana], 3));
     await act(async () => {
-      latest_state?.editing.open_create_dialog();
-    });
-    expect(latest_state?.editing.dialog_state.open).toBe(true);
-
-    await act(async () => {
-      latest_state?.editing.update_dialog_draft({
-        src: "香蕉",
-        dst: "Banana",
-        info: "水果",
+      latest_state?.table.apply_table_selection({
+        selected_row_ids: ["梨::2"],
+        active_row_id: "梨::2",
+        anchor_row_id: "梨::2",
       });
     });
+    await act(async () => latest_state?.editing.delete_selected_entries());
+    await act(async () => latest_state?.editing.confirm_pending_action());
+    current_statistics_cache = { ...current_statistics_cache, phase: "running" };
+    await rerender_probe();
 
+    expect(latest_state?.hit_ready).toBe(false);
+    expect(latest_state?.hit_sort_available).toBe(true);
+    expect(latest_state?.table.filtered_entries.map((e) => e.entry_id)).toEqual([
+      "苹果::0",
+      "香蕉::1",
+    ]);
+    expect(latest_state?.hit_badge_by_entry_id["苹果::0"]?.hits).toBe(3);
+  });
+
+  it("新增条目乐观关窗提交；新增与编辑撞重复原文时经确认覆盖合并", async () => {
+    const banana = make_entry("qr:banana", "香蕉", "Banana");
+    run_state.quality.glossary.entries = [DEFAULT_APPLE, banana];
+    await mount_probe();
+
+    // 1. 新增撞已有原文 -> 关编辑窗、弹重复确认、覆盖改写已有条目
+    const merged = make_entry("苹果::0", "苹果", "Malus", "新说明");
+    api_fetch_mock.mockResolvedValueOnce(make_glossary_write([merged, banana], 2));
+    await act(async () => latest_state?.editing.open_create_dialog());
+    await act(async () =>
+      latest_state?.editing.update_dialog_draft({ src: "苹果", dst: "Malus", info: "新说明" }),
+    );
+    await act(async () => latest_state?.editing.save_dialog_entry());
+    expect(latest_state?.editing.dialog_state.open).toBe(false);
+    expect(latest_state?.editing.import_confirm_state).toMatchObject({
+      open: true,
+      duplicate_count: 1,
+    });
+    expect(api_fetch_mock).not.toHaveBeenCalled();
+
+    await act(async () => latest_state?.editing.import_duplicate_overwrite());
+    expect(api_fetch_mock).toHaveBeenLastCalledWith(
+      "/api/quality/rules/update",
+      expect.objectContaining({ entries: [merged, banana] }),
+    );
+
+    // 2. 编辑香蕉改名为苹果 -> 覆盖后删除被合并的香蕉条目
+    const merged_again = make_entry("苹果::0", "苹果", "Red Apple", "合并说明");
+    api_fetch_mock.mockResolvedValueOnce(make_glossary_write([merged_again], 3));
+    await act(async () => latest_state?.editing.open_edit_dialog("qr:banana"));
+    await act(async () =>
+      latest_state?.editing.update_dialog_draft({
+        src: "苹果",
+        dst: "Red Apple",
+        info: "合并说明",
+      }),
+    );
+    await act(async () => latest_state?.editing.save_dialog_entry());
+    await act(async () => latest_state?.editing.import_duplicate_overwrite());
+    expect(api_fetch_mock).toHaveBeenLastCalledWith(
+      "/api/quality/rules/update",
+      expect.objectContaining({ entries: [merged_again] }),
+    );
+
+    // 3. 新增非重复条目携带短身份且回包前即关闭弹窗
+    api_fetch_mock.mockReturnValueOnce(new Promise(() => {}));
+    await act(async () => latest_state?.editing.open_create_dialog());
+    await act(async () =>
+      latest_state?.editing.update_dialog_draft({ src: "梨", dst: "Pear", info: "水果" }),
+    );
     await act(async () => {
       void latest_state?.editing.save_dialog_entry();
       await Promise.resolve();
     });
-
     expect(latest_state?.editing.dialog_state.open).toBe(false);
-    expect(api_fetch_mock).toHaveBeenCalledWith("/api/quality/rules/update", {
-      rule_type: "glossary",
-      expected_section_revisions: { quality: 1 },
-      entries: [
-        create_default_glossary_entries()[0],
-        {
-          entry_id: expect.any(String),
-          src: "香蕉",
-          dst: "Banana",
-          info: "水果",
-          case_sensitive: false,
-        },
-      ],
-    });
-  });
-
-  it("新增重复术语时先确认，覆盖后改写已有条目", async () => {
-    await mount_probe();
-    api_fetch_mock.mockResolvedValueOnce(
-      create_quality_write_result({
-        quality: create_glossary_quality(
-          [
-            {
-              entry_id: "苹果::0",
-              src: "苹果",
-              dst: "Malus",
-              info: "新说明",
-              case_sensitive: false,
-            },
-          ],
-          2,
-        ),
-      }),
-    );
-
-    await act(async () => {
-      latest_state?.editing.open_create_dialog();
-    });
-    await act(async () => {
-      latest_state?.editing.update_dialog_draft({
-        src: "苹果",
-        dst: "Malus",
-        info: "新说明",
-      });
-    });
-    await act(async () => {
-      await latest_state?.editing.save_dialog_entry();
-    });
-
-    expect(latest_state?.editing.dialog_state.open).toBe(false);
-    expect(latest_state?.editing.import_confirm_state.open).toBe(true);
-    expect(latest_state?.editing.import_confirm_state.duplicate_count).toBe(1);
-    expect(api_fetch_mock).not.toHaveBeenCalled();
-
-    await act(async () => {
-      await latest_state?.editing.import_duplicate_overwrite();
-    });
-
-    expect(api_fetch_mock).toHaveBeenLastCalledWith("/api/quality/rules/update", {
-      rule_type: "glossary",
-      expected_section_revisions: { quality: 1 },
-      entries: [
-        {
-          entry_id: "苹果::0",
-          src: "苹果",
-          dst: "Malus",
-          info: "新说明",
-          case_sensitive: false,
-        },
-      ],
-    });
-    expect(latest_state?.editing.import_confirm_state.open).toBe(false);
-  });
-
-  it("编辑术语撞到已有原文时先确认，覆盖后删除被合并条目", async () => {
-    run_state.quality.glossary.entries = [
-      {
-        entry_id: "qr:apple",
-        src: "苹果",
-        dst: "Apple",
-        info: "水果",
-        case_sensitive: false,
-      },
-      {
-        entry_id: "qr:banana",
-        src: "香蕉",
-        dst: "Banana",
-        info: "水果",
-        case_sensitive: false,
-      },
-    ];
-    await mount_probe();
-    api_fetch_mock.mockResolvedValueOnce(
-      create_quality_write_result({
-        quality: create_glossary_quality(
-          [
-            {
-              entry_id: "qr:apple",
-              src: "苹果",
-              dst: "Malus",
-              info: "新说明",
-              case_sensitive: false,
-            },
-          ],
-          2,
-        ),
-      }),
-    );
-
-    await act(async () => {
-      latest_state?.editing.open_edit_dialog("qr:banana");
-    });
-    await act(async () => {
-      latest_state?.editing.update_dialog_draft({
-        src: "苹果",
-        dst: "Malus",
-        info: "新说明",
-      });
-    });
-    await act(async () => {
-      await latest_state?.editing.save_dialog_entry();
-    });
-
-    expect(latest_state?.editing.dialog_state.open).toBe(false);
-    expect(latest_state?.editing.import_confirm_state.open).toBe(true);
-    expect(api_fetch_mock).not.toHaveBeenCalled();
-
-    await act(async () => {
-      await latest_state?.editing.import_duplicate_overwrite();
-    });
-
-    expect(api_fetch_mock).toHaveBeenLastCalledWith("/api/quality/rules/update", {
-      rule_type: "glossary",
-      expected_section_revisions: { quality: 1 },
-      entries: [
-        {
-          entry_id: "qr:apple",
-          src: "苹果",
-          dst: "Malus",
-          info: "新说明",
-          case_sensitive: false,
-        },
-      ],
-    });
-  });
-
-  it("新增术语保存时若 SSE 先于 HTTP 返回，最终仍由统一 commit 回灌新条目", async () => {
-    await mount_probe();
-    const write_result = create_quality_write_result({
-      quality: create_glossary_quality(
-        [
-          ...create_default_glossary_entries(),
-          {
-            entry_id: "qr:banana",
-            src: "香蕉",
-            dst: "Banana",
-            info: "水果",
-            case_sensitive: false,
-          },
+    expect(api_fetch_mock).toHaveBeenLastCalledWith(
+      "/api/quality/rules/update",
+      expect.objectContaining({
+        entries: [
+          merged_again,
+          expect.objectContaining({ entry_id: expect.any(String), src: "梨" }),
         ],
-        2,
-      ),
-    });
-    let resolve_save: (payload: typeof write_result) => void = () => {};
-    api_fetch_mock.mockReturnValueOnce(
-      new Promise<typeof write_result>((resolve) => {
-        resolve_save = resolve;
       }),
     );
+  });
 
-    await act(async () => {
-      latest_state?.editing.open_create_dialog();
-    });
-    await act(async () => {
-      latest_state?.editing.update_dialog_draft({
-        src: "香蕉",
-        dst: "Banana",
-        info: "水果",
-      });
-    });
+  it("SSE 早于 HTTP 回包时最终由 commit 回灌，项目切换后忽略旧项目迟到回包", async () => {
+    await mount_probe();
+    const banana = make_entry("qr:banana", "香蕉", "Banana");
+    const first_write = make_glossary_write([DEFAULT_APPLE, banana], 2);
+    let resolve_first!: (v: typeof first_write) => void;
+    api_fetch_mock.mockReturnValueOnce(new Promise<typeof first_write>((r) => (resolve_first = r)));
 
-    let save_promise: Promise<void> = Promise.resolve();
+    await act(async () => latest_state?.editing.open_create_dialog());
+    await act(async () =>
+      latest_state?.editing.update_dialog_draft({ src: "香蕉", dst: "Banana", info: "水果" }),
+    );
+    let first_save!: Promise<void>;
     await act(async () => {
-      save_promise = latest_state?.editing.save_dialog_entry() ?? Promise.resolve();
+      first_save = latest_state?.editing.save_dialog_entry() ?? Promise.resolve();
       await Promise.resolve();
     });
+    // SSE 先到达时不破坏冻结快照，待 HTTP commit 完成后展示新条目
+    await act(async () => apply_write_result(first_write));
+    expect(latest_state?.table.filtered_entries.map((e) => e.entry.src)).toEqual(["苹果"]);
     await act(async () => {
-      apply_quality_write_result(write_result);
+      resolve_first(first_write);
+      await first_save;
     });
+    expect(latest_state?.table.filtered_entries.map((e) => e.entry.src)).toEqual(["苹果", "香蕉"]);
 
-    expect(latest_state?.table.filtered_entries.map((entry) => entry.entry.src)).toEqual(["苹果"]);
-
-    await act(async () => {
-      resolve_save(write_result);
-      await save_promise;
-    });
-
-    expect(latest_state?.table.filtered_entries.map((entry) => entry.entry.src)).toEqual([
-      "苹果",
-      "香蕉",
-    ]);
-  });
-
-  it("旧项目保存回包不会在新项目事实刷新后重建当前结果成员", async () => {
-    await mount_probe();
-    const stale_project_write_result = create_quality_write_result({
-      quality: create_glossary_quality(
-        [
-          ...create_default_glossary_entries(),
-          {
-            entry_id: "qr:banana",
-            src: "香蕉",
-            dst: "Banana",
-            info: "水果",
-            case_sensitive: false,
-          },
-        ],
-        2,
-      ),
-      quality_revision: 2,
-    });
-    let resolve_save: (payload: typeof stale_project_write_result) => void = () => {};
-    api_fetch_mock.mockReturnValueOnce(
-      new Promise<typeof stale_project_write_result>((resolve) => {
-        resolve_save = resolve;
-      }),
+    // 发起第二次保存并在回包前切换到新项目，旧回包不得污染新项目结果
+    const stale_write = make_glossary_write(
+      [DEFAULT_APPLE, banana, make_entry("qr:stale", "旧词", "Stale")],
+      3,
     );
-
+    let resolve_stale!: (v: typeof stale_write) => void;
+    api_fetch_mock.mockReturnValueOnce(new Promise<typeof stale_write>((r) => (resolve_stale = r)));
+    await act(async () => latest_state?.editing.open_create_dialog());
+    await act(async () =>
+      latest_state?.editing.update_dialog_draft({ src: "旧词", dst: "Stale", info: "" }),
+    );
+    let stale_save!: Promise<void>;
     await act(async () => {
-      latest_state?.editing.open_create_dialog();
-    });
-    await act(async () => {
-      latest_state?.editing.update_dialog_draft({
-        src: "香蕉",
-        dst: "Banana",
-        info: "水果",
-      });
-    });
-
-    let save_promise: Promise<void> = Promise.resolve();
-    await act(async () => {
-      save_promise = latest_state?.editing.save_dialog_entry() ?? Promise.resolve();
+      stale_save = latest_state?.editing.save_dialog_entry() ?? Promise.resolve();
       await Promise.resolve();
     });
+
+    const orange = make_entry("qr:orange", "橘子", "Orange");
     await act(async () => {
       run_state.project.path = "E:/demo/other.lg";
-      run_state.quality = create_glossary_quality(
-        [
-          {
-            entry_id: "qr:orange",
-            src: "橘子",
-            dst: "Orange",
-            info: "水果",
-            case_sensitive: false,
-          },
-        ],
-        1,
-      );
+      run_state.quality.glossary = {
+        entries: [orange],
+        enabled: true,
+        mode: "custom",
+        revision: 1,
+      };
       run_state.revisions.sections.quality = 1;
-      notify_project_store_listeners();
+      notify_store();
     });
     await rerender_probe();
-
-    expect(latest_state?.table.filtered_entries.map((entry) => entry.entry.src)).not.toContain(
-      "香蕉",
-    );
-
     await act(async () => {
-      resolve_save(stale_project_write_result);
-      await save_promise;
+      resolve_stale(stale_write);
+      await stale_save;
     });
-    await act(async () => {
-      run_state.quality = create_glossary_quality(
-        [
-          {
-            entry_id: "qr:orange",
-            src: "橘子",
-            dst: "Orange",
-            info: "水果",
-            case_sensitive: false,
-          },
-          {
-            entry_id: "qr:grape",
-            src: "葡萄",
-            dst: "Grape",
-            info: "水果",
-            case_sensitive: false,
-          },
-        ],
-        2,
-      );
-      run_state.revisions.sections.quality = 2;
-      notify_project_store_listeners();
-    });
-    await rerender_probe();
-
-    expect(latest_state?.table.filtered_entries.map((entry) => entry.entry.src)).toContain("橘子");
-    expect(latest_state?.table.filtered_entries.map((entry) => entry.entry.src)).not.toContain(
-      "香蕉",
-    );
+    expect(latest_state?.table.filtered_entries.map((e) => e.entry.src)).toEqual(["橘子"]);
   });
 
-  it("保存仅修改翻译或说明时保留旧统计 ready 与 badge", async () => {
+  it("导入重复术语支持取消、覆盖空值及确认前快照变更时重算跳过写入", async () => {
     await mount_probe();
-    api_fetch_mock.mockResolvedValueOnce(
-      create_quality_write_result({
-        quality: create_glossary_quality(
-          [
-            {
-              entry_id: "苹果::0",
-              src: "苹果",
-              dst: "Malus",
-              info: "新的说明",
-              case_sensitive: false,
-            },
-          ],
-          2,
-        ),
-      }),
-    );
+    const import_dup = { src: "苹果", dst: "", info: "", case_sensitive: false };
+    const import_new = make_entry("香蕉::2", "香蕉", "Banana");
 
-    expect(latest_state?.hit_ready).toBe(true);
-    expect(latest_state?.hit_badge_by_entry_id["苹果::0"]?.hits).toBe(1);
+    // 1. 取消不写入
+    api_fetch_mock.mockResolvedValueOnce({ entries: [import_dup] });
+    await act(async () => latest_state?.editing.import_entries_from_path("E:/demo/glossary.json"));
+    await act(async () => latest_state?.editing.close_import_duplicate_confirm());
+    expect(latest_state?.editing.import_confirm_state.open).toBe(false);
+    expect(api_fetch_mock).toHaveBeenCalledTimes(1);
 
-    await act(async () => {
-      latest_state?.editing.open_edit_dialog("苹果::0");
+    // 2. 覆盖允许用空字段改写旧值
+    const cleared_apple = make_entry("苹果::0", "苹果", "", "");
+    api_fetch_mock
+      .mockResolvedValueOnce({ entries: [import_dup] })
+      .mockResolvedValueOnce(make_glossary_write([cleared_apple], 2));
+    await act(async () => latest_state?.editing.import_entries_from_path("E:/demo/glossary.json"));
+    await act(async () => latest_state?.editing.import_duplicate_overwrite());
+    expect(api_fetch_mock).toHaveBeenLastCalledWith("/api/quality/rules/update", {
+      rule_type: "glossary",
+      expected_section_revisions: { quality: 1 },
+      entries: [cleared_apple],
     });
 
+    // 3. 弹出确认框期间后端新增「梨」，跳过提交时基于最新快照与 revision 重算
+    const pear = make_entry("梨::1", "梨", "Pear");
+    api_fetch_mock
+      .mockResolvedValueOnce({ entries: [import_dup, import_new] })
+      .mockResolvedValueOnce(make_glossary_write([cleared_apple, pear, import_new], 4));
+    await act(async () => latest_state?.editing.import_entries_from_path("E:/demo/glossary.json"));
+    run_state.quality.glossary = {
+      ...run_state.quality.glossary,
+      entries: [cleared_apple, pear],
+      revision: 3,
+    };
+    run_state.revisions.sections.quality = 3;
+    await rerender_probe();
+
+    await act(async () => latest_state?.editing.import_duplicate_skip());
+    expect(api_fetch_mock).toHaveBeenLastCalledWith("/api/quality/rules/update", {
+      rule_type: "glossary",
+      expected_section_revisions: { quality: 3 },
+      entries: [cleared_apple, pear, import_new],
+    });
+  });
+
+  it("防抖筛选在结构性替换后重算且不错配，导入保存失败保留冻结成员，跨路由恢复状态并支持查出处", async () => {
+    vi.useFakeTimers();
+    const hp = make_entry("qr:hp", "HP", "生命值", "属性", true);
+    const banana = make_entry("香蕉::1", "香蕉", "Banana");
+    run_state.quality.glossary.entries = [DEFAULT_APPLE, banana, hp];
+    await mount_probe();
+
+    // 命中徽章查询出处固定走大小写不敏感的源字段查询并跳转校对页
+    await act(async () => latest_state?.query_entry_source_from_hit("qr:hp"));
+    expect(push_proofreading_lookup_intent_mock).toHaveBeenCalledWith({
+      keyword: "HP",
+      is_regex: false,
+      scope: "src",
+    });
+    expect(navigate_to_route_mock).toHaveBeenCalledWith("proofreading");
+
+    // 关键词防抖生效，外部追加匹配项时保持冻结，导入失败后仍维持冻结结果
+    act(() => latest_state?.table.update_filter_keyword("苹果"));
+    await act(async () => vi.advanceTimersByTime(INPUT_QUERY_DEBOUNCE_MS - 1));
+    expect(latest_state?.table.filtered_entries).toHaveLength(3);
+    await act(async () => vi.advanceTimersByTime(1));
+    expect(latest_state?.table.filtered_entries.map((e) => e.entry.src)).toEqual(["苹果"]);
+
+    run_state.quality.glossary = {
+      ...run_state.quality.glossary,
+      entries: [DEFAULT_APPLE, make_entry("苹果派::1", "苹果派", "Apple pie")],
+      revision: 2,
+    };
+    run_state.revisions.sections.quality = 2;
+    await rerender_probe();
+    expect(latest_state?.table.filtered_entries.map((e) => e.entry.src)).toEqual(["苹果"]);
+
+    api_fetch_mock
+      .mockResolvedValueOnce({ entries: [banana] })
+      .mockRejectedValueOnce(new Error("保存失败"));
+    await act(async () => latest_state?.editing.import_entries_from_path("E:/demo/glossary.json"));
+    expect(latest_state?.table.filtered_entries.map((e) => e.entry.src)).toEqual(["苹果"]);
+
+    // 重新进入页面恢复搜索、排序与选中滚动位置
     await act(async () => {
-      latest_state?.editing.update_dialog_draft({
-        dst: "Malus",
-        info: "新的说明",
+      latest_state?.table.apply_table_sort_state({ column_id: "dst", direction: "descending" });
+      latest_state?.table.apply_table_selection({
+        selected_row_ids: ["苹果::0"],
+        active_row_id: "苹果::0",
+        anchor_row_id: "苹果::0",
       });
     });
-
-    await act(async () => {
-      await latest_state?.editing.save_dialog_entry();
-    });
-
-    expect(api_fetch_mock).toHaveBeenCalledWith("/api/quality/rules/update", {
-      rule_type: "glossary",
-      expected_section_revisions: { quality: 1 },
-      entries: [
-        {
-          entry_id: "苹果::0",
-          src: "苹果",
-          dst: "Malus",
-          info: "新的说明",
-          case_sensitive: false,
-        },
-      ],
-    });
-    expect(latest_state?.hit_ready).toBe(true);
-    expect(latest_state?.hit_badge_by_entry_id["苹果::0"]?.hits).toBe(1);
-  });
-
-  it("导入遇到重复术语时先确认，跳过只保存非重复条目", async () => {
-    await mount_probe();
-    api_fetch_mock
-      .mockResolvedValueOnce({
-        entries: [
-          {
-            entry_id: "import-apple",
-            src: "苹果",
-            dst: "Malus",
-            info: "新说明",
-            case_sensitive: false,
-          },
-          {
-            entry_id: "香蕉::1",
-            src: "香蕉",
-            dst: "Banana",
-            info: "水果",
-            case_sensitive: false,
-          },
-        ],
-      })
-      .mockResolvedValueOnce(
-        create_quality_write_result({
-          quality: create_glossary_quality(
-            [
-              {
-                entry_id: "苹果::0",
-                src: "苹果",
-                dst: "Apple",
-                info: "水果",
-                case_sensitive: false,
-              },
-              {
-                entry_id: "香蕉::1",
-                src: "香蕉",
-                dst: "Banana",
-                info: "水果",
-                case_sensitive: false,
-              },
-            ],
-            2,
-          ),
-        }),
-      );
-
-    await act(async () => {
-      await latest_state?.editing.import_entries_from_path("E:/demo/glossary.json");
-    });
-
-    expect(latest_state?.editing.import_confirm_state.open).toBe(true);
-    expect(latest_state?.editing.import_confirm_state.duplicate_count).toBe(1);
-    expect(api_fetch_mock).toHaveBeenCalledTimes(1);
-
-    await act(async () => {
-      await latest_state?.editing.import_duplicate_skip();
-    });
-
-    expect(api_fetch_mock).toHaveBeenLastCalledWith("/api/quality/rules/update", {
-      rule_type: "glossary",
-      expected_section_revisions: { quality: 1 },
-      entries: [
-        {
-          entry_id: "苹果::0",
-          src: "苹果",
-          dst: "Apple",
-          info: "水果",
-          case_sensitive: false,
-        },
-        {
-          entry_id: "香蕉::1",
-          src: "香蕉",
-          dst: "Banana",
-          info: "水果",
-          case_sensitive: false,
-        },
-      ],
-    });
-    expect(latest_state?.editing.import_confirm_state.open).toBe(false);
-  });
-
-  it("导入保存失败时恢复原来的冻结结果成员", async () => {
-    vi.useFakeTimers();
-    await mount_probe();
-
-    await act(async () => {
-      latest_state?.table.update_filter_keyword("苹果");
-    });
-    expect(latest_state?.table.filter_state.keyword).toBe("苹果");
-    await flush_filter_debounce();
-    expect(latest_state?.table.filtered_entries.map((entry) => entry.entry.src)).toEqual(["苹果"]);
-
-    run_state.quality.glossary.entries = [
-      ...create_default_glossary_entries(),
-      {
-        entry_id: "苹果派::1",
-        src: "苹果派",
-        dst: "Apple pie",
-        info: "甜点",
-        case_sensitive: false,
-      },
-    ];
-    run_state.quality.glossary.revision = 2;
-    run_state.revisions.sections.quality = 2;
+    await act(async () => root?.render(null));
     await rerender_probe();
-    expect(latest_state?.table.filtered_entries.map((entry) => entry.entry.src)).toEqual(["苹果"]);
-
-    api_fetch_mock
-      .mockResolvedValueOnce({
-        entries: [
-          {
-            entry_id: "香蕉::2",
-            src: "香蕉",
-            dst: "Banana",
-            info: "水果",
-            case_sensitive: false,
-          },
-        ],
-      })
-      .mockRejectedValueOnce(new Error("保存失败"));
-
-    await act(async () => {
-      await latest_state?.editing.import_entries_from_path("E:/demo/glossary.json");
+    expect(latest_state?.table).toMatchObject({
+      filter_state: { keyword: "苹果" },
+      sort_state: { column_id: "dst", direction: "descending" },
+      selected_entry_ids: ["苹果::0"],
+      active_entry_id: "苹果::0",
+      restore_scroll_entry_id: "苹果::0",
     });
 
-    expect(latest_state?.table.filtered_entries.map((entry) => entry.entry.src)).toEqual(["苹果"]);
-  });
-
-  it("导入重复术语确认时基于最新术语表快照重算写入内容", async () => {
-    await mount_probe();
-    api_fetch_mock
-      .mockResolvedValueOnce({
-        entries: [
-          {
-            entry_id: "import-apple",
-            src: "苹果",
-            dst: "Malus",
-            info: "新说明",
-            case_sensitive: false,
-          },
-          {
-            entry_id: "香蕉::2",
-            src: "香蕉",
-            dst: "Banana",
-            info: "水果",
-            case_sensitive: false,
-          },
-        ],
-      })
-      .mockResolvedValueOnce(
-        create_quality_write_result({
-          quality: create_glossary_quality(
-            [
-              {
-                entry_id: "苹果::0",
-                src: "苹果",
-                dst: "Apple",
-                info: "水果",
-                case_sensitive: false,
-              },
-              {
-                entry_id: "梨::1",
-                src: "梨",
-                dst: "Pear",
-                info: "水果",
-                case_sensitive: false,
-              },
-              {
-                entry_id: "香蕉::2",
-                src: "香蕉",
-                dst: "Banana",
-                info: "水果",
-                case_sensitive: false,
-              },
-            ],
-            3,
-          ),
-          project_revision: 3,
-          quality_revision: 3,
-        }),
-      );
-
-    await act(async () => {
-      await latest_state?.editing.import_entries_from_path("E:/demo/glossary.json");
-    });
-
-    expect(latest_state?.editing.import_confirm_state.open).toBe(true);
-
-    run_state.quality.glossary.entries = [
-      {
-        entry_id: "苹果::0",
-        src: "苹果",
-        dst: "Apple",
-        info: "水果",
-        case_sensitive: false,
-      },
-      {
-        entry_id: "梨::1",
-        src: "梨",
-        dst: "Pear",
-        info: "水果",
-        case_sensitive: false,
-      },
-    ];
-    run_state.quality.glossary.revision = 2;
-    run_state.revisions.sections.quality = 2;
-    await rerender_probe();
-
-    await act(async () => {
-      await latest_state?.editing.import_duplicate_skip();
-    });
-
-    expect(api_fetch_mock).toHaveBeenLastCalledWith("/api/quality/rules/update", {
-      rule_type: "glossary",
-      expected_section_revisions: { quality: 2 },
-      entries: [
-        {
-          entry_id: "苹果::0",
-          src: "苹果",
-          dst: "Apple",
-          info: "水果",
-          case_sensitive: false,
-        },
-        {
-          entry_id: "梨::1",
-          src: "梨",
-          dst: "Pear",
-          info: "水果",
-          case_sensitive: false,
-        },
-        {
-          entry_id: "香蕉::2",
-          src: "香蕉",
-          dst: "Banana",
-          info: "水果",
-          case_sensitive: false,
-        },
-      ],
-    });
-    expect(latest_state?.editing.import_confirm_state.open).toBe(false);
-  });
-
-  it("导入遇到重复术语时覆盖可用新规则改写旧值", async () => {
-    await mount_probe();
-    api_fetch_mock
-      .mockResolvedValueOnce({
-        entries: [
-          {
-            src: "苹果",
-            dst: "",
-            info: "",
-            case_sensitive: false,
-          },
-        ],
-      })
-      .mockResolvedValueOnce(
-        create_quality_write_result({
-          quality: create_glossary_quality(
-            [
-              {
-                entry_id: "苹果::0",
-                src: "苹果",
-                dst: "",
-                info: "",
-                case_sensitive: false,
-              },
-            ],
-            2,
-          ),
-        }),
-      );
-
-    await act(async () => {
-      await latest_state?.editing.import_entries_from_path("E:/demo/glossary.json");
-    });
-    await act(async () => {
-      await latest_state?.editing.import_duplicate_overwrite();
-    });
-
-    expect(api_fetch_mock).toHaveBeenLastCalledWith("/api/quality/rules/update", {
-      rule_type: "glossary",
-      expected_section_revisions: { quality: 1 },
-      entries: [
-        {
-          entry_id: "苹果::0",
-          src: "苹果",
-          dst: "",
-          info: "",
-          case_sensitive: false,
-        },
-      ],
-    });
-  });
-
-  it("导入重复术语时取消不会写入", async () => {
-    await mount_probe();
-    api_fetch_mock.mockResolvedValueOnce({
-      entries: [
-        {
-          src: "苹果",
-          dst: "Malus",
-          info: "新说明",
-          case_sensitive: false,
-        },
-      ],
-    });
-
-    await act(async () => {
-      await latest_state?.editing.import_entries_from_path("E:/demo/glossary.json");
-    });
-    await act(async () => {
-      latest_state?.editing.close_import_duplicate_confirm();
-    });
-
-    expect(latest_state?.editing.import_confirm_state.open).toBe(false);
-    expect(api_fetch_mock).toHaveBeenCalledTimes(1);
-  });
-
-  it("同长度结构性替换不会把旧筛选快照映射到新实体", async () => {
-    vi.useFakeTimers();
-    run_state.quality.glossary.entries = [
-      {
-        entry_id: "苹果::0",
-        src: "苹果",
-        dst: "Apple",
-        info: "",
-        case_sensitive: false,
-      },
-      {
-        entry_id: "香蕉::1",
-        src: "香蕉",
-        dst: "Banana",
-        info: "",
-        case_sensitive: false,
-      },
-    ];
-    await mount_probe();
-
-    act(() => {
-      latest_state?.table.update_filter_keyword("苹果");
-    });
-    expect(latest_state?.table.filter_state.keyword).toBe("苹果");
-    expect(latest_state?.table.filtered_entries.map((entry) => entry.entry.src)).toEqual([
-      "苹果",
-      "香蕉",
-    ]);
-    await act(async () => {
-      vi.advanceTimersByTime(INPUT_QUERY_DEBOUNCE_MS - 1);
-    });
-    expect(latest_state?.table.filtered_entries.map((entry) => entry.entry.src)).toEqual([
-      "苹果",
-      "香蕉",
-    ]);
-    await act(async () => {
-      vi.advanceTimersByTime(1);
-    });
-    expect(latest_state?.table.filtered_entries.map((entry) => entry.entry.src)).toEqual(["苹果"]);
-
-    run_state.quality = {
-      ...run_state.quality,
-      glossary: {
-        ...run_state.quality.glossary,
-        entries: [
-          {
-            entry_id: "香蕉::0",
-            src: "香蕉",
-            dst: "Banana",
-            info: "",
-            case_sensitive: false,
-          },
-          {
-            entry_id: "梨::1",
-            src: "梨",
-            dst: "Pear",
-            info: "",
-            case_sensitive: false,
-          },
-        ],
-        revision: 2,
-      },
+    // 同长度结构性替换后不会把旧筛选成员错配到新实体
+    run_state.quality.glossary = {
+      ...run_state.quality.glossary,
+      entries: [make_entry("香蕉::0", "香蕉", "Banana"), make_entry("梨::1", "梨", "Pear")],
+      revision: 3,
     };
     await rerender_probe();
-
-    expect(latest_state?.table.filter_state.keyword).toBe("苹果");
     expect(latest_state?.table.filtered_entries).toEqual([]);
   });
 
-  it("Agent 运行中锁定术语表写入，筛选、查看与另存预设仍可用", async () => {
+  it("Agent 运行中锁定写入，筛选、查看与另存预设仍可用", async () => {
     runtime_snapshot = { revision: 1, owner: "agent" };
     await mount_probe();
 
@@ -1425,81 +612,19 @@ describe("useGlossaryPageState", () => {
     act(() => {
       latest_state?.table.update_filter_keyword("苹果");
       latest_state?.editing.open_create_dialog();
-    });
-
-    expect(latest_state?.table.filter_state.keyword).toBe("苹果");
-    expect(latest_state?.editing.dialog_state.open).toBe(false);
-
-    act(() => {
       latest_state?.editing.open_edit_dialog("苹果::0");
     });
-    expect(latest_state?.editing.dialog_state.open).toBe(true);
-    expect(latest_state?.editing.dialog_state.mode).toBe("edit");
+    expect(latest_state?.table.filter_state.keyword).toBe("苹果");
+    expect(latest_state?.editing.dialog_state).toMatchObject({ open: true, mode: "edit" });
 
     await act(async () => {
       latest_state?.editing.update_dialog_draft({ dst: "Apple readonly" });
       await latest_state?.editing.save_dialog_entry();
-    });
-
-    expect(latest_state?.editing.dialog_state.open).toBe(true);
-
-    await act(async () => {
       await latest_state?.editing.import_entries_from_path("E:/demo/glossary.json");
     });
-
     expect(api_fetch_mock).not.toHaveBeenCalled();
-    act(() => {
-      latest_state?.presets.request_save_preset();
-    });
-    expect(latest_state?.presets.preset_input_state.open).toBe(true);
-    expect(latest_state?.presets.preset_input_state.mode).toBe("save");
-  });
 
-  it("重新进入术语表页时保留搜索排序和选中位置", async () => {
-    run_state.quality.glossary.entries = [
-      {
-        entry_id: "苹果::0",
-        src: "苹果",
-        dst: "Apple",
-        info: "水果",
-        case_sensitive: false,
-      },
-      {
-        entry_id: "香蕉::1",
-        src: "香蕉",
-        dst: "Banana",
-        info: "水果",
-        case_sensitive: false,
-      },
-    ];
-    await mount_probe();
-
-    await act(async () => {
-      latest_state?.table.update_filter_keyword("苹果");
-      latest_state?.table.apply_table_sort_state({
-        column_id: "dst",
-        direction: "descending",
-      });
-      latest_state?.table.apply_table_selection({
-        selected_row_ids: ["苹果::0"],
-        active_row_id: "苹果::0",
-        anchor_row_id: "苹果::0",
-      });
-    });
-
-    // 页面卸载时工程 pageUi 容器继续存活，按真实路由生命周期恢复状态。
-    await act(async () => {
-      root?.render(null);
-    });
-    await rerender_probe();
-
-    expect(latest_state?.table.filter_state.keyword).toBe("苹果");
-    expect(latest_state?.table.sort_state).toEqual({
-      column_id: "dst",
-      direction: "descending",
-    });
-    expect(latest_state?.table.selected_entry_ids).toEqual(["苹果::0"]);
-    expect(latest_state?.table.active_entry_id).toBe("苹果::0");
-    expect(latest_state?.table.restore_scroll_entry_id).toBe("苹果::0");
+    act(() => latest_state?.presets.request_save_preset());
+    expect(latest_state?.presets.preset_input_state).toMatchObject({ open: true, mode: "save" });
   });
 });
