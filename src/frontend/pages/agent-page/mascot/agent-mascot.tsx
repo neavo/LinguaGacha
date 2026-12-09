@@ -46,14 +46,18 @@ import {
   resolve_bubble_side,
   resolve_mascot_bubble,
   resolve_mascot_pose,
+  resolve_mascot_stance,
   resolve_poke_reaction,
+  resolve_routine_mode,
   resolve_tick_interval,
-  step_idle_routine,
+  step_mascot_routine,
+  step_work_speech,
   type MascotInteraction,
   type MascotPose,
   type MascotSignals,
   type MascotSpeech,
   type MascotSpeechKind,
+  type MascotStance,
   type MascotTip,
   type MascotTipContext,
 } from "./lingua-mascot-state";
@@ -145,7 +149,9 @@ function create_initial_mascot_runtime(): MascotRuntimeSnapshot {
       error_until: 0,
       land_until: 0,
       last_active_at: initial_now,
-      idle_routine: null,
+      routine: null,
+      work_speech_at: 0,
+      work_speech_until: 0,
       speech: null,
     },
     active_tip: null,
@@ -206,9 +212,7 @@ export function AgentMascot(props: AgentMascotProps): JSX.Element {
   const canvas_ref = useRef<HTMLCanvasElement>(null);
   const [rail_width, set_rail_width] = useState(0); // 横轨实时宽度，用于比例定位
   const [airborne, set_airborne] = useState<AirborneState>(GROUNDED_STATE);
-  const [window_active, set_window_active] = useState<boolean>(
-    () => !document.hidden && document.hasFocus(),
-  );
+  const [page_visible, set_page_visible] = useState<boolean>(() => !document.hidden); // 仅隐藏页停表，窗口失焦但可见时正常动画
   const [runtime, set_runtime] = useState<MascotRuntimeSnapshot>(create_initial_mascot_runtime);
   const [star_dismissed, set_star_dismissed] = useState<boolean>(
     () => window.localStorage.getItem(STAR_PROMPT_DISMISSED_STORAGE_KEY) === "1",
@@ -294,7 +298,7 @@ export function AgentMascot(props: AgentMascotProps): JSX.Element {
         celebrating: false,
         land_until: land_now + MASCOT_TIMING.LAND_BOUNCE_MS,
         last_active_at: land_now,
-        idle_routine: null,
+        routine: null,
         ...reaction,
       },
     }));
@@ -390,32 +394,33 @@ export function AgentMascot(props: AgentMascotProps): JSX.Element {
     };
   }, [props.has_queue, props.queue_ref]);
 
-  // 窗口失焦或页面隐藏时停表并安全收尾进行中的拖拽与飞行，做到后台 0 CPU。
+  // 页面隐藏时停表并安全收尾（后台 0 CPU）；窗口可见但失焦时正常继续动画，仅收尾进行中的指针拖拽/飞行。
   useEffect(() => {
-    const apply_window_active = (next_active: boolean): void => {
-      set_window_active(next_active);
-      if (next_active) return;
+    const abort_airborne = (): void => {
+      if (drag_ref.current === null && flight_raf_ref.current === null) return;
       cancel_flight();
       drag_ref.current = null;
+      set_airborne((current) => (current.mode === "grounded" ? current : GROUNDED_STATE));
+    };
+    const on_visibility_change = (): void => {
+      const visible = !document.hidden;
+      set_page_visible(visible);
+      if (visible) return;
+      abort_airborne();
       set_runtime((current) =>
-        current.interaction.idle_routine === null
+        current.interaction.routine === null
           ? current
           : {
               ...current,
-              interaction: { ...current.interaction, idle_routine: null },
+              interaction: { ...current.interaction, routine: null },
             },
       );
-      set_airborne(GROUNDED_STATE);
     };
-    const sync_active = (): void => apply_window_active(!document.hidden && document.hasFocus());
-    const on_blur = (): void => apply_window_active(false);
-    window.addEventListener("focus", sync_active);
-    window.addEventListener("blur", on_blur);
-    document.addEventListener("visibilitychange", sync_active);
+    window.addEventListener("blur", abort_airborne);
+    document.addEventListener("visibilitychange", on_visibility_change);
     return () => {
-      window.removeEventListener("focus", sync_active);
-      window.removeEventListener("blur", on_blur);
-      document.removeEventListener("visibilitychange", sync_active);
+      window.removeEventListener("blur", abort_airborne);
+      document.removeEventListener("visibilitychange", on_visibility_change);
     };
   }, [cancel_flight]);
 
@@ -460,9 +465,18 @@ export function AgentMascot(props: AgentMascotProps): JSX.Element {
     set_runtime((snapshot) => {
       const current = snapshot.interaction;
       let next = current;
+      const in_working = any_running && !props.attention && !props.has_error;
 
       if (any_running || props.attention || props.has_error) {
-        next = { ...next, celebrating: false, last_active_at: now, idle_routine: null };
+        next = {
+          ...next,
+          celebrating: false,
+          last_active_at: now,
+          routine: in_working && next.routine?.mode === "working" ? next.routine : null,
+        };
+      }
+      if (!in_working && (next.work_speech_at !== 0 || next.work_speech_until !== 0)) {
+        next = { ...next, work_speech_at: 0, work_speech_until: 0 };
       }
       if (error_entered) {
         next = {
@@ -470,7 +484,7 @@ export function AgentMascot(props: AgentMascotProps): JSX.Element {
           celebrating: false,
           error_until: Math.max(next.error_until, now + MASCOT_TIMING.ERROR_DURATION_MS),
           last_active_at: now,
-          idle_routine: null,
+          routine: null,
         };
       }
       if (
@@ -484,7 +498,7 @@ export function AgentMascot(props: AgentMascotProps): JSX.Element {
           celebrating: true,
           speech: pick_speech("celebrate"),
           last_active_at: now,
-          idle_routine: null,
+          routine: null,
         };
       }
 
@@ -536,6 +550,7 @@ export function AgentMascot(props: AgentMascotProps): JSX.Element {
     { ...interaction, dragging: airborne.mode !== "grounded" },
     now,
   );
+  const stance: MascotStance = resolve_mascot_stance(pose, interaction.routine); // 与 pose 正交的地面下半身姿势
   const show_star =
     props.exported_round_id !== null &&
     !star_dismissed &&
@@ -567,7 +582,7 @@ export function AgentMascot(props: AgentMascotProps): JSX.Element {
     };
   }, [active_tip, tip_paused, clear_tip]);
 
-  const animating = props.active && window_active && !reduced_motion;
+  const animating = props.active && page_visible && !reduced_motion;
   const tick_interval = resolve_tick_interval(pose);
   const max_left = Math.max(0, rail_width - MASCOT_CANVAS_CSS_SIZE); // 横轨可移动最大左偏移（px）
   const next_expiry = [
@@ -575,11 +590,12 @@ export function AgentMascot(props: AgentMascotProps): JSX.Element {
     interaction.pout_until,
     interaction.happy_until,
     interaction.error_until,
+    interaction.work_speech_until,
   ]
     .filter((until) => until > now)
     .reduce((min, until) => Math.min(min, until), Number.POSITIVE_INFINITY);
 
-  // 按当前姿态节拍推进像素帧与空闲随机轻日常，不可见、失焦或减动效时停表。
+  // 按当前姿态节拍推进像素帧、统一自主节律与长任务偶尔反馈，隐藏页或减动效时停表。
   useEffect(() => {
     if (!animating) return;
     let last_tick_at = Date.now();
@@ -601,23 +617,45 @@ export function AgentMascot(props: AgentMascotProps): JSX.Element {
           { ...current, dragging: airborne.mode !== "grounded" },
           tick_now,
         );
-        // 复用姿态裁决判断是否处于空闲轻日常窗，一旦离开窗口立即清空残留日常状态。
-        const in_idle_routine_window =
-          (current_pose === "idle" || current_pose === "sit" || current_pose === "stroll") &&
-          tick_now - current.last_active_at >= MASCOT_TIMING.IDLE_ROUTINE_START_MS;
-        if (in_idle_routine_window) {
-          const stepped = step_idle_routine({
-            routine: current.idle_routine,
+        const routine_mode = resolve_routine_mode(current_pose, current.last_active_at, tick_now);
+        if (routine_mode !== null) {
+          const stepped = step_mascot_routine({
+            mode: routine_mode,
+            routine: current.routine,
             x_ratio: snapshot.x_ratio,
             max_left,
             dt_ms,
             now: tick_now,
           });
-          next_interaction = { ...current, idle_routine: stepped.routine };
-          next_x_ratio = clamp_x_ratio(stepped.x_ratio);
-        } else if (current.idle_routine !== null) {
-          next_interaction = { ...current, idle_routine: null };
+          next_interaction = { ...next_interaction, routine: stepped.routine };
+          next_x_ratio = stepped.x_ratio;
+        } else if (next_interaction.routine !== null) {
+          next_interaction = { ...next_interaction, routine: null };
         }
+
+        const work_speech = step_work_speech({
+          pose: current_pose,
+          work_speech_at: next_interaction.work_speech_at,
+          work_speech_until: next_interaction.work_speech_until,
+          blocked: snapshot.active_tip !== null,
+          now: tick_now,
+        });
+        if (
+          work_speech.work_speech_at !== next_interaction.work_speech_at ||
+          work_speech.work_speech_until !== next_interaction.work_speech_until ||
+          work_speech.trigger_kind !== null
+        ) {
+          next_interaction = {
+            ...next_interaction,
+            work_speech_at: work_speech.work_speech_at,
+            work_speech_until: work_speech.work_speech_until,
+            speech:
+              work_speech.trigger_kind !== null
+                ? pick_speech(work_speech.trigger_kind)
+                : next_interaction.speech,
+          };
+        }
+
         return {
           ...snapshot,
           tick: snapshot.tick + 1,
@@ -637,9 +675,10 @@ export function AgentMascot(props: AgentMascotProps): JSX.Element {
     props.has_error,
     airborne.mode,
     max_left,
+    pick_speech,
   ]);
 
-  // 减动效或非聚焦停表期间，仍按临时期限精准唤醒一次以同步退出姿态与气泡。
+  // 减动效或页面隐藏停表期间，仍按临时期限精准唤醒一次以同步退出姿态与气泡。
   useEffect(() => {
     if (animating || !props.active || !Number.isFinite(next_expiry)) return;
     const timer = window.setTimeout(
@@ -671,13 +710,14 @@ export function AgentMascot(props: AgentMascotProps): JSX.Element {
       ctx,
       {
         pose,
+        stance: reduced_motion ? "stand" : stance,
         tick: reduced_motion ? 0 : tick,
         blink: !reduced_motion && is_blinking_tick(tick),
         bouncing: !reduced_motion && Date.now() < interaction.land_until,
       },
       theme,
     );
-  }, [pose, tick, theme, dpr, reduced_motion, interaction.land_until]);
+  }, [pose, stance, tick, theme, dpr, reduced_motion, interaction.land_until]);
 
   const base_left = Math.round(x_ratio * max_left);
   const effective_left = airborne.left !== null ? airborne.left : base_left;
@@ -699,7 +739,7 @@ export function AgentMascot(props: AgentMascotProps): JSX.Element {
         ...current.interaction,
         celebrating: false,
         last_active_at: current_now,
-        idle_routine: null,
+        routine: null,
         speech: pick_speech(reaction.kind),
         ...(reaction.kind === "pout"
           ? { happy_until: 0, pout_until: current_now + MASCOT_TIMING.POUT_DURATION_MS }
@@ -767,7 +807,7 @@ export function AgentMascot(props: AgentMascotProps): JSX.Element {
         interaction: {
           ...current.interaction,
           last_active_at: drag_now,
-          idle_routine: null,
+          routine: null,
         },
       }));
     }
@@ -900,6 +940,7 @@ export function AgentMascot(props: AgentMascotProps): JSX.Element {
           className="agent-mascot"
           data-dragging={airborne.mode === "dragging" || undefined}
           data-pose={pose}
+          data-stance={stance}
           style={mascot_style}
           aria-hidden="true"
           onPointerDown={handle_pointer_down}

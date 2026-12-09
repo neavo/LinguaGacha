@@ -9,9 +9,12 @@ import {
   resolve_bubble_side,
   resolve_mascot_bubble,
   resolve_mascot_pose,
+  resolve_mascot_stance,
   resolve_poke_reaction,
+  resolve_routine_mode,
   resolve_tick_interval,
-  step_idle_routine,
+  step_mascot_routine,
+  step_work_speech,
   type MascotInteraction,
   type MascotSignals,
 } from "./lingua-mascot-state";
@@ -32,7 +35,9 @@ const BASE_INTERACTION: MascotInteraction = {
   error_until: 0,
   land_until: 0,
   last_active_at: 10_000,
-  idle_routine: null,
+  routine: null,
+  work_speech_at: 0,
+  work_speech_until: 0,
 };
 
 describe("lingua-mascot-state", () => {
@@ -95,16 +100,28 @@ describe("lingua-mascot-state", () => {
     );
   });
 
-  it("空闲期间按随机轻日常在横轨内自由散步或坐边晃脚，到达新位置后直接停稳，最终进入伸懒腰与降频趴睡", () => {
+  it("统一自主节律覆盖空闲与工作态走动与坐边晃脚，空闲最终进入伸懒腰与降频趴睡", () => {
     const base = BASE_INTERACTION.last_active_at;
     const routine_now = base + MASCOT_TIMING.IDLE_ROUTINE_START_MS;
+    expect(resolve_routine_mode("idle", base, base + 1_000)).toBeNull();
+    expect(resolve_routine_mode("idle", base, routine_now)).toBe("idle");
+    expect(resolve_routine_mode("working", base, base)).toBe("working");
+    expect(resolve_routine_mode("attention", base, routine_now)).toBeNull();
+
     const start_idle = (x_ratio: number, max_left: number, random: () => number) =>
-      step_idle_routine(
-        { routine: null, x_ratio, max_left, dt_ms: MASCOT_TIMING.TICK_MS, now: routine_now },
+      step_mascot_routine(
+        {
+          mode: "idle",
+          routine: null,
+          x_ratio,
+          max_left,
+          dt_ms: MASCOT_TIMING.TICK_MS,
+          now: routine_now,
+        },
         random,
       );
 
-    // 贴墙位自动朝开阔侧选点，中间位支持左右双向散步。
+    // 贴墙位自动朝开阔侧选点，中间位支持左右双向走动。
     const from_left = start_idle(0, 400, () => 0.2);
     const from_right = start_idle(1, 400, () => 0.2);
     const middle_left = start_idle(0.5, 500, () => 0);
@@ -121,22 +138,18 @@ describe("lingua-mascot-state", () => {
       middle_right.routine.kind === "stroll" && middle_right.routine.target_x_ratio > 0.5,
     ).toBe(true);
 
-    // 散步持续推进直至抵达目标位置，完成后进入停顿且留在新位置不回原位。
-    expect(
-      resolve_mascot_pose(
-        BASE_SIGNALS,
-        { ...BASE_INTERACTION, idle_routine: from_left.routine },
-        routine_now,
-      ),
-    ).toBe("stroll");
+    // 走动抵达后停留在新位置不回原位，且空闲与工作节律互不跨模式串用。
+    expect(resolve_mascot_stance("idle", from_left.routine)).toBe("walk");
+    expect(resolve_mascot_stance("working", from_left.routine)).toBe("stand");
 
     const target_x = from_left.routine.kind === "stroll" ? from_left.routine.target_x_ratio : 0;
     let stepped = from_left;
     let now = routine_now;
-    for (let i = 0; i < 120 && stepped.routine.kind === "stroll"; i++) {
+    for (let i = 0; i < 80 && stepped.routine.kind === "stroll"; i++) {
       now += MASCOT_TIMING.TICK_MS;
-      stepped = step_idle_routine(
+      stepped = step_mascot_routine(
         {
+          mode: "idle",
           routine: stepped.routine,
           x_ratio: stepped.x_ratio,
           max_left: 400,
@@ -149,16 +162,40 @@ describe("lingua-mascot-state", () => {
     expect(stepped.routine.kind).toBe("rest");
     expect(stepped.x_ratio).toBeCloseTo(target_x, 6);
 
+    // 工作态首次先在原位稳住一段，再进入走动且由 working 与 batch_working 共享。
+    const work_first = step_mascot_routine(
+      {
+        mode: "working",
+        routine: null,
+        x_ratio: 0.2,
+        max_left: 400,
+        dt_ms: MASCOT_TIMING.TICK_MS,
+        now: base,
+      },
+      () => 0.2,
+    );
+    expect(work_first.routine.kind).toBe("rest");
+    expect(resolve_mascot_stance("working", work_first.routine)).toBe("stand");
+
+    const work_after_rest = step_mascot_routine(
+      {
+        mode: "working",
+        routine: work_first.routine,
+        x_ratio: 0.2,
+        max_left: 400,
+        dt_ms: MASCOT_TIMING.TICK_MS,
+        now: work_first.routine.kind === "rest" ? work_first.routine.until : base,
+      },
+      () => 0.2,
+    );
+    expect(work_after_rest.routine.kind).toBe("stroll");
+    expect(resolve_mascot_stance("working", work_after_rest.routine)).toBe("walk");
+    expect(resolve_mascot_stance("batch_working", work_after_rest.routine)).toBe("walk");
+
     // 横轨过窄无法成步时退化为坐边晃脚，超过困倦阈值后转入伸懒腰与降频趴睡。
     const sit_step = start_idle(0.5, 20, () => 0);
     expect(sit_step.routine.kind).toBe("sit");
-    expect(
-      resolve_mascot_pose(
-        BASE_SIGNALS,
-        { ...BASE_INTERACTION, idle_routine: sit_step.routine },
-        routine_now,
-      ),
-    ).toBe("sit");
+    expect(resolve_mascot_stance("idle", sit_step.routine)).toBe("sit");
 
     expect(
       resolve_mascot_pose(BASE_SIGNALS, BASE_INTERACTION, base + MASCOT_TIMING.IDLE_TO_YAWN_MS),
@@ -194,7 +231,7 @@ describe("lingua-mascot-state", () => {
     expect(parse_x_ratio("0.42")).toBe(0.42);
   });
 
-  it("台词选句防复读、小 Tip 按条件随机抽选与去重，气泡按姿态台词 > 导出点星 > 小 Tip 裁决", () => {
+  it("台词防复读、小 Tip 抽选去重、工作反馈排期与气泡四级裁决符合契约", () => {
     const first_speech = pick_mascot_speech_key("dizzy", null, () => 0);
     expect(pick_mascot_speech_key("dizzy", first_speech, () => 0)).not.toBe(first_speech);
     expect(pick_mascot_speech_key("dizzy", first_speech, () => 0.99)).not.toBe(first_speech);
@@ -219,17 +256,19 @@ describe("lingua-mascot-state", () => {
     reset_session_mascot_tips_for_tests();
 
     const now = 20_000;
-    const idle_state = { celebrating: false, happy_until: 0 };
+    const idle_state = { celebrating: false, happy_until: 0, work_speech_until: 0 };
     const celebrate_speech = { kind: "celebrate" as const, key: first_speech };
     const pout_speech = { kind: "pout" as const, key: first_speech };
     const bump_key = pick_mascot_speech_key("bump", null, () => 0);
     const bump_speech = { kind: "bump" as const, key: bump_key };
+    const working_key = pick_mascot_speech_key("working", null, () => 0);
+    const working_speech = { kind: "working" as const, key: working_key };
     expect(pick_mascot_speech_key("bump", bump_key, () => 0)).not.toBe(bump_key);
 
     expect(
       resolve_mascot_bubble({
         pose: "dragging",
-        interaction: { celebrating: true, happy_until: 0 },
+        interaction: { celebrating: true, happy_until: 0, work_speech_until: 0 },
         speech: celebrate_speech,
         show_star: true,
         active_tip: tip_a,
@@ -239,7 +278,7 @@ describe("lingua-mascot-state", () => {
     expect(
       resolve_mascot_bubble({
         pose: "happy",
-        interaction: { celebrating: true, happy_until: 0 },
+        interaction: { celebrating: true, happy_until: 0, work_speech_until: 0 },
         speech: celebrate_speech,
         show_star: true,
         active_tip: tip_a,
@@ -279,13 +318,23 @@ describe("lingua-mascot-state", () => {
     expect(
       resolve_mascot_bubble({
         pose: "working",
-        interaction: idle_state,
-        speech: null,
+        interaction: { ...idle_state, work_speech_until: now + 3_000 },
+        speech: working_speech,
         show_star: false,
         active_tip: tip_a,
         now,
       }),
     ).toEqual({ kind: "tip", tip: tip_a });
+    expect(
+      resolve_mascot_bubble({
+        pose: "working",
+        interaction: { ...idle_state, work_speech_until: now + 3_000 },
+        speech: working_speech,
+        show_star: false,
+        active_tip: null,
+        now,
+      }),
+    ).toEqual({ kind: "speech", speech_key: working_key });
     expect(
       resolve_mascot_bubble({
         pose: "idle",
@@ -296,6 +345,50 @@ describe("lingua-mascot-state", () => {
         now,
       }),
     ).toBeNull();
+
+    // 长任务工作反馈：延迟排期、遇高优先级占位顺延、占位解除后按态触发、离开即清零。
+    const scheduled = step_work_speech(
+      { pose: "working", work_speech_at: 0, work_speech_until: 0, blocked: false, now },
+      () => 0,
+    );
+    expect(scheduled.trigger_kind).toBeNull();
+    expect(scheduled.work_speech_at).toBeGreaterThan(now);
+
+    const delayed = step_work_speech(
+      {
+        pose: "working",
+        work_speech_at: scheduled.work_speech_at,
+        work_speech_until: 0,
+        blocked: true,
+        now: scheduled.work_speech_at,
+      },
+      () => 0,
+    );
+    expect(delayed.trigger_kind).toBeNull();
+    expect(delayed.work_speech_at).toBeGreaterThan(scheduled.work_speech_at);
+
+    const triggered = step_work_speech(
+      {
+        pose: "batch_working",
+        work_speech_at: delayed.work_speech_at,
+        work_speech_until: 0,
+        blocked: false,
+        now: delayed.work_speech_at,
+      },
+      () => 0,
+    );
+    expect(triggered.trigger_kind).toBe("batch_working");
+    expect(triggered.work_speech_until).toBeGreaterThan(delayed.work_speech_at);
+    expect(triggered.work_speech_at).toBeGreaterThan(triggered.work_speech_until);
+    expect(
+      step_work_speech({
+        pose: "idle",
+        work_speech_at: triggered.work_speech_at,
+        work_speech_until: triggered.work_speech_until,
+        blocked: false,
+        now: delayed.work_speech_at + 500,
+      }),
+    ).toEqual({ work_speech_at: 0, work_speech_until: 0, trigger_kind: null });
 
     expect(resolve_bubble_side(100, 400)).toBe("right");
     expect(resolve_bubble_side(300, 400)).toBe("left");

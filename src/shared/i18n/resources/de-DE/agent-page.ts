@@ -232,6 +232,16 @@ export const de_de_agent_page = {
       a: "Uff… mir ist ganz schwindelig…",
       b: "Aibō, das war viel zu hoch!",
     },
+    working: {
+      a: "Hmm… lass mich kurz überlegen~",
+      b: "Ich arbeite fleißig daran, einen Moment noch~",
+      c: "Nur die Ruhe, Aibō, überlass das mir~",
+    },
+    batch_working: {
+      a: "Übersetze auf Hochtouren!",
+      b: "Stück für Stück, es geht gut voran~",
+      c: "Hmpf, so ein Stapel ist doch ein Klacks!",
+    },
     tips: {
       search_model: {
         a: "💡 Mit einem Suchmodell kann ich online nachschlagen und dir noch besser helfen~",
