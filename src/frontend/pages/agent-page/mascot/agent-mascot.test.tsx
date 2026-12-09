@@ -354,4 +354,43 @@ describe("AgentMascot", () => {
       act(() => page_root.unmount());
     }
   });
+
+  it("空闲自主散步后留在新位置且不回原位，中途摸头原地停下也不改写本机停靠偏好", () => {
+    vi.useFakeTimers();
+    const random_spy = vi.spyOn(Math, "random").mockReturnValue(0.2);
+    const original_rect = HTMLElement.prototype.getBoundingClientRect;
+    HTMLElement.prototype.getBoundingClientRect = function (): DOMRect {
+      if (this.classList.contains("agent-mascot-rail")) {
+        return new DOMRect(0, 420, 456, 0);
+      }
+      return original_rect.call(this);
+    };
+
+    try {
+      window.localStorage.setItem("lg-agent-mascot-x-ratio", "0.1");
+      render_mascot();
+      const mascot = container.querySelector<HTMLDivElement>(".agent-mascot")!;
+      const initial_left = Number.parseInt(mascot.style.left, 10);
+
+      // 空闲超过起点后进入随机散步，并在若干拍后明显离开原位。
+      act(() => {
+        vi.advanceTimersByTime(MASCOT_TIMING.IDLE_ROUTINE_START_MS + 1_500);
+      });
+      expect(mascot.dataset.pose).toBe("stroll");
+      const moved_left = Number.parseInt(mascot.style.left, 10);
+      expect(moved_left).not.toBe(initial_left);
+
+      // 散步中途单点摸头：原地切换为开心态，不瞬移回原位，也不覆盖 localStorage。
+      act(() => {
+        dispatch_primary_pointer(mascot, "pointerdown");
+        dispatch_primary_pointer(mascot, "pointerup");
+      });
+      expect(mascot.dataset.pose).toBe("happy");
+      expect(Number.parseInt(mascot.style.left, 10)).toBe(moved_left);
+      expect(window.localStorage.getItem("lg-agent-mascot-x-ratio")).toBe("0.1");
+    } finally {
+      HTMLElement.prototype.getBoundingClientRect = original_rect;
+      random_spy.mockRestore();
+    }
+  });
 });
