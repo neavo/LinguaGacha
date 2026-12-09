@@ -48,11 +48,14 @@ export function create_schema_renderer(
     if (named !== undefined && definition !== schema) return named;
     const comment = annotate ? describe_schema(schema) : "";
     const value = schema as unknown as Record<string, unknown>;
-    if (value.$ref !== undefined) {
+    const ref = value.$ref;
+    if (ref !== undefined) {
       // 未经命名 Schema 登记的引用没有对应声明，必须失败而不是输出悬空类型名。
-      if (!local_definitions.has(value.$ref as string))
-        throw new Error(`Unresolved Workspace schema reference: ${String(value.$ref)}`);
-      return `${comment}${value.$ref}`;
+      if (typeof ref !== "string" || !local_definitions.has(ref))
+        throw new Error(
+          `Unresolved Workspace schema reference: ${typeof ref === "string" ? ref : JSON.stringify(ref)}`,
+        );
+      return `${comment}${ref}`;
     }
     if (Array.isArray(value.enum))
       return `${comment}(${value.enum.map((entry) => JSON.stringify(entry)).join(" | ")})`;

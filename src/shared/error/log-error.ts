@@ -74,7 +74,7 @@ export function to_log_error(error: unknown, context: LogErrorContextInput = {})
     return merge_log_error_context(normalize_log_error(error, "unknown_error"), context);
   }
 
-  const raw_message = String(error ?? "unknown_error");
+  const raw_message = format_diagnostic_value(error, "unknown_error");
   const split = split_message_and_stack(raw_message, undefined);
   return prune_empty_log_error({
     message: split.message,
@@ -316,7 +316,10 @@ function collect_log_error_cause_chain(error: Error): LogErrorCause[] {
     }
     chain.push({
       name: typeof current,
-      message: trim_log_error_text(String(current), MAX_LOG_ERROR_MESSAGE_LENGTH),
+      message: trim_log_error_text(
+        format_diagnostic_value(current, "unknown_error"),
+        MAX_LOG_ERROR_MESSAGE_LENGTH,
+      ),
     });
   }
   return chain;
@@ -365,6 +368,9 @@ function sanitize_value(value: unknown, depth: number): JsonValue {
   if (value === null) {
     return null;
   }
+  if (value === undefined) {
+    return "undefined";
+  }
   if (typeof value === "boolean") {
     return value;
   }
@@ -386,7 +392,27 @@ function sanitize_value(value: unknown, depth: number): JsonValue {
     }
     return sanitize_json_record(value as Record<string, unknown>, depth + 1);
   }
-  return String(value);
+  return format_diagnostic_value(value);
+}
+
+/** 诊断格式化任意未知值：标量直出、集合经深度裁剪后 JSON 序列化，避免 `[object Object]`。 */
+export function format_diagnostic_value(value: unknown, fallback = ""): string {
+  if (value === undefined || value === null) {
+    return fallback;
+  }
+  if (typeof value === "string") {
+    return value;
+  }
+  if (typeof value === "number" || typeof value === "boolean" || typeof value === "bigint") {
+    return String(value);
+  }
+  if (typeof value === "symbol") {
+    return value.toString();
+  }
+  if (typeof value === "function") {
+    return value.name !== "" ? `[function ${value.name}]` : "[function]";
+  }
+  return JSON.stringify(sanitize_value(value, 0)) ?? fallback;
 }
 
 /** 解析诊断 URL，非法输入交给摘要调用方处理。 */

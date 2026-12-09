@@ -12,7 +12,7 @@ import { renderer_error_report_to_log_payload } from "../log/renderer-error-log-
 import type { LogDetail } from "../../shared/log";
 import type { BackendServices } from "../bootstrap/backend-services";
 import type { ApiStreamHub } from "./api-stream-hub";
-import type { JsonRecord, JsonValue } from "../../domain/json";
+import { read_json_string, type JsonRecord, type JsonValue } from "../../domain/json";
 import { JsonTool } from "../../shared/utils/json-tool";
 import { BACKEND_API_HOST, build_backend_api_base_url } from "../../shared/backend-api";
 import {
@@ -242,14 +242,14 @@ export class ApiGatewayServer {
    * 日志详情按正文位置读取，旧 .log 文件不进入读取协议。
    */
   private async read_log_detail(body: JsonRecord): Promise<{ detail: LogDetail | null }> {
-    const id = String(body["id"] ?? "").trim();
+    const id = read_json_string(body["id"]).trim();
     return {
       detail:
         id === ""
           ? null
           : await this.options.backendServices.logManager.files.read_detail(
               id,
-              String(body["revision"] ?? ""),
+              read_json_string(body["revision"]),
             ),
     };
   }

@@ -26,7 +26,7 @@ import type { ProjectOperationGate } from "../runtime-operation-gate";
 import type { ProjectWriteResult } from "../../shared/project-event";
 
 import { QualityRule, type QualityRuleKind, type QualityRuleEntry } from "../../domain/quality";
-import { read_json_record } from "../../domain/json";
+import { read_json_record, read_json_string } from "../../domain/json";
 import * as AppErrors from "../../shared/error";
 import { NativeFs, default_native_fs } from "../../native/native-fs";
 import {
@@ -124,7 +124,7 @@ export class QualityRuleService {
    */
   public async import_rules(request: JsonRecord): Promise<QualityRuleEntriesResponse> {
     const rule_type = QualityRule.from_json(request["rule_type"]).kind;
-    const file_path = String(request["path"] ?? "");
+    const file_path = read_json_string(request["path"]);
     const entries = this.create_rule_entries(
       rule_type,
       await load_quality_rule_entries_from_file(file_path, this.native_fs),
@@ -136,7 +136,7 @@ export class QualityRuleService {
    * 用用户选择的基名导出 JSON 与 XLSX，并返回 JSON 路径。
    */
   public async export_rules(request: JsonRecord): Promise<QualityRuleExportResponse> {
-    const file_path = String(request["path"] ?? "");
+    const file_path = read_json_string(request["path"]);
     const rule_type = QualityRule.from_json(request["rule_type"]).kind;
     const entries = this.normalize_rule_entries(rule_type, request["entries"]);
     const parsed_path = path.parse(file_path);
@@ -174,7 +174,7 @@ export class QualityRuleService {
     const preset_directory = QualityRule.from_json(rule_type).preset_directory;
     const preset_path = this.resolve_rule_preset_file(
       preset_directory,
-      String(request["virtual_id"] ?? ""),
+      read_json_string(request["virtual_id"]),
     ).file_path;
     const data = JsonTool.parseStrict(this.native_fs.read_file(preset_path)) as unknown;
     if (!Array.isArray(data)) {
@@ -195,7 +195,7 @@ export class QualityRuleService {
   public save_rule_preset(request: JsonRecord): QualityRulePresetSaveResponse {
     const rule = QualityRule.from_json(request["rule_type"]);
     const { file_path } = resolve_new_user_preset_file(
-      String(request["name"] ?? ""),
+      read_json_string(request["name"]),
       ".json",
       this.paths.get_quality_rule_user_preset_dir(rule.preset_directory),
       this.native_fs,
@@ -221,12 +221,12 @@ export class QualityRuleService {
    */
   public rename_rule_preset(request: JsonRecord): QualityRulePresetChange {
     const rule = QualityRule.from_json(request["rule_type"]);
-    const id = String(request["virtual_id"] ?? "");
+    const id = read_json_string(request["virtual_id"]);
     const current = this.resolve_rule_preset_file(rule.preset_directory, id);
     if (current.source !== "user") throw new AppErrors.AppError("request.validation_failed");
     const directory = this.paths.get_quality_rule_user_preset_dir(rule.preset_directory);
     const next = resolve_new_user_preset_file(
-      String(request["new_name"] ?? ""),
+      read_json_string(request["new_name"]),
       ".json",
       directory,
     );
@@ -262,7 +262,7 @@ export class QualityRuleService {
   /** 先暂存文件，再同步清除默认引用；设置失败恢复原文件，已提交后的清理失败保留提交事实。 */
   public async delete_rule_preset(request: JsonRecord): Promise<QualityRulePresetChange> {
     const rule = QualityRule.from_json(request["rule_type"]);
-    const id = String(request["virtual_id"] ?? "");
+    const id = read_json_string(request["virtual_id"]);
     const file = this.resolve_rule_preset_file(rule.preset_directory, id);
     if (file.source !== "user") throw new AppErrors.AppError("request.validation_failed");
     const staged = `${file.file_path}.pending-delete-${randomUUID()}`;

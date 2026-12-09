@@ -30,10 +30,12 @@ export function create_rpgmaker_mv_mz_adapter(): GameMemberAdapter {
         if (completed.length === 0) return content;
         try {
           const source = await decode_text_content(content);
-          const json = path.extname(file).toLowerCase() === ".json";
           const codec = new RPGMakerJsonCodec(); // 每次渲染独占数值原稿记录。
-          const root = write_rpgmaker_items(json ? codec.parse(source) : source, completed, codec);
-          return Buffer.from(json ? codec.stringify(root) : String(root));
+          if (path.extname(file).toLowerCase() === ".json") {
+            const root = write_rpgmaker_items(codec.parse(source), completed, codec);
+            return Buffer.from(codec.stringify(root));
+          }
+          return Buffer.from(write_rpgmaker_items(source, completed, codec));
         } catch (cause) {
           throw new AppError("file.invalid_structure", { cause, public_details: { file } });
         }

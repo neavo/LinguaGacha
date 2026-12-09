@@ -48,27 +48,29 @@ export function useModelSelection(): ModelSelectionController {
 
   // 运行态空闲切换或目录修订更新时刷新快照；先等待在途写入结束，并用 read_id 屏蔽迟到回包。
   useEffect(() => {
+    let cancelled = false;
     const id = ++read_id.current;
+    const is_active = (): boolean => !cancelled && id === read_id.current;
     async function refresh() {
       await saving.current;
-      if (id !== read_id.current) return;
+      if (!is_active()) return;
       try {
         const next = await api_get<ModelSelectionSnapshot>("/api/models/selection");
-        if (id === read_id.current) {
+        if (is_active()) {
           sync_antigravity_slot_selected(
             has_antigravity_in_selection(next.model_selection, next.models),
           );
           set_snapshot(next);
         }
       } catch (error) {
-        if (id === read_id.current) report_load_error(error);
+        if (is_active()) report_load_error(error);
       } finally {
-        if (id === read_id.current) set_loading(false);
+        if (is_active()) set_loading(false);
       }
     }
     void refresh();
     return () => {
-      ++read_id.current;
+      cancelled = true;
     };
   }, [runtime_idle, catalog_revision]);
 

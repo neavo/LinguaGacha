@@ -5,7 +5,7 @@ import { Element, isTag, Text, type ChildNode } from "domhandler";
 import { write_zip, type ZipContents } from "./epub-zip";
 
 import type { Item } from "../../../domain/item";
-import { read_json_record, type JsonRecord } from "../../../domain/json";
+import { read_json_record, read_json_string, type JsonRecord } from "../../../domain/json";
 import { write_binary_file } from "../shared/file-format-helpers";
 import { type FileFormatServiceConfig } from "../file-format-types";
 import { EpubAst, read_epub_extra, read_epub_text_run } from "./epub-ast";
@@ -63,7 +63,7 @@ export class EpubWriter {
    */
   public has_epub_ast_metadata(item: Item): boolean {
     const epub = read_epub_extra(item);
-    const mode = String(epub?.["mode"] ?? "");
+    const mode = read_json_string(epub?.["mode"]);
     if (mode === "text_run" && epub !== null) {
       return read_epub_text_run(epub) !== null && typeof epub["src_digest"] === "string";
     }
@@ -114,7 +114,7 @@ export class EpubWriter {
       if (epub === null) {
         continue;
       }
-      const doc_path = String(epub["doc_path"] ?? item.tag ?? "");
+      const doc_path = read_json_string(epub["doc_path"], item.tag);
       if (doc_path === "") {
         continue;
       }
@@ -260,7 +260,7 @@ export class EpubWriter {
 
     for (const item of items) {
       const epub = read_epub_extra(item);
-      const mode = String(epub?.["mode"] ?? "");
+      const mode = read_json_string(epub?.["mode"]);
       if (epub === null) {
         continue;
       }
@@ -310,8 +310,8 @@ export class EpubWriter {
       let ok = true;
       for (const part of parts) {
         const part_record = read_json_record(part);
-        const slot = String(part_record["slot"] ?? "");
-        const elem_path = String(part_record["path"] ?? "");
+        const slot = read_json_string(part_record["slot"]);
+        const elem_path = read_json_string(part_record["path"]);
         if (slot !== "text" && slot !== "tail") {
           ok = false;
           break;

@@ -1,0 +1,33 @@
+{
+  "options": {
+    "typeAware": true,
+    "denyWarnings": true,
+    "reportUnusedDisableDirectives": "error"
+  },
+  "rules": {
+    "typescript/no-misused-spread": "off"
+  },
+  "overrides": [
+    {
+      "files": ["src/frontend/**/*.{ts,tsx}"],
+      "plugins": ["react"],
+      "rules": {
+        "react/only-export-components": "error",
+        "react/incompatible-library": "off"
+      }
+    },
+    {
+      "files": ["**/*.test.{ts,tsx}", "src/test/**"],
+      "rules": {
+        "typescript/unbound-method": "off"
+      }
+    },
+    {
+      "files": ["src/frontend/**/*.test.{ts,tsx}"],
+      "plugins": ["react"],
+      "rules": {
+        "react/globals": "off"
+      }
+    }
+  ]
+}

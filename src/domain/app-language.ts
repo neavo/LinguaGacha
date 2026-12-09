@@ -1,3 +1,5 @@
+import { read_json_string } from "./json";
+
 // 设置编码沿用持久化值。菜单、语言资源裁剪和启动语言选择共用这份声明。
 export const APP_LANGUAGE_DEFINITIONS = [
   { code: "ZH", locale: "zh-CN", name: "中文" },
@@ -22,9 +24,7 @@ export function is_app_language(value: unknown): value is AppLanguage {
 
 /** 保留合法的持久化编码，缺失或未知值使用中文默认设置。 */
 export function normalize_app_language(value: unknown): AppLanguage {
-  const normalized_value = String(value ?? "")
-    .trim()
-    .toUpperCase();
+  const normalized_value = read_json_string(value).trim().toUpperCase();
   return is_app_language(normalized_value) ? normalized_value : "ZH";
 }
 

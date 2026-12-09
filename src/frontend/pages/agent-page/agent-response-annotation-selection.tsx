@@ -53,9 +53,12 @@ export function AgentResponseAnnotationSelection(
   const frame_ref = useRef<number | null>(null); // 同一帧共用一次选区读取。
   const selecting_ref = useRef(false); // 拖选结束后才展示动作条。
   const [selection, set_selection] = useState<AnnotationSelection | null>(null);
+  if (props.disabled && selection !== null) {
+    set_selection(null);
+  }
   const { refs, floatingStyles } = useFloating({
-    open: selection !== null,
-    elements: { reference: selection?.anchor ?? null },
+    open: !props.disabled && selection !== null,
+    elements: { reference: props.disabled ? null : (selection?.anchor ?? null) },
     placement: "top",
     strategy: "fixed",
     middleware: [inline(), offset(8), flip({ padding: 8 }), shift({ padding: 8 })],
@@ -68,16 +71,20 @@ export function AgentResponseAnnotationSelection(
     frame_ref.current = null;
   }, []);
 
+  /** 清理属于当前消息容器的浏览器原生选区，不影响输入框和其他区域。 */
+  const clear_native_selection = useCallback((): void => {
+    const native = window.getSelection();
+    if (native?.anchorNode && root_ref.current?.contains(native.anchorNode))
+      native.removeAllRanges();
+  }, []);
+
   /** 结束选择并清理原生选区，避免后续事件重新打开旧动作条。 */
   const close = useCallback((): void => {
     cancel_frame();
     selecting_ref.current = false;
     set_selection(null);
-    const native = window.getSelection();
-    // 输入框和其他区域的选区仍由各自的交互拥有。
-    if (native?.anchorNode && root_ref.current?.contains(native.anchorNode))
-      native.removeAllRanges();
-  }, [cancel_frame]);
+    clear_native_selection();
+  }, [cancel_frame, clear_native_selection]);
 
   /** 从浮层主动退出时将焦点交还正文。 */
   const dismiss = (): void => {
@@ -115,7 +122,7 @@ export function AgentResponseAnnotationSelection(
 
   useEffect(() => {
     if (props.disabled) {
-      close();
+      clear_native_selection();
       return;
     }
     /** 合并本帧内的选区和正文更新，在浏览器完成交互后读取。 */
@@ -166,7 +173,7 @@ export function AgentResponseAnnotationSelection(
       document.removeEventListener("keydown", handle_key_down);
       window.removeEventListener("blur", close);
     };
-  }, [props.disabled, refs.floating, cancel_frame, close]);
+  }, [props.disabled, refs.floating, cancel_frame, clear_native_selection, close]);
 
   /** 冻结文字与锚点几何，让流式 DOM 更新期间的编辑面板保持稳定。 */
   const edit = (): void => {
@@ -200,7 +207,7 @@ export function AgentResponseAnnotationSelection(
       <div ref={root_ref} className="agent-page__messages">
         {props.children}
       </div>
-      {selection === null
+      {props.disabled || selection === null
         ? null
         : createPortal(
             <div

@@ -8,7 +8,7 @@ import type { AppSettingService } from "../../backend/app/app-setting-service";
 import type { BatchTranslationService } from "../../backend/batch-translation/batch-translation-service";
 import type { TranslationFileGenerationService } from "../../backend/file/translation-file-generation-service";
 import type { ProjectTaskInput } from "../../backend/project/project-task-input";
-import { read_json_record } from "../../domain/json";
+import { read_json_record, read_json_string } from "../../domain/json";
 import type { JsonRecord } from "../../domain/json";
 import type { CLICommandOptions } from "../cli-parser";
 import type { CLIJsonStatusReporter } from "../cli-status-reporter";
@@ -85,7 +85,7 @@ export async function run_cli_job<Project extends CLIProject>(
       },
     );
     source_operation = read_source_operation_result(created.source_operation);
-    project_id = String(read_json_record(created.project).projectId);
+    project_id = read_json_string(read_json_record(created.project).projectId);
     const project = backend_services.projects.require(project_id);
     await backend_services.apply_task_input(project, await build_cli_task_input(command));
 

@@ -121,7 +121,13 @@ describe("技能编辑事务", () => {
   it("元数据不参与 Markdown 解析，正文从自己的首行开始高亮", () => {
     const view = editor();
     const tree = syntaxTree(view.state);
-    expect(tree.toString()).not.toContain("InlineCode");
+    const node_names: string[] = [];
+    tree.iterate({
+      enter: (node) => {
+        node_names.push(node.name);
+      },
+    });
+    expect(node_names).not.toContain("InlineCode");
     expect(tree.topNode.lastChild?.name).toBe("ATXHeading1");
     expect(tree.topNode.lastChild?.from).toBe(skill_editor_layout(view.state.doc).body_from);
   });

@@ -581,7 +581,7 @@ describe("useProofreadingPageState", () => {
     await render_hook();
 
     await act(async () => {
-      await latest_state?.open_edit_dialog("1");
+      latest_state?.open_edit_dialog("1");
     });
 
     expect(latest_state?.dialog_state.draft_item.dst).toBe("最新译文");
@@ -590,7 +590,7 @@ describe("useProofreadingPageState", () => {
   it("保存弹窗改动时提交当前列表 revision 锁", async () => {
     await render_hook();
     await act(async () => {
-      await latest_state?.open_edit_dialog("1");
+      latest_state?.open_edit_dialog("1");
     });
     act(() => {
       latest_state?.update_dialog_draft({ dst: "新译文", name_dst: "新姓名" });
@@ -615,7 +615,7 @@ describe("useProofreadingPageState", () => {
       });
     });
     await act(async () => {
-      await latest_state?.open_edit_dialog("1");
+      latest_state?.open_edit_dialog("1");
     });
     act(() => {
       latest_state?.update_dialog_draft({ dst: "已修改译文" });
@@ -686,7 +686,7 @@ describe("useProofreadingPageState", () => {
   it.each(["save", "list", "detail"])("上下文跳转 %s 失败保留原查询、选区和草稿", async (stage) => {
     await render_hook();
     await act(async () => {
-      await latest_state?.open_edit_dialog("1");
+      latest_state?.open_edit_dialog("1");
     });
     act(() => {
       latest_state?.update_search_keyword("保留搜索");
@@ -721,7 +721,7 @@ describe("useProofreadingPageState", () => {
   it("上下文跳转忽略重复点击和关闭后的迟到响应", async () => {
     await render_hook();
     await act(async () => {
-      await latest_state?.open_edit_dialog("1");
+      latest_state?.open_edit_dialog("1");
     });
     const client = proofreading_client_fixture.current;
     client.build_proofreading_list_view.mockResolvedValueOnce(
@@ -2536,7 +2536,7 @@ describe("useProofreadingPageState", () => {
   it("切换工程废弃原始数据请求并清空旧弹窗", async () => {
     await render_hook();
     await act(async () => {
-      await latest_state?.open_edit_dialog("1");
+      latest_state?.open_edit_dialog("1");
     });
     const response = create_deferred<ProjectItemPublicRecord>();
     proofreading_client_fixture.current.read_proofreading_raw_item.mockReturnValueOnce(

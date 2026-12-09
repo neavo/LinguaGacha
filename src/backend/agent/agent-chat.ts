@@ -1,6 +1,6 @@
 import { scheduler } from "node:timers/promises";
 import type { JsonValue } from "@earendil-works/chord/json";
-import { is_json_record } from "../../domain/json";
+import { is_json_record, read_json_record, read_json_string } from "../../domain/json";
 import { BACKGROUND_CONTEXT, withAbortSignal } from "@earendil-works/chord/context";
 import {
   createRegistry,
@@ -347,12 +347,13 @@ export class AgentChat {
           ),
         );
       }
-      chat.unsubscribe = chat.harness.observeCommits({
+      const commitObservation = chat.harness.observeCommits({
         advance: (publication) => chat.observe_commit(publication),
         end: (end) => {
           if (end.kind === "listener_error") chat.fail_projection(end.error);
         },
-      }).detach;
+      });
+      chat.unsubscribe = () => commitObservation.detach();
       const restored = await chat.restore_records();
       if (restored !== undefined) {
         chat.conversation = restored;
@@ -583,7 +584,7 @@ export class AgentChat {
     conversation: Conversation,
     execution: AgentExecution,
     admit: (tx: Tx, state: AgentChatData) => Promise<SubmissionId>,
-    change?: ((state: AgentChatData) => void) | undefined,
+    change?: (state: AgentChatData) => void,
   ): Promise<Submission> {
     const { commandId } = execution;
     const context = withAbortSignal(execution.controller.signal, BACKGROUND_CONTEXT);
@@ -1086,7 +1087,7 @@ export class AgentChat {
     );
     // Harness 创建和分叉会话时均建立此文档。
     if (!observation) throw new AppError("file.invalid_structure");
-    this.liveObservation = { id, detach: observation.detach };
+    this.liveObservation = { id, detach: () => observation.detach() };
     if (this.state.activeConversationId === id) this.view.update_live(observation.value);
   }
 
@@ -1191,11 +1192,7 @@ export class AgentChat {
   }
   /** 每个原生压缩任务只记录一次起止，手动任务附带产品触发原因。 */
   private observe_compaction(task: TaskRecord<JsonValue, JsonValue, JsonValue>): void {
-    const input = task.input;
-    const nativeReason =
-      typeof input === "object" && input !== null && "reason" in input
-        ? String(input.reason)
-        : "manual";
+    const nativeReason = read_json_string(read_json_record(task.input)["reason"], "manual");
     const reason = nativeReason === "manual" ? this.compactionReason : nativeReason;
     // 日志包含切点选择尝试，公开条目的起点由 `beforeCompact` 单独记录。
     this.log.handle_event({ type: "compaction_start", reason, task_id: task.id });

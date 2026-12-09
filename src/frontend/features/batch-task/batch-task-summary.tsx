@@ -1,5 +1,5 @@
 import { badge_class_name } from "@frontend/widgets/badge/badge-styles";
-import { type JSX, useEffect, useState } from "react";
+import { type JSX, useState } from "react";
 
 import "./batch-task-summary.css";
 
@@ -18,15 +18,28 @@ type BatchTaskSummaryProps = {
 
 /** 两种外观共用任务摘要，页面决定开始时是否主动提示详情入口。 */
 export function BatchTaskSummary(props: BatchTaskSummaryProps): JSX.Element {
-  const [tooltip_open, set_tooltip_open] = useState(false);
   const { speed_text } = props.display;
   const active = speed_text !== null; // 共享摘要用非空速度标记运行或停止收尾状态。
   const completion_percent = active ? props.completion_percent : null;
   const { open_tooltip_on_start } = props;
+  const [tooltip_state, set_tooltip_state] = useState({
+    active,
+    open_tooltip_on_start,
+    open: active && open_tooltip_on_start,
+  });
 
-  useEffect(() => {
-    set_tooltip_open(active && open_tooltip_on_start);
-  }, [active, open_tooltip_on_start]);
+  let tooltip_open = tooltip_state.open;
+  if (
+    tooltip_state.active !== active ||
+    tooltip_state.open_tooltip_on_start !== open_tooltip_on_start
+  ) {
+    tooltip_open = active && open_tooltip_on_start;
+    set_tooltip_state({ active, open_tooltip_on_start, open: tooltip_open });
+  }
+
+  function set_tooltip_open(open: boolean): void {
+    set_tooltip_state((current) => ({ ...current, open }));
+  }
 
   /** 打开详情时收起提示，避免遮挡侧栏。 */
   function handle_open_detail(): void {

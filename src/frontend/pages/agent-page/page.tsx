@@ -180,7 +180,8 @@ function AgentPages({
             <AgentPreviewPage
               document={document}
               active={active && state.selected === document.path}
-              scroll={state.scroll.current}
+              initial_scroll_top={document.initial_scroll_top}
+              on_scroll_change={(top) => state.write_scroll(document.path, top)}
             />
           </AgentFileContext>
         </TabsContent>

@@ -7,6 +7,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { api_fetch, DesktopApiError } from "@frontend/app/desktop/desktop-api";
+import { read_json_string } from "@domain/json";
 import type { ProjectItemPublicRecord } from "@domain/item";
 import type { ProjectChangeSignal } from "@frontend/app/state/project-change-signal";
 
@@ -45,7 +46,7 @@ type ToastFixture = {
   run_modal_progress_toast: ReturnType<typeof vi.fn>;
 };
 
-type ApiRouteResponder = unknown | ((body: Record<string, unknown>) => unknown | Promise<unknown>);
+type ApiRouteResponder = Record<string, unknown> | ((body: Record<string, unknown>) => unknown);
 
 /** 为文件列表提供独立条目事实。 */
 function create_test_items(
@@ -209,14 +210,14 @@ function create_workbench_query_response() {
       return [];
     }
     const file = value as { file_path?: unknown; file_type?: unknown; sort_index?: unknown };
-    const file_path = String(file.file_path ?? "");
+    const file_path = read_json_string(file.file_path);
     if (file_path === "") {
       return [];
     }
     return [
       {
         file_path,
-        file_type: String(file.file_type ?? "TXT"),
+        file_type: read_json_string(file.file_type, "TXT"),
         sort_index: Number(file.sort_index ?? 0),
       },
     ];

@@ -4,7 +4,15 @@ import type {
   TranslationFileGenerationRequest,
   TranslationFileGenerationResult,
 } from "@shared/translation-generation";
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 
 import { format_agent_reference } from "@shared/agent-reference";
 import type { ProofreadingWarningCountResponse } from "@shared/proofreading/proofreading-types";
@@ -50,7 +58,9 @@ export function useTranslationExportFlow(): TranslationExportFlow {
   const project_identity = `${project_snapshot.loaded ? "loaded" : "empty"}:${project_snapshot.path}`;
   const previous_project_identity_ref = useRef(project_identity); // 只响应真正的项目身份切换
 
-  project_ref.current = project_snapshot;
+  useLayoutEffect(() => {
+    project_ref.current = project_snapshot;
+  }, [project_snapshot]);
 
   /** 文件范围与警告由各自的查询入口提供，旧工程和旧请求不参与确认。 */
   const load_export_check = useCallback((): void => {

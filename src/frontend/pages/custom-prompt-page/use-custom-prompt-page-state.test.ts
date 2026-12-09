@@ -194,10 +194,7 @@ describe("useCustomPromptPageState", () => {
     initial_enabled?: boolean;
     imported_text?: string;
     read_failure_source?: ImportSource;
-    save_handler?: (
-      body: Record<string, unknown>,
-      save_index: number,
-    ) => Promise<unknown> | unknown;
+    save_handler?: (body: Record<string, unknown>, save_index: number) => unknown;
     user_presets?: Array<{
       name: string;
       virtual_id: string;

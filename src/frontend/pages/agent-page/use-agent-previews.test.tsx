@@ -115,5 +115,21 @@ it("恢复期间选择对话仍恢复文件和阅读位置，保留用户选中�
   await act(async () => finish(document("work/a.md")));
   expect(state.documents.map((item) => item.path)).toEqual(["work/a.md"]);
   expect(state.selected).toBeNull();
-  expect(state.scroll.current["work/a.md"]).toBe(80);
+  expect(state.documents[0]!.initial_scroll_top).toBe(80);
+  expect(mocks.saved).toMatchObject({ scroll: { "work/a.md": 80 } });
+});
+
+it("关闭已恢复标签后再重开回到顶部 0", async () => {
+  mocks.saved = {
+    chat_id: "session",
+    paths: ["work/a.md"],
+    selected: "work/a.md",
+    scroll: { "work/a.md": 160 },
+  };
+  await render();
+  expect(state.documents[0]!.initial_scroll_top).toBe(160);
+  await act(async () => state.close("work/a.md"));
+  await act(async () => state.open_file("work/a.md", document("work/a.md")));
+  expect(state.documents[0]!.initial_scroll_top).toBe(0);
+  expect(mocks.saved).toMatchObject({ paths: ["work/a.md"], scroll: {} });
 });

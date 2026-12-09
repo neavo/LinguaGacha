@@ -5,6 +5,7 @@ import {
   read_json_integer,
   read_json_number,
   read_json_record,
+  read_json_string,
   type JsonRecord,
   type JsonValue,
 } from "./json";
@@ -220,7 +221,7 @@ export class Setting {
       return normalize_app_language(value);
     }
     if (key === "project_save_mode") {
-      return Setting.normalize_project_save_mode(value);
+      return normalize_project_save_mode(value);
     }
     if (key === "translation_save_mode") {
       return is_translation_save_mode(value) ? value : "PROJECT";
@@ -242,23 +243,21 @@ export class Setting {
     if (typeof default_value === "number") {
       return read_json_number(value, Number(DEFAULT_SETTING[key] ?? 0));
     }
-    if (key in DEFAULT_SETTING && key !== "models" && key !== "providers") {
-      return String(value ?? DEFAULT_SETTING[key] ?? "");
+    if (typeof default_value === "string") {
+      return read_json_string(value, default_value);
     }
     return value;
-  }
-
-  /**
-   * 缺失或未知保存模式按历史手动保存策略处理
-   */
-  public static normalize_project_save_mode(value: unknown): ProjectSaveMode {
-    return is_project_save_mode(value) ? value : "MANUAL";
   }
 }
 
 // 项目保存模式写入设置前先确认合法值，避免页面草稿值落盘
 export function is_project_save_mode(value: unknown): value is ProjectSaveMode {
   return PROJECT_SAVE_MODE_SET.has(value as ProjectSaveMode);
+}
+
+/** 缺失或未知保存模式按历史手动保存策略处理。 */
+export function normalize_project_save_mode(value: unknown): ProjectSaveMode {
+  return is_project_save_mode(value) ? value : "MANUAL";
 }
 
 /** 写入拒绝非法模式。读取配置时补默认值。 */
@@ -298,17 +297,15 @@ function normalize_recent_project_settings(value: unknown): RecentProjectSetting
   return value
     .filter(is_json_record)
     .map((item) => {
-      const path = String(item["path"] ?? "").trim();
+      const path = read_json_string(item["path"]).trim();
       return {
         path,
         name: build_recent_project_display_name(path),
-        updated_at: String(item["updated_at"] ?? "").trim(),
+        updated_at: read_json_string(item["updated_at"]).trim(),
       };
     })
     .filter((item) => item.path !== "");
 }
-
-export const normalize_project_save_mode = Setting.normalize_project_save_mode;
 
 /** 前后文共用整数边界，旧小数沿用截断口径。 */
 export function normalize_context_lines_threshold(value: unknown): number {

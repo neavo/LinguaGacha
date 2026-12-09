@@ -230,6 +230,7 @@ vi.mock("@frontend/app/state/use-desktop-state", () => {
     useDesktopState: () => ({
       active_project: { pageUi: page_ui },
       project_snapshot: run_state.project,
+      project_session_status: "ready",
       project_change_signal: {
         seq: project_change_seq,
         reason: "test",

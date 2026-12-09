@@ -189,7 +189,9 @@ describe("应用模态窗", () => {
     press_enter();
     expect(on_confirm).not.toHaveBeenCalled();
     const seconds = Number.parseInt(countdown.textContent!, 10);
-    act(() => vi.advanceTimersByTime(seconds * 1_000));
+    act(() => {
+      vi.advanceTimersByTime(seconds * 1_000);
+    });
     expect(read_button("app.action.confirm")?.disabled).toBe(false);
 
     press_enter();
@@ -238,7 +240,9 @@ describe("应用模态窗", () => {
     });
     expect(document.querySelector('[data-slot="alert-dialog-content"]')).not.toBeNull();
 
-    act(() => vi.advanceTimersByTime(3_000));
+    act(() => {
+      vi.advanceTimersByTime(3_000);
+    });
     click_button("app.action.confirm");
     expect(on_confirm).toHaveBeenCalledOnce();
   });

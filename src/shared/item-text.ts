@@ -1,3 +1,4 @@
+import { read_json_string } from "../domain/json";
 import type { ItemNameField } from "../domain/item";
 
 type ItemTextField = "src" | "name_src" | "dst" | "name_dst";
@@ -36,7 +37,7 @@ export function read_item_source_text_parts(item: ItemTextRecord): ItemTextGroup
   return [
     {
       field: "src",
-      text: String(item.src ?? ""),
+      text: read_json_string(item.src),
     },
     ...read_name_text_parts("name_src", item.name_src),
   ];
@@ -47,7 +48,7 @@ export function read_item_translation_text_parts(item: ItemTextRecord): ItemText
   return [
     {
       field: "dst",
-      text: String(item.dst ?? ""),
+      text: read_json_string(item.dst),
     },
     ...read_name_text_parts("name_dst", item.name_dst),
   ];

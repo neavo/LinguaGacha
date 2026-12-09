@@ -1,5 +1,5 @@
 import { AlertDialog as AlertDialogPrimitive } from "@base-ui/react/alert-dialog";
-import { type JSX, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { type JSX, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 
 import { useI18n } from "@frontend/app/locale/locale-context";
 import { cn } from "@frontend/widgets/classnames";
@@ -16,27 +16,37 @@ const CONFIRM_DELAY_SECONDS = 3;
 
 /** 弹窗打开时倒数主操作的剩余秒数，归零即可执行。 */
 function useConfirmDelay(open: boolean, delayed: boolean): number {
-  const [remaining_seconds, set_remaining_seconds] = useState(0); // 当前弹窗的瞬时倒计时，不进入业务状态
-  useLayoutEffect(() => {
-    if (!open || !delayed) {
-      set_remaining_seconds(0);
-      return;
-    }
+  const active = open && delayed;
+  // 当前弹窗的瞬时倒计时，不进入业务状态。
+  const [countdown, set_countdown] = useState<{ active: boolean; remaining: number }>({
+    active,
+    remaining: active ? CONFIRM_DELAY_SECONDS : 0,
+  });
 
-    set_remaining_seconds(CONFIRM_DELAY_SECONDS); // 绘制前锁定主操作，避免打开瞬间暴露提交状态
+  let remaining_seconds = countdown.remaining;
+  if (countdown.active !== active) {
+    // 渲染期随开关状态重置倒计时，避免打开瞬间暴露可提交状态。
+    remaining_seconds = active ? CONFIRM_DELAY_SECONDS : 0;
+    set_countdown({ active, remaining: remaining_seconds });
+  }
+
+  useEffect(() => {
+    if (!active) return;
+
     const timer_id = window.setInterval(() => {
-      set_remaining_seconds((previous_seconds) => {
-        if (previous_seconds <= 1) {
+      set_countdown((previous) => {
+        if (previous.remaining <= 1) {
           window.clearInterval(timer_id);
-          return 0;
+          return { active: previous.active, remaining: 0 };
         }
-        return previous_seconds - 1;
+        return { active: previous.active, remaining: previous.remaining - 1 };
       });
     }, 1_000);
 
     return () => window.clearInterval(timer_id);
-  }, [delayed, open]);
-  return open ? remaining_seconds : 0;
+  }, [active]);
+
+  return remaining_seconds;
 }
 
 type AppDialogAction = {

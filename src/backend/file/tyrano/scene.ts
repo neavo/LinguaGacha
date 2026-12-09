@@ -409,7 +409,9 @@ export function scene_values(
           ? null
           : runtime_value(node.value, syntax.parser === "legacy")
         : node.kind === "tag"
-          ? [...node.pm].map(([key, value]) => [key, runtime_value(value, true)]).sort()
+          ? [...node.pm]
+              .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
+              .map(([key, value]) => [key, runtime_value(value, true)])
           : node.kind === "name"
             ? [runtime_value(node.name, true), node.face]
             : null;

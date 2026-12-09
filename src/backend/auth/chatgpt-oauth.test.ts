@@ -126,11 +126,15 @@ describe("ChatGPT 浏览器授权协议", () => {
       vi.stubGlobal(
         "fetch",
         vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
-          const endpoint = String(input);
+          const endpoint =
+            typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
           requests.push(endpoint);
           expect(init?.redirect).toBe("error");
           if (endpoint.endsWith("/oauth/token")) {
-            const body = new URLSearchParams(String(init?.body));
+            const body =
+              init?.body instanceof URLSearchParams
+                ? init.body
+                : new URLSearchParams(typeof init?.body === "string" ? init.body : "");
             expect(body.get("client_id")).toBe("issued-client");
             expect(body.get("redirect_uri")).toBe(url.searchParams.get("redirect_uri"));
             expect(body.get("code_verifier")).toBeTruthy();

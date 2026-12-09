@@ -86,7 +86,9 @@ function TooltipTrigger({
   const trigger_id = id ?? generated_id;
   const tooltip_handle = handle ?? inherited?.handle;
   const resume_hover = React.useRef(false);
-  if (suppressed) resume_hover.current = true;
+  React.useLayoutEffect(() => {
+    if (suppressed) resume_hover.current = true;
+  }, [suppressed]);
   return (
     <TooltipPrimitive.Trigger
       {...props}

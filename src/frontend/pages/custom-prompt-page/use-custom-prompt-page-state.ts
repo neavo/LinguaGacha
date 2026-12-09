@@ -3,7 +3,7 @@ import { useProjectFetch } from "@frontend/app/state/use-project-fetch";
 import { push_error_toast, push_toast } from "@frontend/app/feedback/desktop-toast";
 import { TRANSLATION_PROMPT } from "@domain/translation-prompt";
 import { useFieldValidation } from "@frontend/widgets/use-field-validation";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 
 import type { SettingsSnapshotPayload } from "@frontend/app/state/desktop-state-context";
 import { useDesktopState } from "@frontend/app/state/use-desktop-state";
@@ -79,20 +79,23 @@ export function useCustomPromptPageState(): UseCustomPromptPageStateResult {
       return create_empty_preset_input_state();
     },
   );
-  useEffect(() => {
+  const [prev_loaded, set_prev_loaded] = useState(project_snapshot.loaded);
+  // 工程卸载时在渲染期重置预设列表与局部弹窗态，避免残留旧工程的确认和命名流程。
+  if (project_snapshot.loaded !== prev_loaded) {
+    set_prev_loaded(project_snapshot.loaded);
     if (!project_snapshot.loaded) {
       set_preset_snapshot({ builtin_presets: [], user_presets: [] });
       set_preset_menu_open(false);
       set_confirm_state(CLOSED_CONFIRM_STATE);
       set_preset_input_state(create_empty_preset_input_state());
     }
-  }, [project_snapshot.loaded, project_snapshot.path]);
+  }
 
   /** 刷新预设条目，默认标记由当前设置计算。 */
   const refresh_preset_menu = useCallback(async (): Promise<void> => {
     const preset_payload = await api_fetch<PromptPresetPayload>("/api/quality/prompts/presets", {});
     set_preset_snapshot(preset_payload);
-  }, []);
+  }, [api_fetch]);
 
   /** 读取选中的文件并通过编辑器提交正文。 */
   const import_prompt_from_picker = useCallback(async (): Promise<void> => {
@@ -116,7 +119,7 @@ export function useCustomPromptPageState(): UseCustomPromptPageStateResult {
     } catch (error) {
       push_error_toast(t("app.feedback.import_failed"), error);
     }
-  }, [replace_prompt_text, readonly, t]);
+  }, [api_fetch, replace_prompt_text, readonly, t]);
 
   /** 先等待草稿保存，再导出后端已确认的正文。 */
   const export_prompt_from_picker = useCallback(async (): Promise<void> => {
@@ -139,7 +142,7 @@ export function useCustomPromptPageState(): UseCustomPromptPageStateResult {
     } catch (error) {
       push_error_toast(t("app.feedback.export_failed"), error);
     }
-  }, [flush_prompt_change, load_status, t]);
+  }, [api_fetch, flush_prompt_change, load_status, t]);
 
   /** 菜单打开时读取当前可用预设。 */
   const open_preset_menu = useCallback(async (): Promise<void> => {
@@ -169,7 +172,7 @@ export function useCustomPromptPageState(): UseCustomPromptPageStateResult {
         push_error_toast(t("app.feedback.load_failed"), error);
       }
     },
-    [replace_prompt_text, readonly, t],
+    [api_fetch, replace_prompt_text, readonly, t],
   );
 
   /** 重置正文前记录待确认操作。 */
@@ -234,7 +237,7 @@ export function useCustomPromptPageState(): UseCustomPromptPageStateResult {
         return false;
       }
     },
-    [load_status, prompt_text, refresh_preset_menu, t],
+    [api_fetch, load_status, prompt_text, refresh_preset_menu, t],
   );
 
   /** 重命名后同步默认项引用并刷新列表。 */
@@ -270,7 +273,7 @@ export function useCustomPromptPageState(): UseCustomPromptPageStateResult {
         return false;
       }
     },
-    [apply_settings_snapshot, preset_items, refresh_preset_menu, t],
+    [api_fetch, apply_settings_snapshot, preset_items, refresh_preset_menu, t],
   );
 
   /** 通过设置回包推进默认标记。 */
@@ -390,7 +393,7 @@ export function useCustomPromptPageState(): UseCustomPromptPageStateResult {
         return false;
       }
     },
-    [apply_settings_snapshot, preset_items, refresh_preset_menu, t],
+    [api_fetch, apply_settings_snapshot, preset_items, refresh_preset_menu, t],
   );
 
   /** 执行已确认的操作，失败时恢复确认界面的可操作状态。 */

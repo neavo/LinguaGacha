@@ -155,7 +155,7 @@ export function useTextReplacementPageState(variant: TextReplacementVariant) {
   const { t } = useI18n();
 
   const { navigate_to_route, push_proofreading_lookup_intent } = useAppNavigation();
-  const { project_snapshot, project_session_status = "ready" } = useDesktopState();
+  const { project_snapshot, project_session_status } = useDesktopState();
   const runtime_snapshot = useProjectRuntimeSnapshot();
   /** 将查询失败交给页面反馈入口。 */
   const handle_quality_rule_load_error = useCallback(

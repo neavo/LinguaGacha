@@ -145,7 +145,7 @@ function build_glossary_hit_state_from_cache(
 export function useGlossaryPageState() {
   const { t } = useI18n();
 
-  const { project_snapshot, project_session_status = "ready" } = useDesktopState();
+  const { project_snapshot, project_session_status } = useDesktopState();
   const runtime_snapshot = useProjectRuntimeSnapshot();
   const { navigate_to_route, push_proofreading_lookup_intent } = useAppNavigation();
   /** 将查询失败交给页面反馈入口。 */

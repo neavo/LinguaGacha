@@ -31,6 +31,20 @@ export function read_json_record(value: unknown): JsonRecord {
   return is_json_record(value) ? value : {};
 }
 
+/** 兼容持久化与弱类型边界中的标量值；对象、数组、空值与非有限数值保留调用方回退。 */
+export function read_json_string(value: unknown, fallback = ""): string {
+  if (typeof value === "string") {
+    return value;
+  }
+  if (typeof value === "number" && Number.isFinite(value)) {
+    return String(value);
+  }
+  if (typeof value === "boolean") {
+    return String(value);
+  }
+  return fallback;
+}
+
 /** 兼容持久化的非空数字字符串，非法输入沿用调用方回退。 */
 export function read_json_number(value: unknown, fallback: number): number {
   const number_value = typeof value === "string" && value.trim() !== "" ? Number(value) : value;

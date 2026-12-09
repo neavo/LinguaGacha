@@ -44,7 +44,9 @@ describe("WorkbenchDialogs", () => {
     act(() => confirm.click());
     if (delayed) {
       expect(on_confirm).not.toHaveBeenCalled();
-      act(() => vi.advanceTimersByTime(Number.parseInt(confirm.textContent!, 10) * 1_000));
+      act(() => {
+        vi.advanceTimersByTime(Number.parseInt(confirm.textContent!, 10) * 1_000);
+      });
       act(() => confirm.click());
     }
 

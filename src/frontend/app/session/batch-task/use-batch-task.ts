@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { generated_batch_task_tokens, type BatchTranslationCompletion } from "@domain/batch-task";
 import { batch_task_metrics } from "@shared/batch-task";
 import type { TextResolver } from "@shared/i18n";
@@ -13,6 +13,7 @@ import type {
 } from "@frontend/app/state/desktop-project-write";
 import { build_batch_task_summary_display } from "@frontend/features/batch-task/batch-task-display";
 import {
+  INITIAL_TASK_WAVEFORM_HISTORY,
   sample_batch_task_waveform,
   TASK_WAVEFORM_SAMPLE_INTERVAL_MS,
   type BatchTaskWaveformState,
@@ -20,6 +21,14 @@ import {
 
 const WORKBENCH_TRANSLATION_WRITE: ProjectWriteOperation = "workbench.translation_write";
 const EMPTY_HISTORY: readonly number[] = [];
+
+/** 采集当前活动的单调时钟与累计 token 观测点。 */
+function read_waveform_observation(usage: Parameters<typeof generated_batch_task_tokens>[0]) {
+  return {
+    time: performance.now(),
+    tokens: generated_batch_task_tokens(usage),
+  };
+}
 
 type TaskAction = "reset-all" | "stop";
 type TaskConfirmation = { submitting: boolean } & (
@@ -42,7 +51,15 @@ export function useBatchTask({ onRequestExport }: { onRequestExport: () => void 
     data: BatchTaskWaveformState;
     now_seconds: number;
   } | null>(null);
+  // 记录活动启动时的首帧观测，供首个采样周期计算增量速率。
+  const waveform_baseline_ref = useRef<{
+    activity_id: string;
+    data: BatchTaskWaveformState;
+  } | null>(null);
 
+  if (activity_id === null && waveform_sample !== null) {
+    set_waveform_sample(null);
+  }
   const current_sample = waveform_sample?.activity_id === activity_id ? waveform_sample : null; // 新一轮渲染先于采样时钟重启。
   const metrics = batch_task_metrics(
     snapshot,
@@ -56,20 +73,34 @@ export function useBatchTask({ onRequestExport }: { onRequestExport: () => void 
     runtime_snapshot.owner === "project_write" ||
     task_confirm_state !== null;
 
+  /** 记录新活动的初始基线观测，等待首个采样周期产出真实速率。 */
+  const seed_waveform_baseline = useEffectEvent((id: string) => {
+    const { activity } = snapshot;
+    if (activity?.id !== id) {
+      waveform_baseline_ref.current = null;
+      return;
+    }
+    waveform_baseline_ref.current = {
+      activity_id: id,
+      data: sample_batch_task_waveform(undefined, read_waveform_observation(activity.usage)),
+    };
+  });
+
   /** 共用一个采样时钟，波形按单调时钟采样，均速与累计时间沿用后端时间戳。 */
   const sample_waveform = useEffectEvent((id: string) => {
     const { activity } = snapshot;
     if (activity?.id !== id) return;
     const now_seconds = Date.now() / 1000;
-    const observation = {
-      time: performance.now(),
-      tokens: generated_batch_task_tokens(activity.usage),
-    };
+    const observation = read_waveform_observation(activity.usage);
+    const baseline =
+      waveform_baseline_ref.current?.activity_id === id
+        ? waveform_baseline_ref.current.data
+        : undefined;
     set_waveform_sample((previous) => ({
       activity_id: id,
       now_seconds,
       data: sample_batch_task_waveform(
-        previous?.activity_id === id ? previous.data : undefined,
+        previous?.activity_id === id ? previous.data : baseline,
         observation,
       ),
     }));
@@ -77,10 +108,10 @@ export function useBatchTask({ onRequestExport }: { onRequestExport: () => void 
 
   useEffect(() => {
     if (activity_id === null) {
-      set_waveform_sample(null);
+      waveform_baseline_ref.current = null;
       return;
     }
-    sample_waveform(activity_id);
+    seed_waveform_baseline(activity_id);
     const timer = window.setInterval(
       () => sample_waveform(activity_id),
       TASK_WAVEFORM_SAMPLE_INTERVAL_MS,
@@ -175,7 +206,9 @@ export function useBatchTask({ onRequestExport }: { onRequestExport: () => void 
   return {
     metrics,
     summary,
-    task_waveform_history: current_sample?.data.history ?? EMPTY_HISTORY,
+    task_waveform_history:
+      current_sample?.data.history ??
+      (activity_id === null ? EMPTY_HISTORY : INITIAL_TASK_WAVEFORM_HISTORY),
     task_detail_sheet_open,
     task_confirm_state,
     translation_active,

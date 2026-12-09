@@ -1,5 +1,6 @@
 import type { CLICommandName } from "./cli-parser";
 import type { BatchTaskProgress, BatchTaskStatus } from "../domain/batch-task";
+import { format_diagnostic_value } from "../shared/error";
 import { JsonTool } from "../shared/utils/json-tool";
 import type { SourceOperationResult } from "../shared/source-operation";
 
@@ -107,7 +108,8 @@ export class CLIJsonStatusReporter {
     if (source_operation) event["source_operation"] = source_operation;
     if (status === "error" && error !== undefined) {
       event["error"] = {
-        message: error instanceof Error ? error.message : String(error),
+        message:
+          error instanceof Error ? error.message : format_diagnostic_value(error, "unknown_error"),
       };
     }
     this.write_event(event);

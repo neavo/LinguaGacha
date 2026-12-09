@@ -221,15 +221,23 @@ const PI_ADAPTERS = {
 } as const;
 
 /** 根据快照协议与上游供应商 ID 选择 Pi 流式传输适配器。 */
-function resolve_pi_transport(
-  snapshot: ModelRequestSnapshot,
-): ProviderStreams & { api: ModelProtocol; provider: string } {
+function resolve_pi_transport(snapshot: ModelRequestSnapshot): {
+  api: ModelProtocol;
+  provider: string;
+  stream: ProviderStreams["stream"];
+  streamSimple: ProviderStreams["streamSimple"];
+} {
   const api = snapshot.protocol;
   if (api === "antigravity-acp") throw new AppError("runtime.internal_invariant");
   const adapter = PI_ADAPTERS[api];
   const id = snapshot.provider_id_pi;
-  const { stream, streamSimple } = resolve_pi_provider_streams(id, api) ?? adapter.load();
-  return { api, provider: id || adapter.provider, stream, streamSimple };
+  const streams = resolve_pi_provider_streams(id, api) ?? adapter.load();
+  return {
+    api,
+    provider: id || adapter.provider,
+    stream: (...args) => streams.stream(...args),
+    streamSimple: (...args) => streams.streamSimple(...args),
+  };
 }
 
 /** 保留现有 OneShot 提示词语义：Google 把 system 当首条 user，其余协议单独传 system。 */

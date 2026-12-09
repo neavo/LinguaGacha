@@ -18,6 +18,7 @@ import {
   read_json_integer,
   read_json_number,
   read_json_record,
+  read_json_string,
   type JsonRecord,
   type JsonValue,
 } from "../../domain/json";
@@ -136,7 +137,10 @@ export function build_request_headers(
   extra_headers: Readonly<JsonRecord>,
 ): Record<string, string> {
   const headers = Object.fromEntries(
-    Object.entries(extra_headers).map(([key, value]) => [key.toLowerCase(), String(value)]),
+    Object.entries(extra_headers).map(([key, value]) => [
+      key.toLowerCase(),
+      read_json_string(value),
+    ]),
   );
   const user_agent = headers["user-agent"] ?? default_user_agent;
   delete headers["user-agent"];

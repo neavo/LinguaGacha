@@ -26,6 +26,7 @@ import {
 const MIN_ZOOM = 0.1;
 const MAX_ZOOM = 8;
 const ZOOM_STEP = 1.25;
+const EMPTY_MEDIA_SIZE: MediaSize = { width: 0, height: 0 };
 
 type MediaViewportProps = {
   label: string;
@@ -76,7 +77,7 @@ export function MediaViewport(props: MediaViewportProps): JSX.Element {
   } | null>(null);
   const [viewport, set_viewport] = useState<MediaSize>({ width: 0, height: 0 }); // 视口尺寸与媒体固有尺寸分别测量。
   const [loaded, set_loaded] = useState({ url: "", width: 0, height: 0 }); // 固有尺寸绑定 URL，换图期间不沿用旧尺寸。
-  const media = loaded.url === props.image.url ? loaded : { width: 0, height: 0 };
+  const media: MediaSize = loaded.url === props.image.url ? loaded : EMPTY_MEDIA_SIZE;
   const [zoom, set_zoom] = useState(1); // 倍率相对于居中适应尺寸。
   const [pan, set_pan] = useState<MediaPoint>({ x: 0, y: 0 }); // 平移以画布中心为原点。
   const [dragging, set_dragging] = useState(false);
@@ -103,6 +104,8 @@ export function MediaViewport(props: MediaViewportProps): JSX.Element {
       clamp_media_pan(next_pan, viewport, media, fit_scale, next_zoom),
     [fit_scale, media, viewport, zoom],
   );
+  // 渲染期按最新尺寸夹取平移，避免媒体停留在新的可见范围外。
+  const clamped_pan = ready ? clamp_pan(pan) : pan;
 
   /** 恢复适应画布的初始缩放与中心位置。 */
   const reset_view = useCallback((): void => {
@@ -117,13 +120,13 @@ export function MediaViewport(props: MediaViewportProps): JSX.Element {
       const bounded_zoom = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, next_zoom));
       const ratio = bounded_zoom / zoom;
       const next_pan = {
-        x: pointer.x - (pointer.x - pan.x) * ratio,
-        y: pointer.y - (pointer.y - pan.y) * ratio,
+        x: pointer.x - (pointer.x - clamped_pan.x) * ratio,
+        y: pointer.y - (pointer.y - clamped_pan.y) * ratio,
       };
       set_zoom(bounded_zoom);
       set_pan(clamp_pan(next_pan, bounded_zoom));
     },
-    [clamp_pan, pan.x, pan.y, ready, zoom],
+    [clamp_pan, clamped_pan.x, clamped_pan.y, ready, zoom],
   );
 
   // 隐藏标签的零尺寸不覆盖上次视口，恢复后由 ResizeObserver 重新测量。
@@ -139,12 +142,6 @@ export function MediaViewport(props: MediaViewportProps): JSX.Element {
     measure();
     return () => observer.disconnect();
   }, []);
-
-  // 尺寸变化后重新夹取旧平移，避免媒体停留在新的可见范围外。
-  useEffect(() => {
-    if (!ready) return;
-    set_pan((current_pan) => clamp_pan(current_pan));
-  }, [clamp_pan, ready]);
 
   /** 滚轮围绕当前指针连续缩放。 */
   useEffect(() => {
@@ -176,7 +173,7 @@ export function MediaViewport(props: MediaViewportProps): JSX.Element {
     drag_ref.current = {
       pointer_id: event.pointerId,
       start: { x: event.clientX, y: event.clientY },
-      pan,
+      pan: clamped_pan,
     };
     set_dragging(true);
   };
@@ -253,7 +250,7 @@ export function MediaViewport(props: MediaViewportProps): JSX.Element {
         <div
           className="media-viewport__content"
           style={{
-            transform: `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${fit_scale * zoom})`,
+            transform: `translate3d(${clamped_pan.x}px, ${clamped_pan.y}px, 0) scale(${fit_scale * zoom})`,
           }}
         >
           <img

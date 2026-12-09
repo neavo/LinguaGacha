@@ -260,7 +260,9 @@ function read_catalog_model(
     (model.thinkingLevelMap !== undefined && !valid_thinking_level_map(model.thinkingLevelMap)) ||
     (model.compat !== undefined && !valid_compat(model.api, model.compat))
   )
-    throw new Error(`Invalid Pi model ${provider}/${id}`);
+    throw new Error(
+      `Invalid Pi model ${provider}/${typeof id === "string" && id ? id : (expected_id ?? "unknown")}`,
+    );
   return {
     id,
     provider,

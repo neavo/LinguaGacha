@@ -34,6 +34,9 @@ export function useAgentInputTransition(
   const title_ref = useRef<HTMLHeadingElement>(null);
   // 离场完成前保留卡片和输入锁，结束后随布局一起恢复输入。
   const [retained_decision, set_retained_decision] = useState(decision);
+  if (active_page && decision !== null && decision !== retained_decision) {
+    set_retained_decision(decision);
+  }
   const animations_ref = useRef<Animation[]>([]); // 当前过渡统一登记和回收的动画
   const initialized_ref = useRef(false); // 首次挂载与 StrictMode 重放直接恢复布局
   const restore_focus_ref = useRef(false); // 离场区域请求在输入恢复后归还焦点
@@ -60,7 +63,6 @@ export function useAgentInputTransition(
       active !== null && (composer_slot.contains(active) || status.contains(active));
     const focus_in_panel = active !== null && panel.contains(active);
     if (opening) {
-      set_retained_decision(decision);
       restore_focus_ref.current = false;
     } else if (focus_in_panel) {
       restore_focus_ref.current = true;

@@ -277,7 +277,7 @@ describe("ProjectCache", () => {
           changedItemIds: [1],
           qualityStatisticsScope: "post_replacement",
         },
-        await database.get_all_meta("E:/Project/demo.lg"),
+        database.get_all_meta("E:/Project/demo.lg"),
       ),
       sectionRevisions: { items: 2 },
     });

@@ -1,4 +1,4 @@
-import { Fragment, useRef, useState, type JSX } from "react";
+import { Fragment, useState, type JSX } from "react";
 import { Icon } from "lucide-react";
 import type { AgentSkillSnapshot } from "@shared/agent";
 import type { AgentReference } from "@shared/agent-reference";
@@ -51,7 +51,7 @@ export function AgentMentionToken({
   skills: readonly AgentSkillSnapshot[];
 }): JSX.Element {
   const { t, locale } = useI18n();
-  const ref = useRef<HTMLElement | null>(null); // 作为批注只读浮层的定位锚点与关闭后焦点归宿
+  const [anchor, set_anchor] = useState<HTMLElement | null>(null); // 作为批注只读浮层的定位锚点与关闭后焦点归宿
   const [annotation_open, set_annotation_open] = useState(false);
   const action = useAgentReferenceAction();
   const menu = action.build_menu(reference, () => set_annotation_open(true));
@@ -63,9 +63,7 @@ export function AgentMentionToken({
       <Tooltip disabled={annotation_open} disableHoverablePopup>
         <AgentLinkMenu
           trigger={{
-            ref: (node) => {
-              ref.current = node;
-            },
+            ref: reference.kind === "annotation" ? set_anchor : undefined,
             render: active ? (
               <TooltipTrigger
                 render={
@@ -94,9 +92,9 @@ export function AgentMentionToken({
           <TooltipContent className="agent-mention-token__tooltip">{tooltip_text}</TooltipContent>
         )}
       </Tooltip>
-      {annotation_open && reference.kind === "annotation" && ref.current !== null && (
+      {annotation_open && reference.kind === "annotation" && anchor !== null && (
         <AgentReferenceAnnotationPopover
-          anchor={ref.current}
+          anchor={anchor}
           annotation={reference}
           on_close={() => set_annotation_open(false)}
         />

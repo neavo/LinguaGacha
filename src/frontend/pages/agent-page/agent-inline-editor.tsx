@@ -43,6 +43,7 @@ const EMPTY_INPUT_HISTORY: readonly string[] = [];
 export function AgentInlineEditor(props: AgentInlineEditorProps): JSX.Element {
   const { upload } = useAgentApi();
   const { t } = useI18n();
+  const { on_cancel, on_save, on_saved } = props;
 
   const composer_ref = useRef<AgentMessageEditorHandle | null>(null);
   const [draft] = useState(() => new AgentInputDraft(upload, props.target.message));
@@ -52,8 +53,8 @@ export function AgentInlineEditor(props: AgentInlineEditorProps): JSX.Element {
   /** 保存期间禁止取消，失败后仍保留可编辑草稿。 */
   const cancel_edit = useCallback((): void => {
     if (status === "saving") return;
-    props.on_cancel();
-  }, [props.on_cancel, status]);
+    on_cancel();
+  }, [on_cancel, status]);
   const input_state = useMemo<AgentInputState>(
     () => ({
       revision: 0,
@@ -75,14 +76,14 @@ export function AgentInlineEditor(props: AgentInlineEditorProps): JSX.Element {
       // 受理失败不关闭编辑器，确保用户可以直接修正并再次提交原草稿。
       set_status("saving");
       try {
-        await props.on_save(message);
-        props.on_saved(message);
+        await on_save(message);
+        on_saved(message);
       } catch (caught_error) {
         push_error_toast(t("app.feedback.modify_failed"), caught_error);
         set_status("idle");
       }
     },
-    [props.on_save, props.on_saved, t],
+    [on_save, on_saved, t],
   );
 
   const submit = useCallback(

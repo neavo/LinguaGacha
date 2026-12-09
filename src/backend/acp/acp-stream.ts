@@ -13,7 +13,7 @@ import {
 } from "@earendil-works/pi-ai";
 import { estimateMessageTokens, estimateTextTokens } from "@earendil-works/pi-ai/utils/estimate";
 import { contentText } from "@earendil-works/pi-ai/utils/text";
-import { read_json_record } from "../../domain/json";
+import { read_json_record, read_json_string } from "../../domain/json";
 import { AppError } from "../../shared/error";
 import { create_provider_error } from "../network/provider-error";
 import {
@@ -548,7 +548,7 @@ class Binding {
     this.prompt = prompt;
     const { result, context_used } = await prompt.response;
     this.prompt = undefined;
-    const reason = result["stopReason"];
+    const reason = read_json_string(result["stopReason"]);
     const current = this.writer;
     if (!current) {
       if (this.handoff && (reason === "end_turn" || reason === "stop" || reason === "max_tokens")) {
@@ -569,7 +569,7 @@ class Binding {
     }
     Object.assign(current.message.usage, { ...usage, totalTokens });
     if (reason !== "end_turn" && reason !== "stop" && reason !== "max_tokens")
-      throw create_provider_error("Antigravity stopped: " + String(reason));
+      throw create_provider_error("Antigravity stopped: " + (reason || "unknown"));
     this.consumed++;
     delete this.writer;
     this.detach();

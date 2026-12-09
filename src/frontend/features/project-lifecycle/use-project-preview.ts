@@ -10,8 +10,10 @@ type PreviewState =
 /** 路径变化与卸载都撤销旧请求，迟到结果不能覆盖当前路径。 */
 export function useProjectPreview(path: string | null): PreviewState {
   const [result, set_result] = useState<{ path: string; state: PreviewState } | null>(null);
+
+  if (result !== null && result.path !== path) set_result(null);
+
   useEffect(() => {
-    set_result(null);
     if (path === null) return;
     const request = new AbortController();
     void api_fetch<ProjectPreviewResponse>("/api/session/project/preview", { path }, request.signal)

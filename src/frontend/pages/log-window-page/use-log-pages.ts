@@ -1,6 +1,6 @@
 import { push_error_toast } from "@frontend/app/feedback/desktop-toast";
 import { useI18n } from "@frontend/app/locale/locale-context";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { read_log_dates, read_log_page } from "@frontend/app/desktop/desktop-api";
 import {
   LOG_POLL_INTERVAL_MS,
@@ -30,28 +30,36 @@ export function useLogPages(selectedId: string | null) {
   const [dates_failed, set_dates_failed] = useState(false);
   const [following, set_following] = useState(true);
   const date_request = useRef<AbortController | null>(null); // 目录刷新独立取消，不打断当前文件查询
-  /** 取消旧目录请求，仅首次取得日期时设置默认选择。 */
-  const refresh_dates = useCallback(async (): Promise<void> => {
+  /** 取消旧目录请求并读取日期列表，仅首次取得日期时设置默认选择。 */
+  const load_dates = useCallback((): Promise<void> => {
     date_request.current?.abort();
     const controller = new AbortController();
     date_request.current = controller;
-    set_dates_loading(true);
-    try {
-      const available = await read_log_dates(controller.signal);
-      if (controller.signal.aborted) return;
-      set_dates(available);
-      // 只为尚未选择过日期的窗口设置默认值，新日期出现时保留原选择。
-      set_date((previous) => previous ?? available[0] ?? null);
-      set_dates_failed(false);
-    } catch {
-      if (!controller.signal.aborted) set_dates_failed(true);
-    } finally {
-      if (!controller.signal.aborted) set_dates_loading(false);
-    }
+    return read_log_dates(controller.signal).then(
+      (available) => {
+        if (controller.signal.aborted) return;
+        set_dates(available);
+        // 只为尚未选择过日期的窗口设置默认值，新日期出现时保留原选择。
+        set_date((previous) => previous ?? available[0] ?? null);
+        set_dates_failed(false);
+        set_dates_loading(false);
+      },
+      () => {
+        if (controller.signal.aborted) return;
+        set_dates_failed(true);
+        set_dates_loading(false);
+      },
+    );
   }, []);
 
+  /** 手动刷新目录时先置位加载态，再复用同一读取入口。 */
+  const refresh_dates = useCallback(async (): Promise<void> => {
+    set_dates_loading(true);
+    await load_dates();
+  }, [load_dates]);
+
   useEffect(() => {
-    void refresh_dates();
+    void load_dates();
     /** 窗口恢复可见时刷新目录，不改变用户已选日期。 */
     const on_visible = (): void => {
       if (document.visibilityState !== "hidden") void refresh_dates();
@@ -61,7 +69,7 @@ export function useLogPages(selectedId: string | null) {
       date_request.current?.abort();
       document.removeEventListener("visibilitychange", on_visible);
     };
-  }, [refresh_dates]);
+  }, [load_dates, refresh_dates]);
 
   const [revision, set_revision] = useState(0);
   const [state, set_state] = useState<PageState>({
@@ -74,7 +82,9 @@ export function useLogPages(selectedId: string | null) {
     reset_revision: 0,
   });
   const current_state = useRef(state); // 同日期重读保留旧摘要，成功响应才替换列表。
-  current_state.current = state;
+  useLayoutEffect(() => {
+    current_state.current = state;
+  }, [state]);
   const selection = useRef({ following, selectedId }); // 轮询读取最新 UI 意图，避免重建请求任务
   const load_older_ref = useRef<(() => void) | null>(null); // 稳定 UI 回调接入当前日期队列
 

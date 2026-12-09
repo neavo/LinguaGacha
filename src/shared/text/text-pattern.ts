@@ -373,7 +373,8 @@ function build_backslash_replacement(replacement_text: string, replace_args: unk
       }
 
       const capture_index = Number.parseInt(String(index), 10);
-      return String(captures[capture_index - 1] ?? "");
+      const capture = captures[capture_index - 1];
+      return typeof capture === "string" ? capture : "";
     },
   );
 }
@@ -389,10 +390,12 @@ function resolve_backslash_named_capture(
 ): string {
   const numeric_index = Number.parseInt(named, 10);
   if (Number.isFinite(numeric_index)) {
-    return String(captures[numeric_index - 1] ?? "");
+    const capture = captures[numeric_index - 1];
+    return typeof capture === "string" ? capture : "";
   }
   if (has_named_groups && named in (groups as Record<string, unknown>)) {
-    return String((groups as Record<string, unknown>)[named] ?? "");
+    const capture = (groups as Record<string, unknown>)[named];
+    return typeof capture === "string" ? capture : "";
   }
   return "";
 }

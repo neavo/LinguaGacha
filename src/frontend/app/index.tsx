@@ -110,8 +110,20 @@ function AppContent(): JSX.Element {
   });
   const [close_confirm_open, set_close_confirm_open] = useState<boolean>(false);
   const [close_confirm_submitting, set_close_confirm_submitting] = useState<boolean>(false);
-  const log_badge_project_path_ref = useRef<string | null>(null);
-  const [log_badge_visible, set_log_badge_visible] = useState<boolean>(false);
+  const [dismissed_log_badge_path, set_dismissed_log_badge_path] = useState<string | null>(null);
+  const trimmed_project_path = project_snapshot.path.trim();
+  // 卸载工程或切换到其他工程时清空已读记录，确保重新打开原工程后日志提示再次出现。
+  if (
+    dismissed_log_badge_path !== null &&
+    (!project_snapshot.loaded || trimmed_project_path !== dismissed_log_badge_path)
+  ) {
+    set_dismissed_log_badge_path(null);
+  }
+  const log_badge_visible =
+    project_snapshot.loaded &&
+    trimmed_project_path !== "" &&
+    project_session_status === "ready" &&
+    dismissed_log_badge_path !== trimmed_project_path;
   const active_screen = SCREEN_REGISTRY[selected_route];
   const ScreenComponent = active_screen.component;
   const app_title = t("app.metadata.app_name");
@@ -217,29 +229,9 @@ function AppContent(): JSX.Element {
       : { kind: "project" as const, projectId: active_project.snapshot.projectId };
   }
 
-  useEffect(() => {
-    if (!project_snapshot.loaded) {
-      log_badge_project_path_ref.current = null;
-      set_log_badge_visible(false);
-      return;
-    }
-
-    const project_path = project_snapshot.path.trim();
-    if (project_path === "" || project_session_status !== "ready") {
-      return;
-    }
-
-    if (log_badge_project_path_ref.current === project_path) {
-      return;
-    }
-
-    log_badge_project_path_ref.current = project_path;
-    set_log_badge_visible(true);
-  }, [project_snapshot.loaded, project_snapshot.path, project_session_status]);
-
   /** 通过宿主打开日志窗口并消费当前项目的日志提示。 */
   function handle_open_logs(): void {
-    set_log_badge_visible(false);
+    if (trimmed_project_path !== "") set_dismissed_log_badge_path(trimmed_project_path);
     void window.desktopApp.openLogWindow().catch((error: unknown) => {
       push_error_toast(t("app.feedback.update_failed"), error);
     });

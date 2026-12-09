@@ -1,6 +1,6 @@
 import type { Cell, SheetData } from "write-excel-file/node";
 
-import { is_json_record, type JsonRecord } from "../../domain/json";
+import { is_json_record, read_json_string, type JsonRecord } from "../../domain/json";
 import { NativeFs, default_native_fs } from "../../native/native-fs";
 import { JsonTool } from "../../shared/utils/json-tool";
 
@@ -92,7 +92,7 @@ async function load_quality_rule_entries_from_json(
     for (const [src, dst] of Object.entries(data)) {
       push_normalized_rule(result, {
         src,
-        dst: String(dst ?? ""),
+        dst: read_json_string(dst),
         info: "",
         regex: false,
         case_sensitive: false,
@@ -153,9 +153,9 @@ function project_external_rule_fields(entry: QualityRuleFileEntry): QualityRuleF
 /** 导出只保留规则的可编辑字段，并补齐空值。 */
 function normalize_external_rule(entry: QualityRuleFileEntry): QualityRuleFileEntry {
   return {
-    src: String(entry["src"] ?? "").trim(),
-    dst: String(entry["dst"] ?? "").trim(),
-    info: String(entry["info"] ?? "").trim(),
+    src: read_json_string(entry["src"]).trim(),
+    dst: read_json_string(entry["dst"]).trim(),
+    info: read_json_string(entry["info"]).trim(),
     regex: Boolean(entry["regex"] ?? false),
     case_sensitive: Boolean(entry["case_sensitive"] ?? false),
   };

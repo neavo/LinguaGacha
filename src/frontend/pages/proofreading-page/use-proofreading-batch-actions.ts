@@ -125,6 +125,7 @@ export function useProofreadingBatchActions(
     },
     [
       active_project,
+      api_fetch,
       read_items,
       close_edit_dialog,
       dialog_open,

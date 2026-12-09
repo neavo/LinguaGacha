@@ -233,15 +233,12 @@ export function has_cjk_language_character(text: string): boolean {
  * 任意书写系统的正文字符都能证明文本具有语言内容；Common / Inherited 附属字符不能独立成文。
  */
 export function has_language_body_character(text: string): boolean {
-  return [...text].some((character) => {
-    if (matching_writing_systems(character, "matches_body_character").length > 0) {
-      return true;
-    }
-    return (
-      LETTER_CHARACTER_PATTERN.test(character) &&
-      !COMMON_OR_INHERITED_SCRIPT_PATTERN.test(character)
-    );
-  });
+  return [...text].some(
+    (character) =>
+      matching_writing_systems(character, "matches_body_character").length > 0 ||
+      (LETTER_CHARACTER_PATTERN.test(character) &&
+        !COMMON_OR_INHERITED_SCRIPT_PATTERN.test(character)),
+  );
 }
 
 // 语言码入口统一大小写与空白处理，未知值显式返回 null

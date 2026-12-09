@@ -1,5 +1,10 @@
 import { normalize_quality_rule_entries } from "../quality/quality-rule-entry";
-import { read_json_record, type JsonRecord, type JsonValue } from "../../domain/json";
+import {
+  read_json_record,
+  read_json_string,
+  type JsonRecord,
+  type JsonValue,
+} from "../../domain/json";
 import { normalize_translation_prompt_slice } from "../../domain/prompt";
 import {
   ALL_LANGUAGE_CODE,
@@ -125,7 +130,7 @@ export function read_text_processing_config(value: JsonValue | undefined): TextP
   // 语言来自项目而非应用设置，应用设置归一化会丢弃它们，因此直接读取原始执行快照。
   const record = read_json_record(value);
   return normalize_text_processing_config({
-    source_language: String(record["source_language"] ?? ""),
-    target_language: String(record["target_language"] ?? ""),
+    source_language: read_json_string(record["source_language"]),
+    target_language: read_json_string(record["target_language"]),
   });
 }

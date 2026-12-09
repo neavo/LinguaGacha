@@ -1,5 +1,10 @@
 import { resolve_model_base_url, resolve_model_endpoint } from "../../domain/model-endpoint";
-import { is_json_record, read_json_record, type JsonRecord } from "../../domain/json";
+import {
+  is_json_record,
+  read_json_record,
+  read_json_string,
+  type JsonRecord,
+} from "../../domain/json";
 import {
   DEFAULT_CUSTOM_PROVIDER_ID,
   LLM_SELECTION_TARGETS,
@@ -64,7 +69,7 @@ type UserProviderSlot = {
 
 /** 旧版以换行分隔轮询密钥；首个有效密钥沿用原模型身份。 */
 function legacy_keys(value: unknown) {
-  const keys = String(value ?? "")
+  const keys = read_json_string(value)
     .split(/\r?\n/u)
     .map((key) => key.trim());
   return [...new Set(keys.filter((key) => key && key !== NO_KEY_REQUIRED))];
@@ -169,7 +174,7 @@ function migrate_legacy_record(
   if (Object.hasOwn(record, "provider")) {
     return build_legacy_entry(providers.resolve(record["provider"]), record, id, false);
   }
-  const format = String(record["api_format"]);
+  const format = read_json_string(record["api_format"]);
   const fixed =
     id === "preset-chatgpt" || record["auth_type"] === "oauth"
       ? providers.get("chatgpt")
@@ -186,9 +191,10 @@ function migrate_legacy_record(
     return build_legacy_entry(fixed, settings, fixed.provider_id, true);
   }
   const keys = legacy_keys(record["api_key"]);
-  const api_url = String(record["api_url"] ?? "");
+  const api_url = read_json_string(record["api_url"]);
   const url = api_url.trim().replace(/\/+$/u, "");
-  const default_url = LEGACY_DEFAULT_URL[id] ?? LEGACY_DEFAULT_URL[String(record["type"])];
+  const default_url =
+    LEGACY_DEFAULT_URL[id] ?? LEGACY_DEFAULT_URL[read_json_string(record["type"])];
   const request = read_json_record(record["request"]);
   // 无有效密钥、未启用自定义请求扩展且地址仍为默认值的旧记录视为未启用模板。
   const is_template =

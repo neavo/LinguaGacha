@@ -34,15 +34,13 @@ type UseProofreadingTableActionsOptions = {
   project_loaded: boolean;
   visible_items: ProofreadingClientItem[];
   visible_row_index_by_id: Map<string, number>;
-  filter_dialog_filters_ref: MutableRefObject<ProofreadingContentFilters>;
-  filter_dialog_open_ref: MutableRefObject<boolean>;
   proofreading_runtime_client_ref: MutableRefObject<ProofreadingApiClient>;
   selected_row_ids_ref: MutableRefObject<string[]>;
-  sync_state_ref: MutableRefObject<ProofreadingSyncState | null>;
-  visible_range_ref: MutableRefObject<{ start: number; count: number } | null>;
   filter_panel_query_scheduler: QueryScheduler<ProofreadingContentFilters>;
   read_current_view_row_ids: (start: number, count: number) => Promise<string[]>;
+  read_filter_dialog_filters: () => ProofreadingContentFilters;
   read_list_window: (range: { start: number; count: number }) => Promise<unknown>;
+  read_sync_state: () => ProofreadingSyncState | null;
   report_proofreading_list_error: (error: unknown, fallback_message: string) => boolean;
   read_file_selection: () => ProofreadingViewFilterState["selection"]["files"];
   materialize_active_filters: () => ProofreadingFilterOptions;
@@ -209,10 +207,6 @@ export function useProofreadingTableActions(
 
   const read_visible_range = useCallback(
     (range: { start: number; count: number }): void => {
-      options.visible_range_ref.current = {
-        start: range.start,
-        count: range.count,
-      };
       void options.read_list_window(range).catch((error) => {
         options.report_proofreading_list_error(error, options.t("app.feedback.refresh_failed"));
       });
@@ -240,24 +234,19 @@ export function useProofreadingTableActions(
   const open_filter_dialog = useCallback((): void => {
     if (options.cache_status !== "ready" || options.is_refreshing) {
       options.set_filter_dialog_open(false);
-      options.filter_dialog_open_ref.current = false;
       return;
     }
 
     const next_dialog_filters = clone_content_filters(options.materialize_active_filters());
     options.set_filter_dialog_filters(next_dialog_filters);
-    options.filter_dialog_filters_ref.current = next_dialog_filters;
     options.set_filter_dialog_open(true);
-    options.filter_dialog_open_ref.current = true;
   }, [options]);
 
   const close_filter_dialog = useCallback((): void => {
     options.filter_panel_query_scheduler.cancel();
     options.set_filter_dialog_open(false);
-    options.filter_dialog_open_ref.current = false;
     const restored_filters = clone_content_filters(options.materialize_active_filters());
     options.set_filter_dialog_filters(restored_filters);
-    options.filter_dialog_filters_ref.current = restored_filters;
     void options
       .run_filter_panel_query(restored_filters, {
         force: true,
@@ -272,12 +261,11 @@ export function useProofreadingTableActions(
     (next_filters: ProofreadingContentFilters): void => {
       const cloned_filters = clone_content_filters(next_filters);
       options.set_filter_dialog_filters(cloned_filters);
-      options.filter_dialog_filters_ref.current = cloned_filters;
 
       if (
         options.filter_dialog_open &&
         options.cache_status === "ready" &&
-        options.sync_state_ref.current !== null
+        options.read_sync_state() !== null
       ) {
         options.filter_panel_query_scheduler.schedule(cloned_filters);
       }
@@ -286,7 +274,7 @@ export function useProofreadingTableActions(
   );
 
   const confirm_filter_dialog_filters = useCallback(async (): Promise<void> => {
-    const sync_state = options.sync_state_ref.current;
+    const sync_state = options.read_sync_state();
     if (
       !options.project_loaded ||
       options.cache_status !== "ready" ||
@@ -296,7 +284,7 @@ export function useProofreadingTableActions(
       return;
     }
 
-    const normalized_filters = clone_content_filters(options.filter_dialog_filters_ref.current);
+    const normalized_filters = clone_content_filters(options.read_filter_dialog_filters());
     // 筛选弹窗只编辑物化后的勾选值，确认时要恢复意图，未改动维度继续跟随默认筛选。
     const next_filter_selection = resolve_proofreading_filter_selection_from_filters({
       filters: normalized_filters,
@@ -308,7 +296,6 @@ export function useProofreadingTableActions(
       selection: next_filter_selection,
     });
     options.set_filter_dialog_filters(normalized_filters);
-    options.filter_dialog_filters_ref.current = normalized_filters;
 
     try {
       await Promise.all([
@@ -325,7 +312,6 @@ export function useProofreadingTableActions(
       options.report_proofreading_list_error(error, options.t("app.feedback.refresh_failed"));
     } finally {
       options.set_filter_dialog_open(false);
-      options.filter_dialog_open_ref.current = false;
     }
   }, [options, read_query_target_row_id]);
 

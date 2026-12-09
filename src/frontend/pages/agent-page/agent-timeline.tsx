@@ -70,11 +70,12 @@ type AgentTimelineProps = {
 export function AgentTimeline(props: AgentTimelineProps): JSX.Element {
   const { t } = useI18n();
   const [selected_tool_id, set_selected_tool_id] = useState<string | null>(null);
-  useEffect(() => {
-    if (props.active === false) set_selected_tool_id(null);
-  }, [props.active]);
+  if (props.active === false && selected_tool_id !== null) {
+    set_selected_tool_id(null);
+  }
+  const active_selected_tool_id = props.active === false ? null : selected_tool_id;
   const { latestRoundId, latestCompactionId } = useAgentTimeline();
-  const selected = useAgentEntry(selected_tool_id);
+  const selected = useAgentEntry(active_selected_tool_id);
   const selected_tool = selected?.kind === "tool_call" ? selected : null;
   return (
     <>
@@ -503,42 +504,48 @@ function AgentThinkingDetail(props: {
   follow_reset_revision: number;
 }): JSX.Element {
   const [open, set_open] = useState(props.active);
+  const [user_toggled, set_user_toggled] = useState(false); // 手动开合始终优先于自动收缩
+  const [completion_seen, set_completion_seen] = useState(false); // 历史完成块不启动自动收缩
+  const [prev_active, set_prev_active] = useState(props.active); // 识别 active -> completed 的流式转折
+  const [prev_follow_reset_revision, set_prev_follow_reset_revision] = useState(
+    props.follow_reset_revision,
+  );
+  const [follow_activation_seq, set_follow_activation_seq] = useState(0); // 需要同步激活跟随的触发序号
   const toggle_ref = useRef<HTMLButtonElement | null>(null); // 自动收缩前承接焦点
   const content_ref = useRef<HTMLDivElement | null>(null); // 观察开合动画的布局变化
   const viewport_ref = useRef<HTMLDivElement | null>(null); // 思考内容独立滚动容器
   const body_ref = useRef<HTMLPreElement | null>(null); // 观察流式正文的真实高度变化
-  const was_active_ref = useRef(props.active); // 识别 active -> completed 的流式转折
-  const completion_seen_ref = useRef(false); // 历史完成块不启动自动收缩
-  const user_toggled_ref = useRef(false); // 手动开合始终优先于自动收缩
   const id = useId(); // 为 disclosure 的 aria 关系提供稳定局部 ID
   const toggle_id = `agent-thinking-toggle-${id}`;
   const content_id = `agent-thinking-content-${id}`;
   const { following, follow_content, scroll_to_end, activate, handle_scroll } =
     useAgentFollowLatest(props.active);
 
-  const previous_follow_reset_revision_ref = useRef(props.follow_reset_revision);
+  // 渲染期同步上一帧 props 以识别流式转折和显式重置，避免在 effect 中触发二次状态更新。
+  let should_activate_follow = false;
+  if (prev_follow_reset_revision !== props.follow_reset_revision) {
+    set_prev_follow_reset_revision(props.follow_reset_revision);
+    if (props.active) should_activate_follow = true;
+  }
+
+  if (prev_active !== props.active) {
+    set_prev_active(props.active);
+    if (prev_active && !props.active && props.completed) {
+      set_completion_seen(true);
+    }
+    if (!prev_active && props.active) should_activate_follow = true;
+  }
+
+  if (should_activate_follow) {
+    set_user_toggled(false);
+    set_open(true);
+    set_follow_activation_seq((seq) => seq + 1);
+  }
 
   useLayoutEffect(() => {
-    if (previous_follow_reset_revision_ref.current === props.follow_reset_revision) return;
-    previous_follow_reset_revision_ref.current = props.follow_reset_revision;
-    if (!props.active) return;
-    user_toggled_ref.current = false;
-    set_open(true);
+    if (follow_activation_seq === 0) return;
     activate(viewport_ref.current);
-  }, [activate, props.active, props.follow_reset_revision]);
-
-  useEffect(() => {
-    const was_active = was_active_ref.current;
-    if (was_active && !props.active && props.completed) {
-      completion_seen_ref.current = true;
-    }
-    if (!was_active && props.active) {
-      user_toggled_ref.current = false;
-      set_open(true);
-      activate(viewport_ref.current);
-    }
-    was_active_ref.current = props.active;
-  }, [activate, props.active, props.completed]);
+  }, [activate, follow_activation_seq]);
 
   // 只为活动且跟随中的思考观察布局和正文，历史块保持普通阅读位置。
   useLayoutEffect(() => {
@@ -566,13 +573,7 @@ function AgentThinkingDetail(props: {
   }, [follow_content, following, open, props.active, scroll_to_end]);
 
   useEffect(() => {
-    if (
-      !completion_seen_ref.current ||
-      !props.completed ||
-      !open ||
-      !following ||
-      user_toggled_ref.current
-    ) {
+    if (!completion_seen || !props.completed || !open || !following || user_toggled) {
       return;
     }
     const timer = window.setTimeout(() => {
@@ -583,7 +584,7 @@ function AgentThinkingDetail(props: {
       set_open(false);
     }, AGENT_THINKING_AUTO_COLLAPSE_DELAY_MS);
     return () => window.clearTimeout(timer);
-  }, [following, open, props.active, props.completed]);
+  }, [completion_seen, following, open, props.completed, user_toggled]);
 
   const duration = useAgentElapsed(props.started_at, props.active);
   return (
@@ -601,7 +602,7 @@ function AgentThinkingDetail(props: {
         aria-expanded={open}
         aria-controls={content_id}
         onClick={() => {
-          user_toggled_ref.current = true;
+          set_user_toggled(true);
           set_open((current) => !current);
         }}
       >

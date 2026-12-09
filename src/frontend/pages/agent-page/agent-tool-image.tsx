@@ -4,7 +4,7 @@ import { useI18n } from "@frontend/app/locale/locale-context";
 import { MediaViewport } from "@frontend/features/media-preview/media-viewport";
 import type { MediaImage } from "@frontend/features/media-preview/media-geometry";
 import { AppContentState } from "@frontend/widgets/app-content-state";
-import { type JSX, useEffect, useRef, useState } from "react";
+import { type JSX, useEffect, useEffectEvent, useState } from "react";
 
 /** 每次挂载只读取一张图片；身份切换由详情弹窗的 key 和图片标签负责。 */
 export function AgentToolImage(props: {
@@ -16,8 +16,10 @@ export function AgentToolImage(props: {
   const { blob: api_blob } = useAgentApi();
   const { t } = useI18n();
   const [image, set_image] = useState<MediaImage | "loading" | "error">("loading");
-  const text = useRef(t); // 在途请求反馈使用当前界面语言。
-  text.current = t;
+  // 在途请求反馈使用当前界面语言，不因语言切换重启图片读取。
+  const notify_read_failed = useEffectEvent((error: unknown) => {
+    push_error_toast(t("app.feedback.read_failed"), error);
+  });
 
   useEffect(() => {
     const controller = new AbortController();
@@ -36,7 +38,7 @@ export function AgentToolImage(props: {
       .catch((error: unknown) => {
         if (controller.signal.aborted) return;
         set_image("error");
-        push_error_toast(text.current("app.feedback.read_failed"), error);
+        notify_read_failed(error);
       });
     return () => {
       controller.abort();
@@ -47,10 +49,7 @@ export function AgentToolImage(props: {
   /** HTTP 成功仍可能解码失败，内容区与读取失败使用同一恢复路径。 */
   const handle_image_error = (): void => {
     set_image("error");
-    push_error_toast(
-      text.current("app.feedback.read_failed"),
-      text.current("app.feedback.content_unavailable"),
-    );
+    push_error_toast(t("app.feedback.read_failed"), t("app.feedback.content_unavailable"));
   };
 
   return (

@@ -128,44 +128,59 @@ export function useModelPageState() {
     await writes.current;
   }, []);
 
+  const [prev_catalog_revision, set_prev_catalog_revision] = useState(catalog_revision);
+  if (catalog_revision !== prev_catalog_revision) {
+    set_prev_catalog_revision(catalog_revision);
+    if (load_status === "error") set_load_status("loading");
+  }
+
+  /** 按当前后端实例并行拉取页面快照与供应商目录并写回状态。 */
+  const run_refresh = useCallback(
+    async (token: number): Promise<void> => {
+      try {
+        if (page_cache?.instance !== catalog_instance) {
+          const providers_request = api_get<ModelProvidersResponse>("/api/models/providers").catch(
+            (error) => {
+              if (page_cache?.providers_request === providers_request) page_cache = undefined;
+              throw error;
+            },
+          );
+          page_cache = { instance: catalog_instance, providers_request };
+        }
+        const cache = page_cache;
+        const [payload, catalog] = await Promise.all([
+          api_fetch<ModelPageSnapshotResponse>("/api/models/snapshot", {}),
+          cache.providers_request,
+        ]);
+        if (token !== load_request_ref.current) return;
+        cache.providers = catalog.providers;
+        set_providers(catalog.providers);
+        apply_snapshot(payload.snapshot);
+        set_load_status("ready");
+      } catch (error) {
+        if (token !== load_request_ref.current) return;
+        push_error_toast(t("app.feedback.refresh_failed"), error);
+        set_load_status((status) => (status === "ready" ? status : "error"));
+      }
+    },
+    [apply_snapshot, catalog_instance, t],
+  );
+
   /** 首刷失败进入恢复界面，已有快照刷新失败时保留快照。 */
   const refresh_snapshot = useCallback(async (): Promise<void> => {
     const token = ++load_request_ref.current;
     set_load_status((status) => (status === "ready" ? status : "loading"));
-    try {
-      if (page_cache?.instance !== catalog_instance) {
-        const providers_request = api_get<ModelProvidersResponse>("/api/models/providers").catch(
-          (error) => {
-            if (page_cache?.providers_request === providers_request) page_cache = undefined;
-            throw error;
-          },
-        );
-        page_cache = { instance: catalog_instance, providers_request };
-      }
-      const cache = page_cache;
-      const [payload, catalog] = await Promise.all([
-        api_fetch<ModelPageSnapshotResponse>("/api/models/snapshot", {}),
-        cache.providers_request,
-      ]);
-      if (token !== load_request_ref.current) return;
-      cache.providers = catalog.providers;
-      set_providers(catalog.providers);
-      apply_snapshot(payload.snapshot);
-      set_load_status("ready");
-    } catch (error) {
-      if (token !== load_request_ref.current) return;
-      push_error_toast(t("app.feedback.refresh_failed"), error);
-      set_load_status((status) => (status === "ready" ? status : "error"));
-    }
-  }, [apply_snapshot, catalog_instance, t]);
+    await run_refresh(token);
+  }, [run_refresh]);
 
   // 目录修订号变化时自动刷新页面快照，卸载时递增值使在途旧请求失效。
   useEffect(() => {
-    void refresh_snapshot();
+    const token = ++load_request_ref.current;
+    void run_refresh(token);
     return () => {
       load_request_ref.current += 1;
     };
-  }, [refresh_snapshot, catalog_revision]);
+  }, [catalog_revision, run_refresh]);
 
   const active_dialog_search =
     dialog_state?.kind === "search_basic"

@@ -44,7 +44,6 @@ it.each(["json", "jsonl"] as const)(
       root.render(
         <AgentPreviewPage
           active
-          scroll={{}}
           document={{
             path: `work/data.${format}`,
             name: `data.${format}`,
@@ -52,6 +51,7 @@ it.each(["json", "jsonl"] as const)(
             preview: format,
             anchor: null,
             activation: 0,
+            initial_scroll_top: 0,
           }}
         />,
       ),
@@ -66,7 +66,6 @@ it.each(["json", "jsonl"] as const)(
       root.render(
         <AgentPreviewPage
           active
-          scroll={{}}
           document={{
             path: `work/data.${format}`,
             name: `data.${format}`,
@@ -74,6 +73,7 @@ it.each(["json", "jsonl"] as const)(
             preview: format,
             anchor: null,
             activation: 1,
+            initial_scroll_top: 0,
           }}
         />,
       ),
@@ -98,7 +98,10 @@ it("每个文档保留阅读位置，锚点只在新的打开意图中定位", a
             <AgentPreviewPage
               key={path}
               active={active === path}
-              scroll={scroll}
+              initial_scroll_top={scroll[path] ?? 0}
+              on_scroll_change={(top) => {
+                scroll[path] = top;
+              }}
               document={{
                 path,
                 name: path,
@@ -106,6 +109,7 @@ it("每个文档保留阅读位置，锚点只在新的打开意图中定位", a
                 preview: "markdown",
                 anchor: "结论",
                 activation,
+                initial_scroll_top: scroll[path] ?? 0,
               }}
             />
           ))}
@@ -117,6 +121,7 @@ it("每个文档保留阅读位置，锚点只在新的打开意图中定位", a
   const first = container.querySelector<HTMLElement>(".agent-document")!;
   first.scrollTop = 120;
   await act(async () => first.dispatchEvent(new Event("scroll", { bubbles: true })));
+  expect(scroll["a"]).toBe(120);
   await render("b", 1);
   expect(locate.mock.contexts.at(-1)).toBe(container.querySelectorAll("h1")[1]);
   locate.mockClear();
@@ -137,9 +142,10 @@ it("刷新锚点等待新正文，旧正文不能提前消费定位意图", asyn
     preview: "markdown" as const,
     anchor: null,
     activation: 0,
+    initial_scroll_top: 0,
   };
   let finish!: (value: { content: string }) => void;
-  await act(async () => root.render(<AgentPreviewPage document={preview} active scroll={{}} />));
+  await act(async () => root.render(<AgentPreviewPage document={preview} active />));
   vi.mocked(api_fetch).mockReturnValueOnce(
     new Promise((resolve) => {
       finish = resolve;
@@ -147,11 +153,7 @@ it("刷新锚点等待新正文，旧正文不能提前消费定位意图", asyn
   );
   await act(async () =>
     root.render(
-      <AgentPreviewPage
-        document={{ ...preview, anchor: "新章节", activation: 1 }}
-        active
-        scroll={{}}
-      />,
+      <AgentPreviewPage document={{ ...preview, anchor: "新章节", activation: 1 }} active />,
     ),
   );
   expect(locate).not.toHaveBeenCalled();

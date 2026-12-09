@@ -151,6 +151,13 @@ function content(output: AgentProcessOutput) {
   return output.content;
 }
 
+/** 需要按文本断言时显式收窄输出类型。 */
+function content_text(output: AgentProcessOutput): string {
+  const value = content(output);
+  expect.assert(typeof value === "string");
+  return value;
+}
+
 it("真实 npm 默认采用应用代理，显式参数和 npmrc 保留原生优先级", async () => {
   const servers: http.Server[] = [];
   const start_registry = async (version: string) => {
@@ -220,10 +227,10 @@ it("取包命令只在 registry 未配置时使用对话默认源，显式参数
     );
     // 首个 view 与 exec 的 registry 均为内建默认值；`--` 之后的参数属于被执行程序。
     expect(packageSource).toHaveBeenCalledTimes(2);
-    const log = `${String(content(result.stdout))}${String(content(result.stderr))}`;
+    const log = `${content_text(result.stdout)}${content_text(result.stderr)}`;
     expect(log).toContain("https://registry.npmmirror.com/lg-registry-test");
     expect(log).toContain("https://registry.npmjs.org/lg-registry-test");
-    expect(String(content(result.stdout))).toContain("https://registry.npmjs.org/\n"); // config 不经补齐
+    expect(content_text(result.stdout)).toContain("https://registry.npmjs.org/\n"); // config 不经补齐
   } finally {
     await fixture.execution.close();
   }
@@ -281,10 +288,10 @@ it("调用按顺序排队，失败不阻断后续调用，未捕获失败使执�
     };
     expect(execution.exitCode).toBe(1);
     // npm 自身的失败输出与脚本输出按调用顺序进入同一日志。
-    expect(String(content(execution.stdout))).toMatch(
+    expect(content_text(execution.stdout)).toMatch(
       /Unknown command: "definitely-not-a-command"[\s\S]*\["fulfilled","rejected","fulfilled"\][\s\S]*Unknown command/u,
     );
-    expect(String(content(execution.stderr))).toContain("npm failed (exitCode=1");
+    expect(content_text(execution.stderr)).toContain("npm failed (exitCode=1");
   } finally {
     await fixture.execution.close();
   }

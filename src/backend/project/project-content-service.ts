@@ -34,7 +34,12 @@ import type { WorkbenchImportFilesPreview } from "../../shared/workbench/workben
 import { get_section_revision, ProjectDataReader } from "./project-data-reader";
 import { inherit_completed_translations } from "./project-translation-inheritance";
 import type { ProjectFileRecord } from "./project-file-records";
-import type { JsonRecord, JsonValue, MutableJsonRecord } from "../../domain/json";
+import {
+  read_json_string,
+  type JsonRecord,
+  type JsonValue,
+  type MutableJsonRecord,
+} from "../../domain/json";
 import { ProjectDatabase, type ProjectAssetRecord } from "../database/database-operations";
 import { FileFormatService } from "../file/file-format-service";
 import {
@@ -858,7 +863,7 @@ export class ProjectContentService {
    */
   public async reset_translation(request: JsonRecord): Promise<ProjectWriteResult> {
     const project_path = this.project_path;
-    const mode = String(request["mode"] ?? "").toLowerCase();
+    const mode = read_json_string(request["mode"]).toLowerCase();
     this.assert_no_legacy_fields(request, [
       ...PROJECT_DERIVED_FIELDS,
       "expected_section_revisions",
@@ -1201,7 +1206,7 @@ export class ProjectContentService {
    */
   private normalize_string_list(value: JsonValue | undefined): string[] {
     return Array.isArray(value)
-      ? value.map((item) => String(item)).filter((item) => item !== "")
+      ? value.map((item) => read_json_string(item)).filter((item) => item !== "")
       : [];
   }
 }

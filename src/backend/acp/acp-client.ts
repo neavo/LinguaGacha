@@ -1,4 +1,9 @@
-import { read_json_record as record, read_json_integer, type JsonRecord } from "../../domain/json";
+import {
+  read_json_record as record,
+  read_json_integer,
+  read_json_string,
+  type JsonRecord,
+} from "../../domain/json";
 import { is_model_thinking_level, type ModelThinkingLevel } from "../../domain/model";
 import type { ImageContent, TextContent } from "@earendil-works/pi-ai";
 import type { LLMContent } from "../llm/llm-types";
@@ -152,7 +157,7 @@ export function model_options(session: JsonRecord) {
     (item) => {
       const id = item["value"] ?? item["modelId"];
       return typeof id === "string" && !PLACEHOLDER_MODEL.test(id)
-        ? [{ id, name: String(item["name"] ?? id) }]
+        ? [{ id, name: read_json_string(item["name"], id) }]
         : [];
     },
   );
@@ -182,7 +187,7 @@ export class AcpClient {
     if (!id) return;
     const thought = find_thought_option(options);
     const levels = records(thought?.["options"])
-      .map((o) => String(o["value"]).toUpperCase())
+      .map((o) => read_json_string(o["value"]).toUpperCase())
       .filter(is_model_thinking_level);
     this.observe(id, { levels: ["DEFAULT", ...levels] });
   }
@@ -347,7 +352,7 @@ export class AcpClient {
             })
           : create_provider_error(
               error,
-              RATE_LIMIT.test(String(error["message"])) ? 429 : undefined,
+              RATE_LIMIT.test(read_json_string(error["message"])) ? 429 : undefined,
             ),
       );
     } else reply?.resolve(record(msg["result"]));

@@ -141,7 +141,9 @@ describe("useReorder", () => {
       } else if (reason === "permission") {
         await render({ ...props, disabled_ids: ["a"] });
       } else if (reason === "blur") {
-        act(() => window.dispatchEvent(new Event("blur")));
+        act(() => {
+          window.dispatchEvent(new Event("blur"));
+        });
       } else {
         act(() => reorder.events.onDragEnd({ ...end, canceled: true }, manager));
       }

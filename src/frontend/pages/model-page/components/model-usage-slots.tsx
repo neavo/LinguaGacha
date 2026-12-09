@@ -55,16 +55,17 @@ type ModelUsageSlotsProps = {
 
 /** 顶部 4 用途槽共用一份 3 级选模数据，拖入多模型供应商时直出该供应商的模型列表。 */
 export function ModelUsageSlots(props: ModelUsageSlotsProps): JSX.Element {
+  const { providers, resolve_icon } = props;
   // 拍平两层供应商快照，供 4 个用途槽共用选模菜单数据。
   const { selection_providers, models } = useMemo(() => {
     const selection_providers: ModelSelectionProvider[] = [];
     const models: ModelSelectionMenuOption[] = [];
-    for (const provider of props.providers) {
+    for (const provider of providers) {
       selection_providers.push({
         id: provider.id,
         group: provider.group,
         name: provider.name,
-        icon: props.resolve_icon(provider.provider),
+        icon: resolve_icon(provider.provider),
       });
       for (const model of provider.models) {
         models.push({
@@ -78,7 +79,7 @@ export function ModelUsageSlots(props: ModelUsageSlotsProps): JSX.Element {
       }
     }
     return { selection_providers, models };
-  }, [props.providers, props.resolve_icon]);
+  }, [providers, resolve_icon]);
 
   return (
     <div className="model-page__usage-slots">

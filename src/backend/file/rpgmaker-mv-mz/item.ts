@@ -7,13 +7,13 @@ export function read_rpgmaker_metadata(
   extra_field: Item["extra_field"],
 ): Omit<RPGMakerMetadata, "usage"> & { usage: string } {
   const value = read_json_record(read_json_record(extra_field)["rpgmaker_mv_mz"]);
+  const kind = read_json_record(value["location"])["kind"];
   if (
     typeof value["internal_file_path"] !== "string" ||
     value["internal_file_path"] === "" ||
     typeof value["usage"] !== "string" ||
-    !["field", "block", "script", "json"].includes(
-      String(read_json_record(value["location"])["kind"]),
-    )
+    typeof kind !== "string" ||
+    !["field", "block", "script", "json"].includes(kind)
   )
     throw new Error("Invalid RPG Maker metadata");
   return value as unknown as RPGMakerMetadata;

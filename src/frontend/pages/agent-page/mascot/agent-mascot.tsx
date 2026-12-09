@@ -115,10 +115,43 @@ const GROUNDED_STATE: AirborneState = Object.freeze({
   tilt_deg: 0,
 });
 
-/** 仅由 ref 持有的交互时间窗与伴随台词（dragging 由 AirborneState 单源维护）。 */
+/** 仅由运行时状态机持有的交互时间窗与伴随台词（dragging 由 AirborneState 单源维护）。 */
 type TimedInteraction = Omit<MascotInteraction, "dragging"> & {
   speech: MascotSpeech | null;
 };
+
+/** 桌宠时钟、位置、瞬时交互与小 Tip 的不可变快照，供渲染纯函数消费。 */
+type MascotRuntimeSnapshot = Readonly<{
+  tick: number;
+  now: number;
+  x_ratio: number;
+  interaction: TimedInteraction;
+  active_tip: MascotTip | null;
+  tip_hovered: boolean;
+}>;
+
+/** 创建每个挂载实例独占的初始时钟与交互状态快照。 */
+function create_initial_mascot_runtime(): MascotRuntimeSnapshot {
+  const initial_now = Date.now();
+  return {
+    tick: 0,
+    now: initial_now,
+    x_ratio: parse_x_ratio(window.localStorage.getItem(X_RATIO_STORAGE_KEY)),
+    interaction: {
+      celebrating: false,
+      happy_until: 0,
+      pout_until: 0,
+      dizzy_until: 0,
+      error_until: 0,
+      land_until: 0,
+      last_active_at: initial_now,
+      idle_routine: null,
+      speech: null,
+    },
+    active_tip: null,
+    tip_hovered: false,
+  };
+}
 
 /** 桌宠组件接收的会话运行态、布局锚点与功能跳转回调。 */
 type AgentMascotProps = Readonly<{
@@ -172,54 +205,34 @@ export function AgentMascot(props: AgentMascotProps): JSX.Element {
   const rail_ref = useRef<HTMLDivElement>(null);
   const canvas_ref = useRef<HTMLCanvasElement>(null);
   const [rail_width, set_rail_width] = useState(0); // 横轨实时宽度，用于比例定位
-  const [dock_lift_px, set_dock_lift_px] = useState(0); // 队列展开时相对操作区顶边的抬升距离
-  const [x_ratio, set_x_ratio] = useState<number>(() =>
-    parse_x_ratio(window.localStorage.getItem(X_RATIO_STORAGE_KEY)),
-  );
-  const x_ratio_ref = useRef<number>(x_ratio); // 供节拍回调同步读取最新横轨比例，所有写入统一走 update_x_ratio
   const [airborne, set_airborne] = useState<AirborneState>(GROUNDED_STATE);
   const [window_active, set_window_active] = useState<boolean>(
     () => !document.hidden && document.hasFocus(),
   );
-  const [tick, set_tick] = useState(0); // 像素节拍与瞬时交互刷新计数器
+  const [runtime, set_runtime] = useState<MascotRuntimeSnapshot>(create_initial_mascot_runtime);
   const [star_dismissed, set_star_dismissed] = useState<boolean>(
     () => window.localStorage.getItem(STAR_PROMPT_DISMISSED_STORAGE_KEY) === "1",
   ); // 点星提示本机永久关闭偏好
   const [star_dialog_open, set_star_dialog_open] = useState(false); // 点星确认弹窗显隐
-  const [active_tip, set_active_tip] = useState<MascotTip | null>(null); // 当前展示的发消息小 Tip
-  const [tip_hovered, set_tip_hovered] = useState(false); // 鼠标悬停在小 Tip 气泡上时暂缓倒计时
+  const [prev_exported_round_id, set_prev_exported_round_id] = useState<string | null>(
+    props.exported_round_id,
+  );
+  if (prev_exported_round_id !== props.exported_round_id) {
+    set_prev_exported_round_id(props.exported_round_id);
+    // 换到新导出轮次时关闭上一轮可能仍打开的点星弹窗。
+    if (star_dialog_open) set_star_dialog_open(false);
+  }
 
   const drag_ref = useRef<DragSession | null>(null); // 当前进行中的拖拽会话
   const flight_raf_ref = useRef<number | null>(null); // 进行中的抛物线/滑行动画帧句柄
   const last_speech_key_ref = useRef<Partial<Record<MascotSpeechKind, LocaleKey>>>({});
   const poke_combo_ref = useRef<{ count: number; at: number }>({ count: 0, at: 0 });
-  const interaction_ref = useRef<TimedInteraction>({
-    celebrating: false,
-    happy_until: 0,
-    pout_until: 0,
-    dizzy_until: 0,
-    error_until: 0,
-    land_until: 0,
-    last_active_at: Date.now(),
-    idle_routine: null,
-    speech: null,
-  });
   const was_agent_running_ref = useRef(props.agent_running); // 记录本轮是否真实运行过，避免历史恢复误触庆祝
   const prev_chat_running_ref = useRef(props.chat_running); // 捕获发消息进入对话运行的上升沿
   const prev_error_ref = useRef(props.has_error);
   const prev_completed_round_ref = useRef<string | null>(props.completed_round_id);
   const prev_exported_round_ref = useRef<string | null>(props.exported_round_id);
   const tip_remaining_ms_ref = useRef<number>(MASCOT_TIMING.TIP_DURATION_MS); // 小 Tip 剩余停留毫秒数
-
-  /** 更新地面横轨比例；仅用户拖拽或抛掷落定时持久化到本机存储，自主散步只更新当前会话位。 */
-  const update_x_ratio = useCallback((next: number, persist: boolean): void => {
-    const clamped = clamp_x_ratio(next);
-    x_ratio_ref.current = clamped;
-    set_x_ratio(clamped);
-    if (persist) {
-      window.localStorage.setItem(X_RATIO_STORAGE_KEY, String(clamped));
-    }
-  }, []);
 
   /** 取消进行中的抛物线飞行动画帧。 */
   const cancel_flight = useCallback((): void => {
@@ -231,8 +244,11 @@ export function AgentMascot(props: AgentMascotProps): JSX.Element {
 
   /** 收起当前小 Tip 并同步复位悬停状态。 */
   const clear_tip = useCallback((): void => {
-    set_active_tip(null);
-    set_tip_hovered(false);
+    set_runtime((current) =>
+      current.active_tip === null && !current.tip_hovered
+        ? current
+        : { ...current, active_tip: null, tip_hovered: false },
+    );
   }, []);
 
   /** 为当前姿态抽取不连续复读的台词，生命周期严格随姿态本身结束。 */
@@ -251,8 +267,9 @@ export function AgentMascot(props: AgentMascotProps): JSX.Element {
 
   /** 在触地瞬间统一保存停靠比例并按冲击档位结算回弹、轻撞「哎呀」或眩晕。 */
   function commit_landing(final_left: number, max_left: number, impact: MascotLandingImpact): void {
-    if (max_left > 0) {
-      update_x_ratio(final_left / max_left, true);
+    const next_x_ratio = max_left > 0 ? clamp_x_ratio(final_left / max_left) : null;
+    if (next_x_ratio !== null) {
+      window.localStorage.setItem(X_RATIO_STORAGE_KEY, String(next_x_ratio));
     }
     const land_now = Date.now();
     const reaction =
@@ -267,16 +284,21 @@ export function AgentMascot(props: AgentMascotProps): JSX.Element {
               speech: pick_speech("bump"),
             }
           : {};
-    interaction_ref.current = {
-      ...interaction_ref.current,
-      celebrating: false,
-      land_until: land_now + MASCOT_TIMING.LAND_BOUNCE_MS,
-      last_active_at: land_now,
-      idle_routine: null,
-      ...reaction,
-    };
+    set_runtime((current) => ({
+      ...current,
+      tick: current.tick + 1,
+      now: land_now,
+      x_ratio: next_x_ratio ?? current.x_ratio,
+      interaction: {
+        ...current.interaction,
+        celebrating: false,
+        land_until: land_now + MASCOT_TIMING.LAND_BOUNCE_MS,
+        last_active_at: land_now,
+        idle_routine: null,
+        ...reaction,
+      },
+    }));
     set_airborne(GROUNDED_STATE);
-    set_tick((value) => value + 1);
   }
 
   /** 启动短时 2D 抛物线与贴地滑行循环，停稳瞬间立即停表回到 0 CPU。 */
@@ -327,22 +349,30 @@ export function AgentMascot(props: AgentMascotProps): JSX.Element {
 
   // 队列展开时实时测量队列卡片顶边与操作区顶边间距，平滑站到队列顶框线上避免穿模。
   useLayoutEffect(() => {
-    if (!props.has_queue) {
-      set_dock_lift_px(0);
-      return;
-    }
-    const op_el = rail_ref.current?.parentElement;
+    const rail = rail_ref.current;
+    if (!rail) return;
+    const apply_lift = (lift: number): void => {
+      if (lift > 0) {
+        rail.dataset.docked = "queue";
+        rail.style.setProperty("--mascot-dock-lift", `${lift}px`);
+      } else {
+        delete rail.dataset.docked;
+        rail.style.removeProperty("--mascot-dock-lift");
+      }
+    };
+    const op_el = rail.parentElement;
     const queue_el = props.queue_ref?.current;
-    if (!op_el || !queue_el) {
-      set_dock_lift_px(0);
+    if (!props.has_queue || !op_el || !queue_el) {
+      apply_lift(0);
       return;
     }
     const sync_lift = (): void => {
-      const next = Math.max(
-        0,
-        Math.round(op_el.getBoundingClientRect().top - queue_el.getBoundingClientRect().top),
+      apply_lift(
+        Math.max(
+          0,
+          Math.round(op_el.getBoundingClientRect().top - queue_el.getBoundingClientRect().top),
+        ),
       );
-      set_dock_lift_px(next);
     };
     sync_lift();
     window.addEventListener("resize", sync_lift);
@@ -367,7 +397,14 @@ export function AgentMascot(props: AgentMascotProps): JSX.Element {
       if (next_active) return;
       cancel_flight();
       drag_ref.current = null;
-      interaction_ref.current = { ...interaction_ref.current, idle_routine: null };
+      set_runtime((current) =>
+        current.interaction.idle_routine === null
+          ? current
+          : {
+              ...current,
+              interaction: { ...current.interaction, idle_routine: null },
+            },
+      );
       set_airborne(GROUNDED_STATE);
     };
     const sync_active = (): void => apply_window_active(!document.hidden && document.hasFocus());
@@ -382,12 +419,9 @@ export function AgentMascot(props: AgentMascotProps): JSX.Element {
     };
   }, [cancel_flight]);
 
-  // 将轮次成功、导出完成、出错和活跃信号投影到瞬时交互与庆祝气泡。
+  // 将轮次成功、导出完成、出错、活跃信号与对话小 Tip 投影到桌宠运行时快照。
   useEffect(() => {
     const now = Date.now();
-    const current = interaction_ref.current;
-    let next = current;
-
     if (props.agent_running) {
       was_agent_running_ref.current = true;
     }
@@ -403,99 +437,94 @@ export function AgentMascot(props: AgentMascotProps): JSX.Element {
     }
 
     const export_changed = props.exported_round_id !== prev_exported_round_ref.current;
-    if (export_changed) {
-      // 换到新导出轮次时关闭上一轮可能仍打开的点星弹窗。
-      set_star_dialog_open(false);
-    }
     const export_completed = export_changed && props.exported_round_id !== null && !props.restoring;
-
-    if (any_running || props.attention || props.has_error) {
-      next = { ...next, celebrating: false, last_active_at: now, idle_routine: null };
-    }
-    if (!prev_error_ref.current && props.has_error) {
-      next = {
-        ...next,
-        celebrating: false,
-        error_until: Math.max(next.error_until, now + MASCOT_TIMING.ERROR_DURATION_MS),
-        last_active_at: now,
-        idle_routine: null,
-      };
-    }
-    if (
-      (round_completed || export_completed) &&
-      !any_running &&
-      !props.has_error &&
-      !props.attention
-    ) {
-      next = {
-        ...next,
-        celebrating: true,
-        speech: pick_speech("celebrate"),
-        last_active_at: now,
-        idle_routine: null,
-      };
-    }
-
-    prev_error_ref.current = props.has_error;
-    prev_completed_round_ref.current = props.completed_round_id;
-    prev_exported_round_ref.current = props.exported_round_id;
-
-    if (next !== current) {
-      interaction_ref.current = next;
-      set_tick((value) => value + 1);
-    }
-  }, [
-    any_running,
-    props.agent_running,
-    props.attention,
-    props.has_error,
-    props.restoring,
-    props.completed_round_id,
-    props.exported_round_id,
-    pick_speech,
-  ]);
-
-  // 每次发消息进入对话运行时随机认领一条尚未展示的实用小 Tip，待决策、出错或条件失效时及时收起。
-  useEffect(() => {
-    if (props.restoring) {
-      prev_chat_running_ref.current = props.chat_running;
-      return;
-    }
+    const error_entered = !prev_error_ref.current && props.has_error;
     const chat_started =
+      !props.restoring &&
       props.active &&
       props.chat_running &&
       !prev_chat_running_ref.current &&
       !props.attention &&
       !props.has_error;
+
+    prev_error_ref.current = props.has_error;
+    prev_completed_round_ref.current = props.completed_round_id;
+    prev_exported_round_ref.current = props.exported_round_id;
     prev_chat_running_ref.current = props.chat_running;
 
-    if (chat_started) {
-      const claimed = claim_session_mascot_tip(props.tip_context);
-      if (claimed !== null) {
-        tip_remaining_ms_ref.current = MASCOT_TIMING.TIP_DURATION_MS;
-        set_tip_hovered(false);
-        set_active_tip(claimed);
+    const claimed_tip = chat_started ? claim_session_mascot_tip(props.tip_context) : null;
+    if (claimed_tip !== null) {
+      tip_remaining_ms_ref.current = MASCOT_TIMING.TIP_DURATION_MS;
+    }
+
+    set_runtime((snapshot) => {
+      const current = snapshot.interaction;
+      let next = current;
+
+      if (any_running || props.attention || props.has_error) {
+        next = { ...next, celebrating: false, last_active_at: now, idle_routine: null };
       }
-      return;
-    }
+      if (error_entered) {
+        next = {
+          ...next,
+          celebrating: false,
+          error_until: Math.max(next.error_until, now + MASCOT_TIMING.ERROR_DURATION_MS),
+          last_active_at: now,
+          idle_routine: null,
+        };
+      }
+      if (
+        (round_completed || export_completed) &&
+        !any_running &&
+        !props.has_error &&
+        !props.attention
+      ) {
+        next = {
+          ...next,
+          celebrating: true,
+          speech: pick_speech("celebrate"),
+          last_active_at: now,
+          idle_routine: null,
+        };
+      }
 
-    if (props.attention || props.has_error) {
-      clear_tip();
-      return;
-    }
+      const tip_invalid =
+        snapshot.active_tip !== null &&
+        (props.attention || props.has_error || !props.tip_context[snapshot.active_tip.id]);
+      const next_tip = claimed_tip ?? (tip_invalid ? null : snapshot.active_tip);
+      const next_hovered = claimed_tip !== null || next_tip === null ? false : snapshot.tip_hovered;
 
-    set_active_tip((prev) => (prev !== null && !props.tip_context[prev.id] ? null : prev));
+      if (
+        next === current &&
+        next_tip === snapshot.active_tip &&
+        next_hovered === snapshot.tip_hovered
+      ) {
+        return snapshot;
+      }
+      return {
+        ...snapshot,
+        tick: next === current ? snapshot.tick : snapshot.tick + 1,
+        now: next === current ? snapshot.now : now,
+        interaction: next,
+        active_tip: next_tip,
+        tip_hovered: next_hovered,
+      };
+    });
   }, [
+    any_running,
     props.active,
+    props.agent_running,
     props.chat_running,
-    props.restoring,
     props.attention,
     props.has_error,
+    props.restoring,
+    props.completed_round_id,
+    props.exported_round_id,
     props.tip_context,
-    clear_tip,
+    pick_speech,
   ]);
 
-  const now = Date.now();
+  const { tick, now, x_ratio, interaction, active_tip, tip_hovered } = runtime;
   const signals: MascotSignals = {
     agent_running: props.agent_running,
     batch_running,
@@ -504,7 +533,7 @@ export function AgentMascot(props: AgentMascotProps): JSX.Element {
   };
   const pose: MascotPose = resolve_mascot_pose(
     signals,
-    { ...interaction_ref.current, dragging: airborne.mode !== "grounded" },
+    { ...interaction, dragging: airborne.mode !== "grounded" },
     now,
   );
   const show_star =
@@ -515,8 +544,8 @@ export function AgentMascot(props: AgentMascotProps): JSX.Element {
     !props.has_error; // 仅在已导出且空闲无打扰时允许挂出点星气泡
   const bubble = resolve_mascot_bubble({
     pose,
-    interaction: interaction_ref.current,
-    speech: interaction_ref.current.speech,
+    interaction,
+    speech: interaction.speech,
     show_star,
     active_tip,
     now,
@@ -542,10 +571,10 @@ export function AgentMascot(props: AgentMascotProps): JSX.Element {
   const tick_interval = resolve_tick_interval(pose);
   const max_left = Math.max(0, rail_width - MASCOT_CANVAS_CSS_SIZE); // 横轨可移动最大左偏移（px）
   const next_expiry = [
-    interaction_ref.current.dizzy_until,
-    interaction_ref.current.pout_until,
-    interaction_ref.current.happy_until,
-    interaction_ref.current.error_until,
+    interaction.dizzy_until,
+    interaction.pout_until,
+    interaction.happy_until,
+    interaction.error_until,
   ]
     .filter((until) => until > now)
     .reduce((min, until) => Math.min(min, until), Number.POSITIVE_INFINITY);
@@ -558,37 +587,45 @@ export function AgentMascot(props: AgentMascotProps): JSX.Element {
       const tick_now = Date.now();
       const dt_ms = Math.max(0, tick_now - last_tick_at);
       last_tick_at = tick_now;
-      const current = interaction_ref.current;
-      const current_pose = resolve_mascot_pose(
-        {
-          agent_running: props.agent_running,
-          batch_running,
-          attention: props.attention,
-          has_error: props.has_error,
-        },
-        { ...current, dragging: airborne.mode !== "grounded" },
-        tick_now,
-      );
-      // 复用姿态裁决判断是否处于空闲轻日常窗，一旦离开窗口立即清空残留日常状态。
-      const in_idle_routine_window =
-        (current_pose === "idle" || current_pose === "sit" || current_pose === "stroll") &&
-        tick_now - current.last_active_at >= MASCOT_TIMING.IDLE_ROUTINE_START_MS;
-      if (in_idle_routine_window) {
-        const stepped = step_idle_routine({
-          routine: current.idle_routine,
-          x_ratio: x_ratio_ref.current,
-          max_left,
-          dt_ms,
-          now: tick_now,
-        });
-        interaction_ref.current = { ...current, idle_routine: stepped.routine };
-        if (stepped.x_ratio !== x_ratio_ref.current) {
-          update_x_ratio(stepped.x_ratio, false);
+      set_runtime((snapshot) => {
+        const current = snapshot.interaction;
+        let next_interaction = current;
+        let next_x_ratio = snapshot.x_ratio;
+        const current_pose = resolve_mascot_pose(
+          {
+            agent_running: props.agent_running,
+            batch_running,
+            attention: props.attention,
+            has_error: props.has_error,
+          },
+          { ...current, dragging: airborne.mode !== "grounded" },
+          tick_now,
+        );
+        // 复用姿态裁决判断是否处于空闲轻日常窗，一旦离开窗口立即清空残留日常状态。
+        const in_idle_routine_window =
+          (current_pose === "idle" || current_pose === "sit" || current_pose === "stroll") &&
+          tick_now - current.last_active_at >= MASCOT_TIMING.IDLE_ROUTINE_START_MS;
+        if (in_idle_routine_window) {
+          const stepped = step_idle_routine({
+            routine: current.idle_routine,
+            x_ratio: snapshot.x_ratio,
+            max_left,
+            dt_ms,
+            now: tick_now,
+          });
+          next_interaction = { ...current, idle_routine: stepped.routine };
+          next_x_ratio = clamp_x_ratio(stepped.x_ratio);
+        } else if (current.idle_routine !== null) {
+          next_interaction = { ...current, idle_routine: null };
         }
-      } else if (current.idle_routine !== null) {
-        interaction_ref.current = { ...current, idle_routine: null };
-      }
-      set_tick((value) => value + 1);
+        return {
+          ...snapshot,
+          tick: snapshot.tick + 1,
+          now: tick_now,
+          x_ratio: next_x_ratio,
+          interaction: next_interaction,
+        };
+      });
     }, tick_interval);
     return () => window.clearInterval(timer);
   }, [
@@ -600,14 +637,18 @@ export function AgentMascot(props: AgentMascotProps): JSX.Element {
     props.has_error,
     airborne.mode,
     max_left,
-    update_x_ratio,
   ]);
 
   // 减动效或非聚焦停表期间，仍按临时期限精准唤醒一次以同步退出姿态与气泡。
   useEffect(() => {
     if (animating || !props.active || !Number.isFinite(next_expiry)) return;
     const timer = window.setTimeout(
-      () => set_tick((value) => value + 1),
+      () =>
+        set_runtime((current) => ({
+          ...current,
+          tick: current.tick + 1,
+          now: Date.now(),
+        })),
       Math.max(0, next_expiry - Date.now()),
     );
     return () => window.clearTimeout(timer);
@@ -632,11 +673,11 @@ export function AgentMascot(props: AgentMascotProps): JSX.Element {
         pose,
         tick: reduced_motion ? 0 : tick,
         blink: !reduced_motion && is_blinking_tick(tick),
-        bouncing: !reduced_motion && Date.now() < interaction_ref.current.land_until,
+        bouncing: !reduced_motion && Date.now() < interaction.land_until,
       },
       theme,
     );
-  }, [pose, tick, theme, dpr, reduced_motion]);
+  }, [pose, tick, theme, dpr, reduced_motion, interaction.land_until]);
 
   const base_left = Math.round(x_ratio * max_left);
   const effective_left = airborne.left !== null ? airborne.left : base_left;
@@ -650,18 +691,22 @@ export function AgentMascot(props: AgentMascotProps): JSX.Element {
       current_now,
     );
     poke_combo_ref.current = { count: reaction.count, at: reaction.at };
-    interaction_ref.current = {
-      ...interaction_ref.current,
-      celebrating: false,
-      last_active_at: current_now,
-      idle_routine: null,
-      speech: pick_speech(reaction.kind),
-      ...(reaction.kind === "pout"
-        ? { happy_until: 0, pout_until: current_now + MASCOT_TIMING.POUT_DURATION_MS }
-        : { happy_until: current_now + MASCOT_TIMING.HAPPY_DURATION_MS }),
-    };
+    set_runtime((current) => ({
+      ...current,
+      tick: current.tick + 1,
+      now: current_now,
+      interaction: {
+        ...current.interaction,
+        celebrating: false,
+        last_active_at: current_now,
+        idle_routine: null,
+        speech: pick_speech(reaction.kind),
+        ...(reaction.kind === "pout"
+          ? { happy_until: 0, pout_until: current_now + MASCOT_TIMING.POUT_DURATION_MS }
+          : { happy_until: current_now + MASCOT_TIMING.HAPPY_DURATION_MS }),
+      },
+    }));
     set_airborne(GROUNDED_STATE);
-    set_tick((value) => value + 1);
   }
 
   /** 指针按下时锁定当前屏幕起点与活动盒边界；半空接住时直接无缝接管拖拽态。 */
@@ -715,11 +760,16 @@ export function AgentMascot(props: AgentMascotProps): JSX.Element {
     const delta_y = event.clientY - session.start_client_y;
     if (!session.moved && Math.hypot(delta_x, delta_y) > MASCOT_TIMING.DRAG_THRESHOLD_PX) {
       session.moved = true;
-      interaction_ref.current = {
-        ...interaction_ref.current,
-        last_active_at: Date.now(),
-        idle_routine: null,
-      };
+      const drag_now = Date.now();
+      set_runtime((current) => ({
+        ...current,
+        now: drag_now,
+        interaction: {
+          ...current.interaction,
+          last_active_at: drag_now,
+          idle_routine: null,
+        },
+      }));
     }
     if (!session.moved) return;
     const pos = resolve_drag_position(session, event.clientX, event.clientY);
@@ -774,9 +824,13 @@ export function AgentMascot(props: AgentMascotProps): JSX.Element {
     if (drag_ref.current === null) return;
     drag_ref.current = null;
     cancel_flight();
-    interaction_ref.current = { ...interaction_ref.current, celebrating: false };
+    set_runtime((current) => ({
+      ...current,
+      tick: current.tick + 1,
+      now: Date.now(),
+      interaction: { ...current.interaction, celebrating: false },
+    }));
     set_airborne(GROUNDED_STATE);
-    set_tick((value) => value + 1);
   }
 
   const mascot_style: CSSProperties = {
@@ -787,8 +841,6 @@ export function AgentMascot(props: AgentMascotProps): JSX.Element {
         : undefined,
   };
 
-  const rail_style =
-    dock_lift_px > 0 ? ({ "--mascot-dock-lift": `${dock_lift_px}px` } as CSSProperties) : undefined;
   const bubble_side = resolve_bubble_side(effective_left, max_left);
   const bubble_anchor_style = {
     "--mascot-anchor-x": `${effective_left + MASCOT_CANVAS_CSS_SIZE / 2}px`,
@@ -796,12 +848,7 @@ export function AgentMascot(props: AgentMascotProps): JSX.Element {
 
   return (
     <>
-      <div
-        ref={rail_ref}
-        className="agent-mascot-rail"
-        data-docked={props.has_queue && dock_lift_px > 0 ? "queue" : undefined}
-        style={rail_style}
-      >
+      <div ref={rail_ref} className="agent-mascot-rail">
         {bubble !== null ? (
           <div
             className="agent-mascot-bubble-anchor"
@@ -829,8 +876,16 @@ export function AgentMascot(props: AgentMascotProps): JSX.Element {
                   clear_tip();
                   props.on_open_model_settings?.();
                 }}
-                onPointerEnter={() => set_tip_hovered(true)}
-                onPointerLeave={() => set_tip_hovered(false)}
+                onPointerEnter={() =>
+                  set_runtime((current) =>
+                    current.tip_hovered ? current : { ...current, tip_hovered: true },
+                  )
+                }
+                onPointerLeave={() =>
+                  set_runtime((current) =>
+                    !current.tip_hovered ? current : { ...current, tip_hovered: false },
+                  )
+                }
               >
                 <span className="agent-mascot-bubble__line">{t(bubble.tip.key)}</span>
               </button>

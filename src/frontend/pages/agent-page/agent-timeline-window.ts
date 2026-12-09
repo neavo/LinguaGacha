@@ -28,7 +28,7 @@ type AgentTimelineWindowOptions = Readonly<{
   conversation_ref: RefObject<HTMLElement | null>;
   activate_follow: (target: HTMLElement | null) => void;
   deactivate_follow: () => void;
-  sync_scroll_top: (target: HTMLElement) => void;
+  scroll_to_top: (target: HTMLElement, top: number) => void;
   on_reading_change?: (reading: AgentConversationReadingPosition) => void;
 }>;
 
@@ -44,7 +44,7 @@ export function useAgentTimelineWindow({
   conversation_ref,
   activate_follow,
   deactivate_follow,
-  sync_scroll_top,
+  scroll_to_top,
   on_reading_change,
 }: AgentTimelineWindowOptions): {
   visible_round_ids: readonly string[];
@@ -82,9 +82,8 @@ export function useAgentTimelineWindow({
     if (!active || container === null) return;
     const anchor = pending_anchor_ref.current;
     if (anchor !== null) {
-      container.scrollTop = anchor.top + (container.scrollHeight - anchor.height);
+      scroll_to_top(container, anchor.top + (container.scrollHeight - anchor.height));
       last_scroll_top_ref.current = container.scrollTop;
-      sync_scroll_top(container);
       pending_anchor_ref.current = null;
     }
     const restore = pending_restore_ref.current;
@@ -103,9 +102,8 @@ export function useAgentTimelineWindow({
         set_window(create_anchored_window(round_ids, round_entry_counts, target_index));
         return;
       }
-      container.scrollTop = resolve_round_scroll_top(container, target, restore.offset_px);
+      scroll_to_top(container, resolve_round_scroll_top(container, target, restore.offset_px));
       last_scroll_top_ref.current = container.scrollTop;
-      sync_scroll_top(container);
       pending_restore_ref.current = null;
     }
   }, [
@@ -115,7 +113,7 @@ export function useAgentTimelineWindow({
     on_reading_change,
     round_entry_counts,
     round_ids,
-    sync_scroll_top,
+    scroll_to_top,
     visible_round_ids,
   ]);
 
@@ -201,9 +199,8 @@ export function useAgentTimelineWindow({
           const reduced_motion = window_reduced_motion();
           // 落点位于待展开缓冲带时直接同步到位，避免平滑滚动途经边缘触发扩窗并打断动画。
           if (near_expandable_edge || reduced_motion) {
-            container.scrollTop = top;
+            scroll_to_top(container, top);
             last_scroll_top_ref.current = container.scrollTop;
-            sync_scroll_top(container);
           } else {
             container.scrollTo({ top, behavior: "smooth" });
           }
@@ -231,8 +228,8 @@ export function useAgentTimelineWindow({
       on_reading_change,
       round_entry_counts,
       round_ids,
+      scroll_to_top,
       start_index,
-      sync_scroll_top,
       window,
     ],
   );

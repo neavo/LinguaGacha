@@ -54,9 +54,7 @@ it("入口页面的静态配置覆盖 Config.tjs，并原样固化到格式元�
   });
   const game = await discover_tyrano_source(temp.path, native);
   expect(game?.syntax).toEqual({ parser: "modern", keep_space: "3" });
-  expect(JSON.parse(Buffer.from(await build_tyrano_metadata(game!)).toString())).toEqual(
-    game!.syntax,
-  );
+  expect(JSON.parse(Buffer.from(build_tyrano_metadata(game!)).toString())).toEqual(game!.syntax);
 });
 
 it.each([

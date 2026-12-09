@@ -1,3 +1,4 @@
+import { read_json_string } from "../domain/json";
 import { default_native_fs as fs } from "../native/native-fs";
 import path from "node:path";
 
@@ -51,7 +52,7 @@ function read_cli_version(app_root: string): string {
     const package_json = JSON.parse(fs.read_text_file(package_path, "utf-8")) as {
       version?: unknown;
     };
-    return String(package_json.version ?? "0.0.0");
+    return read_json_string(package_json.version, "0.0.0");
   }
   return "0.0.0";
 }

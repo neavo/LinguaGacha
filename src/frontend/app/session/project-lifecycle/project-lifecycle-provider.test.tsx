@@ -122,7 +122,7 @@ function rename_dialog(target: ProjectRenameTarget, save?: BeforePageLeave) {
     useEffect(() => {
       if (save && "projectId" in target)
         return register_before_leave(save, { kind: "project", projectId: target.projectId });
-    }, [register_before_leave, save, target]);
+    }, [register_before_leave]);
     return <button onClick={() => request_rename(target, "原名.lg")}>{t("project.rename")}</button>;
   }
 

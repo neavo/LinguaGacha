@@ -1,4 +1,4 @@
-import type { JsonRecord } from "../../domain/json";
+import { read_json_string, type JsonRecord } from "../../domain/json";
 import { read_model_connection } from "../../domain/model";
 import type { LogError } from "../../shared/error";
 import type { TextResolver } from "../../shared/i18n";
@@ -12,10 +12,10 @@ export function log_batch_task_start(
   t: TextResolver,
 ): void {
   const rows = [
-    `${t("app.log.provider")} - ${String(model["provider_name"] || model["name"] || "")}`,
+    `${t("app.log.provider")} - ${read_json_string(model["provider_name"]) || read_json_string(model["name"])}`,
     `${t("app.log.api_type")} - ${read_model_connection(model).protocol}`,
-    `${t("app.log.api_url")} - ${String(model["api_url"] ?? "")}`,
-    `${t("app.log.model_id")} - ${String(model["model_id"] ?? "")}`,
+    `${t("app.log.api_url")} - ${read_json_string(model["api_url"])}`,
+    `${t("app.log.model_id")} - ${read_json_string(model["model_id"])}`,
   ];
   log.append({
     level: "info",

@@ -90,9 +90,9 @@ beforeEach(() => {
   temp_dir = fs.mkdtempSync(path.join(os.tmpdir(), "linguagacha-proofreading-service-"));
 });
 
-afterEach(() => {
+afterEach(async () => {
   while (cleanup_databases.length > 0) {
-    cleanup_databases.pop()?.close();
+    await cleanup_databases.pop()?.close();
   }
   fs.rmSync(temp_dir, { recursive: true, force: true });
 });

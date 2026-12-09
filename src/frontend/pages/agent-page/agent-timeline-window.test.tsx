@@ -37,7 +37,9 @@ function TimelineWindowHarness({
     conversation_ref,
     activate_follow,
     deactivate_follow,
-    sync_scroll_top: () => {},
+    scroll_to_top: (target, top) => {
+      target.scrollTop = top;
+    },
     ...(on_reading_change !== undefined && { on_reading_change }),
   });
   return (

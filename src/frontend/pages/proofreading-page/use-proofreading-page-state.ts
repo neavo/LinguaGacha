@@ -10,7 +10,15 @@ import {
   clone_proofreading_view_filter_state,
   type ProofreadingViewFilterState,
 } from "@frontend/pages/proofreading-page/proofreading-filter-state";
-import { startTransition, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  startTransition,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 
 import { useProjectFetch } from "@frontend/app/state/use-project-fetch";
 import type {
@@ -46,12 +54,10 @@ import {
 } from "@frontend/pages/proofreading-page/proofreading-page-state-contract";
 
 import {
-  PROOFREADING_INITIAL_WINDOW_ROWS,
   build_proofreading_list_query_intent_key,
   resolve_proofreading_refresh_signal,
   resolve_proofreading_list_query,
   type ProofreadingListSnapshot,
-  type ProofreadingListWindowBounds,
   type ProofreadingResolvedListQuery,
 } from "@frontend/pages/proofreading-page/proofreading-list-query-utils";
 import type { ProofreadingSyncState } from "@shared/proofreading/proofreading-reader";
@@ -72,6 +78,7 @@ import {
   type ProofreadingContextItem,
   type ProofreadingFilterOptions,
   type ProofreadingFileSelection,
+  type ProofreadingListView,
 } from "@shared/proofreading/proofreading-types";
 
 // 校对页所有保存动作共享同一业务 operation，具体 item 范围留在写入 context。
@@ -140,7 +147,7 @@ export function useProofreadingPageState(): UseProofreadingPageStateResult {
       clone_content_filters(
         materialize_proofreading_filters(
           table_ui_state.filter_state.selection,
-          defaultFiltersRef.current,
+          create_empty_filter_options(),
         ),
       ),
   );
@@ -152,6 +159,7 @@ export function useProofreadingPageState(): UseProofreadingPageStateResult {
   const [cache_status, set_cache_status] = useState<"idle" | "refreshing" | "ready" | "error">(
     "idle",
   );
+  const [files, set_files] = useState<ProofreadingSyncState["files"] | undefined>(undefined); // 镜像 syncState.files
   const [list_revisions, set_list_revisions] = useState<ProjectDataSectionRevisions>({}); // 列表可见事实锁
   const [settled_project_path, set_settled_project_path] = useState("");
   const [is_writing, set_is_writing] = useState(false);
@@ -162,20 +170,8 @@ export function useProofreadingPageState(): UseProofreadingPageStateResult {
   });
   const [replace_text, set_replace_text] = useState("");
   const [filter_dialog_open, set_filter_dialog_open] = useState(false);
-  const refresh_generation_ref = useRef(0);
-  const list_view_request_id_ref = useRef(0);
-  const list_window_request_id_ref = useRef(0);
-  const filter_panel_request_id_ref = useRef(0);
   const filter_dialog_filters_ref = useRef(filter_dialog_filters);
-  const sync_state_ref = useRef<ProofreadingSyncState | null>(null);
   const proofreading_runtime_client_ref = useRef(createProofreadingApiClient(api_fetch));
-  // 记录 AppTable 最新可见范围，delta 刷新优先复用这个窗口。
-  const visible_range_ref = useRef<ProofreadingListWindowBounds | null>(null);
-  // 保存当前已预取窗口，首屏刷新时没有可见范围也能复用。
-  const list_window_bounds_ref = useRef<ProofreadingListWindowBounds>({
-    start: 0,
-    count: PROOFREADING_INITIAL_WINDOW_ROWS,
-  });
   const pending_write_focus_row_id_ref = useRef<string | null>(null);
   // 缓存失效回调声明早于查询调度器，用 ref 连接两者并避免引入第二套状态机。
   const cancel_pending_list_query_change_ref = useRef<() => void>(() => undefined);
@@ -184,27 +180,10 @@ export function useProofreadingPageState(): UseProofreadingPageStateResult {
   const filter_dialog_open_ref = useRef(filter_dialog_open);
   // 给每次刷新锚点发布单调版本，避免 AppTable 重复消费。
   const preserve_scroll_anchor_revision_ref = useRef(0);
-  // 标记项目身份切换后的首轮 sync 需要回到最新默认筛选。
-  const pending_reset_filters_ref = useRef(false);
-  const previous_project_loaded_ref = useRef(false);
-  const previous_project_path_ref = useRef("");
-  // 标记本轮进入页面是否来自 session 恢复，决定是否套用默认筛选。
-  const restored_ui_state_ref = useRef(table_ui_state.initial_ui_state !== null);
-  // 记录当前模态 loading toast，确保刷新结束和卸载时能精确关闭。
-  const previous_proofreading_change_seq_ref = useRef(0);
   const proofreading_change_signal = useMemo(
     () => resolve_proofreading_refresh_signal(project_change_signal),
     [project_change_signal],
   );
-  // 避免同一 revision 和筛选参数重复请求筛选面板。
-  const last_filter_panel_signature_ref = useRef("");
-  const warm_filter_panel_query_ref = useRef<(filters: ProofreadingFilterOptions) => void>(
-    () => undefined,
-  );
-  // 避免虚拟列表重复读取同一预取窗口。
-  const last_visible_range_signature_ref = useRef("");
-  // 将 view 与创建它的查询意图绑定，避免异步刷新从平行 ref 反推身份。
-  const list_snapshot_ref = useRef(list_snapshot);
   const context_navigation_ref = useRef<symbol | null>(null); // 同步互斥与迟到响应隔离共用一次导航身份
   const [is_navigating, set_is_navigating] = useState(false);
 
@@ -247,23 +226,23 @@ export function useProofreadingPageState(): UseProofreadingPageStateResult {
       sort_state,
     });
   }, [sort_state, table_ui_state.filter_state]);
-  const scroll_to_row: AppTableScrollTarget | null =
-    list_snapshot.scroll_to_row ??
-    (restore_scroll_row_id === null ? null : { row_id: restore_scroll_row_id, revision: 0 });
+  const scroll_to_row = useMemo<AppTableScrollTarget | null>(() => {
+    if (list_snapshot.scroll_to_row !== null) {
+      return list_snapshot.scroll_to_row;
+    }
+    return restore_scroll_row_id === null ? null : { row_id: restore_scroll_row_id, revision: 0 };
+  }, [list_snapshot.scroll_to_row, restore_scroll_row_id]);
 
-  const handle_api_error = useCallback(
-    (error: unknown, fallback_message: string): void => {
-      push_error_toast(fallback_message, error);
-    },
-    [t],
-  );
+  const handle_api_error = useCallback((error: unknown, fallback_message: string): void => {
+    push_error_toast(fallback_message, error);
+  }, []);
 
   const report_proofreading_list_error = useCallback(
     (error: unknown, fallback_message: string): boolean => {
       push_error_toast(fallback_message, error);
       return true;
     },
-    [t],
+    [],
   );
 
   const update_table_filter_state = useCallback(
@@ -299,30 +278,35 @@ export function useProofreadingPageState(): UseProofreadingPageStateResult {
   }, [table_filter_state_ref, table_sort_state_ref]);
 
   // 刷新锚点只从当前窗口选择，避免为窗口外选区追加后端定位请求。
-  const resolve_refresh_scroll_anchor_row_id = useCallback((): string | null => {
-    const current_view = list_snapshot_ref.current.view;
-    const window_row_ids = new Set(current_view.window_rows.map((row) => row.row_id));
-    const active_row_id = active_row_id_ref.current;
-    if (active_row_id !== null && window_row_ids.has(active_row_id)) {
-      return active_row_id;
-    }
+  const resolve_refresh_scroll_anchor_row_id = useCallback(
+    (current_view: ProofreadingListView): string | null => {
+      const window_row_ids = new Set(current_view.window_rows.map((row) => row.row_id));
+      const active_row_id = active_row_id_ref.current;
+      if (active_row_id !== null && window_row_ids.has(active_row_id)) {
+        return active_row_id;
+      }
 
-    const selected_row_id = selected_row_ids_ref.current.find((row_id) => {
-      return window_row_ids.has(row_id);
-    });
-    return selected_row_id ?? current_view.window_rows[0]?.row_id ?? null;
-  }, [active_row_id_ref, selected_row_ids_ref]);
+      const selected_row_id = selected_row_ids_ref.current.find((row_id) => {
+        return window_row_ids.has(row_id);
+      });
+      return selected_row_id ?? current_view.window_rows[0]?.row_id ?? null;
+    },
+    [active_row_id_ref, selected_row_ids_ref],
+  );
 
-  const publish_refresh_scroll_anchor = useCallback((): string | null => {
-    const next_revision = preserve_scroll_anchor_revision_ref.current + 1;
-    preserve_scroll_anchor_revision_ref.current = next_revision;
-    const row_id = resolve_refresh_scroll_anchor_row_id();
-    set_preserve_scroll_anchor({
-      row_id,
-      revision: next_revision,
-    });
-    return row_id;
-  }, [resolve_refresh_scroll_anchor_row_id]);
+  const publish_refresh_scroll_anchor = useCallback(
+    (current_view: ProofreadingListView): string | null => {
+      const next_revision = preserve_scroll_anchor_revision_ref.current + 1;
+      preserve_scroll_anchor_revision_ref.current = next_revision;
+      const row_id = resolve_refresh_scroll_anchor_row_id(current_view);
+      set_preserve_scroll_anchor({
+        row_id,
+        revision: next_revision,
+      });
+      return row_id;
+    },
+    [resolve_refresh_scroll_anchor_row_id],
+  );
 
   const clear_refresh_scroll_anchor = useCallback((): void => {
     const next_revision = preserve_scroll_anchor_revision_ref.current + 1;
@@ -408,29 +392,95 @@ export function useProofreadingPageState(): UseProofreadingPageStateResult {
         set_is_writing(false);
       }
     },
-    [api_fetch, commit_project_write, handle_api_error, t],
+    [active_row_id_ref, api_fetch, commit_project_write, handle_api_error, t],
   );
 
   const resolve_preferred_row_id = useCallback(
     (preferred_row_id?: string | null): string | null => {
       return preferred_row_id ?? active_row_id_ref.current;
     },
-    [],
+    [active_row_id_ref],
   );
 
   const remember_preferred_row_id = useCallback((preferred_row_id: string | null): void => {
     pending_write_focus_row_id_ref.current = preferred_row_id;
   }, []);
 
-  const read_items_by_row_ids_ref = useRef(
-    async (_row_ids: string[]): Promise<ProofreadingClientItem[]> => [],
-  );
-  const read_items_by_row_ids_for_batch = useCallback(
-    (row_ids: string[]): Promise<ProofreadingClientItem[]> => {
-      return read_items_by_row_ids_ref.current(row_ids);
+  const set_default_filters = useCallback((next_filters: ProofreadingFilterOptions): void => {
+    defaultFiltersRef.current = next_filters;
+  }, []);
+
+  const update_filter_dialog_filters_state = useCallback(
+    (next_filters: ProofreadingContentFilters): void => {
+      filter_dialog_filters_ref.current = next_filters;
+      set_filter_dialog_filters(next_filters);
     },
     [],
   );
+
+  const read_filter_dialog_filters = useCallback((): ProofreadingContentFilters => {
+    return filter_dialog_filters_ref.current;
+  }, []);
+
+  const update_filter_dialog_open_state = useCallback((next_open: boolean): void => {
+    filter_dialog_open_ref.current = next_open;
+    set_filter_dialog_open(next_open);
+  }, []);
+
+  const is_filter_dialog_open = useCallback((): boolean => {
+    return filter_dialog_open_ref.current;
+  }, []);
+
+  const read_filter_selection = useCallback((): ProofreadingViewFilterState["selection"] => {
+    return table_filter_state_ref.current.selection;
+  }, [table_filter_state_ref]);
+
+  const cancel_pending_cache_bound_queries = useCallback((): void => {
+    cancel_pending_list_query_change_ref.current();
+  }, []);
+
+  const {
+    refresh_snapshot,
+    query_list_view,
+    publish_list_snapshot,
+    run_filter_panel_query,
+    filter_panel_query_scheduler,
+    warm_filter_panel_query,
+    read_list_window,
+    clear_visible_range,
+    read_items_by_row_ids,
+    read_current_view_row_ids,
+    read_sync_state,
+    reset_cache_runtime,
+  } = useProofreadingCacheActions({
+    cache_status,
+    filter_panel,
+    list_snapshot,
+    project_path: project_snapshot.path,
+    source_language: project_languages.source_language,
+    target_language: project_languages.target_language,
+    proofreading_runtime_client_ref,
+    cancel_pending_cache_bound_queries,
+    is_filter_dialog_open,
+    publish_refresh_scroll_anchor,
+    read_filter_selection,
+    report_proofreading_list_error,
+    resolve_current_list_query,
+    set_cache_status,
+    set_default_filters,
+    set_list_revisions,
+    set_filter_dialog_filters: update_filter_dialog_filters_state,
+    set_filter_dialog_open: update_filter_dialog_open_state,
+    set_filter_panel,
+    set_filter_panel_loading,
+    set_is_refreshing,
+    set_list_snapshot,
+    set_settled_project_path,
+    set_files,
+    update_table_filter_state,
+    t,
+  });
+
   // 打开与保存前回读当前条目，避免使用窗口中的过期快照。
   const read_dialog_items = useCallback((row_ids: string[]): Promise<ProofreadingClientItem[]> => {
     return proofreading_runtime_client_ref.current.read_proofreading_items_by_row_ids({
@@ -480,7 +530,7 @@ export function useProofreadingPageState(): UseProofreadingPageStateResult {
     is_writing,
     dialog_open: dialog_state.open,
     list_revisions,
-    read_items_by_row_ids: read_items_by_row_ids_for_batch,
+    read_items_by_row_ids,
     run_project_write,
     set_is_writing,
     resolve_preferred_row_id,
@@ -490,152 +540,45 @@ export function useProofreadingPageState(): UseProofreadingPageStateResult {
     t,
   });
 
-  const filter_panel_query_scheduler = useDebouncedCallback(
-    (filters: ProofreadingContentFilters): void => {
-      void run_filter_panel_query(filters, {
-        mark_loading: true,
-      }).catch((error) => {
-        report_proofreading_list_error(error, t("app.feedback.refresh_failed"));
-      });
-    },
-    INPUT_QUERY_DEBOUNCE_MS,
-  );
-
-  const cancel_pending_list_view_query = useCallback((): void => {
-    cancel_pending_list_query_change_ref.current();
-  }, []);
-
-  const cancel_pending_cache_bound_queries = useCallback((): void => {
-    cancel_pending_list_view_query();
-    filter_panel_query_scheduler.cancel();
-  }, [cancel_pending_list_view_query, filter_panel_query_scheduler]);
-
-  const invalidate_list_view_requests = useCallback((): void => {
-    list_view_request_id_ref.current += 1;
-    list_window_request_id_ref.current += 1;
-    last_visible_range_signature_ref.current = "";
-  }, []);
-
-  const invalidate_filter_panel_requests = useCallback((): void => {
-    filter_panel_request_id_ref.current += 1;
-  }, []);
-
-  const invalidate_cache_bound_queries = useCallback((): void => {
-    // cache 身份切换时，所有依赖 sync_state_ref 的待发布/在途查询都必须失效。
-    cancel_pending_cache_bound_queries();
-    invalidate_list_view_requests();
-    invalidate_filter_panel_requests();
-    last_filter_panel_signature_ref.current = "";
-  }, [
-    cancel_pending_cache_bound_queries,
-    invalidate_filter_panel_requests,
-    invalidate_list_view_requests,
-  ]);
-
   const clear_transient_state_for_new_project = useCallback((): void => {
     cancel_context_navigation();
     clear_pending_confirmation();
     const empty_dialog_filters = clone_content_filters(create_empty_filter_options());
     reset_table_state({ persist: false });
-    set_filter_dialog_filters(empty_dialog_filters);
-    filter_dialog_filters_ref.current = empty_dialog_filters;
+    update_filter_dialog_filters_state(empty_dialog_filters);
     set_filter_panel(create_empty_proofreading_filter_panel_state());
     set_filter_panel_loading(false);
     set_list_revisions({});
     set_settled_project_path("");
     set_replace_text("");
-    set_filter_dialog_open(false);
-    filter_dialog_open_ref.current = false;
+    update_filter_dialog_open_state(false);
     reset_dialog();
     replace_cursor_ref.current = 0;
     pending_replace_cursor_ref.current = null;
     pending_write_focus_row_id_ref.current = null;
     clear_refresh_scroll_anchor();
-    pending_reset_filters_ref.current = false;
   }, [
     cancel_context_navigation,
     clear_pending_confirmation,
     clear_refresh_scroll_anchor,
     reset_dialog,
     reset_table_state,
+    update_filter_dialog_filters_state,
+    update_filter_dialog_open_state,
   ]);
 
   const clear_cache_state = useCallback((): void => {
     clear_pending_confirmation();
-    refresh_generation_ref.current += 1;
-    invalidate_cache_bound_queries();
-    sync_state_ref.current = null;
+    reset_cache_runtime();
     defaultFiltersRef.current = create_empty_filter_options();
-    visible_range_ref.current = null;
-    list_window_bounds_ref.current = {
-      start: 0,
-      count: PROOFREADING_INITIAL_WINDOW_ROWS,
-    };
     clear_refresh_scroll_anchor();
-    const empty_list_snapshot: ProofreadingListSnapshot = {
-      query_intent_key: "",
-      view: create_empty_proofreading_list_view(),
-      scroll_to_row: null,
-    };
-    set_list_snapshot(empty_list_snapshot);
-    list_snapshot_ref.current = empty_list_snapshot;
     set_filter_panel(create_empty_proofreading_filter_panel_state());
     set_filter_panel_loading(false);
     set_list_revisions({});
     set_is_refreshing(false);
     set_cache_status("idle");
     set_is_writing(false);
-  }, [clear_pending_confirmation, clear_refresh_scroll_anchor, invalidate_cache_bound_queries]);
-
-  const {
-    refresh_snapshot,
-    query_list_view,
-    publish_list_snapshot,
-    run_filter_panel_query,
-    read_list_window,
-    read_items_by_row_ids,
-    read_current_view_row_ids,
-  } = useProofreadingCacheActions({
-    cache_status,
-    filter_panel,
-    project_path: project_snapshot.path,
-    source_language: project_languages.source_language,
-    target_language: project_languages.target_language,
-    defaultFiltersRef,
-    filter_dialog_filters_ref,
-    filter_dialog_open_ref,
-    filter_panel_request_id_ref,
-    last_filter_panel_signature_ref,
-    last_visible_range_signature_ref,
-    list_snapshot_ref,
-    list_view_request_id_ref,
-    list_window_bounds_ref,
-    list_window_request_id_ref,
-    pending_reset_filters_ref,
-    proofreading_runtime_client_ref,
-    refresh_generation_ref,
-    sync_state_ref,
-    table_filter_state_ref,
-    visible_range_ref,
-    invalidate_cache_bound_queries,
-    invalidate_list_view_requests,
-    publish_refresh_scroll_anchor,
-    report_proofreading_list_error,
-    resolve_current_list_query,
-    set_cache_status,
-    set_list_revisions,
-    set_filter_dialog_filters,
-    set_filter_dialog_open,
-    set_filter_panel,
-    set_filter_panel_loading,
-    set_is_refreshing,
-    set_list_snapshot,
-    set_settled_project_path,
-    update_table_filter_state,
-    warm_filter_panel_query_ref,
-    t,
-  });
-  read_items_by_row_ids_ref.current = read_items_by_row_ids;
+  }, [clear_pending_confirmation, clear_refresh_scroll_anchor, reset_cache_runtime]);
 
   // 用户查询只在新视图接纳候选行后提交单选，否则提交空选区。
   const execute_list_query_change = useCallback(
@@ -679,8 +622,8 @@ export function useProofreadingPageState(): UseProofreadingPageStateResult {
   /** 新查询接管焦点与窗口，撤销旧写入的待恢复位置。 */
   const prepare_list_query_change = useCallback((): void => {
     pending_write_focus_row_id_ref.current = null;
-    visible_range_ref.current = null;
-  }, []);
+    clear_visible_range();
+  }, [clear_visible_range]);
 
   /** 即时查询先取消待执行的防抖意图，再读取当前查询状态。 */
   const run_list_query_change = useCallback(
@@ -700,21 +643,11 @@ export function useProofreadingPageState(): UseProofreadingPageStateResult {
     },
     [list_query_change_scheduler, prepare_list_query_change],
   );
-  cancel_pending_list_query_change_ref.current = list_query_change_scheduler.cancel;
 
-  /** 列表发布后后台补读统计，统一反馈读取失败。 */
-  const warm_filter_panel_query = useCallback(
-    (filters: ProofreadingFilterOptions): void => {
-      void run_filter_panel_query(filters, {
-        force: true,
-        mark_loading: false,
-      }).catch((error) => {
-        report_proofreading_list_error(error, t("app.feedback.refresh_failed"));
-      });
-    },
-    [report_proofreading_list_error, run_filter_panel_query, t],
-  );
-  warm_filter_panel_query_ref.current = warm_filter_panel_query;
+  // 在提交后同步查询调度器取消回调，避免渲染期写 ref 且先于 useEffect 生效。
+  useLayoutEffect(() => {
+    cancel_pending_list_query_change_ref.current = list_query_change_scheduler.cancel;
+  });
 
   const {
     update_search_keyword,
@@ -742,23 +675,21 @@ export function useProofreadingPageState(): UseProofreadingPageStateResult {
     project_loaded: project_snapshot.loaded,
     visible_items,
     visible_row_index_by_id,
-    filter_dialog_filters_ref,
-    filter_dialog_open_ref,
     proofreading_runtime_client_ref,
     selected_row_ids_ref,
-    sync_state_ref,
-    visible_range_ref,
     filter_panel_query_scheduler,
     read_current_view_row_ids,
+    read_filter_dialog_filters,
     read_list_window,
+    read_sync_state,
     report_proofreading_list_error,
     materialize_active_filters,
     read_file_selection: () => table_filter_state_ref.current.selection.files,
     run_filter_panel_query,
     run_list_query_change,
     schedule_list_query_change,
-    set_filter_dialog_filters,
-    set_filter_dialog_open,
+    set_filter_dialog_filters: update_filter_dialog_filters_state,
+    set_filter_dialog_open: update_filter_dialog_open_state,
     set_replace_text,
     set_table_filter_state: update_table_filter_state,
     set_table_selection_state,
@@ -788,33 +719,34 @@ export function useProofreadingPageState(): UseProofreadingPageStateResult {
     },
   );
 
+  // 只有用户查询意图改变才重置替换游标；delta 内容刷新继续当前扫描位置。
+  useEffect(() => {
+    if (pending_replace_cursor_ref.current !== null) {
+      replace_cursor_ref.current = pending_replace_cursor_ref.current;
+      pending_replace_cursor_ref.current = null;
+      return;
+    }
+
+    replace_cursor_ref.current = 0;
+  }, [current_query_intent_key]);
+
+  // 写入后的焦点恢复独立于用户查询变化，只消费一次。
+  useEffect(() => {
+    const row_id = pending_write_focus_row_id_ref.current;
+    if (row_id !== null) {
+      pending_write_focus_row_id_ref.current = null;
+      apply_pending_write_focus(row_id);
+    }
+  }, [apply_pending_write_focus, list_snapshot.view.window_rows]);
+
   useProofreadingPageEffects({
     settled_project_path,
     navigation_pending: is_navigating,
-    current_query_intent_key,
-    filter_dialog_filters,
-    filter_dialog_open,
-    list_snapshot,
+    has_initial_ui_state: table_ui_state.initial_ui_state !== null,
     project_loaded: project_snapshot.loaded,
     project_path: project_snapshot.path,
     proofreading_change_signal,
     proofreading_lookup_intent,
-    filter_dialog_filters_ref,
-    filter_dialog_open_ref,
-    filter_panel_request_id_ref,
-    list_snapshot_ref,
-    list_view_request_id_ref,
-    list_window_bounds_ref,
-    list_window_request_id_ref,
-    pending_replace_cursor_ref,
-    pending_reset_filters_ref,
-    pending_write_focus_row_id_ref,
-    previous_project_loaded_ref,
-    previous_project_path_ref,
-    previous_proofreading_change_seq_ref,
-    replace_cursor_ref,
-    restored_ui_state_ref,
-    apply_pending_write_focus,
     clear_cache_state,
     clear_proofreading_lookup_intent,
     clear_transient_state_for_new_project,
@@ -931,7 +863,6 @@ export function useProofreadingPageState(): UseProofreadingPageStateResult {
     reset_dialog();
   }, [cancel_context_navigation, reset_dialog]);
 
-  const files = sync_state_ref.current?.files;
   const cache = active_project?.pageSnapshots;
   useEffect(() => {
     if (files) cache?.set("proofreading-files", { data: files });

@@ -6,6 +6,7 @@ import { DesktopApiError } from "@frontend/app/desktop/desktop-api";
 import { reset_model_auth_for_tests, useAntigravityAuthSnapshot } from "./model-auth-store";
 import { DesktopStateProvider } from "./desktop-state-provider";
 import { useDesktopState, useProjectChangeSignal, useBatchTaskSnapshot } from "./use-desktop-state";
+import { read_json_string } from "@domain/json";
 import { empty_batch_task_list_snapshot } from "@shared/batch-task";
 import { AGENT_CHAT_EVENT_TOPIC, type AgentChatSnapshot } from "@shared/agent";
 
@@ -86,7 +87,7 @@ it("按打开周期接收后台工程事件，切换时恢复原工程的任务�
     if (route === "/api/runtime/snapshot")
       return { runtime: { revision: 1, owner: null, projects: {} } };
     if (route === "/api/session/project/snapshot") {
-      const projectId = String(body?.projectId ?? "first");
+      const projectId = read_json_string(body?.projectId, "first");
       return {
         project: {
           projectId,

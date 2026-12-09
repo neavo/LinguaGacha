@@ -6,6 +6,7 @@ import { GenericFormat } from "./generic/generic-format";
 import { create_epub_fixture } from "../../test/epub-fixture";
 import { EPUBFormat } from "./epub/epub-format";
 import { create_item } from "../../domain/item";
+import { read_json_string } from "../../domain/json";
 import { image_fixture } from "../../test/image-fixture";
 import fs from "node:fs";
 import os from "node:os";
@@ -57,8 +58,11 @@ function create_database(
   items: Array<Record<string, unknown>>,
   assets: Record<string, { content: Buffer; file_type: string }> = Object.fromEntries(
     items.map((item) => [
-      String(item.file_path),
-      { content: Buffer.from(String(item.src ?? "")), file_type: String(item.file_type) },
+      read_json_string(item.file_path),
+      {
+        content: Buffer.from(read_json_string(item.src)),
+        file_type: read_json_string(item.file_type),
+      },
     ]),
   ),
   meta: Record<string, unknown> = {},
@@ -112,8 +116,8 @@ describe("TranslationFileGenerationService", () => {
       { check_section_revisions: async () => {} },
       new GameDirectoryOperations(),
       create_database(items, {
-        "book.image": { content: Buffer.from(await fixture.pack()), file_type: "IMAGE" },
-        "cover.image": { content: Buffer.from(await cover.pack()), file_type: "IMAGE" },
+        "book.image": { content: Buffer.from(fixture.pack()), file_type: "IMAGE" },
+        "cover.image": { content: Buffer.from(cover.pack()), file_type: "IMAGE" },
         "plain.txt": { content: Buffer.from("保留文本"), file_type: "TXT" },
       }),
       create_setting_service(),

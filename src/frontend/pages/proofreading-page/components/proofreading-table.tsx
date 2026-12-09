@@ -87,19 +87,19 @@ function run_after_context_menu_close(action: () => void): void {
   window.setTimeout(action, 0);
 }
 
-/** 将条目处理状态映射为当前表格的状态图标。 */
-function resolve_status_icon(status: string): typeof CircleCheck | null {
+/** 将条目处理状态映射为当前表格的状态图标元素。 */
+function render_status_icon(status: string): JSX.Element | null {
   if (status === "PROCESSED") {
-    return CircleCheck;
+    return <CircleCheck />;
   }
   if (status === "EXCLUDED") {
-    return Ban;
+    return <Ban />;
   }
   if (status === "LANGUAGE_SKIPPED") {
-    return CircleMinus;
+    return <CircleMinus />;
   }
   if (status === "RULE_SKIPPED") {
-    return ListX;
+    return <ListX />;
   }
 
   return null;
@@ -189,7 +189,7 @@ function ProofreadingStatusCell(props: {
   retranslating: boolean;
 }): JSX.Element | null {
   const { t } = useI18n();
-  const StatusIcon = resolve_status_icon(props.status);
+  const status_icon = render_status_icon(props.status);
   const status_label_key =
     PROOFREADING_STATUS_LABEL_KEY_BY_CODE[
       props.status as keyof typeof PROOFREADING_STATUS_LABEL_KEY_BY_CODE
@@ -212,7 +212,7 @@ function ProofreadingStatusCell(props: {
       </div>
     );
   }
-  if (StatusIcon === null && props.warnings.length === 0) return null;
+  if (status_icon === null && props.warnings.length === 0) return null;
   const warning_label = read_proofreading_warning_codes(props.warnings)
     .map((warning) => {
       const key = PROOFREADING_WARNING_LABEL_KEY_BY_CODE[warning];
@@ -221,10 +221,10 @@ function ProofreadingStatusCell(props: {
     .join(" | ");
   return (
     <div className="proofreading-page__status-icons">
-      {StatusIcon && (
+      {status_icon !== null && (
         <ProofreadingStatusIndicator
           tone={props.status === "PROCESSED" ? "success" : "neutral"}
-          icon={<StatusIcon />}
+          icon={status_icon}
         >
           <p>
             {t("app.tooltip.value", {

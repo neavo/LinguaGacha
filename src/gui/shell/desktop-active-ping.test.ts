@@ -24,6 +24,12 @@ function setup(dir: string, readLanguage: () => Promise<AppLanguage> = async () 
   };
 }
 
+/** 解析并校验请求体为 JSON 字符串。 */
+function parse_request_body(body: BodyInit | null | undefined): Record<string, unknown> {
+  expect(typeof body).toBe("string");
+  return JSON.parse(body as string) as Record<string, unknown>;
+}
+
 it("首次上报五个字段，同一东八区日跳过，跨日复用身份并读取最新语言", async () => {
   using dir = mkdtempDisposableSync(path.join(tmpdir(), "lg-ping-"));
   let current_language: AppLanguage = "JA";
@@ -37,7 +43,7 @@ it("首次上报五个字段，同一东八区日跳过，跨日复用身份并�
     const id = env.state().id;
     const [, request] = fetch.mock.calls[0]!;
     expect(request.method).toBe("POST");
-    expect(JSON.parse(String(request.body))).toEqual({
+    expect(parse_request_body(request.body)).toEqual({
       id,
       version: "1.2.3",
       platform: expect.any(String),
@@ -55,7 +61,7 @@ it("首次上报五个字段，同一东八区日跳过，跨日复用身份并�
     await ping.trigger();
     expect(fetch).toHaveBeenCalledTimes(2);
     expect(read_language).toHaveBeenCalledOnce();
-    expect(JSON.parse(String(fetch.mock.calls[1]![1].body))).toMatchObject({
+    expect(parse_request_body(fetch.mock.calls[1]![1].body)).toMatchObject({
       id,
       language: "EN",
     });
@@ -97,7 +103,7 @@ it("失败后遵守冷却与单日上限，重启后复用原身份补报", asyn
     // 重启后的新实例仍可复用同一身份完成当日补报。
     await env.create().trigger();
     expect(fetch).toHaveBeenCalledTimes(3);
-    expect(JSON.parse(String(fetch.mock.calls[2]![1].body)).id).toBe(id);
+    expect(parse_request_body(fetch.mock.calls[2]![1].body).id).toBe(id);
     expect(env.state()).toEqual({ id, last_day: "2026-12-04" });
   } finally {
     vi.useRealTimers();
@@ -134,7 +140,7 @@ it("销毁后跳过请求，非标准平台和架构使用 other", async () => {
   );
   try {
     await ping.trigger();
-    expect(JSON.parse(String(fetch.mock.calls[0]![1].body))).toMatchObject({
+    expect(parse_request_body(fetch.mock.calls[0]![1].body)).toMatchObject({
       platform: "other",
       arch: "other",
     });

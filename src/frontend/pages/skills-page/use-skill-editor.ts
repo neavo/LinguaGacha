@@ -9,7 +9,7 @@ import {
   type AgentSkillIdentity,
   type AgentSkillTree,
 } from "@shared/agent-skills";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { api_fetch, DesktopApiError } from "@frontend/app/desktop/desktop-api";
 import { useRuntimeSnapshot } from "@frontend/app/state/use-desktop-state";
 import { useI18n } from "@frontend/app/locale/locale-context";
@@ -30,10 +30,12 @@ export function useSkillEditor(identity: AgentSkillIdentity) {
     (project) => project.agent,
   );
   const environment = useRef({ locked, t }); // 异步回调读取当前占用与语言，语言切换保留草稿。
-  environment.current = { locked, t };
   const [tree, set_tree] = useState<AgentSkillTree | null>(null);
   const current_tree = useRef(tree); // 重载失败后仍按最后成功的技能身份读取。
-  current_tree.current = tree;
+  useLayoutEffect(() => {
+    environment.current = { locked, t };
+    current_tree.current = tree;
+  }, [locked, t, tree]);
   const operation = useRef<Promise<boolean> | null>(null); // 离页与文件命令等待同一操作。
   const reading = useRef<AbortController | null>(null); // 重载和卸载取消旧读取。
   const deleting = useRef(false); // 删除接管草稿后暂停保存循环。

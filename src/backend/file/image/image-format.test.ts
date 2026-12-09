@@ -12,7 +12,7 @@ it("图片译文快照保留原样正文，并区分空正文、排除跳过与�
     "unfinished",
     "lettering",
   ]);
-  const bytes = await fixture.pack();
+  const bytes = fixture.pack();
   const { items } = await new ImageFormat().read(bytes, "book.image");
   items[0]!.status = "PROCESSED";
   items[0]!.dst = "";

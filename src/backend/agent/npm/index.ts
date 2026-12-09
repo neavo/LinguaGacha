@@ -32,7 +32,7 @@ async function inspect_command(
   const load = createRequire(path.join(npm_path, "package.json"));
   const Config = load("@npmcli/config") as NpmConfigModule;
   const { deref } = load("./lib/utils/cmd-list.js") as {
-    deref(name: string | undefined): string | undefined;
+    deref: (name: string | undefined) => string | undefined;
   };
   const { definitions, flatten, nerfDarts, shorthands } = load(
     "@npmcli/config/lib/definitions",

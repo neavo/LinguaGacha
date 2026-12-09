@@ -23,6 +23,16 @@ const BLOCK_CONTINUATIONS = new Map<number, number>([
 
 /** 所有范围先在原稿上验证，字段先写入，事件块最后按原始索引倒序替换。 */
 export function write_rpgmaker_items(
+  root: string,
+  items: readonly Item[],
+  codec?: RPGMakerJsonCodec,
+): string;
+export function write_rpgmaker_items(
+  root: JsonValue,
+  items: readonly Item[],
+  codec?: RPGMakerJsonCodec,
+): JsonValue;
+export function write_rpgmaker_items(
   root: JsonValue,
   items: readonly Item[],
   codec = new RPGMakerJsonCodec(),
