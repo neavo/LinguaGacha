@@ -9,7 +9,7 @@ description: 翻译、审校、分析、修改 RenPy 游戏或 .rpy 文件前必
 
 ## 导入前分流
 
-- **独立 `.rpy` 文件、`tl` 目录或含 `source.rpy` 的 `.generic` 资产**：加载 `generic-package`，按 `references/rpy.md` 处理。
+- **独立 `.rpy` 文件、`tl` 目录或 `.rpy` 通用包（`.generic` 资产）**：加载 `generic-package`，按 `references/rpy.md` 处理。
 - **完整 Ren’Py 游戏目录**（`inspectSources` 识别为 `RENPY`）：用户未明确指定导入哪份数据时，提交前先检查 `game/tl/` 是否存在未翻译的空 `tl` 骨架（排除 `None` 语言及首行含 `# LinguaGacha RenPy generated v1` 的生成物，抽样确认目标对白仍与模板一致或为空、`strings` 块以 `new ""` 为主）。
   - 检测到此类空 `tl` 文件时**先不提交导入**。在正文列出发现的 `game/tl/<lang>/` 目录与文件概况，简述两种方式差异后请用户决定：
 
