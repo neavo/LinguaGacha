@@ -1,10 +1,10 @@
 # Review
 
-This workflow is used to check, review, and fix existing or proposed translations of items.
+This workflow is used to check, review, and fix existing or proposed translations of items, and to adjust whether an item should be translated when scope discrepancies are found.
 
 - See `SKILL.md` for terminology.
 - Evaluate translation quality per `references/translation.md` of `writing-guide`.
-- Execute source manuscript locating and format requirements per the stage entrypoints of the loaded Format Skill.
+- Execute source manuscript locating, content inclusion, and stage exceptions per the loaded Format Skill.
 
 ## Task Scope
 
@@ -49,7 +49,7 @@ Ledger example:
 
 ### Loop Entry
 
-For the entry round, first execute "Visible Text Gap-Filling" from `references/translate.md` (trigger conditions follow that section). Items written in this step also undergo review afterward.
+For the entry round, first determine whether to execute "Visible Text Gap-Filling" from `references/translate.md` (trigger conditions follow that section). Items written in this step also undergo review afterward.
 
 Then start from the following loop entry, using `warnings` from the Latest Snapshot:
 
@@ -82,7 +82,7 @@ Both the Loop Entry and subsequent Seed investigations gather evidence, evaluate
 Seed investigation can start from the following directions, without being limited to them; errors, correct cases, and different handling approaches can all provide clues:
 
 - **Expand similar cases**: Extract searchable features from error or correct cases and investigate other similar items.
-  - For example: after finding an omitted "daily" translation, search for `毎日` and verify whether other translations preserve the time limit.
+  - For example: after finding an omitted "daily" translation, search for `毎日` to verify time limits; after finding mistranslated commercial ads or publishing notices, search for similar miscellaneous entries to exclude them uniformly.
 - **Verify differences**: When discovering different translations for the same term or different handling of similar structures, investigate whether the differences fit their respective contexts.
   - For example: search for `先輩` and verify against the referent whether the chosen translation (such as "senpai", "senior", or "upperclassman") fits the context.
 - **Trace associations**: After confirming a new identity, glossary condition, or structural relationship, investigate other items affected by that finding.
@@ -92,7 +92,7 @@ Seed investigation can start from the following directions, without being limite
 
 - **Participants & context**: When participants, identities, references, or contextual transitions are unclear, use `queryItemContexts` from `@lg/project` to query neighboring context.
 - **Judgment criteria**: Evaluate character names, forms of address, fixed translations, and source ambiguities per `references/translation.md` of `writing-guide`. See "Propositions, Identity, and Context" and "Terminology and Translated Names" therein. Verify glossary hits and missing-term warnings per "Glossary" in `SKILL.md`.
-- **Content inclusion**: When the review scope involves which content should output translations, judge per the rules in the Format Skill's "Source Manuscripts & Items".
+- **Content inclusion**: Proactively verify whether items should be translated per the Format Skill's "Source Manuscripts & Items". When confirmed not to be translated, set directly to `EXCLUDED` without further polishing; only include untranslated content for supplementary translation when the Format Skill permits doing so at the current stage and evidence is sufficient.
 - **Insufficient evidence**: When a fix cannot be determined with certainty, mark the item as Pending.
 
 ### Warning Quick Reference
@@ -113,10 +113,10 @@ Warnings are divided into two categories by evidentiary nature:
 
 ### Result Acceptance
 
-- **Complete investigation**: Actual investigated scope matches the evidence. Every target has a conclusion of fixed, kept, or Pending.
+- **Complete investigation**: Actual investigated scope matches the evidence. Every target has a conclusion of fixed, excluded (`EXCLUDED`), kept, or Pending.
 - **Complete records**: Work Materials record findings, conclusions, evidence, and Change Manifests by `item_id`, labeled with the round number.
 - **Valid translations**: Translations satisfy "Quality Checks" in `references/translation.md` of `writing-guide`. Protected structures, punctuation, line breaks, and `name_dst` satisfy "Item Constraints" in `references/translate.md`.
-- **Evidence-based fixes**: Every modification has a corresponding issue and evidence. Conclusions to keep as-is have judgment rationale. Warning handling fits the specific context.
+- **Evidence-based fixes**: Every modification and exclusion has a corresponding issue and evidence. Conclusions to keep as-is have judgment rationale. Warning handling fits the specific context.
 - **Consistent results**: After reading the receipt, verify actual results against the Latest Snapshot.
 - **Associated re-checks**: When modifications or new evidence affect other items, check associated items and distill subsequent Seeds.
 
@@ -129,7 +129,7 @@ After the loop ends, check the items written in this round per "Post-Translation
 Provide links to the Seed Ledger and Work Materials, and report:
 
 - Actual investigation scope and coverage, distinguishing programmatic scans from item-by-item semantic judgment
-- Main findings, rationale for fixes or keeping as-is, and Pending items. If no issues were found, explain the basis of the checks
+- Main findings, rationale for fixes, exclusions, or keeping as-is, and Pending items; if no issues were found, explain the basis of the checks
 - Task completion or blockers, distinguishing proposed plans from actual written results
 - Deliverables required by "Visible Text Gap-Filling" and "Post-Translation Check"
 - Content required by the Format Skill's "Delivery Notes"

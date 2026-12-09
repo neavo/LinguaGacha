@@ -209,7 +209,7 @@ Before preparing to modify a game directory on the user's disk for the first tim
 
 The model forms a plan based on the task goal, then runs `workspace_run` scripts to complete programmatic steps continuously until reaching a point that requires the model's semantic judgment:
 
-- For any parsing method or dependency used for the first time, verify the result on a small representative sample and estimate full-run duration from the sample time before scaling up
+- When exploring or writing custom parsing methods and dependencies for the first time, verify the result and duration on a small representative sample before scaling up; when using fixed pipeline entrypoints of built-in Format Skills, execute directly in a full batch
 - Once the method is verified, chain reading, pagination, filtering, joining, deduplication, aggregation, checking, and Change Manifest preparation within a single script
 - When handling expensive data, locate targets using low-cost methods first—such as filtering by directory structure, object type, or byte signatures—and process only matched objects in depth
 - Print only progress and the data needed for semantic judgment; keep full results in variables or write them to `JSONL` files, streaming or batch-saving reusable intermediate results to reduce rework cost on failure
