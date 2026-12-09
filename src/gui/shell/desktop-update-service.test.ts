@@ -87,10 +87,10 @@ describe("DesktopUpdateService", () => {
     const probes: string[] = [];
     const downloads: string[] = [];
     const service = create_service(temporary.path, {
-      fetch: async (url, init) => {
+      fetch: async (url) => {
         if (url === R2_LATEST_RELEASE_URL)
           return json_response(release_payload({ urls: [valid_url, invalid_url], digest: sha256 }));
-        if (new Headers(init?.headers).get("range") === "bytes=0-4194303") {
+        if (!probes.includes(url)) {
           probes.push(url);
           return url === invalid_url ? new Response(invalid) : new Response(null, { status: 503 });
         }

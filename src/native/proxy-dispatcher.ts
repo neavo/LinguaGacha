@@ -5,7 +5,8 @@ type CloseCallback = (error?: Error | null) => void;
 
 /** 每次实际派发重新选路，独占解析等待与全部 Undici 连接池。 */
 export class ProxyDispatcher extends Dispatcher {
-  private readonly direct = new Agent();
+  // Undici v8 默认协商 HTTP/2 且使用静态小流控窗口，跨海大文件会严重降速并将并发压回单连接，显式固定 HTTP/1.1。
+  private readonly direct = new Agent({ allowH2: false });
   private readonly proxies = new Map<string, Dispatcher>();
   private readonly pending = new Set<(error: Error) => void>(); // 关闭只取消解析等待，已交接请求由连接池排空。
   private readonly active = new Set<(error: Error) => void>(); // `Agent.close()` 会移除内部池索引，升级销毁须保留在途控制器。
@@ -166,7 +167,10 @@ export class ProxyDispatcher extends Dispatcher {
     const key = `${route.kind}:${route.uri}`;
     let pool = this.proxies.get(key);
     if (pool === undefined) {
-      pool = route.kind === "socks5" ? new Socks5ProxyAgent(route.uri) : new ProxyAgent(route.uri);
+      pool =
+        route.kind === "socks5"
+          ? new Socks5ProxyAgent(route.uri) // 内部 tls.connect 不宣告 h2 ALPN，天然走 HTTP/1.1。
+          : new ProxyAgent({ uri: route.uri, allowH2: false }); // 同直连池，禁用 HTTP/2 静态小流控窗口。
       this.proxies.set(key, pool);
     }
     return pool;

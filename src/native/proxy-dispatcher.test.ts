@@ -1,4 +1,5 @@
 import { createServer } from "node:http";
+import { createServer as createTcpServer, type AddressInfo } from "node:net";
 import { Agent, Dispatcher, ProxyAgent, Socks5ProxyAgent, fetch, Request } from "undici";
 import { afterEach, expect, it, vi } from "vitest";
 import { ProxyDispatcher } from "./proxy-dispatcher";
@@ -268,4 +269,49 @@ it("代理连接失败保留原因且不尝试后续 DIRECT", async () => {
     (error: unknown) => error,
   );
   expect(error).toMatchObject({ cause: { code: "UND_ERR_SOCKET" } });
+});
+
+it("直连与 HTTP 代理的 TLS 握手只宣告 HTTP/1.1，不协商 HTTP/2", async () => {
+  const alpn_http11 = Buffer.from("\x08http/1.1", "ascii");
+  const alpn_h2 = Buffer.from("\x02h2", "ascii");
+  const capture_client_hello = async (connect_tunnel: boolean): Promise<Buffer> => {
+    const hello = Promise.withResolvers<Buffer>();
+    const server = createTcpServer((socket) => {
+      let buffered = Buffer.alloc(0);
+      let tunneled = !connect_tunnel;
+      socket.on("data", (chunk) => {
+        const data = Buffer.from(chunk);
+        if (tunneled) {
+          hello.resolve(data);
+          socket.destroy();
+          return;
+        }
+        buffered = Buffer.concat([buffered, data]);
+        const header_end = buffered.indexOf("\r\n\r\n");
+        if (header_end === -1) return;
+        tunneled = true;
+        socket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+        const trailing = buffered.subarray(header_end + 4);
+        if (trailing.byteLength > 0) {
+          hello.resolve(trailing);
+          socket.destroy();
+        }
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    cleanups.push(() => new Promise<void>((resolve) => server.close(() => resolve())));
+    const { port } = server.address() as AddressInfo;
+    const transport = dispatcher(async () =>
+      connect_tunnel ? `PROXY 127.0.0.1:${port}` : "DIRECT",
+    );
+    const target = connect_tunnel ? "https://remote.invalid/" : `https://127.0.0.1:${port}/`;
+    await fetch(target, { dispatcher: transport }).catch(() => undefined);
+    return await hello.promise;
+  };
+
+  for (const connect_tunnel of [false, true]) {
+    const hello_bytes = await capture_client_hello(connect_tunnel);
+    expect(hello_bytes.includes(alpn_http11)).toBe(true);
+    expect(hello_bytes.includes(alpn_h2)).toBe(false);
+  }
 });
