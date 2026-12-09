@@ -111,7 +111,7 @@ Markdown 与 YAML 使用文本或元数据检查，项目格式化脚本不处�
 - 已运行 `npm run build` 时，使用其内置 TypeScript 检查结果。
 - `npm run typecheck` 使用 `tsrs`，通过 `-b` 检查 renderer、node 和 test 三个项目，并复用各自的增量缓存。显式关闭 `--fast`，保持默认检查行为。声明契约测试使用同一编译器。
 - 升级 `tsrs` 时，对照其对应 TypeScript 版本的全量诊断，并验证增量检查、声明契约测试和构建。
-- `tsrs` 当前提供 Windows x64 命令行包，尚不支持 Windows `--watch` 和项目本地编辑器 SDK。编辑器继续使用其现有 TypeScript 服务。
+- `tsrs` 尚不支持 Windows `--watch` 和项目本地编辑器 SDK，编辑器继续使用其现有 TypeScript 服务。
 - lint 包含前端 `react/only-export-components` 检查。
 - `npm run check` 覆盖分层、迁移、错误、文案和样式边界。它沿 renderer 的运行时导入检查 TypeBox 隔离。
 - 格式修复使用 `npm run format -- <文件路径...>`，随后复查。

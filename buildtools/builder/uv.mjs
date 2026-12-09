@@ -8,27 +8,27 @@ import { ensure_cached_archive } from "./archive-cache.mjs";
 const UV_TARGETS = Object.freeze({
   "darwin-arm64": {
     name: "uv-aarch64-apple-darwin.tar.gz",
-    archive: "d905e1a64548255c3ed1235fc933e5f7d0d5b7351d2b458c715d47577fe1412c",
+    archive: "9e859ab62a9ad9a37ad8f33bb6982fd1529f1d6cd166355b77eb30fec703a5e5",
   },
   "darwin-x64": {
     name: "uv-x86_64-apple-darwin.tar.gz",
-    archive: "ed4e96c5b2c69dc1d3f0866ad5e3b659eeb6bd3e0f2dcf60b7c7d8fa39e77e72",
+    archive: "3d03adbdd9f943190a6cc21042396d084f5389a2f2fdeea947616ed8f39d90f5",
   },
   "linux-arm64": {
     name: "uv-aarch64-unknown-linux-gnu.tar.gz",
-    archive: "33566e9a9736a658745e843cae59e9d749c46b370ec1a96394a1bbae4cfc64bc",
+    archive: "0fde2c32458c8679c6abfd391a99a3c313527d777859ac2331aa9882bff0aa9e",
   },
   "linux-x64": {
     name: "uv-x86_64-unknown-linux-gnu.tar.gz",
-    archive: "0bc2e0afabc7791518b20545e54bc5dec8c401b4063ce4b5060133a73210f8ee",
+    archive: "f5721ccf97321af0b405ca7d615a830a332848e3dfb293bcd93e95c829ab37a9",
   },
   "win32-arm64": {
     name: "uv-aarch64-pc-windows-msvc.zip",
-    archive: "7c824762c7e6b38f30b3284876b58aa891373e67b759f9b70e0dfc2b4d2e2765",
+    archive: "c01879cbb34ff21add63abe9a3ff44ce164eebf630b559b9a0fc3776604a86b9",
   },
   "win32-x64": {
     name: "uv-x86_64-pc-windows-msvc.zip",
-    archive: "12c4aa5774d2924cbc8b9b7a6b351951f9dfc5d7f11995742ed558434114bd1d",
+    archive: "b656d0fee47bfac6d2656743c74131b248aaadcfa7359fa0b0c05b07d8ed576a",
   },
 });
 
@@ -56,18 +56,13 @@ export async function deploy_uv({ root, binDirectory, platform, arch }) {
     return;
   }
   const archiveEntry = pin.name.replace(".tar.gz", "/uv");
-  let extracted = false;
   await extract(
     {
       file,
       cwd: binDirectory,
       strip: 1,
-      strict: true,
-      onReadEntry: () => {
-        extracted = true;
-      },
+      strict: true, // tar v8 严格模式在目标条目缺失时直接抛错
     },
     [archiveEntry],
   );
-  if (!extracted) throw new Error(`Missing uv entry in archive: ${archiveEntry}`);
 }
