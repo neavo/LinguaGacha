@@ -14,21 +14,21 @@ import { readFileSync } from "node:fs";
 const math = createMathPlugin({ singleDollarTextMath: true });
 
 const layout = readFileSync(new URL("./print.css", import.meta.url), "utf8");
-let styles;
+const MATH_CLASSES = new Set(["math-inline", "math-display", "language-math"]); // 与 rehype-katex 触发类名一致
+let katexCss;
 
-/** 宿主禁止外部资源，KaTeX 字体与样式按进程内联一次。 */
-function print_styles() {
-  if (styles !== undefined) return styles;
+/** 宿主禁止外部资源，仅在包含公式时按进程懒加载并内联一次 KaTeX 字体与样式。 */
+function katex_styles() {
+  if (katexCss !== undefined) return katexCss;
   const css = new URL("./katex.min.css", import.meta.resolve("katex"));
-  const embedded = readFileSync(css, "utf8").replace(
+  katexCss = readFileSync(css, "utf8").replace(
     /src:url\((fonts\/[^)]+\.woff2)\) format\("woff2"\)[^;}]*;?/gu,
     (_declaration, name) => {
       const data = readFileSync(new URL(name, css)).toString("base64");
       return `src:url(data:font/woff2;base64,${data}) format("woff2");`;
     },
   );
-  styles = `${embedded}\n${layout}`;
-  return styles;
+  return katexCss;
 }
 
 /** 解析引用并核对原稿摘要。区域边界在 MuPDF 渲染时统一检查。 */
@@ -51,6 +51,7 @@ function read_image_reference(value, digest) {
 function pdf_markdown(markdown, digest, prefix) {
   const images = new Map();
   let heading = 0; // 沿用页内标题序号锚点，注释标题不占用正文序号。
+  let hasMath = false;
   const processor = unified()
     .use(remarkParse)
     .use(cjk.remarkPluginsBefore)
@@ -67,6 +68,12 @@ function pdf_markdown(markdown, digest, prefix) {
     })
     .use(() => (tree) => {
       visit(tree, "element", (node) => {
+        if (
+          !hasMath &&
+          Array.isArray(node.properties.className) &&
+          node.properties.className.some((name) => MATH_CLASSES.has(String(name)))
+        )
+          hasMath = true;
         if (/^h[1-6]$/u.test(node.tagName) && node.properties.id !== "footnote-label")
           node.properties.id = `${prefix}heading-${++heading}`;
         if (node.properties.id === "footnote-label") node.properties.id = `${prefix}footnote-label`;
@@ -145,7 +152,7 @@ function pdf_markdown(markdown, digest, prefix) {
       `Invalid PDF formula at ${failure.line ?? "?"}:${failure.column ?? "?"}: ${failure.reason}`,
       { cause: failure },
     );
-  return { html: String(result), images };
+  return { html: String(result), images, hasMath };
 }
 
 /** 独立编译本页正文和引用，空译稿可接管原页而不生成正文。 */
@@ -167,9 +174,11 @@ export function render_pdf_translation(pages, digest) {
   return pages.map((page) => render_pdf_page_translation(page, digest));
 }
 
-/** 正文按原稿可见尺寸打印；宿主提供正文字体，KaTeX 样式随正文内联。 */
+/** 正文按原稿可见尺寸打印；宿主提供正文字体，仅含公式时内联 KaTeX 样式。 */
 export function render_pdf_html(args) {
   const source_html = args.rendered.map((entry) => entry.html).join("\n");
+  const hasMath = args.rendered.some((entry) => entry.hasMath);
+  const styles = hasMath ? `${katex_styles()}\n${layout}` : layout;
   const images = new Map(args.rendered.flatMap((entry) => [...entry.images]));
   const image_data = new Map();
   for (const [reference, region] of images) {
@@ -181,5 +190,5 @@ export function render_pdf_html(args) {
     const data = image_data.get(reference);
     return data === undefined ? attribute : `src="${data}"`;
   });
-  return `<!doctype html><html><head><meta charset="utf-8"><title>${escapeText(args.title)}</title><style>${print_styles()}\n@page { size:${args.size.width}pt ${args.size.height}pt; } body { --pdf-page-height:${args.size.height}pt; }</style></head><body class="pdf-document">${html}</body></html>`;
+  return `<!doctype html><html><head><meta charset="utf-8"><title>${escapeText(args.title)}</title><style>${styles}\n@page { size:${args.size.width}pt ${args.size.height}pt; } body { --pdf-page-height:${args.size.height}pt; }</style></head><body class="pdf-document">${html}</body></html>`;
 }

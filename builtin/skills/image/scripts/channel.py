@@ -3,10 +3,12 @@
 # 帧格式与长度上限变更须同步到本包的 `channel.mjs`，以及另一技能的 Python 和 JS 两端。
 import json
 import math
+import queue
 import struct
 import sys
 import threading
 from concurrent.futures import Future
+
 import numpy as np
 
 HEADER_MAX = 64 * 1024  # JSON 帧头上限。
@@ -14,13 +16,14 @@ PAYLOAD_MAX = 64 * 1024 * 1024  # 单次张量载荷上限。
 
 
 class Channel:
-    """与 Node 之间的请求通道。读线程按编号结算应答，对端退出或帧损坏时所有等待者失败。"""
+    """与 Node 之间的请求通道。读线程分流作业命令与推理应答，对端退出或帧损坏时所有等待者失败。"""
 
     def __init__(self):
         """标准流只属于本通道，多线程写入共用一把锁。"""
         self.input, self.output = sys.stdin.buffer, sys.stdout.buffer
         self.lock = threading.Lock()
-        self.pending, self.next = {}, 0
+        self.pending, self.next = {}, 0  # 在途推理 Future 映射与递增请求编号。
+        self.commands = queue.Queue()  # 读线程解出的作业命令队列，EOF 投递 None。
 
     def read_exact(self, size):
         """截断帧直接失败，不能把不完整载荷交给模型。"""
@@ -54,11 +57,21 @@ class Channel:
             self.output.write(payload)
             self.output.flush()
 
+    def next_command(self):
+        """读取下一条作业命令；对端正常关闭返回 None，异常断开则原样抛出。"""
+        item = self.commands.get()
+        if isinstance(item, BaseException):
+            raise item
+        return item
+
     def listen(self):
-        """读线程。应答编号必须对应在途请求，否则视为协议错误。"""
+        """读线程。作业命令投入命令队列，推理应答按编号结算 Future。"""
         try:
             while True:
                 header, payload = self.read()
+                if "command" in header:
+                    self.commands.put((header, payload))
+                    continue
                 with self.lock:
                     future = self.pending.pop(header.get("id"), None)
                 if future is None:
@@ -68,6 +81,7 @@ class Channel:
                 else:
                     future.set_result((header, payload))
         except BaseException as error:  # noqa: BLE001 读线程退出原因转交所有等待者。
+            self.commands.put(None if isinstance(error, EOFError) else error)
             with self.lock:
                 pending, self.pending = list(self.pending.values()), {}
             for future in pending:

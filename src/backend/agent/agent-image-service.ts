@@ -16,7 +16,7 @@ export const AGENT_IMAGE_POLICY = Object.freeze({
   maxEdge: AGENT_IMAGE_DEFAULT_MAX_EDGE,
   maxPixels: 32_000_000,
   maxBytes: 3 * 1024 * 1024,
-  quality: 0.85,
+  quality: 0.75,
 });
 const IMAGE_CACHE_BYTES = 32 * 1024 * 1024;
 

@@ -6,7 +6,7 @@
 
 先确认区域间的阅读顺序与关联再拼接。不同页面的裁剪保持一致比例，并保留来源页与坐标记录；大量区域拼成一张图会挤压小字像素，按连贯内容分组。
 
-以下示例纵向组合两张已裁剪图片并保留间隔，总画布超过本次看图尺寸时优先缩小调查范围：
+以下示例纵向组合两张已裁剪图片并保留间隔，默认以 `ws.emitImage` 标准尺寸发送；仅当拼接后总画布较大且小字密集时，才按需显式传入更高的 `maxEdge`（总画布过大时优先缩小调查范围）：
 
 ```js
 import { readFile, writeFile } from 'node:fs/promises';
@@ -41,7 +41,7 @@ try {
 } finally {
   for (const image of images) image.destroy();
 }
-await ws.emitImage('work/joined.png', { maxEdge: 3840 });
+await ws.emitImage('work/joined.png');
 ```
 
 ## 区域标注与中文文字
@@ -109,5 +109,5 @@ try {
 } finally {
   image.destroy();
 }
-await ws.emitImage('work/annotated.png', { maxEdge: 3840 });
+await ws.emitImage('work/annotated.png');
 ```

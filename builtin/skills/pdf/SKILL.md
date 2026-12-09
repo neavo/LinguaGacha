@@ -60,7 +60,7 @@ console.log(packed); // { output_path, pages, digest, ... }
 
 正式 PDF 通用包在 `sources/<file_path>/` 展开，底稿位于 `sources/<file_path>/source.pdf`，文档摘要位于 `pdf.json` 的 `digest`。`items.json` 按原稿页序每页占 1 条（`row_number === page - 1`；`page` 为 1 基原稿页码，MuPDF 页索引为 0 基）。
 
-- 源记录中出现的 `[PAGE N - NO TEXT]`、`[PAGE N - DUPLICATED PAGE]` 均为防冲突占位标识，**译稿 `dst` 只写实际 Markdown 正文，不翻译也不复制这类标识**。
+- 源记录中的 `[PAGE N - NO TEXT]`、`[PAGE N - DUPLICATED PAGE]` 均为防冲突占位标识，**译稿 `dst` 只写实际 Markdown 正文，不翻译也不复制这类标识**。
 - 原稿页与输出页独立：内容归属与覆盖统计按原稿页追踪；排版问题按输出页定位，输出页数与页码会随译稿排版变化。
 
 页面四态处置与写回规则：
@@ -73,7 +73,7 @@ console.log(packed); // { output_path, pages, digest, ... }
 |省略原页|修改包内 `items.json` 该页 `omit: true` 并重打包替换，同时条目设为 `EXCLUDED`|不输出该页，结束连续排版|
 
 - **跨页内容归属**：跨页段落、表格或图注可整体归入其中一页，其余被接管页提交 `dst: ""` 与 `status: "PROCESSED"`；调整跨页归属时同批提交全部受影响条目，确保无遗漏、无重复。
-- **修改包内私有配置**：调整 `omit`、`background` 或 `notes` 时，将 `sources/<file_path>/` 复制到 `work/` 新目录修改 `items.json`（保持 `message` 与数组顺序不变），调用 `@lg/generic` 的 `pack()` 重打包，再按 `project-operation` 的 `files.replaces`（`inheritance_mode: "inherit"`）就地替换，已有译文自动继承。
+- **修改包内私有配置**：调整 `omit`、`background` 或 `notes` 时，尽量汇总同阶段确认的变更后一次性重打包替换。将 `sources/<file_path>/` 复制到 `work/` 新目录修改 `items.json`（保持 `message` 与数组顺序不变），调用 `@lg/generic` 的 `pack()` 重打包，再按 `project-operation` 的 `files.replaces`（`inheritance_mode: "inherit"`）就地替换，已有译文自动继承。
 
 ## 分组与视觉翻译
 
@@ -83,37 +83,46 @@ console.log(packed); // { output_path, pages, digest, ... }
 
 ## 阅读原页与裁剪
 
-用 `pdf.renderPage(source, { page, scale, region? })` 渲染整页或区域，再用 `ws.emitImage` 查看。区域坐标以旋转后页面左上角为原点，按 `scale = 1` 计量，`region.page` 须与 `page` 一致。
+按页数选择渲染入口，再通过 `ws.emitImage` 查看（区域坐标以旋转后页面左上角为原点，按 `scale = 1` 计量，`region.page` 须与 `page` 一致）：
+
+- **多页整页概览**：使用 `pdf.renderPages(source, requests)` 批量渲染，再用 `Promise.all` 并发调用 `ws.emitImage` 发送同批图片。
+- **单页或局部裁剪**：使用 `pdf.renderPage(source, { page, scale, region? })` 渲染，默认长边按 `1920` 计算 `scale` 并以默认 `ws.emitImage` 发送。
+- **高分辨率按需升级**：仅当极宽多区拼接或超密整页大图在默认尺寸下仍辨认不清细节时，才显式调高 `maxEdge`（按相同 `maxEdge` 渲染与发送；放大不恢复原稿缺失细节）。
 
 ```js
 import { writeFile } from 'node:fs/promises';
 const pdf = await import(new URL('scripts/pdf.mjs', base_url).href);
 const source = 'sources/book.pdf.generic/source.pdf';
 
-// 整页概览
+// 多页整页概览：批量渲染并并发看图
 const info = await pdf.inspect(source);
-const page1 = info.pages[0];
-await writeFile(
-  'work/page-1.png',
-  await pdf.renderPage(source, { page: 1, scale: 1920 / Math.max(page1.width, page1.height) }),
+const batch = info.pages.slice(0, 5);
+const images = await pdf.renderPages(
+  source,
+  batch.map((page) => ({ page: page.page, scale: 1920 / Math.max(page.width, page.height) })),
 );
-await ws.emitImage('work/page-1.png');
+const files = await Promise.all(
+  batch.map(async (page, index) => {
+    const file = `work/page-${page.page}.png`;
+    await writeFile(file, images[index]);
+    return file;
+  }),
+);
+await Promise.all(files.map((file) => ws.emitImage(file)));
 
-// 局部裁剪（保留完整表格行、图例和图注）
+// 局部裁剪：保留完整表格行、图例和图注，默认使用 1920 上限
 const region = { page: 1, x: 40, y: 80, width: 400, height: 240 };
-const maxEdge = 3840;
 await writeFile(
   'work/detail.png',
   await pdf.renderPage(source, {
     page: region.page,
     region,
-    scale: maxEdge / Math.max(region.width, region.height),
+    scale: 1920 / Math.max(region.width, region.height),
   }),
 );
-await ws.emitImage('work/detail.png', { maxEdge });
+await ws.emitImage('work/detail.png');
 ```
 
-- 整页概览用默认看图尺寸；密集小字优先裁剪，再按相同 `maxEdge` 渲染与发送（按工具实际返回尺寸判断有效细节，放大不恢复原稿缺失细节）。
 - 需要提取字体、坐标等底层结构时，直接 `import * as mupdf from 'mupdf'`，同一脚本内复用原稿字节，并用 `try/finally` 释放 `page`、结构化文本与 `document`。
 - 需要拼接多个区域或在图片上标注中文时，读取 [区域拼接与标注](references/image-tools.md)。
 
@@ -142,7 +151,7 @@ await ws.emitImage('work/detail.png', { maxEdge });
 预览检查与正式交付共用源包自带的 `writeback.mjs`，输入来自本次 `generateFiles()` 返回的 `<writeback.input_path>/<file_path>/items.json`：
 
 ```js
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir } from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { generateFiles } from '@lg/project';
@@ -160,21 +169,8 @@ const result = await build({
   itemsPath: path.join(generated.writeback.input_path, asset, 'items.json'),
   output,
 });
-if (result.path === null) {
-  console.log({ output_path: null, output_pages: 0 });
-} else {
-  const info = await pdf.inspect(result.path);
-  console.log({ output_path: result.path, output_pages: info.pages.length });
-  const page = info.pages[0];
-  await writeFile(
-    'work/preview/page-1.png',
-    await pdf.renderPage(result.path, {
-      page: 1,
-      scale: 1920 / Math.max(page.width, page.height),
-    }),
-  );
-  await ws.emitImage('work/preview/page-1.png');
-}
+const output_pages = result.path === null ? 0 : (await pdf.inspect(result.path)).pages.length;
+console.log({ output_path: result.path, output_pages });
 ```
 
 - `output` 所在目录须先创建，文件本身须尚未存在（防止覆盖既有产物）。
@@ -183,7 +179,7 @@ if (result.path === null) {
 
 ## 视觉复核与常见问题
 
-审校、排版微调或最终交付核验时，按工具图片额度分批渲染输出页并结合 `ws.emitImage` 核对阅读顺序与版式：
+审校、排版微调或最终交付核验时，按「阅读原页与裁剪」的方式分批调用 `pdf.renderPages` 渲染输出页并用 `Promise.all` 并发 `ws.emitImage` 核对阅读顺序与版式：
 
 |观察到的问题|处理动作|
 |---|---|

@@ -13,6 +13,7 @@ import {
   select_image_regions,
 } from "@lg/image";
 import { pixels } from "./inference.mjs";
+
 /** 局部排版变更整册发布，中途失败保留旧清单。 */
 function save_book(root, book) {
   const file = path.join(root, IMAGE_STATE_MEMBER);
@@ -25,7 +26,7 @@ function save_book(root, book) {
   }
 }
 
-/** 整册共享识别会话。选字前只生成原稿、候选区域和预览。 */
+/** 整册共享识别会话。选字前只生成原稿与候选区域。 */
 export async function scan(sources, directory, device = "gpu") {
   if (sources.length === 0) throw new Error("At least one source image is required");
   const target = path.resolve(directory);
@@ -54,10 +55,7 @@ export async function scan(sources, directory, device = "gpu") {
     renameSync(stage, target);
     return {
       directory: target,
-      pages: scanned.pages.map((page) => ({
-        ...page,
-        preview: path.join(target, "diagnostics", path.basename(page.preview)),
-      })),
+      pages: scanned.pages,
     };
   } finally {
     await rm(stage, { recursive: true, force: true });

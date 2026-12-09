@@ -74,8 +74,10 @@ it("真实 Chromium 保持排版、像素门禁和取消回收", async () => {
           let rejectNextCapture=false;
           let layouts;
           let createdWindows=0;
+          let activeContents=null;
           app.on('web-contents-created',(_event,contents)=>{
             createdWindows++;
+            activeContents=contents;
             const send=contents.debugger.sendCommand.bind(contents.debugger);
             contents.debugger.sendCommand=async (...args)=>{
               const result=await send(...args);
@@ -127,7 +129,7 @@ it("真实 Chromium 保持排版、像素门禁和取消回收", async () => {
             const report=${JSON.stringify(report)};
             if(report) await fs.writeFile(report+'/sample-'+index+'.png', crop_paint(sampleResult, paint));
           }
-          // 多页合批共用单窗口，且跨页同名 regionId 互不干扰。
+          // 多批与多页共用同一个常驻热窗口，且跨页同名 regionId 互不干扰。
           const windowsBeforeBatch = createdWindows;
           const multiPage = await host({
             kind:'render_image_text',
@@ -136,7 +138,8 @@ it("真实 Chromium 保持排版、像素门禁和取消回收", async () => {
               [region('horizontal-tb','第二页')],
             ],
           });
-          assert.equal(createdWindows - windowsBeforeBatch, 1, 'Multi-page batch should reuse one window');
+          assert.equal(createdWindows, windowsBeforeBatch, 'Subsequent batches should reuse the persistent window');
+          assert.equal(createdWindows, 1);
           assert.equal(multiPage.sheets.length, 1);
           assert.equal(multiPage.pages.length, 2);
           assert(multiPage.pages.every(page => page.length === 1 && page[0].regionId === 'r1' && page[0].sheet === 0));
@@ -243,7 +246,8 @@ it("真实 Chromium 保持排版、像素门禁和取消回收", async () => {
             await fs.writeFile(report+'/vertical-narrow-marks.png', crop_paint(adjustedResult, combined));
           }
 
-          assert.equal(BrowserWindow.getAllWindows().length,0);
+          assert.equal(BrowserWindow.getAllWindows().length, 1);
+          assert.equal(createdWindows, 1);
           rejectNextCapture=true;
           const adjacent = {
             kind:'render_image_text',
@@ -264,18 +268,19 @@ it("真实 Chromium 保持排版、像素门禁和取消回收", async () => {
           const queued=host(single('horizontal-tb','B'),queuedController.signal);queuedController.abort(reason);
           await assert.rejects(queued,e=>e===reason);assert.equal(activeDone,false);await active;
           const controller=new AbortController();const stopped=new Error('active cancellation');
-          app.once('web-contents-created',(_event,contents)=>{
-            const execute=contents.executeJavaScript.bind(contents);
-            contents.executeJavaScript=(...args)=>{
-              const result=execute(...args);
-              if(args[0].startsWith('ImageTextRenderer.prepare_batch'))setImmediate(()=>controller.abort(stopped));
-              return result;
-            };
-          });
+          const execute=activeContents.executeJavaScript.bind(activeContents);
+          activeContents.executeJavaScript=(...args)=>{
+            const result=execute(...args);
+            if(args[0].startsWith('ImageTextRenderer.prepare_batch'))setImmediate(()=>controller.abort(stopped));
+            return result;
+          };
           await assert.rejects(host(single('horizontal-tb','C'),controller.signal),e=>e===stopped);
           assert.equal(BrowserWindow.getAllWindows().length,0);
           await host(single('horizontal-tb','A'));
+          assert.equal(createdWindows, 2);
+          assert.equal(BrowserWindow.getAllWindows().length, 1);
           await host.dispose();
+          assert.equal(BrowserWindow.getAllWindows().length, 0);
           await assert.rejects(host(single('horizontal-tb','A')));
           console.log('IMAGE_TEXT_HOST_OK');app.exit(0);
         } catch(error) {console.error(error);await host.dispose();app.exit(1)}

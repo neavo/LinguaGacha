@@ -316,13 +316,21 @@ def render(job, directory):
     complete = False
     try:
         previous = np.zeros(BARS)
+        # 仅复原频谱竖条及其抗锯齿圆帽覆盖的脏矩形，避免每帧整幅拷贝 1080p 画布。
+        half_max = math.ceil((BAR_MIN + BAR_RANGE) / 2) + BAR_WIDTH
+        roi_x0 = max(0, BAR_LEFT - BAR_WIDTH)
+        roi_x1 = min(WIDTH, BAR_LEFT + (BARS - 1) * BAR_GAP + BAR_WIDTH * 2)
+        roi_y0 = max(0, BAR_CENTER - half_max)
+        roi_y1 = min(HEIGHT, BAR_CENTER + half_max)
+        roi_base = base[roi_y0:roi_y1, roi_x0:roi_x1].copy()
+        canvas = base.copy()
         for values, count in spectra(ffmpeg, audio):
             value = level(values, reference)
             # 按真实帧间隔做指数平滑，上升快、下降慢。
             tau = np.where(value > previous, RISE, FALL)
             previous += (1 - np.exp(-(count / RATE) / tau)) * (value - previous)
             previous[previous < SILENCE] = 0
-            canvas = base.copy()
+            canvas[roi_y0:roi_y1, roi_x0:roi_x1] = roi_base
             for index, value in enumerate(previous):
                 x = BAR_LEFT + BAR_WIDTH // 2 + index * BAR_GAP
                 # 圆头线帽在两端各伸出半个线宽，端点内收后总高才是 BAR_MIN + BAR_RANGE × 强度。
@@ -331,7 +339,7 @@ def render(job, directory):
                 cv2.line(
                     canvas, (x, top), (x, bottom), BAR_COLOUR, BAR_WIDTH, cv2.LINE_AA
                 )
-            encoder.child.stdin.write(canvas.tobytes())
+            encoder.child.stdin.write(canvas.data)
         encoder.child.stdin.close()
         complete = True
     finally:

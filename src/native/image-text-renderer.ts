@@ -167,3 +167,9 @@ export function mount_sheet(sheetIndex: number): void {
 
   document.body.replaceChildren(root);
 }
+
+/** 批完成后清空 DOM 与当批图集闭包，避免常驻窗口持续持有大对象引用。 */
+export function clear_batch(): void {
+  mountedSheets = [];
+  document.body.replaceChildren();
+}

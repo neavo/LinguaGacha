@@ -36,10 +36,16 @@ export async function inspect(source) {
   return read_pdf_document(await readFile(source));
 }
 
-/** 使用原稿的一基页码和旋转后坐标输出 PNG。 */
+/** 使用原稿的一基页码和旋转后坐标输出单页 PNG。 */
 export async function renderPage(source, request) {
   const { render_pdf_page } = await import("./document.mjs");
   return render_pdf_page(await readFile(source), request);
+}
+
+/** 读取并解析一次原稿，批量输出多页或裁剪区域 PNG。 */
+export async function renderPages(source, requests) {
+  const { render_pdf_pages } = await import("./document.mjs");
+  return render_pdf_pages(await readFile(source), requests);
 }
 
 /** 读取一次原稿，封包和提取共用这份字节。 */

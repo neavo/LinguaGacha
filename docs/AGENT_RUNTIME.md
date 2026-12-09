@@ -263,7 +263,7 @@ SDK 与应用共用实现和数据字段，防止规则与机器契约分叉。�
 
 - 用户指定的图片批次构成一个 `.image` 资产。
 - 用户顺序优先，目录来源按原始相对路径的自然顺序排列。
-- 扫描与消字分别批量运行，各自跨页复用 Worker。选区和视觉复核由图片格式技能定义。 [图片格式技能](../builtin/skills/image/SKILL.md)
+- 扫描与消字在同一脚本内复用常驻推理会话。选区和视觉复核由图片格式技能定义。 [图片格式技能](../builtin/skills/image/SKILL.md)
 
 原稿和排版边界见 [BACKEND](BACKEND.md#图片)，共享推理占用遵循 [ARCHITECTURE](ARCHITECTURE.md#占用持续到收尾)。
 
