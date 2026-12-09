@@ -393,8 +393,8 @@ it.each(["回填", "估算", "后台失败", "上下文重建"])("工具等待�
   }
 });
 
-it.each(["同会话延后投递", "收束失败无损降级冷回放"])(
-  "长工具超过 150s 后安全收束：%s",
+it.each(["长工具超时同会话投递", "含图结果立即转交投递", "收束失败降级冷回放保留图片"])(
+  "工具转交经 session/prompt 投递结果：%s",
   async (mode) => {
     vi.useFakeTimers();
     const { client, streams, open } = fixture();
@@ -435,16 +435,13 @@ it.each(["同会话延后投递", "收束失败无损降级冷回放"])(
       await vi.advanceTimersByTimeAsync(50);
       const answer = await first_run;
       expect(answer.stopReason).toBe("toolUse");
-      await vi.advanceTimersByTimeAsync(150_000);
-      const ack = (await call_reply) as { content: { text: string }[]; isError: boolean };
-      expect(ack.isError).toBe(false);
-      expect(ack.content[0]?.text).toContain("TOOL_PENDING");
-      if (mode === "同会话延后投递") {
-        first_prompt.resolve({ result: { stopReason: "end_turn" } });
-      } else {
-        first_prompt.reject(new Error("handoff settle failed"));
+      if (mode !== "含图结果立即转交投递") {
+        await vi.advanceTimersByTimeAsync(150_000);
+        if (mode === "长工具超时同会话投递")
+          first_prompt.resolve({ result: { stopReason: "end_turn" } });
+        else first_prompt.reject(new Error("handoff settle failed"));
+        await vi.advanceTimersByTimeAsync(0);
       }
-      await vi.advanceTimersByTimeAsync(0);
       messages.push(answer, {
         role: "toolResult",
         toolCallId: "slow-1",
@@ -453,13 +450,29 @@ it.each(["同会话延后投递", "收束失败无损降级冷回放"])(
         isError: false,
         timestamp: 2,
       });
-      const finished = await run_chat(streams, "long-chat", messages);
+      const pending_finished = run_chat(streams, "long-chat", messages);
+      if (mode === "含图结果立即转交投递") {
+        await vi.advanceTimersByTimeAsync(0);
+        first_prompt.resolve({ result: { stopReason: "end_turn" } });
+      }
+      const ack = (await call_reply) as {
+        content: { type: string; text?: string }[];
+        isError: boolean;
+      };
+      expect(ack).toEqual({
+        content: [{ type: "text", text: expect.stringContaining("TOOL_PENDING") }],
+        isError: false,
+      });
+      const finished = await pending_finished;
       expect(finished.stopReason).toBe("stop");
       expect(finished.content.some((b) => b.type === "text" && b.text.includes("ignored"))).toBe(
         false,
       );
       expect(client.prompt).toHaveBeenCalledTimes(2);
-      if (mode === "同会话延后投递") {
+      if (mode === "收束失败降级冷回放保留图片") {
+        expect(open).toHaveBeenCalledTimes(2);
+        expect(client.prompt.mock.lastCall?.[1]).toContainEqual(image);
+      } else {
         expect(open).toHaveBeenCalledTimes(1);
         expect(client.new_session).toHaveBeenCalledTimes(1);
         expect(client.prompt.mock.lastCall?.[1]).toEqual([
@@ -469,8 +482,6 @@ it.each(["同会话延后投递", "收束失败无损降级冷回放"])(
           },
           image,
         ]);
-      } else {
-        expect(open).toHaveBeenCalledTimes(2);
       }
     } finally {
       vi.useRealTimers();
