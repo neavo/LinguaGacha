@@ -16,8 +16,13 @@ import { resolve_prompt_template_language } from "../../../domain/app-language";
 import { AppError } from "../../../shared/error";
 import { format_i18n_message, type LocaleKey } from "../../../shared/i18n";
 import { normalize_language_code } from "../../../domain/language";
+import type { DedicatedTranslationProvider } from "../../../domain/model";
 import type { TranslationRequestItem, TranslationPromptMode } from "./translation-item";
 import { format_glossary_entry, type GlossaryEntry } from "../../../shared/quality/glossary";
+import {
+  build_dedicated_translation_log_preview,
+  build_dedicated_translation_prompt,
+} from "./dedicated-translation-prompt";
 
 /**
  * 模型输入说明只有中英两套模板语言，与提示词模板同处后端，不进入多语言界面词典。
@@ -108,7 +113,7 @@ export class PromptBuilder {
     const console_log = [
       this.build_context(precedings, "preceding_context"),
       this.build_context(followings, "following_context"),
-      this.build_glossary(" -> "),
+      this.build_glossary(),
       this.build_control_characters_samples(samples),
     ].filter((section) => section !== "");
     return {
@@ -123,24 +128,31 @@ export class PromptBuilder {
     };
   }
 
-  /** 构建 SakuraLLM 批量正文使用的纯文本提示词。 */
-  public generate_prompt_sakura(src: string): PromptBuildResult {
-    const messages: LLMTextMessage[] = [
-      {
-        role: "system",
-        content:
-          "你是一个轻小说翻译模型，可以流畅通顺地以日本轻小说的风格将日文翻译成简体中文，并联系上下文正确使用人称代词，不擅自添加原文中没有的代词。",
-      },
-    ];
-    const console_log: string[] = [];
-    let content = `将下面的日文文本翻译成中文：\n${src}`;
-    const glossary = this.build_glossary("->", false);
-    if (glossary !== "") {
-      content = `根据以下术语表（可以为空）：\n${glossary}\n将下面的日文文本根据对应关系和备注翻译成中文：\n${src}`;
-      console_log.push(glossary);
-    }
-    messages.push({ role: "user", content });
-    return { messages, console_log };
+  /** 构建专用翻译模型批量正文使用的纯文本中文提示词。 */
+  public generate_dedicated_prompt(
+    provider: DedicatedTranslationProvider,
+    items: readonly TranslationRequestItem[],
+    samples: readonly string[] = [],
+  ): PromptBuildResult {
+    const languages = this.resolve_chinese_languages();
+    return build_dedicated_translation_prompt(provider, {
+      src: items.map((item) => item.text_src).join("\n"),
+      item_count: items.length,
+      source_language: languages.source_language,
+      target_language: languages.target_language,
+      glossary: this.activated_glossary_entries,
+      samples,
+    });
+  }
+
+  /** 生成专用翻译模型在任务启动日志中展示的主指令摘要。 */
+  public build_dedicated_log_preview(provider: DedicatedTranslationProvider): string {
+    const languages = this.resolve_chinese_languages();
+    return build_dedicated_translation_log_preview(
+      provider,
+      languages.source_language,
+      languages.target_language,
+    );
   }
 
   /**
@@ -194,16 +206,9 @@ export class PromptBuilder {
   /**
    * runner 已按原始输入激活术语；这里仅保持顺序并格式化提示词。
    */
-  private build_glossary(separator: string, include_header = true): string {
-    const result = this.activated_glossary_entries.map((entry) =>
-      format_glossary_entry(entry).replace(" -> ", separator),
-    );
-    if (result.length === 0) {
-      return "";
-    }
-    return include_header
-      ? `${this.text("glossary_header")}\n${result.join("\n")}`
-      : result.join("\n");
+  private build_glossary(): string {
+    const result = this.activated_glossary_entries.map((entry) => format_glossary_entry(entry));
+    return result.length === 0 ? "" : `${this.text("glossary_header")}\n${result.join("\n")}`;
   }
 
   /**
@@ -247,6 +252,33 @@ export class PromptBuilder {
     return format_i18n_message(locale, key);
   }
 
+  /** 校验并归一化配置的源/目标语言代码，目标语言不允许为 ALL 或非法值。 */
+  private resolve_language_codes() {
+    const source_code = normalize_language_code(this.config.source_language);
+    const target_code = normalize_language_code(this.config.target_language);
+    if (target_code === "ALL") {
+      throw new AppError("language.unsupported_all_target_language");
+    }
+    if (target_code === null) {
+      throw new AppError("language.invalid_target_language");
+    }
+    return { source_code, target_code };
+  }
+
+  /**
+   * 专用翻译模型统一使用中文指令，语言全称固定读取简体中文词典。
+   */
+  private resolve_chinese_languages(): { source_language: string; target_language: string } {
+    const { source_code, target_code } = this.resolve_language_codes();
+    return {
+      source_language:
+        source_code === null || source_code === "ALL"
+          ? ""
+          : format_i18n_message("zh-CN", `app.language.${source_code}`),
+      target_language: format_i18n_message("zh-CN", `app.language.${target_code}`),
+    };
+  }
+
   /**
    * 解析提示词语言、源语言占位和目标语言名
    */
@@ -256,14 +288,7 @@ export class PromptBuilder {
     target_language: string;
   } {
     const prompt_language = resolve_prompt_template_language(this.config.app_language);
-    const source_code = normalize_language_code(this.config.source_language);
-    const target_code = normalize_language_code(this.config.target_language);
-    if (target_code === "ALL") {
-      throw new AppError("language.unsupported_all_target_language");
-    }
-    if (target_code === null) {
-      throw new AppError("language.invalid_target_language");
-    }
+    const { source_code, target_code } = this.resolve_language_codes();
     return {
       prompt_language,
       source_language:

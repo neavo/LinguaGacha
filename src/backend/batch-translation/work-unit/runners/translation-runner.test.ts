@@ -130,7 +130,8 @@ describe("TranslationWorkUnitRunner", () => {
       new AbortController().signal,
     );
     expect(requests).toHaveLength(1);
-    expect(requests[0]?.messages[1]?.content).toMatch(/\n虎鉄$/u);
+    expect(requests[0]?.messages).toHaveLength(1);
+    expect(requests[0]?.messages[0]?.content).toMatch(/\n虎鉄$/u);
     expect(result.output.items).toMatchObject([
       { dst: "「…………」", name_dst: "虎铁", status: "PROCESSED" },
     ]);
@@ -169,8 +170,8 @@ describe("TranslationWorkUnitRunner", () => {
       new AbortController().signal,
     );
     expect(requests).toHaveLength(3);
-    expect(requests[0]?.messages[1]?.content).toMatch(/\n甲\n乙\n丙$/u);
-    expect(requests.slice(1).map((body) => body.messages[1]?.content)).toEqual([
+    expect(requests[0]?.messages[0]?.content).toMatch(/\n甲\n乙\n丙$/u);
+    expect(requests.slice(1).map((body) => body.messages[0]?.content)).toEqual([
       expect.stringMatching(/\n虎鉄$/u),
       expect.stringMatching(/\n美咲$/u),
     ]);
@@ -279,7 +280,7 @@ describe("TranslationWorkUnitRunner", () => {
     );
 
     expect(captured_requests).toHaveLength(1);
-    expect(captured_requests[0]?.messages[1]?.content).toMatch(/\n准备甲\n续行\n乙\n丙$/u);
+    expect(captured_requests[0]?.messages[0]?.content).toMatch(/\n准备甲\n续行\n乙\n丙$/u);
     expect(result.output.items).toMatchObject([
       { id: 1, dst: "<skip>", status: "PROCESSED" },
       { id: 2, dst: "甲译文\n续行", status: "PROCESSED" },
@@ -500,8 +501,8 @@ describe("TranslationWorkUnitRunner", () => {
     expect(read_log_summary(result.logs[0])).toContain("HP -> 生命值");
   });
 
-  it("术语全局关闭时普通与 Sakura 请求都不注入术语", async () => {
-    for (const provider of ["custom", "sakura"]) {
+  it("术语全局关闭时普通与专用翻译模型请求都不注入术语", async () => {
+    for (const provider of ["custom", "sakura", "index-translate", "hy-mt3"]) {
       const captured_requests: LLMRequestBody[] = [];
       const quality = create_quality_payload();
       (quality["quality"] as JsonRecord)["glossary"] = {
@@ -511,7 +512,7 @@ describe("TranslationWorkUnitRunner", () => {
       const runner = new TranslationWorkUnitRunner(
         await create_template_root(),
         create_llm_client(
-          { response_result: provider === "sakura" ? "译文" : '{"id":0,"text":"译文"}' },
+          { response_result: provider === "custom" ? '{"id":0,"text":"译文"}' : "译文" },
           captured_requests,
         ),
       );
@@ -526,7 +527,7 @@ describe("TranslationWorkUnitRunner", () => {
         new AbortController().signal,
       );
 
-      expect(captured_requests[0]?.messages[1]?.content).not.toContain("生命值");
+      expect(captured_requests[0]?.messages.at(-1)?.content).not.toContain("生命值");
     }
   });
 

@@ -164,7 +164,7 @@ it("固定预设采用主用途选中的配置，并重映射全部用途到新�
     },
   );
   const chatgpt = migrated.find((p) => p.id === "chatgpt")!;
-  const sakura = migrated.find((p) => p.id === "sakura")!;
+  const sakura = migrated.find((p) => p.provider === "sakura")!;
   expect(chatgpt).toMatchObject({
     id: "chatgpt",
     provider: "chatgpt",
@@ -174,12 +174,12 @@ it("固定预设采用主用途选中的配置，并重映射全部用途到新�
     models: [{ model_id: "selected-model" }],
   });
   expect(sakura).toMatchObject({
-    id: "sakura",
     provider: "sakura",
-    name: get_provider_display_name(providers.resolve("sakura"), "zh-CN"),
+    name: "局域网翻译",
     protocol: "openai-completions",
     api_url: "http://sakura.lan:8181",
     api_key: "first",
+    models: [{ id: "preset-sakura" }],
   });
   const chatgpt_model_id = chatgpt.models[0]!.id;
   expect(chatgpt_model_id).not.toBe("chatgpt");
@@ -415,10 +415,11 @@ it("同连接下 model_id 冲突时无损分槽，保留独立参数与用途选
   });
 });
 
-it("旧版 translation 在缺少翻译子模型时平滑迁入统一翻译用途并重映射预设模型 UUID", () => {
+it("旧版 translation 在缺少翻译子模型时平滑迁入统一翻译用途，本机通用端点不被误判为专用翻译模型", () => {
   const { providers: migrated, selection } = migrate_legacy(
     [
       { id: "main", api_url: "https://api.openai.com/v1", api_key: "k1" },
+      { id: "local-llm", api_url: "http://127.0.0.1:8000/v1", api_key: "local-key" },
       { id: "preset-sakura", api_url: "http://sakura.lan:8181" },
     ],
     {
@@ -426,7 +427,9 @@ it("旧版 translation 在缺少翻译子模型时平滑迁入统一翻译用途
       translation: "preset-sakura",
     },
   );
-  const sakura = migrated.find((p) => p.id === "sakura")!;
+  const sakura = migrated.find((p) => p.provider === "sakura")!;
+  const local_llm = migrated.find((p) => p.models.some((m) => m.id === "local-llm"))!;
+  expect(local_llm.provider).toBe("custom");
   expect(selection).toMatchObject({
     agent: "main",
     agent_batch_translation: sakura.models[0]!.id,

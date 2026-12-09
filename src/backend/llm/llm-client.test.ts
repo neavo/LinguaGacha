@@ -303,6 +303,40 @@ it("LLMClient 将模型的 agent.max_output_tokens 透传给 Anthropic 自动输
   expect(sent_payload).toHaveProperty("max_tokens", 8192);
 });
 
+it("Index-Translate 仅官方 API 附带专用 User-Agent，且全端点默认关闭思考", async () => {
+  const captured: Array<{ user_agent: string | null; body: Record<string, unknown> }> = [];
+  vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+    const req = new Request(input, init);
+    captured.push({
+      user_agent: req.headers.get("user-agent"),
+      body: (await req.json()) as Record<string, unknown>,
+    });
+    return Response.json({}, { status: 400 });
+  });
+
+  for (const api_url of ["https://index-translate.bilibili.com/v1", "http://127.0.0.1:8000/v1"]) {
+    await client.request(
+      request_body({
+        provider: "index-translate",
+        api_url,
+        model_id: "Index-Translate-35B-A3B",
+        thinking: { level: "DEFAULT" },
+      }),
+      new AbortController().signal,
+    );
+  }
+  expect(captured).toMatchObject([
+    {
+      user_agent: "Index-Translate-Client/1.0",
+      body: { chat_template_kwargs: { enable_thinking: false } },
+    },
+    {
+      user_agent: userAgent,
+      body: { chat_template_kwargs: { enable_thinking: false } },
+    },
+  ]);
+});
+
 /** 默认模型只用来走正式请求入口，各场景只覆盖关心的字段。 */
 function request_body(model: JsonRecord = {}, timeout = 5): LLMRequestBody {
   return {

@@ -8,8 +8,8 @@ import {
   type TranslationRequestItem,
 } from "../translation-item";
 
-/** 多条按实际请求正文的行数对应，单条可直接接收换行变化后的完整译文。 */
-export function decode_sakura(
+/** 专用翻译模型纯文本解码：多条按实际请求正文行数对应，单条接收完整非空译文。 */
+export function decode_plain_text(
   response: string,
   request_items: readonly TranslationRequestItem[],
 ): TranslationDecodedItem[] {

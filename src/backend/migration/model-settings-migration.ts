@@ -11,6 +11,7 @@ import {
   NO_KEY_REQUIRED,
   NO_MODEL_REQUIRED,
   get_provider_display_name,
+  is_dedicated_translation_model,
   normalize_model_selection,
   normalize_provider_config,
   normalize_provider_model_config,
@@ -43,6 +44,7 @@ const LEGACY_DEFAULT_URL: Readonly<Record<string, string>> = {
   "preset-moonshot": "https://api.moonshot.cn/v1",
   "preset-volcengine": "https://ark.cn-beijing.volces.com/api/v3",
   "preset-siliconflow": "https://api.siliconflow.cn/v1",
+  "preset-sakura": "http://127.0.0.1:8080",
   CUSTOM_ANTHROPIC: "https://api.anthropic.com",
   CUSTOM_GOOGLE: "https://generativelanguage.googleapis.com",
   CUSTOM_OPENAI: "https://api.openai.com/v1",
@@ -88,6 +90,7 @@ function official_connection(
     return (
       entry.group === "llm_user" &&
       entry.provider_id !== DEFAULT_CUSTOM_PROVIDER_ID &&
+      !is_dedicated_translation_model({ provider: entry.provider_id }) &&
       url !== undefined &&
       resolve_model_base_url(url, protocol) === base
     );
@@ -175,20 +178,19 @@ function migrate_legacy_record(
     return build_legacy_entry(providers.resolve(record["provider"]), record, id, false);
   }
   const format = read_json_string(record["api_format"]);
-  const fixed =
-    id === "preset-chatgpt" || record["auth_type"] === "oauth"
-      ? providers.get("chatgpt")
-      : id === "preset-sakura" || format === "SakuraLLM"
-        ? providers.get("sakura")
-        : undefined;
-  if (fixed?.group === "llm_preset") {
-    // 固定预设使用目录名称与连接。仅 Sakura 继承用户的部署地址和首个有效密钥。
-    const { name: _name, protocol: _protocol, api_url, api_key, ...settings } = record;
-    if (fixed.provider_id === "sakura") {
-      settings["api_url"] = api_url ?? fixed.urls[fixed.protocol] ?? "";
-      settings["api_key"] = legacy_keys(api_key)[0] ?? fixed.api_key;
+  if (id === "preset-chatgpt" || record["auth_type"] === "oauth") {
+    const fixed = providers.get("chatgpt");
+    if (fixed?.group === "llm_preset") {
+      // 固定账号预设使用目录名称与连接。
+      const {
+        name: _name,
+        protocol: _protocol,
+        api_url: _api_url,
+        api_key: _api_key,
+        ...settings
+      } = record;
+      return build_legacy_entry(fixed, settings, fixed.provider_id, true);
     }
-    return build_legacy_entry(fixed, settings, fixed.provider_id, true);
   }
   const keys = legacy_keys(record["api_key"]);
   const api_url = read_json_string(record["api_url"]);
@@ -203,6 +205,16 @@ function migrate_legacy_record(
     request["extra_body_custom_enable"] !== true &&
     (!url || url === default_url);
   if (is_template && !selected) return;
+
+  if (id === "preset-sakura" || format === "SakuraLLM") {
+    const sakura = providers.get("sakura");
+    if (sakura) {
+      const { protocol: _protocol, ...settings } = record;
+      settings["api_url"] = api_url.trim() || sakura.urls[sakura.protocol] || "";
+      settings["api_key"] = keys[0] ?? sakura.api_key;
+      return build_legacy_entry(sakura, settings, id, true, keys.slice(1));
+    }
+  }
 
   const protocol = LEGACY_PROTOCOL[format] ?? "openai-completions";
   const is_legacy_preset = id.startsWith("preset-");
@@ -280,7 +292,15 @@ function map_legacy_entries_to_providers(
     }
 
     const endpoint = resolve_model_endpoint(entry.api_url, entry.protocol, "", entry.rule.auth);
-    const connection_key = JSON.stringify([endpoint.base_url, entry.api_key, entry.protocol]); // 等价端点 + 密钥 + 协议决定是否合并
+    const dedicated_scope = is_dedicated_translation_model({ provider: entry.rule.provider_id })
+      ? entry.rule.provider_id
+      : "";
+    const connection_key = JSON.stringify([
+      endpoint.base_url,
+      entry.api_key,
+      entry.protocol,
+      dedicated_scope,
+    ]); // 等价端点 + 密钥 + 协议决定是否合并，专用翻译模型不与通用模型混并
     const model: ProviderModelConfig = {
       ...entry.model,
       id: entry.model.id.trim() || new_id(),

@@ -304,6 +304,35 @@ describe("Pi 载荷的产品规则", () => {
       config: { thinkingConfig: { thinkingBudget: 777 }, responseMimeType: "application/json" },
     });
   });
+
+  it("供应商默认请求体在用户扩展之前合入，允许 extra_body 覆写", () => {
+    const request = { default_body: { chat_template_kwargs: { enable_thinking: false } } };
+    expect(
+      apply_request_overrides(
+        create_snapshot({ thinking_level: "DEFAULT" }),
+        { model: "Index-Translate-35B-A3B", messages: [] },
+        { request },
+      ),
+    ).toEqual({
+      model: "Index-Translate-35B-A3B",
+      messages: [],
+      chat_template_kwargs: { enable_thinking: false },
+    });
+    expect(
+      apply_request_overrides(
+        create_snapshot({
+          thinking_level: "DEFAULT",
+          extra_body: { chat_template_kwargs: { enable_thinking: true } },
+        }),
+        { model: "Index-Translate-35B-A3B", messages: [] },
+        { request },
+      ),
+    ).toEqual({
+      model: "Index-Translate-35B-A3B",
+      messages: [],
+      chat_template_kwargs: { enable_thinking: true },
+    });
+  });
 });
 
 /** 构造请求的最小输入，用例只覆盖相关字段。 */

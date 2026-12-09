@@ -1,0 +1,25 @@
+{
+  "provider_id": "hy-mt3",
+  "provider_id_pi": "",
+  "name": "Hy-MT3",
+  "name_zh": "",
+  "order": 1720,
+  "group": "llm_user",
+  "auth": "key",
+  "protocol": "openai-completions",
+  "urls": {
+    "openai-completions": "http://127.0.0.1:8000/v1",
+    "openai-responses": "http://127.0.0.1:8000/v1"
+  },
+  "api_key": "no_key_required",
+  "model_id": "no_model_required",
+  "thinking": {
+    "level": "DEFAULT"
+  },
+  "threshold": {
+    "input_token_limit": 384,
+    "output_token_limit": 1024,
+    "concurrency_limit": 0,
+    "rpm_limit": 0
+  }
+}

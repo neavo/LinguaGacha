@@ -50,5 +50,27 @@
     "request": {
       "supports_reasoning_summary": false
     }
+  },
+  {
+    "match": {
+      "provider": "index-translate",
+      "protocol": "openai-completions"
+    },
+    "request": {
+      "default_body": {
+        "chat_template_kwargs": {
+          "enable_thinking": false
+        }
+      }
+    }
+  },
+  {
+    "match": {
+      "provider": "index-translate",
+      "host": "index-translate.bilibili.com"
+    },
+    "request": {
+      "user_agent": "Index-Translate-Client/1.0"
+    }
   }
 ]

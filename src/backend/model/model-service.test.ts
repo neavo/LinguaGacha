@@ -209,8 +209,13 @@ describe("ModelService 两层供应商与模型配置管理", () => {
       }),
     ]);
 
-    // 仅允许新增 llm_user 模板，禁止新增 llm_preset
+    // 仅允许新增 llm_user 模板，禁止新增 llm_preset；专用翻译模型可多实例增删
     expect(() => service.add_provider({ provider: "chatgpt" })).toThrow();
+    const sakura_a = service.add_provider({ provider: "sakura" }).snapshot.providers.at(-1)!.id;
+    const sakura_b = service.add_provider({ provider: "sakura" }).snapshot.providers.at(-1)!.id;
+    expect(sakura_a).not.toBe(sakura_b);
+    service.delete_provider({ provider_id: sakura_a });
+    service.delete_provider({ provider_id: sakura_b });
     const added = service.add_provider({ provider: "custom" }).snapshot;
     const custom_provider = added.providers.find((p) => p.provider === "custom")!;
     expect(custom_provider.models).toHaveLength(1);

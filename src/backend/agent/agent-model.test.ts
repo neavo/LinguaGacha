@@ -726,10 +726,7 @@ function build_config(protocol: ModelProtocol, overrides: JsonRecord = {}): Json
     model_selection: { agent: "active" },
     providers: [
       {
-        id:
-          provider === "chatgpt" || provider === "antigravity" || provider === "sakura"
-            ? provider
-            : "prov-active",
+        id: provider === "chatgpt" || provider === "antigravity" ? provider : "prov-active",
         provider,
         name,
         protocol: override_protocol,

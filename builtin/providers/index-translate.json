@@ -1,0 +1,25 @@
+{
+  "provider_id": "index-translate",
+  "provider_id_pi": "",
+  "name": "Index-Translate",
+  "name_zh": "",
+  "order": 1730,
+  "group": "llm_user",
+  "auth": "key",
+  "protocol": "openai-completions",
+  "urls": {
+    "openai-completions": "https://index-translate.bilibili.com/v1",
+    "openai-responses": "https://index-translate.bilibili.com/v1"
+  },
+  "api_key": "no_key_required",
+  "model_id": "Index-Translate-35B-A3B",
+  "thinking": {
+    "level": "DEFAULT"
+  },
+  "threshold": {
+    "input_token_limit": 384,
+    "output_token_limit": 1024,
+    "concurrency_limit": 0,
+    "rpm_limit": 0
+  }
+}

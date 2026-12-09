@@ -91,7 +91,7 @@ export function apply_request_overrides(
     );
     if (is_chatgpt) return result;
   }
-  return { ...record, ...snapshot.extra_body };
+  return { ...record, ...request?.default_body, ...snapshot.extra_body };
 }
 
 /** 只发布最终载荷里与模型身份及思考控制相关的展示事实。 */
