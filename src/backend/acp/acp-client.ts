@@ -25,7 +25,7 @@ export function normalize_acp_usage(usage: JsonRecord) {
   };
 }
 
-export const ACP_MCP_BRIDGE_NAME = "linguagacha"; // 暴露给 ACP 会话的 MCP 服务名，线级工具前缀为 mcp_linguagacha_
+export const ACP_MCP_BRIDGE_NAME = "linguagacha"; // 暴露给 ACP 会话的 MCP 服务名，供桥接服务与权限放行共用
 const ACP_AUTH_REQUIRED_CODE = -32000; // agy 未登录时的 JSON-RPC 错误码
 const ACP_NON_RETRYABLE_CODES = new Set([-32700, -32600, -32601, -32602]); // 确定性 JSON-RPC 协议或参数错误，重试无意义
 const RATE_LIMIT = /(?:^|\D)429(?:$|\D)|RESOURCE_EXHAUSTED/iu; // 识别限流错误文案的匹配模式
@@ -72,6 +72,16 @@ export function to_acp_prompt_blocks(
       },
     };
   });
+}
+
+/** 仅放行本会话桥接的 MCP 工具，兼容旧版平铺工具名与新版 call_mcp_tool 分发。 */
+function is_bridge_tool_call(tool_call: JsonRecord): boolean {
+  const name = tool_call["name"];
+  if (typeof name !== "string") return false;
+  if (name.startsWith(`mcp_${ACP_MCP_BRIDGE_NAME}_`)) return true;
+  return (
+    name === "call_mcp_tool" && record(tool_call["rawInput"])["ServerName"] === ACP_MCP_BRIDGE_NAME
+  );
 }
 
 /** 从 session/update 载荷中提取正文或思考增量。 */
@@ -334,13 +344,18 @@ export class AcpClient {
         return;
       if (id === undefined) return;
       if (method === "session/request_permission") {
-        const name = record(params["toolCall"])["name"];
-        const allow =
-          typeof name === "string" && name.startsWith("mcp_" + ACP_MCP_BRIDGE_NAME + "_")
-            ? records(params["options"]).find(
-                (o) => o["kind"] === "allow_once" || o["optionId"] === "allow",
-              )
-            : undefined;
+        const tool_call = record(params["toolCall"]);
+        const allow = is_bridge_tool_call(tool_call)
+          ? records(params["options"]).find(
+              (o) => o["kind"] === "allow_once" || o["optionId"] === "allow",
+            )
+          : undefined;
+        if (!allow)
+          this.report(
+            create_provider_error(
+              `ACP permission denied: ${read_json_string(tool_call["name"], "unknown")}`,
+            ),
+          );
         this.send({
           id,
           result: {

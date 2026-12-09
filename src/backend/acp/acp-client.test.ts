@@ -6,6 +6,7 @@ import type { AcpProcess } from "./acp-process";
 function connect(
   observe: ConstructorParameters<typeof AcpClient>[1] = () => {},
   observe_auth: ConstructorParameters<typeof AcpClient>[2] = () => {},
+  report: ConstructorParameters<typeof AcpClient>[3] = () => {},
 ) {
   const stdin = new PassThrough(),
     stdout = new PassThrough(),
@@ -19,7 +20,7 @@ function connect(
     close: vi.fn(async () => {}),
     exited: exit.promise,
   } satisfies AcpProcess;
-  const client = new AcpClient(process, observe, observe_auth);
+  const client = new AcpClient(process, observe, observe_auth, report);
   return { stdin, stdout, stderr, exit: exit.resolve, close: process.close, client };
 }
 
@@ -35,21 +36,33 @@ function request(stream: PassThrough) {
   };
 }
 
-it("CLI 回退到原生工具时拒绝授权，仅为产品桥接工具选择单次许可", () => {
-  const { stdin, stdout } = connect();
+it("CLI 回退到原生工具或其他 MCP 服务时拒绝授权并上报，仅为产品桥接工具选择单次许可", () => {
+  const report = vi.fn();
+  const { stdin, stdout } = connect(undefined, undefined, report);
   const outcomes = [];
-  for (const name of ["write_file", "mcp_linguagacha_workspace"]) {
+  for (const toolCall of [
+    { name: "write_file" },
+    { name: "call_mcp_tool", rawInput: { ServerName: "other" } },
+    { name: "call_mcp_tool", rawInput: { ServerName: "linguagacha" } },
+    { name: "mcp_linguagacha_workspace" },
+  ]) {
     stdout.write(
       JSON.stringify({
         jsonrpc: "2.0",
         id: 1,
         method: "session/request_permission",
-        params: { toolCall: { name }, options: [{ kind: "allow_once", optionId: "once" }] },
+        params: { toolCall, options: [{ kind: "allow_once", optionId: "once" }] },
       }) + "\n",
     );
     outcomes.push(JSON.parse(stdin.read().toString()).result.outcome);
   }
-  expect(outcomes).toEqual([{ outcome: "cancelled" }, { outcome: "selected", optionId: "once" }]);
+  expect(outcomes).toEqual([
+    { outcome: "cancelled" },
+    { outcome: "cancelled" },
+    { outcome: "selected", optionId: "once" },
+    { outcome: "selected", optionId: "once" },
+  ]);
+  expect(report).toHaveBeenCalledTimes(2);
 });
 
 it("跨块读取回执，及时释放已完成 RPC 的定时器，拒绝超限的未完成帧", async () => {
