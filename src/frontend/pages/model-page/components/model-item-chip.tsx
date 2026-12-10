@@ -60,6 +60,7 @@ export function ProviderItemChip(props: ProviderItemChipProps): JSX.Element {
     group: props.item.group,
     type: props.item.group,
     accept: props.item.group,
+    data: { disconnected: Boolean(props.disconnected) }, // 供搜索用途槽在拖拽悬停时直接拒绝未配置密钥的搜索芯片
     index: props.index,
     id: props.item.id,
     disabled: props.drag_disabled,

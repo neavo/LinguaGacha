@@ -11,6 +11,7 @@ import { ModelProviderIcon } from "@frontend/features/model-selection/model-prov
 import {
   find_model_provider_icon,
   format_model_selection_tooltip,
+  get_usage_empty_label_key,
   MODEL_THINKING_LEVEL_LABEL_KEY,
 } from "@frontend/features/model-selection/model-selection-meta";
 import {
@@ -206,7 +207,9 @@ function format_usage_tooltip_name(
   t: (key: LocaleKey) => string,
 ): string {
   const id = snapshot.model_selection[usage];
-  if (id === null) return t("app.model.usage.follow");
+  if (id === null) {
+    return t(get_usage_empty_label_key(usage));
+  }
   if (usage === "agent_search") {
     return (
       snapshot.search_models.find((item) => item.id === id)?.name ||

@@ -33,6 +33,7 @@ export const ko_kr_app = {
       agent_media_description:
         "오디오 및 비디오 인식에 사용하는 모델입니다. 주 모델이 사용 시점을 판단합니다.\n대부분의 모델은 오디오 및 비디오 입력을 지원하지 않으므로 gemini와 doubao-seed-lite를 권장합니다.",
       follow: "주 모델 따르기",
+      unset: "설정되지 않음",
     },
     selection: {
       label: "모델 선택",

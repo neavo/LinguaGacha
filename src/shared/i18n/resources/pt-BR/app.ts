@@ -38,6 +38,7 @@ export const pt_br_app = {
       agent_media_description:
         "Modelo usado para reconhecimento de áudio e vídeo. O modelo principal decide quando usá-lo.\nPoucos modelos aceitam entradas de áudio e vídeo, por isso recomendamos gemini ou doubao-seed-lite.",
       follow: "Seguir modelo principal",
+      unset: "Não definido",
     },
     selection: {
       label: "Selecionar modelo",

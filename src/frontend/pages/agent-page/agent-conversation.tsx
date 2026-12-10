@@ -487,11 +487,8 @@ export function AgentConversation({
   );
 
   const selected_agent_model = read_selected_model(model_selection, "agent");
-  const selected_search_model = model_selection.snapshot.search_models.find(
-    (item) => item.id === model_selection.snapshot.model_selection.agent_search,
-  );
   const search_model_unconfigured =
-    !model_selection.loading && selected_search_model?.configured === false; // 快照就绪后检测当前搜索模型是否仍为默认占位密钥
+    !model_selection.loading && model_selection.snapshot.model_selection.agent_search === null; // 快照就绪后检测是否尚未设置搜索模型
   const media_model_unconfigured =
     !model_selection.loading && model_selection.snapshot.model_selection.agent_media === null; // 快照就绪后检测音视频模型是否仍跟随主控模型
   const tip_context = useMemo<MascotTipContext>(

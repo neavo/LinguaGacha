@@ -1,9 +1,10 @@
-import { it } from "vitest";
+import { expect, it } from "vitest";
 import { check_typescript } from "../../../test/typescript-fixture";
-import { SEARCH_DESCRIPTION } from "./description";
+import { format_search_prompt } from "./description";
 
-it("搜索声明可独立编译，仅接受查询并公开 HTTP 响应", () => {
-  const declaration = /```ts\n([\s\S]*?)\n```/u.exec(SEARCH_DESCRIPTION)![1]!;
+it("已配置搜索时声明可独立编译；未设置时不暴露 @lg/search 且保留 fetch 说明", () => {
+  const available = format_search_prompt(true);
+  const declaration = /```ts\n([\s\S]*?)\n```/u.exec(available)![1]!;
   check_typescript([
     `${declaration.replace("declare module '@lg/search'", "declare namespace Search")}
       const response = await Search.search({query: '查询'});
@@ -16,4 +17,8 @@ it("搜索声明可独立编译，仅接受查询并公开 HTTP 响应", () => {
       Search.search({query: '查询', url: 'https://example.com'});
       `,
   ]);
+
+  const unavailable = format_search_prompt(false);
+  expect(unavailable).not.toContain("@lg/search");
+  expect(unavailable).toContain("fetch");
 });

@@ -24,7 +24,10 @@ describe("ModelUsageSlots", () => {
     root = createRoot(container);
     const on_select = vi.fn();
     const base_props = {
-      search_models: [],
+      search_models: [
+        { id: "deepseek" as const, name: "DeepSeek", icon: null, configured: true },
+        { id: "exa" as const, name: "Exa", icon: null, configured: false },
+      ],
       providers: [
         create_provider_snapshot({
           id: "prov-a",
@@ -66,6 +69,22 @@ describe("ModelUsageSlots", () => {
       target: "agent_batch_translation",
       entry_id: null,
     });
+
+    // 搜索槽支持一键清空为未设置；未设置时展示空态文案且隐藏清除按钮。
+    await act(async () =>
+      slot("agent_search").querySelector<HTMLButtonElement>(".model-page__usage-clear")!.click(),
+    );
+    expect(on_select).toHaveBeenLastCalledWith({ target: "agent_search", entry_id: null });
+    await act(async () =>
+      root!.render(
+        <ModelUsageSlots
+          {...base_props}
+          selection={{ ...base_props.selection, agent_search: null }}
+        />,
+      ),
+    );
+    expect(slot("agent_search").textContent).toContain("app.model.usage.unset");
+    expect(slot("agent_search").querySelector(".model-page__usage-clear")).toBeNull();
 
     await act(async () =>
       root!.render(

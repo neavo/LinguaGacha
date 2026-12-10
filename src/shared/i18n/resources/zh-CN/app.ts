@@ -30,6 +30,7 @@ export const zh_cn_app = {
       agent_media_description:
         "音视频识别时使用的模型，由主控模型判断使用时机\n请注意，大多数模型不支持音视频输入，推荐使用 gemini 与 doubao-seed-lite",
       follow: "跟随主控模型",
+      unset: "未设置",
     },
     selection: {
       label: "选择模型",

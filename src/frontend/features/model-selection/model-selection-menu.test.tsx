@@ -27,7 +27,7 @@ describe("ModelSelectionMenu", () => {
         model_selection: {
           agent: "a",
           agent_batch_translation: "a",
-          agent_search: "deepseek" as const,
+          agent_search: null,
           agent_media: null,
         },
         models: [

@@ -37,6 +37,7 @@ export const ja_jp_app = {
       agent_media_description:
         "音声・動画認識に使用するモデル。使用するタイミングはメインモデルが判断します。\n多くのモデルは音声・動画入力に対応していないため、gemini と doubao-seed-lite を推奨します。",
       follow: "メインモデルに従う",
+      unset: "未設定",
     },
     selection: {
       label: "モデルを選択",

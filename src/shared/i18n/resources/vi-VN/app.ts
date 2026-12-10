@@ -37,6 +37,7 @@ export const vi_vn_app = {
       agent_media_description:
         "Mô hình dùng cho âm thanh và video. Mô hình chính sẽ quyết định khi nào dùng.\nPhần lớn mô hình không nhận âm thanh hoặc video, hãy thử gemini hoặc doubao-seed-lite.",
       follow: "Theo mô hình chính",
+      unset: "Chưa đặt",
     },
     selection: {
       label: "Chọn mô hình",

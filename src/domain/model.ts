@@ -1,4 +1,4 @@
-import { DEFAULT_SEARCH_PROVIDER_ID, is_search_provider_id, type SearchProviderId } from "./search";
+import { is_search_provider_id, type SearchProviderId } from "./search";
 import { resolve_app_locale } from "./app-language";
 import {
   is_json_record,
@@ -62,10 +62,10 @@ export type ModelSelectionTarget = (typeof MODEL_SELECTION_TARGETS)[number];
 export const AGENT_MODEL_USAGES = ["agent", "batch_translation", "media"] as const; // 批量工具允许解析的用户配置用途
 export type AgentModelUsage = (typeof AGENT_MODEL_USAGES)[number];
 
-/** LLM 功能用途可跟随主控；搜索用途始终指向独立供应商。 */
+/** LLM 功能用途可跟随主控；搜索用途指向独立搜索供应商，null 表示未设置。 */
 export type ModelSelection = {
   agent: string;
-  agent_search: SearchProviderId;
+  agent_search: SearchProviderId | null;
   agent_media: string | null;
   agent_batch_translation: string | null;
 };
@@ -417,9 +417,7 @@ export function normalize_model_selection(value: unknown): ModelSelection {
     agent_batch_translation:
       read_model_selection_id(record["agent_batch_translation"]) ||
       (legacy_translation === agent ? null : legacy_translation),
-    agent_search: is_search_provider_id(record["agent_search"])
-      ? record["agent_search"]
-      : DEFAULT_SEARCH_PROVIDER_ID,
+    agent_search: is_search_provider_id(record["agent_search"]) ? record["agent_search"] : null,
     agent_media: read_model_selection_id(record["agent_media"]) || null,
   };
 }

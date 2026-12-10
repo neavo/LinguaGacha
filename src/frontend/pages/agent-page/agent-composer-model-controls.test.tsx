@@ -92,6 +92,12 @@ describe("AgentComposerModelControls", () => {
     expect(tip.textContent).toContain("OpenAI · gpt-4.1 · app.model.thinking_level.off");
     expect(tip.textContent).toContain("OpenAI · gemini-media · app.model.thinking_level.off");
 
+    controller.snapshot.model_selection.agent_search = null;
+    await render();
+    expect(document.querySelector(".agent-function-models__tooltip")!.textContent).toContain(
+      "app.model.usage.unset",
+    );
+
     await act(async () => fn_btn().click());
     expect(document.querySelector('[role="tooltip"]')).toBeNull();
     expect(document.querySelector('[role="dialog"]')).not.toBeNull();

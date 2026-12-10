@@ -1,12 +1,16 @@
 import { useState, type JSX } from "react";
-import { ChevronDown, Network } from "lucide-react";
+import { ChevronDown } from "lucide-react";
 import { MODEL_SELECTION_TARGETS, type ModelSelectionTarget } from "@domain/model";
 import type { ModelSelectionChange, ModelSelectionInput } from "@shared/model-selection";
 import { useI18n } from "@frontend/app/locale/locale-context";
 import { ModelUsageOptions } from "@frontend/features/model-selection/model-selection-menu";
-import { ModelProviderIcon } from "@frontend/features/model-selection/model-provider-icon";
+import {
+  ModelProviderIcon,
+  ModelUsageEmptyIcon,
+} from "@frontend/features/model-selection/model-provider-icon";
 import {
   find_model_provider_icon,
+  get_usage_empty_label_key,
   MODEL_THINKING_LEVEL_LABEL_KEY,
 } from "@frontend/features/model-selection/model-selection-meta";
 import type { ModelSelectionController } from "@frontend/features/model-selection/use-model-selection";
@@ -91,7 +95,7 @@ function FunctionModelMenu(props: {
     : find_model_provider_icon(snapshot.providers, llm_model?.provider_id);
   const name =
     id === null
-      ? t("app.model.usage.follow")
+      ? t(get_usage_empty_label_key(target))
       : (search_model?.name ?? llm_model?.model_id ?? t("app.model.selection.unavailable"));
   return (
     <AppDropdownMenu open={open} onOpenChange={set_open}>
@@ -103,7 +107,11 @@ function FunctionModelMenu(props: {
             disabled={disabled}
             className="gap-2 border-input bg-popover text-foreground dark:bg-popover"
           >
-            {id === null ? <Network aria-hidden="true" /> : <ModelProviderIcon icon={icon} />}
+            {id === null ? (
+              <ModelUsageEmptyIcon usage={target} />
+            ) : (
+              <ModelProviderIcon icon={icon} />
+            )}
             <span className="agent-function-models__name">{name}</span>
             {!llm_model ? null : (
               <span>· {t(MODEL_THINKING_LEVEL_LABEL_KEY[llm_model.thinking_level])}</span>

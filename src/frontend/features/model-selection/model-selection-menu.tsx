@@ -1,5 +1,4 @@
 import type { JSX } from "react";
-import { Network } from "lucide-react";
 
 import { MODEL_GROUPS, type ModelSelectionTarget, type ModelThinkingLevel } from "@domain/model";
 import { useI18n } from "@frontend/app/locale/locale-context";
@@ -22,7 +21,7 @@ import {
   MODEL_THINKING_LEVEL_LABEL_KEY,
   type ModelSelectionMenuOption,
 } from "./model-selection-meta";
-import { ModelProviderIcon } from "./model-provider-icon";
+import { ModelProviderIcon, ModelUsageEmptyIcon } from "./model-provider-icon";
 import type {
   ModelSelectionChange,
   ModelSelectionInput,
@@ -209,13 +208,13 @@ function ThinkingLevelOptions(props: {
   );
 }
 
-/** 搜索用途直接选择供应商；可跟随的 LLM 用途另提供跟随项。 */
+/** 搜索用途提供「未设置」与已配置密钥的供应商；可跟随的 LLM 用途提供跟随项。 */
 export function ModelUsageOptions(props: {
   usage: ModelSelectionTarget;
   value: string | null;
   models: readonly ModelSelectionMenuOption[];
   providers: readonly ModelSelectionProvider[];
-  search_models: readonly Pick<SearchSelectionOption, "id" | "name" | "icon">[];
+  search_models: readonly SearchSelectionOption[];
   disabled: boolean;
   on_select: (change: ModelSelectionChange) => void;
 }): JSX.Element {
@@ -224,12 +223,22 @@ export function ModelUsageOptions(props: {
   if (usage === "agent_search")
     return (
       <>
+        <AppDropdownMenuItem
+          data-model-usage="agent_search"
+          selected={value === null}
+          disabled={props.disabled}
+          onClick={() => on_select({ target: usage, entry_id: null })}
+        >
+          <ModelUsageEmptyIcon usage={usage} />
+          <span className="min-w-0 flex-1 truncate">{t("app.model.usage.unset")}</span>
+        </AppDropdownMenuItem>
+        <AppDropdownMenuSeparator />
         {props.search_models.map((model) => (
           <AppDropdownMenuItem
             key={model.id}
             data-model-usage="agent_search"
             selected={model.id === props.value}
-            disabled={props.disabled}
+            disabled={props.disabled || !model.configured}
             onClick={() => on_select({ target: usage, entry_id: model.id })}
           >
             <ModelProviderIcon icon={model.icon} />
@@ -249,7 +258,7 @@ export function ModelUsageOptions(props: {
             disabled={props.disabled}
             onClick={() => on_select({ target: usage, entry_id: null })}
           >
-            <Network aria-hidden="true" />
+            <ModelUsageEmptyIcon usage={usage} />
             <span className="min-w-0 flex-1 truncate">{t("app.model.usage.follow")}</span>
           </AppDropdownMenuItem>
           <AppDropdownMenuSeparator />

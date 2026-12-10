@@ -33,6 +33,7 @@ export const en_us_app = {
       agent_media_description:
         "Model used for audio and video. The main model decides when to use it.\nMost models don't support audio or video input, so try gemini or doubao-seed-lite.",
       follow: "Follow main model",
+      unset: "Not set",
     },
     selection: {
       label: "Select model",

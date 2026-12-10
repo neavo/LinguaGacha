@@ -2,6 +2,7 @@ import {
   SEARCH_PROVIDERS,
   has_configured_search_api_key,
   is_search_provider_id,
+  resolve_active_search_model,
   valid_search_key,
   normalize_search_models,
   type SearchModelConfig,
@@ -243,13 +244,16 @@ export class ModelService {
   /** 模型选择和显式思考等级在同一配置副本中校验，并由唯一出口保存一次。 */
   public select_model(request: JsonRecord): ModelSelectionSnapshot {
     const target = request["target"];
-    // 搜索用途独立指向内置搜索供应商，不承载 LLM 思考等级。
+    // 搜索用途独立指向已配置密钥的搜索供应商（或 null 表示未设置），不承载 LLM 思考等级。
     if (target === "agent_search") {
       const id = request["entry_id"];
-      if (!is_search_provider_id(id) || Object.hasOwn(request, "thinking_level")) {
+      if ((id !== null && !is_search_provider_id(id)) || Object.hasOwn(request, "thinking_level")) {
         fail_validation();
       }
       const { config, providers } = this.load_setting_with_providers();
+      if (id !== null && resolve_active_search_model(id, config.search_models) === null) {
+        fail_validation("entry_id");
+      }
       config.model_selection.agent_search = id;
       this.save_providers(config, providers);
       return this.build_selection_snapshot(config, providers);
@@ -758,7 +762,7 @@ export class ModelService {
     return entry;
   }
 
-  /** 搜索供应商仅允许编辑独立密钥。 */
+  /** 搜索供应商仅允许编辑独立密钥；首次配置有效密钥且当前未设置时自动选中。 */
   public update_search_model(request: JsonRecord) {
     const patch = request["patch"];
     if (
@@ -771,14 +775,22 @@ export class ModelService {
     const { config, providers } = this.load_setting_with_providers();
     const entry = this.find_search_model(config.search_models, request["id"]);
     entry.api_key = patch["api_key"].trim();
+    if (has_configured_search_api_key(entry.api_key)) {
+      config.model_selection.agent_search ??= entry.id; // 仅在尚未启用搜索时自动绑定，不抢占已有选择
+    } else if (config.model_selection.agent_search === entry.id) {
+      config.model_selection.agent_search = null;
+    }
     return this.persist_config_and_build_snapshot(config, providers);
   }
 
-  /** 重置密钥并保留供应商的选择和顺序。 */
+  /** 重置密钥并保留供应商顺序；若当前搜索槽指向该供应商则置回未设置。 */
   public reset_search_model(request: JsonRecord) {
     const { config, providers } = this.load_setting_with_providers();
     const entry = this.find_search_model(config.search_models, request["id"]);
     entry.api_key = NO_KEY_REQUIRED;
+    if (config.model_selection.agent_search === entry.id) {
+      config.model_selection.agent_search = null;
+    }
     return this.persist_config_and_build_snapshot(config, providers);
   }
 
@@ -900,8 +912,12 @@ export class ModelService {
           : record;
       return this.normalize_provider_entry(provider, rule, catalog);
     });
-    const model_selection = this.normalize_selection_for_providers(selection, providers);
     const search_models = normalize_search_models(config["search_models"]);
+    const model_selection = this.normalize_selection_for_providers(
+      selection,
+      providers,
+      search_models,
+    );
     const updated: ModelSettings = { ...config, model_selection, search_models };
     // 仅当存在历史 `models` 键或任一受管配置发生实际变更时才落盘。
     if (persist_changes) {
@@ -1000,10 +1016,11 @@ export class ModelService {
     throw new AppErrors.AppError("model.not_found");
   }
 
-  /** 只保留仍存在的模型 UUID；主控失效优先回退用户供应商首项，可跟随用途回退 null。 */
+  /** 只保留有效选择；主控回退首项，可跟随用途回退 null，未配密钥的搜索用途收口为 null。 */
   private normalize_selection_for_providers(
     value: unknown,
     providers: readonly NormalizedProvider[],
+    search_models: readonly SearchModelConfig[],
   ): ModelSelection {
     const selection = normalize_model_selection(value);
     const available_ids = new Set<string>();
@@ -1026,6 +1043,9 @@ export class ModelService {
         selection[usage] = null;
       }
     }
+    if (resolve_active_search_model(selection.agent_search, search_models) === null) {
+      selection.agent_search = null;
+    }
     return selection;
   }
 
@@ -1041,6 +1061,7 @@ export class ModelService {
           ...item,
           ...SEARCH_PROVIDERS[item.id],
           icon: this.providers.get_search_icon(item.id),
+          configured: has_configured_search_api_key(item.api_key),
         })),
         providers: providers.map(({ provider, rule, models }) => ({
           id: provider.id,

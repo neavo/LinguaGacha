@@ -598,7 +598,7 @@ describe("AgentService", () => {
   });
 
   it("回合发布递增 revision、稳定 system prompt 与动态角色，原样传递图片/批注/技能引用", async () => {
-    const { service, publish, set_personality } = await create_service();
+    const { service, publish, set_personality, set_search_model } = await create_service();
     const snap = service.get_snapshot();
     snap.skills[0]!.displayDescriptions["en-US"] = "污染";
     expect(service.get_snapshot().skills).toEqual(skill_test_fixture.snapshots);
@@ -613,6 +613,7 @@ describe("AgentService", () => {
     const sys = fake_state.system_prompts.at(-1)!;
     expect(sys).toContain(agent_resource_fixture.system_prompt);
     expect(sys).toContain("<workspace_contract>");
+    expect(sys).not.toContain("@lg/search"); // 默认未设置搜索模型时不暴露搜索接口
     expect(sys).toContain("<name>glossary-audit</name>");
     expect(sys).not.toContain("<name>corpus-search</name>");
     expect(sys).not.toContain("<location>");
@@ -636,6 +637,12 @@ describe("AgentService", () => {
         `system-prompt-fixture\n\n${body}\n\nfixed-after-personality-fixture`,
       );
     }
+
+    // 会话中途配置有效搜索模型后，下一轮动态提示段热切换为可用态。
+    set_search_model("exa", "exa-key");
+    await service.send_message({ text: "启用搜索" });
+    await wait_for_idle(service);
+    expect(fake_state.system_prompts.at(-1)).toContain("@lg/search");
   });
 
   it("写审批覆盖拒绝、单次放行与模式切换，ask_user 恢复同一工具轮次", async () => {
@@ -1438,6 +1445,8 @@ describe("AgentService", () => {
     let media_model_id: string | null = null;
     let personality: string | null = null;
     let approval_mode: AgentApprovalMode = "manual";
+    let search_selection: string | null = null;
+    let search_models: Array<{ id: string; api_key: string }> = [];
     const settings = {
       read_setting: () => ({
         app_language: "ZH" as const,
@@ -1446,8 +1455,10 @@ describe("AgentService", () => {
         model_selection: {
           agent: agent_model_id,
           agent_batch_translation: batch_model_id,
+          agent_search: search_selection,
           agent_media: media_model_id,
         },
+        search_models,
         providers: [
           {
             id: "prov-media",
@@ -1639,6 +1650,10 @@ describe("AgentService", () => {
       },
       set_approval_mode: (value: AgentApprovalMode) => {
         approval_mode = value;
+      },
+      set_search_model: (id: string | null, api_key = "") => {
+        search_selection = id;
+        search_models = id === null ? [] : [{ id, api_key }];
       },
     };
   }

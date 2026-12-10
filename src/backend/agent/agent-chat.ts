@@ -165,6 +165,7 @@ type ChatOptions = {
   tools: ToolRegistration[];
   systemPrompt: () => string;
   workspacePrompt: string;
+  searchPrompt: () => string; // 动态搜索能力段，返回空串时省略
   skillsPrompt: () => string;
   continueText: () => string;
   log: AgentRuntimeLog;
@@ -288,6 +289,7 @@ export class AgentChat {
           section("preamble", () => options.systemPrompt(), { tag: false }),
           section("cwd", () => options.cwd),
           section("workspace_contract", () => options.workspacePrompt, { tag: false }),
+          section("web_search", () => options.searchPrompt() || undefined, { tag: false }),
           section("available_skills", () => options.skillsPrompt() || undefined, { tag: false }),
         ],
         hooks: [

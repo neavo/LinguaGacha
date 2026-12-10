@@ -59,7 +59,7 @@ describe("设置快照", () => {
     expect(json["model_selection"]).toEqual({
       agent: "a-model",
       agent_batch_translation: "t-model",
-      agent_search: "deepseek",
+      agent_search: null,
       agent_media: null,
     });
   });
