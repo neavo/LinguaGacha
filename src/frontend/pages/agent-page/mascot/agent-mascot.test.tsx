@@ -32,13 +32,13 @@ const BASE_PROPS: ComponentProps<typeof AgentMascot> = {
   chat_running: false,
   attention: false,
   has_error: false,
-  has_queue: false,
   restoring: false,
   tip_context: { search_model: false, media_model: false },
   completed_round_id: null,
   exported_round_id: null,
 };
 
+/** 派发带主指针属性的基础指针事件，供触摸/鼠标交互测试复用。 */
 function pointer(
   target: HTMLElement,
   type: "pointerdown" | "pointermove" | "pointerup",
@@ -70,6 +70,7 @@ describe("AgentMascot", () => {
     window.localStorage.clear();
   });
 
+  /** 在测试所需的最小 Provider 树内挂载或更新桌宠组件。 */
   function render_mascot(
     overrides: Partial<ComponentProps<typeof AgentMascot>> = {},
     target_root = root,
@@ -216,78 +217,130 @@ describe("AgentMascot", () => {
     expect(container.querySelector(".agent-mascot-bubble--action")).toBeNull();
   });
 
-  it("队列抬升停靠、拖拽抛摔撞壁与眩晕、散步不改偏好，窗口失焦继续而隐藏停表", () => {
+  it("状态区两级台阶站位与气泡抬升、漫步遇台阶自动跳阶保姿态、台阶消失自然落回、拖拽抛摔与显隐停表", async () => {
     vi.useFakeTimers();
     vi.spyOn(Math, "random").mockReturnValue(0.2);
     const orig_rect = HTMLElement.prototype.getBoundingClientRect;
     HTMLElement.prototype.getBoundingClientRect = function (): DOMRect {
-      if (this.classList.contains("agent-mascot-rail")) return new DOMRect(0, 420, 456, 0);
+      if (this.classList.contains("agent-mascot-rail")) return new DOMRect(12, 420, 456, 0);
       if (this.classList.contains("agent-page")) return new DOMRect(0, 0, 500, 600);
+      if (this.classList.contains("agent-page__status-zone")) return new DOMRect(0, 348, 500, 64);
+      if (this.classList.contains("agent-input-queue")) return new DOMRect(44, 384, 420, 28);
+      if (this.classList.contains("agent-doing")) return new DOMRect(96, 348, 256, 28);
       return orig_rect.call(this);
     };
 
+    const status_zone = document.createElement("div");
+    status_zone.className = "agent-page__status-zone";
+    const doing_el = document.createElement("div");
+    doing_el.className = "agent-doing";
     const queue_el = document.createElement("div");
+    queue_el.className = "agent-input-queue";
+    status_zone.append(doing_el, queue_el);
+
     const page = document.createElement("div");
     page.className = "agent-page";
-    queue_el.getBoundingClientRect = () => new DOMRect(0, 120, 400, 48);
-    page.getBoundingClientRect = () => new DOMRect(0, 180, 400, 100);
-    container.append(queue_el, page);
-    const queue_ref = createRef<HTMLDivElement>();
-    queue_ref.current = queue_el;
+    container.append(status_zone, page);
+    const status_zone_ref = createRef<HTMLDivElement>();
+    status_zone_ref.current = status_zone;
     const page_root = createRoot(page);
     const hidden_desc = Object.getOwnPropertyDescriptor(document, "hidden");
     let hidden = false;
     Object.defineProperty(document, "hidden", { configurable: true, get: () => hidden });
 
     try {
-      window.localStorage.setItem("lg-agent-mascot-x-ratio", "0.1");
-      render_mascot({ has_queue: true, queue_ref }, page_root);
-      const rail = page.querySelector<HTMLDivElement>(".agent-mascot-rail")!;
+      // 停靠在状态条正上方（x_ratio=0.5 -> left=200, foot_x=228 落在状态条 [84, 340]）：直接站到二级台阶 -72px，气泡同步抬升。
+      window.localStorage.setItem("lg-agent-mascot-x-ratio", "0.5");
+      render_mascot({ status_zone_ref, exported_round_id: "export-1" }, page_root);
       const mascot = page.querySelector<HTMLDivElement>(".agent-mascot")!;
-      expect(rail.dataset.docked).toBe("queue");
-      expect(rail.style.getPropertyValue("--mascot-dock-lift")).toBe("60px");
+      const bubble_anchor = page.querySelector<HTMLDivElement>(".agent-mascot-bubble-anchor")!;
+      expect(mascot.style.transform).toContain("-72px");
+      expect(bubble_anchor.style.getPropertyValue("--mascot-anchor-y")).toBe("72px");
 
-      // 自主散步中途摸头原地停下不改写 localStorage
-      render_mascot({ has_queue: false, queue_ref }, page_root);
-      const start_left = Number.parseInt(mascot.style.left, 10);
-      act(() => {
-        vi.advanceTimersByTime(MASCOT_TIMING.IDLE_ROUTINE_START_MS + 1_000);
+      // 移除状态条后保留队列：脚下高度由 -72px 降为 -36px，触发自主下落（不切 dragging、气泡保持可见）并最终稳稳落到队列顶边。
+      await act(async () => {
+        doing_el.remove();
       });
-      expect(mascot.dataset.stance).toBe("walk");
-      expect(Number.parseInt(mascot.style.left, 10)).not.toBe(start_left);
       act(() => {
-        pointer(mascot, "pointerdown");
-        pointer(mascot, "pointerup");
+        vi.advanceTimersByTime(32);
+      });
+      expect(mascot.dataset.pose).not.toBe("dragging");
+      expect(page.querySelector(".agent-mascot-bubble")).not.toBeNull();
+      act(() => {
+        vi.advanceTimersByTime(600);
+      });
+      expect(mascot.style.transform).toContain("-36px");
+
+      // 队列也移除后自然落回输入框地面 0px；重新在左侧空地挂载，验证漫步遇前方状态条自动跳阶。
+      await act(async () => {
+        queue_el.remove();
+      });
+      act(() => {
+        vi.advanceTimersByTime(600);
+      });
+      expect(mascot.style.transform).toBe("");
+
+      window.localStorage.setItem("lg-agent-mascot-x-ratio", "0.1");
+      act(() => page_root.render(null));
+      status_zone.append(doing_el);
+      render_mascot({ status_zone_ref }, page_root);
+      const hop_mascot = page.querySelector<HTMLDivElement>(".agent-mascot")!;
+      expect(hop_mascot.style.transform).toBe("");
+
+      // 自主散步从 left=40（foot_x=68）向右跨过状态条左缘（84），中途触发自主跳跃并站上 -72px 台面。
+      let saw_jump = false;
+      const start_left = Number.parseInt(hop_mascot.style.left, 10);
+      act(() => {
+        vi.advanceTimersByTime(MASCOT_TIMING.IDLE_ROUTINE_START_MS);
+      });
+      for (let i = 0; i < 60; i++) {
+        act(() => {
+          vi.advanceTimersByTime(50);
+        });
+        if (hop_mascot.dataset.stance === "jump") {
+          saw_jump = true;
+          expect(hop_mascot.dataset.pose).toBe("idle");
+        }
+        if (hop_mascot.style.transform.includes("-72px")) break;
+      }
+      expect(saw_jump).toBe(true);
+      expect(Number.parseInt(hop_mascot.style.left, 10)).not.toBe(start_left);
+      expect(hop_mascot.style.transform).toContain("-72px");
+
+      // 摸头停下且不改写 localStorage。
+      act(() => {
+        pointer(hop_mascot, "pointerdown");
+        pointer(hop_mascot, "pointerup");
       });
       expect(window.localStorage.getItem("lg-agent-mascot-x-ratio")).toBe("0.1");
 
-      // 高处大力甩出落地眩晕
+      // 高处大力甩出落地眩晕。
       act(() => {
-        pointer(mascot, "pointerdown", 200, 420);
+        pointer(hop_mascot, "pointerdown", 200, 348);
         vi.advanceTimersByTime(16);
-        pointer(mascot, "pointermove", 220, 200);
+        pointer(hop_mascot, "pointermove", 220, 160);
         vi.advanceTimersByTime(20);
-        pointer(mascot, "pointermove", 260, 160);
-        pointer(mascot, "pointerup", 260, 160);
+        pointer(hop_mascot, "pointermove", 260, 120);
+        pointer(hop_mascot, "pointerup", 260, 120);
         vi.advanceTimersByTime(1_500);
       });
-      expect(mascot.dataset.pose).toBe("dizzy");
+      expect(hop_mascot.dataset.pose).toBe("dizzy");
 
-      // 任务中失焦继续踱步并冒泡，页面隐藏后停表
+      // 任务中失焦继续踱步，页面隐藏后停表。
       act(() => {
         vi.advanceTimersByTime(MASCOT_TIMING.DIZZY_DURATION_MS + 10);
       });
-      render_mascot({ agent_running: true, chat_running: true }, page_root);
+      render_mascot({ status_zone_ref, agent_running: true, chat_running: true }, page_root);
       act(() => {
         window.dispatchEvent(new Event("blur"));
         vi.advanceTimersByTime(MASCOT_ROUTINE_PROFILES.working.first_rest_min_ms + 900);
       });
-      expect(mascot.dataset.stance).toBe("walk");
+      expect(["walk", "jump"]).toContain(hop_mascot.dataset.stance);
       act(() => {
         hidden = true;
         document.dispatchEvent(new Event("visibilitychange"));
       });
-      expect(mascot.dataset.stance).toBe("stand");
+      expect(hop_mascot.dataset.stance).toBe("stand");
     } finally {
       if (hidden_desc) Object.defineProperty(document, "hidden", hidden_desc);
       else Reflect.deleteProperty(document, "hidden");

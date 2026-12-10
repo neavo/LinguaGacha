@@ -3,7 +3,7 @@ import { ALL_MASCOT_POSES, ALL_MASCOT_STANCES } from "./lingua-mascot-state";
 import { MASCOT_GRID_SIZE, MASCOT_PALETTES, resolve_mascot_layers } from "./lingua-mascot-sprites";
 
 describe("lingua-mascot-sprites", () => {
-  it("全部 11 态与 3 种地面姿势正交拼装后像素均落在 28×28 网格内且明暗双主题色键对称合法", () => {
+  it("全部 11 态与 4 种下半身姿势正交拼装后像素均落在 28×28 网格内且明暗双主题色键对称合法", () => {
     const light_keys = Object.keys(MASCOT_PALETTES.light).sort();
     const dark_keys = Object.keys(MASCOT_PALETTES.dark).sort();
     expect(dark_keys).toEqual(light_keys);
