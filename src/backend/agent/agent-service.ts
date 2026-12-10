@@ -88,7 +88,7 @@ type AgentServiceOptions = {
   projectId: string;
   projectPath: string;
   database: Pick<ProjectDatabase, "open_agent_store">;
-  directories: AgentWorkspaceDirectories;
+  directories: Pick<AgentWorkspaceDirectories, "create" | "claim" | "remove" | "prune">;
   protectedChatIds: Set<string>;
   resources: LoadedAgentResources;
   auth?: ChatGPTAuthService;

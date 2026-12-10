@@ -42,13 +42,7 @@ const workspace_contract_schema = Type.Object(
   { additionalProperties: false },
 );
 
-export type AgentWorkspaceRuntimeContract = Readonly<Static<typeof workspace_contract_schema>>;
-
-/** 质量规则的新增与更新共用同一排序语义。 */
-const quality_sort_notes = [
-  "- 排序时，先移除删除对象和指定了 `sort` 的更新对象，其余对象保留相对顺序。",
-  "- 再按 `sort` 从小到大插回（`-1` 放末尾），位置相同时先放更新、再放新增，各自按变更行序排列。",
-];
+export type AgentWorkspaceRuntimeContract = Readonly<Static<typeof workspace_contract_schema>>; // 暴露给工作区脚本的只读路径索引类型。
 
 /** Schema 无法表达的跨记录关系与提交副作用。 */
 const workspace_notes: readonly Readonly<{ title: string; lines: readonly string[] }>[] = [
@@ -92,22 +86,16 @@ const workspace_notes: readonly Readonly<{ title: string; lines: readonly string
     title: "质量规则",
     lines: [
       "- `creates` 提供全部业务字段和 `sort`，`updates` 提供至少一个业务字段或 `sort`，`deletes` 只提供 `id` 和 `fp`。",
-      ...quality_sort_notes,
+      "- 排序时，先移除删除对象和指定了 `sort` 的更新对象，其余对象保留相对顺序。",
+      "- 再按 `sort` 从小到大插回（`-1` 放末尾），位置相同时先放更新、再放新增，各自按变更行序排列。",
     ],
   },
 ];
 
-type DatasetDefinition = {
-  path: string;
-  schema: TSchema;
-};
-type ChangeDefinition = {
-  path: string;
-  schema: TSchema;
-};
+type ContractEntryDefinition = { path: string; schema: TSchema }; // 契约入口的相对路径与对应记录 Schema。
 
 /** 按规则类型组合固定路径与对应记录 Schema。 */
-const quality_entry_datasets = Object.fromEntries<DatasetDefinition>(
+const quality_entry_datasets = Object.fromEntries<ContractEntryDefinition>(
   QUALITY_RULE_KINDS.map((kind) => [
     kind,
     {
@@ -115,15 +103,15 @@ const quality_entry_datasets = Object.fromEntries<DatasetDefinition>(
       schema: AGENT_WORKSPACE_QUALITY_SCHEMAS[kind].entries,
     },
   ]),
-) as Record<QualityRuleKind, DatasetDefinition>;
+) as Record<QualityRuleKind, ContractEntryDefinition>;
 
 /** 按领域类型和操作名关联变更路径与记录约束。 */
 const quality_changes = Object.fromEntries<
-  Record<AgentWorkspaceQualityChangeOperation, ChangeDefinition>
+  Record<AgentWorkspaceQualityChangeOperation, ContractEntryDefinition>
 >(
   QUALITY_RULE_KINDS.map((kind) => [
     kind,
-    Object.fromEntries<ChangeDefinition>(
+    Object.fromEntries<ContractEntryDefinition>(
       AGENT_WORKSPACE_CHANGE_OPERATIONS.map((operation) => [
         operation,
         {
@@ -131,9 +119,9 @@ const quality_changes = Object.fromEntries<
           schema: AGENT_WORKSPACE_QUALITY_SCHEMAS[kind][operation],
         },
       ]),
-    ) as Record<AgentWorkspaceQualityChangeOperation, ChangeDefinition>,
+    ) as Record<AgentWorkspaceQualityChangeOperation, ContractEntryDefinition>,
   ]),
-) as Record<QualityRuleKind, Record<AgentWorkspaceQualityChangeOperation, ChangeDefinition>>;
+) as Record<QualityRuleKind, Record<AgentWorkspaceQualityChangeOperation, ContractEntryDefinition>>;
 
 /** 路径和记录 Schema 在此关联，运行时索引与 system 契约均从这里生成。 */
 const definition = {
@@ -195,6 +183,7 @@ function project_paths(
   return Object.fromEntries(Object.entries(entries).map(([name, { path }]) => [name, { path }]));
 }
 
+/** 暴露给工作区脚本的递归冻结路径索引。 */
 export const AGENT_WORKSPACE_CONTRACT: AgentWorkspaceRuntimeContract = deep_freeze({
   datasets: project_paths(definition.datasets),
   changes: Object.fromEntries(
@@ -225,6 +214,7 @@ export function format_agent_workspace_contract_prompt(): string {
     ...datasets,
     ...changes.filter((entry) => !quality_kinds.has(entry.name)),
   ];
+  // 相同 Schema 折叠为类型别名，减少模型契约中的重复声明。
   const rendered_records: typeof record_candidates = [];
   const record_aliases: string[] = [];
   const records_by_schema = new Map<string, (typeof record_candidates)[number]>();
@@ -250,6 +240,7 @@ export function format_agent_workspace_contract_prompt(): string {
     ]),
     { compact: true },
   );
+  // 四类质量规则变更结构一致，用泛型折叠替代逐项展开。
   const quality_types = [
     `type QualityRuleKind = ${QUALITY_RULE_KINDS.map((kind) => JSON.stringify(kind)).join(" | ")};`,
     "type QualityEntryByKind = Pick<WorkspaceDatasetRecords, QualityRuleKind>;",
@@ -280,12 +271,11 @@ export function format_agent_workspace_contract_prompt(): string {
   ];
   return [
     "<workspace_contract>",
-    "工作区脚本通过全局 `ws` 访问工程快照和变更入口：",
+    "工作区脚本通过全局 `ws.contract` 访问工程快照与变更入口，路径均相对工作区根目录（`cwd`）：",
     "",
-    "- 从 `ws.contract.datasets.<name>.path` 读取数据集；数据集只读。",
-    "- 向 `ws.contract.changes.<name>.<operation>.path` 写入 JSONL 变更，再调用 `workspace_apply` 提交。",
-    "- `project_meta` 与 `prompts` 数据集是 JSON；其他数据集是每行一条记录的 JSONL。",
-    "- `WorkspaceDatasetRecords` 和 `WorkspaceChangeRecords` 给出各入口的记录类型。",
+    "- **读取数据集**：从 `ws.contract.datasets.<name>.path` 读取，只读；`project_meta` 与 `prompts` 为 JSON，其余为每行一条记录的 JSONL。",
+    "- **写入变更**：向 `ws.contract.changes.<name>.<operation>.path` 写入 JSONL（每行一条记录，父目录已由宿主预建），再调用 `workspace_apply` 提交。",
+    "- **记录类型**：`WorkspaceDatasetRecords` 与 `WorkspaceChangeRecords` 定义各入口的记录结构。",
     "",
     "```ts",
     renderer.declarations(),
@@ -310,9 +300,7 @@ export function describe_workspace_contract() {
       new Map([[workspace_contract_schema, "WorkspaceContract"]]),
     ).declarations(),
     member: [
-      "/**",
-      " * 提供数据集与变更路径；记录结构和提交语义见 system 的 `<workspace_contract>`。",
-      " */",
+      "/** 数据集与变更入口路径（均相对 `cwd`，变更父目录已预建）；记录结构与提交语义见 system 的 `<workspace_contract>`。 */",
       "contract: WorkspaceContract;",
     ].join("\n"),
   };
