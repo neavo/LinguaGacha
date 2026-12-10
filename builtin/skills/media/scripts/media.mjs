@@ -106,7 +106,7 @@ async function detect(source, directory, options, commit) {
  * 以 1 fps 检测并识别画面文字，按位置和内容分段。
  * 区间写入 `media.json` 的 `text`，代表裁图写入 `text/<id>.jpg`。
  * 准备时自动执行。复核已导入的资产时工作目录没有裁图，调用它重新生成。
- * 检测与识别模型随指定设备而定，区间编号和框只在本次结果内有效。
+ * 检测模型随指定设备而定，识别固定在 CPU 执行，区间编号和框只在本次结果内有效。
  */
 export async function scan(directory, { device } = {}) {
   directory = path.resolve(directory);
@@ -173,7 +173,13 @@ export async function prepare(source, directory, { track = 0, language, device, 
       ? null
       : info.audio.length
         ? pipeline
-            .listen(source, { track, language, device, stream: info.audio[track] })
+            .listen(source, {
+              track,
+              language,
+              device,
+              stream: info.audio[track],
+              duration: info.duration,
+            })
             .then(async (result) => {
               await commit(result);
               steps.speech = rerun.includes("speech") ? "rerun" : "executed";

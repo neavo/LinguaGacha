@@ -35,11 +35,12 @@ async function infer(session, feeds) {
   }
 }
 /**
- * `detect_text` 和 `recognize_tokens` 对应两个技能共用的 OCR 权重。
- * 输入输出形状、概率图或 CTC 去重规则变更时，须同步修改 `image/scripts/worker.mjs`，并核对两端的 `ocr.py`。
+ * `detect_text` 和 `recognize_tokens` 对应与 `image` 技能共用的 OCR 权重。
+ * 模型数学规则、概率图语义或 CTC 去重规则变更时，须同步核对 `image/scripts/worker.mjs` 与两端的 `ocr.py`；
+ * 媒体侧原生支持 `batch >= 1` 合批推理。
  */
 async function detect_text(ort, session, input, shape) {
-  if (shape.length !== 4 || shape[0] !== 1 || shape[1] !== 3)
+  if (shape.length !== 4 || shape[0] < 1 || shape[1] !== 3)
     throw new Error(`Unexpected detection input: ${JSON.stringify(shape)}`);
   const outputs = await infer(session, {
     [session.inputNames[0]]: new ort.Tensor("float32", input, shape),
@@ -47,22 +48,31 @@ async function detect_text(ort, session, input, shape) {
   try {
     const output = outputs[session.outputNames[0]];
     const data = new Float32Array(float(output.data));
-    if (output.dims.join() !== [1, 1, ...shape.slice(-2)].join())
+    const [batch, , height, width] = shape;
+    if (output.dims.join() !== [batch, 1, height, width].join())
       throw new Error(`Unexpected detection output: ${output.dims}`);
-    for (const value of data) {
+    for (let i = 0; i < data.length; i++) {
+      const value = data[i];
       if (!Number.isFinite(value)) throw new Error("Model output is not finite.");
       if (value < 0 || value > 1) throw new Error("Detection output is not a probability map.");
     }
-    return { shape: output.dims.slice(-2), data };
+    return { shape: output.dims, data };
   } finally {
     for (const tensor of Object.values(outputs)) tensor.dispose();
   }
 }
 
-/** 按 CTC 规则返回去重字符编号；文字映射由需要字典的图片领域完成。 */
-async function recognize_tokens(ort, session, input, shape) {
-  if (shape.length !== 4 || shape[0] !== 1 || shape[1] !== 3 || shape[2] !== 48)
+/** 按 CTC 规则批量返回去重字符编号；`valid_steps` 截断各样本右侧补零步，避免补零区产出噪点。 */
+async function recognize_tokens(ort, session, input, shape, valid_steps) {
+  if (shape.length !== 4 || shape[0] < 1 || shape[1] !== 3 || shape[2] !== 48)
     throw new Error(`Unexpected recognition input: ${JSON.stringify(shape)}`);
+  if (
+    valid_steps !== undefined &&
+    (!Array.isArray(valid_steps) ||
+      valid_steps.length !== shape[0] ||
+      !valid_steps.every((step) => Number.isSafeInteger(step) && step >= 1))
+  )
+    throw new Error(`Unexpected recognition valid_steps: ${JSON.stringify(valid_steps)}`);
   const outputs = await infer(session, {
     [session.inputNames[0]]: new ort.Tensor("float32", input, shape),
   });
@@ -72,29 +82,39 @@ async function recognize_tokens(ort, session, input, shape) {
     const [batch, length, classes] = output.dims;
     if (
       output.dims.length !== 3 ||
-      batch !== 1 ||
+      batch !== shape[0] ||
       !length ||
       !classes ||
       classes < 2 ||
-      data.length !== length * classes
+      data.length !== batch * length * classes
     )
       throw new Error(`Unexpected recognition output: ${output.dims}`);
-    const tokens = [];
-    let previous = -1;
-    for (let step = 0; step < length; step++) {
-      const base = step * classes;
-      let best = 0;
-      if (!Number.isFinite(data[base])) throw new Error("Model output is not finite.");
-      for (let index = 1; index < classes; index++) {
-        const value = data[base + index];
-        if (!Number.isFinite(value)) throw new Error("Model output is not finite.");
-        if (value > data[base + best]) best = index;
+    const results = [];
+    for (let b = 0; b < batch; b++) {
+      const limit = valid_steps ? Math.min(length, valid_steps[b]) : length;
+      const tokens = [];
+      let previous = -1;
+      const batch_base = b * length * classes;
+      for (let step = 0; step < limit; step++) {
+        const base = batch_base + step * classes;
+        let best = 0;
+        let best_value = data[base];
+        if (!Number.isFinite(best_value)) throw new Error("Model output is not finite.");
+        for (let index = 1; index < classes; index++) {
+          const value = data[base + index];
+          if (!Number.isFinite(value)) throw new Error("Model output is not finite.");
+          if (value > best_value) {
+            best_value = value;
+            best = index;
+          }
+        }
+        // blank 也更新 previous，使两侧相同字符分别保留。
+        if (best !== 0 && best !== previous) tokens.push(best);
+        previous = best;
       }
-      // blank 也更新 previous，使两侧相同字符分别保留。
-      if (best !== 0 && best !== previous) tokens.push(best);
-      previous = best;
+      results.push(tokens);
     }
-    return { tokens, classes };
+    return { tokens: results, classes };
   } finally {
     for (const tensor of Object.values(outputs)) tensor.dispose();
   }
@@ -248,7 +268,13 @@ async function serve() {
         };
       }
       if (kind === "recognition") {
-        const { tokens } = await recognize_tokens(ort, await session("recognition"), input, shape);
+        const { tokens } = await recognize_tokens(
+          ort,
+          await session("recognition"),
+          input,
+          shape,
+          header.valid_steps,
+        );
         return { id, header: { tokens } };
       }
       if (kind !== "detection") throw new Error(`Unknown media task: ${kind}`);
@@ -263,6 +289,11 @@ async function serve() {
   let queue = Promise.resolve();
   port.on("message", (message) => {
     queue = queue.then(async () => {
+      if (message.type === "warmup") {
+        // 预热失败不吞掉异常：sessions 已缓存拒绝态，首次真实请求会原样返回给调用方。
+        await asr_runtime().catch(() => undefined);
+        return;
+      }
       if (message.type === "close") {
         reset_vad();
         await shutdown(sessions);

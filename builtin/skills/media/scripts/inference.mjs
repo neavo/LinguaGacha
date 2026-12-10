@@ -53,14 +53,14 @@ export class DeviceFailure extends Error {
 
 /** 按通道关联并发请求，在作业结束时等待所有 Worker 退出。 */
 class Engine {
-  vision = 0; // 两个 CPU 视觉通道轮流接收 OCR 请求。
-  workers = new Map();
-  pending = new Map();
+  vision = 0; // CPU 降级模式下两个视觉通道轮流接收检测请求。
+  workers = new Map(); // 通道名 -> { worker, exited }，按需创建并在关闭时统一回收。
+  pending = new Map(); // 请求编号 -> { lane, resolve, reject }，用于关联异步应答。
   asr_idle; // 空闲的 ASR Worker 通道，先完成先接下一批。
   asr_waiters = []; // 所有 ASR Worker 均繁忙时的等待队列。
   next = 0; // 请求编号，只用于关联应答。
   failure; // 首个致命错误，之后的请求直接拒绝。
-  closing;
+  closing; // 单次关闭 Promise，避免重复发送 close。
   shutdown_error; // 关闭期间 Worker 报出的错误。
 
   /** 保存独立执行配置，首次请求才创建 Worker。 */
@@ -69,7 +69,12 @@ class Engine {
     this.asr_idle = Array.from({ length: config.asr_workers ?? 1 }, (_, i) => `asr${i}`);
   }
 
-  /** 取得一个空闲 ASR 通道，首批微批到达时按需并行拉起各 Worker。 */
+  /** 与全片 VAD 并行预热全部 ASR Worker，隐藏编码器加载耗时。 */
+  warmup_asr() {
+    for (const lane of this.asr_idle) this.worker(lane).postMessage({ type: "warmup" });
+  }
+
+  /** 取得一个空闲 ASR 通道，全部繁忙时排队等待。 */
   acquire_asr_lane() {
     if (this.failure) return Promise.reject(this.failure);
     if (this.closing) return Promise.reject(new Error("Inference client is closing."));
@@ -124,11 +129,13 @@ class Engine {
     const lane =
       kind === "asr"
         ? await this.acquire_asr_lane()
-        : this.config.models[kind].device === "webgpu"
-          ? "gpu"
-          : kind === "detection" || kind === "recognition"
-            ? `vision${this.vision++ % 2}`
-            : "vad";
+        : kind === "recognition"
+          ? "rec"
+          : this.config.models[kind].device === "webgpu"
+            ? "gpu"
+            : kind === "detection"
+              ? `vision${this.vision++ % 2}`
+              : "vad";
 
     if (this.failure) throw this.failure;
     if (this.closing) throw new Error("Inference client is closing.");
@@ -146,7 +153,9 @@ class Engine {
         try {
           this.worker(lane).postMessage(message, [payload.buffer]);
         } catch (error) {
-          this.fail(this.attribute(lane, error instanceof Error ? error : new Error(String(error))));
+          this.fail(
+            this.attribute(lane, error instanceof Error ? error : new Error(String(error))),
+          );
         }
       });
     } finally {
@@ -334,17 +343,16 @@ async function helper(command, job, engine) {
   return result.value;
 }
 
-/** 按核心数与可用内存选择极简 3 档 CPU ASR 并发配置，兼顾并行画面 OCR 内存余量。 */
+/** 按核心数与可用内存选择 2 档 CPU ASR 并发配置，兼顾并行画面检测余量。 */
 function asr_profile() {
   const cores = Math.max(1, os.availableParallelism());
   const free_gib = os.freemem() / 1024 ** 3;
-  if (cores >= 4 && free_gib >= 6) return { workers: 4, threads: 1, batch: 4 }; // 标准档（~3.6 GB）。
-  if (cores >= 2 && free_gib >= 3) return { workers: 2, threads: 2, batch: 2 }; // 低内存档（~1.8 GB）。
-  return { workers: 1, threads: 4, batch: 4 }; // 保底档（~1.2 GB）。
+  // 统一 2 Worker（约 1.8 GB）与 batch=4，高核充裕内存升至每 Worker 4 线程。
+  return { workers: 2, threads: cores > 4 && free_gib >= 4 ? 4 : 2, batch: 4 };
 }
 
 // 多 Worker 并行时关闭线程自旋以防互相空转抢核，并将非规格化浮点置零。
-const ASR_CPU_EXTRA = Object.freeze({
+const CPU_SESSION_EXTRA = Object.freeze({
   session: {
     intra_op: { allow_spinning: "0" },
     set_denormal_as_zero: "1",
@@ -381,10 +389,11 @@ function worker_config(device, asr) {
     asr_alignment_tokenizer: model_file(MEDIA_MODELS.asr_alignment_tokenizer),
     models: {
       vad: model("vad", "cpu", 1),
-      asr_encoder: model("asr_encoder", "cpu", asr_threads, ASR_CPU_EXTRA),
-      asr_decoder: model("asr_decoder", "cpu", asr_threads, ASR_CPU_EXTRA),
+      asr_encoder: model("asr_encoder", "cpu", asr_threads, CPU_SESSION_EXTRA),
+      asr_decoder: model("asr_decoder", "cpu", asr_threads, CPU_SESSION_EXTRA),
       detection: model("detection", device),
-      recognition: model("recognition", device),
+      // 画面识别按需触发且输入宽动态变化，固定卸载到 CPU 1×2 通道，避免插队阻塞 GPU 检测。
+      recognition: model("recognition", "cpu", 2, CPU_SESSION_EXTRA),
     },
   };
 }
@@ -399,7 +408,7 @@ function validate_device(device) {
  * 对白识别固定在纯 CPU 多核池执行，不占用 GPU 租约，使视频对白与画面 OCR 可真正并行。
  * 语言取工程原文语言，必须在 `ASR_LANGUAGES` 中。
  */
-export async function listen(source, { track, language, device, stream }) {
+export async function listen(source, { track, language, device, stream, duration }) {
   validate_device(device);
   require_models([
     "vad",
@@ -413,6 +422,7 @@ export async function listen(source, { track, language, device, stream }) {
   const profile = asr_profile();
   return operate(
     async (engine) => {
+      engine.warmup_asr();
       const { spans, windows } = await helper(
         "speech",
         {
@@ -427,7 +437,7 @@ export async function listen(source, { track, language, device, stream }) {
         },
         engine,
       );
-      return speech_result(spans, windows);
+      return speech_result(spans, windows, duration);
     },
     { device: "cpu", asr: profile },
   );
