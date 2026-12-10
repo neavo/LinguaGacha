@@ -22,7 +22,6 @@ import { NodeSqliteDatabase } from "@earendil-works/pi-durable/storage/sqlite/no
 import { read_json_string, type JsonRecord } from "../../domain/json";
 import { normalize_model_config } from "../../domain/model";
 import type { AgentApprovalMode } from "../../domain/setting";
-import { default_native_fs } from "../../native/native-fs";
 import type { AgentChatChange, AgentChatEvent } from "../../shared/agent";
 import { AppError } from "../../shared/error";
 import type { LogAppendPayload } from "../../shared/log";
@@ -40,7 +39,6 @@ import { resolve_model_for_usage } from "../model/model-config-resolver";
 import { GlobalOperationGate, ProjectOperationGate } from "../runtime-operation-gate";
 import { AgentSkillsService } from "./agent-skills-service";
 import { AgentToolError } from "./tool-definition";
-import { AgentWorkspaceDirectories } from "./workspace/directories";
 import type { AgentWorkspacePort } from "./workspace/service";
 
 const builtin_catalog = create_pi_model_catalog_fixture();
@@ -56,7 +54,7 @@ const next_model_catalog = create_pi_model_catalog_fixture([
 ]);
 
 const skill_test_fixture = vi.hoisted(() => {
-  const app_root = "E:/linguagacha-agent-service-test";
+  const app_root = "/virtual/linguagacha-agent-service-test";
   const skill_root = `${app_root}/builtin-skills`;
   const mk = (name: string, zh: string, en: string, extra = {}) => ({
     name,
@@ -1589,11 +1587,12 @@ describe("AgentService", () => {
     const service = await AgentService.open({
       projectId: "test-project",
       projectPath: "test.lg",
-      directories: new AgentWorkspaceDirectories(
-        `${skill_test_fixture.app_root}/workspaces`,
-        default_native_fs,
-        () => {},
-      ),
+      directories: {
+        create: async (preferred_id) => preferred_id ?? "chat",
+        claim: async (id) => id,
+        remove: async () => undefined,
+        prune: async () => undefined,
+      },
       protectedChatIds: new Set(),
       workspace,
       batchRequests: batch_requests ?? {
