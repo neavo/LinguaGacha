@@ -1,16 +1,15 @@
-import { SEARCH_TIMEOUT_MS } from "../../../domain/search";
 import { create_schema_renderer } from "../workspace/schema-description";
 import { SEARCH_INPUT_SCHEMA } from "./schema";
 
-const renderer = create_schema_renderer(new Map());
+const renderer = create_schema_renderer(new Map()); // 用于将 TypeBox Schema 渲染为 TypeScript 参数类型
 
-/** 工作区直接提供搜索契约，输入声明从宿主校验 Schema 生成。 */
-export const SEARCH_DESCRIPTION = [
-  "### 网页搜索：`@lg/search`",
+/** 已配置有效搜索模型时注入的顶层系统提示，声明 `@lg/search` 调用契约。 */
+const AVAILABLE_SEARCH_PROMPT = [
+  "# 网页搜索",
   "",
-  '- 用 `import { search } from "@lg/search"` 导入，传入非空的 `query`。读取已知网址用 `fetch`。',
-  `- 搜索使用用户选定的供应商。缺少密钥、网络失败或超过 ${SEARCH_TIMEOUT_MS / 1000} 秒时抛错。`,
-  "- HTTP 错误也会返回原始正文。结合 `status` 和 `body` 判断结果。",
+  '- 需要联网检索资料时，在 `workspace_run` 脚本中通过 `import { search } from "@lg/search"` 调用，传入非空 `query`。',
+  "- HTTP 错误（含鉴权或配额失败）会返回原始响应，请结合 `status` 与 `body` 判断结果。",
+  "- 访问已知网址请直接使用 `fetch`，无需调用 `@lg/search`。",
   "",
   "```ts",
   "declare module '@lg/search' {",
@@ -22,3 +21,16 @@ export const SEARCH_DESCRIPTION = [
   "}",
   "```",
 ].join("\n");
+
+/** 未设置搜索模型时注入的顶层系统提示，阻止无效搜索尝试并明确保留 `fetch` 访问已知网址的能力。 */
+const UNAVAILABLE_SEARCH_PROMPT = [
+  "# 网页搜索",
+  "",
+  "- 当前未设置搜索模型，无法进行联网搜索。",
+  "- 需要检索外部资料时向用户说明需先在「模型管理」中配置搜索模型，然后基于现有材料和能力继续。",
+].join("\n");
+
+/** 按当前搜索配置生成动态系统提示段，避免未设置搜索模型时诱导无效调用。 */
+export function format_search_prompt(available: boolean): string {
+  return available ? AVAILABLE_SEARCH_PROMPT : UNAVAILABLE_SEARCH_PROMPT;
+}

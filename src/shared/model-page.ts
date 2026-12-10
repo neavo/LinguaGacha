@@ -30,11 +30,12 @@ export type ProviderEntrySnapshot = Omit<ProviderConfig, "models"> & {
   models: ProviderModelEntrySnapshot[];
 };
 
-/** 模型管理页使用的搜索供应商快照，合并配置密钥与内置元数据。 */
+/** 模型管理页使用的搜索供应商快照，合并配置密钥、可用态与内置元数据。 */
 export type SearchModelEntrySnapshot = SearchModelConfig & {
   name: string;
   docs_url: string;
   icon: ProviderCatalogEntry["icon"];
+  configured: boolean; // 是否已配置非占位符的有效搜索密钥
 };
 
 /** 模型管理页完整状态快照。 */

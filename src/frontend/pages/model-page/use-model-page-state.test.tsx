@@ -49,10 +49,17 @@ function make_snapshot(): ModelPageSnapshot {
       agent: "m-preset",
       agent_batch_translation: null,
       agent_media: null,
-      agent_search: "deepseek",
+      agent_search: null,
     },
     search_models: [
-      { id: "deepseek", name: "DeepSeek", docs_url: "", icon: null, api_key: "no_key_required" },
+      {
+        id: "deepseek",
+        name: "DeepSeek",
+        docs_url: "",
+        icon: null,
+        api_key: "no_key_required",
+        configured: false,
+      },
     ],
     providers: [
       create_provider_snapshot({

@@ -171,7 +171,7 @@ export function ModelPage(): JSX.Element {
     if (!usage || event.canceled) return;
     if (group === "search") {
       const entry = search_entries.get(id);
-      if (usage === "agent_search" && entry) {
+      if (usage === "agent_search" && entry?.configured) {
         void model_page_state.request_select_model_usage({ target: usage, entry_id: entry.id });
       }
       return;
@@ -366,6 +366,7 @@ export function ModelPage(): JSX.Element {
                   <ProviderItemChip
                     key={id}
                     item={{ id, name: entry.name, group: "search" }}
+                    disconnected={!entry.configured}
                     icon={entry.icon}
                     index={index}
                     drag_disabled={drag_disabled}

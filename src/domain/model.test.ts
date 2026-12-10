@@ -1,5 +1,4 @@
 import { describe, expect, it } from "vitest";
-import { DEFAULT_SEARCH_PROVIDER_ID } from "./search";
 import {
   normalize_model_config,
   normalize_model_selection,
@@ -70,7 +69,7 @@ describe("模型配置", () => {
     ).toEqual({
       agent: "agent-model",
       agent_batch_translation: null,
-      agent_search: DEFAULT_SEARCH_PROVIDER_ID,
+      agent_search: null,
       agent_media: "media-model",
     });
   });

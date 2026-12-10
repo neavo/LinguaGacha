@@ -1,6 +1,7 @@
 import type { AcpService } from "../acp/acp-service";
 import { create_agent_batch_llm_request_tool } from "./tools/batch-llm-request";
-import { create_search_port } from "./search/request";
+import { format_search_prompt } from "./search/description";
+import { create_search_port, resolve_agent_search_model } from "./search/request";
 import {
   BatchRequestCompletionError,
   type BatchRequestService,
@@ -1202,6 +1203,8 @@ export class AgentService {
         );
       },
       workspacePrompt: AGENT_WORKSPACE_CONTRACT_PROMPT,
+      searchPrompt: () =>
+        format_search_prompt(resolve_agent_search_model(this.settings.read_setting()) !== null),
       skillsPrompt: () => format_agent_skills_for_system_prompt(this.skills.get_current()),
       log,
       onChange: () => this.publish_snapshot(),
@@ -1298,12 +1301,13 @@ export class AgentService {
         run: async ({ script, timeoutMs, callId }, signal) => {
           const execution = this.require_execution();
           const entry_id = this.require_chat().view.tool_entry_id(callId)!; // 工具入口已等待投影完成
+          const search = create_search_port(this.settings.read_setting());
           try {
             return await this.workspace.run(
               {
                 script,
                 timeoutMs,
-                search: create_search_port(this.settings.read_setting()),
+                ...(search === undefined ? {} : { search }),
                 doing: async (text) => {
                   signal.throwIfAborted();
                   this.assert_execution(execution);

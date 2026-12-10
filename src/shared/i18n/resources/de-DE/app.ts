@@ -39,6 +39,7 @@ export const de_de_app = {
       agent_media_description:
         "Modell für Audio- und Videoerkennung. Das Hauptmodell entscheidet, wann es eingesetzt wird.\nNur wenige Modelle unterstützen Audio- und Videoeingaben, darunter gemini und doubao-seed-lite.",
       follow: "Hauptmodell folgen",
+      unset: "Nicht festgelegt",
     },
     selection: {
       label: "Modell auswählen",

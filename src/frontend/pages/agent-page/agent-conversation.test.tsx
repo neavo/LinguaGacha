@@ -127,7 +127,9 @@ vi.mock("@frontend/features/model-selection/use-model-selection", async (import_
     ...actual,
     useModelSelection: () => ({
       snapshot: {
-        search_models: [],
+        search_models: [
+          { id: "deepseek" as const, name: "DeepSeek", icon: null, configured: true },
+        ],
         model_selection: {
           agent: "agent",
           agent_batch_translation: null,

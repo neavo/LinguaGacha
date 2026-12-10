@@ -18,3 +18,7 @@
   background: currentColor;
   mask: center / contain no-repeat;
 }
+
+.model-provider-icon--empty {
+  color: var(--muted-foreground);
+}

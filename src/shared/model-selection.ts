@@ -16,12 +16,12 @@ export type ModelSelectionInput = {
   thinking_level?: ModelThinkingLevel;
 };
 
-/** 页面为菜单选择补充用途，跟随项用于可跟随主控的功能模型。 */
+/** 页面为菜单选择补充用途；LLM 子用途的 null 表示跟随主控，搜索用途的 null 表示未设置。 */
 export type ModelSelectionChange =
   | (ModelSelectionInput & {
       target: LlmSelectionTarget;
     })
-  | { target: "agent_search"; entry_id: SearchProviderId }
+  | { target: "agent_search"; entry_id: SearchProviderId | null }
   | { target: AgentFunctionUsage; entry_id: null };
 
 /** 任务入口可见的非敏感单模型摘要。 */
@@ -44,9 +44,10 @@ export type ModelSelectionProvider = {
 };
 
 /** 选模菜单与任务入口可见的搜索供应商非敏感摘要。 */
-export type SearchSelectionOption = Pick<SearchModelEntrySnapshot, "id" | "name" | "icon"> & {
-  configured: boolean; // 是否已配置非默认占位符的有效搜索密钥
-};
+export type SearchSelectionOption = Pick<
+  SearchModelEntrySnapshot,
+  "id" | "name" | "icon" | "configured"
+>;
 
 /** renderer 查询与选择命令共用的公开快照。 */
 export type ModelSelectionSnapshot = {

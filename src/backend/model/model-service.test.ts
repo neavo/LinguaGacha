@@ -5,6 +5,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { JsonRecord } from "../../domain/json";
+import { NO_KEY_REQUIRED } from "../../domain/model";
 import { AGENT_COMPACTION_RESERVE_TOKENS } from "../../domain/model-agent";
 import { providers } from "../../test/model-provider-fixture";
 import { create_pi_model_catalog_fixture } from "../../test/pi-model-catalog-fixture";
@@ -169,9 +170,10 @@ describe("ModelService 两层供应商与模型配置管理", () => {
           model_id: "gpt-4.1",
         },
       ],
-      selection: { agent: "legacy-1" },
+      selection: { agent: "legacy-1", agent_search: "deepseek" },
     });
     legacy.service.initialize_settings();
+    expect(legacy.service.get_snapshot().snapshot.model_selection.agent_search).toBeNull(); // 未配密钥的旧搜索选择启动即收口
     const saved = legacy.settings.read_setting();
     expect(saved["models"]).toBeUndefined();
     expect(read_config_provider_records(saved).some((p) => p["name"] === "My Proxy")).toBe(true);
@@ -340,16 +342,44 @@ describe("ModelService 两层供应商与模型配置管理", () => {
       }),
     ).toThrow();
 
+    // 搜索模型默认未设置且未配密钥禁选；首次配密钥自动选中但不抢占已有选择；重置或回写占位符时置回未设置。
+    expect(service.get_snapshot().snapshot.model_selection.agent_search).toBeNull();
+    expect(() => service.select_model({ target: "agent_search", entry_id: "exa" })).toThrow();
     const reversed = service
       .get_snapshot()
       .snapshot.search_models.map((s) => s.id)
       .reverse();
     service.reorder_search_models({ ordered_ids: reversed });
-    service.update_search_model({ id: "exa", patch: { api_key: " search-key " } });
-    const search_sel = service.select_model({ target: "agent_search", entry_id: "exa" });
-    expect(search_sel.model_selection.agent_search).toBe("exa");
+    expect(
+      service.update_search_model({ id: "exa", patch: { api_key: " search-key " } }).snapshot
+        .model_selection.agent_search,
+    ).toBe("exa");
+    expect(
+      service.update_search_model({ id: "tavily", patch: { api_key: "tavily-key" } }).snapshot
+        .model_selection.agent_search,
+    ).toBe("exa");
+    const search_sel = service.select_model({ target: "agent_search", entry_id: "tavily" });
+    expect(search_sel.model_selection.agent_search).toBe("tavily");
     expect(search_sel.search_models.map((s) => s.id)).toEqual(reversed);
     expect(search_sel.search_models.find((s) => s.id === "exa")?.configured).toBe(true);
+    expect(
+      service.reset_search_model({ id: "tavily" }).snapshot.model_selection.agent_search,
+    ).toBeNull();
+    expect(
+      service.select_model({ target: "agent_search", entry_id: "exa" }).model_selection
+        .agent_search,
+    ).toBe("exa");
+    expect(
+      service.select_model({ target: "agent_search", entry_id: null }).model_selection.agent_search,
+    ).toBeNull();
+    expect(
+      service.get_snapshot().snapshot.search_models.find((s) => s.id === "exa")?.configured,
+    ).toBe(true);
+    service.select_model({ target: "agent_search", entry_id: "exa" });
+    expect(
+      service.update_search_model({ id: "exa", patch: { api_key: NO_KEY_REQUIRED } }).snapshot
+        .model_selection.agent_search,
+    ).toBeNull();
   });
 
   it("ChatGPT 与 ACP 拦截受限字段修改，允许 ACP 切块阈值；ChatGPT 登出重置默认模型", async () => {

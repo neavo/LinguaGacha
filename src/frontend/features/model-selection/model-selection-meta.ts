@@ -1,9 +1,14 @@
-import type { ModelThinkingLevel, ProviderIconSnapshot } from "@domain/model";
+import type { ModelSelectionTarget, ModelThinkingLevel, ProviderIconSnapshot } from "@domain/model";
 import type { LocaleKey } from "@frontend/app/locale/locale-context";
 import type { ModelSelectionOption, ModelSelectionProvider } from "@shared/model-selection";
 
 /** 菜单只读取模型身份、归属供应商和思考配置。 */
 export type ModelSelectionMenuOption = Omit<ModelSelectionOption, "agent_limits">;
+
+/** 统一解析用途槽为 null 时的空态文案键：搜索用途表示「未设置」，其余用途表示「跟随主控」。 */
+export function get_usage_empty_label_key(usage: ModelSelectionTarget): LocaleKey {
+  return usage === "agent_search" ? "app.model.usage.unset" : "app.model.usage.follow";
+}
 
 /** 按供应商实例 ID 查找已解析的图标快照。 */
 export function find_model_provider_icon(

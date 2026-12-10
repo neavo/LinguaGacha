@@ -5,7 +5,7 @@ import type {
 } from "@shared/model-selection";
 import { pointerIntersection } from "@dnd-kit/collision";
 import { useDroppable } from "@dnd-kit/react";
-import { ChevronDown, Network, X } from "lucide-react";
+import { ChevronDown, X } from "lucide-react";
 import { useMemo, useState, type JSX } from "react";
 
 import {
@@ -20,9 +20,13 @@ import {
   ModelUsageOptions,
   ProviderModelOptions,
 } from "@frontend/features/model-selection/model-selection-menu";
-import { ModelProviderIcon } from "@frontend/features/model-selection/model-provider-icon";
+import {
+  ModelProviderIcon,
+  ModelUsageEmptyIcon,
+} from "@frontend/features/model-selection/model-provider-icon";
 import {
   find_model_provider_icon,
+  get_usage_empty_label_key,
   type ModelSelectionMenuOption,
 } from "@frontend/features/model-selection/model-selection-meta";
 import type { ProviderEntrySnapshot } from "@shared/model-page";
@@ -45,7 +49,7 @@ export type PendingSlotMenu = {
 type ModelUsageSlotsProps = {
   providers: readonly ProviderEntrySnapshot[];
   resolve_icon: (provider: string) => ProviderIconSnapshot | null;
-  search_models: readonly Pick<SearchSelectionOption, "id" | "name" | "icon">[];
+  search_models: readonly SearchSelectionOption[];
   selection: ModelSelection;
   pending_slot_menu?: PendingSlotMenu | null;
   on_clear_pending_slot_menu?: () => void;
@@ -109,7 +113,7 @@ type ModelUsageSlotCardProps = {
   usage: ModelSelectionTarget;
   models: readonly ModelSelectionMenuOption[];
   providers: readonly ModelSelectionProvider[];
-  search_models: readonly Pick<SearchSelectionOption, "id" | "name" | "icon">[];
+  search_models: readonly SearchSelectionOption[];
   selection: ModelSelection;
   pending_provider_id?: string | undefined;
   on_clear_pending?: (() => void) | undefined;
@@ -117,7 +121,7 @@ type ModelUsageSlotCardProps = {
   on_select: (change: ModelSelectionChange) => void;
 };
 
-/** 用途槽接受拖入绑定，已指定模型的功能用途可一键恢复跟随。 */
+/** 用途槽接受拖入绑定；除主控外，其余用途已指定时均支持一键清空。 */
 function ModelUsageSlotCard(props: ModelUsageSlotCardProps): JSX.Element {
   const { usage, pending_provider_id, on_clear_pending } = props;
   const selected_id = props.selection[usage];
@@ -132,13 +136,16 @@ function ModelUsageSlotCard(props: ModelUsageSlotCardProps): JSX.Element {
     if (pending_provider_id !== undefined) set_menu_open(true);
   }
 
-  // 搜索槽仅接收搜索分组芯片，其余用途槽接收预设与用户 LLM 芯片。
+  // 搜索槽仅接收已配置密钥的搜索芯片，其余用途槽接收预设与用户 LLM 芯片。
   const { ref, isDropTarget } = useDroppable({
     collisionDetector: pointerIntersection,
     id: `usage-slot:${usage}`,
     disabled: props.disabled,
     data: { usage },
-    accept: usage === "agent_search" ? "search" : ["llm_preset", "llm_user"],
+    accept:
+      usage === "agent_search"
+        ? (source) => source.type === "search" && source.data?.["disconnected"] !== true
+        : ["llm_preset", "llm_user"],
   });
 
   const search_model =
@@ -147,20 +154,18 @@ function ModelUsageSlotCard(props: ModelUsageSlotCardProps): JSX.Element {
       : undefined;
   const llm_model =
     usage === "agent_search" ? undefined : props.models.find((item) => item.id === selected_id);
-  const following = selected_id === null;
+  const unset = selected_id === null; // LLM 子用途表示跟随主控，搜索用途表示未设置
   const usage_label = t(`app.model.usage.${usage}`);
-  const follow_label = t("app.model.usage.follow");
-  const value_label = following
-    ? follow_label
+  const empty_label = t(get_usage_empty_label_key(usage));
+  const value_label = unset
+    ? empty_label
     : (search_model?.name ?? llm_model?.model_id ?? t("app.model.selection.unavailable"));
   const icon = search_model
     ? search_model.icon
     : find_model_provider_icon(props.providers, llm_model?.provider_id);
-  // 仅可跟随的功能用途槽支持一键恢复跟随主控模型。
-  const follow =
-    usage === "agent" || usage === "agent_search"
-      ? undefined
-      : () => props.on_select({ target: usage, entry_id: null });
+  // 除主控外，其余用途槽均支持一键清空（LLM 恢复跟随主控，搜索恢复未设置）。
+  const clear =
+    usage === "agent" ? undefined : () => props.on_select({ target: usage, entry_id: null });
 
   // 拖拽触发单供应商直选时解析目标供应商及其模型列表。
   const pending_provider =
@@ -220,8 +225,8 @@ function ModelUsageSlotCard(props: ModelUsageSlotCardProps): JSX.Element {
                         <span className="model-page__usage-title">{usage_label}</span>
                       </span>
                       <span className="model-page__usage-value">
-                        {following ? (
-                          <Network className="size-4 shrink-0" aria-hidden="true" />
+                        {unset ? (
+                          <ModelUsageEmptyIcon usage={usage} />
                         ) : (
                           <ModelProviderIcon icon={icon} />
                         )}
@@ -274,13 +279,13 @@ function ModelUsageSlotCard(props: ModelUsageSlotCardProps): JSX.Element {
         </AppDropdownMenuContent>
       </AppDropdownMenu>
 
-      {follow && !following ? (
+      {clear && !unset ? (
         <button
           type="button"
           className="inline-action-button model-page__usage-clear"
           disabled={props.disabled}
-          aria-label={follow_label}
-          onClick={follow}
+          aria-label={empty_label}
+          onClick={clear}
         >
           <X aria-hidden="true" />
         </button>

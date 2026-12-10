@@ -13,7 +13,6 @@ import { format_agent_workspace_typescript_api } from "../workspace/runtime/api-
 import type { AgentWorkspacePort } from "../workspace/service";
 import { UV_DESCRIPTION } from "../uv/description";
 import { NPM_DESCRIPTION } from "../npm/description";
-import { SEARCH_DESCRIPTION } from "../search/description";
 import { format_project_typescript_api } from "../project/api-description";
 
 const { defaultTimeoutSeconds, minTimeoutSeconds, maxTimeoutSeconds } =
@@ -43,7 +42,6 @@ export function create_agent_workspace_run_tool(options: {
       "- `@lg/*` 是随应用发布的 SDK，在本工具的脚本及其加载的模块中可用。它们不通过 npm 安装：",
       "  - `@lg/uv`：应用随附的 uv，管理共享 Python 工程与执行 Python 程序",
       "  - `@lg/npm`：应用随附的 npm，管理共享 npm 工程与调用包提供的命令行工具",
-      "  - `@lg/search`：网页搜索，调用方式与响应契约见下文",
       "  - `@lg/pdf`：提供 `printPdf(html)` 将静态 HTML 打印为 PDF 字节，用法见 `pdf` 技能",
       "  - `@lg/media`：`.media` 数据包契约校验与结构说明，用法见 `media` 技能",
       "  - `@lg/image`：`.image` 数据包契约校验、格式工具与宿主绘字，用法见 `image` 技能",
@@ -54,8 +52,6 @@ export function create_agent_workspace_run_tool(options: {
       UV_DESCRIPTION,
       "",
       NPM_DESCRIPTION,
-      "",
-      SEARCH_DESCRIPTION,
       "",
       "### 文件与进程",
       "",
