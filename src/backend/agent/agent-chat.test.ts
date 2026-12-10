@@ -264,8 +264,10 @@ it("异步投影失败拒绝陈旧回执、SDK 扩展异常入日志，排队输
       throw new Error("指令扩展异常");
     },
   });
+  const getAuth = vi.spyOn(c2.chat.models, "getAuth");
   c2.provider.setResponses([fauxAssistantMessage("完成")]);
   await talk(c2.chat, "正文");
+  expect(getAuth).toHaveBeenCalledTimes(1);
   const failure = c2.append.mock.calls.find(
     ([p]) => (p.content as AgentLogContent).event === "operation_end",
   );

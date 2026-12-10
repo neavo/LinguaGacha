@@ -1,4 +1,4 @@
-import type { Model, Api, AssistantMessage } from "@earendil-works/pi-ai";
+import type { Model, Api, AssistantMessage, Message } from "@earendil-works/pi-ai";
 import {
   calculateContextTokens,
   estimateMessageTokens,
@@ -6,7 +6,18 @@ import {
 import type { ContextView } from "@earendil-works/pi-durable";
 import type { AgentContextSnapshot } from "../../shared/agent";
 
-export const AGENT_KEEP_RECENT_TOKENS = 32_000;
+export const AGENT_KEEP_RECENT_TOKENS = 32_000; // 压缩后保留的近期上下文 token 下限
+// SDK `ContextRange` 冻结并复用历史 `Message` 引用，缓存可避免每新增条目重复序列化旧工具参数。
+const MESSAGE_TOKEN_CACHE = new WeakMap<Message, number>();
+
+/** 复用冻结消息的估算结果，避免随历史增长重复计算旧消息 token。 */
+function estimate_cached_message_tokens(message: Message): number {
+  const cached = MESSAGE_TOKEN_CACHE.get(message);
+  if (cached !== undefined) return cached;
+  const tokens = estimateMessageTokens(message);
+  MESSAGE_TOKEN_CACHE.set(message, tokens);
+  return tokens;
+}
 
 /** 条目身份决定用量是否覆盖当前前缀。时间戳相同的摘要与响应也不会误用旧用量。 */
 export function read_agent_chat_context(
@@ -24,7 +35,7 @@ export function read_agent_chat_context(
   let tokens = measured === undefined ? 0 : calculateContextTokens(measured.usage);
   let estimated = 0;
   for (const [index, message] of view.messages.entries()) {
-    const count = estimateMessageTokens(message);
+    const count = estimate_cached_message_tokens(message);
     estimated += count;
     if (index >= from) tokens += count;
   }

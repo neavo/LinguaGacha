@@ -11,6 +11,7 @@ import { NodeSqliteDatabase } from "@earendil-works/pi-durable/storage/sqlite/no
 import { afterEach, expect, it, vi } from "vitest";
 
 import { uploaded_file } from "../../test/agent-upload-fixture";
+import { PROJECT_BUSINESS_TABLES } from "./project-schema";
 import { ACTIVE_AGENT_CHAT_KEY } from "./agent-chat-storage";
 import { ProjectDatabase } from "./database-operations";
 
@@ -144,12 +145,21 @@ it("读批次提交后关闭失败保留已提交错误，拒绝无效激活指�
 
     {
       using db = new Database(file);
+      db.exec("CREATE TABLE future_sdk_table (id INTEGER PRIMARY KEY)");
       db.prepare("DELETE FROM meta WHERE key = ?").run(ACTIVE_AGENT_CHAT_KEY);
     }
     await store.create("new-chat");
     expect((await store.read())?.id).toBe("new-chat");
     {
       using db = new Database(file, { readOnly: true });
+      const remaining = (
+        db
+          .prepare(
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
+          )
+          .all() as { name: string }[]
+      ).map((row) => row.name);
+      expect(new Set(remaining)).toEqual(PROJECT_BUSINESS_TABLES);
       expect(db.prepare("SELECT id FROM agent_chats").all()).toEqual([{ id: "new-chat" }]);
     }
     expect(

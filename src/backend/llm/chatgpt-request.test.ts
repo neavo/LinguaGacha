@@ -97,7 +97,7 @@ describe("ChatGPT 请求边界", () => {
     }
   });
 
-  it("区分 SSE 额度耗尽（不可重试）与临时不可用（可重试）", async () => {
+  it("区分 SSE 与 HTTP 429 额度耗尽（不可重试）与临时不可用（可重试）", async () => {
     const obs = observe_chatgpt_request();
     await obs.options.onProviderStreamEvent?.(
       {
@@ -115,5 +115,20 @@ describe("ChatGPT 请求边界", () => {
       {} as never,
     );
     expect(obs.failure()).toMatchObject({ retryable: true });
+
+    const workplace = observe_chatgpt_request(
+      async () =>
+        new Response(
+          JSON.stringify({
+            error: {
+              code: "subscription_sharing_workplace_individual_usage_limit_exceeded",
+              message: "Workspace limit reached",
+            },
+          }),
+          { status: 429, headers: { "content-type": "application/json" } },
+        ),
+    );
+    await workplace.options.fetch?.("https://api.openai.com/v1/responses");
+    expect(workplace.failure()).toMatchObject({ retryable: false });
   });
 });

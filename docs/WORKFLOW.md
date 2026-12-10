@@ -288,6 +288,7 @@ Pi Durable 升级涉及工程对话存储时，先备份 `.lg`。回退到旧版
 
 - `1.5 → 1.6` 将 `pi.tool` 和 `pi.generation` 分别升级到 v4、v3。
 - `1.7 → 1.8` 将对话存储迁移到 SQLite schema v3。发布时递增 `version.txt`，让旧版应用先提示工程版本。
+- `1.8 → 1.9` 将 `pi.live` 升级到 v4。
 
 ### 发行包运行验证
 
