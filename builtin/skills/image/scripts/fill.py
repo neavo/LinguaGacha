@@ -23,8 +23,10 @@ TRANSPARENT_ALPHA_MAX, VISIBLE_TEXT_ALPHA, OPAQUE_TEXT_ALPHA = (
 SEMI_ALPHA_DELTA = 24  # 半透明底上前景相对底色的最小 alpha 增量。
 CONTOUR_RING_RADII = (4, 8)  # 优先取邻近底色，近环被文字占满时扩大取样范围。
 TRANSITION_WIDTH = 1.0  # 纯色填充边缘向内平滑混合宽度。
-TRANSITION_DISTANCE = 0.5 + TRANSITION_WIDTH
-CONTEXT_BORDER = math.ceil(TRANSITION_DISTANCE)
+TRANSITION_DISTANCE = 0.5 + TRANSITION_WIDTH  # 向内平滑混合的距离上限（像素）。
+CONTEXT_BORDER = math.ceil(
+    TRANSITION_DISTANCE
+)  # 调用方裁窗预留的边界像素，确保边缘距离场准确。
 
 # 文字取色常量：界内调色板、逐行双层剥离描边与黑白稳态吸附。
 TEXT_RING_RATIO, TEXT_RING_MIN, TEXT_RING_MAX = (
@@ -33,10 +35,19 @@ TEXT_RING_RATIO, TEXT_RING_MIN, TEXT_RING_MAX = (
     10,
 )  # 外环半径相对行短边比例与上下限。
 TEXT_RING_MIN_SAMPLES = 16  # 局部界内环带有效样本下限。
-PALETTE_BIN, PALETTE_MAX_COLORS, PALETTE_MIN_RATIO, PALETTE_MERGE_DE = 16, 3, 0.12, 16.0
+PALETTE_BIN, PALETTE_MAX_COLORS, PALETTE_MIN_RATIO, PALETTE_MERGE_DE = (
+    16,
+    3,
+    0.12,
+    16.0,
+)  # 背景调色板分箱步长、色数上限、占比门槛与合并色差。
 TEXT_FG_MIN_DE, TEXT_MIN_SUPPORT, TEXT_MIN_FG = 12.0, 8, 6  # 前景最小色差与样本数门槛。
 TEXT_SPLIT_MIN_SAMPLES, TEXT_SPLIT_SAMPLE_CAP = 20, 2000  # 单行双层聚类样本门槛与上限。
-TEXT_SPLIT_MIN_DE, TEXT_SPLIT_MIN_RATIO, TEXT_SPLIT_DEPTH_GAP = 24.0, 0.06, 0.08
+TEXT_SPLIT_MIN_DE, TEXT_SPLIT_MIN_RATIO, TEXT_SPLIT_DEPTH_GAP = (
+    24.0,
+    0.06,
+    0.08,
+)  # 描边剥离的最小簇色差、子簇占比与内外深度差门槛。
 TEXT_EDGE_TOUCH_DIST = 1.5  # 贴近背景外缘的距离阈值（像素）。
 TEXT_THICK_STROKE_DIST, TEXT_CORE_DIST_PCT = (
     2.5,
@@ -65,13 +76,28 @@ def median_luma(pixels):
     return np.median(cv2.cvtColor(pixels.reshape(-1, 1, 3), cv2.COLOR_BGR2GRAY))
 
 
+def _dominant_bins(pixels_u8, bin_size):
+    """将像素量化到 1D 词典序桶编号，返回 `(桶编号, 升序唯一桶, 对应计数)`。"""
+    bins = (pixels_u8 // bin_size).astype(np.int32)
+    stride = 255 // bin_size + 1
+    keys = bins[:, 0]
+    for channel in range(1, bins.shape[1]):
+        keys = keys * stride + bins[:, channel]
+    if bins.shape[1] == 3:
+        # 3 通道桶空间不超过 32^3，用 bincount O(N) 计数；4 通道达百万级改用 1D unique 控内存。
+        counts = np.bincount(keys)
+        active = np.flatnonzero(counts)
+        return keys, active, counts[active]
+    unique_keys, counts = np.unique(keys, return_counts=True)
+    return keys, unique_keys, counts
+
+
 def _cluster_background(pixels, *, bin_size=COLOR_BIN, distance=COLOR_DISTANCE):
     """在主色分箱邻域内统计覆盖率，判断样本是否可视为纯色。"""
+    keys, unique_keys, counts = _dominant_bins(pixels, bin_size)
+    dominant = unique_keys[int(np.argmax(counts))]
     pixels = pixels.astype(np.int16)
-    _, inverse, counts = np.unique(
-        pixels // bin_size, axis=0, return_inverse=True, return_counts=True
-    )
-    seed = np.median(pixels[inverse == np.argmax(counts)], axis=0)
+    seed = np.median(pixels[keys == dominant], axis=0)
     nearby = pixels[np.max(np.abs(pixels - seed), axis=1) <= distance]
     color = _median_color(nearby)
     coverage = float(np.mean(np.max(np.abs(pixels - color), axis=1) <= distance))
@@ -130,16 +156,14 @@ def _bgr_to_lab(pixels_bgr):
 
 def _background_palette_lab(pixels_bgr):
     """提取外环最多 3 个显著背景主色（CIELAB），自然吸收双色纹理与外溢光晕。"""
+    keys, unique_keys, counts = _dominant_bins(pixels_bgr, PALETTE_BIN)
     pixels = pixels_bgr.astype(np.int16)
-    _, inverse, counts = np.unique(
-        pixels // PALETTE_BIN, axis=0, return_inverse=True, return_counts=True
-    )
     total = len(pixels_bgr)
     palette = []
     for index in np.argsort(-counts, kind="stable"):
         if counts[index] < max(4, total * PALETTE_MIN_RATIO) and palette:
             break
-        median_bgr = _median_color(pixels[inverse == index])
+        median_bgr = _median_color(pixels[keys == unique_keys[index]])
         lab = _bgr_to_lab(median_bgr[None])[0]
         if any(
             float(np.linalg.norm(lab - kept)) < PALETTE_MERGE_DE for kept in palette
@@ -246,18 +270,21 @@ def sample_text_color(
     - 界内背景调色板严格限定在 `selection` 内，避免小气泡越界采到泡外深色背景。
     - 在单行内部独立完成双层描边/白晕剥离，避免跨行混合距离变换拉偏细字拓扑。
     """
-    shape = selection.shape[:2]
+    sh, sw = selection.shape[:2]
     is_rgba = original.shape[2] == 4
     ox, oy = origin
     src_bgr = original[:, :, :3]
+    src_alpha = original[:, :, 3] if is_rgba else None
     target_lab = (
         _bgr_to_lab(target[:3][None])
         if target is not None
         else np.array([[100.0, 0.0, 0.0]], np.float32)
     )
-    in_selection_bg = (selection > 0) & (all_boxes == 0)  # 仅取界内无字底色。
-    if is_rgba and opaque_only:
-        in_selection_bg &= original[:, :, 3] == 255
+    needs_ring = (
+        mode == "lama"
+    )  # 仅复杂底按外环采样局部背景调色板；纯色用 target，透明底走 alpha。
+    in_selection_bg = None  # 复杂底且按颜色分离时懒计算整组无字底色。
+    fallback_bg_pixels = None  # 小气泡局部外环样本不足时复用一次整组无字底色。
 
     core_chunks = []  # 逐行剥离描边后的稳态字芯像素。
     semi_transparent = is_rgba and not opaque_only and mode != "transparent"
@@ -270,13 +297,38 @@ def sample_text_color(
     for line in lines:
         core_poly = np.asarray(line["coreBox"], np.int32) - np.array([ox, oy], np.int32)
         box_poly = np.asarray(line["box"], np.int32) - np.array([ox, oy], np.int32)
-        core_mask = np.zeros(shape, np.uint8)
-        cv2.fillConvexPoly(core_mask, core_poly, 255)
-        box_mask = np.zeros(shape, np.uint8)
-        cv2.fillConvexPoly(box_mask, box_poly, 255)
+        # 局部 ROI 至少外扩 1px 保证 distanceTransform 边界与整组画布一致；复杂底扩至外环半径。
+        if needs_ring:
+            short = max(4.0, min(cv2.minAreaRect(core_poly)[1]))
+            ring_radius = min(
+                TEXT_RING_MAX, max(TEXT_RING_MIN, round(short * TEXT_RING_RATIO))
+            )
+            pad = ring_radius
+        else:
+            ring_radius = 0
+            pad = 1
+        pts_x = np.concatenate((box_poly[:, 0], core_poly[:, 0]))
+        pts_y = np.concatenate((box_poly[:, 1], core_poly[:, 1]))
+        rx0 = max(0, int(pts_x.min()) - pad)
+        ry0 = max(0, int(pts_y.min()) - pad)
+        rx1 = min(sw, int(pts_x.max()) + 1 + pad)
+        ry1 = min(sh, int(pts_y.max()) + 1 + pad)
+        if rx0 >= rx1 or ry0 >= ry1:
+            continue
+        roi = np.s_[ry0:ry1, rx0:rx1]
+        roi_shape = (ry1 - ry0, rx1 - rx0)
+        offset = np.array([rx0, ry0], np.int32)
+        sub_selection = selection[roi] > 0
+        sub_bgr = src_bgr[roi]
+        sub_alpha = src_alpha[roi] if is_rgba else None
 
-        box_area = (box_mask > 0) & (selection > 0)
-        support = (core_mask > 0) & (selection > 0)
+        core_mask = np.zeros(roi_shape, np.uint8)
+        cv2.fillConvexPoly(core_mask, core_poly - offset, 255)
+        box_mask = np.zeros(roi_shape, np.uint8)
+        cv2.fillConvexPoly(box_mask, box_poly - offset, 255)
+
+        box_area = (box_mask > 0) & sub_selection
+        support = (core_mask > 0) & sub_selection
         if np.count_nonzero(support) < TEXT_MIN_SUPPORT:
             support = box_area
         if np.count_nonzero(support) < TEXT_MIN_SUPPORT:
@@ -285,38 +337,38 @@ def sample_text_color(
         # 透明或半透明底上若存在足够不透明像素，直接按 alpha 门槛分离前景。
         alpha_cut = None
         if mode == "transparent":
-            alpha = original[:, :, 3]
             alpha_cut = (
                 OPAQUE_TEXT_ALPHA
-                if np.count_nonzero(support & (alpha >= OPAQUE_TEXT_ALPHA))
+                if np.count_nonzero(support & (sub_alpha >= OPAQUE_TEXT_ALPHA))
                 >= TEXT_MIN_SUPPORT
                 else VISIBLE_TEXT_ALPHA + 1
             )
         elif (
             semi_transparent
-            and np.count_nonzero(support & (original[:, :, 3] >= semi_alpha_cut))
+            and np.count_nonzero(support & (sub_alpha >= semi_alpha_cut))
             >= TEXT_MIN_SUPPORT
         ):
             alpha_cut = semi_alpha_cut
 
         palette = target_lab
         if alpha_cut is not None:
-            fg_full = box_area & (original[:, :, 3] >= alpha_cut)
+            fg_full = box_area & (sub_alpha >= alpha_cut)
         else:
-            if mode != "fill":
-                short = max(4.0, min(cv2.minAreaRect(core_poly)[1]))
-                ring_radius = min(
-                    TEXT_RING_MAX, max(TEXT_RING_MIN, round(short * TEXT_RING_RATIO))
-                )
+            if needs_ring:
+                if in_selection_bg is None:
+                    in_selection_bg = (selection > 0) & (all_boxes == 0)
+                    if is_rgba and opaque_only:
+                        in_selection_bg &= src_alpha == 255
                 # 仅在选区内部采样背景，小气泡样本不足时复用整区无字底色或 target，绝不越界泡外。
                 inner_ring = (
                     cv2.dilate(box_mask, ellipse(ring_radius)) > 0
-                ) & in_selection_bg
-                ring_pixels = src_bgr[
-                    inner_ring
-                    if np.count_nonzero(inner_ring) >= TEXT_RING_MIN_SAMPLES
-                    else in_selection_bg
-                ]
+                ) & in_selection_bg[roi]
+                if np.count_nonzero(inner_ring) >= TEXT_RING_MIN_SAMPLES:
+                    ring_pixels = sub_bgr[inner_ring]
+                else:
+                    if fallback_bg_pixels is None:
+                        fallback_bg_pixels = src_bgr[in_selection_bg]
+                    ring_pixels = fallback_bg_pixels
                 if len(ring_pixels) >= TEXT_RING_MIN_SAMPLES:
                     palette = _background_palette_lab(ring_pixels)
 
@@ -324,7 +376,7 @@ def sample_text_color(
             if len(ys) < TEXT_MIN_SUPPORT:
                 continue
             de = np.linalg.norm(
-                _bgr_to_lab(src_bgr[ys, xs])[:, None, :] - palette[None, :, :], axis=-1
+                _bgr_to_lab(sub_bgr[ys, xs])[:, None, :] - palette[None, :, :], axis=-1
             ).min(axis=1)
             in_support = support[ys, xs]
             de_support = (
@@ -339,7 +391,7 @@ def sample_text_color(
                 cv2.THRESH_BINARY + cv2.THRESH_OTSU,
             )
             threshold = max(TEXT_FG_MIN_DE, otsu / 2.0)
-            fg_full = np.zeros(shape, bool)
+            fg_full = np.zeros(roi_shape, bool)
             fg_full[ys[de >= threshold], xs[de >= threshold]] = True
 
         fg = fg_full & support
@@ -350,7 +402,7 @@ def sample_text_color(
             fg_full.astype(np.uint8), cv2.DIST_L2, cv2.DIST_MASK_PRECISE
         )
         core_chunks.append(
-            _pick_line_core(src_bgr[fg], distance[fg], float(palette[0, 0]))
+            _pick_line_core(sub_bgr[fg], distance[fg], float(palette[0, 0]))
         )
 
     if not core_chunks:
