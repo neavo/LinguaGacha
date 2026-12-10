@@ -1,25 +1,31 @@
 import { describe, expect, it } from "vitest";
+import { MASCOT_CANVAS_CSS_SIZE } from "./lingua-mascot-sprites";
 import {
   create_mascot_flight,
+  create_mascot_hop,
   estimate_throw_velocity,
   MASCOT_PHYSICS,
   record_velocity_sample,
+  resolve_ground_y,
   resolve_landing_impact,
   step_mascot_flight,
   type MascotFlightBounds,
+  type MascotPlatform,
   type PointerVelocitySample,
 } from "./lingua-mascot-physics";
 
 const BOUNDS: MascotFlightBounds = { max_left: 400, max_lift_px: 260 };
 
-/** 连续以 16ms 步长模拟直到落地停稳，返回最终步进快照。 */
+/** 按指定步长连续推进物理模拟直到落地停稳，返回最终步进快照。 */
 function run_until_landed(
   initial: NonNullable<ReturnType<typeof create_mascot_flight>>,
   bounds: MascotFlightBounds = BOUNDS,
+  platforms: readonly MascotPlatform[] = [],
+  dt_ms = 16,
 ) {
   let current = initial;
   for (let i = 0; i < 300; i++) {
-    const step = step_mascot_flight(current, 16, bounds);
+    const step = step_mascot_flight(current, dt_ms, bounds, platforms);
     if (step.landed) return step;
     current = step.state;
   }
@@ -111,5 +117,66 @@ describe("lingua-mascot-physics", () => {
     expect(resolve_landing_impact(200, false)).toBe("soft");
     expect(resolve_landing_impact(200, true)).toBe("bump");
     expect(resolve_landing_impact(MASCOT_PHYSICS.DIZZY_IMPACT_PX_S, false)).toBe("dizzy");
+  });
+
+  it("单向平台支持多层取最高台面、自主上下跳阶、贴地撞阶反弹、空中落台与滑出坠落", () => {
+    // 队列（一级台阶 -36）与居中状态条（二级台阶 -72）叠放。
+    const platforms: readonly MascotPlatform[] = [
+      { left: 60, right: 380, top_y: -36 },
+      { left: 140, right: 280, top_y: -72 },
+    ];
+    expect(resolve_ground_y(0, platforms)).toBe(0); // foot_x = 28
+    expect(resolve_ground_y(60, platforms)).toBe(-36); // foot_x = 88 -> 队列
+    expect(resolve_ground_y(160, platforms)).toBe(-72); // foot_x = 188 -> 状态条
+
+    // 自主从队列（-36）向上跳上状态条（-72），即便按最大步长 32ms 推进也能精确越顶落稳。
+    const up_hop = create_mascot_hop({
+      from_left: 108,
+      step_left: 114,
+      from_y: -36,
+      target_y: -72,
+      bounds: BOUNDS,
+      platforms,
+    });
+    const landed_up = run_until_landed(up_hop, BOUNDS, platforms, MASCOT_PHYSICS.MAX_STEP_MS);
+    expect(landed_up.state.offset_y).toBe(-72);
+    expect(resolve_ground_y(landed_up.state.left, platforms)).toBe(-72);
+
+    // 自主走下高台（含 4px 窄边距高落差）一次干脆落到下层台面，绝不回落原地卡顿。
+    const down_hop = create_mascot_hop({
+      from_left: 250,
+      step_left: 255,
+      from_y: -72,
+      target_y: -36,
+      bounds: BOUNDS,
+      platforms,
+    });
+    expect(run_until_landed(down_hop, BOUNDS, platforms).state.offset_y).toBe(-36);
+    const narrow_tall_queue: readonly MascotPlatform[] = [{ left: 32, right: 380, top_y: -84 }];
+    const narrow_drop = create_mascot_hop({
+      from_left: 6,
+      step_left: 3,
+      from_y: -84,
+      target_y: 0,
+      bounds: BOUNDS,
+      platforms: narrow_tall_queue,
+    });
+    expect(run_until_landed(narrow_drop, BOUNDS, narrow_tall_queue).state.offset_y).toBe(0);
+
+    // 低地面向右猛甩撞到队列左侧立面时弹性反弹，绝不穿模进台阶内部。
+    const step_hit = create_mascot_flight(0, 0, { vx: 700, vy: 0 }, BOUNDS, platforms)!;
+    const hit_result = run_until_landed(step_hit, BOUNDS, platforms);
+    expect(hit_result.state.hit_wall).toBe(true);
+    expect(hit_result.state.offset_y).toBe(0);
+    expect(hit_result.state.left + MASCOT_CANVAS_CSS_SIZE / 2).toBeLessThan(60);
+
+    // 空中垂直放下稳稳落到状态条顶面；在状态条上向左猛甩滑出左缘后自然跌落到队列或地面。
+    const drop_on_top = create_mascot_flight(180, -140, { vx: 0, vy: 0 }, BOUNDS, platforms)!;
+    expect(run_until_landed(drop_on_top, BOUNDS, platforms).state.offset_y).toBe(-72);
+
+    const slide_off = create_mascot_flight(140, -72, { vx: -750, vy: 0 }, BOUNDS, platforms)!;
+    const fell_off = run_until_landed(slide_off, BOUNDS, platforms);
+    expect(fell_off.state.offset_y).toBeGreaterThan(-72);
+    expect(fell_off.state.offset_y).toBe(resolve_ground_y(fell_off.state.left, platforms));
   });
 });

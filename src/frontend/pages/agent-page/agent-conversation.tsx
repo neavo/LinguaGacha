@@ -352,7 +352,6 @@ export function AgentConversation({
   const model_selection = useModelSelection();
   const approval = useAgentApprovalMode();
   const page_ref = useRef<HTMLDivElement | null>(null);
-  const queue_row_ref = useRef<HTMLDivElement | null>(null);
   const conversation_ref = useRef<HTMLElement | null>(null);
   const conversation_content_ref = useRef<HTMLDivElement | null>(null);
   const composer_ref = useRef<AgentComposerHandle | null>(null);
@@ -888,7 +887,7 @@ export function AgentConversation({
           >
             <AgentTaskStatus doing={controls.doing} running={is_running} />
             {has_input_queue ? (
-              <div ref={queue_row_ref} className="agent-page__status-queue-row">
+              <div className="agent-page__status-queue-row">
                 <AgentInputQueue
                   queue={inputQueue}
                   disabled={
@@ -934,10 +933,9 @@ export function AgentConversation({
               has_error={
                 controls.transport === "restore_failed" || controls.transport === "disconnected"
               }
-              has_queue={has_input_queue && pending_decision === null}
               restoring={agent_restoring}
               tip_context={tip_context}
-              queue_ref={queue_row_ref}
+              status_zone_ref={input_transition.status_ref}
               completed_round_id={completed_round_id}
               exported_round_id={controls.exportedRoundId}
               on_open_model_settings={() => navigate_to_route("model")}

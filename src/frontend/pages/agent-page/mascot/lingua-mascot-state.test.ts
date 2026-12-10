@@ -125,6 +125,8 @@ describe("lingua-mascot-state", () => {
     expect(from_left.routine.kind === "stroll" && from_left.routine.target_x_ratio > 0).toBe(true);
     expect(resolve_mascot_stance("idle", from_left.routine)).toBe("walk");
     expect(resolve_mascot_stance("working", from_left.routine)).toBe("stand");
+    expect(resolve_mascot_stance("working", null, true)).toBe("jump");
+    expect(resolve_mascot_stance("sleep", null, true)).toBe("stand");
 
     const target_x = from_left.routine.kind === "stroll" ? from_left.routine.target_x_ratio : 0;
     let cur = from_left;

@@ -338,6 +338,13 @@ const LEGS_JUMP: SpriteLayer = Object.freeze({
   rows: [".oo..oo.", ".oo..oo.", "........", "dddddddd"],
 });
 
+/** 自主跳上/跳下台阶时的凌空收脚层（不画悬空地面影）。 */
+const LEGS_HOP: SpriteLayer = Object.freeze({
+  x: 7,
+  y: 24,
+  rows: [".oo..oo.", ".oo..oo."],
+});
+
 const LEGS_WALK_0: SpriteLayer = Object.freeze({
   x: 6,
   y: 25,
@@ -500,10 +507,13 @@ export function resolve_mascot_layers(frame: MascotFrame): readonly SpriteLayer[
       break;
   }
 
-  // 空闲与工作态正交叠加地面自主姿势（坐边晃脚 / 小碎步走动），避免姿态笛卡尔积膨胀。
+  // 自主跳上/跳下台阶时保持上身情绪与道具，仅将下半身切为凌空收脚层。
   const supports_stance =
     frame.pose === "idle" || frame.pose === "working" || frame.pose === "batch_working";
-  if (supports_stance) {
+  if (frame.stance === "jump" && frame.pose !== "dragging" && frame.pose !== "sleep") {
+    body_dy = -1;
+    legs = LEGS_HOP;
+  } else if (supports_stance) {
     if (frame.stance === "sit") {
       body_dy = 1;
       const sit_phase = frame.pose === "batch_working" ? fast : slow;

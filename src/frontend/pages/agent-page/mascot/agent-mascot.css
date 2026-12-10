@@ -1,20 +1,12 @@
-/* 桌宠横轨贴齐操作区顶边，队列展开时随 --mascot-dock-lift 平滑抬至队列卡片顶边。 */
+/* 桌宠横轨固定锚定在操作区顶边，状态区卡片通过平台坐标系投影为可踩台阶。 */
 .agent-mascot-rail {
   position: absolute;
   inset-inline: 12px 48px;
-  bottom: calc(100% + var(--mascot-dock-lift, 0px));
+  bottom: 100%;
   height: 0;
   pointer-events: none;
   z-index: 2; /* 始终位于常驻页面控件之前，让位于拖放遮罩与弹出菜单等瞬时浮层。 */
-  transition:
-    bottom 160ms ease,
-    inset-inline 160ms ease,
-    opacity 120ms ease;
-}
-
-/* 停靠到输入队列顶边时对齐队列左右边界（36px 侧轨 + 8px 间距），避免双脚悬空。 */
-.agent-mascot-rail[data-docked="queue"] {
-  inset-inline: 44px 48px;
+  transition: opacity 120ms ease;
 }
 
 /* 决策卡片切换期间底部区域启用 overflow: clip，淡隐横轨避免头顶瞬时裁切。 */
@@ -46,10 +38,10 @@
   image-rendering: pixelated;
 }
 
-/* 漫画气泡锚定在桌宠水平中心上方，与桌宠同级以避免跟随拖拽倾角旋转。 */
+/* 漫画气泡锚定在桌宠水平中心与当前支撑高度上方，与桌宠同级以避免跟随拖拽倾角旋转。 */
 .agent-mascot-bubble-anchor {
   position: absolute;
-  bottom: 63px;
+  bottom: calc(63px + var(--mascot-anchor-y, 0px));
   left: var(--mascot-anchor-x, 28px);
   pointer-events: none;
 }

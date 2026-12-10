@@ -94,8 +94,8 @@ export const ALL_MASCOT_POSES = Object.freeze([
 
 export type MascotPose = (typeof ALL_MASCOT_POSES)[number];
 
-/** 地面自主活动对应的下半身姿势，与 pose 正交组合。 */
-export const ALL_MASCOT_STANCES = Object.freeze(["stand", "sit", "walk"] as const);
+/** 地面与自主跨阶对应的下半身姿势，与 pose 正交组合。 */
+export const ALL_MASCOT_STANCES = Object.freeze(["stand", "sit", "walk", "jump"] as const);
 
 export type MascotStance = (typeof ALL_MASCOT_STANCES)[number];
 
@@ -228,11 +228,13 @@ export function resolve_routine_mode(
   return null;
 }
 
-/** 根据当前姿态与自主节律映射地面下半身姿势，非自主态恒为站立基准。 */
+/** 根据当前姿态、自主节律与自主跨阶状态映射下半身姿势，非自主态恒为站立基准。 */
 export function resolve_mascot_stance(
   pose: MascotPose,
   routine: MascotRoutine | null,
+  hopping = false,
 ): MascotStance {
+  if (hopping && pose !== "dragging" && pose !== "sleep") return "jump";
   if (routine === null) return "stand";
   const expected_mode: MascotRoutineMode | null = is_working_pose(pose)
     ? "working"
