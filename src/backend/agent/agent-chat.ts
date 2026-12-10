@@ -69,8 +69,18 @@ import {
   is_agent_cancellation,
 } from "./tool-definition";
 
-const RETRY_SETTINGS = { enabled: true, maxRetries: 3, baseDelayMs: 2_000 };
-const RESTORE_SCAN_PAGE_SIZE = 500;
+const RETRY_SETTINGS = { enabled: true, maxRetries: 3, baseDelayMs: 2_000 }; // 模型瞬时故障自动退避重试策略
+const RESTORE_SCAN_PAGE_SIZE = 500; // 恢复历史时每页扫描的 SDK 记录数
+
+/** 合并 SDK 任务取消与产品执行停止信号，保证点击停止瞬间即可中止鉴权与网络请求。 */
+function combine_abort_signal(
+  request: AbortSignal | undefined,
+  execution: AbortSignal | undefined,
+): AbortSignal | undefined {
+  if (request === undefined) return execution;
+  if (execution === undefined || request === execution) return request;
+  return AbortSignal.any([request, execution]);
+}
 
 export type AgentSubmitOptions = {
   queuedId?: string | null | undefined;
@@ -205,50 +215,65 @@ export class AgentChat {
     this.models = options.models;
     this.log = options.log;
     const stream = this.models.streamSimple.bind(this.models);
+    // 统一合并停止信号并等待候选分支受理，正文流与摘要请求共用同一出口。
+    const open_stream = (
+      model: Model<Api>,
+      context: Parameters<typeof stream>[1],
+      request: Parameters<typeof stream>[2],
+      observe?: (event: AssistantMessageEvent, execution: AgentExecution | null) => void,
+    ) => {
+      const execution = this.execution;
+      const signal = combine_abort_signal(request?.signal, execution?.controller.signal);
+      return lazyStream(
+        model,
+        async () => {
+          await this.wait_for_acceptance(execution);
+          const source = stream(
+            model,
+            context,
+            signal === undefined ? request : { ...request, signal },
+          );
+          if (observe === undefined) return source;
+          return (async function* () {
+            for await (const event of source) {
+              observe(event, execution);
+              yield event;
+            }
+          })();
+        },
+        undefined,
+        signal,
+      );
+    };
     // 摘要使用 completeSimple，其默认实现会回到 streamSimple。直接调用原始流，避免摘要被计为正文。
     this.models.completeSimple = (model, context, request) =>
-      lazyStream(model, async () => {
-        await this.wait_for_acceptance();
-        return stream(model, context, request);
-      }).result();
+      open_stream(model, context, request).result();
     this.models.streamSimple = (model, context, request) =>
-      lazyStream(model, async () => {
-        const execution = await this.wait_for_acceptance();
-        const source = stream(model, context, request);
-        const observe = (event: AssistantMessageEvent): void => {
-          const message =
-            event.type === "done"
-              ? event.message
-              : event.type === "error"
-                ? event.error
-                : event.partial;
-          if (event.type === "start") this.log.handle_event({ type: "message_start", message });
-          else if (event.type === "done" || event.type === "error")
-            this.log.handle_event({
-              type: "message_end",
-              message,
-              ...(execution?.stop_reason == null ? {} : { stop_reason: execution.stop_reason }),
-            });
-          else this.log.handle_event({ type: "message_update", message });
-          if (execution === this.execution && !execution?.controller.signal.aborted) {
-            this.options.onModelEvent(event);
-          }
-        };
-        return (async function* () {
-          for await (const event of source) {
-            observe(event);
-            yield event;
-          }
-        })();
+      open_stream(model, context, request, (event, execution) => {
+        const message =
+          event.type === "done"
+            ? event.message
+            : event.type === "error"
+              ? event.error
+              : event.partial;
+        if (event.type === "start") this.log.handle_event({ type: "message_start", message });
+        else if (event.type === "done" || event.type === "error")
+          this.log.handle_event({
+            type: "message_end",
+            message,
+            ...(execution?.stop_reason == null ? {} : { stop_reason: execution.stop_reason }),
+          });
+        else this.log.handle_event({ type: "message_update", message });
+        if (execution === this.execution && !execution?.controller.signal.aborted) {
+          this.options.onModelEvent(event);
+        }
       });
   }
 
   /** 模型请求等待候选分支受理，并沿用发起时的执行身份。 */
-  private async wait_for_acceptance(): Promise<AgentExecution | null> {
-    const execution = this.execution;
+  private async wait_for_acceptance(execution: AgentExecution | null): Promise<void> {
     await execution?.acceptance;
     execution?.controller.signal.throwIfAborted();
-    return execution;
   }
 
   /** 装配 `Harness`、产品工具与提交订阅，遗留任务收尾后才交付会话。 */
@@ -260,18 +285,7 @@ export class AgentChat {
         name: "linguagacha",
         tools: options.tools.map((tool) => wrap_agent_tool(chat, tool)),
         sections: [
-          section(
-            "preamble",
-            async (_input, context) => {
-              // 认证的异步准备先结束，随后各 section 才冻结本次请求的最新人格与技能目录。
-              await chat.models.getAuth(
-                chat.require_model(),
-                context.abortSignal === undefined ? {} : { signal: context.abortSignal },
-              );
-              return options.systemPrompt();
-            },
-            { tag: false },
-          ),
+          section("preamble", () => options.systemPrompt(), { tag: false }),
           section("cwd", () => options.cwd),
           section("workspace_contract", () => options.workspacePrompt, { tag: false }),
           section("available_skills", () => options.skillsPrompt() || undefined, { tag: false }),
@@ -318,6 +332,8 @@ export class AgentChat {
             backgroundTokens: 0,
             keepRecentTokens: AGENT_KEEP_RECENT_TOKENS,
           },
+          // 重开会话一律放弃未完成流式输出，进度文档仅在阶段边界与关闭时合并落盘，避免流式期间高频开关 .lg。
+          progress: { persistWithinMs: Number.POSITIVE_INFINITY },
           retry: RETRY_SETTINGS,
         }),
         identity: { attribution: null }, // 请求沿用宿主身份。
@@ -439,6 +455,7 @@ export class AgentChat {
     if (active === null) return undefined;
     const conversation = await this.harness.conversation(active, BACKGROUND_CONTEXT);
     if (conversation === undefined) throw new AppError("file.invalid_structure");
+    const usageConversations: ConversationId[] = []; // 记录确实存在 `UsageDoc` 的分支，跳过空分支无谓开库
     await this.read_batch(async () => {
       const candidates = new Map<ConversationId, ConversationRecord>();
       await restore(
@@ -492,9 +509,17 @@ export class AgentChat {
           ),
         (record) => this.view.records.set(record.id, record),
       );
+      for (const { id } of this.view.conversations.values()) {
+        const doc = await storage.findDocument(
+          { scope: { kind: "conversation", conversationId: id }, kind: UsageDoc.definition.kind },
+          "current",
+          BACKGROUND_CONTEXT,
+        );
+        if (doc !== undefined) usageConversations.push(id);
+      }
     });
-    // 先释放数据库队列，再进入 SDK 会话队列读取各分支用量。
-    for (const { id } of this.view.conversations.values()) {
+    // 先释放数据库队列，再进入 SDK 会话队列读取实际存在用量记录的分支。
+    for (const id of usageConversations) {
       const usage = await this.harness.snapshot(UsageDoc, id, BACKGROUND_CONTEXT);
       if (usage !== undefined) this.view.pendingUsages.set(id, usage);
     }

@@ -4,6 +4,8 @@ import { CHATGPT_BASE_URL } from "../../domain/model";
 import { AppError } from "../../shared/error";
 import { create_provider_error, read_provider_response_error } from "../network/provider-error";
 
+// 上游 `openai-responses` 在 ChatGPT 模式下跳过部分 SDK 自动字段；
+// 此处统一拦截用户 `extra_body` 越界与其余禁用字段，并负责顶层工具命名空间包装。
 const UNSUPPORTED_FIELDS = [
   "background",
   "conversation",
@@ -29,6 +31,12 @@ const TOOL_NAMESPACE = Object.freeze({
   name: "linguagacha",
   description: "Tools for LinguaGacha tasks.",
 });
+
+// 额度耗尽类错误码即使返回 HTTP 429 也不应触发自动重试。
+const NON_RETRYABLE_USAGE_LIMIT_CODES: ReadonlySet<unknown> = new Set([
+  "subscription_sharing_usage_limit_exceeded",
+  "subscription_sharing_workplace_individual_usage_limit_exceeded",
+]);
 
 /** 清理 SDK 自动参数后合并用户扩展。显式冲突报错，保留用户设置的诊断。 */
 export function apply_chatgpt_payload(
@@ -97,7 +105,7 @@ export function observe_chatgpt_request(base_fetch: typeof fetch = globalThis.fe
     const retryable =
       code === "subscription_sharing_usage_unavailable" ||
       code === "subscription_sharing_user_unavailable" ||
-      (code !== "subscription_sharing_usage_limit_exceeded" &&
+      (!NON_RETRYABLE_USAGE_LIMIT_CODES.has(code) &&
         (status === 429 || (typeof status === "number" && status >= 500)));
     Object.assign(error.diagnostic_context, { request_id, retryable });
     failure = { error, retryable };

@@ -116,7 +116,7 @@ export type AgentLogContent = AgentLogEvent & {
 };
 
 type AgentLogRun = { run_id: string; round_id: string; started_at: string };
-type AgentLogMessage = { started_at: string; parts: AgentLogPart[] };
+type AgentLogMessage = { started_at: string; message: AssistantMessage };
 type AgentToolLogDiagnostic = Pick<AgentLogEnd, "error" | "level" | "stop_reason"> & {
   toolCallId: string;
   toolName: string;
@@ -127,7 +127,7 @@ export class AgentRuntimeLog {
   private readonly pending: LogAppendPayload[] = []; // 接收时冻结身份与诊断，提交回调之外统一落盘
   private readonly runtime_id = uuidv7(); // reset 后的迟到事件仍属于创建它的 runtime
   private run: AgentLogRun | null = null; // 仅活动尝试拥有 round/run 关联
-  private assistant: AgentLogMessage | null = null; // 缓存尚未结束的可见正文，供停止时结算
+  private assistant: AgentLogMessage | null = null; // 缓存尚未结束的最新消息引用，结束或停止时再投影
   private readonly compaction_start_times = new Map<number, string>(); // 原生任务配对起止，手动压缩独立于 run
   private readonly tool_start_times = new Map<string, string>(); // 并行工具分别配对终帧
   private readonly tool_diagnostics = new Map<number, AgentToolLogDiagnostic>(); // SDK `taskId` 关联未入历史的宿主诊断，回执消费或收尾释放
@@ -286,20 +286,18 @@ export class AgentRuntimeLog {
         } else if (event.message.role === "assistant") {
           this.assistant = {
             started_at: new Date().toISOString(),
-            parts: project_assistant_message_parts(event.message) ?? [],
+            message: event.message,
           };
         }
         break;
       case "message_update":
+        // 流式期间仅保存最新消息引用，避免每个分片重复投影整段正文。
         if (event.message.role === "assistant" && this.assistant !== null)
-          this.assistant.parts =
-            project_assistant_message_parts(event.message) ?? this.assistant.parts;
+          this.assistant.message = event.message;
         break;
       case "message_end":
         // SDK 对早期失败也先补发 start，只封口已观察到的消息。
         if (event.message.role === "assistant" && this.assistant !== null) {
-          const parts = project_assistant_message_parts(event.message);
-          if (parts !== null) this.assistant.parts = parts;
           this.finish_assistant(
             event.message.stopReason === "aborted"
               ? "stopped"
@@ -309,6 +307,7 @@ export class AgentRuntimeLog {
             event.stop_reason,
             event.message.durationMs,
             event.message.diagnostics,
+            event.message,
           );
         }
         break;
@@ -350,14 +349,25 @@ export class AgentRuntimeLog {
     stop_reason?: AgentStopReason,
     duration_ms?: number,
     diagnostics?: AssistantMessage["diagnostics"],
+    final_message?: AssistantMessage,
   ): void {
     const assistant = this.assistant;
     this.assistant = null;
-    if (assistant === null || (assistant.parts.length === 0 && !diagnostics?.length)) return;
+    if (assistant === null) return;
+    const final_parts =
+      final_message === undefined ? null : project_assistant_message_parts(final_message);
+    // 终帧缺少可见正文时回退投影最后观察到的流式消息，同引用时不重复投影。
+    const fallback_parts =
+      final_parts !== null || final_message === assistant.message
+        ? null
+        : project_assistant_message_parts(assistant.message);
+    const parts = final_parts ?? fallback_parts ?? [];
+    if (parts.length === 0 && !diagnostics?.length) return;
     this.append({
       event: "message",
       role: "assistant",
-      ...assistant,
+      started_at: assistant.started_at,
+      parts,
       status,
       ...(status === "stopped" && stop_reason !== undefined ? { stop_reason } : {}),
       ended_at: new Date().toISOString(),

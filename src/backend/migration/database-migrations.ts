@@ -2,6 +2,7 @@ import { run_item_name_text_migration } from "./database/item-name-text-migratio
 import { run_item_duplicated_status_migration } from "./database/item-duplicated-status-migration";
 import { run_item_error_status_migration } from "./database/item-error-status-migration";
 import { update_project_file_version } from "../database/project-file-version";
+import { ensure_current_project_schema } from "../database/project-schema";
 import { run_asset_file_type_migration } from "./database/asset-file-type-migration";
 import { run_renpy_rpy_file_type_migration } from "./database/renpy-rpy-file-type-migration";
 import type { Database } from "node:sqlite";
@@ -33,7 +34,7 @@ export const PROJECT_DATABASE_APPLIED_WRITEBACK_MIGRATIONS_META_KEY =
 
 /** 新库没有历史数据。在调用者的创建事务中登记当前结构及全部写回版本。 */
 export function initialize_new_project_database(db: Database, current_app_version: string): void {
-  run_project_schema_migration(db);
+  ensure_current_project_schema(db);
   update_project_file_version(db, current_app_version);
   write_applied_writeback_migration_ids(
     db,
