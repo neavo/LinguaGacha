@@ -363,32 +363,6 @@ class DetectedBlock(NamedTuple):
     members: tuple[np.ndarray, ...]  # 按阅读顺序排列的成员行四点坐标。
 
 
-def recognition_input(frame, points):
-    """透视裁剪并横置文字行，共享 Manga 动态宽度识别前处理。"""
-    width = int(
-        max(
-            np.linalg.norm(points[0] - points[1]), np.linalg.norm(points[2] - points[3])
-        )
-    )
-    height = int(
-        max(
-            np.linalg.norm(points[0] - points[3]), np.linalg.norm(points[1] - points[2])
-        )
-    )
-    target = np.float32([[0, 0], [width, 0], [width, height], [0, height]])
-    transform = cv2.getPerspectiveTransform(points.astype(np.float32), target)
-    image = cv2.warpPerspective(
-        frame,
-        transform,
-        (width, height),
-        flags=cv2.INTER_CUBIC,
-        borderMode=cv2.BORDER_REPLICATE,
-    )
-    if height / width >= REC_VERTICAL_RATIO:
-        image = np.rot90(image)
-    return ocr.recognition_input(image)
-
-
 def detect_blocks(prob_map, frame):
     """由单帧概率图解析几何分组，让区域筛选与 OCR 是否成功无关。"""
     found = ocr.media_detection_boxes(prob_map, frame.shape[0], frame.shape[1])
@@ -396,14 +370,22 @@ def detect_blocks(prob_map, frame):
 
 
 def read_member_lines(channel, items):
-    """按 64px 固定桶宽合批识别多组 `(图像, 成员行四边形)`，返回各组字符编号元组。"""
+    """按 64px 固定桶宽合批识别多组 `(图像, 成员行四边形)`，返回各组按行对齐的字符编号元组。"""
+    grouped = [
+        [() for _ in members] for _, members in items
+    ]  # 退化框原位保留空识别，维持与成员行一一对应。
     flat_imgs, mapping = [], []
     for index, (image, members) in enumerate(items):
-        for points in members:
-            flat_imgs.append(recognition_input(image, points)[0])  # (3, 48, W)
-            mapping.append(index)
+        for line_index, points in enumerate(members):
+            tensor = ocr.recognition_input(
+                image, points, vertical_ratio=REC_VERTICAL_RATIO
+            )
+            if tensor is None:
+                continue
+            flat_imgs.append(tensor[0])  # (3, 48, W)
+            mapping.append((index, line_index))
     if not flat_imgs:
-        return [() for _ in items]
+        return [tuple(lines) for lines in grouped]
 
     # 宽度相近的行按 64px 向上分桶合批；超长行直接按原宽单发，不截断文字。
     groups, buckets = [], {}
@@ -447,9 +429,8 @@ def read_member_lines(channel, items):
                 raise ValueError("OCR 字符编号无效")
             flat_tokens[pos] = tuple(tokens)
 
-    grouped = [[] for _ in items]
-    for index, tokens in zip(mapping, flat_tokens):
-        grouped[index].append(tokens)
+    for (index, line_index), tokens in zip(mapping, flat_tokens):
+        grouped[index][line_index] = tokens
     return [tuple(lines) for lines in grouped]
 
 
@@ -936,7 +917,7 @@ def refine(channel, ffmpeg, source, width, height, duration, rows):
                     value = False
                 elif len(choices) == 1:
                     lines = recognized[choices[0]]
-                    if all(lines):
+                    if lines and all(lines):
                         value = lines
                 observations[index][at] = value
                 remaining[index] -= 1

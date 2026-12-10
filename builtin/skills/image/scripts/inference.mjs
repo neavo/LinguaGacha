@@ -8,7 +8,7 @@ import path from "node:path";
 import { npm } from "@lg/npm";
 import { uv } from "@lg/uv";
 import { existsSync } from "node:fs";
-const ORT_PACKAGE = "onnxruntime-node";
+const ORT_PACKAGE = "onnxruntime-node"; // 与 media 技能共用的 ONNX Runtime 原生包名。
 
 // 两个技能从同一用户环境解析 ORT 和 Python。安装根或解释器布局变更时，须同步修改 `media/scripts/inference.mjs`。
 /** 根线程只解析 ORT，原生模块始终在 Worker 中导入。 */
@@ -40,6 +40,14 @@ function python() {
  * 调整收尾时限、租约归还或 `DeviceFailure` 的回退条件时，须同步修改 `media/scripts/inference.mjs`。
  */
 const CLOSE_TIMEOUT_MS = 30_000;
+
+// 多 Worker 并行时关闭线程自旋以防互相空转抢核，并将非规格化浮点置零。
+const CPU_SESSION_EXTRA = Object.freeze({
+  session: {
+    intra_op: { allow_spinning: "0" },
+    set_denormal_as_zero: "1",
+  },
+});
 
 /** GPU 通道执行失败。调用者在安全收尾后决定是否改用 CPU。 */
 export class DeviceFailure extends Error {
@@ -170,7 +178,7 @@ class HelperSession {
   reader = new FrameReader(); // 增量解析 helper stdout 二进制帧
   checked = new Set(); // 本会话已校验存在的模型类别
   operations = new Set(); // 在途推理 Promise 集合，关闭前统一排空
-  client; // 按需懒创建的同设备 ImageWorker 实例
+  workers = new Map(); // 通道名（primary / recognition）-> 按需懒创建的 ImageWorker
   active; // 当前在途作业命令句柄（同时最多一条）
   fatal; // 不可恢复的会话级错误（含 GPU 设备故障）
   closing; // 单次关闭 Promise
@@ -224,7 +232,7 @@ class HelperSession {
       this.child.stdin.ref?.();
       this.child.stdout.ref?.();
     }
-    this.client?.set_idle(idle);
+    for (const worker of this.workers.values()) worker.set_idle(idle);
   }
 
   /** 写入一帧到常驻 Python helper；写入失败视为会话不可恢复。 */
@@ -241,26 +249,26 @@ class HelperSession {
     if (!this.exited) this.child.kill();
   }
 
-  /** 校验模型文件并懒创建同设备推理 Worker。 */
-  infer(header, payload) {
+  /** 校验模型文件并按通道懒创建推理 Worker；动态宽识别固定卸载到独立 CPU 通道避免阻塞 GPU。 */
+  async infer(header, payload) {
     const kind = header.kind;
     if (!this.checked.has(kind)) {
       if (!Object.hasOwn(IMAGE_RESOURCES, kind) || kind === "dictionary")
-        return Promise.reject(new Error("Unknown image inference request"));
+        throw new Error("Unknown image inference request");
       if (!model_exists(ws.modelsDirectory, IMAGE_RESOURCES[kind]))
-        return Promise.reject(
-          new Error(`Image model missing (${kind}); call prepare_models first`),
-        );
+        throw new Error(`Image model missing (${kind}); call prepare_models first`);
       if (kind === "recognition" && !model_exists(ws.modelsDirectory, IMAGE_RESOURCES.dictionary))
-        return Promise.reject(
-          new Error("Image model missing (dictionary); call prepare_models first"),
-        );
+        throw new Error("Image model missing (dictionary); call prepare_models first");
       this.checked.add(kind);
     }
-    try {
-      this.client ??= new ImageWorker({
+    const lane = kind === "recognition" ? "recognition" : "primary";
+    let worker = this.workers.get(lane);
+    if (!worker) {
+      const device = lane === "recognition" || this.device === "cpu" ? "cpu" : "webgpu";
+      worker = new ImageWorker({
         ort: ort_entry(),
-        device: this.device === "gpu" ? "webgpu" : "cpu",
+        device,
+        ...(device === "cpu" ? { extra: CPU_SESSION_EXTRA } : {}),
         models: Object.fromEntries(
           Object.entries(IMAGE_RESOURCES).map(([key, model]) => [
             key,
@@ -268,10 +276,9 @@ class HelperSession {
           ]),
         ),
       });
-    } catch (error) {
-      return Promise.reject(error);
+      this.workers.set(lane, worker);
     }
-    return this.client.request(header, payload);
+    return worker.request(header, payload);
   }
 
   /** 解析管道帧并分发到命令结果或推理 Worker。 */
@@ -364,9 +371,11 @@ class HelperSession {
       } finally {
         clearTimeout(stopping);
       }
-      if (this.client) await close_inference(this.client);
-      if (!shutdown_failure) await this.release?.();
+      await Promise.allSettled(
+        Array.from(this.workers.values(), (worker) => close_inference(worker)),
+      );
       if (shutdown_failure) throw shutdown_failure;
+      await this.release?.();
     })();
     return this.closing;
   }

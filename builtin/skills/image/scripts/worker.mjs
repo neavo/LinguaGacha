@@ -100,13 +100,13 @@ async function recognize_tokens(ort, session, input, shape) {
   }
 }
 
-// 单一图片 Worker 按任务懒加载模型会话，避免 WebGPU 多 Worker 并发冲突。
+// 主通道与识别通道各自按需懒加载模型会话；同一通道内串行执行，避免 WebGPU 并发冲突。
 const config = workerData;
 const port = parentPort;
 const loaded = await import(config.ort);
 const ort = loaded.default ?? loaded;
 const pending = {}; // 创建中的会话也共享，失败后交给宿主结束本次作业。
-let recognitionVocabulary;
+let recognitionVocabulary; // 懒加载的识别词典数组，与模型类别维度核对。
 
 /** 固定显式后端，初始化失败不切换设备重试。 */
 function session(kind) {
@@ -115,6 +115,7 @@ function session(kind) {
     intraOpNumThreads: 4,
     interOpNumThreads: 1,
     logSeverityLevel: 3,
+    ...(config.extra ? { extra: config.extra } : {}),
   }));
 }
 
