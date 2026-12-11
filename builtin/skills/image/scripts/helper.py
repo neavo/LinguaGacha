@@ -931,7 +931,6 @@ def _prepare_group(
     use_fill = mode == "fill"
     if opaque_only:
         opaque = image[:, :, 3] == 255
-    dark_background = False if target is None else fill.median_luma(target[:3]) < 128
     # 汇总同组 OCR 字框，确保各区域外环背景采样避开相邻行文字。
     all_boxes = _box_mask(
         shape,
@@ -946,7 +945,7 @@ def _prepare_group(
     lama_union = np.zeros(
         shape, np.uint8
     )  # 同组共用一次 LaMa 修复（含气泡越界字头/字尾）。
-    margin_kernel = repair.ellipse(TEXT_MARGIN)
+    margin_kernel = fill.ellipse(TEXT_MARGIN)
     # 所有区域（含 unframed）在入库准备时统一预生成消字补丁；unframed 初始条目仍为 EXCLUDED，未启用时原图直通。
     for candidate, pick, _, local, part_area in blocks:
         rid = candidate["regionId"]
@@ -996,7 +995,9 @@ def _prepare_group(
                     erase_scope,
                     boxes,
                     origin,
-                    light_text=dark_background,
+                    all_boxes,
+                    mode=mode,
+                    target=target,
                 )
                 if stroke is not None:
                     extra = stroke & (part_area == 0)
@@ -1010,7 +1011,13 @@ def _prepare_group(
             continue
         # 无框区域没有封闭气泡边界，即使在纯色底上也只提取文字笔画与描边掩码，避免外扩区误伤相邻框线与插画。
         stroke = repair.text_mask(
-            stroke_image, erase_scope, boxes, origin, light_text=dark_background
+            stroke_image,
+            erase_scope,
+            boxes,
+            origin,
+            all_boxes,
+            mode=mode,
+            target=target,
         )
         if stroke is not None:
             if use_fill:
@@ -1287,7 +1294,7 @@ def _build_text_ownership(shape, candidates):
     layout_priorities = np.zeros(shape, np.uint8)
     layout_distances = np.full(shape, np.inf, np.float32)
     box_priority = 2  # 实框优先于所有邻域，同为实框或邻域时气泡优先。
-    margin_kernel = repair.ellipse(TEXT_MARGIN)
+    margin_kernel = fill.ellipse(TEXT_MARGIN)
 
     for index, candidate in enumerate(candidates, 1):
         candidate["index"] = index
@@ -1978,7 +1985,7 @@ def _crop_mask_context(original, mask):
     crop_slice = np.s_[top:bottom, left:right]
     image = original[crop_slice]
     local_mask = mask[crop_slice]
-    ring = cv2.dilate(local_mask, repair.ellipse(EDIT_RING_RADIUS)) & (local_mask == 0)
+    ring = cv2.dilate(local_mask, fill.ellipse(EDIT_RING_RADIUS)) & (local_mask == 0)
     mode, target, opaque_only = fill.analyze_background(
         image, local_mask | ring, local_mask
     )

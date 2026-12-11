@@ -1,54 +1,31 @@
 """区域文字的笔画掩码与 LaMa 修复；排版选区始终只限定归属边界。"""
 
 import cv2
+import fill
 import numpy as np
 
-DARK_MAX, WHITE_MIN, WHITE_SPREAD = 150, 220, 30  # 深字上限与浅描边范围。
-COMPONENT_AREA_RATIO = 0.0005  # 按文字框短边过滤孤立噪点。
-HALO_RATIO, HALO_MAX = 0.12, 12  # 大字的描边搜索仍需贴近笔画。
-SMALL_TEXT_MAX, SMALL_TEXT_EDGE, DEFAULT_EDGE = 16, 2, 3  # 小字附近常有紧贴的边线。
-POLARITY_RING_RATIO, POLARITY_RING_MIN, POLARITY_RING_MAX = 0.25, 2, 8
-POLARITY_PERCENTILE, POLARITY_CONTRAST_MARGIN, BACKGROUND_MIN_SAMPLES = 8, 12, 8
+MIN_FG_DE = 10.0  # 相对背景调色板的最小 CIELAB 色差下限。
+HYSTERESIS_LOW_RATIO = 0.45  # 滞后连接低阈值系数，连通吸收抗锯齿与描边过渡带。
+COMPONENT_AREA_RATIO = 0.0005  # 按文字框短边过滤框内孤立噪点。
+HALO_RATIO, HALO_MAX, HALO_MIN_CONTRAST_L = (
+    0.12,
+    12,
+    35.0,
+)  # 跨底高反差黑白描边收口半径、上限与字芯明度反差门槛。
+SMALL_TEXT_MAX, SMALL_TEXT_EDGE, DEFAULT_EDGE = 16, 2, 3  # 小字附近常有紧贴边线。
+EDGE_RATIO, EDGE_MAX = 0.05, 5  # 大字按短边自适应膨胀，覆盖宽抗锯齿边防 LaMa 鬼影。
 TAIL_ASPECT_MIN, TAIL_EXTENSION_RATIO, TAIL_EXTENSION_MIN, TAIL_EXTENSION_MAX = (
     1.2,
     0.45,
     3,
     24,
-)
-TAIL_CONNECTED_AREA_RATIO = 1.5  # 连通尾笔面积上限，防止沿画框线稿一路蔓延。
-TAIL_DOT_AREA_RATIO, TAIL_DOT_SPAN_RATIO, TAIL_DOT_DISTANCE_RATIO = 0.15, 0.6, 0.35
-TAIL_DOT_MIN_SPAN, TAIL_DOT_RING_RADIUS, TAIL_DOT_MIN_SAMPLES = 4, 2, 4
-TAIL_DOT_BG_TOLERANCE, TAIL_DOT_BG_COVERAGE = 32, 0.8  # 小点周围应以本行底色为主。
+)  # 沿 OCR 框长边延伸两端补尾的纵横比与长度上下限。
 CONTEXT_RATIO, CONTEXT_MIN, INPUT_EDGE, STRIDE = (
     0.35,
     64,
     1024,
     64,
 )  # LaMa 上下文与输入约束。
-
-
-def ellipse(radius):
-    """构造奇数尺寸的椭圆形态学核。"""
-    return cv2.getStructuringElement(
-        cv2.MORPH_ELLIPSE, (2 * radius + 1, 2 * radius + 1)
-    )
-
-
-def fill_holes(mask):
-    """填满封闭孔洞，保留外轮廓凹陷与连通外部的字间背景。"""
-    contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-    result = np.zeros_like(mask)
-    cv2.drawContours(result, contours, -1, 255, cv2.FILLED)
-    return result
-
-
-def _is_light_line(ink, background, fallback):
-    """比较框内两端亮度与框外背景的反差，区分同一区内的深字和浅字。"""
-    if len(background) < BACKGROUND_MIN_SAMPLES:
-        return fallback
-    dark, bright = np.percentile(ink, [POLARITY_PERCENTILE, 100 - POLARITY_PERCENTILE])
-    contrast = (bright + dark) - 2 * np.median(background)
-    return contrast > 0 if abs(contrast) > POLARITY_CONTRAST_MARGIN else fallback
 
 
 def _reading_extension_polygon(polygon, extension):
@@ -71,118 +48,175 @@ def _reading_extension_polygon(polygon, extension):
     return np.rint(extended).astype(np.int32)
 
 
-def _collect_reading_tail(crop, seeds, box, keep, ring, polygon, short, minimum):
-    """补回框尾的连通笔画和底色一致的小标点。"""
-    extension = min(
-        TAIL_EXTENSION_MAX, max(TAIL_EXTENSION_MIN, round(short * TAIL_EXTENSION_RATIO))
+def _collect_reading_tail(weak, scope, support, keep, kernel3):
+    """在延伸尾区仅保留连通框内且未触碰外边界的断尾笔画。"""
+    tail_area = weak & scope & ~support
+    if not np.any(tail_area):
+        return None
+
+    count, labels = cv2.connectedComponents(tail_area.astype(np.uint8), connectivity=8)
+    touch_keep = cv2.dilate(keep.astype(np.uint8), kernel3) > 0
+    roi_edge = np.zeros(scope.shape, bool)
+    roi_edge[0, :] = roi_edge[-1, :] = roi_edge[:, 0] = roi_edge[:, -1] = True
+    # 触碰扩展区外边界的连通分量多为分格线或背景线稿，一律截断避免沿画框蔓延。
+    touch_out = (cv2.dilate((~scope).astype(np.uint8), kernel3) > 0) | roi_edge
+
+    joins = np.zeros(count, bool)
+    runs_on = np.zeros(count, bool)
+    joins[labels[touch_keep]] = True
+    runs_on[labels[touch_out]] = True
+    cut_off = joins & ~runs_on
+    cut_off[0] = False
+    if not np.any(cut_off):
+        return None
+    return np.where(cut_off[labels], 255, 0).astype(np.uint8)
+
+
+def _reclaim_outline_halo(ink, ys, xs, pix_lab, short):
+    """跨白底与深色画面时，纯白会进入背景调色板；按字芯明度反差补收紧邻的高反差黑白描边。"""
+    ink_idx = ink[ys, xs] > 0
+    ink_l = float(np.median(pix_lab[ink_idx, 0]))
+    if ink_l <= fill.SNAP_WHITE_L - HALO_MIN_CONTRAST_L:
+        want_white = True  # 暗字补收紧邻高反差白描边。
+    elif ink_l >= fill.SNAP_BLACK_L + HALO_MIN_CONTRAST_L:
+        want_white = False  # 亮字补收紧邻高反差黑描边。
+    else:
+        return  # 中灰字芯与黑白反差均不足，跳过收口。
+
+    halo_radius = min(HALO_MAX, max(1, round(short * HALO_RATIO)))
+    nearby = cv2.dilate(ink, fill.ellipse(halo_radius)) > 0
+    near_idx = nearby[ys, xs] & ~ink_idx
+    if not np.any(near_idx):
+        return
+    near_l = pix_lab[near_idx, 0]
+    near_c = np.hypot(pix_lab[near_idx, 1], pix_lab[near_idx, 2])
+    halo_hit = (
+        (near_l >= fill.SNAP_WHITE_L) & (near_c <= fill.SNAP_WHITE_C)
+        if want_white
+        else (near_l <= fill.SNAP_BLACK_L) & (near_c <= fill.SNAP_BLACK_C)
     )
-    extended_poly = _reading_extension_polygon(polygon, extension)
-    accepted = np.zeros_like(box)
-    if extended_poly is None:
-        return accepted
-    extended_box = np.zeros_like(box)
-    cv2.fillConvexPoly(extended_box, extended_poly, 255)
-    tail = seeds & (extended_box > 0) & (box == 0)
-    if not np.any(tail):
-        return accepted
-
-    # 一次标记区分与框内笔画连通的成分和孤立小点。
-    ink = keep | tail
-    count, labels, stats, _ = cv2.connectedComponentsWithStats(ink.astype(np.uint8))
-    touching = np.zeros(count, bool)
-    touching[labels[keep]] = True
-    tail_sizes = np.bincount(labels[tail], minlength=count)
-    connected_max = max(minimum * 2, round(short * short * TAIL_CONNECTED_AREA_RATIO))
-    accepted[tail & (touching & (tail_sizes <= connected_max))[labels]] = 255
-    dot_area_max = max(minimum + 1, round(short * short * TAIL_DOT_AREA_RATIO))
-    dots = np.flatnonzero(
-        ~touching & (tail_sizes >= minimum) & (tail_sizes <= dot_area_max)
-    )
-    background = crop[ring]
-    if not len(dots) or len(background) < BACKGROUND_MIN_SAMPLES:
-        return accepted
-
-    # 小点需要紧贴框尾，且周围大部分像素与本行底色接近。
-    background_color = np.median(background, axis=0)
-    span = max(TAIL_DOT_MIN_SPAN, round(short * TAIL_DOT_SPAN_RATIO))
-    distance = max(TAIL_DOT_MIN_SPAN, round(short * TAIL_DOT_DISTANCE_RATIO))
-    near_box = cv2.dilate(box, ellipse(distance)) > 0
-    radius = TAIL_DOT_RING_RADIUS
-    kernel = ellipse(radius)
-    for label in dots:
-        x, y, w, h, _ = stats[label]
-        if max(w, h) > span:
-            continue
-        region = np.s_[
-            max(0, y - radius) : y + h + radius, max(0, x - radius) : x + w + radius
-        ]
-        dot = labels[region] == label
-        if not np.any(dot & near_box[region]):
-            continue
-        local_ring = (cv2.dilate(dot.astype(np.uint8), kernel) > 0) & ~ink[region]
-        around = crop[region][local_ring]
-        if len(around) >= TAIL_DOT_MIN_SAMPLES:
-            matches = (
-                np.max(np.abs(around - background_color), axis=1)
-                <= TAIL_DOT_BG_TOLERANCE
-            )
-            if np.mean(matches) >= TAIL_DOT_BG_COVERAGE:
-                accepted[region][dot] = 255
-    return accepted
+    if np.any(halo_hit):
+        ink[ys[near_idx][halo_hit], xs[near_idx][halo_hit]] = 255
 
 
-def text_mask(image, selection, boxes, origin, light_text=False):
-    """按 OCR 行提取笔画和描边，无可修复笔画时返回 None。"""
+def text_mask(image, selection, boxes, origin, all_boxes, *, mode="lama", target=None):
+    """按 OCR 行提取统一 CIELAB 前景笔画与描边掩码，无可修复笔画时返回 None。"""
     x, y, w, h = cv2.boundingRect(selection)
+    if not w or not h:
+        return None
     crop = image[y : y + h, x : x + w]
     selected = selection[y : y + h, x : x + w]
     writable = selected > 0
-    luma = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
-    inverted = 255 - luma
-    neutral = np.ptp(crop, axis=2) <= WHITE_SPREAD  # 反相只改变亮度方向，通道跨度相同。
-    strokes = np.zeros_like(luma)
+
+    use_ring = mode != "fill" or target is None  # 纯色底直接复用目标底色，其余走外环。
+    bg_palette = fill.BackgroundPalette(
+        crop,
+        selected,
+        all_boxes[y : y + h, x : x + w],
+        use_ring=use_ring,
+        target=target,
+    )
+    strokes = np.zeros((h, w), np.uint8)
     offset = np.array([origin[0] + x, origin[1] + y], np.int32)
+    kernel3 = np.ones((3, 3), np.uint8)
+
     for points in boxes:
-        polygon = np.asarray(points, np.int32) - offset
-        box = np.zeros_like(luma)
-        cv2.fillConvexPoly(box, polygon, 255)
-        support = (box > 0) & writable
+        box_poly = np.asarray(points, np.int32) - offset
+        short = max(2.0, float(min(cv2.minAreaRect(box_poly)[1])))
+        ext_len = min(
+            TAIL_EXTENSION_MAX,
+            max(TAIL_EXTENSION_MIN, round(short * TAIL_EXTENSION_RATIO)),
+        )
+        ext_poly = _reading_extension_polygon(box_poly, ext_len)
+        ring_radius = fill.ring_radius(short) if use_ring else 0
+        edge_radius = (
+            SMALL_TEXT_EDGE
+            if short <= SMALL_TEXT_MAX
+            else min(EDGE_MAX, max(DEFAULT_EDGE, round(short * EDGE_RATIO)))
+        )  # 按字高自适应外扩，覆盖粗描边抗锯齿过渡带以防 LaMa 残影。
+        # 预留去网点卷积与限幅膨胀余量，仅在单行 ROI 上按需模糊，避免整张大图开销。
+        pad = max(ring_radius + fill.DESCREEN_PAD, edge_radius + 2)
+
+        pts_all = (
+            np.concatenate((box_poly, ext_poly), axis=0)
+            if ext_poly is not None
+            else box_poly
+        )
+        rx0 = max(0, int(pts_all[:, 0].min()) - pad)
+        ry0 = max(0, int(pts_all[:, 1].min()) - pad)
+        rx1 = min(w, int(pts_all[:, 0].max()) + 1 + pad)
+        ry1 = min(h, int(pts_all[:, 1].max()) + 1 + pad)
+        if rx0 >= rx1 or ry0 >= ry1:
+            continue
+
+        roi = np.s_[ry0:ry1, rx0:rx1]
+        roi_shape = (ry1 - ry0, rx1 - rx0)
+        roi_offset = np.array([rx0, ry0], np.int32)
+        sub_writable = writable[roi]
+        sub_bgr = crop[roi]
+
+        box_mask = np.zeros(roi_shape, np.uint8)
+        cv2.fillConvexPoly(box_mask, box_poly - roi_offset, 255)
+        support = (box_mask > 0) & sub_writable  # 框内有效可写核区。
         if np.count_nonzero(support) < 4:
             continue
-        short = min(cv2.minAreaRect(polygon)[1])
-        ring_radius = min(
-            POLARITY_RING_MAX,
-            max(POLARITY_RING_MIN, round(short * POLARITY_RING_RATIO)),
-        )
-        ring = (cv2.dilate(box, ellipse(ring_radius)) > 0) & (box == 0)
-        is_light = _is_light_line(luma[support], luma[ring], light_text)
-        gray = inverted if is_light else luma  # 阈值与描边规则统一按深色笔画处理。
-        threshold, _ = cv2.threshold(
-            gray[support].reshape(-1, 1), 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU
-        )
-        seeds = (gray <= min(DARK_MAX, threshold)) & writable
-        _, labels, stats, _ = cv2.connectedComponentsWithStats(
-            (seeds & support).astype(np.uint8)
-        )
+
+        if ext_poly is not None:
+            ext_mask = np.zeros(roi_shape, np.uint8)
+            cv2.fillConvexPoly(ext_mask, ext_poly - roi_offset, 255)
+            scope = ((box_mask > 0) | (ext_mask > 0)) & sub_writable  # 含延伸尾区范围。
+        else:
+            scope = support
+
+        palette = bg_palette.sample(roi, box_mask, ring_radius)
+        ys, xs = np.nonzero(scope)
+        pix_lab = fill.bgr_to_lab(sub_bgr[ys, xs])
+        de, hi = fill.delta_e_otsu(pix_lab, palette, support[ys, xs], min_de=MIN_FG_DE)
+        lo = max(MIN_FG_DE, hi * HYSTERESIS_LOW_RATIO)  # 滞后连接低阈值。
+
+        strong = np.zeros(roi_shape, bool)
+        strong[ys[de >= hi], xs[de >= hi]] = True
+        weak = np.zeros(roi_shape, bool)
+        weak[ys[de >= lo], xs[de >= lo]] = True
+
+        # 框内先用强核面积过滤孤立噪点，再通过滞后连接吸收相连的抗锯齿与描边过渡带。
         minimum = max(2, round(short * short * COMPONENT_AREA_RATIO))
-        valid = stats[:, cv2.CC_STAT_AREA] >= minimum
-        valid[0] = False
-        keep = valid[labels]
-        if not np.any(keep):
-            continue
-        tail = _collect_reading_tail(
-            crop, seeds, box, keep, ring, polygon, short, minimum
+        _, strong_labels, strong_stats, _ = cv2.connectedComponentsWithStats(
+            (strong & support).astype(np.uint8), connectivity=8
         )
-        ink = (keep.astype(np.uint8) * 255) | tail
-        halo_radius = min(HALO_MAX, max(1, round(short * HALO_RATIO)))
-        nearby = cv2.dilate(ink, ellipse(halo_radius)) > 0
-        ink[nearby & neutral & (gray >= WHITE_MIN)] = 255
-        edge_radius = SMALL_TEXT_EDGE if short <= SMALL_TEXT_MAX else DEFAULT_EDGE
-        # 先闭合抗锯齿边缘，再填字形内部的孔洞，最后裁掉框外背景。
-        ink = fill_holes(cv2.dilate(ink, ellipse(edge_radius)))
-        limit = cv2.dilate(box | tail, ellipse(edge_radius + 1))
-        strokes |= ink & limit
-    strokes = fill_holes(strokes) & selected
+        valid = strong_stats[:, cv2.CC_STAT_AREA] >= minimum
+        valid[0] = False
+        keep_strong = valid[strong_labels]
+        if not np.any(keep_strong):
+            continue
+
+        weak_count, weak_labels = cv2.connectedComponents(
+            (weak & support).astype(np.uint8), connectivity=8
+        )
+        weak_keep = np.zeros(weak_count, bool)
+        weak_keep[weak_labels[keep_strong]] = True
+        weak_keep[0] = False
+        keep = weak_keep[weak_labels]
+
+        tail = (
+            _collect_reading_tail(weak, scope, support, keep, kernel3)
+            if ext_poly is not None
+            else None
+        )
+        ink = keep.astype(np.uint8) * 255
+        if tail is not None:
+            ink |= tail
+        if use_ring:
+            _reclaim_outline_halo(ink, ys, xs, pix_lab, short)
+
+        # 单行先膨胀覆盖抗锯齿边缘再填字形内孔，并用外扩限幅拦截跨底描边向框外白底蔓延；
+        # 不做整组填洞，以免把多行间的背景区域糊成实心块。
+        ink = fill.fill_holes(cv2.dilate(ink, fill.ellipse(edge_radius)))
+        limit_base = box_mask if tail is None else (box_mask | tail)
+        limit = cv2.dilate(limit_base, fill.ellipse(edge_radius + 1))
+        strokes[roi] |= ink & limit
+
+    strokes &= selected
     if not np.any(strokes):
         return None
     result = np.zeros_like(selection)
@@ -195,7 +229,7 @@ def inpaint(image, mask, origin, forward):
     left, top = origin
     mx, my, w, h = cv2.boundingRect(mask)
     x, y = left + mx, top + my
-    margin = max(CONTEXT_MIN, round(max(w, h) * CONTEXT_RATIO))
+    margin = max(CONTEXT_MIN, round(max(w, h) * CONTEXT_RATIO))  # 上下文外扩留边。
     x0, y0 = max(0, x - margin), max(0, y - margin)
     x1, y1 = min(image.shape[1], x + w + margin), min(image.shape[0], y + h + margin)
     crop = image[y0:y1, x0:x1]
@@ -203,9 +237,12 @@ def inpaint(image, mask, origin, forward):
     submask = np.zeros((ch, cw), np.uint8)
     dx, dy = x - x0, y - y0
     submask[dy : dy + h, dx : dx + w] = mask[my : my + h, mx : mx + w]
-    scale = min(1.0, INPUT_EDGE / max(ch, cw))
+    scale = min(1.0, INPUT_EDGE / max(ch, cw))  # 超出长边上限时等比缩小送入 LaMa。
     sh, sw = max(1, round(ch * scale)), max(1, round(cw * scale))
-    ph, pw = (sh + STRIDE - 1) // STRIDE * STRIDE, (sw + STRIDE - 1) // STRIDE * STRIDE
+    ph, pw = (
+        (sh + STRIDE - 1) // STRIDE * STRIDE,
+        (sw + STRIDE - 1) // STRIDE * STRIDE,
+    )  # 向上对齐模型步长。
     rgb = (
         cv2.resize(crop, (sw, sh), interpolation=cv2.INTER_AREA)[:, :, ::-1].astype(
             np.float32
