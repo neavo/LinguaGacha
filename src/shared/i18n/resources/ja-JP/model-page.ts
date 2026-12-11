@@ -18,9 +18,16 @@ export const ja_jp_model_page = {
   },
   title: "モデル管理",
   category: {
-    search: { description: "内蔵のウェブ検索プロバイダー" },
-    llm_preset: { description: "アプリに組み込まれた専用モデルプロバイダー" },
-    llm_user: { description: "自分で管理する汎用モデルプロバイダー" },
+    search: {
+      description:
+        "内蔵のウェブ検索プロバイダーで、設定すると AGENT がタスクに必要な情報を自動で調べられます",
+    },
+    llm_preset: {
+      description: "アプリに組み込まれた専用モデルプロバイダーで、{USAGES} として使用できます",
+    },
+    llm_user: {
+      description: "自分で管理する汎用モデルプロバイダーで、{USAGES} として使用できます",
+    },
   },
   action: {
     open_download_page: "ダウンロードページを開く",

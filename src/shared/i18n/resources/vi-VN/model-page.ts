@@ -18,11 +18,17 @@ export const vi_vn_model_page = {
   },
   title: "Quản lý mô hình",
   category: {
-    search: { description: "Nhà cung cấp tìm kiếm web có sẵn" },
-    llm_preset: {
-      description: "Nhà cung cấp mô hình chuyên dụng có sẵn trong ứng dụng",
+    search: {
+      description:
+        "Nhà cung cấp tìm kiếm web có sẵn; sau khi thiết lập, AGENT có thể tự tra cứu thông tin cần thiết cho tác vụ",
     },
-    llm_user: { description: "Nhà cung cấp mô hình đa dụng do bạn quản lý" },
+    llm_preset: {
+      description:
+        "Nhà cung cấp mô hình chuyên dụng có sẵn trong ứng dụng, có thể dùng làm {USAGES}",
+    },
+    llm_user: {
+      description: "Nhà cung cấp mô hình đa dụng do bạn quản lý, có thể dùng làm {USAGES}",
+    },
   },
   action: {
     open_download_page: "Mở trang tải xuống",
