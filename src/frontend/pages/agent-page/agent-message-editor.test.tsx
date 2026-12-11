@@ -261,6 +261,7 @@ describe("AgentMessageEditor", () => {
       chatId: "test-chat",
       revision: 0,
       state: "idle",
+      model: null,
       pendingDecision: null,
       entries: [],
       skills: [],

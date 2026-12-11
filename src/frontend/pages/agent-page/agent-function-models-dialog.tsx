@@ -83,13 +83,19 @@ function FunctionModelMenu(props: {
   const disabled = props.disabled || props.controller.loading || props.controller.updating;
   if (disabled && open) set_open(false); // 锁定或加载期间同步收起已打开的 Portal 菜单
   const { target } = props;
-  const id = props.controller.snapshot.model_selection[target];
   const snapshot = props.controller.snapshot;
+  const id = snapshot.model_selection[target];
   // 按用途分流解析当前选中项：搜索用途查内置搜索供应商，LLM 用途查模型摘要与供应商图标。
   const search_model =
     target === "agent_search" ? snapshot.search_models.find((item) => item.id === id) : undefined;
   const llm_model =
     target === "agent_search" ? undefined : snapshot.models.find((item) => item.id === id);
+  const thinking_level =
+    llm_model === undefined
+      ? undefined
+      : target === "agent"
+        ? (props.controller.agent_thinking_level ?? llm_model.thinking_level)
+        : llm_model.thinking_level; // 仅主控采用对话独立思考等级，子用途维持全局设置
   const icon = search_model
     ? search_model.icon
     : find_model_provider_icon(snapshot.providers, llm_model?.provider_id);
@@ -113,8 +119,8 @@ function FunctionModelMenu(props: {
               <ModelProviderIcon icon={icon} />
             )}
             <span className="agent-function-models__name">{name}</span>
-            {!llm_model ? null : (
-              <span>· {t(MODEL_THINKING_LEVEL_LABEL_KEY[llm_model.thinking_level])}</span>
+            {thinking_level === undefined ? null : (
+              <span>· {t(MODEL_THINKING_LEVEL_LABEL_KEY[thinking_level])}</span>
             )}
             <ChevronDown aria-hidden="true" />
           </AppButton>
@@ -125,6 +131,7 @@ function FunctionModelMenu(props: {
           {...snapshot}
           usage={target}
           value={id}
+          selected_thinking_level={target === "agent" ? thinking_level : undefined}
           disabled={disabled}
           on_select={props.on_select}
         />

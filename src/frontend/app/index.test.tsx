@@ -65,6 +65,7 @@ const agent: AgentChatSnapshot = {
   chatId: "created-chat",
   revision: 1,
   state: "idle",
+  model: null,
   pendingDecision: null,
   entries: [],
   skills: [],

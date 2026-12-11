@@ -1,3 +1,4 @@
+import type { ModelThinkingLevel } from "../domain/model";
 import type { ModelAgentLimits } from "../domain/model-agent";
 import { is_json_record, type JsonRecord } from "../domain/json";
 import { LOCALES, type Locale } from "../domain/app-language";
@@ -229,11 +230,18 @@ export type AgentUsageSnapshot = JsonRecord & {
   cacheWrite: number; // 写入缓存的输入
 };
 
+/** 对话独立持有的主控模型绑定；null 表示尚未产生对话记录、继续跟随全局默认。 */
+export type AgentChatModelBinding = JsonRecord & {
+  id: string; // ProviderModelConfig.id
+  thinkingLevel: ModelThinkingLevel; // 对话独立持有的主控思考等级
+};
+
 /** GET `snapshot` 与 `snapshot_seed` 共用的完整会话形状。 */
 export type AgentChatSnapshot = {
   chatId: string; // 对话重置与工程切换后改变，用于识别草稿所属对话。
   revision: number;
   state: AgentChatStatus;
+  model: AgentChatModelBinding | null; // 产生对话记录后独立持有的主控模型与思考等级；null 表示跟随全局默认。
   pendingDecision: AgentPendingDecision | null;
   entries: AgentEntry[];
   skills: AgentSkillSnapshot[];
@@ -263,6 +271,7 @@ export type AgentInputCommandAck = AgentCommandAck & {
 export type AgentChatChange =
   | { type: "entry_upsert"; entry: AgentEntry }
   | { type: "chat_status"; state: AgentChatStatus }
+  | { type: "model"; model: AgentChatModelBinding | null }
   | { type: "skills_changed"; skills: AgentSkillSnapshot[] }
   | { type: "pending_decision"; pendingDecision: AgentPendingDecision | null }
   | { type: "input_queue"; inputQueue: AgentInputQueueSnapshot }

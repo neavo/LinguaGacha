@@ -241,6 +241,7 @@ const assistant_entry = (
 function build_state(overrides: Partial<AgentPageState> = {}): AgentPageState {
   return {
     state: "idle",
+    model: null,
     pendingDecision: null,
     exportedRoundId: null,
     entries: [user_entry("user-1", "开始"), assistant_entry("assistant-1", "**变更方案**")],
@@ -266,6 +267,7 @@ function build_state(overrides: Partial<AgentPageState> = {}): AgentPageState {
     sendQueuedMessage: vi.fn(async () => undefined),
     continue: vi.fn(async () => undefined),
     compactContext: vi.fn(async () => undefined),
+    selectModel: vi.fn(async () => undefined),
     reset: vi.fn(async () => undefined),
     stop: vi.fn(),
     resolveQuestion: vi.fn(async () => undefined),
@@ -493,37 +495,71 @@ describe("AgentConversation", () => {
     await act(async () => portal_btn("primary-action").click());
     expect(send).toHaveBeenCalledWith({ text: "首条任务" });
 
-    // 2. 已有对话发消息不重复弹窗；从 HIGH 切到 OFF 需确认
+    // 2. 已有对话点选当前已绑模型本身不覆盖对话等级；显式切到 OFF 需确认并只写当前对话不改全局
+    const open_agent_model_trigger = async () => {
+      await act(async () =>
+        view
+          .querySelector<HTMLButtonElement>('button[aria-label^="app.model.selection.label"]')!
+          .click(),
+      );
+      await act(async () =>
+        [...document.body.querySelectorAll<HTMLElement>('[data-slot="dropdown-menu-sub-trigger"]')]
+          .find((i) => i.textContent?.includes("Agent Provider"))!
+          .click(),
+      );
+      return [
+        ...document.body.querySelectorAll<HTMLElement>('[data-slot="dropdown-menu-sub-trigger"]'),
+      ].find((i) => i.textContent === "Agent Model")!;
+    };
+    const select_agent_off = async () => {
+      const model = await open_agent_model_trigger();
+      await act(async () =>
+        model.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "ArrowRight" })),
+      );
+      await act(async () =>
+        [...document.body.querySelectorAll<HTMLElement>('[role="menuitemradio"]')]
+          .find((i) => i.textContent?.trim() === "app.model.thinking_level.off")!
+          .click(),
+      );
+    };
+
+    model_thinking_state.thinking_level = "OFF";
+    const selectModel = vi.fn(async () => undefined);
+    await render_page({
+      send,
+      selectModel,
+      model: { id: "agent", thinkingLevel: "HIGH" },
+    });
+    const current_model = await open_agent_model_trigger();
+    await act(async () => current_model.click());
+    expect(selectModel).not.toHaveBeenCalled();
+    expect(model_selection_commands.select_model).not.toHaveBeenCalled();
+
     model_thinking_state.thinking_level = "HIGH";
-    await render_page({ send });
-    await act(async () =>
-      view
-        .querySelector<HTMLButtonElement>('button[aria-label^="app.model.selection.label"]')!
-        .click(),
-    );
-    await act(async () =>
-      [...document.body.querySelectorAll<HTMLElement>('[data-slot="dropdown-menu-sub-trigger"]')]
-        .find((i) => i.textContent?.includes("Agent Provider"))!
-        .click(),
-    );
-    const model = [
-      ...document.body.querySelectorAll<HTMLElement>('[data-slot="dropdown-menu-sub-trigger"]'),
-    ].find((i) => i.textContent === "Agent Model")!;
-    await act(async () =>
-      model.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "ArrowRight" })),
-    );
-    await act(async () =>
-      [...document.body.querySelectorAll<HTMLElement>('[role="menuitemradio"]')]
-        .find((i) => i.textContent?.trim() === "app.model.thinking_level.off")!
-        .click(),
-    );
+    await render_page({
+      send,
+      selectModel,
+      model: { id: "agent", thinkingLevel: "HIGH" },
+    });
+    await select_agent_off();
+    expect(selectModel).not.toHaveBeenCalled();
     expect(model_selection_commands.select_model).not.toHaveBeenCalled();
     await act(async () => portal_btn("primary-action").click());
+    expect(selectModel).toHaveBeenCalledWith({
+      entry_id: "agent",
+      thinking_level: "OFF",
+    });
+    expect(model_selection_commands.select_model).not.toHaveBeenCalled();
+
+    // 3. 空对话切换主控模型走全局默认，不触发对话级切模
+    await render_page({ entries: [], model: null, selectModel });
+    await select_agent_off();
     expect(model_selection_commands.select_model).toHaveBeenCalledWith({
       target: "agent",
       entry_id: "agent",
       thinking_level: "OFF",
     });
+    expect(selectModel).toHaveBeenCalledOnce();
   });
 
   it("mention 菜单指令按可用性执行压缩、追加导出或预置路径占位选区", async () => {

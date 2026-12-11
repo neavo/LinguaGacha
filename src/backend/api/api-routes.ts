@@ -206,6 +206,7 @@ export function register_api_routes(context: ApiRouteContext): void {
     chat(body).input_command("continue", request_data(body)),
   );
   context.postJson("/api/agent/context/compact", (body) => chat(body).compact_context());
+  context.postJson("/api/agent/model", (body) => chat(body).select_model(request_data(body)));
   context.postJson("/api/agent/stop", (body) => chat(body).stop());
 
   context.postJson("/api/workbench/snapshot", (body) => project(body).summary.read());

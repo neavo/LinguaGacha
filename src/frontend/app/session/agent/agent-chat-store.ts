@@ -2,6 +2,7 @@ import { AgentTimelineStore } from "./agent-timeline-store";
 export type { AgentTimelineSlice } from "./agent-timeline-store";
 import { AppError } from "@shared/error";
 import { AgentInputDraft } from "./agent-input-draft";
+import type { ModelSelectionInput } from "@shared/model-selection";
 import { AGENT_CHAT_EVENT_TOPIC, normalize_agent_message_input } from "@shared/agent";
 import type {
   AgentCommandAck,
@@ -14,6 +15,7 @@ import type {
   AgentQuestionResponse,
   AgentChatEvent,
   AgentChatChange,
+  AgentChatModelBinding,
   AgentChatSnapshot,
   AgentChatStatus,
   AgentSkillSnapshot,
@@ -57,6 +59,7 @@ export type AgentTransportState = "restoring" | "ready" | "restore_failed" | "di
 
 export type AgentControlsSlice = Readonly<{
   state: AgentChatStatus;
+  model: AgentChatModelBinding | null; // 已有对话独立持有的主控模型与思考等级；null 表示跟随全局默认
   doing: string | null; // 模型维护的任务阶段
   pendingDecision: AgentPendingDecision | null;
   exportedRoundId: string | null;
@@ -86,6 +89,7 @@ export type AgentChatActions = Readonly<{
   sendQueuedMessage: (id: string) => Promise<void>;
   continue: (message?: AgentMessageInput) => Promise<void>;
   compactContext: () => Promise<void>;
+  selectModel: (input: ModelSelectionInput) => Promise<void>;
   reset: () => Promise<void>;
   stop: () => Promise<void>;
   resolveQuestion: (response: AgentQuestionResponse) => Promise<void>;
@@ -108,6 +112,7 @@ type Listener = () => void;
 
 const EMPTY_CONTROLS: AgentControlsSlice = {
   state: "idle",
+  model: null,
   doing: null,
   pendingDecision: null,
   exportedRoundId: null,
@@ -144,6 +149,7 @@ export class AgentChatStore {
   public readonly projectId: string | undefined;
   private input_history: string[];
   private pending_input: PendingInputCommand | null = null;
+  private selecting_model = false; // 独立于输入命令槽，允许运行中切换下一轮模型
   private readonly listeners: Record<StoreSlice, Set<Listener>> = {
     speed: new Set(),
     run_output: new Set(),
@@ -198,6 +204,7 @@ export class AgentChatStore {
       sendQueuedMessage: this.send_queued_message,
       continue: this.continue_chat,
       compactContext: this.compact_context,
+      selectModel: this.select_model,
       reset: () => this.reset(),
       stop: this.stop,
       resolveQuestion: this.resolve_question,
@@ -371,6 +378,8 @@ export class AgentChatStore {
     const next = { ...this.controls, ...patch };
     if (
       next.state === this.controls.state &&
+      next.model?.id === this.controls.model?.id &&
+      next.model?.thinkingLevel === this.controls.model?.thinkingLevel &&
       next.doing === this.controls.doing &&
       next.pendingDecision === this.controls.pendingDecision &&
       next.exportedRoundId === this.controls.exportedRoundId &&
@@ -493,6 +502,7 @@ export class AgentChatStore {
       this.controls = {
         ...this.controls,
         state: snapshot.state,
+        model: snapshot.model,
         doing: snapshot.doing,
         pendingDecision: snapshot.pendingDecision,
         exportedRoundId: snapshot.exportedRoundId,
@@ -588,6 +598,9 @@ export class AgentChatStore {
         break;
       case "chat_status":
         this.set_controls({ state: change.state });
+        break;
+      case "model":
+        this.set_controls({ model: change.model });
         break;
       case "pending_decision":
         this.set_controls({ pendingDecision: change.pendingDecision });
@@ -848,6 +861,26 @@ export class AgentChatStore {
     await this.execute_command("compact", () =>
       this.api.post<AgentCommandAck>("/api/agent/context/compact"),
     );
+  };
+
+  /** 已有对话切换主控模型独立于输入命令槽，运行中修改只影响下一轮。 */
+  private readonly select_model = async (input: ModelSelectionInput): Promise<void> => {
+    const chatId = this.chat_id;
+    if (this.selecting_model || this.controls.transport !== "ready" || chatId === null) return;
+    const generation = this.connection_generation;
+    this.selecting_model = true;
+    try {
+      const ack = await this.api.post<AgentCommandAck>("/api/agent/model", {
+        chatId,
+        ...input,
+      });
+      assert_ack_revision(ack);
+      if (this.is_current(generation) && ack.revision > this.revision) {
+        await this.restore_snapshot(generation);
+      }
+    } finally {
+      this.selecting_model = false;
+    }
   };
 
   /** 仅运行中的会话接受停止请求。 */

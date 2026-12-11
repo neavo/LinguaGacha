@@ -25,6 +25,7 @@ const agent_snapshot: AgentChatSnapshot = {
   chatId: "second-chat",
   revision: 1,
   state: "idle",
+  model: null,
   pendingDecision: null,
   entries: [],
   skills: [],

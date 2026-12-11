@@ -124,4 +124,16 @@ describe("AgentComposerModelControls", () => {
     await render({ locked: true });
     expect(document.querySelector('[role="menu"]')).toBeNull();
   });
+
+  it("主控使用会话独立模型与思考等级时，不污染指向同一模型的全局子用途展示", async () => {
+    controller.snapshot.model_selection.agent_media = "a";
+    controller.agent_thinking_level = "HIGH";
+    await render();
+
+    expect(main_btn().textContent).toContain("app.model.thinking_level.high");
+    await act(async () => fn_btn().dispatchEvent(new FocusEvent("focusin", { bubbles: true })));
+    const tip = document.querySelector(".agent-function-models__tooltip")!;
+    expect(tip.textContent).toContain("OpenAI · gpt-4.1 · app.model.thinking_level.high");
+    expect(tip.textContent).toContain("OpenAI · gpt-4.1 · app.model.thinking_level.off");
+  });
 });

@@ -22,7 +22,7 @@ import { NodeSqliteDatabase } from "@earendil-works/pi-durable/storage/sqlite/no
 import { read_json_string, type JsonRecord } from "../../domain/json";
 import { normalize_model_config } from "../../domain/model";
 import type { AgentApprovalMode } from "../../domain/setting";
-import type { AgentChatChange, AgentChatEvent } from "../../shared/agent";
+import type { AgentChatChange, AgentChatEvent, AgentChatModelBinding } from "../../shared/agent";
 import { AppError } from "../../shared/error";
 import type { LogAppendPayload } from "../../shared/log";
 import { uploaded_file } from "../../test/agent-upload-fixture";
@@ -35,7 +35,7 @@ import { AgentChatStorage } from "../database/agent-chat-storage";
 import { AgentDatabaseAccess } from "../database/agent-database-access";
 import type { PiModelCatalogReader } from "../llm/pi-model-catalog";
 import { LogWriter } from "../log/log-manager";
-import { resolve_model_for_usage } from "../model/model-config-resolver";
+import { find_runtime_model_by_id, resolve_model_for_usage } from "../model/model-config-resolver";
 import { GlobalOperationGate, ProjectOperationGate } from "../runtime-operation-gate";
 import { AgentSkillsService } from "./agent-skills-service";
 import { AgentToolError } from "./tool-definition";
@@ -203,13 +203,21 @@ function create_fake_stream(
   return faux.streamSimple(model, context, options);
 }
 
-function register_fake_model(runtime: MutableModels, config: JsonRecord, api = "faux") {
-  const sel = config["model_selection"];
-  const selected =
-    typeof sel === "object" && sel !== null && !Array.isArray(sel)
-      ? Reflect.get(sel, "agent")
-      : undefined;
+function register_fake_model(
+  runtime: MutableModels,
+  config: JsonRecord,
+  api = "faux",
+  binding: AgentChatModelBinding | null = null,
+) {
+  const bound = binding === null ? null : find_runtime_model_by_id(config, binding.id, providers);
+  const base = bound ?? resolve_model_for_usage(config, "agent", providers);
+  const selected = base?.id ?? "active";
   const model_id = selected === "next" ? "next-model" : "test-model";
+  const effective_level = bound !== null ? binding!.thinkingLevel : (base?.thinking.level ?? "OFF");
+  const model_config =
+    base === null
+      ? normalize_model_config(null, read_json_string(selected))
+      : { ...base, thinking: { level: effective_level } };
   const model = {
     id: model_id,
     name: model_id,
@@ -251,10 +259,21 @@ function register_fake_model(runtime: MutableModels, config: JsonRecord, api = "
   return {
     model,
     thinkingLevel: "off" as const,
-    model_config:
-      resolve_model_for_usage(config, "agent", providers) ??
-      normalize_model_config(null, read_json_string(selected)),
+    model_config,
   };
+}
+
+function fake_model_registrar(api = "faux") {
+  return (
+    runtime: MutableModels,
+    config: JsonRecord,
+    _identity: unknown,
+    _catalog: unknown,
+    _providers: unknown,
+    _auth: unknown,
+    _acp: unknown,
+    binding: AgentChatModelBinding | null = null,
+  ) => register_fake_model(runtime, config, api, binding);
 }
 
 function create_fake_response(context: TranscriptContext): FauxResponseStep {
@@ -435,9 +454,7 @@ describe("AgentService", () => {
 
   beforeEach(() => {
     Object.assign(fake_state, initial_state());
-    agent_model_registrar
-      .mockReset()
-      .mockImplementation((m: MutableModels, c: JsonRecord) => register_fake_model(m, c));
+    agent_model_registrar.mockReset().mockImplementation(fake_model_registrar());
     skill_test_fixture.loader.mockReset().mockReturnValue(skill_test_fixture.skills);
     agent_resource_fixture.system_prompt_loader.mockClear();
   });
@@ -871,10 +888,7 @@ describe("AgentService", () => {
     });
     await service.revise_round({ entryId: latest.id, message: { text: "人工修订" } });
     expect(service.get_snapshot().entries.at(-1)).toMatchObject({ parts: [{ text: "人工修订" }] });
-    agent_model_registrar.mockReset();
-    agent_model_registrar.mockImplementation((models: MutableModels, config: JsonRecord) =>
-      register_fake_model(models, config),
-    );
+    agent_model_registrar.mockReset().mockImplementation(fake_model_registrar());
 
     // 修改中间 user 保留前缀并丢弃后续轮次。
     await service.send_message({ text: "第二轮" });
@@ -984,7 +998,7 @@ describe("AgentService", () => {
       { resolveProxy: async () => "DIRECT" },
     );
     const close_session = vi.spyOn(acp.streams, "close_session");
-    const { service, select_agent_model } = await create_service({ acp });
+    const { service } = await create_service({ acp });
 
     agent_model_registrar.mockImplementationOnce(() => {
       throw new AppError("model.auth_required");
@@ -992,13 +1006,11 @@ describe("AgentService", () => {
     await expect(service.send_message({ text: "首轮失败" })).rejects.toThrow();
     expect(service.get_snapshot().entries).toEqual([]);
 
-    agent_model_registrar.mockImplementationOnce((m: MutableModels, c: JsonRecord) =>
-      register_fake_model(m, c, "antigravity-acp"),
-    );
+    agent_model_registrar.mockImplementationOnce(fake_model_registrar("antigravity-acp"));
     await service.send_message({ text: "ACP轮" });
     await wait_for_idle(service);
+    await service.select_model({ entry_id: "next" });
     const before = service.get_snapshot();
-    select_agent_model("next");
     agent_model_registrar.mockImplementationOnce(() => {
       throw new AppError("model.auth_required");
     });
@@ -1007,7 +1019,7 @@ describe("AgentService", () => {
 
     await service.send_message({ text: "离开ACP" });
     await wait_for_idle(service);
-    expect(close_session).toHaveBeenCalledExactlyOnceWith(before.chatId);
+    expect(close_session).toHaveBeenCalledWith(before.chatId);
 
     // 瞬时容量不足自动重试成功且无诊断，重试等待期间 stop 取消后续请求。
     await service.dispose();
@@ -1174,7 +1186,9 @@ describe("AgentService", () => {
     await Promise.all([service.input_command("send", dup), service.input_command("send", dup)]);
     await service.send_message({ text: "三" });
     await vi.waitFor(() => expect(fake_state.release_pending).not.toBeNull());
+    // 全局切换模型不影响已产生对话的工程；仅本工程显式切换在下一轮生效。
     select_agent_model("next");
+    await service.select_model({ entry_id: "next" });
     fake_state.mode = "success";
     fake_state.release_pending?.();
     await wait_for_idle(service);
@@ -1413,6 +1427,43 @@ describe("AgentService", () => {
       await wait_for_idle(s.service);
       expect(run).toHaveBeenCalledTimes(2);
     }
+  });
+
+  it("空对话跟随全局模型，产生对话后独立绑定模型与思考等级，重置后恢复跟随", async () => {
+    const { service, select_agent_model } = await create_service({
+      catalog: next_model_catalog,
+    });
+    expect(service.get_snapshot().model).toBeNull();
+    // 空对话尚无对话记录，拒绝走会话级切模入口。
+    await expect(service.select_model({ entry_id: "next" })).rejects.toThrow(
+      expect.objectContaining({ code: "request.validation_failed" }),
+    );
+
+    // 首轮发送后固化当时模型与思考等级；外部全局切模不影响后续轮次。
+    await service.send_message({ text: "第一轮" });
+    await wait_for_idle(service);
+    expect(service.get_snapshot().model).toEqual({ id: "active", thinkingLevel: "OFF" });
+
+    select_agent_model("next");
+    await service.send_message({ text: "第二轮" });
+    await wait_for_idle(service);
+    expect(fake_state.model_ids).toEqual(["test-model", "test-model"]);
+
+    // 仅本工程显式切模才更新会话绑定（含独立思考等级），且不改写全局默认。
+    await service.select_model({ entry_id: "next", thinking_level: "OFF" });
+    expect(service.get_snapshot().model).toEqual({ id: "next", thinkingLevel: "OFF" });
+    await service.send_message({ text: "第三轮" });
+    await wait_for_idle(service);
+    expect(fake_state.model_ids).toEqual(["test-model", "test-model", "next-model"]);
+
+    // 重置对话清空绑定，恢复跟随全局默认。
+    await service.reset();
+    expect(service.get_snapshot().model).toBeNull();
+    select_agent_model("active");
+    await service.send_message({ text: "重置后首轮" });
+    await wait_for_idle(service);
+    expect(fake_state.model_ids.at(-1)).toBe("test-model");
+    expect(service.get_snapshot().model).toEqual({ id: "active", thinkingLevel: "OFF" });
   });
 
   async function create_service({

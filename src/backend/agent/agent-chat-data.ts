@@ -6,8 +6,13 @@ import {
   type SubmissionRecord,
 } from "@earendil-works/pi-durable";
 import { is_json_record, type JsonRecord } from "../../domain/json";
-import type { AgentInputCommandKind, AgentInputCommandStatus } from "../../shared/agent";
-import type { AgentEntryStatus, AgentMessageInput } from "../../shared/agent";
+import type {
+  AgentChatModelBinding,
+  AgentEntryStatus,
+  AgentInputCommandKind,
+  AgentInputCommandStatus,
+  AgentMessageInput,
+} from "../../shared/agent";
 import type { AgentInputQueueState } from "./agent-input-queue";
 import { AppError } from "../../shared/error";
 
@@ -65,6 +70,7 @@ export type AgentInputCommandRecord = {
 /** 产品事实跨分叉保留，输入关联按不可变身份筛选。 */
 export type AgentChatData = {
   activeConversationId: ConversationId | null; // 与 SDK 分叉在同一事务中更新
+  model: AgentChatModelBinding | null; // 产生对话记录后锁定主控模型与思考等级；null 表示跟随全局默认
   commands: Record<string, AgentInputCommandRecord>; // 命令回包丢失后仍可查询受理事实
   queue: AgentInputQueueState;
   doing: string | null;
@@ -76,12 +82,13 @@ export type AgentChatData = {
 /** 产品事实按 `chatId` 保存，SDK 历史分叉共享队列和命令受理记录。 */
 export const AgentChatDoc = defineDocFamily<AgentChatData, null>({
   kind: "linguagacha.chat",
-  version: 3,
+  version: 4,
   scope: "session",
   checkpointWhen: () => false,
   family: true,
   initial: () => ({
     activeConversationId: null,
+    model: null,
     commands: {},
     queue: { items: [], paused: false },
     doing: null,
@@ -90,9 +97,14 @@ export const AgentChatDoc = defineDocFamily<AgentChatData, null>({
     compactionStartedAt: {},
   }),
   migrate: (value, fromVersion) => {
-    if (fromVersion !== 1 && fromVersion !== 2) throw new AppError("file.invalid_structure");
-    // 旧版 v1 缺少压缩起始时间索引，v1/v2 均包含已废弃的 `seeded` 字段，迁移时统一清理。
+    if (fromVersion !== 1 && fromVersion !== 2 && fromVersion !== 3)
+      throw new AppError("file.invalid_structure");
+    // 旧版 v1 缺少压缩起始时间索引，v1/v2 包含已废弃的 `seeded` 字段，v1..v3 缺少对话级模型绑定。
     const { seeded: _seeded, ...rest } = value as Record<string, unknown>;
-    return (fromVersion === 1 ? { ...rest, compactionStartedAt: {} } : rest) as AgentChatData;
+    return {
+      ...rest,
+      ...(fromVersion === 1 ? { compactionStartedAt: {} } : {}),
+      model: null,
+    } as AgentChatData;
   },
 });

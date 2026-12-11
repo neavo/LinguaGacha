@@ -46,6 +46,7 @@ import {
   type AgentMessageInput,
   type AgentQueuedInput,
   type AgentChatChange,
+  type AgentChatModelBinding,
   type AgentChatSnapshot,
   type AgentSkillSnapshot,
 } from "../../shared/agent";
@@ -58,7 +59,11 @@ import type { AgentWorkspaceDirectories } from "./workspace/directories";
 import { random_id } from "../../shared/utils/identifier";
 import type { ProjectOperationGate } from "../runtime-operation-gate";
 import { AgentDecisionCoordinator } from "./agent-decision";
-import { register_agent_model, resolve_agent_batch_model } from "./agent-model";
+import {
+  register_agent_model,
+  resolve_agent_batch_model,
+  resolve_agent_model_binding,
+} from "./agent-model";
 import type { ChatGPTAuthService } from "../auth/chatgpt-auth-service";
 import type { PiModelCatalogReader } from "../llm/pi-model-catalog";
 import { create_agent_read_skill_tool } from "./tools/read-skill";
@@ -117,6 +122,7 @@ type AgentChatFields = Pick<
   AgentChatSnapshot,
   | "chatId"
   | "state"
+  | "model"
   | "pendingDecision"
   | "inputQueue"
   | "doing"
@@ -377,6 +383,7 @@ export class AgentService {
     return {
       chatId: this.chat_id,
       state: this.state,
+      model: chat?.state.model ?? null,
       pendingDecision: this.decisions.read_pending(),
       skills: this.skills.get_reference_skills(),
       inputQueue: this.get_queue_snapshot(),
@@ -388,6 +395,31 @@ export class AgentService {
       exportedRoundId: this.run === null ? this.exported_round_id : null,
     };
   }
+  /** 已有对话独立持有主控模型与思考等级；运行中修改只影响下一轮，不改写全局默认。 */
+  public async select_model(request: JsonRecord): Promise<AgentCommandAck> {
+    const chat_id = request["chatId"] ?? this.chat_id;
+    this.assert_chat_identity(chat_id);
+    if (this.record === null) throw new AppErrors.AppError("request.validation_failed"); // 避免对空工程触发懒建会话记录
+    const chat = await this.command_chat(chat_id);
+    if (!this.has_conversation_history(chat))
+      throw new AppErrors.AppError("request.validation_failed");
+    const { binding, protocol } = resolve_agent_model_binding(
+      request,
+      this.settings.read_setting(),
+      this.catalog.read(),
+      this.options.providers,
+      chat.state.model,
+      this.options.acp,
+    );
+    if (isDeepStrictEqual(chat.state.model, binding)) return this.ack();
+    await chat.change((state) => {
+      state.model = binding;
+    });
+    // 空闲切离 ACP 时立即释放暖会话；运行中则由下一轮切换时释放。
+    if (this.run === null) await this.close_unused_acp_session(protocol);
+    return this.ack();
+  }
+
   /** 协调器同步清除决定并发布事件，回执指向浮层关闭后的修订。 */
   public async resolve_question(request: JsonRecord): Promise<AgentCommandAck> {
     this.assert_available();
@@ -749,7 +781,7 @@ export class AgentService {
           },
         });
       } else if (failed) {
-        await this.update_model(chat);
+        const { bind } = await this.update_model(chat);
         execution.roundId = round.id;
         execution.phase = "running";
         this.token_speed_snapshot =
@@ -762,6 +794,7 @@ export class AgentService {
                 ),
               };
         const accepted = await chat.continue_round(execution, (state) => {
+          bind(state);
           const previous = state.rounds[round.id]!;
           previous.status = "running";
           previous.endedAt = null;
@@ -839,6 +872,7 @@ export class AgentService {
       );
       const accepted = await this.submit_round(chat, execution, revision.message, prepared, {
         conversation,
+        change: resolved.bind,
       });
       await this.close_unused_acp_session(resolved.model.api);
       return () => this.drive(chat, run, accepted);
@@ -854,8 +888,10 @@ export class AgentService {
     const run = this.begin_run();
     const execution = run.execution;
     return this.accept(run, async () => {
-      await this.update_model(chat);
+      const { bind, binding } = await this.update_model(chat);
       this.assert_execution(execution);
+      // 升级前的老工程或已删模型回退后执行手动压缩时，顺手固化当前模型绑定。
+      if (!isDeepStrictEqual(chat.state.model, binding)) await chat.change(bind);
       return async () => {
         try {
           execution.phase = "compacting";
@@ -1036,8 +1072,15 @@ export class AgentService {
     await this.skills.refresh();
     const prepared = await this.prepare_message(message);
     this.assert_execution(execution);
-    await this.update_model(chat);
-    return this.submit_round(chat, execution, message, prepared, options);
+    const { bind } = await this.update_model(chat);
+    const caller_change = options?.change;
+    return this.submit_round(chat, execution, message, prepared, {
+      ...options,
+      change: (state) => {
+        bind(state);
+        caller_change?.(state);
+      },
+    });
   }
 
   /** 显式发送、修订与队列接续共用新轮次入口，受理成功后更新工程活跃时间。 */
@@ -1150,10 +1193,11 @@ export class AgentService {
     });
   }
   /** 采用最新模型配置并释放未使用的 ACP 会话，失败保留原有历史。 */
-  private async update_model(chat: AgentChat): Promise<void> {
+  private async update_model(chat: AgentChat): Promise<ReturnType<AgentService["prepare_model"]>> {
     const resolved = this.prepare_model(chat);
     await chat.configure(resolved.model, resolved.thinkingLevel);
     await this.close_unused_acp_session(resolved.model.api);
+    return resolved;
   }
 
   /** 采用其他协议后，释放该对话占用的 ACP 进程。 */
@@ -1161,8 +1205,9 @@ export class AgentService {
     if (api !== "antigravity-acp") return this.options.acp?.streams.close_session(this.chat_id);
   }
 
-  /** 预检只固定请求配置，调用者选择写入当前分支或候选分支。 */
-  private prepare_model(chat: AgentChat): ReturnType<typeof register_agent_model> {
+  /** 预检只固定请求配置，调用者选择在提交事务中固化首次绑定或失效回退结果。 */
+  private prepare_model(chat: AgentChat) {
+    const previous = chat.state.model; // 记录预检时的旧绑定，防止事务覆盖并发期间用户新切换的选择
     const resolved = register_agent_model(
       chat.models,
       this.settings.read_setting(),
@@ -1177,9 +1222,25 @@ export class AgentService {
             read_history_boundary: chat.read_history_boundary,
           }
         : undefined,
+      previous,
     );
     this.model_config = resolved.model_config;
-    return resolved;
+    const binding: AgentChatModelBinding = {
+      id: resolved.model_config.id,
+      thinkingLevel: resolved.model_config.thinking.level,
+    }; // 由生效配置派生出的最终对话绑定
+    // 仅在绑定未被并发改写且确实变化（首次固化、模型删除回退或能力表裁剪）时写回状态。
+    const bind = (state: { model: AgentChatModelBinding | null }): void => {
+      if (isDeepStrictEqual(state.model, previous) && !isDeepStrictEqual(state.model, binding)) {
+        state.model = binding;
+      }
+    };
+    return { ...resolved, binding, bind };
+  }
+
+  /** 区分空对话（含仅上传文件尚未发言）与已产生实际对话记录的会话。 */
+  private has_conversation_history(chat: AgentChat): boolean {
+    return chat.state.model !== null || Object.keys(chat.state.rounds).length > 0;
   }
   /** 会话创建时绑定宿主能力，动态提示在真实请求准备完成后读取。 */
   private async create_chat(documentKey: string): Promise<AgentChat> {
@@ -1405,6 +1466,8 @@ export class AgentService {
       for (const entry of timeline?.entries ?? []) changes.push({ type: "entry_upsert", entry });
       if (fields.state !== previous.state)
         changes.push({ type: "chat_status", state: fields.state });
+      if (!isDeepStrictEqual(fields.model, previous.model))
+        changes.push({ type: "model", model: fields.model });
       if (!isDeepStrictEqual(fields.pendingDecision, previous.pendingDecision))
         changes.push({ type: "pending_decision", pendingDecision: fields.pendingDecision });
       if (!isDeepStrictEqual(fields.inputQueue, previous.inputQueue))
