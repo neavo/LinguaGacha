@@ -366,11 +366,26 @@ describe("TranslationFileGenerationService", () => {
       "novel.txt",
     ]);
 
-    const mono = await create_service(
+    const mono_path = path.join(temp_dir, "mono.lg");
+    const mono_service = create_service(
       create_database([md_item], { "notes.md": mixed_assets["notes.md"]! }),
-    ).generate_staging_files(path.join(temp_dir, "agent-mono"));
-    expect(fs.readdirSync(mono.output_path)).toEqual(["notes.md"]);
-    expect(fs.existsSync(mono.bilingual_output_path)).toBe(false);
+      { project_path: mono_path },
+    );
+    const mono_gui = await mono_service.generate_files({
+      project_path: mono_path,
+      expected_section_revisions: { files: 0 },
+      output_directory: temp_dir,
+    });
+    const mono_cli = await mono_service.generate_files_to_directory(
+      path.join(temp_dir, "cli-mono"),
+    );
+    const mono_staging = await mono_service.generate_staging_files(
+      path.join(temp_dir, "agent-mono"),
+    );
+    for (const mono of [mono_gui, mono_cli, mono_staging]) {
+      expect(fs.readdirSync(mono.output_path)).toEqual(["notes.md"]);
+      expect(fs.existsSync(mono.bilingual_output_path)).toBe(false);
+    }
 
     // 透传项目目标语言、旧字幕不改原对象、零条目原样写出、保留游戏目录已有补丁。
     const vtt_content = Buffer.from(
@@ -513,22 +528,19 @@ describe("TranslationFileGenerationService", () => {
       vi.useRealTimers();
     }
 
-    // PROJECT / FIXED / MANUAL 保存模式与 CLI 不触发 opener。
+    // PROJECT / FIXED / MANUAL 保存模式、显式目录覆盖与 CLI 不触发 opener。
     const fixed = path.join(temp_dir, "fixed");
     const chosen = path.join(temp_dir, "chosen");
     fs.mkdirSync(fixed);
     fs.mkdirSync(chosen);
     for (const mode of ["PROJECT", "FIXED", "MANUAL"] as const) {
-      const m_opener = vi.fn<OutputFolderOpener>();
       const m_path = path.join(temp_dir, `${mode}.lg`);
       const m_svc = create_service(db, {
         project_path: m_path,
         setting: {
           translation_save_mode: mode,
           translation_fixed_path: fixed,
-          output_folder_open_on_finish: true,
         },
-        opener: m_opener,
       });
       const paths = m_svc.read_output_paths();
       expect(paths.manual).toBe(mode === "MANUAL");
@@ -543,30 +555,34 @@ describe("TranslationFileGenerationService", () => {
         output_path: paths.translated_path,
         bilingual_output_path: paths.bilingual_path,
       });
-      const sel = m_svc.read_output_paths(chosen);
-      expect(sel.manual).toBe(false);
-      expect(
-        await m_svc.generate_files({
-          expected_section_revisions: { files: 0 },
-          project_path: m_path,
-          output_directory: chosen,
-        }),
-      ).toMatchObject({
-        output_path: sel.translated_path,
-        bilingual_output_path: sel.bilingual_path,
-      });
-      if (mode === "PROJECT") {
-        m_opener.mockClear();
-        const cli_dir = path.join(temp_dir, "cli-out");
-        await expect(m_svc.generate_files_to_directory(cli_dir)).resolves.toEqual({
-          accepted: true,
-          excluded_files: [],
-          output_path: cli_dir,
-          bilingual_output_path: path.join(cli_dir, "bilingual"),
-        });
-        expect(m_opener).not.toHaveBeenCalled();
-      }
     }
+    const cli_opener = vi.fn<OutputFolderOpener>();
+    const override_svc = create_service(db, {
+      project_path,
+      setting: { translation_save_mode: "MANUAL", output_folder_open_on_finish: true },
+      opener: cli_opener,
+    });
+    const sel = override_svc.read_output_paths(chosen);
+    expect(sel.manual).toBe(false);
+    expect(
+      await override_svc.generate_files({
+        expected_section_revisions: { files: 0 },
+        project_path,
+        output_directory: chosen,
+      }),
+    ).toMatchObject({
+      output_path: sel.translated_path,
+      bilingual_output_path: sel.bilingual_path,
+    });
+    cli_opener.mockClear();
+    const cli_dir = path.join(temp_dir, "cli-out");
+    await expect(override_svc.generate_files_to_directory(cli_dir)).resolves.toEqual({
+      accepted: true,
+      excluded_files: [],
+      output_path: cli_dir,
+      bilingual_output_path: path.join(cli_dir, "bilingual"),
+    });
+    expect(cli_opener).not.toHaveBeenCalled();
   });
 
   it("写文件、建目录与业务错误失败时按契约报告并保留诊断上下文", async () => {
