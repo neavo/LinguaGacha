@@ -84,7 +84,7 @@
   - [Quản lý mô hình](https://github.com/neavo/LinguaGacha/wiki/ModelManagementEN)　　[DeepSeek](https://github.com/neavo/LinguaGacha/wiki/DeepSeekEN)　　[Định dạng tệp được hỗ trợ](https://github.com/neavo/LinguaGacha/wiki/SupportedFileFormatEN)
 - **Tính năng**
   - [AGENT](https://github.com/neavo/LinguaGacha/wiki/AgentEN)　　[Hiệu đính](https://github.com/neavo/LinguaGacha/wiki/ProofreadingEN)　　[Thuật ngữ](https://github.com/neavo/LinguaGacha/wiki/GlossaryEN)　　[Bảo vệ văn bản](https://github.com/neavo/LinguaGacha/wiki/TextPreserveEN)　　[Thay thế văn bản](https://github.com/neavo/LinguaGacha/wiki/ReplacementEN)
-  - [Prompt tùy chỉnh](https://github.com/neavo/LinguaGacha/wiki/CustomPromptEN)　　[Phòng thí nghiệm](https://github.com/neavo/LinguaGacha/wiki/LaboratoryEN)　　[Cài đặt chức năng](https://github.com/neavo/LinguaGacha/wiki/SettingsEN)　　[Tối ưu MTool](https://github.com/neavo/LinguaGacha/wiki/MToolOptimizerEN)　　[Chế độ CLI](https://github.com/neavo/LinguaGacha/wiki/CLIModeEN)　　[Tính năng nâng cao](https://github.com/neavo/LinguaGacha/wiki/AdvancedFeaturesEN)
+  - [Prompt tùy chỉnh](https://github.com/neavo/LinguaGacha/wiki/CustomPromptEN)　　[Cài đặt chức năng](https://github.com/neavo/LinguaGacha/wiki/SettingsEN)　　[Tối ưu MTool](https://github.com/neavo/LinguaGacha/wiki/MToolOptimizerEN)　　[Chế độ CLI](https://github.com/neavo/LinguaGacha/wiki/CLIModeEN)　　[Tính năng nâng cao](https://github.com/neavo/LinguaGacha/wiki/AdvancedFeaturesEN)
 - **Thực hành tốt nhất**
   - [Thực hành tốt nhất để dịch Âm thanh & Video chất lượng cao](https://github.com/neavo/LinguaGacha/wiki/MediaEN)
   - [Thực hành tốt nhất để dịch Truyện tranh & Hình ảnh chất lượng cao](https://github.com/neavo/LinguaGacha/wiki/ImageEN)
