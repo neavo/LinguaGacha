@@ -42,8 +42,6 @@
   </tbody>
 </table>
 
-## 🌐 Hỗ trợ mọi định dạng
-
 > [!TIP]
 > Về lý thuyết, mọi định dạng tệp, loại nội dung và engine game đều có thể dịch được, bao gồm nhưng không giới hạn ở danh sách sau:
 

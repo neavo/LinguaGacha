@@ -45,8 +45,6 @@
   </tbody>
 </table>
 
-## 🌐 Suporte a Todos os Formatos
-
 > [!TIP]
 > Em teoria, todos os formatos de arquivo, tipos de conteúdo e motores de jogo podem ser traduzidos, incluindo, mas não se limitando à lista abaixo:
 

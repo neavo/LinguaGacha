@@ -45,8 +45,6 @@
   </tbody>
 </table>
 
-## 🌐 All-Format Support
-
 > [!TIP]
 > In theory, any file format, content type, or game engine can be translated, including but not limited to the following:
 

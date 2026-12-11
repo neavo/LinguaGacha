@@ -42,8 +42,6 @@
   </tbody>
 </table>
 
-## 🌐 Unterstützung aller Formate
-
 > [!TIP]
 > Theoretisch lassen sich alle Dateiformate, Inhaltsformen und Spiel-Engines übersetzen, einschließlich, aber nicht beschränkt auf die folgende Liste:
 
