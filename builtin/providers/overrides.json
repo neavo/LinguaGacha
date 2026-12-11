@@ -20,6 +20,21 @@
   },
   {
     "match": {
+      "model": "*gpt-5.6-luna*"
+    },
+    "reasoning": true,
+    "thinking_level_map": {
+      "off": null,
+      "minimal": null,
+      "low": "low",
+      "medium": "medium",
+      "high": "high",
+      "xhigh": "xhigh",
+      "max": "max"
+    }
+  },
+  {
+    "match": {
       "model": ["*deepseek-v4.1-flash*", "*deepseek-v4-1-flash*"]
     },
     "reasoning": true,
