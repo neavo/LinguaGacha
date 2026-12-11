@@ -29,12 +29,13 @@ import type { GeneratedFilePaths } from "./file-format-types";
 
 const FILE_GENERATION_LOG_SOURCE = "translation-generation"; // 各入口共用日志来源，便于按文件域筛选。
 
+/** 单次生成的输出目录集合，由调用入口决定是否附带 Agent 写回输入。 */
 type GenerationTarget = Readonly<{
-  paths: GeneratedFilePaths;
-  writeback_path?: string; // 提供目录时才生成 Agent 写回输入，且不预建空双语目录。
+  paths: GeneratedFilePaths; // 单语与双语目标根目录
+  writeback_path?: string; // 提供目录时才生成 Agent 写回输入。
 }>;
 
-export type OutputFolderOpener = (output_path: string) => Promise<void>;
+export type OutputFolderOpener = (output_path: string) => Promise<void>; // 生成完成后打开输出目录的宿主回调
 
 /**
  * 文件译文生成服务承载全部公开文件格式写回和译文生成目录语义
@@ -47,13 +48,13 @@ export class TranslationFileGenerationService {
     private readonly runtime_gate: Pick<
       ProjectOperationGate,
       "run_project_write" | "run_agent_project_write"
-    >,
-    private readonly write_store: Pick<ProjectWriteStore, "check_section_revisions">,
-    private readonly game_directory_operations: GameDirectoryOperations,
+    >, // 保证生成全程持有工程独占写入或 Agent 回合租约
+    private readonly write_store: Pick<ProjectWriteStore, "check_section_revisions">, // 校验 GUI 确认时的文件清单修订
+    private readonly game_directory_operations: GameDirectoryOperations, // 协调游戏输出目录占用与事务提交
     private readonly database: ProjectDatabase, // 译文生成读取工程事实和原稿资产的入口
     private readonly app_setting_service: AppSettingService, // 译文生成格式和完成后动作
     private readonly project_path: string, // 当前 .lg 工程身份
-    private readonly fonts_directory: string,
+    private readonly fonts_directory: string, // 随包字体目录，供游戏导出内嵌或替换字体
     private readonly output_folder_opener: OutputFolderOpener, // 宿主打开目录的副作用
     private readonly log_manager?: Pick<LogWriter, "info" | "error">, // 译文生成诊断
     private readonly native_fs: NativeFs = default_native_fs, // 目录检查与文件写盘
@@ -76,6 +77,7 @@ export class TranslationFileGenerationService {
         ) {
           throw new Error("Invalid project or output directory");
         }
+        // 核对用户确认时的文件清单修订，防止确认后文件集合已变更。
         const revisions = input.expected_section_revisions;
         if (
           !is_json_record(revisions) ||
@@ -157,7 +159,7 @@ export class TranslationFileGenerationService {
       directory ??
       (config.translation_save_mode === "FIXED"
         ? config.translation_fixed_path
-        : path.dirname(project_path));
+        : path.dirname(project_path)); // 显式目录优先，否则按固定目录或工程同级目录解析。
     if (!path.isAbsolute(output_directory)) throw new Error("Invalid project or output directory");
     if (!this.native_fs.stat(output_directory).isDirectory())
       throw new Error("Output path is not a directory");
@@ -179,8 +181,7 @@ export class TranslationFileGenerationService {
       console_group_end: false,
     });
     try {
-      const project_path = this.project_path;
-      const result = await write(project_path, setting);
+      const result = await write(this.project_path, setting);
       this.log_manager?.info(
         `${this.generation_log_text(config, "app.translation_export.log.succeeded")}\n${result.output_path}`,
         { source: FILE_GENERATION_LOG_SOURCE },
@@ -198,6 +199,7 @@ export class TranslationFileGenerationService {
           error,
         },
       );
+      // 业务错误原样透传，其余底层异常统一包装为译文生成失败并保留原始原因。
       throw is_app_error(error)
         ? error
         : new AppError("translation.generation_failed", { cause: error });
@@ -213,15 +215,17 @@ export class TranslationFileGenerationService {
   ): Promise<TranslationFileGenerationResult> {
     const meta = await this.database.get_all_meta(project_path);
     const config = build_project_execution_settings(setting, read_project_language_settings(meta));
+    const { paths, writeback_path } = target;
     const all_assets = await this.database.get_all_asset_records(project_path);
-    const excluded_files = all_assets
-      .filter(
-        (asset) =>
-          target.writeback_path === undefined && requires_agent_generation(asset.file_type),
-      )
-      .map((asset) => asset.path);
+    const agent_files = all_assets
+      .filter((asset) => requires_agent_generation(asset.file_type))
+      .map((asset) => asset.path); // 写回型资产在直出入口排除，在 Agent 暂存入口转为写回输入。
+    const excluded_files = writeback_path === undefined ? agent_files : [];
+    const writeback_files = writeback_path === undefined ? [] : agent_files;
     const excluded = new Set(excluded_files);
-    const assets = all_assets.filter((asset) => !excluded.has(asset.path));
+    const assets =
+      excluded.size === 0 ? all_assets : all_assets.filter((asset) => !excluded.has(asset.path));
+    // 区分“全被排除”与“空工程”，方便 GUI/CLI 引导转交 Agent。
     if (all_assets.length > 0 && assets.length === 0)
       throw new AppError("project.no_files", {
         public_details: { reason: "no_generatable_files", excluded_files },
@@ -231,12 +235,7 @@ export class TranslationFileGenerationService {
     const items = (await this.database.get_all_items(project_path))
       .map((item) => create_item(item))
       .filter((item) => included.has(item.file_path));
-    const { paths, writeback_path } = target;
-    const writeback_files = assets
-      .filter((asset) => requires_agent_generation(asset.file_type))
-      .map((asset) => asset.path);
-    this.native_fs.make_dir(paths.translated_path);
-    if (writeback_path === undefined) this.native_fs.make_dir(paths.bilingual_path);
+    this.native_fs.make_dir(paths.translated_path); // 仅预建单语目录，双语目录由实际写出双语文件的格式处理器按需创建。
     const format_service = new FileFormatService(
       this.game_directory_operations,
       {
@@ -303,6 +302,7 @@ export class TranslationFileGenerationService {
     let suffix = "";
     let index = 0;
     let timestamp = ""; // 同一次生成的重名候选共用时间戳，后续冲突只递增编号。
+    // 单语与双语目录共用同一后缀，任一目标已存在时整体避让。
     while (
       this.native_fs.exists(path.join(output_directory, `${translated_base}${suffix}`)) ||
       this.native_fs.exists(path.join(output_directory, `${bilingual_base}${suffix}`))
