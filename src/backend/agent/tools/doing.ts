@@ -1,7 +1,7 @@
 import { Type } from "typebox";
 import { Check } from "typebox/value";
 
-import { normalize_agent_doing } from "../../../shared/agent-doing";
+import { AGENT_DOING_TEXT_LIMIT, normalize_agent_doing } from "../../../shared/agent-doing";
 import { create_schema_renderer } from "../workspace/schema-description";
 import type { AgentWorkspaceRequestChannel } from "../workspace/runtime/request-channel";
 
@@ -20,7 +20,7 @@ export function describe_doing(): string {
     WORKSPACE_DOING_REQUEST_SCHEMA.properties.text,
   );
   return [
-    "/** 在界面上显示当前处理阶段，内容跨回合保留，处理结束时传入 `null` 清除。 */",
+    `/** 在界面上显示当前处理阶段（1–${AGENT_DOING_TEXT_LIMIT.toString()} 个字符），内容跨回合保留，处理结束时传入 \`null\` 清除。 */`,
     `setDoing(text: ${text}): Promise<void>;`,
   ].join("\n");
 }
