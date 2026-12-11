@@ -46,11 +46,10 @@ function make_fft(size) {
   return { size, rev, cos, sin };
 }
 
-/** 512 点实数 FFT 功率谱，写入长度 257 的 `out`。 */
-function rfft_power(frame, out) {
+/** 512 点实数 FFT 功率谱，写入长度 257 的 `out`；`re` / `im` 为调用方复用的工作缓冲。 */
+function rfft_power(frame, out, re, im) {
   const { size, rev, cos, sin } = FFT512;
-  const re = new Float32Array(size);
-  const im = new Float32Array(size);
+  im.fill(0); // 复用缓冲前清空上一帧残留虚部；`re` 由下方双射倒序写满。
   for (let i = 0; i < size; i++) re[rev[i]] = frame[i];
   // 按基 2 蝶形逐级合并，单次计算完成 512 点复数变换。
   for (let len = 2; len <= size; len <<= 1) {
@@ -102,6 +101,8 @@ function create_frontend() {
   }
 
   const mel = new Float32Array(MEL_BINS * BINS);
+  const mel_start = new Int32Array(MEL_BINS); // 各通道首个非零频点下标，跳过三角滤波外的零权。
+  const mel_end = new Int32Array(MEL_BINS); // 各通道末个非零频点的开区间终点。
   const freq_step = SAMPLE_RATE / N_FFT;
   for (let m = 0; m < MEL_BINS; m++) {
     const f_left = hz_pts[m];
@@ -109,14 +110,21 @@ function create_frontend() {
     const f_right = hz_pts[m + 2];
     const enorm = 2 / (f_right - f_left); // Slaney 等面积归一化因子。
     const row = m * BINS;
+    let end = 0;
     for (let k = 0; k < BINS; k++) {
       const f = k * freq_step;
       const lower = (f - f_left) / (f_center - f_left);
       const upper = (f_right - f) / (f_right - f_center);
-      mel[row + k] = Math.max(0, Math.min(lower, upper)) * enorm;
+      const weight = Math.max(0, Math.min(lower, upper)) * enorm;
+      mel[row + k] = weight;
+      if (weight > 0) {
+        if (end === 0) mel_start[m] = k;
+        end = k + 1;
+      }
     }
+    mel_end[m] = end;
   }
-  return { full_win, mel };
+  return { full_win, mel, mel_start, mel_end };
 }
 
 const FFT512 = make_fft(N_FFT); // 512 点 FFT 预计算表。
@@ -134,19 +142,24 @@ function compute_features(audio) {
   for (let i = 1; i < count; i++) padded[pad + i] = audio[i] - PREEMPHASIS * audio[i - 1];
 
   const num_frames = 1 + Math.floor((padded.length - N_FFT) / HOP_LENGTH);
+  const { full_win, mel, mel_start, mel_end } = FRONTEND;
   const spec = new Float32Array(num_frames * MEL_BINS);
-  const frame_buf = new Float32Array(N_FFT);
-  const power = new Float32Array(BINS);
+  const frame_buf = new Float32Array(N_FFT); // 加窗后的单帧时域输入缓冲。
+  const power = new Float32Array(BINS); // 单帧单边功率谱缓冲。
+  const fft_re = new Float32Array(N_FFT); // 帧循环复用的 FFT 实部工作缓冲。
+  const fft_im = new Float32Array(N_FFT); // 帧循环复用的 FFT 虚部工作缓冲。
 
   for (let t = 0; t < num_frames; t++) {
     const base = t * HOP_LENGTH;
-    for (let i = 0; i < N_FFT; i++) frame_buf[i] = padded[base + i] * FRONTEND.full_win[i];
-    rfft_power(frame_buf, power);
+    for (let i = 0; i < N_FFT; i++) frame_buf[i] = padded[base + i] * full_win[i];
+    rfft_power(frame_buf, power, fft_re, fft_im);
     const row = t * MEL_BINS;
     for (let m = 0; m < MEL_BINS; m++) {
       const m_off = m * BINS;
+      const start = mel_start[m];
+      const end = mel_end[m];
       let sum = 0;
-      for (let b = 0; b < BINS; b++) sum += FRONTEND.mel[m_off + b] * power[b];
+      for (let b = start; b < end; b++) sum += mel[m_off + b] * power[b];
       spec[row + m] = Math.log(sum + LOG_FLOOR);
     }
   }
@@ -352,7 +365,8 @@ function align_pieces(ctc_logits, num_frames, vocab_size, pieces, tokenizers, pa
   for (let i = 0; i < aligned_indices.length; i++) {
     const start_frame = label_start[cursor];
     cursor += counts[i];
-    piece_times[aligned_indices[i]] = start_frame >= 0 ? clamp(start_frame * hop_sec - pad_lead) : -1;
+    piece_times[aligned_indices[i]] =
+      start_frame >= 0 ? clamp(start_frame * hop_sec - pad_lead) : -1;
   }
 
   // 标点等不参与 CTC 对齐的片段沿用前一已对齐词的时间，避免丢失标点或破坏单调性。
@@ -471,10 +485,22 @@ async function decode_batch(ort, decoder, enc, initial_bias, batch, prompt) {
     for (let step = 0; step < MAX_DECODE_STEPS; step++) {
       const out = await decoder.run({
         input_ids: cur_ids,
-        pk0: pk[0], pk1: pk[1], pk2: pk[2], pk3: pk[3],
-        pv0: pv[0], pv1: pv[1], pv2: pv[2], pv3: pv[3],
-        ck0: ck[0], ck1: ck[1], ck2: ck[2], ck3: ck[3],
-        cv0: cv[0], cv1: cv[1], cv2: cv[2], cv3: cv[3],
+        pk0: pk[0],
+        pk1: pk[1],
+        pk2: pk[2],
+        pk3: pk[3],
+        pv0: pv[0],
+        pv1: pv[1],
+        pv2: pv[2],
+        pv3: pv[3],
+        ck0: ck[0],
+        ck1: ck[1],
+        ck2: ck[2],
+        ck3: ck[3],
+        cv0: cv[0],
+        cv1: cv[1],
+        cv2: cv[2],
+        cv3: cv[3],
         cross_bias,
       });
       cur_ids.dispose();
