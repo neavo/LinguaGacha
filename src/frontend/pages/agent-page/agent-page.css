@@ -474,10 +474,6 @@
   outline-offset: -1px;
 }
 
-.agent-status-mark--pending {
-  --status-mark-color: var(--primary);
-}
-
 .agent-status-mark--running {
   --status-mark-color: var(--primary);
 }
