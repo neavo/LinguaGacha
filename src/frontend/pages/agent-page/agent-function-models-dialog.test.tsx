@@ -140,11 +140,16 @@ describe("AgentFunctionModelsDialog", () => {
     expect(document.querySelector('[role="dialog"]')).not.toBeNull();
   });
 
-  it("主控模型走会话确认回调并先关闭弹窗，锁定态关闭菜单并禁用入口", async () => {
+  it("主控模型走会话确认回调并先关闭弹窗，独立思考等级不污染同模型子槽，锁定态禁用入口", async () => {
     on_agent_model_select.mockReturnValue(true);
+    controller.agent_thinking_level = "HIGH";
     await render();
 
     const agent_btn = trigger_for("app.model.usage.agent");
+    expect(agent_btn.textContent).toContain("app.model.thinking_level.high");
+    expect(trigger_for("app.model.usage.agent_media").textContent).toContain(
+      "app.model.thinking_level.off",
+    );
     await act(async () => agent_btn.click());
     await act(async () =>
       document.querySelector<HTMLElement>('[data-slot="dropdown-menu-sub-trigger"]')!.click(),

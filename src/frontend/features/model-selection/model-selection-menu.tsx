@@ -74,6 +74,7 @@ export function ProviderModelOptions(props: {
   usage: ModelSelectionTarget;
   models: readonly ModelSelectionMenuOption[];
   value: string;
+  selected_thinking_level?: ModelThinkingLevel | undefined; // 仅覆盖当前已选模型的第 3 级选中态
   disabled: boolean;
   on_select: (change: ModelSelectionInput) => void;
 }): JSX.Element {
@@ -97,6 +98,11 @@ export function ProviderModelOptions(props: {
             <ThinkingLevelOptions
               usage={props.usage}
               model={model}
+              thinking_level={
+                model.id === props.value
+                  ? (props.selected_thinking_level ?? model.thinking_level)
+                  : model.thinking_level
+              }
               disabled={props.disabled}
               on_select={(thinking_level) =>
                 props.on_select({ entry_id: model.id, thinking_level })
@@ -115,6 +121,7 @@ export function ModelSelectionOptions(props: {
   models: readonly ModelSelectionMenuOption[];
   providers: readonly ModelSelectionProvider[];
   value: string;
+  selected_thinking_level?: ModelThinkingLevel | undefined; // 仅覆盖当前已选模型的第 3 级选中态
   disabled: boolean;
   on_select: (change: ModelSelectionInput) => void;
 }): JSX.Element {
@@ -166,6 +173,7 @@ export function ModelSelectionOptions(props: {
                     usage={props.usage}
                     models={provider_models}
                     value={props.value}
+                    selected_thinking_level={props.selected_thinking_level}
                     disabled={props.disabled}
                     on_select={props.on_select}
                   />
@@ -183,13 +191,14 @@ export function ModelSelectionOptions(props: {
 function ThinkingLevelOptions(props: {
   usage: ModelSelectionTarget;
   model: ModelSelectionMenuOption;
+  thinking_level: ModelThinkingLevel;
   disabled: boolean;
   on_select: (level: ModelThinkingLevel) => void;
 }): JSX.Element {
   const { t } = useI18n();
   return (
     // 跨 Portal 透传用途标识，使第 3 级单选项继承对应槽位的选择轨颜色。
-    <AppDropdownMenuRadioGroup data-model-usage={props.usage} value={props.model.thinking_level}>
+    <AppDropdownMenuRadioGroup data-model-usage={props.usage} value={props.thinking_level}>
       <LevelOptions
         levels={props.model.available_thinking_levels}
         separator={<AppDropdownMenuSeparator />}
@@ -212,6 +221,7 @@ function ThinkingLevelOptions(props: {
 export function ModelUsageOptions(props: {
   usage: ModelSelectionTarget;
   value: string | null;
+  selected_thinking_level?: ModelThinkingLevel | undefined; // 仅覆盖当前已选模型的第 3 级选中态
   models: readonly ModelSelectionMenuOption[];
   providers: readonly ModelSelectionProvider[];
   search_models: readonly SearchSelectionOption[];
@@ -270,6 +280,7 @@ export function ModelUsageOptions(props: {
         providers={props.providers}
         disabled={props.disabled}
         value={value ?? ""}
+        selected_thinking_level={props.selected_thinking_level}
         on_select={(change) => on_select({ target: usage, ...change })}
       />
     </>

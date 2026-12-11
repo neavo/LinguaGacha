@@ -45,15 +45,19 @@ export function AgentComposerModelControls(props: {
   const model_controls_disabled =
     props.locked === true || props.controller.loading || props.controller.updating; // 运行锁定或加载保存期间禁止切换模型
   const selected_model = read_selected_model(props.controller, "agent");
+  const selected_thinking_level =
+    selected_model === null
+      ? null
+      : (props.controller.agent_thinking_level ?? selected_model.thinking_level); // 已有对话独立持有主控思考等级
   const selected_model_name = selected_model?.model_id || t("app.model.selection.unavailable");
   const selected_model_icon = find_model_provider_icon(
     props.controller.snapshot.providers,
     selected_model?.provider_id,
   );
   const selected_thinking_label =
-    selected_model === null
+    selected_thinking_level === null
       ? null
-      : t(MODEL_THINKING_LEVEL_LABEL_KEY[selected_model.thinking_level]);
+      : t(MODEL_THINKING_LEVEL_LABEL_KEY[selected_thinking_level]);
   const model_selection_label = t("app.model.selection.label");
   const model_selection_aria_label = `${model_selection_label}: ${selected_model_name}${selected_thinking_label === null ? "" : ` · ${selected_thinking_label}`}`;
   const limits = props.context_limits ?? selected_model?.agent_limits; // 已有会话使用实际容量，选择变化只影响下一次模型操作
@@ -154,6 +158,7 @@ export function AgentComposerModelControls(props: {
             models={props.controller.snapshot.models}
             providers={props.controller.snapshot.providers}
             value={props.controller.snapshot.model_selection.agent}
+            selected_thinking_level={selected_thinking_level ?? undefined}
             on_select={props.on_agent_model_select}
             disabled={model_controls_disabled}
           />
@@ -183,7 +188,14 @@ export function AgentComposerModelControls(props: {
             {MODEL_SELECTION_TARGETS.map((usage) => (
               <Fragment key={usage}>
                 <span>{t(`app.model.usage.${usage}`)}</span>
-                <span>{format_usage_tooltip_name(props.controller.snapshot, usage, t)}</span>
+                <span>
+                  {format_usage_tooltip_name(
+                    props.controller.snapshot,
+                    usage,
+                    t,
+                    props.controller.agent_thinking_level,
+                  )}
+                </span>
               </Fragment>
             ))}
           </div>
@@ -205,6 +217,7 @@ function format_usage_tooltip_name(
   snapshot: ModelSelectionSnapshot,
   usage: ModelSelectionTarget,
   t: (key: LocaleKey) => string,
+  agent_thinking_level?: ModelSelectionController["agent_thinking_level"],
 ): string {
   const id = snapshot.model_selection[usage];
   if (id === null) {
@@ -217,9 +230,10 @@ function format_usage_tooltip_name(
     );
   }
   const found = snapshot.models.find((item) => item.id === id);
-  return found
-    ? format_model_selection_tooltip(found, t(MODEL_THINKING_LEVEL_LABEL_KEY[found.thinking_level]))
-    : t("app.model.selection.unavailable");
+  if (!found) return t("app.model.selection.unavailable");
+  const thinking_level =
+    usage === "agent" ? (agent_thinking_level ?? found.thinking_level) : found.thinking_level; // 仅主控采用对话独立思考等级
+  return format_model_selection_tooltip(found, t(MODEL_THINKING_LEVEL_LABEL_KEY[thinking_level]));
 }
 
 /** 一次生成上下文百分比、详情与色阶，避免组件分别重复派生。 */

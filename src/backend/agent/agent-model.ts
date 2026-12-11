@@ -10,19 +10,24 @@ import { lazyStream } from "@earendil-works/pi-ai/api/lazy";
 
 import { read_json_string, type JsonRecord } from "../../domain/json";
 import {
+  is_model_thinking_level,
   type ModelConfig,
   type ModelProtocol,
+  type ModelThinkingLevel,
   NO_KEY_REQUIRED,
   normalize_model_selection,
   type AgentModelUsage,
 } from "../../domain/model";
+import type { AgentChatModelBinding } from "../../shared/agent";
 import * as AppErrors from "../../shared/error";
 import { read_model_request_snapshot, type ModelRequestIdentity } from "../llm/llm-request";
 import { apply_request_overrides } from "../llm/llm-payload";
 import {
+  adjust_model_thinking_level,
   resolve_model_capability,
   resolve_pi_thinking_level,
   type ModelProviderCatalogReader,
+  type ResolvedModelCapability,
 } from "../llm/model-capability";
 import type { PiModelIndex } from "../llm/pi-model-index";
 import type { PiModelCatalogReader } from "../llm/pi-model-catalog";
@@ -76,6 +81,74 @@ export function resolve_agent_batch_model(
   return { ...model, thinking: { level } };
 }
 
+/** 校验并解析对话级主控模型选择请求；点选当前已绑模型且未传等级时沿用当前对话等级。 */
+export function resolve_agent_model_binding(
+  request: JsonRecord,
+  config: JsonRecord,
+  catalog: PiModelIndex,
+  providers: ModelProviderCatalogReader,
+  current: AgentChatModelBinding | null,
+  acp?: AcpCapabilityReader,
+): {
+  binding: AgentChatModelBinding;
+  protocol: ModelProtocol;
+} {
+  const raw_id = request["entry_id"];
+  if (typeof raw_id !== "string" || raw_id.trim() === "") {
+    throw new AppErrors.AppError("request.validation_failed");
+  }
+  let requested_level: ModelThinkingLevel | undefined;
+  if (Object.hasOwn(request, "thinking_level")) {
+    const level = request["thinking_level"];
+    if (!is_model_thinking_level(level)) throw new AppErrors.AppError("request.validation_failed");
+    requested_level = level;
+  }
+  const model = find_runtime_model_by_id(config, raw_id.trim(), providers);
+  if (model === null) throw new AppErrors.AppError("model.not_found");
+  const capability = resolve_model_capability(model, catalog, providers, acp);
+  if (
+    requested_level !== undefined &&
+    !capability.available_thinking_levels.includes(requested_level)
+  ) {
+    throw new AppErrors.AppError("request.validation_failed");
+  }
+  const base_level = current?.id === model.id ? current.thinkingLevel : model.thinking.level; // 切回当前已选模型且未显式指定等级时保留对话原等级
+  const thinkingLevel =
+    requested_level ??
+    adjust_model_thinking_level(base_level, capability.available_thinking_levels);
+  return {
+    binding: { id: model.id, thinkingLevel },
+    protocol: model.protocol,
+  };
+}
+
+/** 按对话绑定解析主控模型，连接与参数实时取自最新配置；绑定缺失或已删除时回退全局默认。 */
+function resolve_agent_primary_model(
+  config: JsonRecord,
+  binding: AgentChatModelBinding | null,
+  catalog: PiModelIndex,
+  providers: ModelProviderCatalogReader,
+  acp?: AcpCapabilityReader,
+): {
+  model: ModelConfig;
+  capability: ResolvedModelCapability;
+} {
+  const bound = binding === null ? null : find_runtime_model_by_id(config, binding.id, providers); // 仅命中最新配置中仍存在的绑定模型
+  const base = bound ?? resolve_model_for_usage(config, "agent", providers);
+  if (base === null) throw new AppErrors.AppError("model.not_found");
+  const capability = resolve_model_capability(base, catalog, providers, acp);
+  const requested_level = bound !== null ? binding!.thinkingLevel : base.thinking.level;
+  const thinking_level = adjust_model_thinking_level(
+    requested_level,
+    capability.available_thinking_levels,
+  );
+  const model =
+    thinking_level === base.thinking.level
+      ? base
+      : { ...base, thinking: { level: thinking_level } };
+  return { model, capability };
+}
+
 /** 把当前统一请求快照注册到 Pi 模型集合。 */
 export function register_agent_model(
   models: MutableModels,
@@ -85,15 +158,15 @@ export function register_agent_model(
   providers: ModelProviderCatalogReader,
   auth?: Pick<ChatGPTAuthService, "bind" | "resolve">,
   acp?: { service: AcpService; chat_id: string; read_history_boundary: () => symbol },
+  binding: AgentChatModelBinding | null = null,
 ): {
   model: PiModel<ModelProtocol>;
   thinkingLevel: PiModelThinkingLevel;
   model_config: ModelConfig;
 } {
-  const configured_model = resolve_model_for_usage(config, "agent", providers);
-  if (configured_model === null) throw new AppErrors.AppError("model.not_found");
-  const capability = resolve_model_capability(
-    configured_model,
+  const { model: configured_model, capability } = resolve_agent_primary_model(
+    config,
+    binding,
     catalog.read(),
     providers,
     acp?.service,

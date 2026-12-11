@@ -74,11 +74,11 @@ it("新条目优先并裁剪空白，旧纯附件读为空正文，损坏元数�
 });
 
 it("旧版产品文档读取时保留对话事实，补齐缺失索引并清理废弃字段", async () => {
-  type LegacyData = Omit<AgentChatData, "compactionStartedAt"> & {
-    seeded: boolean;
+  type LegacyData = Omit<AgentChatData, "compactionStartedAt" | "model"> & {
+    seeded?: boolean;
     compactionStartedAt?: Record<string, number>;
   };
-  const legacy = (version: 1 | 2) =>
+  const legacy = (version: 1 | 2 | 3) =>
     defineDocFamily<LegacyData, null>({
       kind: AgentChatDoc.definition.kind,
       version,
@@ -86,10 +86,14 @@ it("旧版产品文档读取时保留对话事实，补齐缺失索引并清理�
       checkpointWhen: () => false,
       family: true,
       initial: () => {
-        const { compactionStartedAt, ...rest } = AgentChatDoc.definition.initial(null);
-        return version === 1
-          ? { ...rest, seeded: false }
-          : { ...rest, compactionStartedAt, seeded: false };
+        const {
+          compactionStartedAt,
+          model: _model,
+          ...rest
+        } = AgentChatDoc.definition.initial(null);
+        if (version === 1) return { ...rest, seeded: false };
+        if (version === 2) return { ...rest, compactionStartedAt, seeded: false };
+        return { ...rest, compactionStartedAt };
       },
     });
   const harness = await Harness.open(
@@ -106,13 +110,18 @@ it("旧版产品文档读取时保留对话事实，补齐缺失索引并清理�
       v2.seeded = true;
       v2.doing = "保留 v2";
       v2.compactionStartedAt!["7"] = 1234;
+      const v3 = await tx.doc(legacy(3), "m3", null);
+      v3.doing = "保留 v3";
+      v3.compactionStartedAt!["9"] = 5678;
     }, BACKGROUND_CONTEXT);
     const m1 = await harness.snapshot(AgentChatDoc, "m1", BACKGROUND_CONTEXT);
-    expect(m1).toMatchObject({ doing: "保留 v1", compactionStartedAt: {} });
+    expect(m1).toMatchObject({ doing: "保留 v1", compactionStartedAt: {}, model: null });
     expect("seeded" in m1!).toBe(false);
     const m2 = await harness.snapshot(AgentChatDoc, "m2", BACKGROUND_CONTEXT);
-    expect(m2).toMatchObject({ doing: "保留 v2", compactionStartedAt: { "7": 1234 } });
+    expect(m2).toMatchObject({ doing: "保留 v2", compactionStartedAt: { "7": 1234 }, model: null });
     expect("seeded" in m2!).toBe(false);
+    const m3 = await harness.snapshot(AgentChatDoc, "m3", BACKGROUND_CONTEXT);
+    expect(m3).toMatchObject({ doing: "保留 v3", compactionStartedAt: { "9": 5678 }, model: null });
   } finally {
     await harness.close(BACKGROUND_CONTEXT);
   }

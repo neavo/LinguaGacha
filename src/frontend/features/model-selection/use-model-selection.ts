@@ -1,7 +1,11 @@
 import { push_error_toast } from "@frontend/app/feedback/desktop-toast";
 import { useCallback, useEffect, useEffectEvent, useRef, useState } from "react";
 
-import { normalize_model_selection, type LlmSelectionTarget } from "@domain/model";
+import {
+  normalize_model_selection,
+  type LlmSelectionTarget,
+  type ModelThinkingLevel,
+} from "@domain/model";
 import { useRuntimeSnapshot } from "@frontend/app/state/use-desktop-state";
 import {
   has_antigravity_in_selection,
@@ -19,6 +23,7 @@ import {
 /** 页面内模型选择及所选模型思考配置的公开状态与唯一写命令。 */
 export type ModelSelectionController = {
   snapshot: ModelSelectionSnapshot;
+  agent_thinking_level?: ModelThinkingLevel; // 已有对话覆写主控思考等级，避免改写全局模型表污染子用途
   loading: boolean;
   updating: boolean;
   select_model: (change: ModelSelectionChange) => Promise<void>;

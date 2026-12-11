@@ -188,6 +188,7 @@ describe("AgentChatStore", () => {
       });
       expect(store.get_controls()).toMatchObject({
         state: "idle",
+        model: { id: "claude-opus", thinkingLevel: "HIGH" },
         doing: "完成",
         exportedRoundId: "completed-round",
         usage: { input: 20, output: 4, cacheRead: 12, cacheWrite: 2 },
@@ -207,6 +208,7 @@ describe("AgentChatStore", () => {
         { type: "entry_upsert", entry: assistant("assistant-1", "已完成", "success", 1) },
         { type: "chat_status", state: "running" },
         { type: "chat_status", state: "idle" },
+        { type: "model", model: { id: "claude-opus", thinkingLevel: "HIGH" } },
         { type: "doing", doing: "完成" },
         { type: "exported_round", exportedRoundId: "completed-round" },
         { type: "usage", usage: { input: 20, output: 4, cacheRead: 12, cacheWrite: 2 } },
@@ -223,6 +225,15 @@ describe("AgentChatStore", () => {
     stream.change({ type: "run_output", runOutput: { ...output } });
     expect(speed_changed).toHaveBeenCalledOnce();
     expect(output_changed).toHaveBeenCalledOnce();
+
+    // 对话级切模走独立工程接口并携带 chatId，不占用输入命令槽。
+    api.api_fetch.mockResolvedValueOnce({ revision: 1 });
+    await store.actions.selectModel({ entry_id: "gpt-5", thinking_level: "LOW" });
+    expect(api.api_fetch).toHaveBeenLastCalledWith("/api/agent/model", {
+      chatId: "test-chat",
+      entry_id: "gpt-5",
+      thinking_level: "LOW",
+    });
 
     // 技能增量保留草稿，新 chatId 快照清空旧草稿。
     store.get_input().draft.write('草稿 @image("uploads/old.png")');
@@ -565,6 +576,7 @@ function snapshot(overrides: Partial<AgentChatSnapshot> = {}): AgentChatSnapshot
     chatId: "test-chat",
     revision: 0,
     state: "idle",
+    model: null,
     pendingDecision: null,
     entries: [],
     skills: [],
