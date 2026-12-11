@@ -4,6 +4,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { encode_frame, FrameReader } from "./channel.mjs";
 import { IMAGE_RESOURCES, model_exists } from "./models.mjs";
 import { createRequire } from "node:module";
+import os from "node:os";
 import path from "node:path";
 import { npm } from "@lg/npm";
 import { uv } from "@lg/uv";
@@ -40,6 +41,10 @@ function python() {
  * 调整收尾时限、租约归还或 `DeviceFailure` 的回退条件时，须同步修改 `media/scripts/inference.mjs`。
  */
 const CLOSE_TIMEOUT_MS = 30_000;
+
+const CPU_PRIMARY_MAX_WORKERS = 2; // CPU 模式下主推理通道的并发 Worker 上限（双份 LaMa 约增 500 MB 内存）。
+const CPU_PRIMARY_MIN_CORES = 8; // 启用双主 Worker 所需的最小逻辑核数。
+const CPU_PRIMARY_MIN_FREE_BYTES = 4 * 1024 ** 3; // 启用双主 Worker 所需的最小空闲内存（4 GiB）。
 
 // 多 Worker 并行时关闭线程自旋以防互相空转抢核，并将非规格化浮点置零。
 const CPU_SESSION_EXTRA = Object.freeze({
@@ -178,7 +183,7 @@ class HelperSession {
   reader = new FrameReader(); // 增量解析 helper stdout 二进制帧
   checked = new Set(); // 本会话已校验存在的模型类别
   operations = new Set(); // 在途推理 Promise 集合，关闭前统一排空
-  workers = new Map(); // 通道名（primary / recognition）-> 按需懒创建的 ImageWorker
+  workers = new Map(); // 通道名（primary<n> / recognition）-> 按需懒创建的 ImageWorker
   active; // 当前在途作业命令句柄（同时最多一条）
   fatal; // 不可恢复的会话级错误（含 GPU 设备故障）
   closing; // 单次关闭 Promise
@@ -188,6 +193,13 @@ class HelperSession {
   constructor(device, release) {
     this.device = device;
     this.release = release;
+    // GPU 严格单 Worker 独占租约；CPU 在核数与内存充裕时最多按需扩至 2 个主 Worker。
+    this.primary_limit =
+      device === "cpu" &&
+      os.availableParallelism() >= CPU_PRIMARY_MIN_CORES &&
+      os.freemem() >= CPU_PRIMARY_MIN_FREE_BYTES
+        ? CPU_PRIMARY_MAX_WORKERS
+        : 1;
     // -I 隔离宿主配置，-B 保护应用源码，-X utf8 让日志在任何代码页下都是 UTF-8。
     this.script_path = fileURLToPath(new URL("./helper.py", import.meta.url));
     this.child = spawn(python(), ["-I", "-B", "-X", "utf8", this.script_path], {
@@ -249,6 +261,22 @@ class HelperSession {
     if (!this.exited) this.child.kill();
   }
 
+  /** 选择主推理通道：优先复用空闲 Worker（串行操作不重复加载重模型），均忙时按需懒扩或选在途最少者。 */
+  select_primary_lane() {
+    let chosen;
+    let chosen_load = Infinity;
+    for (let i = 0; i < this.primary_limit; i++) {
+      const lane = `primary${i}`;
+      const worker = this.workers.get(lane);
+      if (!worker || worker.pending.size === 0) return lane;
+      if (worker.pending.size < chosen_load) {
+        chosen = lane;
+        chosen_load = worker.pending.size;
+      }
+    }
+    return chosen;
+  }
+
   /** 校验模型文件并按通道懒创建推理 Worker；动态宽识别固定卸载到独立 CPU 通道避免阻塞 GPU。 */
   async infer(header, payload) {
     const kind = header.kind;
@@ -261,7 +289,7 @@ class HelperSession {
         throw new Error("Image model missing (dictionary); call prepare_models first");
       this.checked.add(kind);
     }
-    const lane = kind === "recognition" ? "recognition" : "primary";
+    const lane = kind === "recognition" ? "recognition" : this.select_primary_lane();
     let worker = this.workers.get(lane);
     if (!worker) {
       const device = lane === "recognition" || this.device === "cpu" ? "cpu" : "webgpu";
