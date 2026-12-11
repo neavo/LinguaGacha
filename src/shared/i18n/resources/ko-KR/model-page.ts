@@ -18,9 +18,16 @@ export const ko_kr_model_page = {
   },
   title: "모델 관리",
   category: {
-    search: { description: "기본 제공 웹 검색 공급자" },
-    llm_preset: { description: "앱에 내장된 특수 모델 공급자" },
-    llm_user: { description: "직접 관리하는 범용 모델 공급자" },
+    search: {
+      description:
+        "기본 제공 웹 검색 공급자로, 설정하면 AGENT가 작업에 필요한 정보를 스스로 조회할 수 있습니다",
+    },
+    llm_preset: {
+      description: "앱에 내장된 특수 모델 공급자로, {USAGES}로 사용할 수 있습니다",
+    },
+    llm_user: {
+      description: "직접 관리하는 범용 모델 공급자로, {USAGES}로 사용할 수 있습니다",
+    },
   },
   action: {
     open_download_page: "다운로드 페이지 열기",

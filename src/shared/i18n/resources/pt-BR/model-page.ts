@@ -18,11 +18,18 @@ export const pt_br_model_page = {
   },
   title: "Gerenciamento de modelos",
   category: {
-    search: { description: "Provedores de pesquisa na web integrados" },
-    llm_preset: {
-      description: "Provedores de modelos especializados integrados ao aplicativo",
+    search: {
+      description:
+        "Provedores de pesquisa na web integrados; após a configuração, o AGENT pode consultar por conta própria as informações necessárias para as tarefas",
     },
-    llm_user: { description: "Provedores de modelos de uso geral que você gerencia" },
+    llm_preset: {
+      description:
+        "Provedores de modelos especializados integrados ao aplicativo, utilizáveis como {USAGES}",
+    },
+    llm_user: {
+      description:
+        "Provedores de modelos de uso geral que você gerencia, utilizáveis como {USAGES}",
+    },
   },
   action: {
     open_download_page: "Abrir página de download",

@@ -18,11 +18,14 @@ export const en_us_model_page = {
   },
   title: "Model management",
   category: {
-    search: { description: "Built-in web search providers" },
-    llm_preset: {
-      description: "Specialized model providers built into the app",
+    search: {
+      description:
+        "Built-in web search providers; once configured, AGENT can look up necessary information for tasks on its own",
     },
-    llm_user: { description: "General-purpose model providers you manage" },
+    llm_preset: {
+      description: "Specialized model providers built into the app, usable as {USAGES}",
+    },
+    llm_user: { description: "General-purpose model providers you manage, usable as {USAGES}" },
   },
   action: {
     open_download_page: "Open download page",
