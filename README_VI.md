@@ -1,5 +1,9 @@
-<div align=center><img width="640px"  alt="hero-wide-v1" src="https://github.com/user-attachments/assets/ca23dd6d-a676-4c6b-a33e-0a2687bff534" /></div>
-<div align=center><img src="https://img.shields.io/github/v/release/neavo/LinguaGacha"/>   <img src="https://img.shields.io/github/license/neavo/LinguaGacha"/>   <img src="https://img.shields.io/github/stars/neavo/LinguaGacha"/></div>
+<div align=center>
+  <img width="640px"  alt="hero-wide-v1" src="https://github.com/user-attachments/assets/ca23dd6d-a676-4c6b-a33e-0a2687bff534" />
+</div>
+<div align=center>
+  <img src="https://img.shields.io/github/v/release/neavo/LinguaGacha"/>   <img src="https://img.shields.io/github/stars/neavo/LinguaGacha"/>
+</div>
 <p align='center'>AGENT Harness Dịch Thuật Toàn Năng · Một Bấm · Chất Lượng Cao · Mọi Định Dạng</p>
 <p align='center'>Truyện Tranh Game Âm Thanh &amp; Video Sách Điện Tử · PDF EPUB ASMR MANGA COMIC RPGGAME GALGAME</p>
 
@@ -80,14 +84,11 @@
 - Bạn có thể xem thêm chi tiết từng tính năng trên [Wiki](https://github.com/neavo/LinguaGacha/wiki)
 
 ## 📅 Cập nhật gần đây
-- 20261210 v0.147.2
-  - Thêm giao diện tiếng Việt @kenrori
-  - Thêm mô hình dịch `Hy-MT3` và `Bilibili-Index` [#1199](../../issues/1199)
-  - Tối ưu hóa quy trình dịch `Âm thanh/Video`
-    - Tăng đáng kể tốc độ xử lý [#1194](../../issues/1194)
-    - Mở rộng ngôn ngữ nhận dạng âm thanh lên `14` ngôn ngữ [#1196](../../issues/1196)
-  - Sửa lỗi `Antigravity` không thể nhận dạng chính xác hình ảnh và âm thanh/video [#1201](../../issues/1201)
-  - Sửa lỗi và cải tiến [#1188](../../issues/1188) [#1190](../../issues/1190) [#1195](../../issues/1195) [#1197](../../issues/1197)
+- 20261211 v0.148.0
+  - `Lingua-chan` đã biết nhảy rồi …! [#1206](../../issues/1206)
+  - Kỹ năng định dạng cho engine `LiveMaker` [#1209](../../issues/1209)
+  - Cải thiện đáng kể tốc độ và độ chính xác nhận dạng cho `Hình ảnh` và `Âm thanh/Video` [#1207](../../issues/1207)
+  - Sửa lỗi và cải tiến [#1205](../../issues/1188) [#1208](../../issues/1190)
 
 ## ❓ Câu hỏi thường gặp
 - Có thể dịch mà không dùng `AGENT` không\

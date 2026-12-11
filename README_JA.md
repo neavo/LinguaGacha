@@ -1,5 +1,9 @@
-<div align=center><img width="640px"  alt="hero-wide-v1" src="https://github.com/user-attachments/assets/ca23dd6d-a676-4c6b-a33e-0a2687bff534" /></div>
-<div align=center><img src="https://img.shields.io/github/v/release/neavo/LinguaGacha"/>   <img src="https://img.shields.io/github/license/neavo/LinguaGacha"/>   <img src="https://img.shields.io/github/stars/neavo/LinguaGacha"/></div>
+<div align=center>
+  <img width="640px"  alt="hero-wide-v1" src="https://github.com/user-attachments/assets/ca23dd6d-a676-4c6b-a33e-0a2687bff534" />
+</div>
+<div align=center>
+  <img src="https://img.shields.io/github/v/release/neavo/LinguaGacha"/>   <img src="https://img.shields.io/github/stars/neavo/LinguaGacha"/>
+</div>
 <p align='center'>万能翻訳 AGENT Harness · ワンクリック · 高品質 · 全形式</p>
 <p align='center'>漫画 ゲーム 音声・動画 電子書籍 · PDF EPUB ASMR MANGA COMIC RPGGAME GALGAME</p>
 
@@ -83,14 +87,11 @@
 - 各機能の詳しい説明は [Wiki](https://github.com/neavo/LinguaGacha/wiki) をご覧ください
 
 ## 📅 最近の更新
-- 20261210 v0.147.2
-  - ベトナム語インターフェースを追加 @kenrori
-  - 翻訳モデル `Hy-MT3` と `Bilibili-Index` を追加 [#1199](../../issues/1199)
-  - `音声・動画` 翻訳フローを最適化
-    - 処理速度を大幅に向上 [#1194](../../issues/1194)
-    - 音声認識言語を `14` 種類に拡大 [#1196](../../issues/1196)
-  - `Antigravity` が画像および音声・動画を正しく認識できない問題を修正 [#1201](../../issues/1201)
-  - 修正と改善 [#1188](../../issues/1188) [#1190](../../issues/1190) [#1195](../../issues/1195) [#1197](../../issues/1197)
+- 20261211 v0.148.0
+  - `リンガちゃん` がジャンプできるようになりました …! [#1206](../../issues/1206)
+  - `LiveMaker` エンジン向けフォーマットスキル [#1209](../../issues/1209)
+  - `画像` と `音声・動画` の認識速度と精度を大幅に向上 [#1207](../../issues/1207)
+  - 修正と改善 [#1205](../../issues/1188) [#1208](../../issues/1190)
 
 ## ❓ よくある質問
 - `AGENT` を使わずに翻訳できますか\

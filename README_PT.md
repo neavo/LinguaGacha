@@ -1,5 +1,9 @@
-<div align=center><img width="640px"  alt="hero-wide-v1" src="https://github.com/user-attachments/assets/ca23dd6d-a676-4c6b-a33e-0a2687bff534" /></div>
-<div align=center><img src="https://img.shields.io/github/v/release/neavo/LinguaGacha"/>   <img src="https://img.shields.io/github/license/neavo/LinguaGacha"/>   <img src="https://img.shields.io/github/stars/neavo/LinguaGacha"/></div>
+<div align=center>
+  <img width="640px"  alt="hero-wide-v1" src="https://github.com/user-attachments/assets/ca23dd6d-a676-4c6b-a33e-0a2687bff534" />
+</div>
+<div align=center>
+  <img src="https://img.shields.io/github/v/release/neavo/LinguaGacha"/>   <img src="https://img.shields.io/github/stars/neavo/LinguaGacha"/>
+</div>
 <p align='center'>AGENT Harness Tudo-em-Um para Tradução · Um Clique · Alta Qualidade · Todos os Formatos</p>
 <p align='center'>Quadrinhos Jogos Áudio e Vídeo E-books · PDF EPUB ASMR MANGA COMIC RPGGAME GALGAME</p>
 
@@ -83,14 +87,11 @@
 - Mais detalhes sobre cada recurso podem ser encontrados na [Wiki](https://github.com/neavo/LinguaGacha/wiki)
 
 ## 📅 Atualizações Recentes
-- 20261210 v0.147.2
-  - Adicionada interface em vietnamita @kenrori
-  - Adicionados os modelos de tradução `Hy-MT3` e `Bilibili-Index` [#1199](../../issues/1199)
-  - Otimizado o fluxo de tradução de `Áudio/Vídeo`
-    - Velocidade de processamento significativamente melhorada [#1194](../../issues/1194)
-    - Idiomas de reconhecimento de áudio expandidos para `14` [#1196](../../issues/1196)
-  - Corrigido o problema em que o `Antigravity` não conseguia reconhecer corretamente imagens e áudio/vídeo [#1201](../../issues/1201)
-  - Correções e melhorias [#1188](../../issues/1188) [#1190](../../issues/1190) [#1195](../../issues/1195) [#1197](../../issues/1197)
+- 20261211 v0.148.0
+  - A `Lingua-chan` agora sabe pular …! [#1206](../../issues/1206)
+  - Habilidade de formato para o motor `LiveMaker` [#1209](../../issues/1209)
+  - Velocidade e precisão de reconhecimento de `Imagens` e `Áudio/Vídeo` significativamente melhoradas [#1207](../../issues/1207)
+  - Correções e melhorias [#1205](../../issues/1188) [#1208](../../issues/1190)
 
 ## ❓ Perguntas frequentes
 - Posso traduzir sem usar o `AGENT`\

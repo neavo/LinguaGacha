@@ -1,5 +1,9 @@
-<div align=center><img width="640px"  alt="hero-wide-v1" src="https://github.com/user-attachments/assets/ca23dd6d-a676-4c6b-a33e-0a2687bff534" /></div>
-<div align=center><img src="https://img.shields.io/github/v/release/neavo/LinguaGacha"/>   <img src="https://img.shields.io/github/license/neavo/LinguaGacha"/>   <img src="https://img.shields.io/github/stars/neavo/LinguaGacha"/></div>
+<div align=center>
+  <img width="640px"  alt="hero-wide-v1" src="https://github.com/user-attachments/assets/ca23dd6d-a676-4c6b-a33e-0a2687bff534" />
+</div>
+<div align=center>
+  <img src="https://img.shields.io/github/v/release/neavo/LinguaGacha"/>   <img src="https://img.shields.io/github/stars/neavo/LinguaGacha"/>
+</div>
 <p align='center'>All-in-One-Übersetzungs-AGENT Harness · Ein Klick · Hohe Qualität · Alle Formate</p>
 <p align='center'>Comics Spiele Audio &amp; Video E-Books · PDF EPUB ASMR MANGA COMIC RPGGAME GALGAME</p>
 
@@ -80,14 +84,11 @@
 - Ausführlichere Informationen zu den Funktionen finden Sie im [Wiki](https://github.com/neavo/LinguaGacha/wiki)
 
 ## 📅 Neueste Updates
-- 20261210 v0.147.2
-  - Vietnamesische Benutzeroberfläche hinzugefügt @kenrori
-  - Übersetzungsmodelle `Hy-MT3` und `Bilibili-Index` hinzugefügt [#1199](../../issues/1199)
-  - Übersetzungsablauf für `Audio/Video` optimiert
-    - Verarbeitungsgeschwindigkeit deutlich erhöht [#1194](../../issues/1194)
-    - Spracherkennung für Audio auf `14` Sprachen erweitert [#1196](../../issues/1196)
-  - Problem behoben, bei dem `Antigravity` Bilder sowie Audio/Video nicht korrekt erkennen konnte [#1201](../../issues/1201)
-  - Fehlerbehebungen und Verbesserungen [#1188](../../issues/1188) [#1190](../../issues/1190) [#1195](../../issues/1195) [#1197](../../issues/1197)
+- 20261211 v0.148.0
+  - `Lingua-chan` kann jetzt springen …! [#1206](../../issues/1206)
+  - Format-Skill für die `LiveMaker`-Engine [#1209](../../issues/1209)
+  - Erkennungsgeschwindigkeit und -genauigkeit für `Bilder` und `Audio/Video` deutlich verbessert [#1207](../../issues/1207)
+  - Fehlerbehebungen und Verbesserungen [#1205](../../issues/1188) [#1208](../../issues/1190)
 
 ## ❓ FAQ
 - Kann ich ohne `AGENT` übersetzen\

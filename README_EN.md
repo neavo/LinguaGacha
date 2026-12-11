@@ -1,5 +1,9 @@
-<div align=center><img width="640px"  alt="hero-wide-v1" src="https://github.com/user-attachments/assets/ca23dd6d-a676-4c6b-a33e-0a2687bff534" /></div>
-<div align=center><img src="https://img.shields.io/github/v/release/neavo/LinguaGacha"/>   <img src="https://img.shields.io/github/license/neavo/LinguaGacha"/>   <img src="https://img.shields.io/github/stars/neavo/LinguaGacha"/></div>
+<div align=center>
+  <img width="640px"  alt="hero-wide-v1" src="https://github.com/user-attachments/assets/ca23dd6d-a676-4c6b-a33e-0a2687bff534" />
+</div>
+<div align=center>
+  <img src="https://img.shields.io/github/v/release/neavo/LinguaGacha"/>   <img src="https://img.shields.io/github/stars/neavo/LinguaGacha"/>
+</div>
 <p align='center'>All-in-One Translation AGENT Harness · One-Click · High Quality · All Formats</p>
 <p align='center'>Comics Games Audio &amp; Video E-books · PDF EPUB ASMR MANGA COMIC RPGGAME GALGAME</p>
 
@@ -83,14 +87,11 @@
 - You can find more details on each feature in the [Wiki](https://github.com/neavo/LinguaGacha/wiki)
 
 ## 📅 Recent Updates
-- 20261210 v0.147.2
-  - Added Vietnamese interface @kenrori
-  - Added `Hy-MT3` and `Bilibili-Index` translation models [#1199](../../issues/1199)
-  - Optimized `Audio/Video` translation workflow
-    - Significantly improved processing speed [#1194](../../issues/1194)
-    - Expanded audio recognition languages to `14` [#1196](../../issues/1196)
-  - Fixed an issue where `Antigravity` could not correctly recognize images and audio/video [#1201](../../issues/1201)
-  - Fixes and improvements [#1188](../../issues/1188) [#1190](../../issues/1190) [#1195](../../issues/1195) [#1197](../../issues/1197)
+- 20261211 v0.148.0
+  - `Lingua-chan` can jump now …! [#1206](../../issues/1206)
+  - `LiveMaker` engine format skill [#1209](../../issues/1209)
+  - Significantly improved recognition speed and accuracy for `Image` and `Audio/Video` [#1207](../../issues/1207)
+  - Fixes and improvements [#1205](../../issues/1188) [#1208](../../issues/1190)
 
 ## ❓ FAQ
 - Can I translate without `AGENT`\
