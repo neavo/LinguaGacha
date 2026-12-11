@@ -309,11 +309,8 @@ export function register_agent_model(
           apiKey: {
             name: "ChatGPT",
             check: async () => ({ type: "oauth", source: "ChatGPT" }),
-            // 请求派发时由应用认证服务解析凭据，SDK 传入的旧 apiKey 不参与解析。
-            resolve: async ({ signal }) => ({
-              auth: await auth.resolve(session_id, signal),
-              source: "ChatGPT",
-            }),
+            // 实际凭据在 `authenticated_stream` 派发点统一解析并覆盖旧 `apiKey`，避免每次请求重复解析两次。
+            resolve: async () => ({ auth: {}, source: "ChatGPT" }),
           },
         },
         api: {
