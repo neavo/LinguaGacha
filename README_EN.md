@@ -22,12 +22,9 @@
   - Export freely without restrictions
   - Fine-tuned for each type of content to deliver the best translation quality
   - With smart terminology management and review, a quick chat lets you adapt the translation to your preferences
-- `What you can do, including but not limited to:`
-  - Roleplay - `Step into the original story at any point`
-  - Audio & Video - `ASMR`, `Anime`, `TV & Film`, `Motion Comics`
-  - Images & Comics - `Manga`, `American comics`, `Black and white`, `Color`, `Horizontal text`, `Vertical text`
-  - Subtitles & E-books - `.txt`, `.md`, `.epub`, `.pdf`, `.srt`, `.ass`, `.ssa`, `.vtt`, `.lrc`
-  - Games & Data Files - `MTool`, `Unity`, `Godot`, `RenPy`, `Tyrano`, `Kirikiri`, `Galgame`, `WOLFRPG`, `RPGMAKER`, `SRPG Studio`
+- `All-in-One`
+  - Roleplay as any character from the original story, jumping in at any point to carry the plot forward
+  - Translates everything — comics, games, e-books, audio & video — if you can think of it, it can translate it
 
 > <img width="1600" alt="Light theme" src="https://raw.githubusercontent.com/wiki/neavo/LinguaGacha/assets/light.jpg" />
 
@@ -47,6 +44,23 @@
     <tr><td><details open><summary><b>📚 E-books</b></summary><br><img width="1280" alt="E-books" src="https://raw.githubusercontent.com/wiki/neavo/LinguaGacha/assets/book.png" /></details></td></tr>
   </tbody>
 </table>
+
+## 🌐 All-Format Support
+
+> [!TIP]
+> In theory, any file format, content type, or game engine can be translated, including but not limited to the following:
+
+- Subtitles
+  - `.srt` `.ass` `.ssa` `.vtt` `.lrc`
+- Documents & E-books
+  - `.md` `.txt` `.pdf` `.epub` `.xlsx`
+- Comics & Images
+  - `Manga` `American comics` `Black and white` `Color` `Horizontal text` `Vertical text`
+- Audio & Video
+  - `ASMR` `Anime` `TV & Film` `Motion Comics`
+- Game Engines
+  - `MTool` `Tyrano` `Godot` `RenPy` `WOLFRPG` `GALGAME` `RPGMAKER` `ACTION GAME MAKER`
+  - `Unity` `Naninovel` `Kirikiri` `SRPG Studio` `RPG Developer Bakin` `LiveMaker` `RealLive` `Escude`
 
 ## 🛸 Basic Workflow
 - Download application from [Releases page](https://github.com/neavo/LinguaGacha/releases)

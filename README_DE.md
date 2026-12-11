@@ -19,12 +19,9 @@
   - Freie Ausgabe ohne Einschränkungen
   - Für jede Art von Inhalt auf bestmögliche Übersetzungsqualität abgestimmt
   - Mit intelligenter Terminologieverwaltung und Korrektur passen Sie die Übersetzung in einem kurzen Dialog an Ihre Vorlieben an
-- `Vielseitig einsetzbar, unter anderem für:`
-  - Rollenspiel - `An jeder beliebigen Stelle in die Originalhandlung einsteigen`
-  - Audio & Video - `ASMR`, `Anime`, `Filme & Serien`, `Motion Comics`
-  - Bilder & Comics - `Manga`, `US-Comics`, `Schwarz-Weiß`, `Farbe`, `horizontaler Text` und `vertikaler Text`
-  - Untertitel & E-Books - `.txt`, `.md`, `.epub`, `.pdf`, `.srt`, `.ass`, `.ssa`, `.vtt`, `.lrc`
-  - Spiele & Datendateien - `MTool`, `Unity`, `Godot`, `RenPy`, `Tyrano`, `Kirikiri`, `Galgame`, `WOLFRPG`, `RPGMAKER`, `SRPG Studio`
+- `All-in-One`
+  - Rollenspiel: An jeder beliebigen Stelle in eine Originalfigur schlüpfen und die Handlung weiterspielen
+  - Übersetzt einfach alles – Comics, Spiele, E-Books, Audio & Video: Was Sie sich vorstellen können, lässt sich auch übersetzen
 
 > <img width="1600" alt="Helles Design" src="https://raw.githubusercontent.com/wiki/neavo/LinguaGacha/assets/light.jpg" />
 
@@ -44,6 +41,23 @@
     <tr><td><details open><summary><b>📚 E-Books</b></summary><br><img width="1280" alt="E-Books" src="https://raw.githubusercontent.com/wiki/neavo/LinguaGacha/assets/book.png" /></details></td></tr>
   </tbody>
 </table>
+
+## 🌐 Unterstützung aller Formate
+
+> [!TIP]
+> Theoretisch lassen sich alle Dateiformate, Inhaltsformen und Spiel-Engines übersetzen, einschließlich, aber nicht beschränkt auf die folgende Liste:
+
+- Untertitel
+  - `.srt` `.ass` `.ssa` `.vtt` `.lrc`
+- Dokumente & E-Books
+  - `.md` `.txt` `.pdf` `.epub` `.xlsx`
+- Comics & Bilder
+  - `Manga` `US-Comics` `Schwarz-Weiß` `Farbe` `Horizontaler Text` `Vertikaler Text`
+- Audio & Video
+  - `ASMR` `Anime` `Filme & Serien` `Motion Comics`
+- Spiel-Engines
+  - `MTool` `Tyrano` `Godot` `RenPy` `WOLFRPG` `GALGAME` `RPGMAKER` `ACTION GAME MAKER`
+  - `Unity` `Naninovel` `Kirikiri` `SRPG Studio` `RPG Developer Bakin` `LiveMaker` `RealLive` `Escude`
 
 ## 🛸 Erste Schritte
 - Laden Sie die Anwendung von der [Release-Seite](https://github.com/neavo/LinguaGacha/releases) herunter

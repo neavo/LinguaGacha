@@ -19,12 +19,9 @@
   - Xuất bản tự do, không giới hạn
   - Tinh chỉnh riêng cho từng loại nội dung để đạt chất lượng dịch tốt nhất
   - Quản lý thuật ngữ và rà soát thông minh, chỉ cần trò chuyện đơn giản để điều chỉnh bản dịch đúng ý bạn
-- `Đa năng, bao gồm nhưng không giới hạn ở:`
-  - Nhập vai - `Bước vào cốt truyện gốc tại bất kỳ thời điểm nào`
-  - Âm thanh & Video - `ASMR`, `Anime`, `Phim ảnh`, `Truyện tranh động`
-  - Hình ảnh & Truyện tranh - `Manga`, `Truyện tranh Âu Mỹ`, `Đen trắng`, `Màu`, `Chữ ngang`, `Chữ dọc`
-  - Phụ đề & Sách điện tử - `.txt`, `.md`, `.epub`, `.pdf`, `.srt`, `.ass`, `.ssa`, `.vtt`, `.lrc`
-  - Game & Tệp dữ liệu - `MTool`, `Unity`, `Godot`, `RenPy`, `Tyrano`, `Kirikiri`, `Galgame`, `WOLFRPG`, `RPGMAKER`, `SRPG Studio`
+- `Toàn năng`
+  - Nhập vai, hóa thân thành nhân vật nguyên tác ở bất kỳ thời điểm nào để tiếp nối cốt truyện
+  - Nội dung nào cũng dịch được — truyện tranh, game, sách điện tử, âm thanh & video — chỉ có điều bạn chưa nghĩ tới, không có gì không dịch được
 
 > <img width="1600" alt="Chủ đề sáng" src="https://raw.githubusercontent.com/wiki/neavo/LinguaGacha/assets/light.jpg" />
 
@@ -44,6 +41,23 @@
     <tr><td><details open><summary><b>📚 Sách điện tử</b></summary><br><img width="1280" alt="Sách điện tử" src="https://raw.githubusercontent.com/wiki/neavo/LinguaGacha/assets/book.png" /></details></td></tr>
   </tbody>
 </table>
+
+## 🌐 Hỗ trợ mọi định dạng
+
+> [!TIP]
+> Về lý thuyết, mọi định dạng tệp, loại nội dung và engine game đều có thể dịch được, bao gồm nhưng không giới hạn ở danh sách sau:
+
+- Phụ đề
+  - `.srt` `.ass` `.ssa` `.vtt` `.lrc`
+- Tài liệu & Sách điện tử
+  - `.md` `.txt` `.pdf` `.epub` `.xlsx`
+- Truyện tranh & Hình ảnh
+  - `Manga` `Truyện tranh Âu Mỹ` `Đen trắng` `Màu` `Chữ ngang` `Chữ dọc`
+- Âm thanh & Video
+  - `ASMR` `Anime` `Phim ảnh` `Truyện tranh động`
+- Engine game
+  - `MTool` `Tyrano` `Godot` `RenPy` `WOLFRPG` `GALGAME` `RPGMAKER` `ACTION GAME MAKER`
+  - `Unity` `Naninovel` `Kirikiri` `SRPG Studio` `RPG Developer Bakin` `LiveMaker` `RealLive` `Escude`
 
 ## 🛸 Quy trình cơ bản
 - Tải ứng dụng từ [trang Releases](https://github.com/neavo/LinguaGacha/releases)

@@ -19,12 +19,9 @@
   - 无限制的自由输出
   - 不同内容细致调教，确保最佳翻译质量
   - 智能术语与审校，简单对话，让内容对齐你的喜好
-- `全能选手，包括但是不限于：`
-  - 角色扮演 - `从任意时间点切入原作剧情`
-  - 音频与视频 - `ASMR` `动画` `影视剧` `动态漫画`
-  - 图片与漫画 - `日漫` `美漫` `黑白` `彩色` `横排` `竖排`
-  - 字幕与电子书 - `.txt` `.md` `.epub` `.pdf` `.srt` `.ass` `.ssa` `.vtt` `.lrc`
-  - 游戏与数据文件 - `MTool` `Unity` `Godot` `RenPy` `Tyrano` `Kirikiri` `Galgame` `WOLFRPG` `RPGMAKER` `SRPG Studio`
+- `全能选手`
+  - 角色扮演，从任意时间点代入原作角色推进剧情
+  - 所有内容都能翻，漫画、游戏、电子书、音视频，只有想不到，没有翻不了
 
 > <img width="1600" alt="亮色" src="https://raw.githubusercontent.com/wiki/neavo/LinguaGacha/assets/light.jpg" />
 
@@ -44,6 +41,23 @@
     <tr><td><details open><summary><b>📚 电子书</b></summary><br><img width="1280" alt="电子书" src="https://raw.githubusercontent.com/wiki/neavo/LinguaGacha/assets/book.png" /></details></td></tr>
   </tbody>
 </table>
+
+## 🌐 全格式支持
+
+> [!TIP]
+> 理论上所有的文件格式、内容形式和游戏引擎都可以翻译，包括但是不限于以下列表：
+
+- 字幕
+  - `.srt` `.ass` `.ssa` `.vtt` `.lrc`
+- 文档与电子书
+  - `.md` `.txt` `.pdf` `.epub` `.xlsx`
+- 漫画与图片
+  - `日漫` `美漫` `黑白` `彩色` `横排` `竖排`
+- 音频与视频
+  - `ASMR` `动画` `影视剧` `动态漫画`
+- 游戏引擎
+  - `MTool` `Tyrano` `Godot` `RenPy` `WOLFRPG` `GALGAME` `RPGMAKER` `ACTION GAME MAKER`
+  - `Unity` `Naninovel` `Kirikiri` `SRPG Studio` `RPG Developer Bakin` `LiveMaker` `RealLive` `Escude`
 
 ## 🛸 基本流程
 - 从 [发布页](https://github.com/neavo/LinguaGacha/releases) 下载应用

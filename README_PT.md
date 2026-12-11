@@ -22,12 +22,9 @@
   - Exportação livre, sem restrições
   - Ajustes precisos para cada tipo de conteúdo, com foco na melhor qualidade de tradução
   - Com o gerenciamento inteligente de termos e a revisão, basta uma conversa rápida para adaptar a tradução às suas preferências
-- `O que você pode fazer, incluindo, entre outras coisas:`
-  - Interpretação de personagens - `Entre na história original a partir de qualquer ponto da trama`
-  - Áudio e Vídeo - `ASMR`, `Anime`, `Filmes e Séries`, `Motion Comics`
-  - Imagens e Quadrinhos - `Mangás`, `Quadrinhos americanos`, `Preto e branco`, `Colorido`, `Texto horizontal` e `Texto vertical`
-  - Legendas e E-books - `.txt`, `.md`, `.epub`, `.pdf`, `.srt`, `.ass`, `.ssa`, `.vtt`, `.lrc`
-  - Jogos e Arquivos de Dados - `MTool`, `Unity`, `Godot`, `RenPy`, `Tyrano`, `Kirikiri`, `Galgame`, `WOLFRPG`, `RPGMAKER`, `SRPG Studio`
+- `Tudo-em-Um`
+  - Interpretação de personagens: assuma um personagem original a partir de qualquer ponto da trama para avançar na história
+  - Traduz qualquer tipo de conteúdo — quadrinhos, jogos, e-books, áudio e vídeo — se você consegue imaginar, dá para traduzir
 
 > <img width="1600" alt="Tema claro" src="https://raw.githubusercontent.com/wiki/neavo/LinguaGacha/assets/light.jpg" />
 
@@ -47,6 +44,23 @@
     <tr><td><details open><summary><b>📚 E-books</b></summary><br><img width="1280" alt="E-books" src="https://raw.githubusercontent.com/wiki/neavo/LinguaGacha/assets/book.png" /></details></td></tr>
   </tbody>
 </table>
+
+## 🌐 Suporte a Todos os Formatos
+
+> [!TIP]
+> Em teoria, todos os formatos de arquivo, tipos de conteúdo e motores de jogo podem ser traduzidos, incluindo, mas não se limitando à lista abaixo:
+
+- Legendas
+  - `.srt` `.ass` `.ssa` `.vtt` `.lrc`
+- Documentos e E-books
+  - `.md` `.txt` `.pdf` `.epub` `.xlsx`
+- Quadrinhos e Imagens
+  - `Mangás` `Quadrinhos americanos` `Preto e branco` `Colorido` `Texto horizontal` `Texto vertical`
+- Áudio e Vídeo
+  - `ASMR` `Anime` `Filmes e Séries` `Motion Comics`
+- Motores de Jogo
+  - `MTool` `Tyrano` `Godot` `RenPy` `WOLFRPG` `GALGAME` `RPGMAKER` `ACTION GAME MAKER`
+  - `Unity` `Naninovel` `Kirikiri` `SRPG Studio` `RPG Developer Bakin` `LiveMaker` `RealLive` `Escude`
 
 ## 🛸 Fluxo Básico de Uso
 - Baixe o aplicativo na [página de Releases](https://github.com/neavo/LinguaGacha/releases)

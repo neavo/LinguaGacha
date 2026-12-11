@@ -19,12 +19,9 @@
   - 제한 없이 자유롭게 출력
   - 콘텐츠 유형별로 세밀하게 조정해 최상의 번역 품질 제공
   - 스마트 용어 관리와 검수로 간단한 대화만으로도 번역을 취향에 맞게 조정
-- `다음을 포함한 다양한 활용 방식:`
-  - 역할극 - `원하는 시점부터 원작 이야기에 참여`
-  - 오디오 및 동영상 - `ASMR` `애니메이션` `영화 및 드라마` `모션 코믹스`
-  - 이미지 및 만화 - `일본 만화` `미국 만화` `흑백` `컬러` `가로쓰기` `세로쓰기`
-  - 자막 및 전자책 - `.txt` `.md` `.epub` `.pdf` `.srt` `.ass` `.ssa` `.vtt` `.lrc`
-  - 게임 및 데이터 파일 - `MTool` `Unity` `Godot` `RenPy` `Tyrano` `Kirikiri` `Galgame` `WOLFRPG` `RPGMAKER` `SRPG Studio`
+- `올인원`
+  - 역할극 지원, 원하는 시점부터 원작 캐릭터에 몰입해 이야기를 이어 나갈 수 있음
+  - 만화, 게임, 전자책, 오디오·동영상까지 모든 콘텐츠 번역 가능 — 상상할 수 있다면 무엇이든 번역
 
 > <img width="1600" alt="라이트 테마" src="https://raw.githubusercontent.com/wiki/neavo/LinguaGacha/assets/light.jpg" />
 
@@ -44,6 +41,23 @@
     <tr><td><details open><summary><b>📚 전자책</b></summary><br><img width="1280" alt="전자책" src="https://raw.githubusercontent.com/wiki/neavo/LinguaGacha/assets/book.png" /></details></td></tr>
   </tbody>
 </table>
+
+## 🌐 전 형식 지원
+
+> [!TIP]
+> 이론상 모든 파일 형식, 콘텐츠 형태 및 게임 엔진을 번역할 수 있으며, 아래 목록을 포함하되 이에 국한되지 않습니다:
+
+- 자막
+  - `.srt` `.ass` `.ssa` `.vtt` `.lrc`
+- 문서 및 전자책
+  - `.md` `.txt` `.pdf` `.epub` `.xlsx`
+- 만화 및 이미지
+  - `일본 만화` `미국 만화` `흑백` `컬러` `가로쓰기` `세로쓰기`
+- 오디오 및 동영상
+  - `ASMR` `애니메이션` `영화 및 드라마` `모션 코믹스`
+- 게임 엔진
+  - `MTool` `Tyrano` `Godot` `RenPy` `WOLFRPG` `GALGAME` `RPGMAKER` `ACTION GAME MAKER`
+  - `Unity` `Naninovel` `Kirikiri` `SRPG Studio` `RPG Developer Bakin` `LiveMaker` `RealLive` `Escude`
 
 ## 🛸 기본 사용 흐름
 - [릴리스 페이지](https://github.com/neavo/LinguaGacha/releases)에서 앱을 다운로드합니다
