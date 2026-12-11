@@ -10,6 +10,7 @@ import {
   fauxAssistantMessage,
   fauxProvider,
   fauxToolCall,
+  getCurrentSystemPrompt,
   type FauxResponseFactory,
 } from "@earendil-works/pi-ai";
 import {
@@ -22,6 +23,7 @@ import {
   type ToolRegistration,
 } from "@earendil-works/pi-durable";
 
+import { NO_MODEL_REQUIRED } from "../../domain/model";
 import type { LogAppendPayload } from "../../shared/log";
 import type { AgentChatStorage } from "../database/agent-chat-storage";
 import { ProjectDatabase } from "../database/database-operations";
@@ -646,4 +648,54 @@ it("压缩后修订早期输入在受理时切换分支并采用新模型，SQLi
       await database.close();
     }
   }
+});
+
+it("model 系统提示段仅对非 ACP 且非默认占位型号注入，并随切换做最小补丁", async () => {
+  const { chat, provider } = await create_chat();
+  const placeholder = fauxProvider({
+    provider: "placeholder-provider",
+    models: [{ id: NO_MODEL_REQUIRED, contextWindow: 256_000 }],
+  });
+  const next = fauxProvider({
+    provider: "next-provider",
+    models: [{ id: "qwen4-35b-a3b", contextWindow: 256_000 }],
+  });
+  const acp = fauxProvider({
+    provider: "antigravity-acp",
+    models: [{ id: "acp-model", contextWindow: 256_000 }],
+  });
+  chat.models.setProvider(placeholder.provider);
+  chat.models.setProvider(next.provider);
+  chat.models.setProvider(acp.provider);
+
+  const prompts: string[] = [];
+  const patches: (Record<string, string | null> | undefined)[] = [];
+  const capture: FauxResponseFactory = (context) => {
+    prompts.push(getCurrentSystemPrompt(context.messages));
+    const latest = context.messages.findLast((message) => message.role === "system");
+    patches.push(latest?.role === "system" ? latest.sections : undefined);
+    return fauxAssistantMessage("收到");
+  };
+
+  provider.setResponses([capture]);
+  await talk(chat, "首轮");
+  expect(prompts[0]).toContain("<model>\nYou are powered by the model chat-model\n</model>");
+
+  await chat.configure(next.getModel(), "off");
+  next.setResponses([capture]);
+  await talk(chat, "切模型");
+  expect(patches[1]).toEqual({
+    model: "<model>\nYou are powered by the model qwen4-35b-a3b\n</model>",
+  });
+
+  await chat.configure(acp.getModel(), "off");
+  acp.setResponses([capture]);
+  await talk(chat, "切 ACP");
+  expect(patches[2]).toEqual({ model: null });
+  expect(prompts[2]).not.toContain("<model>");
+
+  await chat.configure(placeholder.getModel(), "off");
+  placeholder.setResponses([capture]);
+  await talk(chat, "默认占位");
+  expect(prompts[3]).not.toContain("<model>");
 });

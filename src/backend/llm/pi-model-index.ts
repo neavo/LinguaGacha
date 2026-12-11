@@ -1,8 +1,7 @@
 import { is_json_record } from "../../domain/json";
-import { check_schema } from "../../domain/check-schema";
 import { ThinkingLevelMapSchema } from "@earendil-works/pi-ai/providers/model-schema";
 import { CompatSchemasByApi } from "@earendil-works/pi-ai/providers/compat-schema";
-import type { TSchema } from "typebox";
+import { compile, type JsonSchema, type Validator } from "@earendil-works/pi-schema";
 
 import type { Api, Model as PiModel } from "@earendil-works/pi-ai";
 
@@ -76,8 +75,8 @@ function match_model_id(
   return matches;
 }
 
-const MODEL_ALIAS_CACHE_LIMIT = 256;
-const MODEL_ID_WORD_CHARACTER = /[a-z0-9]/u;
+const MODEL_ALIAS_CACHE_LIMIT = 256; // 别名查询 LRU 缓存上限，避免未知 ID 无限增长
+const MODEL_ID_WORD_CHARACTER = /[a-z0-9]/u; // 构成模型名主体的词内字符
 
 /** 字母数字属于模型名，其他字符构成名称匹配边界。 */
 function contains_model_id(configured_id: string, id: string): boolean {
@@ -91,9 +90,22 @@ function contains_model_id(configured_id: string, id: string): boolean {
   return false;
 }
 
+type ObjectJsonSchema = Exclude<JsonSchema, boolean>; // `WeakMap` 键仅接受对象形态的 JSON Schema
+const PI_SCHEMA_VALIDATORS = new WeakMap<ObjectJsonSchema, Validator>(); // 按上游 Schema 实例复用已编译校验器
+
+/** 直接使用 `pi-schema` 编译并缓存上游 Schema，避免跨库强转 TypeBox。 */
+function check_pi_schema(schema: ObjectJsonSchema, value: unknown): boolean {
+  let validator = PI_SCHEMA_VALIDATORS.get(schema);
+  if (validator === undefined) {
+    validator = compile(schema);
+    PI_SCHEMA_VALIDATORS.set(schema, validator);
+  }
+  return validator.check(value);
+}
+
 /** 远端目录与本地覆盖沿用同一份 Pi 思考档位定义。 */
 export function valid_thinking_level_map(value: unknown): boolean {
-  return check_schema(ThinkingLevelMapSchema as TSchema, value);
+  return check_pi_schema(ThinkingLevelMapSchema, value);
 }
 
 /** 上游缓存允许 SDK 扩展字段；本地覆盖只接受当前协议认识的字段。 */
@@ -106,5 +118,5 @@ export function valid_compat(api: string, value: unknown, known_fields_only = fa
     Object.keys(value).some((key) => !Object.hasOwn(schema.properties ?? {}, key))
   )
     return false;
-  return check_schema(schema as TSchema, value);
+  return check_pi_schema(schema, value);
 }

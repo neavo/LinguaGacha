@@ -4,14 +4,13 @@ import {
   type ToolExecutionResult,
 } from "@earendil-works/pi-durable";
 import type { JsonValue } from "@earendil-works/chord/json";
-import type { TSchema } from "typebox";
 
 import type { JsonRecord } from "../../domain/json";
 import { is_app_error, type AppError } from "../../shared/error";
 import { JsonTool } from "../../shared/utils/json-tool";
 
 /** 工具直接采用 durable 的参数与调用上下文；副作用默认不可安全重放。 */
-export function define_agent_tool<TParams extends TSchema, TDetails extends JsonValue = JsonValue>(
+export function define_agent_tool<TParams extends object, TDetails extends JsonValue = JsonValue>(
   definition: ToolRegistration<TParams, TDetails>,
 ) {
   const parameters = definition.parameters as unknown as JsonRecord; // 根 Schema 只校验模型可见的 JSON 字段
@@ -33,7 +32,7 @@ export function define_agent_tool<TParams extends TSchema, TDetails extends Json
   });
 }
 
-type AgentToolFailure = JsonRecord & { code: string };
+type AgentToolFailure = JsonRecord & { code: string }; // 模型可见工具错误的最小结构契约
 
 /** 模型可见工具错误只承载稳定码和安全修复事实。 */
 export class AgentToolError extends Error {

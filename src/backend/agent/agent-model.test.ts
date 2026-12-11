@@ -33,9 +33,6 @@ const api_mocks = vi.hoisted(() => ({
 vi.mock("@earendil-works/pi-ai/api/openai-completions.lazy", () => ({
   openAICompletionsApi: () => ({ streamSimple: api_mocks.streamSimple }),
 }));
-vi.mock("@earendil-works/pi-ai/api/openai-responses.lazy", () => ({
-  openAIResponsesApi: () => ({ streamSimple: api_mocks.streamSimple }),
-}));
 
 const UA = "LinguaGacha/Test";
 const ID = { user_agent: UA };
@@ -207,6 +204,7 @@ describe("Agent 模型注册与适配器", () => {
 
     const rt = createModels();
     let token = "t1";
+    const resolve = vi.fn(async () => ({ apiKey: token }));
     const res = register_agent_model(
       rt,
       build_config("openai-responses", {
@@ -218,7 +216,7 @@ describe("Agent 模型注册与适配器", () => {
       providers,
       {
         bind: () => "bound",
-        resolve: async () => ({ apiKey: token }),
+        resolve,
       },
     );
     const bodies: Record<string, unknown>[] = [];
@@ -287,6 +285,7 @@ describe("Agent 模型注册与适配器", () => {
       )
       .result();
     expect(headers.map((h) => h.get("authorization"))).toEqual(["Bearer t1", "Bearer t2"]);
+    expect(resolve).toHaveBeenCalledTimes(2);
     expect(bodies[1]?.["input"]).toEqual(
       expect.arrayContaining([
         expect.objectContaining({ type: "function_call", namespace: "linguagacha" }),
