@@ -161,6 +161,7 @@ export function resolve_model_capability(
       };
     }
   }
+  // ACP 容量由应用托管，在 Pi Durable 对端静默压缩前为可写入 `.lg` 的摘要留出余量。
   const automatic_agent_limits = resolve_automatic_agent_limits(
     is_acp
       ? Math.min(context_window ?? ACP_MANAGED_CONTEXT_WINDOW, ACP_MANAGED_CONTEXT_WINDOW)

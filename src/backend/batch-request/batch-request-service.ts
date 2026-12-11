@@ -196,7 +196,7 @@ export class BatchRequestService {
     signal.throwIfAborted();
     const handle = this.tasks.begin_under_agent(lease, signal, "request");
     const run_log = this.log.scope({ chat_id, run_id: handle.run_id });
-    const result_file = path.posix.join("work", "batch-requests", handle.run_id, "result.json");
+    const result_file = path.posix.join("work", "batch-requests", handle.run_id, "result.json"); // 相对工作区 POSIX 路径便于工程副本沿用。
     const result_path = path.join(root, result_file);
     const directory = path.dirname(result_path);
     const indexes: ResultIndex[] = manifest.requests.map((entry) => ({

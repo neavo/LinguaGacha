@@ -116,7 +116,7 @@ export class AcpService {
     this.publish?.(ANTIGRAVITY_AUTH_CHANGED_EVENT_TOPIC, { snapshot: this.state });
   }
 
-  /** 独占进程随对话退出；普通会话借用共享进程，单个请求取消只结束自己的等待。 */
+  /** 带工具对话独占进程以隔离桥接工具并随对话退出；普通会话借用共享进程，单个请求取消只结束自己的等待。 */
   private async acquire(isolated: boolean, signal: AbortSignal) {
     signal.throwIfAborted();
     if (isolated) {

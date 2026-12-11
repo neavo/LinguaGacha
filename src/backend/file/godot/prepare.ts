@@ -178,6 +178,7 @@ export async function stage_godot_source(
         for (const carrier of game.external) {
           if (is_startup_pack(carrier.file, game.executable)) continue;
           const name = path.basename(carrier.file);
+          // 附加 PCK 留带标记的空载体以延续原加载器副作用；启动 PCK 必须移走，空主包会破坏资源目录枚举。
           await fs.write_file(path.join(staging, name), create_empty_pack());
           writes.push(name);
         }

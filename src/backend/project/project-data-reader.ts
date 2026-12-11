@@ -115,7 +115,7 @@ export class ProjectDataReader {
     const section_revisions = this.build_section_revisions(this.get_all_meta(project_path));
     return {
       projectPath: project_path,
-      projectRevision: Math.max(...Object.values(section_revisions), 0),
+      projectRevision: Math.max(...Object.values(section_revisions), 0), // 仅汇总分区最大修订，不得当作全局写锁。
       sectionRevisions: section_revisions,
       counts: {
         files: this.database.get_asset_count(project_path),

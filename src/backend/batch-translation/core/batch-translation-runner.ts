@@ -176,7 +176,7 @@ export class BatchTranslationRunner {
     } catch (error) {
       if (!handle.signal.aborted) throw error;
     }
-    return handle.signal.aborted ? "stopped" : "done";
+    return handle.signal.aborted ? "stopped" : "done"; // done 只表示本轮结束，是否全成功由本轮计数决定。
   }
 
   /**

@@ -270,7 +270,7 @@ export class BackendServices<Agent extends ProjectAgentLifecycle = ProjectAgentL
     });
   }
 
-  /** 复用关闭流程。回收失败时记录日志，目标工程仍可使用。 */
+  /** 复用关闭流程；仅在前端确认草稿为空后传入目标 ID，回收失败只记日志，不影响已打开工程。 */
   private async discard_untouched_temporary(
     id: string | undefined,
     opened_id: string,

@@ -141,6 +141,7 @@ function AppContent(): JSX.Element {
     cancel_minimize_frame_ref.current = null;
   }
 
+  // 与宿主 ready-to-show 共同完成主窗口首帧显示交接（出错或超时由宿主兜底显示）。
   useEffect(() => {
     if (
       ready_sent.current ||

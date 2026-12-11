@@ -170,6 +170,7 @@ export function run_gui_entry(options: GuiEntryOptions): void {
         check_update: () => update_service.check_update(app_version),
         download_release: update_service.download_release.bind(update_service),
         launch_berserker: async (request) => {
+          // 两阶段失败：准备失败抛回前端，应用仍可继续；进入收尾后关闭或启动失败弹原生框退出。
           const launch = await update_service.prepare_berserker(request);
           await quit_app_after_backend_shutdown(0, launch);
           return { status: "launched" };

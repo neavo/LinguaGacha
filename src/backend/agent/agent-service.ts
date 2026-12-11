@@ -183,7 +183,7 @@ export class AgentService {
   private readonly decisions: AgentDecisionCoordinator;
   private token_speed_snapshot: AgentTokenSpeedSnapshot = null;
   private token_speed_updated_at: number | null = null;
-  private run_output: AgentRunOutputSnapshot = null; // 冻结值，只在执行期间存在，不进入条目
+  private run_output: AgentRunOutputSnapshot = null; // 冻结值，仅属运行态；不入库避免持续增长日志放大整条持久化与序列化开销。
   private exported_round_id: string | null = null; // 本次运行最后一轮成功且包含导出时记录，收尾后公开。
   private readonly store: AgentChatStorage;
   private record: AgentChatRecord | null = null;

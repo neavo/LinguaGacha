@@ -52,7 +52,7 @@ export class ProjectDatabase {
   ) {
     if (!ZstdTool.isRuntimeAvailable()) throw new AppErrors.AppError("runtime.capability_missing");
   }
-  /** 失败交给调用者，队列保留完成屏障，让后续批次仍可执行。 */
+  /** 失败交给调用者，队列保留完成屏障让后续批次继续；按规范路径身份索引，使 Windows 大小写差异走同一连接与事务队列。 */
   private async schedule<T>(project_path: string, operation: () => Promise<T>): Promise<T> {
     const identity = this.native_fs.to_identity_path(project_path);
     const previous = this.queues.get(identity) ?? Promise.resolve();

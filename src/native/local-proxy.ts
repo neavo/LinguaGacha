@@ -96,7 +96,7 @@ export class LocalProxyServer {
     }
   }
 
-  /** CONNECT 转发原始字节，目标 TLS 仍由调用方与目标端完成。 */
+  /** CONNECT 只提供目标主机与端口，HTTPS 隧道无法应用路径规则；转发原始字节，目标 TLS 由调用方与目标端完成。 */
   private async tunnel(request: IncomingMessage, socket: Duplex, head: Buffer): Promise<void> {
     const target = new URL(`https://${request.url}`);
     const disconnected = new AbortController();

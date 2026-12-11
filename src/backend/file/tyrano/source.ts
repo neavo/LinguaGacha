@@ -133,7 +133,7 @@ export function tyrano_path(game: TyranoSource, name: string): string {
   return game.app ? game.app + "/" + name : name;
 }
 
-/** 翻译原稿按目录与类型收录 `data` 下的场景、游戏自有脚本和配置，不追踪任意加载路径。素材与引擎文件只进入清单。 */
+/** 翻译原稿只收录 `data` 下的场景、游戏自有脚本和配置，排除字体工具产物使换字体与译文导出可交错执行。素材与引擎文件只进入清单。 */
 export function collect_tyrano_files(
   game: TyranoSource,
   fs: NativeFs,
