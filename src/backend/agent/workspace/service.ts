@@ -762,6 +762,7 @@ export class AgentWorkspaceService {
           "agent_workspace_apply_prepare_failed",
         );
       }
+      // 文件变更单独成批且整批成败，避免资产删除与内容写回交叉或打乱文件归属。
       if (
         Object.values(parsed.files).some((rows) => rows.length) ||
         parsed.rejected.some((row) => row.scope === "files")
@@ -815,7 +816,7 @@ export class AgentWorkspaceService {
           revisions: pick_apply_revisions(this.options.cache.readSectionRevisions()),
         };
       }
-      // 只按预演后的实际变化决定审批，拒绝或未变化的内容不参与判断。
+      // 只按预演后的实际变化决定审批；仅知识变更免审批以便 Agent 随时修正工程知识。
       if (Object.keys(preview.applied).some((scope) => scope !== "knowledge"))
         await request_approval?.(summarize_applied_changes(preview.applied));
 

@@ -140,7 +140,7 @@ async function stage_media(
   if (!is_json_record(system)) throw new Error("Invalid MV/MZ System.json");
   const images = system["hasEncryptedImages"] === true,
     audio = system["hasEncryptedAudio"] === true;
-  if (!images && !audio) return;
+  if (!images && !audio) return; // 加密标志已关闭的历史双份资源保持原状，不根据同名明文推断删除密文。
   const key = system["encryptionKey"];
   if (typeof key !== "string" || !/^[a-f0-9]{32}$/iu.test(key))
     throw new Error("Invalid RPG Maker encryption key");

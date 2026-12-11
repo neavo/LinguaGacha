@@ -27,7 +27,7 @@ type PendingRequest = {
   reject: (error: Error) => void;
 };
 
-/** Electron main 对 Backend Runtime worker 的单生命周期控制端；退出后不重启或回退同进程。 */
+/** Electron main 对 Backend Runtime worker 的单生命周期控制端；退出后直接结束应用而非重启，因重启无法无缝重建工程会话、运行占用与在途操作的一致状态。 */
 export class BackendRuntimeClient {
   private worker: Worker | null = null;
   private readonly host_controllers = new Map<string, AbortController>();

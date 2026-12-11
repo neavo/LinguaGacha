@@ -3,7 +3,7 @@ import { scan_renpy_boundaries } from "./renpy-boundaries";
 
 export type TextRuleType = "NONE" | "MD" | "KAG" | "WOLF" | "RENPY" | "RPGMAKER" | "GODOT";
 
-/** 文本处理时按条目格式和原文计算规则类别。 */
+/** 翻译与校对按条目格式和原文重算规则类别，不随工程持久化旧分类。 */
 export function resolve_text_rule_type(item: { src?: string; file_type?: string }): TextRuleType {
   switch (item.file_type) {
     case "RPGMAKER_MV_MZ":

@@ -6,6 +6,7 @@ import {
   is_typescript_source,
   index_source_module_paths,
 } from "./core.mjs";
+import { line_number_at } from "./source-reader.mjs";
 
 const API_GATEWAY_RELATIVE_PATH = "src/backend/api/api-gateway-server.ts";
 const API_ROUTES_RELATIVE_PATH = "src/backend/api/api-routes.ts";
@@ -14,12 +15,14 @@ const AGENT_RUNTIME_BOOTSTRAP_PATH = "src/backend/agent/workspace/runtime/bootst
 const PROXY_HTTP_CLIENT_RELATIVE_PATH = "src/native/proxy-http-client.ts";
 const PROXY_DISPATCHER_RELATIVE_PATH = "src/native/proxy-dispatcher.ts";
 const BACKEND_SERVICES_RELATIVE_PATH = "src/backend/bootstrap/backend-services.ts";
+const AGENT_TOOL_DEFINITION_RELATIVE_PATH = "src/backend/agent/tool-definition.ts";
 
 /**
  * 后端边界规则只表达事实所有权和不能依赖代码审查维持的静态硬门闩。
  */
 export function create_backend_boundary_rules() {
   return [
+    create_agent_tool_definition_rule(),
     create_api_registration_boundary_rule(),
     create_backend_api_dependency_rule(),
     create_backend_module_ownership_rule(),
@@ -315,6 +318,41 @@ function create_llm_model_dependency_rule() {
             message: "LLM 传输与策略不得反向依赖模型配置服务",
             relative_path,
           });
+        }
+      }
+      return errors;
+    },
+  };
+}
+
+/** 所有 Agent 工具必须经 define_agent_tool 注册，统一校验普通 object 根 Schema 与输出限额。 */
+function create_agent_tool_definition_rule() {
+  return {
+    name: "Agent 工具注册边界",
+    check: (context) => {
+      const errors = [];
+      for (const file_path of context.files.filter(is_backend_production_source)) {
+        const relative_path = context.relative_path(file_path);
+        if (relative_path === AGENT_TOOL_DEFINITION_RELATIVE_PATH) continue;
+        const ast = context.read_ast(file_path);
+        for (const statement of ast.body) {
+          if (
+            statement.type !== "ImportDeclaration" ||
+            statement.source.value !== "@earendil-works/pi-durable"
+          ) {
+            continue;
+          }
+          const imports_define_tool = statement.specifiers.some(
+            (spec) => spec.type === "ImportSpecifier" && spec.imported.name === "defineTool",
+          );
+          if (imports_define_tool) {
+            errors.push({
+              line: line_number_at(context.read_file(file_path), statement.start),
+              relative_path,
+              message:
+                "Agent 工具必须经 src/backend/agent/tool-definition.ts 的 define_agent_tool 注册",
+            });
+          }
         }
       }
       return errors;

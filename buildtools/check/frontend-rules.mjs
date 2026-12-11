@@ -26,8 +26,17 @@ const RENDERER_RADIUS_LITERAL_PATTERN =
 
 // DesktopStateProvider 是渲染进程 project change 运行态的唯一写入口。
 const DESKTOP_STATE_PROVIDER_RELATIVE_PATH = "src/frontend/app/state/desktop-state-provider.tsx";
-// TaskSnapshotStore 是渲染进程 task snapshot 运行态的唯一落点。
-const TASK_SNAPSHOT_STORE_RELATIVE_PATH = "src/frontend/app/state/task-snapshot-store.ts";
+// app 层仅在路由表与工作区壳层挂载页面，禁止其他运行态反向耦入页面私有实现。
+const ALLOWED_APP_PAGE_IMPORTERS = new Set([
+  "src/frontend/app/navigation/screen-registry.ts",
+  "src/frontend/app/shell/project-workspace.tsx",
+]);
+// widgets 层可复用的无状态 app 基础设施（国际化、外观与拖放路径解析）。
+const ALLOWED_WIDGET_APP_PREFIXES = [
+  "src/frontend/app/locale/",
+  "src/frontend/app/appearance/",
+  "src/frontend/app/desktop/file-drop-paths",
+];
 
 /**
  * 前端边界规则只表达可稳定静态判定的渲染进程约束。
@@ -36,8 +45,7 @@ export function create_frontend_boundary_rules() {
   return [
     create_legacy_frontend_project_directory_rule(),
     create_renderer_import_boundary_rule(),
-    create_frontend_page_ownership_rule(),
-    create_frontend_interactions_boundary_rule(),
+    create_frontend_layer_ownership_rule(),
     create_desktop_api_boundary_rule(),
     create_desktop_runtime_snapshot_write_rule(),
     create_renderer_visible_text_rule(),
@@ -83,90 +91,82 @@ function create_legacy_frontend_project_directory_rule() {
   };
 }
 
-/**
- * 页面只能读取自己的私有实现，features 作为跨页面所有者也不能反向依赖 pages。
- */
-function create_frontend_page_ownership_rule() {
+/** 统一校验前端分层与页面所有权：pages 互不越界、features/app 不反向依赖 pages、widgets 保持无运行态耦合。 */
+function create_frontend_layer_ownership_rule() {
   return {
-    name: "frontend page 所有权边界",
+    name: "frontend 分层与所有权边界",
     check: (context) => {
       const errors = [];
       for (const file_path of context.files.filter(is_frontend_production_source)) {
         const relative_path = context.relative_path(file_path);
         const source_page_owner = resolve_page_owner(context.project_root, file_path);
         const is_feature = relative_path.startsWith("src/frontend/features/");
+        const is_restricted_app =
+          relative_path.startsWith("src/frontend/app/") &&
+          !ALLOWED_APP_PAGE_IMPORTERS.has(relative_path);
+        const is_interactions = relative_path.startsWith("src/frontend/widgets/interactions/");
+        const is_widget = !is_interactions && relative_path.startsWith("src/frontend/widgets/");
 
-        if (source_page_owner === null && !is_feature) {
+        if (
+          source_page_owner === null &&
+          !is_feature &&
+          !is_restricted_app &&
+          !is_interactions &&
+          !is_widget
+        ) {
           continue;
         }
 
         for (const import_entry of context.read_imports(file_path)) {
-          const target_page_owner = resolve_imported_page_owner(
-            context,
-            file_path,
-            import_entry.specifier,
+          const resolved = context.resolve_import(file_path, import_entry.specifier);
+          if (resolved === null) continue;
+          const target_rel = context.relative_path(resolved);
+          const target_page_owner = resolve_page_owner(context.project_root, resolved);
+          let message = null;
+
+          if (target_page_owner !== null) {
+            if (is_feature) message = "features 不能反向依赖 pages；跨页面能力只能由页面消费";
+            else if (is_restricted_app)
+              message =
+                "app 运行态不得直接依赖 pages；页面挂载须集中在 screen-registry 或 project-workspace";
+            else if (source_page_owner !== null && target_page_owner !== source_page_owner)
+              message = "页面实现属于当前页面私有；跨页面能力请移入 features";
+            else if (is_interactions)
+              message =
+                "widgets/interactions 只能承接通用 UI 交互行为，不能依赖 app 运行态、features 或 pages";
+            else if (is_widget) message = "widgets 只能承载可组合控件，不得依赖 pages 或 features";
+          } else if (is_interactions) {
+            if (
+              target_rel.startsWith("src/frontend/app/") ||
+              target_rel.startsWith("src/frontend/features/")
+            ) {
+              message =
+                "widgets/interactions 只能承接通用 UI 交互行为，不能依赖 app 运行态、features 或 pages";
+            }
+          } else if (is_widget) {
+            if (target_rel.startsWith("src/frontend/features/")) {
+              message = "widgets 只能承载可组合控件，不得依赖 pages 或 features";
+            } else if (
+              target_rel.startsWith("src/frontend/app/") &&
+              !ALLOWED_WIDGET_APP_PREFIXES.some((prefix) => target_rel.startsWith(prefix))
+            ) {
+              message = "widgets 不得依赖 app 运行态或桌面传输，相关状态须由调用方注入";
+            }
+          }
+
+          if (message !== null) {
+            errors.push({ line: import_entry.line, message, relative_path });
+          }
+        }
+
+        if (is_interactions) {
+          const matches = find_pattern_errors(
+            context.read_file(file_path),
+            /\b(?:window\.desktopApp|api_fetch|fetch\s*\(|new\s+EventSource\s*\()/g,
+            () =>
+              "widgets/interactions 不能接触桌面桥、后端 API 或 SSE；请把能力收口到 app/desktop 或 app/state",
           );
-          if (target_page_owner === null) {
-            continue;
-          }
-
-          if (is_feature) {
-            errors.push({
-              line: import_entry.line,
-              message: "features 不能反向依赖 pages；跨页面能力只能由页面消费",
-              relative_path,
-            });
-          } else if (target_page_owner !== source_page_owner) {
-            errors.push({
-              line: import_entry.line,
-              message: "页面实现属于当前页面私有；跨页面能力请移入 features",
-              relative_path,
-            });
-          }
-        }
-      }
-      return errors;
-    },
-  };
-}
-
-/** 通用交互层只处理 UI 行为，宿主通信与共享运行态由消费方注入。 */
-function create_frontend_interactions_boundary_rule() {
-  return {
-    name: "frontend interactions 所有权边界",
-    check: (context) => {
-      const errors = [];
-      for (const file_path of context.files.filter(is_frontend_production_source)) {
-        const relative_path = context.relative_path(file_path);
-        if (!relative_path.startsWith("src/frontend/widgets/interactions/")) {
-          continue;
-        }
-        const content = context.read_file(file_path);
-        for (const import_entry of context.read_imports(file_path)) {
-          if (
-            import_entry.specifier.startsWith("@frontend/app/") ||
-            import_entry.specifier.startsWith("@frontend/pages/")
-          ) {
-            errors.push({
-              line: import_entry.line,
-              message:
-                "widgets/interactions 只能承接通用 UI 交互行为，不能依赖 app 运行态或页面领域",
-              relative_path,
-            });
-          }
-        }
-        const matches = find_pattern_errors(
-          content,
-          /\b(?:window\.desktopApp|api_fetch|fetch\s*\(|new\s+EventSource\s*\()/g,
-          () => {
-            return "widgets/interactions 不能接触桌面桥、后端 API 或 SSE；请把能力收口到 app/desktop 或 app/state";
-          },
-        );
-        for (const match of matches) {
-          errors.push({
-            ...match,
-            relative_path,
-          });
+          for (const match of matches) errors.push({ ...match, relative_path });
         }
       }
       return errors;
@@ -259,7 +259,6 @@ function create_desktop_runtime_snapshot_write_rule() {
 
         if (
           relative_path !== DESKTOP_STATE_PROVIDER_RELATIVE_PATH &&
-          relative_path !== TASK_SNAPSHOT_STORE_RELATIVE_PATH &&
           relative_path !== "src/frontend/app/state/project-store-registry.ts"
         ) {
           const matches = find_pattern_errors(content, /\.applySnapshot\s*\(/g, () => {
@@ -441,13 +440,6 @@ function validate_renderer_import(context, file_path, specifier) {
   }
 
   return null;
-}
-
-/** 统一解析目标文件所属页面，别名与相对路径遵循同一所有权。 */
-function resolve_imported_page_owner(context, file_path, specifier) {
-  const { project_root } = context;
-  const resolved_path = context.resolve_import(file_path, specifier);
-  return resolved_path === null ? null : resolve_page_owner(project_root, resolved_path);
 }
 
 /** 页面所有者是 `pages` 下的第一层目录名。 */

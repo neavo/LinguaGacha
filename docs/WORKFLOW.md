@@ -1,139 +1,63 @@
 # LinguaGacha 开发工作流
 
-本文提供源码定位、开发命令和验证入口。
+本文提供源码定位入口、无法从配置直接看出的开发与构建约束，以及按改动选择验证与真实环境验收的指南。
 
-- 设计意图从 [ARCHITECTURE](ARCHITECTURE.md) 进入对应专题。
-- 行动规则见 [AGENTS.md](../AGENTS.md)。
+- 架构与设计意图从 [ARCHITECTURE](ARCHITECTURE.md) 进入对应专题。
+- 开发行动规则见 [AGENTS.md](../AGENTS.md)。
 
 ## 🧭 定位实现
 
-按当前问题选择入口，再阅读直接相关的调用者和测试。
+按当前问题选择入口，再阅读直接相关的调用者与测试。
 
-### 启动与后端
-
-|问题|实现入口|
+|领域|实现入口|
 |---|---|
 |启动、资源注入与关闭|[产品入口](../src/index.ts)、[后端组合根](../src/backend/bootstrap/)、[GUI 入口](../src/gui/gui-entry.ts)|
-|CLI 参数与帮助|[参数解析](../src/cli/cli-parser.ts)、[帮助文本](../src/cli/cli-output.ts)|
-|CLI 输出与任务|[状态输出](../src/cli/cli-status-reporter.ts)、[任务执行](../src/cli/job/cli-job-runner.ts)|
+|CLI 入口与任务|[参数解析](../src/cli/cli-parser.ts)、[状态输出](../src/cli/cli-status-reporter.ts)、[任务执行](../src/cli/job/cli-job-runner.ts)|
 |API、SSE 与错误|[API](../src/backend/api/)、[共享协议](../src/shared/)、[错误定义](../src/shared/error/)|
-|工程、修订与缓存|[工程服务](../src/backend/project/)、[缓存](../src/backend/cache/)、[运行互斥](../src/backend/runtime-operation-gate.ts)|
-|数据库、迁移与 IO|[数据库](../src/backend/database/)、[迁移](../src/backend/migration/)、[平台 IO](../src/native/)|
-|翻译与计算|[批量翻译](../src/backend/batch-translation/)、[计算线程](../src/backend/worker/)|
-|模型与请求|[LLM](../src/backend/llm/)、[网络](../src/backend/network/)|
-|旧资产迁移与 PDF 打印|[PDF 封存](../src/backend/migration/project/legacy-pdf-to-generic-migration.ts)、[旧条目资产转换](../src/backend/migration/project/legacy-item-assets-to-generic-migration.ts)、[打印宿主](../src/native/pdf-host.ts)|
-
-### Agent 与前端
-
-|问题|实现入口|
-|---|---|
-|Agent 会话与指令|[Agent](../src/backend/agent/)、[公开会话类型](../src/shared/agent.ts)、[运行时资源](../builtin/)|
-|工具与工作区|[工具](../src/backend/agent/tools/)、[工作区](../src/backend/agent/workspace/)|
-|模型可读契约|[Schema](../src/backend/agent/workspace/schema.ts)、[契约生成](../src/backend/agent/workspace/contract.ts)|
-|宿主桥与传输|[GUI](../src/gui/)、[桌面传输](../src/frontend/app/desktop/)|
-|前端运行态|[共享状态](../src/frontend/app/state/)、[会话](../src/frontend/app/session/)|
-|业务交互与页面|[共享能力](../src/frontend/features/)、[页面](../src/frontend/pages/)|
+|工程、修订、缓存与互斥|[工程服务](../src/backend/project/)、[缓存](../src/backend/cache/)、[运行互斥](../src/backend/runtime-operation-gate.ts)|
+|数据库、迁移与平台 IO|[数据库](../src/backend/database/)、[迁移](../src/backend/migration/)、[平台 IO](../src/native/)|
+|翻译、计算、模型与网络|[批量翻译](../src/backend/batch-translation/)、[计算线程](../src/backend/worker/)、[LLM](../src/backend/llm/)、[网络](../src/backend/network/)|
+|旧资产迁移与打印宿主|[PDF 封存](../src/backend/migration/project/legacy-pdf-to-generic-migration.ts)、[旧资产转换](../src/backend/migration/project/legacy-item-assets-to-generic-migration.ts)、[打印宿主](../src/native/pdf-host.ts)|
+|Agent 会话、工具与契约|[Agent](../src/backend/agent/)、[工具](../src/backend/agent/tools/)、[工作区](../src/backend/agent/workspace/)、[模型可读契约](../src/backend/agent/workspace/contract.ts)、[运行时资源](../builtin/)|
+|前端宿主、状态与页面|[GUI](../src/gui/)、[桌面传输](../src/frontend/app/desktop/)、[共享状态](../src/frontend/app/state/)、[会话](../src/frontend/app/session/)、[共享能力](../src/frontend/features/)、[页面](../src/frontend/pages/)|
 |文案与样式|[词典](../src/shared/i18n/)、[外观](../src/frontend/app/appearance/)、[全局样式](../src/frontend/index.css)|
+|构建、打包与 Windows 工具|[构建脚本](../buildtools/)、[打包配置](../buildtools/builder/electron-builder.config.ts)、[CLI 启动器](../buildtools/builder/cli/)、[更新器](../buildtools/builder/berserker/)|
 
-### 构建与平台
-
-|问题|实现入口|
-|---|---|
-|构建与打包|[构建脚本](../buildtools/)、[打包配置](../buildtools/builder/electron-builder.config.ts)|
-|Windows 入口|[CLI 启动器](../buildtools/builder/cli/)、[更新器](../buildtools/builder/berserker/)|
-
-## 🛠️ 开发与命令帮助
-
-开发环境使用与 [构建工作流](../.github/workflows/build.yml) 中 `node-version` 一致的 Node 主版本。
-
-应用与工作区使用 Electron 内置的 Node，工作区构建目标和 Node 类型跟随 Electron 的运行环境。
+## 🛠️ 开发、构建与环境约束
 
 |操作|命令|
 |---|---|
 |启动开发应用|`npm run dev`|
 |构建发行包|`npm run build`|
-|Windows CLI 帮助|安装目录中运行 `.\cli.exe translate --help`|
-|macOS CLI 帮助|主程序运行 `LinguaGacha --cli translate --help`|
-|Linux CLI 帮助|`./LinguaGacha.AppImage --cli translate --help`|
+|准备资源（独立入口）|`node buildtools/resources/build.mjs [输出根目录] [--development]`|
+|CLI 帮助|Win `.\cli.exe translate --help` / macOS `LinguaGacha --cli translate --help` / Linux `./LinguaGacha.AppImage --cli translate --help`|
 
-- `npm run dev` 按输入变化准备静态依赖与宿主平台工具，每次重新打包工作区代码。首次构建可能下载依赖与 uv 归档。
-- 开发与发行产物使用独立目录，支持调试期间构建发行包。构建期间修改共享源码仍可能影响发行输入。
-- 需要强制重新准备时，删除开发缓存 `build/dev/resources/.development-cache` 或 `build/dev/resources/`。
-- 资源构建按输出目录互斥。`npm run build` 始终重新准备资源，发行构建不复用开发缓存。
-- `npm run build` 包含 TypeScript 检查和静态资源生成，`afterPack` 再按实际目标部署原生工具与解析器平台绑定。开发与发行的原生工具准备均需要 Go 工具链。
-- CLI 命令按实际安装位置定位可执行文件，参数和资源扩展名以帮助为准。
-- CLI 输出字段与退出码见上表对应实现和测试。
-- Windows 更新日志位于安装目录的 `log/update.log`，每次运行覆盖旧日志，可与应用日志一起收集。
+无法从脚本配置直接看出的构建与环境约束：
+
+- **工具链版本**：开发 Node 主版本须与 [build.yml](../.github/workflows/build.yml) 的 `node-version` 一致；工作区运行时与 Node 类型跟随 Electron 内置 Node；准备原生工具需 **Go 工具链**。
+- **依赖安装**：根安装用 `npm ci` 且**保留 optional dependencies**（`tsrs` 依赖与构建宿主架构匹配的原生包，与 Electron 目标打包架构无关）。
+- **开发缓存与发行隔离**：`npm run dev` 产物在 `build/dev/resources/`，`npm run build` 始终重跑 `build/resources/` 不复用开发缓存；强制重准备可删 `build/dev/resources/.development-cache` 或整目录。自定义资源输出须放仓库外。
+- **类型检查器 `tsrs`**：声明契约测试与类型检查共用同一编译器；升级 `tsrs` 须对照同版 TypeScript 全量诊断并验证增量与构建；`tsrs` 暂不支持 Windows `--watch` 与本地编辑器 SDK，编辑器沿用既有 TS 服务。
+- **依赖升级要点**：
+  - 升级 `uv` 时同步更新 [uv.mjs](../buildtools/builder/uv.mjs) 的六平台官方 SHA-256，发行验收核对 `bin/uv[.exe] --version` 与 `bundledTools.uv` 一致。
+  - 升级公式依赖时除 `npm run check` 校验 `katex` 无嵌套异版外，须用含行内与块级公式样本验证前端与 PDF 渲染。
+  - 升级 Pi Durable 涉及对话 schema 变更时先备份 `.lg`（回退旧版需用升级前备份）；schema 破坏升级须在发布时递增 `version.txt`，让旧版应用先触发版本提示。
+- **Windows 更新日志**：位于安装目录 `log/update.log`，每次运行覆盖旧日志，可与应用日志一并收集。
 
 ## ✅ 选择验证
 
-- 按最终改动选择检查，命中多项时合并执行。
-- 已有结果覆盖最终改动后即可交付。
-- 新增修改、失败或未解决的影响范围再触发补充验证。
-
-### 文档与资源
-
-**长期工程文档**
-
-- 核对 [AGENTS.md](../AGENTS.md) 声明的文档集合和设计意图归属。
-- 检查相对链接、锚点和 diff。
-- 入口变化时，检索 README、脚本、测试与技能中的引用。
-
-**开发规则与技能**
-
-- 正文变化：核对授权、任务范围、触发条件和完成条件。
-- 结构变化：用代表任务走查读取路径与执行边界。
-- 元数据或路由变化：检查 frontmatter、界面 YAML、资源引用和调用名称。
-
-**产品 Agent 指令与技能**
-
-- 核对加载入口、工具和数据契约。
-- 按行为目标使用合成样例或已有评估入口。
-- 真实模型质量使用有界样本运行记录验证。
-
-**文案与视觉**
-
-- 文案核对键和占位符。
-- 视觉核对当前设计输入和既有界面证据。
-- 执行适用静态检查，交互或机器行为变化时追加对应测试。
-
-Markdown 与 YAML 使用文本或元数据检查，项目格式化脚本不处理这两类文件。
+按最终改动选择检查并合并执行；已有结果覆盖最终改动即可交付，无需重复扩跑。
 
 ### 静态检查
 
-|触发条件|命令|
-|---|---|
-|TypeScript 源码、类型、测试或解析配置变化|`npm run typecheck`|
-|lint 覆盖的源码、测试、脚本或规则配置变化|`npm run lint`|
-|受架构和错误规则检查的源码或规则实现变化|`npm run check`|
-|格式化脚本支持的文件变化|`npm run format -- --check <文件路径...>`|
-
-- 已运行 `npm run build` 时，使用其内置 TypeScript 检查结果。
-- `npm run typecheck` 使用 `tsrs`，通过 `-b` 检查 renderer、node 和 test 三个项目，并复用各自的增量缓存。显式关闭 `--fast`，保持默认检查行为。声明契约测试使用同一编译器。
-- 升级 `tsrs` 时，对照其对应 TypeScript 版本的全量诊断，并验证增量检查、声明契约测试和构建。
-- `tsrs` 尚不支持 Windows `--watch` 和项目本地编辑器 SDK，编辑器继续使用其现有 TypeScript 服务。
-- `npm run lint` 按 [.oxlintrc.json](../.oxlintrc.json) 运行类型感知零警告检查，前端附加 `react/only-export-components`。
-- `npm run check` 覆盖分层、迁移、错误、文案和样式边界。它沿 renderer 的运行时导入检查 TypeBox 隔离。
-- 格式修复使用 `npm run format -- <文件路径...>`，随后复查。
-
-格式化支持范围见 [format-related-files.mjs](../buildtools/format-related-files.mjs)。有其它任务改动时，显式传入本任务路径。省略路径会收集全部变更文件。
+|触发条件|命令|覆盖边界|
+|---|---|---|
+|TypeScript 源码、类型、测试或 tsconfig 变化|`npm run typecheck`|renderer / node / test 三项目（已跑 `npm run build` 可复用其内置结果）|
+|源码、测试、脚本或 lint 规则变化|`npm run lint`|类型感知零警告检查|
+|源码、文档、依赖或规则脚本变化|`npm run check`|文档集合与相对链接/锚点、Pi/KaTeX/解析器依赖契约、前后端与 GUI 分层、错误契约、集成测试归属|
+|格式支持文件变化|`npm run format -- --check <文件路径...>`|不处理 Markdown / YAML；有其他任务改动时显式传本任务路径，修复后复查|
 
 ### 行为测试
-
-|改动|范围|
-|---|---|
-|单域行为或测试用例|对应的 `*.test.ts` 或 `*.test.tsx`|
-|共享规则、状态写入口或公开契约|受影响的调用者、生产者和消费者|
-|测试配置或广泛共享基础设施|受影响的测试项目|
-|影响范围无法可靠界定|`npm test`|
-
-[vitest.config.ts](../buildtools/vitest/vitest.config.ts) 划分三个项目：
-
-- `node`：后端、CLI、共享逻辑和 Electron main 的普通 `*.test.ts`。
-- `integration`：消费完整部署工作区或启动真实 Electron 宿主的 `*.integration.test.ts`，在普通测试完成后限流并发运行；真实 Electron 探针统一经 [electron-fixture.ts](../src/test/electron-fixture.ts) 启动与隔离缓存。
-- `renderer`：前端与 preload 桥接，使用 `jsdom` 和 renderer 初始化。
-
-测试入口自动准备所需资源。`npm run check` 会拦截混入普通 `*.test.ts` 的真实 Electron 宿主测试。
 
 ```powershell
 npm test -- --project node <测试文件路径...>
@@ -141,178 +65,58 @@ npm test -- --project integration <测试文件路径...>
 npm test -- --project renderer <测试文件路径...>
 ```
 
-省略文件路径会运行整个对应项目。同一测试文件覆盖多个独立边界时，使用 `-t <用例名>` 选择受影响用例。只有共享启动、传输或收尾机制变化时才运行整文件。
+- 按影响范围选最小集合：单域跑对应 `*.test.ts(x)`，共享契约跑受影响生产/消费者，影响难界定跑全量 `npm test`；单文件覆盖多独立边界时用 `-t <用例名>` 精选。
+- 文档、开发规则、产品技能与视觉变更：核对契约归属、调用入口或设计输入；产品 Agent 技能按行为目标跑合成样例或有界真实样本记录。
+- 仅在低层验证不足且得到用户明确同意时，通过 `npm run dev` 执行端到端 UI 真机测试。
 
-## 🧪 平台与运行环境验证
+## 🧪 真实环境与发行包验收
 
-### GUI、宿主与文件清理
+### 真实 Electron 宿主与功能边界
 
-GUI、preload、native 或 Backend Runtime worker 变化时，先运行相关目标测试。
+下列变化不能仅靠普通 Node 单测证明，须运行对应真实 Electron 集成测试或专用验证：
 
-- 应用代理变化：运行 [app-proxy.integration.test.ts](../src/native/app-proxy.integration.test.ts)。它用真实 Electron 与本地代理验证 Chromium 和 Undici 的路由及传输。
-- 语言资源或启动语言变化：运行 [app-locale.integration.test.ts](../src/native/app-locale.integration.test.ts) 的真实 Electron 测试。
-- 共享资源或生命周期变化：运行 `BackendResources` 与 `GuiBackendBootstrap` 的真实集成测试。
-- 文件删除或清理变化：运行 `src/native/native-fs.integration.test.ts` 与调用者测试。前者在 Windows 用真实 Electron 验证只读文件与目录删除。
-- 用户文件语义变化：运行 `src/native/native-fs.integration.test.ts`。它在 Electron 主进程、后端线程与 `ELECTRON_RUN_AS_NODE` 中验证 ASAR 档案按普通文件处理。普通 Node 测试不识别 ASAR。
-- 加载、资源定位或跨进程启动契约变化：低层测试不足时，追加对应真实 Electron 集成或 smoke 验证。
-
-仅在低层验证不足且用户明确同意时，通过 `npm run dev` 执行端到端 UI 真机测试。
-
-### Agent 工作区与图片
-
-工作区或共享执行运行时变化时，运行 `workspace/`、`tools/` 及受影响的 Backend Runtime / main 测试。
-
-- 数据包契约或容器变化运行对应的共享契约、容器和格式测试。
-- 部署或公开导出变化追加工作区 `bootstrap.integration.test.ts`。
-
-加载、子进程、代理或流读取涉及真实环境时，从 [bootstrap.integration.test.ts](../src/backend/agent/workspace/runtime/bootstrap.integration.test.ts) 选择受影响用例。它在仓库外通过生产构建和真实 Electron 验证执行环境。
-
-上传、图片与宿主协议按影响选择：
-
-- 上传行为：存储、消息准备和草稿测试。
-- 工作区图片输出：工作区输出相关测试。
-- 字节传输与关闭：真实 Gateway / Bootstrap 验证。
-- 编解码或 IPC：`src/native/agent-image-host.integration.test.ts` 与工作区 bootstrap 集成测试。
-
-发行包入口或资源定位见 [发行包运行验证](#发行包运行验证)。
-
-#### 漫画图片
-
-- 工程契约变化运行 `file/image/{image-package,image-format}.test.ts`、工程内容与原稿测试。译文快照变化追加生成服务测试。
-- 绘字变化运行 `shared/image-text.test.ts` 与真实 Electron 测试 `native/image-text-host.integration.test.ts`。通过 `LINGUAGACHA_IMAGE_TEXT_QA_DIR` 保存字层。协议与取消变化运行 Backend Runtime 与工作区 bootstrap 的对应测试。
-
-共享 OCR 前后处理变化时，用两个技能的代表性输入分别验收形状、阈值与识别结果。
-
-图片技能变更时，在独立工作目录使用代表性漫画，按变化核对扫描、消字、译图和整页 QA。涉及容量时记录吞吐、区域结果与峰值资源。
-
-#### 媒体推理
-
-npm、uv 默认包源变化运行 `package-source.test.ts`、`uv/index.test.ts`、工作区 `service.test.ts`，以及集成测试 `npm/index.integration.test.ts` 和工作区 `bootstrap.integration.test.ts`。它们使用替身判定和关闭的代理端口，不访问地区接口。
-
-模型目录注入、公开租约或回收机制变化时，运行 `workspace/runtime/bootstrap.integration.test.ts` 和 `execution/resource-leases.test.ts`。
-
-媒体技能在仓库外选取短音视频样本，核对设备回退、识别结果和取消后续跑。可视化单独准备 FFmpeg 与 Python 依赖，检查字幕、成片及失败时保留旧输出。长音频涉及容量变化时，记录实际耗时、峰值内存和临时空间，并完整解码成片。
-
-界面、PDF 与字幕烧录共用 `public/fonts/` 中的 TTF 字体。更新字体资源后，验证字体加载及中日韩、拉丁文、等宽文字和 emoji 显示。
-
-### 原生游戏
-
-格式目录位于 `src/backend/file/`，按变化选择测试：
-
-|变化|测试|
-|---|---|
-|格式、来源发现或默认排除|对应的 `rpgmaker-mv-mz/`、`rpgmaker-rgss/`、`wolfrpg/`、`godot/`、`renpy/` 或 `tyrano/` 测试，以及 `project-content-service.test.ts`|
-|引擎登记表与共享容器|各原生格式的测试、来源发现、校对缓存、Agent 工作区原稿，以及 `shared/game/` 下的对应测试|
-|文件身份与迁移|数据库迁移、工程打开迁移、解析流水线和译文生成测试|
-|文本规则计算|`text-rule-type.test.ts`、翻译译前流程和校对评估|
-|来源或失败边界|`source-discovery.test.ts`、解析流水线、新建与追加导入测试|
-|准备、归档与游戏资产输出提交|对应引擎的准备或导出测试，以及 [目录事务](../src/backend/file/shared/game/directory.test.ts)、`shared/` 下受影响的协议与 IO 测试|
-|准备线程|`shared/game/prepare-worker.integration.test.ts`，它使用正式构建入口验证退出与句柄释放|
-|字体工具与引擎字体能力|`game-font-service.test.ts`、`shared/game/font-replace.test.ts`、`shared/game/engines.test.ts` 和对应引擎的字体测试|
-|取消或关闭顺序|`runtime-operation-gate.test.ts` 与 `gui-backend-bootstrap.test.ts`|
-|脚本解析器或准备 worker 的部署|[发行包运行验证](#发行包运行验证)|
-
-#### 真实样本验收
-
-真实样本使用独立副本与输出目录，WOLF 样本在仓库外验收。外部研究探针和样本不作为构建或自动化测试依赖。
-
-- 对照原稿哈希检查提取、解密、重复导入和失败恢复。
-- RGSS 同时覆盖保留与移除散装数据的情况。定位变化后从原稿重建条目，再验证译文生成。
-- WOLF 核对解包哈希、原稿字节和独立 LZ4 解码。游戏运行覆盖中文、选项分支、数据库显示及保留主标题时的存档身份。
-- Godot 核对外置与内嵌 PCK 展开、PE 修正、启动 PCK 移除和重复导入，再将产品导出的译文拷回启动。运行时验收覆盖语言表 `fallback`、控件中文、脚本加载、系统字体回退、补丁副作用和资源目录枚举。禁用 `--path` 的样本从副本游戏目录直接启动。
-- Godot 字体工具按换字体与拷回译文的两种先后顺序验收，启动后核对资产字体控件与未指定字体的控件都取得所选字体。
-- Ren’Py 准备变化使用 `input/renpy_01` 至 `input/renpy_04` 的独立副本与隔离存档，通过 `prepare_game_source` 验证准备和重复准备。记录版本与启动日志，保留 6.x 启动证据。核对 `renpy_03` 场景笔记的原字节和 `renpy_04` 业务对象加载。验收探针只加入副本，每个样本独立记录失败归因。
-- Ren’Py 字体与译文变化通过对应格式和字体测试验证产物、覆盖顺序、重导入排除。涉及引擎执行语义时，在对应版本的隔离游戏中核对文本、字体、语言切换和断行。
-- Ren’Py 引擎兼容性由真实游戏验收，另查 `lock.txt` 与只读目录中的生成资源首次编译。文本保护变化运行 `renpy-boundaries.test.ts` 与 `text-preserve-rules.test.ts`。
-- TyranoScript 解析变化用游戏自带 `kag.parser.js` 对照扫描结果。通过产品入口验证导入、导出和拷回重导入。准备覆盖散装与 `app.asar` 两种布局。启动后核对正文、选项、姓名框和字体工具覆盖的文字控件。
-- 协议测试与游戏启动分别验收。Windows 启动须确认所选入口读取外部数据和明文素材。
-
-交付时注明未验证的布局、游戏流程和宿主平台。
-
-### PDF
-
-旧工程兼容变化运行 [静态封存测试](../src/backend/migration/project/legacy-pdf-to-generic-migration.test.ts)。PDF 技能脚本变化通过工作区验证新包的提取与写回，以及旧包的译稿继承。
-
-[pdf-host.integration.test.ts](../src/native/pdf-host.integration.test.ts) 验证真实 Electron 打印与取消。集成测试入口自动准备工作区与共享字体：
-
-```powershell
-npm test -- --project integration src/native/pdf-host.integration.test.ts
-```
-
-- `LINGUAGACHA_PDF_QA_DIR` 指定视觉检查产物目录。
-- 发行包打印资源见 [发行包运行验证](#发行包运行验证)。
-
-### 热更新与 Windows 工具
-
-renderer 热更新或运行态刷新变化时，运行 `npm run dev`。保存文案和 React 组件后检查内容更新与交互状态保留，保存共享运行态模块后检查整页重载与状态重建。
-
-Windows 启动器或更新器变化时，在对应的 `cli` 或 `berserker` Go module 中执行 `go test ./...`。更新器进程测试须在 Windows 执行。
-
-## 📦 构建与发布产物
-
-构建、Vite、electron-builder、`afterPack` 或发布资产变化时，运行 `npm run build`。
-
-- 统一资源入口：`node buildtools/resources/build.mjs [输出根目录] [--development]`。发行资源默认生成到 `build/resources/`。`--development` 默认生成到 `build/dev/resources/`。自定义输出放在仓库外。
-- 开发和仓库外集成测试使用 `--development` 准备宿主原生工具与解析器平台绑定。发行构建由 `afterPack` 部署目标架构的原生工具与解析器平台绑定。
-- 资源规则和构建边界通过上述资源入口与 `npm run build` 验证，并检查下列产物与消费入口。
-
-按影响范围检查产物：
-
-- 使用 `npm exec -- asar list <app.asar 路径>` 检查应用入口、前端资源及文件范围。用户数据、项目源码和原始应用依赖树应排除。
-- Electron 语言资源与 `LOCALES` 一致。
-- `resources/` 顶层由 `app.asar`、`builtin/`、`fonts/`、`bin/`、`backend-parsers/`、`agent-npm-cli/`、`agent-runtime/` 组成，不存在发行 `workspace/`。
-- `bin/` 直接平铺目标平台工具；`backend-parsers/` 只含 Backend/CLI 动态解析器；`agent-runtime/` 只含一次 Vite 构建生成的入口、平铺共享 chunk 与公开 `@lg/*`。
-- `agent-npm-cli/` 部署锁定版本 npm 的运行时文件；用户 Node 工程首次使用时直接初始化。`app.asar` 不含 `builtin/` 和字体。
-- `runAsNode` fuse 保持开启，供工作区启动 Electron Node 子进程。
-- Windows 启动器和更新器完成对应 Go module 的测试与构建。
-
-Ren’Py 解析测试自动准备所需资源。发行解析资源使用下方 `prepare-worker.integration.test.ts` 入口验证。
-
-根安装使用 `npm ci`，保证依赖来源可复现。
-
-npm 直接依赖优先使用兼容的最新版本和 `^` 范围，Pi 同仓库包按同一精确版本升级。Electron 宿主须提供工作区使用的 Node 26 API。升级公式依赖时，在受影响的前端或 PDF 工作区确认 KaTeX 样式与 `@streamdown/math` 实际使用的渲染器同版，并用含行内和块级公式的样本验证输出。
-
-安装时保留 optional dependencies，`tsrs` 需要其中与构建宿主匹配的原生包。选择原生包依据宿主 Node 架构，与 Electron 的打包目标架构无关。
-
-`afterPack` 中的测试、构建或复制失败都会终止打包。
-
-部署相关测试按变化选择：
-
-|变化|验证入口|
-|---|---|
-|Agent 资源部署|统一资源入口，以及 [npm SDK](../src/backend/agent/npm/index.integration.test.ts) 与 [bootstrap](../src/backend/agent/workspace/runtime/bootstrap.integration.test.ts) 的仓库外集成测试|
-|应用入口与合并后的 SDK|[index.integration.test.ts](../src/index.integration.test.ts) 的仓库外 ASAR 集成测试|
-|部署后的工作区执行|仓库外 Electron bootstrap 集成测试|
-
-Pi Durable 升级涉及工程对话存储时，先备份 `.lg`。回退到旧版应用时使用升级前的备份。
-
-- `1.5 → 1.6` 将 `pi.tool` 和 `pi.generation` 分别升级到 v4、v3。
-- `1.7 → 1.8` 将对话存储迁移到 SQLite schema v3。发布时递增 `version.txt`，让旧版应用先提示工程版本。
-- `1.8 → 1.9` 将 `pi.live` 升级到 v4。
+|变化领域|必跑集成 / 专项测试|补充说明|
+|---|---|---|
+|应用代理|`src/native/app-proxy.integration.test.ts`|验证 Chromium 与 Undici 真实代理路由|
+|启动语言 / 语言包|`src/native/app-locale.integration.test.ts`|验证 Electron 启动语言选取|
+|宿主窗口 / 发行资源|`src/gui/shell/desktop-window-host.integration.test.ts`、`src/native/app-resources.integration.test.ts`|验证 Electron 窗口生命周期与只读资源快照|
+|文件清理 / ASAR 普通文件语义|`src/native/native-fs.integration.test.ts`|普通 Node 不识别 ASAR；Windows 测只读删除|
+|工作区部署 / SDK / uv / 代理|`src/backend/agent/workspace/runtime/bootstrap.integration.test.ts`|仓库外生产构建验证；Python 首次需联网缓存解释器|
+|Agent 编解码与绘字|`src/native/agent-image-host.integration.test.ts`、`src/native/image-text-host.integration.test.ts`|`LINGUAGACHA_IMAGE_TEXT_QA_DIR` 输出字层供视觉核对|
+|PDF 打印宿主|`src/native/pdf-host.integration.test.ts`|`LINGUAGACHA_PDF_QA_DIR` 输出视觉检查产物；旧工程跑 `legacy-pdf-to-generic-migration.test.ts`|
+|共享字体 `public/fonts/`|`app-resources.integration.test.ts`、`pdf-host.integration.test.ts`|另核对中日韩、拉丁文、等宽与 emoji 显示|
+|游戏准备线程|`src/backend/file/shared/game/prepare-worker.integration.test.ts`|正式构建入口验证退出与句柄释放|
+|renderer 热更新 / 状态刷新|`npm run dev` 手动验证|改文案/组件保交互状态，改共享运行态整页重载|
+|Windows CLI 启动器 / 更新器|在 `buildtools/builder/cli/` 或 `berserker/` 跑 `go test ./...`|更新器进程测试须在 Windows 执行|
 
 ### 发行包运行验证
 
-先执行 `npm run build`，再用环境变量把真实 Electron 集成测试指向发行产物：
+构建、Vite、electron-builder、`afterPack` 或部署资源变化时执行 `npm run build`，并用环境变量将真实集成测试指向发行产物：
 
-|变量|指向|使用的测试|
+|环境变量|指向目标|适用测试|
 |---|---|---|
 |`LINGUAGACHA_TEST_RESOURCES`|发行包 `resources` 目录|全部需要发行资源的集成测试|
-|`LINGUAGACHA_TEST_ELECTRON`|发行包可执行文件|`bootstrap.integration.test.ts`、`javascript.integration.test.ts`、`ruby.integration.test.ts`、`prepare-worker.integration.test.ts`|
-|`LINGUAGACHA_TEST_GAME_WORKER`|发行 ASAR 内的 `build/dist-electron/game-prepare-worker-entry.js`|`prepare-worker.integration.test.ts`|
+|`LINGUAGACHA_TEST_ELECTRON`|发行包可执行文件|`bootstrap`、`javascript`、`ruby`、`prepare-worker` 集成测试|
+|`LINGUAGACHA_TEST_GAME_WORKER`|发行 ASAR 内 `build/dist-electron/game-prepare-worker-entry.js`|`prepare-worker.integration.test.ts`|
 
-- `pdf-host.integration.test.ts` 可只设置发行资源目录，使用默认开发 Electron。
-- 资源部署或字体路径变化时，按上表指向发行包运行 `app-resources.integration.test.ts` 与 `pdf-host.integration.test.ts`。两者分别验证界面与 PDF 加载同一份字体。
-- 脚本解析器部署还须核对 `backend-parsers/` 中的 `oxc-parser` 平台绑定与 `@ruby/prism` WASM，以及 `web-tree-sitter` 和 `tree-sitter-python/tree-sitter-python.wasm`。Python 语法包的原生 addon 不部署。
+产物人工核对要点（自动化测试不完全覆盖的部分）：
+
+- 用 `npm exec -- asar list <app.asar 路径>` 确认不含 `userdata/`、`builtin/`、字体、源码与原始应用依赖树。
+- `resources/` 顶层不含发行 `workspace/`；`backend-parsers/` 仅含 `oxc-parser` 平台绑定、`@ruby/prism` WASM、`web-tree-sitter` 与 `tree-sitter-python.wasm`（**不部署** Python 语法包原生 addon）。
+- 应用入口与合并后 SDK 变化跑 `src/index.integration.test.ts`（仓库外 ASAR）与 `src/backend/agent/npm/index.integration.test.ts`。
 
 ### Agent 共享执行环境
 
-- 环境准备、执行时限与错误回执：`npm test -- src/backend/agent/execution src/backend/agent/node`。
-- npm SDK 与模型声明：`npm test -- src/backend/agent/npm`。
-- uv SDK 与模型声明：`npm test -- src/backend/agent/uv src/backend/agent/workspace/runtime/command.test.ts`。
-- SDK 加载、原生 IPC 与 uv 发布链：`npm test -- src/backend/agent/workspace/runtime/bootstrap.integration.test.ts`。Python 验收自动准备并缓存解释器，首次运行需要联网。用例验证本地 wheel、环境搬移和后代进程取消。
-- 默认代理与连接关闭：`npm test -- src/native/local-proxy.test.ts`。
-- 进程监管器 `supervisor`：在 `buildtools/builder/supervisor/` 执行 `go test ./...`，Windows 覆盖租约、正常退出后的后代回收和保留旧 Job 句柄的接管。
-- Windows Node 启动器：在 `buildtools/builder/node/` 执行 `go test ./...`，验证 Unicode、空参数、stdio 和退出码。
-- 构建变化执行 `npm run build`，再设置上表的发行可执行文件与资源目录，运行 `npm/index.integration.test.ts` 和 `bootstrap.integration.test.ts`。检查 npm 运行文件、共享 Node 工程初始化及目标架构的辅助程序。
-- 升级 `uv` 时同步更新各平台官方 GitHub Release 的 SHA-256 摘要，部署通过资源构建与上述 uv 集成测试验证；发行 `bin/uv[.exe] --version` 应与 `bundledTools.uv` 一致，Windows 发行验收运行上述工作区集成测试。
-- macOS/Linux 须在对应平台验收共享锁描述符、进程组启动门、正常收尾、停止及监管程序退出。跨平台编译只能证明代码可构建，不能替代平台生命周期实测。
+- 进程监管器与 Windows Node 启动器：分别在 `buildtools/builder/supervisor/`、`buildtools/builder/node/` 执行 `go test ./...`（Windows 覆盖 Job 接管、Unicode/空参数与退出码）。
+- **跨平台实测边界**：macOS / Linux 的共享锁描述符、进程组启动门、正常收尾与监管退出须在对应真机平台验收，跨平台编译不可替代生命周期实测。
+
+### 真实样本验收（自动化测试之外）
+
+真实样本均在独立副本与隔离输出目录执行（WOLF 与媒体样本在仓库外），外部样本不作为自动化测试依赖；交付时注明未验证的布局、流程与平台。
+
+- **原生游戏共性**：对照原稿哈希检提取/解密/重复导入/失败恢复；Windows 启动确认所选入口读外部数据与明文素材。
+- **RGSS / WOLF**：RGSS 覆保留与移除散装数据；WOLF 核对解包哈希、原稿字节、独立 LZ4 解码及游戏内中文/选项/保留主标题存档身份。
+- **Godot**：核对外置与内嵌 PCK 展开、PE 修正、启动 PCK 移除，拷回译文启动验 `fallback`、控件中文、系统字体回退、补丁副作用与目录枚举；字体工具验与拷回译文的两种先后顺序；禁用 `--path` 样本从副本目录直启。
+- **Ren’Py**：用 `input/renpy_01`–`04` 副本经 `prepare_game_source` 验准备与重准备（留 6.x 启动证据，核对 `renpy_03` 场景笔记原字节、`renpy_04` 业务对象）；另查 `lock.txt`、只读目录首次编译及隔离游戏语言切换/断行。
+- **TyranoScript**：用自带 `kag.parser.js` 对照扫描，覆散装与 `app.asar` 布局，启动核对正文、选项、姓名框与字体覆盖。
+- **图片与媒体技能**：图片在独立目录用代表性漫画验扫描、消字、译图与整页 QA（共享 OCR 变更同时验双技能）；媒体在仓库外用短音视频验设备回退、识别、取消续跑、字幕/成片渲染及失败保留旧输出；涉及容量记录吞吐、峰值内存与临时空间。

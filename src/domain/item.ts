@@ -17,8 +17,8 @@ const ITEM_NAME_SCHEMA = Type.Union([Type.String(), Type.Null()]);
 const ITEM_BUSINESS_SCHEMA = Type.Object({
   src: Type.String(), // 正文原文。
   dst: Type.String(), // 正文译文，空字符串在生成时结合状态和格式处理。
-  name_src: ITEM_NAME_SCHEMA, // 角色姓名原文。
-  name_dst: ITEM_NAME_SCHEMA, // 角色姓名译文。
+  name_src: ITEM_NAME_SCHEMA, // 仅承载参与翻译的当前姓名原文，格式附加信息留在源资产。
+  name_dst: ITEM_NAME_SCHEMA, // 仅承载参与翻译的当前姓名译文，避免格式结构进入翻译、校对与继承。
   extra_field: JSON_VALUE_SCHEMA, // 随条目持久化的格式私有扩展数据。
   tag: Type.String(), // 格式标签或资产内部定位信息。
   file_type: Type.Enum(ITEM_FILE_TYPES), // 解析来源格式，决定导出处理器。

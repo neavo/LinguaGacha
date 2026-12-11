@@ -50,7 +50,7 @@ LinguaGacha 将多种文本格式的导入与导出、AI 翻译、术语一致�
 
 - [`README.md`](README.md) 与 [`README_EN.md`](README_EN.md) 提供产品说明、支持场景、基本流程、格式列表和发布截图链接。
 - [`src/frontend/pages/workbench-page/components/workbench-command-bar.tsx`](src/frontend/pages/workbench-page/components/workbench-command-bar.tsx) 与 [`src/shared/i18n/resources/zh-CN/workbench-page.ts`](src/shared/i18n/resources/zh-CN/workbench-page.ts) 提供批量任务操作和经典分析迁移提示的当前证据。
-- [`docs/AGENT_RUNTIME.md`](docs/AGENT_RUNTIME.md) 与 [`src/frontend/pages/agent-page/`](src/frontend/pages/agent-page/) 提供 Agent 会话、工程写入、技能、上下文压缩、附件与队列的实现边界；[`docs/BACKEND.md`](docs/BACKEND.md)、[`docs/CLI.md`](docs/CLI.md) 分别记录工程存储与命令行契约。
+- [`docs/BACKEND.md`](docs/BACKEND.md) 与 [`src/frontend/pages/agent-page/`](src/frontend/pages/agent-page/) 提供工程存储、Agent 会话/工程写入/技能/上下文压缩/队列与命令行契约的实现边界。
 - `src/frontend/pages/`、`src/frontend/features/` 与 `src/frontend/widgets/` 提供当前桌面界面的页面、工作台、Agent、设置、模型、术语、文本保护、文本替换和校对实现。
 - `src/backend/`、`src/domain/`、`src/cli/` 与 `src/gui/` 提供任务、项目、规则、CLI 和 Electron 宿主能力的实现与测试。
 - 发布说明、README 中的性能或格式覆盖表述属于待持续核验的外部证据，不在本记录中扩展为新的产品承诺。
