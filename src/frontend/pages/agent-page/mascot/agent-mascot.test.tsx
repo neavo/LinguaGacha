@@ -14,7 +14,7 @@ import { AgentMascot } from "./agent-mascot";
 import {
   MASCOT_ROUTINE_PROFILES,
   MASCOT_TIMING,
-  reset_session_mascot_tips_for_tests,
+  reset_mascot_session_for_tests,
 } from "./lingua-mascot-state";
 
 const APPEARANCE: AppearanceContextValue = {
@@ -56,7 +56,7 @@ describe("AgentMascot", () => {
   let root: Root;
 
   beforeEach(() => {
-    reset_session_mascot_tips_for_tests();
+    reset_mascot_session_for_tests();
     container = document.body.appendChild(document.createElement("div"));
     root = createRoot(container);
   });
@@ -66,7 +66,7 @@ describe("AgentMascot", () => {
     container.remove();
     vi.useRealTimers();
     vi.restoreAllMocks();
-    reset_session_mascot_tips_for_tests();
+    reset_mascot_session_for_tests();
     window.localStorage.clear();
   });
 
@@ -74,12 +74,15 @@ describe("AgentMascot", () => {
   function render_mascot(
     overrides: Partial<ComponentProps<typeof AgentMascot>> = {},
     target_root = root,
+    batch_kind: string | null = null,
   ): void {
     act(() =>
       target_root.render(
         <LocaleProvider locale="zh-CN">
           <AppearanceContext.Provider value={APPEARANCE}>
-            <BatchTaskSessionContext.Provider value={{ metrics: { kind: null } } as BatchTask}>
+            <BatchTaskSessionContext.Provider
+              value={{ metrics: { kind: batch_kind } } as BatchTask}
+            >
               <AgentMascot {...BASE_PROPS} {...overrides} />
             </BatchTaskSessionContext.Provider>
           </AppearanceContext.Provider>
@@ -217,6 +220,101 @@ describe("AgentMascot", () => {
     expect(container.querySelector(".agent-mascot-bubble--action")).toBeNull();
   });
 
+  it("多工程卸载重挂同步漫步与悬空位置、情绪、小 Tip 剩余时长与工作动作，且切空闲不误触庆祝", () => {
+    vi.useFakeTimers();
+    vi.spyOn(Math, "random").mockReturnValue(0.2);
+    const orig_rect = HTMLElement.prototype.getBoundingClientRect;
+    HTMLElement.prototype.getBoundingClientRect = function (): DOMRect {
+      if (this.classList.contains("agent-mascot-rail")) return new DOMRect(12, 420, 456, 0);
+      if (this.classList.contains("agent-page")) return new DOMRect(0, 0, 500, 600);
+      return orig_rect.call(this);
+    };
+
+    try {
+      const search_tip = { search_model: true, media_model: false };
+      render_mascot({ tip_context: search_tip });
+      const first_mascot = container.querySelector<HTMLDivElement>(".agent-mascot")!;
+      const initial_left = Number.parseInt(first_mascot.style.left, 10);
+
+      // 自主漫步一段距离（不写 localStorage），随后触发小 Tip 并进入工作态
+      act(() => {
+        vi.advanceTimersByTime(MASCOT_TIMING.IDLE_ROUTINE_START_MS + 1_500);
+      });
+      const strolled_left = Number.parseInt(first_mascot.style.left, 10);
+      expect(strolled_left).not.toBe(initial_left);
+      expect(window.localStorage.getItem("lg-agent-mascot-x-ratio")).toBeNull();
+
+      render_mascot({ tip_context: search_tip, agent_running: true, chat_running: true });
+      const first_action = first_mascot.dataset.workAction;
+      expect(first_action).toBeTruthy();
+      expect(container.querySelector(".agent-mascot-bubble--tip")).not.toBeNull();
+
+      // 工作期短暂摸头开心结束回到工作态后，仍延续原工作动作而非清空重置
+      act(() => {
+        pointer(first_mascot, "pointerdown");
+        pointer(first_mascot, "pointerup");
+      });
+      expect(first_mascot.dataset.pose).toBe("happy");
+      act(() => {
+        vi.advanceTimersByTime(4_000);
+      });
+      expect(first_mascot.dataset.pose).toBe("working");
+      expect(first_mascot.dataset.workAction).toBe(first_action);
+      const before_switch_left = Number.parseInt(first_mascot.style.left, 10);
+      expect(before_switch_left).not.toBe(initial_left);
+
+      // 模拟切换到另一正在运行批量任务的工程：卸载重挂后位置、工作动作与 Tip 剩余倒计时无缝同步
+      act(() => root.render(null));
+      render_mascot({ tip_context: search_tip, agent_running: false }, root, "translate");
+      const second_mascot = container.querySelector<HTMLDivElement>(".agent-mascot")!;
+      expect(Number.parseInt(second_mascot.style.left, 10)).toBe(before_switch_left);
+      expect(second_mascot.dataset.pose).toBe("working");
+      expect(second_mascot.dataset.workAction).toBe(first_action);
+      expect(container.querySelector(".agent-mascot-bubble--tip")).not.toBeNull();
+
+      // 剩余约 6s 后小 Tip 按续接倒计时自动收起，同时累计工作时长超过首组动作窗口后自动轮换为另一动作
+      act(() => {
+        vi.advanceTimersByTime(6_100);
+      });
+      expect(container.querySelector(".agent-mascot-bubble--tip")).toBeNull();
+      expect(second_mascot.dataset.workAction).toBeTruthy();
+      expect(second_mascot.dataset.workAction).not.toBe(first_action);
+
+      // 模拟从运行中工程切到空闲工程（含已有历史完成轮次）：保持位置，不误触发庆祝
+      const latest_left = Number.parseInt(second_mascot.style.left, 10);
+      act(() => root.render(null));
+      render_mascot({ completed_round_id: "old-round" });
+      const idle_mascot = container.querySelector<HTMLDivElement>(".agent-mascot")!;
+      expect(Number.parseInt(idle_mascot.style.left, 10)).toBe(latest_left);
+      expect(idle_mascot.dataset.pose).toBe("idle");
+      expect(idle_mascot.dataset.workAction).toBeUndefined();
+
+      // 拖拽悬空中途切工程时，卸载兜底把最新横坐标落回会话态，不闪回起飞前位置
+      act(() => {
+        pointer(idle_mascot, "pointerdown", 100, 400);
+        pointer(idle_mascot, "pointermove", 220, 320);
+      });
+      const dragged_left = Number.parseInt(idle_mascot.style.left, 10);
+      expect(dragged_left).not.toBe(latest_left);
+      act(() => root.render(null));
+      render_mascot();
+      const resumed_mascot = container.querySelector<HTMLDivElement>(".agent-mascot")!;
+      expect(Number.parseInt(resumed_mascot.style.left, 10)).toBe(dragged_left);
+
+      // 摸头开心后立即切工程：情绪同步带入新工程
+      act(() => {
+        pointer(resumed_mascot, "pointerdown");
+        pointer(resumed_mascot, "pointerup");
+      });
+      expect(resumed_mascot.dataset.pose).toBe("happy");
+      act(() => root.render(null));
+      render_mascot();
+      expect(container.querySelector<HTMLDivElement>(".agent-mascot")!.dataset.pose).toBe("happy");
+    } finally {
+      HTMLElement.prototype.getBoundingClientRect = orig_rect;
+    }
+  });
+
   it("状态区两级台阶站位与气泡抬升、漫步遇台阶自动跳阶保姿态、台阶消失自然落回、拖拽抛摔与显隐停表", async () => {
     vi.useFakeTimers();
     vi.spyOn(Math, "random").mockReturnValue(0.2);
@@ -271,7 +369,7 @@ describe("AgentMascot", () => {
       });
       expect(mascot.style.transform).toContain("-36px");
 
-      // 队列也移除后自然落回输入框地面 0px；重新在左侧空地挂载，验证漫步遇前方状态条自动跳阶。
+      // 队列也移除后自然落回输入框地面 0px；开启新会话从左侧空地挂载，验证漫步遇前方状态条自动跳阶。
       await act(async () => {
         queue_el.remove();
       });
@@ -280,6 +378,7 @@ describe("AgentMascot", () => {
       });
       expect(mascot.style.transform).toBe("");
 
+      reset_mascot_session_for_tests();
       window.localStorage.setItem("lg-agent-mascot-x-ratio", "0.1");
       act(() => page_root.render(null));
       status_zone.append(doing_el);
