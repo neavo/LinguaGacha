@@ -113,7 +113,7 @@ describe("AgentChatStore", () => {
       .mockResolvedValueOnce(
         snapshot({
           revision: 3,
-          context: { tokens: 300, compactable: true, limits: null },
+          context: { tokens: 300, compactable: true },
         }),
       )
       .mockResolvedValueOnce(
@@ -145,17 +145,17 @@ describe("AgentChatStore", () => {
     stream.change({
       type: "context",
       revision: 1,
-      context: { tokens: 100, compactable: false, limits: null },
+      context: { tokens: 100, compactable: false },
     });
     expect(store.get_controls().context.tokens).toBeNull();
     stream.change({
       type: "context",
       revision: 3,
-      context: { tokens: 999, compactable: true, limits: null },
+      context: { tokens: 999, compactable: true },
     });
     await vi.waitFor(() => expect(api.api_get).toHaveBeenCalledTimes(2));
     await vi.waitFor(() => expect(store.get_controls().transport).toBe("ready"));
-    expect(store.get_controls().context).toEqual({ tokens: 300, compactable: true, limits: null });
+    expect(store.get_controls().context).toEqual({ tokens: 300, compactable: true });
 
     // 损坏帧触发自愈，断线后重连再次拉取权威快照。
     stream.emit_raw(AGENT_CHAT_EVENT_TOPIC, "{");
@@ -414,7 +414,7 @@ describe("AgentChatStore", () => {
     const bad_ack = Promise.withResolvers<unknown>();
     api.api_fetch.mockReturnValueOnce(bad_ack.promise);
     const broken = store.actions.send({ text: "异常" });
-    stream.change({ type: "context", context: { tokens: 200, compactable: true, limits: null } });
+    stream.change({ type: "context", context: { tokens: 200, compactable: true } });
     bad_ack.resolve({ state: "running" });
     await expect(broken).rejects.toBeInstanceOf(TypeError);
     expect(store.get_controls().context.tokens).toBe(200);
@@ -582,7 +582,7 @@ function snapshot(overrides: Partial<AgentChatSnapshot> = {}): AgentChatSnapshot
     skills: [],
     inputQueue: { paused: false, canSendNow: false, items: [] },
     doing: null,
-    context: { tokens: null, compactable: false, limits: null },
+    context: { tokens: null, compactable: false },
     usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
     tokenSpeed: null,
     runOutput: null,

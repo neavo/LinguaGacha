@@ -1,4 +1,4 @@
-import type { Model, Api, Message } from "@earendil-works/pi-ai";
+import type { Message } from "@earendil-works/pi-ai";
 import {
   calculateContextTokens,
   estimateMessageTokens,
@@ -24,14 +24,7 @@ type EntryEdit = NonNullable<EntryRecord["edits"]>[number]; // 单条上下文�
 type MeasuredPoint = Readonly<{ entry_index: number; message_index: number; tokens: number }>; // 最新有效计量响应在活跃贡献中的定位
 
 /** 按 SDK `deriveRange` 规则从有序可见条目直接推导活跃上下文，避免每次提交重扫存储。 */
-export function read_agent_chat_context(
-  records: readonly EntryRecord[],
-  model: Model<Api> | null,
-): AgentContextSnapshot {
-  const limits =
-    model === null
-      ? null
-      : { context_window: model.contextWindow, max_output_tokens: model.maxTokens };
+export function read_agent_chat_context(records: readonly EntryRecord[]): AgentContextSnapshot {
   const head = records.findLast((entry) => entry.head !== undefined);
   const range = head === undefined ? records : records.filter((entry) => entry.id >= head.head!);
   // 范围内全部编辑均生效（含被裁剪的旧头标记），同目标以后写为准。
@@ -61,13 +54,12 @@ export function read_agent_chat_context(
     }
   }
   // 尚无模型上下文消息时保持 `tokens: null`，避免空对话仅因打开存储就触发上下文快照变化。
-  if (!has_messages) return { tokens: null, compactable: false, limits };
+  if (!has_messages) return { tokens: null, compactable: false };
   // 压缩标记位于首位，只有 ID 更大的新条目才允许再次压缩。
   const beyond_head = head === undefined || active.at(-1)!.id > head.id;
   return {
     tokens,
     compactable: beyond_head && estimated > AGENT_KEEP_RECENT_TOKENS,
-    limits,
   };
 }
 

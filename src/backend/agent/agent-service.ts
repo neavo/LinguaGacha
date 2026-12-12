@@ -86,7 +86,7 @@ import { AgentRuntimeLog, type AgentStopReason, type AgentLogStatus } from "./ag
 const AGENT_TOKEN_SPEED_PUBLISH_INTERVAL_MS = 250;
 const AGENT_TOKEN_SPEED_DECIMAL_PLACES = 2;
 const AGENT_WORKSPACE_CONTRACT_PROMPT = format_agent_workspace_contract_prompt();
-const EMPTY_AGENT_CONTEXT = Object.freeze({ tokens: null, compactable: false, limits: null });
+const EMPTY_AGENT_CONTEXT = Object.freeze({ tokens: null, compactable: false });
 const EMPTY_AGENT_USAGE = Object.freeze({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
 
 type AgentServiceOptions = {

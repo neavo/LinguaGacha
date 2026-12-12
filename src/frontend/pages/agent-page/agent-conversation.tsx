@@ -10,6 +10,7 @@ import { useDesktopState } from "@frontend/app/state/use-desktop-state";
 import { FileDropTarget } from "@frontend/widgets/interactions/file-drop-target";
 import { AppContentState } from "@frontend/widgets/app-content-state";
 import { push_error_toast } from "@frontend/app/feedback/desktop-toast";
+import { adjust_model_thinking_level } from "@domain/model";
 import type { AgentApprovalMode } from "@domain/setting";
 import { find_agent_reference_ranges, format_agent_reference } from "@shared/agent-reference";
 import { local_path_to_file_url } from "@shared/agent-workspace-file";
@@ -41,6 +42,7 @@ import {
 import type { ModelSelectionInput } from "@shared/model-selection";
 import {
   AGENT_INPUT_QUEUE_LIMIT,
+  type AgentChatModelBinding,
   type AgentEntry,
   type AgentMessageInput,
   type AgentQueuedInput,
@@ -230,6 +232,26 @@ function useAgentInstructions(options: {
   );
 }
 
+/** 绑定条目失效时回退全局主控，等级失效时按当前能力校正。 */
+function resolve_chat_selection(
+  snapshot: ModelSelectionController["snapshot"],
+  binding: AgentChatModelBinding | null,
+): Pick<ModelSelectionController, "snapshot" | "agent_thinking_level"> {
+  if (binding === null) return { snapshot };
+  const bound = snapshot.models.find((model) => model.id === binding.id);
+  if (!bound) return { snapshot };
+  return {
+    agent_thinking_level: adjust_model_thinking_level(
+      binding.thinkingLevel,
+      bound.available_thinking_levels,
+    ),
+    snapshot: {
+      ...snapshot,
+      model_selection: { ...snapshot.model_selection, agent: bound.id },
+    },
+  };
+}
+
 /** 只警告支持思考且明确关闭思考的模型。 */
 function should_confirm_thinking_off(
   model: ReturnType<typeof read_selected_model>,
@@ -359,7 +381,7 @@ export function AgentConversation({
   const input = useAgentInput();
   const lifecycle = useProjectLifecycle();
   const agent_actions = useAgentChatActions();
-  const model_selection = useModelSelection();
+  const model_selection = useModelSelection(active);
   const approval = useAgentApprovalMode();
   const page_ref = useRef<HTMLDivElement | null>(null);
   const conversation_ref = useRef<HTMLElement | null>(null);
@@ -496,42 +518,17 @@ export function AgentConversation({
     [t],
   );
 
-  // 将对话独立绑定的主控模型与思考等级叠合到页面选模控制器，避免在子组件间钻透状态。
-  const effective_model_selection = useMemo((): ModelSelectionController => {
-    const snapshot = model_selection.snapshot;
-    const bound =
-      controls.model === null
-        ? undefined
-        : snapshot.models.find((item) => item.id === controls.model?.id);
-    const updating = model_selection.updating || chat_model_updating;
-    if (bound === undefined || controls.model === null) {
-      return updating === model_selection.updating
-        ? model_selection
-        : { ...model_selection, updating };
-    }
-    const agent_thinking_level = bound.available_thinking_levels.includes(
-      controls.model.thinkingLevel,
-    )
-      ? controls.model.thinkingLevel
-      : bound.thinking_level; // 绑定等级不在当前能力表时回退模型当前等级
-    return {
-      ...model_selection,
-      updating,
-      agent_thinking_level,
-      snapshot:
-        snapshot.model_selection.agent === bound.id
-          ? snapshot
-          : {
-              ...snapshot,
-              model_selection: { ...snapshot.model_selection, agent: bound.id },
-            },
-    };
-  }, [chat_model_updating, controls.model, model_selection]);
+  const chat_selection = useMemo(
+    () => resolve_chat_selection(model_selection.snapshot, controls.model),
+    [model_selection.snapshot, controls.model],
+  );
+  const effective_model_selection: ModelSelectionController = {
+    ...model_selection,
+    ...chat_selection,
+    updating: model_selection.updating || chat_model_updating,
+  };
   const selected_agent_model = read_selected_model(effective_model_selection, "agent"); // 当前工程实际生效的主控模型
-  const selected_agent_thinking_level =
-    selected_agent_model === null
-      ? null
-      : (effective_model_selection.agent_thinking_level ?? selected_agent_model.thinking_level); // 当前工程实际生效的主控思考等级
+  const selected_agent_thinking_level = selected_agent_model?.thinking_level ?? null;
 
   // 已有对话绑定或切离 Antigravity 主控时，保持全局风险确认状态与当前生效槽位一致。
   useEffect(() => {
@@ -600,19 +597,6 @@ export function AgentConversation({
     void send_message(message);
   };
 
-  /** 计算选模提交后将生效的思考等级；点选当前已选模型且未显式指定等级时沿用当前等级。 */
-  const resolve_next_thinking_level = useCallback(
-    (change: ModelSelectionInput) => {
-      if (change.thinking_level !== undefined) return change.thinking_level;
-      if (change.entry_id === selected_agent_model?.id && selected_agent_thinking_level !== null) {
-        return selected_agent_thinking_level;
-      }
-      return model_selection.snapshot.models.find((item) => item.id === change.entry_id)
-        ?.thinking_level;
-    },
-    [model_selection.snapshot.models, selected_agent_model?.id, selected_agent_thinking_level],
-  );
-
   /** 空对话修改全局默认；已产生对话记录后只修改当前工程自身，不影响全局和其他工程。 */
   const commit_agent_model_selection = useCallback(
     async (change: ModelSelectionInput): Promise<void> => {
@@ -620,14 +604,13 @@ export function AgentConversation({
         await model_selection.select_model({ target: "agent", ...change });
         return;
       }
-      const next_level = resolve_next_thinking_level(change);
+      // 能力校正只影响当前生效等级。重复点选同一模型时，只有显式选择等级才改写绑定。
       if (
-        controls.model !== null &&
-        controls.model.id === change.entry_id &&
-        (next_level === undefined || controls.model.thinkingLevel === next_level)
-      ) {
+        controls.model?.id === change.entry_id &&
+        (change.thinking_level === undefined ||
+          controls.model.thinkingLevel === change.thinking_level)
+      )
         return;
-      }
       set_chat_model_updating(true);
       try {
         await agent_actions.selectModel(change);
@@ -637,19 +620,17 @@ export function AgentConversation({
         set_chat_model_updating(false);
       }
     },
-    [
-      agent_actions,
-      controls.model,
-      conversation_started,
-      model_selection,
-      resolve_next_thinking_level,
-      show_command_error,
-    ],
+    [agent_actions, controls.model, conversation_started, model_selection, show_command_error],
   );
 
   /** 已有对话切到关闭思考前先挂起确认，否则直接保存选择；返回 true 时通知触发入口关闭自身以让出焦点。 */
   const change_agent_model_selection = (change: ModelSelectionInput): boolean => {
-    const next_level = resolve_next_thinking_level(change);
+    const next_level =
+      change.thinking_level ??
+      (change.entry_id === selected_agent_model?.id
+        ? selected_agent_thinking_level
+        : model_selection.snapshot.models.find((item) => item.id === change.entry_id)
+            ?.thinking_level);
     if (
       conversation_started &&
       selected_agent_model !== null &&

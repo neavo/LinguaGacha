@@ -20,7 +20,6 @@ import { AppSettingService } from "../app/app-setting-service";
 import { list_available_models } from "../llm/provider-model-list";
 import type { ChatGPTAuthService } from "../auth/chatgpt-auth-service";
 import {
-  adjust_model_thinking_level,
   resolve_model_capability,
   type ModelProviderCatalogReader,
   type ResolvedModelCapability,
@@ -34,6 +33,7 @@ import {
   DEFAULT_CUSTOM_PROVIDER_ID,
   MODEL_AUTH_CAPABILITIES,
   MODEL_GROUPS,
+  adjust_model_thinking_level,
   build_runtime_model_config,
   create_provider_config,
   create_provider_model_entry,

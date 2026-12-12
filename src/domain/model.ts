@@ -422,6 +422,21 @@ export function normalize_model_selection(value: unknown): ModelSelection {
   };
 }
 
+/** 保留可用等级。原等级失效时优先向下降档，再选最低可用思考等级，避免自动关闭思考。 */
+export function adjust_model_thinking_level(
+  current_level: ModelThinkingLevel,
+  available_levels: readonly ModelThinkingLevel[],
+): ModelThinkingLevel {
+  if (available_levels.includes(current_level)) return current_level;
+  const requested_index = MODEL_THINKING_LEVELS.indexOf(current_level);
+  for (let index = requested_index - 1; index > 0; index -= 1) {
+    const candidate = MODEL_THINKING_LEVELS[index];
+    if (candidate !== undefined && candidate !== "OFF" && available_levels.includes(candidate))
+      return candidate;
+  }
+  return available_levels.find((level) => level !== "DEFAULT" && level !== "OFF") ?? "DEFAULT";
+}
+
 /** 校验共享思考等级，具体模型支持范围由能力解析决定。 */
 export function is_model_thinking_level(value: unknown): value is ModelThinkingLevel {
   return MODEL_THINKING_LEVEL_SET.has(value as ModelThinkingLevel);

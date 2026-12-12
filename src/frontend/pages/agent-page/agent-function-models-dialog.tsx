@@ -13,7 +13,10 @@ import {
   get_usage_empty_label_key,
   MODEL_THINKING_LEVEL_LABEL_KEY,
 } from "@frontend/features/model-selection/model-selection-meta";
-import type { ModelSelectionController } from "@frontend/features/model-selection/use-model-selection";
+import {
+  read_selected_model,
+  type ModelSelectionController,
+} from "@frontend/features/model-selection/use-model-selection";
 import { AppButton } from "@frontend/widgets/app-button";
 import { AppPageDialog } from "@frontend/widgets/app-page-dialog";
 import { SettingsList } from "@frontend/widgets/settings-list/settings-list";
@@ -89,13 +92,8 @@ function FunctionModelMenu(props: {
   const search_model =
     target === "agent_search" ? snapshot.search_models.find((item) => item.id === id) : undefined;
   const llm_model =
-    target === "agent_search" ? undefined : snapshot.models.find((item) => item.id === id);
-  const thinking_level =
-    llm_model === undefined
-      ? undefined
-      : target === "agent"
-        ? (props.controller.agent_thinking_level ?? llm_model.thinking_level)
-        : llm_model.thinking_level; // 仅主控采用对话独立思考等级，子用途维持全局设置
+    target === "agent_search" || id === null ? null : read_selected_model(props.controller, target);
+  const thinking_level = llm_model?.thinking_level;
   const icon = search_model
     ? search_model.icon
     : find_model_provider_icon(snapshot.providers, llm_model?.provider_id);

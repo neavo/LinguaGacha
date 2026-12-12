@@ -10,6 +10,7 @@ import { lazyStream } from "@earendil-works/pi-ai/api/lazy";
 
 import { read_json_string, type JsonRecord } from "../../domain/json";
 import {
+  adjust_model_thinking_level,
   is_model_thinking_level,
   type ModelConfig,
   type ModelProtocol,
@@ -23,7 +24,6 @@ import * as AppErrors from "../../shared/error";
 import { read_model_request_snapshot, type ModelRequestIdentity } from "../llm/llm-request";
 import { apply_request_overrides } from "../llm/llm-payload";
 import {
-  adjust_model_thinking_level,
   resolve_model_capability,
   resolve_pi_thinking_level,
   type ModelProviderCatalogReader,

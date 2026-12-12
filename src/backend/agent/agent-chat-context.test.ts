@@ -1,4 +1,4 @@
-import { fauxAssistantMessage, type Model } from "@earendil-works/pi-ai";
+import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import {
   AssistantEntry,
   CompactionEntry,
@@ -11,19 +11,6 @@ import { expect, it } from "vitest";
 
 import { AGENT_KEEP_RECENT_TOKENS, read_agent_chat_context } from "./agent-chat-context";
 
-const model: Model<"openai-completions"> = {
-  id: "test",
-  name: "test",
-  api: "openai-completions",
-  provider: "test",
-  baseUrl: "http://localhost:0",
-  reasoning: false,
-  input: ["text"],
-  cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-  contextWindow: 288_000,
-  maxTokens: 32_000,
-};
-
 /** 构造递增有序的纯内存 `EntryRecord` 序列，直接测试上下文推导纯函数。 */
 function create_chat() {
   const records: EntryRecord[] = [];
@@ -34,8 +21,7 @@ function create_chat() {
       records.push({ ...entry, id, conversationId: 1 as ConversationId });
       return id;
     },
-    read: (active: Model<"openai-completions"> | null = model) =>
-      read_agent_chat_context(records, active),
+    read: () => read_agent_chat_context(records),
   };
 }
 
@@ -45,14 +31,9 @@ function response(input: number) {
   return result;
 }
 
-it("空白沿用模型容量，编辑与排除终态按前缀影响更新估算且不作废较早前缀", () => {
+it("编辑后重新估算受影响的消息，排除异常终态并保留此前的有效用量", () => {
   const chat = create_chat();
-  expect(chat.read(null)).toEqual({ tokens: null, compactable: false, limits: null });
-  expect(chat.read(model)).toEqual({
-    tokens: null,
-    compactable: false,
-    limits: { context_window: model.contextWindow, max_output_tokens: model.maxTokens },
-  });
+  expect(chat.read()).toEqual({ tokens: null, compactable: false });
 
   const input = chat.append({
     kind: UserEntry.kind,

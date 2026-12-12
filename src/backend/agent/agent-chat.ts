@@ -187,7 +187,7 @@ export class AgentChat {
   public get entries(): AgentEntry[] {
     return this.view.entries;
   }
-  public context: AgentContextSnapshot = { tokens: null, compactable: false, limits: null };
+  public context: AgentContextSnapshot = { tokens: null, compactable: false };
   /** 读取全部分支累计消耗，修订历史仍保留已发生用量。 */
   public get usage(): AgentUsageSnapshot {
     return this.view.usage;
@@ -200,7 +200,7 @@ export class AgentChat {
   private compactionReason: "manual" | "length" = "manual"; // 产品主动压缩补充触发原因，SDK 自动压缩沿用原原因
   private history_boundary = Symbol(); // 工程重开后重新建立本机供应商会话。
   public readonly read_history_boundary = (): symbol => this.history_boundary;
-  private contextDirty = true; // 模型历史或配置变化触发内存上下文重算
+  private contextDirty = true; // 历史条目或活动分支变化后重新计算上下文用量
   private refreshWork: Promise<void> | null = null; // 合并提交后的刷新，命令回执等待同一次处理
   private refreshFailure: unknown; // 投影失败时命令不能用旧修订号确认成功
   private dirty = false; // 提交后仍有投影工作，与内存上下文重算独立
@@ -631,8 +631,6 @@ export class AgentChat {
       BACKGROUND_CONTEXT,
     );
     this.model = model;
-    this.contextDirty = true;
-    this.schedule_refresh();
     await this.flush();
   }
   /** 同一提交记录 SDK 受理与产品事实；事务外才取得可等待的句柄。 */
@@ -1146,7 +1144,7 @@ export class AgentChat {
     if (this.state.activeConversationId === id) this.view.update_live(observation.value);
   }
 
-  /** 合并提交后的刷新工作，仅历史或模型配置变化时触发内存上下文重算。 */
+  /** 合并提交后的视图刷新，复用历史未变化时的上下文用量。 */
   private schedule_refresh(): void {
     this.dirty = true;
     if (
@@ -1173,7 +1171,7 @@ export class AgentChat {
             await this.observe_live(conversation.id);
           this.view.refresh(conversation.id, this.state, this.execution?.controller.signal.aborted);
           if (this.contextDirty) {
-            this.context = read_agent_chat_context(this.view.branch_records(), this.model);
+            this.context = read_agent_chat_context(this.view.branch_records());
             this.contextDirty = false;
           }
           for (const [id, reason] of this.pendingCompactionLogs)

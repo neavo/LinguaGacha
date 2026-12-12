@@ -30,7 +30,7 @@ export type ModelSelectionOption = {
   provider_id: string; // 所属供应商实例 ID（ProviderConfig.id）
   provider_name: string; // 所属供应商显示名（Tooltip 消歧）
   model_id: string; // 主展示文本
-  agent_limits: ModelAgentLimits; // Agent 空会话展示与运行时共用的实际容量
+  agent_limits: ModelAgentLimits; // 下一次模型操作的容量，供空对话和已有对话共用
   thinking_level: ModelThinkingLevel; // 模型当前持久化的全局思考等级
   available_thinking_levels: ModelThinkingLevel[]; // 后端能力解析确认可直接下传的等级
 };

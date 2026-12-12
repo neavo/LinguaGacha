@@ -53,7 +53,7 @@ describe("AgentComposer", () => {
             command={null}
             can_continue_queue={false}
             queue_full={false}
-            context={{ tokens: null, compactable: false, limits: null }}
+            context={{ tokens: null, compactable: false }}
             usage={{ input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }}
             model_selection={{
               snapshot: {
