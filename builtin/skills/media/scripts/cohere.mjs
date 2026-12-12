@@ -14,6 +14,15 @@ const PREEMPHASIS = 0.97; // 一阶预加重系数。
 const LOG_FLOOR = 2 ** -24; // 对数下限，防止零能量取对数溢出。
 const NORM_EPS = 1e-5; // 逐句方差归一化分母平滑项。
 const SUBSAMPLING = 8; // 编码器下采样倍率，每帧对应 80 ms。
+const CTC_HOP_SAMPLES = SUBSAMPLING * HOP_LENGTH; // 单帧 CTC 对应的采样数（1280）。
+const CTC_HOP_SECONDS = CTC_HOP_SAMPLES / SAMPLE_RATE; // 80 ms CTC 帧步长（秒）。
+const ALIGN_WINDOW_SECONDS = 20; // 对齐滑窗上限（秒），与编码器训练及本地分段上限一致。
+const ALIGN_OVERLAP_SECONDS = 1; // 滑窗左右上下文重叠（秒），避免长音频切缝截断发音。
+const ALIGN_BAND_MIN_SECONDS = 12; // 带状走廊最小单边容差（秒），防止漏句时短台词漂移进缺口。
+const ALIGN_BAND_DRIFT_RATIO = 0.25; // 随相对时刻放宽的漂移容差比例，足以覆盖 10% 级纯音频时间压缩。
+const ALIGN_CLUSTER_GAP_SECONDS = 2.5; // 同句内相邻词元间隔超过该值时切簇，取主发声簇防跨静音拉宽。
+const ALIGN_TAIL_SECONDS = 0.6; // 句尾留白上限（秒），与 `speech.mjs` 一致，受下句起点与片段时长截断。
+const ALIGN_BATCH_SIZE = 4; // 对齐滑窗微批大小。
 const EOS_ID = 3; // `<|endoftext|>` 终止符编号。
 const DECODER_LAYERS = 4; // 解码器 Transformer 层数。
 const KV_HEADS = 4; // 解码器自注意力 KV 头数（GQA 8/4）。
@@ -276,6 +285,89 @@ export function load_tokenizers(tokenizer_path, alignment_tokenizer_path) {
   return { prompt_for, decode_pieces, encode_align, blank_id };
 }
 
+/**
+ * CTC Viterbi 强制对齐核心：在给定帧数与可选逐标签帧走廊 `[min_frames, max_frames]` 内，
+ * 搜索单调最优路径并返回每个标签的首末出现帧；路径不可达时返回 `null`。
+ */
+function viterbi_align(
+  ctc_logits,
+  num_frames,
+  vocab_size,
+  labels,
+  blank_id,
+  { split = 1, min_frames, max_frames } = {},
+) {
+  const total_t = num_frames * split; // 上采样后的总时间步数。
+  // 展开为 `2*L+1` 的 blank/label 交替状态；非重复标签允许跳过中间 blank（步长 2）。
+  const num_states = 2 * labels.length + 1;
+  const states = new Int32Array(num_states).fill(blank_id);
+  for (let i = 0; i < labels.length; i++) states[2 * i + 1] = labels[i];
+  const can_skip = new Uint8Array(num_states);
+  for (let s = 2; s < num_states; s++) {
+    if (states[s] !== blank_id && states[s] !== states[s - 2]) can_skip[s] = 1;
+  }
+
+  const NEG_INF = -1e30; // 不可达状态的对数得分下界。
+  let prev = new Float32Array(num_states).fill(NEG_INF);
+  let curr = new Float32Array(num_states);
+  const back = new Uint8Array(total_t * num_states); // 回溯步长表（0/1/2）。
+  prev[0] = ctc_logits[states[0]];
+  if (!min_frames || (0 >= min_frames[0] && 0 <= max_frames[0])) {
+    prev[1] = ctc_logits[states[1]];
+  }
+
+  for (let t = 1; t < total_t; t++) {
+    const frame_off = Math.floor(t / split) * vocab_size;
+    const back_off = t * num_states;
+    for (let s = 0; s < num_states; s++) {
+      // 带状走廊仅限制非 blank 标签的发射帧，blank 状态始终允许停留以吸收静音与漏句。
+      if (min_frames && (s & 1) === 1) {
+        const li = s >> 1;
+        if (t < min_frames[li] || t > max_frames[li]) {
+          curr[s] = NEG_INF;
+          continue;
+        }
+      }
+      let best = prev[s];
+      let step = 0;
+      if (s >= 1 && prev[s - 1] > best) {
+        best = prev[s - 1];
+        step = 1;
+      }
+      if (s >= 2 && can_skip[s] && prev[s - 2] > best) {
+        best = prev[s - 2];
+        step = 2;
+      }
+      curr[s] = best <= NEG_INF / 2 ? NEG_INF : best + ctc_logits[frame_off + states[s]];
+      back[back_off + s] = step;
+    }
+    const tmp = prev;
+    prev = curr;
+    curr = tmp;
+  }
+
+  let state = prev[num_states - 1] > prev[num_states - 2] ? num_states - 1 : num_states - 2;
+  if (prev[state] <= NEG_INF / 2) return null;
+
+  const path = new Int32Array(total_t); // 回溯得到的每帧最优状态序列。
+  for (let t = total_t - 1; t >= 0; t--) {
+    path[t] = state;
+    state -= back[t * num_states + state];
+  }
+
+  const first = new Int32Array(labels.length).fill(-1); // 每个目标标签首次发射帧。
+  const last = new Int32Array(labels.length).fill(-1); // 每个目标标签末次发射帧。
+  for (let t = 0; t < total_t; t++) {
+    const st = path[t];
+    if (st & 1) {
+      const idx = st >> 1;
+      if (first[idx] === -1) first[idx] = t;
+      last[idx] = t;
+    }
+  }
+  return { first, last };
+}
+
 /** 80ms CTC Viterbi 强制对齐，保留标点片段并输出与 `tokens` 等长的相对起点秒数。 */
 function align_pieces(ctc_logits, num_frames, vocab_size, pieces, tokenizers, pad_lead, duration) {
   if (!pieces.length) return { tokens: [], timestamps: [] };
@@ -305,65 +397,16 @@ function align_pieces(ctc_logits, num_frames, vocab_size, pieces, tokenizers, pa
   const split = num_frames >= needed ? 1 : num_frames * 2 >= needed ? 2 : 0;
   if (split === 0) return fallback();
 
-  const total_t = num_frames * split;
-  // 展开为 `2*L+1` 的 blank/label 交替状态；非重复标签允许跳过中间 blank（步长 2）。
-  const num_states = 2 * labels.length + 1;
-  const states = new Int32Array(num_states).fill(tokenizers.blank_id);
-  for (let i = 0; i < labels.length; i++) states[2 * i + 1] = labels[i];
-  const can_skip = new Uint8Array(num_states);
-  for (let s = 2; s < num_states; s++) {
-    if (states[s] !== tokenizers.blank_id && states[s] !== states[s - 2]) can_skip[s] = 1;
-  }
+  const aligned = viterbi_align(ctc_logits, num_frames, vocab_size, labels, tokenizers.blank_id, {
+    split,
+  });
+  if (!aligned) return fallback();
 
-  let prev = new Float32Array(num_states).fill(-1e30);
-  let curr = new Float32Array(num_states);
-  const back = new Uint8Array(total_t * num_states); // 回溯步长表（0/1/2）。
-  prev[0] = ctc_logits[states[0]];
-  if (num_states > 1) prev[1] = ctc_logits[states[1]];
-
-  for (let t = 1; t < total_t; t++) {
-    const frame_off = Math.floor(t / split) * vocab_size;
-    const back_off = t * num_states;
-    for (let s = 0; s < num_states; s++) {
-      let best = prev[s];
-      let step = 0;
-      if (s >= 1 && prev[s - 1] > best) {
-        best = prev[s - 1];
-        step = 1;
-      }
-      if (s >= 2 && can_skip[s] && prev[s - 2] > best) {
-        best = prev[s - 2];
-        step = 2;
-      }
-      curr[s] = best + ctc_logits[frame_off + states[s]];
-      back[back_off + s] = step;
-    }
-    const tmp = prev;
-    prev = curr;
-    curr = tmp;
-  }
-
-  let state = prev[num_states - 1] > prev[num_states - 2] ? num_states - 1 : num_states - 2;
-  const path = new Int32Array(total_t);
-  for (let t = total_t - 1; t >= 0; t--) {
-    path[t] = state;
-    state -= back[t * num_states + state];
-  }
-
-  const label_start = new Int32Array(labels.length).fill(-1);
-  for (let t = 0; t < total_t; t++) {
-    const st = path[t];
-    if (st & 1) {
-      const idx = st >> 1;
-      if (label_start[idx] === -1) label_start[idx] = t;
-    }
-  }
-
-  const hop_sec = (SUBSAMPLING / split) * 0.01; // 帧步长：split=1 时 80 ms，split=2 时 40 ms。
+  const hop_sec = CTC_HOP_SECONDS / split; // 帧步长：split=1 时 80 ms，split=2 时 40 ms。
   const piece_times = new Float64Array(pieces.length).fill(-1);
   let cursor = 0;
   for (let i = 0; i < aligned_indices.length; i++) {
-    const start_frame = label_start[cursor];
+    const start_frame = aligned.first[cursor];
     cursor += counts[i];
     piece_times[aligned_indices[i]] =
       start_frame >= 0 ? clamp(start_frame * hop_sec - pad_lead) : -1;
@@ -377,6 +420,102 @@ function align_pieces(ctc_logits, num_frames, vocab_size, pieces, tokenizers, pa
     timestamps[i] = last_time;
   }
   return { tokens: pieces, timestamps };
+}
+
+/**
+ * 利用整段 80ms CTC logits 对外部对白行执行带状走廊强制对齐，返回更新起止时间的新数组。
+ * 以模型粗时间构造宽松单调走廊，既覆盖纯音频 10% 级漂移，又阻止漏句缺口拉偏边缘短句；
+ * 无法对齐（如帧数不足、空词元或走廊无可行路径）时保留原始相对时间，不破坏原结果。
+ */
+function align_utterance_logits(ctc_logits, num_frames, vocab_size, rows, tokenizers, duration) {
+  if (!rows.length || num_frames === 0) return rows;
+
+  const labels = []; // 全部对白行扁平化后的对齐标签序列。
+  const min_frames = []; // 每个标签允许发射的最早帧界。
+  const max_frames = []; // 每个标签允许发射的最晚帧界。
+  const row_ranges = []; // 每条对白在 `labels` 中的起止下标 `[a, b)`。
+  for (const row of rows) {
+    const ids = tokenizers.encode_align(row.message);
+    const start_idx = labels.length;
+    // 取固定下限与相对时刻比例的较大值，同时覆盖句首短句与长片尾端累计漂移。
+    const margin = Math.max(
+      ALIGN_BAND_MIN_SECONDS,
+      ALIGN_BAND_DRIFT_RATIO * Math.max(row.start, row.end),
+    );
+    const min_t = Math.max(0, Math.floor((row.start - margin) / CTC_HOP_SECONDS));
+    const max_t = Math.min(num_frames - 1, Math.ceil((row.end + margin) / CTC_HOP_SECONDS));
+    for (const id of ids) {
+      labels.push(id);
+      min_frames.push(min_t);
+      max_frames.push(max_t);
+    }
+    row_ranges.push([start_idx, labels.length]);
+  }
+  if (!labels.length) return rows;
+
+  // 走廊上下界强制单调非降，避免相邻粗时间局部倒挂阻断合法路径。
+  for (let i = 1; i < labels.length; i++) {
+    if (min_frames[i] < min_frames[i - 1]) min_frames[i] = min_frames[i - 1];
+  }
+  for (let i = labels.length - 2; i >= 0; i--) {
+    if (max_frames[i] > max_frames[i + 1]) max_frames[i] = max_frames[i + 1];
+  }
+
+  let repeats = 0; // 相邻重复标签数，每对重复标签间至少需 1 帧 blank。
+  for (let i = 1; i < labels.length; i++) if (labels[i] === labels[i - 1]) repeats++;
+  if (num_frames < labels.length + repeats) return rows;
+
+  const aligned = viterbi_align(ctc_logits, num_frames, vocab_size, labels, tokenizers.blank_id, {
+    min_frames,
+    max_frames,
+  });
+  if (!aligned) return rows;
+
+  const round = (value) => Number(value.toFixed(2)); // 相对时间保留两位小数，与 `speech.mjs` 一致。
+  // 按词元跨度切簇，单句跨长静音时仅保留词元最多的主发声簇。
+  const bounds = row_ranges.map(([a, b]) => {
+    if (a >= b) return null;
+    const clusters = [];
+    let current = { a, b: a + 1, count: 1 };
+    for (let k = a + 1; k < b; k++) {
+      if ((aligned.first[k] - aligned.last[k - 1]) * CTC_HOP_SECONDS > ALIGN_CLUSTER_GAP_SECONDS) {
+        clusters.push(current);
+        current = { a: k, b: k + 1, count: 1 };
+      } else {
+        current.b = k + 1;
+        current.count++;
+      }
+    }
+    clusters.push(current);
+    let chosen = clusters[0];
+    for (let i = 1; i < clusters.length; i++) {
+      if (clusters[i].count > chosen.count) chosen = clusters[i];
+    }
+    return {
+      start: aligned.first[chosen.a] * CTC_HOP_SECONDS,
+      last_start: aligned.first[chosen.b - 1] * CTC_HOP_SECONDS,
+      last_end: (aligned.last[chosen.b - 1] + 1) * CTC_HOP_SECONDS,
+    };
+  });
+
+  return rows.map((row, index) => {
+    const bound = bounds[index];
+    if (!bound) return row;
+    let next_start = duration; // 下一已对齐句的起点，限制本句尾留白不侵入下句。
+    for (let j = index + 1; j < bounds.length; j++) {
+      if (bounds[j] !== null) {
+        next_start = bounds[j].start;
+        break;
+      }
+    }
+    const start = round(Math.max(0, Math.min(duration - 0.01, bound.start)));
+    const raw_end = Math.min(
+      next_start,
+      Math.max(bound.last_end, bound.last_start + ALIGN_TAIL_SECONDS),
+    );
+    const end = round(Math.min(duration, Math.max(start + 0.01, raw_end)));
+    return { ...row, start, end };
+  });
 }
 
 /** 取 logits 第 `row_idx` 行的最大下标。 */
@@ -413,7 +552,7 @@ function compact_dim0(ort, tensor, keep_rows) {
   return new ort.Tensor("float32", dst, [next_b, ...dims.slice(1)]);
 }
 
-/** 批量提取 Log-Mel 特征并执行编码器，返回编码输出、交叉注意力偏置与各样本有效帧数。 */
+/** 批量提取 Log-Mel 特征并执行编码器，返回编码输出、编码帧长与各样本有效帧数。 */
 async function encode_batch(ort, encoder, chunks) {
   const batch = chunks.length;
   const feat_list = chunks.map((chunk) => compute_features(chunk));
@@ -441,25 +580,22 @@ async function encode_batch(ort, encoder, chunks) {
 
   const enc_frames = enc.encoder_mask.dims[1];
   const mask_data = enc.encoder_mask.data;
-  const bias_arr = new Float32Array(batch * enc_frames);
   const valid_lens = new Int32Array(batch);
   for (let b = 0; b < batch; b++) {
     let valid = 0;
-    for (let s = 0; s < enc_frames; s++) {
-      const m = mask_data[b * enc_frames + s];
-      bias_arr[b * enc_frames + s] = m ? 0 : -1e4;
-      if (m) valid++;
-    }
+    for (let s = 0; s < enc_frames; s++) if (mask_data[b * enc_frames + s]) valid++;
     valid_lens[b] = valid;
   }
-  const cross_bias = new ort.Tensor("float32", bias_arr, [batch, 1, 1, enc_frames]);
-  return { enc, cross_bias, enc_frames, valid_lens };
+  return { enc, enc_frames, valid_lens };
 }
 
 /** 带动态缩批的贪心自回归解码：任一序列吐出终止符后立即剔除，避免短句陪跑长句。 */
-async function decode_batch(ort, decoder, enc, initial_bias, batch, prompt) {
-  let cross_bias = initial_bias;
-  let bias_owned = false; // 仅缩批后创建的副本由本函数释放，初始偏置归调用方管理。
+async function decode_batch(ort, decoder, enc, batch, prompt) {
+  const enc_frames = enc.encoder_mask.dims[1];
+  const mask_data = enc.encoder_mask.data;
+  const bias_arr = new Float32Array(batch * enc_frames);
+  for (let i = 0; i < bias_arr.length; i++) bias_arr[i] = mask_data[i] ? 0 : -1e4;
+  let cross_bias = new ort.Tensor("float32", bias_arr, [batch, 1, 1, enc_frames]); // 交叉注意力掩码偏置，由本函数全权管理。
   let ck = [enc.ck0, enc.ck1, enc.ck2, enc.ck3];
   let cv = [enc.cv0, enc.cv1, enc.cv2, enc.cv3];
   let ck_owned = false; // 仅缩批后创建的副本由本函数释放，原始交叉缓存归 `enc`。
@@ -550,9 +686,8 @@ async function decode_batch(ort, decoder, enc, initial_bias, batch, prompt) {
         ck_owned = true;
 
         const next_bias = compact_dim0(ort, cross_bias, keep_rows);
-        if (bias_owned) cross_bias.dispose();
+        cross_bias.dispose();
         cross_bias = next_bias;
-        bias_owned = true;
         active_slots = next_active;
       } else {
         pk = next_pk;
@@ -572,7 +707,7 @@ async function decode_batch(ort, decoder, enc, initial_bias, batch, prompt) {
       dispose_tensors(ck);
       dispose_tensors(cv);
     }
-    if (bias_owned) cross_bias.dispose();
+    cross_bias.dispose();
   }
 }
 
@@ -588,16 +723,9 @@ export async function recognize_batch(
   const encoded = await encode_batch(ort, sessions.encoder, chunks);
   if (!encoded) return chunks.map(() => ({ tokens: [], timestamps: [] }));
 
-  const { enc, cross_bias, enc_frames, valid_lens } = encoded;
+  const { enc, enc_frames, valid_lens } = encoded;
   try {
-    const generated = await decode_batch(
-      ort,
-      sessions.decoder,
-      enc,
-      cross_bias,
-      chunks.length,
-      prompt,
-    );
+    const generated = await decode_batch(ort, sessions.decoder, enc, chunks.length, prompt);
     const ctc_data = enc.ctc_logits.data;
     const ctc_vocab = enc.ctc_logits.dims[2];
     const results = Array.from({ length: chunks.length });
@@ -616,7 +744,67 @@ export async function recognize_batch(
     }
     return results;
   } finally {
-    cross_bias.dispose();
     dispose_tensors(Object.values(enc));
   }
+}
+
+/**
+ * 仅运行编码器以 1s 重叠滑窗提取整段 80ms CTC logits，并对外部对白行执行带状走廊强制对齐。
+ * 跳过自回归解码器，兼顾低延迟与跨模型统一的时间轴精度。
+ */
+export async function align_utterances(ort, encoder, tokenizers, pcm, rows, duration) {
+  if (!rows.length || !pcm.length) return rows;
+
+  const pad = ALIGN_OVERLAP_SECONDS * SAMPLE_RATE; // 滑窗单侧重叠采样数。
+  const core = (ALIGN_WINDOW_SECONDS - 2 * ALIGN_OVERLAP_SECONDS) * SAMPLE_RATE; // 滑窗核心步进采样数。
+  const windows = []; // 各滑窗音频切片及核心帧截取范围。
+  for (let core_start = 0; core_start < pcm.length; core_start += core) {
+    const core_end = Math.min(pcm.length, core_start + core);
+    const win_start = Math.max(0, core_start - pad);
+    const win_end = Math.min(pcm.length, core_end + pad);
+    windows.push({
+      chunk: pcm.subarray(win_start, win_end),
+      lead_frames: Math.round((core_start - win_start) / CTC_HOP_SAMPLES),
+      want_frames: Math.ceil((core_end - core_start) / CTC_HOP_SAMPLES),
+    });
+  }
+
+  const parts = []; // 各滑窗裁剪后的核心 CTC logits 片段。
+  let vocab_size = 0; // 对齐词表维度，由首个有效编码结果确定。
+  let total_frames = 0; // 拼接后的整段 CTC 帧总数。
+  for (let pos = 0; pos < windows.length; pos += ALIGN_BATCH_SIZE) {
+    const group = windows.slice(pos, pos + ALIGN_BATCH_SIZE);
+    const encoded = await encode_batch(
+      ort,
+      encoder,
+      group.map((item) => item.chunk),
+    );
+    if (!encoded) continue;
+    const { enc, enc_frames, valid_lens } = encoded;
+    try {
+      const ctc_data = enc.ctc_logits.data;
+      vocab_size = enc.ctc_logits.dims[2];
+      for (let b = 0; b < group.length; b++) {
+        const valid = valid_lens[b];
+        const lead = group[b].lead_frames;
+        // 丢弃前后重叠上下文，仅保留核心区间对应帧，并立即拷贝脱离原生张量生命周期。
+        const keep = Math.max(0, Math.min(valid - lead, group[b].want_frames));
+        if (keep === 0) continue;
+        const offset = (b * enc_frames + lead) * vocab_size;
+        parts.push(new Float32Array(ctc_data.subarray(offset, offset + keep * vocab_size)));
+        total_frames += keep;
+      }
+    } finally {
+      dispose_tensors(Object.values(enc));
+    }
+  }
+
+  if (total_frames === 0 || vocab_size === 0) return rows;
+  const full_logits = new Float32Array(total_frames * vocab_size);
+  let cursor = 0;
+  for (const part of parts) {
+    full_logits.set(part, cursor);
+    cursor += part.length;
+  }
+  return align_utterance_logits(full_logits, total_frames, vocab_size, rows, tokenizers, duration);
 }

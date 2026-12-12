@@ -31,7 +31,7 @@ export const en_us_app = {
       agent_batch_translation_description:
         "Model used for batch translation. The main model decides when to use it.",
       agent_media_description:
-        "Model used for audio and video. The main model decides when to use it.\nMost models don't support audio or video input, so try gemini or doubao-seed-lite.",
+        "Model used for audio and video. The main model decides when to use it.\nMost models don't support audio or video input; we recommend the Google Gemini series.",
       follow: "Follow main model",
       unset: "Not set",
     },

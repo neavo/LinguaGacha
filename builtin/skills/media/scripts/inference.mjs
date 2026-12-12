@@ -9,11 +9,12 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { npm } from "@lg/npm";
 import { uv } from "@lg/uv";
 import { encode_frame, FrameReader } from "./channel.mjs";
-import { ffmpeg_path } from "./ffmpeg.mjs";
+import { ffmpeg, ffmpeg_path } from "./ffmpeg.mjs";
 import { MEDIA_MODELS, require_models } from "./models.mjs";
 import { ASR_LANGUAGES, speech_result } from "./speech.mjs";
 
 const ORT_PACKAGE = "onnxruntime-node";
+const SURROUND_CENTER = /\b[57]\.1\b/u; // 5.1、7.1 音轨只取中置声道，实测错误明显少于常规下混。
 
 // 两个技能从同一用户环境解析 ORT 和 Python。安装根或解释器布局变更时，须同步修改 `image/scripts/inference.mjs`。
 /** 根线程只解析 ORT，原生模块始终在 Worker 中导入。 */
@@ -124,18 +125,18 @@ class Engine {
   /** 载荷所在的 ArrayBuffer 转移给 Worker，调用者之后不能再使用它。 */
   async request(header, payload) {
     const { kind } = header;
-    if (kind !== "asr" && !Object.hasOwn(this.config.models, kind))
+    const pooled = kind === "asr" || kind === "align"; // ASR 与对齐共用 CPU 编码器 Worker 池。
+    if (!pooled && !Object.hasOwn(this.config.models, kind))
       throw new Error("Unexpected media task");
-    const lane =
-      kind === "asr"
-        ? await this.acquire_asr_lane()
-        : kind === "recognition"
-          ? "rec"
-          : this.config.models[kind].device === "webgpu"
-            ? "gpu"
-            : kind === "detection"
-              ? `vision${this.vision++ % 2}`
-              : "vad";
+    const lane = pooled
+      ? await this.acquire_asr_lane()
+      : kind === "recognition"
+        ? "rec"
+        : this.config.models[kind].device === "webgpu"
+          ? "gpu"
+          : kind === "detection"
+            ? `vision${this.vision++ % 2}`
+            : "vad";
 
     if (this.failure) throw this.failure;
     if (this.closing) throw new Error("Inference client is closing.");
@@ -159,7 +160,7 @@ class Engine {
         }
       });
     } finally {
-      if (kind === "asr") this.release_asr_lane(lane);
+      if (pooled) this.release_asr_lane(lane);
     }
   }
 
@@ -429,7 +430,7 @@ export async function listen(source, { track, language, device, stream, duration
           ffmpeg: ffmpeg_path(),
           source,
           track,
-          center: /\b[57]\.1\b/u.test(stream), // 5.1、7.1 只取中置声道，实测错误明显少于常规下混。
+          center: SURROUND_CENTER.test(stream),
           language: ASR_LANGUAGES[language],
           vad_mvn: model_file(MEDIA_MODELS.vad_mvn),
           batch: profile.batch,
@@ -438,6 +439,94 @@ export async function listen(source, { track, language, device, stream, duration
         engine,
       );
       return speech_result(spans, windows, duration);
+    },
+    { device: "cpu", asr: profile },
+  );
+}
+
+/** 按区间解码 16 kHz 单声道 float32 PCM，与 `recognize.request` 裁片零点及中置声道策略一致。 */
+async function decode_pcm(source, { start, duration, track, center }) {
+  const chunks = [];
+  const args = [
+    "-v",
+    "error",
+    "-ss",
+    String(start),
+    "-t",
+    String(duration),
+    "-i",
+    source,
+    "-map",
+    `0:a:${track}`,
+    ...(center ? ["-af", "pan=mono|c0=FC"] : []),
+    "-ac",
+    "1",
+    "-ar",
+    "16000",
+    "-f",
+    "s16le",
+    "pipe:1",
+  ];
+  await ffmpeg(args, {
+    consume: async (stdout) => {
+      for await (const chunk of stdout) chunks.push(chunk);
+    },
+  });
+  const raw = Buffer.concat(chunks);
+  if (raw.length % 2 !== 0) throw new Error("PCM 采样不完整");
+  const count = raw.length / 2;
+  const pcm = new Float32Array(count);
+  for (let i = 0; i < count; i++) pcm[i] = raw.readInt16LE(i * 2) / 32768; // s16le 归一化到 [-1, 1]。
+  return pcm;
+}
+
+/**
+ * 复用本地 Cohere 编码器对多个区间的外部对白执行 80ms CTC 带状走廊对齐。
+ * 纯 CPU 执行且不拉起 Python 辅助进程，返回与 `ranges` 一一对应的相对时间对白数组。
+ */
+export async function align(source, { track, stream = "", ranges }) {
+  const active = ranges.filter((range) => range.rows.length > 0); // 仅含候选对白的区间需要解码与推理。
+  if (!active.length) return ranges.map(() => []);
+  require_models([
+    "asr_encoder_weights",
+    "asr_encoder",
+    "asr_tokenizer",
+    "asr_alignment_tokenizer",
+  ]);
+  const base = asr_profile();
+  const profile = { ...base, workers: Math.min(base.workers, active.length) }; // 区间少于上限时按实际区间数起 Worker。
+  const center = SURROUND_CENTER.test(stream);
+  return operate(
+    async (engine) => {
+      const aligned = Array.from({ length: ranges.length }, () => []);
+      let cursor = 0;
+      // 按 Worker 并发度消费区间，避免批量补查同时起过多 FFmpeg 进程与缓存整批 PCM。
+      const consume = async () => {
+        while (cursor < ranges.length) {
+          const index = cursor++;
+          const range = ranges[index];
+          if (!range.rows.length) continue;
+          const duration = range.end - range.start;
+          const pcm = await decode_pcm(source, { start: range.start, duration, track, center });
+          if (!pcm.length) {
+            aligned[index] = range.rows;
+            continue;
+          }
+          const reply = await engine.request(
+            {
+              kind: "align",
+              dtype: "float32",
+              shape: [pcm.length],
+              rows: range.rows,
+              duration,
+            },
+            pcm,
+          );
+          aligned[index] = reply.header.rows;
+        }
+      };
+      await Promise.all(Array.from({ length: profile.workers }, consume));
+      return aligned;
     },
     { device: "cpu", asr: profile },
   );
