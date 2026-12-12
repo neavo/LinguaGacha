@@ -1,4 +1,3 @@
-import type { AgentModelUsage } from "../../../domain/model";
 import { Type, type Static } from "typebox";
 import type { ToolRegistration } from "@earendil-works/pi-durable";
 import {
@@ -13,33 +12,27 @@ import {
   normalize_agent_tool_error,
 } from "../tool-definition";
 
-// 翻译子模型只属于批量翻译工具，通用请求不能借用该用途。
-const BATCH_LLM_REQUEST_MODEL_USAGES = [
-  "agent",
-  "media",
-] as const satisfies readonly AgentModelUsage[];
 const BATCH_LLM_REQUEST_SCHEMA = Type.Object(
   {
-    model_usage: Type.Enum(BATCH_LLM_REQUEST_MODEL_USAGES, {
+    // 翻译子模型仅供 `batch_item_translation` 使用。
+    model_usage: Type.Enum(["agent", "media"], {
       description: "模型用途：`agent` 当前主控模型、`media` 音视频子模型",
     }),
     thinking_downgrade: Type.Optional(
       Type.Boolean({
-        description:
-          "默认设为 `false`，即保持思考等级，任务简单时设为 `true` 以降费提速",
+        description: "默认设为 `false`，即保持思考等级，任务简单时设为 `true` 以降费提速",
       }),
     ),
     request_file: Type.String({
       minLength: 1,
-      pattern: "\\S",
       description: "请求清单 JSON 路径，支持工作区相对路径或绝对路径",
     }),
   },
   { additionalProperties: false },
 );
-export type BatchLlmRequestInput = Static<typeof BATCH_LLM_REQUEST_SCHEMA>;
+type BatchLlmRequestInput = Static<typeof BATCH_LLM_REQUEST_SCHEMA>;
 
-/** 顶层顺序工具等待请求和文件发布，正文只保存在工作区。 */
+/** 等待整批结果写入工作区，只把摘要送回对话。 */
 export function create_agent_batch_llm_request_tool(
   run: (input: BatchLlmRequestInput, signal: AbortSignal) => Promise<BatchRequestSummary>,
 ): ToolRegistration {
@@ -84,21 +77,23 @@ export function create_agent_batch_llm_request_tool(
       "### 停止与续跑",
       "",
       "- 批次出错时成功任务的结果仍保留，续跑只重发失败或未完成项",
-      "- 用户停止批量请求工具后，视为用户拒绝使用批量请求工具，本轮不再使用",
+      "- 用户停止任一批量工具后，本轮不得再调用 `batch_llm_request` 或 `batch_item_translation`",
     ].join("\n"),
     parameters: BATCH_LLM_REQUEST_SCHEMA,
     execute: async (input, _api, context) => {
+      // 部分推理端遇到未锚定的 `pattern` 会拒绝整轮请求，因此在这里判空，保留路径原文。
+      if (input.request_file.trim() === "") {
+        throw new AgentToolError({ code: "invalid_request_file" });
+      }
       try {
         return agent_tool_result(
           await run(input, context.abortSignal ?? new AbortController().signal),
         );
       } catch (error) {
-        if (error instanceof BatchRequestCompletionError) {
-          const failure = normalize_agent_tool_error(error.cause);
-          const { status: _status, ...summary } = error.summary;
-          throw new AgentToolError({ ...failure.details, ...summary }, error, failure.severity);
-        }
-        throw error;
+        if (!(error instanceof BatchRequestCompletionError)) throw error;
+        const failure = normalize_agent_tool_error(error.cause);
+        const { status: _status, ...summary } = error.summary; // 保留原始错误的 HTTP `status`。
+        throw new AgentToolError({ ...failure.details, ...summary }, error, failure.severity);
       }
     },
   });
