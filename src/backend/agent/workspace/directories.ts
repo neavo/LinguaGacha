@@ -11,6 +11,9 @@ const CHAT_DIRECTORY_PATTERN = /^[A-Za-z0-9_-]{8}$/u;
 
 /** 只管理 workspace 的直接会话子目录，目录链接的目标不参与递归清理。 */
 export class AgentWorkspaceDirectories {
+  private prune_work: Promise<void> | null = null; // 进程内串行执行后台回收，避免并发清理互相冲突。
+  private prune_pending: ReadonlySet<string> | null = null; // 运行期间再次触发时合并为收尾后补扫一次。
+
   /** 目录操作复用原生 IO，维护失败进入调用方诊断。 */
   constructor(
     private readonly root: string,
@@ -119,5 +122,28 @@ export class AgentWorkspaceDirectories {
     } catch (error) {
       this.report(error);
     }
+  }
+
+  /** 在后台串行回收超限工作区，避免大量历史文件删除阻塞发送或打开路径。 */
+  public schedule_prune(protectedIds: ReadonlySet<string>): void {
+    this.prune_pending = protectedIds;
+    if (this.prune_work !== null) return;
+    this.prune_work = (async () => {
+      try {
+        await Promise.resolve(); // 让出当前微任务，使调用方先返回并合并同轮重复触发
+        while (this.prune_pending !== null) {
+          const ids = this.prune_pending;
+          this.prune_pending = null;
+          await this.prune(ids);
+        }
+      } finally {
+        this.prune_work = null;
+      }
+    })();
+  }
+
+  /** 等待已调度的后台回收收尾，供应用退出与测试清理边界使用。 */
+  public async drain_prune(): Promise<void> {
+    while (this.prune_work !== null) await this.prune_work;
   }
 }

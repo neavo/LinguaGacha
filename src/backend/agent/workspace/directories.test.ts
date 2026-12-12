@@ -80,7 +80,9 @@ it("按时间清理会话并保留链接目标、其它目录与所有已打开�
   const open = new Set<string>();
   for (let i = 0; i <= AGENT_WORKSPACE_LIMIT; i++) open.add(await open_dirs.create());
   await open_dirs.create();
-  await open_dirs.prune(open);
+  open_dirs.schedule_prune(open);
+  open_dirs.schedule_prune(open);
+  await open_dirs.drain_prune();
   expect(new Set(fs.readdirSync(open_root.path))).toEqual(open);
 });
 

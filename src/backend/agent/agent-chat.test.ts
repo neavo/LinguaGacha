@@ -517,7 +517,6 @@ it("遗留工具任务仅取消收尾且不重跑，缺少产品文档时拒绝�
     const restored = await open(store);
     try {
       expect(execute).toHaveBeenCalledOnce();
-      expect(restored.chat.state.commands.unsubmitted?.status).toBe("cancelled");
       expect(restored.chat.queue.read_snapshot(true).items).toEqual([
         { id: "kept", text: "留", status: "queued", createdAt: 2 },
       ]);
@@ -583,7 +582,8 @@ it("压缩后修订早期输入在受理时切换分支并采用新模型，SQLi
     "high",
   );
   expect(chat.state.activeConversationId).toBe(active);
-  const exec = chat.begin_execution({ owner: "agent" }, "revision");
+  const revision_command = { id: "revision", kind: "revise", request: {} } as const;
+  const exec = chat.begin_execution({ owner: "agent" }, revision_command);
   exec.phase = "running";
   const accepted = await chat.submit(
     { text: "新问" },
@@ -613,7 +613,6 @@ it("压缩后修订早期输入在受理时切换分支并采用新模型，SQLi
     first.provider.setResponses([fauxAssistantMessage("原答"), fauxAssistantMessage("新答")]);
     await talk(first.chat, "原问");
     await first.chat.change((s) => {
-      s.commands.revision = { kind: "revise", request: {}, status: "pending" };
       s.doing = "旧";
     });
     await first.chat.change_queue((q) => q.enqueue({ text: "旧队列" }));
@@ -622,7 +621,7 @@ it("压缩后修订早期输入在受理时切换分支并采用新模型，SQLi
       first.provider.getModel(),
       "off",
     );
-    const ex = first.chat.begin_execution({ owner: "agent" }, "revision");
+    const ex = first.chat.begin_execution({ owner: "agent" }, revision_command);
     const p = first.chat.submit({ text: "新问" }, { text: "新问", images: [] }, ex, "round", {
       conversation: conv,
       change: () => {
@@ -637,9 +636,7 @@ it("压缩后修订早期输入在受理时切换分支并采用新模型，SQLi
     store = database.open_agent_store(file);
     const restored = await open(store);
     try {
-      expect(restored.chat.state.commands.revision!.status).toBe(
-        admitted ? "accepted" : "cancelled",
-      );
+      expect(restored.chat.state.commands.revision?.status).toBe(admitted ? "accepted" : undefined);
       expect(restored.chat.entries[0]).toMatchObject({ text: admitted ? "新问" : "原问" });
       expect(restored.chat.state.doing).toBe(admitted ? null : "旧");
     } finally {

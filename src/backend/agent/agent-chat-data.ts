@@ -60,11 +60,11 @@ export type AgentRoundRecord = {
   averageTokensPerSecond: number | null;
 };
 
-/** 产品命令记录受理事实，SDK submission 持有执行终态。 */
+/** 产品命令记录受理事实，SDK submission 持有执行终态；保留历史 `cancelled` 类型以兼容旧工程文件。 */
 export type AgentInputCommandRecord = {
   kind: AgentInputCommandKind;
   request: JsonRecord;
-  status: AgentInputCommandStatus;
+  status: AgentInputCommandStatus | "cancelled";
 };
 
 /** 产品事实跨分叉保留，输入关联按不可变身份筛选。 */

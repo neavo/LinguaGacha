@@ -76,6 +76,7 @@ const skill_test_fixture = vi.hoisted(() => {
   ];
   const snapshots = skills
     .slice(0, 2)
+    .toSorted((left, right) => left.name.localeCompare(right.name))
     .map(({ name, displayDescriptions }) => ({ name, displayDescriptions }));
   return { app_root, skill_root, skills, snapshots, loader: vi.fn(() => skills) };
 });
@@ -145,7 +146,14 @@ const { initial_state, fake_state } = vi.hoisted(() => {
 
 vi.mock("./agent-skills", async (orig) => ({
   ...(await orig<typeof import("./agent-skills")>()),
-  load_agent_skills: skill_test_fixture.loader,
+  scan_agent_skill_source: (source: "builtin" | "user") =>
+    source === "user"
+      ? skill_test_fixture.loader().map((definition) => ({
+          source: "user" as const,
+          definition,
+          userManageable: true,
+        }))
+      : [],
 }));
 vi.mock("./agent-system-prompt", async (orig) => ({
   ...(await orig<typeof import("./agent-system-prompt")>()),
@@ -521,8 +529,8 @@ describe("AgentService", () => {
     });
     const req = { chatId: service.get_snapshot().chatId, commandId: "send-1", text: "一次输入" };
     const orig_send = service.send_message.bind(service);
-    vi.spyOn(service, "send_message").mockImplementationOnce(async (body) => {
-      await orig_send(body);
+    vi.spyOn(service, "send_message").mockImplementationOnce(async (...args) => {
+      await orig_send(...args);
       throw new Error("reply lost");
     });
     const first = service.input_command("send", req);
@@ -568,27 +576,23 @@ describe("AgentService", () => {
     }
   });
 
-  it("受理存储故障结算为 cancelled，后台存储故障等待工具退出后释放租约并允许重开", async () => {
+  it("受理存储故障不留脏状态并允许原地重试，后台存储故障等待工具退出后释放租约并允许重开", async () => {
     const { service, runtime_gate } = await create_service();
     const req = { chatId: service.get_snapshot().chatId, commandId: "fault", text: "输入" };
     await service.upload_file("fixture.txt", new ReadableStream(), new AbortController().signal);
-    const commit = SqliteStorage.prototype.commit;
-    let writes = 0;
-    const spy = vi.spyOn(SqliteStorage.prototype, "commit").mockImplementation(function (
-      this: SqliteStorage,
-      ...args
-    ) {
-      if (++writes === 2) return Promise.reject(new Error("admission failed"));
-      return commit.apply(this, args);
-    });
+    const spy = vi
+      .spyOn(SqliteStorage.prototype, "commit")
+      .mockRejectedValueOnce(new Error("admission failed"));
     await expect(service.input_command("send", req)).rejects.toThrow();
     spy.mockRestore();
     expect(runtime_gate.get_snapshot().agent).toBe(false);
-    expect(await service.input_command_status(req)).toMatchObject({ status: "cancelled" });
-    await expect(service.input_command("send", req)).resolves.toMatchObject({
-      status: "cancelled",
-    });
+    expect(await service.input_command_status(req)).toMatchObject({ status: "unknown" });
     expect(fake_state.prompts).toEqual([]);
+    const retried = await service.input_command("send", req);
+    expect(retried).toMatchObject({ status: "accepted" });
+    expect(retried.events?.at(-1)?.revision).toBe(retried.revision);
+    await wait_for_idle(service);
+    expect(fake_state.prompts).toEqual(["输入"]);
 
     // 后台存储故障等待真实工具退出后再释放租约，随后可正常重开。
     fake_state.mode = "tool_only";
@@ -605,11 +609,13 @@ describe("AgentService", () => {
     fake_state.release_tool_execution?.();
     await wait_for_idle(service);
     expect(runtime_gate.get_snapshot().agent).toBe(false);
-    expect(service.get_snapshot().entries[0]).toMatchObject({ text: "执行工具", status: "error" });
+    expect(
+      service.get_snapshot().entries.findLast((entry) => entry.kind === "user_message"),
+    ).toMatchObject({ text: "执行工具", status: "error" });
     fake_state.mode = "success";
     await service.send_message({ text: "重开" });
     await wait_for_idle(service);
-    expect(fake_state.prompts).toEqual(["执行工具", "重开"]);
+    expect(fake_state.prompts).toEqual(["输入", "执行工具", "重开"]);
   });
 
   it("回合发布递增 revision、稳定 system prompt 与动态角色，原样传递图片/批注/技能引用", async () => {
@@ -622,7 +628,8 @@ describe("AgentService", () => {
     const ack = await service.send_message({ text: rich });
     const revs = publish.mock.calls.map(([, e]) => e["revision"]);
     expect(revs).toEqual(revs.map((_, i) => Number(revs[0]) + i));
-    expect(ack).toEqual({ revision: revs.at(-1) });
+    expect(ack).toMatchObject({ revision: revs.at(-1) });
+    expect(ack.events?.map((event) => event.revision)).toEqual(revs);
     await wait_for_idle(service);
 
     const sys = fake_state.system_prompts.at(-1)!;
@@ -1642,7 +1649,7 @@ describe("AgentService", () => {
         create: async (preferred_id) => preferred_id ?? "chat",
         claim: async (id) => id,
         remove: async () => undefined,
-        prune: async () => undefined,
+        schedule_prune: () => undefined,
       },
       protectedChatIds: new Set(),
       workspace,
