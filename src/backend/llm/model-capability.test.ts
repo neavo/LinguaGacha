@@ -61,12 +61,12 @@ describe("统一模型能力", () => {
       resolve_model_capability(vertex_model, create_pi_model_index([developer]), providers),
     ).toMatchObject({ reasoning: false, context_window: 128_000 });
 
-    // 2. 本供应商精确项优先、跨供应商原厂优先，容量跨全量取最大，compat 仅取本供应商同协议
+    // 2. 本供应商精确项优先、跨供应商原厂优先，上下文与输出上限分别取自不同供应商，compat 仅取本供应商同协议
     const first_party = create_entry("Fixture", {
       provider: "openai",
       api: "openai-completions",
       contextWindow: 272_000,
-      maxTokens: 64_000,
+      maxTokens: 128_000,
       thinkingLevelMap: { low: null, max: "max" },
       compat: { thinkingFormat: "deepseek" },
     });
@@ -74,7 +74,7 @@ describe("统一模型能力", () => {
       provider: "openrouter",
       api: "openai-completions",
       contextWindow: 1_050_000,
-      maxTokens: 128_000,
+      maxTokens: 64_000,
       thinkingLevelMap: {
         off: null,
         low: "low",
@@ -204,7 +204,7 @@ describe("统一模型能力", () => {
     }
   });
 
-  it("专用翻译模型禁用思考档位，Index-Translate 仅官方域名附带专用 UA", () => {
+  it("专用翻译模型不继承同名云端模型的容量和思考档位", () => {
     const index = create_pi_model_index([
       create_entry("fixture-model", { contextWindow: 128_000 }),
     ]);
@@ -213,35 +213,12 @@ describe("统一模型能力", () => {
       index,
       providers,
     );
-    expect(sakura).toMatchObject({ reasoning: false, available_thinking_levels: ["DEFAULT"] });
+    expect(sakura).toMatchObject({
+      context_window: null,
+      reasoning: false,
+      available_thinking_levels: ["DEFAULT"],
+    });
     expect(resolve_pi_thinking_level("HIGH", sakura.available_thinking_levels)).toBe("off");
-
-    const local_idx = resolve_model_capability(
-      {
-        ...create_model("openai-completions", "fixture-model"),
-        provider: "index-translate",
-        api_url: "http://127.0.0.1:8000/v1",
-      },
-      index,
-      providers,
-    );
-    expect(local_idx.request).toEqual({
-      default_body: { chat_template_kwargs: { enable_thinking: false } },
-    });
-
-    const official_idx = resolve_model_capability(
-      {
-        ...create_model("openai-completions", "fixture-model"),
-        provider: "index-translate",
-        api_url: "https://index-translate.bilibili.com/v1",
-      },
-      index,
-      providers,
-    );
-    expect(official_idx.request).toEqual({
-      user_agent: "Index-Translate-Client/1.0",
-      default_body: { chat_template_kwargs: { enable_thinking: false } },
-    });
   });
 
   it("按供应商、协议和型号叠加本地规则且不依赖接口地址", () => {

@@ -42,23 +42,28 @@ export type ModelRequestIdentity = Readonly<{
   session_id?: string | undefined;
 }>;
 
-/** 单次翻译与 Agent 共用的请求快照；模型能力独立解析后交给 Pi 模型构造。 */
-export type ModelRequestSnapshot = Readonly<{
+/** 能力匹配和请求派发共用同一份连接，避免重复解析 Vertex 资源。 */
+type RequestConnection = Readonly<{
   provider: ModelProviderId;
   provider_id_pi: string;
   auth: ModelAuthMode;
-  session_id?: string | undefined;
   protocol: ModelProtocol; // 用户选定的请求协议，与目录模板来源独立。
   api_key: string; // 账户访问凭据由认证服务持有。
   endpoint: ResolvedModelEndpoint;
   model_id: string; // 配置身份保留原始 ID，请求资源由 endpoint 拥有。
-  headers: Readonly<Record<string, string>>;
-  extra_body: Readonly<JsonRecord>;
-  generation: Readonly<JsonRecord>;
-  output_token_limit: number; // `<= 0` 表示单次输出上限自动。
-  speed_level: ModelSpeedLevel; // 固定本轮请求档位，仅 Responses 消费。
-  thinking_level: ModelThinkingLevel; // 配置写入口确认的产品思考等级。
 }>;
+
+/** 单次翻译与 Agent 在连接基础上固定本轮请求参数。 */
+export type ModelRequestSnapshot = RequestConnection &
+  Readonly<{
+    session_id?: string | undefined;
+    headers: Readonly<Record<string, string>>;
+    extra_body: Readonly<JsonRecord>;
+    generation: Readonly<JsonRecord>;
+    output_token_limit: number; // `<= 0` 表示单次输出上限自动。
+    speed_level: ModelSpeedLevel; // 固定本轮请求档位，仅 Responses 消费。
+    thinking_level: ModelThinkingLevel; // 配置写入口确认的产品思考等级。
+  }>;
 
 // Vertex 地址/模型资源解析失败对应的用户诊断提示。
 const ENDPOINT_ERRORS = Object.freeze({
@@ -77,16 +82,36 @@ export function read_model_request_snapshot(
   rule?: ProviderRule,
 ): ModelRequestSnapshot {
   const record = read_json_record(model);
-  const { provider, auth, protocol, api_key, api_url, model_id } = read_model_connection(
-    record,
-    rule,
+  return build_model_request_snapshot(record, read_request_connection(record, rule), identity);
+}
+
+/** 设置允许暂存不完整的端点，实际请求必须在派发前拒绝。 */
+export function read_request_connection(
+  record: JsonRecord,
+  rule?: ProviderRule,
+): RequestConnection {
+  const { api_url, ...connection } = read_model_connection(record, rule);
+  const endpoint = resolve_model_endpoint(
+    api_url,
+    connection.protocol,
+    connection.model_id,
+    connection.auth,
   );
+  if (endpoint.error !== null)
+    throw create_provider_error(ENDPOINT_ERRORS[endpoint.error], undefined, { retryable: false });
+  return { ...connection, provider_id_pi: rule?.provider_id_pi ?? "", endpoint };
+}
+
+/** 能力规则可指定默认 `User-Agent`，用户启用的扩展头仍有最终覆盖权。 */
+export function build_model_request_snapshot(
+  record: JsonRecord,
+  connection: RequestConnection,
+  identity: ModelRequestIdentity,
+): ModelRequestSnapshot {
+  const { protocol, api_key, auth } = connection;
   const request = read_json_record(record["request"]);
   const threshold = read_json_record(record["threshold"]);
   const thinking = read_json_record(record["thinking"]);
-  const endpoint = resolve_model_endpoint(api_url, protocol, model_id, auth);
-  if (endpoint.error !== null)
-    throw create_provider_error(ENDPOINT_ERRORS[endpoint.error], undefined, { retryable: false });
   const generation = read_json_record(record["generation"]);
   const headers = read_enabled_record(request, "extra_headers", "extra_headers_custom_enable");
   // Vertex 要求显式 Key，并拒绝 Pi 会转入 ADC 的标记。
@@ -108,14 +133,8 @@ export function read_model_request_snapshot(
     if (invalid) throw create_provider_error(invalid.message, undefined, { retryable: false });
   }
   return {
-    provider,
-    provider_id_pi: rule?.provider_id_pi ?? "",
-    auth,
+    ...connection,
     session_id: identity.session_id,
-    protocol,
-    api_key,
-    endpoint,
-    model_id,
     headers: auth !== "agyacp" ? build_request_headers(identity.user_agent, headers) : {},
     extra_body:
       auth !== "agyacp"
@@ -132,7 +151,7 @@ export function read_model_request_snapshot(
 }
 
 /** 请求头大小写不敏感覆盖；Google 对象展开要求保留 `User-Agent` 拼写。 */
-export function build_request_headers(
+function build_request_headers(
   default_user_agent: string,
   extra_headers: Readonly<JsonRecord>,
 ): Record<string, string> {

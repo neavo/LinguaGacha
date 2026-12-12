@@ -2,24 +2,16 @@ import { describe, expect, it } from "vitest";
 
 import type { JsonRecord } from "../../domain/json";
 import { NO_KEY_REQUIRED } from "../../domain/model";
-import {
-  build_request_headers,
-  read_model_request_snapshot,
-  resolve_one_shot_generation_options,
-} from "./llm-request";
+import { read_model_request_snapshot, resolve_one_shot_generation_options } from "./llm-request";
 
-const TEST_UA = "LinguaGacha/v1.2.3 (https://github.com/neavo/LinguaGacha)";
-const IDENTITY = { user_agent: TEST_UA, session_id: "test-session" };
+const IDENTITY = { user_agent: "test" };
 
+/** 只提供调用方没有覆盖的请求默认值。 */
 function create_model(overrides: JsonRecord = {}): JsonRecord {
   return {
     protocol: "openai-completions",
     api_key: "key",
     api_url: "https://example.com/v1",
-    generation: {},
-    model_id: "gpt-5-mini",
-    request: { extra_body_custom_enable: false, extra_headers_custom_enable: false },
-    thinking: { level: "OFF" },
     threshold: { output_token_limit: 4096 },
     ...overrides,
   };
@@ -130,7 +122,7 @@ describe("LLM 请求策略", () => {
           api_url: "https://example.com/v1/chat/completions",
           request: {
             extra_headers_custom_enable: true,
-            extra_headers: { "X-Test": "yes" },
+            extra_headers: { "X-Test": "yes", "user-agent": "Custom/1" },
             extra_body_custom_enable: true,
             extra_body: { custom: true },
             speed_level: "FAST",
@@ -141,7 +133,8 @@ describe("LLM 请求策略", () => {
     ).toMatchObject({
       api_key: "key-1",
       endpoint: { base_url: "https://example.com/v1", error: null },
-      headers: { "User-Agent": TEST_UA, "x-test": "yes" },
+      headers: { "User-Agent": "Custom/1", "x-test": "yes" },
+      extra_body: { custom: true },
       speed_level: "DEFAULT",
     });
 
@@ -156,12 +149,8 @@ describe("LLM 请求策略", () => {
       }),
       IDENTITY,
     );
-    expect(disabled.headers).toEqual({ "User-Agent": TEST_UA });
+    expect(disabled.headers).toEqual({ "User-Agent": IDENTITY.user_agent });
     expect(disabled.extra_body).toEqual({});
-
-    expect(
-      build_request_headers(TEST_UA, { "X-OpenCode-Session": "m", "user-agent": "Custom/1" }),
-    ).toEqual({ "User-Agent": "Custom/1", "x-opencode-session": "m" });
   });
 
   it("OneShot 生成选项按协议处理温度、top_p、输出上限与 Anthropic 思考意图", () => {

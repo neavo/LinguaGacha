@@ -7,14 +7,12 @@ import {
 import { Type } from "typebox";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { is_json_record, type JsonRecord } from "../../domain/json";
-import { normalize_model_config } from "../../domain/model";
-import { normalize_model_agent_config } from "../../domain/model-agent";
+import { is_json_record, type JsonRecord, type JsonValue } from "../../domain/json";
 import { build_model_request_url } from "../../domain/model-endpoint";
 import { providers } from "../../test/model-provider-fixture";
 import { resolve_one_shot_pi_request } from "./llm-pi";
 import { read_model_request_snapshot } from "./llm-request";
-import { resolve_model_capability } from "./model-capability";
+import { resolve_connection_capability } from "./model-capability";
 import { create_pi_model_index, type PiCatalogModel } from "./pi-model-index";
 
 const TEST_UA = "LinguaGacha/Test";
@@ -51,28 +49,19 @@ const read_snapshot = (model: JsonRecord) =>
     providers.resolve(model["provider"]),
   );
 
+/** 让能力匹配和 Pi 适配器使用同一份请求快照。 */
 function create_pi_request(
   snapshot: Parameters<typeof resolve_one_shot_pi_request>[0],
   messages: Parameters<typeof resolve_one_shot_pi_request>[1],
   signal = new AbortController().signal,
   on_effective_model?: Parameters<typeof resolve_one_shot_pi_request>[4],
-  agent?: unknown,
+  agent?: JsonValue,
 ) {
   return resolve_one_shot_pi_request(
     snapshot,
     messages,
     signal,
-    resolve_model_capability(
-      {
-        provider: snapshot.provider,
-        protocol: snapshot.protocol,
-        api_url: snapshot.endpoint.base_url,
-        model_id: snapshot.model_id,
-        agent: normalize_model_agent_config(agent).config,
-      },
-      catalog,
-      providers,
-    ),
+    resolve_connection_capability(snapshot, agent, catalog, providers.overrides),
     on_effective_model,
   );
 }
@@ -240,31 +229,26 @@ describe("pi-ai 请求适配", () => {
       { type: "function", function: { name: "probe", description: "探针", parameters: params } },
     ]);
 
-    const resp = resolve_request({
-      protocol: "openai-responses",
-      api_url: "https://relay.example/v1",
-      model_id: "c",
-    });
+    const snapshot = read_snapshot(
+      create_model({
+        protocol: "openai-responses",
+        api_url: "https://relay.example/v1",
+        model_id: "c",
+      }),
+    );
+    const messages = [{ role: "user" as const, content: "ping" }];
+    const resp = create_pi_request(snapshot, messages);
     resp.context.tools = [{ name: "probe", description: "探针", parameters: params }];
     expect((await capture_payload(resp))["tools"]).toEqual([
       { type: "function", name: "probe", description: "探针", parameters: params, strict: false },
     ]);
 
-    const cfg = create_model({
-      protocol: "openai-responses",
-      api_url: "https://relay.example/v1",
-      model_id: "c",
-    });
     const no_strict = resolve_one_shot_pi_request(
-      read_snapshot(cfg),
-      [{ role: "user", content: "ping" }],
+      snapshot,
+      messages,
       new AbortController().signal,
       {
-        ...resolve_model_capability(
-          normalize_model_config(cfg, "f"),
-          create_pi_model_index([]),
-          providers,
-        ),
+        ...resolve_connection_capability(snapshot, undefined, catalog, providers.overrides),
         compat: { supportsStrictMode: false },
       },
     );
@@ -316,13 +300,13 @@ describe("pi-ai 请求适配", () => {
       ["audio_url", { type: "input_audio", audio_url: "data:audio/mpeg;base64,YWJj" }],
       ["data_uri", { type: "input_audio", data: "data:audio/mpeg;base64,YWJj", format: "mp3" }],
     ] as const) {
-      const m = normalize_model_config(create_model({ protocol: "openai-responses" }), "a");
+      const audio = read_snapshot(create_model({ protocol: "openai-responses" }));
       const req = resolve_one_shot_pi_request(
-        read_snapshot(m),
+        audio,
         [{ role: "user", content: [{ type: "audio", mime_type: "audio/mpeg", data: "YWJj" }] }],
         new AbortController().signal,
         {
-          ...resolve_model_capability(m, catalog, providers),
+          ...resolve_connection_capability(audio, undefined, catalog, providers.overrides),
           request: { responses_audio_format: format },
         },
       );
@@ -393,14 +377,16 @@ describe("pi-ai 请求适配", () => {
           thinking: { level },
           request: { extra_body_custom_enable: true, extra_body },
         });
+        const snapshot = read_snapshot(configured);
         const req = resolve_one_shot_pi_request(
-          read_snapshot(configured),
+          snapshot,
           [{ role: "user", content: "继续" }],
           new AbortController().signal,
-          resolve_model_capability(
-            normalize_model_config(configured, "t"),
+          resolve_connection_capability(
+            snapshot,
+            undefined,
             create_pi_model_index([record]),
-            providers,
+            providers.overrides,
           ),
         );
         const payload = await capture_payload(
