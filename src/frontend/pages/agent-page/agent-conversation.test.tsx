@@ -248,7 +248,7 @@ function build_state(overrides: Partial<AgentPageState> = {}): AgentPageState {
     skills: [],
     inputQueue: { paused: false, canSendNow: false, items: [] },
     doing: null,
-    context: { tokens: null, compactable: false, limits: null },
+    context: { tokens: null, compactable: false },
     usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
     transport: "ready",
     command: null,
@@ -478,7 +478,7 @@ describe("AgentConversation", () => {
     expect(document.querySelector('[data-slot="alert-dialog-content"][data-open]')).toBeNull();
   });
 
-  it("思考关闭在空会话首条发送和已有对话切换时弹出确认，其余场景直接执行", async () => {
+  it("关闭思考时确认首条发送和对话切换，重复点选当前模型保留原等级", async () => {
     model_thinking_state.thinking_level = "OFF";
     model_thinking_state.available_thinking_levels = ["OFF", "HIGH"];
     const send = vi.fn(async () => undefined);
@@ -495,7 +495,7 @@ describe("AgentConversation", () => {
     await act(async () => portal_btn("primary-action").click());
     expect(send).toHaveBeenCalledWith({ text: "首条任务" });
 
-    // 2. 已有对话点选当前已绑模型本身不覆盖对话等级；显式切到 OFF 需确认并只写当前对话不改全局
+    // 2. 能力变化只校正生效等级。重复点击当前模型保留原绑定，显式关闭思考才确认写入。
     const open_agent_model_trigger = async () => {
       await act(async () =>
         view
@@ -523,19 +523,22 @@ describe("AgentConversation", () => {
       );
     };
 
-    model_thinking_state.thinking_level = "OFF";
+    model_thinking_state.available_thinking_levels = ["DEFAULT", "OFF", "LOW", "MEDIUM"];
     const selectModel = vi.fn(async () => undefined);
     await render_page({
       send,
       selectModel,
       model: { id: "agent", thinkingLevel: "HIGH" },
     });
+    const trigger = view.querySelector('button[aria-label^="app.model.selection.label"]');
+    expect(trigger?.textContent).toContain("app.model.thinking_level.medium");
     const current_model = await open_agent_model_trigger();
     await act(async () => current_model.click());
     expect(selectModel).not.toHaveBeenCalled();
     expect(model_selection_commands.select_model).not.toHaveBeenCalled();
 
     model_thinking_state.thinking_level = "HIGH";
+    model_thinking_state.available_thinking_levels = ["OFF", "HIGH"];
     await render_page({
       send,
       selectModel,
@@ -565,7 +568,7 @@ describe("AgentConversation", () => {
   it("mention 菜单指令按可用性执行压缩、追加导出或预置路径占位选区", async () => {
     const compactContext = vi.fn(async () => undefined);
     const opts: Partial<AgentPageState> = {
-      context: { tokens: 64_000, compactable: true, limits: null },
+      context: { tokens: 64_000, compactable: true },
       compactContext,
     };
     const view = await render_page({ ...opts, state: "running" });
@@ -807,7 +810,7 @@ describe("AgentConversation", () => {
         user_entry("u1", "检查", "error", 0, 1),
         { kind: "context_compaction", createdAt: null, id: "c1", status: "error" },
       ],
-      context: { tokens: 64_000, compactable: true, limits: null },
+      context: { tokens: 64_000, compactable: true },
       continue: continue_fn,
       compactContext,
     });

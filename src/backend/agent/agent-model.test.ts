@@ -448,7 +448,7 @@ describe("Agent 模型注册与适配器", () => {
       ),
     ).toEqual({ messages: [] });
   });
-  it("会话绑定优先解析目标模型与思考等级并沿用最新连接，绑定失效时回退全局默认，请求校验遵循同模型保级", () => {
+  it("对话保留模型与等级，连接和容量取最新配置，条目删除后回退全局主控", () => {
     const config = {
       model_selection: { agent: "global-model" },
       providers: [
@@ -463,6 +463,7 @@ describe("Agent 模型注册与适配器", () => {
             {
               id: "bound-model",
               model_id: "fixture-model",
+              agent: { context_window: 192_000, max_output_tokens: 24_000 },
               thinking: { level: "HIGH" },
             },
             {
@@ -485,6 +486,7 @@ describe("Agent 模型注册与适配器", () => {
       undefined,
       { id: "bound-model", thinkingLevel: "LOW" },
     );
+    expect(bound.model).toMatchObject({ contextWindow: 192_000, maxTokens: 24_000 });
     expect(bound.model_config).toMatchObject({
       id: "bound-model",
       api_url: "https://updated.example.test",

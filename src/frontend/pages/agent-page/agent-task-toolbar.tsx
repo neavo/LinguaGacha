@@ -63,7 +63,6 @@ export function AgentTaskToolbar(props: {
         locked={props.locked}
         controller={props.model_selection}
         context_tokens={props.context.tokens}
-        context_limits={props.context.limits}
         usage={props.usage}
         on_agent_model_select={props.on_agent_model_select}
       />

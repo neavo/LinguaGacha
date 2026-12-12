@@ -31,7 +31,7 @@ const agent_snapshot: AgentChatSnapshot = {
   skills: [],
   inputQueue: { paused: false, canSendNow: false, items: [] },
   doing: null,
-  context: { tokens: null, compactable: false, limits: null },
+  context: { tokens: null, compactable: false },
   usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
   tokenSpeed: null,
   runOutput: null,

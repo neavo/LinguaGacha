@@ -1,10 +1,18 @@
 import { describe, expect, it } from "vitest";
 import {
+  adjust_model_thinking_level,
   normalize_model_config,
   normalize_model_selection,
   normalize_provider_config,
   type ProviderRule,
 } from "./model";
+
+it("保留可用思考等级，失效时优先降档且不自动关闭思考", () => {
+  expect(adjust_model_thinking_level("HIGH", ["LOW", "HIGH"])).toBe("HIGH");
+  expect(adjust_model_thinking_level("HIGH", ["LOW", "MEDIUM", "MAX"])).toBe("MEDIUM");
+  expect(adjust_model_thinking_level("LOW", ["DEFAULT", "OFF", "HIGH"])).toBe("HIGH");
+  expect(adjust_model_thinking_level("HIGH", ["DEFAULT"])).toBe("DEFAULT");
+});
 
 const TEST_RULE: ProviderRule = {
   provider_id: "custom",

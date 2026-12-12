@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ModelSelectionSnapshot } from "@shared/model-selection";
 import type { ModelThinkingLevel } from "@domain/model";
 import {
+  invalidate_model_selection,
   read_selected_model,
   useModelSelection,
   type ModelSelectionController,
@@ -64,8 +65,8 @@ describe("useModelSelection", () => {
   let root: Root;
   let controller!: ModelSelectionController;
 
-  function Probe() {
-    controller = useModelSelection();
+  function Probe({ active = true }: { active?: boolean }) {
+    controller = useModelSelection(active);
     return null;
   }
 
@@ -130,6 +131,27 @@ describe("useModelSelection", () => {
       controller.select_model({ target: "agent_batch_translation", entry_id: "openai" }),
     );
     expect(controller.snapshot.model_selection.agent_batch_translation).toBe("openai");
+  });
+
+  it("保活页面返回时补读，模型保存完成后的新容量不被先前查询覆盖", async () => {
+    const stale = Promise.withResolvers<ModelSelectionSnapshot>();
+    const updated = snapshot("preset");
+    updated.models[0]!.agent_limits = { context_window: 192_000, max_output_tokens: 24_000 };
+    api.get
+      .mockResolvedValueOnce(snapshot("preset"))
+      .mockReturnValueOnce(stale.promise)
+      .mockResolvedValueOnce(updated);
+    await mount();
+    await act(async () => root.render(<Probe active={false} />));
+    await act(async () => invalidate_model_selection());
+    expect(api.get).toHaveBeenCalledTimes(1);
+    await act(async () => root.render(<Probe />));
+    expect(api.get).toHaveBeenCalledTimes(2);
+    await act(async () => invalidate_model_selection());
+    await act(async () => stale.resolve(snapshot("preset")));
+    expect(read_selected_model(controller, "agent")?.agent_limits).toEqual(
+      updated.models[0]!.agent_limits,
+    );
   });
 
   it("提交期间收到的刷新延后补读，迟到查询不覆盖新查询或已确认保存", async () => {

@@ -222,21 +222,6 @@ function match_wildcard(pattern: string, value: string): boolean {
   return offset <= value.length - suffix.length;
 }
 
-/** 配置归一化时修正失效等级；请求阶段不再隐式调整等级。 */
-export function adjust_model_thinking_level(
-  current_level: ModelThinkingLevel,
-  available_levels: readonly ModelThinkingLevel[],
-): ModelThinkingLevel {
-  if (available_levels.includes(current_level)) return current_level;
-  const requested_index = MODEL_THINKING_LEVELS.indexOf(current_level);
-  for (let index = requested_index - 1; index > 0; index -= 1) {
-    const candidate = MODEL_THINKING_LEVELS[index];
-    if (candidate !== undefined && candidate !== "OFF" && available_levels.includes(candidate))
-      return candidate;
-  }
-  return available_levels.find((level) => level !== "DEFAULT" && level !== "OFF") ?? "DEFAULT";
-}
-
 /** 只把可用且被产品暴露的等级投影为 Pi 值。 */
 export function resolve_pi_thinking_level(
   level: ModelThinkingLevel,

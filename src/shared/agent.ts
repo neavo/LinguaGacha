@@ -1,5 +1,4 @@
 import type { ModelThinkingLevel } from "../domain/model";
-import type { ModelAgentLimits } from "../domain/model-agent";
 import { is_json_record, type JsonRecord } from "../domain/json";
 import { LOCALES, type Locale } from "../domain/app-language";
 
@@ -53,7 +52,6 @@ export type AgentChatStatus = "idle" | "running" | "stopping";
 /** 当前模型可见历史及其是否存在可压缩的旧段。 */
 export type AgentContextSnapshot = JsonRecord & {
   tokens: number | null; // 尚未建立模型历史时为 null
-  limits: ModelAgentLimits | null; // 当前会话实际容量，独立于下一轮模型选择
   compactable: boolean; // 后端按动态保留预算预判，实际合法切点由 SDK 决定
 };
 

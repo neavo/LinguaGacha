@@ -1,5 +1,5 @@
 import { push_error_toast } from "@frontend/app/feedback/desktop-toast";
-import { useCallback, useEffect, useEffectEvent, useRef, useState } from "react";
+import { useCallback, useEffect, useEffectEvent, useReducer, useRef, useState } from "react";
 
 import {
   normalize_model_selection,
@@ -37,8 +37,18 @@ const EMPTY_SNAPSHOT: ModelSelectionSnapshot = {
   providers: [],
 };
 
-/** 页面生命周期内唯一拥有模型控制 query 与 command，不进入全局运行态。 */
-export function useModelSelection(): ModelSelectionController {
+const listeners = new Set<() => void>();
+
+/** 通知活跃页面补读配置，跳过已收到保存结果的提交方。 */
+export function invalidate_model_selection(source?: () => void): void {
+  for (const refresh of listeners) {
+    if (refresh !== source) refresh();
+  }
+}
+
+/** 保活页面再次激活时读取最新设置，保存晚于激活查询完成时再补读。 */
+export function useModelSelection(active = true): ModelSelectionController {
+  const [revision, refresh_selection] = useReducer((value: number) => value + 1, 0);
   const { t } = useI18n();
   const runtime_idle = useRuntimeSnapshot().owner === null; // 共享运行占用变化后刷新配置快照
   const catalog_revision = useModelCatalogRevision();
@@ -51,22 +61,24 @@ export function useModelSelection(): ModelSelectionController {
     push_error_toast(t("app.feedback.load_failed"), error),
   );
 
-  // 运行态空闲切换或目录修订更新时刷新快照；先等待在途写入结束，并用 read_id 屏蔽迟到回包。
+  /** 查询与保存都用同一份快照更新选模控件和 Antigravity 占用状态。 */
+  const apply_snapshot = useCallback((next: ModelSelectionSnapshot) => {
+    sync_antigravity_slot_selected(has_antigravity_in_selection(next.model_selection, next.models));
+    set_snapshot(next);
+  }, []);
+
   useEffect(() => {
-    let cancelled = false;
-    const id = ++read_id.current;
-    const is_active = (): boolean => !cancelled && id === read_id.current;
+    if (!active) return;
+    listeners.add(refresh_selection);
+    const id = read_id.current;
+    const is_active = (): boolean => id === read_id.current;
+    /** 保存期间收到的刷新请求要等写入完成后再查询。 */
     async function refresh() {
       await saving.current;
       if (!is_active()) return;
       try {
         const next = await api_get<ModelSelectionSnapshot>("/api/models/selection");
-        if (is_active()) {
-          sync_antigravity_slot_selected(
-            has_antigravity_in_selection(next.model_selection, next.models),
-          );
-          set_snapshot(next);
-        }
+        if (is_active()) apply_snapshot(next);
       } catch (error) {
         if (is_active()) report_load_error(error);
       } finally {
@@ -75,11 +87,12 @@ export function useModelSelection(): ModelSelectionController {
     }
     void refresh();
     return () => {
-      cancelled = true;
+      listeners.delete(refresh_selection);
+      read_id.current += 1; // 停用或卸载后丢弃在途查询。
     };
-  }, [runtime_idle, catalog_revision]);
+  }, [active, apply_snapshot, runtime_idle, catalog_revision, revision]);
 
-  /** 提交模型或思考等级变更；在途互斥锁防止同帧重复提交，并递增 read_id 废止更早查询。 */
+  /** 同帧只提交一次，保存结果优先于此前发起的查询。 */
   const select_model = useCallback(
     async (change: ModelSelectionChange): Promise<void> => {
       if (saving.current) return;
@@ -96,10 +109,8 @@ export function useModelSelection(): ModelSelectionController {
       set_updating(true);
       saving.current = api_fetch<ModelSelectionSnapshot>("/api/models/select", change)
         .then((next) => {
-          sync_antigravity_slot_selected(
-            has_antigravity_in_selection(next.model_selection, next.models),
-          );
-          set_snapshot(next);
+          apply_snapshot(next);
+          invalidate_model_selection(refresh_selection);
         })
         .catch((error: unknown) => {
           push_error_toast(t("app.feedback.save_failed"), error);
@@ -112,7 +123,7 @@ export function useModelSelection(): ModelSelectionController {
         set_loading(false);
       }
     },
-    [snapshot, t],
+    [apply_snapshot, snapshot, t],
   );
 
   return {
@@ -130,5 +141,10 @@ export function read_selected_model(
 ): ModelSelectionOption | null {
   const selection = controller.snapshot.model_selection;
   const selected_id = selection[usage] ?? selection.agent;
-  return controller.snapshot.models.find((model) => model.id === selected_id) ?? null;
+  const model = controller.snapshot.models.find((item) => item.id === selected_id);
+  if (!model) return null;
+  // 只有主控使用对话等级，固定到同一模型的其他用途仍读全局等级。
+  return usage === "agent" && controller.agent_thinking_level !== undefined
+    ? { ...model, thinking_level: controller.agent_thinking_level }
+    : model;
 }

@@ -116,7 +116,7 @@ const EMPTY_CONTROLS: AgentControlsSlice = {
   doing: null,
   pendingDecision: null,
   exportedRoundId: null,
-  context: { tokens: null, compactable: false, limits: null },
+  context: { tokens: null, compactable: false },
   usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
   transport: "restoring",
   command: null,
@@ -385,8 +385,6 @@ export class AgentChatStore {
       next.exportedRoundId === this.controls.exportedRoundId &&
       next.context.tokens === this.controls.context.tokens &&
       next.context.compactable === this.controls.context.compactable &&
-      next.context.limits?.context_window === this.controls.context.limits?.context_window &&
-      next.context.limits?.max_output_tokens === this.controls.context.limits?.max_output_tokens &&
       next.usage.input === this.controls.usage.input &&
       next.usage.output === this.controls.usage.output &&
       next.usage.cacheRead === this.controls.usage.cacheRead &&

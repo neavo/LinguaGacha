@@ -3,11 +3,7 @@ import { describe, expect, it } from "vitest";
 import { normalize_model_config, type ModelConfig, type ModelProtocol } from "../../domain/model";
 import { AGENT_COMPACTION_RESERVE_TOKENS } from "../../domain/model-agent";
 import { providers } from "../../test/model-provider-fixture";
-import {
-  adjust_model_thinking_level,
-  resolve_model_capability,
-  resolve_pi_thinking_level,
-} from "./model-capability";
+import { resolve_model_capability, resolve_pi_thinking_level } from "./model-capability";
 import { create_pi_model_index, type PiCatalogModel } from "./pi-model-index";
 
 function create_model(
@@ -168,7 +164,7 @@ describe("统一模型能力", () => {
     ).toEqual(["DEFAULT", "LOW", "MEDIUM", "HIGH", "XHIGH"]);
   });
 
-  it("手动容量保留压缩预留，ACP 托管窗口忽略手动值，思考等级失效按规则降级", () => {
+  it("手动容量保留压缩预留，ACP 托管窗口忽略手动值", () => {
     const manual = resolve_model_capability(
       create_model("openai-completions", "deepseek-flash", {
         context_window: 100_000,
@@ -206,15 +202,6 @@ describe("统一模型能力", () => {
         agent_limits: { context_window, max_output_tokens },
       });
     }
-
-    expect(adjust_model_thinking_level("MEDIUM", ["DEFAULT", "LOW", "MEDIUM", "HIGH"])).toBe(
-      "MEDIUM",
-    );
-    expect(adjust_model_thinking_level("HIGH", ["DEFAULT", "LOW", "MEDIUM"])).toBe("MEDIUM");
-    expect(adjust_model_thinking_level("HIGH", ["DEFAULT", "LOW", "MAX"])).toBe("LOW");
-    expect(adjust_model_thinking_level("HIGH", ["DEFAULT"])).toBe("DEFAULT");
-    expect(adjust_model_thinking_level("MAX", ["OFF", "LOW", "HIGH"])).toBe("HIGH");
-    expect(adjust_model_thinking_level("LOW", ["HIGH", "MAX"])).toBe("HIGH");
   });
 
   it("专用翻译模型禁用思考档位，Index-Translate 仅官方域名附带专用 UA", () => {
