@@ -250,7 +250,7 @@ def postprocess(raw, proto, shape, input_shape):
             yy, xx = np.ogrid[:h, :w]
             mask &= (xx >= box[0]) & (xx < box[2]) & (yy >= box[1]) & (yy < box[3])
         yield (
-            dict(box=box.tolist(), score=float(scores[i])),
+            {"box": box.tolist(), "score": float(scores[i])},
             mask.astype(np.uint8) * 255,
         )
 
@@ -281,7 +281,7 @@ def read_recognition_text(future):
         raise ValueError("Recognition response must not contain a payload")
     text = header.get("text")
     if not isinstance(text, str):
-        raise ValueError("Invalid recognition response")
+        raise TypeError("Invalid recognition response")
     return text.strip()
 
 
@@ -745,14 +745,14 @@ def scan_page(spec, root, channel):
     page = dict(
         spec, width=width, height=height, orientation=orientation, candidates=candidates
     )
-    return page, dict(
-        pageId=page_id,
-        relativePath=page["relativePath"],
-        records=[
+    return page, {
+        "pageId": page_id,
+        "relativePath": page["relativePath"],
+        "records": [
             {key: candidate[key] for key in ("regionId", "group", "kind", "message")}
             for candidate in candidates
         ],
-    )
+    }
 
 
 def scan(args, channel):
@@ -766,7 +766,7 @@ def scan(args, channel):
     (root / "scan.json").write_text(
         json.dumps([page for page, _ in results], ensure_ascii=False), encoding="utf-8"
     )
-    return dict(pages=[diagnostics for _, diagnostics in results])
+    return {"pages": [diagnostics for _, diagnostics in results]}
 
 
 def _box_mask(shape, boxes):
@@ -819,7 +819,7 @@ def _save_patch(
         parameters=_MASK_PNG_PARAMS,
     )
     left, top = origin
-    return dict(path=member, mask=mask_member, box=[left + x, top + y, w, h])
+    return {"path": member, "mask": mask_member, "box": [left + x, top + y, w, h]}
 
 
 def _read_candidate_mask(root, page_id, candidate):
@@ -841,14 +841,36 @@ def _box_union(boxes):
     return [left, top, right - left, bottom - top]
 
 
-def _alpha_text_mask(image, area, local, background_alpha):
+def _alpha_text_mask(image, area, local):
     """OCR 框可能切掉字缘，在已分配的区域内沿可见笔画补齐。"""
-    foreground = (image[:, :, 3] > background_alpha) & (area > 0)
+    foreground = (image[:, :, 3] > 0) & (area > 0)
     count, labels = cv2.connectedComponents(foreground.astype(np.uint8))
     touches_text = np.zeros(count, bool)
-    touches_text[labels[local > 0]] = True
+    touches_text[labels[local]] = True
     touches_text[0] = False
-    return np.where(touches_text[labels], 255, local).astype(np.uint8)
+    return (touches_text[labels] | local).astype(np.uint8) * 255
+
+
+def _inpaint(image, inference, origin, mask, target, channel, *, filled=None):
+    """用 LaMa 修复局部笔画，透明度沿用组背景的采样值。"""
+    # 混合修复只平滑合并后的外轮廓，避免接缝混回原笔画并被模型延续。
+    repaired = (
+        image.copy()
+        if filled is None
+        else fill.render_fill(image, filled | mask, target)
+    )
+    pixels = repair.inpaint(
+        inference,
+        mask,
+        origin,
+        lambda tensor: forward(channel, "inpaint", tensor)[0],
+        overlay=(filled, repaired) if filled is not None else None,
+    )
+    selected = mask > 0
+    repaired[selected, :3] = pixels
+    if image.shape[2] == 4:
+        repaired[selected, 3] = target[3]
+    return repaired
 
 
 def _prepare_group(
@@ -891,6 +913,9 @@ def _prepare_group(
     writing = writing[group]
     shape = image.shape[:2]
     selection = np.zeros(shape, np.uint8)
+    # 组内外环采样避开所有行，局部重做也要排除未选中的文字。
+    offset = np.array(origin, np.int32)
+    all_boxes = np.zeros(shape, np.uint8)
     blocks = []
     bubble = candidates[0]["kind"] == "bubble"
     whole = (
@@ -906,6 +931,11 @@ def _prepare_group(
             _read_candidate_mask(root, page_id, candidate)
         )
         selection |= part_area
+        boxes = _box_mask(
+            shape,
+            [np.asarray(line["box"], np.int32) - offset for line in candidate["lines"]],
+        )
+        all_boxes |= boxes
         index = candidate["index"]
         pick = available.get(rid)
         # 真实文字核（layout_occupied == index）永不被其他区域的空白占位抹掉；
@@ -919,170 +949,107 @@ def _prepare_group(
         if pick is None:
             continue
         box = list(cv2.boundingRect(area))
-        # 笔画邻域只分给一块，局部重做与本次选字无关。
-        local = np.where(nearby == index, area, 0)
-        if not np.any(local):
-            raise ValueError(f"No writable text pixels in {rid}")
-        blocks.append((candidate, pick, box, local, area))
+        blocks.append((candidate, pick, box, boxes, area))
     if not blocks:
         return
     mode, target, opaque_only = fill.analyze_background(image, selection, occupied)
-    stroke_image = inference[group]
-    use_fill = mode == "fill"
-    if opaque_only:
-        opaque = image[:, :, 3] == 255
-    # 汇总同组 OCR 字框，确保各区域外环背景采样避开相邻行文字。
-    all_boxes = _box_mask(
-        shape,
-        [
-            np.asarray(line["box"], np.int32) - np.array([left, top], np.int32)
-            for candidate in candidates
-            for line in candidate["lines"]
-        ],
-    )
+    opaque = image[:, :, 3] == 255 if opaque_only else None
     masks = {}
-    fill_union = np.zeros(shape, np.uint8)  # 纯色填充或透明清零掩码。
-    lama_union = np.zeros(
-        shape, np.uint8
-    )  # 同组共用一次 LaMa 修复（含气泡越界字头/字尾）。
+    fill_union = np.zeros(shape, np.uint8)
+    lama_union = np.zeros(shape, np.uint8)
     margin_kernel = fill.ellipse(TEXT_MARGIN)
-    # 所有区域（含 unframed）在入库准备时统一预生成消字补丁；unframed 初始条目仍为 EXCLUDED，未启用时原图直通。
-    for candidate, pick, _, local, part_area in blocks:
+    fill_bubble = bubble and mode == "solid"
+
+    for candidate, _, _, boxes, area in blocks:
         rid = candidate["regionId"]
-        index = candidate["index"]
+        # 笔画邻域只分给一块，越界补擦则按本区域完整 OCR 框判断。
+        local = (nearby == candidate["index"]) & (area > 0)
+        if not np.any(local):
+            raise ValueError(f"No writable text pixels in {rid}")
         if mode == "transparent":
-            mask = _alpha_text_mask(image, part_area, local, 0)
-            fill_union |= mask
-            masks[rid] = (mask, mode)
+            masks[rid] = _alpha_text_mask(image, area, local)
+            fill_union |= masks[rid]
             continue
         if opaque_only:
-            local = np.where(opaque, local, 0)
-            part_area = np.where(opaque, part_area, 0)
-            if not np.any(local):
+            if not np.any(opaque & local):
                 continue
+            area = np.where(opaque, area, 0)
 
-        # 排版区守安全轮廓，消字区额外允许擦除己方 OCR 框越出选区但未侵犯别家的笔画。
-        boxes = [line["box"] for line in candidate["lines"]]
-        erase_scope = part_area
-        own_box_mask = cv2.dilate(
-            _box_mask(
-                shape,
-                [
-                    np.asarray(box_pts, np.int32) - np.array([left, top], np.int32)
-                    for box_pts in boxes
-                ],
-            ),
-            margin_kernel,
-        )
+        # 排版范围保持不变。补擦仅限本区域 OCR 框附近、组外且未分给其他区域的位置。
         safe_outer = (
-            (own_box_mask > 0)
+            (cv2.dilate(boxes, margin_kernel) > 0)
             & (selection == 0)
-            & ((layout_occupied == 0) | (layout_occupied == index))
+            & ((layout_occupied == 0) | (layout_occupied == candidate["index"]))
             & ~writing
         )
         if opaque_only:
             safe_outer &= opaque
-        if np.any(safe_outer):
-            erase_scope = np.where(safe_outer, 255, part_area)
+        if fill_bubble:
+            # 整块填色能覆盖 OCR 漏掉的注音和标点。组外底色未知，只有可信笔画交给 LaMa。
+            fill_union |= area
+            masks[rid] = area
+            if not safe_outer.any():
+                continue
 
-        if use_fill and bubble:
-            mask = part_area
-            fill_union |= mask
-            overflow_stroke = None
-            if erase_scope is not part_area:
-                stroke = repair.text_mask(
-                    stroke_image,
-                    erase_scope,
-                    boxes,
-                    origin,
-                    all_boxes,
-                    mode=mode,
-                    target=target,
-                )
-                if stroke is not None:
-                    extra = stroke & (part_area == 0)
-                    if np.any(extra):
-                        overflow_stroke = extra
-                        lama_union |= extra
-            masks[rid] = (
-                mask if overflow_stroke is None else (mask | overflow_stroke),
-                "fill",
-            )
-            continue
-        # 无框区域没有封闭气泡边界，即使在纯色底上也只提取文字笔画与描边掩码，避免外扩区误伤相邻框线与插画。
         stroke = repair.text_mask(
-            stroke_image,
-            erase_scope,
-            boxes,
+            inference[group],
+            np.where(safe_outer, 255, area),
+            candidate["lines"],
             origin,
             all_boxes,
             mode=mode,
             target=target,
+            overflow=fill_bubble,
         )
-        if stroke is not None:
-            if use_fill:
-                masks[rid] = (stroke, "fill")
-                fill_union |= stroke
-            else:
-                masks[rid] = (stroke, "lama")
-                lama_union |= stroke
+        if stroke is None:
+            continue
+        if fill_bubble:
+            extra = np.where(safe_outer, stroke, 0)
+            masks[rid] = area | extra
+            lama_union |= extra
+            continue
 
-    # 气泡沿内缩掩码平滑填充，无框纯底仅按笔画掩码填充，分格沿内部切口共享同一份底图。
-    has_fill = np.any(fill_union)
-    has_lama = np.any(lama_union)
-    if has_fill and use_fill:
-        repaired = fill.render_fill(image, fill_union, target)
-    else:
-        repaired = image.copy()
-    if has_fill and mode == "transparent":
-        repaired[fill_union > 0] = 0
-    if has_lama:
-        saved_fill = (
-            None  # 纯色气泡已涂白时临时同步给 LaMa 上下文，避免顺原字延出残笔。
-        )
-        if has_fill and use_fill:
-            filled_pixels = fill_union > 0
-            saved_fill = inference[group][filled_pixels].copy()
-            inference[group][filled_pixels] = repaired[filled_pixels, :3]
+        # 无框文字即使位于纯色底，也只擦除笔画，保留排版留白中的插画。
+        masks[rid] = stroke
+        if mode == "solid":
+            fill_union |= stroke
+        else:
+            lama_union |= stroke
+
+    repaired = None
+    if lama_union.any():
         try:
-            repaired[lama_union > 0, :3] = repair.inpaint(
+            repaired = _inpaint(
+                image,
                 inference,
-                lama_union,
                 origin,
-                lambda tensor: forward(channel, "inpaint", tensor)[0],
+                lama_union,
+                target,
+                channel,
+                filled=fill_union if fill_bubble else None,
             )
-            if image.shape[2] == 4:
-                repaired[lama_union > 0, 3] = target[3]
-        except ValueError:
-            # 纯 LaMa 区域仍可导入（导出保留原图），纯色气泡仅放弃越界补擦部分。
-            if not use_fill:
-                masks = {
-                    rid: result for rid, result in masks.items() if result[1] != "lama"
-                }
-            else:
-                masks = {
-                    rid: (mask & (lama_union == 0), method)
-                    for rid, (mask, method) in masks.items()
-                }
-        finally:
-            if saved_fill is not None:
-                inference[group][filled_pixels] = saved_fill
+        except repair.InvalidInpaintOutput:
+            # 自动补擦失败时退回单独填色，重新平滑填色外缘。纯模型组保留原图。
+            pass
+    if repaired is None:
+        repaired = (
+            fill.render_fill(image, fill_union, target) if fill_union.any() else image
+        )
 
     part_records = []
     for candidate, pick, box, _, area in blocks:
         rid = candidate["regionId"]
         patch = None
         if rid in masks:
-            mask, method = masks[rid]
             patch = _save_patch(
                 output,
                 page_id,
                 rid,
                 image,
                 repaired,
-                mask,
+                masks[rid],
                 origin,
-                omit_unchanged=method == "lama",
+                omit_unchanged=mode == "complex",
             )
         text_color = fill.sample_text_color(
             image,
@@ -1095,19 +1062,19 @@ def _prepare_group(
             opaque_only=opaque_only,
         )
         x, y, w, h = box
-        region = dict(
-            regionId=rid,
-            kind=candidate["kind"],
-            direction=candidate["direction"],
-            textColor=text_color,
-            box=[left + x, top + y, w, h],
-            patch=patch,
-        )
-        record = dict(
-            pageId=page_id,
-            regionId=rid,
-            message=pick.get("message", candidate["message"]),
-        )
+        region = {
+            "regionId": rid,
+            "kind": candidate["kind"],
+            "direction": candidate["direction"],
+            "textColor": text_color,
+            "box": [left + x, top + y, w, h],
+            "patch": patch,
+        }
+        record = {
+            "pageId": page_id,
+            "regionId": rid,
+            "message": pick.get("message", candidate["message"]),
+        }
         part_records.append(record)
         layout = area[y : y + h, x : x + w]
         yield region, record, layout
@@ -1128,22 +1095,22 @@ def _prepare_group(
         )
         x, y, w, h = _box_union([block[2] for block in blocks])
         yield (
-            dict(
-                regionId=whole_id,
-                kind="bubble",
-                direction=text_direction(lines),
-                textColor=whole_color,
-                box=[left + x, top + y, w, h],
-                patch=None,
-                parts=part_ids,
-            ),
-            dict(
-                pageId=page_id,
-                regionId=whole_id,
-                message=join_text_fragments(
+            {
+                "regionId": whole_id,
+                "kind": "bubble",
+                "direction": text_direction(lines),
+                "textColor": whole_color,
+                "box": [left + x, top + y, w, h],
+                "patch": None,
+                "parts": part_ids,
+            },
+            {
+                "pageId": page_id,
+                "regionId": whole_id,
+                "message": join_text_fragments(
                     record["message"] for record in part_records
                 ),
-            ),
+            },
             None,  # 整泡复用子格的可写掩码。
         )
 
@@ -1470,25 +1437,25 @@ def prepare(args, channel):
         max_workers=_INFERENCE_PAGE_WORKERS,
     )
     records = [record for entries in page_records for record in entries]
-    return dict(pages=pages, records=records)
+    return {"pages": pages, "records": records}
 
 
-PARTITION_RULES = dict(
-    max_candidates=6,
-    max_blocks=4,
-    min_area_ratio=0.12,
-    contour_epsilon=0.004,
-    minimum_depth=1.5,
-    depth_ratio=0.035,
-    max_valleys=8,
-    minimum_cut=2,
-    core_minimum=3,
-    maximum_cut_ratio=0.96,
-    text_coverage=0.9,
-    width_quantiles=(0.05, 0.95),
-    core_ratios=(0.2, 0.35, 0.5, 0.65, 0.8),
-    text_gap_ratio=1.5,  # 气泡内文字团间空白沟壑相对短边的倍数门槛。
-)
+PARTITION_RULES = {
+    "max_candidates": 6,
+    "max_blocks": 4,
+    "min_area_ratio": 0.12,
+    "contour_epsilon": 0.004,
+    "minimum_depth": 1.5,
+    "depth_ratio": 0.035,
+    "max_valleys": 8,
+    "minimum_cut": 2,
+    "core_minimum": 3,
+    "maximum_cut_ratio": 0.96,
+    "text_coverage": 0.9,
+    "width_quantiles": (0.05, 0.95),
+    "core_ratios": (0.2, 0.35, 0.5, 0.65, 0.8),
+    "text_gap_ratio": 1.5,  # 气泡内文字团间空白沟壑相对短边的倍数门槛。
+}
 
 
 def _major_components(mask):
@@ -2004,27 +1971,16 @@ def _erase_region_mask(original, inference, erase_mask, erase_mode, channel):
         effective_mask = np.where(image[:, :, 3] == 255, local_mask, 0)
         if not np.any(effective_mask):
             raise ValueError("No opaque pixels available to erase")
-    if mode == "transparent":
-        repaired = image.copy()
-        repaired[effective_mask > 0] = 0
-    elif erase_mode == "contour":
+    if erase_mode == "contour" and mode != "transparent":
         repaired = image.copy()
         sampled = fill.sample_ring_color(
             image, effective_mask, local_mask, target, opaque_only=opaque_only
         )
         repaired[effective_mask > 0] = sampled
-    elif mode == "fill":
-        repaired = fill.render_fill(image, effective_mask, target)
+    elif mode == "complex":
+        repaired = _inpaint(image, inference, origin, effective_mask, target, channel)
     else:
-        repaired = image.copy()
-        repaired[effective_mask > 0, :3] = repair.inpaint(
-            inference,
-            effective_mask,
-            origin,
-            lambda tensor: forward(channel, "inpaint", tensor)[0],
-        )
-        if image.shape[2] == 4:
-            repaired[effective_mask > 0, 3] = target[3]
+        repaired = fill.render_fill(image, effective_mask, target)
     return image, repaired, effective_mask, origin
 
 
@@ -2534,10 +2490,10 @@ if __name__ == "__main__":
                 traceback.print_exc(file=sys.stderr)
                 channel.write({"error": str(error)})
         reader.join()
-    except BaseException as error:
+    except Exception as error:
         traceback.print_exc(file=sys.stderr)
         try:
             channel.write({"error": str(error)})
         except OSError:  # 管道已断开时无需二次报错。
             pass
-        sys.exit(1)
+        raise SystemExit(1) from error
