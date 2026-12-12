@@ -23,7 +23,7 @@ import type { AgentFileAttachment } from "../../shared/agent";
 import { prepare_agent_message, type PreparedAgentMessage } from "./agent-message-input";
 import { BatchTaskCompletionError } from "../batch-task/batch-task-runtime";
 import type { ModelConfig } from "../../domain/model";
-import type { ModelProviderCatalogReader } from "../llm/model-capability";
+import { resolve_model_capability, type ModelProviderCatalogReader } from "../llm/model-capability";
 import { create_agent_batch_item_translation_tool } from "./tools/batch-item-translation";
 import { type AssistantMessageEvent } from "@earendil-works/pi-ai";
 import { createModels } from "@earendil-works/pi-ai/models";
@@ -62,6 +62,7 @@ import { AgentDecisionCoordinator } from "./agent-decision";
 import {
   register_agent_model,
   resolve_agent_batch_model,
+  resolve_agent_model,
   resolve_agent_model_binding,
 } from "./agent-model";
 import type { ChatGPTAuthService } from "../auth/chatgpt-auth-service";
@@ -86,6 +87,12 @@ import { AgentRuntimeLog, type AgentStopReason, type AgentLogStatus } from "./ag
 const AGENT_TOKEN_SPEED_PUBLISH_INTERVAL_MS = 250;
 const AGENT_TOKEN_SPEED_DECIMAL_PLACES = 2;
 const AGENT_WORKSPACE_CONTRACT_PROMPT = format_agent_workspace_contract_prompt();
+/** 仅音视频子模型命中黑帧策略时注入；未命中省略，避免增加提示体积或打断暖会话复用。 */
+const MEDIA_VIDEO_FOR_AUDIO_PROMPT = [
+  "# 音视频模型提示",
+  "",
+  "- 当前音视频子模型直接接收纯音频时时间轴容易漂移；处理纯音频对白补查时，优先封装黑帧视频提交。",
+].join("\n");
 const EMPTY_AGENT_CONTEXT = Object.freeze({ tokens: null, compactable: false });
 const EMPTY_AGENT_USAGE = Object.freeze({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
 
@@ -197,7 +204,7 @@ export class AgentService {
     return id;
   }
   private chat: AgentChat | null = null;
-  private model_config: ModelConfig | null = null; // 当前主模型配置供批量翻译跟随解析
+  private model_config: ModelConfig | null = null; // 当前主模型配置，供批量工具与音视频子模型跟随解析
   private run: AgentRun | null = null;
   private readonly input_commands = new Map<
     string,
@@ -1266,6 +1273,7 @@ export class AgentService {
       workspacePrompt: AGENT_WORKSPACE_CONTRACT_PROMPT,
       searchPrompt: () =>
         format_search_prompt(resolve_agent_search_model(this.settings.read_setting()) !== null),
+      mediaPrompt: () => this.resolve_media_prompt(),
       skillsPrompt: () => format_agent_skills_for_system_prompt(this.skills.get_current()),
       log,
       onChange: () => this.publish_snapshot(),
@@ -1276,6 +1284,25 @@ export class AgentService {
     });
     return chat;
   }
+  /** 按当前音视频子模型策略生成动态提示；未绑定主控或子模型缺失时返回空串，不阻断主控对话。 */
+  private resolve_media_prompt(): string {
+    if (this.model_config === null) return "";
+    const model = resolve_agent_model(
+      this.settings.read_setting(),
+      this.model_config,
+      "media",
+      this.options.providers,
+    );
+    if (model === null) return "";
+    const capability = resolve_model_capability(
+      model,
+      this.catalog.read(),
+      this.options.providers,
+      this.options.acp,
+    );
+    return capability.request?.prefer_video_for_audio ? MEDIA_VIDEO_FOR_AUDIO_PROMPT : "";
+  }
+
   /** 产品工具复用后端服务与当前租约，统一经过错误和参数边界。 */
   private create_tools(chat_id: string) {
     return [
