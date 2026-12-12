@@ -294,20 +294,28 @@ describe("pi-ai 请求适配", () => {
     });
     expect(await capture_payload(fallback)).toHaveProperty("max_tokens", fallback.model.maxTokens);
     expect(await capture_payload(batch_cap)).toHaveProperty("max_tokens", 2048);
-
-    // 多模态：Responses 音频策略、Vertex/OAuth 视频
-    for (const [format, expected] of [
-      ["audio_url", { type: "input_audio", audio_url: "data:audio/mpeg;base64,YWJj" }],
-      ["data_uri", { type: "input_audio", data: "data:audio/mpeg;base64,YWJj", format: "mp3" }],
+    // 多模态：Responses 音频默认 audio_url 并支持请求策略覆写，保留 Vertex/OAuth 视频
+    const audio_snapshot = read_snapshot(create_model({ protocol: "openai-responses" }));
+    const audio_messages = [
+      {
+        role: "user" as const,
+        content: [{ type: "audio" as const, mime_type: "audio/mpeg", data: "YWJj" }],
+      },
+    ];
+    for (const [request, expected] of [
+      [undefined, { type: "input_audio", audio_url: "data:audio/mpeg;base64,YWJj" }],
+      [
+        { responses_audio_format: "data_uri" as const },
+        { type: "input_audio", data: "data:audio/mpeg;base64,YWJj", format: "mp3" },
+      ],
     ] as const) {
-      const audio = read_snapshot(create_model({ protocol: "openai-responses" }));
       const req = resolve_one_shot_pi_request(
-        audio,
-        [{ role: "user", content: [{ type: "audio", mime_type: "audio/mpeg", data: "YWJj" }] }],
+        audio_snapshot,
+        audio_messages,
         new AbortController().signal,
         {
-          ...resolve_connection_capability(audio, undefined, catalog, providers.overrides),
-          request: { responses_audio_format: format },
+          ...resolve_connection_capability(audio_snapshot, undefined, catalog, providers.overrides),
+          ...(request ? { request } : {}),
         },
       );
       expect((await capture_payload(req))["input"]).toEqual([

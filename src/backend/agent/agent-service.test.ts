@@ -613,7 +613,8 @@ describe("AgentService", () => {
   });
 
   it("回合发布递增 revision、稳定 system prompt 与动态角色，原样传递图片/批注/技能引用", async () => {
-    const { service, publish, set_personality, set_search_model } = await create_service();
+    const { service, publish, set_personality, set_search_model, select_media_model } =
+      await create_service();
     const snap = service.get_snapshot();
     snap.skills[0]!.displayDescriptions["en-US"] = "污染";
     expect(service.get_snapshot().skills).toEqual(skill_test_fixture.snapshots);
@@ -629,6 +630,7 @@ describe("AgentService", () => {
     expect(sys).toContain(agent_resource_fixture.system_prompt);
     expect(sys).toContain("<workspace_contract>");
     expect(sys).not.toContain("@lg/search"); // 默认未设置搜索模型时不暴露搜索接口
+    expect(sys).not.toContain("黑帧视频"); // 默认非豆包音视频子模型时不注入黑帧提示
     expect(sys).toContain("<name>glossary-audit</name>");
     expect(sys).not.toContain("<name>corpus-search</name>");
     expect(sys).not.toContain("<location>");
@@ -658,6 +660,17 @@ describe("AgentService", () => {
     await service.send_message({ text: "启用搜索" });
     await wait_for_idle(service);
     expect(fake_state.system_prompts.at(-1)).toContain("@lg/search");
+
+    // 切换音视频子模型至火山引擎接入点时注入黑帧提示，切回不存在的子模型时安全省略。
+    select_media_model("media-volc");
+    await service.send_message({ text: "切换豆包音视频" });
+    await wait_for_idle(service);
+    expect(fake_state.system_prompts.at(-1)).toContain("黑帧视频");
+
+    select_media_model("missing-media-model");
+    await service.send_message({ text: "音视频子模型缺失" });
+    await wait_for_idle(service);
+    expect(fake_state.system_prompts.at(-1)).not.toContain("黑帧视频");
   });
 
   it("写审批覆盖拒绝、单次放行与模式切换，ask_user 恢复同一工具轮次", async () => {
@@ -1522,6 +1535,21 @@ describe("AgentService", () => {
                 model_id: "media-model",
                 thinking: { level: "HIGH" },
                 generation: { temperature: 0.4 },
+              },
+            ],
+          },
+          {
+            id: "prov-volc",
+            provider: "volcengine",
+            name: "Volcengine",
+            api_url: "https://ark.cn-beijing.volces.com/api/v3",
+            api_key: "volc-key",
+            protocol: "openai-completions",
+            models: [
+              {
+                id: "media-volc",
+                model_id: "ep-fixture",
+                thinking: { level: "LOW" },
               },
             ],
           },

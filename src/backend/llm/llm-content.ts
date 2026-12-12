@@ -84,12 +84,13 @@ function encode_content(
     };
   if (part.type === "audio") {
     const audio_format = AUDIO_FORMATS[part.mime_type] ?? part.mime_type.slice("audio/".length);
-    if (format !== "openai-responses" || !policy?.responses_audio_format)
+    if (format !== "openai-responses")
       return { type: "input_audio", input_audio: { data: part.data, format: audio_format } };
     const url = `data:${part.mime_type};base64,${part.data}`;
-    return policy.responses_audio_format === "audio_url"
-      ? { type: "input_audio", audio_url: url }
-      : { type: "input_audio", data: url, format: audio_format };
+    // OpenAI Responses 标准使用 `audio_url`，仅特例供应商覆写为 `data_uri`。
+    return policy?.responses_audio_format === "data_uri"
+      ? { type: "input_audio", data: url, format: audio_format }
+      : { type: "input_audio", audio_url: url };
   }
   const url = `data:${part.mime_type};base64,${part.data}`;
   if (format === "openai-responses")

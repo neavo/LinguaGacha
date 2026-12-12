@@ -3,7 +3,7 @@ import { apply_message_content } from "./llm-content";
 import type { LLMMessage } from "./llm-types";
 
 describe("媒体消息编码", () => {
-  it("四协议保留混合媒体顺序与系统指令，OpenAI 系列将 MP4 音频编码为 m4a", () => {
+  it("四协议保留混合媒体顺序与系统指令，MP4 音频按需使用 m4a 与 Responses data_uri 覆写", () => {
     const messages: LLMMessage[] = [
       { role: "system", content: "sys" },
       {
@@ -29,7 +29,7 @@ describe("媒体消息编码", () => {
       ],
       "openai-responses": [
         { type: "input_text", text: "before" },
-        { type: "input_audio", input_audio: { data: "YWJj", format: "mp3" } },
+        { type: "input_audio", audio_url: "data:audio/mpeg;base64,YWJj" },
         { type: "input_video", video_url: "data:video/mp4;base64,ZGVm" },
         { type: "input_image", image_url: "data:image/png;base64,Z2hp" },
         { type: "input_text", text: "after" },
@@ -85,21 +85,28 @@ describe("媒体消息编码", () => {
         expect(out["system"]).toEqual([{ type: "text", text: "sys" }]);
       else expect(list[0]).toEqual(system);
     }
-
-    for (const protocol of ["openai-completions", "openai-responses"] as const) {
-      const field = protocol === "openai-responses" ? "input" : "messages";
-      expect(
-        apply_message_content({ [field]: [] }, protocol, [
-          { role: "user", content: [{ type: "audio", mime_type: "audio/mp4", data: "YWJj" }] },
-        ]),
-      ).toEqual({
-        [field]: [
-          {
-            role: "user",
-            content: [{ type: "input_audio", input_audio: { data: "YWJj", format: "m4a" } }],
-          },
-        ],
-      });
-    }
+    const mp4_audio: LLMMessage[] = [
+      { role: "user", content: [{ type: "audio", mime_type: "audio/mp4", data: "YWJj" }] },
+    ];
+    expect(apply_message_content({ messages: [] }, "openai-completions", mp4_audio)).toEqual({
+      messages: [
+        {
+          role: "user",
+          content: [{ type: "input_audio", input_audio: { data: "YWJj", format: "m4a" } }],
+        },
+      ],
+    });
+    expect(
+      apply_message_content({ input: [] }, "openai-responses", mp4_audio, {
+        responses_audio_format: "data_uri",
+      }),
+    ).toEqual({
+      input: [
+        {
+          role: "user",
+          content: [{ type: "input_audio", data: "data:audio/mp4;base64,YWJj", format: "m4a" }],
+        },
+      ],
+    });
   });
 });

@@ -10,12 +10,11 @@
   },
   {
     "match": {
-      "provider": "volcengine",
-      "protocol": "openai-responses"
+      "provider": "volcengine"
     },
     "request": {
-      "responses_audio_format": "audio_url",
-      "supports_reasoning_summary": false
+      "supports_reasoning_summary": false,
+      "prefer_video_for_audio": true
     }
   },
   {
@@ -63,7 +62,8 @@
       "max": null
     },
     "request": {
-      "supports_reasoning_summary": false
+      "supports_reasoning_summary": false,
+      "prefer_video_for_audio": true
     }
   },
   {

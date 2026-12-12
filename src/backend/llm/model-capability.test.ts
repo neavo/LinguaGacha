@@ -230,14 +230,14 @@ describe("统一模型能力", () => {
           reasoning: true,
           context_window: 120_000,
           thinking_level_map: { low: "low", high: "high" },
-          request: { responses_audio_format: "audio_url" },
+          request: { responses_audio_format: "data_uri", prefer_video_for_audio: true },
         },
         {
           match: { protocol: "openai-responses", model: "alias.*-flash" },
           context_window: 160_000,
           max_tokens: 12_000,
           thinking_level_map: { low: null },
-          request: { supports_reasoning_summary: false },
+          request: { supports_reasoning_summary: false, prefer_video_for_audio: false },
         },
         { match: { model: "alias.*" }, compat: { thinkingFormat: "deepseek" } },
       ],
@@ -252,8 +252,16 @@ describe("统一模型能力", () => {
       context_window: 160_000,
       max_tokens: 12_000,
       available_thinking_levels: ["DEFAULT", "OFF", "MEDIUM", "HIGH"],
-      request: { responses_audio_format: "audio_url", supports_reasoning_summary: false },
+      request: {
+        responses_audio_format: "data_uri",
+        supports_reasoning_summary: false,
+        prefer_video_for_audio: false,
+      },
     });
+    expect(
+      resolve_model_capability({ ...model, protocol: "openai-completions" }, empty, reader).request
+        ?.prefer_video_for_audio,
+    ).toBe(true);
     expect(res.compat).toBeUndefined();
     expect(
       resolve_model_capability({ ...model, protocol: "openai-completions" }, empty, reader).compat,

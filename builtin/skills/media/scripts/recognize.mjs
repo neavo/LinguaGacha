@@ -16,9 +16,11 @@ const MAX_SECONDS = 210; // 单个补查区间的时长上限，更长时模型�
 const MEDIA_INPUT_MAX_BYTES = 50_000_000; // 先限制原始字节，避免超大片段继续分配 Base64 和 JSON。
 const MEDIA_REQUEST_MAX_BYTES = 64_000_000; // 与批量请求入口的 JSON 大小上限一致。
 const UNCOVERED_MIN_SECONDS = 1; // 过滤人声与对白边缘的小缝，与 ASR 并入短句的 1 秒门槛一致。
+const REQUEST_FORMATS = Object.freeze(["auto", "audio", "video"]); // `auto` 随原素材形态，`video` 纯音频补黑帧，`audio` 统一抽 MP3。
 const round = (value) => Number(value.toFixed(3)); // 换算后的时间精度。
-/** 模型读取的视频编码：每秒一帧、长边 1024，单声道低码率音频。 */
-const ENCODE = Object.freeze([
+const AUDIO_MONO = Object.freeze(["-b:a", "48k", "-ac", "1"]); // 单声道低码率音频参数，MP4 与 MP3 共用。
+/** 模型读取的 MP4 编码参数：H.264 视频与单声道低码率 AAC 音频。 */
+const MP4_ENCODE = Object.freeze([
   "-c:v",
   "libx264",
   "-crf",
@@ -29,36 +31,60 @@ const ENCODE = Object.freeze([
   "yuv420p",
   "-c:a",
   "aac",
-  "-b:a",
-  "48k",
-  "-ac",
-  "1",
+  ...AUDIO_MONO,
   "-movflags",
   "+faststart",
 ]);
 
-/** 请求 ID 即整片时间区间，结果回来时据此换算坐标，不需要另存映射。 */
-const range_id = ({ start, end }) => `${start}-${end}`;
+const range_id = ({ start, end }) => `${start}-${end}`; // 请求 ID 即整片时间区间，回填坐标时不另存映射。
 const same = (a, b) => a.start === b.start && a.end === b.end; // 区间相同。
 const inside = (row, { start, end }) => start <= row.start && row.start < end; // 记录按起点归属区间。
 
-/**
- * 视频模型补查 ASR 解决不了的区间。为整片时间区间从原文件裁出片段，写出统一消息请求清单。
- * 区间与次数由用户确认，不设预算。
- */
-export async function request(directory, { prompt, ranges }) {
+/** 同一批区间共用输出格式和所选音轨；对白补查必须有音轨。 */
+function clip_output({ source, video, speech }, format) {
+  if (!REQUEST_FORMATS.includes(format))
+    throw new Error(`format 只接受 ${REQUEST_FORMATS.join("、")}`);
+  if (speech === null) throw new Error("素材没有音轨");
+  const track = `0:a:${source.track}`; // 与准备阶段一致的音轨索引。
+  if (format === "audio" || (format === "auto" && video === null)) {
+    return {
+      extension: "mp3",
+      content: { type: "audio", mime_type: "audio/mpeg" },
+      args: ["-map", track, "-vn", "-c:a", "libmp3lame", ...AUDIO_MONO],
+    };
+  }
+  // `format === "video"` 时纯音频补 1 fps 黑帧，供依赖视频帧锚定时间的模型定位对白。
+  const picture =
+    video === null
+      ? ["-f", "lavfi", "-i", "color=c=black:s=256x144:r=1", "-map", "1:v:0", "-shortest"]
+      : [
+          "-map",
+          "0:V:0",
+          "-vf",
+          "fps=1,scale=w='min(1024,iw)':h='min(1024,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2",
+        ];
+  return {
+    extension: "mp4",
+    content: { type: "video", mime_type: "video/mp4" },
+    args: [...picture, "-map", track, ...MP4_ENCODE],
+  };
+}
+
+/** 从原文件裁出已确认的补查区间并写出请求清单，区间与次数由用户确认，不设预算。 */
+export async function request(directory, { prompt, ranges, format = "auto" }) {
   if (typeof prompt !== "string" || !prompt.trim()) throw new Error("必须提供识别提示词");
   if (!Array.isArray(ranges) || !ranges.length) throw new Error("必须指定补查区间");
   const root = path.resolve(directory);
-  const { duration, video, source } = await read_package_manifest(path.join(root, "media.json"));
-  const file = await locate_source(source);
+  const manifest = await read_package_manifest(path.join(root, "media.json"));
+  const output = clip_output(manifest, format);
+  const file = await locate_source(manifest.source);
   const planned = new Map(); // 相同区间只生成一份载荷。
   for (const range of ranges) {
     const { start, end } = range;
     if (
       !(Number.isFinite(start) && Number.isFinite(end)) ||
       start < 0 ||
-      end > duration ||
+      end > manifest.duration ||
       !(start < end && end - start <= MAX_SECONDS)
     )
       throw new Error(`区间 ${JSON.stringify(range)} 无效或超过 ${MAX_SECONDS} 秒`);
@@ -68,21 +94,9 @@ export async function request(directory, { prompt, ranges }) {
   const attempt = await mkdtemp(path.join(root, "recognition", "prepare-")); // 每次准备独占目录，重试不覆盖上次的请求与结果。
   const requests = [];
   for (const [id, { start, end }] of planned) {
-    const clip = path.join(attempt, `${requests.length}.mp4`);
+    const clip = path.join(attempt, `${requests.length}.${output.extension}`);
     const args = ["-v", "error", "-y", "-ss", String(start), "-t", String(end - start)];
-    args.push("-i", file);
-    // 纯音频补黑画面，让只接受视频输入的模型也能听取声音。
-    if (video === null)
-      args.push("-f", "lavfi", "-i", "color=c=black:s=256x144:r=1", "-map", "1:v:0", "-shortest");
-    else
-      args.push(
-        "-map",
-        "0:V:0",
-        "-vf",
-        "fps=1,scale=w='min(1024,iw)':h='min(1024,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2",
-      );
-    args.push("-map", `0:a:${source.track}?`, ...ENCODE, clip);
-    await ffmpeg(args);
+    await ffmpeg([...args, "-i", file, ...output.args, clip]);
     const bytes = await readFile(clip);
     await rm(clip);
     if (bytes.length === 0 || bytes.length >= MEDIA_INPUT_MAX_BYTES)
@@ -92,11 +106,7 @@ export async function request(directory, { prompt, ranges }) {
         {
           role: "user",
           content: [
-            {
-              type: "video",
-              mime_type: "video/mp4",
-              data: bytes.toString("base64"),
-            },
+            { ...output.content, data: bytes.toString("base64") },
             { type: "text", text: prompt },
           ],
         },
