@@ -21,13 +21,17 @@ import {
 } from "../../domain/model";
 import type { AgentChatModelBinding } from "../../shared/agent";
 import * as AppErrors from "../../shared/error";
-import { read_model_request_snapshot, type ModelRequestIdentity } from "../llm/llm-request";
+import {
+  build_model_request_snapshot,
+  read_request_connection,
+  type ModelRequestIdentity,
+} from "../llm/llm-request";
 import { apply_request_overrides } from "../llm/llm-payload";
 import {
+  resolve_connection_capability,
   resolve_model_capability,
   resolve_pi_thinking_level,
   type ModelProviderCatalogReader,
-  type ResolvedModelCapability,
 } from "../llm/model-capability";
 import type { PiModelIndex } from "../llm/pi-model-index";
 import type { PiModelCatalogReader } from "../llm/pi-model-catalog";
@@ -129,24 +133,24 @@ function resolve_agent_primary_model(
   catalog: PiModelIndex,
   providers: ModelProviderCatalogReader,
   acp?: AcpCapabilityReader,
-): {
-  model: ModelConfig;
-  capability: ResolvedModelCapability;
-} {
-  const bound = binding === null ? null : find_runtime_model_by_id(config, binding.id, providers); // 仅命中最新配置中仍存在的绑定模型
+) {
+  const bound = binding === null ? null : find_runtime_model_by_id(config, binding.id, providers);
   const base = bound ?? resolve_model_for_usage(config, "agent", providers);
   if (base === null) throw new AppErrors.AppError("model.not_found");
-  const capability = resolve_model_capability(base, catalog, providers, acp);
-  const requested_level = bound !== null ? binding!.thinkingLevel : base.thinking.level;
-  const thinking_level = adjust_model_thinking_level(
-    requested_level,
+  const connection = read_request_connection(base, providers.resolve(base.provider));
+  const capability = resolve_connection_capability(
+    connection,
+    base.agent,
+    catalog,
+    providers.overrides,
+    acp,
+  );
+  // 已删除的绑定不能把对话等级带给回退模型。
+  const level = adjust_model_thinking_level(
+    bound && binding ? binding.thinkingLevel : base.thinking.level,
     capability.available_thinking_levels,
   );
-  const model =
-    thinking_level === base.thinking.level
-      ? base
-      : { ...base, thinking: { level: thinking_level } };
-  return { model, capability };
+  return { model: { ...base, thinking: { level } }, capability, connection };
 }
 
 /** 把当前统一请求快照注册到 Pi 模型集合。 */
@@ -164,21 +168,14 @@ export function register_agent_model(
   thinkingLevel: PiModelThinkingLevel;
   model_config: ModelConfig;
 } {
-  const { model: configured_model, capability } = resolve_agent_primary_model(
-    config,
-    binding,
-    catalog.read(),
-    providers,
-    acp?.service,
-  );
-  const snapshot = read_model_request_snapshot(
-    configured_model,
-    {
-      user_agent: capability.request?.user_agent ?? identity.user_agent,
-    },
-    providers.resolve(configured_model.provider),
-  );
-  const api_key = snapshot.api_key || NO_KEY_REQUIRED;
+  const {
+    model: configured_model,
+    capability,
+    connection,
+  } = resolve_agent_primary_model(config, binding, catalog.read(), providers, acp?.service);
+  const snapshot = build_model_request_snapshot(configured_model, connection, {
+    user_agent: capability.request?.user_agent ?? identity.user_agent,
+  });
   if (snapshot.protocol === "antigravity-acp") {
     if (!acp) throw new AppErrors.AppError("runtime.internal_invariant");
     // ACP 由本机 Antigravity CLI 托管执行，注册轻量本地模型对象与占位认证。
@@ -320,6 +317,7 @@ export function register_agent_model(
       }),
     );
   } else {
+    const api_key = snapshot.api_key || NO_KEY_REQUIRED;
     const configured_stream: ProviderStreams["streamSimple"] = (active_model, context, options) =>
       pi.streamSimple(active_model, context, {
         ...options,
