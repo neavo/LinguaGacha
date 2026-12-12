@@ -99,11 +99,12 @@
 - Mais detalhes sobre cada recurso podem ser encontrados na [Wiki](https://github.com/neavo/LinguaGacha/wiki)
 
 ## 📅 Atualizações Recentes
-- 20261211 v0.148.0
+- 20261212 v0.148.1
+  - Configuração do modelo `GPT-6.3-Astra`
   - A `Lingua-chan` agora sabe pular …! [#1206](../../issues/1206)
   - Habilidade de formato para o motor `LiveMaker` [#1209](../../issues/1209)
-  - Velocidade e precisão de reconhecimento de `Imagens` e `Áudio/Vídeo` significativamente melhoradas [#1207](../../issues/1207)
-  - Correções e melhorias [#1205](../../issues/1188) [#1208](../../issues/1190)
+  - Velocidade e precisão de reconhecimento de `Imagens` e `Áudio/Vídeo` significativamente melhoradas [#1207](../../issues/1207) [#1211](../../issues/1211)
+  - Correções e melhorias [#1205](../../issues/1188) [#1208](../../issues/1190) [#1212](../../issues/1212)
 
 ## ❓ Perguntas frequentes
 - Posso traduzir sem usar o `AGENT`\

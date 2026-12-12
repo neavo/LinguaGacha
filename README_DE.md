@@ -96,11 +96,12 @@
 - Ausführlichere Informationen zu den Funktionen finden Sie im [Wiki](https://github.com/neavo/LinguaGacha/wiki)
 
 ## 📅 Neueste Updates
-- 20261211 v0.148.0
+- 20261212 v0.148.1
+  - Modellkonfiguration für `GPT-6.3-Astra`
   - `Lingua-chan` kann jetzt springen …! [#1206](../../issues/1206)
   - Format-Skill für die `LiveMaker`-Engine [#1209](../../issues/1209)
-  - Erkennungsgeschwindigkeit und -genauigkeit für `Bilder` und `Audio/Video` deutlich verbessert [#1207](../../issues/1207)
-  - Fehlerbehebungen und Verbesserungen [#1205](../../issues/1188) [#1208](../../issues/1190)
+  - Erkennungsgeschwindigkeit und -genauigkeit für `Bilder` und `Audio/Video` deutlich verbessert [#1207](../../issues/1207) [#1211](../../issues/1211)
+  - Fehlerbehebungen und Verbesserungen [#1205](../../issues/1188) [#1208](../../issues/1190) [#1212](../../issues/1212)
 
 ## ❓ FAQ
 - Kann ich ohne `AGENT` übersetzen\

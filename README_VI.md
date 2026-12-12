@@ -96,11 +96,12 @@
 - Bạn có thể xem thêm chi tiết từng tính năng trên [Wiki](https://github.com/neavo/LinguaGacha/wiki)
 
 ## 📅 Cập nhật gần đây
-- 20261211 v0.148.0
+- 20261212 v0.148.1
+  - Cấu hình mô hình `GPT-6.3-Astra`
   - `Lingua-chan` đã biết nhảy rồi …! [#1206](../../issues/1206)
   - Kỹ năng định dạng cho engine `LiveMaker` [#1209](../../issues/1209)
-  - Cải thiện đáng kể tốc độ và độ chính xác nhận dạng cho `Hình ảnh` và `Âm thanh/Video` [#1207](../../issues/1207)
-  - Sửa lỗi và cải tiến [#1205](../../issues/1188) [#1208](../../issues/1190)
+  - Cải thiện đáng kể tốc độ và độ chính xác nhận dạng cho `Hình ảnh` và `Âm thanh/Video` [#1207](../../issues/1207) [#1211](../../issues/1211)
+  - Sửa lỗi và cải tiến [#1205](../../issues/1188) [#1208](../../issues/1190) [#1212](../../issues/1212)
 
 ## ❓ Câu hỏi thường gặp
 - Có thể dịch mà không dùng `AGENT` không\
