@@ -124,17 +124,16 @@ def _cluster_background(pixels, *, bin_size=COLOR_BIN, distance=COLOR_DISTANCE):
     return coverage >= FILL_COVERAGE, color
 
 
-def analyze_background(image, selection, text_mask):
-    """判定选区消字背景形态并返回 `(mode, target_pixel, opaque_only)`。
+def analyze_background(image, selection, occupied):
+    """返回背景类型、目标像素和是否仅允许修改不透明像素。
 
-    - 3 通道不透明图：直接按主色聚簇在 `fill` 与 `lama` 间分流。
-    - 4 通道透明图：先识别全透明底（`transparent`）与实底占优区（`opaque_only=True`，只改写不透明像素）；
-      其余半透明背景按 4 通道聚簇确定填充或修复后的目标 alpha。
+    采样时排除已占用区域。透明底无需估色，复杂底的目标像素仍供
+    笔画分离和修复后的透明度恢复使用。
     """
     selected = selection > 0
-    background = image[selected & (text_mask == 0)]
+    background = image[selected & (occupied == 0)]
     if not len(background):
-        return "lama", _median_color(image[selected]), False
+        return "complex", _median_color(image[selected]), False
 
     opaque_only = False
     if image.shape[2] == 4:
@@ -146,10 +145,10 @@ def analyze_background(image, selection, text_mask):
         if opaque_only:
             background = background[opaque]
 
-    use_fill, target = _cluster_background(background)
-    if not use_fill and image.shape[2] == 4:
+    solid, target = _cluster_background(background)
+    if not solid and image.shape[2] == 4:
         target[3] = np.median(background[:, 3]).round()
-    return "fill" if use_fill else "lama", target, opaque_only
+    return "solid" if solid else "complex", target, opaque_only
 
 
 def sample_ring_color(image, mask, excluded, fallback, *, opaque_only=False):
@@ -380,7 +379,7 @@ def sample_text_color(
     ox, oy = origin
     src_bgr = original[:, :, :3]
     src_alpha = original[:, :, 3] if is_rgba else None
-    needs_ring = mode == "lama"  # 仅复杂底采样外环；纯色用 target，透明底走 alpha。
+    needs_ring = mode == "complex"  # 纯色直接使用目标色，透明底按 Alpha 分离文字。
     bg_palette = BackgroundPalette(
         src_bgr,
         selection,
@@ -393,9 +392,7 @@ def sample_text_color(
     core_chunks = []  # 逐行剥离描边后的稳态字芯像素。
     semi_transparent = is_rgba and not opaque_only and mode != "transparent"
     semi_alpha_cut = (
-        min(250, int(target[3]) + SEMI_ALPHA_DELTA)
-        if semi_transparent and target is not None
-        else 255
+        min(250, int(target[3]) + SEMI_ALPHA_DELTA) if semi_transparent else 255
     )  # 半透明底上判定前景文字所需的最低 alpha。
 
     for line in lines:
@@ -488,9 +485,12 @@ def sample_text_color(
 
 
 def render_fill(image, mask, color):
-    """向选区填充纯色（BGR 或 BGRA），并在选区外缘向内平滑混合 1 像素。"""
+    """透明底直接清零，纯色底在选区边缘向内平滑混合 1 像素。"""
     result = image.copy()
     selected = mask > 0
+    if color is None:  # 透明底没有可供混合的背景色。
+        result[selected] = 0
+        return result
     result[selected] = color
     # 调用方在选区外预留 CONTEXT_BORDER；贴近画布边沿时沿图内距离渐变，不产生额外透明带。
     distance = cv2.distanceTransform(mask, cv2.DIST_L2, cv2.DIST_MASK_PRECISE)

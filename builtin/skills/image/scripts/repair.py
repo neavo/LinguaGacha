@@ -99,8 +99,8 @@ def _reclaim_outline_halo(ink, ys, xs, pix_lab, short):
         ink[ys[near_idx][halo_hit], xs[near_idx][halo_hit]] = 255
 
 
-def text_mask(image, selection, boxes, origin, all_boxes, *, mode="lama", target=None):
-    """按 OCR 行提取统一 CIELAB 前景笔画与描边掩码，无可修复笔画时返回 None。"""
+def text_mask(image, selection, lines, origin, all_boxes, *, mode, target, overflow):
+    """逐行提取笔画和描边。仅纯色气泡补擦时，要求前景与本行文字核心相连。"""
     x, y, w, h = cv2.boundingRect(selection)
     if not w or not h:
         return None
@@ -108,7 +108,7 @@ def text_mask(image, selection, boxes, origin, all_boxes, *, mode="lama", target
     selected = selection[y : y + h, x : x + w]
     writable = selected > 0
 
-    use_ring = mode != "fill" or target is None  # 纯色底直接复用目标底色，其余走外环。
+    use_ring = mode == "complex"
     bg_palette = fill.BackgroundPalette(
         crop,
         selected,
@@ -120,8 +120,8 @@ def text_mask(image, selection, boxes, origin, all_boxes, *, mode="lama", target
     offset = np.array([origin[0] + x, origin[1] + y], np.int32)
     kernel3 = np.ones((3, 3), np.uint8)
 
-    for points in boxes:
-        box_poly = np.asarray(points, np.int32) - offset
+    for line in lines:
+        box_poly = np.asarray(line["box"], np.int32) - offset
         short = max(2.0, float(min(cv2.minAreaRect(box_poly)[1])))
         ext_len = min(
             TAIL_EXTENSION_MAX,
@@ -186,16 +186,25 @@ def text_mask(image, selection, boxes, origin, all_boxes, *, mode="lama", target
         )
         valid = strong_stats[:, cv2.CC_STAT_AREA] >= minimum
         valid[0] = False
-        keep_strong = valid[strong_labels]
-        if not np.any(keep_strong):
+        if not valid.any():
             continue
 
         weak_count, weak_labels = cv2.connectedComponents(
             (weak & support).astype(np.uint8), connectivity=8
         )
         weak_keep = np.zeros(weak_count, bool)
-        weak_keep[weak_labels[keep_strong]] = True
-        weak_keep[0] = False
+        # 强前景是弱前景的子集，有效强连通域只会命中非零弱标签。
+        weak_keep[weak_labels[valid[strong_labels]]] = True
+        if overflow:
+            # 外扩框可能覆盖气泡线。膨胀前按本行核心框筛选，八邻域容纳紧贴框边的断笔。
+            core = np.zeros(roi_shape, np.uint8)
+            points = np.asarray(line["coreBox"], np.int32) - offset - roi_offset
+            cv2.fillConvexPoly(core, points, 255)
+            linked = np.zeros(weak_count, bool)
+            linked[weak_labels[cv2.dilate(core, kernel3) > 0]] = True
+            weak_keep &= linked
+            if not weak_keep.any():
+                continue
         keep = weak_keep[weak_labels]
 
         tail = (
@@ -224,8 +233,12 @@ def text_mask(image, selection, boxes, origin, all_boxes, *, mode="lama", target
     return result
 
 
-def inpaint(image, mask, origin, forward):
-    """按局部掩码的原图坐标取上下文，返回掩码内像素。"""
+class InvalidInpaintOutput(ValueError):
+    """模型应答无效时，自动消字可保留本组已完成的填色。"""
+
+
+def inpaint(image, mask, origin, forward, *, overlay=None):
+    """从原图裁取 LaMa 上下文，按掩码顺序返回修复像素。"""
     left, top = origin
     mx, my, w, h = cv2.boundingRect(mask)
     x, y = left + mx, top + my
@@ -233,10 +246,19 @@ def inpaint(image, mask, origin, forward):
     x0, y0 = max(0, x - margin), max(0, y - margin)
     x1, y1 = min(image.shape[1], x + w + margin), min(image.shape[0], y + h + margin)
     crop = image[y0:y1, x0:x1]
+    # 组范围可能超出推理窗口，掩码和同组填色只复制交集。
+    ax, ay = max(left, x0), max(top, y0)
+    bx, by = min(left + mask.shape[1], x1), min(top + mask.shape[0], y1)
+    source = np.s_[ay - top : by - top, ax - left : bx - left]
+    window = np.s_[ay - y0 : by - y0, ax - x0 : bx - x0]
     ch, cw = crop.shape[:2]
     submask = np.zeros((ch, cw), np.uint8)
-    dx, dy = x - x0, y - y0
-    submask[dy : dy + h, dx : dx + w] = mask[my : my + h, mx : mx + w]
+    submask[window] = mask[source]
+    if overlay is not None:
+        filled, pixels = overlay
+        crop = crop.copy()  # 整页推理图由各组共用。
+        valid = filled[source] > 0
+        crop[window][valid] = pixels[source][valid, :3]
     scale = min(1.0, INPUT_EDGE / max(ch, cw))  # 超出长边上限时等比缩小送入 LaMa。
     sh, sw = max(1, round(ch * scale)), max(1, round(cw * scale))
     ph, pw = (
@@ -255,9 +277,12 @@ def inpaint(image, mask, origin, forward):
     rgb = cv2.copyMakeBorder(rgb, 0, ph - sh, 0, pw - sw, cv2.BORDER_REFLECT)
     scaled = cv2.copyMakeBorder(scaled, 0, ph - sh, 0, pw - sw, cv2.BORDER_CONSTANT)
     tensor = np.concatenate([rgb.transpose(2, 0, 1), scaled[None]], axis=0)[None]
-    output = forward(tensor)
+    try:
+        output = forward(tensor)
+    except ValueError as error:
+        raise InvalidInpaintOutput("Invalid inpaint response") from error
     if output.shape != (1, 3, ph, pw):
-        raise ValueError("Invalid inpaint output")
+        raise InvalidInpaintOutput("Invalid inpaint output")
     restored = output[0].transpose(1, 2, 0)[:sh, :sw, ::-1]
     restored = cv2.resize(restored, (cw, ch), interpolation=cv2.INTER_LINEAR)
     return (restored[submask > 0] * 255).clip(0, 255).round().astype(np.uint8)
