@@ -1,4 +1,4 @@
-import type { MascotFrame } from "./lingua-mascot-state";
+import type { MascotFrame, MascotWorkAction } from "./lingua-mascot-state";
 
 export const MASCOT_GRID_SIZE = 28; // 逻辑像素画布边长（28×28）
 export const MASCOT_PIXEL_SIZE = 2; // 单个逻辑像素对应的 CSS 像素倍数
@@ -16,21 +16,22 @@ type Palette = Readonly<Record<string, string>>; // 色键到 CSS 颜色的映�
 export const MASCOT_PALETTES: Readonly<Record<MascotTheme, Palette>> = Object.freeze({
   light: Object.freeze({
     o: "#5c3b47", // 干净深梅棕统一轮廓
-    w: "#ffffff", // 纯洁亮白发、书页
-    h: "#cfc9df", // 银紫灰：发影分层、书页字纹与翻页阴影
+    w: "#ffffff", // 纯洁亮白发、书页、瓷杯、玻璃反光
+    h: "#cfc9df", // 银紫灰：发影分层、书页字纹、镜缘阴影与热气
     r: "#e53256", // 亮绯红：蝴蝶结、领结、赤瞳主体、爱心、怒筋
     R: "#9e1c38", // 深绯红：赤瞳上半深部、蝴蝶结暗部
     m: "#ff85a0", // 樱粉反光：赤瞳底部亮泽
     g: "#ffffff", // 瞳孔高光点
     s: "#fff3ec", // 白净通透暖肌
-    p: "#ffa8be", // 清爽樱粉腮红
+    p: "#ffa8be", // 清爽樱粉腮红、茶杯装饰
     u: "#303546", // 深炭蓝灰水手服
     U: "#4d556e", // 水手服百褶裙竖向高光
     c: "#f4f6fa", // 水手服白领与白袖口
     d: "rgba(37, 39, 44, 0.14)", // 柔和地面影
-    y: "#d97924", // 暖橙：灯泡光芒、精装书封皮、提示符、火花
-    l: "#ffe47a", // 暖黄：闪亮小灯泡灯芯
+    y: "#d97924", // 暖橙：灯泡光芒、精装书封皮、木柄、茶汤、铅笔杆
+    l: "#ffe47a", // 暖黄：闪亮小灯泡灯芯、铅笔高光
     b: "#3b82f6", // 委屈汗滴蓝
+    i: "#dbeafe", // 淡冰蓝：放大镜清透玻璃镜片
     z: "#717783", // 瞌睡 zZ
   }),
   dark: Object.freeze({
@@ -50,6 +51,7 @@ export const MASCOT_PALETTES: Readonly<Record<MascotTheme, Palette>> = Object.fr
     y: "#f49a51",
     l: "#ffea8a",
     b: "#60a5fa",
+    i: "#9ecbff",
     z: "#aab1bc",
   }),
 });
@@ -247,7 +249,7 @@ const ARMS_SPREAD: SpriteLayer = Object.freeze({
   rows: [".ou..........uo.", "ocs..........sco", "os............so", ".o............o."],
 });
 
-/** Agent 思考与处理（working）：右前摊开精装书，以静读 → 掀角 → 翻页过脊单向循环，避开马尾并保留红领结。 */
+/** 工作动作 book：右前摊开精装书，以静读 → 掀角 → 翻页过脊单向循环，避开马尾并保留红领结。 */
 const ARMS_BOOK_OPEN: SpriteLayer = Object.freeze({
   x: 3,
   y: 19,
@@ -291,30 +293,163 @@ const ARMS_BOOK_TURN: SpriteLayer = Object.freeze({
   ],
 });
 
-/** 批量翻译（batch_working）：双臂带白袖口元气交替上下快敲节拍。 */
-const ARMS_BUSY_0: SpriteLayer = Object.freeze({
-  x: 2,
-  y: 17,
+/** 工作动作 write：右前固定白色记事板，右手持暖橙铅笔分 4 拍逐行沙沙写字。 */
+const ARMS_WRITE_0: SpriteLayer = Object.freeze({
+  x: 3,
+  y: 16,
   rows: [
-    "oo................",
-    "sso...............",
-    ".co..........uo...",
-    "..ou........cuo...",
-    ".............so...",
-    "..............o...",
+    "..............oo.....",
+    ".............oylo....",
+    "............oyyo.....",
+    ".ou......oooyyooooo..",
+    "ouc......owwoywwwwo..",
+    ".os......owwwoswwwo..",
+    "..o......owwwwwwcuo..",
+    ".........oyyyyyyyo...",
+    "..........ooooooo....",
   ],
 });
 
-const ARMS_BUSY_1: SpriteLayer = Object.freeze({
-  x: 2,
-  y: 17,
+const ARMS_WRITE_1: SpriteLayer = Object.freeze({
+  x: 3,
+  y: 16,
   rows: [
-    "................oo",
-    "...............oss",
-    "..ou..........oc..",
-    ".ouc..........uo..",
-    ".os...............",
-    "..o...............",
+    "................oo...",
+    "...............oylo..",
+    "..............oyyo...",
+    ".ou......oooooyyooo..",
+    "ouc......owhwoywwwo..",
+    ".os......owwwwoswwo..",
+    "..o......owwwwwwcuo..",
+    ".........oyyyyyyyo...",
+    "..........ooooooo....",
+  ],
+});
+
+const ARMS_WRITE_2: SpriteLayer = Object.freeze({
+  x: 3,
+  y: 16,
+  rows: [
+    "...............oo....",
+    "..............oylo...",
+    ".............oyyo....",
+    ".ou......oooooooooo..",
+    "ouc......owhhhoywwo..",
+    ".os......owhwooswwo..",
+    "..o......owwwwwwcuo..",
+    ".........oyyyyyyyo...",
+    "..........ooooooo....",
+  ],
+});
+
+const ARMS_WRITE_3: SpriteLayer = Object.freeze({
+  x: 3,
+  y: 16,
+  rows: [
+    ".................oo..",
+    "................oylo.",
+    "...............oyyo..",
+    ".ou......oooooooooo..",
+    "ouc......owhhhwowwo..",
+    ".os......owhhwoswwo..",
+    "..o......owwwwwwcuo..",
+    ".........oyyyyyyyo...",
+    "..........ooooooo....",
+  ],
+});
+
+/** 工作动作 tea：双手紧捧暖白小瓷杯飘起细热气，周期性轻举小啜一口。 */
+const ARMS_TEA_0: SpriteLayer = Object.freeze({
+  x: 3,
+  y: 16,
+  rows: [
+    "........h.......",
+    ".......w........",
+    "........w.......",
+    ".ou..........uo.",
+    "ouc..oooooo..cuo",
+    ".ocsowyyyywosco.",
+    "..osowwpwwowso..",
+    "...ooowwwwooo...",
+    ".....oooooo.....",
+  ],
+});
+
+const ARMS_TEA_1: SpriteLayer = Object.freeze({
+  x: 3,
+  y: 16,
+  rows: [
+    ".......h........",
+    "........w.......",
+    ".......w........",
+    ".ou..........uo.",
+    "ouc..oooooo..cuo",
+    ".ocsowyyyywosco.",
+    "..osowwpwwowso..",
+    "...ooowwwwooo...",
+    ".....oooooo.....",
+  ],
+});
+
+const ARMS_TEA_SIP: SpriteLayer = Object.freeze({
+  x: 3,
+  y: 16,
+  rows: [
+    ".......w........",
+    "........h.......",
+    ".....oooooo.....",
+    ".ou.owyyyywo.uo.",
+    "oucsowwpwwoscuo.",
+    ".oosowwwwwosoo..",
+    "..oo.oooooo.oo..",
+  ],
+});
+
+/** 工作动作 inspect：右手举起淡冰蓝清透玻璃放大镜，4 拍左右缓慢细看校对。 */
+const ARMS_INSPECT_0: SpriteLayer = Object.freeze({
+  x: 3,
+  y: 15,
+  rows: [
+    "..............oooo..",
+    ".............owwiio.",
+    "............owwiiiho",
+    "............owiiihho",
+    ".ou..........oihhho.",
+    "ouc..........oyooo..",
+    ".os.........oyosuo..",
+    "..o.........oocuuo..",
+    "..............ooo...",
+  ],
+});
+
+const ARMS_INSPECT_1: SpriteLayer = Object.freeze({
+  x: 3,
+  y: 15,
+  rows: [
+    "...............oooo.",
+    "..............owwiio",
+    ".............owwiiio",
+    ".............owiihho",
+    ".ou...........ohhho.",
+    "ouc..........oyooo..",
+    ".os.........oyosuo..",
+    "..o.........oocuuo..",
+    "..............ooo...",
+  ],
+});
+
+const ARMS_INSPECT_2: SpriteLayer = Object.freeze({
+  x: 3,
+  y: 15,
+  rows: [
+    ".............oooo...",
+    "............owwiio..",
+    "...........owwiiiho.",
+    "...........owiiihho.",
+    ".ou.........oihhho..",
+    "ouc.........oyoooo..",
+    ".os........oyoscuo..",
+    "..o........oo..oo...",
   ],
 });
 
@@ -405,6 +540,8 @@ const SYMBOLS = Object.freeze({
     y: 0,
     rows: ["y.y.y", ".lll.", "ylwly", "y.l.y", "..o.."],
   },
+  write_0: { x: 1, y: 2, rows: [".l.", "lyl", ".l."] },
+  write_1: { x: 1, y: 1, rows: ["y.y", ".l.", "y.y"] },
   sleep_0: { x: 21, y: 7, rows: ["zzz", "..z", ".z.", "zzz"] },
   sleep_1: { x: 21, y: 3, rows: ["zzzz", "...z", "..z.", ".z..", "zzzz"] },
   sweat_0: { x: 2, y: 7, rows: [".b.", "bbb", ".b."] },
@@ -413,9 +550,68 @@ const SYMBOLS = Object.freeze({
   anger_1: { x: 0, y: 0, rows: [".r.r.", "rr.rr", ".....", "rr.rr", ".r.r."] },
   stars_0: { x: 1, y: 1, rows: [".y.............y.", "yyy...........yyy", ".y.............y."] },
   stars_1: { x: 2, y: 0, rows: [".y...........y.", "yyy.........yyy", ".y...........y."] },
-  spark_0: { x: 1, y: 1, rows: [".y.", "yyy", ".y."] },
-  spark_1: { x: 2, y: 0, rows: ["y.y", ".y.", "y.y"] },
 }) satisfies Readonly<Record<string, SpriteLayer>>;
+
+/** 各工作动作的循环帧表，配合节拍分频驱动平滑单向或对称动作。 */
+const BOOK_FRAMES: readonly SpriteLayer[] = Object.freeze([
+  ARMS_BOOK_OPEN,
+  ARMS_BOOK_OPEN,
+  ARMS_BOOK_LIFT,
+  ARMS_BOOK_TURN,
+]); // 静读两拍 → 右页掀角 → 翻页过脊（避免 2 帧往复抽动）
+
+const WRITE_FRAMES: readonly SpriteLayer[] = Object.freeze([
+  ARMS_WRITE_0,
+  ARMS_WRITE_1,
+  ARMS_WRITE_2,
+  ARMS_WRITE_3,
+]); // 4 拍逐行写字
+
+const TEA_FRAMES: readonly SpriteLayer[] = Object.freeze([
+  ARMS_TEA_0,
+  ARMS_TEA_1,
+  ARMS_TEA_0,
+  ARMS_TEA_1,
+  ARMS_TEA_SIP,
+  ARMS_TEA_SIP,
+]); // 4 拍捧杯冒热气 → 2 拍轻举小啜
+
+const INSPECT_FRAMES: readonly SpriteLayer[] = Object.freeze([
+  ARMS_INSPECT_0,
+  ARMS_INSPECT_1,
+  ARMS_INSPECT_0,
+  ARMS_INSPECT_2,
+]); // 4 拍中 → 右 → 中 → 左细看校对
+
+/** 按当前随机选中的工作动作解析上半身手臂与配套符号层。 */
+function resolve_working_upper_layers(
+  action: MascotWorkAction,
+  tick: number,
+  slow: number,
+): Readonly<{ arms: SpriteLayer; symbol: SpriteLayer | null }> {
+  switch (action) {
+    case "book":
+      return {
+        arms: BOOK_FRAMES[Math.floor(tick / 3) % BOOK_FRAMES.length]!,
+        symbol: slow === 0 ? SYMBOLS.bulb_0 : SYMBOLS.bulb_1,
+      };
+    case "write":
+      return {
+        arms: WRITE_FRAMES[Math.floor(tick / 3) % WRITE_FRAMES.length]!,
+        symbol: Math.floor(tick / 6) % 2 === 0 ? SYMBOLS.write_0 : SYMBOLS.write_1,
+      };
+    case "tea":
+      return {
+        arms: TEA_FRAMES[Math.floor(tick / 5) % TEA_FRAMES.length]!,
+        symbol: null,
+      };
+    case "inspect":
+      return {
+        arms: INSPECT_FRAMES[Math.floor(tick / 4) % INSPECT_FRAMES.length]!,
+        symbol: null,
+      };
+  }
+}
 
 /** 纵向偏移辅助，使呼吸、轻跳、坐姿与趴睡复用同一套基础部件。 */
 function shift_layer_y(layer: SpriteLayer, dy: number): SpriteLayer {
@@ -471,17 +667,10 @@ export function resolve_mascot_layers(frame: MascotFrame): readonly SpriteLayer[
       arms = mid === 0 ? ARMS_WAVE_0 : ARMS_WAVE_1;
       symbol = mid === 0 ? SYMBOLS.question_0 : SYMBOLS.question_1;
       break;
-    case "batch_working":
-      head = fast === 0 ? HEAD_BASE_0 : HEAD_BASE_1;
-      arms = fast === 0 ? ARMS_BUSY_0 : ARMS_BUSY_1;
-      legs = fast === 0 ? LEGS_STAND : LEGS_WALK_0; // 原位赶工时轻踏节拍，打破下半身僵直
-      symbol = fast === 0 ? SYMBOLS.spark_0 : SYMBOLS.spark_1;
-      break;
     case "working": {
-      // 每 300ms 一拍、4 拍单向循环（1.2s）：静读两拍 → 右页掀角 → 翻页过脊，避免 2 帧往复抽动。
-      const book_step = Math.floor(frame.tick / 3) % 4;
-      arms = book_step === 2 ? ARMS_BOOK_LIFT : book_step === 3 ? ARMS_BOOK_TURN : ARMS_BOOK_OPEN;
-      symbol = slow === 0 ? SYMBOLS.bulb_0 : SYMBOLS.bulb_1;
+      const upper = resolve_working_upper_layers(frame.work_action ?? "book", frame.tick, slow);
+      arms = upper.arms;
+      symbol = upper.symbol;
       break;
     }
     case "error":
@@ -508,16 +697,14 @@ export function resolve_mascot_layers(frame: MascotFrame): readonly SpriteLayer[
   }
 
   // 自主跳上/跳下台阶时保持上身情绪与道具，仅将下半身切为凌空收脚层。
-  const supports_stance =
-    frame.pose === "idle" || frame.pose === "working" || frame.pose === "batch_working";
+  const supports_stance = frame.pose === "idle" || frame.pose === "working";
   if (frame.stance === "jump" && frame.pose !== "dragging" && frame.pose !== "sleep") {
     body_dy = -1;
     legs = LEGS_HOP;
   } else if (supports_stance) {
     if (frame.stance === "sit") {
       body_dy = 1;
-      const sit_phase = frame.pose === "batch_working" ? fast : slow;
-      legs = sit_phase === 0 ? LEGS_SIT_0 : LEGS_SIT_1;
+      legs = slow === 0 ? LEGS_SIT_0 : LEGS_SIT_1;
     } else if (frame.stance === "walk") {
       head = fast === 0 ? HEAD_BASE_0 : HEAD_BASE_1;
       legs = fast === 0 ? LEGS_WALK_0 : LEGS_WALK_1;

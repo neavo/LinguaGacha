@@ -10,7 +10,6 @@ import {
   type PointerEvent as ReactPointerEvent,
   type RefObject,
 } from "react";
-import type { LocaleKey } from "@shared/i18n";
 import { GITHUB_REPOSITORY_URL } from "@shared/update/release-update";
 import { useAppearance } from "@frontend/app/appearance/appearance-context";
 import { useExternalLink } from "@frontend/app/desktop/use-external-link";
@@ -42,27 +41,31 @@ import {
 import {
   claim_session_mascot_tip,
   clamp_x_ratio,
+  commit_session_poke,
   is_blinking_tick,
   MASCOT_TIMING,
   parse_x_ratio,
-  pick_mascot_speech_key,
+  pick_session_speech,
+  read_mascot_session_runtime,
+  read_session_tip_remaining_ms,
   resolve_bubble_side,
   resolve_mascot_bubble,
   resolve_mascot_pose,
   resolve_mascot_stance,
-  resolve_poke_reaction,
   resolve_routine_mode,
   resolve_tick_interval,
   step_mascot_routine,
+  step_work_action,
   step_work_speech,
-  type MascotInteraction,
+  subscribe_mascot_session,
+  update_mascot_session_runtime,
+  write_session_tip_remaining_ms,
   type MascotPose,
+  type MascotRuntimeSnapshot,
   type MascotSignals,
-  type MascotSpeech,
-  type MascotSpeechKind,
   type MascotStance,
-  type MascotTip,
   type MascotTipContext,
+  type MascotTipId,
 } from "./lingua-mascot-state";
 import "./agent-mascot.css";
 
@@ -73,6 +76,16 @@ const LIFT_TOP_MARGIN_PX = 8; // 拎起与跳跃时距离对话页容器顶边�
 // 仅观测对话页私有的状态卡片与输入队列，不耦合通用 features 组件。
 const MASCOT_PLATFORM_SELECTOR = ".agent-doing, .agent-translation-status, .agent-input-queue";
 const EMPTY_PLATFORMS: readonly MascotPlatform[] = Object.freeze([]); // 无平台时复用稳定引用，避免无效重渲染
+
+/** 读取本机存储的初始停靠比例，供应用会话快照首次惰性初始化。 */
+function read_stored_x_ratio(): number {
+  return parse_x_ratio(window.localStorage.getItem(X_RATIO_STORAGE_KEY));
+}
+
+/** 读取跨工程共享的灵瓜娘会话快照，供 useSyncExternalStore 消费。 */
+function read_session_snapshot(): MascotRuntimeSnapshot {
+  return read_mascot_session_runtime(read_stored_x_ratio);
+}
 
 /** 订阅系统减动效偏好变化。 */
 function subscribe_reduced_motion(notify: () => void): () => void {
@@ -132,46 +145,6 @@ const GROUNDED_STATE: MotionState = Object.freeze({
   offset_y: 0,
   tilt_deg: 0,
 });
-
-/** 仅由运行时状态机持有的交互时间窗与伴随台词（dragging 由 MotionState 单源维护）。 */
-type TimedInteraction = Omit<MascotInteraction, "dragging"> & {
-  speech: MascotSpeech | null;
-};
-
-/** 桌宠时钟、位置、瞬时交互与小 Tip 的不可变快照，供渲染纯函数消费。 */
-type MascotRuntimeSnapshot = Readonly<{
-  tick: number;
-  now: number;
-  x_ratio: number;
-  interaction: TimedInteraction;
-  active_tip: MascotTip | null;
-  tip_hovered: boolean;
-}>;
-
-/** 创建每个挂载实例独占的初始时钟与交互状态快照。 */
-function create_initial_mascot_runtime(): MascotRuntimeSnapshot {
-  const initial_now = Date.now();
-  return {
-    tick: 0,
-    now: initial_now,
-    x_ratio: parse_x_ratio(window.localStorage.getItem(X_RATIO_STORAGE_KEY)),
-    interaction: {
-      celebrating: false,
-      happy_until: 0,
-      pout_until: 0,
-      dizzy_until: 0,
-      error_until: 0,
-      land_until: 0,
-      last_active_at: initial_now,
-      routine: null,
-      work_speech_at: 0,
-      work_speech_until: 0,
-      speech: null,
-    },
-    active_tip: null,
-    tip_hovered: false,
-  };
-}
 
 /** 桌宠组件接收的会话运行态、状态区地形锚点与功能跳转回调。 */
 type AgentMascotProps = Readonly<{
@@ -267,7 +240,8 @@ function resolve_drag_position(
 
 /**
  * 挂在 Agent 操作区顶边的像素灵瓜娘桌宠。
- * 将状态区卡片投影为同一 2D 平面的单向台阶，独立订阅批量任务与主题，避免引发整页重渲染。
+ * 将状态区卡片投影为同一 2D 平面的单向台阶，并与应用会话共享本体位置、节律与情绪，
+ * 切换工程或页面重挂载时无缝衔接，同时独立订阅批量任务与主题，避免引发整页重渲染。
  */
 export function AgentMascot(props: AgentMascotProps): JSX.Element {
   const { t } = useI18n();
@@ -287,33 +261,31 @@ export function AgentMascot(props: AgentMascotProps): JSX.Element {
   const [platforms, set_platforms] = useState<readonly MascotPlatform[]>(EMPTY_PLATFORMS); // 状态区投影出的当前平台列表
   const [motion, set_motion] = useState<MotionState>(GROUNDED_STATE); // 拖拽、抛掷与自主跨阶期间的瞬时运动态
   const [page_visible, set_page_visible] = useState<boolean>(() => !document.hidden); // 仅隐藏页停表，窗口失焦但可见时正常动画
-  const [runtime, set_runtime] = useState<MascotRuntimeSnapshot>(create_initial_mascot_runtime); // 节拍、横向比例、交互时间窗与小 Tip 运行态
+  const runtime = useSyncExternalStore(subscribe_mascot_session, read_session_snapshot); // 应用会话内唯一共享运行态快照
+  const [hovered_tip_id, set_hovered_tip_id] = useState<MascotTipId | null>(null); // 当前鼠标悬停的小 Tip 标识，换条或卸载自然失效
   const [star_dismissed, set_star_dismissed] = useState<boolean>(
     () => window.localStorage.getItem(STAR_PROMPT_DISMISSED_STORAGE_KEY) === "1",
   ); // 点星提示本机永久关闭偏好
-  const [star_dialog_open, set_star_dialog_open] = useState(false); // 点星确认弹窗显隐
-  const [prev_exported_round_id, set_prev_exported_round_id] = useState<string | null>(
-    props.exported_round_id,
-  ); // 追踪导出轮次切换，换轮时收起旧点星弹窗
-  if (prev_exported_round_id !== props.exported_round_id) {
-    set_prev_exported_round_id(props.exported_round_id);
-    // 换到新导出轮次时关闭上一轮可能仍打开的点星弹窗。
-    if (star_dialog_open) set_star_dialog_open(false);
-  }
+  const [star_dialog_round_id, set_star_dialog_round_id] = useState<string | null>(null); // 当前打开点星弹窗绑定的导出轮次，换轮自动关闭
+  const star_dialog_open =
+    props.exported_round_id !== null && star_dialog_round_id === props.exported_round_id;
 
   const drag_ref = useRef<DragSession | null>(null); // 当前进行中的拖拽会话
   const flight_raf_ref = useRef<number | null>(null); // 进行中的抛物线/自主跳跃动画帧句柄
   const platforms_ref = useRef<readonly MascotPlatform[]>(EMPTY_PLATFORMS); // 供物理帧与事件回调读取最新平台轮廓
   const motion_mode_ref = useRef<MotionState["mode"]>("grounded"); // 同步镜像，避免定时器与动画帧竞态
-  const grounded_anchor_ref = useRef<GroundedAnchor | null>(null); // 上次平稳站立锚点，用于检测走动跨阶与地形突变
-  const last_speech_key_ref = useRef<Partial<Record<MascotSpeechKind, LocaleKey>>>({}); // 各姿态最近台词键，避免连续复读
-  const poke_combo_ref = useRef<{ count: number; at: number }>({ count: 0, at: 0 }); // 摸头连击计数与最近时刻
-  const was_agent_running_ref = useRef(props.agent_running); // 记录本轮是否真实运行过，避免历史恢复误触庆祝
-  const prev_chat_running_ref = useRef(props.chat_running); // 捕获发消息进入对话运行的上升沿
-  const prev_error_ref = useRef(props.has_error); // 捕获出错信号的上升沿
-  const prev_completed_round_ref = useRef<string | null>(props.completed_round_id); // 避免同一轮次重复触发庆祝
-  const prev_exported_round_ref = useRef<string | null>(props.exported_round_id); // 捕获导出完成的轮次变化
-  const tip_remaining_ms_ref = useRef<number>(MASCOT_TIMING.TIP_DURATION_MS); // 小 Tip 剩余停留毫秒数
+  const grounded_anchor_ref = useRef<GroundedAnchor | null>(null); // 上次平稳站立锚点，仅属当前挂载视口，切工程首帧静默对齐
+  const live_position_ref = useRef({
+    mode: "grounded" as MotionState["mode"],
+    effective_left: 0,
+    max_left: 0,
+  }); // 供悬空卸载时兜底落回最新横轨位置
+  // 以下边沿检测引用严格隔离在挂载实例内，防止从运行中工程切到空闲工程时误触庆祝或报错。
+  const was_agent_running_ref = useRef(props.agent_running);
+  const prev_chat_running_ref = useRef(props.chat_running);
+  const prev_error_ref = useRef(props.has_error);
+  const prev_completed_round_ref = useRef<string | null>(props.completed_round_id);
+  const prev_exported_round_ref = useRef<string | null>(props.exported_round_id);
 
   /** 更新运动渲染态并同步写入镜像引用，避免 rAF 与定时器读取陈旧模式。 */
   const apply_motion = useCallback((next: MotionState): void => {
@@ -329,28 +301,28 @@ export function AgentMascot(props: AgentMascotProps): JSX.Element {
     }
   }, []);
 
-  /** 收起当前小 Tip 并同步复位悬停状态。 */
+  /** 收起当前小 Tip。 */
   const clear_tip = useCallback((): void => {
-    set_runtime((current) =>
-      current.active_tip === null && !current.tip_hovered
-        ? current
-        : { ...current, active_tip: null, tip_hovered: false },
+    update_mascot_session_runtime((current) =>
+      current.active_tip === null ? current : { ...current, active_tip: null },
     );
-  }, []);
-
-  /** 为当前姿态抽取不连续复读的台词，生命周期严格随姿态本身结束。 */
-  const pick_speech = useCallback((kind: MascotSpeechKind): MascotSpeech => {
-    const key = pick_mascot_speech_key(kind, last_speech_key_ref.current[kind] ?? null);
-    last_speech_key_ref.current[kind] = key;
-    return { kind, key };
   }, []);
 
   /** 不再提醒和跳转共用本机设置，关闭窗口后仍生效。 */
   function dismiss_star_permanently(): void {
     window.localStorage.setItem(STAR_PROMPT_DISMISSED_STORAGE_KEY, "1");
     set_star_dismissed(true);
-    set_star_dialog_open(false);
+    set_star_dialog_round_id(null);
   }
+
+  /** 将落地后的横坐标写入锚点缓存，确保落地首帧只对齐高度、不误判为自主走动跨阶。 */
+  const sync_landed_anchor = useCallback((settled_left: number): void => {
+    grounded_anchor_ref.current = {
+      left: settled_left,
+      y: resolve_ground_y(settled_left, platforms_ref.current),
+      rail_width: -1,
+    };
+  }, []);
 
   /** 用户拖拽/抛掷触地瞬间保存停靠比例并按冲击档位结算回弹、轻撞「哎呀」或眩晕。 */
   const commit_landing = useCallback(
@@ -364,21 +336,16 @@ export function AgentMascot(props: AgentMascotProps): JSX.Element {
         impact === "dizzy"
           ? {
               dizzy_until: land_now + MASCOT_TIMING.DIZZY_DURATION_MS,
-              speech: pick_speech("dizzy"),
+              speech: pick_session_speech("dizzy"),
             }
           : impact === "bump"
             ? {
                 pout_until: land_now + MASCOT_TIMING.POUT_DURATION_MS,
-                speech: pick_speech("bump"),
+                speech: pick_session_speech("bump"),
               }
             : {};
-      const settled_left = next_x_ratio !== null ? Math.round(next_x_ratio * max_left) : 0;
-      grounded_anchor_ref.current = {
-        left: settled_left,
-        y: resolve_ground_y(settled_left, platforms_ref.current),
-        rail_width: -1, // 落地首帧只对齐高度，不误判为自主走动跨阶
-      };
-      set_runtime((current) => ({
+      sync_landed_anchor(next_x_ratio !== null ? Math.round(next_x_ratio * max_left) : 0);
+      update_mascot_session_runtime((current) => ({
         ...current,
         tick: current.tick + 1,
         now: land_now,
@@ -394,7 +361,7 @@ export function AgentMascot(props: AgentMascotProps): JSX.Element {
       }));
       apply_motion(GROUNDED_STATE);
     },
-    [apply_motion, pick_speech],
+    [apply_motion, sync_landed_anchor],
   );
 
   /** 自主跳上/跳下台阶落地：仅轻盈压扁回弹，不改本机偏好，越过漫步目标时自然收尾避免折返。 */
@@ -402,13 +369,8 @@ export function AgentMascot(props: AgentMascotProps): JSX.Element {
     (final_left: number, max_left: number, hop_dir: number): void => {
       const next_x_ratio = max_left > 0 ? clamp_x_ratio(final_left / max_left) : null;
       const land_now = Date.now();
-      const settled_left = next_x_ratio !== null ? Math.round(next_x_ratio * max_left) : 0;
-      grounded_anchor_ref.current = {
-        left: settled_left,
-        y: resolve_ground_y(settled_left, platforms_ref.current),
-        rail_width: -1, // 落地首帧只对齐高度，不误判为自主走动跨阶
-      };
-      set_runtime((current) => {
+      sync_landed_anchor(next_x_ratio !== null ? Math.round(next_x_ratio * max_left) : 0);
+      update_mascot_session_runtime((current) => {
         const routine = current.interaction.routine;
         const resolved_ratio = next_x_ratio ?? current.x_ratio;
         const reached_stroll_target =
@@ -430,7 +392,7 @@ export function AgentMascot(props: AgentMascotProps): JSX.Element {
       });
       apply_motion(GROUNDED_STATE);
     },
-    [apply_motion],
+    [apply_motion, sync_landed_anchor],
   );
 
   /** 启动短时 2D 抛物线与贴面滑行循环，供玩家抛掷与自主跨台阶共用，停稳后立即回到 0 CPU。 */
@@ -473,8 +435,20 @@ export function AgentMascot(props: AgentMascotProps): JSX.Element {
     [apply_motion, cancel_flight, commit_hop_landing, commit_landing],
   );
 
-  // 卸载时回收可能尚未结束的飞行或跳跃动画帧。
-  useEffect(() => () => cancel_flight(), [cancel_flight]);
+  // 卸载时回收动画帧；若恰在拖拽、飞行或跨阶中途切工程，把当下横坐标落回会话态。
+  useEffect(
+    () => () => {
+      cancel_flight();
+      const live = live_position_ref.current;
+      if (live.mode !== "grounded" && live.max_left > 0) {
+        const settled_ratio = clamp_x_ratio(live.effective_left / live.max_left);
+        update_mascot_session_runtime((current) =>
+          current.x_ratio === settled_ratio ? current : { ...current, x_ratio: settled_ratio },
+        );
+      }
+    },
+    [cancel_flight],
+  );
 
   // 监测横轨宽度变化，窗口或侧栏缩放时按比例保持安全位置。
   useLayoutEffect(() => {
@@ -558,7 +532,7 @@ export function AgentMascot(props: AgentMascotProps): JSX.Element {
       if (motion_mode_ref.current !== "grounded") {
         apply_motion(GROUNDED_STATE);
       }
-      set_runtime((current) =>
+      update_mascot_session_runtime((current) =>
         current.interaction.routine === null
           ? current
           : {
@@ -575,8 +549,8 @@ export function AgentMascot(props: AgentMascotProps): JSX.Element {
     };
   }, [apply_motion, cancel_flight]);
 
-  // 将轮次成功、导出完成、出错、活跃信号与对话小 Tip 投影到桌宠运行时快照。
-  useEffect(() => {
+  // 在绘制前同步会话时钟、工作动作、轮次完成/导出庆祝、出错与对话小 Tip，避免重挂载或进入工作态首帧闪烁。
+  useLayoutEffect(() => {
     const now = Date.now();
     if (props.agent_running) {
       was_agent_running_ref.current = true;
@@ -609,11 +583,11 @@ export function AgentMascot(props: AgentMascotProps): JSX.Element {
     prev_chat_running_ref.current = props.chat_running;
 
     const claimed_tip = chat_started ? claim_session_mascot_tip(props.tip_context) : null;
-    if (claimed_tip !== null) {
-      tip_remaining_ms_ref.current = MASCOT_TIMING.TIP_DURATION_MS;
-    }
+    const celebrate_now =
+      (round_completed || export_completed) && !any_running && !props.has_error && !props.attention;
+    const celebrate_speech = celebrate_now ? pick_session_speech("celebrate") : null;
 
-    set_runtime((snapshot) => {
+    update_mascot_session_runtime((snapshot) => {
       const current = snapshot.interaction;
       let next = current;
       const in_working = any_running && !props.attention && !props.has_error;
@@ -625,6 +599,10 @@ export function AgentMascot(props: AgentMascotProps): JSX.Element {
           last_active_at: now,
           routine: in_working && next.routine?.mode === "working" ? next.routine : null,
         };
+      }
+      const next_work_action = step_work_action(in_working, next.work_action, now);
+      if (next_work_action !== next.work_action) {
+        next = { ...next, work_action: next_work_action };
       }
       if (!in_working && (next.work_speech_at !== 0 || next.work_speech_until !== 0)) {
         next = { ...next, work_speech_at: 0, work_speech_until: 0 };
@@ -638,16 +616,11 @@ export function AgentMascot(props: AgentMascotProps): JSX.Element {
           routine: null,
         };
       }
-      if (
-        (round_completed || export_completed) &&
-        !any_running &&
-        !props.has_error &&
-        !props.attention
-      ) {
+      if (celebrate_speech !== null) {
         next = {
           ...next,
           celebrating: true,
-          speech: pick_speech("celebrate"),
+          speech: celebrate_speech,
           last_active_at: now,
           routine: null,
         };
@@ -657,22 +630,16 @@ export function AgentMascot(props: AgentMascotProps): JSX.Element {
         snapshot.active_tip !== null &&
         (props.attention || props.has_error || !props.tip_context[snapshot.active_tip.id]);
       const next_tip = claimed_tip ?? (tip_invalid ? null : snapshot.active_tip);
-      const next_hovered = claimed_tip !== null || next_tip === null ? false : snapshot.tip_hovered;
 
-      if (
-        next === current &&
-        next_tip === snapshot.active_tip &&
-        next_hovered === snapshot.tip_hovered
-      ) {
+      if (next === current && next_tip === snapshot.active_tip && snapshot.now === now) {
         return snapshot;
       }
       return {
         ...snapshot,
         tick: next === current ? snapshot.tick : snapshot.tick + 1,
-        now: next === current ? snapshot.now : now,
+        now,
         interaction: next,
         active_tip: next_tip,
-        tip_hovered: next_hovered,
       };
     });
   }, [
@@ -686,28 +653,25 @@ export function AgentMascot(props: AgentMascotProps): JSX.Element {
     props.completed_round_id,
     props.exported_round_id,
     props.tip_context,
-    pick_speech,
   ]);
 
-  const { tick, now, x_ratio, interaction, active_tip, tip_hovered } = runtime;
+  const { tick, now, x_ratio, interaction, active_tip } = runtime;
+  const user_airborne = motion.mode === "dragging" || motion.mode === "flying";
   const signals: MascotSignals = {
+    dragging: user_airborne,
     agent_running: props.agent_running,
     batch_running,
     attention: props.attention,
     has_error: props.has_error,
   };
-  const user_airborne = motion.mode === "dragging" || motion.mode === "flying";
-  const pose: MascotPose = resolve_mascot_pose(
-    signals,
-    { ...interaction, dragging: user_airborne },
-    now,
-  );
+  const pose: MascotPose = resolve_mascot_pose(signals, interaction, now);
   // 自主跳上/跳下台阶时不切 dragging，保持上身姿态与气泡，仅切换下半身收脚层。
   const stance: MascotStance = resolve_mascot_stance(
     pose,
     interaction.routine,
     motion.mode === "hopping",
   );
+  const work_action = pose === "working" ? (interaction.work_action?.kind ?? null) : null;
   const show_star =
     props.exported_round_id !== null &&
     !star_dismissed &&
@@ -717,25 +681,21 @@ export function AgentMascot(props: AgentMascotProps): JSX.Element {
   const bubble = resolve_mascot_bubble({
     pose,
     interaction,
-    speech: interaction.speech,
     show_star,
     active_tip,
     now,
   });
-  const tip_paused = bubble?.kind === "tip" && tip_hovered; // 小 Tip 被高优先级气泡顶掉时不冻结倒计时
+  const tip_paused = bubble?.kind === "tip" && hovered_tip_id === bubble.tip.id; // 小 Tip 被高优先级气泡顶掉时不冻结倒计时
 
-  // 小 Tip 默认停留 10 秒自动消失，仅在当前可见且鼠标悬停期间暂停倒计时。
+  // 小 Tip 默认停留 10 秒自动消失，卸载时把剩余毫秒存回会话态以便切工程无缝续播。
   useEffect(() => {
     if (active_tip === null || tip_paused) return;
     const started_at = Date.now();
-    const delay = Math.max(1_000, tip_remaining_ms_ref.current);
-    const timer = window.setTimeout(clear_tip, delay);
+    const initial_remaining = read_session_tip_remaining_ms();
+    const timer = window.setTimeout(clear_tip, Math.max(0, initial_remaining));
     return () => {
       window.clearTimeout(timer);
-      tip_remaining_ms_ref.current = Math.max(
-        0,
-        tip_remaining_ms_ref.current - (Date.now() - started_at),
-      );
+      write_session_tip_remaining_ms(initial_remaining - (Date.now() - started_at));
     };
   }, [active_tip, tip_paused, clear_tip]);
 
@@ -746,6 +706,11 @@ export function AgentMascot(props: AgentMascotProps): JSX.Element {
   const effective_left = motion.left !== null ? motion.left : base_left;
   const current_ground_y = resolve_ground_y(effective_left, platforms);
   const effective_offset_y = motion.mode === "grounded" ? current_ground_y : motion.offset_y;
+
+  // 同步当前视口坐标到卸载兜底引用。
+  useLayoutEffect(() => {
+    live_position_ref.current = { mode: motion.mode, effective_left, max_left };
+  }, [motion.mode, effective_left, max_left]);
 
   // 走动跨过台阶边缘或脚下台阶动态变化时，在绘制前无缝触发自主跨阶或原地起落（首次量测、减动效与决策切换静默对齐）。
   useLayoutEffect(() => {
@@ -786,7 +751,7 @@ export function AgentMascot(props: AgentMascotProps): JSX.Element {
     .filter((until) => until > now)
     .reduce((min, until) => Math.min(min, until), Number.POSITIVE_INFINITY);
 
-  // 按当前姿态节拍推进像素帧、统一自主节律与长任务偶尔反馈，隐藏页或减动效时停表。
+  // 按当前姿态节拍推进像素帧、统一自主节律、工作动作轮换与长任务偶尔反馈，隐藏页或减动效时停表。
   useEffect(() => {
     if (!animating) return;
     let last_tick_at = Date.now();
@@ -795,19 +760,20 @@ export function AgentMascot(props: AgentMascotProps): JSX.Element {
       const dt_ms = Math.max(0, tick_now - last_tick_at);
       last_tick_at = tick_now;
 
-      set_runtime((snapshot) => {
+      update_mascot_session_runtime((snapshot) => {
         const current = snapshot.interaction;
         let next_interaction = current;
         let next_x_ratio = snapshot.x_ratio;
         const active_mode = motion_mode_ref.current;
         const current_pose = resolve_mascot_pose(
           {
+            dragging: active_mode === "dragging" || active_mode === "flying",
             agent_running: props.agent_running,
             batch_running,
             attention: props.attention,
             has_error: props.has_error,
           },
-          { ...current, dragging: active_mode === "dragging" || active_mode === "flying" },
+          current,
           tick_now,
         );
 
@@ -830,8 +796,20 @@ export function AgentMascot(props: AgentMascotProps): JSX.Element {
           }
         }
 
+        // 以任务是否仍在执行为准轮换动作，避免工作期短暂摸头或拖拽意外重置当前动作。
+        const in_working = any_running && !props.attention && !props.has_error;
+        const next_work_action = step_work_action(
+          in_working,
+          next_interaction.work_action,
+          tick_now,
+        );
+        if (next_work_action !== next_interaction.work_action) {
+          next_interaction = { ...next_interaction, work_action: next_work_action };
+        }
+
         const work_speech = step_work_speech({
           pose: current_pose,
+          batch_running,
           work_speech_at: next_interaction.work_speech_at,
           work_speech_until: next_interaction.work_speech_until,
           blocked: snapshot.active_tip !== null,
@@ -848,7 +826,7 @@ export function AgentMascot(props: AgentMascotProps): JSX.Element {
             work_speech_until: work_speech.work_speech_until,
             speech:
               work_speech.trigger_kind !== null
-                ? pick_speech(work_speech.trigger_kind)
+                ? pick_session_speech(work_speech.trigger_kind)
                 : next_interaction.speech,
           };
         }
@@ -865,13 +843,13 @@ export function AgentMascot(props: AgentMascotProps): JSX.Element {
     return () => window.clearInterval(timer);
   }, [
     animating,
+    any_running,
     tick_interval,
     props.agent_running,
     batch_running,
     props.attention,
     props.has_error,
     max_left,
-    pick_speech,
   ]);
 
   // 减动效或页面隐藏停表期间，仍按临时期限精准唤醒一次以同步退出姿态与气泡。
@@ -879,7 +857,7 @@ export function AgentMascot(props: AgentMascotProps): JSX.Element {
     if (animating || !props.active || !Number.isFinite(next_expiry)) return;
     const timer = window.setTimeout(
       () =>
-        set_runtime((current) => ({
+        update_mascot_session_runtime((current) => ({
           ...current,
           tick: current.tick + 1,
           now: Date.now(),
@@ -889,7 +867,7 @@ export function AgentMascot(props: AgentMascotProps): JSX.Element {
     return () => window.clearTimeout(timer);
   }, [animating, props.active, next_expiry]);
 
-  // 每次节拍、姿态、主题或 DPR 变化时重绘 28×28 像素帧。
+  // 每次节拍、姿态、工作动作、主题或 DPR 变化时重绘 28×28 像素帧。
   useLayoutEffect(() => {
     const canvas = canvas_ref.current;
     if (!canvas) return;
@@ -907,24 +885,21 @@ export function AgentMascot(props: AgentMascotProps): JSX.Element {
       {
         pose,
         stance: reduced_motion ? "stand" : stance,
+        work_action,
         tick: reduced_motion ? 0 : tick,
         blink: !reduced_motion && is_blinking_tick(tick),
         bouncing: !reduced_motion && Date.now() < interaction.land_until,
       },
       theme,
     );
-  }, [pose, stance, tick, theme, dpr, reduced_motion, interaction.land_until]);
+  }, [pose, stance, work_action, tick, theme, dpr, reduced_motion, interaction.land_until]);
 
   /** 触发一次原地摸头/连戳反馈。 */
   function commit_poke(): void {
     const current_now = Date.now();
-    const reaction = resolve_poke_reaction(
-      poke_combo_ref.current.count,
-      poke_combo_ref.current.at,
-      current_now,
-    );
-    poke_combo_ref.current = { count: reaction.count, at: reaction.at };
-    set_runtime((current) => ({
+    const reaction = commit_session_poke(current_now);
+    const speech = pick_session_speech(reaction.kind);
+    update_mascot_session_runtime((current) => ({
       ...current,
       tick: current.tick + 1,
       now: current_now,
@@ -933,7 +908,7 @@ export function AgentMascot(props: AgentMascotProps): JSX.Element {
         celebrating: false,
         last_active_at: current_now,
         routine: null,
-        speech: pick_speech(reaction.kind),
+        speech,
         ...(reaction.kind === "pout"
           ? { happy_until: 0, pout_until: current_now + MASCOT_TIMING.POUT_DURATION_MS }
           : { happy_until: current_now + MASCOT_TIMING.HAPPY_DURATION_MS }),
@@ -985,7 +960,7 @@ export function AgentMascot(props: AgentMascotProps): JSX.Element {
     if (!session.moved && Math.hypot(delta_x, delta_y) > MASCOT_TIMING.DRAG_THRESHOLD_PX) {
       session.moved = true;
       const drag_now = Date.now();
-      set_runtime((current) => ({
+      update_mascot_session_runtime((current) => ({
         ...current,
         now: drag_now,
         interaction: {
@@ -1056,7 +1031,7 @@ export function AgentMascot(props: AgentMascotProps): JSX.Element {
     if (drag_ref.current === null) return;
     drag_ref.current = null;
     cancel_flight();
-    set_runtime((current) => ({
+    update_mascot_session_runtime((current) => ({
       ...current,
       tick: current.tick + 1,
       now: Date.now(),
@@ -1092,7 +1067,7 @@ export function AgentMascot(props: AgentMascotProps): JSX.Element {
               <button
                 type="button"
                 className="agent-mascot-bubble agent-mascot-bubble--action"
-                onClick={() => set_star_dialog_open(true)}
+                onClick={() => set_star_dialog_round_id(props.exported_round_id)}
               >
                 {bubble.speech_key !== null ? (
                   <span className="agent-mascot-bubble__line">{t(bubble.speech_key)}</span>
@@ -1109,16 +1084,8 @@ export function AgentMascot(props: AgentMascotProps): JSX.Element {
                   clear_tip();
                   props.on_open_model_settings?.();
                 }}
-                onPointerEnter={() =>
-                  set_runtime((current) =>
-                    current.tip_hovered ? current : { ...current, tip_hovered: true },
-                  )
-                }
-                onPointerLeave={() =>
-                  set_runtime((current) =>
-                    !current.tip_hovered ? current : { ...current, tip_hovered: false },
-                  )
-                }
+                onPointerEnter={() => set_hovered_tip_id(bubble.tip.id)}
+                onPointerLeave={() => set_hovered_tip_id(null)}
               >
                 <span className="agent-mascot-bubble__line">{t(bubble.tip.key)}</span>
               </button>
@@ -1134,6 +1101,7 @@ export function AgentMascot(props: AgentMascotProps): JSX.Element {
           data-dragging={motion.mode === "dragging" || undefined}
           data-pose={pose}
           data-stance={stance}
+          data-work-action={work_action ?? undefined}
           style={mascot_style}
           aria-hidden="true"
           onPointerDown={handle_pointer_down}
@@ -1160,7 +1128,7 @@ export function AgentMascot(props: AgentMascotProps): JSX.Element {
               void activate_external_link(GITHUB_REPOSITORY_URL);
             },
           }}
-          onClose={() => set_star_dialog_open(false)}
+          onClose={() => set_star_dialog_round_id(null)}
         />
       ) : null}
     </>

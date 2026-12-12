@@ -12,6 +12,8 @@ export const MASCOT_TIMING = Object.freeze({
   DIZZY_DURATION_MS: 3_000, // 高空坠落眩晕持续时长
   ERROR_DURATION_MS: 3_000, // 出错瞬时委屈持续时长
   TIP_DURATION_MS: 10_000, // 发消息后小 Tip 展示时长
+  WORK_ACTION_MIN_MS: 8_000, // 单组工作上身动作的最短持续时长
+  WORK_ACTION_MAX_MS: 16_000, // 单组工作上身动作的最长持续时长
   WORK_SPEECH_FIRST_MIN_MS: 18_000, // 长任务首次冒泡的最短等待时长（短任务不打扰）
   WORK_SPEECH_FIRST_MAX_MS: 28_000, // 长任务首次冒泡的最长等待时长
   WORK_SPEECH_INTERVAL_MIN_MS: 30_000, // 两次工作冒泡之间的最短静默间隔
@@ -29,7 +31,7 @@ export const MASCOT_TIMING = Object.freeze({
 });
 
 /** 自主节律模式：空闲漫步与任务期工作节律共用同一套步进器。 */
-export type MascotRoutineMode = "idle" | "working";
+type MascotRoutineMode = "idle" | "working";
 
 /** 单种自主节律模式的时长、步程与速度配置。 */
 type MascotRoutineProfile = Readonly<{
@@ -77,14 +79,13 @@ export const MASCOT_ROUTINE_PROFILES: Readonly<Record<MascotRoutineMode, MascotR
     }),
   });
 
-/** 全部 11 种离散状态/情绪姿态（按 resolve_mascot_pose 优先级从高到低排列）。 */
+/** 全部 10 种离散状态/情绪姿态（按 resolve_mascot_pose 优先级从高到低排列）。 */
 export const ALL_MASCOT_POSES = Object.freeze([
   "dragging",
   "dizzy",
   "pout",
   "happy",
   "attention",
-  "batch_working",
   "working",
   "error",
   "sleep",
@@ -94,55 +95,69 @@ export const ALL_MASCOT_POSES = Object.freeze([
 
 export type MascotPose = (typeof ALL_MASCOT_POSES)[number];
 
+/** 任务执行期间随机轮换的上半身工作动作，与下半身姿势正交组合。 */
+export const ALL_MASCOT_WORK_ACTIONS = Object.freeze(["book", "write", "tea", "inspect"] as const);
+
+export type MascotWorkAction = (typeof ALL_MASCOT_WORK_ACTIONS)[number];
+
+/** 当前生效的一组工作动作与截止时刻。 */
+type MascotWorkActionState = Readonly<{
+  kind: MascotWorkAction; // 当前随机选中的工作动作类型
+  until: number; // 当前动作到期切换时刻（ms）
+}>;
+
 /** 地面与自主跨阶对应的下半身姿势，与 pose 正交组合。 */
 export const ALL_MASCOT_STANCES = Object.freeze(["stand", "sit", "walk", "jump"] as const);
 
 export type MascotStance = (typeof ALL_MASCOT_STANCES)[number];
 
-/** 来自 Agent 与批量任务运行态的外部输入信号。 */
+/** 来自视口拖拽、Agent 与批量任务运行态的实时外部信号。 */
 export type MascotSignals = Readonly<{
-  agent_running: boolean;
-  batch_running: boolean;
-  attention: boolean;
-  has_error: boolean;
+  dragging: boolean; // 用户当前是否正在拖拽或抛掷悬空
+  agent_running: boolean; // 对话 Agent 是否正在执行或压缩
+  batch_running: boolean; // 批量翻译任务是否正在运行
+  attention: boolean; // 是否存在待用户决策的确认卡片
+  has_error: boolean; // 会话连接是否处于恢复失败或断连态
 }>;
 
 /** 自主节律阶段的瞬时活动：原位停顿、坐边晃脚或迈向新落脚点（绑定归属模式防止跨态串用）。 */
-export type MascotRoutine = Readonly<
+type MascotRoutine = Readonly<
   | { mode: MascotRoutineMode; kind: "rest"; until: number }
   | { mode: MascotRoutineMode; kind: "sit"; until: number }
   | { mode: MascotRoutineMode; kind: "stroll"; target_x_ratio: number; speed_px_s: number }
 >;
 
-/** 桌宠局部交互时间窗与持久状态。 */
+/** 桌宠局部交互时间窗、工作动作、自主节律与伴随台词。 */
 export type MascotInteraction = Readonly<{
-  dragging: boolean;
   celebrating: boolean; // 任务或导出成功后的持久开心态
-  happy_until: number;
-  pout_until: number;
-  dizzy_until: number;
-  error_until: number;
-  land_until: number;
-  last_active_at: number;
+  happy_until: number; // 摸头开心截止时刻
+  pout_until: number; // 连戳炸毛或轻撞截止时刻
+  dizzy_until: number; // 重摔眩晕截止时刻
+  error_until: number; // 出错瞬时委屈截止时刻
+  land_until: number; // 落地压扁回弹截止时刻
+  last_active_at: number; // 最近一次活跃交互时刻，用于计算困倦与自主漫步
   routine: MascotRoutine | null; // 当前自主节律，被高优先级姿态打断时清空
+  work_action: MascotWorkActionState | null; // 工作态当前随机选中的上半身动作
   work_speech_at: number; // 下一次工作偶尔反馈的计划时刻（0 表示未排期）
   work_speech_until: number; // 当前工作反馈气泡的截止时刻（0 表示未展示）
+  speech: MascotSpeech | null; // 当前交互、庆祝或工作冒泡携带的台词引用
 }>;
 
 /** 传入像素绘制层的单帧快照。 */
 export type MascotFrame = Readonly<{
-  pose: MascotPose;
-  stance: MascotStance;
-  tick: number;
-  blink: boolean;
-  bouncing: boolean;
+  pose: MascotPose; // 当前离散状态/情绪姿态
+  stance: MascotStance; // 当前下半身站/坐/走/跳姿势
+  work_action: MascotWorkAction | null; // working 态下的随机上半身动作
+  tick: number; // 递增动画拍数
+  blink: boolean; // 当前拍是否叠加眨眼层
+  bouncing: boolean; // 当前是否处于落地压扁回弹期
 }>;
 
 /** 单次摸头连击结算结果。 */
-export type PokeReaction = Readonly<{
-  kind: "happy" | "pout";
-  count: number;
-  at: number;
+type PokeReaction = Readonly<{
+  kind: "happy" | "pout"; // 本次摸头触发开心还是连击炸毛
+  count: number; // 结算后剩余连击数（触发炸毛后归零）
+  at: number; // 本次摸头时刻
 }>;
 
 /** 单拍推进自主节律所需的输入快照。 */
@@ -164,6 +179,7 @@ type RoutineStepResult = Readonly<{
 /** 单拍推进工作期偶尔反馈气泡所需的输入快照。 */
 type WorkSpeechStepInput = Readonly<{
   pose: MascotPose;
+  batch_running: boolean;
   work_speech_at: number;
   work_speech_until: number;
   blocked: boolean; // 当前是否被高优先级气泡（如模型小 Tip）占位
@@ -177,11 +193,6 @@ type WorkSpeechStepResult = Readonly<{
   trigger_kind: "working" | "batch_working" | null;
 }>;
 
-/** 判断姿态是否处于任务工作态（Agent 思考或批量翻译）。 */
-function is_working_pose(pose: MascotPose): pose is "working" | "batch_working" {
-  return pose === "working" || pose === "batch_working";
-}
-
 /** 将外部或测试注入的随机数钳制到 [0, 1) 合法区间。 */
 function clamp_unit_random(random: () => number): number {
   return Math.max(0, Math.min(0.999999, random()));
@@ -192,19 +203,23 @@ function random_in_range(min: number, max: number, random: () => number): number
   return min + clamp_unit_random(random) * (max - min);
 }
 
+/** 按钳制后的 [0, 1) 随机数从非空只读列表中抽取一项。 */
+function pick_random_item<T>(items: readonly T[], random: () => number): T {
+  return items[Math.floor(clamp_unit_random(random) * items.length)]!;
+}
+
 /** 按固定优先级将运行态与局部交互映射为单一离散状态姿态。 */
 export function resolve_mascot_pose(
   signals: MascotSignals,
   interaction: MascotInteraction,
   now: number,
 ): MascotPose {
-  if (interaction.dragging) return "dragging";
+  if (signals.dragging) return "dragging";
   if (now < interaction.dizzy_until) return "dizzy";
   if (now < interaction.pout_until) return "pout";
   if (now < interaction.happy_until) return "happy";
   if (signals.attention) return "attention";
-  if (signals.batch_running) return "batch_working";
-  if (signals.agent_running) return "working";
+  if (signals.batch_running || signals.agent_running) return "working";
   if (signals.has_error || now < interaction.error_until) return "error";
   // 任务或导出成功后的喜悦一直保留到下一次状态切换或交互。
   if (interaction.celebrating) return "happy";
@@ -221,7 +236,7 @@ export function resolve_routine_mode(
   last_active_at: number,
   now: number,
 ): MascotRoutineMode | null {
-  if (is_working_pose(pose)) return "working";
+  if (pose === "working") return "working";
   if (pose === "idle" && now - last_active_at >= MASCOT_TIMING.IDLE_ROUTINE_START_MS) {
     return "idle";
   }
@@ -236,15 +251,32 @@ export function resolve_mascot_stance(
 ): MascotStance {
   if (hopping && pose !== "dragging" && pose !== "sleep") return "jump";
   if (routine === null) return "stand";
-  const expected_mode: MascotRoutineMode | null = is_working_pose(pose)
-    ? "working"
-    : pose === "idle"
-      ? "idle"
-      : null;
+  const expected_mode: MascotRoutineMode | null =
+    pose === "working" ? "working" : pose === "idle" ? "idle" : null;
   if (expected_mode === null || routine.mode !== expected_mode) return "stand";
   if (routine.kind === "sit") return "sit";
   if (routine.kind === "stroll") return "walk";
   return "stand";
+}
+
+/** 推进工作态的上半身动作轮换：离开任务工作态清空，到期时随机切换为不同于当前的动作。 */
+export function step_work_action(
+  working: boolean,
+  current: MascotWorkActionState | null,
+  now: number,
+  random: () => number = Math.random,
+): MascotWorkActionState | null {
+  if (!working) return null;
+  if (current !== null && now < current.until) return current;
+  const candidates =
+    current !== null
+      ? ALL_MASCOT_WORK_ACTIONS.filter((kind) => kind !== current.kind)
+      : ALL_MASCOT_WORK_ACTIONS;
+  const kind = pick_random_item(candidates, random);
+  const duration = Math.round(
+    random_in_range(MASCOT_TIMING.WORK_ACTION_MIN_MS, MASCOT_TIMING.WORK_ACTION_MAX_MS, random),
+  );
+  return { kind, until: now + duration };
 }
 
 /** 打盹态降频以减少后台重绘，其余活跃态保持 10fps 像素节拍。 */
@@ -259,11 +291,7 @@ export function is_blinking_tick(tick: number): boolean {
 }
 
 /** 短时间内连续摸头累计至阈值后触发傲娇炸毛并清零连击，单点零延迟触发开心。 */
-export function resolve_poke_reaction(
-  prev_count: number,
-  prev_at: number,
-  now: number,
-): PokeReaction {
+function resolve_poke_reaction(prev_count: number, prev_at: number, now: number): PokeReaction {
   const within_window = prev_count > 0 && now - prev_at <= MASCOT_TIMING.POKE_COMBO_WINDOW_MS;
   const next_count = within_window ? prev_count + 1 : 1;
   if (next_count >= MASCOT_TIMING.POKE_COMBO_POUT_COUNT) {
@@ -414,13 +442,13 @@ export function step_mascot_routine(
   return { routine, x_ratio: next_x_ratio };
 }
 
-/** 推进长任务期的偶尔工作反馈排期：离开工作态立即清零，遇高优先级气泡占位时顺延。 */
+/** 推进长任务期的偶尔工作反馈排期：离开工作态立即清零，按是否批量任务区分台词池。 */
 export function step_work_speech(
   input: WorkSpeechStepInput,
   random: () => number = Math.random,
 ): WorkSpeechStepResult {
-  const { pose, work_speech_at, work_speech_until, blocked, now } = input;
-  if (!is_working_pose(pose)) {
+  const { pose, batch_running, work_speech_at, work_speech_until, blocked, now } = input;
+  if (pose !== "working") {
     return { work_speech_at: 0, work_speech_until: 0, trigger_kind: null };
   }
 
@@ -465,7 +493,7 @@ export function step_work_speech(
     return {
       work_speech_at: next_at,
       work_speech_until: next_until,
-      trigger_kind: pose,
+      trigger_kind: batch_running ? "batch_working" : "working",
     };
   }
 
@@ -484,8 +512,8 @@ export function parse_x_ratio(raw: string | null): number {
   return Number.isFinite(parsed) ? clamp_x_ratio(parsed) : MASCOT_TIMING.DEFAULT_X_RATIO;
 }
 
-/** 可伴随气泡台词的离散姿态类别。 */
-export type MascotSpeechKind =
+/** 可伴随气泡台词的离散场景类别。 */
+type MascotSpeechKind =
   | "celebrate"
   | "happy"
   | "pout"
@@ -495,13 +523,13 @@ export type MascotSpeechKind =
   | "batch_working";
 
 /** 当前姿态携带的一条台词词典引用。 */
-export type MascotSpeech = Readonly<{
-  kind: MascotSpeechKind;
-  key: LocaleKey;
+type MascotSpeech = Readonly<{
+  kind: MascotSpeechKind; // 触发台词的业务场景
+  key: LocaleKey; // 对应词典文案键
 }>;
 
 /** 气泡相对桌宠头顶的水平展开朝向。 */
-export type MascotBubbleSide = "right" | "left";
+type MascotBubbleSide = "right" | "left";
 
 /** 全部功能性小 Tip 标识。 */
 const ALL_MASCOT_TIP_IDS = Object.freeze(["search_model", "media_model"] as const);
@@ -510,16 +538,16 @@ const ALL_MASCOT_TIP_IDS = Object.freeze(["search_model", "media_model"] as cons
 export type MascotTipId = (typeof ALL_MASCOT_TIP_IDS)[number];
 
 /** 发消息后展示的单条功能性小 Tip 快照。 */
-export type MascotTip = Readonly<{
-  id: MascotTipId;
-  key: LocaleKey;
+type MascotTip = Readonly<{
+  id: MascotTipId; // 小 Tip 唯一标识，用于会话去重与悬停匹配
+  key: LocaleKey; // 对应词典文案键
 }>;
 
 /** 各功能性小 Tip 是否适用的只读环境信号。 */
 export type MascotTipContext = Readonly<Record<MascotTipId, boolean>>;
 
 /** 桌宠头顶同一时刻仅呈现一种气泡视图。 */
-export type MascotBubble = Readonly<
+type MascotBubble = Readonly<
   | { kind: "speech"; speech_key: LocaleKey }
   | { kind: "star"; speech_key: LocaleKey | null }
   | { kind: "tip"; tip: MascotTip }
@@ -537,41 +565,16 @@ const MASCOT_TIP_KEYS: Readonly<Record<MascotTipId, readonly LocaleKey[]>> = Obj
   ] as const),
 });
 
-// 本次应用会话内已展示过的小 Tip 集合，跨工程切换与重挂载不重复提示。
-const shown_session_mascot_tips = new Set<MascotTipId>();
-
-/** 按钳制后的 [0, 1) 随机数从非空只读列表中抽取一项。 */
-function pick_random_item<T>(items: readonly T[], random: () => number): T {
-  return items[Math.floor(clamp_unit_random(random) * items.length)]!;
-}
-
 /** 从当前满足条件且尚未展示过的小 Tips 中随机抽取一条，并随机选一个台词版本。 */
-export function pick_mascot_tip(
+function pick_mascot_tip(
   context: MascotTipContext,
   shown_ids: ReadonlySet<MascotTipId>,
-  random: () => number = Math.random,
+  random: () => number,
 ): MascotTip | null {
   const candidates = ALL_MASCOT_TIP_IDS.filter((id) => !shown_ids.has(id) && context[id]);
   if (candidates.length === 0) return null;
   const id = pick_random_item(candidates, random);
   return { id, key: pick_random_item(MASCOT_TIP_KEYS[id], random) };
-}
-
-/** 在当前应用会话中认领一条尚未展示的小 Tip，抽完即止。 */
-export function claim_session_mascot_tip(
-  context: MascotTipContext,
-  random: () => number = Math.random,
-): MascotTip | null {
-  const picked = pick_mascot_tip(context, shown_session_mascot_tips, random);
-  if (picked !== null) {
-    shown_session_mascot_tips.add(picked.id);
-  }
-  return picked;
-}
-
-/** 重置模块级小 Tip 展示记录，供单元测试隔离用例状态。 */
-export function reset_session_mascot_tips_for_tests(): void {
-  shown_session_mascot_tips.clear();
 }
 
 /** 各触发场景对应的台词词典键池。 */
@@ -611,10 +614,10 @@ const MASCOT_SPEECH_KEYS: Readonly<Record<MascotSpeechKind, readonly LocaleKey[]
 });
 
 /** 从对应台词池随机抽取一句，候选多于一条时排除上一句避免连续复读。 */
-export function pick_mascot_speech_key(
+function pick_mascot_speech_key(
   kind: MascotSpeechKind,
   last_key: LocaleKey | null,
-  random: () => number = Math.random,
+  random: () => number,
 ): LocaleKey {
   const pool = MASCOT_SPEECH_KEYS[kind];
   const candidates =
@@ -625,13 +628,12 @@ export function pick_mascot_speech_key(
 /** 解析交互与庆祝等高优先级姿态当前应生效的台词类别。 */
 function resolve_priority_speech_kind(
   pose: MascotPose,
-  interaction: Pick<MascotInteraction, "celebrating" | "happy_until">,
-  speech: MascotSpeech | null,
+  interaction: Pick<MascotInteraction, "celebrating" | "happy_until" | "speech">,
   now: number,
 ): MascotSpeechKind | null {
   if (pose === "dizzy") return "dizzy";
   // 轻撞未晕复用 pout 姿态与时间窗，按触发来源区分炸毛与「哎呀」台词。
-  if (pose === "pout") return speech?.kind === "bump" ? "bump" : "pout";
+  if (pose === "pout") return interaction.speech?.kind === "bump" ? "bump" : "pout";
   if (pose === "happy") {
     if (now < interaction.happy_until) return "happy";
     if (interaction.celebrating) return "celebrate";
@@ -646,22 +648,23 @@ function resolve_priority_speech_kind(
 export function resolve_mascot_bubble(
   options: Readonly<{
     pose: MascotPose;
-    interaction: Pick<MascotInteraction, "celebrating" | "happy_until" | "work_speech_until">;
-    speech: MascotSpeech | null;
+    interaction: Pick<
+      MascotInteraction,
+      "celebrating" | "happy_until" | "work_speech_until" | "speech"
+    >;
     show_star: boolean;
     active_tip: MascotTip | null;
     now: number;
   }>,
 ): MascotBubble | null {
   if (options.pose === "dragging") return null;
+  const { speech } = options.interaction;
   const priority_kind = resolve_priority_speech_kind(
     options.pose,
     options.interaction,
-    options.speech,
     options.now,
   );
-  const priority_speech =
-    priority_kind !== null && options.speech?.kind === priority_kind ? options.speech : null;
+  const priority_speech = priority_kind !== null && speech?.kind === priority_kind ? speech : null;
   if (options.show_star && priority_speech?.kind === "celebrate") {
     return { kind: "star", speech_key: priority_speech.key };
   }
@@ -675,11 +678,11 @@ export function resolve_mascot_bubble(
     return { kind: "tip", tip: options.active_tip };
   }
   if (
-    is_working_pose(options.pose) &&
+    options.pose === "working" &&
     options.now < options.interaction.work_speech_until &&
-    options.speech?.kind === options.pose
+    (speech?.kind === "working" || speech?.kind === "batch_working")
   ) {
-    return { kind: "speech", speech_key: options.speech.key };
+    return { kind: "speech", speech_key: speech.key };
   }
   return null;
 }
@@ -689,4 +692,140 @@ export function resolve_bubble_side(effective_left: number, max_left: number): M
   return max_left > 0 && effective_left / max_left > MASCOT_TIMING.BUBBLE_FLIP_X_RATIO
     ? "left"
     : "right";
+}
+
+/** 桌宠时钟、横向停靠位、瞬时交互与小 Tip 的跨工程共享不可变快照。 */
+export type MascotRuntimeSnapshot = Readonly<{
+  tick: number; // 递增动画节拍
+  now: number; // 与最近一次更新对齐的逻辑时钟，供纯渲染函数使用
+  x_ratio: number; // 横轨归一化停靠比例 [0, 1]
+  interaction: MascotInteraction; // 交互时间窗、工作动作、自主节律与台词
+  active_tip: MascotTip | null; // 当前挂出的功能性小 Tip
+}>;
+
+/**
+ * 主窗口应用会话内唯一一只灵瓜娘的共享状态。
+ * 切换工程、切换全局页或重置对话卸载工作区 DOM 时，由此承接位置、节律、情绪与小 Tip 连续性。
+ */
+type MascotSessionState = {
+  runtime: MascotRuntimeSnapshot | null; // 单一事实源运行时快照，惰性初始化
+  poke_combo: { count: number; at: number }; // 跨工程共享的摸头连击窗口状态
+  last_speech_key: Partial<Record<MascotSpeechKind, LocaleKey>>; // 各场景最近台词，避免连续复读
+  shown_tips: Set<MascotTipId>; // 本次应用会话已展示过的小 Tip 集合
+  tip_remaining_ms: number; // 当前小 Tip 剩余停留时长，跨工程续接倒计时
+  listeners: Set<() => void>; // 订阅快照变更的组件监听集
+};
+
+const mascot_session: MascotSessionState = {
+  runtime: null,
+  poke_combo: { count: 0, at: 0 },
+  last_speech_key: {},
+  shown_tips: new Set<MascotTipId>(),
+  tip_remaining_ms: MASCOT_TIMING.TIP_DURATION_MS,
+  listeners: new Set<() => void>(),
+};
+
+/** 订阅灵瓜娘会话快照变化，供 useSyncExternalStore 直接接入单一事实源。 */
+export function subscribe_mascot_session(listener: () => void): () => void {
+  mascot_session.listeners.add(listener);
+  return () => {
+    mascot_session.listeners.delete(listener);
+  };
+}
+
+/** 读取当前应用会话中的灵瓜娘快照；首次读取时按初始停靠比例惰性创建并保持引用稳定。 */
+export function read_mascot_session_runtime(
+  read_initial_x_ratio: () => number,
+): MascotRuntimeSnapshot {
+  if (mascot_session.runtime === null) {
+    const initial_now = Date.now();
+    mascot_session.runtime = {
+      tick: 0,
+      now: initial_now,
+      x_ratio: clamp_x_ratio(read_initial_x_ratio()),
+      interaction: {
+        celebrating: false,
+        happy_until: 0,
+        pout_until: 0,
+        dizzy_until: 0,
+        error_until: 0,
+        land_until: 0,
+        last_active_at: initial_now,
+        routine: null,
+        work_action: null,
+        work_speech_at: 0,
+        work_speech_until: 0,
+        speech: null,
+      },
+      active_tip: null,
+    };
+  }
+  return mascot_session.runtime;
+}
+
+/** 应用会话快照的唯一写入口：以纯函数更新快照并在引用变化时通知订阅者。 */
+export function update_mascot_session_runtime(
+  updater: (current: MascotRuntimeSnapshot) => MascotRuntimeSnapshot,
+): void {
+  const current = mascot_session.runtime;
+  if (current === null) return;
+  const next = updater(current);
+  if (next === current) return;
+  mascot_session.runtime = next;
+  for (const listener of mascot_session.listeners) {
+    listener();
+  }
+}
+
+/** 结算一次会话级摸头连击，跨工程连续戳头也能累计触发炸毛。 */
+export function commit_session_poke(now: number): PokeReaction {
+  const reaction = resolve_poke_reaction(
+    mascot_session.poke_combo.count,
+    mascot_session.poke_combo.at,
+    now,
+  );
+  mascot_session.poke_combo = { count: reaction.count, at: reaction.at };
+  return reaction;
+}
+
+/** 在会话级防复读约束下抽取一条台词。 */
+export function pick_session_speech(
+  kind: MascotSpeechKind,
+  random: () => number = Math.random,
+): MascotSpeech {
+  const key = pick_mascot_speech_key(kind, mascot_session.last_speech_key[kind] ?? null, random);
+  mascot_session.last_speech_key[kind] = key;
+  return { kind, key };
+}
+
+/** 在当前应用会话中认领一条尚未展示的小 Tip，抽完即止，并重置展示剩余时长。 */
+export function claim_session_mascot_tip(
+  context: MascotTipContext,
+  random: () => number = Math.random,
+): MascotTip | null {
+  const picked = pick_mascot_tip(context, mascot_session.shown_tips, random);
+  if (picked !== null) {
+    mascot_session.shown_tips.add(picked.id);
+    mascot_session.tip_remaining_ms = MASCOT_TIMING.TIP_DURATION_MS;
+  }
+  return picked;
+}
+
+/** 读取当前展示中小 Tip 的剩余停留毫秒数。 */
+export function read_session_tip_remaining_ms(): number {
+  return mascot_session.tip_remaining_ms;
+}
+
+/** 更新小 Tip 的剩余停留毫秒数，供跨工程重挂继续倒计时。 */
+export function write_session_tip_remaining_ms(remaining_ms: number): void {
+  mascot_session.tip_remaining_ms = Math.max(0, remaining_ms);
+}
+
+/** 重置模块级灵瓜娘会话态（不主动通知旧监听者，避免卸载前误重读旧存储），供单元测试隔离用例。 */
+export function reset_mascot_session_for_tests(): void {
+  mascot_session.runtime = null;
+  mascot_session.poke_combo = { count: 0, at: 0 };
+  mascot_session.last_speech_key = {};
+  mascot_session.shown_tips.clear();
+  mascot_session.tip_remaining_ms = MASCOT_TIMING.TIP_DURATION_MS;
 }
