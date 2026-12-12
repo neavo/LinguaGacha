@@ -252,15 +252,16 @@ export type AgentChatSnapshot = {
   exportedRoundId: string | null; // 运行收尾后的导出轮次，开始新运行或重置时清空。
 };
 
-/** 写命令只确认后端受理到的事件边界，公开事实继续由事件同步。 */
+/** 写命令确认后端受理到的事件边界，附带本次同步产生的事件供消费端与 SSE 幂等消重。 */
 export type AgentCommandAck = Readonly<{
   revision: number;
+  events?: readonly AgentChatEvent[];
 }>;
 
 /** 产品输入操作与 SDK 输入尝试分别拥有身份，传输重试只能复用同一操作。 */
 export const AGENT_INPUT_COMMAND_ID_LIMIT = 128;
 export type AgentInputCommandKind = "send" | "queue_send" | "revise" | "fork" | "continue";
-export type AgentInputCommandStatus = "pending" | "accepted" | "cancelled";
+export type AgentInputCommandStatus = "pending" | "accepted";
 export type AgentInputCommandAck = AgentCommandAck & {
   status: AgentInputCommandStatus | "unknown";
 };

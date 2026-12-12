@@ -25,8 +25,7 @@ import { write_agent_skill_document } from "./agent-skill-document";
 import { AppError } from "../../shared/error";
 import type { AppSettingService } from "../app/app-setting-service";
 import {
-  scan_agent_skills,
-  load_agent_skills,
+  scan_agent_skill_source,
   select_agent_skills,
   type AgentSkillDefinition,
   sort_agent_skill_packages,
@@ -49,6 +48,7 @@ export class AgentSkillsService {
   ) {}
 
   private pending: Promise<unknown> = Promise.resolve(); // 技能修改、查询共用顺序，改名期间不暴露半成品。
+  private builtin_packages: readonly AgentSkillPackage[] | null = null; // 只读内置包运行期不变，首次扫描后直接复用。
   private current: readonly AgentSkillDefinition[] = []; // 当前可用集合，由管理操作和显式扫描原子替换。
   private reference_skills: readonly AgentSkillSnapshot[] = []; // 所有会话共用，内容有变化时才替换。
   private readonly listeners = new Set<() => void>(); // 当前集合变化时通知所有对话。
@@ -84,12 +84,17 @@ export class AgentSkillsService {
     return this.serial(() => this.refresh_current());
   }
 
+  /** 复用只读内置包快照，每次刷新仅重扫可变的用户技能目录。 */
+  private scan_packages(): AgentSkillPackage[] {
+    this.builtin_packages ??= scan_agent_skill_source("builtin", this.paths, this.log);
+    return [...this.builtin_packages, ...scan_agent_skill_source("user", this.paths, this.log)];
+  }
+
   /** 在已持有的串行操作中扫描技能，供读取和保存复用。 */
   private refresh_current(): void {
     this.update_current(
-      load_agent_skills(
-        this.paths,
-        this.log,
+      select_agent_skills(
+        this.scan_packages(),
         normalize_agent_skill_settings(this.settings.read_setting().agent_skills),
       ),
     );
@@ -269,7 +274,7 @@ export class AgentSkillsService {
             user_order: preferences.user_order.filter((name) => name !== skill.name),
           },
         });
-        const snapshot = this.update_snapshot(scan_agent_skills(this.paths, this.log));
+        const snapshot = this.update_snapshot(this.scan_packages());
         this.settings.publish_settings_changed(["agent_skills"]);
         return snapshot;
       } catch (error) {
@@ -298,7 +303,7 @@ export class AgentSkillsService {
     )
       throw new AppError("request.validation_failed");
     const skill: AgentSkillIdentity = { source: request.source, name: request.name };
-    const packages = scan_agent_skills(this.paths, this.log);
+    const packages = this.scan_packages();
     const selected = find_manageable_skill(packages, skill);
     if (!selected) throw new AppError("file.not_found");
     // 来源入口可以经过目录链接，后续命令统一使用确认过的真实技能包路径。
@@ -314,13 +319,13 @@ export class AgentSkillsService {
   }
   /** 每次查询扫描磁盘，使重新进入页面能看到外部文件变更。 */
   public snapshot(): Promise<AgentSkillsSnapshot> {
-    return this.serial(() => this.update_snapshot(scan_agent_skills(this.paths, this.log)));
+    return this.serial(() => this.update_snapshot(this.scan_packages()));
   }
 
   /** 只修改指定来源的可管理技能，保留同名另一来源的偏好。 */
   public set_enabled(request: JsonRecord): Promise<AgentSkillsSnapshot> {
     return this.write(() => {
-      const packages = scan_agent_skills(this.paths, this.log);
+      const packages = this.scan_packages();
       const { source, name, enabled } = request;
       if (
         (source !== "builtin" && source !== "user") ||
@@ -351,7 +356,7 @@ export class AgentSkillsService {
   /** 校验用户技能完整排列后保存，暂时缺失的名称继续保留。 */
   public reorder(request: JsonRecord): Promise<AgentSkillsSnapshot> {
     return this.write(() => {
-      const packages = scan_agent_skills(this.paths, this.log);
+      const packages = this.scan_packages();
       const names = request.names;
       const current = packages
         .filter((item) => item.source === "user")

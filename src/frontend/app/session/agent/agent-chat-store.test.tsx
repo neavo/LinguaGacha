@@ -310,6 +310,52 @@ describe("AgentChatStore", () => {
     expect(failed_store.get_input().draft.read()).toEqual({ ...message, pending_uploads: 0 });
   });
 
+  it("命令回执附带事件时直接追平且不重拉快照，seed 非阻塞追平不扣留实时发送", async () => {
+    const reconcile = Promise.withResolvers<AgentChatSnapshot | null>();
+    api.api_get.mockReturnValueOnce(reconcile.promise);
+    const store = new AgentChatStore(window.localStorage, on_error, "seed-project");
+    stores.push(store);
+    store.connect(snapshot({ revision: 1, entries: [] }));
+    stream.onopen?.();
+    expect(api.api_get).toHaveBeenCalledWith(
+      "/api/agent/snapshot?revision=1&projectId=seed-project",
+    );
+
+    // 回执比 SSE 先到时直接应用附带事件，不额外请求全量快照；晚到 SSE 按修订幂等跳过。
+    api.api_get.mockClear();
+    const reply = assistant("assistant-ack", "即时回执", "running", 10);
+    api.api_fetch.mockResolvedValueOnce({
+      revision: 2,
+      status: "accepted",
+      events: [
+        {
+          type: "chat_update",
+          revision: 2,
+          changes: [
+            { type: "entry_upsert", entry: reply },
+            { type: "chat_status", state: "running" },
+          ],
+        },
+      ],
+    });
+    await store.send_after_ready({ text: "首条发送" });
+    expect(api.api_get).not.toHaveBeenCalled();
+    expect(store.get_controls()).toMatchObject({ state: "running", command: null });
+    expect(store.timeline.entry("assistant-ack")).toMatchObject({
+      parts: [{ text: "即时回执" }],
+    });
+
+    // 迟到的旧 seed 对账与同修订 SSE 均不覆盖已推进投影。
+    stream.emit(AGENT_CHAT_EVENT_TOPIC, {
+      type: "chat_update",
+      revision: 2,
+      changes: [{ type: "chat_status", state: "idle" }],
+    });
+    reconcile.resolve(snapshot({ revision: 1, state: "idle", entries: [] }));
+    await Promise.resolve();
+    expect(store.get_controls().state).toBe("running");
+  });
+
   it("发送重试沿用命令身份，重建 Store 查询已受理结果，切换对话取消在途发送", async () => {
     const first = await create_ready_store();
     const message = { text: "原输入" };

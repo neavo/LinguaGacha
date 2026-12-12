@@ -59,7 +59,10 @@ export function load_agent_skills(
   settings: AgentSkillSettings = normalize_agent_skill_settings(undefined),
   native_fs: AgentSkillNativeFs = default_native_fs,
 ): AgentSkillDefinition[] {
-  const packages = scan_agent_skills(paths, log_manager, native_fs);
+  const packages = [
+    ...scan_agent_skill_source("builtin", paths, log_manager, native_fs),
+    ...scan_agent_skill_source("user", paths, log_manager, native_fs),
+  ];
   return select_agent_skills(packages, settings);
 }
 
@@ -80,54 +83,53 @@ export function select_agent_skills(
   return sort_agent_skill_packages([...selected.values()], settings).map((item) => item.definition);
 }
 
-/** 按来源保留首个有效同名包，跨来源覆盖由选择函数处理。 */
-export function scan_agent_skills(
+/** 按单一来源扫描并保留首个有效同名包，供服务层复用只读内置包缓存。 */
+export function scan_agent_skill_source(
+  source: AgentSkillSource,
   paths: AgentSkillPaths,
   log_manager: AgentSkillLog,
   native_fs: AgentSkillNativeFs = default_native_fs,
 ): AgentSkillPackage[] {
   const skills: AgentSkillPackage[] = [];
-  for (const source of ["builtin", "user"] as const) {
-    const root =
-      source === "builtin" ? paths.get_agent_builtin_skill_dir() : paths.get_agent_user_skill_dir();
-    const names = new Map<string, string>(); // 按路径顺序保留首个有效同名包。
-    for (const filePath of discover_skill_files(root, log_manager, native_fs).sort((a, b) =>
-      a.localeCompare(b),
-    )) {
-      let metadata: ReturnType<typeof read_agent_skill_metadata>;
-      try {
-        metadata = read_agent_skill_metadata(
-          native_fs.read_text_file(filePath),
-          path.basename(path.dirname(filePath)),
-        );
-      } catch (error) {
-        log_skill_failure(log_manager, error, { path: filePath, phase: "metadata" });
-        continue;
-      }
-      const previous = names.get(metadata.name);
-      if (previous) {
-        log_skill_failure(log_manager, "技能名称重复，已跳过后发现的技能", {
-          name: metadata.name,
-          path: filePath,
-          selected: previous,
-        });
-        continue;
-      }
-      names.set(metadata.name, filePath);
-      const { name, description, disableModelInvocation } = metadata;
-      const skill = {
-        name,
-        description,
-        disableModelInvocation,
-        filePath: filePath.replaceAll("\\", "/"),
-      };
-      const { userManageable, ...ui } = load_skill_ui(skill, log_manager, native_fs);
-      skills.push({
-        source,
-        definition: { ...skill, ...ui },
-        userManageable: source === "user" || userManageable,
-      });
+  const root =
+    source === "builtin" ? paths.get_agent_builtin_skill_dir() : paths.get_agent_user_skill_dir();
+  const names = new Map<string, string>(); // 按路径顺序保留首个有效同名包。
+  for (const filePath of discover_skill_files(root, log_manager, native_fs).sort((a, b) =>
+    a.localeCompare(b),
+  )) {
+    let metadata: ReturnType<typeof read_agent_skill_metadata>;
+    try {
+      metadata = read_agent_skill_metadata(
+        native_fs.read_text_file(filePath),
+        path.basename(path.dirname(filePath)),
+      );
+    } catch (error) {
+      log_skill_failure(log_manager, error, { path: filePath, phase: "metadata" });
+      continue;
     }
+    const previous = names.get(metadata.name);
+    if (previous) {
+      log_skill_failure(log_manager, "技能名称重复，已跳过后发现的技能", {
+        name: metadata.name,
+        path: filePath,
+        selected: previous,
+      });
+      continue;
+    }
+    names.set(metadata.name, filePath);
+    const { name, description, disableModelInvocation } = metadata;
+    const skill = {
+      name,
+      description,
+      disableModelInvocation,
+      filePath: filePath.replaceAll("\\", "/"),
+    };
+    const { userManageable, ...ui } = load_skill_ui(skill, log_manager, native_fs);
+    skills.push({
+      source,
+      definition: { ...skill, ...ui },
+      userManageable: source === "user" || userManageable,
+    });
   }
   return skills;
 }
