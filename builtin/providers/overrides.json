@@ -13,8 +13,7 @@
       "provider": "volcengine"
     },
     "request": {
-      "supports_reasoning_summary": false,
-      "prefer_video_for_audio": true
+      "supports_reasoning_summary": false
     }
   },
   {
@@ -62,8 +61,7 @@
       "max": null
     },
     "request": {
-      "supports_reasoning_summary": false,
-      "prefer_video_for_audio": true
+      "supports_reasoning_summary": false
     }
   },
   {

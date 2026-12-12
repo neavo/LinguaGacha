@@ -35,7 +35,7 @@ export const vi_vn_app = {
       agent_batch_translation_description:
         "Mô hình dùng để dịch hàng loạt. Mô hình chính sẽ quyết định khi nào dùng.",
       agent_media_description:
-        "Mô hình dùng cho âm thanh và video. Mô hình chính sẽ quyết định khi nào dùng.\nPhần lớn mô hình không nhận âm thanh hoặc video, hãy thử gemini hoặc doubao-seed-lite.",
+        "Mô hình dùng cho âm thanh và video. Mô hình chính sẽ quyết định khi nào dùng.\nPhần lớn mô hình không nhận âm thanh hoặc video, khuyến nghị dùng dòng Google Gemini.",
       follow: "Theo mô hình chính",
       unset: "Chưa đặt",
     },

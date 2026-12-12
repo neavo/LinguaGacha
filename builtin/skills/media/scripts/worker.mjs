@@ -1,5 +1,5 @@
 import { parentPort, workerData } from "node:worker_threads";
-import { load_tokenizers, recognize_batch } from "./cohere.mjs";
+import { align_utterances, load_tokenizers, recognize_batch } from "./cohere.mjs";
 /** 请求张量只允许 float32，形状乘积必须与字节数一致。 */
 function tensor_shape(header, bytes) {
   const { dtype, shape } = header;
@@ -153,7 +153,7 @@ async function serve() {
   const models = config.models;
   const sessions = new Map(); // 按任务首次请求时创建。
   let vad_state; // 四个 FSMN 循环缓存跨音频块复用。
-  let tokenizers; // Cohere 分词器首次 ASR 请求或预热时读取。
+  let tokenizers; // Cohere 分词器首次 ASR、对齐或预热时读取。
   /** 同一任务共用一个会话，并发首请求共享同一个创建过程。 */
   const session = (task) => {
     let current = sessions.get(task);
@@ -169,6 +169,12 @@ async function serve() {
     tokenizers ??= load_tokenizers(config.asr_tokenizer, config.asr_alignment_tokenizer);
     const [encoder, decoder] = await Promise.all([session("asr_encoder"), session("asr_decoder")]);
     return { encoder, decoder, tokenizers };
+  };
+  /** 对齐只需编码器与分词器，不加载自回归解码器权重。 */
+  const align_runtime = async () => {
+    tokenizers ??= load_tokenizers(config.asr_tokenizer, config.asr_alignment_tokenizer);
+    const encoder = await session("asr_encoder");
+    return { encoder, tokenizers };
   };
 
   /** 推理失败或关闭时结束当前音频序列。 */
@@ -266,6 +272,19 @@ async function serve() {
           id,
           header: { results },
         };
+      }
+      if (kind === "align") {
+        const { rows, duration } = header;
+        if (
+          shape.length !== 1 ||
+          !Array.isArray(rows) ||
+          !Number.isFinite(duration) ||
+          duration <= 0
+        )
+          throw new Error(`Unexpected align input: ${JSON.stringify(shape)}`);
+        const { encoder, tokenizers: tok } = await align_runtime();
+        const aligned = await align_utterances(ort, encoder, tok, input, rows, duration);
+        return { id, header: { rows: aligned } };
       }
       if (kind === "recognition") {
         const { tokens } = await recognize_tokens(

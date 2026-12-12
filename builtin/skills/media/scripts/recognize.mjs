@@ -1,7 +1,9 @@
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { align } from "./inference.mjs";
 import {
   ffmpeg,
+  inspect,
   install,
   load,
   locate_source,
@@ -16,7 +18,7 @@ const MAX_SECONDS = 210; // 单个补查区间的时长上限，更长时模型�
 const MEDIA_INPUT_MAX_BYTES = 50_000_000; // 先限制原始字节，避免超大片段继续分配 Base64 和 JSON。
 const MEDIA_REQUEST_MAX_BYTES = 64_000_000; // 与批量请求入口的 JSON 大小上限一致。
 const UNCOVERED_MIN_SECONDS = 1; // 过滤人声与对白边缘的小缝，与 ASR 并入短句的 1 秒门槛一致。
-const REQUEST_FORMATS = Object.freeze(["auto", "audio", "video"]); // `auto` 随原素材形态，`video` 纯音频补黑帧，`audio` 统一抽 MP3。
+const REQUEST_FORMATS = Object.freeze(["auto", "audio"]); // `auto` 随原素材形态，`audio` 统一抽 MP3（供拒收视频时回退）。
 const round = (value) => Number(value.toFixed(3)); // 换算后的时间精度。
 const AUDIO_MONO = Object.freeze(["-b:a", "48k", "-ac", "1"]); // 单声道低码率音频参数，MP4 与 MP3 共用。
 /** 模型读取的 MP4 编码参数：H.264 视频与单声道低码率 AAC 音频。 */
@@ -46,27 +48,25 @@ function clip_output({ source, video, speech }, format) {
     throw new Error(`format 只接受 ${REQUEST_FORMATS.join("、")}`);
   if (speech === null) throw new Error("素材没有音轨");
   const track = `0:a:${source.track}`; // 与准备阶段一致的音轨索引。
-  if (format === "audio" || (format === "auto" && video === null)) {
+  if (format === "audio" || video === null) {
     return {
       extension: "mp3",
       content: { type: "audio", mime_type: "audio/mpeg" },
       args: ["-map", track, "-vn", "-c:a", "libmp3lame", ...AUDIO_MONO],
     };
   }
-  // `format === "video"` 时纯音频补 1 fps 黑帧，供依赖视频帧锚定时间的模型定位对白。
-  const picture =
-    video === null
-      ? ["-f", "lavfi", "-i", "color=c=black:s=256x144:r=1", "-map", "1:v:0", "-shortest"]
-      : [
-          "-map",
-          "0:V:0",
-          "-vf",
-          "fps=1,scale=w='min(1024,iw)':h='min(1024,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2",
-        ];
   return {
     extension: "mp4",
     content: { type: "video", mime_type: "video/mp4" },
-    args: [...picture, "-map", track, ...MP4_ENCODE],
+    args: [
+      "-map",
+      "0:V:0",
+      "-vf",
+      "fps=1,scale=w='min(1024,iw)':h='min(1024,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2",
+      "-map",
+      track,
+      ...MP4_ENCODE,
+    ],
   };
 }
 
@@ -124,16 +124,28 @@ export async function request(directory, { prompt, ranges, format = "auto" }) {
 }
 
 /**
- * 解析批量结果，模型的相对时间加区间起点换算为整片时间，只接受 `dialogue` 行。
- * 结果写入独立候选文件，由 `apply` 采用。失败项只列出，已有原文继续保留。
+ * 校验模型输出的单条对白结构；尾句轻微超出片段时长时先夹紧为粗锚点，
+ * 交由后续本地 CTC 对齐精确定位，避免模型时间轴偏差导致整句丢失。
+ */
+function parse_candidate_row(row, clip_duration) {
+  if (!row || typeof row !== "object" || row.kind !== "dialogue") return null;
+  const clamped =
+    typeof row.end === "number" && row.end > clip_duration ? { ...row, end: clip_duration } : row;
+  return valid_row(clamped, clip_duration) ? clamped : null;
+}
+
+/**
+ * 解析批量结果，复用本地 Cohere CTC 编码器校准相对时间轴后再加区间起点换算为整片时间。
+ * 只接受 `dialogue` 行，结果写入独立候选文件，由 `apply` 采用；失败项只列出，已有原文继续保留。
  */
 export async function read(directory, result_file) {
   await install("jsonrepair", "^3.15.0");
   const { jsonrepair, JSONRepairError } = await import("jsonrepair");
   const root = path.resolve(directory);
+  const manifest = await read_package_manifest(path.join(root, "media.json"));
   const result = await load(result_file);
-  const ranges = [],
-    failed = [];
+  const parsed = []; // 成功回包解析出的逐区间相对时间候选。
+  const failed = []; // 调用失败或未返回有效消息的区间。
   for (const entry of result.requests) {
     const [start, end] = entry.id.split("-").map(Number);
     if (!(Number.isFinite(start) && Number.isFinite(end)))
@@ -164,21 +176,42 @@ export async function read(directory, result_file) {
         invalid_lines.push(content); // 单行模型输出损坏只进入摘要。
         continue;
       }
-      if (valid_row(row, end - start) && row.kind === "dialogue")
-        rows.push({
-          ...row,
-          start: round(row.start + start),
-          end: round(row.end + start),
-        });
+      const accepted = parse_candidate_row(row, end - start);
+      if (accepted) rows.push(accepted);
       else invalid_lines.push(content);
     }
-    ranges.push({
-      start,
-      end,
-      invalid_lines,
-      rows,
+    parsed.push({ start, end, invalid_lines, rows });
+  }
+
+  let aligned_groups = parsed.map((range) => range.rows); // 对齐后的逐区间相对时间对白，无有效行时跳过推理。
+  if (parsed.some((range) => range.rows.length > 0)) {
+    const file = await locate_source(manifest.source);
+    const info = await inspect(file);
+    aligned_groups = await align(file, {
+      track: manifest.source.track,
+      stream: info.audio[manifest.source.track] ?? "",
+      ranges: parsed,
     });
   }
+
+  const ranges = parsed.map((range, index) => {
+    const rows = [];
+    for (const row of aligned_groups[index]) {
+      const shifted = {
+        ...row,
+        start: round(row.start + range.start),
+        end: round(Math.min(manifest.duration, row.end + range.start)),
+      };
+      if (valid_row(shifted, manifest.duration, manifest.video)) rows.push(shifted);
+    }
+    return {
+      start: range.start,
+      end: range.end,
+      invalid_lines: range.invalid_lines,
+      rows,
+    };
+  });
+
   // 候选按结果目录命名，多批结果各自保留，由 `apply` 选择采用哪一批。
   const candidate = path.join(
     root,

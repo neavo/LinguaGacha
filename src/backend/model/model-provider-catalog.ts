@@ -83,7 +83,6 @@ const override_schema = Type.Object(
         {
           responses_audio_format: Type.Optional(Type.Literal("data_uri")),
           supports_reasoning_summary: Type.Optional(Type.Literal(false)),
-          prefer_video_for_audio: Type.Optional(Type.Boolean()),
           user_agent: Type.Optional(text),
           default_body: Type.Optional(Type.Record(Type.String(), Type.Unknown())),
         },

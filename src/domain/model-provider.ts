@@ -19,7 +19,6 @@ export type ModelProtocol = (typeof MODEL_PROTOCOLS)[number];
 export type ModelRequestPolicy = Readonly<{
   responses_audio_format?: "data_uri"; // 部分 Responses 接口要求用 `data` 和 `format` 代替 `audio_url`
   supports_reasoning_summary?: false; // 显式声明不支持推理摘要
-  prefer_video_for_audio?: boolean; // 纯音频直传时间轴容易漂移，优先封装黑帧视频
   user_agent?: string; // 供应商默认 User-Agent，用户自定义请求头仍优先覆盖
   default_body?: Readonly<JsonRecord>; // 供应商默认请求体字段，用户自定义请求体仍优先覆盖
 }>;
