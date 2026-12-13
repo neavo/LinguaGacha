@@ -19,6 +19,7 @@ export type DownloadOptions = Readonly<{
   sha256?: string; // 传入时在落盘后校验摘要，不符则清理断点重试。
   fetch?: MirrorFetch;
   signal?: AbortSignal;
+  on_mirror?: (url: string) => void; // 每次开始尝试镜像源时通知，用于记录实际选源与切源。
   on_progress?: (progress: DownloadProgress) => void;
 }>;
 
@@ -40,6 +41,7 @@ const CHUNK_SIZE_BYTES = 4 * 1024 * 1024; // 兼顾快源吞吐与弱网单块�
 const CHUNK_CONCURRENCY = 4; // 独立 HTTP/1.1 连接并发数。
 const MAX_WINDOW_CHUNKS = 6; // 内存滑动窗口硬上限（24 MB），防止慢队头导致缓冲膨胀。
 const CHUNK_RETRY_LIMIT = 1; // 单块瞬时断流、超时或签名失效时回退原址重试一次。
+const CHUNK_RETRY_DELAY_MS = 500; // 重试前短暂退避，避开瞬时限流或连接抖动窗口。
 const STALL_TIMEOUT_MS = 15_000; // 建连与单块读流共用同一停滞超时。
 const PROGRESS_INTERVAL_MS = 100; // 节流高频 chunk，避免刷爆进度回调。
 const CONTENT_RANGE = /^bytes (\d+)-(\d+)\/(\d+|\*)$/iu; // HTTP 206 Content-Range 响应头格式。
@@ -66,8 +68,9 @@ export async function download(options: DownloadOptions): Promise<void> {
   await default_native_fs.make_dir_async(directory);
   const urls = await order_mirror_urls(options.urls, fetch_fn, options.signal);
 
-  let failure: unknown;
+  const failures: Array<{ url: string; error: unknown }> = []; // 按尝试顺序收集各镜像失败原因，供全败时汇总。
   next_mirror: for (const url of urls) {
+    options.on_mirror?.(url);
     let resumed = read_existing_size(temporary_path) > 0; // 摘要失败时据此决定是否同源从零重试。
     for (;;) {
       try {
@@ -89,31 +92,39 @@ export async function download(options: DownloadOptions): Promise<void> {
         }
       } catch (error) {
         if (options.signal?.aborted) throw options.signal.reason;
-        failure = error;
-        if (!(error instanceof DownloadChecksumError)) continue next_mirror;
-        default_native_fs.unlink(temporary_path, { force: true });
-        // 旧断点可能混入其它镜像的数据，当前镜像可从零再试一次。
-        if (!resumed) continue next_mirror;
-        resumed = false;
-        continue;
+        if (error instanceof DownloadChecksumError) {
+          default_native_fs.unlink(temporary_path, { force: true });
+          // 旧断点可能混入其它镜像的数据，当前镜像可从零再试一次。
+          if (resumed) {
+            resumed = false;
+            continue;
+          }
+        }
+        failures.push({ url, error });
+        continue next_mirror;
       }
       options.signal?.throwIfAborted();
       default_native_fs.rename(temporary_path, options.target_path);
       return;
     }
   }
-  throw failure;
+  if (failures.length === 1) throw failures[0]!.error;
+  throw new AggregateError(
+    failures.map((item) => item.error),
+    format_download_failures(options.target_path, failures),
+  );
 }
 
-/** 并行独立探查各镜像跳过建连与热身后的净下行速率并排序；全失败时退回原序。 */
+/** 并行探查各镜像跳过建连与热身后的净下行速率并排序；小文件先完整送达时直接早停。 */
 async function order_mirror_urls(
   urls: readonly string[],
   fetch_fn: MirrorFetch,
   signal?: AbortSignal,
 ): Promise<readonly string[]> {
   if (urls.length === 1) return urls;
+  const early_stop = new AbortController(); // 完整小文件先达时立即中止其余慢源或黑洞源。
   const settled = await Promise.allSettled(
-    urls.map((url, index) => probe_mirror(url, index, fetch_fn, signal)),
+    urls.map((url, index) => probe_mirror(url, index, fetch_fn, signal, early_stop)),
   );
   signal?.throwIfAborted();
 
@@ -133,18 +144,18 @@ async function order_mirror_urls(
   return ordered;
 }
 
-/** 测量单个镜像跳过建连与前段热身后的净吞吐，各源独立超时互不打断。 */
+/** 测量单个镜像跳过建连与前段热身后的净吞吐；小于探针上限的完整小文件先到即早停。 */
 async function probe_mirror(
   url: string,
   index: number,
   fetch_fn: MirrorFetch,
   external_signal: AbortSignal | undefined,
+  early_stop: AbortController,
 ): Promise<ProbeResult | null> {
   const probe_abort = new AbortController();
-  const probe_signal =
-    external_signal === undefined
-      ? probe_abort.signal
-      : AbortSignal.any([external_signal, probe_abort.signal]);
+  const signals = [probe_abort.signal, early_stop.signal];
+  if (external_signal !== undefined) signals.push(external_signal);
+  const probe_signal = AbortSignal.any(signals);
   const connect_timer = setTimeout(
     () => probe_abort.abort(new Error("Mirror probe connect timed out.")),
     MIRROR_PROBE_CONNECT_TIMEOUT_MS,
@@ -170,6 +181,17 @@ async function probe_mirror(
     return null;
   }
 
+  const probe_range =
+    response.status === 206 ? parse_content_range(response.headers.get("content-range")) : null;
+  // 仅确认响应覆盖完整文件（206 已到文件尾或 200 已知长度）时才允许小文件早停，防大文件断流或截短分片误判。
+  const full_file_bytes =
+    response.status === 206
+      ? probe_range !== null &&
+        probe_range.total !== null &&
+        probe_range.end + 1 === probe_range.total
+        ? probe_range.total
+        : null
+      : parse_content_length(response.headers.get("content-length"));
   const read_timer = setTimeout(
     () => probe_abort.abort(new Error("Mirror probe read timed out.")),
     MIRROR_PROBE_READ_TIMEOUT_MS,
@@ -179,10 +201,14 @@ async function probe_mirror(
   let total_received = 0;
   let measured_bytes = 0;
   let measure_start: number | null = null;
+  let stream_done = false;
   try {
     for (;;) {
       const { done, value } = await reader.read();
-      if (done) break;
+      if (done) {
+        stream_done = true;
+        break;
+      }
       if (value.byteLength === 0) continue;
       total_received += value.byteLength;
       if (measure_start === null) {
@@ -203,13 +229,23 @@ async function probe_mirror(
     }
   } catch {
     if (external_signal?.aborted) throw external_signal.reason;
-    // 读流超时或中途断流时，保留已收到的部分样本参与排序。
+    // 读流超时、他源早停或中途断流时，保留已收到的部分样本参与排序。
   } finally {
     clearTimeout(read_timer);
     void reader.cancel().catch(() => undefined);
   }
 
   if (total_received === 0) return null;
+  // 探针未读满上限即完整收尾说明整文件小于探针窗口，最先送达的源直接胜出并中止其它源。
+  if (
+    stream_done &&
+    full_file_bytes !== null &&
+    total_received >= full_file_bytes &&
+    !early_stop.signal.aborted
+  ) {
+    early_stop.abort();
+    return { url, index, bps: Number.POSITIVE_INFINITY };
+  }
   const now = Date.now();
   const bps =
     measure_start !== null && measured_bytes > 0
@@ -484,9 +520,37 @@ async function fetch_range_chunk(options: {
       if (offset > 0) options.on_bytes(-offset); // 冲回失败分块的在途字节，保证进度账本守恒。
       const resolved_error = resolve_attempt_error(error, options.signal, chunk_abort.signal);
       if (options.signal.aborted || retry >= CHUNK_RETRY_LIMIT) throw resolved_error;
+      await wait_delay(CHUNK_RETRY_DELAY_MS, options.signal);
       target_url = options.original_url; // 回退原址以刷新可能过期的签名直链。
     }
   }
+}
+
+/** 按尝试顺序汇总全部镜像的失败原因，避免末源错误掩盖首源真实故障。 */
+function format_download_failures(
+  target_path: string,
+  failures: readonly { url: string; error: unknown }[],
+): string {
+  const details = failures
+    .map(({ url, error }) => `- ${url}: ${error instanceof Error ? error.message : String(error)}`)
+    .join("\n");
+  return `Download failed for ${path.basename(target_path)} across ${failures.length} mirrors:\n${details}`;
+}
+
+/** 可取消的短退避等待；使用全局定时器以保持与测试假时钟一致。 */
+function wait_delay(ms: number, signal: AbortSignal): Promise<void> {
+  if (signal.aborted) return Promise.reject(signal.reason);
+  return new Promise((resolve, reject) => {
+    const on_abort = (): void => {
+      clearTimeout(timer);
+      reject(signal.reason);
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", on_abort);
+      resolve();
+    }, ms);
+    signal.addEventListener("abort", on_abort, { once: true });
+  });
 }
 
 /** 单步网络等待超时后中止对应控制器，交由调用方决定重试或换源。 */
