@@ -11,7 +11,7 @@
 - [ [中文](./README.md) | [English](./README_EN.md) | [日本語](./README_JA.md) | [한국어](./README_KO.md) | [Deutsch](./README_DE.md) | [Português](./README_PT.md) | [Tiếng Việt](./README_VI.md) ]
 
 ## 📢 Tổng quan
-- [LinguaGacha](https://github.com/neavo/LinguaGacha) (/ˈlɪŋɡwə ˈɡɑːtʃə/), `AGENT Harness` thế hệ mới chuyên biệt cho dịch thuật
+- [LinguaGacha](https://github.com/neavo/LinguaGacha) (/ˈlɪŋɡwə ˈɡɑːtʃə/), `AGENT Harness` thế hệ mới chuyên biệt cho dịch thuật　　👉👉 [Video giới thiệu](https://www.bilibili.com/video/BV1b1C2zgENi) 👈👈
 - `Một bấm`
   - Đưa bản gốc vào, nhận ngay bản dịch
   - Tự động dịch qua lại giữa nhiều ngôn ngữ mà không cần can thiệp thủ công

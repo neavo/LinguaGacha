@@ -11,7 +11,7 @@
 - [ [中文](./README.md) | [English](./README_EN.md) | [日本語](./README_JA.md) | [한국어](./README_KO.md) | [Deutsch](./README_DE.md) | [Português](./README_PT.md) | [Tiếng Việt](./README_VI.md) ]
 
 ## 📢 Überblick
-- [LinguaGacha](https://github.com/neavo/LinguaGacha) (/ˈlɪŋɡwə ˈɡɑːtʃə/), ein auf Übersetzung spezialisiertes `AGENT Harness` der nächsten Generation
+- [LinguaGacha](https://github.com/neavo/LinguaGacha) (/ˈlɪŋɡwə ˈɡɑːtʃə/), ein auf Übersetzung spezialisiertes `AGENT Harness` der nächsten Generation　　👉👉 [Videovorstellung](https://www.bilibili.com/video/BV1b1C2zgENi) 👈👈
 - `Ein Klick`
   - Original rein, Übersetzung raus
   - Vollautomatisch zwischen Sprachen übersetzen, ganz ohne manuelle Eingriffe

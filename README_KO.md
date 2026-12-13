@@ -11,7 +11,7 @@
 - [ [中文](./README.md) | [English](./README_EN.md) | [日本語](./README_JA.md) | [한국어](./README_KO.md) | [Deutsch](./README_DE.md) | [Português](./README_PT.md) | [Tiếng Việt](./README_VI.md) ]
 
 ## 📢 개요
-- [LinguaGacha](https://github.com/neavo/LinguaGacha) (/ˈlɪŋɡwə ˈɡɑːtʃə/), 번역에 특화된 차세대 `AGENT Harness`
+- [LinguaGacha](https://github.com/neavo/LinguaGacha) (/ˈlɪŋɡwə ˈɡɑːtʃə/), 번역에 특화된 차세대 `AGENT Harness`　　👉👉 [영상 소개](https://www.bilibili.com/video/BV1b1C2zgENi) 👈👈
 - `원클릭`
   - 원문을 넣으면 번역문이 나옵니다
   - 사람의 개입 없이 여러 언어 간 번역을 자동으로 처리

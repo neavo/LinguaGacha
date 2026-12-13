@@ -14,7 +14,7 @@
 - [ [中文](./README.md) | [English](./README_EN.md) | [日本語](./README_JA.md) | [한국어](./README_KO.md) | [Deutsch](./README_DE.md) | [Português](./README_PT.md) | [Tiếng Việt](./README_VI.md) ]
 
 ## 📢 Visão Geral
-- [LinguaGacha](https://github.com/neavo/LinguaGacha) (/ˈlɪŋɡwə ˈɡɑːtʃə/), um `AGENT Harness` de nova geração especializado em tradução
+- [LinguaGacha](https://github.com/neavo/LinguaGacha) (/ˈlɪŋɡwə ˈɡɑːtʃə/), um `AGENT Harness` de nova geração especializado em tradução　　👉👉 [Vídeo de Apresentação](https://www.bilibili.com/video/BV1b1C2zgENi) 👈👈
 - `Um Clique`
   - Entre com o original e receba a tradução
   - Tradução totalmente automática entre vários idiomas, sem intervenção humana
