@@ -155,7 +155,7 @@ Ren’Py 支持两种离线单语导出方式：
 1. **选择导出方式**：优先沿用用户本轮明确要求或 `project-knowledge.md` 的长期决定。均未明确时，在正文简述两种方式的安装前提与特点，再调用 `ask_user`：
    - 第 1 项：`覆盖式翻译包（默认）`
    - 第 2 项：`独立 tl 语言包`
-2. **确定字体选项**：目标语言为 `ZH`、`ZH-HANT`、`JA`、`KO`、`RU` 时，两种方式默认附带应用内置正体与粗体字体（`CJK` 同时启用 `unicode` 断行）。仅当用户明确要求保留游戏原字体时传入 `font: "none"`。
+2. **确定字体选项**：默认按「字体」中的语言策略附带应用内置正体与粗体字体；仅当用户明确要求保留游戏原字体时传入 `font: "none"`。
 
 ## 2. 执行写回
 
@@ -177,8 +177,8 @@ Ren’Py 支持两种离线单语导出方式：
 |`__metadata__.json` 的 `common` 为 `null` 或 `scripts_incomplete` 为 `true`|设置、存读档等引擎界面文字仍显示原文|
 |近似脚本中含源语言文字的自定义语句在 `strings` 中无对应项|这些自定义语句的文字仍显示原文|
 |「来源调查」发现的数据文件未封装为通用包|其中的文字仍显示原文|
-|自动附带了应用内置字体|已附带正体与粗体字体（`CJK` 已启用 `unicode` 断行）|
-|目标语言为 `AR`、`TH` 等内置字体未覆盖的文字|本次未自动替换字体，建议通过字体工具或手动替换支持该文字的字体|
+|自动附带了应用内置字体|已附带应用内置正体与粗体字体（`CJK` 已同步启用 `unicode` 断行）|
+|目标语言未触发自动附带字体（或用户传入 `font: "none"`）|本次沿用游戏原字体；如出现方框或缺字，可通过字体工具替换为应用内置字体或自备 `.ttf`|
 
 每次交付都说明：
 
@@ -187,6 +187,15 @@ Ren’Py 支持两种离线单语导出方式：
 
 # 字体
 
-- **自动应用范围**：目标语言为 `ZH`、`ZH-HANT`、`JA`、`KO`、`RU` 且未传入 `font: "none"` 时，默认附带应用内置正体（`LGBaseFont-Regular.ttf`）与粗体（`LGBaseFont-Bold.ttf`）；`CJK` 同步将 `western` 样式改为 `unicode` 断行，`RU` 保持 `western`。其余语言不自动替换。
+未传入 `font: "none"` 时，按目标语言自动附带应用内置正体（`LGBaseFont-Regular.ttf`）与粗体（`LGBaseFont-Bold.ttf`）：
+
+|目标语言|自动附带内置字体|断行调整|
+|---|---|---|
+|`ZH`、`ZH-HANT`、`JA`、`KO`|是|将 `western` 样式改为 `unicode`|
+|`RU`、`AR`、`TH`、`VI`|是|保持 `western`|
+|其他语言|否（沿用游戏原字体）|保持原样式|
+
+不同交付方式的字体落盘机制：
+
 - **覆盖式翻译包与独立字体工具**：在 `game/` 下放置 `DejaVuSans.ttf` 与 `DejaVuSans-Bold.ttf` 遮蔽引擎默认正粗体，并按原路径覆盖游戏自带 `.ttf`/`.otf`（按文件名区分粗体，不改样式引用）；`CJK` 生成 `game/zz_lg_font.rpy`，在 `init 1999 python` 中将 `western` 改为 `unicode`。两者共用目标路径，最后写入者生效。
 - **独立 `tl` 语言包**：内置字体放在 `game/tl/<language>/fonts/`，由 `game/tl/<language>/zz_lg_font.rpy` 在 `init 999 python hide` 登记 `config.font_replacement_map` 并设置 `translate <language> style default`；`CJK` 同时在 `translate <language> python` 中将 `western` 改为 `unicode` 断行。字体映射在启动时登记，切回原语言后同名字体可能保持替换，断行随语言切换恢复。

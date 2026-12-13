@@ -1,5 +1,9 @@
 import path from "node:path";
-import { is_cjk_language_code, normalize_target_language_code } from "../../../domain/language";
+import {
+  is_cjk_language_code,
+  normalize_target_language_code,
+  type TargetLanguageCode,
+} from "../../../domain/language";
 import { default_native_fs } from "../../../native/native-fs";
 import type { FileFormatServiceConfig } from "../file-format-types";
 import {
@@ -11,11 +15,19 @@ import {
   RENPY_PACKAGE_FONT_SCRIPT,
 } from "./generated";
 
-export const RENPY_DEFAULT_FONT = "game/DejaVuSans.ttf";
-export const RENPY_DEFAULT_BOLD_FONT = "game/DejaVuSans-Bold.ttf";
-const BOLD_FILE = /(?:^|[-_\s])bold(?:[-_\s.]|$)/iu;
-const FONT_PATH = /^game\/(?!cache\/|saves\/).*\.(?:ttf|otf)$/iu;
-const TRANSLATION_PATH = /^game\/tl\//iu;
+export const RENPY_DEFAULT_FONT = "game/DejaVuSans.ttf"; // 遮蔽引擎默认正文字体的目标路径
+export const RENPY_DEFAULT_BOLD_FONT = "game/DejaVuSans-Bold.ttf"; // 遮蔽引擎默认粗体字体的目标路径
+// 除 CJK 外，游戏原字体或引擎默认字库高概率缺字的目标语言，导出时一并默认附带应用内置万用字体。
+const EXTRA_AUTO_FONT_LANGUAGES: ReadonlySet<TargetLanguageCode> = new Set([
+  "RU",
+  "AR",
+  "TH",
+  "VI",
+]);
+const BOLD_FILE = /(?:^|[-_\s])bold(?:[-_\s.]|$)/iu; // 按文件名段识别粗体字体，避免误判非粗体变体
+const FONT_PATH = /^game\/(?!cache\/|saves\/).*\.(?:ttf|otf)$/iu; // 匹配 game/ 下有效字体，排除缓存与存档目录
+const TRANSLATION_PATH = /^game\/tl\//iu; // 识别已安装语言包目录，供自动导出排除
+// 遍历全部样式并将 western 断行切为 unicode，供覆盖式与独立 tl 模式复用。
 const UNICODE_LINEBREAK = [
   "for lg_style in list(renpy.style.styles.values()):",
   "    if lg_style.language == 'western':",
@@ -27,7 +39,7 @@ const UNICODE_LINEBREAK = [
 type RenpyFont = Readonly<{ bytes: Uint8Array; bold_bytes?: Uint8Array }>;
 type ExportFont = Required<RenpyFont> & { unicode_linebreak: boolean };
 
-/** 两种译文导出共用自动字体策略。只有中日韩语同时调整断行。 */
+/** 两种译文导出共用自动字体策略。仅中日韩语同时将 western 样式改为 unicode 断行。 */
 export async function read_export_font(
   config: FileFormatServiceConfig | undefined,
   signal: AbortSignal,
@@ -37,7 +49,7 @@ export async function read_export_font(
   const language = normalize_target_language_code(config.target_language);
   if (language === null) return undefined;
   const unicode_linebreak = is_cjk_language_code(language);
-  if (!unicode_linebreak && language !== "RU") return undefined;
+  if (!unicode_linebreak && !EXTRA_AUTO_FONT_LANGUAGES.has(language)) return undefined;
   signal.throwIfAborted();
   await using regular = await default_native_fs.open_file(
     path.join(directory, RENPY_APP_FONT_REGULAR),
@@ -96,6 +108,7 @@ export function renpy_tl_font_outputs(
   const regular_path = `${directory}/fonts/${RENPY_APP_FONT_REGULAR}`;
   const bold_path = `${directory}/fonts/${RENPY_APP_FONT_BOLD}`;
   const names = new Set([regular_path, bold_path]); // default 样式可直接引用内置字体，也需要粗体映射。
+  // 同时登记相对 game/ 的完整路径与纯文件名，覆盖游戏脚本的两种字体引用写法。
   for (const file of [...files, RENPY_DEFAULT_FONT, RENPY_DEFAULT_BOLD_FONT]) {
     names.add(file.slice("game/".length));
     names.add(path.posix.basename(file));
