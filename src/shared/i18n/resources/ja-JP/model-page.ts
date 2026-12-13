@@ -20,7 +20,7 @@ export const ja_jp_model_page = {
   category: {
     search: {
       description:
-        "内蔵のウェブ検索プロバイダーで、設定すると AGENT がタスクに必要な情報を自動で調べられます",
+        "内蔵のウェブ検索プロバイダーで、AGENT にウェブ上の情報を検索する能力を付与します",
     },
     llm_preset: {
       description: "アプリに組み込まれた専用モデルプロバイダーで、{USAGES} として使用できます",

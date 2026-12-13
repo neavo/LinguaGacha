@@ -77,16 +77,13 @@ type AppConfirmDialogProps = Omit<
   confirmDisabled?: boolean; // 弹窗打开期间仍受业务运行占用约束。
 };
 
-type AppActionDialogProps = Omit<AppDialogBaseProps, "onClose"> & {
+type AppActionDialogProps = AppDialogBaseProps & {
   contentClassName?: string;
   primaryAction: AppDialogAction;
   secondaryAction?: AppDialogAction | undefined;
   confirmDelay?: boolean; // 危险动作在开放确认前启用统一倒计时
   onOpenChangeComplete?: ((open: boolean) => void) | undefined; // 等待弹窗完成退场卸载后再执行后续窗口操作
-} & (
-    | { dismissible?: true; onClose: () => void }
-    | { dismissible: false; onClose?: undefined } // 强提醒弹窗禁止通过取消、Escape 或遮罩跳过确认
-  );
+};
 
 /** 固定承载取消/确认语义，危险动作沿用 `useConfirmDelay` 的统一倒计时。 */
 export function AppConfirmDialog(props: AppConfirmDialogProps): JSX.Element {
@@ -111,7 +108,6 @@ export function AppConfirmDialog(props: AppConfirmDialogProps): JSX.Element {
 export function AppActionDialog(props: AppActionDialogProps): JSX.Element {
   const { t } = useI18n();
   const submitting = props.submitting ?? false;
-  const dismissible = props.dismissible ?? true;
   const submitting_icon = props.submittingIcon ?? true;
   const has_description = props.description != null;
   const submitting_action = submitting ? (props.submittingAction ?? "primary") : null;
@@ -131,10 +127,10 @@ export function AppActionDialog(props: AppActionDialogProps): JSX.Element {
       onOpenChangeComplete={props.onOpenChangeComplete}
       onOpenChange={(next_open, details) => {
         if (!next_open) {
-          if (submitting || !dismissible) details.cancel();
+          if (submitting) details.cancel();
           else if (!close_handled_ref.current) {
             close_handled_ref.current = true; // 只有已受理的关闭才去重，提交期间被拦截的 Escape 不占用标记
-            props.onClose?.();
+            props.onClose();
           }
         }
       }}
@@ -189,22 +185,20 @@ export function AppActionDialog(props: AppActionDialogProps): JSX.Element {
             data-slot="alert-dialog-footer"
             className="-mx-4 -mb-4 flex shrink-0 flex-col-reverse gap-2 rounded-b-xl border-t bg-muted/50 p-4 sm:flex-row sm:flex-wrap sm:justify-end"
           >
-            {dismissible ? (
-              <AppButton
-                variant="outline"
-                size="sm"
-                data-slot="alert-dialog-cancel"
-                disabled={submitting}
-                aria-keyshortcuts={get_shortcut_aria_keys("cancel")}
-                onClick={(event) => {
-                  event.preventDefault();
-                  props.onClose?.();
-                }}
-              >
-                {t("app.action.cancel")}
-                <ShortcutKbd action="cancel" />
-              </AppButton>
-            ) : null}
+            <AppButton
+              variant="outline"
+              size="sm"
+              data-slot="alert-dialog-cancel"
+              disabled={submitting}
+              aria-keyshortcuts={get_shortcut_aria_keys("cancel")}
+              onClick={(event) => {
+                event.preventDefault();
+                props.onClose();
+              }}
+            >
+              {t("app.action.cancel")}
+              <ShortcutKbd action="cancel" />
+            </AppButton>
             {props.secondaryAction === undefined ? null : (
               <AppButton
                 variant="outline"

@@ -54,9 +54,9 @@ import {
   type ModelSelectionController,
 } from "@frontend/features/model-selection/use-model-selection";
 import {
-  has_antigravity_in_selection,
-  sync_antigravity_slot_selected,
-} from "@frontend/app/state/model-auth-store";
+  confirm_antigravity_risk,
+  should_confirm_antigravity_risk,
+} from "@frontend/features/model-selection/antigravity-risk";
 import type { SettingsSnapshotPayload } from "@frontend/app/state/desktop-state-context";
 import { api_fetch } from "@frontend/app/desktop/desktop-api";
 import { useAppNavigation } from "@frontend/app/navigation/navigation-context";
@@ -530,17 +530,6 @@ export function AgentConversation({
   const selected_agent_model = read_selected_model(effective_model_selection, "agent"); // 当前工程实际生效的主控模型
   const selected_agent_thinking_level = selected_agent_model?.thinking_level ?? null;
 
-  // 已有对话绑定或切离 Antigravity 主控时，保持全局风险确认状态与当前生效槽位一致。
-  useEffect(() => {
-    if (model_selection.loading) return;
-    sync_antigravity_slot_selected(
-      has_antigravity_in_selection(
-        effective_model_selection.snapshot.model_selection,
-        effective_model_selection.snapshot.models,
-      ),
-    );
-  }, [effective_model_selection.snapshot, model_selection.loading]);
-
   const search_model_unconfigured =
     !model_selection.loading && model_selection.snapshot.model_selection.agent_search === null; // 快照就绪后检测是否尚未设置搜索模型
   const media_model_unconfigured =
@@ -611,6 +600,18 @@ export function AgentConversation({
           controls.model.thinkingLevel === change.thinking_level)
       )
         return;
+      // 已有对话从其他供应商切入 Antigravity 前先由用户确认风险。
+      const next_model = model_selection.snapshot.models.find(
+        (item) => item.id === change.entry_id,
+      );
+      if (
+        should_confirm_antigravity_risk(
+          selected_agent_model?.provider_id,
+          next_model?.provider_id,
+        ) &&
+        !(await confirm_antigravity_risk())
+      )
+        return;
       set_chat_model_updating(true);
       try {
         await agent_actions.selectModel(change);
@@ -620,7 +621,14 @@ export function AgentConversation({
         set_chat_model_updating(false);
       }
     },
-    [agent_actions, controls.model, conversation_started, model_selection, show_command_error],
+    [
+      agent_actions,
+      controls.model,
+      conversation_started,
+      model_selection,
+      selected_agent_model?.provider_id,
+      show_command_error,
+    ],
   );
 
   /** 已有对话切到关闭思考前先挂起确认，否则直接保存选择；返回 true 时通知触发入口关闭自身以让出焦点。 */
@@ -662,8 +670,8 @@ export function AgentConversation({
     const action = pending_thinking_off_action;
     if (action === null) return;
     if (action.kind === "select_model") {
+      set_pending_thinking_off_action(null); // 先关闭思考提示框，避免后续切入反重力时叠加两层确认框
       await commit_agent_model_selection(action.change);
-      set_pending_thinking_off_action(null);
     } else if (await send_message(action.message)) {
       set_pending_thinking_off_action(null);
     }

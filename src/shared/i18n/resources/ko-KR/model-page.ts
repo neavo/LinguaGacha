@@ -20,7 +20,7 @@ export const ko_kr_model_page = {
   category: {
     search: {
       description:
-        "기본 제공 웹 검색 공급자로, 설정하면 AGENT가 작업에 필요한 정보를 스스로 조회할 수 있습니다",
+        "기본 제공 웹 검색 공급자로, AGENT에게 웹에서 정보를 검색할 수 있는 능력을 부여합니다",
     },
     llm_preset: {
       description: "앱에 내장된 특수 모델 공급자로, {USAGES}로 사용할 수 있습니다",

@@ -3,11 +3,12 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import { api_fetch, api_get } from "@frontend/app/desktop/desktop-api";
 import { invalidate_model_selection } from "@frontend/features/model-selection/use-model-selection";
-import type { ChatGPTLogoutResponse } from "@shared/model-auth";
 import {
-  apply_model_auth_snapshot,
-  sync_antigravity_slot_selected,
-} from "@frontend/app/state/model-auth-store";
+  confirm_antigravity_risk,
+  should_confirm_antigravity_risk,
+} from "@frontend/features/model-selection/antigravity-risk";
+import type { ChatGPTLogoutResponse } from "@shared/model-auth";
+import { apply_model_auth_snapshot } from "@frontend/app/state/model-auth-store";
 import { useRuntimeSnapshot } from "@frontend/app/state/use-desktop-state";
 import { useModelCatalogRevision } from "@frontend/app/state/model-catalog-store";
 
@@ -18,9 +19,9 @@ import {
   type ModelDialogState,
 } from "@frontend/pages/model-page/types";
 import {
-  LLM_SELECTION_TARGETS,
   normalize_model_selection,
   type ModelProviderId,
+  type ModelThinkingLevel,
   type ProviderCatalogEntry,
 } from "@domain/model";
 import { is_default_provider_api_url } from "@domain/model-endpoint";
@@ -56,6 +57,34 @@ export function reset_model_providers_cache_for_tests(): void {
   page_cache = undefined;
 }
 
+/** 按模型条目 ID 反查所属供应商标识与思考等级，避免重复展开供应商树。 */
+function find_provider_model(
+  snapshot: ModelPageSnapshot,
+  entry_id: string | null,
+): { provider_id: string; thinking_level: ModelThinkingLevel } | null {
+  if (entry_id === null) return null;
+  for (const provider of snapshot.providers) {
+    const model = provider.models.find((item) => item.id === entry_id);
+    if (model !== undefined) {
+      return { provider_id: provider.id, thinking_level: model.thinking.level };
+    }
+  }
+  return null;
+}
+
+/** 判断选模变更是否与当前快照的目标槽位和思考等级完全一致。 */
+function is_same_model_selection(
+  snapshot: ModelPageSnapshot,
+  change: ModelSelectionChange,
+  target_thinking_level?: ModelThinkingLevel,
+): boolean {
+  const level = "thinking_level" in change ? change.thinking_level : undefined;
+  return (
+    snapshot.model_selection[change.target] === change.entry_id &&
+    (level === undefined || target_thinking_level === level)
+  );
+}
+
 /** 管理模型页供应商、搜索配置、模块级缓存、弹窗与串行写队列。 */
 export function useModelPageState() {
   const { t } = useI18n();
@@ -72,14 +101,6 @@ export function useModelPageState() {
     (next: ModelPageSnapshot) => {
       if (page_cache?.instance === catalog_instance) page_cache.snapshot = next;
       latest_snapshot.current = next;
-      const antigravity = next.providers.find((provider) => provider.id === "antigravity");
-      sync_antigravity_slot_selected(
-        antigravity !== undefined &&
-          LLM_SELECTION_TARGETS.some((usage) => {
-            const selected = next.model_selection[usage];
-            return selected !== null && antigravity.models.some((model) => model.id === selected);
-          }),
-      );
       set_snapshot(next);
     },
     [catalog_instance],
@@ -431,23 +452,26 @@ export function useModelPageState() {
   const request_select_model_usage = useCallback(
     async (change: ModelSelectionChange): Promise<void> => {
       if (readonly || action_running.current) return;
+      // 仅针对 LLM 用途槽：先在入队前拦截切入 Antigravity 的风险确认，避免等待确认阻塞写队列。
+      if (change.target !== "agent_search") {
+        const current = latest_snapshot.current;
+        const next_entry = find_provider_model(current, change.entry_id);
+        if (is_same_model_selection(current, change, next_entry?.thinking_level)) return;
+        const current_entry = find_provider_model(current, current.model_selection[change.target]);
+        if (
+          should_confirm_antigravity_risk(current_entry?.provider_id, next_entry?.provider_id) &&
+          !(await confirm_antigravity_risk())
+        ) {
+          return;
+        }
+        if (action_running.current) return; // 等待确认期间若有独占操作启动，放弃本次写入
+      }
       try {
         await enqueue_write(async () => {
           const current = latest_snapshot.current;
-          const level = "thinking_level" in change ? change.thinking_level : undefined;
-          const current_model =
-            change.target === "agent_search" || change.entry_id === null
-              ? undefined
-              : current.providers
-                  .flatMap((provider) => provider.models)
-                  .find((model) => model.id === change.entry_id);
-
-          if (
-            current.model_selection[change.target] === change.entry_id &&
-            (level === undefined || current_model?.thinking.level === level)
-          ) {
-            return;
-          }
+          const next_entry =
+            change.target === "agent_search" ? null : find_provider_model(current, change.entry_id);
+          if (is_same_model_selection(current, change, next_entry?.thinking_level)) return;
           const result = await api_fetch<ModelSelectionSnapshot>("/api/models/select", change);
           // `/api/models/select` 返回窄快照，局部合入变更的用途选择与思考等级，避免整页重拉。
           const selected =

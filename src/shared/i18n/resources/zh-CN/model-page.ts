@@ -16,7 +16,7 @@ export const zh_cn_model_page = {
   title: "模型管理",
   category: {
     search: {
-      description: "应用内置的网页搜索供应商，设置后 AGENT 可自行查询任务所需的必要信息",
+      description: "应用内置的网页搜索供应商，赋予 AGENT 搜索网络信息的能力",
     },
     llm_preset: { description: "应用内置的特殊模型供应商，可以用作 {USAGES}" },
     llm_user: { description: "由你自行管理的通用模型供应商，可以用作 {USAGES}" },

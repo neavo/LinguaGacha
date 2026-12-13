@@ -3,6 +3,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ModelSelectionSnapshot } from "@shared/model-selection";
 import type { ModelThinkingLevel } from "@domain/model";
+import { is_antigravity_risk_open, settle_antigravity_risk } from "./antigravity-risk";
 import {
   invalidate_model_selection,
   read_selected_model,
@@ -71,6 +72,7 @@ describe("useModelSelection", () => {
   }
 
   afterEach(async () => {
+    settle_antigravity_risk(false);
     if (root) await act(async () => root.unmount());
     api.get.mockReset();
     api.fetch.mockReset();
@@ -193,5 +195,69 @@ describe("useModelSelection", () => {
     expect(read_selected_model(base, "agent_batch_translation")?.id).toBe("preset");
     base.snapshot = snapshot("preset", "OFF", "missing");
     expect(read_selected_model(base, "agent_batch_translation")).toBeNull();
+  });
+
+  it("切入 Antigravity 时取消不写入、确认才写入；槽位已在 Antigravity 内不拦截", async () => {
+    const with_antigravity = (
+      selected: string,
+      thinking_level: ModelThinkingLevel = "HIGH",
+    ): ModelSelectionSnapshot => {
+      const base = snapshot(selected);
+      return {
+        ...base,
+        models: [
+          ...base.models,
+          {
+            id: "ag-1",
+            provider_id: "antigravity",
+            provider_name: "Antigravity",
+            model_id: "gemini-4-hydrogen",
+            agent_limits: { context_window: 200_000, max_output_tokens: 32_000 },
+            thinking_level,
+            available_thinking_levels: ["LOW", "HIGH"],
+          },
+          {
+            id: "ag-2",
+            provider_id: "antigravity",
+            provider_name: "Antigravity",
+            model_id: "gemini-4-helium",
+            agent_limits: { context_window: 200_000, max_output_tokens: 32_000 },
+            thinking_level: "HIGH",
+            available_thinking_levels: ["LOW", "HIGH"],
+          },
+        ],
+        providers: [
+          ...base.providers,
+          { id: "antigravity", group: "llm_preset", name: "Antigravity", icon: null },
+        ],
+      };
+    };
+
+    api.get.mockResolvedValueOnce(with_antigravity("openai"));
+    await mount();
+
+    // 从其他供应商切入：取消放弃提交，确认放行写入。
+    let task = controller.select_model({ target: "agent", entry_id: "ag-1" });
+    expect(is_antigravity_risk_open()).toBe(true);
+    settle_antigravity_risk(false);
+    await act(async () => task);
+    expect(api.fetch).not.toHaveBeenCalled();
+
+    api.fetch.mockResolvedValueOnce(with_antigravity("ag-1", "HIGH"));
+    task = controller.select_model({ target: "agent", entry_id: "ag-1" });
+    settle_antigravity_risk(true);
+    await act(async () => task);
+    expect(api.fetch).toHaveBeenCalledTimes(1);
+
+    // 槽位已在 Antigravity 内时，改思考等级或切换旗下模型均直接写入不拦截。
+    api.fetch
+      .mockResolvedValueOnce(with_antigravity("ag-1", "LOW"))
+      .mockResolvedValueOnce(with_antigravity("ag-2", "HIGH"));
+    await act(async () =>
+      controller.select_model({ target: "agent", entry_id: "ag-1", thinking_level: "LOW" }),
+    );
+    await act(async () => controller.select_model({ target: "agent", entry_id: "ag-2" }));
+    expect(is_antigravity_risk_open()).toBe(false);
+    expect(api.fetch).toHaveBeenCalledTimes(3);
   });
 });

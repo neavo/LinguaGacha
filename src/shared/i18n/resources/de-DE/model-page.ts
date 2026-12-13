@@ -20,7 +20,7 @@ export const de_de_model_page = {
   category: {
     search: {
       description:
-        "Integrierte Anbieter für die Websuche – nach der Einrichtung kann AGENT selbstständig nötige Informationen für Aufgaben abrufen",
+        "Integrierte Anbieter für die Websuche – verleihen AGENT die Fähigkeit, online nach Informationen zu suchen",
     },
     llm_preset: {
       description: "In der App integrierte spezialisierte Modellanbieter – nutzbar als {USAGES}",

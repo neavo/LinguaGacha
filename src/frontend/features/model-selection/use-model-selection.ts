@@ -7,13 +7,10 @@ import {
   type ModelThinkingLevel,
 } from "@domain/model";
 import { useRuntimeSnapshot } from "@frontend/app/state/use-desktop-state";
-import {
-  has_antigravity_in_selection,
-  sync_antigravity_slot_selected,
-} from "@frontend/app/state/model-auth-store";
 import { useModelCatalogRevision } from "@frontend/app/state/model-catalog-store";
 import { api_fetch, api_get } from "@frontend/app/desktop/desktop-api";
 import { useI18n } from "@frontend/app/locale/locale-context";
+import { confirm_antigravity_risk, should_confirm_antigravity_risk } from "./antigravity-risk";
 import {
   type ModelSelectionChange,
   type ModelSelectionOption,
@@ -61,12 +58,6 @@ export function useModelSelection(active = true): ModelSelectionController {
     push_error_toast(t("app.feedback.load_failed"), error),
   );
 
-  /** 查询与保存都用同一份快照更新选模控件和 Antigravity 占用状态。 */
-  const apply_snapshot = useCallback((next: ModelSelectionSnapshot) => {
-    sync_antigravity_slot_selected(has_antigravity_in_selection(next.model_selection, next.models));
-    set_snapshot(next);
-  }, []);
-
   useEffect(() => {
     if (!active) return;
     listeners.add(refresh_selection);
@@ -78,7 +69,7 @@ export function useModelSelection(active = true): ModelSelectionController {
       if (!is_active()) return;
       try {
         const next = await api_get<ModelSelectionSnapshot>("/api/models/selection");
-        if (is_active()) apply_snapshot(next);
+        if (is_active()) set_snapshot(next);
       } catch (error) {
         if (is_active()) report_load_error(error);
       } finally {
@@ -90,14 +81,17 @@ export function useModelSelection(active = true): ModelSelectionController {
       listeners.delete(refresh_selection);
       read_id.current += 1; // 停用或卸载后丢弃在途查询。
     };
-  }, [active, apply_snapshot, runtime_idle, catalog_revision, revision]);
+  }, [active, runtime_idle, catalog_revision, revision]);
 
   /** 同帧只提交一次，保存结果优先于此前发起的查询。 */
   const select_model = useCallback(
     async (change: ModelSelectionChange): Promise<void> => {
       if (saving.current) return;
       const level = "thinking_level" in change ? change.thinking_level : undefined;
-      const model = snapshot.models.find((item) => item.id === change.entry_id);
+      const model =
+        change.target === "agent_search" || change.entry_id === null
+          ? undefined
+          : snapshot.models.find((item) => item.id === change.entry_id);
       // 目标选择与思考等级均未变化时跳过无意义写盘。
       if (
         snapshot.model_selection[change.target] === change.entry_id &&
@@ -105,11 +99,24 @@ export function useModelSelection(active = true): ModelSelectionController {
       )
         return;
 
+      // 仅针对 LLM 用途槽：从非 Antigravity 切入 Antigravity 前先由用户确认风险。
+      if (change.target !== "agent_search") {
+        const current_id = snapshot.model_selection[change.target];
+        const current_model =
+          current_id === null ? undefined : snapshot.models.find((item) => item.id === current_id);
+        if (
+          should_confirm_antigravity_risk(current_model?.provider_id, model?.provider_id) &&
+          !(await confirm_antigravity_risk())
+        )
+          return;
+        if (saving.current) return; // 等待确认期间若有其他提交进入写锁，放弃本次写入。
+      }
+
       ++read_id.current; // 阻止较早发起的刷新请求在写入后回写旧快照。
       set_updating(true);
       saving.current = api_fetch<ModelSelectionSnapshot>("/api/models/select", change)
         .then((next) => {
-          apply_snapshot(next);
+          set_snapshot(next);
           invalidate_model_selection(refresh_selection);
         })
         .catch((error: unknown) => {
@@ -123,7 +130,7 @@ export function useModelSelection(active = true): ModelSelectionController {
         set_loading(false);
       }
     },
-    [apply_snapshot, snapshot, t],
+    [snapshot, t],
   );
 
   return {
