@@ -20,7 +20,7 @@ export const en_us_model_page = {
   category: {
     search: {
       description:
-        "Built-in web search providers; once configured, AGENT can look up necessary information for tasks on its own",
+        "Built-in web search providers, giving AGENT the ability to search for information online",
     },
     llm_preset: {
       description: "Specialized model providers built into the app, usable as {USAGES}",

@@ -144,6 +144,13 @@ vi.mock("@frontend/features/model-selection/use-model-selection", async (import_
             name: "Agent Provider",
             icon: null,
           },
+          {
+            id: "antigravity",
+            provider_id: "antigravity",
+            group: "llm_preset" as const,
+            name: "Antigravity",
+            icon: null,
+          },
         ],
         models: [
           {
@@ -156,6 +163,17 @@ vi.mock("@frontend/features/model-selection/use-model-selection", async (import_
             agent_limits: { context_window: 288_000, max_output_tokens: 32_000 },
             thinking_level: model_thinking_state.thinking_level,
             available_thinking_levels: model_thinking_state.available_thinking_levels,
+          },
+          {
+            id: "ag-1",
+            provider_id: "antigravity",
+            provider: "antigravity",
+            provider_name: "Antigravity",
+            group: "llm_preset" as const,
+            model_id: "Antigravity Model",
+            agent_limits: { context_window: 200_000, max_output_tokens: 32_000 },
+            thinking_level: "OFF" as const,
+            available_thinking_levels: ["OFF", "HIGH"] as ModelThinkingLevel[],
           },
         ],
       },
@@ -175,6 +193,10 @@ vi.mock("@frontend/app/appearance/appearance-context", () => ({
   useAppearance: () => ({ resolved_theme: "light" }),
 }));
 
+import {
+  is_antigravity_risk_open,
+  settle_antigravity_risk,
+} from "@frontend/features/model-selection/antigravity-risk";
 import { AgentConversation } from "./agent-conversation";
 
 const resize_observers = new Set<TestResizeObserver>();
@@ -317,6 +339,7 @@ describe("AgentConversation", () => {
   });
 
   afterEach(async () => {
+    settle_antigravity_risk(false);
     await act(async () => root?.unmount());
     container?.remove();
     root = null;
@@ -554,7 +577,39 @@ describe("AgentConversation", () => {
     });
     expect(model_selection_commands.select_model).not.toHaveBeenCalled();
 
+    // 2.5 已有对话切入关闭思考的 Antigravity：先关闭思考提示框再弹反重力确认，取消不写入、确认才写入。
+    const select_antigravity = async () => {
+      await act(async () =>
+        view
+          .querySelector<HTMLButtonElement>('button[aria-label^="app.model.selection.label"]')!
+          .click(),
+      );
+      await act(async () =>
+        [...document.body.querySelectorAll<HTMLElement>('[data-slot="dropdown-menu-sub-trigger"]')]
+          .find((i) => i.textContent?.includes("Antigravity"))!
+          .click(),
+      );
+      await act(async () =>
+        [...document.body.querySelectorAll<HTMLElement>('[data-slot="dropdown-menu-sub-trigger"]')]
+          .find((i) => i.textContent === "Antigravity Model")!
+          .click(),
+      );
+    };
+    selectModel.mockClear();
+    await select_antigravity();
+    await act(async () => portal_btn("primary-action").click());
+    expect(document.body.querySelector('[data-slot="alert-dialog-primary-action"]')).toBeNull();
+    expect(is_antigravity_risk_open()).toBe(true);
+    await act(async () => settle_antigravity_risk(false));
+    expect(selectModel).not.toHaveBeenCalled();
+
+    await select_antigravity();
+    await act(async () => portal_btn("primary-action").click());
+    await act(async () => settle_antigravity_risk(true));
+    expect(selectModel).toHaveBeenCalledWith({ entry_id: "ag-1" });
+
     // 3. 空对话切换主控模型走全局默认，不触发对话级切模
+    selectModel.mockClear();
     await render_page({ entries: [], model: null, selectModel });
     await select_agent_off();
     expect(model_selection_commands.select_model).toHaveBeenCalledWith({
@@ -562,7 +617,7 @@ describe("AgentConversation", () => {
       entry_id: "agent",
       thinking_level: "OFF",
     });
-    expect(selectModel).toHaveBeenCalledOnce();
+    expect(selectModel).not.toHaveBeenCalled();
   });
 
   it("mention 菜单指令按可用性执行压缩、追加导出或预置路径占位选区", async () => {

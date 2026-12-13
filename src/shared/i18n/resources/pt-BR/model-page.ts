@@ -20,7 +20,7 @@ export const pt_br_model_page = {
   category: {
     search: {
       description:
-        "Provedores de pesquisa na web integrados; após a configuração, o AGENT pode consultar por conta própria as informações necessárias para as tarefas",
+        "Provedores de pesquisa na web integrados, dando ao AGENT a capacidade de pesquisar informações online",
     },
     llm_preset: {
       description:

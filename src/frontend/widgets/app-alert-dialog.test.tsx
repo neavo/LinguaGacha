@@ -123,23 +123,19 @@ describe("应用模态窗", () => {
     expect(on_close).toHaveBeenCalledOnce();
   });
 
-  it("倒计时锁定点击与回车、结束后开放；dismissible=false 隐藏取消并拦截 Escape", () => {
+  it("倒计时锁定点击与回车，结束后开放主操作", () => {
     vi.useFakeTimers();
     const on_confirm = vi.fn();
     render_dialog(
       <AppActionDialog
         open
         confirmDelay
-        dismissible={false}
-        description="模型槽位已重置"
+        description="确认执行危险操作"
         primaryAction={{ label: "app.action.confirm", onSelect: on_confirm }}
+        onClose={vi.fn()}
       />,
     );
-    expect(document.querySelector('[data-slot="alert-dialog-cancel"]')).toBeNull();
     const content = document.body.querySelector('[data-slot="alert-dialog-content"]')!;
-    press_key("Escape", content);
-    expect(document.querySelector('[data-slot="alert-dialog-content"]')).not.toBeNull();
-
     const countdown = Array.from(document.querySelectorAll<HTMLButtonElement>("button")).find((b) =>
       b.textContent?.startsWith("3s"),
     )!;

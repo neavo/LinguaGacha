@@ -25,14 +25,8 @@ import { AppNavigationProvider } from "@frontend/app/navigation/navigation-provi
 import { DesktopStateProvider } from "@frontend/app/state/desktop-state-provider";
 import { OpenProjectAttention } from "@frontend/app/feedback/agent-attention";
 import { ProjectSessionProvider } from "@frontend/app/session/project-session-provider";
-import { api_get, open_external_url } from "@frontend/app/desktop/desktop-api";
-import {
-  has_antigravity_in_selection,
-  sync_antigravity_slot_selected,
-  useAntigravityAuthSnapshot,
-  useAntigravitySlotSelected,
-} from "@frontend/app/state/model-auth-store";
-import type { ModelSelectionSnapshot } from "@shared/model-selection";
+import { open_external_url } from "@frontend/app/desktop/desktop-api";
+import { AntigravityRiskDialog } from "@frontend/features/model-selection/antigravity-risk-dialog";
 import { GITHUB_REPOSITORY_URL } from "@shared/update/release-update";
 import {
   summarize_project_state_for_diagnostics,
@@ -528,13 +522,7 @@ function AppContent(): JSX.Element {
         onClose={close_update_dialog}
       />
 
-      {initial_state_status === "ready" && (
-        <AntigravityRiskDialog
-          blocked={
-            update_dialog_state.phase !== "idle" && update_dialog_state.phase !== "available"
-          }
-        />
-      )}
+      <AntigravityRiskDialog />
 
       <AppActionDialog
         open={close_confirm_open}
@@ -566,56 +554,6 @@ function AppContent(): JSX.Element {
         {shell}
       </ProjectLifecycleProvider>
     </AppNavigationProvider>
-  );
-}
-
-const ANTIGRAVITY_RISK_ACKNOWLEDGED_STORAGE_KEY = "lg-antigravity-risk-acknowledged"; // 浏览器本地一次性风险确认记录键
-
-/** 首次同时检测到 ACP 可用且任一用途槽选中反重力时，弹不可取消的倒计时风险确认框。 */
-function AntigravityRiskDialog(props: { blocked: boolean }): JSX.Element | null {
-  const { t } = useI18n();
-  const [acknowledged, set_acknowledged] = useState(
-    () => window.localStorage.getItem(ANTIGRAVITY_RISK_ACKNOWLEDGED_STORAGE_KEY) === "1",
-  ); // 浏览器本地已确认过风险则不再打扰
-  const acp = useAntigravityAuthSnapshot(!acknowledged); // ACP 连接状态，已确认后退订
-  const slot_selected = useAntigravitySlotSelected(!acknowledged); // 任一用途槽是否命中反重力，null 表示尚未同步
-
-  useEffect(() => {
-    if (acknowledged || acp?.status !== "connected" || slot_selected !== null) return;
-    let active = true;
-    // 启动页尚未挂载任何选模读取时兜底查一次当前槽位，避免漏检已绑定的反重力模型。
-    void api_get<ModelSelectionSnapshot>("/api/models/selection")
-      .then((snapshot) => {
-        if (active) {
-          sync_antigravity_slot_selected(
-            has_antigravity_in_selection(snapshot.model_selection, snapshot.models),
-          );
-        }
-      })
-      .catch(() => {});
-    return () => {
-      active = false;
-    };
-  }, [acknowledged, acp?.status, slot_selected]);
-
-  if (acknowledged || props.blocked || acp?.status !== "connected" || slot_selected !== true) {
-    return null;
-  }
-
-  return (
-    <AppActionDialog
-      open
-      confirmDelay
-      dismissible={false}
-      description={t("app.model.antigravity_risk_notice")}
-      primaryAction={{
-        label: t("app.action.confirm"),
-        onSelect: () => {
-          window.localStorage.setItem(ANTIGRAVITY_RISK_ACKNOWLEDGED_STORAGE_KEY, "1");
-          set_acknowledged(true);
-        },
-      }}
-    />
   );
 }
 

@@ -5,6 +5,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ModelPageSnapshot } from "@shared/model-page";
 import type { ModelSelectionChange } from "@shared/model-selection";
 import {
+  is_antigravity_risk_open,
+  settle_antigravity_risk,
+} from "@frontend/features/model-selection/antigravity-risk";
+import {
   create_model_entry_snapshot,
   create_provider_snapshot,
 } from "@frontend/pages/model-page/model-test-fixture";
@@ -80,6 +84,17 @@ function make_snapshot(): ModelPageSnapshot {
         ],
       }),
       create_provider_snapshot({
+        id: "antigravity",
+        provider: "antigravity",
+        group: "llm_preset",
+        auth: "agyacp",
+        name: "Antigravity",
+        protocol: "antigravity-acp",
+        api_url: "",
+        api_key: "",
+        models: [create_model_entry_snapshot({ id: "m-ag-1", model_id: "gemini-4-hydrogen" })],
+      }),
+      create_provider_snapshot({
         id: "user-1",
         provider: "openai",
         group: "llm_user",
@@ -116,6 +131,7 @@ describe("useModelPageState", () => {
   });
 
   afterEach(async () => {
+    settle_antigravity_risk(false);
     await act(async () => root.unmount());
     container.remove();
     api_fetch_mock.mockReset();
@@ -188,6 +204,25 @@ describe("useModelPageState", () => {
       await latest.request_select_model_usage(change);
     });
     expect(api_fetch_mock).not.toHaveBeenCalled();
+
+    // 切入 Antigravity 时取消不入队写入，确认后才提交。
+    const ag_change: ModelSelectionChange = { target: "agent", entry_id: "m-ag-1" };
+    let select_task = latest.request_select_model_usage(ag_change);
+    expect(is_antigravity_risk_open()).toBe(true);
+    settle_antigravity_risk(false);
+    await act(async () => select_task);
+    expect(api_fetch_mock).not.toHaveBeenCalled();
+
+    api_fetch_mock.mockResolvedValueOnce({
+      model_selection: { ...initial.model_selection, agent: "m-ag-1" },
+      search_models: [],
+      providers: [],
+      models: [],
+    });
+    select_task = latest.request_select_model_usage(ag_change);
+    settle_antigravity_risk(true);
+    await act(async () => select_task);
+    expect(api_fetch_mock).toHaveBeenCalledWith("/api/models/select", ag_change);
   });
 
   it("删除最后一个用户供应商弹警告，登出确认后应用重置快照", async () => {

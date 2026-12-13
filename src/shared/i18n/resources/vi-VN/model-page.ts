@@ -20,7 +20,7 @@ export const vi_vn_model_page = {
   category: {
     search: {
       description:
-        "Nhà cung cấp tìm kiếm web có sẵn; sau khi thiết lập, AGENT có thể tự tra cứu thông tin cần thiết cho tác vụ",
+        "Nhà cung cấp tìm kiếm web có sẵn, trao cho AGENT khả năng tìm kiếm thông tin trên mạng",
     },
     llm_preset: {
       description:
