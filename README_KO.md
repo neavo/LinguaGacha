@@ -55,7 +55,8 @@
   - `ASMR` `애니메이션` `영화 및 드라마` `모션 코믹스`
 - 게임 엔진
   - `MTool` `Tyrano` `Godot` `RenPy` `WOLFRPG` `GALGAME` `RPGMAKER` `ACTION GAME MAKER`
-  - `Unity` `Naninovel` `Kirikiri` `SRPG Studio` `RPG Developer Bakin` `LiveMaker` `RealLive` `Escude`
+  - `Unity` `Naninovel` `Kirikiri` `SRPG Studio` `RPG Developer Bakin` `RealLive` `Escude`
+  - `Bruns` `YU-RIS` `Selene` `Artemis` `LiveMaker`
 
 ## 🛸 기본 사용 흐름
 - [릴리스 페이지](https://github.com/neavo/LinguaGacha/releases)에서 앱을 다운로드합니다
@@ -96,12 +97,12 @@
 - 각 기능에 대한 더 자세한 설명은 [Wiki](https://github.com/neavo/LinguaGacha/wiki)에서 확인할 수 있습니다
 
 ## 📅 최근 업데이트
-- 20261212 v0.148.1
-  - `GPT-6.3-Astra` 모델 설정
-  - `링구아짱`이 이제 점프할 수 있어요 …! [#1206](../../issues/1206)
-  - `LiveMaker` 엔진 형식 스킬 [#1209](../../issues/1209)
-  - `이미지` 및 `오디오/비디오`의 인식 속도와 정확도 대폭 향상 [#1207](../../issues/1207) [#1211](../../issues/1211)
-  - 수정 및 개선 [#1205](../../issues/1188) [#1208](../../issues/1190) [#1212](../../issues/1212)
+- 20261213 v0.149.0
+  - `GALGAME` 형식 스킬 추가
+    - `Bruns` [#1218](../../issues/1218) `YU-RIS` [#1215](../../issues/1215)
+    - `Selene` [#1219](../../issues/1219) `Artemis` [#1221](../../issues/1221)
+  - 오디오 번역 타임라인의 정확도를 대폭 개선 [#1214](../../issues/1214)
+  - 수정 및 개선 [#1216](../../issues/1216) [#1220](../../issues/1220)
 
 ## ❓ 자주 묻는 질문
 - `AGENT` 없이 번역할 수 있나요\

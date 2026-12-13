@@ -55,7 +55,8 @@
   - `ASMR` `Anime` `Filme & Serien` `Motion Comics`
 - Spiel-Engines
   - `MTool` `Tyrano` `Godot` `RenPy` `WOLFRPG` `GALGAME` `RPGMAKER` `ACTION GAME MAKER`
-  - `Unity` `Naninovel` `Kirikiri` `SRPG Studio` `RPG Developer Bakin` `LiveMaker` `RealLive` `Escude`
+  - `Unity` `Naninovel` `Kirikiri` `SRPG Studio` `RPG Developer Bakin` `RealLive` `Escude`
+  - `Bruns` `YU-RIS` `Selene` `Artemis` `LiveMaker`
 
 ## 🛸 Erste Schritte
 - Laden Sie die Anwendung von der [Release-Seite](https://github.com/neavo/LinguaGacha/releases) herunter
@@ -96,12 +97,12 @@
 - Ausführlichere Informationen zu den Funktionen finden Sie im [Wiki](https://github.com/neavo/LinguaGacha/wiki)
 
 ## 📅 Neueste Updates
-- 20261212 v0.148.1
-  - Modellkonfiguration für `GPT-6.3-Astra`
-  - `Lingua-chan` kann jetzt springen …! [#1206](../../issues/1206)
-  - Format-Skill für die `LiveMaker`-Engine [#1209](../../issues/1209)
-  - Erkennungsgeschwindigkeit und -genauigkeit für `Bilder` und `Audio/Video` deutlich verbessert [#1207](../../issues/1207) [#1211](../../issues/1211)
-  - Fehlerbehebungen und Verbesserungen [#1205](../../issues/1188) [#1208](../../issues/1190) [#1212](../../issues/1212)
+- 20261213 v0.149.0
+  - Neue Format-Skills für `GALGAME`-Engines
+    - `Bruns` [#1218](../../issues/1218) `YU-RIS` [#1215](../../issues/1215)
+    - `Selene` [#1219](../../issues/1219) `Artemis` [#1221](../../issues/1221)
+  - Deutlich präzisere Zeitangaben bei Audioübersetzungen [#1214](../../issues/1214)
+  - Fehlerbehebungen und Verbesserungen [#1216](../../issues/1216) [#1220](../../issues/1220)
 
 ## ❓ FAQ
 - Kann ich ohne `AGENT` übersetzen\

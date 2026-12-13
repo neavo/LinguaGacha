@@ -55,7 +55,8 @@
   - `ASMR` `Anime` `Phim ảnh` `Truyện tranh động`
 - Engine game
   - `MTool` `Tyrano` `Godot` `RenPy` `WOLFRPG` `GALGAME` `RPGMAKER` `ACTION GAME MAKER`
-  - `Unity` `Naninovel` `Kirikiri` `SRPG Studio` `RPG Developer Bakin` `LiveMaker` `RealLive` `Escude`
+  - `Unity` `Naninovel` `Kirikiri` `SRPG Studio` `RPG Developer Bakin` `RealLive` `Escude`
+  - `Bruns` `YU-RIS` `Selene` `Artemis` `LiveMaker`
 
 ## 🛸 Quy trình cơ bản
 - Tải ứng dụng từ [trang Releases](https://github.com/neavo/LinguaGacha/releases)
@@ -96,12 +97,12 @@
 - Bạn có thể xem thêm chi tiết từng tính năng trên [Wiki](https://github.com/neavo/LinguaGacha/wiki)
 
 ## 📅 Cập nhật gần đây
-- 20261212 v0.148.1
-  - Cấu hình mô hình `GPT-6.3-Astra`
-  - `Lingua-chan` đã biết nhảy rồi …! [#1206](../../issues/1206)
-  - Kỹ năng định dạng cho engine `LiveMaker` [#1209](../../issues/1209)
-  - Cải thiện đáng kể tốc độ và độ chính xác nhận dạng cho `Hình ảnh` và `Âm thanh/Video` [#1207](../../issues/1207) [#1211](../../issues/1211)
-  - Sửa lỗi và cải tiến [#1205](../../issues/1188) [#1208](../../issues/1190) [#1212](../../issues/1212)
+- 20261213 v0.149.0
+  - Thêm kỹ năng định dạng cho các engine `GALGAME`
+    - `Bruns` [#1218](../../issues/1218) `YU-RIS` [#1215](../../issues/1215)
+    - `Selene` [#1219](../../issues/1219) `Artemis` [#1221](../../issues/1221)
+  - Cải thiện đáng kể độ chính xác của các mốc thời gian khi dịch âm thanh [#1214](../../issues/1214)
+  - Sửa lỗi và cải tiến [#1216](../../issues/1216) [#1220](../../issues/1220)
 
 ## ❓ Câu hỏi thường gặp
 - Có thể dịch mà không dùng `AGENT` không\
