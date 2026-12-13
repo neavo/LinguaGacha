@@ -72,7 +72,7 @@ await copyFile(new URL("scripts/bruns.mjs", base_url), "work/pkg/bruns.mjs");
 ## 分包、底稿冻结与依赖固化
 
 - **本体强耦合单包**：将主配置 `*.cfg`、全部含文本的 `.bso` 及受影响的 32/64px 成对 `font/ff_*.bmp` 封装进**单个扁平 `.generic` 包**（如 `game.generic`），保证脚本与字库同批生成、永不失步。
-- **严禁将共享 TTF 塞入 `.generic` 包**：写回脚本通过命令行参数接收外部中文字体路径（默认宿主 `ws.fontsDirectory` 下的 `LGBaseFont-Regular.ttf`），避免包体膨胀约 27 MB；随包声明 `@lg/uv` 的 `Pillow` 依赖版本。
+- **严禁将共享 TTF 塞入 `.generic` 包**：写回脚本通过命令行参数接收外部共享字体路径（默认宿主 `ws.fontsDirectory` 下的 `LGBaseFont-Regular.ttf`），避免包体大幅膨胀；随包声明 `@lg/uv` 的 `Pillow` 依赖版本。
 - **可选代理源码固化**：若本游戏启用了可选 `winmm.dll` 代理，将精简 `winmm.c` 与 `.def` 一并固化进 `.generic` 包，防止清理 `work/` 后重导出丢失。
 - **外置文档拆包**：`eula.rtf`、`*.htm(l)` 与 `COPYING` 各自独立成包（纯 `.txt` 走内置文本导入），不与点阵映射耦合。
 

@@ -52,7 +52,7 @@ it("真实 Chromium 保持排版、像素门禁和取消回收", async () => {
             // 彩色字按原 RGB 绘制，并按自身亮度匹配反色描边（橙黄配黑边、鲜红配白边）。
             region('horizontal-tb','指令', [255,162,0]),
             region('horizontal-tb','警告', [214,65,87]),
-            // 应用字体缺少字形时沿用 Chromium 系统字体回退，并继续执行最终像素门禁。
+            // 内置 COLR 彩色 Emoji 与中英文混排须稳定通过最终像素门禁。
             region('horizontal-tb','A😀中文'),
             // 无框薄条横幅零阅读留白仍须稳定通过真实 Chromium 描边像素门禁。
             region('horizontal-tb','突发新闻', [0,0,0], 200, 30, undefined, 'unframed'),

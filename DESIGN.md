@@ -268,9 +268,9 @@ LinguaGacha 是一台面向长时间文本翻译与校对的本地桌面工作�
 
 - **Emoji Font:** `Twemoji`（置于字体栈首位，净化 cmap 仅覆盖 Unicode Emoji 与 Emoji Component，避免劫持普通拉丁字符与数字）
 - **Primary / Mono Font:** `LGMono`（Monaspace Neon `400–700` 可变字重、`size-adjust: 90%`、斜体轴 `slnt -11`）
-- **CJK Fallback:** `LGBaseFont`（Regular `400` / Bold `500–700`）→ `Segoe UI`、`Microsoft YaHei UI`、`PingFang SC`、`system-ui`、`sans-serif`
+- **Multilingual Fallback:** `LGBaseFont`（Regular `400` / Bold `500–700`，覆盖中/日/韩/俄/越/阿/泰等主流多语种）→ `Segoe UI`、`Microsoft YaHei UI`、`PingFang SC`、`system-ui`、`sans-serif`
 
-**Character:** 全局正文、标题、代码与数据表格共用同一套等宽倾向字族，让路径、术语、模型名、日志与译文在同一视线基准下切换而无割裂感。用户关闭 `LGBaseFont` 偏好（`data-lg-base-font="disabled"`）时，仅移除该中文字体并保留 `Twemoji`、`LGMono` 与系统回退。
+**Character:** 全局正文、标题、代码与数据表格共用同一套等宽倾向字族，让路径、术语、模型名、日志与译文在同一视线基准下切换而无割裂感。用户切换至系统字体（`data-lg-base-font="disabled"`）时，仅移除 `LGBaseFont`，仍保留 `Twemoji`、`LGMono` 与操作系统正文回退。
 
 **Dynamic Font Scale:** 根基线 `--ui-font-size-base` 按用户字号偏好取三档：`normal` (`14px`)、`larger` (`15px`)、`largest` (`16px`)。所有 `--ui-font-size-10` 至 `--ui-font-size-42` 以该基线做整数像素偏移，生产样式必须消费字号变量而非硬编码像素字号。
 

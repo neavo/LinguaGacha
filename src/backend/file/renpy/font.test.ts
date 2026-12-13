@@ -14,7 +14,7 @@ import { GameFontService } from "../game-font-service";
 import { GameFormat, read_game_container } from "../shared/game/format";
 import { GameDirectoryOperations } from "../shared/game/game-directory-operations";
 import { GamePrepareWorker } from "../shared/game/prepare-worker";
-import { RENPY_DEFAULT_BOLD_FONT, RENPY_DEFAULT_FONT } from "./font";
+import { read_export_font, RENPY_DEFAULT_BOLD_FONT, RENPY_DEFAULT_FONT } from "./font";
 import {
   RENPY_APP_FONT_BOLD,
   RENPY_APP_FONT_REGULAR,
@@ -25,6 +25,27 @@ import {
 } from "./generated";
 import { create_renpy_adapter } from "./renpy-format";
 import { collect_renpy_files, discover_renpy_source } from "./source";
+
+it("自动字体策略按目标语言决定字体与断行", async () => {
+  using temp = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-renpy-font-policy-"));
+  fs.writeFileSync(path.join(temp.path, RENPY_APP_FONT_REGULAR), "regular");
+  fs.writeFileSync(path.join(temp.path, RENPY_APP_FONT_BOLD), "bold");
+  const signal = new AbortController().signal;
+  const read = (target_language: string, font?: "none") =>
+    read_export_font(
+      { target_language, fonts_directory: temp.path, ...(font ? { renpy: { font } } : {}) },
+      signal,
+    );
+
+  for (const language of ["ZH", "ZH-HANT", "JA", "KO"]) {
+    expect((await read(language))?.unicode_linebreak).toBe(true);
+  }
+  for (const language of ["RU", "AR", "TH", "VI"]) {
+    expect((await read(language))?.unicode_linebreak).toBe(false);
+  }
+  expect(await read("EN")).toBeUndefined();
+  expect(await read("ZH", "none")).toBeUndefined();
+});
 
 it.each([
   ["RU", {}],
