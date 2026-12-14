@@ -18,7 +18,7 @@ import type {
 import type { RuntimeLease, ProjectOperationGate } from "../runtime-operation-gate";
 import { AppError } from "../../shared/error";
 
-export const BATCH_TASK_REQUEST_STATE_PUBLISH_INTERVAL_MS = 500;
+export const BATCH_TASK_REQUEST_STATE_PUBLISH_INTERVAL_MS = 500; // 请求压力与接入点快照的节流发布窗口（毫秒）
 export type BatchTaskRunHandle = Readonly<{
   run_id: string;
   signal: AbortSignal;
@@ -390,6 +390,7 @@ export class BatchTaskRuntime {
     const previous = run.snapshot.endpoint;
     if (
       previous?.id === endpoint.id &&
+      previous.provider_name === endpoint.provider_name &&
       previous.model_id === endpoint.model_id &&
       previous.thinking_level === endpoint.thinking_level
     )

@@ -30,7 +30,9 @@ export function generated_batch_task_tokens(usage: BatchTaskUsage): number {
   return usage.reasoning_tokens + usage.output_tokens;
 }
 
-export type BatchTaskEndpoint = EffectiveModelRequest & Readonly<{ id: string; name: string }>;
+/** 侧栏与运行态展示的批次实际接入点信息。 */
+export type BatchTaskEndpoint = EffectiveModelRequest &
+  Readonly<{ id: string; provider_name: string }>;
 
 /** 配置、模型和思考等级共同区分侧栏接入点。 */
 export function batch_task_endpoint_key({

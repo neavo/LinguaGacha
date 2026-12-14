@@ -39,7 +39,7 @@ export type TranslationModelSnapshot = Pick<
   | "id"
   | "provider"
   | "auth"
-  | "name"
+  | "provider_name"
   | "protocol"
   | "api_url"
   | "api_key"

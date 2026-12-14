@@ -153,7 +153,7 @@ describe("BatchTaskRuntime", () => {
     const frames: Array<{ status: string; count: number; model?: string }> = [];
     const endpoint = {
       id: "fixture",
-      name: "测试",
+      provider_name: "测试",
       model_id: "effective",
       thinking_level: "LOW" as const,
     };

@@ -136,11 +136,11 @@ export class BatchTranslationRunner {
               model: run_context.model,
             },
             signal,
-            (model) =>
+            (effective) =>
               this.task_runtime.update_endpoint(handle, {
                 id: run_context.model.id,
-                name: model.model_id,
-                ...model,
+                provider_name: run_context.model.provider_name,
+                ...effective,
               }),
           ),
         on_state: (state) => this.task_runtime.update_request_state(handle, state),
