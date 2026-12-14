@@ -9,7 +9,7 @@ import { create_batch_task_snapshot, empty_batch_task_progress } from "../domain
 it("同类任务合计完成率、混合任务只合计在途请求，并按原始目标估算并行剩余时间与去重接入点", () => {
   const endpoint = {
     id: "shared",
-    name: "共用",
+    provider_name: "共用",
     model_id: "model",
     thinking_level: "LOW",
   } as const;
@@ -80,7 +80,7 @@ it("JSON 传输后完整读取工程汇总，拒绝非数值进度", () => {
     tasks: [
       {
         ...create_batch_task_snapshot("r", "request", "agent"),
-        endpoint: { id: "p", name: "测试", model_id: "m", thinking_level: "LOW" },
+        endpoint: { id: "p", provider_name: "测试", model_id: "m", thinking_level: "LOW" },
         progress: empty_batch_task_progress("request", 1),
       },
     ],

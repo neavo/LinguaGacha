@@ -102,7 +102,7 @@ function read_batch_task(raw: unknown): BatchTaskSnapshot {
     endpoint !== undefined &&
     (!is_json_record(endpoint) ||
       typeof endpoint["id"] !== "string" ||
-      typeof endpoint["name"] !== "string" ||
+      typeof endpoint["provider_name"] !== "string" ||
       typeof endpoint["model_id"] !== "string" ||
       (endpoint["thinking_level"] !== "CUSTOM" &&
         !is_model_thinking_level(endpoint["thinking_level"])))

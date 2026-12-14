@@ -39,7 +39,7 @@ describe("模型配置", () => {
   it("归一模型与选择配置、丢弃未知扩展键，空用途跟随默认策略", () => {
     const model = normalize_model_config(
       {
-        name: "demo-model",
+        provider_name: "Demo Provider",
         request: {
           unknown: true,
           extra_headers: { "X-Trace": "1" },
@@ -59,6 +59,7 @@ describe("模型配置", () => {
     );
     expect(model).toMatchObject({
       id: "generated-id",
+      provider_name: "Demo Provider",
       request: { extra_headers: { "X-Trace": "1" }, extra_headers_custom_enable: true },
       threshold: { concurrency_limit: 2, output_token_limit: 0 },
       thinking: { level: "OFF" },

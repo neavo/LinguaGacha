@@ -96,7 +96,12 @@ function run_context(
       read_project_language_settings(settings),
     ),
     model: normalize_model_config(
-      { id: "model-1", threshold: { concurrency_limit, input_token_limit }, ...model_overrides },
+      {
+        id: "model-1",
+        provider_name: "Test Provider",
+        threshold: { concurrency_limit, input_token_limit },
+        ...model_overrides,
+      },
       "model-1",
     ),
   };
@@ -277,6 +282,8 @@ describe("BatchTranslationRunner", () => {
       );
       await handle.completion;
       expect(endpoints[0]).toMatchObject({
+        id: "model-1",
+        provider_name: "Test Provider",
         model_id: "effective-translation",
         thinking_level: "LOW",
       });

@@ -1,21 +1,22 @@
-import { read_json_string, type JsonRecord } from "../../domain/json";
-import { read_model_connection } from "../../domain/model";
+import type { ModelConfig } from "../../domain/model";
 import type { LogError } from "../../shared/error";
 import type { TextResolver } from "../../shared/i18n";
 import type { LogWriter } from "../log/log-manager";
+
+type BatchTaskStartModel = Pick<ModelConfig, "provider_name" | "protocol" | "api_url" | "model_id">; // 启动日志所需的最小强类型模型字段
 
 /** 一条记录写完接口信息，避免并发启动时拆散。 */
 export function log_batch_task_start(
   log: Pick<LogWriter, "append">,
   source: string,
-  model: JsonRecord,
+  model: BatchTaskStartModel,
   t: TextResolver,
 ): void {
   const rows = [
-    `${t("app.log.provider")} - ${read_json_string(model["provider_name"]) || read_json_string(model["name"])}`,
-    `${t("app.log.api_type")} - ${read_model_connection(model).protocol}`,
-    `${t("app.log.api_url")} - ${read_json_string(model["api_url"])}`,
-    `${t("app.log.model_id")} - ${read_json_string(model["model_id"])}`,
+    `${t("app.log.provider")} - ${model.provider_name}`,
+    `${t("app.log.api_type")} - ${model.protocol}`,
+    `${t("app.log.api_url")} - ${model.api_url}`,
+    `${t("app.log.model_id")} - ${model.model_id}`,
   ];
   log.append({
     level: "info",

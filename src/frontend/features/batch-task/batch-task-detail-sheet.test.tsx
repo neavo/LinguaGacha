@@ -16,7 +16,7 @@ it("空闲时保留同一侧栏轮廓，运行时显示平均速度并可请求�
   const metrics = batch_task_metrics(empty_batch_task_list_snapshot(), 0);
   const primary = {
     id: "provider",
-    name: "共用接入点",
+    provider_name: "共用接入点",
     model_id: "model",
     thinking_level: "LOW",
   } as const;
@@ -97,6 +97,9 @@ it("空闲时保留同一侧栏轮廓，运行时显示平均速度并可请求�
     expect(current_endpoint()).toBe(primary_info);
     await render([secondary]);
     expect(current_endpoint()).toBe(secondary_info);
+    await render([{ ...primary, provider_name: "" }]);
+    expect(current_endpoint()).toBe("model · 低");
+    expect(sheet.querySelector("[title]")?.getAttribute("title")).toBe("model · 低");
     await act(async () => stop_button.click());
     expect(stop).toHaveBeenCalledOnce();
   } finally {

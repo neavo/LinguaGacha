@@ -1,4 +1,4 @@
-import { NO_KEY_REQUIRED } from "../../domain/model";
+import { NO_KEY_REQUIRED, type ModelConfig } from "../../domain/model";
 import type { ModelProviderCatalogReader } from "../llm/model-capability";
 import { check_schema } from "../../domain/check-schema";
 import { log_batch_task_start, log_batch_request_failure } from "../batch-task/batch-task-log";
@@ -9,7 +9,7 @@ import type { LogWriter } from "../log/log-manager";
 import { AppError } from "../../shared/error";
 import path from "node:path";
 import { Type } from "typebox";
-import { is_json_record, read_json_string, type JsonRecord } from "../../domain/json";
+import { is_json_record, type JsonRecord } from "../../domain/json";
 import {
   empty_batch_task_progress,
   type BatchTaskProgress,
@@ -28,8 +28,8 @@ import { BatchTaskRuntime, BatchTaskCompletionError } from "../batch-task/batch-
 import { resolve_request_limits } from "../batch-task/request-rate";
 import type { BatchRequestPool } from "../batch-task/batch-request-pool";
 
-const MIN_REDACTED_SECRET_LENGTH = 6;
-const BATCH_REQUEST_LOG_SOURCE = "batch-request";
+const MIN_REDACTED_SECRET_LENGTH = 6; // 短于此长度的值不参与脱敏替换，避免误伤普通文本
+const BATCH_REQUEST_LOG_SOURCE = "batch-request"; // 通用批量请求写入共享日志的来源标识
 
 const BATCH_REQUEST_MANIFEST_SCHEMA = Type.Object(
   {
@@ -44,7 +44,7 @@ const BATCH_REQUEST_MANIFEST_SCHEMA = Type.Object(
   },
   { additionalProperties: false },
 );
-const BASE64_PATTERN = "^[A-Za-z0-9+/]+={0,2}$";
+const BASE64_PATTERN = "^[A-Za-z0-9+/]+={0,2}$"; // 媒体正文 base64 字符集校验
 /** 三类媒体共享字节契约，MIME 前缀与内容类型一致。 */
 function media_content_schema(type: "image" | "audio" | "video") {
   return Type.Object(
@@ -96,7 +96,7 @@ type ResultIndex = {
   result_file: string | null;
 };
 /** 调用入口独立拥有的模型与应用设置快照，同批派发和重试保持一致。 */
-export type BatchRequestConfig = { model: JsonRecord; config_snapshot: JsonRecord };
+export type BatchRequestConfig = { model: ModelConfig; config_snapshot: JsonRecord };
 export type BatchRequestSummary = {
   run_id: string;
   status: BatchTaskResult["status"];
@@ -161,8 +161,7 @@ export class BatchRequestService {
     signal.throwIfAborted();
     const { model, config_snapshot: settings } = execution;
     const t = create_text_resolver(resolve_app_locale(settings["app_language"]));
-    const model_config_id = read_json_string(model["id"]);
-    const rule = this.providers.resolve(model["provider"]);
+    const rule = this.providers.resolve(model.provider);
     const config = read_model_request_snapshot(model, { user_agent: "" }, rule);
     const secrets = [
       config.api_key,
@@ -225,10 +224,10 @@ export class BatchRequestService {
           await fs.make_dir_exclusive(directory);
           await fs.make_dir_async(path.join(directory, "results"));
           directory_ready = true;
-          const limits = resolve_request_limits(model["threshold"], config.auth);
+          const limits = resolve_request_limits(model.threshold, config.auth);
           const config_summary = {
-            model_config_id,
-            model_name: read_json_string(model["name"]),
+            model_config_id: model.id,
+            provider_name: model.provider_name,
             model_id: config.model_id,
             thinking_level: config.thinking_level,
             concurrency_limit: limits.concurrency_limit,
@@ -261,11 +260,11 @@ export class BatchRequestService {
                   ...(auth_session === undefined ? {} : { auth_session }),
                 },
                 request_signal,
-                (model) =>
+                (effective) =>
                   this.tasks.update_endpoint(handle, {
-                    id: model_config_id,
-                    name: config_summary.model_name || model.model_id,
-                    ...model,
+                    id: model.id,
+                    provider_name: model.provider_name,
+                    ...effective,
                   }),
               );
               // 错误诊断可包含嵌套字符串。正文单独脱敏，避免大响应往返 JSON。

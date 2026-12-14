@@ -70,6 +70,7 @@ export type ModelSelection = {
   agent_batch_translation: string | null;
 };
 export type ModelThinkingLevel = (typeof MODEL_THINKING_LEVELS)[number];
+/** 单次模型请求最终生效的模型标识与思考等级。 */
 export type EffectiveModelRequest = Readonly<{
   model_id: string;
   thinking_level: ModelThinkingLevel | "CUSTOM";
@@ -102,7 +103,7 @@ export type ModelGenerationConfig = {
   top_p_custom_enable: boolean; // 是否启用自定义 Top P
 };
 
-/** 供应商下单个模型的持久化配置（不含连接字段，不含冗余 name）。 */
+/** 供应商下单个模型的持久化配置（不含连接字段）。 */
 export type ProviderModelConfig = {
   id: string; // UUID，供 model_selection 稳定引用
   model_id: string; // 远端模型标识，同供应商内唯一，非空
@@ -134,7 +135,6 @@ export type ModelConfig = {
   provider: ModelProviderId; // 内置模板 ID
   auth: ModelAuthMode; // 供应商认证模式
   provider_name: string; // 供应商显示名（日志/展示区分来源）
-  name: string; // 展示标识：即 model_id（兼容批任务详情等已有日志消费方）
   protocol: ModelProtocol; // 传输协议
   api_url: string; // 请求根地址
   api_key: string; // 接口密钥
@@ -291,7 +291,6 @@ export function build_runtime_model_config(
     provider: rule.provider_id,
     auth,
     provider_name: provider.name,
-    name: model.model_id,
     protocol: provider.protocol,
     api_url: provider.api_url,
     api_key: provider.api_key,
@@ -304,7 +303,7 @@ export function build_runtime_model_config(
   };
 }
 
-/** 供旧版扁平配置迁移与测试夹具构造扁平模型快照使用。 */
+/** 供测试夹具构造扁平模型快照使用。 */
 export function normalize_model_config(
   payload: unknown,
   fallback_id: string,
@@ -317,21 +316,19 @@ export function normalize_model_config(
     record["provider_id"],
     rule?.group === "llm_preset" ? rule.provider_id : id,
   );
-  const raw_name = read_json_string(record["name"]);
-  const provider_name = read_json_string(record["provider_name"], raw_name);
+  const model = normalize_provider_model_config(
+    record,
+    connection.protocol,
+    id,
+    connection.model_id,
+    connection.auth,
+  );
   return {
+    ...model,
     id,
     provider_id,
-    ...connection,
-    provider_name,
-    name: raw_name || connection.model_id,
-    agent: normalize_model_agent_config(record["agent"]).config,
-    request: normalize_request_config(connection.protocol, connection.auth, record["request"]),
-    threshold: normalize_threshold_config(connection.auth, record["threshold"]),
-    thinking: {
-      level: normalize_model_thinking_level(read_json_record(record["thinking"])["level"]),
-    },
-    generation: normalize_generation_config(connection.auth, record["generation"]),
+    ...connection, // 保留连接解析后的受管字段与 model_id
+    provider_name: read_json_string(record["provider_name"]),
   };
 }
 

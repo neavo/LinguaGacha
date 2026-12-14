@@ -112,7 +112,7 @@ export function BatchTaskDetailSheet(props: BatchTaskDetailSheetProps): JSX.Elem
   );
 }
 
-const ENDPOINT_ROTATION_INTERVAL_MS = 4_000;
+const ENDPOINT_ROTATION_INTERVAL_MS = 4_000; // 多接入点并行时的自动轮换间隔（毫秒）
 
 /** 保留当前接入点的位置，工程计数刷新时继续使用同一个轮换时钟。 */
 function BatchTaskEndpoints({
@@ -128,7 +128,7 @@ function BatchTaskEndpoints({
   const entries = endpoints.map((endpoint) => ({
     key: batch_task_endpoint_key(endpoint),
     fields: [
-      endpoint.name,
+      endpoint.provider_name.trim(),
       endpoint.model_id,
       t(
         endpoint.thinking_level === "CUSTOM"
@@ -186,7 +186,7 @@ function BatchTaskEndpoints({
         <span
           key={current?.key}
           data-entering={previous === undefined ? undefined : ""}
-          title={current?.fields.join(" · ")}
+          title={current?.fields.filter(Boolean).join(" · ")}
         >
           {current === undefined ? "—" : <EndpointFields fields={current.fields} />}
         </span>
@@ -195,16 +195,20 @@ function BatchTaskEndpoints({
   );
 }
 
-/** 名称和模型 ID 可以截断，思考等级始终可见。 */
+/** 供应商名称和模型 ID 可以截断，思考等级始终可见；空供应商名省略首段。 */
 function EndpointFields({
-  fields: [name, model_id, level],
+  fields: [provider_name, model_id, level],
 }: {
   fields: readonly [string, string, string];
 }): JSX.Element {
   return (
     <>
-      <span className="batch-translation__endpoint-field">{name}</span>
-      <span className="batch-translation__endpoint-separator">{" · "}</span>
+      {provider_name === "" ? null : (
+        <>
+          <span className="batch-translation__endpoint-field">{provider_name}</span>
+          <span className="batch-translation__endpoint-separator">{" · "}</span>
+        </>
+      )}
       <span className="batch-translation__endpoint-field">{model_id}</span>
       <span className="batch-translation__endpoint-separator">{" · "}</span>
       <span>{level}</span>

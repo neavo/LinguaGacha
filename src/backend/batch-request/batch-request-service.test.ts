@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { normalize_model_config } from "../../domain/model";
 import { default_native_fs } from "../../native/native-fs";
 import { read_batch_task_list_snapshot } from "../../shared/batch-task";
 import { log_error_from_message } from "../../shared/error";
@@ -42,17 +43,20 @@ async function setup(request: LLMClientPort["request"] = async () => response())
   const lease = gate.begin_runtime("agent");
   const settings = {
     models: [
-      {
-        id: "fixture",
-        name: "Fixture",
-        api_url: "https://example.test/v1",
-        protocol: "openai-responses",
-        provider: "custom",
-        api_key: "private",
-        model_id: "model",
-        thinking: { level: "HIGH" },
-        threshold: { concurrency_limit: 1, rpm_limit: 0 },
-      },
+      normalize_model_config(
+        {
+          id: "fixture",
+          provider_name: "Fixture",
+          api_url: "https://example.test/v1",
+          protocol: "openai-responses",
+          provider: "custom",
+          api_key: "private",
+          model_id: "model",
+          thinking: { level: "HIGH" },
+          threshold: { concurrency_limit: 1, rpm_limit: 0 },
+        },
+        "fixture",
+      ),
     ],
   };
   const append = vi.fn<(payload: LogAppendPayload) => void>();
@@ -311,7 +315,7 @@ describe("BatchRequestService", () => {
       const task = f.tasks.build_snapshot().tasks[0]!;
       expect(task.endpoint).toEqual({
         id: "fixture",
-        name: "Fixture",
+        provider_name: "Fixture",
         model_id: "effective-request",
         thinking_level: "LOW",
       });
