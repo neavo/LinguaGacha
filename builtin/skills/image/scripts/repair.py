@@ -1,4 +1,4 @@
-"""区域文字的笔画掩码与 LaMa 修复；排版选区始终只限定归属边界。"""
+"""区域文字的消字掩码（笔画掩码与复杂气泡粗块掩码）与 LaMa 修复；排版选区始终只限定归属边界。"""
 
 import cv2
 import fill
@@ -12,20 +12,43 @@ HALO_RATIO, HALO_MAX, HALO_MIN_CONTRAST_L = (
     12,
     35.0,
 )  # 跨底高反差黑白描边收口半径、上限与字芯明度反差门槛。
-SMALL_TEXT_MAX, SMALL_TEXT_EDGE, DEFAULT_EDGE = 16, 2, 3  # 小字附近常有紧贴边线。
-EDGE_RATIO, EDGE_MAX = 0.05, 5  # 大字按短边自适应膨胀，覆盖宽抗锯齿边防 LaMa 鬼影。
-TAIL_ASPECT_MIN, TAIL_EXTENSION_RATIO, TAIL_EXTENSION_MIN, TAIL_EXTENSION_MAX = (
-    1.2,
-    0.45,
+SMALL_TEXT_MAX, SMALL_TEXT_EDGE = 16, 2  # 小字附近常有紧贴边线，保持最小外扩。
+COMPACT_EDGE = (
+    0.05,
     3,
-    24,
-)  # 沿 OCR 框长边延伸两端补尾的纵横比与长度上下限。
-CONTEXT_RATIO, CONTEXT_MIN, INPUT_EDGE, STRIDE = (
-    0.35,
-    64,
-    1024,
-    64,
-)  # LaMa 上下文与输入约束。
+    5,
+)  # 纯色无框与气泡越界补擦外扩 (比例, 下限, 上限)，避免误啃插画或气泡黑线。
+COMPLEX_EDGE = (
+    0.08,
+    4,
+    8,
+)  # 复杂无框送 LaMa 外扩 (比例, 下限, 上限)，覆盖粗描边抗锯齿过渡带防鬼影。
+TAIL_ASPECT_MIN = 1.2  # 沿长边补尾的最小纵横比，近方形框缺少可靠的阅读方向。
+TAIL_EXTENSION = (0.45, 3, 24)  # 笔画掩码沿长边补尾 (比例, 下限, 上限)。
+BLOCK_TAIL = (
+    0.25,
+    3,
+    18,
+)  # 复杂气泡粗块无条件涂块，沿长边补尾 (比例, 下限, 上限) 比笔画更克制。
+BLOCK_PAD = (
+    0.18,
+    4,
+    14,
+)  # 复杂气泡粗块按行短边外扩 (比例, 下限, 上限)，包净粗描边与抗锯齿防鬼影。
+BLOCK_CLOSE = (
+    0.22,
+    4,
+    16,
+)  # 粗块闭运算 (比例, 下限, 上限)，桥接行间窄缝防漏边白缝引爆 LaMa 鬼影。
+# 512 长边在无肉眼画质折损下显著压低 CPU 推理耗时；STRIDE 须保持 64，
+# 改为 8/16 等小步长会对齐出含大质数因子的尺寸，触发 2D FFT 慢速退化。
+CONTEXT_RATIO, CONTEXT_MIN, INPUT_EDGE, STRIDE = 0.35, 64, 512, 64
+
+
+def _scale_radius(size, spec):
+    """按 `(比例, 下限, 上限)` 将尺寸换算为夹紧后的整数像素半径。"""
+    ratio, low, high = spec
+    return min(high, max(low, round(size * ratio)))
 
 
 def _reading_extension_polygon(polygon, extension):
@@ -100,7 +123,7 @@ def _reclaim_outline_halo(ink, ys, xs, pix_lab, short):
 
 
 def text_mask(image, selection, lines, origin, all_boxes, *, mode, target, overflow):
-    """逐行提取笔画和描边。仅纯色气泡补擦时，要求前景与本行文字核心相连。"""
+    """逐行提取笔画和描边。气泡越界补擦（overflow=True）时，要求前景与本行文字核心相连并保持紧凑外扩。"""
     x, y, w, h = cv2.boundingRect(selection)
     if not w or not h:
         return None
@@ -109,6 +132,8 @@ def text_mask(image, selection, lines, origin, all_boxes, *, mode, target, overf
     writable = selected > 0
 
     use_ring = mode == "complex"
+    # 仅送入 LaMa 的复杂无框需要更宽外扩防 FFC 残影；纯色平铺与气泡越界保持紧凑。
+    edge_spec = COMPLEX_EDGE if use_ring and not overflow else COMPACT_EDGE
     bg_palette = fill.BackgroundPalette(
         crop,
         selected,
@@ -123,17 +148,15 @@ def text_mask(image, selection, lines, origin, all_boxes, *, mode, target, overf
     for line in lines:
         box_poly = np.asarray(line["box"], np.int32) - offset
         short = max(2.0, float(min(cv2.minAreaRect(box_poly)[1])))
-        ext_len = min(
-            TAIL_EXTENSION_MAX,
-            max(TAIL_EXTENSION_MIN, round(short * TAIL_EXTENSION_RATIO)),
+        ext_poly = _reading_extension_polygon(
+            box_poly, _scale_radius(short, TAIL_EXTENSION)
         )
-        ext_poly = _reading_extension_polygon(box_poly, ext_len)
         ring_radius = fill.ring_radius(short) if use_ring else 0
         edge_radius = (
             SMALL_TEXT_EDGE
             if short <= SMALL_TEXT_MAX
-            else min(EDGE_MAX, max(DEFAULT_EDGE, round(short * EDGE_RATIO)))
-        )  # 按字高自适应外扩，覆盖粗描边抗锯齿过渡带以防 LaMa 残影。
+            else _scale_radius(short, edge_spec)
+        )
         # 预留去网点卷积与限幅膨胀余量，仅在单行 ROI 上按需模糊，避免整张大图开销。
         pad = max(ring_radius + fill.DESCREEN_PAD, edge_radius + 2)
 
@@ -230,6 +253,42 @@ def text_mask(image, selection, lines, origin, all_boxes, *, mode, target, overf
         return None
     result = np.zeros_like(selection)
     result[y : y + h, x : x + w] = strokes
+    return result
+
+
+def block_mask(area, lines, origin):
+    """复杂底气泡专用粗块掩码：避开颜色抠图漏边，严格裁剪在气泡安全区 `area` 内。"""
+    x, y, w, h = cv2.boundingRect(area)
+    if not w or not h or not lines:
+        return None
+    selected = area[y : y + h, x : x + w]  # 局部裁窗内的气泡安全区。
+    mask = np.zeros((h, w), np.uint8)
+    line_mask = np.zeros((h, w), np.uint8)  # 复用的单行临时画布，减少大气泡重复分配。
+    offset = np.array(
+        [origin[0] + x, origin[1] + y], np.int32
+    )  # 原图坐标到局部裁窗的偏移。
+    shorts = []  # 记录各行短边，供闭运算按中位字号取核半径。
+
+    for line in lines:
+        box_poly = np.asarray(line["box"], np.int32) - offset
+        short = float(min(cv2.minAreaRect(box_poly)[1]))
+        shorts.append(short)
+        # 沿阅读方向克制补尾覆盖句尾标点描边，近方形框保留原框。
+        poly = _reading_extension_polygon(box_poly, _scale_radius(short, BLOCK_TAIL))
+        if poly is None:
+            poly = box_poly
+        line_mask.fill(0)
+        cv2.fillConvexPoly(line_mask, poly, 255)
+        mask |= cv2.dilate(line_mask, fill.ellipse(_scale_radius(short, BLOCK_PAD)))
+
+    # 闭运算弥合行间窄缝与漏检振假名，最后裁回安全区并留住泡周背景供 LaMa 参考。
+    close_radius = _scale_radius(float(np.median(shorts)), BLOCK_CLOSE)
+    mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, fill.ellipse(close_radius))
+    mask &= selected
+    if not np.any(mask):
+        return None
+    result = np.zeros_like(area)
+    result[y : y + h, x : x + w] = mask
     return result
 
 

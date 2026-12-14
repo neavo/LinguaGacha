@@ -956,19 +956,21 @@ def _prepare_group(
     channel,
 ):
     """在组的局部坐标中消字，按格保存原图坐标的补丁与排版掩码。"""
+    bubble = candidates[0]["kind"] == "bubble"  # 同组候选共享同一类别（气泡或无框）。
     bounds = [candidate["area"] for candidate in candidates]
-    # 将己方 OCR 框纳入裁图边界，使越出气泡安全掩码的字头/字尾也能被消字补齐。
     img_h, img_w = original.shape[:2]
-    for candidate in candidates:
-        for line in candidate["lines"]:
-            pts = np.asarray(line["box"], np.int32)
-            bx, by, bw, bh = cv2.boundingRect(pts)
-            x0 = max(0, bx - TEXT_MARGIN)
-            y0 = max(0, by - TEXT_MARGIN)
-            x1 = min(img_w, bx + bw + TEXT_MARGIN)
-            y1 = min(img_h, by + bh + TEXT_MARGIN)
-            if x1 > x0 and y1 > y0:
-                bounds.append([x0, y0, x1 - x0, y1 - y0])
+    if bubble:
+        # 气泡可能出现越界字头/字尾，将己方 OCR 框纳入裁图边界以便补擦；无框选区扫描期已外扩。
+        for candidate in candidates:
+            for line in candidate["lines"]:
+                pts = np.asarray(line["box"], np.int32)
+                bx, by, bw, bh = cv2.boundingRect(pts)
+                x0 = max(0, bx - TEXT_MARGIN)
+                y0 = max(0, by - TEXT_MARGIN)
+                x1 = min(img_w, bx + bw + TEXT_MARGIN)
+                y1 = min(img_h, by + bh + TEXT_MARGIN)
+                if x1 > x0 and y1 > y0:
+                    bounds.append([x0, y0, x1 - x0, y1 - y0])
     x, y, w, h = _box_union(bounds)
     border = fill.CONTEXT_BORDER
     left, top = max(0, x - border), max(0, y - border)
@@ -985,7 +987,6 @@ def _prepare_group(
     offset = np.array(origin, np.int32)
     all_boxes = np.zeros(shape, np.uint8)
     blocks = []
-    bubble = candidates[0]["kind"] == "bubble"
     whole = (
         bubble
         and len(candidates) > 1
@@ -1025,12 +1026,16 @@ def _prepare_group(
     masks = {}
     fill_union = np.zeros(shape, np.uint8)
     lama_union = np.zeros(shape, np.uint8)
-    margin_kernel = fill.ellipse(TEXT_MARGIN)
-    fill_bubble = bubble and mode == "solid"
+    fill_bubble = (
+        bubble and mode == "solid"
+    )  # 纯色气泡走整块平铺填色，否则复杂泡内走粗块修复。
+    margin_kernel = (
+        fill.ellipse(TEXT_MARGIN) if bubble and mode != "transparent" else None
+    )  # 仅非透明气泡需要膨胀计算泡外越界邻域。
 
     for candidate, _, _, boxes, area in blocks:
         rid = candidate["regionId"]
-        # 笔画邻域只分给一块，越界补擦则按本区域完整 OCR 框判断。
+        # 笔画邻域只分给一块，气泡越界补擦则按本区域完整 OCR 框判断。
         local = (nearby == candidate["index"]) & (area > 0)
         if not np.any(local):
             raise ValueError(f"No writable text pixels in {rid}")
@@ -1043,41 +1048,62 @@ def _prepare_group(
                 continue
             area = np.where(opaque, area, 0)
 
-        # 排版范围保持不变。补擦仅限本区域 OCR 框附近、组外且未分给其他区域的位置。
-        safe_outer = (
-            (cv2.dilate(boxes, margin_kernel) > 0)
-            & (selection == 0)
-            & ((layout_occupied == 0) | (layout_occupied == candidate["index"]))
-            & ~writing
-        )
-        if opaque_only:
-            safe_outer &= opaque
-        if fill_bubble:
-            # 整块填色能覆盖 OCR 漏掉的注音和标点。组外底色未知，只有可信笔画交给 LaMa。
-            fill_union |= area
-            masks[rid] = area
-            if not safe_outer.any():
-                continue
+        if bubble:
+            if fill_bubble:
+                # 纯色气泡整块填色，覆盖 OCR 漏掉的注音和标点。
+                mask = area
+                fill_union |= mask
+            else:
+                # 复杂气泡泡内走纯几何粗块掩码，规避颜色抠图漏边引发的 LaMa 鬼影。
+                mask = repair.block_mask(area, candidate["lines"], origin)
+                if mask is not None:
+                    lama_union |= mask
 
+            # 排版范围保持不变；泡外越界补擦仅限本区域 OCR 框附近、组外且未分给其他区域的位置。
+            safe_outer = (
+                (cv2.dilate(boxes, margin_kernel) > 0)
+                & (selection == 0)
+                & ((layout_occupied == 0) | (layout_occupied == candidate["index"]))
+                & ~writing
+            )
+            if opaque_only:
+                safe_outer &= opaque
+            if safe_outer.any():
+                stroke = repair.text_mask(
+                    inference[group],
+                    np.where(safe_outer, 255, area),
+                    candidate["lines"],
+                    origin,
+                    all_boxes,
+                    mode=mode,
+                    target=target,
+                    overflow=True,
+                )
+                if stroke is not None:
+                    extra = np.where(
+                        safe_outer, stroke, 0
+                    )  # 仅保留落在泡外安全区的越界笔画。
+                    if np.any(extra):
+                        lama_union |= extra
+                        mask = extra if mask is None else (mask | extra)
+            if mask is not None:
+                masks[rid] = mask
+            continue
+
+        # 无框选区扫描期已按短边外扩（>= 4px > TEXT_MARGIN），无需计算泡外越界；
+        # 无论纯色还是复杂底均按笔画擦除，保留排版留白中的插画与分镜线。
         stroke = repair.text_mask(
             inference[group],
-            np.where(safe_outer, 255, area),
+            area,
             candidate["lines"],
             origin,
             all_boxes,
             mode=mode,
             target=target,
-            overflow=fill_bubble,
+            overflow=False,
         )
         if stroke is None:
             continue
-        if fill_bubble:
-            extra = np.where(safe_outer, stroke, 0)
-            masks[rid] = area | extra
-            lama_union |= extra
-            continue
-
-        # 无框文字即使位于纯色底，也只擦除笔画，保留排版留白中的插画。
         masks[rid] = stroke
         if mode == "solid":
             fill_union |= stroke
