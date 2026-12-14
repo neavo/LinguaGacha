@@ -8,6 +8,88 @@ type Span = readonly [start: number, end: number]; // 行内连续可写区间 [
 
 const BUBBLE_PADDING_EM = 0.14; // 气泡在打包阶段已内缩外缘，字层外只留克制的阅读留白（单位 em）。
 const UNFRAMED_PADDING_EM = 0; // 无框区本身是文字紧框，保留描边与像素门禁余量即可，不叠加气泡内留白。
+const ROTATION_DISTANCE_ALLOWANCE = 0.5; // 旋正采样保守余量（像素），兜住凹角插值误差与旋转斜边抗锯齿展宽。
+
+/** 非零旋转区域的 CSS 逆变换参数，与旋正距离场采样坐标系严格互逆。 */
+export type ImageTextTransform = {
+  originX: number; // 原图区域连续中心 x。
+  originY: number; // 原图区域连续中心 y。
+  offsetX: number; // 旋正后有效像素紧凑包围盒左边界。
+  offsetY: number; // 旋正后有效像素紧凑包围盒上边界。
+  angle: number; // 顺时针旋转角度（度）。
+};
+
+/** 将原图欧氏距离场绕中心反向旋正为紧凑画布，使排版引擎零改动复用并还原真实 fillRatio。 */
+export function rotate_distance_field(
+  size: readonly [number, number],
+  distance: Float32Array,
+  angle: number,
+): { size: [number, number]; distance: Float32Array; transform: ImageTextTransform } | undefined {
+  const [width, height] = size;
+  const originX = width / 2; // 原图区域连续中心 x。
+  const originY = height / 2; // 原图区域连续中心 y。
+  const radians = (angle * Math.PI) / 180;
+  const cos = Math.cos(radians);
+  const sin = Math.sin(radians);
+
+  // 仅统计有效像素中心旋正后的紧凑包围盒，避免斜框携带大片空白角拉低 fillRatio。
+  let minU = Infinity;
+  let maxU = -Infinity;
+  let minV = Infinity;
+  let maxV = -Infinity;
+  for (let y = 0; y < height; y++) {
+    const dy = y + 0.5 - originY;
+    const row = y * width;
+    for (let x = 0; x < width; x++) {
+      if (distance[row + x]! <= 0) continue;
+      const dx = x + 0.5 - originX;
+      const u = cos * dx + sin * dy;
+      const v = -sin * dx + cos * dy;
+      if (u < minU) minU = u;
+      if (u > maxU) maxU = u;
+      if (v < minV) minV = v;
+      if (v > maxV) maxV = v;
+    }
+  }
+  if (!Number.isFinite(minU)) return undefined;
+
+  const offsetX = Math.floor(minU - 0.5); // 旋正紧凑画布相对原中心的左偏移。
+  const offsetY = Math.floor(minV - 0.5); // 旋正紧凑画布相对原中心的上偏移。
+  const rotWidth = Math.ceil(maxU + 0.5) - offsetX; // 至少存在一个有效像素，差值恒 >= 1。
+  const rotHeight = Math.ceil(maxV + 0.5) - offsetY;
+  const rotated = new Float32Array(rotWidth * rotHeight); // 旋正并扣除保守余量后的距离场。
+
+  /** 越界采样视为区域外（距离 0），供双线性插值安全读邻域。 */
+  const sample = (ix: number, iy: number): number =>
+    ix >= 0 && ix < width && iy >= 0 && iy < height ? distance[iy * width + ix]! : 0;
+
+  for (let v = 0; v < rotHeight; v++) {
+    const lv = v + offsetY + 0.5;
+    const row = v * rotWidth;
+    for (let u = 0; u < rotWidth; u++) {
+      const lu = u + offsetX + 0.5;
+      // 逆映射回原图像素网格中心坐标，与 CSS translate(origin) rotate(angle) translate(offset) 严格互逆。
+      const gx = originX + cos * lu - sin * lv - 0.5;
+      const gy = originY + sin * lu + cos * lv - 0.5;
+      const x0 = Math.floor(gx);
+      const y0 = Math.floor(gy);
+      const fx = gx - x0;
+      const fy = gy - y0;
+      const top = sample(x0, y0) * (1 - fx) + sample(x0 + 1, y0) * fx;
+      const bottom = sample(x0, y0 + 1) * (1 - fx) + sample(x0 + 1, y0 + 1) * fx;
+      const value = top * (1 - fy) + bottom * fy;
+      if (value > ROTATION_DISTANCE_ALLOWANCE) {
+        rotated[row + u] = value - ROTATION_DISTANCE_ALLOWANCE;
+      }
+    }
+  }
+
+  return {
+    size: [rotWidth, rotHeight],
+    distance: rotated,
+    transform: { originX, originY, offsetX, offsetY, angle },
+  };
+}
 
 /** 沿阅读方向与换行方向对齐的单条安全行带。 */
 export type TextSlot = {

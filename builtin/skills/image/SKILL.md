@@ -182,7 +182,7 @@ for (const asset of generated.writeback?.files ?? []) {
    - **消字与 OCR**：核对残字、网点破损、涂抹、透明边缘及 OCR 错漏黏连。
 3. **合批修复与复核**：
    - 无框正文启用、杂项排除、译文与断行调整均为纯条目变更，**无需修改 `.image` 包**，整册核验结束后合并提交一次 `items.updates`，再对受影响页执行一次 `mode: 'qa'` 选页复核。
-   - 仅当出现残边残字、掩码不足、漏检、`erase_failed`、拆合气泡或固定字号／字色时才走「异常修复分支」，同样按资产合批一次修改并替换，避免反复换包。
+   - 仅当出现残边残字、掩码不足、漏检、`erase_failed`、拆合气泡或固定字号／角度／字色时才走「异常修复分支」，同样按资产合批一次修改并替换，避免反复换包。
    - 每完成一组或一册复核后更新 `work/image/qa-progress.json`（如 `{ "checked": 20 }`），中断恢复从未检组继续。
 4. **终稿出图**：全部资产通过复核并提交最终变更后，按 `mode: 'deliver'` 执行一次整册出图进入交付。
 
@@ -194,8 +194,9 @@ for (const asset of generated.writeback?.files ?? []) {
 |应译无框正文或线索未译|入库暂置 `EXCLUDED`|直接经 `items.updates` 填译文并设为 `PROCESSED`；仅残字或 `erase_failed` 时走 `editRegions`|
 |黄框标出且图上仍为原文|条目处于待译状态|应译补译，不应译设为 `EXCLUDED`|
 |红框保留原图且提示 `layout_no_fit`|排版放不下|调整断行、精简译文或试排字号；复杂连体气泡转分格|
-|字号偏大／偏小，或断行错顶异常|自动排版与气泡形状不匹配|按「字号、排版与字色微调」调整断行、译文或固定字号|
-|译文字色与原图明显冲突|强光晕或复杂底干扰取色|仅明显失真时按「字号、排版与字色微调」修正 `textColor`|
+|字号偏大／偏小，或断行错顶异常|自动排版与气泡形状不匹配|按「字号、角度与字色微调」调整断行、译文或固定字号|
+|译文倾角与斜排物件／气泡明显不符，或误倾斜|自动估角偏差或补录斜字未设角度|仅明显偏差时按「字号、角度与字色微调」用 `setAngles` 归正或纠偏|
+|译文字色与原图明显冲突|强光晕或复杂底干扰取色|仅明显失真时按「字号、角度与字色微调」修正 `textColor`|
 |超大气泡截断、残边残字、误吞插图或 `erase_failed`|掩码残缺、外扩不足、背景复杂或旧包未预消字|按「区域掩码、补消字与漏检补录」调用 `inspectPage`（按需）+ `editRegions`|
 |画面有应译正文但整页无对应条目|OCR 与分割漏检|按「区域掩码、补消字与漏检补录」调用 `inspectPage` + `editRegions`（`create`）并补译|
 |多气泡或跨分镜合排|区域未分格排版|按「已知格界的气泡拆合」或「重新划分格界与封包」拆格补译|
@@ -227,7 +228,7 @@ for (const asset of generated.writeback?.files ?? []) {
 |---|---|---|
 |补消字或更换消字模式|`{ pageId, regionId, erase: "auto" \| "contour" }`|用于旧包 `erase_failed` 或复杂网点涂抹降级 `"contour"` 环带填补（传整泡 ID 自动展开到全部子格）|
 |增量扩／裁／换掩码|`{ pageId, regionId, mode, target?, polygons, erase? }`|`mode` 优先 `"add"`（另有 `"remove"`／`"replace"`）；`target` 默认 `"both"`，仅扫残边传 `"erase"`，仅收紧排版传 `"layout"`；须传物理区域 ID（整泡传子格 ID）|
-|补录漏检区域|`{ pageId, create: { kind, direction, message, polygons, erase? } }`|`kind` 取 `"bubble" \| "unframed"`，`direction` 取 `"vertical-rl" \| "horizontal-tb"`；仅此分支向 `items.json` 新增条目，新编号见返回结果 `created`|
+|补录漏检区域|`{ pageId, create: { kind, direction, message, polygons, erase?, textColor?, angle? } }`|`kind` 取 `"bubble" \| "unframed"`，`direction` 取 `"vertical-rl" \| "horizontal-tb"`，明显倾斜的物件／标牌可按需附带顺时针度数 `angle`；仅此分支向 `items.json` 新增条目，新编号见返回结果 `created`|
 
 - **先定位再画点**：纯换消字模式无需出图；需画多边形（`0~1000` 归一化顶点，4 点即矩形）时，先调用 `image.inspectPage(preparedDir, { pageId, regionIds }, previewPath)` 输出整页刻度轮廓图（绿=排版、洋红=消字），结合返回的 `regions[].boxNorm`（`[x1, y1, x2, y2]`）与刻度微调报点。
 - **合批提交**：收集本资产全部几何编辑后调用一次 `image.editRegions(preparedDir, edits, outDir, archivePath, { device })` 封包，按 `files.replaces` 替换资产并补译新增条目，以 `mode: 'qa'` 选页复核；后续维护改用返回的最新 `directory`。
@@ -251,11 +252,13 @@ const edited = await image.editRegions(
 );
 ```
 
-### 4. 字号、排版与字色微调
+### 4. 字号、角度与字色微调
 
-- **排版与字号**：先调整显式换行或精简译文并以 `mode: 'qa'` 选页复核；仍需固定字号时，以 `report.json` 的 `fontSize` 为基准，在 `image.render` 中传入 `pageIds`、`mode: 'qa'` 与 `fontSizes`（原图像素整数 `>= 4`，`null` 恢复自动）批量试排，满意后用 `image.setFontSizes(preparedDir, [{ pageId, regionId, fontSize }])` 固化。
+三项属性均只修改清单元数据，无需重做消字或掩码；固化后调用 `image.pack(preparedDir, archivePath)` 重封包，按 `files.replaces` 替换资产并以 `mode: 'qa'` 选页复核：
+
+- **字号与断行**：先调整显式换行或精简译文并选页复核；仍需固定字号时，以 `report.json` 的 `fontSize` 为基准，在 `image.render` 中传入 `pageIds`、`mode: 'qa'` 与 `fontSizes`（原图像素整数 `>= 4`，`null` 恢复自动）批量试排，满意后用 `image.setFontSizes(preparedDir, [{ pageId, regionId, fontSize }])` 固化。
+- **旋转角度**：扫描阶段已自动估算倾角，**不要主动为普通区域猜测或填写角度**；仅在 QA 看到明显误倾或与斜排物件倾角偏差显著时（可先经 `inspectPage` 查看当前 `angle`），用 `image.setAngles(preparedDir, [{ pageId, regionId, angle }])` 修正（顺时针度数，范围 `(-180, 180]`；传 `0` 或 `null` 归正）。
 - **字色修正**：准备阶段已自动取色，仅在强光晕误取描边色或双态按钮图等明显失真场景下，用 `image.setTextColors(preparedDir, [{ pageId, regionId, textColor: [r, g, b] }])` 修正。
-- 固化修改后调用 `image.pack(preparedDir, archivePath)` 重封包，按 `files.replaces` 替换资产并选页复核。
 
 # 交付说明
 

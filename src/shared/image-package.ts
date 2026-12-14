@@ -24,6 +24,7 @@ export const IMAGE_BOX_SCHEMA = Type.Tuple([
 export const IMAGE_KIND_SCHEMA = Type.Union([Type.Literal("bubble"), Type.Literal("unframed")]);
 const COLOR_CHANNEL = Type.Integer({ minimum: 0, maximum: 255 });
 export const IMAGE_COLOR_SCHEMA = Type.Tuple([COLOR_CHANNEL, COLOR_CHANNEL, COLOR_CHANNEL]);
+export const IMAGE_ANGLE_SCHEMA = Type.Number({ exclusiveMinimum: -180, maximum: 180 }); // 相对正立排版态的顺时针旋转角度（度）。
 const REGION_SCHEMA = Type.Object(
   {
     regionId: IMAGE_ID_SCHEMA,
@@ -43,6 +44,7 @@ const REGION_SCHEMA = Type.Object(
     parts: Type.Optional(Type.Array(IMAGE_ID_SCHEMA, { minItems: 2 })),
     layout: Type.Optional(Type.Literal("whole")),
     fontSize: Type.Optional(IMAGE_FONT_SIZE_SCHEMA),
+    angle: Type.Optional(IMAGE_ANGLE_SCHEMA),
     direction: IMAGE_DIRECTION_SCHEMA,
     textColor: IMAGE_COLOR_SCHEMA,
   },

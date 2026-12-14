@@ -67,7 +67,7 @@ function plan(
   width: number,
   height: number,
   distance: Float32Array,
-  options: { fontSize?: number; kind?: ImageTextRegion["kind"] } = {},
+  options: { fontSize?: number; kind?: ImageTextRegion["kind"]; angle?: number } = {},
 ) {
   return plan_image_text(
     {
@@ -79,6 +79,7 @@ function plan(
       size: [width, height],
       distance: "",
       ...(options.fontSize === undefined ? {} : { fontSize: options.fontSize }),
+      ...(options.angle === undefined ? {} : { angle: options.angle }),
     },
     distance,
     new Map(),
@@ -200,4 +201,39 @@ it("凹口气泡避开居中空洞，无框薄条与矩形旁白框字号高于�
   expect(plan("horizontal-tb", caption, 200, 68, rect_distance(200, 68))!.fontSize).toBeGreaterThan(
     plan("horizontal-tb", caption, 226, 77, ellipse_distance(226, 77))!.fontSize,
   );
+});
+
+it("斜长条启用旋转后字号显著提升，竖排斜框转英文横排仍沿用原角度", () => {
+  const angle = -30;
+  const rad = (angle * Math.PI) / 180;
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+  // 局部 220x36 矩形逆时针旋转 30° 落在 224x148 外接框内，像素精确到边欧氏距离。
+  const w = 224;
+  const h = 148;
+  const halfW = 110;
+  const halfH = 18;
+  const tiltedStrip = make_distance(w, h, (x, y) => {
+    const dx = x + 0.5 - w / 2;
+    const dy = y + 0.5 - h / 2;
+    const u = cos * dx + sin * dy;
+    const v = -sin * dx + cos * dy;
+    return Math.abs(u) <= halfW && Math.abs(v) <= halfH
+      ? Math.min(halfW - Math.abs(u), halfH - Math.abs(v))
+      : 0;
+  });
+  const upright = plan("horizontal-tb", "笔记本雨宫静久", w, h, tiltedStrip, { kind: "unframed" })!;
+  const rotated = plan("horizontal-tb", "笔记本雨宫静久", w, h, tiltedStrip, {
+    kind: "unframed",
+    angle,
+  })!;
+  expect(rotated.fontSize).toBeGreaterThan(upright.fontSize);
+  expect(rotated.transform?.angle).toBe(angle);
+
+  // 倾斜竖排信纸遇到英文自动切为横排，仍沿用原物件旋转角。
+  const letter = plan("vertical-rl", "Do not skip classes.", 160, 220, rect_distance(160, 220), {
+    angle: -15,
+  })!;
+  expect(letter.direction).toBe("horizontal-tb");
+  expect(letter.transform?.angle).toBe(-15);
 });
