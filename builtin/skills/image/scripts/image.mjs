@@ -23,6 +23,7 @@ export {
   inspect_page as inspectPage,
   set_image_font_sizes as setFontSizes,
   set_image_text_colors as setTextColors,
+  set_image_angles as setAngles,
 } from "./pages.mjs";
 
 /** 将指定气泡切换为分格排版。 */

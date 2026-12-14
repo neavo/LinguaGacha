@@ -4,7 +4,7 @@ import {
   image_text_stroke_width,
   type ImageTextRegion,
 } from "../shared/image-text";
-import { image_text_slots } from "./image-text-layout";
+import { image_text_slots, rotate_distance_field } from "./image-text-layout";
 
 /** 构造指定尺寸的矩形距离场夹具，供横竖排对称与占比测试复用。 */
 function fixture(
@@ -75,4 +75,60 @@ it("无框紧框不叠加气泡内留白，薄条下仍满足像素门禁底线"
         expect(
           unframed.distance[y * 200 + x]! - RULES.squareDistanceCorrection,
         ).toBeGreaterThanOrEqual(margin);
+});
+
+it("旋正距离场收缩斜矩形包围盒、还原占比并保持逆映射保守余量", () => {
+  expect(rotate_distance_field([10, 10], new Float32Array(100), -25)).toBeUndefined();
+
+  const w = 224;
+  const h = 148;
+  const halfW = 110;
+  const halfH = 18;
+  const angle = -30;
+  const rad = (angle * Math.PI) / 180;
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+  // 局部 220x36 矩形逆时针旋转 30° 后的原图精确欧氏距离场。
+  const distance = Float32Array.from({ length: w * h }, (_, index) => {
+    const dx = (index % w) + 0.5 - w / 2;
+    const dy = Math.floor(index / w) + 0.5 - h / 2;
+    const u = cos * dx + sin * dy;
+    const v = -sin * dx + cos * dy;
+    return Math.abs(u) <= halfW && Math.abs(v) <= halfH
+      ? Math.min(halfW - Math.abs(u), halfH - Math.abs(v))
+      : 0;
+  });
+
+  const rotated = rotate_distance_field([w, h], distance, angle)!;
+  const [rotW, rotH] = rotated.size;
+  expect(rotW).toBeGreaterThanOrEqual(halfW * 2);
+  expect(rotH).toBeLessThan(h / 2);
+  expect(
+    image_text_slots(
+      { size: rotated.size, direction: "horizontal-tb", kind: "unframed" },
+      rotated.distance,
+    ).fillRatio,
+  ).toBeGreaterThan(0.85);
+
+  // 验证旋正画布上每个正值像素按 transform 逆映回原图解析距离时均满足保守下界。
+  const { originX, originY, offsetX, offsetY } = rotated.transform;
+  for (let v = 0; v < rotH; v++) {
+    for (let u = 0; u < rotW; u++) {
+      const value = rotated.distance[v * rotW + u]!;
+      if (value <= 0) continue;
+      const lu = u + offsetX + 0.5;
+      const lv = v + offsetY + 0.5;
+      const ox = originX + cos * lu - sin * lv;
+      const oy = originY + sin * lu + cos * lv;
+      const dx = ox - w / 2;
+      const dy = oy - h / 2;
+      const ru = cos * dx + sin * dy;
+      const rv = -sin * dx + cos * dy;
+      const exact =
+        Math.abs(ru) <= halfW && Math.abs(rv) <= halfH
+          ? Math.min(halfW - Math.abs(ru), halfH - Math.abs(rv))
+          : 0;
+      expect(value).toBeLessThanOrEqual(exact + 1e-4);
+    }
+  }
 });

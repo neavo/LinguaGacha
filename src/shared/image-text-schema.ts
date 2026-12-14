@@ -1,5 +1,6 @@
 import { Type, type Static } from "typebox";
 import {
+  IMAGE_ANGLE_SCHEMA,
   IMAGE_COLOR_SCHEMA,
   IMAGE_DIRECTION_SCHEMA,
   IMAGE_ID_SCHEMA,
@@ -18,6 +19,7 @@ const REGION = Type.Object(
     textColor: IMAGE_COLOR_SCHEMA,
     text: Type.String(),
     fontSize: Type.Optional(IMAGE_FONT_SIZE_SCHEMA),
+    angle: Type.Optional(IMAGE_ANGLE_SCHEMA),
   },
   { additionalProperties: false },
 );

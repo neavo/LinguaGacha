@@ -290,9 +290,9 @@ export function set_image_font_sizes(directory, fontSizes) {
   save_book(root, book);
 }
 
-/** 先核对整批文字颜色目标与 RGB 契约，再一次保存清单。 */
-export function set_image_text_colors(directory, textColors) {
-  if (!Array.isArray(textColors)) throw new Error("Invalid image text colors");
+/** 先核对整批区域目标与包契约，再一次原子保存清单。 */
+function update_image_regions(directory, updates, label, apply) {
+  if (!Array.isArray(updates)) throw new Error(`Invalid image ${label}`);
   const root = path.resolve(directory, "package");
   const { book, records } = read_image_package_manifest(root);
   const targets = new Map(
@@ -300,12 +300,29 @@ export function set_image_text_colors(directory, textColors) {
       page.regions.map((region) => [page.pageId + "/" + region.regionId, region]),
     ),
   );
-  for (const { pageId, regionId, textColor } of textColors) {
-    const key = pageId + "/" + regionId;
+  for (const item of updates) {
+    if (!item || typeof item !== "object") throw new Error(`Invalid image ${label}`);
+    const key = item.pageId + "/" + item.regionId;
     const region = targets.get(key);
-    if (!targets.delete(key)) throw new Error("Unknown or duplicate image text color target");
-    region.textColor = textColor;
+    if (!targets.delete(key)) throw new Error(`Unknown or duplicate image ${label} target`);
+    apply(region, item);
   }
-  read_image_book(book, records); // 复用包契约校验 RGB 三通道整数范围。
+  read_image_book(book, records); // 复用包契约校验修改后的字段类型与取值范围。
   save_book(root, book);
+}
+
+/** 先核对整批文字颜色目标与 RGB 契约，再一次保存清单。 */
+export function set_image_text_colors(directory, textColors) {
+  update_image_regions(directory, textColors, "text colors", (region, { textColor }) => {
+    region.textColor = textColor;
+  });
+}
+
+/** 先核对整批旋转角目标与范围契约，再一次保存清单。传 0 或 null 清除旋转归正。 */
+export function set_image_angles(directory, angles) {
+  update_image_regions(directory, angles, "angles", (region, { angle }) => {
+    if (angle === null || angle === 0) delete region.angle;
+    else if (angle === undefined) throw new Error("Invalid image angles"); // 避免缺省字段经 Optional 放行后静默归正。
+    else region.angle = angle;
+  });
 }

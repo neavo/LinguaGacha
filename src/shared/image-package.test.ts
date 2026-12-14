@@ -45,3 +45,16 @@ it.each(["box", "patch"] as const)("拒绝超出页面的 %s", (kind) => {
   box[0] = 1;
   expect(() => read_image_book(book, records)).toThrow("Image region bounds exceed page");
 });
+
+it("可选旋转角限定在 (-180, 180] 内", () => {
+  const { book, records } = image_fixture(["page"]);
+  const region = book.pages[0]!.regions[0]!;
+  region.angle = -35.8;
+  expect(read_image_book(book, records).pages[0]!.regions[0]!.angle).toBe(-35.8);
+  region.angle = 180;
+  expect(read_image_book(book, records).pages[0]!.regions[0]!.angle).toBe(180);
+  for (const invalid of [-180, 181]) {
+    region.angle = invalid;
+    expect(() => read_image_book(book, records)).toThrow("Invalid image state");
+  }
+});

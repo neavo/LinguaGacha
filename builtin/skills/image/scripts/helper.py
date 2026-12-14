@@ -323,6 +323,62 @@ def text_angle(box):
     return math.degrees(math.atan2(float(edge[1]), float(edge[0]))) % 180
 
 
+ANGLE_MIN_ASPECT = 2.0  # 参与估角的最小长宽比，过滤单字与近正方形短框噪声。
+ANGLE_MIN_LONG = 20.0  # 参与估角的最小长边像素。
+ANGLE_AUTO_MAX = 45.0  # 自动估角上限，与 box_metrics 的横竖分界一致。
+ANGLE_DEADZONE = 7.5  # 小于该倾角归零，避免扫图与手写微斜扰动普通正立气泡。
+ANGLE_MAX_WMAD = 5.0  # 多行加权平均绝对偏差上限，拦截 3D 透视发散与弧形艺术字。
+ANGLE_ALIGN_TOLERANCE = 8.0  # 判定与共识角一致的单行最大偏差。
+ANGLE_ALIGN_RATIO = 0.75  # 与共识角同号且一致的有效行长最低占比。
+
+
+def estimate_text_angle(records, direction):
+    """从同区域细长 OCR 框估计 2D 刚体旋转角（相对正立态的顺时针度数）；噪声或发散时归零。"""
+    angles = []  # 有效细长框相对正立方向的顺时针偏角（度）。
+    weights = []  # 各有效框长边像素，作为加权平均与一致占比权重。
+    for record in records:
+        points = np.asarray(record.get("coreBox", record["box"]), np.float64)
+        # 取平行对边平均向量，削弱整像素取整抖动。
+        e_top = 0.5 * ((points[1] - points[0]) + (points[2] - points[3]))
+        e_left = 0.5 * ((points[3] - points[0]) + (points[2] - points[1]))
+        len0, len1 = float(np.linalg.norm(e_top)), float(np.linalg.norm(e_left))
+        long_vec, long_len, short_len = (
+            (e_top, len0, len1) if len0 >= len1 else (e_left, len1, len0)
+        )
+        if long_len < ANGLE_MIN_LONG or long_len < short_len * ANGLE_MIN_ASPECT:
+            continue
+        dx, dy = float(long_vec[0]), float(long_vec[1])
+        # 将无向长轴统一折向阅读正方向，计算 (-90°, 90°] 内相对正立态的顺时针偏角。
+        if direction == "horizontal-tb":
+            if dx < 0 or (dx == 0 and dy < 0):
+                dx, dy = -dx, -dy
+            signed = math.degrees(math.atan2(dy, dx))
+        else:
+            if dy < 0 or (dy == 0 and dx > 0):
+                dx, dy = -dx, -dy
+            signed = math.degrees(math.atan2(-dx, dy))
+        if abs(signed) <= ANGLE_AUTO_MAX:
+            angles.append(signed)
+            weights.append(long_len)
+    if not angles:
+        return 0.0
+    arr = np.asarray(angles, np.float64)
+    wts = np.asarray(weights, np.float64)
+    total_w = float(wts.sum())
+    mean = float(np.sum(arr * wts) / total_w)  # 长边加权共识倾角。
+    if abs(mean) < ANGLE_DEADZONE:
+        return 0.0
+    if float(np.sum(np.abs(arr - mean) * wts) / total_w) > ANGLE_MAX_WMAD:
+        return 0.0
+    # 拦截少量歪框与正立框混组：同号且接近共识角的有效行长须占绝大多数。
+    aligned_w = float(
+        wts[(arr * mean > 0) & (np.abs(arr - mean) <= ANGLE_ALIGN_TOLERANCE)].sum()
+    )
+    if aligned_w < total_w * ANGLE_ALIGN_RATIO:
+        return 0.0
+    return round(mean, 1)
+
+
 OVERLAP_MERGE_RATIO = 0.25  # 重叠面积占较小框达该比例时视为同组手绘字或附着注音。
 PANEL_BORDER_DARK_MAX, PANEL_BORDER_COVERAGE = (
     80,
@@ -464,19 +520,27 @@ def join_text_fragments(fragments):
     return result
 
 
-def ordered_text(records, direction):
-    """先按 y 区间分带，再在带内按阅读方向排序，避免多段文字交错洗牌。"""
+def ordered_text(records, direction, angle=0.0):
+    """先按旋正后的 y 区间分带，再在带内按阅读方向排序，避免斜排或多段文字交错洗牌。"""
     if len(records) <= 1:
         return join_text_fragments(record["text"] for record in records)
 
+    rad = math.radians(-angle)
+    cos_a, sin_a = math.cos(rad), math.sin(rad)
+
     def core_bounds(record):
-        """返回文字行核心框的轴对齐外接坐标。"""
-        pts = np.asarray(record.get("coreBox", record["box"]), np.float32)
+        """返回文字行核心框在旋正坐标系中的轴对齐范围。"""
+        pts = np.asarray(record.get("coreBox", record["box"]), np.float64)
+        if angle:
+            xs = cos_a * pts[:, 0] - sin_a * pts[:, 1]
+            ys = sin_a * pts[:, 0] + cos_a * pts[:, 1]
+        else:
+            xs, ys = pts[:, 0], pts[:, 1]
         return (
-            float(pts[:, 0].min()),
-            float(pts[:, 1].min()),
-            float(pts[:, 0].max()),
-            float(pts[:, 1].max()),
+            float(xs.min()),
+            float(ys.min()),
+            float(xs.max()),
+            float(ys.max()),
         )
 
     # 按 coreBox 的 y 区间自上而下归并自然段落/行带，避免上下两段按 x 交错拼接。
@@ -539,8 +603,9 @@ def owner_for_text(record, occupied):
 def _text_candidate(region_id, group, kind, lines):
     """扫描和纠错共用区域原文与 OCR 框的组织方式。"""
     direction = text_direction(lines)
-    message = ordered_text(lines, direction)
-    return {
+    angle = estimate_text_angle(lines, direction)
+    message = ordered_text(lines, direction, angle)
+    candidate = {
         "regionId": region_id,
         "group": group,
         "kind": kind,
@@ -556,6 +621,9 @@ def _text_candidate(region_id, group, kind, lines):
             for line in lines
         ],
     }
+    if angle:
+        candidate["angle"] = angle
+    return candidate
 
 
 def _keep_major_mask(mask, *, min_pixels=64):
@@ -1062,6 +1130,7 @@ def _prepare_group(
             opaque_only=opaque_only,
         )
         x, y, w, h = box
+        angle = candidate.get("angle")
         region = {
             "regionId": rid,
             "kind": candidate["kind"],
@@ -1069,6 +1138,7 @@ def _prepare_group(
             "textColor": text_color,
             "box": [left + x, top + y, w, h],
             "patch": patch,
+            **({"angle": angle} if angle else {}),
         }
         record = {
             "pageId": page_id,
@@ -1093,16 +1163,19 @@ def _prepare_group(
             target=target,
             opaque_only=opaque_only,
         )
+        whole_direction = text_direction(lines)
+        whole_angle = estimate_text_angle(lines, whole_direction)
         x, y, w, h = _box_union([block[2] for block in blocks])
         yield (
             {
                 "regionId": whole_id,
                 "kind": "bubble",
-                "direction": text_direction(lines),
+                "direction": whole_direction,
                 "textColor": whole_color,
                 "box": [left + x, top + y, w, h],
                 "patch": None,
                 "parts": part_ids,
+                **({"angle": whole_angle} if whole_angle else {}),
             },
             {
                 "pageId": page_id,
@@ -1767,6 +1840,7 @@ def _write_text_layout(root, job, maximum_bytes):
             crop[top - y : top - y + height, left - x : left - x + width] |= (
                 _read_packaged_area(root, page["pageId"], regions[part_id])
             )
+        angle = region.get("angle")
         output.append(
             dict(
                 target,
@@ -1775,6 +1849,7 @@ def _write_text_layout(root, job, maximum_bytes):
                 direction=region["direction"],
                 textColor=region["textColor"],
                 distance=_distance_field(crop),
+                **({"angle": angle} if angle else {}),
             )
         )
     Path(job["output"]).write_text(
@@ -2130,6 +2205,7 @@ def inspect_page(args, _channel):
                 "regionId": rid,
                 "kind": region["kind"],
                 "direction": region["direction"],
+                **({"angle": region["angle"]} if region.get("angle") else {}),
                 "hasPatch": patch is not None,
                 "boxNorm": _norm_box(region["box"], width, height),
             }
@@ -2214,6 +2290,10 @@ def edit_regions(args, channel):
                 text_color = spec.get("textColor")
                 if text_color is None:
                     text_color = _sample_manual_text_color(original, mask)
+                # 仅省略数值 0 / None，其余类型与 (-180, 180] 范围统一交由包契约校验。
+                angle = spec.get("angle")
+                if type(angle) in (int, float) and angle == 0:
+                    angle = None
                 region = {
                     "regionId": rid,
                     "kind": kind,
@@ -2221,6 +2301,7 @@ def edit_regions(args, channel):
                     "textColor": text_color,
                     "box": [x, y, w, h],
                     "patch": patch,
+                    **({"angle": angle} if angle is not None else {}),
                 }
                 page["regions"].append(region)
                 by_id[rid] = region
@@ -2321,7 +2402,7 @@ def edit_regions(args, channel):
                 updated_ids.append({"pageId": page_id, "regionId": item_id})
 
     (root / "image.json").write_text(
-        json.dumps(book, ensure_ascii=False), encoding="utf-8"
+        json.dumps(book, ensure_ascii=False, allow_nan=False), encoding="utf-8"
     )
     (root / "items.json").write_text(
         json.dumps(records, ensure_ascii=False), encoding="utf-8"

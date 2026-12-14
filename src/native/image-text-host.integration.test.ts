@@ -232,6 +232,40 @@ it("真实 Chromium 保持排版、像素门禁和取消回收", async () => {
             await fs.writeFile(report+'/vertical-narrow-marks.png', crop_paint(adjustedResult, combined));
           }
 
+          // 2D 矢量旋转：覆盖横排斜无框薄条、竖排斜气泡纵中横，以及竖排斜框转英文横排，均须通过原图距离场门禁。
+          function rotated_rect_distance(width, height, halfW, halfH, angle) {
+            const rad = (angle * Math.PI) / 180;
+            const cos = Math.cos(rad);
+            const sin = Math.sin(rad);
+            return (x, y) => {
+              const dx = x + 0.5 - width / 2;
+              const dy = y + 0.5 - height / 2;
+              const u = cos * dx + sin * dy;
+              const v = -sin * dx + cos * dy;
+              return Math.abs(u) <= halfW && Math.abs(v) <= halfH
+                ? Math.min(halfW - Math.abs(u), halfH - Math.abs(v))
+                : 0;
+            };
+          }
+          const stripDist = rotated_rect_distance(224, 132, 108, 18, -25);
+          const rotatedBatch = await host({
+            kind:'render_image_text',
+            pages:[[
+              {...region('horizontal-tb','笔记本雨宫静久', [0,0,0], 224, 132, stripDist, 'unframed'), regionId:'strip-upright'},
+              {...region('horizontal-tb','笔记本雨宫静久', [0,0,0], 224, 132, stripDist, 'unframed'), regionId:'strip-rotated', angle:-25},
+              {...region('vertical-rl','不会讨厌你！？', [0,0,0], 150, 180, rotated_rect_distance(150, 180, 48, 76, -15)), regionId:'vertical-rotated', angle:-15},
+              {...region('vertical-rl','Read this notice!', [0,0,0], 150, 180, rotated_rect_distance(150, 180, 48, 76, -15)), regionId:'vertical-to-latin-rotated', angle:-15},
+            ]],
+          });
+          const [stripUpright, stripRotated, verticalRotated, latinRotated] = rotatedBatch.pages[0];
+          assert(rotatedBatch.pages[0].every(paint => paint.sheet !== null), 'All rotated samples must pass original distance gate');
+          assert(stripRotated.fontSize > stripUpright.fontSize, 'Rotating a tilted strip should allow a larger font');
+          if(report) {
+            await fs.writeFile(report+'/strip-rotated.png', crop_paint(rotatedBatch, stripRotated));
+            await fs.writeFile(report+'/vertical-rotated.png', crop_paint(rotatedBatch, verticalRotated));
+            await fs.writeFile(report+'/vertical-to-latin-rotated.png', crop_paint(rotatedBatch, latinRotated));
+          }
+
           assert.equal(BrowserWindow.getAllWindows().length, 1);
           assert.equal(createdWindows, 1);
           rejectNextCapture=true;

@@ -1,6 +1,11 @@
 import { prepareWithSegments, type PreparedTextWithSegments } from "@chenglou/pretext";
 import { IMAGE_TEXT_RULES as RULES, type ImageTextRegion } from "../shared/image-text";
-import { image_text_slots, type TextSlot } from "./image-text-layout";
+import {
+  image_text_slots,
+  rotate_distance_field,
+  type ImageTextTransform,
+  type TextSlot,
+} from "./image-text-layout";
 
 const ELLIPSE_COVERAGE_TARGET = 0.43; // 椭圆类气泡的真实视觉文字面积占比目标（墨盒与相邻行重叠行距，不含错顶凸包空白）。
 const RECT_COVERAGE_TARGET = 0.58; // 矩形旁白框与无框文字区的占比目标，避免按椭圆标准留出大片空边。
@@ -124,6 +129,8 @@ type LinePart = { text: string; combined?: true };
 type PlacedText = {
   direction: ImageTextRegion["direction"]; // 最终生效的书写方向。
   fontSize: number; // 选定字号（像素）。
+  canvasSize: [number, number]; // 实际排版画布尺寸（旋转时为紧凑旋正尺寸）。
+  transform?: ImageTextTransform; // 非零旋转时的 CSS 逆变换参数。
   lines: (Pick<PlannedLine, "slot" | "inlineStart"> & { parts: LinePart[] })[]; // 逐行位置与片段列表。
 };
 
@@ -722,7 +729,13 @@ export function plan_image_text(
   const direction = resolve_direction(region);
   const vertical = direction === "vertical-rl";
   const cjk = CJK_SCRIPT.test(region.text);
-  const slots = image_text_slots({ size: region.size, direction, kind: region.kind }, distance);
+  const rotated = region.angle
+    ? rotate_distance_field(region.size, distance, region.angle)
+    : undefined; // 非零倾角旋正到紧凑画布，使后续排版逻辑零改动复用。
+  if (region.angle && !rotated) return undefined;
+  const workSize: [number, number] = rotated ? rotated.size : region.size; // 实际排版坐标系尺寸。
+  const workDistance = rotated ? rotated.distance : distance; // 实际排版坐标系距离场。
+  const slots = image_text_slots({ size: workSize, direction, kind: region.kind }, workDistance);
   const coverageTarget = resolve_coverage_target(region.kind, slots.fillRatio); // 按容器矩形度确定的目标填充率。
   const minimum = region.fontSize ?? RULES.minimumFontSize;
   const maximum = region.fontSize ?? slots.maximumFontSize; // 固定字号只试一个值。
@@ -752,7 +765,7 @@ export function plan_image_text(
       maximumLines += entry.atoms.length;
     }
   }
-  const inline = vertical ? region.size[1] : region.size[0];
+  const inline = vertical ? workSize[1] : workSize[0];
   // 自动字号按最大单原子宽收缩几何上界，超限时 upper < minimum 直接跳过搜索；固定字号保持指定值。
   const upper =
     region.fontSize ??
@@ -877,6 +890,8 @@ export function plan_image_text(
   return {
     direction,
     fontSize: best.fontSize,
+    canvasSize: workSize,
+    ...(rotated ? { transform: rotated.transform } : {}),
     lines: best.lines.map(({ text, slot, inlineStart }) => ({
       slot,
       inlineStart,

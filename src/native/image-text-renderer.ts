@@ -130,15 +130,31 @@ export function mount_sheet(sheetIndex: number): void {
     const stroke = image_text_stroke_color(region.textColor);
     const strokeWidth = image_text_stroke_width(planned.fontSize);
 
-    const cell = document.createElement("div");
-    cell.dataset.pageIndex = String(pageIndex);
-    cell.dataset.regionId = region.regionId;
-    cell.style.cssText = `
-      position:absolute;left:${x}px;top:${y}px;width:${width}px;height:${height}px;overflow:hidden;
+    const [canvasWidth, canvasHeight] = planned.canvasSize; // 排版画布尺寸（旋转时为紧凑旋正尺寸）。
+    const textStyle = `
       font:${planned.fontSize}px/1 ImageText;font-synthesis:none;
       white-space:pre;writing-mode:${planned.direction};${vertical ? "text-orientation:upright;" : ""}color:${ink};
       -webkit-text-stroke:${strokeWidth}px ${stroke};paint-order:stroke fill;
-    `;
+    `; // 挂载到直接行容器的共享字体与描边样式。
+
+    const cell = document.createElement("div");
+    cell.dataset.pageIndex = String(pageIndex);
+    cell.dataset.regionId = region.regionId;
+    cell.style.cssText = `position:absolute;left:${x}px;top:${y}px;width:${width}px;height:${height}px;overflow:hidden;${planned.transform ? "" : textStyle}`;
+
+    // 仅旋转区域嵌套逆变换 stage，外层 cell 保持原图 box 裁剪，使像素门禁原生生效。
+    let container = cell;
+    if (planned.transform) {
+      const { originX, originY, offsetX, offsetY, angle } = planned.transform;
+      const stage = document.createElement("div");
+      stage.style.cssText = `
+        position:absolute;left:0;top:0;width:${canvasWidth}px;height:${canvasHeight}px;
+        transform-origin:0 0;transform:translate(${originX}px,${originY}px) rotate(${angle}deg) translate(${offsetX}px,${offsetY}px);
+        ${textStyle}
+      `;
+      cell.append(stage);
+      container = stage;
+    }
 
     for (const line of planned.lines) {
       const element = document.createElement("span");
@@ -154,13 +170,13 @@ export function mount_sheet(sheetIndex: number): void {
         }
       }
       if (vertical) {
-        element.style.left = width - line.slot.blockStart - planned.fontSize + "px";
+        element.style.left = canvasWidth - line.slot.blockStart - planned.fontSize + "px";
         element.style.top = line.inlineStart + "px";
       } else {
         element.style.left = line.inlineStart + "px";
         element.style.top = line.slot.blockStart + "px";
       }
-      cell.append(element);
+      container.append(element);
     }
     root.append(cell);
   }
