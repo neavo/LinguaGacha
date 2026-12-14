@@ -18,7 +18,7 @@
   },
   {
     "match": {
-      "model": "*gpt-5.6-luna*"
+      "model": ["*gpt-5.6-luna*", "*gpt-6-luna*"]
     },
     "reasoning": true,
     "thinking_level_map": {
