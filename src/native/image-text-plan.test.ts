@@ -2,6 +2,7 @@ import { expect, it } from "vitest";
 import type { ImageTextRegion } from "../shared/image-text";
 import { plan_image_text, type MeasuredSegments } from "./image-text-plan";
 
+/** 用固定字宽隔离浏览器字体差异，保留词界和显式换行。 */
 function measure_text(text: string, vertical: boolean): MeasuredSegments {
   const segments: string[] = [];
   const kinds: Array<MeasuredSegments["kinds"][number]> = [];
@@ -39,6 +40,7 @@ function measure_text(text: string, vertical: boolean): MeasuredSegments {
   return { segments, kinds, widths };
 }
 
+/** 构造排版器读取的逐像素距离场。 */
 function make_distance(
   width: number,
   height: number,
@@ -61,25 +63,27 @@ const ellipse_distance = (w: number, h: number) => {
   });
 };
 
+/** 共用区域默认值，用例只指定影响排版的输入。 */
 function plan(
   direction: ImageTextRegion["direction"],
   text: string,
   width: number,
   height: number,
   distance: Float32Array,
-  options: { fontSize?: number; kind?: ImageTextRegion["kind"]; angle?: number } = {},
+  options: Pick<ImageTextRegion, "fontSize" | "angle" | "align"> & {
+    kind?: ImageTextRegion["kind"];
+  } = {},
 ) {
   return plan_image_text(
     {
       regionId: "r1",
-      kind: options.kind ?? "bubble",
+      kind: "bubble",
       text,
       direction,
       textColor: [0, 0, 0],
       size: [width, height],
       distance: "",
-      ...(options.fontSize === undefined ? {} : { fontSize: options.fontSize }),
-      ...(options.angle === undefined ? {} : { angle: options.angle }),
+      ...options,
     },
     distance,
     new Map(),
@@ -236,4 +240,21 @@ it("斜长条启用旋转后字号显著提升，竖排斜框转英文横排仍�
   })!;
   expect(letter.direction).toBe("horizontal-tb");
   expect(letter.transform?.angle).toBe(-15);
+});
+
+it("横排左对齐尽量写满前行，保留短尾行，缺省仍居中", () => {
+  const paragraph =
+    "杰克罗伯茨上尉一直想报效祖国，大学期间他是所在工程专业唯一获任命为少尉的学生。";
+  // 左上角有缺口，第二行仍应与第一行共用左缘。容器能放三行，正文两行即可排完。
+  const distance = make_distance(510, 90, (x, y) =>
+    Math.max(0, Math.min(x + 1 - (y < 45 ? 22 : 0), y + 1, 510 - x, 90 - y)),
+  );
+  const options = { kind: "unframed", fontSize: 20 } as const;
+  const centered = plan("horizontal-tb", paragraph, 510, 90, distance, options)!;
+  const left = plan("horizontal-tb", paragraph, 510, 90, distance, { ...options, align: "start" })!;
+
+  const start = left.lines[0]!.slot.inlineLow;
+  expect(left.lines.map((line) => line.inlineStart)).toEqual([start, start]);
+  expect(texts(left)[0]!.length).toBeGreaterThan(texts(centered)[0]!.length);
+  expect(centered.lines[0]!.inlineStart).toBeGreaterThan(start);
 });

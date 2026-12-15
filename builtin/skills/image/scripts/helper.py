@@ -65,7 +65,8 @@ QA_CHECKER_SIZE = 16  # 透明图预览棋盘格单格边长（像素）。
 INSPECT_NORM_SCALE = 1000  # 刻度定位参考图与手工多边形共用的归一化坐标上限。
 INSPECT_GRID_MAJOR = 100  # 刻度参考图主网格间距（归一化单位）。
 INSPECT_GRID_MINOR = 50  # 刻度参考图辅助网格间距（归一化单位）。
-EDIT_RING_RADIUS = 6  # 手工编辑消字时采样外环背景的半径（像素）。
+STROKE_CLOSE_RADIUS = 1  # 只闭合纯色底笔画内的像素级缺口，保留字间空隙。
+EDIT_RING_RADIUS = 6  # 采样无框笔画或手工选区外环背景的半径（像素）。
 _MASK_PNG_PARAMS = (
     cv2.IMWRITE_PNG_COMPRESSION,
     1,
@@ -289,47 +290,35 @@ def read_recognition_text(future):
     return text.strip()
 
 
-def box_metrics(box):
-    """返回 OCR 框的轴对齐范围和按倾角区分的横、竖边长。"""
+VERTICAL_RATIO = 1.5  # 高度明显大于宽度才按竖排计票。
+
+
+def _box_size(box):
+    """按边的倾角区分横纵，避免倾斜长行的外接框虚增字高。"""
     points = np.asarray(box, np.float32)
-    xs, ys = points[:, 0], points[:, 1]
-    e0, e1 = points[1] - points[0], points[3] - points[0]
-    len0, len1 = float(np.linalg.norm(e0)), float(np.linalg.norm(e1))
-    # 按 x 排序的首边可能落在竖边，方向由边的倾角决定。
-    width, height = (
-        (len0, len1) if abs(float(e0[0])) >= abs(float(e0[1])) else (len1, len0)
-    )
+    a, b = points[1] - points[0], points[3] - points[0]
+    if abs(a[0]) < abs(a[1]):
+        a, b = b, a
+    return float(np.linalg.norm(a)), float(np.linalg.norm(b))
+
+
+def _core_edges(points):
+    """取文字核两组对边的平均向量，减小顶点取整对倾角的影响。"""
     return (
-        float(xs.min()),
-        float(ys.min()),
-        float(xs.max()),
-        float(ys.max()),
-        width,
-        height,
+        ((points[1] - points[0]) + (points[2] - points[3])) * 0.5,
+        ((points[3] - points[0]) + (points[2] - points[1])) * 0.5,
     )
 
 
-def interval_gap(a0, a1, b0, b1):
-    """返回两个闭区间之间的非负间距，重叠时为 0。"""
-    return max(0.0, max(a0, b0) - min(a1, b1))
-
-
-def interval_overlap(a0, a1, b0, b1):
-    """返回两个闭区间的重叠长度，分离时为 0。"""
-    return max(0.0, min(a1, b1) - max(a0, b0))
-
-
-def text_angle(box):
-    """返回 OCR 框长轴在 [0, 180) 内的无向倾角。"""
-    points = np.asarray(box, np.float32)
-    e0, e1 = points[1] - points[0], points[3] - points[0]
-    edge = e0 if np.linalg.norm(e0) >= np.linalg.norm(e1) else e1
-    return math.degrees(math.atan2(float(edge[1]), float(edge[0]))) % 180
+def _overlap_ratio(a0, a1, b0, b1):
+    """以较短区间为基准，允许长行与短行归入同一段。"""
+    overlap = min(a1, b1) - max(a0, b0)
+    return max(0.0, overlap) / max(1.0, min(a1 - a0, b1 - b0))
 
 
 ANGLE_MIN_ASPECT = 2.0  # 参与估角的最小长宽比，过滤单字与近正方形短框噪声。
 ANGLE_MIN_LONG = 20.0  # 参与估角的最小长边像素。
-ANGLE_AUTO_MAX = 45.0  # 自动估角上限，与 box_metrics 的横竖分界一致。
+ANGLE_AUTO_MAX = 45.0  # 自动估角上限，与 `_box_size` 的横竖分界一致。
 ANGLE_DEADZONE = 7.5  # 小于该倾角归零，避免扫图与手写微斜扰动普通正立气泡。
 ANGLE_MAX_WMAD = 5.0  # 多行加权平均绝对偏差上限，拦截 3D 透视发散与弧形艺术字。
 ANGLE_ALIGN_TOLERANCE = 8.0  # 判定与共识角一致的单行最大偏差。
@@ -341,10 +330,7 @@ def estimate_text_angle(records, direction):
     angles = []  # 有效细长框相对正立方向的顺时针偏角（度）。
     weights = []  # 各有效框长边像素，作为加权平均与一致占比权重。
     for record in records:
-        points = np.asarray(record.get("coreBox", record["box"]), np.float64)
-        # 取平行对边平均向量，削弱整像素取整抖动。
-        e_top = 0.5 * ((points[1] - points[0]) + (points[2] - points[3]))
-        e_left = 0.5 * ((points[3] - points[0]) + (points[2] - points[1]))
+        e_top, e_left = _core_edges(np.asarray(record["coreBox"], np.float64))
         len0, len1 = float(np.linalg.norm(e_top)), float(np.linalg.norm(e_left))
         long_vec, long_len, short_len = (
             (e_top, len0, len1) if len0 >= len1 else (e_left, len1, len0)
@@ -383,99 +369,164 @@ def estimate_text_angle(records, direction):
     return round(mean, 1)
 
 
-OVERLAP_MERGE_RATIO = 0.25  # 重叠面积占较小框达该比例时视为同组手绘字或附着注音。
-PANEL_BORDER_DARK_MAX, PANEL_BORDER_COVERAGE = (
-    80,
-    0.85,
-)  # 贯通分镜黑框线的亮度与覆盖率门槛。
+OVERLAP_MERGE_RATIO = 0.25  # 手绘字或注音覆盖较小文字核的最低比例。
+UNFRAMED_MAX_SHORT_RATIO = 1.55  # 相邻行最大字高比，区分标题与正文。
+UNFRAMED_MAX_TILT = math.radians(15)  # 同组阅读轴允许的最大夹角。
+UNFRAMED_SAME_LINE_GAP = 1.0  # 同行片段最大间距，以较大框的短边为单位。
+UNFRAMED_STACKED_GAP = 1.75  # 同段横排行距上限。
+UNFRAMED_VERTICAL_GAP = 2.0  # 同段竖排列距上限。
+LINE_OVERLAP = 0.5  # 同行片段或相邻竖列的最低纵向重叠比。
+ROW_OVERLAP = 0.3  # 相邻横排行的最低横向重叠比。
+DIVIDER_BG_RING_RADIUS = 4  # 文字框外环的采样半径（像素）。
+DIVIDER_DARK_DELTA = 40  # 分隔线相对局部底色的最小灰度差。
+DIVIDER_DARK_MAX = 155  # 排除浅灰画稿和白描边。
+DIVIDER_COVERAGE = 0.80  # 暗线须贯穿大部分重叠区。
+DIVIDER_MIN_SPAN = 12  # 检测分隔线所需的重叠长度（像素）。
+DIVIDER_INSET = 1  # 间隙两侧避开字缘的像素数。
+DIVIDER_MIN_GAP = 2  # 内缩后至少保留两条采样线。
+ALIGN_BAND_OVERLAP = 0.3  # 横排碎片合为一行的最低纵向重叠比。
+ALIGN_MIN_HEIGHT = 4  # 极小文字的行高与左缘容差下限（像素）。
+ALIGN_WIDTH_SPAN_RATIO = 2.5  # 长短行宽差下限，以中位行高为单位。
+ALIGN_LEFT_MAX_RATIO = 0.8  # 左缘偏差上限。
+ALIGN_CENTER_MIN_RATIO = 1.2  # 中心偏差下限，避免把居中短句判作左对齐。
+ALIGN_CENTER_TO_LEFT_RATIO = 2.2  # 中心偏差至少为左缘偏差的倍数。
 
 
-def _separated_by_panel_border(gray, ma, mb):
-    """检查两框间隙带是否存在贯通重叠区的深色分镜框线。"""
-    h, w = gray.shape
-    lx0, ly0, lx1, ly1, _, _ = ma
-    rx0, ry0, rx1, ry1, _, _ = mb
-    # 水平间隙：拦截竖排对白与页边广告跨黑框线粘连。
-    hx0, hx1 = max(0, int(min(lx1, rx1))), min(w, int(max(lx0, rx0)))
-    hy0, hy1 = max(0, int(max(ly0, ry0))), min(h, int(min(ly1, ry1)))
-    if hx1 - hx0 >= 2 and hy1 - hy0 >= 12:
-        strip = gray[hy0:hy1, hx0:hx1]
-        if (
-            float(np.mean(strip < PANEL_BORDER_DARK_MAX, axis=0).max())
-            >= PANEL_BORDER_COVERAGE
-        ):
-            return True
-    # 垂直间隙：拦截上下分镜跨黑框线粘连。
-    vx0, vx1 = max(0, int(max(lx0, rx0))), min(w, int(min(lx1, rx1)))
-    vy0, vy1 = max(0, int(min(ly1, ry1))), min(h, int(max(ly0, ry0)))
-    if vy1 - vy0 >= 2 and vx1 - vx0 >= 12:
-        strip = gray[vy0:vy1, vx0:vx1]
-        if (
-            float(np.mean(strip < PANEL_BORDER_DARK_MAX, axis=1).max())
-            >= PANEL_BORDER_COVERAGE
-        ):
-            return True
-    return False
+@dataclass(slots=True)
+class _UnframedLine:
+    """每个无框片段只测量一次，供同页两两比较。"""
+
+    core: np.ndarray  # 文字核用于测距，外扩框只提供字号尺度和背景。
+    area: float
+    short: float
+    long: float
+    vertical: bool
+    tilt: float  # 相对横轴或竖轴的顺时针偏角（弧度）。
+    background: float  # 外环灰度中位数。
 
 
-def adjacent_text(left, right, gray=None):
-    """按分镜框线、重叠、方向、投影、间距与短边尺度判断两个无框文字框是否同组。"""
-    ma = box_metrics(left["box"])
-    mb = box_metrics(right["box"])
-    lx0, ly0, lx1, ly1, lw, lh = ma
-    rx0, ry0, rx1, ry1, rw, rh = mb
-    if gray is not None and _separated_by_panel_border(gray, ma, mb):
-        return False
+def _measure_line(gray, record):
+    """估计阅读轴与局部底色，避免把深色背景本身当成分隔线。"""
+    box = np.asarray(record["box"], np.int32)
+    x, y, w, h = cv2.boundingRect(box)
+    pad = DIVIDER_BG_RING_RADIUS
+    left, top = max(0, x - pad), max(0, y - pad)
+    crop = gray[top : y + h + pad, left : x + w + pad]
+    mask = np.zeros(crop.shape, np.uint8)
+    cv2.fillConvexPoly(mask, box - [left, top], 255)
+    ring = cv2.dilate(mask, fill.ellipse(pad)) > mask
+    background = np.median(crop[ring] if ring.any() else crop)
 
-    # 显著重叠的手绘无框字直接归组，避免同一句大字被短边尺度差拆碎。
-    ov_x = interval_overlap(lx0, lx1, rx0, rx1)
-    ov_y = interval_overlap(ly0, ly1, ry0, ry1)
-    if ov_x > 0 and ov_y > 0:
-        min_area = max(1.0, min((lx1 - lx0) * (ly1 - ly0), (rx1 - rx0) * (ry1 - ry0)))
-        if (ov_x * ov_y) / min_area >= OVERLAP_MERGE_RATIO:
-            return True
-
-    left_vertical, right_vertical = lh > lw * 1.5, rh > rw * 1.5
-    angle = abs(text_angle(left["box"]) - text_angle(right["box"]))
-    if left_vertical != right_vertical or min(angle, 180 - angle) > 15:
-        return False
-    short_left, short_right = min(lw, lh), min(rw, rh)
-    if max(short_left, short_right) > max(1.0, min(short_left, short_right)) * 2:
-        return False
-    if left_vertical:
-        along = interval_overlap(ly0, ly1, ry0, ry1) / max(
-            1.0, min(ly1 - ly0, ry1 - ry0)
-        )
-        return along >= 0.5 and interval_gap(lx0, lx1, rx0, rx1) <= max(lw, rw) * 1.5
-    same_line = (
-        interval_overlap(ly0, ly1, ry0, ry1) / max(1.0, min(ly1 - ly0, ry1 - ry0))
-        >= 0.5
-        and interval_gap(lx0, lx1, rx0, rx1) <= max(lh, rh) * 1.5
+    width, height = _box_size(box)
+    vertical = height > width * VERTICAL_RATIO
+    core = np.asarray(record["coreBox"], np.float32)
+    horizontal, upright = _core_edges(core)
+    if abs(horizontal[0]) < abs(horizontal[1]):
+        horizontal, upright = upright, horizontal
+    dx, dy = upright if vertical else horizontal
+    tilt = math.atan2(-dx, dy) if vertical else math.atan2(dy, dx)
+    return _UnframedLine(
+        core,
+        max(1, cv2.contourArea(core)),
+        min(width, height),
+        max(width, height),
+        vertical,
+        math.remainder(tilt, math.pi),
+        float(background),
     )
-    stacked = (
-        interval_overlap(lx0, lx1, rx0, rx1) / max(1.0, min(lx1 - lx0, rx1 - rx0))
-        >= 0.3
-        and interval_gap(ly0, ly1, ry0, ry1) <= max(lh, rh) * 1.2
+
+
+def _rotate_bounds(points, rad):
+    """将文字核投影到旋正坐标系，返回左右和上下边界。"""
+    x, y = points.T
+    if rad:
+        c, s = math.cos(rad), math.sin(rad)
+        x, y = c * x - s * y, s * x + c * y
+    return float(x.min()), float(y.min()), float(x.max()), float(y.max())
+
+
+def _separated_by_divider(gray, rad, a, b, background):
+    """只在相邻文字核的间隙内查找贯通暗线。"""
+    ax, ay, ar, ab = a
+    bx, by, br, bb = b
+    x, right = max(ax, bx), min(ar, br)
+    y, bottom = max(ay, by), min(ab, bb)
+    if right < x:  # 左右相邻，沿列检查竖线。
+        x, right = right + DIVIDER_INSET, x - DIVIDER_INSET
+        axis, gap, span = 0, right - x, bottom - y
+    else:  # 上下相邻，沿行检查横线。
+        y, bottom = bottom + DIVIDER_INSET, y - DIVIDER_INSET
+        axis, gap, span = 1, bottom - y, right - x
+    if gap < DIVIDER_MIN_GAP or span < DIVIDER_MIN_SPAN:
+        return False
+
+    # 间隙坐标已旋正。即使倾角很小，远离原点的采样位置也必须逆变换回原图。
+    c, s = math.cos(rad), math.sin(rad)
+    inverse = np.array([[c, s, c * x + s * y], [-s, c, -s * x + c * y]], np.float32)
+    strip = cv2.warpAffine(
+        gray,
+        inverse,
+        (int(right - x), int(bottom - y)),
+        flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP,
+        borderMode=cv2.BORDER_REPLICATE,
     )
-    return same_line or stacked
+    threshold = min(DIVIDER_DARK_MAX, background - DIVIDER_DARK_DELTA)
+    return np.mean(strip < threshold, axis=axis).max() >= DIVIDER_COVERAGE
 
 
-def group_unframed(records, image=None):
-    """用并查集合并相邻无框文字，并用画面灰度拦截跨分镜框线粘连。"""
-    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY) if image is not None else None
+def _adjacent_text(a, b, gray):
+    """先合并重叠手绘字和注音，再按共同阅读轴判断相邻行。"""
+    overlap, _ = cv2.intersectConvexConvex(a.core, b.core)
+    if overlap >= min(a.area, b.area) * OVERLAP_MERGE_RATIO:
+        return True
+    scale = max(a.short, b.short)
+    if (
+        a.vertical != b.vertical
+        or scale > min(a.short, b.short) * UNFRAMED_MAX_SHORT_RATIO
+    ):
+        return False
+    # 阅读轴无正反，按长边加权减少短框角度噪声。
+    delta = math.remainder(b.tilt - a.tilt, math.pi)
+    if abs(delta) > UNFRAMED_MAX_TILT:
+        return False
+    rad = -(a.tilt + delta * b.long / (a.long + b.long))
+    left = _rotate_bounds(a.core, rad)
+    right = _rotate_bounds(b.core, rad)
+    ax, ay, ar, ab = left
+    bx, by, br, bb = right
+    gap = UNFRAMED_VERTICAL_GAP if a.vertical else UNFRAMED_SAME_LINE_GAP
+    adjacent = (
+        max(ax, bx) - min(ar, br) <= scale * gap
+        and _overlap_ratio(ay, ab, by, bb) >= LINE_OVERLAP
+    ) or (
+        not a.vertical
+        and max(ay, by) - min(ab, bb) <= scale * UNFRAMED_STACKED_GAP
+        and _overlap_ratio(ax, ar, bx, br) >= ROW_OVERLAP
+    )
+    return adjacent and not _separated_by_divider(
+        gray, rad, left, right, max(a.background, b.background)
+    )
+
+
+def group_unframed(records, image):
+    """用并查集合并相邻文字，保留各组首次出现的顺序。"""
+    if len(records) < 2:
+        return [records] if records else []
+    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+    lines = [_measure_line(gray, record) for record in records]
     parent = list(range(len(records)))
 
     def find(index):
-        """路径压缩查找并查集根节点。"""
+        """沿父节点回溯并压缩路径。"""
         while parent[index] != index:
             parent[index] = parent[parent[index]]
             index = parent[index]
         return index
 
-    for left in range(len(records)):
-        for right in range(left + 1, len(records)):
+    for left, line in enumerate(lines):
+        for right in range(left + 1, len(lines)):
             a, b = find(left), find(right)
-            if a != b and adjacent_text(records[left], records[right], gray):
+            if a != b and _adjacent_text(line, lines[right], gray):
                 parent[b] = a
     groups = {}
     for index, record in enumerate(records):
@@ -487,8 +538,8 @@ def text_direction(records):
     """横竖排票数相同时沿用漫画竖排顺序。"""
     vertical = 0
     for record in records:
-        *_, width, height = box_metrics(record["box"])
-        vertical += height > width * 1.5
+        width, height = _box_size(record["box"])
+        vertical += height > width * VERTICAL_RATIO
     return "vertical-rl" if vertical * 2 >= len(records) else "horizontal-tb"
 
 
@@ -524,61 +575,64 @@ def join_text_fragments(fragments):
     return result
 
 
-def ordered_text(records, direction, angle=0.0):
-    """先按旋正后的 y 区间分带，再在带内按阅读方向排序，避免斜排或多段文字交错洗牌。"""
-    if len(records) <= 1:
-        return join_text_fragments(record["text"] for record in records)
-
-    rad = math.radians(-angle)
-    cos_a, sin_a = math.cos(rad), math.sin(rad)
-
-    def core_bounds(record):
-        """返回文字行核心框在旋正坐标系中的轴对齐范围。"""
-        pts = np.asarray(record.get("coreBox", record["box"]), np.float64)
-        if angle:
-            xs = cos_a * pts[:, 0] - sin_a * pts[:, 1]
-            ys = sin_a * pts[:, 0] + cos_a * pts[:, 1]
-        else:
-            xs, ys = pts[:, 0], pts[:, 1]
-        return (
-            float(xs.min()),
-            float(ys.min()),
-            float(xs.max()),
-            float(ys.max()),
-        )
-
-    # 按 coreBox 的 y 区间自上而下归并自然段落/行带，避免上下两段按 x 交错拼接。
-    indexed = sorted(
-        [(core_bounds(record), record) for record in records],
-        key=lambda item: item[0][1],
+def _left_aligned(rows):
+    """只在行长差异明显、左缘比中心更齐时采用左对齐。"""
+    left, top, right, bottom = np.asarray(rows).T
+    height = max(ALIGN_MIN_HEIGHT, np.median(bottom - top))
+    if np.ptp(right - left) < height * ALIGN_WIDTH_SPAN_RATIO:
+        return False
+    center = (left + right) / 2
+    left_error = np.max(np.abs(left - np.median(left)))
+    center_error = np.max(np.abs(center - np.median(center)))
+    return left_error <= max(
+        ALIGN_MIN_HEIGHT, height * ALIGN_LEFT_MAX_RATIO
+    ) and center_error >= max(
+        left_error * ALIGN_CENTER_TO_LEFT_RATIO, height * ALIGN_CENTER_MIN_RATIO
     )
-    bands = []
-    for bounds, record in indexed:
-        _, y0, _, y1 = bounds
-        if not bands:
-            bands.append([y0, y1, [(bounds, record)]])
-            continue
-        band_y0, band_y1, members = bands[-1]
-        overlap = interval_overlap(band_y0, band_y1, y0, y1)
-        min_h = max(1.0, min(band_y1 - band_y0, y1 - y0))
-        same_band = (
-            overlap > 0 if direction == "vertical-rl" else overlap / min_h >= 0.3
-        )
-        if same_band:
-            bands[-1][1] = max(band_y1, y1)
-            members.append((bounds, record))
-        else:
-            bands.append([y0, y1, [(bounds, record)]])
 
-    ordered = []
-    for _, _, members in bands:
-        if direction == "vertical-rl":
-            members.sort(key=lambda item: (-item[0][0], item[0][1]))
-        else:
-            members.sort(key=lambda item: (item[0][0], item[0][1]))
-        ordered.extend(record for _, record in members)
-    records[:] = ordered
-    return join_text_fragments(record["text"] for record in records)
+
+def _text_layout(lines):
+    """按旋正后的行带原地排列 OCR 片段，用同一组行带判断横排左对齐。"""
+    direction = text_direction(lines)
+    angle = estimate_text_angle(lines, direction)
+    layout = {"direction": direction}
+    if angle:
+        layout["angle"] = angle
+    if len(lines) < 2:
+        return layout
+
+    vertical = direction == "vertical-rl"
+    rad = math.radians(-angle)
+    indexed = [
+        (_rotate_bounds(np.asarray(line["coreBox"], np.float64), rad), line)
+        for line in lines
+    ]
+    indexed.sort(key=lambda item: item[0][1])
+    bands = []
+    for bounds, line in indexed:
+        x, y, right, bottom = bounds
+        if bands:
+            (x0, y0, x1, y1), members = bands[-1]
+            overlap = _overlap_ratio(y0, y1, y, bottom)
+            same_band = overlap > 0 if vertical else overlap >= ALIGN_BAND_OVERLAP
+            if same_band:
+                bands[-1] = ((min(x0, x), y0, max(x1, right), max(y1, bottom)), members)
+                members.append((bounds, line))
+                continue
+        bands.append((bounds, [(bounds, line)]))
+
+    # 竖排由右向左读，横排由左向右读。同一带内的碎片不参与行间对齐判断。
+    order = -1 if vertical else 1
+    for _, members in bands:
+        members.sort(key=lambda item: (order * item[0][0], item[0][1]))
+    lines[:] = [line for _, members in bands for _, line in members]
+    if (
+        not vertical
+        and len(bands) > 1
+        and _left_aligned([bounds for bounds, _ in bands])
+    ):
+        layout["align"] = "start"
+    return layout
 
 
 def owner_for_text(record, occupied):
@@ -604,17 +658,22 @@ def owner_for_text(record, occupied):
     return owner if count >= pixels * 0.5 else None
 
 
+def _layout_fields(region):
+    """扫描、封包和绘字共用原稿版式，试排字号由写回任务单独决定。"""
+    return {
+        key: region[key] for key in ("direction", "angle", "align") if key in region
+    }
+
+
 def _text_candidate(region_id, group, kind, lines):
     """扫描和纠错共用区域原文与 OCR 框的组织方式。"""
-    direction = text_direction(lines)
-    angle = estimate_text_angle(lines, direction)
-    message = ordered_text(lines, direction, angle)
-    candidate = {
+    layout = _text_layout(lines)
+    return {
         "regionId": region_id,
         "group": group,
         "kind": kind,
-        "direction": direction,
-        "message": message,
+        **layout,
+        "message": join_text_fragments(line["text"] for line in lines),
         "lines": [
             {
                 "textBoxId": line["textBoxId"],
@@ -625,9 +684,6 @@ def _text_candidate(region_id, group, kind, lines):
             for line in lines
         ],
     }
-    if angle:
-        candidate["angle"] = angle
-    return candidate
 
 
 def _keep_major_mask(mask, *, min_pixels=64):
@@ -770,7 +826,7 @@ def scan_page(spec, root, channel):
             groups.append(("bubble", members, (bx, by), cleaned_bubble))
     outside = [record for record in recognized if record["owner"] is None]
     for members in group_unframed(outside, image):
-        sizes = [min(box_metrics(record["coreBox"])[4:]) for record in members]
+        sizes = [min(_box_size(record["coreBox"])) for record in members]
         padding = max(4, round(float(np.median(sizes)) * UNFRAMED_PADDING_RATIO))
         boxes = [np.asarray(record["box"], np.int32) for record in members]
         xs = np.concatenate([pts[:, 0] for pts in boxes])
@@ -1079,12 +1135,47 @@ def _plan_group(ctx, candidates, available):
     if not blocks:
         return [], None
 
-    mode, target, opaque_only = fill.analyze_background(image, selection, occupied)
-    opaque = image[:, :, 3] == 255 if opaque_only else None
     bubbles = ctx.bubbles[window]
-    semi_solid = mode == "solid" and ctx.matte_bg is not None and not opaque_only
+
+    def segment(candidate):
+        """气泡只分割越界笔画，无框保留完整笔画。"""
+        boxes = np.asarray(
+            [line["box"] for line in candidate["lines"]], np.int32
+        ) - np.asarray(origin, np.int32)
+        strokes = repair.text_mask(
+            ctx.inference[window],
+            boxes,
+            lambda tensor: forward(ctx.channel, "text_mask", tensor)[0],
+            bubbles=bubbles if bubble else None,
+        )
+        return boxes, strokes
+
+    def protected(index):
+        """消字和底色采样都要避开气泡与其他区域的文字核。"""
+        return bubbles | ((owners != 0) & (owners != index))
+
+    # 只有气泡会拆成子格。无框组先分割唯一的区域，排除溢出 OCR 框的粗字笔画。
+    if not bubble:
+        _, strokes = segment(candidates[0])
+        foreign = protected(candidates[0]["index"])
+        strokes[foreign] = 0
+        occupied = occupied | strokes  # 保留整页占位图供邻组使用。
+        ring = cv2.dilate(strokes, fill.ellipse(EDIT_RING_RADIUS))
+        ring[foreign] = 0
+        selection |= ring  # 粗字占满原选区时，外环仍能提供底色。
+
+    mode, target, opaque_only = fill.analyze_background(image, selection, occupied)
+    if not bubble and mode == "solid":
+        # 填色会保留掩码内的针孔，边缘混合还会放大残点。闭合后重新扣除邻区。
+        strokes = cv2.morphologyEx(
+            strokes, cv2.MORPH_CLOSE, fill.ellipse(STROKE_CLOSE_RADIUS)
+        )
+        strokes[foreign] = 0
+    opaque = image[:, :, 3] == 255 if opaque_only else None
     plan = _GroupRepair(
-        window, target, prefill=bubble and mode == "solid" and not semi_solid
+        window,
+        target,
+        prefill=bubble and mode == "solid" and (ctx.matte_bg is None or opaque_only),
     )
     entries = []  # 按阅读顺序返回区域清单、原文和裁好的排版区。
 
@@ -1108,15 +1199,13 @@ def _plan_group(ctx, candidates, available):
         if not np.any(local):
             raise ValueError(f"No writable text pixels in {rid}")
         bx, by, bw, bh = cv2.boundingRect(area)
-        angle = candidate.get("angle")
         region = {
             "regionId": rid,
             "kind": candidate["kind"],
-            "direction": candidate["direction"],
+            **_layout_fields(candidate),
             "textColor": text_color(area, lines),
             "box": [left + bx, top + by, bw, bh],
             "patch": None,
-            **({"angle": angle} if angle else {}),
         }
         record = {
             "pageId": ctx.page_id,
@@ -1134,18 +1223,11 @@ def _plan_group(ctx, candidates, available):
                 continue
             area[~opaque] = 0  # 保留实底图像的半透明边缘。
 
-        boxes = np.asarray([line["box"] for line in lines], np.int32) - np.asarray(
-            origin, np.int32
-        )
-        # 无框笔画可超出排版区，气泡只补擦泡外部分。两者都要避开其他区域的文字核。
-        strokes = repair.text_mask(
-            ctx.inference[window],
-            boxes,
-            lambda tensor: forward(ctx.channel, "text_mask", tensor)[0],
-            bubbles=bubbles if bubble else None,
-        )
+        if bubble:
+            boxes, strokes = segment(candidate)
+            if strokes is not None:
+                strokes[protected(index)] = 0
         if strokes is not None:
-            strokes[bubbles | ((owners != 0) & (owners != index))] = 0
             if opaque_only:
                 strokes[~opaque] = 0
             if not strokes.any():
@@ -1161,26 +1243,23 @@ def _plan_group(ctx, candidates, available):
             if block.any():
                 plan.add(region, lama=block)
         elif strokes is not None:
-            if semi_solid:
-                plan.add(region, filled=strokes)  # 直接填原始 BGRA，避免衬底影响颜色。
+            if mode == "solid":
+                plan.add(region, filled=strokes)  # 只填笔画，保留周围画稿。
             else:
                 plan.add(region, lama=strokes)
 
     if bubble and len(blocks) == len(candidates) > 1:
         # 整泡复用子格的物理补丁与排版区，只补充合并后的文字和版式。
         lines = [line for candidate in candidates for line in candidate["lines"]]
-        direction = text_direction(lines)
-        angle = estimate_text_angle(lines, direction)
         group_id = candidates[0]["group"]
         whole = {
             "regionId": group_id,
             "kind": "bubble",
-            "direction": direction,
+            **_text_layout(lines),
             "textColor": text_color(selection, lines),
             "box": _box_union([region["box"] for region, _, _ in entries]),
             "patch": None,
             "parts": [region["regionId"] for region, _, _ in entries],
-            **({"angle": angle} if angle else {}),
         }
         record = {
             "pageId": ctx.page_id,
@@ -1531,18 +1610,26 @@ def _prepare_page(page, selected, *, root, output, args, target, previous, chann
         for region, record in entries:
             page["regions"].append(region)
             page_records.append(record)
-    # 气泡与文字核先保留归属，再按扫描顺序在无框区域凸包内补回行间空白。
+    # 气泡与文字核先保留归属，再按扫描顺序补回无框行间空白；左对齐段落保留外接矩形防凸包切角。
     for region, layout in unframed_layouts:
         x, y, w, h = region["box"]
         crop = np.s_[y : y + h, x : x + w]
         claimed = writing[crop]
-        points = cv2.findNonZero(layout)
-        if points is not None and len(points) >= 3:
-            hull = np.zeros_like(layout)
-            cv2.fillConvexPoly(hull, cv2.convexHull(points), 255)
-            expand = hull > 0
-            layout[expand & ~claimed & (layout_occupied[crop] == 0)] = 255
-            claimed[expand] = True  # 本区仅占用凸包内空白，避免斜框外扩波及周边。
+        # 排版区已按非空掩码裁紧。正立左对齐段落可直接使用整个矩形。
+        available = ~claimed & (layout_occupied[crop] == 0)
+        left_aligned = region.get("align") == "start"
+        if not left_aligned or region.get("angle"):
+            points = cv2.findNonZero(layout)
+            polygon = (
+                np.rint(cv2.boxPoints(cv2.minAreaRect(points))).astype(np.int32)
+                if left_aligned
+                else cv2.convexHull(points)
+            )
+            envelope = np.zeros_like(layout)
+            cv2.fillConvexPoly(envelope, polygon, 1)
+            available &= envelope > 0
+        layout[available] = 255
+        claimed[available] = True
         save(
             _layout_area_path(output, page_id, region["regionId"]),
             layout,
@@ -1756,7 +1843,7 @@ def _text_gap_candidates(part, supports, members, direction):
         return []
     area = int(np.count_nonzero(part))
     min_area = area * PARTITION_RULES["min_area_ratio"]
-    shorts = [min(box_metrics(member["coreBox"])[4:]) for _, member in active]
+    shorts = [min(_box_size(member["coreBox"])) for _, member in active]
     gap_min = max(8.0, float(np.median(shorts)) * PARTITION_RULES["text_gap_ratio"])
     yy, xx = np.indices(part.shape)
     # 竖排仅查上下段沟壑（axis=0），横排仅查左右段沟壑（axis=1），绝不沿列/行间距劈碎单泡。
@@ -1912,17 +1999,15 @@ def _write_text_layout(root, job, maximum_bytes):
             crop[top - y : top - y + height, left - x : left - x + width] |= (
                 _read_packaged_area(root, page["pageId"], regions[part_id])
             )
-        angle = region.get("angle")
         output.append(
-            dict(
-                target,
-                kind=region["kind"],
-                size=[w, h],
-                direction=region["direction"],
-                textColor=region["textColor"],
-                distance=_distance_field(crop),
-                **({"angle": angle} if angle else {}),
-            )
+            {
+                **target,
+                **_layout_fields(region),
+                "kind": region["kind"],
+                "size": [w, h],
+                "textColor": region["textColor"],
+                "distance": _distance_field(crop),
+            }
         )
     Path(job["output"]).write_text(
         json.dumps(output, ensure_ascii=False, allow_nan=False),
@@ -2493,8 +2578,16 @@ def edit_regions(args, channel):
     return {"created": created_ids, "updated": updated_ids}
 
 
+# 绘制顺序、BGR 颜色、线宽与字号。失败标记最后画，避免被保留原图的细框盖住。
+QA_MARK_STYLES = {
+    "original": (0, (235, 200, 0), 1, 0.42),  # 青色
+    "warning": (1, (0, 220, 255), 3, 0.52),  # 黄色
+    "error": (2, (0, 0, 230), 3, 0.52),  # 红色
+}
+
+
 def _qa_preview(original, translated, qa):
-    """等比例并排原图与译图，仅在译图标记异常区域。"""
+    """左侧保留原图，右侧只标出仍显示原图的区域。"""
     height, width = original.shape[:2]
     unchanged = translated is original
     if original.shape[2] == 4:
@@ -2509,15 +2602,25 @@ def _qa_preview(original, translated, qa):
             translated = cv2.resize(translated, size, interpolation=cv2.INTER_AREA)
     if unchanged:
         translated = original.copy() if qa["marks"] else original
-    for mark in qa["marks"]:
-        color = (0, 220, 255) if mark["warning"] else (0, 0, 230)
+    marks = sorted(qa["marks"], key=lambda m: QA_MARK_STYLES[m["level"]][0])
+    for mark in marks:
+        _, color, thickness, font_scale = QA_MARK_STYLES[mark["level"]]
         x, y, w, h = mark["box"]
+        start = (round(x * scale), round(y * scale))
         end = (round((x + w - 1) * scale), round((y + h - 1) * scale))
-        cv2.rectangle(
-            translated, (round(x * scale), round(y * scale)), end, color, 3, cv2.LINE_AA
+        cv2.rectangle(translated, start, end, color, thickness, cv2.LINE_AA)
+        # 重分格编号含哈希，按实际字宽避开右缘。框顶空间不足时把标签放在框内。
+        label = mark["regionId"]
+        (label_width, label_height), baseline = cv2.getTextSize(label, 0, font_scale, 1)
+        lx = max(0, min(start[0], size[0] - label_width))
+        ly = (
+            start[1] - baseline
+            if start[1] >= label_height + baseline
+            else start[1] + label_height
         )
-        origin = (round(x * scale), max(18, round(y * scale)))
-        cv2.putText(translated, mark["regionId"], origin, 0, 0.55, color, 2)
+        _draw_outlined_text(
+            translated, label, (lx, min(ly, size[1] - baseline)), font_scale, color
+        )
     return np.concatenate((original, translated), axis=1)
 
 

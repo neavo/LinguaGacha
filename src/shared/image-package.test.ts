@@ -46,15 +46,18 @@ it.each(["box", "patch"] as const)("拒绝超出页面的 %s", (kind) => {
   expect(() => read_image_book(book, records)).toThrow("Image region bounds exceed page");
 });
 
-it("可选旋转角限定在 (-180, 180] 内", () => {
+it("图片包接受带倾角的左对齐区域，拒绝越界角度和未知对齐方式", () => {
   const { book, records } = image_fixture(["page"]);
   const region = book.pages[0]!.regions[0]!;
-  region.angle = -35.8;
-  expect(read_image_book(book, records).pages[0]!.regions[0]!.angle).toBe(-35.8);
+  const layout = { direction: "horizontal-tb", angle: -35.8, align: "start" } as const;
+  Object.assign(region, layout);
+  expect(read_image_book(book, records).pages[0]!.regions[0]).toMatchObject(layout);
   region.angle = 180;
   expect(read_image_book(book, records).pages[0]!.regions[0]!.angle).toBe(180);
-  for (const invalid of [-180, 181]) {
-    region.angle = invalid;
-    expect(() => read_image_book(book, records)).toThrow("Invalid image state");
+  for (const invalid of [{ angle: -180 }, { angle: 181 }, { align: "left" }]) {
+    const page = { ...book.pages[0], regions: [{ ...region, ...invalid }] };
+    expect(() => read_image_book({ ...book, pages: [page] }, records)).toThrow(
+      "Invalid image state",
+    );
   }
 });
