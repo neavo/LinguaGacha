@@ -18,8 +18,9 @@ TAIL_ASPECT_MIN = 1.2  # 近方形框缺少可靠的阅读方向。
 BLOCK_TAIL = (0.25, 3, 18)  # 沿长边补齐句尾标点。
 BLOCK_PAD = (0.18, 4, 14)  # 覆盖粗描边。
 BLOCK_CLOSE = (0.22, 4, 16)  # 闭合行间窄缝，避免残留笔画干扰修复。
-# LaMa 以长边上限控制 CPU 耗时，按 64 对齐以免大质数因子拖慢二维 FFT。
-CONTEXT_RATIO, CONTEXT_MIN, INPUT_EDGE, STRIDE = 0.35, 64, 512, 64
+CONTEXT_RATIO, CONTEXT_MIN = 0.35, 64  # 裁窗留边占目标长边的比例与最小像素数。
+INPUT_EDGE = 768  # 限制 LaMa 裁窗长边，兼顾大块网点清晰度与 CPU 耗时。
+STRIDE = 64  # 避免大质数因子拖慢二维 FFT。
 
 
 def _scale_radius(size, spec):
@@ -126,33 +127,27 @@ def block_mask(area, boxes):
 
 
 class InvalidInpaintOutput(ValueError):
-    """模型应答无效时，自动消字可保留本组已完成的填色。"""
+    """模型应答无效时，自动消字可回退到本组填色。"""
 
 
-def inpaint(image, mask, origin, forward, *, context_mask=None, overlay=None):
-    """从原图裁取 LaMa 上下文并支持整页联合遮挡，按本组掩码顺序返回修复像素。"""
+def inpaint(image, mask, origin, forward, *, context_mask=None):
+    """从整页原图裁取 LaMa 上下文，按局部掩码的非零像素顺序返回修复结果。"""
     left, top = origin
     mx, my, w, h = cv2.boundingRect(mask)
-    x, y = left + mx, top + my
-    margin = max(CONTEXT_MIN, round(max(w, h) * CONTEXT_RATIO))  # 上下文外扩留边。
+    target = mask[my : my + h, mx : mx + w]  # 裁窗始终包含目标外接框，未必包含整组。
+    x, y = left + mx, top + my  # 目标在原图中的左上角。
+    margin = max(CONTEXT_MIN, round(max(w, h) * CONTEXT_RATIO))
     x0, y0 = max(0, x - margin), max(0, y - margin)
     x1, y1 = min(image.shape[1], x + w + margin), min(image.shape[0], y + h + margin)
     crop = image[y0:y1, x0:x1]
-    # 组范围可能超出推理窗口，掩码和同组填色只复制交集。
-    ax, ay = max(left, x0), max(top, y0)
-    bx, by = min(left + mask.shape[1], x1), min(top + mask.shape[0], y1)
-    source = np.s_[ay - top : by - top, ax - left : bx - left]
-    window = np.s_[ay - y0 : by - y0, ax - x0 : bx - x0]
     ch, cw = crop.shape[:2]
-    target_mask = np.zeros((ch, cw), np.uint8)
-    target_mask[window] = mask[source]
-    # 自动修复的整页遮挡已包含本组，手工编辑仅遮挡指定掩码。两者都只写回目标像素。
-    infer_mask = context_mask[y0:y1, x0:x1] if context_mask is not None else target_mask
-    if overlay is not None:
-        filled, pixels = overlay
-        crop = crop.copy()  # 整页推理图由各组共用。
-        valid = filled[source] > 0
-        crop[window][valid] = pixels[source][valid, :3]
+    dx, dy = x - x0, y - y0  # 目标在裁窗中的左上角。
+    window = np.s_[dy : dy + h, dx : dx + w]
+    if context_mask is None:  # 手工编辑只遮挡指定笔画。
+        infer_mask = np.zeros((ch, cw), np.uint8)
+        infer_mask[window] = target
+    else:
+        infer_mask = context_mask[y0:y1, x0:x1]  # 自动消字已汇总整页遮挡。
     tensor, (sh, sw) = _model_input(crop, infer_mask, INPUT_EDGE, STRIDE)
     try:
         output = forward(tensor)
@@ -162,4 +157,5 @@ def inpaint(image, mask, origin, forward, *, context_mask=None, overlay=None):
         raise InvalidInpaintOutput("Invalid inpaint output")
     restored = output[0].transpose(1, 2, 0)[:sh, :sw, ::-1]
     restored = cv2.resize(restored, (cw, ch), interpolation=cv2.INTER_LINEAR)
-    return (restored[target_mask > 0] * 255).clip(0, 255).round().astype(np.uint8)
+    pixels = restored[window][target > 0]  # 邻字只参与遮挡，不随本组写回。
+    return (pixels * 255).clip(0, 255).round().astype(np.uint8)
