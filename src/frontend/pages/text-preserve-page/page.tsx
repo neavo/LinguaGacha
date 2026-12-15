@@ -1,5 +1,6 @@
 import type { JSX } from "react";
 import { AppContentState } from "@frontend/widgets/app-content-state";
+import { useModalProgressToast } from "@frontend/app/feedback/use-modal-progress-toast";
 import "@frontend/pages/text-preserve-page/text-preserve-page.css";
 import { push_toast } from "@frontend/app/feedback/desktop-toast";
 import { useI18n, type LocaleKey } from "@frontend/app/locale/locale-context";
@@ -26,6 +27,9 @@ export function TextPreservePage(): JSX.Element {
   const { t } = useI18n();
 
   const page_state = useTextPreservePageState();
+  const is_initial_loading =
+    page_state.quality_status === "idle" || page_state.quality_status === "loading";
+  useModalProgressToast(is_initial_loading, t("app.feedback.loading"));
   const scope_button_label =
     page_state.table.filter_state.scope === "all"
       ? t("quality_rule_editor.filter.scope.label")
@@ -53,10 +57,7 @@ export function TextPreservePage(): JSX.Element {
     });
 
   return (
-    <div
-      className="text-preserve-page page-shell page-shell--full"
-      aria-busy={page_state.quality_status === "idle" || page_state.quality_status === "loading"}
-    >
+    <div className="text-preserve-page page-shell page-shell--full" aria-busy={is_initial_loading}>
       <SearchBar
         variant="filter"
         keyword={page_state.table.filter_state.keyword}
@@ -79,7 +80,9 @@ export function TextPreservePage(): JSX.Element {
         }}
       />
       <div className="text-preserve-page__table-host">
-        {page_state.quality_status === "ready" ? (
+        {page_state.quality_status === "error" ? (
+          <AppContentState status="error" on_retry={page_state.reload_quality_rule_snapshot} />
+        ) : (
           <FileDropZone
             label={t("app.drop.release")}
             disabled={page_state.readonly}
@@ -115,11 +118,6 @@ export function TextPreservePage(): JSX.Element {
               on_query_entry_source={page_state.query_entry_source}
             />
           </FileDropZone>
-        ) : (
-          <AppContentState
-            status={page_state.quality_status === "error" ? "error" : "loading"}
-            on_retry={page_state.reload_quality_rule_snapshot}
-          />
         )}
       </div>
       <TextPreserveCommandBar

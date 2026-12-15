@@ -2,13 +2,16 @@ import {
   type ProofreadingViewFilterState,
   create_default_proofreading_filter_selection,
 } from "@frontend/pages/proofreading-page/proofreading-filter-state";
-import { useEffect, useRef, type SetStateAction } from "react";
+import { useEffect, useEffectEvent, useRef } from "react";
 
 import type { ProofreadingLookupIntent } from "@frontend/app/navigation/types";
 
 import type { ProofreadingRefreshSignal } from "@frontend/pages/proofreading-page/proofreading-list-query-utils";
 
 type UseProofreadingPageEffectsOptions = {
+  cached_seq: number | undefined;
+  section_seq: number;
+  query_changed: boolean;
   settled_project_path: string;
   navigation_pending: boolean; // 上下文导航拥有候选窗口，保存触发的刷新待导航结束后消费
   has_initial_ui_state: boolean;
@@ -16,9 +19,9 @@ type UseProofreadingPageEffectsOptions = {
   project_path: string;
   proofreading_change_signal: ProofreadingRefreshSignal | null;
   proofreading_lookup_intent: ProofreadingLookupIntent | null;
-  clear_cache_state: () => void;
   clear_proofreading_lookup_intent: () => void;
-  clear_transient_state_for_new_project: () => void;
+  cancel_in_flight_queries: () => void;
+  reset_project_state: () => void;
   refresh_snapshot: (
     mode: ProofreadingRefreshSignal["mode"],
     options?: { reset_filters?: boolean },
@@ -27,7 +30,6 @@ type UseProofreadingPageEffectsOptions = {
     target_row_id: string | null;
     rebuild?: boolean;
   }) => Promise<void>;
-  set_cache_status: (value: SetStateAction<"idle" | "refreshing" | "ready" | "error">) => void;
   update_table_filter_state: (
     patch: Partial<ProofreadingViewFilterState>,
     options?: { persist?: boolean },
@@ -39,6 +41,9 @@ type UseProofreadingPageEffectsOptions = {
  */
 export function useProofreadingPageEffects(options: UseProofreadingPageEffectsOptions): void {
   const {
+    cached_seq,
+    section_seq,
+    query_changed,
     settled_project_path,
     navigation_pending,
     has_initial_ui_state,
@@ -46,61 +51,50 @@ export function useProofreadingPageEffects(options: UseProofreadingPageEffectsOp
     project_path,
     proofreading_change_signal,
     proofreading_lookup_intent,
-    clear_cache_state,
     clear_proofreading_lookup_intent,
-    clear_transient_state_for_new_project,
+    cancel_in_flight_queries,
+    reset_project_state,
     refresh_snapshot,
     run_list_query_change,
-    set_cache_status,
     update_table_filter_state,
   } = options;
 
   const deferred_delta = useRef(false);
-  const previous_project_loaded_ref = useRef(false);
-  const previous_project_path_ref = useRef("");
-  // 标记本轮进入页面是否来自 session 恢复，决定是否套用默认筛选。
-  const restored_ui_state_ref = useRef(has_initial_ui_state);
+  const mounted_path_ref = useRef<string | null>(null); // 区分首次挂载（含 StrictMode 重放）与同实例切工程。
   const previous_proofreading_change_seq_ref = useRef(0);
 
-  // 项目身份切换负责清空旧缓存；session 恢复时保留用户查询意图。
-  useEffect(() => {
-    const previous_project_loaded = previous_project_loaded_ref.current;
-    const previous_project_path = previous_project_path_ref.current;
+  const sync_project_lifecycle = useEffectEvent((next_path: string): void => {
+    const previous_path = mounted_path_ref.current;
+    const switched_project = previous_path !== null && previous_path !== next_path;
+    mounted_path_ref.current = next_path;
+    deferred_delta.current = false;
+    previous_proofreading_change_seq_ref.current = proofreading_change_signal?.seq ?? 0;
 
-    previous_project_loaded_ref.current = project_loaded;
-    previous_project_path_ref.current = project_path;
+    if (switched_project) reset_project_state();
+    if (!project_loaded) return;
 
-    if (!project_loaded) {
-      if (previous_project_loaded || previous_project_path !== "") {
-        clear_transient_state_for_new_project();
-        clear_cache_state();
-        set_cache_status("idle");
-      }
+    if (switched_project || cached_seq === undefined) {
+      void refresh_snapshot("full", {
+        reset_filters: switched_project || !has_initial_ui_state,
+      });
       return;
     }
 
-    if (!previous_project_loaded || previous_project_path !== project_path) {
-      deferred_delta.current = false;
-      const restored_ui_state = restored_ui_state_ref.current;
-      if (!restored_ui_state) {
-        clear_transient_state_for_new_project();
-      }
-      restored_ui_state_ref.current = false;
-      clear_cache_state();
-      set_cache_status("refreshing");
-      previous_proofreading_change_seq_ref.current =
-        proofreading_change_signal?.seq ?? previous_proofreading_change_seq_ref.current;
-      void refresh_snapshot("full", { reset_filters: !restored_ui_state });
+    if (section_seq > cached_seq) {
+      // 只保留了最后一条事件。跳号时无法排除中间有完整失效，必须重建列表。
+      const delta = section_seq === cached_seq + 1 && proofreading_change_signal?.mode === "delta";
+      void refresh_snapshot(delta ? "delta" : "full");
+    } else if (query_changed && !proofreading_lookup_intent) {
+      // 搜索防抖期间离页时，已保存的输入可能领先于缓存窗口。
+      void run_list_query_change({ target_row_id: null });
     }
-  }, [
-    clear_cache_state,
-    clear_transient_state_for_new_project,
-    project_loaded,
-    project_path,
-    proofreading_change_signal,
-    refresh_snapshot,
-    set_cache_status,
-  ]);
+  });
+
+  // 挂载与工程切换由同一生命周期驱动，清理与启动保持 StrictMode 对称。
+  useEffect(() => {
+    sync_project_lifecycle(project_loaded ? project_path : "");
+    return cancel_in_flight_queries;
+  }, [cancel_in_flight_queries, project_loaded, project_path]);
 
   // 同一项目内只按单调 change seq 消费刷新信号。
   useEffect(() => {

@@ -1,4 +1,5 @@
 import { AppContentState } from "@frontend/widgets/app-content-state";
+import { useModalProgressToast } from "@frontend/app/feedback/use-modal-progress-toast";
 import { GodotPackOrderDialog } from "@frontend/features/godot-pack-order/godot-pack-order-dialog";
 import { useEffect, useState, type JSX } from "react";
 import { AppActionDialog, AppConfirmDialog } from "@frontend/widgets/app-alert-dialog";
@@ -25,11 +26,15 @@ export function FilesPage(): JSX.Element {
   const translation_export = useTranslationExport();
   const workbench_state = useWorkbenchPageState();
   const translation_stats = useProjectTranslationStats();
+  const { cache_status, entries, apply_table_selection } = workbench_state;
+  useModalProgressToast(
+    cache_status === "idle" || cache_status === "refreshing",
+    t("app.feedback.loading"),
+  );
   const [opened_scope, set_opened_scope] = useState<string | null>(null); // 启动选择随页面卸载或范围变化结束。
   const [scroll_to_row, set_scroll_to_row] = useState<AppTableScrollTarget>(); // 供引用跳转后将目标行滚入视野
   const [handled_lookup_intent, set_handled_lookup_intent] =
     useState<typeof files_lookup_intent>(null);
-  const { cache_status, entries, apply_table_selection } = workbench_state;
   const lookup_target_exists =
     files_lookup_intent !== null &&
     cache_status === "ready" &&
@@ -72,7 +77,7 @@ export function FilesPage(): JSX.Element {
     (entry) => entry.file_type === "GENERIC" || entry.file_type === "IMAGE",
   );
   const can_start_translation =
-    workbench_state.cache_status === "ready" &&
+    cache_status === "ready" &&
     !workbench_state.readonly &&
     !batch_task.translation_action_blocked &&
     (requires_agent || workbench_state.entries.some((entry) => entry.progress.total_items > 0));
@@ -106,7 +111,12 @@ export function FilesPage(): JSX.Element {
         }}
         on_drop_issue={workbench_state.notify_add_file_drop_issue}
       >
-        {workbench_state.cache_status === "ready" ? (
+        {cache_status === "error" ? (
+          <AppContentState
+            status="error"
+            on_retry={() => void workbench_state.refresh_snapshot()}
+          />
+        ) : (
           <WorkbenchFileTable
             entries={workbench_state.entries}
             scroll_to_row={scroll_to_row}
@@ -118,11 +128,6 @@ export function FilesPage(): JSX.Element {
             on_rename={workbench_state.request_rename_file}
             on_reset={workbench_state.request_reset_file}
             on_reorder={workbench_state.request_reorder_entries}
-          />
-        ) : (
-          <AppContentState
-            status={workbench_state.cache_status === "error" ? "error" : "loading"}
-            on_retry={() => void workbench_state.refresh_snapshot()}
           />
         )}
       </FileDropZone>

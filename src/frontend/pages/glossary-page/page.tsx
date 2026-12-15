@@ -1,5 +1,6 @@
 import type { JSX } from "react";
 import { AppContentState } from "@frontend/widgets/app-content-state";
+import { useModalProgressToast } from "@frontend/app/feedback/use-modal-progress-toast";
 import "@frontend/pages/glossary-page/glossary-page.css";
 import { push_toast } from "@frontend/app/feedback/desktop-toast";
 import { useI18n, type LocaleKey } from "@frontend/app/locale/locale-context";
@@ -27,6 +28,10 @@ export function GlossaryPage(): JSX.Element {
   const { t } = useI18n();
 
   const glossary_page_state = useGlossaryPageState();
+  const is_initial_loading =
+    glossary_page_state.quality_status === "idle" ||
+    glossary_page_state.quality_status === "loading";
+  useModalProgressToast(is_initial_loading, t("app.feedback.loading"));
   const regex_state_label = glossary_page_state.table.filter_state.is_regex
     ? t("app.state.enabled")
     : t("app.state.disabled");
@@ -54,13 +59,7 @@ export function GlossaryPage(): JSX.Element {
     });
 
   return (
-    <div
-      className="glossary-page page-shell page-shell--full"
-      aria-busy={
-        glossary_page_state.quality_status === "idle" ||
-        glossary_page_state.quality_status === "loading"
-      }
-    >
+    <div className="glossary-page page-shell page-shell--full" aria-busy={is_initial_loading}>
       <SearchBar
         variant="filter"
         keyword={glossary_page_state.table.filter_state.keyword}
@@ -83,7 +82,12 @@ export function GlossaryPage(): JSX.Element {
         }}
       />
       <div className="glossary-page__table-host">
-        {glossary_page_state.quality_status === "ready" ? (
+        {glossary_page_state.quality_status === "error" ? (
+          <AppContentState
+            status="error"
+            on_retry={glossary_page_state.reload_quality_rule_snapshot}
+          />
+        ) : (
           <FileDropZone
             label={t("app.drop.release")}
             disabled={glossary_page_state.readonly}
@@ -119,11 +123,6 @@ export function GlossaryPage(): JSX.Element {
               on_search_entry_relations={glossary_page_state.search_entry_relations_from_hit}
             />
           </FileDropZone>
-        ) : (
-          <AppContentState
-            status={glossary_page_state.quality_status === "error" ? "error" : "loading"}
-            on_retry={glossary_page_state.reload_quality_rule_snapshot}
-          />
         )}
       </div>
       <GlossaryCommandBar

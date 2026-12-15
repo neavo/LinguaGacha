@@ -86,6 +86,7 @@ export const vi_vn_app = {
     name_required: "Hãy nhập tên",
     invalid_file_name: "Tên tệp chứa ký tự không hợp lệ …",
     activate_link: "Không xử lý được liên kết …",
+    loading: "Đang tải …",
     load_failed: "Tải thất bại …",
     refresh_failed: "Làm mới thất bại …",
     query_failed: "Truy vấn thất bại …",

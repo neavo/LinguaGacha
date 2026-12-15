@@ -2,6 +2,7 @@ import type { ProjectItemsChange } from "@shared/project-event";
 import { JsonTool } from "@shared/utils/json-tool";
 import type {
   ProofreadingFilterOptions,
+  ProofreadingFilterPanelState,
   ProofreadingListView,
 } from "@shared/proofreading/proofreading-types";
 import type {
@@ -21,6 +22,14 @@ import {
 
 export const PROOFREADING_INITIAL_WINDOW_ROWS = 128;
 export const PROOFREADING_WINDOW_PREFETCH_ROWS = 256;
+
+/** 工程只保留最近一次可用的列表窗口和筛选统计，修订与默认筛选随同步结果恢复。 */
+export type ProofreadingPageSnapshot = {
+  sync_state: ProofreadingSyncState;
+  list_snapshot: ProofreadingListSnapshot;
+  filter_panel: ProofreadingFilterPanelState;
+  filter_panel_signature: string;
+};
 
 export type ProofreadingListWindowBounds = {
   start: number;

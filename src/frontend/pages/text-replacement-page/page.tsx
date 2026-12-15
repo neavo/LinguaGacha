@@ -1,5 +1,6 @@
 import type { JSX } from "react";
 import { AppContentState } from "@frontend/widgets/app-content-state";
+import { useModalProgressToast } from "@frontend/app/feedback/use-modal-progress-toast";
 import "@frontend/pages/text-replacement-page/text-replacement-page.css";
 import { push_toast } from "@frontend/app/feedback/desktop-toast";
 import { useI18n, type LocaleKey } from "@frontend/app/locale/locale-context";
@@ -31,6 +32,9 @@ export function TextReplacementPage(props: TextReplacementPageProps): JSX.Elemen
   const { t } = useI18n();
 
   const page_state = useTextReplacementPageState(props.variant);
+  const is_initial_loading =
+    page_state.quality_status === "idle" || page_state.quality_status === "loading";
+  useModalProgressToast(is_initial_loading, t("app.feedback.loading"));
   const regex_state_label = page_state.table.filter_state.is_regex
     ? t("app.state.enabled")
     : t("app.state.disabled");
@@ -60,7 +64,7 @@ export function TextReplacementPage(props: TextReplacementPageProps): JSX.Elemen
   return (
     <div
       className="text-replacement-page page-shell page-shell--full"
-      aria-busy={page_state.quality_status === "idle" || page_state.quality_status === "loading"}
+      aria-busy={is_initial_loading}
     >
       <SearchBar
         variant="filter"
@@ -84,7 +88,9 @@ export function TextReplacementPage(props: TextReplacementPageProps): JSX.Elemen
         }}
       />
       <div className="text-replacement-page__table-host">
-        {page_state.quality_status === "ready" ? (
+        {page_state.quality_status === "error" ? (
+          <AppContentState status="error" on_retry={page_state.reload_quality_rule_snapshot} />
+        ) : (
           <FileDropZone
             label={t("app.drop.release")}
             disabled={page_state.readonly}
@@ -123,11 +129,6 @@ export function TextReplacementPage(props: TextReplacementPageProps): JSX.Elemen
               on_search_entry_relations={page_state.search_entry_relations_from_hit}
             />
           </FileDropZone>
-        ) : (
-          <AppContentState
-            status={page_state.quality_status === "error" ? "error" : "loading"}
-            on_retry={page_state.reload_quality_rule_snapshot}
-          />
         )}
       </div>
       <TextReplacementCommandBar

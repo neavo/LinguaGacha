@@ -87,6 +87,7 @@ export const ja_jp_app = {
     name_required: "名前を入力してください",
     invalid_file_name: "ファイル名に使用できない文字が含まれています …",
     activate_link: "リンクを処理できませんでした …",
+    loading: "読み込み中 …",
     load_failed: "読み込みに失敗しました …",
     refresh_failed: "更新に失敗しました …",
     query_failed: "検索に失敗しました …",

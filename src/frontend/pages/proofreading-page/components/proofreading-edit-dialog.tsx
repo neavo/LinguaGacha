@@ -474,16 +474,14 @@ export function ProofreadingEditDialog(props: ProofreadingEditDialogProps): JSX.
     >
       <div ref={scroll_ref} tabIndex={-1} className="proofreading-page__dialog-scroll outline-none">
         {view.kind !== "edit" && view.status !== "ready" ? (
-          <div className="proofreading-page__dialog-view-state">
-            <AppContentState
-              status={view.status}
-              message={t(
-                view.kind === "context"
-                  ? "proofreading_page.context.loading"
-                  : "proofreading_page.raw_data.loading",
-              )}
-            />
-          </div>
+          <AppContentState
+            status={view.status}
+            message={t(
+              view.kind === "context"
+                ? "proofreading_page.context.loading"
+                : "proofreading_page.raw_data.loading",
+            )}
+          />
         ) : view.kind === "context" && view.status === "ready" ? (
           <ProofreadingContextView
             items={view.items}

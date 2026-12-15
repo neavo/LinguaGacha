@@ -88,6 +88,7 @@ export const pt_br_app = {
     name_required: "Insira um nome",
     invalid_file_name: "O nome do arquivo contém caracteres inválidos …",
     activate_link: "Falha ao processar o link …",
+    loading: "Carregando …",
     load_failed: "Falha ao carregar …",
     refresh_failed: "Falha ao atualizar …",
     query_failed: "Falha na consulta …",

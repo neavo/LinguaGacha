@@ -84,6 +84,7 @@ export type UseProofreadingPageStateResult = {
   filter_panel: ProofreadingFilterPanelState;
   filter_panel_loading: boolean;
   visible_items: ProofreadingClientItem[];
+  has_list_view: boolean; // 空结果也有可复用的视图。
   visible_row_count: number;
   sort_state: AppTableSortState | null;
   selected_row_ids: string[];
