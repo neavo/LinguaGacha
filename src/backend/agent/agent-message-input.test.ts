@@ -1,7 +1,7 @@
 import { expect, it, vi } from "vitest";
 import { uploaded_file } from "../../test/agent-upload-fixture";
 import { prepare_agent_message } from "./agent-message-input";
-import { AGENT_MESSAGE_IMAGE_LIMIT } from "../../shared/agent";
+import { AGENT_IMAGE_MAX_COUNT } from "../../shared/agent-image";
 
 it("正文原位保留，图片按路径首次出现顺序去重并编码", async () => {
   const text =
@@ -19,8 +19,6 @@ it("正文原位保留，图片按路径首次出现顺序去重并编码", asyn
         mimeType: "image/webp",
         width: 1,
         height: 1,
-        originalWidth: 1,
-        originalHeight: 1,
       }),
     },
   );
@@ -33,7 +31,7 @@ it.each([
   { text: '@image("uploads/text.png")', code: "file.not_found" },
   {
     text: Array.from(
-      { length: AGENT_MESSAGE_IMAGE_LIMIT + 1 },
+      { length: AGENT_IMAGE_MAX_COUNT + 1 },
       (_, index) => '@image("uploads/' + index.toString() + '.png")',
     ).join(" "),
     code: "request.validation_failed",

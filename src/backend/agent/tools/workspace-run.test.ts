@@ -45,8 +45,6 @@ describe("workspace_run", () => {
                     data: "aW1hZ2U=",
                     width: 100,
                     height: 50,
-                    originalWidth: 100,
-                    originalHeight: 50,
                   },
                 },
               ]

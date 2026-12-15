@@ -1275,8 +1275,10 @@ describe("AgentService", () => {
     });
 
     // 2. 自动出队图片准备期 stop 无诊断并释放租约。
-    const pending_img = Promise.withResolvers<import("../../shared/agent-image").AgentImage>();
-    const slow_prepare = vi.fn(() => pending_img.promise);
+    const slow_prepare = vi.fn(async (_bytes: Uint8Array, signal?: AbortSignal) => {
+      await once(signal!, "abort");
+      throw signal!.reason;
+    });
     const f2 = await create_service({ images: { prepare: slow_prepare } });
     fake_state.mode = "pending";
     await f2.service.send_message({ text: "首轮" });
@@ -1285,16 +1287,7 @@ describe("AgentService", () => {
     fake_state.mode = "success";
     fake_state.release_pending?.();
     await vi.waitFor(() => expect(slow_prepare).toHaveBeenCalledOnce());
-    const stopping = f2.service.stop();
-    pending_img.resolve({
-      data: "ok",
-      mimeType: "image/webp",
-      width: 1,
-      height: 1,
-      originalWidth: 1,
-      originalHeight: 1,
-    });
-    await stopping;
+    await f2.service.stop();
     await vi.waitFor(() => expect(f2.runtime_gate.get_snapshot().agent).toBe(false));
     expect(f2.diagnostics()).toEqual([]);
 
@@ -1481,8 +1474,6 @@ describe("AgentService", () => {
         mimeType: "image/webp",
         width: 1,
         height: 1,
-        originalWidth: 1,
-        originalHeight: 1,
       }),
     },
     catalog = builtin_catalog,

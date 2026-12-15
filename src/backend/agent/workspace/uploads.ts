@@ -3,7 +3,8 @@ import path from "node:path";
 import type { AgentFileAttachment } from "../../../shared/agent";
 import { AppError, is_app_error } from "../../../shared/error";
 import type { NativeFs } from "../../../native/native-fs";
-import { AGENT_IMAGE_INPUT_MAX_BYTES, read_image_type } from "../agent-image-service";
+import { AGENT_IMAGE_INPUT_MAX_BYTES } from "../../../shared/agent-image";
+import { read_image_type } from "../agent-image-service";
 
 const AGENT_UPLOAD_ROOT = "uploads";
 const NAME_MAX_CHARACTERS = 80;

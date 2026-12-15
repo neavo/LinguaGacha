@@ -8,7 +8,7 @@ import type {
   AgentPendingWriteSummary,
   AgentWorkspaceLinkResult,
 } from "../../../shared/agent";
-import type { AgentImage } from "../../../shared/agent-image";
+import { AGENT_IMAGE_INPUT_MAX_BYTES, type AgentImage } from "../../../shared/agent-image";
 import type { AgentFileCandidate } from "../../../shared/agent-reference";
 import type { AgentFile } from "../../../shared/agent-workspace-file";
 import * as AppErrors from "../../../shared/error";
@@ -35,7 +35,7 @@ import type { ProjectKnowledgeService } from "../../project/project-knowledge-se
 import type { ProjectWriteStore } from "../../project/project-write-store";
 import type { ProofreadingQueryService } from "../../proofreading/proofreading-query-service";
 import type { ProjectOperationGate } from "../../runtime-operation-gate";
-import { AGENT_IMAGE_INPUT_MAX_BYTES, type AgentImageService } from "../agent-image-service";
+import type { AgentImageService } from "../agent-image-service";
 import type { AgentPackageSources } from "../package-source";
 import { watch_agent_process_output, type AgentProcessOutputTail } from "../process-output";
 import { is_agent_cancellation } from "../tool-definition";
@@ -275,17 +275,13 @@ export class AgentWorkspaceService {
     signal: AbortSignal,
   ): Promise<{ execution: AgentWorkspaceExecution; images: AgentWorkspaceImage[] }> {
     return await this.exclusive(async () => {
-      const image_output = create_image_output(async (image_path, image_signal, options) => {
+      const image_output = create_image_output(async (image_path, image_signal) => {
         // 图片按本机文件路径读取，与脚本读取范围一致。聊天链接由 file_access 约束。
         const file_path = path.resolve(this.root_path, image_path);
         const stat = this.native_fs.stat(file_path);
         if (!stat.isFile() || stat.size > AGENT_IMAGE_INPUT_MAX_BYTES)
           throw new Error("Image input is not a supported size file.");
-        return await this.options.images.prepare(
-          this.native_fs.read_file(file_path),
-          image_signal,
-          options,
-        );
+        return await this.options.images.prepare(this.native_fs.read_file(file_path), image_signal);
       });
       let phase = WorkspaceRunPhase.PREPARE_SNAPSHOT;
       try {

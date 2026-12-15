@@ -1,39 +1,26 @@
-export const AGENT_IMAGE_DEFAULT_MAX_EDGE = 1920; // 附件和未指定尺寸的工作区图片共用默认值。
-export const AGENT_IMAGE_MAX_EDGE = 3840; // 工作区请求 Schema 校验的单次尺寸上限。
-
-/** 单次看图按内容选择尺寸，后端继续控制像素和字节额度。 */
-export type AgentImageOptions = Readonly<{ maxEdge?: number }>;
-
-/** 图片策略由后端确定，宿主只执行 Chromium 解码与编码。 */
-export type AgentImagePolicy = Readonly<{
-  maxEdge: number;
-  maxPixels: number;
-  maxBytes: number;
-  quality: number;
-}>;
+export const AGENT_IMAGE_MAX_EDGE = 1600; // 用户附图与工作区看图共用的固定最长边上限
+export const AGENT_IMAGE_MAX_BYTES = 512 * 1024; // 单图 WebP 输出体积上限
+export const AGENT_IMAGE_MAX_COUNT = 10; // 单条消息与单次脚本输出共用的最大图片数
+export const AGENT_IMAGE_INPUT_MAX_BYTES = 20 * 1024 * 1024; // 原始文件读入内存与跨进程传输上限
+export const AGENT_IMAGE_MAX_PIXELS = 100_000_000; // 与图片技能的单页预算一致，解码后检查
 
 export type AgentImage = Readonly<{
   data: string;
   mimeType: "image/webp";
   width: number;
   height: number;
-  originalWidth: number; // 缩放前的尺寸为模型裁剪定位保留坐标映射依据
-  originalHeight: number;
 }>;
 
 export type AgentImageHostOperation = Readonly<{
   kind: "prepare_image";
   bytes: Uint8Array;
   mimeType: string;
-  policy: AgentImagePolicy;
 }>;
 
 export type AgentImageHostResult = Readonly<{
   bytes: Uint8Array;
   width: number;
   height: number;
-  originalWidth: number;
-  originalHeight: number;
 }>;
 
 export type AgentImageHost = (

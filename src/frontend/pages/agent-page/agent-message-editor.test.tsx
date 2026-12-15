@@ -18,11 +18,8 @@ import { Shrink } from "lucide-react";
 import { deleteCharBackward, isolateHistory, undo } from "@codemirror/commands";
 import { EditorSelection, Transaction } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
-import {
-  AGENT_MESSAGE_IMAGE_LIMIT,
-  create_agent_skill_display_descriptions,
-  type AgentChatSnapshot,
-} from "@shared/agent";
+import { create_agent_skill_display_descriptions, type AgentChatSnapshot } from "@shared/agent";
+import { AGENT_IMAGE_MAX_COUNT } from "@shared/agent-image";
 import type { AgentInputState } from "@frontend/app/session/agent/agent-chat-context";
 import { TooltipProvider } from "@frontend/widgets/tooltip";
 import { AgentMessageEditor, type AgentMessageEditorHandle } from "./agent-message-editor";
@@ -530,7 +527,7 @@ describe("AgentMessageEditor", () => {
 
     // 超上限时本机图片转 @file，无路径截图继续占剩余额度
     const existing = img_refs(
-      ...Array.from({ length: AGENT_MESSAGE_IMAGE_LIMIT - 1 }, (_, i) => `p${i}`),
+      ...Array.from({ length: AGENT_IMAGE_MAX_COUNT - 1 }, (_, i) => `p${i}`),
     );
     await act(async () => input_state.draft.write(existing));
     file_mocks.path.mockImplementation(({ name }) =>

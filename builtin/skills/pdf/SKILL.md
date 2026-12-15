@@ -5,7 +5,7 @@ description: 翻译、审校、分析、修改 PDF 文件前必须加载
 
 内置解析器不识别 PDF，原稿经 `generic-package` 封装为 `.generic` 资产进入工程。处理 PDF 通用包时同时加载 `generic-package`。
 
-阶段例外：PDF 翻译须结合原页版面、图表与图像判断，在当前对话中按每组约 `5` 页逐组翻译（走 `translation` 的当前对话分支，不调用 `batch_item_translation`）。
+阶段例外：PDF 翻译须结合原页版面、图表与图像判断，在当前对话中按每组 `10` 页逐组翻译（走 `translation` 的当前对话分支，不调用 `batch_item_translation`）。
 
 # 来源调查
 
@@ -75,29 +75,30 @@ console.log(packed); // { output_path, pages, digest, ... }
 
 ## 分组与视觉翻译
 
-- 按原稿页序分组，每组约 `5` 页，跨页段落、表格与图注涉及的页保持在同一业务单元。
+- 按原稿页序分组，每组 `10` 页，跨页段落、表格与图注涉及的页保持在同一业务单元。
 - 多栏、表格、扫描页、图注、公式或无内嵌文字的页面，必须渲染原页并通过 `ws.emitImage` 查看确认，跨页内容连同邻页查看。
 - 每页译稿须覆盖正文、标题、列表、表格、数字、单位、图注、注释和引用；确认无需翻译的页设为 `EXCLUDED`，缺少决定性事实时保持 `NONE` 并记为未决。
 
 ## 阅读原页与裁剪
 
-按页数选择渲染入口，再通过 `ws.emitImage` 查看（区域坐标以旋转后页面左上角为原点，按 `scale = 1` 计量，`region.page` 须与 `page` 一致）：
+按页数与细节要求选择渲染方式，再经 `ws.emitImage(path)` 查看：
 
-- **多页整页概览**：使用 `pdf.renderPages(source, requests)` 批量渲染，再用 `Promise.all` 并发调用 `ws.emitImage` 发送同批图片。
-- **单页或局部裁剪**：使用 `pdf.renderPage(source, { page, scale, region? })` 渲染，默认长边按 `1920` 计算 `scale` 并以默认 `ws.emitImage` 发送。
-- **高分辨率按需升级**：仅当极宽多区拼接或超密整页大图在默认尺寸下仍辨认不清细节时，才显式调高 `maxEdge`（按相同 `maxEdge` 渲染与发送；放大不恢复原稿缺失细节）。
+- **整页概览**：使用 `pdf.renderPages(source, requests)` 批量渲染，再用 `Promise.all` 并发 `ws.emitImage` 发送同批页面。
+- **局部裁剪**：整页下小字、密集表格或图注辨认不清时，回到原页改用 `pdf.renderPage(source, { page, scale, region })` 裁剪局部后查看（保留完整行、图例与图注；放大不会恢复原稿缺失细节）。
+- **坐标基准**：裁剪区域坐标须取自 PDF 原页（而非 `ws.emitImage` 回执尺寸），以旋转后页面左上角为原点、按 `scale = 1` 计量，且 `region.page` 须与 `page` 一致。
 
 ```js
 import { writeFile } from 'node:fs/promises';
 const pdf = await import(new URL('scripts/pdf.mjs', base_url).href);
 const source = 'sources/book.pdf.generic/source.pdf';
+const targetEdge = 1600;
 
-// 多页整页概览：批量渲染并并发看图
+// 整页概览：批量渲染并并发看图
 const info = await pdf.inspect(source);
-const batch = info.pages.slice(0, 5);
+const batch = info.pages.slice(0, 10);
 const images = await pdf.renderPages(
   source,
-  batch.map((page) => ({ page: page.page, scale: 1920 / Math.max(page.width, page.height) })),
+  batch.map((page) => ({ page: page.page, scale: targetEdge / Math.max(page.width, page.height) })),
 );
 const files = await Promise.all(
   batch.map(async (page, index) => {
@@ -108,14 +109,14 @@ const files = await Promise.all(
 );
 await Promise.all(files.map((file) => ws.emitImage(file)));
 
-// 局部裁剪：保留完整表格行、图例和图注，默认使用 1920 上限
+// 局部裁剪：按原页 scale = 1 坐标截取完整表格行、图例与图注
 const region = { page: 1, x: 40, y: 80, width: 400, height: 240 };
 await writeFile(
   'work/detail.png',
   await pdf.renderPage(source, {
     page: region.page,
     region,
-    scale: 1920 / Math.max(region.width, region.height),
+    scale: targetEdge / Math.max(region.width, region.height),
   }),
 );
 await ws.emitImage('work/detail.png');
@@ -181,7 +182,7 @@ console.log({ output_path: result.path, output_pages });
 
 ### 1. 第 1 轮核验与问题分级
 
-按「阅读原页与裁剪」的方式分批调用 `pdf.renderPages` 渲染输出页，并用 `Promise.all` 并发 `ws.emitImage` 核对阅读顺序与版式。常规自动流程优先处理硬缺陷，不为了软排版瑕疵反复返工：
+按「阅读原页与裁剪」的方式以每组 `10` 页调用 `pdf.renderPages` 渲染输出页，并用 `Promise.all` 并发 `ws.emitImage` 核对阅读顺序与版式。常规自动流程优先处理硬缺陷，不为了软排版瑕疵反复返工：
 
 |级别|观察到的问题|处理动作|
 |---|---|---|
