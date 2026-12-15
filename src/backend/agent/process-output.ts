@@ -7,18 +7,50 @@ import { AGENT_WORKSPACE_RUNTIME_POLICY } from "./workspace/runtime/policy";
 const AGENT_PROCESS_OUTPUT_TAIL_BYTES = 8 * 1024; // 界面只展示末尾窗口，读取开销与日志总量无关
 const AGENT_PROCESS_OUTPUT_WATCH_INTERVAL_MS = 500; // 每秒两次足够跟上进度，读取开销可忽略
 
+type AgentProcessOutputStream = "stdout" | "stderr";
 export type AgentProcessOutputContent = string | JsonRecord | JsonValue[];
 export type AgentProcessOutput = Readonly<
-  { path: string; bytes: number } & ({ content: AgentProcessOutputContent } | { message: string })
+  | { path: string; bytes: number; content: AgentProcessOutputContent }
+  | { path: string; bytes: number; truncated: true; content: string }
 >;
 
-/** 完整原文保留在文件，各路输出只在额度内读入内存。 */
-export function read_agent_process_output(workspace: string, relative: string): AgentProcessOutput {
+/** 完整原文保留在文件，各路输出按限额完整返回或头尾有界预览。 */
+export function read_agent_process_output(
+  workspace: string,
+  relative: string,
+  stream: AgentProcessOutputStream,
+): AgentProcessOutput {
   const file = path.join(workspace, relative);
   const bytes = default_native_fs.stat(file).size;
-  if (bytes > AGENT_WORKSPACE_RUNTIME_POLICY.inlineOutputBytes)
-    return { path: relative, bytes, message: "输出超长，请按需读取记录文件。" };
-  const text = default_native_fs.read_text_file(file);
+  const limit =
+    stream === "stdout"
+      ? AGENT_WORKSPACE_RUNTIME_POLICY.inlineStdoutBytes
+      : AGENT_WORKSPACE_RUNTIME_POLICY.inlineStderrBytes;
+  if (bytes > limit) {
+    const half = Math.floor(limit / 2);
+    // 优先保留完整行。若窗口内只有一行（包括末尾换行），保留可解码的片段。
+    const start = default_native_fs.read_prefix(file, half);
+    const end = default_native_fs.read_range_sync(file, bytes - half, half);
+    const last = start.lastIndexOf("\n");
+    const first = end.indexOf("\n");
+    const head =
+      last > 0
+        ? start.toString("utf8", 0, last + 1)
+        : new TextDecoder("utf-8", { ignoreBOM: true }).decode(start, { stream: true });
+    // 从半个 UTF-8 字符开始时跳过续字节，保留正文中真实的替换字符。
+    let offset = first >= 0 && first < end.length - 1 ? first + 1 : 0;
+    while (offset < end.length && (end[offset]! & 0xc0) === 0x80) offset++;
+    const tail = end.toString("utf8", offset);
+    const head_bytes = last > 0 ? last + 1 : Math.min(start.length, Buffer.byteLength(head));
+    const omitted = Math.max(0, bytes - head_bytes - (end.length - offset));
+    const preview = [
+      collapse_carriage_returns(head).trimEnd(),
+      `... [omitted ${omitted} bytes; full output in ${relative}] ...`,
+      collapse_carriage_returns(tail),
+    ].join("\n");
+    return { path: relative, bytes, truncated: true, content: preview };
+  }
+  const text = collapse_carriage_returns(default_native_fs.read_text_file(file));
   let content: AgentProcessOutputContent = text;
   try {
     const value = JSON.parse(text) as JsonValue;
@@ -51,7 +83,9 @@ export async function watch_agent_process_output(
       throw error;
     }
     const next = await Promise.all(
-      files.map((file) => ignore_missing(() => default_native_fs.stat(file).size, 0)),
+      files.map((file) =>
+        ignore_missing(async () => (await default_native_fs.stat_async(file)).size, 0),
+      ),
     );
     if (next[0] === sizes[0] && next[1] === sizes[1]) continue;
     const [stdout = "", stderr = ""] = await Promise.all(
@@ -83,6 +117,12 @@ async function read_tail(file: string, size: number): Promise<string> {
     const boundary = text.search(/[\r\n]/u);
     text = boundary < 0 ? "" : text.slice(boundary + 1);
   }
+  return collapse_carriage_returns(text);
+}
+
+/** 折叠回车原地刷新（如进度条），同时保留 CRLF 行尾语义；无 CR 时零拷贝快路径返回。 */
+function collapse_carriage_returns(text: string): string {
+  if (!text.includes("\r")) return text;
   return text
     .split("\n")
     .map((line) => {

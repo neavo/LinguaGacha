@@ -101,6 +101,7 @@ export async function bundle_electron_modules(options: {
       rolldownOptions: {
         external: options.external ?? ["electron", /^node:/u],
         platform: "node",
+        output: { chunkFileNames: "[name]-[hash].mjs" }, // 仓库外没有 package.json 声明共享分块的模块类型。
       },
     },
   });

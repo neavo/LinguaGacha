@@ -1,33 +1,16 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { onTestFinished, describe, expect, it } from "vitest";
 
 import { QUALITY_RULE_KINDS, QualityRule } from "../../../domain/quality";
 import { NativeFs } from "../../../native/native-fs";
 import { prepare_agent_workspace_changes } from "./changes";
-import { AGENT_WORKSPACE_CHANGE_OPERATIONS, AGENT_WORKSPACE_CHANGE_PATHS } from "./paths";
-
-const workspaces: string[] = [];
-
-afterEach(() => {
-  for (const ws of workspaces.splice(0)) fs.rmSync(ws, { recursive: true, force: true });
-});
+import { AGENT_WORKSPACE_CHANGES } from "./paths";
 
 function create_workspace(): string {
   const ws = fs.mkdtempSync(path.join(os.tmpdir(), "linguagacha-agent-parser-"));
-  workspaces.push(ws);
-  for (const rel of [
-    AGENT_WORKSPACE_CHANGE_PATHS.items.updates,
-    AGENT_WORKSPACE_CHANGE_PATHS.prompts.updates,
-    ...QUALITY_RULE_KINDS.flatMap((k) =>
-      AGENT_WORKSPACE_CHANGE_OPERATIONS.map((op) => AGENT_WORKSPACE_CHANGE_PATHS[k][op]),
-    ),
-  ]) {
-    const file = path.join(ws, rel);
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.writeFileSync(file, "", "utf8");
-  }
+  onTestFinished(() => fs.rmSync(ws, { recursive: true, force: true }));
   return ws;
 }
 
@@ -44,7 +27,7 @@ function write(ws: string, rel: string, rows: Array<string | Record<string, unkn
 describe("Agent workspace change parser", () => {
   it("条目更新保留合法行并拒绝坏 JSON、非人工状态、非法指纹与空变更", async () => {
     const ws = create_workspace();
-    write(ws, AGENT_WORKSPACE_CHANGE_PATHS.items.updates, [
+    write(ws, AGENT_WORKSPACE_CHANGES.items.updates.path, [
       { item_id: 1, fp: "opaque-fp", dst: "" },
       "{broken",
       { item_id: 2, fp: "ghij", status: "NONE" },
@@ -62,12 +45,7 @@ describe("Agent workspace change parser", () => {
       { line: 3, item_id: 2, fp: "ghij", update: { status: "NONE" } },
     ]);
     expect(parsed.rejected).toMatchObject([
-      {
-        scope: "items",
-        line: 2,
-        reason: "invalid_change",
-        message: "Change line contains invalid JSON.",
-      },
+      { scope: "items", line: 2, reason: "invalid_change", path: "/" },
       { scope: "items", id: 3, line: 4, reason: "invalid_change" },
       { id: 4, line: 5, path: "/fp", reason: "invalid_change" },
       { id: 5, line: 6, path: "/", reason: "invalid_change" },
@@ -77,11 +55,12 @@ describe("Agent workspace change parser", () => {
 
   it("文件与知识记录保留行号并收窄字段，拒绝缺字段、非整数排序与旧结构", async () => {
     const ws = create_workspace();
-    write(ws, AGENT_WORKSPACE_CHANGE_PATHS.knowledge.updates, [
-      { fp: "abcd", text: "多行\n正文" },
+    const document = "多行\n正文".repeat(30_000); // 同批覆盖跨块长行和小文件直读。
+    write(ws, AGENT_WORKSPACE_CHANGES.knowledge.updates.path, [
+      { fp: "abcd", text: document },
       { path: "notes.md", fp: "abcd", text: "旧结构" },
     ]);
-    write(ws, AGENT_WORKSPACE_CHANGE_PATHS.files.creates, [
+    write(ws, AGENT_WORKSPACE_CHANGES.files.creates.path, [
       {
         source_path: "work/game",
         file_path: "chapter/game.godot",
@@ -89,21 +68,21 @@ describe("Agent workspace change parser", () => {
         inheritance_mode: "inherit",
       },
     ]);
-    write(ws, AGENT_WORKSPACE_CHANGE_PATHS.files.updates, [
+    write(ws, AGENT_WORKSPACE_CHANGES.files.updates.path, [
       { file_path: "a.txt", new_file_path: "folder/a.txt", sort: -1 },
       { file_path: "b.txt" },
       { file_path: "c.txt", sort: 1.5 },
     ]);
-    write(ws, AGENT_WORKSPACE_CHANGE_PATHS.files.replaces, [
+    write(ws, AGENT_WORKSPACE_CHANGES.files.replaces.path, [
       { file_path: "book.image", source_path: "work/book.image", inheritance_mode: "inherit" },
     ]);
-    write(ws, AGENT_WORKSPACE_CHANGE_PATHS.files.deletes, [{ file_path: "b.txt" }]);
+    write(ws, AGENT_WORKSPACE_CHANGES.files.deletes.path, [{ file_path: "b.txt" }]);
 
     const parsed = await prepare_agent_workspace_changes({
       nativeFs: new NativeFs(),
       workspacePath: ws,
     });
-    expect(parsed.batch.knowledge).toEqual([{ fp: "abcd", text: "多行\n正文", line: 1 }]);
+    expect(parsed.batch.knowledge).toEqual([{ fp: "abcd", text: document, line: 1 }]);
     expect(parsed.files.creates).toMatchObject([
       {
         line: 1,
@@ -133,20 +112,20 @@ describe("Agent workspace change parser", () => {
 
   it("提示词与质量规则按契约解析，拒绝缺失指纹、未知字段与非法值", async () => {
     const ws = create_workspace();
-    write(ws, AGENT_WORKSPACE_CHANGE_PATHS.prompts.updates, [
+    write(ws, AGENT_WORKSPACE_CHANGES.prompts.updates.path, [
       { kind: "translation", fp: "a", text: "正文" },
       { kind: "translation", fp: "b", text: null },
       { kind: "translation", fp: "c", text: "" },
       { kind: "translation", fp: "d", text: 42 },
       { kind: "translation", text: "缺指纹" },
     ]);
-    write(ws, AGENT_WORKSPACE_CHANGE_PATHS.glossary.creates, [
+    write(ws, AGENT_WORKSPACE_CHANGES.glossary.creates.path, [
       { src: "甲", dst: "X", info: "", case_sensitive: false, sort: 0, extra: true },
     ]);
-    write(ws, AGENT_WORKSPACE_CHANGE_PATHS.glossary.updates, [
+    write(ws, AGENT_WORKSPACE_CHANGES.glossary.updates.path, [
       { id: "term-1", fp: "ghij", sort: -1 },
     ]);
-    write(ws, AGENT_WORKSPACE_CHANGE_PATHS.glossary.deletes, [{ id: "term-2", fp: "mnop" }]);
+    write(ws, AGENT_WORKSPACE_CHANGES.glossary.deletes.path, [{ id: "term-2", fp: "mnop" }]);
 
     const parsed = await prepare_agent_workspace_changes({
       nativeFs: new NativeFs(),
@@ -170,11 +149,11 @@ describe("Agent workspace change parser", () => {
     const ws = create_workspace();
     const fields = QualityRule.from_json(kind).normalize_entry({ src: "合法" });
     const invalid_sources = ["", " \t\n\u3000", 12, null, false];
-    write(ws, AGENT_WORKSPACE_CHANGE_PATHS[kind].creates, [
+    write(ws, AGENT_WORKSPACE_CHANGES[kind].creates.path, [
       ...invalid_sources.map((src) => ({ ...fields, src, sort: -1 })),
       { ...fields, sort: -1 },
     ]);
-    write(ws, AGENT_WORKSPACE_CHANGE_PATHS[kind].updates, [
+    write(ws, AGENT_WORKSPACE_CHANGES[kind].updates.path, [
       ...invalid_sources.map((src) => ({ id: "rule", fp: "abcd", src })),
       { id: "rule", fp: "abcd", sort: -1 },
       { id: "rule", fp: "abcd", src: " 合法 " },

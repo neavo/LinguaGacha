@@ -1,3 +1,13 @@
+import path from "node:path";
+import type { TSchema } from "typebox";
+import {
+  AGENT_WORKSPACE_FILE_SCHEMAS,
+  AGENT_WORKSPACE_ITEM_UPDATE_SCHEMA,
+  AGENT_WORKSPACE_KNOWLEDGE_UPDATE_SCHEMA,
+  AGENT_WORKSPACE_PROMPT_UPDATE_SCHEMA,
+  AGENT_WORKSPACE_QUALITY_SCHEMAS,
+} from "./schema";
+import type { AgentWorkspaceRejectedChange } from "../../project/agent-workspace-write";
 import { QUALITY_RULE_KINDS, type QualityRuleKind } from "../../../domain/quality";
 import { PROJECT_KNOWLEDGE_DOCUMENT } from "../../../shared/project-knowledge";
 
@@ -19,44 +29,78 @@ export const AGENT_WORKSPACE_QUALITY_ENTRY_PATHS = Object.freeze(
   >,
 );
 
-/** 文件与质量规则共用三种变更操作。 */
-export const AGENT_WORKSPACE_CHANGE_OPERATIONS = Object.freeze([
-  "creates",
-  "updates",
-  "deletes",
-] as const);
+// 声明顺序同时决定模型提示中的类型、注释和 `ws.contract` 的入口顺序。
+const OPERATIONS = {
+  creates: "create",
+  updates: "update",
+  deletes: "delete",
+  replaces: "replace",
+} as const;
+type Scope = AgentWorkspaceRejectedChange["scope"];
+export type ChangeFile<S extends TSchema> = {
+  path: string;
+  schema: S;
+  scope: Scope;
+  op: AgentWorkspaceRejectedChange["op"];
+  kind?: QualityRuleKind;
+};
 
-/** 固定 quality change 文件允许的操作名。 */
-export type AgentWorkspaceQualityChangeOperation =
-  (typeof AGENT_WORKSPACE_CHANGE_OPERATIONS)[number];
+/** 从操作名同时生成脚本路径和拒绝定位，解析器、模型契约和目录清理共用这一份定义。 */
+function change_files<T extends Record<string, TSchema>>(
+  scope: Scope,
+  schemas: T,
+  kind?: QualityRuleKind,
+) {
+  return Object.fromEntries(
+    Object.entries(OPERATIONS)
+      .filter(([key]) => Object.hasOwn(schemas, key))
+      .map(([key, op]) => [
+        key,
+        {
+          path: `changes/${kind ?? scope}/${key}.jsonl`,
+          schema: schemas[key],
+          scope,
+          op,
+          ...(kind && { kind }),
+        },
+      ]),
+  ) as { [K in keyof T]: ChangeFile<T[K]> };
+}
 
-/** 每个 quality kind 复用同一 changes/<kind>/<operation>.jsonl 布局。 */
-export const AGENT_WORKSPACE_QUALITY_CHANGE_PATHS = Object.freeze(
-  Object.fromEntries(
-    QUALITY_RULE_KINDS.map((kind) => [
-      kind,
-      Object.freeze(
-        Object.fromEntries(
-          AGENT_WORKSPACE_CHANGE_OPERATIONS.map((operation) => [
-            operation,
-            `changes/${kind}/${operation}.jsonl`,
-          ]),
-        ) as Record<AgentWorkspaceQualityChangeOperation, string>,
-      ),
-    ]),
-  ) as Record<QualityRuleKind, Readonly<Record<AgentWorkspaceQualityChangeOperation, string>>>,
+/** 每种质量规则的条目快照只读，其余操作各自对应一份清单。 */
+function quality_files(kind: QualityRuleKind) {
+  const { entries: _entries, ...schemas } = AGENT_WORKSPACE_QUALITY_SCHEMAS[kind];
+  return change_files("quality", schemas, kind);
+}
+
+export const AGENT_WORKSPACE_CHANGES = {
+  knowledge: change_files("knowledge", { updates: AGENT_WORKSPACE_KNOWLEDGE_UPDATE_SCHEMA }),
+  files: change_files("files", AGENT_WORKSPACE_FILE_SCHEMAS),
+  items: change_files("items", { updates: AGENT_WORKSPACE_ITEM_UPDATE_SCHEMA }),
+  prompts: change_files("prompts", { updates: AGENT_WORKSPACE_PROMPT_UPDATE_SCHEMA }),
+  ...(Object.fromEntries(QUALITY_RULE_KINDS.map((kind) => [kind, quality_files(kind)])) as Record<
+    QualityRuleKind,
+    ReturnType<typeof quality_files>
+  >),
+};
+
+/** 同一目录内的操作共享修订，质量规则按种类分目录但共用质量分区。 */
+export const AGENT_WORKSPACE_CHANGE_DIRECTORIES = Object.values(AGENT_WORKSPACE_CHANGES).map(
+  ({ updates }) => ({ scope: updates.scope, relative: path.posix.dirname(updates.path) }),
 );
 
-/** 模型只向固定 change 路径写入意图，datasets 始终只读。 */
-export const AGENT_WORKSPACE_CHANGE_PATHS = Object.freeze({
-  knowledge: Object.freeze({ updates: "changes/knowledge/updates.jsonl" }),
-  files: Object.freeze({
-    replaces: "changes/files/replaces.jsonl",
-    creates: "changes/files/creates.jsonl",
-    updates: "changes/files/updates.jsonl",
-    deletes: "changes/files/deletes.jsonl",
-  }),
-  items: Object.freeze({ updates: "changes/items/updates.jsonl" }),
-  prompts: Object.freeze({ updates: "changes/prompts/updates.jsonl" }),
-  ...AGENT_WORKSPACE_QUALITY_CHANGE_PATHS,
-});
+/** 完整清空快照时删除的顶层路径，保留独立生命周期的 sources、work 与 uploads。 */
+export const AGENT_WORKSPACE_SNAPSHOT_TARGETS = Object.freeze([
+  AGENT_WORKSPACE_PATHS.knowledge,
+  AGENT_WORKSPACE_PATHS.projectMeta,
+  "items",
+  AGENT_WORKSPACE_PATHS.prompts,
+  ...QUALITY_RULE_KINDS,
+  "changes",
+] as const);
+
+/** 条目写入还会推进校对修订，校对本身没有变更清单。 */
+export const AGENT_WORKSPACE_APPLY_REVISION_SECTIONS = [
+  ...new Set(AGENT_WORKSPACE_CHANGE_DIRECTORIES.map(({ scope }) => scope)),
+  "proofreading",
+] as const;

@@ -1,3 +1,8 @@
+import { QUALITY_RULE_KINDS, type QualityRuleKind } from "../domain/quality";
+import type {
+  AgentWorkspaceIntentBatch,
+  AgentWorkspaceQualityIntents,
+} from "../backend/project/agent-workspace-write";
 import type {
   AgentProcessOutput,
   AgentProcessOutputContent,
@@ -24,5 +29,25 @@ function output_file(content: AgentProcessOutputContent, path: string): AgentPro
     path,
     bytes: Buffer.byteLength(typeof content === "string" ? content : JSON.stringify(content)),
     content,
+  };
+}
+
+/** 只声明场景需要的意图，其他入口按空清单处理。 */
+export function agent_batch(
+  args: Partial<Omit<AgentWorkspaceIntentBatch, "quality">> & {
+    quality?: Partial<AgentWorkspaceIntentBatch["quality"]>;
+  } = {},
+): AgentWorkspaceIntentBatch {
+  return {
+    items: [],
+    knowledge: [],
+    prompts: [],
+    ...args,
+    quality: Object.fromEntries<AgentWorkspaceQualityIntents>(
+      QUALITY_RULE_KINDS.map((kind) => [
+        kind,
+        args.quality?.[kind] ?? { creates: [], updates: [], deletes: [] },
+      ]),
+    ) as Record<QualityRuleKind, AgentWorkspaceQualityIntents>,
   };
 }

@@ -1,7 +1,6 @@
 import path from "node:path";
 import type { ParsedAgentWorkspaceChanges } from "./changes";
 import type { ProjectContentService } from "../../project/project-content-service";
-import type { AgentWorkspaceRejectedChange } from "../../project/agent-workspace-write";
 import { resolve_project_file_layout } from "../../project/project-file-layout";
 import { is_app_error } from "../../../shared/error";
 import {
@@ -19,17 +18,19 @@ export async function preview_file_changes(args: {
   resolve: (source: string) => string;
   inspect: ProjectContentService["inspect_sources"];
   inspect_create: ProjectContentService["inspect_file_create"];
-}): Promise<{
-  files: ParsedAgentWorkspaceChanges["files"];
-  rejected: AgentWorkspaceRejectedChange[];
-  created: number;
-}> {
+}) {
   const { parsed } = args;
   const rejected = [...parsed.rejected];
   const files = {
     ...parsed.files,
-    replaces: parsed.files.replaces.map((entry) => ({ ...entry })),
-    creates: parsed.files.creates.map((entry) => ({ ...entry })),
+    replaces: parsed.files.replaces.map((entry) => ({
+      ...entry,
+      original_source_path: entry.source_path,
+    })),
+    creates: parsed.files.creates.map((entry) => ({
+      ...entry,
+      original_source_path: entry.source_path,
+    })),
   };
   const other = [
     ...(["knowledge", "items", "prompts"] as const).flatMap((scope) =>
@@ -260,7 +261,7 @@ export async function preview_file_changes(args: {
         op: "replace",
         line: row.line,
         file_path: row.file_path,
-        source_path: row.source_path,
+        source_path: row.original_source_path,
         reason: "source_failed",
         message: String(error),
       });

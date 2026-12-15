@@ -36,7 +36,7 @@ export class AgentExecutionError extends Error {
   }
 }
 
-/** 共享环境准备只执行一次，每次运行分别拥有代理和进程树。 */
+/** 应用内共享环境准备和本机代理，每次执行单独监管进程树。 */
 export class AgentExecutionRuntime {
   public readonly nodeExecutable: string;
   public readonly binDirectory: string; // 随包原生工具与命令包装器。
@@ -52,6 +52,7 @@ export class AgentExecutionRuntime {
   private readonly lifetime = new AbortController();
   private readonly active_runs = new Set<Promise<unknown>>();
   private preparation: Promise<void> | undefined; // 成功后复用，失败后的下一条脚本可重新准备。
+  private proxy: Promise<LocalProxyServer> | undefined; // 懒启动并跨执行复用的本机代理桥，随 runtime 关闭销毁。
   private closing: Promise<void> | undefined;
 
   /** 冻结本实例的发布目录和数据根，执行期间不重新选择环境。 */
@@ -87,7 +88,7 @@ export class AgentExecutionRuntime {
     });
   }
 
-  /** 每次运行独立等待环境，直到脚本、宿主请求、代理及日志句柄全部收尾。 */
+  /** 每次运行独立等待环境，直到脚本、宿主请求及日志句柄全部收尾。 */
   public async with_environment<T>(
     request: AgentExecutionRequest,
     signal: AbortSignal,
@@ -95,6 +96,7 @@ export class AgentExecutionRuntime {
   ): Promise<T> {
     this.lifetime.signal.throwIfAborted();
     signal.throwIfAborted();
+    const started_at = Date.now();
     const deadline = AbortSignal.timeout(request.timeoutMs);
     const effective = AbortSignal.any([signal, this.lifetime.signal, deadline]);
     const operation = this.execute(request, effective, action);
@@ -103,12 +105,17 @@ export class AgentExecutionRuntime {
       return await operation;
     } catch (error) {
       if (deadline.aborted && effective.reason === deadline.reason && error === effective.reason) {
-        // 无输出秒数让 Agent 区分卡住与仍在推进。两路日志在执行前创建，从未输出时即为整段执行时长。
-        const last_output = Math.max(
-          ...[request.stdoutPath, request.stderrPath].map(
-            (log) => default_native_fs.stat(path.join(request.workspacePath, log)).mtimeMs,
-          ),
-        );
+        // 无输出秒数让 Agent 区分卡住与仍在推进；日志尚未创建时以启动时刻为基线。
+        const mtimes = [request.stdoutPath, request.stderrPath].flatMap((log) => {
+          try {
+            return [default_native_fs.stat(path.join(request.workspacePath, log)).mtimeMs];
+          } catch (stat_error) {
+            if (stat_error instanceof Error && "code" in stat_error && stat_error.code === "ENOENT")
+              return [];
+            throw stat_error;
+          }
+        });
+        const last_output = mtimes.length > 0 ? Math.max(...mtimes) : started_at;
         throw new AgentExecutionError(
           `Workspace execution timed out after ${request.timeoutMs / 1000} seconds. No output in the last ${Math.round((Date.now() - last_output) / 1000)} seconds.`,
           this.result(request, { exitCode: null, signal: null }),
@@ -121,17 +128,13 @@ export class AgentExecutionRuntime {
     }
   }
 
-  /** 独立代理和监管程序在本次执行内结算。 */
+  /** 共享本机代理与本次监管程序在执行内协作，监管回收后立即归还遗留租约。 */
   private async execute<T>(
     request: AgentExecutionRequest,
     signal: AbortSignal,
     action: (owner: Supervisor, env: NodeJS.ProcessEnv, signal: AbortSignal) => Promise<T>,
   ): Promise<T> {
     signal.throwIfAborted();
-    await Promise.all([
-      default_native_fs.write_file(path.join(request.workspacePath, request.stdoutPath), ""),
-      default_native_fs.write_file(path.join(request.workspacePath, request.stderrPath), ""),
-    ]);
     try {
       await this.wait_for_preparation(signal);
     } catch (error) {
@@ -172,11 +175,7 @@ export class AgentExecutionRuntime {
     output: AgentProcessOutput,
   ): Promise<void> {
     const content =
-      "content" in output
-        ? typeof output.content === "string"
-          ? output.content
-          : JSON.stringify(output.content)
-        : `Node environment preparation output exceeded the inline limit (${output.bytes} bytes).\n`;
+      typeof output.content === "string" ? output.content : JSON.stringify(output.content);
     return default_native_fs.write_file(path.join(workspace, relative), content);
   }
 
@@ -250,7 +249,16 @@ export class AgentExecutionRuntime {
     };
   }
 
-  /** 目标、代理和监管程序沿同一顺序结算，最后归还进程树遗留占用。 */
+  /** 懒启动并复用同一个本机代理桥，避免每次短脚本反复监听和销毁回环端口。 */
+  private ensure_proxy(): Promise<LocalProxyServer> {
+    this.proxy ??= LocalProxyServer.start(this.options.proxyResolver).catch((error: unknown) => {
+      this.proxy = undefined;
+      throw error;
+    });
+    return this.proxy;
+  }
+
+  /** 目标和监管程序沿同一顺序结算，最后归还进程树遗留占用。 */
   private async with_supervisor<T>(
     owner: Supervisor,
     action: (env: NodeJS.ProcessEnv) => Promise<T>,
@@ -258,9 +266,8 @@ export class AgentExecutionRuntime {
     const leases = new Set<() => void>();
     this.run_leases.set(owner, leases);
     try {
-      return await LocalProxyServer.with_server(this.options.proxyResolver, (proxy) =>
-        action(this.environment(proxy.url)),
-      );
+      const proxy = await this.ensure_proxy();
+      return await action(this.environment(proxy.url));
     } finally {
       try {
         await owner.close();
@@ -272,15 +279,15 @@ export class AgentExecutionRuntime {
     }
   }
 
-  /** 进程收尾后读取日志，避免把仍在写入的输出当作最终回执。 */
+  /** 进程收尾后读取日志，尚未创建日志时按空输出返回。 */
   private result(
     request: AgentExecutionRequest,
     result: SupervisedProcessResult,
   ): AgentExecutionResult {
     return {
       ...result,
-      stdout: read_agent_process_output(request.workspacePath, request.stdoutPath),
-      stderr: read_agent_process_output(request.workspacePath, request.stderrPath),
+      stdout: read_output_or_empty(request.workspacePath, request.stdoutPath, "stdout"),
+      stderr: read_output_or_empty(request.workspacePath, request.stderrPath, "stderr"),
     };
   }
 
@@ -324,11 +331,16 @@ export class AgentExecutionRuntime {
     };
   }
 
-  /** 取消全部执行并等待每个进程树收尾，调用方取消不计为关闭失败。 */
+  /** 取消全部执行并等待每个进程树收尾，随后关闭共享本机代理。 */
   public close(): Promise<void> {
     if (this.closing !== undefined) return this.closing;
     this.lifetime.abort(new Error("Agent execution runtime closed."));
-    this.closing = Promise.allSettled([...this.active_runs, this.preparation]).then((results) => {
+    this.closing = (async () => {
+      const results = await Promise.allSettled([...this.active_runs, this.preparation]);
+      const proxy = this.proxy;
+      this.proxy = undefined;
+      // 忽略尚未重置的启动失败，避免单次执行错误冒泡为关闭失败。
+      await (await proxy?.catch(() => undefined))?.close();
       const failures = results.flatMap((result) =>
         result.status === "rejected" && result.reason instanceof AggregateError
           ? [result.reason]
@@ -336,7 +348,23 @@ export class AgentExecutionRuntime {
       );
       if (failures.length > 0)
         throw new AggregateError(failures, "Agent execution cleanup failed.");
-    });
+    })();
     return this.closing;
+  }
+}
+
+/** 准备阶段或启动前即超时时日志文件可能尚未创建，此时返回空输出而非二次抛错。 */
+function read_output_or_empty(
+  workspace: string,
+  relative: string,
+  stream: "stdout" | "stderr",
+): AgentProcessOutput {
+  try {
+    return read_agent_process_output(workspace, relative, stream);
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") {
+      return { path: relative, bytes: 0, content: "" };
+    }
+    throw error;
   }
 }

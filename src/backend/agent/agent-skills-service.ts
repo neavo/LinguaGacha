@@ -28,6 +28,7 @@ import {
   scan_agent_skill_source,
   select_agent_skills,
   type AgentSkillDefinition,
+  type AgentSkillCache,
   sort_agent_skill_packages,
   type AgentSkillPackage,
   type AgentSkillPaths,
@@ -49,6 +50,7 @@ export class AgentSkillsService {
 
   private pending: Promise<unknown> = Promise.resolve(); // 技能修改、查询共用顺序，改名期间不暴露半成品。
   private builtin_packages: readonly AgentSkillPackage[] | null = null; // 只读内置包运行期不变，首次扫描后直接复用。
+  private readonly user_skill_cache: AgentSkillCache = new Map(); // 按文件元数据缓存未变用户技能
   private current: readonly AgentSkillDefinition[] = []; // 当前可用集合，由管理操作和显式扫描原子替换。
   private reference_skills: readonly AgentSkillSnapshot[] = []; // 所有会话共用，内容有变化时才替换。
   private readonly listeners = new Set<() => void>(); // 当前集合变化时通知所有对话。
@@ -65,8 +67,8 @@ export class AgentSkillsService {
 
   /** 无工程会话打开时重新扫描，以便补全反映最新磁盘与偏好。 */
   public read_reference_skills(): Promise<readonly AgentSkillSnapshot[]> {
-    return this.serial(() => {
-      this.refresh_current();
+    return this.serial(async () => {
+      await this.refresh_current();
       return this.get_reference_skills();
     });
   }
@@ -84,17 +86,18 @@ export class AgentSkillsService {
     return this.serial(() => this.refresh_current());
   }
 
-  /** 复用只读内置包快照，每次刷新仅重扫可变的用户技能目录。 */
-  private scan_packages(): AgentSkillPackage[] {
-    this.builtin_packages ??= scan_agent_skill_source("builtin", this.paths, this.log);
-    return [...this.builtin_packages, ...scan_agent_skill_source("user", this.paths, this.log)];
+  /** 复用只读内置包快照，每次刷新仅异步核对可变的用户技能目录。 */
+  private async scan_packages(): Promise<AgentSkillPackage[]> {
+    this.builtin_packages ??= await scan_agent_skill_source("builtin", this.paths, this.log);
+    const user = await scan_agent_skill_source("user", this.paths, this.log, this.user_skill_cache);
+    return [...this.builtin_packages, ...user];
   }
 
   /** 在已持有的串行操作中扫描技能，供读取和保存复用。 */
-  private refresh_current(): void {
+  private async refresh_current(): Promise<void> {
     this.update_current(
       select_agent_skills(
-        this.scan_packages(),
+        await this.scan_packages(),
         normalize_agent_skill_settings(this.settings.read_setting().agent_skills),
       ),
     );
@@ -147,16 +150,16 @@ export class AgentSkillsService {
 
   /** 读取当前技能的可管理文件树。 */
   public tree(request: JsonRecord): Promise<AgentSkillTree> {
-    return this.serial(() => {
-      const { root, skill } = this.locate(request);
+    return this.serial(async () => {
+      const { root, skill } = await this.locate(request);
       return { skill, entries: read_skill_tree(root) };
     });
   }
 
   /** 返回文件内容和本次读取的版本，供后续保存校验。 */
   public read_file(request: JsonRecord): Promise<AgentSkillFile> {
-    return this.serial(() => {
-      const { root, skill } = this.locate(request);
+    return this.serial(async () => {
+      const { root, skill } = await this.locate(request);
       if (typeof request.path !== "string") throw new AppError("request.validation_failed");
       return read_skill_file(root, skill, request.path);
     });
@@ -165,7 +168,7 @@ export class AgentSkillsService {
   /** 校验文件操作意图，完成后返回最新目录。 */
   public change_file(request: JsonRecord): Promise<AgentSkillTree> {
     return this.write(async () => {
-      const { root, skill } = this.locate(request, true);
+      const { root, skill } = await this.locate(request, true);
       const { operation, path: relative, destination } = request;
       if (typeof relative !== "string") throw new AppError("request.validation_failed");
       let change: AgentSkillFileChange;
@@ -185,8 +188,8 @@ export class AgentSkillsService {
 
   /** 保存当前版本的草稿，名称变化只迁移逻辑身份及偏好。 */
   public save_file(request: JsonRecord): Promise<AgentSkillFile> {
-    return this.write(() => {
-      const { root, skill, packages } = this.locate(request, true);
+    return this.write(async () => {
+      const { root, skill, packages } = await this.locate(request, true);
       if (typeof request.path !== "string" || typeof request.revision !== "string")
         throw new AppError("request.validation_failed");
       const current = read_skill_file(root, skill, request.path);
@@ -216,7 +219,7 @@ export class AgentSkillsService {
       const target = skill_existing_path(root, request.path);
       if (!document || document.name === skill.name) {
         write_skill_file(target, text);
-        if (document) this.refresh_current();
+        if (document) await this.refresh_current();
         return read_skill_file(root, skill, request.path);
       }
       if (packages.some((item) => item.source === "user" && item.definition.name === document.name))
@@ -250,7 +253,7 @@ export class AgentSkillsService {
         throw cause;
       }
       this.settings.publish_settings_changed(["agent_skills"]);
-      this.refresh_current();
+      await this.refresh_current();
       return read_skill_file(root, { ...skill, name: document.name }, request.path);
     });
   }
@@ -258,7 +261,7 @@ export class AgentSkillsService {
   /** 磁盘删除完成后再清理当前偏好；失败只同步实际文件集合，已删除的内容无法回滚。 */
   public delete(request: JsonRecord): Promise<AgentSkillsSnapshot> {
     return this.write(async () => {
-      const { root, skill } = this.locate(request, true);
+      const { root, skill } = await this.locate(request, true);
       try {
         await fs.remove_async(root, { recursive: true });
         // 等待期间其它应用设置可能变化，提交时读取最新值，避免覆盖无关修改。
@@ -274,13 +277,13 @@ export class AgentSkillsService {
             user_order: preferences.user_order.filter((name) => name !== skill.name),
           },
         });
-        const snapshot = this.update_snapshot(this.scan_packages());
+        const snapshot = this.update_snapshot(await this.scan_packages());
         this.settings.publish_settings_changed(["agent_skills"]);
         return snapshot;
       } catch (error) {
         let cause = error;
         try {
-          this.refresh_current();
+          await this.refresh_current();
         } catch (refresh) {
           cause = new AggregateError([error, refresh], "Skill deletion and refresh failed.", {
             cause: error,
@@ -292,10 +295,10 @@ export class AgentSkillsService {
   }
 
   /** 从同一次扫描中定位真实技能包并检查来源权限。 */
-  private locate(
+  private async locate(
     request: JsonRecord,
     writable = false,
-  ): { root: string; skill: AgentSkillIdentity; packages: AgentSkillPackage[] } {
+  ): Promise<{ root: string; skill: AgentSkillIdentity; packages: AgentSkillPackage[] }> {
     if (
       (request.source !== "builtin" && request.source !== "user") ||
       typeof request.name !== "string" ||
@@ -303,7 +306,7 @@ export class AgentSkillsService {
     )
       throw new AppError("request.validation_failed");
     const skill: AgentSkillIdentity = { source: request.source, name: request.name };
-    const packages = this.scan_packages();
+    const packages = await this.scan_packages();
     const selected = find_manageable_skill(packages, skill);
     if (!selected) throw new AppError("file.not_found");
     // 来源入口可以经过目录链接，后续命令统一使用确认过的真实技能包路径。
@@ -319,13 +322,13 @@ export class AgentSkillsService {
   }
   /** 每次查询扫描磁盘，使重新进入页面能看到外部文件变更。 */
   public snapshot(): Promise<AgentSkillsSnapshot> {
-    return this.serial(() => this.update_snapshot(this.scan_packages()));
+    return this.serial(async () => this.update_snapshot(await this.scan_packages()));
   }
 
   /** 只修改指定来源的可管理技能，保留同名另一来源的偏好。 */
   public set_enabled(request: JsonRecord): Promise<AgentSkillsSnapshot> {
-    return this.write(() => {
-      const packages = this.scan_packages();
+    return this.write(async () => {
+      const packages = await this.scan_packages();
       const { source, name, enabled } = request;
       if (
         (source !== "builtin" && source !== "user") ||
@@ -355,8 +358,8 @@ export class AgentSkillsService {
 
   /** 校验用户技能完整排列后保存，暂时缺失的名称继续保留。 */
   public reorder(request: JsonRecord): Promise<AgentSkillsSnapshot> {
-    return this.write(() => {
-      const packages = this.scan_packages();
+    return this.write(async () => {
+      const packages = await this.scan_packages();
       const names = request.names;
       const current = packages
         .filter((item) => item.source === "user")

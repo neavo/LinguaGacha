@@ -1,3 +1,4 @@
+import { agent_batch } from "../../test/agent-workspace-fixture";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -6,10 +7,8 @@ import { build_project_item_public_record, create_item, type Item } from "../../
 import { AGENT_DOCUMENT_MAX_BYTES } from "../../shared/agent";
 import { ProjectDatabase, ProjectDatabaseAccess } from "../database/database-operations";
 import {
-  create_empty_agent_workspace_intent_batch,
   project_agent_workspace_item,
   project_agent_workspace_prompt,
-  type AgentWorkspaceIntentBatch,
 } from "./agent-workspace-write";
 import type {
   ProjectCommittedChange,
@@ -21,15 +20,6 @@ import { ProjectWriteStore } from "./project-write-store";
 
 function workspace_item_fp(stored: unknown): string {
   return project_agent_workspace_item(build_project_item_public_record(create_item(stored))).fp;
-}
-
-function agent_batch(
-  args: Partial<Omit<AgentWorkspaceIntentBatch, "quality">> & {
-    quality?: Partial<AgentWorkspaceIntentBatch["quality"]>;
-  },
-): AgentWorkspaceIntentBatch {
-  const empty = create_empty_agent_workspace_intent_batch();
-  return { ...empty, ...args, quality: { ...empty.quality, ...args.quality } };
 }
 
 describe("ProjectWriteStore", () => {
@@ -494,7 +484,7 @@ describe("ProjectWriteStore", () => {
         items: [{ line: 1, item_id: 1, fp: workspace_item_fp(item1), update: { dst: "" } }],
       }),
     });
-    expect(noop).toMatchObject({ applied: {}, rejected: [], destroyed: false });
+    expect(noop).toMatchObject({ applied: {}, rejected: [] });
     expect(published).toEqual([]);
 
     calls.length = 0;
@@ -633,8 +623,8 @@ describe("ProjectWriteStore", () => {
     expect(partial).toMatchObject({
       applied: { prompts: { updated: ["translation"] } },
       rejected: [{ scope: "items", op: "update", id: 1, reason: "fp_mismatch" }],
-      destroyed: true,
     });
+    expect(partial.previousRevisions.prompts).toBeLessThan(partial.sectionRevisions.prompts!);
     expect((await database.get_all_items(project_path))[0]?.dst).toBe("外部译文");
     expect(await database.get_rule_text(project_path, "translation_prompt")).toBe("成功");
   });

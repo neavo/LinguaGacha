@@ -19,10 +19,11 @@ beforeEach(async () => {
     await mkdir(directory);
     await writeFile(path.join(directory, "package.json"), '{"type":"module"}');
   }
+  const module_root = process.platform === "win32" ? workspace.toUpperCase() : workspace; // Windows 入口与导入方盘符大小写可不同。
   await writeFile(
     path.join(root, "loader.mjs"),
     `import { install_workspace_module_resolution } from ${JSON.stringify(new URL("./module-resolution.ts", import.meta.url).href)};
-     install_workspace_module_resolution(${JSON.stringify(application)}, ${JSON.stringify(shared)}, [${JSON.stringify(pathToFileURL(workspace + path.sep).href)}]);`,
+     install_workspace_module_resolution(${JSON.stringify(application)}, ${JSON.stringify(shared)}, [${JSON.stringify(pathToFileURL(module_root + path.sep).href)}]);`,
   );
 });
 

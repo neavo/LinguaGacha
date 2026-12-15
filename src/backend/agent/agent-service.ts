@@ -1456,8 +1456,10 @@ export class AgentService {
             );
           } finally {
             // `sequential` 让整轮工具串行，观察又在 run 返回前停止，此时的运行输出只属于本次调用。
-            this.run_output = null;
-            this.publish_snapshot();
+            if (this.run_output !== null) {
+              this.run_output = null;
+              this.publish_snapshot();
+            }
           }
         },
         refresh_skills: () => this.skills.refresh(),

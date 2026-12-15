@@ -12,14 +12,12 @@ export function install_workspace_module_resolution(
   const shared = pathToFileURL(path.join(shared_root, "package.json")).href;
   const application_require = createRequire(application);
   const shared_require = createRequire(shared);
+  const case_insensitive = process.platform === "win32";
+  const normalized_roots = case_insensitive ? roots.map((root) => root.toLowerCase()) : roots;
   registerHooks({
     /** 按包归属选择安装根，包内依赖继续使用 Node 原生解析。 */
     resolve(specifier, context, nextResolve) {
       const parent = context.parentURL;
-      const from_workspace =
-        parent !== undefined &&
-        roots.some((root) => parent.startsWith(root)) &&
-        !new URL(parent).pathname.includes("/node_modules/");
       const bare =
         !isBuiltin(specifier) &&
         !specifier.startsWith(".") &&
@@ -28,7 +26,15 @@ export function install_workspace_module_resolution(
         !URL.canParse(specifier);
       if (!bare) return nextResolve(specifier, context);
       const sdk = specifier.startsWith("@lg/");
-      if (!sdk && !from_workspace) return nextResolve(specifier, context);
+      if (!sdk) {
+        if (!parent) return nextResolve(specifier, context);
+        const url = case_insensitive ? parent.toLowerCase() : parent;
+        if (
+          !normalized_roots.some((root) => url.startsWith(root)) ||
+          new URL(url).pathname.includes("/node_modules/")
+        )
+          return nextResolve(specifier, context);
+      }
       const base = sdk ? application : shared;
       // createRequire.resolve 会重入同步钩子。锚点自身交给 Node，避免递归。
       if (parent === base) return nextResolve(specifier, context);

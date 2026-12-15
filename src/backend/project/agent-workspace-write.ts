@@ -8,7 +8,7 @@ import { agent_workspace_fingerprint } from "./agent-workspace-fingerprint";
 import { isDeepStrictEqual } from "node:util";
 
 import type { ProjectItemPublicRecord } from "../../domain/item";
-import { read_json_string, type JsonRecord, type JsonValue } from "../../domain/json";
+import { read_json_string, type JsonRecord } from "../../domain/json";
 import { PROMPT_KINDS, type PromptKind } from "../../domain/prompt";
 import {
   QualityRule,
@@ -23,7 +23,6 @@ import {
   type QualityRuleImportRuleType,
 } from "../../shared/quality/quality-rule-import";
 import { normalize_quality_rule_entries } from "../../shared/quality/quality-rule-entry";
-import { JsonTool } from "../../shared/utils/json-tool";
 import {
   apply_project_item_manual_update,
   type ProjectItemManualUpdate,
@@ -148,18 +147,6 @@ const DUPLICATE_RULE_TYPE_BY_KIND = Object.freeze({
   text_preserve: QualityRuleImportRuleTypeValue.TEXT_PRESERVE,
 } satisfies Record<QualityRuleKind, QualityRuleImportRuleType>);
 
-/** 构造完整的空意图批次，供 parser、测试与调用方复用。 */
-export function create_empty_agent_workspace_intent_batch(): AgentWorkspaceIntentBatch {
-  return {
-    knowledge: [],
-    items: [],
-    prompts: [],
-    quality: Object.fromEntries(
-      QUALITY_RULE_KINDS.map((kind) => [kind, { creates: [], updates: [], deletes: [] }]),
-    ) as unknown as Record<QualityRuleKind, AgentWorkspaceQualityIntents>,
-  };
-}
-
 /** 已收窄的公共条目直接投影，工作区展示与写入共用同一指纹。 */
 export function project_agent_workspace_item(item: ProjectItemPublicRecord) {
   const row = {
@@ -172,7 +159,7 @@ export function project_agent_workspace_item(item: ProjectItemPublicRecord) {
     row_number: item.row_number,
     status: item.status,
   };
-  const fingerprint: JsonValue[] = [
+  const fingerprint = [
     "item",
     row.item_id,
     row.src,
@@ -183,7 +170,7 @@ export function project_agent_workspace_item(item: ProjectItemPublicRecord) {
     row.row_number,
     row.status,
   ];
-  return { ...row, fp: workspace_fingerprint(fingerprint) };
+  return { ...row, fp: agent_workspace_fingerprint(fingerprint) };
 }
 
 type AgentWorkspaceQualityEntryProjection = JsonRecord & {
@@ -215,7 +202,7 @@ export function project_agent_workspace_quality_entry(
 
 /** prompt 指纹同时绑定 kind 与正文，避免不同提示词共享同一事实身份。 */
 export function project_agent_workspace_prompt(kind: PromptKind, text: string | null) {
-  return { fp: workspace_fingerprint(["prompt", kind, text]), text };
+  return { fp: agent_workspace_fingerprint(["prompt", kind, text]), text };
 }
 
 /** 对当前对象事实重放整批意图，返回实际写入、拒绝与可提交候选。 */
@@ -227,20 +214,14 @@ export function resolve_agent_workspace_writes(args: {
   const knowledge = resolve_knowledge(args.batch.knowledge, args.current.knowledge);
   const item_result = resolve_items(args.batch.items, args.current.items);
   const prompt_result = resolve_prompts(args.batch.prompts, args.current.prompts);
-  const quality_results = QUALITY_RULE_KINDS.flatMap((kind) => {
-    const intents = args.batch.quality[kind];
-    if (intents.creates.length + intents.updates.length + intents.deletes.length === 0) return [];
-    return [
-      resolve_quality_kind({
-        kind,
-        intents,
-        current: args.current.quality[kind] ?? [],
-        ...(args.createQualityEntryId === undefined
-          ? {}
-          : { createEntryId: args.createQualityEntryId }),
-      }),
-    ];
-  });
+  const quality_results = workspace_quality_kinds(args.batch).map((kind) =>
+    resolve_quality_kind({
+      kind,
+      intents: args.batch.quality[kind],
+      current: args.current.quality[kind] ?? [],
+      ...(args.createQualityEntryId && { createEntryId: args.createQualityEntryId }),
+    }),
+  );
   const quality_changes = quality_results.flatMap((result) =>
     result.summary === null ? [] : [{ kind: result.kind, entries: result.entries }],
   );
@@ -299,15 +280,18 @@ export function derive_agent_workspace_apply_status(
   return rejected.length > 0 ? "rejected" : "unchanged";
 }
 
-/** 按稳定元组顺序序列化对象事实，再生成工作区指纹。 */
-function workspace_fingerprint(tuple: JsonValue[]): string {
-  return agent_workspace_fingerprint(JsonTool.stringifyStrict(tuple));
+/** 缓存预演和数据库事务只读取本批涉及的质量规则。 */
+export function workspace_quality_kinds(batch: AgentWorkspaceIntentBatch): QualityRuleKind[] {
+  return QUALITY_RULE_KINDS.filter((kind) => {
+    const { creates, updates, deletes: removed } = batch.quality[kind];
+    return creates.length + updates.length + removed.length > 0;
+  });
 }
 
 /** quality fp 绑定 kind、稳定身份与业务字段，排序由独立 sort 意图表达。 */
 function quality_fingerprint(kind: QualityRuleKind, entry: QualityRuleEntry): string {
-  const fields: JsonRecord = entry;
-  return workspace_fingerprint([
+  const fields: Record<string, string | boolean> = entry;
+  return agent_workspace_fingerprint([
     "quality",
     kind,
     entry.entry_id,
@@ -525,110 +509,64 @@ function resolve_quality_kind(args: {
   }
 
   const entry_ids = new Set(current_by_id.keys());
-  let create_ids = new Map<AgentWorkspaceQualityCreateIntent, string>();
-  const creates: AgentWorkspaceQualityCreateIntent[] = [];
+  const creates = new Map<string, AgentWorkspaceQualityCreateIntent>(); // 预演身份贯穿排序和冲突判定。
   for (const intent of args.intents.creates) {
     const id = preview_entry_id(entry_ids, intent.line);
     try {
       normalize_quality_rule_entries(QualityRule.from_json(args.kind), [
         { entry_id: id, ...intent.fields },
       ]);
-      create_ids.set(intent, id);
-      creates.push(intent);
+      creates.set(id, intent);
     } catch {
       rejected.push(quality_create_rejection(intent, "invalid_change"));
     }
   }
 
-  let accepted_updates = updates;
-  let accepted_creates = creates;
-  let replay = replay_quality({
-    kind: args.kind,
-    current,
-    deletes,
-    updates: accepted_updates,
-    creates: accepted_creates,
-    createIds: create_ids,
-  });
-  const conflicts = expanded_duplicate_groups(args.kind, current, replay.entries);
-  if (conflicts.length > 0) {
-    const rejected_update_ids = new Set<string>();
-    const rejected_create_ids = new Set<string>();
-    for (const conflict of conflicts) {
-      const dependency = conflict.ids.some((id) => rejected_delete_ids.has(id));
-      for (const id of conflict.ids) {
-        const update = accepted_updates.get(id);
-        if (update !== undefined && !rejected_update_ids.has(id)) {
-          rejected_update_ids.add(id);
-          rejected.push(
-            quality_rejection(
-              args.kind,
-              "update",
-              id,
-              dependency ? "dependency_conflict" : "invalid_change",
-            ),
-          );
-        }
-        if (replay.createById.has(id) && !rejected_create_ids.has(id)) {
-          rejected_create_ids.add(id);
-          const intent = replay.createById.get(id);
-          if (intent !== undefined) {
-            rejected.push(
-              quality_create_rejection(
-                intent,
-                dependency ? "dependency_conflict" : "invalid_change",
-              ),
-            );
-          }
+  const plan = { kind: args.kind, current, deletes, updates, creates };
+  let final_entries = replay_quality(plan);
+  const conflicts = expanded_duplicate_groups(args.kind, current, final_entries);
+  if (conflicts.length) {
+    // 删除冲突候选后只重排一次，同一条记录命中多组冲突也只拒绝一次。
+    for (const { ids } of conflicts) {
+      const reason = ids.some((id) => rejected_delete_ids.has(id))
+        ? "dependency_conflict"
+        : "invalid_change";
+      for (const id of ids) {
+        if (updates.delete(id)) rejected.push(quality_rejection(args.kind, "update", id, reason));
+        const create = creates.get(id);
+        if (create) {
+          creates.delete(id);
+          rejected.push(quality_create_rejection(create, reason));
         }
       }
     }
-    accepted_updates = new Map(
-      [...accepted_updates].filter(([id]) => !rejected_update_ids.has(id)),
-    );
-    accepted_creates = accepted_creates.filter(
-      (intent) => !rejected_create_ids.has(create_ids.get(intent) ?? ""),
-    );
-    replay = replay_quality({
-      kind: args.kind,
-      current,
-      deletes,
-      updates: accepted_updates,
-      creates: accepted_creates,
-      createIds: create_ids,
-    });
+    final_entries = replay_quality(plan);
   }
 
-  if (args.createEntryId !== undefined && accepted_creates.length > 0) {
-    const actual_entry_ids = new Set(current_by_id.keys());
-    create_ids = new Map(
-      accepted_creates.map((intent) => [intent, args.createEntryId!(actual_entry_ids)]),
-    );
-    replay = replay_quality({
-      kind: args.kind,
-      current,
-      deletes,
-      updates: accepted_updates,
-      creates: accepted_creates,
-      createIds: create_ids,
-    });
+  // 重放已完成排序和冲突筛选，只为实际接纳的新增项分配持久身份。
+  if (args.createEntryId && creates.size) {
+    const actual_ids = new Set(current_by_id.keys());
+    for (const [index, entry] of final_entries.entries()) {
+      if (creates.has(read_entry_id(entry)))
+        final_entries[index] = { ...entry, entry_id: args.createEntryId(actual_ids) };
+    }
   }
 
   // 候选和回执共用一次实际变化判断。只有显式排序才比较位置。
   const before_positions = new Map(current.map((entry, index) => [entry.entry_id, index]));
   const after_positions = new Map(
-    replay.entries.map((entry, index) => [read_entry_id(entry), index]),
+    final_entries.map((entry, index) => [read_entry_id(entry), index]),
   );
-  const real_updates = [...accepted_updates.values()].filter((intent) => {
+  const real_updates = [...updates.values()].filter((intent) => {
     const before = before_positions.get(intent.id)!;
     const after = after_positions.get(intent.id)!;
     return (
-      !isDeepStrictEqual(current[before], replay.entries[after]) ||
+      !isDeepStrictEqual(current[before], final_entries[after]) ||
       (intent.sort !== undefined && before !== after)
     );
   });
   const summary = {
-    created: accepted_creates.length,
+    created: creates.size,
     updated: real_updates.length,
     deleted: deletes.size,
   };
@@ -636,13 +574,13 @@ function resolve_quality_kind(args: {
     summary.created === 0 && summary.updated === 0 && summary.deleted === 0 ? null : summary;
   return {
     kind: args.kind,
-    entries: replay.entries,
+    entries: final_entries,
     summary: real_summary,
     rejected,
     candidates: {
-      creates: real_summary === null ? [] : accepted_creates,
-      updates: real_summary === null ? [] : real_updates,
-      deletes: real_summary === null ? [] : [...deletes.values()],
+      creates: [...creates.values()],
+      updates: real_updates,
+      deletes: [...deletes.values()],
     },
   };
 }
@@ -653,42 +591,25 @@ function replay_quality(args: {
   current: JsonRecord[];
   deletes: ReadonlyMap<string, AgentWorkspaceQualityDeleteIntent>;
   updates: ReadonlyMap<string, AgentWorkspaceQualityUpdateIntent>;
-  creates: readonly AgentWorkspaceQualityCreateIntent[];
-  createIds: ReadonlyMap<AgentWorkspaceQualityCreateIntent, string>;
-}): { entries: JsonRecord[]; createById: Map<string, AgentWorkspaceQualityCreateIntent> } {
-  const sorted_existing = new Set(
-    [...args.updates.values()].flatMap((intent) => (intent.sort === undefined ? [] : [intent.id])),
-  );
-  const entries = args.current
-    .filter((entry) => !args.deletes.has(read_entry_id(entry)))
-    .map((entry) => {
-      const update = args.updates.get(read_entry_id(entry));
-      return update === undefined ? { ...entry } : { ...entry, ...update.fields };
-    })
-    .filter((entry) => !sorted_existing.has(read_entry_id(entry)));
-  const create_by_id = new Map<string, AgentWorkspaceQualityCreateIntent>();
+  creates: ReadonlyMap<string, AgentWorkspaceQualityCreateIntent>;
+}): JsonRecord[] {
+  const entries: JsonRecord[] = [];
   const sortable: Array<{
     value: JsonRecord;
     sort: number;
     rank: 0 | 1; // 同一位置先插入更新，再插入新增。
     line: number;
   }> = [];
-  for (const update of args.updates.values()) {
-    if (update.sort === undefined) continue;
-    const current = args.current.find((entry) => read_entry_id(entry) === update.id);
-    if (current !== undefined) {
-      sortable.push({
-        value: { ...current, ...update.fields },
-        sort: update.sort,
-        rank: 0,
-        line: update.line,
-      });
-    }
+  // 一次遍历分出保留项与待插回项，排序更新无需再查原表。
+  for (const entry of args.current) {
+    const id = read_entry_id(entry);
+    if (args.deletes.has(id)) continue;
+    const update = args.updates.get(id);
+    const value = update ? { ...entry, ...update.fields } : entry;
+    if (update?.sort === undefined) entries.push(value);
+    else sortable.push({ value, sort: update.sort, rank: 0, line: update.line });
   }
-  for (const intent of args.creates) {
-    const id = args.createIds.get(intent);
-    if (id === undefined) continue;
-    create_by_id.set(id, intent);
+  for (const [id, intent] of args.creates) {
     sortable.push({
       value: { entry_id: id, ...intent.fields },
       sort: intent.sort,
@@ -697,13 +618,7 @@ function replay_quality(args: {
     });
   }
   insert_by_sort(entries, sortable);
-  return {
-    entries: normalize_quality_rule_entries(
-      QualityRule.from_json(args.kind),
-      entries,
-    ) as JsonRecord[],
-    createById: create_by_id,
-  };
+  return normalize_quality_rule_entries(QualityRule.from_json(args.kind), entries);
 }
 
 /** 只返回新增或扩大的重复组，既有重复事实本身不阻塞无关修改。 */
