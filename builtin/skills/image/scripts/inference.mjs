@@ -54,6 +54,9 @@ const CPU_SESSION_EXTRA = Object.freeze({
   },
 });
 
+// 动态分辨率轻量模型固定卸载到独立 CPU 通道，避免阻塞 GPU 或触发 WebGPU 反复重编译着色器。
+const CPU_ONLY_KINDS = new Set(["recognition", "text_mask"]);
+
 /** GPU 通道执行失败。调用者在安全收尾后决定是否改用 CPU。 */
 export class DeviceFailure extends Error {
   name = "DeviceFailure";
@@ -183,7 +186,7 @@ class HelperSession {
   reader = new FrameReader(); // 增量解析 helper stdout 二进制帧
   checked = new Set(); // 本会话已校验存在的模型类别
   operations = new Set(); // 在途推理 Promise 集合，关闭前统一排空
-  workers = new Map(); // 通道名（primary<n> / recognition）-> 按需懒创建的 ImageWorker
+  workers = new Map(); // 通道名（primary<n> / cpu_light）-> 按需懒创建的 ImageWorker
   active; // 当前在途作业命令句柄（同时最多一条）
   fatal; // 不可恢复的会话级错误（含 GPU 设备故障）
   closing; // 单次关闭 Promise
@@ -277,7 +280,7 @@ class HelperSession {
     return chosen;
   }
 
-  /** 校验模型文件并按通道懒创建推理 Worker；动态宽识别固定卸载到独立 CPU 通道避免阻塞 GPU。 */
+  /** 校验模型文件并按通道懒创建推理 Worker；动态尺寸轻量模型固定卸载到独立 CPU 通道。 */
   async infer(header, payload) {
     const kind = header.kind;
     if (!this.checked.has(kind)) {
@@ -289,10 +292,11 @@ class HelperSession {
         throw new Error("Image model missing (dictionary); call prepare_models first");
       this.checked.add(kind);
     }
-    const lane = kind === "recognition" ? "recognition" : this.select_primary_lane();
+    const cpu_only = CPU_ONLY_KINDS.has(kind);
+    const lane = cpu_only ? "cpu_light" : this.select_primary_lane();
     let worker = this.workers.get(lane);
     if (!worker) {
-      const device = lane === "recognition" || this.device === "cpu" ? "cpu" : "webgpu";
+      const device = !cpu_only && this.device === "gpu" ? "webgpu" : "cpu";
       worker = new ImageWorker({
         ort: ort_entry(),
         device,
