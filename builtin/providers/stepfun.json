@@ -13,7 +13,7 @@
   "api_key": "no_key_required",
   "model_id": "step-3.7-flash",
   "thinking": {
-    "level": "HIGH"
+    "level": "MEDIUM"
   },
   "threshold": {
     "input_token_limit": 768,
