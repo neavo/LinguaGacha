@@ -21,7 +21,7 @@ import type {
 } from "../../shared/proofreading/proofreading-reader";
 import type {
   ProofreadingClientItem,
-  ProofreadingContextItem,
+  ProofreadingContextPage,
   ProofreadingFilterPanelState,
   ProofreadingListView,
   ProofreadingItemRecord,
@@ -133,12 +133,12 @@ export class ProofreadingCache {
   }
 
   /**
-   * 读取目标条目在同文件自然顺序中的上下文，不改变当前列表视图。
+   * 按锚点读取同内部文件自然顺序中的上下文分页，不改变当前列表视图。
    */
   public async context(
     query: ProofreadingContextQuery,
-  ): Promise<ProofreadingCacheResult<ProofreadingContextItem[]>> {
-    return this.query_current(() => this.reader.read_context_items(query));
+  ): Promise<ProofreadingCacheResult<ProofreadingContextPage>> {
+    return this.query_current(() => this.reader.read_context_page(query));
   }
 
   /**

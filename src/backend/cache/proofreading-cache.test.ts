@@ -154,7 +154,7 @@ describe("ProofreadingCache", () => {
     });
     await cache.rowIndex({ view_id: view.data.view_id, row_id: "1" });
     await cache.window({ view_id: view.data.view_id, start: 0, count: 10 });
-    expect((await cache.context({ row_id: "1" })).data).toMatchObject([{ row_id: "1" }]);
+    expect((await cache.context({ row_id: "1" })).data.rows).toMatchObject([{ row_id: "1" }]);
     expect(
       (
         await cache.warnings({

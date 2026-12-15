@@ -122,6 +122,7 @@ describe("ProofreadingEditDialog", () => {
           on_save={async () => {}}
           on_close={() => {}}
           on_open_view={async () => {}}
+          on_read_context_page={async () => ({ rows: [], has_before: false, has_after: false })}
           on_return_to_edit={() => {}}
           on_open_context_item={async () => {}}
           on_request_retranslate={() => {}}

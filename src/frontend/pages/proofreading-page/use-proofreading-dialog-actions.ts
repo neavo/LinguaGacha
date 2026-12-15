@@ -1,4 +1,7 @@
-import type { ProofreadingProjectWriteRunner } from "./proofreading-page-state-contract";
+import type {
+  ProofreadingProjectWriteRunner,
+  ReadProofreadingContext,
+} from "./proofreading-page-state-contract";
 import { push_error_toast } from "@frontend/app/feedback/desktop-toast";
 import { useCallback, useEffect, useRef, useState } from "react";
 
@@ -6,7 +9,6 @@ import type { TextResolver } from "@shared/i18n";
 import { create_apply_item_changes_plan } from "@shared/proofreading/proofreading-command-planner";
 import type {
   ProofreadingClientItem,
-  ProofreadingContextItem,
   ProofreadingItem,
 } from "@shared/proofreading/proofreading-types";
 import type { ProjectDataSectionRevisions } from "@shared/project-event";
@@ -17,7 +19,7 @@ type UseProofreadingDialogActionsOptions = {
   list_revisions: ProjectDataSectionRevisions; // 弹窗保存使用列表 query 已消费的 revision 锁
   visible_item_by_id: Map<string, ProofreadingClientItem>;
   read_items_by_row_ids: (row_ids: string[]) => Promise<ProofreadingClientItem[]>;
-  read_context: (row_id: string) => Promise<ProofreadingContextItem[]>;
+  read_context: ReadProofreadingContext;
   read_raw_item: (row_id: string) => Promise<ProjectItemPublicRecord>;
   run_project_write: ProofreadingProjectWriteRunner;
   t: TextResolver;
@@ -163,11 +165,11 @@ export function useProofreadingDialogActions(
       let view: ProofreadingDialogState["view"];
       try {
         if (kind === "context") {
-          const items = await options.read_context(target_row_id);
-          if (!items.some((item) => item.row_id === target_row_id)) {
+          const page = await options.read_context({ row_id: target_row_id, direction: "around" });
+          if (!page.rows.some((item) => item.row_id === target_row_id)) {
             throw new Error("The requested entry is absent from the context response.");
           }
-          view = { kind, status: "ready", items };
+          view = { kind, status: "ready", page };
         } else {
           const item = await options.read_raw_item(target_row_id);
           view = { kind, status: "ready", text: JSON.stringify(item, null, 2) };

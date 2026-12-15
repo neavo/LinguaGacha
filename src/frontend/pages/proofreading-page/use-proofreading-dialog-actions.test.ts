@@ -6,7 +6,7 @@ import type { ProofreadingProjectWriteRunner } from "./proofreading-page-state-c
 import { useProofreadingDialogActions } from "./use-proofreading-dialog-actions";
 import type {
   ProofreadingClientItem,
-  ProofreadingContextItem,
+  ProofreadingContextPage,
 } from "@shared/proofreading/proofreading-types";
 import {
   build_project_item_public_record,
@@ -41,7 +41,7 @@ describe("useProofreadingDialogActions", () => {
   let container: HTMLDivElement;
   let state: ReturnType<typeof useProofreadingDialogActions> | null;
   const read_items = vi.fn<() => Promise<ProofreadingClientItem[]>>();
-  const read_context = vi.fn<() => Promise<ProofreadingContextItem[]>>();
+  const read_context = vi.fn<() => Promise<ProofreadingContextPage>>();
   const options = {
     list_revisions: { items: 7, proofreading: 1 },
     visible_item_by_id: new Map([["1", base_item]]),
@@ -60,7 +60,7 @@ describe("useProofreadingDialogActions", () => {
   beforeEach(() => {
     state = null;
     read_items.mockReset().mockResolvedValue([base_item]);
-    read_context.mockReset().mockResolvedValue([]);
+    read_context.mockReset().mockResolvedValue({ rows: [], has_before: false, has_after: false });
     options.read_raw_item.mockReset().mockResolvedValue(saved_record);
     options.run_project_write.mockReset().mockResolvedValue(true);
     push_toast.mockReset();
@@ -143,15 +143,12 @@ describe("useProofreadingDialogActions", () => {
   });
 
   it("上下文视图支持失败重试并丢弃重开前的迟到请求", async () => {
-    const stale = Promise.withResolvers<ProofreadingContextItem[]>();
-    const fresh = Promise.withResolvers<ProofreadingContextItem[]>();
-    const ctx_item: ProofreadingContextItem = {
-      row_id: "1",
-      row_number: 1,
-      src: "当前原文",
-      dst: "当前译文",
-      name_src: null,
-      name_dst: null,
+    const stale = Promise.withResolvers<ProofreadingContextPage>();
+    const fresh = Promise.withResolvers<ProofreadingContextPage>();
+    const fresh_page: ProofreadingContextPage = {
+      rows: [base_item],
+      has_before: true,
+      has_after: false,
     };
     read_context
       .mockRejectedValueOnce(new Error("failed"))
@@ -171,19 +168,19 @@ describe("useProofreadingDialogActions", () => {
       second = state?.open_dialog_view("context");
     });
     await act(async () => {
-      stale.resolve([]);
+      stale.resolve({ rows: [], has_before: false, has_after: false });
       await first;
     });
     expect(state?.dialog_state.view).toMatchObject({ kind: "context", status: "loading" });
 
     await act(async () => {
-      fresh.resolve([ctx_item]);
+      fresh.resolve(fresh_page);
       await second;
     });
     expect(state?.dialog_state.view).toEqual({
       kind: "context",
       status: "ready",
-      items: [ctx_item],
+      page: fresh_page,
     });
   });
 
@@ -237,9 +234,11 @@ describe("useProofreadingDialogActions", () => {
       if (action === "target")
         act(() => state?.show_dialog_item({ ...base_item, item_id: 2, row_id: "2" }));
       if (action === "view") {
-        read_context.mockResolvedValueOnce([
-          { row_id: "1", row_number: 1, src: "原文", dst: "译文", name_src: null, name_dst: null },
-        ]);
+        read_context.mockResolvedValueOnce({
+          rows: [base_item],
+          has_before: false,
+          has_after: false,
+        });
         await act(async () => state?.open_dialog_view("context"));
       }
       const snap = state?.dialog_state;

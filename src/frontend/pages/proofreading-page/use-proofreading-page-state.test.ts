@@ -283,7 +283,11 @@ describe("useProofreadingPageState", () => {
       read_proofreading_items_by_row_ids: vi.fn(async ({ row_ids }: { row_ids: string[] }) =>
         row_ids.map((id) => make_client_item(Number(id))),
       ),
-      read_proofreading_context: vi.fn(async () => []),
+      read_proofreading_context: vi.fn(async () => ({
+        rows: [],
+        has_before: false,
+        has_after: false,
+      })),
       read_proofreading_raw_item: vi.fn(async () => make_project_item()),
       build_proofreading_filter_panel: vi.fn(async () => make_filter_panel()),
     };

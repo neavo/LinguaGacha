@@ -393,46 +393,43 @@ describe("proofreading-reader", () => {
     expect(reader.resolve_row_index({ view_id: gui_view.view_id, row_id: "5" })).toBe(1);
   });
 
-  it("上下文跳过空行、止步于同文件边界、前后各最多十条且计入 EXCLUDED", () => {
+  it("上下文跳过空行、止步于同内部文件边界、支持双向游标分页并计入 EXCLUDED", () => {
     const reader = createProofreadingReader();
     const state = sync(reader, [
-      item(1, { file_path: "before.txt", dst: "前文件" }),
-      item(9, { dst: "译文 9" }),
-      item(10, { src: "  " }),
-      item(11, { dst: "译文 11" }),
-      item(12, { dst: "译文 12" }),
-      item(13, { src: "\t　" }),
-      item(14, { dst: "译文 14" }),
-      item(20, { file_path: "after.txt", dst: "后文件" }),
+      item(1, { file_path: "other.epub", internal_file_path: "a" }),
+      item(2, { internal_file_path: "a", status: "EXCLUDED" }),
+      item(3, { internal_file_path: "a", src: "  " }),
+      item(4, { internal_file_path: "a" }),
+      item(5, { internal_file_path: "a" }),
+      item(6, { internal_file_path: "a", src: "\t　" }),
+      item(7, { internal_file_path: "a" }),
+      item(8, { internal_file_path: "a" }),
+      item(9, { internal_file_path: "b" }),
     ]);
     const view = reader.read_list_view(
       list_query(state.defaultFilters, {
         sort_state: { column_id: "src", direction: "descending" },
       }),
     );
-    expect(reader.read_context_items({ row_id: "12" }).map((r) => r.row_id)).toEqual([
-      "9",
-      "11",
-      "12",
-      "14",
-    ]);
-    expect(reader.read_context_items({ row_id: "missing" })).toEqual([]);
+    const center = reader.read_context_page({ row_id: "5", limit: 1 });
+    expect(center.rows.map((row) => row.row_id)).toEqual(["4", "5", "7"]);
+    expect(center).toMatchObject({ has_before: true, has_after: true });
+
+    // 向前只改变外层文件，向后只改变内部路径，分别验证两种边界。
+    const before = reader.read_context_page({ row_id: "5", direction: "before", limit: 2 });
+    expect(before.rows.map((row) => row.row_id)).toEqual(["2", "4"]);
+    expect(before).toMatchObject({ has_before: false, has_after: true });
+    const after = reader.read_context_page({ row_id: "7", direction: "after", limit: 1 });
+    expect(after.rows.map((row) => row.row_id)).toEqual(["8"]);
+    expect(after).toMatchObject({ has_before: true, has_after: false });
+    expect(reader.read_context_page({ row_id: "missing" })).toEqual({
+      rows: [],
+      has_before: false,
+      has_after: false,
+    });
     expect(reader.read_list_window({ view_id: view.view_id, start: 0, count: 10 }).rows).toEqual(
       view.window_rows,
     );
-
-    const long_reader = createProofreadingReader();
-    sync(
-      long_reader,
-      Array.from({ length: 25 }, (_, i) =>
-        item(i + 1, { src: `voice_${i + 1}`, status: "EXCLUDED" }),
-      ),
-    );
-    expect(long_reader.read_context_items({ row_id: "13" }).map((r) => r.row_id)).toEqual(
-      Array.from({ length: 21 }, (_, i) => String(i + 3)),
-    );
-    expect(long_reader.read_context_items({ row_id: "1" })).toHaveLength(11);
-    expect(long_reader.read_context_items({ row_id: "25" })).toHaveLength(11);
   });
 
   it("内部文件筛选隔离容器同名路径，增删迁移撤销旧视图且与全量同步一致", () => {

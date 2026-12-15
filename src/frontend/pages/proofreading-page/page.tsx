@@ -189,6 +189,7 @@ export function ProofreadingPage(): JSX.Element {
         on_save={proofreading_page_state.save_dialog_entry}
         on_close={proofreading_page_state.request_close_dialog}
         on_open_view={proofreading_page_state.open_dialog_view}
+        on_read_context_page={proofreading_page_state.read_context_page}
         on_return_to_edit={proofreading_page_state.return_to_edit}
         on_open_context_item={proofreading_page_state.open_context_item}
         on_request_retranslate={proofreading_page_state.request_retranslate_row_ids}

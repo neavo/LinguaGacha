@@ -11,11 +11,12 @@ import type {
   ProofreadingSyncState,
 } from "@shared/proofreading/proofreading-reader";
 import {
+  create_empty_proofreading_context_page,
   create_empty_proofreading_filter_options,
   create_empty_proofreading_filter_panel_state,
   create_empty_proofreading_list_view,
   type ProofreadingClientItem,
-  type ProofreadingContextItem,
+  type ProofreadingContextPage,
   type ProofreadingFilterPanelState,
   type ProofreadingListView,
 } from "@shared/proofreading/proofreading-types";
@@ -45,9 +46,7 @@ export type ProofreadingApiClient = {
   read_proofreading_items_by_row_ids: (
     input: ProofreadingItemsByRowIdsQuery,
   ) => Promise<ProofreadingClientItem[]>;
-  read_proofreading_context: (
-    input: ProofreadingContextQuery,
-  ) => Promise<ProofreadingContextItem[]>;
+  read_proofreading_context: (input: ProofreadingContextQuery) => Promise<ProofreadingContextPage>;
   build_proofreading_filter_panel: (
     input: ProofreadingFilterPanelQuery,
   ) => Promise<ProofreadingFilterPanelState>;
@@ -134,13 +133,13 @@ export function createProofreadingApiClient(
       );
       return Array.isArray(response.rows) ? response.rows : [];
     },
-    /** 前后文独立读取，当前条目的草稿由弹窗覆盖展示。 */
+    /** 前后文按锚点无状态分页读取，当前条目的草稿由弹窗覆盖展示。 */
     async read_proofreading_context(input) {
-      const response = await api_fetch<{ rows?: ProofreadingContextItem[] }>(
+      const response = await api_fetch<{ context?: ProofreadingContextPage }>(
         "/api/proofreading/query",
-        { action: "context", row_id: input.row_id },
+        { ...input, action: "context" },
       );
-      return Array.isArray(response.rows) ? response.rows : [];
+      return response.context ?? create_empty_proofreading_context_page();
     },
     /** 筛选统计与当前内容条件保持一致。 */
     async build_proofreading_filter_panel(input) {

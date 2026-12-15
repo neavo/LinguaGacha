@@ -444,13 +444,14 @@
 }
 
 .proofreading-page__context-items {
-  /* 条目的 `offsetTop` 使用本列表的坐标，居中定位不受弹窗外层偏移影响。 */
+  /* 条目的 `offsetTop` 使用本列表的坐标，禁用浏览器原生锚定以交由顶部续载精确补偿 `scrollTop`。 */
   position: relative;
   display: flex;
   min-height: 0;
   flex: 1;
   flex-direction: column;
   overflow: auto;
+  overflow-anchor: none;
   margin: 0;
   padding: 0;
   border: 1px solid var(--border);
