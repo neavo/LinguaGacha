@@ -29,7 +29,6 @@ import {
 } from "../../execution/runtime";
 import type { Supervisor } from "../../../../native/supervisor";
 import { read_agent_process_output } from "../../process-output";
-import type { AgentImageOptions } from "../../../../shared/agent-image";
 import { default_native_fs } from "../../../../native/native-fs";
 import type { AppPathService } from "../../../app/app-path-service";
 import type { PackageSource } from "../../package-source";
@@ -53,7 +52,7 @@ export type AgentWorkspaceRunRequest = AgentExecutionRequest &
     getOutputPaths?: WorkspaceGetOutputPathsPort;
     printPDF?: WorkspacePrintPDFPort;
     inspectSources?: WorkspaceInspectSourcesPort; // 父进程内绑定本次工作区执行，不经过 IPC 序列化
-    emitImage?: (path: string, signal: AbortSignal, options?: AgentImageOptions) => Promise<void>;
+    emitImage?: (path: string, signal: AbortSignal) => Promise<void>;
     doing?: (text: string | null) => Promise<void>; // 本次执行借用会话写入口，不持有状态副本
     packageSource?: (signal: AbortSignal) => Promise<PackageSource>; // 应用共用的默认源查询
   }>;

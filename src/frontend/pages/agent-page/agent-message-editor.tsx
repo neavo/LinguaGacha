@@ -42,11 +42,8 @@ import {
 } from "@codemirror/state";
 import { EditorView, drawSelection, keymap, placeholder } from "@codemirror/view";
 
-import {
-  AGENT_MESSAGE_IMAGE_LIMIT,
-  type AgentMessageInput,
-  type AgentSkillSnapshot,
-} from "@shared/agent";
+import { type AgentMessageInput, type AgentSkillSnapshot } from "@shared/agent";
+import { AGENT_IMAGE_MAX_COUNT } from "@shared/agent-image";
 import { useAppearance } from "@frontend/app/appearance/appearance-context";
 import { useI18n } from "@frontend/app/locale/locale-context";
 import { Tooltip, TooltipContent, TooltipTrigger, TooltipTarget } from "@frontend/widgets/tooltip";
@@ -649,7 +646,7 @@ export function AgentMessageEditor(props: AgentMessageEditorProps): JSX.Element 
     const { text, pending_uploads } = draft.read();
     const remaining = Math.max(
       0,
-      AGENT_MESSAGE_IMAGE_LIMIT - read_agent_image_paths(text).size - pending_uploads,
+      AGENT_IMAGE_MAX_COUNT - read_agent_image_paths(text).size - pending_uploads,
     );
     const { paths, skipped } = read_file_paths(other_files);
     let uploads = images;
@@ -664,7 +661,7 @@ export function AgentMessageEditor(props: AgentMessageEditorProps): JSX.Element 
       if (uploads.length < clipboard_images.length)
         push_toast(
           "warning",
-          t("agent_page.upload.image_limit", { count: AGENT_MESSAGE_IMAGE_LIMIT.toString() }),
+          t("agent_page.upload.image_limit", { count: AGENT_IMAGE_MAX_COUNT.toString() }),
         );
     }
     insert_file_references(normalize_source_paths(paths));

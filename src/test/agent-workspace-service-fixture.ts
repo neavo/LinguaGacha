@@ -154,13 +154,11 @@ export async function create_fixture(native_fs?: NativeFs) {
   }));
   const open_directory = vi.fn(async () => undefined);
   const pick_save_path = vi.fn(async (): Promise<string | null> => null);
-  const prepare_image = vi.fn<AgentImageService["prepare"]>(async (bytes, _s, opts) => ({
+  const prepare_image = vi.fn<AgentImageService["prepare"]>(async (bytes) => ({
     data: Buffer.from(bytes).toString("base64"),
     mimeType: "image/webp",
-    width: opts?.maxEdge ?? 1,
+    width: 1,
     height: 1,
-    originalWidth: 1,
-    originalHeight: 1,
   }));
   const inspect_sources = vi.fn<ProjectContentService["inspect_sources"]>(async (sources) =>
     sources.map((source_path) => ({

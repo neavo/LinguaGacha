@@ -6,17 +6,13 @@ import type { QualityRuleKind } from "../../../domain/quality";
 import * as AppErrors from "../../../shared/error";
 import { NativeFs } from "../../../native/native-fs";
 import { workspace_execution } from "../../../test/agent-workspace-fixture";
-import { AGENT_IMAGE_INPUT_MAX_BYTES } from "../agent-image-service";
+import { AGENT_IMAGE_INPUT_MAX_BYTES } from "../../../shared/agent-image";
 import {
   AGENT_WORKSPACE_CHANGES,
   AGENT_WORKSPACE_PATHS,
   AGENT_WORKSPACE_QUALITY_ENTRY_PATHS,
 } from "./paths";
-import {
-  AGENT_WORKSPACE_RUN_ROOT,
-  AGENT_WORKSPACE_RUNTIME_POLICY,
-  AGENT_WORKSPACE_WORK_ROOT,
-} from "./runtime/policy";
+import { AGENT_WORKSPACE_RUN_ROOT, AGENT_WORKSPACE_WORK_ROOT } from "./runtime/policy";
 import { AgentWorkspaceRunError } from "./runtime/runner";
 import {
   create_fixture,
@@ -156,37 +152,25 @@ describe("AgentWorkspaceService", () => {
       fs.writeFileSync(file, "first");
       await req.emitImage!("work/页面 # %23.webp", signal);
       fs.writeFileSync(file, "second");
-      await req.emitImage!("work/页面 # %23.webp", signal, { maxEdge: 3840 });
+      await req.emitImage!("work/页面 # %23.webp", signal);
       fs.unlinkSync(file);
       await req.emitImage!(outside, signal);
       await expect(req.emitImage!(oversized, signal)).rejects.toThrow();
       return workspace_execution();
     });
     const res = await run_ws(f);
-    expect(
-      res.images.map(({ image }) => [Buffer.from(image.data, "base64").toString(), image.width]),
-    ).toEqual([
-      ["first", 1],
-      ["second", 3840],
-      ["outside", 1],
+    expect(res.images.map(({ image }) => Buffer.from(image.data, "base64").toString())).toEqual([
+      "first",
+      "second",
+      "outside",
     ]);
 
-    const limit = AGENT_WORKSPACE_RUNTIME_POLICY.imageCount;
-    const img_path = "work/image.webp";
     f.run.mockImplementationOnce(async (req, signal) => {
-      fs.writeFileSync(path.join(req.workspacePath, img_path), "image");
-      for (let i = 0; i < limit; i++) await req.emitImage!(img_path, signal);
-      await expect(req.emitImage!(img_path, signal)).rejects.toThrow(img_path);
-      return workspace_execution();
-    });
-    expect((await run_ws(f)).images).toHaveLength(limit);
-
-    f.run.mockImplementationOnce(async (req, signal) => {
-      await req.emitImage!(img_path, signal);
+      await req.emitImage!(outside, signal);
       throw new AgentWorkspaceRunError("failed", { ...workspace_execution(), exitCode: 1 });
     });
     await expect(run_ws(f)).rejects.toMatchObject({
-      public_details: { images: [{ path: img_path, mime_type: "image/webp" }] },
+      public_details: { images: [{ path: outside, mime_type: "image/webp" }] },
     });
   });
 

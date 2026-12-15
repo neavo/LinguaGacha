@@ -1,82 +1,59 @@
+import { Type } from "typebox";
 import { Check } from "typebox/value";
 import {
-  AGENT_IMAGE_DEFAULT_MAX_EDGE,
+  AGENT_IMAGE_MAX_BYTES,
+  AGENT_IMAGE_MAX_COUNT,
   AGENT_IMAGE_MAX_EDGE,
   type AgentImage,
-  type AgentImageOptions,
 } from "../../../shared/agent-image";
-import { AGENT_WORKSPACE_RUNTIME_POLICY } from "../workspace/runtime/policy";
-import { create_schema_renderer } from "../workspace/schema-description";
 import type { AgentWorkspaceRequestChannel } from "../workspace/runtime/request-channel";
-import { Type } from "typebox";
-/** 图片选项的运行时校验和模型声明共用此 Schema。 */
-export const WORKSPACE_IMAGE_OPTIONS_SCHEMA = Type.Object(
-  {
-    maxEdge: Type.Optional(
-      Type.Integer({
-        minimum: 1,
-        maximum: AGENT_IMAGE_MAX_EDGE,
-        description: `图片最长边上限，默认 ${AGENT_IMAGE_DEFAULT_MAX_EDGE} 像素。保持比例，仅缩小超限图片。字节额度可能使实际尺寸更小。`,
-      }),
-    ),
-  },
-  { additionalProperties: false },
-);
+
 /** 父进程在读取图片文件前校验完整图片请求。 */
 export const WORKSPACE_IMAGE_REQUEST_SCHEMA = Type.Object(
   {
     kind: Type.Literal("emit_image"),
     path: Type.String({ minLength: 1 }),
-    options: Type.Optional(WORKSPACE_IMAGE_OPTIONS_SCHEMA),
   },
   { additionalProperties: false },
 );
 
-/** 模型声明与校验复用图片选项。 */
+/** 向模型声明工作区看图接口。 */
 export function describe_emit_image(): string {
+  const max_kib = AGENT_IMAGE_MAX_BYTES / 1024;
   return (
-    `/** 输出本机图片文件（PNG、JPEG、WebP、BMP、AVIF、GIF），\`path\` 为绝对路径或工作区相对路径，每次最多 ${AGENT_WORKSPACE_RUNTIME_POLICY.imageCount} 张 */\n` +
-    `emitImage(path: string, options?: ${create_schema_renderer(new Map()).render(WORKSPACE_IMAGE_OPTIONS_SCHEMA)}): Promise<void>;`
+    `/** 输出本机图片文件（PNG、JPEG、WebP、BMP、AVIF、GIF），\`path\` 为绝对路径或工作区相对路径，同一次 \`workspace_run\` 内合计最多 ${AGENT_IMAGE_MAX_COUNT} 张，超出需另起调用，长边超过 ${AGENT_IMAGE_MAX_EDGE} 像素会按比例缩小（小图不放大），超 ${max_kib} KiB 时继续压缩或缩小，实际输出尺寸见回执 \`images\` */\n` +
+    "emitImage(path: string): Promise<void>;"
   );
 }
+
 /** 只借用请求通道，执行状态由父进程持有。 */
 export function bind_emit_image(channel: Pick<AgentWorkspaceRequestChannel, "call">) {
-  return async (path: string, options?: AgentImageOptions): Promise<void> => {
-    await channel.call({ kind: "emit_image", path, ...(options === undefined ? {} : { options }) });
+  return async (path: string): Promise<void> => {
+    await channel.call({ kind: "emit_image", path });
   };
 }
 
 /** 每次程序独立持有输出状态，工作区端口负责文件读取和图片转换。 */
 export function create_image_output(
-  prepare: (path: string, signal: AbortSignal, options?: AgentImageOptions) => Promise<AgentImage>,
+  prepare: (path: string, signal: AbortSignal) => Promise<AgentImage>,
 ) {
   // 槽位按请求到达顺序分配，异步转换完成顺序不能改变模型看到的图片顺序。
   const output_images = new Set<{ path: string; image: AgentImage | null }>();
-  let image_bytes = 0; // 仅累计已接收图片的 base64 字节，本次程序结束后释放额度。
-  /** 预留调用顺序和额度，失败时释放槽位供本次程序重试。 */
-  const emitImage = async (
-    image_path: string,
-    image_signal: AbortSignal,
-    options?: AgentImageOptions,
-  ) => {
+  /** 预留调用顺序和名额，失败时释放槽位供本次程序重试。 */
+  const emitImage = async (image_path: string, image_signal: AbortSignal) => {
     image_signal.throwIfAborted();
-    if (output_images.size >= AGENT_WORKSPACE_RUNTIME_POLICY.imageCount)
+    if (output_images.size >= AGENT_IMAGE_MAX_COUNT)
       throw new Error(
-        `Cannot emit ${JSON.stringify(image_path)}: this program accepts at most ${AGENT_WORKSPACE_RUNTIME_POLICY.imageCount} images. Emit remaining images in subsequent workspace_run calls.`,
+        `Cannot emit ${JSON.stringify(image_path)}: this program accepts at most ${AGENT_IMAGE_MAX_COUNT} images. Emit remaining images in subsequent workspace_run calls.`,
       );
     const entry = { path: image_path, image: null as AgentImage | null };
     output_images.add(entry);
     try {
-      const image = await prepare(image_path, image_signal, options);
+      const image = await prepare(image_path, image_signal);
       image_signal.throwIfAborted();
-      if (image_bytes + image.data.length > AGENT_WORKSPACE_RUNTIME_POLICY.imageOutputBytes)
-        throw new Error(
-          `Cannot emit ${JSON.stringify(image_path)}: total encoded image data would exceed ${AGENT_WORKSPACE_RUNTIME_POLICY.imageOutputBytes / 1024 / 1024} MiB for this program. Split images across subsequent workspace_run calls, or crop relevant regions or lower maxEdge before retrying.`,
-        );
-      image_bytes += image.data.length;
       entry.image = image;
     } finally {
-      // 被拒绝的请求释放预留槽位，脚本捕获错误后仍可继续输出。
+      // 失败或取消释放预留槽位，脚本捕获错误后仍可继续输出。
       if (entry.image === null) output_images.delete(entry);
     }
   };
@@ -98,7 +75,7 @@ export async function execute_image_request(
 ) {
   if (!Check(WORKSPACE_IMAGE_REQUEST_SCHEMA, request) || !emit)
     throw new Error("Invalid workspace image request.");
-  await emit(request.path, signal, request.options);
+  await emit(request.path, signal);
   return null;
 }
 
@@ -109,7 +86,5 @@ export function summarize_images(images: readonly { path: string; image: AgentIm
     mime_type: image.mimeType,
     width: image.width,
     height: image.height,
-    original_width: image.originalWidth,
-    original_height: image.originalHeight,
   }));
 }

@@ -12,6 +12,4 @@ export const AGENT_WORKSPACE_RUNTIME_POLICY = Object.freeze({
   // 两路分别限额，超限时各自平分头尾预览预算。
   inlineStdoutBytes: 16 * 1024,
   inlineStderrBytes: 8 * 1024,
-  imageCount: 10,
-  imageOutputBytes: 20 * 1024 * 1024, // 模型图片 base64 累计额度，独立于 stdout/stderr
 });

@@ -1,6 +1,11 @@
 import { BrowserWindow } from "electron";
 import { create_reusable_window_runner } from "./window-task";
-import type { AgentImageHost, AgentImagePolicy } from "../shared/agent-image";
+import {
+  AGENT_IMAGE_MAX_EDGE,
+  AGENT_IMAGE_MAX_BYTES,
+  AGENT_IMAGE_MAX_PIXELS,
+  type AgentImageHost,
+} from "../shared/agent-image";
 
 const IMAGE_HOST_TIMEOUT_MS = 30_000; // 单次图片转码超时上限
 const SHELL_URL =
@@ -30,63 +35,74 @@ export function create_agent_image_host(): AgentImageHost & { dispose: () => Pro
       const request = {
         data: Buffer.from(operation.bytes).toString("base64"),
         mimeType: operation.mimeType,
-        policy: operation.policy,
+        maxEdge: AGENT_IMAGE_MAX_EDGE,
+        maxBytes: AGENT_IMAGE_MAX_BYTES,
+        maxPixels: AGENT_IMAGE_MAX_PIXELS,
       };
       const result = (await step("encode", () =>
         window.webContents.executeJavaScript(
           `(${encode_image.toString()})(${JSON.stringify(request)})`,
         ),
-      )) as {
-        data: string;
-        width: number;
-        height: number;
-        originalWidth: number;
-        originalHeight: number;
-      };
+      )) as Awaited<ReturnType<typeof encode_image>>;
       return {
         bytes: new Uint8Array(Buffer.from(result.data, "base64")),
         width: result.width,
         height: result.height,
-        originalWidth: result.originalWidth,
-        originalHeight: result.originalHeight,
       };
     });
 
   return Object.assign(host, { dispose: () => runner.dispose() });
 }
 
-/** 此函数独立序列化到隔离 renderer，所有策略来自后端请求，不能捕获模块变量。 */
-async function encode_image(request: { data: string; mimeType: string; policy: AgentImagePolicy }) {
-  const { policy } = request;
+/** 隔离窗口只收到函数字符串和请求，不能引用模块变量。 */
+async function encode_image(request: {
+  data: string;
+  mimeType: string;
+  maxEdge: number;
+  maxBytes: number;
+  maxPixels: number;
+}) {
+  const qualities = [0.75, 0.7, 0.65, 0.6] as const; // 直接列出各档，避免浮点递减跳过末档
+  const resize_factor = 0.95;
   const bytes = Uint8Array.fromBase64(request.data);
   const bitmap = await createImageBitmap(new Blob([bytes], { type: request.mimeType }));
   try {
-    const original = { originalWidth: bitmap.width, originalHeight: bitmap.height };
-    if (bitmap.width * bitmap.height > policy.maxPixels)
+    if (bitmap.width * bitmap.height > request.maxPixels)
       throw new Error("Image exceeds pixel limit.");
-    const scale = Math.min(1, policy.maxEdge / bitmap.width, policy.maxEdge / bitmap.height);
+    const scale = Math.min(1, request.maxEdge / bitmap.width, request.maxEdge / bitmap.height);
     let width = Math.max(1, Math.round(bitmap.width * scale));
     let height = Math.max(1, Math.round(bitmap.height * scale));
-    if (request.mimeType === "image/webp" && scale === 1 && bytes.byteLength <= policy.maxBytes)
-      return { data: request.data, width, height, ...original };
+    if (request.mimeType === "image/webp" && scale === 1 && bytes.byteLength <= request.maxBytes)
+      return { data: request.data, width, height };
     const canvas = document.createElement("canvas");
     const context = canvas.getContext("2d");
     if (context === null) throw new Error("Image canvas unavailable.");
-    while (true) {
+
+    // 缩图始终从原图采样，避免多次缩放累积失真。
+    const draw = () => {
       canvas.width = width;
       canvas.height = height;
       context.drawImage(bitmap, 0, 0, width, height);
-      const url = canvas.toDataURL("image/webp", policy.quality);
-      if (!url.startsWith("data:image/webp;base64,")) throw new Error("WebP encoder unavailable.");
-      const data = url.slice(url.indexOf(",") + 1);
-      // Base64 长度可直接换算字节数，避免为容量检查再次解码整张图片。
-      const padding = data.endsWith("==") ? 2 : data.endsWith("=") ? 1 : 0;
-      const decoded_bytes = (data.length * 3) / 4 - padding;
-      if (decoded_bytes <= policy.maxBytes) return { data, width, height, ...original };
+    };
+    draw();
+    let quality_index = 0;
+    while (true) {
+      const blob = await new Promise<Blob | null>((resolve) =>
+        canvas.toBlob(resolve, "image/webp", qualities[quality_index]),
+      );
+      if (blob?.type !== "image/webp") throw new Error("WebP encoder unavailable.");
+      if (blob.size <= request.maxBytes)
+        return { data: new Uint8Array(await blob.arrayBuffer()).toBase64(), width, height };
+
+      // 降质复用画布，降至末档后才缩图，后续保持末档。
+      if (quality_index < qualities.length - 1) {
+        quality_index++;
+        continue;
+      }
       if (width === 1 && height === 1) throw new Error("Image exceeds output limit.");
-      const shrink = 0.75; // 固定降采样步长，使尺寸持续收敛。
-      width = Math.max(1, Math.floor(width * shrink));
-      height = Math.max(1, Math.floor(height * shrink));
+      width = Math.max(1, Math.floor(width * resize_factor));
+      height = Math.max(1, Math.floor(height * resize_factor));
+      draw();
     }
   } finally {
     bitmap.close();

@@ -221,7 +221,6 @@ describe("run_backend_runtime", () => {
         kind: "prepare_image",
         bytes: new Uint8Array([1]),
         mimeType: "image/png",
-        policy: { maxEdge: 1920, maxPixels: 32_000_000, maxBytes: 1024, quality: 0.85 },
       },
       img_ac.signal,
     );

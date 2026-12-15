@@ -61,7 +61,7 @@ REC_VERTICAL_RATIO = 1.5  # 高竖框旋转后再交给共享 Manga 识别前处
 TEXT_DIFFERENCE = 0.25  # 字符编号的编辑距离比例，空识别不能作为内容相同的证据。
 CROP_MARGIN = 0.3  # 裁图四周留出块高的该倍数。
 JPEG_QUALITY = 90  # 裁图缓存质量，供图集拼装与局部复核读取。
-SHEET_WEBP_QUALITY = 75  # 与全局 AGENT_IMAGE_POLICY 和图片技能 QA 图质量对齐，图集送入 emitImage 时零重编码直通。
+SHEET_WEBP_QUALITY = 75  # 与看图宿主默认 WebP 质量和图片技能 QA 图对齐，图集送入 emitImage 时零重编码直通。
 SHEET_EDGE = (
     1280  # 图集边长。画布越大，送进模型前被服务商缩小得越多，同一张裁图反而更模糊。
 )

@@ -116,8 +116,6 @@ export type AgentPendingDecision = JsonRecord &
       }
   );
 
-/** 单条用户消息最多发送到视觉通道的图片数。 */
-export const AGENT_MESSAGE_IMAGE_LIMIT = 10;
 /** 当前会话最多保留的待发送输入数。renderer 与 AgentService 共用同一产品上限。 */
 export const AGENT_INPUT_QUEUE_LIMIT = 5;
 /** 上传成功后的不可变文件记录，路径只由后端生成。 */

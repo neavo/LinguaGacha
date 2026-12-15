@@ -1,50 +1,36 @@
 import { createHash } from "node:crypto";
 import {
-  AGENT_IMAGE_DEFAULT_MAX_EDGE,
+  AGENT_IMAGE_INPUT_MAX_BYTES,
+  AGENT_IMAGE_MAX_BYTES,
+  AGENT_IMAGE_MAX_EDGE,
   type AgentImage,
-  type AgentImagePolicy,
   type AgentImageHost,
   type AgentImageHostResult,
-  type AgentImageOptions,
 } from "../../shared/agent-image";
 import { AppError } from "../../shared/error";
 import type { SupportedRasterImageMime } from "../../shared/image-formats";
 import { wait_for_operation } from "./wait-for-operation";
 
-export const AGENT_IMAGE_INPUT_MAX_BYTES = 20 * 1024 * 1024;
-export const AGENT_IMAGE_POLICY = Object.freeze({
-  maxEdge: AGENT_IMAGE_DEFAULT_MAX_EDGE,
-  maxPixels: 32_000_000,
-  maxBytes: 3 * 1024 * 1024,
-  quality: 0.75,
-});
 const IMAGE_CACHE_BYTES = 32 * 1024 * 1024;
 
-/** 消息图片与工作区共用的规范图片入口；模型历史持有独立于缓存生命周期的结果。 */
+/** 用户附图与工作区看图共用的规范图片入口；模型历史持有独立于缓存生命周期的结果。 */
 export class AgentImageService {
   private readonly cache = new Map<string, AgentImage>(); // 插入顺序就是最近使用顺序
   private cache_bytes = 0; // 按摘要条目累计 base64 的 UTF-16 内存上界
   private readonly lifetime = new AbortController(); // 应用关闭取消转换，迟到结果不能重新填充缓存
-  private readonly pending = new Map<string, Promise<AgentImage>>(); // 同内容和尺寸的消费者共用在途转换
+  private readonly pending = new Map<string, Promise<AgentImage>>(); // 同内容消费者共用在途转换
 
-  /** 宿主执行编解码，服务持有图片策略与应用级缓存。 */
+  /** 宿主执行编解码，服务校验结果并管理应用级缓存。 */
   public constructor(private readonly host: AgentImageHost) {}
 
-  /** 工作区选项由父进程校验。这里捕获单次策略，使宿主处理和缓存使用同一尺寸。 */
-  public async prepare(
-    input: Uint8Array,
-    signal?: AbortSignal,
-    options: AgentImageOptions = {},
-  ): Promise<AgentImage> {
-    const maxEdge = options.maxEdge ?? AGENT_IMAGE_DEFAULT_MAX_EDGE;
-    const policy = Object.freeze({ ...AGENT_IMAGE_POLICY, maxEdge });
+  /** 按原始字节摘要复用缓存或在途转换，取消只结束当前调用者等待。 */
+  public async prepare(input: Uint8Array, signal?: AbortSignal): Promise<AgentImage> {
     const effective_signal =
       signal === undefined ? this.lifetime.signal : AbortSignal.any([signal, this.lifetime.signal]);
     effective_signal.throwIfAborted();
     if (input.byteLength === 0 || input.byteLength > AGENT_IMAGE_INPUT_MAX_BYTES)
       throw image_error("image_input_too_large");
-    const bytes = Uint8Array.from(input);
-    const key = `${maxEdge}:${digest(bytes)}`;
+    const key = createHash("sha256").update(input).digest("hex");
     const cached = this.cache.get(key);
     if (cached !== undefined) {
       this.cache.delete(key);
@@ -53,8 +39,8 @@ export class AgentImageService {
     }
     let operation = this.pending.get(key);
     if (operation === undefined) {
-      // 转换归应用拥有，单个调用者取消只结束自身等待，不中断其它消费者。
-      operation = this.convert(bytes, key, policy, this.lifetime.signal).finally(() => {
+      // 仅新转换需要独立字节快照，命中缓存或在途请求时无需复制原图。
+      operation = this.convert(Uint8Array.from(input), key).finally(() => {
         this.pending.delete(key);
       });
       this.pending.set(key, operation);
@@ -65,33 +51,26 @@ export class AgentImageService {
   }
 
   /** 宿主结果通过校验且应用仍在运行时，才写入成功缓存。 */
-  private async convert(
-    bytes: Uint8Array,
-    key: string,
-    policy: AgentImagePolicy,
-    effective_signal: AbortSignal,
-  ): Promise<AgentImage> {
+  private async convert(bytes: Uint8Array, key: string): Promise<AgentImage> {
+    const signal = this.lifetime.signal; // 单个消费者取消不能中断共享转换
     const mimeType = read_image_type(bytes);
     if (mimeType === null) throw image_error("unsupported_image");
     let result: AgentImageHostResult;
     try {
-      result = await this.host(
-        { kind: "prepare_image", bytes, mimeType, policy },
-        effective_signal,
-      );
+      result = await this.host({ kind: "prepare_image", bytes, mimeType }, signal);
     } catch (cause) {
-      effective_signal.throwIfAborted();
+      signal.throwIfAborted();
       throw image_error("image_processing_failed", cause);
     }
-    effective_signal.throwIfAborted();
+    signal.throwIfAborted();
     if (
       read_image_type(result.bytes) !== "image/webp" ||
-      result.bytes.byteLength > policy.maxBytes ||
+      result.bytes.byteLength > AGENT_IMAGE_MAX_BYTES ||
       !Number.isInteger(result.width) ||
       !Number.isInteger(result.height) ||
       result.width < 1 ||
       result.height < 1 ||
-      Math.max(result.width, result.height) > policy.maxEdge
+      Math.max(result.width, result.height) > AGENT_IMAGE_MAX_EDGE
     )
       throw image_error("invalid_image_result");
     const image: AgentImage = Object.freeze({
@@ -99,8 +78,6 @@ export class AgentImageService {
       mimeType: "image/webp",
       width: result.width,
       height: result.height,
-      originalWidth: result.originalWidth,
-      originalHeight: result.originalHeight,
     });
     this.remember(key, image);
     return image;
@@ -117,7 +94,6 @@ export class AgentImageService {
   /** 登记新输入的结果，超预算时淘汰最早使用的条目。 */
   private remember(key: string, image: AgentImage): void {
     this.cache.set(key, image);
-    // 按 base64 字符串的 UTF-16 内存上界计费。
     this.cache_bytes += image.data.length * 2;
     while (this.cache_bytes > IMAGE_CACHE_BYTES) {
       const [oldest_key, oldest_image] = this.cache.entries().next().value!;
@@ -125,11 +101,6 @@ export class AgentImageService {
       this.cache_bytes -= oldest_image.data.length * 2;
     }
   }
-}
-
-/** 消息图片与工作区输出按原始字节共用缓存身份。 */
-function digest(bytes: Uint8Array): string {
-  return createHash("sha256").update(bytes).digest("hex");
 }
 
 /** 文件头只负责选择允许的解码格式，完整有效性由 Chromium 解码证明。 */

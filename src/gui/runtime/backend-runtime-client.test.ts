@@ -92,8 +92,6 @@ describe("BackendRuntimeClient", () => {
       bytes: new Uint8Array([1, 2]),
       width: 2,
       height: 1,
-      originalWidth: 2,
-      originalHeight: 1,
     };
     const image_host = vi
       .fn<AgentImageHost>()
@@ -121,7 +119,6 @@ describe("BackendRuntimeClient", () => {
       kind: "prepare_image",
       bytes: new Uint8Array([1]),
       mimeType: "image/png",
-      policy: { maxEdge: 1920, maxPixels: 32_000_000, maxBytes: 1024, quality: 0.85 },
     });
     send("open-err", { kind: "open_directory", path: "E:/output" });
     await vi.waitFor(() => expect(worker.posted_messages).toHaveLength(3));
@@ -160,7 +157,6 @@ describe("BackendRuntimeClient", () => {
       kind: "prepare_image",
       bytes: new Uint8Array([1]),
       mimeType: "image/png",
-      policy: { maxEdge: 1920, maxPixels: 32_000_000, maxBytes: 1024, quality: 0.85 },
     });
     worker.emit("exit", 1);
     expect(signals[1]?.aborted).toBe(true);

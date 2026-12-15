@@ -323,14 +323,26 @@ export class AgentService {
     return this.workspace.uploads.open(id);
   }
 
-  /** 准备图片后先复核执行归属，已取消的旧执行沿取消回执收尾。 */
-  private async prepare_message(message: AgentMessageInput): Promise<PreparedAgentMessage> {
-    const execution = this.execution;
-    const prepared = await prepare_agent_message(message, this.workspace.uploads, this.images);
-    if (execution !== this.execution || execution?.controller.signal.aborted)
-      throw new AppErrors.AppError("runtime.cancelled");
-    this.assert_not_disposed();
-    return prepared;
+  /** 附图等待可能直接抛出 AbortSignal 的取消原因，对外统一返回消息取消回执。 */
+  private async prepare_message(
+    message: AgentMessageInput,
+    execution: AgentExecution,
+  ): Promise<PreparedAgentMessage> {
+    const { signal } = execution.controller;
+    try {
+      signal.throwIfAborted();
+      const prepared = await prepare_agent_message(
+        message,
+        this.workspace.uploads,
+        this.images,
+        signal,
+      );
+      signal.throwIfAborted(); // 无附图或命中缓存时也可能在恢复执行前停止
+      return prepared;
+    } catch (cause) {
+      if (cause !== signal.reason || !signal.aborted) throw cause;
+      throw new AppErrors.AppError("runtime.cancelled", { cause });
+    }
   }
 
   /** 菜单读取当前会话可用的轻量文件事实。 */
@@ -915,7 +927,7 @@ export class AgentService {
           return;
         }
         const resolved = this.prepare_model(chat);
-        const prepared = await this.prepare_message(revision.message);
+        const prepared = await this.prepare_message(revision.message, execution);
         this.assert_execution(execution);
         chat.log.revise(round.id, "user", revision.message.text);
         const conversation = await chat.fork_user_revision(
@@ -1123,7 +1135,7 @@ export class AgentService {
     options?: AgentSubmitOptions,
   ): ReturnType<AgentChat["submit"]> {
     await this.skills.refresh();
-    const prepared = await this.prepare_message(message);
+    const prepared = await this.prepare_message(message, execution);
     this.assert_execution(execution);
     const resolved = this.prepare_model(chat);
     const caller_change = options?.change;
