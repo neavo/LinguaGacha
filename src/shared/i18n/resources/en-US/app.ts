@@ -18,7 +18,7 @@ export const en_us_app = {
   model: {
     catalog_updated: "Model database updated",
     antigravity_risk_notice:
-      "The app calls the local Antigravity CLI directly through ACP …\nIt fully complies with Google’s Terms of Service, with no reverse engineering or injection …\nHowever, given the possibility of false positives, we cannot guarantee it is completely safe, especially when used as the batch translation model …\nIf you’re worried, skip it. If you use it, relax …!",
+      "The app calls the local Antigravity CLI directly through ACP …\nIt fully complies with Google’s Terms of Service, with no reverse engineering or injection …\nHowever, given the possibility of false positives, we cannot guarantee it is completely safe …\nWe strongly recommend not setting an Antigravity model as the <translation>translation model</translation> …!\nIf you’re worried, skip it. If you use it, relax …!",
     group: { search: "Search providers", llm_preset: "Preset providers", llm_user: "My providers" },
     usage: {
       agent_search: "Search model",
