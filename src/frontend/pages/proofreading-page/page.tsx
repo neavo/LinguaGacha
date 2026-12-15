@@ -1,4 +1,5 @@
 import { AppContentState } from "@frontend/widgets/app-content-state";
+import { useModalProgressToast } from "@frontend/app/feedback/use-modal-progress-toast";
 import { ProofreadingFilePicker } from "./components/proofreading-file-picker";
 import type { JSX } from "react";
 import { Funnel } from "lucide-react";
@@ -27,6 +28,12 @@ const PROOFREADING_SEARCH_SCOPES: ProofreadingSearchScope[] = ["all", "src", "ds
 export function ProofreadingPage(): JSX.Element {
   const { t } = useI18n();
   const proofreading_page_state = useProofreadingPageState();
+  const { cache_status, has_list_view } = proofreading_page_state;
+  const has_initial_load_error = !has_list_view && cache_status === "error";
+  useModalProgressToast(
+    !has_list_view && (cache_status === "idle" || cache_status === "refreshing"),
+    t("app.feedback.loading"),
+  );
   // 搜索控件只在本地写入期间暂停，任务执行和刷新期间仍可重建只读 query。
   const search_controls_disabled = proofreading_page_state.is_writing;
   // 写入口统一覆盖替换、表格操作和编辑弹窗，避免旧 view 或任务写回期间提交项目事实。
@@ -129,8 +136,9 @@ export function ProofreadingPage(): JSX.Element {
               {t("proofreading_page.select_files")}
             </p>
           )}
-        {proofreading_page_state.cache_status === "ready" ||
-        proofreading_page_state.visible_row_count > 0 ? (
+        {has_initial_load_error ? (
+          <AppContentState on_retry={proofreading_page_state.retry} status="error" />
+        ) : (
           <ProofreadingTable
             items={proofreading_page_state.visible_items}
             visible_row_count={proofreading_page_state.visible_row_count}
@@ -159,11 +167,6 @@ export function ProofreadingPage(): JSX.Element {
             on_request_set_translation_status_row_ids={
               proofreading_page_state.request_set_translation_status_row_ids
             }
-          />
-        ) : (
-          <AppContentState
-            on_retry={proofreading_page_state.retry}
-            status={proofreading_page_state.cache_status === "error" ? "error" : "loading"}
           />
         )}
       </div>

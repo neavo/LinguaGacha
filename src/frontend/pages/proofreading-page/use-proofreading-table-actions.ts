@@ -41,7 +41,7 @@ type UseProofreadingTableActionsOptions = {
   read_filter_dialog_filters: () => ProofreadingContentFilters;
   read_list_window: (range: { start: number; count: number }) => Promise<unknown>;
   read_sync_state: () => ProofreadingSyncState | null;
-  report_proofreading_list_error: (error: unknown, fallback_message: string) => boolean;
+  handle_api_error: (error: unknown, fallback_message: string) => void;
   read_file_selection: () => ProofreadingViewFilterState["selection"]["files"];
   materialize_active_filters: () => ProofreadingFilterOptions;
   run_filter_panel_query: (
@@ -208,7 +208,7 @@ export function useProofreadingTableActions(
   const read_visible_range = useCallback(
     (range: { start: number; count: number }): void => {
       void options.read_list_window(range).catch((error) => {
-        options.report_proofreading_list_error(error, options.t("app.feedback.refresh_failed"));
+        options.handle_api_error(error, options.t("app.feedback.refresh_failed"));
       });
     },
     [options],
@@ -223,10 +223,7 @@ export function useProofreadingTableActions(
 
   const handle_table_selection_error = useCallback(
     (error: unknown): void => {
-      options.report_proofreading_list_error(
-        error,
-        options.t("proofreading_page.feedback.selection_failed"),
-      );
+      options.handle_api_error(error, options.t("proofreading_page.feedback.selection_failed"));
     },
     [options],
   );
@@ -240,6 +237,10 @@ export function useProofreadingTableActions(
     const next_dialog_filters = clone_content_filters(options.materialize_active_filters());
     options.set_filter_dialog_filters(next_dialog_filters);
     options.set_filter_dialog_open(true);
+    // 离页会取消尚未返回的统计。打开时按签名复用已完成的结果，缺失时才补查。
+    void options.run_filter_panel_query(next_dialog_filters).catch((error) => {
+      options.handle_api_error(error, options.t("app.feedback.refresh_failed"));
+    });
   }, [options]);
 
   const close_filter_dialog = useCallback((): void => {
@@ -253,7 +254,7 @@ export function useProofreadingTableActions(
         mark_loading: false,
       })
       .catch((error) => {
-        options.report_proofreading_list_error(error, options.t("app.feedback.refresh_failed"));
+        options.handle_api_error(error, options.t("app.feedback.refresh_failed"));
       });
   }, [options]);
 
@@ -309,7 +310,7 @@ export function useProofreadingTableActions(
         }),
       ]);
     } catch (error) {
-      options.report_proofreading_list_error(error, options.t("app.feedback.refresh_failed"));
+      options.handle_api_error(error, options.t("app.feedback.refresh_failed"));
     } finally {
       options.set_filter_dialog_open(false);
     }

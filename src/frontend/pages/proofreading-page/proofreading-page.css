@@ -593,14 +593,6 @@
   text-overflow: ellipsis;
 }
 
-.proofreading-page__dialog-view-state {
-  display: flex;
-  min-height: 0;
-  flex: 1;
-  align-items: center;
-  justify-content: center;
-}
-
 .proofreading-page__dialog-status-section {
   flex: 0 0 auto;
   gap: 8px;

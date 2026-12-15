@@ -67,7 +67,7 @@ export class ProjectStore {
   readonly qualityStatistics: ReturnType<typeof createQualityRuleStatisticsStore>;
   translationStats: ProjectTranslationStats | null = null;
   readonly pageSnapshots = new Map<
-    "files" | "prompts" | "knowledge" | "proofreading-files" | `quality:${keyof QualityRuleCounts}`,
+    "files" | "prompts" | "knowledge" | "proofreading" | `quality:${keyof QualityRuleCounts}`,
     { seq?: number; data: unknown }
   >(); // 页面查询快照与筛选、选区同属工程打开周期。
   readonly pageUi = new Map<ProjectSessionUiStateKey, unknown>(); // 卸载工作区时保留轻量页面状态。

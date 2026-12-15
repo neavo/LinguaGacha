@@ -156,6 +156,8 @@ describe("FilesPage", () => {
       state.workbench.cache_status = cache_status;
       await render();
       expect(is_disabled()).toBe(true);
+      // 首次加载期间保持表格骨架常驻，仅 error 态切换为错误恢复视图。
+      expect(container.querySelector("output") !== null).toBe(cache_status !== "error");
     }
     state.workbench.cache_status = "ready";
     state.workbench.entries = [];

@@ -89,6 +89,7 @@ export const de_de_app = {
     name_required: "Gib einen Namen ein",
     invalid_file_name: "Der Dateiname enthält unzulässige Zeichen …",
     activate_link: "Der Link konnte nicht verarbeitet werden …",
+    loading: "Wird geladen …",
     load_failed: "Laden fehlgeschlagen …",
     refresh_failed: "Aktualisieren fehlgeschlagen …",
     query_failed: "Abfrage fehlgeschlagen …",

@@ -79,6 +79,7 @@ export const zh_cn_app = {
     name_required: "名称不能为空",
     invalid_file_name: "文件名中包含非法的字符 …",
     activate_link: "处理链接失败 …",
+    loading: "加载中 …",
     load_failed: "加载失败 …",
     refresh_failed: "刷新失败 …",
     query_failed: "查询失败 …",

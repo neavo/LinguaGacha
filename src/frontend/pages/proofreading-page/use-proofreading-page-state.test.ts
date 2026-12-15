@@ -1,6 +1,6 @@
 import { create_batch_task_snapshot, type BatchTaskListSnapshot } from "@domain/batch-task";
 import { empty_batch_task_list_snapshot, read_batch_task_list_snapshot } from "@shared/batch-task";
-import { act, createElement, type JSX } from "react";
+import { act, createElement, StrictMode, type JSX } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -23,6 +23,7 @@ import { useProofreadingPageState } from "@frontend/pages/proofreading-page/use-
 import { resolve_prefetched_list_window_bounds } from "@frontend/pages/proofreading-page/proofreading-list-query-utils";
 
 const page_ui = new Map<string, unknown>();
+const page_snapshots = new Map<string, { seq?: number; data: unknown }>();
 
 const { push_toast_mock } = vi.hoisted(() => ({ push_toast_mock: vi.fn() }));
 
@@ -61,7 +62,11 @@ let client_fixture: {
 vi.mock("@frontend/app/state/use-desktop-state", () => ({
   useDesktopState: () => ({
     ...runtime_fixture,
-    active_project: { pageUi: page_ui, update_task: runtime_fixture.update_task },
+    active_project: {
+      pageUi: page_ui,
+      pageSnapshots: page_snapshots,
+      update_task: runtime_fixture.update_task,
+    },
   }),
   useProjectChangeSignal: () => runtime_fixture.project_change_signal,
   useBatchTaskSnapshot: () => runtime_fixture.task_snapshot,
@@ -238,6 +243,7 @@ describe("useProofreadingPageState", () => {
 
   beforeEach(() => {
     page_ui.clear();
+    page_snapshots.clear();
     push_toast_mock.mockReset();
     runtime_fixture = {
       settings_snapshot: { source_language: "JA", target_language: "ZH" },
@@ -307,13 +313,16 @@ describe("useProofreadingPageState", () => {
     });
   }
 
-  async function render_hook(): Promise<void> {
+  async function render_hook(options: { strict?: boolean } = {}): Promise<void> {
     if (!container) {
       container = document.body.appendChild(document.createElement("div"));
       root = createRoot(container);
     }
     render_page = true;
-    await act(async () => root?.render(render_page ? createElement(Probe) : null));
+    const node = options.strict
+      ? createElement(StrictMode, null, createElement(Probe))
+      : createElement(Probe);
+    await act(async () => root?.render(render_page ? node : null));
     await flush();
   }
 
@@ -787,6 +796,10 @@ describe("useProofreadingPageState", () => {
       latest_state?.apply_table_sort_state({ column_id: "src", direction: "descending" });
     });
     await unmount_page();
+    runtime_fixture.project_change_signal = make_signal(1, {
+      mode: "full",
+      updatedSections: ["quality"],
+    });
     client_fixture.sync_proofreading_cache.mockResolvedValue(
       make_sync_state({ glossary_entry_ids: ["magic", "kingdom"] }),
     );
@@ -1007,6 +1020,86 @@ describe("useProofreadingPageState", () => {
     await act(async () => sync_defer.resolve(make_sync_state()));
     await flush();
     expect(latest_state).toMatchObject({ cache_status: "idle", settled_project_path: "" });
+  });
+
+  it("回切复用已加载窗口，补查未执行的搜索，跨多次变更时保留旧窗口直到重建完成", async () => {
+    const { sync_proofreading_cache, build_proofreading_list_view } = client_fixture;
+    // 空结果已可用，但统计尚未返回就离页。
+    build_proofreading_list_view.mockResolvedValueOnce({
+      ...make_list_view(),
+      row_count: 0,
+      window_rows: [],
+    });
+    client_fixture.build_proofreading_filter_panel.mockReturnValueOnce(new Promise(() => {}));
+    await render_hook();
+    await unmount_page();
+    await render_hook();
+    expect(latest_state).toMatchObject({ has_list_view: true, visible_row_count: 0 });
+    expect(build_proofreading_list_view).toHaveBeenCalledOnce();
+    await act(async () => latest_state?.open_filter_dialog());
+    expect(latest_state?.filter_panel.available_outcomes).toEqual(["NONE"]);
+    await act(async () => latest_state?.close_filter_dialog());
+
+    // 搜索尚在防抖时离页，回切只补查列表。
+    await act(async () => latest_state?.update_search_keyword("pending"));
+    await unmount_page();
+    await render_hook();
+    expect(build_proofreading_list_view).toHaveBeenLastCalledWith(
+      expect.objectContaining({ keyword: "pending" }),
+    );
+    expect(sync_proofreading_cache).toHaveBeenCalledOnce();
+
+    // 单次增量只刷新原窗口。
+    await unmount_page();
+    runtime_fixture.project_change_signal = make_signal(1, { mode: "delta", itemIds: [1] });
+    await render_hook();
+    expect(client_fixture.read_proofreading_list_window).toHaveBeenCalledOnce();
+
+    // 最后一条增量不能掩盖更早的质量规则失效。
+    await unmount_page();
+    const sync = Promise.withResolvers<ReturnType<typeof make_sync_state>>();
+    sync_proofreading_cache.mockReturnValueOnce(sync.promise);
+    build_proofreading_list_view.mockResolvedValueOnce(
+      make_list_view(make_client_item(1, { dst: "已刷新译文" })),
+    );
+    runtime_fixture.project_change_signal = {
+      ...make_signal(3, { mode: "delta", itemIds: [1] }),
+      sectionSeqs: { quality: 2, items: 3 },
+    };
+    await render_hook();
+    expect(latest_state?.visible_items[0]?.dst).toBe("bar-1");
+    await act(async () => sync.resolve(make_sync_state()));
+    expect(latest_state?.visible_items[0]?.dst).toBe("已刷新译文");
+  });
+
+  it("StrictMode 重放仍完成冷加载、防抖搜索补查与离线增量刷新", async () => {
+    // 1. 冷加载不被 StrictMode 模拟卸载卡死
+    await render_hook({ strict: true });
+    expect(latest_state).toMatchObject({
+      cache_status: "ready",
+      is_refreshing: false,
+      has_list_view: true,
+    });
+
+    // 2. 防抖期间离页，StrictMode 回切后补查最新搜索词
+    await act(async () => latest_state?.update_search_keyword("strict-query"));
+    await unmount_page();
+    await render_hook({ strict: true });
+    expect(client_fixture.build_proofreading_list_view).toHaveBeenLastCalledWith(
+      expect.objectContaining({ keyword: "strict-query" }),
+    );
+    expect(latest_state?.cache_status).toBe("ready");
+
+    // 3. 离页单次增量变更，StrictMode 回切后仍能完成窗口补刷并回到就绪态
+    await unmount_page();
+    runtime_fixture.project_change_signal = make_signal(1, { mode: "delta", itemIds: [1] });
+    await render_hook({ strict: true });
+    expect(latest_state).toMatchObject({
+      cache_status: "ready",
+      is_refreshing: false,
+      has_list_view: true,
+    });
+    expect(client_fixture.read_proofreading_list_window).toHaveBeenCalled();
   });
 
   function toast_fixture_last_msg(): unknown {

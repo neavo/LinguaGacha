@@ -82,6 +82,7 @@ export const en_us_app = {
     name_required: "Enter a name",
     invalid_file_name: "The file name contains invalid characters …",
     activate_link: "Failed to process the link …",
+    loading: "Loading …",
     load_failed: "Load failed …",
     refresh_failed: "Refresh failed …",
     query_failed: "Query failed …",
