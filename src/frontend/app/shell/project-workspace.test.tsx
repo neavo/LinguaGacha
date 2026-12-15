@@ -76,11 +76,12 @@ class TestResizeObserver implements ResizeObserver {
   disconnect(): void {
     this.targets.clear();
   }
+  emit(entry: ResizeObserverEntry): void {
+    if (this.targets.has(entry.target)) this.callback([entry], this);
+  }
   static emit(target: Element, width: number): void {
     const entry = { target, contentRect: new DOMRect(0, 0, width, 800) } as ResizeObserverEntry;
-    for (const instance of TestResizeObserver.instances) {
-      if (instance.targets.has(target)) instance.callback([entry], instance);
-    }
+    for (const instance of TestResizeObserver.instances) instance.emit(entry);
   }
 }
 
