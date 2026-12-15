@@ -100,7 +100,7 @@ async function recognize_tokens(ort, session, input, shape) {
   }
 }
 
-// 主通道与识别通道各自按需懒加载模型会话；同一通道内串行执行，避免 WebGPU 并发冲突。
+// 主通道与轻量 CPU 通道各自按需懒加载模型会话；同一通道内串行执行，避免 WebGPU 并发冲突。
 const config = workerData;
 const port = parentPort;
 const loaded = await import(config.ort);
@@ -183,35 +183,51 @@ async function run_recognition(input, shape) {
   return { header: { text: tokens.map((token) => vocabulary[token]).join("") } };
 }
 
-/** 四通道载荷拆为 RGB 与掩码；修复与检测共用作业内的会话生命周期。 */
-async function run_inpaint(input, shape) {
-  if (
-    shape.length !== 4 ||
-    shape[0] !== 1 ||
-    shape[1] !== 4 ||
-    shape[2] % 64 !== 0 ||
-    shape[3] % 64 !== 0
-  )
-    throw new Error("Invalid inpaint tensor");
-  const plane = shape[2] * shape[3];
-  const model = await session("inpaint");
-  const dims = [1, 3, shape[2], shape[3]];
-  const outputs = await infer(model, {
-    image: new ort.Tensor("float32", input.subarray(0, 3 * plane), dims),
-    mask: new ort.Tensor("float32", input.subarray(3 * plane), [1, 1, shape[2], shape[3]]),
-  });
+/** 两种模型接收同一份四通道载荷。LGTextMask 直接读取提示通道，LaMa 单独接收掩码。 */
+async function run_repair(kind, input, shape) {
+  const segment = kind === "text_mask";
+  const stride = segment ? 32 : 64; // 分割按卷积步长对齐，修复还要满足 FFT 尺寸要求。
+  const [batch, channels, height, width] = shape;
+  if (shape.length !== 4 || batch !== 1 || channels !== 4 || height % stride || width % stride)
+    throw new Error(`Invalid ${kind} tensor`);
+
+  const model = await session(kind);
+  const plane = height * width;
+  const rgb = [1, 3, height, width];
+  const mask = [1, 1, height, width];
+  const feeds = segment
+    ? { [model.inputNames[0]]: new ort.Tensor("float32", input, shape) }
+    : {
+        image: new ort.Tensor("float32", input.subarray(0, 3 * plane), rgb),
+        mask: new ort.Tensor("float32", input.subarray(3 * plane), mask),
+      };
+  const outputs = await infer(model, feeds);
   try {
     const output = outputs[model.outputNames[0]];
-    if (!output || output.dims.length !== 4 || output.dims.some((n, i) => n !== dims[i]))
-      throw new Error("Invalid inpaint output shape");
+    const dims = segment ? mask : rgb;
+    if (!output || output.dims.join() !== dims.join())
+      throw new Error(`Invalid ${kind} output shape`);
     const data = float(output.data);
-    if (data.length !== 3 * plane) throw new Error("Invalid inpaint output length");
-    check_finite(data);
+    if (data.length !== dims[1] * plane) throw new Error(`Invalid ${kind} output length`);
+    if (segment) {
+      // 同时拒绝 NaN 和无穷值，避免坏概率图在二值化时被当作无字。
+      for (const value of data)
+        if (!(value >= 0 && value <= 1))
+          throw new Error("Text mask output is not a probability map.");
+    } else check_finite(data);
     return { header: { shapes: [dims] }, payload: data.slice().buffer };
   } finally {
     for (const tensor of Object.values(outputs)) tensor.dispose();
   }
 }
+
+const TASKS = Object.freeze({
+  bubble: run_bubble,
+  detection: run_detection,
+  recognition: run_recognition,
+  inpaint: run_repair.bind(null, "inpaint"),
+  text_mask: run_repair.bind(null, "text_mask"),
+}); // 按请求类型分发的模型推理入口表。
 
 /** 创建失败时没有会话可释放，成功创建的会话必须释放后才能关闭通道。 */
 async function shutdown() {
@@ -234,21 +250,9 @@ port.on("message", (message) => {
     try {
       const shape = tensor_shape(message.header, message.payload.byteLength);
       const input = new Float32Array(message.payload);
-      if (
-        message.kind !== "bubble" &&
-        message.kind !== "detection" &&
-        message.kind !== "recognition" &&
-        message.kind !== "inpaint"
-      )
-        throw new Error(`Unknown image task: ${message.kind}`);
-      const result =
-        message.kind === "bubble"
-          ? await run_bubble(input, shape)
-          : message.kind === "detection"
-            ? await run_detection(input, shape)
-            : message.kind === "recognition"
-              ? await run_recognition(input, shape)
-              : await run_inpaint(input, shape);
+      const runner = Object.hasOwn(TASKS, message.kind) ? TASKS[message.kind] : undefined;
+      if (!runner) throw new Error(`Unknown image task: ${message.kind}`);
+      const result = await runner(input, shape);
       if ("payload" in result) port.postMessage({ id: message.id, ...result }, [result.payload]);
       else port.postMessage({ id: message.id, ...result });
     } catch (error) {

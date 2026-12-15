@@ -105,6 +105,13 @@ export const IMAGE_RESOURCES = Object.freeze({
       "https://huggingface.co/neavo/SegmentationBubble-ONNX-FP32/resolve/main/model.onnx",
     ],
   },
+  text_mask: {
+    file: "lg_text_mask_onnx/model.onnx",
+    urls: [
+      "https://modelscope.cn/models/neavo7/LGTextMask-ONNX/resolve/master/model.onnx",
+      "https://huggingface.co/neavo/LGTextMask-ONNX/resolve/main/model.onnx",
+    ],
+  },
   dictionary: {
     file: "pp_ocrv6_manga/ppocrv6_dict.txt",
     urls: manga_mirrors("ppocrv6_dict.txt"),
