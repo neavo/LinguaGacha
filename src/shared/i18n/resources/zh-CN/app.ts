@@ -17,7 +17,7 @@ export const zh_cn_app = {
   model: {
     catalog_updated: "模型数据库已更新",
     antigravity_risk_notice:
-      "应用通过 ACP 协议直接调用本机 Antigravity CLI …\n完全遵循 Google ToS 的要求，没有任何逆向或注入行为 …\n但考虑到误判等情况，我们无法保证这一定是安全的 …\n强烈建议不要将 Antigravity 模型设为 <translation>翻译模型</translation> …!\n怕别用，用别怕 …!",
+      "通过 ACP 协议直接调用本机 Antigravity CLI，这完全符合 Google ToS 的要求，但考虑到误判等情况，我们无法保证一定是安全的 …\n强烈建议不要将 Antigravity 模型设为 <translation>翻译模型</translation> …!\n怕别用，用别怕 …!",
     group: { search: "搜索供应商", llm_preset: "预设供应商", llm_user: "我的供应商" },
     usage: {
       agent_search: "搜索模型",

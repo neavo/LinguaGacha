@@ -18,7 +18,7 @@ export const ko_kr_app = {
   model: {
     catalog_updated: "모델 데이터베이스가 업데이트되었습니다",
     antigravity_risk_notice:
-      "앱은 ACP 프로토콜을 통해 로컬 Antigravity CLI를 직접 호출합니다 …\nGoogle 서비스 약관 요구 사항을 완전히 준수하며 리버스 엔지니어링이나 인젝션은 전혀 없습니다 …\n다만 오탐 등의 가능성을 고려하면 반드시 안전하다고 보장할 수는 없습니다 …\nAntigravity 모델을 <translation>번역 모델</translation>로 설정하지 않는 것을 강력히 권장합니다 …!\n걱정되면 쓰지 마세요. 쓰기로 했다면 걱정 마세요 …!",
+      "ACP 프로토콜을 통해 로컬 Antigravity CLI를 직접 호출하며, 이는 Google 서비스 약관 요구 사항을 완전히 준수하지만 오탐 등의 가능성을 고려하면 반드시 안전하다고 보장할 수는 없습니다 …\nAntigravity 모델을 <translation>번역 모델</translation>로 설정하지 않는 것을 강력히 권장합니다 …!\n걱정되면 쓰지 마세요. 쓰기로 했다면 걱정 마세요 …!",
     group: { search: "검색 공급자", llm_preset: "프리셋 공급자", llm_user: "내 공급자" },
     usage: {
       agent_search: "검색 모델",
