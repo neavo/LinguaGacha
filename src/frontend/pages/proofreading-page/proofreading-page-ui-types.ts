@@ -1,10 +1,10 @@
-import type { ProofreadingContextItem } from "@shared/proofreading/proofreading-types";
+import type { ProofreadingContextPage } from "@shared/proofreading/proofreading-types";
 
 // 查看状态属于当前弹窗请求，`ready` 数据保留至返回或重新进入。
 export type ProofreadingDialogView =
   | { kind: "edit" }
   | { kind: "context"; status: "loading" | "error" }
-  | { kind: "context"; status: "ready"; items: ProofreadingContextItem[] }
+  | { kind: "context"; status: "ready"; page: ProofreadingContextPage }
   | { kind: "raw-data"; status: "loading" | "error" }
   | { kind: "raw-data"; status: "ready"; text: string };
 

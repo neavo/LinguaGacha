@@ -124,6 +124,15 @@ export type ProofreadingContextItem = {
   name_dst: ItemNameField;
 };
 
+export type ProofreadingContextDirection = "around" | "before" | "after";
+
+// 上下文分页只跨层传输当前切片与两端续载边界，不建立后端有状态视图。
+export type ProofreadingContextPage = {
+  rows: ProofreadingContextItem[];
+  has_before: boolean;
+  has_after: boolean;
+};
+
 export type ProofreadingClientItem = ProofreadingItem & {
   row_id: string;
 };
@@ -274,6 +283,15 @@ export function create_empty_proofreading_list_view(): ProofreadingListView {
     window_start: 0,
     window_rows: [],
     invalid_regex_message: null,
+  };
+}
+
+/** 空上下文分页用于运行态尚未同步、锚点缺失或空响应时的安全回退。 */
+export function create_empty_proofreading_context_page(): ProofreadingContextPage {
+  return {
+    rows: [],
+    has_before: false,
+    has_after: false,
   };
 }
 

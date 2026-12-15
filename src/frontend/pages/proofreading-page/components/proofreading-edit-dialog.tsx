@@ -13,6 +13,7 @@ import { ProofreadingContextView } from "@frontend/pages/proofreading-page/compo
 import type { ProofreadingDialogState } from "@frontend/pages/proofreading-page/proofreading-page-ui-types";
 import { AppEditor } from "@frontend/widgets/app-editor/app-editor";
 import type { AppTextMark } from "@frontend/widgets/app-editor/app-editor-code-mirror";
+import type { ReadProofreadingContext } from "../proofreading-page-state-contract";
 import {
   format_proofreading_glossary_term,
   read_proofreading_warning_codes,
@@ -49,6 +50,7 @@ type ProofreadingEditDialogProps = {
   on_save: () => Promise<void>;
   on_close: () => void;
   on_open_view: (kind: "context" | "raw-data") => Promise<void>;
+  on_read_context_page: ReadProofreadingContext;
   on_return_to_edit: () => void;
   on_open_context_item: (row_id: string) => Promise<void>;
   on_request_retranslate: (row_ids: string[]) => void;
@@ -484,10 +486,12 @@ export function ProofreadingEditDialog(props: ProofreadingEditDialogProps): JSX.
           />
         ) : view.kind === "context" && view.status === "ready" ? (
           <ProofreadingContextView
-            items={view.items}
+            key={String(item.item_id)}
+            initial_page={view.page}
             target_row_id={String(item.item_id)}
             draft_item={draft_item}
             disabled={pending || props.readonly}
+            on_load_more={props.on_read_context_page}
             on_open_item={props.on_open_context_item}
           />
         ) : view.kind === "raw-data" && view.status === "ready" ? (

@@ -15,6 +15,7 @@ import type {
   ProofreadingSearchScope,
 } from "../../shared/proofreading/proofreading-types";
 import type {
+  ProofreadingContextQuery,
   ProofreadingListViewQuery,
   ProofreadingWarningPage,
   ProofreadingWarningQuery,
@@ -105,10 +106,8 @@ export class ProofreadingQueryService {
       return this.with_revision(result, { rows: result.data as unknown as JsonValue });
     }
     if (action === "context") {
-      const result = await this.cache.context({
-        row_id: read_json_string(request["row_id"]),
-      });
-      return this.with_revision(result, { rows: result.data as unknown as JsonValue });
+      const result = await this.cache.context(this.read_context_query(request));
+      return this.with_revision(result, { context: result.data as unknown as JsonValue });
     }
     if (action === "warning_count") {
       const result = await this.cache.warningCount();
@@ -240,6 +239,33 @@ export class ProofreadingQueryService {
    */
   private read_string_array(value: JsonValue | undefined): string[] {
     return Array.isArray(value) ? value.map((entry) => read_json_string(entry)) : [];
+  }
+
+  /** 只在请求入口校验方向和正整数，默认值与单页上限由读取端统一决定。 */
+  private read_context_query(request: JsonRecord): ProofreadingContextQuery {
+    const { direction, limit } = request;
+    if (
+      direction !== undefined &&
+      direction !== "around" &&
+      direction !== "before" &&
+      direction !== "after"
+    ) {
+      throw new AppErrors.AppError("request.validation_failed", {
+        diagnostic_context: { field: "direction" },
+      });
+    }
+    if (
+      limit !== undefined &&
+      (typeof limit !== "number" || !Number.isSafeInteger(limit) || limit < 1)
+    ) {
+      throw new AppErrors.AppError("request.validation_failed", {
+        diagnostic_context: { field: "limit" },
+      });
+    }
+    const query: ProofreadingContextQuery = { row_id: read_json_string(request["row_id"]) };
+    if (direction !== undefined) query.direction = direction;
+    if (limit !== undefined) query.limit = limit;
+    return query;
   }
 
   /**

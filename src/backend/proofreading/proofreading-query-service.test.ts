@@ -57,9 +57,13 @@ function create_cache(): ProofreadingCache {
     })),
     context: vi.fn(async () => ({
       ...base,
-      data: [
-        { row_id: "1", row_number: 1, src: "原文", dst: "译文", name_src: null, name_dst: null },
-      ],
+      data: {
+        rows: [
+          { row_id: "1", row_number: 1, src: "原文", dst: "译文", name_src: null, name_dst: null },
+        ],
+        has_before: false,
+        has_after: true,
+      },
     })),
     filterPanel: vi.fn(),
   } as unknown as ProofreadingCache;
@@ -121,12 +125,14 @@ describe("ProofreadingQueryService", () => {
     ).resolves.toMatchObject({
       rows: [{ item_id: 1, src: "原文", dst: "译文" }],
     });
-    await expect(service.query({ action: "context", row_id: "1" })).resolves.toMatchObject({
-      rows: [{ row_id: "1", src: "原文", dst: "译文" }],
+    const query = { row_id: "2", direction: "before", limit: 3 };
+    await expect(service.query({ action: "context", ...query })).resolves.toMatchObject({
+      context: { rows: [{ row_id: "1" }], has_before: false, has_after: true },
     });
+    expect(cache.context).toHaveBeenCalledWith(query);
   });
 
-  it("拒绝无效 row_id、过期工程路径与缺少内部路径的文件选择", async () => {
+  it("拒绝过期工程路径、无效条目、文件选择与上下文分页参数", async () => {
     const cache = create_cache();
     const service = new ProofreadingQueryService({ projectPath: "E:/Project/demo.lg", cache });
     for (const row_id of ["", "0", "-1", "1.5", "01", "NaN", "9007199254740992", 1, null]) {
@@ -145,5 +151,12 @@ describe("ProofreadingQueryService", () => {
         query: { filters: { files: { mode: "selected", values: [{ file_path: "book.epub" }] } } },
       }),
     ).rejects.toMatchObject({ code: "request.validation_failed" });
+
+    await expect(
+      service.query({ action: "context", row_id: "1", direction: "sideways" }),
+    ).rejects.toMatchObject({ diagnostic_context: { field: "direction" } });
+    await expect(service.query({ action: "context", row_id: "1", limit: 0 })).rejects.toMatchObject(
+      { diagnostic_context: { field: "limit" } },
+    );
   });
 });

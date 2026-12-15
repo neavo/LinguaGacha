@@ -17,6 +17,7 @@ import type {
   AppTableSelectionChange,
   AppTableSortState,
 } from "@frontend/widgets/app-table/app-table-types";
+import type { ProofreadingApiClient } from "./proofreading-api-client";
 import type {
   ProofreadingFilterPanelState,
   ProofreadingItem,
@@ -31,6 +32,9 @@ export const PROOFREADING_REQUIRED_SECTIONS: ProjectDataSection[] = [
   "quality",
   "proofreading",
 ];
+
+// 打开弹窗与双向续载共用同一个分页查询。
+export type ReadProofreadingContext = ProofreadingApiClient["read_proofreading_context"];
 
 /** 返回工程提交是否成功，成功后的弹窗动作由调用者负责。 */
 export type ProofreadingProjectWriteRunner = (args: {
@@ -118,6 +122,7 @@ export type UseProofreadingPageStateResult = {
   request_close_dialog: () => void;
   update_dialog_draft: (patch: Partial<ProofreadingDialogState["draft_item"]>) => void;
   open_dialog_view: (kind: "context" | "raw-data") => Promise<void>;
+  read_context_page: ReadProofreadingContext;
   open_context_item: (row_id: string) => Promise<void>;
   return_to_edit: () => void;
   save_dialog_entry: () => Promise<void>;

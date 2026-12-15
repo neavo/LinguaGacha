@@ -15,9 +15,13 @@ describe("proofreading-api-client", () => {
       ...build_project_item_public_record(create_item({ id: 1, row: 2 })),
       extra_field: null,
     };
-    const context = [
-      { row_id: "1", row_number: 1, src: "原文", dst: "译文", name_src: null, name_dst: null },
-    ];
+    const context = {
+      rows: [
+        { row_id: "1", row_number: 1, src: "原文", dst: "译文", name_src: null, name_dst: null },
+      ],
+      has_before: false,
+      has_after: true,
+    };
 
     api_fetch_mock
       .mockResolvedValueOnce({
@@ -47,7 +51,7 @@ describe("proofreading-api-client", () => {
         },
       })
       .mockResolvedValueOnce({})
-      .mockResolvedValueOnce({ rows: context })
+      .mockResolvedValueOnce({ context })
       .mockResolvedValueOnce({ item: raw_item })
       .mockResolvedValueOnce({ item: null });
 
@@ -69,7 +73,12 @@ describe("proofreading-api-client", () => {
     await expect(
       client.read_proofreading_list_window({ view_id: "view-1", start: 0, count: 10 }),
     ).resolves.toMatchObject({ view_id: "", row_count: 0, rows: [] });
-    await expect(client.read_proofreading_context({ row_id: "1" })).resolves.toEqual(context);
+    const query = { row_id: "2", direction: "before", limit: 3 } as const;
+    await expect(client.read_proofreading_context(query)).resolves.toEqual(context);
+    expect(api_fetch_mock).toHaveBeenLastCalledWith("/api/proofreading/query", {
+      action: "context",
+      ...query,
+    });
 
     const raw_input = { row_id: "1", project_path: "demo.lg" };
     await expect(client.read_proofreading_raw_item(raw_input)).resolves.toEqual(raw_item);

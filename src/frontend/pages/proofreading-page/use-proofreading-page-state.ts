@@ -52,6 +52,7 @@ import {
   normalize_proofreading_sort_state,
   type UseProofreadingPageStateResult,
   type ProofreadingProjectWriteRunner,
+  type ReadProofreadingContext,
 } from "@frontend/pages/proofreading-page/proofreading-page-state-contract";
 
 import {
@@ -77,7 +78,6 @@ import {
   create_empty_proofreading_filter_panel_state,
   create_empty_proofreading_list_view,
   type ProofreadingClientItem,
-  type ProofreadingContextItem,
   type ProofreadingFilterOptions,
   type ProofreadingFileSelection,
   type ProofreadingListView,
@@ -510,9 +510,10 @@ export function useProofreadingPageState(): UseProofreadingPageStateResult {
       row_ids,
     });
   }, []);
-  const read_dialog_context = useCallback((row_id: string): Promise<ProofreadingContextItem[]> => {
-    return proofreading_runtime_client_ref.current.read_proofreading_context({ row_id });
-  }, []);
+  const read_dialog_context = useCallback<ReadProofreadingContext>(
+    (query) => proofreading_runtime_client_ref.current.read_proofreading_context(query),
+    [],
+  );
 
   const {
     dialog_state,
@@ -941,6 +942,7 @@ export function useProofreadingPageState(): UseProofreadingPageStateResult {
       request_close_dialog,
       update_dialog_draft,
       open_dialog_view,
+      read_context_page: read_dialog_context,
       open_context_item,
       return_to_edit,
       save_dialog_entry,
@@ -983,6 +985,7 @@ export function useProofreadingPageState(): UseProofreadingPageStateResult {
     is_regex,
     open_edit_dialog,
     open_dialog_view,
+    read_dialog_context,
     open_context_item,
     is_navigating,
     open_filter_dialog,

@@ -9,14 +9,16 @@ import {
   PROOFREADING_OUTCOME_GROUPS,
   PROOFREADING_WARNING_CODES,
   clone_proofreading_filter_options,
+  create_empty_proofreading_context_page,
   create_empty_proofreading_filter_options,
   create_empty_proofreading_filter_panel_state,
   create_empty_proofreading_list_view,
   resolve_proofreading_outcomes,
   type ProofreadingClientItem,
+  type ProofreadingContextDirection,
+  type ProofreadingContextPage,
   type ProofreadingEvaluatedItem,
   type ProofreadingEvaluation,
-  type ProofreadingContextItem,
   type ProofreadingFilterOptions,
   type ProofreadingFilterPanelState,
   type ProofreadingFilterPanelTermEntry,
@@ -139,9 +141,11 @@ export type ProofreadingItemsByRowIdsQuery = {
   row_ids: string[];
 };
 
-// 上下文查询固定读取同文件自然顺序邻项，不接收当前列表 view_id。
+// 上下文查询按锚点在同内部文件自然顺序中无状态切片，不接收当前列表 view_id。
 export type ProofreadingContextQuery = {
   row_id: string;
+  direction?: ProofreadingContextDirection;
+  limit?: number;
 };
 
 // 列表窗口响应保持轻量，只返回当前窗口内的可见行
@@ -222,7 +226,8 @@ type ResolvedProofreadingRows = {
 };
 
 const PROOFREADING_DEFAULT_WINDOW_COUNT = 160; // 默认窗口大小控制每次返回量，防止大项目一次复制全量行
-const PROOFREADING_CONTEXT_RADIUS = 10; // 上下文条数由 reader 统一拥有，前后分别计算上限
+const PROOFREADING_CONTEXT_DEFAULT_LIMIT = 20; // 单向默认批大小，首屏双侧留出充足滚动缓冲
+const PROOFREADING_CONTEXT_MAX_LIMIT = 100; // 收敛单次读取上限，避免异常请求拉取整份大文件
 
 /**
  * 字符串去重保持首次出现顺序，供筛选项使用
@@ -959,11 +964,11 @@ export function createProofreadingReader() {
       });
     },
     /**
-     * 从原始自然顺序读取同文件上下文，不创建或替换当前筛选列表视图。
+     * 按锚点在同文件与同内部文件自然顺序中无状态切片，不创建或替换当前筛选列表视图。
      */
-    read_context_items(query: ProofreadingContextQuery): ProofreadingContextItem[] {
+    read_context_page(query: ProofreadingContextQuery): ProofreadingContextPage {
       if (state === null) {
-        return [];
+        return create_empty_proofreading_context_page();
       }
 
       const current_state = state;
@@ -971,54 +976,51 @@ export function createProofreadingReader() {
       const target_index = natural_row_ids.indexOf(query.row_id);
       const target_item = current_state.item_by_id.get(query.row_id);
       if (target_index < 0 || target_item === undefined) {
-        return [];
+        return create_empty_proofreading_context_page();
       }
 
-      const context_item_ids = [query.row_id];
-      for (const direction of [-1, 1] as const) {
-        let found_count = 0;
-        for (
-          let index = target_index + direction;
-          index >= 0 && index < natural_row_ids.length && found_count < PROOFREADING_CONTEXT_RADIUS;
-          index += direction
-        ) {
-          const item_id = natural_row_ids[index]!; // 循环边界保证索引位于自然顺序列表内。
-          const item = current_state.item_by_id.get(item_id);
-          if (item === undefined) {
-            continue;
-          }
-          if (item.file_path !== target_item.file_path) {
+      const { direction = "around", limit = PROOFREADING_CONTEXT_DEFAULT_LIMIT } = query;
+      const count = Number.isFinite(limit)
+        ? Math.min(PROOFREADING_CONTEXT_MAX_LIMIT, Math.max(1, Math.trunc(limit)))
+        : PROOFREADING_CONTEXT_DEFAULT_LIMIT;
+
+      // 从锚点向外探测，多读一条非空原文判断是否还有下一页。空行也可能属于另一个文件。
+      const collect = (step: -1 | 1): { items: ProofreadingEvaluatedItem[]; more: boolean } => {
+        const items: ProofreadingEvaluatedItem[] = [];
+        for (let i = target_index + step; i >= 0 && i < natural_row_ids.length; i += step) {
+          // 自然顺序由同一份条目表生成，增删条目时同步失效。
+          const item = current_state.item_by_id.get(natural_row_ids[i]!)!;
+          if (
+            item.file_path !== target_item.file_path ||
+            item.internal_file_path !== target_item.internal_file_path
+          ) {
             break;
           }
-          if (item.src.trim() === "") {
-            continue;
-          }
-
-          if (direction < 0) {
-            context_item_ids.unshift(item_id);
-          } else {
-            context_item_ids.push(item_id);
-          }
-          found_count += 1;
+          if (item.src.trim() === "") continue;
+          if (items.length >= count) return { items, more: true };
+          items.push(item);
         }
-      }
+        return { items, more: false };
+      };
 
-      return context_item_ids.flatMap((item_id) => {
-        const item = current_state.item_by_id.get(item_id);
-        if (item === undefined) {
-          return [];
-        }
-        return [
-          {
-            row_id: build_proofreading_row_id(item.item_id),
-            row_number: item.row_number,
-            src: item.src,
-            dst: item.dst,
-            name_src: item.name_src,
-            name_dst: item.name_dst,
-          },
-        ];
-      });
+      // 单向续载排除锚点，反向仍有锚点；首屏始终保留正在编辑的条目。
+      const before = direction === "after" ? null : collect(-1);
+      const after = direction === "before" ? null : collect(1);
+      const items = before?.items.reverse() ?? [];
+      if (direction === "around") items.push(target_item);
+      if (after) items.push(...after.items);
+      return {
+        rows: items.map(({ item_id, row_number, src, dst, name_src, name_dst }) => ({
+          row_id: build_proofreading_row_id(item_id),
+          row_number,
+          src,
+          dst,
+          name_src,
+          name_dst,
+        })),
+        has_before: before?.more ?? true,
+        has_after: after?.more ?? true,
+      };
     },
     /**
      * 构建筛选面板的可选项和计数，每个维度在计算自身时忽略对应筛选以保留可恢复选项
