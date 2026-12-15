@@ -142,8 +142,8 @@ console.log(packed);
 
 按阶段选择 `mode`：
 
-- **集中 QA / 选页复核**：传 `mode: 'qa'`，返回 `{ qa_path, report }`；局部修复后传入受影响的 `pageIds` 输出到独立预览目录。
-- **最终整册交付**：全部 QA 通过并提交最终变更后，省略 `pageIds` 并传 `mode: 'deliver'`，返回 `{ output_path, bilingual_output_path, report }`。
+- **首轮全册 QA / 定点复核**：传 `mode: 'qa'`，返回 `{ qa_path, report }`；定点复核或指定页精修时传入目标 `pageIds` 输出到独立预览目录。
+- **整册交付**：提交全部变更后，省略 `pageIds` 并传 `mode: 'deliver'`，返回 `{ output_path, bilingual_output_path, report }`。
 
 ```js
 import path from 'node:path';
@@ -152,7 +152,7 @@ import { generateFiles } from '@lg/project';
 const image = await import(new URL('scripts/image.mjs', base_url).href);
 const generated = await generateFiles();
 
-// 集中 QA 传 mode: 'qa'；全部 QA 通过后终稿交付改为 mode: 'deliver' 并输出到独立目录
+// 首轮 QA 传 mode: 'qa'；全部修复收口后改为 mode: 'deliver' 并输出到独立目录
 for (const asset of generated.writeback?.files ?? []) {
   if (!/\.image$/iu.test(asset)) continue;
   await image.render({
@@ -169,40 +169,64 @@ for (const asset of generated.writeback?.files ?? []) {
 
 ## QA 集中视觉复核
 
+### 1. 第 1 轮整册核验
+
 按 `report.json` 的 `files` 逐组核验，每组最多 10 页：
 
 1. **对齐条目**：在当前资产的工程快照中按 `row_number === entry.row` 查找 `item_id`、`src`、`dst` 与 `status`（备用版式会让行号不连续，不得按数组下标取值）。
 2. **查看整页**：用 `files[].qa` 相对 `qa_path` 解析双拼图路径，同组以 `await Promise.all(paths.map((file) => ws.emitImage(file)))` 并发查看，保持默认 `maxEdge`。
-3. **核对范围**：左图为纯净原图，右图仅标出 `output === "original"` 的区域。逐页按下表对照 `entries`、框上 `regionId` 与画面位置，按「内容取舍」双向裁决。
-4. **检查成图**：结合画面核实前序暂定／未决的称谓、指代等译法；核对 OCR 错漏与跨界黏连、残字、误擦、网点破损与透明边缘；检查错行、跨框线与多段合排，并重点核查 `fontSize <= 12` 或明显低于同页中位数的区域，区分正常小字与窄框挤压。
+3. **核对范围与高风险无框**：左图为纯净原图，右图仅标出 `output === "original"` 的区域。逐页按下表对照 `entries`、框上 `regionId` 与画面位置，按「内容取舍」双向裁决；启用无框文字时顺手观察青细框，若压在复杂插图或网点背景上、紧贴人物面部、跨分镜边框或含密集多行文本，将该页记入高风险待复核清单。
+4. **核对语境与成图**：结合画面核实前序暂定／未决的称谓、指代等译法；排查 OCR 错漏、残字、误擦、网点或透明边缘破损、错行、跨框线与多泡合排，并重点核查 `fontSize <= 12` 或明显低于同页中位数的区域，区分正常小字与窄框挤压。
 
 |右图与报告|核对与处理|
 |---|---|
 |青细框，无 `reason`|对照画面逐项核对无框文字与被排除／跳过气泡：应译正文与线索直接填译文并设为 `PROCESSED`，**不得以无框为由笼统跳过，也不得脱离画面仅凭原文启用**；切勿借用邻近误检框补译|
 |黄粗框，`translation_incomplete`|补齐缺失译文；确认属排除类别的条目设为 `EXCLUDED`|
 |红粗框，`erase_failed`|检查消字补丁，按「区域掩码、补消字与漏检补录」补消字|
-|红粗框，`layout_no_fit`|先调整断行或精简译文，仍放不下时试排字号或拆分区域|
+|红粗框，`layout_no_fit`|先调整断行或精简译文，仍放不下时拆分区域或固定字号|
 |无标记框，`output === "translated"`|核对已译内容与仅消字的空白译文：误译杂项设为 `EXCLUDED`，应译却缺字时排查译文、OCR 与区域边界|
-|无译文且无标记框，无对应条目|先排查是否被并入邻区；确认漏检后用 `inspectPage` 定位，再用 `editRegions`（`create`）补录并翻译|
+|无译文且无标记框，无对应条目|先排查是否被并入邻区；仅确认漏检**应译正文或关键线索**时用 `inspectPage` 定位并用 `editRegions`（`create`）补录|
 
-**修复与完成**：
+### 2. 处理分级与止损边界
 
-- **记录进度**：每组核验后将已查页、待修项与待复核页按资产记入 `work/image/qa-progress.json`，中断后从未完成处继续。
-- **先提交纯条目变更**：整册核验后，合并提交一次 `items.updates`（启用、排除、改译文与断行、修正 OCR 错漏或剥离黏连广告均无需换包）。
-- **再合批改包修复**：仅存在几何、消字或元数据问题时，按资产合批走「异常修复分支」并以 `files.replaces` 替换（自动继承已有译文），随后基于最新快照补译新增或拆分条目：
-  - **区域合排**：多气泡合排按格界拆分；无框多段合排用 `editRegions` 收紧原区，并用 `create` 补录其余段。
-  - **消字与掩码**：残字、误擦或复杂网点涂抹按「区域掩码、补消字与漏检补录」修正掩码或改用 `erase: "contour"`。
-  - **版面微调**：字号、角度或字色明显失真时按「字号、角度与字色微调」处理。
-- **复核与终稿**：用最新快照对全部受影响页执行 `mode: 'qa'` 选页复核，直至应译内容完整、无未处理失败项且排版与消字通过检查，再按 `mode: 'deliver'` 整册出图进入交付。
+常规自动 QA 只修复阻断阅读或破坏准确性的硬缺陷，不为了观感细节陷入多轮拉锯：
+
+|级别|范围|常规自动 QA 策略|
+|---|---|---|
+|硬缺陷（必须修复）|漏译应译正文或关键线索、误译杂项、黄／红框失败项、明显 OCR 错漏或跨界黏连、严重多泡合排、窄框挤压致极小难读、大面积残字／明显误擦／网点或透明边缘破损、字底融色或遮挡致不可读|第 1 轮核验后一次性合批修复|
+|软瑕疵（不主动精修）|漏检的孤立单字语气／拟声小泡、可读前提下的字色深浅、轻微倾角偏差、轻微碰边或网点微瑕、主观字号偏好|不为此调用 `inspectPage`、补录、改包或试排，直接放行|
+
+### 3. 合批修复、验收与看图上限
+
+- **记录进度**：每组核验后将已查页、待修项与高风险待复核页按资产记入 `work/image/qa-progress.json`，中断后从未完成处继续。
+- **合批提交顺序**：
+  1. **纯条目变更**：整册核验后先合并提交一次 `items.updates`（启用无框、排除杂项、改译文与断行、修正 OCR 错漏或剥离黏连广告均无需换包）。
+  2. **硬缺陷改包**：仅存在须修改几何、消字、分格或元数据的硬缺陷时，按资产合批执行「异常修复分支」封包，再按 `project-operation` 单独提交一次 `files.replaces`（不可与 `items.updates` 混批，自动继承已有译文）。
+  3. **补译新增条目**：若换包新增或拆分出待译条目，基于最新快照补译并提交一次 `items.updates`。
+- **修后验收与看图上限**：常规自动流程上限为 **1 轮整册 + 最多 1 次定点复核，严禁进入第 3 轮看图循环**，按实际改动分流：
+
+|改动情形|验收与看图动作|
+|---|---|
+|无改动|直接基于当前快照以 `mode: 'deliver'` 整册出图交付|
+|仅纯条目变更，且无高风险无框页|基于最新快照直接跑整册 `mode: 'deliver'` 并检查 `report.json`；零失败项且无异常挤压小字时直接交付，不再二次看图；若报告意外出现失败项或异常挤压小字，仅对异常页做 1 次 `mode: 'qa'` 定点复核与修正，再基于最新快照重出终稿|
+|有改包，或存在高风险无框页|仅对改包页与高风险无框页跑 `mode: 'qa'` 做最多 1 次定点 `emitImage` 复核；收口修正后，基于最新快照跑整册 `mode: 'deliver'` 并核对最终 `report.json`|
+
+- **止损兜底**：定点复核后仍难解决或修复代价过高的个别区域，允许恢复原图（设为 `EXCLUDED` 或保留回退）并记入交付汇报，直接推进交付。
+- **用户指定精修**：用户明确要求针对特定页面局部修改或精修时，围绕指定页按「异常修复分支」处理并做 `mode: 'qa'` 选页复核，不受全册首轮限制，但仍避免无休止拉锯。
 
 ## 异常修复分支
 
+本节用于常规 QA 合批修复硬缺陷，或响应用户指定的局部精修；按上节分级与复核节奏执行，常规自动流程不逐项拆分看图。
+
+- **路径唯一**：所有输出目录（`outDir`）与归档路径（`archivePath`）均须为尚未存在的新路径。
+- **合批封包与替换**：同一资产涉及多项包修改时，先完成结构调整（气泡拆合、`repartitionAndPack`、`editRegions`），再在最新返回的 `directory` 上叠加元数据修改（字号／角度／字色），最后用 `image.pack(directory, archivePath)` 输出到新 `.image` 路径（仅单次 `repartitionAndPack` 或 `editRegions` 时直接使用其产出的归档），统一提交一次 `files.replaces` 并按最新快照补译新增待译条目；后续维护沿用最新 `directory`。
+
 ### 1. 已知格界的气泡拆合
 
-**原则：以拆为主**。画面有多个明显气泡而文字堆在其中一侧时，一律执行拆分：
+**原则：以拆为主**。画面有多个明显气泡而文字堆在其中一侧时，执行拆分：
 
 - 调用 `image.splitBubble(preparedDir, { pageId, regionId })`（极少合回整泡时用 `image.mergeBubble`）；`regionId` 传整泡或任一子格均可定位同组。
-- 返回 `{ status: "prepared" }`：调用 `image.pack(preparedDir, 'work/image/book.image')` 重封包，按 `project-operation` 的 `files.replaces` 提交替换（自动按物理区域继承译文），补齐新出现的 `NONE` 条目并选页复核。
+- 返回 `{ status: "prepared" }`：按上方「合批封包与替换」封包并提交替换。
 - 返回 `{ status: "repartition_required" }`：无预置对应关系，转入「重新划分格界与封包」。
 
 ### 2. 重新划分格界与封包
@@ -210,8 +234,8 @@ for (const asset of generated.writeback?.files ?? []) {
 收到 `repartition_required`、原有分格切分错误、或需合回但无预置整泡时执行：
 
 1. 调用 `image.inspectGroup(scanDir, { pageId, group }, previewPath)` 生成整页编号图，从返回的 `lines` 读取 OCR 框编号。
-2. 按阅读顺序将每个 OCR 框恰好编入一组（合回整泡则全部放入同一组），调用 `image.repartitionAndPack(scanDir, { pageId, group, parts: [{ textBoxIds, translate: true }, ...] }, preparedDir, outDir, archivePath)` 一步封包。
-3. 按 `files.replaces` 提交替换并补译，以 `mode: 'qa'` 选页复核，继续保留 `scanDir` 与最新准备目录至 QA 完成。
+2. 按阅读顺序将每个 OCR 框恰好编入一组（合回整泡则全部放入同一组），调用 `image.repartitionAndPack(scanDir, { pageId, group, parts: [{ textBoxIds, translate: true }, ...] }, preparedDir, outDir, archivePath)` 生成新准备目录与归档。
+3. 按上方「合批封包与替换」提交替换，并继续保留 `scanDir` 与最新准备目录至交付完成。
 
 ### 3. 区域掩码、补消字与漏检补录
 
@@ -219,12 +243,12 @@ for (const asset of generated.writeback?.files ?? []) {
 
 |修复场景|核心参数|说明|
 |---|---|---|
-|补消字或更换消字模式|`{ pageId, regionId, erase: "auto" \| "contour" }`|用于旧包 `erase_failed` 或复杂网点涂抹降级 `"contour"` 环带填补（传整泡 ID 自动展开到全部子格）|
+|补消字或更换消字模式|`{ pageId, regionId, erase: "auto" \| "contour" }`|用于 `erase_failed` 或复杂网点涂抹降级 `"contour"` 环带填补（传整泡 ID 自动展开到全部子格）|
 |增量扩／裁／换掩码|`{ pageId, regionId, mode, target?, polygons, erase? }`|`mode` 优先 `"add"`（另有 `"remove"`／`"replace"`）；`target` 默认 `"both"`，仅扫残边传 `"erase"`，仅收紧排版传 `"layout"`；须传物理区域 ID（整泡传子格 ID）|
 |补录漏检区域|`{ pageId, create: { kind, direction, message, polygons, erase?, textColor?, angle? } }`|`kind` 取 `"bubble" \| "unframed"`，`direction` 取 `"vertical-rl" \| "horizontal-tb"`，明显倾斜的物件／标牌可按需附带顺时针度数 `angle`；仅此分支向 `items.json` 新增条目，新编号见返回结果 `created`|
 
-- **先定位再画点**：纯换消字模式无需出图；需画多边形（`0~1000` 归一化顶点，4 点即矩形）时，先调用 `image.inspectPage(preparedDir, { pageId, regionIds? }, previewPath)` 输出整页刻度轮廓图（绿=排版、洋红=消字，省略 `regionIds` 标出整页全部物理区域），结合返回的 `regions[].boxNorm`（`[x1, y1, x2, y2]`）与刻度微调报点。
-- **合批提交**：收集本资产全部几何编辑后调用一次 `image.editRegions(preparedDir, edits, outDir, archivePath)` 封包，按 `files.replaces` 替换资产并补译新增条目，以 `mode: 'qa'` 选页复核；后续维护改用返回的最新 `directory`。
+- **先定位再画点**：纯换消字模式无需出图；确需画多边形（`0~1000` 归一化顶点，4 点即矩形）时，先调用 `image.inspectPage(preparedDir, { pageId, regionIds? }, previewPath)` 输出整页刻度轮廓图（绿=排版、洋红=消字，省略 `regionIds` 标出整页全部物理区域），结合返回的 `regions[].boxNorm`（`[x1, y1, x2, y2]`）与刻度微调报点。
+- 收集本资产全部几何编辑后，调用一次 `image.editRegions(preparedDir, edits, outDir, archivePath)` 完成编辑与封包，再按上方「合批封包与替换」提交。
 
 ```js
 const edited = await image.editRegions(
@@ -246,17 +270,18 @@ const edited = await image.editRegions(
 
 ### 4. 字号、角度与字色微调
 
-三项属性均只修改清单元数据，无需重做消字或掩码；固化后调用 `image.pack(preparedDir, archivePath)` 重封包，按 `files.replaces` 替换资产并以 `mode: 'qa'` 选页复核：
+三项属性均只修改清单元数据，无需重做消字或掩码；修改后按上方「合批封包与替换」封包并提交：
 
-- **字号与断行**：先调整显式换行或精简译文并选页复核；仍需固定字号时，以 `report.json` 的 `fontSize` 为基准，在 `image.render` 中传入 `pageIds`、`mode: 'qa'` 与 `fontSizes`（原图像素整数 `>= 4`，`null` 恢复自动）批量试排，满意后用 `image.setFontSizes(preparedDir, [{ pageId, regionId, fontSize }])` 固化。
-- **旋转角度**：扫描阶段已自动估算倾角，**不要主动为普通区域猜测或填写角度**；仅在 QA 看到明显误倾或与斜排物件倾角偏差显著时（可先经 `inspectPage` 查看当前 `angle`），用 `image.setAngles(preparedDir, [{ pageId, regionId, angle }])` 修正（顺时针度数，范围 `(-180, 180]`；传 `0` 或 `null` 归正）。
-- **字色修正**：准备阶段已自动取色，仅在强光晕误取描边色或双态按钮图等明显失真场景下，用 `image.setTextColors(preparedDir, [{ pageId, regionId, textColor: [r, g, b] }])` 修正。
+- **字号与断行**：先调整显式换行或精简译文；仍放不下或需固定字号时，以 `report.json` 的 `fontSize` 为基准，在 `image.render` 中传入 `pageIds`、`mode: 'qa'` 与 `fontSizes`（原图像素整数 `>= 4`，`null` 恢复自动）批量试排，满意后用 `image.setFontSizes(preparedDir, [{ pageId, regionId, fontSize }])` 固化。
+- **旋转角度**：扫描阶段已自动估算倾角，**不要主动为普通区域猜测或填写角度**；仅在明显误倾或与斜排物件倾角偏差显著时（可先经 `inspectPage` 查看当前 `angle`），用 `image.setAngles(preparedDir, [{ pageId, regionId, angle }])` 修正（顺时针度数，范围 `(-180, 180]`；传 `0` 或 `null` 归正）。
+- **字色修正**：准备阶段已自动取色，仅在强光晕误取描边色、字底融色难以辨认或双态按钮图等明显失真场景下，用 `image.setTextColors(preparedDir, [{ pageId, regionId, textColor: [r, g, b] }])` 修正。
 
 # 交付说明
 
 - **目录布局**：单语目录放译文版（`output_path`），双语目录放双语双拼图（`bilingual_output_path`），各自保留资产相对路径；`report.json` 与 QA 图不写入交付目录。
 - **整册交付**：交付成果须来自最新快照上省略 `pageIds` 的 `mode: 'deliver'`（或 `'all'`）整册出图。
 - **汇报要点**：
-  - 译文版与双语版输出目录路径、总页数与区域统计（取自整册 `report.json`）
-  - 按页列出未翻译、消字失败或写字失败的区域编号与报告原因
-  - QA 视觉复核覆盖范围、翻译范围调整（启用与排除条数）及异常修复项；若因环境受限未查看成图，如实说明
+  - 译文版与双语版输出目录路径、总页数与区域统计（取自最终整册 `report.json`）
+  - 按页列出未翻译、消字失败、写字失败及因止损保留原图的区域编号与原因，若有保留的典型轻微瑕疵，简述概况即可
+  - QA 视觉复核覆盖范围（区分整册核验与定点复核页数）、翻译范围调整（启用与排除条数）及异常修复项；若因环境受限未查看成图，如实说明
+  - **精修提示**：明确告知用户，针对特定页面的进一步精修（如手调掩码、字色、角度、字号或补录漏检小字）耗时较长且收益不确定，如有需要请指定页面或问题提出要求
