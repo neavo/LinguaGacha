@@ -31,52 +31,49 @@ description: 翻译、审校、分析、修改独立音视频、用户指定音�
 
 ## 环境与设备
 
-常规入口统一从 `read_skill` 返回的 `base_url` 动态导入同包脚本（`scripts/media.mjs`、`scripts/recognize.mjs`）。任何阶段首次执行前，先在独立调用中核对共享依赖缺口；需要识别或检测时同步核对模型缺口（纯音频成片不需要识别模型）：
+从 `read_skill` 返回的 `base_url` 导入同包脚本。任何阶段首次使用前，先按本次任务在独立的 `workspace_run` 中检查对应缺口：
+
+|任务范围|需要检查|
+|---|---|
+|调查流信息、提取字幕、截帧|npm|
+|生成纯音频双语成片|npm、Python|
+|本地识别、画面检测、对白对齐|npm、Python、推理模型|
 
 ```js
 import { npm } from '@lg/npm';
 import { uv } from '@lg/uv';
 
 const media = await import(new URL('scripts/media.mjs', base_url).href);
-console.log({
-  missingNpm: npm.missing(media.NPM_DEPENDENCIES),
-  missingPip: uv.missing(media.PIP_DEPENDENCIES),
-  missingModels: media.missing_models(), // 仅识别或检测时需要
-});
+const missingNpm = npm.missing(media.NPM_DEPENDENCIES);
+const missingPip = uv.missing(media.PIP_DEPENDENCIES); // 仅流信息或提字幕时省略
+const missingModels = media.missing_models(); // 仅识别、检测或对齐时需要
+console.log({ missingNpm, missingPip, missingModels });
 ```
 
-1. **跳过或告知**：全部为空时直接进入后续步骤；存在缺口时先告知用户（首次准备识别模型说明下载量约 500 MB，后续可复用；仅依赖缺口说明将按清单更新共享依赖）。
-2. **按缺口补齐**：在独立调用中仅补齐存在缺口的项（忽略 npm 拦截 `onnxruntime-node` 安装脚本的警告，不要批准；`media.prepare_models()` 在共享 `models` 租约内下载、校验并支持断点续传）：
-   - npm：`await npm.run(['install', '--save-exact', ...missingNpm])`
-   - Python：`await uv.run(['add', ...missingPip])`
-   - 模型：`await media.prepare_models()`（仅识别或检测时需要）
-3. **流信息调查**：安装或升级依赖后，在**下一次** `workspace_run` 调用中再执行 `media.inspect(来源)`，按「来源调查」处理字幕流与音轨。
+按检查结果准备环境：
 
-### 设备降级与重跑
+1. **无缺口**：直接进入后续步骤。
+2. **有缺口**：先告知用户待更新的共享依赖或模型（全套模型约 460 MB，可跨工程复用），再在独立调用中只补缺项：
+   - npm 依赖：`await npm.run(['install', '--save-exact', ...missingNpm])`
+   - Python 依赖：`await uv.run(['add', ...missingPip])`
+   - 推理模型：`await media.prepare_models()`
+   - 准备失败时如实报告原始错误。
+3. **跨调用生效**：安装或升级依赖后，在**下一次** `workspace_run` 中再运行脚本（原始音视频随后按「来源调查」执行 `media.inspect(来源)`）。
 
-任务开始时令 `device = 'gpu'`，`prepare`、`scan`、`refine` 必须显式传入 `device`，对白识别始终在 CPU 运行且不占用 GPU 租约，视频画面检测与时间校准使用 GPU 并在内部申请共享 `gpu` 租约（不可重入，调用方不要重复申请）：
+设备选择与降级：
 
-- **租约排队**：多个工程并发使用 GPU 时会排队等待共享租约，期间可能较久无输出。排队等待或超时不属于脚本卡死，也不属于 `DeviceFailure`，不得因此降级。
-- **GPU 降级**：仅首次真实捕获 `media.DeviceFailure` 时执行降级：
-  1. 告知用户「GPU 加速不可用，本次任务已切换至 CPU 模式，处理速度会比较慢」。
-  2. 改令 `device = 'cpu'`，用相同工作目录与参数重跑失败步骤（`prepare` 已完成的一支会自动复用）。
-  3. 本次任务后续统一使用 CPU，不再重复提醒。
-- **并行双败**：`prepare` 两支同时失败会抛出 `AggregateError`，仅当 `errors` 全为 `DeviceFailure` 时才降级重跑。
-- **其他错误**：模型、输入、环境与资源关闭错误按原错误处理；CPU 失败时直接报告原因，不切回 GPU。
-
-|重跑场景|调用方式|说明|
-|---|---|---|
-|重跑对白 / 画面|`media.prepare(来源, 工作目录, { track, language, device, rerun: ['speech'] \| ['text'] })`|省略 `rerun` 复用已有结果，保留已有 `items.json`|
-|重建画面检测|`media.scan(工作目录, { device })`|仅视频，重建裁图与 `text`，新区间编号可能变化|
-|重算画面时间|`media.refine(工作目录, 行号数组, { device })`|仅视频，校准指定 `screen` 行|
+- **分工与默认值**：对白识别与时间对齐固定使用 CPU，不占用 `gpu` 租约；`prepare`、`scan` 与 `refine` 的画面检测默认省略 `device`，优先使用独立显卡或 macOS 硬件 GPU，其余情况使用 CPU。
+- **GPU 租约管理**：画面检测内部按需申请 `gpu` 租约（不可重入，外层不得重复申请）；多工程排队期间可能暂时无输出，不要重跑。
+- **自动降级**：WebGPU 故障时脚本自动改用 CPU 完成当前步骤；若日志或返回值 `runtime.fallback` 提示降级，向用户说明原因并直接沿用结果。
+- **手动强制 CPU**：仅在用户指定 CPU 或排查设备问题时，在选项中传入 `device: 'cpu'`。
 
 ## 本地识别
 
-调用 `media.prepare(来源, 工作目录, { track, language, device })`，`language` 取 `project_meta.json` 的 `source_language`：
+按「来源调查」确认音轨后，调用 `media.prepare(来源, 工作目录, { track, language })`，`language` 取 `project_meta.json` 的 `source_language`：
 
-- 本地对白识别与画面检测并行执行，不请求付费模型，长视频或 4K 画面耗时数分钟，开始前告知用户。
-- 中断后用相同参数续跑，已完成分支自动复用。
-- 缺少 `items.json` 时自动将 `asr` 转为 `dialogue`；已有 `items.json` 原样保留（含空数组）。`asr` 为 `[]` 时如实告知用户，不编造条目。
+- **本地并行执行**：对白识别与画面检测并行运行，不请求付费模型；长视频或 4K 画面可能耗时数分钟，开始前告知用户。
+- **续跑与重跑**：中断后用相同参数续跑会自动复用已完成分支；需强制重跑某分支时，在选项中加 `rerun: ['speech']` 或 `rerun: ['text']`。
+- **条目初始化**：缺少 `items.json` 时自动将 `asr` 转为 `dialogue`，已有文件（含空数组）原样保留；若 `asr` 为空数组，如实告知用户，不编造条目。
 
 ## 对白核对
 
@@ -106,7 +103,7 @@ console.log({
 仅视频执行，纯音频跳过：
 
 1. 调用 `media.sheets(工作目录)` 生成图集，返回 `[{ file, ids }]`；按每批最多 10 张用 `await Promise.all(batch.map(({ file }) => ws.emitImage(file)))` 并发查看，逐区间判断并按「识别时翻译」形成译文。
-2. 写好 `screen` 后，调用 `media.refine(工作目录, 行号数组, { device })` 校准起止时间（窗口为原边界前后各 1 秒，明显偏离先改时间再校准），结果写回 `items.json`；`unresolved` 保留原时间，需结合原视频核对。
+2. 写好 `screen` 后，调用 `media.refine(工作目录, 行号数组)` 校准起止时间（窗口为原边界前后各 1 秒，明显偏离先改时间再校准），结果写回 `items.json`；`unresolved` 保留原时间，需结合原视频核对。
 
 判断范围涵盖标题、字幕卡、招牌、名片、文稿、新闻横幅，以及动态漫画的气泡、旁白、内心独白、拟声词和拟态词；竖排、倾斜、装饰字体与高瘦文字框同样判断：
 
@@ -236,7 +233,7 @@ console.log(diagnostic.split(/\r?\n/u).filter((line) => line.includes('silence_'
 
 ## 复核与维护
 
-- **复核已导入资产**：从 `sources/<file_path>/` 复制到新工作目录；视频不含裁图，沿用 `device` 调用 `media.scan(工作目录, { device })` 重建（新区间编号与框仅本次有效）。
+- **复核已导入资产**：从 `sources/<file_path>/` 复制到新工作目录；视频不含裁图，调用 `media.scan(工作目录)` 重建（新区间编号与框仅本次有效）。
 - **重连原文件**：`media.locate(工作目录)` 报错时，按系统指令「本机来源」请用户提供新路径（不自行搜同名文件），拿到后调用 `media.relink(工作目录, 新路径)` 核对时长、画面尺寸与音轨并更新 `source`；已导入资产须重新打包并按「更新文件」提交。
 - **旧包归一化**：`media.unpack(来源, 新工作目录)` 后用 `media.describe_package()` 对照字段重建 `media.json` 与 `items.json` 再 `media.pack()`；无法可靠恢复的字段保留未决，不猜默认值。
 
@@ -253,7 +250,7 @@ console.log(diagnostic.split(/\r?\n/u).filter((line) => line.includes('silence_'
 
 ## 音频双语成片
 
-纯音频在两份 ASS 通过「产物验证」后，默认再生成双语 MP4（独立于工程和 ASS，失败只需重跑本步）：
+纯音频生成两份 ASS 后，默认用双语 ASS 制作 MP4。成片失败时只需重跑本步。
 
 ```js
 const { visualize } = await import(new URL('scripts/visualize.mjs', base_url).href);

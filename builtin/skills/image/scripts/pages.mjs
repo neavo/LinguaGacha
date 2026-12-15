@@ -27,7 +27,7 @@ function save_book(root, book) {
 }
 
 /** 整册共享识别会话。选字前只生成原稿与候选区域。 */
-export async function scan(sources, directory, device = "gpu") {
+export async function scan(sources, directory, device = "auto") {
   if (sources.length === 0) throw new Error("At least one source image is required");
   const target = path.resolve(directory);
   if (existsSync(target)) throw new Error("Image work directory already exists");
@@ -53,10 +53,7 @@ export async function scan(sources, directory, device = "gpu") {
     const scanned = await pixels("scan", { pages: pageSpecs, output: stage }, device);
     if (scanned.pages.length !== pageSpecs.length) throw new Error("Invalid image scan result");
     renameSync(stage, target);
-    return {
-      directory: target,
-      pages: scanned.pages,
-    };
+    return { directory: target, ...scanned };
   } finally {
     await rm(stage, { recursive: true, force: true });
   }
@@ -91,7 +88,7 @@ export async function inspect_page(directory, target, output) {
 export async function edit_regions(directory, edits, output, options = {}) {
   if (!Array.isArray(edits) || edits.length === 0)
     throw new Error("Expected a non-empty list of region edits");
-  const { device = "gpu" } = options;
+  const { device = "auto" } = options;
   const previousRoot = path.resolve(directory);
   const previousPackage = path.join(previousRoot, "package");
   read_image_package_manifest(previousPackage); // 提前拦截非法源目录。
@@ -114,6 +111,7 @@ export async function edit_regions(directory, edits, output, options = {}) {
       items: select_image_regions(book).size,
       created: edited.created,
       updated: edited.updated,
+      ...(edited.runtime ? { runtime: edited.runtime } : {}),
     };
   } finally {
     await rm(stage, { recursive: true, force: true });
@@ -132,7 +130,7 @@ function region_in_group(regionId, group) {
 
 /** 首次从扫描结果准备全册，或在重分格时合并目标组改动后整册原子发布。 */
 export async function prepare_book(directory, selected, output, options = {}, repair) {
-  const { device = "gpu" } = options;
+  const { device = "auto" } = options;
   const correction = repair?.correction;
   const update = repair?.previous;
   const root = path.resolve(directory);
@@ -252,6 +250,7 @@ export async function prepare_book(directory, selected, output, options = {}, re
       directory: target,
       pages: book.pages.length,
       items: select_image_regions(book).size,
+      ...(prepared.runtime ? { runtime: prepared.runtime } : {}),
     };
   } finally {
     await rm(stage, { recursive: true, force: true });

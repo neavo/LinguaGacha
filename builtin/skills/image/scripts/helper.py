@@ -1,4 +1,4 @@
-"""区域检测、自动消字、文字分区与离线归档。推理由同包推理 Worker 执行。"""
+"""区域检测、自动消字、文字分区与离线归档。推理在同进程 `ort_runtime` 中执行。"""
 
 import base64
 import hashlib
@@ -8,12 +8,12 @@ import os
 import re
 import shutil
 import sys
-import threading
 import traceback
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from itertools import groupby
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import cv2
 import numpy as np
@@ -24,7 +24,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import fill
 import ocr
 import repair
-from channel import Channel
+
+if TYPE_CHECKING:
+    from ort_runtime import VisionRuntime
 
 cv2.setNumThreads(1)  # 页间由线程池并发，关闭 OpenCV 内部多线程避免线程超订。
 IMAGE_SIZE, MODEL_STRIDE = 1600, 32  # 气泡分割模型输入长边与步长对齐值。
@@ -158,25 +160,6 @@ def save(file, image, extension=".png", parameters=()):
     return str(output.resolve())
 
 
-def _read_tensors(future):
-    """按应答头形状还原连续 float32 张量列表并校验总长度。"""
-    header, payload = future.result()
-    values = np.frombuffer(payload, np.float32)
-    results, offset = [], 0
-    for shape in header["shapes"]:
-        count = math.prod(shape)
-        results.append(values[offset : offset + count].reshape(shape))
-        offset += count
-    if offset != len(values):
-        raise ValueError("Invalid image model response")
-    return results
-
-
-def forward(channel, kind, data):
-    """提交单次模型请求并恢复张量列表。"""
-    return _read_tensors(channel.request(kind, data))
-
-
 def model_input(image):
     """按 Ultralytics letterbox 放大与补边，空间尺寸对齐模型步长。"""
     h, w = image.shape[:2]
@@ -278,17 +261,6 @@ def read_layout_area(file, shape):
     if not np.any(mask):
         raise ValueError("Layout area must be nonempty")
     return mask
-
-
-def read_recognition_text(future):
-    """核对识别应答帧并提取去空白原文。"""
-    header, payload = future.result()
-    if payload:
-        raise ValueError("Recognition response must not contain a payload")
-    text = header.get("text")
-    if not isinstance(text, str):
-        raise TypeError("Invalid recognition response")
-    return text.strip()
 
 
 VERTICAL_RATIO = 1.5  # 高度明显大于宽度才按竖排计票。
@@ -716,7 +688,7 @@ def _keep_text_components(mask, own_core):
     return np.where(keep[labels], 255, 0).astype(np.uint8)
 
 
-def scan_page(spec, root, channel):
+def scan_page(spec, root, runtime):
     """先识别和分格。区域编号在选字前确定。"""
     page_id = spec["pageId"]
     image, orientation = load_source_image(root / spec["original"])
@@ -724,9 +696,9 @@ def scan_page(spec, root, channel):
     height, width = image.shape[:2]
     # 同页并发提交气泡分割与文字检测，让主通道推理与本页 CPU 后处理无缝重叠。
     tensor = model_input(image)
-    bubble_future = channel.request("bubble", tensor)
-    det_future = channel.request("detection", ocr.image_detection_input(image))
-    raw, proto = _read_tensors(bubble_future)
+    bubble_future = runtime.submit("bubble", tensor)
+    det_future = runtime.submit("detection", ocr.image_detection_input(image))
+    raw, proto = bubble_future.result()
 
     # 先在原始气泡掩码上归一化并剥离嵌套相减产生的碎片，再仅沿气泡外边界统一内缩，
     # 使相邻/嵌套气泡的共享切口零缝隙，避免出现无法擦除的夹缝死角。
@@ -774,16 +746,16 @@ def scan_page(spec, root, channel):
                 )
 
     # 同页所有 OCR 候选框一次性异步入队，打满独立 CPU 识别通道流水线。
-    (probability,) = _read_tensors(det_future)
+    probability = det_future.result()[0, 0]
     pending_ocr = []
     for record in ocr.image_detection_records(probability, height, width):
         rec_tensor = ocr.recognition_input(image, record["box"])
         if rec_tensor is None:
             continue
-        pending_ocr.append((record, channel.request("recognition", rec_tensor)))
+        pending_ocr.append((record, runtime.submit("recognition", rec_tensor)))
     recognized = []
     for record, future in pending_ocr:
-        text = read_recognition_text(future)
+        text = future.result()
         if not text:
             continue
         recognized.append(
@@ -884,18 +856,22 @@ def scan_page(spec, root, channel):
     }
 
 
-def scan(args, channel):
+def scan(args, runtime):
     """整批共享 OCR 与气泡分割会话，按页并行重叠 CPU 后处理与模型推理。"""
     root = Path(args["output"])
     results = _run_pages(
         args["pages"],
-        lambda page: scan_page(page, root, channel),
+        lambda page: scan_page(page, root, runtime),
         max_workers=_INFERENCE_PAGE_WORKERS,
     )
+    # 扫描结束释放检测与气泡会话，避免与后续 prepare 阶段的 195 MB LaMa 共占显存。
+    runtime.finish_scan()
     (root / "scan.json").write_text(
         json.dumps([page for page, _ in results], ensure_ascii=False), encoding="utf-8"
     )
-    return {"pages": [diagnostics for _, diagnostics in results]}
+    return {
+        "pages": [diagnostics for _, diagnostics in results],
+    }
 
 
 def _box_mask(shape, boxes):
@@ -986,7 +962,7 @@ def _inpaint(
     origin,
     mask,
     target,
-    channel,
+    runtime,
     *,
     filled=None,
     context_mask=None,
@@ -997,7 +973,7 @@ def _inpaint(
         inference,
         mask,
         origin,
-        lambda tensor: forward(channel, "inpaint", tensor)[0],
+        lambda tensor: runtime.submit("inpaint", tensor).result(),
         context_mask=context_mask,
     )
     # 混合补丁只平滑合并后的外轮廓，避免填色与 LaMa 接缝处混回原笔画。
@@ -1080,7 +1056,7 @@ class _PageContext:
     layout_occupied: np.ndarray  # 排版保护文字核归属。
     writing: np.ndarray  # 已分配的排版区，气泡先于无框文字占位。
     bubbles: np.ndarray  # 所有气泡及重分格时保留的区域，禁止越界补擦。
-    channel: Channel  # 推理请求通道。
+    runtime: "VisionRuntime"  # 本地 ONNX 推理运行时。
 
 
 def _group_window(candidates, shape):
@@ -1138,7 +1114,7 @@ def _plan_group(ctx, candidates, available):
         return repair.text_mask(
             ctx.inference[window],
             boxes,
-            lambda tensor: forward(ctx.channel, "text_mask", tensor)[0],
+            lambda tensor: ctx.runtime.submit("text_mask", tensor).result(),
             bubbles=bubbles if overflow_only else None,
         )
 
@@ -1313,7 +1289,7 @@ def _repair_page(ctx, plans):
                     plan.origin,
                     plan.lama,
                     plan.target,
-                    ctx.channel,
+                    ctx.runtime,
                     filled=plan.filled,
                     context_mask=context,
                     matte_bg=ctx.matte_bg,
@@ -1351,7 +1327,7 @@ def _group_area(root, page, group):
     return area
 
 
-def inspect_bubble_group(args, _channel):
+def inspect_bubble_group(args, _runtime):
     """只标注指定气泡组，保留整页原图作为参照。"""
     root = Path(args["root"])
     pages = json.loads((root / "scan.json").read_text(encoding="utf-8"))
@@ -1524,7 +1500,7 @@ def _build_text_ownership(shape, candidates):
     return occupied, owners, layout_owners
 
 
-def _prepare_page(page, selected, *, root, output, args, target, previous, channel):
+def _prepare_page(page, selected, *, root, output, args, target, previous, runtime):
     """单页准备封包条目、消字补丁与排版掩码；页内保持先气泡后无框占位顺序。"""
     page_id = page["pageId"]
     repairing = target is not None and target["pageId"] == page_id
@@ -1590,7 +1566,7 @@ def _prepare_page(page, selected, *, root, output, args, target, previous, chann
         layout_occupied=layout_occupied,
         writing=writing,
         bubbles=bubbles,
-        channel=channel,
+        runtime=runtime,
     )
     plans = []
     for order, group_id, group in grouped:
@@ -1644,7 +1620,7 @@ def _prepare_page(page, selected, *, root, output, args, target, previous, chann
     return page_records
 
 
-def prepare(args, channel):
+def prepare(args, runtime):
     """从扫描结果准备封包条目、消字补丁与排版掩码，页间并行重叠 CPU 处理与修复推理。"""
     root, output = Path(args["root"]), Path(args["output"])
     pages = json.loads((root / "scan.json").read_text(encoding="utf-8"))
@@ -1670,12 +1646,15 @@ def prepare(args, channel):
             args=args,
             target=target,
             previous=previous,
-            channel=channel,
+            runtime=runtime,
         ),
         max_workers=_INFERENCE_PAGE_WORKERS,
     )
     records = [record for entries in page_records for record in entries]
-    return {"pages": pages, "records": records}
+    return {
+        "pages": pages,
+        "records": records,
+    }
 
 
 PARTITION_RULES = {
@@ -2031,7 +2010,7 @@ def _run_pages(pages, task, *, max_workers=8):
         return list(pool.map(task, pages))
 
 
-def text_layout(args, _channel):
+def text_layout(args, _runtime):
     """批内并行准备各页距离场与绘字材料，供宿主按批消费。"""
     root = Path(args["root"])
     maximum_bytes = args["maximumBytes"]
@@ -2198,7 +2177,7 @@ def _crop_mask_context(original, mask):
 
 
 def _erase_region_mask(
-    original, inference, erase_mask, erase_mode, channel, *, matte_bg
+    original, inference, erase_mask, erase_mode, runtime, *, matte_bg
 ):
     """在原图上按整块消字掩码生成无接缝补丁，自动分流纯色填充、透明清零、轮廓填补与 LaMa。"""
     if erase_mode not in ("auto", "contour"):
@@ -2224,7 +2203,7 @@ def _erase_region_mask(
             origin,
             effective_mask,
             target,
-            channel,
+            runtime,
             matte_bg=matte_bg,
         )
     else:
@@ -2295,7 +2274,7 @@ def _insert_page_record(records, page_order, page_id, record):
     records.insert(insert_at, record)
 
 
-def inspect_page(args, _channel):
+def inspect_page(args, _runtime):
     """输出带 0~1000 归一化刻度网格与区域掩码轮廓的整页定位参考图。"""
     root = Path(args["root"])
     book = json.loads((root / "image.json").read_text(encoding="utf-8"))
@@ -2391,7 +2370,7 @@ def inspect_page(args, _channel):
     }
 
 
-def edit_regions(args, channel):
+def edit_regions(args, runtime):
     """在暂存包目录中原地执行多边形掩码增删替换、按需补消字与漏检区域新建。"""
     root = Path(args["root"])
     edits = args["edits"]
@@ -2448,7 +2427,7 @@ def edit_regions(args, channel):
                 )
                 erase_mode = spec.get("erase", "auto")
                 crop_orig, repaired, eff_mask, origin = _erase_region_mask(
-                    original, inference, mask, erase_mode, channel, matte_bg=matte_bg
+                    original, inference, mask, erase_mode, runtime, matte_bg=matte_bg
                 )
                 patch = _save_patch(
                     root,
@@ -2560,7 +2539,7 @@ def edit_regions(args, channel):
                         inference,
                         erase_mask,
                         erase_mode or "auto",
-                        channel,
+                        runtime,
                         matte_bg=matte_bg,
                     )
                     item["patch"] = _save_patch(
@@ -2581,7 +2560,10 @@ def edit_regions(args, channel):
     (root / "items.json").write_text(
         json.dumps(records, ensure_ascii=False), encoding="utf-8"
     )
-    return {"created": created_ids, "updated": updated_ids}
+    return {
+        "created": created_ids,
+        "updated": updated_ids,
+    }
 
 
 # 绘制顺序、BGR 颜色、线宽与字号。失败标记最后画，避免被保留原图的细框盖住。
@@ -2727,7 +2709,7 @@ def _preload_sheets(pages):
     return sheets
 
 
-def text_output(args, _channel):
+def text_output(args, _runtime):
     """批内页面级并行合成并复用预解码只读图集缓存。"""
     root = Path(args["root"])
     pages = args["pages"]
@@ -2745,28 +2727,45 @@ COMMANDS = {
     "text_output": text_output,
 }
 
-if __name__ == "__main__":
-    channel = Channel()
-    reader = threading.Thread(target=channel.listen)
-    reader.start()
+
+def send(**message):
+    """标准输出每行一个事件。命令结果在所有推理任务结束后发送。"""
+    print(
+        json.dumps(message, ensure_ascii=False, allow_nan=False),
+        file=control,
+        flush=True,
+    )
+
+
+def main():
+    """同一进程逐条处理命令，只有推理命令需要导入 ORT。"""
+    runtime = None
     try:
-        while (item := channel.next_command()) is not None:
-            header, payload = item
-            try:
-                args = json.loads(payload)
-                result = COMMANDS[header["command"]](args, channel)
-                channel.write(
-                    {"result": True},
-                    json.dumps(result, ensure_ascii=False).encode(),
-                )
-            except Exception as error:  # noqa: BLE001 单条命令异常回传后继续等待下条命令或 EOF。
-                traceback.print_exc(file=sys.stderr)
-                channel.write({"error": str(error)})
-        reader.join()
+        for line in sys.stdin:
+            job = json.loads(line)
+            if "runtime" in job and runtime is None:
+                from ort_runtime import VisionRuntime
+
+                runtime = VisionRuntime(**job["runtime"], send=send)
+            result = COMMANDS[job["command"]](job["args"], runtime)
+            if "runtime" in job and (summary := runtime.take_summary()):
+                result["runtime"] = summary
+            send(result=result)
+    finally:
+        if runtime is not None:
+            runtime.close()
+
+
+if __name__ == "__main__":
+    # Agility SDK 会直接向文件描述符 1 写诊断。保留原管道发 JSON，再把原生日志转到 stderr。
+    control = os.fdopen(os.dup(sys.stdout.fileno()), "w", encoding="utf-8")
+    os.dup2(sys.stderr.fileno(), sys.stdout.fileno())
+    try:
+        main()
     except Exception as error:
-        traceback.print_exc(file=sys.stderr)
+        traceback.print_exc()
         try:
-            channel.write({"error": str(error)})
-        except OSError:  # 管道已断开时无需二次报错。
+            send(error=str(error))
+        except OSError:  # 宿主已关闭管道时不再以 BrokenPipeError 覆盖原始异常。
             pass
         raise SystemExit(1) from error
