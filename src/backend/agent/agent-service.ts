@@ -87,7 +87,7 @@ import {
 } from "./agent-system-prompt";
 import { AgentToolError, is_agent_cancellation } from "./tool-definition";
 
-import type { AgentTokenSpeed } from "./agent-token-speed";
+import { AgentTokenSpeed } from "./agent-token-speed";
 import { AgentRuntimeLog, type AgentStopReason, type AgentLogStatus } from "./agent-runtime-log";
 
 const AGENT_TOKEN_SPEED_PUBLISH_INTERVAL_MS = 250;
@@ -189,6 +189,7 @@ export class AgentService {
   private readonly publish: AgentServiceOptions["publish"];
   private readonly unsubscribe_skills: () => void;
   private readonly decisions: AgentDecisionCoordinator;
+  private readonly token_speed = new AgentTokenSpeed();
   private token_speed_snapshot: AgentTokenSpeedSnapshot = null;
   private token_speed_updated_at: number | null = null;
   private run_output: AgentRunOutputSnapshot = null; // 冻结值，仅属运行态；不入库避免持续增长日志放大整条持久化与序列化开销。
@@ -227,10 +228,7 @@ export class AgentService {
   }
 
   /** 连接工程生命周期、技能变更与决定协调器，会话事实统一提交后发布。 */
-  private constructor(
-    private readonly options: AgentServiceOptions,
-    private readonly token_speed: AgentTokenSpeed,
-  ) {
+  private constructor(private readonly options: AgentServiceOptions) {
     this.store = options.database.open_agent_store(options.projectPath);
     this.resources = options.resources;
     this.auth = options.auth;
@@ -459,8 +457,7 @@ export class AgentService {
 
   /** 先恢复唯一登记和历史，再由工程注册表公布打开周期。 */
   public static async open(options: AgentServiceOptions): Promise<AgentService> {
-    const { AgentTokenSpeed } = await import("./agent-token-speed");
-    const service = new AgentService(options, new AgentTokenSpeed());
+    const service = new AgentService(options);
     try {
       const saved = await service.store.read();
       if (saved === null) service.begin_empty_chat();
@@ -1494,9 +1491,9 @@ export class AgentService {
       event.type === "toolcall_delta"
     ) {
       const content = event.partial.content[event.contentIndex];
-      if (event.delta !== "" && !(content?.type === "thinking" && content.redacted))
-        this.token_speed.record(event.delta, event.contentIndex, performance.now());
       const now = performance.now();
+      if (!(content?.type === "thinking" && content.redacted))
+        this.token_speed.record(event.delta, now);
       if (
         this.token_speed_updated_at === null ||
         now - this.token_speed_updated_at >= AGENT_TOKEN_SPEED_PUBLISH_INTERVAL_MS

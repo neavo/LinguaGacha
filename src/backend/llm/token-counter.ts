@@ -1,13 +1,12 @@
-import { countTokens, setMergeCacheSize } from "gpt-tokenizer/encoding/o200k_base";
+const ASCII_CHAR_MAX_CODE = 0x7f;
+const ASCII_TOKEN_WEIGHT = 0.25;
+const NON_ASCII_TOKEN_WEIGHT = 0.75;
 
-const TOKEN_MERGE_CACHE_CAPACITY = 8192;
-setMergeCacheSize(TOKEN_MERGE_CACHE_CAPACITY);
-
-const TEXT_TOKEN_OPTIONS = {
-  disallowedSpecial: new Set<string>(),
-};
-
-/** 使用 `o200k_base` 估算正文，特殊标记按普通文本编码。 */
-export function count_text_tokens(text: string): number {
-  return countTokens(text, TEXT_TOKEN_OPTIONS);
+/** 按 UTF-16 码元估算，代理对拆到两个分片时累计值不变。仅用于测速与切块。 */
+export function estimate_text_tokens(text: string): number {
+  let ascii = 0;
+  for (let i = 0; i < text.length; i++) {
+    if (text.charCodeAt(i) <= ASCII_CHAR_MAX_CODE) ascii++;
+  }
+  return ascii * ASCII_TOKEN_WEIGHT + (text.length - ascii) * NON_ASCII_TOKEN_WEIGHT;
 }

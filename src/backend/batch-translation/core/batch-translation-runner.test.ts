@@ -31,7 +31,6 @@ import { ProjectWriteStore } from "../../project/project-write-store";
 import { ProjectOperationGate } from "../../runtime-operation-gate";
 import type { ComputeWorkerClient } from "../../worker/compute-worker-client";
 import { BatchTranslationProjectStore } from "../batch-translation-project-store";
-import { TranslationPlanner } from "../planning/translation-planner";
 import type { WorkUnitExecutionResult, WorkUnitExecutor } from "../protocol/work-unit";
 import { TranslationWorkerPool } from "../work-unit/translation-worker-pool";
 import {
@@ -105,12 +104,6 @@ function run_context(
       "model-1",
     ),
   };
-}
-
-function planner(tokens = 1) {
-  return new TranslationPlanner({
-    planningWorkerPool: { count_items: async (texts) => texts.map(() => tokens) },
-  });
 }
 
 function task_store(overrides: Partial<BatchTranslationRunnerOptions["taskStore"]> = {}) {
@@ -193,7 +186,6 @@ describe("BatchTranslationRunner", () => {
         }),
         taskRuntime: runtime,
         executorClient: unused_executor,
-        taskPlanner: planner(),
       });
       const handle = runtime.begin_standalone("translate");
       await runtime.execute(handle, () =>
@@ -262,7 +254,6 @@ describe("BatchTranslationRunner", () => {
         builtinRoot: shared_template_root,
         taskRuntime: runtime,
         executorClient: pool,
-        taskPlanner: planner(),
         taskStore: task_store({
           get_translation_items: () => items,
           commit_translation_batch: async (updated) => {
@@ -330,7 +321,6 @@ describe("BatchTranslationRunner", () => {
         taskRuntime: db.runtime,
         llmClient: unused_llm,
         executorClient: { execute_unit },
-        taskPlanner: planner(),
       });
       const h = db.runtime.begin_standalone("retranslate");
       await db.runtime.execute(h, () =>
@@ -376,7 +366,6 @@ describe("BatchTranslationRunner", () => {
               0,
             ),
         },
-        taskPlanner: planner(),
       });
       const h = runtime.begin_standalone();
       await runtime.execute(h, () =>
@@ -409,7 +398,6 @@ describe("BatchTranslationRunner", () => {
       taskStore: task_store({ get_translation_items: () => [item(1)] }),
       llmClient: unused_llm,
       executorClient: { execute_unit: exec },
-      taskPlanner: planner(),
     });
     const h = runtime.begin_standalone();
     await runtime.execute(h, () =>
@@ -454,7 +442,6 @@ describe("BatchTranslationRunner", () => {
           taskStore: db.store,
           taskRuntime: db.runtime,
           executorClient: pool,
-          taskPlanner: planner(),
           llmClient: {
             request: async () => {
               const first = ++attempts === 1;
@@ -547,7 +534,6 @@ describe("BatchTranslationRunner", () => {
           builtinRoot: shared_template_root,
           taskRuntime: runtime,
           executorClient: pool,
-          taskPlanner: planner(),
           taskStore: task_store({
             get_translation_items: () => items,
             commit_translation_batch: async (rows) => {
@@ -648,7 +634,6 @@ describe("BatchTranslationRunner", () => {
         builtinRoot: shared_template_root,
         taskRuntime: runtime,
         executorClient: pool,
-        taskPlanner: planner(),
         llmClient: new LLMClient({
           providers,
           userAgent: "LinguaGacha/test",
@@ -706,7 +691,6 @@ describe("BatchTranslationRunner", () => {
         builtinRoot: shared_template_root,
         taskRuntime: runtime,
         executorClient: pool,
-        taskPlanner: planner(16),
         taskStore: task_store({
           get_translation_items: () => [item(1, "demo.txt", "甲\n续行"), item(2, "demo.txt", "乙")],
           commit_translation_batch: async (rows) => {

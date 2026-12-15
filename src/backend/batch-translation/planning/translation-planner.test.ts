@@ -1,116 +1,67 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import type { MutableJsonRecord } from "../../../domain/json";
-import { TranslationPlanner } from "./translation-planner";
+import { build_translation_plan } from "./translation-planner";
 
-function planner(
-  count_items: (items: readonly string[], signal: AbortSignal) => Promise<number[]> = async (
-    items,
-  ) => items.map(() => 1),
-): TranslationPlanner {
-  return new TranslationPlanner({ planningWorkerPool: { count_items } });
-}
-
+/** 默认使用同一文件的待翻条目，仅覆盖场景需要的字段。 */
 function item(overrides: Partial<MutableJsonRecord>): MutableJsonRecord {
   return { id: 1, src: "", file_path: "chapter.txt", status: "NONE", ...overrides };
 }
 
-describe("TranslationPlanner", () => {
-  it("同文复用计数缓存、按短引用投影计数，源文变更后重算容量", async () => {
-    const count_items = vi.fn(async (texts: readonly string[]) => texts.map(() => 1));
-    const p = planner(count_items);
+describe("build_translation_plan", () => {
+  it("资源按短引用计容，空行不占行数，增加有效行后拆块", async () => {
     const signal = new AbortController().signal;
-    const dup = [
-      item({ id: 1, src: "查看 data:image/png;base64,AAAA" }),
-      item({ id: 2, src: "查看 data:image/png;base64,AAAA" }),
-    ];
-    const first = await p.build_translation_plan(
-      dup,
-      {},
-      { threshold: { input_token_limit: 20 } },
-      signal,
-    );
-    const second = await p.build_translation_plan(
-      dup,
-      {},
-      { threshold: { input_token_limit: 20 } },
-      signal,
-    );
-    expect(first[0]?.items.map((i) => i.id)).toEqual([1, 2]);
-    expect(second[0]?.items.map((i) => i.id)).toEqual([1, 2]);
-    expect(count_items).toHaveBeenCalledTimes(1);
-    expect(count_items.mock.calls[0]?.[0]).toEqual(["查看 lg-uri/0"]);
-
-    // 行数忽略空行，修改源文后切块重算
-    const lines = [
-      item({ id: 1, src: "第一行\n \n第二行" }),
-      item({ id: 2, src: "三\n四\n五\n六\n七\n八" }),
-    ];
-    const model = { threshold: { input_token_limit: 16 } };
-    expect(
-      (await p.build_translation_plan(lines, {}, model, signal)).map((c) =>
-        c.items.map((i) => i.id),
-      ),
-    ).toEqual([[1, 2]]);
-    expect(
-      (
-        await p.build_translation_plan(
-          [{ ...lines[0], src: "第一行\n第二行\n新增行" }, lines[1]!],
-          {},
-          model,
-          signal,
-        )
-      ).map((c) => c.items.map((i) => i.id)),
-    ).toEqual([[1], [2]]);
+    const ids = new Set([1, 2]);
+    const model = { threshold: { input_token_limit: 32 } };
+    const first = item({ src: "查看 data:image/png;base64," + "A".repeat(200) });
+    const second = { ...item({ id: 2 }), src: "一\n二\n三\n \n四\n五\n六\n七" };
+    expect(await build_translation_plan([first, second], {}, model, signal, ids)).toHaveLength(1);
+    second.src += "\n八";
+    expect(await build_translation_plan([first, second], {}, model, signal, ids)).toHaveLength(2);
   });
 
-  it("按容量与文件边界切块、input_token_limit=0 按单条切块，Sakura 省略前后文且按姓名分批", async () => {
-    const signal = new AbortController().signal;
-    const sakura_plan = await planner(async (texts) => texts.map(() => 9)).build_translation_plan(
+  it("专用模型按容量与文件切块，不附带前后文", async () => {
+    const contexts = await build_translation_plan(
       [
-        item({ id: 1, src: "第一句。", file_path: "chapter.txt" }),
-        item({ id: 2, src: "第二句。", file_path: "chapter.txt" }),
-        item({ id: 3, src: "第三句。", file_path: "chapter.txt" }),
+        item({ src: "第一句。" }),
+        item({ id: 2, src: "第二句。" }),
+        item({ id: 3, src: "第三句。" }),
         item({ id: 4, src: "第四句。", file_path: "next.txt" }),
       ],
       { preceding_lines_threshold: 2, following_lines_threshold: 2 },
-      { provider: "sakura", protocol: "openai-responses", threshold: { input_token_limit: 20 } },
-      signal,
+      { provider: "sakura", protocol: "openai-responses", threshold: { input_token_limit: 6 } },
+      new AbortController().signal,
+      new Set([1, 2, 3, 4]),
     );
-    expect(sakura_plan.map((c) => c.items.map((i) => i.id))).toEqual([[1, 2], [3], [4]]);
-    expect(sakura_plan.every((c) => c.precedings.length === 0 && c.followings.length === 0)).toBe(
-      true,
-    );
+    expect(contexts.map((c) => c.items.map((i) => i.id))).toEqual([[1, 2], [3], [4]]);
+    expect(contexts.every((c) => !c.precedings.length && !c.followings.length)).toBe(true);
+  });
 
-    const count_names = vi.fn(async (texts: readonly string[]) => texts.map(() => 12));
-    const names = await planner(count_names).build_translation_plan(
-      [item({ id: 1, src: "", name_src: "虎鉄" }), item({ id: 2, src: "", name_src: "美咲" })],
-      {},
-      { provider: "sakura", protocol: "openai-completions", threshold: { input_token_limit: 16 } },
-      signal,
-    );
-    expect(names.map((c) => c.items.map((i) => i.id))).toEqual([[1], [2]]);
-    expect(count_names.mock.calls[0]?.[0]).toEqual([
-      expect.stringContaining("虎鉄"),
-      expect.stringContaining("美咲"),
-    ]);
-
-    const single = await planner(async (texts) => texts.map(() => 2)).build_translation_plan(
-      [1, 2, 3].map((id) => item({ id, src: `短句${id}` })),
-      {},
-      { threshold: { input_token_limit: 0 } },
-      signal,
-    );
-    expect(single.map((c) => c.items.map((i) => i.id))).toEqual([[1], [2], [3]]);
+  it("空正文仍按姓名计容，零上限时连空条目也逐条发送", async () => {
+    const signal = new AbortController().signal;
+    const ids = new Set([1, 2]);
+    const names = [item({ name_src: "虎鉄" }), item({ id: 2, name_src: "美咲" })];
+    expect(
+      await build_translation_plan(names, {}, { threshold: { input_token_limit: 2 } }, signal, ids),
+    ).toHaveLength(2);
+    expect(
+      await build_translation_plan(
+        [item({}), item({ id: 2 })],
+        {},
+        { threshold: { input_token_limit: 0 } },
+        signal,
+        ids,
+      ),
+    ).toHaveLength(2);
   });
 
   it("不连续目标按真实首尾选取前后文，多行条目计为一条，阈值为 0 时清空前后文", async () => {
     const items = Array.from({ length: 9 }, (_, i) =>
       item({ id: i + 1, src: `${i + 1}。\n末行。` }),
     );
-    const contexts = await planner(async (texts) => texts.map(() => 6)).build_translation_plan(
+    const contexts = await build_translation_plan(
       items,
       { preceding_lines_threshold: 2, following_lines_threshold: 2 },
-      { threshold: { input_token_limit: 16 } },
+      { threshold: { input_token_limit: 8 } },
       new AbortController().signal,
       new Set([3, 5, 8]),
     );
@@ -125,7 +76,7 @@ describe("TranslationPlanner", () => {
       { items: [8], precedings: [6, 7], followings: [9] },
     ]);
 
-    const disabled = await planner().build_translation_plan(
+    const disabled = await build_translation_plan(
       items,
       {},
       {},
@@ -154,7 +105,7 @@ describe("TranslationPlanner", () => {
           item({ id: 4, src: "远文。" }),
         ];
         if (direction === "precedings") items.reverse();
-        const contexts = await planner().build_translation_plan(
+        const contexts = await build_translation_plan(
           items,
           { preceding_lines_threshold: 2, following_lines_threshold: 2 },
           {},
@@ -168,23 +119,12 @@ describe("TranslationPlanner", () => {
     },
   );
 
-  it("长上下文扫描响应取消", async () => {
+  it("仅选中首条且不取后文时，扫描其余条目仍可取消", async () => {
     const controller = new AbortController();
-    const items = Array.from({ length: 3000 }, (_, i) =>
-      item({ id: i + 1, src: "文。", status: i === 0 ? "NONE" : "PROCESSED" }),
-    );
-    const p = planner(async (texts) => {
-      setImmediate(() => controller.abort(new Error("cancel context")));
-      return texts.map(() => 1);
-    });
+    const items = Array.from({ length: 3000 }, (_, i) => item({ id: i + 1 }));
+    setImmediate(() => controller.abort(new Error("stop")));
     await expect(
-      p.build_translation_plan(
-        items,
-        { preceding_lines_threshold: 9999, following_lines_threshold: 9999 },
-        {},
-        controller.signal,
-        new Set([1]),
-      ),
-    ).rejects.toThrow("cancel context");
+      build_translation_plan(items, {}, {}, controller.signal, new Set([1])),
+    ).rejects.toThrow("stop");
   });
 });

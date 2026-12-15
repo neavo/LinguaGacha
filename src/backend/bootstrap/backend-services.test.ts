@@ -1,22 +1,7 @@
 import path from "node:path";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
-const { work_unit_dispose_mock, planning_dispose_mock } = vi.hoisted(() => ({
-  work_unit_dispose_mock: vi.fn(async () => undefined),
-  planning_dispose_mock: vi.fn(async () => undefined),
-}));
-
-vi.mock("../batch-translation/work-unit/translation-worker-pool", () => ({
-  TranslationWorkerPool: class {
-    public dispose = work_unit_dispose_mock;
-  },
-}));
-vi.mock("../batch-translation/planning/planning-worker-pool", () => ({
-  PlanningWorkerPool: class {
-    public dispose = planning_dispose_mock;
-  },
-}));
-
+import { TranslationWorkerPool } from "../batch-translation/work-unit/translation-worker-pool";
 import { ComputeWorkerClient } from "../worker/compute-worker-client";
 import { BackendServices, type BackendServicesOptions } from "./backend-services";
 
@@ -50,12 +35,8 @@ function create_options(): BackendServicesOptions {
 }
 
 describe("BackendServices", () => {
-  beforeEach(() => {
-    work_unit_dispose_mock.mockClear();
-    planning_dispose_mock.mockClear();
-  });
-
   it("后台目录检查幂等，工程列表不克隆对话快照，关闭释放共享执行池", async () => {
+    const work_unit_dispose = vi.spyOn(TranslationWorkerPool.prototype, "dispose");
     const compute_dispose = vi.spyOn(ComputeWorkerClient.prototype, "dispose");
     const services = new BackendServices(create_options());
     const check = vi.spyOn(services.modelCatalog, "check").mockResolvedValue();
@@ -81,16 +62,15 @@ describe("BackendServices", () => {
 
     services.projects.remove(project);
     await services.dispose();
-    expect(work_unit_dispose_mock).toHaveBeenCalledTimes(1);
-    expect(planning_dispose_mock).toHaveBeenCalledTimes(1);
+    expect(work_unit_dispose).toHaveBeenCalledTimes(1);
     expect(compute_dispose).toHaveBeenCalledTimes(1);
   });
 
   it("一个执行池快速失败时仍等待其余执行池释放完毕再汇总异常", async () => {
     const failure = new Error("work unit dispose failed");
-    work_unit_dispose_mock.mockRejectedValueOnce(failure);
-    const gate = Promise.withResolvers<undefined>();
-    planning_dispose_mock.mockImplementationOnce(() => gate.promise);
+    vi.spyOn(TranslationWorkerPool.prototype, "dispose").mockRejectedValueOnce(failure);
+    const gate = Promise.withResolvers<void>();
+    vi.spyOn(ComputeWorkerClient.prototype, "dispose").mockImplementationOnce(() => gate.promise);
 
     const services = new BackendServices(create_options());
     let settled = false;
@@ -102,7 +82,7 @@ describe("BackendServices", () => {
       await new Promise<void>((resolve) => setImmediate(resolve));
       expect(settled).toBe(false);
     } finally {
-      gate.resolve(undefined);
+      gate.resolve();
     }
     const result = await disposing;
     expect(result.error).toBeInstanceOf(AggregateError);

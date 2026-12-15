@@ -89,7 +89,6 @@ describe("ComputeWorkerClient", () => {
         kind: "worker_threads",
         gamePrepareWorkerEntryUrl: new URL("file:///game.js"),
         computeWorkerEntryUrl: new URL("file:///compute.js"),
-        planningWorkerEntryUrl: new URL("file:///planning.js"),
         workUnitWorkerEntryUrl: new URL("file:///work-unit.js"),
       },
     });

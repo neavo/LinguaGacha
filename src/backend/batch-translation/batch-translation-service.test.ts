@@ -22,8 +22,6 @@ import { ProjectOperationGate } from "../runtime-operation-gate";
 import { BatchTranslationProjectStore } from "./batch-translation-project-store";
 import { BatchTranslationService } from "./batch-translation-service";
 import { BatchTranslationRunner } from "./core/batch-translation-runner";
-import { PlanningWorkerPool } from "./planning/planning-worker-pool";
-import { TranslationPlanner } from "./planning/translation-planner";
 import type { WorkUnitExecutor } from "./protocol/work-unit";
 
 const PROJECT_PATH = "E:/Project/test.lg";
@@ -79,7 +77,6 @@ async function create_db_service(
     workerClient: { run: async () => ({}) } as never,
   });
   const writes = new ProjectWriteStore(database, vi.fn(), () => null);
-  const planning = new PlanningWorkerPool({ execution: { kind: "in_process" } });
   const execute_unit = vi.fn<WorkUnitExecutor["execute_unit"]>(async (unit) => ({
     unit_id: unit.unit_id,
     kind: "translation",
@@ -96,7 +93,6 @@ async function create_db_service(
     builtinRoot: path.join(process.cwd(), "builtin"),
     taskStore: new BatchTranslationProjectStore(project_path, cache, writes),
     taskRuntime: runtime,
-    taskPlanner: new TranslationPlanner({ planningWorkerPool: planning }),
     executorClient: { execute_unit },
     llmClient: {
       request: async () => {
@@ -136,7 +132,6 @@ async function create_db_service(
     service,
     dispose: async () => {
       await runtime.dispose();
-      await planning.dispose();
       await database.close();
     },
   };
