@@ -65,6 +65,10 @@ describe("AgentWorkspaceSnapshotStore", () => {
 
   it("按分区刷新数据集，保留未变分区清单和提示词空值语义", async () => {
     const f = await create_fixture();
+    f.quality.glossary.enabled = true;
+    f.quality.text_preserve.mode = "custom";
+    f.quality.pre_replacement.enabled = true;
+    f.quality.post_replacement.enabled = false;
     f.items[0]!.extra_field = { nested: [1] };
     await run_ws(f);
     const active = f.active_path();
@@ -83,20 +87,35 @@ describe("AgentWorkspaceSnapshotStore", () => {
       );
     }
 
-    // 增量刷新 prompts 时保留未变分区（items 不重写、校对不重查）且 prompt null/"" 保留。
+    // 提示词变化会使共享指纹失效，清理相关清单，保留未变的条目和校对结果。
     const pending = path.join(active, AGENT_WORKSPACE_CHANGES.items.updates.path);
+    const pending_rules = path.join(active, AGENT_WORKSPACE_CHANGES.quality_rules.updates.path);
     fs.writeFileSync(pending, "pending");
+    fs.writeFileSync(pending_rules, "pending-rules");
     const warnings_calls = f.query_warnings.mock.calls.length;
-    for (const text of [null, ""] as const) {
+    for (const [text, enabled] of [
+      [null, false],
+      ["", true],
+    ] as const) {
       vi.spyOn(f.cache.prompts, "readBlock").mockReturnValueOnce({
-        translation: { text, enabled: true, revision: 2 },
+        translation: { text, enabled, revision: 2 },
       });
       f.revisions.prompts += 1;
       await run_ws(f);
       expect(fs.readFileSync(pending, "utf8")).toBe("pending");
+      expect(fs.existsSync(pending_rules)).toBe(false);
       expect(f.query_warnings).toHaveBeenCalledTimes(warnings_calls);
       expect(read_json(path.join(f.active_path(), AGENT_WORKSPACE_PATHS.prompts))).toMatchObject({
         translation: { text },
+      });
+      expect(
+        read_json(path.join(f.active_path(), AGENT_WORKSPACE_PATHS.projectMeta))["quality_rules"],
+      ).toMatchObject({
+        glossary: true,
+        text_preserve: "custom",
+        pre_replacement: true,
+        post_replacement: false,
+        translation_prompt: enabled,
       });
     }
     const [warning] = read_jsonl(path.join(active, AGENT_WORKSPACE_PATHS.warnings));

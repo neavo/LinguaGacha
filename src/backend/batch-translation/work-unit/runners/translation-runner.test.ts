@@ -124,7 +124,7 @@ describe("TranslationWorkUnitRunner", () => {
             JSON.stringify({
               id: 0,
               actor: "爱丽丝 lg-uri/2",
-              text: "<b>查看 lg-uri/3</b>\n<changed>",
+              text: "<b>查看 lg-uri/3</b>",
             }),
             JSON.stringify({ id: 1, actor: null, text: "图片 lg-uri/4" }),
           ].join("\n"),
@@ -360,9 +360,23 @@ describe("TranslationWorkUnitRunner", () => {
         },
         items: [
           { id: 1, src: "<skip>", name_src: "虎鉄", dst: "", name_dst: "旧", status: "NONE" },
-          { id: 2, src: "甲\r\n续行", name_src: "虎鉄", dst: "旧", name_dst: "旧", status: "NONE" },
+          {
+            id: 2,
+            src: "\n\n  甲  \r\n\r\n续行\n　",
+            name_src: "虎鉄",
+            dst: "旧",
+            name_dst: "旧",
+            status: "NONE",
+          },
           { id: 3, src: "乙", name_src: "虎鉄", dst: "旧", name_dst: "旧", status: "NONE" },
-          { id: 4, src: "丙", name_src: "美咲", dst: "旧", name_dst: "旧", status: "NONE" },
+          {
+            id: 4,
+            src: "\n丙\n<skip>",
+            name_src: "美咲",
+            dst: "旧",
+            name_dst: "旧",
+            status: "NONE",
+          },
         ],
       }),
       new AbortController().signal,
@@ -371,7 +385,7 @@ describe("TranslationWorkUnitRunner", () => {
     expect(reqs[0]?.messages[0]?.content).toMatch(/\n准备甲\n续行\n乙\n丙$/u);
     expect(res.output.items).toMatchObject([
       { id: 1, dst: "<skip>", name_dst: "虎铁", status: "PROCESSED" },
-      { id: 2, dst: "准备甲译\n续行", name_dst: "虎铁", status: "PROCESSED" },
+      { id: 2, dst: "\n\n  准备甲译  \n\n续行\n　", name_dst: "虎铁", status: "PROCESSED" },
       { id: 3, dst: "旧", name_dst: "旧", status: "NONE" },
       { id: 4, dst: "旧", name_dst: "旧", status: "NONE" },
     ]);

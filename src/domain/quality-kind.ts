@@ -35,7 +35,7 @@ export const QUALITY_RULE_MODEL = {
     revision_meta_key: "quality_rule_revision.pre_replacement",
     default_preset_setting_key: "pre_translation_replacement_default_preset",
     preset_extension: ".json",
-    default_enabled: false,
+    default_enabled: true,
     default_mode: "off",
   },
   post_replacement: {
@@ -46,7 +46,7 @@ export const QUALITY_RULE_MODEL = {
     revision_meta_key: "quality_rule_revision.post_replacement",
     default_preset_setting_key: "post_translation_replacement_default_preset",
     preset_extension: ".json",
-    default_enabled: false,
+    default_enabled: true,
     default_mode: "off",
   },
 } as const;

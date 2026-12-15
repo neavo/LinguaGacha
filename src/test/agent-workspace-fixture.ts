@@ -42,6 +42,7 @@ export function agent_batch(
     items: [],
     knowledge: [],
     prompts: [],
+    quality_rules: [],
     ...args,
     quality: Object.fromEntries<AgentWorkspaceQualityIntents>(
       QUALITY_RULE_KINDS.map((kind) => [

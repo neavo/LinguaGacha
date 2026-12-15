@@ -5,10 +5,12 @@ import {
   AGENT_WORKSPACE_ITEM_UPDATE_SCHEMA,
   AGENT_WORKSPACE_KNOWLEDGE_UPDATE_SCHEMA,
   AGENT_WORKSPACE_PROMPT_UPDATE_SCHEMA,
+  AGENT_WORKSPACE_QUALITY_RULES_UPDATE_SCHEMA,
   AGENT_WORKSPACE_QUALITY_SCHEMAS,
 } from "./schema";
 import type { AgentWorkspaceRejectedChange } from "../../project/agent-workspace-write";
 import { QUALITY_RULE_KINDS, type QualityRuleKind } from "../../../domain/quality";
+import type { ProjectDataSection } from "../../../shared/project-event";
 import { PROJECT_KNOWLEDGE_DOCUMENT } from "../../../shared/project-knowledge";
 
 /** 工作区快照与模型契约共同使用的固定路径。 */
@@ -78,15 +80,26 @@ export const AGENT_WORKSPACE_CHANGES = {
   files: change_files("files", AGENT_WORKSPACE_FILE_SCHEMAS),
   items: change_files("items", { updates: AGENT_WORKSPACE_ITEM_UPDATE_SCHEMA }),
   prompts: change_files("prompts", { updates: AGENT_WORKSPACE_PROMPT_UPDATE_SCHEMA }),
+  quality_rules: change_files("quality_rules", {
+    updates: AGENT_WORKSPACE_QUALITY_RULES_UPDATE_SCHEMA,
+  }),
   ...(Object.fromEntries(QUALITY_RULE_KINDS.map((kind) => [kind, quality_files(kind)])) as Record<
     QualityRuleKind,
     ReturnType<typeof quality_files>
   >),
 };
 
+/** 将工作区变更域映射到真实工程修订分区；`quality_rules` 跨越质量与提示词两类开关。 */
+export function agent_workspace_scope_sections(scope: Scope): readonly ProjectDataSection[] {
+  return scope === "quality_rules" ? ["quality", "prompts"] : [scope];
+}
+
 /** 同一目录内的操作共享修订，质量规则按种类分目录但共用质量分区。 */
 export const AGENT_WORKSPACE_CHANGE_DIRECTORIES = Object.values(AGENT_WORKSPACE_CHANGES).map(
-  ({ updates }) => ({ scope: updates.scope, relative: path.posix.dirname(updates.path) }),
+  ({ updates }) => ({
+    sections: agent_workspace_scope_sections(updates.scope),
+    relative: path.posix.dirname(updates.path),
+  }),
 );
 
 /** 完整清空快照时删除的顶层路径，保留独立生命周期的 sources、work 与 uploads。 */
@@ -101,6 +114,6 @@ export const AGENT_WORKSPACE_SNAPSHOT_TARGETS = Object.freeze([
 
 /** 条目写入还会推进校对修订，校对本身没有变更清单。 */
 export const AGENT_WORKSPACE_APPLY_REVISION_SECTIONS = [
-  ...new Set(AGENT_WORKSPACE_CHANGE_DIRECTORIES.map(({ scope }) => scope)),
+  ...new Set(AGENT_WORKSPACE_CHANGE_DIRECTORIES.flatMap(({ sections }) => sections)),
   "proofreading",
 ] as const;

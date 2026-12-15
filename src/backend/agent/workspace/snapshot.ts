@@ -33,7 +33,10 @@ import {
   project_agent_workspace_item,
   project_agent_workspace_prompt,
   project_agent_workspace_quality_entry,
+  project_agent_workspace_quality_rules,
+  type AgentWorkspaceQualityRulesState,
 } from "../../project/agent-workspace-write";
+import type { QualityRuleBlock } from "../../../shared/quality/quality-rule-state";
 import type { ProjectKnowledgeService } from "../../project/project-knowledge-service";
 import type { ProofreadingQueryService } from "../../proofreading/proofreading-query-service";
 import {
@@ -67,6 +70,20 @@ export function project_workspace_prompts(
 ): Record<PromptKind, string | null> {
   return {
     [TRANSLATION_PROMPT.store_key]: block[TRANSLATION_PROMPT.store_key].text,
+  };
+}
+
+/** 从工程缓存切片投影质量规则与翻译提示词的生效状态，供快照与预演共用。 */
+export function project_workspace_quality_rules_state(
+  quality: QualityRuleBlock,
+  prompts: ProjectPrompts,
+): AgentWorkspaceQualityRulesState {
+  return {
+    glossary: quality.glossary.enabled,
+    text_preserve: quality.text_preserve.mode,
+    pre_replacement: quality.pre_replacement.enabled,
+    post_replacement: quality.post_replacement.enabled,
+    translation_prompt: prompts[TRANSLATION_PROMPT.store_key].enabled,
   };
 }
 
@@ -162,9 +179,18 @@ export class AgentWorkspaceSnapshotStore {
       );
     }
     const quality = changed("quality") ? this.options.cache.quality.readBlock() : null;
-    const prompts = changed("prompts")
-      ? project_workspace_prompts(this.options.cache.prompts.readBlock())
-      : null;
+    const prompts_block = changed("prompts") ? this.options.cache.prompts.readBlock() : null;
+    const prompts = prompts_block ? project_workspace_prompts(prompts_block) : null;
+    // 两个分区共用一个指纹，任一变化都要用同一时刻的状态重新计算。
+    const quality_rules =
+      !current || quality || prompts_block
+        ? project_agent_workspace_quality_rules(
+            project_workspace_quality_rules_state(
+              quality ?? this.options.cache.quality.readBlock(),
+              prompts_block ?? this.options.cache.prompts.readBlock(),
+            ),
+          )
+        : current.meta.quality_rules;
     const [warning_result, knowledge] = await Promise.all([
       refresh_warnings
         ? this.options.proofreading.query_warnings({
@@ -196,6 +222,7 @@ export class AgentWorkspaceSnapshotStore {
       knowledge: knowledge ? { fp: knowledge.fp } : previous!.knowledge,
       source_language,
       target_language,
+      quality_rules,
       files,
       counts: {
         ...(Object.fromEntries(
@@ -260,8 +287,8 @@ export class AgentWorkspaceSnapshotStore {
         );
     }
     if (!reset_changes) {
-      for (const { scope, relative } of AGENT_WORKSPACE_CHANGE_DIRECTORIES) {
-        if (scope === "items" ? refresh_items : changed(scope))
+      for (const { sections, relative } of AGENT_WORKSPACE_CHANGE_DIRECTORIES) {
+        if (sections.some((section) => (section === "items" ? refresh_items : changed(section))))
           tasks.push(
             native_fs.remove_async(target(relative), {
               recursive: true,

@@ -9,6 +9,7 @@ import { ProjectDatabase, ProjectDatabaseAccess } from "../database/database-ope
 import {
   project_agent_workspace_item,
   project_agent_workspace_prompt,
+  project_agent_workspace_quality_rules,
 } from "./agent-workspace-write";
 import type {
   ProjectCommittedChange,
@@ -627,5 +628,63 @@ describe("ProjectWriteStore", () => {
     expect(partial.previousRevisions.prompts).toBeLessThan(partial.sectionRevisions.prompts!);
     expect((await database.get_all_items(project_path))[0]?.dst).toBe("外部译文");
     expect(await database.get_rule_text(project_path, "translation_prompt")).toBe("成功");
+  });
+
+  it("规则条目与模式同批写入只推进一次质量修订，单独启用提示词只推进提示词修订", async () => {
+    const { database, project_path, store } = await create_store("agent-rule-state");
+    const initial = {
+      glossary: true,
+      text_preserve: "smart",
+      pre_replacement: true,
+      post_replacement: true,
+      translation_prompt: false,
+    } as const;
+    const update = { text_preserve: "custom", pre_replacement: false } as const;
+    const only_quality = await store.apply_agent_workspace_changes({
+      projectPath: project_path,
+      source: "agent_workspace_apply",
+      batch: agent_batch({
+        quality: {
+          text_preserve: {
+            creates: [
+              {
+                line: 1,
+                kind: "text_preserve",
+                fields: { src: "\\\\ac", info: "控制符" },
+                sort: -1,
+              },
+            ],
+            updates: [],
+            deletes: [],
+          },
+        },
+        quality_rules: [{ line: 1, fp: project_agent_workspace_quality_rules(initial).fp, update }],
+      }),
+    });
+    expect(only_quality.applied.quality_rules).toEqual(update);
+    expect(await database.get_rules(project_path, "text_preserve")).toMatchObject([
+      { src: "\\\\ac" },
+    ]);
+    expect(only_quality.sectionRevisions.quality).toBe(
+      (only_quality.previousRevisions.quality ?? 0) + 1,
+    );
+    expect(only_quality.sectionRevisions.prompts).toBe(only_quality.previousRevisions.prompts);
+
+    const next_rules_fp = project_agent_workspace_quality_rules({ ...initial, ...update }).fp;
+    const only_prompt = await store.apply_agent_workspace_changes({
+      projectPath: project_path,
+      source: "agent_workspace_apply",
+      batch: agent_batch({
+        quality_rules: [{ line: 1, fp: next_rules_fp, update: { translation_prompt: true } }],
+      }),
+    });
+    expect(only_prompt.sectionRevisions.quality).toBe(only_prompt.previousRevisions.quality);
+    expect(only_prompt.sectionRevisions.prompts).toBe(
+      (only_prompt.previousRevisions.prompts ?? 0) + 1,
+    );
+    const meta = await database.get_all_meta(project_path);
+    expect(meta["pre_translation_replacement_enable"]).toBe(false);
+    expect(meta["text_preserve_mode"]).toBe("custom");
+    expect(meta["translation_prompt_enable"]).toBe(true);
   });
 });

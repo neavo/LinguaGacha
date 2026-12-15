@@ -8,13 +8,14 @@ import {
 } from "./text-resource-reference";
 
 export type PreparedTranslationSourceLine = {
-  prepared_text: string; // 实际请求和校对共用的完整源文，保留行直接保存原文。
+  prepared_text: string; // 校对按原行号读取完整行，保留行直接保存原文。
   preserve_analysis: TextPreserveAnalysis; // 校对复用 `prepared_text` 对应阶段的保护段裁决。
 } & (
   | { state: "preserved" }
   | {
       state: "translatable";
       restoration_text: string; // 译前替换之前的正文，用于恢复源文形式。
+      replaced_text: string; // 剥离原行首尾空白后执行译前替换，结果直接发给模型。
       leading_whitespace: string;
       trailing_whitespace: string;
     }
@@ -54,9 +55,10 @@ export function prepare_translation_source(args: {
   );
   const samples = name === null ? [] : args.preserve_rule.collect(name.text);
   for (const line of prepared_lines) {
+    if (line.state !== "translatable") continue;
     samples.push(...line.preserve_analysis.segments);
-    // 按源行顺序提供保护样例，Markdown 正文需要附带格式说明。
-    if (args.text_type.toUpperCase() === "MD" && line.state === "translatable") {
+    // 按实际发送行顺序提供保护样例，Markdown 正文需要附带格式说明。
+    if (args.text_type.toUpperCase() === "MD") {
       samples.push("Markdown Code");
     }
   }
@@ -75,7 +77,7 @@ function prepare_translation_source_line(args: {
   pre_replacements: CompiledTextReplacements | null;
   reference_mappings: readonly TextResourceReferenceMapping[];
 }): PreparedTranslationSourceLine {
-  /** 完全保护的行仍提供非空保护样例，但不会建立译后恢复状态。 */
+  /** 保留行按原文校对，不能沿用去除首尾空白后的分析。 */
   const preserved = (analysis: TextPreserveAnalysis): PreparedTranslationSourceLine => {
     const preserve_analysis =
       analysis.text === args.raw_text ? analysis : args.preserve_rule.analyze(args.raw_text);
@@ -114,6 +116,7 @@ function prepare_translation_source_line(args: {
   return {
     state: "translatable",
     restoration_text: text,
+    replaced_text,
     prepared_text,
     preserve_analysis,
     leading_whitespace,

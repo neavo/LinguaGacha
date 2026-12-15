@@ -2,6 +2,7 @@ import {
   project_knowledge_fingerprint,
   project_knowledge_text_too_large,
 } from "./project-knowledge";
+import type { ProjectDataSection } from "../../shared/project-event";
 import type { AppliedFiles } from "../../shared/project-file-changes";
 import { insert_by_sort } from "./insert-by-sort";
 import { agent_workspace_fingerprint } from "./agent-workspace-fingerprint";
@@ -16,6 +17,7 @@ import {
   QUALITY_RULE_BUSINESS_SCHEMAS,
   type QualityRuleKind,
   type QualityRuleEntry,
+  type TextPreserveMode,
 } from "../../domain/quality";
 import {
   collect_quality_rule_duplicate_groups,
@@ -38,7 +40,7 @@ type AgentWorkspaceRejectionReason =
   | "source_failed";
 
 export type AgentWorkspaceRejectedChange = JsonRecord & {
-  scope: "knowledge" | "items" | "quality" | "prompts" | "files";
+  scope: "knowledge" | "items" | "quality" | "prompts" | "quality_rules" | "files";
   op: "create" | "update" | "delete" | "replace";
   reason: AgentWorkspaceRejectionReason;
 };
@@ -61,6 +63,22 @@ export type AgentWorkspacePromptUpdateIntent = Readonly<{
   kind: PromptKind;
   fp: string;
   text: string | null;
+}>;
+
+export type AgentWorkspaceQualityRulesState = Readonly<{
+  glossary: boolean;
+  text_preserve: TextPreserveMode;
+  pre_replacement: boolean;
+  post_replacement: boolean;
+  translation_prompt: boolean;
+}>;
+
+export type AgentWorkspaceQualityRulesPatch = Partial<AgentWorkspaceQualityRulesState>;
+
+export type AgentWorkspaceQualityRulesUpdateIntent = Readonly<{
+  line: number;
+  fp: string;
+  update: AgentWorkspaceQualityRulesPatch;
 }>;
 
 export type AgentWorkspaceQualityCreateIntent = Readonly<{
@@ -96,6 +114,7 @@ export type AgentWorkspaceIntentBatch = Readonly<{
   knowledge: readonly AgentWorkspaceKnowledgeUpdateIntent[];
   items: readonly AgentWorkspaceItemUpdateIntent[];
   prompts: readonly AgentWorkspacePromptUpdateIntent[];
+  quality_rules: readonly AgentWorkspaceQualityRulesUpdateIntent[];
   quality: Readonly<Record<QualityRuleKind, AgentWorkspaceQualityIntents>>;
 }>;
 
@@ -104,6 +123,7 @@ export type AgentWorkspaceCurrentFacts = Readonly<{
   items: readonly ProjectItemPublicRecord[]; // 含目标条目及重复协调所需的同组成员。
   quality: Partial<Record<QualityRuleKind, readonly JsonRecord[]>>; // 本批涉及的质量规则
   prompts: Partial<Record<PromptKind, string | null>>; // 本批涉及的提示词覆盖
+  quality_rules?: AgentWorkspaceQualityRulesState | null; // 本批涉及的质量规则与提示词启用状态
 }>;
 
 type AgentWorkspaceQualitySummary = Readonly<{
@@ -118,6 +138,7 @@ export type AgentWorkspaceAppliedSummary = Readonly<{
   items?: Readonly<{ updated: number }>;
   quality?: Partial<Record<QualityRuleKind, AgentWorkspaceQualitySummary>>;
   prompts?: Readonly<{ updated: PromptKind[] }>;
+  quality_rules?: AgentWorkspaceQualityRulesPatch;
 }>;
 
 type AgentWorkspaceQualityWrite = Readonly<{
@@ -131,6 +152,7 @@ type AgentWorkspacePromptWrite = Readonly<{
 }>;
 
 type AgentWorkspaceWriteResolution = Readonly<{
+  updatedSections: ProjectDataSection[];
   knowledgeChange: string | null;
   itemChanges: ProjectItemWriteChange[];
   qualityChanges: AgentWorkspaceQualityWrite[];
@@ -205,6 +227,21 @@ export function project_agent_workspace_prompt(kind: PromptKind, text: string | 
   return { fp: agent_workspace_fingerprint(["prompt", kind, text]), text };
 }
 
+/** 质量规则与提示词启用状态共用单一指纹，供 project_meta 投影与写入校验复用。 */
+export function project_agent_workspace_quality_rules(state: AgentWorkspaceQualityRulesState) {
+  return {
+    fp: agent_workspace_fingerprint([
+      "quality_rules",
+      state.glossary,
+      state.text_preserve,
+      state.pre_replacement,
+      state.post_replacement,
+      state.translation_prompt,
+    ]),
+    ...state,
+  };
+}
+
 /** 对当前对象事实重放整批意图，返回实际写入、拒绝与可提交候选。 */
 export function resolve_agent_workspace_writes(args: {
   batch: AgentWorkspaceIntentBatch;
@@ -214,6 +251,10 @@ export function resolve_agent_workspace_writes(args: {
   const knowledge = resolve_knowledge(args.batch.knowledge, args.current.knowledge);
   const item_result = resolve_items(args.batch.items, args.current.items);
   const prompt_result = resolve_prompts(args.batch.prompts, args.current.prompts);
+  const quality_rules_result = resolve_quality_rules(
+    args.batch.quality_rules,
+    args.current.quality_rules ?? null,
+  );
   const quality_results = workspace_quality_kinds(args.batch).map((kind) =>
     resolve_quality_kind({
       kind,
@@ -231,7 +272,17 @@ export function resolve_agent_workspace_writes(args: {
     ),
   ) as Partial<Record<QualityRuleKind, AgentWorkspaceQualitySummary>>;
   const prompt_kinds = prompt_result.changes.map((change) => change.kind);
+  // 一个状态指纹覆盖两个分区，只有实际变动的分区才推进修订并刷新缓存。
+  const rules = quality_rules_result.change;
+  const updatedSections: ProjectDataSection[] = [];
+  if (knowledge.change !== null) updatedSections.push("knowledge");
+  if (item_result.changes.length) updatedSections.push("items", "proofreading");
+  if (quality_changes.length || QUALITY_RULE_KINDS.some((kind) => rules?.[kind] !== undefined))
+    updatedSections.push("quality");
+  if (prompt_kinds.length || rules?.translation_prompt !== undefined)
+    updatedSections.push("prompts");
   return {
+    updatedSections,
     knowledgeChange: knowledge.change,
     itemChanges: item_result.changes,
     qualityChanges: quality_changes,
@@ -243,17 +294,20 @@ export function resolve_agent_workspace_writes(args: {
         : { items: { updated: item_result.changes.length } }),
       ...(quality_changes.length === 0 ? {} : { quality: quality_summary }),
       ...(prompt_kinds.length === 0 ? {} : { prompts: { updated: prompt_kinds } }),
+      ...(rules ? { quality_rules: rules } : {}),
     },
     rejected: [
       ...knowledge.rejected,
       ...item_result.rejected,
       ...quality_results.flatMap((result) => result.rejected),
       ...prompt_result.rejected,
+      ...quality_rules_result.rejected,
     ],
     candidates: {
       knowledge: knowledge.candidates,
       items: item_result.candidates,
       prompts: prompt_result.candidates,
+      quality_rules: quality_rules_result.candidates,
       quality: {
         ...args.batch.quality,
         ...Object.fromEntries(quality_results.map((result) => [result.kind, result.candidates])),
@@ -429,6 +483,40 @@ function resolve_prompts(
     });
   }
   return { changes, rejected, candidates };
+}
+
+/** 质量规则与提示词启用状态为单对象，互补字段可合并，异值字段或指纹失配整体拒绝。 */
+function resolve_quality_rules(
+  intents: readonly AgentWorkspaceQualityRulesUpdateIntent[],
+  current: AgentWorkspaceQualityRulesState | null,
+): {
+  change: AgentWorkspaceQualityRulesPatch | null;
+  rejected: AgentWorkspaceRejectedChange[];
+  candidates: AgentWorkspaceQualityRulesUpdateIntent[];
+} {
+  if (intents.length === 0) return { change: null, rejected: [], candidates: [] };
+  const line = Math.min(...intents.map((intent) => intent.line));
+  const reject = (reason: AgentWorkspaceRejectionReason) => ({
+    change: null,
+    rejected: [{ scope: "quality_rules" as const, op: "update" as const, line, reason }],
+    candidates: [],
+  });
+  if (current === null) return reject("target_missing");
+  const current_fp = project_agent_workspace_quality_rules(current).fp;
+  if (intents.some((intent) => intent.fp !== current_fp)) return reject("fp_mismatch");
+  const merged = merge_fields(intents.map((intent) => intent.update));
+  if (merged === null) return reject("merge_conflict");
+  // 审批和提交只携带实际变化的字段，显式关闭的 false 也要保留。
+  const change = { ...merged };
+  for (const key of [...QUALITY_RULE_KINDS, "translation_prompt"] as const) {
+    if (change[key] === current[key]) delete change[key];
+  }
+  if (Object.keys(change).length === 0) return { change: null, rejected: [], candidates: [] };
+  return {
+    change,
+    rejected: [],
+    candidates: [{ line, fp: current_fp, update: change }],
+  };
 }
 
 /** 一个 quality kind 内完成目标校验、依赖拒绝、排序重放与实际变化汇总。 */
