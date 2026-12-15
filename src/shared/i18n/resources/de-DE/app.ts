@@ -20,7 +20,7 @@ export const de_de_app = {
   model: {
     catalog_updated: "Modelldatenbank wurde aktualisiert",
     antigravity_risk_notice:
-      "Die App ruft die lokale Antigravity CLI direkt über das ACP-Protokoll auf …\nSie erfüllt vollständig die Google-Nutzungsbedingungen, ohne Reverse Engineering oder Injection …\nAngesichts möglicher Fehlalarme können wir jedoch keine absolute Sicherheit garantieren …\nWir empfehlen dringend, kein Antigravity-Modell als <translation>Übersetzungsmodell</translation> festzulegen …!\nWenn du Bedenken hast, lass es weg. Wenn du es nutzt, mach dir keinen Kopf …!",
+      "Der direkte Aufruf der lokalen Antigravity CLI über das ACP-Protokoll entspricht vollständig den Google-Nutzungsbedingungen, aber angesichts möglicher Fehlalarme können wir keine absolute Sicherheit garantieren …\nWir empfehlen dringend, kein Antigravity-Modell als <translation>Übersetzungsmodell</translation> festzulegen …!\nWenn du Bedenken hast, lass es weg. Wenn du es nutzt, mach dir keinen Kopf …!",
     group: {
       search: "Suchanbieter",
       llm_preset: "Voreingestellte Anbieter",

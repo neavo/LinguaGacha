@@ -18,7 +18,7 @@ export const vi_vn_app = {
   model: {
     catalog_updated: "Đã cập nhật cơ sở dữ liệu mô hình",
     antigravity_risk_notice:
-      "Ứng dụng gọi trực tiếp Antigravity CLI cục bộ qua ACP …\nHoàn toàn tuân thủ các yêu cầu trong Điều khoản dịch vụ của Google, không có bất kỳ hành vi dịch ngược hay chèn mã nào …\nTuy nhiên, do có khả năng bị nhận diện nhầm, chúng tôi không thể đảm bảo điều này hoàn toàn an toàn …\nChúng tôi đặc biệt khuyến nghị không đặt mô hình Antigravity làm <translation>mô hình dịch</translation> …!\nNếu lo lắng thì đừng dùng. Đã dùng thì cứ yên tâm …!",
+      "Gọi trực tiếp Antigravity CLI cục bộ qua ACP, điều này hoàn toàn tuân thủ các yêu cầu trong Điều khoản dịch vụ của Google, nhưng do có khả năng bị nhận diện nhầm, chúng tôi không thể đảm bảo hoàn toàn an toàn …\nChúng tôi đặc biệt khuyến nghị không đặt mô hình Antigravity làm <translation>mô hình dịch</translation> …!\nNếu lo lắng thì đừng dùng. Đã dùng thì cứ yên tâm …!",
     group: {
       search: "Nhà cung cấp tìm kiếm",
       llm_preset: "Nhà cung cấp có sẵn",
