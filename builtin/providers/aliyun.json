@@ -14,7 +14,7 @@
   "api_key": "no_key_required",
   "model_id": "qwen3.8-flash",
   "thinking": {
-    "level": "HIGH"
+    "level": "MEDIUM"
   },
   "threshold": {
     "input_token_limit": 768,
