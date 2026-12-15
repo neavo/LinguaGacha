@@ -47,9 +47,6 @@ export default defineConfig(({ command }) => {
               "src/backend/file/shared/game/prepare-worker-entry.ts",
             ),
             "compute-worker-entry": project_path("src/backend/worker/compute-worker-entry.ts"),
-            "planning-worker-entry": project_path(
-              "src/backend/batch-translation/planning/planning-worker-entry.ts",
-            ),
             "work-unit-worker-entry": project_path(
               "src/backend/batch-translation/work-unit/work-unit-worker-entry.ts",
             ),

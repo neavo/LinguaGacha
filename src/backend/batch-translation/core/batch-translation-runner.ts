@@ -13,7 +13,7 @@ import type { BatchTaskRuntime, BatchTaskRunHandle } from "../../batch-task/batc
 import { empty_batch_task_progress, type BatchTaskProgress } from "../../../domain/batch-task";
 import type { BatchTranslationOperation } from "../../../domain/batch-translation";
 import type { BatchTranslationProjectStore } from "../batch-translation-project-store";
-import type { TranslationPlanner } from "../planning/translation-planner";
+import { build_translation_plan } from "../planning/translation-planner";
 import type { TextQualitySnapshot } from "../../../shared/text/text-processing";
 import { AppError } from "../../../shared/error";
 import { prepare_translation_targets } from "../planning/translation-targets";
@@ -61,7 +61,6 @@ export interface BatchTranslationRunnerOptions {
   >; // 任务锁、取消、快照和请求压力的最小能力集合
   llmClient: LLMClientPort; // 共享请求池使用的单次网络请求入口。
   executorClient: WorkUnitExecutor; // 屏蔽 worker_threads 与直接 runner 的传输差异
-  taskPlanner: Pick<TranslationPlanner, "build_translation_plan">; // 精确 token 切块、cache 复用和后台规划的最小能力集合
 }
 
 /**
@@ -73,7 +72,6 @@ export class BatchTranslationRunner {
   private readonly task_store: BatchTranslationRunnerOptions["taskStore"]; // 后台任务唯一项目数据写入口，BatchTranslationRunner 不直接碰 database
   private readonly task_runtime: BatchTranslationRunnerOptions["taskRuntime"]; // 任务锁、取消、快照与请求压力的最小运行态能力
   private readonly executor_client: WorkUnitExecutor; // 屏蔽 worker_threads / in_process runner 差异，主流程只关心 work-unit 结果
-  private readonly task_planner: BatchTranslationRunnerOptions["taskPlanner"]; // 初始切块与 token 缓存复用入口。
   private readonly request_pool: BatchRequestPool; // 多任务共享的远端并发、速率与冷却配额池
   private readonly llm_client: BatchTranslationRunnerOptions["llmClient"]; // 父线程真实请求入口，由共享请求池统一派发。
   /**
@@ -87,7 +85,6 @@ export class BatchTranslationRunner {
     this.executor_client = options.executorClient;
     this.llm_client = options.llmClient;
     this.auth = options.auth;
-    this.task_planner = options.taskPlanner;
   }
 
   /**
@@ -118,7 +115,7 @@ export class BatchTranslationRunner {
         run_progress,
         pending_ids === undefined ? undefined : [...pending_ids],
       );
-      const contexts = await this.task_planner.build_translation_plan(
+      const contexts = await build_translation_plan(
         prepared.items,
         run_context.config_snapshot,
         run_context.model,

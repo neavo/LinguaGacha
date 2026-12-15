@@ -121,7 +121,7 @@ export async function bundle_electron_script(options: {
       ssr: options.entry,
       target: "node26",
       outDir: options.outDir,
-      rolldownOptions: { output: { entryFileNames: file_name } },
+      rolldownOptions: { output: { entryFileNames: file_name, codeSplitting: false } },
     },
     ssr: { noExternal: true },
   });

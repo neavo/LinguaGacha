@@ -27,8 +27,6 @@ import { AppSettingService } from "../app/app-setting-service";
 import { ProjectCache } from "../cache/project-cache";
 import { ProjectDatabase } from "../database/database-operations";
 import { BatchTranslationRunner } from "../batch-translation/core/batch-translation-runner";
-import { PlanningWorkerPool } from "../batch-translation/planning/planning-worker-pool";
-import { TranslationPlanner } from "../batch-translation/planning/translation-planner";
 import { BatchTranslationProjectStore } from "../batch-translation/batch-translation-project-store";
 import { BatchTranslationService } from "../batch-translation/batch-translation-service";
 import { TranslationWorkerPool } from "../batch-translation/work-unit/translation-worker-pool";
@@ -139,7 +137,6 @@ export class BackendServices<Agent extends ProjectAgentLifecycle = ProjectAgentL
   public readonly modelProviders: ModelProviderCatalog;
   private readonly game_directory_operations: GameDirectoryOperations;
   private readonly work_unit_worker_pool: TranslationWorkerPool;
-  private readonly planning_worker_pool: PlanningWorkerPool;
   private readonly llm_client: LLMClient;
   private runtime_revision = 0;
 
@@ -201,7 +198,6 @@ export class BackendServices<Agent extends ProjectAgentLifecycle = ProjectAgentL
       builtinRoot: paths.get_builtin_root(),
       execution: workerExecution,
     });
-    this.planning_worker_pool = new PlanningWorkerPool({ execution: workerExecution });
     this.lifecycle = new ProjectLifecycleService(
       this.game_directory_operations,
       database,
@@ -642,7 +638,6 @@ export class BackendServices<Agent extends ProjectAgentLifecycle = ProjectAgentL
       taskStore: new BatchTranslationProjectStore(project_path, cache, writes),
       taskRuntime: tasks,
       executorClient: this.work_unit_worker_pool,
-      taskPlanner: new TranslationPlanner({ planningWorkerPool: this.planning_worker_pool }),
     });
     const batchTranslation = new BatchTranslationService(
       runner,
@@ -844,7 +839,6 @@ export class BackendServices<Agent extends ProjectAgentLifecycle = ProjectAgentL
     this.request_pool.dispose();
     const worker_results = await Promise.allSettled([
       this.work_unit_worker_pool.dispose(),
-      this.planning_worker_pool.dispose(),
       this.compute_worker_client.dispose(),
       this.game_prepare_worker.dispose(),
     ]);

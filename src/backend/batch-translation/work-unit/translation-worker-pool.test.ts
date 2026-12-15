@@ -149,7 +149,6 @@ parentPort?.on("message", (msg) => {
       execution: {
         kind: "worker_threads",
         workUnitWorkerEntryUrl: entry,
-        planningWorkerEntryUrl: entry,
         gamePrepareWorkerEntryUrl: new URL("file:///unused.js"),
         computeWorkerEntryUrl: entry,
       },
@@ -202,7 +201,6 @@ parentPort.on("message", (msg) => {
       execution: {
         kind: "worker_threads",
         workUnitWorkerEntryUrl: entry,
-        planningWorkerEntryUrl: entry,
         gamePrepareWorkerEntryUrl: new URL("file:///unused.js"),
         computeWorkerEntryUrl: entry,
       },
