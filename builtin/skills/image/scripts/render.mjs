@@ -252,12 +252,14 @@ async function prepare_composition(
           qa: {
             path: path.join(paths.stage, "qa", report.qa),
             maxEdge: AGENT_IMAGE_DEFAULT_MAX_EDGE,
+            // 标记全部未出图区域：待译缺译文=warning，消字/排版失败=error，其余保留原图=original。
             marks: report.entries
-              .filter(({ reason }) => reason)
+              .filter(({ output }) => output === "original")
               .map(({ regionId, reason }) => ({
                 regionId,
                 box: regions.get(regionId).box,
-                warning: reason === "translation_incomplete",
+                level:
+                  reason === "translation_incomplete" ? "warning" : reason ? "error" : "original",
               })),
           },
         }

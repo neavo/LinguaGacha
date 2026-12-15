@@ -2,33 +2,19 @@ import { check_schema } from "../domain/check-schema";
 import { Type, type Static } from "typebox";
 import { is_portable_relative_path } from "./utils/file-name";
 import { GENERIC_ITEM_SCHEMA } from "./generic-package";
-import { IMAGE_FONT_SIZE_SCHEMA } from "./image-font-size";
+import { IMAGE_FONT_SIZE_SCHEMA, IMAGE_ID_SCHEMA, IMAGE_TEXT_FIELDS } from "./image-text-schema";
 import { resolve_raster_image_extension } from "./image-formats";
 
-export const IMAGE_ID_SCHEMA = Type.String({
-  minLength: 1,
-  maxLength: 128,
-  pattern: "^[A-Za-z0-9_-]+$",
-}); // 跨包与页面引用的稳定标识。
 const SHA256 = Type.String({ pattern: "^[a-f0-9]{64}$" }); // 原图内容身份。
-export const IMAGE_DIRECTION_SCHEMA = Type.Union([
-  Type.Literal("horizontal-tb"),
-  Type.Literal("vertical-rl"),
-]); // 文本块书写方向。
 export const IMAGE_BOX_SCHEMA = Type.Tuple([
   Type.Integer({ minimum: 0 }),
   Type.Integer({ minimum: 0 }),
   Type.Integer({ minimum: 1 }),
   Type.Integer({ minimum: 1 }),
 ]);
-export const IMAGE_KIND_SCHEMA = Type.Union([Type.Literal("bubble"), Type.Literal("unframed")]);
-const COLOR_CHANNEL = Type.Integer({ minimum: 0, maximum: 255 });
-export const IMAGE_COLOR_SCHEMA = Type.Tuple([COLOR_CHANNEL, COLOR_CHANNEL, COLOR_CHANNEL]);
-export const IMAGE_ANGLE_SCHEMA = Type.Number({ exclusiveMinimum: -180, maximum: 180 }); // 相对正立排版态的顺时针旋转角度（度）。
 const REGION_SCHEMA = Type.Object(
   {
-    regionId: IMAGE_ID_SCHEMA,
-    kind: IMAGE_KIND_SCHEMA,
+    ...IMAGE_TEXT_FIELDS,
     box: IMAGE_BOX_SCHEMA,
     patch: Type.Union([
       Type.Object(
@@ -43,10 +29,6 @@ const REGION_SCHEMA = Type.Object(
     ]),
     parts: Type.Optional(Type.Array(IMAGE_ID_SCHEMA, { minItems: 2 })),
     layout: Type.Optional(Type.Literal("whole")),
-    fontSize: Type.Optional(IMAGE_FONT_SIZE_SCHEMA),
-    angle: Type.Optional(IMAGE_ANGLE_SCHEMA),
-    direction: IMAGE_DIRECTION_SCHEMA,
-    textColor: IMAGE_COLOR_SCHEMA,
   },
   { additionalProperties: false },
 );
@@ -75,7 +57,6 @@ export const IMAGE_BOOK_SCHEMA = Type.Object(
   { additionalProperties: false },
 );
 
-export type ImageDirection = Static<typeof IMAGE_DIRECTION_SCHEMA>;
 export type ImageBook = Static<typeof IMAGE_BOOK_SCHEMA>;
 export type ImagePage = ImageBook["pages"][number];
 export type ImageRegion = ImagePage["regions"][number];
