@@ -97,12 +97,14 @@
 - Ausführlichere Informationen zu den Funktionen finden Sie im [Wiki](https://github.com/neavo/LinguaGacha/wiki)
 
 ## 📅 Neueste Updates
-- 20261213 v0.149.0
-  - Neue Format-Skills für `GALGAME`-Engines
-    - `Bruns` [#1218](../../issues/1218) `YU-RIS` [#1215](../../issues/1215)
-    - `Selene` [#1219](../../issues/1219) `Artemis` [#1221](../../issues/1221)
-  - Deutlich präzisere Zeitangaben bei Audioübersetzungen [#1214](../../issues/1214)
-  - Fehlerbehebungen und Verbesserungen [#1216](../../issues/1216) [#1220](../../issues/1220)
+- 20261215 v0.150.0
+  - Verbesserter Übersetzungsablauf für `Comics (Bilder)` [#1217](../../issues/1217)
+    - Schnellere Verarbeitung
+    - Zuverlässigeres Entfernen von Text
+    - Verbesserter Textsatz mit Unterstützung für `schräg angeordneten` Text und weitere Layouts
+  - Verbesserte Kompatibilität bei der `GPU`-Beschleunigung
+  - Verbesserte Kompatibilität mit `Unity`-Spielen
+  - Die aktualisierte Anwendungsschrift `LGBaseFont` unterstützt Sprachen aus aller Welt
 
 ## ❓ FAQ
 - Kann ich ohne `AGENT` übersetzen\

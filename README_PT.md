@@ -100,12 +100,14 @@
 - Mais detalhes sobre cada recurso podem ser encontrados na [Wiki](https://github.com/neavo/LinguaGacha/wiki)
 
 ## 📅 Atualizações Recentes
-- 20261213 v0.149.0
-  - Novas habilidades de formato para motores de `GALGAME`
-    - `Bruns` [#1218](../../issues/1218) `YU-RIS` [#1215](../../issues/1215)
-    - `Selene` [#1219](../../issues/1219) `Artemis` [#1221](../../issues/1221)
-  - Melhoria significativa na precisão da linha do tempo das traduções de áudio [#1214](../../issues/1214)
-  - Correções e melhorias [#1216](../../issues/1216) [#1220](../../issues/1220)
+- 20261215 v0.150.0
+  - Melhorias no fluxo de tradução de `quadrinhos (imagens)` [#1217](../../issues/1217)
+    - Processamento mais rápido
+    - Remoção de texto mais eficaz
+    - Melhorias na diagramação com suporte a `texto inclinado` e outros layouts
+  - Melhor compatibilidade com a aceleração por `GPU`
+  - Melhor compatibilidade com jogos desenvolvidos em `Unity`
+  - Atualização da fonte do aplicativo `LGBaseFont` para oferecer suporte a idiomas do mundo todo
 
 ## ❓ Perguntas frequentes
 - Posso traduzir sem usar o `AGENT`\

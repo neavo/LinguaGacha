@@ -97,12 +97,14 @@
 - Bạn có thể xem thêm chi tiết từng tính năng trên [Wiki](https://github.com/neavo/LinguaGacha/wiki)
 
 ## 📅 Cập nhật gần đây
-- 20261213 v0.149.0
-  - Thêm kỹ năng định dạng cho các engine `GALGAME`
-    - `Bruns` [#1218](../../issues/1218) `YU-RIS` [#1215](../../issues/1215)
-    - `Selene` [#1219](../../issues/1219) `Artemis` [#1221](../../issues/1221)
-  - Cải thiện đáng kể độ chính xác của các mốc thời gian khi dịch âm thanh [#1214](../../issues/1214)
-  - Sửa lỗi và cải tiến [#1216](../../issues/1216) [#1220](../../issues/1220)
+- 20261215 v0.150.0
+  - Cải tiến quy trình dịch `truyện tranh (hình ảnh)` [#1217](../../issues/1217)
+    - Tăng tốc độ xử lý
+    - Xóa chữ hiệu quả hơn
+    - Cải thiện việc dàn chữ, hỗ trợ `đặt chữ theo góc nghiêng` và các kiểu bố trí khác
+  - Cải thiện khả năng tương thích khi tăng tốc bằng `GPU`
+  - Cải thiện khả năng tương thích với các trò chơi phát triển bằng `Unity`
+  - Cập nhật phông chữ `LGBaseFont` của ứng dụng để hỗ trợ các ngôn ngữ trên toàn thế giới
 
 ## ❓ Câu hỏi thường gặp
 - Có thể dịch mà không dùng `AGENT` không\
