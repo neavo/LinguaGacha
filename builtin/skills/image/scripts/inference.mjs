@@ -27,7 +27,7 @@ function python() {
  * 调整收尾时限或租约归还条件时，须同步修改 `media/scripts/inference.mjs`。
  */
 const CLOSE_TIMEOUT_MS = 30_000;
-// 双份 LaMa 约多占 500 MB，低核或内存不足时只开一个主通道。
+// 双份 LaMa 会显著增加内存占用，低核或内存不足时只开一个主通道。
 const MIN_CORES = 8;
 const MIN_FREE_BYTES = 4 * 1024 ** 3;
 const MODEL_REQUIREMENTS = Object.freeze({

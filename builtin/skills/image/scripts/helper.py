@@ -864,7 +864,7 @@ def scan(args, runtime):
         lambda page: scan_page(page, root, runtime),
         max_workers=_INFERENCE_PAGE_WORKERS,
     )
-    # 扫描结束释放检测与气泡会话，避免与后续 prepare 阶段的 195 MB LaMa 共占显存。
+    # 扫描结束释放检测与气泡会话，避免与后续 prepare 阶段的 LaMa 共占显存。
     runtime.finish_scan()
     (root / "scan.json").write_text(
         json.dumps([page for page, _ in results], ensure_ascii=False), encoding="utf-8"
