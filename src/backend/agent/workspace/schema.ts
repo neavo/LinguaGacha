@@ -10,6 +10,7 @@ import { IMPORT_INHERITANCE_MODES } from "../../../shared/translation-inheritanc
 import {
   QUALITY_RULE_KINDS,
   QUALITY_RULE_BUSINESS_SCHEMAS,
+  TEXT_PRESERVE_MODES,
   type QualityRuleKind,
 } from "../../../domain/quality";
 
@@ -146,12 +147,35 @@ export const AGENT_WORKSPACE_KNOWLEDGE_UPDATE_SCHEMA = Type.Object(
   { additionalProperties: false },
 );
 
-/** project_meta.json 提供语言、数量、文件顺序和知识指纹。 */
+/** 快照要求全部状态，变更清单只要求指纹和至少一个状态。 */
+const QUALITY_RULES_STATE = Type.Object({
+  glossary: Type.Boolean(),
+  text_preserve: Type.Enum(TEXT_PRESERVE_MODES),
+  pre_replacement: Type.Boolean(),
+  post_replacement: Type.Boolean(),
+  translation_prompt: Type.Boolean(),
+});
+
+export const AGENT_WORKSPACE_QUALITY_RULES_UPDATE_SCHEMA = Type.Object(
+  { fp: AGENT_WORKSPACE_FP_SCHEMA, ...Type.Partial(QUALITY_RULES_STATE).properties },
+  {
+    additionalProperties: false,
+    minProperties: 2, // `fp` 与至少一个状态字段
+    description:
+      "提供 `project_meta.json` 中 `quality_rules.fp` 和至少一个待修改状态，省略的字段保留当前值。",
+  },
+);
+
+/** project_meta.json 提供语言、数量、文件顺序、质量规则启用态和知识指纹。 */
 export const AGENT_WORKSPACE_PROJECT_META_SCHEMA = Type.Object(
   {
     knowledge: Type.Object({ fp: AGENT_WORKSPACE_FP_SCHEMA }, { additionalProperties: false }),
     source_language: Type.String(),
     target_language: Type.String(),
+    quality_rules: Type.Object(
+      { fp: AGENT_WORKSPACE_FP_SCHEMA, ...QUALITY_RULES_STATE.properties },
+      { additionalProperties: false },
+    ),
     counts: Type.Object(
       {
         files: NON_NEGATIVE_INTEGER_SCHEMA,

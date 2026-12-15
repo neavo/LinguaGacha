@@ -20,6 +20,7 @@ import type { ProjectWriteStore } from "../backend/project/project-write-store";
 import type { AgentImageService } from "../backend/agent/agent-image-service";
 import type { PackageSource } from "../backend/agent/package-source";
 import { AGENT_WORKSPACE_PATHS } from "../backend/agent/workspace/paths";
+import { project_workspace_quality_rules_state } from "../backend/agent/workspace/snapshot";
 import {
   AgentWorkspaceService,
   type AgentWorkspaceRunPort,
@@ -114,6 +115,10 @@ export async function create_fixture(native_fs?: NativeFs) {
         items,
         quality: Object.fromEntries(QUALITY_RULE_KINDS.map((k) => [k, quality[k].entries])),
         prompts: { translation: "翻译正文" },
+        quality_rules: project_workspace_quality_rules_state(
+          cache.quality.readBlock(),
+          cache.prompts.readBlock(),
+        ),
       },
     });
     return {
@@ -122,9 +127,9 @@ export async function create_fixture(native_fs?: NativeFs) {
       previousRevisions: { ...revisions },
       sectionRevisions: {
         ...revisions,
-        ...(outcome.itemChanges.length ? { items: 2, proofreading: 2 } : {}),
-        ...(outcome.qualityChanges.length ? { quality: 2 } : {}),
-        ...(outcome.promptChanges.length ? { prompts: 2 } : {}),
+        ...Object.fromEntries(
+          outcome.updatedSections.map((section) => [section, (revisions[section] ?? 0) + 1]),
+        ),
       },
     };
   });
@@ -244,6 +249,7 @@ export async function create_fixture(native_fs?: NativeFs) {
     package_sources,
     write_store,
     knowledge,
+    quality,
     items,
     read_asset_content,
     inspect_sources,

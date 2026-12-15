@@ -393,6 +393,36 @@ describe("AgentWorkspaceService", () => {
       fs.existsSync(path.join(f.workspace_root, AGENT_WORKSPACE_CHANGES.items.updates.path)),
     ).toBe(false);
   });
+
+  it("状态变更按对应规则审批，外部切换保护模式使整组指纹失效", async () => {
+    const f = await create_fixture();
+    await run_ws(f);
+    const rules_fp = quality_rules_fp(f.active_path());
+    write_rows(f.active_path(), AGENT_WORKSPACE_CHANGES.quality_rules.updates.path, [
+      { fp: rules_fp, text_preserve: "custom", translation_prompt: false },
+    ]);
+    const approve_rules = vi.fn(async () => undefined);
+    await expect(f.service.apply_workspace(approve_rules)).resolves.toMatchObject({
+      status: "applied",
+      applied: { quality_rules: { text_preserve: "custom", translation_prompt: false } },
+      cleared: true,
+    });
+    expect(approve_rules).toHaveBeenCalledWith(
+      expect.objectContaining({ textPreserve: 1, prompts: 1 }),
+    );
+
+    await run_ws(f);
+    write_rows(f.active_path(), AGENT_WORKSPACE_CHANGES.quality_rules.updates.path, [
+      { fp: quality_rules_fp(f.active_path()), glossary: false },
+    ]);
+    f.quality.text_preserve.mode = "custom";
+    f.revisions.quality += 1;
+    await expect(f.service.apply_workspace()).resolves.toMatchObject({
+      status: "rejected",
+      rejected: [{ scope: "quality_rules", op: "update", reason: "fp_mismatch" }],
+      cleared: true,
+    });
+  });
 });
 const quality_fp = (ws: string, kind: QualityRuleKind, id: string) =>
   read_json_string(
@@ -403,4 +433,10 @@ const quality_fp = (ws: string, kind: QualityRuleKind, id: string) =>
 const prompt_fp = (ws: string, kind: "translation" | "analysis") =>
   read_json_string(
     read_json_record(read_json(path.join(ws, AGENT_WORKSPACE_PATHS.prompts))[kind])["fp"],
+  );
+const quality_rules_fp = (ws: string) =>
+  read_json_string(
+    read_json_record(read_json(path.join(ws, AGENT_WORKSPACE_PATHS.projectMeta))["quality_rules"])[
+      "fp"
+    ],
   );

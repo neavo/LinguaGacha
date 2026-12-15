@@ -52,6 +52,7 @@ export async function prepare_agent_workspace_changes(args: {
   }
   const items = read(changes.items.updates);
   const prompts = read(changes.prompts.updates);
+  const quality_rules = read(changes.quality_rules.updates);
   const rules = QUALITY_RULE_KINDS.map((kind) => ({
     kind,
     creates: read(changes[kind].creates),
@@ -89,6 +90,7 @@ export async function prepare_agent_workspace_changes(args: {
     batch: {
       knowledge,
       prompts,
+      quality_rules: quality_rules.map(({ line, fp, ...update }) => ({ line, fp, update })),
       quality,
       items: items.map(({ line, item_id, fp, ...update }) => ({ line, item_id, fp, update })),
     },

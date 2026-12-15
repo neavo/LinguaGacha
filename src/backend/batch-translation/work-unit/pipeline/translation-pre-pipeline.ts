@@ -103,18 +103,22 @@ export class TranslationPrePipeline {
       reference_mappings: prepared.body.mappings,
       actor_reference_mappings: prepared.name?.mappings ?? [],
     };
-    const has_translatable_body = context.prepared_lines.some(
+    const translatable_lines = context.prepared_lines.filter(
       (line) => line.state === "translatable",
     );
     // 姓名候选与模型协议无关，执行器负责选择请求方式。
     const actor_src = candidates.some((part) => part.field === "name_src")
       ? (prepared.name?.text ?? null)
       : null;
-    if (has_translatable_body || actor_src !== null) {
+    if (translatable_lines.length > 0 || actor_src !== null) {
       context.request_item = {
         request_id,
         item_index,
-        text_src: context.prepared_lines.map((line) => line.prepared_text).join("\n"),
+        // 仅翻译姓名时保留整段语境，其余请求只发送可译行。
+        text_src:
+          translatable_lines.length > 0
+            ? translatable_lines.map((line) => line.replaced_text).join("\n")
+            : prepared.body.text,
         actor_src,
       };
     }

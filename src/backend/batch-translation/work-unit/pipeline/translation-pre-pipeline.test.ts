@@ -33,13 +33,17 @@ describe("TranslationPrePipeline", () => {
       "<other>",
     ]);
 
-    const mixed = custom.process_item({ src: "<skip>\nhello\n\nworld", file_type: "TXT" }, 4, 9);
+    const mixed = custom.process_item(
+      { src: "<skip>\n  hello  \n\nworld\n", file_type: "TXT" },
+      4,
+      9,
+    );
     expect(mixed.request_item).toMatchObject({
       request_id: 9,
       item_index: 4,
-      text_src: "<skip>\nhello\n\nworld",
+      text_src: "hello\nworld",
     });
-    expect(mixed.prepared_lines).toHaveLength(4);
+    expect(mixed.samples).toEqual([]);
 
     const preserved = custom.process_item({ src: "<b></b>", file_type: "TXT" });
     expect(preserved.request_item).toBeNull();

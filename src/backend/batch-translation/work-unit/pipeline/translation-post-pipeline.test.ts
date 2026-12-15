@@ -57,10 +57,11 @@ describe("TranslationPostPipeline", () => {
     expect(run("<b>hello</b>", "<b><b>你好</b></b>")).toBe("<b>你好</b>");
     expect(run("  \\n[7]「①」\\n[8]  ", '  \\n[7]"1"\\n[8]  ')).toBe("  \\n[7]「①」\\n[8]  ");
     expect(run("A<1>①", "B<x><1>1")).toBe("B<1>①");
-    expect(run("  <b>one</b>  \n\n  two  ", "<b>uno</b>\n\ndos", "Alice")).toBe(
+    expect(run("  <b>one</b>  \n\n  two  ", "<b>uno</b>\ndos", "Alice")).toBe(
       "  <b>uno</b>  \n\n  dos  ",
     );
-    expect(run("line\n \n<skip>", "ok\n模型改写空行\n<changed>", "Alice")).toBe("ok\n \n<skip>");
+    expect(run("line\n \n<skip>", "ok", "Alice")).toBe("ok\n \n<skip>");
+    expect(run("\n\n  first  \nsecond\n　", "合并译文")).toBe("\n\n合并译文\n　");
     expect(run("\r\n「…………」\r\n", "模型改写\n成其他行数", "Alice")).toBe("\r\n「…………」\r\n");
     expect(run("<skip>", "模型改写\n成其他行数", "Alice")).toBe("<skip>");
   });

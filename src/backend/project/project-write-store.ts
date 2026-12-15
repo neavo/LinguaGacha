@@ -34,6 +34,8 @@ import {
   build_section_revisions_from_meta,
   get_section_revision,
   ProjectDataReader,
+  read_quality_rule_state,
+  read_translation_prompt_enabled,
 } from "./project-data-reader";
 import type { ProjectChangePublisher } from "./project-write-event-adapter";
 import type { ProjectExpectedSectionRevisions } from "./project-write-request";
@@ -56,6 +58,7 @@ import {
   type AgentWorkspaceAppliedSummary,
 } from "./agent-workspace-write";
 import type { PromptKind } from "../../domain/prompt";
+import { QualityRule, QUALITY_RULE_KINDS, type QualityRuleKind } from "../../domain/quality";
 
 type RevisionBackedSection = "knowledge" | "project" | "files" | "items" | "proofreading";
 const PROJECT_ITEM_WRITE_VALIDATOR = Compile(Type.Array(PROJECT_ITEM_WRITE_SCHEMA)); // 全量写入复用编译结果，校验完成后再替换事实。
@@ -655,16 +658,19 @@ export class ProjectWriteStore {
         prepare: (revision_context) => {
           // 部分成功也会推进修订，拒绝原因必须按写入前的事务快照判断。
           pre_commit_revisions = build_section_revisions_from_meta(revision_context.meta);
-          const outcome = this.resolve_agent_workspace_changes(revision_context.database, request);
+          const outcome = this.resolve_agent_workspace_changes(
+            revision_context.database,
+            revision_context.meta,
+            request,
+          );
           actual = outcome;
-          const updated_sections = this.build_agent_updated_sections(outcome);
+          const updated_sections = outcome.updatedSections;
           if (updated_sections.length === 0) return { writes: [], updatedSections: [] };
           return {
             writes: this.build_agent_workspace_writes(
               request.projectPath,
               revision_context,
               outcome,
-              updated_sections,
             ),
             updatedSections: updated_sections,
             ...(outcome.itemChanges.length === 0
@@ -698,6 +704,7 @@ export class ProjectWriteStore {
   /** Agent resolver 在项目事务内读取目标对象，确保指纹校验与写入共享同一事实。 */
   private resolve_agent_workspace_changes(
     database: ProjectDatabaseAccess,
+    meta: JsonRecord,
     request: {
       projectPath: string;
       batch: AgentWorkspaceIntentBatch;
@@ -721,12 +728,25 @@ export class ProjectWriteStore {
         return [kind, database.get_rule_text(request.projectPath, storage.database_type)];
       }),
     ) as Partial<Record<PromptKind, string | null>>;
+    // 事务只重读状态，不为指纹校验加载整张规则表。
+    const state = (kind: QualityRuleKind) =>
+      read_quality_rule_state(meta, QualityRule.from_json(kind));
+    const quality_rules = request.batch.quality_rules.length
+      ? {
+          glossary: state("glossary").enabled,
+          text_preserve: state("text_preserve").mode,
+          pre_replacement: state("pre_replacement").enabled,
+          post_replacement: state("post_replacement").enabled,
+          translation_prompt: read_translation_prompt_enabled(meta),
+        }
+      : null;
     return resolve_agent_workspace_writes({
       batch: request.batch,
       current: {
         items,
         quality,
         prompts,
+        quality_rules,
         knowledge: request.batch.knowledge.length
           ? database.read_knowledge(request.projectPath)
           : null,
@@ -735,58 +755,55 @@ export class ProjectWriteStore {
     });
   }
 
-  /** 只有包含实际变化的 section 才参与 revision、缓存与公开事件。 */
-  private build_agent_updated_sections(outcome: AgentWorkspaceWriteOutcome): ProjectDataSection[] {
-    const sections: ProjectDataSection[] = [];
-    if (outcome.knowledgeChange !== null) sections.push("knowledge");
-    if (outcome.itemChanges.length > 0) sections.push("items", "proofreading");
-    if (outcome.qualityChanges.length > 0) sections.push("quality");
-    if (outcome.promptChanges.length > 0) sections.push("prompts");
-    return sections;
-  }
-
   /** 将 Agent 的跨 section 实际结果编译为统一提交管线执行的数据库写集合。 */
   private build_agent_workspace_writes(
     project_path: string,
     revision_context: ProjectWriteRevisionContext,
     outcome: AgentWorkspaceWriteOutcome,
-    updated_sections: ProjectDataSection[],
   ): ProjectDatabaseWrite[] {
+    const updated_sections = outcome.updatedSections;
     const writes = this.build_knowledge_writes(project_path, outcome.knowledgeChange);
     if (outcome.itemChanges.length > 0) {
       writes.push((database) =>
         database.patch_item_translation_fields(project_path, outcome.itemChanges),
       );
     }
-    for (const change of outcome.qualityChanges) {
-      const storage = resolve_project_quality_rule_storage(change.kind);
-      writes.push((database) =>
-        database.set_rules(
-          project_path,
-          storage.database_type,
-          change.entries as unknown as JsonValue[],
-        ),
-      );
-    }
-    if (outcome.qualityChanges.length > 0) {
-      const quality_revision = get_section_revision(revision_context.meta, "quality") + 1;
-      for (const kind of new Set(outcome.qualityChanges.map((change) => change.kind))) {
+    const rules = outcome.applied.quality_rules;
+    // 条目和开关同批修改时，同一种规则只推进一次修订。
+    if (updated_sections.includes("quality")) {
+      const revision = get_section_revision(revision_context.meta, "quality") + 1;
+      for (const kind of QUALITY_RULE_KINDS) {
+        const change = outcome.qualityChanges.find((entry) => entry.kind === kind);
+        const value = rules?.[kind];
+        if (!change && value === undefined) continue;
         const storage = resolve_project_quality_rule_storage(kind);
-        revision_context.pendingMeta[storage.revision_meta_key] = quality_revision;
+        if (change) {
+          writes.push((database) =>
+            database.set_rules(
+              project_path,
+              storage.database_type,
+              change.entries as unknown as JsonValue[],
+            ),
+          );
+        }
+        if (value !== undefined) {
+          const key = storage.mode_meta_key ?? storage.enabled_meta_key!;
+          revision_context.pendingMeta[key] = value;
+        }
+        revision_context.pendingMeta[storage.revision_meta_key] = revision;
       }
     }
-    for (const change of outcome.promptChanges) {
+    if (updated_sections.includes("prompts")) {
       const storage = resolve_project_prompt_storage();
-      writes.push((database) =>
-        database.set_rule_text(project_path, storage.database_type, change.text),
-      );
-    }
-    if (outcome.promptChanges.length > 0) {
-      const prompt_revision = get_section_revision(revision_context.meta, "prompts") + 1;
-      {
-        const storage = resolve_project_prompt_storage();
-        revision_context.pendingMeta[storage.revision_meta_key] = prompt_revision;
+      for (const change of outcome.promptChanges) {
+        writes.push((database) =>
+          database.set_rule_text(project_path, storage.database_type, change.text),
+        );
       }
+      if (rules?.translation_prompt !== undefined)
+        revision_context.pendingMeta[storage.enabled_meta_key] = rules.translation_prompt;
+      revision_context.pendingMeta[storage.revision_meta_key] =
+        get_section_revision(revision_context.meta, "prompts") + 1;
     }
     this.stage_section_revisions({
       ...revision_context,

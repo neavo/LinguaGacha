@@ -53,33 +53,42 @@ export class TranslationPostPipeline {
     };
   }
 
-  /** 全部保留的正文直接恢复原文。实际翻译正文按模型行数与替换结果恢复。 */
+  /** 全部保留的正文直接恢复原文；可译正文按发送行对称回填，行数漂移时仍保首尾保留行。 */
   private restore_body(context: TranslationPrePipelineContext, translation: string): string {
-    if (context.prepared_lines.every((line) => line.state === "preserved")) {
-      return context.source_text;
-    }
+    const lines = context.prepared_lines;
+    const sent = lines.filter((line) => line.state === "translatable");
+    if (sent.length === 0) return context.source_text;
+
     const output_lines = split_text_lines(translation);
-    const corresponding = output_lines.length === context.prepared_lines.length; // 行数一致才有逐行恢复依据。
-    const projected_dst = corresponding
-      ? context.prepared_lines
-          .map((prepared_line, index) => {
-            if (prepared_line.state === "preserved") return prepared_line.prepared_text;
-            let line = restore_translation_line({
-              restoration_text: prepared_line.restoration_text,
-              prepared_text: prepared_line.prepared_text,
-              translation: (output_lines[index] ?? "").trim(),
-              preserve_rule: context.preserve_rule,
-              source_language: this.config.source_language,
-              target_language: this.config.target_language,
-            });
-            line = this.replace_post_translation(line, context.reference_mappings);
-            return `${prepared_line.leading_whitespace}${line}${prepared_line.trailing_whitespace}`;
-          })
-          .join("\n")
-      : output_lines
-          .map((line) => this.replace_post_translation(line, context.reference_mappings))
-          .join("\n");
-    return restore_text_resource_references(projected_dst, context.reference_mappings);
+    let restored: string[];
+    if (output_lines.length === sent.length) {
+      let output_index = 0;
+      restored = lines.map((prepared_line) => {
+        if (prepared_line.state === "preserved") return prepared_line.prepared_text;
+        let line = restore_translation_line({
+          restoration_text: prepared_line.restoration_text,
+          prepared_text: prepared_line.prepared_text,
+          translation: output_lines[output_index++]!.trim(),
+          preserve_rule: context.preserve_rule,
+          source_language: this.config.source_language,
+          target_language: this.config.target_language,
+        });
+        line = this.replace_post_translation(line, context.reference_mappings);
+        return `${prepared_line.leading_whitespace}${line}${prepared_line.trailing_whitespace}`;
+      });
+    } else {
+      // 行数漂移后无法定位中间的保留行，只有首尾两段仍有确定位置。
+      const first = lines.indexOf(sent[0]!);
+      const last = lines.lastIndexOf(sent[sent.length - 1]!);
+      restored = [
+        ...lines.slice(0, first).map((line) => line.prepared_text),
+        ...output_lines.map((line) =>
+          this.replace_post_translation(line, context.reference_mappings),
+        ),
+        ...lines.slice(last + 1).map((line) => line.prepared_text),
+      ];
+    }
+    return restore_text_resource_references(restored.join("\n"), context.reference_mappings);
   }
 
   /** 替换只作用于普通文本，临时资源引用由映射单独恢复。 */

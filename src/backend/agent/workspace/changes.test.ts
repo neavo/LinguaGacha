@@ -119,6 +119,11 @@ describe("Agent workspace change parser", () => {
       { kind: "translation", fp: "d", text: 42 },
       { kind: "translation", text: "缺指纹" },
     ]);
+    write(ws, AGENT_WORKSPACE_CHANGES.quality_rules.updates.path, [
+      { fp: "qr01", text_preserve: "custom", translation_prompt: true },
+      { fp: "qr01" },
+      { fp: "qr01", text_preserve: "invalid" },
+    ]);
     write(ws, AGENT_WORKSPACE_CHANGES.glossary.creates.path, [
       { src: "甲", dst: "X", info: "", case_sensitive: false, sort: 0, extra: true },
     ]);
@@ -132,6 +137,9 @@ describe("Agent workspace change parser", () => {
       workspacePath: ws,
     });
     expect(parsed.batch.prompts.map((p) => p.text)).toEqual(["正文", null, ""]);
+    expect(parsed.batch.quality_rules).toEqual([
+      { line: 1, fp: "qr01", update: { text_preserve: "custom", translation_prompt: true } },
+    ]);
     expect(parsed.batch.quality.glossary.updates).toEqual([
       { line: 1, kind: "glossary", id: "term-1", fp: "ghij", fields: {}, sort: -1 },
     ]);
@@ -141,6 +149,8 @@ describe("Agent workspace change parser", () => {
     expect(parsed.rejected).toMatchObject([
       { scope: "prompts", line: 4, reason: "invalid_change" },
       { scope: "prompts", line: 5, reason: "invalid_change" },
+      { scope: "quality_rules", line: 2, reason: "invalid_change" },
+      { scope: "quality_rules", line: 3, reason: "invalid_change" },
       { scope: "quality", kind: "glossary", op: "create", src: "甲", reason: "invalid_change" },
     ]);
   });

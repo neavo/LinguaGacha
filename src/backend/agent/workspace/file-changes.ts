@@ -33,7 +33,7 @@ export async function preview_file_changes(args: {
     })),
   };
   const other = [
-    ...(["knowledge", "items", "prompts"] as const).flatMap((scope) =>
+    ...(["knowledge", "items", "prompts", "quality_rules"] as const).flatMap((scope) =>
       parsed.batch[scope].map((row) => ({ scope, op: "update" as const, line: row.line })),
     ),
     ...Object.values(parsed.batch.quality).flatMap((group) =>

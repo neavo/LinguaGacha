@@ -14,10 +14,12 @@ import {
   project_agent_workspace_item,
   project_agent_workspace_prompt,
   project_agent_workspace_quality_entry,
+  project_agent_workspace_quality_rules,
   resolve_agent_workspace_writes,
   type AgentWorkspaceCurrentFacts,
   type AgentWorkspaceIntentBatch,
   type AgentWorkspaceQualityIntents,
+  type AgentWorkspaceQualityRulesPatch,
 } from "./agent-workspace-write";
 import { project_knowledge_fingerprint } from "./project-knowledge";
 
@@ -147,6 +149,58 @@ describe("Agent 工作区对象写入规则", () => {
         expect.objectContaining({ scope: "knowledge", op: "update", line: 1, reason }),
       ]);
     }
+  });
+
+  it("同一指纹下合并互补状态，审批排除同值字段，指纹失配或冲突时整组拒绝", () => {
+    const current = {
+      glossary: true,
+      text_preserve: "smart",
+      pre_replacement: true,
+      post_replacement: true,
+      translation_prompt: false,
+    } as const;
+    const { fp } = project_agent_workspace_quality_rules(current);
+    for (const patch of [
+      { glossary: false },
+      { text_preserve: "custom" as const },
+      { pre_replacement: false },
+      { post_replacement: false },
+      { translation_prompt: true },
+    ]) {
+      expect(project_agent_workspace_quality_rules({ ...current, ...patch }).fp).not.toBe(fp);
+    }
+    const facts: AgentWorkspaceCurrentFacts = {
+      knowledge: null,
+      items: [],
+      quality: {},
+      prompts: {},
+      quality_rules: current,
+    };
+    const apply = (...updates: AgentWorkspaceQualityRulesPatch[]) =>
+      resolve(
+        batch({ quality_rules: updates.map((update, i) => ({ line: i + 1, fp, update })) }),
+        facts,
+      );
+
+    const result = apply({ text_preserve: "custom", glossary: true }, { translation_prompt: true });
+    const change = { text_preserve: "custom", translation_prompt: true };
+    expect(result.applied).toEqual({ quality_rules: change });
+    expect(result.candidates.quality_rules).toEqual([{ line: 1, fp, update: change }]);
+    expect(apply({ glossary: true }).applied).toEqual({});
+    expect(
+      resolve(
+        batch({ quality_rules: [{ line: 1, fp: "stale", update: { glossary: false } }] }),
+        facts,
+      ),
+    ).toMatchObject({
+      applied: {},
+      rejected: [{ scope: "quality_rules", op: "update", line: 1, reason: "fp_mismatch" }],
+    });
+    const conflict = apply({ glossary: false }, { glossary: true });
+    expect(conflict.applied).toEqual({});
+    expect(conflict.rejected).toEqual([
+      { scope: "quality_rules", op: "update", line: 1, reason: "merge_conflict" },
+    ]);
   });
 
   it("quality 按 sort 稳定插入与移动，普通更新保位，同位置 sort 保持 unchanged", () => {

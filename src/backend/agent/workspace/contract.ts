@@ -78,11 +78,12 @@ const workspace_notes: readonly Readonly<{ title: string; lines: readonly string
     ],
   },
   {
-    title: "质量规则",
+    title: "质量规则与翻译提示词",
     lines: [
-      "- `creates` 提供全部业务字段和 `sort`，`updates` 提供至少一个业务字段或 `sort`，`deletes` 只提供 `id` 和 `fp`。",
-      "- 排序时，先移除删除对象和指定了 `sort` 的更新对象，其余对象保留相对顺序。",
+      "- 对规则条目，`creates` 提供全部业务字段和 `sort`，`updates` 至少修改一个业务字段或 `sort`，`deletes` 只提供 `id` 和 `fp`。",
+      "- 排序时先移除删除对象和指定了 `sort` 的更新对象，其余对象保留相对顺序。",
       "- 再按 `sort` 从小到大插回（`-1` 放末尾），位置相同时先放更新、再放新增，各自按变更行序排列。",
+      "- 修改条目或提示词正文不会改变开关或保护模式。用 `ws.contract.changes.quality_rules.updates` 单独或同批调整状态。同一字段提交不同值会拒绝整组状态变更。",
     ],
   },
 ];

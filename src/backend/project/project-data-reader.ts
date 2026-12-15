@@ -162,7 +162,7 @@ export class ProjectDataReader {
     return {
       [TRANSLATION_PROMPT.store_key]: {
         revision: get_section_revision(meta, "prompts"),
-        enabled: Boolean(meta[TRANSLATION_PROMPT.enabled_meta_key] ?? false),
+        enabled: read_translation_prompt_enabled(meta),
         text: this.database.get_rule_text(project_path, TRANSLATION_PROMPT.database_type),
       },
     };
@@ -223,17 +223,29 @@ export class ProjectDataReader {
         rule,
         this.database.get_rules(project_path, rule.database_type),
       ),
-      enabled:
-        rule.enabled_meta_key === null
-          ? rule.default_enabled
-          : rule.normalize_enabled(meta[rule.enabled_meta_key]),
-      mode:
-        rule.mode_meta_key === null
-          ? rule.default_mode
-          : rule.normalize_mode(meta[rule.mode_meta_key]),
+      ...read_quality_rule_state(meta, rule),
       revision: get_section_revision(meta, "quality"),
     };
   }
+}
+
+/** 缓存快照与事务内指纹校验共用缺省值，已保存的关闭状态优先。 */
+export function read_quality_rule_state(meta: JsonRecord, rule: QualityRule) {
+  return {
+    enabled:
+      rule.enabled_meta_key === null
+        ? rule.default_enabled
+        : rule.normalize_enabled(meta[rule.enabled_meta_key]),
+    mode:
+      rule.mode_meta_key === null
+        ? rule.default_mode
+        : rule.normalize_mode(meta[rule.mode_meta_key]),
+  };
+}
+
+/** 提示词正文与启用状态独立存储，校验开关无需读取正文。 */
+export function read_translation_prompt_enabled(meta: JsonRecord): boolean {
+  return Boolean(meta[TRANSLATION_PROMPT.enabled_meta_key]);
 }
 
 /** 空会话和空项目读取共用完整形状，每次创建独立条目数组。 */

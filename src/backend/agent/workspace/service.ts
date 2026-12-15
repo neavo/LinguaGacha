@@ -47,7 +47,7 @@ import { prepare_agent_workspace_changes, type ParsedAgentWorkspaceChanges } fro
 import { AgentWorkspaceDirectories } from "./directories";
 import { AgentWorkspaceFileAccess, is_inside_path } from "./file-access";
 import { preview_file_changes } from "./file-changes";
-import { AGENT_WORKSPACE_APPLY_REVISION_SECTIONS } from "./paths";
+import { AGENT_WORKSPACE_APPLY_REVISION_SECTIONS, agent_workspace_scope_sections } from "./paths";
 import { AGENT_WORKSPACE_RUN_ROOT, AGENT_WORKSPACE_WORK_ROOT } from "./runtime/policy";
 import {
   AgentWorkspaceRunError,
@@ -58,6 +58,7 @@ import {
   AgentWorkspaceSnapshotStore,
   workspace_validation_error,
   project_workspace_prompts,
+  project_workspace_quality_rules_state,
   type ActiveAgentWorkspace,
 } from "./snapshot";
 import { AgentUploadStore } from "./uploads";
@@ -437,6 +438,7 @@ export class AgentWorkspaceService {
       const needs_review =
         batch.items.length > 0 ||
         batch.prompts.length > 0 ||
+        batch.quality_rules.length > 0 ||
         workspace_quality_kinds(batch).length > 0;
       if (!needs_review && !batch.knowledge.length) return this.finish_apply({}, rejected);
 
@@ -526,10 +528,18 @@ export class AgentWorkspaceService {
     batch: ParsedAgentWorkspaceChanges["batch"],
   ): Promise<AgentWorkspaceCurrentFacts> {
     const quality_kinds = workspace_quality_kinds(batch);
+    const need_quality_rules = batch.quality_rules.length > 0;
     const knowledge = batch.knowledge.length
       ? await this.options.database.read_knowledge(project_path)
       : null;
-    const quality_block = quality_kinds.length > 0 ? this.options.cache.quality.readBlock() : null;
+    const quality_block =
+      quality_kinds.length > 0 || need_quality_rules
+        ? this.options.cache.quality.readBlock()
+        : null;
+    const prompts_block =
+      batch.prompts.length > 0 || need_quality_rules
+        ? this.options.cache.prompts.readBlock()
+        : null;
     return {
       knowledge,
       items: [...new Set(batch.items.map((item) => item.item_id))].flatMap(
@@ -539,9 +549,11 @@ export class AgentWorkspaceService {
         quality_block === null
           ? {}
           : Object.fromEntries(quality_kinds.map((kind) => [kind, quality_block[kind].entries])),
-      prompts: batch.prompts.length
-        ? project_workspace_prompts(this.options.cache.prompts.readBlock())
-        : {},
+      prompts: prompts_block ? project_workspace_prompts(prompts_block) : {},
+      quality_rules:
+        quality_block && prompts_block && need_quality_rules
+          ? project_workspace_quality_rules_state(quality_block, prompts_block)
+          : null,
     };
   }
 
@@ -695,7 +707,10 @@ function classify_rejections(
   current: ProjectDataSectionRevisions,
 ): AgentWorkspaceRejectedChange[] {
   return rows.map((row) =>
-    is_drift(row) && (baseline[row.scope] ?? 0) === (current[row.scope] ?? 0)
+    is_drift(row) &&
+    agent_workspace_scope_sections(row.scope).every(
+      (section) => (baseline[section] ?? 0) === (current[section] ?? 0),
+    )
       ? { ...row, reason: "invalid_change" }
       : row,
   );
@@ -706,9 +721,11 @@ function summarize_applied_changes(
   applied: AgentWorkspaceAppliedSummary,
 ): AgentPendingWriteSummary {
   const quality = applied.quality ?? {};
+  const rules = applied.quality_rules ?? {};
   const count_quality = (kind: QualityRuleKind): number => {
     const summary = quality[kind];
-    return summary === undefined ? 0 : summary.created + summary.updated + summary.deleted;
+    const entries = summary === undefined ? 0 : summary.created + summary.updated + summary.deleted;
+    return entries + (rules[kind] === undefined ? 0 : 1);
   };
   return {
     knowledge: applied.knowledge?.updated ?? 0,
@@ -718,7 +735,8 @@ function summarize_applied_changes(
     textPreserve: count_quality("text_preserve"),
     preReplacement: count_quality("pre_replacement"),
     postReplacement: count_quality("post_replacement"),
-    prompts: applied.prompts?.updated.length ?? 0,
+    prompts:
+      (applied.prompts?.updated.length ?? 0) + (rules.translation_prompt === undefined ? 0 : 1),
   };
 }
 
