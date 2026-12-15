@@ -17,10 +17,9 @@ declare const uv: UvApi;
 export const UV_DESCRIPTION = [
   "### Python：`@lg/uv`",
   "",
-  `- **调用方式**：通过 \`import { uv } from "@lg/uv"\` 导入，执行随附的 uv \`${app_package.bundledTools.uv}\`。参数直接传给 uv，不经过 shell 且不读取 stdin；程序以工作区根目录为 \`cwd\`，\`uv.run\` 不返回捕获输出，结构化结果写入文件后由脚本读取。`,
-  `- **共享与排队**：\`uv.directory\` 是所有工程共用的 Python 工程（初始声明 CPython ${DEFAULT_PYTHON_VERSION}，缺解释器或依赖时需联网），重启后保留，改动会影响后续全部任务，同一脚本内按顺序执行（单次失败不阻塞后续），跨脚本的写入操作自动排队。`,
-  '- **依赖管理**：先用 `uv.missing(specs)` 同步核对 `.venv` 中的已安装包与版本（支持包名与 PEP 440 版本约束），缺失或版本不符时用 `uv.run(["add", ...missing])` 安装或升级；用 `remove` 移除、`tree` 查看、`uv.run(["run", "python", "work/script.py"])` 运行脚本（注意首项为 `"run"`），不要使用 `uv pip`（不写入声明，环境重建后丢失）或 `uv init`（不接受固定 `UV_PROJECT`）。',
-  `- **源与恢复**：未传索引参数时，按网络出口地区选用 PyPI 或国内镜像 \`${UV_INDEXES.mirror}\`（工程以 \`--no-config\` 运行，默认源变化后自动更新 \`uv.lock\`）；配置损坏时修复 \`uv.directory\` 下的 \`pyproject.toml\`。`,
+  `- **调用与共享**：\`import { uv } from "@lg/uv"\` 调用随附 uv \`${app_package.bundledTools.uv}\`（不经 shell、不读 stdin，\`cwd\` 为工作区根目录）。\`uv.directory\` 为所有工程共用的 Python 工程（初始 CPython ${DEFAULT_PYTHON_VERSION}），跨脚本写操作自动排队；\`uv.run\` 不返回输出，结构化结果写入文件再读。`,
+  '- **依赖与运行**：先用 `uv.missing(specs)` 核对 `.venv`，缺失或版本不符时用 `uv.run(["add", ...missing])` 安装；运行脚本用 `uv.run(["run", "python", "work/script.py"])`（首项必须为 `"run"`）。禁止使用 `uv pip`（不入声明）和 `uv init`。',
+  `- **源与修复**：未指定索引时自动选用 PyPI 或镜像 \`${UV_INDEXES.mirror}\`；工程配置损坏时直接修复 \`uv.directory\` 下的 \`pyproject.toml\`。`,
   "",
   "```ts",
   format_uv_typescript_api(),

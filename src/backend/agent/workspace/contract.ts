@@ -2,21 +2,16 @@ import { AGENT_DOCUMENT_MAX_BYTES } from "../../../shared/agent";
 import {
   AGENT_WORKSPACE_PATHS,
   AGENT_WORKSPACE_QUALITY_ENTRY_PATHS,
-  AGENT_WORKSPACE_CHANGE_OPERATIONS,
-  AGENT_WORKSPACE_QUALITY_CHANGE_PATHS,
-  AGENT_WORKSPACE_CHANGE_PATHS,
+  AGENT_WORKSPACE_CHANGES,
 } from "./paths";
-import type { AgentWorkspaceQualityChangeOperation } from "./paths";
 import { create_schema_renderer } from "./schema-description";
 import { Type, type Static, type TSchema } from "typebox";
 
 import { QUALITY_RULE_KINDS, type QualityRuleKind } from "../../../domain/quality";
 import {
-  AGENT_WORKSPACE_KNOWLEDGE_UPDATE_SCHEMA,
   AGENT_WORKSPACE_FILE_SCHEMAS,
   AGENT_WORKSPACE_FP_SCHEMA,
   AGENT_WORKSPACE_ITEM_SCHEMA,
-  AGENT_WORKSPACE_ITEM_UPDATE_SCHEMA,
   AGENT_WORKSPACE_PROMPTS_SCHEMA,
   AGENT_WORKSPACE_PROMPT_UPDATE_SCHEMA,
   AGENT_WORKSPACE_PROJECT_META_SCHEMA,
@@ -105,24 +100,6 @@ const quality_entry_datasets = Object.fromEntries<ContractEntryDefinition>(
   ]),
 ) as Record<QualityRuleKind, ContractEntryDefinition>;
 
-/** 按领域类型和操作名关联变更路径与记录约束。 */
-const quality_changes = Object.fromEntries<
-  Record<AgentWorkspaceQualityChangeOperation, ContractEntryDefinition>
->(
-  QUALITY_RULE_KINDS.map((kind) => [
-    kind,
-    Object.fromEntries<ContractEntryDefinition>(
-      AGENT_WORKSPACE_CHANGE_OPERATIONS.map((operation) => [
-        operation,
-        {
-          path: AGENT_WORKSPACE_QUALITY_CHANGE_PATHS[kind][operation],
-          schema: AGENT_WORKSPACE_QUALITY_SCHEMAS[kind][operation],
-        },
-      ]),
-    ) as Record<AgentWorkspaceQualityChangeOperation, ContractEntryDefinition>,
-  ]),
-) as Record<QualityRuleKind, Record<AgentWorkspaceQualityChangeOperation, ContractEntryDefinition>>;
-
 /** 路径和记录 Schema 在此关联，运行时索引与 system 契约均从这里生成。 */
 const definition = {
   datasets: {
@@ -144,36 +121,7 @@ const definition = {
     },
     ...quality_entry_datasets,
   },
-  changes: {
-    knowledge: {
-      updates: {
-        path: AGENT_WORKSPACE_CHANGE_PATHS.knowledge.updates,
-        schema: AGENT_WORKSPACE_KNOWLEDGE_UPDATE_SCHEMA,
-      },
-    },
-    files: Object.fromEntries(
-      [...AGENT_WORKSPACE_CHANGE_OPERATIONS, "replaces" as const].map((operation) => [
-        operation,
-        {
-          path: AGENT_WORKSPACE_CHANGE_PATHS.files[operation],
-          schema: AGENT_WORKSPACE_FILE_SCHEMAS[operation],
-        },
-      ]),
-    ),
-    items: {
-      updates: {
-        path: AGENT_WORKSPACE_CHANGE_PATHS.items.updates,
-        schema: AGENT_WORKSPACE_ITEM_UPDATE_SCHEMA,
-      },
-    },
-    prompts: {
-      updates: {
-        path: AGENT_WORKSPACE_CHANGE_PATHS.prompts.updates,
-        schema: AGENT_WORKSPACE_PROMPT_UPDATE_SCHEMA,
-      },
-    },
-    ...quality_changes,
-  },
+  changes: AGENT_WORKSPACE_CHANGES,
 };
 
 /** 运行时只公开路径，记录用途和结构留在 system 契约。 */

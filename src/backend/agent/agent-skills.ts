@@ -5,10 +5,7 @@ import { pathToFileURL } from "node:url";
 import { read_agent_skill_metadata } from "./agent-skill-document";
 
 import { is_json_record } from "../../domain/json";
-import {
-  normalize_agent_skill_settings,
-  type AgentSkillSettings,
-} from "../../domain/agent-skill-settings";
+import type { AgentSkillSettings } from "../../domain/agent-skill-settings";
 import type { AgentSkillSource } from "../../shared/agent-skills";
 import { default_native_fs, type NativeFs } from "../../native/native-fs";
 import {
@@ -40,7 +37,11 @@ type AgentSkillCatalogDefinition = Pick<
 >;
 
 export type AgentSkillLog = Pick<LogManager, "warning">;
-type AgentSkillNativeFs = Pick<NativeFs, "read_dirents" | "read_text_file" | "real_path" | "stat">;
+type AgentSkillNativeFs = Pick<
+  NativeFs,
+  "read_dirents_async" | "read_text_file_async" | "real_path_async" | "stat_async"
+>;
+export type AgentSkillCache = Map<string, { revision: string; pkg: AgentSkillPackage }>;
 export type AgentSkillPaths = Pick<
   AppPathService,
   "get_agent_builtin_skill_dir" | "get_agent_user_skill_dir"
@@ -51,20 +52,6 @@ export type AgentSkillPackage = {
   source: AgentSkillSource; // 偏好身份与同名覆盖优先级。
   userManageable: boolean; // 不可管理的内置包保留运行时名称，独立于用户偏好。
 };
-
-/** 扫描技能并按偏好选择每个名称的启用来源。 */
-export function load_agent_skills(
-  paths: AgentSkillPaths,
-  log_manager: AgentSkillLog,
-  settings: AgentSkillSettings = normalize_agent_skill_settings(undefined),
-  native_fs: AgentSkillNativeFs = default_native_fs,
-): AgentSkillDefinition[] {
-  const packages = [
-    ...scan_agent_skill_source("builtin", paths, log_manager, native_fs),
-    ...scan_agent_skill_source("user", paths, log_manager, native_fs),
-  ];
-  return select_agent_skills(packages, settings);
-}
 
 /** 管理命令与会话读取共用启用、同名覆盖和排序规则。 */
 export function select_agent_skills(
@@ -83,68 +70,117 @@ export function select_agent_skills(
   return sort_agent_skill_packages([...selected.values()], settings).map((item) => item.definition);
 }
 
-/** 按单一来源扫描并保留首个有效同名包，供服务层复用只读内置包缓存。 */
-export function scan_agent_skill_source(
+/** 单一来源按路径顺序保留首个有效同名包。用户目录每次重扫，未变的包复用解析结果。 */
+export async function scan_agent_skill_source(
   source: AgentSkillSource,
   paths: AgentSkillPaths,
-  log_manager: AgentSkillLog,
-  native_fs: AgentSkillNativeFs = default_native_fs,
-): AgentSkillPackage[] {
-  const skills: AgentSkillPackage[] = [];
+  log: AgentSkillLog,
+  cache?: AgentSkillCache,
+  fs: AgentSkillNativeFs = default_native_fs,
+): Promise<AgentSkillPackage[]> {
   const root =
     source === "builtin" ? paths.get_agent_builtin_skill_dir() : paths.get_agent_user_skill_dir();
-  const names = new Map<string, string>(); // 按路径顺序保留首个有效同名包。
-  for (const filePath of discover_skill_files(root, log_manager, native_fs).sort((a, b) =>
-    a.localeCompare(b),
-  )) {
-    let metadata: ReturnType<typeof read_agent_skill_metadata>;
+  const discovered = await discover_skill_files(root, log, fs);
+  const names = new Map<string, string>();
+  const skills: AgentSkillPackage[] = [];
+  if (cache) {
+    const present = new Set(discovered);
+    for (const file of cache.keys()) if (!present.has(file)) cache.delete(file);
+  }
+  for (const file of discovered.sort((a, b) => a.localeCompare(b))) {
     try {
-      metadata = read_agent_skill_metadata(
-        native_fs.read_text_file(filePath),
-        path.basename(path.dirname(filePath)),
-      );
+      const pkg = await read_skill_package(file, source, log, fs, cache);
+      const { name } = pkg.definition;
+      const selected = names.get(name);
+      if (selected) {
+        log_skill_failure(log, "技能名称重复，已跳过后发现的技能", { name, path: file, selected });
+        continue;
+      }
+      names.set(name, file);
+      skills.push(pkg);
     } catch (error) {
-      log_skill_failure(log_manager, error, { path: filePath, phase: "metadata" });
-      continue;
+      cache?.delete(file);
+      log_skill_failure(log, error, { path: file, phase: "metadata" });
     }
-    const previous = names.get(metadata.name);
-    if (previous) {
-      log_skill_failure(log_manager, "技能名称重复，已跳过后发现的技能", {
-        name: metadata.name,
-        path: filePath,
-        selected: previous,
-      });
-      continue;
+  }
+  return skills;
+}
+
+/** 同长度替换或保留修改时间的复制也可能改变内容，额外比较文件身份与状态变更时间。 */
+async function skill_file_revision(fs: AgentSkillNativeFs, file: string): Promise<string> {
+  const { ino, size, mtimeMs, ctimeMs } = await fs.stat_async(file);
+  return [ino, size, mtimeMs, ctimeMs].join(":");
+}
+
+/** 主文档决定技能身份，可选的显示配置读取失败时回退，本次结果不进入缓存。 */
+async function read_skill_package(
+  file: string,
+  source: AgentSkillSource,
+  log: AgentSkillLog,
+  fs: AgentSkillNativeFs,
+  cache?: AgentSkillCache,
+): Promise<AgentSkillPackage> {
+  const directory = path.dirname(file);
+  const ui_path = path.join(directory, AGENT_SKILL_UI_FILE);
+  let revision: string | undefined;
+  let has_ui = true;
+  if (cache) {
+    const main = await skill_file_revision(fs, file);
+    try {
+      revision = main + "/" + (await skill_file_revision(fs, ui_path));
+    } catch (error) {
+      has_ui = false;
+      if (is_not_found_error(error)) revision = main;
+      else log_skill_failure(log, error, { path: ui_path });
     }
-    names.set(metadata.name, filePath);
-    const { name, description, disableModelInvocation } = metadata;
-    const skill = {
+    const cached = cache.get(file);
+    if (cached && cached.revision === revision) return cached.pkg;
+    cache.delete(file);
+  }
+  const { name, description, disableModelInvocation } = read_agent_skill_metadata(
+    await fs.read_text_file_async(file),
+    path.basename(directory),
+  );
+  let display = default_skill_ui(description);
+  if (has_ui) {
+    try {
+      display = parse_skill_ui(await fs.read_text_file_async(ui_path), ui_path, display, log);
+    } catch (error) {
+      if (!is_not_found_error(error)) log_skill_failure(log, error, { path: ui_path });
+      revision = undefined;
+    }
+  }
+  const { userManageable, ...ui } = display;
+  const pkg = {
+    source,
+    definition: {
       name,
       description,
       disableModelInvocation,
-      filePath: filePath.replaceAll("\\", "/"),
-    };
-    const { userManageable, ...ui } = load_skill_ui(skill, log_manager, native_fs);
-    skills.push({
-      source,
-      definition: { ...skill, ...ui },
-      userManageable: source === "user" || userManageable,
-    });
-  }
-  return skills;
+      filePath: file.replaceAll("\\", "/"),
+      ...ui,
+    },
+    userManageable: source === "user" || userManageable,
+  };
+  if (revision) cache?.set(file, { revision, pkg });
+  return pkg;
 }
 
 const SKILL_SCAN_MAX_DEPTH = 6;
 const SKILL_SCAN_MAX_DIRECTORIES = 2_000;
 const SKILL_SCAN_MAX_ENTRIES = 20_000;
 
-/** 有界遍历已授权根，真实路径去重同时阻止目录链接循环。 */
-function discover_skill_files(root: string, log: AgentSkillLog, fs: AgentSkillNativeFs): string[] {
+/** 目录按真实位置去重，顺序遍历保证同名选择和额度裁剪结果稳定。 */
+async function discover_skill_files(
+  root: string,
+  log: AgentSkillLog,
+  fs: AgentSkillNativeFs,
+): Promise<string[]> {
   const files: string[] = [];
-  const visited = new Set<string>(); // 同一真实目录只扫描一次，链接循环在此终止。
-  let entries_read = 0; // 每个资源根共用目录项额度。
-  let limit_reported = false; // 每个根的额度诊断只记录一次。
-  /** 记录一次遍历裁剪原因，已发现的技能仍交付调用方。 */
+  const visited = new Set<string>();
+  let entries_read = 0;
+  let limit_reported = false;
+  // 每个根只报告一次额度耗尽，保留已发现的技能。
   const report_limit = (): void => {
     if (limit_reported) return;
     limit_reported = true;
@@ -152,22 +188,21 @@ function discover_skill_files(root: string, log: AgentSkillLog, fs: AgentSkillNa
   };
   let real_root: string;
   try {
-    real_root = fs.real_path(root);
+    real_root = await fs.real_path_async(root);
   } catch (error) {
     if (!is_not_found_error(error))
       log_skill_failure(log, error, { path: root, phase: "discovery" });
     return files;
   }
-  /** 沿链接解析目标，资源授权始终以真实根目录判定。 */
-  const check_inside = (target: string): string => {
-    const real = fs.real_path(target);
+  // 目录链接和主文档链接都按真实目标判断授权范围。
+  const check_inside = async (target: string): Promise<string> => {
+    const real = await fs.real_path_async(target);
     const relative = path.relative(real_root, real);
     if (relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative))
       throw new Error("Skill path resolves outside its resource root.");
     return real;
   };
-  /** 按名称遍历所有候选，单个分支失败不阻断其他目录。 */
-  const walk = (directory: string, depth: number): void => {
+  const walk = async (directory: string, depth: number): Promise<void> => {
     if (
       depth > SKILL_SCAN_MAX_DEPTH ||
       visited.size >= SKILL_SCAN_MAX_DIRECTORIES ||
@@ -177,25 +212,31 @@ function discover_skill_files(root: string, log: AgentSkillLog, fs: AgentSkillNa
       return;
     }
     try {
-      const real = check_inside(directory);
+      const real = depth === 0 ? real_root : await check_inside(directory);
       if (visited.has(real)) return;
       visited.add(real);
-      for (const entry of fs.read_dirents(directory).sort((a, b) => a.name.localeCompare(b.name))) {
+      const dirents = (await fs.read_dirents_async(directory)).sort((a, b) =>
+        a.name.localeCompare(b.name),
+      );
+      for (const entry of dirents) {
         if (++entries_read > SKILL_SCAN_MAX_ENTRIES) {
           report_limit();
           break;
         }
         const target = path.join(directory, entry.name);
         try {
-          if (entry.name === AGENT_SKILL_MAIN_FILE && fs.stat(target).isFile()) {
-            check_inside(target);
+          if (
+            entry.name === AGENT_SKILL_MAIN_FILE &&
+            (entry.isFile() || (entry.isSymbolicLink() && (await fs.stat_async(target)).isFile()))
+          ) {
+            if (entry.isSymbolicLink()) await check_inside(target);
             files.push(target);
           } else if (
             !entry.name.startsWith(".") &&
-            (entry.isDirectory() || entry.isSymbolicLink()) &&
-            fs.stat(target).isDirectory()
+            (entry.isDirectory() ||
+              (entry.isSymbolicLink() && (await fs.stat_async(target)).isDirectory()))
           ) {
-            walk(target, depth + 1);
+            await walk(target, depth + 1);
           }
         } catch (error) {
           log_skill_failure(log, error, { path: target, phase: "discovery" });
@@ -205,7 +246,7 @@ function discover_skill_files(root: string, log: AgentSkillLog, fs: AgentSkillNa
       log_skill_failure(log, error, { path: directory, phase: "discovery" });
     }
   };
-  walk(root, 0);
+  await walk(root, 0);
   return files;
 }
 
@@ -272,28 +313,24 @@ function escape_agent_skill_xml(value: string): string {
     .replaceAll("'", "&apos;");
 }
 
-/**
- * 同目录 ui.json 定义用户管理、补全可见性、顺序和描述。缺失或无效时回退到默认值。
- */
-function load_skill_ui(
-  skill: Pick<AgentSkillDefinition, "description" | "filePath">,
-  log_manager: AgentSkillLog,
-  native_fs: AgentSkillNativeFs,
+/** 构造缺失或无效 ui.json 时的默认显示配置。 */
+function default_skill_ui(
+  description: string,
 ): AgentSkillUi & Pick<AgentSkillPackage, "userManageable"> {
-  const fallback = {
+  return {
     visible: true,
     userManageable: true,
-    displayDescriptions: create_agent_skill_display_descriptions(skill.description),
+    displayDescriptions: create_agent_skill_display_descriptions(description),
   };
-  const file_path = path.join(path.dirname(skill.filePath), AGENT_SKILL_UI_FILE);
-  let text: string;
-  try {
-    text = native_fs.read_text_file(file_path);
-  } catch (error) {
-    // 显示配置可省略；其它加载失败记录后使用默认配置。
-    if (!is_not_found_error(error)) log_skill_failure(log_manager, error, { path: file_path });
-    return fallback;
-  }
+}
+
+/** 显示配置整体校验，任何字段无效都回退到技能描述。 */
+function parse_skill_ui(
+  text: string,
+  file_path: string,
+  fallback: ReturnType<typeof default_skill_ui>,
+  log_manager: AgentSkillLog,
+): AgentSkillUi & Pick<AgentSkillPackage, "userManageable"> {
   let parsed: unknown;
   try {
     parsed = JSON.parse(text) as unknown;

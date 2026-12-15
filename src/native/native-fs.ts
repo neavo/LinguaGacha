@@ -38,12 +38,22 @@ export function normalize_native_file_bytes(content: unknown): Uint8Array {
 export class NativeFs {
   /** 同步有界读取供工作区预览使用，字节捕获期间脚本和清理无法插入。 */
   public read_prefix(file_path: string, length: number): Buffer {
+    return this.read_range_sync(file_path, 0, length);
+  }
+
+  /** 打开供调用方持有的原生文件句柄。调用方负责在所有结束路径关闭句柄。 */
+  public async open_file(file_path: string, flags: string): Promise<FileHandle> {
+    return await fs.promises.open(this.to_native_path(file_path), flags);
+  }
+
+  /** 同步按字节范围读取，供超长日志头尾有界预览使用，避免整文件读入内存。 */
+  public read_range_sync(file_path: string, offset: number, length: number): Buffer {
     const handle = fs.openSync(this.to_native_path(file_path), "r");
     try {
       const buffer = Buffer.alloc(length);
       let count = 0;
       while (count < length) {
-        const size = fs.readSync(handle, buffer, count, length - count, null);
+        const size = fs.readSync(handle, buffer, count, length - count, offset + count);
         if (size === 0) break;
         count += size;
       }
@@ -51,11 +61,6 @@ export class NativeFs {
     } finally {
       fs.closeSync(handle);
     }
-  }
-
-  /** 打开供调用方持有的原生文件句柄。调用方负责在所有结束路径关闭句柄。 */
-  public async open_file(file_path: string, flags: string): Promise<FileHandle> {
-    return await fs.promises.open(this.to_native_path(file_path), flags);
   }
 
   /** 日志按字节定位，范围读取不把当天完整文件加载到内存。 */
@@ -122,6 +127,11 @@ export class NativeFs {
     return fs.statSync(this.to_native_path(target_path));
   }
 
+  /** 异步读取文件或目录状态，避免高频路径阻塞主事件循环。 */
+  public stat_async(target_path: string): Promise<node_fs.Stats> {
+    return fs.promises.stat(this.to_native_path(target_path));
+  }
+
   /** 读取入口本身，保留目录链接与失效链接的身份。 */
   public lstat(target_path: string): node_fs.Stats {
     return fs.lstatSync(this.to_native_path(target_path));
@@ -141,6 +151,11 @@ export class NativeFs {
    */
   public real_path(target_path: string): string {
     return fs.realpathSync.native(this.to_native_path(target_path));
+  }
+
+  /** 异步解析现存路径的真实位置，供非阻塞目录扫描使用。 */
+  public real_path_async(target_path: string): Promise<string> {
+    return fs.promises.realpath(this.to_native_path(target_path));
   }
 
   /**
@@ -223,6 +238,14 @@ export class NativeFs {
    */
   public read_text_file(file_path: string, encoding: BufferEncoding = "utf-8"): string {
     return fs.readFileSync(this.to_native_path(file_path), encoding);
+  }
+
+  /** 异步读取文本文件，供技能扫描与轻量变更清单读取使用。 */
+  public read_text_file_async(
+    file_path: string,
+    encoding: BufferEncoding = "utf-8",
+  ): Promise<string> {
+    return fs.promises.readFile(this.to_native_path(file_path), encoding);
   }
 
   /** 流式读取大文件，仍复用平台长路径策略。 */

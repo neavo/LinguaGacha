@@ -1,3 +1,4 @@
+import { agent_batch as batch } from "../../test/agent-workspace-fixture";
 import { describe, expect, it } from "vitest";
 import type { ProjectItemPublicRecord } from "../../domain/item";
 import type { JsonRecord } from "../../domain/json";
@@ -9,7 +10,6 @@ import type {
 } from "../../domain/quality";
 import { AGENT_DOCUMENT_MAX_BYTES } from "../../shared/agent";
 import {
-  create_empty_agent_workspace_intent_batch,
   derive_agent_workspace_apply_status,
   project_agent_workspace_item,
   project_agent_workspace_prompt,
@@ -268,16 +268,6 @@ describe("Agent 工作区对象写入规则", () => {
 
 function resolve(batch_value: AgentWorkspaceIntentBatch, current: AgentWorkspaceCurrentFacts) {
   return resolve_agent_workspace_writes({ batch: batch_value, current });
-}
-
-function batch(args: {
-  knowledge?: AgentWorkspaceIntentBatch["knowledge"];
-  items?: AgentWorkspaceIntentBatch["items"];
-  prompts?: AgentWorkspaceIntentBatch["prompts"];
-  quality?: Partial<Record<QualityRuleKind, AgentWorkspaceQualityIntents>>;
-}): AgentWorkspaceIntentBatch {
-  const empty = create_empty_agent_workspace_intent_batch();
-  return { ...empty, ...args, quality: { ...empty.quality, ...args.quality } };
 }
 
 function create_item(

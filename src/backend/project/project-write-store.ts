@@ -30,7 +30,11 @@ import type {
 import * as AppErrors from "../../shared/error";
 import { apply_project_item_field_patch } from "../../shared/project/project-item-update";
 import { create_quality_rule_entry_id } from "../../shared/quality/quality-rule-entry";
-import { get_section_revision, ProjectDataReader } from "./project-data-reader";
+import {
+  build_section_revisions_from_meta,
+  get_section_revision,
+  ProjectDataReader,
+} from "./project-data-reader";
 import type { ProjectChangePublisher } from "./project-write-event-adapter";
 import type { ProjectExpectedSectionRevisions } from "./project-write-request";
 import type { ProjectItemWriteChange, TranslationItemPatch } from "./project-write-request";
@@ -46,13 +50,12 @@ import {
 } from "./project-committed-change";
 import {
   resolve_agent_workspace_writes,
-  has_agent_workspace_applied_changes,
+  workspace_quality_kinds,
   type AgentWorkspaceIntentBatch,
   type AgentWorkspaceRejectedChange,
   type AgentWorkspaceAppliedSummary,
 } from "./agent-workspace-write";
 import type { PromptKind } from "../../domain/prompt";
-import { QUALITY_RULE_KINDS, type QualityRuleKind } from "../../domain/quality";
 
 type RevisionBackedSection = "knowledge" | "project" | "files" | "items" | "proofreading";
 const PROJECT_ITEM_WRITE_VALIDATOR = Compile(Type.Array(PROJECT_ITEM_WRITE_SCHEMA)); // 全量写入复用编译结果，校验完成后再替换事实。
@@ -636,11 +639,12 @@ export class ProjectWriteStore {
   }): Promise<{
     applied: AgentWorkspaceAppliedSummary;
     rejected: AgentWorkspaceRejectedChange[];
-    destroyed: boolean;
+    previousRevisions: ProjectDataSectionRevisions;
     sectionRevisions: ProjectDataSectionRevisions;
   }> {
     let revisions: ProjectDataSectionRevisions = {};
     let actual: AgentWorkspaceWriteOutcome | null = null;
+    let pre_commit_revisions: ProjectDataSectionRevisions = {};
     await this.commit_runtime_change(
       {
         projectPath: request.projectPath,
@@ -649,6 +653,8 @@ export class ProjectWriteStore {
         source: request.source,
         updatedSections: [],
         prepare: (revision_context) => {
+          // 部分成功也会推进修订，拒绝原因必须按写入前的事务快照判断。
+          pre_commit_revisions = build_section_revisions_from_meta(revision_context.meta);
           const outcome = this.resolve_agent_workspace_changes(revision_context.database, request);
           actual = outcome;
           const updated_sections = this.build_agent_updated_sections(outcome);
@@ -684,12 +690,7 @@ export class ProjectWriteStore {
     return {
       applied: outcome.applied,
       rejected: outcome.rejected,
-      destroyed:
-        has_agent_workspace_applied_changes(outcome.applied) ||
-        outcome.rejected.some(
-          (rejection) =>
-            rejection.reason === "fp_mismatch" || rejection.reason === "target_missing",
-        ),
+      previousRevisions: pre_commit_revisions,
       sectionRevisions: revisions,
     };
   }
@@ -706,16 +707,13 @@ export class ProjectWriteStore {
       request.projectPath,
       request.batch.items.map((item) => item.item_id),
     );
-    const quality_kinds = QUALITY_RULE_KINDS.filter((kind) => {
-      const intents = request.batch.quality[kind];
-      return intents.creates.length + intents.updates.length + intents.deletes.length > 0;
-    });
     const quality = Object.fromEntries(
-      quality_kinds.map((kind) => {
+      workspace_quality_kinds(request.batch).map((kind) => {
         const storage = resolve_project_quality_rule_storage(kind);
-        return [kind, database.get_rules(request.projectPath, storage.database_type)];
+        const entries = database.get_rules(request.projectPath, storage.database_type);
+        return [kind, Array.isArray(entries) ? entries : []];
       }),
-    ) as Record<QualityRuleKind, JsonValue>;
+    );
     const prompt_kinds = [...new Set(request.batch.prompts.map((intent) => intent.kind))];
     const prompts = Object.fromEntries(
       prompt_kinds.map((kind) => {
@@ -727,9 +725,7 @@ export class ProjectWriteStore {
       batch: request.batch,
       current: {
         items,
-        quality: Object.fromEntries(
-          quality_kinds.map((kind) => [kind, Array.isArray(quality[kind]) ? quality[kind] : []]),
-        ),
+        quality,
         prompts,
         knowledge: request.batch.knowledge.length
           ? database.read_knowledge(request.projectPath)

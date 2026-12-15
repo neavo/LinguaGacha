@@ -1011,7 +1011,7 @@ async function run(
 
 /** 本场景期待额度内的完整输出。 */
 function output_content(output: AgentProcessOutput) {
-  if (!("content" in output)) throw new Error(output.message);
+  if ("truncated" in output) throw new Error(`Output truncated: ${output.path}`);
   return output.content;
 }
 

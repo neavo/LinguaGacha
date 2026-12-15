@@ -472,7 +472,7 @@ describe("ProjectContentService", () => {
         ...base_req,
         creates: [{ source_path: extra }, { source_path: project_path("missing.txt") }],
       }),
-    ).toMatchObject({ kind: "source_failed" });
+    ).toMatchObject({ kind: "source_failed", failures: [{ op: "create", record: 1 }] });
     expect(await database.get_asset_count(lg_path)).toBe(1);
 
     // 重名冲突拒绝
@@ -489,7 +489,7 @@ describe("ProjectContentService", () => {
       creates: [
         { source_path: generic, inheritance_mode: "inherit" },
         { source_path: extra, file_path: "chapter\\extra.txt" },
-        { source_path: broken },
+        { source_path: broken, original_source_path: "work/broken.json" },
       ],
     });
     if (res.kind !== "applied") throw new Error("expected applied");
@@ -500,7 +500,11 @@ describe("ProjectContentService", () => {
       inherited: 3,
       contested: [disputed.map((i) => i.id)],
     });
-    expect(res.files.created[2]).toMatchObject({ items: 0, parse_failed: ["broken.json"] });
+    expect(res.files.created[2]).toMatchObject({
+      source_path: "work/broken.json",
+      items: 0,
+      parse_failed: ["broken.json"],
+    });
     expect(saved.find((i) => i.file_path === "chapter/extra.txt")).toMatchObject({
       dst: "",
       status: "NONE",
@@ -650,7 +654,7 @@ describe("ProjectContentService", () => {
         replaces: [{ file_path: "book.image", source_path: source, inheritance_mode: "inherit" }],
         expectedSectionRevisions: await rev(),
       }),
-    ).toMatchObject({ kind: "source_failed" });
+    ).toMatchObject({ kind: "source_failed", failures: [{ op: "replace", record: 0 }] });
     expect(await database.read_asset_content(lg_path, "book.image")).toEqual(asset);
 
     fs.writeFileSync(source, f.pack());

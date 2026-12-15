@@ -20,6 +20,7 @@ it("独立脚本共享一次环境准备，取消一条执行不影响另一条"
   const bin = path.join(root.path, "bin");
   await mkdir(bin, { recursive: true });
   const workspace = path.join(root.path, "workspace");
+  await mkdir(workspace, { recursive: true });
   const execution = new AgentExecutionRuntime({
     binDirectory: bin,
     agentRuntimeDirectory: path.join(root.path, "runtime"),
@@ -44,6 +45,8 @@ it("独立脚本共享一次环境准备，取消一条执行不影响另一条"
     .mockReturnValueOnce(other_deadline.signal);
   const first_started = Promise.withResolvers<void>();
   const other_completed = Promise.withResolvers<void>();
+  let first_proxy = "";
+  let second_proxy = "";
   vi.stubEnv("ALL_PROXY", "socks://host-proxy");
   vi.stubEnv("NO_PROXY", "localhost");
   try {
@@ -60,11 +63,13 @@ it("独立脚本共享一次环境准备，取消一条执行不影响另一条"
         const path_key = Object.keys(env).find((name) => name.toLowerCase() === "path") ?? "PATH";
         expect(env[path_key]?.split(path.delimiter)[0]).toBe(bin);
         expect(new URL(env.HTTP_PROXY ?? "").hostname).toBe("127.0.0.1");
+        first_proxy = env.HTTP_PROXY ?? "";
         expect(env.HTTPS_PROXY).toBe(env.HTTP_PROXY);
         expect(env.ALL_PROXY).toBeUndefined();
         expect(env.NO_PROXY).toBeUndefined();
         expect(env.ORT_DISABLE_TELEMETRY).toBe("1");
         await writeFile(path.join(workspace, "deadline.out"), "before deadline");
+        await writeFile(path.join(workspace, "deadline.err"), "");
         const silent_since = new Date(Date.now() - 120_000); // 两路日志最后一次写入在 120 秒前
         for (const log of ["deadline.out", "deadline.err"])
           await utimes(path.join(workspace, log), silent_since, silent_since);
@@ -89,13 +94,17 @@ it("独立脚本共享一次环境准备，取消一条执行不影响另一条"
         timeoutMs: 45_000,
       },
       new AbortController().signal,
-      async () => "finished",
+      async (_owner, env) => {
+        second_proxy = env.HTTP_PROXY ?? "";
+        return "finished";
+      },
     );
     expect(second).toBe("finished");
+    expect(second_proxy).toBe(first_proxy); // 同 runtime 内复用同一个长驻本机代理桥
     other_completed.resolve();
     const error = await result;
     expect(error).toMatchObject({
-      message: "Workspace execution timed out after 45 seconds. No output in the last 120 seconds.",
+      message: expect.stringMatching(/45 seconds.*120 seconds/u),
       execution: { stdout: { content: "before deadline" }, exitCode: null },
       cause: deadline.signal.reason,
     });

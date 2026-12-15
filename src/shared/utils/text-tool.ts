@@ -77,16 +77,21 @@ export async function* iterate_utf8_lf_lines(
   const decoder = new TextDecoder("utf-8");
   let buffered = "";
   for await (const chunk of chunks) {
-    buffered += decoder.decode(chunk, { stream: true });
-    let newline = buffered.indexOf("\n");
-    while (newline >= 0) {
-      yield buffered.slice(0, newline).replace(/\r$/u, "");
-      buffered = buffered.slice(newline + 1);
-      newline = buffered.indexOf("\n");
+    // 只扫描本次解码的新文本，跨块长行不重复搜索已经检查过的前缀。
+    const text = decoder.decode(chunk, { stream: true });
+    let start = 0;
+    for (let newline = text.indexOf("\n"); newline >= 0; newline = text.indexOf("\n", start)) {
+      const line = buffered + text.slice(start, newline);
+      yield line.endsWith("\r") ? line.slice(0, -1) : line;
+      buffered = "";
+      start = newline + 1;
     }
+    buffered += text.slice(start);
   }
   buffered += decoder.decode();
-  if (buffered !== "") yield buffered.replace(/\r$/u, "");
+  if (buffered !== "") {
+    yield buffered.endsWith("\r") ? buffered.slice(0, -1) : buffered;
+  }
 }
 
 /**

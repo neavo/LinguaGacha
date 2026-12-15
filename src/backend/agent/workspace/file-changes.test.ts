@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import { AppError } from "../../../shared/error";
-import { create_empty_agent_workspace_intent_batch } from "../../project/agent-workspace-write";
+import { agent_batch } from "../../../test/agent-workspace-fixture";
 import type { ProjectContentService } from "../../project/project-content-service";
 import type { ParsedAgentWorkspaceChanges } from "./changes";
 import { preview_file_changes } from "./file-changes";
@@ -16,11 +16,10 @@ it.each([
 ] as const)("文件预演拒绝 %s 并定位冲突记录", async (kind, reasons) => {
   const create = { source_path: "work/input.txt", line: 1 };
   const parsed: ParsedAgentWorkspaceChanges = {
-    batch: {
-      ...create_empty_agent_workspace_intent_batch(),
+    batch: agent_batch({
       knowledge: kind === "knowledge" ? [{ line: 1, fp: "test", text: "note" }] : [],
       items: kind === "mixed" ? [{ item_id: 1, fp: "test", line: 1, update: { dst: "译文" } }] : [],
-    },
+    }),
     files: {
       replaces: [],
       creates:

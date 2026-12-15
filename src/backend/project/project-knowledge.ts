@@ -2,7 +2,6 @@ import type { Locale } from "../../domain/app-language";
 import { AGENT_DOCUMENT_MAX_BYTES } from "../../shared/agent";
 import { format_i18n_message } from "../../shared/i18n";
 import type { KnowledgeFile } from "../../shared/project-knowledge";
-import { JsonTool } from "../../shared/utils/json-tool";
 import { agent_workspace_fingerprint } from "./agent-workspace-fingerprint";
 
 /** 导入时选择的来源路径，旧工程首次补记时按界面语言生成模板。 */
@@ -16,7 +15,7 @@ const PROJECT_KNOWLEDGE_SECTIONS = ["decisions", "materials", "paths"] as const;
  * 补位模板随界面语言变化，不参与指纹，避免切换语言让未保存的知识产生冲突。
  */
 export function project_knowledge_fingerprint(stored: string | null): string {
-  return agent_workspace_fingerprint(JsonTool.stringifyStrict(["knowledge", stored]));
+  return agent_workspace_fingerprint(["knowledge", stored]);
 }
 
 /** 页面和工作区读取同一份正文，旧工程尚未保存时按当前界面语言补一份模板。 */

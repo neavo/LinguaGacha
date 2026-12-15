@@ -146,13 +146,11 @@ const { initial_state, fake_state } = vi.hoisted(() => {
 
 vi.mock("./agent-skills", async (orig) => ({
   ...(await orig<typeof import("./agent-skills")>()),
-  scan_agent_skill_source: (source: "builtin" | "user") =>
+  scan_agent_skill_source: async (source: "builtin" | "user") =>
     source === "user"
-      ? skill_test_fixture.loader().map((definition) => ({
-          source: "user" as const,
-          definition,
-          userManageable: true,
-        }))
+      ? skill_test_fixture
+          .loader()
+          .map((definition) => ({ source, definition, userManageable: true }))
       : [],
 }));
 vi.mock("./agent-system-prompt", async (orig) => ({
