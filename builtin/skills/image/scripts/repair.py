@@ -1,4 +1,4 @@
-"""区域文字的消字掩码（LGTextMask-ONNX 模型分割与复杂气泡粗块掩码）与 LaMa 修复。"""
+"""用 LGTextMask 分割笔画，用 LaMa 修复背景。"""
 
 import cv2
 import fill
@@ -14,10 +14,6 @@ SEG_LARGE_SHORT = 48.0  # 短边达到该尺寸时按大字处理。
 SEG_DILATE_SMALL, SEG_DILATE_LARGE = 1, 2  # 覆盖抗锯齿过渡带。
 BUBBLE_OVERFLOW_RADIUS = 4  # 框外探测半径，只有触及泡外才需要分割。
 
-TAIL_ASPECT_MIN = 1.2  # 近方形框缺少可靠的阅读方向。
-BLOCK_TAIL = (0.25, 3, 18)  # 沿长边补齐句尾标点。
-BLOCK_PAD = (0.18, 4, 14)  # 覆盖粗描边。
-BLOCK_CLOSE = (0.22, 4, 16)  # 闭合行间窄缝，避免残留笔画干扰修复。
 CONTEXT_RATIO, CONTEXT_MIN = 0.35, 64  # 裁窗留边占目标长边的比例与最小像素数。
 INPUT_EDGE = 768  # 限制 LaMa 裁窗长边，兼顾大块网点清晰度与 CPU 耗时。
 STRIDE = 64  # 避免大质数因子拖慢二维 FFT。
@@ -27,25 +23,6 @@ def _scale_radius(size, spec):
     """按 `(比例, 下限, 上限)` 将尺寸换算为夹紧后的整数像素半径。"""
     ratio, low, high = spec
     return min(high, max(low, round(size * ratio)))
-
-
-def _reading_extension_polygon(polygon, extension):
-    """沿 OCR 框长边延伸两端，近方形框缺少可靠的阅读方向。"""
-    points = polygon.astype(np.float32)
-    e0, e1 = points[1] - points[0], points[3] - points[0]
-    len0, len1 = float(np.linalg.norm(e0)), float(np.linalg.norm(e1))
-    short, long = min(len0, len1), max(len0, len1)
-    if short <= 0 or long < short * TAIL_ASPECT_MIN:
-        return polygon
-    if len0 >= len1:
-        axis = e0 / len0 * extension
-        points[[0, 3]] -= axis
-        points[[1, 2]] += axis
-    else:
-        axis = e1 / len1 * extension
-        points[[0, 1]] -= axis
-        points[[2, 3]] += axis
-    return np.rint(points).astype(np.int32)
 
 
 def _model_input(image, mask, edge, stride, *, min_side=1):
@@ -67,7 +44,7 @@ def _model_input(image, mask, edge, stride, *, min_side=1):
 
 
 def text_mask(image, boxes, forward, *, bubbles=None):
-    """在组内按 OCR 框裁窗分割。气泡仅补擦越界字缘，无框文字保留完整光晕。"""
+    """按 OCR 框裁窗分割笔画。传入 `bubbles` 时跳过不会越界的字框，调用方负责裁掉泡内部分。"""
     short = max(min(cv2.minAreaRect(box)[1]) for box in boxes)
     pad = _scale_radius(short, SEG_PAD)
     x, y, w, h = cv2.boundingRect(boxes.reshape(-1, 2))
@@ -99,30 +76,6 @@ def text_mask(image, boxes, forward, *, bubbles=None):
     envelope = cv2.dilate(prompt, fill.ellipse(_scale_radius(short, SEG_ENVELOPE)))
     result = np.zeros(image.shape[:2], np.uint8)
     result[window] = np.where(mask, envelope, 0)
-    return result
-
-
-def block_mask(area, boxes):
-    """复杂气泡用粗块覆盖描边与行间窄缝，最终只写入可擦除的泡内区域。"""
-    x, y, w, h = cv2.boundingRect(area)
-    mask = np.zeros((h, w), np.uint8)
-    line_mask = np.zeros_like(mask)  # 每行按各自字号扩张，复用局部画布。
-    shorts = []  # 记录各行短边，供闭运算按中位字号取核半径。
-
-    for box_poly in boxes - np.array([x, y], np.int32):
-        short = float(min(cv2.minAreaRect(box_poly)[1]))
-        shorts.append(short)
-        # 沿阅读方向克制补尾覆盖句尾标点描边，近方形框保留原框。
-        poly = _reading_extension_polygon(box_poly, _scale_radius(short, BLOCK_TAIL))
-        line_mask.fill(0)
-        cv2.fillConvexPoly(line_mask, poly, 255)
-        mask |= cv2.dilate(line_mask, fill.ellipse(_scale_radius(short, BLOCK_PAD)))
-
-    # 闭运算弥合行间窄缝与漏检振假名，最后裁回安全区并留住泡周背景供 LaMa 参考。
-    close_radius = _scale_radius(float(np.median(shorts)), BLOCK_CLOSE)
-    mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, fill.ellipse(close_radius))
-    result = np.zeros_like(area)
-    result[y : y + h, x : x + w] = mask & area[y : y + h, x : x + w]
     return result
 
 

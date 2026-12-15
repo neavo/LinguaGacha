@@ -146,7 +146,7 @@ it("高瘦泡非 CJK 自动转横排折行，规则/斜泡/短词/扁泡按词�
   expect(texts(wide)[0]).toBe("这比赛来得正好！");
 });
 
-it("竖排标点映射、纵中横分组、纯数字方向、显式空行与固定字号超限处理", () => {
+it("竖排标点映射与行首禁则、纯数字方向、显式空行与固定字号超限处理", () => {
   const manga = plan(
     "vertical-rl",
     "水原还没真的「喜欢上」我，…—",
@@ -156,13 +156,12 @@ it("竖排标点映射、纵中横分组、纯数字方向、显式空行与固�
   )!;
   expect(texts(manga).join("")).toBe("水原还没真的﹁喜欢上﹂我︐︙︱");
 
-  const marks = plan("vertical-rl", "甲！！！！", 44, 110, rect_distance(44, 110), {
-    fontSize: 24,
+  // 每列最多三格，问号必须和「吗」一起移到下一列。
+  const marks = plan("vertical-rl", "你好吗？好!", 84, 80, rect_distance(84, 80), {
+    fontSize: 20,
   })!;
-  expect(marks.lines.flatMap((l) => l.parts.filter((p) => p.combined).map((p) => p.text))).toEqual([
-    "！！！",
-    "！",
-  ]);
+  expect(texts(marks).join("")).toBe("你好吗︖好︕");
+  expect(texts(marks).every((line) => !line.startsWith("︖"))).toBe(true);
 
   expect(plan("vertical-rl", "355！", 56, 120, rect_distance(56, 120))?.direction).toBe(
     "vertical-rl",

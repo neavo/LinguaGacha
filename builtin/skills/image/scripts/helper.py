@@ -66,6 +66,7 @@ INSPECT_NORM_SCALE = 1000  # 刻度定位参考图与手工多边形共用的归
 INSPECT_GRID_MAJOR = 100  # 刻度参考图主网格间距（归一化单位）。
 INSPECT_GRID_MINOR = 50  # 刻度参考图辅助网格间距（归一化单位）。
 STROKE_CLOSE_RADIUS = 1  # 只闭合纯色底笔画内的像素级缺口，保留字间空隙。
+BUBBLE_OVERMASK_RATIO = 0.85  # 笔画占比过高时，模型可能误选了泡底或光晕。
 EDIT_RING_RADIUS = 6  # 采样无框笔画或手工选区外环背景的半径（像素）。
 _MASK_PNG_PARAMS = (
     cv2.IMWRITE_PNG_COMPRESSION,
@@ -1027,7 +1028,7 @@ class _GroupRepair:
 
     window: tuple[slice, slice]  # 原图上的组窗口，包含 OCR 框和分割上下文。
     target: np.ndarray | None  # 透明底清零，其余背景提供填色或修复后的透明度。
-    solid_bubble: bool  # 仅纯色气泡整面填色，其他组只填笔画。
+    solid_bubble: bool  # 整面填色时，LaMa 仍需看到泡内边缘。
     filled: np.ndarray | None = None  # 需要直接填色的部分。
     lama: np.ndarray | None = None  # 需要 LaMa 修复的部分。
     patches: list[tuple[dict, np.ndarray]] = field(
@@ -1129,42 +1130,71 @@ def _plan_group(ctx, candidates, available):
 
     bubbles = ctx.bubbles[window]
 
-    def segment(candidate):
-        """气泡只分割越界笔画，无框保留完整笔画。"""
+    def segment(candidate, *, overflow_only=False):
+        """整面填色的气泡只需分割可能越界的笔画。"""
         boxes = np.asarray(
             [line["box"] for line in candidate["lines"]], np.int32
         ) - np.asarray(origin, np.int32)
-        strokes = repair.text_mask(
+        return repair.text_mask(
             ctx.inference[window],
             boxes,
             lambda tensor: forward(ctx.channel, "text_mask", tensor)[0],
-            bubbles=bubbles if bubble else None,
+            bubbles=bubbles if overflow_only else None,
         )
-        return boxes, strokes
 
     def protected(index):
-        """消字和底色采样都要避开气泡与其他区域的文字核。"""
+        """泡外补擦和无框消字都要避开气泡与其他区域的文字核。"""
         return bubbles | ((owners != 0) & (owners != index))
 
+    masks = {}  # 按物理区域保存参与背景判定的笔画，生成补丁时复用。
     # 只有气泡会拆成子格。无框组先分割唯一的区域，排除溢出 OCR 框的粗字笔画。
     if not bubble:
-        _, strokes = segment(candidates[0])
-        foreign = protected(candidates[0]["index"])
+        index = candidates[0]["index"]
+        strokes = segment(candidates[0])
+        foreign = protected(index)
         strokes[foreign] = 0
         occupied = occupied | strokes  # 保留整页占位图供邻组使用。
         ring = cv2.dilate(strokes, fill.ellipse(EDIT_RING_RADIUS))
         ring[foreign] = 0
         selection |= ring  # 粗字占满原选区时，外环仍能提供底色。
+        masks[index] = strokes
 
     mode, target, opaque_only = fill.analyze_background(image, selection, occupied)
-    if not bubble and mode == "solid":
-        # 填色会保留掩码内的针孔，边缘混合还会放大残点。闭合后重新扣除邻区。
-        strokes = cv2.morphologyEx(
-            strokes, cv2.MORPH_CLOSE, fill.ellipse(STROKE_CLOSE_RADIUS)
-        )
-        strokes[foreign] = 0
+    ink = None  # 单色泡芯只填色差笔画，保留泡缘和光晕。
+    if bubble and mode == "complex":
+        # 只统计已选子格的可写区，避免未选子格稀释笔画占比。
+        selected = np.zeros_like(selection, bool)
+        group_strokes = np.zeros_like(selection)
+        for candidate, _, area in blocks:
+            index = candidate["index"]
+            strokes = segment(candidate)
+            strokes[(area == 0) & protected(index)] = 0
+            masks[index] = strokes
+            group_strokes |= strokes
+            selected |= area > 0
+        if opaque_only:
+            selected &= image[:, :, 3] == 255
+        inside = group_strokes[selected]
+        if inside.size and np.mean(inside > 0) >= BUBBLE_OVERMASK_RATIO:
+            # 模型掩码不再可信。即使没有稳定主色，也只允许在本子格内修复。
+            core = fill.bubble_ink_mask(image, selected, occupied)
+            if core is not None and all(
+                np.any(core[1] & area) for _, _, area in blocks
+            ):
+                target, ink = core
+                mode = "solid"
+            else:
+                for candidate, _, area in blocks:
+                    masks[candidate["index"]] &= area
+        elif inside.size:
+            # 满字气泡的 OCR 框可能遮住全部底色，改用笔画间隙复判。
+            mode, target, opaque_only = fill.analyze_background(
+                image, selected, group_strokes
+            )
+
     opaque = image[:, :, 3] == 255 if opaque_only else None
-    plan = _GroupRepair(window, target, solid_bubble=bubble and mode == "solid")
+    solid_bubble = bubble and mode == "solid" and ink is None
+    plan = _GroupRepair(window, target, solid_bubble=solid_bubble)
     entries = []  # 按阅读顺序返回区域清单、原文和裁好的排版区。
 
     def text_color(area, lines):
@@ -1211,10 +1241,18 @@ def _plan_group(ctx, candidates, available):
                 continue
             area[~opaque] = 0  # 保留实底图像的半透明边缘。
 
-        if bubble:
-            boxes, strokes = segment(candidate)
+        strokes = ink & area if ink is not None else masks.get(index)
+        if plan.solid_bubble:
+            if strokes is None:
+                strokes = segment(candidate, overflow_only=True)
             if strokes is not None:
-                strokes[protected(index)] = 0
+                strokes[protected(index)] = 0  # 泡内整面填色，LaMa 只补越界笔画。
+        elif not bubble and mode == "solid":
+            # 无框笔画的针孔会混回原字，闭合后重新扣除邻区。
+            strokes = cv2.morphologyEx(
+                strokes, cv2.MORPH_CLOSE, fill.ellipse(STROKE_CLOSE_RADIUS)
+            )
+            strokes[foreign] = 0
         if strokes is not None:
             if opaque_only:
                 strokes[~opaque] = 0
@@ -1223,13 +1261,6 @@ def _plan_group(ctx, candidates, available):
 
         if plan.solid_bubble:
             plan.add(region, filled=area, lama=strokes)
-        elif bubble:
-            # 复杂气泡内部用粗块覆盖描边，越界部分只修复分割出的笔画。
-            block = repair.block_mask(area, boxes)
-            if strokes is not None:
-                block |= strokes
-            if block.any():
-                plan.add(region, lama=block)
         elif strokes is not None:
             if mode == "solid":
                 plan.add(region, filled=strokes)  # 只填笔画，保留周围画稿。
