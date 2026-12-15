@@ -92,10 +92,10 @@ export const IMAGE_RESOURCES = Object.freeze({
     urls: manga_mirrors("rec/manga_rec.onnx"),
   },
   inpaint: {
-    file: "lama_large_onnx_fp32/model.onnx",
+    file: "lg_lama_onnx/model.onnx",
     urls: [
-      "https://modelscope.cn/models/neavo7/LaMa-Large-ONNX-FP32/resolve/master/model.onnx",
-      "https://huggingface.co/neavo/LaMa-Large-ONNX-FP32/resolve/main/model.onnx",
+      "https://modelscope.cn/models/neavo7/LGLaMa-ONNX/resolve/master/model.onnx",
+      "https://huggingface.co/neavo/LGLaMa-ONNX/resolve/main/model.onnx",
     ],
   },
   bubble: {
