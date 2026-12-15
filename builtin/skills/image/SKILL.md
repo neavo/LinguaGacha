@@ -26,32 +26,34 @@ description: 翻译、审校、分析、修改独立图片、漫画、用户指�
 
 ## 环境与设备
 
-常规入口统一从 `read_skill` 返回的 `base_url` 动态导入 `scripts/image.mjs`。任何阶段首次使用推理前，先在独立调用中核对依赖与模型缺口：
+从 `read_skill` 返回的 `base_url` 导入同包脚本。首次执行扫描、消字、成图或查看标注前，先在独立的 `workspace_run` 中检查缺口（仅成图或查看标注时无需检查模型）：
 
 ```js
-import { npm } from '@lg/npm';
 import { uv } from '@lg/uv';
 
 const image = await import(new URL('scripts/image.mjs', base_url).href);
-console.log({
-  missingNpm: npm.missing(image.NPM_DEPENDENCIES),
-  missingPip: uv.missing(image.PIP_DEPENDENCIES),
-  missingModels: image.missing_models(),
-});
+const missingPip = uv.missing(image.PIP_DEPENDENCIES);
+const missingModels = image.missing_models(); // 仅成图或查看标注时省略
+console.log({ missingPip, missingModels });
 ```
 
-1. **跳过或告知**：三项均为空时直接进入后续步骤；存在缺口时先告知用户（含模型缺口说明「首次使用需要下载约 300 MB 的依赖与模型，后续重复使用」；仅依赖缺口说明将按清单更新共享依赖）。
-2. **按缺口补齐**：在独立调用中仅补齐存在缺口的项（忽略 npm 拦截 `onnxruntime-node` 安装脚本的警告，不要批准；准备失败时如实报告实际错误）：
-   - npm：`await npm.run(['install', '--save-exact', ...missingNpm])`
-   - Python：`await uv.run(['add', ...missingPip])`
-   - 模型：`await image.prepare_models()`
-3. **跨调用生效**：安装或升级依赖后，在**下一次** `workspace_run` 调用中再运行推理脚本。
+按检查结果准备环境：
 
-- **设备与降级**：默认使用 GPU，技能脚本内部管理共享 `gpu` 租约（同一资源不可重入，调用方不要重复申请）：
-  - 多工程并发使用 GPU 时会排队等待租约，期间可能较久无输出；排队等待或超时不属于脚本卡死或 `DeviceFailure`，不得因此切到 CPU。
-  - 仅真实捕获 `image.DeviceFailure` 时，告知用户切换至 CPU，改用 CPU 重试失败步骤，且本次任务后续统一使用 CPU（其他异常原样抛出）：
-    - `scan` 第 3 参数传 `'cpu'`：`image.scan(sources, scanDir, 'cpu')`
-    - `prepareAndPack`、`editRegions`、`repartitionAndPack` 末参数传 `{ device: 'cpu' }`
+1. **无缺口**：直接进入后续步骤。
+2. **有缺口**：先告知用户待更新的共享依赖或模型（全套模型约 250 MB，可跨工程复用），再在独立调用中只补缺项：
+   - Python 依赖：`await uv.run(['add', ...missingPip])`
+   - 推理模型：`await image.prepare_models()`
+   - 准备失败时如实报告原始错误。
+3. **跨调用生效**：安装或升级依赖后，在**下一次** `workspace_run` 中再运行推理或成图脚本。
+
+设备选择与降级：
+
+- **默认自动择优**：调用时省略设备参数；脚本优先使用独立显卡或 macOS 硬件 GPU，其余情况使用 CPU。
+- **GPU 租约管理**：脚本内部按需申请 `gpu` 租约（不可重入，外层不得重复申请）；多工程排队期间可能暂时无输出，不要重跑。
+- **自动降级**：WebGPU 故障时脚本自动改用 CPU 完成当前步骤；若日志或返回值 `runtime.fallback` 提示降级，向用户说明原因并直接沿用结果。
+- **手动强制 CPU**：仅在用户指定 CPU 或排查设备问题时显式传参：
+  - `image.scan(sources, scanDir, 'cpu')`
+  - `prepareAndPack`、`editRegions` 与 `repartitionAndPack` 在末尾追加 `{ device: 'cpu' }`
 
 ## 扫描与封包
 
@@ -208,7 +210,7 @@ for (const asset of generated.writeback?.files ?? []) {
 收到 `repartition_required`、原有分格切分错误、或需合回但无预置整泡时执行：
 
 1. 调用 `image.inspectGroup(scanDir, { pageId, group }, previewPath)` 生成整页编号图，从返回的 `lines` 读取 OCR 框编号。
-2. 按阅读顺序将每个 OCR 框恰好编入一组（合回整泡则全部放入同一组），调用 `image.repartitionAndPack(scanDir, { pageId, group, parts: [{ textBoxIds, translate: true }, ...] }, preparedDir, outDir, archivePath, { device })` 一步封包。
+2. 按阅读顺序将每个 OCR 框恰好编入一组（合回整泡则全部放入同一组），调用 `image.repartitionAndPack(scanDir, { pageId, group, parts: [{ textBoxIds, translate: true }, ...] }, preparedDir, outDir, archivePath)` 一步封包。
 3. 按 `files.replaces` 提交替换并补译，以 `mode: 'qa'` 选页复核，继续保留 `scanDir` 与最新准备目录至 QA 完成。
 
 ### 3. 区域掩码、补消字与漏检补录
@@ -222,7 +224,7 @@ for (const asset of generated.writeback?.files ?? []) {
 |补录漏检区域|`{ pageId, create: { kind, direction, message, polygons, erase?, textColor?, angle? } }`|`kind` 取 `"bubble" \| "unframed"`，`direction` 取 `"vertical-rl" \| "horizontal-tb"`，明显倾斜的物件／标牌可按需附带顺时针度数 `angle`；仅此分支向 `items.json` 新增条目，新编号见返回结果 `created`|
 
 - **先定位再画点**：纯换消字模式无需出图；需画多边形（`0~1000` 归一化顶点，4 点即矩形）时，先调用 `image.inspectPage(preparedDir, { pageId, regionIds? }, previewPath)` 输出整页刻度轮廓图（绿=排版、洋红=消字，省略 `regionIds` 标出整页全部物理区域），结合返回的 `regions[].boxNorm`（`[x1, y1, x2, y2]`）与刻度微调报点。
-- **合批提交**：收集本资产全部几何编辑后调用一次 `image.editRegions(preparedDir, edits, outDir, archivePath, { device })` 封包，按 `files.replaces` 替换资产并补译新增条目，以 `mode: 'qa'` 选页复核；后续维护改用返回的最新 `directory`。
+- **合批提交**：收集本资产全部几何编辑后调用一次 `image.editRegions(preparedDir, edits, outDir, archivePath)` 封包，按 `files.replaces` 替换资产并补译新增条目，以 `mode: 'qa'` 选页复核；后续维护改用返回的最新 `directory`。
 
 ```js
 const edited = await image.editRegions(
@@ -239,7 +241,6 @@ const edited = await image.editRegions(
   ],
   'work/image/edited',
   'work/image/edited.image',
-  { device },
 );
 ```
 

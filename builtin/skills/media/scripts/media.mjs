@@ -8,21 +8,20 @@ import * as pipeline from "./inference.mjs";
 import { inspect } from "./ffmpeg.mjs";
 import { ASR_LANGUAGES } from "./speech.mjs";
 
-// 依赖由 AGENT 经 npm、uv 显式准备，设备在每次推理调用中明确传入。
 export { ASR_LANGUAGES, inspect };
-export { DeviceFailure } from "./inference.mjs";
 export { describe_package } from "@lg/media";
 export { ffmpeg } from "./ffmpeg.mjs";
 export { missing_models, prepare_models } from "./models.mjs";
 
-// 两个技能共用 npm 和 uv 环境。升级 ORT 或 OCR 共用依赖时，须同步更新 `image/scripts/image.mjs` 中相同包的版本。
 export const NPM_DEPENDENCIES = [
   `ffmpeg-static-electron-v5-${process.platform}-${process.arch}@5.2.5`,
-  "onnxruntime-node@1.31.1",
 ];
+// 两个技能共用 uv 环境。升级 ORT 或 OCR 时，同步更新 `image/scripts/image.mjs` 中相同包的版本。
 export const PIP_DEPENDENCIES = [
   "kaldi-native-fbank==1.23.3",
   "numpy==2.5.5",
+  "onnxruntime==1.32.0",
+  "onnxruntime-ep-webgpu==0.6.0",
   "opencv-python-headless==5.1.0.95",
   "pyclipper==1.4.0",
 ];
@@ -78,13 +77,18 @@ async function identify(file) {
   };
 }
 
+/** 先校验调用方选择的设备，再准备计算资源。 */
+function validate_device(device) {
+  if (device !== "auto" && device !== "cpu") throw new Error("device 只接受 auto、cpu");
+}
+
 /**
  * 检测完成后替换裁图，由调用者发布清单；清单失败时恢复旧裁图。
  * 计算失败时保留原有裁图。
  */
 async function detect(source, directory, options, commit) {
   const staging = path.join(directory, "text.staging");
-  const text = await pipeline.scan(source, { out: staging, ...options });
+  const { regions: text, runtime } = await pipeline.scan(source, { out: staging, ...options });
   const crops = path.join(directory, "text");
   const backup = path.join(directory, "text.previous");
   // 清单发布失败时恢复旧裁图，避免原区间编号指向新图片。
@@ -100,39 +104,53 @@ async function detect(source, directory, options, commit) {
     throw error;
   }
   await rm(backup, { recursive: true, force: true });
+  return runtime;
 }
 
 /**
  * 以 1 fps 检测并识别画面文字，按位置和内容分段。
  * 区间写入 `media.json` 的 `text`，代表裁图写入 `text/<id>.jpg`。
  * 准备时自动执行。复核已导入的资产时工作目录没有裁图，调用它重新生成。
- * 检测模型随指定设备而定，识别固定在 CPU 执行，区间编号和框只在本次结果内有效。
+ * 检测自动选卡，文字识别固定使用 CPU。区间编号和框只在本次结果内有效。
  */
-export async function scan(directory, { device } = {}) {
+export async function scan(directory, { device = "auto" } = {}) {
+  validate_device(device);
   directory = path.resolve(directory);
   const manifestFile = path.join(directory, "media.json");
   const manifest = await read_work_manifest(manifestFile);
   if (manifest.video === null) throw new Error("纯音频素材没有画面");
   const source = await locate_source(manifest.source);
-  await detect(source, directory, { device, info: await inspect(source) }, async (fields) => {
-    await save(manifestFile, { ...manifest, ...fields });
-    Object.assign(manifest, fields);
-  });
-  return { text: manifest.text.length };
+  const runtime = await detect(
+    source,
+    directory,
+    { device, info: await inspect(source) },
+    async (fields) => {
+      await save(manifestFile, { ...manifest, ...fields });
+      Object.assign(manifest, fields);
+    },
+  );
+  return {
+    text: manifest.text.length,
+    ...(runtime ? { runtime } : {}),
+  };
 }
 
 /**
  * 准备原文条目与证据，不请求付费模型。有音轨时只支持 `ASR_LANGUAGES` 中的原文语言。
  * 来源身份写入 `media.json` 的 `source`，之后按它找回原文件。
  * 音频识别与画面检测同时运行，各自完成后立即保存，中断后用相同参数续跑。
- * `device` 必须是 `cpu` 或 `gpu`，只按该设备执行，失败后由调用者决定是否换设备续跑。
+ * `device` 可选 `auto`（默认，独显/macOS 自动走 WebGPU 并支持降级）或 `cpu`。
  */
-export async function prepare(source, directory, { track = 0, language, device, rerun = [] } = {}) {
+export async function prepare(
+  source,
+  directory,
+  { track = 0, language, device = "auto", rerun = [] } = {},
+) {
   source = path.resolve(source);
   directory = path.resolve(directory);
   if (!Array.isArray(rerun) || rerun.some((step) => !["speech", "text"].includes(step)))
     throw new Error("rerun 只接受 speech、text");
-  if (!["cpu", "gpu"].includes(device)) throw new Error("device 只接受 cpu、gpu");
+  validate_device(device);
   const info = await inspect(source);
   if (!Number.isInteger(track) || track < 0 || (info.audio.length && track >= info.audio.length))
     throw new Error("音轨不存在");
@@ -176,7 +194,6 @@ export async function prepare(source, directory, { track = 0, language, device, 
             .listen(source, {
               track,
               language,
-              device,
               stream: info.audio[track],
               duration: info.duration,
             })
@@ -190,8 +207,9 @@ export async function prepare(source, directory, { track = 0, language, device, 
     "text" in manifest && !rerun.includes("text")
       ? null
       : info.video
-        ? detect(source, directory, { device, info }, commit).then(() => {
+        ? detect(source, directory, { device, info }, commit).then((runtime) => {
             steps.text = rerun.includes("text") ? "rerun" : "executed";
+            return runtime;
           })
         : commit({ text: null }).then(() => {
             steps.text = "skipped";
@@ -205,6 +223,7 @@ export async function prepare(source, directory, { track = 0, language, device, 
   if (failures.length === 1) throw failures[0];
   if (failures.length > 1)
     throw new AggregateError(failures, "媒体并行处理失败，请检查全部分支错误");
+  const runtime = results[1].value; // 只有本次实际执行的画面检测返回设备信息。
   const itemsFile = path.join(directory, "items.json");
   const hasItems = await exists(itemsFile); // 续跑保留已编辑的原文，包括有意清空的记录。
   const items = hasItems
@@ -226,6 +245,7 @@ export async function prepare(source, directory, { track = 0, language, device, 
     speech: manifest.speech?.length ?? null,
     asr: manifest.asr?.length ?? null,
     text: manifest.text?.length ?? null,
+    ...(runtime ? { runtime } : {}),
   };
 }
 
@@ -252,7 +272,8 @@ export async function sheets(directory, { ids } = {}) {
  * 在原文件上以 4 fps 校准带 `box` 的 `screen` 行的同内容边界，直接写回 `items.json`。
  * 边界不在原时间前后 1 秒内时保持原值，这些行在 `unresolved` 中返回。
  */
-export async function refine(directory, rows, { device } = {}) {
+export async function refine(directory, rows, { device = "auto" } = {}) {
+  validate_device(device);
   directory = path.resolve(directory);
   const manifest = await read_work_manifest(path.join(directory, "media.json"));
   if (manifest.video === null) throw new Error("纯音频素材没有画面");
@@ -263,11 +284,14 @@ export async function refine(directory, rows, { device } = {}) {
     if (!item || item.kind !== "screen" || !item.box)
       throw new Error(`第 ${row} 行不是带 box 的 screen`);
   }
-  const bounds = await pipeline.refine(await locate_source(manifest.source), {
+  const { bounds, runtime } = await pipeline.refine(await locate_source(manifest.source), {
     device,
     video: manifest.video,
     duration: manifest.duration,
-    rows: rows.map((row) => ({ ...items[row], row })),
+    rows: rows.map((row) => {
+      const { start, end, box } = items[row]; // 边界校准不传递字幕内容。
+      return { row, start, end, box };
+    }),
   });
   const unresolved = [];
   for (const { row, start, end } of bounds) {
@@ -277,7 +301,11 @@ export async function refine(directory, rows, { device } = {}) {
     else unresolved.push(row);
   }
   await save(itemsFile, items);
-  return { refined: rows.length - unresolved.length, unresolved };
+  return {
+    refined: rows.length - unresolved.length,
+    unresolved,
+    ...(runtime ? { runtime } : {}),
+  };
 }
 
 /**

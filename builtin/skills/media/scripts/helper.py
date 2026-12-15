@@ -1,10 +1,6 @@
-"""媒体技能的 Python 计算：解码、特征、检测前后处理、区间跟踪与图集。
+"""媒体技能的 Python 计算与本地推理：解码、特征、检测前后处理、区间跟踪、语音识别与图集。
 
-由同包 `inference.mjs` 以受控解释器启动，标准输入输出是与同包 ONNX Worker 之间的二进制通道。
-本进程不创建任何模型会话，推理一律经通道请求。日志只写 stderr。
-
-每帧为 4 字节小端无符号 JSON 头长度、UTF-8 JSON 头、头中 `bytes` 声明长度的载荷。
-首帧头为 `{"command": ...}`、载荷是 JSON 参数，末帧头为 `{"result": true}`、载荷是 JSON 结果，其余为推理请求与应答。
+由同包 `inference.mjs` 以受控解释器启动，标准输入输出仅交换轻量 NDJSON 控制帧，日志写 stderr。
 """
 
 import json
@@ -25,7 +21,6 @@ import numpy as np
 # 隔离模式不含脚本目录，所有 Python 辅助模块随技能自包含分发。
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import ocr
-from channel import Channel, tensor
 
 IN_FLIGHT = 2  # 每条视觉推理分支的在途批数上限，解码、检测与后处理充分重叠。
 
@@ -91,6 +86,8 @@ def initialize(command):
     global cv2, pyclipper, fsmn_vad
     if command == "speech":
         import fsmn_vad
+    elif command == "align":
+        return
     else:
         import cv2
 
@@ -125,20 +122,22 @@ def finish(process, consumed):
 # ---------------------------------------------------------------- 语音
 
 
-def speech(
-    channel, ffmpeg, source, track, center, language, vad_mvn, batch, concurrency
-):
+def speech(runtime, ffmpeg, source, track, center, language, batch):
     """一次解码完成全片人声检测，再按时长全局降序凑批识别，消除局部凑批的填充浪费。
 
     部分容器以音轨起点为零点，补齐起点并保留画面流后与画面检测的零点一致。
     5.1、7.1 音轨的对白集中在中置声道，只取该声道识别。
     """
+    runtime.warmup_asr()
     audio = "aresample=first_pts=0" + (",pan=mono|c0=FC" if center else "")
     process = ffmpeg_process(
         [ffmpeg, "-hide_banner", "-nostdin", "-v", "error", "-i", source, "-map", f"0:a:{track}", "-af", audio,
          "-ac", "1", "-ar", str(SAMPLE_RATE), "-f", "s16le", "pipe:1", "-map", "0:V:0?", "-c", "copy", "-f", "null", "-"]
     )  # fmt: skip
-    frontend, segmenter = fsmn_vad.Frontend(vad_mvn), fsmn_vad.Segmenter()
+    frontend, segmenter = (
+        fsmn_vad.Frontend(runtime.models["vad_mvn"]),
+        fsmn_vad.Segmenter(),
+    )
     spans, windows, pending_spans = [], [], []  # 全片人声段、识别窗与待结算人声段。
     # VAD 保留极小 float32 滑窗；原始音频以 int16 暂存，供全片按时长排序后统一切片。
     vad_buf, vad_offset = np.zeros(0, np.float32), 0  # VAD 滑窗波形及其首采样全局偏移。
@@ -178,15 +177,15 @@ def speech(
             """按提交顺序回收在途 ASR 批次，将词元与时间戳写回对应窗口。"""
             while len(inflight) > limit:
                 indices, future = inflight.popleft()
-                header, _ = future.result()
-                for index, item in zip(indices, header["results"]):
+                results = future.result()
+                for index, item in zip(indices, results):
                     windows[index].update(
                         tokens=item["tokens"], timestamps=item["timestamps"]
                     )
 
         for pos in range(0, len(ready), batch):
             group = ready[pos : pos + batch]
-            slices, lengths, pad_leads, durations, indices = [], [], [], [], []
+            slices, pad_leads, durations, indices = [], [], [], []
             for index, begin, stop in group:
                 pad_begin = max(pcm_base, begin - ASR_PAD)
                 pad_stop = min(pcm_end, stop + ASR_PAD)
@@ -197,20 +196,16 @@ def speech(
                     / 32768.0
                 )
                 slices.append(chunk)
-                lengths.append(len(chunk))
                 pad_leads.append((begin - pad_begin) / SAMPLE_RATE)
                 durations.append((stop - begin) / SAMPLE_RATE)
                 indices.append(index)
-            packed = slices[0] if len(slices) == 1 else np.concatenate(slices)
-            # 保留 1 批预排队，确保每个 ASR Worker 结算后零等待接下一批。
-            settle(concurrency)
+            # 保留 1 批预排队，确保每个 ASR 通道结算后零等待接下一批。
+            settle(runtime.workers)
             inflight.append(
                 (
                     indices,
-                    channel.request(
-                        "asr",
-                        packed,
-                        lengths=lengths,
+                    runtime.submit_asr(
+                        slices,
                         pad_leads=pad_leads,
                         durations=durations,
                         language=language,
@@ -237,7 +232,7 @@ def speech(
             end = (
                 frame + features.shape[1] - 1
             ) * fsmn_vad.FRAME_SHIFT + fsmn_vad.FRAME_LENGTH
-            scores = tensor(*channel.request("vad", features).result())
+            scores = runtime.detect_speech(features)
             for start, stop in segmenter.accept(
                 scores, vad_buf[begin - vad_offset : end - vad_offset], last
             ):
@@ -279,6 +274,62 @@ def speech(
     finally:
         finish(process, consumed)
     return {"spans": spans, "windows": windows}
+
+
+def _decode_pcm_clip(ffmpeg, source, *, start, duration, track, center):
+    """按区间解码 16 kHz 单声道 float32 PCM，与 `recognize.request` 裁片零点及中置声道策略一致。"""
+    args = [
+        ffmpeg,
+        "-hide_banner",
+        "-nostdin",
+        "-v",
+        "error",
+        "-ss",
+        str(start),
+        "-t",
+        str(duration),
+        "-i",
+        source,
+        "-map",
+        f"0:a:{track}",
+    ]
+    if center:
+        args += ["-af", "pan=mono|c0=FC"]
+    args += ["-ac", "1", "-ar", str(SAMPLE_RATE), "-f", "s16le", "pipe:1"]
+    process = ffmpeg_process(args)
+    consumed = False
+    try:
+        raw = process.stdout.read()
+        consumed = True
+    finally:
+        finish(process, consumed)
+    if len(raw) % 2 != 0:
+        raise ValueError("PCM 采样不完整")
+    return np.frombuffer(raw, "<i2").astype(np.float32) / 32768.0
+
+
+def align(runtime, ffmpeg, source, track, center, ranges):
+    """按输入顺序返回各段对白，同时在内存中只保留工作线程正在处理的 PCM。"""
+
+    def process_one(item):
+        """空段直接保留，避免无效解码。"""
+        rows = item["rows"]
+        if not rows:
+            return []
+        duration = item["end"] - item["start"]
+        pcm = _decode_pcm_clip(
+            ffmpeg,
+            source,
+            start=item["start"],
+            duration=duration,
+            track=track,
+            center=center,
+        )
+        if not len(pcm):
+            return rows
+        return runtime.align(pcm, rows, duration)
+
+    return list(runtime.pool.map(process_one, ranges))
 
 
 # ---------------------------------------------------------------- 画面
@@ -369,7 +420,7 @@ def detect_blocks(prob_map, frame):
     return group_lines(found)
 
 
-def read_member_lines(channel, items):
+def read_member_lines(runtime, items):
     """按 64px 固定桶宽合批识别多组 `(图像, 成员行四边形)`，返回各组按行对齐的字符编号元组。"""
     grouped = [
         [() for _ in members] for _, members in items
@@ -405,7 +456,7 @@ def read_member_lines(channel, items):
     for bw, sub in groups:
         if len(sub) == 1:
             # 单行无需向右补零，直接按原宽推理，避免无谓填充与截断。
-            pending.append((sub, channel.request("recognition", sub[0][1][None])))
+            pending.append((sub, runtime.submit_recognition(sub[0][1][None])))
             continue
         batch_arr = np.zeros((len(sub), 3, height, bw), np.float32)
         valid_steps = []
@@ -413,20 +464,12 @@ def read_member_lines(channel, items):
             batch_arr[b, :, :, :w] = img
             valid_steps.append(max(1, math.ceil(w / REC_STRIDE)))
         pending.append(
-            (sub, channel.request("recognition", batch_arr, valid_steps=valid_steps))
+            (sub, runtime.submit_recognition(batch_arr, valid_steps=valid_steps))
         )
 
     flat_tokens = [None] * len(flat_imgs)
     for sub, future in pending:
-        reply, _ = future.result()
-        batch_tokens = reply["tokens"]
-        if not isinstance(batch_tokens, list) or len(batch_tokens) != len(sub):
-            raise ValueError("OCR 批量应答长度不符")
-        for (pos, _, _), tokens in zip(sub, batch_tokens):
-            if not isinstance(tokens, list) or any(
-                type(token) is not int or token <= 0 for token in tokens
-            ):
-                raise ValueError("OCR 字符编号无效")
+        for (pos, _, _), tokens in zip(sub, future.result(), strict=True):
             flat_tokens[pos] = tuple(tokens)
 
     for (index, line_index), tokens in zip(mapping, flat_tokens):
@@ -518,10 +561,10 @@ def lazy_text(frame, members):
     """截取紧凑局部小图与相对坐标作为延迟 OCR 载体，避免轨迹长期钉住整张 1080p 帧。"""
     fh, fw = frame.shape[:2]
     all_pts = np.concatenate(members, axis=0)
-    x0 = max(0, int(math.floor(float(all_pts[:, 0].min()))) - PATCH_MARGIN)
-    y0 = max(0, int(math.floor(float(all_pts[:, 1].min()))) - PATCH_MARGIN)
-    x1 = min(fw, int(math.ceil(float(all_pts[:, 0].max()))) + PATCH_MARGIN + 1)
-    y1 = min(fh, int(math.ceil(float(all_pts[:, 1].max()))) + PATCH_MARGIN + 1)
+    x0 = max(0, math.floor(all_pts[:, 0].min()) - PATCH_MARGIN)
+    y0 = max(0, math.floor(all_pts[:, 1].min()) - PATCH_MARGIN)
+    x1 = min(fw, math.ceil(all_pts[:, 0].max()) + PATCH_MARGIN + 1)
+    y1 = min(fh, math.ceil(all_pts[:, 1].max()) + PATCH_MARGIN + 1)
     origin = np.array([x0, y0], np.float32)
     return {
         "lines": None,
@@ -552,7 +595,7 @@ class TextTracker:
         self.regions = []  # 全部区间的输出元数据，供扫描结束时发布。
         self.previous = []  # 上一采样帧的活动轨迹状态。
 
-    def update(self, channel, second, frame, found):
+    def update(self, runtime, second, frame, found):
         """双向唯一且内容稳定时延续区间，返回需要更新的代表裁图。"""
         candidates = [
             [
@@ -605,7 +648,7 @@ class TextTracker:
         if pending_slots:
             slots = list(pending_slots.values())
             recognized = read_member_lines(
-                channel, [(slot["patch"], slot["members"]) for slot in slots]
+                runtime, [(slot["patch"], slot["members"]) for slot in slots]
             )
             for slot, lines in zip(slots, recognized):
                 slot["lines"] = lines
@@ -682,7 +725,7 @@ def crop(frame, rect, file):
     )
 
 
-def scan(channel, ffmpeg, source, width, height, out):
+def scan(runtime, ffmpeg, source, width, height, out):
     """1 fps 合批检测并按需识别整片，后台线程预读解码以打满 GPU 检测与 CPU 识别流水线。
 
     `start/end` 是采样区间，`box` 是匹配框的并集。最大文字框的裁图用于后续看图。
@@ -732,10 +775,10 @@ def scan(channel, ffmpeg, source, width, height, out):
         """按采样顺序结算异步检测批次，让上一帧状态始终对应真实相邻帧。"""
         while len(inflight) > limit:
             batch_meta, future = inflight.popleft()
-            preds = tensor(*future.result())
+            preds = future.result()
             for index, (second, frame) in enumerate(batch_meta):
                 found = detect_blocks(preds[index, 0], frame)
-                for id, rect in tracker.update(channel, second, frame, found):
+                for id, rect in tracker.update(runtime, second, frame, found):
                     crop(frame, rect, out / f"{id}.jpg")
                 if second % 60 == 59:
                     log(f"扫描画面 {second + 1} 秒，文字区间 {len(tracker.regions)} 个")
@@ -751,7 +794,7 @@ def scan(channel, ffmpeg, source, width, height, out):
                 raise payload
             batch_meta, batch_tensor = payload
             settle(IN_FLIGHT - 1)
-            inflight.append((batch_meta, channel.request("detection", batch_tensor)))
+            inflight.append((batch_meta, runtime.submit_detection(batch_tensor)))
         settle(0)
     finally:
         stop_decode.set()
@@ -763,7 +806,7 @@ def scan(channel, ffmpeg, source, width, height, out):
         thread.join()
 
     w, h = size
-    return [
+    regions = [
         {
             "id": region["id"],
             "start": region["start"],
@@ -774,6 +817,7 @@ def scan(channel, ffmpeg, source, width, height, out):
         }
         for region in tracker.regions
     ]  # fmt: skip
+    return {"regions": regions}
 
 
 def refine_plan(rows, duration):
@@ -834,7 +878,7 @@ def refine_frames(ffmpeg, source, size, duration, times):
                     yield at, frame
 
 
-def refine(channel, ffmpeg, source, width, height, duration, rows):
+def refine(runtime, ffmpeg, source, width, height, duration, rows):
     """整批共享解码和检测，同一帧的唯一候选只识别一次。条目仍独立判定边界。"""
     size = frame_size(width, height)
     references, windows, requests = refine_plan(rows, duration)
@@ -886,7 +930,7 @@ def refine(channel, ffmpeg, source, width, height, duration, rows):
         """按时间结算检测，一次性并发识别本帧全部需要的唯一候选块。"""
         while len(inflight) > limit:
             at, frame, future = inflight.popleft()
-            found = detect_blocks(tensor(*future.result())[0, 0], frame)
+            found = detect_blocks(future.result()[0, 0], frame)
             row_indices = requests.pop(at)
             matched = {
                 index: [
@@ -905,7 +949,7 @@ def refine(channel, ffmpeg, source, width, height, duration, rows):
                 zip(
                     unique_choices,
                     read_member_lines(
-                        channel,
+                        runtime,
                         [(frame, found[choice].members) for choice in unique_choices],
                     ),
                 )
@@ -931,12 +975,12 @@ def refine(channel, ffmpeg, source, width, height, duration, rows):
                 (
                     at,
                     frame,
-                    channel.request("detection", ocr.media_detection_input(frame)),
+                    runtime.submit_detection(ocr.media_detection_input(frame)),
                 )
             )
         settle(0)
     # 未读到的采样保留为未知，避免提前结束解码时发布猜测边界。
-    return result
+    return {"bounds": result}
 
 
 def text_boundary(states, begin, end, duration, rising):
@@ -960,7 +1004,7 @@ def text_boundary(states, begin, end, duration, rising):
     return round(begin + (present[-1] + 0.5) / REFINE_FPS, 3)
 
 
-def sheet(channel, entries, out):
+def sheet(entries, out):
     """把裁图按给定顺序逐行从左到右排进 SHEET_EDGE 见方的图集，每张裁图上方标注 `#id mm:ss`。
 
     窄的招牌、人名条并排，宽的硬字幕独占一行，裁图保持原有清晰度。标签只用 ASCII，不依赖字体文件。
@@ -1023,21 +1067,58 @@ def sheet(channel, entries, out):
     return sheets
 
 
-COMMANDS = {"speech": speech, "scan": scan, "refine": refine, "sheet": sheet}
+COMMANDS = {
+    "speech": speech,
+    "align": align,
+    "scan": scan,
+    "refine": refine,
+}
+
+
+def send(**message):
+    """标准输出每行一个事件。命令结果在所有推理任务结束后发送。"""
+    print(
+        json.dumps(message, ensure_ascii=False, allow_nan=False),
+        file=control,
+        flush=True,
+    )
+
+
+def main():
+    """每次进程只执行一个命令。图集不导入 ORT，纯音频不加载图像依赖。"""
+    job = json.loads(sys.stdin.readline())
+    command = job["command"]
+    initialize(command)
+    if command == "sheet":
+        return sheet(**job["args"])
+
+    from ort_runtime import SpeechRuntime, VisionRuntime
+
+    vision = command in ("scan", "refine")
+    runtime = (
+        VisionRuntime(**job["runtime"], send=send)
+        if vision
+        else SpeechRuntime(**job["runtime"])
+    )
+    try:
+        result = COMMANDS[command](runtime, **job["args"])
+        if vision and runtime.selection:
+            result["runtime"] = runtime.selection
+        return result
+    finally:
+        runtime.close()
+
 
 if __name__ == "__main__":
-    channel = Channel()
-    job, payload = channel.read()
-    args = json.loads(payload)
-    reader = threading.Thread(target=channel.listen)
-    reader.start()
+    # Agility SDK 会直接向文件描述符 1 写诊断。保留原管道发 JSON，再把原生日志转到 stderr。
+    control = os.fdopen(os.dup(sys.stdout.fileno()), "w", encoding="utf-8")
+    os.dup2(sys.stderr.fileno(), sys.stdout.fileno())
     try:
-        initialize(job["command"])
-        result = COMMANDS[job["command"]](channel, **args)
-    except BaseException as error:
-        channel.write({"error": str(error)})
+        send(result=main())
+    except Exception as error:
         traceback.print_exc()
-        sys.stderr.flush()
-        os._exit(1)  # 读线程仍阻塞在 stdin 上，解释器无法正常收尾。
-    channel.write({"result": True}, json.dumps(result, ensure_ascii=False).encode())
-    reader.join()  # 根脚本收到结果后关闭 stdin，读线程随 EOF 结束。
+        try:
+            send(error=str(error))
+        except OSError:  # 宿主已关闭管道时不再以 BrokenPipeError 覆盖原始异常。
+            pass
+        raise SystemExit(1) from error

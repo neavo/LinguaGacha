@@ -5,13 +5,13 @@ import * as generic from "@lg/generic";
 import * as sdk from "@lg/image";
 
 import { edit_regions, prepare_book, repartition, set_image_bubble_layout } from "./pages.mjs";
-export { DeviceFailure } from "./inference.mjs";
 export { missing_models, prepare_models } from "./models.mjs";
 
-// 两个技能共用 npm 和 uv 环境。升级 ORT 或 OCR 共用依赖时，须同步更新 `media/scripts/media.mjs` 中相同包的版本。
-export const NPM_DEPENDENCIES = ["onnxruntime-node@1.31.1"];
+// 两个技能共用 uv 环境。升级 ORT 或 OCR 时，同步更新 `media/scripts/media.mjs` 中相同包的版本。
 export const PIP_DEPENDENCIES = [
   "numpy==2.5.5",
+  "onnxruntime==1.32.0",
+  "onnxruntime-ep-webgpu==0.6.0",
   "opencv-python-headless==5.1.0.95",
   "pillow==13.0.0",
   "pyclipper==1.4.0",
