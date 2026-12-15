@@ -991,27 +991,19 @@ def _inpaint(
     context_mask=None,
     matte_bg,
 ):
-    """用 LaMa 修复局部掩码（支持整页联合遮挡上下文），透明度沿用组背景采样值。"""
-    # 混合修复只平滑合并后的外轮廓，避免接缝混回原笔画并被模型延续。
-    repaired = (
-        image.copy()
-        if filled is None
-        else fill.render_fill(image, filled | mask, target)
-    )
-    overlay = None
-    if filled is not None:
-        # 叠加到推理图前使用相同的灰度衬底，避免半透明边缘色偏。
-        overlay_pixels = (
-            _matte(repaired, matte_bg) if matte_bg is not None else repaired
-        )
-        overlay = (filled, overlay_pixels)
+    """用原图推理，再将 LaMa 像素与同组填色合成到局部补丁。"""
     pixels = repair.inpaint(
         inference,
         mask,
         origin,
         lambda tensor: forward(channel, "inpaint", tensor)[0],
         context_mask=context_mask,
-        overlay=overlay,
+    )
+    # 混合补丁只平滑合并后的外轮廓，避免填色与 LaMa 接缝处混回原笔画。
+    repaired = (
+        image.copy()
+        if filled is None
+        else fill.render_fill(image, filled | mask, target)
     )
     selected = mask > 0
     if image.shape[2] == 4:
@@ -1035,7 +1027,7 @@ class _GroupRepair:
 
     window: tuple[slice, slice]  # 原图上的组窗口，包含 OCR 框和分割上下文。
     target: np.ndarray | None  # 透明底清零，其余背景提供填色或修复后的透明度。
-    prefill: bool  # 只允许实底纯色气泡为相邻修复提供干净背景。
+    solid_bubble: bool  # 仅纯色气泡整面填色，其他组只填笔画。
     filled: np.ndarray | None = None  # 需要直接填色的部分。
     lama: np.ndarray | None = None  # 需要 LaMa 修复的部分。
     patches: list[tuple[dict, np.ndarray]] = field(
@@ -1080,7 +1072,7 @@ class _PageContext:
     output: Path  # 准备目录。
     page_id: str  # 当前页标识。
     original: np.ndarray  # 旋正后的原始 BGR/BGRA 图像。
-    inference: np.ndarray  # LGTextMask 始终读取未经填色的推理图。
+    inference: np.ndarray  # 未经填色的 3 通道 BGR 推理图，供分割与修复只读共享。
     matte_bg: int | None  # BGRA 推理图的灰度衬底。
     occupied: np.ndarray  # 背景采样排除所有 OCR 实框。
     nearby: np.ndarray  # 笔画邻域归属。
@@ -1172,11 +1164,7 @@ def _plan_group(ctx, candidates, available):
         )
         strokes[foreign] = 0
     opaque = image[:, :, 3] == 255 if opaque_only else None
-    plan = _GroupRepair(
-        window,
-        target,
-        prefill=bubble and mode == "solid" and (ctx.matte_bg is None or opaque_only),
-    )
+    plan = _GroupRepair(window, target, solid_bubble=bubble and mode == "solid")
     entries = []  # 按阅读顺序返回区域清单、原文和裁好的排版区。
 
     def text_color(area, lines):
@@ -1233,7 +1221,7 @@ def _plan_group(ctx, candidates, available):
             if not strokes.any():
                 strokes = None
 
-        if bubble and mode == "solid":
+        if plan.solid_bubble:
             plan.add(region, filled=area, lama=strokes)
         elif bubble:
             # 复杂气泡内部用粗块覆盖描边，越界部分只修复分割出的笔画。
@@ -1274,49 +1262,36 @@ def _plan_group(ctx, candidates, available):
 
 
 def _repair_page(ctx, plans):
-    """先填平实底气泡供邻组参考，再用整页联合遮挡修复，写回只限本组。"""
-    inference = ctx.inference
-    pending = [plan for plan in plans if plan.lama is not None]
-    context = ctx.occupied  # 取色已结束，直接在 OCR 实框掩码上补充邻字遮挡。
+    """汇总整页遮挡后逐组生成补丁，填色结果不参与任何一组的推理。"""
+    context = ctx.occupied  # 取色结束后复用 OCR 实框掩码。
     for plan in plans:
-        window = plan.window
         if plan.lama is not None:
-            context[window] |= plan.lama
-        if plan.filled is None:
-            continue
-        if not plan.prefill:
-            context[window] |= plan.filled
-            if plan.lama is not None:
-                continue  # 半透明气泡在本组补擦时才合成衬底。
-        repaired = fill.render_fill(ctx.original[window], plan.filled, plan.target)
-        if pending and plan.prefill:
-            # 分割已结束，BGRA 的衬底图可原地复用。BGR 推理图与原图共享内存，首次填色才复制。
-            if inference is ctx.original:
-                inference = inference.copy()
-            selected = plan.filled > 0
-            inference[window][selected] = repaired[selected, :3]
-            context[window][selected] = 0
-        if plan.lama is None:
-            plan.save(ctx, repaired)
+            context[plan.window] |= plan.lama
+        # 遮住溢出 OCR 框的笔画，保留纯色气泡内缘供 LaMa 还原边框。
+        if plan.filled is not None and not plan.solid_bubble:
+            context[plan.window] |= plan.filled
 
-    for plan in pending:
+    for plan in plans:
         image = ctx.original[plan.window]
-        try:
-            repaired = _inpaint(
-                image,
-                inference,
-                plan.origin,
-                plan.lama,
-                plan.target,
-                ctx.channel,
-                filled=plan.filled,
-                context_mask=context,
-                matte_bg=ctx.matte_bg,
-            )
-        except repair.InvalidInpaintOutput:
-            # 仅自动消字允许在应答损坏时保留填色，纯模型组保留原图。
-            if plan.filled is None:
-                continue
+        repaired = None
+        if plan.lama is not None:
+            try:
+                repaired = _inpaint(
+                    image,
+                    ctx.inference,
+                    plan.origin,
+                    plan.lama,
+                    plan.target,
+                    ctx.channel,
+                    filled=plan.filled,
+                    context_mask=context,
+                    matte_bg=ctx.matte_bg,
+                )
+            except repair.InvalidInpaintOutput:
+                # 自动消字可退回纯填色。没有填色的组保留空补丁，由成图报告失败。
+                if plan.filled is None:
+                    continue
+        if repaired is None:
             repaired = fill.render_fill(image, plan.filled, plan.target)
         plan.save(ctx, repaired)
 
