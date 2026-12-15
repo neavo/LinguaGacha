@@ -203,9 +203,9 @@ it("真实 Chromium 保持排版、像素门禁和取消回收", async () => {
             pages:[[
               {...adjustedBase, fontSize:24},
               {...adjustedBase, regionId:'too-large', fontSize:100},
-              // 气泡只有一列两格，最多合并 3 个连续问叹号为一格；超过 3 个拆成多组。
+              // 窄列只剩一格放三个叹号。双联符号和普通问叹号混排时，四个符号应分成两对。
               {...region('vertical-rl','甲！！！', [0,0,0], 44, 70), regionId:'narrow', fontSize:24},
-              {...region('vertical-rl','甲！！！！', [0,0,0], 44, 110), regionId:'overflow-marks', fontSize:24},
+              {...region('vertical-rl','甲⁈！?', [0,0,0], 44, 110), regionId:'overflow-marks', fontSize:24},
             ]],
           };
           layouts = [];
@@ -219,17 +219,19 @@ it("真实 Chromium 保持排版、像素门禁和取消回收", async () => {
           layouts = undefined;
           const blank = fixedColumns.findIndex(({text}) => text === '');
           assert(blank > 0, 'Explicit empty lines are kept');
-          assert.equal(fixedColumns.slice(0, blank).map(({text}) => text).join(''), '  甲　！？乙⁉');
+          assert.equal(fixedColumns.slice(0, blank).map(({text}) => text).join(''), '  甲　!?乙!?');
           assert(fixedColumns.length > blank + 2, 'Text after hard breaks can still wrap');
-          assert.equal(fixedColumns.slice(blank + 1).map(({text}) => text).join(''), '丙丁戊己庚辛？');
+          assert.equal(fixedColumns.slice(blank + 1).map(({text}) => text).join(''), '丙丁戊己庚辛︖');
           assert(fixedColumns.every(({size}) => size === 24));
-          const marks = [...fixedColumns, ...narrowColumns, ...overflowColumns].flatMap(line => line.marks);
-          assert.deepEqual(marks.map(({text}) => text), ['！？', '⁉', '？', '！！！', '！！！', '！']);
-          assert(marks.every(({advance}) => Math.abs(advance - 24) < 1), 'Each mark group occupies one vertical cell');
+          const columns = [...fixedColumns, ...narrowColumns, ...overflowColumns];
+          assert.deepEqual(columns.flatMap(line => line.marks.map(mark => mark.text)), ['!?', '!?', '!!!', '?!', '!?']);
+          assert(columns.every(line => line.marks.every(({advance}) => Math.abs(advance - line.size) < 1)),
+            'Each mark group occupies one vertical cell');
           const report = ${JSON.stringify(report)};
           if(report) {
             await fs.writeFile(report+'/vertical-marks.png', crop_paint(adjustedResult, fixed));
             await fs.writeFile(report+'/vertical-narrow-marks.png', crop_paint(adjustedResult, combined));
+            await fs.writeFile(report+'/vertical-overflow-marks.png', crop_paint(adjustedResult, splitMarks));
           }
 
           // 2D 矢量旋转：覆盖横排斜无框薄条、竖排斜气泡纵中横，以及竖排斜框转英文横排，均须通过原图距离场门禁。

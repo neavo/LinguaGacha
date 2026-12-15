@@ -23,8 +23,9 @@ const ALIGNMENT_TOLERANCE_PX = 1; // 允许 1px 舍入误差仍视为严格对�
 const SCORE_EPSILON = 1e-9; // 浮点评分与断行代价打平容差。
 const NATURAL_BALANCE_SLACK_EM = 1.1; // 汉字不可拆半，容忍 1 个字宽的自然取整余数与微小字距。
 const MEASURE_SIZE = 100; // 横竖排统一在 100px 下测量 1em 单位宽并按比例缩放，消除重复分段测距。
-const QUESTION_EXCLAMATION_RUN = /[?!？！⁇⁈⁉‼]{1,3}/gu; // 竖排问叹号纵中横，每组最多合 3 个占一格。
+const QUESTION_EXCLAMATION_RUN = /[?!？！⁇⁈⁉‼]+/gu; // 相邻的全角、半角和双联问叹号一起分组。
 const COMBINED_MARK_CELL = "！"; // 纵中横占位符，按全角一格参与测量与禁则。
+const MARKS_PER_CELL = 3; // 纵中横每格最多容纳三个半角符号。
 // 字体 GSUB vert 表几乎不覆盖常规标点，竖排时将方向性与配对标点映射到同字体原生全角竖排字形；半角连字符与数字标点保持正立。
 const VERTICAL_PUNCTUATION: Readonly<Record<string, string>> = {
   "…": "︙",
@@ -76,7 +77,7 @@ const VERTICAL_PUNCTUATION_PATTERN = new RegExp(
   "gu",
 ); // 与映射表同源，避免增删漏改。
 // 句读、闭合配对与停顿标点字符类，供行首禁则与语义断点同源复用。
-const CLAUSE_PUNCTUATION = "\\p{Pe}\\p{Pf},.;:!?，。；：！？、︐︑︒︓︔…⋯︙—―–︱︲～〜︴";
+const CLAUSE_PUNCTUATION = "\\p{Pe}\\p{Pf},.;:!?，。；：！？、︐︑︒︓︔︕︖…⋯︙—―–︱︲～〜︴";
 const NO_LINE_START = new RegExp(`^[${CLAUSE_PUNCTUATION}ー·・]`, "u"); // 行首禁则：含长音符与中点。
 const NO_LINE_END = /[\p{Ps}\p{Pi}]$/u; // 行尾禁则：开放括号/引号。
 const CLAUSE_END = new RegExp(`[${CLAUSE_PUNCTUATION}]$`, "u"); // 标点与停顿结尾，作为最高优先级软断点。
@@ -716,6 +717,21 @@ function resolve_coverage_target(kind: ImageTextRegion["kind"], fillRatio: numbe
   return ELLIPSE_COVERAGE_TARGET + ratio * (RECT_COVERAGE_TARGET - ELLIPSE_COVERAGE_TARGET);
 }
 
+/** 单个问叹号用字体自带的居中竖排字形，连续问叹号按纵中横占格。 */
+function format_vertical_marks(run: string, marks: string[]): string {
+  const normalized = run.normalize("NFKC"); // 只展开问叹号，避免改写正文中的兼容字符。
+  if (normalized.length === 1) return normalized === "?" ? "︖" : "︕";
+  let placeholders = "";
+  for (let i = 0; i < normalized.length;) {
+    // 剩四个时拆成两对，避免最后一格只剩一个半角符号。
+    const size = normalized.length - i === MARKS_PER_CELL + 1 ? 2 : MARKS_PER_CELL;
+    marks.push(normalized.slice(i, i + size));
+    placeholders += COMBINED_MARK_CELL;
+    i += size;
+  }
+  return placeholders;
+}
+
 /** 仅严禁纯符号行，其余占比、行长极差、顶对齐与 CJK 单字行统一在对数覆盖率尺度下权衡。 */
 export function plan_image_text(
   region: ImageTextRegion,
@@ -740,15 +756,11 @@ export function plan_image_text(
   const minimum = region.fontSize ?? RULES.minimumFontSize;
   const maximum = region.fontSize ?? slots.maximumFontSize; // 固定字号只试一个值。
   if (minimum > slots.maximumFontSize) return undefined;
-  const marks: string[] = []; // 按阅读顺序缓存被替换的问叹号纵中横原串。
-  // 竖排下先映射原生竖排标点，再用全角叹号占位，使纵中横组按一个字格参与测量与禁则。
+  const marks: string[] = []; // 按阅读顺序保存每个占位符对应的半角符号。
   const layoutText = vertical
     ? region.text
         .replace(VERTICAL_PUNCTUATION_PATTERN, (char) => VERTICAL_PUNCTUATION[char]!)
-        .replace(QUESTION_EXCLAMATION_RUN, (mark) => {
-          marks.push(mark);
-          return COMBINED_MARK_CELL;
-        })
+        .replace(QUESTION_EXCLAMATION_RUN, (run) => format_vertical_marks(run, marks))
     : region.text;
   // 已保存的换行是硬断点，额外的软换行由当前行带宽度与 DP 均衡决定。
   const prepared = measure
@@ -898,7 +910,7 @@ export function plan_image_text(
     lines: best.lines.map(({ text, slot, inlineStart }) => ({
       slot,
       inlineStart,
-      // 按阅读顺序取回原标点，每个占位符对应一个待绘制的纵中横组。
+      // 断行后再把占位符换回纵中横组。
       parts: marks.length
         ? text
             .split(COMBINED_MARK_CELL)

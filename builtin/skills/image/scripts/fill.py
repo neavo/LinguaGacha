@@ -18,6 +18,8 @@ COLOR_BIN, COLOR_DISTANCE, FILL_COVERAGE = (
 FLAT_COVERAGE, FLAT_DISTANCE = 0.85, 10
 FLAT_MAX_STD, FLAT_MAX_DRIFT = 4.2, 6.0
 FLAT_MIN_SAMPLES, FLAT_HALF_MIN_SAMPLES = 24, 12
+BUBBLE_CORE_COVERAGE = 0.50  # 含文字的气泡中，底色至少占一半才按色差提取笔画。
+BUBBLE_INK_DILATE = 2  # 补齐笔画的抗锯齿边缘（像素）。
 TRANSPARENT_ALPHA_MAX, VISIBLE_TEXT_ALPHA, OPAQUE_TEXT_ALPHA = (
     16,
     32,
@@ -125,6 +127,14 @@ def _dominant_color(pixels, *, bin_size=COLOR_BIN, distance=COLOR_DISTANCE):
     return _median_color(nearby)
 
 
+def _has_flat_color(samples, difference, coverage):
+    """用所有通道筛选近色像素，只计算 BGR 离散度，避免恒定的透明度稀释噪声。"""
+    inliers = np.max(difference, axis=1) <= FLAT_DISTANCE
+    if np.mean(inliers) < coverage:
+        return False
+    return float(np.mean(np.std(samples[inliers, :3], axis=0))) <= FLAT_MAX_STD
+
+
 def _is_strict_flat(pixels, ys, xs):
     """按覆盖率、内点离散度与横纵空间漂移严格判定样本是否为纯平底色。"""
     samples = pixels.astype(np.float32)
@@ -132,13 +142,7 @@ def _is_strict_flat(pixels, ys, xs):
     target = np.rint(median).astype(np.uint8)
     if len(samples) < FLAT_MIN_SAMPLES:
         return False, target
-    # 逐像素检查所有通道（含透明度），排除高对比纹理。
-    inlier_mask = np.max(np.abs(samples - median), axis=1) <= FLAT_DISTANCE
-    if float(np.mean(inlier_mask)) < FLAT_COVERAGE:
-        return False, target
-    # 只统计 BGR 的离散度，避免恒定的透明度稀释噪声。
-    inliers = samples[inlier_mask]
-    if float(np.mean(np.std(inliers[:, :3], axis=0))) > FLAT_MAX_STD:
+    if not _has_flat_color(samples, np.abs(samples - median), FLAT_COVERAGE):
         return False, target
     # 局部离散度小的缓慢渐变仍可能横跨整块背景，分别比较上下、左右两半的中位色。
     for axis in (ys, xs):
@@ -177,6 +181,25 @@ def analyze_background(image, selection, occupied):
 
     solid, target = _is_strict_flat(background, ys, xs)
     return "solid" if solid else "complex", target, opaque_only
+
+
+def bubble_ink_mask(image, selected, occupied):
+    """模型把气泡当成笔画时，只在可写区内按主色色差提取 OCR 框里的文字。"""
+    pixels = image[selected]
+    if len(pixels) < FLAT_MIN_SAMPLES:
+        return None
+    target = _dominant_color(pixels)
+    samples = pixels.astype(np.float32)
+    difference = np.abs(samples - target)
+    if not _has_flat_color(samples, difference, BUBBLE_CORE_COVERAGE):
+        return None
+
+    ink = np.zeros_like(occupied)
+    contrast = np.max(difference[:, :3], axis=1) > COLOR_DISTANCE
+    ink[selected] = np.where(contrast, occupied[selected], 0)
+    ink = cv2.dilate(ink, ellipse(BUBBLE_INK_DILATE))
+    ink[~selected] = 0  # 膨胀不能越过泡缘或半透明边缘。
+    return target, ink
 
 
 def sample_ring_color(image, mask, excluded, fallback, *, opaque_only=False):
