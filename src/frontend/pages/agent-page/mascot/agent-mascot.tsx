@@ -55,11 +55,10 @@ import {
   resolve_mascot_bubble,
   resolve_mascot_pose,
   resolve_mascot_stance,
-  resolve_routine_mode,
   resolve_tick_interval,
   resume_mascot_routine,
+  settle_routine_walk,
   step_mascot_routine,
-  step_work_action,
   step_work_speech,
   subscribe_mascot_session,
   update_mascot_session_runtime,
@@ -508,14 +507,15 @@ export function AgentMascot(props: AgentMascotProps): JSX.Element {
       if (motion_mode_ref.current !== "grounded") {
         apply_motion(GROUNDED_STATE);
       }
-      update_mascot_session_runtime((current) =>
-        current.interaction.routine === null
+      update_mascot_session_runtime((current) => {
+        const settled = settle_routine_walk(current.interaction.routine, Date.now());
+        return settled === current.interaction.routine
           ? current
           : {
               ...current,
-              interaction: { ...current.interaction, routine: null },
-            },
-      );
+              interaction: { ...current.interaction, routine: settled },
+            };
+      });
     };
     window.addEventListener("blur", abort_user_motion);
     document.addEventListener("visibilitychange", on_visibility_change);
@@ -558,18 +558,21 @@ export function AgentMascot(props: AgentMascotProps): JSX.Element {
 
     update_mascot_session_runtime((snapshot) => {
       const current = snapshot.interaction;
-      const work_action = step_work_action(working, current.work_action, now);
       const reset_idle = activity !== "idle" || celebration !== null;
+      const next_routine =
+        celebration !== null
+          ? null
+          : activity === "attention" || activity === "error"
+            ? settle_routine_walk(current.routine, now)
+            : current.routine;
       const next = {
         ...current,
-        work_action,
         work_speech_at: working ? current.work_speech_at : 0,
         work_speech_until: working ? current.work_speech_until : 0,
         error_until: error_entered ? now + MASCOT_TIMING.ERROR_DURATION_MS : current.error_until,
         celebration: reset_idle ? celebration : current.celebration,
         last_active_at: reset_idle ? now : current.last_active_at,
-        routine:
-          current.routine?.mode === activity && celebration === null ? current.routine : null,
+        routine: next_routine,
       };
 
       const tip_invalid =
@@ -579,7 +582,7 @@ export function AgentMascot(props: AgentMascotProps): JSX.Element {
 
       return {
         ...snapshot,
-        tick: reset_idle || work_action !== current.work_action ? snapshot.tick + 1 : snapshot.tick,
+        tick: reset_idle ? snapshot.tick + 1 : snapshot.tick,
         now,
         interaction: next,
         active_tip: next_tip,
@@ -609,9 +612,14 @@ export function AgentMascot(props: AgentMascotProps): JSX.Element {
         pose,
         reduced_motion ? null : interaction.routine,
         x_ratio,
+        now,
         reduced_motion ? null : hop_direction,
       ),
-    [pose, reduced_motion, interaction.routine, x_ratio, hop_direction],
+    [pose, reduced_motion, interaction.routine, x_ratio, now, hop_direction],
+  );
+  const frame = useMemo(
+    () => resolve_mascot_frame(pose, stance, runtime, reduced_motion),
+    [pose, stance, runtime, reduced_motion],
   );
   const show_star = props.exported_round_id !== null && !star_dismissed && activity === "idle"; // 仅在已导出且空闲无打扰时允许挂出点星气泡
   const bubble = resolve_mascot_bubble({
@@ -690,7 +698,7 @@ export function AgentMascot(props: AgentMascotProps): JSX.Element {
     .filter((until) => until > now)
     .reduce((min, until) => Math.min(min, until), Number.POSITIVE_INFINITY);
 
-  // 隐藏页面或启用减动效时停表。工作动作跟随任务轮换，工作气泡只在工作姿态下排期。
+  // 隐藏页面或启用减动效时停表。待机和工作共用动作节拍，只有工作时安排工作气泡。
   useEffect(() => {
     if (!animating) return;
     let last_tick_at = Date.now();
@@ -709,19 +717,16 @@ export function AgentMascot(props: AgentMascotProps): JSX.Element {
           active_mode === "dragging" || active_mode === "flying",
         );
 
-        // 跨阶时保留起跳前的地面步程，落地后再续走。
-        const mode = resolve_routine_mode(current_pose, current.last_active_at, tick_now);
-        const step =
-          active_mode === "grounded" && mode
-            ? step_mascot_routine({
-                mode,
-                routine: current.routine,
-                x_ratio: snapshot.x_ratio,
-                max_left,
-                dt_ms,
-                now: tick_now,
-              })
-            : null;
+        const { routine, action, x_ratio } = step_mascot_routine({
+          pose: current_pose,
+          grounded: active_mode === "grounded",
+          routine: current.routine,
+          action: current.action,
+          x_ratio: snapshot.x_ratio,
+          max_left,
+          dt_ms,
+          now: tick_now,
+        });
         const { work_speech_at, work_speech_until, trigger_kind } = step_work_speech({
           pose: current_pose,
           batch_running,
@@ -734,11 +739,11 @@ export function AgentMascot(props: AgentMascotProps): JSX.Element {
           ...snapshot,
           tick: snapshot.tick + 1,
           now: tick_now,
-          x_ratio: step?.x_ratio ?? snapshot.x_ratio,
+          x_ratio,
           interaction: {
             ...current,
-            routine: active_mode === "grounded" ? (step?.routine ?? null) : current.routine,
-            work_action: step_work_action(activity === "working", current.work_action, tick_now),
+            routine,
+            action,
             work_speech_at,
             work_speech_until,
             speech: trigger_kind ? pick_session_speech(trigger_kind) : current.speech,
@@ -764,10 +769,8 @@ export function AgentMascot(props: AgentMascotProps): JSX.Element {
     return () => window.clearTimeout(timer);
   }, [animating, props.active, next_expiry]);
 
-  // 每次节拍、姿态、工作动作、主题或 DPR 变化时重绘 28×28 像素帧。
+  // 每次像素帧、主题或 DPR 变化时重绘 28×28 像素画布。
   useLayoutEffect(() => {
-    const frame = resolve_mascot_frame(pose, stance, runtime, reduced_motion);
-    if (!frame) return;
     const canvas = canvas_ref.current;
     if (!canvas) return;
     const ctx = canvas.getContext("2d");
@@ -780,7 +783,7 @@ export function AgentMascot(props: AgentMascotProps): JSX.Element {
     }
     ctx.setTransform(scale, 0, 0, scale, 0, 0);
     draw_lingua_mascot(ctx, resolve_mascot_layers(frame), theme);
-  }, [pose, stance, runtime, theme, dpr, reduced_motion]);
+  }, [frame, theme, dpr]);
 
   /** 触发一次原地摸头/连戳反馈。 */
   function commit_poke(): void {
@@ -993,7 +996,7 @@ export function AgentMascot(props: AgentMascotProps): JSX.Element {
           data-dragging={motion.mode === "dragging" || undefined}
           data-pose={pose}
           data-stance={stance.kind}
-          data-work-action={pose === "working" ? interaction.work_action?.kind : undefined}
+          data-action={frame.action}
           style={mascot_style}
           aria-hidden="true"
           onPointerDown={handle_pointer_down}

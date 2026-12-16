@@ -27,31 +27,53 @@ import {
   type SpriteLayer,
 } from "./lingua-mascot-art";
 import {
+  is_routine_pose,
+  MASCOT_ACTION_PERIODS,
   MASCOT_TIMING,
+  type MascotAction,
   type MascotPose,
   type MascotRuntimeSnapshot,
   type MascotStance,
-  type MascotWorkAction,
 } from "./lingua-mascot-state";
 
-/** 工作帧直接使用已选定的道具动作，不接受缺少动作的 `working`。 */
+/** 像素帧直接使用具体动作，常态下已解析为 `idle` 或具体日常动作。 */
 export type MascotFrame = Readonly<{
-  action: Exclude<MascotPose, "working"> | MascotWorkAction;
+  action: Exclude<MascotPose, "working"> | MascotAction;
   stance: MascotStance;
-  tick: number; // 单次动作从触发时计拍，循环动作使用会话节拍。
+  tick: number; // 日常动作与单次动作均从自身起拍计数，避免全局节拍抽空或跳帧
   blink: boolean;
   bouncing: boolean;
 }>;
 
-const WALK_FRAME_DISTANCE_PX = 4; // 左右脚交替一圈走 16 CSS px，步频随实际速度变化。
-const HAIR = { period: 32, swing: 20, settle: 29, breathe: 19, straighten: 26 } as const;
-const SHAKE_PERIOD = 4; // 炸毛和眩晕时快速晃动。
-const SWAY_PERIOD = 8; // 悬空摆腿、眩晕星星与茶杯热气的往返周期。
+const WALK_FRAME_TICKS = 2; // 每两拍（200ms）均匀切一帧步态，四帧完整循环 800ms。
+const HAIR = {
+  period: MASCOT_ACTION_PERIODS.idle,
+  swing: 20,
+  settle: 29,
+  breathe: 19,
+  straighten: 26,
+} as const;
+const SHAKE_PERIOD = 4; // 炸毛时快速晃动。
+const SWAY_PERIOD = 8; // 悬空摆腿与茶杯热气的往返周期。
+const DIZZY_BREATH_PERIOD = 12; // 摔趴眩晕时的缓慢喘气周期（1.2s）。
+const DIZZY_STAR_STEP_TICKS = 3; // 头顶金星每 300ms 绕圈走一格。
+const DIZZY_STAR_ORBIT = [
+  [0, 5],
+  [1, 4],
+  [0, 4],
+  [-1, 5],
+] as const; // 相对趴地脑袋顶部的金星绕圈偏移。
 const TEAR = { period: 20, drop: 12 } as const;
-const SWING = { period: 48, left: 15, rest: 19, right: 21, stop: 25 } as const;
+const SWING = {
+  period: 48, // 从坐下时起算，换道具时不重置晃脚节拍。
+  left: 15,
+  rest: 19,
+  right: 21,
+  stop: 25,
+} as const;
 const WAIT = { straighten: 26, period: 40 } as const;
 const NAP_PERIOD = 6; // 趴睡时每拍 400ms。
-// 每个工作循环按拍标出道具和视线同步变化的时间点。
+// 每个道具循环按拍标出道具和视线同步变化的时间点，周期与状态层共用。
 const READ = {
   center: 9,
   right: 18,
@@ -59,28 +81,41 @@ const READ = {
   turn: 29,
   settle: 31,
   look_up: 34,
-  period: 44,
+  period: MASCOT_ACTION_PERIODS.book,
 } as const;
-const NOTE = { stroke: 3, strokes: 4, pause: 28, period: 36 } as const;
-const DRINK = { lift: 15, sip: 17, lower: 29, smile: 31, rest: 40, period: 48 } as const;
-const SCAN = { inward: 8, focus: 12, outward: 28, rest: 32, period: 40 } as const;
+const NOTE = { stroke: 3, strokes: 4, pause: 28, period: MASCOT_ACTION_PERIODS.write } as const;
+const DRINK = {
+  lift: 15,
+  sip: 17,
+  lower: 29,
+  smile: 31,
+  rest: 40,
+  period: MASCOT_ACTION_PERIODS.tea,
+} as const;
+const SCAN = {
+  inward: 8,
+  focus: 12,
+  outward: 28,
+  rest: 32,
+  period: MASCOT_ACTION_PERIODS.inspect,
+} as const;
 const CHEER = { crouch: 2, jump: 3, land: 8, recover: 10, sparkle: 18, rest: 26 } as const;
 const YAWN = { start: 20, end: 45, period: 24 } as const;
 
-/** 单次动作按触发时刻计拍，摸头期间收到成功回报也不会重播雀跃。 */
+/** 常态动作按自身起拍推进，单次动作按触发时刻计拍，摸头期间收到成功回报也不会重播雀跃。 */
 export function resolve_mascot_frame(
   pose: MascotPose,
   stance: MascotStance,
   runtime: MascotRuntimeSnapshot,
   reduced_motion: boolean,
-): MascotFrame | null {
+): MascotFrame {
   const { interaction, now, tick } = runtime;
-  const action = pose === "working" ? interaction.work_action?.kind : pose;
-  if (action === undefined) return null; // 首次切入工作态，组件会在浏览器绘制前同步选定的动作。
+  const routine_pose = is_routine_pose(pose);
+  const action = routine_pose ? interaction.action.kind : pose;
 
   if (reduced_motion) return { action, stance, tick: 0, blink: false, bouncing: false };
 
-  let frame_tick = tick;
+  let frame_tick = routine_pose ? interaction.action.phase_ticks : tick;
   if (pose === "happy") {
     const start = interaction.happy_until - MASCOT_TIMING.HAPPY_DURATION_MS;
     frame_tick = Math.floor((now - start) / MASCOT_TIMING.TICK_MS);
@@ -99,9 +134,7 @@ export function resolve_mascot_frame(
     blink:
       tick % MASCOT_TIMING.BLINK_PERIOD_TICKS >=
       MASCOT_TIMING.BLINK_PERIOD_TICKS - MASCOT_TIMING.BLINK_DURATION_TICKS,
-    bouncing:
-      now - interaction.landed_at < bounce_ms &&
-      (pose === "idle" || pose === "working" || pose === "pout" || pose === "dizzy"),
+    bouncing: now - interaction.landed_at < bounce_ms && (routine_pose || pose === "pout"),
   };
 }
 
@@ -117,18 +150,17 @@ type Expression = Readonly<{
   nod: number;
 }>;
 
-// 道具和握持它的手一起移动。走路与跨阶只选稳定持握帧，工作动作的业务期限照常推进。
-function resolve_work_expression(
-  action: MascotWorkAction,
+/** 静止态道具动作：站姿与坐姿共用，坐姿仅微调茶杯高度避开膝盖。 */
+function resolve_prop_expression(
+  action: Exclude<MascotAction, "yawn">,
   tick: number,
   stance: MascotStance,
   eyes: SpriteLayer,
 ): Expression {
-  const moving = stance.kind === "walk" || stance.kind === "jump";
   switch (action) {
     case "book": {
       const page = tick % READ.period;
-      const reading = !moving && page < READ.look_up;
+      const reading = page < READ.look_up;
       const gaze = page < READ.center ? -1 : page < READ.right ? 0 : 1;
       const hands: SpriteLayer[] = [];
       if (reading && page >= READ.lift) {
@@ -144,7 +176,7 @@ function resolve_work_expression(
     }
     case "write": {
       const line = tick % NOTE.period;
-      const writing = !moving && line < NOTE.pause;
+      const writing = line < NOTE.pause;
       const pencil = writing
         ? shift(WRITE.pencil, Math.floor(line / NOTE.stroke) % NOTE.strokes, 0)
         : shift(WRITE.pencil, 3, 2);
@@ -156,8 +188,9 @@ function resolve_work_expression(
       };
     }
     case "tea": {
-      const sip = moving ? 0 : tick % DRINK.period;
+      const sip = tick % DRINK.period;
       const drinking = sip >= DRINK.lift && sip < DRINK.smile;
+      const smiling = sip >= DRINK.smile && sip < DRINK.rest;
       // 坐下捧杯时避开膝盖，举到嘴边时仍与站姿对齐。
       const hold = stance.kind === "sit" ? -1 : 0;
       const dy = drinking ? (sip >= DRINK.sip && sip < DRINK.lower ? -3 : hold - 1) : hold;
@@ -166,12 +199,12 @@ function resolve_work_expression(
         shift(TEA.cup, 0, dy),
         ...TEA.hands.map((hand) => shift(hand, 0, dy)),
       ];
-      if (!moving && !drinking) {
+      if (!drinking) {
         hands.push(shift(sip % SWAY_PERIOD < SWAY_PERIOD / 2 ? TEA.steam : TEA.wisp, 0, dy));
       }
       return {
         hands,
-        eyes: drinking ? EYES.closed : sip >= DRINK.smile && sip < DRINK.rest ? EYES.happy : eyes,
+        eyes: drinking ? EYES.closed : smiling ? EYES.happy : eyes,
         mouth: drinking ? MOUTH.round : MOUTH.smile,
         nod: 0,
       };
@@ -184,23 +217,21 @@ function resolve_work_expression(
           : scan < SCAN.focus || scan >= SCAN.outward
             ? 1
             : 0;
-      const glass = moving ? INSPECT.lowered : shift(INSPECT.glass, offset, 0);
-      const hand = moving ? shift(INSPECT.hand, 0, 2) : shift(INSPECT.hand, offset, 0);
       return {
-        hands: [...ARMS.rest, glass, hand],
+        hands: [...ARMS.rest, shift(INSPECT.glass, offset, 0), shift(INSPECT.hand, offset, 0)],
         eyes,
-        mouth: moving ? MOUTH.smile : shift(MOUTH.round, -1, 0),
+        mouth: shift(MOUTH.round, -1, 0),
         nod: 0,
       };
     }
   }
 }
 
-/** 起步先转头。整步恰好走满一格步程时仍展示这一格，最快步速也不会跳过首帧。 */
+/** 起步先转头，之后按固定独立节拍均匀推进四帧步态。 */
 function resolve_walk(stance: Extract<MascotStance, { kind: "walk" }>) {
-  if (stance.walked_px === 0) return null;
+  if (stance.walked_ticks === 0) return null;
   const steps = stance.direction < 0 ? STEPS.left : STEPS.right;
-  const index = (Math.ceil(stance.walked_px / WALK_FRAME_DISTANCE_PX) - 1) % steps.length;
+  const index = Math.floor((stance.walked_ticks - 1) / WALK_FRAME_TICKS) % steps.length;
   return steps[index]!;
 }
 
@@ -279,13 +310,20 @@ export function resolve_mascot_layers(frame: MascotFrame): readonly SpriteLayer[
       curl = CURL.up;
       tail = TAIL_END.up;
       break;
-    case "dizzy":
-      dx = tick % SHAKE_PERIOD < SHAKE_PERIOD / 2 ? 0 : -1;
-      hands = ARMS.spread;
+    case "dizzy": {
+      const [star_dx, star_dy] =
+        DIZZY_STAR_ORBIT[Math.floor(tick / DIZZY_STAR_STEP_TICKS) % DIZZY_STAR_ORBIT.length]!;
+      nod = tick % DIZZY_BREATH_PERIOD < DIZZY_BREATH_PERIOD / 2 ? 6 : 7;
+      legs = [];
+      uniform = SLEEP_UNIFORM;
+      hands = ARMS.sleep;
+      tail = TAIL_END.swing;
+      curl = CURL.swing;
       eyes = EYES.dizzy;
       mouth = MOUTH.round;
-      signs.push(shift(SIGNS.stars, 0, tick % SWAY_PERIOD < SWAY_PERIOD / 2 ? -1 : 0));
+      signs.push(shift(SIGNS.stars, star_dx, star_dy));
       break;
+    }
     case "error":
       hands = ARMS.fists;
       eyes = EYES.sad;
@@ -315,15 +353,15 @@ export function resolve_mascot_layers(frame: MascotFrame): readonly SpriteLayer[
       break;
     }
     default:
-      ({ eyes, mouth, hands, nod } = resolve_work_expression(action, tick, stance, eyes));
+      ({ eyes, mouth, hands, nod } = resolve_prop_expression(action, tick, stance, eyes));
       if (blink) eyes = EYES.closed;
   }
 
   if (stance.kind === "sit") {
     uniform = SEATED_UNIFORM;
     shadow = SEAT_SHADOW;
-    // 静坐为主，偶尔左右各晃一下。工作时也沿用同一段下半身动画。
-    const swing = tick % SWING.period;
+    // 静坐为主，按坐下相对拍数偶尔左右各晃一下。
+    const swing = stance.sat_ticks % SWING.period;
     legs = SITTING_FEET.rest;
     if (swing >= SWING.left && swing < SWING.rest) legs = SITTING_FEET.left;
     if (swing >= SWING.right && swing < SWING.stop) legs = SITTING_FEET.right;
