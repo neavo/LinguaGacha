@@ -35,10 +35,6 @@ describe("AgentWorkspaceFileAccess", () => {
       f.file,
       Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from("# 结论", "utf16le")]),
     );
-    expect(await f.service.read_document(`${f.href}#结论`)).toEqual({
-      path: f.href,
-      content: "# 结论",
-    });
     const png = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
     const uploaded = await f.service.uploads.upload(
       "原名.png",
@@ -60,14 +56,20 @@ describe("AgentWorkspaceFileAccess", () => {
     fs.writeFileSync(ext_doc, "外部译文");
     const ext_href = pathToFileURL(ext_doc).href;
 
+    fs.writeFileSync(path.join(f.workspace_root, "work/shot.png"), png);
     f.run.mockImplementationOnce(async () => {
-      await expect(f.service.read_document(f.href)).rejects.toMatchObject({ code: "runtime.busy" });
+      await expect(f.service.read_document(`${f.href}#结论`)).resolves.toEqual({
+        path: f.href,
+        content: "# 结论",
+      });
+      for (const image of ["work/shot.png", uploaded.path]) {
+        await expect(f.service.read_document_image(image)).resolves.toEqual({
+          bytes: Buffer.from(png),
+          mime: "image/png",
+        });
+      }
       await expect(f.service.activate_path(f.href)).rejects.toMatchObject({ code: "runtime.busy" });
       await expect(f.service.activate_path("work/")).resolves.toEqual({ status: "opened" });
-      await expect(f.service.read_document_image(uploaded.path)).resolves.toEqual({
-        bytes: Buffer.from(png),
-        mime: "image/png",
-      });
       expect((await f.service.read_document(`${ext_href}#s`)).content).toBe("外部译文");
       await expect(f.service.activate_path(ext_href)).resolves.toEqual({ status: "opened" });
       expect(f.open_directory).toHaveBeenLastCalledWith(outside);

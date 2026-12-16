@@ -45,7 +45,6 @@ export class AgentWorkspaceFileAccess {
     private readonly options: {
       get_root_path: () => string;
       get_uploads: () => AgentUploadStore;
-      is_busy: () => boolean;
       exclusive: <T>(action: () => Promise<T>) => Promise<T>;
       nativeFs: NativeFs;
       openDirectory: (target: string) => Promise<void>;
@@ -156,10 +155,8 @@ export class AgentWorkspaceFileAccess {
     };
   }
 
-  /** 可变工作区目录受脚本互斥保护，外部文件与不可变上传文件只做有界读取，异步解码不占写锁。 */
+  /** 只读预览对全部作用域直接做同步有界读取，不参与脚本与提交的写互斥。 */
   private read_preview_file(target: WorkspacePath, max_bytes: number): Uint8Array {
-    if (target.scope !== "external" && target.scope !== "uploads" && this.options.is_busy())
-      throw new AppErrors.AppError("runtime.busy");
     if (target.kind !== "file") throw new AppErrors.AppError("file.invalid_structure");
     try {
       const bytes = this.options.nativeFs.read_prefix(target.path, max_bytes + 1);

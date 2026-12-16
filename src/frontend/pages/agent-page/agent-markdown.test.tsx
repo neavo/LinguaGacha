@@ -113,7 +113,7 @@ describe("AgentMarkdown", () => {
     expect(target.style.color).toBe("red");
   });
 
-  it("文件 URL、相对路径图片走会话资源入口与点击打开，无效 URL 报错，像素上限按 MIME 和显式尺寸生效", async () => {
+  it("本地图片按文档路径打开，读取失败静默降级，位图按像素密度限宽", async () => {
     vi.spyOn(window, "devicePixelRatio", "get").mockReturnValue(2);
     mocks.api_blob.mockResolvedValue(new Blob(["img"], { type: "image/png" }));
 
@@ -137,9 +137,14 @@ describe("AgentMarkdown", () => {
       "file:///E:/Output/chart.png",
       expect.anything(),
     );
-    expect(mocks.push_toast).toHaveBeenCalledOnce();
+    mocks.api_blob.mockRejectedValueOnce(new Error("file.not_found"));
+    await render_md("![缺图](work/missing.png)");
+    expect(view.querySelector("img")!.hasAttribute("src")).toBe(false);
+    await act(async () => view.querySelector("button")!.click());
+    expect(mocks.open_file).toHaveBeenLastCalledWith("work/missing.png", expect.anything());
+    expect(mocks.push_toast).not.toHaveBeenCalled();
 
-    // SVG 或显式指定尺寸不施加像素上限
+    // 矢量图不受位图像素上限影响。
     mocks.api_blob.mockResolvedValue(new Blob(["svg"], { type: "image/svg+xml" }));
     await render_md("![图标](work/icon.svg)");
     const svg_img = view.querySelector("img")!;

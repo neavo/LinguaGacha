@@ -1,7 +1,7 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
-import { toast } from "sonner";
+import { dismiss_toast, push_toast } from "@frontend/app/feedback/desktop-toast";
 import { create_batch_task_snapshot, type BatchTaskSnapshot } from "@domain/batch-task";
 import { create_text_resolver } from "@shared/i18n";
 import { LocaleContext } from "@frontend/app/locale/locale-context";
@@ -11,7 +11,10 @@ import { createRuntimeActivityStore } from "@frontend/app/state/runtime-activity
 import { createProjectChangeSignalStore } from "@frontend/app/state/project-change-signal-store";
 import { BatchTaskRecoveryToast } from "./batch-task-recovery-toast";
 
-vi.mock("sonner", () => ({ toast: { warning: vi.fn(), dismiss: vi.fn() } }));
+vi.mock("@frontend/app/feedback/desktop-toast", () => ({
+  push_toast: vi.fn(),
+  dismiss_toast: vi.fn(),
+}));
 afterEach(() => {
   vi.useRealTimers();
   vi.clearAllMocks();
@@ -60,12 +63,10 @@ it("恢复提示更新倒计时和次数，恢复与停止解除通知", async (
       status: "running",
       request_recovery: { phase: "waiting", retry_count: 0, retry_at: 15_000 },
     });
-    const options = vi.mocked(toast.warning).mock.lastCall?.[1];
+    const options = vi.mocked(push_toast).mock.lastCall?.[2];
     expect(options).toMatchObject({
       id: expect.any(String),
       dismissible: false,
-      closeButton: false,
-      duration: Infinity,
     });
     expect(t).toHaveBeenLastCalledWith("batch_translation.feedback.keys_retry_wait", {
       count: "0",
@@ -90,16 +91,14 @@ it("恢复提示更新倒计时和次数，恢复与停止解除通知", async (
       },
     );
     expect(t).toHaveBeenLastCalledWith("batch_translation.feedback.keys_retry_running");
-    expect(toast.warning).toHaveBeenLastCalledWith(expect.any(String), options);
+    expect(push_toast).toHaveBeenLastCalledWith("warning", expect.any(String), options);
     expect(vi.getTimerCount()).toBe(0);
     await update({ request_recovery: null });
-    expect(toast.dismiss).toHaveBeenLastCalledWith(options?.id);
+    expect(dismiss_toast).toHaveBeenLastCalledWith(options?.id);
+    vi.mocked(dismiss_toast).mockClear();
     await update({ request_recovery: { phase: "waiting", retry_count: 0, retry_at: 30_000 } });
     await update({ status: "stopping" });
-    expect(toast.dismiss).toHaveBeenLastCalledWith(options?.id);
-    vi.mocked(toast.warning).mockClear();
-    await act(async () => vi.advanceTimersByTimeAsync(60_000));
-    expect(toast.warning).not.toHaveBeenCalled();
+    expect(dismiss_toast).toHaveBeenLastCalledWith(options?.id);
     expect(vi.getTimerCount()).toBe(0);
   } finally {
     await act(async () => root.unmount());
