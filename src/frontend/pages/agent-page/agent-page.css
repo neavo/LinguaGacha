@@ -1782,14 +1782,12 @@ button.agent-mention-token {
   user-select: text;
 }
 
-/* 状态点和后台待回复标签共享扩散节奏。 */
-.agent-round-footer[data-running="true"] .agent-round-footer__activity,
-.agent-pages__tab-group:has([data-needs-response])::before {
+/* 运行中回合状态点沿用共享扩散节奏。 */
+.agent-round-footer[data-running="true"] .agent-round-footer__activity {
   animation: status-mark-pulse 1s ease-out infinite;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .agent-pages__tab-group:has([data-needs-response])::before,
   .agent-round-footer[data-running="true"] .agent-round-footer__activity {
     animation: none;
     box-shadow: 0 0 0 3px color-mix(in srgb, var(--status-mark-color) 35%, transparent);

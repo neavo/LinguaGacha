@@ -164,7 +164,8 @@ export function ProjectWorkspace({
     workbench: null,
     quality: null,
   });
-  const [left, set_left] = useState<HTMLDivElement | null>(null);
+  // 等顶栏节点就绪再挂载，避免首帧把标签渲染在对话面板内。
+  const [tab_host, set_tab_host] = useState<HTMLDivElement | null>(null);
   const [open_group, set_open_group] = useState<WorkspaceToolGroupId | null>(null);
   const [prefilter_field, set_prefilter_field] = useState<ProjectPrefilterSettingKey | null>(null);
   const { docked, animated } = useToolsDocked(workspace_ref);
@@ -216,11 +217,7 @@ export function ProjectWorkspace({
       data-tools-animated={animated || undefined}
     >
       <div className="project-workspace__toolbar">
-        <div
-          className="project-workspace__chat-tabs"
-          ref={set_left}
-          data-active={selected === "agent"}
-        />
+        <div className="project-workspace__chat-tabs" ref={set_tab_host} />
         <div ref={tools_anchor_ref} className="project-workspace__tools-anchor">
           {get_workspace_tool_groups(project.snapshot).map((group) => (
             <WorkspaceToolGroup
@@ -261,7 +258,7 @@ export function ProjectWorkspace({
       <div className="project-workspace__content">
         <div className="project-workspace__panel" hidden={selected !== "agent"}>
           <AgentChatStoreContext value={project.agentChat}>
-            <AgentPage tabHost={left} active={selected === "agent"} />
+            {tab_host && <AgentPage tabHost={tab_host} active={selected === "agent"} />}
           </AgentChatStoreContext>
         </div>
         {FeaturePage !== null && (

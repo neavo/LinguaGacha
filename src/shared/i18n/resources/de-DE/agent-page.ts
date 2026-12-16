@@ -133,6 +133,7 @@ export const de_de_agent_page = {
     send: "Senden",
     stop: "Stoppen",
     applying: "Projektänderungen werden angewendet; der Vorgang kann nicht gestoppt werden",
+    new_task: "Neue Aufgabe",
     add_file: "Dateien",
     common_instructions: "Befehle",
     continue: "Fortsetzen",
@@ -154,6 +155,8 @@ export const de_de_agent_page = {
   },
   confirm: {
     fork: "Von dieser Antwort abzweigen und eine neue Unterhaltung erstellen?",
+    new_task:
+      "Wirklich eine neue Unterhaltung starten und den aktuellen Gesprächsinhalt löschen …?",
     thinking_off:
       "Die Intelligenz von AGENT-Aufgaben nimmt deutlich ab, wenn das Modell-Denken deaktiviert ist. Wirklich fortfahren …?",
   },

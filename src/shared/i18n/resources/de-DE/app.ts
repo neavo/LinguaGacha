@@ -200,13 +200,11 @@ export const de_de_app = {
     workbench: "Arbeitsbereich",
     quality: "Qualität",
     more: "Mehr",
-    close_chat: "Unterhaltung schließen",
-    close_chat_confirm: "Unterhaltung wirklich schließen …?",
     reveal_path: "Im Ordner anzeigen",
     remove_recent: "Aus Liste entfernen",
     remove_confirm:
       "Projekt wirklich schließen und aus der Liste zuletzt geöffneter Projekte entfernen …?",
-    close_busy: "Ein Projektvorgang läuft",
+    project_busy: "Ein Projektvorgang läuft",
     files: "Dateien",
   },
   navigation_action: {

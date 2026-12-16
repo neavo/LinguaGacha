@@ -30,18 +30,20 @@
 }
 
 .agent-pages__tabs {
-  width: 100%;
-  min-height: 40px;
-  height: auto;
+  height: 30px;
   flex: 0 0 auto;
-  justify-content: flex-start;
   gap: 8px;
-  overflow-x: auto;
-  overflow-y: hidden;
-  border-radius: 0;
-  /* 为 6px 扩散光环预留空间，提示出现时不改变标签栏尺寸。 */
+  padding: 0;
+  background: transparent;
+}
+
+/* 独立页面没有工作区顶栏，由标签栏自身承接横向滚动。 */
+.agent-pages > .agent-pages__tabs {
+  max-width: 100%;
+  height: auto;
   padding: 8px;
-  background: var(--background);
+  overflow-x: auto;
+  scrollbar-width: none;
 }
 
 .agent-pages__tabs[hidden],
@@ -58,7 +60,7 @@
   overflow: hidden;
 }
 
-/* 两个操作区直接分列，右侧动作区域全高且与标题区域互不重叠。 */
+/* 可关闭预览标签按两列排布，右侧关闭动作区全高且与标题互不重叠。 */
 .agent-pages__tab-group {
   position: relative;
   display: grid;
@@ -70,13 +72,19 @@
   max-width: 256px;
   border-radius: var(--ui-radius-button);
   background: color-mix(in srgb, var(--muted) 70%, var(--background));
+  transition: background-color 140ms ease;
+}
+
+/* 对话主标签不可关闭，单列铺满外壳并用三列对称网格居中标题，与右侧工具标签视觉等重。 */
+.agent-pages__tab-group--conversation {
+  grid-template-columns: minmax(0, 1fr);
 }
 
 .agent-pages__tab-group:hover {
   background: var(--accent);
 }
 
-.agent-pages__tab-group:has([data-active])::after {
+.agent-pages__tabs:not([data-inactive]) .agent-pages__tab-group:has([data-active])::after {
   content: "";
   position: absolute;
   left: 50%;
@@ -101,6 +109,10 @@
   box-shadow: none;
   color: var(--muted-foreground);
   background: transparent;
+}
+
+.agent-pages__tab-group--conversation > .agent-pages__tab {
+  grid-template-columns: 32px minmax(0, 1fr) 32px;
 }
 
 /* 文件名和关闭按钮共享外壳，内部按钮只表达文字与焦点。 */
@@ -130,9 +142,20 @@
   white-space: nowrap;
 }
 
-.agent-pages__close,
-.agent-pages__tab-action {
+.agent-pages__close {
   justify-self: center;
+}
+
+.agent-pages__tabs .agent-pages__new-task {
+  width: 30px;
+  height: 30px;
+  border: 0;
+  background: color-mix(in srgb, var(--muted) 70%, var(--background));
+}
+
+.agent-pages__tabs .agent-pages__new-task:hover:not(:disabled) {
+  background: var(--accent);
+  color: var(--foreground);
 }
 
 .agent-pages__tab-group:has([data-needs-response])::before {
@@ -142,6 +165,7 @@
   inset: 0;
   border-radius: inherit;
   pointer-events: none;
+  animation: status-mark-pulse 1s ease-out infinite;
 }
 
 .agent-pages__panel:has(> .media-viewport__viewport) {
@@ -181,6 +205,12 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .agent-pages__tab-group:has([data-needs-response])::before {
+    animation: none;
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--status-mark-color) 35%, transparent);
+  }
+
+  .agent-pages__tab-group,
   .agent-pages__panel:has(> .media-viewport__viewport),
   .agent-document,
   .agent-code-document {

@@ -197,12 +197,10 @@ export const pt_br_app = {
     workbench: "Bancada",
     quality: "Qualidade",
     more: "Mais",
-    close_chat: "Fechar conversa",
-    close_chat_confirm: "Confirma fechar a conversa …?",
     reveal_path: "Mostrar na pasta",
     remove_recent: "Remover da lista",
     remove_confirm: "Confirma fechar o projeto e removê-lo da lista de recentes …?",
-    close_busy: "Uma operação do projeto está em andamento",
+    project_busy: "Uma operação do projeto está em andamento",
     files: "Arquivos",
   },
   navigation_action: {
