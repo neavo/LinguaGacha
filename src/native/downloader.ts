@@ -19,448 +19,462 @@ export type DownloadOptions = Readonly<{
   sha256?: string; // 传入时在落盘后校验摘要，不符则清理断点重试。
   fetch?: MirrorFetch;
   signal?: AbortSignal;
-  on_mirror?: (url: string) => void; // 每次开始尝试镜像源时通知，用于记录实际选源与切源。
+  on_mirror?: (url: string) => void; // 每次开始尝试或切换镜像源时通知，用于记录实际选源与切源。
   on_progress?: (progress: DownloadProgress) => void;
 }>;
 
-type ContentRange = Readonly<{ start: number; end: number; total: number | null }>;
-type ProbeResult = Readonly<{ url: string; index: number; bps: number }>;
-type WritePlan = Readonly<{
-  append: boolean;
-  total_bytes: number | null;
-  expected_body_bytes: number | null;
-  range_end: number | null;
-}>;
+type ContentRange = Readonly<{ start: number; end: number; total: number }>;
+type ChunkResult = Readonly<{ buffer: Uint8Array; resolved_url: string; bps: number }>;
 
-const MIRROR_PROBE_BYTES = 8 * 1024 * 1024; // 覆盖高带宽源的稳定采样，同时封顶单源探针流量。
-const MIRROR_PROBE_WARMUP_BYTES = 128 * 1024; // 跳过建连与初始突发字节后再启动净吞吐计时。
-const MIRROR_PROBE_SAMPLE_MS = 1_500; // 单源热身后的净吞吐采样窗口。
-const MIRROR_PROBE_CONNECT_TIMEOUT_MS = 4_000; // 覆盖跨海 302 冷建连，同时尽快淘汰黑洞源。
-const MIRROR_PROBE_READ_TIMEOUT_MS = 3_000; // 单源读流上限，防止慢滴流拖长测速。
+type Mirror = {
+  url: string;
+  resolved_url: string;
+  completed: number;
+  bps: number; // 最近一块的净速，第二块完成后首块突发不再影响选源。
+};
+
+type Start = {
+  mirror: Mirror;
+  controller: AbortController;
+  response: Response;
+  range: ContentRange | null; // 只有 206 可以续传并参与试跑。
+  probe: boolean; // 探路字节已读完，写盘从原断点重新取块。
+};
+
+type Round = {
+  primary: Mirror; // 切源即时更新，后续断流和摘要失败都归到当前源。
+  mixed: boolean;
+};
+
 const CHUNK_SIZE_BYTES = 4 * 1024 * 1024; // 兼顾快源吞吐与弱网单块粒度的固定分块尺寸。
 const CHUNK_CONCURRENCY = 4; // 独立 HTTP/1.1 连接并发数。
 const MAX_WINDOW_CHUNKS = 6; // 内存滑动窗口硬上限（24 MB），防止慢队头导致缓冲膨胀。
+const TRIAL_CHUNKS_PER_MIRROR = 2; // 备源试跑拉取的真实分块数：第 1 块越过慢启动与首包突发，第 2 块定胜负。
+const TRIAL_MIN_BUDGET_MS = 2_500; // 备源单块请求保底宽限，避免快领跑源把慢启动备源过早中止。
+const TRIAL_SPEED_RATIO_TOLERANCE = 2.5; // 备源单块请求超时相对领跑源单块耗时的容忍倍数。
 const CHUNK_RETRY_LIMIT = 1; // 单块瞬时断流、超时或签名失效时回退原址重试一次。
 const CHUNK_RETRY_DELAY_MS = 500; // 重试前短暂退避，避开瞬时限流或连接抖动窗口。
-const STALL_TIMEOUT_MS = 15_000; // 建连与单块读流共用同一停滞超时。
+const STALL_TIMEOUT_MS = 15_000; // 建连、探路与单块读流共用同一停滞超时。
 const PROGRESS_INTERVAL_MS = 100; // 节流高频 chunk，避免刷爆进度回调。
-const CONTENT_RANGE = /^bytes (\d+)-(\d+)\/(\d+|\*)$/iu; // HTTP 206 Content-Range 响应头格式。
+const CONTENT_RANGE = /^bytes (\d+)-(\d+)\/(\d+)$/iu; // HTTP 206 Content-Range 响应头格式。
+const STOP_PROBE = Symbol("stop-probe"); // 主动停止的镜像仍可用于回退。
 
 /** 下载完成但摘要校验不符，需要清理断点并按需重下。 */
 class DownloadChecksumError extends Error {}
 
-/**
- * 先并行探查各镜像的净下行吞吐并排序，再按序下载。
- * 大文件支持 Range 时并发拉块并严格顺序追加至唯一 `.part` 文件；
- * 网络失败或断流保留断点换源续传，提供摘要时校验通过后才原子发布。
- */
+/** 多源只在首轮并行选源。失败后逐源续传，所有路径共用校验和原子发布。 */
 export async function download(options: DownloadOptions): Promise<void> {
-  if (options.urls.length === 0) throw new Error("Download requires at least one URL.");
+  if (!options.urls.length) throw new Error("Download requires at least one URL.");
   options.signal?.throwIfAborted();
-
-  const fetch_fn = options.fetch ?? globalThis.fetch;
-  const expected_sha256 = options.sha256?.toLowerCase();
   const directory = path.dirname(options.target_path);
   const temporary_path = path.join(
     directory,
     options.temporary_name ?? `${path.basename(options.target_path)}.part`,
   );
   await default_native_fs.make_dir_async(directory);
-  const urls = await order_mirror_urls(options.urls, fetch_fn, options.signal);
 
-  const failures: Array<{ url: string; error: unknown }> = []; // 按尝试顺序收集各镜像失败原因，供全败时汇总。
-  next_mirror: for (const url of urls) {
-    options.on_mirror?.(url);
-    let resumed = read_existing_size(temporary_path) > 0; // 摘要失败时据此决定是否同源从零重试。
-    for (;;) {
-      try {
-        await download_single_mirror({
-          url,
-          temporary_path,
-          fetch_fn,
-          has_checksum: expected_sha256 !== undefined,
-          signal: options.signal,
-          on_progress: options.on_progress,
-        });
-        if (expected_sha256 !== undefined) {
-          const actual_sha256 = await compute_file_sha256(temporary_path);
-          if (actual_sha256 !== expected_sha256) {
-            throw new DownloadChecksumError(
-              `Checksum mismatch for ${path.basename(options.target_path)}: ${url}`,
-            );
-          }
+  const failures = new Map<string, unknown>();
+  const expected = options.sha256?.toLowerCase();
+  const report = create_progress_emitter(options.on_progress);
+  let urls = options.urls;
+  while (urls.length) {
+    options.signal?.throwIfAborted();
+    const offset = read_existing_size(temporary_path);
+    const controllers = urls.map(() => new AbortController());
+    const starts = urls.map((url, index) => {
+      const controller = controllers[index]!;
+      return start_mirror(options, url, offset, urls.length > 1, controller).catch(
+        (error: unknown) => {
+          if (controller.signal.reason !== STOP_PROBE) failures.set(url, error);
+          throw error;
+        },
+      );
+    });
+
+    let round: Round | undefined;
+    try {
+      const first = await Promise.any(starts);
+      options.signal?.throwIfAborted();
+      round = { primary: first.mirror, mixed: false };
+      options.on_mirror?.(first.mirror.url);
+      const compete =
+        first.probe && first.range !== null && first.range.total - offset > CHUNK_SIZE_BYTES;
+      if (!compete) {
+        for (const controller of controllers) {
+          if (controller !== first.controller) controller.abort(STOP_PROBE);
         }
-      } catch (error) {
-        if (options.signal?.aborted) throw options.signal.reason;
+      }
+      await write_download(
+        options,
+        temporary_path,
+        offset,
+        first,
+        round,
+        compete ? starts : [],
+        report,
+      );
+      await verify_checksum(temporary_path, options.target_path, round.primary.url, expected);
+    } catch (error) {
+      options.signal?.throwIfAborted();
+      let retry: string | undefined;
+      if (round) {
+        const url = round.primary.url;
         if (error instanceof DownloadChecksumError) {
           default_native_fs.unlink(temporary_path, { force: true });
-          // 旧断点可能混入其它镜像的数据，当前镜像可从零再试一次。
-          if (resumed) {
-            resumed = false;
-            continue;
-          }
+          if (offset > 0 || round.mixed) retry = url; // 旧断点或混源数据无法归责，允许当前源独立重下。
         }
-        failures.push({ url, error });
-        continue next_mirror;
+        if (!retry) failures.set(url, error);
       }
-      options.signal?.throwIfAborted();
-      default_native_fs.rename(temporary_path, options.target_path);
-      return;
-    }
-  }
-  if (failures.length === 1) throw failures[0]!.error;
-  throw new AggregateError(
-    failures.map((item) => item.error),
-    format_download_failures(options.target_path, failures),
-  );
-}
-
-/** 并行探查各镜像跳过建连与热身后的净下行速率并排序；小文件先完整送达时直接早停。 */
-async function order_mirror_urls(
-  urls: readonly string[],
-  fetch_fn: MirrorFetch,
-  signal?: AbortSignal,
-): Promise<readonly string[]> {
-  if (urls.length === 1) return urls;
-  const early_stop = new AbortController(); // 完整小文件先达时立即中止其余慢源或黑洞源。
-  const settled = await Promise.allSettled(
-    urls.map((url, index) => probe_mirror(url, index, fetch_fn, signal, early_stop)),
-  );
-  signal?.throwIfAborted();
-
-  const ranked = settled
-    .filter(
-      (item): item is PromiseFulfilledResult<ProbeResult> =>
-        item.status === "fulfilled" && item.value !== null,
-    )
-    .map((item) => item.value)
-    .sort((left, right) => right.bps - left.bps || left.index - right.index);
-  if (ranked.length === 0) return urls;
-
-  const ordered = ranked.map((item) => item.url);
-  for (const url of urls) {
-    if (!ordered.includes(url)) ordered.push(url);
-  }
-  return ordered;
-}
-
-/** 测量单个镜像跳过建连与前段热身后的净吞吐；小于探针上限的完整小文件先到即早停。 */
-async function probe_mirror(
-  url: string,
-  index: number,
-  fetch_fn: MirrorFetch,
-  external_signal: AbortSignal | undefined,
-  early_stop: AbortController,
-): Promise<ProbeResult | null> {
-  const probe_abort = new AbortController();
-  const signals = [probe_abort.signal, early_stop.signal];
-  if (external_signal !== undefined) signals.push(external_signal);
-  const probe_signal = AbortSignal.any(signals);
-  const connect_timer = setTimeout(
-    () => probe_abort.abort(new Error("Mirror probe connect timed out.")),
-    MIRROR_PROBE_CONNECT_TIMEOUT_MS,
-  );
-
-  let response: Response;
-  try {
-    response = await fetch_fn(url, {
-      cache: "no-store",
-      headers: { Range: `bytes=0-${MIRROR_PROBE_BYTES - 1}` },
-      signal: probe_signal,
-    });
-  } catch {
-    if (external_signal?.aborted) throw external_signal.reason;
-    // 探针只负责排序，网络错误留待正式下载报告。
-    return null;
-  } finally {
-    clearTimeout(connect_timer);
-  }
-
-  if (!response.ok || response.body === null) {
-    void response.body?.cancel().catch(() => undefined);
-    return null;
-  }
-
-  const probe_range =
-    response.status === 206 ? parse_content_range(response.headers.get("content-range")) : null;
-  // 仅确认响应覆盖完整文件（206 已到文件尾或 200 已知长度）时才允许小文件早停，防大文件断流或截短分片误判。
-  const full_file_bytes =
-    response.status === 206
-      ? probe_range !== null &&
-        probe_range.total !== null &&
-        probe_range.end + 1 === probe_range.total
-        ? probe_range.total
-        : null
-      : parse_content_length(response.headers.get("content-length"));
-  const read_timer = setTimeout(
-    () => probe_abort.abort(new Error("Mirror probe read timed out.")),
-    MIRROR_PROBE_READ_TIMEOUT_MS,
-  );
-  const reader = response.body.getReader();
-  const body_start = Date.now();
-  let total_received = 0;
-  let measured_bytes = 0;
-  let measure_start: number | null = null;
-  let stream_done = false;
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) {
-        stream_done = true;
-        break;
-      }
-      if (value.byteLength === 0) continue;
-      total_received += value.byteLength;
-      if (measure_start === null) {
-        if (total_received >= MIRROR_PROBE_WARMUP_BYTES) {
-          // 跨过热身阈值后清零起算，避免已到达缓冲区的热身帧以零耗时虚增净速。
-          measure_start = Date.now();
-          measured_bytes = 0;
-        }
-      } else {
-        measured_bytes += value.byteLength;
-      }
-      if (
-        total_received >= MIRROR_PROBE_BYTES ||
-        (measure_start !== null && Date.now() - measure_start >= MIRROR_PROBE_SAMPLE_MS)
-      ) {
-        break;
-      }
-    }
-  } catch {
-    if (external_signal?.aborted) throw external_signal.reason;
-    // 读流超时、他源早停或中途断流时，保留已收到的部分样本参与排序。
-  } finally {
-    clearTimeout(read_timer);
-    void reader.cancel().catch(() => undefined);
-  }
-
-  if (total_received === 0) return null;
-  // 探针未读满上限即完整收尾说明整文件小于探针窗口，最先送达的源直接胜出并中止其它源。
-  if (
-    stream_done &&
-    full_file_bytes !== null &&
-    total_received >= full_file_bytes &&
-    !early_stop.signal.aborted
-  ) {
-    early_stop.abort();
-    return { url, index, bps: Number.POSITIVE_INFINITY };
-  }
-  const now = Date.now();
-  const bps =
-    measure_start !== null && measured_bytes > 0
-      ? (measured_bytes * 1_000) / Math.max(1, now - measure_start)
-      : (total_received * 1_000) / Math.max(1, now - body_start);
-  return { url, index, bps };
-}
-
-/**
- * 按现有断点发起首块请求：服务端不支持 Range 或首块即完整时直接单流完成，
- * 否则复用跳转直链以滑动窗口并发拉取剩余分块并严格顺序追加至 `.part`。
- */
-async function download_single_mirror(options: {
-  url: string;
-  temporary_path: string;
-  fetch_fn: MirrorFetch;
-  has_checksum: boolean;
-  signal: AbortSignal | undefined;
-  on_progress: ((progress: DownloadProgress) => void) | undefined;
-}): Promise<void> {
-  const existing_size = read_existing_size(options.temporary_path);
-  const attempt = new AbortController();
-  const request_signal =
-    options.signal === undefined
-      ? attempt.signal
-      : AbortSignal.any([options.signal, attempt.signal]);
-
-  let response: Response;
-  try {
-    response = await with_stall_timeout(attempt, options.url, () =>
-      options.fetch_fn(options.url, {
-        cache: "no-store",
-        headers: { Range: `bytes=${existing_size}-${existing_size + CHUNK_SIZE_BYTES - 1}` },
-        signal: request_signal,
-      }),
-    );
-  } catch (error) {
-    throw resolve_attempt_error(error, options.signal, attempt.signal);
-  }
-
-  // 断点长度已达或超过远端大小时交由外层摘要校验裁决；无摘要时仅精确匹配总长才视为完成。
-  if (response.status === 416 && existing_size > 0) {
-    void response.body?.cancel().catch(() => undefined);
-    if (options.has_checksum) return;
-    if (response.headers.get("content-range")?.trim().toLowerCase() === `bytes */${existing_size}`)
-      return;
-    default_native_fs.unlink(options.temporary_path, { force: true });
-    throw new Error(`Unsatisfiable range (${response.status}): ${options.url}`);
-  }
-
-  const plan = resolve_write_plan(response, existing_size, options.url);
-  if (response.body === null) throw new Error(`Empty response body: ${options.url}`);
-
-  const handle = await default_native_fs.open_file(options.temporary_path, plan.append ? "a" : "w");
-  const reader = response.body.getReader();
-  let committed_bytes = plan.append ? existing_size : 0;
-  let received_body_bytes = 0;
-  let last_reported_bytes = committed_bytes; // 单块重试冲回在途字节时保持对外进度单调递增。
-  let last_progress_at = 0;
-  const emit_progress = (downloaded_bytes: number): void => {
-    if (options.on_progress === undefined) return;
-    const monotonic_bytes = Math.max(last_reported_bytes, downloaded_bytes);
-    const now = Date.now();
-    if (now - last_progress_at < PROGRESS_INTERVAL_MS) return;
-    last_progress_at = now;
-    last_reported_bytes = monotonic_bytes;
-    report_progress(monotonic_bytes, plan.total_bytes, options.on_progress);
-  };
-
-  try {
-    try {
-      for (;;) {
-        const step = await with_stall_timeout(attempt, options.url, () => reader.read());
-        if (step.done) break;
-        const chunk = step.value;
-        if (chunk.byteLength === 0) continue;
-
-        await write_all(handle, chunk);
-        committed_bytes += chunk.byteLength;
-        received_body_bytes += chunk.byteLength;
-        emit_progress(committed_bytes);
-      }
-      if (plan.expected_body_bytes !== null && received_body_bytes < plan.expected_body_bytes) {
-        throw new Error(
-          `Truncated download (${received_body_bytes}/${plan.expected_body_bytes} bytes): ${options.url}`,
-        );
-      }
+      const next = retry ?? options.urls.find((candidate) => !failures.has(candidate));
+      urls = next === undefined ? [] : [next];
+      continue;
     } finally {
-      void reader.cancel().catch(() => undefined);
+      for (const controller of controllers) controller.abort(STOP_PROBE);
     }
+    options.signal?.throwIfAborted();
+    default_native_fs.rename(temporary_path, options.target_path);
+    return;
+  }
 
-    if (
-      plan.range_end !== null &&
-      plan.total_bytes !== null &&
-      plan.range_end + 1 < plan.total_bytes
-    ) {
-      await download_remaining_chunks({
-        original_url: options.url,
-        resolved_url: response.url || options.url,
-        start_offset: plan.range_end + 1,
-        total_bytes: plan.total_bytes,
-        committed_bytes,
+  if (failures.size === 1) throw failures.values().next().value;
+  const details = Array.from(
+    failures,
+    ([url, error]) => `- ${url}: ${error instanceof Error ? error.message : String(error)}`,
+  );
+  throw new AggregateError(
+    failures.values(),
+    `Download failed for ${path.basename(options.target_path)} across ${failures.size} mirrors:\n${details.join("\n")}`,
+  );
+}
+
+/** 单源直接取首块，多源只读一字节以取得总长和签名直链，保留连接供真实分块复用。 */
+async function start_mirror(
+  options: DownloadOptions,
+  url: string,
+  offset: number,
+  probe: boolean,
+  controller: AbortController,
+): Promise<Start> {
+  const signal = options.signal
+    ? AbortSignal.any([options.signal, controller.signal])
+    : controller.signal;
+  const end = probe ? offset : offset + CHUNK_SIZE_BYTES - 1;
+  const response = await with_stall_timeout(controller, url, () =>
+    (options.fetch ?? globalThis.fetch)(url, {
+      cache: "no-store",
+      headers: { Range: `bytes=${offset}-${end}` },
+      signal,
+    }),
+  );
+  const mirror = { url, resolved_url: response.url || url, completed: 0, bps: 0 };
+  if (response.status === 416 && offset > 0) {
+    void response.body?.cancel().catch(() => undefined);
+    return { mirror, controller, response, range: null, probe: false };
+  }
+  if (response.status !== 200 && response.status !== 206) {
+    void response.body?.cancel().catch(() => undefined);
+    throw new Error(`Download failed (HTTP ${response.status}): ${url}`);
+  }
+  if (!response.body) throw new Error(`Empty response body: ${url}`);
+  if (response.status === 200) return { mirror, controller, response, range: null, probe: false };
+
+  const range = parse_content_range(response.headers.get("content-range"));
+  if (!range || range.start !== offset || (probe && range.end !== offset)) {
+    void response.body.cancel().catch(() => undefined);
+    throw new Error(`Unexpected Content-Range for offset ${offset}: ${url}`);
+  }
+  if (probe) await with_stall_timeout(controller, url, () => response.arrayBuffer());
+  return { mirror, controller, response, range, probe };
+}
+
+/** 整包覆盖断点，单源首块直接写入，多源探路字节由后续分块覆盖。 */
+async function write_download(
+  options: DownloadOptions,
+  temporary_path: string,
+  offset: number,
+  first: Start,
+  round: Round,
+  backups: Promise<Start>[],
+  report: ReturnType<typeof create_progress_emitter>,
+): Promise<void> {
+  const {
+    mirror: { url },
+    controller,
+    response,
+    range,
+  } = first;
+  if (response.status === 416) {
+    validate_416_completion({
+      url,
+      existing_size: offset,
+      content_range: response.headers.get("content-range"),
+      temporary_path,
+      has_checksum: options.sha256 !== undefined,
+    });
+    return;
+  }
+  const total = range?.total ?? parse_content_length(response.headers.get("content-length"));
+  const emit_progress = (bytes: number): void => report(bytes, total);
+  let start = range?.start ?? 0;
+  const handle = await default_native_fs.open_file(temporary_path, start > 0 ? "a" : "w");
+  try {
+    if (!first.probe) {
+      start = await stream_response_to_handle({
+        url,
+        response,
         handle,
-        fetch_fn: options.fetch_fn,
-        attempt,
-        request_signal,
+        attempt: controller,
+        external_signal: options.signal,
+        initial_bytes: start,
+        expected_body_bytes: range ? range.end - range.start + 1 : total,
         emit_progress,
       });
     }
-  } catch (error) {
-    throw resolve_attempt_error(error, options.signal, attempt.signal);
+    if (range && start < range.total) {
+      await download_chunked_range(
+        options,
+        round,
+        backups,
+        handle,
+        start,
+        range.total,
+        emit_progress,
+      );
+    }
   } finally {
     await handle.close();
   }
 }
 
-/** 以固定分块和有界内存窗口并发拉取剩余区间，队头就绪后单通道顺序落盘。 */
-async function download_remaining_chunks(options: {
-  original_url: string;
-  resolved_url: string;
-  start_offset: number;
-  total_bytes: number;
-  committed_bytes: number;
-  handle: NativeFileHandle;
-  fetch_fn: MirrorFetch;
-  attempt: AbortController;
-  request_signal: AbortSignal;
-  emit_progress: (downloaded_bytes: number) => void;
-}): Promise<void> {
-  const chunk_count = Math.ceil((options.total_bytes - options.start_offset) / CHUNK_SIZE_BYTES);
-  const concurrency = Math.min(CHUNK_CONCURRENCY, chunk_count);
-  const completed = new Map<number, Uint8Array>(); // 等待队头落盘的已完成分块缓冲。
-  const window_waiters = new Set<() => void>(); // 窗口满时挂起的 worker 唤醒集合。
-  let resolved_url = options.resolved_url; // 复用 302 跳转后的直链，过期时由单块刷新。
-  let next_index = 0; // 下一个待派发的分块序号。
-  let commit_index = 0; // 下一个待顺序落盘的队头分块序号。
-  let committed_bytes = options.committed_bytes; // 已顺序写入 `.part` 的字节数。
-  let in_flight_bytes = 0; // 在途与缓冲中尚未落盘的实时字节数。
-  let failure: unknown = undefined;
-  let flush_promise: Promise<void> = Promise.resolve(); // 串行化落盘链，防止同句柄并发写乱偏移。
+/**
+ * 调度和写盘只由主循环推进。请求完成后唤醒主循环，乱序返回的块留在窗口内等待前序块。
+ * 每个备源串行试跑，试跑失败或切源取消的区间交还主源。
+ */
+async function download_chunked_range(
+  options: DownloadOptions,
+  round: Round,
+  starts: Promise<Start>[],
+  handle: NativeFileHandle,
+  offset: number,
+  total: number,
+  emit_progress: (bytes: number) => void,
+): Promise<void> {
+  const count = Math.ceil((total - offset) / CHUNK_SIZE_BYTES);
+  const ready = new Map<number, Uint8Array>(); // 乱序到达、等待写盘的分块。
+  const pending: number[] = []; // 被取消或试跑失败、需要重新分配的区间。
+  const trials = new Set<Mirror>();
+  const busy = new Set<Mirror>(); // 每个备源同时只取一块。
+  const active = new Set<Promise<void>>();
+  const stop = new AbortController();
+  const signal = options.signal ? AbortSignal.any([options.signal, stop.signal]) : stop.signal;
+  const leader = round.primary;
+  const measured = Promise.withResolvers<void>(); // 主源首块完成后，已在途的试跑也要受限。
+  let changed = Promise.withResolvers<void>(); // 探路或分块结束时唤醒唯一的调度循环。
+  let primary_requests = new AbortController(); // 切源只取消旧主源请求，保留已完成的块。
+  let running = 0;
+  let probing = starts.length;
+  let next = 0;
+  let commit = 0;
+  let received = offset; // 包含在途字节，重试前扣回失败分块已读部分。
+  let first_body_at: number | undefined;
+  let leader_bytes = 0;
 
-  const wake_waiters = (): void => {
-    for (const wake of window_waiters) wake();
-    window_waiters.clear();
-  };
-  const fail_attempt = (error: unknown): void => {
-    if (failure === undefined) failure = error;
-    if (!options.attempt.signal.aborted) options.attempt.abort(error);
-    wake_waiters();
-  };
-  const flush_committed = (): Promise<void> => {
-    flush_promise = flush_promise.then(async () => {
-      try {
-        while (!options.request_signal.aborted && completed.has(commit_index)) {
-          const buffer = completed.get(commit_index)!;
-          completed.delete(commit_index);
-          await write_all(options.handle, buffer);
-          committed_bytes += buffer.byteLength;
-          in_flight_bytes -= buffer.byteLength;
-          commit_index += 1;
-          wake_waiters();
-        }
-      } catch (error) {
-        fail_attempt(error);
-      }
-    });
-    return flush_promise;
-  };
+  // 迟到的镜像只参与尚未分配的区间，下载完成无需等待探路超时。
+  for (const start of starts) {
+    void start
+      .then(
+        (candidate) => {
+          if (candidate.mirror !== leader && candidate.response.status === 200) {
+            candidate.controller.abort(STOP_PROBE); // 备源忽略 Range 时立即停止整包传输。
+          }
+          if (candidate.mirror !== leader && candidate.range?.total === total) {
+            trials.add(candidate.mirror);
+          }
+        },
+        () => {
+          /* 首请求失败已由下载入口记录。 */
+        },
+      )
+      .finally(() => {
+        probing--;
+        changed.resolve();
+      });
+  }
 
-  const worker = async (): Promise<void> => {
-    for (;;) {
-      while (!options.request_signal.aborted && next_index - commit_index >= MAX_WINDOW_CHUNKS) {
-        await new Promise<void>((resolve) => window_waiters.add(resolve));
-      }
-      if (options.request_signal.aborted || next_index >= chunk_count) return;
-      const index = next_index++;
-      const chunk_start = options.start_offset + index * CHUNK_SIZE_BYTES;
-      const chunk_end = Math.min(options.total_bytes - 1, chunk_start + CHUNK_SIZE_BYTES - 1);
-      try {
-        const result = await fetch_range_chunk({
-          original_url: options.original_url,
-          resolved_url,
-          start: chunk_start,
-          end: chunk_end,
-          fetch_fn: options.fetch_fn,
-          signal: options.request_signal,
-          on_bytes: (delta) => {
-            in_flight_bytes += delta;
-            if (delta > 0) options.emit_progress(committed_bytes + in_flight_bytes);
-          },
-        });
-        resolved_url = result.resolved_url;
-        if (options.request_signal.aborted) return;
-        completed.set(index, result.buffer);
-        await flush_committed();
-      } catch (error) {
-        fail_attempt(error);
-        return;
-      }
+  /** 一个请求独占一个区间。主源可刷新签名重试，试跑遇错直接退场。 */
+  const request = async (index: number, mirror: Mirror, trial: boolean): Promise<void> => {
+    const start = offset + index * CHUNK_SIZE_BYTES;
+    const end = Math.min(total - 1, start + CHUNK_SIZE_BYTES - 1);
+    const controller = trial ? new AbortController() : primary_requests;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const started = Date.now();
+    let done = false;
+    if (trial) {
+      // 预算覆盖等待响应头的时间，避免备源已探通却在真实请求时卡住队头。
+      void measured.promise.then(() => {
+        if (done) return;
+        const budget = Math.max(
+          TRIAL_MIN_BUDGET_MS,
+          ((CHUNK_SIZE_BYTES * 1000) / leader.bps) * TRIAL_SPEED_RATIO_TOLERANCE,
+        );
+        timer = setTimeout(() => controller.abort(), Math.max(0, budget - (Date.now() - started)));
+      });
+    }
+    try {
+      const result = await fetch_range_chunk({
+        original_url: mirror.url,
+        resolved_url: mirror.resolved_url,
+        start,
+        end,
+        total,
+        fetch_fn: options.fetch ?? globalThis.fetch,
+        signal: AbortSignal.any([signal, controller.signal]),
+        retry_limit: trial ? 0 : CHUNK_RETRY_LIMIT,
+        on_bytes: (delta) => {
+          received += delta;
+          if (mirror === leader) {
+            first_body_at ??= Date.now();
+            leader_bytes += delta;
+          }
+          if (delta > 0) emit_progress(received);
+        },
+      });
+      mirror.resolved_url = result.resolved_url;
+      mirror.completed++;
+      mirror.bps = result.bps;
+      if (mirror === leader && mirror.completed === 1) measured.resolve();
+      if (trial) round.mixed = true;
+      ready.set(index, result.buffer);
+    } catch (error) {
+      if (trial || controller.signal.aborted) {
+        if (trial) trials.delete(mirror);
+        pending.push(index);
+      } else stop.abort(error);
+    } finally {
+      done = true;
+      clearTimeout(timer);
+      if (trial) busy.delete(mirror);
+      else running--;
     }
   };
 
-  options.request_signal.addEventListener("abort", wake_waiters, { once: true });
+  /** 窗口以落盘位置为准，重派区间优先于新块。 */
+  const dispatch = (mirror: Mirror, trial: boolean): void => {
+    const index = pending.shift() ?? next++;
+    if (!trial) running++;
+    const task = request(index, mirror, trial).finally(() => {
+      active.delete(task);
+      changed.resolve();
+    });
+    active.add(task);
+  };
+
+  // 尚未落盘的块占用窗口，重派不会额外占用名额。
+  const available = (): boolean =>
+    pending.length > 0 || (next < count && next - commit < MAX_WINDOW_CHUNKS);
+  let decided = starts.length === 0;
   try {
-    await Promise.all(Array.from({ length: concurrency }, () => worker()));
-    await flush_promise;
-    if (failure !== undefined) throw failure;
-    if (options.request_signal.aborted) throw options.request_signal.reason;
+    // 主源先取队头，同批就绪的备源可在其余并发请求发出前领取试跑块。
+    signal.throwIfAborted();
+    dispatch(leader, false);
+    if (starts.length) await Promise.resolve();
+    while (commit < count) {
+      signal.throwIfAborted();
+      const buffer = ready.get(commit);
+      if (buffer) {
+        await write_all(handle, buffer);
+        ready.delete(commit++);
+        continue;
+      }
+
+      for (const mirror of trials) {
+        if (decided || !available()) break;
+        if (!busy.has(mirror) && mirror.completed < TRIAL_CHUNKS_PER_MIRROR) {
+          busy.add(mirror);
+          dispatch(mirror, true);
+        }
+      }
+      // 所有试跑结束后只决策一次。主源首块可能是缓存突发，需结合仍在传输的字节判断。
+      if (
+        !decided &&
+        probing === 0 &&
+        busy.size === 0 &&
+        ((next === count && !pending.length) ||
+          Array.from(trials).every((mirror) => mirror.completed >= TRIAL_CHUNKS_PER_MIRROR))
+      ) {
+        decided = true;
+        let best = leader;
+        let speed = leader.bps;
+        if (leader.completed < TRIAL_CHUNKS_PER_MIRROR && first_body_at !== undefined) {
+          const live = (leader_bytes * 1000) / Math.max(1, Date.now() - first_body_at);
+          speed = leader.completed ? Math.min(speed, live) : live;
+        }
+        for (const mirror of trials) {
+          if (mirror.bps > speed) {
+            best = mirror;
+            speed = mirror.bps;
+          }
+        }
+        if (best !== leader) {
+          round.primary = best;
+          options.on_mirror?.(best.url);
+          primary_requests.abort();
+          primary_requests = new AbortController();
+        }
+      }
+      while (running < CHUNK_CONCURRENCY && available()) dispatch(round.primary, false);
+      await changed.promise;
+      changed = Promise.withResolvers<void>();
+    }
   } finally {
-    options.request_signal.removeEventListener("abort", wake_waiters);
-    wake_waiters();
+    stop.abort();
+    await Promise.all(active);
   }
 }
 
-/** 拉取单个字节范围分块；单块独立计时，遇瞬时失败、超时或直链失效时回退原址重试一次。 */
+/** 将单个 HTTP 响应体按停滞超时保护流式写入文件句柄，返回最新累计写入字节数。 */
+async function stream_response_to_handle(options: {
+  url: string;
+  response: Response;
+  handle: NativeFileHandle;
+  attempt: AbortController;
+  external_signal: AbortSignal | undefined;
+  initial_bytes: number;
+  expected_body_bytes: number | null;
+  emit_progress: (downloaded_bytes: number) => void;
+}): Promise<number> {
+  if (options.response.body === null) throw new Error(`Empty response body: ${options.url}`);
+  const reader = options.response.body.getReader();
+  let committed_bytes = options.initial_bytes;
+  let received_body_bytes = 0;
+  try {
+    for (;;) {
+      const step = await with_stall_timeout(options.attempt, options.url, () => reader.read());
+      if (step.done) break;
+      const chunk = step.value;
+      if (chunk.byteLength === 0) continue;
+      await write_all(options.handle, chunk);
+      committed_bytes += chunk.byteLength;
+      received_body_bytes += chunk.byteLength;
+      options.emit_progress(committed_bytes);
+    }
+    if (
+      options.expected_body_bytes !== null &&
+      received_body_bytes !== options.expected_body_bytes
+    ) {
+      throw new Error(
+        `Unexpected download length (${received_body_bytes}/${options.expected_body_bytes} bytes): ${options.url}`,
+      );
+    }
+    return committed_bytes;
+  } catch (error) {
+    throw resolve_attempt_error(error, options.external_signal, options.attempt.signal);
+  } finally {
+    void reader.cancel().catch(() => undefined);
+  }
+}
+
+/** 拉取单个字节范围分块并返回纯传输速率；遇瞬时失败、超时或直链失效时按限额回退原址重试。 */
 async function fetch_range_chunk(options: {
   original_url: string;
   resolved_url: string;
@@ -468,10 +482,13 @@ async function fetch_range_chunk(options: {
   end: number;
   fetch_fn: MirrorFetch;
   signal: AbortSignal;
+  total: number;
+  retry_limit: number;
   on_bytes: (delta: number) => void;
-}): Promise<Readonly<{ buffer: Uint8Array; resolved_url: string }>> {
+}): Promise<ChunkResult> {
   const expected_length = options.end - options.start + 1;
   const headers = { Range: `bytes=${options.start}-${options.end}` };
+
   let target_url = options.resolved_url;
 
   for (let retry = 0; ; retry += 1) {
@@ -488,7 +505,8 @@ async function fetch_range_chunk(options: {
         response.body === null ||
         range === null ||
         range.start !== options.start ||
-        range.end !== options.end
+        range.end !== options.end ||
+        range.total !== options.total
       ) {
         void response.body?.cancel().catch(() => undefined);
         throw new Error(`Chunk download failed (HTTP ${response.status}): ${target_url}`);
@@ -496,6 +514,7 @@ async function fetch_range_chunk(options: {
 
       const buffer = new Uint8Array(expected_length);
       const reader = response.body.getReader();
+      const body_start = Date.now();
       try {
         for (;;) {
           const step = await with_stall_timeout(chunk_abort, target_url, () => reader.read());
@@ -512,29 +531,71 @@ async function fetch_range_chunk(options: {
         if (offset !== expected_length) {
           throw new Error(`Truncated chunk (${offset}/${expected_length} bytes): ${target_url}`);
         }
-        return { buffer, resolved_url: response.url || target_url };
+        const bps = (expected_length * 1_000) / Math.max(1, Date.now() - body_start);
+        return { buffer, resolved_url: response.url || target_url, bps };
       } finally {
         void reader.cancel().catch(() => undefined);
       }
     } catch (error) {
       if (offset > 0) options.on_bytes(-offset); // 冲回失败分块的在途字节，保证进度账本守恒。
       const resolved_error = resolve_attempt_error(error, options.signal, chunk_abort.signal);
-      if (options.signal.aborted || retry >= CHUNK_RETRY_LIMIT) throw resolved_error;
+      if (options.signal.aborted || retry >= options.retry_limit) throw resolved_error;
       await wait_delay(CHUNK_RETRY_DELAY_MS, options.signal);
       target_url = options.original_url; // 回退原址以刷新可能过期的签名直链。
     }
   }
 }
 
-/** 按尝试顺序汇总全部镜像的失败原因，避免末源错误掩盖首源真实故障。 */
-function format_download_failures(
+/** 创建带单调递增与时间节流保护的进度上报器。 */
+function create_progress_emitter(
+  on_progress: ((progress: DownloadProgress) => void) | undefined,
+): (downloaded_bytes: number, total_bytes: number | null) => void {
+  if (on_progress === undefined) return () => undefined;
+  let last_reported_bytes = 0; // 单块重试或切源冲回在途字节时保持对外进度单调递增。
+  let last_progress_at = 0;
+  return (downloaded_bytes, total_bytes): void => {
+    if (downloaded_bytes < last_reported_bytes) return;
+    const now = Date.now();
+    if (now - last_progress_at < PROGRESS_INTERVAL_MS) return;
+    last_progress_at = now;
+    last_reported_bytes = downloaded_bytes;
+    on_progress({
+      downloaded_bytes,
+      total_bytes,
+      progress_percent:
+        total_bytes === null
+          ? 0
+          : Math.min(99.99, Math.max(0, (downloaded_bytes / total_bytes) * 100)),
+    });
+  };
+}
+
+/** 校验落盘断点摘要；未要求摘要时直接放行。 */
+async function verify_checksum(
+  temporary_path: string,
   target_path: string,
-  failures: readonly { url: string; error: unknown }[],
-): string {
-  const details = failures
-    .map(({ url, error }) => `- ${url}: ${error instanceof Error ? error.message : String(error)}`)
-    .join("\n");
-  return `Download failed for ${path.basename(target_path)} across ${failures.length} mirrors:\n${details}`;
+  url: string,
+  expected_sha256: string | undefined,
+): Promise<void> {
+  if (expected_sha256 === undefined) return;
+  const actual_sha256 = await compute_file_sha256(temporary_path);
+  if (actual_sha256 !== expected_sha256) {
+    throw new DownloadChecksumError(`Checksum mismatch for ${path.basename(target_path)}: ${url}`);
+  }
+}
+
+/** 断点长度已达或超过远端大小时交由外层摘要校验裁决；无摘要时仅精确匹配总长才视为完成。 */
+function validate_416_completion(options: {
+  url: string;
+  existing_size: number;
+  content_range: string | null;
+  temporary_path: string;
+  has_checksum: boolean;
+}): void {
+  if (options.has_checksum) return;
+  if (options.content_range?.trim().toLowerCase() === `bytes */${options.existing_size}`) return;
+  default_native_fs.unlink(options.temporary_path, { force: true });
+  throw new Error(`Unsatisfiable range (416): ${options.url}`);
 }
 
 /** 可取消的短退避等待；使用全局定时器以保持与测试假时钟一致。 */
@@ -581,35 +642,7 @@ function resolve_attempt_error(
   return error;
 }
 
-/** 206 校验起点与断点一致（起点 > 0 追加，为 0 覆盖），200 整包覆盖，其它状态失败。 */
-function resolve_write_plan(response: Response, existing_size: number, url: string): WritePlan {
-  if (response.status === 206) {
-    const range = parse_content_range(response.headers.get("content-range"));
-    if (range === null || range.start !== existing_size) {
-      void response.body?.cancel().catch(() => undefined);
-      throw new Error(`Unexpected Content-Range for offset ${existing_size}: ${url}`);
-    }
-    return {
-      append: existing_size > 0,
-      total_bytes: range.total,
-      expected_body_bytes: range.end - range.start + 1,
-      range_end: range.end,
-    };
-  }
-  if (response.status === 200) {
-    const content_length = parse_content_length(response.headers.get("content-length"));
-    return {
-      append: false,
-      total_bytes: content_length,
-      expected_body_bytes: content_length,
-      range_end: null,
-    };
-  }
-  void response.body?.cancel().catch(() => undefined);
-  throw new Error(`Download failed (HTTP ${response.status}): ${url}`);
-}
-
-/** 统一解析 HTTP 206 的 Content-Range 头。 */
+/** 分块必须能确定文件末尾，否则无摘要下载可能将首块当成完整文件发布。 */
 function parse_content_range(header: string | null): ContentRange | null {
   if (header === null) return null;
   const match = header.match(CONTENT_RANGE);
@@ -617,8 +650,8 @@ function parse_content_range(header: string | null): ContentRange | null {
   const start = Number(match[1]);
   const end = Number(match[2]);
   if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || end < start) return null;
-  const total = match[3] === "*" ? null : parse_content_length(match[3] ?? null);
-  return { start, end, total };
+  const total = parse_content_length(match[3] ?? null);
+  return total !== null && end < total ? { start, end, total } : null;
 }
 
 /** 解析正整数 Content-Length，缺失或非法时回退为未知总长。 */
@@ -649,20 +682,4 @@ async function compute_file_sha256(file_path: string): Promise<string> {
     hash.update(chunk as Uint8Array);
   }
   return hash.digest("hex");
-}
-
-/** 完成发布前最多报告 99.99%，最终 100% 由调用方在发布后统一上报。 */
-function report_progress(
-  downloaded_bytes: number,
-  total_bytes: number | null,
-  report: (progress: DownloadProgress) => void,
-): void {
-  report({
-    downloaded_bytes,
-    total_bytes,
-    progress_percent:
-      total_bytes === null
-        ? 0
-        : Math.min(99.99, Math.max(0, (downloaded_bytes / total_bytes) * 100)),
-  });
 }

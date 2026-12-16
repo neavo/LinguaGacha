@@ -77,29 +77,19 @@ describe("DesktopUpdateService", () => {
     ]);
   });
 
-  it("使用 Session 探测，胜出镜像校验失败后发布备用镜像的更新包", async () => {
+  it("使用 Session 下载，首达镜像校验失败后发布备用镜像的更新包", async () => {
     using temporary = create_app_root("download-real");
     const content = Buffer.from("valid release");
     const invalid = Buffer.alloc(content.length);
     const sha256 = createHash("sha256").update(content).digest("hex");
     const valid_url = "https://r2.example/valid.zip";
     const invalid_url = "https://gh.example/invalid.zip";
-    const probes: string[] = [];
-    const downloads: string[] = [];
+    const invalid_response = new Response(invalid);
     const service = create_service(temporary.path, {
       fetch: async (url) => {
         if (url === R2_LATEST_RELEASE_URL)
-          return json_response(release_payload({ urls: [valid_url, invalid_url], digest: sha256 }));
-        if (!probes.includes(url)) {
-          probes.push(url);
-          return url === invalid_url ? new Response(invalid) : new Response(null, { status: 503 });
-        }
-        downloads.push(url);
-        const body = url === invalid_url ? invalid : content;
-        return new Response(body, {
-          status: 200,
-          headers: { "content-length": String(body.byteLength) },
-        });
+          return json_response(release_payload({ urls: [invalid_url, valid_url], digest: sha256 }));
+        return url === invalid_url ? invalid_response : new Response(content);
       },
     });
     await service.check_update("1.2.3");
@@ -108,8 +98,7 @@ describe("DesktopUpdateService", () => {
     const result = await service.download_release(download_request(), progress);
 
     if (result.status !== "downloaded") throw new Error("更新包未下载。");
-    expect(probes).toEqual([valid_url, invalid_url]);
-    expect(downloads).toEqual([invalid_url, valid_url]);
+    expect(invalid_response.bodyUsed).toBe(true); // 确实读取过坏包，排除直接选中可用镜像的情况。
     expect(fs.readFileSync(result.zip_path)).toEqual(content);
     expect(progress).toHaveBeenLastCalledWith(expect.objectContaining({ progress_percent: 100 }));
   });
