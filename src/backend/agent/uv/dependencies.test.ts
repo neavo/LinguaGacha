@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
-import { find_missing_python_specs } from "./dependencies";
+import { find_missing_python_specs, is_venv_ready } from "./dependencies";
 
 let root = "";
 
@@ -56,6 +56,16 @@ it("缺少 .venv 解释器或目录时全部视为缺失，存在时按 Windows 
     "numpy==2.6.0",
     "pillow==13.0.0",
   ]);
+
+  expect(is_venv_ready(root, "win32")).toBe(false);
+  fs.writeFileSync(path.join(root, ".venv", "pyvenv.cfg"), `home = ${root}\n`, "utf8");
+  expect(is_venv_ready(root, "win32")).toBe(true);
+  fs.writeFileSync(
+    path.join(root, ".venv", "pyvenv.cfg"),
+    `home = ${path.join(root, "relocated-missing")}\n`,
+    "utf8",
+  );
+  expect(is_venv_ready(root, "win32")).toBe(false);
 
   fs.rmSync(path.join(root, ".venv"), { recursive: true, force: true });
   prepare_venv("linux", [["Kaldi_Native_Fbank", "1.23.3"]]);

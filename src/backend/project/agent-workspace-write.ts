@@ -248,7 +248,7 @@ export function resolve_agent_workspace_writes(args: {
   current: AgentWorkspaceCurrentFacts;
   createQualityEntryId?: (entryIds: Set<string>) => string;
 }): AgentWorkspaceWriteResolution {
-  const knowledge = resolve_knowledge(args.batch.knowledge, args.current.knowledge);
+  const knowledge = resolve_agent_workspace_knowledge(args.batch.knowledge, args.current.knowledge);
   const item_result = resolve_items(args.batch.items, args.current.items);
   const prompt_result = resolve_prompts(args.batch.prompts, args.current.prompts);
   const quality_rules_result = resolve_quality_rules(
@@ -408,7 +408,7 @@ function resolve_items(
 }
 
 /** 知识与提示词同样整篇替换，同批多行须基于同一指纹给出同一正文。 */
-function resolve_knowledge(
+export function resolve_agent_workspace_knowledge(
   intents: readonly AgentWorkspaceKnowledgeUpdateIntent[],
   stored: string | null,
 ): {

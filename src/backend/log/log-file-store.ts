@@ -20,6 +20,7 @@ import {
 
 const LOG_DATES_TO_KEEP = 3;
 const READ_CHUNK_BYTES = 64 * 1024;
+const INDEX_BATCH_CHARS = 64 * 1024; // 重建索引时按块落盘，避免数千行逐行同步 open/write/close。
 const PAGE_SCAN_BYTES = 1024 * 1024;
 const DATE_PATTERN = /^\d{8}$/;
 const LOG_PATTERN = /^app\.(\d{8})\.(?:log|jsonl|idx\.jsonl)$/;
@@ -184,9 +185,12 @@ export class LogFileStore {
     };
   }
 
-  /** 追加成功后更新内存进度，失败由正文重建恢复。 */
-  private write_index(date: string, record: IndexRecord): void {
-    const text = `${JSON.stringify(record)}\n`;
+  /** 单条追加与重建共用提交点，整块写入成功后才能推进到最后一行。 */
+  private write_index(
+    date: string,
+    record: IndexRecord,
+    text = `${JSON.stringify(record)}\n`,
+  ): void {
     this.fs.append_text_file(this.file(date, true), text);
     const state = this.states.get(date);
     this.states.set(date, {
@@ -289,18 +293,27 @@ export class LogFileStore {
         while (true) {
           const start = this.states.get(date)!.end;
           const end = this.size(this.file(date));
+          let pending_text = ""; // 本批待追加到索引文件的序列化文本缓冲。
+          let pending_last: IndexRecord | null = null; // 本批最后一条索引记录，用于刷盘后同步状态。
+          let number = this.states.get(date)!.line;
           for await (const line of this.lines(this.file(date), start, end)) {
             if (this.sources.get(date)?.revision !== revision) {
               restart = true;
               break;
             }
             const record = read_record(line.bytes);
-            const number = this.states.get(date)!.line + 1;
+            number++;
             if (record === null)
               this.report(new Error(`Invalid log record at ${date}:${String(number)}`));
-            this.write_index(date, this.index_record(record, number, line.start, line.end));
+            pending_last = this.index_record(record, number, line.start, line.end);
+            pending_text += `${JSON.stringify(pending_last)}\n`;
+            if (pending_text.length >= INDEX_BATCH_CHARS) {
+              this.write_index(date, pending_last, pending_text);
+              pending_text = "";
+            }
           }
           if (restart) break;
+          if (pending_text && pending_last) this.write_index(date, pending_last, pending_text);
           const source = this.check_source(date);
           if (source.revision !== revision) {
             restart = true;

@@ -68,9 +68,7 @@ describe("Agent skill 加载与投影", () => {
 
     const warning = vi.fn();
     expect(
-      (await scan_agent_skill_source("user", paths, { warning }))
-        .map((s) => s.definition.name)
-        .sort(),
+      (await scan_agent_skill_source("user", paths, { warning })).map((s) => s.name).sort(),
     ).toEqual(["dependency", "ignored", "nested", "same"]);
     expect(warning).toHaveBeenCalledWith(
       expect.any(String),
@@ -148,10 +146,9 @@ describe("Agent skill 加载与投影", () => {
     await scan();
     expect(read).not.toHaveBeenCalled();
     fs.unlinkSync(path.join(user, "shared/ui.json"));
-    expect(
-      (await scan()).find((pkg) => pkg.definition.name === "shared")?.definition
-        .displayDescriptions,
-    ).toEqual(create_agent_skill_display_descriptions("用户"));
+    expect((await scan()).find((pkg) => pkg.name === "shared")?.displayDescriptions).toEqual(
+      create_agent_skill_display_descriptions("用户"),
+    );
   });
 
   it("读取、元数据、YAML 损坏与非法 ui.json 分别记录诊断并保留其它有效技能", async () => {
@@ -181,7 +178,7 @@ describe("Agent skill 加载与投影", () => {
       return read(file);
     });
     const skills = await scan_agent_skill_source("user", paths, { warning }, new Map(), native);
-    expect(skills.map((s) => s.definition.name)).toEqual(["good", "missing"]);
+    expect(skills.map((s) => s.name)).toEqual(["good", "missing"]);
     expect(warning).toHaveBeenCalledWith(
       expect.any(String),
       expect.objectContaining({
@@ -203,7 +200,7 @@ describe("Agent skill 加载与投影", () => {
       write_skill(path.join(dir, "ui.json"), ui);
       const ui_warn = vi.fn();
       const loaded = await scan_agent_skill_source("builtin", ui_paths, { warning: ui_warn });
-      expect(loaded[0]?.definition).toMatchObject({
+      expect(loaded[0]).toMatchObject({
         visible: true,
         displayDescriptions: create_agent_skill_display_descriptions("默认"),
       });

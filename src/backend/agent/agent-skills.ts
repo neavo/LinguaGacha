@@ -1,6 +1,5 @@
 import { AGENT_SKILL_MAIN_FILE, AGENT_SKILL_UI_FILE } from "../../shared/agent-skills";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
 
 import { read_agent_skill_metadata } from "./agent-skill-document";
 
@@ -26,6 +25,7 @@ type AgentSkillUi = {
 /** 名称是逻辑身份，文件路径只负责定位原包。 */
 export type AgentSkillDefinition = AgentSkillUi & {
   name: string;
+  source: AgentSkillSource; // 区分当前生效包属于内置还是用户目录。
   description: string;
   filePath: string;
   disableModelInvocation: boolean;
@@ -47,9 +47,7 @@ export type AgentSkillPaths = Pick<
   "get_agent_builtin_skill_dir" | "get_agent_user_skill_dir"
 >;
 
-export type AgentSkillPackage = {
-  definition: AgentSkillDefinition; // 会话读取所需的包与元数据。
-  source: AgentSkillSource; // 偏好身份与同名覆盖优先级。
+export type AgentSkillPackage = AgentSkillDefinition & {
   userManageable: boolean; // 不可管理的内置包保留运行时名称，独立于用户偏好。
 };
 
@@ -61,13 +59,15 @@ export function select_agent_skills(
   const selected = new Map<string, AgentSkillPackage>(); // 每个名称只绑定一个启用包。
   // 不可管理的内置包保留名称，其余按启停偏好和用户包优先级选择。
   for (const item of packages) {
-    const { name } = item.definition;
-    if (item.userManageable && settings.disabled[item.source].includes(name)) continue;
+    const { name, source } = item;
+    if (item.userManageable && settings.disabled[source].includes(name)) continue;
     const current = selected.get(name);
-    if (!current || !item.userManageable || (current.userManageable && item.source === "user"))
+    if (!current || !item.userManageable || (current.userManageable && source === "user"))
       selected.set(name, item);
   }
-  return sort_agent_skill_packages([...selected.values()], settings).map((item) => item.definition);
+  return sort_agent_skill_packages([...selected.values()], settings).map(
+    ({ userManageable: _managed, ...skill }) => skill,
+  );
 }
 
 /** 单一来源按路径顺序保留首个有效同名包。用户目录每次重扫，未变的包复用解析结果。 */
@@ -90,7 +90,7 @@ export async function scan_agent_skill_source(
   for (const file of discovered.sort((a, b) => a.localeCompare(b))) {
     try {
       const pkg = await read_skill_package(file, source, log, fs, cache);
-      const { name } = pkg.definition;
+      const { name } = pkg;
       const selected = names.get(name);
       if (selected) {
         log_skill_failure(log, "技能名称重复，已跳过后发现的技能", { name, path: file, selected });
@@ -152,14 +152,12 @@ async function read_skill_package(
   }
   const { userManageable, ...ui } = display;
   const pkg = {
+    name,
     source,
-    definition: {
-      name,
-      description,
-      disableModelInvocation,
-      filePath: file.replaceAll("\\", "/"),
-      ...ui,
-    },
+    description,
+    disableModelInvocation,
+    filePath: file.replaceAll("\\", "/"),
+    ...ui,
     userManageable: source === "user" || userManageable,
   };
   if (revision) cache?.set(file, { revision, pkg });
@@ -272,11 +270,11 @@ export function sort_agent_skill_packages(
   // 两种顺序分别归资源和用户偏好拥有，缺省项统一追加。
   const rank = (skill: AgentSkillPackage): number =>
     skill.source === "builtin"
-      ? (skill.definition.order ?? Number.MAX_SAFE_INTEGER)
-      : (user_order.get(skill.definition.name) ?? Number.MAX_SAFE_INTEGER);
+      ? (skill.order ?? Number.MAX_SAFE_INTEGER)
+      : (user_order.get(skill.name) ?? Number.MAX_SAFE_INTEGER);
   return skills.toSorted((left, right) => {
     if (left.source !== right.source) return left.source === "builtin" ? -1 : 1;
-    return rank(left) - rank(right) || left.definition.name.localeCompare(right.definition.name);
+    return rank(left) - rank(right) || left.name.localeCompare(right.name);
   });
 }
 
@@ -296,11 +294,6 @@ export function format_agent_skills_for_system_prompt(
     ]),
     "</available_skills>",
   ].join("\n");
-}
-
-/** 技能地址始终指向原包根目录，供资源读取和脚本导入使用。 */
-export function agent_skill_base_url(file_path: string): string {
-  return pathToFileURL(path.dirname(file_path) + path.sep).href;
 }
 
 /** 只转义 XML 结构字段；skill 正文保持原始 Markdown。 */

@@ -220,10 +220,10 @@ export function format_agent_workspace_contract_prompt(): string {
   ];
   return [
     "<workspace_contract>",
-    "工作区脚本通过全局 `ws.contract` 访问工程快照与变更入口，路径均相对工作区根目录（`cwd`）：",
+    "工作区脚本通过全局 `ws` 读写工程快照与变更清单（`ws.contract` 暴露相对工作区根目录 `cwd` 的路径索引）：",
     "",
-    "- **读取数据集**：从 `ws.contract.datasets.<name>.path` 读取，只读；`project_meta` 与 `prompts` 为 JSON，其余为每行一条记录的 JSONL。",
-    "- **写入变更**：向 `ws.contract.changes.<name>.<operation>.path` 写入 JSONL（每行一条记录，父目录已由宿主预建），再调用 `workspace_apply` 提交。",
+    "- **读取数据集**：优先使用 `await ws.readDataset(name)` 或流式 `ws.iterDataset(name)`，也可直接读 `ws.contract.datasets.<name>.path`（只读；`project_meta` 与 `prompts` 为 JSON，其余为每行一条记录的 JSONL）。",
+    "- **写入变更**：优先使用 `await ws.writeChanges(scope, operation, records)`（也可直接写 `ws.contract.changes.<name>.<operation>.path` 的 JSONL），再调用 `workspace_apply` 提交。",
     "- **记录类型**：`WorkspaceDatasetRecords` 与 `WorkspaceChangeRecords` 定义各入口的记录结构。",
     "",
     "```ts",

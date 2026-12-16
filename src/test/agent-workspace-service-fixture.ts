@@ -189,6 +189,7 @@ export async function create_fixture(native_fs?: NativeFs) {
     kind: "applied",
     write: { accepted: true, changes: [] },
     sectionRevisions: { files: 2, items: 2 },
+    knowledgeUpdated: Boolean(req.knowledgeUpdate),
     directory_changes: [],
     files: {
       replaced: [],

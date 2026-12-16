@@ -1,7 +1,6 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
 
 import { create_agent_skill_display_descriptions } from "../../../shared/agent";
@@ -31,6 +30,7 @@ function create_fixture(source: "user" | "builtin", name: string, body: string) 
     skills: [
       {
         name,
+        source,
         description: `${name} 描述`,
         filePath: skill_path.replaceAll("\\", "/"),
         visible: true,
@@ -49,26 +49,28 @@ function create_fixture(source: "user" | "builtin", name: string, body: string) 
 }
 
 describe("Agent 技能读取工具", () => {
-  it("读取默认正文、相对文件与磁盘更新，目录替换后切换技能并区分缺失状态", async () => {
+  it("读取默认正文、相对文件与磁盘更新，目录替换后切换技能并区分来源与缺失状态", async () => {
     using f = create_fixture("builtin", "shared", "内置正文");
     write_file(path.join(f.builtin_root, "shared", "references", "guide.md"), "参考正文");
     write_skill(f.user_root, "shared", "未选中用户正文");
-    const base_url = pathToFileURL(path.join(f.builtin_root, "shared") + path.sep).href;
+    expect(f.tool.executionMode).toBe("parallel");
 
-    await expect(
-      f.tool.execute({ name: "shared" }, ...agent_tool_call("r")),
-    ).resolves.toMatchObject({
-      details: {
-        name: "shared",
-        path: "SKILL.md",
-        content: expect.stringContaining("内置正文"),
-        base_url,
-      },
+    const main_result = await f.tool.execute({ name: "shared" }, ...agent_tool_call("r"));
+    expect(main_result.details).toEqual({
+      name: "shared",
+      path: "SKILL.md",
+      source: "builtin",
+      content: expect.stringContaining("内置正文"),
     });
     await expect(
       f.tool.execute({ name: "shared", path: "references/guide.md" }, ...agent_tool_call("r")),
     ).resolves.toMatchObject({
-      details: { name: "shared", path: "references/guide.md", content: "参考正文", base_url },
+      details: {
+        name: "shared",
+        path: "references/guide.md",
+        source: "builtin",
+        content: "参考正文",
+      },
     });
 
     write_skill(f.builtin_root, "shared", "磁盘更新正文");
@@ -86,11 +88,11 @@ describe("Agent 技能读取工具", () => {
 
     // 集合替换后按新集合查找，旧名称报不可用。
     const filePath = write_skill(f.user_root, "new-skill", "用户新正文");
-    f.catalog.skills = [{ ...f.catalog.skills[0]!, name: "new-skill", filePath }];
+    f.catalog.skills = [{ ...f.catalog.skills[0]!, name: "new-skill", source: "user", filePath }];
     await expect(
       f.tool.execute({ name: "new-skill" }, ...agent_tool_call("r")),
     ).resolves.toMatchObject({
-      details: { content: expect.stringContaining("用户新正文") },
+      details: { source: "user", content: expect.stringContaining("用户新正文") },
     });
     await expect(f.tool.execute({ name: "shared" }, ...agent_tool_call("r"))).rejects.toMatchObject(
       {
@@ -102,10 +104,12 @@ describe("Agent 技能读取工具", () => {
   it("拒绝非法路径并区分技能不可用与包内资源缺失", async () => {
     using f = create_fixture("user", "shared", "正文");
     for (const bad of [
+      ".",
       "../secret.md",
       "nested/../../secret.md",
       "nested\\secret.md",
       "C:/secret.md",
+      "nested/C:secret.md",
       "/secret.md",
     ]) {
       await expect(

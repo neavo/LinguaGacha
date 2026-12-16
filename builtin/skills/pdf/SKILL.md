@@ -23,12 +23,12 @@ description: 翻译、审校、分析、修改 PDF 文件前必须加载
 
 ## 环境与依赖
 
-PDF 脚本入口从本技能 `read_skill` 返回的 `base_url` 动态导入。任何阶段首次使用前，先核对共享 npm 环境缺口：
+PDF 脚本入口通过 `@lg-skill/pdf/scripts/pdf.mjs` 导入。任何阶段首次使用前，先核对共享 npm 环境缺口：
 
 ```js
 import { npm } from '@lg/npm';
+import * as pdf from '@lg-skill/pdf/scripts/pdf.mjs';
 
-const pdf = await import(new URL('scripts/pdf.mjs', base_url).href);
 console.log({ missing: npm.missing(pdf.NPM_DEPENDENCIES) });
 ```
 
@@ -41,7 +41,8 @@ console.log({ missing: npm.missing(pdf.NPM_DEPENDENCIES) });
 调用 `pdf.prepareAndPack(source, output)` 读取一次原稿，冻结 `source.pdf`，为每页生成记录并封装为 `.generic` 包（内置 `source.pdf`、`items.json`、`pdf.json`、`README.md` 及写回脚本）：
 
 ```js
-const pdf = await import(new URL('scripts/pdf.mjs', base_url).href);
+import * as pdf from '@lg-skill/pdf/scripts/pdf.mjs';
+
 const packed = await pdf.prepareAndPack('uploads/book.pdf', 'work/book.pdf.generic');
 console.log(packed); // { output_path, pages, digest, ... }
 ```
@@ -89,7 +90,7 @@ console.log(packed); // { output_path, pages, digest, ... }
 
 ```js
 import { writeFile } from 'node:fs/promises';
-const pdf = await import(new URL('scripts/pdf.mjs', base_url).href);
+import * as pdf from '@lg-skill/pdf/scripts/pdf.mjs';
 const source = 'sources/book.pdf.generic/source.pdf';
 const targetEdge = 1600;
 
@@ -154,7 +155,7 @@ import { mkdir } from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { generateFiles } from '@lg/project';
-const pdf = await import(new URL('scripts/pdf.mjs', base_url).href);
+import * as pdf from '@lg-skill/pdf/scripts/pdf.mjs';
 
 const generated = await generateFiles();
 const asset = 'book.pdf.generic';

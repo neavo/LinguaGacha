@@ -51,12 +51,12 @@ description: 翻译、审校、分析、修改 Artemis Engine 游戏前必须加
 
 全部确定性 `pf2` / `pf6` / `pf8` 解析、多卷合并、打包重建与独立校验一律使用 [scripts/pfs.mjs](scripts/pfs.mjs)（零外部依赖，仅用 Node 内置模块），禁止手写第二套 PFS 索引、尾表或 `pf8` SHA-1 XOR 逻辑。
 
-从 `read_skill` 返回的 `base_url` 将模块复制到工作目录，封包时随写回脚本一并拷入 `.generic` 包确保离线可恢复：
+通过 `ws.skillPath` 将模块复制到工作目录，封包时随写回脚本一并拷入 `.generic` 包确保离线可恢复：
 
 ```js
 import { copyFile, mkdir } from "node:fs/promises";
 await mkdir("work/pkg", { recursive: true });
-await copyFile(new URL("scripts/pfs.mjs", base_url), "work/pkg/pfs.mjs");
+await copyFile(ws.skillPath("artemis", "scripts/pfs.mjs"), "work/pkg/pfs.mjs");
 ```
 
 `pfs.mjs` 核心导出分工如下：

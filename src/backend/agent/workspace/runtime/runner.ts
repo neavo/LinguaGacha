@@ -34,6 +34,7 @@ import type { AppPathService } from "../../../app/app-path-service";
 import type { PackageSource } from "../../package-source";
 import {
   AGENT_WORKSPACE_ENTRY_ENV,
+  type WorkspaceError,
   type WorkspaceOperation,
   type WorkspaceRequest,
   type WorkspaceResponse,
@@ -84,6 +85,7 @@ export class AgentWorkspaceRunner {
     AppPathService,
     "get_agent_user_skill_dir" | "get_agent_builtin_skill_dir"
   >;
+  private readonly get_skill_directories: () => Readonly<Record<string, string>>; // 每次启动读取最新生效技能目录映射，供 `@lg-skill/*` 与 `ws.skillPath` 使用。
   private cached_runtime_directory: string | undefined; // 应用随附运行目录固定不变，首次解析后缓存。
   private cached_builtin_roots: readonly string[] | undefined; // 内置技能目录固定不变，首次解析后缓存。
 
@@ -91,9 +93,11 @@ export class AgentWorkspaceRunner {
   public constructor(options: {
     execution: AgentExecutionRuntime;
     paths: Pick<AppPathService, "get_agent_user_skill_dir" | "get_agent_builtin_skill_dir">;
+    getSkillDirectories?: () => Readonly<Record<string, string>>;
   }) {
     this.execution = options.execution;
     this.paths = options.paths;
+    this.get_skill_directories = options.getSkillDirectories ?? (() => ({}));
   }
 
   /** 等待 close 后才返回，调用方据此释放工作区互斥。 */
@@ -312,21 +316,7 @@ export class AgentWorkspaceRunner {
               send({
                 type: "response",
                 id,
-                result: {
-                  ok: false,
-                  error: is_app_error(error)
-                    ? {
-                        code: error.code,
-                        message: error.message,
-                        ...(Object.keys(error.public_details).length === 0
-                          ? {}
-                          : { public_details: error.public_details }),
-                      }
-                    : {
-                        code: "runtime.internal_invariant",
-                        message: error instanceof Error ? error.message : String(error),
-                      },
-                },
+                result: { ok: false, error: format_ipc_error(error) },
               });
             },
           )
@@ -386,6 +376,7 @@ export class AgentWorkspaceRunner {
             agentRuntimeDirectory: agent_runtime_directory,
             agentNpmCliDirectory: this.execution.agentNpmCliDirectory,
             moduleRoots: module_roots,
+            skillDirectories: this.get_skill_directories(),
             uv: this.execution.uv,
             modelsDirectory: this.execution.modelsDirectory,
           });
@@ -402,6 +393,46 @@ export class AgentWorkspaceRunner {
       if (signal.aborted) abort_listener();
     });
   }
+}
+
+// 仅将明确的文件系统 IO 错误码映射为公开文件错误，避免把网络或进程异常误判为文件 IO 失败。
+const FILE_IO_ERRNO_CODES = new Set([
+  "EACCES",
+  "EPERM",
+  "EISDIR",
+  "ENOTDIR",
+  "EEXIST",
+  "ENOSPC",
+  "EBUSY",
+  "EMFILE",
+  "ENFILE",
+  "ENAMETOOLONG",
+  "EROFS",
+  "EIO",
+  "ELOOP",
+]);
+
+/** 将宿主请求异常归一为 IPC 公开错误结构：保留 `AppError`，并将文件系统 errno 归为公开文件错误。 */
+function format_ipc_error(error: unknown): WorkspaceError {
+  if (is_app_error(error)) {
+    return {
+      code: error.code,
+      message: error.message,
+      ...(Object.keys(error.public_details).length === 0
+        ? {}
+        : { public_details: error.public_details }),
+    };
+  }
+  const system = error instanceof Error ? (error as NodeJS.ErrnoException) : null;
+  if (typeof system?.code === "string" && typeof system.syscall === "string") {
+    if (system.code === "ENOENT") return { code: "file.not_found", message: system.message };
+    if (FILE_IO_ERRNO_CODES.has(system.code))
+      return { code: "file.io_failed", message: system.message };
+  }
+  return {
+    code: "runtime.internal_invariant",
+    message: error instanceof Error ? error.message : String(error),
+  };
 }
 
 /** 同时返回逻辑入口与真实路径；缺失的可选目录仅保留逻辑入口。 */

@@ -1,3 +1,4 @@
+import type { KnowledgeFile } from "../../shared/project-knowledge";
 import { image_record_identities } from "../file/image/image-format";
 import { read_image_package } from "../file/image/image-package";
 import { resolve_app_locale } from "../../domain/app-language";
@@ -234,6 +235,7 @@ export class ProjectContentService {
     expectedSectionRevisions: ProjectExpectedSectionRevisions;
     revisionSections: ProjectDataSection[];
     sourcePaths?: readonly string[];
+    knowledgeUpdate?: KnowledgeFile; // 文件批次同事务附带的免审批工程知识更新。
     creates: readonly (ProjectFileCreate & FileSourceInput)[];
     replaces?: readonly (ProjectFileReplace & FileSourceInput)[];
     updates: readonly ProjectFileUpdate[];
@@ -245,6 +247,7 @@ export class ProjectContentService {
         write: ProjectWriteResult;
         sectionRevisions: ProjectDataSectionRevisions;
         files: AppliedFiles;
+        knowledgeUpdated: boolean; // 显式附带的工程知识内容是否实际发生变化。
         directory_changes: string[];
       }
     | {

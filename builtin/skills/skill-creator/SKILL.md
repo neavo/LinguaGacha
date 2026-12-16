@@ -46,16 +46,16 @@ description: 创建、修改、合并、删除或安装用户技能时使用，�
 
 ## 脚本与依赖
 
-- 通过 `read_skill` 返回的 `base_url` 定位包内脚本与资源，使用 `new URL("scripts/example.mjs", base_url)` 导入；脚本内部相对资源基于 `import.meta.url` 定位。
-- 技能包内不放 `node_modules`，正文列明脚本依赖的第三方包及版本要求；Node 依赖与命令行工具经 `@lg/npm` 管理，Python 依赖与脚本经 `@lg/uv` 管理，执行前通过 `npm.missing()` / `uv.missing()` 核对缺失或版本不符项并补齐。
-- 涉及工程读写时，核对当前工具声明中的 `ws` 接口、`ws.contract` 路径与系统指令 `<workspace_contract>`，使用实际接口名称。
+- 在 `workspace_run` 中导入当前生效技能包的 JS 模块时，统一使用 `import ... from "@lg-skill/<技能名>/<相对路径>"`；需要向 Python 脚本或文件操作传递技能包内绝对路径时，使用 `ws.skillPath(name, subpath)`；脚本内部相对资源继续基于 `import.meta.url` 定位。
+- 技能包内不放 `node_modules`，正文列明脚本依赖的第三方包及版本要求；Node 依赖与命令行工具经 `@lg/npm` 管理，Python 依赖经 `@lg/uv` 的 `uv.missing()` 与 `uv.run(["add", ...])` 管理，日常执行 Python 优先用 `uv.python()`。
+- 涉及工程读写时，核对当前工具声明中的 `ws` 接口（优先使用 `ws.readDataset`、`ws.iterDataset`、`ws.writeChanges`）与系统指令 `<workspace_contract>`，使用实际接口名称。
 
 ## 写入、清理与验证
 
-1. **先查后改**：核对 `<available_skills>` 与 `ws.userSkillDirectory` 中的已有包；自治维护时优先合并进同主题 `lg-*`，修改已有包前先读取磁盘现行内容并保留仍有效的资源与元数据。
+1. **先查后改**：核对 `<available_skills>` 与 `ws.userSkillDirectory` 中的已有包（已生效用户包可直接通过 `ws.skillPath(name)` 拿到实际根目录并确认其位于 `ws.userSkillDirectory` 内）；自治维护时优先合并进同主题 `lg-*`，修改已有包前先读取磁盘现行内容并保留仍有效的资源与元数据。
 2. **原子落盘**：
    - 修改单文件时先写同目录临时文件再重命名替换。
    - 新建包时在 `ws.userSkillDirectory` 内用 `fs.mkdtemp(path.join(ws.userSkillDirectory, ".install-"))` 准备完整目录并检查 `SKILL.md` 与引用资源，再重命名为正式目录；失败时清理本次创建的确切临时目录。
    - 整包删除过时或被合并的 `lg-*` 时，先确认目标目录位于 `ws.userSkillDirectory` 且对应 `lg-*` 技能，再移除目录。
-3. **生效复验**：脚本结束后宿主会自动刷新技能目录。新建或修改后调用 `read_skill` 核对实际生效的正文与 `base_url`（确认不是同名内置回退包）；新建或修改的脚本用小样本实际运行验证。
+3. **生效复验**：脚本结束后宿主会自动刷新技能目录。新建或修改后调用 `read_skill` 核对实际生效的正文与 `source`（确认 `source === "user"` 而非同名内置回退包）；新建或修改的脚本用小样本实际运行验证。
 4. **交付说明**：说明技能名称、变更动作（新建、更新、合并、删除或安装）、验证依据、未满足的运行条件与启用状态（若包已存在但处于停用状态，提醒用户在技能页启用）。

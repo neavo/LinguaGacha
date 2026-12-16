@@ -31,7 +31,7 @@ description: 翻译、审校、分析、修改独立音视频、用户指定音�
 
 ## 环境与设备
 
-从 `read_skill` 返回的 `base_url` 导入同包脚本。任何阶段首次使用前，先按本次任务在独立的 `workspace_run` 中检查对应缺口：
+通过 `@lg-skill/media/scripts/media.mjs` 导入同包脚本。任何阶段首次使用前，先按本次任务在独立的 `workspace_run` 中检查对应缺口：
 
 |任务范围|需要检查|
 |---|---|
@@ -42,8 +42,8 @@ description: 翻译、审校、分析、修改独立音视频、用户指定音�
 ```js
 import { npm } from '@lg/npm';
 import { uv } from '@lg/uv';
+import * as media from '@lg-skill/media/scripts/media.mjs';
 
-const media = await import(new URL('scripts/media.mjs', base_url).href);
 const missingNpm = npm.missing(media.NPM_DEPENDENCIES);
 const missingPip = uv.missing(media.PIP_DEPENDENCIES); // 仅流信息或提字幕时省略
 const missingModels = media.missing_models(); // 仅识别、检测或对齐时需要
@@ -253,7 +253,8 @@ console.log(diagnostic.split(/\r?\n/u).filter((line) => line.includes('silence_'
 纯音频生成两份 ASS 后，默认用双语 ASS 制作 MP4。成片失败时只需重跑本步。
 
 ```js
-const { visualize } = await import(new URL('scripts/visualize.mjs', base_url).href);
+import { visualize } from '@lg-skill/media/scripts/visualize.mjs';
+
 const result = await visualize({
   source: 包目录,
   bilingual: 双语ASS,

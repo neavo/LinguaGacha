@@ -33,7 +33,7 @@ export async function preview_file_changes(args: {
     })),
   };
   const other = [
-    ...(["knowledge", "items", "prompts", "quality_rules"] as const).flatMap((scope) =>
+    ...(["items", "prompts", "quality_rules"] as const).flatMap((scope) =>
       parsed.batch[scope].map((row) => ({ scope, op: "update" as const, line: row.line })),
     ),
     ...Object.values(parsed.batch.quality).flatMap((group) =>
@@ -52,7 +52,7 @@ export async function preview_file_changes(args: {
     ...other.map((row) => ({
       ...row,
       reason: "invalid_change" as const,
-      message: "文件变更需单独提交。",
+      message: "文件变更仅可附带工程知识更新，不能混入其他内容变更。",
     })),
   );
   // 拒绝定位保留原始输入路径，提交参数再解析成本机路径。

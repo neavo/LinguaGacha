@@ -143,16 +143,41 @@ function clause_satisfied(actual: Pep440Version, operator: string, operand: stri
   return false;
 }
 
+/** 返回共享 Python 工程 `.venv` 中的解释器路径，供依赖核对与直调运行共用。 */
+export function venv_python_path(
+  directory: string,
+  platform: NodeJS.Platform = process.platform,
+): string {
+  return path.join(
+    directory,
+    ".venv",
+    ...(platform === "win32" ? ["Scripts", "python.exe"] : ["bin", "python"]),
+  );
+}
+
+/** 核对 `.venv` 解释器与 `pyvenv.cfg` 中的基础解释器目录均有效；目录搬移失效时交由 uv 自动重建。 */
+export function is_venv_ready(
+  directory: string,
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  if (!fs.exists(venv_python_path(directory, platform))) return false;
+  const cfg = path.join(directory, ".venv", "pyvenv.cfg");
+  try {
+    const home = /^\s*home\s*=\s*(.+)$/imu.exec(fs.read_text_file(cfg))?.[1]?.trim();
+    return Boolean(home && fs.exists(home));
+  } catch (error) {
+    // 配置缺失时解释器可能脱离虚拟环境，交由 uv 重新检查。
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") return false;
+    throw error;
+  }
+}
+
 /** 仅在 `.venv` 解释器与 `site-packages` 均存在时读取已安装分发的 Name 与 Version。 */
 function read_installed_packages(
   directory: string,
   platform: NodeJS.Platform = process.platform,
 ): Map<string, string> | null {
-  const python = path.join(
-    directory,
-    ".venv",
-    ...(platform === "win32" ? ["Scripts", "python.exe"] : ["bin", "python"]),
-  );
+  const python = venv_python_path(directory, platform);
   if (!fs.exists(python)) return null;
   let site_packages: string | null = null;
   if (platform === "win32") {

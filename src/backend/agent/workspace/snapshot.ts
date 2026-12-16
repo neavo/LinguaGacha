@@ -1,7 +1,8 @@
 import path from "node:path";
 import { pipeline } from "node:stream/promises";
 
-import { read_json_integer, type JsonRecord } from "../../../domain/json";
+import { is_json_record, read_json_integer, type JsonRecord } from "../../../domain/json";
+import { normalize_project_asset_path } from "../../../shared/project/project-asset-paths";
 import type { Static } from "typebox";
 import {
   PROMPT_KINDS,
@@ -50,18 +51,26 @@ import type { AgentWorkspaceWarning, AGENT_WORKSPACE_PROJECT_META_SCHEMA } from 
 import { write_agent_workspace_sources, type WorkspaceSourceResult } from "./sources";
 
 const JSONL_CHUNK_CHARS = 128 * 1024; // 按字符串长度分块，避免为限流额外编码每一行。
+const SOURCE_MANIFEST_FILE = ".sources-manifest.json"; // 放在工作区根目录而非 sources/ 内，避免污染原稿树。
 type ProjectMeta = Static<typeof AGENT_WORKSPACE_PROJECT_META_SCHEMA>;
+
+/** 保留不完整资产的路径以便后续删除，只有完整资产才有可复用的摘要。 */
+type SourceStamp = Readonly<{ file_type: string; digest: string }>;
+type SourceManifest = {
+  filesRevision: number;
+  assets: Map<string, SourceStamp | null>;
+};
 
 export type ActiveAgentWorkspace = Readonly<{
   revisions: ProjectDataSectionRevisions;
   meta: ProjectMeta; // 复用已发布的文件顺序和计数，刷新其它分区时无需读取全部条目。
 }>;
 
-/** `sources` 只跟随本工作区所属工程的文件修订。 */
+/** 仅在有待重试的资产时保留本轮结果，重试成功后只需记住修订。 */
 type AgentWorkspaceSourceCache = {
-  filesRevision: number; // 只在源资产集合变化时重新生成
-  assets: Map<string, WorkspaceSourceResult>; // 只保留仍有问题或待重试的记录。
+  filesRevision: number;
   pending: ProjectMeta["files"];
+  completed: readonly WorkspaceSourceResult[]; // 无需重试的资产，包括只产生诊断的归档。
 };
 
 /** 工作区保留正文覆盖事实，null 表示继承当前内置模板。 */
@@ -323,23 +332,68 @@ export class AgentWorkspaceSnapshotStore {
     );
   }
 
-  /** 同修订只重试失败的资产，成功命中无需重新读取文件列表或写问题记录。 */
+  /** 同修订或跨重启优先复用磁盘清单，修订变化时仅增删改受影响资产。 */
   public async ensure_sources(snapshot: ActiveAgentWorkspace, signal: AbortSignal): Promise<void> {
     const root_path = this.options.get_root_path();
     const native_fs = this.options.nativeFs;
     const filesRevision = snapshot.revisions.files ?? 0;
     const cache = this.source_cache?.filesRevision === filesRevision ? this.source_cache : null;
-    const pending = cache?.pending ?? snapshot.meta.files;
-    if (cache && !pending.length) return;
-    // 首次发布可能在写问题记录前中断，重试前清掉未登记的原稿。
-    if (!cache) await this.clear_sources();
+    if (cache && !cache.pending.length) return;
+    const source_root = path.join(root_path, "sources");
+    const issues_path = path.join(root_path, AGENT_WORKSPACE_PATHS.sourceIssues);
+    const manifest_path = path.join(root_path, SOURCE_MANIFEST_FILE);
+    const project_identity = native_fs.to_identity_path(this.options.projectPath);
+    const manifest = cache
+      ? null
+      : read_source_manifest(native_fs, manifest_path, project_identity);
+    const files = snapshot.meta.files;
+    if (
+      manifest?.filesRevision === filesRevision &&
+      manifest.assets.size === files.length &&
+      native_fs.exists(issues_path) &&
+      native_fs.stat(issues_path).size === 0 &&
+      files.every(
+        ({ file_path, file_type }) =>
+          manifest.assets.get(file_path)?.file_type === file_type &&
+          native_fs.exists(path.join(source_root, normalize_project_asset_path(file_path))),
+      )
+    ) {
+      this.source_cache = { filesRevision, pending: [], completed: [] };
+      return;
+    }
+
+    // 清单是整次发布的完成标记。先撤下再改动原稿，中断后重开不会误信半成品。
+    if (!cache && !manifest) {
+      await this.clear_sources();
+    } else {
+      this.options.invalidate("sources");
+      await native_fs.remove_async(manifest_path, { force: true });
+      if (manifest) {
+        const current = new Set(files.map((file) => file.file_path));
+        for (const old_path of manifest.assets.keys()) {
+          if (!current.has(old_path))
+            await native_fs.remove_async(
+              path.join(source_root, normalize_project_asset_path(old_path)),
+              {
+                recursive: true,
+                force: true,
+              },
+            );
+        }
+      }
+    }
+
     const attempted = await write_agent_workspace_sources({
       nativeFs: native_fs,
-      sourceRoot: path.join(root_path, "sources"),
+      sourceRoot: source_root,
       signal,
-      files: pending,
+      files: cache?.pending ?? files,
       readAsset: (file_path) =>
         this.options.database.read_asset_content(this.options.projectPath, file_path),
+      canReuse: (file_path, file_type, digest) => {
+        const previous = manifest?.assets.get(file_path);
+        return previous?.file_type === file_type && previous.digest === digest;
+      },
       report: (asset, { error, ...diagnostic }) =>
         this.options.get_log().warning("Agent 原稿准备未完成。", {
           source: "agent_workspace",
@@ -347,15 +401,11 @@ export class AgentWorkspaceSnapshotStore {
           context: { asset, ...diagnostic },
         }),
     });
-    // 记录发布成功后才替换缓存，发布失败时仍保留原有重试范围。
-    const assets = new Map(cache?.assets);
-    for (const result of attempted) {
-      if (result.issues.length || result.retry) assets.set(result.file_path, result);
-      else assets.delete(result.file_path);
-    }
+    // 同修订重试只覆盖本轮处理的资产，其他原稿和问题记录仍属于当前快照。
+    const all = cache ? [...cache.completed, ...attempted] : attempted;
     native_fs.write_file_atomic(
-      path.join(root_path, AGENT_WORKSPACE_PATHS.sourceIssues),
-      [...assets.values()]
+      issues_path,
+      all
         .flatMap((result) => result.issues)
         .sort(
           (left, right) =>
@@ -366,10 +416,23 @@ export class AgentWorkspaceSnapshotStore {
         .map((issue) => JsonTool.stringifyStrict(issue) + "\n")
         .join(""),
     );
+    const assets = Object.fromEntries(
+      all.map(({ file_path, file_type, digest, issues }) => [
+        file_path,
+        digest && !issues.length ? { file_type, digest } : null,
+      ]),
+    );
+    native_fs.write_file_atomic(
+      manifest_path,
+      `${JsonTool.stringifyStrict({ project: project_identity, filesRevision, assets })}\n`,
+    );
+    const pending = attempted
+      .filter((result) => result.retry)
+      .map(({ file_path, file_type }) => ({ file_path, file_type }));
     this.source_cache = {
       filesRevision,
-      assets,
-      pending: pending.filter((file) => assets.get(file.file_path)?.retry),
+      pending,
+      completed: pending.length ? all.filter((result) => !result.retry) : [],
     };
   }
 
@@ -387,12 +450,14 @@ export class AgentWorkspaceSnapshotStore {
     }
   }
 
-  /** 原稿与问题记录共用生命周期，工程身份或文件修订变化时一起失效。 */
+  /** 原稿、问题记录与增量清单共用生命周期，工程身份或文件失效时一起清理。 */
   public async clear_sources(): Promise<void> {
     this.options.invalidate("sources");
     this.source_cache = null;
     const root_path = this.options.get_root_path();
     const native_fs = this.options.nativeFs;
+    // 先让旧清单失效，即使目录清理中断也不会将残缺原稿当成可复用资产。
+    await native_fs.remove_async(path.join(root_path, SOURCE_MANIFEST_FILE), { force: true });
     await Promise.all([
       native_fs.remove_async(path.join(root_path, "sources"), {
         recursive: true,
@@ -419,6 +484,42 @@ export class AgentWorkspaceSnapshotStore {
       ),
     );
   }
+}
+
+/** 缺失、损坏或来自其他工程的清单不能证明磁盘原稿可复用。 */
+function read_source_manifest(
+  native_fs: NativeFs,
+  manifest_path: string,
+  expected_project: string,
+): SourceManifest | null {
+  if (!native_fs.exists(manifest_path)) return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(native_fs.read_text_file(manifest_path));
+  } catch (error) {
+    if (error instanceof SyntaxError) return null; // 写坏的缓存可由工程原稿重建。
+    throw error;
+  }
+  if (
+    !is_json_record(parsed) ||
+    parsed["project"] !== expected_project ||
+    typeof parsed["filesRevision"] !== "number" ||
+    !Number.isSafeInteger(parsed["filesRevision"]) ||
+    !is_json_record(parsed["assets"])
+  )
+    return null;
+  const assets: SourceManifest["assets"] = new Map();
+  for (const [file, entry] of Object.entries(parsed["assets"])) {
+    if (entry === null) assets.set(file, null);
+    else if (
+      is_json_record(entry) &&
+      typeof entry["file_type"] === "string" &&
+      typeof entry["digest"] === "string"
+    )
+      assets.set(file, { file_type: entry["file_type"], digest: entry["digest"] });
+    else return null;
+  }
+  return { filesRevision: parsed["filesRevision"], assets };
 }
 
 /** JSON 固定使用严格序列化、两空格缩进和结尾换行。 */

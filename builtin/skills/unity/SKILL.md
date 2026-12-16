@@ -55,14 +55,14 @@ const missing = uv.missing(["UnityPy>=1.25.4", "TypeTreeGeneratorAPI>=0.0.10", "
 if (missing.length) await uv.run(["add", ...missing]);
 ```
 
-所有确定性类型树读写、容器校验与 Addressables 目录更新统一使用 [scripts/typetree.py](scripts/typetree.py) 与 [scripts/catalog.py](scripts/catalog.py)（两模块互不依赖，非 Addressables 游戏无需拷贝 `catalog.py`）。从 `read_skill` 返回的 `base_url` 复制所需模块到工作目录，封包时随写回脚本一并打入 `.generic`：
+所有确定性类型树读写、容器校验与 Addressables 目录更新统一使用 [scripts/typetree.py](scripts/typetree.py) 与 [scripts/catalog.py](scripts/catalog.py)（两模块互不依赖，非 Addressables 游戏无需拷贝 `catalog.py`）。通过 `ws.skillPath` 复制所需模块到工作目录，封包时随写回脚本一并打入 `.generic`：
 
 ```js
 import { copyFile, mkdir } from "node:fs/promises";
 
 await mkdir("work/py", { recursive: true });
-await copyFile(new URL("scripts/typetree.py", base_url), "work/py/typetree.py");
-await copyFile(new URL("scripts/catalog.py", base_url), "work/py/catalog.py"); // 仅 Addressables 需要
+await copyFile(ws.skillPath("unity", "scripts/typetree.py"), "work/py/typetree.py");
+await copyFile(ws.skillPath("unity", "scripts/catalog.py"), "work/py/catalog.py"); // 仅 Addressables 需要
 ```
 
 两模块核心接口契约如下：

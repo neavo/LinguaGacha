@@ -9,7 +9,7 @@ import {
 } from "@earendil-works/pi-ai";
 import type { EntryRecord } from "@earendil-works/pi-durable";
 import { copyJson } from "@earendil-works/chord/json";
-import type { JsonValue } from "../../domain/json";
+import { is_json_record, type JsonValue } from "../../domain/json";
 import type { AgentAssistantMessagePart } from "../../shared/agent";
 import { JsonTool } from "../../shared/utils/json-tool";
 import type { LogWriter } from "../log/log-manager";
@@ -232,7 +232,7 @@ export class AgentRuntimeLog {
         tool_name: message.toolName,
         started_at,
         ended_at: new Date(message.timestamp).toISOString(),
-        output: normalize_agent_tool_log_output(message),
+        output: normalize_agent_tool_log_output(message, status),
         status,
         ...(status !== "stopped" || stopped_by === undefined ? {} : { stop_reason: stopped_by }),
         ...(message.durationMs === undefined ? {} : { duration_ms: message.durationMs }),
@@ -445,7 +445,8 @@ export class AgentRuntimeLog {
 
 /** 可逐字重建的工具正文只存一份，独有 details 和文本原样保留，图片只存媒体类型。 */
 export function normalize_agent_tool_log_output(
-  result: Pick<ToolResultMessage, "content" | "details">,
+  result: Pick<ToolResultMessage, "content" | "details" | "toolName">,
+  status: AgentLogStatus,
 ): AgentToolLogOutput {
   const details = result.details === undefined ? undefined : copyJson(result.details);
   const first = result.content[0];
@@ -455,8 +456,19 @@ export function normalize_agent_tool_log_output(
     Object.keys(first).length === 2 &&
     details !== undefined &&
     first.text === JsonTool.stringifyStrict(details)
-  )
+  ) {
+    // 只裁剪成功读取的技能正文，错误和无法从 details 还原的内容仍要保留。
+    if (
+      result.toolName === "read_skill" &&
+      status === "success" &&
+      is_json_record(details) &&
+      typeof details["content"] === "string"
+    ) {
+      const { content, ...metadata } = details;
+      return { kind: "json", value: { ...metadata, bytes: Buffer.byteLength(content) } };
+    }
     return { kind: "json", value: details };
+  }
   const content = result.content.map<JsonValue>((part) =>
     part.type === "image" ? { type: "image", mimeType: part.mimeType } : { ...part },
   );

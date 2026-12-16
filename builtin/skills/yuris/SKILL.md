@@ -49,12 +49,12 @@ YU-RIS 归档常残留未引用的开发模板、测试样例，甚至打包混�
 
 全部确定性二进制读写与校验一律使用 [scripts/yuris.mjs](scripts/yuris.mjs)（零外部依赖，仅用 Node 内置模块），禁止手写第二套 YPF 目录、恢复区、YSTB 加解密或控制流重定位逻辑。
 
-从 `read_skill` 返回的 `base_url` 将模块复制到工作目录，封包时随写回脚本一并拷入 `.generic` 包确保离线可恢复：
+通过 `ws.skillPath` 将模块复制到工作目录，封包时随写回脚本一并拷入 `.generic` 包确保离线可恢复：
 
 ```js
 import { copyFile, mkdir } from "node:fs/promises";
 await mkdir("work/pkg", { recursive: true });
-await copyFile(new URL("scripts/yuris.mjs", base_url), "work/pkg/yuris.mjs");
+await copyFile(ws.skillPath("yuris", "scripts/yuris.mjs"), "work/pkg/yuris.mjs");
 ```
 
 `yuris.mjs` 核心接口分工如下：

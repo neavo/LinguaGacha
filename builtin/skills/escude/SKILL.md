@@ -36,12 +36,12 @@ description: 翻译、审校、分析、修改 Escude 游戏前必须加载
 
 全部确定性 `ESC-ARC2` 归档、`acp\0` 压缩、`ESCR1_00` / `@mess:__` 脚本、`LIST` / `mdb\0` 数据库与 CP932↔JIS 安全格位映射，一律复用零外部依赖模块 [scripts/escude.mjs](scripts/escude.mjs)，禁止手写第二套密钥流、LZW 解码或槽位枚举逻辑。
 
-从 `read_skill` 返回的 `base_url` 拷入 `work/pkg/`，封装 `.generic` 时随写回脚本同目录存放，仅使用相对导入 `./escude.mjs`：
+通过 `ws.skillPath` 拷入 `work/pkg/`，封装 `.generic` 时随写回脚本同目录存放，仅使用相对导入 `./escude.mjs`：
 
 ```js
 import { copyFile, mkdir } from "node:fs/promises";
 await mkdir("work/pkg", { recursive: true });
-await copyFile(new URL("scripts/escude.mjs", base_url), "work/pkg/escude.mjs");
+await copyFile(ws.skillPath("escude", "scripts/escude.mjs"), "work/pkg/escude.mjs");
 ```
 
 `escude.mjs` 导出接口分工与硬约束如下：

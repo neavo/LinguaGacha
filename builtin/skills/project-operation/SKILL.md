@@ -78,8 +78,8 @@ console.log(JSON.stringify(result, null, 2));
 
 ## 准备与提交
 
-1. 读取 `project_meta.json`，确认已有资产的 `file_path` 与顺序。
-2. 写入 `creates`、`replaces`、`updates` 或 `deletes`。文件变更须单独成批提交，不可与 `knowledge` 等其他变更域混在同一批 `workspace_apply`。
+1. 通过 `await ws.readDataset("project_meta")` 确认已有资产的 `file_path` 与顺序。
+2. 通过 `ws.writeChanges("files", ...)` 写入 `creates`、`replaces`、`updates` 或 `deletes`。文件变更不得与 `items`、`prompts`、`quality` 或 `quality_rules` 混在同一批 `workspace_apply`，但允许同批附带免审批的 `knowledge` 更新（如导入 `.generic` 时一并补入本地路径与工程结论）。
 3. 按系统指令输出提交简报；删除资产时逐项列出目标及其已翻译条目数（`status` 为 `PROCESSED` 的快照统计）。
 4. 调用 `workspace_apply`。
 

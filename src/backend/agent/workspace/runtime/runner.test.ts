@@ -261,6 +261,39 @@ describe("AgentWorkspaceRunner", () => {
     expect(stop).toHaveBeenCalledOnce();
     expect(handles.map((h) => h.fd)).toEqual([-1, -1]);
   });
+
+  it("宿主 IPC 将文件系统 errno 归为公开文件错误，非文件异常保持内部故障", async () => {
+    request = {
+      ...request,
+      emitImage: async (code) => {
+        throw Object.assign(new Error(code), {
+          code,
+          syscall: code === "ECONNREFUSED" ? "connect" : "stat",
+        });
+      },
+    };
+    const { child, result } = await start_run();
+    const cases = [
+      ["ENOENT", "file.not_found"],
+      ["EACCES", "file.io_failed"],
+      ["ECONNREFUSED", "runtime.internal_invariant"],
+    ] as const;
+    for (const [id, [errno]] of cases.entries())
+      child.emit("message", {
+        type: "request",
+        id: id + 1,
+        request: { kind: "emit_image", path: errno },
+      });
+    await vi.waitFor(() => {
+      for (const [id, [message, code]] of cases.entries())
+        expect(child.send).toHaveBeenCalledWith(
+          { type: "response", id: id + 1, result: { ok: false, error: { code, message } } },
+          expect.any(Function),
+        );
+    });
+    child.emit("close", 0);
+    await expect(result).resolves.toMatchObject({ exitCode: 0 });
+  });
 });
 
 async function start_run(signal = new AbortController().signal) {

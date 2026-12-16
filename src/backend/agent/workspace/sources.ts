@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { GAME_ENGINES } from "../../file/shared/game/engines";
 import {
   is_game_file_type,
@@ -13,6 +14,8 @@ import { read_zip_members } from "../../file/shared/zip-members";
 import type { NativeFs } from "../../../native/native-fs";
 import { source_diagnostic, type SourceDiagnostic } from "../../file/shared/game/preparation";
 
+const SOURCE_MEMBER_WRITE_CONCURRENCY = 4; // 归档多成员写盘的有界并发度，兼顾吞吐与磁盘/内存平稳性。
+
 /** 当前原稿的准备问题，供 Agent 判断材料范围。完整异常链只进入应用日志。 */
 export type WorkspaceSourceIssue = Readonly<{
   asset_path: string;
@@ -24,9 +27,36 @@ export type WorkspaceSourceIssue = Readonly<{
 /** 资产读取或文件写入失败时 `retry` 让下次准备只重试该资产。 */
 export type WorkspaceSourceResult = Readonly<{
   file_path: string;
+  file_type: string;
   retry: boolean;
   issues: readonly WorkspaceSourceIssue[];
+  digest?: string; // 成功读取的原稿字节 SHA-256，供增量复用比对。
 }>;
+
+/** 共用一个成员迭代器，清理失败或取消后停止取件，等在途写入结束再交还目录。 */
+async function write_members(
+  originals: ReadonlyMap<string, ZipEntry>,
+  target: string,
+  write: (destination: string, member: ZipEntry, name: string) => Promise<void>,
+): Promise<void> {
+  const entries = originals.entries();
+  let stopped = false;
+  const workers = Array.from({ length: SOURCE_MEMBER_WRITE_CONCURRENCY }, async () => {
+    for (const [name, member] of entries) {
+      if (stopped) return;
+      try {
+        await write(path.join(target, name), member, name);
+      } catch (error) {
+        stopped = true;
+        throw error;
+      }
+    }
+  });
+  const failure = (await Promise.allSettled(workers)).find(
+    (result) => result.status === "rejected",
+  );
+  if (failure) throw failure.reason;
+}
 
 /** 每个资产独立发布可靠原稿和参考，日志与问题记录来自同一诊断。 */
 export async function write_agent_workspace_sources(args: {
@@ -35,6 +65,7 @@ export async function write_agent_workspace_sources(args: {
   sourceRoot: string;
   files: ReadonlyArray<{ file_path: string; file_type: string }>;
   readAsset: (file_path: string) => Buffer | null | Promise<Buffer | null>;
+  canReuse?: (file_path: string, file_type: string, digest: string) => boolean;
   report?: (asset: string, diagnostic: SourceDiagnostic) => void;
 }): Promise<WorkspaceSourceResult[]> {
   const { signal } = args;
@@ -46,8 +77,6 @@ export async function write_agent_workspace_sources(args: {
   for (const file of args.files) {
     signal?.throwIfAborted();
     const target = path.join(args.sourceRoot, normalize_project_asset_path(file.file_path));
-    // 重试先撤掉该资产旧成果。清理失败直接终止，不能将旧修订交给脚本。
-    await args.nativeFs.remove_async(target, { recursive: true, force: true });
     let retry = false;
     const issues: WorkspaceSourceIssue[] = [];
     const report = (stage: WorkspaceSourceIssue["stage"], error: unknown, member?: string) => {
@@ -60,6 +89,27 @@ export async function write_agent_workspace_sources(args: {
         message: diagnostic.error.message,
       });
     };
+    let content: Buffer | null;
+    try {
+      content = await args.readAsset(file.file_path);
+      if (content === null) throw new Error("Project source asset is missing: " + file.file_path);
+    } catch (error) {
+      signal?.throwIfAborted();
+      // 读取失败先撤掉旧原稿，避免保留过期内容。
+      await args.nativeFs.remove_async(target, { recursive: true, force: true });
+      report("read", error);
+      results.push({ ...file, retry: true, issues });
+      continue;
+    }
+    signal?.throwIfAborted();
+    const digest = createHash("sha256").update(content).digest("hex");
+    // 磁盘已有同类型同摘要的完整原稿时直接跳过删旧与重解。
+    if (args.canReuse?.(file.file_path, file.file_type, digest) && args.nativeFs.exists(target)) {
+      results.push({ ...file, retry: false, issues: [], digest });
+      continue;
+    }
+    // 重试或内容变化先撤掉该资产旧成果。清理失败直接终止，不能将旧修订交给脚本。
+    await args.nativeFs.remove_async(target, { recursive: true, force: true });
     /** 写入失败须隔离半成品，后续脚本只能读取完整文件。 */
     const isolate_incomplete = async (name: string, error: unknown) => {
       try {
@@ -115,17 +165,6 @@ export async function write_agent_workspace_sources(args: {
         report(stage, error, member_name);
       }
     };
-    let content: Buffer | null;
-    try {
-      content = await args.readAsset(file.file_path);
-      if (content === null) throw new Error("Project source asset is missing: " + file.file_path);
-    } catch (error) {
-      signal?.throwIfAborted();
-      report("read", error);
-      results.push({ file_path: file.file_path, retry: true, issues });
-      continue;
-    }
-    signal?.throwIfAborted();
     try {
       if (
         is_game_file_type(file.file_type) ||
@@ -141,9 +180,7 @@ export async function write_agent_workspace_sources(args: {
         const originals = container ? container.input : read_zip_members(content, file.file_path);
         const names = new ProjectAssetPathIndex();
         for (const name of originals.keys()) names.add(name); // 失败成员仍占据原稿路径。
-        for (const [name, member] of originals) {
-          await write_member(path.join(target, name), member, name);
-        }
+        await write_members(originals, target, write_member);
         if (container?.game_files) {
           if (names.find_conflict(GAME_FILES_MEMBER) !== null)
             report("reference", new Error("File list conflicts with original"), GAME_FILES_MEMBER);
@@ -175,7 +212,7 @@ export async function write_agent_workspace_sources(args: {
       report("archive", error);
     }
     signal?.throwIfAborted();
-    results.push({ file_path: file.file_path, retry, issues });
+    results.push({ ...file, retry, issues, digest });
   }
   return results;
 }

@@ -65,14 +65,14 @@ description: 翻译、审校、分析、修改吉里吉里（Kirikiri、KAG、TJ
 - [scripts/kirikiri.mjs](scripts/kirikiri.mjs)：全部吉里吉里游戏必用。
 - [scripts/psb.mjs](scripts/psb.mjs)：仅含 `PSB` v3（`.ks.scn`）或 `TJS2100` 字节码的作品按需拷贝。
 
-从 `read_skill` 返回的 `base_url` 将所需模块拷入 `work/pkg/`，封装进 `.generic` 时随写回脚本同目录存放，仅使用相对导入 `./kirikiri.mjs`（按需 `./psb.mjs`）：
+通过 `ws.skillPath` 将所需模块拷入 `work/pkg/`，封装进 `.generic` 时随写回脚本同目录存放，仅使用相对导入 `./kirikiri.mjs`（按需 `./psb.mjs`）：
 
 ```js
 import { copyFile, mkdir } from "node:fs/promises";
 await mkdir("work/pkg", { recursive: true });
-await copyFile(new URL("scripts/kirikiri.mjs", base_url), "work/pkg/kirikiri.mjs");
+await copyFile(ws.skillPath("kirikiri", "scripts/kirikiri.mjs"), "work/pkg/kirikiri.mjs");
 // 仅含 PSB v3 (.ks.scn) 或 TJS2100 字节码时一并复制：
-await copyFile(new URL("scripts/psb.mjs", base_url), "work/pkg/psb.mjs");
+await copyFile(ws.skillPath("kirikiri", "scripts/psb.mjs"), "work/pkg/psb.mjs");
 ```
 
 两模块导出分工与硬约束如下：

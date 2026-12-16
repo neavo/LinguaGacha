@@ -5,6 +5,7 @@ import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import type { WorkspaceRequest } from "../workspace/runtime/protocol";
+import { venv_python_path } from "./dependencies";
 import { UV_INDEXES } from "./runtime";
 
 const { spawn } = vi.hoisted(() => ({ spawn: vi.fn() }));
@@ -174,4 +175,57 @@ it("uv.missing 纯只读检查依赖，不创建工程目录、不抢锁且不�
   expect(fs.existsSync(uv.directory)).toBe(false);
   expect(call).not.toHaveBeenCalled();
   expect(spawn).not.toHaveBeenCalled();
+});
+
+/** 模拟 uv 已生成解释器并将基础解释器定位到仍有效的目录。 */
+function prepare_venv(python: string): void {
+  fs.mkdirSync(path.dirname(python), { recursive: true });
+  fs.writeFileSync(python, "");
+  fs.writeFileSync(path.join(root, "project", ".venv", "pyvenv.cfg"), `home = ${root}\n`);
+}
+
+it(".venv 已就绪时普通 uv run 自动补 --no-sync 免写锁，变更选项仍持锁", async () => {
+  const uv = await load_uv();
+  const python = venv_python_path(uv.directory);
+  prepare_venv(python);
+
+  await uv.run(["run", "python", "work/a.py"]);
+  expect(call).not.toHaveBeenCalled();
+  expect(spawn).toHaveBeenLastCalledWith(
+    "application-uv",
+    ["--no-config", "run", "--no-sync", "python", "work/a.py"],
+    expect.objectContaining({
+      env: expect.not.objectContaining({ UV_DEFAULT_INDEX: expect.anything() }),
+    }),
+  );
+
+  for (const flags of [["--exact"], ["--with", "numpy"], ["--no-sync", "-wnumpy"]]) {
+    call.mockClear();
+    await uv.run(["run", ...flags, "python"]);
+    expect(call).toHaveBeenCalledWith({ kind: "acquire_resource", resource: "uv" });
+    expect(call).toHaveBeenCalledWith({ kind: "resolve_package_source" });
+  }
+});
+
+it("uv.python 直调 .venv 解释器支持内联代码、capture 与冷启动初始化", async () => {
+  const uv = await load_uv();
+  const python = venv_python_path(uv.directory);
+  // 冷启动：.venv 不存在时先自动 sync 建环境，再直调 .venv Python。
+  await uv.python(["work/a.py", "--flag"]);
+  expect(spawn.mock.calls[0]?.[0]).toBe("application-uv");
+  expect(spawn.mock.calls[0]?.[1]).toEqual(["--no-config", "sync", "--no-install-project"]);
+  expect(spawn.mock.calls[1]?.[0]).toBe(python);
+  expect(spawn.mock.calls[1]?.[1]).toEqual(["work/a.py", "--flag"]);
+
+  prepare_venv(python);
+  call.mockClear();
+  await uv.python("print('ok')", { capture: true });
+  expect(call).not.toHaveBeenCalled();
+  expect(spawn).toHaveBeenLastCalledWith(
+    python,
+    ["-c", "print('ok')"],
+    expect.objectContaining({
+      env: expect.objectContaining({ VIRTUAL_ENV: path.join(uv.directory, ".venv") }),
+    }),
+  );
 });
