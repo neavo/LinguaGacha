@@ -8,10 +8,12 @@ import {
 } from "@domain/batch-task";
 import { empty_batch_task_list_snapshot, read_batch_task_list_snapshot } from "@shared/batch-task";
 import { create_text_resolver } from "@shared/i18n";
-import { createBatchTaskSnapshotStore } from "@frontend/app/state/batch-task-snapshot-store";
+import {
+  createBatchTaskSnapshotStore,
+  TASK_WAVEFORM_SAMPLE_INTERVAL_MS,
+} from "@frontend/app/state/batch-task-snapshot-store";
 import type { ProjectWriteCommitRequest } from "@frontend/app/state/desktop-project-write";
 import { useBatchTask } from "./use-batch-task";
-import { TASK_WAVEFORM_SAMPLE_INTERVAL_MS } from "./batch-task-waveform-state";
 
 const mocks = vi.hoisted(() => ({ api: vi.fn(), error: vi.fn(), toast: vi.fn(), export: vi.fn() }));
 const t = create_text_resolver("zh-CN");
@@ -40,14 +42,16 @@ vi.mock("@frontend/app/state/use-desktop-state", () => ({
     project_snapshot: { loaded: true },
     commit_project_write: commit,
   }),
-  useBatchTaskSnapshot: () => useSyncExternalStore(store.subscribe, store.getSnapshot),
+  useBatchTaskSample: () => useSyncExternalStore(store.subscribeSample, store.getSample),
 }));
 
+/** 记录工作区最近一次渲染的任务状态。 */
 function Probe() {
   state = useBatchTask({ onRequestExport: mocks.export });
   return null;
 }
 
+/** 用递增修订模拟同一工程连续收到的任务快照。 */
 const snapshot = (
   tasks: readonly BatchTaskSnapshot[],
   output_tokens = 0,
@@ -90,12 +94,12 @@ beforeEach(async () => {
 
 afterEach(async () => {
   await act(async () => root.unmount());
+  store.dispose();
   vi.useRealTimers();
 });
 
 it("请求期间允许启动翻译，波形采样与均速平滑衰减并在任务结束后重置", async () => {
-  vi.useFakeTimers();
-  vi.setSystemTime(0);
+  vi.useFakeTimers({ now: 0 });
   await act(async () => store.applySnapshot(snapshot([request])));
   expect(state.translation_action_blocked).toBe(false);
 
@@ -111,11 +115,26 @@ it("请求期间允许启动翻译，波形采样与均速平滑衰减并在任�
   expect(state.task_waveform_history.at(-1)).toBe(50);
   await act(async () => vi.advanceTimersByTimeAsync(2_000));
   expect(state.task_waveform_history.at(-1)).toBe(0);
-  expect(state.summary.speed_text).toBe("10.00 T/s");
+  expect(state.metrics.average_speed).toBeGreaterThan(0); // 短窗已归零，累计均速仍保留。
 
   await act(async () => store.applySnapshot(snapshot([])));
-  expect(state.summary).toMatchObject({ status_text: "无任务", speed_text: null });
+  expect(state.summary.speed_text).toBeNull();
   expect(state.task_waveform_history).toEqual([]);
+});
+
+it("切回工程首帧沿用后台累计的耗时、均速和波形", async () => {
+  vi.useFakeTimers({ now: 0 });
+  await act(async () => store.applySnapshot(snapshot([request])));
+  await act(async () => root.render(null)); // 卸载工作区，保留工程。
+  vi.advanceTimersByTime(TASK_WAVEFORM_SAMPLE_INTERVAL_MS);
+  store.applySnapshot(snapshot([request], 100));
+  vi.advanceTimersByTime(TASK_WAVEFORM_SAMPLE_INTERVAL_MS);
+
+  await act(async () => root.render(<Probe />));
+  const elapsed = (2 * TASK_WAVEFORM_SAMPLE_INTERVAL_MS) / 1_000;
+  expect(state.metrics.elapsed_seconds).toBe(elapsed);
+  expect(state.metrics.average_speed).toBe(100 / elapsed);
+  expect(state.task_waveform_history).toEqual([0, 0, 100 / elapsed]);
 });
 
 it("停止确认固定打开时的批次，清空译文经工程写入口提交", async () => {

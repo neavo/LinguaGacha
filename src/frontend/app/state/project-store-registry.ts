@@ -89,6 +89,7 @@ export class ProjectStore {
     this.qualityStatistics.reset(snapshot.path);
   }
 
+  /** 仅向当前工程的路由订阅者发布页面切换。 */
   public readonly subscribe_route = (listener: () => void): (() => void) => {
     this.route_listeners.add(listener);
     return () => {
@@ -96,6 +97,7 @@ export class ProjectStore {
     };
   };
 
+  /** 工作区重挂载时恢复上次选择的页面。 */
   public readonly get_active_route = (): RouteId => this.active_route;
 
   /** 切换工程内当前页面，回到对话时同步关闭已展开的功能页。 */
@@ -135,6 +137,12 @@ export class ProjectStore {
       results: [result],
     });
   }
+
+  /** 工程关闭、搬迁或应用卸载时释放本周期持有的采样定时器与 Agent 会话。 */
+  public dispose(): void {
+    this.batch_task.dispose();
+    this.agentChat.dispose();
+  }
 }
 
 /** 工程列表刷新时保留仍处于同一打开周期的 Store。 */
@@ -145,6 +153,7 @@ export class ProjectStoreRegistry {
     this.on_agent_error(error, kind);
   };
 
+  /** 各工程共用应用级错误反馈入口。 */
   constructor(on_agent_error: AgentErrorHandler = () => {}) {
     this.on_agent_error = on_agent_error;
   }
@@ -154,9 +163,9 @@ export class ProjectStoreRegistry {
     this.on_agent_error = handler;
   }
 
-  /** 应用卸载时释放全部工程的 Agent 订阅和上传。 */
+  /** 应用卸载时释放全部工程的运行态与订阅。 */
   public dispose(): void {
-    for (const store of this.stores.values()) store.agentChat.dispose();
+    for (const store of this.stores.values()) store.dispose();
     this.stores.clear();
   }
 
@@ -180,7 +189,7 @@ export class ProjectStoreRegistry {
     }
     for (const [id, store] of this.stores) {
       if (loaded.has(id)) continue;
-      store.agentChat.dispose();
+      store.dispose();
       this.stores.delete(id);
     }
   }
@@ -208,7 +217,7 @@ export class ProjectStoreRegistry {
     store.select_route(previous.get_active_route());
     previous.agentChat.get_input().draft.copy_to(store.agentChat.get_input().draft);
     this.start_session(store, payload);
-    previous.agentChat.dispose(); // 清除在途上传，已完成附件和来源路径已交给新周期。
+    previous.dispose(); // 先交接草稿和已完成附件，再取消旧周期的在途上传。
     this.stores = new Map(
       [...this.stores].map(([id, current]) =>
         id === previous_id ? [snapshot.projectId, store] : [id, current],
