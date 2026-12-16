@@ -37,10 +37,11 @@ export const MASCOT_ROUTINE = Object.freeze({
   SIT_MIN_MS: 16_000, // 坐姿基准下限
   SIT_MAX_MS: 24_000, // 坐姿基准上限
   WALK_PROBABILITY: 0.5, // 站/坐结束后抽中走动（或走完后抽中坐下）的概率
-  WALK_MIN_STEP_PX: 48, // 单次最小横向步程，避免原地小幅挪动
-  WALK_MAX_STEP_PX: 136, // 单次最大横向步程
+  WALK_MIN_STEP_PX: 64, // 单次最小横向步程，避免原地小幅挪动
+  WALK_MAX_STEP_PX: 192, // 单次最大横向步程
   WALK_SPEED_MIN_PX_S: 24, // 散步最慢速度（px/s）
   WALK_SPEED_MAX_PX_S: 34, // 散步最快速度（px/s）
+  OFFLINE_CATCHUP_MAX_MS: 90_000, // 停表恢复时的离线续演时长上限，兼顾自然演进与首帧开销
   IDLE_ACTION_MIN_CYCLES: 1, // 动作间空手缓冲最短周期数（3.2s）
   IDLE_ACTION_MAX_CYCLES: 2, // 动作间空手缓冲最长周期数（6.4s）
   PROP_ACTION_MIN_CYCLES: 2, // 单组道具动作最短完整周期数
@@ -380,7 +381,7 @@ function is_hands_settled(action: MascotActionState): boolean {
   return action.kind === "idle" && action.phase_ticks >= MASCOT_ROUTINE.TRANSITION_TICKS;
 }
 
-/** 待决策、报错或隐藏停表时温和收步为静站，保留已有的坐姿不弹起。 */
+/** 待决策或报错覆盖时温和收步为静站，保留已有的坐姿不弹起。 */
 export function settle_routine_walk(
   routine: MascotRoutine | null,
   now: number,
@@ -489,6 +490,49 @@ export function step_mascot_routine(
   }
 
   return { action, routine: leave_stand(routine, action, input, random), x_ratio };
+}
+
+/** 只补算离屏期间的完整节拍，工作气泡和物理动画留给前台。 */
+export function catch_up_mascot_routine(
+  snapshot: MascotRuntimeSnapshot,
+  now: number,
+  rail: Pick<RoutineStepInput, "max_left" | "valid_ranges">,
+): MascotRuntimeSnapshot {
+  const { interaction, activity, last_stepped_at } = snapshot;
+  const { TICK_MS } = MASCOT_TIMING;
+  // 长时间离屏只模拟最近一段，绝对时间仍用于判断动作到期和入睡。
+  const elapsed = Math.min(now - last_stepped_at, MASCOT_ROUTINE.OFFLINE_CATCHUP_MAX_MS);
+  const steps = Math.floor(elapsed / TICK_MS);
+  if (steps < 1) return snapshot;
+
+  let { routine, action } = interaction;
+  let { tick, x_ratio } = snapshot;
+  for (let remaining = steps - 1; remaining >= 0; remaining--) {
+    const at = now - remaining * TICK_MS;
+    const pose = resolve_mascot_pose(activity, interaction, at);
+    ({ routine, action, x_ratio } = step_mascot_routine({
+      pose,
+      grounded: true,
+      routine,
+      action,
+      x_ratio,
+      max_left: rail.max_left,
+      valid_ranges: rail.valid_ranges,
+      dt_ms: TICK_MS,
+      now: at,
+    }));
+    tick++;
+    if (pose === "sleep") break; // 趴睡后不再走动或切换道具。
+  }
+
+  return {
+    ...snapshot,
+    tick,
+    now,
+    last_stepped_at: now,
+    x_ratio,
+    interaction: { ...interaction, routine, action },
+  };
 }
 
 /** 推进长任务期的偶尔工作反馈排期：离开工作态立即清零，按是否批量任务区分台词池。 */
@@ -725,6 +769,8 @@ export function resolve_bubble_side(effective_left: number, max_left: number): M
 
 /** 桌宠时钟、横向停靠位、瞬时交互与小 Tip 的跨工程共享不可变快照。 */
 export type MascotRuntimeSnapshot = Readonly<{
+  activity: MascotActivity; // 跨工程识别从忙碌转为空闲的时刻
+  last_stepped_at: number; // 只随日常节拍更新，临时气泡到期不能截短离屏时长
   tick: number; // 递增动画节拍
   now: number; // 与最近一次更新对齐的逻辑时钟，供纯渲染函数使用
   x_ratio: number; // 横轨归一化停靠比例 [0, 1]
@@ -769,6 +815,8 @@ export function read_mascot_session_runtime(
   if (mascot_session.runtime === null) {
     const initial_now = Date.now();
     mascot_session.runtime = {
+      activity: "idle",
+      last_stepped_at: initial_now,
       tick: 0,
       now: initial_now,
       x_ratio: clamp_x_ratio(read_initial_x_ratio()),

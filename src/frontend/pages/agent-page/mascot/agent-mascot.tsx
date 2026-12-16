@@ -47,6 +47,7 @@ import {
   type PointerVelocitySample,
 } from "./lingua-mascot-physics";
 import {
+  catch_up_mascot_routine,
   claim_session_mascot_tip,
   clamp_x_ratio,
   commit_session_poke,
@@ -416,19 +417,23 @@ export function AgentMascot(props: AgentMascotProps): JSX.Element {
     [apply_motion, cancel_flight, commit_landing],
   );
 
-  // 卸载时回收动画帧；若恰在拖拽、飞行或跨阶中途切工程，把当下横坐标落回会话态。
+  /** 卸载或隐藏时若处于拖拽、飞行或跨阶中途，把当下横坐标落回会话态避免闪回起点。 */
+  const settle_airborne_position = useCallback((): void => {
+    const live = live_position_ref.current;
+    if (live.mode === "grounded" || live.max_left <= 0) return;
+    const settled_ratio = clamp_x_ratio(live.effective_left / live.max_left);
+    update_mascot_session_runtime((current) =>
+      current.x_ratio === settled_ratio ? current : { ...current, x_ratio: settled_ratio },
+    );
+  }, []);
+
+  // 卸载时回收动画帧并落回未完成的悬空坐标。
   useEffect(
     () => () => {
       cancel_flight();
-      const live = live_position_ref.current;
-      if (live.mode !== "grounded" && live.max_left > 0) {
-        const settled_ratio = clamp_x_ratio(live.effective_left / live.max_left);
-        update_mascot_session_runtime((current) =>
-          current.x_ratio === settled_ratio ? current : { ...current, x_ratio: settled_ratio },
-        );
-      }
+      settle_airborne_position();
     },
-    [cancel_flight],
+    [cancel_flight, settle_airborne_position],
   );
 
   // 监测横轨宽度变化，窗口或侧栏缩放时按比例保持安全位置。
@@ -490,8 +495,9 @@ export function AgentMascot(props: AgentMascotProps): JSX.Element {
     };
   }, [props.attention, props.status_zone_ref]);
 
-  // 页面隐藏时停表并结束运动。窗口仅失焦时停止用户拖放，保留自主动作。
+  // 失焦只中止用户拖放，隐藏还要停表并取消自主跳跃。
   useEffect(() => {
+    // 失焦可能丢失指针释放事件，避免桌宠一直悬空。
     const abort_user_motion = (): void => {
       if (
         drag_ref.current === null &&
@@ -504,24 +510,18 @@ export function AgentMascot(props: AgentMascotProps): JSX.Element {
       drag_ref.current = null;
       apply_motion(GROUNDED_STATE);
     };
+    // 隐藏时保留散步目标，恢复后从停下的位置续走。
     const on_visibility_change = (): void => {
       const visible = !document.hidden;
       set_page_visible(visible);
       if (visible) return;
       cancel_flight();
       drag_ref.current = null;
+      settle_airborne_position();
+      grounded_anchor_ref.current = null;
       if (motion_mode_ref.current !== "grounded") {
         apply_motion(GROUNDED_STATE);
       }
-      update_mascot_session_runtime((current) => {
-        const settled = settle_routine_walk(current.interaction.routine, Date.now());
-        return settled === current.interaction.routine
-          ? current
-          : {
-              ...current,
-              interaction: { ...current.interaction, routine: settled },
-            };
-      });
     };
     window.addEventListener("blur", abort_user_motion);
     document.addEventListener("visibilitychange", on_visibility_change);
@@ -529,7 +529,7 @@ export function AgentMascot(props: AgentMascotProps): JSX.Element {
       window.removeEventListener("blur", abort_user_motion);
       document.removeEventListener("visibilitychange", on_visibility_change);
     };
-  }, [apply_motion, cancel_flight]);
+  }, [apply_motion, cancel_flight, settle_airborne_position]);
 
   // 首次绘制前同步会话快照。完成和导出只响应当前挂载期间的新事件，重挂时不重播。
   useLayoutEffect(() => {
@@ -564,7 +564,9 @@ export function AgentMascot(props: AgentMascotProps): JSX.Element {
 
     update_mascot_session_runtime((snapshot) => {
       const current = snapshot.interaction;
-      const reset_idle = activity !== "idle" || celebration !== null;
+      const reset_celebration = activity !== "idle" || celebration !== null;
+      // 长任务结束或切到空闲工程时，从离开忙碌态的这一刻重新计算入睡时间。
+      const refresh_active_at = reset_celebration || snapshot.activity !== "idle";
       const next_routine =
         celebration !== null
           ? null
@@ -576,8 +578,8 @@ export function AgentMascot(props: AgentMascotProps): JSX.Element {
         work_speech_at: working ? current.work_speech_at : 0,
         work_speech_until: working ? current.work_speech_until : 0,
         error_until: error_entered ? now + MASCOT_TIMING.ERROR_DURATION_MS : current.error_until,
-        celebration: reset_idle ? celebration : current.celebration,
-        last_active_at: reset_idle ? now : current.last_active_at,
+        celebration: reset_celebration ? celebration : current.celebration,
+        last_active_at: refresh_active_at ? now : current.last_active_at,
         routine: next_routine,
       };
 
@@ -588,7 +590,8 @@ export function AgentMascot(props: AgentMascotProps): JSX.Element {
 
       return {
         ...snapshot,
-        tick: reset_idle ? snapshot.tick + 1 : snapshot.tick,
+        activity,
+        tick: refresh_active_at ? snapshot.tick + 1 : snapshot.tick,
         now,
         interaction: next,
         active_tip: next_tip,
@@ -726,6 +729,19 @@ export function AgentMascot(props: AgentMascotProps): JSX.Element {
     valid_ranges,
   ]);
 
+  // 等横轨量完再补算。前台缩放和平台变化只校正站位，不重复补算。
+  const rail_ready = animating && rail_width > 0;
+  useLayoutEffect(() => {
+    if (!rail_ready) return;
+    const rail = live_position_ref.current;
+    if (rail.mode !== "grounded") return;
+    const snapshot = read_session_snapshot();
+    const next = catch_up_mascot_routine(snapshot, Date.now(), rail);
+    // 只在补算改变位置时重置锚点，保留前台第一步的跨阶判断。
+    if (next.x_ratio !== snapshot.x_ratio) grounded_anchor_ref.current = null;
+    update_mascot_session_runtime(() => next);
+  }, [rail_ready]);
+
   const next_expiry = [
     interaction.dizzy_until,
     interaction.pout_until,
@@ -778,6 +794,7 @@ export function AgentMascot(props: AgentMascotProps): JSX.Element {
           ...snapshot,
           tick: snapshot.tick + 1,
           now: tick_now,
+          last_stepped_at: tick_now,
           x_ratio,
           interaction: {
             ...current,

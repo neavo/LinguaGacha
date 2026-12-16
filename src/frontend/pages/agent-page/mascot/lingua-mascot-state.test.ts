@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import {
+  catch_up_mascot_routine,
   claim_session_mascot_tip,
   commit_session_poke,
   MASCOT_ACTION_PERIODS,
@@ -360,5 +361,31 @@ describe("lingua-mascot-state", () => {
       "right",
       "left",
     ]);
+  });
+
+  it("离屏按步速续走，入睡后停止补算，长任务限制补算时长", () => {
+    const walking = {
+      ...read_mascot_session_runtime(() => ground.x_ratio),
+      activity: "working",
+      last_stepped_at: start,
+      x_ratio: ground.x_ratio,
+      interaction: {
+        ...base_interaction,
+        routine: { kind: "walk", target_x_ratio: 0.9, speed_px_s: 30, walked_ticks: 0 },
+      },
+    } as const;
+    const resumed = catch_up_mascot_routine(walking, start + 2_000, ground);
+    expect((resumed.x_ratio - walking.x_ratio) * ground.max_left).toBeCloseTo(60);
+
+    const elapsed = MASCOT_ROUTINE.OFFLINE_CATCHUP_MAX_MS * 2;
+    const slept = catch_up_mascot_routine(
+      { ...walking, activity: "idle" },
+      start + elapsed,
+      ground,
+    );
+    const working = catch_up_mascot_routine(walking, start + elapsed, ground);
+    expect(slept.interaction.routine).toBeNull();
+    expect(slept.tick).toBeLessThan(working.tick);
+    expect(working.tick).toBe(MASCOT_ROUTINE.OFFLINE_CATCHUP_MAX_MS / ground.dt_ms);
   });
 });

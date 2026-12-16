@@ -352,15 +352,18 @@ describe("AgentMascot", () => {
       });
       expect(container.querySelector(".agent-mascot-bubble--tip")).toBeNull();
 
-      // 模拟从运行中工程切到空闲工程（含已有历史完成轮次）：保持位置和当前动作，不误触发庆祝
-      const latest_left = Number.parseInt(second_mascot.style.left, 10);
-      const latest_action = second_mascot.dataset.action;
+      // 长任务后切到有历史完成记录的空闲工程，既不立即入睡，也不重播庆祝。
+      act(() => {
+        vi.advanceTimersByTime(MASCOT_TIMING.IDLE_TO_SLEEP_MS);
+      });
+      const latest_left = second_mascot.style.left;
+      const latest_action = read_mascot_session_runtime(() => 0).interaction.action;
       act(() => root.render(null));
       render_mascot({ completed_round_id: "old-round" });
       const idle_mascot = container.querySelector<HTMLDivElement>(".agent-mascot")!;
-      expect(Number.parseInt(idle_mascot.style.left, 10)).toBe(latest_left);
+      expect(idle_mascot.style.left).toBe(latest_left);
       expect(idle_mascot.dataset.pose).toBe("idle");
-      expect(idle_mascot.dataset.action).toBe(latest_action);
+      expect(read_mascot_session_runtime(() => 0).interaction.action).toEqual(latest_action);
 
       // 拖拽悬空中途切工程时，卸载兜底把最新横坐标落回会话态，不闪回起飞前位置
       act(() => {
@@ -500,7 +503,7 @@ describe("AgentMascot", () => {
       });
       expect(hop_mascot.dataset.pose).toBe("dizzy");
 
-      // 任务中失焦继续踱步，页面隐藏后停表收步。
+      // 失焦继续走，隐藏停表，恢复时立即显示续走后的位置。
       act(() => {
         vi.advanceTimersByTime(MASCOT_TIMING.DIZZY_DURATION_MS + 10);
       });
@@ -514,7 +517,17 @@ describe("AgentMascot", () => {
         hidden = true;
         document.dispatchEvent(new Event("visibilitychange"));
       });
-      expect(hop_mascot.dataset.stance).toBe("stand");
+      const frozen_tick = read_mascot_session_runtime(() => 0).tick;
+      const frozen_left = hop_mascot.style.left;
+      act(() => {
+        vi.advanceTimersByTime(3_000);
+      });
+      expect(read_mascot_session_runtime(() => 0).tick).toBe(frozen_tick);
+      act(() => {
+        hidden = false;
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+      expect(hop_mascot.style.left).not.toBe(frozen_left);
     } finally {
       if (hidden_desc) Object.defineProperty(document, "hidden", hidden_desc);
       else Reflect.deleteProperty(document, "hidden");
