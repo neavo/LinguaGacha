@@ -1,13 +1,12 @@
 import { useDevicePixelRatio } from "@frontend/widgets/interactions/use-device-pixel-ratio";
 import { type JSX, useEffect, useRef } from "react";
 
-import { TASK_WAVEFORM_VISIBLE_POINTS } from "@frontend/app/session/batch-task/batch-task-waveform-state";
+import { TASK_WAVEFORM_VISIBLE_POINTS as WAVEFORM_COLUMN_COUNT } from "@frontend/app/state/batch-task-snapshot-store";
 
 type BatchTaskWaveformProps = {
   history: readonly number[];
 };
 
-const WAVEFORM_COLUMN_COUNT = TASK_WAVEFORM_VISIBLE_POINTS;
 const WAVEFORM_ROW_COUNT = 24;
 const WAVEFORM_COLUMN_STEP_PX = 5;
 const WAVEFORM_ROW_STEP_PX = 4;
@@ -15,7 +14,7 @@ const WAVEFORM_FONT_SIZE_PX = 6;
 const WAVEFORM_CANVAS_WIDTH = WAVEFORM_COLUMN_COUNT * WAVEFORM_COLUMN_STEP_PX;
 const WAVEFORM_CANVAS_HEIGHT = WAVEFORM_ROW_COUNT * WAVEFORM_ROW_STEP_PX;
 
-/** 按设备像素比绘制会话采样的波形，颜色沿用当前主题。 */
+/** 按设备像素比绘制工程采样的波形，颜色沿用当前主题。 */
 export function BatchTaskWaveform(props: BatchTaskWaveformProps): JSX.Element {
   const device_pixel_ratio = useDevicePixelRatio();
   const canvas_ref = useRef<HTMLCanvasElement | null>(null);

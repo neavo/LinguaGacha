@@ -24,6 +24,7 @@ function useDesktopStateStores() {
   return stores;
 }
 
+/** 只订阅运行活动，避免设置更新触发刷新。 */
 export function useRuntimeSnapshot() {
   const store = useDesktopStateStores().runtime;
   return useSyncExternalStore(store.subscribe, store.getSnapshot);
@@ -44,4 +45,10 @@ export function useProjectChangeSignalSource(): ProjectChangeSignalSource {
 export function useBatchTaskSnapshot() {
   const store = useDesktopStateStores().batch_task;
   return useSyncExternalStore(store.subscribe, store.getSnapshot);
+}
+
+/** 工作区一次读取任务快照及对应的展示时钟和波形。 */
+export function useBatchTaskSample() {
+  const store = useDesktopStateStores().batch_task;
+  return useSyncExternalStore(store.subscribeSample, store.getSample);
 }
