@@ -32,6 +32,7 @@ export const ja_jp_model_page = {
   action: {
     open_download_page: "ダウンロードページを開く",
     settings: "設定",
+    docs: "ドキュメント",
     reset: "リセット",
     delete: "削除",
     delete_model: "モデルを削除",
@@ -80,7 +81,6 @@ export const ja_jp_model_page = {
     test_failed: "モデルのテストに失敗しました。しばらくしてから再試行してください …",
   },
   fields: {
-    docs: { title: "公式ドキュメント" },
     protocol: {
       title: "API プロトコル",
       description: "このプロバイダーで使用するリクエストプロトコル",

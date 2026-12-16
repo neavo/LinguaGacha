@@ -30,6 +30,7 @@ export const en_us_model_page = {
   action: {
     open_download_page: "Open download page",
     settings: "Settings",
+    docs: "Docs",
     reset: "Reset",
     delete: "Delete",
     delete_model: "Delete model",
@@ -78,7 +79,6 @@ export const en_us_model_page = {
     test_failed: "Failed to test the model. Please try again later …",
   },
   fields: {
-    docs: { title: "Official documentation" },
     protocol: {
       title: "API protocol",
       description: "Request protocol used by this provider",

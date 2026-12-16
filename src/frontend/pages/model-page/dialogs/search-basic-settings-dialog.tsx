@@ -1,8 +1,7 @@
-import { ExternalLink, Send } from "lucide-react";
+import { Send } from "lucide-react";
 import { valid_search_key } from "@domain/search";
 import type { SearchModelEntrySnapshot } from "@shared/model-page";
 import { useI18n } from "@frontend/app/locale/locale-context";
-import { useExternalLink } from "@frontend/app/desktop/use-external-link";
 import { AppPageDialog } from "@frontend/widgets/app-page-dialog";
 import { AppButton } from "@frontend/widgets/app-button";
 import { SettingsList } from "@frontend/widgets/settings-list/settings-list";
@@ -21,7 +20,6 @@ export function SearchBasicSettingsDialog(props: {
   on_close: () => void;
 }) {
   const { t } = useI18n();
-  const open_link = useExternalLink();
   return (
     <AppPageDialog
       open
@@ -70,18 +68,6 @@ export function SearchBasicSettingsDialog(props: {
                 {t("model_page.action.test")}
               </AppButton>
             </div>
-          }
-        />
-        <SettingCardRow
-          variant="group"
-          action_width="content"
-          title={t("model_page.fields.docs.title")}
-          description={props.model.docs_url}
-          action={
-            <AppButton variant="outline" size="sm" onClick={() => open_link(props.model.docs_url)}>
-              <ExternalLink data-icon="inline-start" />
-              {t("app.action.open")}
-            </AppButton>
           }
         />
       </SettingsList>

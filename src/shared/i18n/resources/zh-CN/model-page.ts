@@ -24,6 +24,7 @@ export const zh_cn_model_page = {
   action: {
     open_download_page: "打开下载页",
     settings: "设置",
+    docs: "文档",
     reset: "重置",
     delete: "删除",
     delete_model: "删除模型",
@@ -71,7 +72,6 @@ export const zh_cn_model_page = {
     test_failed: "模型测试失败 …",
   },
   fields: {
-    docs: { title: "官方文档" },
     protocol: { title: "接口协议", description: "此供应商使用的请求协议" },
     models: {
       title: "模型列表",

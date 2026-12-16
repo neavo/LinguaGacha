@@ -33,6 +33,7 @@ export const vi_vn_model_page = {
   action: {
     open_download_page: "Mở trang tải xuống",
     settings: "Cài đặt",
+    docs: "Tài liệu",
     reset: "Đặt lại",
     delete: "Xóa",
     delete_model: "Xóa mô hình",
@@ -81,7 +82,6 @@ export const vi_vn_model_page = {
     test_failed: "Kiểm tra mô hình thất bại. Hãy thử lại sau …",
   },
   fields: {
-    docs: { title: "Tài liệu chính thức" },
     protocol: {
       title: "Giao thức API",
       description: "Giao thức gửi yêu cầu mà nhà cung cấp này dùng",

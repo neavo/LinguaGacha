@@ -32,6 +32,7 @@ export const ko_kr_model_page = {
   action: {
     open_download_page: "다운로드 페이지 열기",
     settings: "설정",
+    docs: "문서",
     reset: "초기화",
     delete: "삭제",
     delete_model: "모델 삭제",
@@ -80,7 +81,6 @@ export const ko_kr_model_page = {
     test_failed: "모델 테스트에 실패했습니다. 잠시 후 다시 시도해 주세요 …",
   },
   fields: {
-    docs: { title: "공식 문서" },
     protocol: { title: "API 프로토콜", description: "이 공급자가 사용하는 요청 프로토콜" },
     models: {
       title: "모델 목록",

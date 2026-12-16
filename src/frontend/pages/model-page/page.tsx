@@ -345,6 +345,7 @@ export function ModelPage(): JSX.Element {
                           on_open_settings={() =>
                             model_page_state.open_provider_dialog(provider.id)
                           }
+                          on_open_docs={open_link}
                           on_copy={() => {
                             void model_page_state.request_copy_provider(provider.id);
                           }}
@@ -378,7 +379,9 @@ export function ModelPage(): JSX.Element {
                     menu={
                       <SearchItemMenu
                         readonly={model_page_state.readonly}
-                        on_open={() => model_page_state.open_search_dialog(entry.id)}
+                        on_open_settings={() => model_page_state.open_search_dialog(entry.id)}
+                        docs_url={entry.docs_url}
+                        on_open_docs={open_link}
                         on_reset={() => model_page_state.request_reset_search(entry.id)}
                       />
                     }
