@@ -38,6 +38,7 @@ async function start_workspace_runtime(): Promise<void> {
     start.agentRuntimeDirectory,
     start.nodeRoot,
     start.moduleRoots,
+    start.skillDirectories,
   );
   bind_uv(start.uv);
   bind_npm({ agentNpmCliDirectory: start.agentNpmCliDirectory, nodeRoot: start.nodeRoot });
@@ -52,6 +53,7 @@ async function start_workspace_runtime(): Promise<void> {
   });
   Object.defineProperty(globalThis, "ws", {
     value: create_agent_workspace_runtime_api({
+      skillDirectories: start.skillDirectories,
       userSkillDirectory: start.userSkillDirectory,
       modelsDirectory: start.modelsDirectory,
       acquireResource: async (resource) => {

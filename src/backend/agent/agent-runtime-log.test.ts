@@ -29,19 +29,38 @@ describe("AgentRuntimeLog", () => {
   afterEach(() => vi.useRealTimers());
 
   it("工具输出规范化脱敏图片字节并保留独有 details；日志按等级路由控制台、去重刷新并隔离 run_id", () => {
-    const img = normalize_agent_tool_log_output({
-      content: [
-        { type: "text", text: '{"path":"a.webp"}' },
-        { type: "image", mimeType: "image/webp", data: "secret-bytes" },
-      ],
-      details: { path: "a.webp" },
-    });
+    const img = normalize_agent_tool_log_output(
+      {
+        toolName: "fixture_tool",
+        content: [
+          { type: "text", text: '{"path":"a.webp"}' },
+          { type: "image", mimeType: "image/webp", data: "secret-bytes" },
+        ],
+        details: { path: "a.webp" },
+      },
+      "success",
+    );
     expect(JSON.stringify(img)).not.toContain("secret-bytes");
     const rich = {
       content: [{ type: "text" as const, text: "正文" }],
       details: { truncated: true },
     };
-    expect(normalize_agent_tool_log_output(rich)).toEqual({ kind: "content", ...rich });
+    expect(
+      normalize_agent_tool_log_output({ toolName: "fixture_tool", ...rich }, "success"),
+    ).toEqual({ kind: "content", ...rich });
+
+    // 成功时只存技能元数据和 UTF-8 字节数，失败时保留诊断正文。
+    const metadata = { name: "demo", path: "SKILL.md", source: "builtin" };
+    const details = { ...metadata, content: "正文" };
+    const skill = { toolName: "read_skill", details, content: agent_tool_result(details).output };
+    expect(normalize_agent_tool_log_output(skill, "success")).toEqual({
+      kind: "json",
+      value: { ...metadata, bytes: Buffer.byteLength(details.content) },
+    });
+    expect(normalize_agent_tool_log_output(skill, "error")).toEqual({
+      kind: "json",
+      value: details,
+    });
 
     const append = vi.fn<(p: LogAppendPayload) => void>();
     const log = new AgentRuntimeLog({ append }, "chat-test");

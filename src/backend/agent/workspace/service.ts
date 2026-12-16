@@ -15,6 +15,7 @@ import * as AppErrors from "../../../shared/error";
 import type { ImageTextHost } from "../../../shared/image-text";
 import type { PDFHost } from "../../../shared/pdf";
 import type { ProjectDataSectionRevisions } from "../../../shared/project-event";
+import type { KnowledgeFile } from "../../../shared/project-knowledge";
 import { random_id } from "../../../shared/utils/identifier";
 import type { AppPathService } from "../../app/app-path-service";
 import type { CacheReadPort } from "../../cache/cache-types";
@@ -25,6 +26,7 @@ import {
   derive_agent_workspace_apply_status,
   has_agent_workspace_applied_changes,
   workspace_quality_kinds,
+  resolve_agent_workspace_knowledge,
   resolve_agent_workspace_writes,
   type AgentWorkspaceAppliedSummary,
   type AgentWorkspaceCurrentFacts,
@@ -239,12 +241,18 @@ export class AgentWorkspaceService {
         await this.directories.touch(id);
       },
     );
-    await Promise.all([this.snapshots.clear_snapshot(), this.snapshots.clear_sources()]);
+    // 仅清理数据快照，原稿目录由 ensure_sources 按磁盘清单核对复用或增量重建。
+    await this.snapshots.clear_snapshot();
     await Promise.all([
       this.native_fs.make_dir_async(path.join(this.root_path, AGENT_WORKSPACE_WORK_ROOT)),
+      this.native_fs.make_dir_async(path.join(this.root_path, "uploads")),
       this.native_fs.write_file(
         path.join(this.root_path, "package.json"),
-        JSON.stringify({ private: true, type: "module" }),
+        JSON.stringify({
+          private: true,
+          type: "module",
+          imports: { "#work/*": `./${AGENT_WORKSPACE_WORK_ROOT}/*` },
+        }),
       ),
     ]);
     await this.directories.touch(id);
@@ -424,7 +432,7 @@ export class AgentWorkspaceService {
           "agent_workspace_apply_prepare_failed",
         );
       }
-      // 文件变更单独成批且整批成败，避免资产删除与内容写回交叉或打乱文件归属。
+      // 有文件记录（含坏行）就整批处理，仅工程知识不依赖资产归属，可以随文件提交。
       if (
         Object.values(parsed.files).some((rows) => rows.length > 0) ||
         parsed.rejected.some((row) => row.scope === "files")
@@ -577,6 +585,7 @@ export class AgentWorkspaceService {
     approve?: (summary: AgentPendingWriteSummary) => Promise<void>,
   ): Promise<JsonRecord> {
     let preview: Awaited<ReturnType<typeof preview_file_changes>>;
+    let knowledge_update: KnowledgeFile | undefined;
     try {
       preview = await preview_file_changes({
         parsed,
@@ -589,6 +598,16 @@ export class AgentWorkspaceService {
         inspect: this.options.files.inspect_sources.bind(this.options.files),
         inspect_create: this.options.files.inspect_file_create.bind(this.options.files),
       });
+      // 文件与知识整批成败，审批前先按内容批次的规则合并同一篇知识的多行意图。
+      if (!preview.rejected.length && parsed.batch.knowledge.length) {
+        const knowledge = resolve_agent_workspace_knowledge(
+          parsed.batch.knowledge,
+          await this.options.database.read_knowledge(this.options.projectPath),
+        );
+        preview.rejected.push(...knowledge.rejected);
+        const candidate = knowledge.candidates[0];
+        if (candidate) knowledge_update = { fp: candidate.fp, text: candidate.text };
+      }
     } catch (error) {
       await this.snapshots.clear_snapshot();
       throw workspace_error_with_action(
@@ -624,6 +643,7 @@ export class AgentWorkspaceService {
           sourcePaths: [...parsed.files.creates, ...parsed.files.replaces]
             .filter((row) => path.isAbsolute(row.source_path))
             .map((row) => row.source_path),
+          ...(knowledge_update === undefined ? {} : { knowledgeUpdate: knowledge_update }),
           creates: preview.files.creates,
           replaces: preview.files.replaces,
           updates: preview.files.updates,
@@ -649,7 +669,10 @@ export class AgentWorkspaceService {
         return this.finish_apply({}, rejected, undefined, result.directory_changes);
       }
       return this.finish_apply(
-        { files: result.files },
+        {
+          files: result.files,
+          ...(result.knowledgeUpdated ? { knowledge: { updated: 1 } } : {}),
+        },
         [],
         result.sectionRevisions,
         result.directory_changes,

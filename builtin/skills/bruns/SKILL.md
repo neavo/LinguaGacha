@@ -51,12 +51,12 @@ description: 翻译、审校、分析、修改 Bruns 引擎游戏前必须加载
 
 全部容器读写、字节级 S-表达式扫描替换、零依赖编码、安全码位规划与 4bpp BMP 校验一律使用 [scripts/bruns.mjs](scripts/bruns.mjs)（零外部依赖），禁止手写第二套 `EENZ` 异或、正则脚本替换或槽位枚举逻辑。
 
-从 `read_skill` 返回的 `base_url` 复制模块到工作目录，封包时随写回脚本一并拷入 `.generic` 包确保离线可恢复：
+通过 `ws.skillPath` 复制模块到工作目录，封包时随写回脚本一并拷入 `.generic` 包确保离线可恢复：
 
 ```js
 import { copyFile, mkdir } from "node:fs/promises";
 await mkdir("work/pkg", { recursive: true });
-await copyFile(new URL("scripts/bruns.mjs", base_url), "work/pkg/bruns.mjs");
+await copyFile(ws.skillPath("bruns", "scripts/bruns.mjs"), "work/pkg/bruns.mjs");
 ```
 
 `bruns.mjs` 导出接口分工如下：

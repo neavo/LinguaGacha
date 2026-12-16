@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { createRequire } from "node:module";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { read_json_record, read_json_string } from "../../../domain/json";
@@ -33,9 +34,32 @@ describe("AgentWorkspaceService", () => {
       { source_path: abs },
       { source_path: "work/gen.txt" },
     ]);
-    await f.service.apply_workspace();
+    // 错误指纹阻止整批审批，修复后文件与知识一并提交。
+    const text = "本地资料";
+    write_rows(f.workspace_root, AGENT_WORKSPACE_CHANGES.knowledge.updates.path, [
+      { fp: "wrong", text },
+    ]);
+    const before_fix = vi.fn();
+    expect(await f.service.apply_workspace(before_fix)).toMatchObject({
+      status: "rejected",
+      rejected: [{ scope: "knowledge", op: "update", reason: "invalid_change" }],
+      cleared: false,
+    });
+    expect(before_fix).not.toHaveBeenCalled();
+
+    const fp = read_json_string(
+      read_json_record(
+        read_json(path.join(f.active_path(), AGENT_WORKSPACE_PATHS.projectMeta))["knowledge"],
+      )["fp"],
+    );
+    write_rows(f.workspace_root, AGENT_WORKSPACE_CHANGES.knowledge.updates.path, [{ fp, text }]);
+    expect(await f.service.apply_workspace()).toMatchObject({
+      status: "applied",
+      applied: { knowledge: { updated: 1 } },
+      cleared: true,
+    });
     expect(f.apply_file_changes).toHaveBeenCalledWith(
-      expect.objectContaining({ sourcePaths: [abs] }),
+      expect.objectContaining({ sourcePaths: [abs], knowledgeUpdate: { fp, text } }),
     );
 
     // 审批合计文件数，提交后清空 changes 并返回含 files 的 revisions。
@@ -179,6 +203,8 @@ describe("AgentWorkspaceService", () => {
     await run_ws(f);
     const work_file = path.join(f.workspace_root, AGENT_WORKSPACE_WORK_ROOT, "state.json");
     fs.writeFileSync(work_file, "keep");
+    const entry = path.join(f.workspace_root, AGENT_WORKSPACE_RUN_ROOT, "script.mjs");
+    expect(createRequire(entry).resolve("#work/state.json")).toBe(work_file);
     fs.rmSync(path.join(f.workspace_root, "changes/prompts"), { recursive: true });
     const search = vi.fn(async () => ({
       status: 200,

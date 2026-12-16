@@ -77,6 +77,7 @@ export type AgentWorkspaceRuntimeParentMessage =
       agentRuntimeDirectory: string; // 当前应用规范化的 Agent 运行目录
       agentNpmCliDirectory: string; // 随包 npm 实现
       moduleRoots: readonly string[]; // 带尾斜线的原目录 file: URL，含逻辑入口与真实位置
+      skillDirectories: Readonly<Record<string, string>>; // 当前生效技能名到包根目录绝对路径的映射
       uv: UvConfiguration;
       modelsDirectory: string;
     }

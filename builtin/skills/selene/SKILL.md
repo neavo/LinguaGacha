@@ -49,14 +49,14 @@ description: 翻译、审校、分析、修改 Selene 引擎游戏前必须加�
 - [scripts/kcap.mjs](scripts/kcap.mjs)：所有 Selene 作品必用。
 - [scripts/sff.mjs](scripts/sff.mjs)：仅含 `.SFF` 位图字库的作品按需使用；无 `.SFF` 作品无需导入或拷入包内。
 
-从 `read_skill` 返回的 `base_url` 复制所需模块到工作目录，封包时随写回脚本一并拷入 `.generic` 包：
+通过 `ws.skillPath` 复制所需模块到工作目录，封包时随写回脚本一并拷入 `.generic` 包：
 
 ```js
 import { copyFile, mkdir } from "node:fs/promises";
 await mkdir("work/pkg", { recursive: true });
-await copyFile(new URL("scripts/kcap.mjs", base_url), "work/pkg/kcap.mjs");
+await copyFile(ws.skillPath("selene", "scripts/kcap.mjs"), "work/pkg/kcap.mjs");
 // 仅当目标游戏使用 .SFF 位图字库时一并复制：
-await copyFile(new URL("scripts/sff.mjs", base_url), "work/pkg/sff.mjs");
+await copyFile(ws.skillPath("selene", "scripts/sff.mjs"), "work/pkg/sff.mjs");
 ```
 
 两份原语模块的导出职责如下：

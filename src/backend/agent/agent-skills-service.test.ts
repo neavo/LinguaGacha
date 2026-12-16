@@ -1,7 +1,6 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
 import { validateToolArguments } from "@earendil-works/pi-ai";
 import { describe, expect, it, vi } from "vitest";
 
@@ -309,11 +308,8 @@ describe("技能管理", () => {
       f.service.set_enabled({ source: "builtin", name: guide, enabled: false }),
     ).rejects.toMatchObject({ code: "request.validation_failed" });
     const tool = create_agent_read_skill_tool(() => f.service.get_current());
-    const base_url = pathToFileURL(
-      path.join(f.paths.get_agent_builtin_skill_dir(), guide) + path.sep,
-    ).href;
     await expect(tool.execute({ name: guide }, ...agent_tool_call("r"))).resolves.toMatchObject({
-      details: { name: guide, base_url },
+      details: { name: guide, source: "builtin" },
     });
 
     f.publish.mockClear();

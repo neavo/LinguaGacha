@@ -222,7 +222,7 @@ export class AgentSkillsService {
         if (document) await this.refresh_current();
         return read_skill_file(root, skill, request.path);
       }
-      if (packages.some((item) => item.source === "user" && item.definition.name === document.name))
+      if (packages.some((item) => item.source === "user" && item.name === document.name))
         throw new AppError("file.already_exists");
       const setting = this.settings.read_setting();
       const preferences = normalize_agent_skill_settings(setting.agent_skills);
@@ -310,7 +310,7 @@ export class AgentSkillsService {
     const selected = find_manageable_skill(packages, skill);
     if (!selected) throw new AppError("file.not_found");
     // 来源入口可以经过目录链接，后续命令统一使用确认过的真实技能包路径。
-    const root = fs.real_path(path.dirname(selected.definition.filePath));
+    const root = fs.real_path(path.dirname(selected.filePath));
     const source_root =
       skill.source === "user"
         ? this.paths.get_agent_user_skill_dir()
@@ -361,9 +361,7 @@ export class AgentSkillsService {
     return this.write(async () => {
       const packages = await this.scan_packages();
       const names = request.names;
-      const current = packages
-        .filter((item) => item.source === "user")
-        .map((item) => item.definition.name);
+      const current = packages.filter((item) => item.source === "user").map((item) => item.name);
       if (
         !Array.isArray(names) ||
         names.length !== current.length ||
@@ -393,11 +391,11 @@ export class AgentSkillsService {
       skills: sort_agent_skill_packages(
         packages.filter((item) => item.userManageable),
         preferences,
-      ).map(({ definition, source }) => ({
-        name: definition.name,
+      ).map(({ name, source, displayDescriptions }) => ({
+        name,
         source,
-        displayDescriptions: { ...definition.displayDescriptions },
-        enabled: !preferences.disabled[source].includes(definition.name),
+        displayDescriptions: { ...displayDescriptions },
+        enabled: !preferences.disabled[source].includes(name),
       })),
     };
   }
@@ -409,7 +407,7 @@ function find_manageable_skill(
   { source, name }: AgentSkillIdentity,
 ): AgentSkillPackage | undefined {
   return packages.find(
-    (item) => item.userManageable && item.source === source && item.definition.name === name,
+    (item) => item.userManageable && item.source === source && item.name === name,
   );
 }
 

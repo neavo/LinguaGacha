@@ -97,17 +97,24 @@ describe("ProjectWriteStore", () => {
       updates: [],
       deletes: [],
     };
+    const batch = {
+      ...req,
+      knowledgeUpdate: { fp: project_knowledge_fingerprint("preserve"), text: "note" },
+    };
+    await expect(
+      store.apply_file_changes({ ...req, knowledgeUpdate: { fp: "stale", text: "note" } }),
+    ).rejects.toMatchObject({ code: "data.revision_conflict" });
     vi.spyOn(ProjectDatabaseAccess.prototype, "add_asset").mockImplementationOnce(() => {
       throw new Error("asset failed");
     });
-    await expect(store.apply_file_changes(req)).rejects.toThrow("asset failed");
+    await expect(store.apply_file_changes(batch)).rejects.toThrow("asset failed");
     expect(await database.read_knowledge(project_path)).toBe("preserve");
     expect((await database.get_all_meta(project_path))["project_runtime_revision.knowledge"]).toBe(
       1,
     );
 
-    await store.apply_file_changes(req);
-    expect(await database.read_knowledge(project_path)).toBe("preserve\n- E:/game\n");
+    expect((await store.apply_file_changes(batch)).knowledgeUpdated).toBe(true);
+    expect(await database.read_knowledge(project_path)).toBe("note\n- E:/game\n");
     expect((await database.get_all_meta(project_path))["project_runtime_revision.knowledge"]).toBe(
       2,
     );
@@ -196,7 +203,7 @@ describe("ProjectWriteStore", () => {
     expect(await database.get_asset_count(project_path)).toBe(2);
     expect(published).toEqual([]);
 
-    // 同批删除旧 game 并新增 game/readme.txt 且改名 book.txt
+    // 同批删除旧 game 并新增 game/readme.txt、改名 book.txt
     const moved = await store.apply_file_changes({
       projectPath: project_path,
       source: "project_file_changes",

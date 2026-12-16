@@ -15,6 +15,8 @@ const implementation: ActualApi = uv;
 const directory: string = uv.directory;
 await uv.run(["add", "Pillow"]);
 await uv.run(["run", "python", "work/process.py"]);
+await uv.python("print(1)");
+const captured: { stdout: string; stderr: string } = await uv.python(["work/a.py"], { capture: true });
 // @ts-expect-error 参数必须是数组。
 uv.run("add Pillow");
 // @ts-expect-error run 不返回捕获的输出。

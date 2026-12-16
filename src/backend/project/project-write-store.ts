@@ -1,3 +1,4 @@
+import type { KnowledgeFile } from "../../shared/project-knowledge";
 import {
   project_knowledge_fingerprint,
   project_knowledge_text_too_large,
@@ -290,13 +291,14 @@ export class ProjectWriteStore {
     });
   }
 
-  /** 资产结构、条目归属、计数与修订同事务提交，缓存据此同步完整快照。 */
+  /** 资产结构、条目归属、工程知识、计数与修订同事务提交，缓存据此同步完整快照。 */
   public async apply_file_changes(request: {
     projectPath: string;
     source: string;
     expectedSectionRevisions: ProjectExpectedSectionRevisions;
     revisionSections: ProjectDataSection[];
     sourceRecord?: KnowledgeSourceRecord;
+    knowledgeUpdate?: KnowledgeFile; // 文件批次同事务附带的免审批工程知识更新。
     creates: readonly (Extract<ProjectAssetWrite, { kind: "add" }> & { items: JsonRecord[] })[];
     replacements?: readonly (Extract<ProjectAssetWrite, { kind: "update" }> & {
       items: JsonRecord[];
@@ -307,8 +309,10 @@ export class ProjectWriteStore {
     write: ProjectWriteResult;
     sectionRevisions: ProjectDataSectionRevisions;
     itemIdsByFile: ReadonlyMap<string, readonly number[]>;
+    knowledgeUpdated: boolean; // 显式附带的工程知识内容是否实际发生变化。
   }> {
     let sectionRevisions: ProjectDataSectionRevisions = {};
+    let knowledgeUpdated = false;
     const itemIdsByFile = new Map<string, number[]>(); // 与各文件输入条目同序，只在事务成功后返回。
     const project = request.projectPath;
     const imports = [...request.creates, ...(request.replacements ?? [])];
@@ -340,15 +344,28 @@ export class ProjectWriteStore {
           const renamed = layout.filter((file) => file.path !== file.previous_path);
           const sections: ProjectDataSection[] = ["files"];
           if (removed_paths.length || renamed.length || imports.length) sections.push("items");
-          const source_writes = this.build_source_record_writes(
+          // 先应用显式正文，再补记缺失的来源路径，两者只推进一次知识修订。
+          const { sourceRecord, knowledgeUpdate } = request;
+          const stored =
+            knowledgeUpdate || sourceRecord?.paths.length
+              ? context.database.read_knowledge(project)
+              : null;
+          if (knowledgeUpdate)
+            this.check_knowledge_update(stored, knowledgeUpdate.fp, knowledgeUpdate.text);
+          const next = knowledgeUpdate?.text ?? stored;
+          const recorded = sourceRecord?.paths.length
+            ? record_source_paths(next, sourceRecord)
+            : null;
+          const knowledge = recorded ?? next;
+          const knowledge_writes = this.build_knowledge_writes(
             project,
-            context.database,
-            request.sourceRecord,
+            knowledge === stored ? null : knowledge,
           );
-          if (source_writes.length) sections.push("knowledge");
+          knowledgeUpdated = next !== stored && knowledge_writes.length > 0;
+          if (knowledge_writes.length) sections.push("knowledge");
           this.stage_section_revisions({ ...context, sections });
           const writes: ProjectDatabaseWrite[] = [
-            ...source_writes,
+            ...knowledge_writes,
             ...request.deletes.map(
               (target): ProjectDatabaseWrite =>
                 (db) =>
@@ -389,7 +406,7 @@ export class ProjectWriteStore {
         },
       },
     );
-    return { write, sectionRevisions, itemIdsByFile };
+    return { write, sectionRevisions, itemIdsByFile, knowledgeUpdated };
   }
 
   /**
@@ -599,12 +616,7 @@ export class ProjectWriteStore {
       updatedSections: [],
       prepare: (context) => {
         const stored = context.database.read_knowledge(projectPath);
-        if (fp !== project_knowledge_fingerprint(stored))
-          throw new AppErrors.AppError("data.revision_conflict");
-        if (text !== null && project_knowledge_text_too_large(text))
-          throw new AppErrors.AppError("request.validation_failed", {
-            public_details: { reason: "knowledge_document_too_large" },
-          });
+        this.check_knowledge_update(stored, fp, text);
         if (text === stored) return { writes: [], updatedSections: [] };
         const sections: ProjectDataSection[] = ["knowledge"];
         this.stage_section_revisions({ ...context, sections });
@@ -621,17 +633,16 @@ export class ProjectWriteStore {
     return text === null ? [] : [(db) => db.set_knowledge(project, text)];
   }
 
-  /** 来源路径与资产共用事务基线，资产失败时一起回滚。 */
-  private build_source_record_writes(
-    project: string,
-    db: ProjectDatabaseAccess,
-    record: KnowledgeSourceRecord | undefined,
-  ): ProjectDatabaseWrite[] {
-    if (!record) return [];
-    return this.build_knowledge_writes(
-      project,
-      record_source_paths(db.read_knowledge(project), record),
-    );
+  /** 审批和来源准备期间正文可能改变，文件批次与管理页都在写事务内核对指纹和容量。 */
+  private check_knowledge_update(stored: string | null, fp: string, text: string | null): void {
+    if (fp !== project_knowledge_fingerprint(stored))
+      throw new AppErrors.AppError("data.revision_conflict", {
+        public_details: { section: "knowledge" },
+      });
+    if (text !== null && project_knowledge_text_too_large(text))
+      throw new AppErrors.AppError("request.validation_failed", {
+        public_details: { reason: "knowledge_document_too_large" },
+      });
   }
 
   /** 在单事务内按当前对象重算 Agent 意图，并只发布实际提交的 section。 */

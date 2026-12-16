@@ -7,7 +7,6 @@ import { preview_file_changes } from "./file-changes";
 
 it.each([
   ["mixed", ["invalid_change", "invalid_change"]],
-  ["knowledge", ["invalid_change"]],
   ["duplicate", ["merge_conflict", "merge_conflict"]],
   ["duplicate-path", ["merge_conflict", "merge_conflict"]],
   ["source", ["source_failed"]],
@@ -17,7 +16,7 @@ it.each([
   const create = { source_path: "work/input.txt", line: 1 };
   const parsed: ParsedAgentWorkspaceChanges = {
     batch: agent_batch({
-      knowledge: kind === "knowledge" ? [{ line: 1, fp: "test", text: "note" }] : [],
+      knowledge: [{ line: 1, fp: "test", text: "note" }],
       quality_rules: kind === "mixed" ? [{ line: 2, fp: "test", update: { glossary: false } }] : [],
       items: kind === "mixed" ? [{ item_id: 1, fp: "test", line: 1, update: { dst: "译文" } }] : [],
     }),

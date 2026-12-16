@@ -405,10 +405,9 @@ it.each(["user", "builtin"])(
     }
   `,
     );
-    const entry_url = pathToFileURL(path.join(source, "scripts/entry.mjs")).href;
     const result = await run(
       `
-    const {inspect} = await import(${JSON.stringify(entry_url)});
+    import { inspect } from '@lg-skill/${kind}/scripts/entry.mjs';
     const result = await inspect();
     console.log(JSON.stringify(result));
   `,
@@ -898,11 +897,12 @@ it("真实 uv 安装本地 wheel，搬移后恢复并取消后代", async () => 
     import { uv } from '@lg/uv';
     await uv.run(['add', ${JSON.stringify(wheel_path)}, '--default-index', 'https://pypi.org/simple']);
     await uv.run(['run', '--offline', 'python', '-c', "from pathlib import Path; import lg_python_fixture; Path('work/python-result.txt').write_text(lg_python_fixture.value, encoding='utf-8')"]);
-    console.log('python ready');
+    const result = await uv.python("import lg_python_fixture; print(lg_python_fixture.value)", { capture: true });
+    console.log(result.stdout.trim());
   `,
     AbortSignal.timeout(30_000),
   );
-  expect(output_content(initial.stdout)).toBe("python ready\n");
+  expect(output_text(initial.stdout).trim()).toBe("搭档的 Python");
   expect(await readFile(path.join(workspace, "work/python-result.txt"), "utf8")).toBe(
     "搭档的 Python",
   );
@@ -987,6 +987,10 @@ async function run(
   await writeFile(path.join(workspace, scriptPath), script);
   return await new AgentWorkspaceRunner({
     paths: skill_paths,
+    getSkillDirectories: () => ({
+      user: path.join(skill_paths.get_agent_user_skill_dir(), "fixture"),
+      builtin: path.join(skill_paths.get_agent_builtin_skill_dir(), "fixture"),
+    }),
     execution: create_execution_runtime(directory, resolveProxy),
   }).run(
     {

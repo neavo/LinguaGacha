@@ -5,7 +5,7 @@ const LOG_LEVELS = ["debug", "info", "warning", "error", "fatal"] as const; // �
 
 export const LOG_WINDOW_ENTRY_CAPACITY = 8 * 1024; // 日志窗口摘要缓存上限，历史通过分页继续读取
 
-export const LOG_WINDOW_MESSAGE_PREVIEW_LENGTH = 1024; // 日志列表只消费预览，完整正文按需从日志文件读取
+export const LOG_WINDOW_MESSAGE_PREVIEW_LENGTH = 256; // 日志列表只消费紧凑预览，完整正文按需从日志文件读取
 
 export type LogLevel = (typeof LOG_LEVELS)[number];
 

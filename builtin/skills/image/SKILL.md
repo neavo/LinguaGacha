@@ -26,12 +26,12 @@ description: 翻译、审校、分析、修改独立图片、漫画、用户指�
 
 ## 环境与设备
 
-从 `read_skill` 返回的 `base_url` 导入同包脚本。首次执行扫描、消字、成图或查看标注前，先在独立的 `workspace_run` 中检查缺口（仅成图或查看标注时无需检查模型）：
+通过 `@lg-skill/image/scripts/image.mjs` 导入同包脚本。首次执行扫描、消字、成图或查看标注前，先在独立的 `workspace_run` 中检查缺口（仅成图或查看标注时无需检查模型）：
 
 ```js
 import { uv } from '@lg/uv';
+import * as image from '@lg-skill/image/scripts/image.mjs';
 
-const image = await import(new URL('scripts/image.mjs', base_url).href);
 const missingPip = uv.missing(image.PIP_DEPENDENCIES);
 const missingModels = image.missing_models(); // 仅成图或查看标注时省略
 console.log({ missingPip, missingModels });
@@ -64,8 +64,8 @@ console.log({ missingPip, missingModels });
 
 ```js
 import { writeFile } from 'node:fs/promises';
+import * as image from '@lg-skill/image/scripts/image.mjs';
 
-const image = await import(new URL('scripts/image.mjs', base_url).href);
 const scan = await image.scan(sources, 'work/image/scan');
 await writeFile('work/image/scan-result.json', JSON.stringify(scan), 'utf8');
 
@@ -148,8 +148,8 @@ console.log(packed);
 ```js
 import path from 'node:path';
 import { generateFiles } from '@lg/project';
+import * as image from '@lg-skill/image/scripts/image.mjs';
 
-const image = await import(new URL('scripts/image.mjs', base_url).href);
 const generated = await generateFiles();
 
 // 首轮 QA 传 mode: 'qa'；全部修复收口后改为 mode: 'deliver' 并输出到独立目录

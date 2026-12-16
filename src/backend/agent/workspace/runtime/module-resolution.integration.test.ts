@@ -9,21 +9,24 @@ let root: string;
 let application: string;
 let shared: string;
 let workspace: string;
+let skill_demo: string;
 
 beforeEach(async () => {
   root = await mkdtemp(path.join(os.tmpdir(), "lg-resolution-中文 # "));
   application = path.join(root, "application");
   shared = path.join(root, "shared");
   workspace = path.join(root, "work");
+  skill_demo = path.join(root, "skills", "demo");
   for (const directory of [application, shared, workspace]) {
     await mkdir(directory);
     await writeFile(path.join(directory, "package.json"), '{"type":"module"}');
   }
+  await mkdir(path.join(skill_demo, "scripts"), { recursive: true });
   const module_root = process.platform === "win32" ? workspace.toUpperCase() : workspace; // Windows 入口与导入方盘符大小写可不同。
   await writeFile(
     path.join(root, "loader.mjs"),
     `import { install_workspace_module_resolution } from ${JSON.stringify(new URL("./module-resolution.ts", import.meta.url).href)};
-     install_workspace_module_resolution(${JSON.stringify(application)}, ${JSON.stringify(shared)}, [${JSON.stringify(pathToFileURL(module_root + path.sep).href)}]);`,
+     install_workspace_module_resolution(${JSON.stringify(application)}, ${JSON.stringify(shared)}, [${JSON.stringify(pathToFileURL(module_root + path.sep).href)}], { demo: ${JSON.stringify(skill_demo)} });`,
   );
 });
 
@@ -99,6 +102,20 @@ it("SDK 与第三方包各自选择安装根，缺失包不回退到用户或祖
     for (const name of ['@lg/user-only', 'application-only', 'ancestor-only', '@lg/ancestor-only']) {
       await assert.rejects(import(name), { code: 'ERR_MODULE_NOT_FOUND' });
       assert.throws(() => require(name), { code: 'MODULE_NOT_FOUND' });
+    }
+  `);
+});
+
+it("@lg-skill/* 按生效映射解析包内模块并拒绝未知技能与越界路径", async () => {
+  await writeFile(path.join(skill_demo, "scripts", "helper.mjs"), "export const value = 'esm-ok';");
+  await writeFile(path.join(skill_demo, "scripts", "helper.cjs"), "module.exports = 'cjs-ok';");
+  await run(`
+    import { value } from '@lg-skill/demo/scripts/helper.mjs';
+    assert.equal(value, 'esm-ok');
+    assert.equal(require('@lg-skill/demo/scripts/helper.cjs'), 'cjs-ok');
+    for (const bad of ['@lg-skill/demo', '@lg-skill/missing/a.mjs', '@lg-skill/demo/../escape.mjs', '@lg-skill/demo/.']) {
+      await assert.rejects(import(bad), { code: 'ERR_MODULE_NOT_FOUND' });
+      assert.throws(() => require(bad), { code: 'MODULE_NOT_FOUND' });
     }
   `);
 });
