@@ -34,6 +34,7 @@ export const pt_br_model_page = {
   action: {
     open_download_page: "Abrir página de download",
     settings: "Configurações",
+    docs: "Documentação",
     reset: "Redefinir",
     delete: "Excluir",
     delete_model: "Excluir modelo",
@@ -82,7 +83,6 @@ export const pt_br_model_page = {
     test_failed: "Falha ao testar o modelo. Tente novamente mais tarde …",
   },
   fields: {
-    docs: { title: "Documentação oficial" },
     protocol: {
       title: "Protocolo da API",
       description: "Protocolo de requisição usado por este provedor",

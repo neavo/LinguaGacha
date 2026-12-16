@@ -32,6 +32,7 @@ export const de_de_model_page = {
   action: {
     open_download_page: "Downloadseite öffnen",
     settings: "Einstellungen",
+    docs: "Dokumentation",
     reset: "Zurücksetzen",
     delete: "Löschen",
     delete_model: "Modell löschen",
@@ -82,7 +83,6 @@ export const de_de_model_page = {
     test_failed: "Modelltest fehlgeschlagen. Bitte später erneut versuchen …",
   },
   fields: {
-    docs: { title: "Offizielle Dokumentation" },
     protocol: {
       title: "API-Protokoll",
       description: "Anfrageprotokoll für diesen Anbieter",

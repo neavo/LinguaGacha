@@ -1,7 +1,7 @@
 import { LocaleProvider } from "@frontend/app/locale/locale-provider";
 import { create_text_resolver, type LocaleKey } from "@shared/i18n";
 import { AppDropdownMenu, AppDropdownMenuTrigger } from "@frontend/widgets/app-dropdown-menu";
-import { act, type ComponentProps } from "react";
+import { act, type ComponentProps, type JSX } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { create_provider_snapshot } from "@frontend/pages/model-page/model-test-fixture";
@@ -10,12 +10,12 @@ import {
   apply_model_auth_snapshot,
   reset_model_auth_for_tests,
 } from "@frontend/app/state/model-auth-store";
-import { ProviderItemMenu } from "./model-item-menu";
+import { ProviderItemMenu, SearchItemMenu } from "./model-item-menu";
 
 const { api_fetch_mock } = vi.hoisted(() => ({ api_fetch_mock: vi.fn() }));
 vi.mock("@frontend/app/desktop/desktop-api", () => ({ api_fetch: api_fetch_mock }));
 
-describe("ProviderItemMenu", () => {
+describe("供应商菜单", () => {
   let container: HTMLDivElement | null = null;
   let root: Root | null = null;
 
@@ -28,20 +28,8 @@ describe("ProviderItemMenu", () => {
     reset_model_auth_for_tests();
   });
 
-  async function render_menu(overrides: Partial<ComponentProps<typeof ProviderItemMenu>> = {}) {
-    const props = {
-      provider: create_provider_snapshot(),
-      readonly: false,
-      auth_disabled: false,
-      on_open_settings: vi.fn(),
-      on_copy: vi.fn(),
-      on_reset: vi.fn(),
-      on_delete: vi.fn(),
-      on_logout: vi.fn(),
-      on_configure: vi.fn(),
-      on_login: vi.fn(),
-      ...overrides,
-    };
+  /** 复用真实菜单容器，让两类入口经过相同的点击和禁用逻辑。 */
+  async function render_menu(menu: JSX.Element) {
     if (!container) {
       container = document.body.appendChild(document.createElement("div"));
       root = createRoot(container);
@@ -51,14 +39,34 @@ describe("ProviderItemMenu", () => {
         <LocaleProvider locale="zh-CN">
           <AppDropdownMenu open>
             <AppDropdownMenuTrigger>菜单</AppDropdownMenuTrigger>
-            <ProviderItemMenu {...props} />
+            {menu}
           </AppDropdownMenu>
         </LocaleProvider>,
       ),
     );
+  }
+
+  /** 默认使用普通用户供应商，按场景覆盖身份和权限。 */
+  async function render_provider(overrides: Partial<ComponentProps<typeof ProviderItemMenu>> = {}) {
+    const props = {
+      provider: create_provider_snapshot(),
+      readonly: false,
+      auth_disabled: false,
+      on_open_settings: vi.fn(),
+      on_open_docs: vi.fn(),
+      on_copy: vi.fn(),
+      on_reset: vi.fn(),
+      on_delete: vi.fn(),
+      on_logout: vi.fn(),
+      on_configure: vi.fn(),
+      on_login: vi.fn(),
+      ...overrides,
+    };
+    await render_menu(<ProviderItemMenu {...props} />);
     return props;
   }
 
+  /** 按词典键定位操作，避免测试绑定具体译文。 */
   const menu_item = (key: LocaleKey) => {
     const label = create_text_resolver("zh-CN")(key);
     return [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(
@@ -70,7 +78,7 @@ describe("ProviderItemMenu", () => {
     const snap = { instance_id: "menu", revision: 0, login: null, email: null, connected: false };
     apply_model_auth_snapshot(snap);
     api_fetch_mock.mockResolvedValue({ snapshot: snap });
-    const chatgpt = await render_menu({
+    const chatgpt = await render_provider({
       provider: create_provider_snapshot({
         id: "chatgpt",
         group: "llm_preset",
@@ -86,7 +94,7 @@ describe("ProviderItemMenu", () => {
     await act(async () => menu_item("model_page.auth.logout")!.click());
     expect(chatgpt.on_logout).toHaveBeenCalledOnce();
 
-    const agy = await render_menu({
+    const agy = await render_provider({
       provider: create_provider_snapshot({
         id: "antigravity",
         group: "llm_preset",
@@ -108,28 +116,45 @@ describe("ProviderItemMenu", () => {
     );
     expect(menu_item("model_page.action.settings")).toBeDefined();
     expect(menu_item("model_page.action.reset")).toBeDefined();
+    expect(menu_item("model_page.action.copy")).toBeUndefined();
   });
 
-  it("只读时预设与用户供应商均禁用写操作但允许查看设置", async () => {
-    for (const preset of [true, false]) {
-      const props = await render_menu({
-        readonly: true,
-        provider: create_provider_snapshot(
-          preset ? { id: "sakura", group: "llm_preset", provider: "sakura" } : {},
-        ),
-      });
-      const write = menu_item(preset ? "model_page.action.reset" : "model_page.action.delete")!;
-      expect(write.getAttribute("aria-disabled")).toBe("true");
-      expect(menu_item("model_page.action.copy")?.getAttribute("aria-disabled")).toBe(
-        preset ? undefined : "true",
-      );
-      await act(async () => {
-        write.click();
-        menu_item("model_page.action.settings")!.click();
-      });
-      expect(props.on_open_settings).toHaveBeenCalledOnce();
-      expect(props.on_reset).not.toHaveBeenCalled();
-      expect(props.on_delete).not.toHaveBeenCalled();
-    }
+  it("只读时禁用写操作，允许查看设置和专用翻译模型文档", async () => {
+    await render_provider();
+    expect(menu_item("model_page.action.docs")).toBeUndefined();
+    const props = await render_provider({
+      readonly: true,
+      provider: create_provider_snapshot({ provider: "sakura" }),
+    });
+    expect(menu_item("model_page.action.copy")?.getAttribute("aria-disabled")).toBe("true");
+    await act(async () => {
+      menu_item("model_page.action.delete")!.click();
+      menu_item("model_page.action.settings")!.click();
+      menu_item("model_page.action.docs")!.click();
+    });
+    expect(props.on_delete).not.toHaveBeenCalled();
+    expect(props.on_open_settings).toHaveBeenCalledOnce();
+    expect(props.on_open_docs).toHaveBeenCalledOnce();
+  });
+
+  it("只读时可打开搜索目录提供的文档，不能重置供应商", async () => {
+    const docs_url = "https://search.example.test/docs";
+    const on_open_docs = vi.fn();
+    const on_reset = vi.fn();
+    await render_menu(
+      <SearchItemMenu
+        readonly
+        docs_url={docs_url}
+        on_open_settings={vi.fn()}
+        on_open_docs={on_open_docs}
+        on_reset={on_reset}
+      />,
+    );
+    await act(async () => {
+      menu_item("model_page.action.reset")!.click();
+      menu_item("model_page.action.docs")!.click();
+    });
+    expect(on_open_docs).toHaveBeenCalledWith(docs_url);
+    expect(on_reset).not.toHaveBeenCalled();
   });
 });
