@@ -1,4 +1,3 @@
-import { AGENT_DOCUMENT_MAX_BYTES } from "../../../shared/agent";
 import {
   AGENT_WORKSPACE_PATHS,
   AGENT_WORKSPACE_QUALITY_ENTRY_PATHS,
@@ -44,46 +43,36 @@ const workspace_notes: readonly Readonly<{ title: string; lines: readonly string
   {
     title: "工程知识",
     lines: [
-      "- `fp` 从 `project_meta.json` 的 `knowledge` 复制。",
-      `- \`text\` 是整篇最终正文，UTF-8 编码不超过 ${AGENT_DOCUMENT_MAX_BYTES / 1024 / 1024} MiB。`,
-    ],
-  },
-  {
-    title: "工程元数据",
-    lines: [
-      "- `files` 列出全部资产，原稿位于 `sources/<file_path>`。",
-      `- \`knowledge\` 是工程知识的指纹，正文位于 \`${AGENT_WORKSPACE_PATHS.knowledge}\`。`,
+      `- \`project_meta.json\` 的 \`knowledge.fp\` 是工程知识指纹，正文位于 \`${AGENT_WORKSPACE_PATHS.knowledge}\`（只读）。`,
     ],
   },
   {
     title: "工程文件",
     lines: [
-      "- 同一 `file_path` 本批只能出现在替换、更新或删除之一，同一 `source_path` 只能新增一次。",
-      '- 省略 `creates.file_path` 时，沿用 `inspectSources` 对该 `source_path` 返回的 `file_path`：整目录保留入口目录名与子层级，单文件仅留文件名，`kind: "game"` 游戏为根目录名加引擎后缀。',
-      '- 填写 `creates.file_path` 仅限单文件或 `kind: "game"` 游戏，普通文件夹不可填。',
-      "- `creates.file_path` 与 `updates.new_file_path` 均须保留原扩展名，每段为跨平台合法文件名。",
-      "- 资产路径不区分大小写且不能重名，也不能互为文件与父目录；游戏资产去掉扩展名后的输出目录同样独占。",
-      "- 宿主不自动改名。冲突时整批拒绝并在 `rejected[].conflicts` 返回冲突组，由调用方改用 `replaces`、移除冲突项、同批先删/移旧资产，或改用其他 `file_path`。",
+      "- 同一 `file_path` 本批只能出现在 `replaces`、`updates` 或 `deletes` 之一；同一 `source_path` 只能出现在 `creates` 一次。",
+      '- 省略 `creates.file_path` 时沿用 `@lg/project` 的 `inspectSources` 规则：整目录保留入口目录名与子层级，单文件仅留文件名，`kind: "game"` 游戏为根目录名加引擎后缀。',
+      "- 工程资产路径每段须为跨平台合法文件名，不区分大小写且不能重名或互为文件与父目录；游戏资产去掉扩展名后的输出目录同样独占。",
+      "- 宿主不自动改名；路径冲突时整批拒绝并在 `rejected[].conflicts` 返回冲突组，调用方应改用 `replaces`、移除冲突项、同批先删/移旧资产或改用其他 `file_path`。",
       "- 改名（`updates.new_file_path`）不能撞本批未删除资产，同批不支持交换名称或链式改名。",
       "- 新增按记录顺序追加到末尾；替换保持原 `file_path` 与排序位置不变。",
-      "- 排序时，先从保留资产中抽出指定了 `sort` 的更新项，其余保持相对顺序，再按 `sort` 从小到大插回（`-1` 放末尾，同位置按更新行序排列）。",
-      "- 删除资产会一并移除它的原稿、条目和译文。",
+      "- 排序时先从保留资产中抽出指定了 `sort` 的更新项，其余保持相对顺序，再按 `sort` 从小到大插回（`-1` 放末尾，同位置按更新行序排列）。",
+      "- 删除资产会一并移除其原稿、条目和译文。",
     ],
   },
   {
     title: "翻译条目",
     lines: [
-      "- `dst` 或 `name_dst` 实际变化时状态默认改为 `PROCESSED`，同值提交不改变状态。",
-      '- 显式 `status` 优先于默认状态，接受现有译文时可只提交 `status: "PROCESSED"`。',
+      "- `dst` 或 `name_dst` 实际变化时，状态默认改为 `PROCESSED`；同值提交不改变状态。",
+      '- 显式 `status` 优先于默认状态；仅确认现有译文时可只提交 `status: "PROCESSED"`。',
     ],
   },
   {
     title: "质量规则与翻译提示词",
     lines: [
-      "- 对规则条目，`creates` 提供全部业务字段和 `sort`，`updates` 至少修改一个业务字段或 `sort`，`deletes` 只提供 `id` 和 `fp`。",
-      "- 排序时先移除删除对象和指定了 `sort` 的更新对象，其余对象保留相对顺序。",
-      "- 再按 `sort` 从小到大插回（`-1` 放末尾），位置相同时先放更新、再放新增，各自按变更行序排列。",
-      "- 修改条目或提示词正文不会改变开关或保护模式。用 `ws.contract.changes.quality_rules.updates` 单独或同批调整状态。同一字段提交不同值会拒绝整组状态变更。",
+      "- `QualityUpdate<K>` 除 `id` 和 `fp` 外，至少提供 1 个业务字段或 `sort`（省略的字段保留当前值）。",
+      "- 质量规则不允许新增或扩大重复项；若同批新增或更新依赖删除旧重复项，且该删除被拒绝，对应记录会以 `dependency_conflict` 被拒。",
+      "- 排序时先移除删除项和指定了 `sort` 的更新项，其余保留相对顺序，再按 `sort` 从小到大插回（`-1` 放末尾；同位置先放更新、再放新增，各自按变更行序排列）。",
+      '- 修改规则条目或提示词正文不会改变开关或保护模式；调整开关须使用 `ws.writeChanges("quality_rules", "updates", ...)`（同批对同一字段提交不同值会拒绝整组状态变更）。',
     ],
   },
 ];
@@ -182,12 +171,10 @@ export function format_agent_workspace_contract_prompt(): string {
       [AGENT_WORKSPACE_ITEM_SCHEMA.properties.row_number, "NonNegativeInteger"],
       [AGENT_WORKSPACE_PROMPT_UPDATE_SCHEMA.properties.text, "PromptText"],
       [AGENT_WORKSPACE_FILE_SCHEMAS.deletes.properties.file_path, "FileTarget"],
-      [AGENT_WORKSPACE_QUALITY_SCHEMAS.glossary.entries.properties.id, "QualityRuleId"],
       [AGENT_WORKSPACE_QUALITY_SCHEMAS.glossary.entries.properties.sort, "QualityRuleSort"],
       [AGENT_WORKSPACE_QUALITY_SCHEMAS.glossary.creates.properties.sort, "ChangeSort"],
       ...rendered_records.map((entry) => [entry.schema, entry.type_name] as const),
     ]),
-    { compact: true },
   );
   // 四类质量规则变更结构一致，用泛型折叠替代逐项展开。
   const quality_types = [
@@ -220,11 +207,11 @@ export function format_agent_workspace_contract_prompt(): string {
   ];
   return [
     "<workspace_contract>",
-    "工作区脚本通过全局 `ws` 读写工程快照与变更清单（`ws.contract` 暴露相对工作区根目录 `cwd` 的路径索引）：",
+    "以下 TypeScript 声明定义工作区只读数据集与变更清单的记录结构。未带索引签名的对象仅接受已声明字段；带索引签名的对象允许符合签名类型的额外字段。",
     "",
-    "- **读取数据集**：优先使用 `await ws.readDataset(name)` 或流式 `ws.iterDataset(name)`，也可直接读 `ws.contract.datasets.<name>.path`（只读；`project_meta` 与 `prompts` 为 JSON，其余为每行一条记录的 JSONL）。",
-    "- **写入变更**：优先使用 `await ws.writeChanges(scope, operation, records)`（也可直接写 `ws.contract.changes.<name>.<operation>.path` 的 JSONL），再调用 `workspace_apply` 提交。",
-    "- **记录类型**：`WorkspaceDatasetRecords` 与 `WorkspaceChangeRecords` 定义各入口的记录结构。",
+    "- **数据集**（`WorkspaceDatasetRecords`）：优先通过 `ws.readDataset(name)` 或 `ws.iterDataset(name)` 读取；`project_meta` 与 `prompts` 为 JSON，其余为 JSONL。",
+    "- **变更清单**（`WorkspaceChangeRecords`）：优先通过 `ws.writeChanges(scope, operation, records)` 写入 JSONL，再调用 `workspace_apply` 提交。",
+    "- **原始路径**：`ws.contract.datasets.<name>.path` 与 `ws.contract.changes.<scope>.<operation>.path` 暴露相对 `cwd` 的路径（便于交给 Python 等外部程序）。",
     "",
     "```ts",
     renderer.declarations(),

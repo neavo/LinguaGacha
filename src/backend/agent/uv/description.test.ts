@@ -8,7 +8,8 @@ it("模型声明与公共 API 双向兼容，示例及错误参数可编译", ()
   check_typescript([
     `
 import type { UvApi as ActualApi } from "${source}";
-${format_uv_typescript_api()}
+${format_uv_typescript_api().replace("declare module '@lg/uv'", "declare namespace UvModule")}
+const uv = UvModule.uv;
 declare const actual: ActualApi;
 const described: UvApi = actual;
 const implementation: ActualApi = uv;

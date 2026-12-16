@@ -29,15 +29,19 @@ export const SOURCE_INSPECTION_SCHEMA = Type.Object(
     godot_packs: Type.Array(
       Type.Object(
         {
-          game_root: Type.String(),
-          game_name: Type.String(),
-          external_pcks: Type.Array(Type.String()),
+          game_root: Type.String({ description: "Godot 游戏根目录路径。" }),
+          game_name: Type.String({ description: "Godot 游戏名称。" }),
+          external_pcks: Type.Array(Type.String(), {
+            description: "发现的外部 `.pck` 包名列表；至少 2 个时须由用户确认覆盖顺序。",
+          }),
         },
         { additionalProperties: false },
       ),
+      { description: "识别到的 Godot 外部资源包信息。" },
     ),
     failures: Type.Array(
       Type.Object({ path: Type.String(), message: Type.String() }, { additionalProperties: false }),
+      { description: "读取或识别失败的来源路径与原因。" },
     ),
   },
   { additionalProperties: false },
@@ -52,6 +56,7 @@ export type ProjectFileCreate = {
   inheritance_mode?: ImportInheritanceMode; // 缺省不继承。
 };
 
+/** 以单个同格式新来源整包替换已有工程资产。 */
 export type ProjectFileReplace = {
   file_path: string;
   source_path: string;
@@ -71,8 +76,8 @@ export type AppliedFiles = {
   replaced: {
     file_path: string;
     source_path: string;
-    preserved: number;
-    inherited: number;
+    preserved: number; // 替换时按稳定身份精确保留的已完成条目数。
+    inherited: number; // 其余未命中项按原文继承填充的条目数。
     contested: number[][];
   }[];
   updated: number;

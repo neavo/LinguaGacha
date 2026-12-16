@@ -9,9 +9,9 @@ import type { AgentSkillDefinition } from "../agent-skills";
 import { define_agent_tool, AgentToolError, agent_tool_result } from "../tool-definition";
 import { is_valid_skill_subpath } from "../workspace/runtime/module-resolution";
 
-const SKILL_RESOURCE_PATH_INVALID = "skill.resource_path_invalid";
-const SKILL_UNAVAILABLE = "skill.unavailable";
-const SKILL_RESOURCE_NOT_FOUND = "skill.resource_not_found";
+const SKILL_RESOURCE_PATH_INVALID = "skill.resource_path_invalid"; // 非法相对路径错误码
+const SKILL_UNAVAILABLE = "skill.unavailable"; // 技能未加载或不存在错误码
+const SKILL_RESOURCE_NOT_FOUND = "skill.resource_not_found"; // 包内目标文件缺失错误码
 
 /** 按当前名称定位技能包，每次调用读取当前磁盘内容。 */
 export function create_agent_read_skill_tool(
@@ -21,20 +21,19 @@ export function create_agent_read_skill_tool(
     name: "read_skill",
     executionMode: "parallel",
     description: [
-      "读取指定技能的主文档或包内参考文件，支持同轮并行调用：",
-      "- `source`：当前生效包的来源（`builtin` 或 `user`），可用于确认用户技能是否已生效而非回退至内置包。",
-      "- `content`：所读文件的正文。",
-      '在 `workspace_run` 中加载技能脚本或资源时，JS 模块直接 `import ... from "@lg-skill/<技能名>/<相对路径>"`，Python 脚本或静态文件路径通过 `ws.skillPath(name, subpath)` 获取。',
-    ].join("\n\n"),
+      "读取指定技能的主文档或包内参考文件，支持同轮并行调用。",
+      "",
+      "- 返回 `{ name, path, source, content }`；其中 `source` 为 `builtin` 或 `user`，可用于确认用户技能是否已生效而非回退至内置包。",
+    ].join("\n"),
     parameters: Type.Object(
       {
         name: Type.String({
-          description: "要读取的技能名称。",
           minLength: 1,
+          description: "技能名称，对应 `<available_skills>` 中的 `<name>`。",
         }),
         path: Type.Optional(
           Type.String({
-            description: `技能包内的相对文件路径，使用 / 分隔，省略时读取 ${AGENT_SKILL_MAIN_FILE}。`,
+            description: `技能包内的相对文件路径，使用 \`/\` 分隔，省略时读取 \`${AGENT_SKILL_MAIN_FILE}\`。`,
           }),
         ),
       },

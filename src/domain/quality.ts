@@ -16,23 +16,35 @@ import {
 } from "./quality-kind";
 export * from "./quality-kind";
 
+/** 术语表条目的业务字段定义。 */
 const glossary_fields = {
-  src: Type.String({ pattern: "\\S" }), // 在条目原文中匹配的术语，至少含一个非空白字符。
-  dst: Type.String(), // 在对应译文中检查应用的术语译文。
-  info: Type.String(), // 提示词和页面使用的术语说明。
-  case_sensitive: Type.Boolean(), // 术语原文匹配是否区分大小写。
+  src: Type.String({
+    pattern: "\\S",
+    description: "在条目原文中匹配的术语（至少含一个非空白字符）。",
+  }),
+  dst: Type.String({ description: "对应译文中应应用的术语译文。" }),
+  info: Type.String({ description: "术语说明，供提示词与人工参考。" }),
+  case_sensitive: Type.Boolean({ description: "匹配原文时是否区分大小写。" }),
 };
+/** 译前与译后替换条目的共用业务字段定义。 */
 const replacement_fields = {
-  src: glossary_fields.src, // 字面量或正则源模式。
-  dst: glossary_fields.dst, // 规则命中后的替换文本。
-  regex: Type.Boolean(), // 是否使用正则匹配与替换语义。
-  case_sensitive: glossary_fields.case_sensitive, // 字面量和正则匹配的大小写策略。
+  src: Type.String({
+    pattern: "\\S",
+    description: "字面量或正则源模式（至少含一个非空白字符）。",
+  }),
+  dst: Type.String({ description: "规则命中后的替换文本。" }),
+  regex: Type.Boolean({ description: "为 `true` 时按正则表达式匹配与替换，否则按字面量替换。" }),
+  case_sensitive: Type.Boolean({ description: "匹配时是否区分大小写。" }),
 };
+/** 四类质量规则的纯业务字段 Schema，供存储、预设与工作区契约复用。 */
 export const QUALITY_RULE_BUSINESS_SCHEMAS = {
   glossary: Type.Object(glossary_fields),
   text_preserve: Type.Object({
-    src: glossary_fields.src, // 自定义文本保护的正则源模式。
-    info: glossary_fields.info, // 用户说明，不参与匹配。
+    src: Type.String({
+      pattern: "\\S",
+      description: "自定义文本保护的正则表达式源模式（至少含一个非空白字符）。",
+    }),
+    info: Type.String({ description: "规则说明，不参与匹配。" }),
   }),
   pre_replacement: Type.Object(replacement_fields),
   post_replacement: Type.Object(replacement_fields),
@@ -48,6 +60,7 @@ const TEXT_REPLACEMENT_ENTRY_SCHEMA = Type.Object({
   ...replacement_fields,
   ...optional_identity,
 });
+/** 持久化质量规则 Schema，必须携带非空 `entry_id`。 */
 const QUALITY_RULE_ENTRY_SCHEMAS = {
   glossary: Type.Object({ ...glossary_fields, ...identity }),
   text_preserve: Type.Object({
@@ -57,6 +70,7 @@ const QUALITY_RULE_ENTRY_SCHEMAS = {
   pre_replacement: Type.Object({ ...replacement_fields, ...identity }),
   post_replacement: Type.Object({ ...replacement_fields, ...identity }),
 };
+/** 外部与预设输入 Schema，允许省略 `entry_id`。 */
 const QUALITY_RULE_INPUT_SCHEMAS = {
   glossary: GLOSSARY_ENTRY_SCHEMA,
   text_preserve: TEXT_PRESERVE_ENTRY_SCHEMA,
@@ -280,6 +294,7 @@ export class QualityRule<K extends QualityRuleKind = QualityRuleKind> {
   }
 }
 
+/** 校验并收窄普通 JSON 对象，否则按调用方口径抛出 `TypeError`。 */
 function require_record(value: unknown, message: string): JsonRecord {
   if (!is_json_record(value)) {
     throw new TypeError(message);
