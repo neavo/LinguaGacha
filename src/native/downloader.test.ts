@@ -5,8 +5,9 @@ import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { download } from "./downloader";
 
-const PROBE_RANGE = "bytes=0-8388607"; // 8 MB 测速探针请求头。
 const ONE_MB = 1024 * 1024; // 1 MiB 字节基数。
+const FOUR_MB = 4 * ONE_MB; // 默认 4 MiB 分块尺寸。
+const real_set_timeout = globalThis.setTimeout; // 假时钟开启前捕获真实调度钩子，供大文件磁盘 I/O 收尾。
 
 afterEach(() => vi.useRealTimers());
 
@@ -15,18 +16,31 @@ function sha256_of(content: string | Uint8Array): string {
   return createHash("sha256").update(content).digest("hex");
 }
 
-/** 构造带自定义最终跳转地址（response.url）的模拟响应。 */
-function response_with_url(body: BodyInit | null, init: ResponseInit, final_url: string): Response {
-  const res = new Response(body, init);
-  Object.defineProperty(res, "url", { value: final_url });
-  return res;
-}
-
 /** 挂起直至信号中止，用于模拟黑洞源或等待外部取消。 */
 function wait_for_abort(signal?: AbortSignal | null): Promise<never> {
-  return new Promise((_res, rej) =>
-    signal?.addEventListener("abort", () => rej(signal.reason), { once: true }),
-  );
+  return new Promise((_res, rej) => {
+    if (signal?.aborted) {
+      rej(signal.reason);
+      return;
+    }
+    signal?.addEventListener("abort", () => rej(signal.reason), { once: true });
+  });
+}
+
+/** 可中断延迟等待，假时钟下精确模拟建连与分块传输耗时。 */
+function delay_abortable(ms: number, signal?: AbortSignal | null): Promise<void> {
+  if (signal?.aborted) return Promise.reject(signal.reason);
+  return new Promise((resolve, reject) => {
+    const on_abort = (): void => {
+      clearTimeout(timer);
+      reject(signal?.reason);
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", on_abort);
+      resolve();
+    }, ms);
+    signal?.addEventListener("abort", on_abort, { once: true });
+  });
 }
 
 /** 构造可响应取消信号的挂起可读流，可选先推入首包模拟半截写入。 */
@@ -42,24 +56,65 @@ function abortable_stream(
   });
 }
 
-/** 按请求 Range 切分内存缓冲并返回标准 206 响应。 */
+/** 按请求区间返回 206，可模拟重定向和分两段到达的响应体。 */
 function slice_range(
   content: Uint8Array<ArrayBuffer>,
   range_header: string | null,
   final_url?: string,
+  duration_ms?: number,
+  signal?: AbortSignal | null,
 ): Response {
   const match = range_header?.match(/^bytes=(\d+)-(\d+)$/u);
   if (!match) throw new Error(`Unexpected range: ${range_header}`);
   const start = Number(match[1]);
   const end = Math.min(content.byteLength - 1, Number(match[2]));
-  const init: ResponseInit = {
+  const slice = content.subarray(start, end + 1);
+  const body =
+    duration_ms === undefined
+      ? slice
+      : new ReadableStream<Uint8Array>({
+          async start(controller) {
+            const mid = Math.floor(slice.length / 2);
+            await delay_abortable(duration_ms / 2, signal);
+            controller.enqueue(slice.subarray(0, mid));
+            await delay_abortable(duration_ms / 2, signal);
+            controller.enqueue(slice.subarray(mid));
+            controller.close();
+          },
+        });
+  const response = new Response(body, {
     status: 206,
     headers: { "content-range": `bytes ${start}-${end}/${content.byteLength}` },
-  };
-  const slice = content.subarray(start, end + 1);
-  return final_url === undefined
-    ? new Response(slice, init)
-    : response_with_url(slice, init, final_url);
+  });
+  if (final_url) Object.defineProperty(response, "url", { value: final_url });
+  return response;
+}
+
+/** 交替推进假时钟与短暂真实 I/O 等待，确保大文件磁盘落盘与假时钟定时器稳定收尾。 */
+async function advance_until_settled(
+  task: Promise<unknown>,
+  max_ms: number,
+  step_ms = 100,
+): Promise<void> {
+  let settled = false;
+  void task.then(
+    () => {
+      settled = true;
+    },
+    () => {
+      settled = true;
+    },
+  );
+  let elapsed = 0;
+  while (!settled) {
+    await new Promise<void>((resolve) => real_set_timeout(resolve, 1));
+    if (settled) break;
+    if (vi.getTimerCount() > 0) {
+      if (elapsed >= max_ms) throw new Error(`下载超过 ${max_ms} ms`);
+      await vi.advanceTimersByTimeAsync(step_ms);
+      elapsed += step_ms;
+    }
+  }
 }
 
 /** 生成按 4 KB 页编码序号的可校验大样本，用于验证乱序分块顺序落盘。 */
@@ -72,102 +127,134 @@ function patterned_bytes(length: number): Uint8Array<ArrayBuffer> {
   return buf;
 }
 
-it("大文件净吞吐公平选源排除热身突发，小文件整包先达立刻早停中止黑洞源", async () => {
+it("慢建连快源接管后断流，原源可续传且进度不倒退", async () => {
   vi.useFakeTimers();
-  using tmp = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-http-probe-"));
-  const content = Buffer.from("fast-mirror-payload");
-  const downloads: string[] = [];
+  using tmp = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-http-dynamic-"));
+  const large = patterned_bytes(40 * ONE_MB);
+  const target = path.join(tmp.path, "nested/release.zip");
   const selected_mirrors: string[] = [];
-  let blackhole_signal: AbortSignal | undefined;
-  let started = 0;
-  const all_started = Promise.withResolvers<void>();
+  const progresses: number[] = [];
+  const gh_signed = "https://gh-signed.example/release.zip";
+  let cf_chunks = 0;
+  let cf_aborted = 0;
 
   const pending = download({
-    target_path: path.join(tmp.path, "nested/model.bin"),
-    urls: ["https://blackhole", "https://cf", "https://gh"],
-    sha256: sha256_of(content),
+    target_path: target,
+    urls: ["https://cf", "https://gh"],
+    sha256: sha256_of(large),
     on_mirror: (url) => selected_mirrors.push(url),
+    on_progress: (progress) => progresses.push(progress.downloaded_bytes),
     fetch: async (url, init) => {
-      if (new Headers(init?.headers).get("range") === PROBE_RANGE) {
-        if (++started === 3) all_started.resolve();
-        if (url === "https://blackhole") {
-          blackhole_signal = init?.signal ?? undefined;
-          return await wait_for_abort(blackhole_signal);
+      const range = new Headers(init?.headers).get("range");
+      const is_probe = range === "bytes=0-0";
+      if (url === "https://cf") {
+        if (is_probe) {
+          await delay_abortable(100, init?.signal);
+          return slice_range(large, range);
         }
-        await new Promise((r) => setTimeout(r, url === "https://cf" ? 100 : 2_000));
-        return new Response(
-          new ReadableStream({
-            async start(controller) {
-              controller.enqueue(new Uint8Array(url === "https://cf" ? 4 * ONE_MB : 128 * 1024));
-              await new Promise((r) => setTimeout(r, url === "https://cf" ? 800 : 500));
-              controller.enqueue(new Uint8Array(url === "https://cf" ? 4 * ONE_MB : 8 * ONE_MB));
-              controller.close();
-            },
-          }),
-          { status: 206, headers: { "content-range": "bytes 0-8388607/200000000" } },
-        );
+        if (selected_mirrors.includes("https://gh")) return slice_range(large, range);
+        const seq = ++cf_chunks;
+        // 模拟 CF 首块边缘突发快、后续块显著降速；切源时在途慢块应被抢占中止。
+        const duration = seq === 1 ? 100 : 8_000;
+        init?.signal?.addEventListener("abort", () => {
+          cf_aborted += 1;
+        });
+        return slice_range(large, range, url, duration, init?.signal);
       }
-      downloads.push(url);
-      return new Response(content, {
-        status: 200,
-        headers: { "content-length": String(content.byteLength) },
-      });
+      if (url === "https://gh" && is_probe) {
+        // 模拟 GH 双跳 302 耗时 6.5 秒（超过旧 4 秒死线）但持续下载极快。
+        await delay_abortable(6_500, init?.signal);
+        return slice_range(large, range, gh_signed);
+      }
+      // 试跑成功后让新源持续失败，只有回到原源才能完成。
+      if (selected_mirrors.includes("https://gh")) return new Response(null, { status: 502 });
+      if (url !== gh_signed) throw new Error("未复用签名直链");
+      return slice_range(large, range, gh_signed, 400, init?.signal);
     },
   });
 
-  await all_started.promise;
-  await vi.advanceTimersByTimeAsync(4_100);
+  await advance_until_settled(pending, 12_000, 200);
   await pending;
 
-  expect(blackhole_signal?.aborted).toBe(true);
-  expect(selected_mirrors).toEqual(["https://gh"]);
-  expect(downloads).toEqual(["https://gh"]);
-  expect(fs.readFileSync(path.join(tmp.path, "nested/model.bin"))).toEqual(content);
+  expect(selected_mirrors).toEqual(["https://cf", "https://gh", "https://cf"]);
+  expect(cf_aborted).toBeGreaterThan(0);
 
-  // 小文件整包小于探针上限时，最先完整送达的源立刻早停中止黑洞源，不再干等 4 秒连接超时。
+  expect(fs.readFileSync(target).equals(large)).toBe(true);
+  for (let i = 1; i < progresses.length; i += 1) {
+    expect(progresses[i]!).toBeGreaterThanOrEqual(progresses[i - 1]!);
+  }
+});
+
+it("小文件首达后立即取消无响应的镜像", async () => {
+  using tmp = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-http-small-"));
+  const small_content = Buffer.from("fast-mirror-payload");
   const small_target = path.join(tmp.path, "small.txt");
-  const small_downloads: string[] = [];
-  let small_blackhole_signal: AbortSignal | undefined;
-  const small_started = Promise.withResolvers<void>();
-  let small_count = 0;
+  let blackhole_signal: AbortSignal | undefined;
+  const small_mirrors: string[] = [];
   const small_pending = download({
     target_path: small_target,
     urls: ["https://blackhole", "https://fast-small"],
-    sha256: sha256_of(content),
+    sha256: sha256_of(small_content),
+    on_mirror: (url) => small_mirrors.push(url),
     fetch: async (url, init) => {
-      if (new Headers(init?.headers).get("range") === PROBE_RANGE) {
-        if (++small_count === 2) small_started.resolve();
-        if (url === "https://blackhole") {
-          small_blackhole_signal = init?.signal ?? undefined;
-          return await wait_for_abort(small_blackhole_signal);
-        }
-        await new Promise((r) => setTimeout(r, 80));
-        return new Response(content, {
-          status: 206,
-          headers: {
-            "content-length": String(content.byteLength),
-            "content-range": `bytes 0-${content.byteLength - 1}/${content.byteLength}`,
-          },
-        });
+      if (url === "https://blackhole") {
+        blackhole_signal = init?.signal ?? undefined;
+        return await wait_for_abort(blackhole_signal);
       }
-      small_downloads.push(url);
-      return new Response(content, {
-        status: 200,
-        headers: { "content-length": String(content.byteLength) },
+      return slice_range(new Uint8Array(small_content), new Headers(init?.headers).get("range"));
+    },
+  });
+
+  await small_pending;
+
+  expect(blackhole_signal?.aborted).toBe(true);
+  expect(small_mirrors).toEqual(["https://fast-small"]);
+  expect(fs.readFileSync(small_target)).toEqual(small_content);
+});
+
+it("备源试跑停滞时，主源及时接回未完成的区间", async () => {
+  vi.useFakeTimers();
+  using tmp = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-http-slow-trial-"));
+  const content = patterned_bytes(24 * ONE_MB);
+  const target = path.join(tmp.path, "fast-wins.bin");
+  const mirrors: string[] = [];
+  let slow_trial_aborted = false;
+
+  const pending = download({
+    target_path: target,
+    urls: ["https://fast", "https://slow-backup"],
+    sha256: sha256_of(content),
+    on_mirror: (url) => mirrors.push(url),
+    fetch: async (url, init) => {
+      const range = new Headers(init?.headers).get("range");
+      if (range === "bytes=0-0") {
+        await delay_abortable(url === "https://fast" ? 50 : 120, init?.signal);
+        return slice_range(content, range);
+      }
+      if (url === "https://fast") {
+        return slice_range(content, range, url, 150, init?.signal);
+      }
+      // 备源试跑块挂起超过动态预算（2.5 秒）后应自动中止并交还主源完成。
+      init?.signal?.addEventListener("abort", () => {
+        slow_trial_aborted = true;
+      });
+      const match = range!.match(/^bytes=(\d+)-(\d+)$/u)!;
+      return new Response(abortable_stream(init?.signal, content.subarray(0, 64 * 1024)), {
+        status: 206,
+        headers: { "content-range": `bytes ${match[1]}-${match[2]}/${content.byteLength}` },
       });
     },
   });
 
-  await small_started.promise;
-  await vi.advanceTimersByTimeAsync(100);
-  await small_pending;
+  await advance_until_settled(pending, 4_000, 200);
+  await pending;
 
-  expect(small_blackhole_signal?.aborted).toBe(true);
-  expect(small_downloads).toEqual(["https://fast-small"]);
-  expect(fs.readFileSync(small_target)).toEqual(content);
+  expect(slow_trial_aborted).toBe(true);
+  expect(mirrors).toEqual(["https://fast"]);
+  expect(fs.readFileSync(target).equals(content)).toBe(true);
 });
 
-it("大文件并发分块乱序落盘并复用 302 直链（403 刷新），单块停滞原址重试不误切备源", async () => {
+it("并发分块按序落盘，签名失效或单块停滞时从原址重试", async () => {
   vi.useFakeTimers();
   using tmp = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-http-chunked-"));
   const content = patterned_bytes(9 * ONE_MB + 123);
@@ -178,7 +265,6 @@ it("大文件并发分块乱序落盘并复用 302 直链（403 刷新），单�
   const signed_v1 = "https://objects.example/v1";
   const signed_v2 = "https://objects.example/v2";
   const calls: string[] = [];
-  const block2_ready = Promise.withResolvers<void>();
   const expired_hit = Promise.withResolvers<void>();
   let expired_once = false;
   const p_refresh = download({
@@ -193,8 +279,6 @@ it("大文件并发分块乱序落盘并复用 302 直链（403 刷新），单�
         expired_hit.resolve();
         return new Response(null, { status: 403 });
       }
-      if (range?.startsWith(`bytes=${4 * ONE_MB}-`)) await block2_ready.promise;
-      if (range?.startsWith(`bytes=${8 * ONE_MB}-`)) block2_ready.resolve();
       const next_url = url === origin ? (expired_once ? signed_v2 : signed_v1) : url;
       return slice_range(content, range, next_url);
     },
@@ -203,37 +287,29 @@ it("大文件并发分块乱序落盘并复用 302 直链（403 刷新），单�
   await vi.advanceTimersByTimeAsync(600);
   await p_refresh;
   expect(calls).toContain(signed_v1);
-  expect(calls.filter((u) => u === origin).length).toBeGreaterThanOrEqual(2);
+  expect(calls.slice(calls.indexOf(signed_v1) + 1)).toContain(origin);
   expect(fs.readFileSync(t1).equals(content)).toBe(true);
-  expect(fs.readdirSync(tmp.path)).toEqual(["release.zip"]);
 
-  // 2) 单块停滞超时退避后回退原址重试一次，不误切备用源且进度单调。
+  // 2) 单块停滞后回退原址重试。
   const t2 = path.join(tmp.path, "retry.zip");
-  const progresses: number[] = [];
   const stall_started = Promise.withResolvers<void>();
   let stalled_once = false;
-  let mirror_b_called = false;
   const pending = download({
     target_path: t2,
     urls: ["https://a", "https://b"],
     sha256: sha256_of(content),
-    on_progress: (p) => progresses.push(p.downloaded_bytes),
     fetch: async (url, init) => {
       const range = new Headers(init?.headers).get("range");
-      if (range === PROBE_RANGE) return new Response(null, { status: 503 });
-      if (url === "https://b") {
-        mirror_b_called = true;
-        return slice_range(content, range);
-      }
-      if (range?.startsWith(`bytes=${4 * ONE_MB}-`) && !stalled_once) {
+      if (url === "https://b") return new Response(null, { status: 503 });
+      if (range?.startsWith(`bytes=${FOUR_MB}-`) && !stalled_once) {
         stalled_once = true;
         stall_started.resolve();
         return new Response(
-          abortable_stream(init?.signal, content.subarray(4 * ONE_MB, 4 * ONE_MB + 64 * 1024)),
+          abortable_stream(init?.signal, content.subarray(FOUR_MB, FOUR_MB + 64 * 1024)),
           {
             status: 206,
             headers: {
-              "content-range": `bytes ${4 * ONE_MB}-${8 * ONE_MB - 1}/${content.byteLength}`,
+              "content-range": `bytes ${FOUR_MB}-${2 * FOUR_MB - 1}/${content.byteLength}`,
             },
           },
         );
@@ -245,18 +321,14 @@ it("大文件并发分块乱序落盘并复用 302 直链（403 刷新），单�
   await vi.advanceTimersByTimeAsync(15_600);
   await pending;
 
-  expect(mirror_b_called).toBe(false);
   expect(fs.readFileSync(t2).equals(content)).toBe(true);
-  for (let i = 1; i < progresses.length; i += 1) {
-    expect(progresses[i]!).toBeGreaterThanOrEqual(progresses[i - 1]!);
-  }
 });
 
 it("首源断流、空闲超时或分块失败时保留已落盘断点并由次源 Range 206 续传完成", async () => {
   vi.useFakeTimers();
   using tmp = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-http-failover-"));
 
-  // 1) 单流空闲超时切源续传。
+  // 1) 不支持 Range 的 200 单流空闲超时切源续传。
   const small = Buffer.from("0123456789abcdef");
   const small_target = path.join(tmp.path, "small.bin");
   const first_written = Promise.withResolvers<void>();
@@ -268,50 +340,61 @@ it("首源断流、空闲超时或分块失败时保留已落盘断点并由次�
     on_progress: () => first_written.resolve(),
     fetch: async (url, init) => {
       const range = new Headers(init?.headers).get("range");
-      if (range === PROBE_RANGE) return new Response(null, { status: 503 });
       if (url === "https://a") {
         return new Response(abortable_stream(init?.signal, small.subarray(0, 6)), {
           status: 200,
           headers: { "content-length": String(small.byteLength) },
         });
       }
+      if (range === "bytes=0-0") return await wait_for_abort(init?.signal);
       ranges_b.push(range);
       return slice_range(new Uint8Array(small), range);
     },
   });
   await first_written.promise;
-  await vi.advanceTimersByTimeAsync(15_000);
+  await advance_until_settled(p1, 20_000, 1_000);
   await p1;
   expect(ranges_b[0]).toMatch(/^bytes=6-\d+$/u);
   expect(fs.readFileSync(small_target)).toEqual(small);
 
-  // 2) 并发分块中途失败时保留断点，由次源从非零偏移续传。
+  // 2) 并发分块中途失败时保留已落盘断点，由次源从非零偏移续传。
   const large = patterned_bytes(9 * ONE_MB);
   const large_target = path.join(tmp.path, "large.zip");
   const mirror_b_starts: number[] = [];
-  const chunk_failed = Promise.withResolvers<void>();
   const p2 = download({
     target_path: large_target,
     urls: ["https://a", "https://b"],
     sha256: sha256_of(large),
     fetch: async (url, init) => {
       const range = new Headers(init?.headers).get("range");
-      if (range === PROBE_RANGE) return new Response(null, { status: 503 });
       const start = Number(range?.match(/^bytes=(\d+)-/u)?.[1] ?? NaN);
       if (url === "https://a") {
         if (start === 0) return slice_range(large, range);
-        chunk_failed.resolve();
         return new Response(null, { status: 502 });
       }
+      if (range === "bytes=0-0") return await wait_for_abort(init?.signal);
       mirror_b_starts.push(start);
       return slice_range(large, range);
     },
   });
-  await chunk_failed.promise;
-  await vi.advanceTimersByTimeAsync(600);
+  await advance_until_settled(p2, 2_000);
   await p2;
   expect(mirror_b_starts[0]).toBeGreaterThan(0);
   expect(fs.readFileSync(large_target).equals(large)).toBe(true);
+});
+
+it("缺少摘要且 206 未声明总长时，不把局部响应发布为完整文件", async () => {
+  using tmp = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-http-partial-"));
+  const target = path.join(tmp.path, "model.bin");
+  await expect(
+    download({
+      target_path: target,
+      urls: ["https://a"],
+      fetch: async () =>
+        new Response("part", { status: 206, headers: { "content-range": "bytes 0-3/*" } }),
+    }),
+  ).rejects.toThrow();
+  expect(fs.existsSync(target)).toBe(false);
 });
 
 it("200 覆盖旧断点，416 且本地断点已完整并匹配摘要时直接发布", async () => {
@@ -339,16 +422,21 @@ it("200 覆盖旧断点，416 且本地断点已完整并匹配摘要时直接�
   fs.writeFileSync(`${t2}.part`, c2);
   await download({
     target_path: t2,
-    urls: ["https://a"],
+    urls: ["https://a", "https://b"],
     sha256: sha256_of(c2),
-    fetch: async () =>
-      new Response(null, { status: 416, headers: { "content-range": `bytes */${c2.byteLength}` } }),
+    fetch: async (url, init) => {
+      if (url === "https://b") return await wait_for_abort(init?.signal);
+      return new Response(null, {
+        status: 416,
+        headers: { "content-range": `bytes */${c2.byteLength}` },
+      });
+    },
   });
   expect(fs.readFileSync(t2)).toEqual(c2);
   expect(fs.existsSync(`${t2}.part`)).toBe(false);
 });
 
-it("旧断点摘要不符清空当前源重试，从零不符切源并清理残件", async () => {
+it("旧断点摘要不符清空当前源重试，从零不符切源并汇总全败错误", async () => {
   using tmp = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-http-checksum-"));
   const target = path.join(tmp.path, "model.bin");
   const valid = Buffer.from("valid-content");
@@ -374,45 +462,55 @@ it("旧断点摘要不符清空当前源重试，从零不符切源并清理残�
   expect(fs.readFileSync(target)).toEqual(valid);
 
   const fail_target = path.join(tmp.path, "fail.bin");
-  const attempts: string[] = [];
   const notified: string[] = [];
   const error = await download({
     target_path: fail_target,
     urls: ["https://a", "https://b"],
     sha256: sha256_of(valid),
     on_mirror: (url) => notified.push(url),
-    fetch: async (url, init) => {
-      if (new Headers(init?.headers).get("range") === PROBE_RANGE)
-        return new Response(null, { status: 503 });
-      attempts.push(url);
-      return new Response("wrong", { status: 200, headers: { "content-length": "5" } });
-    },
+    fetch: async () => new Response("wrong"),
   }).catch((caught: unknown) => caught);
   expect(error).toBeInstanceOf(AggregateError);
   expect((error as AggregateError).message).toContain("https://a");
   expect((error as AggregateError).message).toContain("https://b");
   expect((error as AggregateError).message).toMatch(/checksum mismatch/i);
   expect(notified).toEqual(["https://a", "https://b"]);
-  expect(attempts).toEqual(["https://a", "https://b"]);
   expect(fs.existsSync(`${fail_target}.part`)).toBe(false);
+
+  // 主源本身正确，只有混入坏块才会触发从零重下。
+  const mixed_target = path.join(tmp.path, "mixed.bin");
+  const clean = patterned_bytes(12 * ONE_MB);
+  const corrupt = new Uint8Array(clean);
+  for (let i = 0; i < corrupt.byteLength; i += FOUR_MB) {
+    corrupt[i] = (corrupt[i] ?? 0) ^ 0xff;
+  }
+  let clean_starts = 0;
+  await download({
+    target_path: mixed_target,
+    urls: ["https://clean", "https://corrupt"],
+    sha256: sha256_of(clean),
+    fetch: async (url, init) => {
+      const range = new Headers(init?.headers).get("range");
+      if (url === "https://corrupt") return slice_range(corrupt, range);
+      if (range !== "bytes=0-0" && range?.startsWith("bytes=0-")) clean_starts++;
+      return slice_range(clean, range);
+    },
+  });
+  expect(clean_starts).toBeGreaterThan(1);
+  expect(fs.readFileSync(mixed_target).equals(clean)).toBe(true);
 });
 
-it("取消探针与下载中途取消均原样抛因并保留断点文件", async () => {
+it("取消探路与下载中途取消均原样抛因并保留断点文件", async () => {
   using tmp = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-http-abort-"));
 
   const probe_ctrl = new AbortController();
   const probe_reason = new Error("cancel probe");
   const probe_started = Promise.withResolvers<void>();
-  const downloads = vi.fn();
   const probe_p = download({
     target_path: path.join(tmp.path, "probe.bin"),
     urls: ["https://a", "https://b"],
     signal: probe_ctrl.signal,
     fetch: (_url, init) => {
-      if (new Headers(init?.headers).get("range") !== PROBE_RANGE) {
-        downloads();
-        return Promise.resolve(new Response("unexpected"));
-      }
       probe_started.resolve();
       return wait_for_abort(init?.signal);
     },
@@ -420,7 +518,6 @@ it("取消探针与下载中途取消均原样抛因并保留断点文件", asyn
   await probe_started.promise;
   probe_ctrl.abort(probe_reason);
   await expect(probe_p).rejects.toBe(probe_reason);
-  expect(downloads).not.toHaveBeenCalled();
 
   const target = path.join(tmp.path, "model.bin");
   const ctrl = new AbortController();

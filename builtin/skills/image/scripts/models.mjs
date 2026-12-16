@@ -45,33 +45,38 @@ async function download_model(model, target) {
 }
 
 /**
- * 按镜像顺序通过手动重定向 `HEAD` 取得 SHA-256（HuggingFace LFS 仅在 302 头返回带引号的 `x-linked-etag`）。
- * 若有源可达但未提供 64 位 SHA-256（如 HuggingFace 非 LFS 小文件），返回 `undefined` 跳过摘要校验；全不可达时汇总报错。
+ * 手动处理重定向，保留 LFS 跳转响应中的 `x-linked-etag`。
+ * 采用最先返回的有效摘要。可达镜像都没有摘要时允许下载普通文件。
  */
 async function read_remote_sha256(model) {
-  const failures = [];
+  const stop = new AbortController();
+  const signal = AbortSignal.any([stop.signal, AbortSignal.timeout(METADATA_TIMEOUT_MS)]);
   let reachable = false;
-  for (const url of model.urls) {
-    try {
-      const response = await fetch(url, {
-        method: "HEAD",
-        redirect: "manual",
-        signal: AbortSignal.timeout(METADATA_TIMEOUT_MS),
-      });
-      void response.body?.cancel().catch(() => undefined);
-      if (response.status >= 200 && response.status < 400) {
+  try {
+    return await Promise.any(
+      model.urls.map(async (url) => {
+        const response = await fetch(url, { method: "HEAD", redirect: "manual", signal });
+        if (response.status < 200 || response.status >= 400)
+          throw new Error(`HTTP ${response.status}`);
         reachable = true;
         const etag = (response.headers.get("x-linked-etag") ?? "").replace(/^"|"$/gu, "");
-        if (SHA256.test(etag)) return etag.toLowerCase();
-        continue;
-      }
-      failures.push(`- ${url}: HTTP ${response.status}`);
-    } catch (error) {
-      failures.push(`- ${url}: ${error instanceof Error ? error.message : String(error)}`);
-    }
+        if (!SHA256.test(etag)) throw new Error("Missing SHA-256");
+        return etag.toLowerCase();
+      }),
+    );
+  } catch (error) {
+    if (!(error instanceof AggregateError)) throw error;
+    if (reachable) return undefined;
+    const failures = error.errors.map(
+      (cause, index) =>
+        `- ${model.urls[index]}: ${cause instanceof Error ? cause.message : String(cause)}`,
+    );
+    throw new Error(`Could not read model metadata for ${model.file}:\n${failures.join("\n")}`, {
+      cause: error,
+    });
+  } finally {
+    stop.abort();
   }
-  if (reachable) return undefined;
-  throw new Error(`Could not read model metadata for ${model.file}:\n${failures.join("\n")}`);
 }
 
 // 两个技能复用同一份 Manga OCR 检测与识别权重。切换模型时，同步更新 `media/scripts/models.mjs` 的镜像和缓存路径。
