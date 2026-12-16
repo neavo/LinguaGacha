@@ -1,4 +1,4 @@
-import { MASCOT_CANVAS_CSS_SIZE } from "./lingua-mascot-sprites";
+import { MASCOT_CANVAS_CSS_SIZE } from "./lingua-mascot-art";
 
 /** 灵瓜娘抛掷、单向平台落脚、碰壁反弹、地面滑停与冲击分档物理常量。 */
 export const MASCOT_PHYSICS = Object.freeze({

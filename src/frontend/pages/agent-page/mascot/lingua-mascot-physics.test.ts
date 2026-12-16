@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { MASCOT_CANVAS_CSS_SIZE } from "./lingua-mascot-sprites";
+import { MASCOT_CANVAS_CSS_SIZE } from "./lingua-mascot-art";
 import {
   create_mascot_flight,
   create_mascot_hop,

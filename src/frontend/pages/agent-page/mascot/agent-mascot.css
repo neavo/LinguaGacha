@@ -33,6 +33,7 @@
 
 .agent-mascot__canvas {
   display: block;
+  pointer-events: none; /* 点击交给外层，垂到平台下方的双脚不拦截输入区。 */
   width: 56px;
   height: 56px;
   image-rendering: pixelated;

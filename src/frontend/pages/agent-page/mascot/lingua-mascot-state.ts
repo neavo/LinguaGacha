@@ -20,7 +20,7 @@ export const MASCOT_TIMING = Object.freeze({
   WORK_SPEECH_INTERVAL_MAX_MS: 50_000, // 两次工作冒泡之间的最长静默间隔
   WORK_SPEECH_DURATION_MS: 3_500, // 单次工作冒泡停留时长
   WORK_SPEECH_RETRY_DELAY_MS: 5_000, // 遇高优先级气泡占位时的顺延时长
-  LAND_BOUNCE_MS: 240, // 落地压扁回弹时长
+  LAND_BOUNCE_MS: 240, // 落地屈膝缓冲时长
   DRAG_THRESHOLD_PX: 4, // 区分点击摸头与拖拽拎起的位移阈值
   POKE_COMBO_WINDOW_MS: 3_000, // 连续摸头计入连击的时间窗
   POKE_COMBO_POUT_COUNT: 3, // 连击达到此次数后触发傲娇炸毛
@@ -79,12 +79,13 @@ export const MASCOT_ROUTINE_PROFILES: Readonly<Record<MascotRoutineMode, MascotR
     }),
   });
 
-/** 全部 10 种离散状态/情绪姿态（按 resolve_mascot_pose 优先级从高到低排列）。 */
+/** 桌宠可展示的情绪和任务姿态。 */
 export const ALL_MASCOT_POSES = Object.freeze([
   "dragging",
   "dizzy",
   "pout",
   "happy",
+  "celebrate",
   "attention",
   "working",
   "error",
@@ -106,51 +107,51 @@ type MascotWorkActionState = Readonly<{
   until: number; // 当前动作到期切换时刻（ms）
 }>;
 
-/** 地面与自主跨阶对应的下半身姿势，与 pose 正交组合。 */
-export const ALL_MASCOT_STANCES = Object.freeze(["stand", "sit", "walk", "jump"] as const);
+export type MascotDirection = -1 | 0 | 1; // 向左、原地、向右
+export type MascotStance = Readonly<
+  | { kind: "stand" }
+  | { kind: "sit" }
+  | { kind: "walk"; direction: -1 | 1; walked_px: number }
+  | { kind: "jump"; direction: MascotDirection }
+>;
 
-export type MascotStance = (typeof ALL_MASCOT_STANCES)[number];
-
-/** 来自视口拖拽、Agent 与批量任务运行态的实时外部信号。 */
-export type MascotSignals = Readonly<{
-  dragging: boolean; // 用户当前是否正在拖拽或抛掷悬空
+/** Agent 与批量任务运行态的实时外部信号。 */
+type MascotSignals = Readonly<{
   agent_running: boolean; // 对话 Agent 是否正在执行或压缩
   batch_running: boolean; // 批量翻译任务是否正在运行
   attention: boolean; // 是否存在待用户决策的确认卡片
   has_error: boolean; // 会话连接是否处于恢复失败或断连态
 }>;
 
+type MascotActivity = "attention" | "error" | "working" | "idle";
+
 /** 自主节律阶段的瞬时活动：原位停顿、坐边晃脚或迈向新落脚点（绑定归属模式防止跨态串用）。 */
 type MascotRoutine = Readonly<
   | { mode: MascotRoutineMode; kind: "rest"; until: number }
   | { mode: MascotRoutineMode; kind: "sit"; until: number }
-  | { mode: MascotRoutineMode; kind: "stroll"; target_x_ratio: number; speed_px_s: number }
+  | {
+      mode: MascotRoutineMode;
+      kind: "stroll";
+      target_x_ratio: number;
+      speed_px_s: number;
+      walked_px: number;
+    }
 >;
 
 /** 桌宠局部交互时间窗、工作动作、自主节律与伴随台词。 */
 export type MascotInteraction = Readonly<{
-  celebrating: boolean; // 任务或导出成功后的持久开心态
+  celebration: LocaleKey | null; // 单独保留成功台词，避免覆盖尚未结束的摸头、轻撞或眩晕反馈
   happy_until: number; // 摸头开心截止时刻
   pout_until: number; // 连戳炸毛或轻撞截止时刻
   dizzy_until: number; // 重摔眩晕截止时刻
   error_until: number; // 出错瞬时委屈截止时刻
-  land_until: number; // 落地压扁回弹截止时刻
+  landed_at: number; // 最近一次落地时刻，续走比原地站定更早结束屈膝
   last_active_at: number; // 最近一次活跃交互时刻，用于计算困倦与自主漫步
   routine: MascotRoutine | null; // 当前自主节律，被高优先级姿态打断时清空
   work_action: MascotWorkActionState | null; // 工作态当前随机选中的上半身动作
   work_speech_at: number; // 下一次工作偶尔反馈的计划时刻（0 表示未排期）
   work_speech_until: number; // 当前工作反馈气泡的截止时刻（0 表示未展示）
-  speech: MascotSpeech | null; // 当前交互、庆祝或工作冒泡携带的台词引用
-}>;
-
-/** 传入像素绘制层的单帧快照。 */
-export type MascotFrame = Readonly<{
-  pose: MascotPose; // 当前离散状态/情绪姿态
-  stance: MascotStance; // 当前下半身站/坐/走/跳姿势
-  work_action: MascotWorkAction | null; // working 态下的随机上半身动作
-  tick: number; // 递增动画拍数
-  blink: boolean; // 当前拍是否叠加眨眼层
-  bouncing: boolean; // 当前是否处于落地压扁回弹期
+  speech: MascotSpeech | null; // 当前交互或工作台词
 }>;
 
 /** 单次摸头连击结算结果。 */
@@ -193,38 +194,41 @@ type WorkSpeechStepResult = Readonly<{
   trigger_kind: "working" | "batch_working" | null;
 }>;
 
-/** 将外部或测试注入的随机数钳制到 [0, 1) 合法区间。 */
-function clamp_unit_random(random: () => number): number {
-  return Math.max(0, Math.min(0.999999, random()));
-}
-
-/** 按均匀分布生成 [min, max] 区间内的随机数值。 */
+/** 按均匀分布在给定范围内取值，时长由调用方取整。 */
 function random_in_range(min: number, max: number, random: () => number): number {
-  return min + clamp_unit_random(random) * (max - min);
+  return min + random() * (max - min);
 }
 
-/** 按钳制后的 [0, 1) 随机数从非空只读列表中抽取一项。 */
+/** 从非空列表中抽取一项，注入的随机源遵循 `Math.random` 的取值范围。 */
 function pick_random_item<T>(items: readonly T[], random: () => number): T {
-  return items[Math.floor(clamp_unit_random(random) * items.length)]!;
+  return items[Math.floor(random() * items.length)]!;
 }
 
-/** 按固定优先级将运行态与局部交互映射为单一离散状态姿态。 */
+/** 断连时任务仍可能显示运行中，动作调度和姿态必须共用同一判断。 */
+export function resolve_mascot_activity(signals: MascotSignals): MascotActivity {
+  if (signals.attention) return "attention";
+  if (signals.has_error) return "error";
+  if (signals.batch_running || signals.agent_running) return "working";
+  return "idle";
+}
+
+/** 摸头、拎起等短暂交互仅覆盖显示，不打断工作动作的轮换。 */
 export function resolve_mascot_pose(
-  signals: MascotSignals,
+  activity: MascotActivity,
   interaction: MascotInteraction,
   now: number,
+  dragging = false,
 ): MascotPose {
-  if (signals.dragging) return "dragging";
+  if (dragging) return "dragging";
   if (now < interaction.dizzy_until) return "dizzy";
   if (now < interaction.pout_until) return "pout";
   if (now < interaction.happy_until) return "happy";
-  if (signals.attention) return "attention";
-  if (signals.batch_running || signals.agent_running) return "working";
-  if (signals.has_error || now < interaction.error_until) return "error";
+  if (activity !== "idle") return activity;
+  if (now < interaction.error_until) return "error";
   // 任务或导出成功后的喜悦一直保留到下一次状态切换或交互。
-  if (interaction.celebrating) return "happy";
+  if (interaction.celebration !== null) return "celebrate";
 
-  const idle_ms = Math.max(0, now - interaction.last_active_at);
+  const idle_ms = now - interaction.last_active_at;
   if (idle_ms >= MASCOT_TIMING.IDLE_TO_SLEEP_MS) return "sleep";
   if (idle_ms >= MASCOT_TIMING.IDLE_TO_YAWN_MS) return "yawn";
   return "idle";
@@ -243,20 +247,27 @@ export function resolve_routine_mode(
   return null;
 }
 
-/** 根据当前姿态、自主节律与自主跨阶状态映射下半身姿势，非自主态恒为站立基准。 */
+/** 仅跨阶时传入起跳方向，原地地形变化为 0。地面朝向始终由本段目标决定。 */
 export function resolve_mascot_stance(
   pose: MascotPose,
   routine: MascotRoutine | null,
-  hopping = false,
+  x_ratio: number,
+  hop_direction: MascotDirection | null = null,
 ): MascotStance {
-  if (hopping && pose !== "dragging" && pose !== "sleep") return "jump";
-  if (routine === null) return "stand";
-  const expected_mode: MascotRoutineMode | null =
-    pose === "working" ? "working" : pose === "idle" ? "idle" : null;
-  if (expected_mode === null || routine.mode !== expected_mode) return "stand";
-  if (routine.kind === "sit") return "sit";
-  if (routine.kind === "stroll") return "walk";
-  return "stand";
+  if (hop_direction !== null && pose !== "dragging" && pose !== "sleep") {
+    return { kind: "jump", direction: hop_direction };
+  }
+  if (routine?.mode === pose) {
+    if (routine.kind === "sit") return { kind: "sit" };
+    if (routine.kind === "stroll" && routine.target_x_ratio !== x_ratio) {
+      return {
+        kind: "walk",
+        direction: routine.target_x_ratio > x_ratio ? 1 : -1,
+        walked_px: routine.walked_px,
+      };
+    }
+  }
+  return { kind: "stand" };
 }
 
 /** 推进工作态的上半身动作轮换：离开任务工作态清空，到期时随机切换为不同于当前的动作。 */
@@ -284,12 +295,6 @@ export function resolve_tick_interval(pose: MascotPose): number {
   return pose === "sleep" ? MASCOT_TIMING.SLEEP_TICK_MS : MASCOT_TIMING.TICK_MS;
 }
 
-/** 使用确定性周期控制眨眼，避免随机状态难以预测和复现。 */
-export function is_blinking_tick(tick: number): boolean {
-  const step = Math.abs(Math.trunc(tick)) % MASCOT_TIMING.BLINK_PERIOD_TICKS;
-  return step >= MASCOT_TIMING.BLINK_PERIOD_TICKS - MASCOT_TIMING.BLINK_DURATION_TICKS;
-}
-
 /** 短时间内连续摸头累计至阈值后触发傲娇炸毛并清零连击，单点零延迟触发开心。 */
 function resolve_poke_reaction(prev_count: number, prev_at: number, now: number): PokeReaction {
   const within_window = prev_count > 0 && now - prev_at <= MASCOT_TIMING.POKE_COMBO_WINDOW_MS;
@@ -310,7 +315,7 @@ function pick_stroll_target_x_ratio(
   profile: MascotRoutineProfile,
   random: () => number,
 ): number | null {
-  const current_x = clamp_x_ratio(current_x_ratio) * max_left;
+  const current_x = current_x_ratio * max_left;
   const left_min = Math.max(0, current_x - profile.stroll_max_step_px);
   const left_max = current_x - profile.stroll_min_step_px;
   const left_span = Math.max(0, left_max - left_min);
@@ -322,7 +327,7 @@ function pick_stroll_target_x_ratio(
   const total_span = left_span + right_span;
   if (total_span <= 0) return null;
 
-  const offset = clamp_unit_random(random) * total_span;
+  const offset = random() * total_span;
   const target_x = offset < left_span ? left_min + offset : right_min + (offset - left_span);
   return clamp_x_ratio(target_x / max_left);
 }
@@ -330,11 +335,13 @@ function pick_stroll_target_x_ratio(
 /** 创建一段随机时长的原位停顿。 */
 function create_routine_rest(
   mode: MascotRoutineMode,
-  min_ms: number,
-  max_ms: number,
   now: number,
   random: () => number,
+  first = false,
 ): MascotRoutine {
+  const profile = MASCOT_ROUTINE_PROFILES[mode];
+  const min_ms = first ? profile.first_rest_min_ms : profile.rest_min_ms;
+  const max_ms = first ? profile.first_rest_max_ms : profile.rest_max_ms;
   return {
     mode,
     kind: "rest",
@@ -345,19 +352,20 @@ function create_routine_rest(
 /** 随机抽取下一项自主活动（走动或坐边晃脚）；横轨过窄无法成步时退化为坐边晃脚。 */
 function pick_next_routine_activity(
   mode: MascotRoutineMode,
-  profile: MascotRoutineProfile,
   x_ratio: number,
   max_left: number,
   now: number,
   random: () => number,
 ): MascotRoutine {
-  if (clamp_unit_random(random) < profile.stroll_probability) {
+  const profile = MASCOT_ROUTINE_PROFILES[mode];
+  if (random() < profile.stroll_probability) {
     const target_x_ratio = pick_stroll_target_x_ratio(x_ratio, max_left, profile, random);
     if (target_x_ratio !== null) {
       return {
         mode,
         kind: "stroll",
         target_x_ratio,
+        walked_px: 0,
         speed_px_s: random_in_range(
           profile.stroll_speed_min_px_s,
           profile.stroll_speed_max_px_s,
@@ -373,73 +381,57 @@ function pick_next_routine_activity(
   };
 }
 
+/** 落到目标或越过目标时收步。继续漫步时，空中位移不计入地面步程。 */
+export function resume_mascot_routine(
+  routine: MascotRoutine | null,
+  landed_ratio: number,
+  direction: MascotDirection,
+  now: number,
+): MascotRoutine | null {
+  if (
+    routine?.kind !== "stroll" ||
+    direction === 0 ||
+    (routine.target_x_ratio - landed_ratio) * direction > 0
+  ) {
+    return routine;
+  }
+  return create_routine_rest(routine.mode, now, Math.random);
+}
+
 /** 单拍推进空闲或工作期的自主节律：走动时直接推进横轨位置，抵达或结束后转入随机停顿。 */
 export function step_mascot_routine(
   input: RoutineStepInput,
   random: () => number = Math.random,
 ): RoutineStepResult {
-  const current_x_ratio = clamp_x_ratio(input.x_ratio);
-  const { mode, routine, max_left, now } = input;
-  const profile = MASCOT_ROUTINE_PROFILES[mode];
-
-  // 刚进入新模式时按配置决定是先稳住停顿片刻还是直接开始活动。
-  if (routine === null || routine.mode !== mode) {
-    const next_routine =
-      profile.first_rest_max_ms > 0
-        ? create_routine_rest(
-            mode,
-            profile.first_rest_min_ms,
-            profile.first_rest_max_ms,
-            now,
-            random,
-          )
-        : pick_next_routine_activity(mode, profile, current_x_ratio, max_left, now, random);
-    return { routine: next_routine, x_ratio: current_x_ratio };
-  }
-
-  if (routine.kind === "rest") {
-    return now < routine.until
-      ? { routine, x_ratio: current_x_ratio }
-      : {
-          routine: pick_next_routine_activity(
-            mode,
-            profile,
-            current_x_ratio,
-            max_left,
-            now,
-            random,
-          ),
-          x_ratio: current_x_ratio,
-        };
-  }
-
-  if (routine.kind === "sit") {
-    return now < routine.until
-      ? { routine, x_ratio: current_x_ratio }
-      : {
-          routine: create_routine_rest(mode, profile.rest_min_ms, profile.rest_max_ms, now, random),
-          x_ratio: current_x_ratio,
-        };
-  }
-
-  // 走动态：步长钳制在两拍以内，防止切回标签页或主线程抖动时单步瞬移。
-  if (max_left <= 0) {
+  const { mode, max_left, now, x_ratio } = input;
+  const routine = input.routine?.mode === mode ? input.routine : null;
+  if (routine?.kind !== "stroll") {
+    if (routine && now < routine.until) return { routine, x_ratio };
+    // 首次工作和坐姿结束后先停顿，空闲开始或停顿结束时直接选活动。
+    const first = !routine && MASCOT_ROUTINE_PROFILES[mode].first_rest_max_ms > 0;
     return {
-      routine: create_routine_rest(mode, profile.rest_min_ms, profile.rest_max_ms, now, random),
-      x_ratio: current_x_ratio,
+      routine:
+        first || routine?.kind === "sit"
+          ? create_routine_rest(mode, now, random, first)
+          : pick_next_routine_activity(mode, x_ratio, max_left, now, random),
+      x_ratio,
     };
   }
+
+  if (max_left <= 0) return { routine: create_routine_rest(mode, now, random), x_ratio };
+  // 每次最多走两拍，防止切回页面或主线程卡顿后瞬移。
   const clamped_dt_ms = Math.max(0, Math.min(MASCOT_TIMING.TICK_MS * 2, input.dt_ms));
-  const delta_px = (routine.target_x_ratio - current_x_ratio) * max_left;
+  const delta_px = (routine.target_x_ratio - x_ratio) * max_left;
   const step_px = routine.speed_px_s * (clamped_dt_ms / 1_000);
   if (Math.abs(delta_px) <= step_px) {
     return {
-      routine: create_routine_rest(mode, profile.rest_min_ms, profile.rest_max_ms, now, random),
+      routine: create_routine_rest(mode, now, random),
       x_ratio: routine.target_x_ratio,
     };
   }
-  const next_x_ratio = clamp_x_ratio(current_x_ratio + (Math.sign(delta_px) * step_px) / max_left);
-  return { routine, x_ratio: next_x_ratio };
+  const next_x_ratio = x_ratio + (Math.sign(delta_px) * step_px) / max_left;
+  // 只累计地面步长，缩放、重挂和跨阶位移都不改变步态。
+  return { routine: { ...routine, walked_px: routine.walked_px + step_px }, x_ratio: next_x_ratio };
 }
 
 /** 推进长任务期的偶尔工作反馈排期：离开工作态立即清零，按是否批量任务区分台词池。 */
@@ -625,61 +617,41 @@ function pick_mascot_speech_key(
   return pick_random_item(candidates, random);
 }
 
-/** 解析交互与庆祝等高优先级姿态当前应生效的台词类别。 */
-function resolve_priority_speech_kind(
-  pose: MascotPose,
-  interaction: Pick<MascotInteraction, "celebrating" | "happy_until" | "speech">,
-  now: number,
-): MascotSpeechKind | null {
-  if (pose === "dizzy") return "dizzy";
-  // 轻撞未晕复用 pout 姿态与时间窗，按触发来源区分炸毛与「哎呀」台词。
-  if (pose === "pout") return interaction.speech?.kind === "bump" ? "bump" : "pout";
-  if (pose === "happy") {
-    if (now < interaction.happy_until) return "happy";
-    if (interaction.celebrating) return "celebrate";
-  }
-  return null;
-}
-
-/**
- * 合成当前可见的单一气泡视图：
- * 拖拽与飞行悬空期隐藏；优先级为交互/庆祝台词 > 导出点星 > 小 Tip > 工作偶尔反馈。
- */
+/** 拖拽和抛掷时隐藏气泡。其余时间依次展示交互或庆祝台词、点星、提示和工作反馈。 */
 export function resolve_mascot_bubble(
   options: Readonly<{
     pose: MascotPose;
-    interaction: Pick<
-      MascotInteraction,
-      "celebrating" | "happy_until" | "work_speech_until" | "speech"
-    >;
+    interaction: Pick<MascotInteraction, "celebration" | "work_speech_until" | "speech">;
     show_star: boolean;
     active_tip: MascotTip | null;
     now: number;
   }>,
 ): MascotBubble | null {
-  if (options.pose === "dragging") return null;
-  const { speech } = options.interaction;
-  const priority_kind = resolve_priority_speech_kind(
-    options.pose,
-    options.interaction,
-    options.now,
-  );
-  const priority_speech = priority_kind !== null && speech?.kind === priority_kind ? speech : null;
-  if (options.show_star && priority_speech?.kind === "celebrate") {
-    return { kind: "star", speech_key: priority_speech.key };
+  const { pose, interaction, show_star, active_tip, now } = options;
+  if (pose === "dragging") return null;
+  const { speech, celebration, work_speech_until } = interaction;
+  if (pose === "celebrate" && celebration !== null) {
+    return show_star
+      ? { kind: "star", speech_key: celebration }
+      : { kind: "speech", speech_key: celebration };
   }
-  if (priority_speech !== null) {
-    return { kind: "speech", speech_key: priority_speech.key };
+  // 轻撞和连戳共用炸毛表情，工作台词须等点星和提示气泡让位。
+  if (
+    speech &&
+    pose !== "working" &&
+    (speech.kind === pose || (pose === "pout" && speech.kind === "bump"))
+  ) {
+    return { kind: "speech", speech_key: speech.key };
   }
-  if (options.show_star) {
+  if (show_star) {
     return { kind: "star", speech_key: null };
   }
-  if (options.active_tip !== null) {
-    return { kind: "tip", tip: options.active_tip };
+  if (active_tip !== null) {
+    return { kind: "tip", tip: active_tip };
   }
   if (
-    options.pose === "working" &&
-    options.now < options.interaction.work_speech_until &&
+    pose === "working" &&
+    now < work_speech_until &&
     (speech?.kind === "working" || speech?.kind === "batch_working")
   ) {
     return { kind: "speech", speech_key: speech.key };
@@ -744,12 +716,12 @@ export function read_mascot_session_runtime(
       now: initial_now,
       x_ratio: clamp_x_ratio(read_initial_x_ratio()),
       interaction: {
-        celebrating: false,
+        celebration: null,
         happy_until: 0,
         pout_until: 0,
         dizzy_until: 0,
         error_until: 0,
-        land_until: 0,
+        landed_at: 0,
         last_active_at: initial_now,
         routine: null,
         work_action: null,
