@@ -142,7 +142,6 @@ export class AgentWorkspaceService {
     this.file_access = new AgentWorkspaceFileAccess({
       get_root_path: () => this.root_path,
       get_uploads: () => this.uploads,
-      is_busy: () => this.busy,
       exclusive: (action) => this.exclusive(action),
       nativeFs: this.native_fs,
       openDirectory: options.openDirectory,

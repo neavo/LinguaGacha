@@ -1,5 +1,4 @@
 import { useAgentApi } from "@frontend/app/session/agent/agent-chat-context";
-import { push_error_toast } from "@frontend/app/feedback/desktop-toast";
 import { useDevicePixelRatio } from "@frontend/widgets/interactions/use-device-pixel-ratio";
 import {
   type JSX,
@@ -247,42 +246,53 @@ function AgentMarkdownImage({
   const pixel_ratio = useDevicePixelRatio();
   const [intrinsic, set_intrinsic] = useState({ source: "", width: 0 });
   const base_path = useContext(AgentMarkdownPathContext);
-  const documents = useContext(AgentFileContext);
+  const chat_id = useContext(AgentFileContext)?.chat_id;
   const [local_source, set_local_source] = useState<{
-    source: string;
+    request: string;
     url: string;
     mime: string;
   } | null>(null);
-  const local = typeof src === "string" && is_agent_file_href(src);
-  const chat_id = documents?.chat_id;
+  const local = typeof src === "string" && is_agent_file_href(src) && Boolean(chat_id);
+  let path: string | undefined;
+  if (local) {
+    try {
+      path = resolve_agent_file_href(src, base_path);
+    } catch {
+      // 无效路径只显示替代文本，不发起请求或提供打开入口。
+    }
+  }
+  // 同一相对路径在不同会话或文档中可能指向不同图片。
+  const request =
+    path && chat_id
+      ? `/api/agent/workspace/image?${new URLSearchParams({ path, chatId: chat_id })}`
+      : undefined;
   useEffect(() => {
-    if (!local || !src || !chat_id) return;
+    if (!request) return;
     const controller = new AbortController();
     let url: string | null = null;
-    void (async () => {
-      const path = resolve_agent_file_href(src, base_path);
-      const query = new URLSearchParams({ path, chatId: chat_id });
-      const blob = await api_blob(`/api/agent/workspace/image?${query}`, controller.signal);
-      if (controller.signal.aborted) return;
-      url = URL.createObjectURL(blob);
-      set_local_source({ source: src, url, mime: blob.type });
-    })().catch((error: unknown) => {
-      if (!controller.signal.aborted) push_error_toast(t("app.feedback.read_failed"), error);
-    });
+    void api_blob(request, controller.signal).then(
+      (blob) => {
+        if (controller.signal.aborted) return;
+        url = URL.createObjectURL(blob);
+        set_local_source({ request, url, mime: blob.type });
+      },
+      () => {
+        // 内嵌图读取失败时保留打开入口，主动预览失败由预览页提示。
+      },
+    );
     return () => {
       controller.abort();
       if (url !== null) URL.revokeObjectURL(url);
     };
-  }, [api_blob, base_path, local, chat_id, src, t]);
+  }, [api_blob, request]);
   if (!src) return null;
-  const source =
-    local && chat_id ? (local_source?.source === src ? local_source.url : undefined) : src;
+  const loaded = local_source?.request === request ? local_source : null;
+  const source = local ? loaded?.url : src;
   const label = alt?.trim() || title?.trim() || t("agent_page.image.title");
   // 只限制有 MIME 依据且未指定排版尺寸的位图；矢量图与作者尺寸保留 CSS 语义。
   const actual_width =
-    local_source?.source === src &&
-    local_source.mime.startsWith("image/") &&
-    local_source.mime !== "image/svg+xml" &&
+    loaded?.mime.startsWith("image/") &&
+    loaded.mime !== "image/svg+xml" &&
     intrinsic.source === source &&
     props.width === undefined &&
     props.height === undefined &&
@@ -311,13 +321,7 @@ function AgentMarkdownImage({
       decoding={props.decoding ?? "async"}
     />
   );
-  if (local && documents && typeof src === "string") {
-    let path: string;
-    try {
-      path = resolve_agent_file_href(src, base_path);
-    } catch {
-      return image; // 无效目标的读取错误由上方 effect 统一报告。
-    }
+  if (path) {
     return (
       <AgentFileTrigger
         path={path}

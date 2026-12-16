@@ -1,44 +1,32 @@
-import { type JSX, useLayoutEffect, useSyncExternalStore } from "react";
-import { toast } from "sonner";
+import { type JSX, useSyncExternalStore } from "react";
 import { ProgressToastRing } from "@frontend/widgets/progress-toast-ring/progress-toast-ring";
-import {
-  PROGRESS_TOAST_SONNER_ID,
-  read_progress_toast,
-  subscribe_progress_toast,
-} from "./desktop-toast";
+import { read_progress_toast, subscribe_progress_toast } from "./desktop-toast";
 
-/** 通知和输入遮罩投影同一任务快照，订阅与展示随窗口挂载。 */
+/** 进度胶囊与模态输入遮罩直接投影同一任务快照，独立于顶部普通通知队列。 */
 export function DesktopProgressToast(): JSX.Element | null {
   const progress = useSyncExternalStore(subscribe_progress_toast, read_progress_toast);
-  useLayoutEffect(() => {
-    if (progress === null || progress.shown_at === null) {
-      toast.dismiss(PROGRESS_TOAST_SONNER_ID);
-      return;
-    }
-    toast(progress.message, {
-      id: PROGRESS_TOAST_SONNER_ID,
-      icon: <ProgressToastRing progress_percent={progress.progress_percent} />,
-      position: "bottom-center",
-      duration: Number.POSITIVE_INFINITY,
-      dismissible: false,
-      closeButton: false,
-      classNames: {
-        toast: `cn-toast cn-toast--progress${progress.presentation === "modal" ? " cn-toast--progress-modal" : ""}`,
-      },
-    });
-  }, [progress]);
-  useLayoutEffect(
-    () => () => {
-      toast.dismiss(PROGRESS_TOAST_SONNER_ID);
-    },
-    [],
+  if (progress === null) return null;
+
+  const is_modal = progress.presentation === "modal";
+  const visible = progress.shown_at !== null;
+
+  return (
+    <>
+      {is_modal ? (
+        <div className="cn-progress-toast-modal-layer" data-visible={visible} aria-hidden="true" />
+      ) : null}
+      {visible ? (
+        <div
+          role="status"
+          aria-live="polite"
+          className={`cn-progress-toast${is_modal ? " cn-progress-toast--modal" : ""}`}
+        >
+          <span className="cn-toast__icon">
+            <ProgressToastRing progress_percent={progress.progress_percent} />
+          </span>
+          <span className="cn-toast__title">{progress.message}</span>
+        </div>
+      ) : null}
+    </>
   );
-  // 透明遮罩立即拦截输入，防止等待展示时重复操作。
-  return progress?.presentation === "modal" ? (
-    <div
-      className="cn-progress-toast-modal-layer"
-      data-visible={progress.shown_at !== null}
-      aria-hidden="true"
-    />
-  ) : null;
 }

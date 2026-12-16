@@ -146,6 +146,7 @@
   --ui-layer-overlay: 50;
   --ui-layer-popover: 60;
   --ui-layer-tooltip: 70;
+  --ui-layer-toast: 80;
   --ui-layer-blocking-overlay: 9998;
   --ui-layer-blocking-feedback: 9999;
   --ui-space-card-x: 16px;

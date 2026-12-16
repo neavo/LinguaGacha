@@ -1,46 +1,145 @@
 @layer components {
-  [data-sonner-toaster] {
-    font-family: var(--ui-font-family-base);
+  .cn-toast-viewport {
+    --toast-gap: 12px;
+    --toast-peek: 12px;
+    -webkit-app-region: no-drag;
+    position: fixed;
+    top: 56px; /* 关闭按钮突出卡片，仍需避开窗口标题栏的拖拽区。 */
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: var(--ui-layer-toast);
+    width: min(356px, calc(100vw - 32px));
+    margin: 0;
+    padding: 0;
+    outline: none;
+    pointer-events: none;
   }
 
-  [data-sonner-toast] {
+  .cn-toast,
+  .cn-progress-toast {
+    box-sizing: border-box;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 14px 16px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--popover);
+    color: var(--popover-foreground);
+    box-shadow: 0 4px 12px rgb(0 0 0 / 0.1);
     font-family: var(--ui-font-family-base);
+    font-size: var(--ui-font-size-13);
   }
 
   .cn-toast {
-    border: 1px solid var(--normal-border);
-    border-radius: var(--border-radius);
-    background: var(--normal-bg);
-    color: var(--normal-text);
-    box-shadow: 0px 4px 12px rgb(0 0 0 / 0.1);
+    --toast-scale: max(0, calc(1 - var(--toast-index) * 0.05));
+    --toast-offset: calc(var(--toast-offset-y) + var(--toast-index) * var(--toast-gap));
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    z-index: calc(-1 * var(--toast-index));
+    height: var(--toast-frontmost-height, var(--toast-height, auto));
+    pointer-events: auto;
+    user-select: none;
+    transform-origin: top center;
+    transform: translateX(var(--toast-swipe-movement-x))
+      translateY(calc(var(--toast-index) * var(--toast-peek) + var(--toast-swipe-movement-y)))
+      scale(var(--toast-scale));
+    transition:
+      transform 0.3s cubic-bezier(0.22, 1, 0.36, 1),
+      opacity 0.3s ease,
+      height 0.3s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .cn-toast[data-expanded] {
+    height: var(--toast-height, auto);
+    transform: translateX(var(--toast-swipe-movement-x))
+      translateY(calc(var(--toast-offset) + var(--toast-swipe-movement-y)));
+  }
+
+  /* 向下覆盖卡片间距，鼠标移到下一条时保持展开。 */
+  .cn-toast[data-expanded]::after {
+    content: "";
+    position: absolute;
+    left: 0;
+    top: 100%;
+    width: 100%;
+    height: calc(var(--toast-gap) + 1px);
+  }
+
+  .cn-toast[data-swiping] {
+    transition: none;
+  }
+
+  .cn-toast[data-starting-style] {
+    opacity: 0;
+    transform: translateY(-100%);
+  }
+
+  .cn-toast[data-limited],
+  .cn-toast[data-ending-style] {
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  .cn-toast[data-ending-style]:not([data-swipe-direction="right"]) {
+    transform: translateY(calc(var(--toast-swipe-movement-y) - 100%));
+  }
+
+  .cn-toast[data-ending-style][data-swipe-direction="right"] {
+    transform: translateX(calc(var(--toast-swipe-movement-x) + 100%))
+      translateY(var(--toast-offset));
+  }
+
+  .cn-toast:focus-visible {
+    box-shadow:
+      0 4px 12px rgb(0 0 0 / 0.1),
+      0 0 0 2px color-mix(in srgb, var(--ring) 45%, transparent);
   }
 
   .cn-toast__content {
     display: flex;
+    align-items: center;
+    gap: 8px;
+    flex: 1;
+    min-width: 0;
+    transition: opacity 0.2s ease;
+  }
+
+  .cn-toast__body {
+    display: flex;
+    flex: 1;
     flex-direction: column;
     gap: 2px;
     min-width: 0;
     user-select: text;
   }
 
+  /* 收起堆叠时仅展示最前卡片正文与关闭按钮，避免后排文字透出重影。 */
+  .cn-toast__content[data-behind]:not([data-expanded]) {
+    opacity: 0;
+    pointer-events: none;
+  }
+
   .cn-toast__icon {
-    color: inherit;
-    --toast-icon-margin-start: 0px;
-    --toast-icon-margin-end: 0px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    width: 16px;
+    height: 16px;
   }
 
   .cn-toast__title {
-    color: inherit;
-    font-size: var(--ui-font-size-13);
+    overflow-wrap: anywhere;
     font-weight: 500;
     line-height: 1.5;
     white-space: pre-line;
   }
 
   .cn-toast__description {
-    color: #3f3f3f;
-    font-size: var(--ui-font-size-13);
-    font-weight: 400;
+    color: var(--muted-foreground);
     line-height: 1.4;
     white-space: pre-wrap;
     overflow-wrap: anywhere;
@@ -48,31 +147,85 @@
     overflow-y: auto;
   }
 
-  .cn-toast__close {
-    color: inherit;
+  .cn-toast__action {
+    display: inline-flex;
+    align-items: center;
+    flex-shrink: 0;
+    height: 24px;
+    padding: 0 8px;
+    border: 0;
+    border-radius: var(--ui-radius-button);
+    background: var(--popover-foreground);
+    color: var(--popover);
+    font-size: var(--ui-font-size-12);
+    font-weight: 500;
+    cursor: pointer;
   }
 
-  .cn-toast--info .cn-toast__icon {
+  .cn-toast__close {
+    position: absolute;
+    top: 0;
+    left: 0;
+    transform: translate(-35%, -35%);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 20px;
+    height: 20px;
+    padding: 0;
+    border: 1px solid var(--border);
+    border-radius: var(--ui-radius-pill);
+    background: var(--popover);
+    color: var(--popover-foreground);
+    cursor: pointer;
+    z-index: 1;
+    transition:
+      background-color 0.15s ease,
+      border-color 0.15s ease;
+  }
+
+  .cn-toast__close:hover {
+    background: var(--muted);
+  }
+
+  .cn-toast__action:focus-visible,
+  .cn-toast__close:focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 1px;
+  }
+
+  .cn-toast[data-type="info"] .cn-toast__icon {
     color: #5f8db8;
   }
 
-  .cn-toast--warning .cn-toast__icon {
+  .cn-toast[data-type="warning"] .cn-toast__icon {
     color: color-mix(in srgb, var(--ui-warning) 78%, var(--foreground) 22%);
   }
 
-  .cn-toast--error .cn-toast__icon {
+  .cn-toast[data-type="error"] .cn-toast__icon {
     color: color-mix(in srgb, var(--ui-failure) 78%, var(--foreground) 22%);
     align-self: flex-start;
     margin-top: 2px;
   }
 
-  .cn-toast--success .cn-toast__icon {
+  .cn-toast[data-type="success"] .cn-toast__icon {
     color: color-mix(in srgb, var(--ui-success) 78%, var(--foreground) 22%);
   }
 
-  .cn-toast--progress {
-    --toast-icon-margin-start: 0px;
-    --toast-icon-margin-end: 0px;
+  /* 底部进度提示独立于顶部普通通知队列，避免跨位置共享交互态。 */
+  .cn-progress-toast {
+    -webkit-app-region: no-drag;
+    position: fixed;
+    bottom: 24px;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: var(--ui-layer-toast);
+    min-width: 220px;
+    max-width: min(356px, calc(100vw - 32px));
+  }
+
+  .cn-progress-toast--modal {
+    z-index: var(--ui-layer-blocking-feedback);
   }
 
   .cn-progress-toast-modal-layer {
@@ -89,11 +242,11 @@
     backdrop-filter: blur(4px);
   }
 
-  .cn-toast--progress-modal {
-    z-index: var(--ui-layer-blocking-feedback);
-  }
-
-  [data-sonner-toaster][data-sonner-theme="dark"] .cn-toast__description {
-    color: hsl(0 0% 91%);
+  @media (prefers-reduced-motion: reduce) {
+    .cn-toast,
+    .cn-toast__content,
+    .cn-toast__close {
+      transition: none;
+    }
   }
 }

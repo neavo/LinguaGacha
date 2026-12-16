@@ -1,10 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import * as notifications from "./desktop-toast";
 
-vi.mock("sonner", () => ({
-  toast: { error: vi.fn(), warning: vi.fn(), dismiss: vi.fn(), getToasts: () => [] },
-}));
-
 beforeEach(() => vi.useFakeTimers());
 afterEach(async () => {
   notifications.dismiss_toast();

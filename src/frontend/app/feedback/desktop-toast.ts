@@ -1,4 +1,4 @@
-import { toast } from "sonner";
+import { Toast } from "@base-ui/react/toast";
 import { read_error_message } from "@shared/error/app-error";
 
 type DesktopToastKind = "info" | "warning" | "success";
@@ -11,6 +11,7 @@ type DesktopToastOptions = {
   persistent?: boolean; // 需要用户确认的结果持续显示，使用已有关闭按钮。
   dismissible?: boolean; // 运行状态通知由拥有者随状态解除。
 };
+export type DesktopToastData = Pick<DesktopToastOptions, "dismissible" | "action">;
 type ProgressToastOptions = {
   message: string;
   progress_percent?: number | undefined;
@@ -18,19 +19,24 @@ type ProgressToastOptions = {
 };
 type ProgressToastState = Readonly<
   ProgressToastOptions & {
-    owner_token: DesktopToastId;
+    owner_token: string;
     shown_at: number | null; // null 表示已锁定输入，视觉反馈仍在等待展示。
   }
 >;
 
-export const PROGRESS_TOAST_SONNER_ID = "desktop-progress-toast";
+const DEFAULT_TOAST_DURATION_MS = 4000;
+const ERROR_TOAST_DURATION_MS = 6000;
+const PROGRESS_TOAST_OWNER_PREFIX = "desktop-progress-toast";
 const PROGRESS_TOAST_DISMISS_DELAY_MS = 1500;
 const MODAL_PROGRESS_SHOW_DELAY_MS = 250;
 const MODAL_PROGRESS_MIN_VISIBLE_MS = 1000;
-const ERROR_TOAST_DURATION_MS = 6000;
+
+/** 窗口内普通通知共用唯一管理器；进度通知独立持有自己的快照。 */
+export const desktop_toast_manager = Toast.createToastManager<DesktopToastData>();
+
 const progress_listeners = new Set<() => void>();
 let progress_state: ProgressToastState | null = null; // 同一引用代表同一可观察快照
-let progress_owner_seed = 0; // 任务身份独立于 Sonner 复用的展示 ID
+let progress_owner_seed = 0; // 任务身份用于隔离旧任务迟到关闭
 let progress_timer: ReturnType<typeof setTimeout> | null = null; // 展示和关闭分阶段共用计时器。
 
 /** 进度动作和展示共用窗口内唯一快照，展示模块更新时仍保留任务身份。 */
@@ -54,39 +60,46 @@ function write_progress_toast(state: ProgressToastState | null): void {
   for (const listener of progress_listeners) listener();
 }
 
-/** 错误与可恢复通知的阅读时长由统一入口拥有。 */
+/** 状态通知由任务解除，带操作或要求确认的通知等待用户处理。 */
+function enqueue_toast(
+  type: DesktopToastKind | "error",
+  title: string,
+  options: DesktopToastOptions,
+): DesktopToastId {
+  const { id, description, persistent, ...data } = options;
+  const keep_open = persistent || data.action || data.dismissible === false;
+  const duration = type === "error" ? ERROR_TOAST_DURATION_MS : DEFAULT_TOAST_DURATION_MS;
+  return desktop_toast_manager.add({
+    id: id?.toString(),
+    type,
+    title,
+    description,
+    timeout: keep_open ? 0 : duration,
+    priority: type === "error" ? "high" : "low",
+    data,
+  });
+}
+
+/** 普通通知默认独立展示，持续更新的状态由调用方指定同一 `id`。 */
 export function push_toast(
   kind: DesktopToastKind,
   message: string,
   options: DesktopToastOptions = {},
 ): DesktopToastId {
-  const { id, description, action, persistent = false, dismissible } = options;
-  return toast[kind](message, {
-    ...(id === undefined ? {} : { id }),
-    ...(description === undefined ? {} : { description }),
-    ...(action === undefined ? {} : { action }),
-    ...(dismissible === undefined ? {} : { dismissible, closeButton: dismissible }),
-    ...(persistent || action !== undefined || dismissible === false
-      ? { duration: Number.POSITIVE_INFINITY }
-      : {}),
-  });
+  return enqueue_toast(kind, message, options);
 }
 
-/** 操作拥有者提供本地化标题，并负责一次失败通知。 */
+/** 相同标题和原因的错误共用一条通知，显式 `id` 优先。 */
 export function push_error_toast(
   title: string,
   error: unknown,
   options: DesktopToastOptions = {},
 ): DesktopToastId {
-  const { persistent, ...presentation } = options;
-  return toast.error(title, {
-    ...presentation,
-    description: read_error_message(error),
-    duration:
-      persistent || options.action || options.dismissible === false
-        ? Number.POSITIVE_INFINITY
-        : ERROR_TOAST_DURATION_MS,
-    ...(options.dismissible === undefined ? {} : { closeButton: options.dismissible }),
+  const description = read_error_message(error);
+  return enqueue_toast("error", title, {
+    ...options,
+    id: options.id ?? `error:${title}\0${description}`,
+    description,
   });
 }
 
@@ -95,7 +108,7 @@ export function push_progress_toast(
   options: ProgressToastOptions,
   show_immediately = false,
 ): DesktopToastId {
-  const owner_token = `${PROGRESS_TOAST_SONNER_ID}:${++progress_owner_seed}`;
+  const owner_token = `${PROGRESS_TOAST_OWNER_PREFIX}:${++progress_owner_seed}`;
   // 连续模态任务沿用可见时段，接管时不重新隐藏遮罩。
   let shown_at: number | null = Date.now();
   if (options.presentation === "modal") {
@@ -129,17 +142,15 @@ function finish_progress_toast(state: ProgressToastState): void {
   progress_timer = setTimeout(() => write_progress_toast(null), PROGRESS_TOAST_DISMISS_DELAY_MS);
 }
 
-/** 进度按任务身份关闭，普通通知按 Sonner ID 关闭。 */
+/** 进度按任务身份关闭，普通通知交由共享管理器关闭。 */
 export function dismiss_toast(toast_id?: DesktopToastId): void {
   if (toast_id === undefined) {
-    for (const { id } of toast.getToasts()) {
-      if (id !== PROGRESS_TOAST_SONNER_ID) toast.dismiss(id);
-    }
+    desktop_toast_manager.close();
     if (progress_state !== null) finish_progress_toast(progress_state);
   } else if (progress_state?.owner_token === toast_id) {
     finish_progress_toast(progress_state);
   } else {
-    toast.dismiss(toast_id);
+    desktop_toast_manager.close(String(toast_id));
   }
 }
 
