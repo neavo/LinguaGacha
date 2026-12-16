@@ -32,12 +32,17 @@ import {
   estimate_throw_velocity,
   MASCOT_PHYSICS,
   record_velocity_sample,
+  resolve_drag_floor_y,
   resolve_ground_y,
   resolve_landing_impact,
+  resolve_settled_left,
+  resolve_step_hop_target,
+  resolve_valid_left_ranges,
   step_mascot_flight,
   type MascotFlightBounds,
   type MascotFlightState,
   type MascotLandingImpact,
+  type MascotLeftRange,
   type MascotPlatform,
   type PointerVelocitySample,
 } from "./lingua-mascot-physics";
@@ -138,7 +143,7 @@ function to_motion_snapshot(flight: MascotFlightState, movement: FlightMode): Mo
   };
 }
 
-/** 上一次平稳站立时的横轨位置、高度与横轨宽度快照，用于区分走动跨阶与原地地形突变。 */
+/** 记录上次站位，用来区分主动跨阶、脚下平台变化和横轨缩放。 */
 type GroundedAnchor = Readonly<{
   left: number;
   y: number;
@@ -226,7 +231,7 @@ function are_platforms_equal(
   return true;
 }
 
-/** 计算指针当前坐标对应的合法横轨位置与贴面竖直偏移（不穿入状态卡片内部）。 */
+/** 拖拽时限制横向行程，并让整张画布避开卡片。 */
 function resolve_drag_position(
   session: DragSession,
   client_x: number,
@@ -237,10 +242,10 @@ function resolve_drag_position(
     0,
     Math.min(session.bounds.max_left, session.start_left + (client_x - session.start_client_x)),
   );
-  const ground_y = resolve_ground_y(left, platforms);
+  const floor_y = resolve_drag_floor_y(left, platforms);
   const offset_y = Math.max(
     -session.bounds.max_lift_px,
-    Math.min(ground_y, session.start_offset_y + (client_y - session.start_client_y)),
+    Math.min(floor_y, session.start_offset_y + (client_y - session.start_client_y)),
   );
   return { left, offset_y };
 }
@@ -291,7 +296,8 @@ export function AgentMascot(props: AgentMascotProps): JSX.Element {
     mode: "grounded" as MotionState["mode"],
     effective_left: 0,
     max_left: 0,
-  }); // 供悬空卸载时兜底落回最新横轨位置
+    valid_ranges: [] as readonly MascotLeftRange[],
+  }); // 卸载和定时步态共用最新横轨快照，平台变化无需重启计时器。
   // 以下边沿检测引用严格隔离在挂载实例内，防止从运行中工程切到空闲工程时误触庆祝或报错。
   const was_agent_running_ref = useRef(props.agent_running);
   const prev_chat_running_ref = useRef(props.chat_running);
@@ -646,46 +652,78 @@ export function AgentMascot(props: AgentMascotProps): JSX.Element {
   const animating = props.active && page_visible && !reduced_motion;
   const tick_interval = resolve_tick_interval(pose);
   const max_left = Math.max(0, rail_width - MASCOT_CANVAS_CSS_SIZE); // 横轨可移动最大左偏移（px）
-  const base_left = Math.round(x_ratio * max_left);
-  const effective_left = motion.left !== null ? motion.left : base_left;
+  const valid_ranges = useMemo(
+    () => resolve_valid_left_ranges(max_left, platforms),
+    [max_left, platforms],
+  );
+  const raw_left = Math.min(max_left, Math.round(x_ratio * max_left)); // 横轨宽度可能含小数。
+  const effective_left =
+    motion.left ?? resolve_settled_left(raw_left, max_left, platforms, valid_ranges);
   const current_ground_y = resolve_ground_y(effective_left, platforms);
   const effective_offset_y = motion.mode === "grounded" ? current_ground_y : motion.offset_y;
 
-  // 同步当前视口坐标到卸载兜底引用。
+  // 在绘制前区分主动跨阶与脚下平台升降。首次定位和横轨缩放只校正站位。
   useLayoutEffect(() => {
-    live_position_ref.current = { mode: motion.mode, effective_left, max_left };
-  }, [motion.mode, effective_left, max_left]);
+    live_position_ref.current = { mode: motion.mode, effective_left, max_left, valid_ranges };
+    if (motion.mode !== "grounded" || max_left <= 0) return;
 
-  // 走动跨过台阶边缘或脚下台阶动态变化时，在绘制前无缝触发自主跨阶或原地起落（首次量测、减动效与决策切换静默对齐）。
-  useLayoutEffect(() => {
-    if (motion.mode !== "grounded" || rail_width <= 0) return;
     const prev = grounded_anchor_ref.current;
-    grounded_anchor_ref.current = { left: base_left, y: current_ground_y, rail_width };
-    if (prev === null || prev.y === current_ground_y) return;
-    if (!animating || props.attention) return;
+    grounded_anchor_ref.current = { left: effective_left, y: current_ground_y, rail_width };
+    const blocked = raw_left !== effective_left;
+    let target = effective_left;
+    let stop_walk = false;
+    if (prev && prev.rail_width === rail_width) {
+      const direction = raw_left === prev.left ? 0 : raw_left > prev.left ? 1 : -1;
+      const height_changed = prev.y !== current_ground_y;
+      const crossing = direction !== 0 && (blocked || height_changed);
+      if (crossing) {
+        const next = resolve_step_hop_target(prev.left, direction, valid_ranges);
+        stop_walk = next === null;
+        target = next ?? prev.left;
+      }
+      if ((crossing || height_changed) && !stop_walk && animating && !props.attention) {
+        const bounds = measure_flight_bounds(rail_ref.current, rail_width);
+        const hop = create_mascot_hop({
+          from_left: prev.left,
+          from_y: prev.y,
+          target_left: target,
+          target_y: resolve_ground_y(target, platforms),
+          bounds,
+        });
+        start_motion(hop, bounds, { mode: "hopping", direction });
+        return;
+      }
+    }
 
-    const stepped = prev.rail_width === rail_width && prev.left !== base_left;
-    const bounds = measure_flight_bounds(rail_ref.current, rail_width);
-    const hop = create_mascot_hop({
-      from_left: stepped ? prev.left : base_left,
-      from_y: prev.y,
-      target_y: current_ground_y,
-      bounds,
-      ...(stepped ? { step_left: base_left, platforms } : {}),
-    });
-    start_motion(hop, bounds, {
-      mode: "hopping",
-      direction: !stepped ? 0 : base_left > prev.left ? 1 : -1,
-    });
+    // 校正只写入会话。同步锚点，避免下一帧把校正误判为反向迈步。
+    if (target === raw_left && !stop_walk) return;
+    grounded_anchor_ref.current = {
+      left: target,
+      y: resolve_ground_y(target, platforms),
+      rail_width,
+    };
+    update_mascot_session_runtime((current) => ({
+      ...current,
+      x_ratio: target / max_left,
+      interaction: stop_walk
+        ? {
+            ...current.interaction,
+            routine: settle_routine_walk(current.interaction.routine, Date.now()),
+          }
+        : current.interaction,
+    }));
   }, [
     animating,
-    base_left,
     current_ground_y,
+    effective_left,
+    max_left,
     motion.mode,
     platforms,
     props.attention,
     rail_width,
+    raw_left,
     start_motion,
+    valid_ranges,
   ]);
 
   const next_expiry = [
@@ -724,6 +762,7 @@ export function AgentMascot(props: AgentMascotProps): JSX.Element {
           action: current.action,
           x_ratio: snapshot.x_ratio,
           max_left,
+          valid_ranges: live_position_ref.current.valid_ranges,
           dt_ms,
           now: tick_now,
         });
@@ -818,7 +857,7 @@ export function AgentMascot(props: AgentMascotProps): JSX.Element {
     const start_left = Math.max(0, Math.min(bounds.max_left, effective_left));
     const start_offset_y = effective_offset_y;
     const start_ground_y = resolve_ground_y(start_left, platforms_ref.current);
-    const caught_in_air = start_offset_y < start_ground_y - 1;
+    const caught_in_air = start_offset_y < start_ground_y - MASCOT_PHYSICS.FLOOR_TOLERANCE_PX;
     const sample_t = performance.now();
     drag_ref.current = {
       pointer_id: event.pointerId,
@@ -895,10 +934,11 @@ export function AgentMascot(props: AgentMascotProps): JSX.Element {
     const current_platforms = platforms_ref.current;
     const pos = resolve_drag_position(session, event.clientX, event.clientY, current_platforms);
     if (reduced_motion) {
-      // 减动效模式跳过飞行动画，按相对正下方支撑面的自由落体等效冲击 √(2gh) 直接结算。
-      const drop_height = Math.max(0, resolve_ground_y(pos.left, current_platforms) - pos.offset_y);
+      // 减动效模式跳过飞行动画，按合法落位相对正下方支撑面的自由落体等效冲击 √(2gh) 直接结算。
+      const settled = resolve_settled_left(pos.left, session.bounds.max_left, current_platforms);
+      const drop_height = Math.max(0, resolve_ground_y(settled, current_platforms) - pos.offset_y);
       const drop_impact = Math.sqrt(2 * MASCOT_PHYSICS.GRAVITY_PX_S2 * drop_height);
-      commit_landing(pos.left, session.bounds.max_left, {
+      commit_landing(settled, session.bounds.max_left, {
         impact: resolve_landing_impact(drop_impact, false),
       });
       return;
@@ -913,7 +953,8 @@ export function AgentMascot(props: AgentMascotProps): JSX.Element {
       current_platforms,
     );
     if (flight === null) {
-      commit_landing(pos.left, session.bounds.max_left, { impact: "soft" });
+      const settled = resolve_settled_left(pos.left, session.bounds.max_left, current_platforms);
+      commit_landing(settled, session.bounds.max_left, { impact: "soft" });
       return;
     }
     start_motion(flight, session.bounds, { mode: "flying" });

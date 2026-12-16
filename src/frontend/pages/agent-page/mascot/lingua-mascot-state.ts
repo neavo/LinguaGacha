@@ -1,4 +1,5 @@
 import type { LocaleKey } from "@shared/i18n";
+import type { MascotLeftRange } from "./lingua-mascot-physics";
 
 /** 灵瓜娘桌宠节拍、超时与交互阈值常量。 */
 export const MASCOT_TIMING = Object.freeze({
@@ -149,6 +150,7 @@ type RoutineStepInput = Readonly<{
   action: MascotActionState;
   x_ratio: number;
   max_left: number;
+  valid_ranges: readonly MascotLeftRange[];
   dt_ms: number;
   now: number;
 }>;
@@ -326,30 +328,36 @@ function resolve_poke_reaction(prev_count: number, prev_at: number, now: number)
   return { kind: "happy", count: next_count, at: now };
 }
 
-/**
- * 在横轨合法区间内按步程范围均匀采样下一次走动目标比例：
- * 排除离当前位过近的区间，靠墙侧自动缩小权重并转向开阔侧，横轨过窄时返回 null。
- */
+/** 按可走距离抽取目标，窄缝和靠墙的一侧不会额外分走概率。 */
 function pick_walk_target_x_ratio(
-  current_x_ratio: number,
-  max_left: number,
+  { x_ratio, max_left, valid_ranges }: RoutineStepInput,
   random: () => number,
 ): number | null {
-  const current_x = current_x_ratio * max_left;
-  const left_min = Math.max(0, current_x - MASCOT_ROUTINE.WALK_MAX_STEP_PX);
-  const left_max = current_x - MASCOT_ROUTINE.WALK_MIN_STEP_PX;
-  const left_span = Math.max(0, left_max - left_min);
+  const x = x_ratio * max_left;
+  const { WALK_MIN_STEP_PX: near, WALK_MAX_STEP_PX: far } = MASCOT_ROUTINE;
+  const segments: MascotLeftRange[] = [];
+  let total = 0;
+  // 分别裁出左右两侧步程内的合法落点。
+  for (const [start, end] of [
+    [x - far, x - near],
+    [x + near, x + far],
+  ] as const) {
+    for (const range of valid_ranges) {
+      const min = Math.max(start, range.min);
+      const max = Math.min(end, range.max);
+      if (max <= min) continue;
+      segments.push({ min, max });
+      total += max - min;
+    }
+  }
+  if (!total) return null;
 
-  const right_min = current_x + MASCOT_ROUTINE.WALK_MIN_STEP_PX;
-  const right_max = Math.min(max_left, current_x + MASCOT_ROUTINE.WALK_MAX_STEP_PX);
-  const right_span = Math.max(0, right_max - right_min);
-
-  const total_span = left_span + right_span;
-  if (total_span <= 0) return null;
-
-  const offset = random() * total_span;
-  const target_x = offset < left_span ? left_min + offset : right_min + (offset - left_span);
-  return target_x / max_left;
+  let offset = random() * total;
+  for (const { min, max } of segments) {
+    if (offset <= max - min) return (min + offset) / max_left;
+    offset -= max - min;
+  }
+  return null;
 }
 
 /** 创建正常静站，或在坐↔走之间插入 20 拍（2s）空手短站过渡。 */
@@ -401,16 +409,17 @@ export function resume_mascot_routine(
 function leave_stand(
   routine: Extract<MascotRoutine, { kind: "stand" }>,
   action: MascotActionState,
-  { now, x_ratio, max_left }: RoutineStepInput,
+  input: RoutineStepInput,
   random: () => number,
 ): MascotRoutine {
+  const { now } = input;
   // 等待期间反复抽签会扭曲坐/走概率分布。
   const next = routine.next ?? (random() < MASCOT_ROUTINE.WALK_PROBABILITY ? "walk" : "sit");
   if (!is_hands_settled(action)) {
     return routine.next === null ? { ...routine, next } : routine;
   }
   if (next === "walk") {
-    const target_x_ratio = pick_walk_target_x_ratio(x_ratio, max_left, random);
+    const target_x_ratio = pick_walk_target_x_ratio(input, random);
     if (target_x_ratio !== null) {
       const speed_px_s = random_in_range(
         MASCOT_ROUTINE.WALK_SPEED_MIN_PX_S,
@@ -455,7 +464,7 @@ export function step_mascot_routine(
     const delta_px = (routine.target_x_ratio - x_ratio) * max_left;
     const step_px = routine.speed_px_s * (clamped_dt_ms / 1_000);
     if (Math.abs(delta_px) <= step_px) {
-      // 走完后一半正常静站，一半经 2~3s 短站过渡再坐下。
+      // 走完后决定正常静站，或经短站过渡再坐下。
       const next = random() < MASCOT_ROUTINE.WALK_PROBABILITY ? "sit" : null;
       return {
         action,

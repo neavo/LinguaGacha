@@ -6,8 +6,12 @@ import {
   estimate_throw_velocity,
   MASCOT_PHYSICS,
   record_velocity_sample,
+  resolve_drag_floor_y,
   resolve_ground_y,
   resolve_landing_impact,
+  resolve_settled_left,
+  resolve_step_hop_target,
+  resolve_valid_left_ranges,
   step_mascot_flight,
   type MascotFlightBounds,
   type MascotPlatform,
@@ -119,64 +123,81 @@ describe("lingua-mascot-physics", () => {
     expect(resolve_landing_impact(MASCOT_PHYSICS.DIZZY_IMPACT_PX_S, false)).toBe("dizzy");
   });
 
-  it("单向平台支持多层取最高台面、自主上下跳阶、贴地撞阶反弹、空中落台与滑出坠落", () => {
-    // 队列（一级台阶 -36）与居中状态条（二级台阶 -72）叠放。
-    const platforms: readonly MascotPlatform[] = [
-      { left: 60, right: 380, top_y: -36 },
-      { left: 140, right: 280, top_y: -72 },
-    ];
-    expect(resolve_ground_y(0, platforms)).toBe(0); // foot_x = 28
-    expect(resolve_ground_y(60, platforms)).toBe(-36); // foot_x = 88 -> 队列
-    expect(resolve_ground_y(160, platforms)).toBe(-72); // foot_x = 188 -> 状态条
+  const platforms: readonly MascotPlatform[] = [
+    { left: 72, right: 380, top_y: -36 }, // 队列
+    { left: 160, right: 280, top_y: -72 }, // 状态条
+  ];
+  const narrow_queue = [{ left: 32, right: 440, top_y: -36 }];
+  const ranges = resolve_valid_left_ranges(BOUNDS.max_left, platforms);
 
-    // 自主从队列（-36）向上跳上状态条（-72），即便按最大步长 32ms 推进也能精确越顶落稳。
-    const up_hop = create_mascot_hop({
-      from_left: 108,
-      step_left: 114,
-      from_y: -36,
-      target_y: -72,
-      bounds: BOUNDS,
-      platforms,
-    });
-    const landed_up = run_until_landed(up_hop, BOUNDS, platforms, MASCOT_PHYSICS.MAX_STEP_MS);
-    expect(landed_up.state.offset_y).toBe(-72);
-    expect(resolve_ground_y(landed_up.state.left, platforms)).toBe(-72);
+  it("站立时脚心踩实，拖拽时画布碰到侧面就抬升", () => {
+    expect(ranges).toEqual([
+      { min: 0, max: 16 },
+      { min: 44, max: 104 },
+      { min: 132, max: 252 },
+      { min: 280, max: 352 },
+      { min: 380, max: 400 },
+    ]);
+    expect(resolve_settled_left(30, BOUNDS.max_left, platforms)).toBe(44); // 等距 14px 时优先更高台面
+    expect(resolve_drag_floor_y(16, platforms)).toBe(0);
+    expect(resolve_drag_floor_y(24, platforms)).toBe(-36);
+    expect(resolve_drag_floor_y(120, platforms)).toBe(-72);
+  });
 
-    // 自主走下高台（含 4px 窄边距高落差）一次干脆落到下层台面，绝不回落原地卡顿。
-    const down_hop = create_mascot_hop({
-      from_left: 250,
-      step_left: 255,
-      from_y: -72,
-      target_y: -36,
-      bounds: BOUNDS,
-      platforms,
-    });
-    expect(run_until_landed(down_hop, BOUNDS, platforms).state.offset_y).toBe(-36);
-    const narrow_tall_queue: readonly MascotPlatform[] = [{ left: 32, right: 380, top_y: -84 }];
-    const narrow_drop = create_mascot_hop({
-      from_left: 6,
-      step_left: 3,
-      from_y: -84,
-      target_y: 0,
-      bounds: BOUNDS,
-      platforms: narrow_tall_queue,
-    });
-    expect(run_until_landed(narrow_drop, BOUNDS, narrow_tall_queue).state.offset_y).toBe(0);
+  it("自主走动能跨上状态条再跳回队列，遇到放不下画布的窄缝就收步", () => {
+    // 上跳在 20ms 步长下会因积分误差滑回原处，下跳覆盖最大帧间隔。
+    const hop = (from_left: number, direction: -1 | 1, dt_ms: number) => {
+      const target_left = resolve_step_hop_target(from_left, direction, ranges)!;
+      const initial = create_mascot_hop({
+        from_left,
+        from_y: resolve_ground_y(from_left, platforms),
+        target_left,
+        target_y: resolve_ground_y(target_left, platforms),
+        bounds: BOUNDS,
+      });
+      return run_until_landed(initial, BOUNDS, platforms, dt_ms).state;
+    };
+    expect(hop(104, 1, 20).offset_y).toBe(-72);
+    expect(hop(132, -1, MASCOT_PHYSICS.MAX_STEP_MS).offset_y).toBe(-36);
+    expect(
+      resolve_step_hop_target(4, -1, resolve_valid_left_ranges(BOUNDS.max_left, narrow_queue)),
+    ).toBeNull();
+  });
 
-    // 低地面向右猛甩撞到队列左侧立面时弹性反弹，绝不穿模进台阶内部。
+  it("横甩撞到卡片侧面会反弹，从台顶滑出后能越过队列落地", () => {
     const step_hit = create_mascot_flight(0, 0, { vx: 700, vy: 0 }, BOUNDS, platforms)!;
     const hit_result = run_until_landed(step_hit, BOUNDS, platforms);
     expect(hit_result.state.hit_wall).toBe(true);
     expect(hit_result.state.offset_y).toBe(0);
-    expect(hit_result.state.left + MASCOT_CANVAS_CSS_SIZE / 2).toBeLessThan(60);
-
-    // 空中垂直放下稳稳落到状态条顶面；在状态条上向左猛甩滑出左缘后自然跌落到队列或地面。
-    const drop_on_top = create_mascot_flight(180, -140, { vx: 0, vy: 0 }, BOUNDS, platforms)!;
-    expect(run_until_landed(drop_on_top, BOUNDS, platforms).state.offset_y).toBe(-72);
+    expect(hit_result.state.left + MASCOT_CANVAS_CSS_SIZE).toBeLessThanOrEqual(72);
 
     const slide_off = create_mascot_flight(140, -72, { vx: -750, vy: 0 }, BOUNDS, platforms)!;
     const fell_off = run_until_landed(slide_off, BOUNDS, platforms);
-    expect(fell_off.state.offset_y).toBeGreaterThan(-72);
-    expect(fell_off.state.offset_y).toBe(resolve_ground_y(fell_off.state.left, platforms));
+    expect(fell_off.state.offset_y).toBe(0);
+    expect(fell_off.state.left + MASCOT_CANVAS_CSS_SIZE).toBeLessThanOrEqual(72);
+  });
+
+  it("擦过桌角时向外滑落，外侧放不下画布时站上台沿", () => {
+    // 同一帧穿过状态条和队列高度，滑离状态条后仍由队列接住。
+    const corner_drop = create_mascot_flight(118, -84, { vx: 0, vy: 1_600 }, BOUNDS, platforms)!;
+    const corner_landed = run_until_landed(
+      corner_drop,
+      BOUNDS,
+      platforms,
+      MASCOT_PHYSICS.MAX_STEP_MS,
+    );
+    expect(corner_landed.state.offset_y).toBe(-36);
+    expect(corner_landed.state.left + MASCOT_CANVAS_CSS_SIZE).toBeLessThanOrEqual(160);
+
+    const tight_corner_drop = create_mascot_flight(
+      0,
+      -100,
+      { vx: 0, vy: 0 },
+      BOUNDS,
+      narrow_queue,
+    )!;
+    const tight_landed = run_until_landed(tight_corner_drop, BOUNDS, narrow_queue);
+    expect(tight_landed.state.offset_y).toBe(-36);
+    expect(tight_landed.state.left).toBe(4);
   });
 });

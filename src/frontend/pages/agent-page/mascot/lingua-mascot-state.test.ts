@@ -85,6 +85,7 @@ describe("lingua-mascot-state", () => {
     grounded: true,
     x_ratio: 0.5,
     max_left: 400,
+    valid_ranges: [{ min: 0, max: 400 }],
     dt_ms: MASCOT_TIMING.TICK_MS,
     now: start,
   } as const;
@@ -114,11 +115,18 @@ describe("lingua-mascot-state", () => {
     expect(just_closed.action.phase_ticks).toBe(0);
     expect(just_closed.routine).toEqual(wait_walk.routine);
     const walk = step_mascot_routine(
-      { ...ground, routine: just_closed.routine, action: settled_idle, now: start + settle_ms },
+      {
+        ...ground,
+        routine: just_closed.routine,
+        action: settled_idle,
+        now: start + settle_ms,
+        valid_ranges: [{ min: 0, max: 210 }], // 右侧空间不足，抽样只能向左走。
+      },
       () => 0.9,
     );
     if (walk.routine?.kind !== "walk") throw new Error("空手静置满 20 拍后应沿用先前抽中的散步");
     expect(walk.action.kind).toBe("idle");
+    expect(walk.routine.target_x_ratio).toBeLessThan(ground.x_ratio);
 
     // 2. 走动中途空手周期演满也不新开动作；抵达后可进入固定 20 拍短站过渡再坐下。
     const idle_end = { ...walk.action, phase_ticks: walk.action.target_ticks - 1 };
@@ -166,7 +174,13 @@ describe("lingua-mascot-state", () => {
       until: sat.routine.until + settle_ms,
       next: "walk",
     });
-    const narrow = { ...ground, routine: stand, action: settled_idle, max_left: 20 };
+    const narrow = {
+      ...ground,
+      routine: stand,
+      action: settled_idle,
+      max_left: 20,
+      valid_ranges: [{ min: 0, max: 20 }],
+    };
     expect(step_mascot_routine(narrow, () => 0).routine?.kind).toBe("sit");
   });
 
