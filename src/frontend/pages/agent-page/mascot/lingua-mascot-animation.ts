@@ -100,9 +100,21 @@ const SCAN = {
   period: MASCOT_ACTION_PERIODS.inspect,
 } as const;
 const CHEER = { crouch: 2, jump: 3, land: 8, recover: 10, sparkle: 18, rest: 26 } as const;
+// 摸头只跳一次。任务成功会持续展示，每轮二连跳后留出休息时间。
+const CELEBRATE = {
+  crouch: 1,
+  jump1: 2,
+  land1: 7,
+  jump2: 9,
+  land2: 14,
+  recover: 16,
+  rest: 24,
+  period: 44,
+  sparkle_ticks: 2, // 落稳后两颗星交替闪烁
+} as const;
 const YAWN = { start: 20, end: 45, period: 24 } as const;
 
-/** 常态动作按自身起拍推进，单次动作按触发时刻计拍，摸头期间收到成功回报也不会重播雀跃。 */
+/** 常态动作按自身起拍推进，情绪与庆祝动作按触发时刻计拍。 */
 export function resolve_mascot_frame(
   pose: MascotPose,
   stance: MascotStance,
@@ -260,6 +272,7 @@ export function resolve_mascot_layers(frame: MascotFrame): readonly SpriteLayer[
   let curl = tail === TAIL_END.swing ? CURL.swing : CURL.down;
   let shadow: SpriteLayer | null = SHADOW;
   const signs: SpriteLayer[] = [];
+  let cheering = false; // 摸头和任务成功共用腾空姿势，各自控制节拍和装饰。
 
   switch (action) {
     case "idle":
@@ -273,25 +286,35 @@ export function resolve_mascot_layers(frame: MascotFrame): readonly SpriteLayer[
       break;
     }
     case "happy":
-    case "celebrate":
       hands = ARMS.fists;
-      mouth = action === "happy" ? MOUTH.grin : MOUTH.laugh;
-      if (action === "happy") eyes = EYES.happy;
+      mouth = MOUTH.grin;
+      eyes = EYES.happy;
       if (tick < CHEER.sparkle) signs.push(shift(SIGNS.heart, 0, tick < CHEER.land ? 0 : -2));
-      if (tick >= CHEER.jump && tick < CHEER.land) {
-        hands = ARMS.cheer;
-        dy = -2;
-        nod = 1;
-        legs = FEET.cheer;
-        shadow = SMALL_SHADOW;
-        tail = TAIL_END.up;
-        curl = CURL.up;
-      } else if (tick >= CHEER.crouch && tick < CHEER.recover) {
-        dy = 1;
-      } else if (tick >= CHEER.sparkle && tick < CHEER.rest) {
-        signs.push(SIGNS.spark, SIGNS.glint);
+      cheering = tick >= CHEER.jump && tick < CHEER.land;
+      if (tick >= CHEER.crouch && tick < CHEER.recover) dy = 1;
+      if (tick >= CHEER.sparkle && tick < CHEER.rest) signs.push(SIGNS.spark, SIGNS.glint);
+      break;
+    case "celebrate": {
+      const phase = tick % CELEBRATE.period;
+      const first = phase >= CELEBRATE.jump1 && phase < CELEBRATE.land1;
+      const second = phase >= CELEBRATE.jump2 && phase < CELEBRATE.land2;
+      cheering = first || second;
+      if (phase >= CELEBRATE.crouch && phase < CELEBRATE.recover) dy = 1;
+      hands = ARMS.fists;
+      mouth = MOUTH.laugh;
+      if (phase < CELEBRATE.rest) eyes = EYES.happy;
+      if (phase < CELEBRATE.land1) {
+        signs.push(shift(SIGNS.heart, 0, first ? -2 : 0));
+      } else if (phase < CELEBRATE.recover) {
+        const lift = second ? -1 : 0;
+        signs.push(shift(SIGNS.spark, 0, lift), shift(SIGNS.glint, 0, lift));
+      } else if (phase < CELEBRATE.rest) {
+        signs.push(
+          Math.floor(phase / CELEBRATE.sparkle_ticks) % 2 === 0 ? SIGNS.spark : SIGNS.glint,
+        );
       }
       break;
+    }
     case "pout":
       hands = ARMS.cross;
       eyes = EYES.mad;
@@ -355,6 +378,16 @@ export function resolve_mascot_layers(frame: MascotFrame): readonly SpriteLayer[
     default:
       ({ eyes, mouth, hands, nod } = resolve_prop_expression(action, tick, stance, eyes));
       if (blink) eyes = EYES.closed;
+  }
+
+  if (cheering) {
+    hands = ARMS.cheer;
+    dy = -2;
+    nod = 1;
+    legs = FEET.cheer;
+    shadow = SMALL_SHADOW;
+    tail = TAIL_END.up;
+    curl = CURL.up;
   }
 
   if (stance.kind === "sit") {

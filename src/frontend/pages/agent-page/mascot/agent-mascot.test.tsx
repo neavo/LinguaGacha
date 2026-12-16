@@ -452,6 +452,7 @@ describe("AgentMascot", () => {
       expect(mascot.style.transform).toBe("");
 
       reset_mascot_session_for_tests();
+      // 保存位置落在状态条左侧过渡带，挂载时先退到最近的安全边缘。
       window.localStorage.setItem("lg-agent-mascot-x-ratio", "0.1");
       act(() => page_root.render(null));
       status_zone.append(doing_el);
@@ -459,9 +460,10 @@ describe("AgentMascot", () => {
       const hop_mascot = page.querySelector<HTMLDivElement>(".agent-mascot")!;
       expect(hop_mascot.style.transform).toBe("");
 
-      // 自主散步从 left=40（foot_x=68）向右跨过状态条左缘（84），中途触发自主跳跃并站上 -72px 台面。
+      expect(hop_mascot.style.left).toBe("28px");
+
+      // 从边缘起跳，越过过渡带后站上状态条。
       let saw_jump = false;
-      const start_left = Number.parseInt(hop_mascot.style.left, 10);
       act(() => {
         vi.advanceTimersByTime(MASCOT_ROUTINE.INITIAL_STAND_MS);
       });
@@ -476,7 +478,7 @@ describe("AgentMascot", () => {
         if (hop_mascot.style.transform.includes("-72px")) break;
       }
       expect(saw_jump).toBe(true);
-      expect(Number.parseInt(hop_mascot.style.left, 10)).not.toBe(start_left);
+      expect(Number.parseFloat(hop_mascot.style.left)).toBeGreaterThanOrEqual(56);
       expect(hop_mascot.style.transform).toContain("-72px");
 
       // 摸头停下且不改写 localStorage。

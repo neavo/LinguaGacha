@@ -39,7 +39,9 @@ it("各动作在明暗主题下都能绘制，非透明像素有颜色且不超�
       }
     }
     for (const stance of stances) {
-      for (const tick of [0, 2, 4, 8, 18, 20, 21, 25, 30, 35, 38]) {
+      for (const tick of action === "celebrate"
+        ? [0, 1, 3, 8, 10, 18, 30]
+        : [0, 2, 4, 8, 18, 20, 21, 25, 30, 35, 38]) {
         const frame: MascotFrame = { action, stance, tick, blink: tick === 35, bouncing: false };
         const layers = resolve_mascot_layers(frame);
         for (const theme of ["light", "dark"] as const) {

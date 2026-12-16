@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { resolve_mascot_layers, type MascotFrame } from "./lingua-mascot-animation";
+import { SMALL_SHADOW } from "./lingua-mascot-art";
 import { ALL_MASCOT_ACTIONS, type MascotStance } from "./lingua-mascot-state";
 
 /** 固定眨眼和落地反馈，单独观察动作、均匀步拍与坐姿节拍。 */
@@ -32,9 +33,16 @@ describe("lingua-mascot-animation", () => {
     expect(draw(action, sit, tick)).not.toEqual(draw(action, sit, 0));
   });
 
-  it("重摔眩晕采用趴地缓慢喘气与头顶金星绕圈，不触发左右横抽", () => {
+  it("重摔眩晕时趴地喘气，头顶金星持续转动", () => {
     const stand = { kind: "stand" } as const;
     expect(draw("dizzy", stand, 3)).not.toEqual(draw("dizzy", stand, 0));
     expect(draw("dizzy", stand, 6)).not.toEqual(draw("dizzy", stand, 0));
+  });
+
+  it("任务成功时连跳两次，落稳休息后继续庆祝", () => {
+    // 只看腾空时缩小的影子，避免把表情或星光变化误当成起跳。
+    const airborne = (tick: number) =>
+      draw("celebrate", { kind: "stand" }, tick).includes(SMALL_SHADOW);
+    expect([3, 8, 10, 30, 47].map(airborne)).toEqual([true, false, true, false, true]);
   });
 });
