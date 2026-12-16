@@ -1,9 +1,11 @@
 import { Type } from "typebox";
 import { Check } from "typebox/value";
 import {
+  AGENT_IMAGE_INPUT_MAX_BYTES,
   AGENT_IMAGE_MAX_BYTES,
   AGENT_IMAGE_MAX_COUNT,
   AGENT_IMAGE_MAX_EDGE,
+  AGENT_IMAGE_MAX_PIXELS,
   type AgentImage,
 } from "../../../shared/agent-image";
 import type { AgentWorkspaceRequestChannel } from "../workspace/runtime/request-channel";
@@ -19,11 +21,17 @@ export const WORKSPACE_IMAGE_REQUEST_SCHEMA = Type.Object(
 
 /** 向模型声明工作区看图接口。 */
 export function describe_emit_image(): string {
+  const input_mib = AGENT_IMAGE_INPUT_MAX_BYTES / (1024 * 1024);
   const max_kib = AGENT_IMAGE_MAX_BYTES / 1024;
-  return (
-    `/** 输出本机图片文件（PNG、JPEG、WebP、BMP、AVIF、GIF），\`path\` 为绝对路径或工作区相对路径，同一次 \`workspace_run\` 内合计最多 ${AGENT_IMAGE_MAX_COUNT} 张，超出需另起调用，长边超过 ${AGENT_IMAGE_MAX_EDGE} 像素会按比例缩小（小图不放大），超 ${max_kib} KiB 时继续压缩或缩小，实际输出尺寸见回执 \`images\` */\n` +
-    "emitImage(path: string): Promise<void>;"
-  );
+  const max_megapixels = AGENT_IMAGE_MAX_PIXELS / 1_000_000;
+  return [
+    "/**",
+    ` * 输出本机图片给模型查看（支持 PNG、JPEG、WebP、BMP、AVIF、GIF），\`path\` 为绝对路径或工作区相对路径。`,
+    ` * 单次 \`workspace_run\` 最多 ${AGENT_IMAGE_MAX_COUNT} 张（超出须另起调用）；单图输入不超过 ${input_mib} MiB、${max_megapixels}M 像素。`,
+    ` * 输出按需等比缩至长边 ≤ ${AGENT_IMAGE_MAX_EDGE} px（不放大）且体积 ≤ ${max_kib} KiB，实际尺寸见回执 \`images\`。`,
+    " */",
+    "emitImage(path: string): Promise<void>;",
+  ].join("\n");
 }
 
 /** 只借用请求通道，执行状态由父进程持有。 */

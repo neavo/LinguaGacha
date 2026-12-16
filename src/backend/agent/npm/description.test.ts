@@ -8,7 +8,8 @@ it("模型声明与公共 API 双向兼容，示例及错误参数可编译", ()
   check_typescript([
     `
 import type { NpmApi as ActualApi } from "${source}";
-${format_npm_typescript_api()}
+${format_npm_typescript_api().replace("declare module '@lg/npm'", "declare namespace NpmModule")}
+const npm = NpmModule.npm;
 declare const actual: ActualApi;
 const described: NpmApi = actual;
 const implementation: ActualApi = npm;
