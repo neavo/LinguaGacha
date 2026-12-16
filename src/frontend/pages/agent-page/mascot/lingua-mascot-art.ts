@@ -322,7 +322,6 @@ export const INSPECT = {
     ".....oyo",
     "......oo",
   ),
-  lowered: layer(17, 16, ".oooo.", "oIffIo", "ofIIio", "oIIiio", ".oiio.", "..oy.."),
   hand: layer(18, 18, ".oo.", "osso", "owwo", "oUuo", ".oo."),
 };
 export const SIGNS = {

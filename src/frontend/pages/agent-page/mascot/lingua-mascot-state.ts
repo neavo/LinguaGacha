@@ -4,7 +4,6 @@ import type { LocaleKey } from "@shared/i18n";
 export const MASCOT_TIMING = Object.freeze({
   TICK_MS: 100, // 活跃态 10fps 像素节拍
   SLEEP_TICK_MS: 400, // 趴睡态降频节拍，减少后台重绘
-  IDLE_ROUTINE_START_MS: 5_000, // 空闲后进入自主轻日常的起点
   IDLE_TO_YAWN_MS: 60_000, // 空闲触发睡前伸懒腰阈值
   IDLE_TO_SLEEP_MS: 75_000, // 空闲进入趴睡阈值
   HAPPY_DURATION_MS: 3_000, // 单点摸头开心持续时长
@@ -12,8 +11,6 @@ export const MASCOT_TIMING = Object.freeze({
   DIZZY_DURATION_MS: 3_000, // 高空坠落眩晕持续时长
   ERROR_DURATION_MS: 3_000, // 出错瞬时委屈持续时长
   TIP_DURATION_MS: 10_000, // 发消息后小 Tip 展示时长
-  WORK_ACTION_MIN_MS: 8_000, // 单组工作上身动作的最短持续时长
-  WORK_ACTION_MAX_MS: 16_000, // 单组工作上身动作的最长持续时长
   WORK_SPEECH_FIRST_MIN_MS: 18_000, // 长任务首次冒泡的最短等待时长（短任务不打扰）
   WORK_SPEECH_FIRST_MAX_MS: 28_000, // 长任务首次冒泡的最长等待时长
   WORK_SPEECH_INTERVAL_MIN_MS: 30_000, // 两次工作冒泡之间的最短静默间隔
@@ -30,54 +27,24 @@ export const MASCOT_TIMING = Object.freeze({
   BLINK_DURATION_TICKS: 2, // 单次闭眼持续（tick）
 });
 
-/** 自主节律模式：空闲漫步与任务期工作节律共用同一套步进器。 */
-type MascotRoutineMode = "idle" | "working";
-
-/** 单种自主节律模式的时长、步程与速度配置。 */
-type MascotRoutineProfile = Readonly<{
-  first_rest_min_ms: number; // 进入该模式后的首次停顿下限（0 表示直接开始活动）
-  first_rest_max_ms: number;
-  rest_min_ms: number; // 两次活动之间的最短停顿时长
-  rest_max_ms: number;
-  sit_min_ms: number; // 坐边晃脚最短持续时长
-  sit_max_ms: number;
-  stroll_probability: number; // 抽中小步走动的概率（其余为坐边晃脚）
-  stroll_min_step_px: number; // 单次最小横向步程，避免原地小幅挪动像抽搐
-  stroll_max_step_px: number; // 单次最大横向步程，短步高频更灵动且不抢视线
-  stroll_speed_min_px_s: number; // 走动最慢小碎步速度（px/s）
-  stroll_speed_max_px_s: number; // 走动最快小碎步速度（px/s）
-}>;
-
-/** 空闲与工作态的自主节律配置表：短步高频，工作态首次先稳住专心干活。 */
-export const MASCOT_ROUTINE_PROFILES: Readonly<Record<MascotRoutineMode, MascotRoutineProfile>> =
-  Object.freeze({
-    idle: Object.freeze({
-      first_rest_min_ms: 0,
-      first_rest_max_ms: 0,
-      rest_min_ms: 1_800,
-      rest_max_ms: 4_200,
-      sit_min_ms: 2_500,
-      sit_max_ms: 5_000,
-      stroll_probability: 0.72,
-      stroll_min_step_px: 32,
-      stroll_max_step_px: 110,
-      stroll_speed_min_px_s: 28,
-      stroll_speed_max_px_s: 40,
-    }),
-    working: Object.freeze({
-      first_rest_min_ms: 3_000,
-      first_rest_max_ms: 5_000,
-      rest_min_ms: 2_800,
-      rest_max_ms: 5_500,
-      sit_min_ms: 3_000,
-      sit_max_ms: 5_500,
-      stroll_probability: 0.65,
-      stroll_min_step_px: 28,
-      stroll_max_step_px: 88,
-      stroll_speed_min_px_s: 26,
-      stroll_speed_max_px_s: 38,
-    }),
-  });
+/** 待机与工作共用日常节奏。动作收手与坐↔走切换统一经由 20 拍（2s）空手过渡，走动全程空手摆臂。 */
+export const MASCOT_ROUTINE = Object.freeze({
+  INITIAL_STAND_MS: 5_000, // 首次加载先稳稳站定再展开自主活动
+  STAND_MIN_MS: 8_000, // 正常静站基准下限
+  STAND_MAX_MS: 12_000, // 正常静站基准上限
+  TRANSITION_TICKS: 20, // 动作收手静置与坐↔走短站过渡统一拍数（2s，小于空手最短 32 拍）
+  SIT_MIN_MS: 16_000, // 坐姿基准下限
+  SIT_MAX_MS: 24_000, // 坐姿基准上限
+  WALK_PROBABILITY: 0.5, // 站/坐结束后抽中走动（或走完后抽中坐下）的概率
+  WALK_MIN_STEP_PX: 48, // 单次最小横向步程，避免原地小幅挪动
+  WALK_MAX_STEP_PX: 136, // 单次最大横向步程
+  WALK_SPEED_MIN_PX_S: 24, // 散步最慢速度（px/s）
+  WALK_SPEED_MAX_PX_S: 34, // 散步最快速度（px/s）
+  IDLE_ACTION_MIN_CYCLES: 1, // 动作间空手缓冲最短周期数（3.2s）
+  IDLE_ACTION_MAX_CYCLES: 2, // 动作间空手缓冲最长周期数（6.4s）
+  PROP_ACTION_MIN_CYCLES: 2, // 单组道具动作最短完整周期数
+  PROP_ACTION_MAX_CYCLES: 4, // 单组道具动作最长完整周期数
+});
 
 /** 桌宠可展示的情绪和任务姿态。 */
 export const ALL_MASCOT_POSES = Object.freeze([
@@ -96,22 +63,41 @@ export const ALL_MASCOT_POSES = Object.freeze([
 
 export type MascotPose = (typeof ALL_MASCOT_POSES)[number];
 
-/** 任务执行期间随机轮换的上半身工作动作，与下半身姿势正交组合。 */
-export const ALL_MASCOT_WORK_ACTIONS = Object.freeze(["book", "write", "tea", "inspect"] as const);
+/** 常态静止时自主轮换的上半身日常动作（四组道具 + 偶尔捂嘴打哈欠）。 */
+export const ALL_MASCOT_ACTIONS = Object.freeze([
+  "book",
+  "write",
+  "tea",
+  "inspect",
+  "yawn",
+] as const);
 
-export type MascotWorkAction = (typeof ALL_MASCOT_WORK_ACTIONS)[number];
+export type MascotAction = (typeof ALL_MASCOT_ACTIONS)[number];
+export type MascotDailyAction = "idle" | MascotAction;
 
-/** 当前生效的一组工作动作与截止时刻。 */
-type MascotWorkActionState = Readonly<{
-  kind: MascotWorkAction; // 当前随机选中的工作动作类型
-  until: number; // 当前动作到期切换时刻（ms）
+/** 各日常上身动作的完整循环拍数（每拍 100ms），状态推进与帧渲染共用单一事实源。 */
+export const MASCOT_ACTION_PERIODS: Readonly<Record<MascotDailyAction, number>> = Object.freeze({
+  idle: 32,
+  book: 44,
+  write: 36,
+  tea: 48,
+  inspect: 40,
+  yawn: 52,
+});
+
+/** 当前生效的上半身日常动作状态，按自身相对拍数演满整数周期。 */
+export type MascotActionState = Readonly<{
+  kind: MascotDailyAction;
+  phase_ticks: number; // 从本段动作开始累计的拍数
+  target_ticks: number; // 本段计划演满的整周期拍数
+  last_action: MascotAction | null; // 空手时记住上一个动作，避免连续抽中
 }>;
 
 export type MascotDirection = -1 | 0 | 1; // 向左、原地、向右
 export type MascotStance = Readonly<
   | { kind: "stand" }
-  | { kind: "sit" }
-  | { kind: "walk"; direction: -1 | 1; walked_px: number }
+  | { kind: "sit"; sat_ticks: number }
+  | { kind: "walk"; direction: -1 | 1; walked_ticks: number }
   | { kind: "jump"; direction: MascotDirection }
 >;
 
@@ -125,20 +111,14 @@ type MascotSignals = Readonly<{
 
 type MascotActivity = "attention" | "error" | "working" | "idle";
 
-/** 自主节律阶段的瞬时活动：原位停顿、坐边晃脚或迈向新落脚点（绑定归属模式防止跨态串用）。 */
-type MascotRoutine = Readonly<
-  | { mode: MascotRoutineMode; kind: "rest"; until: number }
-  | { mode: MascotRoutineMode; kind: "sit"; until: number }
-  | {
-      mode: MascotRoutineMode;
-      kind: "stroll";
-      target_x_ratio: number;
-      speed_px_s: number;
-      walked_px: number;
-    }
+/** 下半身自主节律：以 `stand` 为中转枢纽；`stand.next` 非空时处于短过渡或等收手，保持空手。 */
+export type MascotRoutine = Readonly<
+  | { kind: "stand"; until: number; next: "sit" | "walk" | null }
+  | { kind: "sit"; started_at: number; until: number }
+  | { kind: "walk"; target_x_ratio: number; speed_px_s: number; walked_ticks: number }
 >;
 
-/** 桌宠局部交互时间窗、工作动作、自主节律与伴随台词。 */
+/** 桌宠局部交互时间窗、日常动作、自主节律与伴随台词。 */
 export type MascotInteraction = Readonly<{
   celebration: LocaleKey | null; // 单独保留成功台词，避免覆盖尚未结束的摸头、轻撞或眩晕反馈
   happy_until: number; // 摸头开心截止时刻
@@ -146,9 +126,9 @@ export type MascotInteraction = Readonly<{
   dizzy_until: number; // 重摔眩晕截止时刻
   error_until: number; // 出错瞬时委屈截止时刻
   landed_at: number; // 最近一次落地时刻，续走比原地站定更早结束屈膝
-  last_active_at: number; // 最近一次活跃交互时刻，用于计算困倦与自主漫步
-  routine: MascotRoutine | null; // 当前自主节律，被高优先级姿态打断时清空
-  work_action: MascotWorkActionState | null; // 工作态当前随机选中的上半身动作
+  last_active_at: number; // 最近一次活跃交互时刻，用于计算困倦与趴睡
+  routine: MascotRoutine | null; // 当前下半身自主节律
+  action: MascotActionState; // 当前上半身日常动作（空手与四组道具整周期轮换）
   work_speech_at: number; // 下一次工作偶尔反馈的计划时刻（0 表示未排期）
   work_speech_until: number; // 当前工作反馈气泡的截止时刻（0 表示未展示）
   speech: MascotSpeech | null; // 当前交互或工作台词
@@ -161,19 +141,22 @@ type PokeReaction = Readonly<{
   at: number; // 本次摸头时刻
 }>;
 
-/** 单拍推进自主节律所需的输入快照。 */
+/** 推进日常动作与步态所需的单拍快照。 */
 type RoutineStepInput = Readonly<{
-  mode: MascotRoutineMode;
+  pose: MascotPose;
+  grounded: boolean;
   routine: MascotRoutine | null;
+  action: MascotActionState;
   x_ratio: number;
   max_left: number;
   dt_ms: number;
   now: number;
 }>;
 
-/** 单拍推进自主节律后的新状态与横轨比例。 */
+/** 同一拍提交动作、步态和位置，跨阶期间只推进动作。 */
 type RoutineStepResult = Readonly<{
-  routine: MascotRoutine;
+  routine: MascotRoutine | null;
+  action: MascotActionState;
   x_ratio: number;
 }>;
 
@@ -199,12 +182,27 @@ function random_in_range(min: number, max: number, random: () => number): number
   return min + random() * (max - min);
 }
 
+/** 在 [min, max] 闭区间内均匀抽取整数。 */
+function random_int_in_range(min: number, max: number, random: () => number): number {
+  return min + Math.floor(random() * (max - min + 1));
+}
+
 /** 从非空列表中抽取一项，注入的随机源遵循 `Math.random` 的取值范围。 */
 function pick_random_item<T>(items: readonly T[], random: () => number): T {
   return items[Math.floor(random() * items.length)]!;
 }
 
-/** 断连时任务仍可能显示运行中，动作调度和姿态必须共用同一判断。 */
+/** 待机与工作态共享同一套自主日常动作与下半身慢节奏。 */
+export function is_routine_pose(pose: MascotPose): pose is "idle" | "working" {
+  return pose === "idle" || pose === "working";
+}
+
+/** 常态以及待决策、报错覆盖态均允许保持坐姿，避免突兀弹起。 */
+function can_keep_sit(pose: MascotPose): boolean {
+  return is_routine_pose(pose) || pose === "attention" || pose === "error";
+}
+
+/** 断连时任务仍可能显示运行中，优先显示待决策和错误反馈。 */
 export function resolve_mascot_activity(signals: MascotSignals): MascotActivity {
   if (signals.attention) return "attention";
   if (signals.has_error) return "error";
@@ -212,7 +210,7 @@ export function resolve_mascot_activity(signals: MascotSignals): MascotActivity 
   return "idle";
 }
 
-/** 摸头、拎起等短暂交互仅覆盖显示，不打断工作动作的轮换。 */
+/** 摸头、拎起等短暂交互仅覆盖显示，不重置日常动作。 */
 export function resolve_mascot_pose(
   activity: MascotActivity,
   interaction: MascotInteraction,
@@ -234,60 +232,83 @@ export function resolve_mascot_pose(
   return "idle";
 }
 
-/** 判断当前姿态是否允许自主节律并返回对应模式。 */
-export function resolve_routine_mode(
-  pose: MascotPose,
-  last_active_at: number,
-  now: number,
-): MascotRoutineMode | null {
-  if (pose === "working") return "working";
-  if (pose === "idle" && now - last_active_at >= MASCOT_TIMING.IDLE_ROUTINE_START_MS) {
-    return "idle";
-  }
-  return null;
-}
-
-/** 仅跨阶时传入起跳方向，原地地形变化为 0。地面朝向始终由本段目标决定。 */
+/** 仅跨阶时传入起跳方向，原地地形变化为 0。坐姿和走动均携带各自相对进度。 */
 export function resolve_mascot_stance(
   pose: MascotPose,
   routine: MascotRoutine | null,
   x_ratio: number,
+  now: number,
   hop_direction: MascotDirection | null = null,
 ): MascotStance {
   if (hop_direction !== null && pose !== "dragging" && pose !== "sleep") {
     return { kind: "jump", direction: hop_direction };
   }
-  if (routine?.mode === pose) {
-    if (routine.kind === "sit") return { kind: "sit" };
-    if (routine.kind === "stroll" && routine.target_x_ratio !== x_ratio) {
-      return {
-        kind: "walk",
-        direction: routine.target_x_ratio > x_ratio ? 1 : -1,
-        walked_px: routine.walked_px,
-      };
-    }
+  if (routine?.kind === "sit" && can_keep_sit(pose)) {
+    return {
+      kind: "sit",
+      sat_ticks: Math.max(0, Math.floor((now - routine.started_at) / MASCOT_TIMING.TICK_MS)),
+    };
+  }
+  if (routine?.kind === "walk" && is_routine_pose(pose) && routine.target_x_ratio !== x_ratio) {
+    return {
+      kind: "walk",
+      direction: routine.target_x_ratio > x_ratio ? 1 : -1,
+      walked_ticks: routine.walked_ticks,
+    };
   }
   return { kind: "stand" };
 }
 
-/** 推进工作态的上半身动作轮换：离开任务工作态清空，到期时随机切换为不同于当前的动作。 */
-export function step_work_action(
-  working: boolean,
-  current: MascotWorkActionState | null,
-  now: number,
-  random: () => number = Math.random,
-): MascotWorkActionState | null {
-  if (!working) return null;
-  if (current !== null && now < current.until) return current;
-  const candidates =
-    current !== null
-      ? ALL_MASCOT_WORK_ACTIONS.filter((kind) => kind !== current.kind)
-      : ALL_MASCOT_WORK_ACTIONS;
+/** 空手是两段动作之间的缓冲，记住上一项动作以免连续重复。 */
+function create_idle_action(last_action: MascotAction | null, cycles: number): MascotActionState {
+  return {
+    kind: "idle",
+    phase_ticks: 0,
+    target_ticks: cycles * MASCOT_ACTION_PERIODS.idle,
+    last_action,
+  };
+}
+
+/** 仅在静止常态下按整周期轮换动作；走动或短站过渡期间保持空手不新开动作。 */
+function step_mascot_action(
+  current: MascotActionState,
+  hold_idle: boolean,
+  random: () => number,
+): MascotActionState {
+  const phase_ticks = current.phase_ticks + 1;
+  if (
+    phase_ticks < current.target_ticks ||
+    phase_ticks % MASCOT_ACTION_PERIODS[current.kind] !== 0
+  ) {
+    return { ...current, phase_ticks };
+  }
+  if (current.kind !== "idle") {
+    return create_idle_action(
+      current.kind,
+      random_int_in_range(
+        MASCOT_ROUTINE.IDLE_ACTION_MIN_CYCLES,
+        MASCOT_ROUTINE.IDLE_ACTION_MAX_CYCLES,
+        random,
+      ),
+    );
+  }
+  if (hold_idle) return { ...current, phase_ticks };
+  const candidates = ALL_MASCOT_ACTIONS.filter((action) => action !== current.last_action);
   const kind = pick_random_item(candidates, random);
-  const duration = Math.round(
-    random_in_range(MASCOT_TIMING.WORK_ACTION_MIN_MS, MASCOT_TIMING.WORK_ACTION_MAX_MS, random),
-  );
-  return { kind, until: now + duration };
+  const cycles =
+    kind === "yawn"
+      ? 1 // 日常打哈欠只演一遍，避免连续打哈欠像嗜睡
+      : random_int_in_range(
+          MASCOT_ROUTINE.PROP_ACTION_MIN_CYCLES,
+          MASCOT_ROUTINE.PROP_ACTION_MAX_CYCLES,
+          random,
+        );
+  return {
+    kind,
+    phase_ticks: 0,
+    target_ticks: cycles * MASCOT_ACTION_PERIODS[kind],
+    last_action: kind,
+  };
 }
 
 /** 打盹态降频以减少后台重绘，其余活跃态保持 10fps 像素节拍。 */
@@ -309,19 +330,18 @@ function resolve_poke_reaction(prev_count: number, prev_at: number, now: number)
  * 在横轨合法区间内按步程范围均匀采样下一次走动目标比例：
  * 排除离当前位过近的区间，靠墙侧自动缩小权重并转向开阔侧，横轨过窄时返回 null。
  */
-function pick_stroll_target_x_ratio(
+function pick_walk_target_x_ratio(
   current_x_ratio: number,
   max_left: number,
-  profile: MascotRoutineProfile,
   random: () => number,
 ): number | null {
   const current_x = current_x_ratio * max_left;
-  const left_min = Math.max(0, current_x - profile.stroll_max_step_px);
-  const left_max = current_x - profile.stroll_min_step_px;
+  const left_min = Math.max(0, current_x - MASCOT_ROUTINE.WALK_MAX_STEP_PX);
+  const left_max = current_x - MASCOT_ROUTINE.WALK_MIN_STEP_PX;
   const left_span = Math.max(0, left_max - left_min);
 
-  const right_min = current_x + profile.stroll_min_step_px;
-  const right_max = Math.min(max_left, current_x + profile.stroll_max_step_px);
+  const right_min = current_x + MASCOT_ROUTINE.WALK_MIN_STEP_PX;
+  const right_max = Math.min(max_left, current_x + MASCOT_ROUTINE.WALK_MAX_STEP_PX);
   const right_span = Math.max(0, right_max - right_min);
 
   const total_span = left_span + right_span;
@@ -329,59 +349,38 @@ function pick_stroll_target_x_ratio(
 
   const offset = random() * total_span;
   const target_x = offset < left_span ? left_min + offset : right_min + (offset - left_span);
-  return clamp_x_ratio(target_x / max_left);
+  return target_x / max_left;
 }
 
-/** 创建一段随机时长的原位停顿。 */
-function create_routine_rest(
-  mode: MascotRoutineMode,
+/** 创建正常静站，或在坐↔走之间插入 20 拍（2s）空手短站过渡。 */
+function create_routine_stand(
   now: number,
   random: () => number,
-  first = false,
+  next: "sit" | "walk" | null = null,
 ): MascotRoutine {
-  const profile = MASCOT_ROUTINE_PROFILES[mode];
-  const min_ms = first ? profile.first_rest_min_ms : profile.rest_min_ms;
-  const max_ms = first ? profile.first_rest_max_ms : profile.rest_max_ms;
-  return {
-    mode,
-    kind: "rest",
-    until: now + Math.round(random_in_range(min_ms, max_ms, random)),
-  };
+  const duration =
+    next !== null
+      ? MASCOT_ROUTINE.TRANSITION_TICKS * MASCOT_TIMING.TICK_MS
+      : Math.round(
+          random_in_range(MASCOT_ROUTINE.STAND_MIN_MS, MASCOT_ROUTINE.STAND_MAX_MS, random),
+        );
+  return { kind: "stand", until: now + duration, next };
 }
 
-/** 随机抽取下一项自主活动（走动或坐边晃脚）；横轨过窄无法成步时退化为坐边晃脚。 */
-function pick_next_routine_activity(
-  mode: MascotRoutineMode,
-  x_ratio: number,
-  max_left: number,
+/** 仅当空手且已静置满统一过渡拍数时，才允许坐下、起身或起步，避免收手瞬间突兀换姿势。 */
+function is_hands_settled(action: MascotActionState): boolean {
+  return action.kind === "idle" && action.phase_ticks >= MASCOT_ROUTINE.TRANSITION_TICKS;
+}
+
+/** 待决策、报错或隐藏停表时温和收步为静站，保留已有的坐姿不弹起。 */
+export function settle_routine_walk(
+  routine: MascotRoutine | null,
   now: number,
-  random: () => number,
-): MascotRoutine {
-  const profile = MASCOT_ROUTINE_PROFILES[mode];
-  if (random() < profile.stroll_probability) {
-    const target_x_ratio = pick_stroll_target_x_ratio(x_ratio, max_left, profile, random);
-    if (target_x_ratio !== null) {
-      return {
-        mode,
-        kind: "stroll",
-        target_x_ratio,
-        walked_px: 0,
-        speed_px_s: random_in_range(
-          profile.stroll_speed_min_px_s,
-          profile.stroll_speed_max_px_s,
-          random,
-        ),
-      };
-    }
-  }
-  return {
-    mode,
-    kind: "sit",
-    until: now + Math.round(random_in_range(profile.sit_min_ms, profile.sit_max_ms, random)),
-  };
+): MascotRoutine | null {
+  return routine?.kind === "walk" ? create_routine_stand(now, Math.random) : routine;
 }
 
-/** 落到目标或越过目标时收步。继续漫步时，空中位移不计入地面步程。 */
+/** 落到目标或越过目标时收步。继续漫步时，空中位移不计入地面步拍。 */
 export function resume_mascot_routine(
   routine: MascotRoutine | null,
   landed_ratio: number,
@@ -389,49 +388,98 @@ export function resume_mascot_routine(
   now: number,
 ): MascotRoutine | null {
   if (
-    routine?.kind !== "stroll" ||
+    routine?.kind !== "walk" ||
     direction === 0 ||
     (routine.target_x_ratio - landed_ratio) * direction > 0
   ) {
     return routine;
   }
-  return create_routine_rest(routine.mode, now, Math.random);
+  return create_routine_stand(now, Math.random);
 }
 
-/** 单拍推进空闲或工作期的自主节律：走动时直接推进横轨位置，抵达或结束后转入随机停顿。 */
+/** 站立到期后仅在空手静置满过渡拍数时坐下或迈步，否则记住去向等待收手稳住。 */
+function leave_stand(
+  routine: Extract<MascotRoutine, { kind: "stand" }>,
+  action: MascotActionState,
+  { now, x_ratio, max_left }: RoutineStepInput,
+  random: () => number,
+): MascotRoutine {
+  // 等待期间反复抽签会扭曲坐/走概率分布。
+  const next = routine.next ?? (random() < MASCOT_ROUTINE.WALK_PROBABILITY ? "walk" : "sit");
+  if (!is_hands_settled(action)) {
+    return routine.next === null ? { ...routine, next } : routine;
+  }
+  if (next === "walk") {
+    const target_x_ratio = pick_walk_target_x_ratio(x_ratio, max_left, random);
+    if (target_x_ratio !== null) {
+      const speed_px_s = random_in_range(
+        MASCOT_ROUTINE.WALK_SPEED_MIN_PX_S,
+        MASCOT_ROUTINE.WALK_SPEED_MAX_PX_S,
+        random,
+      );
+      return { kind: "walk", target_x_ratio, speed_px_s, walked_ticks: 0 };
+    }
+  }
+  const duration = random_in_range(MASCOT_ROUTINE.SIT_MIN_MS, MASCOT_ROUTINE.SIT_MAX_MS, random);
+  return { kind: "sit", started_at: now, until: now + Math.round(duration) };
+}
+
+/** 先推进上身，再用这一拍显示的动作判断能否迈步、坐下或起身。 */
 export function step_mascot_routine(
   input: RoutineStepInput,
   random: () => number = Math.random,
 ): RoutineStepResult {
-  const { mode, max_left, now, x_ratio } = input;
-  const routine = input.routine?.mode === mode ? input.routine : null;
-  if (routine?.kind !== "stroll") {
-    if (routine && now < routine.until) return { routine, x_ratio };
-    // 首次工作和坐姿结束后先停顿，空闲开始或停顿结束时直接选活动。
-    const first = !routine && MASCOT_ROUTINE_PROFILES[mode].first_rest_max_ms > 0;
+  const { pose, routine, max_left, now, x_ratio } = input;
+  if (pose === "sleep") {
+    const action = create_idle_action(
+      input.action.last_action,
+      MASCOT_ROUTINE.IDLE_ACTION_MIN_CYCLES,
+    );
+    return { action, routine: null, x_ratio };
+  }
+  if (!is_routine_pose(pose)) {
+    return { action: input.action, routine: pose === "yawn" ? null : routine, x_ratio };
+  }
+
+  // 走动与短站过渡期保持空手，避免盖住摆臂或拖长过渡。
+  const hold_idle =
+    routine?.kind === "walk" || (routine?.kind === "stand" && routine.next !== null);
+  const action = step_mascot_action(input.action, hold_idle, random);
+  if (!input.grounded) return { action, routine, x_ratio };
+  if (routine === null) return { action, routine: create_routine_stand(now, random), x_ratio };
+
+  if (routine.kind === "walk") {
+    if (max_left <= 0) return { action, routine: create_routine_stand(now, random), x_ratio };
+    // 每次最多走两拍，防止切回页面或主线程卡顿后瞬移。
+    const clamped_dt_ms = Math.min(MASCOT_TIMING.TICK_MS * 2, input.dt_ms);
+    const delta_px = (routine.target_x_ratio - x_ratio) * max_left;
+    const step_px = routine.speed_px_s * (clamped_dt_ms / 1_000);
+    if (Math.abs(delta_px) <= step_px) {
+      // 走完后一半正常静站，一半经 2~3s 短站过渡再坐下。
+      const next = random() < MASCOT_ROUTINE.WALK_PROBABILITY ? "sit" : null;
+      return {
+        action,
+        routine: create_routine_stand(now, random, next),
+        x_ratio: routine.target_x_ratio,
+      };
+    }
+    const next_x_ratio = x_ratio + (Math.sign(delta_px) * step_px) / max_left;
     return {
-      routine:
-        first || routine?.kind === "sit"
-          ? create_routine_rest(mode, now, random, first)
-          : pick_next_routine_activity(mode, x_ratio, max_left, now, random),
-      x_ratio,
+      action,
+      routine: { ...routine, walked_ticks: routine.walked_ticks + 1 },
+      x_ratio: next_x_ratio,
     };
   }
 
-  if (max_left <= 0) return { routine: create_routine_rest(mode, now, random), x_ratio };
-  // 每次最多走两拍，防止切回页面或主线程卡顿后瞬移。
-  const clamped_dt_ms = Math.max(0, Math.min(MASCOT_TIMING.TICK_MS * 2, input.dt_ms));
-  const delta_px = (routine.target_x_ratio - x_ratio) * max_left;
-  const step_px = routine.speed_px_s * (clamped_dt_ms / 1_000);
-  if (Math.abs(delta_px) <= step_px) {
-    return {
-      routine: create_routine_rest(mode, now, random),
-      x_ratio: routine.target_x_ratio,
-    };
+  if (now < routine.until) return { action, routine, x_ratio };
+  if (routine.kind === "sit") {
+    if (!is_hands_settled(action)) return { action, routine, x_ratio };
+    // 坐够后一半正常起身静站，一半经 20 拍短站过渡再散步。
+    const next = random() < MASCOT_ROUTINE.WALK_PROBABILITY ? "walk" : null;
+    return { action, routine: create_routine_stand(now, random, next), x_ratio };
   }
-  const next_x_ratio = x_ratio + (Math.sign(delta_px) * step_px) / max_left;
-  // 只累计地面步长，缩放、重挂和跨阶位移都不改变步态。
-  return { routine: { ...routine, walked_px: routine.walked_px + step_px }, x_ratio: next_x_ratio };
+
+  return { action, routine: leave_stand(routine, action, input, random), x_ratio };
 }
 
 /** 推进长任务期的偶尔工作反馈排期：离开工作态立即清零，按是否批量任务区分台词池。 */
@@ -671,7 +719,7 @@ export type MascotRuntimeSnapshot = Readonly<{
   tick: number; // 递增动画节拍
   now: number; // 与最近一次更新对齐的逻辑时钟，供纯渲染函数使用
   x_ratio: number; // 横轨归一化停靠比例 [0, 1]
-  interaction: MascotInteraction; // 交互时间窗、工作动作、自主节律与台词
+  interaction: MascotInteraction; // 交互时间窗、日常动作、自主节律与台词
   active_tip: MascotTip | null; // 当前挂出的功能性小 Tip
 }>;
 
@@ -723,8 +771,13 @@ export function read_mascot_session_runtime(
         error_until: 0,
         landed_at: 0,
         last_active_at: initial_now,
-        routine: null,
-        work_action: null,
+        // 首次加载先空手稳站 5s，待首段活动（坐下或散步）展开后再切入道具。
+        routine: {
+          kind: "stand",
+          until: initial_now + MASCOT_ROUTINE.INITIAL_STAND_MS,
+          next: null,
+        },
+        action: create_idle_action(null, MASCOT_ROUTINE.IDLE_ACTION_MAX_CYCLES),
         work_speech_at: 0,
         work_speech_until: 0,
         speech: null,

@@ -12,8 +12,9 @@ import type { BatchTask } from "@frontend/app/session/batch-task/use-batch-task"
 import { create_desktop_bridge_api_mock } from "../../../../test/desktop-bridge-mock";
 import { AgentMascot } from "./agent-mascot";
 import {
-  MASCOT_ROUTINE_PROFILES,
+  MASCOT_ROUTINE,
   MASCOT_TIMING,
+  read_mascot_session_runtime,
   reset_mascot_session_for_tests,
 } from "./lingua-mascot-state";
 
@@ -91,7 +92,7 @@ describe("AgentMascot", () => {
     );
   }
 
-  it("坐下时画面和气泡一起下移，平台位置不动，摸头后恢复站姿锚点", () => {
+  it("坐下时画面和气泡一起下移、任务与待决策切换保持坐姿不弹起，摸头后恢复站姿锚点", () => {
     vi.useFakeTimers();
     vi.spyOn(Math, "random").mockReturnValue(0.9);
     render_mascot({ exported_round_id: "export-1" });
@@ -100,7 +101,7 @@ describe("AgentMascot", () => {
     const anchor = container.querySelector<HTMLDivElement>(".agent-mascot-bubble-anchor")!;
     const initial_transform = mascot.style.transform;
     act(() => {
-      vi.advanceTimersByTime(MASCOT_TIMING.IDLE_ROUTINE_START_MS);
+      vi.advanceTimersByTime(MASCOT_ROUTINE.INITIAL_STAND_MS);
     });
     expect(mascot.dataset.stance).toBe("sit");
     expect(mascot.style.transform).toBe(initial_transform);
@@ -108,13 +109,26 @@ describe("AgentMascot", () => {
     expect(offset).toBeGreaterThan(0);
     expect(Number.parseFloat(anchor.style.getPropertyValue("--mascot-anchor-y"))).toBe(-offset);
 
+    // 切入工作态、待决策态及退回空闲，均不打断坐姿。
+    render_mascot({ exported_round_id: "export-1", agent_running: true });
+    expect(mascot.dataset.stance).toBe("sit");
+    render_mascot({ exported_round_id: "export-1", attention: true });
+    expect(mascot.dataset.pose).toBe("attention");
+    expect(mascot.dataset.stance).toBe("sit");
+    render_mascot({ exported_round_id: "export-1" });
+    expect(mascot.dataset.stance).toBe("sit");
+
     act(() => {
       pointer(mascot, "pointerdown");
       pointer(mascot, "pointerup");
     });
     expect(mascot.dataset.stance).toBe("stand");
     expect(canvas.style.translate).toBeFalsy();
-    expect(anchor.style.getPropertyValue("--mascot-anchor-y")).toBe("0px");
+    expect(
+      container
+        .querySelector<HTMLDivElement>(".agent-mascot-bubble-anchor")!
+        .style.getPropertyValue("--mascot-anchor-y"),
+    ).toBe("0px");
   });
 
   it("摸头限时开心、连戳炸毛，轮次真正成功进入持久庆祝直到新任务打断", () => {
@@ -256,30 +270,32 @@ describe("AgentMascot", () => {
     expect(container.querySelector(".agent-mascot-bubble--action")).toBeNull();
   });
 
-  it("批量任务未结束时断连保持错误姿态，重连后立即恢复工作并继续轮换", () => {
+  it("批量任务断连时暂停道具动作，重连后从原拍继续", () => {
     vi.useFakeTimers();
-    vi.spyOn(Math, "random").mockReturnValue(0);
+    vi.spyOn(Math, "random").mockReturnValue(0.9);
     render_mascot({}, root, "translate");
     const mascot = container.querySelector<HTMLDivElement>(".agent-mascot")!;
+    const runtime = () => read_mascot_session_runtime(() => 0).interaction.action;
+    act(() => {
+      vi.advanceTimersByTime((runtime().target_ticks + 1) * MASCOT_TIMING.TICK_MS);
+    });
+    const active_prop = runtime();
+    expect(active_prop.kind).not.toBe("idle");
+
     render_mascot({ has_error: true }, root, "translate");
     act(() => {
       vi.advanceTimersByTime(MASCOT_TIMING.ERROR_DURATION_MS + MASCOT_TIMING.TICK_MS);
     });
     expect(mascot.dataset.pose).toBe("error");
-    expect(mascot.dataset.workAction).toBeUndefined();
+    expect(mascot.dataset.action).toBe("error");
 
     render_mascot({}, root, "translate");
     expect(mascot.dataset.pose).toBe("working");
-    const resumed = mascot.dataset.workAction;
-    expect(resumed).toBeTruthy();
-    act(() => {
-      vi.advanceTimersByTime(MASCOT_TIMING.WORK_ACTION_MIN_MS);
-    });
-    expect(mascot.dataset.workAction).toBeDefined();
-    expect(mascot.dataset.workAction).not.toBe(resumed);
+    expect(mascot.dataset.action).toBe(active_prop.kind);
+    expect(runtime().phase_ticks).toBe(active_prop.phase_ticks);
   });
 
-  it("多工程卸载重挂同步漫步与悬空位置、情绪、小 Tip 剩余时长与工作动作，且切空闲不误触庆祝", () => {
+  it("多工程卸载重挂同步漫步与悬空位置、情绪、小 Tip 剩余时长与日常动作，且切空闲不打断动作或误触庆祝", () => {
     vi.useFakeTimers();
     vi.spyOn(Math, "random").mockReturnValue(0.2);
     const orig_rect = HTMLElement.prototype.getBoundingClientRect;
@@ -297,18 +313,17 @@ describe("AgentMascot", () => {
 
       // 自主漫步一段距离（不写 localStorage），随后触发小 Tip 并进入工作态
       act(() => {
-        vi.advanceTimersByTime(MASCOT_TIMING.IDLE_ROUTINE_START_MS + 1_500);
+        vi.advanceTimersByTime(MASCOT_ROUTINE.INITIAL_STAND_MS + 1_500);
       });
       const strolled_left = Number.parseInt(first_mascot.style.left, 10);
       expect(strolled_left).not.toBe(initial_left);
       expect(window.localStorage.getItem("lg-agent-mascot-x-ratio")).toBeNull();
 
       render_mascot({ tip_context: search_tip, agent_running: true, chat_running: true });
-      const first_action = first_mascot.dataset.workAction;
-      expect(first_action).toBeTruthy();
+      expect(first_mascot.dataset.stance).toBe("walk");
       expect(container.querySelector(".agent-mascot-bubble--tip")).not.toBeNull();
 
-      // 工作期短暂摸头开心结束回到工作态后，仍延续原工作动作而非清空重置
+      // 摸头后恢复工作姿态，保留散步到达的位置。
       act(() => {
         pointer(first_mascot, "pointerdown");
         pointer(first_mascot, "pointerup");
@@ -318,35 +333,34 @@ describe("AgentMascot", () => {
         vi.advanceTimersByTime(4_000);
       });
       expect(first_mascot.dataset.pose).toBe("working");
-      expect(first_mascot.dataset.workAction).toBe(first_action);
       const before_switch_left = Number.parseInt(first_mascot.style.left, 10);
       expect(before_switch_left).not.toBe(initial_left);
+      const resumed_action = first_mascot.dataset.action;
 
-      // 模拟切换到另一正在运行批量任务的工程：卸载重挂后位置、工作动作与 Tip 剩余倒计时无缝同步
+      // 模拟切换到另一正在运行批量任务的工程：卸载重挂后位置、动作与 Tip 剩余倒计时无缝同步
       act(() => root.render(null));
       render_mascot({ tip_context: search_tip, agent_running: false }, root, "translate");
       const second_mascot = container.querySelector<HTMLDivElement>(".agent-mascot")!;
       expect(Number.parseInt(second_mascot.style.left, 10)).toBe(before_switch_left);
       expect(second_mascot.dataset.pose).toBe("working");
-      expect(second_mascot.dataset.workAction).toBe(first_action);
+      expect(second_mascot.dataset.action).toBe(resumed_action);
       expect(container.querySelector(".agent-mascot-bubble--tip")).not.toBeNull();
 
-      // 剩余约 6s 后小 Tip 按续接倒计时自动收起，同时累计工作时长超过首组动作窗口后自动轮换为另一动作
+      // 剩余约 6s 后小 Tip 按续接倒计时自动收起
       act(() => {
         vi.advanceTimersByTime(6_100);
       });
       expect(container.querySelector(".agent-mascot-bubble--tip")).toBeNull();
-      expect(second_mascot.dataset.workAction).toBeTruthy();
-      expect(second_mascot.dataset.workAction).not.toBe(first_action);
 
-      // 模拟从运行中工程切到空闲工程（含已有历史完成轮次）：保持位置，不误触发庆祝
+      // 模拟从运行中工程切到空闲工程（含已有历史完成轮次）：保持位置和当前动作，不误触发庆祝
       const latest_left = Number.parseInt(second_mascot.style.left, 10);
+      const latest_action = second_mascot.dataset.action;
       act(() => root.render(null));
       render_mascot({ completed_round_id: "old-round" });
       const idle_mascot = container.querySelector<HTMLDivElement>(".agent-mascot")!;
       expect(Number.parseInt(idle_mascot.style.left, 10)).toBe(latest_left);
       expect(idle_mascot.dataset.pose).toBe("idle");
-      expect(idle_mascot.dataset.workAction).toBeUndefined();
+      expect(idle_mascot.dataset.action).toBe(latest_action);
 
       // 拖拽悬空中途切工程时，卸载兜底把最新横坐标落回会话态，不闪回起飞前位置
       act(() => {
@@ -449,7 +463,7 @@ describe("AgentMascot", () => {
       let saw_jump = false;
       const start_left = Number.parseInt(hop_mascot.style.left, 10);
       act(() => {
-        vi.advanceTimersByTime(MASCOT_TIMING.IDLE_ROUTINE_START_MS);
+        vi.advanceTimersByTime(MASCOT_ROUTINE.INITIAL_STAND_MS);
       });
       for (let i = 0; i < 60; i++) {
         act(() => {
@@ -484,14 +498,14 @@ describe("AgentMascot", () => {
       });
       expect(hop_mascot.dataset.pose).toBe("dizzy");
 
-      // 任务中失焦继续踱步，页面隐藏后停表。
+      // 任务中失焦继续踱步，页面隐藏后停表收步。
       act(() => {
         vi.advanceTimersByTime(MASCOT_TIMING.DIZZY_DURATION_MS + 10);
       });
       render_mascot({ status_zone_ref, agent_running: true, chat_running: true }, page_root);
       act(() => {
         window.dispatchEvent(new Event("blur"));
-        vi.advanceTimersByTime(MASCOT_ROUTINE_PROFILES.working.first_rest_min_ms + 900);
+        vi.advanceTimersByTime(MASCOT_ROUTINE.STAND_MIN_MS + 2_000);
       });
       expect(["walk", "jump"]).toContain(hop_mascot.dataset.stance);
       act(() => {

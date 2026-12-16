@@ -2,6 +2,8 @@ import { beforeEach, describe, expect, it } from "vitest";
 import {
   claim_session_mascot_tip,
   commit_session_poke,
+  MASCOT_ACTION_PERIODS,
+  MASCOT_ROUTINE,
   MASCOT_TIMING,
   parse_x_ratio,
   read_mascot_session_runtime,
@@ -12,12 +14,11 @@ import {
   resolve_mascot_bubble,
   resolve_mascot_pose,
   resolve_mascot_stance,
-  resolve_routine_mode,
   resolve_tick_interval,
   resume_mascot_routine,
   step_mascot_routine,
-  step_work_action,
   step_work_speech,
+  type MascotActionState,
   type MascotInteraction,
 } from "./lingua-mascot-state";
 
@@ -77,56 +78,139 @@ describe("lingua-mascot-state", () => {
     ]).toEqual([MASCOT_TIMING.DEFAULT_X_RATIO, MASCOT_TIMING.DEFAULT_X_RATIO, 0, 1, 0.42]);
   });
 
-  it("自主节律支持贴墙避障、空闲/工作隔离走动、工作动作随机防复读轮换及困倦降频趴睡", () => {
-    const base = base_interaction.last_active_at;
-    const start_at = base + MASCOT_TIMING.IDLE_ROUTINE_START_MS;
-    expect(resolve_routine_mode("idle", base, base + 1_000)).toBeNull();
-    expect(resolve_routine_mode("idle", base, start_at)).toBe("idle");
-    expect(resolve_routine_mode("working", base, base)).toBe("working");
-    expect(resolve_routine_mode("attention", base, start_at)).toBeNull();
+  const start = 10_000;
+  const stand = { kind: "stand", until: start, next: null } as const;
+  const ground = {
+    pose: "idle",
+    grounded: true,
+    x_ratio: 0.5,
+    max_left: 400,
+    dt_ms: MASCOT_TIMING.TICK_MS,
+    now: start,
+  } as const;
+  const book: MascotActionState = {
+    kind: "book",
+    phase_ticks: MASCOT_ACTION_PERIODS.book - 2,
+    target_ticks: MASCOT_ACTION_PERIODS.book * 2,
+    last_action: "book",
+  };
 
-    const idle = {
-      mode: "idle",
-      routine: null,
-      x_ratio: 0,
-      max_left: 400,
-      dt_ms: MASCOT_TIMING.TICK_MS,
-      now: start_at,
-    } as const;
-    const from_left = step_mascot_routine(idle, () => 0.2);
-    const { routine } = from_left;
-    if (routine.kind !== "stroll") throw new Error("预期从左侧起步");
-    expect(resolve_mascot_stance("idle", routine, 0)).toEqual({
-      kind: "walk",
-      direction: 1,
-      walked_px: 0,
+  it("动作收手与坐↔走切换均统一经由 20 拍空手过渡，过渡期保持空手不新开动作", () => {
+    const settle_ms = MASCOT_ROUTINE.TRANSITION_TICKS * MASCOT_TIMING.TICK_MS;
+    const settled_idle: MascotActionState = {
+      ...base_interaction.action,
+      phase_ticks: MASCOT_ROUTINE.TRANSITION_TICKS - 1,
+    };
+
+    // 1. 站立到期若还在看书，收手瞬间先空手静置 20 拍再迈步，避免同一拍突兀起步。
+    const wait_walk = step_mascot_routine({ ...ground, routine: stand, action: book }, () => 0);
+    expect(wait_walk.routine).toEqual({ kind: "stand", until: start, next: "walk" });
+    const finishing = { ...book, phase_ticks: book.target_ticks - 1 };
+    const just_closed = step_mascot_routine(
+      { ...ground, routine: wait_walk.routine, action: finishing, now: start + ground.dt_ms },
+      () => 0.9,
+    );
+    expect(just_closed.action.kind).toBe("idle");
+    expect(just_closed.action.phase_ticks).toBe(0);
+    expect(just_closed.routine).toEqual(wait_walk.routine);
+    const walk = step_mascot_routine(
+      { ...ground, routine: just_closed.routine, action: settled_idle, now: start + settle_ms },
+      () => 0.9,
+    );
+    if (walk.routine?.kind !== "walk") throw new Error("空手静置满 20 拍后应沿用先前抽中的散步");
+    expect(walk.action.kind).toBe("idle");
+
+    // 2. 走动中途空手周期演满也不新开动作；抵达后可进入固定 20 拍短站过渡再坐下。
+    const idle_end = { ...walk.action, phase_ticks: walk.action.target_ticks - 1 };
+    const still_idle = step_mascot_routine({ ...ground, routine: walk.routine, action: idle_end });
+    expect(still_idle.action.kind).toBe("idle");
+    const target = walk.routine.target_x_ratio;
+    const arrived = step_mascot_routine(
+      {
+        ...ground,
+        routine: walk.routine,
+        action: walk.action,
+        x_ratio: target - 1 / ground.max_left,
+      },
+      () => 0,
+    );
+    expect(arrived.x_ratio).toBe(target);
+    expect(arrived.routine).toEqual({
+      kind: "stand",
+      until: start + settle_ms,
+      next: "sit",
     });
-    expect(resolve_mascot_stance("working", routine, 0).kind).toBe("stand");
-    expect(resolve_mascot_stance("working", null, 0, 0)).toEqual({ kind: "jump", direction: 0 });
-    expect(resolve_mascot_stance("sleep", null, 0, 1).kind).toBe("stand");
 
-    let current = from_left;
-    for (let i = 1; i <= 80 && current.routine.kind === "stroll"; i++) {
-      current = step_mascot_routine({ ...idle, ...current, now: start_at + i * idle.dt_ms });
-    }
-    expect(current.routine.kind).toBe("rest");
-    expect(current.x_ratio).toBeCloseTo(routine.target_x_ratio);
+    // 3. 短站过渡期间空手不新开动作，满 20 拍直接进入坐姿。
+    const holding = step_mascot_routine(
+      { ...ground, routine: arrived.routine, action: idle_end, now: start + 1_000 },
+      () => 0,
+    );
+    expect(holding.action.kind).toBe("idle");
+    expect(holding.routine?.kind).toBe("stand");
+    const sat = step_mascot_routine(
+      { ...ground, routine: holding.routine, action: holding.action, now: start + settle_ms },
+      () => 0,
+    );
+    if (sat.routine?.kind !== "sit") throw new Error("短站过渡结束后应进入坐姿");
+    expect(
+      resolve_mascot_stance("error", sat.routine, ground.x_ratio, start + settle_ms).kind,
+    ).toBe("sit");
 
-    // 工作先停顿再走动，不能沿用空闲时的目标。
-    const working = { ...idle, mode: "working", routine } as const;
-    const rest = step_mascot_routine(working).routine;
-    if (rest.kind !== "rest") throw new Error("预期工作开始时先停顿");
-    const walk = step_mascot_routine({ ...working, routine: rest, now: rest.until }, () => 0.2);
-    expect(resolve_mascot_stance("working", walk.routine, walk.x_ratio).kind).toBe("walk");
+    // 4. 坐着到期收手后同样先空手缓 20 拍再起身，并可经 20 拍短站过渡去散步。
+    const due = { ...ground, routine: sat.routine, now: sat.routine.until };
+    expect(step_mascot_routine({ ...due, action: finishing }, () => 0).routine?.kind).toBe("sit");
+    const transition_walk = step_mascot_routine({ ...due, action: settled_idle }, () => 0);
+    expect(transition_walk.routine).toEqual({
+      kind: "stand",
+      until: sat.routine.until + settle_ms,
+      next: "walk",
+    });
+    const narrow = { ...ground, routine: stand, action: settled_idle, max_left: 20 };
+    expect(step_mascot_routine(narrow, () => 0).routine?.kind).toBe("sit");
+  });
 
-    const a1 = step_work_action(true, null, base, () => 0)!;
-    expect(step_work_action(true, a1, a1.until - 1, () => 0)).toBe(a1);
-    const a2 = step_work_action(true, a1, a1.until, () => 0)!;
-    expect(a2.kind).not.toBe(a1.kind);
-    expect(step_work_action(false, a2, a2.until - 1, () => 0)).toBeNull();
+  it("日常动作含单遍打哈欠、整周期收尾回空手且不连续复读，跨阶暂停地面步拍", () => {
+    const resting = {
+      ...ground,
+      pose: "working",
+      routine: { ...stand, until: start + 10_000 },
+    } as const;
+    // 空手结束抽取日常动作，random 接近 1 时抽中末尾的 yawn，只演 1 遍。
+    const idle_end = {
+      ...base_interaction.action,
+      phase_ticks: base_interaction.action.target_ticks - 1,
+    };
+    const yawn = step_mascot_routine({ ...resting, action: idle_end }, () => 0.99).action;
+    expect(yawn.kind).toBe("yawn");
+    expect(yawn.target_ticks).toBe(MASCOT_ACTION_PERIODS.yawn);
+    const back_idle = step_mascot_routine(
+      { ...resting, action: { ...yawn, phase_ticks: yawn.target_ticks - 1 } },
+      () => 0,
+    ).action;
+    expect(back_idle.kind).toBe("idle");
+    const next_action = step_mascot_routine(
+      { ...resting, action: { ...back_idle, phase_ticks: back_idle.target_ticks - 1 } },
+      () => 0.99,
+    ).action;
+    expect(["idle", "yawn"]).not.toContain(next_action.kind);
 
-    const sit = step_mascot_routine({ ...idle, x_ratio: 0.5, max_left: 20 }, () => 0);
-    expect(resolve_mascot_stance("idle", sit.routine, sit.x_ratio).kind).toBe("sit");
+    // 跨阶跳跃期间暂停地面步拍。
+    const routine = { kind: "walk", speed_px_s: 30, walked_ticks: 3, target_x_ratio: 0.8 } as const;
+    const hop = step_mascot_routine({
+      ...ground,
+      grounded: false,
+      routine,
+      action: base_interaction.action,
+    });
+    expect(hop.routine).toEqual(routine);
+  });
+
+  it("空闲后先打哈欠再趴睡，睡着后放下动作并降频", () => {
+    const base = base_interaction.last_active_at;
+    const sleep = step_mascot_routine({ ...ground, pose: "sleep", routine: stand, action: book });
+    expect(sleep.action.kind).toBe("idle");
+    expect(sleep.routine).toBeNull();
     expect(
       resolve_mascot_pose("idle", base_interaction, base + MASCOT_TIMING.IDLE_TO_YAWN_MS),
     ).toBe("yawn");
@@ -136,33 +220,29 @@ describe("lingua-mascot-state", () => {
     expect(resolve_tick_interval("sleep")).toBeGreaterThan(resolve_tick_interval("yawn"));
   });
 
-  it.each([-1, 1] as const)("方向 %i 只累计地面步程，跨阶后续走或收步休息", (direction) => {
+  it.each([-1, 1] as const)("方向 %i 只累计地面步拍，跨阶后续走或收步站立", (direction) => {
     const target_x_ratio = 0.5 + direction * 0.2;
     const { routine, x_ratio } = step_mascot_routine({
-      mode: "working",
-      routine: { mode: "working", kind: "stroll", speed_px_s: 32, walked_px: 0, target_x_ratio },
-      x_ratio: 0.5,
-      max_left: 400,
-      dt_ms: 100,
-      now: 1000,
+      ...ground,
+      routine: { kind: "walk", speed_px_s: 30, walked_ticks: 0, target_x_ratio },
+      action: base_interaction.action,
     });
-    const distance = (x_ratio - 0.5) * direction * 400;
-    expect(distance).toBeGreaterThan(0);
-    expect(resolve_mascot_stance("working", routine, x_ratio, direction)).toEqual({
+    expect((x_ratio - ground.x_ratio) * direction).toBeGreaterThan(0);
+    expect(resolve_mascot_stance("working", routine, x_ratio, 1000, direction)).toEqual({
       kind: "jump",
       direction,
     });
     const landed = 0.5 + direction * 0.1;
     const resumed = resume_mascot_routine(routine, landed, direction, 1200);
-    expect(resolve_mascot_stance("working", resumed, landed)).toEqual({
+    expect(resolve_mascot_stance("working", resumed, landed, 1200)).toEqual({
       kind: "walk",
       direction,
-      walked_px: expect.closeTo(distance),
+      walked_ticks: 1,
     });
-    expect(resume_mascot_routine(routine, target_x_ratio, direction, 1200)?.kind).toBe("rest");
+    expect(resume_mascot_routine(routine, target_x_ratio, direction, 1200)?.kind).toBe("stand");
     expect(
       resume_mascot_routine(routine, target_x_ratio + direction * 0.01, direction, 1200)?.kind,
-    ).toBe("rest");
+    ).toBe("stand");
   });
 
   it("台词防复读、Tip 去重、气泡四级裁决与按任务类型分池的工作反馈排期符合契约", () => {
