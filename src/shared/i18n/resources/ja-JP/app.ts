@@ -196,12 +196,10 @@ export const ja_jp_app = {
     workbench: "ワークベンチ",
     quality: "翻訳品質",
     more: "その他",
-    close_chat: "会話を閉じる",
-    close_chat_confirm: "会話を閉じますか …?",
     reveal_path: "フォルダー内に表示",
     remove_recent: "一覧から削除",
     remove_confirm: "プロジェクトを閉じて最近の一覧から削除しますか …?",
-    close_busy: "プロジェクトの処理中です",
+    project_busy: "プロジェクトの処理中です",
     files: "ファイル",
   },
   navigation_action: {

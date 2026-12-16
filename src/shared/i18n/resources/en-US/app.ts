@@ -191,12 +191,10 @@ export const en_us_app = {
     workbench: "Workbench",
     quality: "Quality",
     more: "More",
-    close_chat: "Close conversation",
-    close_chat_confirm: "Confirm closing the conversation …?",
     reveal_path: "Show in folder",
     remove_recent: "Remove from list",
     remove_confirm: "Confirm closing this project and removing it from the recent list …?",
-    close_busy: "A project operation is in progress",
+    project_busy: "A project operation is in progress",
     files: "Files",
   },
   navigation_action: {

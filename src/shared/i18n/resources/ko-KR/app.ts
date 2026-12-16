@@ -188,12 +188,10 @@ export const ko_kr_app = {
     workbench: "워크벤치",
     quality: "번역 품질",
     more: "더 보기",
-    close_chat: "대화 닫기",
-    close_chat_confirm: "대화를 닫을까요 …?",
     reveal_path: "폴더에서 보기",
     remove_recent: "목록에서 제거",
     remove_confirm: "프로젝트를 닫고 최근 목록에서 제거할까요 …?",
-    close_busy: "프로젝트 작업이 진행 중입니다",
+    project_busy: "프로젝트 작업이 진행 중입니다",
     files: "파일",
   },
   navigation_action: {

@@ -36,8 +36,7 @@
   min-width: 0;
   align-items: center;
   gap: 8px;
-  /* 上下各留 8px 承接对话待回复 6px 扩散光环，配合内容区 4px 顶距与页面保持 12px 间距。 */
-  padding: 8px var(--ui-page-pad-x);
+  padding: 0 var(--ui-page-pad-x);
 }
 
 .project-workspace__chat-tabs {
@@ -45,21 +44,12 @@
   flex: 1;
   min-width: 0;
   align-items: center;
+  /* 把上下留白和左侧部分页边距放进滚动区，避免裁掉待回复光环。 */
+  margin-left: -8px;
+  padding: 8px var(--workspace-tools-inset) 8px 8px;
   overflow-x: auto;
   scrollbar-width: none;
-  padding-right: var(--workspace-tools-inset);
   transition: var(--workspace-tools-inset-transition);
-}
-
-.project-workspace__chat-tabs > .agent-pages__tabs {
-  min-height: 30px;
-  margin: 0;
-  padding: 0;
-}
-
-.project-workspace__chat-tabs[data-active="false"]
-  .agent-pages__tab-group:has([data-active])::after {
-  opacity: 0;
 }
 
 /* 窄态在顶栏右侧横排双组下拉标签；宽态绝对定位为右侧 240px 纵排常驻双块。 */

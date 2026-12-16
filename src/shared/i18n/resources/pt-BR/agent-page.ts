@@ -133,6 +133,7 @@ export const pt_br_agent_page = {
     send: "Enviar",
     stop: "Parar",
     applying: "Aplicando alterações do projeto; isso não pode ser interrompido até a conclusão",
+    new_task: "Nova tarefa",
     add_file: "Arquivos",
     common_instructions: "Instruções",
     continue: "Continuar",
@@ -154,6 +155,7 @@ export const pt_br_agent_page = {
   },
   confirm: {
     fork: "Criar uma nova conversa bifurcando a partir desta resposta?",
+    new_task: "Confirma iniciar uma nova tarefa de conversa e limpar a conversa atual …?",
     thinking_off:
       "A inteligência do AGENT nas tarefas cai significativamente com o raciocínio do modelo desativado. Confirma continuar …?",
   },

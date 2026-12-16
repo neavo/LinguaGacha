@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
   toast: vi.fn(),
   mounts: vi.fn(),
   unmounts: vi.fn(),
+  navigate: vi.fn(),
   reset: vi.fn(async () => undefined),
   session: "session-1",
   can_reset: false,
@@ -40,7 +41,7 @@ vi.mock("@frontend/app/appearance/appearance-context", () => ({
 }));
 vi.mock("@frontend/app/navigation/navigation-context", async (original) => ({
   ...(await original<typeof import("@frontend/app/navigation/navigation-context")>()),
-  useAppNavigation: () => ({ agent_input_request: null }),
+  useAppNavigation: () => ({ agent_input_request: null, navigate_to_route: mocks.navigate }),
 }));
 vi.mock("@frontend/app/session/agent/agent-chat-context", async (original) => ({
   ...(await original<typeof import("@frontend/app/session/agent/agent-chat-context")>()),
@@ -108,6 +109,7 @@ describe("AgentPage", () => {
     mocks.saved = null;
     mocks.mounts.mockClear();
     mocks.unmounts.mockClear();
+    mocks.navigate.mockReset();
     mocks.reset.mockReset().mockResolvedValue(undefined);
     mocks.api.mockReset().mockImplementation(async (_r: string, body: { path: string }) => ({
       chatId: mocks.session,
@@ -155,6 +157,7 @@ describe("AgentPage", () => {
     expect(doc_img_src).toMatch(/^blob:/);
     await click(container.querySelector(".agent-pages__close"));
     expect(revoke).toHaveBeenCalledWith(doc_img_src);
+    expect(document.activeElement).toBe(input.closest('[role="tabpanel"]'));
 
     // JSON 标签重复打开刷新内容且不建重复面板
     await open_link("work/data.json");
@@ -209,7 +212,7 @@ describe("AgentPage", () => {
     expect(tab("report.md")?.getAttribute("aria-selected")).toBe("true");
   });
 
-  it("非激活路由显示顶栏待回复提示并按需保活对话，关闭对话遵循繁忙态并需确认", async () => {
+  it("非激活路由显示顶栏待回复提示并按需保活对话，新任务遵循繁忙态并切回对话页", async () => {
     const tab_host = document.body.appendChild(document.createElement("div"));
     mocks.needs_response = true;
     try {
@@ -231,27 +234,37 @@ describe("AgentPage", () => {
       expect(mocks.mounts).toHaveBeenCalledOnce();
       expect(conv_tab.hasAttribute("data-needs-response")).toBe(false);
 
-      // 切到文档标签后待回复重现；离页不卸载对话
       await open_link("work/report.md");
       expect(conv_tab.hasAttribute("data-needs-response")).toBe(true);
+      const new_task_btn = tab_host.querySelector<HTMLButtonElement>(
+        'button[aria-label="agent_page.action.new_task"]',
+      )!;
       await render_hosted(false);
       expect(mocks.unmounts).not.toHaveBeenCalled();
 
-      // 关闭对话按钮遵循 can_reset 与 project_busy，确认后触发 reset
-      const close_btn = tab_host.querySelector<HTMLButtonElement>(
-        'button[aria-label="app.workspace.close_chat"]',
-      )!;
-      expect(close_btn.disabled).toBe(true);
+      expect(new_task_btn.disabled).toBe(true);
       mocks.can_reset = true;
       mocks.project_busy = true;
       await render_hosted(true);
-      expect(close_btn.disabled).toBe(true);
+      expect(new_task_btn.disabled).toBe(true);
 
       mocks.project_busy = false;
       await render_hosted(true);
-      await click(close_btn);
-      await click(document.querySelector('[data-slot="alert-dialog-primary-action"]'));
+      const confirm = () =>
+        click(document.querySelector('[data-slot="alert-dialog-primary-action"]'));
+      await click(new_task_btn);
+      await confirm();
       expect(mocks.reset).toHaveBeenCalledOnce();
+      expect(mocks.navigate).not.toHaveBeenCalled();
+
+      // 功能页重置失败时保留弹窗，原地重试成功后再导航。
+      await render_hosted(false);
+      mocks.reset.mockRejectedValueOnce(new Error("reset failed"));
+      await click(new_task_btn);
+      await confirm();
+      expect(mocks.navigate).not.toHaveBeenCalled();
+      await confirm();
+      expect(mocks.navigate).toHaveBeenCalledWith("agent");
     } finally {
       tab_host.remove();
     }

@@ -131,6 +131,7 @@ export const en_us_agent_page = {
     send: "Send",
     stop: "Stop",
     applying: "Applying project changes; this cannot be stopped until completion",
+    new_task: "New task",
     add_file: "Files",
     common_instructions: "Instructions",
     continue: "Continue",
@@ -152,6 +153,7 @@ export const en_us_agent_page = {
   },
   confirm: {
     fork: "Create a new conversation by forking from this response?",
+    new_task: "Confirm starting a new conversation task and clearing the current conversation …?",
     thinking_off:
       "AGENT task intelligence will be significantly reduced when model thinking is disabled. Confirm continuing …?",
   },

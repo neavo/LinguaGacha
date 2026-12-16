@@ -193,12 +193,10 @@ export const vi_vn_app = {
     workbench: "Bàn làm việc",
     quality: "Chất lượng",
     more: "Thêm",
-    close_chat: "Đóng cuộc trò chuyện",
-    close_chat_confirm: "Xác nhận đóng cuộc trò chuyện …?",
     reveal_path: "Mở trong thư mục",
     remove_recent: "Xóa khỏi danh sách",
     remove_confirm: "Xác nhận đóng dự án này và xóa khỏi danh sách gần đây …?",
-    close_busy: "Đang có thao tác dự án chạy",
+    project_busy: "Đang có thao tác dự án chạy",
     files: "Tệp",
   },
   navigation_action: {

@@ -1,6 +1,5 @@
 import { act, useEffect, useSyncExternalStore, type JSX } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { createPortal } from "react-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_PROJECT_SETTINGS } from "@domain/project-settings";
 import type { ProjectTranslationStats } from "@shared/project-translation-stats";
@@ -9,7 +8,6 @@ import { AppNavigationProvider } from "@frontend/app/navigation/navigation-provi
 import { PageLeaveProvider } from "@frontend/app/navigation/page-leave-provider";
 import { usePageLeave } from "@frontend/app/navigation/page-leave-context";
 import { ProjectScopeContext } from "@frontend/app/navigation/project-scope-context";
-import { useAppNavigation } from "@frontend/app/navigation/navigation-context";
 import type { RouteId } from "@frontend/app/navigation/types";
 import { ProjectTranslationStatsContext } from "@frontend/app/session/project-translation-stats-context";
 import { ProjectStore } from "@frontend/app/state/project-store-registry";
@@ -26,20 +24,7 @@ vi.mock("@frontend/app/state/use-desktop-state", () => ({
     useSyncExternalStore(runtime_activity.subscribe, runtime_activity.getSnapshot),
 }));
 vi.mock("@frontend/pages/agent-page/page", () => ({
-  AgentPage: ({ tabHost }: { tabHost?: HTMLElement | null }) => {
-    const { navigate_to_route } = useAppNavigation();
-    const tab = (
-      <button type="button" data-testid="agent-chat-tab" onClick={() => navigate_to_route("agent")}>
-        对话
-      </button>
-    );
-    return (
-      <>
-        {tabHost ? createPortal(tab, tabHost) : tab}
-        <div data-testid="agent-view">agent</div>
-      </>
-    );
-  },
+  AgentPage: () => null,
 }));
 vi.mock("@frontend/app/navigation/screen-registry", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@frontend/app/navigation/screen-registry")>();

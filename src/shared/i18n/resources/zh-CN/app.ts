@@ -185,12 +185,10 @@ export const zh_cn_app = {
     workbench: "工作台",
     quality: "翻译质量",
     more: "更多",
-    close_chat: "关闭对话",
-    close_chat_confirm: "是否确认关闭对话 …?",
     reveal_path: "打开文件目录",
     remove_recent: "从列表移除",
     remove_confirm: "是否确认关闭工程并从最近列表移除 …?",
-    close_busy: "工程有任务正在收尾或运行",
+    project_busy: "工程有任务正在收尾或运行",
     files: "文件",
   },
   navigation_action: {

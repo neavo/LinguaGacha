@@ -131,6 +131,7 @@ export const vi_vn_agent_page = {
     send: "Gửi",
     stop: "Dừng",
     applying: "Đang áp dụng thay đổi dự án, không thể dừng cho tới khi xong",
+    new_task: "Tác vụ mới",
     add_file: "Tệp",
     common_instructions: "Lệnh",
     continue: "Tiếp tục",
@@ -152,6 +153,7 @@ export const vi_vn_agent_page = {
   },
   confirm: {
     fork: "Xác nhận tạo cuộc trò chuyện mới bằng cách tách nhánh từ phản hồi này?",
+    new_task: "Xác nhận bắt đầu tác vụ trò chuyện mới và xóa nội dung cuộc trò chuyện hiện tại …?",
     thinking_off:
       "Khi tắt chế độ suy nghĩ của mô hình, AGENT sẽ kém thông minh đi rất nhiều. Xác nhận tiếp tục …?",
   },

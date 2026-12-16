@@ -133,6 +133,7 @@ export const ja_jp_agent_page = {
     send: "送信",
     stop: "停止",
     applying: "プロジェクトの変更を適用中です。完了するまで停止できません",
+    new_task: "新しいタスク",
     add_file: "ファイルを追加",
     common_instructions: "指示",
     continue: "続ける",
@@ -154,6 +155,7 @@ export const ja_jp_agent_page = {
   },
   confirm: {
     fork: "この返信から分岐して新しい会話を作成しますか？",
+    new_task: "新しい会話タスクを開始し、現在の会話内容を消去しますか …?",
     thinking_off:
       "モデルの思考をオフにすると AGENT のタスク遂行能力が大きく低下します。続けますか …?",
   },
