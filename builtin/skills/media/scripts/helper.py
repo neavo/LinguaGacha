@@ -26,9 +26,12 @@ IN_FLIGHT = 2  # 每条视觉推理分支的在途批数上限，解码、检测
 
 SAMPLE_RATE = 16000  # 统一单声道 16 kHz，满足 VAD 与 ASR 模型输入要求。
 PCM_BLOCK = 10 * SAMPLE_RATE  # 解码读块，与 VAD 请求块无关，不构成算法边界。
-ASR_WINDOW = 20 * SAMPLE_RATE  # 单窗上限 20 秒，超长人声段均分。
+# 短句共享上下文可减少自动识别时的语种漂移。实测窗内停顿达到 1 秒时，
+# Cohere 可能提前结束解码，漏掉后半句，因此只合并间隔不超过 0.8 秒的人声段。
+ASR_MERGE_GAP = int(0.8 * SAMPLE_RATE)
+ASR_MERGE_WINDOW = 12 * SAMPLE_RATE  # 限制合窗后的总时长，包含段间停顿。
+ASR_WINDOW = 20 * SAMPLE_RATE  # 单段人声可超过合窗上限，只有超过此值才均分。
 ASR_PAD = 3200  # 200 ms 边界留白，避免切段边界吞字。
-ASR_MIN_SAMPLES = 320  # 20 ms 最短可识别片段，与 10 ms 帧移前端对齐。
 ASR_FLUSH_SAMPLES = (
     2 * 3600 * SAMPLE_RATE
 )  # 超长音频按 2 小时（约 230 MB int16）分段结算。
@@ -123,7 +126,7 @@ def finish(process, consumed):
 
 
 def speech(runtime, ffmpeg, source, track, center, language, batch):
-    """一次解码完成全片人声检测，再按时长全局降序凑批识别，消除局部凑批的填充浪费。
+    """一次解码完成人声检测，每次结算按识别窗时长降序组批，减少批内填充。
 
     部分容器以音轨起点为零点，补齐起点并保留画面流后与画面检测的零点一致。
     5.1、7.1 音轨的对白集中在中置声道，只取该声道识别。
@@ -138,8 +141,8 @@ def speech(runtime, ffmpeg, source, track, center, language, batch):
         fsmn_vad.Frontend(runtime.models["vad_mvn"]),
         fsmn_vad.Segmenter(),
     )
-    spans, windows, pending_spans = [], [], []  # 全片人声段、识别窗与待结算人声段。
-    # VAD 保留极小 float32 滑窗；原始音频以 int16 暂存，供全片按时长排序后统一切片。
+    spans, windows = [], []  # 全片人声区间和识别结果均按时间顺序输出。
+    pending = []  # 待识别区间，可跨 VAD 特征块合并，结算后清空。
     vad_buf, vad_offset = np.zeros(0, np.float32), 0  # VAD 滑窗波形及其首采样全局偏移。
     pcm_chunks, pcm_base, pcm_stored = (
         [],
@@ -147,46 +150,52 @@ def speech(runtime, ffmpeg, source, track, center, language, batch):
         0,
     )  # 暂存 int16 分块、首采样偏移与累计采样数。
 
+    def add_span(start, end):
+        """用原始人声段生成 `media.json.speech`，让 `recognize.check()` 能区分人声和停顿。
+
+        `Segmenter` 按时间顺序输出互不重叠的区间，只有待识别的末段可以延长。
+        """
+        spans.append([start, end])
+        if pending:
+            first, last = pending[-1]
+            if start - last <= ASR_MERGE_GAP and end - first <= ASR_MERGE_WINDOW:
+                pending[-1] = (first, end)
+                return
+        pending.append((start, end))
+
     def flush_asr(final):
-        """把当前缓冲内的全部语音段拆窗并按时长降序派发给 ASR 池，完成后释放已用 PCM。"""
+        """按时长组批并回收全部结果。中途结算时还要为下一段保留音频。"""
         nonlocal pcm_chunks, pcm_base, pcm_stored
-        if not pcm_chunks:
-            return
-        if final and not pending_spans:
-            pcm_chunks, pcm_base, pcm_stored = [], pcm_base + pcm_stored, 0
-            return
         full_i16 = pcm_chunks[0] if len(pcm_chunks) == 1 else np.concatenate(pcm_chunks)
         pcm_end = pcm_base + len(full_i16)
+        # FSMN 起段至少需要 15 帧（150 ms），已满足 ASR 前端的两帧下限。
         ready = []
-        for start, end in pending_spans:
+        for start, end in pending:
             count = math.ceil((end - start) / ASR_WINDOW)
             for i in range(count):
                 begin = start + math.floor((end - start) * i / count + 0.5)
                 stop = start + math.floor((end - start) * (i + 1) / count + 0.5)
-                windows.append(
-                    {"from": begin, "end": stop, "tokens": [], "timestamps": []}
-                )
-                if stop - begin >= ASR_MIN_SAMPLES:
-                    ready.append((len(windows) - 1, begin, stop))
-        pending_spans.clear()
-        ready.sort(key=lambda item: item[2] - item[1], reverse=True)
+                ready.append({"from": begin, "end": stop})
+        pending.clear()
+        # 两个列表引用同一批窗口。只排序 `ready`，让 `windows` 保持时间顺序。
+        windows.extend(ready)
+        ready.sort(key=lambda window: window["end"] - window["from"], reverse=True)
 
         inflight = deque()
 
         def settle(limit):
             """按提交顺序回收在途 ASR 批次，将词元与时间戳写回对应窗口。"""
             while len(inflight) > limit:
-                indices, future = inflight.popleft()
-                results = future.result()
-                for index, item in zip(indices, results):
-                    windows[index].update(
-                        tokens=item["tokens"], timestamps=item["timestamps"]
-                    )
+                group, future = inflight.popleft()
+                for window, result in zip(group, future.result(), strict=True):
+                    window["tokens"] = result["tokens"]
+                    window["timestamps"] = result["timestamps"]
 
         for pos in range(0, len(ready), batch):
             group = ready[pos : pos + batch]
-            slices, pad_leads, durations, indices = [], [], [], []
-            for index, begin, stop in group:
+            slices, pad_leads, durations = [], [], []
+            for window in group:
+                begin, stop = window["from"], window["end"]
                 pad_begin = max(pcm_base, begin - ASR_PAD)
                 pad_stop = min(pcm_end, stop + ASR_PAD)
                 chunk = (
@@ -198,24 +207,14 @@ def speech(runtime, ffmpeg, source, track, center, language, batch):
                 slices.append(chunk)
                 pad_leads.append((begin - pad_begin) / SAMPLE_RATE)
                 durations.append((stop - begin) / SAMPLE_RATE)
-                indices.append(index)
-            # 保留 1 批预排队，确保每个 ASR 通道结算后零等待接下一批。
+            # 允许比工作线程数多排一批，减少线程等待下一批音频的时间。
             settle(runtime.workers)
-            inflight.append(
-                (
-                    indices,
-                    runtime.submit_asr(
-                        slices,
-                        pad_leads=pad_leads,
-                        durations=durations,
-                        language=language,
-                    ),
-                )
+            future = runtime.submit_asr(
+                slices, pad_leads=pad_leads, durations=durations, language=language
             )
+            inflight.append((group, future))
         settle(0)
-        if final:
-            pcm_chunks, pcm_base, pcm_stored = [], pcm_end, 0
-        else:
+        if not final:
             # 超长音频分段结算后保留少量尾部留白，供下一段首个语音窗取左侧 200 ms 上下文。
             keep = min(pcm_end, max(pcm_base, segmenter.retained_sample - ASR_PAD))
             tail = full_i16[keep - pcm_base :].copy()
@@ -236,22 +235,19 @@ def speech(runtime, ffmpeg, source, track, center, language, batch):
             for start, stop in segmenter.accept(
                 scores, vad_buf[begin - vad_offset : end - vad_offset], last
             ):
-                spans.append([start, stop])
-                pending_spans.append((start, stop))
+                add_span(start, stop)
             keep = min(
                 max(0, segmenter.retained_sample),
                 frontend.offset * fsmn_vad.FRAME_SHIFT,
             )
             keep = max(vad_offset, keep)
             vad_buf, vad_offset = vad_buf[keep - vad_offset :].copy(), keep
+            # 中途结算须等当前人声段结束、末窗右侧留白齐备。长静音也要释放已用音频。
             if (
                 not final
                 and pcm_stored >= ASR_FLUSH_SAMPLES
                 and segmenter.segment is None
-                and (
-                    not pending_spans
-                    or pending_spans[-1][1] + ASR_PAD <= pcm_base + pcm_stored
-                )
+                and (not pending or pending[-1][1] + ASR_PAD <= pcm_base + pcm_stored)
             ):
                 flush_asr(False)
 
@@ -269,7 +265,8 @@ def speech(runtime, ffmpeg, source, track, center, language, batch):
             consume_vad(False)
         frontend.accept(np.zeros(0, np.float32), final=True)
         consume_vad(True)
-        flush_asr(True)
+        if pending:
+            flush_asr(True)
         consumed = True
     finally:
         finish(process, consumed)
