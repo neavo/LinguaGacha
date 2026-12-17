@@ -1,6 +1,5 @@
-import type { AgentApprovalMode } from "@domain/setting";
 import type { JSX, ReactNode, Ref } from "react";
-import { ArrowUp, LoaderCircle, Square } from "lucide-react";
+import { ArrowUp, BadgeHelp, LoaderCircle, Square, WifiOff } from "lucide-react";
 import type { ModelSelectionInput } from "@shared/model-selection";
 import {
   AGENT_INPUT_QUEUE_LIMIT,
@@ -11,14 +10,17 @@ import {
   type AgentSkillSnapshot,
 } from "@shared/agent";
 import type { AgentCommand, AgentInputState } from "@frontend/app/session/agent/agent-chat-context";
+import { useExternalLink } from "@frontend/app/desktop/use-external-link";
 import { useI18n, type LocaleKey } from "@frontend/app/locale/locale-context";
 import type { ModelSelectionController } from "@frontend/features/model-selection/use-model-selection";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@frontend/widgets/tooltip";
 import { AppButton } from "@frontend/widgets/app-button";
 import { ShortcutTooltipRow } from "@frontend/widgets/interactions/shortcut-kbd";
 import { AgentMessageEditor, type AgentMessageEditorHandle } from "./agent-message-editor";
-import { AgentTaskToolbar } from "./agent-task-toolbar";
+import { AgentComposerModelControls } from "./agent-composer-model-controls";
 import type { AgentMentionInstruction } from "./agent-mention";
+
+const AGENT_HELP_URL = "https://github.com/neavo/LinguaGacha/wiki";
 
 export type AgentComposerHandle = AgentMessageEditorHandle;
 type AgentUnavailableReason = "restoring" | "runtime_busy" | "settling" | "disconnected";
@@ -38,13 +40,10 @@ type AgentComposerProps = {
   queue_full: boolean;
   context: AgentContextSnapshot;
   usage: AgentUsageSnapshot;
-  approval_mode: AgentApprovalMode;
-  approval_disabled: boolean;
   model_selection: ModelSelectionController;
   input_state: AgentInputState;
   on_send: (message: AgentMessageInput) => void;
   on_agent_model_select: (change: ModelSelectionInput) => boolean;
-  on_approval_mode_change: (approval_mode: AgentApprovalMode) => void;
   on_stop: () => Promise<void>;
 };
 
@@ -59,16 +58,20 @@ const AGENT_UNAVAILABLE_REASON_KEYS = Object.freeze({
 /** 主输入只组合编辑器与任务操作；运行态不锁定模型设置和指令入口。 */
 export function AgentComposer(props: AgentComposerProps): JSX.Element {
   const { t } = useI18n();
+  const open_external_link = useExternalLink();
   const locked = props.locked === true;
-  const compacting = props.compacting;
+  const { command, compacting } = props;
   const running = props.state !== "idle";
   const stopping = props.state === "stopping";
   const unavailable_reason = stopping ? "settling" : props.unavailable_reason;
-  const editor_read_only =
-    locked || ["send", "continue", "revise", "queue_update"].includes(props.command ?? "");
-  const submit_command_active = ["send", "continue", "revise", "queue_update", "stop"].includes(
-    props.command ?? "",
-  );
+  // 停止只占用主按钮，仍允许编辑草稿。
+  const submitting_input =
+    command === "send" ||
+    command === "continue" ||
+    command === "revise" ||
+    command === "queue_update";
+  const editor_read_only = locked || submitting_input;
+  const submit_command_active = submitting_input || command === "stop";
   return (
     <AgentMessageEditor
       placeholder={props.placeholder}
@@ -91,11 +94,11 @@ export function AgentComposer(props: AgentComposerProps): JSX.Element {
         const can_submit =
           !locked &&
           unavailable_reason === null &&
-          props.command === null &&
+          command === null &&
           !uploads_pending &&
           (has_content || continuing_queue) &&
           !queue_full_for_submit;
-        const can_stop = !stopping && !props.stop_disabled && props.command === null;
+        const can_stop = !stopping && !props.stop_disabled && command === null;
         if (queue_full_for_submit) submit_label_key = "agent_page.queue.full";
         else if (continuing_queue) submit_label_key = "agent_page.action.continue";
         else if (stopping) submit_label_key = "agent_page.unavailable.settling";
@@ -113,20 +116,41 @@ export function AgentComposer(props: AgentComposerProps): JSX.Element {
         return {
           can_submit,
           actions: (
-            <AgentTaskToolbar
-              language_control={props.language_control}
-              add_file={add_file}
-              open_instructions={open_instructions}
-              locked={locked}
-              context={props.context}
-              usage={props.usage}
-              model_selection={props.model_selection}
-              approval_mode={props.approval_mode}
-              approval_disabled={props.approval_disabled}
-              disconnected={unavailable_reason === "disconnected"}
-              on_agent_model_select={props.on_agent_model_select}
-              on_approval_mode_change={props.on_approval_mode_change}
-            />
+            <>
+              {add_file}
+              {unavailable_reason === "disconnected" ? (
+                <Tooltip>
+                  <TooltipTrigger
+                    render={
+                      <span className="agent-composer__connection-status" role="status">
+                        <WifiOff className="size-4 shrink-0" aria-hidden="true" />
+                        <span className="truncate">{t("agent_page.error.connection")}</span>
+                      </span>
+                    }
+                  />
+                  <TooltipContent>{t("agent_page.error.connection")}</TooltipContent>
+                </Tooltip>
+              ) : null}
+              <AgentComposerModelControls
+                locked={locked}
+                controller={props.model_selection}
+                context_tokens={props.context.tokens}
+                usage={props.usage}
+                on_agent_model_select={props.on_agent_model_select}
+              />
+              {props.language_control}
+              {open_instructions}
+              <AppButton
+                type="button"
+                size="sm"
+                variant="ghost"
+                className="agent-composer__help"
+                onClick={() => void open_external_link(AGENT_HELP_URL)}
+              >
+                <BadgeHelp aria-hidden="true" />
+                <span>{t("agent_page.action.help")}</span>
+              </AppButton>
+            </>
           ),
           submit: (
             <Tooltip>

@@ -41,9 +41,6 @@ export type TranslationSaveMode = (typeof TRANSLATION_SAVE_MODES)[number];
 export function is_translation_save_mode(value: unknown): value is TranslationSaveMode {
   return TRANSLATION_SAVE_MODES.includes(value as TranslationSaveMode);
 }
-/** 应用级工程写入审批偏好，跨对话、工程和应用重启保留。 */
-export const AGENT_APPROVAL_MODES = ["manual", "auto"] as const;
-export type AgentApprovalMode = (typeof AGENT_APPROVAL_MODES)[number];
 type SettingKey = keyof SettingSnapshot;
 
 /** 最近工程的展示名从路径生成，时间保留落盘文本。 */
@@ -51,7 +48,6 @@ export type RecentProjectSetting = { path: string; name: string; updated_at: str
 
 /** 快照的字段和缺省值共同定义公开边界，模型与技能设置仅用于持久化。 */
 const SNAPSHOT_DEFAULTS = {
-  agent_approval_mode: "manual" as AgentApprovalMode,
   app_language: "ZH" as AppLanguage,
   project_save_mode: "MANUAL" as ProjectSaveMode,
   project_fixed_path: "",
@@ -214,7 +210,6 @@ export class Setting {
       REMOVED_TRANSLATION_PROMPT_PRESETS.has(value)
     )
       return "";
-    if (key === "agent_approval_mode") return normalize_agent_approval_mode(value);
     if (key === "agent_personality") return typeof value === "string" ? value : null;
     if (key === "agent_skills") return normalize_agent_skill_settings(value);
     if (key === "app_language") {
@@ -258,16 +253,6 @@ export function is_project_save_mode(value: unknown): value is ProjectSaveMode {
 /** 缺失或未知保存模式按历史手动保存策略处理。 */
 export function normalize_project_save_mode(value: unknown): ProjectSaveMode {
   return is_project_save_mode(value) ? value : "MANUAL";
-}
-
-/** 写入拒绝非法模式。读取配置时补默认值。 */
-export function is_agent_approval_mode(value: unknown): value is AgentApprovalMode {
-  return AGENT_APPROVAL_MODES.includes(value as AgentApprovalMode);
-}
-
-/** 旧配置缺失或存储值无效时使用手动审批。 */
-export function normalize_agent_approval_mode(value: unknown): AgentApprovalMode {
-  return is_agent_approval_mode(value) ? value : "manual";
 }
 
 /**

@@ -16,8 +16,6 @@ import { EditorView } from "@codemirror/view";
 import { build_project_translation_stats } from "@shared/project-translation-stats";
 import { TooltipProvider } from "@frontend/widgets/tooltip";
 import type { ModelThinkingLevel } from "@domain/model";
-import type { AgentApprovalMode } from "@domain/setting";
-import type { SettingsSnapshotPayload } from "@frontend/app/state/desktop-state-context";
 import {
   AGENT_INPUT_QUEUE_LIMIT,
   type AgentEntry,
@@ -53,13 +51,9 @@ const runtime_state = vi.hoisted(() => ({
   current: { revision: 0, owner: null as "batch_translation" | "agent" | "model_test" | null },
 }));
 const push_toast = vi.hoisted(() => vi.fn());
-const settings_state = vi.hoisted(() => ({
-  snapshot: { agent_approval_mode: "manual" as AgentApprovalMode },
-  apply_snapshot: (payload: SettingsSnapshotPayload): void => {
-    settings_state.snapshot = { agent_approval_mode: payload.settings!.agent_approval_mode! };
-  },
-  save: vi.fn<(path: string, body: Record<string, unknown>) => Promise<SettingsSnapshotPayload>>(),
-}));
+const api_fetch_mock = vi.hoisted(() =>
+  vi.fn<(path: string, body?: Record<string, unknown>) => Promise<unknown>>(),
+);
 const read_reference_skills = vi.hoisted(() => vi.fn<() => Promise<AgentSkillSnapshot[]>>());
 const model_thinking_state = vi.hoisted(() => ({
   thinking_level: "OFF" as ModelThinkingLevel,
@@ -83,8 +77,8 @@ vi.mock("@frontend/app/navigation/navigation-context", async (original) => ({
 }));
 vi.mock("@frontend/app/desktop/desktop-api", async (original) => ({
   ...(await original<typeof import("@frontend/app/desktop/desktop-api")>()),
-  api_fetch: (path: string, body: Record<string, unknown>) =>
-    path === "/api/agent/skills" ? read_reference_skills() : settings_state.save(path, body),
+  api_fetch: (path: string, body?: Record<string, unknown>) =>
+    path === "/api/agent/skills" ? read_reference_skills() : api_fetch_mock(path, body),
   api_blob: async () => new Blob([], { type: "image/png" }),
   api_upload: async (_path: string, file: File) => uploaded_file(`webp-${file.name}`),
 }));
@@ -102,7 +96,7 @@ vi.mock("@frontend/app/session/agent/agent-chat-context", async (original) => ({
   useAgentQueue: () => ({ inputQueue: page_state.current.inputQueue }),
   useAgentSkills: () => ({ skills: page_state.current.skills }),
   useAgentInput: () => page_state.current.input,
-  useAgentDecisionCountdown: () => null,
+  useAgentQuestionCountdown: () => null,
   useAgentChatActions: () => page_state.current,
 }));
 vi.mock("@frontend/app/state/use-desktop-state", () => ({
@@ -110,8 +104,7 @@ vi.mock("@frontend/app/state/use-desktop-state", () => ({
   useDesktopState: () => ({
     active_project: project_state.active_project,
     project_snapshot: project_state,
-    settings_snapshot: { ...settings_state.snapshot, recent_projects: [] },
-    apply_settings_snapshot: settings_state.apply_snapshot,
+    settings_snapshot: { recent_projects: [] },
   }),
 }));
 vi.mock("@frontend/app/feedback/desktop-toast", () => ({
@@ -264,7 +257,7 @@ function build_state(overrides: Partial<AgentPageState> = {}): AgentPageState {
   return {
     state: "idle",
     model: null,
-    pendingDecision: null,
+    pendingQuestion: null,
     exportedRoundId: null,
     entries: [user_entry("user-1", "开始"), assistant_entry("assistant-1", "**变更方案**")],
     skills: [],
@@ -293,7 +286,6 @@ function build_state(overrides: Partial<AgentPageState> = {}): AgentPageState {
     reset: vi.fn(async () => undefined),
     stop: vi.fn(),
     resolveQuestion: vi.fn(async () => undefined),
-    resolveWriteApproval: vi.fn(async () => undefined),
     setQuestionFocused: vi.fn(),
     reconnect: vi.fn(),
     ...overrides,
@@ -327,8 +319,7 @@ describe("AgentConversation", () => {
     resize_observers.clear();
     runtime_state.current = { revision: 0, owner: null };
     push_toast.mockReset();
-    settings_state.snapshot = { agent_approval_mode: "manual" };
-    settings_state.save.mockReset().mockResolvedValue({});
+    api_fetch_mock.mockReset().mockResolvedValue({});
     read_reference_skills.mockReset().mockResolvedValue([]);
     navigation.agent_input_request = null;
     navigation.clear_agent_input_request.mockReset();
@@ -406,7 +397,7 @@ describe("AgentConversation", () => {
     expect(input.draft.read().text).toContain('@image("uploads/webp-extra.png.png")');
 
     // 拖入 .lg 工程文件触发预览弹窗并锁定输入，确认后打开工程
-    settings_state.save.mockResolvedValue({
+    api_fetch_mock.mockResolvedValue({
       preview: {
         file_paths: ["a.txt"],
         created_at: "2026-11-24T17:23:15",
@@ -455,7 +446,7 @@ describe("AgentConversation", () => {
     ).toBe("[路径]");
   });
 
-  it("审批偏好保存锁定并反映成败；空会话建议仅写入草稿；导出换轮关闭旧点星弹窗", async () => {
+  it("空会话建议仅写入草稿；导出换轮关闭旧点星弹窗", async () => {
     // 1. 空会话建议写入草稿而不直接发送
     const send = vi.fn(async () => undefined);
     const view = await render_page({ entries: [], send });
@@ -466,32 +457,7 @@ describe("AgentConversation", () => {
     await act(async () => get_btn(view, "agent_page.action.send").click());
     expect(send).toHaveBeenCalledWith({ text });
 
-    // 2. 运行中切换审批偏好：失败回滚并报错、成功落盘
-    const p1 = Promise.withResolvers<SettingsSnapshotPayload>();
-    settings_state.save
-      .mockReturnValueOnce(p1.promise)
-      .mockResolvedValueOnce({ settings: { agent_approval_mode: "auto" } });
-    runtime_state.current = { revision: 1, owner: "agent" };
-    await render_page({ state: "running" });
-    const trigger = view.querySelector<HTMLButtonElement>(".agent-composer__approval-trigger")!;
-    const pick_auto = async () => {
-      await act(async () => trigger.click());
-      await act(async () =>
-        [...document.querySelectorAll<HTMLElement>('[role="menuitemradio"]')]
-          .find((i) => i.textContent?.includes("agent_page.approval.auto"))!
-          .click(),
-      );
-    };
-    await pick_auto();
-    expect(trigger.disabled).toBe(true);
-    await act(async () => p1.reject(new Error("fail")));
-    expect(trigger.dataset.approvalMode).toBe("manual");
-    expect(push_toast).toHaveBeenCalledTimes(1);
-
-    await pick_auto();
-    expect(trigger.dataset.approvalMode).toBe("auto");
-
-    // 3. 导出换轮关闭上一轮点星弹窗
+    // 2. 导出换轮关闭上一轮点星弹窗
     await render_page({ exportedRoundId: "e1" });
     await act(async () =>
       view.querySelector<HTMLButtonElement>(".agent-mascot-bubble--action")!.click(),
@@ -790,32 +756,25 @@ describe("AgentConversation", () => {
     expect(follow_btn.getAttribute("aria-pressed")).toBe("false");
   });
 
-  it("待决选择锁定操作区且 Esc 仅作用于前台活跃卡片，离场后恢复草稿与焦点", async () => {
+  it("提问锁定操作区，后台和离场时忽略 Esc，结束后恢复草稿与焦点", async () => {
     const input: AgentInputState = {
       ...build_state().input,
       draft: new AgentInputDraft(api_upload, { text: '@annotation("需复核", "检查")' }),
     };
     const send = vi.fn(async () => undefined);
-    const resolveWriteApproval = vi.fn(async () => undefined);
+    const resolveQuestion = vi.fn(async () => undefined);
     const waiting: Partial<AgentPageState> = {
       input,
       send,
       doing: "核验结果",
-      pendingDecision: {
-        kind: "write_approval",
-        id: "apply-1",
-        summary: {
-          items: 1,
-          glossary: 0,
-          textPreserve: 0,
-          preReplacement: 0,
-          postReplacement: 0,
-          files: 0,
-          knowledge: 0,
-          prompts: 0,
+      pendingQuestion: {
+        id: "question-1",
+        question: {
+          prompt: "选择处理范围",
+          options: [{ id: "all", label: "全部处理" }],
         },
       },
-      resolveWriteApproval,
+      resolveQuestion,
     };
 
     const view = await render_page({ input, send, doing: "检查章节" });
@@ -828,14 +787,16 @@ describe("AgentConversation", () => {
 
     await render_page(waiting);
     expect(view.querySelector(".agent-page__composer-slot")!.hasAttribute("inert")).toBe(true);
-    expect(document.activeElement).toBe(view.querySelector(".agent-decision__prompt"));
+    expect(document.activeElement).toBe(view.querySelector(".agent-question__prompt"));
 
-    // 后台隐藏时 Esc 不触发拒绝
+    // 后台隐藏时 Esc 不触发取消
     await render_page(waiting, false);
-    await act(async () =>
-      document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })),
-    );
-    expect(resolveWriteApproval).not.toHaveBeenCalled();
+    const escape = () =>
+      act(async () =>
+        document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })),
+      );
+    await escape();
+    expect(resolveQuestion).not.toHaveBeenCalled();
 
     // 离场过渡中 Esc 不触发，resize 结束离场后恢复草稿、选区与焦点
     await render_page(waiting, true);
@@ -846,7 +807,9 @@ describe("AgentConversation", () => {
     vi.spyOn(Element.prototype, "animate").mockImplementation(
       () => ({ cancel: vi.fn() }) as unknown as Animation,
     );
-    await render_page({ ...waiting, pendingDecision: null });
+    await render_page({ ...waiting, pendingQuestion: null });
+    await escape();
+    expect(resolveQuestion).not.toHaveBeenCalled();
     await act(async () => window.dispatchEvent(new Event("resize")));
 
     expect(view.querySelector(".agent-page__composer-slot")!.hasAttribute("inert")).toBe(false);

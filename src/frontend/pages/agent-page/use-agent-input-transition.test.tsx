@@ -1,7 +1,7 @@
 import { act, type JSX, StrictMode, useRef } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { AgentPendingDecision } from "@shared/agent";
+import type { AgentPendingQuestion } from "@shared/agent";
 import type { AgentComposerHandle } from "./agent-composer";
 import { useAgentInputTransition } from "./use-agent-input-transition";
 
@@ -16,15 +16,15 @@ class TestAnimation {
   }
 }
 
-function Probe({ decision }: { decision: AgentPendingDecision | null }): JSX.Element {
+function Probe({ question }: { question: AgentPendingQuestion | null }): JSX.Element {
   const composer = useRef<AgentComposerHandle>(null);
-  const layout = useAgentInputTransition(decision, composer);
+  const layout = useAgentInputTransition(question, composer);
   return (
     <div ref={layout.region_ref} style={{ padding: 0 }}>
       <div ref={layout.area_ref}>
         <div ref={layout.status_ref} />
-        <div ref={layout.decision_ref}>
-          {layout.visible_decision && <h2 ref={layout.title_ref}>{layout.visible_decision.id}</h2>}
+        <div ref={layout.question_ref}>
+          {layout.visible_question && <h2 ref={layout.title_ref}>{layout.visible_question.id}</h2>}
         </div>
         <div ref={layout.composer_slot_ref} />
         <button disabled={layout.locked}>发送</button>
@@ -33,9 +33,8 @@ function Probe({ decision }: { decision: AgentPendingDecision | null }): JSX.Ele
   );
 }
 
-const make_q = (id: string): AgentPendingDecision => ({
+const make_q = (id: string): AgentPendingQuestion => ({
   id,
-  kind: "question",
   question: { prompt: "选择范围", options: [{ id: "all", label: "全部" }] },
 });
 
@@ -66,23 +65,23 @@ describe("useAgentInputTransition", () => {
     vi.unstubAllGlobals();
   });
 
-  const render = (decision: AgentPendingDecision | null) =>
+  const render = (question: AgentPendingQuestion | null) =>
     act(async () =>
       root.render(
         <StrictMode>
-          <Probe decision={decision} />
+          <Probe question={question} />
         </StrictMode>,
       ),
     );
   const finish = () => act(async () => animations.forEach((a) => a.finish()));
 
-  it("离场完成前保持输入锁，离场中途切入新决定由最新过渡收尾，减少动态效果同步释放", async () => {
+  it("离场完成前保持输入锁，离场中途切入新问题由最新过渡收尾，减少动态效果同步释放", async () => {
     await render(make_q("first"));
     await render(null);
     expect(container.querySelector("h2")?.textContent).toBe("first");
     expect(container.querySelector("button")?.disabled).toBe(true);
 
-    // 离场中途到达新决定继续锁定，随后再次离场完成才释放
+    // 离场中途到达新问题继续锁定，随后再次离场完成才释放
     await render(make_q("second"));
     await finish();
     expect(container.querySelector("h2")?.textContent).toBe("second");

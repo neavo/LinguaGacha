@@ -73,7 +73,7 @@ export function DesktopStateProvider({ children }: { children: ReactNode }): JSX
     const t = create_text_resolver(resolve_app_locale(settings.app_language));
     registry.set_agent_error_handler((error, kind) => {
       push_error_toast(
-        t(kind === "restore" ? "agent_page.error.restore" : "agent_page.error.decision"),
+        t(kind === "restore" ? "agent_page.error.restore" : "agent_page.error.question"),
         error,
       );
     });

@@ -21,7 +21,6 @@ import { NodeSqliteDatabase } from "@earendil-works/pi-durable/storage/sqlite/no
 
 import { read_json_string, type JsonRecord } from "../../domain/json";
 import { normalize_model_config } from "../../domain/model";
-import type { AgentApprovalMode } from "../../domain/setting";
 import {
   create_agent_skill_display_descriptions,
   type AgentChatChange,
@@ -670,55 +669,14 @@ describe("AgentService", () => {
     expect(fake_state.system_prompts.at(-1)).toContain("@lg/search");
   });
 
-  it("写审批覆盖拒绝、单次放行与模式切换，ask_user 恢复同一工具轮次", async () => {
-    const { service, set_approval_mode } = await create_service();
-    fake_state.mode = "write";
-    await service.send_message({ text: "拒绝写入" });
-    await vi.waitFor(() =>
-      expect(service.get_snapshot().pendingDecision).toMatchObject({
-        kind: "write_approval",
-        summary: { items: 1 },
-      }),
-    );
-    await service.resolve_write_approval({
-      id: service.get_snapshot().pendingDecision!.id,
-      decision: "reject",
-    });
-    await wait_for_idle(service);
-    expect(service.get_snapshot().entries.at(-1)).toMatchObject({
-      kind: "tool_call",
-      toolName: "workspace_apply",
-      status: "error",
-      output: [expect.stringContaining('"action":"await_user"')],
-    });
-
-    // 等待审批期间切到 auto 保留当前决定，单次放行后下一批自动放行。
-    fake_state.hold_tool_execution = true;
-    await service.send_message({ text: "放行" });
-    await vi.waitFor(() => expect(service.get_snapshot().pendingDecision).not.toBeNull());
-    const pending = service.get_snapshot().pendingDecision!;
-    set_approval_mode("auto");
-    expect(service.get_snapshot().pendingDecision?.id).toBe(pending.id);
-    await service.resolve_write_approval({ id: pending.id, decision: "allow_once" });
-    await vi.waitFor(() => expect(fake_state.release_tool_execution).not.toBeNull());
-    expect(service.get_snapshot().pendingDecision).toBeNull();
-    fake_state.release_tool_execution?.();
-    await wait_for_idle(service);
-
-    await service.send_message({ text: "自动写入" });
-    await wait_for_idle(service);
-    expect(service.get_snapshot().pendingDecision).toBeNull();
-
-    // ask_user 期间禁用插队，回答后在同一轮次恢复。
+  it("等待回答时禁止插队，回答后恢复原工具轮次", async () => {
+    const { service } = await create_service();
     fake_state.mode = "question";
-    const users_before = service
-      .get_snapshot()
-      .entries.filter((e) => e.kind === "user_message").length;
     await service.send_message({ text: "提问" });
-    await vi.waitFor(() => expect(service.get_snapshot().pendingDecision?.kind).toBe("question"));
+    await vi.waitFor(() => expect(service.get_snapshot().pendingQuestion).not.toBeNull());
     expect(service.get_snapshot().inputQueue.canSendNow).toBe(false);
     await service.resolve_question({
-      id: service.get_snapshot().pendingDecision!.id,
+      id: service.get_snapshot().pendingQuestion!.id,
       response: { kind: "option", optionId: "complete" },
     });
     await wait_for_idle(service);
@@ -726,9 +684,7 @@ describe("AgentService", () => {
       outcome: "selected",
       optionId: "complete",
     });
-    expect(service.get_snapshot().entries.filter((e) => e.kind === "user_message")).toHaveLength(
-      users_before + 1,
-    );
+    expect(service.get_snapshot().entries.filter((e) => e.kind === "user_message")).toHaveLength(1);
   });
 
   it("工作区 success/failure/stop 收尾后均刷新技能并释放租约", async () => {
@@ -922,8 +878,7 @@ describe("AgentService", () => {
   });
 
   it("停止中断准备、鉴权、运行与工具执行并保留诊断，workspace_apply 期间拒绝停止与插队", async () => {
-    const { service, workspace, skills, runtime_gate, diagnostics, set_approval_mode } =
-      await create_service();
+    const { service, workspace, skills, runtime_gate, diagnostics } = await create_service();
 
     // 1. 准备阶段与 preflight 鉴权期停止均不启动模型请求。
     const entered = Promise.withResolvers<void>();
@@ -974,19 +929,10 @@ describe("AgentService", () => {
     ]);
 
     // 3. workspace_apply 运行期间拒绝停止与插队，提交终帧成为唯一结果。
-    set_approval_mode("auto");
     fake_state.mode = "write";
     fake_state.hold_tool_execution = true;
     await service.send_message({ text: "原子写入" });
-    await vi.waitFor(() =>
-      expect(service.get_snapshot().entries).toContainEqual(
-        expect.objectContaining({
-          kind: "tool_call",
-          toolName: "workspace_apply",
-          status: "running",
-        }),
-      ),
-    );
+    await vi.waitFor(() => expect(fake_state.release_tool_execution).not.toBeNull());
     await expect(service.stop()).rejects.toThrow(expect.objectContaining({ code: "runtime.busy" }));
     await service.send_message({ text: "排后" });
     const qid = service.get_snapshot().inputQueue.items[0]!.id;
@@ -997,6 +943,7 @@ describe("AgentService", () => {
     fake_state.release_tool_execution?.();
     await vi.waitFor(() => expect(runtime_gate.get_snapshot().agent).toBe(false));
     expect(service.get_snapshot().entries.findLast((e) => e.kind === "tool_call")).toMatchObject({
+      toolName: "workspace_apply",
       status: "success",
     });
   });
@@ -1495,14 +1442,12 @@ describe("AgentService", () => {
     let batch_model_id: string | null = null;
     let media_model_id: string | null = null;
     let personality: string | null = null;
-    let approval_mode: AgentApprovalMode = "manual";
     let search_selection: string | null = null;
     let search_models: Array<{ id: string; api_key: string }> = [];
     const settings = {
       read_setting: () => ({
         app_language: "ZH" as const,
         agent_personality: personality,
-        agent_approval_mode: approval_mode,
         model_selection: {
           agent: agent_model_id,
           agent_batch_translation: batch_model_id,
@@ -1593,16 +1538,7 @@ describe("AgentService", () => {
         await wait_held_tool();
         return { images: [], execution: workspace_execution({ items: read_items() }) };
       }),
-      apply_workspace: vi.fn(async (approve) => {
-        await approve?.({
-          items: 1,
-          glossary: 0,
-          textPreserve: 0,
-          preReplacement: 0,
-          postReplacement: 0,
-          files: 0,
-          prompts: 0,
-        });
+      apply_workspace: vi.fn(async () => {
         await wait_held_tool();
         return { status: "applied" };
       }),
@@ -1699,9 +1635,6 @@ describe("AgentService", () => {
       },
       set_personality: (value: string | null) => {
         personality = value;
-      },
-      set_approval_mode: (value: AgentApprovalMode) => {
-        approval_mode = value;
       },
       set_search_model: (id: string | null, api_key = "") => {
         search_selection = id;

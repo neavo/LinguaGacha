@@ -48,7 +48,7 @@ vi.mock("@frontend/app/session/agent/agent-chat-context", async (original) => ({
   useAgentChatId: () => mocks.session,
   useAgentCanReset: () => mocks.can_reset,
   useAgentChatActions: () => ({ reset: mocks.reset }),
-  useAgentControls: () => ({ pendingDecision: mocks.needs_response ? { kind: "question" } : null }),
+  useAgentControls: () => ({ pendingQuestion: mocks.needs_response ? { id: "q-1" } : null }),
 }));
 vi.mock("@frontend/app/state/use-desktop-state", () => ({
   useRuntimeSnapshot: () => ({

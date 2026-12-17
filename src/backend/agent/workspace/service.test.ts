@@ -26,7 +26,7 @@ import {
 } from "../../../test/agent-workspace-service-fixture";
 
 describe("AgentWorkspaceService", () => {
-  it("文件批次审批、绝对路径记录、整批拒绝、来源失败与提交后同步失败边界", async () => {
+  it("文件批次前置校验、绝对路径记录、整批拒绝、来源失败与提交后同步失败边界", async () => {
     const f = await create_fixture();
     const abs = path.join(f.temp_dir, "game");
     await run_ws(f);
@@ -34,18 +34,17 @@ describe("AgentWorkspaceService", () => {
       { source_path: abs },
       { source_path: "work/gen.txt" },
     ]);
-    // 错误指纹阻止整批审批，修复后文件与知识一并提交。
+    // 错误指纹阻止整批准备来源，修复后文件与知识一并提交。
     const text = "本地资料";
     write_rows(f.workspace_root, AGENT_WORKSPACE_CHANGES.knowledge.updates.path, [
       { fp: "wrong", text },
     ]);
-    const before_fix = vi.fn();
-    expect(await f.service.apply_workspace(before_fix)).toMatchObject({
+    expect(await f.service.apply_workspace()).toMatchObject({
       status: "rejected",
       rejected: [{ scope: "knowledge", op: "update", reason: "invalid_change" }],
       cleared: false,
     });
-    expect(before_fix).not.toHaveBeenCalled();
+    expect(f.apply_file_changes).not.toHaveBeenCalled();
 
     const fp = read_json_string(
       read_json_record(
@@ -56,35 +55,19 @@ describe("AgentWorkspaceService", () => {
     expect(await f.service.apply_workspace()).toMatchObject({
       status: "applied",
       applied: { knowledge: { updated: 1 } },
+      revisions: { files: 2 },
       cleared: true,
     });
     expect(f.apply_file_changes).toHaveBeenCalledWith(
       expect.objectContaining({ sourcePaths: [abs], knowledgeUpdate: { fp, text } }),
     );
 
-    // 审批合计文件数，提交后清空 changes 并返回含 files 的 revisions。
-    await run_ws(f);
-    write_rows(f.workspace_root, AGENT_WORKSPACE_CHANGES.files.creates.path, [
-      { source_path: "uploads/in.txt" },
-    ]);
-    write_rows(f.workspace_root, AGENT_WORKSPACE_CHANGES.files.updates.path, [
-      { file_path: "script.txt", sort: -1 },
-    ]);
-    const approve = vi.fn(async () => {
-      expect(f.apply_file_changes).not.toHaveBeenCalled();
-    });
-    f.apply_file_changes.mockClear();
-    expect(await f.service.apply_workspace(approve)).toMatchObject({
-      status: "applied",
-      cleared: true,
-      revisions: expect.objectContaining({ files: 2 }),
-    });
-    expect(approve).toHaveBeenCalledWith(expect.objectContaining({ files: 4 }));
     expect(
       fs.existsSync(path.join(f.workspace_root, AGENT_WORKSPACE_CHANGES.files.creates.path)),
     ).toBe(false);
 
-    // 越界、过期与冲突整批拒绝且不请求审批。
+    // 越界、过期与冲突整批拒绝且不进入来源准备。
+    f.apply_file_changes.mockClear();
     for (const kind of ["outside", "stale", "collision"] as const) {
       await run_ws(f);
       write_rows(f.workspace_root, AGENT_WORKSPACE_CHANGES.files.creates.path, [
@@ -96,27 +79,18 @@ describe("AgentWorkspaceService", () => {
           { source_path, file_path: "SCRIPT.txt", source: { kind: "file" } },
         ]);
       }
-      const no_approve = vi.fn();
-      expect(await f.service.apply_workspace(no_approve)).toMatchObject({
+      expect(await f.service.apply_workspace()).toMatchObject({
         status: "rejected",
         cleared: kind === "stale",
       });
-      expect(no_approve).not.toHaveBeenCalled();
+      expect(f.apply_file_changes).not.toHaveBeenCalled();
     }
 
-    // 审批拒绝不准备来源；source_failed 与 committed_sync_failed 保留目录变化。
+    // 来源失败和提交后同步失败都要报告已改动的目录。
     await run_ws(f);
     write_rows(f.workspace_root, AGENT_WORKSPACE_CHANGES.files.creates.path, [
       { source_path: "work/in.txt" },
     ]);
-    f.apply_file_changes.mockClear();
-    await expect(
-      f.service.apply_workspace(async () => {
-        throw new Error("rejected");
-      }),
-    ).rejects.toThrow("rejected");
-    expect(f.apply_file_changes).not.toHaveBeenCalled();
-
     write_rows(f.workspace_root, AGENT_WORKSPACE_CHANGES.files.replaces.path, [
       { file_path: "script.txt", source_path: "work/in.txt", inheritance_mode: "inherit" },
     ]);
@@ -300,7 +274,7 @@ describe("AgentWorkspaceService", () => {
     });
   });
 
-  it("apply 完整边界：无变更、显式提交、部分成功、审批拒绝、冲突/无效指纹、漂移、数据库失败与同步失败", async () => {
+  it("apply 完整边界：无变更、显式提交、部分成功、冲突/无效指纹、漂移、数据库失败与同步失败", async () => {
     const native = new NativeFs();
     const f = await create_fixture(native);
     await run_ws(f);
@@ -308,8 +282,7 @@ describe("AgentWorkspaceService", () => {
     fs.writeFileSync(work_file, "state");
 
     // 空清单不进入事务。
-    const approve = vi.fn(async () => undefined);
-    await expect(f.service.apply_workspace(approve)).resolves.toMatchObject({
+    await expect(f.service.apply_workspace()).resolves.toMatchObject({
       status: "unchanged",
       cleared: false,
     });
@@ -342,7 +315,7 @@ describe("AgentWorkspaceService", () => {
       cleared: false,
     });
 
-    // 审批拒绝与数据库失败可重试，提交成功后只清空清单。
+    // 数据库失败可重试，提交成功后只清空清单。
     write_rows(f.active_path(), AGENT_WORKSPACE_CHANGES.glossary.updates.path, [
       { id: "glossary-1", fp: quality_fp(f.active_path(), "glossary", "glossary-1"), dst: "姬" },
     ]);
@@ -352,18 +325,13 @@ describe("AgentWorkspaceService", () => {
     write_rows(f.active_path(), AGENT_WORKSPACE_CHANGES.items.updates.path, [
       { item_id: 2, fp: item_fp(f.active_path(), 2), dst: "译文-2" },
     ]);
-    await expect(
-      f.service.apply_workspace(async () => {
-        throw new Error("denied");
-      }),
-    ).rejects.toThrow("denied");
     f.write_store.mockRejectedValueOnce(new Error("db fail"));
     await expect(f.service.apply_workspace()).rejects.toMatchObject({
       public_details: { action: "workspace_apply" },
     });
     expect(f.active_path()).not.toBe("");
 
-    await expect(f.service.apply_workspace(approve)).resolves.toMatchObject({
+    await expect(f.service.apply_workspace()).resolves.toMatchObject({
       status: "applied",
       applied: {
         items: { updated: 1 },
@@ -420,22 +388,18 @@ describe("AgentWorkspaceService", () => {
     ).toBe(false);
   });
 
-  it("状态变更按对应规则审批，外部切换保护模式使整组指纹失效", async () => {
+  it("状态变更直接入事务，外部切换保护模式使整组指纹失效", async () => {
     const f = await create_fixture();
     await run_ws(f);
     const rules_fp = quality_rules_fp(f.active_path());
     write_rows(f.active_path(), AGENT_WORKSPACE_CHANGES.quality_rules.updates.path, [
       { fp: rules_fp, text_preserve: "custom", translation_prompt: false },
     ]);
-    const approve_rules = vi.fn(async () => undefined);
-    await expect(f.service.apply_workspace(approve_rules)).resolves.toMatchObject({
+    await expect(f.service.apply_workspace()).resolves.toMatchObject({
       status: "applied",
       applied: { quality_rules: { text_preserve: "custom", translation_prompt: false } },
       cleared: true,
     });
-    expect(approve_rules).toHaveBeenCalledWith(
-      expect.objectContaining({ textPreserve: 1, prompts: 1 }),
-    );
 
     await run_ws(f);
     write_rows(f.active_path(), AGENT_WORKSPACE_CHANGES.quality_rules.updates.path, [

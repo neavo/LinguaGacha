@@ -62,7 +62,7 @@ const agent: AgentChatSnapshot = {
   revision: 1,
   state: "idle",
   model: null,
-  pendingDecision: null,
+  pendingQuestion: null,
   entries: [],
   skills: [],
   inputQueue: { paused: false, canSendNow: true, items: [] },

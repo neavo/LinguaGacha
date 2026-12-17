@@ -259,7 +259,7 @@ describe("AgentMessageEditor", () => {
       revision: 0,
       state: "idle",
       model: null,
-      pendingDecision: null,
+      pendingQuestion: null,
       entries: [],
       skills: [],
       inputQueue: { paused: false, canSendNow: false, items: [] },

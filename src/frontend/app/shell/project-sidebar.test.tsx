@@ -3,7 +3,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DesktopApiError } from "@frontend/app/desktop/desktop-api";
 import { LocaleProvider } from "@frontend/app/locale/locale-provider";
-import type { AgentDecisionCountdownSnapshot } from "@frontend/app/session/agent/agent-decision-countdown";
+import type { AgentQuestionCountdownSnapshot } from "@frontend/app/session/agent/agent-question-countdown";
 import { ProjectStore } from "@frontend/app/state/project-store-registry";
 import { TooltipProvider } from "@frontend/widgets/tooltip";
 import { create_text_resolver } from "@shared/i18n";
@@ -167,7 +167,7 @@ describe("ProjectSidebar", () => {
     expect(document.querySelector('[data-slot="alert-dialog-content"]')).toBeNull();
   });
 
-  it("后台工程独立显示决策倒计时，结束后恢复状态灯", async () => {
+  it("后台工程独立显示提问倒计时，结束后恢复状态灯", async () => {
     const first = opened_project("first", "前台工程.lg");
     const second = opened_project("second", "后台工程.lg");
     const set_countdown = attach_countdown_source(second);
@@ -203,14 +203,14 @@ function opened_project(projectId: string, name: string, temporary = false): Pro
 }
 
 function attach_countdown_source(project: ProjectStore) {
-  let snapshot: AgentDecisionCountdownSnapshot = null;
+  let snapshot: AgentQuestionCountdownSnapshot = null;
   const listeners = new Set<() => void>();
   vi.spyOn(project.agentChat, "get_countdown").mockImplementation(() => snapshot);
   vi.spyOn(project.agentChat, "subscribe_countdown").mockImplementation((listener) => {
     listeners.add(listener);
     return () => listeners.delete(listener);
   });
-  return (next: AgentDecisionCountdownSnapshot) => {
+  return (next: AgentQuestionCountdownSnapshot) => {
     snapshot = next;
     for (const listener of listeners) listener();
   };

@@ -1,13 +1,8 @@
 import path from "node:path";
 
 import { type JsonRecord } from "../../../domain/json";
-import type { QualityRuleKind } from "../../../domain/quality";
 import { default_native_fs, type NativeFs } from "../../../native/native-fs";
-import type {
-  AgentFileAttachment,
-  AgentPendingWriteSummary,
-  AgentWorkspaceLinkResult,
-} from "../../../shared/agent";
+import type { AgentFileAttachment, AgentWorkspaceLinkResult } from "../../../shared/agent";
 import { AGENT_IMAGE_INPUT_MAX_BYTES, type AgentImage } from "../../../shared/agent-image";
 import type { AgentFileCandidate } from "../../../shared/agent-reference";
 import type { AgentFile } from "../../../shared/agent-workspace-file";
@@ -23,13 +18,9 @@ import type { ProjectDatabase } from "../../database/database-operations";
 import type { TranslationFileGenerationService } from "../../file/translation-file-generation-service";
 import type { LogWriter } from "../../log/log-manager";
 import {
-  derive_agent_workspace_apply_status,
-  has_agent_workspace_applied_changes,
   workspace_quality_kinds,
   resolve_agent_workspace_knowledge,
-  resolve_agent_workspace_writes,
   type AgentWorkspaceAppliedSummary,
-  type AgentWorkspaceCurrentFacts,
   type AgentWorkspaceRejectedChange,
 } from "../../project/agent-workspace-write";
 import type { ProjectContentService } from "../../project/project-content-service";
@@ -59,8 +50,6 @@ import {
 import {
   AgentWorkspaceSnapshotStore,
   workspace_validation_error,
-  project_workspace_prompts,
-  project_workspace_quality_rules_state,
   type ActiveAgentWorkspace,
 } from "./snapshot";
 import { AgentUploadStore } from "./uploads";
@@ -407,13 +396,10 @@ export class AgentWorkspaceService {
     };
   }
 
-  /** 按审批模式提交准备好的变更；免审批路径跳过缓存预演直接单次入事务。 */
-  public async apply_workspace(
-    request_approval?: (summary: AgentPendingWriteSummary) => Promise<void>,
-  ): Promise<JsonRecord> {
+  /** 内容批次在写事务内校验并提交，文件批次先检查整批清单，避免提前改写来源。 */
+  public async apply_workspace(): Promise<JsonRecord> {
     return await this.exclusive(async () => {
       const active = this.snapshots.require_active();
-      const projectPath = this.options.projectPath;
       if (!this.snapshots.has_same_language(active)) {
         await this.snapshots.clear_changes();
         throw workspace_validation_error("agent_workspace_stale");
@@ -437,66 +423,30 @@ export class AgentWorkspaceService {
         Object.values(parsed.files).some((rows) => rows.length > 0) ||
         parsed.rejected.some((row) => row.scope === "files")
       ) {
-        return this.apply_files(active, parsed, request_approval);
+        return this.apply_files(active, parsed);
       }
 
-      let batch = parsed.batch;
-      let rejected = parsed.rejected;
-      const needs_review =
+      const { batch, rejected } = parsed;
+      const has_content_changes =
+        batch.knowledge.length > 0 ||
         batch.items.length > 0 ||
         batch.prompts.length > 0 ||
         batch.quality_rules.length > 0 ||
         workspace_quality_kinds(batch).length > 0;
-      if (!needs_review && !batch.knowledge.length) return this.finish_apply({}, rejected);
+      if (!has_content_changes) return this.finish_apply({}, rejected);
 
-      // 自动模式和纯知识批次直接在事务内校验。人工审批只展示实际变化，提交时复核获批候选。
-      if (request_approval && needs_review) {
-        let preview: ReturnType<typeof resolve_agent_workspace_writes>;
-        try {
-          const current = await this.read_preview_facts(projectPath, batch);
-          preview = resolve_agent_workspace_writes({ batch, current });
-        } catch (error) {
-          await this.snapshots.clear_snapshot();
-          throw workspace_error_with_action(
-            error,
-            "workspace_run",
-            "agent_workspace_apply_preview_failed",
-          );
-        }
-        rejected = rejected.concat(
-          classify_rejections(
-            preview.rejected,
-            active.revisions,
-            this.options.cache.readSectionRevisions(),
-          ),
-        );
-        if (!has_agent_workspace_applied_changes(preview.applied))
-          return this.finish_apply({}, rejected);
-        if (Object.keys(preview.applied).some((scope) => scope !== "knowledge"))
-          await request_approval(summarize_applied_changes(preview.applied));
-        batch = preview.candidates;
-      }
-
-      let ack: Awaited<ReturnType<ProjectWriteStore["apply_agent_workspace_changes"]>>;
-      try {
-        ack = await this.options.runtimeGate.run_agent_project_write(() =>
-          this.options.writeStore.apply_agent_workspace_changes({
-            projectPath,
-            source: "agent_workspace_apply",
-            batch,
-          }),
-        );
-      } catch (error) {
-        if (AppErrors.is_app_error(error) && error.code === "data.committed_sync_failed") {
-          await this.snapshots.clear_snapshot();
-          throw error;
-        }
-        throw workspace_error_with_action(error, "workspace_apply");
-      }
-      rejected = rejected.concat(
-        classify_rejections(ack.rejected, active.revisions, ack.previousRevisions),
+      const ack = await this.commit(() =>
+        this.options.writeStore.apply_agent_workspace_changes({
+          projectPath: this.options.projectPath,
+          source: "agent_workspace_apply",
+          batch,
+        }),
       );
-      return this.finish_apply(ack.applied, rejected, ack.sectionRevisions);
+      return this.finish_apply(
+        ack.applied,
+        rejected.concat(classify_rejections(ack.rejected, active.revisions, ack.previousRevisions)),
+        ack.sectionRevisions,
+      );
     });
   }
 
@@ -507,7 +457,9 @@ export class AgentWorkspaceService {
     revisions = this.options.cache.readSectionRevisions(),
     directory_changes: string[] = [],
   ): Promise<JsonRecord> {
-    const committed = has_agent_workspace_applied_changes(applied);
+    const committed = Object.keys(applied).length > 0; // 回执只包含实际生效的领域。
+    let status = committed ? "applied" : "unchanged";
+    if (rejected.length > 0) status = committed ? "partial" : "rejected";
     const cleared = committed || rejected.some(is_drift);
     if (cleared) {
       try {
@@ -520,47 +472,12 @@ export class AgentWorkspaceService {
       }
     }
     return {
-      status: derive_agent_workspace_apply_status(applied, rejected),
+      status,
       applied,
       rejected,
       cleared,
       revisions: pick_apply_revisions(revisions),
       ...(directory_changes.length ? { directory_changes } : {}),
-    };
-  }
-
-  /** 只加载本批实际涉及的缓存事实用于人工审批前预演。 */
-  private async read_preview_facts(
-    project_path: string,
-    batch: ParsedAgentWorkspaceChanges["batch"],
-  ): Promise<AgentWorkspaceCurrentFacts> {
-    const quality_kinds = workspace_quality_kinds(batch);
-    const need_quality_rules = batch.quality_rules.length > 0;
-    const knowledge = batch.knowledge.length
-      ? await this.options.database.read_knowledge(project_path)
-      : null;
-    const quality_block =
-      quality_kinds.length > 0 || need_quality_rules
-        ? this.options.cache.quality.readBlock()
-        : null;
-    const prompts_block =
-      batch.prompts.length > 0 || need_quality_rules
-        ? this.options.cache.prompts.readBlock()
-        : null;
-    return {
-      knowledge,
-      items: [...new Set(batch.items.map((item) => item.item_id))].flatMap(
-        (id) => this.options.cache.items.readItem(id) ?? [],
-      ),
-      quality:
-        quality_block === null
-          ? {}
-          : Object.fromEntries(quality_kinds.map((kind) => [kind, quality_block[kind].entries])),
-      prompts: prompts_block ? project_workspace_prompts(prompts_block) : {},
-      quality_rules:
-        quality_block && prompts_block && need_quality_rules
-          ? project_workspace_quality_rules_state(quality_block, prompts_block)
-          : null,
     };
   }
 
@@ -578,14 +495,13 @@ export class AgentWorkspaceService {
     return target;
   }
 
-  /** 文件批次先完整预演，再审批和提交；按漂移或生效语义清空 changes 并保留未变快照。 */
+  /** 文件与附带的工程知识共用一次提交，来源准备失败时仍须报告已改动的目录。 */
   private async apply_files(
     active: ActiveAgentWorkspace,
     parsed: ParsedAgentWorkspaceChanges,
-    approve?: (summary: AgentPendingWriteSummary) => Promise<void>,
   ): Promise<JsonRecord> {
     let preview: Awaited<ReturnType<typeof preview_file_changes>>;
-    let knowledge_update: KnowledgeFile | undefined;
+    let knowledge_update: KnowledgeFile | null = null;
     try {
       preview = await preview_file_changes({
         parsed,
@@ -598,15 +514,14 @@ export class AgentWorkspaceService {
         inspect: this.options.files.inspect_sources.bind(this.options.files),
         inspect_create: this.options.files.inspect_file_create.bind(this.options.files),
       });
-      // 文件与知识整批成败，审批前先按内容批次的规则合并同一篇知识的多行意图。
+      // 文件与知识整批成败，准备来源前先按内容批次的规则合并同一篇知识的多行意图。
       if (!preview.rejected.length && parsed.batch.knowledge.length) {
         const knowledge = resolve_agent_workspace_knowledge(
           parsed.batch.knowledge,
           await this.options.database.read_knowledge(this.options.projectPath),
         );
         preview.rejected.push(...knowledge.rejected);
-        const candidate = knowledge.candidates[0];
-        if (candidate) knowledge_update = { fp: candidate.fp, text: candidate.text };
+        knowledge_update = knowledge.change;
       }
     } catch (error) {
       await this.snapshots.clear_snapshot();
@@ -625,58 +540,55 @@ export class AgentWorkspaceService {
           this.options.cache.readSectionRevisions(),
         ),
       );
-    await approve?.({
-      ...summarize_applied_changes({}),
-      files:
-        preview.created +
-        preview.files.replaces.length +
-        preview.files.updates.length +
-        preview.files.deletes.length,
-    });
-    try {
-      const result = await this.options.runtimeGate.run_agent_project_write((signal) =>
-        this.options.files.apply_file_changes({
-          projectPath: this.options.projectPath,
-          source: "agent_workspace_apply",
-          expectedSectionRevisions: { files: active.revisions.files ?? 0 },
-          revisionSections: ["files"],
-          sourcePaths: [...parsed.files.creates, ...parsed.files.replaces]
-            .filter((row) => path.isAbsolute(row.source_path))
-            .map((row) => row.source_path),
-          ...(knowledge_update === undefined ? {} : { knowledgeUpdate: knowledge_update }),
-          creates: preview.files.creates,
-          replaces: preview.files.replaces,
-          updates: preview.files.updates,
-          deletes: preview.files.deletes.map((row) => row.file_path),
-          signal,
-        }),
-      );
-      if (result.kind === "source_failed") {
-        const rejected = result.failures.map(
-          ({ op, record, message }): AgentWorkspaceRejectedChange => {
-            const entry = (op === "create" ? parsed.files.creates : parsed.files.replaces)[record]!;
-            return {
-              scope: "files",
-              op,
-              line: entry.line,
-              source_path: entry.source_path,
-              ...(entry.file_path === undefined ? {} : { file_path: entry.file_path }),
-              reason: "source_failed",
-              message,
-            };
-          },
-        );
-        return this.finish_apply({}, rejected, undefined, result.directory_changes);
-      }
-      return this.finish_apply(
-        {
-          files: result.files,
-          ...(result.knowledgeUpdated ? { knowledge: { updated: 1 } } : {}),
+    const result = await this.commit((signal) =>
+      this.options.files.apply_file_changes({
+        projectPath: this.options.projectPath,
+        source: "agent_workspace_apply",
+        expectedSectionRevisions: { files: active.revisions.files ?? 0 },
+        revisionSections: ["files"],
+        sourcePaths: [...parsed.files.creates, ...parsed.files.replaces]
+          .filter((row) => path.isAbsolute(row.source_path))
+          .map((row) => row.source_path),
+        ...(knowledge_update && { knowledgeUpdate: knowledge_update }),
+        creates: preview.files.creates,
+        replaces: preview.files.replaces,
+        updates: preview.files.updates,
+        deletes: preview.files.deletes.map((row) => row.file_path),
+        signal,
+      }),
+    );
+    if (result.kind === "source_failed") {
+      const rejected = result.failures.map(
+        ({ op, record, message }): AgentWorkspaceRejectedChange => {
+          const entry = (op === "create" ? parsed.files.creates : parsed.files.replaces)[record]!;
+          return {
+            scope: "files",
+            op,
+            line: entry.line,
+            source_path: entry.source_path,
+            ...(entry.file_path === undefined ? {} : { file_path: entry.file_path }),
+            reason: "source_failed",
+            message,
+          };
         },
-        [],
-        result.sectionRevisions,
-        result.directory_changes,
       );
+      return this.finish_apply({}, rejected, undefined, result.directory_changes);
+    }
+    return this.finish_apply(
+      {
+        files: result.files,
+        ...(result.knowledgeUpdated ? { knowledge: { updated: 1 } } : {}),
+      },
+      [],
+      result.sectionRevisions,
+      result.directory_changes,
+    );
+  }
+
+  /** 两类批次共用工程写入锁。已提交但同步失败时废弃快照，防止重试同一批次。 */
+  private async commit<T>(write: (signal: AbortSignal) => Promise<T>): Promise<T> {
+    try {
+      return await this.options.runtimeGate.run_agent_project_write(write);
     } catch (error) {
       if (AppErrors.is_app_error(error) && error.code === "data.committed_sync_failed") {
         await this.snapshots.clear_snapshot();
@@ -736,30 +648,6 @@ function classify_rejections(
       ? { ...row, reason: "invalid_change" }
       : row,
   );
-}
-
-/** 审批摘要只统计预演实际候选对象。 */
-function summarize_applied_changes(
-  applied: AgentWorkspaceAppliedSummary,
-): AgentPendingWriteSummary {
-  const quality = applied.quality ?? {};
-  const rules = applied.quality_rules ?? {};
-  const count_quality = (kind: QualityRuleKind): number => {
-    const summary = quality[kind];
-    const entries = summary === undefined ? 0 : summary.created + summary.updated + summary.deleted;
-    return entries + (rules[kind] === undefined ? 0 : 1);
-  };
-  return {
-    knowledge: applied.knowledge?.updated ?? 0,
-    files: 0,
-    items: applied.items?.updated ?? 0,
-    glossary: count_quality("glossary"),
-    textPreserve: count_quality("text_preserve"),
-    preReplacement: count_quality("pre_replacement"),
-    postReplacement: count_quality("post_replacement"),
-    prompts:
-      (applied.prompts?.updated.length ?? 0) + (rules.translation_prompt === undefined ? 0 : 1),
-  };
 }
 
 /** apply 回执公开本工具可能改变的全部工程分区修订。 */

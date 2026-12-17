@@ -20,7 +20,7 @@ description: 添加、导入或更新工程文件，调查材料中有哪些可�
 
 - 进入任一阶段时，按系统指令「格式技能」执行已加载格式技能的同名一节。
 - 本地路径是否最新不影响以上完成依据，仅在依赖工程外来源时按系统指令「本机来源」核验。
-- 来源调查只读取，不需要写入授权。
+- 来源调查只读取材料，不写入工程。
 
 ## 来源调查
 
@@ -71,17 +71,17 @@ console.log(JSON.stringify(result, null, 2));
 
 ## 提交前确认
 
-- 待新增来源含 `kind` 为 `game` 的资产时，提交后宿主会准备并可能改写游戏目录；按系统指令「本机来源」先确认用户已备份（同一对话已确认同一目录时不重复询问）。
-- Godot 游戏的 `external_pcks` 至少有两个时，列出包名与当前顺序，说明后包覆盖前包同名资源，请用户确认后将完整顺序写入 `godot_pack_orders`。
+涉及以下高影响前提时，先向用户确认，未确认前不调用 `workspace_apply`：
 
-自动审批不代表用户已确认上述事项。
+- 待新增来源含 `kind: "game"` 资产时，提交后宿主会准备并可能改写磁盘游戏目录，按系统指令「本机来源」先确认用户已备份（同一对话已确认同一目录时不重复询问）。
+- Godot 游戏的 `external_pcks` 至少有两个时，列出包名与当前顺序，说明后包覆盖前包同名资源，请用户确认后将完整顺序写入 `godot_pack_orders`。
 
 ## 准备与提交
 
 1. 通过 `await ws.readDataset("project_meta")` 确认已有资产的 `file_path` 与顺序。
-2. 通过 `ws.writeChanges("files", ...)` 写入 `creates`、`replaces`、`updates` 或 `deletes`。文件变更不得与 `items`、`prompts`、`quality` 或 `quality_rules` 混在同一批 `workspace_apply`，但允许同批附带免审批的 `knowledge` 更新（如导入 `.generic` 时一并补入本地路径与工程结论）。
+2. 通过 `ws.writeChanges("files", ...)` 写入 `creates`、`replaces`、`updates` 或 `deletes`，文件变更不得与 `items`、`prompts`、`quality` 或 `quality_rules` 混在同一批 `workspace_apply`，但允许同批附带 `knowledge` 更新（如导入 `.generic` 时一并补入本地路径与工程结论）。
 3. 按系统指令输出提交简报；删除资产时逐项列出目标及其已翻译条目数（`status` 为 `PROCESSED` 的快照统计）。
-4. 调用 `workspace_apply`。
+4. 调用 `workspace_apply` 提交。
 
 常用结构操作规则：
 

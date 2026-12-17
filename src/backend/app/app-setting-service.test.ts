@@ -79,7 +79,6 @@ describe("AppSettingService", () => {
       following_lines_threshold: 4.9,
       project_save_mode: "FIXED",
       prompt_enhancement_enable: false,
-      agent_approval_mode: "auto",
       mtool_optimizer_enable: true,
     });
     expect(updated.settings).toMatchObject({
@@ -88,7 +87,6 @@ describe("AppSettingService", () => {
       following_lines_threshold: 4,
       project_save_mode: "FIXED",
       prompt_enhancement_enable: false,
-      agent_approval_mode: "auto",
     });
     expect(updated.settings).not.toHaveProperty("mtool_optimizer_enable");
     const saved = read_cfg(cfg2);
@@ -103,24 +101,19 @@ describe("AppSettingService", () => {
         keys: expect.arrayContaining([
           "app_language",
           "following_lines_threshold",
-          "agent_approval_mode",
+          "project_save_mode",
         ]),
       },
     });
 
-    // 3. 非法审批值与磁盘写入失败均保留原值且不发布事件
+    // 3. 磁盘写入失败保留原值且不发布事件
     events.length = 0;
-    expect(() => service.update_app_settings({ agent_approval_mode: "unknown" })).toThrow(
-      expect.objectContaining({ code: "request.validation_failed" }),
-    );
     vi.spyOn(fs, "writeFileSync").mockImplementationOnce(() => {
       throw new Error("disk full");
     });
-    expect(() => service.update_app_settings({ agent_approval_mode: "manual" })).toThrow(
-      "disk full",
-    );
-    expect(service.read_setting()["agent_approval_mode"]).toBe("auto");
-    expect(read_cfg(cfg2)["agent_approval_mode"]).toBe("auto");
+    expect(() => service.update_app_settings({ project_save_mode: "MANUAL" })).toThrow("disk full");
+    expect(service.read_setting()["project_save_mode"]).toBe("FIXED");
+    expect(read_cfg(cfg2)["project_save_mode"]).toBe("FIXED");
     expect(events).toEqual([]);
   });
 

@@ -181,9 +181,6 @@ export function register_api_routes(context: ApiRouteContext): void {
   context.postJson("/api/agent/question/resolve", (body) =>
     chat(body).resolve_question(request_data(body)),
   );
-  context.postJson("/api/agent/write-approval/resolve", (body) =>
-    chat(body).resolve_write_approval(request_data(body)),
-  );
   context.postJson("/api/agent/queue/update", (body) =>
     chat(body).update_queued_message(request_data(body)),
   );

@@ -30,7 +30,6 @@ import type {
 } from "../../shared/project-event";
 import * as AppErrors from "../../shared/error";
 import { apply_project_item_field_patch } from "../../shared/project/project-item-update";
-import { create_quality_rule_entry_id } from "../../shared/quality/quality-rule-entry";
 import {
   build_section_revisions_from_meta,
   get_section_revision,
@@ -298,7 +297,7 @@ export class ProjectWriteStore {
     expectedSectionRevisions: ProjectExpectedSectionRevisions;
     revisionSections: ProjectDataSection[];
     sourceRecord?: KnowledgeSourceRecord;
-    knowledgeUpdate?: KnowledgeFile; // 文件批次同事务附带的免审批工程知识更新。
+    knowledgeUpdate?: KnowledgeFile; // 文件批次同事务附带的工程知识更新。
     creates: readonly (Extract<ProjectAssetWrite, { kind: "add" }> & { items: JsonRecord[] })[];
     replacements?: readonly (Extract<ProjectAssetWrite, { kind: "update" }> & {
       items: JsonRecord[];
@@ -633,7 +632,7 @@ export class ProjectWriteStore {
     return text === null ? [] : [(db) => db.set_knowledge(project, text)];
   }
 
-  /** 审批和来源准备期间正文可能改变，文件批次与管理页都在写事务内核对指纹和容量。 */
+  /** 来源准备期间正文可能改变，文件批次与管理页都在写事务内核对指纹和容量。 */
   private check_knowledge_update(stored: string | null, fp: string, text: string | null): void {
     if (fp !== project_knowledge_fingerprint(stored))
       throw new AppErrors.AppError("data.revision_conflict", {
@@ -762,7 +761,6 @@ export class ProjectWriteStore {
           ? database.read_knowledge(request.projectPath)
           : null,
       },
-      createQualityEntryId: create_quality_rule_entry_id,
     });
   }
 
