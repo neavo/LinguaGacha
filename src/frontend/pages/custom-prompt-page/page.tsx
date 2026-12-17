@@ -20,9 +20,10 @@ export function CustomPromptPage(): JSX.Element {
   const page_state = useCustomPromptPageState();
   const { t } = useI18n();
   const { leaving, register_before_leave } = usePageLeave();
+  const { flush_prompt_change } = page_state;
   useEffect(
-    () => register_before_leave(page_state.flush_prompt_change),
-    [register_before_leave, page_state.flush_prompt_change],
+    () => register_before_leave(() => flush_prompt_change({ allow_missing: true })),
+    [register_before_leave, flush_prompt_change],
   );
   const readonly = page_state.readonly || leaving;
 

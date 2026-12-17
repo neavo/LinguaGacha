@@ -39,7 +39,7 @@ export type UseCustomPromptPageStateResult = {
   preset_input_state: PresetInputState & { input: FieldValidationInput };
   update_prompt_text: (next_text: string) => void;
   update_enabled: (next_enabled: boolean) => Promise<boolean>;
-  flush_prompt_change: () => Promise<boolean>;
+  flush_prompt_change: (options?: { allow_missing?: boolean }) => Promise<boolean>;
   import_prompt_from_picker: () => Promise<void>;
   export_prompt_from_picker: () => Promise<void>;
   open_preset_menu: () => Promise<void>;

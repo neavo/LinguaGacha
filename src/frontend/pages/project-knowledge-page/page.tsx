@@ -1,3 +1,4 @@
+import { is_project_missing_error } from "@frontend/app/desktop/desktop-api";
 import { resolveProjectChangeSeqForSections } from "@frontend/app/state/project-change-signal";
 import { useProjectRuntimeSnapshot } from "@frontend/app/state/use-project-runtime";
 import { type JSX, useCallback, useEffect, useRef } from "react";
@@ -154,6 +155,7 @@ function useProjectKnowledgeEditor() {
     read_text: read_knowledge_text,
     paused: () => operation.current !== null,
     save,
+    allow_leave_on_error: is_project_missing_error,
   });
   const { current, mounted, update, report, cancel, flush, write } = autosave;
   const replace_document = useCallback(

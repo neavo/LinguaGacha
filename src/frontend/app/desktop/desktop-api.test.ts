@@ -40,7 +40,16 @@ describe("desktop-api", () => {
       );
     vi.stubGlobal("fetch", fetch_mock);
 
-    const { DesktopApiError, api_get, api_fetch } = await import("./desktop-api");
+    const { DesktopApiError, api_get, api_fetch, is_project_missing_error } =
+      await import("./desktop-api");
+    expect(is_project_missing_error(new DesktopApiError({ code: "project.not_found" }))).toBe(true);
+    expect(is_project_missing_error(new DesktopApiError({ code: "project.not_loaded" }))).toBe(
+      true,
+    );
+    expect(is_project_missing_error(new DesktopApiError({ code: "data.revision_conflict" }))).toBe(
+      false,
+    );
+    expect(is_project_missing_error(new Error("plain"))).toBe(false);
     await expect(api_get("/api/agent/snapshot")).resolves.toEqual({ state: "idle" });
     expect(fetch_mock).toHaveBeenCalledWith("http://127.0.0.1:38191/api/agent/snapshot", {
       method: "GET",

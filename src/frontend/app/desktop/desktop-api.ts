@@ -73,6 +73,14 @@ export class DesktopApiError extends Error {
   }
 }
 
+/** 判断错误是否因工程文件或打开周期已不存在所致，此时无法继续向该工程写入。 */
+export function is_project_missing_error(error: unknown): boolean {
+  return (
+    error instanceof DesktopApiError &&
+    (error.code === "project.not_found" || error.code === "project.not_loaded")
+  );
+}
+
 /**
  * 从 Backend 响应壳构造统一 DesktopApiError。
  */

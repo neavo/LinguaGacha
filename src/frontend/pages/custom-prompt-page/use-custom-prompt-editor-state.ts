@@ -8,7 +8,7 @@ import { push_error_toast, push_toast, dismiss_toast } from "@frontend/app/feedb
 import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 
 import { useProjectFetch } from "@frontend/app/state/use-project-fetch";
-import { DesktopApiError } from "@frontend/app/desktop/desktop-api";
+import { DesktopApiError, is_project_missing_error } from "@frontend/app/desktop/desktop-api";
 
 import { useI18n } from "@frontend/app/locale/locale-context";
 import type {
@@ -25,6 +25,8 @@ type PromptSlice = {
   text: string | null;
   enabled: boolean;
 };
+
+type PromptSaveOutcome = "saved" | "missing" | "failed"; // `missing` 表示工程已不存在，无法再落盘。
 
 type SavedPrompt = {
   template: CustomPromptTemplate;
@@ -55,7 +57,7 @@ type UseCustomPromptEditorStateResult = {
   update_prompt_text: (next_text: string) => void;
   update_enabled: (next_enabled: boolean) => Promise<boolean>;
   replace_prompt_text: (next_text: string | null) => Promise<boolean>;
-  flush_prompt_change: () => Promise<boolean>;
+  flush_prompt_change: (options?: { allow_missing?: boolean }) => Promise<boolean>;
 };
 
 const CUSTOM_PROMPT_SAVE_WRITE: ProjectWriteOperation = "custom-prompt.prompt_save";
@@ -165,7 +167,7 @@ export function useCustomPromptEditorState(): UseCustomPromptEditorStateResult {
   const prompts_revision_ref = useRef(cached?.revision ?? 0); // 下一次写入使用后端确认的乐观锁 revision。
   const write_promise_ref = useRef<{
     generation: number;
-    promise: Promise<boolean>;
+    promise: Promise<PromptSaveOutcome>;
   } | null>(null);
   const identity_generation_ref = useRef(0); // 项目切换与卸载隔离旧查询和在途写入回包。
   const previous_template_language = useRef(template_language);
@@ -226,8 +228,8 @@ export function useCustomPromptEditorState(): UseCustomPromptEditorStateResult {
 
   /** 保存捕获的草稿；revision 冲突刷新后只重试一次。 */
   const commit_captured_slice = useCallback(
-    async (captured_slice: PromptSlice, generation: number): Promise<boolean> => {
-      const attempt = async (allow_revision_retry: boolean): Promise<boolean> => {
+    async (captured_slice: PromptSlice, generation: number): Promise<PromptSaveOutcome> => {
+      const attempt = async (allow_revision_retry: boolean): Promise<PromptSaveOutcome> => {
         const request_seq = read_seq();
         try {
           const result = await commit_project_write({
@@ -254,7 +256,7 @@ export function useCustomPromptEditorState(): UseCustomPromptEditorStateResult {
                 data: { ...saved, slice: captured_slice, revision: prompts_revision_ref.current },
               });
           }
-          return true;
+          return "saved";
         } catch (error) {
           if (
             allow_revision_retry &&
@@ -265,17 +267,17 @@ export function useCustomPromptEditorState(): UseCustomPromptEditorStateResult {
             try {
               const refreshed_snapshot = await fetch_prompt_snapshot();
               if (identity_generation_ref.current !== generation) {
-                return false;
+                return "failed";
               }
               prompts_revision_ref.current = refreshed_snapshot.prompts_revision;
               return await attempt(false);
             } catch (refresh_error) {
               notify_save_error(refresh_error, generation);
-              return false;
+              return is_project_missing_error(refresh_error) ? "missing" : "failed";
             }
           }
           notify_save_error(error, generation);
-          return false;
+          return is_project_missing_error(error) ? "missing" : "failed";
         }
       };
       return await attempt(true);
@@ -284,26 +286,26 @@ export function useCustomPromptEditorState(): UseCustomPromptEditorStateResult {
   );
 
   /** 串行提交最新草稿，在途请求结束后再处理后续编辑。 */
-  const drain_prompt_change = useCallback(async (): Promise<boolean> => {
+  const drain_prompt_change = useCallback(async (): Promise<PromptSaveOutcome> => {
     while (write_promise_ref.current !== null) {
       const active_write = write_promise_ref.current;
       const current_generation = identity_generation_ref.current;
-      const succeeded = await active_write.promise;
+      const outcome = await active_write.promise;
       if (active_write.generation === current_generation) {
-        return succeeded;
+        return outcome;
       }
     }
     clear_save_error();
     if (are_prompt_slices_equal(desired_ref.current, persisted_ref.current)) {
-      return true;
+      return "saved";
     }
     if (readonly) {
       push_toast("warning", t("custom_prompt_page.save.waiting"));
-      return false;
+      return "failed";
     }
 
     const generation = identity_generation_ref.current;
-    const write_promise = (async (): Promise<boolean> => {
+    const write_promise = (async (): Promise<PromptSaveOutcome> => {
       while (
         identity_generation_ref.current === generation &&
         !readonly_ref.current &&
@@ -318,14 +320,13 @@ export function useCustomPromptEditorState(): UseCustomPromptEditorStateResult {
             ? persisted.text
             : desired.text,
         };
-        if (!(await commit_captured_slice(captured_slice, generation))) {
-          return false;
-        }
+        const outcome = await commit_captured_slice(captured_slice, generation);
+        if (outcome !== "saved") return outcome;
       }
-      return (
-        identity_generation_ref.current === generation &&
+      return identity_generation_ref.current === generation &&
         are_prompt_slices_equal(desired_ref.current, persisted_ref.current)
-      );
+        ? "saved"
+        : "failed";
     })();
     write_promise_ref.current = {
       generation,
@@ -347,11 +348,15 @@ export function useCustomPromptEditorState(): UseCustomPromptEditorStateResult {
     cancel_debounced_save_ref.current = debounced_prompt_save.cancel;
   }, [debounced_prompt_save]);
 
-  /** 显式保存与离页先取消防抖，再等待当前草稿收束。 */
-  const flush_prompt_change = useCallback(async (): Promise<boolean> => {
-    debounced_prompt_save.cancel();
-    return await drain_prompt_change();
-  }, [debounced_prompt_save, drain_prompt_change]);
+  /** 显式保存与离页先取消防抖再等待草稿收束；仅离页路径在工程已缺失时放行。 */
+  const flush_prompt_change = useCallback(
+    async (options?: { allow_missing?: boolean }): Promise<boolean> => {
+      debounced_prompt_save.cancel();
+      const outcome = await drain_prompt_change();
+      return outcome === "saved" || (options?.allow_missing === true && outcome === "missing");
+    },
+    [debounced_prompt_save, drain_prompt_change],
+  );
 
   /** 按当前工程与语言异步拉取缺失的模板、正文和提交基线。 */
   const load_prompt_async = useCallback(
@@ -548,16 +553,19 @@ export function useCustomPromptEditorState(): UseCustomPromptEditorStateResult {
       };
       set_prompt_text(next_slice.text);
       desired_ref.current = next_slice;
-      const succeeded = await drain_prompt_change();
-      if (!succeeded && desired_ref.current === next_slice) {
+      const outcome = await drain_prompt_change();
+      if (outcome !== "saved" && desired_ref.current === next_slice) {
         desired_ref.current = previous_slice;
         set_prompt_text(previous_prompt_text);
 
-        if (!are_prompt_slices_equal(previous_slice, persisted_ref.current)) {
+        if (
+          outcome === "failed" &&
+          !are_prompt_slices_equal(previous_slice, persisted_ref.current)
+        ) {
           debounced_prompt_save.schedule();
         }
       }
-      return succeeded;
+      return outcome === "saved";
     },
     [debounced_prompt_save, drain_prompt_change, prompt_text, readonly],
   );
@@ -575,17 +583,20 @@ export function useCustomPromptEditorState(): UseCustomPromptEditorStateResult {
         enabled: next_enabled,
       };
       desired_ref.current = next_slice;
-      const succeeded = await drain_prompt_change();
-      if (succeeded) {
+      const outcome = await drain_prompt_change();
+      if (outcome === "saved") {
         set_enabled(next_enabled);
       } else if (desired_ref.current === next_slice) {
         desired_ref.current = previous_slice;
 
-        if (!are_prompt_slices_equal(previous_slice, persisted_ref.current)) {
+        if (
+          outcome === "failed" &&
+          !are_prompt_slices_equal(previous_slice, persisted_ref.current)
+        ) {
           debounced_prompt_save.schedule();
         }
       }
-      return succeeded;
+      return outcome === "saved";
     },
     [debounced_prompt_save, drain_prompt_change, readonly],
   );

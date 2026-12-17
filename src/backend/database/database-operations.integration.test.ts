@@ -158,7 +158,8 @@ describe("ProjectDatabase", () => {
     await database.prepare(lg_path);
     expect(await read_meta(database, lg_path, "target_app_version", "")).toBe("1.0.0");
 
-    const missing = project_path("missing.lg");
+    const missing_dir = project_path("missing-dir");
+    const missing = path.join(missing_dir, "missing.lg");
     await expect(database.prepare(missing)).rejects.toMatchObject({
       code: "project.not_found",
       public_details: { filename: "missing.lg" },
@@ -166,7 +167,20 @@ describe("ProjectDatabase", () => {
     await expect(database.read_project_preview(missing)).rejects.toMatchObject({
       code: "project.not_found",
     });
+    await expect(
+      database.transaction(missing, (writer) => writer.set_meta(missing, "probe", "nope")),
+    ).rejects.toMatchObject({
+      code: "project.not_found",
+      public_details: { filename: "missing.lg" },
+    });
+    const missing_store = database.open_agent_store(missing);
+    await expect(missing_store.read()).rejects.toMatchObject({
+      code: "project.not_found",
+      public_details: { filename: "missing.lg" },
+    });
+    await missing_store.close();
     expect(fs.existsSync(missing)).toBe(false);
+    expect(fs.existsSync(missing_dir)).toBe(false);
   });
 
   it("作用域按期释放连接且不留 WAL，排队读取等待事务提交，失效句柄与回滚异常均受控", async () => {

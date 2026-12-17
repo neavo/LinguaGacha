@@ -26,6 +26,7 @@ export function useAutosaveDocument<File>(options: {
   readonly?: (file: File) => boolean;
   paused?: () => boolean;
   equal?: (left: string, right: string) => boolean;
+  allow_leave_on_error?: (error: unknown) => boolean; // 载体已不存在等不可恢复失败时放行离开
 }) {
   const { t } = useI18n();
   const environment = useRef({ ...options, t }); // 在途保存读取最新占用和语言。
@@ -105,7 +106,7 @@ export function useAutosaveDocument<File>(options: {
           });
         } catch (error) {
           if (mounted.current) report(error);
-          return false;
+          return env.allow_leave_on_error?.(error) === true;
         }
       }
       return false;
