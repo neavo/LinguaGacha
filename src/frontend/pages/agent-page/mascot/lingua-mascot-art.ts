@@ -4,7 +4,7 @@ export const MASCOT_CANVAS_CSS_SIZE = MASCOT_GRID_SIZE * MASCOT_PIXEL_SIZE;
 export type MascotTheme = "light" | "dark";
 export type SpriteLayer = Readonly<{ x: number; y: number; rows: readonly string[] }>;
 
-// 两套色板共用绯红发饰、瓷白道具与暖色肤色。暗色下单独提亮制服和鞋袜。
+// 保留项目里的发色、肤色与衣料色阶，赤瞳与发结共用高光。
 const light = {
   o: "#502335",
   n: "#8e5369",
@@ -17,41 +17,52 @@ const light = {
   t: "#ffc1b4",
   p: "#ff8293",
   q: "#ffadad",
-  r: "#d32149",
   R: "#961537",
+  r: "#d32149",
+  // 爱心之后的两点星光保留原本的金色，纸张和其它道具单独适配暗色。
+  L: "#ffde7b",
+  Y: "#e58b38",
+  l: "#ffda60",
+  y: "#d98129",
+  f: "#fff6b6",
+  B: "#427e9d",
+  i: "#68c3df",
+  I: "#c8f7ff",
+  g: "#877fae",
+  // 木质背板、书封和金属夹。
+  G: "#995639",
+  A: "#e7a053",
+  F: "#ffd581",
+  e: "#b74943",
+  E: "#7e2c3a",
+  d: "#9693af",
   m: "#ff5573",
-  h: "#ff9eae",
+  H: "#ff9eae",
+  h: "#ff4b68",
+  j: "#ffabb1",
   u: "#35334d",
   U: "#57526f",
   v: "#262139",
-  d: "#dfdbea",
-  l: "#ffde7b",
-  y: "#e58b38",
-  e: "#bf4640", // 红棕书封
-  E: "#862d36", // 背光书封
-  i: "#7fcadd",
-  I: "#d1f3ff",
-  B: "#5686a1",
-  g: "#9393b7",
-  f: "#ffffff",
-  D: "rgba(71,35,60,0.14)",
-} as const;
+  D: "rgba(71,35,60,.14)",
+};
+const dark: typeof light = {
+  ...light,
+  o: "#532c46",
+  u: "#53516d",
+  U: "#827d9e",
+  v: "#383248",
+  w: "#fcf8fc",
+  a: "#f6e8ee",
+  g: "#bfb5e6",
+  y: "#f9a34b",
+  B: "#64a2bc",
+  r: "#ed3255",
+  R: "#ac1e43",
+  D: "rgba(0,0,0,.34)",
+};
 const MASCOT_PALETTES: Readonly<Record<MascotTheme, Readonly<Record<string, string>>>> = {
   light,
-  dark: {
-    ...light,
-    o: "#532c46",
-    u: "#53516d",
-    U: "#827d9e",
-    v: "#383248",
-    d: "#ded9f3",
-    w: "#fcf8fc",
-    a: "#f6e8ee",
-    r: "#ed3255",
-    R: "#ac1e43",
-    D: "rgba(0,0,0,0.34)",
-    g: "#bdc5ee",
-  },
+  dark,
 };
 
 /** 素材坐标使用逻辑像素，`.` 表示透明。 */
@@ -69,48 +80,37 @@ function mirror(part: SpriteLayer): SpriteLayer {
   );
 }
 
-/** 以左侧素材生成对称的双臂或双腿。 */
-function pair(part: SpriteLayer): readonly SpriteLayer[] {
+export type SpritePair = readonly [SpriteLayer, SpriteLayer];
+
+/** 左右按画面上的顺序排列。 */
+function pair(part: SpriteLayer): SpritePair {
   return [part, mirror(part)];
 }
 
 export const SHADOW = layer(8, 27, "DDDDDDDDDDDD");
 export const SMALL_SHADOW = layer(10, 27, "DDDDDDDD");
 export const SEAT_SHADOW = layer(7, 24, "DDDDDDDDDDDDDD");
-// 坐下时以裙摆下沿对齐平台，腿脚留在同一张画布里。
+// 坐下仍用同一张画布。按两条支撑线之差下移，给垂在台阶下的脚留出空间。
 export const SEAT_OFFSET_PX = (SHADOW.y - SEAT_SHADOW.y) * MASCOT_PIXEL_SIZE;
 
-export const UNIFORM = layer(
-  8,
-  17,
-  "..oossttoo..",
-  ".oUwoooowUo.",
-  ".ouwwUUwwuo.",
-  "..uUrmhrUu..",
-  ".oUuRrrRuUo.",
-  "oUvUruurUuUo",
-  "ovuvuvvuvuvo",
-);
-export const SEATED_UNIFORM = layer(
-  7,
-  17,
-  "...oossttoo...",
-  "..oUwoooowUo..",
-  "..uwwUuuUwwu..",
-  ".oUuUrmhrUuUo.",
-  ".oUurRrrRruUo.",
-  "oUUuuUuuUuuUUo",
-  "oovUuvvvvuUvoo",
-);
-export const SLEEP_UNIFORM = layer(
-  6,
-  24,
-  "..oouuuuuuuuoo..",
-  ".oUuUwrrrwUuuUo.",
-  "oUuuuvvvvvvuuuUo",
-);
+export const UNIFORM = {
+  collar: layer(
+    8,
+    17,
+    ".oooooooooo.",
+    "ouwwussuuwwuo",
+    "ouUwwuuwwUuo",
+    ".ouUwrrwUuo.",
+    "..ourhrrou..",
+    "..ouRrrRuo..",
+    "..oouUUuoo..",
+  ),
+  bow: layer(11, 20, "ro.or", "hrhrh", "oRrRo", ".r.r."),
+  skirt: layer(8, 21, ".oUuUuuUuuo.", "oUvuUuuUuvUo", "ovuvuvvuvuvo"),
+  seated: layer(7, 21, "..ooUuuuuUoo..", ".oUuUuUuUuuUo.", "oUvuvuUuvuvuUo", "oovvvvvvvvvvoo"),
+  prone: layer(5, 24, "..oouuuuuuuuuuuoo.", ".oUUUuuwrrwuUUUUoo", "oUUuuvvvvvvvvuuUUo"),
+} as const;
 
-// 刘海与脸颊共用底图，鬓角单独跟随发梢轻摆。
 export const HEAD = layer(
   0,
   4,
@@ -131,210 +131,284 @@ export const HEAD = layer(
 export const LOCKS = {
   down: layer(3, 17, ".oawbottsssssttobo", "owbo....ooooo.oo", ".oo"),
   swing: layer(4, 17, "oawbottsssssttobo", "obo....ooooo.oo", "oo"),
-};
+} as const;
+
+// 发结和马尾根部是一块连续的像素。只有下半束摆动，发梢与侧脸留出空隙。
 export const BOW = layer(
   18,
   4,
-  "...oo",
-  "..omro",
-  ".omrro",
-  "..orrRo",
-  "...oho",
-  "..ormro",
-  "..ohmro",
-  "..orro",
-  "...oro",
-  "...oRo",
-  "....o",
+  "...oo....",
+  "..ohrooo.",
+  ".ohrrRaao",
+  ".orrbawwo",
+  "..bohrbwo",
+  "..aorrRwo",
+  "..waorbao",
 );
+export const TAIL_END = {
+  down: layer(22, 11, "bRawo.", ".obwo.", ".obwo.", ".oawo.", "..oawo", "...obo", "....oo"),
+  inward: layer(22, 11, "bRawo.", ".obwo.", ".obwo.", ".oawo.", "..obo.", "...oo."),
+  outward: layer(22, 11, "bRawo.", ".obwo.", ".obwo.", ".obawo", "..oawo", "...ooo"),
+  trailing: layer(22, 11, "bRawo", ".obwo", ".oawo", ".oawo", ".obwo", "..owo", "...oo"),
+  lifted: layer(22, 11, "bRawo", ".obwo", ".oawo", "..owo", "...oo"),
+} as const;
+
 export const CURL = {
   down: layer(11, 1, "....oooo", "..oowwwwo", ".ow.....o", "..a"),
   swing: layer(11, 1, ".....ooo", "...oowwwo", "..ow....o", "..a"),
   up: layer(11, 1, "...ooo", "..oawwo", ".ow...o", "..a"),
-};
-export const PONYTAIL = layer(
-  20,
-  5,
-  "...ooo",
-  "..owwwo",
-  ".oawwao",
-  ".oabawo",
-  "..obawo",
-  "..ocbao",
-  "..ocbawo",
-  "...obawo",
-  "....obwo",
-  "....obwo",
-  "...obawo",
-);
-export const TAIL_END = {
-  down: layer(23, 16, "ocawo", ".obwo", ".oawo", ".obwo", "owbo", ".oo"),
-  swing: layer(22, 16, "..oawo", ".oabo", "owbo", ".oo"),
-  up: layer(22, 16, ".obawo", "owwbo", "obbo", ".oo"),
-  // 向右走时发梢向身后收，向左走时在画布右边界内展开。
-  trailing: layer(22, 16, ".obawo", ".oawwo", "owwbo", ".ooo"),
-  extended: layer(23, 16, ".obwo", ".oawo", ".obwo", ".obao", ".ooo"),
-};
-export const BLUSH = layer(7, 15, "qpp........ppq");
-export const TILTED_BLUSH = layer(7, 15, "...........ppq", "qpp");
+  flat: layer(11, 3, "..oooooo", ".oawwwwo", "..a...o."),
+} as const;
+
+export const BLUSH = {
+  normal: layer(7, 15, "qpp........ppq"),
+  tilted: layer(7, 15, "...........ppq", "qpp..........."),
+  shy: layer(7, 15, "qpqp......pqpq", ".tq........qt."),
+  rosy: layer(7, 15, "qptp......ptpq", ".qp........pq."),
+} as const;
+
 export const EYES = {
-  open: layer(7, 11, "okkk.....kkko", ".kfR.....kfR.", ".Rrr.....Rrr.", ".rmh.....rmh."),
-  curious: layer(7, 11, ".........kkko", "okkk.....kfR.", ".kfR.....Rrr.", ".Rrr.....rmh.", ".rmh"),
-  curious_closed: layer(8, 13, "........ooo", "ooo"),
-  left: layer(7, 11, "okkk.....kkko", ".kfR....kfRf.", ".Rrr....Rrrf.", ".rmh....rmh.."),
-  right: layer(7, 11, "okkk.....kkko", ".fkfR....kfR.", ".fRrr....Rrr.", "..rmh....rmh."),
-  down: layer(7, 12, "okkk.....kkko", ".Rfr.....rfR.", ".rmr.....rmr."),
+  open: layer(7, 11, "okkk.....kkko", ".kwR.....kwR.", ".Rkr.....Rkr.", ".rhj.....rhj."),
+  half: layer(7, 12, "okkk.....kkko", ".Rkr.....Rkr.", ".rhj.....rhj."),
+  blink: layer(7, 12, "o...........o", ".kkk.....kkk."),
   closed: layer(8, 13, "ooo.....ooo"),
-  happy: layer(8, 12, ".oo.....oo.", "o.........o"),
-  mad: layer(8, 12, "oo.......oo", "..o.....o..", "oo.......oo"),
-  sad: layer(8, 11, ".o.......o.", "o.........o", "ooo.....ooo"),
-  dizzy: layer(8, 12, "o.o.....o.o", ".o.......o.", "o.o.....o.o"),
-};
+  down: layer(7, 12, "okkk.....kkko", ".Rwr.....Rwr.", ".rhr.....rhr."),
+  shy: layer(8, 12, ".o.......o.", "o.o.....o.o"),
+  squeeze: layer(8, 12, "o.........o", ".o.......o.", "o.........o"),
+  bright: layer(7, 11, "okkk.....kkko", ".kwR.....kwR.", ".Rkr.....Rkr.", ".rwh.....rwh."),
+  happy: layer(8, 12, "soos...soos", "osso...osso"),
+  angry: layer(8, 12, "oo.......oo", ".Rk.....kR."),
+  sad: layer(7, 11, "..n.......n..", ".n.........n.", ".ooo.....ooo."),
+  curious: layer(
+    7,
+    11,
+    ".........kkko",
+    "okkk.....kwR.",
+    ".kwR.....Rkr.",
+    ".Rkr.....rhj.",
+    ".rhj.........",
+  ),
+  curious_closed: layer(8, 13, "........ooo", "ooo........"),
+  drowsy: layer(7, 12, ".kkk.....kkk.", ".Rrh.....Rrh."),
+  dizzy: layer(8, 12, "oso.....oso", "sos.....sos", "oso.....oso"),
+} as const;
+
 export const MOUTH = {
   smile: layer(13, 15, "nn"),
-  round: layer(13, 15, "oo", "mp"),
-  grin: layer(12, 15, "o..o", ".oo."),
-  laugh: layer(12, 15, "ommo", ".oo."),
+  grin: layer(12, 15, "n..n", ".nn."),
+  shy: layer(12, 15, "n..n", ".rh."),
+  laugh: layer(12, 15, "orro", ".hh."),
+  round: layer(13, 15, "oo", "hp"),
   pout: layer(13, 15, "oo"),
-};
+  sob: layer(12, 15, ".nn.", "n..n"),
+  yawn: layer(12, 14, ".oo.", "orRo", ".hh."),
+} as const;
 
-const LEG = ["oto", "odo", "oUo", "ooo"] as const;
-/** 裙摆遮住腿根，各姿势只改变落脚位置。 */
-function leg(x: number, y: number): SpriteLayer {
-  return { x, y, rows: LEG };
-}
-
-export const FEET = {
-  stand: pair(leg(10, 23)),
-  jump: pair(leg(10, 22)),
-  cheer: pair(leg(10, 21)),
-};
-const knee_y = SEAT_SHADOW.y;
+// 站、走、跳共用直鞋尖，水平朝向只决定步子，不再向外翻脚。
+export const FEET = pair(layer(10, 23, "oto", "owo", "oUo", "ooo"));
 export const SITTING_FEET = {
-  rest: [leg(10, knee_y), leg(14, knee_y)],
-  left: [leg(10, knee_y - 1), leg(14, knee_y)],
-  right: [leg(10, knee_y), leg(14, knee_y - 1)],
-};
+  rest: pair({ ...FEET[0], y: SEAT_SHADOW.y }),
+  kick: pair(layer(9, SEAT_SHADOW.y, ".oto", ".owo", "oUUo", "ooo.")),
+} as const;
 
-const sleeve = layer(6, 18, "..oo", ".oUu", ".ouU", ".odd", ".oso", ".oo.");
-const far_sleeve = mirror(sleeve);
+const rest = pair(layer(6, 18, "..oo", ".oUu", ".oUu", "oUuo", "owwo", "osso", ".oo."));
+const inward = pair(layer(6, 18, "..oo.", ".oUu.", "oUUu.", "oUuwo", ".owso", "..oo."));
+const upper = pair(layer(7, 18, "..oo", ".oUu", "oUUu", "oUuo", ".oo."));
+const spread = pair(layer(3, 18, ".oo..oo", "ossoouu", "otwwUUu", ".oowUuo", "...ooo."));
+const forward = pair(layer(7, 18, "..oo..", ".oUu..", "oUUuo.", "ouUww.", ".owsso", "..ooo."));
+const back = pair(
+  layer(4, 18, "....oo", "...oUu", "..oUuu", ".oUuwo", "owwwo.", "osso..", ".oo..."),
+);
+
 export const ARMS = {
-  rest: [sleeve, far_sleeve],
-  sit: pair(layer(7, 18, ".oo...", "oUuU..", "ouUo..", ".ouwwo", "..ossn", "..ooo.")),
-  fists: pair(layer(7, 17, ".oo..", "ossso", "ossto", "owwwo", ".oUuo", "..oo.")),
-  cheer: pair(layer(4, 16, ".oo...", "osso..", "ossto.", ".owwo.", "..oUuo", "...ooo")),
-  spread: pair(layer(4, 18, "....oo", ".ooouU", "osswuu", ".oowUo", "...oo.")),
-  cross: pair(layer(7, 19, "..oUuUu", ".ouuwss", "oUuuwst", ".oooooo")),
-  sleep: pair(layer(6, 24, ".oooo.", "osssso", "otttto")),
-  clasp: pair(layer(7, 18, ".....oo", ".oUossn", "oUuostn", ".ouuwwo", "..oooo.")),
-  yawn: [
-    far_sleeve,
-    layer(8, 16, "....oo.", "...osso", "...osto", "..owwo.", ".oUUo..", ".ouo...", "..o...."),
+  rest,
+  idle: [rest[0], inward[1]],
+  inward,
+  lap: pair(layer(7, 18, "..oo...", ".oUu...", "oUUuo..", "ouuwwwo", ".ouwsso", "..ootoo")),
+  reach_left: [back[0], forward[1]],
+  reach_right: [forward[0], back[1]],
+  spread,
+  snuggle: pair(layer(7, 18, "..oo...", ".oUuoo.", "oUUosso", "oUuwsto", ".owwoo.", "..oo...")),
+  hug: pair(layer(7, 18, "...ooo.", ".oossto", "oUowsso", "oUuwwo.", ".oUUo..", "..oo...")),
+  touch: pair(layer(7, 18, "..ooo..", ".ossto.", "oUwssto", "oUuwwon", ".oUUoo.", "..oo...")),
+  tight: pair(layer(6, 17, "..ooo", ".osso", "ossto", "owwwo", ".oUuo", "..oo.")),
+  cheer: pair(layer(5, 17, ".oo..", "osso.", "otsto", ".owwo", ".oUUo", "..ooo")),
+  raised: pair(layer(5, 16, ".oo..", "osso.", "osto.", "owwwo", ".oUUo", "..ooo")),
+  folded: pair(layer(7, 19, ".oUUuUu", ".ouwwss", "oUUuwst", ".oooooo")),
+  chin: [
+    layer(6, 16, "....oo.", "...osso", "...osto", "..owwo.", ".oUUuo.", "oUUuo..", ".ooo..."),
+    inward[1],
   ],
-};
+  fists: pair(layer(6, 17, "..oo.", ".osso", "ossso", "owwwo", "oUUuo", ".ooo.")),
+  book: upper,
+  tea: pair(layer(6, 18, "..oo.", ".oUuo", "oUUuo", "ouuUo", "oUUo.", ".oo..")),
+  inspect: [rest[0], upper[1]],
+  half_raise: [
+    layer(7, 17, "...oo..", "..osso.", ".ossto.", ".owwo..", "oUUuo..", "ouuo...", ".oo...."),
+    rest[1],
+  ],
+  yawn: [
+    layer(
+      7,
+      15,
+      ".....ooo",
+      "....osso",
+      "...ossto",
+      "...owwo.",
+      "..oUUuo.",
+      ".oUUuo..",
+      ".ouuo...",
+      "..oo....",
+    ),
+    spread[1],
+  ],
+  sleep: pair(layer(6, 23, "..oooo..", ".owssso.", "oUwsstto", "ouwoooo.")),
+  dizzy: pair(layer(5, 23, "..ooo...", ".osssoww", "osssstww", "oooooouo")),
+} as const satisfies Readonly<Record<string, SpritePair>>;
 
-// 向右行走的一步与换脚。支撑脚贴地，抬脚时鞋底离地一格。
-const forward = layer(6, 18, "..oU", ".oUu", "ouuw", "owwo", "osso", ".oo.");
-const back = layer(7, 18, ".ou", ".ou", ".uw", ".wo", ".so", ".o.");
-const right_steps = [
-  {
-    legs: [leg(10, 23), leg(15, 23)],
-    arms: [forward, mirror(back)],
-    rise: 0,
-  },
-  {
-    legs: [leg(11, 22), leg(15, 23)],
-    arms: ARMS.rest,
-    rise: -1,
-  },
-  {
-    legs: [leg(11, 23), leg(16, 23)],
-    arms: [back, mirror(forward)],
-    rise: 0,
-  },
-  {
-    legs: [leg(11, 23), leg(15, 22)],
-    arms: ARMS.rest,
-    rise: -1,
-  },
-] as const;
-
-export const STEPS = {
-  right: right_steps,
-  left: right_steps.map(({ legs, arms, rise }) => ({
-    legs: legs.map(mirror),
-    arms: arms.map(mirror),
-    rise,
-  })),
-};
-
-// 书脊偏在身体左侧，露出领结。双手托住书封下缘，翻动的纸页从封面后方升起。
 export const BOOK = {
-  held: layer(
-    1,
-    16,
-    "..ooo......oo......",
-    ".owwwoo..oowwo.....",
-    ".oeeewwoowweeo..oo.",
-    ".ooyeeewweEEEo.oUuo",
-    "ossnlyeoeEEEoorouuo",
-    "otsoeeeoeEEnssouuwo",
-    ".ooooeeoeooostwowo.",
-    ".....oooo....oooo..",
+  cover: layer(
+    5,
+    17,
+    ".oooo........oooo.",
+    "oawwwoo....oowwwao",
+    "oEEeawwoooowwaeEEo",
+    "oEeleEawwwwaEeleEo",
+    "oEeeeeeEooEeeeeeEo",
+    ".oEeeyeeooeeyeeEo.",
+    ".oooEeeeooeeeEooo.",
+    "....oooo..oooo....",
   ),
-  lift: layer(8, 15, "...ooo", "..owwo", ".owwo.", "owo..."),
-  turn: layer(7, 15, ".ooo", "owbo", "owbo", ".owo"),
-  settle: layer(4, 15, "ooo...", "owwo..", ".owwo.", "...owo"),
-};
-export const TEA = {
-  cup: layer(10, 20, "oooooooo.", "owyyyywo.", "owwwawwoo", "owprpwowo", ".owwawo..", "..oooo..."),
-  hands: pair(layer(7, 21, "..oo", ".oss", "ouww", "ooo.")),
-  steam: layer(12, 17, "..c", ".b.", "..c"),
-  wisp: layer(12, 17, ".c.", "..b", ".c."),
-};
+  hands: pair(layer(4, 19, "..o..", ".osso", "ostto", "ouwwo", ".oUuo", "..oo.")),
+  grip: layer(14, 17, ".oo..", "osso.", "otwwo", ".oUuo", "..ouuo", "...oo."),
+  pages: [
+    layer(14, 16, "..ooo", ".owao", "owo.."),
+    layer(13, 15, "..ooo", ".owao", "owao.", "owo.."),
+    layer(12, 15, ".oo.", "owbo", "owbo", ".owo"),
+    layer(9, 15, ".ooo.", "oawo.", ".owao", "..owo"),
+    layer(7, 16, "oooo.", "oawwo", "...ow"),
+  ],
+} as const;
+
+// 纸面朝向灵瓜娘。背板的上缘在夹扣两侧削角，右侧只露出中段纸边。
 export const WRITE = {
-  board: layer(
-    9,
-    19,
-    "oooooooooo",
-    "oywwwwwwyo",
-    "oywbbwwwyo",
-    "oywwwwwwyo",
-    "oyyyyyyyyo",
-    ".oooooooo.",
+  sleeve: layer(
+    11,
+    18,
+    "......ooo.",
+    ".....oUUuo",
+    "...ooUUUuo",
+    "..oUUuuUuo",
+    ".oUuuuuuo.",
+    "..oooooo..",
   ),
-  pencil: layer(13, 16, "....oo", "...omo", "..oyo.", ".oly..", "oyo...", "o....."),
-  holder: layer(7, 21, "oo.", "oso", "oto", ".o."),
-  hand: layer(16, 20, ".oo..", "osso.", "owwUo", ".oUuo", "..oo."),
-};
+  hand: layer(10, 18, "..ooo..", ".ossto.", "osstww.", ".owwUuo", "..oooo."),
+  pencil: layer(8, 16, ".....oBo", "....oio.", "...oBi..", "..oy....", ".oy.....", "o......."),
+  board: layer(
+    2,
+    14,
+    "...oooo....",
+    "..odwwdo...",
+    ".oFBddBGo..",
+    "oFFABBFAGo.",
+    "oGFAAAAGco.",
+    "oGAAAAAGbo.",
+    ".oFAAAAGbo.",
+    ".oAAAAAGco.",
+    ".oGAAAAGGo.",
+    "..oAAAGGo..",
+    "..oooooo...",
+  ),
+  support: layer(
+    2,
+    20,
+    ".oo......",
+    "osso.....",
+    "ottoo....",
+    ".owwUUooo",
+    "..oUuuuoo",
+    "...oooo..",
+  ),
+} as const;
+
+export const TEA = {
+  cup: layer(
+    10,
+    20,
+    "oooooooo..",
+    "owyyyywoo.",
+    "owrwrwowo.",
+    "owwrwawoo.",
+    ".oawwao...",
+    "..oooo....",
+  ),
+  hands: pair(layer(7, 21, ".ooo", ".oss", "ouwwo", "ooo.")),
+  steam: [
+    layer(15, 16, ".b", "b.", ".c"),
+    layer(15, 16, "b.", ".c", "b."),
+    layer(15, 16, ".c", "b."),
+  ],
+} as const;
+
 export const INSPECT = {
   glass: layer(
     14,
-    10,
-    "..oooo..",
-    ".oIfIIo.",
-    "oIffIIio",
-    "ofIIIIio",
-    "oIIIIiio",
-    "oIIiiiio",
-    ".oiiiio.",
-    "..ooooo.",
-    ".....oyo",
-    "......oo",
+    9,
+    "..ooooo..",
+    ".oIfIIio.",
+    "oIffIIIio",
+    "ofIIIIiio",
+    "oIIIIiiio",
+    "oIIIiiiio",
+    ".oIiiibo.",
+    "..oiiioo.",
+    "...ooooyo",
+    ".......oo",
   ),
-  hand: layer(18, 18, ".oo.", "osso", "owwo", "oUuo", ".oo."),
-};
+  eye: layer(
+    14,
+    9,
+    "..ooooo..",
+    ".oIfIIio.",
+    "ofkkkkkio",
+    "oIkwRrkio",
+    "oRwwkrrio",
+    "oIrkrhrio",
+    ".ohjhwio.",
+    "..oiiioo.",
+    "...ooooyo",
+    ".......oo",
+  ),
+  closed: layer(
+    14,
+    9,
+    "..ooooo..",
+    ".oIfIIio.",
+    "offIIIIio",
+    "ofIIIIiio",
+    "oIoooooio",
+    "oIIIiiiio",
+    ".oIiiibo.",
+    "..oiiioo.",
+    "...ooooyo",
+    ".......oo",
+  ),
+  grip: layer(18, 18, "..oyo.", ".ossto", ".otwwo", "oUUuo.", ".ooo.."),
+} as const;
+
 export const SIGNS = {
-  heart: layer(1, 4, ".rr.rr.", "rhmrrmr", "rmmmmmr", ".rmmmr.", "..rmr..", "...r..."),
-  sleep: layer(2, 10, "ggg", "..g", ".g.", "ggg"),
-  deep_sleep: layer(6, 4, "gggg", "...g", "..g.", ".g..", "gggg"),
-  question: layer(1, 1, ".yyy.", "yl.ly", "...ly", "..yy.", "..y..", ".....", "..y.."),
-  anger: layer(1, 3, "..r.r..", ".rr.rr.", ".......", ".rr.rr.", "..r.r.."),
-  drop: layer(3, 9, ".B.", "BiB", "BIB", ".B."),
-  stars: layer(3, 3, ".y...y.", "yly.yly", ".y...y."),
-  spark: layer(1, 5, ".l.", "lyl", ".l."),
-  glint: layer(6, 2, "l"),
-};
+  heart: layer(1, 4, ".rr.rr.", "rHmrrmr", "rmmmmmr", ".rmmmr.", "..rmr..", "...r..."),
+  spark: layer(1, 5, ".L.", "LYL", ".L."),
+  glint: layer(6, 2, "L"),
+  anger: layer(1, 2, "..r.r..", ".rr.rr.", ".......", ".rr.rr.", "..r.r.."),
+  puff: layer(2, 2, ".r.r.", "r...r", ".....", "r...r", ".r.r."),
+  question: layer(1, 1, ".yyy.", "yf.ly", "...ly", "..yy.", "..y..", ".....", "..y.."),
+  drop: layer(2, 8, ".B.", "BiB", "BIB", ".B."),
+  sleep: layer(2, 9, "ggg", "..g", ".g.", "ggg"),
+  deep_sleep: layer(6, 3, "gggg", "...g", "..g.", ".g..", "gggg"),
+  star: layer(7, 5, ".y.", "yfy", ".y."),
+  glimmer: layer(8, 6, "l"),
+} as const;
 
 /** 按遮挡顺序绘制图层。同色相邻像素共用一次 `fillRect`，缩放由调用方按设备像素比设置。 */
 export function draw_lingua_mascot(

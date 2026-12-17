@@ -91,7 +91,8 @@ export type MascotLandingImpact = "soft" | "bump" | "dizzy";
 /** 推进单帧运动后的返回结果。 */
 export type MascotFlightStep = Readonly<{
   state: MascotFlightState;
-  landed: boolean;
+  on_ground: boolean; // 已触及支撑面，包括尚未停稳的贴面滑行。
+  landed: boolean; // 本次运动已结束，可以结算落点。
 }>;
 
 /** 将数值钳制到 [min, max] 闭区间。 */
@@ -531,6 +532,7 @@ export function step_mascot_flight(
 
   return {
     state: { left, offset_y, vx, vy, max_impact, hit_wall, elapsed_ms },
+    on_ground: landed || on_ground, // 超时结算也会把位置校正到支撑面。
     landed,
   };
 }
