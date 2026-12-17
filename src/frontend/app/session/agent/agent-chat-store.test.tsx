@@ -7,8 +7,9 @@ import {
   type AgentChatSnapshot,
   type AgentEntry,
   type AgentEntryStatus,
-  type AgentPendingDecision,
+  type AgentPendingQuestion,
 } from "@shared/agent";
+import { AGENT_QUESTION_TIMEOUT_MS } from "./agent-question-countdown";
 import { AgentChatStore } from "./agent-chat-store";
 import { AGENT_INPUT_HISTORY_STORAGE_KEY } from "./agent-input-history";
 
@@ -72,7 +73,7 @@ class FakeEventSource {
 
 describe("AgentChatStore", () => {
   let stream: FakeEventSource;
-  let on_error: ReturnType<typeof vi.fn<(error: unknown, context: "decision" | "restore") => void>>;
+  let on_error: ReturnType<typeof vi.fn<(error: unknown, context: "question" | "restore") => void>>;
   const stores: AgentChatStore[] = [];
 
   beforeEach(() => {
@@ -532,25 +533,12 @@ describe("AgentChatStore", () => {
     expect(store.get_controls().state).toBe("idle");
   });
 
-  it("待决询问与写入审批支持到期默认提交、断线暂停与手动失败不自动重试", async () => {
+  it("提问到期提交首选项，重连保留焦点，手动回答失败后不自动重试", async () => {
     vi.useFakeTimers();
-    const write_decision: AgentPendingDecision = {
-      kind: "write_approval",
-      id: "apply-1",
-      summary: {
-        items: 2,
-        glossary: 1,
-        textPreserve: 0,
-        preReplacement: 0,
-        postReplacement: 0,
-        files: 0,
-        knowledge: 0,
-        prompts: 0,
-      },
-    };
-    api.api_get.mockResolvedValueOnce(snapshot({ pendingDecision: write_decision }));
+    const first_question = countdown_question("question-auto");
+    api.api_get.mockResolvedValueOnce(snapshot({ pendingQuestion: first_question }));
     api.api_fetch.mockImplementationOnce(async () => {
-      stream.change({ type: "pending_decision", pendingDecision: null });
+      stream.change({ type: "pending_question", pendingQuestion: null });
       return { revision: stream.current_revision, status: "accepted" };
     });
 
@@ -560,37 +548,35 @@ describe("AgentChatStore", () => {
     await Promise.resolve();
     await Promise.resolve();
     expect(store.get_controls().transport).toBe("ready");
-    await vi.advanceTimersByTimeAsync(299_999);
-    expect(api.api_fetch).not.toHaveBeenCalled();
-    await vi.advanceTimersByTimeAsync(1);
-    expect(api.api_fetch).toHaveBeenCalledExactlyOnceWith("/api/agent/write-approval/resolve", {
-      id: "apply-1",
-      decision: "allow_once",
+    await vi.advanceTimersByTimeAsync(AGENT_QUESTION_TIMEOUT_MS);
+    expect(api.api_fetch).toHaveBeenCalledExactlyOnceWith("/api/agent/question/resolve", {
+      id: first_question.id,
+      response: { kind: "option", optionId: "safe" },
     });
-    expect(store.get_controls().pendingDecision).toBeNull();
+    expect(store.get_controls().pendingQuestion).toBeNull();
 
-    // 聚焦暂停跨断线重连保留；失焦后按余量自动提交默认选项。
+    // 旧卡片不能代答新问题，输入焦点跨断线重连保留。
     const question = countdown_question();
-    api.api_get.mockResolvedValue(snapshot({ pendingDecision: question }));
-    stream.change({ type: "pending_decision", pendingDecision: question });
-    await vi.advanceTimersByTimeAsync(60_000);
+    api.api_get.mockResolvedValue(snapshot({ pendingQuestion: question }));
+    stream.change({ type: "pending_question", pendingQuestion: question });
+    await store.actions.resolveQuestion(first_question.id, { kind: "cancel" });
     store.actions.setQuestionFocused(question.id, true);
     stream.onerror?.();
-    await vi.advanceTimersByTimeAsync(300_000);
+    await vi.advanceTimersByTimeAsync(AGENT_QUESTION_TIMEOUT_MS);
     store.actions.reconnect();
     await Promise.resolve();
     await Promise.resolve();
     expect(store.get_controls().transport).toBe("ready");
-    await vi.advanceTimersByTimeAsync(300_000);
+    await vi.advanceTimersByTimeAsync(AGENT_QUESTION_TIMEOUT_MS);
     expect(api.api_fetch).toHaveBeenCalledTimes(1);
 
     // 手动提交占位并发与时钟，失败通知一次且重连恢复不自动重试。
     const manual_gate = Promise.withResolvers<unknown>();
     api.api_fetch.mockReturnValueOnce(manual_gate.promise);
-    const manual = store.actions.resolveQuestion({ kind: "custom", text: "逐章处理" });
-    await store.actions.resolveQuestion({ kind: "option", optionId: "safe" });
+    const manual = store.actions.resolveQuestion(question.id, { kind: "custom", text: "逐章处理" });
+    await store.actions.resolveQuestion(question.id, { kind: "option", optionId: "safe" });
     store.actions.setQuestionFocused(question.id, false);
-    await vi.advanceTimersByTimeAsync(300_000);
+    await vi.advanceTimersByTimeAsync(AGENT_QUESTION_TIMEOUT_MS);
     expect(api.api_fetch).toHaveBeenCalledTimes(2);
     expect(api.api_fetch).toHaveBeenLastCalledWith("/api/agent/question/resolve", {
       id: question.id,
@@ -598,12 +584,12 @@ describe("AgentChatStore", () => {
     });
     manual_gate.reject(new Error("connection failed"));
     await manual;
-    expect(on_error).toHaveBeenCalledExactlyOnceWith(expect.any(Error), "decision");
+    expect(on_error).toHaveBeenCalledExactlyOnceWith(expect.any(Error), "question");
     store.actions.reconnect();
     await Promise.resolve();
     await Promise.resolve();
     expect(store.get_controls().transport).toBe("ready");
-    await vi.advanceTimersByTimeAsync(300_000);
+    await vi.advanceTimersByTimeAsync(AGENT_QUESTION_TIMEOUT_MS);
     expect(api.api_fetch).toHaveBeenCalledTimes(2);
   });
 });
@@ -623,7 +609,7 @@ function snapshot(overrides: Partial<AgentChatSnapshot> = {}): AgentChatSnapshot
     revision: 0,
     state: "idle",
     model: null,
-    pendingDecision: null,
+    pendingQuestion: null,
     entries: [],
     skills: [],
     inputQueue: { paused: false, canSendNow: false, items: [] },
@@ -637,10 +623,9 @@ function snapshot(overrides: Partial<AgentChatSnapshot> = {}): AgentChatSnapshot
   };
 }
 
-function countdown_question(): AgentPendingDecision {
+function countdown_question(id = "countdown-question"): AgentPendingQuestion {
   return {
-    kind: "question",
-    id: "countdown-question",
+    id,
     question: {
       prompt: "选择范围",
       options: [

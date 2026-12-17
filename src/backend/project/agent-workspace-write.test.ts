@@ -10,7 +10,6 @@ import type {
 } from "../../domain/quality";
 import { AGENT_DOCUMENT_MAX_BYTES } from "../../shared/agent";
 import {
-  derive_agent_workspace_apply_status,
   project_agent_workspace_item,
   project_agent_workspace_prompt,
   project_agent_workspace_quality_entry,
@@ -24,7 +23,7 @@ import {
 import { project_knowledge_fingerprint } from "./project-knowledge";
 
 describe("Agent 工作区对象写入规则", () => {
-  it("对象指纹稳定且对业务事实敏感，quality fp 不受 sort 影响，状态按写入与拒绝推导", () => {
+  it("对象指纹稳定且对业务事实敏感，quality fp 不受 sort 影响", () => {
     const item = project_agent_workspace_item(create_item(42));
     const entry = quality_entry("A12BC", "姫", { dst: "公主", info: "称谓" });
     const quality = project_agent_workspace_quality_entry("glossary", entry, 2);
@@ -41,19 +40,6 @@ describe("Agent 工作区对象写入规则", () => {
     expect(
       project_agent_workspace_quality_entry("glossary", { ...entry, dst: "王女" }, 2)["fp"],
     ).not.toBe(quality["fp"]);
-
-    expect(derive_agent_workspace_apply_status({}, [])).toBe("unchanged");
-    expect(
-      derive_agent_workspace_apply_status({}, [
-        { scope: "items", op: "update", id: 1, reason: "invalid_change" },
-      ]),
-    ).toBe("rejected");
-    expect(derive_agent_workspace_apply_status({ items: { updated: 1 } }, [])).toBe("applied");
-    expect(
-      derive_agent_workspace_apply_status({ items: { updated: 1 } }, [
-        { scope: "items", op: "update", id: 2, reason: "fp_mismatch" },
-      ]),
-    ).toBe("partial");
   });
 
   it("条目更新合并不同字段、拒绝异值冲突，改译名自动完成条目且同值无变化；prompt 异值冲突保留原值", () => {
@@ -151,7 +137,7 @@ describe("Agent 工作区对象写入规则", () => {
     }
   });
 
-  it("同一指纹下合并互补状态，审批排除同值字段，指纹失配或冲突时整组拒绝", () => {
+  it("同一指纹下合并互补状态，提交排除同值字段，指纹失配或冲突时整组拒绝", () => {
     const current = {
       glossary: true,
       text_preserve: "smart",
@@ -185,7 +171,6 @@ describe("Agent 工作区对象写入规则", () => {
     const result = apply({ text_preserve: "custom", glossary: true }, { translation_prompt: true });
     const change = { text_preserve: "custom", translation_prompt: true };
     expect(result.applied).toEqual({ quality_rules: change });
-    expect(result.candidates.quality_rules).toEqual([{ line: 1, fp, update: change }]);
     expect(apply({ glossary: true }).applied).toEqual({});
     expect(
       resolve(
@@ -241,7 +226,6 @@ describe("Agent 工作区对象写入规则", () => {
       facts,
     );
     expect(same_pos.applied).toEqual({});
-    expect(same_pos.candidates.quality.glossary.updates).toEqual([]);
   });
 
   it("quality 同条 delete 与 update 冲突时优先删除，同时保留无关 create", () => {
@@ -269,26 +253,26 @@ describe("Agent 工作区对象写入规则", () => {
     });
   });
 
-  it("quality 重复项只拒绝冲突组，被拒绝 delete 引发的重复返回 dependency_conflict", () => {
-    const current = [quality_entry("A", "甲"), quality_entry("B", "乙")];
+  it("规则改名或删除失败后仍占用原名，只拒绝依赖该变更的冲突项", () => {
+    const current = [quality_entry("A", "HP"), quality_entry("B", "乙")];
     const dup = resolve(
       batch({
         quality: {
           glossary: {
-            creates: [quality_create(1, "甲", -1), quality_create(2, "丙", -1)],
-            updates: [],
+            creates: [quality_create(1, "ｈｐ", -1), quality_create(2, "丙", -1)],
+            updates: [quality_update(1, "A", quality_fp("glossary", current[0]!), { src: "乙" })],
             deletes: [],
           },
         },
       }),
       { knowledge: null, items: [], quality: { glossary: current }, prompts: {} },
     );
-    expect(dup.applied.quality?.glossary?.created).toBe(1);
+    expect(dup.qualityChanges[0]?.entries.map((entry) => entry["src"])).toEqual(["HP", "乙", "丙"]);
     expect(dup.rejected).toContainEqual({
       scope: "quality",
       kind: "glossary",
       op: "create",
-      src: "甲",
+      src: "ｈｐ",
       reason: "invalid_change",
     });
 
@@ -297,7 +281,7 @@ describe("Agent 工作区对象写入规则", () => {
         quality: {
           glossary: {
             creates: [],
-            updates: [quality_update(2, "B", quality_fp("glossary", current[1]!), { src: "甲" })],
+            updates: [quality_update(2, "B", quality_fp("glossary", current[1]!), { src: "HP" })],
             deletes: [quality_delete(1, "A", "BAD_fp")],
           },
         },

@@ -1,9 +1,5 @@
 import { describe, expect, it } from "vitest";
-import {
-  collect_quality_rule_duplicate_groups,
-  preview_quality_rule_import,
-  QualityRuleImportRuleTypeValue,
-} from "./quality-rule-import";
+import { preview_quality_rule_import, QualityRuleImportRuleTypeValue } from "./quality-rule-import";
 import type { JsonRecord } from "../../domain/json";
 
 describe("quality-rule-import", () => {
@@ -112,18 +108,5 @@ describe("quality-rule-import", () => {
       incoming: [],
     });
     expect(empty.overwrite_entries.map((e) => e.dst)).toEqual(["旧", "新"]);
-  });
-
-  it("collect_quality_rule_duplicate_groups 仅返回执行身份相同的重复组", () => {
-    expect(
-      collect_quality_rule_duplicate_groups({
-        rule_type: QualityRuleImportRuleTypeValue.GLOSSARY,
-        entries: [
-          { src: "Alpha", dst: "A", case_sensitive: false },
-          { src: "ＡＬＰＨＡ", dst: "B", case_sensitive: false },
-          { src: "Beta", dst: "C", case_sensitive: false },
-        ],
-      }),
-    ).toEqual([{ key: JSON.stringify(["literal", false, "alpha"]), indexes: [0, 1] }]);
   });
 });

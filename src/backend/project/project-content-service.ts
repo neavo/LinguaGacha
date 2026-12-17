@@ -140,7 +140,7 @@ export class ProjectContentService {
     this.log_manager = log_manager;
   }
 
-  /** 识别只持有来源目录占用，审批前不准备或改写游戏。 */
+  /** 识别只持有来源目录占用，不准备或改写游戏目录。 */
   public async inspect_sources(
     source_paths: readonly string[],
     orders?: readonly GodotPackOrder[],
@@ -235,7 +235,7 @@ export class ProjectContentService {
     expectedSectionRevisions: ProjectExpectedSectionRevisions;
     revisionSections: ProjectDataSection[];
     sourcePaths?: readonly string[];
-    knowledgeUpdate?: KnowledgeFile; // 文件批次同事务附带的免审批工程知识更新。
+    knowledgeUpdate?: KnowledgeFile; // 文件批次同事务附带的工程知识更新。
     creates: readonly (ProjectFileCreate & FileSourceInput)[];
     replaces?: readonly (ProjectFileReplace & FileSourceInput)[];
     updates: readonly ProjectFileUpdate[];

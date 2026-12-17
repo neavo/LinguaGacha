@@ -11,16 +11,7 @@ import {
   type AgentQuestionOption,
 } from "../../../shared/agent";
 import { define_agent_tool, agent_tool_result, AgentToolError } from "../tool-definition";
-import type { AgentQuestionResult } from "../agent-decision";
-
-/** ask_user 与宿主决策协调器之间的窄等待端口。 */
-export type AgentQuestionPort = {
-  wait_for_answer: (
-    tool_call_id: string,
-    question: AgentQuestion,
-    signal: AbortSignal | undefined,
-  ) => Promise<AgentQuestionResult>;
-};
+import type { AgentQuestionCoordinator } from "../agent-question";
 
 /** `ask_user` 工具参数 Schema，限制单题文本长度与 1–3 个选项。 */
 const ASK_USER_PARAMETERS = Type.Object(
@@ -84,8 +75,10 @@ function normalize_question(params: Static<typeof ASK_USER_PARAMETERS>): AgentQu
   };
 }
 
-/** ask_user 把阻塞性决定交给宿主 UI，并将一次性结果返回当前工具轮次。 */
-export function create_agent_ask_user_tool(question: AgentQuestionPort): ToolRegistration {
+/** `ask_user` 等待用户回答后恢复当前工具轮次。 */
+export function create_agent_ask_user_tool(
+  question: Pick<AgentQuestionCoordinator, "wait_for_answer">,
+): ToolRegistration {
   return define_agent_tool({
     name: "ask_user",
     description: [
@@ -97,14 +90,9 @@ export function create_agent_ask_user_tool(question: AgentQuestionPort): ToolReg
     executionMode: "sequential",
     parameters: ASK_USER_PARAMETERS,
     execute: async (params, api, context) => {
-      const tool_call_id = api.callId;
-      const signal = context.abortSignal;
-      const result = await question.wait_for_answer(
-        tool_call_id,
-        normalize_question(params),
-        signal,
+      return agent_tool_result(
+        await question.wait_for_answer(api.callId, normalize_question(params), context.abortSignal),
       );
-      return agent_tool_result(result);
     },
   });
 }

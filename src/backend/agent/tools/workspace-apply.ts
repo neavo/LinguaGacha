@@ -1,26 +1,13 @@
 import { Type } from "typebox";
 import type { ToolRegistration } from "@earendil-works/pi-durable";
 
-import type { AgentApprovalMode } from "../../../domain/setting";
-import type { AgentPendingWriteSummary } from "../../../shared/agent";
 import { agent_tool_result, define_agent_tool } from "../tool-definition";
 import type { AgentWorkspacePort } from "../workspace/service";
 
-/** `AgentService` 通过审批端口提供当前模式和用户决定。 */
-export type AgentWorkspaceApprovalPort = {
-  read_mode: () => AgentApprovalMode;
-  wait_for_decision: (
-    tool_call_id: string,
-    summary: AgentPendingWriteSummary,
-    signal: AbortSignal | undefined,
-  ) => Promise<void>;
-};
-
-/** 按本批审批模式提交准备好的变更，等待审批和服务回执。 */
-export function create_agent_workspace_apply_tool(options: {
-  workspace: Pick<AgentWorkspacePort, "apply_workspace">;
-  approval: AgentWorkspaceApprovalPort;
-}): ToolRegistration {
+/** 提交工作区中已准备的工程变更清单，并返回生效结果与最新分区修订。 */
+export function create_agent_workspace_apply_tool(
+  workspace: Pick<AgentWorkspacePort, "apply_workspace">,
+): ToolRegistration {
   return define_agent_tool({
     name: "workspace_apply",
     description: [
@@ -28,10 +15,10 @@ export function create_agent_workspace_apply_tool(options: {
       "",
       "### 批次分类",
       "",
-      "|批次类型|触发条件与允许范围|审批与提交语义|",
+      "|批次类型|触发条件与允许范围|校验与提交语义|",
       "|---|---|---|",
-      "|内容批次|仅含 `items`、`prompts`、`quality_rules`、`knowledge` 或四类质量规则条目（`glossary`、`text_preserve`、`pre_replacement`、`post_replacement`）|先校验再按审批模式审批（实际变化仅含 `knowledge` 时免审批）；合法记录同事务提交，被拒记录入 `rejected`，事务失败整批回滚|",
-      "|文件批次|`changes/files/` 有任意记录（含坏行）即触发；仅可附带免审批的 `knowledge` 更新，不得混入其余内容变更|预演无拒绝后审批提交；任一记录被拒时整批不提交|",
+      "|内容批次|仅含 `items`、`prompts`、`quality_rules`、`knowledge` 或四类质量规则条目（`glossary`、`text_preserve`、`pre_replacement`、`post_replacement`）|在单次事务内校验并提交合法记录，被拒记录入 `rejected`；事务失败时整批回滚|",
+      "|文件批次|`changes/files/` 有任意记录（含坏行）即触发；仅可附带 `knowledge` 更新，不得混入其余内容变更|整批前置校验无拒绝后才准备来源并提交；任一记录被拒时整批不提交|",
       "",
       "### 回执结构",
       "",
@@ -71,19 +58,9 @@ export function create_agent_workspace_apply_tool(options: {
     ].join("\n"),
     executionMode: "sequential",
     parameters: Type.Object({}, { additionalProperties: false }),
-    execute: async (_params, api, context) => {
-      const tool_call_id = api.callId;
-      const signal = context.abortSignal;
-      signal?.throwIfAborted();
-      // 每批开始时确定审批方式，期间修改偏好只影响后续批次。
-      const result = await options.workspace.apply_workspace(
-        options.approval.read_mode() === "auto"
-          ? undefined
-          : async (summary) => {
-              await options.approval.wait_for_decision(tool_call_id, summary, signal);
-            },
-      );
-      return agent_tool_result(result);
+    execute: async (_params, _api, context) => {
+      context.abortSignal?.throwIfAborted();
+      return agent_tool_result(await workspace.apply_workspace());
     },
   });
 }

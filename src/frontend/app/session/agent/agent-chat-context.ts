@@ -1,7 +1,7 @@
 import type { AgentEntry, AgentRunOutputSnapshot, AgentTokenSpeedSnapshot } from "@shared/agent";
 import { createAgentApi } from "@frontend/app/desktop/scoped-api";
 import { createContext, useCallback, useContext, useSyncExternalStore } from "react";
-import type { AgentDecisionCountdownSnapshot } from "./agent-decision-countdown";
+import type { AgentQuestionCountdownSnapshot } from "./agent-question-countdown";
 import type {
   AgentChatStore,
   AgentControlsSlice,
@@ -77,7 +77,7 @@ export function useAgentRound(id: string): {
   return { entryIds, latestAssistantId: timeline.latest_assistant(id) };
 }
 
-/** 订阅运行状态、正在处理的内容、待决问题与命令占用。 */
+/** 订阅运行状态、正在处理的内容、待回答的问题与命令占用。 */
 export function useAgentControls(): AgentControlsSlice {
   const store = use_agent_store();
   return useSyncExternalStore(store.subscribe_controls, store.get_controls, store.get_controls);
@@ -101,8 +101,8 @@ export function useAgentInput(): AgentInputState {
   return useSyncExternalStore(store.subscribe_input, store.get_input, store.get_input);
 }
 
-/** 决策卡片单独订阅倒计时，逐秒更新独立于会话与时间线。 */
-export function useAgentDecisionCountdown(): AgentDecisionCountdownSnapshot {
+/** 提问卡片单独订阅倒计时，逐秒更新独立于会话与时间线。 */
+export function useAgentQuestionCountdown(): AgentQuestionCountdownSnapshot {
   const store = use_agent_store();
   return useSyncExternalStore(store.subscribe_countdown, store.get_countdown, store.get_countdown);
 }

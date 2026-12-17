@@ -10,7 +10,7 @@ import {
   type SourceFilePathEntry,
 } from "../../../shared/project/project-asset-paths";
 
-/** 文件批次先完整预演，任何拒绝都阻止审批与来源准备。 */
+/** 文件批次先完整预演，任何拒绝都阻止来源准备与提交。 */
 export async function preview_file_changes(args: {
   parsed: ParsedAgentWorkspaceChanges;
   current: readonly { path: string; file_type: string }[];
@@ -125,7 +125,7 @@ export async function preview_file_changes(args: {
         : asset_records.get(row.file_path)!;
     if (same.length > 1) rejected.push({ ...row, scope: "files", reason: "merge_conflict" });
   }
-  if (rejected.length) return { files, rejected, created: 0 };
+  if (rejected.length) return { files, rejected };
   // 显式目标重复时无需读取来源，拒绝定位保留调用方输入。
   const explicit_targets = new Map<string, typeof create_records>();
   for (const row of create_records) {
@@ -154,7 +154,7 @@ export async function preview_file_changes(args: {
         ...details,
       });
   }
-  if (rejected.length) return { files, rejected, created: 0 };
+  if (rejected.length) return { files, rejected };
 
   let occupied;
   try {
@@ -183,7 +183,7 @@ export async function preview_file_changes(args: {
         ...(Array.isArray(details["conflicts"]) ? { conflicts: details["conflicts"] } : {}),
       })),
     );
-    return { files, rejected, created: 0 };
+    return { files, rejected };
   }
   const candidates: (SourceFilePathEntry & { line: number })[] = [];
   for (const [index, row] of files.creates.entries()) {
@@ -267,5 +267,5 @@ export async function preview_file_changes(args: {
       });
     }
   }
-  return { files, rejected, created: candidates.length };
+  return { files, rejected };
 }

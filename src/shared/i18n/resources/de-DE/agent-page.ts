@@ -95,27 +95,7 @@ export const de_de_agent_page = {
     cache_hit_rate: "Cache-Trefferrate",
     context_window: "Kontextfenster",
   },
-  approval: {
-    manual: "Manuelle Genehmigung",
-    auto: "Automatische Genehmigung",
-    manual_short: "Manuell",
-    auto_short: "Auto",
-    tooltip: "Genehmigungsmodus für Schreibzugriffe",
-    title: "Projektdaten werden geschrieben",
-    summary: {
-      files: "{count} Dateien",
-      items: "Eintragsdaten: {count} Einträge",
-      glossary: "{count} Glossarregeln",
-      text_preserve: "{count} Textschutzregeln",
-      pre_replacement: "{count} Vorersetzungsregeln",
-      post_replacement: "{count} Nachersetzungsregeln",
-      knowledge: "Projektwissen: {count} Dokumente",
-      prompts: "{count} eigene Prompts",
-    },
-    reject: "Ablehnen",
-    allow_once: "Diesen Schreibvorgang erlauben",
-  },
-  decision: {
+  question: {
     remaining: "Noch {time}",
     custom: "Benutzerdefiniert",
     custom_placeholder: "Benutzerdefinierte Antwort eingeben …",
@@ -186,15 +166,13 @@ export const de_de_agent_page = {
   file_saved: "Datei gespeichert",
   error: {
     invalid_file_path: "Ungültiger Dateipfad …",
-    decision: "Die Entscheidung konnte nicht gesendet werden. Bitte erneut versuchen …",
+    question: "Die Entscheidung konnte nicht gesendet werden. Bitte erneut versuchen …",
     restore: "Die Sitzung konnte nicht wiederhergestellt werden. Bitte erneut versuchen …",
     connection: "Verbindung unterbrochen. Wiederverbindung wird abgewartet …",
     send: "Die Nachricht konnte nicht gesendet werden. Der Entwurf wurde beibehalten …",
     continue: "Die Aufgabe konnte nicht fortgesetzt werden. Bitte erneut versuchen …",
     queue_send: "Die Nachricht konnte nicht sofort gesendet werden. Sie bleibt vorgemerkt …",
     stop: "Die Aufgabe konnte nicht gestoppt werden. Bitte erneut versuchen …",
-    approval_mode:
-      "Der Genehmigungsmodus für Schreibanfragen konnte nicht aktualisiert werden. Bitte erneut versuchen …",
     compact: "Der Kontext konnte nicht komprimiert werden. Bitte erneut versuchen …",
   },
   unavailable: {

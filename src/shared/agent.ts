@@ -58,21 +58,6 @@ export type AgentContextSnapshot = JsonRecord & {
 /** 每个时间线条目独立持有结果。会话 state 不再复制轮次终态。 */
 export type AgentEntryStatus = "running" | "success" | "error" | "stopped";
 
-/** 待审批写入的结构化变更摘要。按业务种类统计受影响对象数量。 */
-export const AGENT_PENDING_WRITE_SUMMARY_FIELDS = Object.freeze([
-  "items",
-  "glossary",
-  "textPreserve",
-  "preReplacement",
-  "postReplacement",
-  "prompts",
-  "knowledge",
-  "files",
-] as const);
-export type AgentPendingWriteSummary = Readonly<
-  Record<(typeof AGENT_PENDING_WRITE_SUMMARY_FIELDS)[number], number>
->;
-
 /** ask_user 的固定选项，按推荐顺序排列。 */
 export type AgentQuestionOption = JsonRecord & {
   id: string;
@@ -82,7 +67,7 @@ export type AgentQuestionOption = JsonRecord & {
 /** 单题固定选项与自定义入口共同保持在四个可见选择以内。 */
 export const AGENT_QUESTION_OPTION_MIN = 1;
 export const AGENT_QUESTION_OPTION_MAX = 3;
-/** 问题文本限制同时约束模型载荷与决定页布局，后端和 renderer 共用。 */
+/** 问题文本长度由工具参数校验，给提问卡片的单行展示留出空间。 */
 export const AGENT_QUESTION_PROMPT_LIMIT = 64;
 export const AGENT_QUESTION_DESCRIPTION_LIMIT = 96;
 export const AGENT_QUESTION_LABEL_LIMIT = 40;
@@ -94,27 +79,15 @@ export type AgentQuestion = JsonRecord & {
   options: [AgentQuestionOption, ...AgentQuestionOption[]];
 };
 
-/** Renderer 对当前问题的一次性决定。固定选项、自定义文本与取消互斥。 */
+/** Renderer 对当前问题的一次性回答。固定选项、自定义文本与取消互斥。 */
 export type AgentQuestionResponse = JsonRecord &
   ({ kind: "option"; optionId: string } | { kind: "custom"; text: string } | { kind: "cancel" });
 
-/** 写入授权只裁决当前批次，不改变应用审批偏好。 */
-export type AgentWriteApprovalDecision = "reject" | "allow_once";
-
-/** 当前 Agent 回合至多持有一个需要用户介入的决定。 */
-export type AgentPendingDecision = JsonRecord &
-  (
-    | {
-        kind: "question";
-        id: string;
-        question: AgentQuestion;
-      }
-    | {
-        kind: "write_approval";
-        id: string;
-        summary: AgentPendingWriteSummary;
-      }
-  );
+/** 当前 Agent 回合至多持有一个等待用户回答的问题。 */
+export type AgentPendingQuestion = JsonRecord & {
+  id: string;
+  question: AgentQuestion;
+};
 
 /** 当前会话最多保留的待发送输入数。renderer 与 AgentService 共用同一产品上限。 */
 export const AGENT_INPUT_QUEUE_LIMIT = 5;
@@ -238,7 +211,7 @@ export type AgentChatSnapshot = {
   revision: number;
   state: AgentChatStatus;
   model: AgentChatModelBinding | null; // 产生对话记录后独立持有的主控模型与思考等级；null 表示跟随全局默认。
-  pendingDecision: AgentPendingDecision | null;
+  pendingQuestion: AgentPendingQuestion | null;
   entries: AgentEntry[];
   skills: AgentSkillSnapshot[];
   inputQueue: AgentInputQueueSnapshot;
@@ -270,7 +243,7 @@ export type AgentChatChange =
   | { type: "chat_status"; state: AgentChatStatus }
   | { type: "model"; model: AgentChatModelBinding | null }
   | { type: "skills_changed"; skills: AgentSkillSnapshot[] }
-  | { type: "pending_decision"; pendingDecision: AgentPendingDecision | null }
+  | { type: "pending_question"; pendingQuestion: AgentPendingQuestion | null }
   | { type: "input_queue"; inputQueue: AgentInputQueueSnapshot }
   | { type: "doing"; doing: string | null }
   | { type: "token_speed"; tokenSpeed: AgentTokenSpeedSnapshot }

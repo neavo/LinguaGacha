@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
-import type { AgentPendingDecision } from "@shared/agent";
+import type { AgentPendingQuestion } from "@shared/agent";
 import type { AgentComposerHandle } from "./agent-composer";
 
 const ENTER_DURATION_MS = 400;
@@ -14,15 +14,15 @@ type AgentInputTransition = Readonly<{
   area_ref: RefObject<HTMLDivElement | null>;
   status_ref: RefObject<HTMLDivElement | null>;
   composer_slot_ref: RefObject<HTMLDivElement | null>;
-  decision_ref: RefObject<HTMLDivElement | null>;
+  question_ref: RefObject<HTMLDivElement | null>;
   title_ref: RefObject<HTMLHeadingElement | null>;
-  visible_decision: AgentPendingDecision | null;
+  visible_question: AgentPendingQuestion | null;
   locked: boolean;
 }>;
 
-/** 底部区域统一拥有占位与内部展开动画；会话事实仍直接消费 pendingDecision。 */
+/** 底部区域统一拥有占位与内部展开动画；会话事实仍直接消费 pendingQuestion。 */
 export function useAgentInputTransition(
-  decision: AgentPendingDecision | null,
+  question: AgentPendingQuestion | null,
   composer: RefObject<AgentComposerHandle | null>,
   active_page = true,
 ): AgentInputTransition {
@@ -30,12 +30,12 @@ export function useAgentInputTransition(
   const area_ref = useRef<HTMLDivElement>(null);
   const status_ref = useRef<HTMLDivElement>(null);
   const composer_slot_ref = useRef<HTMLDivElement>(null);
-  const decision_ref = useRef<HTMLDivElement>(null);
+  const question_ref = useRef<HTMLDivElement>(null);
   const title_ref = useRef<HTMLHeadingElement>(null);
   // 离场完成前保留卡片和输入锁，结束后随布局一起恢复输入。
-  const [retained_decision, set_retained_decision] = useState(decision);
-  if (active_page && decision !== null && decision !== retained_decision) {
-    set_retained_decision(decision);
+  const [retained_question, set_retained_question] = useState(question);
+  if (active_page && question !== null && question !== retained_question) {
+    set_retained_question(question);
   }
   const animations_ref = useRef<Animation[]>([]); // 当前过渡统一登记和回收的动画
   const initialized_ref = useRef(false); // 首次挂载与 StrictMode 重放直接恢复布局
@@ -46,7 +46,7 @@ export function useAgentInputTransition(
     const area = area_ref.current;
     const status = status_ref.current;
     const composer_slot = composer_slot_ref.current;
-    const panel = decision_ref.current;
+    const panel = question_ref.current;
     if (!region || !area || !status || !composer_slot || !panel) return;
 
     if (!active_page) {
@@ -57,7 +57,7 @@ export function useAgentInputTransition(
       restore_focus_ref.current = false;
       return;
     }
-    const opening = decision !== null;
+    const opening = question !== null;
     const active = document.activeElement;
     const focus_in_input =
       active !== null && (composer_slot.contains(active) || status.contains(active));
@@ -68,7 +68,7 @@ export function useAgentInputTransition(
       restore_focus_ref.current = true;
     }
 
-    const continuing = opening && region.dataset.decision === "true";
+    const continuing = opening && region.dataset.question === "true";
     /** 读取当前实际占位，供中断接续与目标尺寸计算共用。 */
     const measure = () => ({
       region: region.getBoundingClientRect().height,
@@ -85,7 +85,7 @@ export function useAgentInputTransition(
     // 测量目标内容时固定外部占位，防止临时放大滚动视口而提前夹取 scrollTop。
     region.style.height = `${start.region}px`;
     cancel_animations(animations_ref.current);
-    region.dataset.decision = String(opening);
+    region.dataset.question = String(opening);
     const end = measure();
     const region_style = getComputedStyle(region);
     end.region =
@@ -93,14 +93,14 @@ export function useAgentInputTransition(
       Number.parseFloat(region_style.paddingTop) +
       Number.parseFloat(region_style.paddingBottom);
 
-    /** 解除临时尺寸并回收整段动画，离场完成后释放决定内容与输入锁。 */
+    /** 解除临时尺寸并回收整段动画，离场完成后释放提问内容与输入锁。 */
     const finish = (): void => {
       region.style.removeProperty("height");
       cancel_animations(animations_ref.current);
       delete region.dataset.transitioning;
       window.removeEventListener("resize", finish);
       if (!opening) {
-        set_retained_decision(null);
+        set_retained_question(null);
       }
     };
 
@@ -146,7 +146,7 @@ export function useAgentInputTransition(
           ]),
       { width: `${end.width}px`, offset: 1 },
     ]);
-    // 状态区和输入器先收拢，选择框随后展开；连续决定直接过渡到新尺寸。
+    // 状态区和输入器先收拢，再展开提问卡片。连续提问时直接过渡到新尺寸。
     for (const [element, from, to, opacity, split] of [
       [
         status,
@@ -192,25 +192,25 @@ export function useAgentInputTransition(
       { height: `${end.region}px` },
     ]).onfinish = finish;
     return stop_observing;
-  }, [decision, composer, active_page]);
+  }, [question, composer, active_page]);
 
   useEffect(() => {
     if (
       !active_page ||
-      decision !== null ||
-      retained_decision !== null ||
+      question !== null ||
+      retained_question !== null ||
       !restore_focus_ref.current
     )
       return;
     // 等 Composer 同步 CodeMirror 的可编辑属性后恢复焦点，阅读区的新焦点优先。
     if (
       document.activeElement === document.body ||
-      decision_ref.current?.contains(document.activeElement)
+      question_ref.current?.contains(document.activeElement)
     ) {
       composer.current?.focus();
     }
     restore_focus_ref.current = false;
-  }, [decision, retained_decision, composer, active_page]);
+  }, [question, retained_question, composer, active_page]);
 
   useLayoutEffect(
     () => () => {
@@ -225,10 +225,10 @@ export function useAgentInputTransition(
     area_ref,
     status_ref,
     composer_slot_ref,
-    decision_ref,
+    question_ref,
     title_ref,
-    visible_decision: decision ?? retained_decision,
-    locked: decision !== null || retained_decision !== null,
+    visible_question: question ?? retained_question,
+    locked: question !== null || retained_question !== null,
   };
 }
 

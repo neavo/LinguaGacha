@@ -10,12 +10,8 @@ import { AgentCompactionError } from "./agent-compaction";
 import { randomUUID } from "node:crypto";
 import type { ProjectDatabase } from "../database/database-operations";
 import type { AgentChatStorage, AgentChatRecord } from "../database/agent-chat-storage";
-import {
-  create_agent_workspace_apply_tool,
-  type AgentWorkspaceApprovalPort,
-} from "./tools/workspace-apply";
+import { create_agent_workspace_apply_tool } from "./tools/workspace-apply";
 import type { AgentFile, AgentDocument } from "../../shared/agent-workspace-file";
-import { normalize_agent_approval_mode } from "../../domain/setting";
 import type { AgentSkillsService } from "./agent-skills-service";
 import type { AgentFilesResponse } from "../../shared/agent-reference";
 import type { AgentImageService } from "./agent-image-service";
@@ -65,7 +61,7 @@ import type { LogWriter } from "../log/log-manager";
 import type { AgentWorkspaceDirectories } from "./workspace/directories";
 import { random_id } from "../../shared/utils/identifier";
 import type { ProjectOperationGate } from "../runtime-operation-gate";
-import { AgentDecisionCoordinator } from "./agent-decision";
+import { AgentQuestionCoordinator } from "./agent-question";
 import {
   register_agent_model,
   resolve_agent_batch_model,
@@ -131,7 +127,7 @@ type AgentChatFields = Pick<
   | "chatId"
   | "state"
   | "model"
-  | "pendingDecision"
+  | "pendingQuestion"
   | "inputQueue"
   | "doing"
   | "context"
@@ -188,7 +184,7 @@ export class AgentService {
   private readonly log_manager: AgentServiceOptions["logManager"];
   private readonly publish: AgentServiceOptions["publish"];
   private readonly unsubscribe_skills: () => void;
-  private readonly decisions: AgentDecisionCoordinator;
+  private readonly questions: AgentQuestionCoordinator;
   private readonly token_speed = new AgentTokenSpeed();
   private token_speed_snapshot: AgentTokenSpeedSnapshot = null;
   private token_speed_updated_at: number | null = null;
@@ -227,7 +223,7 @@ export class AgentService {
     return this.run?.execution ?? null;
   }
 
-  /** 连接工程生命周期、技能变更与决定协调器，会话事实统一提交后发布。 */
+  /** 连接工程生命周期、技能变更与提问协调器，会话事实统一提交后发布。 */
   private constructor(private readonly options: AgentServiceOptions) {
     this.store = options.database.open_agent_store(options.projectPath);
     this.resources = options.resources;
@@ -245,8 +241,8 @@ export class AgentService {
     this.log_manager = options.logManager;
     this.publish = (topic, payload) =>
       options.publish(topic, { ...payload, projectId: options.projectId });
-    // 决定随当前工具等待存活，直接发布协调器事实，重开时由 SDK 取消遗留任务。
-    this.decisions = new AgentDecisionCoordinator(() => this.publish_snapshot());
+    // 待回答的问题只在当前工具等待期间发布，重开会话时由 SDK 取消遗留任务。
+    this.questions = new AgentQuestionCoordinator(() => this.publish_snapshot());
   }
 
   /** 会话清理期间拒绝激活工作区链接。 */
@@ -403,7 +399,7 @@ export class AgentService {
       chatId: this.chat_id,
       state: this.state,
       model: chat?.state.model ?? null,
-      pendingDecision: this.decisions.read_pending(),
+      pendingQuestion: this.questions.read_pending(),
       skills: this.skills.get_reference_skills(),
       inputQueue: this.get_queue_snapshot(),
       doing: chat?.state.doing ?? null,
@@ -440,18 +436,11 @@ export class AgentService {
     });
   }
 
-  /** 协调器同步清除决定并发布事件，回执指向浮层关闭后的修订。 */
+  /** 协调器同步清除提问并发布事件，回执指向浮层关闭后的修订。 */
   public resolve_question(request: JsonRecord): Promise<AgentCommandAck> {
     return this.with_ack(() => {
       this.assert_available();
-      this.decisions.resolve_question(request);
-    });
-  }
-  /** 工程授权与问题回答共用决定提交边界。 */
-  public resolve_write_approval(request: JsonRecord): Promise<AgentCommandAck> {
-    return this.with_ack(() => {
-      this.assert_available();
-      this.decisions.resolve_write_approval(request);
+      this.questions.resolve_question(request);
     });
   }
 
@@ -775,7 +764,7 @@ export class AgentService {
             if (this.chat !== chat || execution.controller.signal.aborted)
               throw new AppErrors.AppError("runtime.cancelled");
             if (execution.phase === "settling") return item;
-            if (!chat.can_stop || this.decisions.has_pending) {
+            if (!chat.can_stop || this.questions.has_pending) {
               await chat.change_queue((queue) => queue.cancel_send());
               throw new AppErrors.AppError("runtime.busy");
             }
@@ -1340,7 +1329,7 @@ export class AgentService {
       onChange: () => this.publish_snapshot(),
       onModelEvent: (event) => this.observe_model(event),
       onClosing: (closing) => {
-        if (this.chat === closing) this.decisions.reset();
+        if (this.chat === closing) this.questions.reset();
       },
     });
     return chat;
@@ -1423,10 +1412,7 @@ export class AgentService {
           throw error;
         }
       }),
-      create_agent_ask_user_tool({
-        wait_for_answer: (id, question, signal) =>
-          this.decisions.wait_for_question(id, question, signal),
-      }),
+      create_agent_ask_user_tool(this.questions),
       create_agent_workspace_run_tool({
         run: async ({ script, timeoutMs, callId }, signal) => {
           const execution = this.require_execution();
@@ -1473,10 +1459,7 @@ export class AgentService {
         },
         refresh_skills: () => this.skills.refresh(),
       }),
-      create_agent_workspace_apply_tool({
-        workspace: this.workspace,
-        approval: this.workspace_approval_port(),
-      }),
+      create_agent_workspace_apply_tool(this.workspace),
       create_agent_read_skill_tool(() => this.skills.get_current()),
     ];
   }
@@ -1547,8 +1530,8 @@ export class AgentService {
         changes.push({ type: "chat_status", state: fields.state });
       if (!isDeepStrictEqual(fields.model, previous.model))
         changes.push({ type: "model", model: fields.model });
-      if (!isDeepStrictEqual(fields.pendingDecision, previous.pendingDecision))
-        changes.push({ type: "pending_decision", pendingDecision: fields.pendingDecision });
+      if (!isDeepStrictEqual(fields.pendingQuestion, previous.pendingQuestion))
+        changes.push({ type: "pending_question", pendingQuestion: fields.pendingQuestion });
       if (!isDeepStrictEqual(fields.inputQueue, previous.inputQueue))
         changes.push({ type: "input_queue", inputQueue: fields.inputQueue });
       if (fields.doing !== previous.doing) changes.push({ type: "doing", doing: fields.doing });
@@ -1599,7 +1582,7 @@ export class AgentService {
   /** 只有可停止的产品轮次接受插队，空闲时发送仍受全局租约约束。 */
   private can_send_now(): boolean {
     const chat = this.chat;
-    if (chat === null || chat.sealed || this.decisions.has_pending) return false;
+    if (chat === null || chat.sealed || this.questions.has_pending) return false;
     const run = this.run;
     if (run === null) return true;
     const execution = run.execution;
@@ -1665,7 +1648,7 @@ export class AgentService {
     this.chat = null;
     this.workspace.cancel_uploads();
     this.workspace.invalidate_links();
-    this.decisions.reset();
+    this.questions.reset();
     this.token_speed.reset();
     this.token_speed_snapshot = null;
     this.run_output = null;
@@ -1721,10 +1704,10 @@ export class AgentService {
     this.assert_available();
     if (this.chat === null) throw new AppErrors.AppError("file.not_found");
   }
-  /** 等待用户决定时暂停队列命令，保留当前审批上下文。 */
+  /** 等待用户回答时暂停队列命令，保留当前提问上下文。 */
   private assert_queue_available(): void {
     this.assert_available();
-    if (this.decisions.has_pending) throw new AppErrors.AppError("runtime.busy");
+    if (this.questions.has_pending) throw new AppErrors.AppError("runtime.busy");
   }
   /** 所有停止入口固定首次来源，并等待同一次 SDK 取消。 */
   private cancel_execution(
@@ -1738,7 +1721,7 @@ export class AgentService {
     this.token_speed.finish_round(performance.now());
     this.token_speed_snapshot = null;
     execution.controller.abort();
-    this.decisions.reset();
+    this.questions.reset();
     if (chat !== null) {
       execution.cancellation = chat.stop();
       void execution.cancellation.catch((error) => {
@@ -1754,17 +1737,6 @@ export class AgentService {
       resolve_app_locale(this.settings.read_setting()["app_language"]),
       "agent_runtime.message.continue",
     );
-  }
-  /** 每批读取审批偏好，拒绝决定作为安全工具错误交回模型。 */
-  private workspace_approval_port(): AgentWorkspaceApprovalPort {
-    return {
-      read_mode: () =>
-        normalize_agent_approval_mode(this.settings.read_setting()["agent_approval_mode"]),
-      wait_for_decision: async (id, summary, signal) => {
-        if ((await this.decisions.wait_for_write_approval(id, summary, signal)) === "reject")
-          throw new AgentToolError({ code: "approval_denied", action: "await_user" });
-      },
-    };
   }
 }
 

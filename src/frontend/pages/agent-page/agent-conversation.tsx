@@ -11,7 +11,6 @@ import { FileDropTarget } from "@frontend/widgets/interactions/file-drop-target"
 import { AppContentState } from "@frontend/widgets/app-content-state";
 import { push_error_toast } from "@frontend/app/feedback/desktop-toast";
 import { adjust_model_thinking_level } from "@domain/model";
-import type { AgentApprovalMode } from "@domain/setting";
 import { find_agent_reference_ranges, format_agent_reference } from "@shared/agent-reference";
 import { local_path_to_file_url } from "@shared/agent-workspace-file";
 import { PROJECT_FILE_EXTENSION } from "@shared/project/project-file";
@@ -57,8 +56,6 @@ import {
   confirm_antigravity_risk,
   should_confirm_antigravity_risk,
 } from "@frontend/features/model-selection/antigravity-risk";
-import type { SettingsSnapshotPayload } from "@frontend/app/state/desktop-state-context";
-import { api_fetch } from "@frontend/app/desktop/desktop-api";
 import { useAppNavigation } from "@frontend/app/navigation/navigation-context";
 import {
   format_agent_path_request,
@@ -80,7 +77,7 @@ import {
   useAgentTimeline,
 } from "@frontend/app/session/agent/agent-chat-context";
 import { useProjectSessionUiState } from "@frontend/app/session/project-session-ui-state-context";
-import { AgentDecision } from "./agent-decision";
+import { AgentQuestionCard } from "./agent-question";
 import { AgentLanguageControl } from "./agent-language-control";
 import { AgentComposer, type AgentComposerHandle } from "./agent-composer";
 import { AgentInlineEditor, type AgentInlineEditTarget } from "./agent-inline-editor";
@@ -128,37 +125,6 @@ const AGENT_TASK_SUGGESTIONS = [
 type PendingThinkingOffAction =
   | { kind: "send"; message: AgentMessageInput }
   | { kind: "select_model"; change: ModelSelectionInput };
-
-/** 审批偏好属于应用设置，空态与已打开工程共用同一条写入链路。 */
-function useAgentApprovalMode() {
-  const { t } = useI18n();
-  const { settings_snapshot, apply_settings_snapshot } = useDesktopState();
-  const [updating, set_updating] = useState(false);
-
-  const change = useCallback(
-    async (approval_mode: AgentApprovalMode): Promise<void> => {
-      if (approval_mode === settings_snapshot.agent_approval_mode) return;
-      set_updating(true);
-      try {
-        const payload = await api_fetch<SettingsSnapshotPayload>("/api/settings/update", {
-          agent_approval_mode: approval_mode,
-        });
-        apply_settings_snapshot(payload);
-      } catch (error) {
-        push_error_toast(t("agent_page.error.approval_mode"), error);
-      } finally {
-        set_updating(false);
-      }
-    },
-    [apply_settings_snapshot, settings_snapshot.agent_approval_mode, t],
-  );
-
-  return {
-    mode: settings_snapshot.agent_approval_mode,
-    updating,
-    change,
-  };
-}
 
 /** 压缩直接执行会话命令，其余指令在空态与会话态都可预置草稿。 */
 function useAgentInstructions(options: {
@@ -382,7 +348,6 @@ export function AgentConversation({
   const lifecycle = useProjectLifecycle();
   const agent_actions = useAgentChatActions();
   const model_selection = useModelSelection(active);
-  const approval = useAgentApprovalMode();
   const page_ref = useRef<HTMLDivElement | null>(null);
   const conversation_ref = useRef<HTMLElement | null>(null);
   const conversation_content_ref = useRef<HTMLDivElement | null>(null);
@@ -822,8 +787,8 @@ export function AgentConversation({
   // 状态区只在存在内容时占位。容量判断与共享队列上限保持同源。
   const has_input_queue = inputQueue.items.length > 0;
   const queue_full = inputQueue.items.length >= AGENT_INPUT_QUEUE_LIMIT;
-  const pending_decision = controls.pendingDecision;
-  const input_transition = useAgentInputTransition(pending_decision, composer_ref, active);
+  const pending_question = controls.pendingQuestion;
+  const input_transition = useAgentInputTransition(pending_question, composer_ref, active);
 
   const composer_locked =
     !active ||
@@ -1020,7 +985,7 @@ export function AgentConversation({
               active={active}
               agent_running={is_running || compacting}
               chat_running={controls.state === "running"}
-              attention={pending_decision !== null}
+              attention={pending_question !== null}
               has_error={
                 controls.transport === "restore_failed" || controls.transport === "disconnected"
               }
@@ -1032,15 +997,16 @@ export function AgentConversation({
               on_open_model_settings={() => navigate_to_route("model")}
             />
             <div
-              ref={input_transition.decision_ref}
-              className="agent-page__decision-slot"
-              inert={pending_decision === null || undefined}
+              ref={input_transition.question_ref}
+              className="agent-page__question-slot"
+              inert={pending_question === null || undefined}
             >
-              {input_transition.visible_decision === null ? null : (
-                <AgentDecision
-                  decision={input_transition.visible_decision}
-                  // 离场内容仍挂载，只让前台待决卡片响应 Esc。
-                  active={active && pending_decision !== null}
+              {input_transition.visible_question === null ? null : (
+                <AgentQuestionCard
+                  key={input_transition.visible_question.id} // 切换问题时丢弃上一题的自定义草稿。
+                  pending={input_transition.visible_question}
+                  // 离场内容仍挂载，只让前台提问卡片响应 Esc。
+                  active={active && pending_question !== null}
                   title_ref={input_transition.title_ref}
                 />
               )}
@@ -1075,13 +1041,10 @@ export function AgentConversation({
                 queue_full={queue_full}
                 context={controls.context}
                 usage={controls.usage}
-                approval_mode={approval.mode}
-                approval_disabled={approval.updating}
                 model_selection={effective_model_selection}
                 input_state={input}
                 on_send={submit_message}
                 on_agent_model_select={change_agent_model_selection}
-                on_approval_mode_change={(mode) => void approval.change(mode)}
                 on_stop={stop}
               />
             </div>

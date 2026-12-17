@@ -11,7 +11,7 @@ import type {
   AgentContextSnapshot,
   AgentInputQueueSnapshot,
   AgentMessageInput,
-  AgentPendingDecision,
+  AgentPendingQuestion,
   AgentQuestionResponse,
   AgentChatEvent,
   AgentChatChange,
@@ -22,7 +22,6 @@ import type {
   AgentTokenSpeedSnapshot,
   AgentRunOutputSnapshot,
   AgentUsageSnapshot,
-  AgentWriteApprovalDecision,
 } from "@shared/agent";
 
 import { is_json_record, type JsonRecord } from "@domain/json";
@@ -34,11 +33,10 @@ import {
   update_agent_input_history,
 } from "./agent-input-history";
 import {
-  AgentDecisionCountdown,
-  type AgentDecisionCountdownSnapshot,
+  AgentQuestionCountdown,
+  type AgentQuestionCountdownSnapshot,
   AGENT_QUESTION_DEFAULT_OPTION_INDEX,
-  AGENT_WRITE_APPROVAL_DEFAULT,
-} from "./agent-decision-countdown";
+} from "./agent-question-countdown";
 
 export type AgentCommand =
   | "send"
@@ -52,7 +50,7 @@ export type AgentCommand =
   | "queue_delete"
   | "queue_reorder"
   | "queue_send"
-  | "decision"
+  | "question"
   | null;
 
 export type AgentTransportState = "restoring" | "ready" | "restore_failed" | "disconnected";
@@ -61,7 +59,7 @@ export type AgentControlsSlice = Readonly<{
   state: AgentChatStatus;
   model: AgentChatModelBinding | null; // 已有对话独立持有的主控模型与思考等级；null 表示跟随全局默认
   doing: string | null; // 模型维护的任务阶段
-  pendingDecision: AgentPendingDecision | null;
+  pendingQuestion: AgentPendingQuestion | null;
   exportedRoundId: string | null;
   context: AgentContextSnapshot;
   usage: AgentUsageSnapshot;
@@ -92,8 +90,7 @@ export type AgentChatActions = Readonly<{
   selectModel: (input: ModelSelectionInput) => Promise<void>;
   reset: () => Promise<void>;
   stop: () => Promise<void>;
-  resolveQuestion: (response: AgentQuestionResponse) => Promise<void>;
-  resolveWriteApproval: (decision: AgentWriteApprovalDecision) => Promise<void>;
+  resolveQuestion: (id: string, response: AgentQuestionResponse) => Promise<void>;
   setQuestionFocused: (id: string, focused: boolean) => void;
   reconnect: () => void;
 }>;
@@ -114,7 +111,7 @@ const EMPTY_CONTROLS: AgentControlsSlice = {
   state: "idle",
   model: null,
   doing: null,
-  pendingDecision: null,
+  pendingQuestion: null,
   exportedRoundId: null,
   context: { tokens: null, compactable: false },
   usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
@@ -126,7 +123,7 @@ const EMPTY_QUEUE: AgentQueueSlice = {
 };
 const EMPTY_SKILLS: AgentSkillsSlice = { skills: [] };
 
-/** renderer 侧唯一 Agent 会话镜像。后端事实经 `revision` 校验进入切片，本地决策时钟独立发布。 */
+/** renderer 侧唯一 Agent 会话镜像。后端事实经 `revision` 校验进入切片，提问倒计时独立发布。 */
 export class AgentChatStore {
   private chat_id: string | null = null;
   private token_speed: AgentTokenSpeedSnapshot = null;
@@ -159,8 +156,8 @@ export class AgentChatStore {
     input: new Set(),
     countdown: new Set(),
   };
-  private readonly countdown: AgentDecisionCountdown;
-  private readonly on_error: (error: unknown, context: "decision" | "restore") => void;
+  private readonly countdown: AgentQuestionCountdown;
+  private readonly on_error: (error: unknown, context: "question" | "restore") => void;
   private readonly storage: Storage;
 
   public readonly actions: AgentChatActions;
@@ -168,7 +165,7 @@ export class AgentChatStore {
   /** 建立稳定的命令入口与草稿会话，连接由生命周期入口启动。 */
   public constructor(
     storage: Storage,
-    on_error: (error: unknown, context: "decision" | "restore") => void,
+    on_error: (error: unknown, context: "question" | "restore") => void,
     projectId?: string,
   ) {
     this.storage = storage;
@@ -176,20 +173,14 @@ export class AgentChatStore {
     this.api = createAgentApi(projectId);
     this.draft = new AgentInputDraft(this.api.upload);
     this.on_error = on_error;
-    this.countdown = new AgentDecisionCountdown(
+    this.countdown = new AgentQuestionCountdown(
       () => this.emit("countdown"),
-      (decision) => {
+      (pending) => {
         // 到期回调绑定原问题，复用手动提交的命令槽和错误反馈。
-        const current = this.controls.pendingDecision;
-        if (current?.id !== decision.id || current.kind !== decision.kind) return;
-        if (decision.kind === "question") {
-          void this.resolve_question({
-            kind: "option",
-            optionId: decision.question.options[AGENT_QUESTION_DEFAULT_OPTION_INDEX].id,
-          });
-        } else {
-          void this.resolve_write_approval(AGENT_WRITE_APPROVAL_DEFAULT);
-        }
+        void this.resolve_question(pending.id, {
+          kind: "option",
+          optionId: pending.question.options[AGENT_QUESTION_DEFAULT_OPTION_INDEX].id,
+        });
       },
     );
     this.input_history = read_agent_input_history(storage);
@@ -208,7 +199,6 @@ export class AgentChatStore {
       reset: () => this.reset(),
       stop: this.stop,
       resolveQuestion: this.resolve_question,
-      resolveWriteApproval: this.resolve_write_approval,
       setQuestionFocused: (id, focused) => this.countdown.set_focused(id, focused),
       reconnect: this.reconnect,
     };
@@ -238,8 +228,8 @@ export class AgentChatStore {
   /** 返回跨路由稳定的草稿与历史入口。 */
   public readonly get_input = (): AgentInputState => this.input;
   /** 返回前端时钟缓存，隔离每秒更新。 */
-  public readonly get_countdown = (): AgentDecisionCountdownSnapshot => this.countdown.read();
-  /** 只通知决策区域的时钟变化。 */
+  public readonly get_countdown = (): AgentQuestionCountdownSnapshot => this.countdown.read();
+  /** 只通知订阅提问倒计时的组件。 */
   public readonly subscribe_countdown = (listener: Listener): (() => void) =>
     this.subscribe("countdown", listener);
 
@@ -381,7 +371,7 @@ export class AgentChatStore {
       next.model?.id === this.controls.model?.id &&
       next.model?.thinkingLevel === this.controls.model?.thinkingLevel &&
       next.doing === this.controls.doing &&
-      next.pendingDecision === this.controls.pendingDecision &&
+      next.pendingQuestion === this.controls.pendingQuestion &&
       next.exportedRoundId === this.controls.exportedRoundId &&
       next.context.tokens === this.controls.context.tokens &&
       next.context.compactable === this.controls.context.compactable &&
@@ -399,10 +389,10 @@ export class AgentChatStore {
     this.emit("controls");
   }
 
-  /** 后端决定与连接、命令状态在此汇合，逐秒展示只通知 countdown 消费者。 */
+  /** 后端提问与连接、命令状态在此汇合，逐秒展示只通知 countdown 消费者。 */
   private sync_countdown(): void {
     this.countdown.sync(
-      this.controls.pendingDecision,
+      this.controls.pendingQuestion,
       this.unsubscribe_events !== undefined &&
         this.restoring_generation === null &&
         this.controls.transport === "ready" &&
@@ -511,7 +501,7 @@ export class AgentChatStore {
         state: snapshot.state,
         model: snapshot.model,
         doing: snapshot.doing,
-        pendingDecision: snapshot.pendingDecision,
+        pendingQuestion: snapshot.pendingQuestion,
         exportedRoundId: snapshot.exportedRoundId,
         context: snapshot.context,
         usage: snapshot.usage,
@@ -609,8 +599,8 @@ export class AgentChatStore {
       case "model":
         this.set_controls({ model: change.model });
         break;
-      case "pending_decision":
-        this.set_controls({ pendingDecision: change.pendingDecision });
+      case "pending_question":
+        this.set_controls({ pendingQuestion: change.pendingQuestion });
         break;
       case "context":
         this.set_controls({ context: change.context });
@@ -903,42 +893,21 @@ export class AgentChatStore {
     await this.execute_command("stop", () => this.api.post<AgentCommandAck>("/api/agent/stop"));
   };
 
-  /** 普通问题只向对应窄入口提交当前 pending 的身份与答案。 */
-  private readonly resolve_question = async (response: AgentQuestionResponse): Promise<void> => {
-    const pending = this.controls.pendingDecision;
-    if (pending?.kind !== "question") return;
-    await this.submit_decision(pending.id, () =>
-      this.api.post<AgentCommandAck>("/api/agent/question/resolve", { id: pending.id, response }),
-    );
-  };
-
-  /** 写入授权与普通回答分离，避免 renderer 拼装混合载荷。 */
-  private readonly resolve_write_approval = async (
-    decision: AgentWriteApprovalDecision,
-  ): Promise<void> => {
-    const pending = this.controls.pendingDecision;
-    if (pending?.kind !== "write_approval") return;
-    await this.submit_decision(pending.id, () =>
-      this.api.post<AgentCommandAck>("/api/agent/write-approval/resolve", {
-        id: pending.id,
-        decision,
-      }),
-    );
-  };
-
-  /** 手动与自动决定共用受理入口。失败通知一次，保留问题供手动重试。 */
-  private async submit_decision(
+  /** 离场卡片和到期回调都只能回答原问题，命令受理后才停止自动选择。 */
+  private readonly resolve_question = async (
     id: string,
-    request: () => Promise<AgentCommandAck>,
-  ): Promise<void> {
-    if (this.controls.command !== null || this.controls.transport !== "ready") return;
-    this.countdown.stop(id);
+    response: AgentQuestionResponse,
+  ): Promise<void> => {
+    if (this.controls.pendingQuestion?.id !== id || this.controls.transport !== "ready") return;
     try {
-      await this.execute_command("decision", request);
+      await this.execute_command("question", () => {
+        this.countdown.stop();
+        return this.api.post<AgentCommandAck>("/api/agent/question/resolve", { id, response });
+      });
     } catch (error) {
-      this.on_error(error, "decision");
+      this.on_error(error, "question");
     }
-  }
+  };
 
   /** 复用连接世代与快照恢复入口。 */
   private readonly reconnect = (): void => {

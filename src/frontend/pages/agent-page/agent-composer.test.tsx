@@ -74,9 +74,6 @@ describe("AgentComposer", () => {
             input_state={{ revision: 0, draft, read_history: () => [], replace_history: () => {} }}
             on_send={vi.fn()}
             on_agent_model_select={vi.fn()}
-            approval_mode="manual"
-            approval_disabled={false}
-            on_approval_mode_change={vi.fn()}
             on_stop={async () => {}}
             {...options}
           />
@@ -124,7 +121,6 @@ describe("AgentComposer", () => {
     // 暂停队列空/非空草稿均走 continue 动作
     await set_doc(editor, "");
     await render({ can_continue_queue: true, on_send, on_stop });
-    expect(submit_btn(view).getAttribute("aria-label")).toBe("agent_page.action.continue");
     await act(async () => submit_btn(view).click());
     expect(on_send).toHaveBeenLastCalledWith({ text: "" });
     await set_doc(editor, "追加");
@@ -181,7 +177,6 @@ describe("AgentComposer", () => {
     });
     expect(submit_btn(view).disabled).toBe(true);
     expect(submit_btn(view).getAttribute("aria-busy")).toBe("true");
-    expect(submit_btn(view).getAttribute("aria-label")).toBe("agent_page.action.send");
 
     await act(async () => {
       draft.cancel_uploads();

@@ -66,7 +66,7 @@ function AgentPages({
 }): JSX.Element {
   const { t } = useI18n();
   const root = useRef<HTMLDivElement>(null);
-  const { pendingDecision } = useAgentControls();
+  const { pendingQuestion } = useAgentControls();
   const { agent_input_request, navigate_to_route } = useAppNavigation();
   const state = useAgentPreviews(chat_id);
   const { select } = state;
@@ -107,7 +107,7 @@ function AgentPages({
           className="agent-pages__tab"
           value={CONVERSATION_TAB}
           onClick={return_to_agent}
-          data-needs-response={pendingDecision && !conversation_active ? "" : undefined}
+          data-needs-response={pendingQuestion && !conversation_active ? "" : undefined}
         >
           <MessageSquareText aria-hidden="true" />
           <span className="agent-pages__filename">{t("agent_page.document.conversation")}</span>
