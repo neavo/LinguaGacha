@@ -263,7 +263,7 @@ export function register_agent_model(
             ...options,
             ...credential,
             ...observation.options,
-            maxRetries: 0, // 交由外层 Pi 重试与观测逻辑接管，禁用底层 SDK 静默重试
+            maxRetries: 0, // 由 `Harness` 统一重试，确保每次失败都能进入请求日志。
             headers: snapshot.headers,
             onPayload,
           });
@@ -322,6 +322,7 @@ export function register_agent_model(
       pi.streamSimple(active_model, context, {
         ...options,
         apiKey: api_key,
+        maxRetries: 0, // 由 `Harness` 统一重试，确保每次失败都能进入请求日志。
         headers: snapshot.headers,
         onPayload,
       });

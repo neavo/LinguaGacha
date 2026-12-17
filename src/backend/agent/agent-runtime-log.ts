@@ -24,9 +24,25 @@ type AgentLogEnd = {
   level?: LogLevel;
 };
 
+/** 未调用 `fetch` 时仅记录模型标识。 */
+export type AgentModelRequestInfo = {
+  provider: string;
+  protocol: string;
+  model_id: string;
+  request_bytes?: number;
+  http_status?: number;
+  ttfb_ms?: number; // 从发送到收到响应头或传输失败。
+};
+
 /** 日志消费已经观察到的执行事实，独立于 SDK 的公开事件适配与界面终态。 */
 type AgentLogInput =
-  | { type: "message_start" | "message_end"; message: Message; stop_reason?: AgentStopReason }
+  | { type: "message_start"; message: Message }
+  | {
+      type: "message_end";
+      message: Message;
+      stop_reason?: AgentStopReason;
+      request?: AgentModelRequestInfo;
+    }
   | {
       type: "message_update";
       message: AssistantMessage;
@@ -47,6 +63,16 @@ type AgentLogPart = AgentAssistantMessagePart | { kind: "image"; mime_type: stri
 /** 操作起止使用 UTC ISO 时间，日志写入时间另由 LogManager 生成。 */
 type AgentLogTiming = { started_at: string; ended_at: string };
 
+/** 可重试性由错误决定，只有剩余预算允许重试时才有退避时间。 */
+type AgentModelRequestFailure = AgentModelRequestInfo &
+  AgentLogTiming & {
+    operation: "generation" | "compaction";
+    attempt?: number;
+    retryable: boolean;
+    retry_delay_ms?: number;
+    duration_ms: number;
+  };
+
 /** 日志记录实际执行，身份不随公开时间线的修订、停止或重置改变。 */
 type AgentLogEvent =
   | ({
@@ -56,8 +82,10 @@ type AgentLogEvent =
       parts: AgentLogPart[];
       status: AgentLogStatus;
       duration_ms?: number; // SDK 请求耗时，包含首段等待。
+      request?: AgentModelRequestInfo;
       diagnostics?: JsonValue;
     } & AgentLogTiming)
+  | ({ event: "model_request"; status: "error" } & AgentModelRequestFailure)
   | {
       event: "tool_start";
       tool_call_id: string;
@@ -305,9 +333,8 @@ export class AgentRuntimeLog {
                 ? "error"
                 : "success",
             event.stop_reason,
-            event.message.durationMs,
-            event.message.diagnostics,
             event.message,
+            event.request,
           );
         }
         break;
@@ -343,17 +370,25 @@ export class AgentRuntimeLog {
     }
   }
 
+  /** 只有安排了退避的失败才降为警告，重试耗尽仍按错误记录。 */
+  public record_model_request_failure(details: AgentModelRequestFailure, error: Error): void {
+    this.append(
+      { event: "model_request", status: "error", ...details },
+      { error, level: details.retry_delay_ms === undefined ? "error" : "warning" },
+    );
+  }
+
   /** 终帧与中断收尾共用出口，仅在有正文或诊断时写入消息记录。 */
   private finish_assistant(
     status: AgentLogStatus,
     stop_reason?: AgentStopReason,
-    duration_ms?: number,
-    diagnostics?: AssistantMessage["diagnostics"],
     final_message?: AssistantMessage,
+    request?: AgentModelRequestInfo,
   ): void {
     const assistant = this.assistant;
     this.assistant = null;
     if (assistant === null) return;
+    const { durationMs: duration_ms, diagnostics } = final_message ?? {};
     const final_parts =
       final_message === undefined ? null : project_assistant_message_parts(final_message);
     // 终帧缺少可见正文时回退投影最后观察到的流式消息，同引用时不重复投影。
@@ -372,6 +407,7 @@ export class AgentRuntimeLog {
       ...(status === "stopped" && stop_reason !== undefined ? { stop_reason } : {}),
       ended_at: new Date().toISOString(),
       ...(duration_ms === undefined ? {} : { duration_ms }),
+      ...(request === undefined ? {} : { request }),
       ...(diagnostics?.length
         ? {
             // 供应商错误与自由格式详情可能回显请求，只展开已知的输入转换元数据。

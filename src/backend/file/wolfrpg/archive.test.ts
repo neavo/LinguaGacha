@@ -1,11 +1,17 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { wolf_archive_fixture } from "../../../test/wolf-archive-fixture";
 import { wolf_vector, wolf_vectors } from "../../../test/wolf-vectors";
 import { BINARY_IO_CHUNK_BYTES } from "../shared/binary";
 import { read_wolf_archive } from "./archive";
+
+// 缩小分块以覆盖跨块读写，独立打包器向量仍按原始大小解码。
+vi.mock(import("../shared/binary"), async (original) => ({
+  ...(await original()),
+  BINARY_IO_CHUNK_BYTES: 64 * 1024,
+}));
 
 const LEGACY_ARCHIVE_VECTOR =
   "c4ngYNjAyMDgwAABNowQOgDKL4DylzBDaB4GVLDxx1unp0Iyi37dRKcEOb/r9zDBeBbbeAIiHX+9PR1rVfwifgeSygz/PduUoFRA8Q9/kODlF3479mAxU0imI6D8RSpC8EPxS/9NMunr14hvFdrG8evSC1cMt3wofnR6xxyshmGhJLZxBpSKb3L35AhIfoGuZOOW0uM3787yVp1qUntYSMaDQZqbKyDvR1XXGfGX20Oi/7lrLplX4vnz4iV+nfef2M3bvWqYDXx/6z/efu9TZd6F83xRG42/XzgrPX95ztI1YQvEPuQsV761y/lDznKmvdHTLhoYfT/PF/bBVURr8mquUrlP7u+CLrdV5mn2z1b74Pu7ddaxH9OuLu/tCxVfkMP0tVricEPO8tYn8wo8X169xK/PlSqzfNnk2Wof/ORal0xjvGoAVan0/Vhk+Zqf19tBRudt8pvBF/bDuum26wtmTetWu6gKkAMhRit9nXUu7EPOcl7N1GMfcpa3g925vP18t8rSNcvB2nNgSiA8OAXyZs7SSWyREEGQW9ZfeBUEV/Ly6iX2BQaeOatNClISrLcfXnTMXaX6WkCX4SbzcOnj69mW5ckpz12yJubIWa6Af5MmHzle5xu99lGq0LqCsoeNfO+Ub7i+cKyZL/Y6ztk/lvVayUk5h49H2CvLJlwteRNh0LtK3bhL1TGs6MPmuUef/JK/VHEvM+2qx57b1jv/VSvsYjzfmP1t07LOW43LAQ==";

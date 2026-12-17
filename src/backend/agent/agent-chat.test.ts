@@ -35,6 +35,7 @@ import { agent_tool_result, AgentToolError, define_agent_tool } from "./tool-def
 
 const roots: string[] = [];
 afterEach(() => {
+  vi.unstubAllGlobals();
   for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true });
 });
 
@@ -695,4 +696,101 @@ it("model 系统提示段仅对非 ACP 且非默认占位型号注入，并随�
   placeholder.setResponses([capture]);
   await talk(chat, "默认占位");
   expect(prompts[3]).not.toContain("<model>");
+});
+
+it("响应头前断连保留原因链，重试成功只在助手消息附带本次请求指标", async () => {
+  const { chat, provider, append } = await create_chat();
+  const socket = new Error("other side closed");
+  const body = "提问"; // 非 ASCII 请求区分 UTF-8 字节数与字符数。
+  const send = vi
+    .fn<typeof fetch>()
+    .mockRejectedValueOnce(new TypeError("fetch failed", { cause: socket }))
+    .mockResolvedValueOnce(new Response("完成"));
+  vi.stubGlobal("fetch", send);
+  const respond: FauxResponseFactory = async (_, options) => {
+    const response = await options!.fetch!("https://model.test", { method: "POST", body });
+    return fauxAssistantMessage(await response.text());
+  };
+  provider.setResponses([respond, respond]);
+  await talk(chat, "提问");
+  const logs = append.mock.calls.map(([payload]) => payload);
+  const failures = logs.filter((p) => (p.content as AgentLogContent).event === "model_request");
+  expect(failures).toMatchObject([
+    {
+      level: "warning",
+      error: { cause_chain: [{ message: "fetch failed" }, { message: socket.message }] },
+      content: {
+        operation: "generation",
+        attempt: 1,
+        retry_delay_ms: expect.any(Number),
+        request_bytes: Buffer.byteLength(body),
+        ttfb_ms: expect.any(Number),
+      },
+    },
+  ]);
+  expect(failures[0]?.content).not.toHaveProperty("http_status");
+  expect(logs.map((p) => p.content)).toContainEqual(
+    expect.objectContaining({
+      event: "message",
+      role: "assistant",
+      request: expect.objectContaining({
+        http_status: 200,
+        model_id: provider.getModel().id,
+        request_bytes: Buffer.byteLength(body),
+      }),
+    }),
+  );
+});
+
+it("主动停止在途请求不记模型失败", async () => {
+  const { chat, provider, append } = await create_chat();
+  const started = Promise.withResolvers<void>();
+  provider.setResponses([
+    async (_, options) => {
+      const signal = options!.signal!;
+      started.resolve();
+      return new Promise<never>((_, reject) =>
+        addAbortListener(signal, () => reject(signal.reason)),
+      );
+    },
+  ]);
+  const running = talk(chat, "中止");
+  await started.promise;
+  chat.execution!.stop_reason = "user";
+  chat.execution!.controller.abort();
+  await chat.stop();
+  await running;
+  expect(
+    append.mock.calls.some(([p]) => (p.content as AgentLogContent).event === "model_request"),
+  ).toBe(false);
+});
+
+it("摘要请求被拒绝时独立记录 HTTP 状态，不计入正文", async () => {
+  const { chat, provider, append, onModelEvent } = await create_chat();
+  vi.stubGlobal("fetch", async () => new Response(null, { status: 400 }));
+  provider.setResponses([
+    fauxAssistantMessage("一"),
+    fauxAssistantMessage("二"),
+    async (_, options) => {
+      const response = await options!.fetch!("https://model.test");
+      return fauxAssistantMessage([], {
+        stopReason: "error",
+        errorMessage: String(response.status),
+      });
+    },
+  ]);
+  await talk(chat, "x".repeat(20_000));
+  const exec = await talk(chat, "x".repeat(148_000));
+  onModelEvent.mockClear();
+  expect(await chat.compact("manual", exec)).toMatchObject({ status: "error" });
+  expect(onModelEvent).not.toHaveBeenCalled();
+  const failures = append.mock.calls
+    .map(([p]) => p)
+    .filter((p) => (p.content as AgentLogContent).event === "model_request");
+  expect(failures).toMatchObject([
+    {
+      level: "error",
+      content: { operation: "compaction", attempt: 1, http_status: 400, retryable: false },
+    },
+  ]);
 });
