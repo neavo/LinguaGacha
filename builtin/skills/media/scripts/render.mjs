@@ -20,6 +20,7 @@ const MARGIN_HEIGHT_RATIO = 0.04; // 边距相对画面高度的比例。
 const LINE_HEIGHT = 1.2; // 行高相对字号的倍数。
 const DENSE_WIDTH = 1; // 中日韩文字的估算字宽（字号倍数）。
 const SPACED_WIDTH = 0.55; // 其他字符的估算字宽（字号倍数）。
+const CJK = /[\p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}\p{sc=Hangul}]/u; // 触发中日韩字幕排版规范的字符范围。
 const DENSE = /[\p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}\p{sc=Hangul}＀-￯]/u; // 全角字符。
 const TEXT_LEAD_SECONDS = 1; // 文字区间起点在 1 fps 下最多晚 1 秒。
 const SCREEN_GAP = 0.3; // 画面文字译文与原文框的间距（字号倍数）。
@@ -27,8 +28,8 @@ const OUTLINE_COLOUR = "&H00000000"; // 描边：不透明黑色。
 const VIDEO_OUTLINE = 3; // 描边宽度，单位为 ASS 像素。
 const TAIL_SECONDS = 0.2; // 对话结束后的阅读留白。
 const MIN_SECONDS = 0.7; // 对话的最短显示时长，避免短句一闪而过。
-const WORD_SEGMENTER = new Intl.Segmenter(undefined, { granularity: "word" });
-const GRAPHEME_SEGMENTER = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+const WORD_SEGMENTER = new Intl.Segmenter(undefined, { granularity: "word" }); // 纯音频按词折行。
+const GRAPHEME_SEGMENTER = new Intl.Segmenter(undefined, { granularity: "grapheme" }); // 超长单词按字素切分，不拆断组合字符。
 
 /** 从包目录 `source` 和写回文件 `input` 生成译文 ASS 和双语 ASS。 */
 export async function render({ source, input, translated, bilingual }) {
@@ -122,9 +123,11 @@ export async function render({ source, input, translated, bilingual }) {
   const events = (with_source) => {
     const placed = []; // 已摆放的画面文字译文。
     return targets.map((cue, row) => {
-      const { start, kind, box, message } = cue;
+      const { start, kind, box } = cue;
       let { end } = cue;
-      const original = originals[row].message;
+      // 先统一体例再判断原译去重和计算避让/折行宽度，避免仅差句号或引号时双语重复。
+      const message = normalize_caption(cue.message);
+      const original = normalize_caption(originals[row].message);
       const show_original = with_source && message.trim() !== "" && message !== original;
       const caption = !audio && show_original ? `${original}\n${message}` : message;
       const name = kind === "dialogue" ? "Dialogue" : "Screen";
@@ -184,6 +187,18 @@ export async function render({ source, input, translated, bilingual }) {
     await mkdir(path.dirname(file), { recursive: true });
     await writeFile(file, [...header, ...lines].join("\n") + "\n");
   }
+}
+
+/** 统一字幕体例：含中日韩文字的条目将弯引号转为直角引号，所有行省略行末全角句号 `。`。 */
+function normalize_caption(value) {
+  const unified = CJK.test(value) ? value.replaceAll("“", "「").replaceAll("”", "」") : value; // 整条判定，避免多行中文字幕内纯拉丁行引号分裂。
+  return unified
+    .split(/\r\n|\r|\n/u)
+    .map((line) => {
+      const trimmed = line.replace(/。+(?=\s*$)/u, ""); // 保留句中句号、其余终止标点与原有行尾空白。
+      return trimmed.trim() ? trimmed : line; // 避免仅含句号的行被削成空行。
+    })
+    .join("\n");
 }
 
 /** 按字数估算一行文字的宽度，单位是字号。 */
