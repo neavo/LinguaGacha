@@ -1,4 +1,5 @@
 import { useRef, useState, type JSX, type ReactNode } from "react";
+import type { ProjectLanguageSettings } from "@domain/project-settings";
 import { push_error_toast, push_toast } from "@frontend/app/feedback/desktop-toast";
 import { useI18n } from "@frontend/app/locale/locale-context";
 import { AppConfirmDialog } from "@frontend/widgets/app-alert-dialog";
@@ -9,6 +10,8 @@ import {
 import { useProjectCreateFlow } from "@frontend/features/project-lifecycle/use-project-create-flow";
 import { useProjectOpenFlow } from "@frontend/features/project-lifecycle/use-project-open-flow";
 import { useProjectCloseFlow } from "@frontend/features/project-lifecycle/use-project-close-flow";
+import { ProjectLanguageDialog } from "@frontend/features/project-language/project-language-dialog";
+import { read_project_language_preference } from "@frontend/features/project-language/project-language-preference";
 import { ProjectOpenConfirmations } from "@frontend/features/project-lifecycle/project-open-confirmations";
 import { useDesktopState, useRuntimeSnapshot } from "@frontend/app/state/use-desktop-state";
 import type { ProjectRenameTarget } from "@frontend/app/state/desktop-state-context";
@@ -36,6 +39,7 @@ export function ProjectLifecycleProvider(props: {
   } = useDesktopState();
   const { prepare_page_leave } = usePageLeave();
   const runtime = useRuntimeSnapshot();
+  const [create_languages, set_create_languages] = useState<ProjectLanguageSettings | null>(null);
   const [rename_target, set_rename_target] = useState<{
     target: ProjectRenameTarget;
     name: string;
@@ -94,6 +98,16 @@ export function ProjectLifecycleProvider(props: {
     }
   }
 
+  /** 仅在工程切换成功后关闭弹窗，离页取消或创建失败时保留语言草稿。 */
+  async function confirm_create(languages: ProjectLanguageSettings): Promise<void> {
+    await run_operation(async () => {
+      const project = await create_flow.create_temporary_project(languages);
+      if (project === null) return;
+      set_create_languages(null);
+      push_toast("success", t("project.create.success"));
+    });
+  }
+
   /** 保存的作用域跟随被改名的工程，后台改名也走同一入口。 */
   async function confirm_rename(target: ProjectRenameTarget, new_name: string): Promise<void> {
     await run_operation(async () => {
@@ -123,10 +137,7 @@ export function ProjectLifecycleProvider(props: {
       value={{
         busy,
         request_create: () => {
-          void run_operation(async () => {
-            const project = await create_flow.create_temporary_project();
-            if (project !== null) push_toast("success", t("project.create.success"));
-          });
+          if (!running.current) set_create_languages(read_project_language_preference());
         },
         save_temporary_project: async (options) =>
           (await run_operation(() => save_temporary(options))) ?? null,
@@ -161,6 +172,15 @@ export function ProjectLifecycleProvider(props: {
           await run_operation(close.dialog_props.onConfirm);
         }}
       />
+      {create_languages !== null && (
+        <ProjectLanguageDialog
+          languages={create_languages}
+          submitting={busy}
+          on_change={set_create_languages}
+          on_confirm={() => confirm_create(create_languages)}
+          on_close={() => set_create_languages(null)}
+        />
+      )}
       {rename_target !== null && rename_target_available && (
         <ProjectRenameDialog
           key={

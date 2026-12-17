@@ -59,6 +59,7 @@ import { QualityStatisticsService } from "../quality/quality-statistics-service"
 import { ComputeWorkerClient } from "../worker/compute-worker-client";
 import type { BackendWorkerExecution } from "../worker/worker-execution";
 import { read_json_record, type JsonRecord } from "../../domain/json";
+import { parse_project_language_patch } from "../../domain/project-settings";
 import { is_same_section_revisions, PROJECT_CHANGE_EVENT_TOPIC } from "../../shared/project-event";
 import { MODEL_CATALOG_UPDATED_EVENT_TOPIC } from "../../shared/model-catalog";
 import {
@@ -309,17 +310,22 @@ export class BackendServices<Agent extends ProjectAgentLifecycle = ProjectAgentL
     });
   }
 
-  /** 全局只保留一个未命名工程；重复入口直接复用当前打开周期。 */
+  /** 全局只保留一个未命名工程。复用时只应用传入的语言，保留原回收基线。 */
   public async create_temporary_project(body: JsonRecord): Promise<JsonRecord> {
     return this.globalGate.run_lifecycle(async (signal) => {
+      const languages = body["languages"] ?? {};
       const existing = this.projects
         .values()
         .find((project) => project.temporary_baseline !== undefined);
-      if (existing !== undefined) return this.project_session_receipt(existing);
-      const created = await this.lifecycle.create_temporary_project_commit(
-        body["languages"] ?? {},
-        signal,
-      );
+      if (existing !== undefined) {
+        // 创建入口只接受语言，不能透传设置更新接口允许的预过滤开关。
+        const patch = parse_project_language_patch(languages);
+        if (Object.keys(patch).length > 0) {
+          await existing.content.update_project_settings(patch);
+        }
+        return this.project_session_receipt(existing);
+      }
+      const created = await this.lifecycle.create_temporary_project_commit(languages, signal);
       const project = await this.install_project(
         default_native_fs.real_path(created.path),
         created.snapshot,
