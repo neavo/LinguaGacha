@@ -210,4 +210,13 @@ describe("工程知识编辑器", () => {
     expect(undo(view())).toBe(false);
     expect(document.querySelector('[role="alertdialog"]')).toBeNull();
   });
+
+  it("工程文件缺失时保存提示失败但不阻断离开", async () => {
+    const missing = new DesktopApiError({ code: "project.not_found" });
+    mocks.api.mockRejectedValueOnce(missing);
+    await edit("unsaved draft");
+    await click("返回");
+    expect(mocks.toast).toHaveBeenCalledWith(expect.any(String), missing);
+    expect(back).toHaveBeenCalledOnce();
+  });
 });

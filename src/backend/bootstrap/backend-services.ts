@@ -409,7 +409,15 @@ export class BackendServices<Agent extends ProjectAgentLifecycle = ProjectAgentL
     return this.globalGate.run_lifecycle(async () => {
       const project = this.projects.require(id);
       if (project.gate.busy) throw new AppError("runtime.busy");
-      await this.dispose_project(project, true);
+      try {
+        await this.dispose_project(project, true);
+      } catch (error) {
+        // `dispose_project` 的 `finally` 必然已完成卸载；残余清理异常留痕后按关闭完成返回，避免界面残留失效工程。
+        project.log.warning("工程关闭清理出现异常。", {
+          source: "project_close",
+          error,
+        });
+      }
       // 关闭回执只确认剩余工程，调用方重新同步列表时再取运行快照。
       return {
         projects: Array.from(this.projects.values(), (open) => this.project_snapshot(open)),

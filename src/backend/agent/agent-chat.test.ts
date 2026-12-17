@@ -794,3 +794,16 @@ it("摘要请求被拒绝时独立记录 HTTP 状态，不计入正文", async (
     },
   ]);
 });
+
+it("空闲会话在工程文件被删除后可无盘关闭且不重建空文件", async () => {
+  const { database, file } = await project();
+  const store = database.open_agent_store(file);
+  await store.create("chat-deleted");
+  const { chat } = await open(store);
+  fs.rmSync(file, { force: true });
+
+  await expect(chat.close()).resolves.toBeUndefined();
+  await store.close();
+  await database.close();
+  expect(fs.existsSync(file)).toBe(false);
+});

@@ -1152,8 +1152,16 @@ export class AgentChat {
     if (this.closing !== null) return this.closing;
     this.closing = (async () => {
       const errors: unknown[] = [];
+      // 仅检查内存态执行与实时投影，空闲时无需访问存储取消任务。
+      const has_active_work =
+        this.execution !== null ||
+        this.taskExecutions.size > 0 ||
+        this.view.live.generation !== undefined ||
+        (this.view.live.compactions?.length ?? 0) > 0 ||
+        this.view.live.tools?.some((tool) => tool.status !== "done") === true;
       try {
-        if (!this.sealed) {
+        // 空闲会话无在途任务，跳过 abort 避免关闭时重开 .lg 扫描提交队列。
+        if (!this.sealed && has_active_work) {
           await this.conversation.abort(BACKGROUND_CONTEXT, { background: true });
           await this.flush();
         }

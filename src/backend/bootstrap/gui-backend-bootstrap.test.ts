@@ -847,6 +847,24 @@ describe("GuiBackendBootstrap 集成", () => {
       await bootstrap.stop();
     }
   });
+
+  it("已打开工程被外部删除后可正常关闭且不重建空文件", async () => {
+    await with_bootstrap(async ({ temp_dir, apiBaseUrl, ok_post, get_json }) => {
+      const deleted_path = path.join(temp_dir, "deleted-while-open.lg");
+      const created = await ok_post("/api/session/project/create", {
+        path: deleted_path,
+        source_paths: [],
+      });
+      const projectId = created.project.projectId as string;
+      // 上传附件触发 Agent 会话建表与激活，验证非空会话在文件被删后仍可无盘关闭。
+      await upload_attachment(apiBaseUrl, projectId, "note.txt", "content");
+      fs.rmSync(deleted_path, { force: true });
+
+      await ok_post("/api/session/project/close", { projectId });
+      expect(fs.existsSync(deleted_path)).toBe(false);
+      expect((await get_json("/api/session/projects")).data.projects).toEqual([]);
+    });
+  });
 });
 
 const create_post = (base: string) => async (route: string, body: object) =>

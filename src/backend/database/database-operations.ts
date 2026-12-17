@@ -457,8 +457,8 @@ export class ProjectDatabase {
     mode: ProjectConnectionMode | "create" = "write",
   ): Promise<T> {
     const writable = mode === "write" || mode === "create";
-    // 查询已有工程前检查路径；新库已在同一调度中排他创建。
-    if (!writable && !this.native_fs.exists(project_path)) {
+    // 只有 create_project 允许建立新库；访问已有工程时绝不静默创建空 .lg 或父目录。
+    if (mode !== "create" && !this.native_fs.exists(project_path)) {
       throw new AppErrors.AppError("project.not_found", {
         public_details: { filename: path.basename(project_path) },
       });
@@ -511,7 +511,6 @@ export class ProjectDatabase {
     if (cached !== undefined) this.close_connection_record(cached);
     let record: ProjectDatabaseConnectionRecord | undefined;
     try {
-      this.native_fs.make_dir(path.dirname(normalized_path));
       const db = new Database(this.native_fs.to_native_path(normalized_path), {
         timeout: SQLITE_BUSY_TIMEOUT_MS,
         readOnly: read_only,

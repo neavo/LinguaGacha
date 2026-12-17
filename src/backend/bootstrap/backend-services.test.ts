@@ -88,4 +88,29 @@ describe("BackendServices", () => {
     expect(result.error).toBeInstanceOf(AggregateError);
     expect((result.error as AggregateError).errors).toEqual([failure]);
   });
+
+  it("关闭工程卸载后若残余清理失败，记录告警并按关闭完成返回", async () => {
+    const options = create_options();
+    options.database = { close_project: vi.fn(async () => {}) } as never;
+    const services = new BackendServices(options);
+    const cleanup_error = new Error("residual cleanup error");
+    const warning = vi.fn();
+    const project = {
+      id: "project-1",
+      path: "E:/project-1.lg",
+      gate: { busy: false, stop_project_writes: vi.fn(async () => {}) },
+      agent: { dispose: vi.fn(async () => Promise.reject(cleanup_error)) },
+      batchTasks: { dispose: vi.fn(async () => {}) },
+      unsubscribe: vi.fn(),
+      log: { warning },
+    } as never;
+    services.projects.add(project);
+
+    const receipt = await services.close_project("project-1");
+    expect(receipt).toEqual({ projects: [] });
+    expect(services.projects.get("project-1")).toBeUndefined();
+    expect(warning).toHaveBeenCalledOnce();
+    expect(warning.mock.calls[0]?.[1]).toMatchObject({ source: "project_close" });
+    await services.dispose();
+  });
 });

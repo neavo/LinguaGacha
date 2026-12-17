@@ -467,4 +467,33 @@ describe("useCustomPromptEditorState", () => {
       { expected_section_revisions: { prompts: 10 }, text: "新项目修改" },
     ]);
   });
+
+  it("工程文件已缺失时仅离页路径放行，保存开关、替换与导出前落盘均按失败处理", async () => {
+    await render_probe();
+    const missing = new DesktopApiError({ code: "project.not_found" });
+    save_handler = () => {
+      throw missing;
+    };
+    act(() => {
+      latest_state?.update_prompt_text("已删除工程草稿");
+    });
+
+    await act(async () => {
+      expect(await latest_state?.flush_prompt_change()).toBe(false);
+      expect(await latest_state?.update_enabled(true)).toBe(false);
+      expect(await latest_state?.replace_prompt_text("替换正文")).toBe(false);
+    });
+    expect(latest_state).toMatchObject({ enabled: false, prompt_text: "已删除工程草稿" });
+
+    let can_leave = false;
+    await act(async () => {
+      can_leave = (await latest_state?.flush_prompt_change({ allow_missing: true })) ?? false;
+    });
+    expect(can_leave).toBe(true);
+    expect(push_toast_mock).toHaveBeenLastCalledWith(
+      "app.feedback.save_failed",
+      missing,
+      expect.any(Object),
+    );
+  });
 });
