@@ -115,6 +115,7 @@ description: 翻译、审校、分析、修改 Tyrano（TyranoScript、TyranoBui
 
 # 字体
 
+- 需替换字体时，默认使用 `ws.fontsDirectory` 下的 `LGBaseFont-Regular.ttf`（仅在用户明确指定或游戏自带全覆盖字体时例外）。
 - 新增字体文件和声明 `@font-face` 的样式表，在主样式表 `tyrano/tyrano.css` 开头 `@import` 该样式表。
 - 主样式表开头有 BOM 时，`@import` 放在 BOM 之后。
 - 字体规则作用于 `#tyrano_base` 下的 `p`、`.message_inner`、`.glink_button` 和 `.text_box`，并使用 `!important`。

@@ -1,28 +1,14 @@
 /**
- * YU-RIS 底层确定性编解码与独立校验原语（零外部依赖，可整文件随 `.generic` 打包自包含）。
- * 覆盖 YU-RIS v466～v488 的 YPF 归档、YSCM/YSTL/YSLB/YSCF/YSTB 字节码与 SJIS 隧道编码。
+ * YU-RIS 底层确定性编解码与独立校验原语（随 `.generic` 与同目录 `./encoding.mjs` 打包自包含）。
+ * 覆盖 YU-RIS v466～v488 的 YPF 归档与 YSCM/YSTL/YSLB/YSCF/YSTB 字节码；
+ * CP932 与 SJIS 隧道编解码复用同目录 `./encoding.mjs`。
  */
 import zlib from "node:zlib";
+import { decodeCp932 } from "./encoding.mjs";
 
 // ---------------------------------------------------------------------------
 // 常量定义
 // ---------------------------------------------------------------------------
-
-const SJIS = Object.freeze({
-  cp932LeadRanges: [
-    [0x81, 0x9f], // JIS 一级双字节首字节区
-    [0xe0, 0xea], // JIS 二级双字节首字节区
-    [0xed, 0xee], // NEC 选定 IBM 扩展字符区
-    [0xfa, 0xfc], // IBM 扩展字符区
-  ],
-  trailMin: 0x40, // SJIS 双字节合法尾字节下界
-  trailMax: 0xfc, // SJIS 双字节合法尾字节上界
-  trailBackslash: 0x5c, // 隧道尾字节避开 ASCII 反斜杠，防转义误判
-  trailDel: 0x7f, // SJIS 非法尾字节 DEL
-  kanaMin: 0xa1, // CP932 单字节半角片假名下界
-  kanaMax: 0xdf, // CP932 单字节半角片假名上界
-  bmpMax: 0xffff, // UTF-16 单码元（BMP）上限
-});
 
 // 按版本分段选用的 YPF 文件名长度置换表（两两成对互换，编解码共用）。
 const YPF_SWAP_00 = [
@@ -69,215 +55,7 @@ const YBN = Object.freeze({
 });
 
 // ---------------------------------------------------------------------------
-// 1. CP932 与 SJIS 隧道编解码
-// ---------------------------------------------------------------------------
-
-const DECODER_CP932 = new TextDecoder("shift_jis"); // 宽松 CP932 解码器（全模块复用）
-
-let cachedCp932EncodeMap = null; // 懒初始化缓存：单字符 -> CP932 原始字节
-let cachedStaticTunnelSlots = null; // 懒初始化缓存：按优先级排列的静态隧道码位池
-
-/**
- * 懒构建标准 CP932 反向编码表：避开 PUA（0xF0..0xF9）与隧道优先区，
- * 用非抛错解码器过滤 U+FFFD，避免启动时触发数千次异常开销。
- */
-function getCp932EncodeMap() {
-  if (cachedCp932EncodeMap) return cachedCp932EncodeMap;
-  const map = new Map();
-  for (let b = 0x00; b <= 0x7f; b++) {
-    map.set(String.fromCharCode(b), Uint8Array.of(b)); // 标准 ASCII 单字节直出
-  }
-  for (let b = SJIS.kanaMin; b <= SJIS.kanaMax; b++) {
-    const ch = DECODER_CP932.decode(Uint8Array.of(b));
-    if (ch !== "\uFFFD" && !map.has(ch)) map.set(ch, Uint8Array.of(b));
-  }
-  for (const [loLead, hiLead] of SJIS.cp932LeadRanges) {
-    for (let hi = loLead; hi <= hiLead; hi++) {
-      for (let lo = SJIS.trailMin; lo <= SJIS.trailMax; lo++) {
-        if (lo === SJIS.trailDel) continue;
-        const pair = Uint8Array.of(hi, lo);
-        const ch = DECODER_CP932.decode(pair);
-        if (ch.length === 1 && ch !== "\uFFFD" && !map.has(ch)) map.set(ch, pair);
-      }
-    }
-  }
-  cachedCp932EncodeMap = map;
-  return map;
-}
-
-/**
- * 懒构建静态隧道槽位池：
- * - 优先使用 PUA（0xF0..0xF7）与 CP932 未定义区（0xEB..0xEC, 0xEF, 0xFC4C..0xFCFC）；
- * - 留空 0xF8..0xF9 专供运行时代理 DLL 的动态输入（GetWindowTextA）与非 ASCII 路径编码；
- * - 尾字节避开 0x5C 与 0x7F，并统一排除已进入标准 CP932 编码表的双字节避免碰撞。
- */
-function getStaticTunnelSlots() {
-  if (cachedStaticTunnelSlots) return cachedStaticTunnelSlots;
-  const usedPairs = new Set(); // 已分配给标准 CP932 反向表的双字节集合
-  for (const bytes of getCp932EncodeMap().values()) {
-    if (bytes.length === 2) usedPairs.add((bytes[0] << 8) | bytes[1]);
-  }
-  const slots = [];
-  const pushLead = (hi, minLo = SJIS.trailMin, maxLo = SJIS.trailMax) => {
-    for (let lo = minLo; lo <= maxLo; lo++) {
-      if (lo === SJIS.trailBackslash || lo === SJIS.trailDel) continue;
-      const code = (hi << 8) | lo;
-      if (!usedPairs.has(code)) slots.push(code);
-    }
-  };
-  for (let hi = 0xf0; hi <= 0xf7; hi++) pushLead(hi); // 第一梯队：用户自定义 PUA 区
-  pushLead(0xeb); // 第二梯队：CP932 未定义高区
-  pushLead(0xec);
-  pushLead(0xef);
-  pushLead(0xfc, 0x4c, SJIS.trailMax); // 第三梯队：IBM 扩展汉字尾部未定义区
-  for (const hi of [0xed, 0xee, 0xfa, 0xfb]) pushLead(hi); // 溢出兜底区：跳过已占用原生码位
-  cachedStaticTunnelSlots = slots;
-  return slots;
-}
-
-/** 判断字节是否落在 YU-RIS 内部 SJIS_LEAD_TABLE 的双字节首字节范围内。 */
-export function isSjisLeadByte(b) {
-  return (b >= 0x81 && b <= 0x9f) || (b >= 0xe0 && b <= 0xfc);
-}
-
-/** 按 CP932 宽松解码字节流为字符串。 */
-export function decodeCp932(buf) {
-  return DECODER_CP932.decode(buf);
-}
-
-/** 严格编码为 CP932；遇到不可编码字符直接抛错，禁止静默替换为 `?`。 */
-export function encodeCp932(str) {
-  const encodeMap = getCp932EncodeMap();
-  const out = [];
-  for (const ch of str) {
-    const bytes = encodeMap.get(ch);
-    if (!bytes) {
-      throw new Error(
-        `字符无法编码为 CP932: ${JSON.stringify(ch)} (U+${ch.codePointAt(0).toString(16).toUpperCase()})`,
-      );
-    }
-    for (let i = 0; i < bytes.length; i++) out.push(bytes[i]);
-  }
-  return Buffer.from(out);
-}
-
-/**
- * 创建 SJIS 隧道编解码器：
- * 产出字节全部落在合法 SJIS 双字节边界内（不破坏引擎内部 SJIS_LEAD_TABLE 拆字）；
- * 原生 CP932 可无损表示字符直出，其余 BMP 字符按需分配唯一静态隧道码位。
- */
-export function createTunnelCodec(initialEntries = []) {
-  const encodeMap = getCp932EncodeMap();
-  const staticSlots = getStaticTunnelSlots();
-  const charToCode = new Map(); // 单字符 -> 16 位隧道码（lead << 8 | trail）
-  const codeToChar = new Map(); // 16 位隧道码 -> 单字符（同时充当已占用槽位集合）
-  let nextSlotIndex = 0; // 指向 staticSlots 的下一个待分配游标
-
-  for (const entry of initialEntries) {
-    const code = (entry.lead << 8) | entry.trail;
-    const ch = String.fromCharCode(entry.codeUnit);
-    charToCode.set(ch, code);
-    codeToChar.set(code, ch);
-  }
-
-  /** 为表外 BMP 字符分配下一个空闲静态隧道码位。 */
-  function allocSlot(ch) {
-    if (ch.codePointAt(0) > SJIS.bmpMax) {
-      throw new Error(`SJIS 隧道仅支持 BMP 字符（UTF-16 单码元）: ${JSON.stringify(ch)}`);
-    }
-    while (nextSlotIndex < staticSlots.length) {
-      const code = staticSlots[nextSlotIndex++];
-      if (codeToChar.has(code)) continue; // 跳过由 initialEntries 预占的码位
-      charToCode.set(ch, code);
-      codeToChar.set(code, ch);
-      return code;
-    }
-    throw new Error(`静态 SJIS 隧道槽位已耗尽（上限 ${staticSlots.length}）`);
-  }
-
-  /** 将 Unicode 字符串编码为合法 SJIS / 隧道字节流。 */
-  function encode(str) {
-    const out = [];
-    for (const ch of str) {
-      const existing = charToCode.get(ch);
-      if (existing !== undefined) {
-        out.push(existing >> 8, existing & 0xff);
-        continue;
-      }
-      const native = encodeMap.get(ch);
-      if (native) {
-        // 若 initialEntries 占用了该原生双字节码位，改走隧道槽避免解码歧义。
-        if (native.length === 2 && codeToChar.has((native[0] << 8) | native[1])) {
-          const code = allocSlot(ch);
-          out.push(code >> 8, code & 0xff);
-        } else {
-          for (let i = 0; i < native.length; i++) out.push(native[i]);
-        }
-        continue;
-      }
-      const code = allocSlot(ch);
-      out.push(code >> 8, code & 0xff);
-    }
-    return Buffer.from(out);
-  }
-
-  /** 按引擎 SJIS 双字节步进规则解码隧道字节流，与代理 DLL 保持同口径。 */
-  function decode(buf) {
-    let out = "";
-    for (let i = 0; i < buf.length;) {
-      const b0 = buf[i];
-      if (isSjisLeadByte(b0) && i + 1 < buf.length) {
-        const b1 = buf[i + 1];
-        const mapped = codeToChar.get((b0 << 8) | b1);
-        out += mapped !== undefined ? mapped : DECODER_CP932.decode(buf.subarray(i, i + 2));
-        i += 2;
-      } else {
-        out += b0 < 0x80 ? String.fromCharCode(b0) : DECODER_CP932.decode(buf.subarray(i, i + 1));
-        i += 1;
-      }
-    }
-    return out;
-  }
-
-  /** 按隧道码位升序返回全部已分配映射项。 */
-  function entries() {
-    const list = [];
-    for (const [code, ch] of codeToChar.entries()) {
-      list.push({ lead: code >> 8, trail: code & 0xff, codeUnit: ch.charCodeAt(0), char: ch });
-    }
-    list.sort((a, b) => ((a.lead << 8) | a.trail) - ((b.lead << 8) | b.trail));
-    return list;
-  }
-
-  /** 导出可直接 `#include` 编进 `version.dll` 的静态 C 表头，避免交付额外散文件。 */
-  function exportTunnelCHeader() {
-    const list = entries();
-    const lines = [
-      "/* Auto-generated by yuris.mjs: static SJIS tunnel table */",
-      "#pragma once",
-      "#include <stdint.h>",
-      "typedef struct { uint8_t lead; uint8_t trail; uint16_t u16; } YurisTunnelEntry;",
-      `static const YurisTunnelEntry g_static_tunnel[${Math.max(1, list.length)}] = {`, // 至少保留 1 项以符合 ISO C 非零数组约束
-    ];
-    if (list.length === 0) {
-      lines.push("  { 0, 0, 0 }");
-    } else {
-      for (const { lead, trail, codeUnit } of list) {
-        lines.push(
-          `  { 0x${lead.toString(16).padStart(2, "0")}, 0x${trail.toString(16).padStart(2, "0")}, 0x${codeUnit.toString(16).padStart(4, "0")} },`,
-        );
-      }
-    }
-    lines.push("};");
-    lines.push(`static const uint32_t g_static_tunnel_count = ${list.length}u;`);
-    return `${lines.join("\n")}\n`;
-  }
-
-  return { encode, decode, entries, exportTunnelCHeader };
-}
-
-// ---------------------------------------------------------------------------
-// 2. YPF 归档读写、增量包生成与校验
+// 1. YPF 归档读写、增量包生成与校验
 // ---------------------------------------------------------------------------
 
 /** 返回新 Buffer，每个字节与单字节掩码异或（用于 YPF 目录文件名编解码）。 */
@@ -699,7 +477,7 @@ export function buildUpdateYpf(archiveOrMeta, entriesMap) {
 }
 
 // ---------------------------------------------------------------------------
-// 3. YSCM / YSTL / YSLB / YSCF 辅助元数据原语
+// 2. YSCM / YSTL / YSLB / YSCF 辅助元数据原语
 // ---------------------------------------------------------------------------
 
 /** 解析 `ysc.ybn`（YSCM）命令表，返回按 opcode 下标索引的命令定义与名称映射。 */
@@ -826,7 +604,7 @@ export function patchYscfCaption(buf, newCaptionBytes) {
 }
 
 // ---------------------------------------------------------------------------
-// 4. YSTB 字节码解析、TLV 局部替换与全量控制流重定位
+// 3. YSTB 字节码解析、TLV 局部替换与全量控制流重定位
 // ---------------------------------------------------------------------------
 
 /** 按 4 字节循环密钥对单个 YSTB 节执行 XOR 加/解密，返回新 Buffer。 */
@@ -1120,7 +898,7 @@ export function buildYstb(parsed, patchMap = new Map()) {
 }
 
 // ---------------------------------------------------------------------------
-// 5. 独立只读校验器（不复用写回中间态）
+// 4. 独立只读校验器（不复用写回中间态）
 // ---------------------------------------------------------------------------
 
 /** 独立校验 YPF 归档的目录闭合、文件名哈希、载荷校验、解压尺寸与恢复区完整性。 */
