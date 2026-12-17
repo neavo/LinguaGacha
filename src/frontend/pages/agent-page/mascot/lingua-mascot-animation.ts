@@ -321,18 +321,19 @@ function apply_writing(parts: Parts, tick: number): void {
   );
 }
 
-const DRINK = { lift: 13, sip_height: 4, smile: 33, steam: 36, rest: 40, wisp: 3 } as const;
+const DRINK = { lift: 13, sip_height: 4, last_sip: 29, steam: 36, rest: 40, wisp: 3 } as const;
 
-/** 杯子和双手同步升降，杯口到嘴边时收起嘴和热气。 */
+/** 双手随杯子升降。杯口遮住嘴时闭眼，离嘴的第一拍就笑，避免放杯途中又低头。 */
 function apply_tea(parts: Parts, tick: number, seated: boolean): void {
   const t = tick % MASCOT_ACTION_PERIODS.tea;
   const hold = seated ? 2 : 1; // 坐下时杯底避开晃动的膝盖。
-  const height = Math.max(hold, Math.min(DRINK.sip_height, t - DRINK.lift, DRINK.smile - t));
+  const after_sip = Math.max(0, t - DRINK.last_sip); // 每拍下降一格，杯子停稳后继续计拍。
+  const height = Math.max(hold, Math.min(t - DRINK.lift, DRINK.sip_height - after_sip));
   parts.arms = ARMS.tea;
   if (height === DRINK.sip_height) {
     parts.eyes = EYES.closed;
     parts.mouth = null;
-  } else if (t >= DRINK.smile && t < DRINK.rest) {
+  } else if (after_sip > 0 && t < DRINK.rest) {
     parts.eyes = EYES.happy;
     parts.mouth = MOUTH.grin;
   } else if (height > hold) parts.eyes = EYES.down;

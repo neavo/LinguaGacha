@@ -23,6 +23,7 @@ import {
 import { MASCOT_TIMING, read_mascot_session_runtime } from "./lingua-mascot-state";
 
 const stand = { kind: "stand" } as const;
+const seated = { kind: "sit", sat_ticks: 0 } as const;
 
 /** 单独控制动作拍和步态拍，避免两者恰好同步。 */
 function draw(
@@ -108,13 +109,24 @@ describe("lingua-mascot-animation", () => {
     expect(draw("happy", stand, 18)).toEqual(expect.arrayContaining([SIGNS.spark, SIGNS.glint]));
   });
 
-  it("翻页、举杯、观察和哈欠都能在坐姿下完成", () => {
-    const sit = { kind: "sit", sat_ticks: 0 } as const;
-    expect(draw("book", sit, 30)).toContain(BOOK.grip);
-    const cup = (tick: number) => part(draw("tea", sit, tick), TEA.cup).y;
-    expect(cup(18)).toBeLessThan(cup(0));
-    expect(draw("inspect", sit, 15)).toContain(INSPECT.eye);
-    expect(part(draw("yawn", sit, 25), MOUTH.yawn)).toBeDefined();
+  it("翻页、观察和哈欠都能在坐姿下完成", () => {
+    expect(draw("book", seated, 30)).toContain(BOOK.grip);
+    expect(draw("inspect", seated, 15)).toContain(INSPECT.eye);
+    expect(part(draw("yawn", seated, 25), MOUTH.yawn)).toBeDefined();
+  });
+
+  it("坐着举杯喝完，放杯第一拍就笑，笑容持续一秒", () => {
+    const tea = (tick: number) => draw("tea", seated, tick);
+    const cup = (tick: number) => part(tea(tick), TEA.cup).y;
+    const lower = 30;
+    expect(tea(lower - 1)).toContain(EYES.closed);
+    expect(cup(lower - 1)).toBeLessThan(cup(0));
+    expect(cup(lower)).toBeGreaterThan(cup(lower - 1));
+    const end = lower + 1000 / MASCOT_TIMING.TICK_MS;
+    for (let tick = lower; tick < end; tick++) {
+      expect(tea(tick)).toEqual(expect.arrayContaining([EYES.happy, MOUTH.grin]));
+    }
+    expect(tea(end)).toContain(EYES.open);
   });
 
   it("写字时手和笔一起移动，写字板保持不动", () => {
