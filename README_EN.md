@@ -101,7 +101,7 @@
 
 ## 📅 Recent Updates
 - 20261215 v0.150.0
-  - Improved the translation workflow for `comics (images)` [#1217](../../issues/1217)
+  - Improved the translation workflow for `comics (images)` [#1225](../../issues/1225)
     - Faster processing
     - More effective text removal
     - Improved typesetting with support for `angled` text and other layouts

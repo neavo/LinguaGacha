@@ -98,7 +98,7 @@
 
 ## 📅 Cập nhật gần đây
 - 20261215 v0.150.0
-  - Cải tiến quy trình dịch `truyện tranh (hình ảnh)` [#1217](../../issues/1217)
+  - Cải tiến quy trình dịch `truyện tranh (hình ảnh)` [#1225](../../issues/1225)
     - Tăng tốc độ xử lý
     - Xóa chữ hiệu quả hơn
     - Cải thiện việc dàn chữ, hỗ trợ `đặt chữ theo góc nghiêng` và các kiểu bố trí khác

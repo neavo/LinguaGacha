@@ -101,7 +101,7 @@
 
 ## 📅 Atualizações Recentes
 - 20261215 v0.150.0
-  - Melhorias no fluxo de tradução de `quadrinhos (imagens)` [#1217](../../issues/1217)
+  - Melhorias no fluxo de tradução de `quadrinhos (imagens)` [#1225](../../issues/1225)
     - Processamento mais rápido
     - Remoção de texto mais eficaz
     - Melhorias na diagramação com suporte a `texto inclinado` e outros layouts

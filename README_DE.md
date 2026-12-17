@@ -98,7 +98,7 @@
 
 ## 📅 Neueste Updates
 - 20261215 v0.150.0
-  - Verbesserter Übersetzungsablauf für `Comics (Bilder)` [#1217](../../issues/1217)
+  - Verbesserter Übersetzungsablauf für `Comics (Bilder)` [#1225](../../issues/1225)
     - Schnellere Verarbeitung
     - Zuverlässigeres Entfernen von Text
     - Verbesserter Textsatz mit Unterstützung für `schräg angeordneten` Text und weitere Layouts
