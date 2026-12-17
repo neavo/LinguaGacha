@@ -215,10 +215,8 @@ const rest = pair(layer(6, 18, "..oo", ".oUu", ".oUu", "oUuo", "owwo", "osso", "
 const inward = pair(layer(6, 18, "..oo.", ".oUu.", "oUUu.", "oUuwo", ".owso", "..oo."));
 const upper = pair(layer(7, 18, "..oo", ".oUu", "oUUu", "oUuo", ".oo."));
 const spread = pair(layer(3, 18, ".oo..oo", "ossoouu", "otwwUUu", ".oowUuo", "...ooo."));
-const forward = pair(layer(7, 18, "..oo..", ".oUu..", "oUUuo.", "ouUww.", ".owsso", "..ooo."));
-const back = pair(
-  layer(4, 18, "....oo", "...oUu", "..oUuu", ".oUuwo", "owwwo.", "osso..", ".oo..."),
-);
+const forward = pair(layer(7, 18, "..oo.", ".oUu.", "oUUuo", "ouwwo", ".osso", "..oo."));
+const back = pair(layer(5, 18, "...oo", "..oUu", ".oUuu", ".oUuo", "owwo.", "osso.", ".oo.."));
 
 export const ARMS = {
   rest,
