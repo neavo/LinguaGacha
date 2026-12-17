@@ -18,7 +18,12 @@ import { useI18n } from "@frontend/app/locale/locale-context";
 import { useBatchTaskSession } from "@frontend/app/session/batch-task/batch-task-session-context";
 import { AppActionDialog } from "@frontend/widgets/app-alert-dialog";
 import { useDevicePixelRatio } from "@frontend/widgets/interactions/use-device-pixel-ratio";
-import { resolve_mascot_frame, resolve_mascot_layers } from "./lingua-mascot-animation";
+import {
+  resolve_mascot_frame,
+  resolve_mascot_hop_frame,
+  resolve_mascot_layers,
+  type MascotHopFrame,
+} from "./lingua-mascot-animation";
 import {
   draw_lingua_mascot,
   MASCOT_CANVAS_CSS_SIZE,
@@ -124,7 +129,7 @@ type FlightMode = Readonly<{ mode: "flying" } | { mode: "hopping"; direction: Ma
 
 /** 跨阶方向取起跳时的步向，整段飞行与落地共用，不受空中速度变化影响。 */
 type MotionState = Readonly<
-  (FlightMode | { mode: "grounded" | "dragging" }) & {
+  ((FlightMode & { hop: MascotHopFrame | null }) | { mode: "grounded" | "dragging" }) & {
     left: number | null; // 运动接管期的横轨像素位，落地后为 null
     offset_y: number; // 运动接管期相对操作区顶边的竖直偏移（≤ 0）
     tilt_deg: number; // 当前惯性倾角（deg）
@@ -132,9 +137,14 @@ type MotionState = Readonly<
 >;
 
 /** 将连续飞行或自主跳跃态投影为组件渲染快照（自主跳台阶不歪斜机身）。 */
-function to_motion_snapshot(flight: MascotFlightState, movement: FlightMode): MotionState {
+function to_motion_snapshot(
+  flight: MascotFlightState,
+  movement: FlightMode,
+  on_ground: boolean,
+): MotionState {
   return {
     ...movement,
+    hop: movement.mode === "hopping" ? resolve_mascot_hop_frame(flight.vy, on_ground) : null,
     left: Math.round(flight.left),
     offset_y: Math.round(flight.offset_y),
     tilt_deg:
@@ -389,7 +399,7 @@ export function AgentMascot(props: AgentMascotProps): JSX.Element {
       cancel_flight();
       let flight = initial;
       let last_frame_at = performance.now();
-      apply_motion(to_motion_snapshot(flight, movement));
+      apply_motion(to_motion_snapshot(flight, movement, false));
 
       // 每帧读取最新的平台，跨阶方向则始终沿用起跳时的步向。
       const step = (frame_now: number): void => {
@@ -408,7 +418,7 @@ export function AgentMascot(props: AgentMascotProps): JSX.Element {
           return;
         }
         flight = result.state;
-        apply_motion(to_motion_snapshot(flight, movement));
+        apply_motion(to_motion_snapshot(flight, movement, result.on_ground));
         flight_raf_ref.current = window.requestAnimationFrame(step);
       };
 
@@ -613,23 +623,26 @@ export function AgentMascot(props: AgentMascotProps): JSX.Element {
   const { now, x_ratio, interaction, active_tip } = runtime;
   const user_airborne = motion.mode === "dragging" || motion.mode === "flying";
   const pose: MascotPose = resolve_mascot_pose(activity, interaction, now, user_airborne);
-  // 飞行时位置按屏幕刷新，像素帧只随姿态或动画节拍重绘。
-  const hop_direction = motion.mode === "hopping" ? motion.direction : null;
-  const stance = useMemo(
-    () =>
-      resolve_mascot_stance(
-        pose,
-        reduced_motion ? null : interaction.routine,
-        x_ratio,
-        now,
-        reduced_motion ? null : hop_direction,
-      ),
-    [pose, reduced_motion, interaction.routine, x_ratio, now, hop_direction],
-  );
-  const frame = useMemo(
-    () => resolve_mascot_frame(pose, stance, runtime, reduced_motion),
-    [pose, stance, runtime, reduced_motion],
-  );
+  // 跨阶位置逐帧刷新。只依赖方向和共用的姿势帧，避免每次位移都重绘画布。
+  const hopping = motion.mode === "hopping" && !reduced_motion;
+  const direction = hopping ? motion.direction : null;
+  const hop = hopping ? motion.hop : null;
+  const frame = useMemo(() => {
+    const stance = resolve_mascot_stance(
+      pose,
+      reduced_motion ? null : runtime.interaction.routine,
+      runtime.x_ratio,
+      runtime.now,
+      direction,
+    );
+    return resolve_mascot_frame(
+      pose,
+      stance.kind === "jump" ? { ...stance, hop } : stance,
+      runtime,
+      reduced_motion,
+    );
+  }, [pose, runtime, reduced_motion, direction, hop]);
+  const { stance } = frame;
   const show_star = props.exported_round_id !== null && !star_dismissed && activity === "idle"; // 仅在已导出且空闲无打扰时允许挂出点星气泡
   const bubble = resolve_mascot_bubble({
     pose,

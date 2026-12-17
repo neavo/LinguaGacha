@@ -90,6 +90,10 @@ describe("lingua-mascot-physics", () => {
     const slide = create_mascot_flight(340, 0, { vx: 800, vy: 0 }, BOUNDS)!;
     expect(slide.offset_y).toBe(0);
     expect(slide.vy).toBe(0);
+    expect(step_mascot_flight(gentle_drop, 16, BOUNDS).on_ground).toBe(false);
+    const sliding = step_mascot_flight(slide, 16, BOUNDS);
+    expect(sliding.on_ground).toBe(true);
+    expect(sliding.landed).toBe(false);
     const stopped = run_until_landed(slide);
     expect(stopped.state.hit_wall).toBe(true);
     expect(stopped.state.offset_y).toBe(0);
@@ -99,6 +103,12 @@ describe("lingua-mascot-physics", () => {
 
   it("高速斜抛撞顶壁与侧壁始终不越界，并按综合冲击分三档结算", () => {
     const hard_throw = create_mascot_flight(350, -200, { vx: 1_500, vy: -1_200 }, BOUNDS)!;
+    // 超时强制落地时，触地标记必须与校正后的落点一致。
+    const timeout = { ...hard_throw, elapsed_ms: MASCOT_PHYSICS.MAX_FLIGHT_MS - 16 };
+    expect(step_mascot_flight(timeout, 16, BOUNDS)).toMatchObject({
+      landed: true,
+      on_ground: true,
+    });
     let current = hard_throw;
     let seen_ceiling_clamp = false;
     let seen_wall_bounce = false;

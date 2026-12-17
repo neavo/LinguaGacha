@@ -10,21 +10,17 @@ import {
   INSPECT,
   LOCKS,
   MOUTH,
-  PONYTAIL,
   SEAT_SHADOW,
-  SEATED_UNIFORM,
   SHADOW,
   SIGNS,
   SITTING_FEET,
-  SLEEP_UNIFORM,
   SMALL_SHADOW,
-  STEPS,
   TAIL_END,
   TEA,
-  TILTED_BLUSH,
   UNIFORM,
   WRITE,
   type SpriteLayer,
+  type SpritePair,
 } from "./lingua-mascot-art";
 import {
   is_routine_pose,
@@ -36,88 +32,52 @@ import {
   type MascotStance,
 } from "./lingua-mascot-state";
 
-/** 像素帧直接使用具体动作，常态下已解析为 `idle` 或具体日常动作。 */
+// 跨阶和庆祝共用起落曲线。跨阶按速度选帧，庆祝按节拍顺序播放。
+const HOP_FRAMES = [
+  { body: -1, back: 1, front: 2 },
+  { body: -2, back: 2, front: 3 },
+  { body: -3, back: 4, front: 3 },
+  { body: -2, back: 3, front: 2 },
+  { body: -1, back: 2, front: 1 },
+] as const;
+const HOP_SPEED_STEP_PX_S = 100; // 相邻姿势之间的竖直速度差（px/s），顶点附近为中间帧。
+export type MascotHopFrame = (typeof HOP_FRAMES)[number];
+
+/** 上下台阶的飞行时长不同，按竖直速度定位到起跳、顶点或下落。 */
+export function resolve_mascot_hop_frame(vy: number, on_ground: boolean): MascotHopFrame | null {
+  // 触地滑行和抛物线顶点的竖直速度都可能为零，前者必须保持落脚姿势。
+  if (on_ground) return null;
+  const peak = Math.floor(HOP_FRAMES.length / 2);
+  const step = peak + Math.round(vy / HOP_SPEED_STEP_PX_S);
+  return HOP_FRAMES[Math.max(0, Math.min(HOP_FRAMES.length - 1, step))]!;
+}
+
+type FrameStance =
+  | Exclude<MascotStance, { kind: "jump" }>
+  | (Extract<MascotStance, { kind: "jump" }> & Readonly<{ hop: MascotHopFrame | null }>);
+type Blink = "open" | "closing" | "closed" | "opening";
+
 export type MascotFrame = Readonly<{
   action: Exclude<MascotPose, "working"> | MascotAction;
-  stance: MascotStance;
-  tick: number; // 日常动作与单次动作均从自身起拍计数，避免全局节拍抽空或跳帧
-  blink: boolean;
+  stance: FrameStance;
+  tick: number;
+  blink: Blink;
   bouncing: boolean;
 }>;
 
-const WALK_FRAME_TICKS = 2; // 每两拍（200ms）均匀切一帧步态，四帧完整循环 800ms。
-const HAIR = {
-  period: MASCOT_ACTION_PERIODS.idle,
-  swing: 20,
-  settle: 29,
-  breathe: 19,
-  straighten: 26,
-} as const;
-const SHAKE_PERIOD = 4; // 炸毛时快速晃动。
-const SWAY_PERIOD = 8; // 悬空摆腿与茶杯热气的往返周期。
-const DIZZY_BREATH_PERIOD = 12; // 摔趴眩晕时的缓慢喘气周期（1.2s）。
-const DIZZY_STAR_STEP_TICKS = 3; // 头顶金星每 300ms 绕圈走一格。
-const DIZZY_STAR_ORBIT = [
-  [0, 5],
-  [1, 4],
-  [0, 4],
-  [-1, 5],
-] as const; // 相对趴地脑袋顶部的金星绕圈偏移。
-const TEAR = { period: 20, drop: 12 } as const;
-const SWING = {
-  period: 48, // 从坐下时起算，换道具时不重置晃脚节拍。
-  left: 15,
-  rest: 19,
-  right: 21,
-  stop: 25,
-} as const;
-const WAIT = { straighten: 26, period: 40 } as const;
-const NAP_PERIOD = 6; // 趴睡时每拍 400ms。
-// 每个道具循环按拍标出道具和视线同步变化的时间点，周期与状态层共用。
-const READ = {
-  center: 9,
-  right: 18,
-  lift: 26,
-  turn: 29,
-  settle: 31,
-  look_up: 34,
-  period: MASCOT_ACTION_PERIODS.book,
-} as const;
-const NOTE = { stroke: 3, strokes: 4, pause: 28, period: MASCOT_ACTION_PERIODS.write } as const;
-const DRINK = {
-  lift: 15,
-  sip: 17,
-  lower: 29,
-  smile: 31,
-  rest: 40,
-  period: MASCOT_ACTION_PERIODS.tea,
-} as const;
-const SCAN = {
-  inward: 8,
-  focus: 12,
-  outward: 28,
-  rest: 32,
-  period: MASCOT_ACTION_PERIODS.inspect,
-} as const;
-const CHEER = { crouch: 2, jump: 3, land: 8, recover: 10, sparkle: 18, rest: 26 } as const;
-// 摸头只跳一次。任务成功会持续展示，每轮二连跳后留出休息时间。
-const CELEBRATE = {
-  crouch: 1,
-  jump1: 2,
-  land1: 7,
-  jump2: 9,
-  land2: 14,
-  recover: 16,
-  rest: 24,
-  period: 44,
-  sparkle_ticks: 2, // 落稳后两颗星交替闪烁
-} as const;
-const YAWN = { start: 20, end: 45, period: 24 } as const;
+// 普通眼睛在合眼前后各半闭一拍。只有两种眼形的动作沿用整个闭眼时段。
+function resolve_blink(tick: number): Blink {
+  const start = MASCOT_TIMING.BLINK_PERIOD_TICKS - MASCOT_TIMING.BLINK_DURATION_TICKS;
+  const phase = (tick % MASCOT_TIMING.BLINK_PERIOD_TICKS) - start;
+  if (phase === -1) return "closing";
+  if (phase < 0) return "open";
+  return phase === MASCOT_TIMING.BLINK_DURATION_TICKS - 1 ? "opening" : "closed";
+}
 
 /** 常态动作按自身起拍推进，情绪与庆祝动作按触发时刻计拍。 */
 export function resolve_mascot_frame(
   pose: MascotPose,
-  stance: MascotStance,
+  stance: FrameStance,
   runtime: MascotRuntimeSnapshot,
   reduced_motion: boolean,
 ): MascotFrame {
@@ -125,7 +85,7 @@ export function resolve_mascot_frame(
   const routine_pose = is_routine_pose(pose);
   const action = routine_pose ? interaction.action.kind : pose;
 
-  if (reduced_motion) return { action, stance, tick: 0, blink: false, bouncing: false };
+  if (reduced_motion) return { action, stance, tick: 0, blink: "open", bouncing: false };
 
   let frame_tick = routine_pose ? interaction.action.phase_ticks : tick;
   if (pose === "happy") {
@@ -143,9 +103,7 @@ export function resolve_mascot_frame(
     action,
     stance,
     tick: frame_tick,
-    blink:
-      tick % MASCOT_TIMING.BLINK_PERIOD_TICKS >=
-      MASCOT_TIMING.BLINK_PERIOD_TICKS - MASCOT_TIMING.BLINK_DURATION_TICKS,
+    blink: resolve_blink(tick),
     bouncing: now - interaction.landed_at < bounce_ms && (routine_pose || pose === "pout"),
   };
 }
@@ -155,297 +113,537 @@ function shift(layer: SpriteLayer, dx: number, dy: number): SpriteLayer {
   return dx === 0 && dy === 0 ? layer : { ...layer, x: layer.x + dx, y: layer.y + dy };
 }
 
-type Expression = Readonly<{
+// 这些部件只在拼装本帧时使用，不写回交互、物理或会话状态。
+type Parts = {
+  head_x: number;
+  head_y: number;
+  body_y: number;
+  gaze: number;
   eyes: SpriteLayer;
   mouth: SpriteLayer | null;
-  hands: readonly SpriteLayer[];
-  nod: number;
-}>;
+  blush: SpriteLayer;
+  arms: SpritePair | null;
+  curl: SpriteLayer;
+  tail: SpriteLayer;
+  feet: SpritePair | null;
+  shadow: SpriteLayer | null;
+  props: SpriteLayer[];
+  signs: SpriteLayer[];
+};
 
-/** 静止态道具动作：站姿与坐姿共用，坐姿仅微调茶杯高度避开膝盖。 */
-function resolve_prop_expression(
-  action: Exclude<MascotAction, "yawn">,
-  tick: number,
-  stance: MascotStance,
-  eyes: SpriteLayer,
-): Expression {
-  switch (action) {
-    case "book": {
-      const page = tick % READ.period;
-      const reading = page < READ.look_up;
-      const gaze = page < READ.center ? -1 : page < READ.right ? 0 : 1;
-      const hands: SpriteLayer[] = [];
-      if (reading && page >= READ.lift) {
-        hands.push(page < READ.turn ? BOOK.lift : page < READ.settle ? BOOK.turn : BOOK.settle);
-      }
-      hands.push(BOOK.held);
-      return {
-        hands,
-        eyes: reading ? shift(EYES.down, gaze, 0) : eyes,
-        mouth: reading ? null : MOUTH.smile,
-        nod: reading && page < READ.lift ? 1 : 0,
-      };
-    }
-    case "write": {
-      const line = tick % NOTE.period;
-      const writing = line < NOTE.pause;
-      const pencil = writing
-        ? shift(WRITE.pencil, Math.floor(line / NOTE.stroke) % NOTE.strokes, 0)
-        : shift(WRITE.pencil, 3, 2);
-      return {
-        hands: [...ARMS.rest, WRITE.board, WRITE.holder, pencil, WRITE.hand],
-        eyes: writing ? EYES.down : eyes,
-        mouth: null,
-        nod: writing ? 1 : 0,
-      };
-    }
-    case "tea": {
-      const sip = tick % DRINK.period;
-      const drinking = sip >= DRINK.lift && sip < DRINK.smile;
-      const smiling = sip >= DRINK.smile && sip < DRINK.rest;
-      // 坐下捧杯时避开膝盖，举到嘴边时仍与站姿对齐。
-      const hold = stance.kind === "sit" ? -1 : 0;
-      const dy = drinking ? (sip >= DRINK.sip && sip < DRINK.lower ? -3 : hold - 1) : hold;
-      const hands = [
-        ...ARMS.rest,
-        shift(TEA.cup, 0, dy),
-        ...TEA.hands.map((hand) => shift(hand, 0, dy)),
-      ];
-      if (!drinking) {
-        hands.push(shift(sip % SWAY_PERIOD < SWAY_PERIOD / 2 ? TEA.steam : TEA.wisp, 0, dy));
-      }
-      return {
-        hands,
-        eyes: drinking ? EYES.closed : smiling ? EYES.happy : eyes,
-        mouth: drinking ? MOUTH.round : MOUTH.smile,
-        nod: 0,
-      };
-    }
-    case "inspect": {
-      const scan = tick % SCAN.period;
-      const offset =
-        scan < SCAN.inward || scan >= SCAN.rest
-          ? 2
-          : scan < SCAN.focus || scan >= SCAN.outward
-            ? 1
-            : 0;
-      return {
-        hands: [...ARMS.rest, shift(INSPECT.glass, offset, 0), shift(INSPECT.hand, offset, 0)],
-        eyes,
-        mouth: shift(MOUTH.round, -1, 0),
-        nod: 0,
-      };
+/** 左右肢体默认同步升降，迈步或单手动作可单独指定右侧位移。 */
+function shift_pair_y(pair: SpritePair, left: number, right = left): SpritePair {
+  return [shift(pair[0], 0, left), shift(pair[1], 0, right)];
+}
+
+const IDLE = {
+  bend: 14,
+  nod: 16,
+  curl: 17,
+  swing: 18,
+  raise: 22,
+  flick: 23,
+  straighten: 24,
+  return_tail: 25,
+  settle: 27,
+  rest: 29,
+} as const;
+
+/** 以待机发梢和呆毛为底，其他动作只覆盖需要改变的部件。 */
+function base_parts(tick: number): Parts {
+  const t = tick % MASCOT_ACTION_PERIODS.idle;
+  return {
+    head_x: 0,
+    head_y: 0,
+    body_y: 0,
+    gaze: 0,
+    eyes: EYES.open,
+    mouth: MOUTH.smile,
+    blush: BLUSH.normal,
+    arms: ARMS.rest,
+    feet: FEET,
+    shadow: SHADOW,
+    // 发梢比肩膀晚几拍回落，脚底不跟着呼吸起伏。
+    curl:
+      t >= IDLE.curl && t < IDLE.raise
+        ? CURL.up
+        : t >= IDLE.flick && t < IDLE.settle
+          ? CURL.swing
+          : CURL.down,
+    tail:
+      t < IDLE.swing || t >= IDLE.rest
+        ? TAIL_END.down
+        : t < IDLE.return_tail
+          ? TAIL_END.inward
+          : TAIL_END.outward,
+    props: [],
+    signs: [],
+  };
+}
+
+const SHY = {
+  gather: 2,
+  clasp: 4,
+  bow: 6,
+  lift_heart: 8,
+  touch: 9,
+  nod: 10,
+  swing: 12,
+  sparkle: 18,
+  release: 19,
+  rise: 22,
+  lower: 25,
+  fade: 26,
+  rest: 27,
+} as const;
+
+/** 摸头时脚底不动，收手低头，脸红后再抬头。笑眼不叠加日常眨眼。 */
+function apply_shy(parts: Parts, t: number): void {
+  parts.eyes = EYES.shy;
+  parts.mouth = MOUTH.grin;
+  parts.arms = ARMS.idle;
+  if (t >= SHY.gather && t < SHY.rest) {
+    parts.arms = t >= SHY.clasp && t < SHY.lower ? ARMS.snuggle : ARMS.inward;
+    parts.blush = BLUSH.shy;
+  }
+  if (t >= SHY.bow && t < SHY.rise) {
+    const touching = t >= SHY.touch && t < SHY.release;
+    parts.head_y = 1;
+    parts.curl = t < SHY.nod ? CURL.up : CURL.down;
+    parts.tail = t < SHY.swing ? TAIL_END.outward : TAIL_END.inward;
+    parts.blush = BLUSH.rosy;
+    parts.mouth = MOUTH.shy;
+    parts.arms = touching ? ARMS.touch : shift_pair_y(ARMS.hug, 1);
+  }
+
+  if (t < SHY.sparkle) {
+    parts.signs.push(shift(SIGNS.heart, 0, t < SHY.lift_heart ? 0 : t < SHY.nod ? -1 : -2));
+  } else if (t < SHY.fade) parts.signs.push(SIGNS.spark, SIGNS.glint);
+}
+
+const CELEBRATE = {
+  first: 2,
+  second: 9,
+  recover: 16,
+  rest: 24,
+  period: 44,
+  sparkle: 2,
+} as const;
+
+/** 庆祝在原有的两段腾空窗口内做完整的起落，最高点收腿，落地后屈膝。 */
+function apply_celebration(parts: Parts, tick: number): void {
+  const t = tick % CELEBRATE.period;
+  if (t >= CELEBRATE.rest) return;
+  const first_end = CELEBRATE.first + HOP_FRAMES.length;
+  const air = t - (t < first_end ? CELEBRATE.first : CELEBRATE.second);
+  const hop = HOP_FRAMES[air];
+  parts.eyes = EYES.bright;
+  parts.mouth = MOUTH.laugh;
+  parts.arms = ARMS.tight;
+  if (hop) {
+    parts.head_y = parts.body_y = hop.body;
+    parts.shadow = SMALL_SHADOW;
+    const tucked = hop.body < -1; // 离地后收腿、压低呆毛，给最高点留出空间。
+    parts.feet = shift_pair_y(FEET, tucked ? hop.body - 1 : hop.body);
+    parts.curl = tucked ? CURL.flat : CURL.up;
+    parts.tail = air < 2 ? TAIL_END.trailing : TAIL_END.lifted;
+    parts.arms = tucked ? ARMS.raised : ARMS.cheer;
+  } else if (t >= CELEBRATE.first - 1 && t < CELEBRATE.recover) {
+    parts.head_y = parts.body_y = 1;
+    parts.tail = TAIL_END.inward;
+    parts.curl = CURL.flat;
+  }
+  if (t < first_end) {
+    parts.signs.push(shift(SIGNS.heart, 0, t < CELEBRATE.first ? 0 : -2));
+  } else if (t < CELEBRATE.recover) {
+    const y = hop ? -1 : 0;
+    parts.signs.push(shift(SIGNS.spark, 0, y), shift(SIGNS.glint, 0, y));
+  } else {
+    parts.signs.push(Math.floor(t / CELEBRATE.sparkle) % 2 === 0 ? SIGNS.spark : SIGNS.glint);
+  }
+}
+
+const READ = { lower: 2, turn: 25, look_up: 35, rest: 38 } as const;
+const PAGE_GRIP = [3, 2, 1, 1, 0, 0, 0, 1, 2, 3] as const;
+
+/** 每张书页保持两拍，握页的手逐拍移动。 */
+function apply_book(parts: Parts, tick: number): void {
+  const t = tick % MASCOT_ACTION_PERIODS.book;
+  const page_tick = t - READ.turn;
+  const page = BOOK.pages[Math.floor(page_tick / 2)];
+  const y = t === 0 || t >= READ.rest ? 1 : 0;
+  parts.arms = ARMS.book;
+  if (t < READ.look_up) {
+    parts.eyes = EYES.down;
+    parts.mouth = null;
+    if (t >= READ.lower && t < READ.turn) parts.head_y = 1;
+  }
+  // 书页在封面后面经过，翻页的手在封面前面移动。
+  if (page) parts.props.push(page);
+  parts.props.push(shift(BOOK.cover, 0, y), shift(BOOK.hands[0], 0, y));
+  parts.props.push(
+    page
+      ? shift(
+          BOOK.grip,
+          PAGE_GRIP[page_tick]!,
+          page_tick === 0 || page_tick === PAGE_GRIP.length - 1 ? 1 : 0,
+        )
+      : shift(BOOK.hands[1], 0, y),
+  );
+}
+
+const NOTE = {
+  stroke: [2, 2, 1, 1, 1, 0, 0, 1, 0, 0, 0, 1, 2, 2],
+  end_line: 26,
+  pause: 27,
+  reset: 33,
+} as const;
+
+/** 纸面朝向灵瓜娘。手和笔一起移动，背板遮住笔尖，托板的手搭在外沿。 */
+function apply_writing(parts: Parts, tick: number): void {
+  const t = tick % MASCOT_ACTION_PERIODS.write;
+  const writing = t < NOTE.pause;
+  const dx = writing ? NOTE.stroke[t % NOTE.stroke.length]! : t < NOTE.reset ? 3 : 2;
+  const dy = t >= NOTE.stroke.length && t < NOTE.end_line ? 1 : 0;
+  parts.arms = null;
+  parts.gaze = -1;
+  if (writing) {
+    parts.head_y = -1;
+    parts.eyes = EYES.down;
+    parts.mouth = null;
+  }
+  parts.props.push(
+    WRITE.sleeve,
+    shift(WRITE.hand, dx, dy),
+    shift(WRITE.pencil, dx, dy),
+    WRITE.board,
+    WRITE.support,
+  );
+}
+
+const DRINK = { lift: 13, sip_height: 4, smile: 33, steam: 36, rest: 40, wisp: 3 } as const;
+
+/** 杯子和双手同步升降，杯口到嘴边时收起嘴和热气。 */
+function apply_tea(parts: Parts, tick: number, seated: boolean): void {
+  const t = tick % MASCOT_ACTION_PERIODS.tea;
+  const hold = seated ? 2 : 1; // 坐下时杯底避开晃动的膝盖。
+  const height = Math.max(hold, Math.min(DRINK.sip_height, t - DRINK.lift, DRINK.smile - t));
+  parts.arms = ARMS.tea;
+  if (height === DRINK.sip_height) {
+    parts.eyes = EYES.closed;
+    parts.mouth = null;
+  } else if (t >= DRINK.smile && t < DRINK.rest) {
+    parts.eyes = EYES.happy;
+    parts.mouth = MOUTH.grin;
+  } else if (height > hold) parts.eyes = EYES.down;
+  if (t < DRINK.lift || t > DRINK.steam) {
+    const steam = TEA.steam[Math.floor(t / DRINK.wisp) % TEA.steam.length]!;
+    parts.props.push(shift(steam, 1, 1 - height));
+  }
+  parts.props.push(shift(TEA.cup, 0, -height), ...shift_pair_y(TEA.hands, -height));
+}
+
+const YAWN = {
+  sleepy: 8,
+  lift: 14,
+  shut: 15,
+  cover: 16,
+  stretch: 20,
+  open: 23,
+  higher: 25,
+  lower: 31,
+  close: 34,
+  relax: 37,
+  release: 41,
+  wake: 43,
+  rest: 48,
+} as const;
+
+/** 哈欠前后身体下沉，坐姿放手时回到膝上。 */
+function apply_yawn(parts: Parts, t: number, seated: boolean): void {
+  if (t >= YAWN.sleepy && t < YAWN.rest) {
+    parts.eyes = t < YAWN.shut || t >= YAWN.wake ? EYES.drowsy : EYES.closed;
+  }
+  if (t >= YAWN.cover && t < YAWN.release) {
+    const stretch = t >= YAWN.stretch && t < YAWN.relax;
+    const lift = t >= YAWN.higher && t < YAWN.lower ? 0 : 1;
+    parts.arms = shift_pair_y(stretch ? ARMS.yawn : ARMS.half_raise, lift, 0);
+    parts.mouth = t >= YAWN.open && t < YAWN.close ? MOUTH.yawn : MOUTH.round;
+    parts.curl = CURL.up;
+    parts.tail = stretch ? TAIL_END.outward : TAIL_END.down;
+    if (stretch) parts.head_y = -1;
+  } else if ((t >= YAWN.sleepy && t < YAWN.lift) || (t >= YAWN.release && t < YAWN.rest)) {
+    parts.head_y = parts.body_y = 1;
+    parts.curl = CURL.flat;
+  } else if (seated) parts.arms = ARMS.lap;
+}
+
+const NAP = { period: 6, step: 2 } as const;
+const DIZZY_ORBIT = [
+  [0, -2],
+  [1, -3],
+  [3, -4],
+  [5, -4],
+  [7, -4],
+  [9, -3],
+  [10, -2],
+  [9, -1],
+  [7, 0],
+  [5, 0],
+  [3, 0],
+  [1, -1],
+] as const;
+
+/** 趴下时身体收在手臂后面。睡眠使用降频节拍，眩晕时两颗金星相隔半圈。 */
+function apply_prone(parts: Parts, tick: number, asleep: boolean): void {
+  const period = asleep ? NAP.period : DIZZY_ORBIT.length;
+  const t = tick % period;
+  const lowered = t >= period / 2;
+  parts.head_y = lowered ? 7 : 6;
+  parts.feet = null;
+  parts.eyes = asleep ? EYES.closed : EYES.dizzy;
+  parts.mouth = asleep ? null : MOUTH.round;
+  parts.arms = asleep ? ARMS.sleep : ARMS.dizzy;
+  parts.curl = asleep ? CURL.up : CURL.down;
+  parts.tail = asleep ? (lowered ? TAIL_END.down : TAIL_END.inward) : TAIL_END.outward;
+  if (asleep) {
+    const rise = Math.floor(t / NAP.step);
+    parts.signs.push(shift(SIGNS.sleep, 0, -rise));
+    if (rise) parts.signs.push(shift(SIGNS.deep_sleep, 0, 1 - rise));
+  } else {
+    for (const index of [t, (t + period / 2) % period]) {
+      const [x, y] = DIZZY_ORBIT[index]!;
+      parts.signs.push(shift(y < -2 ? SIGNS.glimmer : SIGNS.star, x, y));
     }
   }
 }
 
-/** 起步先转头，之后按固定独立节拍均匀推进四帧步态。 */
-function resolve_walk(stance: Extract<MascotStance, { kind: "walk" }>) {
-  if (stance.walked_ticks === 0) return null;
-  const steps = stance.direction < 0 ? STEPS.left : STEPS.right;
-  const index = Math.floor((stance.walked_ticks - 1) / WALK_FRAME_TICKS) % steps.length;
-  return steps[index]!;
-}
+const SCAN = { focus: 11, lower: 28, range: 3 } as const;
+const POUT = { period: 15, lift: 3, puff: 4, settle: 5, lower: 7, fade: 9 } as const;
+const WAIT = { period: 40, tilt: 4, rise: 6, fall: 25, straighten: 27 } as const;
+const TEAR = { period: 20, lower: 4, drop: 6, end: 17 } as const;
+const DANGLE = [-1, -1, 0, 1, 1, 1, 0, -1] as const;
 
-/** 手持道具和情绪先决定上身，行走时只替换空闲摆臂，最后按遮挡顺序拼装。 */
-export function resolve_mascot_layers(frame: MascotFrame): readonly SpriteLayer[] {
+/** 先画动作专属表情，再给普通眼形叠加眨眼。 */
+function apply_action(parts: Parts, frame: MascotFrame): void {
   const { action, stance, tick, blink } = frame;
-  const moving = stance.kind === "walk" || stance.kind === "jump";
-  const direction = moving ? stance.direction : 0;
-  const hair = tick % HAIR.period;
-  let dx = 0;
-  let dy = 0;
-  let nod = 0;
-  let tilt = false;
-  let eyes = blink
-    ? EYES.closed
-    : direction < 0
-      ? EYES.left
-      : direction > 0
-        ? EYES.right
-        : EYES.open;
-  let mouth: SpriteLayer | null = MOUTH.smile;
-  let hands: readonly SpriteLayer[] = ARMS.rest;
-  let uniform = UNIFORM;
-  let legs = FEET.stand;
-  let tail = hair >= HAIR.swing && hair < HAIR.settle ? TAIL_END.swing : TAIL_END.down;
-  let curl = tail === TAIL_END.swing ? CURL.swing : CURL.down;
-  let shadow: SpriteLayer | null = SHADOW;
-  const signs: SpriteLayer[] = [];
-  let cheering = false; // 摸头和任务成功共用腾空姿势，各自控制节拍和装饰。
-
+  const seated = stance.kind === "sit";
+  const closed = blink === "closed" || blink === "opening";
   switch (action) {
-    case "idle":
-      if (stance.kind === "stand" && hair >= HAIR.breathe && hair < HAIR.straighten) dy = 1;
-      break;
-    case "attention": {
-      tilt = tick % WAIT.period < WAIT.straighten;
-      if (tilt) eyes = blink ? EYES.curious_closed : EYES.curious;
-      hands = ARMS.clasp;
-      signs.push(shift(SIGNS.question, 0, tilt ? 0 : 1));
+    case "idle": {
+      if (stance.kind === "walk" || stance.kind === "jump") break;
+      const t = tick % MASCOT_ACTION_PERIODS.idle;
+      if (t >= IDLE.bend && t < IDLE.straighten) parts.body_y = 1;
+      if (t >= IDLE.nod && t < IDLE.raise) parts.head_y = 1;
+      parts.arms = seated ? ARMS.lap : ARMS.idle;
       break;
     }
     case "happy":
-      hands = ARMS.fists;
-      mouth = MOUTH.grin;
-      eyes = EYES.happy;
-      if (tick < CHEER.sparkle) signs.push(shift(SIGNS.heart, 0, tick < CHEER.land ? 0 : -2));
-      cheering = tick >= CHEER.jump && tick < CHEER.land;
-      if (tick >= CHEER.crouch && tick < CHEER.recover) dy = 1;
-      if (tick >= CHEER.sparkle && tick < CHEER.rest) signs.push(SIGNS.spark, SIGNS.glint);
+      apply_shy(parts, tick);
       break;
-    case "celebrate": {
-      const phase = tick % CELEBRATE.period;
-      const first = phase >= CELEBRATE.jump1 && phase < CELEBRATE.land1;
-      const second = phase >= CELEBRATE.jump2 && phase < CELEBRATE.land2;
-      cheering = first || second;
-      if (phase >= CELEBRATE.crouch && phase < CELEBRATE.recover) dy = 1;
-      hands = ARMS.fists;
-      mouth = MOUTH.laugh;
-      if (phase < CELEBRATE.rest) eyes = EYES.happy;
-      if (phase < CELEBRATE.land1) {
-        signs.push(shift(SIGNS.heart, 0, first ? -2 : 0));
-      } else if (phase < CELEBRATE.recover) {
-        const lift = second ? -1 : 0;
-        signs.push(shift(SIGNS.spark, 0, lift), shift(SIGNS.glint, 0, lift));
-      } else if (phase < CELEBRATE.rest) {
-        signs.push(
-          Math.floor(phase / CELEBRATE.sparkle_ticks) % 2 === 0 ? SIGNS.spark : SIGNS.glint,
-        );
+    case "celebrate":
+      apply_celebration(parts, tick);
+      break;
+    case "pout": {
+      const t = tick % POUT.period;
+      parts.eyes = EYES.angry;
+      parts.mouth = MOUTH.pout;
+      parts.arms = t >= POUT.lift && t < POUT.lower ? shift_pair_y(ARMS.folded, -1) : ARMS.folded;
+      parts.head_y = t < POUT.lift ? 1 : 0;
+      parts.curl = t < POUT.lift ? CURL.up : CURL.swing;
+      parts.tail = t < POUT.settle ? TAIL_END.outward : TAIL_END.down;
+      parts.signs.push(shift(t >= POUT.fade ? SIGNS.puff : SIGNS.anger, 0, t < POUT.puff ? 0 : -1));
+      break;
+    }
+    case "attention": {
+      const t = tick % WAIT.period;
+      const tilt = t >= WAIT.tilt && t < WAIT.straighten;
+      if (tilt) {
+        parts.head_x = -1;
+        parts.eyes = closed ? EYES.curious_closed : EYES.curious;
+        parts.blush = BLUSH.tilted;
       }
+      parts.mouth = MOUTH.round;
+      parts.arms = shift_pair_y(ARMS.chin, tilt ? 1 : 2, 0);
+      parts.signs.push(shift(SIGNS.question, 0, t < WAIT.rise || t >= WAIT.fall ? 1 : 0));
       break;
     }
-    case "pout":
-      hands = ARMS.cross;
-      eyes = EYES.mad;
-      mouth = MOUTH.pout;
-      curl = CURL.up;
-      tail = TAIL_END.up;
-      nod = tick % SHAKE_PERIOD < SHAKE_PERIOD / 2 ? 1 : 0;
-      signs.push(SIGNS.anger);
-      break;
-    case "dragging":
-      dy = -1;
-      shadow = null;
-      hands = ARMS.spread;
-      legs = FEET.jump.map((leg) => shift(leg, tick % SWAY_PERIOD < SWAY_PERIOD / 2 ? -1 : 1, 0));
-      mouth = MOUTH.round;
-      curl = CURL.up;
-      tail = TAIL_END.up;
-      break;
-    case "dizzy": {
-      const [star_dx, star_dy] =
-        DIZZY_STAR_ORBIT[Math.floor(tick / DIZZY_STAR_STEP_TICKS) % DIZZY_STAR_ORBIT.length]!;
-      nod = tick % DIZZY_BREATH_PERIOD < DIZZY_BREATH_PERIOD / 2 ? 6 : 7;
-      legs = [];
-      uniform = SLEEP_UNIFORM;
-      hands = ARMS.sleep;
-      tail = TAIL_END.swing;
-      curl = CURL.swing;
-      eyes = EYES.dizzy;
-      mouth = MOUTH.round;
-      signs.push(shift(SIGNS.stars, star_dx, star_dy));
+    case "error": {
+      const t = tick % TEAR.period;
+      parts.head_y = 1;
+      parts.eyes = EYES.sad;
+      parts.mouth = MOUTH.sob;
+      parts.arms = t < TEAR.lower ? shift_pair_y(ARMS.fists, -1) : ARMS.fists;
+      if (t < TEAR.end) parts.signs.push(shift(SIGNS.drop, 0, Math.floor(t / TEAR.drop)));
       break;
     }
-    case "error":
-      hands = ARMS.fists;
-      eyes = EYES.sad;
-      mouth = MOUTH.pout;
-      nod = 1;
-      signs.push(shift(SIGNS.drop, 0, tick % TEAR.period < TEAR.drop ? 0 : 1));
+    case "dragging": {
+      const t = tick % DANGLE.length;
+      const swing = DANGLE[t]!;
+      parts.head_y = parts.body_y = -1;
+      parts.eyes = EYES.squeeze;
+      parts.mouth = MOUTH.round;
+      parts.arms = ARMS.spread;
+      parts.feet = [
+        shift(FEET[0], swing, swing > 0 ? -2 : -1),
+        shift(FEET[1], swing, swing < 0 ? -2 : -1),
+      ];
+      parts.shadow = null;
+      parts.tail = t < DANGLE.length / 2 ? TAIL_END.lifted : TAIL_END.trailing;
+      parts.curl = t < DANGLE.length / 2 ? CURL.up : CURL.swing;
       break;
+    }
+    case "book":
+      apply_book(parts, tick);
+      break;
+    case "write":
+      apply_writing(parts, tick);
+      break;
+    case "tea":
+      apply_tea(parts, tick, seated);
+      break;
+    case "inspect": {
+      const t = tick % MASCOT_ACTION_PERIODS.inspect;
+      const y = Math.min(SCAN.range, Math.max(0, SCAN.focus - t, t - SCAN.lower));
+      const x = y > 1 ? 1 : 0;
+      parts.arms = ARMS.inspect;
+      const glass = y > 0 ? INSPECT.glass : closed ? INSPECT.closed : INSPECT.eye;
+      if (y === 0) parts.mouth = MOUTH.round;
+      parts.props.push(shift(glass, x, y), shift(INSPECT.grip, x, y));
+      break;
+    }
     case "yawn":
-      eyes = EYES.closed;
-      if (tick >= YAWN.start && tick < YAWN.end) {
-        mouth = MOUTH.round;
-        hands = ARMS.yawn;
-      } else nod = tick % YAWN.period < YAWN.period / 2 ? 1 : 0;
+      apply_yawn(parts, tick % MASCOT_ACTION_PERIODS.yawn, seated);
       break;
-    case "sleep": {
-      const nap = tick % NAP_PERIOD;
-      nod = nap < 3 ? 6 : 7;
-      legs = [];
-      uniform = SLEEP_UNIFORM;
-      hands = ARMS.sleep;
-      tail = TAIL_END.swing;
-      curl = CURL.swing;
-      eyes = EYES.closed;
-      mouth = null;
-      signs.push(shift(SIGNS.sleep, 0, -Math.floor(nap / 2)));
-      if (nap >= 2) signs.push(shift(SIGNS.deep_sleep, 0, nap >= 4 ? -1 : 0));
+    case "sleep":
+    case "dizzy":
+      apply_prone(parts, tick, action === "sleep");
       break;
-    }
-    default:
-      ({ eyes, mouth, hands, nod } = resolve_prop_expression(action, tick, stance, eyes));
-      if (blink) eyes = EYES.closed;
   }
-
-  if (cheering) {
-    hands = ARMS.cheer;
-    dy = -2;
-    nod = 1;
-    legs = FEET.cheer;
-    shadow = SMALL_SHADOW;
-    tail = TAIL_END.up;
-    curl = CURL.up;
+  if (parts.eyes === EYES.open || parts.eyes === EYES.down) {
+    if (blink === "closed") parts.eyes = EYES.blink;
+    else if (blink !== "open") parts.eyes = EYES.half;
   }
+}
 
+// 双脚的横移量与抬高量，四拍换脚。支撑脚不随肩膀上移，鞋尖保持朝前。
+const WALK = [
+  [0, 0, 0, 0],
+  [0, 1, 0, 0],
+  [1, 2, 0, 0],
+  [1, 1, 0, 0],
+  [1, 0, 0, 0],
+  [0, 0, -1, 1],
+  [0, 0, 0, 2],
+  [0, 0, 0, 1],
+] as const;
+const SWING = { period: 48, left: 13, right: 20 } as const;
+
+/** 双脚按落座时长交替摆动，切换手中道具时继续原来的节奏。 */
+function sitting_feet(tick: number, holding_pad: boolean): SpritePair {
+  const t = tick % SWING.period;
+  // 怀里有书或写字板时只抬一格，给鞋面留出空间。
+  const high = holding_pad ? 1 : 2;
+  const arc = [0, 1, high, high, 1];
+  function foot(side: 0 | 1, start: number): SpriteLayer {
+    const height = arc[t - start];
+    return height ? shift(SITTING_FEET.kick[side], 0, -height) : SITTING_FEET.rest[side];
+  }
+  return [foot(0, SWING.left), foot(1, SWING.right)];
+}
+
+/** 换向时对调双脚，摆臂比换脚提前一拍。 */
+function apply_walk(
+  parts: Parts,
+  stance: Extract<MascotStance, { kind: "walk" }>,
+  empty_hands: boolean,
+): void {
+  if (stance.walked_ticks === 0) return; // 起步先转向，下一拍才迈脚。
+  const { direction } = stance;
+  const step = (stance.walked_ticks - 1) % WALK.length;
+  const [x1, y1, x2, y2] = WALK[step]!;
+  const reversed = direction < 0;
+  parts.feet = [
+    shift(FEET[reversed ? 1 : 0], x1 * direction, -y1),
+    shift(FEET[reversed ? 0 : 1], x2 * direction, -y2),
+  ];
+  const stride = WALK.length / 2;
+  const high = step % stride >= stride / 2;
+  parts.head_y = parts.body_y = high ? -1 : 0;
+  if (reversed) parts.tail = high ? TAIL_END.outward : TAIL_END.down;
+  else parts.tail = high ? TAIL_END.inward : TAIL_END.trailing;
+  parts.curl = high ? CURL.up : CURL.swing;
+  const reach = (step + 1) % WALK.length;
+  if (empty_hands && reach % stride < stride / 2) {
+    const first_half = reach < stride;
+    parts.arms = first_half === reversed ? ARMS.reach_left : ARMS.reach_right;
+  }
+}
+
+/** 跨阶腾空优先于落地回弹，触地滑行时保持屈膝。 */
+function apply_stance(parts: Parts, frame: MascotFrame): void {
+  const { action, stance, bouncing } = frame;
   if (stance.kind === "sit") {
-    uniform = SEATED_UNIFORM;
-    shadow = SEAT_SHADOW;
-    // 静坐为主，按坐下相对拍数偶尔左右各晃一下。
-    const swing = stance.sat_ticks % SWING.period;
-    legs = SITTING_FEET.rest;
-    if (swing >= SWING.left && swing < SWING.rest) legs = SITTING_FEET.left;
-    if (swing >= SWING.right && swing < SWING.stop) legs = SITTING_FEET.right;
-    if (action === "idle") hands = ARMS.sit;
-  } else if (moving) {
-    const step = stance.kind === "walk" ? resolve_walk(stance) : null;
-    dx = direction;
-    if (direction > 0) {
-      tail = step?.rise ? TAIL_END.swing : TAIL_END.trailing;
-      curl = CURL.up;
-    } else if (direction < 0) {
-      tail = step?.rise ? TAIL_END.down : TAIL_END.extended;
-      curl = CURL.swing;
-    }
-    if (stance.kind === "jump") {
-      shadow = null;
-      legs = FEET.jump;
-      dy = -1;
-      nod = 0;
-      if (action === "idle") hands = ARMS.spread;
-    } else if (step) {
-      legs = step.legs;
-      dy = step.rise;
-      if (action === "idle") hands = step.arms;
-    }
+    parts.feet = sitting_feet(stance.sat_ticks, action === "book" || action === "write");
+    parts.shadow = SEAT_SHADOW;
+    return;
   }
-  // 落地用整数格屈膝，保持鞋底与像素网格稳定。走动恢复后立即交还步态。
-  if (frame.bouncing && (stance.kind === "stand" || stance.kind === "walk")) {
-    dy = 1;
-    legs = FEET.stand;
+
+  // 脸、领口和骨盆共用中线。转向只让眼线、眼睛和嘴一起偏移一格。
+  if (action === "idle" && stance.kind !== "stand") parts.gaze = stance.direction;
+  if (stance.kind === "walk") apply_walk(parts, stance, action === "idle");
+  if (stance.kind === "jump" && stance.hop) {
+    const { body, back, front } = stance.hop;
+    parts.head_y = parts.body_y = body;
+    parts.shadow = null;
+    parts.curl = body < -1 ? CURL.flat : CURL.up;
+    parts.tail = body === -1 ? TAIL_END.trailing : TAIL_END.lifted;
+    parts.feet =
+      stance.direction < 0 ? shift_pair_y(FEET, -front, -back) : shift_pair_y(FEET, -back, -front);
+    if (action === "idle") {
+      parts.arms = ARMS.spread;
+      parts.mouth = MOUTH.round;
+    }
+    return;
   }
+  if (bouncing || stance.kind === "jump") {
+    parts.head_y = parts.body_y = 1;
+    parts.feet = FEET;
+    parts.curl = CURL.up;
+  }
+}
+
+/** 先确定动作和站坐步态，再按遮挡顺序拼图。马尾根部、发结和五官共用头部原点。 */
+export function resolve_mascot_layers(frame: MascotFrame): readonly SpriteLayer[] {
+  const parts = base_parts(frame.tick);
+  apply_action(parts, frame);
+  apply_stance(parts, frame);
+  const { shadow, feet, body_y, head_x, head_y, gaze, tail, arms } = parts;
   const layers: SpriteLayer[] = [];
   if (shadow) layers.push(shadow);
-  layers.push(...legs, shift(uniform, dx, dy));
-  const head_y = dy + nod;
-  const locks = tail === TAIL_END.swing ? LOCKS.swing : LOCKS.down;
-  // 头偏向问号时，左右眼和两边腮红各错开一格，手臂和身体保持正面。
-  const head_x = tilt ? dx - 1 : dx;
-  // 马尾已贴近画布右缘，靠发梢弯曲表现惯性。头部跟随重心，五官保持一格的侧向偏移。
+  if (feet === null) {
+    layers.push(UNIFORM.prone);
+  } else {
+    layers.push(
+      ...feet,
+      shift(UNIFORM.collar, 0, body_y),
+      frame.stance.kind === "sit" ? UNIFORM.seated : shift(UNIFORM.skirt, 0, Math.min(0, body_y)),
+      shift(UNIFORM.bow, 0, body_y),
+    );
+  }
   layers.push(
-    shift(PONYTAIL, 0, head_y),
-    shift(tail, 0, head_y),
     shift(HEAD, head_x, head_y),
-    shift(locks, head_x, head_y),
+    shift(tail === TAIL_END.inward ? LOCKS.swing : LOCKS.down, head_x, head_y),
+    shift(parts.curl, head_x, head_y),
     shift(BOW, head_x, head_y),
-    shift(curl, head_x, head_y),
+    shift(tail, head_x, head_y),
+    shift(parts.blush, head_x, head_y),
+    shift(parts.eyes, head_x + gaze, head_y),
   );
-  const face_x = head_x + direction;
-  layers.push(shift(tilt ? TILTED_BLUSH : BLUSH, face_x, head_y), shift(eyes, face_x, head_y));
-  if (mouth) layers.push(shift(mouth, face_x, head_y));
-  for (const hand of hands) layers.push(shift(hand, dx, dy));
-  layers.push(...signs);
+  if (parts.mouth) layers.push(shift(parts.mouth, head_x + gaze, head_y));
+  if (arms) layers.push(shift(arms[0], 0, body_y), shift(arms[1], 0, body_y));
+  // 脚下平台变化也可能在持物中途触发跨阶。道具跟手臂一起升降，表情符号留在画布原位。
+  for (const prop of parts.props) layers.push(shift(prop, 0, body_y));
+  layers.push(...parts.signs);
   return layers;
 }
