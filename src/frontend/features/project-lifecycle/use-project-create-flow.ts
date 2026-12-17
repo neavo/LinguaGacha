@@ -1,9 +1,11 @@
+import type { ProjectLanguageSettings } from "@domain/project-settings";
 import { useDesktopState } from "@frontend/app/state/use-desktop-state";
 import type { ProjectStore } from "@frontend/app/state/project-store-registry";
 import { useI18n } from "@frontend/app/locale/locale-context";
 import { api_fetch } from "@frontend/app/desktop/desktop-api";
 import { extract_parent_dir } from "@frontend/app/desktop/path";
 import { push_error_toast } from "@frontend/app/feedback/desktop-toast";
+import { save_project_language_preference } from "@frontend/features/project-language/project-language-preference";
 import { format_local_timestamp } from "@shared/utils/format-local-timestamp";
 import { request_temporary_project } from "./request-temporary-project";
 import type { RunProjectLoad } from "./use-project-load";
@@ -73,13 +75,17 @@ export function useProjectCreateFlow(run_project_load: RunProjectLoad) {
     return join_path(fixed_directory, default_file_name);
   }
 
-  /** 创建或复用唯一未命名工程，并交给共享加载流程切换前台。 */
-  async function create_temporary_project(): Promise<ProjectStore | null> {
+  /** 新建和复用共用加载流程，只有前台切换成功才更新本机偏好。 */
+  async function create_temporary_project(
+    languages: ProjectLanguageSettings,
+  ): Promise<ProjectStore | null> {
     try {
-      return await run_project_load({
+      const project = await run_project_load({
         message: t("project.create.loading_toast"),
-        request: request_temporary_project,
+        request: () => request_temporary_project(languages),
       });
+      if (project !== null) save_project_language_preference(languages);
+      return project;
     } catch (error) {
       push_error_toast(t("app.feedback.create_failed"), error);
       return null;

@@ -276,19 +276,38 @@ it("冷启动临时工程：技能页返回保留草稿，首条消息先转正�
   );
 });
 
-it("侧栏创建复用临时工程且不弹窗，关闭最后工程静默重建临时工程", async () => {
+it("侧栏确认后才提交所选语言，冷启动和关闭最后一个工程时静默创建", async () => {
   start_without_project();
-  localStorage.setItem(
-    PROJECT_LANGUAGE_PREFERENCE_STORAGE_KEY,
-    JSON.stringify({ source_language: "EN", target_language: "ZH" }),
-  );
-  const pickProjectSavePath = vi.fn();
-  await render_app({ methods: { pickProjectSavePath } });
+  const initial = { languages: { source_language: "EN", target_language: "ZH" } };
+  const chosen = { languages: { ...initial.languages, target_language: "ZH-HANT" } };
+  localStorage.setItem(PROJECT_LANGUAGE_PREFERENCE_STORAGE_KEY, JSON.stringify(initial.languages));
+  const dialog = () => document.querySelector('[data-slot="dialog-content"]');
+  const dialog_button = (label: string) =>
+    [...dialog()!.querySelectorAll("button")].find((item) => item.textContent?.startsWith(label))!;
+  const requests = () =>
+    desktop.api_fetch.mock.calls
+      .filter(([route]) => route === "/api/session/project/create-temporary")
+      .map(([, body]) => body);
+
+  await render_app({});
   await vi.waitFor(() => expect(container.querySelector(".cm-editor")).not.toBeNull());
+  expect(dialog()).toBeNull();
+  await act(async () => button("创建工程").click());
+  await act(async () => dialog_button("取消").click());
+  expect(dialog()).toBeNull();
 
   await act(async () => button("创建工程").click());
-  expect(pickProjectSavePath).not.toHaveBeenCalled();
-  expect(document.querySelector('[data-slot="dialog-content"]')).toBeNull();
+  await act(async () =>
+    dialog()!.querySelector<HTMLButtonElement>('[aria-label="译文语言"]')!.click(),
+  );
+  const option = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find(
+    (item) => item.textContent === "中文（繁体）",
+  );
+  await act(async () => option!.click());
+  expect(requests()).toEqual([initial]);
+  await act(async () => dialog_button("确认").click());
+  expect(dialog()).toBeNull();
+  expect(requests()).toEqual([initial, chosen]);
 
   await act(async () => button("更多").click());
   const close = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(
@@ -301,11 +320,6 @@ it("侧栏创建复用临时工程且不弹窗，关闭最后工程静默重建�
   expect(desktop.api_fetch).toHaveBeenCalledWith("/api/session/project/close", {
     projectId: temporary_project.projectId,
   });
-  await vi.waitFor(() =>
-    expect(
-      desktop.api_fetch.mock.calls.filter(
-        ([route]) => route === "/api/session/project/create-temporary",
-      ),
-    ).toHaveLength(3),
-  );
+  await vi.waitFor(() => expect(requests()).toEqual([initial, chosen, chosen]));
+  expect(dialog()).toBeNull();
 });

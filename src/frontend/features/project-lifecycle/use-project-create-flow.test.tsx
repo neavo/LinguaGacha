@@ -3,6 +3,10 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { LocaleProvider } from "@frontend/app/locale/locale-provider";
 import { ProjectStore } from "@frontend/app/state/project-store-registry";
+import {
+  PROJECT_LANGUAGE_PREFERENCE_STORAGE_KEY,
+  read_project_language_preference,
+} from "@frontend/features/project-language/project-language-preference";
 import { create_desktop_bridge_api_mock } from "../../../test/desktop-bridge-mock";
 import { useProjectCreateFlow } from "./use-project-create-flow";
 
@@ -66,13 +70,22 @@ beforeEach(async () => {
 
 afterEach(async () => {
   await act(async () => root.unmount());
+  localStorage.removeItem(PROJECT_LANGUAGE_PREFERENCE_STORAGE_KEY);
   vi.unstubAllGlobals();
 });
 
-it("直接创建临时工程，不预先弹出保存路径选择", async () => {
-  await expect(flow.create_temporary_project()).resolves.toBe(store);
-  expect(mocks.api.mock.calls[0]?.[0]).toBe("/api/session/project/create-temporary");
+it("按确认语言创建临时工程并记住偏好，失败时保留原偏好", async () => {
+  const chosen = { source_language: "EN", target_language: "JA" } as const;
+  await expect(flow.create_temporary_project(chosen)).resolves.toBe(store);
   expect(window.desktopApp.pickProjectSavePath).not.toHaveBeenCalled();
+  expect(read_project_language_preference()).toEqual(chosen);
+
+  mocks.api.mockRejectedValueOnce(new Error("busy"));
+  await expect(
+    flow.create_temporary_project({ source_language: "KO", target_language: "ZH" }),
+  ).resolves.toBeNull();
+  expect(mocks.error).toHaveBeenCalledOnce();
+  expect(read_project_language_preference()).toEqual(chosen);
 });
 
 it("按 SOURCE、无锚点另存为与 FIXED 首次设目录解析保存路径", async () => {

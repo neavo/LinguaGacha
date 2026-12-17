@@ -219,7 +219,7 @@ describe("GuiBackendBootstrap 集成", () => {
       const get_json = create_get(apiBaseUrl);
       expect(fs.readdirSync(projects_dir).sort()).toEqual(["nested", ...keep].sort());
 
-      // 唯一复用与转正保留附件
+      // 复用时只允许改语言，转正后仍能访问原会话的附件。
       const temp = (
         await post("/api/session/project/create-temporary", {
           languages: { target_language: "EN" },
@@ -227,7 +227,18 @@ describe("GuiBackendBootstrap 集成", () => {
       ).data.project;
       expect(is_temporary_project_file_name(path.basename(temp.path))).toBe(true);
       expect(await post("/api/session/project/create-temporary", {})).toMatchObject({
-        data: { project: { projectId: temp.projectId } },
+        data: { project: { projectId: temp.projectId, settings: { target_language: "EN" } } },
+      });
+      expect(
+        await post("/api/session/project/create-temporary", {
+          languages: { mtool_optimizer_enable: false },
+        }),
+      ).toMatchObject({
+        error: { code: "request.validation_failed", details: { field: "mtool_optimizer_enable" } },
+      });
+      const languages = { source_language: "EN", target_language: "JA" };
+      expect(await post("/api/session/project/create-temporary", { languages })).toMatchObject({
+        data: { project: { projectId: temp.projectId, settings: languages } },
       });
       const { chatId } = (await get_json(`/api/agent/snapshot?projectId=${temp.projectId}`)).data;
       const att = await upload_attachment(apiBaseUrl, temp.projectId, "proof.txt", "att");
