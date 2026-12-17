@@ -45,6 +45,8 @@ DECODER_LAYERS = 4  # 解码器 Transformer 层数。
 KV_HEADS = 4  # 解码器自注意力 KV 头数（GQA 8/4）。
 HEAD_DIM = 128  # 解码器单头维度。
 MAX_DECODE_STEPS = 442  # 单窗解码步数上限（448 减去 6 位提示词）。
+REPEAT_MAX_PERIOD = 8  # 按 token 检测短语和带标点的重复片段。
+REPEAT_LIMIT = 24  # 给真实台词中连续十几到二十遍的重复留出余量。
 # 固定 5 位提示前缀：`<|startofaudio|> <|startofcontext|> <|startoftranscript|> <|pnc|> <|verbatim|>`。
 PROMPT_PREFIX = (13764, 7, 4, 5, 221)
 BYTE_TOKEN = re.compile(
@@ -450,10 +452,22 @@ def _encode_batch(encoder, chunks: list[np.ndarray]):
     return enc, enc["encoder_mask"].sum(axis=1).tolist()
 
 
+def _trim_repeat_loop(tokens: list[int]) -> bool:
+    """从最短周期查找末尾循环。命中时保留首遍供上下文校对，并通知解码器停止。"""
+    for period in range(1, REPEAT_MAX_PERIOD + 1):
+        start = len(tokens) - period * REPEAT_LIMIT
+        if start < 0:
+            break
+        if tokens[start:] == tokens[-period:] * REPEAT_LIMIT:
+            del tokens[start + period :]
+            return True
+    return False
+
+
 def _decode_batch(
     decoder, enc: dict[str, np.ndarray], batch: int, prompt: list[int]
 ) -> list[list[int]]:
-    """带动态缩批的贪心自回归解码：任一序列吐出终止符后立即剔除，避免短句陪跑长句。"""
+    """逐步贪心解码，每轮移除已生成终止符或陷入重复循环的序列。"""
     enc_mask = enc["encoder_mask"]
     enc_frames = int(enc_mask.shape[1])
     cross_bias = np.where(enc_mask, np.float32(0.0), np.float32(-1e4)).reshape(
@@ -472,28 +486,32 @@ def _decode_batch(
             )
 
     generated: list[list[int]] = [[] for _ in range(batch)]
-    active_slots = list(range(batch))
+    active = generated.copy()  # 只缩减外层列表，各序列仍写入原批次对应的结果。
     dec_out_names = [out.name for out in decoder.get_outputs()]
 
     for _ in range(MAX_DECODE_STEPS):
         out = dict(zip(dec_out_names, decoder.run(None, feeds), strict=True))
         best = out["logits"].argmax(axis=1)
-        keep = np.flatnonzero(best != EOS_ID)
-        if not len(keep):
+        keep: list[int] = []
+        for i, (seq, token) in enumerate(zip(active, best.tolist(), strict=True)):
+            if token == EOS_ID:
+                continue
+            seq.append(token)
+            if not _trim_repeat_loop(seq):
+                keep.append(i)
+        if not keep:
             break
         for layer in range(DECODER_LAYERS):
             feeds[f"pk{layer}"] = out[f"nk{layer}"]
             feeds[f"pv{layer}"] = out[f"nv{layer}"]
 
-        # 缩批时同步筛选所有缓存和原始槽位，避免某句提前结束后其余句串位。
-        if len(keep) < len(active_slots):
-            active_slots = [active_slots[i] for i in keep]
+        # 序列、注意力缓存和下一步输入必须按同一组行号缩批。
+        if len(keep) < len(active):
+            active = [active[i] for i in keep]
             feeds = {
                 key: value[keep] for key, value in feeds.items() if key != "input_ids"
             }
             best = best[keep]
-        for slot, token in zip(active_slots, best.tolist(), strict=True):
-            generated[slot].append(token)
         feeds["input_ids"] = best.astype(np.int64, copy=False)[:, None]
 
     return generated
