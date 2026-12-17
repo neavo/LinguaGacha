@@ -288,7 +288,7 @@ it("侧栏创建复用临时工程且不弹窗，关闭最后工程静默重建�
 
   await act(async () => button("创建工程").click());
   expect(pickProjectSavePath).not.toHaveBeenCalled();
-  expect(document.querySelector('[role="dialog"]')).toBeNull();
+  expect(document.querySelector('[data-slot="dialog-content"]')).toBeNull();
 
   await act(async () => button("更多").click());
   const close = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(

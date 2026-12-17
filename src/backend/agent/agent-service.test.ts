@@ -22,7 +22,12 @@ import { NodeSqliteDatabase } from "@earendil-works/pi-durable/storage/sqlite/no
 import { read_json_string, type JsonRecord } from "../../domain/json";
 import { normalize_model_config } from "../../domain/model";
 import type { AgentApprovalMode } from "../../domain/setting";
-import type { AgentChatChange, AgentChatEvent, AgentChatModelBinding } from "../../shared/agent";
+import {
+  create_agent_skill_display_descriptions,
+  type AgentChatChange,
+  type AgentChatEvent,
+  type AgentChatModelBinding,
+} from "../../shared/agent";
 import { AppError } from "../../shared/error";
 import type { LogAppendPayload } from "../../shared/log";
 import { uploaded_file } from "../../test/agent-upload-fixture";
@@ -38,6 +43,7 @@ import { LogWriter } from "../log/log-manager";
 import { find_runtime_model_by_id, resolve_model_for_usage } from "../model/model-config-resolver";
 import { GlobalOperationGate, ProjectOperationGate } from "../runtime-operation-gate";
 import { AgentSkillsService } from "./agent-skills-service";
+import type { AgentSkillPackage } from "./agent-skills";
 import { AgentToolError } from "./tool-definition";
 import type { AgentWorkspacePort } from "./workspace/service";
 
@@ -53,33 +59,36 @@ const next_model_catalog = create_pi_model_catalog_fixture([
   },
 ]);
 
-const skill_test_fixture = vi.hoisted(() => {
+const skill_test_fixture = (() => {
   const app_root = "/virtual/linguagacha-agent-service-test";
-  const skill_root = `${app_root}/builtin-skills`;
-  const mk = (name: string, zh: string, en: string, extra = {}) => ({
+  const skill_root = `${app_root}/user-skills`;
+  const mk = (
+    name: string,
+    zh: string,
+    en: string,
+    extra: Partial<AgentSkillPackage> = {},
+  ): AgentSkillPackage => ({
     name,
+    source: "user",
+    userManageable: true,
     description: zh,
     visible: true,
     disableModelInvocation: false,
-    content: `${name}:fixture`,
     filePath: `${skill_root}/${name}/SKILL.md`,
-    displayDescriptions: { "zh-CN": zh, "en-US": en, "de-DE": en },
+    displayDescriptions: create_agent_skill_display_descriptions(en, { "zh-CN": zh }),
     ...extra,
   });
   const skills = [
     mk("glossary-audit", "审校术语", "Review glossary"),
-    mk("corpus-search", "检索语料", "Search corpus", {
-      order: Number.MAX_SAFE_INTEGER,
-      disableModelInvocation: true,
-    }),
-    mk("internal-guidance", "内部指导", "Internal guidance", { visible: false, order: 0 }),
+    mk("corpus-search", "检索语料", "Search corpus", { disableModelInvocation: true }),
+    mk("internal-guidance", "内部指导", "Internal guidance", { visible: false }),
   ];
   const snapshots = skills
     .slice(0, 2)
     .toSorted((left, right) => left.name.localeCompare(right.name))
     .map(({ name, displayDescriptions }) => ({ name, displayDescriptions }));
   return { app_root, skill_root, skills, snapshots, loader: vi.fn(() => skills) };
-});
+})();
 
 const agent_resource_fixture = vi.hoisted(() => ({
   system_prompt: "system-prompt-fixture",
@@ -146,12 +155,8 @@ const { initial_state, fake_state } = vi.hoisted(() => {
 
 vi.mock("./agent-skills", async (orig) => ({
   ...(await orig<typeof import("./agent-skills")>()),
-  scan_agent_skill_source: async (source: "builtin" | "user") =>
-    source === "user"
-      ? skill_test_fixture
-          .loader()
-          .map((definition) => ({ source, definition, userManageable: true }))
-      : [],
+  scan_agent_skill_source: async (source: "builtin" | "user"): Promise<AgentSkillPackage[]> =>
+    source === "user" ? skill_test_fixture.loader() : [],
 }));
 vi.mock("./agent-system-prompt", async (orig) => ({
   ...(await orig<typeof import("./agent-system-prompt")>()),
@@ -1026,7 +1031,7 @@ describe("AgentService", () => {
     await wait_for_idle(service);
     expect(close_session).toHaveBeenCalledWith(before.chatId);
 
-    // 瞬时容量不足自动重试成功且无诊断，重试等待期间 stop 取消后续请求。
+    // 容量不足的失败尝试保留警告，退避期间停止不再发起请求或追加错误。
     await service.dispose();
     vi.useFakeTimers();
     const retry_ctx = await create_service();
@@ -1036,7 +1041,8 @@ describe("AgentService", () => {
     await vi.runAllTimersAsync();
     await wait_for_idle(retry_ctx.service);
     expect(fake_state.model_call_count - calls_before).toBe(2);
-    expect(retry_ctx.diagnostics()).toEqual([]);
+    const warning = { level: "warning", content: { event: "model_request", retryable: true } };
+    expect(retry_ctx.diagnostics()).toMatchObject([warning]);
 
     fake_state.mode = "retry";
     await retry_ctx.service.send_message({ text: "取消重试" });
@@ -1046,7 +1052,7 @@ describe("AgentService", () => {
     await vi.runAllTimersAsync();
     await wait_for_idle(retry_ctx.service);
     expect(fake_state.model_call_count).toBe(mid);
-    expect(retry_ctx.diagnostics()).toEqual([]);
+    expect(retry_ctx.diagnostics()).toMatchObject([warning, warning]);
   });
 
   it("手动压缩覆盖拒绝边界、停止、失败重试与成功更新可用性", async () => {
@@ -1607,8 +1613,8 @@ describe("AgentService", () => {
     const runtime_gate = new ProjectOperationGate();
     const skills = new AgentSkillsService(
       {
-        get_agent_builtin_skill_dir: () => skill_test_fixture.skill_root,
-        get_agent_user_skill_dir: () => `${skill_test_fixture.app_root}/user-skills`,
+        get_agent_builtin_skill_dir: () => `${skill_test_fixture.app_root}/builtin-skills`,
+        get_agent_user_skill_dir: () => skill_test_fixture.skill_root,
       },
       { ...settings, save_setting: vi.fn(), publish_settings_changed: vi.fn() },
       { warning: vi.fn() },

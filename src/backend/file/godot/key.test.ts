@@ -9,46 +9,48 @@ import { GODOT_CRYPT_HEADER_BYTES } from "./crypt";
 import { create_pack_key_finder } from "./key";
 import { read_pack, read_pack_header } from "./pack";
 
-it.each(["simd", "pointer", "cross-chunk"] as const)(
-  "自动密钥候选与扫描：%s",
-  async (kind) => {
-    using temp = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-godot-key-scan-"));
-    const native = new NativeFs();
-    const key = Buffer.alloc(32, 91);
-    const key_offset = kind === "cross-chunk" ? 1536 + BINARY_IO_CHUNK_BYTES - 16 : 1600;
-    const exe = godot_executable_fixture(key, key_offset, kind === "cross-chunk");
-    if (kind === "pointer") {
-      exe.writeBigUInt64LE(BigInt(0x140000000 + key_offset + 3584), 1536);
-      exe.writeInt32LE(1536 - 535, 531);
-    }
-    const exe_path = path.join(temp.path, "game.exe");
-    const pck_path = path.join(temp.path, "game.pck");
-    fs.writeFileSync(exe_path, exe);
-    fs.writeFileSync(
-      pck_path,
-      godot_pack_fixture(new Map([["name", Buffer.from("payload")]]), {
-        encryption_key: key,
-        encrypt_directory: true,
-        resource_prefix: false,
-      }),
-    );
-    await using input = await native.open_file(exe_path, "r");
-    await using payload = await native.open_file(pck_path, "r");
-    const header = await read_pack_header(payload);
-    expect(
-      await create_pack_key_finder(
-        input,
-        exe.length,
-      )({
-        payload,
-        offset: header.directory + 4,
-        end: header.end,
-        kind: "directory",
-      }),
-    ).toEqual(key);
-  },
-  15000,
-);
+// 扫描成本随候选位置数增长，缩小测试块仍让目标横跨两块。
+vi.mock(import("../shared/binary"), async (original) => ({
+  ...(await original()),
+  BINARY_IO_CHUNK_BYTES: 64 * 1024,
+}));
+
+it.each(["simd", "pointer", "cross-chunk"] as const)("自动密钥候选与扫描：%s", async (kind) => {
+  using temp = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-godot-key-scan-"));
+  const native = new NativeFs();
+  const key = Buffer.alloc(32, 91);
+  const key_offset = kind === "cross-chunk" ? 1536 + BINARY_IO_CHUNK_BYTES - 16 : 1600;
+  const exe = godot_executable_fixture(key, key_offset, kind === "cross-chunk");
+  if (kind === "pointer") {
+    exe.writeBigUInt64LE(BigInt(0x140000000 + key_offset + 3584), 1536);
+    exe.writeInt32LE(1536 - 535, 531);
+  }
+  const exe_path = path.join(temp.path, "game.exe");
+  const pck_path = path.join(temp.path, "game.pck");
+  fs.writeFileSync(exe_path, exe);
+  fs.writeFileSync(
+    pck_path,
+    godot_pack_fixture(new Map([["name", Buffer.from("payload")]]), {
+      encryption_key: key,
+      encrypt_directory: true,
+      resource_prefix: false,
+    }),
+  );
+  await using input = await native.open_file(exe_path, "r");
+  await using payload = await native.open_file(pck_path, "r");
+  const header = await read_pack_header(payload);
+  expect(
+    await create_pack_key_finder(
+      input,
+      exe.length,
+    )({
+      payload,
+      offset: header.directory + 4,
+      end: header.end,
+      kind: "directory",
+    }),
+  ).toEqual(key);
+});
 
 it("任务内密钥复用、重新发现与错误传播（MD5 错配/取消/IO/截断）", async () => {
   using temp = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-godot-key-reuse-"));

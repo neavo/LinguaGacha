@@ -37,7 +37,8 @@ import {
   type UsageState,
 } from "@earendil-works/pi-durable";
 import { lazyStream } from "@earendil-works/pi-ai/api/lazy";
-import { isRecoverableLength } from "@earendil-works/pi-ai/utils/overflow";
+import { isContextOverflow, isRecoverableLength } from "@earendil-works/pi-ai/utils/overflow";
+import { isRetryableAssistantError, retryDelayMs } from "@earendil-works/pi-ai/utils/retry";
 import {
   uuidv7,
   type MutableModels,
@@ -70,7 +71,11 @@ import {
 import { read_agent_compaction_result, type AgentCompactionResult } from "./agent-compaction";
 import { AgentChatView, assistant_entry_id } from "./agent-chat-view";
 import { AGENT_KEEP_RECENT_TOKENS, read_agent_chat_context } from "./agent-chat-context";
-import { AgentRuntimeLog, type AgentStopReason } from "./agent-runtime-log";
+import {
+  AgentRuntimeLog,
+  type AgentModelRequestInfo,
+  type AgentStopReason,
+} from "./agent-runtime-log";
 import { read_agent_tool_calls } from "./agent-message";
 import {
   agent_tool_result,
@@ -78,8 +83,43 @@ import {
   is_agent_cancellation,
 } from "./tool-definition";
 
-const RETRY_SETTINGS = { enabled: true, maxRetries: 3, baseDelayMs: 2_000 }; // 模型瞬时故障自动退避重试策略
+// 瞬时故障最多退避一分钟，重试由 `Harness` 统一调度。
+const RETRY_SETTINGS = {
+  enabled: true,
+  maxRetries: 5,
+  baseDelayMs: 2_000,
+  maxAgentDelayMs: 30_000,
+};
 const RESTORE_SCAN_PAGE_SIZE = 500; // 恢复历史时每页扫描的 SDK 记录数
+
+/** 每次调用只保留最后一次 `fetch` 的诊断，避免鉴权刷新后沿用前一次失败。 */
+function observe_agent_fetch(model: Model<Api>, send: typeof fetch) {
+  const identity = { provider: model.provider, protocol: model.api, model_id: model.id };
+  let info: AgentModelRequestInfo = identity;
+  let cause: unknown;
+  const fetch_request: typeof fetch = async (input, init) => {
+    const sample: AgentModelRequestInfo = { ...identity };
+    info = sample;
+    cause = undefined;
+    // 只测量内存中的请求体，读取流会影响供应商实际发送的内容。
+    const body = init?.body;
+    if (typeof body === "string") sample.request_bytes = Buffer.byteLength(body);
+    else if (body instanceof ArrayBuffer || ArrayBuffer.isView(body))
+      sample.request_bytes = body.byteLength;
+    const started = performance.now();
+    try {
+      const response = await send(input, init);
+      sample.http_status = response.status;
+      return response;
+    } catch (error) {
+      cause = error; // SDK 终帧只保留错误文本。
+      throw error;
+    } finally {
+      sample.ttfb_ms = Math.round(performance.now() - started);
+    }
+  };
+  return { fetch: fetch_request, info: () => info, cause: () => cause };
+}
 
 /** 合并 SDK 任务取消与产品执行停止信号，保证点击停止瞬间即可中止鉴权与网络请求。 */
 function combine_abort_signal(
@@ -244,70 +284,87 @@ export class AgentChat {
     this.log = options.log;
   }
 
-  /** 构造交给 `Harness` 的原型代理：正文流驱动日志和测速，摘要出口跳过正文统计，且不改写原始实例。 */
+  /** 仅在 `Harness` 的代理上观测请求，保留原模型实例供供应商注册。 */
   private create_harness_models(): MutableModels {
     const stream = this.models.streamSimple.bind(this.models);
-    // 统一合并停止信号并等待候选分支受理，正文流与摘要请求共用同一出口。
+    // 正文和摘要共用请求出口，只有正文驱动消息日志和测速。
     const open_stream = (
+      operation: "generation" | "compaction",
       model: Model<Api>,
       context: Parameters<typeof stream>[1],
-      request: Parameters<typeof stream>[2],
-      observe?: (event: AssistantMessageEvent, execution: AgentExecution | null) => void,
+      request?: Parameters<typeof stream>[2],
     ) => {
       const execution = this.execution;
       const signal = combine_abort_signal(request?.signal, execution?.controller.signal);
+      const trace = observe_agent_fetch(model, request?.fetch ?? globalThis.fetch);
+      let started: number | undefined;
       return lazyStream(
         model,
         async () => {
           await this.wait_for_acceptance(execution);
-          const source = stream(
-            model,
-            context,
-            signal === undefined ? request : { ...request, signal },
-          );
-          if (observe === undefined) return source;
-          return (async function* () {
-            for await (const event of source) {
-              observe(event, execution);
-              yield event;
-            }
-          })();
+          started = performance.now();
+          return stream(model, context, {
+            ...request,
+            ...(signal === undefined ? {} : { signal }),
+            fetch: trace.fetch,
+          });
         },
-        undefined,
+        {
+          onEvent: (event) => {
+            if (operation === "compaction") return;
+            if (event.type === "start")
+              this.log.handle_event({ type: "message_start", message: event.partial });
+            else if (event.type === "done" || event.type === "error")
+              this.log.handle_event({
+                type: "message_end",
+                message: event.type === "done" ? event.message : event.error,
+                ...(event.type === "done" ? { request: trace.info() } : {}),
+                ...(execution?.stop_reason == null ? {} : { stop_reason: execution.stop_reason }),
+              });
+            else this.log.handle_event({ type: "message_update", message: event.partial });
+            if (execution === this.execution && !execution?.controller.signal.aborted)
+              this.options.onModelEvent(event);
+          },
+          // 响应头前断连可能没有正文，按请求结果独立记录每次失败。
+          onResult: (message) => {
+            if (started === undefined || message?.stopReason !== "error" || signal?.aborted) return;
+            const live = this.view.live;
+            // 后台压缩已关闭，当前会话只有一个阻塞摘要。
+            const attempt =
+              operation === "generation"
+                ? live.generation?.attempt
+                : live.compactions?.[0]?.attempt;
+            // 正文溢出走压缩恢复，摘要只按供应商错误分类。
+            const retryable =
+              isRetryableAssistantError(message) &&
+              (operation === "compaction" || !isContextOverflow(message));
+            const retry =
+              retryable &&
+              RETRY_SETTINGS.enabled &&
+              attempt !== undefined &&
+              attempt <= RETRY_SETTINGS.maxRetries;
+            this.log.record_model_request_failure(
+              {
+                ...trace.info(),
+                operation,
+                ...(attempt === undefined ? {} : { attempt }),
+                retryable,
+                ...(retry ? { retry_delay_ms: retryDelayMs(RETRY_SETTINGS, attempt) } : {}),
+                duration_ms: message.durationMs ?? Math.round(performance.now() - started),
+                started_at: new Date(performance.timeOrigin + started).toISOString(),
+                ended_at: new Date().toISOString(),
+              },
+              new Error(message.errorMessage ?? "Model request failed", { cause: trace.cause() }),
+            );
+          },
+        },
         signal,
       );
     };
     return Object.assign(Object.create(this.models) as MutableModels, {
-      // 摘要经 `completeSimple` 走原始流出口，避免被计为正文与测速。
-      completeSimple: (
-        model: Model<Api>,
-        context: Parameters<typeof stream>[1],
-        request?: Parameters<typeof stream>[2],
-      ) => open_stream(model, context, request).result(),
-      streamSimple: (
-        model: Model<Api>,
-        context: Parameters<typeof stream>[1],
-        request?: Parameters<typeof stream>[2],
-      ) =>
-        open_stream(model, context, request, (event, execution) => {
-          const message =
-            event.type === "done"
-              ? event.message
-              : event.type === "error"
-                ? event.error
-                : event.partial;
-          if (event.type === "start") this.log.handle_event({ type: "message_start", message });
-          else if (event.type === "done" || event.type === "error")
-            this.log.handle_event({
-              type: "message_end",
-              message,
-              ...(execution?.stop_reason == null ? {} : { stop_reason: execution.stop_reason }),
-            });
-          else this.log.handle_event({ type: "message_update", message });
-          if (execution === this.execution && !execution?.controller.signal.aborted) {
-            this.options.onModelEvent(event);
-          }
-        }),
+      completeSimple: (...args: Parameters<typeof stream>) =>
+        open_stream("compaction", ...args).result(),
+      streamSimple: (...args: Parameters<typeof stream>) => open_stream("generation", ...args),
     });
   }
 
