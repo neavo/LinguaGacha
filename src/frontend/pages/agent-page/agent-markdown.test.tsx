@@ -1,3 +1,4 @@
+import { Blob } from "node:buffer"; // 与 Vitest 的 `URL.createObjectURL` 共用 Node 实现，避免读取 jsdom 私有字段。
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
