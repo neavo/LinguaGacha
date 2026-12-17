@@ -110,6 +110,6 @@ description: 翻译、审校、分析、修改 WOLF RPG 游戏前必须加载
 
 # 字体
 
-- 字体文件放在游戏根目录。
+- 需替换字体时，默认使用 `ws.fontsDirectory` 下的 `LGBaseFont-Regular.ttf` 并放在游戏根目录（仅在用户明确指定时例外）。
 - `Data/BasicData/Game.dat` 的主字体和三个子字体槽位都写入字体的内部族名。
-- 族名有多个别名时，选择能按游戏编码保存的别名。
+- 族名有多个别名时，选择能按游戏编码保存的别名（`LGBaseFont` 纯 ASCII 族名天然兼容旧版 CP932 与新版 UTF-8）。

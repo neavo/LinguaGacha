@@ -1,15 +1,16 @@
 /**
  * Bruns 引擎（`libscr.dll` / 独立 EXE，2007 VC80 ～ 2012 VC90）底层原语库。
- * 零第三方依赖（仅使用 Node 内置 `node:zlib` 与 `TextDecoder`），无文件 I/O，可整文件拷入 `.generic` 离线自包含运行。
+ * 随 `.generic` 与同目录 `./encoding.mjs` 一起打包离线自包含运行，无第三方依赖与文件 I/O。
  *
  * 覆盖能力：
  * 1. `EENZ` / `EENC` / 明文容器识别、解包、保真重封与独立校验；
- * 2. A3 脚本（`.bso`）与 `*.cfg` S-表达式字节级字符串扫描、原地替换及零依赖 `GBK` / `CP932` 编解码；
+ * 2. A3 脚本（`.bso`）与 `*.cfg` S-表达式字节级字符串扫描与原地替换；
  * 3. `CP932 ∩ CP936` 双边安全点阵码位表与「全在用字符统一重绘」规划；
  * 4. 4bpp 线性灰度点阵字库 BMP（`ff_00..03` 及 `l` 64px 对）网格读写与独立校验。
  */
 
 import { deflateSync, inflateSync } from "node:zlib";
+import { decodeCp932, decodeGbk } from "./encoding.mjs";
 
 // ---------------------------------------------------------------------------
 // 常量定义
@@ -66,14 +67,9 @@ const COLLISION_EXCLUDED_CODES = new Set([
   0xeef9, // ￢（与 0x81CA 碰撞）
 ]);
 
-const DECODER_CP932_FATAL = new TextDecoder("shift_jis", { fatal: true }); // 严格 CP932 解码器（解码与校验用）
-const DECODER_GBK_FATAL = new TextDecoder("gbk", { fatal: true }); // 严格 GBK 解码器（解码与校验用）
-const DECODER_CP932_LOOSE = new TextDecoder("shift_jis"); // 非抛错 CP932 解码器（建表过滤 U+FFFD 用）
-const DECODER_GBK_LOOSE = new TextDecoder("gbk"); // 非抛错 GBK 解码器（建表过滤 U+FFFD 用）
+const DECODER_CP932_LOOSE = new TextDecoder("shift_jis"); // 非抛错 CP932 解码器（点阵双边表枚举用）
 
 let cachedBitmapTable = null; // 懒缓存：7,325 格 CP932 ∩ CP936 双边安全码位表
-let cachedCp932EncodeMap = null; // 懒缓存：单字符 -> CP932 原始字节数组
-let cachedGbkEncodeMap = null; // 懒缓存：单字符 -> GBK 原始字节数组
 
 // ---------------------------------------------------------------------------
 // 内部辅助函数
@@ -97,88 +93,6 @@ function xorPayload(payload, origLen) {
     out[i] = payload[i] ^ key[i & 3];
   }
   return out;
-}
-
-/**
- * 基于非抛错 TextDecoder 懒构建单/双字节反向编码表，避免初始化期触发上万次异常。
- * 多码位映射到同一字符时保留首次出现的低码位。
- */
-function buildDbcsEncodeMap(decoder, leadRanges, trailMax, singleRange = null) {
-  const map = new Map(); // 单字符 -> 1~2 字节数组
-  if (singleRange) {
-    const single = new Uint8Array(1);
-    for (let b = singleRange[0]; b <= singleRange[1]; b++) {
-      single[0] = b;
-      const ch = decoder.decode(single);
-      if (ch.length === 1 && ch !== "\uFFFD" && !map.has(ch)) map.set(ch, [b]);
-    }
-  }
-  const pair = new Uint8Array(2);
-  for (const [hiStart, hiEnd] of leadRanges) {
-    for (let hi = hiStart; hi <= hiEnd; hi++) {
-      pair[0] = hi;
-      for (let lo = BRUNS.trailMin; lo <= trailMax; lo++) {
-        if (lo === BRUNS.trailDel) continue; // 跳过 DBCS 非法低字节 0x7F
-        pair[1] = lo;
-        const ch = decoder.decode(pair);
-        if (ch.length === 1 && ch !== "\uFFFD" && !map.has(ch)) map.set(ch, [hi, lo]);
-      }
-    }
-  }
-  return map;
-}
-
-/** 懒获取零依赖 GBK 单字编码表（覆盖全部 23,939 个双字节字符）。 */
-function getGbkEncodeMap() {
-  if (!cachedGbkEncodeMap) {
-    cachedGbkEncodeMap = buildDbcsEncodeMap(DECODER_GBK_LOOSE, [[0x81, 0xfe]], 0xfe);
-  }
-  return cachedGbkEncodeMap;
-}
-
-/** 懒获取零依赖 CP932 单字编码表（覆盖单字节半角片假名与全部双字节区）。 */
-function getCp932EncodeMap() {
-  if (!cachedCp932EncodeMap) {
-    cachedCp932EncodeMap = buildDbcsEncodeMap(
-      DECODER_CP932_LOOSE,
-      [
-        [0x81, 0x9f],
-        [0xe0, 0xfc],
-      ],
-      0xfc,
-      [0xa1, 0xdf],
-    );
-  }
-  return cachedCp932EncodeMap;
-}
-
-/** 将文本按指定反向映射表严格编码，遇非 BMP 或不可表示字符立即抛错。 */
-function encodeWithMap(text, map, encodingLabel) {
-  if (typeof text !== "string") {
-    throw new Error(`待编码的 ${encodingLabel} 内容必须是字符串`);
-  }
-  const out = []; // 累积原始字节，最后一次性构造 Buffer
-  for (let i = 0; i < text.length; i++) {
-    const cp = text.codePointAt(i);
-    if (cp > 0xffff) {
-      throw new Error(
-        `${encodingLabel} 不支持非 BMP 字符 U+${cp.toString(16).toUpperCase()}（位置 ${i}）`,
-      );
-    }
-    if (cp < 0x80) {
-      out.push(cp); // ASCII 单字节直出
-      continue;
-    }
-    const ch = text[i];
-    const bytes = map.get(ch);
-    if (!bytes) {
-      throw new Error(
-        `${encodingLabel} 无法编码字符「${ch}」(U+${cp.toString(16).toUpperCase().padStart(4, "0")})（位置 ${i}）`,
-      );
-    }
-    for (let j = 0; j < bytes.length; j++) out.push(bytes[j]);
-  }
-  return Buffer.from(out);
 }
 
 /** 判断字节在 S-表达式中是否为空白或结构分隔符（全部严格小于 0x40，永不与 DBCS 尾字节冲突）。 */
@@ -284,28 +198,8 @@ export function packResource(plainInput, format, options = {}) {
 }
 
 // ---------------------------------------------------------------------------
-// 2. 零依赖编码与 S-表达式字节级扫描 / 原地替换
+// 2. S-表达式字节级扫描与原地替换（CP932/GBK 通用编解码见同目录 `./encoding.mjs`）
 // ---------------------------------------------------------------------------
-
-/** 将文本严格编码为 `GBK`（`CP936`），遇不可表示字符立即抛错。 */
-export function encodeGbk(text) {
-  return encodeWithMap(text, getGbkEncodeMap(), "GBK");
-}
-
-/** 将文本严格编码为 `CP932`，遇不可表示字符立即抛错。 */
-export function encodeCp932(text) {
-  return encodeWithMap(text, getCp932EncodeMap(), "CP932");
-}
-
-/** 将 `CP932` 字节严格解码为字符串，遇非法字节序列抛错。 */
-export function decodeCp932(input) {
-  return DECODER_CP932_FATAL.decode(toBuffer(input, "CP932 字节"));
-}
-
-/** 将 `GBK` 字节严格解码为字符串，遇非法字节序列抛错。 */
-export function decodeGbk(input) {
-  return DECODER_GBK_FATAL.decode(toBuffer(input, "GBK 字节"));
-}
 
 /**
  * 字节级扫描 A3 脚本（`.bso`）或 `*.cfg` 的 S-表达式双引号字符串字面量。
@@ -1047,13 +941,16 @@ export function verifySexprBytes(outInput, origInput = null, options = {}) {
     const isNative = typeof isNativeString === "function" ? Boolean(isNativeString(s, idx)) : false;
     let decoded; // 解码后用于长度与合法性检查的逻辑文本
     if (unchanged) {
-      decoded = decodeCp932(s.rawBytes); // 未改动原串按 CP932 校验，避免误伤保留日文或杂项字符
+      decoded = decodeCp932(s.rawBytes, { fatal: true }); // 未改动原串按 CP932 校验，避免误伤保留日文或杂项字符
     } else if (isNative) {
-      decoded = nativeEncoding === "cp932" ? decodeCp932(s.rawBytes) : decodeGbk(s.rawBytes);
+      decoded =
+        nativeEncoding === "cp932"
+          ? decodeCp932(s.rawBytes, { fatal: true })
+          : decodeGbk(s.rawBytes, { fatal: true });
     } else if (bitmapCodec) {
       decoded = bitmapCodec.decode(s.rawBytes, { strict: useStrictBitmap });
     } else {
-      decoded = decodeCp932(s.rawBytes);
+      decoded = decodeCp932(s.rawBytes, { fatal: true });
     }
 
     if (decoded.length > BRUNS.maxStringChars) {

@@ -1,4 +1,5 @@
-/** Escude 写回脚本随 `.generic` 分发。仅依赖 Node 内置模块，写回时保留输入缓冲区。 */
+/** Escude 底层确定性原语，随 `.generic` 与同目录 `./encoding.mjs` 分发，写回时保留输入缓冲区。 */
+import { decodeCp932, encodeCp932, isSjisLeadByte, tryEncodeCp932Char } from "./encoding.mjs";
 
 const ARC2 = Object.freeze({
   magic: Buffer.from("ESC-ARC2", "ascii"),
@@ -70,10 +71,7 @@ const SJIS = Object.freeze({
   defaultMaxRow: 83, // JIS 84 区（0-based 第 83 行，避开 >= 0xED 扩展越界区）
 });
 
-const DECODER_CP932 = new TextDecoder("shift_jis", { fatal: true });
-const GBK = Object.freeze({ leadMax: 0xfe, trailMax: 0xfe });
-let cp932EncodeTable;
-let gbkEncodeTable;
+const decodeCp932Strict = (input) => decodeCp932(input, { fatal: true });
 
 /** 将 Buffer 或 Uint8Array 归一化为 Buffer。 */
 function toBuffer(input, label) {
@@ -139,68 +137,8 @@ function toReplacementMap(replacements, keyTransform, label) {
 }
 
 // ---------------------------------------------------------------------------
-// 1. 严格 CP932 / GBK 编解码与 Shift-JIS ↔ JIS 格位映射
+// 1. Shift-JIS ↔ JIS 格位映射（严格 CP932 / GBK 编解码见同目录 `./encoding.mjs`）
 // ---------------------------------------------------------------------------
-
-// 按字节升序反查编码，重复字符优先使用低区码位。只有枚举空码位时允许替换字符。
-function buildEncodeTable(encoding, range) {
-  const decoder = new TextDecoder(encoding);
-  const map = new Map();
-  const pair = Buffer.alloc(2);
-  // Node 的 Shift-JIS 解码器会置换部分控制码，单字节也需反查。
-  for (let b = 0; b <= (range === SJIS ? SJIS.kanaMax : SJIS.delByte); b++) {
-    if (b > SJIS.delByte && b < SJIS.kanaMin) continue;
-    const bytes = Buffer.from([b]);
-    map.set(decoder.decode(bytes), bytes);
-  }
-  for (let lead = SJIS.leadMin; lead <= range.leadMax; lead++) {
-    if (range === SJIS && !isSjisLead(lead)) continue;
-    pair[0] = lead;
-    for (let trail = SJIS.trailMin; trail <= range.trailMax; trail++) {
-      pair[1] = trail;
-      const ch = decoder.decode(pair);
-      if (ch.length === 1 && ch !== "\uFFFD" && !map.has(ch)) map.set(ch, Buffer.from(pair));
-    }
-  }
-  return map;
-}
-
-// 半角假名夹在两段双字节首字节之间。
-function isSjisLead(b) {
-  return (
-    (b >= SJIS.leadMin && b <= SJIS.leadLowMax) || (b >= SJIS.leadHighMin && b <= SJIS.leadMax)
-  );
-}
-
-// 字库映射和原生编码均拒绝用问号替代缺字。
-function encodeWithTable(text, table, encodingName) {
-  if (typeof text !== "string") throw new Error(`${encodingName} 编码输入须为字符串`);
-  const chunks = [];
-  for (const ch of text) {
-    const bytes = table.get(ch);
-    if (!bytes) {
-      const cp = ch.codePointAt(0).toString(16).toUpperCase().padStart(4, "0");
-      throw new Error(`${encodingName} 无法编码字符 "${ch}" (U+${cp})`);
-    }
-    chunks.push(bytes);
-  }
-  return Buffer.concat(chunks);
-}
-
-/** 严格按 CP932 (Shift-JIS) 解码字节数组。 */
-export function decodeCp932(input) {
-  return DECODER_CP932.decode(toBuffer(input, "CP932 解码输入"));
-}
-
-/** 严格按 CP932 (Shift-JIS) 编码字符串，遇不可编码字符立即抛错。 */
-export function encodeCp932(text) {
-  return encodeWithTable(text, (cp932EncodeTable ??= buildEncodeTable("shift_jis", SJIS)), "CP932");
-}
-
-/** 严格按 GBK (CP936) 编码字符串，遇不可编码字符立即抛错。 */
-export function encodeGbk(text) {
-  return encodeWithTable(text, (gbkEncodeTable ??= buildEncodeTable("gbk", GBK)), "GBK");
-}
 
 /**
  * 将 Shift-JIS 单/双字节映射为 Escude 自绘字库格位 `(row, col)`。
@@ -220,7 +158,7 @@ export function sjisToJisCell(b0, b1) {
     return null;
   }
   if (
-    !isSjisLead(b0) ||
+    !isSjisLeadByte(b0) ||
     b0 > SJIS.gridLeadMax ||
     b1 < SJIS.trailMin ||
     b1 > SJIS.trailMax ||
@@ -288,12 +226,11 @@ export function buildEscudeCharmap(requiredChars, options = {}) {
     maxRow >= SJIS.jisGridWidth
   )
     throw new Error(`JIS 重映射行范围无效：${startRow}..${maxRow}`);
-  const cp932 = (cp932EncodeTable ??= buildEncodeTable("shift_jis", SJIS));
   const charToBytes = new Map();
   const bytesKeyToChar = new Map();
   const reserved = new Set();
   for (const ch of reservedChars) {
-    const bytes = cp932.get(ch);
+    const bytes = tryEncodeCp932Char(ch);
     if (bytes) reserved.add(bytesKey(bytes));
   }
 
@@ -301,14 +238,14 @@ export function buildEscudeCharmap(requiredChars, options = {}) {
   const chars = [...new Set(requiredChars)].sort((a, b) => a.codePointAt(0) - b.codePointAt(0));
   const pending = new Set();
   for (const ch of chars) {
-    const bytes = cp932.get(ch);
+    const bytes = tryEncodeCp932Char(ch);
     const cell = bytes && sjisToJisCell(...bytes);
     const unsafeTrail = forbidTrailBackslash && bytes?.[1] === SJIS.backslashByte;
     if (bytes?.length !== 1 && (!cell || cell.row > maxRow || unsafeTrail)) {
       pending.add(ch);
       continue;
     }
-    charToBytes.set(ch, Buffer.from(bytes)); // 返回的格位不能与全局编码表共享可写字节。
+    charToBytes.set(ch, bytes); // tryEncodeCp932Char 已返回独立副本
     bytesKeyToChar.set(bytesKey(bytes), ch);
   }
 
@@ -343,22 +280,37 @@ export function buildEscudeCharmap(requiredChars, options = {}) {
     if (cell) entries.push({ char, bytes, ...cell, remapped: pending.has(char) });
   }
 
+  /** 将文本按本次分配的格位表严格编码为伪 CP932 字节流，遇未映射字符立即抛错。 */
+  function encode(text) {
+    if (typeof text !== "string") throw new Error("charmap 编码输入须为字符串");
+    const chunks = [];
+    for (const ch of text) {
+      const bytes = charToBytes.get(ch);
+      if (!bytes) {
+        const cp = ch.codePointAt(0).toString(16).toUpperCase().padStart(4, "0");
+        throw new Error(`charmap 无法编码字符 "${ch}" (U+${cp})`);
+      }
+      chunks.push(bytes);
+    }
+    return Buffer.concat(chunks);
+  }
+
   // 未重映射的原文仍按 CP932 解码。
   function decode(input) {
     const buf = toBuffer(input, "charmap.decode 输入");
     let out = "";
     for (let i = 0; i < buf.length;) {
-      const end = i + (isSjisLead(buf[i]) ? 2 : 1);
+      const end = i + (isSjisLeadByte(buf[i]) ? 2 : 1);
       if (end > buf.length) throw new Error(`charmap.decode 尾部双字节截断：偏移 ${i}`);
       const bytes = buf.subarray(i, end);
-      out += bytesKeyToChar.get(bytesKey(bytes)) ?? DECODER_CP932.decode(bytes);
+      out += bytesKeyToChar.get(bytesKey(bytes)) ?? decodeCp932Strict(bytes);
       i = end;
     }
     return out;
   }
 
   return {
-    encode: (text) => encodeWithTable(text, charToBytes, "charmap"),
+    encode,
     decode,
     charToBytes,
     bytesKeyToChar,
@@ -441,7 +393,7 @@ export function readEscArc2(source) {
     const nameBytes = Buffer.from(readCStringBytes(namesRaw, nameOffset, `ESC-ARC2 名表 #${i}`));
     entries[i] = {
       index: i,
-      name: decodeCp932(nameBytes),
+      name: decodeCp932Strict(nameBytes),
       nameBytes,
       nameOffset,
       dataOffset,
@@ -1054,7 +1006,9 @@ export function readMdb(input) {
       throw new Error(`mdb\\0 表头列数与头长不符：colCount=${colCount}, headerLen=${headerLen}`);
     }
 
-    const name = decodeCp932(readCStringBytes(poolRaw, nameOffset, `mdb 表名 #${tables.length}`));
+    const name = decodeCp932Strict(
+      readCStringBytes(poolRaw, nameOffset, `mdb 表名 #${tables.length}`),
+    );
     const cols = [];
     let rowStride = 0;
     for (let c = 0; c < colCount; c++) {
@@ -1062,7 +1016,9 @@ export function readMdb(input) {
       const type = headerRaw.readUInt16LE(cp);
       const size = headerRaw.readUInt16LE(cp + 2);
       const colNameOff = headerRaw.readUInt32LE(cp + 4);
-      const colName = decodeCp932(readCStringBytes(poolRaw, colNameOff, `mdb 列名 ${name}#${c}`));
+      const colName = decodeCp932Strict(
+        readCStringBytes(poolRaw, colNameOff, `mdb 列名 ${name}#${c}`),
+      );
       cols.push({
         index: c,
         type,

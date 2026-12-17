@@ -197,6 +197,7 @@ locale 精确比较，`en` 和 `en_US` 不算匹配。`project.binary.reference.
 
 # 字体
 
+- 需替换字体时，默认使用 `ws.fontsDirectory` 下的 `LGBaseFont-Regular.ttf`（仅在用户明确指定或同包已有全覆盖字体时例外）。
 - 资源仍在 PCK 或 EXE 内嵌包中时，先展开为散装目录再修改。
 - `.import` 文件的 `[remap]` 节为 `type="FontFile"` 时，只把该节的 `path` 指向新字体资源，其余内容不变。
 - 新字体资源是只设置 `data` 属性的二进制 `FontFile` 资源。
