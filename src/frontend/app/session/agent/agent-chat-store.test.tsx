@@ -175,7 +175,7 @@ describe("AgentChatStore", () => {
     api.api_get.mockResolvedValue(
       snapshot({
         doing: "检查章节",
-        exportedRoundId: "previous-round",
+        completedRound: { roundId: "previous-round", exported: true },
         usage: { input: 10, output: 2, cacheRead: 5, cacheWrite: 1 },
         entries: [assistant("assistant-1", "初始", "running", 1)],
         skills: TEST_SKILLS,
@@ -191,7 +191,7 @@ describe("AgentChatStore", () => {
         state: "idle",
         model: { id: "claude-opus", thinkingLevel: "HIGH" },
         doing: "完成",
-        exportedRoundId: "completed-round",
+        completedRound: { roundId: "completed-round", exported: true },
         usage: { input: 20, output: 4, cacheRead: 12, cacheWrite: 2 },
       });
     });
@@ -211,7 +211,10 @@ describe("AgentChatStore", () => {
         { type: "chat_status", state: "idle" },
         { type: "model", model: { id: "claude-opus", thinkingLevel: "HIGH" } },
         { type: "doing", doing: "完成" },
-        { type: "exported_round", exportedRoundId: "completed-round" },
+        {
+          type: "completed_round",
+          completedRound: { roundId: "completed-round", exported: true },
+        },
         { type: "usage", usage: { input: 20, output: 4, cacheRead: 12, cacheWrite: 2 } },
       ],
     });
@@ -618,7 +621,7 @@ function snapshot(overrides: Partial<AgentChatSnapshot> = {}): AgentChatSnapshot
     usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
     tokenSpeed: null,
     runOutput: null,
-    exportedRoundId: null,
+    completedRound: null,
     ...overrides,
   };
 }

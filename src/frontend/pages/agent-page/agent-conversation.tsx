@@ -441,11 +441,6 @@ export function AgentConversation({
   const edit_entry = useAgentEntry(
     active_inline_edit?.kind === "entry" ? active_inline_edit.entryId : null,
   );
-  const latest_round = useAgentEntry(timeline.latestRoundId);
-  const completed_round_id =
-    latest_round?.kind === "user_message" && latest_round.status === "success"
-      ? latest_round.id
-      : null; // 仅统计成功结束的最新轮次，排除停止与失败
   // 换对话、换工程或其它入口替换历史后，原位编辑目标失去事实即自动退出。
   const inline_edit_target_exists =
     active_inline_edit === null
@@ -992,8 +987,7 @@ export function AgentConversation({
               restoring={agent_restoring}
               tip_context={tip_context}
               status_zone_ref={input_transition.status_ref}
-              completed_round_id={completed_round_id}
-              exported_round_id={controls.exportedRoundId}
+              completed_round={controls.completedRound}
               on_open_model_settings={() => navigate_to_route("model")}
             />
             <div

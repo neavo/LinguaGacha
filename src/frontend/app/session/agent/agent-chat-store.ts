@@ -21,6 +21,7 @@ import type {
   AgentSkillSnapshot,
   AgentTokenSpeedSnapshot,
   AgentRunOutputSnapshot,
+  AgentCompletedRoundSnapshot,
   AgentUsageSnapshot,
 } from "@shared/agent";
 
@@ -60,7 +61,7 @@ export type AgentControlsSlice = Readonly<{
   model: AgentChatModelBinding | null; // 已有对话独立持有的主控模型与思考等级；null 表示跟随全局默认
   doing: string | null; // 模型维护的任务阶段
   pendingQuestion: AgentPendingQuestion | null;
-  exportedRoundId: string | null;
+  completedRound: AgentCompletedRoundSnapshot | null;
   context: AgentContextSnapshot;
   usage: AgentUsageSnapshot;
   transport: AgentTransportState;
@@ -112,7 +113,7 @@ const EMPTY_CONTROLS: AgentControlsSlice = {
   model: null,
   doing: null,
   pendingQuestion: null,
-  exportedRoundId: null,
+  completedRound: null,
   context: { tokens: null, compactable: false },
   usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
   transport: "restoring",
@@ -372,7 +373,8 @@ export class AgentChatStore {
       next.model?.thinkingLevel === this.controls.model?.thinkingLevel &&
       next.doing === this.controls.doing &&
       next.pendingQuestion === this.controls.pendingQuestion &&
-      next.exportedRoundId === this.controls.exportedRoundId &&
+      next.completedRound?.roundId === this.controls.completedRound?.roundId &&
+      next.completedRound?.exported === this.controls.completedRound?.exported &&
       next.context.tokens === this.controls.context.tokens &&
       next.context.compactable === this.controls.context.compactable &&
       next.usage.input === this.controls.usage.input &&
@@ -502,7 +504,7 @@ export class AgentChatStore {
         model: snapshot.model,
         doing: snapshot.doing,
         pendingQuestion: snapshot.pendingQuestion,
-        exportedRoundId: snapshot.exportedRoundId,
+        completedRound: snapshot.completedRound,
         context: snapshot.context,
         usage: snapshot.usage,
       };
@@ -590,8 +592,8 @@ export class AgentChatStore {
       case "run_output":
         this.set_run_output(change.runOutput);
         break;
-      case "exported_round":
-        this.set_controls({ exportedRoundId: change.exportedRoundId });
+      case "completed_round":
+        this.set_controls({ completedRound: change.completedRound });
         break;
       case "chat_status":
         this.set_controls({ state: change.state });

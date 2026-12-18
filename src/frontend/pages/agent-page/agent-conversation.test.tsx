@@ -258,7 +258,7 @@ function build_state(overrides: Partial<AgentPageState> = {}): AgentPageState {
     state: "idle",
     model: null,
     pendingQuestion: null,
-    exportedRoundId: null,
+    completedRound: null,
     entries: [user_entry("user-1", "开始"), assistant_entry("assistant-1", "**变更方案**")],
     skills: [],
     inputQueue: { paused: false, canSendNow: false, items: [] },
@@ -458,12 +458,12 @@ describe("AgentConversation", () => {
     expect(send).toHaveBeenCalledWith({ text });
 
     // 2. 导出换轮关闭上一轮点星弹窗
-    await render_page({ exportedRoundId: "e1" });
+    await render_page({ completedRound: { roundId: "e1", exported: true } });
     await act(async () =>
       view.querySelector<HTMLButtonElement>(".agent-mascot-bubble--action")!.click(),
     );
     expect(document.querySelector('[data-slot="alert-dialog-content"][data-open]')).not.toBeNull();
-    await render_page({ exportedRoundId: "e2" });
+    await render_page({ completedRound: { roundId: "e2", exported: true } });
     expect(document.querySelector('[data-slot="alert-dialog-content"][data-open]')).toBeNull();
   });
 

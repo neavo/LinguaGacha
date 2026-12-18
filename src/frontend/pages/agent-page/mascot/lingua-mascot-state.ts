@@ -124,7 +124,7 @@ export type MascotRoutine = Readonly<
 
 /** 桌宠局部交互时间窗、日常动作、自主节律与伴随台词。 */
 export type MascotInteraction = Readonly<{
-  celebration: LocaleKey | null; // 单独保留成功台词，避免覆盖尚未结束的摸头、轻撞或眩晕反馈
+  celebration: LocaleKey | null; // 当前工程的庆祝台词，切换工程时按轮次恢复。
   happy_until: number; // 摸头开心截止时刻
   pout_until: number; // 连戳炸毛或轻撞截止时刻
   dizzy_until: number; // 重摔眩晕截止时刻
@@ -220,7 +220,7 @@ export function resolve_mascot_pose(
   activity: MascotActivity,
   interaction: MascotInteraction,
   now: number,
-  options: Readonly<{ dragging?: boolean; show_star?: boolean }> = {},
+  options: Readonly<{ dragging?: boolean }> = {},
 ): MascotPose {
   if (options.dragging) return "dragging";
   if (now < interaction.dizzy_until) return "dizzy";
@@ -228,8 +228,7 @@ export function resolve_mascot_pose(
   if (now < interaction.happy_until) return "happy";
   if (activity !== "idle") return activity;
   if (now < interaction.error_until) return "error";
-  // 任务完成或仍有未消掉的导出点星提示时持续保持庆祝，不进入困倦或趴睡。
-  if (interaction.celebration !== null || options.show_star) return "celebrate";
+  if (interaction.celebration !== null) return "celebrate";
 
   const idle_ms = now - interaction.last_active_at;
   if (idle_ms >= MASCOT_TIMING.IDLE_TO_SLEEP_MS) return "sleep";
@@ -494,12 +493,11 @@ export function step_mascot_routine(
   return { action, routine: leave_stand(routine, action, input, random), x_ratio };
 }
 
-/** 补算离屏期间的完整节拍；趴睡或持续庆祝（含未消点星）后停止推进，工作气泡与物理动画留给前台。 */
+/** 补算离屏期间的完整节拍；趴睡或持续庆祝后停止推进，工作气泡与物理动画留给前台。 */
 export function catch_up_mascot_routine(
   snapshot: MascotRuntimeSnapshot,
   now: number,
   rail: Pick<RoutineStepInput, "max_left" | "valid_ranges">,
-  show_star = false,
 ): MascotRuntimeSnapshot {
   const { interaction, activity, last_stepped_at } = snapshot;
   const { TICK_MS } = MASCOT_TIMING;
@@ -512,7 +510,7 @@ export function catch_up_mascot_routine(
   let { tick, x_ratio } = snapshot;
   for (let remaining = steps - 1; remaining >= 0; remaining--) {
     const at = now - remaining * TICK_MS;
-    const pose = resolve_mascot_pose(activity, interaction, at, { show_star });
+    const pose = resolve_mascot_pose(activity, interaction, at);
     ({ routine, action, x_ratio } = step_mascot_routine({
       pose,
       grounded: true,
@@ -645,7 +643,7 @@ export type MascotTipContext = Readonly<Record<MascotTipId, boolean>>;
 /** 桌宠头顶同一时刻仅呈现一种气泡视图。 */
 type MascotBubble = Readonly<
   | { kind: "speech"; speech_key: LocaleKey }
-  | { kind: "star"; speech_key: LocaleKey | null }
+  | { kind: "star"; speech_key: LocaleKey }
   | { kind: "tip"; tip: MascotTip }
 >;
 
@@ -734,9 +732,8 @@ export function resolve_mascot_bubble(
   const { pose, interaction, show_star, active_tip, now } = options;
   if (pose === "dragging") return null;
   const { speech, celebration, work_speech_until } = interaction;
-  if (pose === "celebrate") {
-    if (show_star) return { kind: "star", speech_key: celebration };
-    if (celebration !== null) return { kind: "speech", speech_key: celebration };
+  if (pose === "celebrate" && celebration !== null) {
+    return { kind: show_star ? "star" : "speech", speech_key: celebration };
   }
   // 轻撞和连戳共用炸毛表情，工作台词须等提示气泡让位。
   if (
@@ -779,12 +776,13 @@ export type MascotRuntimeSnapshot = Readonly<{
 
 /**
  * 主窗口应用会话内唯一一只灵瓜娘的共享状态。
- * 切换工程、切换全局页或重置对话卸载工作区 DOM 时，由此承接位置、节律、情绪与小 Tip 连续性。
+ * 本体位置、节律、瞬时情绪与小 Tip 跨工程延续；各工程的庆祝态则按轮次身份独立隔离，仅由用户交互消掉。
  */
 type MascotSessionState = {
   runtime: MascotRuntimeSnapshot | null; // 单一事实源运行时快照，惰性初始化
   poke_combo: { count: number; at: number }; // 跨工程共享的摸头连击窗口状态
   last_speech_key: Partial<Record<MascotSpeechKind, LocaleKey>>; // 各场景最近台词，避免连续复读
+  round_celebrations: Map<string, LocaleKey | null>; // 按成功轮次保留台词和清除记录。
   shown_tips: Set<MascotTipId>; // 本次应用会话已展示过的小 Tip 集合
   tip_remaining_ms: number; // 当前小 Tip 剩余停留时长，跨工程续接倒计时
   listeners: Set<() => void>; // 订阅快照变更的组件监听集
@@ -794,6 +792,7 @@ const mascot_session: MascotSessionState = {
   runtime: null,
   poke_combo: { count: 0, at: 0 },
   last_speech_key: {},
+  round_celebrations: new Map<string, LocaleKey | null>(),
   shown_tips: new Set<MascotTipId>(),
   tip_remaining_ms: MASCOT_TIMING.TIP_DURATION_MS,
   listeners: new Set<() => void>(),
@@ -902,11 +901,28 @@ export function write_session_tip_remaining_ms(remaining_ms: number): void {
   mascot_session.tip_remaining_ms = Math.max(0, remaining_ms);
 }
 
+/** 同一轮次复用原台词。交互后保留 `null`，避免切回工程时重新抽取。 */
+export function session_celebration(round_id: string | null): LocaleKey | null {
+  if (round_id === null) return null;
+  const previous = mascot_session.round_celebrations.get(round_id);
+  if (previous !== undefined) return previous;
+  const speech = pick_session_speech("celebrate").key;
+  mascot_session.round_celebrations.set(round_id, speech);
+  return speech;
+}
+
+/** 将指定轮次的庆祝态标为已由用户交互消掉，后续切回工程或页面不再复现。 */
+export function dismiss_session_celebration(round_id: string | null): void {
+  if (round_id === null) return;
+  mascot_session.round_celebrations.set(round_id, null);
+}
+
 /** 重置模块级灵瓜娘会话态（不主动通知旧监听者，避免卸载前误重读旧存储），供单元测试隔离用例。 */
 export function reset_mascot_session_for_tests(): void {
   mascot_session.runtime = null;
   mascot_session.poke_combo = { count: 0, at: 0 };
   mascot_session.last_speech_key = {};
+  mascot_session.round_celebrations.clear();
   mascot_session.shown_tips.clear();
   mascot_session.tip_remaining_ms = MASCOT_TIMING.TIP_DURATION_MS;
 }

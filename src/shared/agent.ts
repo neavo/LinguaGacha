@@ -205,6 +205,12 @@ export type AgentChatModelBinding = JsonRecord & {
   thinkingLevel: ModelThinkingLevel; // 对话独立持有的主控思考等级
 };
 
+/** 仅在运行的最后一轮成功后发布，历史记录不触发庆祝。 */
+export type AgentCompletedRoundSnapshot = Readonly<{
+  roundId: string;
+  exported: boolean;
+}>;
+
 /** GET `snapshot` 与 `snapshot_seed` 共用的完整会话形状。 */
 export type AgentChatSnapshot = {
   chatId: string; // 对话重置与工程切换后改变，用于识别草稿所属对话。
@@ -220,7 +226,7 @@ export type AgentChatSnapshot = {
   usage: AgentUsageSnapshot;
   tokenSpeed: AgentTokenSpeedSnapshot;
   runOutput: AgentRunOutputSnapshot;
-  exportedRoundId: string | null; // 运行收尾后的导出轮次，开始新运行或重置时清空。
+  completedRound: AgentCompletedRoundSnapshot | null;
 };
 
 /** 写命令确认后端受理到的事件边界，附带本次同步产生的事件供消费端与 SSE 幂等消重。 */
@@ -248,7 +254,7 @@ export type AgentChatChange =
   | { type: "doing"; doing: string | null }
   | { type: "token_speed"; tokenSpeed: AgentTokenSpeedSnapshot }
   | { type: "run_output"; runOutput: AgentRunOutputSnapshot }
-  | { type: "exported_round"; exportedRoundId: string | null }
+  | { type: "completed_round"; completedRound: AgentCompletedRoundSnapshot | null }
   | { type: "context"; context: AgentContextSnapshot }
   | { type: "usage"; usage: AgentUsageSnapshot };
 
