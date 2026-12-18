@@ -13,7 +13,7 @@ const base = {
   video: { width: 1920, height: 1080 },
 };
 
-it("媒体工作清单允许并行分支未完成，正式清单要求全部结算", () => {
+it("媒体工作清单允许分步分支未完成，正式清单要求全部结算", () => {
   expect(read_media_work_manifest(base)).toMatchObject({ source: base.source });
   expect(() => read_media_package_manifest(base)).toThrow();
   expect(read_media_package_manifest({ ...base, speech: null, asr: null, text: [] })).toMatchObject(

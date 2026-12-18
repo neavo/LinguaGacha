@@ -22,7 +22,7 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import ocr
 
-IN_FLIGHT = 2  # 每条视觉推理分支的在途批数上限，解码、检测与后处理充分重叠。
+IN_FLIGHT = 2  # 视觉推理分支的最少在途批数，解码、检测与后处理充分重叠；高并发 CPU 时随 worker 数放宽。
 
 SAMPLE_RATE = 16000  # 统一单声道 16 kHz，满足 VAD 与 ASR 模型输入要求。
 PCM_BLOCK = 10 * SAMPLE_RATE  # 解码读块，与 VAD 请求块无关，不构成算法边界。
@@ -94,7 +94,7 @@ def initialize(command):
     else:
         import cv2
 
-        # 预处理在独立线程执行，2 线程兼顾 1080p 缩放吞吐且不争抢并发语音核心。
+        # 预处理在独立线程执行，限制 OpenCV 线程数避免与同进程 ORT 推理超订。
         cv2.setNumThreads(2)
         if command in ("scan", "refine"):
             import pyclipper
@@ -780,6 +780,7 @@ def scan(runtime, ffmpeg, source, width, height, out):
                 if second % 60 == 59:
                     log(f"扫描画面 {second + 1} 秒，文字区间 {len(tracker.regions)} 个")
 
+    inflight_limit = max(IN_FLIGHT, runtime.workers) - 1  # 保持至少 IN_FLIGHT 批在途，高并发 CPU 时喂满全部通道。
     thread = threading.Thread(target=decoder, daemon=True)
     thread.start()
     try:
@@ -790,7 +791,7 @@ def scan(runtime, ffmpeg, source, width, height, out):
             if kind == "error":
                 raise payload
             batch_meta, batch_tensor = payload
-            settle(IN_FLIGHT - 1)
+            settle(inflight_limit)
             inflight.append((batch_meta, runtime.submit_detection(batch_tensor)))
         settle(0)
     finally:
@@ -965,9 +966,10 @@ def refine(runtime, ffmpeg, source, width, height, duration, rows):
                 if remaining[index] == 0:
                     complete(index)
 
+    inflight_limit = max(IN_FLIGHT, runtime.workers) - 1  # 保持至少 IN_FLIGHT 批在途，高并发 CPU 时喂满全部通道。
     with closing(refine_frames(ffmpeg, source, size, duration, requests)) as frames:
         for at, frame in frames:
-            settle(IN_FLIGHT - 1)
+            settle(inflight_limit)
             inflight.append(
                 (
                     at,

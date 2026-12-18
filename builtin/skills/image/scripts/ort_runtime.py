@@ -19,7 +19,7 @@ from pathlib import Path
 import numpy as np
 import onnxruntime as ort
 
-VISION_THREADS = 4  # 主通道单次推理线程数，WebGPU 未接管的算子也使用此配置。
+VISION_THREADS = 4  # 视觉会话单次推理线程数，CPU 通道与 WebGPU 未接管算子共用。
 MIN_DXC = (1, 10)  # Windows EP 0.6.0 随附的 DXC 1.8 无法编译 Dawn 请求的着色器。
 REASON_LIMIT = 160  # 完整异常写入 stderr，工具回执只保留单行摘要。
 
@@ -269,11 +269,11 @@ class VisionRuntime:
             _debug(text)
             self.send(event="log", text=text)
 
-    def _cpu(self, kind, run, data, threads):
+    def _cpu(self, kind, run, data):
         """线程池负责分派任务，同一线程逐次复用本模型会话。"""
         sessions = vars(self.cpu)
         if kind not in sessions:
-            sessions[kind] = _session(self.models[kind], threads)
+            sessions[kind] = _session(self.models[kind], VISION_THREADS)
         return run(sessions[kind], data)
 
     def _run(self, kind, run, data):
@@ -296,7 +296,7 @@ class VisionRuntime:
                 self.sessions.clear()
                 self.gpu = None
                 self.send(event="release_gpu")
-        return self._cpu(kind, run, data, VISION_THREADS)
+        return self._cpu(kind, run, data)
 
     def close(self):
         """正常退出由 Node 确认进程结束后归还租约，清理超时交给宿主监管。"""
@@ -335,7 +335,7 @@ class VisionRuntime:
                 raise ValueError(f"Invalid recognition input: {data.shape}")
             self.used_light = True  # 不等待主通道，扫描时可与下一页检测重叠。
             run = self._text if kind == "recognition" else _mask
-            return self.light.submit(self._cpu, kind, run, data, VISION_THREADS)
+            return self.light.submit(self._cpu, kind, run, data)
         self.used_primary = True
         return self.primary.submit(self._run, kind, PRIMARY[kind], data)
 
