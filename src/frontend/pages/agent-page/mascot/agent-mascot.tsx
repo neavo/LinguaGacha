@@ -125,6 +125,7 @@ type DragSession = {
   samples: PointerVelocitySample[]; // 近期真实坐标轨迹，供松手估算初速度
 };
 
+/** 空中物理动画模式：用户抛掷飞行或自主跨阶跳跃。 */
 type FlightMode = Readonly<{ mode: "flying" } | { mode: "hopping"; direction: MascotDirection }>;
 
 /** 跨阶方向取起跳时的步向，整段飞行与落地共用，不受空中速度变化影响。 */
@@ -309,12 +310,11 @@ export function AgentMascot(props: AgentMascotProps): JSX.Element {
     max_left: 0,
     valid_ranges: [] as readonly MascotLeftRange[],
   }); // 卸载和定时步态共用最新横轨快照，平台变化无需重启计时器。
-  // 以下边沿检测引用严格隔离在挂载实例内，防止从运行中工程切到空闲工程时误触庆祝或报错。
+  // 以下边沿检测引用严格隔离在挂载实例内，防止切工程或恢复会话时误触庆祝或报错。
   const was_agent_running_ref = useRef(props.agent_running);
   const prev_chat_running_ref = useRef(props.chat_running);
   const prev_error_ref = useRef(props.has_error);
-  const prev_completed_round_ref = useRef<string | null>(props.completed_round_id);
-  const prev_exported_round_ref = useRef<string | null>(props.exported_round_id);
+  const settled_completed_round_ref = useRef<string | null>(props.completed_round_id); // 仅在非运行态更新的完成轮次基线，防后端分帧推送提前消费
 
   /** 更新运动渲染态并同步写入镜像引用，避免 rAF 与定时器读取陈旧模式。 */
   const apply_motion = useCallback((next: MotionState): void => {
@@ -337,11 +337,23 @@ export function AgentMascot(props: AgentMascotProps): JSX.Element {
     );
   }, []);
 
-  /** 不再提醒和跳转共用本机设置，关闭窗口后仍生效。 */
+  /** 永久关闭本机点星提示，同时结束庆祝态并刷新活跃时钟，避免退出庆祝后立即入睡。 */
   function dismiss_star_permanently(): void {
+    const now = Date.now();
     window.localStorage.setItem(STAR_PROMPT_DISMISSED_STORAGE_KEY, "1");
     set_star_dismissed(true);
     set_star_dialog_round_id(null);
+    update_mascot_session_runtime((current) => ({
+      ...current,
+      tick: current.tick + 1,
+      now,
+      interaction: {
+        ...current.interaction,
+        celebration: null,
+        last_active_at: now,
+        routine: null,
+      },
+    }));
   }
 
   /** 两种落地共用位置和缓冲。只有用户抛放才记录停靠偏好、打断日常并按冲击反馈。 */
@@ -541,18 +553,20 @@ export function AgentMascot(props: AgentMascotProps): JSX.Element {
     };
   }, [apply_motion, cancel_flight, settle_airborne_position]);
 
-  // 首次绘制前同步会话快照。完成和导出只响应当前挂载期间的新事件，重挂时不重播。
+  // 首次绘制前同步外部运行态与边沿事件：运行中不提前消费新成功轮次，避免后端分帧推送漏触庆祝。
   useLayoutEffect(() => {
     const now = Date.now();
     const round_completed =
       was_agent_running_ref.current &&
       !props.agent_running &&
+      !props.restoring &&
       props.completed_round_id !== null &&
-      props.completed_round_id !== prev_completed_round_ref.current;
+      props.completed_round_id !== settled_completed_round_ref.current;
     was_agent_running_ref.current = props.agent_running;
+    if (!props.agent_running) {
+      settled_completed_round_ref.current = props.completed_round_id;
+    }
 
-    const export_changed = props.exported_round_id !== prev_exported_round_ref.current;
-    const export_completed = export_changed && props.exported_round_id !== null && !props.restoring;
     const error_entered = !prev_error_ref.current && props.has_error;
     const chat_started =
       !props.restoring &&
@@ -563,12 +577,10 @@ export function AgentMascot(props: AgentMascotProps): JSX.Element {
       !props.has_error;
 
     prev_error_ref.current = props.has_error;
-    prev_completed_round_ref.current = props.completed_round_id;
-    prev_exported_round_ref.current = props.exported_round_id;
     prev_chat_running_ref.current = props.chat_running;
 
     const claimed_tip = chat_started ? claim_session_mascot_tip(props.tip_context) : null;
-    const celebrate_now = (round_completed || export_completed) && activity === "idle";
+    const celebrate_now = round_completed && activity === "idle";
     const celebration = celebrate_now ? pick_session_speech("celebrate").key : null;
     const working = activity === "working";
 
@@ -616,13 +628,16 @@ export function AgentMascot(props: AgentMascotProps): JSX.Element {
     props.has_error,
     props.restoring,
     props.completed_round_id,
-    props.exported_round_id,
     props.tip_context,
   ]);
 
   const { now, x_ratio, interaction, active_tip } = runtime;
   const user_airborne = motion.mode === "dragging" || motion.mode === "flying";
-  const pose: MascotPose = resolve_mascot_pose(activity, interaction, now, user_airborne);
+  const show_star = props.exported_round_id !== null && !star_dismissed && activity === "idle"; // 未消掉的导出点星与庆祝态绑定，仅在空闲无打扰时生效
+  const pose: MascotPose = resolve_mascot_pose(activity, interaction, now, {
+    dragging: user_airborne,
+    show_star,
+  });
   // 跨阶位置逐帧刷新。只依赖方向和共用的姿势帧，避免每次位移都重绘画布。
   const hopping = motion.mode === "hopping" && !reduced_motion;
   const direction = hopping ? motion.direction : null;
@@ -643,7 +658,6 @@ export function AgentMascot(props: AgentMascotProps): JSX.Element {
     );
   }, [pose, runtime, reduced_motion, direction, hop]);
   const { stance } = frame;
-  const show_star = props.exported_round_id !== null && !star_dismissed && activity === "idle"; // 仅在已导出且空闲无打扰时允许挂出点星气泡
   const bubble = resolve_mascot_bubble({
     pose,
     interaction,
@@ -742,19 +756,20 @@ export function AgentMascot(props: AgentMascotProps): JSX.Element {
     valid_ranges,
   ]);
 
-  // 等横轨量完再补算。前台缩放和平台变化只校正站位，不重复补算。
+  // 等横轨量完再补算离屏节拍；前台缩放和平台变化只校正站位，点星庆祝态由补算函数自身保持不推进。
   const rail_ready = animating && rail_width > 0;
   useLayoutEffect(() => {
     if (!rail_ready) return;
     const rail = live_position_ref.current;
     if (rail.mode !== "grounded") return;
     const snapshot = read_session_snapshot();
-    const next = catch_up_mascot_routine(snapshot, Date.now(), rail);
+    const next = catch_up_mascot_routine(snapshot, Date.now(), rail, show_star);
     // 只在补算改变位置时重置锚点，保留前台第一步的跨阶判断。
     if (next.x_ratio !== snapshot.x_ratio) grounded_anchor_ref.current = null;
     update_mascot_session_runtime(() => next);
-  }, [rail_ready]);
+  }, [rail_ready, show_star]);
 
+  // 下一次瞬时表情或工作气泡到期时刻，供停表期精准唤醒。
   const next_expiry = [
     interaction.dizzy_until,
     interaction.pout_until,
@@ -777,12 +792,10 @@ export function AgentMascot(props: AgentMascotProps): JSX.Element {
       update_mascot_session_runtime((snapshot) => {
         const current = snapshot.interaction;
         const active_mode = motion_mode_ref.current;
-        const current_pose = resolve_mascot_pose(
-          activity,
-          current,
-          tick_now,
-          active_mode === "dragging" || active_mode === "flying",
-        );
+        const current_pose = resolve_mascot_pose(activity, current, tick_now, {
+          dragging: active_mode === "dragging" || active_mode === "flying",
+          show_star,
+        });
 
         const { routine, action, x_ratio } = step_mascot_routine({
           pose: current_pose,
@@ -821,7 +834,7 @@ export function AgentMascot(props: AgentMascotProps): JSX.Element {
       });
     }, tick_interval);
     return () => window.clearInterval(timer);
-  }, [animating, activity, tick_interval, batch_running, max_left]);
+  }, [animating, activity, tick_interval, batch_running, max_left, show_star]);
 
   // 减动效或页面隐藏停表期间，仍按临时期限精准唤醒一次以同步退出姿态与气泡。
   useEffect(() => {
@@ -990,16 +1003,17 @@ export function AgentMascot(props: AgentMascotProps): JSX.Element {
     start_motion(flight, session.bounds, { mode: "flying" });
   }
 
-  /** 指针取消或捕获丢失时安全恢复落地态。 */
+  /** 指针取消或捕获丢失时安全恢复落地态，同时刷新活跃时钟避免退出庆祝瞬间入睡。 */
   function handle_pointer_cancel(): void {
     if (drag_ref.current === null) return;
     drag_ref.current = null;
     cancel_flight();
+    const now = Date.now();
     update_mascot_session_runtime((current) => ({
       ...current,
       tick: current.tick + 1,
-      now: Date.now(),
-      interaction: { ...current.interaction, celebration: null },
+      now,
+      interaction: { ...current.interaction, celebration: null, last_active_at: now },
     }));
     apply_motion(GROUNDED_STATE);
   }

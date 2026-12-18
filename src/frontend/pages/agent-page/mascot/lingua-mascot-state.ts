@@ -96,6 +96,8 @@ export type MascotActionState = Readonly<{
 }>;
 
 export type MascotDirection = -1 | 0 | 1; // 向左、原地、向右
+
+/** 桌宠下半身当前呈现的步态及相对帧进度。 */
 export type MascotStance = Readonly<
   | { kind: "stand" }
   | { kind: "sit"; sat_ticks: number }
@@ -111,7 +113,7 @@ type MascotSignals = Readonly<{
   has_error: boolean; // 会话连接是否处于恢复失败或断连态
 }>;
 
-type MascotActivity = "attention" | "error" | "working" | "idle";
+type MascotActivity = "attention" | "error" | "working" | "idle"; // 外部实时信号归并出的最高优先级活动态
 
 /** 下半身自主节律：以 `stand` 为中转枢纽；`stand.next` 非空时处于短过渡或等收手，保持空手。 */
 export type MascotRoutine = Readonly<
@@ -213,21 +215,21 @@ export function resolve_mascot_activity(signals: MascotSignals): MascotActivity 
   return "idle";
 }
 
-/** 摸头、拎起等短暂交互仅覆盖显示，不重置日常动作。 */
+/** 按固定优先级裁决当前姿态；摸头、拎起等短暂交互仅覆盖显示，不重置日常动作。 */
 export function resolve_mascot_pose(
   activity: MascotActivity,
   interaction: MascotInteraction,
   now: number,
-  dragging = false,
+  options: Readonly<{ dragging?: boolean; show_star?: boolean }> = {},
 ): MascotPose {
-  if (dragging) return "dragging";
+  if (options.dragging) return "dragging";
   if (now < interaction.dizzy_until) return "dizzy";
   if (now < interaction.pout_until) return "pout";
   if (now < interaction.happy_until) return "happy";
   if (activity !== "idle") return activity;
   if (now < interaction.error_until) return "error";
-  // 任务或导出成功后的喜悦一直保留到下一次状态切换或交互。
-  if (interaction.celebration !== null) return "celebrate";
+  // 任务完成或仍有未消掉的导出点星提示时持续保持庆祝，不进入困倦或趴睡。
+  if (interaction.celebration !== null || options.show_star) return "celebrate";
 
   const idle_ms = now - interaction.last_active_at;
   if (idle_ms >= MASCOT_TIMING.IDLE_TO_SLEEP_MS) return "sleep";
@@ -492,11 +494,12 @@ export function step_mascot_routine(
   return { action, routine: leave_stand(routine, action, input, random), x_ratio };
 }
 
-/** 只补算离屏期间的完整节拍，工作气泡和物理动画留给前台。 */
+/** 补算离屏期间的完整节拍；趴睡或持续庆祝（含未消点星）后停止推进，工作气泡与物理动画留给前台。 */
 export function catch_up_mascot_routine(
   snapshot: MascotRuntimeSnapshot,
   now: number,
   rail: Pick<RoutineStepInput, "max_left" | "valid_ranges">,
+  show_star = false,
 ): MascotRuntimeSnapshot {
   const { interaction, activity, last_stepped_at } = snapshot;
   const { TICK_MS } = MASCOT_TIMING;
@@ -509,7 +512,7 @@ export function catch_up_mascot_routine(
   let { tick, x_ratio } = snapshot;
   for (let remaining = steps - 1; remaining >= 0; remaining--) {
     const at = now - remaining * TICK_MS;
-    const pose = resolve_mascot_pose(activity, interaction, at);
+    const pose = resolve_mascot_pose(activity, interaction, at, { show_star });
     ({ routine, action, x_ratio } = step_mascot_routine({
       pose,
       grounded: true,
@@ -522,7 +525,7 @@ export function catch_up_mascot_routine(
       now: at,
     }));
     tick++;
-    if (pose === "sleep") break; // 趴睡后不再走动或切换道具。
+    if (pose === "sleep" || pose === "celebrate") break; // 趴睡和庆祝态不再推进日常动作与步态
   }
 
   return {
@@ -718,7 +721,7 @@ function pick_mascot_speech_key(
   return pick_random_item(candidates, random);
 }
 
-/** 拖拽和抛掷时隐藏气泡。其余时间依次展示交互或庆祝台词、点星、提示和工作反馈。 */
+/** 拖拽和抛掷时隐藏气泡。其余时间依次展示庆祝（含点星）、交互台词、提示和工作反馈。 */
 export function resolve_mascot_bubble(
   options: Readonly<{
     pose: MascotPose;
@@ -731,21 +734,17 @@ export function resolve_mascot_bubble(
   const { pose, interaction, show_star, active_tip, now } = options;
   if (pose === "dragging") return null;
   const { speech, celebration, work_speech_until } = interaction;
-  if (pose === "celebrate" && celebration !== null) {
-    return show_star
-      ? { kind: "star", speech_key: celebration }
-      : { kind: "speech", speech_key: celebration };
+  if (pose === "celebrate") {
+    if (show_star) return { kind: "star", speech_key: celebration };
+    if (celebration !== null) return { kind: "speech", speech_key: celebration };
   }
-  // 轻撞和连戳共用炸毛表情，工作台词须等点星和提示气泡让位。
+  // 轻撞和连戳共用炸毛表情，工作台词须等提示气泡让位。
   if (
     speech &&
     pose !== "working" &&
     (speech.kind === pose || (pose === "pout" && speech.kind === "bump"))
   ) {
     return { kind: "speech", speech_key: speech.key };
-  }
-  if (show_star) {
-    return { kind: "star", speech_key: null };
   }
   if (active_tip !== null) {
     return { kind: "tip", tip: active_tip };
