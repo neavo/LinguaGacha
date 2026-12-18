@@ -4,7 +4,7 @@ import {
   estimateMessageTokens,
 } from "@earendil-works/pi-ai/utils/estimate";
 import { isRetryableAssistantError } from "@earendil-works/pi-ai/utils/retry";
-import { expect, it, vi } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 
 import { create_provider_error } from "../network/provider-error";
 import { AcpClient, type AcpPromptResult } from "./acp-client";
@@ -357,92 +357,155 @@ it.each(["回填", "估算", "后台失败", "上下文重建"])("工具等待�
   }
 });
 
-it.each(["长工具超时同会话投递", "含图结果立即转交投递", "收束失败降级冷回放保留图片"])(
-  "工具转交经 session/prompt 投递结果：%s",
-  async (mode) => {
-    vi.useFakeTimers();
-    const { client, streams, open } = create_fixture();
-    const first_prompt = Promise.withResolvers<AcpPromptResult>();
-    client.prompt.mockImplementationOnce((_id, _blocks, signal, update) => {
-      signal.addEventListener("abort", () => first_prompt.reject(signal.reason), { once: true });
-      return first_prompt.promise.then(
-        (res) => (update({ type: "text", text: "ignored handoff ack" }), res),
-      );
-    });
-    client.prompt.mockResolvedValueOnce({
-      result: {
-        stopReason: "stop",
-        usage: { inputTokens: 100, outputTokens: 20, totalTokens: 120 },
-      },
-      context_used: 120,
-    });
-    let call_reply!: Promise<unknown>;
-    const mock = vi
-      .spyOn(bridge, "open_mcp_bridge")
-      .mockImplementationOnce(async (_tools, _ver, call) => {
-        call_reply = call({
-          type: "toolCall",
-          id: "slow-1",
-          name: "echo",
-          arguments: { job: "ch1" },
-        });
-        return {
-          descriptor: { type: "http", name: "linguagacha", url: "http://localhost", headers: [] },
-          close: async () => {},
-        };
-      });
-    const messages: Message[] = [{ role: "user", content: "run slow job", timestamp: 1 }];
-    const image = { type: "image", data: "dGVzdA==", mimeType: "image/png" } as const;
-    try {
-      const first_run = run_chat(streams, "long-chat", messages);
-      await vi.advanceTimersByTimeAsync(50);
-      const answer = await first_run;
-      if (mode !== "含图结果立即转交投递") {
-        await vi.advanceTimersByTimeAsync(150_000);
-        if (mode === "长工具超时同会话投递")
-          first_prompt.resolve({ result: { stopReason: "end_turn" } });
-        else first_prompt.reject(new Error("handoff settle failed"));
-        await vi.advanceTimersByTimeAsync(0);
-      }
-      messages.push(answer, {
-        role: "toolResult",
-        toolCallId: "slow-1",
-        toolName: "echo",
-        content: [{ type: "text", text: "all translated" }, image],
-        isError: false,
-        timestamp: 2,
-      });
-      const pending = run_chat(streams, "long-chat", messages);
-      if (mode === "含图结果立即转交投递") {
-        await vi.advanceTimersByTimeAsync(0);
-        first_prompt.resolve({ result: { stopReason: "end_turn" } });
-      }
-      expect(await call_reply).toEqual({
-        content: [{ type: "text", text: expect.stringContaining("TOOL_PENDING") }],
-        isError: false,
-      });
-      const finished = await pending;
-      expect(finished.stopReason).toBe("stop");
-      expect(finished.content.some((b) => b.type === "text" && b.text.includes("ignored"))).toBe(
-        false,
-      );
-      if (mode === "收束失败降级冷回放保留图片") {
-        expect(open).toHaveBeenCalledTimes(2);
-        expect(client.prompt.mock.lastCall?.[1]).toContainEqual(image);
-      } else {
-        expect(open).toHaveBeenCalledTimes(1);
-        expect(client.prompt.mock.lastCall?.[1]).toEqual([
-          {
-            type: "text",
-            text: expect.stringContaining('[Tool result: echo({"job":"ch1"})]\nall translated'),
-          },
-          image,
-        ]);
-      }
-    } finally {
-      vi.useRealTimers();
-      await streams.dispose();
-      mock.mockRestore();
+/** 用真实的 Pi 消息序列驱动工具回填，手动控制原请求何时结束。 */
+async function setup_handoff() {
+  vi.useFakeTimers();
+  const { client, streams, open } = create_fixture();
+  const prompt = Promise.withResolvers<AcpPromptResult>();
+  let update!: Parameters<AcpClient["prompt"]>[3];
+  client.prompt.mockImplementationOnce((_id, _blocks, signal, emit) => {
+    update = emit;
+    signal.addEventListener("abort", () => prompt.reject(signal.reason), { once: true });
+    return prompt.promise;
+  });
+  const bridge_mock = vi.spyOn(bridge, "open_mcp_bridge").mockResolvedValue({
+    descriptor: { type: "http", name: "echo", url: "http://localhost", headers: [] },
+    close: async () => {},
+  });
+  onTestFinished(async () => {
+    vi.useRealTimers();
+    bridge_mock.mockRestore();
+    await streams.dispose();
+  });
+  const messages: Message[] = [
+    // 上一轮的图片只回放文字占位符。
+    {
+      role: "toolResult",
+      toolCallId: "old",
+      toolName: "echo",
+      content: [image_result],
+      isError: false,
+      timestamp: 0,
+    },
+    { role: "user", content: "go", timestamp: 1 },
+  ];
+  let turn = run_chat(streams, "chat", messages);
+  await vi.advanceTimersByTimeAsync(0);
+  const call = bridge_mock.mock.calls[0]![2];
+
+  /** 先让 Pi 收到调用，再按需推进时钟，模拟工具执行期间的超时。 */
+  async function step(
+    id: string,
+    content: Extract<Message, { role: "toolResult" }>["content"],
+    before_result?: () => void,
+  ) {
+    const reply = call({ type: "toolCall", id, name: "echo", arguments: { id } });
+    await vi.advanceTimersByTimeAsync(50);
+    const answer = await turn;
+    expect(answer).toMatchObject({ stopReason: "toolUse", content: [{ id }] });
+    if (before_result) {
+      before_result();
+      await vi.advanceTimersByTimeAsync(0);
     }
+    messages.push(answer, {
+      role: "toolResult",
+      toolCallId: id,
+      toolName: "echo",
+      content,
+      isError: false,
+      timestamp: messages.length,
+    });
+    turn = run_chat(streams, "chat", messages);
+    return reply;
+  }
+  return { client, open, prompt, update, call, step, finish: () => turn };
+}
+
+/** 模拟 Pi 在 MCP 等待期限之后才回填。 */
+const timeout_tool = () => vi.advanceTimersByTime(150_000);
+const image_result = { type: "image", data: "dGVzdA==", mimeType: "image/png" } as const;
+const large_text = "术".repeat(6000); // UTF-8 超过旧回放上限，字符数仍低于直返上限。
+
+it.each(["正常回填", "后续工具超时"])(
+  "大结果与后续工具只投递一次并累计两次请求用量 · %s",
+  async (mode) => {
+    const { client, open, prompt, update, step, finish } = await setup_handoff();
+    client.prompt.mockImplementationOnce(async (_id, _blocks, _signal, emit) => {
+      emit({ type: "text", text: "done" });
+      return {
+        result: {
+          stopReason: "stop",
+          usage: { inputTokens: 100, outputTokens: 20, totalTokens: 150 },
+        },
+        context_used: 120,
+      };
+    });
+    const small = [{ type: "text" as const, text: "small" }];
+    expect(await step("a", small)).toEqual({ content: small, isError: false });
+    const part = "汉".repeat(1600);
+    await step("b", [
+      { type: "text", text: part },
+      { type: "text", text: part },
+    ]);
+    await step("c", [{ type: "text", text: large_text }]);
+    await step("d", small, mode === "后续工具超时" ? timeout_tool : undefined);
+    update({ type: "thinking", text: "waiting" });
+    prompt.resolve({
+      result: {
+        stopReason: "end_turn",
+        usage: { inputTokens: 10, outputTokens: 5, cachedReadTokens: 4 },
+      },
+    });
+    expect(await finish()).toMatchObject({
+      stopReason: "stop",
+      content: [{ type: "text", text: "done" }],
+      usage: { input: 110, output: 25, cacheRead: 4, totalTokens: 120 },
+    });
+    expect(open).toHaveBeenCalledOnce();
+    expect(client.prompt).toHaveBeenCalledTimes(2);
+    expect(client.prompt.mock.lastCall?.[1]).toEqual([
+      { type: "text", text: `[Tool result: echo({"id":"b"})]\n${part}\n${part}` },
+      { type: "text", text: `[Tool result: echo({"id":"c"})]\n${large_text}` },
+      { type: "text", text: '[Tool result: echo({"id":"d"})]\nsmall' },
+    ]);
+  },
+);
+
+it("图片随工具说明转交同一会话", async () => {
+  const { open, client, prompt, step, finish } = await setup_handoff();
+  const reply = await step("image", [{ type: "text", text: "preview" }, image_result]);
+  expect(reply).toMatchObject({
+    content: [{ type: "text", text: expect.stringContaining("TOOL_PENDING") }],
+    isError: false,
+  });
+  prompt.resolve({ result: { stopReason: "end_turn" } });
+  expect((await finish()).stopReason).toBe("stop");
+  expect(open).toHaveBeenCalledOnce();
+  expect(client.prompt.mock.lastCall?.[1]).toEqual([
+    { type: "text", text: expect.stringContaining("preview") },
+    image_result,
+  ]);
+});
+
+it.each(["原请求失败", "回复后再调工具", "长工具收束失败", "工具执行中断线"])(
+  "冷回放保留完整正文与图片 · %s",
+  async (mode) => {
+    const { open, client, prompt, update, call, step, finish } = await setup_handoff();
+    await step("preview", [image_result]);
+    const disconnect = () => prompt.reject(new Error("disconnected"));
+    const before_result =
+      mode === "长工具收束失败" ? timeout_tool : mode === "工具执行中断线" ? disconnect : undefined;
+    await step("read", [{ type: "text", text: large_text }], before_result);
+    if (mode === "回复后再调工具") {
+      update({ type: "text", text: "waiting" });
+      expect(
+        await call({ type: "toolCall", id: "extra", name: "echo", arguments: {} }),
+      ).toMatchObject({ isError: true });
+    } else if (mode !== "工具执行中断线") disconnect();
+    expect((await finish()).stopReason).toBe("stop");
+    expect(open).toHaveBeenCalledTimes(2);
+    const blocks = client.prompt.mock.lastCall?.[1];
+    expect(blocks?.[0]).toMatchObject({ text: expect.stringContaining(large_text) });
+    expect(blocks?.filter((block) => block.type === "image")).toEqual([image_result]);
   },
 );
