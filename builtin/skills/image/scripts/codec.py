@@ -9,7 +9,7 @@ from pathlib import Path
 
 import cv2
 import numpy as np
-from PIL import Image, ImageCms, ImageOps
+from PIL import Image, ImageCms
 
 PAGE_MAX_PIXELS = 100_000_000  # 与宿主 .image 资产的单页像素预算一致。
 Image.MAX_IMAGE_PIXELS = PAGE_MAX_PIXELS
@@ -211,8 +211,6 @@ def decode_image_with_meta(
         transpose = EXIF_ORIENTATION_TRANSPOSE.get(resolved_orient)
         if transpose is not None:
             im = im.transpose(transpose)
-        elif orientation is None:
-            im = ImageOps.exif_transpose(im)
 
         if im.mode.startswith("I;16"):
             return _decode_16bit_rgba(im), meta
@@ -294,10 +292,12 @@ def contrast_matte_bgr(rgba):
 
 def _encode_palette_png(final_rgba, content_opaque):
     """当唯一 RGBA 颜色数不超过 256 时无损还原调色板 PNG（含 `tRNS` 透明表），否则返回 `None`。"""
-    flat = final_rgba.reshape(-1, 4)
-    uniq, inv = np.unique(flat, axis=0, return_inverse=True)
-    if len(uniq) > 256:
+    # 按 4 字节打包为一维 uint32 去重，比四元组二维排序快一个数量级且显著降内存。
+    packed = np.ascontiguousarray(final_rgba, dtype=np.uint8).view(np.uint32).ravel()
+    uniq_u32, inv = np.unique(packed, return_inverse=True)
+    if len(uniq_u32) > 256:
         return None
+    uniq = uniq_u32.view(np.uint8).reshape(-1, 4)
     h, w = final_rgba.shape[:2]
     pal_img = Image.fromarray(inv.reshape(h, w).astype(np.uint8), mode="P")
     rgb_pal = np.zeros((256, 3), dtype=np.uint8)
@@ -333,13 +333,19 @@ def _quantize_gif(final_rgba, has_transparency, *, preserve_trans_slot=False):
 
 
 def save_format_preserved(
-    orig_path, output_path, canvas_rgba, *, jpeg_subsampling_mode="preserve"
+    orig_path,
+    output_path,
+    canvas_rgba,
+    *,
+    jpeg_subsampling_mode="preserve",
+    allow_gray_upgrade=False,
 ):
     """按原图格式、通道模式、色彩空间 chunk、调色板及透明契约原子落盘。
 
     严格区分两项契约：
     - `content_opaque`（像素内容全不透明）：强制输出全像素 `A=255`，防边缘漏出透明像素。
     - `orig_mode`（容器编码模式）：原 `RGBA`/`LA` 等含 Alpha 通道模式在全不透明时仍保持 4 通道，不静默降为 `RGB`。
+    - `allow_gray_upgrade`：设为 `True` 时，若原 `L`/`LA` 灰度图被写入彩色像素则自动保彩升级，避免彩色译字被拍灰。
     """
     if jpeg_subsampling_mode not in VALID_JPEG_SUBSAMPLING:
         raise ValueError(f"Unsupported jpeg_subsampling_mode: {jpeg_subsampling_mode}")
@@ -369,6 +375,13 @@ def save_format_preserved(
         final_rgba[:, :, 3] = 255
 
     keep_alpha_channel = (not content_opaque) or (orig_mode in ALPHA_MODES)
+    preserve_gray = orig_mode in ("L", "LA") and (
+        not allow_gray_upgrade
+        or (
+            bool(np.all(final_rgba[:, :, 0] == final_rgba[:, :, 1]))
+            and bool(np.all(final_rgba[:, :, 1] == final_rgba[:, :, 2]))
+        )
+    )
     saved_mode = orig_mode
 
     try:
@@ -380,9 +393,9 @@ def save_format_preserved(
                 if raw_png is None:
                     palette_upgraded = True
             if raw_png is None:
-                if orig_mode == "L" and content_opaque:
+                if preserve_gray and orig_mode == "L" and content_opaque:
                     im_out = Image.fromarray(final_rgba[:, :, :3]).convert("L")
-                elif orig_mode == "LA":
+                elif preserve_gray and orig_mode == "LA":
                     im_out = Image.fromarray(final_rgba).convert("LA")
                 else:
                     im_out = Image.fromarray(final_rgba if keep_alpha_channel else final_rgba[:, :, :3])
@@ -395,7 +408,7 @@ def save_format_preserved(
             tmp.write_bytes(inject_png_chunks(raw_png, chunks))
         elif fmt in ("JPEG", "JPG"):
             im_out = Image.fromarray(final_rgba[:, :, :3]).convert(
-                "L" if orig_mode == "L" else "RGB"
+                "L" if preserve_gray and orig_mode == "L" else "RGB"
             )
             saved_mode = im_out.mode
             opts = {"quality": JPEG_EXPORT_QUALITY, "optimize": True}

@@ -39,19 +39,22 @@ def _model_input(image, mask, edge, stride, *, min_side=1):
     # 右侧和底侧补齐步长。图像镜像延拓，提示掩码补零，避免生成额外目标。
     bottom, right = -sh % stride, -sw % stride
     resized = cv2.resize(image, (sw, sh), interpolation=cv2.INTER_AREA)
-    rgb = cv2.copyMakeBorder(resized, 0, bottom, 0, right, cv2.BORDER_REFLECT)[
-        :, :, ::-1
-    ]
-    prompt = cv2.resize(mask, (sw, sh), interpolation=cv2.INTER_NEAREST)
-    prompt = cv2.copyMakeBorder(prompt, 0, bottom, 0, right, cv2.BORDER_CONSTANT)
-    tensor = np.empty((1, 4, sh + bottom, sw + right), np.float32)
-    tensor[0, :3] = rgb.transpose(2, 0, 1) / 255
-    tensor[0, 3] = prompt > 0
+    rgb = cv2.copyMakeBorder(resized, 0, bottom, 0, right, cv2.BORDER_REFLECT)
+    # 下采样使用 INTER_AREA 后判 > 0，避免 1–2px 细笔画掩码被最近邻抽样漏掉。
+    scaled = cv2.resize(mask, (sw, sh), interpolation=cv2.INTER_AREA)
+    tensor = np.zeros((1, 4, sh + bottom, sw + right), np.float32)
+    tensor[0, :3] = rgb[:, :, ::-1].transpose(2, 0, 1)
+    tensor[0, :3] /= 255
+    tensor[0, 3, :sh, :sw] = scaled > 0
     return tensor, (sh, sw)
 
 
-def text_mask(image, boxes, forward):
-    """从 3 通道图像提取组内笔画掩码，无前景响应时返回 `None`。"""
+def text_mask(image, boxes, forward, *, bubbles=None):
+    """按 OCR 框裁窗分割笔画；跳过推理或无前景响应时返回 `None`。
+
+    传入 `bubbles` 时先按 `BUBBLE_OVERFLOW_RADIUS` 检测字框是否触及泡外，
+    未越界直接跳过模型推理；泡外补擦强制使用 `SEG_DILATE_SMALL` 保护邻近线稿。
+    """
     h, w = image.shape[:2]
     shorts = [max(1.0, min(cv2.minAreaRect(box)[1])) for box in boxes]
     pad = max(_scale_radius(short, SEG_PAD) for short in shorts)
@@ -68,16 +71,21 @@ def text_mask(image, boxes, forward):
     ch, cw = y1 - y0, x1 - x0
     local = boxes - [x0, y0]
 
-    # 按框短边生成模型提示和外包络，合并后整组只跑一次分割。
     prompt = np.zeros((ch, cw), np.uint8)
+    for box in local:
+        cv2.fillPoly(prompt, [box], 255)
+    # 纯色气泡先判越界再构造外包络与推理，避免未越界气泡白做大核膨胀和模型前向。
+    if bubbles is not None:
+        edge = cv2.dilate(prompt, fill.ellipse(BUBBLE_OVERFLOW_RADIUS))
+        if not np.any((edge > 0) & ~bubbles[window]):
+            return None
+
+    # 按框短边分别生成外包络，避免大小字混排时大框包络误卷入小字邻近线稿。
     envelope = np.zeros((ch, cw), np.uint8)
-    large = max(shorts) >= SEG_LARGE_SHORT
     for box, short in zip(local, shorts):
         single = np.zeros((ch, cw), np.uint8)
         cv2.fillPoly(single, [box], 255)
-        prompt |= single
-        radius = _scale_radius(short, SEG_ENVELOPE)
-        envelope |= cv2.dilate(single, fill.ellipse(radius))
+        envelope |= cv2.dilate(single, fill.ellipse(_scale_radius(short, SEG_ENVELOPE)))
 
     tensor, (sh, sw) = _model_input(
         image[window], prompt, SEG_EDGE, SEG_STRIDE, min_side=SEG_STRIDE
@@ -90,7 +98,9 @@ def text_mask(image, boxes, forward):
     mask &= envelope > 0
     if not np.any(mask):
         return None
-    dilate = SEG_DILATE_LARGE if large else SEG_DILATE_SMALL
+    # 泡外补擦只扩一像素，保护气泡外缘紧邻的线稿。
+    large = max(shorts) >= SEG_LARGE_SHORT
+    dilate = SEG_DILATE_LARGE if bubbles is None and large else SEG_DILATE_SMALL
     mask = cv2.dilate(mask.astype(np.uint8) * 255, fill.ellipse(dilate)) > 0
     result = np.zeros((h, w), np.uint8)
     result[window] = np.where(mask, envelope, 0)

@@ -353,10 +353,6 @@ def _fallback_text_color(target):
     return [0, 0, 0] if median_luma(target[:3]) >= 128 else [255, 255, 255]
 
 
-def _pick_line_core(line_bgrs, line_dists, bg_lightness):
-    """在单行前景内剥离外环描边/白晕，避免跨行混合距离场导致细笔画被误判。"""
-    count = len(line_bgrs)
-    max_d = max(1.0, float(line_dists.max()))
 def _split_foreground_layers(line_bgrs, line_dists, bg_lightness):
     """按内层骨架深度与背景明度反差，将单块前景像素拆分为 `(core_mask, has_outer_layer)`。"""
     count = len(line_bgrs)

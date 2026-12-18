@@ -148,7 +148,7 @@ def _detection_records(
         edge_w = np.linalg.norm(box[0] - box[1])
         edge_h = np.linalg.norm(box[0] - box[3])
         if int(edge_w) > _DETECTION_MIN_SIZE and int(edge_h) > _DETECTION_MIN_SIZE:
-            records.append(dict(box=box, coreBox=core_box, score=float(score)))
+            records.append({"box": box, "coreBox": core_box, "score": float(score)})
     ordered = _sort_boxes([record["box"] for record in records])
     by_box = {record["box"].tobytes(): record for record in records}
     return [by_box[box.tobytes()] for box in ordered]

@@ -17,7 +17,6 @@ from typing import TYPE_CHECKING
 
 import cv2
 import numpy as np
-from PIL import Image
 
 # 隔离模式不含脚本目录，从技能目录导入同包模块。
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -43,10 +42,6 @@ TEXT_MARGIN = 2  # 笔画邻域归属扩张像素。
 QA_WEBP_QUALITY = (
     75  # 与看图宿主默认 WebP 质量保持一致，QA 图送入 emitImage 时免二次压缩。
 )
-PAGE_MAX_PIXELS = codec.PAGE_MAX_PIXELS  # 与 src/shared/image-package.ts 的单页像素预算一致。
-SOURCE_FORMATS = codec.SOURCE_FORMATS
-EXIF_ORIENTATION_TRANSPOSE = codec.EXIF_ORIENTATION_TRANSPOSE
-GIF_ALPHA_THRESHOLD = codec.GIF_ALPHA_THRESHOLD  # GIF 导出二值透明的 alpha 切分门槛。
 QA_CHECKER_SIZE = 16  # 透明图预览棋盘格单格边长（像素）。
 INSPECT_NORM_SCALE = 1000  # 刻度定位参考图与手工多边形共用的归一化坐标上限。
 INSPECT_GRID_MAJOR = 100  # 刻度参考图主网格间距（归一化单位）。
@@ -70,7 +65,7 @@ def load_source_image(path, *, orientation=None):
     - 仅当图像实际包含 `alpha < 255` 的像素时返回 4 通道 BGRA；全不透明原图一律返回 3 通道 BGR。
     - 传入 `orientation` 时按清单记录的既有方向旋正，保证扫描、准备与出图坐标一致。
     """
-    expected = SOURCE_FORMATS.get(Path(path).suffix.lower())
+    expected = codec.SOURCE_FORMATS.get(Path(path).suffix.lower())
     if expected is None:
         raise ValueError(f"Unsupported image source format: {path}")
     rgba, meta = codec.decode_image_with_meta(
@@ -1080,16 +1075,18 @@ def _plan_group(ctx, candidates, available):
 
     masks = {}  # 按物理区域保存参与背景判定的笔画，生成补丁时复用。
     # 只有气泡会拆成子格。无框组先分割唯一的区域，排除溢出 OCR 框的粗字笔画。
+    foreign = None
     if not bubble:
         index = candidates[0]["index"]
         strokes = segment(candidates[0])
         foreign = protected(index)
-        strokes[foreign] = 0
-        occupied = occupied | strokes  # 保留整页占位图供邻组使用。
-        ring = cv2.dilate(strokes, fill.ellipse(EDIT_RING_RADIUS))
-        ring[foreign] = 0
-        selection |= ring  # 粗字占满原选区时，外环仍能提供底色。
-        masks[index] = strokes
+        if strokes is not None:
+            strokes[foreign] = 0
+            occupied = occupied | strokes  # 保留整页占位图供邻组使用。
+            ring = cv2.dilate(strokes, fill.ellipse(EDIT_RING_RADIUS))
+            ring[foreign] = 0
+            selection |= ring  # 粗字占满原选区时，外环仍能提供底色。
+            masks[index] = strokes
 
     mode, target, opaque_only = fill.analyze_background(image, selection, occupied)
     ink = None  # 单色泡芯只填色差笔画，保留泡缘和光晕。
@@ -1100,9 +1097,10 @@ def _plan_group(ctx, candidates, available):
         for candidate, _, area in blocks:
             index = candidate["index"]
             strokes = segment(candidate)
-            strokes[(area == 0) & protected(index)] = 0
-            masks[index] = strokes
-            group_strokes |= strokes
+            if strokes is not None:
+                strokes[(area == 0) & protected(index)] = 0
+                masks[index] = strokes
+                group_strokes |= strokes
             selected |= area > 0
         if opaque_only:
             selected &= image[:, :, 3] == 255
@@ -1117,7 +1115,8 @@ def _plan_group(ctx, candidates, available):
                 mode = "solid"
             else:
                 for candidate, _, area in blocks:
-                    masks[candidate["index"]] &= area
+                    if candidate["index"] in masks:
+                        masks[candidate["index"]] &= area
         elif inside.size:
             # 满字气泡的 OCR 框可能遮住全部底色，改用笔画间隙复判。
             mode, target, opaque_only = fill.analyze_background(
@@ -1179,7 +1178,7 @@ def _plan_group(ctx, candidates, available):
                 strokes = segment(candidate, overflow_only=True)
             if strokes is not None:
                 strokes[protected(index)] = 0  # 泡内整面填色，LaMa 只补越界笔画。
-        elif not bubble and mode == "solid":
+        elif not bubble and mode == "solid" and strokes is not None:
             # 无框笔画的针孔会混回原字，闭合后重新扣除邻区。
             strokes = cv2.morphologyEx(
                 strokes, cv2.MORPH_CLOSE, fill.ellipse(STROKE_CLOSE_RADIUS)
@@ -2132,6 +2131,62 @@ def _crop_mask_context(original, mask):
     return (x, y, w, h), (left, top), image, local_mask, ring, mode, target, opaque_only
 
 
+@dataclass(slots=True)
+class _PageContextMasks:
+    """按需懒构建单页邻区遮挡表，仅在复杂底 LaMa 消字时解码各区补丁。"""
+
+    root: Path
+    page_id: str
+    page: dict
+    original: np.ndarray
+    shape: tuple[int, int]
+    _masks: dict[str, np.ndarray] | None = None
+
+    def _ensure(self):
+        if self._masks is not None:
+            return self._masks
+        masks = {}
+        for existing in self.page["regions"]:
+            if "parts" in existing:
+                continue
+            existing_mask = _read_page_region_mask(
+                self.root, self.page_id, existing, self.shape, patch=True
+            )
+            if not np.any(existing_mask):
+                existing_mask = _read_page_region_mask(
+                    self.root, self.page_id, existing, self.shape, patch=False
+                )
+            if existing.get("kind") == "bubble" and np.any(existing_mask):
+                _, _, _, _, _, bg_mode, _, _ = _crop_mask_context(
+                    self.original, existing_mask
+                )
+                if bg_mode == "solid":
+                    continue
+            masks[existing["regionId"]] = existing_mask
+        self._masks = masks
+        return masks
+
+    def other(self, exclude_rid=None):
+        """合并除当前编辑区域外的整页遮挡掩码。"""
+        masks = self._ensure()
+        merged = np.zeros(self.shape, np.uint8)
+        for key, rmask in masks.items():
+            if key != exclude_rid:
+                merged |= rmask
+        return merged
+
+    def update(self, region_id, kind, eff_mask, origin):
+        """仅当缓存已初始化时增量更新，避免纯色编辑触发整页扫描。"""
+        if self._masks is None:
+            return
+        if region_id in self._masks or kind != "bubble":
+            ox, oy = origin
+            sh, sw = eff_mask.shape
+            full_eff = np.zeros(self.shape, np.uint8)
+            full_eff[oy : oy + sh, ox : ox + sw] = eff_mask
+            self._masks[region_id] = full_eff
+
+
 def _erase_region_mask(
     original,
     inference,
@@ -2140,7 +2195,8 @@ def _erase_region_mask(
     runtime,
     *,
     matte_bg,
-    context_mask=None,
+    context_masks=None,
+    exclude_rid=None,
     refine_strokes=False,
 ):
     """在原图上按消字掩码生成无接缝补丁，自动分流纯色填充、透明清零、轮廓填补与 LaMa。"""
@@ -2178,10 +2234,10 @@ def _erase_region_mask(
                 refined = effective_mask & strokes[oy : oy + sh, ox : ox + sw]
                 if np.any(refined):
                     effective_mask = refined
-        # 仅在其它邻区之上叠加本区域精炼后的有效掩码，确保字缝背景可供 LaMa 参考。
+        # 仅在真正调用 LaMa 时按需加载邻区遮挡，并叠加本区域精炼后的有效掩码。
         inpaint_context = None
-        if context_mask is not None:
-            inpaint_context = context_mask.copy()
+        if context_masks is not None:
+            inpaint_context = context_masks.other(exclude_rid)
             ox, oy = origin
             sh, sw = effective_mask.shape
             inpaint_context[oy : oy + sh, ox : ox + sw] |= effective_mask
@@ -2394,43 +2450,8 @@ def edit_regions(args, runtime):
             for part_id in region.get("parts", []):
                 whole_of[part_id] = region
 
-        # 按需懒构建整页邻区遮挡掩码：纯改 layout 排版框时跳过掩码解码与背景分析；
-        # 触发消字时仅纳入非纯色气泡与无框区域（保护纯色气泡边框线），并随编辑动态更新。
-        region_context_masks = None
-
-        def _ensure_context_masks():
-            """首次触发复杂底消字时初始化整页邻区遮挡表。"""
-            nonlocal region_context_masks
-            if region_context_masks is not None:
-                return region_context_masks
-            region_context_masks = {}
-            for existing in page["regions"]:
-                if "parts" in existing:
-                    continue
-                existing_mask = _read_page_region_mask(
-                    root, page_id, existing, shape, patch=True
-                )
-                if not np.any(existing_mask):
-                    existing_mask = _read_page_region_mask(
-                        root, page_id, existing, shape, patch=False
-                    )
-                if existing.get("kind") == "bubble" and np.any(existing_mask):
-                    _, _, _, _, _, bg_mode, _, _ = _crop_mask_context(
-                        original, existing_mask
-                    )
-                    if bg_mode == "solid":
-                        continue
-                region_context_masks[existing["regionId"]] = existing_mask
-            return region_context_masks
-
-        def _other_context(exclude_rid=None):
-            """合并除当前正在编辑区域外的整页遮挡掩码。"""
-            masks = _ensure_context_masks()
-            merged = np.zeros(shape, np.uint8)
-            for key, rmask in masks.items():
-                if key != exclude_rid:
-                    merged |= rmask
-            return merged
+        # 仅在复杂底触发 LaMa 时懒构建整页邻区遮挡表（排除纯色气泡保护框线）。
+        context_masks = _PageContextMasks(root, page_id, page, original, shape)
 
         for edit in page_edits:
             if "create" in edit:
@@ -2460,15 +2481,10 @@ def edit_regions(args, runtime):
                     erase_mode,
                     runtime,
                     matte_bg=matte_bg,
-                    context_mask=_other_context(),
+                    context_masks=context_masks,
                     refine_strokes=(kind == "unframed"),
                 )
-                if kind != "bubble":
-                    ox, oy = origin
-                    sh, sw = eff_mask.shape
-                    full_eff = np.zeros(shape, np.uint8)
-                    full_eff[oy : oy + sh, ox : ox + sw] = eff_mask
-                    region_context_masks[rid] = full_eff
+                context_masks.update(rid, kind, eff_mask, origin)
                 patch = _save_patch(
                     root,
                     page_id,
@@ -2581,15 +2597,10 @@ def edit_regions(args, runtime):
                         erase_mode or "auto",
                         runtime,
                         matte_bg=matte_bg,
-                        context_mask=_other_context(item_id),
+                        context_masks=context_masks,
+                        exclude_rid=item_id,
                     )
-                    masks = _ensure_context_masks()
-                    if item_id in masks or item.get("kind") != "bubble":
-                        ox, oy = origin
-                        sh, sw = eff_mask.shape
-                        full_eff = np.zeros(shape, np.uint8)
-                        full_eff[oy : oy + sh, ox : ox + sw] = eff_mask
-                        masks[item_id] = full_eff
+                    context_masks.update(item_id, item.get("kind"), eff_mask, origin)
                     item["patch"] = _save_patch(
                         root,
                         page_id,
@@ -2665,15 +2676,18 @@ def _save_output_image(file, image, *, original_source=None):
     output = Path(file)
     if (
         original_source is not None
-        and SOURCE_FORMATS.get(original_source.suffix.lower())
-        == SOURCE_FORMATS.get(output.suffix.lower())
+        and codec.SOURCE_FORMATS.get(original_source.suffix.lower())
+        == codec.SOURCE_FORMATS.get(output.suffix.lower())
     ):
         rgba = (
             cv2.cvtColor(image, cv2.COLOR_BGRA2RGBA)
             if image.shape[2] == 4
             else cv2.cvtColor(image, cv2.COLOR_BGR2RGBA)
         )
-        codec.save_format_preserved(original_source, output, rgba)
+        # 灰度原图含彩色译字时自动保彩升级，纯黑白译图保持原灰度模式。
+        codec.save_format_preserved(
+            original_source, output, rgba, allow_gray_upgrade=True
+        )
         return
     codec.save_raster(output, image)
 
@@ -2698,8 +2712,8 @@ def _write_text_output(root, job, sheets):
     if output is not None:
         if (
             layers is None
-            and SOURCE_FORMATS[source.suffix.lower()]
-            == SOURCE_FORMATS[output.suffix.lower()]
+            and codec.SOURCE_FORMATS[source.suffix.lower()]
+            == codec.SOURCE_FORMATS[output.suffix.lower()]
         ):
             output.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(source, output)  # 原样交付，包含原始 EXIF、调色板等元数据。

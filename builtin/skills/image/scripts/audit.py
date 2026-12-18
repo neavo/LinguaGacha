@@ -90,9 +90,7 @@ def _mode_compatible(expected_mode, actual_mode, fmt, rel, palette_upgraded_set)
         return True
     if fmt == "PNG" and expected_mode == "P" and rel in palette_upgraded_set:
         return actual_mode in ("RGB", "RGBA")
-    if fmt == "GIF" and expected_mode in ("P", "L") and actual_mode == "P":
-        return True
-    return False
+    return bool(fmt == "GIF" and expected_mode in ("P", "L") and actual_mode == "P")
 
 
 def _audit_output_files(

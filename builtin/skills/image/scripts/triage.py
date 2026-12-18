@@ -522,6 +522,15 @@ def _draw_coord_grid(tile_rgb, x0, y0, orig_w, orig_h, scale, step, font):
     return np.array(pil_tile)
 
 
+def _prepare_crop_panel(panel_rgba, light_opt, *, size, interp, grid_args):
+    """将单幅面板合成到指定棋盘格并按需绘制像素坐标网格。"""
+    vis = codec.composite_on_checker(panel_rgba, light=light_opt)
+    scaled = cv2.resize(vis, size, interpolation=interp)
+    if grid_args is None:
+        return scaled
+    return _draw_coord_grid(scaled, *grid_args)
+
+
 def make_crop_sheet(args, _runtime=None):
     """拼装高清核对拼图：统一支持局部放大、坐标网格、深浅双底色、原译并排及小按钮成对核对表。"""
     crops = args["crops"]
@@ -573,16 +582,8 @@ def make_crop_sheet(args, _runtime=None):
             else cv2.INTER_AREA
         )
         nh, nw = max(1, round(sh * scale)), max(1, round(sw * scale))
-
-        def prep_panel(panel_rgba, light_opt):
-            """将单幅面板合成到指定棋盘格并按需绘制像素坐标网格。"""
-            vis = codec.composite_on_checker(panel_rgba, light=light_opt)
-            scaled = cv2.resize(vis, (nw, nh), interpolation=interp)
-            return (
-                _draw_coord_grid(scaled, x0, y0, sw, sh, scale, step, font)
-                if show_grid
-                else scaled
-            )
+        panel_size = (nw, nh)
+        grid_args = (x0, y0, sw, sh, scale, step, font) if show_grid else None
 
         panels = []
         if spec.get("comparePath"):
@@ -597,11 +598,37 @@ def make_crop_sheet(args, _runtime=None):
                 if spec.get("lightChecker") is None
                 else spec["lightChecker"]
             )
-            panels.extend((prep_panel(sub, use_light), prep_panel(comp_rgba, use_light)))
+            panels.extend(
+                (
+                    _prepare_crop_panel(
+                        sub, use_light, size=panel_size, interp=interp, grid_args=grid_args
+                    ),
+                    _prepare_crop_panel(
+                        comp_rgba, use_light, size=panel_size, interp=interp, grid_args=grid_args
+                    ),
+                )
+            )
         elif dual_bg and np.any(sub[:, :, 3] < 255):
-            panels.extend((prep_panel(sub, False), prep_panel(sub, True)))
+            panels.extend(
+                (
+                    _prepare_crop_panel(
+                        sub, False, size=panel_size, interp=interp, grid_args=grid_args
+                    ),
+                    _prepare_crop_panel(
+                        sub, True, size=panel_size, interp=interp, grid_args=grid_args
+                    ),
+                )
+            )
         else:
-            panels.append(prep_panel(sub, spec.get("lightChecker")))
+            panels.append(
+                _prepare_crop_panel(
+                    sub,
+                    spec.get("lightChecker"),
+                    size=panel_size,
+                    interp=interp,
+                    grid_args=grid_args,
+                )
+            )
 
         if len(panels) == 2:
             sep = np.full((nh, PANEL_DIVIDER_WIDTH, 3), PANEL_DIVIDER_GRAY, dtype=np.uint8)
