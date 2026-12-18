@@ -60,7 +60,7 @@ const MANIFEST_FIELDS = {
   video: VIDEO_SCHEMA,
 };
 
-/** 并行识别期间允许尚未发布的分支缺失。 */
+/** 准备阶段分步发布前允许尚未结算的分支缺失。 */
 export const MEDIA_WORK_MANIFEST_SCHEMA = Type.Object(
   {
     ...MANIFEST_FIELDS,

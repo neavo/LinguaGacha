@@ -27,9 +27,16 @@ function python() {
  * 调整收尾时限或租约归还条件时，须同步修改 `media/scripts/inference.mjs`。
  */
 const CLOSE_TIMEOUT_MS = 30_000;
-// 双份 LaMa 会显著增加内存占用，低核或内存不足时只开一个主通道。
-const MIN_CORES = 8;
-const MIN_FREE_BYTES = 4 * 1024 ** 3;
+const GIB = 1024 ** 3; // 整机 RAM 分档门槛的字节换算单位。
+/**
+ * 按逻辑核数与整机 RAM 选择 CPU 推理通道数（1/2/3 × 4 线程），
+ * 避免逻辑核超订与低内存换页；变更分档门槛时，须同步修改 `media/scripts/inference.mjs`。
+ */
+const CPU_WORKER_TIERS = Object.freeze([
+  { cores: 16, ram: 14 * GIB, workers: 3 }, // 高核大内存开 3 通道（12 线程）。
+  { cores: 8, ram: 10 * GIB, workers: 2 }, // 主流中配开 2 通道（8 线程）。
+]);
+/** 各图片命令启动推理前必须齐备的模型键。 */
 const MODEL_REQUIREMENTS = Object.freeze({
   scan: ["bubble", "detection", "recognition", "dictionary"],
   prepare: ["text_mask", "inpaint"],
@@ -37,6 +44,13 @@ const MODEL_REQUIREMENTS = Object.freeze({
 });
 
 let shutdown_failure; // 无法确认资源已退出时，本次脚本停止创建推理资源。
+
+/** 按本机硬件返回匹配的 CPU 推理通道数，未达门槛时固定单通道。 */
+function cpu_workers() {
+  const cores = os.availableParallelism();
+  const ram = os.totalmem();
+  return CPU_WORKER_TIERS.find((tier) => cores >= tier.cores && ram >= tier.ram)?.workers ?? 1;
+}
 
 /** 只校验本次命令需要的模型，缺失时不启动推理，也不触发设备降级。 */
 function runtime_config(command, device) {
@@ -49,7 +63,7 @@ function runtime_config(command, device) {
   }
   return {
     device,
-    workers: os.availableParallelism() >= MIN_CORES && os.freemem() >= MIN_FREE_BYTES ? 2 : 1,
+    workers: cpu_workers(),
     host_dir: path.dirname(process.execPath),
     ep_cache_dir: path.join(uv.directory, ".webgpu-ep"),
     models: Object.fromEntries(

@@ -19,7 +19,7 @@ from pathlib import Path
 import numpy as np
 import onnxruntime as ort
 
-VISION_THREADS = 4  # 主通道单次推理线程数，WebGPU 未接管的算子也使用此配置。
+VISION_THREADS = 4  # 视觉会话单次推理线程数，CPU 通道与 WebGPU 未接管算子共用。
 MIN_DXC = (1, 10)  # Windows EP 0.6.0 随附的 DXC 1.8 无法编译 Dawn 请求的着色器。
 REASON_LIMIT = 160  # 完整异常写入 stderr，工具回执只保留单行摘要。
 
@@ -283,11 +283,11 @@ class VisionRuntime:
             _debug(text)
             self.send(event="log", text=text)
 
-    def _cpu(self, kind, run, data, threads):
+    def _cpu(self, kind, run, data):
         """线程池负责分派任务，同一线程逐次复用本模型会话。"""
         sessions = vars(self.cpu)
         if kind not in sessions:
-            sessions[kind] = _session(self.models[kind], threads)
+            sessions[kind] = _session(self.models[kind], VISION_THREADS)
         return run(sessions[kind], data)
 
     def _run(self, kind, run, data):
@@ -310,7 +310,7 @@ class VisionRuntime:
                 self.sessions.clear()
                 self.gpu = None
                 self.send(event="release_gpu")
-        return self._cpu(kind, run, data, VISION_THREADS)
+        return self._cpu(kind, run, data)
 
     def close(self):
         """正常退出由 Node 确认进程结束后归还租约，清理超时交给宿主监管。"""
@@ -346,11 +346,9 @@ class VisionRuntime:
             "recognition",
             lambda session, batch: _recognize(session, batch, valid_steps),
             data,
-            REC_THREADS,
         )
 
 
-REC_THREADS = 2  # 视觉识别与检测并行，给语音分支留出 CPU。
 RECOGNITION_HEIGHT = 48
 VAD_STATE_SHAPE = (1, 128, 19, 1)  # 每层 FSMN 跨音频块的循环缓存。
 VAD_CACHES = 4
@@ -370,8 +368,9 @@ class SpeechRuntime:
             models["asr_tokenizer"], models["asr_alignment_tokenizer"]
         )
         self.pool = ThreadPoolExecutor(max_workers=workers)
-        self.local = threading.local()
-        self.state = None
+        self.local = threading.local()  # 各工作线程独占的编码器与解码器会话缓存。
+        self.state = None  # FSMN-VAD 四层循环状态缓存，跨音频块传递。
+        self.warmup = None  # VAD 期间提交的首份 ASR 预热任务，首次识别前结算。
 
     def _encoder(self):
         """对齐只用编码器，不加载解码器。"""
@@ -387,8 +386,8 @@ class SpeechRuntime:
         return encoder, self.local.decoder
 
     def warmup_asr(self):
-        """VAD 期间并行加载识别模型，首次识别前检查预热结果。"""
-        self.warmup = [self.pool.submit(self._load_asr) for _ in range(self.workers)]
+        """VAD 期间预热首份识别会话；多批次时其余工作线程按需懒加载。"""
+        self.warmup = self.pool.submit(self._load_asr)
         self.vad = _session(self.models["vad"], 1)
 
     def detect_speech(self, features):
@@ -419,9 +418,9 @@ class SpeechRuntime:
         """将一批时长相近的片段交给下一个空闲线程。"""
         import cohere
 
-        for task in self.warmup:
-            task.result()
-        self.warmup.clear()
+        if self.warmup is not None:
+            self.warmup.result()
+            self.warmup = None
 
         def recognize():
             """在线程池内取得当前线程的会话。"""

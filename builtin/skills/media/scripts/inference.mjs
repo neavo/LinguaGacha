@@ -36,12 +36,31 @@ const CLOSE_TIMEOUT_MS = 30_000;
 let gpu_pending = Promise.resolve(); // 本技能的 GPU 作业共用队尾，覆盖原生资源收尾。
 let shutdown_failure; // 无法确认资源已退出时，本次脚本停止创建推理资源。
 
-/** 按核心数与可用内存选择 2 档 CPU ASR 并发配置，兼顾并行画面检测余量。 */
-function asr_profile() {
+const GIB = 1024 ** 3; // 整机 RAM 分档门槛的字节换算单位。
+const ASR_THREADS = 4; // 单 ONNX 语音会话 CPU 线程甜点。
+const ASR_BATCH = 4; // 同批时长相近语音段数，平衡解码吞吐与批内填充。
+/**
+ * 按逻辑核数与整机 RAM 选择 CPU 推理通道数（1/2/3 × 4 线程），
+ * 避免逻辑核超订与低内存换页；变更分档门槛时，须同步修改 `image/scripts/inference.mjs`。
+ */
+const CPU_WORKER_TIERS = Object.freeze([
+  { cores: 16, ram: 14 * GIB, workers: 3 }, // 高核大内存开 3 通道（12 线程）。
+  { cores: 8, ram: 10 * GIB, workers: 2 }, // 主流中配开 2 通道（8 线程）。
+]);
+
+/** 按本机硬件返回匹配的 CPU 推理通道数，未达门槛时固定单通道。 */
+function cpu_workers() {
   const cores = os.availableParallelism();
-  const free_gib = os.freemem() / 1024 ** 3;
-  // 统一 2 通道（约 1.8 GB）与 batch=4，高核充裕内存升至每通道 4 线程。
-  return { workers: 2, threads: cores > 4 && free_gib >= 4 ? 4 : 2, batch: 4 };
+  const ram = os.totalmem();
+  return CPU_WORKER_TIERS.find((tier) => cores >= tier.cores && ram >= tier.ram)?.workers ?? 1;
+}
+
+/** 对白识别与时间对齐共用的纯 CPU 会话并发配置。 */
+function asr_profile() {
+  return {
+    workers: cpu_workers(),
+    threads: Math.min(ASR_THREADS, os.availableParallelism()),
+  };
 }
 
 /** 只传本次任务需要的模型。纯音频不传 GPU 配置。 */
@@ -136,7 +155,7 @@ class Helper {
   }
 }
 
-/** 画面、音频、图集各用一个独立进程，语音识别可以与画面检测并行。 */
+/** 画面、音频、图集各用独立短生命周期进程，阶段结束即由系统彻底回收模型内存与显存。 */
 async function helper(command, args, runtime) {
   if (shutdown_failure) throw shutdown_failure;
   const session = new Helper();
@@ -154,7 +173,7 @@ async function helper(command, args, runtime) {
 function run_vision_operation(device, action) {
   const runtime = runtime_config(["detection", "recognition"], {
     device,
-    workers: 2,
+    workers: cpu_workers(),
     host_dir: path.dirname(process.execPath),
     ep_cache_dir: path.join(uv.directory, ".webgpu-ep"),
   });
@@ -166,10 +185,9 @@ function run_vision_operation(device, action) {
 
 /**
  * 一次解码完成人声检测与本地识别，返回整片秒数的人声区间与句级条目。
- * 对白识别固定在纯 CPU 多核池执行，不占用 GPU 租约，使视频对白与画面 OCR 可真正并行。
+ * 对白识别固定在纯 CPU 多核池执行，不占用 GPU 租约。
  */
 export async function listen(source, { track, language, stream, duration }) {
-  const { batch, ...profile } = asr_profile();
   const runtime = runtime_config(
     [
       "vad",
@@ -180,7 +198,7 @@ export async function listen(source, { track, language, stream, duration }) {
       "asr_tokenizer",
       "asr_alignment_tokenizer",
     ],
-    profile,
+    asr_profile(),
   );
   const { spans, windows } = await helper(
     "speech",
@@ -190,7 +208,7 @@ export async function listen(source, { track, language, stream, duration }) {
       track,
       center: SURROUND_CENTER.test(stream),
       language: ASR_LANGUAGES[language],
-      batch,
+      batch: ASR_BATCH,
     },
     runtime,
   );
