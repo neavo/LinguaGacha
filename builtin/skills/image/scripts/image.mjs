@@ -26,6 +26,17 @@ export {
   set_image_angles as setAngles,
 } from "./pages.mjs";
 
+export {
+  triageSources,
+  ocrBatch,
+  makeCropSheet,
+  eraseBatch,
+  renderStyled,
+  auditResidual,
+  auditDelivery,
+  buildCompare,
+} from "./workbench.mjs";
+
 /** 将指定气泡切换为分格排版。 */
 export function splitBubble(directory, target) {
   return set_image_bubble_layout(directory, target, "split");

@@ -357,33 +357,44 @@ def _pick_line_core(line_bgrs, line_dists, bg_lightness):
     """在单行前景内剥离外环描边/白晕，避免跨行混合距离场导致细笔画被误判。"""
     count = len(line_bgrs)
     max_d = max(1.0, float(line_dists.max()))
-    core_mask = np.ones(count, bool)
-    if count >= TEXT_SPLIT_MIN_SAMPLES:
-        labs = _bgr_to_lab(line_bgrs)
-        sample_idx = np.linspace(
-            0, count - 1, min(count, TEXT_SPLIT_SAMPLE_CAP), dtype=np.int32
-        )
-        c0, c1 = _deterministic_two_means(labs[sample_idx])
-        if float(np.linalg.norm(c0 - c1)) >= TEXT_SPLIT_MIN_DE:
-            labels = (
-                np.sum((labs - c1) ** 2, axis=1) < np.sum((labs - c0) ** 2, axis=1)
-            ).astype(np.int32)
-            cnt0, cnt1 = int(np.sum(labels == 0)), int(np.sum(labels == 1))
-            if min(cnt0, cnt1) / count >= TEXT_SPLIT_MIN_RATIO:
-                m0, m1 = labels == 0, labels == 1
-                norm_dists = line_dists / max_d
-                touches = line_dists <= TEXT_EDGE_TOUCH_DIST
-                inner0 = float(np.median(norm_dists[m0])) - float(np.mean(touches[m0]))
-                inner1 = float(np.median(norm_dists[m1])) - float(np.mean(touches[m1]))
-                if abs(inner0 - inner1) >= TEXT_SPLIT_DEPTH_GAP:
-                    core_mask = m0 if inner0 > inner1 else m1
-                else:
-                    # 深度接近时（如细深字配宽白晕），优先取与局部底色明度反差更显著的一层。
-                    gap0 = abs(float(c0[0]) - bg_lightness)
-                    gap1 = abs(float(c1[0]) - bg_lightness)
-                    if abs(gap0 - gap1) >= 20.0:
-                        core_mask = m0 if gap0 > gap1 else m1
+def _split_foreground_layers(line_bgrs, line_dists, bg_lightness):
+    """按内层骨架深度与背景明度反差，将单块前景像素拆分为 `(core_mask, has_outer_layer)`。"""
+    count = len(line_bgrs)
+    max_d = max(1.0, float(line_dists.max()))
+    if count < TEXT_SPLIT_MIN_SAMPLES:
+        return np.ones(count, bool), False
+    labs = _bgr_to_lab(line_bgrs)
+    sample_idx = np.linspace(
+        0, count - 1, min(count, TEXT_SPLIT_SAMPLE_CAP), dtype=np.int32
+    )
+    c0, c1 = _deterministic_two_means(labs[sample_idx])
+    if float(np.linalg.norm(c0 - c1)) < TEXT_SPLIT_MIN_DE:
+        return np.ones(count, bool), False
+    labels = (
+        np.sum((labs - c1) ** 2, axis=1) < np.sum((labs - c0) ** 2, axis=1)
+    ).astype(np.int32)
+    cnt0, cnt1 = int(np.sum(labels == 0)), int(np.sum(labels == 1))
+    if min(cnt0, cnt1) / count < TEXT_SPLIT_MIN_RATIO:
+        return np.ones(count, bool), False
 
+    m0, m1 = labels == 0, labels == 1
+    norm_dists = line_dists / max_d
+    touches = line_dists <= TEXT_EDGE_TOUCH_DIST
+    inner0 = float(np.median(norm_dists[m0])) - float(np.mean(touches[m0]))
+    inner1 = float(np.median(norm_dists[m1])) - float(np.mean(touches[m1]))
+    if abs(inner0 - inner1) >= TEXT_SPLIT_DEPTH_GAP:
+        return (m0 if inner0 > inner1 else m1), True
+    # 深度接近时（如细深字配宽白晕），优先取与局部底色明度反差更显著的一层。
+    gap0 = abs(float(c0[0]) - bg_lightness)
+    gap1 = abs(float(c1[0]) - bg_lightness)
+    if abs(gap0 - gap1) >= 20.0:
+        return (m0 if gap0 > gap1 else m1), True
+    return np.ones(count, bool), False
+
+
+def _pick_line_core(line_bgrs, line_dists, bg_lightness):
+    """在单行前景内按距离场深度剥离外层描边或光晕，提取字芯像素。"""
+    core_mask, _ = _split_foreground_layers(line_bgrs, line_dists, bg_lightness)
     core_bgrs = line_bgrs[core_mask]
     core_dists = line_dists[core_mask]
     # 仅粗笔画去外缘过渡，细笔画（1-2px）保留全部字芯像素以免被滤空。
@@ -549,3 +560,171 @@ def render_fill(image, mask, color):
         image[edge] * (1 - alpha) + result[edge] * alpha + 0.5
     ).astype(np.uint8)
     return result
+
+
+# CG/UI 双色采样与确定性渐变及 Alpha 残影修复常量。
+DUAL_COLOR_PAD, DUAL_COLOR_RING_RADIUS = 6, 5  # 双色采样裁窗外扩像素与背景环半径。
+GRADIENT_RING_WIDTH = 6  # 线性渐变采样的环带像素宽度。
+ALPHA_TEXT_RING_RADIUS, ALPHA_TEXT_MIN_RING = 5, 16  # Alpha 残影检测外环半径与最少环带像素。
+ALPHA_TEXT_DELTA, ALPHA_TEXT_MIN_RATIO = 12, 0.04  # 判定 Alpha 通道存在文字痕迹的差值门槛与占比。
+ALPHA_INPAINT_RADIUS = 3  # OpenCV 局部流形修补默认邻域半径（像素）。
+
+
+def sample_text_and_stroke_colors(image_bgr, box_mask):
+    """在单列或单框内分离文字字芯主色与可选描边色，返回 `(text_rgb, stroke_rgb | None)`。"""
+    h, w = image_bgr.shape[:2]
+    ys, xs = np.nonzero(box_mask > 0)
+    if ys.size < TEXT_MIN_SUPPORT:
+        return [255, 255, 255], None
+    y0 = max(0, int(ys.min()) - DUAL_COLOR_PAD)
+    y1 = min(h, int(ys.max()) + DUAL_COLOR_PAD + 1)
+    x0 = max(0, int(xs.min()) - DUAL_COLOR_PAD)
+    x1 = min(w, int(xs.max()) + DUAL_COLOR_PAD + 1)
+    sub = image_bgr[y0:y1, x0:x1, :3]
+    local_box = box_mask[y0:y1, x0:x1] > 0
+    ring = (
+        cv2.dilate(local_box.astype(np.uint8) * 255, ellipse(DUAL_COLOR_RING_RADIUS)) > 0
+    ) & ~local_box
+    bg_pixels = sub[ring]
+    palette = (
+        _extract_palette_lab(bg_pixels)
+        if len(bg_pixels) >= RING_MIN_SAMPLES
+        else DEFAULT_BG_LAB
+    )
+    fg_ys, fg_xs = np.nonzero(local_box)
+    pix_bgr = sub[fg_ys, fg_xs]
+    de, threshold = _delta_e_otsu(
+        _bgr_to_lab(pix_bgr), palette, np.ones(len(pix_bgr), bool)
+    )
+    fg_sel = de >= threshold
+    if np.count_nonzero(fg_sel) < TEXT_MIN_FG:
+        bg_med = _median_color(bg_pixels) if len(bg_pixels) else None
+        return _fallback_text_color(bg_med), None
+
+    fg_map = np.zeros(local_box.shape, np.uint8)
+    fg_map[fg_ys[fg_sel], fg_xs[fg_sel]] = 1
+    dist = cv2.distanceTransform(fg_map, cv2.DIST_L2, cv2.DIST_MASK_PRECISE)
+    fg_bgr = sub[fg_map > 0]
+    fg_dist = dist[fg_map > 0]
+    core_mask, has_outer = _split_foreground_layers(
+        fg_bgr, fg_dist, float(palette[0, 0])
+    )
+    stroke_rgb = None
+    if has_outer and np.count_nonzero(~core_mask) >= TEXT_MIN_FG:
+        stroke_bgr = _dominant_color(
+            fg_bgr[~core_mask], bin_size=TEXT_CORE_BIN, distance=TEXT_CORE_DISTANCE
+        )
+        stroke_rgb = _snap_text_rgb(stroke_bgr)
+    ink_bgr = _dominant_color(
+        fg_bgr[core_mask], bin_size=TEXT_CORE_BIN, distance=TEXT_CORE_DISTANCE
+    )
+    return _snap_text_rgb(ink_bgr), stroke_rgb
+
+
+def _interpolate_vertical_gradient(image, mask_bool, ring_width):
+    """沿纵轴在掩码左右环带采样中位色并逐行线性插值（水平渐变经转置复用同一实现）。"""
+    h, w, ch = image.shape
+    ys, xs = np.nonzero(mask_bool)
+    y0, y1 = int(ys.min()), int(ys.max()) + 1
+    x0, x1 = int(xs.min()), int(xs.max()) + 1
+    lx0, lx1 = max(0, x0 - ring_width), x0
+    rx0, rx1 = x1, min(w, x1 + ring_width)
+    known_y, known_c = [], []
+    for y in range(max(0, y0 - 2), min(h, y1 + 2)):
+        samples = [
+            image[y, sx0:sx1][~mask_bool[y, sx0:sx1]]
+            for sx0, sx1 in ((lx0, lx1), (rx0, rx1))
+            if sx1 > sx0
+        ]
+        samples = [s for s in samples if len(s)]
+        if samples:
+            known_y.append(y)
+            known_c.append(np.median(np.concatenate(samples, axis=0), axis=0))
+    if not known_y:
+        return image.copy()
+    result = image.copy()
+    ky = np.asarray(known_y, np.float32)
+    kc = np.asarray(known_c, np.float32)
+    for y in range(y0, y1):
+        row_mask = mask_bool[y, x0:x1]
+        if np.any(row_mask):
+            color = np.array([np.interp(y, ky, kc[:, c]) for c in range(ch)], np.float32)
+            result[y, x0:x1][row_mask] = np.rint(color).clip(0, 255).astype(np.uint8)
+    return result
+
+
+def fill_linear_gradient(image, mask, *, axis="auto", ring_width=GRADIENT_RING_WIDTH):
+    """按掩码周边背景检测水平或垂直线性渐变并插值重建，支持 BGR 与 BGRA。"""
+    m = mask > 0
+    if not np.any(m):
+        return image.copy()
+    h, w, ch = image.shape
+    ys, xs = np.nonzero(m)
+    y0, y1 = int(ys.min()), int(ys.max()) + 1
+    x0, x1 = int(xs.min()), int(xs.max()) + 1
+    if axis == "auto":  # 比较上下环与左右环的中位色差自动选定主渐变轴。
+        top = image[max(0, y0 - ring_width) : y0, x0:x1]
+        bot = image[y1 : min(h, y1 + ring_width), x0:x1]
+        lft = image[y0:y1, max(0, x0 - ring_width) : x0]
+        rgt = image[y0:y1, x1 : min(w, x1 + ring_width)]
+        v_diff = (
+            float(
+                np.linalg.norm(
+                    np.median(top.reshape(-1, ch), axis=0)
+                    - np.median(bot.reshape(-1, ch), axis=0)
+                )
+            )
+            if top.size and bot.size
+            else 0.0
+        )
+        h_diff = (
+            float(
+                np.linalg.norm(
+                    np.median(lft.reshape(-1, ch), axis=0)
+                    - np.median(rgt.reshape(-1, ch), axis=0)
+                )
+            )
+            if lft.size and rgt.size
+            else 0.0
+        )
+        axis = "vertical" if v_diff >= h_diff else "horizontal"
+    if axis == "vertical":
+        return _interpolate_vertical_gradient(image, m, ring_width)
+    return _interpolate_vertical_gradient(
+        image.swapaxes(0, 1), m.swapaxes(0, 1), ring_width
+    ).swapaxes(0, 1)
+
+
+def detect_alpha_text(image_bgra, mask, *, delta=ALPHA_TEXT_DELTA):
+    """检测 BGRA 掩码内是否存在写入 Alpha 通道的文字残影，返回 `(是否命中, 周边底板 Alpha)`。"""
+    if image_bgra.shape[2] != 4 or not np.any(mask):
+        return False, 255
+    m = mask > 0
+    ring = (
+        cv2.dilate(m.astype(np.uint8) * 255, ellipse(ALPHA_TEXT_RING_RADIUS)) > 0
+    ) & ~m
+    if np.count_nonzero(ring) < ALPHA_TEXT_MIN_RING:
+        return False, 255
+    bg_alpha = int(np.rint(np.median(image_bgra[:, :, 3][ring])))
+    if bg_alpha <= TRANSPARENT_ALPHA_MAX:
+        return False, bg_alpha
+    inner_alpha = image_bgra[:, :, 3][m]
+    ratio = float(np.mean(np.abs(inner_alpha.astype(np.int32) - bg_alpha) >= delta))
+    return ratio >= ALPHA_TEXT_MIN_RATIO, bg_alpha
+
+
+def inpaint_with_alpha(
+    image, mask, *, radius=ALPHA_INPAINT_RADIUS, method="telea", lock_alpha=None
+):
+    """OpenCV 局部修补；BGRA 同步修复 RGB 与 Alpha 通道（可选锁定底板 Alpha 消除透明鬼影）。"""
+    flag = cv2.INPAINT_NS if method == "ns" else cv2.INPAINT_TELEA
+    m_u8 = (mask > 0).astype(np.uint8) * 255
+    if image.shape[2] == 3:
+        return cv2.inpaint(image, m_u8, radius, flag)
+    rgb = cv2.inpaint(image[:, :, :3], m_u8, radius, flag)
+    if lock_alpha is not None:
+        alpha = image[:, :, 3].copy()
+        alpha[m_u8 > 0] = int(lock_alpha)
+    else:
+        alpha = cv2.inpaint(image[:, :, 3], m_u8, radius, flag)
+    return np.dstack((rgb, alpha))

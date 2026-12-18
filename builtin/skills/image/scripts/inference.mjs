@@ -41,7 +41,41 @@ const MODEL_REQUIREMENTS = Object.freeze({
   scan: ["bubble", "detection", "recognition", "dictionary"],
   prepare: ["text_mask", "inpaint"],
   edit_regions: ["inpaint"],
+  ocr_batch: ["detection", "recognition", "dictionary"],
+  audit_residual: ["detection", "recognition", "dictionary"],
 });
+
+// 无需本地 ONNX 模型的纯确定性去字策略集合。
+const DETERMINISTIC_ERASE_STRATEGIES = new Set([
+  "transparent",
+  "solid",
+  "gradient",
+  "alpha_inpaint",
+  "cv_inpaint",
+  "donor",
+]);
+
+/** 按命令与实际参数动态计算本次调用必需的模型键，允许纯确定性 UI 去字在无模型环境下运行。 */
+function required_models(command, args) {
+  if (command === "edit_regions") {
+    const needsTextMask = (args?.edits ?? []).some((e) => e?.create?.kind === "unframed");
+    return needsTextMask ? ["text_mask", "inpaint"] : ["inpaint"];
+  }
+  if (command === "erase_batch") {
+    if (args?.requireModels === false) return undefined;
+    const jobs = args?.jobs ?? [];
+    const needs = new Set();
+    for (const job of jobs) {
+      for (const reg of job?.regions ?? []) {
+        if (reg?.useTextMask) needs.add("text_mask");
+        const strategy = reg?.strategy ?? "auto";
+        if (!DETERMINISTIC_ERASE_STRATEGIES.has(strategy)) needs.add("inpaint");
+      }
+    }
+    return needs.size ? [...needs] : undefined;
+  }
+  return MODEL_REQUIREMENTS[command];
+}
 
 let shutdown_failure; // 无法确认资源已退出时，本次脚本停止创建推理资源。
 
@@ -53,8 +87,8 @@ function cpu_workers() {
 }
 
 /** 只校验本次命令需要的模型，缺失时不启动推理，也不触发设备降级。 */
-function runtime_config(command, device) {
-  const keys = MODEL_REQUIREMENTS[command];
+function runtime_config(command, args, device) {
+  const keys = required_models(command, args);
   if (!keys) return undefined;
   for (const kind of keys) {
     if (!model_exists(ws.modelsDirectory, IMAGE_RESOURCES[kind])) {
@@ -192,7 +226,7 @@ export function pixels(command, args, device = "auto") {
     throw new Error("Invalid image device; expected 'auto' or 'cpu'");
   const result = tail.then(async () => {
     if (shutdown_failure) throw shutdown_failure;
-    const runtime = runtime_config(command, device);
+    const runtime = runtime_config(command, args, device);
     if (
       active_session &&
       (active_session.failure ||

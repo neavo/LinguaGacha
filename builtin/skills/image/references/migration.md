@@ -26,8 +26,8 @@ if ((await stat(source)).isDirectory()) {
 准备好 `directory` 后，通过 `const { book, records } = image.read(directory)` 读取清单，并按需执行维护：
 
 - **修正原文**：编辑 `${directory}/package/items.json` 中的 `message`，调用 `image.pack(directory, output)` 重新封包，再按 `files.replaces` 提交替换。
-- **调整版式、字号、角度或字色**：直接对展开后的 `directory` 调用主技能中的 `splitBubble`、`mergeBubble`、`setFontSizes`、`setAngles` 或 `setTextColors`，封包后按 `files.replaces` 提交。
-- **补消字、修改掩码或补录漏检区域**：无需原扫描目录，直接对展开后的 `directory` 调用主技能中的 `inspectPage`（按需）与 `editRegions` 一次完成编辑与封包，再按 `files.replaces` 提交替换。
+- **调整版式、字号、角度或字色**：直接对展开后的 `directory` 调用 [常规漫画流程](manga.md) 中的 `splitBubble`、`mergeBubble`、`setFontSizes`、`setAngles` 或 `setTextColors`，封包后按 `files.replaces` 提交。
+- **补消字、修改掩码或补录漏检区域**：无需原扫描目录，直接对展开后的 `directory` 调用 [常规漫画流程](manga.md) 中的 `inspectPage`（按需）与 `editRegions` 一次完成编辑与封包，再按 `files.replaces` 提交替换。
 
 ## 3. 迁移旧版 `.image` 资产（缺少 `patch.mask` 或使用 `backgroundColor`）
 

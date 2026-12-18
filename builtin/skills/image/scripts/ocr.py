@@ -38,13 +38,13 @@ _IMAGE_SIDE = 1280  # 单页检测优先召回。
 _IMAGE_THRESHOLD, _IMAGE_BOX_THRESHOLD, _IMAGE_UNCLIP = 0.15, 0.25, 1.4
 
 
-def image_detection_input(image):
-    """按页面比例控制 1280 像素预算；超长页面不放大。"""
+def image_detection_input(image, side=_IMAGE_SIDE):
+    """按页面比例控制长边像素预算；超长页面按面积折算且不放大。"""
     height, width = image.shape[:2]
     if max(height, width) / min(height, width) > 2:
-        ratio = min(1.0, math.sqrt(0.75 * _IMAGE_SIDE * _IMAGE_SIDE / (height * width)))
+        ratio = min(1.0, math.sqrt(0.75 * side * side / (height * width)))
     else:
-        ratio = _IMAGE_SIDE / max(height, width)
+        ratio = side / max(height, width)
     return _detection_input(image, ratio)
 
 
