@@ -49,7 +49,7 @@ describe("lingua-mascot-state", () => {
       happy_until: now + 1000,
       error_until: now + 1000,
     };
-    expect(resolve_mascot_pose(attention, hot, now, true)).toBe("dragging");
+    expect(resolve_mascot_pose(attention, hot, now, { dragging: true })).toBe("dragging");
     expect(resolve_mascot_pose(attention, hot, now)).toBe("dizzy");
     expect(resolve_mascot_pose(attention, { ...hot, dizzy_until: 0 }, now)).toBe("pout");
     expect(resolve_mascot_pose(attention, { ...hot, dizzy_until: 0, pout_until: 0 }, now)).toBe(
@@ -59,8 +59,11 @@ describe("lingua-mascot-state", () => {
     const later = base_interaction.last_active_at + MASCOT_TIMING.IDLE_TO_SLEEP_MS * 2;
     const celebrating = { ...base_interaction, celebration: pick_session_speech("celebrate").key };
     expect(resolve_mascot_pose("idle", celebrating, later)).toBe("celebrate");
-    expect(resolve_mascot_pose("working", celebrating, later)).toBe("working");
-    expect(resolve_mascot_pose("error", celebrating, later)).toBe("error");
+    expect(resolve_mascot_pose("idle", base_interaction, later, { show_star: true })).toBe(
+      "celebrate",
+    );
+    expect(resolve_mascot_pose("working", celebrating, later, { show_star: true })).toBe("working");
+    expect(resolve_mascot_pose("error", celebrating, later, { show_star: true })).toBe("error");
 
     // 会话级连戳炸毛与超窗重置
     expect(commit_session_poke(1_000).kind).toBe("happy");
@@ -291,6 +294,21 @@ describe("lingua-mascot-state", () => {
     expect(
       resolve_mascot_bubble({
         ...options,
+        pose: "celebrate",
+        interaction: base_interaction,
+      }),
+    ).toEqual({ kind: "star", speech_key: null });
+    expect(
+      resolve_mascot_bubble({
+        ...options,
+        pose: "sleep",
+        active_tip: null,
+        interaction: base_interaction,
+      }),
+    ).toBeNull();
+    expect(
+      resolve_mascot_bubble({
+        ...options,
         pose: "pout",
         interaction: { ...base_interaction, speech: { kind: "bump", key: k1 } },
       }),
@@ -363,7 +381,7 @@ describe("lingua-mascot-state", () => {
     ]);
   });
 
-  it("离屏按步速续走，入睡后停止补算，长任务限制补算时长", () => {
+  it("离屏按步速续走，入睡或点星庆祝后停止补算，长任务限制补算时长", () => {
     const walking = {
       ...read_mascot_session_runtime(() => ground.x_ratio),
       activity: "working",
@@ -383,9 +401,17 @@ describe("lingua-mascot-state", () => {
       start + elapsed,
       ground,
     );
+    const starring = catch_up_mascot_routine(
+      { ...walking, activity: "idle" },
+      start + elapsed,
+      ground,
+      true,
+    );
     const working = catch_up_mascot_routine(walking, start + elapsed, ground);
     expect(slept.interaction.routine).toBeNull();
     expect(slept.tick).toBeLessThan(working.tick);
+    expect(starring.x_ratio).toBe(walking.x_ratio);
+    expect(starring.tick).toBe(walking.tick + 1);
     expect(working.tick).toBe(MASCOT_ROUTINE.OFFLINE_CATCHUP_MAX_MS / ground.dt_ms);
   });
 });
