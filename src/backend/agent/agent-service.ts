@@ -45,6 +45,7 @@ import {
   type AgentInputCommandAck,
   type AgentTokenSpeedSnapshot,
   type AgentRunOutputSnapshot,
+  type AgentCompletedRoundSnapshot,
   type AgentMessageInput,
   type AgentQueuedInput,
   type AgentChatChange,
@@ -134,7 +135,7 @@ type AgentChatFields = Pick<
   | "usage"
   | "tokenSpeed"
   | "runOutput"
-  | "exportedRoundId"
+  | "completedRound"
 > & { readonly skills: readonly AgentSkillSnapshot[] };
 
 /** 占用完成后才能取消，命令则等待新轮次受理。 */
@@ -189,7 +190,7 @@ export class AgentService {
   private token_speed_snapshot: AgentTokenSpeedSnapshot = null;
   private token_speed_updated_at: number | null = null;
   private run_output: AgentRunOutputSnapshot = null; // 冻结值，仅属运行态；不入库避免持续增长日志放大整条持久化与序列化开销。
-  private exported_round_id: string | null = null; // 本次运行最后一轮成功且包含导出时记录，收尾后公开。
+  private completed_round: AgentCompletedRoundSnapshot | null = null; // 收尾前暂存结果，随空闲状态一起发布。
   private readonly store: AgentChatStorage;
   private record: AgentChatRecord | null = null;
   private pending_chat_id: string | null = null; // 首次写入前发布给前端的对话身份。
@@ -407,7 +408,7 @@ export class AgentService {
       usage: chat?.usage ?? EMPTY_AGENT_USAGE,
       tokenSpeed: this.token_speed_snapshot,
       runOutput: this.run_output,
-      exportedRoundId: this.run === null ? this.exported_round_id : null,
+      completedRound: this.run === null ? this.completed_round : null,
     };
   }
   /** 已有对话独立持有主控模型与思考等级；运行中修改只影响下一轮，不改写全局默认。 */
@@ -1011,7 +1012,6 @@ export class AgentService {
       interrupt: null,
     };
     this.run = run;
-    this.exported_round_id = null;
     return run;
   }
   /** 命令在受理后返回，运行结算覆盖预检、后台执行和清理。 */
@@ -1053,6 +1053,7 @@ export class AgentService {
   }
   /** 后台执行与取消共用收尾，清理故障由拥有者记录。 */
   private async run_work(chat: AgentChat, run: AgentRun, work: AgentWork): Promise<void> {
+    this.completed_round = null; // 预检失败时保留上一轮结果。
     const errors: unknown[] = [];
     try {
       await work();
@@ -1206,8 +1207,9 @@ export class AgentService {
         return;
       // 自动接续队列时不产生中间提醒，只考虑本次运行的最后一轮。
       if (next === null) {
-        if (status === "success" && execution.filesExported)
-          this.exported_round_id = execution.roundId;
+        if (status === "success" && execution.roundId !== null) {
+          this.completed_round = { roundId: execution.roundId, exported: execution.filesExported };
+        }
         return;
       }
 
@@ -1523,8 +1525,8 @@ export class AgentService {
         changes.push({ type: "token_speed", tokenSpeed: fields.tokenSpeed });
       if (!isDeepStrictEqual(fields.runOutput, previous.runOutput))
         changes.push({ type: "run_output", runOutput: fields.runOutput });
-      if (fields.exportedRoundId !== previous.exportedRoundId)
-        changes.push({ type: "exported_round", exportedRoundId: fields.exportedRoundId });
+      if (fields.completedRound !== previous.completedRound)
+        changes.push({ type: "completed_round", completedRound: fields.completedRound });
       for (const entry of timeline?.entries ?? []) changes.push({ type: "entry_upsert", entry });
       if (fields.state !== previous.state)
         changes.push({ type: "chat_status", state: fields.state });
@@ -1652,7 +1654,7 @@ export class AgentService {
     this.token_speed.reset();
     this.token_speed_snapshot = null;
     this.run_output = null;
-    this.exported_round_id = null;
+    this.completed_round = null;
     try {
       await run?.settlement;
     } finally {

@@ -778,7 +778,7 @@ describe("AgentService", () => {
     ]);
     expect(ends.at(-2).error).toBeUndefined();
 
-    // 2. doing 去重/跨错保留/清空，run_output 结算清空且不入历史，导出提醒仅成功后发布并随下轮清空。
+    // 2. doing 去重/跨错保留/清空，run_output 结算清空且不入历史，新运行清空上轮结果，成功后发布本轮导出状态。
     publish.mockClear();
     vi.spyOn(workspace, "run").mockImplementationOnce(
       async ({ doing, output, onFilesGenerated }) => {
@@ -798,11 +798,13 @@ describe("AgentService", () => {
       change_calls(publish).flatMap(([, e]) => (e.type === "run_output" ? [e.runOutput] : [])),
     ).toMatchObject([{ stdout: "步1\n", line: "步1" }, null]);
     expect(JSON.stringify(service.get_snapshot().entries)).not.toContain("步1");
-    const exported_id = service
-      .get_snapshot()
-      .entries.findLast((e) => e.kind === "user_message")!.id;
-    expect(service.get_snapshot().exportedRoundId).toBe(exported_id);
+    const exported = service.get_snapshot();
+    expect(exported.completedRound).toEqual({
+      roundId: exported.entries.findLast((e) => e.kind === "user_message")!.id,
+      exported: true,
+    });
 
+    publish.mockClear();
     vi.spyOn(workspace, "run").mockImplementationOnce(async ({ doing }) => {
       await doing!(null);
       return { images: [], execution: workspace_execution() };
@@ -810,7 +812,14 @@ describe("AgentService", () => {
     fake_state.mode = "tool_only";
     await service.send_message({ text: "清空" });
     await wait_for_idle(service);
-    expect(service.get_snapshot()).toMatchObject({ doing: null, exportedRoundId: null });
+    const plain = service.get_snapshot();
+    const plain_id = plain.entries.findLast((e) => e.kind === "user_message")!.id;
+    expect(plain.doing).toBeNull();
+    expect(
+      change_calls(publish).flatMap(([, e]) =>
+        e.type === "completed_round" ? [e.completedRound] : [],
+      ),
+    ).toEqual([null, { roundId: plain_id, exported: false }]);
   });
 
   it("流错误封口后 continue_chat 保留工具历史续跑，修订替换分支并支持离线修订最新 assistant", async () => {
@@ -824,6 +833,7 @@ describe("AgentService", () => {
       .entries.filter((e) => e.kind === "tool_call")
       .map((e) => e.id);
     expect(service.get_snapshot().entries[0]).toMatchObject({ status: "error" });
+    expect(service.get_snapshot().completedRound).toBeNull();
 
     fake_state.mode = "success";
     await service.continue_chat({});

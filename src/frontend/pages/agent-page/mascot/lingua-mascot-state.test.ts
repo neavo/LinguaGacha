@@ -59,11 +59,8 @@ describe("lingua-mascot-state", () => {
     const later = base_interaction.last_active_at + MASCOT_TIMING.IDLE_TO_SLEEP_MS * 2;
     const celebrating = { ...base_interaction, celebration: pick_session_speech("celebrate").key };
     expect(resolve_mascot_pose("idle", celebrating, later)).toBe("celebrate");
-    expect(resolve_mascot_pose("idle", base_interaction, later, { show_star: true })).toBe(
-      "celebrate",
-    );
-    expect(resolve_mascot_pose("working", celebrating, later, { show_star: true })).toBe("working");
-    expect(resolve_mascot_pose("error", celebrating, later, { show_star: true })).toBe("error");
+    expect(resolve_mascot_pose("working", celebrating, later)).toBe("working");
+    expect(resolve_mascot_pose("error", celebrating, later)).toBe("error");
 
     // 会话级连戳炸毛与超窗重置
     expect(commit_session_poke(1_000).kind).toBe("happy");
@@ -275,29 +272,22 @@ describe("lingua-mascot-state", () => {
 
     const now = 20_000;
     const k1 = s_dizzy.key;
-    const celebration = pick_session_speech("celebrate").key;
-    const options = { show_star: true, active_tip: tip, now };
-    expect(
-      resolve_mascot_bubble({
-        ...options,
-        pose: "dragging",
-        interaction: { ...base_interaction, celebration },
-      }),
-    ).toBeNull();
-    expect(
-      resolve_mascot_bubble({
-        ...options,
-        pose: "celebrate",
-        interaction: { ...base_interaction, celebration },
-      }),
-    ).toEqual({ kind: "star", speech_key: celebration });
-    expect(
-      resolve_mascot_bubble({
-        ...options,
-        pose: "celebrate",
-        interaction: base_interaction,
-      }),
-    ).toEqual({ kind: "star", speech_key: null });
+    const speech_key = pick_session_speech("celebrate").key;
+    const options = {
+      interaction: { ...base_interaction, celebration: speech_key },
+      show_star: true,
+      active_tip: tip,
+      now,
+    };
+    expect(resolve_mascot_bubble({ ...options, pose: "dragging" })).toBeNull();
+    expect(resolve_mascot_bubble({ ...options, pose: "celebrate" })).toEqual({
+      kind: "star",
+      speech_key,
+    });
+    expect(resolve_mascot_bubble({ ...options, pose: "celebrate", show_star: false })).toEqual({
+      kind: "speech",
+      speech_key,
+    });
     expect(
       resolve_mascot_bubble({
         ...options,
@@ -316,7 +306,6 @@ describe("lingua-mascot-state", () => {
     const working = {
       ...options,
       pose: "working",
-      show_star: false,
       interaction: {
         ...base_interaction,
         work_speech_until: now + 1,
@@ -381,7 +370,7 @@ describe("lingua-mascot-state", () => {
     ]);
   });
 
-  it("离屏按步速续走，入睡或点星庆祝后停止补算，长任务限制补算时长", () => {
+  it("离屏按步速续走，入睡或庆祝后停止补算，长任务限制补算时长", () => {
     const walking = {
       ...read_mascot_session_runtime(() => ground.x_ratio),
       activity: "working",
@@ -401,17 +390,20 @@ describe("lingua-mascot-state", () => {
       start + elapsed,
       ground,
     );
-    const starring = catch_up_mascot_routine(
-      { ...walking, activity: "idle" },
+    const celebrating = catch_up_mascot_routine(
+      {
+        ...walking,
+        activity: "idle",
+        interaction: { ...walking.interaction, celebration: pick_session_speech("celebrate").key },
+      },
       start + elapsed,
       ground,
-      true,
     );
     const working = catch_up_mascot_routine(walking, start + elapsed, ground);
     expect(slept.interaction.routine).toBeNull();
     expect(slept.tick).toBeLessThan(working.tick);
-    expect(starring.x_ratio).toBe(walking.x_ratio);
-    expect(starring.tick).toBe(walking.tick + 1);
+    expect(celebrating.x_ratio).toBe(walking.x_ratio);
+    expect(celebrating.tick).toBe(walking.tick + 1);
     expect(working.tick).toBe(MASCOT_ROUTINE.OFFLINE_CATCHUP_MAX_MS / ground.dt_ms);
   });
 });
