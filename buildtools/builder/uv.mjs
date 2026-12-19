@@ -8,27 +8,27 @@ import { ensure_cached_archive } from "./archive-cache.mjs";
 const UV_TARGETS = Object.freeze({
   "darwin-arm64": {
     name: "uv-aarch64-apple-darwin.tar.gz",
-    archive: "12d7e5283a4107716389940d8b7b9eff3e5e8152edf3cf51b26d3a7b6736b4ab",
+    archive: "9f29a3f22aff771cb5695eb5e3f77e359177e6d09ea0278b0aa3928ec6b63fb1",
   },
   "darwin-x64": {
     name: "uv-x86_64-apple-darwin.tar.gz",
-    archive: "eb37547e938896bcaa35fb0d7e52b41cb5f62cf4e41f5ea5cc676216e8ef25ff",
+    archive: "07fdb9ee2c47f75a690aa112499a47795d16f4d4c6003e1fb039d129a7f75f45",
   },
   "linux-arm64": {
     name: "uv-aarch64-unknown-linux-gnu.tar.gz",
-    archive: "2eefc2d3869caf3d37b709ac7c06b5edf41fedae286a0c0d98f62ee20f8980b4",
+    archive: "8c02faed8eca1fba99194a9ee56c4795ff78d894bb28559cc2898257d7a88fef",
   },
   "linux-x64": {
     name: "uv-x86_64-unknown-linux-gnu.tar.gz",
-    archive: "aed32e5d7f83da8d91dc5cd266791282eb2c4d0393ae825d26786d1cf72ac55c",
+    archive: "5ef099434875a9c9178db4c6d058b829f9b0619aaf9258ee38dec848acc216b9",
   },
   "win32-arm64": {
     name: "uv-aarch64-pc-windows-msvc.zip",
-    archive: "7f95115162af9e345304e9b4e3c7a24e0d0e1601220103b4fbffb7c1dd6adfe9",
+    archive: "8499027486706f43a068b484e8ff22cc2eafe84d9207da46de848832544ff404",
   },
   "win32-x64": {
     name: "uv-x86_64-pc-windows-msvc.zip",
-    archive: "36f0b1614657755db8782842a627bc56f293a6275cfc5d14fa2d62b215646a55",
+    archive: "4599e5fcab7f4eb1c1524c2ead0a95f825971b5d32015cdc22477193b4b7e27f",
   },
 });
 
