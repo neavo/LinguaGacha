@@ -6,7 +6,7 @@ import { npm } from "@lg/npm";
 
 import * as pipeline from "./inference.mjs";
 import { inspect } from "./ffmpeg.mjs";
-import { ASR_LANGUAGES } from "./speech.mjs";
+import { ASR_LANGUAGES, normalize_asr_language } from "./speech.mjs";
 
 export { ASR_LANGUAGES, inspect };
 export { describe_package } from "@lg/media";
@@ -138,7 +138,7 @@ export async function scan(directory, { device = "auto" } = {}) {
 }
 
 /**
- * 准备原文条目与证据，不请求付费模型。有音轨时只支持 `ASR_LANGUAGES` 中的原文语言。
+ * 准备原文条目与证据，不请求付费模型。有音轨时只支持 `ASR_LANGUAGES` 中的语种，省略默认 `auto`。
  * 来源身份写入 `media.json` 的 `source`，之后按它找回原文件。
  * 依次执行对白识别与画面检测，各自完成后立即保存，中断后用相同参数续跑。
  * `device` 可选 `auto`（默认，独显/macOS 自动走 WebGPU 并支持降级）或 `cpu`。
@@ -157,14 +157,10 @@ export async function prepare(
   if (!Number.isInteger(track) || track < 0 || (info.audio.length && track >= info.audio.length))
     throw new Error("音轨不存在");
   if (info.video === null && !info.audio.length) throw new Error("素材没有音视频流");
-  if (info.audio.length && !Object.hasOwn(ASR_LANGUAGES, language))
-    throw new Error(
-      `本地识别只支持 ${Object.keys(ASR_LANGUAGES).join("、")}，当前原文语言为 ${language}`,
-    );
   const identity = {
     ...(await identify(source)),
     track,
-    language: language ?? null,
+    language: info.audio.length ? normalize_asr_language(language) : null,
   };
   const manifestFile = path.join(directory, "media.json");
   let manifest;
@@ -186,7 +182,7 @@ export async function prepare(
     if (info.audio.length) {
       const result = await pipeline.listen(source, {
         track,
-        language,
+        language: identity.language,
         stream: info.audio[track],
         duration: info.duration,
       });

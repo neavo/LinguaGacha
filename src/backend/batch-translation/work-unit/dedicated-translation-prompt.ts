@@ -4,11 +4,10 @@ import type { LLMTextMessage } from "../../llm/llm-types";
 
 const MODEL_TEST_SOURCE_TEXT = "魔導具師ダリヤはうつむかない"; // 连通性测试固定日文样本
 
-/** 专用翻译模型提示词构造输入，语言全称均已按简体中文词典解析。 */
+/** 专用翻译模型提示词构造输入，目标语言全称已按简体中文词典解析。 */
 export type DedicatedTranslationPromptInput = Readonly<{
   src: string; // 本次待翻译的纯文本正文，多条以换行拼接
   item_count: number; // 本次请求的条目数量，用于判断是否需要行对齐约束
-  source_language: string; // 中文源语言全称，空串表示未限定源语言（ALL）
   target_language: string; // 中文目标语言全称
   glossary: readonly GlossaryEntry[]; // 当前批次已激活的术语表
   samples: readonly string[]; // 当前批次提取的控制字符与占位符样本
@@ -22,7 +21,7 @@ export type DedicatedTranslationPromptResult = {
 
 /** 单个专用翻译模型的中文指令构造策略，预览与无约束请求共用同一基础指令。 */
 type DedicatedTranslationStrategy = Readonly<{
-  build_default_instruction(source_language: string, target_language: string): string; // 无约束默认指令，也作为任务启动日志预览
+  build_default_instruction(target_language: string): string; // 无约束默认指令，也作为任务启动日志预览
   build_prompt(input: DedicatedTranslationPromptInput): DedicatedTranslationPromptResult; // 构建单次纯文本请求消息与日志摘要
 }>;
 
@@ -31,6 +30,7 @@ const DEDICATED_TRANSLATION_STRATEGIES: Readonly<
   Record<DedicatedTranslationProvider, DedicatedTranslationStrategy>
 > = Object.freeze({
   sakura: {
+    // Sakura 的固定日译中指令与工程语言设置无关。
     build_default_instruction() {
       return "将下面的日文文本翻译成中文：";
     },
@@ -41,7 +41,7 @@ const DEDICATED_TRANSLATION_STRATEGIES: Readonly<
         .join("\n");
       const content =
         glossary === ""
-          ? `${this.build_default_instruction("", "")}\n${input.src}`
+          ? `${this.build_default_instruction(input.target_language)}\n${input.src}`
           : `根据以下术语表（可以为空）：\n${glossary}\n将下面的日文文本根据对应关系和备注翻译成中文：\n${input.src}`;
       return {
         messages: [{ role: "user", content }],
@@ -51,8 +51,8 @@ const DEDICATED_TRANSLATION_STRATEGIES: Readonly<
   },
 
   "index-translate": {
-    build_default_instruction(source_language, target_language) {
-      return `请将以下${source_language}文本翻译为${target_language}，直接输出翻译结果，不要进行任何解释：`;
+    build_default_instruction(target_language) {
+      return `请将以下文本翻译为${target_language}，直接输出翻译结果，不要进行任何解释：`;
     },
     build_prompt(input) {
       const constraints: string[] = []; // instTrans 结构化约束条目，按硬约束到软约束顺序组装
@@ -84,12 +84,12 @@ const DEDICATED_TRANSLATION_STRATEGIES: Readonly<
       const content =
         constraints.length > 0
           ? [
-              `请将以下${input.source_language}文本翻译成${input.target_language}，并且严格遵循所有约束要求。`,
+              `请将以下文本翻译成${input.target_language}，并且严格遵循所有约束要求。`,
               `【源文】\n${input.src}`,
               `【约束要求】\n${constraints.map((line, index) => `${index + 1}. ${line}`).join("\n")}`,
               "只输出译文，不要有任何额外说明。",
             ].join("\n\n")
-          : `${this.build_default_instruction(input.source_language, input.target_language)}\n\n${input.src}`;
+          : `${this.build_default_instruction(input.target_language)}\n\n${input.src}`;
 
       return {
         messages: [{ role: "user", content }],
@@ -99,14 +99,11 @@ const DEDICATED_TRANSLATION_STRATEGIES: Readonly<
   },
 
   "hy-mt3": {
-    build_default_instruction(_source_language, target_language) {
+    build_default_instruction(target_language) {
       return `将以下文本翻译为${target_language}，注意只需要输出翻译后的结果，不要额外解释：`;
     },
     build_prompt(input) {
-      const instruction = this.build_default_instruction(
-        input.source_language,
-        input.target_language,
-      );
+      const instruction = this.build_default_instruction(input.target_language);
       if (input.glossary.length === 0) {
         return {
           messages: [{ role: "user", content: `${instruction}\n\n${input.src}` }],
@@ -138,13 +135,9 @@ export function build_dedicated_translation_prompt(
 /** 生成批量翻译启动日志展示的主指令预览。 */
 export function build_dedicated_translation_log_preview(
   provider: DedicatedTranslationProvider,
-  source_language: string,
   target_language: string,
 ): string {
-  return DEDICATED_TRANSLATION_STRATEGIES[provider].build_default_instruction(
-    source_language,
-    target_language,
-  );
+  return DEDICATED_TRANSLATION_STRATEGIES[provider].build_default_instruction(target_language);
 }
 
 /** 复用同一策略表构造模型页连通性测试消息，避免重复硬编码专用提示词。 */
@@ -154,7 +147,6 @@ export function build_dedicated_translation_test_messages(
   return build_dedicated_translation_prompt(provider, {
     src: MODEL_TEST_SOURCE_TEXT,
     item_count: 1,
-    source_language: "日文",
     target_language: "中文",
     glossary: [],
     samples: [],

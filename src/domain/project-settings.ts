@@ -16,7 +16,7 @@ export type ProjectLanguageSettings = Readonly<{
 export type ProjectLanguageKey = keyof ProjectLanguageSettings;
 
 export const DEFAULT_PROJECT_LANGUAGE_SETTINGS: ProjectLanguageSettings = Object.freeze({
-  source_language: "JA",
+  source_language: "ALL",
   target_language: "ZH",
 });
 
@@ -32,10 +32,11 @@ export const DEFAULT_PROJECT_SETTINGS: ProjectSettings = Object.freeze({
   mtool_optimizer_enable: true,
 });
 
-/** 单次执行使用的设置快照，组合值只属于本次执行。 */
-export type ProjectExecutionSettings = SettingSnapshot & ProjectLanguageSettings;
+/** 单次执行使用的设置快照，组合值只属于本次执行；源语言仅服务预过滤，不进入执行快照。 */
+export type ProjectExecutionSettings = SettingSnapshot &
+  Pick<ProjectLanguageSettings, "target_language">;
 
-/** 执行快照和语言界面只消费设置中的两项语言。 */
+/** 从工程设置提取语言组合，供新建偏好、工程读取与导出使用。 */
 export function read_project_language_settings(meta: unknown): ProjectLanguageSettings {
   const { source_language, target_language } = read_project_settings(meta);
   return { source_language, target_language };
@@ -73,6 +74,7 @@ export function parse_project_settings_patch(value: unknown): Partial<ProjectSet
   return parse_settings_patch(value, true);
 }
 
+/** 新建与更新共用语言校验，仅更新请求可修改预过滤开关。 */
 function parse_settings_patch(value: unknown, allow_prefilter: boolean): Partial<ProjectSettings> {
   if (!is_json_record(value)) throw new AppError("request.validation_failed");
   const patch: Partial<ProjectSettings> = {};
@@ -101,14 +103,13 @@ function parse_settings_patch(value: unknown, allow_prefilter: boolean): Partial
   return patch;
 }
 
-/** 运行租约内组合应用设置与项目语言，得到本轮执行快照。 */
+/** 运行租约内组合应用设置与目标语言，得到本轮执行快照。 */
 export function build_project_execution_settings(
   setting: unknown,
-  languages: ProjectLanguageSettings,
+  languages: Pick<ProjectLanguageSettings, "target_language">,
 ): ProjectExecutionSettings {
   return {
     ...normalize_setting_snapshot(setting),
-    source_language: languages.source_language,
     target_language: languages.target_language,
   };
 }

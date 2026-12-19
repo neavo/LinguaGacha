@@ -10,7 +10,6 @@ import type {
   TranslationFileGenerationResult,
 } from "../../shared/translation-generation";
 import path from "node:path";
-import type { JsonRecord } from "../../domain/json";
 
 import type { ProjectDatabase } from "../database/database-operations";
 import type { LogWriter } from "../log/log-manager";
@@ -19,10 +18,7 @@ import { FileFormatService } from "./file-format-service";
 import { create_item } from "../../domain/item";
 import { resolve_app_locale, type AppLanguage } from "../../domain/app-language";
 import { normalize_setting_snapshot, type SettingSnapshot } from "../../domain/setting";
-import {
-  build_project_execution_settings,
-  read_project_language_settings,
-} from "../../domain/project-settings";
+import { read_project_language_settings } from "../../domain/project-settings";
 import { create_text_resolver, format_i18n_message, type LocaleKey } from "../../shared/i18n";
 import { NativeFs, default_native_fs } from "../../native/native-fs";
 import type { GeneratedFilePaths } from "./file-format-types";
@@ -65,7 +61,7 @@ export class TranslationFileGenerationService {
    */
   public async generate_files(request: unknown): Promise<TranslationFileGenerationResult> {
     return this.runtime_gate.run_project_write(() =>
-      this.run_generation(async (project_path, setting) => {
+      this.run_generation(async (project_path, config) => {
         // 请求校验先于工程读取，防止目录选择期间切换工程后生成错误的内容。
         if (!is_json_record(request)) {
           throw new Error("Invalid generation request");
@@ -89,8 +85,8 @@ export class TranslationFileGenerationService {
         await this.write_store.check_section_revisions(project_path, { files: revisions.files }, [
           "files",
         ]);
-        return this.write_files(project_path, setting, {
-          paths: this.resolve_output_paths(project_path, setting, input.output_directory),
+        return this.write_files(project_path, {
+          paths: this.resolve_output_paths(project_path, config, input.output_directory),
         });
       }, true),
     );
@@ -102,8 +98,8 @@ export class TranslationFileGenerationService {
   ): Promise<TranslationFileGenerationResult> {
     return this.runtime_gate.run_project_write(() =>
       this.run_generation(
-        (project_path, setting) =>
-          this.write_files(project_path, setting, {
+        (project_path) =>
+          this.write_files(project_path, {
             paths: {
               translated_path: path.resolve(output_dir),
               bilingual_path: path.resolve(output_dir, "bilingual"),
@@ -121,10 +117,9 @@ export class TranslationFileGenerationService {
   ): Promise<TranslationFileGenerationResult> {
     return this.runtime_gate.run_agent_project_write(() =>
       this.run_generation(
-        (project_path, setting) =>
+        (project_path) =>
           this.write_files(
             project_path,
-            setting,
             {
               paths: {
                 translated_path: path.resolve(output_dir, "translated"),
@@ -143,7 +138,7 @@ export class TranslationFileGenerationService {
   public read_output_paths(directory?: string): TranslationOutputPaths {
     return this.resolve_output_paths(
       this.project_path,
-      this.app_setting_service.read_setting(),
+      normalize_setting_snapshot(this.app_setting_service.read_setting()),
       directory,
     );
   }
@@ -151,10 +146,9 @@ export class TranslationFileGenerationService {
   /** GUI 与 Agent 共用设置解释和命名规则，只计算路径，不占用目录。 */
   private resolve_output_paths(
     project_path: string,
-    setting: JsonRecord,
+    config: SettingSnapshot,
     directory?: string,
   ): TranslationOutputPaths {
-    const config = normalize_setting_snapshot(setting);
     const output_directory =
       directory ??
       (config.translation_save_mode === "FIXED"
@@ -171,17 +165,19 @@ export class TranslationFileGenerationService {
 
   /** 各入口共用生成结果与错误归属，日志保留原始原因和调用栈。 */
   private async run_generation(
-    write: (project_path: string, setting: JsonRecord) => Promise<TranslationFileGenerationResult>,
+    write: (
+      project_path: string,
+      config: SettingSnapshot,
+    ) => Promise<TranslationFileGenerationResult>,
     open_output_folder: boolean,
   ): Promise<TranslationFileGenerationResult> {
-    const setting = this.app_setting_service.read_setting();
-    const config = normalize_setting_snapshot(setting);
+    const config = normalize_setting_snapshot(this.app_setting_service.read_setting());
     this.log_manager?.info(this.generation_log_text(config, "app.translation_export.log.started"), {
       source: FILE_GENERATION_LOG_SOURCE,
       console_group_end: false,
     });
     try {
-      const result = await write(this.project_path, setting);
+      const result = await write(this.project_path, config);
       this.log_manager?.info(
         `${this.generation_log_text(config, "app.translation_export.log.succeeded")}\n${result.output_path}`,
         { source: FILE_GENERATION_LOG_SOURCE },
@@ -209,12 +205,11 @@ export class TranslationFileGenerationService {
   /** 格式调度按各自类型选择资产。 */
   private async write_files(
     project_path: string,
-    setting: JsonRecord,
     target: GenerationTarget,
     options?: GenerateFilesOptions,
   ): Promise<TranslationFileGenerationResult> {
     const meta = await this.database.get_all_meta(project_path);
-    const config = build_project_execution_settings(setting, read_project_language_settings(meta));
+    const { target_language } = read_project_language_settings(meta);
     const { paths, writeback_path } = target;
     const all_assets = await this.database.get_all_asset_records(project_path);
     const agent_files = all_assets
@@ -239,7 +234,7 @@ export class TranslationFileGenerationService {
     const format_service = new FileFormatService(
       this.game_directory_operations,
       {
-        target_language: config.target_language,
+        target_language,
         fonts_directory: this.fonts_directory,
         ...options,
       },

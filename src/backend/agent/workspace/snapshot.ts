@@ -139,18 +139,12 @@ export class AgentWorkspaceSnapshotStore {
     return this.active;
   }
 
-  /** 翻译方向变化需要重新准备整批变更。 */
+  /** 目标语言变化需要重新准备整批变更。 */
   public has_same_language(
     active: ActiveAgentWorkspace,
-    language: Pick<
-      ProjectMeta,
-      "source_language" | "target_language"
-    > = this.options.cache.settings.readBlock(),
+    target_language = this.options.cache.settings.readBlock().target_language,
   ): boolean {
-    return (
-      language.source_language === active.meta.source_language &&
-      language.target_language === active.meta.target_language
-    );
+    return target_language === active.meta.target_language;
   }
 
   /** 检查工程修订是否仍与给定快照一致。 */
@@ -165,7 +159,7 @@ export class AgentWorkspaceSnapshotStore {
     const current = this.active;
     const revisions = this.options.cache.readSectionRevisions();
     if (current && is_same_section_revisions(revisions, current.revisions)) return current;
-    const { source_language, target_language } = this.options.cache.settings.readBlock();
+    const { target_language } = this.options.cache.settings.readBlock();
     const changed = (section: ProjectDataSection) =>
       !current || (revisions[section] ?? 0) !== (current.revisions[section] ?? 0);
     const refresh_items = changed("items") || changed("files");
@@ -229,7 +223,6 @@ export class AgentWorkspaceSnapshotStore {
     const previous = current?.meta;
     const meta: ProjectMeta = {
       knowledge: knowledge ? { fp: knowledge.fp } : previous!.knowledge,
-      source_language,
       target_language,
       quality_rules,
       files,
@@ -246,8 +239,8 @@ export class AgentWorkspaceSnapshotStore {
           warning_result?.data.items.length ?? previous!.counts.items_with_warnings,
       },
     };
-    // 首次生成或上次清理失败时先撤掉旧清单。切换翻译方向也会使整批意图失效。
-    const reset_changes = !current || !this.has_same_language(current, meta);
+    // 首次生成或上次清理失败时先撤掉旧清单。切换目标语言也会使整批意图失效。
+    const reset_changes = !current || !this.has_same_language(current, target_language);
     if (reset_changes) await this.clear_changes();
     else this.options.invalidate("snapshot");
     const target = (relative: string) => path.join(root_path, relative);

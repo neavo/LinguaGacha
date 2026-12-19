@@ -36,7 +36,7 @@ describe("AgentWorkspaceRuntimeApi 数据与技能原语", () => {
     const ws = create_api();
     fs.writeFileSync(
       path.join(directory, ws.contract.datasets.project_meta!.path),
-      JSON.stringify({ source_language: "JA", target_language: "ZH" }),
+      JSON.stringify({ target_language: "ZH" }),
     );
     fs.mkdirSync(path.dirname(path.join(directory, ws.contract.datasets.items!.path)), {
       recursive: true,
@@ -47,7 +47,6 @@ describe("AgentWorkspaceRuntimeApi 数据与技能原语", () => {
     );
 
     await expect(ws.readDataset("project_meta")).resolves.toEqual({
-      source_language: "JA",
       target_language: "ZH",
     });
     await expect(ws.readDataset("items")).resolves.toEqual([

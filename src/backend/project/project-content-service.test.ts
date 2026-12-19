@@ -1008,7 +1008,7 @@ describe("ProjectContentService", () => {
     });
 
     // 无变化不提交
-    expect(await service.update_project_settings({ source_language: "JA" })).toEqual({
+    expect(await service.update_project_settings({ source_language: "ALL" })).toEqual({
       accepted: true,
       changes: [],
     });
@@ -1018,7 +1018,7 @@ describe("ProjectContentService", () => {
     await service.update_project_settings({ target_language: "en" });
     expect((publish as ReturnType<typeof vi.fn>).mock.calls.at(-1)?.[0]).toMatchObject({
       updatedSections: ["project"],
-      settings: { source_language: "JA", target_language: "EN" },
+      settings: { source_language: "ALL", target_language: "EN" },
     });
     expect(get_section_revision(await database.get_all_meta(lg_path), "items")).toBe(0);
 

@@ -25,11 +25,7 @@ beforeAll(async () => {
   await mkdir(dir, { recursive: true });
   await mkdir(preset, { recursive: true });
   await writeFile(path.join(dir, "prefix.txt"), "前缀", "utf-8");
-  await writeFile(
-    path.join(preset, "中文.txt"),
-    "从 {source_language} 到 {target_language}",
-    "utf-8",
-  );
+  await writeFile(path.join(preset, "中文.txt"), "翻译到 {target_language}", "utf-8");
   await writeFile(path.join(dir, "thinking.txt"), "提示词增强", "utf-8");
   await writeFile(
     path.join(dir, "suffix.txt"),
@@ -79,7 +75,6 @@ function create_unit(args: {
 }): TranslationWorkUnit {
   const cfg = {
     app_language: "ZH",
-    source_language: "JA",
     target_language: "ZH",
     ...args.config_overrides,
   };

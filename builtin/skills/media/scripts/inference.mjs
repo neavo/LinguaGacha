@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import { uv } from "@lg/uv";
 import { ffmpeg_path } from "./ffmpeg.mjs";
 import { MEDIA_MODELS, require_models } from "./models.mjs";
-import { ASR_LANGUAGES, speech_result } from "./speech.mjs";
+import { speech_result } from "./speech.mjs";
 
 const SURROUND_CENTER = /\b[57]\.1\b/u; // 5.1、7.1 音轨只取中置声道，实测错误明显少于常规下混。
 
@@ -207,7 +207,7 @@ export async function listen(source, { track, language, stream, duration }) {
       source,
       track,
       center: SURROUND_CENTER.test(stream),
-      language: ASR_LANGUAGES[language],
+      language,
       batch: ASR_BATCH,
     },
     runtime,

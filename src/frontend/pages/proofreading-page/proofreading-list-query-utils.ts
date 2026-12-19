@@ -168,13 +168,12 @@ export function build_filter_panel_signature(args: {
 }
 
 /**
- * 项目、语言或错误态改变缓存身份时强制全量同步，其余情况沿用事件模式。
+ * 项目、目标语言或错误态改变缓存身份时强制全量同步，其余情况沿用事件模式。
  */
 export function resolve_requested_sync_mode(args: {
   cache_status: "idle" | "refreshing" | "ready" | "error";
   sync_state: ProofreadingSyncState | null;
   project_path: string;
-  sourceLanguage: string;
   targetLanguage: string;
   signal_mode: "full" | "delta" | "noop";
 }): "full" | "delta" | "noop" {
@@ -183,10 +182,6 @@ export function resolve_requested_sync_mode(args: {
     args.sync_state === null ||
     args.sync_state.projectId !== args.project_path
   ) {
-    return "full";
-  }
-
-  if (args.sync_state.sourceLanguage !== args.sourceLanguage) {
     return "full";
   }
 

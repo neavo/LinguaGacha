@@ -6,6 +6,11 @@ import type { TextQualitySnapshot } from "../../../shared/text/text-processing";
 import type { TranslationActor, TranslationRequestItem } from "./translation-item";
 import { PromptBuilder } from "./work-unit-prompt-builder";
 
+const ZH_CONFIG = {
+  app_language: "ZH",
+  target_language: "ZH",
+  prompt_enhancement_enable: true,
+} as const;
 let builtin_root = "";
 
 beforeAll(async () => {
@@ -15,7 +20,7 @@ beforeAll(async () => {
       "zh",
       {
         prefix: "翻译前缀",
-        base: "请从 {source_language} 翻译到 {target_language}。",
+        base: "请将文本翻译到 {target_language}。",
         thinking: "规则分析",
         suffix: "输出 JSONLINE\n{translation_output_format}",
       },
@@ -24,7 +29,7 @@ beforeAll(async () => {
       "en",
       {
         prefix: "Translation prefix",
-        base: "Translate from {source_language} to {target_language}.",
+        base: "Translate text to {target_language}.",
         thinking: "Rule analysis",
         suffix: "Return JSONLINE\n{translation_output_format}",
       },
@@ -86,14 +91,14 @@ describe("PromptBuilder", () => {
       for (const prompt_enhancement_enable of [true, false]) {
         const custom = new PromptBuilder(
           builtin_root,
-          { app_language, source_language: "JA", target_language: "ZH", prompt_enhancement_enable },
+          { app_language, target_language: "ZH", prompt_enhancement_enable },
           quality({
             translation_prompt_enable: true,
-            translation_prompt: "自定义：{target_language}",
+            translation_prompt: "自定义：{source_language}->{target_language}",
           }),
           [],
         ).build_main("text");
-        expect(custom).toContain(`${prefix}\n自定义：${target}`);
+        expect(custom).toContain(`${prefix}\n自定义：{source_language}->${target}`);
         expect(custom.includes(enhancement)).toBe(prompt_enhancement_enable);
         if (prompt_enhancement_enable) expect(custom).toContain(`${enhancement}\n\n${suffix}`);
         expect(custom).toMatch(/\{"id":<ID>,"text":"[^\n]+"\}\n```$/u);
@@ -102,38 +107,27 @@ describe("PromptBuilder", () => {
 
     const fallback = new PromptBuilder(
       builtin_root,
-      { app_language: "ZH", source_language: "JA", target_language: "ZH" },
+      ZH_CONFIG,
       quality({ translation_prompt_enable: true, translation_prompt: null }),
       [],
     ).build_main();
-    expect(fallback).toContain("翻译前缀\n请从 日文 翻译到 中文。\n\n");
+    expect(fallback).toContain("翻译前缀\n请将文本翻译到 中文。\n\n");
   });
 
-  it("非中文界面回退英文模板，未限定源语言使用泛称，非法目标语言报错", () => {
-    const make = (source_language: string, target_language: string) =>
-      new PromptBuilder(
-        builtin_root,
-        { app_language: "JA", source_language, target_language } as never,
-        quality(),
-        [],
-      );
-    expect(make("ALL", "ZH-HANT").build_main()).toContain(
-      "Translate from Source to Traditional Chinese.",
-    );
-    expect(make("unknown", "EN").build_main()).toContain("Translate from Source to English.");
-    expect(() => make("JA", "ALL").build_main()).toThrowError(
-      expect.objectContaining({ code: "language.unsupported_all_target_language" }),
-    );
-    expect(() => make("JA", "unknown").build_main()).toThrowError(
-      expect.objectContaining({ code: "language.invalid_target_language" }),
-    );
-    const en = make("JA", "ZH").generate_prompt(
+  it("日文界面使用英文模板、目标语言名与上下文说明", () => {
+    const en = new PromptBuilder(
+      builtin_root,
+      { ...ZH_CONFIG, app_language: "JA", target_language: "ZH-HANT" },
+      quality(),
+      [],
+    ).generate_prompt(
       [line({ text_src: "hello" })],
       "text",
       [],
       [{ src: "previous" }],
       [{ src: "following" }],
     );
+    expect(en.messages[0]?.content).toContain("Translate text to Traditional Chinese.");
     expect(en.messages[1]?.content).toContain("Preceding context (for reference only):");
     expect(en.messages[1]?.content).toContain("Following context (for reference only):");
   });
@@ -141,7 +135,7 @@ describe("PromptBuilder", () => {
   it("纯文本模式注入前后文、已激活术语与控制符样本，并转义条目内换行", () => {
     const builder = new PromptBuilder(
       builtin_root,
-      { app_language: "ZH", source_language: "JA", target_language: "ZH" },
+      ZH_CONFIG,
       quality({
         glossary_entries: [
           { src: "UNUSED", dst: "不注入", info: "", case_sensitive: true },
@@ -166,22 +160,20 @@ describe("PromptBuilder", () => {
     expect(user.match(/\{"id":/gu)).toHaveLength(1);
     expect(user.split("```jsonline")[1]).not.toMatch(/上一句|下一句/);
 
-    const empty = new PromptBuilder(
-      builtin_root,
-      { app_language: "ZH", source_language: "JA", target_language: "ZH" },
-      quality(),
+    const empty = new PromptBuilder(builtin_root, ZH_CONFIG, quality(), []).generate_prompt(
+      [line({ text_src: "plain" })],
+      "text",
       [],
-    ).generate_prompt([line({ text_src: "plain" })], "text", [], [], []);
+      [],
+      [],
+    );
     expect(empty.console_log).toEqual([]);
   });
 
   it("含姓名请求切换 actor/text 输出格式并写入已激活术语", () => {
-    const result = new PromptBuilder(
-      builtin_root,
-      { app_language: "ZH", source_language: "JA", target_language: "ZH" },
-      quality(),
-      [{ entry_id: "name", src: "虎鉄", dst: "虎铁", info: "男性人名", case_sensitive: false }],
-    ).generate_prompt(
+    const result = new PromptBuilder(builtin_root, ZH_CONFIG, quality(), [
+      { entry_id: "name", src: "虎鉄", dst: "虎铁", info: "男性人名", case_sensitive: false },
+    ]).generate_prompt(
       [
         line({ request_id: 0, text_src: "こんにちは", actor_src: "虎鉄" }),
         line({ request_id: 1, text_src: "地の文", actor_src: null }),
@@ -200,7 +192,7 @@ describe("PromptBuilder", () => {
   it("专用翻译模型强制使用中文语言全称，不受界面语言影响", () => {
     const builder = new PromptBuilder(
       "unused",
-      { app_language: "EN", source_language: "JA", target_language: "ZH-HANT" },
+      { ...ZH_CONFIG, app_language: "EN", target_language: "ZH-HANT" },
       quality(),
       [{ entry_id: "hp", src: "HP", dst: "生命值", info: "属性", case_sensitive: true }],
     );
@@ -210,10 +202,8 @@ describe("PromptBuilder", () => {
       ["{v0}"],
     );
     expect(result.messages).toHaveLength(1);
-    expect(result.messages[0]?.content).toContain("请将以下日文文本翻译成中文（繁体）");
+    expect(result.messages[0]?.content).toContain("中文（繁体）");
     expect(result.console_log).toContain("【硬性要求】专名/术语对照: HP→生命值");
-    expect(builder.build_dedicated_log_preview("index-translate")).toContain(
-      "请将以下日文文本翻译为中文（繁体）",
-    );
+    expect(builder.build_dedicated_log_preview("index-translate")).toContain("中文（繁体）");
   });
 });

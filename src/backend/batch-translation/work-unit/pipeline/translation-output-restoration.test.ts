@@ -15,7 +15,6 @@ function restore(
     prepared_text: src,
     translation,
     preserve_rule: null,
-    source_language: "JA",
     target_language: "ZH",
     ...overrides,
   });
@@ -57,22 +56,24 @@ describe("restore_translation_line", () => {
   });
 
   it.each([
-    ["源文日式钩括号", "「你好」", '"你好"', "JA", "JA", "「你好」"],
-    ["CJK 归一弯双引号", "“你好”", '"你好"', "ZH", "ZH", "「你好」"],
-    ["行内全角空格", "甲　乙", "甲 乙", "JA", "ZH", "甲　乙"],
-    ["非 CJK 译为 CJK 保留全角", "A:B", "A：B", "EN", "ZH", "A：B"],
-    ["非 CJK 互译恢复半角", "A:B", "A：B", "EN", "EN", "A:B"],
-    ["CJK 译为非 CJK 恢复全角", "A：B", "A:B", "JA", "EN", "A：B"],
-    ["源文混用等价标点保持译文", "A:B：C", "A：B：C", "EN", "EN", "A：B：C"],
-  ] as const)("%s", (_name, src, translation, source_language, target_language, expected) => {
-    expect(restore(src, translation, { source_language, target_language })).toBe(expected);
+    ["源文日式钩括号", "「你好」", '"你好"', "JA", "「你好」"],
+    ["CJK 归一弯双引号", "“你好”", '"你好"', "ZH", "「你好」"],
+    ["行内全角空格", "甲　乙", "甲 乙", "ZH", "甲　乙"],
+    ["含 CJK 原文译为 CJK 恢复半角", "甲:乙", "甲：乙", "ZH", "甲:乙"],
+    ["非 CJK 原文译为 CJK 保留全角", "A:B", "A：B", "ZH", "A：B"],
+    ["非 CJK 互译恢复半角", "A:B", "A：B", "EN", "A:B"],
+    ["CJK 译为非 CJK 恢复全角", "A：B", "A:B", "EN", "A：B"],
+    ["源文混用等价标点保持译文", "A:B：C", "A：B：C", "EN", "A：B：C"],
+  ] as const)("%s", (_name, src, translation, target_language, expected) => {
+    expect(restore(src, translation, { target_language })).toBe(expected);
   });
 
-  it("标点稳定避开保护段，复合恢复保持幂等", () => {
+  it("标点稳定避开保护段，保护段内汉字不误判纯拉丁行，复合恢复保持幂等", () => {
     const rule = custom_rule(["<[^>]+>"]);
     expect(
       restore("<tag title=“name”>“text”", "<tag title=“name”>“译文”", { preserve_rule: rule }),
     ).toBe("<tag title=“name”>「译文」");
+    expect(restore("<标签>A:B", "<标签>甲：乙", { preserve_rule: rule })).toBe("<标签>甲：乙");
 
     const src = String.raw`「①\\n」<x>`;
     const restored = restore(src, String.raw`“1\n”<extra><x>`, { preserve_rule: rule });

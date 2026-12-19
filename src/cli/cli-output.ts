@@ -12,7 +12,7 @@ function build_global_help_text(executable_name: string): string {
   translate              执行翻译任务 | Run translation task
 
 示例 | Samples:
-  ${executable_name} translate --input <文件或目录 | file-or-dir> --output-dir <目录 | dir> --source-language <语言码 | code> --target-language <语言码 | code>
+  ${executable_name} translate --input <文件或目录 | file-or-dir> --output-dir <目录 | dir> --target-language <语言码 | code>
 
 更多说明 | More Info:
   https://github.com/neavo/LinguaGacha/wiki/CLIMode
@@ -26,13 +26,13 @@ function build_global_help_text(executable_name: string): string {
  */
 function build_command_help_text(executable_name: string): string {
   return `用法 | Usage:
-  ${executable_name} translate --input <文件或目录 | file-or-dir> --output-dir <目录 | dir> --source-language <语言码 | code> --target-language <语言码 | code>
+  ${executable_name} translate --input <文件或目录 | file-or-dir> --output-dir <目录 | dir> --target-language <语言码 | code> [--source-language <语言码 | code>]
 
 参数 | Options:
   --input                必填，可重复；文件或目录 | Required, repeatable; file or directory
   --output-dir           必填；输出目录 | Required; output directory
-  --source-language      必填；允许 ALL | Required; allows ALL
   --target-language      必填；不允许 ALL | Required; does not allow ALL
+  --source-language      可选，默认 ALL（关闭源语言预过滤） | Optional, ALL disables the source language filter (default)
   --prompt               可选；.txt 翻译提示词 | Optional; .txt translation prompt
   --glossary             可选；.json / .xlsx 术语表 | Optional; .json / .xlsx glossary
   --pre-replacement      可选；.json / .xlsx 译前替换规则 | Optional; .json / .xlsx pre-translation replacements
@@ -40,7 +40,7 @@ function build_command_help_text(executable_name: string): string {
   --text-preserve        可选；.json / .xlsx 文本保护规则 | Optional; .json / .xlsx text preserve rules
 
 示例 | Sample:
-  ${executable_name} translate --input ./game --output-dir ./out --source-language JA --target-language ZH
+  ${executable_name} translate --input ./game --output-dir ./out --target-language ZH
 
 更多说明 | More Info:
   https://github.com/neavo/LinguaGacha/wiki/CLIMode

@@ -33,10 +33,7 @@ export type ProofreadingApiClient = {
     row_id: string;
     project_path: string;
   }) => Promise<ProjectItemPublicRecord>;
-  sync_proofreading_cache: (input: {
-    sourceLanguage: string;
-    targetLanguage: string;
-  }) => Promise<ProofreadingSyncSnapshot>;
+  sync_proofreading_cache: (input: { targetLanguage: string }) => Promise<ProofreadingSyncSnapshot>;
   build_proofreading_list_view: (input: ProofreadingListViewQuery) => Promise<ProofreadingListView>;
   read_proofreading_list_window: (
     input: ProofreadingListWindowQuery,
@@ -71,7 +68,7 @@ export function createProofreadingApiClient(
       if (response.item == null) throw new Error("The raw item response is absent.");
       return response.item;
     },
-    /** 后端按项目语言同步校对缓存，输入语言只用于空响应兜底，响应修订供后续保存使用。 */
+    /** 后端按项目目标语言同步校对缓存，输入目标语言只用于空响应兜底，响应修订供后续保存使用。 */
     async sync_proofreading_cache(input) {
       const response = await api_fetch<{
         syncState?: ProofreadingSyncState;
@@ -81,7 +78,6 @@ export function createProofreadingApiClient(
       });
       const syncState = response.syncState ?? {
         projectId: "",
-        sourceLanguage: input.sourceLanguage,
         targetLanguage: input.targetLanguage,
         revisions: { files: 0, items: 0, quality: 0, proofreading: 0 },
         defaultFilters: create_empty_proofreading_filter_options(),

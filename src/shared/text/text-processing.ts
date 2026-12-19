@@ -8,9 +8,7 @@ import {
 import { normalize_translation_prompt_slice } from "../../domain/prompt";
 import {
   ALL_LANGUAGE_CODE,
-  normalize_source_language_code,
   normalize_target_language_code,
-  type ConfiguredSourceLanguageCode,
   type TargetLanguageCode,
 } from "../../domain/language";
 import {
@@ -22,36 +20,23 @@ import {
 } from "../../domain/quality";
 import { AppError } from "../error";
 
-/** 翻译与校对共享的文本处理配置。 */
+/** 翻译与校对共享的文本处理配置，只保留目标语言。 */
 export interface TextProcessingConfig {
-  source_language: ConfiguredSourceLanguageCode; // 源/目标语言在快照恢复时完成归一与校验
-  target_language: TargetLanguageCode;
+  target_language: TargetLanguageCode; // 目标语言在快照恢复时完成归一与校验
 }
 
-/** 将外部设置收窄为翻译与校对共享的规范语言配置。 */
-export function normalize_text_processing_config(args: {
-  source_language: string;
-  target_language: string;
-}): TextProcessingConfig {
-  const source_language = normalize_source_language_code(args.source_language);
-  if (source_language === null) {
-    throw new AppError("language.unknown_source_language_code", {
-      public_details: { source_language: args.source_language },
-      diagnostic_context: { source_language: args.source_language },
-    });
-  }
-  const target_language = normalize_target_language_code(args.target_language);
+/** 任务入口直接读取项目目标语言，应用设置归一化会丢弃该字段。 */
+export function read_text_processing_config(value: JsonValue | undefined): TextProcessingConfig {
+  const raw = read_json_string(read_json_record(value)["target_language"]);
+  const target_language = normalize_target_language_code(raw);
   if (target_language === null) {
     throw new AppError(
-      args.target_language.trim().toUpperCase() === ALL_LANGUAGE_CODE
+      raw.trim().toUpperCase() === ALL_LANGUAGE_CODE
         ? "language.unsupported_all_target_language"
         : "language.invalid_target_language",
     );
   }
-  return {
-    source_language,
-    target_language,
-  };
+  return { target_language };
 }
 
 /**
@@ -123,14 +108,4 @@ export function read_text_quality_snapshot(value: unknown): TextQualitySnapshot 
 
     glossary_entries: normalize_quality_rule_entries(glossary_rule, glossary["entries"] ?? []),
   };
-}
-
-/** 从执行快照提取文本处理字段，并在任务入口校验语言。 */
-export function read_text_processing_config(value: JsonValue | undefined): TextProcessingConfig {
-  // 语言来自项目而非应用设置，应用设置归一化会丢弃它们，因此直接读取原始执行快照。
-  const record = read_json_record(value);
-  return normalize_text_processing_config({
-    source_language: read_json_string(record["source_language"]),
-    target_language: read_json_string(record["target_language"]),
-  });
 }

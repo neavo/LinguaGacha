@@ -186,11 +186,10 @@ export const AGENT_WORKSPACE_QUALITY_RULES_UPDATE_SCHEMA = Type.Object(
   },
 );
 
-/** project_meta.json 提供语言、数量、文件顺序、质量规则启用态和知识指纹。 */
+/** project_meta.json 提供目标语言、数量、文件顺序、质量规则启用态和知识指纹。 */
 export const AGENT_WORKSPACE_PROJECT_META_SCHEMA = Type.Object(
   {
     knowledge: Type.Object({ fp: AGENT_WORKSPACE_FP_SCHEMA }, { additionalProperties: false }),
-    source_language: Type.String(),
     target_language: Type.String(),
     quality_rules: Type.Object(
       { fp: AGENT_WORKSPACE_FP_SCHEMA, ...QUALITY_RULES_STATE.properties },

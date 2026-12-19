@@ -156,10 +156,9 @@ export type ProofreadingListWindow = {
   rows: ProofreadingClientItem[];
 };
 
-// 同步状态是页面判断列表缓存是否可继续复用的最小凭据，语言变化必须触发全量重建
+// 同步状态是页面判断列表缓存是否可继续复用的最小凭据，目标语言变化必须触发全量重建
 export type ProofreadingSyncState = {
   projectId: string;
-  sourceLanguage: string;
   targetLanguage: string;
   revisions: ProofreadingRevisions;
   defaultFilters: ProofreadingFilterOptions;
@@ -548,7 +547,6 @@ function refresh_files(state: ProofreadingReaderState): void {
 function build_sync_state(state: ProofreadingReaderState): ProofreadingSyncState {
   return {
     projectId: state.projectId,
-    sourceLanguage: state.processingConfig.source_language,
     targetLanguage: state.processingConfig.target_language,
     revisions: { ...state.revisions },
     defaultFilters: clone_proofreading_filter_options(state.defaultFilters),

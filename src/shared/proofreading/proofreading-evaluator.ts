@@ -156,7 +156,6 @@ function evaluate_text_pair(
     has_translation_similarity_issue({
       src: natural_src,
       dst: natural_dst,
-      sourceLanguage: config.source_language,
       targetLanguage: config.target_language,
       has_foreign_residue: fragments.length > 0,
     })

@@ -24,7 +24,6 @@ function pair(
     ...quality_overrides,
   };
   const config: TextProcessingConfig = {
-    source_language: "JA",
     target_language: "ZH",
     ...config_overrides,
   };
@@ -132,16 +131,11 @@ describe("TranslationPostPipeline", () => {
   });
 
   it("无姓名源行丢弃模型 actor，且保留语言残留字符交给校对判断", () => {
-    for (const [source_language, dst] of [
-      ["JA", "AっB"],
-      ["KO", "A뿅B"],
-      ["EN", "AっB뿅C"],
-    ] as const) {
-      const { pre, post } = pair({}, { source_language });
-      const ctx = pre.process_item({ src: "hello", text_type: "TXT" }, 0, 2);
-      expect(post.process_item(ctx, { request_id: 2, text_dst: dst, actor_dst: "旁白" })).toEqual({
-        dst,
-      });
-    }
+    const dst = "AっB뿅C";
+    const { pre, post } = pair();
+    const ctx = pre.process_item({ src: "hello", text_type: "TXT" }, 0, 2);
+    expect(post.process_item(ctx, { request_id: 2, text_dst: dst, actor_dst: "旁白" })).toEqual({
+      dst,
+    });
   });
 });
