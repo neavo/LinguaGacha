@@ -90,7 +90,7 @@ describe("AppearanceProvider", () => {
     expect(set_title_bar_theme).toHaveBeenLastCalledWith("light");
   });
 
-  it("恢复并持久化字号偏好，响应跨窗口 storage 同步与非法值/清除回退", async () => {
+  it("保存并恢复字号，跨窗口同步外观偏好，清空偏好后重新启用内置字体", async () => {
     window.localStorage.setItem("lg-font-size", "largest");
     await mount();
     expect(document.documentElement.dataset.lgFontSize).toBe("largest");
@@ -114,6 +114,6 @@ describe("AppearanceProvider", () => {
 
     window.localStorage.clear();
     await act(async () => window.dispatchEvent(new StorageEvent("storage", { key: null })));
-    expect(document.documentElement.dataset.lgFontSize).toBe("normal");
+    expect(document.documentElement.dataset.lgBaseFont).toBe("enabled");
   });
 });
