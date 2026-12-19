@@ -1,0 +1,26 @@
+{
+  "provider_id": "vercel-ai-gateway",
+  "provider_id_pi": "vercel-ai-gateway",
+  "name": "Vercel",
+  "name_zh": "",
+  "order": 1250,
+  "group": "llm_user",
+  "auth": "key",
+  "protocol": "openai-completions",
+  "urls": {
+    "openai-completions": "https://ai-gateway.vercel.sh/v1",
+    "openai-responses": "https://ai-gateway.vercel.sh/v1",
+    "anthropic-messages": "https://ai-gateway.vercel.sh"
+  },
+  "api_key": "no_key_required",
+  "model_id": "deepseek/deepseek-v4.1-flash",
+  "thinking": {
+    "level": "HIGH"
+  },
+  "threshold": {
+    "input_token_limit": 768,
+    "output_token_limit": 0,
+    "concurrency_limit": 0,
+    "rpm_limit": 0
+  }
+}
