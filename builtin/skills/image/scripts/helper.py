@@ -39,9 +39,13 @@ CONF, IOU, MAX_DET, MAX_NMS = (
 UNFRAMED_PADDING_RATIO = 0.5  # 无框文字选区相对短边的外扩比例。
 INSPECT_PREVIEW_EDGE = 1600  # inspect_bubble_group 与 inspect_page 的默认预览长边像素。
 TEXT_MARGIN = 2  # 笔画邻域归属扩张像素。
-QA_WEBP_QUALITY = (
-    75  # 与看图宿主默认 WebP 质量保持一致，QA 图送入 emitImage 时免二次压缩。
-)
+# 与看图宿主的首档质量对齐。渐进式编码减小体积，尺寸和体积都达标时可直接发送。
+QA_JPEG_PARAMS = [
+    cv2.IMWRITE_JPEG_QUALITY,
+    80,
+    cv2.IMWRITE_JPEG_PROGRESSIVE,
+    1,
+]
 PAGE_MAX_PIXELS = 100_000_000  # 与 src/shared/image-package.ts 的单页像素预算一致。
 Image.MAX_IMAGE_PIXELS = PAGE_MAX_PIXELS
 SOURCE_FORMATS = {
@@ -2686,8 +2690,8 @@ def _write_text_output(root, job, sheets):
         save(
             qa["path"],
             _qa_preview(original, translated, qa),
-            ".webp",
-            [cv2.IMWRITE_WEBP_QUALITY, QA_WEBP_QUALITY],
+            ".jpg",
+            QA_JPEG_PARAMS,
         )
 
 

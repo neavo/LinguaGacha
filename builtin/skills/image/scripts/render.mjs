@@ -14,6 +14,7 @@ import {
   select_image_regions,
 } from "@lg/image";
 
+const QA_SUFFIX = ".jpg"; // 路径冲突检查和实际输出使用同一后缀，保留原扩展名以区分同名页。
 const MAX_BATCH_PAGES = 10; // 素材预算允许时，与 QA 分组对齐。
 const MAX_BATCH_BYTES = 64_000_000; // 单批预估素材与距离场载荷上限，防止撑大跨进程帧。
 const RENDER_MODES = new Set(["all", "qa", "deliver"]); // 允许的产出模式：全部、仅 QA 或仅交付。
@@ -55,7 +56,7 @@ export async function render({
   const qaPaths = emitQa ? new ProjectAssetPathIndex() : null;
   for (const { relativePath } of pages) {
     outputPaths?.add(`${assetRoot}/${relativePath}`);
-    qaPaths?.add(`${relativePath}.webp`);
+    qaPaths?.add(`${relativePath}${QA_SUFFIX}`);
   }
 
   const target = path.resolve(output);
@@ -202,7 +203,7 @@ function plan_page(page, records, rows, sizes, { assetRoot, scratch }, index) {
   const report = {
     pageId: page.pageId,
     path: `${assetRoot}/${page.relativePath}`,
-    qa: `${page.relativePath}.webp`,
+    qa: `${page.relativePath}${QA_SUFFIX}`,
     entries,
   };
   return { page, regions, candidates, layout, report, bytes, scratchBase };

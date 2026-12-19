@@ -644,7 +644,7 @@ describe("AgentService", () => {
     expect(fake_state.model_contexts.at(-1)?.findLast((m) => m.role === "user")).toMatchObject({
       content: [
         { type: "text", text: rich },
-        { type: "image", data: Buffer.from("a").toString("base64"), mimeType: "image/webp" },
+        { type: "image", data: Buffer.from("a").toString("base64"), mimeType: "image/jpeg" },
       ],
     });
     expect(service.get_snapshot().entries).toMatchObject([
@@ -1434,7 +1434,7 @@ describe("AgentService", () => {
     images = {
       prepare: async (data) => ({
         data: Buffer.from(data).toString("base64"),
-        mimeType: "image/webp",
+        mimeType: "image/jpeg",
         width: 1,
         height: 1,
       }),

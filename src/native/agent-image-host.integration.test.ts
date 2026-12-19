@@ -6,7 +6,7 @@ import { expect, it } from "vitest";
 import { AGENT_IMAGE_MAX_BYTES, AGENT_IMAGE_MAX_EDGE } from "../shared/agent-image";
 import { bundle_electron_modules, run_electron_app } from "../test/electron-fixture";
 
-it("真实 Chromium 常驻热窗口转换、降质保尺寸、缩分辨率、透明度、规范字节复用、取消重建与 dispose 释放", async () => {
+it("真实 Chromium 常驻热窗口转换、降质保尺寸、缩分辨率、透明棋盘格衬底、规范字节复用、取消重建与 dispose 释放", async () => {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), "linguagacha-image-"));
   try {
     await bundle_electron_modules({
@@ -54,7 +54,7 @@ it("真实 Chromium 常驻热窗口转换、降质保尺寸、缩分辨率、透
               x.putImageData(new ImageData(data, edge), 0, 0);
               return png();
             }
-            return { png: png(), medium: noise(940), large: noise(1200) };
+            return { png: png(), medium: noise(940), large: noise(1100) };
           })()\`);
           fixture.destroy();
           let hostWindows = 0;
@@ -65,14 +65,14 @@ it("真实 Chromium 常驻热窗口转换、降质保尺寸、缩分辨率、透
           });
           const images = new AgentImageService(host);
           const image = await images.prepare(Buffer.from(png, "base64"));
-          assert.equal(image.mimeType, 'image/webp');
+          assert.equal(image.mimeType, 'image/jpeg');
           assert.equal(image.width, ${AGENT_IMAGE_MAX_EDGE});
           assert.equal(image.height, ${AGENT_IMAGE_MAX_EDGE} / 2);
 
-          // Two frames, red then blue. The model receives one WebP frame.
+          // 动图先红后蓝，模型只应收到第一帧。
           const animated = Buffer.from('R0lGODlhAgACAIEAAP8AAAAAAAAAAAAAACH5BAAKAAAALAAAAAACAAIAAAgGAAEIBBAQACH5BAEKAAEALAAAAAACAAIAgQAA/wAAAAAAAAAAAAgGAAEIBBAQADs=', 'base64');
           const gif = await images.prepare(animated);
-          assert.equal(gif.mimeType, 'image/webp');
+          assert.equal(gif.mimeType, 'image/jpeg');
           const reused = await images.prepare(Buffer.from(image.data, "base64"));
           assert.equal(reused.data, image.data);
           assert.equal(reused.width, image.width);
@@ -80,7 +80,7 @@ it("真实 Chromium 常驻热窗口转换、降质保尺寸、缩分辨率、透
           const degraded = await images.prepare(Buffer.from(medium, 'base64'));
           assert.equal(degraded.width, 940);
           const resized = await images.prepare(Buffer.from(large, 'base64'));
-          assert.ok(resized.width < 1200 && resized.width === resized.height);
+          assert.ok(resized.width < 1100 && resized.width === resized.height);
           for (const output of [degraded, resized])
             assert.ok(Buffer.byteLength(output.data, 'base64') <= ${AGENT_IMAGE_MAX_BYTES});
 
@@ -90,20 +90,29 @@ it("真实 Chromium 常驻热窗口转换、降质保尺寸、缩分辨率、透
 
           const verifier = new BrowserWindow({show:false});
           await verifier.loadURL('about:blank');
-          const firstPixel = data => verifier.webContents.executeJavaScript(
-            '(async data => { const b=await createImageBitmap(new Blob([Uint8Array.from(atob(data),c=>c.charCodeAt(0))],{type:"image/webp"})); const c=document.createElement("canvas"); c.width=b.width;c.height=b.height;const x=c.getContext("2d");x.drawImage(b,0,0);const result={width:b.width,rgba:Array.from(x.getImageData(0,0,1,1).data)};b.close();return result; })(' + JSON.stringify(data) + ')'
-          );
-          const { rgba } = await firstPixel(gif.data);
-          assert.ok(rgba[0] > 240 && rgba[2] < 15);
-          const decoded = await firstPixel(image.data);
+          // 在真实解码结果上检查动图首帧和透明底，容许 JPEG 有损编码造成色差。
+          const sample = (data, points) => verifier.webContents.executeJavaScript(\`
+            (async (data, points) => {
+              const bitmap = await createImageBitmap(new Blob([Uint8Array.fromBase64(data)]));
+              const canvas = document.createElement("canvas");
+              canvas.width = bitmap.width;
+              canvas.height = bitmap.height;
+              const ctx = canvas.getContext("2d");
+              ctx.drawImage(bitmap, 0, 0);
+              bitmap.close();
+              return points.map(([x,y]) => Array.from(ctx.getImageData(x,y,1,1).data));
+            })(\${JSON.stringify(data)}, \${JSON.stringify(points)})
+          \`);
+          const [[red,,blue]] = await sample(gif.data, [[0, 0]]);
+          assert.ok(red > 235 && blue < 20);
+          const [[light], [dark]] = await sample(image.data, [[8, 8], [24, 8]]);
+          assert.ok(light > dark && dark > 160);
           verifier.destroy();
-          assert.equal(decoded.width, image.width);
-          assert.equal(decoded.rgba[3], 0);
 
           // 解码失败立即销毁旧窗口，下次正常请求自动重建。
           await assert.rejects(images.prepare(Buffer.from([137,80,78,71,13,10,26,10])));
           assert.equal(BrowserWindow.getAllWindows().length, 0);
-          const rebuilt = await host({kind:'prepare_image',bytes:Buffer.from(image.data,'base64'),mimeType:'image/webp'}, new AbortController().signal);
+          const rebuilt = await host({kind:'prepare_image',bytes:Buffer.from(image.data,'base64'),mimeType:'image/jpeg'}, new AbortController().signal);
           assert.equal(rebuilt.width, image.width);
           assert.equal(BrowserWindow.getAllWindows().length, 1);
 
@@ -117,7 +126,7 @@ it("真实 Chromium 常驻热窗口转换、降质保尺寸、缩分辨率、透
           };
           await assert.rejects(host({kind:'prepare_image',bytes,mimeType:'image/png'}, controller.signal));
           assert.equal(BrowserWindow.getAllWindows().length, 0);
-          const recovered = await host({kind:'prepare_image',bytes:Buffer.from(image.data,'base64'),mimeType:'image/webp'}, new AbortController().signal);
+          const recovered = await host({kind:'prepare_image',bytes:Buffer.from(image.data,'base64'),mimeType:'image/jpeg'}, new AbortController().signal);
           assert.equal(recovered.width, image.width);
           await host.dispose();
           assert.equal(BrowserWindow.getAllWindows().length, 0);

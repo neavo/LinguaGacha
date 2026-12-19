@@ -64,7 +64,7 @@ export class AgentImageService {
     }
     signal.throwIfAborted();
     if (
-      read_image_type(result.bytes) !== "image/webp" ||
+      read_image_type(result.bytes) !== "image/jpeg" ||
       result.bytes.byteLength > AGENT_IMAGE_MAX_BYTES ||
       !Number.isInteger(result.width) ||
       !Number.isInteger(result.height) ||
@@ -75,7 +75,7 @@ export class AgentImageService {
       throw image_error("invalid_image_result");
     const image: AgentImage = Object.freeze({
       data: Buffer.from(result.bytes).toString("base64"),
-      mimeType: "image/webp",
+      mimeType: "image/jpeg",
       width: result.width,
       height: result.height,
     });

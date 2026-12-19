@@ -168,7 +168,7 @@ describe("AgentWorkspaceService", () => {
       throw new AgentWorkspaceRunError("failed", { ...workspace_execution(), exitCode: 1 });
     });
     await expect(run_ws(f)).rejects.toMatchObject({
-      public_details: { images: [{ path: outside, mime_type: "image/webp" }] },
+      public_details: { images: [{ path: outside, mime_type: "image/jpeg" }] },
     });
   });
 
