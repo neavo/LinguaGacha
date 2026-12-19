@@ -71,10 +71,12 @@ import {
 import { read_agent_compaction_result, type AgentCompactionResult } from "./agent-compaction";
 import { AgentChatView, assistant_entry_id } from "./agent-chat-view";
 import { AGENT_KEEP_RECENT_TOKENS, read_agent_chat_context } from "./agent-chat-context";
+import type { AgentImageService } from "./agent-image-service";
 import {
   DEFAULT_REQUEST_IMAGE_LIMIT,
   narrow_request_image_limit,
   prepare_request_images,
+  requires_jpeg_request_images,
   type AgentRequestImageLimit,
 } from "./agent-request-image-budget";
 import {
@@ -267,6 +269,7 @@ type ChatOptions = {
   skillsPrompt: () => string;
   continueText: () => string;
   log: AgentRuntimeLog;
+  images: Pick<AgentImageService, "prepare_jpeg">;
   onChange: () => void;
   onModelEvent: (event: AssistantMessageEvent) => void;
   onClosing?: (chat: AgentChat) => void;
@@ -384,12 +387,20 @@ export class AgentChat {
         async () => {
           await this.wait_for_acceptance(execution);
           if (operation === "compaction" || model.api === "antigravity-acp") return send(context);
-          const project = prepare_request_images(context);
-          if (!project) return send(context);
-
           // 相同模型通过不同网关发送时，上限各自独立。
           const route = `${model.provider}\0${model.baseUrl}\0${model.id}`;
           let limit = this.requestImageLimits.get(route) ?? DEFAULT_REQUEST_IMAGE_LIMIT;
+          const project = await prepare_request_images(
+            context,
+            requires_jpeg_request_images(model)
+              ? {
+                  limit,
+                  convert: async (bytes) =>
+                    (await this.options.images.prepare_jpeg(bytes, signal)).data,
+                }
+              : undefined,
+          );
+          if (!project) return send(context);
           let projection = project(limit);
           return stream_with_image_retry(send(projection.context), (error) => {
             if (signal?.aborted) return null;

@@ -16,7 +16,7 @@ it("正文原位保留，图片按路径首次出现顺序去重并编码", asyn
     {
       prepare: async (bytes) => ({
         data: Buffer.from(bytes).toString(),
-        mimeType: "image/jpeg",
+        mimeType: "image/webp",
         width: 1,
         height: 1,
       }),

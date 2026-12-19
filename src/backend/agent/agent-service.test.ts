@@ -644,7 +644,7 @@ describe("AgentService", () => {
     expect(fake_state.model_contexts.at(-1)?.findLast((m) => m.role === "user")).toMatchObject({
       content: [
         { type: "text", text: rich },
-        { type: "image", data: Buffer.from("a").toString("base64"), mimeType: "image/jpeg" },
+        { type: "image", data: Buffer.from("a").toString("base64"), mimeType: "image/webp" },
       ],
     });
     expect(service.get_snapshot().entries).toMatchObject([
@@ -1221,7 +1221,7 @@ describe("AgentService", () => {
     const prepare = vi.fn(async () => {
       throw new Error("decode failed");
     });
-    const f1 = await create_service({ images: { prepare } });
+    const f1 = await create_service({ prepare });
     fake_state.mode = "pending";
     await f1.service.send_message({ text: "首轮" });
     const img_msg = { text: '图 @image("uploads/bad.png")' };
@@ -1242,7 +1242,7 @@ describe("AgentService", () => {
       await once(signal!, "abort");
       throw signal!.reason;
     });
-    const f2 = await create_service({ images: { prepare: slow_prepare } });
+    const f2 = await create_service({ prepare: slow_prepare });
     fake_state.mode = "pending";
     await f2.service.send_message({ text: "首轮" });
     await f2.service.send_message({ text: '图 @image("uploads/p.png")' });
@@ -1431,20 +1431,18 @@ describe("AgentService", () => {
     acp,
     batch_translation,
     batch_requests,
-    images = {
-      prepare: async (data) => ({
-        data: Buffer.from(data).toString("base64"),
-        mimeType: "image/jpeg",
-        width: 1,
-        height: 1,
-      }),
-    },
+    prepare = async (data) => ({
+      data: Buffer.from(data).toString("base64"),
+      mimeType: "image/webp",
+      width: 1,
+      height: 1,
+    }),
     catalog = builtin_catalog,
   }: {
     acp?: AcpService;
     batch_requests?: Parameters<typeof AgentService.open>[0]["batchRequests"];
     batch_translation?: Parameters<typeof AgentService.open>[0]["batchTranslation"];
-    images?: Parameters<typeof AgentService.open>[0]["images"];
+    prepare?: Parameters<typeof AgentService.open>[0]["images"]["prepare"];
     catalog?: PiModelCatalogReader;
   } = {}) {
     const read_items = vi.fn<() => JsonRecord[]>(() => []);
@@ -1604,7 +1602,7 @@ describe("AgentService", () => {
       skills,
       catalog,
       providers,
-      images,
+      images: { prepare, prepare_jpeg: vi.fn() },
       batchTranslation: batch_translation ?? {
         run_under_agent: async () => ({ status: "done", run_id: "tr", progress: null }),
       },

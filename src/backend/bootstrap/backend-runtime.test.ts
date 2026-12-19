@@ -221,6 +221,7 @@ describe("run_backend_runtime", () => {
         kind: "prepare_image",
         bytes: new Uint8Array([1]),
         mimeType: "image/png",
+        outputMimeType: "image/webp",
       },
       img_ac.signal,
     );

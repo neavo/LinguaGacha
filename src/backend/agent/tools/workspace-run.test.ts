@@ -39,9 +39,9 @@ describe("workspace_run", () => {
           req.callId === "image"
             ? [
                 {
-                  path: "work/image.jpg",
+                  path: "work/image.webp",
                   image: {
-                    mimeType: "image/jpeg" as const,
+                    mimeType: "image/webp" as const,
                     data: "aW1hZ2U=",
                     width: 100,
                     height: 50,
@@ -56,11 +56,11 @@ describe("workspace_run", () => {
     const img_res = await tool.execute({ script: "1;" }, ...agent_tool_call("image"));
     expect(img_res.output).toContainEqual({
       type: "image",
-      mimeType: "image/jpeg",
+      mimeType: "image/webp",
       data: "aW1hZ2U=",
     });
     expect(img_res.details).toMatchObject({
-      images: [{ path: "work/image.jpg", mime_type: "image/jpeg", width: 100, height: 50 }],
+      images: [{ path: "work/image.webp", mime_type: "image/webp", width: 100, height: 50 }],
     });
     expect(JSON.stringify(img_res.details)).not.toContain("aW1hZ2U=");
 

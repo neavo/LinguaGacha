@@ -161,7 +161,7 @@ export async function create_fixture(native_fs?: NativeFs) {
   const pick_save_path = vi.fn(async (): Promise<string | null> => null);
   const prepare_image = vi.fn<AgentImageService["prepare"]>(async (bytes) => ({
     data: Buffer.from(bytes).toString("base64"),
-    mimeType: "image/jpeg",
+    mimeType: "image/webp",
     width: 1,
     height: 1,
   }));

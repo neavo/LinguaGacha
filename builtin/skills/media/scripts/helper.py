@@ -64,7 +64,7 @@ REC_VERTICAL_RATIO = 1.5  # 高竖框旋转后再交给共享 Manga 识别前处
 TEXT_DIFFERENCE = 0.25  # 字符编号的编辑距离比例，空识别不能作为内容相同的证据。
 CROP_MARGIN = 0.3  # 裁图四周留出块高的该倍数。
 JPEG_QUALITY = 90  # 裁图缓存质量，供图集拼装与局部复核读取。
-SHEET_JPEG_QUALITY = 80  # 图集对齐看图宿主首档质量，尺寸和体积都达标时免二次压缩。
+SHEET_WEBP_QUALITY = 75  # 对齐看图宿主首档质量，尺寸和体积达标时可复用原字节。
 SHEET_EDGE = (
     1280  # 图集边长。画布越大，送进模型前被服务商缩小得越多，同一张裁图反而更模糊。
 )
@@ -1033,17 +1033,9 @@ def sheet(entries, out):
                 y + SHEET_LABEL_HEIGHT : y + SHEET_LABEL_HEIGHT + image.shape[0],
                 x : x + image.shape[1],
             ] = image
-        file = out / f"{len(sheets):03d}.jpg"
+        file = out / f"{len(sheets):03d}.webp"
         write_image(
-            file,
-            canvas,
-            ".jpg",
-            [
-                cv2.IMWRITE_JPEG_QUALITY,
-                SHEET_JPEG_QUALITY,
-                cv2.IMWRITE_JPEG_PROGRESSIVE,
-                1,
-            ],
+            file, canvas, ".webp", [cv2.IMWRITE_WEBP_QUALITY, SHEET_WEBP_QUALITY]
         )
         sheets.append({"file": str(file), "ids": [entry["id"] for entry, *_ in cells]})
 

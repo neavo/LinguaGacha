@@ -55,6 +55,12 @@ async function create_chat(
   models.setProvider(provider.provider);
   const append = vi.fn<(payload: LogAppendPayload) => void>();
   const onModelEvent = vi.fn();
+  const prepare_jpeg = vi.fn(async (bytes: Uint8Array) => ({
+    data: Buffer.from(bytes).toString("base64"),
+    mimeType: "image/jpeg" as const,
+    width: 1,
+    height: 1,
+  }));
   const chat = await AgentChat.open({
     documentKey: options.chatId ?? "chat-test",
     storage: options.storage ?? new MemoryStorage(),
@@ -67,12 +73,13 @@ async function create_chat(
     skillsPrompt: () => "",
     continueText: () => "继续",
     log: new AgentRuntimeLog({ append }, "chat-test"),
+    images: { prepare_jpeg },
     onChange,
     onModelEvent,
   });
   onTestFinished(() => chat.close());
   await chat.configure(provider.getModel(), "off");
-  return { chat, provider, append, onModelEvent };
+  return { chat, provider, append, onModelEvent, prepare_jpeg };
 }
 
 async function project() {
@@ -102,6 +109,7 @@ async function open(store: AgentChatStorage, tools: ToolRegistration[] = []) {
     skillsPrompt: () => "",
     continueText: () => "继续",
     log: new AgentRuntimeLog({ append }, "chat-test"),
+    images: { prepare_jpeg: vi.fn() },
     onChange: vi.fn(),
     onModelEvent: vi.fn(),
   });
@@ -824,26 +832,34 @@ function rejected_request(status: number, errorMessage: string, partial = ""): F
 
 const pictures: ImageContent[] = Array.from({ length: 4 }, (_, i) => ({
   type: "image",
-  mimeType: "image/jpeg",
+  mimeType: "image/webp",
   data: String(i).repeat(4000),
 }));
 
-/** 两个网关用例只在首条用户消息中附图。 */
-function first_image_count(messages: Message[]): number {
+/** 网关测试只在第一条用户消息中附图。 */
+function first_images(messages: Message[]): ImageContent[] {
   const user = messages.find((message) => message.role === "user")!;
   return typeof user.content === "string"
-    ? 0
-    : user.content.filter((part) => part.type === "image").length;
+    ? []
+    : user.content.filter((part) => part.type === "image");
 }
 
-it("带图 413 只重发缩小后的请求，保留失败诊断且只发布一次回复", async () => {
-  const { chat, provider, append, onModelEvent } = await create_chat();
+it("Vercel 遇到 413 时复用 JPEG 减图重试，保留失败诊断且只发布一次回复", async () => {
+  const { chat, provider, append, onModelEvent, prepare_jpeg } = await create_chat();
+  const vercel = fauxProvider({
+    provider: "vercel-ai-gateway",
+    api: "openai-completions",
+    models: [{ id: "vercel-model", contextWindow: 256_000 }],
+  });
   const respond = vi.fn<FauxResponseFactory>(() => fauxAssistantMessage("完成"));
-  provider.setResponses([rejected_request(413, "413 Request Entity Too Large"), respond]);
+  vercel.setResponses([rejected_request(413, "413 Request Entity Too Large"), respond]);
+  chat.models.setProvider(vercel.provider);
+  await chat.configure(vercel.getModel(), "off");
   await talk(chat, "看图", pictures);
-  const count = first_image_count(respond.mock.calls[0]![0].messages);
-  expect(count).toBeGreaterThan(0);
-  expect(count).toBeLessThan(pictures.length);
+  const retry = first_images(respond.mock.calls[0]![0].messages);
+  expect(retry.length).toBeGreaterThan(0);
+  expect(retry.length).toBeLessThan(pictures.length);
+  expect(retry.every((part) => part.mimeType === "image/jpeg")).toBe(true);
   expect(onModelEvent.mock.calls.filter(([event]) => event.type === "start")).toHaveLength(1);
   const events = append.mock.calls.map(([p]) => p.content as AgentLogContent);
   expect(events.some((e) => e.event === "compaction_start")).toBe(false);
@@ -855,6 +871,13 @@ it("带图 413 只重发缩小后的请求，保留失败诊断且只发布一�
       retryable: true,
     }),
   );
+
+  // 切回普通网关后，历史仍有全部原图。
+  provider.setResponses([respond]);
+  await chat.configure(provider.getModel(), "off");
+  await talk(chat, "换回");
+  expect(first_images(respond.mock.calls[1]![0].messages)).toEqual(pictures);
+  expect(prepare_jpeg).toHaveBeenCalledTimes(pictures.length);
 });
 
 it("纯文本 413 仍由 SDK 压缩后恢复", async () => {
@@ -888,7 +911,7 @@ it("Mistral 3051 的张数限制在同一网关复用，切换网关后仍能发
   const { chat, provider } = await create_mistral_chat();
   const counts: number[] = [];
   const respond: FauxResponseFactory = (context) => {
-    counts.push(first_image_count(context.messages));
+    counts.push(first_images(context.messages).length);
     return fauxAssistantMessage("完成");
   };
   provider.setResponses([rejected_request(400, image_limit_error), respond, respond, respond]);

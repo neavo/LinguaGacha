@@ -6,6 +6,7 @@ import {
   type AgentImage,
   type AgentImageHost,
   type AgentImageHostResult,
+  type AgentImageMimeType,
 } from "../../shared/agent-image";
 import { AppError } from "../../shared/error";
 import type { SupportedRasterImageMime } from "../../shared/image-formats";
@@ -13,34 +14,50 @@ import { wait_for_operation } from "./wait-for-operation";
 
 const IMAGE_CACHE_BYTES = 32 * 1024 * 1024;
 
-/** 用户附图与工作区看图共用的规范图片入口；模型历史持有独立于缓存生命周期的结果。 */
+type CachedImage = AgentImage<AgentImageMimeType>;
+
+/** 用户附图、工具图片和网关发送副本共享应用级图片缓存。 */
 export class AgentImageService {
-  private readonly cache = new Map<string, AgentImage>(); // 插入顺序就是最近使用顺序
+  private readonly cache = new Map<string, CachedImage>(); // 插入顺序就是最近使用顺序
   private cache_bytes = 0; // 按摘要条目累计 base64 的 UTF-16 内存上界
   private readonly lifetime = new AbortController(); // 应用关闭取消转换，迟到结果不能重新填充缓存
-  private readonly pending = new Map<string, Promise<AgentImage>>(); // 同内容消费者共用在途转换
+  private readonly pending = new Map<string, Promise<CachedImage>>(); // 同内容同格式消费者共用在途转换
 
   /** 宿主执行编解码，服务校验结果并管理应用级缓存。 */
   public constructor(private readonly host: AgentImageHost) {}
 
-  /** 按原始字节摘要复用缓存或在途转换，取消只结束当前调用者等待。 */
-  public async prepare(input: Uint8Array, signal?: AbortSignal): Promise<AgentImage> {
+  /** 将用户附图和工具图片转为写入模型历史的 WebP。 */
+  public prepare(input: Uint8Array, signal?: AbortSignal): Promise<AgentImage> {
+    return this.prepare_as(input, "image/webp", signal);
+  }
+
+  /** 只为本次网关请求生成 JPEG 副本。 */
+  public prepare_jpeg(input: Uint8Array, signal?: AbortSignal): Promise<AgentImage<"image/jpeg">> {
+    return this.prepare_as(input, "image/jpeg", signal);
+  }
+
+  /** 目标格式参与缓存键，同一输入的两种输出分别去重。取消只结束当前调用者的等待。 */
+  private async prepare_as<Mime extends AgentImageMimeType>(
+    input: Uint8Array,
+    outputMimeType: Mime,
+    signal?: AbortSignal,
+  ): Promise<AgentImage<Mime>> {
     const effective_signal =
       signal === undefined ? this.lifetime.signal : AbortSignal.any([signal, this.lifetime.signal]);
     effective_signal.throwIfAborted();
     if (input.byteLength === 0 || input.byteLength > AGENT_IMAGE_INPUT_MAX_BYTES)
       throw image_error("image_input_too_large");
-    const key = createHash("sha256").update(input).digest("hex");
-    const cached = this.cache.get(key);
+    const key = `${outputMimeType}:${createHash("sha256").update(input).digest("hex")}`;
+    const cached = this.cache.get(key) as AgentImage<Mime> | undefined;
     if (cached !== undefined) {
       this.cache.delete(key);
       this.cache.set(key, cached);
       return cached;
     }
-    let operation = this.pending.get(key);
+    let operation = this.pending.get(key) as Promise<AgentImage<Mime>> | undefined;
     if (operation === undefined) {
       // 仅新转换需要独立字节快照，命中缓存或在途请求时无需复制原图。
-      operation = this.convert(Uint8Array.from(input), key).finally(() => {
+      operation = this.convert(Uint8Array.from(input), outputMimeType, key).finally(() => {
         this.pending.delete(key);
       });
       this.pending.set(key, operation);
@@ -51,20 +68,24 @@ export class AgentImageService {
   }
 
   /** 宿主结果通过校验且应用仍在运行时，才写入成功缓存。 */
-  private async convert(bytes: Uint8Array, key: string): Promise<AgentImage> {
+  private async convert<Mime extends AgentImageMimeType>(
+    bytes: Uint8Array,
+    outputMimeType: Mime,
+    key: string,
+  ): Promise<AgentImage<Mime>> {
     const signal = this.lifetime.signal; // 单个消费者取消不能中断共享转换
     const mimeType = read_image_type(bytes);
     if (mimeType === null) throw image_error("unsupported_image");
     let result: AgentImageHostResult;
     try {
-      result = await this.host({ kind: "prepare_image", bytes, mimeType }, signal);
+      result = await this.host({ kind: "prepare_image", bytes, mimeType, outputMimeType }, signal);
     } catch (cause) {
       signal.throwIfAborted();
       throw image_error("image_processing_failed", cause);
     }
     signal.throwIfAborted();
     if (
-      read_image_type(result.bytes) !== "image/jpeg" ||
+      read_image_type(result.bytes) !== outputMimeType ||
       result.bytes.byteLength > AGENT_IMAGE_MAX_BYTES ||
       !Number.isInteger(result.width) ||
       !Number.isInteger(result.height) ||
@@ -73,9 +94,9 @@ export class AgentImageService {
       Math.max(result.width, result.height) > AGENT_IMAGE_MAX_EDGE
     )
       throw image_error("invalid_image_result");
-    const image: AgentImage = Object.freeze({
+    const image: AgentImage<Mime> = Object.freeze({
       data: Buffer.from(result.bytes).toString("base64"),
-      mimeType: "image/jpeg",
+      mimeType: outputMimeType,
       width: result.width,
       height: result.height,
     });
@@ -92,7 +113,7 @@ export class AgentImageService {
   }
 
   /** 登记新输入的结果，超预算时淘汰最早使用的条目。 */
-  private remember(key: string, image: AgentImage): void {
+  private remember(key: string, image: CachedImage): void {
     this.cache.set(key, image);
     this.cache_bytes += image.data.length * 2;
     while (this.cache_bytes > IMAGE_CACHE_BYTES) {

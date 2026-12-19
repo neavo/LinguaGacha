@@ -118,7 +118,7 @@ type AgentServiceOptions = {
   userAgent: string;
   runtimeGate: ProjectOperationGate;
   workspace: AgentWorkspacePort;
-  images: Pick<AgentImageService, "prepare">;
+  images: Pick<AgentImageService, "prepare" | "prepare_jpeg">;
   logManager: Pick<LogWriter, "scope">;
   publish: (topic: string, payload: Readonly<Record<string, JsonSnapshot>>) => void; // SSE 同步序列化，只读消费该值。
 };
@@ -1328,6 +1328,7 @@ export class AgentService {
         format_search_prompt(resolve_agent_search_model(this.settings.read_setting()) !== null),
       skillsPrompt: () => format_agent_skills_for_system_prompt(this.skills.get_current()),
       log,
+      images: this.images,
       onChange: () => this.publish_snapshot(),
       onModelEvent: (event) => this.observe_model(event),
       onClosing: (closing) => {
