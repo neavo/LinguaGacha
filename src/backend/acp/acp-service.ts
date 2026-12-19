@@ -11,7 +11,7 @@ import { AppError, to_log_error } from "../../shared/error";
 import { create_provider_error } from "../network/provider-error";
 import type { LLMMessage, LLMRequestResult } from "../llm/llm-types";
 import type { ModelRequestSnapshot } from "../llm/llm-request";
-import { prepare_acp_dir, start_acp_process } from "./acp-process";
+import { prepare_acp_dir, start_acp_process, type AcpMcpServerConfig } from "./acp-process";
 import {
   AcpClient,
   type AcpModelCapability,
@@ -47,6 +47,8 @@ export class AcpService {
     return this.capabilities.get(id);
   }
   readonly streams: AcpStreams;
+
+  /** 模型目录和无工具请求共用连接，带工具的流通过独立租约取得专属配置。 */
   constructor(
     private readonly root: () => string,
     private readonly version: () => string,
@@ -57,14 +59,10 @@ export class AcpService {
       payload: { snapshot: AntigravityAuthSnapshot },
     ) => void,
   ) {
-    this.streams = new AcpStreams(
-      (isolated, signal) => this.acquire(isolated, signal),
-      version,
-      this.report,
-    );
+    this.streams = new AcpStreams((mcp, signal) => this.acquire(mcp, signal), version, this.report);
   }
-  /** 各进程共用同一代理，握手失败时由启动方关闭子进程。 */
-  private async open(isolated: boolean, signal: AbortSignal) {
+  /** 各进程共用同一代理，握手失败时由启动方关闭子进程并回收目录。 */
+  private async open(mcp: AcpMcpServerConfig | undefined, signal: AbortSignal) {
     signal.throwIfAborted();
     this.setup ??= prepare_acp_dir(this.root())
       .then(() => LocalProxyServer.start(this.resolver))
@@ -74,7 +72,7 @@ export class AcpService {
       });
     const proxy = await this.setup;
     signal.throwIfAborted();
-    const process = await start_acp_process(this.root(), isolated, proxy.url, this.report).catch(
+    const process = await start_acp_process(this.root(), proxy.url, this.report, mcp).catch(
       (error: unknown) => {
         if (
           error instanceof AppError &&
@@ -94,7 +92,7 @@ export class AcpService {
       await client.initialize(this.version(), signal);
       return client;
     } catch (error) {
-      await process.close();
+      await process.close().catch(this.report); // 清理错误单独记录，保留首次握手失败的原因。
       throw error;
     }
   }
@@ -116,15 +114,15 @@ export class AcpService {
     this.publish?.(ANTIGRAVITY_AUTH_CHANGED_EVENT_TOPIC, { snapshot: this.state });
   }
 
-  /** 带工具对话独占进程以隔离桥接工具并随对话退出；普通会话借用共享进程，单个请求取消只结束自己的等待。 */
-  private async acquire(isolated: boolean, signal: AbortSignal) {
+  /** 带工具对话独占进程与隔离目录并随对话退出；无工具会话借用共享进程，单个请求取消只结束自己的等待。 */
+  private async acquire(mcp: AcpMcpServerConfig | undefined, signal: AbortSignal) {
     signal.throwIfAborted();
-    if (isolated) {
-      const client = await this.open(true, signal);
+    if (mcp !== undefined) {
+      const client = await this.open(mcp, signal);
       return { client, release: () => client.process.close() };
     }
     const shared: SharedProcess = this.shared ?? {
-      client: this.open(false, this.stop.signal),
+      client: this.open(undefined, this.stop.signal),
       active: 0,
     };
     if (!this.shared) {
@@ -178,9 +176,9 @@ export class AcpService {
       session: Awaited<ReturnType<AcpClient["new_session"]>>,
     ) => T | Promise<T>,
   ) {
-    const { client, release } = await this.acquire(false, signal);
+    const { client, release } = await this.acquire(undefined, signal);
     try {
-      const session = await client.new_session([], signal, system);
+      const session = await client.new_session(signal, system);
       try {
         return await run(client, session);
       } finally {
@@ -199,7 +197,7 @@ export class AcpService {
     this.update("checking");
     this.checking = this.track(
       (async () => {
-        const { client, release } = await this.acquire(false, this.stop.signal);
+        const { client, release } = await this.acquire(undefined, this.stop.signal);
         try {
           await client.check_auth(this.stop.signal);
         } finally {

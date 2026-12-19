@@ -202,6 +202,7 @@ it("共享进程空闲轮换、隔离并发会话，关闭等待在途请求和�
     expect((await both).map((a) => a.response_result)).toEqual(["first", "second"]);
     expect(closed).toHaveBeenCalledTimes(2);
     expect(track_session.mock.calls.flat()).toEqual(["1", "2", "3"]);
+    for (const [, , , mcp] of spawn.mock.calls) expect(mcp).toBeUndefined(); // 共享进程不加载工程工具。
   } finally {
     vi.useRealTimers();
     closing.resolve();

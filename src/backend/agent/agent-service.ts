@@ -197,6 +197,7 @@ export class AgentService {
   private resetting: Promise<void> | null = null; // 快照和关闭等待新旧对话交接。
   private recovering: Promise<void> | null = null; // 首次创建与故障重接共用同一个在途操作。
 
+  /** 空对话沿用首次写入前已发布的身份，销毁后拒绝访问旧对话。 */
   private get chat_id(): string {
     const id = this.record?.id ?? this.pending_chat_id;
     if (id === null) throw new AppErrors.AppError("runtime.disposed");
@@ -220,6 +221,7 @@ export class AgentService {
     value: AgentChatFields["inputQueue"];
   };
 
+  /** 队列接续会替换当前轮次，回调按最新执行身份核对归属。 */
   private get execution(): AgentExecution | null {
     return this.run?.execution ?? null;
   }
@@ -1160,6 +1162,7 @@ export class AgentService {
     run: AgentRun,
     initial: Awaited<ReturnType<AgentChat["submit"]>>,
   ): Promise<void> {
+    const chat_id = this.chat_id; // 关闭或重置可能清空当前登记，收尾仍按原对话释放。
     let accepted = initial;
     let following_failure = false;
     for (;;) {
@@ -1183,6 +1186,8 @@ export class AgentService {
             ? {}
             : { error: failure }),
       });
+      // 失败或停止后，即便会话已封闭也要释放等待回填的 MCP 请求，防止下一轮接管。
+      if (status !== "success") await this.options.acp?.streams.close_session(chat_id, true);
       if (chat.sealed) return;
       await chat.finish_round(execution, status, this.token_speed.finish_round(performance.now()));
       this.token_speed_snapshot = null;

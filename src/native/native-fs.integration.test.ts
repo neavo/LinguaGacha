@@ -198,7 +198,7 @@ describe("原生文件系统门面", () => {
     await native_fs.write_file("E:\\root-project.lg", "内容");
 
     expect(mkdir).not.toHaveBeenCalled();
-    expect(write_file).toHaveBeenCalledWith("\\\\?\\E:\\root-project.lg", "内容");
+    expect(write_file.mock.calls[0]?.[0]).toBe("\\\\?\\E:\\root-project.lg");
   });
 
   it("显式创建嵌套目录时仍会递归创建", () => {

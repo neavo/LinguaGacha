@@ -1,4 +1,4 @@
-import { normalizeContext, type Message, type Model } from "@earendil-works/pi-ai";
+import { normalizeContext, type Message, type Model, type ToolCall } from "@earendil-works/pi-ai";
 import {
   calculateContextTokens,
   estimateMessageTokens,
@@ -7,9 +7,18 @@ import { isRetryableAssistantError } from "@earendil-works/pi-ai/utils/retry";
 import { expect, it, onTestFinished, vi } from "vitest";
 
 import { create_provider_error } from "../network/provider-error";
-import { AcpClient, type AcpPromptResult } from "./acp-client";
+import type { AcpMcpServerConfig } from "./acp-process";
+import {
+  AcpClient,
+  AcpSteerRejectedError,
+  empty_acp_usage,
+  type AcpChunk,
+  type AcpPromptHandle,
+  type AcpPromptResult,
+} from "./acp-client";
 import * as bridge from "./acp-mcp-bridge";
 import { AcpStreams } from "./acp-stream";
+import type { ToolResultMessage } from "./acp-prompt";
 
 const model: Model<"acp"> = {
   api: "acp",
@@ -23,19 +32,35 @@ const model: Model<"acp"> = {
   contextWindow: 100,
   maxTokens: 10,
 };
-const boundary = Symbol();
-const echo_tool = { name: "echo", description: "", parameters: { type: "object" as const } };
+const echo = { name: "echo", description: "", parameters: { type: "object" as const } };
+const image = { type: "image", data: "dGVzdA==", mimeType: "image/png" } as const;
+const text = (value: string) => ({ type: "text" as const, text: value });
+const user = (content: string): Message => ({ role: "user", content, timestamp: 1 });
+const finished = { result: { stopReason: "end_turn" }, last_total_tokens: 59 };
 
-function create_fixture() {
+/** 每个逻辑请求有独立的用量与终态。只有需要控制交接顺序的用例才挂起请求。 */
+function handle(done = Promise.resolve<AcpPromptResult>(finished)): AcpPromptHandle {
+  return {
+    done,
+    usage: { ...empty_acp_usage(), input: 50, output: 9 },
+    steer: vi.fn(async () => {}),
+    set_tool_wait: vi.fn(),
+  };
+}
+
+/** 只替换进程和 MCP 入口。消息仍通过真实的 Pi 流提交。 */
+function fixture() {
   const client = vi.mockObject(AcpClient.prototype);
   const exits: ReturnType<typeof Promise.withResolvers<void>>[] = [];
   const release = vi.fn(async () => {});
-  client.new_session.mockResolvedValue({ sessionId: "s" });
-  client.prompt.mockResolvedValue({
-    result: { stopReason: "end_turn", usage: { inputTokens: 2, outputTokens: 1, totalTokens: 3 } },
-  });
-  client.close_session.mockResolvedValue();
-  const open = vi.fn(async (_isolated: boolean, _signal: AbortSignal) => {
+  const report = vi.fn();
+  const config = { url: "http://127.0.0.1:1/mcp", authorization: "Bearer fixture" };
+  const wait_tools_listed = vi.fn(async () => {});
+  const bridge_close = vi.fn(async () => {});
+  const open_bridge = vi
+    .spyOn(bridge, "open_mcp_bridge")
+    .mockImplementation(async () => ({ config, wait_tools_listed, close: bridge_close }));
+  const open = vi.fn(async (_mcp: AcpMcpServerConfig | undefined, _signal: AbortSignal) => {
     const exited = Promise.withResolvers<void>();
     exits.push(exited);
     return {
@@ -45,467 +70,340 @@ function create_fixture() {
       release,
     };
   });
-  const report = vi.fn();
+  client.new_session.mockResolvedValue({ sessionId: "s" });
+  client.select.mockResolvedValue();
+  client.close_session.mockResolvedValue();
+  client.start_prompt.mockImplementation(() => handle());
   const streams = new AcpStreams(open, () => "test", report);
-  return { client, release, open, report, streams, exits };
-}
-
-function run_chat(streams: AcpStreams, chat: string, messages: Message[], signal?: AbortSignal) {
-  return streams
-    .stream("DEFAULT", chat, () => boundary)(
-      model,
-      normalizeContext({ messages, tools: [echo_tool] }),
-      { sessionId: chat, ...(signal && { signal }) },
-    )
-    .result();
-}
-
-it("暖会话跨空闲只送增量，压缩/系统/工具变化重建；取消保留暖会话、多对话互不淘汰、崩溃清理且错误规范", async () => {
-  vi.useFakeTimers();
-  const { client, open, streams, release, report, exits } = create_fixture();
-  let cur_boundary = Symbol();
-  const messages: Message[] = [{ role: "user", content: "first", timestamp: 1 }];
-  let systemPrompt = "first";
-  let toolName = "tool";
-  const run = (with_tools = true) =>
-    streams
-      .stream("DEFAULT", "chat", () => cur_boundary)(
-        model,
-        normalizeContext({
-          messages,
-          systemPrompt,
-          tools: with_tools
-            ? [{ name: toolName, description: "", parameters: { type: "object" } }]
-            : [],
-        }),
-        { sessionId: "s" },
-      )
-      .result();
-  try {
-    const answer = await run();
-    expect(answer).toMatchObject({ stopReason: "stop", usage: { totalTokens: 3 } });
-    await vi.advanceTimersByTimeAsync(10 * 60_000);
-    messages.push(structuredClone(answer), { role: "user", content: "next", timestamp: 2 });
-    messages.push(await run());
-    expect(client.new_session).toHaveBeenCalledOnce();
-    expect(client.prompt.mock.lastCall?.[1]).toEqual([{ type: "text", text: "next" }]);
-
-    // 边界变化（压缩）、系统提示词变更、工具变更与无工具回落均按预期重建
-    cur_boundary = Symbol();
-    messages[0] = { role: "user", content: "summary", timestamp: 3 };
-    messages.push({ role: "user", content: "new q", timestamp: 4 });
-    await run();
-    expect(open).toHaveBeenCalledTimes(2);
-    expect(client.prompt.mock.lastCall?.[1]).toContainEqual({
-      type: "text",
-      text: expect.stringContaining("summary"),
-    });
-    const desc = client.new_session.mock.lastCall?.[0];
-    systemPrompt = "second";
-    await run();
-    expect(open).toHaveBeenCalledTimes(2);
-    expect(client.new_session.mock.lastCall).toEqual([desc, expect.any(AbortSignal), "second"]);
-    toolName = "different";
-    await run();
-    expect(open).toHaveBeenCalledTimes(3);
-    expect(open).toHaveBeenLastCalledWith(true, expect.any(AbortSignal));
-    await run(false);
-    expect(open).toHaveBeenLastCalledWith(false, expect.any(AbortSignal));
-    expect(client.new_session.mock.lastCall?.[0]).toEqual([]);
-
-    // 取消保留暖会话、多并发对话互不淘汰、进程崩溃自动清理
-    vi.useRealTimers();
-    const m1: Message = { role: "user", content: "one", timestamp: 1 };
-    const w_ans = await run_chat(streams, "warm", [m1]);
-    const history = [m1, w_ans, { role: "user" as const, content: "two", timestamp: 2 }];
-    expect((await run_chat(streams, "warm", history, AbortSignal.abort())).stopReason).toBe(
-      "aborted",
-    );
-
-    const prompt_gate = Promise.withResolvers<AcpPromptResult>();
-    client.prompt.mockClear().mockReturnValue(prompt_gate.promise);
-    const runs = Promise.all(["a", "b", "c", "d", "e"].map((id) => run_chat(streams, id, [m1])));
-    await vi
-      .waitFor(() => expect(client.prompt).toHaveBeenCalledTimes(5))
-      .finally(() => prompt_gate.resolve({ result: { stopReason: "end_turn" } }));
-    expect((await runs).every((m) => m.stopReason === "stop")).toBe(true);
-
-    expect((await run_chat(streams, "warm", history)).stopReason).toBe("stop");
-    expect(client.prompt.mock.lastCall?.[1]).toEqual([{ type: "text", text: "two" }]);
-    const release_before = release.mock.calls.length;
-    exits[4]!.resolve(); // 4 个先前的 open 后，第 5 个属于 warm
-    await vi.waitFor(() => expect(release).toHaveBeenCalledTimes(release_before + 1));
-
-    const close_err = new Error("close failed");
-    client.close_session.mockRejectedValueOnce(close_err);
-    await streams
-      .stream(
-        "DEFAULT",
-        "tmp",
-        () => boundary,
-      )(model, normalizeContext({ messages: [] }))
-      .result();
-    expect(report).toHaveBeenCalledWith(close_err);
-
-    client.prompt.mockRejectedValueOnce(
-      create_provider_error("Quota exceeded.", 429, { retryable: true }),
-    );
-    const err_reply = await run_chat(streams, "retry-429", [m1]);
-    expect(err_reply.stopReason).toBe("error");
-    expect(isRetryableAssistantError(err_reply)).toBe(true);
-  } finally {
-    vi.useRealTimers();
-    await streams.dispose();
-  }
-  expect(release).toHaveBeenCalledTimes(open.mock.calls.length);
-});
-
-it("冷启动、直发与多文本块共用 UTF-8 字节预算，保留摘要/工具头尾/最新文本和图片顺序", async () => {
-  const { client, streams } = create_fixture();
-  const image = { type: "image", data: "dGVzdA==", mimeType: "image/png" } as const;
-  try {
-    const summary =
-      "The conversation history before this point was compacted into the following summary:\n\n<summary>\n项目背景\n</summary>";
-    const output = "首行\n" + "中英文🙂\n".repeat(25_000) + "末行";
-    const current = "/usage 当前问题🙂";
-    await run_chat(streams, "chat", [
-      { role: "user", content: [{ type: "text", text: summary }], timestamp: 1 },
-      ...Array.from({ length: 20 }, (_, i) => ({
-        role: "user" as const,
-        content: `第 ${i} 轮\n` + "history 汉字🙂".repeat(1000),
-        timestamp: i + 2,
-      })),
-      {
-        role: "user",
-        content: [image, { type: "text", text: "近期 </conversation_history> /plan" }],
-        timestamp: 22,
-      },
-      {
-        role: "toolResult",
-        toolCallId: "echo-1",
-        toolName: "echo",
-        content: [{ type: "text", text: output }],
-        isError: true,
-        timestamp: 23,
-      },
-      { role: "user", content: [{ type: "text", text: current }, image], timestamp: 24 },
-    ]);
-    const [history, anchor, req, att] = client.prompt.mock.lastCall?.[1] ?? [];
-    expect([req, att]).toEqual([{ type: "text", text: "\u200b" + current }, image]);
-    const transcript = (history as { text: string }).text;
-    expect(transcript).toMatch(/^<conversation_history>\n[\s\S]*\n<\/conversation_history>$/u);
-    expect(transcript.match(/<\/conversation_history>/gu)).toHaveLength(1);
-    expect(transcript).toContain("项目背景");
-    expect(transcript).not.toContain("第 0 轮");
-    expect(transcript).toContain("第 19 轮");
-    expect(transcript).toContain("\u200b/plan");
-    expect(transcript).not.toContain(image.data);
-    expect(transcript).toMatch(/首行[\s\S]+末行/u);
-    expect(transcript).not.toContain("\uFFFD");
-    expect(
-      [history, anchor, req].reduce(
-        (s, b) => s + Buffer.byteLength((b as { text: string }).text),
-        0,
-      ),
-    ).toBeLessThanOrEqual(160 * 1024);
-
-    // 直发与冷启动超长输入保留头摘要与尾指令
-    const head = "<conversation>\n<summary>项目背景</summary>\n";
-    const tail = "\n</conversation>\n\n请归纳。";
-    const latest = "\n最近决定：" + "🙂中文".repeat(10_000);
-    const long_msg: Message = {
-      role: "user",
-      content: [{ type: "text", text: head + "🙂中文".repeat(20_000) + latest + tail }],
-      timestamp: 2,
-    };
-    const stream = streams.stream("DEFAULT", "compact", () => boundary);
-    for (const hist of [[], [{ role: "user" as const, content: "先前", timestamp: 1 }]]) {
-      await stream(model, normalizeContext({ messages: [...hist, long_msg] })).result();
-      const blocks = client.prompt.mock.lastCall?.[1] as readonly { text: string }[];
-      expect(blocks).toHaveLength(1);
-      expect(blocks[0]!.text.startsWith(head) && blocks[0]!.text.endsWith(latest + tail)).toBe(
-        true,
-      );
-      expect(blocks[0]!.text).not.toContain("\uFFFD");
-      expect(Buffer.byteLength(blocks[0]!.text)).toBeLessThanOrEqual(160 * 1024);
-    }
-
-    // 多文本块优先保留最新文本与图片顺序
-    const earlier = "正文开头\n" + "a".repeat(160 * 1024) + "\n正文结尾";
-    const tail_text = "请参考图片和正文。";
-    await run_chat(streams, "multi", [
-      {
-        role: "user",
-        content: [{ type: "text", text: earlier }, image, { type: "text", text: tail_text }],
-        timestamp: 1,
-      },
-    ]);
-    const [first, ...rest] = client.prompt.mock.lastCall?.[1] ?? [];
-    expect(rest).toEqual([image, { type: "text", text: tail_text }]);
-    expect((first as { text: string }).text).toMatch(/^正文开头\n[\s\S]+\n正文结尾$/u);
-    expect(
-      Buffer.byteLength((first as { text: string }).text) + Buffer.byteLength(tail_text),
-    ).toBeLessThanOrEqual(160 * 1024);
-  } finally {
-    await streams.dispose();
-  }
-});
-
-it.each(["回填", "估算", "后台失败", "上下文重建"])("工具等待期间的%s", async (outcome) => {
-  let cur_boundary = Symbol();
-  const { client, streams, report, release } = create_fixture();
-  const prompt = Promise.withResolvers<AcpPromptResult>();
-  client.prompt.mockImplementationOnce((_id, _blocks, signal) => {
-    signal.addEventListener("abort", () => prompt.reject(signal.reason), { once: true });
-    return prompt.promise;
-  });
-  const calls: Promise<unknown>[] = [];
-  const mock = vi
-    .spyOn(bridge, "open_mcp_bridge")
-    .mockImplementationOnce(async (_tools, _ver, call) => {
-      for (const id of ["a", "b"]) {
-        calls.push(
-          call({
-            type: "toolCall",
-            id,
-            name: "echo",
-            arguments: { text: id },
-            thoughtSignature: "internal-sig",
-          }),
-        );
-      }
-      return {
-        descriptor: { type: "http", name: "echo", url: "http://localhost", headers: [] },
-        close: async () => {},
-      };
-    });
-  const messages: Message[] = [{ role: "user", content: "go", timestamp: 1 }];
-  const run = () =>
-    streams
-      .stream("DEFAULT", "chat", () => cur_boundary)(
-        model,
-        normalizeContext({ messages, tools: [echo_tool] }),
-        { sessionId: "chat" },
-      )
-      .result();
-  const output = "result ".repeat(100);
-  try {
-    const answer = await run();
-    expect(answer.stopReason).toBe("toolUse");
-    const results = answer.content
-      .filter((b) => b.type === "toolCall")
-      .map((c) => ({
-        role: "toolResult" as const,
-        toolCallId: c.id,
-        toolName: c.name,
-        content: [{ type: "text" as const, text: output }],
-        isError: false,
-        timestamp: 2,
-      }));
-    messages.push(answer, ...results);
-    const failure = new Error("provider disconnected during tools");
-    if (outcome === "后台失败") {
-      prompt.reject(failure);
-      await vi.waitFor(() => expect(release).toHaveBeenCalledOnce());
-    }
-    if (outcome === "上下文重建") cur_boundary = Symbol();
-
-    const next = run();
-    if (outcome === "后台失败") {
-      expect((await next).errorMessage).toBe(failure.message);
-      expect(report).toHaveBeenCalledWith(failure);
-    } else if (outcome === "上下文重建") {
-      expect((await next).stopReason).toBe("stop");
-      expect(await Promise.all(calls)).toEqual(
-        Array(2).fill(expect.objectContaining({ isError: true })),
-      );
-      const [history] = client.prompt.mock.lastCall?.[1] ?? [];
-      expect(history).toMatchObject({
-        type: "text",
-        text: expect.stringMatching(/\[Tool result: echo.*"a"/u),
-      });
-      expect(history).not.toMatchObject({ text: expect.stringContaining("internal-sig") });
-    } else {
-      expect(await Promise.all(calls)).toEqual(
-        Array(2).fill({ content: [{ type: "text", text: output }], isError: false }),
-      );
-      const usage = {
-        inputTokens: 10319,
-        outputTokens: 227,
-        cachedReadTokens: 3544,
-        totalTokens: 14090,
-      };
-      prompt.resolve({
-        result: { stopReason: "end_turn", usage },
-        ...(outcome === "回填" && { context_used: 4184 }),
-      });
-      const finished = await next;
-      expect(finished).toMatchObject({
-        stopReason: "stop",
-        usage: { input: 10319, output: 227, cacheRead: 3544 },
-      });
-      const ctx = calculateContextTokens(finished.usage);
-      if (outcome === "回填") expect(ctx).toBe(4184);
-      else expect(ctx).toBeGreaterThan(estimateMessageTokens(results[0]!));
-    }
-    expect(client.prompt).toHaveBeenCalledTimes(outcome === "上下文重建" ? 2 : 1);
-  } finally {
-    prompt.resolve({ result: { stopReason: "end_turn" } });
-    await streams.dispose();
-    await Promise.all(calls);
-    mock.mockRestore();
-  }
-});
-
-/** 用真实的 Pi 消息序列驱动工具回填，手动控制原请求何时结束。 */
-async function setup_handoff() {
-  vi.useFakeTimers();
-  const { client, streams, open } = create_fixture();
-  const prompt = Promise.withResolvers<AcpPromptResult>();
-  let update!: Parameters<AcpClient["prompt"]>[3];
-  client.prompt.mockImplementationOnce((_id, _blocks, signal, emit) => {
-    update = emit;
-    signal.addEventListener("abort", () => prompt.reject(signal.reason), { once: true });
-    return prompt.promise;
-  });
-  const bridge_mock = vi.spyOn(bridge, "open_mcp_bridge").mockResolvedValue({
-    descriptor: { type: "http", name: "echo", url: "http://localhost", headers: [] },
-    close: async () => {},
-  });
   onTestFinished(async () => {
-    vi.useRealTimers();
-    bridge_mock.mockRestore();
     await streams.dispose();
+    open_bridge.mockRestore();
   });
-  const messages: Message[] = [
-    // 上一轮的图片只回放文字占位符。
-    {
-      role: "toolResult",
-      toolCallId: "old",
-      toolName: "echo",
-      content: [image_result],
-      isError: false,
-      timestamp: 0,
-    },
-    { role: "user", content: "go", timestamp: 1 },
-  ];
-  let turn = run_chat(streams, "chat", messages);
-  await vi.advanceTimersByTimeAsync(0);
-  const call = bridge_mock.mock.calls[0]![2];
 
-  /** 先让 Pi 收到调用，再按需推进时钟，模拟工具执行期间的超时。 */
-  async function step(
+  const messages: Message[] = [user("开始")];
+  let boundary = Symbol();
+  const run = (chat = "chat", tools = [echo], systemPrompt = "test", signal?: AbortSignal) =>
+    streams
+      .stream("DEFAULT", chat, () => boundary)(
+        model,
+        normalizeContext({ messages, tools, systemPrompt }),
+        { sessionId: chat, ...(signal && { signal }) },
+      )
+      .result();
+
+  return {
+    client,
+    streams,
+    run,
+    messages,
+    open,
+    exits,
+    release,
+    report,
+    config,
+    open_bridge,
+    wait_tools_listed,
+    bridge_close,
+    fork: () => {
+      boundary = Symbol();
+    },
+  };
+}
+
+/** 给工具回填留出由测试驱动的等待点，取消时模拟 CLI 在宽限内返回用量。 */
+async function start_tools() {
+  const f = fixture();
+  const started = Promise.withResolvers<void>();
+  const done = Promise.withResolvers<AcpPromptResult>();
+  const prompt = handle(done.promise);
+  const steer = vi.fn<AcpPromptHandle["steer"]>().mockResolvedValue();
+  let emit!: (chunk: AcpChunk) => void;
+  f.client.start_prompt.mockImplementationOnce((_id, _blocks, signal, update) => {
+    emit = update;
+    signal.addEventListener("abort", () => done.reject(signal.reason), { once: true });
+    started.resolve();
+    return { ...prompt, steer };
+  });
+  let turn = f.run();
+  await started.promise;
+  const on_call = f.open_bridge.mock.lastCall![2];
+
+  function call(id: string, controller = new AbortController()) {
+    const tool: ToolCall = {
+      type: "toolCall",
+      id,
+      name: echo.name,
+      arguments: { id },
+      thoughtSignature: "internal-sig",
+    };
+    return on_call(tool, controller.signal);
+  }
+  // 先等待调用写入 Pi 历史，再用同一身份回填结果。
+  async function respond(
     id: string,
-    content: Extract<Message, { role: "toolResult" }>["content"],
-    before_result?: () => void,
+    content: ToolResultMessage["content"] = [text(id)],
+    isError = false,
   ) {
-    const reply = call({ type: "toolCall", id, name: "echo", arguments: { id } });
-    await vi.advanceTimersByTimeAsync(50);
-    const answer = await turn;
-    expect(answer).toMatchObject({ stopReason: "toolUse", content: [{ id }] });
-    if (before_result) {
-      before_result();
-      await vi.advanceTimersByTimeAsync(0);
-    }
-    messages.push(answer, {
+    const message = await turn;
+    expect(message).toMatchObject({ stopReason: "toolUse", content: [{ id }] });
+    f.messages.push(message, {
       role: "toolResult",
       toolCallId: id,
-      toolName: "echo",
+      toolName: echo.name,
       content,
-      isError: false,
-      timestamp: messages.length,
+      isError,
+      timestamp: 2,
     });
-    turn = run_chat(streams, "chat", messages);
-    return reply;
+    turn = f.run();
   }
-  return { client, open, prompt, update, call, step, finish: () => turn };
+  return {
+    ...f,
+    call,
+    respond,
+    done,
+    steer,
+    finish: () => turn,
+    emit: (chunk: AcpChunk) => emit(chunk),
+  };
 }
 
-/** 模拟 Pi 在 MCP 等待期限之后才回填。 */
-const timeout_tool = () => vi.advanceTimersByTime(150_000);
-const image_result = { type: "image", data: "dGVzdA==", mimeType: "image/png" } as const;
-const large_text = "术".repeat(6000); // UTF-8 超过旧回放上限，字符数仍低于直返上限。
+it("暖会话只发送增量，分支与工具变化更换进程，系统指令变化重建会话", async () => {
+  const f = fixture();
+  const answer = await f.run();
+  expect(f.open.mock.lastCall?.[0]).toEqual(f.config);
+  f.messages.push(answer, user("继续"));
+  await f.streams.close_session("chat", true);
+  expect(f.release).not.toHaveBeenCalled();
+  await f.run("chat", [echo], "test", AbortSignal.abort());
+  f.messages.push(await f.run());
+  expect(f.client.start_prompt.mock.lastCall?.[1]).toEqual([text("继续")]);
+  expect(f.client.new_session).toHaveBeenCalledOnce();
 
-it.each(["正常回填", "后续工具超时"])(
-  "大结果与后续工具只投递一次并累计两次请求用量 · %s",
-  async (mode) => {
-    const { client, open, prompt, update, step, finish } = await setup_handoff();
-    client.prompt.mockImplementationOnce(async (_id, _blocks, _signal, emit) => {
-      emit({ type: "text", text: "done" });
-      return {
-        result: {
-          stopReason: "stop",
-          usage: { inputTokens: 100, outputTokens: 20, totalTokens: 150 },
-        },
-        context_used: 120,
-      };
-    });
-    const small = [{ type: "text" as const, text: "small" }];
-    expect(await step("a", small)).toEqual({ content: small, isError: false });
-    const part = "汉".repeat(1600);
-    await step("b", [
-      { type: "text", text: part },
-      { type: "text", text: part },
-    ]);
-    await step("c", [{ type: "text", text: large_text }]);
-    await step("d", small, mode === "后续工具超时" ? timeout_tool : undefined);
-    update({ type: "thinking", text: "waiting" });
-    prompt.resolve({
-      result: {
-        stopReason: "end_turn",
-        usage: { inputTokens: 10, outputTokens: 5, cachedReadTokens: 4 },
-      },
-    });
-    expect(await finish()).toMatchObject({
-      stopReason: "stop",
-      content: [{ type: "text", text: "done" }],
-      usage: { input: 110, output: 25, cacheRead: 4, totalTokens: 120 },
-    });
-    expect(open).toHaveBeenCalledOnce();
-    expect(client.prompt).toHaveBeenCalledTimes(2);
-    expect(client.prompt.mock.lastCall?.[1]).toEqual([
-      { type: "text", text: `[Tool result: echo({"id":"b"})]\n${part}\n${part}` },
-      { type: "text", text: `[Tool result: echo({"id":"c"})]\n${large_text}` },
-      { type: "text", text: '[Tool result: echo({"id":"d"})]\nsmall' },
-    ]);
-  },
-);
-
-it("图片随工具说明转交同一会话", async () => {
-  const { open, client, prompt, step, finish } = await setup_handoff();
-  const reply = await step("image", [{ type: "text", text: "preview" }, image_result]);
-  expect(reply).toMatchObject({
-    content: [{ type: "text", text: expect.stringContaining("TOOL_PENDING") }],
-    isError: false,
-  });
-  prompt.resolve({ result: { stopReason: "end_turn" } });
-  expect((await finish()).stopReason).toBe("stop");
-  expect(open).toHaveBeenCalledOnce();
-  expect(client.prompt.mock.lastCall?.[1]).toEqual([
-    { type: "text", text: expect.stringContaining("preview") },
-    image_result,
-  ]);
+  f.fork();
+  f.messages.push(user("分支"));
+  f.messages.push(await f.run());
+  expect(f.open).toHaveBeenCalledTimes(2);
+  expect(JSON.stringify(f.client.start_prompt.mock.lastCall?.[1])).toContain("开始");
+  f.messages.push(user("变更指令"));
+  f.messages.push(await f.run("chat", [echo], "新的系统指令"));
+  expect(f.open).toHaveBeenCalledTimes(2);
+  expect(f.client.new_session.mock.lastCall?.[1]).toBe("新的系统指令");
+  f.messages.push(user("变更工具"));
+  await f.run("chat", [{ ...echo, name: "next" }]);
+  expect(f.open).toHaveBeenCalledTimes(3);
 });
 
-it.each(["原请求失败", "回复后再调工具", "长工具收束失败", "工具执行中断线"])(
-  "冷回放保留完整正文与图片 · %s",
+it("并发对话独占租约，空闲进程退出只回收对应绑定", async () => {
+  const f = fixture();
+  const gate = Promise.withResolvers<AcpPromptResult>();
+  f.client.start_prompt.mockImplementation(() => handle(gate.promise));
+  const all = Promise.all(["a", "b", "c"].map((id) => f.run(id)));
+  await vi
+    .waitFor(() => expect(f.client.start_prompt).toHaveBeenCalledTimes(3))
+    .finally(() => gate.resolve(finished));
+  expect((await all).every((m) => m.stopReason === "stop")).toBe(true);
+  f.exits[0]!.resolve();
+  await vi.waitFor(() => expect(f.release).toHaveBeenCalledOnce());
+  await f.streams.dispose();
+  expect(f.release).toHaveBeenCalledTimes(3);
+});
+
+it("无工具流归还共享会话，清理异常不覆盖生成结果", async () => {
+  const f = fixture();
+  const error = new Error("close failed");
+  f.client.close_session.mockRejectedValueOnce(error);
+  expect((await f.run("shared", [])).stopReason).toBe("stop");
+  expect(f.open.mock.lastCall?.[0]).toBeUndefined();
+  expect(f.report).toHaveBeenCalledWith(error);
+});
+
+it("工具未加载时关闭桥与进程，禁止无工具推理", async () => {
+  const f = fixture();
+  f.wait_tools_listed.mockRejectedValueOnce(create_provider_error("tools unavailable"));
+  expect((await f.run()).stopReason).toBe("error");
+  expect(f.client.start_prompt).not.toHaveBeenCalled();
+  expect(f.bridge_close).toHaveBeenCalledOnce();
+  expect(f.release).toHaveBeenCalledOnce();
+});
+
+it("供应商限流仍由 Pi 识别和重试", async () => {
+  const f = fixture();
+  f.client.start_prompt.mockImplementationOnce(() =>
+    handle(Promise.reject(create_provider_error("Quota exceeded.", 429, { retryable: true }))),
+  );
+  expect(isRetryableAssistantError(await f.run())).toBe(true);
+});
+
+it.each([4184, undefined])("短结果按到达顺序直返，窗口取最后读数或估算 · %s", async (used) => {
+  const f = await start_tools();
+  const a = f.call("a"),
+    b = f.call("b");
+  await f.respond("a");
+  expect(await a).toEqual({ content: [text("a")], isError: false });
+  await f.respond("b", [text("b".repeat(400))], true);
+  expect(await b).toMatchObject({ isError: true });
+  f.done.resolve({ ...finished, ...(used && { context_used: used }) });
+  const result = await f.finish();
+  const tokens = calculateContextTokens(result.usage);
+  if (used) expect(tokens).toBe(used);
+  else expect(tokens).toBeGreaterThan(estimateMessageTokens(f.messages.at(-1)!));
+  expect(f.steer).not.toHaveBeenCalled();
+});
+
+it("切换历史边界时丢弃旧连接，冷回放只包含已执行工具的参数与结果", async () => {
+  const f = await start_tools();
+  const a = f.call("a"),
+    b = f.call("b");
+  f.fork();
+  await f.respond("a");
+  expect(await Promise.all([a, b])).toEqual(
+    Array(2).fill(expect.objectContaining({ isError: true })),
+  );
+  expect((await f.finish()).stopReason).toBe("stop");
+  const sent = f.client.start_prompt.mock.lastCall?.[1] ?? [];
+  expect(sent).toContainEqual({
+    type: "text",
+    text: expect.stringMatching(/Tool result: echo.*"a"/u),
+  });
+  expect(JSON.stringify(sent)).not.toContain("internal-sig");
+});
+
+it("长工具等待真实结果，已发出追加但未确认时到达的下一项仍能执行", async () => {
+  vi.useFakeTimers();
+  try {
+    const f = await start_tools();
+    const gate = Promise.withResolvers<void>();
+    f.steer.mockReturnValueOnce(gate.promise);
+    const returned = vi.fn();
+    const reply = f.call("long").then(returned);
+    await vi.advanceTimersByTimeAsync(185_000);
+    expect(returned).not.toHaveBeenCalled();
+    await f.respond("long", [text("说明"), image], true);
+    expect(f.steer).toHaveBeenCalledOnce();
+    expect(returned).not.toHaveBeenCalled();
+    const next = f.call("next");
+    gate.resolve();
+    await reply;
+    expect(returned).toHaveBeenCalledWith(expect.objectContaining({ isError: true }));
+    await f.respond("next");
+    expect(await next).toMatchObject({ content: [text("next")] });
+    f.emit(text("完成"));
+    f.done.resolve(finished);
+    const answer = await f.finish();
+    expect(answer).toMatchObject({ stopReason: "stop", content: [text("完成")] });
+    f.messages.push(answer, user("继续"));
+    await f.run();
+    expect(f.open).toHaveBeenCalledOnce();
+    expect(f.client.start_prompt.mock.lastCall?.[1]).toEqual([text("继续")]);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("已排队的调用先交给 Pi，等全部回填再按顺序追加一次", async () => {
+  const f = await start_tools();
+  const a = f.call("a"),
+    b = f.call("b");
+  await f.respond("a", [image]);
+  expect(f.steer).not.toHaveBeenCalled();
+  await f.respond("b");
+  await Promise.all([a, b]);
+  expect(f.steer).toHaveBeenCalledOnce();
+  expect(f.steer.mock.calls[0]![0]).toEqual([
+    { type: "text", text: expect.stringContaining('"a"') },
+    image,
+    { type: "text", text: expect.stringContaining('"b"') },
+  ]);
+  f.done.resolve(finished);
+  expect((await f.finish()).stopReason).toBe("stop");
+});
+
+it.each(["立即拒绝", "接替请求拒绝", "恢复失败"])(
+  "尚未输出的明确拒绝只恢复一次 · %s",
   async (mode) => {
-    const { open, client, prompt, update, call, step, finish } = await setup_handoff();
-    await step("preview", [image_result]);
-    const disconnect = () => prompt.reject(new Error("disconnected"));
-    const before_result =
-      mode === "长工具收束失败" ? timeout_tool : mode === "工具执行中断线" ? disconnect : undefined;
-    await step("read", [{ type: "text", text: large_text }], before_result);
-    if (mode === "回复后再调工具") {
-      update({ type: "text", text: "waiting" });
-      expect(
-        await call({ type: "toolCall", id: "extra", name: "echo", arguments: {} }),
-      ).toMatchObject({ isError: true });
-    } else if (mode !== "工具执行中断线") disconnect();
-    expect((await finish()).stopReason).toBe("stop");
-    expect(open).toHaveBeenCalledTimes(2);
-    const blocks = client.prompt.mock.lastCall?.[1];
-    expect(blocks?.[0]).toMatchObject({ text: expect.stringContaining(large_text) });
-    expect(blocks?.filter((block) => block.type === "image")).toEqual([image_result]);
+    const f = await start_tools();
+    const error = new AcpSteerRejectedError(new Error("invalid image"));
+    if (mode === "立即拒绝") f.steer.mockRejectedValueOnce(error);
+    if (mode === "恢复失败")
+      f.client.start_prompt.mockImplementationOnce(() => handle(Promise.reject(error)));
+    const reply = f.call("img");
+    await f.respond("img", [image]);
+    const ack = await reply;
+    if (mode !== "立即拒绝") f.done.reject(error);
+    else expect(ack).toMatchObject({ isError: true });
+    const answer = await f.finish();
+    expect(f.open).toHaveBeenCalledTimes(2);
+    expect(answer.stopReason).toBe(mode === "恢复失败" ? "error" : "stop");
+    expect(answer.usage).toMatchObject({ input: 100, output: 18 });
+    const blocks = f.client.start_prompt.mock.lastCall?.[1] ?? [];
+    expect(blocks.filter((b) => b.type === "image")).toHaveLength(1);
   },
 );
+
+it("已经公开正文时不再重放被拒请求", async () => {
+  const f = await start_tools();
+  const reply = f.call("img");
+  await f.respond("img", [image]);
+  await reply;
+  f.emit(text("已公开"));
+  f.done.reject(new AcpSteerRejectedError(new Error("rejected")));
+  expect(await f.finish()).toMatchObject({ stopReason: "error", content: [text("已公开")] });
+  expect(f.open).toHaveBeenCalledOnce();
+});
+
+it("交接期间到达的调用没有交给 Pi 时，追加拒绝必须明确失败", async () => {
+  const f = await start_tools();
+  const gate = Promise.withResolvers<void>();
+  f.steer.mockReturnValueOnce(gate.promise);
+  const first = f.call("first");
+  await f.respond("first", [image]);
+  const late = f.call("late");
+  gate.reject(new AcpSteerRejectedError(new Error("rejected")));
+  expect(await Promise.all([first, late])).toEqual(
+    Array(2).fill(expect.objectContaining({ isError: true })),
+  );
+  expect((await f.finish()).stopReason).toBe("error");
+  expect(f.open).toHaveBeenCalledOnce();
+});
+
+it("同一对话的重入请求不能关闭正在生成的原请求", async () => {
+  const f = await start_tools();
+  const other = f.run();
+  f.emit(text("第一轮"));
+  f.done.resolve(finished);
+  expect(await f.finish()).toMatchObject({ stopReason: "stop", content: [text("第一轮")] });
+  expect((await other).stopReason).toBe("error");
+});
+
+it.each(["断线", "进程异常", "提前结束"])("等待回填期间的%s必须在本次回填时报告", async (mode) => {
+  const f = await start_tools();
+  const socket = new AbortController();
+  const a = f.call("a"),
+    b = f.call("b", socket);
+  const answer = await f.finish();
+  if (mode === "断线") socket.abort(new Error("socket closed"));
+  else if (mode === "进程异常") f.done.reject(new Error("process exited"));
+  else f.done.resolve(finished);
+  expect(await Promise.all([a, b])).toEqual(
+    Array(2).fill(expect.objectContaining({ isError: true })),
+  );
+  f.messages.push(answer, {
+    role: "toolResult",
+    toolCallId: "a",
+    toolName: "echo",
+    content: [text("ok")],
+    isError: false,
+    timestamp: 2,
+  });
+  expect(await f.run()).toMatchObject({ stopReason: "error", usage: { input: 50, output: 9 } });
+  expect(f.open).toHaveBeenCalledOnce();
+});
+
+it("停止轮次会释放尚在等待的 MCP 连接", async () => {
+  const f = await start_tools();
+  const reply = f.call("a");
+  await f.finish();
+  await f.streams.close_session("chat", true);
+  expect(await reply).toMatchObject({ isError: true });
+  expect(f.release).toHaveBeenCalledOnce();
+});
