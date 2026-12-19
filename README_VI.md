@@ -97,14 +97,13 @@
 - Bạn có thể xem thêm chi tiết từng tính năng trên [Wiki](https://github.com/neavo/LinguaGacha/wiki)
 
 ## 📅 Cập nhật gần đây
-- 20261215 v0.150.0
-  - Cải tiến quy trình dịch `truyện tranh (hình ảnh)` [#1225](../../issues/1225)
-    - Tăng tốc độ xử lý
-    - Xóa chữ hiệu quả hơn
-    - Cải thiện việc dàn chữ, hỗ trợ `đặt chữ theo góc nghiêng` và các kiểu bố trí khác
-  - Cải thiện khả năng tương thích khi tăng tốc bằng `GPU`
-  - Cải thiện khả năng tương thích với các trò chơi phát triển bằng `Unity`
-  - Cập nhật phông chữ `LGBaseFont` của ứng dụng để hỗ trợ các ngôn ngữ trên toàn thế giới
+- 20261219 v0.152.0
+  - Thêm nhà cung cấp `Vercel AI Gateway` (bao gồm Token Plan) [#1250](../../issues/1250)
+  - Cải thiện khả năng tương thích engine cho `dịch game`
+    - Tự động xử lý vấn đề về `phông chữ`, `bảng mã` và `giả lập vùng (locale)` [#1244](../../issues/1244)
+    - `RealLive` [#1235](../../issues/1235)
+    - `SRPG Studio` [#1236](../../issues/1236)
+  - Sửa lỗi và cải tiến [#1243](../../issues/1243) [#1245](../../issues/1245) [#1246](../../issues/1246) [#1247](../../issues/1247) [#1248](../../issues/1248) [#1249](../../issues/1249) [#1251](../../issues/1251) [#1253](../../issues/1253) [#1254](../../issues/1254)
 
 ## ❓ Câu hỏi thường gặp
 - Có thể dịch mà không dùng `AGENT` không\

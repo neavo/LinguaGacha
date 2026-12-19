@@ -100,14 +100,13 @@
 - Mais detalhes sobre cada recurso podem ser encontrados na [Wiki](https://github.com/neavo/LinguaGacha/wiki)
 
 ## 📅 Atualizações Recentes
-- 20261215 v0.150.0
-  - Melhorias no fluxo de tradução de `quadrinhos (imagens)` [#1225](../../issues/1225)
-    - Processamento mais rápido
-    - Remoção de texto mais eficaz
-    - Melhorias na diagramação com suporte a `texto inclinado` e outros layouts
-  - Melhor compatibilidade com a aceleração por `GPU`
-  - Melhor compatibilidade com jogos desenvolvidos em `Unity`
-  - Atualização da fonte do aplicativo `LGBaseFont` para oferecer suporte a idiomas do mundo todo
+- 20261219 v0.152.0
+  - Adicionado o provedor `Vercel AI Gateway` (incluindo Token Plan) [#1250](../../issues/1250)
+  - Melhorias na compatibilidade de motores para `tradução de jogos`
+    - Tratamento automático de problemas de `fonte`, `codificação` e `emulação de localidade` [#1244](../../issues/1244)
+    - `RealLive` [#1235](../../issues/1235)
+    - `SRPG Studio` [#1236](../../issues/1236)
+  - Correções e melhorias [#1243](../../issues/1243) [#1245](../../issues/1245) [#1246](../../issues/1246) [#1247](../../issues/1247) [#1248](../../issues/1248) [#1249](../../issues/1249) [#1251](../../issues/1251) [#1253](../../issues/1253) [#1254](../../issues/1254)
 
 ## ❓ Perguntas frequentes
 - Posso traduzir sem usar o `AGENT`\

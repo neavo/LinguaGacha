@@ -97,14 +97,13 @@
 - Ausführlichere Informationen zu den Funktionen finden Sie im [Wiki](https://github.com/neavo/LinguaGacha/wiki)
 
 ## 📅 Neueste Updates
-- 20261215 v0.150.0
-  - Verbesserter Übersetzungsablauf für `Comics (Bilder)` [#1225](../../issues/1225)
-    - Schnellere Verarbeitung
-    - Zuverlässigeres Entfernen von Text
-    - Verbesserter Textsatz mit Unterstützung für `schräg angeordneten` Text und weitere Layouts
-  - Verbesserte Kompatibilität bei der `GPU`-Beschleunigung
-  - Verbesserte Kompatibilität mit `Unity`-Spielen
-  - Die aktualisierte Anwendungsschrift `LGBaseFont` unterstützt Sprachen aus aller Welt
+- 20261219 v0.152.0
+  - Neuer Anbieter `Vercel AI Gateway` (inkl. Token Plan) [#1250](../../issues/1250)
+  - Verbesserte Engine-Kompatibilität für `Spielübersetzungen`
+    - Automatische Behandlung von `Schriftart`-, `Kodierungs`- und `Gebietsschema`-Problemen [#1244](../../issues/1244)
+    - `RealLive` [#1235](../../issues/1235)
+    - `SRPG Studio` [#1236](../../issues/1236)
+  - Fehlerbehebungen und Verbesserungen [#1243](../../issues/1243) [#1245](../../issues/1245) [#1246](../../issues/1246) [#1247](../../issues/1247) [#1248](../../issues/1248) [#1249](../../issues/1249) [#1251](../../issues/1251) [#1253](../../issues/1253) [#1254](../../issues/1254)
 
 ## ❓ FAQ
 - Kann ich ohne `AGENT` übersetzen\
