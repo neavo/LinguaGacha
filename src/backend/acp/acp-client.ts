@@ -9,7 +9,30 @@ import type { ImageContent, TextContent } from "@earendil-works/pi-ai";
 import type { LLMContent } from "../llm/llm-types";
 import { AppError } from "../../shared/error";
 import { create_provider_error } from "../network/provider-error";
-import type { AcpProcess } from "./acp-process";
+import { ACP_MCP_BRIDGE_NAME, type AcpProcess } from "./acp-process";
+
+/** 供应商报告的分项用量合计；窗口占用单独由 `usage_update.used` 或最后回执决定。 */
+export type AcpUsageTotals = {
+  input: number;
+  output: number;
+  cacheRead: number;
+  cacheWrite: number;
+  reasoning: number;
+};
+
+/** 创建归零的用量分项累计对象。 */
+export function empty_acp_usage(): AcpUsageTotals {
+  return { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0 };
+}
+
+/** 将一份用量增量合并到目标累计对象。 */
+export function add_acp_usage(target: AcpUsageTotals, delta: Readonly<AcpUsageTotals>): void {
+  target.input += delta.input;
+  target.output += delta.output;
+  target.cacheRead += delta.cacheRead;
+  target.cacheWrite += delta.cacheWrite;
+  target.reasoning += delta.reasoning;
+}
 
 /** 只累计供应商报告的用量；完整性由请求入口单独判断。 */
 export function normalize_acp_usage(usage: JsonRecord) {
@@ -25,11 +48,20 @@ export function normalize_acp_usage(usage: JsonRecord) {
   };
 }
 
-export const ACP_MCP_BRIDGE_NAME = "linguagacha"; // 暴露给 ACP 会话的 MCP 服务名，供桥接服务与权限放行共用
+/** 只有明确的追加参数拒绝才能尝试从已提交的工具结果恢复。 */
+export class AcpSteerRejectedError extends Error {
+  /** 保留原协议错误，恢复不适用时仍按供应商错误分类。 */
+  constructor(reason: unknown) {
+    super(reason instanceof Error ? reason.message : String(reason), { cause: reason });
+  }
+}
+
+const INVALID_PARAMS = -32602; // JSON-RPC Invalid params
+const BAD_REQUEST = 400; // `agy` 也可能通过通知报告无效的追加内容。
 const ACP_AUTH_REQUIRED_CODE = -32000; // agy 未登录时的 JSON-RPC 错误码
-const ACP_NON_RETRYABLE_CODES = new Set([-32700, -32600, -32601, -32602]); // 确定性 JSON-RPC 协议或参数错误，重试无意义
+const ACP_NON_RETRYABLE_CODES = new Set([-32700, -32600, -32601, INVALID_PARAMS]); // 确定性 JSON-RPC 协议或参数错误，重试无意义
 const RATE_LIMIT = /(?:^|\D)429(?:$|\D)|RESOURCE_EXHAUSTED/iu; // 识别限流错误文案的匹配模式
-const RPC_TIMEOUT_MS = 60_000; // 普通 JSON-RPC 往返超时（毫秒）
+const RPC_TIMEOUT_MS = 60_000; // 普通 JSON-RPC 往返及运行中追加交接的超时上限（毫秒）
 const CLOSE_GRACE_MS = 1500; // 关闭会话或取消生成后的等待宽限（毫秒）
 const MAX_NOTICE_CHARS = 16_384; // 单条协议通知识别长度上限，防误扫长正文
 const MAX_STDERR_CHARS = 16_384; // 退出诊断保留的脱敏 stderr 尾部上限
@@ -42,8 +74,21 @@ export type AcpPromptBlock =
   | { type: "text"; text: string }
   | { type: "image" | "audio"; mimeType: string; data: string }
   | { type: "resource"; resource: { uri: string; mimeType: string; blob: string } };
-type AcpChunk = { type: "text" | "thinking"; text: string }; // 单次流式增量文本或思考片段
-export type AcpPromptResult = { result: JsonRecord; context_used?: number }; // prompt 回执及可选上下文占用读数
+export type AcpChunk = { type: "text" | "thinking"; text: string }; // 单次流式增量文本或思考片段
+/** 逻辑请求的唯一终态回执：含最终 RPC 载荷与窗口读数，用量分项由请求句柄累计。 */
+export type AcpPromptResult = {
+  result: JsonRecord;
+  last_total_tokens: number;
+  context_used?: number;
+};
+
+/** 一条 ACP 逻辑请求的控制句柄：覆盖初始请求与运行中追加交接，共用唯一监听与取消入口。 */
+export type AcpPromptHandle = {
+  readonly done: Promise<AcpPromptResult>;
+  steer: (prompt: readonly AcpPromptBlock[]) => Promise<void>;
+  set_tool_wait: (waiting: boolean) => void;
+  readonly usage: Readonly<AcpUsageTotals>; // 在 done 结算后读取，包含取消宽限期内收到的回执。
+};
 
 /** 转义 CLI 命令入口，保留待翻译文本。 */
 export const neutralize_slash_commands = (text: string) =>
@@ -189,6 +234,13 @@ export type AcpModelCapability = { levels?: ModelThinkingLevel[]; window?: numbe
 export type AcpCapabilityReader = {
   get_cached_model_capability(id: string): AcpModelCapability | undefined;
 };
+
+/** 追加请求已发出。旧请求确认收束后才允许释放挂起的 MCP 回包。 */
+type Handoff = {
+  next: Promise<JsonRecord>;
+  ready: ReturnType<typeof Promise.withResolvers<void>>;
+};
+
 /** 一个 stdio 连接复用请求编号；供应商反向请求独立回复。 */
 export class AcpClient {
   private append_supported = false; // 对端是否支持 _meta.antigravity.systemPrompt.append
@@ -196,13 +248,8 @@ export class AcpClient {
   private audio_supported = false; // 对端是否支持 ACP audio 内容块
   private embedded_context_supported = false; // 对端是否支持 ACP resource 内联二进制资源块
   private readonly options = new Map<string, JsonRecord[]>(); // 各会话最新一次回执的 configOptions
-  private readonly prompts = new Map<
-    string,
-    {
-      update: (update: JsonRecord) => void;
-      refresh: (waiting?: boolean) => void;
-    }
-  >(); // 在途 prompt 的更新与活跃计时器回调表
+  private readonly prompts = new Map<string, (update: JsonRecord) => void>(); // 每个会话的逻辑请求独占更新监听。
+
   /** 切换模型会替换可用思考档位，缓存必须跟随服务端回执；无档位模型显式缓存为仅 DEFAULT。 */
   private observe_options(sessionId: string, result: JsonRecord) {
     const options = records(result["configOptions"]);
@@ -222,10 +269,6 @@ export class AcpClient {
   private writable_error: unknown; // stdin 写入异常，宽限期内仍等待 stdout 排空末帧
   private close_timer: NodeJS.Timeout | undefined; // 写端故障后等待进程退出的兜底定时器
   private close_supported = false; // 对端是否支持 session/close 主动释放会话
-  /** 工具执行期间暂停对应会话的生成超时。 */
-  tool_wait(sessionId: string, waiting: boolean) {
-    this.prompts.get(sessionId)?.refresh(waiting);
-  }
 
   /** 接收分块的进程输出，保留退出诊断供失败回执使用。 */
   constructor(
@@ -329,10 +372,7 @@ export class AcpClient {
       if (method === "session/update") {
         const sessionId = params["sessionId"];
         if (typeof sessionId !== "string") return;
-        const prompt = this.prompts.get(sessionId);
-        if (!prompt) return;
-        prompt.refresh();
-        prompt.update(record(params["update"]));
+        this.prompts.get(sessionId)?.(record(params["update"]));
         return;
       }
       // 写端已关闭或出错时仍接收末帧与回执，但不再回复新的反向请求。
@@ -375,7 +415,7 @@ export class AcpClient {
       const code = error["code"];
       if (code === ACP_AUTH_REQUIRED_CODE) this.observe_auth("disconnected");
       const rate_limited = RATE_LIMIT.test(read_json_string(error["message"]));
-      reply?.reject(
+      const failure =
         code === ACP_AUTH_REQUIRED_CODE
           ? new AppError("model.auth_required", {
               message:
@@ -387,8 +427,8 @@ export class AcpClient {
               !rate_limited && typeof code === "number" && ACP_NON_RETRYABLE_CODES.has(code)
                 ? { retryable: false }
                 : undefined,
-            ),
-      );
+            );
+      reply?.reject(failure);
     } else reply?.resolve(record(msg["result"]));
   }
   /** 发送 JSON-RPC 请求并挂起等待回执，按方法类型应用超时与取消信号。 */
@@ -415,6 +455,17 @@ export class AcpClient {
       signal?.removeEventListener("abort", abort);
       this.pending.delete(id);
     }
+  }
+  /** 发包前按握手声明拦截对端不支持的媒体块，避免旧版 agy 静默忽略。 */
+  private assert_prompt_supported(prompt: readonly AcpPromptBlock[]) {
+    if (!this.audio_supported && prompt.some((block) => block.type === "audio"))
+      throw create_provider_error("Update Antigravity CLI to support audio input", undefined, {
+        retryable: false,
+      });
+    if (!this.embedded_context_supported && prompt.some((block) => block.type === "resource"))
+      throw create_provider_error("Update Antigravity CLI to support video input", undefined, {
+        retryable: false,
+      });
   }
   /** 握手声明宿主能力，仅在对端支持时主动释放单个会话。 */
   async initialize(version: string, signal: AbortSignal) {
@@ -449,11 +500,11 @@ export class AcpClient {
       this.observe_auth("connected");
       return;
     }
-    const session = await this.new_session([], signal);
+    const session = await this.new_session(signal);
     await this.close_session(session.sessionId).catch(this.report);
   }
-  /** 每个会话单独声明回环工具，保持默认权限模式。 */
-  async new_session(mcpServers: unknown[], signal: AbortSignal, system = "") {
+  /** 创建 ACP 会话；工具由独占进程配置提供，会话层固定传空数组避免重复注册。 */
+  async new_session(signal: AbortSignal, system = "") {
     if (system && !this.append_supported)
       throw create_provider_error(
         "Update Antigravity CLI to support session system prompts",
@@ -464,7 +515,7 @@ export class AcpClient {
       "session/new",
       {
         cwd: this.process.cwd,
-        mcpServers,
+        mcpServers: [],
         ...(system && { _meta: { antigravity: { systemPrompt: { append: system } } } }),
       },
       signal,
@@ -542,87 +593,178 @@ export class AcpClient {
       }
     }
   }
-  /** 收集本轮更新与回执，取消只作用于当前会话。 */
+
+  /** 同一会话的追加请求沿用原监听和取消信号，只有最后一次回执结束生成。 */
+  start_prompt(
+    sessionId: string,
+    initial_prompt: readonly AcpPromptBlock[],
+    signal: AbortSignal,
+    update: (chunk: AcpChunk) => void,
+  ): AcpPromptHandle {
+    signal.throwIfAborted();
+    this.assert_prompt_supported(initial_prompt);
+    if (this.prompts.has(sessionId))
+      throw create_provider_error("ACP session prompt already active");
+
+    const usage = empty_acp_usage();
+    let last_total_tokens = 0;
+    let context_used: number | undefined;
+    let notice: AppError | undefined;
+    let waiting = false; // 工具执行期间暂停模型空闲计时，交接仍有独立期限。
+    let handoff: Handoff | undefined; // 仅在旧请求与接替请求同时在途时存在。
+
+    const stop = new AbortController();
+    const cancelled = AbortSignal.any([signal, stop.signal]);
+    const grace = new AbortController(); // 取消后仍接收回执，宽限期结束才打断 RPC。
+    let grace_timer: NodeJS.Timeout | undefined;
+    const idle = setTimeout(() => {
+      if (waiting) idle.refresh();
+      else stop.abort(create_provider_error("Antigravity prompt timed out"));
+    }, IDLE_MS);
+
+    // 外部取消、超时和交接失败共用一次 session/cancel。
+    const cancel = () => {
+      handoff?.ready.reject(cancelled.reason);
+      try {
+        this.send({ method: "session/cancel", params: { sessionId } });
+        grace_timer = setTimeout(() => grace.abort(cancelled.reason), CLOSE_GRACE_MS);
+      } catch (error) {
+        grace.abort(error);
+      }
+    };
+    cancelled.addEventListener("abort", cancel, { once: true });
+
+    const listener = (raw: JsonRecord) => {
+      idle.refresh();
+      if (raw["sessionUpdate"] === "usage_update") {
+        const used = raw["used"];
+        const size = raw["size"];
+        const model = current_model(this.options.get(sessionId));
+        if (model && typeof size === "number" && size > 0) this.observe(model, { window: size });
+        // 初始化或切换模型可能报告零值，窗口读数取最后一次有效更新。
+        if (typeof used === "number" && Number.isFinite(used) && used >= 1)
+          context_used = Math.trunc(used);
+        return;
+      }
+      const chunk = extract_acp_update_text(raw);
+      if (!chunk || cancelled.aborted) return;
+      const error = chunk.type === "text" && classify_acp_notice(chunk.text);
+      if (error === "retry_noise") return;
+      if (error) notice ??= error;
+      else update(chunk);
+    };
+    this.prompts.set(sessionId, listener);
+
+    // 所有成功返回的 RPC（含 cancelled）只在这里计量一次。
+    const send = async (prompt: readonly AcpPromptBlock[], appended: boolean) => {
+      const raw = await this.call("session/prompt", { sessionId, prompt }, grace.signal).catch(
+        (error: unknown) => {
+          // 断线、认证失败、限流与内部错误都不能证明对端拒绝了工具结果。
+          if (
+            appended &&
+            error instanceof AppError &&
+            error.diagnostic_context["provider_code"] === INVALID_PARAMS &&
+            error.diagnostic_context["status"] !== 429
+          )
+            throw new AcpSteerRejectedError(error);
+          throw error;
+        },
+      );
+      const delta = normalize_acp_usage(record(raw["usage"]));
+      add_acp_usage(usage, delta);
+      last_total_tokens = delta.totalTokens;
+      return raw;
+    };
+
+    const done = (async (): Promise<AcpPromptResult> => {
+      try {
+        let current = send(initial_prompt, false);
+        let appended = false;
+        for (;;) {
+          const result = await current;
+          cancelled.throwIfAborted();
+          if (notice) {
+            if (appended && notice.diagnostic_context["status"] === BAD_REQUEST)
+              throw new AcpSteerRejectedError(notice);
+            throw notice;
+          }
+          if (!handoff) {
+            return {
+              result,
+              last_total_tokens,
+              ...(context_used !== undefined && { context_used }),
+            };
+          }
+
+          const reason = read_json_string(result["stopReason"]);
+          if (reason !== "end_turn" && reason !== "stop")
+            throw create_provider_error("Antigravity stopped: " + (reason || "unknown"));
+          current = handoff.next;
+          appended = true;
+          handoff.ready.resolve();
+          handoff = undefined;
+        }
+      } catch (error) {
+        // 原请求先失败也要唤醒交接方，并在取消宽限内收完另一份可能带用量的回执。
+        if (handoff) {
+          stop.abort(error);
+          await Promise.allSettled([handoff.next]);
+        }
+        throw cancelled.aborted ? cancelled.reason : error;
+      } finally {
+        clearTimeout(grace_timer);
+        clearTimeout(idle);
+        cancelled.removeEventListener("abort", cancel);
+        this.prompts.delete(sessionId);
+      }
+    })();
+
+    return {
+      done,
+      usage,
+      /** 等待工具和恢复推理各自重新计算空闲时间。 */
+      set_tool_wait(paused) {
+        waiting = paused;
+        idle.refresh();
+      },
+      /** 只等待旧请求确认交接。接替请求的终态仍由 done 交付。 */
+      steer: async (blocks) => {
+        cancelled.throwIfAborted();
+        if (this.prompts.get(sessionId) !== listener)
+          throw create_provider_error("ACP prompt closed");
+        if (handoff) throw create_provider_error("ACP prompt handoff already in progress");
+        this.assert_prompt_supported(blocks);
+
+        const ready = Promise.withResolvers<void>();
+        const next = send(blocks, true);
+        handoff = { next, ready };
+        const timer = setTimeout(
+          () => stop.abort(create_provider_error("ACP prompt handoff timed out")),
+          RPC_TIMEOUT_MS,
+        );
+        // 接替请求可能先于旧请求返回错误，此时不能等旧请求自行结束。
+        void next.catch((error: unknown) => {
+          if (handoff?.next === next) stop.abort(error);
+        });
+        try {
+          await ready.promise;
+        } finally {
+          clearTimeout(timer);
+        }
+      },
+    };
+  }
+
+  /** 收集普通单次请求的更新与最终回执，取消只作用于当前会话。 */
   async prompt(
     sessionId: string,
     prompt: readonly AcpPromptBlock[],
     signal: AbortSignal,
     update: (chunk: AcpChunk) => void,
   ): Promise<AcpPromptResult> {
-    signal.throwIfAborted();
-    // 旧版 agy 会静默忽略不支持的内容块，发包前按握手声明拦截以免模型空读。
-    if (!this.audio_supported && prompt.some((block) => block.type === "audio"))
-      throw create_provider_error("Update Antigravity CLI to support audio input", undefined, {
-        retryable: false,
-      });
-    if (!this.embedded_context_supported && prompt.some((block) => block.type === "resource"))
-      throw create_provider_error("Update Antigravity CLI to support video input", undefined, {
-        retryable: false,
-      });
-    let notice_error: AppError | undefined;
-    let context_used: number | undefined;
-    const timeout = new AbortController();
-    let waiting = false;
-    const timer = setTimeout(() => {
-      if (waiting) timer.refresh();
-      else timeout.abort(create_provider_error("Antigravity prompt timed out"));
-    }, IDLE_MS);
-    this.prompts.set(sessionId, {
-      update: (raw) => {
-        if (raw["sessionUpdate"] === "usage_update") {
-          const used = raw["used"];
-          const size = raw["size"];
-          // 会话初始化的零值可报告窗口容量，但没有本轮有效的上下文占用。
-          if (typeof size === "number" && size > 0) {
-            const model = current_model(this.options.get(sessionId));
-            if (model) this.observe(model, { window: size });
-          }
-          if (typeof used === "number" && Number.isFinite(used) && used >= 1)
-            context_used = Math.trunc(used);
-          return;
-        }
-        const chunk = extract_acp_update_text(raw);
-        if (!chunk) return;
-        if (chunk.type === "text") {
-          const notice = classify_acp_notice(chunk.text);
-          if (notice === "retry_noise") return;
-          if (notice) {
-            notice_error ??= notice;
-            return;
-          }
-        }
-        update(chunk);
-      },
-      refresh: (paused?: boolean) => {
-        if (paused !== undefined) waiting = paused;
-        timer.refresh();
-      },
-    });
-    const combined = AbortSignal.any([signal, timeout.signal]);
-    const grace = new AbortController();
-    let kill_timer: NodeJS.Timeout | undefined;
-    const cancel = () => {
-      try {
-        this.send({ method: "session/cancel", params: { sessionId } });
-      } catch (error) {
-        grace.abort(error);
-        return;
-      }
-      kill_timer = setTimeout(() => grace.abort(combined.reason), CLOSE_GRACE_MS);
-    };
-    combined.addEventListener("abort", cancel, { once: true });
-    try {
-      const result = await this.call("session/prompt", { sessionId, prompt }, grace.signal);
-      combined.throwIfAborted();
-      if (notice_error) throw notice_error;
-      return { result, ...(context_used !== undefined && { context_used }) };
-    } finally {
-      clearTimeout(kill_timer);
-      clearTimeout(timer);
-      combined.removeEventListener("abort", cancel);
-      this.prompts.delete(sessionId);
-    }
+    return await this.start_prompt(sessionId, prompt, signal, update).done;
   }
+
   /** 清除本地配置缓存，并按对端能力请求释放会话。 */
   async close_session(sessionId: string) {
     this.options.delete(sessionId);

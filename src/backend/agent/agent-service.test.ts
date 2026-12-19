@@ -958,7 +958,7 @@ describe("AgentService", () => {
     });
   });
 
-  it("预检失败保留原快照，ACP 换模释放暖会话，容量不足自动重试且响应停止", async () => {
+  it("预检失败保留快照，ACP 成功后保活，失败清理在途请求，切换模型释放会话", async () => {
     const acp = new AcpService(
       () => skill_test_fixture.app_root,
       () => "test",
@@ -976,6 +976,15 @@ describe("AgentService", () => {
     agent_model_registrar.mockImplementationOnce(fake_model_registrar("antigravity-acp"));
     await service.send_message({ text: "ACP轮" });
     await wait_for_idle(service);
+    expect(close_session).not.toHaveBeenCalled();
+
+    fake_state.mode = "error";
+    agent_model_registrar.mockImplementationOnce(fake_model_registrar("antigravity-acp"));
+    await service.send_message({ text: "ACP失败轮" });
+    await wait_for_idle(service);
+    expect(close_session).toHaveBeenCalledWith(service.get_snapshot().chatId, true);
+    fake_state.mode = "success";
+
     await service.select_model({ entry_id: "next" });
     const before = service.get_snapshot();
     agent_model_registrar.mockImplementationOnce(() => {
@@ -987,9 +996,9 @@ describe("AgentService", () => {
     await service.send_message({ text: "离开ACP" });
     await wait_for_idle(service);
     expect(close_session).toHaveBeenCalledWith(before.chatId);
+  });
 
-    // 容量不足的失败尝试保留警告，退避期间停止不再发起请求或追加错误。
-    await service.dispose();
+  it("容量不足时保留重试警告，退避期间停止不会再次发起请求", async () => {
     vi.useFakeTimers();
     const retry_ctx = await create_service();
     const calls_before = fake_state.model_call_count;

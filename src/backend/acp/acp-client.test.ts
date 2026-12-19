@@ -1,6 +1,11 @@
 import { PassThrough } from "node:stream";
 import { expect, it, vi } from "vitest";
-import { AcpClient, model_options, to_acp_prompt_blocks } from "./acp-client";
+import {
+  AcpClient,
+  AcpSteerRejectedError,
+  model_options,
+  to_acp_prompt_blocks,
+} from "./acp-client";
 import type { AcpProcess } from "./acp-process";
 
 function connect(
@@ -85,7 +90,7 @@ it("仅放行产品桥接工具权限、跨块读帧并拒绝超限帧，退出�
     framed.stdout.write('"result":{"protocolVersion":1}}\n');
     await init;
     expect(vi.getTimerCount()).toBe(0);
-    const oversized = framed.client.new_session([], new AbortController().signal);
+    const oversized = framed.client.new_session(new AbortController().signal);
     const chunk = Buffer.alloc(1024 * 1024, 0x61);
     for (let i = 0; i < 33; i++) framed.stdout.write(chunk);
     await expect(oversized).rejects.toThrow("ACP frame too large");
@@ -189,9 +194,11 @@ it("按握手能力驱动 session/list、配置探测、usage 回传、关闭及
   await check;
   expect(auth).toHaveBeenLastCalledWith("connected");
 
-  const open = client.new_session([], new AbortController().signal);
+  const open = client.new_session(new AbortController().signal);
+  const session_rpc = read_rpc(stdin);
+  expect(session_rpc.params.mcpServers).toEqual([]); // 工具已由进程配置提供，会话不得再次注册。
   send(stdout, {
-    id: read_rpc(stdin).id,
+    id: session_rpc.id,
     result: {
       sessionId: "s",
       configOptions: [
@@ -230,9 +237,9 @@ it("按握手能力驱动 session/list、配置探测、usage 回传、关闭及
   await select;
   expect(observed).toHaveBeenCalledWith("m", { levels: ["DEFAULT", "LOW", "HIGH"] });
 
-  // usage_update 汇总最大 used 与窗口大小
+  // 窗口读数取最后一个有效值，允许压缩后变小。
   for (const [frames, expected] of [
-    [[0, 3, 5, 0], 5],
+    [[0, 5, 3, 0], 3],
     [[0], undefined],
   ] as const) {
     const p = client.prompt("s", [], new AbortController().signal, () => {});
@@ -312,4 +319,129 @@ it("按握手能力驱动 session/list、配置探测、usage 回传、关闭及
       ],
     }),
   ).toEqual([{ id: "m", name: "Model" }]);
+});
+
+/** 让原请求与接替请求同时在途，测试可以独立控制两份回执的先后。 */
+function start_steer() {
+  const { client, stdin, stdout } = connect();
+  const chunks: string[] = [];
+  const signal = new AbortController().signal;
+  const handle = client.start_prompt("s", [], signal, (chunk) => chunks.push(chunk.text));
+  const first = read_rpc(stdin).id;
+  handle.set_tool_wait(true);
+  const ready = handle.steer([{ type: "text", text: "tool result" }]);
+  const second = read_rpc(stdin).id;
+  return { client, stdin, stdout, chunks, signal, handle, first, second, ready };
+}
+
+it("交接期间只有一个监听，旧请求收束后继续接收正文，累计用量与窗口读数分开", async () => {
+  const { client, stdout, chunks, signal, handle, first, second, ready } = start_steer();
+  expect(() => client.start_prompt("s", [], signal, () => {})).toThrow("already active");
+  await expect(handle.steer([])).rejects.toThrow("already in progress");
+
+  send(stdout, {
+    id: first,
+    result: {
+      stopReason: "end_turn",
+      usage: { inputTokens: 50, outputTokens: 9, cachedReadTokens: 4 },
+    },
+  });
+  await ready;
+  for (const update of [
+    { sessionUpdate: "agent_message_chunk", content: { text: "接替请求的正文" } },
+    { sessionUpdate: "usage_update", used: 120 },
+  ])
+    send(stdout, { method: "session/update", params: { sessionId: "s", update } });
+  send(stdout, {
+    id: second,
+    result: {
+      stopReason: "end_turn",
+      usage: { inputTokens: 80, outputTokens: 15, totalTokens: 95 },
+    },
+  });
+  await expect(handle.done).resolves.toMatchObject({ context_used: 120, last_total_tokens: 95 });
+  expect(chunks).toEqual(["接替请求的正文"]);
+  expect(handle.usage).toMatchObject({ input: 130, output: 24, cacheRead: 4 });
+});
+
+it.each(["原请求先结束", "追加先拒绝"])("追加明确被拒时保留原请求回执 · %s", async (order) => {
+  const { stdin, stdout, handle, first, second, ready } = start_steer();
+  const reject = () =>
+    send(stdout, { id: second, error: { code: -32602, message: "Invalid image payload" } });
+  if (order === "原请求先结束") {
+    send(stdout, {
+      id: first,
+      result: { stopReason: "end_turn", usage: { inputTokens: 50, outputTokens: 9 } },
+    });
+    await ready;
+    reject();
+  } else {
+    reject();
+    await expect(ready).rejects.toBeInstanceOf(AcpSteerRejectedError);
+    expect(read_rpc(stdin)).toMatchObject({ method: "session/cancel", params: { sessionId: "s" } });
+    send(stdout, {
+      id: first,
+      result: { stopReason: "cancelled", usage: { inputTokens: 50, outputTokens: 9 } },
+    });
+  }
+  await expect(handle.done).rejects.toBeInstanceOf(AcpSteerRejectedError);
+  expect(handle.usage).toMatchObject({ input: 50, output: 9 });
+});
+
+it("服务端内部错误不能证明追加被拒，保留原错误供上层处理", async () => {
+  const { stdout, handle, first, second, ready } = start_steer();
+  send(stdout, { id: first, result: { stopReason: "end_turn" } });
+  await ready;
+  send(stdout, { id: second, error: { code: -32603, message: "Internal error" } });
+  await expect(handle.done).rejects.toMatchObject({
+    code: "model.provider_failed",
+    diagnostic_context: { provider_code: -32603 },
+  });
+});
+
+it("只在等待工具时暂停模型空闲超时，恢复生成后再次生效", async () => {
+  vi.useFakeTimers();
+  try {
+    const { client, stdin } = connect();
+    const handle = client.start_prompt("s", [], new AbortController().signal, () => {});
+    read_rpc(stdin);
+    const settled = Promise.allSettled([handle.done]);
+    handle.set_tool_wait(true);
+    await vi.advanceTimersByTimeAsync(11 * 60_000);
+    expect(stdin.read()).toBeNull();
+    handle.set_tool_wait(false);
+    await vi.runAllTimersAsync();
+    expect(read_rpc(stdin).method).toBe("session/cancel");
+    expect((await settled)[0].status).toBe("rejected");
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("等待工具期间交接仍有时限，原请求失败也不会无限等待接替请求", async () => {
+  vi.useFakeTimers();
+  try {
+    for (const failure of ["交接超时", "原请求失败"]) {
+      const { stdout, handle, first, ready } = start_steer();
+      const settled = Promise.allSettled([ready, handle.done]);
+      if (failure === "原请求失败")
+        send(stdout, { id: first, error: { code: -32603, message: "Internal error" } });
+      await vi.runAllTimersAsync();
+      const outcomes = await settled;
+      for (const outcome of outcomes) {
+        expect(outcome.status).toBe("rejected");
+        if (outcome.status === "rejected") {
+          expect(outcome.reason).not.toBeInstanceOf(AcpSteerRejectedError);
+          expect(outcome.reason).toMatchObject({
+            message: expect.stringContaining(
+              failure === "交接超时" ? "handoff timed out" : "Internal error",
+            ),
+          });
+        }
+      }
+      expect(vi.getTimerCount()).toBe(0);
+    }
+  } finally {
+    vi.useRealTimers();
+  }
 });

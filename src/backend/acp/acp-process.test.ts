@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { mkdir, mkdtemp, readdir, rm, utimes, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
@@ -25,8 +25,9 @@ afterEach(async () => {
   await rm(root, { recursive: true, force: true });
 });
 
-it("启动只清扫跨开机遗留轨迹，子进程 EOF 退出后仅删除自身登记会话", async () => {
+it("启动只清扫跨开机遗留轨迹与孤儿隔离目录，子进程退出仅清理自身所有物", async () => {
   const data = path.join(root, "gemini", "antigravity-cli");
+  const isolated_root = path.join(root, "isolated");
   const old = randomUUID();
   const active = randomUUID();
   const other = randomUUID();
@@ -36,6 +37,8 @@ it("启动只清扫跨开机遗留轨迹，子进程 EOF 退出后仅删除自�
     await mkdir(path.join(data, sub), { recursive: true });
   }
   await mkdir(path.join(root, "cwd", "stale-dir"), { recursive: true });
+  await mkdir(path.join(isolated_root, "proc-stale"), { recursive: true });
+  await mkdir(path.join(isolated_root, "proc-active"), { recursive: true });
   for (const id of [old, active]) {
     await mkdir(path.join(data, "brain", id), { recursive: true });
     await writeFile(path.join(data, "conversations", `${id}.db`), "");
@@ -58,11 +61,13 @@ it("启动只清扫跨开机遗留轨迹，子进程 EOF 退出后仅删除自�
     path.join(root, "cwd", ".git"),
     path.join(root, "cwd", "stale-file"),
     path.join(root, "cwd", "stale-dir"),
+    path.join(isolated_root, "proc-stale"),
   ]) {
     await utimes(target, 1, 1);
   }
   const idle = new Date(Date.now() - 36 * 3600_000);
   await utimes(path.join(data, "brain", active), idle, idle);
+  await utimes(path.join(isolated_root, "proc-active"), idle, idle);
 
   await prepare_acp_dir(root);
   expect(await readdir(path.join(data, "brain"))).toEqual([active]);
@@ -70,6 +75,8 @@ it("启动只清扫跨开机遗留轨迹，子进程 EOF 退出后仅删除自�
   expect(await readdir(path.join(data, "crashes"))).toEqual([]);
   expect(await readdir(path.join(data, "log"))).toEqual(["acp-worker-active.log"]);
   expect(await readdir(path.join(root, "cwd"))).toEqual([".git"]);
+  expect(await readdir(isolated_root)).toEqual(["proc-active"]);
+  expect(await readdir(path.join(root, "gemini", "config"))).not.toContain("mcp_config.json");
 
   // 子进程 EOF 正常退出后仅清自身登记会话，忽略越界名
   const actual = await vi.importActual<typeof import("node:child_process")>("node:child_process");
@@ -87,7 +94,7 @@ it("启动只清扫跨开机遗留轨迹，子进程 EOF 退出后仅删除自�
   });
   try {
     const report = vi.fn();
-    const runtime = await start_acp_process(root, false, "", report);
+    const runtime = await start_acp_process(root, "", report);
     await once(runtime.child.stdout, "data");
     await mkdir(path.join(data, "brain", other), { recursive: true });
     await writeFile(path.join(data, "annotations", `${other}.pbtxt`), "");
@@ -107,6 +114,84 @@ it("启动只清扫跨开机遗留轨迹，子进程 EOF 退出后仅删除自�
   }
 });
 
+it("两个独占进程只能读取各自的配置，关闭一个不会清除另一个", async () => {
+  const actual = await vi.importActual<typeof import("node:child_process")>("node:child_process");
+  vi.mocked(spawn).mockImplementation(() =>
+    actual.spawn(process.execPath, ["-e", "process.stdin.resume()"], {
+      stdio: "pipe",
+      detached: process.platform !== "win32",
+      windowsHide: true,
+    }),
+  );
+
+  const start = async (port: number) => {
+    const mcp = { url: `http://127.0.0.1:${port}/mcp`, authorization: `Bearer test-${port}` };
+    const runtime = await start_acp_process(root, "", vi.fn(), mcp);
+    const args = vi.mocked(spawn).mock.lastCall![1]!;
+    const directory = args[args.indexOf("--gemini-dir") + 1]!;
+    return {
+      runtime,
+      mcp,
+      args,
+      directory,
+      config: path.join(directory, "config", "mcp_config.json"),
+    };
+  };
+  const first = await start(43210);
+  try {
+    const second = await start(43211);
+    try {
+      expect(first.directory).not.toBe(second.directory);
+      for (const { config, directory, mcp, args } of [first, second]) {
+        expect(args.join(" ")).not.toContain(mcp.authorization);
+        expect(JSON.parse(await readFile(config, "utf8"))).toMatchObject({
+          mcpServers: {
+            linguagacha: {
+              url: mcp.url,
+              headers: { Authorization: mcp.authorization },
+              timeoutSeconds: -1,
+            },
+          },
+        });
+        // 只允许产品工具，不能意外恢复 CLI 自带的文件和终端工具。
+        expect(
+          await readFile(
+            path.join(directory, "config", "agents", "linguagacha", "agent.md"),
+            "utf8",
+          ),
+        ).toContain("tools: []");
+        if (process.platform !== "win32") expect((await stat(config)).mode & 0o077).toBe(0);
+      }
+      await first.runtime.close();
+      await expect(stat(first.directory)).rejects.toMatchObject({ code: "ENOENT" });
+      expect(await readFile(second.config, "utf8")).toContain(second.mcp.authorization);
+    } finally {
+      await second.runtime.close();
+    }
+  } finally {
+    await first.runtime.close();
+  }
+});
+
+it("启动失败时清理已分配的独占目录和凭据", async () => {
+  const actual = await vi.importActual<typeof import("node:child_process")>("node:child_process");
+  vi.stubEnv("LOCALAPPDATA", root);
+  vi.stubEnv("HOME", root);
+  vi.mocked(spawn).mockImplementationOnce(() =>
+    actual.spawn(path.join(root, "missing-agy"), [], { stdio: "pipe" }),
+  );
+  await expect(
+    start_acp_process(root, "", vi.fn(), {
+      url: "http://127.0.0.1:1/mcp",
+      authorization: "Bearer test",
+    }),
+  ).rejects.toMatchObject({
+    code: "model.provider_failed",
+    diagnostic_context: { reason: "acp_binary_not_found" },
+  });
+  expect(await readdir(path.join(root, "isolated"))).toEqual([]);
+});
+
 it("禁用自动更新，并在 PATH 缺失时仅在标准安装路径存在时回退", async () => {
   const actual = await vi.importActual<typeof import("node:child_process")>("node:child_process");
   const home_key = process.platform === "win32" ? "LOCALAPPDATA" : "HOME";
@@ -119,7 +204,7 @@ it("禁用自动更新，并在 PATH 缺失时仅在标准安装路径存在时�
   vi.mocked(spawn).mockImplementationOnce(() =>
     actual.spawn(path.join(root, "missing-agy"), [], { stdio: "pipe" }),
   );
-  await expect(start_acp_process(root, false, "", vi.fn())).rejects.toMatchObject({
+  await expect(start_acp_process(root, "", vi.fn())).rejects.toMatchObject({
     code: "model.provider_failed",
     diagnostic_context: { reason: "acp_binary_not_found", retryable: false },
   });
@@ -141,7 +226,7 @@ it("禁用自动更新，并在 PATH 缺失时仅在标准安装路径存在时�
     });
 
   try {
-    const runtime = await start_acp_process(root, false, "http://proxy.test", vi.fn());
+    const runtime = await start_acp_process(root, "http://proxy.test", vi.fn());
     expect(
       vi
         .mocked(spawn)

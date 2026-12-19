@@ -137,6 +137,7 @@ export class NativeFs {
     return fs.lstatSync(this.to_native_path(target_path));
   }
 
+  /** 异步检查目录项本身，避免清理过程沿链接读取目标状态。 */
   public lstat_async(target_path: string): Promise<node_fs.Stats> {
     return fs.promises.lstat(this.to_native_path(target_path));
   }
@@ -172,11 +173,12 @@ export class NativeFs {
     return fs.readdirSync(this.to_native_path(directory), { withFileTypes: true });
   }
 
+  /** 异步扫描时保留目录项类型，供调用方区分实体目录与链接。 */
   public read_dirents_async(directory: string): Promise<node_fs.Dirent[]> {
     return fs.promises.readdir(this.to_native_path(directory), { withFileTypes: true });
   }
 
-  /** CLI 临时工程使用原生排他目录分配，避免自行管理随机名称。 */
+  /** 排他分配临时目录，返回值保留平台原生路径格式。 */
   public async make_temp_dir(prefix: string): Promise<string> {
     return await fs.promises.mkdtemp(this.to_native_path(prefix));
   }
@@ -259,12 +261,14 @@ export class NativeFs {
     return fs.createWriteStream(this.to_native_path(file_path));
   }
 
-  /**
-   * 异步写入二进制或文本文件，并在写入前创建父目录。
-   */
-  public async write_file(file_path: string, data: string | Uint8Array): Promise<void> {
+  /** 创建父目录后写文件。`mode` 仅约束新文件，不能用来收紧已有文件的权限。 */
+  public async write_file(
+    file_path: string,
+    data: string | Uint8Array,
+    options?: { mode: number },
+  ): Promise<void> {
     await this.make_dir_async(path.dirname(file_path));
-    await fs.promises.writeFile(this.to_native_path(file_path), data);
+    await fs.promises.writeFile(this.to_native_path(file_path), data, options);
   }
 
   /**
