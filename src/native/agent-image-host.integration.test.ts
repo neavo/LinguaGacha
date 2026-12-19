@@ -6,7 +6,7 @@ import { expect, it } from "vitest";
 import { AGENT_IMAGE_MAX_BYTES, AGENT_IMAGE_MAX_EDGE } from "../shared/agent-image";
 import { bundle_electron_modules, run_electron_app } from "../test/electron-fixture";
 
-it("真实 Chromium 常驻热窗口转换、降质保尺寸、缩分辨率、透明棋盘格衬底、规范字节复用、取消重建与 dispose 释放", async () => {
+it("Chromium 图片宿主按目标格式处理透明度和体积上限，复用窗口并在失败或取消后重建", async () => {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), "linguagacha-image-"));
   try {
     await bundle_electron_modules({
@@ -54,7 +54,7 @@ it("真实 Chromium 常驻热窗口转换、降质保尺寸、缩分辨率、透
               x.putImageData(new ImageData(data, edge), 0, 0);
               return png();
             }
-            return { png: png(), medium: noise(940), large: noise(1100) };
+            return { png: png(), medium: noise(940), large: noise(1200) };
           })()\`);
           fixture.destroy();
           let hostWindows = 0;
@@ -65,14 +65,19 @@ it("真实 Chromium 常驻热窗口转换、降质保尺寸、缩分辨率、透
           });
           const images = new AgentImageService(host);
           const image = await images.prepare(Buffer.from(png, "base64"));
-          assert.equal(image.mimeType, 'image/jpeg');
+          assert.equal(image.mimeType, 'image/webp');
           assert.equal(image.width, ${AGENT_IMAGE_MAX_EDGE});
           assert.equal(image.height, ${AGENT_IMAGE_MAX_EDGE} / 2);
+
+          // 按需转为 JPEG 时对透明区域铺棋盘格衬底。
+          const asJpeg = await images.prepare_jpeg(Buffer.from(image.data, "base64"));
+          assert.equal(asJpeg.mimeType, 'image/jpeg');
+          assert.equal(asJpeg.width, image.width);
 
           // 动图先红后蓝，模型只应收到第一帧。
           const animated = Buffer.from('R0lGODlhAgACAIEAAP8AAAAAAAAAAAAAACH5BAAKAAAALAAAAAACAAIAAAgGAAEIBBAQACH5BAEKAAEALAAAAAACAAIAgQAA/wAAAAAAAAAAAAgGAAEIBBAQADs=', 'base64');
           const gif = await images.prepare(animated);
-          assert.equal(gif.mimeType, 'image/jpeg');
+          assert.equal(gif.mimeType, 'image/webp');
           const reused = await images.prepare(Buffer.from(image.data, "base64"));
           assert.equal(reused.data, image.data);
           assert.equal(reused.width, image.width);
@@ -80,7 +85,7 @@ it("真实 Chromium 常驻热窗口转换、降质保尺寸、缩分辨率、透
           const degraded = await images.prepare(Buffer.from(medium, 'base64'));
           assert.equal(degraded.width, 940);
           const resized = await images.prepare(Buffer.from(large, 'base64'));
-          assert.ok(resized.width < 1100 && resized.width === resized.height);
+          assert.ok(resized.width < 1200 && resized.width === resized.height);
           for (const output of [degraded, resized])
             assert.ok(Buffer.byteLength(output.data, 'base64') <= ${AGENT_IMAGE_MAX_BYTES});
 
@@ -90,7 +95,7 @@ it("真实 Chromium 常驻热窗口转换、降质保尺寸、缩分辨率、透
 
           const verifier = new BrowserWindow({show:false});
           await verifier.loadURL('about:blank');
-          // 在真实解码结果上检查动图首帧和透明底，容许 JPEG 有损编码造成色差。
+          // 在真实解码结果上检查动图首帧、WebP 透明通道与按需 JPEG 的棋盘格衬底。
           const sample = (data, points) => verifier.webContents.executeJavaScript(\`
             (async (data, points) => {
               const bitmap = await createImageBitmap(new Blob([Uint8Array.fromBase64(data)]));
@@ -105,32 +110,36 @@ it("真实 Chromium 常驻热窗口转换、降质保尺寸、缩分辨率、透
           \`);
           const [[red,,blue]] = await sample(gif.data, [[0, 0]]);
           assert.ok(red > 235 && blue < 20);
-          const [[light], [dark]] = await sample(image.data, [[8, 8], [24, 8]]);
+          const [[,,,alpha]] = await sample(image.data, [[0, 0]]);
+          assert.equal(alpha, 0);
+          const [[light], [dark]] = await sample(asJpeg.data, [[8, 8], [24, 8]]);
           assert.ok(light > dark && dark > 160);
           verifier.destroy();
 
           // 解码失败立即销毁旧窗口，下次正常请求自动重建。
           await assert.rejects(images.prepare(Buffer.from([137,80,78,71,13,10,26,10])));
           assert.equal(BrowserWindow.getAllWindows().length, 0);
-          const rebuilt = await host({kind:'prepare_image',bytes:Buffer.from(image.data,'base64'),mimeType:'image/jpeg'}, new AbortController().signal);
+          const webpRequest = {kind:'prepare_image', bytes:Buffer.from(image.data,'base64'), mimeType:'image/webp', outputMimeType:'image/webp'};
+          const rebuilt = await host(webpRequest, new AbortController().signal);
           assert.equal(rebuilt.width, image.width);
           assert.equal(BrowserWindow.getAllWindows().length, 1);
 
           // 活动转码被取消时销毁当前窗口，取消后仍可重建；dispose 后窗口归零且拒绝新请求。
           const bytes = Buffer.from(png, 'base64');
+          const pngRequest = {kind:'prepare_image', bytes, mimeType:'image/png', outputMimeType:'image/webp'};
           const controller = new AbortController();
           const execute = activeHostContents.executeJavaScript.bind(activeHostContents);
           activeHostContents.executeJavaScript = (...args) => {
             setImmediate(() => controller.abort(new Error('cancel-active')));
             return execute(...args);
           };
-          await assert.rejects(host({kind:'prepare_image',bytes,mimeType:'image/png'}, controller.signal));
+          await assert.rejects(host(pngRequest, controller.signal));
           assert.equal(BrowserWindow.getAllWindows().length, 0);
-          const recovered = await host({kind:'prepare_image',bytes:Buffer.from(image.data,'base64'),mimeType:'image/jpeg'}, new AbortController().signal);
+          const recovered = await host(webpRequest, new AbortController().signal);
           assert.equal(recovered.width, image.width);
           await host.dispose();
           assert.equal(BrowserWindow.getAllWindows().length, 0);
-          await assert.rejects(host({kind:'prepare_image',bytes,mimeType:'image/png'}, new AbortController().signal));
+          await assert.rejects(host(pngRequest, new AbortController().signal));
           images.clear();
           await assert.rejects(images.prepare(bytes), { code: 'runtime.cancelled' });
           process.stdout.write('IMAGE_HOST_OK');

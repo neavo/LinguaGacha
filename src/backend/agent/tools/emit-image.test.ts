@@ -7,7 +7,7 @@ it("按调用顺序保留输出，失败释放槽位，超上限时拒绝", asyn
   const output = create_image_output(async (path) => {
     if (path === "0") await first_gate.promise;
     if (path === "failed") throw new Error("boom");
-    return { data: path, mimeType: "image/jpeg", width: 1, height: 1 };
+    return { data: path, mimeType: "image/webp", width: 1, height: 1 };
   });
   const signal = new AbortController().signal;
 

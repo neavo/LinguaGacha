@@ -1,4 +1,4 @@
-import type { Api, Context, Message } from "@earendil-works/pi-ai";
+import type { Api, Context, ImageContent, Message, Model } from "@earendil-works/pi-ai";
 import { read_json_record, read_json_string } from "../../domain/json";
 import type { AgentModelRequestInfo } from "./agent-runtime-log";
 
@@ -14,19 +14,35 @@ const MESSAGE_OVERHEAD = 64;
 const BLOCKS = 4; // 每次尽量撤掉整块，减少后续追加图片时的前缀变化。
 const RETRY_RATIO = 0.75;
 const MISTRAL_IMAGE_LIMIT = "3051";
+const VERCEL_GATEWAY_PROVIDER = "vercel-ai-gateway";
+const VERCEL_GATEWAY_HOST = "ai-gateway.vercel.sh";
 
 type Projection = Readonly<{ context: Context; sent_images: number; estimated_bytes: number }>;
+
+/** 自定义供应商也能直连官方网关，代理地址则依赖供应商标识。 */
+export function requires_jpeg_request_images(
+  model: Pick<Model<Api>, "provider" | "baseUrl">,
+): boolean {
+  return (
+    model.provider === VERCEL_GATEWAY_PROVIDER ||
+    URL.parse(model.baseUrl)?.hostname === VERCEL_GATEWAY_HOST
+  );
+}
 
 /** 同一条消息只在第一张被省略的图片处提示一次。 */
 function notice(count: number): string {
   return `[Earlier images omitted due to request limits: ${count}]`;
 }
 
-/** 只复制受影响的消息，保留图文顺序、工具调用身份和原始历史。 */
-function omit_images(context: Context, remaining: number): Context {
+/** 省略和替换共用原始消息顺序，每条消息至多插入一次提示。 */
+function project_context(
+  context: Context,
+  remaining: number,
+  replacements: ReadonlyMap<ImageContent, ImageContent>,
+): Context {
   const messages = context.messages.map((message): Message => {
     if (
-      !remaining ||
+      (!remaining && !replacements.size) ||
       message.role === "assistant" ||
       message.role === "system" ||
       typeof message.content === "string"
@@ -35,20 +51,28 @@ function omit_images(context: Context, remaining: number): Context {
     const first = message.content.findIndex((part) => part.type === "image");
     if (first < 0) return message;
     const before = remaining;
-    const content = message.content.filter((part) => {
-      if (!remaining || part.type !== "image") return true;
+    const content = message.content.flatMap<(typeof message.content)[number]>((part) => {
+      if (part.type !== "image") return [part];
+      if (!remaining) return [replacements.get(part) ?? part];
       remaining--;
-      return false;
+      return [];
     });
-    content.splice(first, 0, { type: "text", text: notice(before - remaining) });
+    if (before > remaining)
+      content.splice(first, 0, { type: "text", text: notice(before - remaining) });
     return { ...message, content };
   });
   return { ...context, messages };
 }
 
-/** 无图时跳过正文估算。带图时只计量一次，降限重试始终从同一份历史投影。 */
-export function prepare_request_images(context: Context) {
-  const images: { bytes: number; saved: number }[] = [];
+/** 一次计量正文和图片，降限重试复用已转码的发送副本。 */
+export async function prepare_request_images(
+  context: Context,
+  jpeg?: {
+    limit: AgentRequestImageLimit;
+    convert: (bytes: Uint8Array) => Promise<string>;
+  },
+) {
+  const images: { part: ImageContent; bytes: number; notice_delta: number }[] = [];
   let total = 0;
   for (const message of context.messages) {
     if (
@@ -64,7 +88,7 @@ export function prepare_request_images(context: Context) {
       // 第一张撤图要扣除新增占位的开销，后续只需更新计数。
       count++;
       const next_notice_bytes = Buffer.byteLength(notice(count)) + TEXT_OVERHEAD;
-      images.push({ bytes, saved: bytes - (next_notice_bytes - notice_bytes) });
+      images.push({ part, bytes, notice_delta: next_notice_bytes - notice_bytes });
       notice_bytes = next_notice_bytes;
       total += bytes;
     }
@@ -88,10 +112,24 @@ export function prepare_request_images(context: Context) {
         if (part.type === "text") total += Buffer.byteLength(part.text) + TEXT_OVERHEAD;
   }
 
+  const replacements = new Map<ImageContent, ImageContent>();
+  let min_cut = 0; // JPEG 变小时，不能重新发出首轮已排除的 WebP。
+  if (jpeg) {
+    min_cut = select(jpeg.limit).cut;
+    for (const image of images.slice(min_cut)) {
+      const { part } = image;
+      if (part.mimeType === "image/jpeg") continue;
+      const data = await jpeg.convert(Buffer.from(part.data, "base64"));
+      replacements.set(part, { type: "image", mimeType: "image/jpeg", data });
+      total += data.length - part.data.length; // 转码只改变 Base64 长度，省略提示的开销不变。
+      image.bytes = data.length + IMAGE_OVERHEAD;
+    }
+  }
+
   /** 从最旧图片开始对齐到首个满足双限的块尾，最后一块未满时只撤必要的图片。 */
-  return function project(limit: AgentRequestImageLimit): Projection {
-    if (images.length <= limit.max_images && total <= limit.max_bytes)
-      return { context, sent_images: images.length, estimated_bytes: total };
+  function select(limit: AgentRequestImageLimit) {
+    if (min_cut === 0 && images.length <= limit.max_images && total <= limit.max_bytes)
+      return { cut: 0, bytes: total };
 
     const block_images = Math.floor(limit.max_images / BLOCKS);
     const block_bytes = Math.floor(limit.max_bytes / BLOCKS);
@@ -100,12 +138,12 @@ export function prepare_request_images(context: Context) {
     let size = 0;
     let minimum: { cut: number; bytes: number } | undefined;
     for (const [index, image] of images.entries()) {
-      bytes -= image.saved;
+      bytes -= image.bytes - image.notice_delta;
       size += image.bytes;
       count++;
       const end = index + 1;
       const full = count >= block_images || size >= block_bytes;
-      if (images.length - end <= limit.max_images && bytes <= limit.max_bytes) {
+      if (end >= min_cut && images.length - end <= limit.max_images && bytes <= limit.max_bytes) {
         if (!minimum || full) minimum = { cut: end, bytes };
         if (full) break;
       }
@@ -115,9 +153,13 @@ export function prepare_request_images(context: Context) {
       }
     }
     // 即使撤光图片仍超限，也要给原有的纯文本恢复流程一次机会。
-    const { cut, bytes: estimated_bytes } = minimum ?? { cut: images.length, bytes };
+    return minimum ?? { cut: images.length, bytes };
+  }
+
+  return function project(limit: AgentRequestImageLimit): Projection {
+    const { cut, bytes: estimated_bytes } = select(limit);
     return {
-      context: omit_images(context, cut),
+      context: cut || replacements.size ? project_context(context, cut, replacements) : context,
       sent_images: images.length - cut,
       estimated_bytes,
     };
