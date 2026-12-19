@@ -72,6 +72,12 @@ import { read_agent_compaction_result, type AgentCompactionResult } from "./agen
 import { AgentChatView, assistant_entry_id } from "./agent-chat-view";
 import { AGENT_KEEP_RECENT_TOKENS, read_agent_chat_context } from "./agent-chat-context";
 import {
+  DEFAULT_REQUEST_IMAGE_LIMIT,
+  narrow_request_image_limit,
+  prepare_request_images,
+  type AgentRequestImageLimit,
+} from "./agent-request-image-budget";
+import {
   AgentRuntimeLog,
   type AgentModelRequestInfo,
   type AgentStopReason,
@@ -119,6 +125,37 @@ function observe_agent_fetch(model: Model<Api>, send: typeof fetch) {
     }
   };
   return { fetch: fetch_request, info: () => info, cause: () => cause };
+}
+
+/** SDK 可能在失败前先发 `start`。暂存它直到收到首个内容事件，避免重试重复发布消息。 */
+async function* stream_with_image_retry(
+  stream: AsyncIterable<AssistantMessageEvent>,
+  retry: (error: AssistantMessage) => AsyncIterable<AssistantMessageEvent> | null,
+): AsyncIterable<AssistantMessageEvent> {
+  attempts: while (true) {
+    let start: AssistantMessageEvent | undefined;
+    let published = false;
+    for await (const event of stream) {
+      if (event.type === "start") {
+        start = event;
+        continue;
+      }
+      if (!published && event.type === "error" && event.reason === "error") {
+        const next = retry(event.error);
+        if (next) {
+          stream = next;
+          continue attempts;
+        }
+      }
+      if (start) {
+        yield start;
+        start = undefined;
+      }
+      published = true;
+      yield event;
+    }
+    return;
+  }
 }
 
 /** 合并 SDK 任务取消与产品执行停止信号，保证点击停止瞬间即可中止鉴权与网络请求。 */
@@ -254,6 +291,7 @@ export class AgentChat {
   public state: Readonly<AgentChatData> = AgentChatDoc.definition.initial(null); // 只读提交快照，写入由 `Harness` 事务生成
   private readonly taskExecutions = new Map<TaskId, AgentExecution>(); // 仅跟踪在途任务，Hook 沿用创建任务时的执行身份
   private readonly pendingCompactionLogs = new Map<number, string>(); // 开始时固定原因，摘要写入后结算日志
+  private readonly requestImageLimits = new Map<string, AgentRequestImageLimit>(); // 路由级内存态图片上限，重开会话自动重置
   private harness!: Harness;
   private conversation!: Conversation; // 已受理的活动分支
   private configured_agent: {
@@ -287,7 +325,7 @@ export class AgentChat {
   /** 仅在 `Harness` 的代理上观测请求，保留原模型实例供供应商注册。 */
   private create_harness_models(): MutableModels {
     const stream = this.models.streamSimple.bind(this.models);
-    // 正文和摘要共用请求出口，只有正文驱动消息日志和测速。
+    // 正文和摘要共用请求出口，只有正文驱动消息日志、测速与图片预算自适应重试。
     const open_stream = (
       operation: "generation" | "compaction",
       model: Model<Api>,
@@ -296,17 +334,81 @@ export class AgentChat {
     ) => {
       const execution = this.execution;
       const signal = combine_abort_signal(request?.signal, execution?.controller.signal);
-      const trace = observe_agent_fetch(model, request?.fetch ?? globalThis.fetch);
+      let trace: ReturnType<typeof observe_agent_fetch>;
       let started: number | undefined;
+      // 每次发送重新计时并隔离诊断，避免重试在发起 HTTP 前失败时沿用旧状态。
+      const send = (payload: typeof context) => {
+        trace = observe_agent_fetch(model, request?.fetch ?? globalThis.fetch);
+        started = performance.now();
+        return stream(model, payload, {
+          ...request,
+          ...(signal === undefined ? {} : { signal }),
+          fetch: trace.fetch,
+        });
+      };
+      const record_failure = (message: AssistantMessage, in_place_retry = false) => {
+        if (started === undefined || signal?.aborted) return;
+        const live = this.view.live;
+        // 后台压缩已关闭，当前会话只有一个阻塞摘要。
+        const attempt =
+          operation === "generation" ? live.generation?.attempt : live.compactions?.[0]?.attempt;
+        // 正文溢出走压缩恢复，摘要只按供应商错误分类；原地撤图重试属于可恢复重试但无退避延迟。
+        const retryable =
+          in_place_retry ||
+          (isRetryableAssistantError(message) &&
+            (operation === "compaction" || !isContextOverflow(message)));
+        const retry =
+          !in_place_retry &&
+          retryable &&
+          RETRY_SETTINGS.enabled &&
+          attempt !== undefined &&
+          attempt <= RETRY_SETTINGS.maxRetries;
+        this.log.record_model_request_failure(
+          {
+            ...trace.info(),
+            operation,
+            ...(attempt === undefined ? {} : { attempt }),
+            retryable,
+            ...(retry ? { retry_delay_ms: retryDelayMs(RETRY_SETTINGS, attempt) } : {}),
+            duration_ms: message.durationMs ?? Math.round(performance.now() - started),
+            started_at: new Date(performance.timeOrigin + started).toISOString(),
+            ended_at: new Date().toISOString(),
+          },
+          new Error(message.errorMessage ?? "Model request failed", {
+            cause: trace.cause(),
+          }),
+        );
+      };
       return lazyStream(
         model,
         async () => {
           await this.wait_for_acceptance(execution);
-          started = performance.now();
-          return stream(model, context, {
-            ...request,
-            ...(signal === undefined ? {} : { signal }),
-            fetch: trace.fetch,
+          if (operation === "compaction" || model.api === "antigravity-acp") return send(context);
+          const project = prepare_request_images(context);
+          if (!project) return send(context);
+
+          // 相同模型通过不同网关发送时，上限各自独立。
+          const route = `${model.provider}\0${model.baseUrl}\0${model.id}`;
+          let limit = this.requestImageLimits.get(route) ?? DEFAULT_REQUEST_IMAGE_LIMIT;
+          let projection = project(limit);
+          return stream_with_image_retry(send(projection.context), (error) => {
+            if (signal?.aborted) return null;
+            const next = narrow_request_image_limit(
+              limit,
+              projection,
+              model.api,
+              trace.info(),
+              error.errorMessage,
+            );
+            if (!next) return null;
+            const reduced = project(next);
+            // 只有确实少发图片才消化本次失败，重试次数受原图数限制。
+            if (reduced.sent_images >= projection.sent_images) return null;
+            record_failure(error, true);
+            this.requestImageLimits.set(route, next);
+            limit = next;
+            projection = reduced;
+            return send(reduced.context);
           });
         },
         {
@@ -327,35 +429,7 @@ export class AgentChat {
           },
           // 响应头前断连可能没有正文，按请求结果独立记录每次失败。
           onResult: (message) => {
-            if (started === undefined || message?.stopReason !== "error" || signal?.aborted) return;
-            const live = this.view.live;
-            // 后台压缩已关闭，当前会话只有一个阻塞摘要。
-            const attempt =
-              operation === "generation"
-                ? live.generation?.attempt
-                : live.compactions?.[0]?.attempt;
-            // 正文溢出走压缩恢复，摘要只按供应商错误分类。
-            const retryable =
-              isRetryableAssistantError(message) &&
-              (operation === "compaction" || !isContextOverflow(message));
-            const retry =
-              retryable &&
-              RETRY_SETTINGS.enabled &&
-              attempt !== undefined &&
-              attempt <= RETRY_SETTINGS.maxRetries;
-            this.log.record_model_request_failure(
-              {
-                ...trace.info(),
-                operation,
-                ...(attempt === undefined ? {} : { attempt }),
-                retryable,
-                ...(retry ? { retry_delay_ms: retryDelayMs(RETRY_SETTINGS, attempt) } : {}),
-                duration_ms: message.durationMs ?? Math.round(performance.now() - started),
-                started_at: new Date(performance.timeOrigin + started).toISOString(),
-                ended_at: new Date().toISOString(),
-              },
-              new Error(message.errorMessage ?? "Model request failed", { cause: trace.cause() }),
-            );
+            if (message?.stopReason === "error") record_failure(message);
           },
         },
         signal,

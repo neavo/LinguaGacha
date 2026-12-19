@@ -12,6 +12,8 @@ import {
   fauxToolCall,
   getCurrentSystemPrompt,
   type FauxResponseFactory,
+  type ImageContent,
+  type Message,
 } from "@earendil-works/pi-ai";
 import {
   createRegistry,
@@ -106,10 +108,10 @@ async function open(store: AgentChatStorage, tools: ToolRegistration[] = []) {
   return { chat, provider, models, append, close: () => chat.close() };
 }
 
-async function talk(chat: AgentChat, text: string) {
+async function talk(chat: AgentChat, text: string, images: ImageContent[] = []) {
   const exec = chat.begin_execution({ owner: "agent" });
   exec.phase = "running";
-  const input = await chat.submit({ text }, { text, images: [] }, exec, "round");
+  const input = await chat.submit({ text }, { text, images }, exec, "round");
   await chat.run(input, exec);
   await chat.finish_round(exec, exec.controller.signal.aborted ? "stopped" : "success", null);
   chat.execution = null;
@@ -806,4 +808,100 @@ it("空闲会话在工程文件被删除后可无盘关闭且不重建空文件"
   await store.close();
   await database.close();
   expect(fs.existsSync(file)).toBe(false);
+});
+
+/** 让真实的请求观测器拿到 HTTP 状态，SDK 终帧另行提供错误正文。 */
+function rejected_request(status: number, errorMessage: string, partial = ""): FauxResponseFactory {
+  vi.stubGlobal("fetch", async () => new Response(null, { status }));
+  return async (context, options) => {
+    await options!.fetch!("https://gateway.test", {
+      method: "POST",
+      body: JSON.stringify(context.messages),
+    });
+    return fauxAssistantMessage(partial || [], { stopReason: "error", errorMessage });
+  };
+}
+
+const pictures: ImageContent[] = Array.from({ length: 4 }, (_, i) => ({
+  type: "image",
+  mimeType: "image/jpeg",
+  data: String(i).repeat(4000),
+}));
+
+/** 两个网关用例只在首条用户消息中附图。 */
+function first_image_count(messages: Message[]): number {
+  const user = messages.find((message) => message.role === "user")!;
+  return typeof user.content === "string"
+    ? 0
+    : user.content.filter((part) => part.type === "image").length;
+}
+
+it("带图 413 只重发缩小后的请求，保留失败诊断且只发布一次回复", async () => {
+  const { chat, provider, append, onModelEvent } = await create_chat();
+  const respond = vi.fn<FauxResponseFactory>(() => fauxAssistantMessage("完成"));
+  provider.setResponses([rejected_request(413, "413 Request Entity Too Large"), respond]);
+  await talk(chat, "看图", pictures);
+  const count = first_image_count(respond.mock.calls[0]![0].messages);
+  expect(count).toBeGreaterThan(0);
+  expect(count).toBeLessThan(pictures.length);
+  expect(onModelEvent.mock.calls.filter(([event]) => event.type === "start")).toHaveLength(1);
+  const events = append.mock.calls.map(([p]) => p.content as AgentLogContent);
+  expect(events.some((e) => e.event === "compaction_start")).toBe(false);
+  expect(events).toContainEqual(
+    expect.objectContaining({
+      event: "model_request",
+      status: "error",
+      http_status: 413,
+      retryable: true,
+    }),
+  );
+});
+
+it("纯文本 413 仍由 SDK 压缩后恢复", async () => {
+  const { chat, provider } = await create_chat();
+  provider.setResponses([
+    fauxAssistantMessage("首答"),
+    rejected_request(413, "413 Request Entity Too Large"),
+    fauxAssistantMessage("摘要"),
+    fauxAssistantMessage("压后成功"),
+  ]);
+  await talk(chat, "x".repeat(40_000));
+  await talk(chat, "x".repeat(120_000));
+  expect(chat.entries).toContainEqual(
+    expect.objectContaining({ kind: "context_compaction", status: "success" }),
+  );
+});
+
+const image_limit_error =
+  'Mistral API error (400): {"code":"3051","message":"Total number of images exceeds the maximum allowed of 2."}';
+
+/** 通过 SDK 的模拟供应商复现 Mistral 的协议和错误体。 */
+async function create_mistral_chat() {
+  const { chat } = await create_chat();
+  const provider = fauxProvider({ api: "mistral-conversations", provider: "mistral" });
+  chat.models.setProvider(provider.provider);
+  await chat.configure(provider.getModel(), "off");
+  return { chat, provider };
+}
+
+it("Mistral 3051 的张数限制在同一网关复用，切换网关后仍能发送完整历史", async () => {
+  const { chat, provider } = await create_mistral_chat();
+  const counts: number[] = [];
+  const respond: FauxResponseFactory = (context) => {
+    counts.push(first_image_count(context.messages));
+    return fauxAssistantMessage("完成");
+  };
+  provider.setResponses([rejected_request(400, image_limit_error), respond, respond, respond]);
+  await talk(chat, "看图", pictures);
+  await talk(chat, "继续");
+  provider.models[0]!.baseUrl = "https://other.test";
+  await chat.configure(provider.getModel(), "off");
+  await talk(chat, "换网关");
+  expect(counts).toEqual([2, 2, 4]);
+});
+
+it("已有部分输出时透传图片上限错误，避免重发产生重复内容", async () => {
+  const { chat, provider } = await create_mistral_chat();
+  provider.setResponses([rejected_request(400, image_limit_error, "部分回复")]);
+  await expect(talk(chat, "看图", pictures)).rejects.toThrow("3051");
 });
