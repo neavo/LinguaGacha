@@ -130,7 +130,6 @@ export function useProofreadingPageState(): UseProofreadingPageStateResult {
       !project_snapshot.loaded ||
       !sync ||
       sync.projectId !== project_snapshot.path ||
-      sync.sourceLanguage !== project_languages.source_language ||
       sync.targetLanguage !== project_languages.target_language
     )
       return;
@@ -480,7 +479,6 @@ export function useProofreadingPageState(): UseProofreadingPageStateResult {
     cached_seq: initial?.seq,
     cache_status,
     project_path: project_snapshot.path,
-    source_language: project_languages.source_language,
     target_language: project_languages.target_language,
     proofreading_runtime_client_ref,
     cancel_pending_cache_bound_queries,

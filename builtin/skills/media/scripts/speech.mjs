@@ -1,21 +1,30 @@
 /** 语音识别结果的整理：人声区间合并、token 时间换算与句级条目。 */
 
-/** 工程原文语言到 Cohere Transcribe 2.0 Nano 语言的映射。有音轨的素材只支持这些语言。 */
-export const ASR_LANGUAGES = Object.freeze({
-  ZH: "zh",
-  EN: "en",
-  JA: "ja",
-  KO: "ko",
-  AR: "ar",
-  DE: "de",
-  FR: "fr",
-  PL: "pl",
-  ES: "es",
-  IT: "it",
-  PT: "pt",
-  VI: "vi",
-  ALL: "auto",
-});
+/** Cohere Transcribe 2.0 Nano 支持的对白识别语种码，含 `auto` 自动检测。 */
+export const ASR_LANGUAGES = Object.freeze([
+  "auto",
+  "zh",
+  "en",
+  "ja",
+  "ko",
+  "ar",
+  "de",
+  "fr",
+  "pl",
+  "es",
+  "it",
+  "pt",
+  "vi",
+]);
+
+/** 在创建工作清单前校验语种，确保续跑比对和实际推理使用相同的值。 */
+export function normalize_asr_language(value = "auto") {
+  if (typeof value === "string") {
+    const code = value.trim().toLowerCase();
+    if (ASR_LANGUAGES.includes(code)) return code;
+  }
+  throw new Error(`本地识别只支持 ${ASR_LANGUAGES.join("、")}，当前语种参数为 ${String(value)}`);
+}
 
 const SAMPLE_RATE = 16000;
 const PUNCTUATION = /[\s\p{P}]/gu; // 只含标点的识别结果没有台词。

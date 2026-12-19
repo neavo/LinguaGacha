@@ -3,11 +3,9 @@ import path from "node:path";
 import { tmpdir } from "node:os";
 import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { TargetLanguageCode } from "../../../domain/language";
 import { normalize_model_config } from "../../../domain/model";
-import {
-  build_project_execution_settings,
-  read_project_language_settings,
-} from "../../../domain/project-settings";
+import { build_project_execution_settings } from "../../../domain/project-settings";
 import { AppError } from "../../../shared/error";
 import { read_text_quality_snapshot } from "../../../shared/text/text-processing";
 import { TranslationWorkerPool } from "./translation-worker-pool";
@@ -15,17 +13,13 @@ import { TranslationWorkerPool } from "./translation-worker-pool";
 const cleanup_roots: string[] = [];
 const builtin_root = path.resolve(process.cwd(), "builtin");
 
-function create_unit(unit_id: string, settings: Record<string, unknown> = {}) {
-  const merged = { app_language: "ZH", source_language: "JA", target_language: "ZH", ...settings };
+function create_unit(unit_id: string, target_language: TargetLanguageCode = "ZH") {
   return {
     run_id: "run-1",
     unit_id,
     kind: "translation" as const,
     model: normalize_model_config({}, "test"),
-    config_snapshot: build_project_execution_settings(
-      merged,
-      read_project_language_settings(merged),
-    ),
+    config_snapshot: build_project_execution_settings({ app_language: "ZH" }, { target_language }),
     quality_snapshot: read_text_quality_snapshot({}),
     payload: {
       items: [{ id: 1, src: "こんにちは", dst: "", status: "NONE", text_type: "TXT" }],
@@ -155,11 +149,9 @@ parentPort?.on("message", (msg) => {
     });
     try {
       await expect(
-        pool.execute_unit(
-          create_unit("worker-unit", { source_language: "EN", target_language: "KO" }),
-          new AbortController().signal,
-          { request: llm_request },
-        ),
+        pool.execute_unit(create_unit("worker-unit", "KO"), new AbortController().signal, {
+          request: llm_request,
+        }),
       ).resolves.toMatchObject({
         unit_id: "worker-unit",
         outcome: "success",
@@ -170,7 +162,6 @@ parentPort?.on("message", (msg) => {
           run_id: "run-1",
           work_unit_id: "worker-unit",
           config_snapshot: expect.objectContaining({
-            source_language: "EN",
             target_language: "KO",
           }),
         }),

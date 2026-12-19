@@ -1,4 +1,3 @@
-import type { JsonValue } from "../../../../domain/json";
 import { resolve_dedicated_translation_provider } from "../../../../domain/model";
 import {
   read_text_processing_config,
@@ -12,7 +11,6 @@ import {
   match_glossary_source,
   type GlossaryEntry,
 } from "../../../../shared/quality/glossary";
-import { normalize_setting_snapshot } from "../../../../domain/setting";
 import { resolve_app_locale } from "../../../../domain/app-language";
 import { format_i18n_message, type LocaleKey } from "../../../../shared/i18n";
 import {
@@ -28,7 +26,7 @@ import {
   type TranslationPromptMode,
   type TranslationRequestItem,
 } from "../translation-item";
-import { PromptBuilder, type PromptBuilderConfig } from "../work-unit-prompt-builder";
+import { PromptBuilder } from "../work-unit-prompt-builder";
 import {
   split_translation_response,
   decode_plain_text,
@@ -117,14 +115,7 @@ export class TranslationWorkUnitRunner {
     const config = read_text_processing_config(request.config_snapshot);
     const quality = request.quality_snapshot;
     const items = structuredClone(request.items);
-    const prepared = this.prepare_request_data(
-      request,
-      config,
-      quality,
-      items,
-      request.precedings,
-      request.followings,
-    );
+    const prepared = this.prepare_request_data(request, config, items);
     if (prepared.done) return prepared.result;
     const dedicated_provider = resolve_dedicated_translation_provider(request.model);
     const result = this.empty_result(items); // 多次请求共用用量与日志，字段写回在执行完成后进行。
@@ -228,10 +219,7 @@ export class TranslationWorkUnitRunner {
   private prepare_request_data(
     request: TranslationWorkUnitRequest,
     config: TextProcessingConfig,
-    quality: TextQualitySnapshot,
     items: TextTaskItemRecord[],
-    precedings: TextTaskItemRecord[],
-    followings: TextTaskItemRecord[],
   ):
     | { done: true; result: TranslationWorkUnitResult }
     | {
@@ -243,6 +231,7 @@ export class TranslationWorkUnitRunner {
         projected_followings: TextTaskItemRecord[];
         pipeline_contexts: TranslationPrePipelineContext[];
       } {
+    const { quality_snapshot: quality, config_snapshot, precedings, followings } = request;
     const activated = this.resolve_activated_glossary_entries(quality, items);
     const pipeline = new TranslationPrePipeline(quality);
     // 投影创建条目副本，上下文无需深拷贝且不参与写回。
@@ -267,7 +256,11 @@ export class TranslationWorkUnitRunner {
     const samples = pipeline_contexts.flatMap((context) => context.samples);
     const builder = new PromptBuilder(
       this.builtin_root,
-      this.config_to_prompt_config(config, request.config_snapshot),
+      {
+        app_language: config_snapshot.app_language,
+        prompt_enhancement_enable: config_snapshot.prompt_enhancement_enable,
+        target_language: config.target_language, // 与译后处理共用任务入口校验过的语言码。
+      },
       quality,
       activated,
     );
@@ -363,7 +356,7 @@ export class TranslationWorkUnitRunner {
     response: LLMRequestResult,
     response_parts: { translation_text: string; rule_analysis_text: string },
   ): WorkUnitLogEntry[] {
-    const app_language = normalize_setting_snapshot(context.request.config_snapshot).app_language;
+    const app_language = context.request.config_snapshot.app_language;
     const ended_at = Date.now();
     let status = this.t(app_language, "app.log.all_succeeded");
     let level: WorkUnitLogEntry["level"] = "info";
@@ -455,20 +448,6 @@ export class TranslationWorkUnitRunner {
       ),
     );
     return compiled.entries.filter((entry) => entry.dst.trim() !== "" && ids.has(entry.entry_id));
-  }
-
-  /** 将运行快照投影为 PromptBuilder 所需的窄配置契约。 */
-  private config_to_prompt_config(
-    config: TextProcessingConfig,
-    raw: JsonValue,
-  ): PromptBuilderConfig {
-    const settings = normalize_setting_snapshot(raw);
-    return {
-      app_language: settings.app_language,
-      source_language: config.source_language,
-      target_language: config.target_language,
-      prompt_enhancement_enable: settings.prompt_enhancement_enable,
-    };
   }
 
   /** 创建请求执行前的空结果，用量随每次响应累加。 */

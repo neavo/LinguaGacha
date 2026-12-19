@@ -61,7 +61,6 @@ type UseProofreadingCacheActionsOptions = {
   cached_seq: number | undefined;
   cache_status: "idle" | "refreshing" | "ready" | "error";
   project_path: string;
-  source_language: string;
   target_language: string;
   proofreading_runtime_client_ref: MutableRefObject<ProofreadingApiClient>;
   cancel_pending_cache_bound_queries: () => void;
@@ -575,7 +574,6 @@ export function useProofreadingCacheActions(
       cache_status: options.cache_status,
       sync_state: previous_sync_state,
       project_path: options.project_path,
-      sourceLanguage: options.source_language,
       targetLanguage: options.target_language,
       signal_mode: mode,
     });
@@ -593,7 +591,6 @@ export function useProofreadingCacheActions(
         options.cache_status === "ready" &&
         previous_sync_state !== null &&
         previous_sync_state.projectId === options.project_path &&
-        previous_sync_state.sourceLanguage === options.source_language &&
         previous_sync_state.targetLanguage === options.target_language &&
         previous_list_snapshot.view.view_id !== "" &&
         previous_list_snapshot.query_intent_key === previous_query_intent_key;
@@ -612,7 +609,6 @@ export function useProofreadingCacheActions(
       }
       const sync_state = (
         await options.proofreading_runtime_client_ref.current.sync_proofreading_cache({
-          sourceLanguage: options.source_language,
           targetLanguage: options.target_language,
         })
       ).syncState;

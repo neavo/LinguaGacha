@@ -195,7 +195,6 @@ function make_sync_state(
 ) {
   const syncState = {
     projectId: "E:/demo/sample.lg",
-    sourceLanguage: "JA",
     targetLanguage: "ZH",
     revisions: { items: 7, quality: 0, proofreading: 1 },
     files: [],

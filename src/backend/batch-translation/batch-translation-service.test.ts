@@ -369,9 +369,9 @@ describe("BatchTranslationService", () => {
       });
       expect(res).toMatchObject({ status: "done", progress: { total: 1, succeeded: 1 } });
       expect(ctx.execute_unit.mock.calls[0]![0].config_snapshot).toMatchObject({
-        source_language: "EN",
         target_language: "ZH",
       });
+      expect("source_language" in ctx.execute_unit.mock.calls[0]![0].config_snapshot).toBe(false);
       expect(await ctx.database.get_all_items(project_path)).toEqual([
         { ...original[0], dst: "新译文" },
         original[1],

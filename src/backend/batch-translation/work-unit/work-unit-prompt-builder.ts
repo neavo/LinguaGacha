@@ -2,20 +2,16 @@ import path from "node:path";
 
 import { JsonTool } from "../../../shared/utils/json-tool";
 import { build_translation_output_format } from "../../../shared/text/translation-output-format";
-import { type TranslationPromptLanguage } from "../../../domain/app-language";
+import {
+  resolve_prompt_template_language,
+  type TranslationPromptLanguage,
+} from "../../../domain/app-language";
 import type { TextQualitySnapshot, TextTaskItemRecord } from "../../../shared/text/text-processing";
 import type { LLMTextMessage } from "../../llm/llm-types";
 import { default_native_fs } from "../../../native/native-fs";
 import { TRANSLATION_PROMPT } from "../../../domain/prompt";
-import { normalize_setting_snapshot } from "../../../domain/setting";
-import {
-  DEFAULT_PROJECT_LANGUAGE_SETTINGS,
-  type ProjectExecutionSettings,
-} from "../../../domain/project-settings";
-import { resolve_prompt_template_language } from "../../../domain/app-language";
-import { AppError } from "../../../shared/error";
+import type { ProjectExecutionSettings } from "../../../domain/project-settings";
 import { format_i18n_message, type LocaleKey } from "../../../shared/i18n";
-import { normalize_language_code } from "../../../domain/language";
 import type { DedicatedTranslationProvider } from "../../../domain/model";
 import type { TranslationRequestItem, TranslationPromptMode } from "./translation-item";
 import { format_glossary_entry, type GlossaryEntry } from "../../../shared/quality/glossary";
@@ -29,7 +25,6 @@ import {
  */
 const PROMPT_BUILDER_TEXT = Object.freeze({
   zh: {
-    source: "原文",
     control_character_samples: "控制字符示例（原样保留）：",
     glossary_header: "术语表（根据语境与术语说明采用）<术语原文> -> <术语译文> #<术语说明>:",
     input: "输入（逐条翻译，保留条内换行）：",
@@ -37,7 +32,6 @@ const PROMPT_BUILDER_TEXT = Object.freeze({
     following_context: "参考后文（仅供参考）：",
   },
   en: {
-    source: "Source",
     control_character_samples: "Control character samples (keep as-is):",
     glossary_header:
       "Glossary (apply per context and Term Note) <Original Term> -> <Translated Term> #<Term Note>:",
@@ -50,11 +44,11 @@ const PROMPT_BUILDER_TEXT = Object.freeze({
 type PromptBuilderTextKey = keyof (typeof PROMPT_BUILDER_TEXT)["en"];
 
 /**
- * 提示词构造所需的最小配置快照，worker 只读取语言与提示词增强开关
+ * 界面语言选择模板，项目目标语言决定翻译方向。
  */
-export type PromptBuilderConfig = Pick<
+type PromptBuilderConfig = Pick<
   ProjectExecutionSettings,
-  "app_language" | "source_language" | "target_language" | "prompt_enhancement_enable"
+  "app_language" | "target_language" | "prompt_enhancement_enable"
 >;
 
 /**
@@ -72,7 +66,9 @@ export class PromptBuilder {
   private static readonly template_cache = new Map<string, string>(); // 按资产根和模板身份复用只读文本
 
   private readonly builtin_root: string; // 当前版本提示词模板根
-  private readonly config: PromptBuilderConfig; // 本轮冻结的语言与增强开关
+  private readonly prompt_language: TranslationPromptLanguage; // 模板与动态说明共用同一种语言。
+  private readonly target_language_key: LocaleKey; // 专用模型固定用中文读取目标语言名。
+  private readonly prompt_enhancement_enable: boolean;
   private readonly quality_snapshot: TextQualitySnapshot; // 工程自定义翻译规则快照
   private readonly activated_glossary_entries: readonly GlossaryEntry[]; // runner 已按原文完成激活
 
@@ -81,19 +77,14 @@ export class PromptBuilder {
    */
   public constructor(
     builtin_root: string,
-    config: Partial<PromptBuilderConfig>,
+    config: PromptBuilderConfig,
     quality_snapshot: TextQualitySnapshot,
     activated_glossary_entries: readonly GlossaryEntry[],
   ) {
-    // 应用设置归一化不含项目语言，语言沿用执行快照，缺失时使用项目默认值。
-    const setting_snapshot = normalize_setting_snapshot(config);
     this.builtin_root = builtin_root;
-    this.config = {
-      app_language: setting_snapshot.app_language,
-      source_language: config.source_language ?? DEFAULT_PROJECT_LANGUAGE_SETTINGS.source_language,
-      target_language: config.target_language ?? DEFAULT_PROJECT_LANGUAGE_SETTINGS.target_language,
-      prompt_enhancement_enable: setting_snapshot.prompt_enhancement_enable,
-    };
+    this.prompt_language = resolve_prompt_template_language(config.app_language);
+    this.target_language_key = `app.language.${config.target_language}`;
+    this.prompt_enhancement_enable = config.prompt_enhancement_enable;
     this.quality_snapshot = quality_snapshot;
     this.activated_glossary_entries = activated_glossary_entries;
   }
@@ -134,12 +125,10 @@ export class PromptBuilder {
     items: readonly TranslationRequestItem[],
     samples: readonly string[] = [],
   ): PromptBuildResult {
-    const languages = this.resolve_chinese_languages();
     return build_dedicated_translation_prompt(provider, {
       src: items.map((item) => item.text_src).join("\n"),
       item_count: items.length,
-      source_language: languages.source_language,
-      target_language: languages.target_language,
+      target_language: format_i18n_message("zh-CN", this.target_language_key),
       glossary: this.activated_glossary_entries,
       samples,
     });
@@ -147,11 +136,9 @@ export class PromptBuilder {
 
   /** 生成专用翻译模型在任务启动日志中展示的主指令摘要。 */
   public build_dedicated_log_preview(provider: DedicatedTranslationProvider): string {
-    const languages = this.resolve_chinese_languages();
     return build_dedicated_translation_log_preview(
       provider,
-      languages.source_language,
-      languages.target_language,
+      format_i18n_message("zh-CN", this.target_language_key),
     );
   }
 
@@ -159,8 +146,8 @@ export class PromptBuilder {
    * 翻译主提示词从自定义快照或资源模板读取
    */
   public build_main(mode: TranslationPromptMode = "text"): string {
-    const context = this.resolve_prompt_context();
-    const template = ["template", context.prompt_language];
+    const locale = this.prompt_language === "zh" ? "zh-CN" : "en-US";
+    const template = ["template", this.prompt_language];
     const prefix = this.read_prompt_text(...template, "prefix.txt");
     const base =
       this.quality_snapshot.translation_prompt_enable &&
@@ -168,9 +155,9 @@ export class PromptBuilder {
         ? this.quality_snapshot.translation_prompt
         : this.read_prompt_text(
             "preset",
-            TRANSLATION_PROMPT.default_preset_files[context.prompt_language],
+            TRANSLATION_PROMPT.default_preset_files[this.prompt_language],
           );
-    const enhancement = this.config.prompt_enhancement_enable
+    const enhancement = this.prompt_enhancement_enable
       ? this.read_prompt_text(...template, "thinking.txt")
       : "";
     const suffix = this.read_prompt_text(...template, "suffix.txt");
@@ -180,11 +167,10 @@ export class PromptBuilder {
     sections.push(suffix);
     return sections
       .join("\n\n")
-      .replaceAll("{source_language}", context.source_language)
-      .replaceAll("{target_language}", context.target_language)
+      .replaceAll("{target_language}", format_i18n_message(locale, this.target_language_key))
       .replaceAll(
         "{translation_output_format}",
-        build_translation_output_format(mode, context.prompt_language),
+        build_translation_output_format(mode, this.prompt_language),
       );
   }
 
@@ -242,61 +228,7 @@ export class PromptBuilder {
    * 模型输入说明及其日志回显使用模板语言，避免同一次请求混用 UI 语言。
    */
   private text(key: PromptBuilderTextKey): string {
-    return PROMPT_BUILDER_TEXT[resolve_prompt_template_language(this.config.app_language)][key];
-  }
-
-  /** 语言名与界面共用词典，按模板语言读取。 */
-  private language_name(key: LocaleKey): string {
-    const locale =
-      resolve_prompt_template_language(this.config.app_language) === "zh" ? "zh-CN" : "en-US";
-    return format_i18n_message(locale, key);
-  }
-
-  /** 校验并归一化配置的源/目标语言代码，目标语言不允许为 ALL 或非法值。 */
-  private resolve_language_codes() {
-    const source_code = normalize_language_code(this.config.source_language);
-    const target_code = normalize_language_code(this.config.target_language);
-    if (target_code === "ALL") {
-      throw new AppError("language.unsupported_all_target_language");
-    }
-    if (target_code === null) {
-      throw new AppError("language.invalid_target_language");
-    }
-    return { source_code, target_code };
-  }
-
-  /**
-   * 专用翻译模型统一使用中文指令，语言全称固定读取简体中文词典。
-   */
-  private resolve_chinese_languages(): { source_language: string; target_language: string } {
-    const { source_code, target_code } = this.resolve_language_codes();
-    return {
-      source_language:
-        source_code === null || source_code === "ALL"
-          ? ""
-          : format_i18n_message("zh-CN", `app.language.${source_code}`),
-      target_language: format_i18n_message("zh-CN", `app.language.${target_code}`),
-    };
-  }
-
-  /**
-   * 解析提示词语言、源语言占位和目标语言名
-   */
-  private resolve_prompt_context(): {
-    prompt_language: TranslationPromptLanguage;
-    source_language: string;
-    target_language: string;
-  } {
-    const prompt_language = resolve_prompt_template_language(this.config.app_language);
-    const { source_code, target_code } = this.resolve_language_codes();
-    return {
-      prompt_language,
-      source_language:
-        source_code === null || source_code === "ALL"
-          ? this.text("source")
-          : this.language_name(`app.language.${source_code}`),
-      target_language: this.language_name(`app.language.${target_code}`),
-    };
+    return PROMPT_BUILDER_TEXT[this.prompt_language][key];
   }
 
   /**

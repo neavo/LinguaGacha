@@ -205,6 +205,11 @@ describe("AgentWorkspaceSnapshotStore", () => {
     const prev = f.active_path();
     const change_file = path.join(prev, AGENT_WORKSPACE_CHANGES.items.updates.path);
     fs.writeFileSync(change_file, "pending");
+    // 改源语言会重算条目，待提交的质量规则仍然有效。
+    const rules_file = path.join(prev, AGENT_WORKSPACE_CHANGES.quality_rules.updates.path);
+    fs.writeFileSync(rules_file, "pending-rules");
+    f.languages.source_language = "ALL";
+    f.revisions.project++;
     f.revisions.items = 2;
     f.query_warnings.mockRejectedValueOnce(new Error("query failed"));
     await expect(run_ws(f)).rejects.toMatchObject({
@@ -214,12 +219,16 @@ describe("AgentWorkspaceSnapshotStore", () => {
     expect(f.active_path()).toBe(prev);
     await run_ws(f);
     expect(fs.existsSync(change_file)).toBe(false);
+    expect(fs.readFileSync(rules_file, "utf8")).toBe("pending-rules");
+
+    // 切换目标语言会使整批草稿失效。
     fs.writeFileSync(change_file, "pending");
     f.languages.target_language = "EN";
-    f.revisions.project = 2;
+    f.revisions.project++;
     await run_ws(f);
 
     expect(fs.existsSync(change_file)).toBe(false);
+    expect(fs.existsSync(rules_file)).toBe(false);
 
     // 3. 并行落盘失败等待其它写入结算后再清理半成品。
     const native = new NativeFs();

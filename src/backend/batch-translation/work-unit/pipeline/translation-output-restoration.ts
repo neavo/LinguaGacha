@@ -1,6 +1,6 @@
 import {
+  has_cjk_language_character,
   is_cjk_language_code,
-  type ConfiguredSourceLanguageCode,
   type TargetLanguageCode,
 } from "../../../../domain/language";
 import {
@@ -73,7 +73,6 @@ export function restore_translation_line(args: {
   prepared_text: string;
   translation: string;
   preserve_rule: TextPreserveRule | null;
-  source_language: ConfiguredSourceLanguageCode;
   target_language: TargetLanguageCode;
 }): string {
   let result = remove_extra_preserved_segments(
@@ -87,7 +86,6 @@ export function restore_translation_line(args: {
     source: args.restoration_text,
     translation: result,
     preserve_rule: args.preserve_rule,
-    source_language: args.source_language,
     target_language: args.target_language,
   });
 }
@@ -188,37 +186,37 @@ function number_token_value(token: string | undefined): string | null {
   return /^\d+$/u.test(token) ? token.replace(/^0+(?=\d)/u, "") : null;
 }
 
-/** 标点先恢复源文稳定形态，再按语言方向处理可适配形态与 CJK 引号。 */
+/** 标点先恢复源文稳定形态，再按当前行可见原文与目标语言处理可适配形态与 CJK 引号。 */
 function stabilize_punctuation_forms(args: {
   source: string;
   translation: string;
   preserve_rule: TextPreserveRule | null;
-  source_language: ConfiguredSourceLanguageCode;
   target_language: TargetLanguageCode;
 }): string {
+  // 引号、标点计数和语种判断共用可见原文，避免标签内的汉字影响正文排版。
+  const visible_source = remove_preserved_segments(args.source, args.preserve_rule);
+  const target_is_cjk = is_cjk_language_code(args.target_language);
   let result = restore_boundary_quotes(
-    args.source,
+    visible_source.trim(),
     args.translation,
-    args.target_language,
+    target_is_cjk,
     args.preserve_rule,
   );
   result = restore_source_punctuation_forms(
-    args.source,
+    visible_source,
     result,
     STABLE_SOURCE_FORM_RULES,
     args.preserve_rule,
   );
-  if (
-    !(is_cjk_language_code(args.target_language) && !is_cjk_language_code(args.source_language))
-  ) {
+  if (!target_is_cjk || has_cjk_language_character(visible_source)) {
     result = restore_source_punctuation_forms(
-      args.source,
+      visible_source,
       result,
       ADAPTABLE_ASCII_FORM_RULES,
       args.preserve_rule,
     );
   }
-  return is_cjk_language_code(args.target_language)
+  return target_is_cjk
     ? transform_unpreserved(result, args.preserve_rule, (text) =>
         text.replaceAll("“", "「").replaceAll("”", "」"),
       )
@@ -227,12 +225,11 @@ function stabilize_punctuation_forms(args: {
 
 /** 每条规则都基于去除保护段后的总量证据执行，保护段本身保持原样。 */
 function restore_source_punctuation_forms(
-  source: string,
+  visible_source: string,
   translation: string,
   rules: readonly PunctuationFormRule[],
   preserve_rule: TextPreserveRule | null,
 ): string {
-  const visible_source = remove_preserved_segments(source, preserve_rule);
   let result = translation;
   for (const [source_form, alternatives] of rules) {
     const visible_translation = remove_preserved_segments(result, preserve_rule);
@@ -278,32 +275,31 @@ function can_restore_by_total_count(
 
 /** 以去除保护段后的源文首尾确定引号恢复目标。 */
 function restore_boundary_quotes(
-  source: string,
+  visible_source: string,
   translation: string,
-  target_language: TargetLanguageCode,
+  target_is_cjk: boolean,
   preserve_rule: TextPreserveRule | null,
 ): string {
-  const visible_source = remove_preserved_segments(source, preserve_rule).trim();
-  const opening = resolve_opening_quote(visible_source, target_language);
-  const closing = resolve_closing_quote(visible_source, target_language);
+  const opening = resolve_opening_quote(visible_source, target_is_cjk);
+  const closing = resolve_closing_quote(visible_source, target_is_cjk);
   if (opening === null && closing === null) return translation;
   return transform_unpreserved_boundaries(translation, preserve_rule, opening, closing);
 }
 
 /** 保留日式开引号，中文、日文、韩文目标另接受对应弯引号。 */
-function resolve_opening_quote(source: string, target_language: TargetLanguageCode): string | null {
-  const quote = Array.from(source)[0] ?? "";
+function resolve_opening_quote(source: string, target_is_cjk: boolean): string | null {
+  const quote = source[0] ?? "";
   if (quote === "「" || quote === "『") return quote;
-  if (!is_cjk_language_code(target_language)) return null;
+  if (!target_is_cjk) return null;
   if (quote === "“") return "「";
   return quote === "‘" ? quote : null;
 }
 
 /** 闭引号按与开引号相同的语言规则选择恢复形式。 */
-function resolve_closing_quote(source: string, target_language: TargetLanguageCode): string | null {
-  const quote = Array.from(source).at(-1) ?? "";
+function resolve_closing_quote(source: string, target_is_cjk: boolean): string | null {
+  const quote = source.at(-1) ?? "";
   if (quote === "」" || quote === "』") return quote;
-  if (!is_cjk_language_code(target_language)) return null;
+  if (!target_is_cjk) return null;
   if (quote === "”") return "」";
   return quote === "’" ? quote : null;
 }

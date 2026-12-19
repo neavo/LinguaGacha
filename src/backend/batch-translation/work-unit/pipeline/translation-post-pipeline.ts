@@ -70,7 +70,6 @@ export class TranslationPostPipeline {
           prepared_text: prepared_line.prepared_text,
           translation: output_lines[output_index++]!.trim(),
           preserve_rule: context.preserve_rule,
-          source_language: this.config.source_language,
           target_language: this.config.target_language,
         });
         line = this.replace_post_translation(line, context.reference_mappings);

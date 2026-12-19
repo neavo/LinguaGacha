@@ -37,32 +37,29 @@ describe("translation-quality-rules", () => {
     }
   });
 
-  it("相似度与日韩译中豁免规则保持一致", () => {
+  it("仅中文目标要求原译相似且译文有外文残留", () => {
     expect(is_translation_text_similar("alpha", "alpha!")).toBe(true);
     expect(is_translation_text_similar("abcdefghij", "abcdefghik")).toBe(true);
     expect(is_translation_text_similar("abc", "abd")).toBe(false);
     expect(is_translation_text_similar("", "alpha")).toBe(false);
 
-    for (const [src, dst, sourceLanguage, targetLanguage, expected] of [
-      ["東京", "東京", "JA", "ZH", false],
-      ["東京", "東京あ", "JA", "ZH-HANT", true],
-      ["東京A", "東京A", "JA", "ZH", false],
-      ["韓國", "韓國", "KO", "ZH", false],
-      ["韓國HTTP", "韓國HTTP", "KO", "ZH-HANT", false],
-      ["韓國", "韓國한", "KO", "ZH", true],
-      ["same text", "same text", "EN", "ZH", true],
-      ["東京", "東京", "JA", "EN", true],
+    for (const [src, dst, targetLanguage, expected] of [
+      ["東京", "東京", "ZH", false],
+      ["東京", "東京あ", "ZH-HANT", true],
+      ["韓國HTTP", "韓國HTTP", "ZH-HANT", false],
+      ["韓國", "韓國한", "ZH", true],
+      ["same text", "same text", "ZH", true],
+      ["same text", "same text", "DE", true],
     ] as const) {
       expect(
         has_translation_similarity_issue({
           src,
           dst,
-          sourceLanguage,
           targetLanguage,
           has_foreign_residue:
             collect_foreign_residue_fragments({ text: dst, targetLanguage }).length > 0,
         }),
-        `${src}->${dst}`,
+        `${targetLanguage}: ${src}->${dst}`,
       ).toBe(expected);
     }
   });

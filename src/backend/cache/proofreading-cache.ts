@@ -267,10 +267,10 @@ export class ProofreadingCache {
     });
   }
 
-  /** 捕获本次评估的条目、规则、语言和格式上下文。 */
+  /** 捕获本次评估的条目、规则、目标语言和格式上下文。 */
   private build_sync_input(revisions: ProjectDataSectionRevisions): ProofreadingSyncInput {
     const items = this.cache.items.readItems().map((item) => this.to_runtime_item(item));
-    const { source_language, target_language } = this.cache.settings.readBlock();
+    const { target_language } = this.cache.settings.readBlock();
     return {
       projectId: this.cache.projectPath,
       revisions: {
@@ -282,10 +282,7 @@ export class ProofreadingCache {
       total_item_count: items.length,
       upsertItems: items,
       quality: structuredClone(this.cache.quality.readBlock()),
-      processingConfig: {
-        source_language,
-        target_language,
-      },
+      processingConfig: { target_language },
     };
   }
 

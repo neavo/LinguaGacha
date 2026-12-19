@@ -68,7 +68,6 @@ describe("proofreading-list-query-utils", () => {
       previous_view: view,
       sync_state: {
         projectId: "E:/demo/sample.lg",
-        sourceLanguage: "JA",
         targetLanguage: "ZH",
         revisions: { files: 1, items: 8, quality: 2, proofreading: 4 },
         files: [],
@@ -144,7 +143,6 @@ describe("proofreading-list-query-utils", () => {
   it("缓存身份或错误态强制 full 同步，变更信号按 section 与 delta 范围分派模式", () => {
     const sync_state = {
       projectId: "E:/demo/sample.lg",
-      sourceLanguage: "JA",
       targetLanguage: "ZH",
       revisions: { files: 1, items: 7, quality: 2, proofreading: 3 },
       files: [],
@@ -154,7 +152,6 @@ describe("proofreading-list-query-utils", () => {
       cache_status: "ready" as const,
       sync_state,
       project_path: sync_state.projectId,
-      sourceLanguage: "JA",
       targetLanguage: "ZH",
       signal_mode: "delta" as const,
     };

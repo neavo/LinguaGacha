@@ -1,9 +1,8 @@
 import {
   ALL_LANGUAGE_CODE,
-  SOURCE_LANGUAGE_CODES,
-  TARGET_LANGUAGE_CODES,
-  normalize_language_code,
-  type SourceLanguageCode,
+  normalize_source_language_code,
+  normalize_target_language_code,
+  type ConfiguredSourceLanguageCode,
   type TargetLanguageCode,
 } from "../domain/language";
 
@@ -18,7 +17,7 @@ export interface CLICommandOptions {
   command: CLICommandName;
   inputPaths: string[]; // 保留用户输入顺序，文件域会进一步过滤支持格式
   outputDir: string; // CLI 唯一输出位置，任务产物会覆盖同名文件
-  sourceLanguage: SourceLanguageCode | typeof ALL_LANGUAGE_CODE;
+  sourceLanguage: ConfiguredSourceLanguageCode;
   targetLanguage: TargetLanguageCode;
   resources: CLICommandResources; // 只接受本次 CLI 外部文件，不读取 GUI 默认预设
 }
@@ -32,7 +31,7 @@ export interface CLICommandResources {
 }
 
 /**
- * 封装当前类的状态边界与公开行为。
+ * 命令行参数错误由入口统一输出用法并返回退出码 2。
  */
 export class CLIUsageError extends Error {
   public readonly exitCode = 2; // 2 表示命令行参数错误，和常见 CLI 约定对齐
@@ -46,10 +45,6 @@ export class CLIUsageError extends Error {
   }
 }
 
-const COMMANDS = new Set<CLICommandName>(["translate"]);
-const SOURCE_LANGUAGE_SET = new Set<string>([ALL_LANGUAGE_CODE, ...SOURCE_LANGUAGE_CODES]);
-const TARGET_LANGUAGE_SET = new Set<string>(TARGET_LANGUAGE_CODES);
-
 /**
  * 解析第一阶段 CLI 参数；全局只保留 help/version，业务参数全部挂在命令下。
  */
@@ -62,7 +57,7 @@ export function parse_cli_args(argv: string[]): CLIParseResult {
   if (first_token === "--version") {
     return { kind: "version" };
   }
-  if (!is_cli_command_name(first_token)) {
+  if (first_token !== "translate") {
     throw new CLIUsageError(`Unknown command: ${first_token}`);
   }
   if (tokens.includes("--help")) {
@@ -72,19 +67,12 @@ export function parse_cli_args(argv: string[]): CLIParseResult {
 }
 
 /**
- * 判断命令名，CLI 只接受单一动词命令。
- */
-function is_cli_command_name(value: string): value is CLICommandName {
-  return COMMANDS.has(value as CLICommandName);
-}
-
-/**
  * 将命令参数收窄成 job 输入；重复 --input 会被保留，后续文件域按路径身份去重。
  */
 function parse_command_options(command: CLICommandName, tokens: string[]): CLICommandOptions {
   const input_paths: string[] = [];
   let output_dir = "";
-  let source_language = "";
+  let source_language: string = ALL_LANGUAGE_CODE; // 省略时关闭语言预过滤，显式空值仍须校验。
   let target_language = "";
   const resources = create_empty_command_resources();
 
@@ -139,14 +127,15 @@ function parse_command_options(command: CLICommandName, tokens: string[]): CLICo
     }
   }
 
-  return {
-    command,
-    inputPaths: require_non_empty_list(input_paths, "--input"),
-    outputDir: require_non_empty_text(output_dir, "--output-dir"),
-    sourceLanguage: normalize_source_language(source_language),
-    targetLanguage: normalize_target_language(target_language),
-    resources,
-  };
+  const inputPaths = require_non_empty_list(input_paths, "--input");
+  const outputDir = require_non_empty_text(output_dir, "--output-dir");
+  const sourceLanguage = normalize_source_language_code(source_language);
+  if (sourceLanguage === null)
+    throw new CLIUsageError(`Unsupported source language: ${source_language}`);
+  const targetLanguage = normalize_target_language_code(target_language);
+  if (targetLanguage === null)
+    throw new CLIUsageError(`Unsupported target language: ${target_language}`);
+  return { command, inputPaths, outputDir, sourceLanguage, targetLanguage, resources };
 }
 
 /**
@@ -208,26 +197,4 @@ function require_non_empty_text(value: string, option_name: string): string {
     throw new CLIUsageError(`Missing required option ${option_name}`);
   }
   return normalized_value;
-}
-
-/**
- * 源语言允许 ALL，其他值必须属于源语言列表。
- */
-function normalize_source_language(value: string): SourceLanguageCode | typeof ALL_LANGUAGE_CODE {
-  const language = normalize_language_code(value);
-  if (language !== null && SOURCE_LANGUAGE_SET.has(language)) {
-    return language as SourceLanguageCode | typeof ALL_LANGUAGE_CODE;
-  }
-  throw new CLIUsageError(`Unsupported source language: ${value}`);
-}
-
-/**
- * 目标语言不允许 ALL，必须属于目标语言列表。
- */
-function normalize_target_language(value: string): TargetLanguageCode {
-  const language = normalize_language_code(value);
-  if (language !== null && TARGET_LANGUAGE_SET.has(language)) {
-    return language as TargetLanguageCode;
-  }
-  throw new CLIUsageError(`Unsupported target language: ${value}`);
 }

@@ -84,7 +84,7 @@ export async function create_fixture(native_fs?: NativeFs) {
       case_sensitive: false,
     },
   ];
-  const languages: { source_language: "JA"; target_language: "ZH" | "EN" } = {
+  const languages: { source_language: "JA" | "ALL"; target_language: "ZH" | "EN" } = {
     source_language: "JA",
     target_language: "ZH",
   };

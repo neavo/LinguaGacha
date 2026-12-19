@@ -27,7 +27,6 @@ describe("proofreading-api-client", () => {
       .mockResolvedValueOnce({
         syncState: {
           projectId: "demo.lg",
-          sourceLanguage: "ja",
           targetLanguage: "zh-CN",
           revisions: { files: 1, items: 6, quality: 1, proofreading: 1 },
           defaultFilters: {
@@ -56,7 +55,6 @@ describe("proofreading-api-client", () => {
       .mockResolvedValueOnce({ item: null });
 
     const sync = await client.sync_proofreading_cache({
-      sourceLanguage: "ja",
       targetLanguage: "zh-CN",
     });
     expect(sync.sectionRevisions.prompts).toBe(3);

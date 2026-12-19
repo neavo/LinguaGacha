@@ -69,7 +69,7 @@ function sync(
     revisions: { files: 1, items: options.itemsRev ?? 1, quality: 1, proofreading: 0 },
     total_item_count: options.total_item_count ?? upsertItems.length,
     quality: options.quality ?? create_quality(),
-    processingConfig: { source_language: "JA", target_language: "ZH" },
+    processingConfig: { target_language: "ZH" },
     upsertItems,
   };
   reader.sync_evaluated_full({ ...input, ...evaluateProofreadingSlice(input) });

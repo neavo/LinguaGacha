@@ -722,7 +722,7 @@ describe("BatchTranslationRunner", () => {
           run_context(
             1,
             32,
-            { source_language: "JA", target_language: "ZH" },
+            { target_language: "ZH" },
             { provider: "sakura", protocol: "openai-responses" },
           ),
           discard_logs,
