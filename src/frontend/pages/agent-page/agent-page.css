@@ -1097,6 +1097,27 @@
   gap: 2px;
 }
 
+.agent-composer__footer-actions [data-slot="button"] {
+  padding-inline: 4px;
+  color: var(--muted-foreground);
+  font-size: var(--ui-font-size-12);
+}
+
+/* `TooltipTarget` 按按钮的固有宽度占位。百分比上限在这一步无法解析，会把完整模型名的宽度留在底栏。 */
+.agent-composer__model-trigger {
+  max-width: 280px;
+  min-width: 0;
+  flex-shrink: 1; /* 覆盖 `AppButton` 的 `shrink-0`，让模型名随外层收窄。 */
+}
+
+.agent-composer__model-context {
+  font-variant-numeric: tabular-nums;
+}
+
+.agent-composer__model-context[data-tone="warning"] {
+  color: var(--ui-warning);
+}
+
 .agent-composer__footer-end {
   flex: 0 1 auto;
   justify-content: flex-end;
@@ -1294,57 +1315,6 @@
 
 .agent-question-custom__submit:disabled {
   opacity: 0.45;
-}
-
-.agent-composer__file-trigger,
-.agent-composer__instructions-trigger,
-.agent-composer__help,
-.agent-composer__reset,
-.agent-composer__model-trigger,
-.agent-composer__language-trigger {
-  padding-inline: 4px;
-  color: var(--muted-foreground);
-  font-size: var(--ui-font-size-12);
-}
-
-.agent-composer__model-trigger {
-  max-width: min(100%, 280px);
-  min-width: 0;
-  flex: 0 1 auto;
-}
-
-.agent-composer__model-name {
-  min-width: 0;
-  overflow: hidden;
-  flex: 0 1 auto;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.agent-composer__language-trigger {
-  flex: 0 0 auto;
-}
-
-.agent-composer__model-context {
-  flex: 0 0 auto;
-  color: var(--muted-foreground);
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-
-.agent-composer__model-thinking {
-  flex: 0 0 auto;
-  color: var(--muted-foreground);
-  white-space: nowrap;
-}
-
-.agent-composer__model-context-separator {
-  flex: 0 0 auto;
-  color: var(--muted-foreground);
-}
-
-.agent-composer__model-context[data-tone="warning"] {
-  color: var(--ui-warning);
 }
 
 .agent-composer__submit-shell {

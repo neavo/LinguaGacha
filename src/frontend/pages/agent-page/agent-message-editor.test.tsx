@@ -389,7 +389,9 @@ describe("AgentMessageEditor", () => {
       ],
     });
     const editor = get_editor(view);
-    const trigger = view.querySelector<HTMLButtonElement>(".agent-composer__instructions-trigger")!;
+    const trigger = [...view.querySelectorAll("button")].find(
+      (button) => button.textContent === "agent_page.action.common_instructions",
+    )!;
 
     await set_doc(editor, "前文");
     await act(async () => trigger.click());

@@ -119,7 +119,6 @@ function AgentLanguageButton({
                 type="button"
                 size="sm"
                 variant="ghost"
-                className="agent-composer__language-trigger"
                 disabled={disabled || submitting}
                 aria-label={t("project.language.title")}
                 aria-haspopup="dialog"
