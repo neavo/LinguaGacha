@@ -49,16 +49,18 @@
   font-display: swap;
 }
 
-/*
- * Twemoji graphics: https://github.com/jdecked/twemoji (CC-BY 4.0).
- * The sanitized cmap only exposes Unicode emoji/components; ASCII keycaps use FE0F UVS.
- */
+/* Twemoji 图形源自 https://github.com/jdecked/twemoji （CC BY 4.0），字体已精简 `cmap`。 */
 @font-face {
   font-family: "Twemoji";
   src: url("/fonts/Twemoji.ttf") format("truetype");
   font-weight: 400;
   font-style: normal;
   font-display: swap;
+  /*
+   * 排除空格，让 Chromium 用 `LGMono` 排版正文，否则截断时会用 `...` 代替 `…`。
+   * ASCII 只保留键帽序列的 `#`、`*` 和数字，字体的 `cmap` 通过 `U+FE0F` 区分键帽与普通字符。
+   */
+  unicode-range: U+0023, U+002A, U+0030-0039, U+0080-10FFFF;
 }
 
 @custom-variant dark (&:is(.dark *));
@@ -79,7 +81,6 @@
   --ui-font-size-36: calc(var(--ui-font-size-base) + 22px);
   --ui-font-size-42: calc(var(--ui-font-size-base) + 28px);
 
-  /* Font preferences only change the text fallback chain; Twemoji remains the emoji provider. */
   --ui-font-family-text: "LGMono", "LGBaseFont";
   --ui-font-family-base:
     "Twemoji", var(--ui-font-family-text), "Segoe UI", "Microsoft YaHei UI", "PingFang SC",

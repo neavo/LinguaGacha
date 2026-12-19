@@ -266,8 +266,8 @@ LinguaGacha 是一台面向长时间文本翻译与校对的本地桌面工作�
 
 ## Typography
 
-- **Emoji Font:** `Twemoji`（置于字体栈首位，净化 cmap 仅覆盖 Unicode Emoji 与 Emoji Component，避免劫持普通拉丁字符与数字）
-- **Primary / Mono Font:** `LGMono`（Monaspace Neon `400–700` 可变字重、`size-adjust: 90%`、斜体轴 `slnt -11`）
+- **Emoji Font:** `Twemoji` 优先渲染 Emoji，包括键帽和组合序列。
+- **Primary / Mono Font:** `LGMono` 决定正文基线，渲染拉丁字母、数字和常用标点。文本截断时使用单个 `…`，占一个等宽字符的位置。字体采用 Monaspace Neon（可变字重 `400–700`、`size-adjust: 90%`、斜体轴 `slnt -11`）。
 - **Multilingual Fallback:** `LGBaseFont`（Regular `400` / Bold `500–700`，覆盖中/日/韩/俄/越/阿/泰等主流多语种）→ `Segoe UI`、`Microsoft YaHei UI`、`PingFang SC`、`system-ui`、`sans-serif`
 
 **Character:** 全局正文、标题、代码与数据表格共用同一套等宽倾向字族，让路径、术语、模型名、日志与译文在同一视线基准下切换而无割裂感。用户切换至系统字体（`data-lg-base-font="disabled"`）时，仅移除 `LGBaseFont`，仍保留 `Twemoji`、`LGMono` 与操作系统正文回退。
