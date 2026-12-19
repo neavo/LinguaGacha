@@ -17,7 +17,7 @@
     "typecheck": "tsrs -b --fast false"
   },
   "devDependencies": {
-    "@base-ui/react": "^1.9.0",
+    "@base-ui/react": "^1.10.0",
     "@chenglou/pretext": "^1.0.0",
     "@codemirror/commands": "^6.11.2",
     "@codemirror/lang-javascript": "^6.2.5",
@@ -34,7 +34,7 @@
     "@earendil-works/pi-durable": "1.10.0",
     "@earendil-works/pi-schema": "1.10.0",
     "@electron/asar": "^4.3.4",
-    "@floating-ui/react-dom": "^2.1.9",
+    "@floating-ui/react-dom": "^2.1.10",
     "@hono/node-server": "^2.1.13",
     "@lezer/highlight": "^1.2.5",
     "@ruby/prism": "^2.3.0",
@@ -42,7 +42,7 @@
     "@streamdown/math": "^1.1.0",
     "@streamdown/mermaid": "^1.0.6",
     "@tailwindcss/vite": "^4.3.5",
-    "@tanstack/react-virtual": "^3.15.3",
+    "@tanstack/react-virtual": "^3.15.4",
     "@types/mdast": "^4.0.4",
     "@types/node": "^26.6.12",
     "@types/proper-lockfile": "^4.1.4",
@@ -54,7 +54,7 @@
     "clsx": "^2.1.1",
     "dom-serializer": "^3.2.0",
     "domhandler": "^6.0.1",
-    "electron": "^46.0.0-beta.5",
+    "electron": "^46.0.0-beta.6",
     "electron-builder": "^26.18.0",
     "electron-vite": "^6.0.0",
     "entities": "^9.0.0",
@@ -83,11 +83,11 @@
     "streamdown": "^2.8.3",
     "tailwind-merge": "^3.7.3",
     "tailwindcss": "^4.3.5",
-    "tar": "^8.1.9",
+    "tar": "^8.1.10",
     "tree-sitter-python": "^0.25.0",
-    "tsrs": "^7.1.0-rc.5",
+    "tsrs": "^7.1.0",
     "tw-animate-css": "^1.5.0",
-    "typebox": "^1.4.9",
+    "typebox": "^1.4.10",
     "undici": "^8.14.1",
     "unified": "^11.0.5",
     "unist-util-visit": "^5.2.0",
@@ -95,7 +95,7 @@
     "vitest": "^5.1.2",
     "web-tree-sitter": "^0.27.3",
     "wrap-ansi": "^11.0.0",
-    "write-excel-file": "^4.1.17",
+    "write-excel-file": "^4.1.20",
     "yaml": "^2.9.1"
   },
   "backendParserPackages": [
@@ -104,6 +104,6 @@
     "web-tree-sitter"
   ],
   "bundledTools": {
-    "uv": "0.13.17"
+    "uv": "0.14.0"
   }
 }
