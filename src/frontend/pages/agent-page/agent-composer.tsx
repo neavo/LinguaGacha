@@ -144,7 +144,6 @@ export function AgentComposer(props: AgentComposerProps): JSX.Element {
                 type="button"
                 size="sm"
                 variant="ghost"
-                className="agent-composer__help"
                 onClick={() => void open_external_link(AGENT_HELP_URL)}
               >
                 <BadgeHelp aria-hidden="true" />

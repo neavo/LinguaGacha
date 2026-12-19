@@ -78,7 +78,7 @@ export function AgentComposerModelControls(props: {
         <Tooltip disabled={model_menu_open}>
           <TooltipTrigger
             render={
-              <TooltipTarget>
+              <TooltipTarget className="min-w-0">
                 <AppDropdownMenuTrigger
                   render={
                     <AppButton
@@ -90,28 +90,16 @@ export function AgentComposerModelControls(props: {
                       aria-label={main_button_aria_label}
                     >
                       <ModelProviderIcon icon={selected_model_icon} />
-                      <span className="agent-composer__model-name">{selected_model_name}</span>
+                      <span className="truncate">{selected_model_name}</span>
                       {selected_thinking_label === null ? null : (
                         <>
-                          <span
-                            className="agent-composer__model-context-separator"
-                            aria-hidden="true"
-                          >
-                            ·
-                          </span>
-                          <span className="agent-composer__model-thinking">
-                            {selected_thinking_label}
-                          </span>
+                          <span aria-hidden="true">·</span>
+                          <span>{selected_thinking_label}</span>
                         </>
                       )}
                       {context_usage !== null ? (
                         <>
-                          <span
-                            className="agent-composer__model-context-separator"
-                            aria-hidden="true"
-                          >
-                            ·
-                          </span>
+                          <span aria-hidden="true">·</span>
                           <span
                             className="agent-composer__model-context"
                             data-tone={context_usage.tone}
@@ -168,7 +156,6 @@ export function AgentComposerModelControls(props: {
                 type="button"
                 size="sm"
                 variant="ghost"
-                className="agent-composer__model-trigger"
                 disabled={model_controls_disabled}
                 onClick={() => set_functions_open(true)}
               >

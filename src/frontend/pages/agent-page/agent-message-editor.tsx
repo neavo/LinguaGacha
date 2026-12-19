@@ -233,7 +233,6 @@ export function AgentMessageEditor(props: AgentMessageEditorProps): JSX.Element 
         type="button"
         size="sm"
         variant="ghost"
-        className="agent-composer__file-trigger"
         disabled={!can_append_files}
         onClick={() => file_input_ref.current?.click()}
       >
@@ -246,7 +245,6 @@ export function AgentMessageEditor(props: AgentMessageEditorProps): JSX.Element 
         type="button"
         size="sm"
         variant="ghost"
-        className="agent-composer__instructions-trigger"
         disabled={editor_read_only}
         onMouseDown={(event) => event.preventDefault()} // 阻止抢焦点，避免先触发编辑器 blur 再被 click 重开。
         onClick={toggle_instruction_menu}
