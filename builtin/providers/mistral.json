@@ -11,9 +11,9 @@
     "mistral-conversations": "https://api.mistral.ai"
   },
   "api_key": "no_key_required",
-  "model_id": "mistral-large-latest",
+  "model_id": "mistral-5-flash",
   "thinking": {
-    "level": "MEDIUM"
+    "level": "HIGH"
   },
   "threshold": {
     "input_token_limit": 768,

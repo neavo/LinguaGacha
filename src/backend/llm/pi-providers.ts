@@ -15,6 +15,7 @@ import { opencodeGoProvider } from "@earendil-works/pi-ai/providers/opencode-go"
 import { OPENCODE_GO_MODELS } from "@earendil-works/pi-ai/providers/opencode-go.models";
 import { OPENROUTER_MODELS } from "@earendil-works/pi-ai/providers/openrouter.models";
 import { QWEN_TOKEN_PLAN_MODELS } from "@earendil-works/pi-ai/providers/qwen-token-plan.models";
+import { VERCEL_AI_GATEWAY_MODELS } from "@earendil-works/pi-ai/providers/vercel-ai-gateway.models";
 import { XAI_MODELS } from "@earendil-works/pi-ai/providers/xai.models";
 import { XIAOMI_MODELS } from "@earendil-works/pi-ai/providers/xiaomi.models";
 import { ZAI_MODELS } from "@earendil-works/pi-ai/providers/zai.models";
@@ -45,6 +46,7 @@ const PI_PROVIDERS = new Map<string, PiProviderEntry>([
   ["opencode-go", { create: opencodeGoProvider, models: OPENCODE_GO_MODELS, thirdParty: true }],
   ["openrouter", { models: OPENROUTER_MODELS, thirdParty: true }],
   ["qwen-token-plan", { models: QWEN_TOKEN_PLAN_MODELS }],
+  ["vercel-ai-gateway", { models: VERCEL_AI_GATEWAY_MODELS, thirdParty: true }],
   ["xai", { models: XAI_MODELS }],
   ["xiaomi", { models: XIAOMI_MODELS }],
   ["zai", { models: ZAI_MODELS }],

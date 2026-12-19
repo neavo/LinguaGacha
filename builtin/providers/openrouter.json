@@ -14,7 +14,7 @@
   "api_key": "no_key_required",
   "model_id": "deepseek/deepseek-v4.1-flash",
   "thinking": {
-    "level": "LOW"
+    "level": "HIGH"
   },
   "threshold": {
     "input_token_limit": 768,

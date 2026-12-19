@@ -6,6 +6,7 @@ it("区分原厂与第三方供应商，且仅对带自定义流包装的供应�
   expect(is_first_party_pi_provider("openai")).toBe(true);
   expect(is_first_party_pi_provider("openrouter")).toBe(false);
   expect(is_first_party_pi_provider("opencode")).toBe(false);
+  expect(is_first_party_pi_provider("vercel-ai-gateway")).toBe(false);
   expect(is_first_party_pi_provider("unknown-provider")).toBe(false);
 
   const first = resolve_pi_provider_streams("opencode", "openai-completions");
