@@ -1,5 +1,6 @@
 import path from "node:path";
 
+import type { BatchTranslationTargetSnapshot } from "../../../domain/batch-translation";
 import { type JsonRecord } from "../../../domain/json";
 import { default_native_fs, type NativeFs } from "../../../native/native-fs";
 import type { AgentFileAttachment, AgentWorkspaceLinkResult } from "../../../shared/agent";
@@ -42,6 +43,7 @@ import { AgentWorkspaceFileAccess, is_inside_path } from "./file-access";
 import { preview_file_changes } from "./file-changes";
 import { AGENT_WORKSPACE_APPLY_REVISION_SECTIONS, agent_workspace_scope_sections } from "./paths";
 import { AGENT_WORKSPACE_RUN_ROOT, AGENT_WORKSPACE_WORK_ROOT } from "./runtime/policy";
+import { read_translation_target_file } from "./translation-target-file";
 import {
   AgentWorkspaceRunError,
   type AgentWorkspaceExecution,
@@ -206,6 +208,14 @@ export class AgentWorkspaceService {
   /** 从当前会话读取图片字节和响应类型。 */
   public read_document_image(href: unknown): Promise<{ bytes: Uint8Array; mime: string }> {
     return this.file_access.read_document_image(href);
+  }
+
+  /** 在本次对话的工作区读取清单，批译服务只接收独立的目标快照。 */
+  public read_translation_targets(
+    file: string,
+    signal: AbortSignal,
+  ): Promise<BatchTranslationTargetSnapshot> {
+    return read_translation_target_file(this.native_fs, this.root_path, file, signal);
   }
 
   /** 关闭会话前先让正在等待用户确认的保存请求失效。 */
@@ -623,6 +633,7 @@ export type AgentWorkspacePort = Pick<
   | "activate_path"
   | "read_document"
   | "read_document_image"
+  | "read_translation_targets"
   | "describe_file"
   | "invalidate_links"
 > & {

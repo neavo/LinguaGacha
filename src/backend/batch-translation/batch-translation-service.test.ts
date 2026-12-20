@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { Database } from "node:sqlite";
 import { describe, expect, it, vi } from "vitest";
-import type { AgentBatchTranslationRequest } from "../../domain/batch-translation";
+import type { BatchTranslationSelection } from "../../domain/batch-translation";
 import type { BatchTaskSnapshot } from "../../domain/batch-task";
 import { create_item } from "../../domain/item";
 import type { JsonRecord } from "../../domain/json";
@@ -17,6 +17,7 @@ import { ProjectCache } from "../cache/project-cache";
 import { ProjectDatabase } from "../database/database-operations";
 import { LogManager, LogWriter } from "../log/log-manager";
 import { ProjectDataReader } from "../project/project-data-reader";
+import { project_agent_workspace_item } from "../project/agent-workspace-write";
 import { ProjectWriteStore } from "../project/project-write-store";
 import { ProjectOperationGate } from "../runtime-operation-gate";
 import { BatchTranslationProjectStore } from "./batch-translation-project-store";
@@ -26,6 +27,7 @@ import type { WorkUnitExecutor } from "./protocol/work-unit";
 
 const PROJECT_PATH = "E:/Project/test.lg";
 
+/** 使用真实的工程占用和批次生命周期，由用例控制翻译执行器的完成时机。 */
 function setup(project_path = PROJECT_PATH, log?: LogWriter) {
   const gate = new ProjectOperationGate();
   const runtime = new BatchTaskRuntime(project_path, gate);
@@ -185,6 +187,11 @@ describe("BatchTranslationService", () => {
         { item_ids: [1.5] },
         { item_ids: [Number.MAX_SAFE_INTEGER + 1] },
         { item_statuses: ["ALL"] },
+        {
+          item_ids: [1],
+          targets: { target_language: "ZH", items: [{ item_id: 1, fp: "fp-1" }] },
+        },
+        { targets: { target_language: "ZH", items: [] } },
         { scope: { kind: "all" }, include_errors: false },
       ]) {
         await expect(
@@ -192,7 +199,7 @@ describe("BatchTranslationService", () => {
             lease,
             new AbortController().signal,
             normalize_model_config({ id: "agent" }, "agent"),
-            req as unknown as AgentBatchTranslationRequest,
+            req as unknown as BatchTranslationSelection,
             "agent-chat",
           ),
         ).rejects.toMatchObject({ code: "request.validation_failed" });
@@ -325,10 +332,10 @@ describe("BatchTranslationService", () => {
     }
   });
 
-  it("Agent 按 ID/状态交集发布并结算真实目标，零匹配与非法 ID 分别返回空结果和错误", async () => {
+  it("Agent 按 ID 或清单与状态取交集，清单先核对整批指纹再派发", async () => {
     using dir = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-agent-targets-"));
     const project_path = path.join(dir.path, "targets.lg");
-    const original = ["PROCESSED", "EXCLUDED", "NONE"].map((status, i) =>
+    const original = ["PROCESSED", "EXCLUDED", "NONE", "NONE"].map((status, i) =>
       create_item({
         id: i + 1,
         src: `Source ${i}`,
@@ -356,13 +363,23 @@ describe("BatchTranslationService", () => {
         frames.push(...changes);
       });
 
-      const res = await ctx.service.run_under_agent(
-        lease,
-        new AbortController().signal,
-        model,
-        { item_ids: [1, 2, 1], item_statuses: ["PROCESSED"] },
-        "agent-chat",
-      );
+      // 固定第二、三条的基线，先重译清单外的第一条。
+      const targets = {
+        target_language: "ZH",
+        items: [2, 3].map((item_id) => ({
+          item_id,
+          fp: project_agent_workspace_item(ctx.cache.items.readItem(item_id)!).fp,
+        })),
+      };
+      const run = (request: BatchTranslationSelection) =>
+        ctx.service.run_under_agent(
+          lease,
+          new AbortController().signal,
+          model,
+          request,
+          "agent-chat",
+        );
+      const res = await run({ item_ids: [1, 2, 1], item_statuses: ["PROCESSED"] });
       expect(frames.find((f) => f.progress !== null)).toMatchObject({
         translation: { pending_item_ids: [1] },
         progress: { total: 1, succeeded: 0 },
@@ -374,32 +391,39 @@ describe("BatchTranslationService", () => {
       expect("source_language" in ctx.execute_unit.mock.calls[0]![0].config_snapshot).toBe(false);
       expect(await ctx.database.get_all_items(project_path)).toEqual([
         { ...original[0], dst: "新译文" },
-        original[1],
-        original[2],
+        ...original.slice(1),
       ]);
 
       await ctx.cache.refresh();
       ctx.execute_unit.mockClear();
-      expect(
-        await ctx.service.run_under_agent(
-          lease,
-          new AbortController().signal,
-          model,
-          { item_ids: [1, 2], item_statuses: ["NONE"] },
-          "agent-chat",
-        ),
-      ).toMatchObject({ status: "done", progress: { total: 0, succeeded: 0, output_tokens: 0 } });
+      await expect(run({ item_ids: [1, 2], item_statuses: ["NONE"] })).resolves.toMatchObject({
+        status: "done",
+        progress: { total: 0, succeeded: 0 },
+      });
+      await expect(run({ item_ids: [3, 99], item_statuses: ["NONE"] })).rejects.toMatchObject({
+        cause: { code: "request.validation_failed" },
+        result: { status: "error" },
+      });
+      expect(ctx.execute_unit).not.toHaveBeenCalled();
 
-      await expect(
-        ctx.service.run_under_agent(
-          lease,
-          new AbortController().signal,
-          model,
-          { item_ids: [3, 99], item_statuses: ["NONE"] },
-          "agent-chat",
-        ),
-      ).rejects.toMatchObject({
-        cause: expect.objectContaining({ code: "request.validation_failed" }),
+      // 第二条已排除，第四条虽待译但不在清单中。
+      const request = { targets, item_statuses: ["NONE"] } as const;
+      await expect(run(request)).resolves.toMatchObject({ progress: { total: 1, succeeded: 1 } });
+      expect(await ctx.database.get_all_items(project_path)).toEqual([
+        { ...original[0], dst: "新译文", status: "PROCESSED" },
+        original[1],
+        { ...original[2], dst: "新译文", status: "PROCESSED" },
+        original[3],
+      ]);
+
+      // 第三条已不匹配 NONE，复用旧清单仍须先拒绝失效指纹。
+      await ctx.cache.refresh();
+      ctx.execute_unit.mockClear();
+      await expect(run(request)).rejects.toMatchObject({
+        cause: {
+          code: "data.revision_conflict",
+          public_details: { reason: "fp_mismatch", item_id: 3 },
+        },
         result: { status: "error" },
       });
       expect(ctx.execute_unit).not.toHaveBeenCalled();

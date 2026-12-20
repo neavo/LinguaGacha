@@ -17,6 +17,7 @@ describe("BatchTranslationProjectStore", () => {
     for (const cleanup of cleanups.splice(0)) await cleanup();
   });
 
+  /** 用独立工程记录数据库写入和发布事件，保留格式私有字段用于核对。 */
   async function create_store() {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), "lg-task-store-"));
     const project_path = path.join(directory, "task.lg");
@@ -93,6 +94,24 @@ describe("BatchTranslationProjectStore", () => {
       { id: 1, dst: "译文", name_dst: "译名", extra_field: { speaker: "春" }, status: "PROCESSED" },
       { id: 2, dst: "重翻译文", status: "PROCESSED" },
     ]);
+  });
+
+  it("翻译清单的目标语言已变或条目缺失时，指出需要重新筛选的原因", async () => {
+    const { cache, store } = await create_store();
+    await cache.refresh();
+    const current = cache.settings.readBlock().target_language;
+    const items = [{ item_id: 99, fp: "abcd" }];
+    for (const [target_language, reason] of [
+      [current === "ZH" ? "EN" : "ZH", "target_language_changed"],
+      [current, "target_missing"],
+    ] as const) {
+      expect(() => store.get_translation_items({ target_language, items })).toThrow(
+        expect.objectContaining({
+          code: "data.revision_conflict",
+          public_details: expect.objectContaining({ action: "workspace_run", reason }),
+        }),
+      );
+    }
   });
 
   it("构建任务质量快照时保留工程自定义提示词启用态", async () => {

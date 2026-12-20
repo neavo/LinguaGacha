@@ -19,8 +19,8 @@ import { resolve_model_for_usage } from "../model/model-config-resolver";
 import { AppError } from "../../shared/error";
 import { is_json_record, type JsonRecord } from "../../domain/json";
 import type {
+  BatchTranslationSelection,
   BatchTranslationStartCommand,
-  AgentBatchTranslationRequest,
 } from "../../domain/batch-translation";
 
 /** 工作台、校对、CLI 和 Agent 共用的批量翻译入口。 */
@@ -65,30 +65,30 @@ export class BatchTranslationService {
     lease: RuntimeLease,
     signal: AbortSignal,
     model: ModelConfig,
-    request: AgentBatchTranslationRequest,
+    request: BatchTranslationSelection,
     chat_id: string,
   ): Promise<BatchTaskResult> {
-    const { item_ids: ids, item_statuses: statuses } = request;
+    const { item_ids, item_statuses, targets } = request;
     if (
-      Object.keys(request).some((key) => key !== "item_ids" && key !== "item_statuses") ||
-      (ids === undefined && statuses === undefined) ||
-      (ids !== undefined &&
-        (!Array.isArray(ids) ||
-          ids.length === 0 ||
-          ids.some((id) => typeof id !== "number" || !Number.isSafeInteger(id) || id <= 0))) ||
-      (statuses !== undefined &&
-        (!Array.isArray(statuses) ||
-          statuses.length === 0 ||
-          statuses.some((status) => !is_item_status(status))))
+      Object.keys(request).some(
+        (key) => key !== "item_ids" && key !== "targets" && key !== "item_statuses",
+      ) ||
+      (targets !== undefined && (item_ids !== undefined || targets.items.length === 0)) ||
+      (item_ids === undefined && targets === undefined && item_statuses === undefined) ||
+      (item_ids !== undefined && !valid_item_ids(item_ids)) ||
+      (item_statuses !== undefined &&
+        (!Array.isArray(item_statuses) ||
+          !item_statuses.length ||
+          !item_statuses.every(is_item_status)))
     )
       throw new AppError("request.validation_failed");
-    // 在首次 await 前复制筛选条件，调用方修改数组不能改变本轮目标。
-    const item_ids = ids === undefined ? undefined : [...new Set(ids)];
-    const item_statuses = statuses === undefined ? undefined : [...new Set(statuses)];
+
+    // 清单在工作区读取时已冻结。其余筛选条件在让出执行前复制，避免调用方改变本轮范围。
     const command: BatchTranslationRunCommand = {
-      operation: item_statuses?.every((status) => status === "NONE") ? "translate" : "retranslate", // 重翻提交同时推进校对修订。
-      ...(item_ids === undefined ? {} : { item_ids }),
-      ...(item_statuses === undefined ? {} : { item_statuses }),
+      operation: item_statuses?.every((status) => status === "NONE") ? "translate" : "retranslate", // 重译还会推进校对修订。
+      ...(item_ids && { item_ids: [...item_ids] }),
+      ...(item_statuses && { item_statuses: [...item_statuses] }),
+      ...(targets && { targets }),
     };
     const handle = this.runtime.begin_under_agent(lease, signal, "translation", command.operation);
     return await (
@@ -164,16 +164,10 @@ export class BatchTranslationService {
       scope = { kind: "all" };
     } else if (
       raw["kind"] === "items" &&
-      Array.isArray(raw["item_ids"]) &&
+      valid_item_ids(raw["item_ids"]) &&
       Object.keys(raw).every((key) => key === "kind" || key === "item_ids")
     ) {
-      const ids = raw["item_ids"];
-      if (
-        ids.length === 0 ||
-        ids.some((id) => typeof id !== "number" || !Number.isSafeInteger(id) || id <= 0)
-      )
-        throw new AppError("request.validation_failed");
-      scope = { kind: "items", item_ids: [...new Set(ids as number[])] };
+      scope = { kind: "items", item_ids: [...new Set(raw["item_ids"])] };
     } else throw new AppError("request.validation_failed");
     if (operation === "retranslate") {
       if (scope.kind !== "items") throw new AppError("request.validation_failed");
@@ -181,4 +175,11 @@ export class BatchTranslationService {
     }
     return { operation, scope };
   }
+}
+
+/** 工作台与 Agent 共用 ID 约束，空数组不能代替全工程范围。 */
+function valid_item_ids(ids: unknown): ids is number[] {
+  return (
+    Array.isArray(ids) && ids.length > 0 && ids.every((id) => Number.isSafeInteger(id) && id > 0)
+  );
 }

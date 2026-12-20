@@ -11,7 +11,10 @@ import type {
 } from "../protocol/work-unit";
 import type { BatchTaskRuntime, BatchTaskRunHandle } from "../../batch-task/batch-task-runtime";
 import { empty_batch_task_progress, type BatchTaskProgress } from "../../../domain/batch-task";
-import type { BatchTranslationOperation } from "../../../domain/batch-translation";
+import type {
+  BatchTranslationOperation,
+  BatchTranslationSelection,
+} from "../../../domain/batch-translation";
 import type { BatchTranslationProjectStore } from "../batch-translation-project-store";
 import { build_translation_plan } from "../planning/translation-planner";
 import type { TextQualitySnapshot } from "../../../shared/text/text-processing";
@@ -29,14 +32,11 @@ import { create_text_resolver, type TextResolver } from "../../../shared/i18n";
 import { resolve_app_locale } from "../../../domain/app-language";
 
 import { read_task_item_status, read_task_item_id } from "../translation-item";
-import type { ItemStatus } from "../../../domain/item";
 
-/** 入口已解析状态条件；执行目的仅控制提交副作用。 */
-export type BatchTranslationRunCommand = Readonly<{
-  operation: BatchTranslationOperation;
-  item_ids?: readonly number[];
-  item_statuses?: readonly ItemStatus[];
-}>;
+/** 筛选条件决定翻译哪些条目，`operation` 另行决定进度跟踪和提交时推进的修订。 */
+export type BatchTranslationRunCommand = BatchTranslationSelection & {
+  readonly operation: BatchTranslationOperation;
+};
 
 /** Service 在运行 lease 内准备的单次执行上下文，Runner 与 worker 共用。 */
 export type BatchTranslationRunContext = Readonly<{
@@ -106,8 +106,12 @@ export class BatchTranslationRunner {
       const t = create_text_resolver(resolve_app_locale(run_context.config_snapshot.app_language));
       const quality_snapshot = this.task_store.build_quality_snapshot();
       this.log_task_run_start(log, run_context, quality_snapshot, t);
-      const items = this.task_store.get_translation_items();
-      const prepared = prepare_translation_targets(items, command.item_ids, command.item_statuses);
+      const items = this.task_store.get_translation_items(command.targets);
+      const prepared = prepare_translation_targets(
+        items,
+        command.item_ids ?? command.targets?.items.map((entry) => entry.item_id),
+        command.item_statuses,
+      );
       let run_progress = empty_batch_task_progress("item", prepared.target_ids.size);
       const pending_ids = retranslate ? prepared.target_ids : undefined; // 仅重译模式追踪逐条剩余集合
       await this.task_runtime.publish_progress(
