@@ -307,6 +307,12 @@
   background: color-mix(in srgb, var(--primary) 22%, var(--card));
 }
 
+/* CodeMirror 在 `.cm-scroller` 上指定行高。两处共用行距，避免相邻行的引用块贴在一起。 */
+.agent-message__user-text,
+.agent-composer__input .cm-scroller {
+  line-height: 1.65;
+}
+
 .agent-message__user-text {
   box-sizing: border-box;
   width: fit-content;
@@ -317,11 +323,7 @@
   padding: 8px 12px;
   color: var(--foreground);
   font-size: var(--ui-font-size-13);
-  line-height: 1.65;
   overflow-wrap: anywhere;
-}
-
-.agent-message__user-text {
   white-space: pre-wrap;
 }
 
@@ -1043,7 +1045,6 @@
   background: transparent;
   font-family: inherit;
   font-size: var(--ui-font-size-13);
-  line-height: 1.5;
 }
 
 .agent-composer__input .cm-scroller {
@@ -1322,10 +1323,10 @@
   flex: 0 0 auto;
 }
 
-/* 外层保持语法前后缀，只有内层文本参与省略。 */
+/* 文字参与基线对齐，首位图标单独居中，避免图标底边决定整个引用块的基线。 */
 .agent-mention-token {
   display: inline-flex;
-  align-items: center;
+  align-items: baseline;
   max-width: 100%;
   border-radius: var(--ui-radius-button);
   background: color-mix(in srgb, var(--primary) 12%, var(--muted));
@@ -1333,15 +1334,31 @@
   color: var(--primary);
   font-size: 0.92em;
   font-weight: 500;
-  vertical-align: baseline;
+  line-height: 1.35; /* 为上下内边距留出空间，避免撑高正文行。 */
   white-space: nowrap;
 }
 
 .agent-mention-token > svg {
-  width: 14px;
-  height: 14px;
+  align-self: center;
+  width: 1.1em;
+  height: 1.1em;
   flex-shrink: 0;
   margin-inline-end: 4px;
+}
+
+/* 只省略参数值，保留引用名称、引号和括号。 */
+.agent-mention-token__value {
+  max-width: 28ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.agent-mention-token--interactive {
+  cursor: pointer;
+}
+
+.agent-mention-token--interactive:is(:hover, :focus-visible) {
+  background: color-mix(in srgb, var(--primary) 18%, var(--muted));
 }
 
 .agent-mention-token__tooltip {
@@ -1431,27 +1448,6 @@
   font-size: var(--ui-font-size-12);
   line-height: 1.35;
   opacity: 0.85;
-}
-
-.agent-mention-token__value {
-  max-width: 28ch;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-button.agent-mention-token {
-  border: 0;
-  font-family: inherit;
-  line-height: inherit;
-}
-
-.agent-mention-token--interactive {
-  cursor: pointer;
-}
-
-.agent-mention-token--interactive:is(:hover, :focus-visible) {
-  background: color-mix(in srgb, var(--primary) 18%, var(--muted));
 }
 
 .agent-composer__reference-menu-anchor {
