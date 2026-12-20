@@ -72,6 +72,7 @@ describe("AgentComposer", () => {
               select_model: async () => {},
             }}
             input_state={{ revision: 0, draft, read_history: () => [], replace_history: () => {} }}
+            on_files={vi.fn()}
             on_send={vi.fn()}
             on_agent_model_select={vi.fn()}
             on_stop={async () => {}}

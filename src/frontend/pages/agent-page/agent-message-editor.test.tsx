@@ -35,6 +35,7 @@ type RenderEditorOptions = Partial<
     | "skills"
     | "instructions"
     | "input_state"
+    | "on_files"
     | "on_submit"
   >
 > & { editor_ref?: RefObject<AgentMessageEditorHandle | null> };
@@ -120,6 +121,7 @@ function EditorFixture({
         skills={options.skills ?? skills}
         instructions={options.instructions}
         input_state={options.input_state}
+        on_files={options.on_files}
         on_submit={options.on_submit ?? vi.fn()}
         on_cancel={options.on_cancel}
         render_actions={({ has_content, uploads_pending }, add_file, open_instructions) => {
@@ -556,6 +558,15 @@ describe("AgentMessageEditor", () => {
     await render_editor({ input_state, role: "assistant" });
     await add_files(view, [new File(["t"], "notes.txt")], "editor-drop");
     expect(image_mocks.upload).not.toHaveBeenCalled();
+  });
+
+  it("只读时选择和粘贴文件都不能触发页面的工程预览", async () => {
+    const on_files = vi.fn();
+    const view = await render_editor({ on_files, read_only: true });
+    const project = new File([], "locked.lg");
+    await add_files(view, [project], "picker");
+    await add_files(view, [project], "paste");
+    expect(on_files).not.toHaveBeenCalled();
   });
 
   it("引用悬停提示路径与图片缩略图并随文档修改关闭；只读仍可打开本机引用、有选区交还原生右键", async () => {

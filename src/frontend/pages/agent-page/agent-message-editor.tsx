@@ -93,7 +93,6 @@ export type AgentMessageEditorHandle = {
   append_draft: (text: string, selection?: Readonly<{ from: number; to: number }>) => boolean;
   add_response_annotation: (annotation: AgentResponseAnnotation) => void;
   insert_files: (files: readonly File[]) => void;
-  insert_file_references: (paths: readonly string[]) => void;
   focus: () => void;
 };
 
@@ -101,7 +100,7 @@ type AgentEditorState = { has_content: boolean; uploads_pending: boolean };
 
 type AgentMessageEditorProps = {
   ref?: Ref<AgentMessageEditorHandle> | undefined;
-  page_handles_file_drop?: boolean; // 主对话在整页接收文件，原位编辑在输入区接收。
+  on_files?: ((files: readonly File[]) => void) | undefined; // 主对话接管文件输入和整页拖放，原位编辑仅在本地插入。
   presentation?: "composer" | "inline" | undefined;
   role?: "user" | "assistant" | undefined;
   read_only: boolean;
@@ -620,18 +619,10 @@ export function AgentMessageEditor(props: AgentMessageEditorProps): JSX.Element 
     view.focus();
   }
 
-  const insert_file_references = (paths: readonly string[]): void => {
-    const view = view_ref.current;
-    if (!can_append_files || view === null || paths.length === 0) return;
-    insert_reference_text(
-      view,
-      paths.map((path) => format_agent_reference({ kind: "file", path })).join(" "),
-    );
-  };
-
   /** 超限批次中的本机图片保留为路径。剪贴板图片只能使用剩余视觉额度。 */
-  const insert_files = (files: Iterable<File>): void => {
-    if (!can_append_files || view_ref.current === null) return;
+  const insert_files = (files: readonly File[]): void => {
+    const view = view_ref.current;
+    if (!can_append_files || view === null) return;
     const images: File[] = [];
     const other_files: File[] = [];
     for (const file of files) {
@@ -662,7 +653,13 @@ export function AgentMessageEditor(props: AgentMessageEditorProps): JSX.Element 
           t("agent_page.upload.image_limit", { count: AGENT_IMAGE_MAX_COUNT.toString() }),
         );
     }
-    insert_file_references(normalize_source_paths(paths));
+    const normalized_paths = normalize_source_paths(paths);
+    if (normalized_paths.length > 0) {
+      insert_reference_text(
+        view,
+        normalized_paths.map((path) => format_agent_reference({ kind: "file", path })).join(" "),
+      );
+    }
     void draft.upload_images(uploads, (error) =>
       push_error_toast(t("agent_page.upload.failed"), error),
     );
@@ -671,6 +668,13 @@ export function AgentMessageEditor(props: AgentMessageEditorProps): JSX.Element 
         description: skipped.join("\n"),
       });
   };
+
+  /** 在重置选择框或结束粘贴事件前取出文件，只读时也禁止触发工程预览。 */
+  function handle_files(files: FileList | null): void {
+    if (!can_append_files || !files?.length) return;
+    const receive = props.on_files ?? insert_files;
+    receive(Array.from(files));
+  }
 
   const menu =
     reference_menu === null
@@ -702,7 +706,6 @@ export function AgentMessageEditor(props: AgentMessageEditorProps): JSX.Element 
 
   useImperativeHandle(props.ref, () => ({
     insert_files,
-    insert_file_references,
     /** 预置指令只追加正文。编辑锁阻止写入时返回 `false`，供解锁后重试。 */
     append_draft(text, selection) {
       const view = view_ref.current;
@@ -752,20 +755,21 @@ export function AgentMessageEditor(props: AgentMessageEditorProps): JSX.Element 
         event.preventDefault();
         submit();
       }}
-      onPaste={(event) => {
+      onPasteCapture={(event) => {
+        // 在 CodeMirror 插入附带文本前接收文件，纯文本仍由编辑器处理。
         if (event.clipboardData.files.length === 0) return;
         event.preventDefault();
-        insert_files(event.clipboardData.files);
+        handle_files(event.clipboardData.files);
       }}
     >
-      {props.page_handles_file_drop ? null : (
+      {props.on_files === undefined ? (
         <FileDropTarget
           label={t("app.drop.release")}
           target_ref={form_ref}
           enabled={can_append_files}
           on_files={insert_files}
         />
-      )}
+      ) : null}
       {menu_open && (
         <div ref={menu_ref} id="agent-mention-menu" className="agent-mention-menu" role="listbox">
           {menu_groups.map((group) => {
@@ -873,7 +877,7 @@ export function AgentMessageEditor(props: AgentMessageEditorProps): JSX.Element 
         multiple
         tabIndex={-1}
         onChange={(event) => {
-          insert_files(event.currentTarget.files ?? []);
+          handle_files(event.currentTarget.files);
           event.currentTarget.value = "";
         }}
       />

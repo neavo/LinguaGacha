@@ -312,7 +312,9 @@ describe("AgentConversation", () => {
     vi.stubGlobal(
       "desktopApp",
       create_desktop_bridge_api_mock({
-        methods: { getPathForFile: (f: File) => `E:/資料/${f.name}` },
+        methods: {
+          getPathForFile: (f: File) => (f.name === "shot.png" ? "" : `E:/資料/${f.name}`),
+        },
       }),
     );
     vi.stubGlobal("ResizeObserver", TestResizeObserver);
@@ -379,24 +381,70 @@ describe("AgentConversation", () => {
     });
     await act(async () => target.dispatchEvent(e));
   };
+  /** 从指定表单所在区域选择文件，区分主输入和原位编辑。 */
+  const pick_files = async (root_el: Element, ...names: string[]) => {
+    const input = root_el.querySelector<HTMLInputElement>(".agent-composer__file-input")!;
+    Object.defineProperty(input, "files", {
+      configurable: true,
+      value: names.map((n) => new File([], n)),
+    });
+    await act(async () => input.dispatchEvent(new Event("change", { bubbles: true })));
+  };
 
-  it("拖入工程文件弹出预览并锁定输入；空白临时工程引导与首图转素材指令，后续按图片上传；各区域拖图均只追加一次", async () => {
+  it("粘贴本机文件时忽略附带文本并去重，混入截图时整批按引用和附件处理", async () => {
     project_state.active_project = {
       snapshot: { projectId: "temp", temporary: true, file_count: 0 },
     };
-    const input = build_state().input;
+    const { input } = build_state();
     const view = await render_page({ input, entries: [] });
-    expect(get_editor(view).contentDOM.getAttribute("aria-label")).toBe(
-      "agent_page.input.empty_project_placeholder",
-    );
 
-    // 空白临时工程首图转为素材导入指令，非空后转为图片上传
-    await drop_files(view.querySelector(".agent-page")!, "comic.png");
+    // 从实际接收粘贴的编辑区派发，让 CodeMirror 也能读到剪贴板文本。
+    async function paste(...names: string[]): Promise<void> {
+      const event = new Event("paste", { bubbles: true, cancelable: true });
+      Object.defineProperty(event, "clipboardData", {
+        value: {
+          types: ["Files", "text/plain"],
+          files: names.map((name) => new File([], name)),
+          getData: () => "clipboard text",
+        },
+      });
+      await act(async () => get_editor(view).contentDOM.dispatchEvent(event));
+    }
+
+    await paste("book.txt", "book.txt");
+    expect(input.draft.read().text).toContain("app.agent_input.import_sources");
+    expect(input.draft.read().text.match(/@file\(/gu)).toHaveLength(1);
+
+    await act(async () => input.draft.clear());
+    await paste("book.txt", "shot.png");
+    expect(input.draft.read().text.trim()).toBe(
+      '@file("E:/資料/book.txt") @image("uploads/webp-shot.png.png")',
+    );
+  });
+
+  it("空白临时工程选择素材只预填草稿，草稿非空后拖入图片作为附件", async () => {
+    project_state.active_project = {
+      snapshot: { projectId: "temp", temporary: true, file_count: 0 },
+    };
+    const { input } = build_state();
+    const view = await render_page({ input, entries: [] });
+
+    await pick_files(view, "comic.png");
+    expect(input.draft.read().text).toContain("app.agent_input.import_sources");
     expect(input.draft.read().text).toContain('@file("E:/資料/comic.png")');
-    await drop_files(view.querySelector(".cm-content")!, "extra.png");
+    expect(lifecycle.save_temporary_project).not.toHaveBeenCalled();
+
+    await drop_files(get_editor(view).contentDOM, "extra.png");
     expect(input.draft.read().text).toContain('@image("uploads/webp-extra.png.png")');
 
-    // 拖入 .lg 工程文件触发预览弹窗并锁定输入，确认后打开工程
+    // 拖入编辑区也应由整页接收，局部接收会绕过预填。
+    await act(async () => input.draft.clear());
+    await drop_files(get_editor(view).contentDOM, "script.txt");
+    expect(input.draft.read().text).toContain("app.agent_input.import_sources");
+  });
+
+  it("选择单个工程文件先锁定输入，确认预览后才打开工程", async () => {
+    const view = await render_page({});
     api_fetch_mock.mockResolvedValue({
       preview: {
         file_paths: ["a.txt"],
@@ -405,7 +453,8 @@ describe("AgentConversation", () => {
         translation_stats: build_project_translation_stats([]),
       },
     } as never);
-    await drop_files(get_editor(view).contentDOM, "已有工程.LG");
+    await pick_files(view, "已有工程.LG");
+    expect(lifecycle.request_open).not.toHaveBeenCalled();
     expect(get_editor(view).state.readOnly).toBe(true);
     await act(async () => portal_btn("primary-action").click());
     expect(lifecycle.request_open).toHaveBeenCalledExactlyOnceWith("E:/資料/已有工程.LG");
@@ -884,15 +933,17 @@ describe("AgentConversation", () => {
       },
     });
 
-    // 1. 原位编辑 user：隔离外部拖放、内部拖放 .lg 写入引用、保存后更新历史
+    // 1. 原位编辑 user：隔离外部拖放、内部拖放与选择 .lg 仅写入引用、保存后更新历史
     const user_edit = [
       ...view.querySelectorAll<HTMLButtonElement>(
         ".agent-message-frame--user .agent-message-actions button",
       ),
     ].find((b) => b.textContent === "agent_page.action.edit")!;
     await act(async () => user_edit.click());
+    const inline_form = view.querySelector(".agent-composer--inline")!;
     await drop_files(view.querySelector(".agent-page")!, "ignored.png");
-    await drop_files(view.querySelector(".agent-composer--inline")!, "other.lg");
+    await drop_files(inline_form, "other.lg");
+    await pick_files(inline_form, "picked.lg");
     expect(ordinary_input.draft.read().text).toBe("底部草稿");
 
     reviseRound.mockRejectedValueOnce(new Error("offline"));
@@ -909,7 +960,9 @@ describe("AgentConversation", () => {
     );
     expect(reviseRound).toHaveBeenLastCalledWith(
       "user-1",
-      expect.objectContaining({ text: expect.stringContaining('@file("E:/資料/other.lg")') }),
+      expect.objectContaining({
+        text: expect.stringContaining('@file("E:/資料/other.lg") @file("E:/資料/picked.lg")'),
+      }),
     );
 
     // 2. 队列项原位修改

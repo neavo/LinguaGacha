@@ -262,8 +262,8 @@ function collect_effective_anchor_paths(
   );
 }
 
-/** 系统拖放提供本机文件名，只有单个工程文件需要在分流前读取路径。 */
-function read_dropped_project(files: readonly File[]): string | null {
+/** 只有单独添加且能读取本机路径的工程文件才进入预览。 */
+function read_project_file(files: readonly File[]): string | null {
   const [file] = files;
   return files.length === 1 && file?.name.toLowerCase().endsWith(PROJECT_FILE_EXTENSION)
     ? read_file_path(file)
@@ -352,7 +352,7 @@ export function AgentConversation({
   const conversation_ref = useRef<HTMLElement | null>(null);
   const conversation_content_ref = useRef<HTMLDivElement | null>(null);
   const composer_ref = useRef<AgentComposerHandle | null>(null);
-  const [dropped_project, set_dropped_project] = useState<string | null>(null);
+  const [preview_project_path, set_preview_project_path] = useState<string | null>(null);
   const {
     following: follow_latest,
     follow_content: follow_conversation_content,
@@ -790,7 +790,7 @@ export function AgentConversation({
     lifecycle.busy ||
     active_inline_edit !== null ||
     input_transition.locked ||
-    dropped_project !== null;
+    preview_project_path !== null;
   useAgentInputRequest(
     composer_ref,
     !composer_locked && controls.transport === "ready" && controls.command === null,
@@ -832,23 +832,18 @@ export function AgentConversation({
     unavailable_reason !== null ||
     active_inline_edit !== null;
 
-  const file_drop_enabled = !composer_locked && controls.command === null;
-  /** 整个对话页先识别工程文件，其它文件交给主输入。 */
-  function handle_file_drop(files: readonly File[]): void {
-    const project = read_dropped_project(files);
+  /** 主对话统一处理拖放、选择和粘贴。工程预览优先于草稿编辑。 */
+  function handle_files(files: readonly File[]): void {
+    const project = read_project_file(files);
     if (project !== null) {
-      set_dropped_project(project);
+      set_preview_project_path(project);
       return;
     }
-    // 未命名空白对话拖入本机素材时直接预填翻译指令。
-    const can_prefill_translation =
-      active_project?.snapshot.temporary === true &&
-      !conversation_started &&
-      input.draft.is_empty() &&
-      files.length > 0;
-    if (can_prefill_translation) {
-      const source_paths = normalize_source_paths(read_file_paths(files).paths);
-      if (source_paths.length === files.length) {
+    if (active_project?.snapshot.temporary && !conversation_started && input.draft.is_empty()) {
+      // 混入无路径的截图时整批交给编辑器，避免预填时丢失附件。重复路径只导入一次。
+      const { paths, skipped } = read_file_paths(files);
+      const source_paths = normalize_source_paths(paths);
+      if (skipped.length === 0 && source_paths.length > 0) {
         composer_ref.current?.append_draft(format_agent_translation_request(t, source_paths).text);
         return;
       }
@@ -861,13 +856,13 @@ export function AgentConversation({
       <FileDropTarget
         label={t("app.drop.release")}
         target_ref={page_ref}
-        enabled={file_drop_enabled}
-        on_files={handle_file_drop}
+        enabled={!composer_locked && controls.command === null}
+        on_files={handle_files}
       />
-      {dropped_project !== null ? (
+      {preview_project_path !== null ? (
         <ProjectOpenPreviewDialog
-          path={dropped_project}
-          on_close={() => set_dropped_project(null)}
+          path={preview_project_path}
+          on_close={() => set_preview_project_path(null)}
         />
       ) : null}
       <section
@@ -1037,6 +1032,7 @@ export function AgentConversation({
                 usage={controls.usage}
                 model_selection={effective_model_selection}
                 input_state={input}
+                on_files={handle_files}
                 on_send={submit_message}
                 on_agent_model_select={change_agent_model_selection}
                 on_stop={stop}
