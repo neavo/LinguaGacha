@@ -155,15 +155,14 @@ function* page_batches(pages, byPage, rows, sizes, paths) {
   if (batch.length) yield batch;
 }
 
-/** 从当前版式确定区域结果与待绘字清单。 */
+/** 从当前版式确定报告条目与待绘字区域。 */
 function plan_page(page, records, rows, sizes, { assetRoot, scratch }, index) {
   const regions = new Map(page.regions.map((region) => [region.regionId, region]));
   const entries = [];
-  const candidates = [];
+  const byRegion = new Map();
   for (const decision of records) {
     const { regionId } = decision;
     const region = regions.get(regionId);
-    // 记录原始行号与区域类别，供 QA 阶段直接对应工程条目 row_number。
     const entry = {
       regionId,
       row: rows.get(page.pageId + "/" + regionId),
@@ -177,15 +176,17 @@ function plan_page(page, records, rows, sizes, { assetRoot, scratch }, index) {
     else if (decision.output === null) entry.reason = "translation_incomplete";
     else {
       const { text } = decision;
-      const size = sizes.get(page.pageId + "/" + regionId);
+      const size = sizes.get(page.pageId + "/" + region.regionId);
       const fontSize = size === null ? undefined : (size ?? region.fontSize); // null 只在本次试排恢复自动。
       const lettering = text.trim()
-        ? { regionId, text, ...(fontSize !== undefined && { fontSize }) }
+        ? { regionId: region.regionId, text, ...(fontSize !== undefined && { fontSize }) }
         : undefined;
-      candidates.push({ region, patches, lettering, entry });
+      byRegion.set(regionId, { region, patches, lettering, entry });
     }
   }
 
+  // 报告沿用条目顺序，排版与合成沿用物理顺序。
+  const candidates = page.regions.map(({ regionId }) => byRegion.get(regionId)).filter(Boolean);
   const lettering = candidates.flatMap(({ lettering }) => (lettering ? [lettering] : []));
   const scratchBase = path.join(scratch, String(index));
   const layout = lettering.length

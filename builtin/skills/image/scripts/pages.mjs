@@ -130,7 +130,7 @@ function region_in_group(regionId, group) {
 
 /** 首次从扫描结果准备全册，或在重分格时合并目标组改动后整册原子发布。 */
 export async function prepare_book(directory, selected, output, options = {}, repair) {
-  const { device = "auto" } = options;
+  const { device = "auto", readingDirection, spreadPageIds } = options;
   const correction = repair?.correction;
   const update = repair?.previous;
   const root = path.resolve(directory);
@@ -144,7 +144,7 @@ export async function prepare_book(directory, selected, output, options = {}, re
   try {
     const previous = previousDirectory && read_image_package_manifest(previousDirectory);
     const partitionFile = update && path.resolve(update, "partitions.json");
-    let partitions =
+    const partitions =
       partitionFile && existsSync(partitionFile)
         ? JSON.parse(readFileSync(partitionFile, "utf8"))
         : [];
@@ -152,38 +152,40 @@ export async function prepare_book(directory, selected, output, options = {}, re
       correction &&
       previous &&
       previous.book.pages.find((page) => page.pageId === correction.pageId);
-    const affected = new Set(
-      targetPage && correction
-        ? targetPage.regions
-            .filter(({ regionId }) => region_in_group(regionId, correction.group))
-            .map(({ regionId }) => regionId)
-        : [],
-    );
+    const regions =
+      targetPage?.regions.filter(({ regionId }) => region_in_group(regionId, correction.group)) ??
+      [];
+    const affected = new Set(regions.map(({ regionId }) => regionId));
+    let request = { readingDirection, spreadPageIds };
     if (correction) {
       if (!affected.size) throw new Error("Bubble group is missing from the prepared image");
-      partitions = partitions.filter(
-        (part) => part.pageId !== correction.pageId || part.group !== correction.group,
+      const index = partitions.findIndex(
+        (part) => part.pageId === correction.pageId && part.group === correction.group,
       );
-      partitions.push(correction);
+      // 只传目标组上一次的文字归属。页面顺序与其它区域沿用已经校验的准备包。
+      request = {
+        previous: previousDirectory,
+        repartition: correction,
+        previousParts: partitions[index]?.parts,
+        regions,
+        messages: Object.fromEntries(
+          previous.records
+            .filter(
+              ({ pageId, regionId }) => pageId === correction.pageId && affected.has(regionId),
+            )
+            .map(({ regionId, message }) => [regionId, message]),
+        ),
+        reserved: targetPage.regions
+          .filter(({ regionId, parts }) => !parts && !affected.has(regionId))
+          .map(({ regionId, box }) => ({ regionId, box })),
+      };
+      if (index < 0) partitions.push(correction);
+      else partitions[index] = correction;
     }
 
     const prepared = await pixels(
       "prepare",
-      {
-        root,
-        output: packageDirectory,
-        selected,
-        partitions,
-        ...(previousDirectory ? { previous: previousDirectory } : {}),
-        ...(correction && targetPage
-          ? {
-              repartition: { pageId: correction.pageId, group: correction.group },
-              reserved: targetPage.regions
-                .filter(({ regionId, parts }) => !parts && !affected.has(regionId))
-                .map(({ regionId, box }) => ({ regionId, box })),
-            }
-          : {}),
-      },
+      { root, output: packageDirectory, selected, ...request },
       device,
     );
     let { records } = prepared;
@@ -197,7 +199,6 @@ export async function prepare_book(directory, selected, output, options = {}, re
         if (!next || next.sha256 !== page.sha256 || next.relativePath !== page.relativePath)
           throw new Error("Image update requires the same scan");
 
-        const replacements = new Map(next.regions.map((region) => [region.regionId, region]));
         const retained = [];
         for (const region of page.regions) {
           if (page.pageId === correction.pageId && affected.has(region.regionId)) continue;
@@ -214,15 +215,10 @@ export async function prepare_book(directory, selected, output, options = {}, re
         }
         if (page.pageId === correction.pageId) {
           const start = page.regions.findIndex(({ regionId }) => affected.has(regionId));
-          retained.splice(start, 0, ...replacements.values());
+          retained.splice(start, 0, ...next.regions);
         }
         page.regions = retained;
       }
-      const oldRecords = new Map();
-      for (const record of previous.records)
-        if (record.pageId === correction.pageId && affected.has(record.regionId))
-          oldRecords.set(record.regionId, record);
-      records = records.map((record) => oldRecords.get(record.regionId) ?? record);
       let inserted = false;
       const replacements = records;
       records = previous.records.flatMap((record) => {
