@@ -42,6 +42,7 @@ type AgentComposerProps = {
   usage: AgentUsageSnapshot;
   model_selection: ModelSelectionController;
   input_state: AgentInputState;
+  on_files: (files: readonly File[]) => void;
   on_send: (message: AgentMessageInput) => void;
   on_agent_model_select: (change: ModelSelectionInput) => boolean;
   on_stop: () => Promise<void>;
@@ -76,7 +77,7 @@ export function AgentComposer(props: AgentComposerProps): JSX.Element {
     <AgentMessageEditor
       placeholder={props.placeholder}
       ref={props.ref}
-      page_handles_file_drop
+      on_files={props.on_files}
       read_only={editor_read_only}
       skills={props.skills}
       instructions={props.instructions}
