@@ -9,24 +9,20 @@ export function prepare_translation_targets(
   item_ids?: readonly number[],
   item_statuses?: readonly ItemStatus[],
 ): { items: TextTaskItemRecord[]; target_ids: Set<number> } {
-  const selected = item_ids === undefined ? null : new Set(item_ids);
+  const unmatched = item_ids === undefined ? null : new Set(item_ids); // 只索引指定的 ID，工程条目按主键唯一。
   const statuses = item_statuses === undefined ? null : new Set<string>(item_statuses);
-  if (selected !== null) {
-    const existing = new Set(items.map(read_task_item_id));
-    if ([...selected].some((id) => !existing.has(id)))
-      throw new AppError("request.validation_failed");
-  }
   const target_ids = new Set<number>();
   const prepared = items.map((item) => {
     const id = read_task_item_id(item);
-    const status = read_task_item_status(item);
-    const eligible = statuses === null || statuses.has(status);
-    if ((selected !== null && !selected.has(id)) || !eligible) return item;
+    // 先确认条目存在，再取状态交集。状态不匹配的条目仍属于有效 ID。
+    if (unmatched !== null && !unmatched.delete(id)) return item;
+    if (statuses !== null && !statuses.has(read_task_item_status(item))) return item;
     target_ids.add(id);
     return {
       ...item,
       status: "NONE",
     };
   });
+  if (unmatched?.size) throw new AppError("request.validation_failed");
   return { items: prepared, target_ids };
 }

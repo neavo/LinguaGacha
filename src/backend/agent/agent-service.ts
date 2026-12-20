@@ -19,6 +19,7 @@ import type { AgentFileAttachment } from "../../shared/agent";
 import { prepare_agent_message, type PreparedAgentMessage } from "./agent-message-input";
 import { BatchTaskCompletionError } from "../batch-task/batch-task-runtime";
 import type { ModelConfig } from "../../domain/model";
+import type { BatchTranslationSelection } from "../../domain/batch-translation";
 import type { ModelProviderCatalogReader } from "../llm/model-capability";
 import { create_agent_batch_item_translation_tool } from "./tools/batch-item-translation";
 import type { Storage } from "@earendil-works/pi-durable";
@@ -1383,13 +1384,22 @@ export class AgentService {
           throw error;
         }
       }),
-      create_agent_batch_item_translation_tool(async (request, thinking_downgrade, signal) => {
+      create_agent_batch_item_translation_tool(async (input, thinking_downgrade, signal) => {
         const execution = this.require_execution();
         // 用户停止后本轮不再启动翻译，明确拒绝以免把上次运行的事实当作本次结果。
         if (execution.batchStopped)
           throw new AgentToolError({ code: "batch_translation.stopped", stop_source: "user" });
         signal.throwIfAborted();
         this.runtime_gate.assert_agent_runtime(execution.lease);
+        const { targets_file, ...request } = input;
+        let selection: BatchTranslationSelection = request;
+        if (targets_file !== undefined) {
+          const targets = await this.workspace.read_translation_targets(targets_file, signal);
+          // 产品停止先于 SDK 工具取消生效，清单读取期间任一方取消都不能启动批译。
+          this.assert_execution(execution);
+          signal.throwIfAborted();
+          selection = { ...request, targets };
+        }
         const model = resolve_agent_batch_model(
           this.settings.read_setting(),
           this.model_config!,
@@ -1404,7 +1414,7 @@ export class AgentService {
             execution.lease,
             signal,
             model,
-            request,
+            selection,
             chat_id,
           );
           if (this.execution === execution && result.stop_source === "user")

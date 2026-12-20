@@ -278,11 +278,14 @@ export function sort_agent_skill_packages(
   });
 }
 
-/** 产品只注入能力事实，skill 路由规则由 system prompt 唯一拥有。 */
+/** 只向模型声明可自动调用的技能，选择规则由系统指令维护。 */
 export function format_agent_skills_for_system_prompt(
   skills: readonly AgentSkillCatalogDefinition[],
 ): string {
-  const model_skills = skills.filter((skill) => !skill.disableModelInvocation);
+  // 仅对筛选后的副本按名称排序，界面重排和系统区域设置都不应改变模型前缀。
+  const model_skills = skills
+    .filter((skill) => !skill.disableModelInvocation)
+    .sort((left, right) => (left.name < right.name ? -1 : left.name > right.name ? 1 : 0));
   if (model_skills.length === 0) return "";
   return [
     "<available_skills>",

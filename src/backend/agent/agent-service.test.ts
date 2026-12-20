@@ -120,7 +120,7 @@ const { initial_state, fake_state } = vi.hoisted(() => {
   const initial_state = () => ({
     mode: "success" as FakeMode,
     length_responses_remaining: 0,
-    batch_mode: false,
+    batch_translation: null as JsonRecord | null, // 模拟主控实际提交的工具参数。
     media_mode: false,
     thinking_downgrade: undefined as boolean | undefined,
     batch_request_on_retry: false,
@@ -174,6 +174,7 @@ const fake_streams: ProviderStreams = {
   streamSimple: (m, c, o) => create_fake_stream(m, c, o),
 };
 
+/** 记录 Pi 实际发出的上下文，分别驱动正文生成和压缩请求。 */
 function create_fake_stream(
   model: Model<string>,
   context: TranscriptContext,
@@ -213,6 +214,7 @@ function create_fake_stream(
   return faux.streamSimple(model, context, options);
 }
 
+/** 沿用工程的模型选择规则，用可暂停的本地供应商替代远端鉴权和生成。 */
 function register_fake_model(
   runtime: MutableModels,
   config: JsonRecord,
@@ -273,6 +275,7 @@ function register_fake_model(
   };
 }
 
+/** 按注册入口的参数位置传入会话绑定，允许用例切换请求协议。 */
 function fake_model_registrar(api = "faux") {
   return (
     runtime: MutableModels,
@@ -286,6 +289,7 @@ function fake_model_registrar(api = "faux") {
   ) => register_fake_model(runtime, config, api, binding);
 }
 
+/** 根据上一步是否已收到工具回执，决定继续调用、重试或结束本轮。 */
 function create_fake_response(context: TranscriptContext): FauxResponseStep {
   if (fake_state.length_responses_remaining > 0) {
     fake_state.length_responses_remaining--;
@@ -319,7 +323,7 @@ function create_fake_response(context: TranscriptContext): FauxResponseStep {
           { stopReason: "toolUse" },
         );
   }
-  if (fake_state.batch_mode) {
+  if (fake_state.batch_translation !== null) {
     const retry = after_tool && fake_state.batch_retries-- > 0;
     return after_tool && !retry
       ? fauxAssistantMessage("翻译完成")
@@ -330,7 +334,7 @@ function create_fake_response(context: TranscriptContext): FauxResponseStep {
               : "batch_item_translation",
             retry && fake_state.batch_request_on_retry
               ? { model_usage: "agent", request_file: "work/requests.json" }
-              : { item_statuses: ["NONE"] },
+              : fake_state.batch_translation,
             { id: "batch-translation" },
           ),
           { stopReason: "toolUse" },
@@ -418,6 +422,7 @@ function create_fake_response(context: TranscriptContext): FauxResponseStep {
   }
 }
 
+/** 提取最近一条用户消息的文本，避免把附图计入指令。 */
 function read_last_user_text(context: TranscriptContext): string {
   const m = context.messages.findLast((c) => c.role === "user");
   if (m?.role !== "user") return "";
@@ -426,6 +431,7 @@ function read_last_user_text(context: TranscriptContext): string {
     : m.content.flatMap((c) => (c.type === "text" ? [c.text] : [])).join("");
 }
 
+/** 按预设次数模拟摘要失败，供压缩恢复用例控制下一次结果。 */
 function create_summary_response(): AssistantMessage {
   if (fake_state.summary_failures_remaining > 0) {
     fake_state.summary_failures_remaining -= 1;
@@ -434,6 +440,7 @@ function create_summary_response(): AssistantMessage {
   return fauxAssistantMessage("压缩摘要");
 }
 
+/** 分开控制取消信号与实际收尾，用于检查等待期间的运行占用。 */
 function wait_gate(
   kind: "pending" | "summary",
   signal: AbortSignal | undefined,
@@ -1315,7 +1322,7 @@ describe("AgentService", () => {
       catalog: next_model_catalog,
     });
 
-    // batch_llm_request: 默认保留思考、显式降级取 OFF、专用媒体模型独立。
+    // `batch_llm_request` 默认沿用思考等级，显式降级可取 `OFF`，音视频模型独立选择。
     fake_state.media_mode = true;
     f.select_agent_model("next");
     await f.service.send_message({ text: "保留" });
@@ -1337,23 +1344,42 @@ describe("AgentService", () => {
       model_id: "media-model",
     });
 
-    // batch_item_translation: 跟随主模型默认降级，固定偏好使用保存值。
+    // `batch_item_translation` 跟随主控时默认降级，切换到固定模型后采用其保存值。
     fake_state.media_mode = false;
-    fake_state.batch_mode = true;
+    fake_state.batch_translation = { item_statuses: ["NONE"] };
     await f.service.send_message({ text: "跟随翻译" });
     await wait_for_idle(f.service);
     expect(batch_tr.mock.calls[0]?.[2]).toMatchObject({ id: "next", thinking: { level: "OFF" } });
     f.select_batch_translation_model("active");
+    fake_state.batch_translation = { targets_file: "work/targets.json", item_statuses: ["NONE"] };
     await f.service.send_message({ text: "固定翻译" });
     await wait_for_idle(f.service);
+    expect(f.workspace.read_translation_targets).toHaveBeenCalledWith(
+      "work/targets.json",
+      expect.any(AbortSignal),
+    );
     expect(batch_tr.mock.calls[1]?.[2]).toMatchObject({ id: "active", model_id: "test-model" });
+    expect(batch_tr.mock.calls[1]?.[3]).toEqual({
+      targets: { target_language: "ZH", items: [{ item_id: 1, fp: "fp-1" }] },
+      item_statuses: ["NONE"],
+    });
+
+    // 取消时清单可能已读完，迟到的读取结果不能再启动批译。
+    batch_tr.mockClear();
+    fake_state.hold_tool_execution = true;
+    await f.service.send_message({ text: "取消读取中的清单" });
+    await vi.waitFor(() => expect(fake_state.release_tool_execution).not.toBeNull());
+    await f.service.stop();
+    fake_state.release_tool_execution?.();
+    await wait_for_idle(f.service);
+    expect(batch_tr).not.toHaveBeenCalled();
 
     // 用户停止（含收尾异常）后同轮禁止再调批量工具，下一用户轮次恢复。
     for (const [cleanup_failed, switch_tool] of [
       [false, false],
       [true, true],
     ] as const) {
-      fake_state.batch_mode = true;
+      fake_state.batch_translation = { item_statuses: ["NONE"] };
       fake_state.batch_retries = 2;
       fake_state.batch_request_on_retry = switch_tool;
       const run = vi.fn(async () => {
@@ -1436,6 +1462,7 @@ describe("AgentService", () => {
     expect(service.get_snapshot().model).toEqual({ id: "active", thinkingLevel: "OFF" });
   });
 
+  /** 在内存数据库中打开真实会话，工作区、供应商和批量任务由用例控制。 */
   async function create_service({
     acp,
     batch_translation,
@@ -1547,6 +1574,10 @@ describe("AgentService", () => {
       read_document: vi.fn(async () => ({ path: "work/report.md", content: "报告" })),
       describe_file: vi.fn(),
       read_document_image: vi.fn(async () => ({ bytes: new Uint8Array(), mime: "image/png" })),
+      read_translation_targets: vi.fn(async () => {
+        await wait_held_tool();
+        return { target_language: "ZH", items: [{ item_id: 1, fp: "fp-1" }] };
+      }),
       invalidate_links: vi.fn(),
       activate_chat: vi.fn(async () => undefined),
       close: vi.fn(async () => undefined),
@@ -1661,6 +1692,7 @@ describe("AgentService", () => {
   }
 });
 
+/** 让下一次大工具回执触发自动压缩，检查调用与结果能否成对保留。 */
 async function prepare_long_tool_history(
   service: AgentService,
   read_items: ReturnType<typeof vi.fn<() => JsonRecord[]>>,
@@ -1682,6 +1714,7 @@ async function prepare_long_tool_history(
   }
 }
 
+/** 准备足够多的已完成轮次，让手动压缩能找到历史切点。 */
 async function prepare_history(service: AgentService): Promise<void> {
   for (const r of [1, 2, 3, 4]) {
     await service.send_message({ text: `第${r}轮${"x".repeat(40_000)}` });
@@ -1689,10 +1722,12 @@ async function prepare_history(service: AgentService): Promise<void> {
   }
 }
 
+/** 发送回执只表示受理，等公开状态回到空闲后再检查最终结果。 */
 async function wait_for_idle(service: AgentService): Promise<void> {
   await vi.waitFor(() => expect(service.get_snapshot().state).toBe("idle"));
 }
 
+/** 从公开时间线按调用身份读取 JSON 回执。 */
 function read_tool_output(service: AgentService, id: string): JsonRecord {
   const entry = service
     .get_snapshot()
@@ -1704,6 +1739,7 @@ function read_tool_output(service: AgentService, id: string): JsonRecord {
 type PublishedChange = (AgentChatChange | Extract<AgentChatEvent, { type: "snapshot_seed" }>) & {
   revision: number;
 };
+/** 展开批量事件并保留同一修订号，便于核对增量与快照的顺序。 */
 function change_calls(publish: { mock: { calls: unknown[][] } }): Array<[string, PublishedChange]> {
   return publish.mock.calls.flatMap(([topic, payload]) => {
     const event = payload as AgentChatEvent;

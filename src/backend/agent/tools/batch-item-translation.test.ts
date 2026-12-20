@@ -29,8 +29,11 @@ describe("Agent 条目批量翻译工具", () => {
     expect(validate({ item_statuses: ["PROCESSED", "EXCLUDED"] })).toEqual({
       item_statuses: ["PROCESSED", "EXCLUDED"],
     });
+    const from_file = { targets_file: "work/targets.json", item_statuses: ["NONE"] };
+    expect(validate(from_file)).toEqual(from_file);
     for (const invalid of [
       { item_ids: [] },
+      { targets_file: "" },
       { item_statuses: [] },
       { item_ids: [0] },
       { item_ids: [1.5] },
@@ -42,6 +45,15 @@ describe("Agent 条目批量翻译工具", () => {
     }
 
     const signal = new AbortController().signal;
+    for (const invalid of [{}, { item_ids: [1], targets_file: from_file.targets_file }]) {
+      await expect(
+        tool.execute(invalid, ...agent_tool_call("invalid", signal)),
+      ).rejects.toMatchObject({
+        details: { code: "request.validation_failed" },
+      });
+    }
+    expect(run).not.toHaveBeenCalled();
+
     const result = tool.execute(request, ...agent_tool_call("batch", signal));
     await Promise.resolve();
     expect(run).toHaveBeenCalledWith(request, true, signal);
@@ -49,10 +61,10 @@ describe("Agent 条目批量翻译工具", () => {
     expect((await result).details).toEqual({ status: "done", items: null, usage: null });
 
     await tool.execute(
-      { ...request, thinking_downgrade: false },
+      { ...from_file, thinking_downgrade: false },
       ...agent_tool_call("batch", signal),
     );
-    expect(run).toHaveBeenLastCalledWith(request, false, signal);
+    expect(run).toHaveBeenLastCalledWith(from_file, false, signal);
   });
 
   it("正常、停止、零目标与完成异常回执均准确统计条目与用量，异常不覆盖原因 status", async () => {

@@ -13,6 +13,7 @@ import {
   select_agent_skills,
 } from "./agent-skills";
 
+/** 将内置和用户技能目录都限定在用例的临时目录中。 */
 function create_paths(app_root: string): AppPathService {
   return new AppPathService({
     appRoot: app_root,
@@ -22,18 +23,21 @@ function create_paths(app_root: string): AppPathService {
   });
 }
 
+/** 按用例指定的目录结构写入技能正文或展示设置。 */
 function write_skill(file_path: string, content: string): void {
   fs.mkdirSync(path.dirname(file_path), { recursive: true });
   fs.writeFileSync(file_path, content, "utf8");
 }
 
 describe("Agent skill 加载与投影", () => {
-  it("系统清单投影全部自动能力并转义 XML，不受 UI 可见性影响", () => {
-    const prompt = format_agent_skills_for_system_prompt([
+  it("技能重排不改变模型目录，目录只包含转义后的自动调用能力", () => {
+    const skills = [
       { name: "visible", description: "使用 <能力> & 规则", disableModelInvocation: false },
       { name: "manual", description: "仅手动调用", disableModelInvocation: true },
-      { name: "knowledge", description: "UI 隐藏知识", disableModelInvocation: false },
-    ]);
+      { name: "knowledge", description: "知识", disableModelInvocation: false },
+    ];
+    const prompt = format_agent_skills_for_system_prompt(skills);
+    expect(format_agent_skills_for_system_prompt(skills.toReversed())).toBe(prompt);
     expect(prompt).toContain("<name>visible</name>");
     expect(prompt).toContain("<name>knowledge</name>");
     expect(prompt).toContain("使用 &lt;能力&gt; &amp; 规则");

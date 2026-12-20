@@ -1,4 +1,7 @@
+import type { BatchTranslationTargetSnapshot } from "../../domain/batch-translation";
+import { AppError } from "../../shared/error";
 import type { CacheReadPort } from "../cache/cache-types";
+import { project_agent_workspace_item } from "../project/agent-workspace-write";
 import { ProjectWriteStore, type ProjectWriteSectionAck } from "../project/project-write-store";
 import { normalize_translation_item_patches } from "../project/project-write-request";
 import {
@@ -44,8 +47,29 @@ export class BatchTranslationProjectStore {
       : await this.write_store.apply_translation_item_patches(request);
   }
 
-  /** 读取隔离的完整工程事实；目标准备由规划层负责。 */
-  public get_translation_items(): TextTaskItemRecord[] {
+  /** 在工程翻译占用内先核对整份清单，再交给规划层筛选状态。 */
+  public get_translation_items(targets?: BatchTranslationTargetSnapshot): TextTaskItemRecord[] {
+    if (targets) this.check_targets(targets);
     return structuredClone(this.cache.items.readItems());
+  }
+
+  /** 只核对选中条目的指纹，允许同工程的其他条目在筛选后发生变化。 */
+  private check_targets(targets: BatchTranslationTargetSnapshot): void {
+    if (targets.target_language !== this.cache.settings.readBlock().target_language)
+      throw new AppError("data.revision_conflict", {
+        public_details: { action: "workspace_run", reason: "target_language_changed" },
+      });
+
+    for (const { item_id, fp } of targets.items) {
+      const current = this.cache.items.readItem(item_id); // 直接复用工程缓存的主键索引。
+      if (!current || project_agent_workspace_item(current).fp !== fp)
+        throw new AppError("data.revision_conflict", {
+          public_details: {
+            action: "workspace_run",
+            reason: current ? "fp_mismatch" : "target_missing",
+            item_id,
+          },
+        });
+    }
   }
 }
