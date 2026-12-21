@@ -37,6 +37,15 @@ def box_mask(shape, boxes):
     return mask
 
 
+def core_mask(shape, lines, origin=(0, 0)):
+    """将一组 OCR 行的 `coreBox` 按局部原点画入同一张二值掩码。"""
+    ox, oy = origin
+    return box_mask(
+        shape,
+        [np.asarray(line["coreBox"], np.int32) - [ox, oy] for line in lines],
+    )
+
+
 def _major_components(mask, min_pixels=0):
     """扫描清理和轮廓分格共用面积门槛，扫描时还需剔除绝对面积过小的碎片。"""
     total = np.count_nonzero(mask)
@@ -57,40 +66,83 @@ def keep_major_mask(mask):
     return cleaned
 
 
-def keep_text_components(mask, own_core):
-    """气泡避让非己方文字核后，仅保留包含己方文字的连通分量以清除断尾孤岛。"""
-    count, labels = cv2.connectedComponents((mask > 0).astype(np.uint8))
-    if count <= 2:
-        return mask
+def keep_connected(mask, seed):
+    """仅保留 `mask` 中与 `seed` 相交的连通分量，无相交时返回全零掩码。"""
+    binary = mask > 0
+    count, labels = cv2.connectedComponents(binary.astype(np.uint8))
+    if count <= 1:
+        return np.zeros(mask.shape, np.uint8)
     keep = np.zeros(count, bool)
-    keep[labels[(mask > 0) & (own_core > 0)]] = True
+    keep[labels[binary & (seed > 0)]] = True
     keep[0] = False
-    if not np.any(keep):
-        return mask
     return np.where(keep[labels], 255, 0).astype(np.uint8)
 
 
-def owner_for_text(record, occupied):
-    """气泡至少覆盖一半文字框才取得归属，避免误收邻近的无框字。"""
-    points = np.asarray(record["box"], np.int32)
-    h, w = occupied.shape
-    x0 = max(0, int(points[:, 0].min()))
-    y0 = max(0, int(points[:, 1].min()))
-    x1 = min(w, int(points[:, 0].max()) + 1)
-    y1 = min(h, int(points[:, 1].max()) + 1)
-    if x0 >= x1 or y0 >= y1:
+def keep_text_components(mask, own_core):
+    """气泡避让非己方文字核后，仅保留包含己方文字的连通分量以清除断尾孤岛。"""
+    kept = keep_connected(mask, own_core)
+    return kept if np.any(kept) else mask  # 避免极端情况下将整泡清空。
+
+
+def ocr_supports(records, shape):
+    """预建每条 OCR 外扩框的局部裁剪掩码与覆盖像素门槛，供空泡过滤与归属判定复用。"""
+    h, w = shape
+    supports = []  # 与 records 同序，每项为 (x0, y0, x1, y1, 布尔掩码, 最小覆盖像素数) 或 None。
+    for record in records:
+        points = np.asarray(record["box"], np.int32)
+        x0 = max(0, int(points[:, 0].min()))
+        y0 = max(0, int(points[:, 1].min()))
+        x1 = min(w, int(points[:, 0].max()) + 1)
+        y1 = min(h, int(points[:, 1].max()) + 1)
+        if x0 >= x1 or y0 >= y1:
+            supports.append(None)
+            continue
+        support = np.zeros((y1 - y0, x1 - x0), np.uint8)
+        cv2.fillConvexPoly(support, points - [x0, y0], 255)
+        pixels = int(np.count_nonzero(support))
+        supports.append(
+            (x0, y0, x1, y1, support > 0, pixels * OWNER_MIN_COVERAGE)
+            if pixels
+            else None
+        )
+    return supports
+
+
+def covered_ocr_ids(mask, origin, supports, candidates=None):
+    """返回局部气泡掩码按 `OWNER_MIN_COVERAGE` 覆盖的 OCR 下标集合。"""
+    ox, oy = origin
+    mh, mw = mask.shape
+    mx1, my1 = ox + mw, oy + mh
+    hits = set()
+    indices = range(len(supports)) if candidates is None else candidates
+    for idx in indices:
+        item = supports[idx]
+        if item is None:
+            continue
+        x0, y0, x1, y1, support, min_hits = item
+        ix0, iy0 = max(ox, x0), max(oy, y0)
+        ix1, iy1 = min(mx1, x1), min(my1, y1)
+        if ix0 >= ix1 or iy0 >= iy1:
+            continue
+        overlap = (mask[iy0 - oy : iy1 - oy, ix0 - ox : ix1 - ox] > 0) & support[
+            iy0 - y0 : iy1 - y0, ix0 - x0 : ix1 - x0
+        ]
+        if int(np.count_nonzero(overlap)) >= min_hits:
+            hits.add(idx)
+    return hits
+
+
+def owner_for_text(support, occupied):
+    """气泡至少覆盖一半 OCR 外扩框才取得归属，避免误收邻近的无框文字。"""
+    if support is None:
         return None
-    support = np.zeros((y1 - y0, x1 - x0), np.uint8)
-    cv2.fillConvexPoly(support, points - [x0, y0], 255)
-    pixels = np.count_nonzero(support)
-    if not pixels:
-        return None
-    ids, counts = np.unique(occupied[y0:y1, x0:x1][support > 0], return_counts=True)
+    x0, y0, x1, y1, mask, min_hits = support
+    ids, counts = np.unique(occupied[y0:y1, x0:x1][mask], return_counts=True)
     ranked = [(int(count), int(owner)) for owner, count in zip(ids, counts) if owner]
     if not ranked:
         return None
     count, owner = max(ranked)
-    return owner if count >= pixels * OWNER_MIN_COVERAGE else None
+    return owner if count >= min_hits else None
 
 
 def build_text_ownership(shape, candidates):
@@ -99,7 +151,7 @@ def build_text_ownership(shape, candidates):
     owners = np.zeros(shape, np.int32)
     priorities = np.zeros(shape, np.uint8)
     distances = np.full(shape, np.inf, np.float32)
-    # 排版避让单独构建：无框仅保留真实文字核，避免大字扩框侵占邻近气泡内部空白。
+    # 排版避让统一仅保留真实文字核，避免外扩框侵占邻近气泡或无框区的内部空白。
     layout_owners = np.zeros(shape, np.int32)
     layout_priorities = np.zeros(shape, np.uint8)
     layout_distances = np.full(shape, np.inf, np.float32)
@@ -139,7 +191,7 @@ def build_text_ownership(shape, candidates):
         owners[crop][take] = index
         priorities[crop][take] = rank[take]
         distances[crop][take] = distance[take]
-        layout_inside = inside if bubble else c_mask > 0
+        layout_inside = c_mask > 0
         layout_take = layout_inside & (
             (priority > layout_priorities[crop])
             | (
@@ -160,16 +212,12 @@ def voronoi_owners(origin, line_groups, support_mask):
 
     任一组在 `support_mask` 内无有效种子或与其他组种子重叠时返回 `None`。
     """
-    ox, oy = origin
     support = support_mask != 0
     shape = support.shape
     distances = np.full(shape, np.inf, np.float32)
     owners = np.zeros(shape, np.int32)
     for index, lines in enumerate(line_groups, 1):
-        cores = box_mask(
-            shape,
-            [np.asarray(line["coreBox"], np.int32) - [ox, oy] for line in lines],
-        )
+        cores = core_mask(shape, lines, origin)
         seed = (cores != 0) & support
         # 已分配的文字核距离为零。相同距离的空白像素保留先到的归属。
         if not np.any(seed) or np.any(distances[seed] == 0):
