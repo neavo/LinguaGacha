@@ -53,7 +53,12 @@ export async function scan(sources, directory, device = "auto") {
     const scanned = await pixels("scan", { pages: pageSpecs, output: stage }, device);
     if (scanned.pages.length !== pageSpecs.length) throw new Error("Invalid image scan result");
     renameSync(stage, target);
-    return { directory: target, ...scanned };
+    return {
+      directory: target,
+      pages: scanned.pages,
+      sheets: scanned.sheets,
+      ...(scanned.runtime ? { runtime: scanned.runtime } : {}),
+    };
   } finally {
     await rm(stage, { recursive: true, force: true });
   }

@@ -122,6 +122,7 @@ const { initial_state, fake_state } = vi.hoisted(() => {
     length_responses_remaining: 0,
     batch_translation: null as JsonRecord | null, // 模拟主控实际提交的工具参数。
     media_mode: false,
+    batch_request_usage: "media" as "agent" | "batch_translation" | "media",
     thinking_downgrade: undefined as boolean | undefined,
     batch_request_on_retry: false,
     batch_retries: 0,
@@ -312,7 +313,7 @@ function create_fake_response(context: TranscriptContext): FauxResponseStep {
           fauxToolCall(
             "batch_llm_request",
             {
-              model_usage: "media",
+              model_usage: fake_state.batch_request_usage,
               request_file: "work/requests.json",
               ...(fake_state.thinking_downgrade === undefined
                 ? {}
@@ -1343,6 +1344,20 @@ describe("AgentService", () => {
       id: "media",
       model_id: "media-model",
     });
+    // `batch_llm_request` 选用 `batch_translation` 且命中专用纯文本译模时自动回退主控并按主控降级。
+    fake_state.batch_request_usage = "batch_translation";
+    fake_state.thinking_downgrade = true;
+    f.select_batch_translation_model("sakura-1");
+    await f.service.send_message({ text: "翻译子模型专用回退" });
+    await wait_for_idle(f.service);
+    expect(batch_req.mock.calls[3]![3].model).toMatchObject({
+      id: "next",
+      model_id: "next-model",
+      thinking: { level: "OFF" },
+    });
+    fake_state.batch_request_usage = "media";
+    fake_state.thinking_downgrade = undefined;
+    f.select_batch_translation_model(null);
 
     // `batch_item_translation` 跟随主控时默认降级，切换到固定模型后采用其保存值。
     fake_state.media_mode = false;
@@ -1544,6 +1559,22 @@ describe("AgentService", () => {
                 id: "next",
                 thinking: { level: "HIGH" },
                 model_id: "next-model",
+                threshold: { input_token_limit: 4096, output_token_limit: 1024 },
+              },
+            ],
+          },
+          {
+            id: "prov-sakura",
+            name: "Sakura",
+            provider: "sakura",
+            protocol: "openai-completions",
+            api_url: "http://127.0.0.1:8080/v1",
+            api_key: "",
+            models: [
+              {
+                id: "sakura-1",
+                thinking: { level: "OFF" },
+                model_id: "sakura-14b",
                 threshold: { input_token_limit: 4096, output_token_limit: 1024 },
               },
             ],

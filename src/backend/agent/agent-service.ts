@@ -1361,6 +1361,7 @@ export class AgentService {
           input.thinking_downgrade === true,
           this.options.providers,
           this.options.acp,
+          { fallback_dedicated_translation: true }, // 通用批量请求命中专用纯文本译模时自动回退主控。
         );
         try {
           const result = await this.batch_requests.run(

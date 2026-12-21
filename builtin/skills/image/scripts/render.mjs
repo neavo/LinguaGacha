@@ -18,6 +18,7 @@ const QA_SUFFIX = ".webp"; // 路径冲突检查和实际输出使用同一后�
 const MAX_BATCH_PAGES = 10; // 素材预算允许时，与 QA 分组对齐。
 const MAX_BATCH_BYTES = 64_000_000; // 单批预估素材与距离场载荷上限，防止撑大跨进程帧。
 const RENDER_MODES = new Set(["all", "qa", "deliver"]); // 允许的产出模式：全部、仅 QA 或仅交付。
+const SMALL_FONT_THRESHOLD = 12; // 报告低字号提示门槛，与技能 QA 挤压核查口径一致。
 
 /** 从同一份快照按模式生成译图、双语双拼图或 QA 对照图。所有目标页成功后才发布目录。 */
 export async function render({
@@ -107,11 +108,22 @@ export async function render({
         console.log(`Image page ${files.length}/${pages.length}: ${report.path}`);
       }
     }
-    const summary = { translated: 0, originals: 0, failures: 0 };
+    const summary = {
+      translated: 0, // 实际出图区域数（含仅消字）。
+      eraseOnly: 0, // 已完成但译文为空白、仅消字不写字的区域数。
+      originals: 0, // 保持原图的区域数（主动保留加失败回退）。
+      failures: 0, // 带失败 `reason` 的区域数。
+      smallFontCount: 0, // 实绘字号不大于低字号门槛的区域数。
+    };
     for (const { entries } of files) {
       for (const entry of entries) {
-        if (entry.output === "translated") summary.translated++;
-        else summary.originals++;
+        if (entry.output === "translated") {
+          summary.translated++;
+          if (entry.fontSize === undefined) summary.eraseOnly++;
+          else if (entry.fontSize <= SMALL_FONT_THRESHOLD) summary.smallFontCount++;
+        } else {
+          summary.originals++;
+        }
         if (entry.reason) summary.failures++;
       }
     }

@@ -19,6 +19,7 @@ import {
   normalize_model_selection,
   type AgentModelUsage,
 } from "../../domain/model";
+import { is_dedicated_translation_model } from "../../domain/model-provider";
 import type { AgentChatModelBinding } from "../../shared/agent";
 import * as AppErrors from "../../shared/error";
 import {
@@ -70,9 +71,17 @@ export function resolve_agent_batch_model(
   thinking_downgrade: boolean,
   providers: ModelProviderCatalogReader,
   acp?: AcpCapabilityReader,
+  options?: { fallback_dedicated_translation?: boolean },
 ): ModelConfig {
-  const model = resolve_agent_model(config, agent_model, usage, providers);
-  if (model === null) throw new AppErrors.AppError("model.not_found");
+  const resolved = resolve_agent_model(config, agent_model, usage, providers);
+  if (resolved === null) throw new AppErrors.AppError("model.not_found");
+  // 专用纯文本翻译模型只接受逐行翻译协议；通用批量请求命中时回退主控后再应用思考降级。
+  const model =
+    options?.fallback_dedicated_translation === true &&
+    usage === "batch_translation" &&
+    is_dedicated_translation_model(resolved)
+      ? agent_model
+      : resolved;
   if (!thinking_downgrade) return model;
   // 按升序查找第一个显式等级，跳过表示平台默认策略的 `DEFAULT`。
   const level = resolve_model_capability(

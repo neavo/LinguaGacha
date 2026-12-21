@@ -1,7 +1,6 @@
-"""文字版式测量、无框分组、气泡文字间距分组、日文注音关联与漫画阅读顺序。"""
+"""文字版式测量、无框分组、气泡文字间距分组与漫画阅读顺序。"""
 
 import math
-import re
 from dataclasses import dataclass
 
 import cv2
@@ -45,15 +44,19 @@ ALIGN_CENTER_TO_LEFT_RATIO = 2.2  # 中心偏差至少为左缘偏差的倍数�
 BUBBLE_INLINE_GAP_RATIO = 0.5  # 沿阅读方向的行内间距上限。
 BUBBLE_VERTICAL_COL_GAP_RATIO = 0.75  # 竖排文字的列间距上限。
 BUBBLE_HORIZONTAL_ROW_GAP_RATIO = 0.5  # 横排文字的行间距上限。
-BUBBLE_SPLIT_MIN_CHARS = 2  # 拆出的每个新子组最少包含的有效文字字符数。
+# 拆出的每个新子组最小累计长宽比跨度；严禁调高至 1.8 以上，否则误合并短句连体泡。
+BUBBLE_SPLIT_MIN_SPAN = 1.5
 
-# 竖排日文气泡的候选注音空间关系判据，同时约束字宽与单字占高以防误伤短句正文。
-RUBY_KANA_PATTERN = re.compile(r"[ぁ-ゖー]+")
-RUBY_KANJI_PATTERN = re.compile(r"[一-龯々]")
-RUBY_MAX_WIDTH_RATIO = 0.7  # 注音列宽相对主体汉字列宽的上限。
-RUBY_MAX_PITCH_RATIO = 0.7  # 注音单字符占用高度相对主体单字符高度的上限。
-RUBY_MAX_GAP_RATIO = 0.25  # 注音列左缘距主体汉字列右缘的最大间距比例。
-RUBY_MIN_OVERLAP_RATIO = 0.8  # 注音列与主体汉字列的最低纵向重叠比例。
+# 无框竖排旁注贴靠归并阈值，使紧贴主体右侧的窄小假名在扫描期并入同一区域。
+UNFRAMED_RUBY_MAX_TILT = math.radians(10)  # 主体与旁注允许的最大倾角差。
+UNFRAMED_RUBY_BASE_MIN_ASPECT = 2.0  # 主体竖列最小高宽比，排除近正方形拟声词。
+UNFRAMED_RUBY_MAX_WIDTH_RATIO = 0.68  # 旁注宽度相对主体宽度的上限。
+UNFRAMED_RUBY_MAX_GAP_RATIO = 0.25  # 旁注左缘距主体右缘的最大间距比例。
+UNFRAMED_RUBY_MIN_OVERLAP = 0.80  # 旁注与主体的最低纵向重叠比例。
+
+# 页边出版长栏暂移阈值，防止纵贯多格的杂志边栏打断 XY-cut 分镜排序。
+MARGIN_STRIP_EDGE_RATIO = 1 / 8  # 左/右页边带相对单页宽度的占比。
+MARGIN_STRIP_MIN_HEIGHT_RATIO = 1 / 3  # 长栏最低高度占页高比例。
 
 
 def box_size(box):
@@ -257,73 +260,24 @@ def layout_fields(region):
     }
 
 
-def _ruby_relations(lines):
-    """只给竖排气泡提供注音建议。字宽和单字高度共同排除紧邻的短句正文。"""
-    bases, readings = [], []
-    for line in lines:
-        text = line["text"].strip()
-        width, height = box_size(line["box"])
-        if not text or height < width:
-            continue
-        metrics = (line, box_bounds(line["box"]), width, height / len(text))
-        if RUBY_KANJI_PATTERN.search(text):
-            bases.append(metrics)
-        elif RUBY_KANA_PATTERN.fullmatch(text):
-            readings.append(metrics)
-
-    for ruby, (x, top, _, bottom), width, pitch in readings:
-        matches = []
-        for base, (left, y0, right, y1), size, base_pitch in bases:
-            # 旁注紧贴正文右缘。多列同时满足时优先最近者，再比较纵向重叠。
-            overlap = min(bottom, y1) - max(top, y0)
-            if (
-                width <= size * RUBY_MAX_WIDTH_RATIO
-                and pitch <= base_pitch * RUBY_MAX_PITCH_RATIO
-                and (left + right) / 2 <= x <= right + size * RUBY_MAX_GAP_RATIO
-                and overlap >= max(1, bottom - top) * RUBY_MIN_OVERLAP_RATIO
-            ):
-                matches.append((abs(x - right), -overlap, base))
-        if matches:
-            base = min(matches, key=lambda match: match[:2])[2]
-            yield {
-                "textBoxId": ruby["textBoxId"],
-                "baseTextBoxId": base["textBoxId"],
-                "text": ruby["text"],
-                "base": base["text"],
-            }
-
-
 def build_candidate(region_id, group, kind, lines):
-    """组织区域原文与全部原始 OCR 框，并在检出竖排注音时附带归属证据与正文组合建议。"""
+    """组织区域几何版式与全部检测框，原文由后续视觉批量识字填充。"""
     ordered = list(lines)
     layout = text_layout(ordered)
-    message = join_text_fragments(line["text"] for line in ordered)
-    candidate = {
+    return {
         "regionId": region_id,
         "group": group,
         "kind": kind,
         **layout,
-        "message": message,
         "lines": [
             {
                 "textBoxId": line["textBoxId"],
                 "box": np.asarray(line["box"], np.int32).tolist(),
                 "coreBox": np.asarray(line["coreBox"], np.int32).tolist(),
-                "text": line["text"],
             }
             for line in ordered
         ],
     }
-    # 注音只影响供审阅的正文建议。消字、取色和默认原文始终使用全部 OCR 行。
-    if kind == "bubble" and layout["direction"] == "vertical-rl" and len(lines) > 1:
-        ruby = list(_ruby_relations(ordered))
-        if ruby:
-            ids = {pair["textBoxId"] for pair in ruby}
-            candidate["ruby"] = ruby
-            candidate["body"] = join_text_fragments(
-                line["text"] for line in ordered if line["textBoxId"] not in ids
-            )
-    return candidate
 
 
 def line_group_order(groups, direction):
@@ -390,14 +344,21 @@ def group_bubble_lines(lines):
         )
 
     chunks = _connected_lines(lines, adjacent)
-    # 拦截问叹号、省略号或单字母残片被单独切出；原本独立的单字气泡在入口已放行不受影响。
+
+    def chunk_span(chunk):
+        """累加组内各框长宽比，以纯几何方式度量有效文字跨度。"""
+        total = 0.0
+        for line in chunk:
+            width, height = box_size(line["box"])
+            total += max(width, height) / max(1.0, min(width, height))
+        return total
+
+    # 拦截问叹号、省略号或单字残片被单独切出；原本独立的单字气泡在入口已放行不受影响。
     if len(chunks) == 1 or any(
-        sum(ch.isalnum() for line in chunk for ch in line["text"])
-        < BUBBLE_SPLIT_MIN_CHARS
-        for chunk in chunks
+        chunk_span(chunk) < BUBBLE_SPLIT_MIN_SPAN for chunk in chunks
     ):
         return [lines]
-    # 距离场把等距像素留给先到的组。先按空间排序，避免 OCR 返回顺序改变格界。
+    # 距离场把等距像素留给先到的组。先按空间排序，避免检测顺序改变格界。
     return [chunks[i] for i in line_group_order(chunks, direction)]
 
 
@@ -406,10 +367,11 @@ class _UnframedLine:
     """每个无框片段只测量一次，供同页两两比较。"""
 
     core: np.ndarray  # 文字核用于测距，外扩框只提供字号尺度和背景。
-    area: float
-    short: float
-    long: float
-    vertical: bool
+    bounds: tuple[float, float, float, float]  # 外扩框轴对齐外接边界 `(x0, y0, x1, y1)`。
+    area: float  # 文字核像素面积，用于重叠合并判定。
+    short: float  # 外扩框短边（估算字号尺度）。
+    long: float  # 外扩框长边，用于加权计算共同阅读轴。
+    vertical: bool  # 是否为竖排文字框。
     tilt: float  # 相对横轴或竖轴的顺时针偏角（弧度）。
     background: float  # 外环灰度中位数。
 
@@ -436,6 +398,7 @@ def _measure_line(gray, record):
     tilt = math.atan2(-dx, dy) if vertical else math.atan2(dy, dx)
     return _UnframedLine(
         core,
+        box_bounds(box),
         max(1, cv2.contourArea(core)),
         min(width, height),
         max(width, height),
@@ -474,10 +437,42 @@ def _separated_by_divider(gray, rad, a, b, background):
     return np.mean(strip < threshold, axis=axis).max() >= DIVIDER_COVERAGE
 
 
+def _is_vertical_ruby_pair(a, b, gray):
+    """竖排无框主体右侧紧贴窄小旁注时直接归并，消除无框旁注独立成区导致的消字残留。"""
+    if abs(math.remainder(b.tilt - a.tilt, math.pi)) > UNFRAMED_RUBY_MAX_TILT:
+        return False
+    for base, sub in ((a, b), (b, a)):
+        left, top, right, bottom = base.bounds
+        width, height = right - left, bottom - top
+        sx0, sy0, sx1, sy1 = sub.bounds
+        sw, sh = sx1 - sx0, sy1 - sy0
+        if (
+            height < width * UNFRAMED_RUBY_BASE_MIN_ASPECT
+            or sh < sw
+            or sw > width * UNFRAMED_RUBY_MAX_WIDTH_RATIO
+            or not (
+                (left + right) / 2
+                <= sx0
+                <= right + width * UNFRAMED_RUBY_MAX_GAP_RATIO
+            )
+        ):
+            continue
+        overlap = min(sy1, bottom) - max(sy0, top)
+        if overlap < max(1.0, sh) * UNFRAMED_RUBY_MIN_OVERLAP:
+            continue
+        if not _separated_by_divider(
+            gray, 0.0, base.bounds, sub.bounds, max(base.background, sub.background)
+        ):
+            return True
+    return False
+
+
 def _adjacent_text(a, b, gray):
-    """先合并重叠手绘字和注音，再按共同阅读轴判断相邻行。"""
+    """先合并重叠手绘字与紧贴竖排旁注，再按共同阅读轴判断相邻行。"""
     overlap, _ = cv2.intersectConvexConvex(a.core, b.core)
     if overlap >= min(a.area, b.area) * OVERLAP_MERGE_RATIO:
+        return True
+    if _is_vertical_ruby_pair(a, b, gray):
         return True
     scale = max(a.short, b.short)
     if (
@@ -519,12 +514,44 @@ def group_unframed(records, image):
     )
 
 
-def order_page_groups(groups, width, direction, is_spread):
+def order_page_groups(groups, width, height, direction, is_spread):
     """以准备阶段的整组为单位排列翻译记录，不依赖区域编号格式，也不移动物理区域。"""
     rects = []
     for entries in groups:
         x, y, w, h = box_union([region["box"] for region, _ in entries])
         rects.append((x, y, x + w, y + h))
+
+    # 杂志页边出版长栏纵贯多个分镜，先暂移出主切分集合（连同同侧 1/8 带内纵向重叠的小附着框），
+    # 排完正文后按原扫描序附于页末，避免长栏阻断 XY-cut 行切分。
+    page_width = width / 2 if is_spread else width
+    left_edge = page_width * MARGIN_STRIP_EDGE_RATIO
+    right_edge = width - left_edge
+    min_strip_height = height * MARGIN_STRIP_MIN_HEIGHT_RATIO
+
+    def margin_side(rect):
+        """判定矩形是否完全落在单页左/右 1/8 页边带内。"""
+        if rect[2] <= left_edge:
+            return "left"
+        if rect[0] >= right_edge:
+            return "right"
+        return None
+
+    strip_spans = {"left": [], "right": []}  # 两侧页边长栏的纵向跨度列表 `(y0, y1)`。
+    margin_ids = set()  # 暂移至页末的页边长栏及其纵向重叠小附着框下标。
+    for i, rect in enumerate(rects):
+        side = margin_side(rect)
+        if side is not None and (rect[3] - rect[1]) >= min_strip_height:
+            margin_ids.add(i)
+            strip_spans[side].append((rect[1], rect[3]))
+    if margin_ids:
+        for i, rect in enumerate(rects):
+            if i in margin_ids:
+                continue
+            side = margin_side(rect)
+            if side is not None and any(
+                min(rect[3], y1) > max(rect[1], y0) for y0, y1 in strip_spans[side]
+            ):
+                margin_ids.add(i)
 
     def cut(ids):
         """先分行再分列。两轴都无法分离时恢复扫描顺序。"""
@@ -544,15 +571,17 @@ def order_page_groups(groups, width, direction, is_spread):
                 return [i for block in blocks for i in cut(block)]
         return sorted(ids)
 
-    ids = range(len(groups))
+    main_ids = [i for i in range(len(groups)) if i not in margin_ids]  # 参与主分镜 XY-cut 的正文组下标。
+    trailing_ids = [i for i in range(len(groups)) if i in margin_ids]  # 排完正文后按原扫描序附于页末的边栏下标。
     if is_spread:
         # 以组中心确定所属半页，先读完一页再进入另一页。
         halves = [[], []]
-        for i, (left, _, right, _) in enumerate(rects):
+        for i in main_ids:
+            left, _, right, _ = rects[i]
             halves[left + right >= width].append(i)
         if direction == "rtl":
             halves.reverse()
         ids = [i for half in halves for i in cut(half)]
     else:
-        ids = cut(ids)
-    return [groups[i] for i in ids]
+        ids = cut(main_ids)
+    return [groups[i] for i in [*ids, *trailing_ids]]

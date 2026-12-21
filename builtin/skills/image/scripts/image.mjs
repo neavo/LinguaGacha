@@ -1,10 +1,12 @@
-export { render } from "./render.mjs";
 import path from "node:path";
 
 import * as generic from "@lg/generic";
 import * as sdk from "@lg/image";
 
 import { edit_regions, prepare_book, repartition, set_image_bubble_layout } from "./pages.mjs";
+
+export { render } from "./render.mjs";
+export { createRecognition, readRecognition } from "./recognition.mjs";
 export { missing_models, prepare_models } from "./models.mjs";
 
 // 两个技能共用 uv 环境。升级 ORT 或 OCR 时，同步更新 `media/scripts/media.mjs` 中相同包的版本。

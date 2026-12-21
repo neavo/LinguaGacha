@@ -23,4 +23,11 @@ it("`request_file` 声明不含 `pattern`，工具拒绝纯空白路径并保留
     { model_usage: "agent", request_file },
     expect.anything(),
   );
+
+  // 锁定对外工具 Schema 暴露 `batch_translation` 槽位。
+  expect(tool.parameters).toMatchObject({
+    properties: {
+      model_usage: { enum: ["agent", "batch_translation", "media"] },
+    },
+  });
 });

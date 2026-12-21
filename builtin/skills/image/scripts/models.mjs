@@ -79,22 +79,15 @@ async function read_remote_sha256(model) {
   }
 }
 
-// 两个技能复用同一份 Manga OCR 检测与识别权重。切换模型时，同步更新 `media/scripts/models.mjs` 的镜像和缓存路径。
-const MANGA_URLS = [
-  "https://modelscope.cn/models/neavo7/PP-OCRv6-Manga/resolve/master",
-  "https://huggingface.co/neavo/PP-OCRv6-Manga/resolve/main",
-];
-const manga_mirrors = (file) => MANGA_URLS.map((base) => `${base}/${file}`); // 拼接 Manga OCR 主备镜像地址。
-
+// 两个技能复用同一份 Manga OCR 检测权重。切换模型时，同步更新 `media/scripts/models.mjs` 的镜像和缓存路径。
 // 目标文件存在时沿用；缺失时从远端主分支取得当前版本。
 export const IMAGE_RESOURCES = Object.freeze({
   detection: {
     file: "pp_ocrv6_manga/det/manga_det.onnx",
-    urls: manga_mirrors("det/manga_det.onnx"),
-  },
-  recognition: {
-    file: "pp_ocrv6_manga/rec/manga_rec.onnx",
-    urls: manga_mirrors("rec/manga_rec.onnx"),
+    urls: [
+      "https://modelscope.cn/models/neavo7/PP-OCRv6-Manga/resolve/master/det/manga_det.onnx",
+      "https://huggingface.co/neavo/PP-OCRv6-Manga/resolve/main/det/manga_det.onnx",
+    ],
   },
   inpaint: {
     file: "lg_lama_onnx/model.onnx",
@@ -116,10 +109,6 @@ export const IMAGE_RESOURCES = Object.freeze({
       "https://modelscope.cn/models/neavo7/LGTextMask-ONNX/resolve/master/model.onnx",
       "https://huggingface.co/neavo/LGTextMask-ONNX/resolve/main/model.onnx",
     ],
-  },
-  dictionary: {
-    file: "pp_ocrv6_manga/ppocrv6_dict.txt",
-    urls: manga_mirrors("ppocrv6_dict.txt"),
   },
 });
 
