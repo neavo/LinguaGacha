@@ -634,6 +634,70 @@ describe("Agent 用途模型与批量降级解析", () => {
         resolve_agent_batch_model(c, active, usage, empty_catalog.read(), true, providers),
       ).toThrow(expect.objectContaining({ code: "model.not_found" }));
     }
+
+    // `fallback_dedicated_translation` 仅在 `batch_translation` 命中专用翻译模型时回退主控并按主控降级。
+    const dedicated_cfg: JsonRecord = {
+      model_selection: { agent: "a", agent_batch_translation: "sakura-1", agent_media: null },
+      providers: [
+        {
+          id: "prov-sakura",
+          provider: "sakura",
+          name: "Sakura",
+          protocol: "openai-completions",
+          api_url: "http://127.0.0.1:8080/v1",
+          api_key: "",
+          models: [{ id: "sakura-1", model_id: "sakura-14b", thinking: { level: "OFF" } }],
+        },
+        {
+          id: "prov-general",
+          provider: "openai",
+          name: "OpenAI",
+          protocol: "openai-responses",
+          api_url: "https://example.test",
+          api_key: "key",
+          models: [{ id: "general-1", model_id: "fixture-model", thinking: { level: "HIGH" } }],
+        },
+      ],
+    };
+    const fallback_index = create_pi_model_index([c_model(true)]);
+    const fallback_result = resolve_agent_batch_model(
+      dedicated_cfg,
+      active,
+      "batch_translation",
+      fallback_index,
+      true,
+      providers,
+      undefined,
+      { fallback_dedicated_translation: true },
+    );
+    expect(fallback_result).toMatchObject({
+      id: "a",
+      model_id: "fixture-model",
+      thinking: { level: "OFF" },
+    });
+    // 未开启回退（如 `batch_item_translation`）时保留专用翻译模型不变。
+    const kept_dedicated = resolve_agent_batch_model(
+      dedicated_cfg,
+      active,
+      "batch_translation",
+      fallback_index,
+      true,
+      providers,
+    );
+    expect(kept_dedicated).toMatchObject({ id: "sakura-1", provider: "sakura" });
+    // 普通翻译子模型开启回退时仍保留翻译槽位并正确降级。
+    (dedicated_cfg["model_selection"] as JsonRecord)["agent_batch_translation"] = "general-1";
+    const kept_general = resolve_agent_batch_model(
+      dedicated_cfg,
+      active,
+      "batch_translation",
+      fallback_index,
+      true,
+      providers,
+      undefined,
+      { fallback_dedicated_translation: true },
+    );
+    expect(kept_general).toMatchObject({ id: "general-1", thinking: { level: "OFF" } });
   });
 });
 

@@ -15,9 +15,10 @@ import {
 /** `batch_llm_request` 工具参数 Schema。 */
 const BATCH_LLM_REQUEST_SCHEMA = Type.Object(
   {
-    // 翻译子模型仅供 `batch_item_translation` 使用。
-    model_usage: Type.Enum(["agent", "media"], {
-      description: "模型用途：`agent` 当前主控模型、`media` 音视频子模型",
+    // 命中专用纯文本翻译模型时由解析层自动回退主控，避免收到图像或自定义协议失败。
+    model_usage: Type.Enum(["agent", "batch_translation", "media"], {
+      description:
+        "模型用途：`agent` 当前主控模型、`batch_translation` 翻译子模型（命中专用纯文本翻译模型时自动回退主控）、`media` 音视频子模型",
     }),
     thinking_downgrade: Type.Optional(
       Type.Boolean({
@@ -45,8 +46,9 @@ export function create_agent_batch_llm_request_tool(
       "",
       "### 使用前提",
       "",
-      "- 仅在用户显式要求或技能流程显式要求 `batch_llm_request` 时调用。",
-      "- 每条请求完全独立，不附带工具、技能、工程知识与对话历史，全部上下文须由输入文件提供。",
+      "- **严禁自行决定调用本工具**：仅当用户明确要求，或已加载技能流程明确要求调用 `batch_llm_request` 时允许使用。",
+      "- **禁止越界复用**：不得借本工具并发处理常规对话、自由探索、摘要审校，或替代 `batch_item_translation` 执行工程条目翻译。",
+      "- **完全独立上下文**：每条请求不附带工具、技能、工程知识与对话历史，全部上下文须由输入文件提供。",
       "",
       "### 清单与输入格式",
       "",

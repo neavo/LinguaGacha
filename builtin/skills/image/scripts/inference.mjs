@@ -38,7 +38,7 @@ const CPU_WORKER_TIERS = Object.freeze([
 ]);
 /** 各图片命令启动推理前必须齐备的模型键。 */
 const MODEL_REQUIREMENTS = Object.freeze({
-  scan: ["bubble", "detection", "recognition", "dictionary"],
+  scan: ["bubble", "detection"],
   prepare: ["text_mask", "inpaint"],
   edit_regions: ["inpaint"],
 });

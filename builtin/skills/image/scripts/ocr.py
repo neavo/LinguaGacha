@@ -4,7 +4,7 @@ DB 后处理来自 RapidOCR 3.10.0 `ch_ppocr_det/utils.py`（Apache-2.0），
 按需懒加载 `cv2` 与 `pyclipper`。
 """
 
-# 归一化、检测框后处理和识别输入布局须与 `media/scripts/ocr.py` 同步。缩放预算和检测阈值由各技能分别选择。
+# 归一化与检测框后处理须与 `media/scripts/ocr.py` 同步。缩放预算和检测阈值由各技能分别选择。
 import math
 
 import numpy as np
@@ -17,7 +17,6 @@ _DETECTION_INV_STD_255 = 1.0 / (
 )  # Manga 融合归一化缩放系数。
 _DETECTION_MIN_SIZE = 3  # DB 候选短边下限。
 _DETECTION_CANDIDATES = 1000  # 单张概率图最多处理的轮廓数。
-_RECOGNITION_HEIGHT = 48  # Manga 识别模型固定输入高度。
 
 
 def _detection_input(image, ratio):
@@ -152,41 +151,3 @@ def _detection_records(
     ordered = _sort_boxes([record["box"] for record in records])
     by_box = {record["box"].tobytes(): record for record in records}
     return [by_box[box.tobytes()] for box in ordered]
-
-
-def recognition_input(image, points, *, vertical_ratio=1.0):
-    """按检测四点透视旋正并横置文字行，缩放为 Manga 动态宽度识别输入；退化框返回 None。"""
-    import cv2
-
-    quad = np.asarray(points, np.float32)
-    width = round(
-        max(
-            float(np.linalg.norm(quad[0] - quad[1])),
-            float(np.linalg.norm(quad[2] - quad[3])),
-        )
-    )
-    height = round(
-        max(
-            float(np.linalg.norm(quad[0] - quad[3])),
-            float(np.linalg.norm(quad[1] - quad[2])),
-        )
-    )
-    if width < 2 or height < 2:
-        return None  # 边长不足 2px 时目标角点重合，透视变换矩阵奇异。
-    target = np.float32(
-        [[0, 0], [width - 1, 0], [width - 1, height - 1], [0, height - 1]]
-    )  # 映射到精确像素中心，避免右/下 1px 切边。
-    transform = cv2.getPerspectiveTransform(quad, target)
-    crop = cv2.warpPerspective(
-        image,
-        transform,
-        (width, height),
-        flags=cv2.INTER_CUBIC,
-        borderMode=cv2.BORDER_REPLICATE,
-    )
-    if height > width * vertical_ratio:
-        crop = cv2.rotate(crop, cv2.ROTATE_90_COUNTERCLOCKWISE)
-        height, width = width, height
-    target_width = max(16, round(_RECOGNITION_HEIGHT * width / height))
-    resized = cv2.resize(crop, (target_width, _RECOGNITION_HEIGHT)).astype(np.float32)
-    return np.ascontiguousarray(((resized / 255 - 0.5) / 0.5).transpose(2, 0, 1)[None])

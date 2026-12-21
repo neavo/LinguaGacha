@@ -24,6 +24,7 @@ import fill
 import layout
 import ocr
 import partition
+import recognize
 import repair
 
 if TYPE_CHECKING:
@@ -261,17 +262,8 @@ def read_layout_area(file, shape):
     return mask
 
 
-def _public_scan_record(candidate):
-    """生成给产品 Agent 的扫描记录摘要，命中候选注音时附带正文建议与归属关系。"""
-    record = {key: candidate[key] for key in ("regionId", "group", "kind", "message")}
-    if "body" in candidate:
-        record["body"] = candidate["body"]
-        record["ruby"] = candidate["ruby"]
-    return record
-
-
 def scan_page(spec, root, runtime):
-    """执行单页文字识别、气泡分割、轮廓加文字间距分格及注音关联分析。"""
+    """执行单页文字检测、气泡分割、轮廓加文字间距分格与无框归并。"""
     page_id = spec["pageId"]
     image, orientation = load_source_image(root / spec["original"])
     image, _ = _inference_view(image)
@@ -327,33 +319,22 @@ def scan_page(spec, root, runtime):
                     inner[iy : iy + ih, ix : ix + iw],
                 )
 
-    # 同页所有 OCR 候选框一次性异步入队，打满独立 CPU 识别通道流水线。
     probability = det_future.result()[0, 0]
-    pending_ocr = []
-    for record in ocr.image_detection_records(probability, height, width):
-        rec_tensor = ocr.recognition_input(image, record["box"])
-        if rec_tensor is None:
-            continue
-        pending_ocr.append((record, runtime.submit("recognition", rec_tensor)))
-    recognized = []
-    for record, future in pending_ocr:
-        text = future.result()
-        if not text:
-            continue
-        recognized.append(
-            {
-                **record,
-                "text": text,
-                "owner": partition.owner_for_text(record, occupied),
-            }
+    detected = [
+        {
+            **record,
+            "owner": partition.owner_for_text(record, occupied),
+            "textBoxId": f"t{index:04d}",
+        }
+        for index, record in enumerate(
+            ocr.image_detection_records(probability, height, width), 1
         )
-    for index, record in enumerate(recognized, 1):
-        record["textBoxId"] = f"t{index:04d}"
+    ]
 
-    # 真实文字核优先于别家气泡的无字溢出区：各气泡在局部切片内挖空非己方 OCR 框。
+    # 真实文字核优先于别家气泡的无字溢出区：各气泡在局部切片内挖空非己方检测框。
     all_ocr_owner = np.zeros((height, width), np.int32)
     by_owner = {}
-    for idx, record in enumerate(recognized, 1):
+    for idx, record in enumerate(detected, 1):
         cv2.fillConvexPoly(all_ocr_owner, np.asarray(record["box"], np.int32), idx)
         owner = record["owner"]
         if owner is not None:
@@ -365,8 +346,8 @@ def scan_page(spec, root, runtime):
         if not owned:
             continue
         members = [record for _, record in owned]
-        own_lookup = np.zeros(len(recognized) + 1, bool)
-        own_lookup[0] = True  # 0 表示无 OCR 覆盖，不属于非己方框。
+        own_lookup = np.zeros(len(detected) + 1, bool)
+        own_lookup[0] = True  # 0 表示无检测框覆盖，不属于非己方框。
         for idx, _ in owned:
             own_lookup[idx] = True
         own_core = partition.box_mask(
@@ -379,7 +360,7 @@ def scan_page(spec, root, runtime):
         cleaned_bubble = partition.keep_text_components(cleaned_bubble, own_core)
         if np.any(cleaned_bubble):
             groups.append(("bubble", members, (bx, by), cleaned_bubble))
-    outside = [record for record in recognized if record["owner"] is None]
+    outside = [record for record in detected if record["owner"] is None]
     for members in layout.group_unframed(outside, image):
         sizes = [min(layout.box_size(record["coreBox"])) for record in members]
         padding = max(4, round(float(np.median(sizes)) * UNFRAMED_PADDING_RATIO))
@@ -399,7 +380,7 @@ def scan_page(spec, root, runtime):
         )
         dilated = (dist <= padding + 0.5).astype(np.uint8) * 255
         groups.append(("unframed", members, (x0, y0), dilated))
-    detected_order = {id(record): index for index, record in enumerate(recognized)}
+    detected_order = {id(record): index for index, record in enumerate(detected)}
     groups.sort(
         key=lambda group: min(detected_order[id(record)] for record in group[1])
     )
@@ -431,25 +412,32 @@ def scan_page(spec, root, runtime):
     return page, {
         "pageId": page_id,
         "relativePath": page["relativePath"],
-        "records": [_public_scan_record(candidate) for candidate in candidates],
+        "regionsCount": len(candidates),
     }
 
 
 def scan(args, runtime):
-    """整批共享 OCR 与气泡分割会话，按页并行重叠 CPU 后处理与模型推理。"""
+    """整批共享检测与气泡分割会话，扫描结束后生成跨页 V4.1 识字图集与索引。"""
     root = Path(args["output"])
     results = _run_pages(
         args["pages"],
         lambda page: scan_page(page, root, runtime),
         max_workers=_INFERENCE_PAGE_WORKERS,
     )
-    # 扫描结束释放检测与气泡会话，避免与后续 prepare 阶段的 LaMa 共占显存。
-    runtime.finish_scan()
+    pages = [page for page, _ in results]
     (root / "scan.json").write_text(
-        json.dumps([page for page, _ in results], ensure_ascii=False), encoding="utf-8"
+        json.dumps(pages, ensure_ascii=False), encoding="utf-8"
+    )
+    pack_info = recognize.build_recognition_pack(
+        root,
+        pages,
+        load_image=lambda page: _inference_view(
+            load_source_image(root / page["original"], orientation=page["orientation"])[0]
+        )[0],
     )
     return {
         "pages": [diagnostics for _, diagnostics in results],
+        **pack_info,
     }
 
 
@@ -652,7 +640,8 @@ def _plan_group(ctx, candidates, available):
     owners = ctx.layout_occupied[window]
     writing = ctx.writing[window]
     selection = np.zeros(image.shape[:2], np.uint8)
-    blocks = []  # 未选区域也参与背景采样与占位，但不生成补丁。
+    # 在常规导入路径已提前滤除判空区域；仅重分格保留 `translate=false` 未选子格参与背景采样与占位。
+    blocks = []
     for candidate in candidates:
         x, y, w, h = candidate["area"]
         part = np.s_[y - top : y - top + h, x - left : x - left + w]
@@ -705,7 +694,7 @@ def _plan_group(ctx, candidates, available):
     mode, target, opaque_only = fill.analyze_background(image, selection, occupied)
     ink = None  # 单色泡芯只填色差笔画，保留泡缘和光晕。
     if bubble and mode == "complex":
-        # 只统计已选子格的可写区，避免未选子格稀释笔画占比。
+        # 只统计已选子格的可写区，避免重分格中的未选子格稀释笔画占比。
         selected = np.zeros_like(selection, bool)
         group_strokes = np.zeros_like(selection)
         for candidate, _, area in blocks:
@@ -768,10 +757,13 @@ def _plan_group(ctx, candidates, available):
             "box": [left + bx, top + by, bw, bh],
             "patch": None,
         }
+        message = pick.get("message")
+        if not isinstance(message, str) or not message.strip():
+            raise ValueError(f"Missing non-empty message for {rid}")
         record = {
             "pageId": ctx.page_id,
             "regionId": rid,
-            "message": pick.get("message", candidate["message"]),
+            "message": message,
         }
         cropped_layout = area[
             by : by + bh, bx : bx + bw
@@ -942,7 +934,7 @@ def inspect_bubble_group(args, _runtime):
                 (30, 180, 30),
                 1,
             )
-            lines.append({"textBoxId": line["textBoxId"], "message": line["text"]})
+            lines.append({"textBoxId": line["textBoxId"]})
     return {"preview": save(Path(args["output"]), preview), "lines": lines}
 
 
@@ -1073,8 +1065,14 @@ def _repartition_page(page, args, root, output, previous):
         candidate = layout.build_candidate(rid, group_id, "bubble", lines)
         candidates.append(candidate)
         if part.get("translate", True):
-            message = args["messages"].get(rid, candidate["message"])
-            selected[rid] = {"message": part.get("message", message)}
+            message = (
+                part.get("message") if "message" in part else args["messages"].get(rid)
+            )
+            if not isinstance(message, str) or not message.strip():
+                raise ValueError(
+                    f"Repartitioned region {rid} requires non-empty part.message"
+                )
+            selected[rid] = {"message": message}
 
     # 上次纠错只决定文字归属。实际格界来自最新准备目录，不能从扫描掩码重建。
     regions = {r["regionId"]: r for r in args["regions"]}
@@ -1152,6 +1150,11 @@ def _prepare_page(page, selected, *, root, output, args, runtime):
     page["regions"] = []
     if not selected:
         return []
+    # 非重分格路径在入口直接滤除识字判空噪点，避免污染文字归属占位与气泡补擦护栏。
+    if not repairing:
+        candidates = [
+            candidate for candidate in candidates if candidate["regionId"] in selected
+        ]
     original, _ = load_source_image(
         root / page["original"], orientation=page["orientation"]
     )
@@ -1177,7 +1180,7 @@ def _prepare_page(page, selected, *, root, output, args, runtime):
     grouped.sort(key=lambda item: item[2][0]["kind"] != "bubble")
     ordered_outputs = [[] for _ in grouped]
 
-    # 补擦可以越过当前气泡边界，先登记整页气泡（含未选区域），避免覆盖后处理的邻泡。
+    # 补擦可以越过当前气泡边界，先登记整页待处理气泡与保留区域，避免覆盖邻泡。
     bubbles = writing.copy()
     for candidate in candidates:
         if repairing and candidate["group"] != target["group"]:
@@ -1252,6 +1255,7 @@ def _prepare_page(page, selected, *, root, output, args, runtime):
         groups = layout.order_page_groups(
             groups,
             page["width"],
+            page["height"],
             args["readingDirection"],
             page_id in args.get("spreadPageIds", ()),
         )

@@ -1,4 +1,4 @@
-"""本地 ONNX 推理。两个技能可独立覆盖，设备策略、租约和 OCR 契约须同步维护。"""
+"""本地 ONNX 推理。两个技能可独立覆盖，设备策略、租约和检测契约须同步维护。"""
 
 import ctypes
 import importlib.metadata
@@ -13,7 +13,6 @@ import threading
 import time
 import traceback
 from concurrent.futures import ThreadPoolExecutor
-from itertools import groupby
 from pathlib import Path
 
 import numpy as np
@@ -221,14 +220,16 @@ class VisionRuntime:
         self.primary = ThreadPoolExecutor(max_workers=workers)
         self.light = ThreadPoolExecutor(
             max_workers=1
-        )  # 动态宽度 OCR 单独执行，避免阻塞检测。
-        self.cpu = threading.local()
+        )  # 轻量笔画分割在独立 CPU 线程执行，避免阻塞主通道。
+        self.cpu = threading.local()  # 主通道工作线程各自的 CPU 会话缓存，随阶段切换释放。
+        self.light_session = None  # 轻量独立单线程专用的 `text_mask` 会话，不受主通道阶段切换影响。
         self.lock = threading.Lock()
         self.used_primary = self.used_light = (
             False  # 常驻进程按命令记录实际用过的通道。
         )
         self.gpu = None
         self.sessions = {}  # WebGPU 会话只在主通道锁内创建和使用。
+        self.primary_stage = None  # 主通道当前阶段（`"scan"` 或 `"inpaint"`），跨阶段切换时释放旧会话。
         self.selection = None  # 进程内只选卡一次，降级后不再探测。
 
     def _fallback(self, stage, error):
@@ -276,9 +277,22 @@ class VisionRuntime:
             sessions[kind] = _session(self.models[kind], VISION_THREADS)
         return run(sessions[kind], data)
 
+    def _light_cpu(self, data):
+        """轻量单线程懒加载并复用 `text_mask` 会话，避免被主通道阶段切换误清。"""
+        if self.light_session is None:
+            self.light_session = _session(self.models["text_mask"], VISION_THREADS)
+        return _mask(self.light_session, data)
+
     def _run(self, kind, run, data):
-        """锁内完成一次 GPU 推理或切换，排队任务出锁后可并行重试 CPU。"""
+        """锁内完成阶段显存切换与 GPU 推理，排队任务出锁后可并行重试 CPU。"""
         with self.lock:
+            stage = "inpaint" if kind == "inpaint" else "scan"
+            if self.primary_stage and self.primary_stage != stage:
+                # 扫描与修复分属不同阶段；同阶段跨批复用热模型，跨阶段切换时释放旧缓存避免争用显存。
+                self.sessions.clear()
+                self.cpu = threading.local()
+                _debug(f"released {self.primary_stage} sessions")
+            self.primary_stage = stage
             if self.selection is None:
                 if self.gpu:  # 已选卡却未取得租约，宿主已中止本次命令。
                     raise EOFError("GPU lease channel closed")
@@ -303,6 +317,7 @@ class VisionRuntime:
         self.primary.shutdown()
         self.light.shutdown()
         self.sessions.clear()
+        self.light_session = None
 
     def take_summary(self):
         """只反映本条命令。仅填色或调整版式时不沿用上次扫描的设备。"""
@@ -311,12 +326,6 @@ class VisionRuntime:
             summary = {"device": "cpu"}
         self.used_primary = self.used_light = False
         return summary
-
-    def finish_scan(self):
-        """所有页已结算，释放检测与气泡缓存，避免与下一阶段 LaMa 争用内存。"""
-        self.sessions.clear()
-        self.cpu = threading.local()
-        _debug("released scan sessions")
 
     def submit(self, kind, data):
         """在进入设备重试边界前核对单页输入，轻量模型始终交给独立 CPU 线程。"""
@@ -330,32 +339,11 @@ class VisionRuntime:
             or data.shape[3] % stride
         ):
             raise ValueError(f"Invalid {kind} input: {data.shape}")
-        if kind in ("recognition", "text_mask"):
-            if kind == "recognition" and data.shape[2] != RECOGNITION_HEIGHT:
-                raise ValueError(f"Invalid recognition input: {data.shape}")
-            self.used_light = True  # 不等待主通道，扫描时可与下一页检测重叠。
-            run = self._text if kind == "recognition" else _mask
-            return self.light.submit(self._cpu, kind, run, data)
+        if kind == "text_mask":
+            self.used_light = True  # 不等待主通道，避免阻塞检测与修复。
+            return self.light.submit(self._light_cpu, data)
         self.used_primary = True
         return self.primary.submit(self._run, kind, PRIMARY[kind], data)
-
-    def _text(self, session, data):
-        """仅识别线程读取词典。首尾分别补 blank 和空格，与模型类别逐项对应。"""
-        if not hasattr(self, "vocabulary"):
-            lines = (
-                Path(self.models["dictionary"]).read_text(encoding="utf-8").splitlines()
-            )
-            self.vocabulary = ["", *filter(None, lines), " "]
-        logits = session.run(None, {session.get_inputs()[0].name: data})[0]
-        _, steps, _ = logits.shape
-        if not steps:
-            raise ValueError("Empty recognition output")
-        _check(logits, (1, steps, len(self.vocabulary)))
-        # CTC 先合并连续编号再去 blank，保留被 blank 隔开的同字。
-        tokens = logits[0].argmax(axis=-1).tolist()
-        return "".join(
-            self.vocabulary[token] for token, _ in groupby(tokens) if token
-        ).strip()
 
 
 def _bubble(session, data):
@@ -388,9 +376,7 @@ def _inpaint(session, data):
 INPUTS = {
     "bubble": (3, 32),
     "detection": (3, 1),
-    "recognition": (3, 1),
     "text_mask": (4, 32),
     "inpaint": (4, 64),
 }
-RECOGNITION_HEIGHT = 48
 PRIMARY = {"bubble": _bubble, "detection": _detect, "inpaint": _inpaint}
