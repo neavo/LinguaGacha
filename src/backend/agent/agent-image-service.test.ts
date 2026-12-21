@@ -43,12 +43,18 @@ it("按内容和目标格式缓存、淘汰后重算且不破坏已返回结果"
   expect(await service.prepare_jpeg(webp(1))).toBe(as_jpeg);
   expect(host).toHaveBeenCalledTimes(2);
 
-  // 每条 512 KiB 对应约 1.33 MiB UTF-16 base64，26 条足以触发 32 MiB LRU 淘汰。
-  for (let marker = 2; marker <= 27; marker++) await service.prepare(webp(marker));
+  // 40 张满额重图的 WebP + JPEG（80 条 ≈ 53.3 MiB）可稳态常驻，读取还会刷新 LRU 顺序。
+  const second = await service.prepare(webp(2));
+  for (let marker = 3; marker <= 79; marker++) await service.prepare(webp(marker));
+  expect(await service.prepare(webp(1))).toBe(first);
+  expect(await service.prepare_jpeg(webp(1))).toBe(as_jpeg);
+
+  // 每条 512 KiB 对应约 0.667 MiB ASCII base64，累计 97 条（≈ 64.7 MiB）淘汰最早未读条目。
+  for (let marker = 80; marker <= 96; marker++) await service.prepare(webp(marker));
   const calls = host.mock.calls.length;
-  expect(await service.prepare(webp(1))).toEqual(first);
+  expect(await service.prepare(webp(2))).toEqual(second);
   expect(host).toHaveBeenCalledTimes(calls + 1);
-  expect(Buffer.from(first.data, "base64")[15]).toBe(1);
+  expect(Buffer.from(second.data, "base64")[15]).toBe(2);
 });
 
 it("并发请求共享转换且单边取消不影响其它消费者；失败与非法格式不入缓存", async () => {

@@ -275,6 +275,14 @@ type ChatOptions = {
   onClosing?: (chat: AgentChat) => void;
 };
 
+/** 单条模型路由在内存中的图片预算与已省略下界状态。 */
+type AgentRequestImageState = Readonly<{
+  limit: AgentRequestImageLimit; // 本会话内该路由当前生效的图片字节与张数上限
+  omitted: number; // 当前分支与前缀边界下已确认发送的单调省略下界
+  conversation_id: ConversationId; // 记录该水位归属的分支身份，分叉后自动重置水位
+  boundary: symbol; // 记录该水位归属的前缀边界，压缩或编辑后自动重置水位
+}>;
+
 /** 产品会话直接使用 durable 公共接口，拥有输入、历史、恢复与压缩的提交边界。 */
 export class AgentChat {
   public readonly models: MutableModels;
@@ -294,7 +302,7 @@ export class AgentChat {
   public state: Readonly<AgentChatData> = AgentChatDoc.definition.initial(null); // 只读提交快照，写入由 `Harness` 事务生成
   private readonly taskExecutions = new Map<TaskId, AgentExecution>(); // 仅跟踪在途任务，Hook 沿用创建任务时的执行身份
   private readonly pendingCompactionLogs = new Map<number, string>(); // 开始时固定原因，摘要写入后结算日志
-  private readonly requestImageLimits = new Map<string, AgentRequestImageLimit>(); // 路由级内存态图片上限，重开会话自动重置
+  private readonly requestImageStates = new Map<string, AgentRequestImageState>(); // 路由级内存态图片上限与水位，重开会话自动重置
   private harness!: Harness;
   private conversation!: Conversation; // 已受理的活动分支
   private configured_agent: {
@@ -382,26 +390,41 @@ export class AgentChat {
           }),
         );
       };
+      let commit_image_state: (() => void) | undefined; // 仅在服务端成功接纳请求后固化本轮已省略下界
       return lazyStream(
         model,
         async () => {
           await this.wait_for_acceptance(execution);
           if (operation === "compaction" || model.api === "antigravity-acp") return send(context);
-          // 相同模型通过不同网关发送时，上限各自独立。
+          // 相同模型通过不同网关发送时，上限与已省略水位各自独立。
           const route = `${model.provider}\0${model.baseUrl}\0${model.id}`;
-          let limit = this.requestImageLimits.get(route) ?? DEFAULT_REQUEST_IMAGE_LIMIT;
-          const project = await prepare_request_images(
-            context,
-            requires_jpeg_request_images(model)
+          const conversation_id = this.conversation.id;
+          const boundary = this.history_boundary;
+          const previous = this.requestImageStates.get(route);
+          const same_prefix =
+            previous !== undefined &&
+            previous.conversation_id === conversation_id &&
+            previous.boundary === boundary; // 仅同分支且未发生压缩或编辑时沿用上次省略下界
+          let limit = previous?.limit ?? DEFAULT_REQUEST_IMAGE_LIMIT;
+          const floor = same_prefix ? previous.omitted : 0; // 分叉或前缀改写后重置水位，但保留路由上限
+          const project = await prepare_request_images(context, {
+            floor,
+            ...(requires_jpeg_request_images(model)
               ? {
-                  limit,
-                  convert: async (bytes) =>
-                    (await this.options.images.prepare_jpeg(bytes, signal)).data,
+                  jpeg: {
+                    limit,
+                    convert: async (bytes) =>
+                      (await this.options.images.prepare_jpeg(bytes, signal)).data,
+                  },
                 }
-              : undefined,
-          );
+              : {}),
+          });
           if (!project) return send(context);
           let projection = project(limit);
+          const save_image_state = (omitted: number) => {
+            this.requestImageStates.set(route, { limit, omitted, conversation_id, boundary });
+          };
+          commit_image_state = () => save_image_state(projection.omitted);
           return stream_with_image_retry(send(projection.context), (error) => {
             if (signal?.aborted) return null;
             const next = narrow_request_image_limit(
@@ -416,9 +439,9 @@ export class AgentChat {
             // 只有确实少发图片才消化本次失败，重试次数受原图数限制。
             if (reduced.sent_images >= projection.sent_images) return null;
             record_failure(error, true);
-            this.requestImageLimits.set(route, next);
             limit = next;
             projection = reduced;
+            save_image_state(floor); // 收紧后的路由上限立即保留，已省略下界等成功回包后再推进
             return send(reduced.context);
           });
         },
@@ -441,6 +464,8 @@ export class AgentChat {
           // 响应头前断连可能没有正文，按请求结果独立记录每次失败。
           onResult: (message) => {
             if (message?.stopReason === "error") record_failure(message);
+            else if (message !== undefined && message.stopReason !== "aborted")
+              commit_image_state?.();
           },
         },
         signal,

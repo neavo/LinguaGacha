@@ -12,14 +12,14 @@ import { AppError } from "../../shared/error";
 import type { SupportedRasterImageMime } from "../../shared/image-formats";
 import { wait_for_operation } from "./wait-for-operation";
 
-const IMAGE_CACHE_BYTES = 32 * 1024 * 1024;
+const IMAGE_CACHE_BYTES = 64 * 1024 * 1024; // 容纳默认 40 张满额重图的 WebP 与 JPEG 双副本，避免网关转码反复淘汰
 
 type CachedImage = AgentImage<AgentImageMimeType>;
 
 /** 用户附图、工具图片和网关发送副本共享应用级图片缓存。 */
 export class AgentImageService {
   private readonly cache = new Map<string, CachedImage>(); // 插入顺序就是最近使用顺序
-  private cache_bytes = 0; // 按摘要条目累计 base64 的 UTF-16 内存上界
+  private cache_bytes = 0; // Base64 恒为纯 ASCII，按单字节字符长度累计缓存占用
   private readonly lifetime = new AbortController(); // 应用关闭取消转换，迟到结果不能重新填充缓存
   private readonly pending = new Map<string, Promise<CachedImage>>(); // 同内容同格式消费者共用在途转换
 
@@ -115,11 +115,11 @@ export class AgentImageService {
   /** 登记新输入的结果，超预算时淘汰最早使用的条目。 */
   private remember(key: string, image: CachedImage): void {
     this.cache.set(key, image);
-    this.cache_bytes += image.data.length * 2;
+    this.cache_bytes += image.data.length;
     while (this.cache_bytes > IMAGE_CACHE_BYTES) {
       const [oldest_key, oldest_image] = this.cache.entries().next().value!;
       this.cache.delete(oldest_key);
-      this.cache_bytes -= oldest_image.data.length * 2;
+      this.cache_bytes -= oldest_image.data.length;
     }
   }
 }

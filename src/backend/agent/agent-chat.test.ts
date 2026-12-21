@@ -928,3 +928,55 @@ it("已有部分输出时透传图片上限错误，避免重发产生重复内�
   provider.setResponses([rejected_request(400, image_limit_error, "部分回复")]);
   await expect(talk(chat, "看图", pictures)).rejects.toThrow("3051");
 });
+
+/** 统计单次请求中全部用户与工具消息实际携带的图片数。 */
+function sent_image_count(messages: Message[]): number {
+  let count = 0;
+  for (const message of messages) {
+    if (
+      (message.role === "user" || message.role === "toolResult") &&
+      Array.isArray(message.content)
+    ) {
+      for (const part of message.content) if (part.type === "image") count++;
+    }
+  }
+  return count;
+}
+
+it("同分支沿用已省略水位稳定前缀，分叉与压缩重置水位但保留网关上限", async () => {
+  const { chat, provider } = await create_chat();
+  const seen: number[] = [];
+  const respond: FauxResponseFactory = (context) => {
+    seen.push(sent_image_count(context.messages));
+    return fauxAssistantMessage("完成");
+  };
+  const limit_three = "400 At most 3 images are allowed per request.";
+  provider.setResponses([
+    respond, // 轮 1：2 张，正常通过
+    rejected_request(400, limit_three), // 轮 2：累计 4 张，探明上限 3 张
+    respond, // 轮 2 原地重试：撤整条轮 1（omitted = 2），保住轮 2 的 2 张
+    respond, // 轮 3：追加 1 张，沿用 omitted = 2 剩 3 张未超限，不再次撤图
+    respond, // 分叉回轮 1 后追问：omitted 重置为 0，恢复轮 1 的 2 张
+    respond, // 分叉后追加 2 张（累计 4 张 > 已保留上限 3）：直接撤轮 1 发 2 张，不再撞 400
+    respond, // 压前长文本轮：同分支沿用 omitted = 2
+    fauxAssistantMessage("摘要"), // 手动压缩刷新 history_boundary
+    respond, // 压缩后新发 2 张：omitted 重置为 0，正常发 2 张
+    respond, // 压缩后再发 2 张（累计 4 张 > 已保留上限 3）：直接撤旧留 2 张，不再撞 400
+  ]);
+
+  await talk(chat, "一", pictures.slice(0, 2));
+  const first_round_id = chat.entries.find((entry) => entry.kind === "user_message")!.id;
+  await talk(chat, "二", pictures.slice(2, 4));
+  await talk(chat, "三", pictures.slice(0, 1));
+
+  await chat.fork_round(first_round_id);
+  await talk(chat, "分叉追问");
+  await talk(chat, "分叉附图", pictures.slice(2, 4));
+
+  const compact_exec = await talk(chat, "x".repeat(160_000));
+  expect(await chat.compact("manual", compact_exec)).toEqual({ status: "success" });
+  await talk(chat, "压后一", pictures.slice(0, 2));
+  await talk(chat, "压后二", pictures.slice(2, 4));
+
+  expect(seen).toEqual([2, 2, 3, 2, 2, 2, 2, 2]);
+});
