@@ -97,13 +97,12 @@
 - Ausführlichere Informationen zu den Funktionen finden Sie im [Wiki](https://github.com/neavo/LinguaGacha/wiki)
 
 ## 📅 Neueste Updates
-- 20261219 v0.152.0
-  - Neuer Anbieter `Vercel AI Gateway` (inkl. Token Plan) [#1250](../../issues/1250)
-  - Verbesserte Engine-Kompatibilität für `Spielübersetzungen`
-    - Automatische Behandlung von `Schriftart`-, `Kodierungs`- und `Gebietsschema`-Problemen [#1244](../../issues/1244)
-    - `RealLive` [#1235](../../issues/1235)
-    - `SRPG Studio` [#1236](../../issues/1236)
-  - Fehlerbehebungen und Verbesserungen [#1243](../../issues/1243) [#1245](../../issues/1245) [#1246](../../issues/1246) [#1247](../../issues/1247) [#1248](../../issues/1248) [#1249](../../issues/1249) [#1251](../../issues/1251) [#1253](../../issues/1253) [#1254](../../issues/1254)
+- 20261222 v0.153.0
+  - Der Übersetzungsablauf für `Manga` wurde neu gestaltet [#1264](../../issues/1264)
+    - Übersetzung zwischen beliebigen Sprachen
+    - Vollständig multimodal statt OCR
+    - Übersetzung auf Basis des Bildverständnisses
+  - Fehlerbehebungen und Verbesserungen [#1257](../../issues/1257) [#1258](../../issues/1258) [#1261](../../issues/1261) [#1262](../../issues/1262) [#1266](../../issues/1266) [#1267](../../issues/1267)
 
 ## ❓ FAQ
 - Kann ich ohne `AGENT` übersetzen\

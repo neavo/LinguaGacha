@@ -97,13 +97,12 @@
 - Bạn có thể xem thêm chi tiết từng tính năng trên [Wiki](https://github.com/neavo/LinguaGacha/wiki)
 
 ## 📅 Cập nhật gần đây
-- 20261219 v0.152.0
-  - Thêm nhà cung cấp `Vercel AI Gateway` (bao gồm Token Plan) [#1250](../../issues/1250)
-  - Cải thiện khả năng tương thích engine cho `dịch game`
-    - Tự động xử lý vấn đề về `phông chữ`, `bảng mã` và `giả lập vùng (locale)` [#1244](../../issues/1244)
-    - `RealLive` [#1235](../../issues/1235)
-    - `SRPG Studio` [#1236](../../issues/1236)
-  - Sửa lỗi và cải tiến [#1243](../../issues/1243) [#1245](../../issues/1245) [#1246](../../issues/1246) [#1247](../../issues/1247) [#1248](../../issues/1248) [#1249](../../issues/1249) [#1251](../../issues/1251) [#1253](../../issues/1253) [#1254](../../issues/1254)
+- 20261222 v0.153.0
+  - Thiết kế lại quy trình dịch `manga` [#1264](../../issues/1264)
+    - Dịch qua lại giữa mọi ngôn ngữ
+    - Hoàn toàn dựa trên đa phương thức thay vì OCR
+    - Dịch dựa trên việc hiểu nội dung hình ảnh
+  - Sửa lỗi và cải tiến [#1257](../../issues/1257) [#1258](../../issues/1258) [#1261](../../issues/1261) [#1262](../../issues/1262) [#1266](../../issues/1266) [#1267](../../issues/1267)
 
 ## ❓ Câu hỏi thường gặp
 - Có thể dịch mà không dùng `AGENT` không\

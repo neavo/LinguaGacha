@@ -100,13 +100,12 @@
 - You can find more details on each feature in the [Wiki](https://github.com/neavo/LinguaGacha/wiki)
 
 ## 📅 Recent Updates
-- 20261219 v0.152.0
-  - Added `Vercel AI Gateway` provider (including Token Plan) [#1250](../../issues/1250)
-  - Improved engine compatibility for `game translation`
-    - Automatic handling of `fonts`, `encoding`, and `locale emulation` [#1244](../../issues/1244)
-    - `RealLive` [#1235](../../issues/1235)
-    - `SRPG Studio` [#1236](../../issues/1236)
-  - Fixes and improvements [#1243](../../issues/1243) [#1245](../../issues/1245) [#1246](../../issues/1246) [#1247](../../issues/1247) [#1248](../../issues/1248) [#1249](../../issues/1249) [#1251](../../issues/1251) [#1253](../../issues/1253) [#1254](../../issues/1254)
+- 20261222 v0.153.0
+  - Redesigned the `manga` translation workflow [#1264](../../issues/1264)
+    - Translate between any languages
+    - Fully multimodal instead of OCR
+    - Translates based on understanding the visual content
+  - Fixes and improvements [#1257](../../issues/1257) [#1258](../../issues/1258) [#1261](../../issues/1261) [#1262](../../issues/1262) [#1266](../../issues/1266) [#1267](../../issues/1267)
 
 ## ❓ FAQ
 - Can I translate without `AGENT`\

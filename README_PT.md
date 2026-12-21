@@ -100,13 +100,12 @@
 - Mais detalhes sobre cada recurso podem ser encontrados na [Wiki](https://github.com/neavo/LinguaGacha/wiki)
 
 ## 📅 Atualizações Recentes
-- 20261219 v0.152.0
-  - Adicionado o provedor `Vercel AI Gateway` (incluindo Token Plan) [#1250](../../issues/1250)
-  - Melhorias na compatibilidade de motores para `tradução de jogos`
-    - Tratamento automático de problemas de `fonte`, `codificação` e `emulação de localidade` [#1244](../../issues/1244)
-    - `RealLive` [#1235](../../issues/1235)
-    - `SRPG Studio` [#1236](../../issues/1236)
-  - Correções e melhorias [#1243](../../issues/1243) [#1245](../../issues/1245) [#1246](../../issues/1246) [#1247](../../issues/1247) [#1248](../../issues/1248) [#1249](../../issues/1249) [#1251](../../issues/1251) [#1253](../../issues/1253) [#1254](../../issues/1254)
+- 20261222 v0.153.0
+  - Fluxo de tradução de `mangá` redesenhado [#1264](../../issues/1264)
+    - Tradução entre quaisquer idiomas
+    - Totalmente multimodal em vez de OCR
+    - Tradução baseada na compreensão do conteúdo visual
+  - Correções e melhorias [#1257](../../issues/1257) [#1258](../../issues/1258) [#1261](../../issues/1261) [#1262](../../issues/1262) [#1266](../../issues/1266) [#1267](../../issues/1267)
 
 ## ❓ Perguntas frequentes
 - Posso traduzir sem usar o `AGENT`\
