@@ -51,9 +51,11 @@ function make_distance(
   return d;
 }
 
+/** 构造矩形区域的逐像素到边距离场。 */
 const rect_distance = (w: number, h: number) =>
   make_distance(w, h, (x, y) => Math.min(x + 1, y + 1, w - x, h - y));
 
+/** 构造椭圆区域的近似内接距离场（外部为 0）。 */
 const ellipse_distance = (w: number, h: number) => {
   const rx = w / 2 - 1;
   const ry = h / 2 - 1;
@@ -91,6 +93,7 @@ function plan(
   );
 }
 
+/** 将排版结果各行片段拼接为纯文本数组，便于断言断行与标点转换。 */
 const texts = (planned: NonNullable<ReturnType<typeof plan_image_text>>) =>
   planned.lines.map((line) => line.parts.map((p) => p.text).join(""));
 
@@ -154,7 +157,25 @@ it("竖排标点映射与行首禁则、纯数字方向、显式空行与固定�
     128,
     rect_distance(96, 128),
   )!;
-  expect(texts(manga).join("")).toBe("水原还没真的﹁喜欢上﹂我︐︙︱");
+  expect(texts(manga).join("")).toBe("水原还没真的「喜欢上」我︐︙—");
+
+  // 竖排波浪号统一走原生居中 vert（~ 归一化为 ～），中点保留原字符身份；横排全部保持原样。
+  const waveAndDots = "甲～乙〜丙~丁·戊・己";
+  expect(texts(plan("vertical-rl", waveAndDots, 96, 160, rect_distance(96, 160))!).join("")).toBe(
+    "甲～乙〜丙～丁·戊・己",
+  );
+  expect(texts(plan("horizontal-tb", waveAndDots, 240, 64, rect_distance(240, 64))!).join("")).toBe(
+    waveAndDots,
+  );
+
+  // 取消配对括号静态映射后，原字符的行首尾禁则仍须生效（「 不落列尾、」 不落列首）。
+  const brackets = plan("vertical-rl", "甲乙「丙丁」戊", 120, 80, rect_distance(120, 80), {
+    fontSize: 20,
+  })!;
+  expect(brackets.lines.length).toBeGreaterThanOrEqual(2);
+  expect(texts(brackets).every((line) => !line.endsWith("「") && !line.startsWith("」"))).toBe(
+    true,
+  );
 
   // 每列最多三格，问号必须和「吗」一起移到下一列。
   const marks = plan("vertical-rl", "你好吗？好!", 84, 80, rect_distance(84, 80), {
