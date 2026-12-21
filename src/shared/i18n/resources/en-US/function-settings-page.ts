@@ -43,11 +43,9 @@ export const en_us_function_settings_page = {
         "Automatically open the output folder after translations are successfully exported",
     },
     prompt_enhancement_enable: {
-      title: "Prompt enhancement",
+      title: "Batch translation instruction enhancement",
       description:
-        "Strengthens the AI's instruction following by simulating chain-of-thought reasoning." +
-        "\n" +
-        "Disabling slightly reduces token usage but significantly reduces AI intelligence. Enabled by default.",
+        "Simulates chain-of-thought to boost instruction following and quality while saving tokens. Enabled by default.",
     },
   },
   feedback: {

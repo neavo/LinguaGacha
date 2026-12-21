@@ -44,11 +44,9 @@ export const de_de_function_settings_page = {
         "Öffnet den Ausgabeordner automatisch nach erfolgreichem Export der Übersetzungen",
     },
     prompt_enhancement_enable: {
-      title: "Prompt-Verbesserung",
+      title: "Anweisungsverbesserung für Stapelübersetzung",
       description:
-        "Verbessert die Befolgung von Anweisungen durch die KI, indem eine Gedankenkette simuliert wird." +
-        "\n" +
-        "Deaktivieren senkt den Token-Verbrauch leicht, aber die KI-Intelligenz deutlich. Standardmäßig aktiviert.",
+        "Simuliert eine Gedankenkette für bessere Befolgung und Qualität bei weniger Tokens. Standardmäßig aktiviert.",
     },
   },
   feedback: {

@@ -42,11 +42,9 @@ export const pt_br_function_settings_page = {
       description: "Abrir automaticamente a pasta de saída após exportar as traduções com sucesso",
     },
     prompt_enhancement_enable: {
-      title: "Aprimoramento de prompt",
+      title: "Aprimoramento de instruções de tradução em lote",
       description:
-        "Reforça o seguimento de instruções da IA simulando uma cadeia de raciocínio." +
-        "\n" +
-        "Desativar reduz ligeiramente o consumo de tokens, mas reduz significativamente a inteligência da IA. Ativado por padrão.",
+        "Simula cadeia de raciocínio para seguir melhor instruções, poupar tokens e elevar a qualidade. Ativado por padrão.",
     },
   },
   feedback: {

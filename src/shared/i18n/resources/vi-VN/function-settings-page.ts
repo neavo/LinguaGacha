@@ -42,11 +42,9 @@ export const vi_vn_function_settings_page = {
       description: "Tự động mở thư mục đầu ra sau khi xuất bản dịch thành công",
     },
     prompt_enhancement_enable: {
-      title: "Tăng cường prompt",
+      title: "Tăng cường chỉ dẫn dịch hàng loạt",
       description:
-        "Mô phỏng chuỗi suy luận để AI làm theo chỉ dẫn tốt hơn." +
-        "\n" +
-        "Tắt đi sẽ tiết kiệm chút token nhưng AI kém thông minh đi rõ rệt. Bật theo mặc định.",
+        "Mô phỏng chuỗi suy luận để làm theo chỉ dẫn tốt hơn, giảm token và tăng chất lượng dịch. Bật theo mặc định.",
     },
   },
   feedback: {

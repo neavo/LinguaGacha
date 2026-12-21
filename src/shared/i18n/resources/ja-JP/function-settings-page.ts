@@ -41,11 +41,9 @@ export const ja_jp_function_settings_page = {
       description: "翻訳成果物のエクスポート成功後に出力フォルダーを自動で開きます",
     },
     prompt_enhancement_enable: {
-      title: "プロンプト強化",
+      title: "一括翻訳の指示強化",
       description:
-        "思考の連鎖を模擬し、AI が指示に従う能力を高めます。" +
-        "\n" +
-        "オフにすると Token 消費がわずかに減りますが、AI のタスク遂行能力が大きく低下します。既定で有効です。",
+        "思考の連鎖で指示遵守を高め、Token 消費を抑えつつ翻訳品質も高めます。既定で有効です。",
     },
   },
   feedback: {

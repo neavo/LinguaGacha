@@ -1,2 +1,2 @@
-然后使用JSONLINE输出翻译结果，无需额外说明或解释，格式如下：
+然后使用JSONLINE输出翻译结果，不输出无关内容，格式如下：
 {translation_output_format}
