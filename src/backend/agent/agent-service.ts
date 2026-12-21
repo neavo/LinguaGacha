@@ -1392,14 +1392,18 @@ export class AgentService {
           throw new AgentToolError({ code: "batch_translation.stopped", stop_source: "user" });
         signal.throwIfAborted();
         this.runtime_gate.assert_agent_runtime(execution.lease);
-        const { targets_file, ...request } = input;
-        let selection: BatchTranslationSelection = request;
-        if (targets_file !== undefined) {
-          const targets = await this.workspace.read_translation_targets(targets_file, signal);
+        let selection: BatchTranslationSelection;
+        if (input.targets_file !== undefined) {
+          const targets = await this.workspace.read_translation_targets(input.targets_file, signal);
           // 产品停止先于 SDK 工具取消生效，清单读取期间任一方取消都不能启动批译。
           this.assert_execution(execution);
           signal.throwIfAborted();
-          selection = { ...request, targets };
+          selection = {
+            targets,
+            ...(input.item_statuses === undefined ? {} : { item_statuses: input.item_statuses }),
+          };
+        } else {
+          selection = { item_statuses: input.item_statuses };
         }
         const model = resolve_agent_batch_model(
           this.settings.read_setting(),

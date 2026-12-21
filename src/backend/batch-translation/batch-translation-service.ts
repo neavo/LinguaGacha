@@ -12,7 +12,6 @@ import type { RuntimeLease } from "../runtime-operation-gate";
 import type { AppSettingService } from "../app/app-setting-service";
 import type { ModelConfig } from "../../domain/model";
 import type { ModelProviderCatalogReader } from "../llm/model-capability";
-import { is_item_status } from "../../domain/item";
 import { build_project_execution_settings } from "../../domain/project-settings";
 import type { CacheReadPort } from "../cache/cache-types";
 import { resolve_model_for_usage } from "../model/model-config-resolver";
@@ -68,28 +67,18 @@ export class BatchTranslationService {
     request: BatchTranslationSelection,
     chat_id: string,
   ): Promise<BatchTaskResult> {
-    const { item_ids, item_statuses, targets } = request;
-    if (
-      Object.keys(request).some(
-        (key) => key !== "item_ids" && key !== "targets" && key !== "item_statuses",
-      ) ||
-      (targets !== undefined && (item_ids !== undefined || targets.items.length === 0)) ||
-      (item_ids === undefined && targets === undefined && item_statuses === undefined) ||
-      (item_ids !== undefined && !valid_item_ids(item_ids)) ||
-      (item_statuses !== undefined &&
-        (!Array.isArray(item_statuses) ||
-          !item_statuses.length ||
-          !item_statuses.every(is_item_status)))
-    )
+    const { item_statuses, targets } = request;
+    // 类型层无法约束数组非空，避免空清单或空状态绕过筛选语义。
+    if (targets?.items.length === 0 || item_statuses?.length === 0)
       throw new AppError("request.validation_failed");
 
-    // 清单在工作区读取时已冻结。其余筛选条件在让出执行前复制，避免调用方改变本轮范围。
-    const command: BatchTranslationRunCommand = {
-      operation: item_statuses?.every((status) => status === "NONE") ? "translate" : "retranslate", // 重译还会推进校对修订。
-      ...(item_ids && { item_ids: [...item_ids] }),
-      ...(item_statuses && { item_statuses: [...item_statuses] }),
-      ...(targets && { targets }),
-    };
+    // 清单在工作区读取时已冻结；状态列表在让出执行前复制，避免调用方改变本轮范围。
+    const operation = item_statuses?.every((status) => status === "NONE")
+      ? "translate"
+      : "retranslate"; // 重译还会推进校对修订。
+    const statuses = item_statuses === undefined ? {} : { item_statuses: [...item_statuses] };
+    const command: BatchTranslationRunCommand =
+      targets === undefined ? { operation, ...statuses } : { operation, targets, ...statuses };
     const handle = this.runtime.begin_under_agent(lease, signal, "translation", command.operation);
     return await (
       await this.execute(handle, command, { model, chat_id })
@@ -177,7 +166,7 @@ export class BatchTranslationService {
   }
 }
 
-/** 工作台与 Agent 共用 ID 约束，空数组不能代替全工程范围。 */
+/** 公开入口校验条目 ID 列表，空数组不能代替全工程范围。 */
 function valid_item_ids(ids: unknown): ids is number[] {
   return (
     Array.isArray(ids) && ids.length > 0 && ids.every((id) => Number.isSafeInteger(id) && id > 0)

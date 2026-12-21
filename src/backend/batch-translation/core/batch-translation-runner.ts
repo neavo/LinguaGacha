@@ -13,8 +13,9 @@ import type { BatchTaskRuntime, BatchTaskRunHandle } from "../../batch-task/batc
 import { empty_batch_task_progress, type BatchTaskProgress } from "../../../domain/batch-task";
 import type {
   BatchTranslationOperation,
-  BatchTranslationSelection,
+  BatchTranslationTargetSnapshot,
 } from "../../../domain/batch-translation";
+import type { ItemStatus } from "../../../domain/item";
 import type { BatchTranslationProjectStore } from "../batch-translation-project-store";
 import { build_translation_plan } from "../planning/translation-planner";
 import type { TextQualitySnapshot } from "../../../shared/text/text-processing";
@@ -33,10 +34,16 @@ import { resolve_app_locale } from "../../../domain/app-language";
 
 import { read_task_item_status, read_task_item_id } from "../translation-item";
 
-/** 筛选条件决定翻译哪些条目，`operation` 另行决定进度跟踪和提交时推进的修订。 */
-export type BatchTranslationRunCommand = BatchTranslationSelection & {
-  readonly operation: BatchTranslationOperation;
-};
+/** 独立入口按 `item_ids` 选取，Agent 入口按带指纹的 `targets` 选取；`operation` 决定提交修订与进度跟踪。 */
+export type BatchTranslationRunCommand = Readonly<
+  {
+    operation: BatchTranslationOperation;
+    item_statuses?: readonly ItemStatus[];
+  } & (
+    | { item_ids?: readonly number[]; targets?: never }
+    | { targets: BatchTranslationTargetSnapshot; item_ids?: never }
+  )
+>;
 
 /** Service 在运行 lease 内准备的单次执行上下文，Runner 与 worker 共用。 */
 export type BatchTranslationRunContext = Readonly<{
@@ -48,8 +55,8 @@ export type BatchTranslationRunContext = Readonly<{
  * BatchTranslationRunner 依赖由 BackendServices 注入，保证后台任务只通过固定端口读写工程事实
  */
 export interface BatchTranslationRunnerOptions {
-  requestPool: BatchRequestPool;
-  auth?: Pick<ChatGPTAuthService, "bind">;
+  requestPool: BatchRequestPool; // 多任务共享的远端并发、速率与冷却配额池
+  auth?: Pick<ChatGPTAuthService, "bind">; // ChatGPT OAuth 会话绑定入口
   builtinRoot: string; // 用于任务启动日志读取提示词模板，保持宿主与 worker 内置资产根一致
   taskStore: Pick<
     BatchTranslationProjectStore,
@@ -106,12 +113,11 @@ export class BatchTranslationRunner {
       const t = create_text_resolver(resolve_app_locale(run_context.config_snapshot.app_language));
       const quality_snapshot = this.task_store.build_quality_snapshot();
       this.log_task_run_start(log, run_context, quality_snapshot, t);
-      const items = this.task_store.get_translation_items(command.targets);
-      const prepared = prepare_translation_targets(
-        items,
-        command.item_ids ?? command.targets?.items.map((entry) => entry.item_id),
-        command.item_statuses,
-      );
+      const items = this.task_store.get_translation_items(command.targets); // Agent 清单在此核对目标语言与条目指纹
+      const target_ids = command.targets
+        ? command.targets.items.map((entry) => entry.item_id)
+        : command.item_ids;
+      const prepared = prepare_translation_targets(items, target_ids, command.item_statuses);
       let run_progress = empty_batch_task_progress("item", prepared.target_ids.size);
       const pending_ids = retranslate ? prepared.target_ids : undefined; // 仅重译模式追踪逐条剩余集合
       await this.task_runtime.publish_progress(
