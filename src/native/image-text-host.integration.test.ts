@@ -32,16 +32,20 @@ it("真实 Chromium 保持排版、像素门禁和取消回收", async () => {
           fontsDirectory: inject("appResources").fontsDirectory,
         })});
         try {
+          const report = ${JSON.stringify(report)}; // 可选 QA 视觉复核导出目录，未设时跳过落盘
+          // 构造单个绘字区域输入（默认使用矩形到边距离场）。
           function region(direction, text, color = [0,0,0], width = 64, height = 76,
             distanceAt = (x,y) => Math.min(x+1,y+1,width-x,height-y), kind = 'bubble') {
             const distance = Buffer.alloc(width*height*4);
             for(let y=0;y<height;y++)for(let x=0;x<width;x++)distance.writeFloatLE(distanceAt(x,y),(y*width+x)*4);
             return {regionId:'r1',kind,text,direction,textColor:color,size:[width,height],distance:distance.toString('base64')};
           }
+          // 构造仅含单页单区域的最小批绘字请求。
           function single(direction, text, color = [0,0,0], width = 64, height = 76,
             distanceAt = (x,y) => Math.min(x+1,y+1,width-x,height-y)) {
             return {kind:'render_image_text',pages:[[region(direction,text,color,width,height,distanceAt)]]};
           }
+          // 按图集矩形裁剪单个气泡的 PNG 字节，供 QA 目录留档。
           function crop_paint(result, paint) {
             const [x, y, width, height] = paint.rect;
             return nativeImage.createFromBuffer(Buffer.from(result.sheets[paint.sheet])).crop({ x, y, width, height }).toPNG();
@@ -76,7 +80,7 @@ it("真实 Chromium 保持排版、像素门禁和取消回收", async () => {
                     '    const marks = Array.from(line.children, mark => ({',
                     '      text: mark.textContent, advance: mark.getBoundingClientRect().height,',
                     '    }));',
-                    '    return { text: line.textContent, size: parseFloat(font.fontSize), top: parseFloat(line.style.top), writingMode: font.writingMode, textOrientation: font.textOrientation, color: font.color, strokeColor: font.webkitTextStrokeColor, marks };',
+                    '    return { text: line.textContent, size: parseFloat(font.fontSize), left: parseFloat(line.style.left), top: parseFloat(line.style.top), writingMode: font.writingMode, textOrientation: font.textOrientation, color: font.color, strokeColor: font.webkitTextStrokeColor, marks };',
                     '  })',
                     ')',
                   ].join(' ')
@@ -112,7 +116,6 @@ it("真实 Chromium 保持排版、像素门禁和取消回收", async () => {
           layouts = undefined;
           for (const [index,paint] of sampleResult.pages[0].entries()) {
             assert.notEqual(paint.sheet, null, 'No raster for sample '+index);
-            const report=${JSON.stringify(report)};
             if(report) await fs.writeFile(report+'/sample-'+index+'.png', crop_paint(sampleResult, paint));
           }
           // 多批与多页共用同一个常驻热窗口，且跨页同名 regionId 互不干扰。
@@ -144,8 +147,10 @@ it("真实 Chromium 保持排版、像素门禁和取消回收", async () => {
           const manualBreak = {...region('vertical-rl','那次接吻\\n对水原来说\\n“调查”。', [0,0,0], 96, 140), regionId:'manual-break'};
           // 横排多行同样执行均衡断行与防单字/符号末行。
           const horizontalBalanced = {...region('horizontal-tb','那次接吻对水原来说也只是调查的一环…', [0,0,0], 160, 80), regionId:'horizontal-balanced'};
-          // 竖排下数字、字母、型号与普通符号统一正立，扩展方向性标点映射到原生竖排字形，保留连字符正立。
+          // 竖排下数字、字母、型号与普通符号统一正立，原生 vert 标点保留原码点，其余按漫画风格映射。
           const uprightMixed = {...region('vertical-rl','用8层硅胶，S-188和355式～：；(注)♥', [0,0,0], 112, 160), regionId:'upright-mixed'};
+          // 涵盖中点、半角大写与无 lang 韩文竖排气泡，同时验证原生 vert 跨脚本生效与视觉居中。
+          const uprightCjkKo = {...region('vertical-rl','白·萝·卜？\\n跟B班\\n한글「테스트」—～', [0,0,0], 140, 200), regionId:'upright-cjk-ko'};
           // 不含 CJK 的字母语言正文落入竖排气泡时自动改走横排。
           const latinFallback = {...region('vertical-rl','By the way, this is the S-188 cyborg.', [0,0,0], 160, 120), regionId:'latin-fallback'};
           // 纯数字与符号气泡保持原竖排正立方向。
@@ -153,7 +158,7 @@ it("真实 Chromium 保持排版、像素门禁和取消回收", async () => {
           layouts = [];
           const paintsResult = await host({
             kind:'render_image_text',
-            pages:[[balanced, largerBubble, round, manga, manualBreak, horizontalBalanced, uprightMixed, latinFallback, numericVertical]],
+            pages:[[balanced, largerBubble, round, manga, manualBreak, horizontalBalanced, uprightMixed, uprightCjkKo, latinFallback, numericVertical]],
           });
           const paints = paintsResult.pages[0];
           assert(paints.every(paint => paint.sheet !== null));
@@ -165,6 +170,7 @@ it("真实 Chromium 保持排版、像素门禁和取消回收", async () => {
             manualBreakLines,
             horizontalLines,
             uprightMixedLines,
+            uprightCjkKoLines,
             latinFallbackLines,
             numericVerticalLines,
           ] = layouts;
@@ -179,11 +185,12 @@ it("真实 Chromium 保持排版、像素门禁和取消回收", async () => {
           for (const lines of [balancedLines, roundLines, mangaLines, manualBreakLines]) {
             assert(lines.every(line => line.top === lines[0].top), 'Columns in the same group should share a top: '+JSON.stringify(lines));
           }
-          assert.equal(mangaLines.map(line => line.text).join(''), '水原还没真的﹁喜欢上﹂我︐︙︱');
+          assert.equal(mangaLines.map(line => line.text).join(''), '水原还没真的「喜欢上」我︐︙—');
           assert.equal(manualBreakLines.length, 3, 'Single explicit breaks split columns within one aligned group');
           assert.equal(manualBreakLines.at(-1).text, '﹁调查﹂︒');
-          assert.equal(uprightMixedLines.map(line => line.text).join(''), '用8层硅胶︐S-188和355式︴︓︔︵注︶♥');
-          for (const lines of [mangaLines, uprightMixedLines, numericVerticalLines]) {
+          assert.equal(uprightMixedLines.map(line => line.text).join(''), '用8层硅胶︐S-188和355式～︓︔︵注︶♥');
+          assert.equal(uprightCjkKoLines.map(line => line.text).join(''), '白·萝·卜︖跟B班한글「테스트」—～');
+          for (const lines of [mangaLines, uprightMixedLines, uprightCjkKoLines, numericVerticalLines]) {
             assert(lines.every(line => line.writingMode === 'vertical-rl' && line.textOrientation === 'upright'),
               'Vertical CJK and numeric/symbol text should stay upright: '+JSON.stringify(lines));
           }
@@ -196,6 +203,56 @@ it("真实 Chromium 保持排版、像素门禁和取消回收", async () => {
             assert(Math.max(...lengths) - Math.min(...lengths) <= 2,
               'Lines should stay balanced: '+JSON.stringify(lines));
           }
+          if(report) {
+            await fs.writeFile(report+'/manga.png', crop_paint(paintsResult, paints[3]));
+            await fs.writeFile(report+'/upright-mixed.png', crop_paint(paintsResult, paints[6]));
+            await fs.writeFile(report+'/upright-cjk-ko.png', crop_paint(paintsResult, paints[7]));
+          }
+
+          // 单字竖排 A 与 · 的真实位图防贴顶门禁，拦截未来字体丢失 vmtx 导致直立半角上漂。
+          layouts = [];
+          const vmtxProbeResult = await host({
+            kind:'render_image_text',
+            pages:[[
+              {...region('vertical-rl','白\\nA', [0,0,0], 160, 96), regionId:'probe-A', fontSize:48}, // 纯拉丁会触发横排回退，首列借汉字留在 vertical-rl
+              {...region('vertical-rl','·', [0,0,0], 96, 96), regionId:'probe-dot', fontSize:48},
+            ]],
+          });
+          const [probeAPaint, probeDotPaint] = vmtxProbeResult.pages[0];
+          assert(probeAPaint.sheet !== null && probeDotPaint.sheet !== null);
+          const [probeALines, probeDotLines] = layouts;
+          layouts = undefined;
+          // 从真实截屏中测量单个竖排字格的黑色字形本体墨迹，断言不贴顶且居中于 [0.40, 0.60]。
+          function assert_vertical_glyph_centered(result, paint, line, label) {
+            const [rx, ry, rw, rh] = paint.rect;
+            const img = nativeImage.createFromBuffer(Buffer.from(result.sheets[paint.sheet])).crop({ x: rx, y: ry, width: rw, height: rh });
+            const bitmap = img.toBitmap();
+            const { width: bw, height: bh } = img.getSize();
+            const x0 = Math.max(0, Math.floor(line.left));
+            const x1 = Math.min(bw, Math.ceil(line.left + line.size));
+            const y0 = Math.max(0, Math.floor(line.top));
+            const y1 = Math.min(bh, Math.ceil(line.top + line.size));
+            let minY = Infinity;
+            let maxY = -1;
+            for (let y = y0; y < y1; y++) {
+              for (let x = x0; x < x1; x++) {
+                const o = (y * bw + x) * 4;
+                // 仅统计黑色字形本体，过滤外圈白色反色描边（三通道同阈值故同时兼容 BGRA/RGBA）
+                if (bitmap[o + 3] > 128 && bitmap[o] < 128 && bitmap[o + 1] < 128 && bitmap[o + 2] < 128) {
+                  if (y < minY) minY = y;
+                  if (y > maxY) maxY = y;
+                }
+              }
+            }
+            assert(maxY >= minY, label + ' produced no ink pixels');
+            const inkTop = minY - line.top;
+            const midY = (minY + maxY + 1) / 2 - line.top;
+            const ratio = midY / line.size;
+            assert(inkTop > 0 && ratio >= 0.4 && ratio <= 0.6,
+              label + ' vertical centering failed: inkTop=' + inkTop + ', ratio=' + ratio.toFixed(3));
+          }
+          assert_vertical_glyph_centered(vmtxProbeResult, probeAPaint, probeALines[1], 'vertical-A');
+          assert_vertical_glyph_centered(vmtxProbeResult, probeDotPaint, probeDotLines[0], 'vertical-dot');
 
           const adjustedBase = region('vertical-rl','  甲　！？乙⁉\\n\\n丙丁戊己庚辛？', [0,0,0], 164, 156);
           const adjusted = {
@@ -227,7 +284,6 @@ it("真实 Chromium 保持排版、像素门禁和取消回收", async () => {
           assert.deepEqual(columns.flatMap(line => line.marks.map(mark => mark.text)), ['!?', '!?', '!!!', '?!', '!?']);
           assert(columns.every(line => line.marks.every(({advance}) => Math.abs(advance - line.size) < 1)),
             'Each mark group occupies one vertical cell');
-          const report = ${JSON.stringify(report)};
           if(report) {
             await fs.writeFile(report+'/vertical-marks.png', crop_paint(adjustedResult, fixed));
             await fs.writeFile(report+'/vertical-narrow-marks.png', crop_paint(adjustedResult, combined));
@@ -235,6 +291,7 @@ it("真实 Chromium 保持排版、像素门禁和取消回收", async () => {
           }
 
           // 2D 矢量旋转：覆盖横排斜无框薄条、竖排斜气泡纵中横，以及竖排斜框转英文横排，均须通过原图距离场门禁。
+          // 构造局部旋转矩形在原图外接框内的精确到边欧氏距离场函数。
           function rotated_rect_distance(width, height, halfW, halfH, angle) {
             const rad = (angle * Math.PI) / 180;
             const cos = Math.cos(rad);
