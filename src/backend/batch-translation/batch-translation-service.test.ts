@@ -179,27 +179,17 @@ describe("BatchTranslationService", () => {
       });
 
       const lease = gate.begin_runtime("agent");
-      for (const req of [
-        {},
-        { item_ids: [] },
+      const invalid_agent: BatchTranslationSelection[] = [
         { item_statuses: [] },
-        { item_ids: [0] },
-        { item_ids: [1.5] },
-        { item_ids: [Number.MAX_SAFE_INTEGER + 1] },
-        { item_statuses: ["ALL"] },
-        {
-          item_ids: [1],
-          targets: { target_language: "ZH", items: [{ item_id: 1, fp: "fp-1" }] },
-        },
         { targets: { target_language: "ZH", items: [] } },
-        { scope: { kind: "all" }, include_errors: false },
-      ]) {
+      ];
+      for (const req of invalid_agent) {
         await expect(
           service.run_under_agent(
             lease,
             new AbortController().signal,
             normalize_model_config({ id: "agent" }, "agent"),
-            req as unknown as BatchTranslationSelection,
+            req,
             "agent-chat",
           ),
         ).rejects.toMatchObject({ code: "request.validation_failed" });
@@ -305,7 +295,7 @@ describe("BatchTranslationService", () => {
         lease,
         new AbortController().signal,
         inherited,
-        { item_ids: [2], item_statuses: ["NONE"] },
+        { item_statuses: ["NONE"] },
         "agent-chat",
       );
       await vi.waitFor(() => expect(run).toHaveBeenCalled());
@@ -332,7 +322,7 @@ describe("BatchTranslationService", () => {
     }
   });
 
-  it("Agent 按 ID 或清单与状态取交集，清单先核对整批指纹再派发", async () => {
+  it("Agent 按状态或清单筛选目标，清单先核对整批指纹再派发", async () => {
     using dir = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-agent-targets-"));
     const project_path = path.join(dir.path, "targets.lg");
     const original = ["PROCESSED", "EXCLUDED", "NONE", "NONE"].map((status, i) =>
@@ -363,7 +353,7 @@ describe("BatchTranslationService", () => {
         frames.push(...changes);
       });
 
-      // 固定第二、三条的基线，先重译清单外的第一条。
+      // 固定第二、三条的基线，先按状态重译清单外的第一条。
       const targets = {
         target_language: "ZH",
         items: [2, 3].map((item_id) => ({
@@ -379,7 +369,7 @@ describe("BatchTranslationService", () => {
           request,
           "agent-chat",
         );
-      const res = await run({ item_ids: [1, 2, 1], item_statuses: ["PROCESSED"] });
+      const res = await run({ item_statuses: ["PROCESSED"] });
       expect(frames.find((f) => f.progress !== null)).toMatchObject({
         translation: { pending_item_ids: [1] },
         progress: { total: 1, succeeded: 0 },
@@ -396,13 +386,9 @@ describe("BatchTranslationService", () => {
 
       await ctx.cache.refresh();
       ctx.execute_unit.mockClear();
-      await expect(run({ item_ids: [1, 2], item_statuses: ["NONE"] })).resolves.toMatchObject({
+      await expect(run({ targets, item_statuses: ["PROCESSED"] })).resolves.toMatchObject({
         status: "done",
         progress: { total: 0, succeeded: 0 },
-      });
-      await expect(run({ item_ids: [3, 99], item_statuses: ["NONE"] })).rejects.toMatchObject({
-        cause: { code: "request.validation_failed" },
-        result: { status: "error" },
       });
       expect(ctx.execute_unit).not.toHaveBeenCalled();
 

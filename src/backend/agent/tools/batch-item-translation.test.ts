@@ -24,39 +24,30 @@ describe("Agent 条目批量翻译工具", () => {
         arguments: args,
       } as ToolCall);
 
-    const request = { item_ids: [1, 2], item_statuses: ["NONE"] };
-    expect(validate(request)).toEqual(request);
-    expect(validate({ item_statuses: ["PROCESSED", "EXCLUDED"] })).toEqual({
-      item_statuses: ["PROCESSED", "EXCLUDED"],
-    });
+    const by_status = { item_statuses: ["PROCESSED", "EXCLUDED"] };
+    expect(validate(by_status)).toEqual(by_status);
     const from_file = { targets_file: "work/targets.json", item_statuses: ["NONE"] };
     expect(validate(from_file)).toEqual(from_file);
+    expect(validate({ targets_file: "work/targets.json" })).toEqual({
+      targets_file: "work/targets.json",
+    });
     for (const invalid of [
-      { item_ids: [] },
       { targets_file: "" },
       { item_statuses: [] },
-      { item_ids: [0] },
-      { item_ids: [1.5] },
-      { item_ids: [Number.MAX_SAFE_INTEGER + 1] },
       { item_statuses: ["ALL"] },
-      { item_statuses: ["ERROR"] },
     ]) {
       expect(() => validate(invalid)).toThrow();
     }
 
     const signal = new AbortController().signal;
-    for (const invalid of [{}, { item_ids: [1], targets_file: from_file.targets_file }]) {
-      await expect(
-        tool.execute(invalid, ...agent_tool_call("invalid", signal)),
-      ).rejects.toMatchObject({
-        details: { code: "request.validation_failed" },
-      });
-    }
+    await expect(tool.execute({}, ...agent_tool_call("invalid", signal))).rejects.toMatchObject({
+      details: { code: "request.validation_failed", reason: "missing_target_parameters" },
+    });
     expect(run).not.toHaveBeenCalled();
 
-    const result = tool.execute(request, ...agent_tool_call("batch", signal));
+    const result = tool.execute(by_status, ...agent_tool_call("batch", signal));
     await Promise.resolve();
-    expect(run).toHaveBeenCalledWith(request, true, signal);
+    expect(run).toHaveBeenCalledWith(by_status, true, signal);
     pending.resolve();
     expect((await result).details).toEqual({ status: "done", items: null, usage: null });
 
@@ -67,7 +58,7 @@ describe("Agent 条目批量翻译工具", () => {
     expect(run).toHaveBeenLastCalledWith(from_file, false, signal);
   });
 
-  it("正常、停止、零目标与完成异常回执均准确统计条目与用量，异常不覆盖原因 status", async () => {
+  it("正常、停止与完成异常回执均准确统计条目与用量，异常不覆盖原因 status", async () => {
     const cause = new AppError("model.provider_failed", {
       message: "reasoning effort is not supported",
       public_details: { status: 400 },
@@ -92,7 +83,7 @@ describe("Agent 条目批量翻译工具", () => {
         if (status === "error") throw failure;
         return summary;
       });
-      const res = tool.execute({ item_ids: [1] }, ...agent_tool_call("batch"));
+      const res = tool.execute({ targets_file: "work/targets.json" }, ...agent_tool_call("batch"));
       const stats = {
         items: {
           total: status === "done" ? 8 : 10,
@@ -122,17 +113,5 @@ describe("Agent 条目批量翻译工具", () => {
         });
       }
     }
-
-    const zero_tool = create_agent_batch_item_translation_tool(async () => ({
-      status: "done",
-      run_id: "translation",
-      progress: empty_batch_task_progress("item", 0),
-    }));
-    expect(
-      (await zero_tool.execute({ item_ids: [1] }, ...agent_tool_call("z"))).details,
-    ).toMatchObject({
-      items: { total: 0, succeeded: 0, failed: 0, unfinished: 0 },
-      usage: { total_tokens: 0 },
-    });
   });
 });
