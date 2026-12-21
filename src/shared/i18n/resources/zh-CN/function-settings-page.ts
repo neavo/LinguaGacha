@@ -32,11 +32,8 @@ export const zh_cn_function_settings_page = {
       description: "启用此功能后，将在翻译成果导出成功时自动打开输出文件夹",
     },
     prompt_enhancement_enable: {
-      title: "提示词增强",
-      description:
-        "通过模拟思维链强化 AI 对指令的遵循" +
-        "\n" +
-        "关闭此功能可以略微减少 Token 消耗，但是会显著降低 AI 的智能水平，默认启用",
+      title: "批量翻译指令增强",
+      description: "通过模拟思维链强化 AI 对指令的遵循，减少 Token 消耗同时提升翻译质量，默认启用",
     },
   },
   feedback: {
