@@ -3,7 +3,6 @@ import { defineConfig } from "vitest/config";
 
 import { image_text_renderer_plugin } from "../vite/image-text-renderer-plugin.js";
 import { pi_model_data_generated_at } from "../vite/pi-model-data.js";
-import { frontend_resolve_alias } from "../vite/project-paths.js";
 
 const INTEGRATION_TEST_PATTERN = "src/**/*.integration.test.{ts,tsx}"; // 真实 Electron 宿主或部署资源测试统一按后缀路由
 const INTEGRATION_MAX_WORKERS = Math.min(4, Math.max(2, Math.floor(os.availableParallelism() / 4))); // 限制集成并发数（2~4），防 Electron 启动争抢 CPU/磁盘
@@ -12,9 +11,9 @@ export default defineConfig({
   define: {
     __PI_MODEL_DATA_GENERATED_AT__: JSON.stringify(pi_model_data_generated_at),
   },
-  plugins: [image_text_renderer_plugin()],
+  plugins: [image_text_renderer_plugin()], // 供导入 image-text-host 的单测加载虚拟排版器模块
   resolve: {
-    alias: frontend_resolve_alias,
+    tsconfigPaths: true, // 沿根 tsconfig.json 的 references 解析别名，与 TypeScript 共用唯一真源
   },
   test: {
     allowOnly: false,
