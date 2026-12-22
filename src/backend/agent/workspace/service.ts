@@ -13,7 +13,6 @@ import type { PDFHost } from "../../../shared/pdf";
 import type { ProjectDataSectionRevisions } from "../../../shared/project-event";
 import type { KnowledgeFile } from "../../../shared/project-knowledge";
 import { random_id } from "../../../shared/utils/identifier";
-import type { AppPathService } from "../../app/app-path-service";
 import type { CacheReadPort } from "../../cache/cache-types";
 import type { ProjectDatabase } from "../../database/database-operations";
 import type { TranslationFileGenerationService } from "../../file/translation-file-generation-service";
@@ -38,7 +37,7 @@ import { create_file_generator } from "../tools/generate-files";
 import { create_pdf_printer } from "../tools/print-pdf";
 import { create_image_text_renderer } from "../tools/render-image-text";
 import { prepare_agent_workspace_changes, type ParsedAgentWorkspaceChanges } from "./changes";
-import { AgentWorkspaceDirectories } from "./directories";
+import type { AgentWorkspaceDirectories } from "./directories";
 import { AgentWorkspaceFileAccess, is_inside_path } from "./file-access";
 import { preview_file_changes } from "./file-changes";
 import { AGENT_WORKSPACE_APPLY_REVISION_SECTIONS, agent_workspace_scope_sections } from "./paths";
@@ -88,7 +87,6 @@ export class AgentWorkspaceService {
   private chat_id: string | null = null; // 当前目录归属，关闭期间解除绑定
   private busy = false; // snapshot、script 与 apply 共用的进程内互斥
   private readonly native_fs: NativeFs;
-  private readonly directories: AgentWorkspaceDirectories;
   private readonly file_access: AgentWorkspaceFileAccess;
   private readonly snapshots: AgentWorkspaceSnapshotStore;
 
@@ -96,7 +94,7 @@ export class AgentWorkspaceService {
   public constructor(
     private readonly options: {
       images: Pick<AgentImageService, "prepare">;
-      paths: Pick<AppPathService, "get_agent_workspace_root_dir">;
+      directories: Pick<AgentWorkspaceDirectories, "path" | "touch">;
       projectPath: string;
       cache: CacheReadPort;
       proofreading: Pick<ProofreadingQueryService, "query_warnings">;
@@ -123,15 +121,6 @@ export class AgentWorkspaceService {
     },
   ) {
     this.native_fs = options.nativeFs ?? default_native_fs;
-    this.directories = new AgentWorkspaceDirectories(
-      options.paths.get_agent_workspace_root_dir(),
-      this.native_fs,
-      (error) =>
-        this.log.warning("Agent 工作区目录操作失败。", {
-          source: "agent_workspace",
-          error,
-        }),
-    );
     this.file_access = new AgentWorkspaceFileAccess({
       get_root_path: () => this.root_path,
       get_uploads: () => this.uploads,
@@ -168,7 +157,7 @@ export class AgentWorkspaceService {
   /** 所有相对路径绑定当前会话目录。 */
   public get root_path(): string {
     if (this.chat_id === null) throw new AppErrors.AppError("project.not_loaded");
-    return this.directories.path(this.chat_id);
+    return this.options.directories.path(this.chat_id);
   }
 
   /** 查询现有文件事实，不触发工作区生成或解析原稿。 */
@@ -237,7 +226,7 @@ export class AgentWorkspaceService {
       uploads,
       async (file) => {
         await saveUpload(file);
-        await this.directories.touch(id);
+        await this.options.directories.touch(id);
       },
     );
     // 仅清理数据快照，原稿目录由 ensure_sources 按磁盘清单核对复用或增量重建。
@@ -254,7 +243,7 @@ export class AgentWorkspaceService {
         }),
       ),
     ]);
-    await this.directories.touch(id);
+    await this.options.directories.touch(id);
   }
 
   /** 立即中断请求体读取，关闭流程随后等待句柄释放。 */
@@ -273,7 +262,7 @@ export class AgentWorkspaceService {
 
   /** 工具完成、失败或取消后记录本次使用。 */
   private async touch(): Promise<void> {
-    if (this.chat_id !== null) await this.directories.touch(this.chat_id);
+    if (this.chat_id !== null) await this.options.directories.touch(this.chat_id);
   }
 
   /** 脚本已完成的写入跨失败和停止保留，阶段更新由本次执行借用会话写入口。 */

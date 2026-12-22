@@ -168,6 +168,7 @@ vi.mock("./agent-model", async (orig) => ({
   register_agent_model: agent_model_registrar,
 }));
 
+import { UNATTENDED_PROMPT } from "./agent-chat";
 import { AgentService, load_agent_resources } from "./agent-service";
 
 const fake_streams: ProviderStreams = {
@@ -643,6 +644,7 @@ describe("AgentService", () => {
     await wait_for_idle(service);
 
     const sys = fake_state.system_prompts.at(-1)!;
+    expect(sys).not.toContain(UNATTENDED_PROMPT);
     expect(sys).toContain(agent_resource_fixture.system_prompt);
     expect(sys).toContain("<workspace_contract>");
     expect(sys).not.toContain("@lg/search"); // 默认未设置搜索模型时不暴露搜索接口
@@ -1477,6 +1479,37 @@ describe("AgentService", () => {
     expect(service.get_snapshot().model).toEqual({ id: "active", thinkingLevel: "OFF" });
   });
 
+  it("无人值守时自动回答工具提问，等待轮次释放并区分后续请求失败", async () => {
+    const { service } = await create_service({ unattended: true });
+    const { signal } = new AbortController();
+    fake_state.mode = "question";
+    await expect(service.run_unattended("翻译", signal)).resolves.toMatchObject({
+      status: "success",
+    });
+    expect(service.get_snapshot().state).toBe("idle");
+    expect(read_tool_output(service, "question-1")).toEqual({
+      outcome: "selected",
+      optionId: "safe",
+    });
+    expect(fake_state.system_prompts.at(-1)).toContain(UNATTENDED_PROMPT);
+    fake_state.mode = "error";
+    await expect(service.run_unattended("重试", signal)).resolves.toMatchObject({
+      status: "error",
+      error: expect.any(Error),
+    });
+  });
+
+  it("进程中断会取消在途请求并等待运行释放", async () => {
+    const { service } = await create_service({ unattended: true });
+    const controller = new AbortController();
+    fake_state.mode = "pending";
+    const pending = service.run_unattended("翻译", controller.signal);
+    await vi.waitFor(() => expect(fake_state.release_pending).toBeTypeOf("function"));
+    controller.abort();
+    await expect(pending).resolves.toMatchObject({ status: "stopped" });
+    expect(service.get_snapshot().state).toBe("idle");
+  });
+
   /** 在内存数据库中打开真实会话，工作区、供应商和批量任务由用例控制。 */
   async function create_service({
     acp,
@@ -1489,12 +1522,14 @@ describe("AgentService", () => {
       height: 1,
     }),
     catalog = builtin_catalog,
+    unattended = false,
   }: {
     acp?: AcpService;
     batch_requests?: Parameters<typeof AgentService.open>[0]["batchRequests"];
     batch_translation?: Parameters<typeof AgentService.open>[0]["batchTranslation"];
     prepare?: Parameters<typeof AgentService.open>[0]["images"]["prepare"];
     catalog?: PiModelCatalogReader;
+    unattended?: boolean;
   } = {}) {
     const read_items = vi.fn<() => JsonRecord[]>(() => []);
     let agent_model_id: "active" | "next" = "active";
@@ -1684,9 +1719,8 @@ describe("AgentService", () => {
       userAgent: "LinguaGacha/Test",
       runtimeGate: runtime_gate,
       logManager: new LogWriter(log_append).scope({ project_path: "test.lg" }),
-      publish: (topic, payload) => {
-        if (topic === "agent.chat_event") publish(topic, payload);
-      },
+      publish,
+      unattended,
     });
     publish.mockClear();
     workspace.invalidate_links.mockClear();

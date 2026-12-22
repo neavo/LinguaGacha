@@ -220,7 +220,7 @@ describe("ProjectLifecycleService", () => {
     );
   });
 
-  it("新建游戏只发现一次、准备前通知且遵守包顺序，直接包文件被忽略，创建与重开快照一致", async () => {
+  it("新建游戏只发现一次、遵守包顺序，直接包文件被忽略，创建与重开快照一致", async () => {
     const root = create_temp_dir();
     const game = path.join(root, "ordered");
     fs.mkdirSync(game);
@@ -256,11 +256,8 @@ describe("ProjectLifecycleService", () => {
     ).rejects.toMatchObject({ code: "request.validation_failed" });
     expect(fs.existsSync(project)).toBe(false);
 
-    // 正确顺序：只发现一次，notify 先于解包准备
+    // 只发现一次来源，后包覆盖前包同名资源。
     const discover = vi.spyOn(FileFormatService.prototype, "collect_source_file_entries");
-    const notify = vi.fn(() => {
-      expect(fs.existsSync(carrier)).toBe(true);
-    });
     await service.create_project_commit(
       {
         path: project,
@@ -270,10 +267,8 @@ describe("ProjectLifecycleService", () => {
         ],
       },
       signal,
-      notify,
     );
     expect(discover).toHaveBeenCalledTimes(1);
-    expect(notify).toHaveBeenCalledTimes(1);
     expect(fs.readFileSync(path.join(game, "main.gd"), "utf8")).toBe("two");
     expect(fs.existsSync(carrier)).toBe(false);
 
@@ -323,18 +318,15 @@ describe("ProjectLifecycleService", () => {
     write_file(path.join(game, "data/System.json"), "{}");
     write_file(path.join(game, "js/rmmz_core.js"), "");
     const readme = write_file(path.join(root, "other", "game", "readme.txt"), "说明");
-    const notify = vi.fn();
     await expect(
       service.create_project_commit(
         { path: target, source_paths: [game, path.dirname(readme)] },
         signal,
-        notify,
       ),
     ).rejects.toMatchObject({
       code: "request.validation_failed",
       public_details: { conflicts: [{ conflict: "game", files: [game, readme] }] },
     });
-    expect(notify).not.toHaveBeenCalled();
     expect(fs.existsSync(target)).toBe(false);
   });
 

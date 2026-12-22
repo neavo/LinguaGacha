@@ -112,7 +112,7 @@ export function create_agent_batch_item_translation_tool(
       "|`usage`|消耗统计：`elapsed_seconds`、`input_tokens`、`reasoning_tokens`、`output_tokens`、`total_tokens`；尚无进度时为 `null`|",
       "",
       "- **错误回执**：异常终止时返回工具错误，顶层含错误 `code`、原因详情与已结算统计。",
-      "- **并发与快照**：遇 `runtime.busy` 时等待当前写入或批译空闲后再试，或告知用户；下次 `workspace_run` 自动刷新工程快照。",
+      "- **并发处理**：遇到 `runtime.busy` 时，等当前写入或批译结束后再试，或告知用户。",
       "- **停止约束**：用户停止任一批量工具后，本轮不得再调用 `batch_item_translation` 或 `batch_llm_request`。",
     ].join("\n"),
     parameters: BATCH_ITEM_TRANSLATION_SCHEMA,

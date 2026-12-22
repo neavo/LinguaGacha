@@ -41,11 +41,6 @@ import type { ProjectChangePublisher } from "./project-write-event-adapter";
 import type { ProjectExpectedSectionRevisions } from "./project-write-request";
 import type { ProjectItemWriteChange, TranslationItemPatch } from "./project-write-request";
 import {
-  resolve_project_prompt_storage,
-  resolve_project_quality_rule_storage,
-  type ProjectTaskInput,
-} from "./project-task-input";
-import {
   build_project_committed_change,
   type ProjectCommittedChange,
   type ProjectCommittedChangeHandler,
@@ -57,7 +52,7 @@ import {
   type AgentWorkspaceRejectedChange,
   type AgentWorkspaceAppliedSummary,
 } from "./agent-workspace-write";
-import type { PromptKind } from "../../domain/prompt";
+import { TRANSLATION_PROMPT, type PromptKind } from "../../domain/prompt";
 import { QualityRule, QUALITY_RULE_KINDS, type QualityRuleKind } from "../../domain/quality";
 
 type RevisionBackedSection = "knowledge" | "project" | "files" | "items" | "proofreading";
@@ -538,68 +533,6 @@ export class ProjectWriteStore {
     });
   }
 
-  /**
-   * 一次性应用领域任务输入。物理规则类型、meta key 与 revision 都留在 project 内部。
-   */
-  public async apply_task_input(request: {
-    projectPath: string;
-    expectedSectionRevisions: ProjectExpectedSectionRevisions;
-    input: ProjectTaskInput;
-  }): Promise<ProjectWriteResult> {
-    const updated_sections: ProjectDataSection[] = [];
-    if (request.input.quality_rules.length > 0) {
-      updated_sections.push("quality");
-    }
-    if (request.input.translation_prompt !== null) {
-      updated_sections.push("prompts");
-    }
-    if (updated_sections.length === 0) {
-      return this.empty_project_write_result();
-    }
-    return await this.commit_runtime_change({
-      projectPath: request.projectPath,
-      expectedSectionRevisions: request.expectedSectionRevisions,
-      requireExpectedSectionRevisions: true,
-      revisionSections: updated_sections,
-      source: "project_task_input_apply",
-      updatedSections: updated_sections,
-      prepare: (revision_context) => {
-        const writes: ProjectDatabaseWrite[] = [];
-        const quality_revision = get_section_revision(revision_context.meta, "quality") + 1;
-        for (const rule of request.input.quality_rules) {
-          const storage = resolve_project_quality_rule_storage(rule.kind);
-          writes.push((database) =>
-            database.set_rules(
-              request.projectPath,
-              storage.database_type,
-              rule.entries as unknown as JsonValue[],
-            ),
-          );
-          const enabled_meta_key = storage.enabled_meta_key;
-          if (enabled_meta_key !== null && rule.enabled !== null) {
-            revision_context.pendingMeta[enabled_meta_key] = rule.enabled;
-          }
-          const mode_meta_key = storage.mode_meta_key;
-          if (mode_meta_key !== null && rule.mode !== null) {
-            revision_context.pendingMeta[mode_meta_key] = rule.mode;
-          }
-          revision_context.pendingMeta[storage.revision_meta_key] = quality_revision;
-        }
-        const prompt_revision = get_section_revision(revision_context.meta, "prompts") + 1;
-        if (request.input.translation_prompt !== null) {
-          const prompt = request.input.translation_prompt;
-          const storage = resolve_project_prompt_storage();
-          revision_context.pendingMeta[storage.enabled_meta_key] = prompt.enabled;
-          revision_context.pendingMeta[storage.revision_meta_key] = prompt_revision;
-          writes.push((database) =>
-            database.set_rule_text(request.projectPath, storage.database_type, prompt.text),
-          );
-        }
-        return { writes };
-      },
-    });
-  }
-
   /** 管理页按指纹保存整篇正文，`null` 清除已保存的覆盖。 */
   public async save_knowledge(request: {
     projectPath: string;
@@ -726,17 +659,17 @@ export class ProjectWriteStore {
     );
     const quality = Object.fromEntries(
       workspace_quality_kinds(request.batch).map((kind) => {
-        const storage = resolve_project_quality_rule_storage(kind);
+        const storage = QualityRule.from_json(kind);
         const entries = database.get_rules(request.projectPath, storage.database_type);
         return [kind, Array.isArray(entries) ? entries : []];
       }),
     );
     const prompt_kinds = [...new Set(request.batch.prompts.map((intent) => intent.kind))];
     const prompts = Object.fromEntries(
-      prompt_kinds.map((kind) => {
-        const storage = resolve_project_prompt_storage();
-        return [kind, database.get_rule_text(request.projectPath, storage.database_type)];
-      }),
+      prompt_kinds.map((kind) => [
+        kind,
+        database.get_rule_text(request.projectPath, TRANSLATION_PROMPT.database_type),
+      ]),
     ) as Partial<Record<PromptKind, string | null>>;
     // 事务只重读状态，不为指纹校验加载整张规则表。
     const state = (kind: QualityRuleKind) =>
@@ -785,7 +718,7 @@ export class ProjectWriteStore {
         const change = outcome.qualityChanges.find((entry) => entry.kind === kind);
         const value = rules?.[kind];
         if (!change && value === undefined) continue;
-        const storage = resolve_project_quality_rule_storage(kind);
+        const storage = QualityRule.from_json(kind);
         if (change) {
           writes.push((database) =>
             database.set_rules(
@@ -803,7 +736,7 @@ export class ProjectWriteStore {
       }
     }
     if (updated_sections.includes("prompts")) {
-      const storage = resolve_project_prompt_storage();
+      const storage = TRANSLATION_PROMPT;
       for (const change of outcome.promptChanges) {
         writes.push((database) =>
           database.set_rule_text(project_path, storage.database_type, change.text),

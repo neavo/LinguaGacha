@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { read_json_record } from "../../domain/json";
 import { NativeFs } from "../../native/native-fs";
 import type { AgentSkillSnapshot } from "../../shared/agent";
+import { prepare_agent_runtime } from "../../test/agent-runtime-fixture";
 import { font_fixture } from "../../test/font-fixture";
 import { create_godot_fixture, godot_pack_fixture } from "../../test/godot-fixture";
 import { encrypted_media, MEDIA_KEY, png_fixture } from "../../test/media-fixture";
@@ -466,6 +467,15 @@ describe("GuiBackendBootstrap 集成", () => {
           const project = services.projects.require(read_json_record(created.project).projectId);
           const preview = await project.content.preview_import_files({ source_paths: [game] });
           const manifest = await services.read_manifest(project);
+          // 将导出目录放在正在准备的游戏目录内，验证两个入口共用同一目录占用。
+          const generate = async () => {
+            const current = await services.read_manifest(project);
+            return project.generation.generate_files({
+              project_path: project.path,
+              output_directory: game,
+              expected_section_revisions: read_json_record(current.sectionRevisions),
+            });
+          };
           const orig_create = GameFormat.prototype.create_container;
           vi.spyOn(GameFormat.prototype, "create_container").mockImplementationOnce(async function (
             this: GameFormat,
@@ -505,9 +515,7 @@ describe("GuiBackendBootstrap 集成", () => {
           await expect(
             project.content.preview_import_files({ source_paths: [game] }),
           ).rejects.toMatchObject({ code: "file.busy" });
-          await expect(
-            project.generation.generate_files_to_directory(temp_dir),
-          ).rejects.toMatchObject({
+          await expect(generate()).rejects.toMatchObject({
             code: operation === "create" ? "file.busy" : "runtime.busy",
           });
           release.resolve();
@@ -515,9 +523,7 @@ describe("GuiBackendBootstrap 集成", () => {
           await expect(
             services.gameFont.inspect({ game_path: game, font_path }),
           ).resolves.toBeDefined();
-          await expect(
-            project.generation.generate_files_to_directory(temp_dir),
-          ).resolves.toMatchObject({ accepted: true });
+          await expect(generate()).resolves.toMatchObject({ accepted: true });
         } finally {
           release.resolve();
           await Promise.allSettled(pending ? [pending] : []);
@@ -787,18 +793,12 @@ describe("GuiBackendBootstrap 集成", () => {
     using dir = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-bootstrap-lifecycle-"));
     const original_fetch = globalThis.fetch;
     const options = create_options(dir.path);
-    fs.writeFileSync(
-      new AppPathService({
-        appRoot: options.appRoot,
-        builtinRoot: options.resources.builtinRoot,
-      }).get_agent_system_prompt_path(),
-      "invalid template",
-    );
     const bootstrap = new GuiBackendBootstrap(options);
-    await expect(bootstrap.start()).rejects.toMatchObject({ code: "file.invalid_structure" });
+    const gateway_failure = new Error("gateway startup");
+    vi.spyOn(ApiGatewayServer.prototype, "start").mockRejectedValueOnce(gateway_failure);
+    await expect(bootstrap.start()).rejects.toBe(gateway_failure);
     expect(globalThis.fetch).toBe(original_fetch);
 
-    create_options(dir.path);
     const entered = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
     const orig_start = BackendResources.start;
@@ -924,19 +924,7 @@ async function with_bootstrap(
 }
 
 function create_options(app_root: string): GuiBackendBootstrapOptions {
-  const builtin_root = path.join(app_root, "builtin");
-  const paths = new AppPathService({ appRoot: app_root, builtinRoot: builtin_root });
-  fs.mkdirSync(paths.get_builtin_path("providers"), { recursive: true });
-  fs.copyFileSync(
-    "builtin/providers/custom.json",
-    paths.get_builtin_path("providers", "custom.json"),
-  );
-  fs.writeFileSync(path.join(app_root, "version.txt"), "1.2.3");
-  fs.writeFileSync(
-    paths.get_agent_system_prompt_path(),
-    "Test system prompt.\n{{agent_personality}}",
-  );
-  fs.writeFileSync(path.join(builtin_root, "personality.md"), "Test personality.");
+  const builtin_root = prepare_agent_runtime(app_root);
   return {
     appRoot: app_root,
     defaultAppLanguage: "ZH",

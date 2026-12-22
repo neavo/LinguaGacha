@@ -34,8 +34,8 @@ it("跳过缺失的预设，继续读取规则和含 Unicode 文件名的提示�
   );
   const warning = vi.fn();
   expect(reader.read({ warning })).toMatchObject({
-    quality_rules: [{ kind: "glossary", entries: [{ src: "勇者", dst: "Hero" }] }],
-    translation_prompt: { text: "翻译提示词", enabled: true },
+    quality_rules: [{ rule: { kind: "glossary" }, entries: [{ src: "勇者", dst: "Hero" }] }],
+    translation_prompt: "翻译提示词",
   });
   expect(warning).toHaveBeenCalledWith(
     expect.any(String),

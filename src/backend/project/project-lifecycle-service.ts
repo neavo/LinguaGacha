@@ -48,12 +48,11 @@ import { NativeFs, default_native_fs } from "../../native/native-fs";
 import * as AppErrors from "../../shared/error";
 import { compute_project_prefilter_items } from "./project-write-state";
 import { ProjectDataReader, type ProjectDataSnapshot } from "./project-data-reader";
-import { ProjectDefaultPresetReader } from "./project-default-preset-reader";
 import {
-  resolve_project_prompt_storage,
-  resolve_project_quality_rule_storage,
-  type ProjectTaskInput,
-} from "./project-task-input";
+  ProjectDefaultPresetReader,
+  type ProjectDefaultPresets,
+} from "./project-default-preset-reader";
+import { TRANSLATION_PROMPT } from "../../domain/prompt";
 
 const INITIAL_PRESET_REVISION = 1;
 const DEFAULT_TEXT_PRESERVE_MODE = QualityRule.from_json("text_preserve").default_mode;
@@ -107,15 +106,11 @@ export class ProjectLifecycleService {
   }
 
   /** 先建立文件，再由组合根装配打开周期。 */
-  public async create_project_commit(
-    body: JsonRecord,
-    signal: AbortSignal,
-    on_game_sources_detected?: () => void,
-  ) {
+  public async create_project_commit(body: JsonRecord, signal: AbortSignal) {
     const project_path = this.resolve_create_project_path(this.require_body_string(body, "path"));
     this.assert_formal_project_path(project_path);
     this.assert_no_legacy_create_commit_fields(body);
-    return this.create_project_at(project_path, body, signal, on_game_sources_detected);
+    return this.create_project_at(project_path, body, signal);
   }
 
   /** 草稿只接受语言设置；保留名称由后端生成，排他创建失败时不会改用正式文件名。 */
@@ -128,12 +123,7 @@ export class ProjectLifecycleService {
   }
 
   /** 正式工程和草稿共用初始化事务，只有带来源的工程需要解析和预过滤。 */
-  private async create_project_at(
-    project_path: string,
-    body: JsonRecord,
-    signal: AbortSignal,
-    on_game_sources_detected?: () => void,
-  ) {
+  private async create_project_at(project_path: string, body: JsonRecord, signal: AbortSignal) {
     const source_paths = this.normalize_source_paths(body["source_paths"]);
     const project_settings = this.read_create_project_settings(body["languages"]);
     const project_log = this.log_manager.scope({
@@ -147,7 +137,6 @@ export class ProjectLifecycleService {
             project_settings,
             body["godot_pack_orders"],
             signal,
-            on_game_sources_detected,
           );
     const files = parsed_draft?.files ?? [];
     const directory_changes = parsed_draft?.directory_changes ?? [];
@@ -203,7 +192,7 @@ export class ProjectLifecycleService {
       saved_assets = files.length; // 激活失败仍由外层回执保留已经提交的资产数量。
       // 只记录已经随新工程提交的预设。
       const loaded_names = default_preset_input.quality_rules.map(
-        ({ kind }) => QUALITY_PRESET_NAMES[kind],
+        ({ rule }) => QUALITY_PRESET_NAMES[rule.kind],
       );
       if (default_preset_input.translation_prompt !== null) loaded_names.push("翻译提示词");
       if (loaded_names.length > 0)
@@ -227,13 +216,12 @@ export class ProjectLifecycleService {
     }
   }
 
-  /** 按工程语言解析来源，在准备游戏资源前通知调用方。 */
+  /** 按工程语言解析来源，先核对路径冲突再准备游戏目录。 */
   private async parse_create_sources(
     source_paths: string[],
     project_settings: ProjectSettings,
     godot_pack_orders: JsonValue | undefined,
     signal: AbortSignal,
-    on_game_sources_detected?: () => void,
   ): Promise<SourceFileProjectDraft> {
     const format_service = new FileFormatService(
       this.game_directory_operations,
@@ -252,8 +240,6 @@ export class ProjectLifecycleService {
           )
         ).map((entry) => ({ ...entry, file_path: normalize_project_asset_path(entry.file_path) }));
         assert_no_source_file_path_conflicts(collect_source_file_path_conflicts(entries));
-        // CLI 备份提示必须先于本批全部准备操作，通知失败时也不能开始改写来源。
-        if (entries.some((entry) => entry.source.kind === "game")) on_game_sources_detected?.();
         return new SourceFileParsePipeline(format_service).build_project_draft(entries, signal);
       },
       signal,
@@ -266,27 +252,25 @@ export class ProjectLifecycleService {
   private write_default_presets(
     writer: ProjectDatabaseAccess,
     project_path: string,
-    input: ProjectTaskInput,
+    input: ProjectDefaultPresets,
   ): void {
     writer.set_meta(project_path, "glossary_enable", true);
     writer.set_meta(project_path, "text_preserve_mode", DEFAULT_TEXT_PRESERVE_MODE);
-    for (const rule of input.quality_rules) {
-      const storage = resolve_project_quality_rule_storage(rule.kind);
-      writer.set_rules(project_path, storage.database_type, rule.entries as unknown as JsonValue[]);
-      if (storage.enabled_meta_key !== null && rule.enabled !== null) {
-        writer.set_meta(project_path, storage.enabled_meta_key, rule.enabled);
-      }
-      if (storage.mode_meta_key !== null && rule.mode !== null) {
-        writer.set_meta(project_path, storage.mode_meta_key, rule.mode);
-      }
-      writer.set_meta(project_path, storage.revision_meta_key, INITIAL_PRESET_REVISION);
+    for (const { rule, entries } of input.quality_rules) {
+      writer.set_rules(project_path, rule.database_type, entries);
+      if (rule.enabled_meta_key !== null)
+        writer.set_meta(project_path, rule.enabled_meta_key, true);
+      if (rule.mode_meta_key !== null) writer.set_meta(project_path, rule.mode_meta_key, "custom");
+      writer.set_meta(project_path, rule.revision_meta_key, INITIAL_PRESET_REVISION);
     }
     if (input.translation_prompt !== null) {
-      const prompt = input.translation_prompt;
-      const storage = resolve_project_prompt_storage();
-      writer.set_rule_text(project_path, storage.database_type, prompt.text);
-      writer.set_meta(project_path, storage.enabled_meta_key, prompt.enabled);
-      writer.set_meta(project_path, storage.revision_meta_key, INITIAL_PRESET_REVISION);
+      writer.set_rule_text(
+        project_path,
+        TRANSLATION_PROMPT.database_type,
+        input.translation_prompt,
+      );
+      writer.set_meta(project_path, TRANSLATION_PROMPT.enabled_meta_key, true);
+      writer.set_meta(project_path, TRANSLATION_PROMPT.revision_meta_key, INITIAL_PRESET_REVISION);
     }
   }
 

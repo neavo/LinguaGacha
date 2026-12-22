@@ -60,7 +60,7 @@ import { useAppNavigation } from "@frontend/app/navigation/navigation-context";
 import {
   format_agent_path_request,
   format_agent_translation_request,
-} from "@frontend/app/navigation/agent-input-steps";
+} from "@shared/agent-input-steps";
 import { AppConfirmDialog } from "@frontend/widgets/app-alert-dialog";
 import { AppButton } from "@frontend/widgets/app-button";
 import { get_shortcut_aria_keys } from "@frontend/widgets/interactions/keyboard-shortcuts";

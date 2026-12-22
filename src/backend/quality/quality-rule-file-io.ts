@@ -11,7 +11,7 @@ const RULE_COLUMN_WIDTH = 24;
 const RULE_FONT_SIZE = 10;
 
 /**
- * 从外部规则文件读取质量规则条目，供 GUI 导入和 CLI 单次任务资源复用同一解析口径。
+ * 读取外部规则文件，字段校验由具体规则负责。
  */
 export async function load_quality_rule_entries_from_file(
   file_path: string,
@@ -30,6 +30,12 @@ export async function load_quality_rule_entries_from_file(
   return [];
 }
 
+/** 单独导出 JSON 和同时生成 Excel 时共用同一份外部字段。 */
+export function encode_quality_rule_entries(entries: readonly QualityRuleFileEntry[]) {
+  const rows = entries.map(normalize_external_rule);
+  return { rows, json: JsonTool.stringifyStrict(rows, { indent: 4 }) };
+}
+
 /**
  * 从同一份规则快照导出 JSON 和 Excel。两种格式均编码成功后才开始覆盖目标文件。
  */
@@ -38,10 +44,10 @@ export async function export_quality_rule_entries_to_files(
   entries: QualityRuleFileEntry[],
   native_fs: NativeFs = default_native_fs,
 ): Promise<void> {
-  const export_entries = entries.map((entry) => normalize_external_rule(entry));
+  const { rows, json } = encode_quality_rule_entries(entries);
   const xlsx_rows: SheetData = [
     RULE_COLUMNS.map((label) => create_rule_cell(label)),
-    ...export_entries.map((entry) =>
+    ...rows.map((entry) =>
       RULE_COLUMNS.map((key) => create_rule_cell(entry[key] as string | boolean)),
     ),
   ];
@@ -54,10 +60,7 @@ export async function export_quality_rule_entries_to_files(
     },
     { fontSize: RULE_FONT_SIZE },
   ).toBuffer();
-  native_fs.write_file_sync(
-    `${base_path}.json`,
-    JsonTool.stringifyStrict(export_entries, { indent: 4 }),
-  );
+  native_fs.write_file_sync(base_path + ".json", json);
   native_fs.write_file_sync(`${base_path}.xlsx`, xlsx_bytes);
 }
 

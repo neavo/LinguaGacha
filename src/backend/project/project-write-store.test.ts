@@ -414,38 +414,16 @@ describe("ProjectWriteStore", () => {
     },
   );
 
-  it("质量规则、提示词与批量任务输入原子写入并推进各自修订，重置事务失败完整回滚", async () => {
-    const handler = vi.fn();
-    const { database, project_path, store, published } = await create_store("quality", {
-      projectEventHandler: handler,
-    });
-
-    const res = await store.apply_task_input({
+  it("提示词重置失败时同时回滚正文和启用状态", async () => {
+    const { database, project_path, store } = await create_store("quality");
+    await store.save_prompt({
       projectPath: project_path,
-      expectedSectionRevisions: { quality: 0, prompts: 0 },
-      input: {
-        quality_rules: [
-          {
-            kind: "glossary",
-            entries: [
-              { entry_id: "hp", src: "HP", dst: "生命值", info: "", case_sensitive: false },
-            ],
-            enabled: true,
-            mode: null,
-          },
-        ],
-        translation_prompt: { text: "翻译提示词", enabled: true },
-      },
-    });
-    expect(res).toMatchObject({
-      accepted: true,
-      changes: [{ updatedSections: ["quality", "prompts"] }],
-    });
-    expect(await database.get_rules(project_path, "glossary")).toHaveLength(1);
-    expect(await database.get_rule_text(project_path, "translation_prompt")).toBe("翻译提示词");
-    expect(published.at(-1)).toMatchObject({
-      source: "project_task_input_apply",
-      updatedSections: ["quality", "prompts"],
+      expectedSectionRevisions: { prompts: 0 },
+      promptRuleType: "translation_prompt",
+      text: "翻译提示词",
+      revisionKey: "quality_prompt_revision.translation",
+      enabledMetaKey: "translation_prompt_enable",
+      enabled: true,
     });
 
     // 提示词重置中途写入 meta 失败回滚

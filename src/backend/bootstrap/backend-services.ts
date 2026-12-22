@@ -9,7 +9,6 @@ import { AppError } from "../../shared/error";
 import { validate_file_name } from "../../shared/utils/file-name";
 import { PROJECT_FILE_EXTENSION } from "../../shared/project/project-file";
 import type { SettingsSnapshotResponse } from "../../shared/settings";
-import type { ProjectTaskInput } from "../project/project-task-input";
 import { ProjectRegistry } from "../project/project-registry";
 import { BatchRequestService } from "../batch-request/batch-request-service";
 import { BatchTaskRuntime } from "../batch-task/batch-task-runtime";
@@ -41,11 +40,7 @@ import { ModelService } from "../model/model-service";
 import { ChatGPTAuthService } from "../auth/chatgpt-auth-service";
 import { ProjectContentService } from "../project/project-content-service";
 import { adapt_project_change } from "../project/project-write-event-adapter";
-import {
-  ProjectDataReader,
-  build_section_revisions_from_meta,
-  type ProjectDataSnapshot,
-} from "../project/project-data-reader";
+import { ProjectDataReader, type ProjectDataSnapshot } from "../project/project-data-reader";
 import { GlobalOperationGate, ProjectOperationGate } from "../runtime-operation-gate";
 import { ProjectLifecycleService } from "../project/project-lifecycle-service";
 import { ProjectSummaryService } from "../project/project-summary-service";
@@ -289,16 +284,9 @@ export class BackendServices<Agent extends ProjectAgentLifecycle = ProjectAgentL
   }
 
   /** 创建提交和运行态安装共用同一生命周期闸。 */
-  public async create_project(
-    body: JsonRecord,
-    on_game_sources_detected?: () => void,
-  ): Promise<JsonRecord> {
+  public async create_project(body: JsonRecord): Promise<JsonRecord> {
     return this.globalGate.run_lifecycle(async (signal) => {
-      const created = await this.lifecycle.create_project_commit(
-        body,
-        signal,
-        on_game_sources_detected,
-      );
+      const created = await this.lifecycle.create_project_commit(body, signal);
       const project = await this.install_project(
         default_native_fs.real_path(created.path),
         created.snapshot,
@@ -385,22 +373,6 @@ export class BackendServices<Agent extends ProjectAgentLifecycle = ProjectAgentL
     return this.options.database.read(project.path, (reader) => {
       const manifest = new ProjectDataReader(reader).build_manifest(project.path);
       return { ...manifest, ...this.project_snapshot(project), projectId: project.id };
-    });
-  }
-
-  public apply_task_input(project: OpenProject<Agent>, input: ProjectTaskInput) {
-    return project.gate.run_project_write(async () => {
-      const revisions = build_section_revisions_from_meta(
-        await this.options.database.get_all_meta(project.path),
-      );
-      return project.writes.apply_task_input({
-        projectPath: project.path,
-        expectedSectionRevisions: {
-          quality: revisions.quality ?? 0,
-          prompts: revisions.prompts ?? 0,
-        },
-        input,
-      });
     });
   }
 

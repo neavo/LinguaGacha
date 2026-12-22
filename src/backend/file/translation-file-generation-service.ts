@@ -1,3 +1,4 @@
+import { output_name_suffixes } from "../../shared/utils/file-name";
 import { GameDirectoryOperations } from "./shared/game/game-directory-operations";
 import { AppError, is_app_error } from "../../shared/error";
 import { requires_agent_generation } from "../../domain/item-kinds";
@@ -89,24 +90,6 @@ export class TranslationFileGenerationService {
           paths: this.resolve_output_paths(project_path, config, input.output_directory),
         });
       }, true),
-    );
-  }
-
-  /** CLI 保留既有目录布局，跳过需 Agent 处理的通用写回。 */
-  public async generate_files_to_directory(
-    output_dir: string,
-  ): Promise<TranslationFileGenerationResult> {
-    return this.runtime_gate.run_project_write(() =>
-      this.run_generation(
-        (project_path) =>
-          this.write_files(project_path, {
-            paths: {
-              translated_path: path.resolve(output_dir),
-              bilingual_path: path.resolve(output_dir, "bilingual"),
-            },
-          }),
-        false,
-      ),
     );
   }
 
@@ -220,7 +203,7 @@ export class TranslationFileGenerationService {
     const excluded = new Set(excluded_files);
     const assets =
       excluded.size === 0 ? all_assets : all_assets.filter((asset) => !excluded.has(asset.path));
-    // 区分“全被排除”与“空工程”，方便 GUI/CLI 引导转交 Agent。
+    // 区分“全被排除”与“空工程”，供 GUI 引导用户转交 Agent。
     if (all_assets.length > 0 && assets.length === 0)
       throw new AppError("project.no_files", {
         public_details: { reason: "no_generatable_files", excluded_files },
@@ -294,32 +277,15 @@ export class TranslationFileGenerationService {
     const stem = path.parse(project_path).name;
     const translated_base = `${stem}_${translated_suffix}`;
     const bilingual_base = `${stem}_${bilingual_suffix}`;
-    let suffix = "";
-    let index = 0;
-    let timestamp = ""; // 同一次生成的重名候选共用时间戳，后续冲突只递增编号。
-    // 单语与双语目录共用同一后缀，任一目标已存在时整体避让。
-    while (
-      this.native_fs.exists(path.join(output_directory, `${translated_base}${suffix}`)) ||
-      this.native_fs.exists(path.join(output_directory, `${bilingual_base}${suffix}`))
-    ) {
-      if (suffix === "") suffix = timestamp = this.timestamp_suffix();
-      else suffix = `${timestamp}_${++index}`;
+    // 任一目录冲突时整组换名，单语与双语始终使用同一后缀。
+    const suffixes = output_name_suffixes();
+    for (;;) {
+      const suffix = suffixes.next().value;
+      const translated_path = path.join(output_directory, translated_base + suffix);
+      const bilingual_path = path.join(output_directory, bilingual_base + suffix);
+      if (!this.native_fs.exists(translated_path) && !this.native_fs.exists(bilingual_path))
+        return { translated_path, bilingual_path };
     }
-    return {
-      translated_path: path.join(output_directory, `${translated_base}${suffix}`),
-      bilingual_path: path.join(output_directory, `${bilingual_base}${suffix}`),
-    };
-  }
-
-  /**
-   * 时间戳使用固定译文生成目录后缀格式
-   */
-  private timestamp_suffix(): string {
-    const now = new Date();
-    const pad = (value: number): string => value.toString().padStart(2, "0");
-    return `_${now.getFullYear().toString()}${pad(now.getMonth() + 1)}${pad(now.getDate())}_${pad(
-      now.getHours(),
-    )}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
   }
 
   /**

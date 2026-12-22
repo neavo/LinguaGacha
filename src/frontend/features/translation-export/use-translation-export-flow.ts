@@ -17,7 +17,7 @@ import {
 import { format_agent_reference } from "@shared/agent-reference";
 import type { ProofreadingWarningCountResponse } from "@shared/proofreading/proofreading-types";
 import { requires_agent_generation } from "@domain/item-kinds";
-import { format_agent_input_steps } from "@frontend/app/navigation/agent-input-steps";
+import { format_agent_input_steps } from "@shared/agent-input-steps";
 import { useProjectFetch } from "@frontend/app/state/use-project-fetch";
 import { DesktopApiError } from "@frontend/app/desktop/desktop-api";
 import { useI18n } from "@frontend/app/locale/locale-context";

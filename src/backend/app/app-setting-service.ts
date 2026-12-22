@@ -1,7 +1,8 @@
+import path from "node:path";
 import type { AppLanguage } from "../../domain/app-language";
 import type { SettingsSnapshotResponse } from "../../shared/settings";
 import type { SettingSnapshot } from "../../domain/setting";
-import type { JsonRecord, JsonValue } from "../../domain/json";
+import { is_json_record, type JsonRecord, type JsonValue } from "../../domain/json";
 import { AppPathService } from "./app-path-service";
 import { JsonTool } from "../../shared/utils/json-tool";
 import { Setting } from "../../domain/setting";
@@ -17,15 +18,14 @@ function serialize_setting(setting: Setting): string {
   return JsonTool.stringifyStrict(setting.to_json(), { indent: 4 });
 }
 
-/**
- * AppSettingService 是 userdata/config.json 的运行期唯一读写入口。
- */
+/** 单次任务可以指定配置文件。省略路径时只读默认配置，缺失时使用初始设置。 */
+export type ReadOnlySettings = { configPath: string | null };
+
+/** 管理当前实例的设置。桌面端持久化变更，单次任务只更新内存。 */
 export class AppSettingService {
-  private readonly paths: AppPathService; // 提供 config.json 的唯一落点
-  private stream_publisher: AppSettingsStreamPublisher | null; // 只广播 settings.changed
+  private readonly config_path: string;
   private setting_cache: Setting | null = null; // 运行期配置事实，外部手改不做热加载
   private pending_config: string | null = null; // 首次读盘需补写的规范文本，留到 UI 拉取时保存。
-  private transient_overrides: JsonRecord | null = null; // 只服务 CLI 单次任务，不写回 config.json
 
   /**
    * 注入配置路径、首次默认语言和设置事件出口。
@@ -33,10 +33,10 @@ export class AppSettingService {
   public constructor(
     paths: AppPathService,
     private readonly default_app_language: AppLanguage = "ZH", // 仅缺失字段采用宿主默认语言。
-    stream_publisher: AppSettingsStreamPublisher | null = null,
+    private stream_publisher: AppSettingsStreamPublisher | null = null,
+    private readonly read_only?: ReadOnlySettings,
   ) {
-    this.paths = paths;
-    this.stream_publisher = stream_publisher;
+    this.config_path = read_only?.configPath ?? paths.get_config_path();
   }
 
   /**
@@ -44,13 +44,6 @@ export class AppSettingService {
    */
   public set_stream_publisher(stream_publisher: AppSettingsStreamPublisher | null): void {
     this.stream_publisher = stream_publisher;
-  }
-
-  /**
-   * 设置同进程入口的临时覆盖值，供 CLI 调整预设与输出选项。
-   */
-  public set_transient_overrides(overrides: JsonRecord | null): void {
-    this.transient_overrides = overrides === null ? null : { ...overrides };
   }
 
   /** 拉取 UI 快照时补写缺失或格式过时的配置。 */
@@ -138,25 +131,21 @@ export class AppSettingService {
    * 读取完整设置对象副本，业务服务不能直接触碰 config.json。
    */
   public read_setting(): JsonRecord {
-    const setting = this.read_setting_entity().to_json();
-    if (this.transient_overrides === null) {
-      return setting;
-    }
-    return { ...setting, ...this.transient_overrides };
+    return this.read_setting_entity().to_json();
   }
 
   /**
-   * 持久化完整设置对象，并同步刷新运行期缓存。
+   * 模型初始化也会保存配置，只读实例保留归一化结果。
    */
   public save_setting(setting: JsonRecord): void {
     const normalized_setting = Setting.from_json(setting);
-    this.write_config(serialize_setting(normalized_setting));
+    if (!this.read_only) this.write_config(serialize_setting(normalized_setting));
     this.setting_cache = normalized_setting;
   }
 
-  /** 任一配置写入成功后，首次读取留下的补写请求即已完成。 */
+  /** 写入成功后，首次读取留下的补写请求即已完成。 */
   private write_config(text: string): void {
-    default_native_fs.write_file_atomic(this.paths.get_config_path(), text);
+    default_native_fs.write_file_atomic(this.config_path, text);
     this.pending_config = null;
   }
 
@@ -181,16 +170,25 @@ export class AppSettingService {
     if (this.setting_cache !== null) {
       return this.setting_cache;
     }
-    const config_path = this.paths.get_config_path();
-    const text = default_native_fs.exists(config_path)
-      ? default_native_fs.read_text_file(config_path)
-      : null;
-    const setting = Setting.from_json(
-      text === null ? {} : JsonTool.parseStrict(text),
-      this.default_app_language,
-    );
-    const normalized_text = serialize_setting(setting);
-    this.pending_config = text === normalized_text ? null : normalized_text;
+    const config_path = this.config_path;
+    const exists = default_native_fs.exists(config_path);
+    if (!exists && this.read_only?.configPath) {
+      throw new AppError("file.not_found", {
+        public_details: { filename: path.basename(config_path) },
+        diagnostic_context: { reason: "custom_config_not_found", path: config_path },
+      });
+    }
+    const text = exists ? default_native_fs.read_text_file(config_path) : null;
+    const value: unknown = text === null ? {} : JsonTool.parseStrict(text);
+    if (this.read_only?.configPath && !is_json_record(value))
+      throw new AppError("file.invalid_structure", {
+        public_details: { filename: path.basename(config_path) },
+      });
+    const setting = Setting.from_json(value, this.default_app_language);
+    if (!this.read_only) {
+      const normalized = serialize_setting(setting);
+      if (text !== normalized) this.pending_config = normalized;
+    }
     this.setting_cache = setting;
     return setting;
   }

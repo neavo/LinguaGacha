@@ -254,6 +254,14 @@ export type AgentExecution = {
   filesExported: boolean; // 本轮至少一次 `generateFiles()` 已成功生成暂存成果。
 };
 
+/** 无人值守只替代普通对话中的确认，保留流程要求的工具调用。 */
+export const UNATTENDED_PROMPT = [
+  "# 无人值守翻译",
+  "",
+  "- 按指令要求完成所有任务目标，无需向用户提问或确认并等待回复",
+  "- 将核对过的成果写入 `getOutputPaths()` 返回的对应目录，不要以工作区路径交付",
+].join("\n");
+
 type ChatOptions = {
   documentKey: string;
   storage: Storage;
@@ -263,6 +271,7 @@ type ChatOptions = {
   models: MutableModels;
   tools: ToolRegistration[];
   systemPrompt: () => string;
+  unattended?: boolean;
   workspacePrompt: string;
   searchPrompt: () => string; // 动态搜索能力段，返回空串时省略
   skillsPrompt: () => string;
@@ -493,6 +502,9 @@ export class AgentChat {
         tools: options.tools.map((tool) => wrap_agent_tool(chat, tool)),
         sections: [
           section("preamble", () => options.systemPrompt(), { tag: false }),
+          section("execution_mode", () => (options.unattended ? UNATTENDED_PROMPT : undefined), {
+            tag: false,
+          }),
           // 仅向非 ACP 且非默认占位的模型声明真实型号，避免部分推理模型跳过思考且不打断 ACP 暖会话复用。
           section("model", ({ agent: { model } }) =>
             model &&
