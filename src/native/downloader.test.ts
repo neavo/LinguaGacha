@@ -56,14 +56,18 @@ function abortable_stream(
   });
 }
 
-/** 按请求区间返回 206，可模拟重定向和分两段到达的响应体。 */
+/** 模拟镜像按请求切片，可指定响应状态、重定向地址和传输耗时。 */
 function slice_range(
   content: Uint8Array<ArrayBuffer>,
   range_header: string | null,
-  final_url?: string,
-  duration_ms?: number,
-  signal?: AbortSignal | null,
+  options: {
+    status?: number;
+    final_url?: string;
+    duration_ms?: number;
+    signal?: RequestInit["signal"];
+  } = {},
 ): Response {
+  const { status = 206, final_url, duration_ms, signal } = options;
   const match = range_header?.match(/^bytes=(\d+)-(\d+)$/u);
   if (!match) throw new Error(`Unexpected range: ${range_header}`);
   const start = Number(match[1]);
@@ -83,8 +87,11 @@ function slice_range(
           },
         });
   const response = new Response(body, {
-    status: 206,
-    headers: { "content-range": `bytes ${start}-${end}/${content.byteLength}` },
+    status,
+    headers: {
+      "content-length": String(slice.byteLength),
+      "content-range": `bytes ${start}-${end}/${content.byteLength}`,
+    },
   });
   if (final_url) Object.defineProperty(response, "url", { value: final_url });
   return response;
@@ -127,7 +134,7 @@ function patterned_bytes(length: number): Uint8Array<ArrayBuffer> {
   return buf;
 }
 
-it("慢建连快源接管后断流，原源可续传且进度不倒退", async () => {
+it("返回 200 和 Content-Range 的备源接管后断流，原源可续传且进度不倒退", async () => {
   vi.useFakeTimers();
   using tmp = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-http-dynamic-"));
   const large = patterned_bytes(40 * ONE_MB);
@@ -159,17 +166,17 @@ it("慢建连快源接管后断流，原源可续传且进度不倒退", async (
         init?.signal?.addEventListener("abort", () => {
           cf_aborted += 1;
         });
-        return slice_range(large, range, url, duration, init?.signal);
+        return slice_range(large, range, { duration_ms: duration, signal: init?.signal });
       }
       if (url === "https://gh" && is_probe) {
         // 模拟 GH 双跳 302 耗时 6.5 秒（超过旧 4 秒死线）但持续下载极快。
         await delay_abortable(6_500, init?.signal);
-        return slice_range(large, range, gh_signed);
+        return slice_range(large, range, { status: 200, final_url: gh_signed });
       }
       // 试跑成功后让新源持续失败，只有回到原源才能完成。
       if (selected_mirrors.includes("https://gh")) return new Response(null, { status: 502 });
       if (url !== gh_signed) throw new Error("未复用签名直链");
-      return slice_range(large, range, gh_signed, 400, init?.signal);
+      return slice_range(large, range, { status: 200, duration_ms: 400, signal: init?.signal });
     },
   });
 
@@ -185,31 +192,31 @@ it("慢建连快源接管后断流，原源可续传且进度不倒退", async (
   }
 });
 
-it("小文件首达后立即取消无响应的镜像", async () => {
+it("小文件收到带 Content-Range 的 200 后取消慢源并取回完整内容", async () => {
   using tmp = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-http-small-"));
-  const small_content = Buffer.from("fast-mirror-payload");
-  const small_target = path.join(tmp.path, "small.txt");
+  const content = new Uint8Array(Buffer.from("fast-mirror-payload"));
+  const target = path.join(tmp.path, "small.txt");
   let blackhole_signal: AbortSignal | undefined;
-  const small_mirrors: string[] = [];
-  const small_pending = download({
-    target_path: small_target,
+  let cancelled_before_chunk = false;
+
+  await download({
+    target_path: target,
     urls: ["https://blackhole", "https://fast-small"],
-    sha256: sha256_of(small_content),
-    on_mirror: (url) => small_mirrors.push(url),
     fetch: async (url, init) => {
+      const range = new Headers(init?.headers).get("range");
       if (url === "https://blackhole") {
+        if (range !== "bytes=0-0") throw new Error("Unexpected fallback");
         blackhole_signal = init?.signal ?? undefined;
         return await wait_for_abort(blackhole_signal);
       }
-      return slice_range(new Uint8Array(small_content), new Headers(init?.headers).get("range"));
+      // 下载结束时会统一取消所有探路请求，需在取块时观察慢源是否已停止。
+      if (range !== "bytes=0-0") cancelled_before_chunk = blackhole_signal?.aborted === true;
+      return slice_range(content, range, { status: 200 });
     },
   });
 
-  await small_pending;
-
-  expect(blackhole_signal?.aborted).toBe(true);
-  expect(small_mirrors).toEqual(["https://fast-small"]);
-  expect(fs.readFileSync(small_target)).toEqual(small_content);
+  expect(cancelled_before_chunk).toBe(true);
+  expect(fs.readFileSync(target).equals(content)).toBe(true);
 });
 
 it("备源试跑停滞时，主源及时接回未完成的区间", async () => {
@@ -232,7 +239,7 @@ it("备源试跑停滞时，主源及时接回未完成的区间", async () => {
         return slice_range(content, range);
       }
       if (url === "https://fast") {
-        return slice_range(content, range, url, 150, init?.signal);
+        return slice_range(content, range, { duration_ms: 150, signal: init?.signal });
       }
       // 备源试跑块挂起超过动态预算（2.5 秒）后应自动中止并交还主源完成。
       init?.signal?.addEventListener("abort", () => {
@@ -280,7 +287,7 @@ it("并发分块按序落盘，签名失效或单块停滞时从原址重试", a
         return new Response(null, { status: 403 });
       }
       const next_url = url === origin ? (expired_once ? signed_v2 : signed_v1) : url;
-      return slice_range(content, range, next_url);
+      return slice_range(content, range, { final_url: next_url });
     },
   });
   await expired_hit.promise;
@@ -324,11 +331,11 @@ it("并发分块按序落盘，签名失效或单块停滞时从原址重试", a
   expect(fs.readFileSync(t2).equals(content)).toBe(true);
 });
 
-it("首源断流、空闲超时或分块失败时保留已落盘断点并由次源 Range 206 续传完成", async () => {
+it("首源停滞或分块失败后，次源按 Content-Range 续传已落盘的断点", async () => {
   vi.useFakeTimers();
   using tmp = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-http-failover-"));
 
-  // 1) 不支持 Range 的 200 单流空闲超时切源续传。
+  // 首源整包传输停滞，次源同样返回 `200`，但带有 `Content-Range`。
   const small = Buffer.from("0123456789abcdef");
   const small_target = path.join(tmp.path, "small.bin");
   const first_written = Promise.withResolvers<void>();
@@ -336,7 +343,6 @@ it("首源断流、空闲超时或分块失败时保留已落盘断点并由次�
   const p1 = download({
     target_path: small_target,
     urls: ["https://a", "https://b"],
-    sha256: sha256_of(small),
     on_progress: () => first_written.resolve(),
     fetch: async (url, init) => {
       const range = new Headers(init?.headers).get("range");
@@ -348,16 +354,16 @@ it("首源断流、空闲超时或分块失败时保留已落盘断点并由次�
       }
       if (range === "bytes=0-0") return await wait_for_abort(init?.signal);
       ranges_b.push(range);
-      return slice_range(new Uint8Array(small), range);
+      return slice_range(new Uint8Array(small), range, { status: 200 });
     },
   });
   await first_written.promise;
   await advance_until_settled(p1, 20_000, 1_000);
   await p1;
-  expect(ranges_b[0]).toMatch(/^bytes=6-\d+$/u);
+  expect(ranges_b).toEqual([expect.stringMatching(/^bytes=6-\d+$/u)]);
   expect(fs.readFileSync(small_target)).toEqual(small);
 
-  // 2) 并发分块中途失败时保留已落盘断点，由次源从非零偏移续传。
+  // 并发分块失败后，次源用 `206` 从非零偏移续传。
   const large = patterned_bytes(9 * ONE_MB);
   const large_target = path.join(tmp.path, "large.zip");
   const mirror_b_starts: number[] = [];
@@ -383,21 +389,23 @@ it("首源断流、空闲超时或分块失败时保留已落盘断点并由次�
   expect(fs.readFileSync(large_target).equals(large)).toBe(true);
 });
 
-it("缺少摘要且 206 未声明总长时，不把局部响应发布为完整文件", async () => {
+it("缺少摘要且分段响应未声明总长时，不把局部响应发布为完整文件", async () => {
   using tmp = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-http-partial-"));
-  const target = path.join(tmp.path, "model.bin");
-  await expect(
-    download({
-      target_path: target,
-      urls: ["https://a"],
-      fetch: async () =>
-        new Response("part", { status: 206, headers: { "content-range": "bytes 0-3/*" } }),
-    }),
-  ).rejects.toThrow();
-  expect(fs.existsSync(target)).toBe(false);
+  for (const status of [206, 200]) {
+    const target = path.join(tmp.path, `model-${status}.bin`);
+    await expect(
+      download({
+        target_path: target,
+        urls: ["https://a"],
+        fetch: async () =>
+          new Response("part", { status, headers: { "content-range": "bytes 0-3/*" } }),
+      }),
+    ).rejects.toThrow();
+    expect(fs.existsSync(target)).toBe(false);
+  }
 });
 
-it("200 覆盖旧断点，416 且本地断点已完整并匹配摘要时直接发布", async () => {
+it("无 Content-Range 的 200 覆盖旧断点，416 且本地断点已完整并匹配摘要时直接发布", async () => {
   using tmp = fs.mkdtempDisposableSync(path.join(os.tmpdir(), "lg-http-resume-edge-"));
 
   const t1 = path.join(tmp.path, "overwrite.bin");

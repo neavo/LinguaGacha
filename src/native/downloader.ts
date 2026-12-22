@@ -33,13 +33,12 @@ type Mirror = {
   bps: number; // 最近一块的净速，第二块完成后首块突发不再影响选源。
 };
 
-type Start = {
-  mirror: Mirror;
-  controller: AbortController;
-  response: Response;
-  range: ContentRange | null; // 只有 206 可以续传并参与试跑。
-  probe: boolean; // 探路字节已读完，写盘从原断点重新取块。
-};
+// 首请求只把待写入的流交给下载循环。探路读完后，分块仍从原断点开始。
+type Start = { mirror: Mirror; controller: AbortController } & (
+  | { kind: "unsatisfied"; content_range: string | null } // `416` 仍需核对断点长度或摘要。
+  | { kind: "full"; body: ReadableStream<Uint8Array>; total: number | null }
+  | { kind: "range"; body: ReadableStream<Uint8Array> | null; total: number; end: number } // `null` 表示探路已完成。
+);
 
 type Round = {
   primary: Mirror; // 切源即时更新，后续断流和摘要失败都归到当前源。
@@ -56,7 +55,7 @@ const CHUNK_RETRY_LIMIT = 1; // 单块瞬时断流、超时或签名失效时回
 const CHUNK_RETRY_DELAY_MS = 500; // 重试前短暂退避，避开瞬时限流或连接抖动窗口。
 const STALL_TIMEOUT_MS = 15_000; // 建连、探路与单块读流共用同一停滞超时。
 const PROGRESS_INTERVAL_MS = 100; // 节流高频 chunk，避免刷爆进度回调。
-const CONTENT_RANGE = /^bytes (\d+)-(\d+)\/(\d+)$/iu; // HTTP 206 Content-Range 响应头格式。
+const CONTENT_RANGE = /^bytes (\d+)-(\d+)\/(\d+)$/iu; // 只接受总长已知的字节区间。
 const STOP_PROBE = Symbol("stop-probe"); // 主动停止的镜像仍可用于回退。
 
 /** 下载完成但摘要校验不符，需要清理断点并按需重下。 */
@@ -98,7 +97,7 @@ export async function download(options: DownloadOptions): Promise<void> {
       round = { primary: first.mirror, mixed: false };
       options.on_mirror?.(first.mirror.url);
       const compete =
-        first.probe && first.range !== null && first.range.total - offset > CHUNK_SIZE_BYTES;
+        first.kind === "range" && first.body === null && first.total - offset > CHUNK_SIZE_BYTES;
       if (!compete) {
         for (const controller of controllers) {
           if (controller !== first.controller) controller.abort(STOP_PROBE);
@@ -169,14 +168,22 @@ async function start_mirror(
   const mirror = { url, resolved_url: response.url || url, completed: 0, bps: 0 };
   if (response.status === 416 && offset > 0) {
     void response.body?.cancel().catch(() => undefined);
-    return { mirror, controller, response, range: null, probe: false };
+    return {
+      kind: "unsatisfied",
+      mirror,
+      controller,
+      content_range: response.headers.get("content-range"),
+    };
   }
   if (response.status !== 200 && response.status !== 206) {
     void response.body?.cancel().catch(() => undefined);
     throw new Error(`Download failed (HTTP ${response.status}): ${url}`);
   }
   if (!response.body) throw new Error(`Empty response body: ${url}`);
-  if (response.status === 200) return { mirror, controller, response, range: null, probe: false };
+  if (!is_partial_response(response)) {
+    const total = parse_content_length(response.headers.get("content-length"));
+    return { kind: "full", mirror, controller, body: response.body, total };
+  }
 
   const range = parse_content_range(response.headers.get("content-range"));
   if (!range || range.start !== offset || (probe && range.end !== offset)) {
@@ -184,10 +191,17 @@ async function start_mirror(
     throw new Error(`Unexpected Content-Range for offset ${offset}: ${url}`);
   }
   if (probe) await with_stall_timeout(controller, url, () => response.arrayBuffer());
-  return { mirror, controller, response, range, probe };
+  return {
+    kind: "range",
+    mirror,
+    controller,
+    body: probe ? null : response.body,
+    total: range.total,
+    end: range.end,
+  };
 }
 
-/** 整包覆盖断点，单源首块直接写入，多源探路字节由后续分块覆盖。 */
+/** 先写入首请求留下的响应体，再按文件总长补齐剩余分块。 */
 async function write_download(
   options: DownloadOptions,
   temporary_path: string,
@@ -197,47 +211,41 @@ async function write_download(
   backups: Promise<Start>[],
   report: ReturnType<typeof create_progress_emitter>,
 ): Promise<void> {
-  const {
-    mirror: { url },
-    controller,
-    response,
-    range,
-  } = first;
-  if (response.status === 416) {
+  if (first.kind === "unsatisfied") {
     validate_416_completion({
-      url,
+      url: first.mirror.url,
       existing_size: offset,
-      content_range: response.headers.get("content-range"),
+      content_range: first.content_range,
       temporary_path,
       has_checksum: options.sha256 !== undefined,
     });
     return;
   }
-  const total = range?.total ?? parse_content_length(response.headers.get("content-length"));
+  const { total } = first;
   const emit_progress = (bytes: number): void => report(bytes, total);
-  let start = range?.start ?? 0;
+  let start = first.kind === "full" ? 0 : offset; // 整包覆盖旧断点，分段从已校验的偏移追加。
   const handle = await default_native_fs.open_file(temporary_path, start > 0 ? "a" : "w");
   try {
-    if (!first.probe) {
+    if (first.body) {
       start = await stream_response_to_handle({
-        url,
-        response,
+        url: first.mirror.url,
+        body: first.body,
         handle,
-        attempt: controller,
+        attempt: first.controller,
         external_signal: options.signal,
         initial_bytes: start,
-        expected_body_bytes: range ? range.end - range.start + 1 : total,
+        expected_body_bytes: first.kind === "full" ? total : first.end - start + 1,
         emit_progress,
       });
     }
-    if (range && start < range.total) {
+    if (first.kind === "range" && start < first.total) {
       await download_chunked_range(
         options,
         round,
         backups,
         handle,
         start,
-        range.total,
+        first.total,
         emit_progress,
       );
     }
@@ -262,7 +270,7 @@ async function download_chunked_range(
   const count = Math.ceil((total - offset) / CHUNK_SIZE_BYTES);
   const ready = new Map<number, Uint8Array>(); // 乱序到达、等待写盘的分块。
   const pending: number[] = []; // 被取消或试跑失败、需要重新分配的区间。
-  const trials = new Set<Mirror>();
+  const trials = new Set<Mirror>(); // 仅接纳与主源总长一致的分段镜像。
   const busy = new Set<Mirror>(); // 每个备源同时只取一块。
   const active = new Set<Promise<void>>();
   const stop = new AbortController();
@@ -284,10 +292,10 @@ async function download_chunked_range(
     void start
       .then(
         (candidate) => {
-          if (candidate.mirror !== leader && candidate.response.status === 200) {
+          if (candidate.mirror === leader) return;
+          if (candidate.kind === "full") {
             candidate.controller.abort(STOP_PROBE); // 备源忽略 Range 时立即停止整包传输。
-          }
-          if (candidate.mirror !== leader && candidate.range?.total === total) {
+          } else if (candidate.kind === "range" && candidate.total === total) {
             trials.add(candidate.mirror);
           }
         },
@@ -435,7 +443,7 @@ async function download_chunked_range(
 /** 将单个 HTTP 响应体按停滞超时保护流式写入文件句柄，返回最新累计写入字节数。 */
 async function stream_response_to_handle(options: {
   url: string;
-  response: Response;
+  body: ReadableStream<Uint8Array>;
   handle: NativeFileHandle;
   attempt: AbortController;
   external_signal: AbortSignal | undefined;
@@ -443,8 +451,7 @@ async function stream_response_to_handle(options: {
   expected_body_bytes: number | null;
   emit_progress: (downloaded_bytes: number) => void;
 }): Promise<number> {
-  if (options.response.body === null) throw new Error(`Empty response body: ${options.url}`);
-  const reader = options.response.body.getReader();
+  const reader = options.body.getReader();
   let committed_bytes = options.initial_bytes;
   let received_body_bytes = 0;
   try {
@@ -499,8 +506,9 @@ async function fetch_range_chunk(options: {
       const response = await with_stall_timeout(chunk_abort, target_url, () =>
         options.fetch_fn(target_url, { cache: "no-store", headers, signal: chunk_signal }),
       );
-      const range =
-        response.status === 206 ? parse_content_range(response.headers.get("content-range")) : null;
+      const range = is_partial_response(response)
+        ? parse_content_range(response.headers.get("content-range"))
+        : null;
       if (
         response.body === null ||
         range === null ||
@@ -640,6 +648,16 @@ function resolve_attempt_error(
   if (external_signal?.aborted) return external_signal.reason;
   if (attempt_signal.aborted) return attempt_signal.reason;
   return error;
+}
+
+/**
+ * ModelScope 会用 `200` 返回分段。只要带有 `Content-Range`，就和 `206` 一样校验区间。
+ * 即使区间无效，也不能把探路字节当作整包发布。
+ */
+function is_partial_response(response: Response): boolean {
+  return (
+    response.status === 206 || (response.status === 200 && response.headers.has("content-range"))
+  );
 }
 
 /** 分块必须能确定文件末尾，否则无摘要下载可能将首块当成完整文件发布。 */
