@@ -117,7 +117,7 @@ describe("AppSettingService", () => {
     expect(events).toEqual([]);
   });
 
-  it("实例缓存、临时覆盖不落盘，以及最近项目去重置顶与移除", () => {
+  it("实例缓存与最近项目去重置顶与移除", () => {
     const { service, config_path, events } = create_service();
     write_cfg(config_path, {
       app_language: "ZH",
@@ -136,22 +136,6 @@ describe("AppSettingService", () => {
     });
     expect(service.read_app_language()).toBe("EN");
 
-    // 临时覆盖只影响运行期读取，不写盘
-    service.set_transient_overrides({ request_timeout: 30, output_folder_open_on_finish: false });
-    expect(service.read_setting()).toMatchObject({
-      request_timeout: 30,
-      output_folder_open_on_finish: false,
-    });
-    expect(read_cfg(config_path)).toMatchObject({
-      request_timeout: 60,
-      output_folder_open_on_finish: true,
-    });
-    service.set_transient_overrides(null);
-    expect(service.read_setting()).toMatchObject({
-      request_timeout: 60,
-      output_folder_open_on_finish: true,
-    });
-
     // 最近项目去重置顶与删除
     vi.useFakeTimers();
     vi.setSystemTime(new Date(2026, 4, 16, 9, 30, 5, 12));
@@ -168,5 +152,29 @@ describe("AppSettingService", () => {
     const removed = service.remove_recent_project({ path: "E:/Novel/beta.lg" });
     expect(removed["settings"]).toMatchObject({ recent_projects: [{ path: "E:/Novel/alpha.lg" }] });
     expect(events).toHaveLength(4);
+  });
+
+  it.each(["默认", "指定"])("%s配置在只读实例中允许更新内存，保留磁盘原文", (source) => {
+    const { paths, config_path } = create_service();
+    const custom = source === "指定" ? path.join(paths.get_app_root(), "custom.json") : null;
+    const file = custom ?? config_path;
+    write_cfg(file, { app_language: "EN", request_timeout: 90 });
+    const original = fs.readFileSync(file, "utf8");
+    const settings = new AppSettingService(paths, "ZH", null, { configPath: custom });
+    expect(settings.get_app_settings().settings.app_language).toBe("EN");
+    settings.update_app_settings({ request_timeout: 120 });
+    expect(settings.read_setting().request_timeout).toBe(120);
+    expect(fs.readFileSync(file, "utf8")).toBe(original);
+  });
+
+  it("显式配置缺失或根节点不是对象时拒绝回退到默认设置", () => {
+    const { paths, config_path } = create_service();
+    write_cfg(config_path, { app_language: "EN" });
+    const file = path.join(paths.get_app_root(), "custom.json");
+    const load = () =>
+      new AppSettingService(paths, "ZH", null, { configPath: file }).read_setting();
+    expect(load).toThrow(expect.objectContaining({ code: "file.not_found" }));
+    fs.writeFileSync(file, "[]");
+    expect(load).toThrow(expect.objectContaining({ code: "file.invalid_structure" }));
   });
 });

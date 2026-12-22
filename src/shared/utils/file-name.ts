@@ -25,3 +25,15 @@ export function validate_file_name(name: string, public_details: AppErrorPublicD
       public_details,
     });
 }
+
+/** 首次尝试原名，重名时共用本地时间戳，秒内再次冲突只增加序号。 */
+export function* output_name_suffixes(): Generator<string, never> {
+  yield "";
+  const now = new Date();
+  const pad = (value: number) => String(value).padStart(2, "0");
+  const date = [now.getFullYear(), now.getMonth() + 1, now.getDate()].map(pad).join("");
+  const time = [now.getHours(), now.getMinutes(), now.getSeconds()].map(pad).join("");
+  const timestamp = "_" + date + "_" + time;
+  yield timestamp;
+  for (let i = 1; ; i++) yield timestamp + "_" + i;
+}

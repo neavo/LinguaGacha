@@ -34,7 +34,7 @@ import {
 } from "./agent-chat";
 
 import { resolve_app_locale } from "../../domain/app-language";
-import { is_json_record, type JsonRecord, type JsonSnapshot } from "../../domain/json";
+import { is_json_record, type JsonRecord } from "../../domain/json";
 import {
   AGENT_CHAT_EVENT_TOPIC,
   AGENT_INPUT_COMMAND_ID_LIMIT,
@@ -54,6 +54,7 @@ import {
   type AgentChatModelBinding,
   type AgentChatSnapshot,
   type AgentSkillSnapshot,
+  type AgentUsageSnapshot,
 } from "../../shared/agent";
 import * as AppErrors from "../../shared/error";
 import { format_i18n_message } from "../../shared/i18n";
@@ -95,6 +96,12 @@ const AGENT_WORKSPACE_CONTRACT_PROMPT = format_agent_workspace_contract_prompt()
 const EMPTY_AGENT_CONTEXT = Object.freeze({ tokens: null, compactable: false });
 const EMPTY_AGENT_USAGE = Object.freeze({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
 
+type AgentRunSummary = Readonly<{
+  status: AgentLogStatus;
+  usage: AgentUsageSnapshot;
+  error?: unknown;
+}>;
+
 type AgentServiceOptions = {
   projectId: string;
   projectPath: string;
@@ -121,7 +128,11 @@ type AgentServiceOptions = {
   workspace: AgentWorkspacePort;
   images: Pick<AgentImageService, "prepare" | "prepare_jpeg">;
   logManager: Pick<LogWriter, "scope">;
-  publish: (topic: string, payload: Readonly<Record<string, JsonSnapshot>>) => void; // SSE 同步序列化，只读消费该值。
+  publish: (
+    topic: typeof AGENT_CHAT_EVENT_TOPIC,
+    payload: AgentChatEvent & { projectId: string },
+  ) => void;
+  unattended: boolean; // 运行指令与提问处理共用同一模式。
 };
 
 type AgentChatFields = Pick<
@@ -153,6 +164,7 @@ type AgentRun = {
   execution: AgentExecution;
   settlement: Promise<void> | null;
   interrupt: QueuedInterrupt | null;
+  outcome?: Pick<AgentRunSummary, "status" | "error">; // 跟随本次运行，释放租约后仍可读取。
 };
 
 /** 启动时加载的基础提示词与默认人格。 */
@@ -184,7 +196,6 @@ export class AgentService {
   private readonly workspace: AgentWorkspacePort;
   private readonly images: AgentServiceOptions["images"];
   private readonly log_manager: AgentServiceOptions["logManager"];
-  private readonly publish: AgentServiceOptions["publish"];
   private readonly unsubscribe_skills: () => void;
   private readonly questions: AgentQuestionCoordinator;
   private readonly token_speed = new AgentTokenSpeed();
@@ -243,10 +254,11 @@ export class AgentService {
     this.workspace = options.workspace;
     this.images = options.images;
     this.log_manager = options.logManager;
-    this.publish = (topic, payload) =>
-      options.publish(topic, { ...payload, projectId: options.projectId });
     // 待回答的问题只在当前工具等待期间发布，重开会话时由 SDK 取消遗留任务。
-    this.questions = new AgentQuestionCoordinator(() => this.publish_snapshot());
+    this.questions = new AgentQuestionCoordinator(
+      () => this.publish_snapshot(),
+      options.unattended,
+    );
   }
 
   /** 会话清理期间拒绝激活工作区链接。 */
@@ -966,6 +978,24 @@ export class AgentService {
       this.cancel_execution(chat, execution, "user");
     });
   }
+  /** 单次任务固定本次运行的结算句柄，避免快速结束后从界面时间线猜测结果。 */
+  public async run_unattended(text: string, signal: AbortSignal): Promise<AgentRunSummary> {
+    const message = this.read_message({ text });
+    const chat = await this.command_chat(this.chat_id);
+    signal.throwIfAborted(); // 会话首次激活期间也可能收到退出信号。
+    const run = this.begin_run();
+    // 进程退出沿用关闭路径，已进入工作区提交的写入仍由事务完成收尾。
+    const stop = () => this.cancel_execution(chat, run.execution, "shutdown");
+    signal.addEventListener("abort", stop, { once: true });
+    try {
+      await this.accept(run, () => this.prepare_run(chat, run, message));
+      await run.settlement;
+      if (!run.outcome) throw new AppErrors.AppError("runtime.internal_invariant");
+      return { ...run.outcome, usage: { ...chat.usage } };
+    } finally {
+      signal.removeEventListener("abort", stop);
+    }
+  }
   /** 关闭会话后按未命名工程的去向处理工作区。 */
   public async dispose(discard_workspace = false): Promise<void> {
     if (this.disposed) return;
@@ -1166,6 +1196,7 @@ export class AgentService {
         status = is_agent_cancellation(error, execution.controller.signal) ? "stopped" : "error";
         if (status === "error") failure = error;
       }
+      run.outcome = { status, error: failure };
       chat.log.finish_run(status, {
         ...(status === "stopped" && execution.stop_reason !== null
           ? { stop_reason: execution.stop_reason }
@@ -1315,6 +1346,7 @@ export class AgentService {
           typeof override === "string" ? override : resources.defaultPersonality,
         );
       },
+      unattended: this.options.unattended,
       workspacePrompt: AGENT_WORKSPACE_CONTRACT_PROMPT,
       searchPrompt: () =>
         format_search_prompt(resolve_agent_search_model(this.settings.read_setting()) !== null),
@@ -1523,9 +1555,7 @@ export class AgentService {
           entries: this.chat?.entries ?? [],
         },
       };
-      this.recent_events.length = 0;
-      this.recent_events.push(event);
-      this.publish(AGENT_CHAT_EVENT_TOPIC, event);
+      this.publish_event(event);
     } else {
       const changes: AgentChatChange[] = [];
       if (!isDeepStrictEqual(fields.tokenSpeed, previous.tokenSpeed))
@@ -1557,12 +1587,18 @@ export class AgentService {
           revision: this.revision,
           changes,
         };
-        this.recent_events.push(event);
-        if (this.recent_events.length > AGENT_RECENT_EVENTS_LIMIT) this.recent_events.shift();
-        this.publish(AGENT_CHAT_EVENT_TOPIC, event);
+        this.publish_event(event);
       }
     }
     this.publishedFields = fields;
+  }
+
+  /** 命令回执和事件订阅者共享同一修订，完整快照取代此前的增量。 */
+  private publish_event(event: AgentChatEvent): void {
+    if (event.type === "snapshot_seed") this.recent_events.length = 0;
+    this.recent_events.push(event);
+    if (this.recent_events.length > AGENT_RECENT_EVENTS_LIMIT) this.recent_events.shift();
+    this.options.publish(AGENT_CHAT_EVENT_TOPIC, { ...event, projectId: this.options.projectId });
   }
 
   /** 返回自起始修订之后的连续事件切片，缓存覆盖不足时省略以交由前端快照自愈。 */

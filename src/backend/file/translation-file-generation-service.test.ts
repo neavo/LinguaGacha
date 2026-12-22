@@ -128,7 +128,7 @@ function create_service(
 }
 
 describe("TranslationFileGenerationService", () => {
-  it("写回型资产在普通与 CLI 生成中被排除，Agent 暂存生成隔离输出各自写回快照", async () => {
+  it("普通生成跳过写回型资产，Agent 暂存生成隔离输出各自写回快照", async () => {
     const project_path = path.join(temp_dir, "mixed.lg");
     const book = image_fixture(["completed", "duplicated"]);
     const cover = image_fixture(["cover"]);
@@ -205,10 +205,6 @@ describe("TranslationFileGenerationService", () => {
     expect(fs.readdirSync(gui.output_path)).toEqual(["native.txt"]);
     expect(fs.readFileSync(path.join(gui.output_path, "native.txt"), "utf8")).toBe("译文");
 
-    const cli = await service.generate_files_to_directory(path.join(temp_dir, "cli"));
-    expect(cli.excluded_files).toEqual(excluded);
-    expect(fs.readdirSync(cli.output_path).sort()).toEqual(["bilingual", "native.txt"]);
-
     const staging = await service.generate_staging_files(path.join(temp_dir, "agent"));
     expect(staging.excluded_files).toEqual([]);
     expect(staging.writeback!.files).toEqual(excluded);
@@ -249,7 +245,6 @@ describe("TranslationFileGenerationService", () => {
           project_path: empty_path,
           expected_section_revisions: { files: 0 },
         }),
-      () => empty.generate_files_to_directory(path.join(temp_dir, "cli")),
       () => empty.generate_staging_files(path.join(temp_dir, "agent")),
     ])
       await expect(run()).rejects.toMatchObject({ code: "project.no_files" });
@@ -263,18 +258,15 @@ describe("TranslationFileGenerationService", () => {
       }),
       { project_path: wb_path },
     );
-    for (const run of [
-      () => wb.generate_files({ project_path: wb_path, expected_section_revisions: { files: 0 } }),
-      () => wb.generate_files_to_directory(path.join(temp_dir, "cli-2")),
-    ]) {
-      await expect(run()).rejects.toMatchObject({
-        code: "project.no_files",
-        public_details: {
-          reason: "no_generatable_files",
-          excluded_files: ["data.generic", "video.media", "book.image"],
-        },
-      });
-    }
+    await expect(
+      wb.generate_files({ project_path: wb_path, expected_section_revisions: { files: 0 } }),
+    ).rejects.toMatchObject({
+      code: "project.no_files",
+      public_details: {
+        reason: "no_generatable_files",
+        excluded_files: ["data.generic", "video.media", "book.image"],
+      },
+    });
     expect(fs.readdirSync(temp_dir)).toEqual([]);
   });
 
@@ -376,13 +368,10 @@ describe("TranslationFileGenerationService", () => {
       expected_section_revisions: { files: 0 },
       output_directory: temp_dir,
     });
-    const mono_cli = await mono_service.generate_files_to_directory(
-      path.join(temp_dir, "cli-mono"),
-    );
     const mono_staging = await mono_service.generate_staging_files(
       path.join(temp_dir, "agent-mono"),
     );
-    for (const mono of [mono_gui, mono_cli, mono_staging]) {
+    for (const mono of [mono_gui, mono_staging]) {
       expect(fs.readdirSync(mono.output_path)).toEqual(["notes.md"]);
       expect(fs.existsSync(mono.bilingual_output_path)).toBe(false);
     }
@@ -409,7 +398,7 @@ describe("TranslationFileGenerationService", () => {
     ];
     const legacy_before = structuredClone(legacy);
     const out_dir = path.join(temp_dir, "out");
-    const installed_patch = path.join(out_dir, "game/custom/a.json");
+    const installed_patch = path.join(out_dir, "translated/game/custom/a.json");
     fs.mkdirSync(path.dirname(installed_patch), { recursive: true });
     fs.writeFileSync(installed_patch, "installed patch");
     const assets: AssetMap = {
@@ -432,7 +421,7 @@ describe("TranslationFileGenerationService", () => {
     ];
     const res = await create_service(
       create_database(items, assets, { target_language: "EN" }),
-    ).generate_files_to_directory(out_dir);
+    ).generate_staging_files(out_dir);
     expect(fs.readFileSync(path.join(res.output_path, "sub.vtt"), "utf8")).toContain(
       "<lang en>Hello</lang>",
     );
@@ -446,7 +435,7 @@ describe("TranslationFileGenerationService", () => {
     expect(fs.readFileSync(installed_patch, "utf8")).toBe("installed patch");
   });
 
-  it("GUI 校验请求、按界面语言命名避重、尝试打开输出目录，并验证三种保存模式与 CLI 规则", async () => {
+  it("GUI 校验请求、按界面语言命名避重、尝试打开输出目录，并验证三种保存模式", async () => {
     const project_path = path.join(temp_dir, "demo.lg");
     const dest = path.join(temp_dir, "destination");
     fs.mkdirSync(dest);
@@ -528,7 +517,7 @@ describe("TranslationFileGenerationService", () => {
       vi.useRealTimers();
     }
 
-    // PROJECT / FIXED / MANUAL 保存模式、显式目录覆盖与 CLI 不触发 opener。
+    // PROJECT / FIXED / MANUAL 保存模式与显式目录覆盖。
     const fixed = path.join(temp_dir, "fixed");
     const chosen = path.join(temp_dir, "chosen");
     fs.mkdirSync(fixed);
@@ -556,11 +545,9 @@ describe("TranslationFileGenerationService", () => {
         bilingual_output_path: paths.bilingual_path,
       });
     }
-    const cli_opener = vi.fn<OutputFolderOpener>();
     const override_svc = create_service(db, {
       project_path,
       setting: { translation_save_mode: "MANUAL", output_folder_open_on_finish: true },
-      opener: cli_opener,
     });
     const sel = override_svc.read_output_paths(chosen);
     expect(sel.manual).toBe(false);
@@ -574,15 +561,6 @@ describe("TranslationFileGenerationService", () => {
       output_path: sel.translated_path,
       bilingual_output_path: sel.bilingual_path,
     });
-    cli_opener.mockClear();
-    const cli_dir = path.join(temp_dir, "cli-out");
-    await expect(override_svc.generate_files_to_directory(cli_dir)).resolves.toEqual({
-      accepted: true,
-      excluded_files: [],
-      output_path: cli_dir,
-      bilingual_output_path: path.join(cli_dir, "bilingual"),
-    });
-    expect(cli_opener).not.toHaveBeenCalled();
   });
 
   it("写文件、建目录与业务错误失败时按契约报告并保留诊断上下文", async () => {

@@ -11,12 +11,12 @@ import { read_json_string } from "../../domain/json";
 import { TRANSLATION_PROMPT } from "../../domain/prompt";
 import { QualityRule, type QualityRuleEntry } from "../../domain/quality";
 import { create_quality_rule_entries } from "../../shared/quality/quality-rule-entry";
-import type {
-  ProjectPromptInput,
-  ProjectQualityRuleInput,
-  ProjectTaskInput,
-} from "./project-task-input";
-import { build_project_quality_rule_input } from "./project-task-input";
+
+/** 只返回成功读取的预设，启用状态由工程初始化事务统一设置。 */
+export type ProjectDefaultPresets = {
+  quality_rules: { rule: QualityRule; entries: QualityRuleEntry[] }[];
+  translation_prompt: string | null;
+};
 
 /** 将应用设置选中的默认预设读成新建工程的规则和提示词。 */
 export class ProjectDefaultPresetReader {
@@ -30,12 +30,11 @@ export class ProjectDefaultPresetReader {
   /**
    * 读取新建工程默认预设，单个预设失败只记录日志并继续创建。
    */
-  public read(log: Pick<LogWriter, "warning">): ProjectTaskInput {
+  public read(log: Pick<LogWriter, "warning">): ProjectDefaultPresets {
     const config = this.app_setting_service.read_setting();
-    const quality_rules: ProjectQualityRuleInput[] = [];
-    let translation_prompt: ProjectPromptInput | null = null;
+    const quality_rules: ProjectDefaultPresets["quality_rules"] = [];
+    let translation_prompt: string | null = null;
 
-    // 质量规则从领域模型派生目录与设置 key，输出只保留公开 kind 和领域值。
     for (const rule of QualityRule.all()) {
       const virtual_id = read_json_string(config[rule.default_preset_setting_key]);
       if (virtual_id === "") {
@@ -43,7 +42,7 @@ export class ProjectDefaultPresetReader {
       }
       try {
         const entries = this.read_quality_rule_preset(rule, virtual_id);
-        quality_rules.push(build_project_quality_rule_input(rule, entries, true));
+        quality_rules.push({ rule, entries });
       } catch (error) {
         log.warning(t_main_log("app.diagnostic.default_preset.quality_rule_load_failed"), {
           source: "project-lifecycle",
@@ -56,7 +55,7 @@ export class ProjectDefaultPresetReader {
     const prompt_id = read_json_string(config[TRANSLATION_PROMPT.default_preset_setting_key]);
     if (prompt_id !== "") {
       try {
-        translation_prompt = { text: this.read_prompt_preset(prompt_id), enabled: true };
+        translation_prompt = this.read_prompt_preset(prompt_id);
       } catch (error) {
         log.warning(t_main_log("app.diagnostic.default_preset.prompt_load_failed"), {
           source: "project-lifecycle",

@@ -31,11 +31,7 @@ export type SkillLookupIntent = { name: string };
 /** 点击工作区文件引用跳转到文件页时的一次性定位意图，按工程隔离。 */
 export type FilesLookupIntent = { file_path: string };
 
-/** 预置指令追加到 Agent 草稿末尾。选区相对请求正文，由编辑器顺移。 */
-export type AgentInputRequest = Readonly<{
-  text: string;
-  selection?: Readonly<{ from: number; to: number }>;
-}>;
+export type { AgentInputRequest } from "@shared/agent-input-steps";
 
 type NavigationItem = {
   id: RouteId;

@@ -1,155 +1,169 @@
-import type { CLICommandName } from "./cli-parser";
-import type { BatchTaskProgress, BatchTaskStatus } from "../domain/batch-task";
-import { format_diagnostic_value } from "../shared/error";
+import type { BatchTaskSnapshot } from "../domain/batch-task";
+import type {
+  AgentChatEvent,
+  AgentEntry,
+  AgentRunOutputSnapshot,
+  AgentUsageSnapshot,
+} from "../shared/agent";
+import { format_diagnostic_value, is_app_error } from "../shared/error";
 import { JsonTool } from "../shared/utils/json-tool";
-import type { SourceOperationResult } from "../shared/source-operation";
+import type { CLICommandOptions } from "./cli-parser";
 
-type NowProvider = () => Date;
-type JsonLineWriter = (line: string) => void;
+const BATCH_INTERVAL_MS = 500; // 中间计数与脚本输出保持相同刷新频率，状态切换立即发布。
 
-export interface CLIProgressStats {
-  total: number; // 外部协议中的任务总量，不暴露内部 total_line 命名
-  skipped: number; // 保留四卡片形状，CLI 全量任务第一版固定由读取层计算
-  failed: number; // 对应任务失败行数
-  completed: number; // 对应任务成功处理行数
-  pending: number; // total 扣除 skipped / failed / completed 后的剩余量
-  percent: number; // completed + skipped 在 total 中的占比，保持 number 而非带百分号文本
-}
+export type CLIResult = {
+  outputs: string[];
+  glossary?: string;
+  usage?: AgentUsageSnapshot;
+};
 
-export interface CLIJsonStatusReporterOptions {
-  command: CLICommandName;
-  now?: NowProvider;
-  writeLine: JsonLineWriter;
-}
-
-interface CLIProgressInput {
-  status: string;
-  progress: Pick<BatchTaskProgress, "total" | "succeeded" | "failed"> | null;
-}
-
-/**
- * CLI JSONL 状态状态事件输出器；它只输出 started / progress / finished 三类机器协议事件。
- */
+/** 将同一临时工程的会话增量和批次变化写入 JSONL。 */
 export class CLIJsonStatusReporter {
-  private readonly command: CLICommandName; // 外部协议的命令标识
-  private readonly now: NowProvider; // 注入用于测试稳定时间戳，不读取全局时间
-  private readonly write_line: JsonLineWriter; // stdout 的窄写入口，便于 CLI 入口统一替换
-  private started = false; // 防止异常路径重复写开始事件
-  private finished = false; // 保证最终态只写一次，避免任务错误和导出错误双重上报
-  private last_progress_key: string | null = null; // 只记录外部 stats，内部 snapshot revision 不影响协议节流
+  private readonly entries = new Map<string, AgentEntry["status"]>(); // 快照重放不得重复输出已结算条目。
+  private readonly batches = new Map<string, { status: string; counts: string; at: number }>();
+  private phase: string | null = null;
+  private last_line = "";
+  private summary?: string; // 单次任务最后一段可见正文，同时用于终态摘要。
 
-  /**
-   * 构造 CLI 状态状态事件输出器，调用方负责提供具体输出目标。
-   */
-  public constructor(options: CLIJsonStatusReporterOptions) {
-    this.command = options.command;
-    this.now = options.now ?? (() => new Date());
-    this.write_line = options.writeLine;
-  }
+  /** 写入端负责追加换行。 */
+  public constructor(private readonly write_line: (line: string) => void) {}
 
-  /**
-   * 输出命令开始事件；运行期错误也会先补发 started，保证调用方看到完整生命周期。
-   */
-  public emit_started(): void {
-    if (this.started) {
-      return;
-    }
-    this.started = true;
-    this.write_event({
+  /** 宿主启动成功后，在创建工程前发布完整的任务参数。 */
+  public emit_started(command: CLICommandOptions): void {
+    this.write({
       type: "started",
-      command: this.command,
-      timestamp: this.timestamp(),
+      input: command.inputPath,
+      output_dir: command.outputDir,
+      source_language: command.sourceLanguage,
+      target_language: command.targetLanguage,
     });
   }
 
-  /**
-   * 从任务快照组装本轮进度；外部 stats 未变化时不重复刷屏。
-   */
-  public emit_progress(snapshot: CLIProgressInput): void {
-    const stats = build_cli_progress_stats(snapshot.progress);
-    if (this.last_progress_key === null && is_empty_stats(stats)) {
+  /** 重建快照与普通增量共用正文、工具和进度的去重规则。 */
+  public emit_agent_event(event: AgentChatEvent): void {
+    if (event.type === "snapshot_seed") {
+      for (const entry of event.snapshot.entries) this.emit_entry(entry);
+      this.emit_phase(event.snapshot.doing);
+      this.emit_script_output(event.snapshot.runOutput);
       return;
     }
-    const progress_key = JsonTool.stringifyStrict(stats);
-    if (progress_key === this.last_progress_key) {
-      return;
+    for (const change of event.changes) {
+      if (change.type === "entry_upsert") this.emit_entry(change.entry);
+      else if (change.type === "doing") this.emit_phase(change.doing);
+      else if (change.type === "run_output") this.emit_script_output(change.runOutput);
     }
-    this.last_progress_key = progress_key;
-    this.write_event({
+  }
+
+  /** 同类批次可以并行，独立合并中间进度，保留停止和失败等终态。 */
+  public emit_batch_progress({ kind, status, progress, run_id }: BatchTaskSnapshot): void {
+    const terminal = status === "done" || status === "stopped" || status === "error";
+    if (!progress && !terminal) return;
+    const total = progress?.total ?? 0;
+    const completed = progress?.succeeded ?? 0;
+    const failed = progress?.failed ?? 0;
+    const counts = `${total}/${completed}/${failed}`;
+    const last = this.batches.get(run_id);
+    const at = performance.now();
+    if (last?.status === status && (last.counts === counts || at - last.at < BATCH_INTERVAL_MS))
+      return;
+    if (terminal) this.batches.delete(run_id);
+    else this.batches.set(run_id, { status, counts, at });
+    this.write({
       type: "progress",
-      command: this.command,
-      status: String(snapshot.status),
-      timestamp: this.timestamp(),
-      stats,
+      kind: "batch",
+      batch_kind: kind,
+      run_id,
+      status,
+      stats: {
+        total,
+        completed,
+        failed,
+        pending: total - completed - failed,
+        percent: total ? (completed / total) * 100 : 0,
+      },
     });
   }
 
-  /**
-   * 输出最终态；成功和失败都由同一事件表达，进程退出码仍由 CLI 入口负责。
-   */
-  public emit_finished(
-    status: BatchTaskStatus,
-    error?: unknown,
-    excluded_files: readonly string[] = [],
-    source_operation?: SourceOperationResult,
-  ): void {
-    if (this.finished) {
-      return;
-    }
-    this.emit_started();
-    this.finished = true;
-    const event: Record<string, unknown> = {
+  /** 收尾失败也保留已经写出的路径，方便调用方回收成果。 */
+  public emit_finished(result: CLIResult, failures: readonly unknown[]): void {
+    const error = failures.length === 0 ? undefined : format_finished_error(failures);
+    this.write({
       type: "finished",
-      command: this.command,
-      status,
-      timestamp: this.timestamp(),
-    };
-    if (excluded_files.length) event["excluded_files"] = [...excluded_files];
-    if (source_operation) event["source_operation"] = source_operation;
-    if (status === "error" && error !== undefined) {
-      event["error"] = {
-        message:
-          error instanceof Error ? error.message : format_diagnostic_value(error, "unknown_error"),
-      };
+      status: error ? "error" : "done",
+      ...result,
+      summary: this.summary,
+      error,
+    });
+  }
+
+  /** 正文只发终稿。瞬间完成的工具可能只有终帧，先补发携带输入的开始事件。 */
+  private emit_entry(entry: AgentEntry): void {
+    if (entry.kind === "user_message") return;
+    const { id, status } = entry;
+    const previous = this.entries.get(id);
+    if (previous === status || (previous !== undefined && previous !== "running")) return;
+    this.entries.set(id, status);
+    if (entry.kind === "assistant_message") {
+      if (status === "running") return;
+      const text = entry.parts
+        .filter((part) => part.kind === "text")
+        .map((part) => part.text)
+        .join("\n")
+        .trim();
+      if (!text) return;
+      this.summary = text;
+      this.write({ type: "assistant", id, status, text });
+    } else if (entry.kind === "tool_call") {
+      const tool = { type: "tool", id, tool_name: entry.toolName };
+      if (previous === undefined) this.write({ ...tool, status: "running", input: entry.input });
+      if (status !== "running")
+        this.write({
+          ...tool,
+          status,
+          output: entry.output ?? [],
+          duration_ms: entry.endedAt === null ? undefined : entry.endedAt - entry.createdAt,
+        });
+    } else {
+      this.write({ type: "progress", kind: "compaction", entry_id: id, status });
     }
-    this.write_event(event);
   }
 
-  /**
-   * 统一写出紧凑 JSON 行，避免调用点散落 JSON.stringify 和换行处理。
-   */
-  private write_event(event: Record<string, unknown>): void {
-    this.write_line(JsonTool.stringifyStrict(event));
+  /** 阶段清空也是一次变化。 */
+  private emit_phase(phase: string | null): void {
+    if (phase === this.phase) return;
+    this.phase = phase;
+    this.write({ type: "progress", kind: "phase", phase });
   }
 
-  /**
-   * 所有状态事件统一使用 ISO 时间戳，便于调用方按文本排序和解析。
-   */
-  private timestamp(): string {
-    return this.now().toISOString();
+  /** 脚本监视器已定时采样，只合并同一工具连续重复的末行。 */
+  private emit_script_output(output: AgentRunOutputSnapshot): void {
+    const line = output?.line.trim();
+    if (!output || !line) return;
+    const key = output.entryId + ":" + line;
+    if (this.last_line === key) return;
+    this.last_line = key;
+    this.write({ type: "progress", kind: "script_output", entry_id: output.entryId, line });
+  }
+
+  /** 公共字段与时间戳只在序列化边界添加。 */
+  private write(event: Record<string, unknown>): void {
+    this.write_line(
+      JsonTool.stringifyStrict({
+        ...event,
+        command: "translate",
+        timestamp: new Date().toISOString(),
+      }),
+    );
   }
 }
 
-/**
- * 全零 stats 只表示任务刚受理但还没有真实进度，started 事件已经覆盖该状态。
- */
-function is_empty_stats(stats: CLIProgressStats): boolean {
-  return (
-    stats.total === 0 &&
-    stats.skipped === 0 &&
-    stats.failed === 0 &&
-    stats.completed === 0 &&
-    stats.pending === 0
-  );
-}
-
-/** 共享批次事实直接构造既有 JSONL 字段，百分比沿用 CLI 的成功口径。 */
-export function build_cli_progress_stats(progress: CLIProgressInput["progress"]): CLIProgressStats {
-  const total = progress?.total ?? 0;
-  const completed = progress?.succeeded ?? 0;
-  const failed = progress?.failed ?? 0;
-  const skipped = 0;
-  const pending = total - failed - completed;
-  const percent = total > 0 ? (completed / total) * 100 : 0;
-  return { total, skipped, failed, completed, pending, percent };
+/** 首个业务故障决定错误码，后续清理失败按发生顺序补入消息。 */
+function format_finished_error(failures: readonly unknown[]) {
+  const [first] = failures;
+  const message = failures
+    .map((error) =>
+      error instanceof Error ? error.message : format_diagnostic_value(error, "unknown_error"),
+    )
+    .join("\n");
+  return is_app_error(first) ? { code: first.code, message } : { message };
 }

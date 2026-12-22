@@ -1,4 +1,4 @@
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 
 import type { AgentQuestion } from "../../shared/agent";
 import { AgentQuestionCoordinator } from "./agent-question";
@@ -47,4 +47,18 @@ it("只接受当前问题的有效回答，区分用户取消、运行中止和�
   await expect(reset_pending).rejects.toThrow(
     expect.objectContaining({ code: "runtime.cancelled" }),
   );
+});
+
+it("无人值守模式不挂起，直接采纳推荐首项且不进入待决状态", async () => {
+  const changed = vi.fn();
+  const coordinator = new AgentQuestionCoordinator(changed, true);
+  await expect(coordinator.wait_for_answer("q1", question)).resolves.toEqual({
+    outcome: "selected",
+    optionId: "safe",
+  });
+  expect(changed).not.toHaveBeenCalled();
+
+  const aborted = new AbortController();
+  aborted.abort(new Error("stopped"));
+  expect(() => coordinator.wait_for_answer("q2", question, aborted.signal)).toThrow("stopped");
 });

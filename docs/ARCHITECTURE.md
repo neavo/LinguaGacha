@@ -27,6 +27,7 @@ flowchart LR
     Runtime --> Services("共享后端业务能力")
     CLI --> Services
     Runtime --> Agent("产品 Agent")
+    CLI --> Agent
     Agent --> Services
     Agent --> Workspace("Node 工作区子进程")
     Services --> Workers("计算与翻译线程")
@@ -36,7 +37,7 @@ flowchart LR
 - **真实文件系统与只读快照**：业务文件系统只处理真实磁盘对象，容器内容经显式解析处理。发行 `resources/` 是当前版本完整拥有的只读快照，路径由入口显式注入，不随工作目录漂移：
   - 共享资源：无前缀目录（如 `builtin/`、`fonts/`、`bin/`）
   - Backend 专属资源：`backend-*`
-  - GUI Agent 专属资源：`agent-*`
+  - 产品 Agent 运行时资源：`agent-*`
   - 运行时状态只能写入 `userdata/`、`log/` 或会话工作区，禁止反写发行资源。
 - **模块依赖方向**：跨层与前后端依赖边界由 `npm run check` 静态强制，详见 [WORKFLOW](WORKFLOW.md)。
 

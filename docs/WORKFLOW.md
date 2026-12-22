@@ -12,7 +12,7 @@
 |领域|实现入口|
 |---|---|
 |启动、资源注入与关闭|[产品入口](../src/index.ts)、[后端组合根](../src/backend/bootstrap/)、[GUI 入口](../src/gui/gui-entry.ts)|
-|CLI 入口与任务|[参数解析](../src/cli/cli-parser.ts)、[状态输出](../src/cli/cli-status-reporter.ts)、[任务执行](../src/cli/job/cli-job-runner.ts)|
+|CLI 入口与任务|[无头宿主](../src/cli/cli-runner.ts)、[参数解析](../src/cli/cli-parser.ts)、[状态输出](../src/cli/cli-status-reporter.ts)、[任务执行](../src/cli/job/cli-job-runner.ts)|
 |API、SSE 与错误|[API](../src/backend/api/)、[共享协议](../src/shared/)、[错误定义](../src/shared/error/)|
 |工程、修订、缓存与互斥|[工程服务](../src/backend/project/)、[缓存](../src/backend/cache/)、[运行互斥](../src/backend/runtime-operation-gate.ts)|
 |数据库、迁移与平台 IO|[数据库](../src/backend/database/)、[迁移](../src/backend/migration/)、[平台 IO](../src/native/)|
@@ -77,6 +77,7 @@ npm test -- --project renderer <测试文件路径...>
 
 |变化领域|必跑集成 / 专项测试|补充说明|
 |---|---|---|
+|CLI 入口与无头宿主|`src/index.integration.test.ts`、`src/cli/cli-runner.test.ts`|前者验证 ASAR 分包和启动，后者用本地模拟模型验证临时工程、交付和清理。|
 |应用代理|`src/native/app-proxy.integration.test.ts`|验证 Chromium 与 Undici 真实代理路由|
 |启动语言 / 语言包|`src/native/app-locale.integration.test.ts`|验证 Electron 启动语言选取|
 |宿主窗口 / 发行资源|`src/gui/shell/desktop-window-host.integration.test.ts`、`src/native/app-resources.integration.test.ts`|验证 Electron 窗口生命周期与只读资源快照|

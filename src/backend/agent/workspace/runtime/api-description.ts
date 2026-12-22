@@ -35,8 +35,8 @@ export function format_agent_workspace_typescript_api(): string {
       "/** 多个工程共用的持久模型目录，绝对路径，可读写。 */\nmodelsDirectory: string;",
       [
         "/**",
-        " * 申请跨工程共享资源的独占租约（同一资源不可重入；`npm` 与 `uv` 写锁由各自 SDK 管理）。",
-        " * 须在原生资源确认关闭后调用返回的归还函数；关闭失败时抛错，交由宿主回收进程树。",
+        " * 独占使用跨工程共享的资源，归还前不可再次申请同一资源。",
+        " * 确认原生资源已关闭后，调用并等待返回的归还函数，关闭失败时直接抛错。",
         " */",
         'acquireResource(resource: "gpu" | "models"): Promise<() => Promise<void>>;',
       ].join("\n"),

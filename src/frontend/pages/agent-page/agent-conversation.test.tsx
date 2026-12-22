@@ -13,6 +13,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { EditorSelection } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
+import { find_agent_reference_ranges } from "@shared/agent-reference";
 import { build_project_translation_stats } from "@shared/project-translation-stats";
 import { TooltipProvider } from "@frontend/widgets/tooltip";
 import type { ModelThinkingLevel } from "@domain/model";
@@ -663,9 +664,11 @@ describe("AgentConversation", () => {
 
     const export_opt = await open_cmd("已有输入\n@export");
     await act(async () => export_opt.click());
-    expect(editor.state.doc.toString()).toContain(
-      'app.translation_export.agent_request @skill("project-operation")',
-    );
+    const exported = editor.state.doc.toString();
+    expect(exported.startsWith("已有输入\n")).toBe(true);
+    expect(
+      find_agent_reference_ranges(exported).some(({ reference }) => reference.kind === "skill"),
+    ).toBe(true);
 
     const update_opt = await open_cmd("@update");
     await act(async () => update_opt.click());

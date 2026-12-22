@@ -1,7 +1,7 @@
 import type { AppLanguage } from "../../domain/app-language";
 import { AppMetadataService } from "../app/app-metadata-service";
 import { AppPathService } from "../app/app-path-service";
-import { AppSettingService } from "../app/app-setting-service";
+import { AppSettingService, type ReadOnlySettings } from "../app/app-setting-service";
 import { ProjectDatabase } from "../database/database-operations";
 import { LogManager } from "../log/log-manager";
 import { set_main_log_language_reader, t_main_log } from "../log/log-text";
@@ -14,6 +14,7 @@ export interface BackendResourceOptions {
   defaultAppLanguage: AppLanguage; // 宿主解析的首次设置默认语言。
   appRoot: string; // 安装根与便携数据位置
   builtinRoot: string; // 当前版本只读内置资产根
+  readOnlySettings?: ReadOnlySettings; // 单次任务只更新本实例的设置。
   logTargets?: Partial<LogTargets>; // 入口按 GUI 或 CLI 选择日志出口
   proxyResolver: ProxyResolver; // Electron session 提供的应用代理事实
 }
@@ -54,7 +55,13 @@ export class BackendResources {
         t_main_log("app.log.app_version", { VERSION: metadata.read_version() }),
         log_manager,
       );
-      const settings = new AppSettingService(paths, options.defaultAppLanguage);
+      const settings = new AppSettingService(
+        paths,
+        options.defaultAppLanguage,
+        null,
+        options.readOnlySettings,
+      );
+      if (options.readOnlySettings) settings.read_app_language(); // 在安装日志语言读取器前校验 CLI 配置。
       set_main_log_language_reader(() => settings.read_app_language());
       proxy_http_client = new ProxyHttpClient(options.proxyResolver);
       proxy_http_client.install_as_global_fetch();
@@ -105,7 +112,7 @@ export class BackendResources {
 }
 
 /** 生命周期清理收集全部失败，后续资源仍会继续释放。 */
-async function collect_failure(
+export async function collect_failure(
   failures: unknown[],
   operation: () => void | Promise<void>,
 ): Promise<void> {

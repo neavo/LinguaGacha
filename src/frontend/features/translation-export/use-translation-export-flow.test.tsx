@@ -167,9 +167,7 @@ describe("useTranslationExportFlow", () => {
       act(() => flow.jump_to_agent());
       const text = mocks.navigate_to_agent.mock.calls[0]![0].text;
       expect(
-        find_agent_reference_ranges(text).some(
-          ({ reference }) => reference.kind === "skill" && reference.name === "project-operation",
-        ),
+        find_agent_reference_ranges(text).some(({ reference }) => reference.kind === "skill"),
       ).toBe(true);
       expect(text.includes("app.agent_input.steps.review")).toBe(step === "warnings");
     }

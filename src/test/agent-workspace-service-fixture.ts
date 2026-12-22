@@ -6,7 +6,7 @@ import type { ProjectItemPublicRecord } from "../domain/item";
 import { read_json_string, type JsonRecord } from "../domain/json";
 import { DEFAULT_PROJECT_SETTINGS } from "../domain/project-settings";
 import { QUALITY_RULE_KINDS } from "../domain/quality";
-import type { NativeFs } from "../native/native-fs";
+import { default_native_fs, type NativeFs } from "../native/native-fs";
 import type { LogAppendPayload } from "../shared/log";
 import type { TranslationFileGenerationResult } from "../shared/translation-generation";
 import { workspace_execution } from "./agent-workspace-fixture";
@@ -19,6 +19,7 @@ import { project_knowledge_file } from "../backend/project/project-knowledge";
 import type { ProjectWriteStore } from "../backend/project/project-write-store";
 import type { AgentImageService } from "../backend/agent/agent-image-service";
 import type { PackageSource } from "../backend/agent/package-source";
+import { AgentWorkspaceDirectories } from "../backend/agent/workspace/directories";
 import { AGENT_WORKSPACE_PATHS } from "../backend/agent/workspace/paths";
 import { project_workspace_quality_rules_state } from "../backend/agent/workspace/snapshot";
 import {
@@ -218,7 +219,11 @@ export async function create_fixture(native_fs?: NativeFs) {
     },
     files: { inspect_sources, inspect_file_create, apply_file_changes },
     images: { prepare: prepare_image },
-    paths: { get_agent_workspace_root_dir: () => workspace_parent },
+    directories: new AgentWorkspaceDirectories(
+      workspace_parent,
+      native_fs ?? default_native_fs,
+      () => undefined,
+    ),
     projectPath,
     cache,
     proofreading: { query_warnings },

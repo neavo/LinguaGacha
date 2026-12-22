@@ -19,7 +19,7 @@ const ASK_USER_PARAMETERS = Type.Object(
     prompt: Type.String({
       minLength: 1,
       maxLength: AGENT_QUESTION_PROMPT_LIMIT,
-      description: "一句简短问题，说明需要用户决定的事情。",
+      description: "用一句话说明需要决定的事项。",
     }),
     description: Type.Optional(
       Type.String({
@@ -35,13 +35,13 @@ const ASK_USER_PARAMETERS = Type.Object(
           label: Type.String({
             minLength: 1,
             maxLength: AGENT_QUESTION_LABEL_LIMIT,
-            description: "简短的可直接采用的行动或结果，选项之间含义明确不同。",
+            description: "简短说明选中后要采取的行动或得到的结果。",
           }),
         },
         { additionalProperties: false },
       ),
       {
-        description: "按推荐顺序排列的固定答案。",
+        description: "选项按推荐顺序排列，每项使用唯一的 `id`。",
         minItems: AGENT_QUESTION_OPTION_MIN,
         maxItems: AGENT_QUESTION_OPTION_MAX,
       },
@@ -75,14 +75,14 @@ function normalize_question(params: Static<typeof ASK_USER_PARAMETERS>): AgentQu
   };
 }
 
-/** `ask_user` 等待用户回答后恢复当前工具轮次。 */
+/** 提问策略由宿主决定，工具统一返回选项、自定义回答或取消。 */
 export function create_agent_ask_user_tool(
   question: Pick<AgentQuestionCoordinator, "wait_for_answer">,
 ): ToolRegistration {
   return define_agent_tool({
     name: "ask_user",
     description: [
-      "需要用户用 1–3 个简短选项确定范围、处理策略或偏好时使用。",
+      "需要用户通过简短选项确定范围、处理策略或偏好时使用。",
       "",
       "- 用户可选择预设选项、输入自定义内容或取消；倒计时结束时默认采用第 1 项（按推荐顺序排列 `options`）。",
       "- 回执 `outcome` 为 `selected`（含 `optionId`）、`custom`（含 `text`）或 `cancelled`；为 `cancelled` 时暂停依赖该决定的动作，等待用户后续输入。",

@@ -1,56 +1,84 @@
 import { describe, expect, it } from "vitest";
+import { create_batch_task_snapshot, empty_batch_task_progress } from "../domain/batch-task";
+import type { AgentEntry, AgentChatChange } from "../shared/agent";
+import { AppError } from "../shared/error";
 import { CLIJsonStatusReporter } from "./cli-status-reporter";
 
-const TIMESTAMP = "2026-05-19T10:00:00.000Z";
-
-function create_reporter() {
-  const events: Array<Record<string, unknown>> = [];
-  return {
-    events,
-    reporter: new CLIJsonStatusReporter({
-      command: "translate",
-      now: () => new Date(TIMESTAMP),
-      writeLine: (line) => events.push(JSON.parse(line) as Record<string, unknown>),
-    }),
-  };
+/** 只通过调用方收到的 JSON 行验证事件协议。 */
+function capture() {
+  const events: Record<string, unknown>[] = [];
+  const reporter = new CLIJsonStatusReporter((line) => events.push(JSON.parse(line)));
+  return { events, reporter };
 }
 
 describe("CLIJsonStatusReporter", () => {
-  it("去重输出 started/progress/finished JSONL 生命周期并计算 pending", () => {
-    const { events, reporter } = create_reporter();
-    reporter.emit_started();
-    reporter.emit_started();
-    reporter.emit_progress({ status: "running", progress: null });
-    reporter.emit_progress({ status: "running", progress: { total: 4, succeeded: 2, failed: 1 } });
-    reporter.emit_progress({ status: "stopping", progress: { total: 4, succeeded: 2, failed: 1 } });
-    reporter.emit_finished("done");
-    reporter.emit_finished("done");
-
-    expect(events).toEqual([
-      { type: "started", command: "translate", timestamp: TIMESTAMP },
+  it("忽略草稿与思考，重放条目不重复输出，瞬时工具仍有完整起止记录", () => {
+    const { events, reporter } = capture();
+    const assistant: AgentEntry = {
+      kind: "assistant_message",
+      id: "a",
+      createdAt: 10,
+      status: "success",
+      parts: [
+        { kind: "thinking", text: "思考" },
+        { kind: "text", text: "完成" },
+      ],
+    };
+    const tool: AgentEntry = {
+      kind: "tool_call",
+      id: "t",
+      toolName: "ask_user",
+      input: "{}",
+      output: ["selected"],
+      imageCount: 0,
+      createdAt: 10,
+      endedAt: 15,
+      status: "success",
+    };
+    const changes: AgentChatChange[] = [
+      { type: "doing", doing: "翻译" },
+      { type: "entry_upsert", entry: { ...assistant, status: "running" } },
+      { type: "entry_upsert", entry: assistant },
+      { type: "entry_upsert", entry: tool },
+      { type: "run_output", runOutput: { entryId: "s", line: "1/2", stdout: "", stderr: "" } },
       {
-        type: "progress",
-        command: "translate",
-        status: "running",
-        timestamp: TIMESTAMP,
-        stats: { total: 4, skipped: 0, failed: 1, completed: 2, pending: 1, percent: 50 },
+        type: "entry_upsert",
+        entry: { kind: "context_compaction", id: "c", createdAt: 20, status: "running" },
       },
-      { type: "finished", command: "translate", status: "done", timestamp: TIMESTAMP },
+    ];
+    reporter.emit_agent_event({
+      type: "chat_update",
+      revision: 1,
+      changes: [...changes, ...changes],
+    });
+    reporter.emit_finished({ outputs: [] }, [new AppError("file.not_found")]);
+    expect(events).toMatchObject([
+      { type: "progress", kind: "phase", phase: "翻译" },
+      { type: "assistant", text: "完成" },
+      { type: "tool", id: "t", status: "running", input: "{}" },
+      { type: "tool", id: "t", status: "success", output: ["selected"], duration_ms: 5 },
+      { type: "progress", kind: "script_output", line: "1/2" },
+      { type: "progress", kind: "compaction", status: "running" },
+      { type: "finished", status: "error", summary: "完成", error: { code: "file.not_found" } },
     ]);
   });
 
-  it("失败结束时自动补发 started 并只暴露错误消息", () => {
-    const { events, reporter } = create_reporter();
-    reporter.emit_finished("error", new Error("导出失败"));
-    expect(events).toEqual([
-      { type: "started", command: "translate", timestamp: TIMESTAMP },
-      {
-        type: "finished",
-        command: "translate",
-        status: "error",
-        timestamp: TIMESTAMP,
-        error: { message: "导出失败" },
-      },
+  it("同类并发批次分别计数，节流期间也立即输出终态", () => {
+    const { events, reporter } = capture();
+    const batch = {
+      ...create_batch_task_snapshot("a", "translation", "agent"),
+      status: "running" as const,
+      progress: { ...empty_batch_task_progress("item", 4), succeeded: 2, failed: 1 },
+    };
+    reporter.emit_batch_progress(batch);
+    reporter.emit_batch_progress({ ...batch, run_id: "b" });
+    const final = { ...batch, progress: { ...batch.progress, succeeded: 3 } };
+    reporter.emit_batch_progress(final);
+    reporter.emit_batch_progress({ ...final, status: "done" });
+    expect(events).toMatchObject([
+      { run_id: "a", stats: { pending: 1, percent: 50 } },
+      { run_id: "b", status: "running" },
+      { run_id: "a", status: "done", stats: { pending: 0, completed: 3, failed: 1 } },
     ]);
   });
 });
