@@ -1,6 +1,8 @@
 import {
   type AssistantMessageEventStream,
   type Context,
+  getOpenCodeSessionHeaders,
+  mergeHeaders,
   normalizeContext,
   type Model as PiModel,
   type ModelThinkingLevel as PiModelThinkingLevel,
@@ -33,7 +35,6 @@ import { apply_request_overrides, describe_effective_model_request } from "./llm
 import type { LLMMessage } from "./llm-types";
 import { apply_message_content } from "./llm-content";
 import { resolve_pi_thinking_level, type ResolvedModelCapability } from "./model-capability";
-import { resolve_pi_provider_streams } from "./pi-providers";
 
 const ANTHROPIC_FALLBACK_MAX_TOKENS = 64_000; // 缺少模型规格时仍满足 Messages API 必填上限
 
@@ -69,29 +70,33 @@ export function resolve_pi_model(
   stream: ProviderStreams["stream"];
   streamSimple: ProviderStreams["streamSimple"];
 } {
-  const transport = resolve_pi_transport(snapshot);
+  const api = snapshot.protocol;
+  if (api === "antigravity-acp") throw new AppError("runtime.internal_invariant");
+  const adapter = PI_ADAPTERS[api];
+  const streams = adapter.load();
+
   const thinking_level = resolve_pi_thinking_level(
     snapshot.thinking_level,
     capability.available_thinking_levels,
   );
   const compat = {
     // Responses 省略 `strict` 时服务端默认按严格模式补齐 `required`，补偿 Pi 默认关闭 `supportsStrictMode`。
-    ...(transport.api === "openai-responses" ? { supportsStrictMode: true } : {}),
+    ...(api === "openai-responses" ? { supportsStrictMode: true } : {}),
     ...capability.compat,
     // Pi 1.6 默认仅在 api.openai.com 启用 developer，产品对所有 Chat Completions 固定使用 system。
-    ...(transport.api === "openai-completions" ? { supportsDeveloperRole: false } : {}),
+    ...(api === "openai-completions" ? { supportsDeveloperRole: false } : {}),
   };
   // `DEFAULT` 与 Responses 自定义 `reasoning` 由最终载荷决定思考，载荷阶段无法撤销历史中的 effort 标记。
   if (
     snapshot.thinking_level === "DEFAULT" ||
-    (transport.api === "openai-responses" && Object.hasOwn(snapshot.extra_body, "reasoning"))
+    (api === "openai-responses" && Object.hasOwn(snapshot.extra_body, "reasoning"))
   )
     Reflect.deleteProperty(compat, "supportsMidConvoEffort"); // SDK 缺省即关闭
   const model: PiModel<ModelProtocol> = {
     id: snapshot.endpoint.model_id,
     name: settings.name,
-    provider: transport.provider,
-    api: transport.api,
+    provider: snapshot.provider_id_pi || adapter.provider,
+    api,
     baseUrl: snapshot.endpoint.base_url,
     reasoning: capability.reasoning,
     ...(capability.thinking_level_map === undefined
@@ -101,13 +106,28 @@ export function resolve_pi_model(
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
     contextWindow: settings.contextWindow ?? capability.context_window ?? 0,
     maxTokens: settings.maxTokens ?? capability.max_tokens ?? settings.fallbackMaxTokens ?? 0,
+    ...(capability.max_request_bytes === undefined
+      ? {}
+      : { inputLimits: { maxRequestBytes: capability.max_request_bytes } }),
     ...(Object.keys(compat).length === 0 ? {} : { compat }),
   };
+  // 每次派发按当前分支生成会话头。用户配置优先，SDK 临时注入的请求头不进入产品请求。
+  // 重试由调用方统一调度，确保每次失败都能记录。
+  const configure =
+    (method: "stream" | "streamSimple"): ProviderStreams["streamSimple"] =>
+    (active, context, options) =>
+      streams[method](active, context, {
+        ...options,
+        headers:
+          mergeHeaders(getOpenCodeSessionHeaders(active, options?.sessionId), snapshot.headers) ??
+          {},
+        maxRetries: 0,
+      });
   return {
     model,
     thinkingLevel: thinking_level,
-    stream: transport.stream,
-    streamSimple: transport.streamSimple,
+    stream: configure("stream"),
+    streamSimple: configure("streamSimple"),
   };
 }
 
@@ -158,8 +178,6 @@ export function resolve_one_shot_pi_request(
     apiKey: snapshot.api_key || NO_KEY_REQUIRED,
     ...(snapshot.session_id ? { sessionId: snapshot.session_id } : {}),
     cacheRetention: "none",
-    headers: { ...snapshot.headers },
-    maxRetries: 0,
     signal,
     ...generation,
     ...(resolved.model.reasoning && resolved.thinkingLevel !== "off"
@@ -219,26 +237,6 @@ const PI_ADAPTERS = {
   "google-vertex": { provider: "google-vertex", load: googleVertexApi },
   "mistral-conversations": { provider: "mistral", load: mistralConversationsApi },
 } as const;
-
-/** 根据快照协议与上游供应商 ID 选择 Pi 流式传输适配器。 */
-function resolve_pi_transport(snapshot: ModelRequestSnapshot): {
-  api: ModelProtocol;
-  provider: string;
-  stream: ProviderStreams["stream"];
-  streamSimple: ProviderStreams["streamSimple"];
-} {
-  const api = snapshot.protocol;
-  if (api === "antigravity-acp") throw new AppError("runtime.internal_invariant");
-  const adapter = PI_ADAPTERS[api];
-  const id = snapshot.provider_id_pi;
-  const streams = resolve_pi_provider_streams(id, api) ?? adapter.load();
-  return {
-    api,
-    provider: id || adapter.provider,
-    stream: (...args) => streams.stream(...args),
-    streamSimple: (...args) => streams.streamSimple(...args),
-  };
-}
 
 /** 保留现有 OneShot 提示词语义：Google 把 system 当首条 user，其余协议单独传 system。 */
 function build_pi_context(snapshot: ModelRequestSnapshot, messages: LLMMessage[]): Context {

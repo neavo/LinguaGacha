@@ -176,9 +176,13 @@ it("已提交历史投影乱序工具结算并隐藏 continue，流式重试与�
   expect(view.take_change().replace).toBe(false);
   view.observe({
     seq: 2 as Seq,
-    changes: records.slice(3).map((value) => ({ type: "entry", value })),
+    changes: records
+      .slice(3)
+      .reverse()
+      .map((value) => ({ type: "entry", value })), // 同批变更不保证顺序。
   });
   view.refresh(cid(), state);
+  expect(view.branch_records()).toEqual(records); // 上下文保留隐藏输入并按 SDK 身份排序。
   expect(view.entries).toMatchObject([
     { kind: "user_message", id: "round", text: "查询", endedAt: 10 },
     { kind: "assistant_message", parts: [{ kind: "text", text: "准备" }] },
@@ -188,7 +192,7 @@ it("已提交历史投影乱序工具结算并隐藏 continue，流式重试与�
   ]);
   expect(view.take_change().replace).toBe(true);
 
-  // 流式增量去重、高 attempt 覆盖、忽略过期低 attempt、终帧提交不重建旧条目。
+  // 重试替换临时正文，停止时冻结，最终回执接替临时条目。
   const sv = new AgentChatView();
   const s2 = AgentChatDoc.definition.initial(null);
   s2.inputs.input = { roundId: "round", message: { text: "问题" }, delivery: "round" };
@@ -227,32 +231,32 @@ it("已提交历史投影乱序工具结算并隐藏 continue，流式重试与�
       >,
     },
   };
-  sv.update_live(live);
+  sv.live = live;
   sv.refresh(cid(), s2);
   expect(sv.take_change()).toMatchObject({
     replace: false,
     entries: [{ id: "assistant:5000", status: "running" }],
   });
-  sv.update_live(live);
+  sv.live = live;
   sv.refresh(cid(), s2);
   expect(sv.take_change().entries).toEqual([]);
 
-  sv.update_live({
+  sv.live = {
     ...live,
     generation: {
       attempt: 1,
       message: { ...live.generation!.message!, content: [{ type: "text", text: "重试" }] },
     },
-  });
+  };
   sv.refresh(cid(), s2);
   expect(sv.take_change().entries).toMatchObject([
     { id: "assistant:5000", parts: [{ text: "重试" }] },
   ]);
-  sv.update_live(live);
+  sv.live = live;
   sv.refresh(cid(), s2, true);
   expect(sv.take_change().entries).toEqual([]);
 
-  sv.update_live({});
+  sv.live = {};
   sv.observe({
     seq: 4 as Seq,
     changes: [

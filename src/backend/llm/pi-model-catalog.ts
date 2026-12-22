@@ -4,6 +4,7 @@ import { isDeepStrictEqual } from "node:util";
 import {
   valid_thinking_level_map,
   valid_compat,
+  valid_input_limits,
   create_pi_model_index,
   type PiCatalogModel,
   type PiModelIndex,
@@ -182,8 +183,8 @@ export class PiModelCatalog {
     }
     const payload: unknown = await response.json();
     if (!is_json_record(payload)) throw new Error(`Pi catalog ${provider}: invalid provider body`);
-    const models = Object.entries(payload).map(([id, value]) =>
-      read_catalog_model(provider, value, id),
+    const models = Object.entries(payload).flatMap(
+      ([id, value]) => read_catalog_model(provider, value, id) ?? [],
     );
     const etag = response.headers.get("ETag");
     return { modified, ...(etag === null ? {} : { etag }), models };
@@ -209,7 +210,7 @@ export class PiModelCatalog {
         providers[provider] = {
           modified,
           ...(typeof entry.etag === "string" ? { etag: entry.etag } : {}),
-          models: entry.models.map((model) => read_catalog_model(provider, model)),
+          models: entry.models.flatMap((model) => read_catalog_model(provider, model) ?? []),
         };
       } catch (error) {
         this.log.warning("Pi 模型能力缓存供应商条目无效。", {
@@ -232,13 +233,15 @@ export class PiModelCatalog {
   }
 }
 
-/** 只保留能力解析和 Vertex 型号列表使用的目录字段。 */
+/** 远端与缓存共用聊天模型契约。旧目录未标类型，其他类型不参与能力匹配。 */
 function read_catalog_model(
   provider: string,
   model: unknown,
   expected_id?: string,
-): PiCatalogModel {
-  if (!is_json_record(model)) throw new Error(`Invalid Pi model from ${provider}`);
+): PiCatalogModel | undefined {
+  if (!is_json_record(model) || (model.type !== undefined && typeof model.type !== "string"))
+    throw new Error(`Invalid Pi model from ${provider}`);
+  if (model.type !== undefined && model.type !== "chat") return undefined;
   const id = model.id;
   if (
     typeof id !== "string" ||
@@ -258,7 +261,8 @@ function read_catalog_model(
     (model.input !== undefined &&
       (!Array.isArray(model.input) || !model.input.every((input) => typeof input === "string"))) ||
     (model.thinkingLevelMap !== undefined && !valid_thinking_level_map(model.thinkingLevelMap)) ||
-    (model.compat !== undefined && !valid_compat(model.api, model.compat))
+    (model.compat !== undefined && !valid_compat(model.api, model.compat)) ||
+    (model.inputLimits !== undefined && !valid_input_limits(model.inputLimits))
   )
     throw new Error(
       `Invalid Pi model ${provider}/${typeof id === "string" && id ? id : (expected_id ?? "unknown")}`,
@@ -284,6 +288,7 @@ function read_catalog_model(
     ...(model.compat === undefined
       ? {}
       : { compat: model.compat as NonNullable<PiCatalogModel["compat"]> }),
+    ...(model.inputLimits === undefined ? {} : { inputLimits: model.inputLimits }),
   };
 }
 
@@ -307,6 +312,7 @@ function same_models(left: readonly PiCatalogModel[], right: readonly PiCatalogM
       model.maxTokens === old.maxTokens &&
       isDeepStrictEqual(model.thinkingLevelMap, old.thinkingLevelMap) &&
       isDeepStrictEqual(model.compat, old.compat) &&
+      model.inputLimits?.maxRequestBytes === old.inputLimits?.maxRequestBytes &&
       (model.api !== "google-vertex" ||
         (model.name === old.name && isDeepStrictEqual(model.input, old.input)))
     );

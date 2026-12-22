@@ -294,7 +294,7 @@ describe("Agent 模型注册与适配器", () => {
   });
 
   it("注册统一模型与请求策略：覆盖头转换、容量更新、关闭映射、未知模型禁用扩展与 DEFAULT 清除", async () => {
-    // 1. 真实 adapter 保留 SDK 供应商头并强制应用 User-Agent。
+    // 实际发出的会话头来自当前分支，SDK 注入值不能替换产品身份。
     const { openAICompletionsApi } = await vi.importActual<
       typeof import("@earendil-works/pi-ai/api/openai-completions.lazy")
     >("@earendil-works/pi-ai/api/openai-completions.lazy");
@@ -321,7 +321,7 @@ describe("Agent 模型注册与适配器", () => {
           fetch: mock_fetch,
           maxRetries: 0,
           sessionId: "sdk-summary",
-          transformHeaders: () => ({ "x-opencode-session": "sdk-summary", "User-Agent": "pi" }),
+          headers: { "x-opencode-session": "stale", "User-Agent": "pi" },
         },
       )
       .result();
@@ -335,6 +335,7 @@ describe("Agent 模型注册与适配器", () => {
       rt,
       build_config("openai-completions", {
         api_key: " secret-1 ",
+        api_url: "https://opencode.ai/zen/v1",
         model_id: "fixture-model",
         request: {
           extra_headers_custom_enable: true,
@@ -353,13 +354,14 @@ describe("Agent 模型注册与适配器", () => {
       normalizeContext({ messages: [] }),
       {
         reasoning: "high",
+        sessionId: "agent-branch",
         headers: { "X-SDK-Injected": "yes" },
       },
     );
     const opts = api_mocks.streamSimple.mock.calls.at(-1)![2]!;
     expect(opts).toMatchObject({
       apiKey: "secret-1",
-      headers: { "User-Agent": UA, "x-test": "yes" },
+      headers: { "User-Agent": UA, "x-test": "yes", "x-opencode-session": "agent-branch" },
     });
     expect(opts.headers).not.toHaveProperty("X-SDK-Injected");
     expect(opts).not.toHaveProperty("temperature");
@@ -701,6 +703,7 @@ describe("Agent 用途模型与批量降级解析", () => {
   });
 });
 
+/** 将用例参数放回供应商和模型各自的配置层，复用正式解析入口。 */
 function build_config(protocol: ModelProtocol, overrides: JsonRecord = {}): JsonRecord {
   const {
     provider = "custom",

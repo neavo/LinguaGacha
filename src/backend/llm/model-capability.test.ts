@@ -6,6 +6,7 @@ import { providers } from "../../test/model-provider-fixture";
 import { resolve_model_capability, resolve_pi_thinking_level } from "./model-capability";
 import { create_pi_model_index, type PiCatalogModel } from "./pi-model-index";
 
+/** 以自定义端点验证能力回退，原厂场景由用例指定供应商。 */
 function create_model(
   protocol: ModelProtocol,
   model_id: string,
@@ -14,6 +15,7 @@ function create_model(
   return normalize_model_config({ provider: "custom", protocol, model_id, agent }, "test-model");
 }
 
+/** 默认不提供容量，便于区分目录命中与产品回退。 */
 function create_entry(id: string, overrides: Partial<PiCatalogModel> = {}): PiCatalogModel {
   return {
     id,
@@ -27,7 +29,7 @@ function create_entry(id: string, overrides: Partial<PiCatalogModel> = {}): PiCa
 }
 
 describe("统一模型能力", () => {
-  it("Vertex 短名与本供应商精确项优先，跨供应商原厂与显式档位表消歧，容量取最大且不借用 compat", () => {
+  it("Vertex 短名与本供应商精确项优先，跨供应商原厂与显式档位表消歧，容量分别取最大且网关方言不跨供应商", () => {
     // 1. Vertex 项目资源按短名匹配，同目录按供应商区分思考能力
     const vertex = create_entry("fixture-model", {
       api: "google-vertex",
@@ -162,6 +164,37 @@ describe("统一模型能力", () => {
       resolve_model_capability(target, create_pi_model_index([implicit, narrow, wider]), providers)
         .available_thinking_levels,
     ).toEqual(["DEFAULT", "LOW", "MEDIUM", "HIGH", "XHIGH"]);
+  });
+
+  it("原生协议可继承原厂的兼容配置和请求限制，跨协议不借用", () => {
+    const google = create_entry("google-fixture", {
+      provider: "google",
+      api: "google-generative-ai",
+      compat: { thinkingConfig: "level" },
+      inputLimits: { maxRequestBytes: 20_000 },
+    });
+    const anthropic = create_entry("anthropic-fixture", {
+      provider: "anthropic",
+      api: "anthropic-messages",
+      compat: { forceAdaptiveThinking: true },
+    });
+    const catalog = create_pi_model_index([google, anthropic]);
+    for (const protocol of ["google-vertex", "google-generative-ai"] as const) {
+      expect(
+        resolve_model_capability(create_model(protocol, google.id), catalog, providers),
+      ).toMatchObject({
+        compat: google.compat,
+        max_request_bytes: google.inputLimits!.maxRequestBytes,
+      });
+    }
+    expect(
+      resolve_model_capability(create_model("anthropic-messages", anthropic.id), catalog, providers)
+        .compat,
+    ).toEqual(anthropic.compat);
+    expect(
+      resolve_model_capability(create_model("openai-completions", anthropic.id), catalog, providers)
+        .compat,
+    ).toBeUndefined();
   });
 
   it("手动容量保留压缩预留，ACP 托管窗口忽略手动值", () => {

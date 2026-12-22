@@ -14,9 +14,10 @@ export type AgentChatRecord = {
 
 /** 工程上的产品登记与 SDK 存储。访问入口由服务关闭，不由 Harness 关闭。 */
 export class AgentChatStorage {
+  /** 工程队列由外层持有，SDK 只借用连接。 */
   constructor(private readonly database: AgentDatabaseAccess) {}
 
-  /** 批次只包含直接存储访问，防止持有连接等待 SDK 会话队列。 */
+  /** 仅用于直接存储访问，或尚未交付且没有并发工作的会话恢复。 */
   public read_batch<T>(callback: () => Promise<T>): Promise<T> {
     return this.database.read_batch(callback);
   }
@@ -57,19 +58,21 @@ export class AgentChatStorage {
     };
   }
 
-  /** 登记工作区已生成的身份前先清空无主会话表，与激活指针一起原子提交；只能在无活跃 Harness 时执行。 */
-  public async create(id: string): Promise<AgentChatRecord> {
-    const data: AgentChatRecord["data"] = { uploads: [] };
-    await this.database.transaction(async (tx) => {
-      await clear_chat_tables(tx);
-      await tx.run("INSERT INTO agent_chats (id, data) VALUES (?, ?)", id, JSON.stringify(data));
-      await tx.run(
-        "INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-        ACTIVE_AGENT_CHAT_KEY,
-        JSON.stringify(id),
-      );
+  /** 首次激活独占会话表。登记与清理原子提交，随后在同一连接上初始化 SDK。 */
+  public create(id: string): Promise<{ record: AgentChatRecord; storage: SqliteStorage }> {
+    return this.database.write_batch(async () => {
+      const data: AgentChatRecord["data"] = { uploads: [] };
+      await this.database.transaction(async (tx) => {
+        await clear_chat_tables(tx);
+        await tx.run("INSERT INTO agent_chats (id, data) VALUES (?, ?)", id, JSON.stringify(data));
+        await tx.run(
+          "INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+          ACTIVE_AGENT_CHAT_KEY,
+          JSON.stringify(id),
+        );
+      });
+      return { record: { id, data }, storage: await this.initialize_storage() };
     });
-    return { id, data };
   }
 
   /** 工程副本获得独立本机目录，已提交的 SDK 文档继续使用原键。 */
@@ -102,21 +105,23 @@ export class AgentChatStorage {
     });
   }
 
-  /** SDK 借用同一工程队列，由产品 Store 统一收尾。 */
-  public async open_storage(): Promise<SqliteStorage> {
-    // SDK 关闭后仍允许产品层重置和上传收尾。
-    const storage = await this.read_batch(() =>
-      SqliteStorage.open({
-        exec: (sql) => this.database.exec(sql),
-        run: (sql, ...params) => this.database.run(sql, ...params),
-        runCounted: (sql, ...params) => this.database.runCounted(sql, ...params),
-        get: (sql, ...params) => this.database.get(sql, ...params),
-        all: (sql, ...params) => this.database.all(sql, ...params),
-        transaction: (callback) => this.database.transaction(callback),
-        close: async () => {},
-      }),
-    );
-    // 先进入 SDK 的串行队列，再批量读取数据库，避免两条队列反向等待。
+  /** 重开时 SDK 可能迁移表结构，必须使用可写连接。 */
+  public open_storage(): Promise<SqliteStorage> {
+    return this.database.write_batch(() => this.initialize_storage());
+  }
+
+  /** SDK 关闭后产品层仍需重置或保存上传记录，连接寿命由工程队列管理。 */
+  private async initialize_storage(): Promise<SqliteStorage> {
+    const storage = await SqliteStorage.open({
+      exec: (sql) => this.database.exec(sql),
+      run: (sql, ...params) => this.database.run(sql, ...params),
+      runCounted: (sql, ...params) => this.database.runCounted(sql, ...params),
+      get: (sql, ...params) => this.database.get(sql, ...params),
+      all: (sql, ...params) => this.database.all(sql, ...params),
+      transaction: (callback) => this.database.transaction(callback),
+      close: async () => {},
+    });
+    // 在 SDK 进入存储方法后再申请读批次，避免持有工程队列等待 SDK。
     const batch =
       <Args extends unknown[], Result>(read: (...args: Args) => Promise<Result>) =>
       (...args: Args): Promise<Result> =>
@@ -124,6 +129,7 @@ export class AgentChatStorage {
     storage.entry = batch(storage.entry.bind(storage)) as SqliteStorage["entry"];
     storage.scanEntries = batch(storage.scanEntries.bind(storage));
     storage.findLatestHeadMarker = batch(storage.findLatestHeadMarker.bind(storage));
+    storage.document = batch(storage.document.bind(storage));
     return storage;
   }
 

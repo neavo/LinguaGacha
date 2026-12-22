@@ -41,6 +41,7 @@ afterEach(() => {
   for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true });
 });
 
+/** 默认用内存存储和模拟供应商驱动真实会话，可注入待恢复的存储。 */
 async function create_chat(
   onChange: () => void = () => {},
   options: {
@@ -55,8 +56,8 @@ async function create_chat(
   models.setProvider(provider.provider);
   const append = vi.fn<(payload: LogAppendPayload) => void>();
   const onModelEvent = vi.fn();
-  const prepare_jpeg = vi.fn(async (bytes: Uint8Array) => ({
-    data: Buffer.from(bytes).toString("base64"),
+  const prepare_jpeg = vi.fn(async (input: Readonly<ImageContent>) => ({
+    data: input.data,
     mimeType: "image/jpeg" as const,
     width: 1,
     height: 1,
@@ -82,6 +83,7 @@ async function create_chat(
   return { chat, provider, append, onModelEvent, prepare_jpeg };
 }
 
+/** 每个重开场景独占临时工程，保留真实连接和文件生命周期。 */
 async function project() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "lg-chat-"));
   roots.push(root);
@@ -91,14 +93,16 @@ async function project() {
   return { database, file };
 }
 
-async function open(store: AgentChatStorage, tools: ToolRegistration[] = []) {
+/** 新会话复用首次登记时的存储，重开时从工程读取。 */
+async function open(store: AgentChatStorage, created?: Storage, tools: ToolRegistration[] = []) {
   const provider = fauxProvider({ models: [{ id: "chat-model", contextWindow: 256_000 }] });
   const models = createModels();
   const append = vi.fn();
   const { id, data } = (await store.read())!;
   const chat = await AgentChat.open({
     documentKey: data.documentKey ?? id,
-    storage: await store.open_storage(),
+    storage: created ?? (await store.open_storage()),
+    isNew: created !== undefined,
     readBatch: (cb) => store.read_batch(cb),
     cwd: process.cwd(),
     models,
@@ -116,6 +120,7 @@ async function open(store: AgentChatStorage, tools: ToolRegistration[] = []) {
   return { chat, provider, models, append, close: () => chat.close() };
 }
 
+/** 模拟服务层完整受理和结算一轮输入，返回执行身份供后续操作使用。 */
 async function talk(chat: AgentChat, text: string, images: ImageContent[] = []) {
   const exec = chat.begin_execution({ owner: "agent" });
   exec.phase = "running";
@@ -371,7 +376,7 @@ it("供应商身份修订后更新、同分支生成与压缩共用；无切点�
 it("SQLite 重开无写入恢复历史、供应商身份、离线修订、工具图片与多分支压缩，关闭冲刷日志", async () => {
   const { database, file } = await project();
   let store = database.open_agent_store(file);
-  await store.create("-t75szF5");
+  const { storage } = await store.create("-t75szF5");
   const image = {
     type: "image" as const,
     mimeType: "image/png",
@@ -383,7 +388,7 @@ it("SQLite 重开无写入恢复历史、供应商身份、离线修订、工具
     parameters: Type.Object({}),
     execute: async () => ({ output: [image], details: {} }),
   });
-  const first = await open(store, [tool]);
+  const first = await open(store, storage, [tool]);
   let restored: Awaited<ReturnType<typeof open>> | undefined;
   try {
     first.models.setProvider(first.provider.provider);
@@ -455,7 +460,7 @@ it("遗留工具任务仅取消收尾且不重跑，缺少产品文档时拒绝�
   const { database, file } = await project();
   const store = database.open_agent_store(file);
   try {
-    await store.create("session1");
+    const { storage } = await store.create("session1");
     const models = createModels();
     const provider = fauxProvider();
     models.setProvider(provider.provider);
@@ -487,11 +492,7 @@ it("遗留工具任务仅取消收尾且不重跑，缺少产品文档时拒绝�
         ],
       }),
     );
-    const harness = await Harness.open(
-      await store.open_storage(),
-      { models, registry },
-      BACKGROUND_CONTEXT,
-    );
+    const harness = await Harness.open(storage, { models, registry }, BACKGROUND_CONTEXT);
     const conv = await harness.root(BACKGROUND_CONTEXT, {
       agent: { model: { provider: provider.getModel().provider, modelId: provider.getModel().id } },
       init: async (tx, id) => {
@@ -545,9 +546,9 @@ it("遗留工具任务仅取消收尾且不重跑，缺少产品文档时拒绝�
   const p2 = await project();
   const s2 = p2.database.open_agent_store(p2.file);
   try {
-    await s2.create("missing-doc");
+    const { storage } = await s2.create("missing-doc");
     const h = await Harness.open(
-      await s2.open_storage(),
+      storage,
       { models: createModels(), registry: createRegistry() },
       BACKGROUND_CONTEXT,
     );
@@ -617,8 +618,7 @@ it("压缩后修订早期输入在受理时切换分支并采用新模型，SQLi
   for (const admitted of [false, true]) {
     const { database, file } = await project();
     let store = database.open_agent_store(file);
-    await store.create("rev-rec");
-    const first = await open(store);
+    const first = await open(store, (await store.create("rev-rec")).storage);
     first.models.setProvider(first.provider.provider);
     await first.chat.configure(first.provider.getModel(), "off");
     first.provider.setResponses([fauxAssistantMessage("原答"), fauxAssistantMessage("新答")]);
@@ -808,8 +808,7 @@ it("摘要请求被拒绝时独立记录 HTTP 状态，不计入正文", async (
 it("空闲会话在工程文件被删除后可无盘关闭且不重建空文件", async () => {
   const { database, file } = await project();
   const store = database.open_agent_store(file);
-  await store.create("chat-deleted");
-  const { chat } = await open(store);
+  const { chat } = await open(store, (await store.create("chat-deleted")).storage);
   fs.rmSync(file, { force: true });
 
   await expect(chat.close()).resolves.toBeUndefined();

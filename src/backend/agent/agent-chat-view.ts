@@ -69,12 +69,13 @@ export class AgentChatView {
   private readonly pendingRecords = new Set<number>();
   private readonly pendingCompactions = new Set<number>();
   private readonly totals = new Map<number, AgentUsageSnapshot>(); // 各分支已计入的用量，历史修订继续保留累计消耗
+  private activeRecords: EntryRecord[] = []; // 按 SDK 身份递增维护的当前分支可见记录，避免每次提交全量重排
   private order: string[] = [];
   private currentRound: string | undefined; // 按历史顺序推进的当前产品轮次
   private liveId: string | undefined; // 当前流式正文身份，用于处理正文撤回
+  private liveMessage: AssistantMessage | undefined; // 上次投影的不可变正文，工具进度变化时仍可复用
   private replace = true; // 下一次发布需要整体替换时间线
   private restoring = false; // 恢复期间先收集条目，结束后统一排序
-  private liveChanged = false;
 
   /** 仅快照、修订和停止等低频读者需要物化完整数组。 */
   public get entries(): AgentEntry[] {
@@ -90,11 +91,9 @@ export class AgentChatView {
   private visible(conversation: number, id: number): boolean {
     return id <= (this.bounds.get(conversation) ?? -1);
   }
-  /** 按 SDK 身份排序完整可见历史，供恢复和修订定位。 */
-  public branch_records(): EntryRecord[] {
-    return [...this.records.values()]
-      .filter((record) => this.visible(record.conversationId, record.id))
-      .sort((a, b) => a.id - b.id);
+  /** 按 SDK 身份有序返回当前分支完整可见历史，供上下文推导与修订定位。 */
+  public branch_records(): readonly EntryRecord[] {
+    return this.activeRecords;
   }
 
   /** 索引已提交事实并交付本批首次工具启动，后续刷新在提交线外运行。 */
@@ -157,12 +156,6 @@ export class AgentChatView {
       this.compactionSubmissions.set(result["submissionId"], task.id);
   }
 
-  /** 标记流式条目，下一次刷新与正式回执一起发布。 */
-  public update_live(live: Readonly<LiveState>): void {
-    this.live = live;
-    this.liveChanged = true;
-  }
-
   /** 首次投影和分支切换重建时间线，其余提交增量更新。 */
   public refresh(conversationId: number, state: Readonly<AgentChatData>, stopping = false): void {
     if (conversationId !== this.conversationId) {
@@ -187,7 +180,9 @@ export class AgentChatView {
       this.state = state;
       for (const id of [...this.pendingRecords].sort((a, b) => a - b)) {
         const record = this.records.get(id)!;
-        if (this.visible(record.conversationId, id)) this.read_record(record);
+        if (!this.visible(record.conversationId, id)) continue;
+        this.activeRecords.push(record); // SDK 只追加不可变条目，同批按身份排序。
+        this.read_record(record);
       }
       this.read_active_tools();
       if (previous.rounds !== state.rounds) {
@@ -208,7 +203,7 @@ export class AgentChatView {
         const task = this.compactions.get(id)!;
         if (this.visible(task.conversationId, id)) this.read_compaction(task);
       }
-      if (this.liveChanged || previous.rounds !== state.rounds) this.read_live(this.live, stopping);
+      this.read_live(stopping);
     }
     for (const [id, state] of this.pendingUsages) {
       const total = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
@@ -225,7 +220,6 @@ export class AgentChatView {
     this.pendingRecords.clear();
     this.pendingCompactions.clear();
     this.pendingUsages.clear();
-    this.liveChanged = false;
   }
 
   /** 恢复和增量共用条目转换。分支替换只在这里清空公开索引。 */
@@ -236,19 +230,23 @@ export class AgentChatView {
     this.toolImages.clear();
     this.userRecords.clear();
     this.changed.clear();
+    this.activeRecords = [...this.records.values()]
+      .filter((record) => this.visible(record.conversationId, record.id))
+      .sort((a, b) => a.id - b.id);
     this.order = [];
     this.currentRound = undefined;
     this.liveId = undefined;
+    this.liveMessage = undefined;
     this.replace = true;
     // 恢复时统一排序一次，避免每个历史压缩条目都触发插入和重排。
     this.restoring = true;
     try {
-      for (const record of this.branch_records()) this.read_record(record);
+      for (const record of this.activeRecords) this.read_record(record);
       this.read_active_tools();
       for (const task of this.compactions.values()) {
         if (this.visible(task.conversationId, task.id)) this.read_compaction(task);
       }
-      this.read_live(this.live);
+      this.read_live();
     } finally {
       this.restoring = false;
     }
@@ -458,28 +456,27 @@ export class AgentChatView {
   }
 
   /** 流式正文沿用任务身份，正式条目以 SDK 排序身份接替临时位置。 */
-  private read_live(live: Readonly<LiveState>, stopping = false): void {
+  private read_live(stopping = false): void {
+    const live = this.live;
     // 停止后冻结临时正文，SDK 最终回执仍可替换或撤回该条目。
     if (stopping && live.generation !== undefined) return;
     const message = live.generation?.message as AssistantMessage | undefined;
-    const parts = message === undefined ? null : project_assistant_message_parts(message);
     const nextId =
-      live.run === undefined || parts === null ? undefined : assistant_entry_id(live.run.taskId, 0);
+      live.run && message && this.currentRound !== undefined
+        ? assistant_entry_id(live.run.taskId, 0)
+        : undefined;
+    if (this.liveId === nextId && this.liveMessage === message) return;
+    this.liveMessage = message;
+    const parts = message === undefined ? null : project_assistant_message_parts(message);
     if (
       this.liveId !== undefined &&
-      this.liveId !== nextId &&
+      (this.liveId !== nextId || parts === null) &&
       this.rows.get(this.liveId)?.order === UNCOMMITTED_ENTRY_ORDER
     ) {
       this.remove(this.liveId);
     }
     this.liveId = nextId;
-    if (
-      nextId === undefined ||
-      message === undefined ||
-      parts === null ||
-      this.currentRound === undefined
-    )
-      return;
+    if (nextId === undefined || message === undefined || parts === null) return;
     this.put(
       {
         kind: "assistant_message",
