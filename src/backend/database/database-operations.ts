@@ -386,55 +386,69 @@ export class ProjectDatabase {
     return this.read(project_path, (db) => db.read_knowledge(project_path));
   }
 
+  /** 将工程元数据按键还原为 JSON 值。 */
   public get_all_meta(
     ...args: Parameters<ProjectDatabaseAccess["get_all_meta"]>
   ): Promise<ReturnType<ProjectDatabaseAccess["get_all_meta"]>> {
     return this.read(args[0], (reader) => reader.get_all_meta(...args));
   }
+  /** 按工程顺序读取资产清单，原稿正文按需另取。 */
   public get_all_asset_records(
     ...args: Parameters<ProjectDatabaseAccess["get_all_asset_records"]>
   ): Promise<ReturnType<ProjectDatabaseAccess["get_all_asset_records"]>> {
     return this.read(args[0], (reader) => reader.get_all_asset_records(...args));
   }
+  /** 只统计资产行数，避免加载文件清单。 */
   public get_asset_count(
     ...args: Parameters<ProjectDatabaseAccess["get_asset_count"]>
   ): Promise<ReturnType<ProjectDatabaseAccess["get_asset_count"]>> {
     return this.read(args[0], (reader) => reader.get_asset_count(...args));
   }
+  /** 按条目 ID 排序，并从资产清单补齐文件类型。 */
   public get_all_items(
     ...args: Parameters<ProjectDatabaseAccess["get_all_items"]>
   ): Promise<ReturnType<ProjectDatabaseAccess["get_all_items"]>> {
     return this.read(args[0], (reader) => reader.get_all_items(...args));
   }
+  /** 只统计条目行数，跳过正文解析。 */
   public get_item_count(
     ...args: Parameters<ProjectDatabaseAccess["get_item_count"]>
   ): Promise<ReturnType<ProjectDatabaseAccess["get_item_count"]>> {
     return this.read(args[0], (reader) => reader.get_item_count(...args));
   }
+  /** 按 ID 首次出现的顺序返回现存条目。 */
   public get_items_by_ids(
     ...args: Parameters<ProjectDatabaseAccess["get_items_by_ids"]>
   ): Promise<ReturnType<ProjectDatabaseAccess["get_items_by_ids"]>> {
     return this.read(args[0], (reader) => reader.get_items_by_ids(...args));
   }
+  /** 列表规则缺失时返回空数组，已有规则的结构错误向上传递。 */
   public get_rules(
     ...args: Parameters<ProjectDatabaseAccess["get_rules"]>
   ): Promise<ReturnType<ProjectDatabaseAccess["get_rules"]>> {
     return this.read(args[0], (reader) => reader.get_rules(...args));
   }
+  /** 文本规则用 `null` 区分缺失与已保存的空串。 */
   public get_rule_text(
     ...args: Parameters<ProjectDatabaseAccess["get_rule_text"]>
   ): Promise<ReturnType<ProjectDatabaseAccess["get_rule_text"]>> {
     return this.read(args[0], (reader) => reader.get_rule_text(...args));
   }
+  /** 读取解压后的原稿字节，路径不存在时返回 `null`。 */
   public read_asset_content(
     ...args: Parameters<ProjectDatabaseAccess["read_asset_content"]>
   ): Promise<ReturnType<ProjectDatabaseAccess["read_asset_content"]>> {
     return this.read(args[0], (reader) => reader.read_asset_content(...args));
   }
-  /** 会话只持有访问入口，实际连接由工程队列按批次取得。 */
+  /** 会话只持有访问入口，实际连接由工程队列按读写模式取得。 */
   public open_agent_store(project_path: string): AgentChatStorage {
     const access = new AgentDatabaseAccess((callback, write) =>
-      this.use_connection(project_path, (record) => callback(record.access), write),
+      this.use_connection(
+        project_path,
+        (record) => callback(record.access),
+        write,
+        write === false ? "query" : "write", // 动态提交标记只用于可写批次。
+      ),
     );
     return new AgentChatStorage(access);
   }
@@ -463,7 +477,7 @@ export class ProjectDatabase {
         public_details: { filename: path.basename(project_path) },
       });
     }
-    const record = this.open_project_record(path.resolve(project_path), mode === "read_only");
+    const record = this.open_project_record(path.resolve(project_path), mode);
     let result: { ok: true; value: T } | { ok: false; error: unknown };
     try {
       if (mode === "query") record.db.exec("PRAGMA query_only=ON");
@@ -504,7 +518,7 @@ export class ProjectDatabase {
    */
   private open_project_record(
     normalized_path: string,
-    read_only = false,
+    mode: ProjectConnectionMode | "create",
   ): ProjectDatabaseConnectionRecord {
     const identity_path = this.native_fs.to_identity_path(normalized_path);
     const cached = this.connection_records.get(identity_path);
@@ -513,13 +527,15 @@ export class ProjectDatabase {
     try {
       const db = new Database(this.native_fs.to_native_path(normalized_path), {
         timeout: SQLITE_BUSY_TIMEOUT_MS,
-        readOnly: read_only,
+        readOnly: mode === "read_only",
       });
+      // `query` 与 `read_only` 连接上的 SDK 事务走只读快照（`BEGIN`），避免在只读连接上申请写锁。
+      const access_mode = mode === "write" || mode === "create" ? "read-write" : "read-only";
       record = {
         identity_path,
         normalized_path,
         db,
-        access: new NodeSqliteDatabase(db),
+        access: new NodeSqliteDatabase(db, access_mode),
       };
       // 登记后再初始化，关闭失败仍由本实例持有并回收。
       this.connection_records.set(identity_path, record);
@@ -537,7 +553,7 @@ export class ProjectDatabase {
     }
   }
 
-  /** 查询阶段结束后再启用写入配置，SDK 批次仍沿用现有写入能力。 */
+  /** 工程通过版本校验后才能切换到写入模式。 */
   private enable_project_writes(record: ProjectDatabaseConnectionRecord, creating = false): void {
     let operation = "query_only";
     try {

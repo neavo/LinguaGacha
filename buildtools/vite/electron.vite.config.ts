@@ -3,7 +3,6 @@ import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
 import type { Plugin } from "vite";
 
-import { pi_model_data_generated_at } from "./pi-model-data";
 import { project_path } from "./project-paths";
 import { renderer_runtime_reload } from "./renderer-runtime-reload";
 import { image_text_renderer_plugin } from "./image-text-renderer-plugin";
@@ -19,9 +18,6 @@ export default defineConfig(({ command }) => {
     : false;
   return {
     main: {
-      define: {
-        __PI_MODEL_DATA_GENERATED_AT__: JSON.stringify(pi_model_data_generated_at),
-      },
       plugins: [
         image_text_renderer_plugin({ minify }),
         {

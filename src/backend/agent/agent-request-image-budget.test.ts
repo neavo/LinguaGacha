@@ -5,6 +5,7 @@ import {
   narrow_request_image_limit,
   prepare_request_images,
   requires_jpeg_request_images,
+  resolve_request_image_limit,
 } from "./agent-request-image-budget";
 
 /** 用不同数据标识顺序，无需解码真实图片。 */
@@ -189,6 +190,22 @@ it("自定义供应商仅在直连 Vercel 官方主机时转码", () => {
   ).toBe(false);
 });
 
+it("目录收紧时撤下旧图，已探明的网关张数上限仍生效", async () => {
+  const project = (await prepare_request_images({
+    messages: [
+      { role: "user", timestamp: 1, content: images(2) },
+      { role: "user", timestamp: 2, content: images(1) },
+    ],
+  }))!;
+  const route = { max_images: 2, max_bytes: 5000 };
+  const model = { inputLimits: { maxRequestBytes: 1600 } };
+  expect(project(resolve_request_image_limit(model)).sent_images).toBe(1);
+  expect(resolve_request_image_limit(model, route)).toMatchObject({ max_images: 2 });
+  expect(resolve_request_image_limit({ inputLimits: { maxRequestBytes: 10000 } }, route)).toEqual(
+    route,
+  );
+});
+
 it("单调下界阻止旧图复活，JPEG 变小时不补发旧图且已有 JPEG 原样保留", async () => {
   const [old, current, last] = images(3);
   const jpeg = { ...last!, mimeType: "image/jpeg" };
@@ -201,7 +218,7 @@ it("单调下界阻止旧图复活，JPEG 变小时不补发旧图且已有 JPEG
     { jpeg: { limit, convert } },
   );
   expect(convert).toHaveBeenCalledOnce();
-  expect(convert).toHaveBeenCalledWith(Buffer.from(current!.data, "base64"));
+  expect(convert).toHaveBeenCalledWith(current);
   expect(project!(limit).context.messages[0]!.content).toMatchObject([
     { type: "text" },
     { type: "image", mimeType: "image/jpeg", data: "small" },

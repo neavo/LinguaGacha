@@ -5,13 +5,18 @@ import { Database } from "node:sqlite";
 
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createModels, fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai";
-import { createRegistry, defineDoc, defineDocFamily, Harness } from "@earendil-works/pi-durable";
+import {
+  createRegistry,
+  defineDoc,
+  defineDocFamily,
+  Harness,
+  LiveDoc,
+} from "@earendil-works/pi-durable";
 import type { SqliteExecutor } from "@earendil-works/pi-durable/storage/sqlite";
 import { NodeSqliteDatabase } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { afterEach, expect, it, vi } from "vitest";
 
 import { uploaded_file } from "../../test/agent-upload-fixture";
-import { PROJECT_BUSINESS_TABLES } from "./project-schema";
 import { ACTIVE_AGENT_CHAT_KEY } from "./agent-chat-storage";
 import { ProjectDatabase } from "./database-operations";
 
@@ -21,6 +26,7 @@ afterEach(() => {
   for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true });
 });
 
+/** 为工程及 SQLite 副文件预留独立目录，工程文件由建库入口创建。 */
 function create_temp_file(prefix: string): string {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
   roots.push(root);
@@ -33,7 +39,7 @@ it("SDK 与工程并发提交，复制 lg 恢复对话，重置只清除对话�
   const database = new ProjectDatabase("1.0.0");
   await database.create_project(file, (w) => w.set_meta(file, "probe", "测试"));
   const store = database.open_agent_store(file);
-  await store.create("-t75szF5");
+  const { storage } = await store.create("-t75szF5");
   const state = defineDoc({
     kind: "test.counter",
     version: 1,
@@ -42,7 +48,7 @@ it("SDK 与工程并发提交，复制 lg 恢复对话，重置只清除对话�
     initial: () => ({ count: 0 }),
   });
   const sdk_options = { models: createModels(), registry: createRegistry() };
-  const harness = await Harness.open(await store.open_storage(), sdk_options, BACKGROUND_CONTEXT);
+  const harness = await Harness.open(storage, sdk_options, BACKGROUND_CONTEXT);
   const conversation = await harness.root(BACKGROUND_CONTEXT);
   try {
     // 在真实 SDK SQL 事务内暂停并回滚，验证工程写入与读取严格串行等待。
@@ -115,7 +121,7 @@ it("SDK 与工程并发提交，复制 lg 恢复对话，重置只清除对话�
   }
 });
 
-it("读批次提交后关闭失败保留已提交错误，拒绝无效激活指针，新建清空无主 SDK 表", async () => {
+it("关闭失败区分提交与只读，拒绝无效激活指针，新建清空无主 SDK 表", async () => {
   const file = create_temp_file("lg-agent-guards-");
   const database = new ProjectDatabase("1.0.0");
   await database.create_project(file, (w) => w.set_meta(file, "probe", "测试"));
@@ -124,18 +130,41 @@ it("读批次提交后关闭失败保留已提交错误，拒绝无效激活指�
     vi.spyOn(Database.prototype, "close").mockImplementationOnce(() => {
       throw new Error("close failed");
     });
-    await expect(store.read_batch(() => store.create("old-chat"))).rejects.toMatchObject({
+    await expect(store.create("old-chat")).rejects.toMatchObject({
       code: "data.committed_sync_failed",
       public_details: { committed: true },
     });
     expect((await store.read())?.id).toBe("old-chat");
 
+    const storage = await store.open_storage();
     const sdk = await Harness.open(
-      await store.open_storage(),
+      storage,
       { models: createModels(), registry: createRegistry() },
       BACKGROUND_CONTEXT,
     );
     const old_conv = await sdk.root(BACKGROUND_CONTEXT);
+    // 直接调用 SDK，确保文档事务自身选择读批次，不依赖调用方额外包裹。
+    const doc = await storage.findDocument(
+      {
+        scope: { kind: "conversation", conversationId: old_conv.id },
+        kind: LiveDoc.definition.kind,
+      },
+      "current",
+      BACKGROUND_CONTEXT,
+    );
+    const exec = vi.spyOn(Database.prototype, "exec");
+    await storage.document(doc!.id, "current", BACKGROUND_CONTEXT);
+    expect(
+      exec.mock.calls.some(([sql]) => /journal_mode\s*=\s*WAL|BEGIN IMMEDIATE/i.test(sql)),
+    ).toBe(false);
+    exec.mockRestore();
+
+    vi.spyOn(Database.prototype, "close").mockImplementationOnce(() => {
+      throw new Error("read close failed");
+    });
+    await expect(storage.document(doc!.id, "current", BACKGROUND_CONTEXT)).rejects.toMatchObject({
+      code: "runtime.internal_invariant",
+    });
     await sdk.close(BACKGROUND_CONTEXT);
 
     for (const id of [null, 1, "", "missing"]) {
@@ -148,23 +177,16 @@ it("读批次提交后关闭失败保留已提交错误，拒绝无效激活指�
       db.exec("CREATE TABLE future_sdk_table (id INTEGER PRIMARY KEY)");
       db.prepare("DELETE FROM meta WHERE key = ?").run(ACTIVE_AGENT_CHAT_KEY);
     }
-    await store.create("new-chat");
-    expect((await store.read())?.id).toBe("new-chat");
+    const fresh = await store.create("new-chat");
+    expect(await store.read()).toEqual(fresh.record);
+    expect(await fresh.storage.conversation(old_conv.id, BACKGROUND_CONTEXT)).toBeUndefined();
     {
       using db = new Database(file, { readOnly: true });
-      const remaining = (
-        db
-          .prepare(
-            "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
-          )
-          .all() as { name: string }[]
-      ).map((row) => row.name);
-      expect(new Set(remaining)).toEqual(PROJECT_BUSINESS_TABLES);
+      expect(
+        db.prepare("SELECT name FROM sqlite_master WHERE name = 'future_sdk_table'").get(),
+      ).toBeUndefined();
       expect(db.prepare("SELECT id FROM agent_chats").all()).toEqual([{ id: "new-chat" }]);
     }
-    expect(
-      await (await store.open_storage()).conversation(old_conv.id, BACKGROUND_CONTEXT),
-    ).toBeUndefined();
     expect(await database.get_all_meta(file)).toMatchObject({ probe: "测试" });
   } finally {
     await store.close();

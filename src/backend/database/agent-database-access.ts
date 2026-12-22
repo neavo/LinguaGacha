@@ -6,12 +6,12 @@ import type {
 } from "@earendil-works/pi-durable/storage/sqlite";
 import { AppError } from "../../shared/error";
 
-/** 批次结束时读取提交标记，覆盖 SDK 初始化中的自动提交写入。 */
+/** 只读操作传 `false`，写批次在关闭连接时才确定是否已有提交。 */
 type DatabaseOperation = <T>(
   callback: (database: SqliteDatabase) => Promise<T>,
-  write?: boolean | (() => boolean),
+  write: boolean | (() => boolean),
 ) => Promise<T>;
-/** SDK 连续读取使用异步上下文复用本批连接，无关访问仍进入工程队列。 */
+/** 同一批次沿异步调用链复用连接，其他请求仍由工程队列调度。 */
 export class AgentDatabaseAccess implements SqliteDatabase {
   private readonly scope = new AsyncLocalStorage<{
     database: SqliteDatabase;
@@ -44,8 +44,19 @@ export class AgentDatabaseAccess implements SqliteDatabase {
     );
     return result;
   }
-  /** 关闭异步上下文时撤销访问，防止派生任务在批次后继续写入。 */
+
+  /** 文档读取也会调用 `transaction`，只读批次始终按未写入收尾。 */
   public read_batch<T>(callback: () => Promise<T>): Promise<T> {
+    return this.run_batch(callback, false);
+  }
+
+  /** 建表和登记共享连接，分别由 SDK 和产品事务提交。 */
+  public write_batch<T>(callback: () => Promise<T>): Promise<T> {
+    return this.run_batch(callback, true);
+  }
+
+  /** 批次结束后撤销访问，防止派生任务继续使用已归还的连接。 */
+  private run_batch<T>(callback: () => Promise<T>, writable: boolean): Promise<T> {
     let written = false;
     return this.run_operation(
       async (database) => {
@@ -57,21 +68,31 @@ export class AgentDatabaseAccess implements SqliteDatabase {
           written = scope.written;
         }
       },
-      () => written,
+      writable ? () => written : false,
     );
   }
+
+  /** 执行 SDK 建表和迁移脚本。 */
   public exec(sql: string): Promise<void> {
     return this.run_operation((db) => db.exec(sql), true);
   }
+
+  /** 执行无需返回结果的参数化写入。 */
   public run(sql: string, ...params: SqliteValue[]): Promise<void> {
     return this.run_operation((db) => db.run(sql, ...params), true);
   }
+
+  /** 返回受影响行数，供 SDK 核对条件写入。 */
   public runCounted(sql: string, ...params: SqliteValue[]): Promise<number> {
     return this.run_operation((db) => db.runCounted(sql, ...params), true);
   }
+
+  /** 单行查询允许记录不存在。 */
   public get<T extends object>(sql: string, ...params: SqliteValue[]): Promise<T | undefined> {
     return this.run_operation((db) => db.get<T>(sql, ...params));
   }
+
+  /** 按查询顺序读取当前页。 */
   public all<T extends object>(sql: string, ...params: SqliteValue[]): Promise<T[]> {
     return this.run_operation((db) => db.all<T>(sql, ...params));
   }

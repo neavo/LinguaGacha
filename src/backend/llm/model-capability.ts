@@ -83,6 +83,7 @@ export type ResolvedModelCapability = Readonly<{
   reasoning: boolean;
   thinking_level_map?: ThinkingLevelMap;
   compat?: PiCatalogModel["compat"];
+  max_request_bytes?: number; // 目录声明的单次请求字节上限（优先同供应商，原厂原生协议可继承）
   request?: ModelRequestPolicy; // 随本次能力解析固定，由载荷层应用。
 }>;
 
@@ -125,16 +126,14 @@ export function resolve_connection_capability(
   const cached = is_acp ? acp?.get_cached_model_capability(model_id) : undefined;
   const matches =
     is_acp || is_dedicated_translation_model(model) ? [] : catalog.match_models(model_id); // 专用翻译模型不继承同名云端规格。
-  // 本供应商精确记录优先决定思考能力，compat 只采用同供应商同协议的精确记录。
+  // 先按完整型号查找本供应商，避免别名命中覆盖自身的协议配置。
   const own_entry = provider_id_pi
     ? matches.find((item) => item.provider === provider_id_pi && item.id === model_id)
     : undefined;
   const thinking_entry = own_entry ?? select_thinking_entry(matches, protocol);
-  let compat =
-    own_entry?.api === protocol ||
-    (own_entry?.api === "azure-openai-responses" && protocol === "openai-responses") // Azure Responses 与 OpenAI Responses 共用 compat
-      ? own_entry.compat
-      : undefined;
+  const protocol_entry = resolve_protocol_catalog_entry(own_entry, matches, protocol);
+  let compat = protocol_entry?.compat;
+  const max_request_bytes = protocol_entry?.inputLimits?.maxRequestBytes;
   // 两项容量可能来自不同供应商，分别取最大值。没有规格时保留自动容量回退。
   let context_window: number | null = cached?.window ?? null;
   let max_tokens: number | null = null;
@@ -213,6 +212,7 @@ export function resolve_connection_capability(
     reasoning,
     ...(thinking_level_map && { thinking_level_map }),
     ...(compat && { compat }),
+    ...(max_request_bytes === undefined ? {} : { max_request_bytes }),
     ...(request && { request }),
   };
 }
@@ -267,6 +267,25 @@ export function resolve_product_thinking_level(
   return MODEL_THINKING_LEVELS.find(
     (level) => level !== "DEFAULT" && level.toLowerCase() === value,
   );
+}
+
+/** 网关方言只认本供应商。缺少自有记录时，原生协议沿用原厂的工具、思考和请求限制。 */
+function resolve_protocol_catalog_entry(
+  own: PiCatalogModel | undefined,
+  matches: readonly PiCatalogModel[],
+  protocol: ModelProtocol,
+): PiCatalogModel | undefined {
+  if (own) {
+    const azure = own.api === "azure-openai-responses" && protocol === "openai-responses";
+    return own.api === protocol || azure ? own : undefined;
+  }
+  if (protocol === "google-generative-ai" || protocol === "google-vertex")
+    return matches.find(
+      (item) => item.provider === "google" && item.api === "google-generative-ai",
+    );
+  if (protocol === "anthropic-messages")
+    return matches.find((item) => item.provider === "anthropic" && item.api === protocol);
+  return undefined;
 }
 
 /** 跨供应商思考消歧：原厂优先；同级先比显式档位表与产品档位数，再按同协议和供应商名收口。 */

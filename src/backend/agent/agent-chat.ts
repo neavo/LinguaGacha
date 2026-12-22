@@ -34,7 +34,6 @@ import {
   type TaskId,
   type TaskRecord,
   type ToolRegistration,
-  type UsageState,
 } from "@earendil-works/pi-durable";
 import { lazyStream } from "@earendil-works/pi-ai/api/lazy";
 import { isContextOverflow, isRecoverableLength } from "@earendil-works/pi-ai/utils/overflow";
@@ -73,10 +72,10 @@ import { AgentChatView, assistant_entry_id } from "./agent-chat-view";
 import { AGENT_KEEP_RECENT_TOKENS, read_agent_chat_context } from "./agent-chat-context";
 import type { AgentImageService } from "./agent-image-service";
 import {
-  DEFAULT_REQUEST_IMAGE_LIMIT,
   narrow_request_image_limit,
   prepare_request_images,
   requires_jpeg_request_images,
+  resolve_request_image_limit,
   type AgentRequestImageLimit,
 } from "./agent-request-image-budget";
 import {
@@ -405,7 +404,7 @@ export class AgentChat {
             previous !== undefined &&
             previous.conversation_id === conversation_id &&
             previous.boundary === boundary; // 仅同分支且未发生压缩或编辑时沿用上次省略下界
-          let limit = previous?.limit ?? DEFAULT_REQUEST_IMAGE_LIMIT;
+          let limit = resolve_request_image_limit(model, previous?.limit);
           const floor = same_prefix ? previous.omitted : 0; // 分叉或前缀改写后重置水位，但保留路由上限
           const project = await prepare_request_images(context, {
             floor,
@@ -413,8 +412,8 @@ export class AgentChat {
               ? {
                   jpeg: {
                     limit,
-                    convert: async (bytes) =>
-                      (await this.options.images.prepare_jpeg(bytes, signal)).data,
+                    convert: async (image) =>
+                      (await this.options.images.prepare_jpeg(image, signal)).data,
                   },
                 }
               : {}),
@@ -567,8 +566,12 @@ export class AgentChat {
       options.onChange();
     });
     try {
+      let readBatch: ChatOptions["readBatch"]; // 只有无遗留工作的会话可独占连接恢复。
       if (!options.isNew) {
+        // 启动与检查会等待 SDK 后台恢复，不能持有工程连接进入这两步。
         const inspection = await chat.harness.inspect(BACKGROUND_CONTEXT);
+        if (inspection.tasks.length === 0 && inspection.submissions.length === 0)
+          readBatch = options.readBatch;
         for (const submission of inspection.submissions)
           if (submission.status === "queued")
             await chat.harness.abortSubmission(submission.id, BACKGROUND_CONTEXT);
@@ -590,7 +593,11 @@ export class AgentChat {
         },
       });
       chat.unsubscribe = () => commitObservation.detach();
-      const restored = options.isNew ? undefined : await chat.restore_records();
+      // 取消遗留任务后仍可能有后台提交，此时各次读取独立排队，避免与 SDK 互相等待。
+      const restore = () => chat.restore_records();
+      const restored = options.isNew
+        ? undefined
+        : await (readBatch ? readBatch(restore) : restore());
       if (restored !== undefined) {
         chat.conversation = restored;
       } else {
@@ -649,11 +656,6 @@ export class AgentChat {
     return this.model;
   }
 
-  /** 存储适配器提供批次边界，内存存储可直接读取。 */
-  private read_batch<T>(callback: () => Promise<T>): Promise<T> {
-    return this.options.readBatch ? this.options.readBatch(callback) : callback();
-  }
-
   /** 历史读取和实时提交使用同一缓存及投影。订阅本身不会回放旧记录。 */
   private async restore_records(): Promise<Conversation | undefined> {
     const storage = this.options.storage;
@@ -675,80 +677,62 @@ export class AgentChat {
     if (active === null) return undefined;
     const conversation = await this.harness.conversation(active, BACKGROUND_CONTEXT);
     if (conversation === undefined) throw new AppError("file.invalid_structure");
-    const legacyUsageConversations: ConversationId[] = []; // 仅版本不同于当前契约的文档才回退到 SDK 迁移读取
-    await this.read_batch(async () => {
-      const candidates = new Map<ConversationId, ConversationRecord>();
-      await restore(
-        (cursor) =>
-          storage.scanConversations({}, RESTORE_SCAN_PAGE_SIZE, cursor, BACKGROUND_CONTEXT),
-        (record) => candidates.set(record.id, record),
-      );
-      let root = active; // 累计用量覆盖活动分支所属的整棵对话树。
-      for (
-        let parent = candidates.get(root)?.parent;
-        parent !== undefined;
-        parent = candidates.get(root)?.parent
+    const candidates = new Map<ConversationId, ConversationRecord>();
+    await restore(
+      (cursor) => storage.scanConversations({}, RESTORE_SCAN_PAGE_SIZE, cursor, BACKGROUND_CONTEXT),
+      (record) => candidates.set(record.id, record),
+    );
+    let root = active; // 累计用量覆盖活动分支所属的整棵对话树。
+    for (
+      let parent = candidates.get(root)?.parent;
+      parent !== undefined;
+      parent = candidates.get(root)?.parent
+    )
+      root = parent.conversationId;
+    for (const record of candidates.values()) {
+      if (
+        record.id !== root &&
+        (record.parent === undefined || !this.view.conversations.has(record.parent.conversationId))
       )
-        root = parent.conversationId;
-      for (const record of candidates.values()) {
-        if (
-          record.id !== root &&
-          (record.parent === undefined ||
-            !this.view.conversations.has(record.parent.conversationId))
-        )
-          continue;
-        this.view.conversations.set(record.id, record);
-      }
-      await restore(
-        (cursor) => storage.scanSubmissions({}, RESTORE_SCAN_PAGE_SIZE, cursor, BACKGROUND_CONTEXT),
-        (record) => {
-          if (this.view.conversations.has(record.conversationId))
-            this.view.submissions.set(record.id, record);
-        },
-      );
-      await restore(
-        (cursor) =>
-          storage.scanTasks(
-            { kind: CompactionTask.definition.name },
-            RESTORE_SCAN_PAGE_SIZE,
-            cursor,
-            BACKGROUND_CONTEXT,
-          ),
-        (record) => {
-          if (this.view.conversations.has(record.conversationId))
-            this.view.compactions.set(record.id, record);
-        },
-      );
-      await restore(
-        (cursor) =>
-          storage.scanEntries(
-            { conversationId: active },
-            RESTORE_SCAN_PAGE_SIZE,
-            cursor,
-            BACKGROUND_CONTEXT,
-          ),
-        (record) => this.view.records.set(record.id, record),
-      );
-      for (const { id } of this.view.conversations.values()) {
-        const doc = await storage.findDocument(
-          { scope: { kind: "conversation", conversationId: id }, kind: UsageDoc.definition.kind },
-          "current",
+        continue;
+      this.view.conversations.set(record.id, record);
+    }
+    await restore(
+      (cursor) => storage.scanSubmissions({}, RESTORE_SCAN_PAGE_SIZE, cursor, BACKGROUND_CONTEXT),
+      (record) => {
+        if (this.view.conversations.has(record.conversationId))
+          this.view.submissions.set(record.id, record);
+      },
+    );
+    await restore(
+      (cursor) =>
+        storage.scanTasks(
+          { kind: CompactionTask.definition.name },
+          RESTORE_SCAN_PAGE_SIZE,
+          cursor,
           BACKGROUND_CONTEXT,
-        );
-        if (doc === undefined) continue;
-        // 恢复期尚无并发写入，同一读批次内直接物化当前版本文档，省去逐分支重复开关库。
-        const stored = await storage.document(doc.id, "current", BACKGROUND_CONTEXT);
-        if (stored === undefined) continue;
-        if (stored.version === UsageDoc.definition.version)
-          this.view.pendingUsages.set(id, stored.value as UsageState);
-        else legacyUsageConversations.push(id);
-      }
-    });
-    // 仅旧版本文档在释放数据库队列后经 SDK 迁移读取，保持队列锁序。
-    for (const id of legacyUsageConversations) {
+        ),
+      (record) => {
+        if (this.view.conversations.has(record.conversationId))
+          this.view.compactions.set(record.id, record);
+      },
+    );
+    await restore(
+      (cursor) =>
+        storage.scanEntries(
+          { conversationId: active },
+          RESTORE_SCAN_PAGE_SIZE,
+          cursor,
+          BACKGROUND_CONTEXT,
+        ),
+      (record) => this.view.records.set(record.id, record),
+    );
+    for (const { id } of this.view.conversations.values()) {
+      // 由 SDK 统一迁移并缓存文档，下一次提交可直接复用快照。
       const usage = await this.harness.snapshot(UsageDoc, id, BACKGROUND_CONTEXT);
       if (usage !== undefined) this.view.pendingUsages.set(id, usage);
     }
+    await this.observe_live(active);
     return conversation;
   }
 
@@ -947,6 +931,7 @@ export class AgentChat {
     agent?: AgentModelSelection,
   ): Promise<Submission> {
     const conversation = this.conversation;
+    // SDK 会补齐缺失的工具结果，公开时间线无法判定是否可直接继续。
     const view = await conversation.context(BACKGROUND_CONTEXT);
     const last = view.messages.findLast((message) => message.role !== "system");
     if (last?.role !== "user" && last?.role !== "toolResult") {
@@ -1136,6 +1121,7 @@ export class AgentChat {
   }
   /** 下一轮的起点界定完整前缀，工具结果与隐藏恢复输入一起继承。 */
   public async fork_round(roundId: string, command?: AgentInputCommandSpec): Promise<void> {
+    await this.flush();
     const entries = this.entries;
     const index = entries.findIndex(
       (entry) =>
@@ -1161,10 +1147,7 @@ export class AgentChat {
       throw new AppError("request.validation_failed");
     const checkpoint =
       nextIndex < 0
-        ? (await this.harness.commit(
-            (tx) => tx.latestEntryId(this.conversation.id),
-            BACKGROUND_CONTEXT,
-          ))!
+        ? this.view.branch_records().at(-1)!.id
         : this.state.rounds[entries[nextIndex]!.id]!.checkpoint;
     this.conversation = await this.conversation.fork(
       checkpoint,
@@ -1373,7 +1356,7 @@ export class AgentChat {
       {
         advance: (call) => {
           if (call.kind === "value" && this.state.activeConversationId === id && !this.closed) {
-            this.view.update_live(call.value);
+            this.view.live = call.value;
             this.schedule_refresh();
           }
         },
@@ -1386,7 +1369,7 @@ export class AgentChat {
     // Harness 创建和分叉会话时均建立此文档。
     if (!observation) throw new AppError("file.invalid_structure");
     this.liveObservation = { id, detach: () => observation.detach() };
-    if (this.state.activeConversationId === id) this.view.update_live(observation.value);
+    if (this.state.activeConversationId === id) this.view.live = observation.value;
   }
 
   /** 合并提交后的视图刷新，复用历史未变化时的上下文用量。 */

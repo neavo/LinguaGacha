@@ -1,5 +1,8 @@
 import { is_json_record } from "../../domain/json";
-import { ThinkingLevelMapSchema } from "@earendil-works/pi-ai/providers/model-schema";
+import {
+  ModelInputLimitsSchema,
+  ThinkingLevelMapSchema,
+} from "@earendil-works/pi-ai/providers/model-schema";
 import { CompatSchemasByApi } from "@earendil-works/pi-ai/providers/compat-schema";
 import { compile, type JsonSchema, type Validator } from "@earendil-works/pi-schema";
 
@@ -17,6 +20,7 @@ export type PiCatalogModel = Readonly<
     | "maxTokens"
     | "thinkingLevelMap"
     | "compat"
+    | "inputLimits"
   > & { name?: string; input?: readonly ("text" | "image")[] }
 >;
 
@@ -46,6 +50,7 @@ export function create_pi_model_index(models: readonly PiCatalogModel[]): PiMode
   }
   return {
     models,
+    /** 优先使用精确分组，只有未命中的型号才扫描别名。 */
     match_models(configured_id) {
       const id = extract_effective_model_id(configured_id);
       const known = by_id.get(id) ?? aliases.get(id);
@@ -106,6 +111,13 @@ function check_pi_schema(schema: ObjectJsonSchema, value: unknown): boolean {
 /** 远端目录与本地覆盖沿用同一份 Pi 思考档位定义。 */
 export function valid_thinking_level_map(value: unknown): boolean {
   return check_pi_schema(ThinkingLevelMapSchema, value);
+}
+
+/** 按 Pi 的输入限制契约校验远端和缓存中的声明。 */
+export function valid_input_limits(
+  value: unknown,
+): value is NonNullable<PiCatalogModel["inputLimits"]> {
+  return check_pi_schema(ModelInputLimitsSchema, value);
 }
 
 /** 上游缓存允许 SDK 扩展字段；本地覆盖只接受当前协议认识的字段。 */

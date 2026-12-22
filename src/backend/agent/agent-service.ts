@@ -487,29 +487,18 @@ export class AgentService {
     try {
       if (saved === null) {
         await directories.claim(id, projectPath, false);
-        // 新对话将登记与建表合并到同一数据库批次，省去首条发送额外开关库。
-        const initialized = await this.store.read_batch(async () => {
-          const created = await this.store.create(id);
-          const storage = await this.store.open_storage();
-          return { record: created, storage };
-        });
-        record = initialized.record;
-        created_storage = initialized.storage;
-        this.record = record;
+        ({ record, storage: created_storage } = await this.store.create(id));
         this.pending_chat_id = null;
       } else {
         record = id === saved.id ? saved : await this.store.replace_id(saved, id);
-        this.record = record;
       }
+      this.record = record;
     } catch (error) {
       protectedChatIds.delete(id);
       if (id !== saved?.id) await directories.remove(id);
       throw error;
     }
-    await this.activate_record(record, {
-      storage: created_storage,
-      isNew: saved === null,
-    });
+    await this.activate_record(record, created_storage);
     // 历史工作区可能含数千个中间文件，后台串行回收以免阻塞发送与打开关键路径。
     directories.schedule_prune(protectedChatIds);
   }
@@ -517,12 +506,12 @@ export class AgentService {
   /** 上传登记和 SDK 历史分别绑定工作区身份与文档键。 */
   private async activate_record(
     { id, data }: AgentChatRecord,
-    options?: { storage?: Storage | undefined; isNew?: boolean },
+    created_storage?: Storage,
   ): Promise<void> {
     await this.workspace.activate_chat(id, data.uploads, (file) =>
       this.store.save_upload(id, file),
     );
-    this.chat = await this.create_chat(data.documentKey ?? id, options);
+    this.chat = await this.create_chat(data.documentKey ?? id, created_storage);
     this.publish_snapshot(true);
   }
 
@@ -1305,18 +1294,15 @@ export class AgentService {
     return chat.state.model !== null || Object.keys(chat.state.rounds).length > 0;
   }
   /** 会话创建时绑定宿主能力，动态提示在真实请求准备完成后读取。 */
-  private async create_chat(
-    documentKey: string,
-    options?: { storage?: Storage | undefined; isNew?: boolean },
-  ): Promise<AgentChat> {
+  private async create_chat(documentKey: string, created_storage?: Storage): Promise<AgentChat> {
     const resources = this.resources;
     const models = createModels();
     const chat_id = this.chat_id; // 工具和运行日志固定使用创建时的对话身份。
     const log = new AgentRuntimeLog(this.log_manager.scope({ chat_id }), chat_id);
     const chat = await AgentChat.open({
       documentKey,
-      storage: options?.storage ?? (await this.store.open_storage()),
-      ...(options?.isNew ? { isNew: true } : {}),
+      storage: created_storage ?? (await this.store.open_storage()),
+      isNew: created_storage !== undefined,
       readBatch: (read) => this.store.read_batch(read),
       cwd: this.workspace.root_path,
       models,

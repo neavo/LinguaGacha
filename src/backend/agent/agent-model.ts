@@ -236,8 +236,7 @@ export function register_agent_model(
     input: ["text", "image"],
   });
   const provider_name = `LinguaGacha ${pi.model.provider}`; // 隔离注册表命名空间，避免覆盖 Pi 内置供应商
-  // 供应商身份随当前 SDK 分支取得，模型注册快照只提供固定请求头。
-  // 两种认证方式均在最终 onPayload 应用产品策略，再合并用户扩展。
+  // 两种认证方式共用产品载荷策略，传输层按分支设置请求头。
   const onPayload = (payload: unknown, active_model: PiModel<string>) =>
     apply_request_overrides(snapshot, payload, {
       compat: active_model.compat,
@@ -272,8 +271,6 @@ export function register_agent_model(
             ...options,
             ...credential,
             ...observation.options,
-            maxRetries: 0, // 由 `Harness` 统一重试，确保每次失败都能进入请求日志。
-            headers: snapshot.headers,
             onPayload,
           });
           // 将观测到的 HTTP 状态与供应商错误码拼入 errorMessage，供 Pi 的 isRetryableAssistantError 识别重试。
@@ -331,8 +328,6 @@ export function register_agent_model(
       pi.streamSimple(active_model, context, {
         ...options,
         apiKey: api_key,
-        maxRetries: 0, // 由 `Harness` 统一重试，确保每次失败都能进入请求日志。
-        headers: snapshot.headers,
         onPayload,
       });
     models.setProvider(

@@ -42,6 +42,7 @@ afterEach(async () => {
   await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
 });
 
+/** 隔离缓存目录和诊断记录，允许同一用例从磁盘重开目录。 */
 async function create_catalog() {
   const root = await mkdtemp(path.join(tmpdir(), "lg-pi-catalog-"));
   roots.push(root);
@@ -53,23 +54,27 @@ async function create_catalog() {
   return { catalog: new PiModelCatalog(paths, { warning }), paths, file_path, warning };
 }
 
+/** 混合目录保留各自的模型类型，响应头驱动条件请求。 */
 function model_res(
   provider: "openai" | "anthropic",
   changes: Record<string, unknown> = {},
   lm = modified,
+  others: Record<string, unknown> = {},
 ): Response {
   const model = { ...builtin[provider], ...changes };
-  return new Response(JSON.stringify({ [model.id]: model }), {
+  return new Response(JSON.stringify({ [model.id]: model, ...others }), {
     status: 200,
     headers: { "Last-Modified": lm, ETag: '"new"', "Content-Type": "application/json" },
   });
 }
 
+/** 字符串原样写入，允许模拟不完整的缓存文件。 */
 async function write_cache(file_path: string, content: unknown) {
   await mkdir(path.dirname(file_path), { recursive: true });
   await writeFile(file_path, typeof content === "string" ? content : JSON.stringify(content));
 }
 
+/** 按请求地址模拟各供应商响应，并保留条件请求头供核对。 */
 function stub_fetch(handler: (url: string, init: RequestInit) => Response | Promise<Response>) {
   const spy = vi.fn(handler);
   vi.stubGlobal("fetch", spy);
@@ -86,17 +91,25 @@ describe("PiModelCatalog", () => {
 
     const compat = { supportsStore: false, futureOption: { mode: "new" } };
     const thinkingLevelMap = { off: null, high: "vendor-high" };
+    const inputLimits = { maxRequestBytes: 20_971_520 };
     stub_fetch((url) =>
       url.endsWith("/openai")
-        ? model_res("openai", {
-            api: "google-vertex",
-            name: "Vertex fixture",
-            input: ["text", "image", "audio"],
-            reasoning: true,
-            contextWindow: 300,
-            compat,
-            thinkingLevelMap,
-          })
+        ? model_res(
+            "openai",
+            {
+              type: "chat",
+              api: "google-vertex",
+              name: "Vertex fixture",
+              input: ["text", "image", "audio"],
+              reasoning: true,
+              contextWindow: 300,
+              compat,
+              thinkingLevelMap,
+              inputLimits,
+            },
+            modified,
+            { image: { id: "image", type: "image" } },
+          )
         : url.endsWith("/anthropic")
           ? new Response("", { status: 404 })
           : new Response("{bad json", { status: 200, headers: { "Last-Modified": modified } }),
@@ -116,6 +129,7 @@ describe("PiModelCatalog", () => {
       contextWindow: 300,
       compat,
       thinkingLevelMap,
+      inputLimits,
     });
     expect(warning).toHaveBeenCalledTimes(2);
     expect(await readFile(target_path, "utf8")).toBe(await readFile(file_path, "utf8"));
@@ -310,6 +324,8 @@ describe("PiModelCatalog", () => {
   it("非法远端字段、持久化失败、退出取消与总超时均按边界处理", async () => {
     for (const invalid of [
       { thinkingLevelMap: { high: 3 } },
+      { inputLimits: { maxRequestBytes: 0 } },
+      { type: 42 },
       { compat: { supportsStore: "yes" }, contextWindow: 999 },
     ]) {
       const { catalog, warning } = await create_catalog();

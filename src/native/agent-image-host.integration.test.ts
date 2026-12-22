@@ -70,7 +70,7 @@ it("Chromium 图片宿主按目标格式处理透明度和体积上限，复用�
           assert.equal(image.height, ${AGENT_IMAGE_MAX_EDGE} / 2);
 
           // 按需转为 JPEG 时对透明区域铺棋盘格衬底。
-          const asJpeg = await images.prepare_jpeg(Buffer.from(image.data, "base64"));
+          const asJpeg = await images.prepare_jpeg({ type: "image", data: image.data, mimeType: image.mimeType });
           assert.equal(asJpeg.mimeType, 'image/jpeg');
           assert.equal(asJpeg.width, image.width);
 

@@ -83,6 +83,7 @@ const resolve_request = (
   );
 };
 
+/** 在真实适配器应用完产品策略后截取载荷，发送前中断。 */
 async function capture_payload(
   request: ReturnType<typeof resolve_one_shot_pi_request>,
   context = request.context,
@@ -102,7 +103,7 @@ async function capture_payload(
 }
 
 describe("pi-ai 请求适配", () => {
-  it("Mistral 思考档位、Vertex 地址/Key/流与取消、OpenCode 会话头按协议生效", async () => {
+  it("Mistral 思考档位、Vertex 地址、凭据、流式请求与取消按协议生效", async () => {
     for (const [level, effort] of [
       ["DEFAULT", undefined],
       ["OFF", "none"],
@@ -182,25 +183,33 @@ describe("pi-ai 请求适配", () => {
     await ready.promise;
     ac.abort();
     expect(await pending).toMatchObject({ stopReason: "aborted" });
+  });
 
-    // OpenCode 四协议附带会话头
-    for (const [provider, protocol] of [
-      ["opencode", "openai-completions"],
-      ["opencode-go", "openai-responses"],
-      ["opencode-go", "anthropic-messages"],
-      ["opencode", "google-generative-ai"],
+  it("OpenCode 会话头随供应商或直连主机生效，显式请求头优先", async () => {
+    for (const [provider, protocol, api_url, override] of [
+      ["opencode", "openai-completions", "https://proxy.example/v1"],
+      ["opencode-go", "openai-responses", "https://proxy.example/v1"],
+      ["opencode-go", "anthropic-messages", "https://proxy.example/v1"],
+      ["opencode", "google-generative-ai", "https://proxy.example/v1"],
+      ["custom", "openai-completions", "https://opencode.ai/zen/v1"],
+      ["opencode", "openai-completions", "https://proxy.example/v1", "custom-session"],
     ] as const) {
-      const f = vi.fn<typeof fetch>(async () =>
+      const fetch = vi.fn<typeof globalThis.fetch>(async () =>
         Response.json({ error: { code: 400 } }, { status: 400 }),
       );
-      vi.stubGlobal("fetch", f);
-      const req = create_pi_request(
-        read_snapshot(create_model({ provider, protocol, api_url: "https://proxy.example/v1" })),
-        [{ role: "user", content: "ping" }],
-      );
+      vi.stubGlobal("fetch", fetch);
+      const req = resolve_request({
+        provider,
+        protocol,
+        api_url,
+        request: {
+          extra_headers_custom_enable: !!override,
+          extra_headers: override ? { "X-OpenCode-Session": override } : {},
+        },
+      });
       await req.stream(req.model, req.context, req.options).result();
-      expect(new Request(...f.mock.calls[0]!).headers.get("x-opencode-session")).toBe(
-        "test-session",
+      expect(new Request(...fetch.mock.calls[0]!).headers.get("x-opencode-session")).toBe(
+        override ?? "test-session",
       );
     }
   });
