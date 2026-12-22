@@ -1,19 +1,9 @@
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-export const project_root = fileURLToPath(new URL("../..", import.meta.url));
+const PROJECT_ROOT = fileURLToPath(new URL("../..", import.meta.url)); // buildtools/vite 上两级即为仓库根目录
 
-/** 按仓库根定位构建输入与别名目标。 */
+/** 按仓库根定位构建输入与资源路径。 */
 export function project_path(...segments: string[]): string {
-  return path.resolve(project_root, ...segments);
+  return path.resolve(PROJECT_ROOT, ...segments);
 }
-
-export const frontend_resolve_alias = {
-  "@frontend": project_path("src/frontend"),
-  "@domain": project_path("src/domain"),
-  "@gui/bridge-api": project_path("src/gui/bridge/bridge-api.ts"),
-  "@gui/bridge-types": project_path("src/gui/bridge/bridge-types.ts"),
-  "@gui/ipc-contract": project_path("src/gui/gui-ipc-contract.ts"),
-  "@gui/shell-contract": project_path("src/gui/shell/shell-contract.ts"),
-  "@shared": project_path("src/shared"),
-} as const;

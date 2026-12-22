@@ -1,9 +1,4 @@
 {
-  "compilerOptions": {
-    "paths": {
-      "@frontend/*": ["./src/frontend/*"]
-    }
-  },
   "files": [],
   "references": [
     {
