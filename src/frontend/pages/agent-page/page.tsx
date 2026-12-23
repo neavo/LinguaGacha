@@ -136,6 +136,7 @@ function AgentPages({
       hidden={hide_tabs}
       activateOnFocus={false}
     >
+      <NewTaskButton on_click={on_request_new_task} />
       <span className="agent-pages__tab-group agent-pages__tab-group--conversation">
         <TabsTrigger
           className="agent-pages__tab"
@@ -150,7 +151,6 @@ function AgentPages({
           <span className="agent-pages__filename">{t("agent_page.document.conversation")}</span>
         </TabsTrigger>
       </span>
-      <NewTaskButton on_click={on_request_new_task} />
       {state.documents.map((document) => (
         <span className="agent-pages__tab-group" key={document.path}>
           <Tooltip>

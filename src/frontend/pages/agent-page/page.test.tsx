@@ -250,6 +250,9 @@ describe("AgentPage", () => {
       const new_task_btn = tab_host.querySelector<HTMLButtonElement>(
         'button[aria-label="agent_page.action.new_task"]',
       )!;
+      expect(
+        new_task_btn.compareDocumentPosition(conv_tab) & Node.DOCUMENT_POSITION_FOLLOWING,
+      ).not.toBe(0);
       await render_hosted(false);
       expect(mocks.unmounts).not.toHaveBeenCalled();
 

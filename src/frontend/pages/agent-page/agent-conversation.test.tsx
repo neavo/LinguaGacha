@@ -91,7 +91,6 @@ vi.mock("@frontend/app/session/agent/agent-chat-context", async (original) => ({
   ...(await original<typeof import("@frontend/app/session/agent/agent-chat-context")>()),
   useAgentTokenSpeed: () => null,
   useAgentRunOutput: () => null,
-  useAgentSubagentActivity: () => null,
   useAgentTimeline: () => read_test_timeline().read(),
   useAgentEntry: (id: string | null) => read_test_timeline().entry(id),
   useAgentRound: (id: string) => ({
@@ -1008,7 +1007,7 @@ describe("AgentConversation", () => {
     expect(document.body.querySelector('[data-slot="alert-dialog-content"]')).not.toBeNull();
   });
 
-  it("子代理视口复用共享底栏与桌宠、禁用全部输入操作栏、展示子代理指标与速度，并抑制主对话待决策卡片", async () => {
+  it("子代理视口复用共享底栏与桌宠、禁用全部输入操作栏、展示子代理指标与速度，并隐藏主对话状态条与待决策卡片", async () => {
     const subagent_listeners = new Set<(event: AgentSubagentStreamEvent) => void>();
     const read_subagent = vi.fn<(id: string) => Promise<AgentSubagentSnapshot>>(async () => ({
       chatId: "chat-1",
@@ -1046,7 +1045,7 @@ describe("AgentConversation", () => {
     const input = build_state().input;
     input.draft.write("主对话未发草稿");
 
-    const view = await render_page({ input, pendingQuestion }, true, {
+    const view = await render_page({ input, pendingQuestion, doing: "主对话任务阶段" }, true, {
       active_subagent_id: "42",
       chat_store,
     });
@@ -1063,7 +1062,8 @@ describe("AgentConversation", () => {
     expect(sections[1]!.querySelector(".agent-round-footer")?.textContent).toContain("91.25 T/S");
     expect(view.querySelectorAll(".agent-mascot")).toHaveLength(1);
 
-    // 2. 主对话待决策卡片被抑制；共享输入区整块禁用、保留原草稿、全部操作按钮禁用且展示子代理模型与上下文占比。
+    // 2. 主对话任务状态条与待决策卡片被隐藏；共享输入区整块禁用、保留原草稿、全部操作按钮禁用且展示子代理模型与上下文占比。
+    expect(view.querySelector(".agent-doing")).toBeNull();
     const bottom = view.querySelector<HTMLElement>(".agent-page__bottom-region")!;
     expect(bottom.dataset.question).toBe("false");
     const composer = view.querySelector<HTMLFormElement>(".agent-composer")!;
@@ -1080,9 +1080,13 @@ describe("AgentConversation", () => {
     expect(model_trigger.textContent).toContain("Antigravity Model");
     expect(model_trigger.textContent).toContain("25.0%");
 
-    // 3. 切回主对话后释放子代理视口，并同步恢复主对话待决策卡片与正常可编辑状态。
-    await render_page({ input, pendingQuestion }, true, { active_subagent_id: null, chat_store });
+    // 3. 切回主对话后释放子代理视口，并同步恢复主对话任务状态条、待决策卡片与正常可编辑状态。
+    await render_page({ input, pendingQuestion, doing: "主对话任务阶段" }, true, {
+      active_subagent_id: null,
+      chat_store,
+    });
     expect(view.querySelectorAll("section.agent-page__conversation")).toHaveLength(1);
+    expect(view.querySelector(".agent-doing")?.textContent).toContain("主对话任务阶段");
     expect(bottom.dataset.question).toBe("true");
     expect(composer.dataset.disabled).toBeUndefined();
   });

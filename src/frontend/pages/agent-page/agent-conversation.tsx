@@ -75,7 +75,6 @@ import {
   useAgentInput,
   useAgentQueue,
   useAgentSkills,
-  useAgentSubagentActivity,
   useAgentTimeline,
 } from "@frontend/app/session/agent/agent-chat-context";
 import { useProjectSessionUiState } from "@frontend/app/session/project-session-ui-state-context";
@@ -359,9 +358,6 @@ export function AgentConversation({
   const agent_actions = useAgentChatActions();
   const model_selection = useModelSelection(active);
   const subagent = useAgentSubagentSession(viewing_subagent ? active_subagent_id : null);
-  const subagent_activity = useAgentSubagentActivity(
-    viewing_subagent ? active_subagent_id : undefined,
-  ); // 仅当目标子代理处于运行中时返回非空动态文案
   const page_ref = useRef<HTMLDivElement | null>(null);
   const conversation_ref = useRef<HTMLElement | null>(null);
   const conversation_content_ref = useRef<HTMLDivElement | null>(null);
@@ -1003,44 +999,45 @@ export function AgentConversation({
             className="agent-page__status-zone"
             inert={input_transition.locked || undefined}
           >
-            <AgentTaskStatus
-              doing={viewing_subagent ? subagent_activity : controls.doing}
-              running={viewing_subagent ? subagent_activity !== null : is_running}
-            />
-            {!viewing_subagent && has_input_queue ? (
-              <div className="agent-page__status-queue-row">
-                <AgentInputQueue
-                  queue={inputQueue}
-                  disabled={
-                    controls.command !== null ||
-                    active_inline_edit !== null ||
-                    unavailable_reason !== null
-                  }
-                  active_edit_item_id={
-                    active_inline_edit?.kind === "queue" ? active_inline_edit.itemId : null
-                  }
-                  render_item_editor={render_queue_editor}
-                  on_edit={start_queue_edit}
-                  on_delete={(id) =>
-                    run_queue_command(
-                      () => agent_actions.deleteQueuedMessage(id),
-                      "app.feedback.delete_failed",
-                    )
-                  }
-                  on_reorder={(ids) =>
-                    run_queue_command(
-                      () => agent_actions.reorderQueuedMessages(ids),
-                      "app.feedback.modify_failed",
-                    )
-                  }
-                  on_send_now={(id) =>
-                    run_queue_command(
-                      () => agent_actions.sendQueuedMessage(id),
-                      "agent_page.error.queue_send",
-                    )
-                  }
-                />
-              </div>
+            {!viewing_subagent ? (
+              <>
+                <AgentTaskStatus doing={controls.doing} running={is_running} />
+                {has_input_queue ? (
+                  <div className="agent-page__status-queue-row">
+                    <AgentInputQueue
+                      queue={inputQueue}
+                      disabled={
+                        controls.command !== null ||
+                        active_inline_edit !== null ||
+                        unavailable_reason !== null
+                      }
+                      active_edit_item_id={
+                        active_inline_edit?.kind === "queue" ? active_inline_edit.itemId : null
+                      }
+                      render_item_editor={render_queue_editor}
+                      on_edit={start_queue_edit}
+                      on_delete={(id) =>
+                        run_queue_command(
+                          () => agent_actions.deleteQueuedMessage(id),
+                          "app.feedback.delete_failed",
+                        )
+                      }
+                      on_reorder={(ids) =>
+                        run_queue_command(
+                          () => agent_actions.reorderQueuedMessages(ids),
+                          "app.feedback.modify_failed",
+                        )
+                      }
+                      on_send_now={(id) =>
+                        run_queue_command(
+                          () => agent_actions.sendQueuedMessage(id),
+                          "agent_page.error.queue_send",
+                        )
+                      }
+                    />
+                  </div>
+                ) : null}
+              </>
             ) : null}
             {follow_latest_control}
           </div>
