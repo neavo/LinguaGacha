@@ -7,7 +7,13 @@ import { CLIJsonStatusReporter } from "./cli-status-reporter";
 /** 只通过调用方收到的 JSON 行验证事件协议。 */
 function capture() {
   const events: Record<string, unknown>[] = [];
-  const reporter = new CLIJsonStatusReporter((line) => events.push(JSON.parse(line)));
+  const reporter = new CLIJsonStatusReporter((line) => events.push(JSON.parse(line)), {
+    command: "run",
+    prompt: "分析工程",
+    outputDir: "/out",
+    targetLanguage: "EN",
+    configPath: null,
+  });
   return { events, reporter };
 }
 
@@ -78,7 +84,11 @@ describe("CLIJsonStatusReporter", () => {
     expect(events).toMatchObject([
       { run_id: "a", stats: { pending: 1, percent: 50 } },
       { run_id: "b", status: "running" },
-      { run_id: "a", status: "done", stats: { pending: 0, completed: 3, failed: 1 } },
+      {
+        run_id: "a",
+        status: "done",
+        stats: { pending: 0, completed: 3, failed: 1 },
+      },
     ]);
   });
 });

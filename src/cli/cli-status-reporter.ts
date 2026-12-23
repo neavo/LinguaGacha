@@ -20,22 +20,28 @@ export type CLIResult = {
 /** 将同一临时工程的会话增量和批次变化写入 JSONL。 */
 export class CLIJsonStatusReporter {
   private readonly entries = new Map<string, AgentEntry["status"]>(); // 快照重放不得重复输出已结算条目。
+  // 同类批次可并行，按 `run_id` 保存各自上次发布的计数和时间。
   private readonly batches = new Map<string, { status: string; counts: string; at: number }>();
-  private phase: string | null = null;
-  private last_line = "";
+  private phase: string | null = null; // 阶段清空也要通知调用方。
+  private last_line = ""; // 去重范围仅限同一工具连续输出的末行。
   private summary?: string; // 单次任务最后一段可见正文，同时用于终态摘要。
 
-  /** 写入端负责追加换行。 */
-  public constructor(private readonly write_line: (line: string) => void) {}
+  /** 所有事件从同一份启动参数读取命令名，写入端负责追加换行。 */
+  public constructor(
+    private readonly write_line: (line: string) => void,
+    private readonly options: CLICommandOptions,
+  ) {}
 
-  /** 宿主启动成功后，在创建工程前发布完整的任务参数。 */
-  public emit_started(command: CLICommandOptions): void {
+  /** 宿主受理任务后只公开对应的输入，配置路径留在进程内。 */
+  public emit_started(): void {
+    const { options } = this;
     this.write({
       type: "started",
-      input: command.inputPath,
-      output_dir: command.outputDir,
-      source_language: command.sourceLanguage,
-      target_language: command.targetLanguage,
+      ...(options.command === "translate"
+        ? { input: options.inputPath }
+        : { prompt: options.prompt }),
+      output_dir: options.outputDir,
+      target_language: options.targetLanguage,
     });
   }
 
@@ -128,14 +134,14 @@ export class CLIJsonStatusReporter {
     }
   }
 
-  /** 阶段清空也是一次变化。 */
+  /** 只在阶段切换时报告进度。 */
   private emit_phase(phase: string | null): void {
     if (phase === this.phase) return;
     this.phase = phase;
     this.write({ type: "progress", kind: "phase", phase });
   }
 
-  /** 脚本监视器已定时采样，只合并同一工具连续重复的末行。 */
+  /** 脚本监视器已定时采样，这里直接发布新行。 */
   private emit_script_output(output: AgentRunOutputSnapshot): void {
     const line = output?.line.trim();
     if (!output || !line) return;
@@ -150,7 +156,7 @@ export class CLIJsonStatusReporter {
     this.write_line(
       JsonTool.stringifyStrict({
         ...event,
-        command: "translate",
+        command: this.options.command,
         timestamp: new Date().toISOString(),
       }),
     );

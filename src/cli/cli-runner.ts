@@ -11,18 +11,18 @@ import { resolve_app_resources } from "../native/app-resources";
 import { create_image_text_host } from "../native/image-text-host";
 import { default_native_fs as fs } from "../native/native-fs";
 import { create_pdf_host } from "../native/pdf-host";
+import { CLIJob } from "./cli-job-runner";
 import { write_stdout } from "./cli-output";
 import type { CLICommandOptions } from "./cli-parser";
 import { CLIJsonStatusReporter } from "./cli-status-reporter";
-import { CLIJob } from "./job/cli-job-runner";
 
-/** 每个进程只受理一次翻译，任务终态和退出码共用收尾后的结果。 */
+/** 每个进程只受理一次无人值守任务，任务终态和退出码共用收尾后的结果。 */
 export async function run_cli_command(
   app_root: string,
-  command: CLICommandOptions,
+  options: CLICommandOptions,
   worker_execution: BackendWorkerExecution,
 ): Promise<0 | 1> {
-  const job = new CLIJob(command);
+  const job = new CLIJob(options);
   await app.whenReady();
   if (process.platform === "darwin") app.dock?.hide();
   await configure_app_proxy();
@@ -32,8 +32,9 @@ export async function run_cli_command(
     resourcesPath: process.resourcesPath,
     projectRoot: app_root,
   });
-  const reporter = new CLIJsonStatusReporter(write_stdout);
+  const reporter = new CLIJsonStatusReporter(write_stdout, options);
   const controller = new AbortController();
+  // 信号只请求取消，工程提交和资源释放仍由任务负责。
   const interrupt = (signal: NodeJS.Signals) =>
     controller.abort(new Error(`CLI interrupted by ${signal}.`));
   // 隐藏窗口可能在脚本重试或清理时全部关闭，进程由任务终态决定何时退出。
@@ -41,7 +42,7 @@ export async function run_cli_command(
   app.on("window-all-closed", keep_running);
   process.on("SIGINT", interrupt);
   process.on("SIGTERM", interrupt);
-  const failures: unknown[] = [];
+  const failures: unknown[] = []; // 保留首个故障，清理错误按发生顺序附加。
   let host: AgentRuntimeHost | undefined;
   let resources: BackendResources | undefined;
   let root: string | undefined;
@@ -54,7 +55,7 @@ export async function run_cli_command(
       appRoot: app_root,
       defaultAppLanguage: resolve_system_app_language(app.getPreferredSystemLanguages()),
       builtinRoot: appResources.builtinRoot,
-      readOnlySettings: { configPath: command.configPath },
+      readOnlySettings: { configPath: options.configPath },
       logTargets: { console: false, window: false },
       proxyResolver: { resolveProxy: (url) => session.defaultSession.resolveProxy(url) },
     });
@@ -75,7 +76,7 @@ export async function run_cli_command(
         onOutputPaths: job.record_output_paths,
       },
     });
-    reporter.emit_started(command);
+    reporter.emit_started();
     await job.run(host.services, root, reporter, controller.signal);
   } catch (error) {
     failures.push(error);

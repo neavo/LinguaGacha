@@ -12,7 +12,7 @@
 |领域|实现入口|
 |---|---|
 |启动、资源注入与关闭|[产品入口](../src/index.ts)、[后端组合根](../src/backend/bootstrap/)、[GUI 入口](../src/gui/gui-entry.ts)|
-|CLI 入口与任务|[无头宿主](../src/cli/cli-runner.ts)、[参数解析](../src/cli/cli-parser.ts)、[状态输出](../src/cli/cli-status-reporter.ts)、[任务执行](../src/cli/job/cli-job-runner.ts)|
+|CLI 入口与任务|[无头宿主](../src/cli/cli-runner.ts)、[参数解析](../src/cli/cli-parser.ts)、[状态输出](../src/cli/cli-status-reporter.ts)、[任务执行](../src/cli/cli-job-runner.ts)|
 |API、SSE 与错误|[API](../src/backend/api/)、[共享协议](../src/shared/)、[错误定义](../src/shared/error/)|
 |工程、修订、缓存与互斥|[工程服务](../src/backend/project/)、[缓存](../src/backend/cache/)、[运行互斥](../src/backend/runtime-operation-gate.ts)|
 |数据库、迁移与平台 IO|[数据库](../src/backend/database/)、[迁移](../src/backend/migration/)、[平台 IO](../src/native/)|
@@ -30,7 +30,7 @@
 |启动开发应用|`npm run dev`|
 |构建发行包|`npm run build`|
 |准备资源（独立入口）|`node buildtools/resources/build.mjs [输出根目录] [--development]`|
-|CLI 帮助|Win `.\cli.exe translate --help` / macOS `LinguaGacha --cli translate --help` / Linux `./LinguaGacha.AppImage --cli translate --help`|
+|CLI 帮助|Win `.\cli.exe --help` / macOS `LinguaGacha --cli --help` / Linux `./LinguaGacha.AppImage --cli --help`|
 
 无法从脚本配置直接看出的构建与环境约束：
 
