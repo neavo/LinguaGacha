@@ -1,4 +1,7 @@
-import { AGENT_STATUS_LABEL_KEYS } from "@frontend/features/agent/agent-round-preview";
+import {
+  AGENT_STATUS_LABEL_KEYS,
+  AGENT_STATUS_TONES,
+} from "@frontend/features/agent/agent-round-preview";
 import { AgentSubagentAvatar } from "@frontend/features/agent/subagent-persona";
 import { SUBAGENT_PERSONA_LABEL_KEYS } from "@frontend/features/agent/subagent-persona-meta";
 import type { JSX, ReactNode } from "react";
@@ -13,8 +16,8 @@ import {
   useAgentRunOutput,
   useAgentSubagentActivity,
 } from "@frontend/app/session/agent/agent-chat-context";
+import { StatusMark } from "@frontend/widgets/status-mark";
 import { useAgentElapsed } from "./agent-entry-status";
-import { AgentStatusMark } from "./agent-status-mark";
 import { format_agent_tool_label } from "./agent-tool-label";
 
 /** 压缩使用完整状态句，辅助状态标签复用可见文案。 */
@@ -172,7 +175,7 @@ function AgentProcessEntry(props: {
           <span className="agent-process-entry__detail"> · {props.detail}</span>
         ) : null}
       </span>
-      <AgentStatusMark status={props.status} label={props.status_label} />
+      <StatusMark tone={AGENT_STATUS_TONES[props.status]} label={props.status_label} />
     </>
   );
   return props.action === null ? (

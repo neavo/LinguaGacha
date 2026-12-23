@@ -21,16 +21,19 @@ import {
   useAgentSubagentStore,
 } from "@frontend/app/session/agent/agent-chat-context";
 import { AgentTimelineStore } from "@frontend/app/session/agent/agent-timeline-store";
-import { AGENT_STATUS_LABEL_KEYS } from "@frontend/features/agent/agent-round-preview";
+import {
+  AGENT_STATUS_LABEL_KEYS,
+  AGENT_STATUS_TONES,
+} from "@frontend/features/agent/agent-round-preview";
 import { AgentSubagentAvatar } from "@frontend/features/agent/subagent-persona";
 import { SUBAGENT_PERSONA_LABEL_KEYS } from "@frontend/features/agent/subagent-persona-meta";
 import { AppButton } from "@frontend/widgets/app-button";
 import { AppContentState } from "@frontend/widgets/app-content-state";
+import { StatusMark } from "@frontend/widgets/status-mark";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@frontend/widgets/tooltip";
 import { useAgentElapsed } from "./agent-entry-status";
 import { AgentToolEntryButton } from "./agent-process-entry";
 import { useAgentFollowLatest } from "./agent-scroll";
-import { AgentStatusMark } from "./agent-status-mark";
 import { AgentAssistantMessage, AgentMessageFrame, AgentUserMessage } from "./agent-timeline";
 import { AgentToolDetailDialog } from "./agent-tool-detail-dialog";
 import { useAgentFileAction } from "./use-agent-file-action";
@@ -132,8 +135,11 @@ export function AgentSubagentView(props: {
     };
   }, [props.chat_id, props.subagent_id, reload_seq, store, timeline]);
 
-  // 运行中的最新摘要优先来自 SSE 切片，不在最新批次的历史子代理保留首次拉取的摘要。
+  // 运行中的最新摘要优先来自 SSE 切片，并同步刷新本地兜底摘要，避免移出最新批次后头部状态倒流。
   const live_summary = subagents.find((item) => item.id === props.subagent_id);
+  if (live_summary !== undefined && live_summary !== loaded_summary) {
+    set_loaded_summary(live_summary);
+  }
   const summary = live_summary ?? loaded_summary;
 
   const { entryIds } = useSyncExternalStore(timeline.subscribe, timeline.read, timeline.read);
@@ -295,7 +301,7 @@ function SubagentHeaderIdentity({ summary }: { summary: AgentSubagentSummary }):
       <span className="agent-subagent-view__name">
         {t(SUBAGENT_PERSONA_LABEL_KEYS[summary.persona])}
       </span>
-      <AgentStatusMark status={summary.status} label={status_label} />
+      <StatusMark tone={AGENT_STATUS_TONES[summary.status]} label={status_label} />
       {running || summary.endedAt !== null ? (
         <span className="agent-subagent-view__elapsed">{duration}</span>
       ) : null}

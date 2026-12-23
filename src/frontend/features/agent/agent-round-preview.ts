@@ -1,5 +1,6 @@
 import type { AgentEntry, AgentEntryStatus } from "@shared/agent";
 import type { LocaleKey } from "@shared/i18n";
+import type { StatusMarkTone } from "@frontend/widgets/status-mark";
 type AssistantEntry = Extract<AgentEntry, { kind: "assistant_message" }>;
 const PREVIEW_LINE_BREAK_SEPARATOR = " ↵ ";
 const NOTIFICATION_TEXT_LIMIT = 160;
@@ -10,6 +11,15 @@ export const AGENT_STATUS_LABEL_KEYS: Readonly<Record<AgentEntryStatus, LocaleKe
     success: "agent_page.status.success",
     error: "agent_page.status.error",
     stopped: "agent_page.status.stopped",
+  },
+);
+/** 共享状态值映射到全站状态灯语义，与左侧工程列表共用同一套四态色阶。 */
+export const AGENT_STATUS_TONES: Readonly<Record<AgentEntryStatus, StatusMarkTone>> = Object.freeze(
+  {
+    running: "running",
+    success: "success",
+    error: "error",
+    stopped: "muted",
   },
 );
 

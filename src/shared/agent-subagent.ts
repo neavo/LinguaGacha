@@ -3,7 +3,7 @@ import type { AgentEntry, AgentEntryStatus } from "./agent";
 
 export const AGENT_SUBAGENT_PERSONA_IDS = ["yuzu", "serena", "rin", "ruri"] as const; // 固定四位角色池，同时决定最大并发槽数
 export type AgentSubagentPersonaId = (typeof AGENT_SUBAGENT_PERSONA_IDS)[number];
-export const AGENT_SUBAGENT_MAX_CONCURRENCY = AGENT_SUBAGENT_PERSONA_IDS.length; // 单对话最大并发子代理数（与主控共 5 个）
+export const AGENT_SUBAGENT_MAX_CONCURRENCY = AGENT_SUBAGENT_PERSONA_IDS.length; // 单工程最大并发子代理数（与主控共 5 个）
 
 const PERSONA_SET: ReadonlySet<string> = new Set(AGENT_SUBAGENT_PERSONA_IDS); // O(1) 校验持久化与外部输入的角色身份
 

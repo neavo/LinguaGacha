@@ -143,7 +143,6 @@ export const zh_cn_agent_page = {
     output: "输出",
   },
   subagent: {
-    empty: "暂无活跃子代理",
     back_to_conversation: "返回对话",
     work_dir: "工作目录",
     personas: {

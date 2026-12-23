@@ -152,7 +152,6 @@ export const ja_jp_agent_page = {
     output: "出力",
   },
   subagent: {
-    empty: "稼働中のサブエージェントはありません",
     back_to_conversation: "会話に戻る",
     work_dir: "作業フォルダー",
     personas: {

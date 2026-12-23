@@ -20,7 +20,10 @@ import {
   type ToolRegistration,
 } from "@earendil-works/pi-durable";
 import type { AgentToolEntry } from "../../shared/agent";
-import { AGENT_SUBAGENT_PERSONA_IDS } from "../../shared/agent-subagent";
+import {
+  AGENT_SUBAGENT_MAX_CONCURRENCY,
+  AGENT_SUBAGENT_PERSONA_IDS,
+} from "../../shared/agent-subagent";
 import { ProjectDatabase } from "../database/database-operations";
 import type { AgentChatStorage } from "../database/agent-chat-storage";
 import { AgentChat } from "./agent-chat";
@@ -31,7 +34,7 @@ import {
   truncate_utf8_text,
 } from "./agent-subagent";
 import { create_agent_subagent_tool } from "./tools/subagent";
-import { agent_tool_result, define_agent_tool } from "./tool-definition";
+import { agent_tool_result, AgentToolError, define_agent_tool } from "./tool-definition";
 
 const roots: string[] = [];
 afterEach(() => {
@@ -56,36 +59,46 @@ async function talk(chat: AgentChat, text: string) {
 }
 
 describe("AgentSubagentPool 与文本截断", () => {
-  it("四槽随机分配不重样，超额排队支持取消且释放后立即移交并幂等", async () => {
+  it("四槽随机分配不重样，满槽抛出并发上限工具错误且释放幂等并可复用", () => {
     const pool = new AgentSubagentPool();
-    const ac = new AbortController();
 
-    const leases = await Promise.all(Array.from({ length: 4 }, () => pool.acquire(ac.signal)));
+    const leases = Array.from({ length: AGENT_SUBAGENT_MAX_CONCURRENCY }, () => pool.acquire());
     expect(new Set(leases.map((lease) => lease.persona)).size).toBe(
       AGENT_SUBAGENT_PERSONA_IDS.length,
     );
 
-    // 第 5 个排队后取消应立刻拒绝且不占用后续释放的槽位，第 6 个接管首个释放的角色。
-    const cancel_fifth = new AbortController();
-    const fifth = pool.acquire(cancel_fifth.signal);
-    const sixth = pool.acquire(ac.signal);
-    cancel_fifth.abort(new Error("user cancelled"));
-    await expect(fifth).rejects.toThrow("user cancelled");
+    // 满槽时同步抛出结构化并发上限错误，不做排队等待。
+    const expect_limit_error = () => {
+      try {
+        pool.acquire();
+        expect.unreachable("满槽应直接抛出 AgentToolError");
+      } catch (error) {
+        expect(error).toBeInstanceOf(AgentToolError);
+        expect((error as AgentToolError).details).toEqual({
+          code: "subagent_concurrency_limit",
+          limit: AGENT_SUBAGENT_MAX_CONCURRENCY,
+        });
+      }
+    };
+    expect_limit_error();
 
     const freed_persona = leases[0]!.persona;
     leases[0]!.release();
     leases[0]!.release(); // 重复释放幂等，不得重复回池。
-    const inherited = await sixth;
-    expect(inherited.persona).toBe(freed_persona);
+    const reacquired = pool.acquire();
+    expect(reacquired.persona).toBe(freed_persona);
+    expect_limit_error();
 
-    inherited.release();
+    reacquired.release();
     for (const lease of leases.slice(1)) lease.release();
 
     // 全部归还后可再次完整获取 4 个互不重复的角色。
-    const second_round = await Promise.all(
-      Array.from({ length: 4 }, () => pool.acquire(ac.signal)),
+    const second_round = Array.from({ length: AGENT_SUBAGENT_MAX_CONCURRENCY }, () =>
+      pool.acquire(),
     );
-    expect(new Set(second_round.map((lease) => lease.persona)).size).toBe(4);
+    expect(new Set(second_round.map((lease) => lease.persona)).size).toBe(
+      AGENT_SUBAGENT_MAX_CONCURRENCY,
+    );
     for (const lease of second_round) lease.release();
   });
 
@@ -163,7 +176,7 @@ describe("AgentChat 子代理端到端、隔离与重开恢复", () => {
     });
 
     const subagent_tool = create_agent_subagent_tool(async (prompt, api, signal) => {
-      const lease = await pool.acquire(signal);
+      const lease = pool.acquire();
       try {
         seq += 1;
         const workDir = `work/subagents/${lease.persona}-t${seq}`;
@@ -424,9 +437,8 @@ describe("AgentChat 子代理端到端、隔离与重开恢复", () => {
       expect(chat.subagents).toHaveLength(1);
       expect(chat.subagents[0]!.status).toBe("stopped");
 
-      const probe = new AbortController();
-      const leases = await Promise.all(Array.from({ length: 4 }, () => pool.acquire(probe.signal)));
-      expect(leases).toHaveLength(4);
+      const leases = Array.from({ length: AGENT_SUBAGENT_MAX_CONCURRENCY }, () => pool.acquire());
+      expect(leases).toHaveLength(AGENT_SUBAGENT_MAX_CONCURRENCY);
       for (const lease of leases) lease.release();
     } finally {
       await chat?.close();

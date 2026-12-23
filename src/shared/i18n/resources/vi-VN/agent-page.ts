@@ -150,7 +150,6 @@ export const vi_vn_agent_page = {
     output: "Đầu ra",
   },
   subagent: {
-    empty: "Chưa có tác tử phụ",
     back_to_conversation: "Quay lại cuộc trò chuyện",
     work_dir: "Thư mục làm việc",
     personas: {

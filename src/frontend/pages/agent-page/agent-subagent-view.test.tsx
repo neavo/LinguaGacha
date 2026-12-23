@@ -67,8 +67,9 @@ describe("AgentSubagentView", () => {
     subagents?: readonly AgentSubagentSummary[];
   }) {
     const subagent_listeners = new Set<(event: AgentSubagentStreamEvent) => void>();
+    const summary_listeners = new Set<() => void>();
     const skills_slice = { skills: [] };
-    const subagents_slice = options.subagents ?? [];
+    let subagents_slice: readonly AgentSubagentSummary[] = options.subagents ?? [];
     const run_output_slice = {};
     const store = {
       get_chat_id: () => "chat-1",
@@ -76,7 +77,10 @@ describe("AgentSubagentView", () => {
       get_skills: () => skills_slice,
       subscribe_skills: () => () => {},
       get_subagents: () => subagents_slice,
-      subscribe_subagents: () => () => {},
+      subscribe_subagents: (listener: () => void) => {
+        summary_listeners.add(listener);
+        return () => summary_listeners.delete(listener);
+      },
       get_run_output: () => run_output_slice,
       subscribe_run_output: () => () => {},
       read_subagent: options.read_subagent,
@@ -88,7 +92,11 @@ describe("AgentSubagentView", () => {
     const emit = (event: AgentSubagentStreamEvent) => {
       for (const listener of subagent_listeners) listener(event);
     };
-    return { store, emit };
+    const set_subagents = (next: readonly AgentSubagentSummary[]) => {
+      subagents_slice = next;
+      for (const listener of summary_listeners) listener();
+    };
+    return { store, emit, set_subagents };
   }
 
   const summary: AgentSubagentSummary = {
@@ -251,5 +259,29 @@ describe("AgentSubagentView", () => {
       expect(container.textContent).toContain("请审查第 3 章术语");
     });
     expect(read_subagent).toHaveBeenCalledTimes(2);
+  });
+
+  it("运行中子代理结算后被移出最新批次，头部仍保持终态不倒流回运行中", async () => {
+    const read_subagent = vi
+      .fn<(id: string) => Promise<AgentSubagentSnapshot>>()
+      .mockResolvedValueOnce({ chatId: "chat-1", subagent: summary, entries: initial_entries });
+    const { store, set_subagents } = create_store({ read_subagent, subagents: [summary] });
+    const { container } = await mount_view(store);
+
+    await vi.waitFor(() => {
+      expect(container.querySelector('.status-mark[data-tone="running"]')).not.toBeNull();
+    });
+
+    await act(async () => {
+      set_subagents([{ ...summary, status: "success", endedAt: 4000, activity: null }]);
+    });
+    expect(container.querySelector('.status-mark[data-tone="success"]')).not.toBeNull();
+
+    // 新批次清空或替换 subagents 后，不得回退到初始拉取时的 running 快照。
+    await act(async () => {
+      set_subagents([]);
+    });
+    expect(container.querySelector('.status-mark[data-tone="success"]')).not.toBeNull();
+    expect(container.querySelector('.status-mark[data-tone="running"]')).toBeNull();
   });
 });

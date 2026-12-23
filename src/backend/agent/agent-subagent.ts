@@ -12,6 +12,7 @@ import {
 import { is_json_record, type JsonRecord } from "../../domain/json";
 import type { AgentEntry, AgentToolEntry } from "../../shared/agent";
 import {
+  AGENT_SUBAGENT_MAX_CONCURRENCY,
   AGENT_SUBAGENT_PERSONA_IDS,
   is_agent_subagent_persona_id,
   type AgentSubagentPersonaId,
@@ -23,8 +24,9 @@ import {
   read_agent_tool_calls,
   read_agent_tool_result_status,
 } from "./agent-message";
+import { AgentToolError } from "./tool-definition";
 
-export const AGENT_SUBAGENT_START_ENTRY_KIND = "linguagacha.subagent.start";
+export const AGENT_SUBAGENT_START_ENTRY_KIND = "linguagacha.subagent.start"; // 子会话首条持久化条目类型，用于重启与分叉重建关联
 export const AGENT_SUBAGENT_MAX_TURNS = 30; // 宿主硬上限，防止子代理在隔离会话内死循环
 export const AGENT_SUBAGENT_RESULT_MAX_BYTES = 16 * 1024; // 超过阈值时截断并将完整正文落盘至专属目录
 
@@ -84,61 +86,33 @@ export function subagent_main_tool_entry_id(assistantEntryId: EntryId, toolCallI
   return `tool:${assistantEntryId}:${toolCallId}`;
 }
 
-type PoolWaiter = {
-  resolve: (lease: AgentSubagentSlotLease) => void;
-  reject: (error: unknown) => void;
-  cleanup: () => void;
-};
-
+/** 子代理并发槽租约：持有随机分配的角色，任务结束必须归还。 */
 export type AgentSubagentSlotLease = Readonly<{
   persona: AgentSubagentPersonaId;
   release: () => void;
 }>;
 
-/** 四槽随机角色信号量：同屏并发最多 4 只且绝不重样，超额平滑排队并响应取消。 */
+/** 四槽随机角色硬门闩：单工程同时最多运行 4 只且不重样，满槽直接抛出并发上限工具错误。 */
 export class AgentSubagentPool {
-  private readonly available = new Set<AgentSubagentPersonaId>(AGENT_SUBAGENT_PERSONA_IDS);
-  private readonly waiters: PoolWaiter[] = [];
+  private readonly available = new Set<AgentSubagentPersonaId>(AGENT_SUBAGENT_PERSONA_IDS); // 当前尚未占用的角色池
 
-  /** 随机认领一位空闲女主；全满时排队，取消信号立即移出队列并拒绝。 */
-  public acquire(signal: AbortSignal): Promise<AgentSubagentSlotLease> {
-    if (signal.aborted) return Promise.reject(signal.reason);
-    if (this.available.size > 0) {
-      const list = [...this.available];
-      const persona = list[Math.floor(Math.random() * list.length)]!;
-      this.available.delete(persona);
-      return Promise.resolve(this.create_lease(persona));
+  /** 随机认领一位空闲角色；满槽抛出 `subagent_concurrency_limit` 工具错误。 */
+  public acquire(): AgentSubagentSlotLease {
+    if (this.available.size === 0) {
+      throw new AgentToolError({
+        code: "subagent_concurrency_limit",
+        limit: AGENT_SUBAGENT_MAX_CONCURRENCY,
+      });
     }
-    return new Promise<AgentSubagentSlotLease>((resolve, reject) => {
-      const onAbort = (): void => {
-        const index = this.waiters.indexOf(waiter);
-        if (index >= 0) this.waiters.splice(index, 1);
-        reject(signal.reason);
-      };
-      const waiter: PoolWaiter = {
-        resolve,
-        reject,
-        cleanup: () => signal.removeEventListener("abort", onAbort),
-      };
-      this.waiters.push(waiter);
-      signal.addEventListener("abort", onAbort, { once: true });
-    });
-  }
-
-  /** 归还槽位时直接交接给队首等待者，保证并发峰值期间零空转。 */
-  private create_lease(persona: AgentSubagentPersonaId): AgentSubagentSlotLease {
+    const list = [...this.available];
+    const persona = list[Math.floor(Math.random() * list.length)]!;
+    this.available.delete(persona);
     let released = false;
     return {
       persona,
       release: () => {
         if (released) return;
         released = true;
-        const next = this.waiters.shift();
-        if (next !== undefined) {
-          next.cleanup();
-          next.resolve(this.create_lease(persona));
-          return;
-        }
         this.available.add(persona);
       },
     };
@@ -147,16 +121,19 @@ export class AgentSubagentPool {
 
 const SUBAGENT_UNCOMMITTED_ORDER = Number.MAX_SAFE_INTEGER; // 流式草稿恒排在已提交条目之后
 type SubRow = { order: number; rank: number; entry: AgentEntry }; // 同一条目的排序坐标与快照
+/** 待与回执配对的已声明子工具调用元信息。 */
 type SubToolMeta = {
   recordId: EntryId;
   rank: number;
   entry: Pick<AgentToolEntry, "kind" | "id" | "toolName" | "input">;
 };
+/** 子会话中尚未落盘回执的运行中工具任务。 */
 type SubActiveTool = Readonly<{
   assistant: EntryId;
   callId: string;
   startedAt: number;
 }>;
+/** 单次抽取的子代理时间线变化批次。 */
 export type AgentSubagentTimelineChange = {
   replace: boolean; // 为 true 时 `entries` 为整条有序时间线，为 false 时仅含本次增量
   entries: AgentEntry[];
@@ -185,8 +162,8 @@ function subagent_tool_entry_id(
 /** 单个子会话的只读时间线投影器：既供运行中实时流式刷新，也供历史按需投影。 */
 export class AgentSubagentView {
   public readonly id: string; // 子会话 ID 的字符串表示，用于前后端接口路由
-  public readonly conversationId: ConversationId;
-  public readonly start: AgentSubagentStartData;
+  public readonly conversationId: ConversationId; // 子会话对应的持久化对话身份
+  public readonly start: AgentSubagentStartData; // 子会话起始委派元数据
   public live: Readonly<LiveState> = {}; // 子会话内存态流式进度
   private readonly records = new Map<number, EntryRecord>(); // 本子会话已观测条目，供日志回溯工具调用
   private readonly rows = new Map<string, SubRow>(); // 公开条目索引

@@ -52,7 +52,7 @@
   transition: var(--workspace-tools-inset-transition);
 }
 
-/* 窄态在顶栏右侧横排双组下拉标签；宽态绝对定位为右侧 240px 纵排常驻双块。 */
+/* 窄态在顶栏右侧横排三组下拉标签；宽态绝对定位为右侧 240px 纵排常驻三块。 */
 .project-workspace__tools-anchor {
   position: relative;
   display: flex;
@@ -218,7 +218,7 @@
   opacity: 1;
 }
 
-/* 宽态抽屉回归文档流，使工作台与翻译质量两块以 16px 垂直间距依次排布。 */
+/* 宽态抽屉回归文档流，使右侧三组卡片以 16px 垂直间距依次排布。 */
 .project-workspace__tools-panel[data-docked="true"] .project-workspace__tools-drawer {
   position: static;
   width: 100%;
@@ -293,30 +293,6 @@
   height: 1px;
   margin: 4px 6px;
   background: var(--border);
-}
-
-.project-workspace__tools-empty {
-  display: flex;
-  align-items: center;
-  height: 32px;
-  padding: 0 10px;
-  color: var(--muted-foreground);
-  font-size: var(--ui-font-size-12);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.project-workspace__subagent-item {
-  padding-right: 10px;
-}
-
-.project-workspace__subagent-elapsed {
-  flex: 0 0 auto;
-  color: var(--muted-foreground);
-  font-size: var(--ui-font-size-12);
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
 }
 
 .project-workspace__tool-item {
@@ -394,6 +370,33 @@
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.project-workspace__subagent-item {
+  padding-right: 9px;
+}
+
+/* 未激活子代理保留不可交互的原生禁用语义，但不整行置灰，状态交由行尾虚圈表达。 */
+.project-workspace__subagent-item:disabled {
+  opacity: 1;
+}
+
+/* 10px 居中槽位让虚圈与 8px 实心状态灯垂直共圆心。 */
+.project-workspace__subagent-status {
+  display: inline-flex;
+  width: 10px;
+  height: 10px;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+}
+
+.project-workspace__subagent-elapsed {
+  flex: 0 0 auto;
+  color: var(--muted-foreground);
+  font-size: var(--ui-font-size-12);
+  font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 

@@ -210,7 +210,7 @@ export class AgentService {
   private readonly log_manager: AgentServiceOptions["logManager"];
   private readonly unsubscribe_skills: () => void;
   private readonly questions: AgentQuestionCoordinator;
-  private readonly subagent_pool = new AgentSubagentPool();
+  private readonly subagent_pool = new AgentSubagentPool(); // 单工程 4 槽随机角色并发硬门闩
   private readonly token_speed = new AgentTokenSpeed();
   private token_speed_snapshot: AgentTokenSpeedSnapshot = null;
   private token_speed_updated_at: number | null = null;
@@ -1630,13 +1630,14 @@ export class AgentService {
       create_agent_subagent_tool(async (prompt, api, signal) => {
         const execution = this.require_execution();
         this.runtime_gate.assert_agent_runtime(execution.lease);
-        const lease = await this.subagent_pool.acquire(signal);
+        const lease = this.subagent_pool.acquire();
         try {
-          this.assert_execution(execution);
-          signal.throwIfAborted();
           const short_id = random_id().slice(0, 8);
           const workDir = `${AGENT_WORKSPACE_SUBAGENTS_ROOT}/${lease.persona}-${short_id}`;
           const workDirAbs = await this.workspace.ensure_subagent_directory(workDir);
+          // 目录创建为异步边界，真正启动子会话前再次核对运行身份与取消信号。
+          this.assert_execution(execution);
+          signal.throwIfAborted();
           return await this.require_chat().run_subagent({
             prompt,
             api,

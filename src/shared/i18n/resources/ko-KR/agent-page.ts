@@ -151,7 +151,6 @@ export const ko_kr_agent_page = {
     output: "출력",
   },
   subagent: {
-    empty: "활성 서브 에이전트 없음",
     back_to_conversation: "대화로 돌아가기",
     work_dir: "작업 폴더",
     personas: {

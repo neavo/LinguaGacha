@@ -25,7 +25,11 @@ import {
   Zap,
   type LucideIcon,
 } from "lucide-react";
-import type { AgentSubagentSummary } from "@shared/agent-subagent";
+import {
+  AGENT_SUBAGENT_PERSONA_IDS,
+  type AgentSubagentPersonaId,
+  type AgentSubagentSummary,
+} from "@shared/agent-subagent";
 import {
   DEFAULT_PROJECT_SETTINGS,
   type ProjectPrefilterSettingKey,
@@ -44,14 +48,17 @@ import { useProjectTranslationStats } from "@frontend/app/session/project-transl
 import type { OpenProjectSnapshot, ProjectStore } from "@frontend/app/state/project-store-registry";
 import { is_project_busy } from "@frontend/app/state/runtime-activity-store";
 import { useRuntimeSnapshot } from "@frontend/app/state/use-desktop-state";
-import { AGENT_STATUS_LABEL_KEYS } from "@frontend/features/agent/agent-round-preview";
+import {
+  AGENT_STATUS_LABEL_KEYS,
+  AGENT_STATUS_TONES,
+} from "@frontend/features/agent/agent-round-preview";
 import { AgentSubagentAvatar } from "@frontend/features/agent/subagent-persona";
 import { SUBAGENT_PERSONA_LABEL_KEYS } from "@frontend/features/agent/subagent-persona-meta";
 import { TranslationProgressBadge } from "@frontend/features/translation-progress/translation-progress-badge";
 import { useAgentElapsed } from "@frontend/pages/agent-page/agent-entry-status";
-import { AgentStatusMark } from "@frontend/pages/agent-page/agent-status-mark";
 import { AgentPage } from "@frontend/pages/agent-page/page";
 import { Badge } from "@frontend/widgets/badge/badge";
+import { StatusMark } from "@frontend/widgets/status-mark";
 import { Tooltip, TooltipContent, TooltipTarget, TooltipTrigger } from "@frontend/widgets/tooltip";
 import { useWindowDeactivation } from "@frontend/widgets/interactions/use-window-deactivation";
 import { ProjectPrefilterSettingDialog } from "./project-prefilter-setting-dialog";
@@ -351,7 +358,7 @@ function ProjectWorkspaceBody({
   );
 }
 
-/** 右侧常驻「子代理」分组：宽态顶置常驻卡片，窄态折叠为顶栏下拉标签；独立订阅子代理切片。 */
+/** 右侧常驻「子代理」分组：按固定 4 位角色常驻，未分派时禁用待命，分派后点亮并可切入只读视图。 */
 function WorkspaceSubagentGroup({
   docked,
   open,
@@ -371,6 +378,9 @@ function WorkspaceSubagentGroup({
 }): JSX.Element {
   const { t } = useI18n();
   const subagents = useAgentSubagents();
+  const by_persona = new Map<AgentSubagentPersonaId, AgentSubagentSummary>(
+    subagents.map((item) => [item.persona, item]),
+  ); // 按角色落位固定 4 行；串行混调复用角色时以后出现者为准
   const active_item =
     active_subagent_id === null
       ? undefined
@@ -393,7 +403,7 @@ function WorkspaceSubagentGroup({
       {active_item === undefined ? (
         !docked && any_running ? (
           <span className="project-workspace__tools-status">
-            <AgentStatusMark status="running" label={t(AGENT_STATUS_LABEL_KEYS.running)} />
+            <StatusMark tone="running" label={t(AGENT_STATUS_LABEL_KEYS.running)} />
           </span>
         ) : (
           <ChevronDown className="project-workspace__tools-chevron" aria-hidden="true" />
@@ -415,40 +425,40 @@ function WorkspaceSubagentGroup({
       on_toggle={on_toggle}
       on_close={on_close_subagent}
     >
-      {subagents.length === 0 ? (
-        <div className="project-workspace__tools-empty">{t("agent_page.subagent.empty")}</div>
-      ) : (
-        subagents.map((item) => (
+      {AGENT_SUBAGENT_PERSONA_IDS.map((persona) => {
+        const item = by_persona.get(persona);
+        return (
           <WorkspaceSubagentItem
-            key={item.id}
+            key={persona}
+            persona={persona}
             item={item}
             docked={docked}
-            active={active_subagent_id === item.id}
-            on_click={() => on_select_subagent(item.id)}
+            active={item !== undefined && active_subagent_id === item.id}
+            on_click={item === undefined ? undefined : () => on_select_subagent(item.id)}
           />
-        ))
-      )}
+        );
+      })}
     </WorkspaceToolGroupPanel>
   );
 }
 
-/** 独立订阅耗时的单行子代理入口，避免每秒滴答重绘整个右侧卡片。 */
+/** 单行常驻子代理入口：头像与名称保持原色，右侧状态灯常驻（虚圈未激活，四态实心灯对齐工程列表）。 */
 function WorkspaceSubagentItem({
+  persona,
   item,
   docked,
   active,
   on_click,
 }: {
-  item: AgentSubagentSummary;
+  persona: AgentSubagentPersonaId;
+  item: AgentSubagentSummary | undefined;
   docked: boolean;
   active: boolean;
-  on_click: () => void;
+  on_click: (() => void) | undefined;
 }): JSX.Element {
   const { t } = useI18n();
-  const running = item.status === "running";
-  const label = t(SUBAGENT_PERSONA_LABEL_KEYS[item.persona]);
-  const status_label = t(AGENT_STATUS_LABEL_KEYS[item.status]);
-  const duration = useAgentElapsed(item.createdAt, running, item.endedAt ?? undefined);
+  const label = t(SUBAGENT_PERSONA_LABEL_KEYS[persona]);
+  const running = item?.status === "running";
   return (
     <button
       type="button"
@@ -456,16 +466,44 @@ function WorkspaceSubagentItem({
       className="project-workspace__tool-item project-workspace__subagent-item"
       data-active={active || undefined}
       aria-current={docked && active ? "page" : undefined}
+      disabled={item === undefined}
       onClick={on_click}
     >
-      <AgentSubagentAvatar persona={item.persona} size="md" />
+      <AgentSubagentAvatar persona={persona} size="md" />
       <span className="project-workspace__tool-label">{label}</span>
-      {running || item.endedAt !== null ? (
-        <span className="project-workspace__subagent-elapsed">{duration}</span>
+      {item !== undefined && (running || item.endedAt !== null) ? (
+        <WorkspaceSubagentElapsed
+          created_at={item.createdAt}
+          running={running}
+          ended_at={item.endedAt ?? undefined}
+        />
       ) : null}
-      <AgentStatusMark status={item.status} label={status_label} />
+      <span className="project-workspace__subagent-status">
+        {item === undefined ? (
+          <StatusMark tone="dashed" />
+        ) : (
+          <StatusMark
+            tone={AGENT_STATUS_TONES[item.status]}
+            label={t(AGENT_STATUS_LABEL_KEYS[item.status])}
+          />
+        )}
+      </span>
     </button>
   );
+}
+
+/** 独立订阅耗时的微型计时器，避免每秒滴答重绘整个右侧卡片，且待命行零开销。 */
+function WorkspaceSubagentElapsed({
+  created_at,
+  running,
+  ended_at,
+}: {
+  created_at: number;
+  running: boolean;
+  ended_at: number | undefined;
+}): JSX.Element {
+  const duration = useAgentElapsed(created_at, running, ended_at);
+  return <span className="project-workspace__subagent-elapsed">{duration}</span>;
 }
 
 /** 工作区静态功能组：组装路由与预过滤开关条目并复用同构面板外壳。 */

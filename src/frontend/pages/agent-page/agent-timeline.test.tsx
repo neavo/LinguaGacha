@@ -317,12 +317,12 @@ describe("AgentTimeline", () => {
 
     const tools = view.querySelectorAll<HTMLButtonElement>('button[aria-haspopup="dialog"]');
     expect(tools[0]!.textContent).toBe("read_skill · sample\\a\\b.md · 8s");
-    expect(tools[1]!.querySelector(".agent-status-mark--error")?.getAttribute("aria-label")).toBe(
-      "agent_page.status.error",
-    );
-    expect(tools[2]!.querySelector(".agent-status-mark--stopped")?.getAttribute("aria-label")).toBe(
-      "agent_page.status.stopped",
-    );
+    expect(
+      tools[1]!.querySelector('.status-mark[data-tone="error"]')?.getAttribute("aria-label"),
+    ).toBe("agent_page.status.error");
+    expect(
+      tools[2]!.querySelector('.status-mark[data-tone="muted"]')?.getAttribute("aria-label"),
+    ).toBe("agent_page.status.stopped");
 
     await act(async () => vi.advanceTimersByTime(1_000));
     expect(tools[0]!.textContent).toBe("read_skill · sample\\a\\b.md · 9s");

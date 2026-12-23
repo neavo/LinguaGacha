@@ -1,4 +1,7 @@
-import { AGENT_STATUS_LABEL_KEYS } from "@frontend/features/agent/agent-round-preview";
+import {
+  AGENT_STATUS_LABEL_KEYS,
+  AGENT_STATUS_TONES,
+} from "@frontend/features/agent/agent-round-preview";
 import { push_error_toast } from "@frontend/app/feedback/desktop-toast";
 import {
   useAgentEntry,
@@ -25,6 +28,7 @@ import type {
 } from "@shared/agent";
 import { useI18n } from "@frontend/app/locale/locale-context";
 import { AppButton } from "@frontend/widgets/app-button";
+import { StatusMark } from "@frontend/widgets/status-mark";
 import {
   find_agent_reference_ranges,
   resolve_agent_reference_labels,
@@ -34,7 +38,6 @@ import {
 import { AgentMentionToken } from "./agent-mention-token";
 import { AgentMarkdown } from "./lazy-agent-markdown";
 import { useAgentElapsed } from "@frontend/pages/agent-page/agent-entry-status";
-import { AgentStatusMark } from "@frontend/pages/agent-page/agent-status-mark";
 import { useAgentFollowLatest } from "./agent-scroll";
 import { AgentToolDetailDialog } from "./agent-tool-detail-dialog";
 import { AgentResponseAnnotationSelection } from "./agent-response-annotation-selection";
@@ -635,7 +638,7 @@ function AgentThinkingDetail(props: {
             </>
           ) : null}
         </span>
-        <AgentStatusMark status={props.status} label={props.status_label} />
+        <StatusMark tone={AGENT_STATUS_TONES[props.status]} label={props.status_label} />
       </button>
       <div
         ref={content_ref}

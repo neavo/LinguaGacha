@@ -152,7 +152,6 @@ export const pt_br_agent_page = {
     output: "Saída",
   },
   subagent: {
-    empty: "Nenhum subagente ativo",
     back_to_conversation: "Voltar à conversa",
     work_dir: "Pasta de trabalho",
     personas: {

@@ -314,7 +314,7 @@ describe("ProjectWorkspace", () => {
     expect(disabled_labels()).toEqual([]);
   });
 
-  it("右侧常驻子代理分组支持宽态空态、窄态折叠、二次点击返回及新批次替换不踢出当前阅览", async () => {
+  it("右侧子代理分组按固定 4 位角色常驻，未分派禁用待命，分派后支持宽窄态切换及新批次不踢出当前阅览", async () => {
     vi.stubGlobal("ResizeObserver", TestResizeObserver);
     let current_subagents: readonly AgentSubagentSummary[] = [];
     const listeners = new Set<() => void>();
@@ -334,15 +334,27 @@ describe("ProjectWorkspace", () => {
     const sub_panel = panel(container, "subagents");
     const active_subagent = () =>
       container.querySelector<HTMLElement>('[data-testid="agent-page"]')!.dataset.activeSubagent;
+    const subagent_buttons = () => [
+      ...sub_panel.querySelectorAll<HTMLButtonElement>(".project-workspace__subagent-item"),
+    ];
+    const subagent_tones = () =>
+      subagent_buttons().map(
+        (btn) => btn.querySelector<Element>("[data-tone]")?.getAttribute("data-tone") ?? null,
+      );
 
-    // 宽态无子代理时显示安静单行空态。
+    // 宽态无子代理时 4 位角色按固定顺序常驻，全部禁用待命并在右侧显示虚圈。
     await act(async () => TestResizeObserver.emit(workspace, 1600));
     expect(sub_panel.dataset.expanded).toBe("true");
-    expect(sub_panel.querySelector(".project-workspace__tools-empty")?.textContent).toBe(
-      "暂无活跃子代理",
-    );
+    expect(
+      subagent_buttons().map(
+        (btn) => btn.querySelector(".project-workspace__tool-label")?.textContent,
+      ),
+    ).toEqual(["柚子", "瑟蕾娜", "凛", "琉璃"]);
+    expect(subagent_buttons().every((btn) => btn.disabled)).toBe(true);
+    expect(subagent_tones()).toEqual(["dashed", "dashed", "dashed", "dashed"]);
+    expect(sub_panel.querySelector(".project-workspace__subagent-elapsed")).toBeNull();
 
-    // 推送 2 只子代理，宽态点击打开、再点同一项切回主对话。
+    // 推送 2 只子代理，仅分派到的角色启用并显示状态灯，其余角色保持禁用待命。
     const yuzu: AgentSubagentSummary = {
       id: "sub-1",
       toolEntryId: "tool:1:c1",
@@ -364,16 +376,19 @@ describe("ProjectWorkspace", () => {
       activity: null,
     };
     await act(async () => set_subagents([yuzu, ruri]));
-    expect(sub_panel.querySelector(".project-workspace__tools-empty")).toBeNull();
+    expect(subagent_buttons().map((btn) => btn.disabled)).toEqual([false, true, true, false]);
+    expect(subagent_tones()).toEqual(["running", "dashed", "dashed", "success"]);
 
+    // 宽态点击启用角色打开、再点同一项切回主对话。
     await act(async () => item(container, "柚子").click());
     expect(active_subagent()).toBe("sub-1");
     await act(async () => item(container, "柚子").click());
     expect(active_subagent()).toBe("");
 
-    // 窄态选中子代理后触发器展示角色名，点击 × 退回主对话。
+    // 窄态下拉同样常驻 4 位角色，选中启用角色后触发器展示角色名，点击 × 退回主对话。
     await act(async () => TestResizeObserver.emit(workspace, 1000));
     await act(async () => trigger(container, "subagents").click());
+    expect(subagent_buttons()).toHaveLength(4);
     await act(async () => item(container, "琉璃").click());
     expect(active_subagent()).toBe("sub-2");
     expect(trigger(container, "subagents").textContent).toContain("琉璃");

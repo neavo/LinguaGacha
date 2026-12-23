@@ -1,4 +1,7 @@
-import { AGENT_STATUS_LABEL_KEYS } from "@frontend/features/agent/agent-round-preview";
+import {
+  AGENT_STATUS_LABEL_KEYS,
+  AGENT_STATUS_TONES,
+} from "@frontend/features/agent/agent-round-preview";
 import { type JSX, memo, useMemo, useState } from "react";
 import { Image } from "lucide-react";
 
@@ -9,8 +12,8 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@frontend/widgets/tabs
 import { AppEditor } from "@frontend/widgets/app-editor/app-editor";
 import { AppPageDialog } from "@frontend/widgets/app-page-dialog";
 import { AppContentState } from "@frontend/widgets/app-content-state";
+import { StatusMark } from "@frontend/widgets/status-mark";
 import { useAgentElapsed } from "@frontend/pages/agent-page/agent-entry-status";
-import { AgentStatusMark } from "@frontend/pages/agent-page/agent-status-mark";
 import { AgentToolImage } from "./agent-tool-image";
 import { format_agent_tool_payload } from "./agent-tool-payload";
 import { format_agent_tool_label } from "./agent-tool-label";
@@ -111,7 +114,7 @@ function AgentToolDetailDialogContent(
             {active ? ` · ${duration}` : ""}
           </span>
         </div>
-        <AgentStatusMark status={entry.status} label={status_label} />
+        <StatusMark tone={AGENT_STATUS_TONES[entry.status]} label={status_label} />
       </div>
 
       <Tabs

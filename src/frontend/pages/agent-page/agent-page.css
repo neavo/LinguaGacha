@@ -563,22 +563,6 @@
   outline-offset: -1px;
 }
 
-.agent-status-mark--running {
-  --status-mark-color: var(--primary);
-}
-
-.agent-status-mark--success {
-  --status-mark-color: var(--ui-success);
-}
-
-.agent-status-mark--warning {
-  --status-mark-color: var(--ui-warning);
-}
-
-.agent-status-mark--error {
-  --status-mark-color: var(--ui-failure);
-}
-
 .agent-thinking-entry__content {
   display: grid;
   grid-template-rows: 0fr;
