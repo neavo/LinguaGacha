@@ -1,14 +1,16 @@
 import { randomUUID } from "node:crypto";
-import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
-import {
-  SESSION_FILE,
-  format_manifest,
-  publish_batch_session,
-  read_batch_entries,
-  read_image_block,
-} from "./batch.mjs";
+const SESSION_FILE = "session.json"; // 识字批量会话索引文件名。
+const PROBE_MIN_REQUESTS = 5; // 图集数达到该值（> 4 张）时拆分探针与余量两份清单。
+const DETAIL_MAX_CHARS = 240; // 单条原始错误或异常正文在摘要中的最大展示长度，供主控判断且不刷屏。
+const SHEET_IMAGE_MIME_TYPES = Object.freeze({
+  ".webp": "image/webp",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".png": "image/png",
+}); // 允许直接打包进识字批量请求的磁盘静态图格式。
 
 // 识字系统提示词：固定前缀利于自动缓存；不提及简繁区分，避免跨体字干扰。
 const RECOGNITION_SYSTEM_PROMPT = [
@@ -26,6 +28,168 @@ const RECOGNITION_SYSTEM_PROMPT = [
   "不要过度思考，仅输出严格合法的 JSON 对象，不加代码块或多余说明，键必须与给定切片编号完全一致：",
   '{"c01":"转写文本","c02":""}',
 ].join("\n");
+
+/** 压缩空白并截断原始文本，便于主控直接结合语义裁决异常原因。 */
+function summarize_detail(text) {
+  if (typeof text !== "string") return null;
+  const compact = text.replace(/\s+/gu, " ").trim();
+  if (!compact) return null;
+  return compact.length <= DETAIL_MAX_CHARS ? compact : `${compact.slice(0, DETAIL_MAX_CHARS)}…`;
+}
+
+/** 读取磁盘识字图集并编码为 `batch_llm_request` 图像内容块，保持原始字节零转码。 */
+function read_sheet_image_block(filePath) {
+  if (!existsSync(filePath)) {
+    throw new Error(`Missing recognition sheet image: ${filePath}`);
+  }
+  const mimeType = SHEET_IMAGE_MIME_TYPES[path.extname(filePath).toLowerCase()];
+  if (!mimeType) {
+    throw new Error(`Unsupported recognition sheet image format: ${filePath}`);
+  }
+  return {
+    type: "image",
+    mime_type: mimeType,
+    data: readFileSync(filePath).toString("base64"),
+  };
+}
+
+/** 剥离模型偶发包裹的 Markdown 代码块围栏并解析为普通 JSON 对象。 */
+function parse_json_object(text) {
+  const trimmed = typeof text === "string" ? text.trim() : "";
+  if (!trimmed) return { ok: false, reason: "empty_response", rawText: trimmed };
+  const fenced = trimmed.match(/^```(?:[a-zA-Z0-9_-]+)?\s*([\s\S]*?)\s*```$/u);
+  const body = fenced ? fenced[1].trim() : trimmed;
+  let value;
+  try {
+    value = JSON.parse(body);
+  } catch {
+    return { ok: false, reason: "invalid_json", rawText: trimmed };
+  }
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return { ok: false, reason: "invalid_json_type", rawText: trimmed };
+  }
+  return { ok: true, value, rawText: trimmed };
+}
+
+/** 按识字会话目录布局构造 `batch_llm_request` 请求清单 JSON 文本。 */
+function format_manifest(ids) {
+  return JSON.stringify(
+    {
+      format: "messages",
+      requests: ids.map((id) => ({ id, input_file: `../inputs/${id}.json` })),
+    },
+    null,
+    2,
+  );
+}
+
+/**
+ * 在同父目录创建临时暂存目录，写出 `session.json`、逐项 `inputs/<id>.json` 与 `requests/*.json`，
+ * 全部写完后原子重命名发布；请求数大于 4 时自动附带探针与余量清单。
+ */
+function publish_session(directory, { requests, session }) {
+  if (typeof directory !== "string" || !directory.trim()) {
+    throw new Error("Recognition session directory must be a non-empty path");
+  }
+  const target = path.resolve(directory); // 最终原子发布的会话目录。
+  if (existsSync(target)) {
+    throw new Error("Recognition session directory already exists");
+  }
+  const stage = path.join(path.dirname(target), `.${path.basename(target)}-${randomUUID()}`); // 同父目录临时暂存目录，写完后原子重命名。
+  try {
+    mkdirSync(stage, { recursive: true });
+    writeFileSync(path.join(stage, SESSION_FILE), JSON.stringify(session, null, 2), "utf8");
+
+    let requestFile = null; // 全量图集请求清单路径。
+    let probeRequestFile = null; // 超过 4 张图集时的单张探针清单路径。
+    let restRequestFile = null; // 探针通过后的余量请求清单路径。
+    if (requests.length > 0) {
+      const stageInputsDir = path.join(stage, "inputs");
+      const stageRequestsDir = path.join(stage, "requests");
+      const finalRequestsDir = path.join(target, "requests"); // 返回路径按最终发布目录计算。
+      mkdirSync(stageInputsDir, { recursive: true });
+      mkdirSync(stageRequestsDir, { recursive: true });
+
+      const ids = []; // 顺序汇总已落盘请求编号，供生成总清单与探针/余量清单。
+      for (const { id, payload } of requests) {
+        writeFileSync(path.join(stageInputsDir, `${id}.json`), JSON.stringify(payload), "utf8");
+        ids.push(id);
+      }
+      const write_stage_manifest = (name, subset) => {
+        writeFileSync(path.join(stageRequestsDir, name), format_manifest(subset), "utf8");
+        return path.join(finalRequestsDir, name);
+      };
+      requestFile = write_stage_manifest("all.json", ids);
+      if (ids.length >= PROBE_MIN_REQUESTS) {
+        probeRequestFile = write_stage_manifest("probe.json", ids.slice(0, 1));
+        restRequestFile = write_stage_manifest("rest.json", ids.slice(1));
+      }
+    }
+
+    renameSync(stage, target);
+    return { directory: target, requestFile, probeRequestFile, restRequestFile };
+  } finally {
+    rmSync(stage, { recursive: true, force: true });
+  }
+}
+
+/** 按顺序读取并解析一份或多份 `batch_llm_request` 结果索引，统一处理协议错误、丢图哨兵与 JSON 解析。 */
+function read_result_entries(resultFiles, knownIds) {
+  const files = typeof resultFiles === "string" ? [resultFiles] : resultFiles;
+  if (!Array.isArray(files) || files.length === 0) {
+    throw new Error("Expected one or more batch_llm_request result files");
+  }
+  const parsedEntries = []; // 保留多批读取顺序，调用方按序覆盖得到每项最新结算状态。
+  for (const file of files) {
+    const resultPath = path.resolve(file);
+    const resultDir = path.dirname(resultPath);
+    const batch = JSON.parse(readFileSync(resultPath, "utf8"));
+    if (!Array.isArray(batch.requests)) {
+      throw new Error(`Invalid batch_llm_request result index: ${resultPath}`);
+    }
+    for (const entry of batch.requests) {
+      if (!knownIds.has(entry.id)) {
+        throw new Error(`Unknown recognition sheet request ID in result file: ${entry.id}`);
+      }
+      if (entry.status === "unfinished" || !entry.result_file) {
+        const failed = entry.status === "failed";
+        parsedEntries.push({
+          id: entry.id,
+          status: failed ? "failed" : "unfinished",
+          reason: failed ? "missing_result_file" : "unfinished",
+          detail: null,
+          value: null,
+        });
+        continue;
+      }
+      const item = JSON.parse(readFileSync(path.resolve(resultDir, entry.result_file), "utf8"));
+      if (item.status !== "succeeded" || item.response?.format !== "messages") {
+        parsedEntries.push({
+          id: entry.id,
+          status: "failed",
+          reason: "request_failed",
+          detail: summarize_detail(typeof item.error === "string" ? item.error : "request_failed"),
+          value: null,
+        });
+        continue;
+      }
+      const parsed = parse_json_object(item.response.text);
+      const reason = !parsed.ok
+        ? parsed.reason
+        : parsed.value._error === "no_image"
+          ? "no_image"
+          : null;
+      parsedEntries.push({
+        id: entry.id,
+        status: "succeeded",
+        reason,
+        detail: reason ? summarize_detail(parsed.rawText) : null,
+        value: reason ? null : parsed.value,
+      });
+    }
+  }
+  return parsedEntries;
+}
 
 /** 中日文与全角标点跨行直接相连，其余语言（含空格分词的拉丁/谚文）按词界补空格；与 layout.py 一致。 */
 function is_cjk_join_char(character) {
@@ -113,11 +277,11 @@ function write_retry_manifest(requestsDir, sheetIds) {
  * 并原子发布统一识字会话与清单（超过 4 张自动附带探针与余量清单）。
  */
 export function createRecognition(scanDirs, directory) {
-  const dirs = normalize_scan_dirs(scanDirs);
-  const batches = []; // 按传入顺序记录各扫描目录及图集张数。
-  const sheets = {}; // 全局顺序请求编号 `s0001..sNNNN` -> 批次下标、原图集编号与切片映射。
+  const dirs = normalize_scan_dirs(scanDirs); // 去重后的扫描目录列表。
+  const batches = []; // 按入参顺序记录各扫描目录的图集数，供读取阶段 1:1 回填。
+  const sheets = {}; // `requestId` -> 所属批次与切片索引的元数据映射。
   const requests = []; // 待发布到 `inputs/<id>.json` 的请求载荷列表。
-  let nextIndex = 0;
+  let nextIndex = 0; // 跨扫描目录递增的图集请求序号。
 
   for (let batchIndex = 0; batchIndex < dirs.length; batchIndex++) {
     const scanDir = dirs[batchIndex];
@@ -140,10 +304,7 @@ export function createRecognition(scanDirs, directory) {
         throw new Error(`Invalid recognition sheet entry: ${sourceSheetId}`);
       }
       const tiles = info.tiles ?? {};
-      const imageBlock = read_image_block(
-        path.resolve(recognizeDir, info.sheetFile),
-        "recognition sheet image",
-      );
+      const imageBlock = read_sheet_image_block(path.resolve(recognizeDir, info.sheetFile));
       nextIndex++;
       const requestId = `s${String(nextIndex).padStart(4, "0")}`;
       sheets[requestId] = { batchIndex, sourceSheetId, tiles };
@@ -165,10 +326,7 @@ export function createRecognition(scanDirs, directory) {
     }
   }
 
-  const published = publish_batch_session(directory, "Recognition session", {
-    requests,
-    session: { batches, sheets },
-  });
+  const published = publish_session(directory, { requests, session: { batches, sheets } });
   return { ...published, sheets: requests.length, batches };
 }
 
@@ -189,7 +347,7 @@ export function readRecognition(directory, resultFiles) {
   const latestByRequest = new Map(); // 已提交图集的最新批次状态、原因与摘要。
   const resolvedText = new Map(); // 跨批累积的合法区域原文（`batchIndex/pageId/regionId` -> 字符串）。
 
-  for (const entry of read_batch_entries(resultFiles, new Set(requestIds), "recognition sheet")) {
+  for (const entry of read_result_entries(resultFiles, new Set(requestIds))) {
     if (entry.reason !== null) {
       latestByRequest.set(entry.id, {
         status: entry.status,

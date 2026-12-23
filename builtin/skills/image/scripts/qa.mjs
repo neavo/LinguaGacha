@@ -1,332 +1,274 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
 
-import { read_image_package_manifest, read_image_writeback, select_image_regions } from "@lg/image";
+const QA_SUBAGENT_THRESHOLD = 20; // 总页数超过该值时派发并行子代理执行有限范围快速检查。
+const QA_MIN_PAGES_PER_SHARD = 10; // 单只子代理最少页数，避免切碎增加调度开销。
+const QA_MAX_PAGES_PER_SHARD = 30; // 单只子代理软上限，匹配图片预算并收敛失败重试半径。
+const QA_MAX_CONCURRENCY = 4; // 对齐单工程子代理并发槽上限。
+// 允许在 `qa-result.json` 中声明的轻量改包动作（需定位画多边形或重划格界的问题记入 `unresolved` 交主代理处理）。
+const QA_REPAIR_ACTIONS = new Set([
+  "splitBubble",
+  "mergeBubble",
+  "editRegions",
+  "setFontSizes",
+  "setAngles",
+  "setTextColors",
+]);
 
-import {
-  SESSION_FILE,
-  publish_batch_session,
-  read_batch_entries,
-  read_image_block,
-  summarize_detail,
-} from "./batch.mjs";
+/** 判断值是否为普通键值对象（排除 null 与数组）。 */
+const is_record = (value) => Boolean(value) && typeof value === "object" && !Array.isArray(value);
+/** 判断值是否为非空白字符串。 */
+const is_non_empty_string = (value) => typeof value === "string" && value.trim() !== "";
 
-const QA_PAGES_PER_REQUEST = 3; // 同资产连续 3 页合批，抑制长思考并保留 180s 超时裕度。
-
-// 视觉 QA 系统提示词：固定前缀利于自动缓存；与识图提示词共用哨兵与输出收尾句式。
-const QA_SYSTEM_PROMPT = [
-  "你是漫画与图片翻译的整册视觉 QA 巡检器。",
-  "每张图为左右对照图：左原图，右译图（右图仅框出未出图区域：青细框=排除或保留原图，黄粗框=缺译文，红粗框=消字或排版失败）。",
-  '未收到图片时，仅回复：{"_error":"no_image"}',
-  "",
-  "请对照画面与对应页面条目表，仅挑出必须由主控精查修复的明显问题，直接放行轻微碰边、细小瑕疵、无框手绘拟声拟态、广告、页码、版权与装饰艺术字：",
-  "1. enable_unframed：青细框中承载有效信息的无框文字（如对白、独白、旁白、标题、简介、界面/图注文字，或对理解剧情与画面有用的招牌、屏幕、纸条、海报等），排除纯拟声拟态与出版杂项。",
-  "2. failure_box：黄粗框或红粗框，简述画面成因（如复杂背景致消字失败、框体过窄致排版失败，或实际属可排除的拟声/杂项）。",
-  "3. bubble_split_error：明显的连体气泡错判（单气泡被误拆导致语句断裂或字号突兀，或多连体气泡未拆导致多泡挤排或错位）。",
-  "4. text_or_layout_defect：明显漏检或漏译应译正文、误译杂项、严重原文错漏，以及影响阅读的异常挤压、错行、缺字、跨框、重影、严重残字、误擦、融色或遮挡。",
-  "",
-  "不要过度思考，仅输出严格合法的 JSON 对象，不加代码块或多余说明（每张输入页均须在 pages 中输出一项，无问题页设 status 为 ok 且 findings 为 []；漏检无编号区域 regionId 填 null）：",
-  '{"pages":[{"path":"<与条目表一致的页面 path>","status":"ok"|"issue","findings":[{"regionId":"r0001","type":"enable_unframed"|"failure_box"|"bubble_split_error"|"text_or_layout_defect","note":"简短依据与建议"}]}]}',
-].join("\n");
-
-/** 校验并归一化待巡检目标列表，承接 `render({ mode: 'qa' })` 产出与对应 `source`/`input`。 */
-function normalize_targets(targets) {
-  const list = Array.isArray(targets) ? targets : [targets];
-  if (list.length === 0) {
-    throw new Error("Expected one or more rendered QA targets");
-  }
-  return list.map((item) => {
-    const reportPath = item?.report?.path;
-    if (
-      !item ||
-      typeof item.source !== "string" ||
-      !item.source.trim() ||
-      typeof item.input !== "string" ||
-      !item.input.trim() ||
-      typeof item.qa_path !== "string" ||
-      !item.qa_path.trim() ||
-      typeof reportPath !== "string" ||
-      !reportPath.trim()
-    ) {
-      throw new Error(
-        "Each QA inspection target requires source, input, qa_path, and report.path from render({ mode: 'qa' })",
-      );
-    }
-    return {
-      source: path.resolve(item.source),
-      input: path.resolve(item.input),
-      qaPath: path.resolve(item.qa_path),
-      reportPath: path.resolve(reportPath),
-    };
-  });
-}
-
-/** 构造单页紧凑条目表，供视觉巡检直接核对原文、译文、字号与失败原因。 */
-function format_page_manifest(file, textsByRegion) {
-  const lines = [`### Page: ${file.path}`];
-  if (file.entries.length === 0) {
-    lines.push("- (无检出区域)");
-    return lines.join("\n");
-  }
-  for (const entry of file.entries) {
-    const tags = [entry.kind, entry.output];
-    if (entry.fontSize !== undefined) tags.push(`fs=${entry.fontSize}`);
-    if (entry.reason) tags.push(`ERR=${entry.reason}`);
-    const text = textsByRegion.get(`${file.pageId}/${entry.regionId}`) ?? { src: "", dst: "" };
-    const prefix = `- ${entry.regionId}(${tags.join(",")}) src=${JSON.stringify(text.src)}`;
-    lines.push(
-      entry.output === "original" ? prefix : `${prefix} => dst=${JSON.stringify(text.dst)}`,
-    );
-  }
-  return lines.join("\n");
-}
-
-/** 规范化单页巡检 finding 列表，过滤非法项并保留空编号漏检线索。 */
-function normalize_findings(raw) {
-  if (!Array.isArray(raw)) return [];
-  const findings = [];
-  for (const item of raw) {
-    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
-    const regionId =
-      typeof item.regionId === "string" && item.regionId.trim() ? item.regionId.trim() : null;
-    const type = typeof item.type === "string" && item.type.trim() ? item.type.trim() : "unknown";
-    const note = typeof item.note === "string" ? item.note.trim() : "";
-    findings.push({ regionId, type, note });
-  }
-  return findings;
-}
-
-/** 根据所属请求解析状态与单页路径，统一裁决该页是否通过、命中问题或触发兜底。 */
-function resolve_page_verdict(state, pagePath) {
-  if (!state) return { fallback: true, fallbackReason: "pending", isIssue: false, findings: [] };
-  if (!state.ok)
-    return { fallback: true, fallbackReason: state.reason, isIssue: false, findings: [] };
-  const judged = state.byPath.get(pagePath);
-  if (!judged) {
-    return {
-      fallback: true,
-      fallbackReason: "missing_or_invalid_page",
-      isIssue: false,
-      findings: [],
-    };
-  }
+/** 仅提取条目变更的核心生效字段做幂等去重与冲突比较，忽略提示性 `reason` 差异。 */
+function item_update_payload({ item_id, dst, status }) {
   return {
-    fallback: false,
-    fallbackReason: null,
-    isIssue: judged.status === "issue",
-    findings: judged.findings,
+    item_id,
+    ...(dst !== undefined ? { dst } : {}),
+    ...(status !== undefined ? { status } : {}),
   };
 }
 
-/**
- * 读取一组 QA 渲染结果与对应原稿/写回快照，按同资产连续 3 页打包为 `batch_llm_request` 巡检会话
- * （超过 4 个请求自动附带探针与余量清单）。直接读取磁盘 QA 图片字节编码，零二次转码。
- */
-export function createQaInspection(targets, directory) {
-  const normalized = normalize_targets(targets);
-  const pages = []; // 按资产与页序记录全部待巡检页元数据，供读取阶段保底与直出路径。
-  const requestPages = {}; // `requestId` -> 该请求涵盖的页面路径数组，供读取阶段检测漏页。
-  const requestPayloads = []; // 待发布到 `inputs/<id>.json` 的请求载荷列表。
-  let requestSeq = 0;
+/** 读取结果对象中的可选数组字段；省略视为空数组，非数组则登记结构异常防止静默吞数据。 */
+function read_optional_list(data, field, issues, filePath, source) {
+  const value = data[field];
+  if (value === undefined) return [];
+  if (Array.isArray(value)) return value;
+  issues.push({ file: filePath, source, reason: `invalid_${field}` });
+  return [];
+}
 
-  for (const target of normalized) {
-    const report = JSON.parse(readFileSync(target.reportPath, "utf8"));
-    if (typeof report?.asset_path !== "string" || !Array.isArray(report.files)) {
-      throw new Error(`Invalid image QA report: ${target.reportPath}`);
-    }
-    const { book, records } = read_image_package_manifest(target.source);
-    const selected = select_image_regions(book);
-    const activeRecords = records.filter(({ pageId, regionId }) =>
-      selected.has(`${pageId}/${regionId}`),
-    );
-    const writeback = read_image_writeback(
-      JSON.parse(readFileSync(target.input, "utf8")),
-      activeRecords,
-    );
-    const textsByRegion = new Map(); // `pageId/regionId` -> 当前快照原文与译文。
-    for (let i = 0; i < activeRecords.length; i++) {
-      const record = activeRecords[i];
-      const decision = writeback[i];
-      textsByRegion.set(`${record.pageId}/${record.regionId}`, {
-        src: record.message,
-        dst: decision.output === "translated" ? decision.text : "",
-      });
-    }
-
-    for (let offset = 0; offset < report.files.length; offset += QA_PAGES_PER_REQUEST) {
-      const group = report.files.slice(offset, offset + QA_PAGES_PER_REQUEST);
-      requestSeq++;
-      const requestId = `q${String(requestSeq).padStart(4, "0")}`;
-      const content = []; // 单请求内按页交替组装的条目表文本块与对照图块。
-      const pagePaths = []; // 本请求覆盖的页面 path 列表，供读取阶段校验漏页。
-
-      for (const file of group) {
-        const qaFile = path.resolve(target.qaPath, file.qa);
-        const imageBlock = read_image_block(qaFile, "QA preview image");
-        content.push({ type: "text", text: format_page_manifest(file, textsByRegion) });
-        content.push(imageBlock);
-        pagePaths.push(file.path);
-
-        // 从报告抽取硬失败项（红/黄框），无论视觉巡检结果如何都强制进入精查。
-        const hardFailures = (file.entries ?? [])
-          .filter((entry) => entry.reason)
-          .map(({ regionId, reason }) => ({ regionId, reason }));
-        pages.push({
-          asset_path: report.asset_path,
-          pageId: file.pageId,
-          path: file.path,
-          qaFile,
-          requestId,
-          hardFailures,
-        });
-      }
-
-      requestPages[requestId] = pagePaths;
-      requestPayloads.push({
-        id: requestId,
-        payload: {
-          messages: [
-            { role: "system", content: QA_SYSTEM_PROMPT },
-            { role: "user", content },
-          ],
-        },
-      });
-    }
+/** 读取待收拢的 QA 计划（支持直接传 `planQa` 返回对象或 `qa-plan.json` 路径）。 */
+function read_expected_pages(planInput) {
+  const plan =
+    typeof planInput === "string"
+      ? JSON.parse(readFileSync(path.resolve(planInput), "utf8"))
+      : planInput;
+  const pages = !is_record(plan)
+    ? null
+    : plan.mode === "subagents" && Array.isArray(plan.shards)
+      ? plan.shards.flatMap((shard) => (Array.isArray(shard?.pages) ? shard.pages : []))
+      : Array.isArray(plan.pages)
+        ? plan.pages
+        : null;
+  if (!pages || pages.length === 0) {
+    throw new Error("Invalid QA plan: expected non-empty pages or shards from planQa");
   }
-
-  if (requestPayloads.length === 0) {
-    throw new Error("QA inspection requires at least one rendered page");
-  }
-
-  const published = publish_batch_session(directory, "QA inspection", {
-    requests: requestPayloads,
-    session: { pages, requests: requestPages },
-  });
-  return { ...published, pages: pages.length, requests: requestPayloads.length };
+  return pages;
 }
 
 /**
- * 解析并合并一份或多份批量视觉 QA 巡检结果，并集汇总「硬红黄框页 + 巡检命中页 + 异常/未查兜底页」。
- * 支持单独核验探针结果（未提交请求计入 `pendingRequests` 而不记入 `issues`），不发起局部重试。
+ * 读取一组 QA 渲染报告，按总页数决定主代理直查（`<= 20`）或并行子代理分片（`> 20`）。
+ * 分片沿原资产与页序连续均分，严格保证每片 10–30 页且单批并发不超过 4 只。
  */
-export function readQaInspection(directory, resultFiles) {
-  const root = path.resolve(directory);
-  const sessionPath = path.join(root, SESSION_FILE);
-  const session = JSON.parse(readFileSync(sessionPath, "utf8"));
-  if (
-    !Array.isArray(session?.pages) ||
-    !session?.requests ||
-    typeof session.requests !== "object"
-  ) {
-    throw new Error(`Invalid QA inspection session: ${sessionPath}`);
+export function planQa(targets) {
+  const list = Array.isArray(targets) ? targets : [targets]; // 统一单目标与多目标入参。
+  if (list.length === 0) throw new Error("Expected one or more rendered QA targets");
+
+  const pages = []; // 沿原资产与页序展平的全部待查页清单。
+  for (const item of list) {
+    const reportPath = item?.report?.path;
+    if (!is_non_empty_string(item?.qa_path) || !is_non_empty_string(reportPath)) {
+      throw new Error(
+        "Each QA target requires qa_path and report.path from render({ mode: 'qa' })",
+      );
+    }
+    const qaPath = path.resolve(item.qa_path); // 对照图所在目录，用于拼出绝对路径。
+    const resolvedReport = path.resolve(reportPath); // 当前资产的 `report.json` 路径。
+    const report = JSON.parse(readFileSync(resolvedReport, "utf8"));
+    if (!is_non_empty_string(report?.asset_path) || !Array.isArray(report.files)) {
+      throw new Error(`Invalid image QA report: ${resolvedReport}`);
+    }
+    for (const file of report.files) {
+      pages.push({
+        asset_path: report.asset_path,
+        pageId: file.pageId,
+        path: file.path,
+        qaFile: path.resolve(qaPath, file.qa),
+        entries: Array.isArray(file.entries) ? file.entries : [],
+      });
+    }
+  }
+  if (pages.length === 0) throw new Error("QA plan requires at least one rendered page");
+
+  if (pages.length <= QA_SUBAGENT_THRESHOLD) {
+    return { mode: "direct", totalPages: pages.length, pages, shards: [] };
   }
 
-  const requestIds = Object.keys(session.requests);
-  const latestByRequest = new Map(); // `requestId` -> 最新一次协议解析状态及各合法页判定映射。
-
-  for (const entry of read_batch_entries(resultFiles, new Set(requestIds), "QA inspection")) {
-    if (entry.reason !== null) {
-      latestByRequest.set(entry.id, {
-        ok: false,
-        status: entry.status,
-        reason: entry.reason,
-        detail: entry.detail,
-        byPath: null,
-      });
-      continue;
-    }
-
-    if (!Array.isArray(entry.value.pages)) {
-      latestByRequest.set(entry.id, {
-        ok: false,
-        status: "succeeded",
-        reason: "invalid_pages_field",
-        detail: summarize_detail(JSON.stringify(entry.value)),
-        byPath: null,
-      });
-      continue;
-    }
-
-    const expectedPaths = new Set(session.requests[entry.id]);
-    const byPath = new Map(); // 仅收录路径合法且状态有效的页面；缺失或非法页留空以触发统一兜底。
-    for (const item of entry.value.pages) {
-      if (!item || typeof item !== "object" || Array.isArray(item)) continue;
-      const pagePath = typeof item.path === "string" ? item.path.trim() : "";
-      if (!expectedPaths.has(pagePath)) continue;
-      const findings = normalize_findings(item.findings);
-      const rawStatus = typeof item.status === "string" ? item.status.trim() : "";
-      const isIssue = findings.length > 0 || rawStatus === "issue";
-      if (!isIssue && rawStatus !== "ok") continue;
-      byPath.set(pagePath, { status: isIssue ? "issue" : "ok", findings });
-    }
-    latestByRequest.set(entry.id, {
-      ok: true,
-      status: "succeeded",
-      reason: null,
-      detail: null,
-      byPath,
+  // 兼顾 4 并发下限（每片 >= 10 页）与单只图片预算软上限（每片 <= 30 页）。
+  const shardCount = Math.max(
+    Math.min(QA_MAX_CONCURRENCY, Math.floor(pages.length / QA_MIN_PAGES_PER_SHARD)),
+    Math.ceil(pages.length / QA_MAX_PAGES_PER_SHARD),
+  );
+  const baseSize = Math.floor(pages.length / shardCount); // 每片基础页数。
+  const extra = pages.length % shardCount; // 前 `extra` 片各多分配 1 页以均匀消余。
+  const shards = []; // 按连续页序切出的并行子代理分片列表。
+  for (let index = 0, offset = 0; index < shardCount; index++) {
+    const size = baseSize + (index < extra ? 1 : 0);
+    const slice = pages.slice(offset, offset + size);
+    offset += size;
+    shards.push({
+      shardId: `s${index + 1}`,
+      pageCount: slice.length,
+      assets: [...new Set(slice.map((page) => page.asset_path))],
+      pages: slice,
     });
   }
+  return { mode: "subagents", totalPages: pages.length, shards };
+}
 
-  const issues = []; // 已提交请求中的异常与漏页摘要，供探针核验、回退与汇报使用。
-  let resolvedRequests = 0; // 已完整返回全部页面合法判定的请求数。
-  let pendingRequests = 0; // 尚未出现在任何结果文件中的请求数（如仅检查探针时）。
-  for (const requestId of requestIds) {
-    const pagePaths = session.requests[requestId];
-    const state = latestByRequest.get(requestId);
-    if (!state) {
-      pendingRequests++;
+/**
+ * 确定性收拢各子代理产出的 `qa-result.json`，核对页面全覆盖与条目冲突并按资产归类改包指令。
+ * 主代理依据 `complete`、`missingPages`、`itemConflicts`、`issues` 与 `unresolved` 决定直接提交或局部介入。
+ */
+export function mergeQa(planInput, resultFiles) {
+  const expectedPages = read_expected_pages(planInput); // 计划中必须覆盖的全部页面。
+  const files = typeof resultFiles === "string" ? [resultFiles] : resultFiles;
+  if (!Array.isArray(files)) throw new Error("Expected QA result file path or array of paths");
+
+  const expectedPaths = new Set(expectedPages.map((page) => page.path)); // 合法页面路径索引。
+  const reviewedPaths = new Set(); // 已确认完成审查的页面路径集合。
+  const updatesById = new Map(); // `item_id` -> 首次收录的条目更新及来源分片。
+  const conflictedIds = new Set(); // 跨结果文件发生字段冲突的 `item_id`，不进入可提交列表。
+  const itemConflicts = []; // 条目冲突明细，交主代理仲裁。
+  const repairsByAsset = {}; // 按 `asset_path` 归类的待执行改包指令列表。
+  const highRiskByKey = new Map(); // 按 `asset_path/pageId` 去重的高风险页清单。
+  const acceptedMinor = []; // 汇总的轻微瑕疵放行摘要。
+  const unresolved = []; // 须由主代理仲裁的未决项（绝不静默丢弃）。
+  const issues = []; // 结果文件解析、字段格式或契约异常记录。
+  let repairActions = 0; // 跨资产有效改包动作总数。
+
+  for (const file of files) {
+    const filePath = path.resolve(file);
+    let data;
+    try {
+      data = JSON.parse(readFileSync(filePath, "utf8"));
+    } catch (error) {
+      issues.push({
+        file: filePath,
+        reason: "invalid_json",
+        detail: error instanceof Error ? error.message : String(error),
+      });
       continue;
     }
-    if (!state.ok) {
-      issues.push({
-        requestId,
-        status: state.status,
-        reason: state.reason,
-        detail: state.detail,
-        pages: pagePaths,
-      });
+    if (!is_record(data)) {
+      issues.push({ file: filePath, reason: "invalid_result_object" });
+      continue;
+    }
+    const source = is_non_empty_string(data.shardId) ? data.shardId.trim() : filePath; // 冲突与异常归属标识。
+
+    if (!Array.isArray(data.reviewedPages)) {
+      issues.push({ file: filePath, source, reason: "missing_reviewed_pages" });
     } else {
-      const missing = pagePaths.filter((pagePath) => !state.byPath.has(pagePath)); // 请求成功但漏回或状态非法的页面。
-      if (missing.length > 0) {
-        issues.push({
-          requestId,
-          status: "succeeded",
-          reason: "missing_or_invalid_page",
-          detail: `missing or invalid pages: ${missing.join(", ")}`,
-          pages: missing,
-        });
-      } else {
-        resolvedRequests++;
+      for (const pagePath of data.reviewedPages) {
+        if (typeof pagePath === "string" && expectedPaths.has(pagePath))
+          reviewedPaths.add(pagePath);
+        else issues.push({ file: filePath, source, reason: "unknown_reviewed_page", pagePath });
       }
     }
-  }
 
-  const inspectPages = []; // 需交主控精查的页面清单（按原资产页序保持顺序）。
-  for (const page of session.pages) {
-    const verdict = resolve_page_verdict(latestByRequest.get(page.requestId), page.path);
-    if (page.hardFailures.length > 0 || verdict.fallback || verdict.isIssue) {
-      inspectPages.push({
-        asset_path: page.asset_path,
-        pageId: page.pageId,
-        path: page.path,
-        qaFile: page.qaFile,
-        hardFailures: page.hardFailures,
-        findings: verdict.findings,
-        fallback: verdict.fallback,
-        fallbackReason: verdict.fallbackReason,
-      });
+    // 校验条目更新：`item_id` 对齐工程正整数主键，且至少修改 `dst` 或 `status` 之一。
+    for (const update of read_optional_list(data, "itemUpdates", issues, filePath, source)) {
+      if (
+        !is_record(update) ||
+        !Number.isInteger(update.item_id) ||
+        update.item_id < 1 ||
+        (update.dst === undefined && update.status === undefined)
+      ) {
+        issues.push({ file: filePath, source, reason: "invalid_item_update", update });
+        continue;
+      }
+      const existing = updatesById.get(update.item_id);
+      if (!existing) updatesById.set(update.item_id, { update, source });
+      else if (
+        !isDeepStrictEqual(item_update_payload(existing.update), item_update_payload(update))
+      ) {
+        conflictedIds.add(update.item_id);
+        itemConflicts.push({
+          item_id: update.item_id,
+          existing: { source: existing.source, update: existing.update },
+          incoming: { source, update },
+        });
+      }
+    }
+
+    // 校验改包动作白名单与参数载体，提前拦截接口名错位或空载荷。
+    for (const repair of read_optional_list(data, "packageRepairs", issues, filePath, source)) {
+      if (
+        !is_record(repair) ||
+        !is_non_empty_string(repair.asset_path) ||
+        !QA_REPAIR_ACTIONS.has(repair.action) ||
+        (!is_record(repair.params) && !Array.isArray(repair.params))
+      ) {
+        issues.push({ file: filePath, source, reason: "invalid_package_repair", repair });
+        continue;
+      }
+      (repairsByAsset[repair.asset_path] ??= []).push({ ...repair, source });
+      repairActions++;
+    }
+
+    for (const page of read_optional_list(data, "highRiskPages", issues, filePath, source)) {
+      if (
+        !is_record(page) ||
+        !is_non_empty_string(page.asset_path) ||
+        !is_non_empty_string(page.pageId)
+      ) {
+        issues.push({ file: filePath, source, reason: "invalid_high_risk_page", page });
+        continue;
+      }
+      const key = `${page.asset_path}/${page.pageId}`;
+      if (!highRiskByKey.has(key)) highRiskByKey.set(key, page);
+    }
+
+    for (const note of read_optional_list(data, "acceptedMinor", issues, filePath, source)) {
+      if (is_non_empty_string(note)) acceptedMinor.push(note.trim());
+    }
+
+    // 未决项兼容对象与纯文本，非法项登记 `issues`，绝不静默放行。
+    for (const entry of read_optional_list(data, "unresolved", issues, filePath, source)) {
+      if (is_record(entry)) unresolved.push({ ...entry, source });
+      else if (is_non_empty_string(entry)) unresolved.push({ issue: entry.trim(), source });
+      else issues.push({ file: filePath, source, reason: "invalid_unresolved_entry", entry });
     }
   }
 
+  // 冲突 `item_id` 留待主代理按 `itemConflicts` 仲裁，不自动落入可提交列表。
+  const itemUpdates = [...updatesById.entries()]
+    .filter(([id]) => !conflictedIds.has(id))
+    .map(([, record]) => record.update);
+  const missingPages = expectedPages
+    .filter((page) => !reviewedPaths.has(page.path))
+    .map(({ asset_path, pageId, path: pagePath, qaFile }) => ({
+      asset_path,
+      pageId,
+      path: pagePath,
+      qaFile,
+    })); // 未被任何结果文件覆盖的目标页。
+  const highRiskPages = [...highRiskByKey.values()]; // 去重后的高风险页列表，供定点复核使用。
+
   return {
-    complete: pendingRequests === 0 && issues.length === 0,
-    totalPages: session.pages.length,
-    passedPages: session.pages.length - inspectPages.length,
-    resolvedRequests,
-    pendingRequests,
-    inspectPages,
-    noImage: issues.some((issue) => issue.reason === "no_image"),
+    complete:
+      missingPages.length === 0 &&
+      itemConflicts.length === 0 &&
+      unresolved.length === 0 &&
+      issues.length === 0,
+    stats: {
+      totalPages: expectedPages.length,
+      reviewedPages: expectedPages.length - missingPages.length,
+      missingPages: missingPages.length,
+      itemUpdates: itemUpdates.length,
+      repairActions,
+      highRiskPages: highRiskPages.length,
+      unresolved: unresolved.length,
+    },
+    missingPages,
+    itemConflicts,
     issues,
+    itemUpdates,
+    repairsByAsset,
+    highRiskPages,
+    acceptedMinor,
+    unresolved,
   };
 }

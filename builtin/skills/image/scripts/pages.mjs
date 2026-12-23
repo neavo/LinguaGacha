@@ -81,9 +81,14 @@ export async function inspect_page(directory, target, output) {
   const preview = path.resolve(output);
   if (path.extname(preview).toLowerCase() !== ".png" || existsSync(preview))
     throw new Error("Page preview requires a new PNG path");
+  const resolved = path.resolve(directory);
+  // 兼容直接传入只读展开目录（如 `sources/<asset>`）或准备目录（其下含 `package/`）。
+  const root = existsSync(path.join(resolved, IMAGE_STATE_MEMBER))
+    ? resolved
+    : path.join(resolved, "package");
   return pixels("inspect_page", {
     ...target,
-    root: path.resolve(directory, "package"),
+    root,
     maxEdge: AGENT_IMAGE_MAX_EDGE,
     output: preview,
   });
