@@ -1,7 +1,7 @@
 import type { ModelThinkingLevel } from "../domain/model";
 import { is_json_record, type JsonRecord } from "../domain/json";
 import { LOCALES, type Locale } from "../domain/app-language";
-import type { AgentSubagentSummary, AgentToolSubagentMeta } from "./agent-subagent";
+import type { AgentSubagentIdentity, AgentSubagentSummary } from "./agent-subagent";
 
 /** 工程知识和工作区预览共用 UTF-8 文档字节上限。 */
 export const AGENT_DOCUMENT_MAX_BYTES = 2 * 1024 * 1024;
@@ -133,7 +133,7 @@ type AgentToolEntryBase = JsonRecord & {
   imageCount: number; // 未提交回执或无图时为 0。
   createdAt: number; // 工具执行起点，缺少实测耗时时取回执时间戳。
   endedAt: number | null; // 实测执行区间的终点，运行中或缺少实测耗时时为 null。
-  subagent?: AgentToolSubagentMeta; // `subagent` 工具调用关联的子代理身份，供主时间线直达只读视图。
+  subagent?: AgentSubagentIdentity; // `subagent` 工具调用关联的子代理身份，供主时间线直达只读视图。
 };
 
 /** 工具终帧按顺序保留文本块原文。数组为空表示没有文本输出，块间排版由前端负责。 */

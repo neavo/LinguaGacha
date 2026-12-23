@@ -26,6 +26,7 @@ import type {
   AgentAssistantMessagePart,
   AgentSkillSnapshot,
 } from "@shared/agent";
+import type { AgentSubagentIdentity } from "@shared/agent-subagent";
 import { useI18n } from "@frontend/app/locale/locale-context";
 import { AppButton } from "@frontend/widgets/app-button";
 import { StatusMark } from "@frontend/widgets/status-mark";
@@ -37,7 +38,7 @@ import {
 } from "@shared/agent-reference";
 import { AgentMentionToken } from "./agent-mention-token";
 import { AgentMarkdown } from "./lazy-agent-markdown";
-import { useAgentElapsed } from "@frontend/pages/agent-page/agent-entry-status";
+import { useAgentElapsed } from "@frontend/features/agent/agent-elapsed";
 import { useAgentFollowLatest } from "./agent-scroll";
 import { AgentToolDetailDialog } from "./agent-tool-detail-dialog";
 import { AgentResponseAnnotationSelection } from "./agent-response-annotation-selection";
@@ -67,7 +68,7 @@ type AgentTimelineProps = {
   revision_disabled: boolean;
   continue_disabled: boolean;
   annotation_disabled: boolean;
-  on_open_subagent?: ((id: string) => void) | undefined;
+  on_open_subagent?: ((subagent: AgentSubagentIdentity) => void) | undefined;
 };
 
 /** 时间线订阅轮次顺序，仅在本地保存工具详情选择。 */
@@ -136,7 +137,7 @@ type AgentRoundProps = {
   revision_disabled: boolean;
   continue_disabled: boolean;
   on_open_tool: (id: string) => void;
-  on_open_subagent?: ((id: string) => void) | undefined;
+  on_open_subagent?: ((subagent: AgentSubagentIdentity) => void) | undefined;
 };
 
 /** 单个轮次统一渲染用户消息、公开条目、恢复入口与最终状态。 */
@@ -386,7 +387,7 @@ type AgentEntryViewProps = {
   entry: Exclude<AgentEntry, { kind: "user_message" }>;
   t: Translate;
   on_open_tool: (id: string) => void;
-  on_open_subagent?: ((id: string) => void) | undefined;
+  on_open_subagent?: ((subagent: AgentSubagentIdentity) => void) | undefined;
   compact_available: boolean;
   on_compact: () => void;
   latest_compaction: boolean;

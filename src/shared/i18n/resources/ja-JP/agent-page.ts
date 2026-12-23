@@ -152,8 +152,6 @@ export const ja_jp_agent_page = {
     output: "出力",
   },
   subagent: {
-    back_to_conversation: "会話に戻る",
-    work_dir: "作業フォルダー",
     personas: {
       yuzu: "柚子",
       serena: "セレナ",

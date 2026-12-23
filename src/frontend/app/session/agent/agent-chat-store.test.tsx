@@ -604,9 +604,7 @@ describe("AgentChatStore", () => {
     // 1. 右侧最新批次切片更新与按 id 路由的子代理流式增量。
     const summary = {
       id: "42",
-      toolEntryId: "tool:1:call-1",
       persona: "yuzu" as const,
-      workDir: "work/subagents/yuzu-1",
       status: "running" as const,
       createdAt: 100,
       endedAt: null,
@@ -650,7 +648,7 @@ describe("AgentChatStore", () => {
     await vi.waitFor(() => expect(sub_events).toEqual([{ type: "resync" }]));
 
     // 4. 按需拉取指定子代理快照通过 GET /api/agent/subagent 携带 id 参数。
-    const sub_snapshot = { chatId: "test-chat", subagent: summary, entries: [sub_entry] };
+    const sub_snapshot = { chatId: "test-chat", entries: [sub_entry] };
     api.api_get.mockResolvedValueOnce(sub_snapshot);
     await expect(store.read_subagent("42")).resolves.toEqual(sub_snapshot);
     expect(api.api_get).toHaveBeenLastCalledWith("/api/agent/subagent?chatId=test-chat&id=42");

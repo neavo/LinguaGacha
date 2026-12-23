@@ -338,9 +338,8 @@ describe("AgentChat 子代理端到端、隔离与重开恢复", () => {
       );
 
       // 4. 按需拉取子代理时间线 & 读取子代理内工具产生的图片。
-      const subWithImage = subagents.find((s) => s.workDir === seen_work_dirs[0])!;
+      const subWithImage = toolEntries.find((e) => e.input.includes("任务A"))!.subagent!;
       const liveSnapshot = await chat.read_subagent_snapshot("sub-e2e", subWithImage.id);
-      expect(liveSnapshot.subagent.id).toBe(subWithImage.id);
       const subTool = liveSnapshot.entries.find(
         (e) => e.kind === "tool_call" && e.toolName === "workspace_run",
       );
@@ -382,7 +381,7 @@ describe("AgentChat 子代理端到端、隔离与重开恢复", () => {
       await talk(reopened, "普通追问");
       expect(reopened.subagents).toEqual([]);
       const archived = await reopened.read_subagent_snapshot("sub-e2e", subWithImage.id);
-      expect(archived.subagent.id).toBe(subWithImage.id);
+      expect(archived.entries.some((e) => e.id === subTool!.id)).toBe(true);
     } finally {
       await reopened?.close();
       await reopenedStore?.close();

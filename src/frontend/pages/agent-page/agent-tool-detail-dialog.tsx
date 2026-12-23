@@ -13,7 +13,7 @@ import { AppEditor } from "@frontend/widgets/app-editor/app-editor";
 import { AppPageDialog } from "@frontend/widgets/app-page-dialog";
 import { AppContentState } from "@frontend/widgets/app-content-state";
 import { StatusMark } from "@frontend/widgets/status-mark";
-import { useAgentElapsed } from "@frontend/pages/agent-page/agent-entry-status";
+import { useAgentElapsed } from "@frontend/features/agent/agent-elapsed";
 import { AgentToolImage } from "./agent-tool-image";
 import { format_agent_tool_payload } from "./agent-tool-payload";
 import { format_agent_tool_label } from "./agent-tool-label";

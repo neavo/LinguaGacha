@@ -143,8 +143,6 @@ export const zh_cn_agent_page = {
     output: "输出",
   },
   subagent: {
-    back_to_conversation: "返回对话",
-    work_dir: "工作目录",
     personas: {
       yuzu: "柚子",
       serena: "瑟蕾娜",

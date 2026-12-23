@@ -12,28 +12,22 @@ export function is_agent_subagent_persona_id(value: unknown): value is AgentSuba
   return typeof value === "string" && PERSONA_SET.has(value);
 }
 
-/** 主对话工具条目关联的子代理稳定元信息，供历史回看直接定位。 */
-export type AgentToolSubagentMeta = JsonRecord & {
+/** 主对话工具条目与工作区选中态共用的子代理身份，供历史回看直达与组头展示。 */
+export type AgentSubagentIdentity = JsonRecord & {
   id: string; // 子会话 ID 的字符串形式
-  persona: AgentSubagentPersonaId;
-  workDir: string; // 工作区相对路径
+  persona: AgentSubagentPersonaId; // 分配到的角色槽位身份
 };
 
 /** 公开在主快照中的轻量摘要，仅承载当前活动分支最新批次的 0–4 位子代理。 */
-export type AgentSubagentSummary = JsonRecord & {
-  id: string;
-  toolEntryId: string; // 对应主时间线上的 `subagent` 工具条目 ID
-  persona: AgentSubagentPersonaId;
-  workDir: string;
-  status: AgentEntryStatus;
-  createdAt: number;
-  endedAt: number | null;
+export type AgentSubagentSummary = AgentSubagentIdentity & {
+  status: AgentEntryStatus; // 对齐主时间线工具条目终态
+  createdAt: number; // 子代理启动时间戳
+  endedAt: number | null; // 实测结束时间戳，运行中或缺少实测耗时时为 null
   activity: string | null; // 运行中的简短动态（子工具名或最新脚本尾行）
 };
 
 /** 按需拉取的单个子代理完整只读时间线快照。 */
 export type AgentSubagentSnapshot = JsonRecord & {
-  chatId: string;
-  subagent: AgentSubagentSummary;
-  entries: AgentEntry[];
+  chatId: string; // 所属主对话身份，校验跨会话一致性
+  entries: AgentEntry[]; // 按顺序投影的完整只读条目列表
 };

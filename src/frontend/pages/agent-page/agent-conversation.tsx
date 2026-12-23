@@ -39,6 +39,7 @@ import {
 } from "lucide-react";
 
 import type { ModelSelectionInput } from "@shared/model-selection";
+import type { AgentSubagentIdentity } from "@shared/agent-subagent";
 import {
   AGENT_INPUT_QUEUE_LIMIT,
   type AgentChatModelBinding,
@@ -330,7 +331,7 @@ export function AgentConversation({
 }: {
   active?: boolean;
   chat_id?: string;
-  on_open_subagent?: ((id: string) => void) | undefined;
+  on_open_subagent?: ((subagent: AgentSubagentIdentity) => void) | undefined;
 }): JSX.Element {
   const { t } = useI18n();
   const { navigate_to_route } = useAppNavigation();

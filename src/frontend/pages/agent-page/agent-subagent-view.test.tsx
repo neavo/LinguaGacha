@@ -2,7 +2,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentEntry, AgentToolEntry } from "@shared/agent";
-import type { AgentSubagentSnapshot, AgentSubagentSummary } from "@shared/agent-subagent";
+import type { AgentSubagentSnapshot } from "@shared/agent-subagent";
 import { LocaleProvider } from "@frontend/app/locale/locale-provider";
 import { AgentChatStoreContext } from "@frontend/app/session/agent/agent-chat-context";
 import type {
@@ -13,7 +13,6 @@ import { TooltipProvider } from "@frontend/widgets/tooltip";
 import { AgentSubagentView } from "./agent-subagent-view";
 
 const api_blob_mock = vi.hoisted(() => vi.fn());
-const file_action_run = vi.hoisted(() => vi.fn(async () => {}));
 const push_error_toast = vi.hoisted(() => vi.fn());
 
 vi.mock("@frontend/app/desktop/desktop-api", () => ({
@@ -24,9 +23,6 @@ vi.mock("@frontend/app/feedback/desktop-toast", () => ({
 }));
 vi.mock("@frontend/app/appearance/appearance-context", () => ({
   useAppearance: () => ({ resolved_theme: "light" }),
-}));
-vi.mock("./use-agent-file-action", () => ({
-  useAgentFileAction: () => ({ pending: false, run: file_action_run }),
 }));
 
 class NoopResizeObserver implements ResizeObserver {
@@ -48,7 +44,6 @@ describe("AgentSubagentView", () => {
     URL.createObjectURL = vi.fn(() => "blob:subagent-tool-image");
     URL.revokeObjectURL = vi.fn();
     api_blob_mock.mockReset().mockResolvedValue(new Blob(["img"], { type: "image/png" }));
-    file_action_run.mockReset().mockResolvedValue(undefined);
     push_error_toast.mockReset();
   });
 
@@ -64,23 +59,15 @@ describe("AgentSubagentView", () => {
 
   function create_store(options: {
     read_subagent: ReturnType<typeof vi.fn<(id: string) => Promise<AgentSubagentSnapshot>>>;
-    subagents?: readonly AgentSubagentSummary[];
   }) {
     const subagent_listeners = new Set<(event: AgentSubagentStreamEvent) => void>();
-    const summary_listeners = new Set<() => void>();
     const skills_slice = { skills: [] };
-    let subagents_slice: readonly AgentSubagentSummary[] = options.subagents ?? [];
     const run_output_slice = {};
     const store = {
       get_chat_id: () => "chat-1",
       subscribe_controls: () => () => {},
       get_skills: () => skills_slice,
       subscribe_skills: () => () => {},
-      get_subagents: () => subagents_slice,
-      subscribe_subagents: (listener: () => void) => {
-        summary_listeners.add(listener);
-        return () => summary_listeners.delete(listener);
-      },
       get_run_output: () => run_output_slice,
       subscribe_run_output: () => () => {},
       read_subagent: options.read_subagent,
@@ -92,23 +79,8 @@ describe("AgentSubagentView", () => {
     const emit = (event: AgentSubagentStreamEvent) => {
       for (const listener of subagent_listeners) listener(event);
     };
-    const set_subagents = (next: readonly AgentSubagentSummary[]) => {
-      subagents_slice = next;
-      for (const listener of summary_listeners) listener();
-    };
-    return { store, emit, set_subagents };
+    return { store, emit };
   }
-
-  const summary: AgentSubagentSummary = {
-    id: "42",
-    toolEntryId: "tool:1:call-1",
-    persona: "rin",
-    workDir: "work/subagents/rin-1",
-    status: "running",
-    createdAt: 1000,
-    endedAt: null,
-    activity: "workspace_run",
-  };
 
   const tool_entry: AgentToolEntry = {
     kind: "tool_call",
@@ -136,7 +108,7 @@ describe("AgentSubagentView", () => {
     tool_entry,
   ];
 
-  async function mount_view(store: AgentChatStore, on_back = vi.fn()) {
+  async function mount_view(store: AgentChatStore) {
     if (host === null) {
       host = document.body.appendChild(document.createElement("div"));
       root = createRoot(host);
@@ -146,22 +118,21 @@ describe("AgentSubagentView", () => {
         <LocaleProvider locale="zh-CN">
           <TooltipProvider>
             <AgentChatStoreContext.Provider value={store}>
-              <AgentSubagentView chat_id="chat-1" subagent_id="42" active on_back={on_back} />
+              <AgentSubagentView subagent_id="42" />
             </AgentChatStoreContext.Provider>
           </TooltipProvider>
         </LocaleProvider>,
       ),
     );
-    return { container: host, on_back };
+    return { container: host };
   }
 
-  it("按需拉取只读时间线，支持流式增量、resync 重拉、工作目录打开与子代理工具图片弹窗", async () => {
+  it("按需拉取只读时间线，支持流式增量、resync 重拉与子代理工具图片弹窗", async () => {
     const read_subagent = vi
       .fn<(id: string) => Promise<AgentSubagentSnapshot>>()
-      .mockResolvedValueOnce({ chatId: "chat-1", subagent: summary, entries: initial_entries })
+      .mockResolvedValueOnce({ chatId: "chat-1", entries: initial_entries })
       .mockResolvedValueOnce({
         chatId: "chat-1",
-        subagent: { ...summary, status: "success", endedAt: 2000, activity: null },
         entries: [
           ...initial_entries,
           {
@@ -173,13 +144,10 @@ describe("AgentSubagentView", () => {
           },
         ],
       });
-    const { store, emit } = create_store({ read_subagent, subagents: [summary] });
-    const { container, on_back } = await mount_view(store);
+    const { store, emit } = create_store({ read_subagent });
+    const { container } = await mount_view(store);
 
     await vi.waitFor(() => {
-      expect(container.querySelector(".agent-subagent-view__workdir-text")?.textContent).toBe(
-        summary.workDir,
-      );
       expect(container.textContent).toContain("请审查第 3 章术语");
     });
 
@@ -216,22 +184,7 @@ describe("AgentSubagentView", () => {
       );
     });
 
-    // 3. 点击专属工作目录按钮触发目录打开动作，点击返回触发 on_back。
-    const workdir_btn = container.querySelector<HTMLButtonElement>(
-      ".agent-subagent-view__workdir",
-    )!;
-    await act(async () => workdir_btn.click());
-    expect(file_action_run).toHaveBeenCalledWith({
-      path: expect.stringContaining("work/subagents/rin-1"),
-    });
-
-    const back_btn = container.querySelector<HTMLButtonElement>(
-      ".agent-subagent-view__left button",
-    )!;
-    await act(async () => back_btn.click());
-    expect(on_back).toHaveBeenCalledOnce();
-
-    // 4. 收到 resync 事件后静默重新拉取最新快照。
+    // 3. 收到 resync 事件后静默重新拉取最新快照。
     await act(async () => emit({ type: "resync" }));
     await vi.waitFor(() => {
       expect(container.textContent).toContain("重同步后的终稿结论");
@@ -243,7 +196,7 @@ describe("AgentSubagentView", () => {
     const read_subagent = vi
       .fn<(id: string) => Promise<AgentSubagentSnapshot>>()
       .mockRejectedValueOnce(new Error("network down"))
-      .mockResolvedValueOnce({ chatId: "chat-1", subagent: summary, entries: initial_entries });
+      .mockResolvedValueOnce({ chatId: "chat-1", entries: initial_entries });
     const { store } = create_store({ read_subagent });
     const { container } = await mount_view(store);
 
@@ -259,29 +212,5 @@ describe("AgentSubagentView", () => {
       expect(container.textContent).toContain("请审查第 3 章术语");
     });
     expect(read_subagent).toHaveBeenCalledTimes(2);
-  });
-
-  it("运行中子代理结算后被移出最新批次，头部仍保持终态不倒流回运行中", async () => {
-    const read_subagent = vi
-      .fn<(id: string) => Promise<AgentSubagentSnapshot>>()
-      .mockResolvedValueOnce({ chatId: "chat-1", subagent: summary, entries: initial_entries });
-    const { store, set_subagents } = create_store({ read_subagent, subagents: [summary] });
-    const { container } = await mount_view(store);
-
-    await vi.waitFor(() => {
-      expect(container.querySelector('.status-mark[data-tone="running"]')).not.toBeNull();
-    });
-
-    await act(async () => {
-      set_subagents([{ ...summary, status: "success", endedAt: 4000, activity: null }]);
-    });
-    expect(container.querySelector('.status-mark[data-tone="success"]')).not.toBeNull();
-
-    // 新批次清空或替换 subagents 后，不得回退到初始拉取时的 running 快照。
-    await act(async () => {
-      set_subagents([]);
-    });
-    expect(container.querySelector('.status-mark[data-tone="success"]')).not.toBeNull();
-    expect(container.querySelector('.status-mark[data-tone="running"]')).toBeNull();
   });
 });

@@ -1,9 +1,3 @@
-import {
-  AGENT_STATUS_LABEL_KEYS,
-  AGENT_STATUS_TONES,
-} from "@frontend/features/agent/agent-round-preview";
-import { AgentSubagentAvatar } from "@frontend/features/agent/subagent-persona";
-import { SUBAGENT_PERSONA_LABEL_KEYS } from "@frontend/features/agent/subagent-persona-meta";
 import type { JSX, ReactNode } from "react";
 import { ChevronsDownUp, Image, Wrench, type LucideIcon } from "lucide-react";
 import type {
@@ -11,13 +5,20 @@ import type {
   AgentToolEntry,
   AgentContextCompactionEntry as ContextCompactionEntry,
 } from "@shared/agent";
+import type { AgentSubagentIdentity } from "@shared/agent-subagent";
 import { useI18n, type LocaleKey } from "@frontend/app/locale/locale-context";
 import {
   useAgentRunOutput,
   useAgentSubagentActivity,
 } from "@frontend/app/session/agent/agent-chat-context";
+import { useAgentElapsed } from "@frontend/features/agent/agent-elapsed";
+import {
+  AGENT_STATUS_LABEL_KEYS,
+  AGENT_STATUS_TONES,
+} from "@frontend/features/agent/agent-round-preview";
+import { AgentSubagentAvatar } from "@frontend/features/agent/subagent-persona";
+import { SUBAGENT_PERSONA_LABEL_KEYS } from "@frontend/features/agent/subagent-persona-meta";
 import { StatusMark } from "@frontend/widgets/status-mark";
-import { useAgentElapsed } from "./agent-entry-status";
 import { format_agent_tool_label } from "./agent-tool-label";
 
 /** 压缩使用完整状态句，辅助状态标签复用可见文案。 */
@@ -33,7 +34,7 @@ const AGENT_COMPACTION_LABEL_KEYS: Readonly<Record<ContextCompactionEntry["statu
 export function AgentToolEntryButton(props: {
   entry: AgentToolEntry;
   on_open: () => void;
-  on_open_subagent?: ((id: string) => void) | undefined;
+  on_open_subagent?: ((subagent: AgentSubagentIdentity) => void) | undefined;
 }): JSX.Element {
   if (props.entry.toolName === "subagent" && props.entry.subagent !== undefined) {
     return (
@@ -51,9 +52,9 @@ export function AgentToolEntryButton(props: {
 /** 子代理工具行展示角色头像、本地化名字与当前步骤，点击直达只读子代理视图。 */
 function AgentSubagentToolEntry(props: {
   entry: AgentToolEntry;
-  subagent: NonNullable<AgentToolEntry["subagent"]>;
+  subagent: AgentSubagentIdentity;
   on_open: () => void;
-  on_open_subagent?: ((id: string) => void) | undefined;
+  on_open_subagent?: ((subagent: AgentSubagentIdentity) => void) | undefined;
 }): JSX.Element {
   const { t } = useI18n();
   const subagent_activity = useAgentSubagentActivity(
@@ -71,7 +72,7 @@ function AgentSubagentToolEntry(props: {
       detail={subagent_activity ?? undefined}
       action={{
         on_click: () =>
-          props.on_open_subagent ? props.on_open_subagent(props.subagent.id) : props.on_open(),
+          props.on_open_subagent ? props.on_open_subagent(props.subagent) : props.on_open(),
       }}
     />
   );

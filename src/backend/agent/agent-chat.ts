@@ -1547,15 +1547,11 @@ export class AgentChat {
     const start = this.view.subagentStarts.get(conversationId);
     if (start === undefined) throw new AppError("file.not_found");
     const liveView = this.view.liveSubagents.get(conversationId);
-    let entries: AgentEntry[];
-    if (liveView !== undefined) {
-      entries = liveView.entries;
-    } else {
-      const view = await this.load_subagent_view(conversationId, start);
-      entries = view.entries;
-    }
-    const summary = this.view.read_subagent_summary(conversationId)!;
-    return { chatId, subagent: summary, entries };
+    const entries =
+      liveView !== undefined
+        ? liveView.entries
+        : (await this.load_subagent_view(conversationId, start)).entries;
+    return { chatId, entries };
   }
 
   /** 读取活跃或历史子代理内工具回执的图片。 */

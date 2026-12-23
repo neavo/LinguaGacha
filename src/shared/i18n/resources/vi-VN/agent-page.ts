@@ -150,8 +150,6 @@ export const vi_vn_agent_page = {
     output: "Đầu ra",
   },
   subagent: {
-    back_to_conversation: "Quay lại cuộc trò chuyện",
-    work_dir: "Thư mục làm việc",
     personas: {
       yuzu: "Yuzu",
       serena: "Serena",

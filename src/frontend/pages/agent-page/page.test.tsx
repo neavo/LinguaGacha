@@ -304,5 +304,16 @@ describe("AgentPage", () => {
     expect(panels[1]!.hidden).toBe(false);
     expect(panels[1]!.className).toContain("flex-1");
     expect(panels[1]!.querySelector('[data-testid="subagent-view"]')?.textContent).toBe("42");
+
+    // 切离对话路由时卸载只读子代理视图以释放订阅，主对话仍保持挂载。
+    await act(async () =>
+      root.render(
+        <ProjectScopeContext value={{ projectId: "project-1" }}>
+          <AgentPage active={false} active_subagent_id="42" on_select_subagent={on_select} />
+        </ProjectScopeContext>,
+      ),
+    );
+    expect(container.querySelector('[data-testid="subagent-view"]')).toBeNull();
+    expect(mocks.unmounts).not.toHaveBeenCalled();
   });
 });

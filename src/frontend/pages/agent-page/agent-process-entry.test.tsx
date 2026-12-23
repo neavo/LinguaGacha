@@ -149,9 +149,7 @@ it("subagent 工具行订阅运行动态，点击直达只读子代理回调而�
     get_subagents: () => [
       {
         id: "7",
-        toolEntryId: "tool:1:sub-1",
         persona: "yuzu" as const,
-        workDir: "work/subagents/yuzu-1",
         status: "running" as const,
         createdAt: 100_000,
         endedAt: null,
@@ -172,7 +170,7 @@ it("subagent 工具行订阅运行动态，点击直达只读子代理回调而�
     output: null,
     createdAt: 100_000,
     endedAt: null,
-    subagent: { id: "7", persona: "yuzu", workDir: "work/subagents/yuzu-1" },
+    subagent: { id: "7", persona: "yuzu" },
   };
 
   const view = await render_entry(
@@ -184,6 +182,6 @@ it("subagent 工具行订阅运行动态，点击直达只读子代理回调而�
     " · workspace_run · 检索中",
   );
   await act(async () => view.querySelector<HTMLButtonElement>("button")!.click());
-  expect(on_open_subagent).toHaveBeenCalledExactlyOnceWith("7");
+  expect(on_open_subagent).toHaveBeenCalledExactlyOnceWith({ id: "7", persona: "yuzu" });
   expect(on_open).not.toHaveBeenCalled();
 });

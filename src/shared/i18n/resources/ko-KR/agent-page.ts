@@ -151,8 +151,6 @@ export const ko_kr_agent_page = {
     output: "출력",
   },
   subagent: {
-    back_to_conversation: "대화로 돌아가기",
-    work_dir: "작업 폴더",
     personas: {
       yuzu: "유즈",
       serena: "세레나",

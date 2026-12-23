@@ -9,7 +9,7 @@ import { PageLeaveProvider } from "@frontend/app/navigation/page-leave-provider"
 import { usePageLeave } from "@frontend/app/navigation/page-leave-context";
 import { ProjectScopeContext } from "@frontend/app/navigation/project-scope-context";
 import type { RouteId } from "@frontend/app/navigation/types";
-import type { AgentSubagentSummary } from "@shared/agent-subagent";
+import type { AgentSubagentIdentity, AgentSubagentSummary } from "@shared/agent-subagent";
 import { ProjectTranslationStatsContext } from "@frontend/app/session/project-translation-stats-context";
 import { ProjectStore } from "@frontend/app/state/project-store-registry";
 import { createRuntimeActivityStore } from "@frontend/app/state/runtime-activity-store";
@@ -27,13 +27,13 @@ vi.mock("@frontend/app/state/use-desktop-state", () => ({
 vi.mock("@frontend/pages/agent-page/page", () => ({
   AgentPage: (props: {
     active_subagent_id?: string | null;
-    on_select_subagent?: (id: string | null) => void;
+    on_select_subagent?: (target: AgentSubagentIdentity | null) => void;
   }) => (
     <div data-testid="agent-page" data-active-subagent={props.active_subagent_id ?? ""}>
       <button
         type="button"
         data-testid="open-history-subagent"
-        onClick={() => props.on_select_subagent?.("old-1")}
+        onClick={() => props.on_select_subagent?.({ id: "old-1", persona: "rin" })}
       >
         open-old
       </button>
@@ -179,13 +179,17 @@ describe("ProjectWorkspace", () => {
     return host;
   }
 
-  const panel = (c: HTMLElement, id: "subagents" | "workbench" | "quality") =>
+  const panel = (c: HTMLElement, id: "workbench" | "quality" | "subagents") =>
     c.querySelector<HTMLElement>(`.project-workspace__tools-panel[data-group="${id}"]`)!;
-  const trigger = (c: HTMLElement, id: "subagents" | "workbench" | "quality") =>
+  const trigger = (c: HTMLElement, id: "workbench" | "quality" | "subagents") =>
     panel(c, id).querySelector<HTMLButtonElement>(".project-workspace__tools-trigger")!;
   const item = (c: HTMLElement, label: string) =>
     [...c.querySelectorAll<HTMLButtonElement>(".project-workspace__tool-item")].find(
-      (node) => node.querySelector(".project-workspace__tool-label")?.textContent === label,
+      (node) =>
+        (
+          node.querySelector(".project-workspace__tool-label") ??
+          node.querySelector(".project-workspace__subagent-name")
+        )?.textContent === label,
     )!;
 
   it("窄态双 Tab 互斥展开与收起，激活态/关闭按组归属，预过滤确认随工程卸载", async () => {
@@ -342,24 +346,27 @@ describe("ProjectWorkspace", () => {
         (btn) => btn.querySelector<Element>("[data-tone]")?.getAttribute("data-tone") ?? null,
       );
 
-    // 宽态无子代理时 4 位角色按固定顺序常驻，全部禁用待命并在右侧显示虚圈。
+    // 宽态按工作台、翻译质量、子代理顺序排布；无子代理时 4 位角色常驻禁用待命并显示虚圈。
     await act(async () => TestResizeObserver.emit(workspace, 1600));
+    expect(
+      [...container.querySelectorAll<HTMLElement>(".project-workspace__tools-panel")].map(
+        (node) => node.dataset.group,
+      ),
+    ).toEqual(["workbench", "quality", "subagents"]);
     expect(sub_panel.dataset.expanded).toBe("true");
     expect(
       subagent_buttons().map(
-        (btn) => btn.querySelector(".project-workspace__tool-label")?.textContent,
+        (btn) => btn.querySelector(".project-workspace__subagent-name")?.textContent,
       ),
     ).toEqual(["柚子", "瑟蕾娜", "凛", "琉璃"]);
     expect(subagent_buttons().every((btn) => btn.disabled)).toBe(true);
     expect(subagent_tones()).toEqual(["dashed", "dashed", "dashed", "dashed"]);
     expect(sub_panel.querySelector(".project-workspace__subagent-elapsed")).toBeNull();
 
-    // 推送 2 只子代理，仅分派到的角色启用并显示状态灯，其余角色保持禁用待命。
+    // 推送 2 只子代理，仅分派到的角色启用并显示中点耗时与状态灯，其余角色保持禁用待命。
     const yuzu: AgentSubagentSummary = {
       id: "sub-1",
-      toolEntryId: "tool:1:c1",
       persona: "yuzu",
-      workDir: "work/subagents/yuzu-1",
       status: "running",
       createdAt: 1000,
       endedAt: null,
@@ -367,9 +374,7 @@ describe("ProjectWorkspace", () => {
     };
     const ruri: AgentSubagentSummary = {
       id: "sub-2",
-      toolEntryId: "tool:1:c2",
       persona: "ruri",
-      workDir: "work/subagents/ruri-2",
       status: "success",
       createdAt: 1000,
       endedAt: 5000,
@@ -378,6 +383,12 @@ describe("ProjectWorkspace", () => {
     await act(async () => set_subagents([yuzu, ruri]));
     expect(subagent_buttons().map((btn) => btn.disabled)).toEqual([false, true, true, false]);
     expect(subagent_tones()).toEqual(["running", "dashed", "dashed", "success"]);
+    expect(
+      item(container, "琉璃").querySelector(".project-workspace__subagent-main")?.textContent,
+    ).toBe("琉璃 · 4s");
+    expect(
+      item(container, "瑟蕾娜").querySelector(".project-workspace__subagent-main")?.textContent,
+    ).toBe("瑟蕾娜");
 
     // 宽态点击启用角色打开、再点同一项切回主对话。
     await act(async () => item(container, "柚子").click());
@@ -398,12 +409,20 @@ describe("ProjectWorkspace", () => {
     await act(async () => close_btn.click());
     expect(active_subagent()).toBe("");
 
-    // 正在阅览历史旧子代理时，新批次替换列表不得强行把用户踢回主对话。
+    // 正在阅览历史旧子代理时，新批次替换列表不打断阅读，且组头持续展示该角色与 × 关闭入口。
     await act(async () =>
       container.querySelector<HTMLButtonElement>('[data-testid="open-history-subagent"]')!.click(),
     );
     expect(active_subagent()).toBe("old-1");
+    expect(trigger(container, "subagents").textContent).toContain("凛");
+    expect(sub_panel.querySelector(".project-workspace__tools-close")).not.toBeNull();
     await act(async () => set_subagents([yuzu]));
     expect(active_subagent()).toBe("old-1");
+    expect(trigger(container, "subagents").textContent).toContain("凛");
+    expect(subagent_buttons().some((btn) => btn.hasAttribute("data-active"))).toBe(false);
+    await act(async () =>
+      sub_panel.querySelector<HTMLButtonElement>(".project-workspace__tools-close")!.click(),
+    );
+    expect(active_subagent()).toBe("");
   });
 });

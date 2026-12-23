@@ -153,8 +153,6 @@ export const de_de_agent_page = {
     output: "Ausgabe",
   },
   subagent: {
-    back_to_conversation: "Zurück zur Unterhaltung",
-    work_dir: "Arbeitsordner",
     personas: {
       yuzu: "Yuzu",
       serena: "Serena",

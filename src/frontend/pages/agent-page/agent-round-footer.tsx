@@ -5,7 +5,7 @@ import {
   useAgentControls,
   useAgentTokenSpeed,
 } from "@frontend/app/session/agent/agent-chat-context";
-import { useAgentElapsed } from "./agent-entry-status";
+import { useAgentElapsed } from "@frontend/features/agent/agent-elapsed";
 
 type RoundEntry = Extract<AgentEntry, { kind: "user_message"; delivery: "round" }>;
 

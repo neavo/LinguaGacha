@@ -1,6 +1,7 @@
 import { createPortal } from "react-dom";
 import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type JSX } from "react";
 import { FileText, Image, MessageSquareText, Plus, X } from "lucide-react";
+import type { AgentSubagentIdentity } from "@shared/agent-subagent";
 import { push_error_toast } from "@frontend/app/feedback/desktop-toast";
 import { useAppNavigation } from "@frontend/app/navigation/navigation-context";
 import { ProjectScopeContext } from "@frontend/app/navigation/project-scope-context";
@@ -38,7 +39,7 @@ export function AgentPage({
   tabHost?: HTMLElement;
   active?: boolean;
   active_subagent_id?: string | null;
-  on_select_subagent?: ((id: string | null) => void) | undefined;
+  on_select_subagent?: ((target: AgentSubagentIdentity | null) => void) | undefined;
 } = {}): JSX.Element {
   const chat_id = useAgentChatId();
   // 首次恢复沿用当前组件，真正换对话时释放旧预览标签与编辑状态。
@@ -76,7 +77,7 @@ function AgentPages({
   tabHost: HTMLElement | undefined;
   active: boolean;
   active_subagent_id: string | null;
-  on_select_subagent: ((id: string | null) => void) | undefined;
+  on_select_subagent: ((target: AgentSubagentIdentity | null) => void) | undefined;
   on_request_new_task: () => void;
 }): JSX.Element {
   const { t } = useI18n();
@@ -85,9 +86,8 @@ function AgentPages({
   const { agent_input_request, navigate_to_route } = useAppNavigation();
   const state = useAgentPreviews(chat_id);
   const { open_file, select } = state;
-  const viewing_subagent = active_subagent_id !== null;
+  const viewing_subagent = active && active_subagent_id !== null; // 切离对话路由时卸载只读子代理视图，确保及时释放订阅
   const conversation_active = active && state.selected === null && !viewing_subagent;
-  const subagent_active = active && viewing_subagent;
   const return_to_agent = active ? undefined : () => navigate_to_route("agent");
   // 非对话路由下顶栏标签与待回复提醒仍需立即可见，仅延后挂载沉重的对话流并在首次激活后保活。
   const [conversation_mounted, set_conversation_mounted] = useState(conversation_active);
@@ -212,13 +212,10 @@ function AgentPages({
       </TabsContent>
       {viewing_subagent ? (
         <TabsContent className="agent-pages__panel" value={SUBAGENT_TAB}>
-          <AgentFileContext value={subagent_active ? context : inactive_context}>
+          <AgentFileContext value={context}>
             <AgentSubagentView
               key={`${chat_id}:${active_subagent_id}`}
-              chat_id={chat_id}
               subagent_id={active_subagent_id}
-              active={subagent_active}
-              on_back={() => on_select_subagent?.(null)}
             />
           </AgentFileContext>
         </TabsContent>

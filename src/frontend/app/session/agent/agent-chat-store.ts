@@ -623,9 +623,7 @@ export class AgentChatStore {
         return (
           candidate !== undefined &&
           item.id === candidate.id &&
-          item.toolEntryId === candidate.toolEntryId &&
           item.persona === candidate.persona &&
-          item.workDir === candidate.workDir &&
           item.status === candidate.status &&
           item.createdAt === candidate.createdAt &&
           item.endedAt === candidate.endedAt &&
@@ -638,6 +636,7 @@ export class AgentChatStore {
     this.emit("subagents");
   }
 
+  /** 将单个子代理的实时条目增量暂存入队，待当前事件批次应用完毕后统一派发。 */
   private queue_subagent_event(subagentId: string, event: AgentSubagentStreamEvent): void {
     if (!this.subagentListeners.has(subagentId)) return;
     let queue = this.pendingSubagentEvents.get(subagentId);

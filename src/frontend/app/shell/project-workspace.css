@@ -205,10 +205,8 @@
   pointer-events: none;
 }
 
-/* 抽屉两侧的阴影留白对称，按可见卡片宽度计算居中偏移；最右侧「翻译质量」右对齐窗口边缘。 */
-.project-workspace__tools-panel[data-group="subagents"][data-docked="false"]
-  .project-workspace__tools-drawer,
-.project-workspace__tools-panel[data-group="workbench"][data-docked="false"]
+/* 抽屉两侧的阴影留白对称，按可见卡片宽度计算居中偏移；最右侧分组保持右对齐窗口边缘。 */
+.project-workspace__tools-panel:not(:last-child)[data-docked="false"]
   .project-workspace__tools-drawer {
   right: calc(50% - var(--workspace-tools-card-width) / 2);
 }
@@ -382,6 +380,20 @@
   opacity: 1;
 }
 
+.project-workspace__subagent-main {
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+  align-items: center;
+}
+
+.project-workspace__subagent-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 /* 10px 居中槽位让虚圈与 8px 实心状态灯垂直共圆心。 */
 .project-workspace__subagent-status {
   display: inline-flex;
@@ -396,8 +408,9 @@
   flex: 0 0 auto;
   color: var(--muted-foreground);
   font-size: var(--ui-font-size-12);
+  font-weight: 400; /* 不随列表项选中态加粗 */
   font-variant-numeric: tabular-nums;
-  white-space: nowrap;
+  white-space: pre;
 }
 
 .project-prefilter-dialog__emphasis {

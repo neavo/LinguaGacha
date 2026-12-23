@@ -13,7 +13,11 @@ import type {
   AgentTimelineSlice,
 } from "./agent-chat-store";
 
-export type { AgentCommand, AgentTransportState } from "./agent-chat-store";
+export type {
+  AgentCommand,
+  AgentSubagentStreamEvent,
+  AgentTransportState,
+} from "./agent-chat-store";
 export type { AgentInputState } from "./agent-chat-store";
 
 export const AgentChatStoreContext = createContext<AgentChatStore | null>(null);

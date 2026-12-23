@@ -16,7 +16,7 @@ import {
 import type { JsonValue } from "@earendil-works/chord/json";
 import { is_json_record } from "../../domain/json";
 import type { AgentEntry, AgentToolEntry, AgentUsageSnapshot } from "../../shared/agent";
-import type { AgentSubagentSummary, AgentToolSubagentMeta } from "../../shared/agent-subagent";
+import type { AgentSubagentIdentity, AgentSubagentSummary } from "../../shared/agent-subagent";
 import { SUPPORTED_RASTER_IMAGE_MIMES } from "../../shared/image-formats";
 import { JsonTool } from "../../shared/utils/json-tool";
 import {
@@ -115,13 +115,13 @@ export class AgentChatView {
     return this.activeRecords;
   }
 
-  /** 按主时间线工具条目反查子代理稳定元信息。 */
-  private read_tool_subagent_meta(toolEntryId: string): AgentToolSubagentMeta | undefined {
+  /** 按主时间线工具条目反查子代理稳定身份。 */
+  private read_tool_subagent_identity(toolEntryId: string): AgentSubagentIdentity | undefined {
     const conversationId = this.subagentByToolEntry.get(toolEntryId);
     if (conversationId === undefined) return undefined;
     const start = this.subagentStarts.get(conversationId);
     if (start === undefined) return undefined;
-    return { id: String(conversationId), persona: start.persona, workDir: start.workDir };
+    return { id: String(conversationId), persona: start.persona };
   }
 
   /** 登记子会话的起始元信息，并立即补全主时间线上已出现的对应工具条目。 */
@@ -132,10 +132,10 @@ export class AgentChatView {
     this.subagentStarts.set(conversationId, start);
     const toolEntryId = subagent_main_tool_entry_id(start.assistantEntryId, start.toolCallId);
     this.subagentByToolEntry.set(toolEntryId, conversationId);
-    const meta = this.read_tool_subagent_meta(toolEntryId)!;
+    const identity: AgentSubagentIdentity = { id: String(conversationId), persona: start.persona };
     const row = this.rows.get(toolEntryId);
-    if (row?.entry.kind === "tool_call" && !isDeepStrictEqual(row.entry.subagent, meta)) {
-      this.put({ ...row.entry, subagent: meta }, row.order, row.rank);
+    if (row?.entry.kind === "tool_call" && !isDeepStrictEqual(row.entry.subagent, identity)) {
+      this.put({ ...row.entry, subagent: identity }, row.order, row.rank);
     }
   }
 
@@ -384,8 +384,8 @@ export class AgentChatView {
     return result;
   }
 
-  /** 读取单只子代理摘要（含不在当前最新批次内的历史子代理），对齐主时间线终态。 */
-  public read_subagent_summary(conversationId: ConversationId): AgentSubagentSummary | undefined {
+  /** 构造单只子代理摘要，状态与结束时间对齐主时间线终态。 */
+  private read_subagent_summary(conversationId: ConversationId): AgentSubagentSummary | undefined {
     const start = this.subagentStarts.get(conversationId);
     if (start === undefined) return undefined;
     const toolEntryId = subagent_main_tool_entry_id(start.assistantEntryId, start.toolCallId);
@@ -397,9 +397,7 @@ export class AgentChatView {
     const activity = status === "running" ? (liveView?.current_activity() ?? null) : null;
     return {
       id: String(conversationId),
-      toolEntryId,
       persona: start.persona,
-      workDir: start.workDir,
       status,
       createdAt: start.createdAt,
       endedAt,
@@ -421,27 +419,27 @@ export class AgentChatView {
       if (this.subagents.length > 0) this.subagents = [];
       return;
     }
-    let batchCalls: { toolEntryId: string }[] = [];
+    let batchIds: ConversationId[] = [];
     for (let index = this.activeRecords.length - 1; index >= latestRoundIndex; index--) {
       const record = this.activeRecords[index]!;
-      const calls: { toolEntryId: string }[] = [];
+      const ids: ConversationId[] = [];
       for (const message of record.model ?? []) {
         if (message.role !== "assistant") continue;
         for (const call of read_agent_tool_calls(message)) {
           if (call.name !== "subagent") continue;
-          const toolEntryId = subagent_main_tool_entry_id(record.id, call.id);
-          if (this.subagentByToolEntry.has(toolEntryId)) calls.push({ toolEntryId });
+          const conversationId = this.subagentByToolEntry.get(
+            subagent_main_tool_entry_id(record.id, call.id),
+          );
+          if (conversationId !== undefined) ids.push(conversationId);
         }
       }
-      if (calls.length > 0) {
-        batchCalls = calls;
+      if (ids.length > 0) {
+        batchIds = ids;
         break;
       }
     }
     const next: AgentSubagentSummary[] = [];
-    for (const { toolEntryId } of batchCalls) {
-      const conversationId = this.subagentByToolEntry.get(toolEntryId);
-      if (conversationId === undefined) continue;
+    for (const conversationId of batchIds) {
       const summary = this.read_subagent_summary(conversationId);
       if (summary !== undefined) next.push(summary);
     }
@@ -607,7 +605,7 @@ export class AgentChatView {
         if (images.length > 0) this.toolImages.set(call.entry.id, images);
         const duration = message.durationMs;
         const timed = duration !== undefined && Number.isFinite(duration) && duration >= 0;
-        const subagent = this.read_tool_subagent_meta(call.entry.id);
+        const subagent = this.read_tool_subagent_identity(call.entry.id);
         this.put(
           {
             ...call.entry,
@@ -632,7 +630,7 @@ export class AgentChatView {
     for (const task of this.activeToolTasks.values()) {
       const call = this.toolCalls.get(task.callId);
       if (call?.recordId !== task.assistant || this.rows.has(call.entry.id)) continue;
-      const subagent = this.read_tool_subagent_meta(call.entry.id);
+      const subagent = this.read_tool_subagent_identity(call.entry.id);
       this.put(
         {
           ...call.entry,

@@ -150,8 +150,6 @@ export const en_us_agent_page = {
     output: "Output",
   },
   subagent: {
-    back_to_conversation: "Back to conversation",
-    work_dir: "Work directory",
     personas: {
       yuzu: "Yuzu",
       serena: "Serena",
