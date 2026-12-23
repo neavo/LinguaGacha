@@ -1,83 +1,81 @@
 import path from "node:path";
-import { parseArgs } from "node:util";
-import {
-  ALL_LANGUAGE_CODE,
-  normalize_source_language_code,
-  normalize_target_language_code,
-  type ConfiguredSourceLanguageCode,
-  type TargetLanguageCode,
-} from "../domain/language";
+import { parseArgs, type ParseArgsOptionsConfig } from "node:util";
+import { normalize_target_language_code, type TargetLanguageCode } from "../domain/language";
 
-/** 启动前固定所有路径，后续工程与事件共用同一组绝对路径。 */
-export interface CLICommandOptions {
-  inputPath: string;
-  outputDir: string;
-  sourceLanguage: ConfiguredSourceLanguageCode;
-  targetLanguage: TargetLanguageCode;
-  configPath: string | null;
-}
+/** 入口一次性解析绝对路径。任务和事件共用同一份参数，提示词保留命令行原文。 */
+export type CLICommandOptions = Readonly<
+  {
+    outputDir: string;
+    targetLanguage: TargetLanguageCode;
+    configPath: string | null;
+  } & ({ command: "translate"; inputPath: string } | { command: "run"; prompt: string })
+>;
 
-type CLIParseResult =
-  | { kind: "help" }
-  | { kind: "version" }
-  | { kind: "command"; command: CLICommandOptions };
+type CLIParseResult = CLICommandOptions | { command: "help" } | { command: "version" };
 
 /** 入口只对用法错误返回退出码 `2`。 */
 export class CLIUsageError extends Error {}
 
-const TRANSLATE_OPTIONS = {
+const COMMON_OPTIONS = {
   "target-language": { type: "string", short: "t" },
-  "source-language": { type: "string", short: "s", default: ALL_LANGUAGE_CODE },
   output: { type: "string", short: "o" },
   config: { type: "string", short: "c" },
   help: { type: "boolean", short: "h" },
 } as const;
 
-/** `--` 后的参数全部按文件名处理，保留等号和前导短横线。 */
-function parse_translate_args(args: string[]) {
-  const end = args.indexOf("--");
-  // Node 将短选项后紧跟的等号视为值的一部分。统一 `-c=file` 与 `--config=file`。
-  const normalized = args.map((arg, index) => {
-    if ((end >= 0 && index >= end) || arg[2] !== "=" || !arg.startsWith("-")) return arg;
-    const option = Object.entries(TRANSLATE_OPTIONS).find(([, opt]) => opt.short === arg[1]);
+// 让 `parseArgs` 按子命令拒绝不适用的选项和位置参数。
+const OPTIONS = {
+  translate: { ...COMMON_OPTIONS, input: { type: "string", short: "i" } },
+  run: { ...COMMON_OPTIONS, prompt: { type: "string", short: "p" } },
+} as const;
+
+/** Node 把短选项后的等号计入值。先将 `-p=...` 等写法转成长选项，保留值内的等号和短横线。 */
+function parse_options<T extends ParseArgsOptionsConfig>(args: string[], options: T) {
+  const normalized = args.map((arg) => {
+    if (arg[2] !== "=" || !arg.startsWith("-")) return arg;
+    const option = Object.entries(options).find(([, opt]) => opt.short === arg[1]);
     return option ? "--" + option[0] + arg.slice(2) : arg;
   });
   try {
-    return parseArgs({ args: normalized, options: TRANSLATE_OPTIONS, allowPositionals: true });
+    return parseArgs({ args: normalized, options }).values;
   } catch (cause) {
     if (!(cause instanceof TypeError)) throw cause;
     throw new CLIUsageError(cause.message, { cause });
   }
 }
 
-/** 只接受一次翻译所需的单个来源和语言设置。 */
+/** 帮助和版本无需任务参数。其余调用必须指定目标语言和对应的输入。 */
 export function parse_cli_args([command, ...args]: readonly string[]): CLIParseResult {
-  if (command === undefined || command === "--help" || command === "-h") return { kind: "help" };
-  if (command === "--version" || command === "-v") return { kind: "version" };
-  if (command !== "translate") throw new CLIUsageError(`Unknown command: ${command}`);
-  const { values, positionals } = parse_translate_args(args);
-  if (values.help) return { kind: "help" };
-  const [input] = positionals;
-  if (positionals.length !== 1 || !input?.trim())
-    throw new CLIUsageError("Expected one input file or directory.");
+  if (command === undefined || command === "--help" || command === "-h") return { command: "help" };
+  if (command === "--version" || command === "-v") return { command: "version" };
+  if (command !== "translate" && command !== "run")
+    throw new CLIUsageError(`Unknown command: ${command}`);
+
+  const values =
+    command === "translate"
+      ? parse_options(args, OPTIONS.translate)
+      : parse_options(args, OPTIONS.run);
+  if (values.help) return { command: "help" };
   for (const [name, value] of Object.entries(values)) {
     if (typeof value === "string" && !value.trim())
       throw new CLIUsageError(`Missing value for --${name}`);
   }
-  const sourceLanguage = normalize_source_language_code(values["source-language"]);
   const targetLanguage = normalize_target_language_code(values["target-language"] ?? "");
-  if (sourceLanguage === null) throw new CLIUsageError("Unsupported --source-language.");
   if (targetLanguage === null) throw new CLIUsageError("Missing or unsupported --target-language.");
-  const inputPath = path.resolve(input);
-  return {
-    kind: "command",
-    command: {
+  const common = { targetLanguage, configPath: values.config ? path.resolve(values.config) : null };
+  const output = values.output ? path.resolve(values.output) : undefined;
+
+  if ("input" in values && values.input) {
+    const inputPath = path.resolve(values.input);
+    return {
+      ...common,
+      command: "translate",
       inputPath,
-      outputDir:
-        values.output === undefined ? path.dirname(inputPath) : path.resolve(values.output),
-      configPath: values.config === undefined ? null : path.resolve(values.config),
-      sourceLanguage,
-      targetLanguage,
-    },
-  };
+      outputDir: output ?? path.dirname(inputPath),
+    };
+  }
+  if ("prompt" in values && values.prompt) {
+    return { ...common, command: "run", prompt: values.prompt, outputDir: output ?? process.cwd() };
+  }
+  throw new CLIUsageError(command === "translate" ? "Missing --input." : "Missing --prompt.");
 }
