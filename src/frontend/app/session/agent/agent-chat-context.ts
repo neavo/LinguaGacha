@@ -51,7 +51,7 @@ export function useAgentRunOutput(entry_id: string): AgentRunOutput | null {
   return useSyncExternalStore(store.subscribe_run_output, read, read);
 }
 
-/** 订阅当前活动分支最新批次的子代理摘要列表（0–4 只）。 */
+/** 工作区按角色摘要更新子代理入口。 */
 export function useAgentSubagents(): readonly AgentSubagentSummary[] {
   const store = use_agent_store();
   return useSyncExternalStore(store.subscribe_subagents, store.get_subagents, store.get_subagents);

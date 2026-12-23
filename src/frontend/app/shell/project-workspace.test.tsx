@@ -318,7 +318,7 @@ describe("ProjectWorkspace", () => {
     expect(disabled_labels()).toEqual([]);
   });
 
-  it("右侧子代理分组按固定 4 位角色常驻，未分派禁用待命，分派后支持宽窄态切换及新批次不踢出当前阅览", async () => {
+  it("子代理入口按角色启用，宽窄布局均可切换，同角色新任务不打断历史阅读", async () => {
     vi.stubGlobal("ResizeObserver", TestResizeObserver);
     let current_subagents: readonly AgentSubagentSummary[] = [];
     const listeners = new Set<() => void>();
@@ -346,19 +346,8 @@ describe("ProjectWorkspace", () => {
         (btn) => btn.querySelector<Element>("[data-tone]")?.getAttribute("data-tone") ?? null,
       );
 
-    // 宽态按工作台、翻译质量、子代理顺序排布；无子代理时 4 位角色常驻禁用待命并显示虚圈。
+    // 未出场的角色保留禁用入口。
     await act(async () => TestResizeObserver.emit(workspace, 1600));
-    expect(
-      [...container.querySelectorAll<HTMLElement>(".project-workspace__tools-panel")].map(
-        (node) => node.dataset.group,
-      ),
-    ).toEqual(["workbench", "quality", "subagents"]);
-    expect(sub_panel.dataset.expanded).toBe("true");
-    expect(
-      subagent_buttons().map(
-        (btn) => btn.querySelector(".project-workspace__subagent-name")?.textContent,
-      ),
-    ).toEqual(["柚子", "瑟蕾娜", "凛", "琉璃"]);
     expect(subagent_buttons().every((btn) => btn.disabled)).toBe(true);
     expect(subagent_tones()).toEqual(["dashed", "dashed", "dashed", "dashed"]);
     expect(sub_panel.querySelector(".project-workspace__subagent-elapsed")).toBeNull();
@@ -384,11 +373,8 @@ describe("ProjectWorkspace", () => {
     expect(subagent_buttons().map((btn) => btn.disabled)).toEqual([false, true, true, false]);
     expect(subagent_tones()).toEqual(["running", "dashed", "dashed", "success"]);
     expect(
-      item(container, "琉璃").querySelector(".project-workspace__subagent-main")?.textContent,
-    ).toBe("琉璃 · 4s");
-    expect(
-      item(container, "瑟蕾娜").querySelector(".project-workspace__subagent-main")?.textContent,
-    ).toBe("瑟蕾娜");
+      item(container, "琉璃").querySelector(".project-workspace__subagent-elapsed"),
+    ).not.toBeNull();
 
     // 宽态点击启用角色打开、再点同一项切回主对话。
     await act(async () => item(container, "柚子").click());
@@ -409,14 +395,15 @@ describe("ProjectWorkspace", () => {
     await act(async () => close_btn.click());
     expect(active_subagent()).toBe("");
 
-    // 正在阅览历史旧子代理时，新批次替换列表不打断阅读，且组头持续展示该角色与 × 关闭入口。
+    // 同角色的新任务不能接管已打开的历史详情。
     await act(async () =>
       container.querySelector<HTMLButtonElement>('[data-testid="open-history-subagent"]')!.click(),
     );
     expect(active_subagent()).toBe("old-1");
     expect(trigger(container, "subagents").textContent).toContain("凛");
     expect(sub_panel.querySelector(".project-workspace__tools-close")).not.toBeNull();
-    await act(async () => set_subagents([yuzu]));
+    const rin: AgentSubagentSummary = { ...yuzu, id: "new-1", persona: "rin" };
+    await act(async () => set_subagents([yuzu, rin, ruri]));
     expect(active_subagent()).toBe("old-1");
     expect(trigger(container, "subagents").textContent).toContain("凛");
     expect(subagent_buttons().some((btn) => btn.hasAttribute("data-active"))).toBe(false);

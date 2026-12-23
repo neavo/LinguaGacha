@@ -601,7 +601,7 @@ describe("AgentChatStore", () => {
     const sub_events: unknown[] = [];
     const unsubscribe = store.subscribe_subagent_events("42", (event) => sub_events.push(event));
 
-    // 1. 右侧最新批次切片更新与按 id 路由的子代理流式增量。
+    // 1. 摘要更新面向整个侧栏，详情增量只发给对应子会话的订阅者。
     const summary = {
       id: "42",
       persona: "yuzu" as const,

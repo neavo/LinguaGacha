@@ -21,7 +21,11 @@ import type {
   AgentToolEntry,
   AgentUsageSnapshot,
 } from "../../shared/agent";
-import type { AgentSubagentSummary } from "../../shared/agent-subagent";
+import {
+  AGENT_SUBAGENT_PERSONA_IDS,
+  type AgentSubagentPersonaId,
+  type AgentSubagentSummary,
+} from "../../shared/agent-subagent";
 import { SUPPORTED_RASTER_IMAGE_MIMES } from "../../shared/image-formats";
 import { JsonTool } from "../../shared/utils/json-tool";
 import {
@@ -96,7 +100,7 @@ export class AgentChatView {
   public readonly subagentStarts = new Map<ConversationId, AgentSubagentStartData>(); // 全部子会话的起始元信息索引
   public readonly subagentEnds = new Map<ConversationId, AgentSubagentEndData>(); // 全部已结算子会话的终态事实索引
   public readonly liveSubagents = new Map<ConversationId, AgentSubagentView>(); // 仅持有当前运行中的子代理实时视图
-  public subagents: AgentSubagentSummary[] = []; // 当前活动分支最新批次的子代理摘要（0–4 只）
+  public subagents: AgentSubagentSummary[] = []; // 当前分支的角色摘要，按角色顺序发布
   private readonly subagentsByToolEntry = new Map<string, ConversationId[]>(); // 主工具调用键到按 `batchIndex` 排序的子会话列表
   private readonly subagentDeltas = new Map<string, AgentSubagentViewDelta>(); // 待随下一次发布推送的子代理增量
   private conversationId: ConversationId | undefined; // 当前投影对应的活动分支身份
@@ -149,7 +153,7 @@ export class AgentChatView {
     return false;
   }
 
-  /** 统一派生单只子代理的状态与结束时间，主时间线子行、右侧摘要与离线详情共用同一口径。 */
+  /** 优先采用已记录的终态，父任务和实时视图均已结束时将缺失终态的任务视为停止。 */
   private resolve_subagent_lifecycle(
     conversationId: ConversationId,
     start: AgentSubagentStartData,
@@ -162,7 +166,7 @@ export class AgentChatView {
     ) {
       return { status: "running", endedAt: null };
     }
-    return { status: "stopped", endedAt: null }; // 异常中断缺失终态时与 `AgentSubagentView.load_records` 一致兜底 stopped
+    return { status: "stopped", endedAt: null };
   }
 
   /** 将单只子代理投影为主时间线上的平铺工具行，按 `(order, rank, batchIndex + 1)` 稳定排序。 */
@@ -368,7 +372,8 @@ export class AgentChatView {
     state: Readonly<AgentChatData>,
     stopping = false,
   ): void {
-    if (conversationId !== this.conversationId) {
+    const branchChanged = conversationId !== this.conversationId;
+    if (branchChanged) {
       if (this.conversationId === undefined) {
         // 历史从存储初始化，后续提交直接在 observe 更新跨分支的回执索引。
         for (const submission of this.submissions.values()) this.index_input_submission(submission);
@@ -432,7 +437,15 @@ export class AgentChatView {
       subView.refresh_live(stopping);
       this.collect_subagent_change(subView);
     }
-    this.refresh_subagents();
+    // 分支重建或新增记录可能改变可见行。没有子代理活动时，流式正文更新无需回扫历史。
+    if (
+      branchChanged ||
+      this.pendingRecords.size > 0 ||
+      this.pendingSubagents.size > 0 ||
+      this.liveSubagents.size > 0
+    ) {
+      this.refresh_subagents();
+    }
     for (const [id, state] of this.pendingUsages) {
       const total = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
       for (const usage of Object.values(state.models)) {
@@ -515,63 +528,32 @@ export class AgentChatView {
     return result;
   }
 
-  /** 构造单只子代理摘要，直接复用子会话终态事实，与主时间线子行口径一致。 */
-  private read_subagent_summary(conversationId: ConversationId): AgentSubagentSummary | undefined {
-    const start = this.subagentStarts.get(conversationId);
-    if (start === undefined) return undefined;
-    const { status, endedAt } = this.resolve_subagent_lifecycle(conversationId, start);
-    const liveView = this.liveSubagents.get(conversationId);
-    const activity = status === "running" ? (liveView?.current_activity() ?? null) : null;
-    return {
-      id: String(conversationId),
-      persona: start.persona,
-      status,
-      createdAt: start.createdAt,
-      endedAt,
-      activity,
-    };
-  }
-
-  /** 倒序定位当前最新轮次中最后一次已启动子会话的 `subagent` 批调用。 */
-  private find_latest_subagent_batch(latestRoundIndex: number): ConversationId[] {
-    for (let index = this.activeRecords.length - 1; index >= latestRoundIndex; index--) {
-      const record = this.activeRecords[index]!;
-      const messages = record.model ?? [];
-      for (let msgIndex = messages.length - 1; msgIndex >= 0; msgIndex--) {
-        const message = messages[msgIndex]!;
-        if (message.role !== "assistant") continue;
-        const calls = read_agent_tool_calls(message);
-        for (let callIndex = calls.length - 1; callIndex >= 0; callIndex--) {
-          const call = calls[callIndex]!;
-          if (call.name !== "subagent") continue;
-          const ids = this.subagentsByToolEntry.get(tool_call_entry_id(record.id, call.id));
-          if (ids !== undefined && ids.length > 0) return ids;
-        }
-      }
-    }
-    return [];
-  }
-
-  /** 按当前活动分支最新轮次最后一次已启动的 `subagent` 批调用派生右侧列表，分叉或新轮次自动对齐。 */
+  /** 倒序读取当前分支的可见行，每个角色只取最近启动的子会话。 */
   private refresh_subagents(): void {
-    let latestRoundIndex = -1;
-    for (let index = this.activeRecords.length - 1; index >= 0; index--) {
-      const input = this.read_input(this.activeRecords[index]!);
-      if (input?.delivery === "round") {
-        latestRoundIndex = index;
-        break;
-      }
+    if (this.subagentStarts.size === 0) return;
+
+    const latestByPersona = new Map<AgentSubagentPersonaId, AgentSubagentSummary>();
+    for (let index = this.order.length - 1; index >= 0; index--) {
+      const entry = this.rows.get(this.order[index]!)!.entry;
+      if (entry.kind !== "tool_call" || !entry.subagent) continue;
+      const { id, persona } = entry.subagent;
+      if (latestByPersona.has(persona)) continue;
+
+      // 状态和耗时沿用时间线，只有实时动态需要读取运行中的子会话。
+      const { status, createdAt, endedAt } = entry;
+      const activity =
+        status === "running"
+          ? (this.liveSubagents.get(Number(id) as ConversationId)?.current_running_tool()
+              ?.toolName ?? null)
+          : null;
+      latestByPersona.set(persona, { id, persona, status, createdAt, endedAt, activity });
+      if (latestByPersona.size === AGENT_SUBAGENT_PERSONA_IDS.length) break;
     }
-    if (latestRoundIndex < 0) {
-      if (this.subagents.length > 0) this.subagents = [];
-      return;
-    }
-    const next: AgentSubagentSummary[] = [];
-    for (const conversationId of this.find_latest_subagent_batch(latestRoundIndex)) {
-      const summary = this.read_subagent_summary(conversationId);
-      if (summary !== undefined) next.push(summary);
-    }
-    if (!isDeepStrictEqual(this.subagents, next)) this.subagents = next;
+
+    // 时间线按调用顺序展开，摘要按固定角色顺序发布。
+    this.subagents = AGENT_SUBAGENT_PERSONA_IDS.flatMap(
+      (persona) => latestByPersona.get(persona) ?? [],
+    );
   }
 
   /** 合并单只活跃子代理在本轮刷新周期内产生的增量或整批替换。 */

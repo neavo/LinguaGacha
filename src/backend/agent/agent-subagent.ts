@@ -49,7 +49,7 @@ export type AgentSubagentStartData = Readonly<{
   persona: AgentSubagentPersonaId;
   workDir: string;
   toolCallId: string;
-  batchIndex: number; // 对应单次 `subagent` 批派发中的输入下标，稳定排序主时间线与右侧列表
+  batchIndex: number; // 批内输入下标，决定主时间线的展示顺序
   parentConversationId: ConversationId;
   assistantEntryId: EntryId;
   prompt: string;
@@ -302,11 +302,6 @@ export class AgentSubagentView {
       }
     }
     return null;
-  }
-
-  /** 推导当前运行动态（正在执行的子工具名），供主对话工具块单行摘要展示。 */
-  public current_activity(): string | null {
-    return this.current_running_tool()?.toolName ?? null;
   }
 
   /** 批量导入历史记录并一次性排序，供 `GET /api/agent/subagent` 离线重建。 */

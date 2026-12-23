@@ -243,9 +243,9 @@ export class AgentChatStore {
   /** 日志末尾变化只通知运行输出订阅者。 */
   public readonly subscribe_run_output = (listener: Listener): (() => void) =>
     this.subscribe("run_output", listener);
-  /** 返回当前活动分支最新批次的子代理摘要列表（0–4 只）。 */
+  /** 直接返回主快照中的角色摘要，分支切换时随快照替换。 */
   public readonly get_subagents = (): readonly AgentSubagentSummary[] => this.subagents;
-  /** 子代理批次与状态变化只通知工作区侧栏和对应工具块。 */
+  /** 侧栏和工具块独立订阅摘要，避免主时间线随实时动态刷新。 */
   public readonly subscribe_subagents = (listener: Listener): (() => void) =>
     this.subscribe("subagents", listener);
 

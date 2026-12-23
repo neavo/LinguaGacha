@@ -25,7 +25,7 @@ export type AgentSubagentIdentity = JsonRecord & {
   persona: AgentSubagentPersonaId; // 分配到的角色槽位身份
 };
 
-/** 公开在主快照中的轻量摘要，仅承载当前活动分支最新批次的 0–4 位子代理。 */
+/** 主快照按 `AGENT_SUBAGENT_PERSONA_IDS` 排列摘要，每个角色只列当前分支最近启动的子会话。 */
 export type AgentSubagentSummary = AgentSubagentIdentity & {
   status: AgentEntryStatus; // 对齐主时间线工具条目终态
   createdAt: number; // 子代理启动时间戳

@@ -334,7 +334,7 @@ export class AgentChat {
   public get entries(): AgentEntry[] {
     return this.view.entries;
   }
-  /** 当前活动分支最新批次的子代理摘要。 */
+  /** 供主会话快照读取当前分支的角色摘要。 */
   public get subagents(): AgentSubagentSummary[] {
     return this.view.subagents;
   }

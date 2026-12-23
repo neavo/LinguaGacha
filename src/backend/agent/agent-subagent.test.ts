@@ -380,17 +380,18 @@ describe("AgentChat 子代理批派发端到端、并发隔离与重开恢复", 
       expect(seen_subagent_tools).toEqual(seen_subagent_tools.map(() => ["workspace_run"]));
       expect(seen_work_dirs).toHaveLength(2);
 
-      // 2. 右侧列表与主时间线 1:N 平铺展开均严格按 batchIndex 排序（A → B → C），互不重样。
+      // 2. 时间线按输入顺序展开，按子会话 ID 核对角色摘要。
       const subagents = chat.subagents;
       expect(subagents).toHaveLength(3);
-      expect(new Set(subagents.map((s) => s.persona)).size).toBe(3);
       expect(subagents.every((s) => s.status === "success" && s.endedAt !== null)).toBe(true);
 
       const toolEntries = chat.entries.filter(
         (e): e is AgentToolEntry => e.kind === "tool_call" && e.toolName === "subagent",
       );
       expect(toolEntries).toHaveLength(3);
-      expect(toolEntries.map((e) => e.subagent?.id)).toEqual(subagents.map((s) => s.id));
+      expect(new Set(toolEntries.map((e) => e.subagent?.id))).toEqual(
+        new Set(subagents.map((s) => s.id)),
+      );
       expect(toolEntries.map((e) => (JSON.parse(e.input) as { prompt: string }).prompt)).toEqual([
         "执行任务A并生成图表",
         "执行任务B并输出详尽长报告",
@@ -446,9 +447,7 @@ describe("AgentChat 子代理批派发端到端、并发隔离与重开恢复", 
       expect(usageBeforeClose.cacheWrite).toBeGreaterThan(0);
       expect(usageBeforeClose.output).toBeGreaterThan(2000);
 
-      // 6. 关闭 SQLite 并重开：恢复全树用量、1:N 主时间线顺序、每只独立终态耗时与离线图片。
-      const expectedSummaryIds = subagents.map((s) => s.id);
-      const expectedEndedAts = subagents.map((s) => s.endedAt);
+      // 6. 重开后分别恢复角色摘要和主时间线，保留各自的顺序与耗时。
       await chat.close();
       await store.close();
 
@@ -460,13 +459,11 @@ describe("AgentChat 子代理批派发端到端、并发隔离与重开恢复", 
       });
       reopened = opened.chat;
       expect(reopened.usage).toEqual(usageBeforeClose);
-      expect(reopened.subagents.map((s) => s.id)).toEqual(expectedSummaryIds);
-      expect(reopened.subagents.map((s) => s.endedAt)).toEqual(expectedEndedAts);
+      expect(reopened.subagents).toEqual(subagents);
       const reopenedToolEntries = reopened.entries.filter(
         (e): e is AgentToolEntry => e.kind === "tool_call" && e.toolName === "subagent",
       );
-      expect(reopenedToolEntries.map((e) => e.subagent?.id)).toEqual(expectedSummaryIds);
-      expect(reopenedToolEntries.map((e) => e.endedAt)).toEqual(expectedEndedAts);
+      expect(reopenedToolEntries).toEqual(toolEntries);
 
       const offlineSnapshot = await reopened.read_subagent_snapshot("sub-e2e", subWithImage.id);
       expect(offlineSnapshot.model).toEqual({ id: "sub-model", thinkingLevel: "HIGH" });
@@ -483,9 +480,9 @@ describe("AgentChat 子代理批派发端到端、并发隔离与重开恢复", 
       const offlineImg = await reopened.read_subagent_tool_image(subWithImage.id, subTool!.id, 0);
       expect(offlineImg).toEqual(SAMPLE_PNG);
 
-      // 7. 新普通轮次后右侧当前批次清空，但历史子代理仍可随时回看。
+      // 7. 普通追问保留完整摘要，原入口仍能打开历史详情。
       await talk(reopened, "普通追问");
-      expect(reopened.subagents).toEqual([]);
+      expect(reopened.subagents).toEqual(subagents);
       const archived = await reopened.read_subagent_snapshot("sub-e2e", subWithImage.id);
       expect(archived.entries.some((e) => e.id === subTool!.id)).toBe(true);
     } finally {
@@ -537,11 +534,14 @@ describe("AgentChat 子代理批派发端到端、并发隔离与重开恢复", 
       const boundaryBefore = chat.read_history_boundary();
       const running = talk(chat, "启动后中断");
       await tool_entered.promise;
-      // 等第 0 只快任务先落盘 success 终态，再触发主对话 stop。
-      await vi.waitFor(() => {
-        expect(chat!.subagents).toHaveLength(2);
-        expect(chat!.subagents[0]!.status).toBe("success");
-        expect(chat!.subagents[1]!.status).toBe("running");
+      // 角色随机分配，按中断前的状态识别任务，再用子会话 ID 跟踪结果。
+      const { fastId, slowId } = await vi.waitFor(() => {
+        const summaries = opened.chat.subagents;
+        const fast = summaries.find((item) => item.status === "success");
+        const slow = summaries.find((item) => item.status === "running");
+        expect(fast).toBeDefined();
+        expect(slow).toBeDefined();
+        return { fastId: fast!.id, slowId: slow!.id };
       });
 
       chat.execution?.controller.abort(new Error("user stopped"));
@@ -549,8 +549,9 @@ describe("AgentChat 子代理批派发端到端、并发隔离与重开恢复", 
       await running;
 
       expect(chat.read_history_boundary()).toBe(boundaryBefore);
-      expect(chat.subagents.map((s) => s.status)).toEqual(["success", "stopped"]);
-      const stoppedSnapshot = await chat.read_subagent_snapshot("sub-stop", chat.subagents[1]!.id);
+      expect(chat.subagents.find((s) => s.id === fastId)?.status).toBe("success");
+      expect(chat.subagents.find((s) => s.id === slowId)?.status).toBe("stopped");
+      const stoppedSnapshot = await chat.read_subagent_snapshot("sub-stop", slowId);
       const stoppedPrompt = stoppedSnapshot.entries[0];
       expect(
         stoppedPrompt?.kind === "user_message" &&

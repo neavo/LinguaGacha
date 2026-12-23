@@ -214,7 +214,7 @@ function ProjectWorkspaceBody({
   const prefilter_locked = is_project_busy(projects?.[project.snapshot.projectId]);
   const project_settings: ProjectSettings = project.snapshot.settings ?? DEFAULT_PROJECT_SETTINGS;
 
-  // 切离对话或重置对话时退出子代理视图；新批次替换右侧列表时保持当前阅读视角与组头身份不被打断。
+  // 阅读目标绑定子会话 ID，同角色的新任务只更新入口。切离或重置对话时退出详情。
   const active_subagent =
     selected === "agent" && subagent_selection.chat_id === chat_id
       ? subagent_selection.target
@@ -382,7 +382,7 @@ function WorkspaceSubagentGroup({
   const subagents = useAgentSubagents();
   const by_persona = new Map<AgentSubagentPersonaId, AgentSubagentSummary>(
     subagents.map((item) => [item.persona, item]),
-  ); // 按角色落位固定 4 行；串行混调复用角色时以后出现者为准
+  ); // 未出场的角色也保留禁用入口
   const any_running = subagents.some((item) => item.status === "running"); // 窄态未选中子代理时在组头展示运行中指示灯
   const group_label = t("app.workspace.subagents");
   const header_label =

@@ -407,11 +407,14 @@ it("切换分支时只显示当前分支可见工具与合法回执图片", () =
   expect(view.read_tool_image("tool:2:call-1", 0)?.data).toBe(pngA);
 });
 
-it("subagent 1:N 平铺投影：无占位闪烁、按 batchIndex 稳定排序、先完先定格耗时、零子会话回退普通报错行", () => {
+it("子代理按批内顺序展开，角色摘要随启动、结算和分支切换更新", () => {
   const main_id = cid(1);
+  const branch_id = cid(2);
+  const early_branch_id = cid(3);
   const sub_a = cid(10);
   const sub_b = cid(11);
   const sub_c = cid(12);
+  const sub_d = cid(13);
   const state = AgentChatDoc.definition.initial(null);
   state.inputs = { input: { roundId: "round", message: { text: "核对" }, delivery: "round" } };
   state.rounds.round = {
@@ -421,6 +424,17 @@ it("subagent 1:N 平铺投影：无占位闪烁、按 batchIndex 稳定排序、
     averageTokensPerSecond: null,
   };
 
+  const firstTask = {
+    id: tid(10),
+    conversationId: main_id,
+    kind: "pi.tool",
+    version: 4,
+    input: { kind: "model", assistant: eid(2), callId: "batch-1" },
+    background: false,
+    abortRequested: false,
+    startedAt: 25,
+    state: { status: "running", checkpoint: { phase: "call" } },
+  } as const;
   const view = new AgentChatView();
   view.observe({
     seq: 1 as Seq,
@@ -448,17 +462,7 @@ it("subagent 1:N 平铺投影：无占位闪烁、按 batchIndex 稳定排序、
       },
       {
         type: "task",
-        value: {
-          id: tid(10),
-          conversationId: main_id,
-          kind: "pi.tool",
-          version: 4,
-          input: { kind: "model", assistant: eid(2), callId: "batch-1" },
-          background: false,
-          abortRequested: false,
-          startedAt: 25,
-          state: { status: "running", checkpoint: { phase: "call" } },
-        },
+        value: firstTask,
       },
     ],
   });
@@ -480,8 +484,8 @@ it("subagent 1:N 平铺投影：无占位闪烁、按 batchIndex 稳定排序、
     model: null,
   });
   view.register_subagent_start(sub_a, {
-    persona: "yuzu",
-    workDir: "work/subagents/yuzu-1",
+    persona: "ruri",
+    workDir: "work/subagents/ruri-1",
     toolCallId: "batch-1",
     batchIndex: 0,
     parentConversationId: main_id,
@@ -499,7 +503,7 @@ it("subagent 1:N 平铺投影：无占位闪烁、按 batchIndex 稳定排序、
     {
       id: "tool:2:batch-1:10",
       toolName: "subagent",
-      subagent: { id: "10", persona: "yuzu" },
+      subagent: { id: "10", persona: "ruri" },
       status: "running",
       createdAt: 30,
       endedAt: null,
@@ -513,7 +517,7 @@ it("subagent 1:N 平铺投影：无占位闪烁、按 batchIndex 稳定排序、
       endedAt: null,
     },
   ]);
-  expect(view.subagents.map((s) => s.id)).toEqual(["10", "11"]);
+  expect(view.subagents.map((s) => s.id)).toEqual(["11", "10"]);
 
   // batchIndex=1 率先完成，立刻原位定格为 success 且只发增量更新。
   view.register_subagent_end(sub_b, {
@@ -527,9 +531,9 @@ it("subagent 1:N 平铺投影：无占位闪烁、按 batchIndex 稳定排序、
   expect(delta.entries).toMatchObject([
     { id: "tool:2:batch-1:11", status: "success", endedAt: 80 },
   ]);
-  expect(view.subagents.map((s) => ({ id: s.id, status: s.status, endedAt: s.endedAt }))).toEqual([
-    { id: "10", status: "running", endedAt: null },
+  expect(view.subagents).toMatchObject([
     { id: "11", status: "success", endedAt: 80 },
+    { id: "10", status: "running", endedAt: null },
   ]);
 
   // 父工具任务结束但 batchIndex=0 缺失终态条目时，自动脱离 running 兜底为 stopped。
@@ -539,14 +543,7 @@ it("subagent 1:N 平铺投影：无占位闪烁、按 batchIndex 稳定排序、
       {
         type: "task",
         value: {
-          id: tid(10),
-          conversationId: main_id,
-          kind: "pi.tool",
-          version: 4,
-          input: { kind: "model", assistant: eid(2), callId: "batch-1" },
-          background: false,
-          abortRequested: false,
-          startedAt: 25,
+          ...firstTask,
           state: { status: "terminal", outcome: { status: "completed", result: null } },
         },
       },
@@ -558,7 +555,7 @@ it("subagent 1:N 平铺投影：无占位闪烁、按 batchIndex 稳定排序、
     endedAt: null,
   });
 
-  // 第二批启动后，右侧列表切换为最新已启动批次；零子会话参数错误回退为普通 error 工具行。
+  // 新角色加入后，摘要仍按角色顺序排列，失败的空批次不占槽位。
   view.register_subagent_start(sub_c, {
     persona: "rin",
     workDir: "work/subagents/rin-3",
@@ -592,7 +589,12 @@ it("subagent 1:N 平铺投影：无占位闪烁、按 batchIndex 稳定排序、
     ],
   });
   view.refresh(main_id, state);
-  expect(view.subagents.map((s) => s.id)).toEqual(["12"]);
+  const beforeReuse = view.subagents;
+  expect(beforeReuse).toMatchObject([
+    { id: "11", persona: "serena", status: "success", endedAt: 80 },
+    { id: "12", persona: "rin", status: "stopped" },
+    { id: "10", persona: "ruri", status: "stopped" },
+  ]);
   const fallbackRow = view.entries.find((e) => e.id === "tool:2:bad-batch");
   expect(fallbackRow).toMatchObject({
     kind: "tool_call",
@@ -601,4 +603,66 @@ it("subagent 1:N 平铺投影：无占位闪烁、按 batchIndex 稳定排序、
     output: ['{"code":"invalid_subagent_prompt"}'],
   });
   expect(fallbackRow?.kind === "tool_call" ? fallbackRow.subagent : undefined).toBeUndefined();
+
+  // 同一角色再次启动时立即替换旧摘要，其余角色保留原状态和耗时。
+  view.observe({
+    seq: 4 as Seq,
+    changes: [
+      {
+        type: "entry",
+        value: entry(
+          4,
+          fauxAssistantMessage(
+            [fauxToolCall("subagent", { prompts: ["片4"] }, { id: "batch-3" })],
+            { stopReason: "toolUse", timestamp: 110 },
+          ),
+          { kind: "pi.assistant" },
+        ),
+      },
+      {
+        type: "task",
+        value: {
+          ...firstTask,
+          id: tid(11),
+          input: { kind: "model", assistant: eid(4), callId: "batch-3" },
+          startedAt: 112,
+        },
+      },
+    ],
+  });
+  view.register_subagent_start(sub_d, {
+    persona: "serena",
+    workDir: "work/subagents/serena-4",
+    toolCallId: "batch-3",
+    batchIndex: 0,
+    parentConversationId: main_id,
+    assistantEntryId: eid(4),
+    prompt: "片4",
+    createdAt: 115,
+    model: null,
+  });
+  view.refresh(main_id, state);
+  expect(view.subagents).toMatchObject([
+    { id: "13", persona: "serena", status: "running", endedAt: null },
+    ...beforeReuse.slice(1),
+  ]);
+
+  // 两个切点分别恢复旧任务和未派发状态。
+  view.observe({
+    seq: 5 as Seq,
+    changes: [
+      {
+        type: "conversation",
+        value: { id: branch_id, parent: { conversationId: main_id, at: eid(2) } },
+      },
+      {
+        type: "conversation",
+        value: { id: early_branch_id, parent: { conversationId: main_id, at: eid(1) } },
+      },
+    ],
+  });
+  view.refresh(branch_id, state);
+  expect(view.subagents).toEqual(beforeReuse);
+  view.refresh(early_branch_id, state);
+  expect(view.subagents).toEqual([]);
 });

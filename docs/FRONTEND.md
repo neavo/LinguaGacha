@@ -18,7 +18,7 @@
 |批量详情侧栏与操作确认框|当前工程工作区|随工作区挂载|
 |局部编辑与弹窗|消费页面|随页面或目标内容结束|
 |Agent 会话镜像与普通草稿|`ProjectStore` 的 `AgentChatStore`|随工程打开周期保留，收到新 `chatId` 清空旧草稿|
-|子代理最新批次摘要与只读详情|`AgentChatStore` 与 `ProjectWorkspace`|摘要随主快照保留至新轮次或新批次替换；只读详情与指标按需拉取并订阅实时增量，切离对话、切预览或换 `chatId` 时释放，新批次替换不打断当前阅读|
+|子代理入口与只读详情|`AgentChatStore` 与 `ProjectWorkspace`|入口跟随主快照的角色摘要。详情按子会话 ID 加载并订阅增量，同角色新任务不打断阅读。切离对话、切换到预览或更换 `chatId` 时释放详情|
 |待确认的 Agent 输入命令|`AgentChatStore`|本机按 `chatId` 保留，恢复时核对后端受理状态|
 |编辑器离页保存|`PageLeaveProvider`|按工程作用域注册并顺序保存，满足工程写入互斥|
 
