@@ -326,9 +326,11 @@ function AgentEmptySuggestions({
 export function AgentConversation({
   active = true,
   chat_id = "",
+  on_open_subagent,
 }: {
   active?: boolean;
   chat_id?: string;
+  on_open_subagent?: ((id: string) => void) | undefined;
 }): JSX.Element {
   const { t } = useI18n();
   const { navigate_to_route } = useAppNavigation();
@@ -907,6 +909,7 @@ export function AgentConversation({
               fork_disabled={history_disabled}
               revision_disabled={history_disabled}
               continue_disabled={controls.command !== null || unavailable_reason !== null}
+              on_open_subagent={on_open_subagent}
               annotation_disabled={
                 controls.command !== null ||
                 active_inline_edit !== null ||

@@ -1,5 +1,5 @@
 import { Type } from "typebox";
-import type { ToolRegistration } from "@earendil-works/pi-durable";
+import type { ConversationId, ToolRegistration } from "@earendil-works/pi-durable";
 
 import { NPM_DESCRIPTION } from "../npm/description";
 import { format_project_typescript_api } from "../project/api-description";
@@ -29,15 +29,46 @@ const STDERR_KIB = inlineStderrBytes / 1024; // 内联 stderr 预览配额（KiB
 /** 执行程序并刷新技能事实，随后投影模型可见的执行记录与图片。 */
 export function create_agent_workspace_run_tool(options: {
   run: (
-    request: Readonly<{ script: string; timeoutMs: number; callId: string }>, // `callId` 关联界面上的工具条目
+    request: Readonly<{
+      script: string;
+      timeoutMs: number;
+      callId: string;
+      conversationId: ConversationId;
+    }>, // `callId` 与 `conversationId` 关联界面工具条目与子代理目录
     signal: AbortSignal,
   ) => ReturnType<AgentWorkspacePort["run"]>;
-  refresh_skills: () => Promise<unknown>;
+  refresh_skills?: () => Promise<unknown>;
+  restricted?: boolean; // 子代理受限模式：收窄权限说明与接口声明，跳过技能刷新
 }): ToolRegistration {
+  const restricted = options.restricted === true;
+  const directory_rows = restricted
+    ? [
+        "|`ws.workDirectory`|读写|当前子代理专属目录（脚本与日志位于其下 `runs/`），所有输出一律写于此|",
+        "|`uploads/`|只读|用户在当前对话中上传的文件|",
+        "|`sources/<file_path>` 与快照数据集|只读|本次脚本开始时的工程原稿与数据|",
+        "|`ws.userSkillDirectory`|只读|应用级共享用户技能根目录|",
+      ]
+    : [
+        `|\`${AGENT_WORKSPACE_WORK_ROOT}/\`|读写|当前对话的工作材料，脚本与日志位于 \`${AGENT_WORKSPACE_RUN_ROOT}/\`|`,
+        "|`changes/`|读写|待提交的工程变更清单，由 `workspace_apply` 消费|",
+        "|`ws.userSkillDirectory`|读写|应用级共享用户技能根目录，跨工程持久保留|",
+        "|`uploads/`|只读|用户在当前对话中上传的文件|",
+        "|`sources/<file_path>` 与快照数据集|只读|本次脚本开始时的工程原稿与数据|",
+      ];
+  const project_notes = restricted
+    ? [
+        "- `getOutputPaths(directory?)`：计算交付目录；传入 `directory` 时须为本机绝对路径（相对路径报错）。",
+      ]
+    : [
+        `- \`generateFiles(options?)\`：先提交必要译文，再生成暂存产物至 \`${AGENT_WORKSPACE_WORK_ROOT}/\`，返回路径均为本机绝对路径。`,
+        "- `getOutputPaths(directory?)`：计算交付目录；传入 `directory` 时须为本机绝对路径（相对路径报错），`manual: true` 时仍返回默认建议路径，须先向用户确认再写入。",
+      ];
   return define_agent_tool({
     name: "workspace_run",
     description: [
-      "在当前工程的工作区运行 JavaScript ESM 脚本，读取工程数据、处理文件或准备变更清单。",
+      restricted
+        ? "在当前工程的工作区运行 JavaScript ESM 脚本，读取工程数据、处理文件并在专属目录内产出结果。"
+        : "在当前工程的工作区运行 JavaScript ESM 脚本，读取工程数据、处理文件或准备变更清单。",
       "",
       "### 执行环境与目录边界",
       "",
@@ -47,19 +78,18 @@ export function create_agent_workspace_run_tool(options: {
       "",
       "|目录 / 路径|权限|生命周期与说明|",
       "|---|---|---|",
-      `|\`${AGENT_WORKSPACE_WORK_ROOT}/\`|读写|当前对话的工作材料，脚本与日志位于 \`${AGENT_WORKSPACE_RUN_ROOT}/\`|`,
-      "|`changes/`|读写|待提交的工程变更清单，由 `workspace_apply` 消费|",
-      "|`ws.userSkillDirectory`|读写|应用级共享用户技能根目录，跨工程持久保留|",
-      "|`uploads/`|只读|用户在当前对话中上传的文件|",
-      "|`sources/<file_path>` 与快照数据集|只读|本次脚本开始时的工程原稿与数据|",
+      ...directory_rows,
       "",
-      "重开同一对话可继续使用 `work/` 和 `uploads/`，重置对话或回收工作区后不可用。",
-      "",
+      ...(restricted
+        ? []
+        : ["重开同一对话可继续使用 `work/` 和 `uploads/`，重置对话或回收工作区后不可用。", ""]),
       "### 工作区数据",
       "",
       "- **工程原稿（`sources/<file_path>`）**：游戏、EPUB、通用包、媒体包与图片包在同名位置展开为目录并保留原始字节，其余为原文件，部分引擎原稿旁会附带含 `.reference` 标记的只读参考视图（原稿自带同名文件时以原稿优先，冲突记入异常记录）。",
       `- **原稿异常（\`${AGENT_WORKSPACE_PATHS.sourceIssues}\`）**：每行一条 JSONL（\`{ asset_path, member_path?, stage: "read" | "archive" | "write" | "reference", message }\`），空文件表示无异常；结论依赖原稿完整时先核对。`,
-      "- **数据集与变更清单**：记录结构与提交规则见系统提示 `<workspace_contract>`，读写接口见下方全局 `ws`。",
+      restricted
+        ? "- **只读数据集**：记录结构见系统提示 `<workspace_contract>`，读取接口见下方全局 `ws`。"
+        : "- **数据集与变更清单**：记录结构与提交规则见系统提示 `<workspace_contract>`，读写接口见下方全局 `ws`。",
       "",
       "### 内置 SDK（`@lg/*`）与第三方包",
       "",
@@ -69,7 +99,9 @@ export function create_agent_workspace_run_tool(options: {
       "|---|---|",
       "|`@lg/uv`|随附 uv，管理共享 Python 工程与运行 Python 程序|",
       "|`@lg/npm`|随附 npm，管理共享 npm 工程与调用包 CLI|",
-      "|`@lg/project`|来源识别、条目邻近语境、原生产物暂存生成与交付目录计算|",
+      restricted
+        ? "|`@lg/project`|来源识别、条目邻近语境与交付目录计算|"
+        : "|`@lg/project`|来源识别、条目邻近语境、原生产物暂存生成与交付目录计算|",
       "|`@lg/utils/downloader`|`download({ target_path, urls, sha256?, on_progress? })` 镜像测速、断点续传与摘要校验下载|",
       "|`@lg/utils/literal-matcher`|`compileLiteralPatterns` / `normalizeLiteralText` 多字面量批量匹配|",
       "|`@lg/search`|联网网页搜索（可用性与接口声明见系统提示 `# 网页搜索`）|",
@@ -84,11 +116,10 @@ export function create_agent_workspace_run_tool(options: {
       "",
       "### `@lg/project` 接口",
       "",
-      `- \`generateFiles(options?)\`：先提交必要译文，再生成暂存产物至 \`${AGENT_WORKSPACE_WORK_ROOT}/\`，返回路径均为本机绝对路径。`,
-      "- `getOutputPaths(directory?)`：计算交付目录；传入 `directory` 时须为本机绝对路径（相对路径报错），`manual: true` 时仍返回默认建议路径，须先向用户确认再写入。",
+      ...project_notes,
       "",
       "```ts",
-      format_project_typescript_api(),
+      format_project_typescript_api({ restricted }),
       "```",
       "",
       "### 输出与回执",
@@ -113,7 +144,7 @@ export function create_agent_workspace_run_tool(options: {
       "### 全局 `ws` 接口",
       "",
       "```ts",
-      format_agent_workspace_typescript_api(),
+      format_agent_workspace_typescript_api({ restricted }),
       "```",
     ].join("\n"),
     executionMode: "sequential",
@@ -144,6 +175,7 @@ export function create_agent_workspace_run_tool(options: {
             script: params.script,
             timeoutMs: (params.timeout_seconds ?? defaultTimeoutSeconds) * 1000,
             callId: api.callId,
+            conversationId: api.conversationId,
           },
           effective_signal,
         )
@@ -151,16 +183,18 @@ export function create_agent_workspace_run_tool(options: {
           (value) => ({ ok: true as const, value }),
           (error: unknown) => ({ ok: false as const, error }),
         );
-      // 失败脚本也可能已写入技能。刷新失败时保留执行主因及完整原因链。
-      try {
-        await options.refresh_skills();
-      } catch (error) {
-        if (outcome.ok) throw new Error("Agent skill refresh failed.", { cause: error });
-        throw new AggregateError(
-          [outcome.error, error],
-          "Workspace execution and skill refresh failed.",
-          { cause: outcome.error },
-        );
+      // 主会话脚本失败也可能已写入技能；子代理受限模式不允许改技能，跳过刷新。
+      if (options.refresh_skills !== undefined) {
+        try {
+          await options.refresh_skills();
+        } catch (error) {
+          if (outcome.ok) throw new Error("Agent skill refresh failed.", { cause: error });
+          throw new AggregateError(
+            [outcome.error, error],
+            "Workspace execution and skill refresh failed.",
+            { cause: outcome.error },
+          );
+        }
       }
       if (!outcome.ok) throw outcome.error;
       const { execution, images } = outcome.value;

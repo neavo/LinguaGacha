@@ -407,3 +407,64 @@ it("停止轮次会释放尚在等待的 MCP 连接", async () => {
   expect(await reply).toMatchObject({ isError: true });
   expect(f.release).toHaveBeenCalledOnce();
 });
+
+it("同一 chat 下不同 sessionId 的工具绑定互相隔离，关闭子会话不影响父会话", async () => {
+  const f = fixture();
+  const parent_started = Promise.withResolvers<void>();
+  const parent_done = Promise.withResolvers<AcpPromptResult>();
+  const sub_started = Promise.withResolvers<void>();
+  const sub_done = Promise.withResolvers<AcpPromptResult>();
+  let calls = 0;
+
+  f.client.new_session
+    .mockResolvedValueOnce({ sessionId: "acp-parent" })
+    .mockResolvedValueOnce({ sessionId: "acp-sub" });
+  f.client.start_prompt.mockImplementation((session_id, _blocks, _signal, on_chunk) => {
+    calls += 1;
+    if (session_id === "acp-parent") {
+      queueMicrotask(() => {
+        on_chunk(text("父会话输出"));
+        parent_started.resolve();
+      });
+      return handle(parent_done.promise);
+    }
+    queueMicrotask(() => {
+      on_chunk(text("子会话输出"));
+      sub_started.resolve();
+    });
+    return handle(sub_done.promise);
+  });
+
+  const parent_boundary = Symbol();
+  const sub_boundary = Symbol();
+  const stream = f.streams.stream("DEFAULT", "chat", (sid) =>
+    sid === "sub-session" ? sub_boundary : parent_boundary,
+  );
+  const parent_res = stream(
+    model,
+    normalizeContext({ messages: [user("父")], tools: [echo], systemPrompt: "p" }),
+    {
+      sessionId: "parent-session",
+    },
+  ).result();
+  const sub_res = stream(
+    model,
+    normalizeContext({ messages: [user("子")], tools: [echo], systemPrompt: "s" }),
+    {
+      sessionId: "sub-session",
+    },
+  ).result();
+
+  await Promise.all([parent_started.promise, sub_started.promise]);
+  expect(calls).toBe(2);
+
+  sub_done.resolve(finished);
+  expect(await sub_res).toMatchObject({ stopReason: "stop", content: [text("子会话输出")] });
+
+  // 仅关闭子会话 provider session，父会话必须继续平稳完成而不被释放。
+  await f.streams.close_provider_session("sub-session");
+  expect(f.release).toHaveBeenCalledTimes(1);
+
+  parent_done.resolve(finished);
+  expect(await parent_res).toMatchObject({ stopReason: "stop", content: [text("父会话输出")] });
+});

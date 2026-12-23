@@ -150,6 +150,17 @@ export const ko_kr_agent_page = {
     input: "입력",
     output: "출력",
   },
+  subagent: {
+    empty: "활성 서브 에이전트 없음",
+    back_to_conversation: "대화로 돌아가기",
+    work_dir: "작업 폴더",
+    personas: {
+      yuzu: "유즈",
+      serena: "세레나",
+      rin: "린",
+      ruri: "루리",
+    },
+  },
   round: {
     no_message_text: "메시지 본문 없음",
     running: "처리 중 {duration}",

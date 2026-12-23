@@ -149,6 +149,17 @@ export const en_us_agent_page = {
     input: "Input",
     output: "Output",
   },
+  subagent: {
+    empty: "No active subagents",
+    back_to_conversation: "Back to conversation",
+    work_dir: "Work directory",
+    personas: {
+      yuzu: "Yuzu",
+      serena: "Serena",
+      rin: "Rin",
+      ruri: "Ruri",
+    },
+  },
   round: {
     no_message_text: "No message text",
     running: "Processing for {duration}",

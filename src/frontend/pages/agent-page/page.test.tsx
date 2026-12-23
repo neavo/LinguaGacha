@@ -67,6 +67,11 @@ vi.mock("@frontend/app/session/project-session-ui-state-context", () => ({
     set_page_ui_state: mocks.set,
   }),
 }));
+vi.mock("./agent-subagent-view", () => ({
+  AgentSubagentView: ({ subagent_id }: { subagent_id: string }) => (
+    <div data-testid="subagent-view">{subagent_id}</div>
+  ),
+}));
 vi.mock("./agent-conversation", () => ({
   AgentConversation: function Conversation(): JSX.Element {
     useEffect(() => {
@@ -269,5 +274,35 @@ describe("AgentPage", () => {
     } finally {
       tab_host.remove();
     }
+  });
+
+  it("子代理使用同级 TabsContent 切换而不嵌套内层面板，切入切出保持主对话保活", async () => {
+    const on_select = vi.fn();
+    await act(async () =>
+      root.render(
+        <ProjectScopeContext value={{ projectId: "project-1" }}>
+          <AgentPage active active_subagent_id={null} on_select_subagent={on_select} />
+        </ProjectScopeContext>,
+      ),
+    );
+    const conv_panel = container.querySelector<HTMLElement>('[role="tabpanel"]')!;
+    expect(conv_panel.className).toContain("flex-1");
+    expect(conv_panel.querySelector(".agent-pages__panel")).toBeNull();
+    expect(conv_panel.hidden).toBe(false);
+
+    await act(async () =>
+      root.render(
+        <ProjectScopeContext value={{ projectId: "project-1" }}>
+          <AgentPage active active_subagent_id="42" on_select_subagent={on_select} />
+        </ProjectScopeContext>,
+      ),
+    );
+    expect(mocks.unmounts).not.toHaveBeenCalled();
+    const panels = [...container.querySelectorAll<HTMLElement>('[role="tabpanel"]')];
+    expect(panels).toHaveLength(2);
+    expect(panels[0]!.hidden).toBe(true);
+    expect(panels[1]!.hidden).toBe(false);
+    expect(panels[1]!.className).toContain("flex-1");
+    expect(panels[1]!.querySelector('[data-testid="subagent-view"]')?.textContent).toBe("42");
   });
 });

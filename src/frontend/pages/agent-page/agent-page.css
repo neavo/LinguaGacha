@@ -378,6 +378,93 @@
   color: var(--muted-foreground);
 }
 
+.agent-process-entry__avatar {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  justify-self: center;
+  width: 16px;
+  height: 16px;
+}
+
+.agent-process-entry:has(.agent-process-entry__avatar) {
+  grid-template-columns: 16px minmax(0, 1fr) 8px;
+}
+
+.agent-subagent-view__header {
+  box-sizing: border-box;
+  flex: 0 0 auto;
+  padding: 8px calc(var(--ui-page-pad-x) + var(--workspace-tools-inset, 0px)) 8px
+    var(--agent-reading-pad-left);
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
+  transition: var(--workspace-tools-inset-transition, none);
+}
+
+.agent-subagent-view__header-inner {
+  display: flex;
+  width: min(100%, var(--agent-reading-max-width));
+  margin: 0 auto;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-width: 0;
+}
+
+.agent-subagent-view__left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.agent-subagent-view__identity {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.agent-subagent-view__name {
+  font-size: var(--ui-font-size-14);
+  font-weight: 500;
+  color: var(--foreground);
+  white-space: nowrap;
+}
+
+.agent-subagent-view__elapsed {
+  font-size: var(--ui-font-size-12);
+  color: var(--muted-foreground);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.agent-subagent-view__workdir {
+  min-width: 0;
+  max-width: 280px;
+}
+
+.agent-subagent-view__workdir-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agent-subagent-view__state {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  align-items: center;
+  justify-content: center;
+  padding-right: var(--workspace-tools-inset, 0px);
+}
+
+.agent-subagent-view__follow {
+  position: absolute;
+  right: calc(var(--ui-page-pad-x) + var(--workspace-tools-inset, 0px) + 12px);
+  bottom: 20px;
+  z-index: 10;
+}
+
 .agent-process-entry__content {
   display: flex;
   min-width: 0;

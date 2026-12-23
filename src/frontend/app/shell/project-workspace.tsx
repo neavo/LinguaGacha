@@ -20,10 +20,12 @@ import {
   LayoutGrid,
   NotebookText,
   ShieldCheck,
+  Users,
   X,
   Zap,
   type LucideIcon,
 } from "lucide-react";
+import type { AgentSubagentSummary } from "@shared/agent-subagent";
 import {
   DEFAULT_PROJECT_SETTINGS,
   type ProjectPrefilterSettingKey,
@@ -33,12 +35,21 @@ import { useI18n, type LocaleKey } from "@frontend/app/locale/locale-context";
 import { useAppNavigation } from "@frontend/app/navigation/navigation-context";
 import { SCREEN_REGISTRY } from "@frontend/app/navigation/screen-registry";
 import type { RouteId } from "@frontend/app/navigation/types";
-import { AgentChatStoreContext } from "@frontend/app/session/agent/agent-chat-context";
+import {
+  AgentChatStoreContext,
+  useAgentChatId,
+  useAgentSubagents,
+} from "@frontend/app/session/agent/agent-chat-context";
 import { useProjectTranslationStats } from "@frontend/app/session/project-translation-stats-context";
 import type { OpenProjectSnapshot, ProjectStore } from "@frontend/app/state/project-store-registry";
 import { is_project_busy } from "@frontend/app/state/runtime-activity-store";
 import { useRuntimeSnapshot } from "@frontend/app/state/use-desktop-state";
+import { AGENT_STATUS_LABEL_KEYS } from "@frontend/features/agent/agent-round-preview";
+import { AgentSubagentAvatar } from "@frontend/features/agent/subagent-persona";
+import { SUBAGENT_PERSONA_LABEL_KEYS } from "@frontend/features/agent/subagent-persona-meta";
 import { TranslationProgressBadge } from "@frontend/features/translation-progress/translation-progress-badge";
+import { useAgentElapsed } from "@frontend/pages/agent-page/agent-entry-status";
+import { AgentStatusMark } from "@frontend/pages/agent-page/agent-status-mark";
 import { AgentPage } from "@frontend/pages/agent-page/page";
 import { Badge } from "@frontend/widgets/badge/badge";
 import { Tooltip, TooltipContent, TooltipTarget, TooltipTrigger } from "@frontend/widgets/tooltip";
@@ -50,7 +61,8 @@ import "./project-workspace.css";
 // 工作区达到该宽度才为常驻卡片预留空间，保证主内容的宽度基线。
 const TOOLS_DOCK_MIN_WIDTH = 1280;
 
-type WorkspaceToolGroupId = "workbench" | "quality";
+type WorkspaceToolGroupId = "subagents" | "workbench" | "quality";
+type WorkspaceStaticToolGroupId = Exclude<WorkspaceToolGroupId, "subagents">;
 
 type WorkspaceToolRouteItem = Readonly<{
   id: RouteId;
@@ -64,7 +76,7 @@ type WorkspaceToolSettingItem = Readonly<{
 }>;
 
 type WorkspaceToolGroupDefinition = Readonly<{
-  id: WorkspaceToolGroupId;
+  id: WorkspaceStaticToolGroupId;
   title_key: LocaleKey;
   icon: LucideIcon;
   routeItems: readonly WorkspaceToolRouteItem[];
@@ -149,7 +161,7 @@ function useToolsDocked(workspace_ref: RefObject<HTMLDivElement | null>): {
   return { docked, animated };
 }
 
-/** 按工程打开周期挂载，保留对话实例供功能页切回。 */
+/** 按工程打开周期挂载，保留对话实例供功能页与子代理视图切回。 */
 export function ProjectWorkspace({
   project,
   selected,
@@ -157,10 +169,27 @@ export function ProjectWorkspace({
   project: ProjectStore;
   selected: RouteId;
 }): JSX.Element {
+  return (
+    <AgentChatStoreContext value={project.agentChat}>
+      <ProjectWorkspaceBody project={project} selected={selected} />
+    </AgentChatStoreContext>
+  );
+}
+
+/** 内部主体在 `AgentChatStoreContext` 内挂载，使右侧常驻「子代理」分组独立订阅会话切片。 */
+function ProjectWorkspaceBody({
+  project,
+  selected,
+}: {
+  project: ProjectStore;
+  selected: RouteId;
+}): JSX.Element {
   const { navigate_to_route } = useAppNavigation();
+  const chat_id = useAgentChatId();
   const workspace_ref = useRef<HTMLDivElement>(null);
   const tools_anchor_ref = useRef<HTMLDivElement>(null);
   const trigger_refs = useRef<Record<WorkspaceToolGroupId, HTMLButtonElement | null>>({
+    subagents: null,
     workbench: null,
     quality: null,
   });
@@ -168,12 +197,24 @@ export function ProjectWorkspace({
   const [tab_host, set_tab_host] = useState<HTMLDivElement | null>(null);
   const [open_group, set_open_group] = useState<WorkspaceToolGroupId | null>(null);
   const [prefilter_field, set_prefilter_field] = useState<ProjectPrefilterSettingKey | null>(null);
+  const [subagent_selection, set_subagent_selection] = useState<{
+    chat_id: string | null;
+    id: string | null;
+  }>({ chat_id: null, id: null });
   const { docked, animated } = useToolsDocked(workspace_ref);
   const FeaturePage = selected === "agent" ? null : SCREEN_REGISTRY[selected].component;
   const { projects } = useRuntimeSnapshot();
   // 确认框打开期间也会收到工程占用变化，入口和提交动作共用同一判断。
   const prefilter_locked = is_project_busy(projects?.[project.snapshot.projectId]);
   const project_settings: ProjectSettings = project.snapshot.settings ?? DEFAULT_PROJECT_SETTINGS;
+
+  // 切离对话或重置对话时退出子代理视图；新批次替换右侧列表时保持当前阅读视角不被打断。
+  const active_subagent_id =
+    selected === "agent" && subagent_selection.chat_id === chat_id ? subagent_selection.id : null;
+  const select_subagent = (id: string | null): void => {
+    set_subagent_selection({ chat_id, id });
+    if (id !== null && selected !== "agent") navigate_to_route("agent");
+  };
 
   // 跨入宽态后清空临时浮层开关，使后续缩窄回临界值以下时菜单一并收起。
   if (docked && open_group !== null) {
@@ -219,6 +260,30 @@ export function ProjectWorkspace({
       <div className="project-workspace__toolbar">
         <div className="project-workspace__chat-tabs" ref={set_tab_host} />
         <div ref={tools_anchor_ref} className="project-workspace__tools-anchor">
+          <WorkspaceSubagentGroup
+            docked={docked}
+            open={!docked && open_group === "subagents"}
+            active_subagent_id={active_subagent_id}
+            register_trigger={(node) => {
+              trigger_refs.current.subagents = node;
+            }}
+            on_toggle={() =>
+              set_open_group((current) => (current === "subagents" ? null : "subagents"))
+            }
+            on_select_subagent={(id) => {
+              if (!docked) {
+                set_open_group(null);
+                select_subagent(id);
+                return;
+              }
+              // 宽态再点当前激活子代理直接退回主对话，与工作台/翻译质量交互一致。
+              select_subagent(active_subagent_id === id ? null : id);
+            }}
+            on_close_subagent={() => {
+              set_open_group(null);
+              select_subagent(null);
+            }}
+          />
           {get_workspace_tool_groups(project.snapshot).map((group) => (
             <WorkspaceToolGroup
               key={group.id}
@@ -235,6 +300,7 @@ export function ProjectWorkspace({
                 set_open_group((current) => (current === group.id ? null : group.id))
               }
               on_select_route={(route_id) => {
+                select_subagent(null);
                 if (!docked) {
                   set_open_group(null);
                   navigate_to_route(route_id);
@@ -257,9 +323,14 @@ export function ProjectWorkspace({
       </div>
       <div className="project-workspace__content">
         <div className="project-workspace__panel" hidden={selected !== "agent"}>
-          <AgentChatStoreContext value={project.agentChat}>
-            {tab_host && <AgentPage tabHost={tab_host} active={selected === "agent"} />}
-          </AgentChatStoreContext>
+          {tab_host && (
+            <AgentPage
+              tabHost={tab_host}
+              active={selected === "agent"}
+              active_subagent_id={active_subagent_id}
+              on_select_subagent={select_subagent}
+            />
+          )}
         </div>
         {FeaturePage !== null && (
           <div key={selected} className="project-workspace__panel project-workspace__panel--inset">
@@ -280,7 +351,124 @@ export function ProjectWorkspace({
   );
 }
 
-/** 工作区同构功能块：头部保持顶栏标签形态，下方卡片在窄态按需浮层展开、宽态纵排常驻。 */
+/** 右侧常驻「子代理」分组：宽态顶置常驻卡片，窄态折叠为顶栏下拉标签；独立订阅子代理切片。 */
+function WorkspaceSubagentGroup({
+  docked,
+  open,
+  active_subagent_id,
+  register_trigger,
+  on_toggle,
+  on_select_subagent,
+  on_close_subagent,
+}: {
+  docked: boolean;
+  open: boolean;
+  active_subagent_id: string | null;
+  register_trigger: (node: HTMLButtonElement | null) => void;
+  on_toggle: () => void;
+  on_select_subagent: (id: string) => void;
+  on_close_subagent: () => void;
+}): JSX.Element {
+  const { t } = useI18n();
+  const subagents = useAgentSubagents();
+  const active_item =
+    active_subagent_id === null
+      ? undefined
+      : subagents.find((item) => item.id === active_subagent_id);
+  const any_running = subagents.some((item) => item.status === "running");
+  const group_label = t("app.workspace.subagents");
+  const header_label =
+    active_item === undefined ? group_label : t(SUBAGENT_PERSONA_LABEL_KEYS[active_item.persona]);
+
+  const header_content = (
+    <>
+      {active_item === undefined ? (
+        <Users className="project-workspace__tools-icon" aria-hidden="true" />
+      ) : (
+        <span className="project-workspace__tools-avatar" aria-hidden="true">
+          <AgentSubagentAvatar persona={active_item.persona} size="sm" />
+        </span>
+      )}
+      <span className="project-workspace__tool-label">{header_label}</span>
+      {active_item === undefined ? (
+        !docked && any_running ? (
+          <span className="project-workspace__tools-status">
+            <AgentStatusMark status="running" label={t(AGENT_STATUS_LABEL_KEYS.running)} />
+          </span>
+        ) : (
+          <ChevronDown className="project-workspace__tools-chevron" aria-hidden="true" />
+        )
+      ) : null}
+    </>
+  );
+
+  return (
+    <WorkspaceToolGroupPanel
+      group_id="subagents"
+      group_label={group_label}
+      header_label={header_label}
+      header_content={header_content}
+      docked={docked}
+      open={open}
+      active={active_item !== undefined}
+      register_trigger={register_trigger}
+      on_toggle={on_toggle}
+      on_close={on_close_subagent}
+    >
+      {subagents.length === 0 ? (
+        <div className="project-workspace__tools-empty">{t("agent_page.subagent.empty")}</div>
+      ) : (
+        subagents.map((item) => (
+          <WorkspaceSubagentItem
+            key={item.id}
+            item={item}
+            docked={docked}
+            active={active_subagent_id === item.id}
+            on_click={() => on_select_subagent(item.id)}
+          />
+        ))
+      )}
+    </WorkspaceToolGroupPanel>
+  );
+}
+
+/** 独立订阅耗时的单行子代理入口，避免每秒滴答重绘整个右侧卡片。 */
+function WorkspaceSubagentItem({
+  item,
+  docked,
+  active,
+  on_click,
+}: {
+  item: AgentSubagentSummary;
+  docked: boolean;
+  active: boolean;
+  on_click: () => void;
+}): JSX.Element {
+  const { t } = useI18n();
+  const running = item.status === "running";
+  const label = t(SUBAGENT_PERSONA_LABEL_KEYS[item.persona]);
+  const status_label = t(AGENT_STATUS_LABEL_KEYS[item.status]);
+  const duration = useAgentElapsed(item.createdAt, running, item.endedAt ?? undefined);
+  return (
+    <button
+      type="button"
+      role={docked ? undefined : "menuitem"}
+      className="project-workspace__tool-item project-workspace__subagent-item"
+      data-active={active || undefined}
+      aria-current={docked && active ? "page" : undefined}
+      onClick={on_click}
+    >
+      <AgentSubagentAvatar persona={item.persona} size="md" />
+      <span className="project-workspace__tool-label">{label}</span>
+      {running || item.endedAt !== null ? (
+        <span className="project-workspace__subagent-elapsed">{duration}</span>
+      ) : null}
+      <AgentStatusMark status={item.status} label={status_label} />
+    </button>
+  );
+}
+
+/** 工作区静态功能组：组装路由与预过滤开关条目并复用同构面板外壳。 */
 function WorkspaceToolGroup({
   group,
   settings,
@@ -307,7 +495,6 @@ function WorkspaceToolGroup({
   on_select_prefilter: (field: ProjectPrefilterSettingKey) => void;
 }): JSX.Element {
   const { t } = useI18n();
-  const expanded = docked || open;
   const active_route_item = group.routeItems.find((item) => item.id === selected);
   const group_label = t(group.title_key);
   const HeaderIcon = active_route_item?.icon ?? group.icon;
@@ -327,16 +514,95 @@ function WorkspaceToolGroup({
   );
 
   return (
+    <WorkspaceToolGroupPanel
+      group_id={group.id}
+      group_label={group_label}
+      header_label={header_label}
+      header_content={header_content}
+      docked={docked}
+      open={open}
+      active={active_route_item !== undefined}
+      register_trigger={register_trigger}
+      on_toggle={on_toggle}
+      on_close={on_close_route}
+    >
+      {group.routeItems.map((item) => (
+        <WorkspaceToolItem
+          key={item.id}
+          icon={item.icon}
+          label={t(SCREEN_REGISTRY[item.id].title_key)}
+          docked={docked}
+          active={selected === item.id}
+          on_click={() => on_select_route(item.id)}
+        >
+          {item.badge}
+        </WorkspaceToolItem>
+      ))}
+      {group.settingItems.length > 0 ? (
+        <>
+          <div className="project-workspace__tools-divider" role="separator" />
+          {group.settingItems.map((item) => {
+            const enabled = settings[item.field];
+            return (
+              <WorkspaceToolItem
+                key={item.field}
+                icon={item.icon}
+                label={t(`app.project_prefilter.${item.field}.title`)}
+                docked={docked}
+                disabled={prefilter_locked}
+                on_click={() => on_select_prefilter(item.field)}
+              >
+                <Badge tone={enabled ? "brand" : "neutral"}>
+                  {t(enabled ? "app.state.enabled" : "app.state.disabled")}
+                </Badge>
+              </WorkspaceToolItem>
+            );
+          })}
+        </>
+      ) : null}
+    </WorkspaceToolGroupPanel>
+  );
+}
+
+/** 三组右侧入口共用的面板外壳：窄态作顶栏下拉菜单，宽态纵排常驻展开。 */
+function WorkspaceToolGroupPanel({
+  group_id,
+  group_label,
+  header_label,
+  header_content,
+  docked,
+  open,
+  active,
+  register_trigger,
+  on_toggle,
+  on_close,
+  children,
+}: {
+  group_id: WorkspaceToolGroupId;
+  group_label: string;
+  header_label: string;
+  header_content: ReactNode;
+  docked: boolean;
+  open: boolean;
+  active: boolean;
+  register_trigger: (node: HTMLButtonElement | null) => void;
+  on_toggle: () => void;
+  on_close: () => void;
+  children: ReactNode;
+}): JSX.Element {
+  const { t } = useI18n();
+  const expanded = docked || open;
+  return (
     <nav
       className="project-workspace__tools-panel"
       aria-label={group_label}
-      data-group={group.id}
+      data-group={group_id}
       data-docked={docked}
       data-expanded={expanded}
     >
       <div
         className="project-workspace__tools-header"
-        data-active={active_route_item !== undefined}
+        data-active={active}
         data-open={open || undefined}
       >
         <WorkspaceLabelTooltip
@@ -347,7 +613,7 @@ function WorkspaceToolGroup({
             docked ? (
               <div
                 className="project-workspace__tools-trigger project-workspace__tools-trigger--static"
-                data-active={active_route_item !== undefined}
+                data-active={active}
               >
                 {header_content}
               </div>
@@ -356,7 +622,7 @@ function WorkspaceToolGroup({
                 ref={register_trigger}
                 type="button"
                 className="project-workspace__tools-trigger"
-                data-active={active_route_item !== undefined}
+                data-active={active}
                 data-open={open || undefined}
                 aria-expanded={open}
                 aria-haspopup="menu"
@@ -367,12 +633,12 @@ function WorkspaceToolGroup({
             )
           }
         />
-        {active_route_item !== undefined && (
+        {active && (
           <button
             type="button"
             className="inline-action-button project-workspace__tools-close"
             aria-label={t("app.action.close")}
-            onClick={on_close_route}
+            onClick={on_close}
           >
             <X aria-hidden="true" />
           </button>
@@ -392,40 +658,7 @@ function WorkspaceToolGroup({
                 role={docked ? undefined : "menu"}
                 aria-label={group_label}
               >
-                {group.routeItems.map((item) => (
-                  <WorkspaceToolItem
-                    key={item.id}
-                    icon={item.icon}
-                    label={t(SCREEN_REGISTRY[item.id].title_key)}
-                    docked={docked}
-                    active={selected === item.id}
-                    on_click={() => on_select_route(item.id)}
-                  >
-                    {item.badge}
-                  </WorkspaceToolItem>
-                ))}
-                {group.settingItems.length > 0 ? (
-                  <>
-                    <div className="project-workspace__tools-divider" role="separator" />
-                    {group.settingItems.map((item) => {
-                      const enabled = settings[item.field];
-                      return (
-                        <WorkspaceToolItem
-                          key={item.field}
-                          icon={item.icon}
-                          label={t(`app.project_prefilter.${item.field}.title`)}
-                          docked={docked}
-                          disabled={prefilter_locked}
-                          on_click={() => on_select_prefilter(item.field)}
-                        >
-                          <Badge tone={enabled ? "brand" : "neutral"}>
-                            {t(enabled ? "app.state.enabled" : "app.state.disabled")}
-                          </Badge>
-                        </WorkspaceToolItem>
-                      );
-                    })}
-                  </>
-                ) : null}
+                {children}
               </div>
             </div>
           </div>

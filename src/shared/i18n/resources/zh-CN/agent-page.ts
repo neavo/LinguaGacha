@@ -142,6 +142,17 @@ export const zh_cn_agent_page = {
     input: "输入",
     output: "输出",
   },
+  subagent: {
+    empty: "暂无活跃子代理",
+    back_to_conversation: "返回对话",
+    work_dir: "工作目录",
+    personas: {
+      yuzu: "柚子",
+      serena: "瑟蕾娜",
+      rin: "凛",
+      ruri: "琉璃",
+    },
+  },
   round: {
     no_message_text: "无消息正文",
     running: "处理中 · {duration}",

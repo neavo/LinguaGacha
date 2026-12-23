@@ -3,6 +3,7 @@ import type { AssistantMessage, ImageContent } from "@earendil-works/pi-ai";
 import {
   ToolTask,
   type CommitPublication,
+  type ConversationId,
   type ConversationRecord,
   type EntryId,
   type EntryRecord,
@@ -15,6 +16,7 @@ import {
 import type { JsonValue } from "@earendil-works/chord/json";
 import { is_json_record } from "../../domain/json";
 import type { AgentEntry, AgentToolEntry, AgentUsageSnapshot } from "../../shared/agent";
+import type { AgentSubagentSummary, AgentToolSubagentMeta } from "../../shared/agent-subagent";
 import { SUPPORTED_RASTER_IMAGE_MIMES } from "../../shared/image-formats";
 import { JsonTool } from "../../shared/utils/json-tool";
 import {
@@ -24,6 +26,12 @@ import {
 } from "./agent-message";
 import { read_agent_input, type AgentInputRecord, type AgentChatData } from "./agent-chat-data";
 import { read_agent_compaction_result } from "./agent-compaction";
+import {
+  AgentSubagentView,
+  read_agent_subagent_start,
+  subagent_main_tool_entry_id,
+  type AgentSubagentStartData,
+} from "./agent-subagent";
 
 /** 流式与正式响应使用同一任务身份，人工修订使用条目身份。 */
 export const assistant_entry_id = (task: number | undefined, entry: number): string =>
@@ -38,24 +46,35 @@ type ToolCallMeta = {
   entry: Pick<AgentToolEntry, "kind" | "id" | "toolName" | "input">;
 };
 type StartedToolTask = Readonly<{
+  conversationId: ConversationId;
   assistant: EntryId;
   callId: string;
   startedAt: number;
 }>;
 export type AgentTimelineChange = { replace: boolean; entries: AgentEntry[] };
+export type AgentSubagentViewDelta = Readonly<{
+  subagentId: string;
+  replace: boolean; // 为 true 时 `entries` 为整条有序时间线，为 false 时仅含增量条目
+  entries: AgentEntry[];
+}>;
 
 const compare_row = (a: Row, b: Row): number => a.order - b.order || a.rank - b.rank;
 
 /** 可重建的公开投影。原始事实和查询索引只在这里保存，正文更新不扫描历史。 */
 export class AgentChatView {
   public readonly records = new Map<number, EntryRecord>(); // 已读取的 SDK 历史，供分支恢复与修订定位
-  public readonly conversations = new Map<number, ConversationRecord>(); // 分支继承关系，用于计算祖先切点
+  public readonly conversations = new Map<ConversationId, ConversationRecord>(); // 分支继承关系，用于计算祖先切点
   public readonly submissions = new Map<number, SubmissionRecord>(); // 产品输入与实际历史条目的关联回执
   public readonly compactions = new Map<number, TaskRecordValue>(); // 公开压缩条目的任务事实
   public live: Readonly<LiveState> = {}; // 活动分支的内存进度，落盘回执不覆盖它。
   public readonly pendingUsages = new Map<number, UsageState>(); // 结算后释放的用量回执
   public usage: AgentUsageSnapshot = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
-  private conversationId: number | undefined;
+  public readonly subagentStarts = new Map<ConversationId, AgentSubagentStartData>(); // 全部子会话的起始元信息索引
+  public readonly liveSubagents = new Map<ConversationId, AgentSubagentView>(); // 仅持有当前运行中的子代理实时视图
+  public subagents: AgentSubagentSummary[] = []; // 当前活动分支最新批次的子代理摘要（0–4 只）
+  private readonly subagentByToolEntry = new Map<string, ConversationId>(); // 主时间线工具条目到子会话身份的反查索引
+  private readonly subagentDeltas = new Map<string, AgentSubagentViewDelta>(); // 待随下一次发布推送的子代理增量
+  private conversationId: ConversationId | undefined;
   private state!: Readonly<AgentChatData>; // 本次投影采用的已提交产品状态
   private readonly bounds = new Map<number, number>(); // 各祖先分支可见条目的最大身份
   private readonly rows = new Map<string, Row>();
@@ -96,26 +115,89 @@ export class AgentChatView {
     return this.activeRecords;
   }
 
+  /** 按主时间线工具条目反查子代理稳定元信息。 */
+  private read_tool_subagent_meta(toolEntryId: string): AgentToolSubagentMeta | undefined {
+    const conversationId = this.subagentByToolEntry.get(toolEntryId);
+    if (conversationId === undefined) return undefined;
+    const start = this.subagentStarts.get(conversationId);
+    if (start === undefined) return undefined;
+    return { id: String(conversationId), persona: start.persona, workDir: start.workDir };
+  }
+
+  /** 登记子会话的起始元信息，并立即补全主时间线上已出现的对应工具条目。 */
+  public register_subagent_start(
+    conversationId: ConversationId,
+    start: AgentSubagentStartData,
+  ): void {
+    this.subagentStarts.set(conversationId, start);
+    const toolEntryId = subagent_main_tool_entry_id(start.assistantEntryId, start.toolCallId);
+    this.subagentByToolEntry.set(toolEntryId, conversationId);
+    const meta = this.read_tool_subagent_meta(toolEntryId)!;
+    const row = this.rows.get(toolEntryId);
+    if (row?.entry.kind === "tool_call" && !isDeepStrictEqual(row.entry.subagent, meta)) {
+      this.put({ ...row.entry, subagent: meta }, row.order, row.rank);
+    }
+  }
+
+  /** 挂载运行中的子代理实时视图；退出时先排空最终增量再解除挂载。 */
+  public attach_live_subagent(view: AgentSubagentView): void {
+    this.register_subagent_start(view.conversationId, view.start);
+    this.liveSubagents.set(view.conversationId, view);
+  }
+
+  /** 摘除已结算子代理的实时视图前先收集最后一批增量，确保前端不会漏收终帧。 */
+  public detach_live_subagent(conversationId: ConversationId, stopping = false): void {
+    const view = this.liveSubagents.get(conversationId);
+    if (view === undefined) return;
+    view.refresh_live(stopping);
+    this.collect_subagent_change(view);
+    this.liveSubagents.delete(conversationId);
+  }
+
   /** 索引已提交事实并交付本批首次工具启动，后续刷新在提交线外运行。 */
   public observe(publication: CommitPublication): StartedToolTask[] {
     const startedTools: StartedToolTask[] = [];
+    const touchedSubagents = new Set<ConversationId>();
     for (const change of publication.changes) {
       if (change.type === "entry") {
+        const start = read_agent_subagent_start(change.value);
+        if (start !== undefined) {
+          this.register_subagent_start(change.value.conversationId, start);
+          continue;
+        }
+        if (this.liveSubagents.has(change.value.conversationId)) {
+          touchedSubagents.add(change.value.conversationId);
+          continue;
+        }
+        if (this.subagentStarts.has(change.value.conversationId)) continue;
         this.records.set(change.value.id, change.value);
         this.pendingRecords.add(change.value.id);
-      } else if (change.type === "conversation")
-        this.conversations.set(change.value.id, change.value);
-      else if (change.type === "submission") {
+      } else if (change.type === "conversation") {
+        // 仅记录主分支及分叉谱系，task-owned 子会话不进入主分支边界计算。
+        if (change.value.owner === undefined) {
+          this.conversations.set(change.value.id, change.value);
+        }
+      } else if (change.type === "submission") {
         this.submissions.set(change.value.id, change.value);
         this.index_input_submission(change.value);
         const taskId = this.compactionSubmissions.get(change.value.id);
         if (taskId !== undefined) this.pendingCompactions.add(taskId);
       } else if (change.type === "task" && change.value.kind === "pi.compaction") {
+        if (
+          this.liveSubagents.has(change.value.conversationId) ||
+          this.subagentStarts.has(change.value.conversationId)
+        )
+          continue;
         this.compactions.set(change.value.id, change.value);
         this.index_compaction_submission(change.value);
         this.pendingCompactions.add(change.value.id);
       } else if (change.type === "task" && change.value.kind === ToolTask.definition.name) {
-        const { id, startedAt, state } = change.value;
+        if (this.liveSubagents.has(change.value.conversationId)) {
+          touchedSubagents.add(change.value.conversationId);
+          continue;
+        }
+        if (this.subagentStarts.has(change.value.conversationId)) continue;
+        const { id, startedAt, state, conversationId } = change.value;
         if (state.status === "terminal") {
           this.activeToolTasks.delete(id);
           continue;
@@ -123,7 +205,12 @@ export class AgentChatView {
         if (startedAt === undefined || this.activeToolTasks.has(id)) continue;
         const input = change.value.input as ToolTaskInput; // 固定的 SDK 任务类型拥有输入契约。
         if (input.kind !== "model") continue;
-        const task = { assistant: input.assistant, callId: input.callId, startedAt };
+        const task = {
+          conversationId,
+          assistant: input.assistant,
+          callId: input.callId,
+          startedAt,
+        };
         this.activeToolTasks.set(id, task);
         startedTools.push(task);
       } else if (
@@ -133,6 +220,13 @@ export class AgentChatView {
         change.record.kind === "pi.usage"
       ) {
         this.pendingUsages.set(change.conversationId, change.value as UsageState);
+      }
+    }
+    for (const subId of touchedSubagents) {
+      const subView = this.liveSubagents.get(subId);
+      if (subView === undefined) continue;
+      for (const task of subView.observe(publication)) {
+        startedTools.push({ conversationId: subId, ...task });
       }
     }
     return startedTools;
@@ -157,7 +251,11 @@ export class AgentChatView {
   }
 
   /** 首次投影和分支切换重建时间线，其余提交增量更新。 */
-  public refresh(conversationId: number, state: Readonly<AgentChatData>, stopping = false): void {
+  public refresh(
+    conversationId: ConversationId,
+    state: Readonly<AgentChatData>,
+    stopping = false,
+  ): void {
     if (conversationId !== this.conversationId) {
       if (this.conversationId === undefined) {
         // 历史从存储初始化，后续提交直接在 observe 更新跨分支的回执索引。
@@ -205,6 +303,11 @@ export class AgentChatView {
       }
       this.read_live(stopping);
     }
+    for (const subView of this.liveSubagents.values()) {
+      subView.refresh_live(stopping);
+      this.collect_subagent_change(subView);
+    }
+    this.refresh_subagents();
     for (const [id, state] of this.pendingUsages) {
       const total = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
       for (const usage of Object.values(state.models)) {
@@ -271,6 +374,109 @@ export class AgentChatView {
     this.replace = false;
     this.changed.clear();
     return result;
+  }
+
+  /** 提取全部活跃子代理待发布的条目增量，由 `AgentService` 随同一事件帧广播。 */
+  public take_subagent_changes(): AgentSubagentViewDelta[] {
+    if (this.subagentDeltas.size === 0) return [];
+    const result = [...this.subagentDeltas.values()];
+    this.subagentDeltas.clear();
+    return result;
+  }
+
+  /** 读取单只子代理摘要（含不在当前最新批次内的历史子代理），对齐主时间线终态。 */
+  public read_subagent_summary(conversationId: ConversationId): AgentSubagentSummary | undefined {
+    const start = this.subagentStarts.get(conversationId);
+    if (start === undefined) return undefined;
+    const toolEntryId = subagent_main_tool_entry_id(start.assistantEntryId, start.toolCallId);
+    const row = this.rows.get(toolEntryId)?.entry;
+    const liveView = this.liveSubagents.get(conversationId);
+    const status =
+      row?.kind === "tool_call" ? row.status : liveView !== undefined ? "running" : "success";
+    const endedAt = row?.kind === "tool_call" ? row.endedAt : null;
+    const activity = status === "running" ? (liveView?.current_activity() ?? null) : null;
+    return {
+      id: String(conversationId),
+      toolEntryId,
+      persona: start.persona,
+      workDir: start.workDir,
+      status,
+      createdAt: start.createdAt,
+      endedAt,
+      activity,
+    };
+  }
+
+  /** 按当前活动分支最新轮次最后一批 `subagent` 调用派生右侧列表，分叉或新轮次自动对齐。 */
+  private refresh_subagents(): void {
+    let latestRoundIndex = -1;
+    for (let index = this.activeRecords.length - 1; index >= 0; index--) {
+      const input = this.read_input(this.activeRecords[index]!);
+      if (input?.delivery === "round") {
+        latestRoundIndex = index;
+        break;
+      }
+    }
+    if (latestRoundIndex < 0) {
+      if (this.subagents.length > 0) this.subagents = [];
+      return;
+    }
+    let batchCalls: { toolEntryId: string }[] = [];
+    for (let index = this.activeRecords.length - 1; index >= latestRoundIndex; index--) {
+      const record = this.activeRecords[index]!;
+      const calls: { toolEntryId: string }[] = [];
+      for (const message of record.model ?? []) {
+        if (message.role !== "assistant") continue;
+        for (const call of read_agent_tool_calls(message)) {
+          if (call.name !== "subagent") continue;
+          const toolEntryId = subagent_main_tool_entry_id(record.id, call.id);
+          if (this.subagentByToolEntry.has(toolEntryId)) calls.push({ toolEntryId });
+        }
+      }
+      if (calls.length > 0) {
+        batchCalls = calls;
+        break;
+      }
+    }
+    const next: AgentSubagentSummary[] = [];
+    for (const { toolEntryId } of batchCalls) {
+      const conversationId = this.subagentByToolEntry.get(toolEntryId);
+      if (conversationId === undefined) continue;
+      const summary = this.read_subagent_summary(conversationId);
+      if (summary !== undefined) next.push(summary);
+    }
+    if (!isDeepStrictEqual(this.subagents, next)) this.subagents = next;
+  }
+
+  /** 合并单只活跃子代理在本轮刷新周期内产生的增量或整批替换。 */
+  private collect_subagent_change(subView: AgentSubagentView): void {
+    const change = subView.take_change();
+    if (!change.replace && change.entries.length === 0) return;
+    const previous = this.subagentDeltas.get(subView.id);
+    if (previous === undefined || change.replace) {
+      this.subagentDeltas.set(subView.id, {
+        subagentId: subView.id,
+        replace: change.replace,
+        entries: change.entries,
+      });
+      return;
+    }
+    if (previous.replace) {
+      this.subagentDeltas.set(subView.id, {
+        subagentId: subView.id,
+        replace: true,
+        entries: subView.entries,
+      });
+      return;
+    }
+    const merged = new Map<string, AgentEntry>();
+    for (const entry of previous.entries) merged.set(entry.id, entry);
+    for (const entry of change.entries) merged.set(entry.id, entry);
+    this.subagentDeltas.set(subView.id, {
+      subagentId: subView.id,
+      replace: false,
+      entries: [...merged.values()],
+    });
   }
 
   /** 同一身份原位更新，删除或非尾部顺序变化要求发布完整快照。 */
@@ -401,9 +607,11 @@ export class AgentChatView {
         if (images.length > 0) this.toolImages.set(call.entry.id, images);
         const duration = message.durationMs;
         const timed = duration !== undefined && Number.isFinite(duration) && duration >= 0;
+        const subagent = this.read_tool_subagent_meta(call.entry.id);
         this.put(
           {
             ...call.entry,
+            ...(subagent === undefined ? {} : { subagent }),
             status: read_agent_tool_result_status(record, message),
             createdAt: timed
               ? Math.max(0, Math.round(message.timestamp - duration))
@@ -424,9 +632,11 @@ export class AgentChatView {
     for (const task of this.activeToolTasks.values()) {
       const call = this.toolCalls.get(task.callId);
       if (call?.recordId !== task.assistant || this.rows.has(call.entry.id)) continue;
+      const subagent = this.read_tool_subagent_meta(call.entry.id);
       this.put(
         {
           ...call.entry,
+          ...(subagent === undefined ? {} : { subagent }),
           status: "running",
           output: null,
           imageCount: 0,

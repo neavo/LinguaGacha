@@ -964,6 +964,38 @@ it("真实 uv 安装本地 wheel，搬移后恢复并取消后代", async () => 
   }
 }, 300_000);
 
+it("受限子代理脚本在真实运行时暴露专属目录并硬移除写回与状态接口", async () => {
+  const work_dir = path.join(workspace, "work", "subagents", "yuzu-real");
+  await mkdir(work_dir, { recursive: true });
+  const execution = await run(
+    [
+      "console.log(JSON.stringify({",
+      "  workDirectory: ws.workDirectory,",
+      '  hasWriteChanges: "writeChanges" in ws,',
+      '  hasSetDoing: "setDoing" in ws,',
+      '  hasGenerateFiles: "generateFiles" in ws,',
+      '  hasReadDataset: typeof ws.readDataset === "function",',
+      '  hasEmitImage: typeof ws.emitImage === "function",',
+      "}));",
+    ].join("\n"),
+    AbortSignal.timeout(RUN_TIMEOUT_MS),
+    async () => "DIRECT",
+    {
+      restricted: true,
+      workDirectory: work_dir,
+      emitImage: async () => undefined,
+    },
+  );
+  expect(output_content(execution.stdout)).toEqual({
+    workDirectory: work_dir,
+    hasWriteChanges: false,
+    hasSetDoing: false,
+    hasGenerateFiles: false,
+    hasReadDataset: true,
+    hasEmitImage: true,
+  });
+});
+
 /** 使用真实准备和 IPC 启动链，每次执行拥有独立脚本与日志。 */
 async function run(
   script: string,
@@ -980,6 +1012,8 @@ async function run(
     | "doing"
     | "packageSource"
     | "search"
+    | "restricted"
+    | "workDirectory"
   > = {},
   directory = runtime,
 ) {

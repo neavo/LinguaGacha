@@ -22,7 +22,7 @@ import type { ModelConfig } from "../../domain/model";
 import type { BatchTranslationSelection } from "../../domain/batch-translation";
 import type { ModelProviderCatalogReader } from "../llm/model-capability";
 import { create_agent_batch_item_translation_tool } from "./tools/batch-item-translation";
-import type { Storage } from "@earendil-works/pi-durable";
+import type { ConversationId, Storage } from "@earendil-works/pi-durable";
 import { type AssistantMessageEvent } from "@earendil-works/pi-ai";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { isDeepStrictEqual } from "node:util";
@@ -56,6 +56,7 @@ import {
   type AgentSkillSnapshot,
   type AgentUsageSnapshot,
 } from "../../shared/agent";
+import type { AgentSubagentSnapshot, AgentSubagentSummary } from "../../shared/agent-subagent";
 import * as AppErrors from "../../shared/error";
 import { format_i18n_message } from "../../shared/i18n";
 import type { AppPathService } from "../app/app-path-service";
@@ -78,10 +79,14 @@ import { AgentInputQueue } from "./agent-input-queue";
 import type { AgentWorkspacePort } from "./workspace/service";
 import { format_agent_workspace_contract_prompt } from "./workspace/contract";
 import { create_agent_workspace_run_tool } from "./tools/workspace-run";
+import { create_agent_subagent_tool } from "./tools/subagent";
+import { AGENT_WORKSPACE_SUBAGENTS_ROOT } from "./workspace/runtime/policy";
+import { AgentSubagentPool } from "./agent-subagent";
 import { format_agent_skills_for_system_prompt } from "./agent-skills";
 import {
   insert_agent_personality,
   load_agent_personality,
+  load_agent_subagent_prompt,
   load_agent_system_prompt,
 } from "./agent-system-prompt";
 import { AgentToolError, is_agent_cancellation } from "./tool-definition";
@@ -95,6 +100,8 @@ const AGENT_RECENT_EVENTS_LIMIT = 64; // 命令回执附带增量事件的有界
 const AGENT_WORKSPACE_CONTRACT_PROMPT = format_agent_workspace_contract_prompt();
 const EMPTY_AGENT_CONTEXT = Object.freeze({ tokens: null, compactable: false });
 const EMPTY_AGENT_USAGE = Object.freeze({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
+const EMPTY_AGENT_RUN_OUTPUTS: AgentRunOutputSnapshot = Object.freeze({});
+const EMPTY_AGENT_SUBAGENTS: readonly AgentSubagentSummary[] = Object.freeze([]);
 
 type AgentRunSummary = Readonly<{
   status: AgentLogStatus;
@@ -148,7 +155,10 @@ type AgentChatFields = Pick<
   | "tokenSpeed"
   | "runOutput"
   | "completedRound"
-> & { readonly skills: readonly AgentSkillSnapshot[] };
+> & {
+  readonly skills: readonly AgentSkillSnapshot[];
+  readonly subagents: readonly AgentSubagentSummary[];
+};
 
 /** 占用完成后才能取消，命令则等待新轮次受理。 */
 type QueuedInterrupt = {
@@ -167,9 +177,10 @@ type AgentRun = {
   outcome?: Pick<AgentRunSummary, "status" | "error">; // 跟随本次运行，释放租约后仍可读取。
 };
 
-/** 启动时加载的基础提示词与默认人格。 */
+/** 启动时加载的基础提示词、子代理提示词与默认人格。 */
 type LoadedAgentResources = Readonly<{
   baseSystemPrompt: string;
+  subagentPrompt: string;
   defaultPersonality: string;
 }>;
 
@@ -179,6 +190,7 @@ export function load_agent_resources(
 ): LoadedAgentResources {
   return {
     baseSystemPrompt: load_agent_system_prompt(paths),
+    subagentPrompt: load_agent_subagent_prompt(paths),
     defaultPersonality: load_agent_personality(paths),
   };
 }
@@ -198,10 +210,11 @@ export class AgentService {
   private readonly log_manager: AgentServiceOptions["logManager"];
   private readonly unsubscribe_skills: () => void;
   private readonly questions: AgentQuestionCoordinator;
+  private readonly subagent_pool = new AgentSubagentPool();
   private readonly token_speed = new AgentTokenSpeed();
   private token_speed_snapshot: AgentTokenSpeedSnapshot = null;
   private token_speed_updated_at: number | null = null;
-  private run_output: AgentRunOutputSnapshot = null; // 冻结值，仅属运行态；不入库避免持续增长日志放大整条持久化与序列化开销。
+  private run_outputs: AgentRunOutputSnapshot = EMPTY_AGENT_RUN_OUTPUTS; // 冻结映射，仅属运行态；按条目 ID 隔离主控与并发子代理尾行。
   private completed_round: AgentCompletedRoundSnapshot | null = null; // 收尾前暂存结果，随空闲状态一起发布。
   private readonly store: AgentChatStorage;
   private record: AgentChatRecord | null = null;
@@ -293,17 +306,36 @@ export class AgentService {
     return image;
   }
 
-  /** 在公开读取入口校验序号，并从当前会话分支解码历史图片。 */
-  public read_tool_image(
+  /** 按需读取单个活跃或历史子代理的只读时间线快照。 */
+  public async read_subagent_snapshot(id: string | null): Promise<AgentSubagentSnapshot> {
+    if (!id) throw new AppErrors.AppError("request.validation_failed");
+    this.assert_available();
+    const chatId = this.chat_id;
+    const chat = this.chat;
+    if (chat === null) throw new AppErrors.AppError("file.not_found");
+    const snapshot = await chat.read_subagent_snapshot(chatId, id);
+    this.assert_chat_identity(chatId);
+    return structuredClone(snapshot);
+  }
+
+  /** 在公开读取入口校验序号，并从当前主分支或指定子代理会话解码历史图片。 */
+  public async read_tool_image(
     entry_id: string | null,
     raw_index: string | null,
-  ): { bytes: Uint8Array; mime: string } {
+    subagent_id?: string | null,
+  ): Promise<{ bytes: Uint8Array; mime: string }> {
     const index = Number(raw_index);
     if (!entry_id || !raw_index || !/^\d+$/.test(raw_index) || !Number.isSafeInteger(index)) {
       throw new AppErrors.AppError("request.validation_failed");
     }
     this.assert_available();
-    const image = this.chat?.view.read_tool_image(entry_id, index);
+    const chatId = this.chat_id;
+    const chat = this.chat;
+    const image =
+      subagent_id && subagent_id !== ""
+        ? await chat?.read_subagent_tool_image(subagent_id, entry_id, index)
+        : chat?.view.read_tool_image(entry_id, index);
+    this.assert_chat_identity(chatId);
     if (image === undefined) throw new AppErrors.AppError("file.not_found");
     return { bytes: Buffer.from(image.data, "base64"), mime: image.mimeType };
   }
@@ -393,10 +425,11 @@ export class AgentService {
   /** 快照由相同的提交事实投影，调用者只能取得独立值。 */
   public get_snapshot(): AgentChatSnapshot {
     this.assert_available();
-    const { skills, ...fields } = this.read_fields();
+    const { skills, subagents, ...fields } = this.read_fields();
     return structuredClone({
       ...fields,
       skills: [...skills],
+      subagents: [...subagents],
       revision: this.revision,
       entries: this.chat?.entries ?? [],
     });
@@ -422,9 +455,60 @@ export class AgentService {
       context: chat?.context ?? EMPTY_AGENT_CONTEXT,
       usage: chat?.usage ?? EMPTY_AGENT_USAGE,
       tokenSpeed: this.token_speed_snapshot,
-      runOutput: this.run_output,
+      runOutput: this.run_outputs,
+      subagents: this.read_subagents(),
       completedRound: this.run === null ? this.completed_round : null,
     };
+  }
+
+  /** 为运行中子代理叠加脚本实时输出尾行；无动态覆盖时直接复用原数组引用。 */
+  private read_subagents(): readonly AgentSubagentSummary[] {
+    const chat = this.chat;
+    if (chat === null || chat.subagents.length === 0) return EMPTY_AGENT_SUBAGENTS;
+    let next: AgentSubagentSummary[] | null = null;
+    for (let index = 0; index < chat.subagents.length; index++) {
+      const item = chat.subagents[index]!;
+      if (item.status !== "running") continue;
+      const runningTool = chat.view.liveSubagents
+        .get(Number(item.id) as ConversationId)
+        ?.current_running_tool();
+      if (runningTool === undefined || runningTool === null) continue;
+      const line = this.run_outputs[runningTool.entryId]?.line;
+      const activity = line ? `${runningTool.toolName} · ${line}` : runningTool.toolName;
+      if (activity === item.activity) continue;
+      next ??= [...chat.subagents];
+      next[index] = { ...item, activity };
+    }
+    return next ?? chat.subagents;
+  }
+
+  /** 增删单条在途脚本尾行输出并保持映射引用不可变。 */
+  private set_run_output(
+    entry_id: string,
+    tail: { stdout: string; stderr: string; line: string } | null,
+  ): void {
+    if (tail === null) {
+      if (!Object.hasOwn(this.run_outputs, entry_id)) return;
+      const next = { ...this.run_outputs };
+      delete next[entry_id];
+      this.run_outputs =
+        Object.keys(next).length === 0 ? EMPTY_AGENT_RUN_OUTPUTS : Object.freeze(next);
+      this.publish_snapshot();
+      return;
+    }
+    const previous = this.run_outputs[entry_id];
+    if (
+      previous !== undefined &&
+      previous.stdout === tail.stdout &&
+      previous.stderr === tail.stderr &&
+      previous.line === tail.line
+    )
+      return;
+    this.run_outputs = Object.freeze({
+      ...this.run_outputs,
+      [entry_id]: Object.freeze({ entryId: entry_id, ...tail }),
+    });
+    this.publish_snapshot();
   }
   /** 已有对话独立持有主控模型与思考等级；运行中修改只影响下一轮，不改写全局默认。 */
   public select_model(request: JsonRecord): Promise<AgentCommandAck> {
@@ -1337,7 +1421,9 @@ export class AgentService {
       readBatch: (read) => this.store.read_batch(read),
       cwd: this.workspace.root_path,
       models,
+      commonTools: [create_agent_read_skill_tool(() => this.skills.get_current())],
       tools: this.create_tools(chat_id),
+      subagentTools: [this.create_subagent_workspace_run_tool()],
       continueText: () => this.read_continue_text(),
       systemPrompt: () => {
         const override = this.settings.read_setting().agent_personality;
@@ -1346,6 +1432,7 @@ export class AgentService {
           typeof override === "string" ? override : resources.defaultPersonality,
         );
       },
+      subagentPrompt: () => resources.subagentPrompt,
       unattended: this.options.unattended,
       workspacePrompt: AGENT_WORKSPACE_CONTRACT_PROMPT,
       searchPrompt: () =>
@@ -1355,11 +1442,55 @@ export class AgentService {
       images: this.images,
       onChange: () => this.publish_snapshot(),
       onModelEvent: (event) => this.observe_model(event),
+      onCloseProviderSession: async (sessionId) => {
+        await this.options.acp?.streams.close_provider_session(sessionId);
+      },
       onClosing: (closing) => {
         if (this.chat === closing) this.questions.reset();
       },
     });
     return chat;
+  }
+
+  /** 子代理受限版脚本工具：限定写入专属目录，屏蔽 `doing` 与 `generateFiles`，跳过技能刷新。 */
+  private create_subagent_workspace_run_tool() {
+    return create_agent_workspace_run_tool({
+      restricted: true,
+      run: async ({ script, timeoutMs, callId, conversationId }, signal) => {
+        const execution = this.require_execution();
+        const chat = this.require_chat();
+        const subagent = chat.read_running_subagent(conversationId, callId);
+        if (subagent === null) throw new AppErrors.AppError("runtime.internal_invariant");
+        const entry_id = subagent.entryId;
+        const search = create_search_port(this.settings.read_setting());
+        try {
+          return await this.workspace.run(
+            {
+              script,
+              timeoutMs,
+              subagent: { workDir: subagent.workDir },
+              ...(search === undefined ? {} : { search }),
+              ...(entry_id === undefined
+                ? {}
+                : {
+                    output: (tail) => {
+                      if (
+                        this.execution !== execution ||
+                        execution.controller.signal.aborted ||
+                        signal.aborted
+                      )
+                        return;
+                      this.set_run_output(entry_id, tail);
+                    },
+                  }),
+            },
+            signal,
+          );
+        } finally {
+          if (entry_id !== undefined) this.set_run_output(entry_id, null);
+        }
+      },
+    });
   }
   /** 产品工具复用后端服务与当前租约，统一经过错误和参数边界。 */
   private create_tools(chat_id: string) {
@@ -1481,8 +1612,7 @@ export class AgentService {
                     signal.aborted
                   )
                     return;
-                  this.run_output = Object.freeze({ entryId: entry_id, ...tail });
-                  this.publish_snapshot();
+                  this.set_run_output(entry_id, tail);
                 },
                 onFilesGenerated: () => {
                   execution.filesExported = true;
@@ -1491,17 +1621,34 @@ export class AgentService {
               signal,
             );
           } finally {
-            // `sequential` 让整轮工具串行，观察又在 run 返回前停止，此时的运行输出只属于本次调用。
-            if (this.run_output !== null) {
-              this.run_output = null;
-              this.publish_snapshot();
-            }
+            this.set_run_output(entry_id, null);
           }
         },
         refresh_skills: () => this.skills.refresh(),
       }),
       create_agent_workspace_apply_tool(this.workspace),
-      create_agent_read_skill_tool(() => this.skills.get_current()),
+      create_agent_subagent_tool(async (prompt, api, signal) => {
+        const execution = this.require_execution();
+        this.runtime_gate.assert_agent_runtime(execution.lease);
+        const lease = await this.subagent_pool.acquire(signal);
+        try {
+          this.assert_execution(execution);
+          signal.throwIfAborted();
+          const short_id = random_id().slice(0, 8);
+          const workDir = `${AGENT_WORKSPACE_SUBAGENTS_ROOT}/${lease.persona}-${short_id}`;
+          const workDirAbs = await this.workspace.ensure_subagent_directory(workDir);
+          return await this.require_chat().run_subagent({
+            prompt,
+            api,
+            persona: lease.persona,
+            workDir,
+            workDirAbs,
+            signal,
+          });
+        } finally {
+          lease.release();
+        }
+      }),
     ];
   }
   /** 每个可见增量参与速度统计，公开速度按时间窗口合并。 */
@@ -1543,6 +1690,7 @@ export class AgentService {
     const fields = this.read_fields();
     const previous = this.publishedFields;
     const timeline = this.chat?.view.take_change();
+    const subagent_deltas = this.chat?.view.take_subagent_changes() ?? [];
     if (force || previous === null || previous.chatId !== fields.chatId || timeline?.replace) {
       this.revision++;
       const event: AgentChatEvent = {
@@ -1551,6 +1699,7 @@ export class AgentService {
         snapshot: {
           ...fields,
           skills: [...fields.skills],
+          subagents: [...fields.subagents],
           revision: this.revision,
           entries: this.chat?.entries ?? [],
         },
@@ -1562,6 +1711,25 @@ export class AgentService {
         changes.push({ type: "token_speed", tokenSpeed: fields.tokenSpeed });
       if (!isDeepStrictEqual(fields.runOutput, previous.runOutput))
         changes.push({ type: "run_output", runOutput: fields.runOutput });
+      if (!isDeepStrictEqual(fields.subagents, previous.subagents))
+        changes.push({ type: "subagents", subagents: [...fields.subagents] });
+      for (const delta of subagent_deltas) {
+        if (delta.replace) {
+          changes.push({
+            type: "subagent_entries_replace",
+            subagentId: delta.subagentId,
+            entries: delta.entries,
+          });
+        } else {
+          for (const entry of delta.entries) {
+            changes.push({
+              type: "subagent_entry_upsert",
+              subagentId: delta.subagentId,
+              entry,
+            });
+          }
+        }
+      }
       if (fields.completedRound !== previous.completedRound)
         changes.push({ type: "completed_round", completedRound: fields.completedRound });
       for (const entry of timeline?.entries ?? []) changes.push({ type: "entry_upsert", entry });
@@ -1696,7 +1864,7 @@ export class AgentService {
     this.questions.reset();
     this.token_speed.reset();
     this.token_speed_snapshot = null;
-    this.run_output = null;
+    this.run_outputs = EMPTY_AGENT_RUN_OUTPUTS;
     this.completed_round = null;
     try {
       await run?.settlement;

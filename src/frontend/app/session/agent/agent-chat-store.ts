@@ -23,7 +23,9 @@ import type {
   AgentRunOutputSnapshot,
   AgentCompletedRoundSnapshot,
   AgentUsageSnapshot,
+  AgentEntry,
 } from "@shared/agent";
+import type { AgentSubagentSnapshot, AgentSubagentSummary } from "@shared/agent-subagent";
 
 import { is_json_record, type JsonRecord } from "@domain/json";
 import { createAgentApi } from "@frontend/app/desktop/scoped-api";
@@ -105,8 +107,25 @@ type PendingInputCommand = {
   message: AgentMessageInput | null;
 };
 
-type StoreSlice = "speed" | "run_output" | "controls" | "queue" | "skills" | "input" | "countdown";
+export type AgentSubagentStreamEvent =
+  | { type: "upsert"; entry: AgentEntry }
+  | { type: "replace"; entries: AgentEntry[] }
+  | { type: "resync" };
+
+type StoreSlice =
+  | "speed"
+  | "run_output"
+  | "subagents"
+  | "controls"
+  | "queue"
+  | "skills"
+  | "input"
+  | "countdown";
 type Listener = () => void;
+type SubagentEventListener = (event: AgentSubagentStreamEvent) => void;
+
+const EMPTY_RUN_OUTPUTS: AgentRunOutputSnapshot = Object.freeze({});
+const EMPTY_SUBAGENTS: readonly AgentSubagentSummary[] = Object.freeze([]);
 
 const EMPTY_CONTROLS: AgentControlsSlice = {
   state: "idle",
@@ -128,10 +147,13 @@ const EMPTY_SKILLS: AgentSkillsSlice = { skills: [] };
 export class AgentChatStore {
   private chat_id: string | null = null;
   private token_speed: AgentTokenSpeedSnapshot = null;
-  private run_output: AgentRunOutputSnapshot = null;
+  private run_output: AgentRunOutputSnapshot = EMPTY_RUN_OUTPUTS;
+  private subagents: readonly AgentSubagentSummary[] = EMPTY_SUBAGENTS;
   public readonly timeline = new AgentTimelineStore();
   private batching = false; // 快照与增量批次共用的跨切片通知屏障
   private readonly pendingSlices = new Set<StoreSlice>(); // 每个切片在批次结束时只通知一次
+  private readonly subagentListeners = new Map<string, Set<SubagentEventListener>>(); // 仅打开中的只读子代理视图订阅实时流
+  private readonly pendingSubagentEvents = new Map<string, AgentSubagentStreamEvent[]>(); // 批次结束时统一投递，避免渲染期读到半批状态
   private controls = EMPTY_CONTROLS;
   private queue = EMPTY_QUEUE;
   private skills = EMPTY_SKILLS;
@@ -151,6 +173,7 @@ export class AgentChatStore {
   private readonly listeners: Record<StoreSlice, Set<Listener>> = {
     speed: new Set(),
     run_output: new Set(),
+    subagents: new Set(),
     controls: new Set(),
     queue: new Set(),
     skills: new Set(),
@@ -210,11 +233,41 @@ export class AgentChatStore {
   /** 速度变化只通知对应订阅者。 */
   public readonly subscribe_token_speed = (listener: Listener): (() => void) =>
     this.subscribe("speed", listener);
-  /** 返回运行中工具的日志末尾，供对应工具行与详情独立订阅。 */
+  /** 返回运行中工具的日志末尾映射，供对应工具行与详情独立订阅。 */
   public readonly get_run_output = (): AgentRunOutputSnapshot => this.run_output;
   /** 日志末尾变化只通知运行输出订阅者。 */
   public readonly subscribe_run_output = (listener: Listener): (() => void) =>
     this.subscribe("run_output", listener);
+  /** 返回当前活动分支最新批次的子代理摘要列表（0–4 只）。 */
+  public readonly get_subagents = (): readonly AgentSubagentSummary[] => this.subagents;
+  /** 子代理批次与状态变化只通知工作区侧栏和对应工具块。 */
+  public readonly subscribe_subagents = (listener: Listener): (() => void) =>
+    this.subscribe("subagents", listener);
+
+  /** 按需拉取任意活跃或历史子代理的完整只读时间线快照。 */
+  public async read_subagent(id: string): Promise<AgentSubagentSnapshot> {
+    const chatId = this.chat_id;
+    if (chatId === null) throw new AppError("runtime.cancelled");
+    const query = new URLSearchParams({ chatId, id });
+    return this.api.get<AgentSubagentSnapshot>(`/api/agent/subagent?${query}`);
+  }
+
+  /** 订阅单只子代理的实时时间线增量与重同步通知，关闭视图时自动回收。 */
+  public subscribe_subagent_events(
+    subagentId: string,
+    listener: SubagentEventListener,
+  ): () => void {
+    let set = this.subagentListeners.get(subagentId);
+    if (set === undefined) {
+      set = new Set();
+      this.subagentListeners.set(subagentId, set);
+    }
+    set.add(listener);
+    return () => {
+      set.delete(listener);
+      if (set.size === 0) this.subagentListeners.delete(subagentId);
+    };
+  }
 
   /** 返回时间线缓存，供独立消息区订阅。 */
   public readonly get_timeline = this.timeline.read;
@@ -494,8 +547,13 @@ export class AgentChatStore {
       }
       this.revision = snapshot.revision;
       this.set_token_speed(snapshot.tokenSpeed);
-      this.set_run_output(snapshot.runOutput);
+      this.set_run_output(snapshot.runOutput ?? EMPTY_RUN_OUTPUTS);
+      this.set_subagents(snapshot.subagents ?? EMPTY_SUBAGENTS);
       this.timeline.replace(snapshot.entries);
+      // 完整快照替换可能跨过若干子代理增量，通知已打开的子代理视图按需补拉。
+      for (const subagentId of this.subagentListeners.keys()) {
+        this.queue_subagent_event(subagentId, { type: "resync" });
+      }
       this.queue = { inputQueue: snapshot.inputQueue };
       this.skills = { skills: snapshot.skills };
       this.controls = {
@@ -532,15 +590,62 @@ export class AgentChatStore {
   /** 内容相同时保留原引用，避免运行输出订阅者无效重渲染。 */
   private set_run_output(output: AgentRunOutputSnapshot): void {
     const current = this.run_output;
+    if (current === output) return;
+    const keys = Object.keys(output);
+    const currentKeys = Object.keys(current);
     if (
-      output?.entryId === current?.entryId &&
-      output?.stdout === current?.stdout &&
-      output?.stderr === current?.stderr &&
-      output?.line === current?.line
+      keys.length === currentKeys.length &&
+      keys.every((key) => {
+        const a = output[key];
+        const b = current[key];
+        return (
+          a !== undefined &&
+          b !== undefined &&
+          a.entryId === b.entryId &&
+          a.stdout === b.stdout &&
+          a.stderr === b.stderr &&
+          a.line === b.line
+        );
+      })
     )
       return;
-    this.run_output = output;
+    this.run_output = keys.length === 0 ? EMPTY_RUN_OUTPUTS : output;
     this.emit("run_output");
+  }
+
+  /** 子代理批次摘要相同时保留原引用，减少侧栏和主时间线工具块重绘。 */
+  private set_subagents(next: readonly AgentSubagentSummary[]): void {
+    const current = this.subagents;
+    if (
+      current.length === next.length &&
+      current.every((item, index) => {
+        const candidate = next[index];
+        return (
+          candidate !== undefined &&
+          item.id === candidate.id &&
+          item.toolEntryId === candidate.toolEntryId &&
+          item.persona === candidate.persona &&
+          item.workDir === candidate.workDir &&
+          item.status === candidate.status &&
+          item.createdAt === candidate.createdAt &&
+          item.endedAt === candidate.endedAt &&
+          item.activity === candidate.activity
+        );
+      })
+    )
+      return;
+    this.subagents = next.length === 0 ? EMPTY_SUBAGENTS : next;
+    this.emit("subagents");
+  }
+
+  private queue_subagent_event(subagentId: string, event: AgentSubagentStreamEvent): void {
+    if (!this.subagentListeners.has(subagentId)) return;
+    let queue = this.pendingSubagentEvents.get(subagentId);
+    if (queue === undefined) {
+      queue = [];
+      this.pendingSubagentEvents.set(subagentId, queue);
+    }
+    queue.push(event);
   }
 
   /** 顺序重放事件，遇到首个修订缺口交由快照恢复。 */
@@ -577,6 +682,17 @@ export class AgentChatStore {
     const slices = [...this.pendingSlices];
     this.pendingSlices.clear();
     for (const slice of slices) this.emit(slice);
+    if (this.pendingSubagentEvents.size > 0) {
+      const batch = [...this.pendingSubagentEvents.entries()];
+      this.pendingSubagentEvents.clear();
+      for (const [subagentId, events] of batch) {
+        const listeners = this.subagentListeners.get(subagentId);
+        if (listeners === undefined) continue;
+        for (const event of events) {
+          for (const listener of listeners) listener(event);
+        }
+      }
+    }
   }
 
   /** 写入已校验的单项事实，订阅通知统一在批次结束后发出。 */
@@ -591,6 +707,18 @@ export class AgentChatStore {
         break;
       case "run_output":
         this.set_run_output(change.runOutput);
+        break;
+      case "subagents":
+        this.set_subagents(change.subagents);
+        break;
+      case "subagent_entry_upsert":
+        this.queue_subagent_event(change.subagentId, { type: "upsert", entry: change.entry });
+        break;
+      case "subagent_entries_replace":
+        this.queue_subagent_event(change.subagentId, {
+          type: "replace",
+          entries: change.entries,
+        });
         break;
       case "completed_round":
         this.set_controls({ completedRound: change.completedRound });

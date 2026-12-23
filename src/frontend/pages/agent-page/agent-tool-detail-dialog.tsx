@@ -31,6 +31,7 @@ type AgentToolPayloadDocument = ReturnType<typeof format_agent_tool_payload>;
 
 type AgentToolDetailDialogProps = {
   entry: AgentToolEntry;
+  subagent_id?: string | undefined;
   on_close: () => void;
 };
 
@@ -162,7 +163,13 @@ function AgentToolDetailDialogContent(
             {chat_id === null ? (
               <AppContentState status="error" />
             ) : (
-              <AgentToolImage chat_id={chat_id} entry_id={entry.id} index={index} label={label} />
+              <AgentToolImage
+                chat_id={chat_id}
+                entry_id={entry.id}
+                index={index}
+                label={label}
+                subagent_id={props.subagent_id}
+              />
             )}
           </TabsContent>
         ))}

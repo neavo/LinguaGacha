@@ -1,0 +1,27 @@
+.subagent-avatar {
+  display: block;
+  flex: 0 0 auto;
+  object-fit: contain;
+  user-select: none;
+  pointer-events: none;
+}
+
+.subagent-avatar--sm {
+  width: 16px;
+  height: 16px;
+}
+
+.subagent-avatar--md {
+  width: 18px;
+  height: 18px;
+}
+
+.subagent-avatar--lg {
+  width: 24px;
+  height: 24px;
+}
+
+/* 暗色主题补充轻柔边缘轮廓，防止深蓝等冷色头发融入深色背景。 */
+.dark .subagent-avatar {
+  filter: drop-shadow(0 0 1px rgba(255, 255, 255, 0.24));
+}

@@ -149,6 +149,17 @@ export const vi_vn_agent_page = {
     input: "Đầu vào",
     output: "Đầu ra",
   },
+  subagent: {
+    empty: "Chưa có tác tử phụ",
+    back_to_conversation: "Quay lại cuộc trò chuyện",
+    work_dir: "Thư mục làm việc",
+    personas: {
+      yuzu: "Yuzu",
+      serena: "Serena",
+      rin: "Rin",
+      ruri: "Ruri",
+    },
+  },
   round: {
     no_message_text: "Không có nội dung tin nhắn",
     running: "Đang xử lý · {duration}",

@@ -269,7 +269,8 @@ describe("AgentMessageEditor", () => {
       context: { tokens: null, compactable: false },
       usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
       tokenSpeed: null,
-      runOutput: null,
+      runOutput: {},
+      subagents: [],
       completedRound: null,
     };
     chat_mocks.api_get.mockReset().mockResolvedValue(snapshot);

@@ -64,6 +64,7 @@ type AgentTimelineProps = {
   revision_disabled: boolean;
   continue_disabled: boolean;
   annotation_disabled: boolean;
+  on_open_subagent?: ((id: string) => void) | undefined;
 };
 
 /** 时间线订阅轮次顺序，仅在本地保存工具详情选择。 */
@@ -103,6 +104,7 @@ export function AgentTimeline(props: AgentTimelineProps): JSX.Element {
             revision_disabled={props.revision_disabled}
             continue_disabled={props.continue_disabled}
             on_open_tool={set_selected_tool_id}
+            on_open_subagent={props.on_open_subagent}
           />
         ))}
       </AgentResponseAnnotationSelection>
@@ -131,6 +133,7 @@ type AgentRoundProps = {
   revision_disabled: boolean;
   continue_disabled: boolean;
   on_open_tool: (id: string) => void;
+  on_open_subagent?: ((id: string) => void) | undefined;
 };
 
 /** 单个轮次统一渲染用户消息、公开条目、恢复入口与最终状态。 */
@@ -209,6 +212,7 @@ const AgentRoundItem = memo(function AgentRoundItem(
       t={props.t}
       follow_reset_revision={props.follow_reset_revision}
       on_open_tool={props.on_open_tool}
+      on_open_subagent={props.on_open_subagent}
       compact_available={props.compact_available}
       on_compact={props.on_compact}
       latest_compaction={entry.id === props.latest_compaction_id}
@@ -248,7 +252,7 @@ const AgentRoundItem = memo(function AgentRoundItem(
 });
 
 /** 消息容器统一拥有角色对齐与操作归属，工具和轮次状态不进入该结构。 */
-function AgentMessageFrame(props: {
+export function AgentMessageFrame(props: {
   role: "user" | "assistant";
   round_id?: string | undefined;
   actions: ReactNode;
@@ -379,6 +383,7 @@ type AgentEntryViewProps = {
   entry: Exclude<AgentEntry, { kind: "user_message" }>;
   t: Translate;
   on_open_tool: (id: string) => void;
+  on_open_subagent?: ((id: string) => void) | undefined;
   compact_available: boolean;
   on_compact: () => void;
   latest_compaction: boolean;
@@ -399,13 +404,25 @@ const AgentEntryView = memo(function AgentEntryView(props: AgentEntryViewProps):
     );
   }
   if (entry.kind === "tool_call") {
-    return <AgentToolEntryButton entry={entry} on_open={() => props.on_open_tool(entry.id)} />;
+    return (
+      <AgentToolEntryButton
+        entry={entry}
+        on_open={() => props.on_open_tool(entry.id)}
+        on_open_subagent={props.on_open_subagent}
+      />
+    );
   }
-  return render_assistant_entry(entry, props.t, props.follow_reset_revision);
+  return (
+    <AgentAssistantMessage
+      entry={entry}
+      t={props.t}
+      follow_reset_revision={props.follow_reset_revision}
+    />
+  );
 });
 
 /** 起始消息和插队消息共用正文投影，包括旧版纯附件消息的空正文。 */
-function AgentUserMessage({
+export function AgentUserMessage({
   text,
   skills,
 }: {
@@ -454,17 +471,20 @@ function render_agent_mention_text(
 }
 
 /** 按供应商顺序展示正文和思考，助手条目统一声明批注范围。 */
-function render_assistant_entry(
-  entry: AssistantEntry,
-  t: Translate,
-  follow_reset_revision: number,
-): JSX.Element {
+export function AgentAssistantMessage({
+  entry,
+  t,
+  follow_reset_revision,
+}: {
+  entry: AssistantEntry;
+  t: Translate;
+  follow_reset_revision: number;
+}): JSX.Element {
   return (
     <article
       className="agent-message agent-message--assistant"
       data-agent-annotation-message="true"
       tabIndex={-1}
-      key={entry.id}
     >
       {entry.parts.map((part, part_index) => {
         const key = `${entry.id}-${part_index.toString()}`;

@@ -188,6 +188,7 @@ export const en_us_app = {
     projects: "Projects",
     projects_empty: "No projects",
     skills: "Skills",
+    subagents: "Subagents",
     workbench: "Workbench",
     quality: "Quality",
     more: "More",

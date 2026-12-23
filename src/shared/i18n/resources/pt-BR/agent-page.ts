@@ -151,6 +151,17 @@ export const pt_br_agent_page = {
     input: "Entrada",
     output: "Saída",
   },
+  subagent: {
+    empty: "Nenhum subagente ativo",
+    back_to_conversation: "Voltar à conversa",
+    work_dir: "Pasta de trabalho",
+    personas: {
+      yuzu: "Yuzu",
+      serena: "Serena",
+      rin: "Rin",
+      ruri: "Ruri",
+    },
+  },
   round: {
     no_message_text: "Sem texto na mensagem",
     running: "Processando há {duration}",

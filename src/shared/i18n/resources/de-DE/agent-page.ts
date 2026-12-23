@@ -152,6 +152,17 @@ export const de_de_agent_page = {
     input: "Eingabe",
     output: "Ausgabe",
   },
+  subagent: {
+    empty: "Keine aktiven Subagenten",
+    back_to_conversation: "Zurück zur Unterhaltung",
+    work_dir: "Arbeitsordner",
+    personas: {
+      yuzu: "Yuzu",
+      serena: "Serena",
+      rin: "Rin",
+      ruri: "Ruri",
+    },
+  },
   round: {
     no_message_text: "Kein Nachrichtentext",
     running: "Wird seit {duration} verarbeitet",

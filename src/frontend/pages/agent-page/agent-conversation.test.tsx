@@ -87,6 +87,7 @@ vi.mock("@frontend/app/session/agent/agent-chat-context", async (original) => ({
   ...(await original<typeof import("@frontend/app/session/agent/agent-chat-context")>()),
   useAgentTokenSpeed: () => null,
   useAgentRunOutput: () => null,
+  useAgentSubagentActivity: () => null,
   useAgentTimeline: () => read_test_timeline().read(),
   useAgentEntry: (id: string | null) => read_test_timeline().entry(id),
   useAgentRound: (id: string) => ({

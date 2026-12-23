@@ -1,6 +1,7 @@
 import type { ModelThinkingLevel } from "../domain/model";
 import { is_json_record, type JsonRecord } from "../domain/json";
 import { LOCALES, type Locale } from "../domain/app-language";
+import type { AgentSubagentSummary, AgentToolSubagentMeta } from "./agent-subagent";
 
 /** 工程知识和工作区预览共用 UTF-8 文档字节上限。 */
 export const AGENT_DOCUMENT_MAX_BYTES = 2 * 1024 * 1024;
@@ -132,6 +133,7 @@ type AgentToolEntryBase = JsonRecord & {
   imageCount: number; // 未提交回执或无图时为 0。
   createdAt: number; // 工具执行起点，缺少实测耗时时取回执时间戳。
   endedAt: number | null; // 实测执行区间的终点，运行中或缺少实测耗时时为 null。
+  subagent?: AgentToolSubagentMeta; // `subagent` 工具调用关联的子代理身份，供主时间线直达只读视图。
 };
 
 /** 工具终帧按顺序保留文本块原文。数组为空表示没有文本输出，块间排版由前端负责。 */
@@ -186,10 +188,16 @@ export type AgentTokenSpeedSnapshot =
   | (JsonRecord & { roundId: string; tokensPerSecond: number })
   | null;
 
-/** 运行中 `workspace_run` 的日志末尾，只供界面观察，不持久化，也不进入模型回执。 */
-export type AgentRunOutputSnapshot =
-  | (JsonRecord & { entryId: string; stdout: string; stderr: string; line: string })
-  | null;
+/** 单条运行中 `workspace_run` 的日志末尾，只供界面观察，不持久化，也不进入模型回执。 */
+export type AgentRunOutput = JsonRecord & {
+  entryId: string;
+  stdout: string;
+  stderr: string;
+  line: string;
+};
+
+/** 按条目身份索引全部在途脚本的日志末尾，支持主会话与并发子代理各自实时刷新。 */
+export type AgentRunOutputSnapshot = Readonly<Record<string, AgentRunOutput>>;
 
 /** 当前产品对话累计的模型用量，历史修订后仍保留已发生的消耗。 */
 export type AgentUsageSnapshot = JsonRecord & {
@@ -226,6 +234,7 @@ export type AgentChatSnapshot = {
   usage: AgentUsageSnapshot;
   tokenSpeed: AgentTokenSpeedSnapshot;
   runOutput: AgentRunOutputSnapshot;
+  subagents: AgentSubagentSummary[];
   completedRound: AgentCompletedRoundSnapshot | null;
 };
 
@@ -254,6 +263,9 @@ export type AgentChatChange =
   | { type: "doing"; doing: string | null }
   | { type: "token_speed"; tokenSpeed: AgentTokenSpeedSnapshot }
   | { type: "run_output"; runOutput: AgentRunOutputSnapshot }
+  | { type: "subagents"; subagents: AgentSubagentSummary[] }
+  | { type: "subagent_entry_upsert"; subagentId: string; entry: AgentEntry }
+  | { type: "subagent_entries_replace"; subagentId: string; entries: AgentEntry[] }
   | { type: "completed_round"; completedRound: AgentCompletedRoundSnapshot | null }
   | { type: "context"; context: AgentContextSnapshot }
   | { type: "usage"; usage: AgentUsageSnapshot };

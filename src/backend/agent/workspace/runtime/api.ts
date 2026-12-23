@@ -18,7 +18,9 @@ type WorkspaceBindings = Readonly<{
   // 手动归还仅用于已完成收尾的资源，其余由宿主随进程树回收。
   acquireResource: (resource: PublicWorkspaceResource) => Promise<() => Promise<void>>;
   emitImage: ReturnType<typeof bind_emit_image>;
-  setDoing: ReturnType<typeof bind_doing>;
+  setDoing?: ReturnType<typeof bind_doing>; // 子代理受限模式下不注入
+  restricted?: boolean; // 子代理受限模式：移除 `writeChanges` 与 `setDoing`
+  workDirectory?: string; // 子代理专属可写目录的绝对路径
 }>;
 
 /** 按契约解析数据集入口路径，避免工作区脚本手工拼接和重复校验。 */
@@ -86,17 +88,59 @@ async function write_changes(
 }
 
 /** 装配已初始化的公开能力，冻结 `ws` 外壳以保护绑定关系。 */
+export function create_agent_workspace_runtime_api(
+  bindings: WorkspaceBindings & { restricted: true },
+): Readonly<{
+  userSkillDirectory: string;
+  fontsDirectory: string;
+  modelsDirectory: string;
+  acquireResource: WorkspaceBindings["acquireResource"];
+  emitImage: WorkspaceBindings["emitImage"];
+  workDirectory?: string;
+  contract: typeof AGENT_WORKSPACE_CONTRACT;
+  readDataset: typeof read_dataset;
+  iterDataset: typeof iter_dataset;
+  skillPath: (name: string, subpath?: string) => string;
+}>;
+export function create_agent_workspace_runtime_api(
+  bindings: WorkspaceBindings & { restricted?: false | undefined },
+): Readonly<{
+  userSkillDirectory: string;
+  fontsDirectory: string;
+  modelsDirectory: string;
+  acquireResource: WorkspaceBindings["acquireResource"];
+  emitImage: WorkspaceBindings["emitImage"];
+  setDoing?: ReturnType<typeof bind_doing>;
+  contract: typeof AGENT_WORKSPACE_CONTRACT;
+  readDataset: typeof read_dataset;
+  iterDataset: typeof iter_dataset;
+  writeChanges: typeof write_changes;
+  skillPath: (name: string, subpath?: string) => string;
+}>;
 export function create_agent_workspace_runtime_api({
   skillDirectories,
+  restricted,
+  workDirectory,
+  setDoing,
   ...rest
 }: WorkspaceBindings) {
-  return Object.freeze({
+  const base = {
     ...rest,
     contract: AGENT_WORKSPACE_CONTRACT,
     readDataset: read_dataset,
     iterDataset: iter_dataset,
-    writeChanges: write_changes,
     skillPath: (name: string, subpath?: string) =>
       resolve_skill_subpath(skillDirectories, name, subpath),
+  };
+  if (restricted) {
+    return Object.freeze({
+      ...base,
+      ...(workDirectory === undefined ? {} : { workDirectory }),
+    });
+  }
+  return Object.freeze({
+    ...base,
+    writeChanges: write_changes,
+    ...(setDoing === undefined ? {} : { setDoing }),
   });
 }

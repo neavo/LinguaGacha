@@ -413,6 +413,67 @@ describe("AgentWorkspaceService", () => {
       cleared: true,
     });
   });
+
+  it("并发 run 共用单飞快照、并行执行期间阻止 apply，受限模式独立落盘至专属目录", async () => {
+    const f = await create_fixture();
+    const first_entered = Promise.withResolvers<void>();
+    const second_entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const seen_requests: Array<{
+      restricted: boolean | undefined;
+      workDirectory: string | undefined;
+      scriptPath: string;
+    }> = [];
+
+    f.run.mockImplementation(async (req) => {
+      seen_requests.push({
+        restricted: req.restricted,
+        workDirectory: req.workDirectory,
+        scriptPath: req.scriptPath,
+      });
+      if (seen_requests.length === 1) first_entered.resolve();
+      else second_entered.resolve();
+      await release.promise;
+      return workspace_execution();
+    });
+
+    const signal = new AbortController().signal;
+    const first = f.service.run(
+      {
+        ...VALID_RUN,
+        subagent: { workDir: "work/subagents/yuzu-1" },
+      },
+      signal,
+    );
+    const second = f.service.run(
+      {
+        ...VALID_RUN,
+        subagent: { workDir: "work/subagents/serena-2" },
+      },
+      signal,
+    );
+    await Promise.all([first_entered.promise, second_entered.promise]);
+
+    // 并行脚本执行期间，apply_workspace 必须明确被忙碌锁拒绝。
+    await expect(f.service.apply_workspace()).rejects.toMatchObject({
+      code: "runtime.busy",
+    });
+
+    release.resolve();
+    await Promise.all([first, second]);
+
+    expect(seen_requests).toHaveLength(2);
+    expect(seen_requests.every((r) => r.restricted === true)).toBe(true);
+    expect(
+      seen_requests.map((r) => r.workDirectory ?? "").sort((a, b) => a.localeCompare(b)),
+    ).toEqual([
+      path.join(f.active_path(), "work/subagents/serena-2"),
+      path.join(f.active_path(), "work/subagents/yuzu-1"),
+    ]);
+    for (const req of seen_requests) {
+      expect(req.scriptPath).toMatch(/^work\/subagents\/(yuzu-1|serena-2)\/runs\/.+\.mjs$/);
+    }
+  });
 });
 const quality_fp = (ws: string, kind: QualityRuleKind, id: string) =>
   read_json_string(

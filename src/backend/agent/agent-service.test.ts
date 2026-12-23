@@ -161,6 +161,7 @@ vi.mock("./agent-skills", async (orig) => ({
 vi.mock("./agent-system-prompt", async (orig) => ({
   ...(await orig<typeof import("./agent-system-prompt")>()),
   load_agent_system_prompt: agent_resource_fixture.system_prompt_loader,
+  load_agent_subagent_prompt: () => "subagent-prompt-fixture",
   load_agent_personality: () => "default-personality-fixture",
 }));
 vi.mock("./agent-model", async (orig) => ({
@@ -805,8 +806,10 @@ describe("AgentService", () => {
     expect(service.get_snapshot().doing).toBe("扫描");
     expect(change_calls(publish).filter(([, e]) => e.type === "doing")).toHaveLength(1);
     expect(
-      change_calls(publish).flatMap(([, e]) => (e.type === "run_output" ? [e.runOutput] : [])),
-    ).toMatchObject([{ stdout: "步1\n", line: "步1" }, null]);
+      change_calls(publish).flatMap(([, e]) =>
+        e.type === "run_output" ? [Object.values(e.runOutput)] : [],
+      ),
+    ).toMatchObject([[{ stdout: "步1\n", line: "步1" }], []]);
     expect(JSON.stringify(service.get_snapshot().entries)).not.toContain("步1");
     const exported = service.get_snapshot();
     expect(exported.completedRound).toEqual({
@@ -1645,6 +1648,7 @@ describe("AgentService", () => {
         return { target_language: "ZH", items: [{ item_id: 1, fp: "fp-1" }] };
       }),
       invalidate_links: vi.fn(),
+      ensure_subagent_directory: vi.fn(async (workDir: string) => `/virtual/ws/${workDir}`),
       activate_chat: vi.fn(async () => undefined),
       close: vi.fn(async () => undefined),
       cancel_uploads: vi.fn(),

@@ -170,7 +170,11 @@ export function register_agent_model(
   catalog: PiModelCatalogReader,
   providers: ModelProviderCatalogReader,
   auth?: Pick<ChatGPTAuthService, "bind" | "resolve">,
-  acp?: { service: AcpService; chat_id: string; read_history_boundary: () => symbol },
+  acp?: {
+    service: AcpService;
+    chat_id: string;
+    read_history_boundary: (session_id?: string) => symbol;
+  },
   binding: AgentChatModelBinding | null = null,
 ): {
   model: PiModel<ModelProtocol>;

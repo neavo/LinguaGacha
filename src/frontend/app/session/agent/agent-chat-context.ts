@@ -1,4 +1,5 @@
-import type { AgentEntry, AgentRunOutputSnapshot, AgentTokenSpeedSnapshot } from "@shared/agent";
+import type { AgentEntry, AgentRunOutput, AgentTokenSpeedSnapshot } from "@shared/agent";
+import type { AgentSubagentSummary } from "@shared/agent-subagent";
 import { createAgentApi } from "@frontend/app/desktop/scoped-api";
 import { createContext, useCallback, useContext, useSyncExternalStore } from "react";
 import type { AgentQuestionCountdownSnapshot } from "./agent-question-countdown";
@@ -40,13 +41,35 @@ export function useAgentTokenSpeed(): AgentTokenSpeedSnapshot {
 }
 
 /** 只有归属该条目的运行输出变化才让调用方重渲染，其余工具行恒为 `null`。 */
-export function useAgentRunOutput(entry_id: string): AgentRunOutputSnapshot {
+export function useAgentRunOutput(entry_id: string): AgentRunOutput | null {
+  const store = use_agent_store();
+  const read = useCallback(() => store.get_run_output()[entry_id] ?? null, [store, entry_id]);
+  return useSyncExternalStore(store.subscribe_run_output, read, read);
+}
+
+/** 订阅当前活动分支最新批次的子代理摘要列表（0–4 只）。 */
+export function useAgentSubagents(): readonly AgentSubagentSummary[] {
+  const store = use_agent_store();
+  return useSyncExternalStore(store.subscribe_subagents, store.get_subagents, store.get_subagents);
+}
+
+/** 只读订阅单只运行中子代理的实时动态文案，供主时间线工具块按需更新。 */
+export function useAgentSubagentActivity(subagent_id: string | undefined): string | null {
   const store = use_agent_store();
   const read = useCallback(() => {
-    const output = store.get_run_output();
-    return output?.entryId === entry_id ? output : null;
-  }, [store, entry_id]);
-  return useSyncExternalStore(store.subscribe_run_output, read, read);
+    if (subagent_id === undefined) return null;
+    const item = store.get_subagents().find((candidate) => candidate.id === subagent_id);
+    return item?.status === "running" ? item.activity : null;
+  }, [store, subagent_id]);
+  return useSyncExternalStore(store.subscribe_subagents, read, read);
+}
+
+/** 暴露只读子代理查询与流式增量订阅入口，供子代理视图按需使用。 */
+export function useAgentSubagentStore(): Pick<
+  AgentChatStore,
+  "read_subagent" | "subscribe_subagent_events"
+> {
+  return use_agent_store();
 }
 
 /** 订阅时间线顺序和操作状态，消息正文通过条目订阅更新。 */

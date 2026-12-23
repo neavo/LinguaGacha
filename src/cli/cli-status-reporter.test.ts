@@ -46,7 +46,10 @@ describe("CLIJsonStatusReporter", () => {
       { type: "entry_upsert", entry: { ...assistant, status: "running" } },
       { type: "entry_upsert", entry: assistant },
       { type: "entry_upsert", entry: tool },
-      { type: "run_output", runOutput: { entryId: "s", line: "1/2", stdout: "", stderr: "" } },
+      {
+        type: "run_output",
+        runOutput: { s: { entryId: "s", line: "1/2", stdout: "", stderr: "" } },
+      },
       {
         type: "entry_upsert",
         entry: { kind: "context_compaction", id: "c", createdAt: 20, status: "running" },

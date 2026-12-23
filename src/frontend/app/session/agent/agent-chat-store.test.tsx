@@ -595,6 +595,68 @@ describe("AgentChatStore", () => {
     await vi.advanceTimersByTimeAsync(AGENT_QUESTION_TIMEOUT_MS);
     expect(api.api_fetch).toHaveBeenCalledTimes(2);
   });
+
+  it("独立跟踪子代理切片、子代理增量事件与多路运行输出，快照重同步触发子代理重拉", async () => {
+    const store = await create_ready_store();
+    const sub_events: unknown[] = [];
+    const unsubscribe = store.subscribe_subagent_events("42", (event) => sub_events.push(event));
+
+    // 1. 右侧最新批次切片更新与按 id 路由的子代理流式增量。
+    const summary = {
+      id: "42",
+      toolEntryId: "tool:1:call-1",
+      persona: "yuzu" as const,
+      workDir: "work/subagents/yuzu-1",
+      status: "running" as const,
+      createdAt: 100,
+      endedAt: null,
+      activity: "workspace_run",
+    };
+    stream.change({ type: "subagents", subagents: [summary] });
+    expect(store.get_subagents()).toEqual([summary]);
+
+    const sub_entry = assistant("sub:42:assistant:1", "正在检索", "running", 101);
+    stream.change({ type: "subagent_entry_upsert", subagentId: "42", entry: sub_entry });
+    stream.change({
+      type: "subagent_entry_upsert",
+      subagentId: "99",
+      entry: assistant("sub:99:assistant:1", "其他子代理", "running", 102),
+    });
+    stream.change({
+      type: "subagent_entries_replace",
+      subagentId: "42",
+      entries: [assistant("sub:42:assistant:1", "已完成", "success", 101)],
+    });
+    expect(sub_events).toEqual([
+      { type: "upsert", entry: sub_entry },
+      { type: "replace", entries: [assistant("sub:42:assistant:1", "已完成", "success", 101)] },
+    ]);
+
+    // 2. 多路运行输出按 entryId 独立并存，互不覆盖。
+    stream.change({
+      type: "run_output",
+      runOutput: {
+        "sub:42:tool:1": { entryId: "sub:42:tool:1", stdout: "a\n", stderr: "", line: "a" },
+        "sub:43:tool:2": { entryId: "sub:43:tool:2", stdout: "b\n", stderr: "", line: "b" },
+      },
+    });
+    expect(store.get_run_output()["sub:42:tool:1"]?.line).toBe("a");
+    expect(store.get_run_output()["sub:43:tool:2"]?.line).toBe("b");
+
+    // 3. 缺口触发整份快照重同步时，通知打开中的子代理视图 resync。
+    sub_events.length = 0;
+    api.api_get.mockResolvedValueOnce(snapshot({ revision: 99, subagents: [summary] }));
+    stream.change({ type: "subagents", revision: 99, subagents: [summary] });
+    await vi.waitFor(() => expect(sub_events).toEqual([{ type: "resync" }]));
+
+    // 4. 按需拉取指定子代理快照通过 GET /api/agent/subagent 携带 id 参数。
+    const sub_snapshot = { chatId: "test-chat", subagent: summary, entries: [sub_entry] };
+    api.api_get.mockResolvedValueOnce(sub_snapshot);
+    await expect(store.read_subagent("42")).resolves.toEqual(sub_snapshot);
+    expect(api.api_get).toHaveBeenLastCalledWith("/api/agent/subagent?chatId=test-chat&id=42");
+
+    unsubscribe();
+  });
 });
 
 function assistant(
@@ -620,7 +682,8 @@ function snapshot(overrides: Partial<AgentChatSnapshot> = {}): AgentChatSnapshot
     context: { tokens: null, compactable: false },
     usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
     tokenSpeed: null,
-    runOutput: null,
+    runOutput: {},
+    subagents: [],
     completedRound: null,
     ...overrides,
   };

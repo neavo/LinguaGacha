@@ -90,10 +90,12 @@ it("压缩耗时沿用起始时间并随终态释放时钟，仅最新失败项�
 it("运行工具仅显示归属自己的最新输出，终态沿用回执耗时并释放时钟", async () => {
   vi.useFakeTimers();
   vi.setSystemTime(105_000);
-  const output = { entryId: "tool-a", stdout: "", stderr: "", line: "处理 3/10" };
+  const output = { "tool-a": { entryId: "tool-a", stdout: "", stderr: "", line: "处理 3/10" } };
   const store = {
     get_run_output: () => output,
     subscribe_run_output: () => () => {},
+    get_subagents: () => [],
+    subscribe_subagents: () => () => {},
   } as unknown as AgentChatStore;
   const make_tool = (id: string, patch: Partial<AgentToolEntry> = {}): AgentToolEntry =>
     ({
@@ -138,4 +140,50 @@ it("运行工具仅显示归属自己的最新输出，终态沿用回执耗时�
     "agent_page.image.title",
   );
   expect(vi.getTimerCount()).toBe(0);
+});
+
+it("subagent 工具行订阅运行动态，点击直达只读子代理回调而非普通工具弹窗", async () => {
+  const store = {
+    get_run_output: () => ({}),
+    subscribe_run_output: () => () => {},
+    get_subagents: () => [
+      {
+        id: "7",
+        toolEntryId: "tool:1:sub-1",
+        persona: "yuzu" as const,
+        workDir: "work/subagents/yuzu-1",
+        status: "running" as const,
+        createdAt: 100_000,
+        endedAt: null,
+        activity: "workspace_run · 检索中",
+      },
+    ],
+    subscribe_subagents: () => () => {},
+  } as unknown as AgentChatStore;
+  const on_open = vi.fn();
+  const on_open_subagent = vi.fn();
+  const entry: AgentToolEntry = {
+    kind: "tool_call",
+    id: "tool:1:sub-1",
+    toolName: "subagent",
+    input: '{"prompt":"核对"}',
+    imageCount: 0,
+    status: "running",
+    output: null,
+    createdAt: 100_000,
+    endedAt: null,
+    subagent: { id: "7", persona: "yuzu", workDir: "work/subagents/yuzu-1" },
+  };
+
+  const view = await render_entry(
+    <AgentChatStoreContext.Provider value={store}>
+      <AgentToolEntryButton entry={entry} on_open={on_open} on_open_subagent={on_open_subagent} />
+    </AgentChatStoreContext.Provider>,
+  );
+  expect(view.querySelector(".agent-process-entry__detail")?.textContent).toBe(
+    " · workspace_run · 检索中",
+  );
+  await act(async () => view.querySelector<HTMLButtonElement>("button")!.click());
+  expect(on_open_subagent).toHaveBeenCalledExactlyOnceWith("7");
+  expect(on_open).not.toHaveBeenCalled();
 });

@@ -83,7 +83,7 @@
   flex: 0 0 auto;
 }
 
-/* 头部始终保持与左侧普通标签一致的 30px 灰底标签与 128px 最小宽度；宽态占满 240px 与下方卡片左右齐边。 */
+/* 头部保持 30px 灰底标签，窄态紧凑以容纳三组入口；宽态占满 240px 与下方卡片左右齐边。 */
 .project-workspace__tools-header {
   position: relative;
   display: grid;
@@ -91,7 +91,7 @@
   grid-template-columns: minmax(0, 1fr);
   align-items: center;
   height: 30px;
-  min-width: 128px;
+  min-width: 108px;
   max-width: var(--workspace-tools-card-width);
   border-radius: var(--ui-radius-button);
   background: color-mix(in srgb, var(--muted) 70%, var(--background));
@@ -164,6 +164,14 @@
   flex-shrink: 0;
 }
 
+.project-workspace__tools-avatar,
+.project-workspace__tools-status {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  justify-self: center;
+}
+
 .project-workspace__tools-trigger .project-workspace__tool-label {
   text-align: center;
 }
@@ -197,7 +205,9 @@
   pointer-events: none;
 }
 
-/* 抽屉两侧的阴影留白对称，按可见卡片宽度计算居中偏移。 */
+/* 抽屉两侧的阴影留白对称，按可见卡片宽度计算居中偏移；最右侧「翻译质量」右对齐窗口边缘。 */
+.project-workspace__tools-panel[data-group="subagents"][data-docked="false"]
+  .project-workspace__tools-drawer,
 .project-workspace__tools-panel[data-group="workbench"][data-docked="false"]
   .project-workspace__tools-drawer {
   right: calc(50% - var(--workspace-tools-card-width) / 2);
@@ -283,6 +293,30 @@
   height: 1px;
   margin: 4px 6px;
   background: var(--border);
+}
+
+.project-workspace__tools-empty {
+  display: flex;
+  align-items: center;
+  height: 32px;
+  padding: 0 10px;
+  color: var(--muted-foreground);
+  font-size: var(--ui-font-size-12);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.project-workspace__subagent-item {
+  padding-right: 10px;
+}
+
+.project-workspace__subagent-elapsed {
+  flex: 0 0 auto;
+  color: var(--muted-foreground);
+  font-size: var(--ui-font-size-12);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 .project-workspace__tool-item {
