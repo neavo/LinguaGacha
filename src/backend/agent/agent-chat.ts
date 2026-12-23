@@ -57,10 +57,12 @@ import {
 } from "@earendil-works/pi-ai";
 import { default_native_fs } from "../../native/native-fs";
 import type {
+  AgentChatModelBinding,
   AgentContextSnapshot,
   AgentEntry,
   AgentInputCommandKind,
   AgentMessageInput,
+  AgentTokenSpeedSnapshot,
   AgentUsageSnapshot,
   AgentEntryStatus,
 } from "../../shared/agent";
@@ -100,12 +102,14 @@ import {
 } from "./agent-runtime-log";
 import { read_agent_tool_calls } from "./agent-message";
 import {
+  AGENT_SUBAGENT_END_ENTRY_KIND,
   AGENT_SUBAGENT_MAX_TURNS,
   AGENT_SUBAGENT_RESULT_MAX_BYTES,
   AGENT_SUBAGENT_START_ENTRY_KIND,
   AgentSubagentView,
   read_agent_subagent_start,
   truncate_utf8_text,
+  type AgentSubagentEndData,
   type AgentSubagentStartData,
   type AgentSubagentToolResult,
 } from "./agent-subagent";
@@ -307,7 +311,7 @@ type ChatOptions = {
   log: AgentRuntimeLog;
   images: Pick<AgentImageService, "prepare_jpeg">;
   onChange: () => void;
-  onModelEvent: (event: AssistantMessageEvent) => void;
+  onModelEvent: (event: AssistantMessageEvent, subagentId: string | null) => void;
   onCloseProviderSession?: (sessionId: string) => Promise<void>;
   onClosing?: (chat: AgentChat) => void;
 };
@@ -539,9 +543,9 @@ export class AgentChat {
                 scope,
               );
             else this.log.handle_event({ type: "message_update", message: event.partial }, scope);
-            // 仅主会话驱动主控 token 测速，避免并发子代理输出污染主对话均速。
-            if (is_main && execution === this.execution && !execution?.controller.signal.aborted)
-              this.options.onModelEvent(event);
+            // 按会话身份隔离主控与子代理流式测速，防止并发子代理输出污染主对话均速。
+            if (execution === this.execution && !execution?.controller.signal.aborted)
+              this.options.onModelEvent(event, is_main ? null : String(conversation_id));
           },
           // 响应头前断连可能没有正文，按请求结果独立记录每次失败。
           onResult: (message) => {
@@ -1388,9 +1392,11 @@ export class AgentChat {
     workDir: string;
     workDirAbs: string;
     signal: AbortSignal;
+    model?: AgentChatModelBinding | null; // 当前轮次固化的模型绑定，缺省时回退已提交状态
+    finishSpeed?: (subagentId: string) => number | null;
   }): Promise<AgentSubagentToolResult> {
     this.assert_usable();
-    const { prompt, api, persona, workDir, workDirAbs, signal } = options;
+    const { prompt, api, persona, workDir, workDirAbs, signal, model, finishSpeed } = options;
     signal.throwIfAborted();
     const taskRecord = await api.getTask(api.taskId, withAbortSignal(signal, BACKGROUND_CONTEXT));
     const taskInput = taskRecord?.input as ToolTaskInput | undefined;
@@ -1406,6 +1412,7 @@ export class AgentChat {
       assistantEntryId: taskInput.assistant,
       prompt,
       createdAt,
+      model: model === undefined ? this.state.model : model,
     };
     const instructions = [
       `你的专属可写工作目录为：\`${workDir}\`（绝对路径：\`${workDirAbs}\`，脚本内可通过 \`ws.workDirectory\` 读取）。`,
@@ -1459,6 +1466,7 @@ export class AgentChat {
     this.schedule_refresh();
     await this.flush();
 
+    let endStatus: Exclude<AgentEntryStatus, "running"> = "error"; // 结算前默认故障态，正常结束或取消后覆写
     try {
       const submission = await subConv.submit(
         {
@@ -1482,7 +1490,10 @@ export class AgentChat {
       const settled = await submission.wait(BACKGROUND_CONTEXT);
       await subConv.waitForIdle(BACKGROUND_CONTEXT);
       await this.flush();
-      signal.throwIfAborted();
+      if (signal.aborted) {
+        endStatus = "stopped";
+        signal.throwIfAborted();
+      }
 
       const live = subView.live;
       const runFailure = live.runFailure;
@@ -1505,6 +1516,7 @@ export class AgentChat {
             typeof unanswered.detail === "string" ? unanswered.detail : unanswered.reason;
         }
       }
+      endStatus = status === "failed" ? "error" : status === "stopped" ? "stopped" : "success";
       const rawText = subView.extract_final_text();
       const { text, truncated } = truncate_utf8_text(rawText, AGENT_SUBAGENT_RESULT_MAX_BYTES);
       let resultFile: string | undefined;
@@ -1520,7 +1532,32 @@ export class AgentChat {
         ...(resultFile === undefined ? {} : { result_file: resultFile, truncated: true }),
         ...(errorMessage === undefined ? {} : { error: errorMessage }),
       };
+    } catch (error) {
+      if (is_agent_cancellation(error, signal)) endStatus = "stopped";
+      throw error;
     } finally {
+      const endData: AgentSubagentEndData = {
+        status: endStatus,
+        endedAt: Date.now(),
+        averageTokensPerSecond: finishSpeed?.(subView.id) ?? null,
+      };
+      // 在摘除活跃视图前落盘终态与均速，使前端在途视图收到终帧且重开后一致回放。
+      if (!this.closed && !this.sealed) {
+        try {
+          await this.harness.commit(async (tx) => {
+            await tx.appendEntry(subConv.id, {
+              kind: AGENT_SUBAGENT_END_ENTRY_KIND,
+              data: endData,
+            });
+          }, BACKGROUND_CONTEXT);
+          await this.flush();
+        } catch (error) {
+          subView.apply_end(endData);
+          this.report_failure("cleanup", error);
+        }
+      } else {
+        subView.apply_end(endData);
+      }
       this.subagentLiveObservations.get(subConv.id)?.();
       this.subagentLiveObservations.delete(subConv.id);
       this.view.detach_live_subagent(subConv.id, this.execution?.controller.signal.aborted);
@@ -1540,18 +1577,26 @@ export class AgentChat {
     }
   }
 
-  /** 读取任意活跃或历史子代理的完整只读时间线快照。 */
-  public async read_subagent_snapshot(chatId: string, id: string): Promise<AgentSubagentSnapshot> {
+  /** 读取任意活跃或历史子代理的完整只读时间线与运行指标快照。 */
+  public async read_subagent_snapshot(
+    chatId: string,
+    id: string,
+    tokenSpeed: AgentTokenSpeedSnapshot = null,
+  ): Promise<AgentSubagentSnapshot> {
     this.assert_usable();
     const conversationId = parse_subagent_conversation_id(id);
     const start = this.view.subagentStarts.get(conversationId);
     if (start === undefined) throw new AppError("file.not_found");
     const liveView = this.view.liveSubagents.get(conversationId);
-    const entries =
-      liveView !== undefined
-        ? liveView.entries
-        : (await this.load_subagent_view(conversationId, start)).entries;
-    return { chatId, entries };
+    const view = liveView ?? (await this.load_subagent_view(conversationId, start));
+    return {
+      chatId,
+      model: start.model ?? this.state.model,
+      context: view.context,
+      usage: this.view.read_conversation_usage(conversationId),
+      tokenSpeed: liveView !== undefined ? tokenSpeed : null,
+      entries: view.entries,
+    };
   }
 
   /** 读取活跃或历史子代理内工具回执的图片。 */

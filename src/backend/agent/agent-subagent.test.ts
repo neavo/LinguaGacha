@@ -14,12 +14,15 @@ import {
   type ImageContent,
   type TranscriptContext,
 } from "@earendil-works/pi-ai";
-import {
-  type Storage,
-  type ToolExecutionApi,
-  type ToolRegistration,
+import type {
+  ConversationId,
+  EntryId,
+  EntryRecord,
+  Storage,
+  ToolExecutionApi,
+  ToolRegistration,
 } from "@earendil-works/pi-durable";
-import type { AgentToolEntry } from "../../shared/agent";
+import type { AgentChatModelBinding, AgentToolEntry } from "../../shared/agent";
 import {
   AGENT_SUBAGENT_MAX_CONCURRENCY,
   AGENT_SUBAGENT_PERSONA_IDS,
@@ -29,8 +32,11 @@ import type { AgentChatStorage } from "../database/agent-chat-storage";
 import { AgentChat } from "./agent-chat";
 import { AgentRuntimeLog } from "./agent-runtime-log";
 import {
+  AGENT_SUBAGENT_END_ENTRY_KIND,
   AGENT_SUBAGENT_RESULT_MAX_BYTES,
   AgentSubagentPool,
+  AgentSubagentView,
+  read_agent_subagent_end,
   truncate_utf8_text,
 } from "./agent-subagent";
 import { create_agent_subagent_tool } from "./tools/subagent";
@@ -114,6 +120,46 @@ describe("AgentSubagentPool 与文本截断", () => {
       expect(cut.text.includes("\uFFFD")).toBe(false);
     }
   });
+
+  it("离线重建解析合法终态条目，进程强杀缺失终态时按最后模型时间戳兜底 stopped", () => {
+    const start = {
+      persona: "yuzu" as const,
+      workDir: "work/subagents/yuzu-1",
+      toolCallId: "call-1",
+      parentConversationId: 1 as ConversationId,
+      assistantEntryId: 2 as EntryId,
+      prompt: "核对术语",
+      createdAt: 1000,
+      model: { id: "sub-model", thinkingLevel: "HIGH" as const },
+    };
+
+    expect(
+      read_agent_subagent_end({
+        id: 5 as EntryId,
+        conversationId: 2 as ConversationId,
+        kind: AGENT_SUBAGENT_END_ENTRY_KIND,
+        data: { status: "running", endedAt: 2000, averageTokensPerSecond: null },
+      }),
+    ).toBeUndefined();
+
+    const crashed_view = new AgentSubagentView(2 as ConversationId, start);
+    const records: EntryRecord[] = [
+      {
+        id: 10 as EntryId,
+        conversationId: 2 as ConversationId,
+        kind: "pi.assistant",
+        model: [fauxAssistantMessage("中断前的输出", { timestamp: 3500 })],
+      },
+    ];
+    crashed_view.load_records(records);
+    expect(crashed_view.entries[0]).toMatchObject({
+      kind: "user_message",
+      delivery: "round",
+      status: "stopped",
+      endedAt: 3500,
+      averageTokensPerSecond: null,
+    });
+  });
 });
 
 describe("AgentChat 子代理端到端、隔离与重开恢复", () => {
@@ -136,6 +182,9 @@ describe("AgentChat 子代理端到端、隔离与重开恢复", () => {
     pool?: AgentSubagentPool;
     onSubagentTool?: (call: { toolName: string; workDir: string }) => void;
     holdSubagentTool?: () => Promise<void>;
+    onModelEvent?: (subagentId: string | null) => void;
+    model?: AgentChatModelBinding | null;
+    finishSpeed?: (subagentId: string) => number | null;
   }) {
     const provider = fauxProvider({ models: [{ id: "sub-model", contextWindow: 256_000 }] });
     provider.setResponses(
@@ -189,6 +238,8 @@ describe("AgentChat 子代理端到端、隔离与重开恢复", () => {
           workDir,
           workDirAbs,
           signal,
+          ...(options.model === undefined ? {} : { model: options.model }),
+          ...(options.finishSpeed === undefined ? {} : { finishSpeed: options.finishSpeed }),
         });
       } finally {
         lease.release();
@@ -221,7 +272,7 @@ describe("AgentChat 子代理端到端、隔离与重开恢复", () => {
         }),
       },
       onChange: () => {},
-      onModelEvent: () => {},
+      onModelEvent: (_event, subagentId) => options.onModelEvent?.(subagentId),
     });
     await chat.configure(provider.getModel(), "off");
     return { chat, append };
@@ -239,6 +290,7 @@ describe("AgentChat 子代理端到端、隔离与重开恢复", () => {
       const seen_subagent_prompts: string[] = [];
       const seen_main_prompts: string[] = [];
       const seen_work_dirs: string[] = [];
+      const seen_model_event_scopes = new Set<string | null>();
       const oversized_text = "超长子代理汇报段落——".repeat(1200); // > 16 KB
       expect(Buffer.byteLength(oversized_text, "utf8")).toBeGreaterThan(
         AGENT_SUBAGENT_RESULT_MAX_BYTES,
@@ -249,6 +301,9 @@ describe("AgentChat 子代理端到端、隔离与重开恢复", () => {
         created,
         work_root,
         onSubagentTool: ({ workDir }) => seen_work_dirs.push(workDir),
+        onModelEvent: (subagentId) => seen_model_event_scopes.add(subagentId),
+        model: { id: "sub-model", thinkingLevel: "HIGH" },
+        finishSpeed: () => 88.5,
         respond: (context) => {
           const sys = getCurrentSystemPrompt(context.messages) ?? "";
           const toolNames = getCurrentTools(context.messages)
@@ -337,9 +392,21 @@ describe("AgentChat 子代理端到端、隔离与重开恢复", () => {
         oversized_text,
       );
 
-      // 4. 按需拉取子代理时间线 & 读取子代理内工具产生的图片。
+      // 4. 按需拉取子代理时间线、完整指标、终态均速与工具图片，并确认测速事件按主/子会话隔离派发。
+      expect(seen_model_event_scopes.has(null)).toBe(true);
       const subWithImage = toolEntries.find((e) => e.input.includes("任务A"))!.subagent!;
+      expect(seen_model_event_scopes.has(subWithImage.id)).toBe(true);
       const liveSnapshot = await chat.read_subagent_snapshot("sub-e2e", subWithImage.id);
+      const livePrompt = liveSnapshot.entries[0];
+      expect(livePrompt?.kind === "user_message" && livePrompt.delivery === "round").toBe(true);
+      if (livePrompt?.kind === "user_message" && livePrompt.delivery === "round") {
+        expect(livePrompt.status).toBe("success");
+        expect(livePrompt.endedAt).not.toBeNull();
+        expect(livePrompt.averageTokensPerSecond).toBe(88.5);
+      }
+      expect(liveSnapshot.context.tokens).toBeGreaterThan(0);
+      expect(liveSnapshot.usage.output).toBeGreaterThan(0);
+      expect(liveSnapshot.tokenSpeed).toBeNull();
       const subTool = liveSnapshot.entries.find(
         (e) => e.kind === "tool_call" && e.toolName === "workspace_run",
       );
@@ -373,7 +440,17 @@ describe("AgentChat 子代理端到端、隔离与重开恢复", () => {
       expect(reopenedToolEntries.every((e) => e.subagent !== undefined)).toBe(true);
 
       const offlineSnapshot = await reopened.read_subagent_snapshot("sub-e2e", subWithImage.id);
+      expect(offlineSnapshot.model).toEqual({ id: "sub-model", thinkingLevel: "HIGH" });
       expect(offlineSnapshot.entries.some((e) => e.kind === "assistant_message")).toBe(true);
+      expect(offlineSnapshot.context.tokens).toBeGreaterThan(0);
+      expect(offlineSnapshot.usage).toEqual(liveSnapshot.usage);
+      const offlinePrompt = offlineSnapshot.entries[0];
+      expect(
+        offlinePrompt?.kind === "user_message" &&
+          offlinePrompt.delivery === "round" &&
+          offlinePrompt.status === "success" &&
+          offlinePrompt.averageTokensPerSecond === 88.5,
+      ).toBe(true);
       const offlineImg = await reopened.read_subagent_tool_image(subWithImage.id, subTool!.id, 0);
       expect(offlineImg).toEqual(SAMPLE_PNG);
 
@@ -431,10 +508,18 @@ describe("AgentChat 子代理端到端、隔离与重开恢复", () => {
       await chat.stop();
       await running;
 
-      // 停止后子代理被级联中断、槽位全部归还、主会话历史边界未被子代理改写。
+      // 停止后子代理被级联中断、终态条目落盘为 stopped、槽位全部归还、主会话历史边界未被子代理改写。
       expect(chat.read_history_boundary()).toBe(boundaryBefore);
       expect(chat.subagents).toHaveLength(1);
       expect(chat.subagents[0]!.status).toBe("stopped");
+      const stoppedSnapshot = await chat.read_subagent_snapshot("sub-stop", chat.subagents[0]!.id);
+      const stoppedPrompt = stoppedSnapshot.entries[0];
+      expect(
+        stoppedPrompt?.kind === "user_message" &&
+          stoppedPrompt.delivery === "round" &&
+          stoppedPrompt.status === "stopped" &&
+          stoppedPrompt.endedAt !== null,
+      ).toBe(true);
 
       const leases = Array.from({ length: AGENT_SUBAGENT_MAX_CONCURRENCY }, () => pool.acquire());
       expect(leases).toHaveLength(AGENT_SUBAGENT_MAX_CONCURRENCY);

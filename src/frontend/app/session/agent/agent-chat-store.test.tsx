@@ -620,6 +620,13 @@ describe("AgentChatStore", () => {
       subagentId: "99",
       entry: assistant("sub:99:assistant:1", "其他子代理", "running", 102),
     });
+    const sub_metrics = {
+      context: { tokens: 4096, compactable: false },
+      usage: { input: 3000, output: 1096, cacheRead: 1200, cacheWrite: 0 },
+      tokenSpeed: { roundId: "sub:42:prompt", tokensPerSecond: 64.25 },
+    };
+    stream.change({ type: "subagent_metrics", subagentId: "42", metrics: sub_metrics });
+    stream.change({ type: "subagent_metrics", subagentId: "99", metrics: sub_metrics });
     stream.change({
       type: "subagent_entries_replace",
       subagentId: "42",
@@ -627,6 +634,7 @@ describe("AgentChatStore", () => {
     });
     expect(sub_events).toEqual([
       { type: "upsert", entry: sub_entry },
+      { type: "metrics", metrics: sub_metrics },
       { type: "replace", entries: [assistant("sub:42:assistant:1", "已完成", "success", 101)] },
     ]);
 
@@ -648,7 +656,14 @@ describe("AgentChatStore", () => {
     await vi.waitFor(() => expect(sub_events).toEqual([{ type: "resync" }]));
 
     // 4. 按需拉取指定子代理快照通过 GET /api/agent/subagent 携带 id 参数。
-    const sub_snapshot = { chatId: "test-chat", entries: [sub_entry] };
+    const sub_snapshot = {
+      chatId: "test-chat",
+      model: null,
+      context: { tokens: 4096, compactable: false },
+      usage: { input: 3000, output: 1096, cacheRead: 1200, cacheWrite: 0 },
+      tokenSpeed: null,
+      entries: [sub_entry],
+    };
     api.api_get.mockResolvedValueOnce(sub_snapshot);
     await expect(store.read_subagent("42")).resolves.toEqual(sub_snapshot);
     expect(api.api_get).toHaveBeenLastCalledWith("/api/agent/subagent?chatId=test-chat&id=42");

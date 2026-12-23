@@ -1,7 +1,11 @@
 import type { ModelThinkingLevel } from "../domain/model";
 import { is_json_record, type JsonRecord } from "../domain/json";
 import { LOCALES, type Locale } from "../domain/app-language";
-import type { AgentSubagentIdentity, AgentSubagentSummary } from "./agent-subagent";
+import type {
+  AgentSubagentIdentity,
+  AgentSubagentMetrics,
+  AgentSubagentSummary,
+} from "./agent-subagent";
 
 /** 工程知识和工作区预览共用 UTF-8 文档字节上限。 */
 export const AGENT_DOCUMENT_MAX_BYTES = 2 * 1024 * 1024;
@@ -266,6 +270,7 @@ export type AgentChatChange =
   | { type: "subagents"; subagents: AgentSubagentSummary[] }
   | { type: "subagent_entry_upsert"; subagentId: string; entry: AgentEntry }
   | { type: "subagent_entries_replace"; subagentId: string; entries: AgentEntry[] }
+  | { type: "subagent_metrics"; subagentId: string; metrics: AgentSubagentMetrics }
   | { type: "completed_round"; completedRound: AgentCompletedRoundSnapshot | null }
   | { type: "context"; context: AgentContextSnapshot }
   | { type: "usage"; usage: AgentUsageSnapshot };

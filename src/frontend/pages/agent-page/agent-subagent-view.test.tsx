@@ -1,4 +1,4 @@
-import { act } from "react";
+import { act, useRef } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentEntry, AgentToolEntry } from "@shared/agent";
@@ -7,19 +7,17 @@ import { LocaleProvider } from "@frontend/app/locale/locale-provider";
 import { AgentChatStoreContext } from "@frontend/app/session/agent/agent-chat-context";
 import type {
   AgentChatStore,
-  AgentSubagentStreamEvent,
+  AgentTransportState,
 } from "@frontend/app/session/agent/agent-chat-store";
 import { TooltipProvider } from "@frontend/widgets/tooltip";
-import { AgentSubagentView } from "./agent-subagent-view";
+import { useAgentFollowLatest } from "./agent-scroll";
+import { AgentSubagentViewport } from "./agent-subagent-view";
+import { AgentSubagentSessionStore, type AgentSubagentSession } from "./use-agent-subagent";
 
 const api_blob_mock = vi.hoisted(() => vi.fn());
-const push_error_toast = vi.hoisted(() => vi.fn());
 
 vi.mock("@frontend/app/desktop/desktop-api", () => ({
   api_blob: api_blob_mock,
-}));
-vi.mock("@frontend/app/feedback/desktop-toast", () => ({
-  push_error_toast,
 }));
 vi.mock("@frontend/app/appearance/appearance-context", () => ({
   useAppearance: () => ({ resolved_theme: "light" }),
@@ -31,7 +29,25 @@ class NoopResizeObserver implements ResizeObserver {
   disconnect(): void {}
 }
 
-describe("AgentSubagentView", () => {
+/** 轻量视口包装器，聚焦验证 `AgentSubagentViewport` 本身的渲染与交互契约。 */
+function ViewportHarness(props: { session: AgentSubagentSession }) {
+  const conversation_ref = useRef<HTMLElement | null>(null);
+  const follow = useAgentFollowLatest(true);
+  return (
+    <AgentSubagentViewport
+      session={props.session}
+      skills={[]}
+      conversation_ref={conversation_ref}
+      follow_latest={follow.following}
+      follow_reset_revision={0}
+      follow_content={follow.follow_content}
+      scroll_to_end={follow.scroll_to_end}
+      on_scroll={follow.handle_scroll}
+    />
+  );
+}
+
+describe("AgentSubagentViewport", () => {
   let host: HTMLDivElement | null = null;
   let root: Root | null = null;
   let original_create_object_url: typeof URL.createObjectURL;
@@ -44,7 +60,6 @@ describe("AgentSubagentView", () => {
     URL.createObjectURL = vi.fn(() => "blob:subagent-tool-image");
     URL.revokeObjectURL = vi.fn();
     api_blob_mock.mockReset().mockResolvedValue(new Blob(["img"], { type: "image/png" }));
-    push_error_toast.mockReset();
   });
 
   afterEach(async () => {
@@ -57,29 +72,26 @@ describe("AgentSubagentView", () => {
     vi.unstubAllGlobals();
   });
 
-  function create_store(options: {
-    read_subagent: ReturnType<typeof vi.fn<(id: string) => Promise<AgentSubagentSnapshot>>>;
-  }) {
-    const subagent_listeners = new Set<(event: AgentSubagentStreamEvent) => void>();
-    const skills_slice = { skills: [] };
-    const run_output_slice = {};
+  /** 构造仅含视口依赖切片（controls.transport 与 run_output）的最小 Store 替身。 */
+  function create_store(initial_transport: AgentTransportState = "ready") {
+    let controls = { transport: initial_transport };
+    const control_listeners = new Set<() => void>();
+    const run_output = {};
     const store = {
       get_chat_id: () => "chat-1",
-      subscribe_controls: () => () => {},
-      get_skills: () => skills_slice,
-      subscribe_skills: () => () => {},
-      get_run_output: () => run_output_slice,
-      subscribe_run_output: () => () => {},
-      read_subagent: options.read_subagent,
-      subscribe_subagent_events: (_id: string, listener: (e: AgentSubagentStreamEvent) => void) => {
-        subagent_listeners.add(listener);
-        return () => subagent_listeners.delete(listener);
+      get_controls: () => controls,
+      subscribe_controls: (listener: () => void) => {
+        control_listeners.add(listener);
+        return () => control_listeners.delete(listener);
       },
+      get_run_output: () => run_output,
+      subscribe_run_output: () => () => {},
     } as unknown as AgentChatStore;
-    const emit = (event: AgentSubagentStreamEvent) => {
-      for (const listener of subagent_listeners) listener(event);
+    const set_transport = (next: AgentTransportState) => {
+      controls = { transport: next };
+      for (const listener of control_listeners) listener();
     };
-    return { store, emit };
+    return { store, set_transport };
   }
 
   const tool_entry: AgentToolEntry = {
@@ -94,21 +106,38 @@ describe("AgentSubagentView", () => {
     endedAt: 1300,
   };
 
-  const initial_entries: AgentEntry[] = [
-    {
-      kind: "user_message",
-      id: "sub:42:prompt",
-      delivery: "round",
-      text: "请审查第 3 章术语",
-      createdAt: 1000,
-      status: "success",
-      endedAt: 1000,
-      averageTokensPerSecond: null,
-    },
-    tool_entry,
-  ];
+  const running_prompt: AgentEntry = {
+    kind: "user_message",
+    id: "sub:42:prompt",
+    delivery: "round",
+    text: "请审查第 3 章术语",
+    createdAt: 1000,
+    status: "running",
+    endedAt: null,
+    averageTokensPerSecond: null,
+  };
 
-  async function mount_view(store: AgentChatStore) {
+  const finished_prompt: AgentEntry = {
+    kind: "user_message",
+    id: "sub:42:prompt",
+    delivery: "round",
+    text: "请审查第 3 章术语",
+    createdAt: 1000,
+    status: "success",
+    endedAt: 5000,
+    averageTokensPerSecond: 72.5,
+  };
+
+  const build_snapshot = (entries: AgentEntry[]): AgentSubagentSnapshot => ({
+    chatId: "chat-1",
+    model: { id: "agent", thinkingLevel: "HIGH" },
+    context: { tokens: 12_000, compactable: false },
+    usage: { input: 8_000, output: 1_500, cacheRead: 2_000, cacheWrite: 0 },
+    tokenSpeed: { roundId: "sub:42:prompt", tokensPerSecond: 61.25 },
+    entries,
+  });
+
+  async function mount_view(store: AgentChatStore, session: AgentSubagentSession) {
     if (host === null) {
       host = document.body.appendChild(document.createElement("div"));
       root = createRoot(host);
@@ -118,7 +147,7 @@ describe("AgentSubagentView", () => {
         <LocaleProvider locale="zh-CN">
           <TooltipProvider>
             <AgentChatStoreContext.Provider value={store}>
-              <AgentSubagentView subagent_id="42" />
+              <ViewportHarness session={session} />
             </AgentChatStoreContext.Provider>
           </TooltipProvider>
         </LocaleProvider>,
@@ -127,46 +156,54 @@ describe("AgentSubagentView", () => {
     return { container: host };
   }
 
-  it("按需拉取只读时间线，支持流式增量、resync 重拉与子代理工具图片弹窗", async () => {
-    const read_subagent = vi
-      .fn<(id: string) => Promise<AgentSubagentSnapshot>>()
-      .mockResolvedValueOnce({ chatId: "chat-1", entries: initial_entries })
-      .mockResolvedValueOnce({
-        chatId: "chat-1",
-        entries: [
-          ...initial_entries,
-          {
-            kind: "assistant_message",
-            id: "sub:42:assistant:2",
-            parts: [{ kind: "text", text: "重同步后的终稿结论" }],
-            status: "success",
-            createdAt: 1900,
-          },
-        ],
-      });
-    const { store, emit } = create_store({ read_subagent });
-    const { container } = await mount_view(store);
+  it("渲染复制操作、实时与终态回合速度（断线隐藏假速度）及带 subagentId 的工具图片弹窗", async () => {
+    const session_store = new AgentSubagentSessionStore();
+    session_store.apply_snapshot(build_snapshot([running_prompt, tool_entry]));
+    const session: AgentSubagentSession = {
+      id: "42",
+      store: session_store,
+      ...session_store.read_state(),
+      retry: vi.fn(),
+    };
+    const { store, set_transport } = create_store("ready");
+    const { container } = await mount_view(store, session);
 
-    await vi.waitFor(() => {
-      expect(container.textContent).toContain("请审查第 3 章术语");
-    });
+    // 1. 运行中展示实时速度与委派指令复制按钮。
+    expect(container.querySelector(".agent-round-footer")?.textContent).toContain("61.25 T/S");
+    expect(
+      container.querySelector(".agent-message-frame--user .agent-message-actions"),
+    ).not.toBeNull();
 
-    // 1. 流式推送新增助手条目应实时渲染到时间线。
+    // 2. 高频指标刷新速度数字，助手正文定稿后显示复制按钮。
     await act(async () => {
-      emit({
+      session_store.apply_metrics({
+        context: { tokens: 18_000, compactable: false },
+        usage: { input: 10_000, output: 2_400, cacheRead: 3_000, cacheWrite: 0 },
+        tokenSpeed: { roundId: "sub:42:prompt", tokensPerSecond: 84.5 },
+      });
+      session_store.apply_stream_event({
         type: "upsert",
         entry: {
           kind: "assistant_message",
           id: "sub:42:assistant:1",
           parts: [{ kind: "text", text: "已核对 12 条术语" }],
-          status: "running",
+          status: "success",
           createdAt: 1500,
         },
       });
     });
-    expect(container.textContent).toContain("已核对 12 条术语");
+    expect(container.querySelector(".agent-round-footer")?.textContent).toContain("84.50 T/S");
+    expect(
+      container.querySelector(".agent-message-frame--assistant .agent-message-actions"),
+    ).not.toBeNull();
 
-    // 2. 点击子代理内带图工具行弹出只读详情弹窗，并向图片接口传递 subagentId=42。
+    // 3. 传输断开时隐藏实时速度，避免残留冻结假值；恢复后继续显示。
+    await act(async () => set_transport("disconnected"));
+    expect(container.querySelector(".agent-round-footer")?.textContent).not.toContain("T/S");
+    await act(async () => set_transport("ready"));
+    expect(container.querySelector(".agent-round-footer")?.textContent).toContain("84.50 T/S");
+
+    // 4. 点击带图工具行打开只读详情弹窗，图片接口传递 subagentId=42。
     const tool_button = container.querySelector<HTMLButtonElement>(
       ".agent-process-entry--interactive",
     )!;
@@ -184,33 +221,30 @@ describe("AgentSubagentView", () => {
       );
     });
 
-    // 3. 收到 resync 事件后静默重新拉取最新快照。
-    await act(async () => emit({ type: "resync" }));
-    await vi.waitFor(() => {
-      expect(container.textContent).toContain("重同步后的终稿结论");
+    // 5. 回合结算后底栏切换展示持久化均速。
+    await act(async () => {
+      session_store.apply_stream_event({ type: "upsert", entry: finished_prompt });
     });
-    expect(read_subagent).toHaveBeenCalledTimes(2);
+    expect(container.querySelector(".agent-round-footer")?.textContent).toContain("72.50 T/S");
   });
 
-  it("首次拉取失败展示错误态并可重试恢复", async () => {
-    const read_subagent = vi
-      .fn<(id: string) => Promise<AgentSubagentSnapshot>>()
-      .mockRejectedValueOnce(new Error("network down"))
-      .mockResolvedValueOnce({ chatId: "chat-1", entries: initial_entries });
-    const { store } = create_store({ read_subagent });
-    const { container } = await mount_view(store);
+  it("失败态展示错误重试入口并回调 session.retry", async () => {
+    const session_store = new AgentSubagentSessionStore();
+    session_store.set_load_state("error");
+    const retry = vi.fn();
+    const session: AgentSubagentSession = {
+      id: "42",
+      store: session_store,
+      ...session_store.read_state(),
+      retry,
+    };
+    const { store } = create_store("ready");
+    const { container } = await mount_view(store, session);
 
-    await vi.waitFor(() => {
-      expect(push_error_toast).toHaveBeenCalledOnce();
-    });
     const retry_btn = [...container.querySelectorAll<HTMLButtonElement>("button")].find((btn) =>
       btn.textContent?.includes("重试"),
     )!;
     await act(async () => retry_btn.click());
-
-    await vi.waitFor(() => {
-      expect(container.textContent).toContain("请审查第 3 章术语");
-    });
-    expect(read_subagent).toHaveBeenCalledTimes(2);
+    expect(retry).toHaveBeenCalledOnce();
   });
 });

@@ -274,12 +274,12 @@ export function AgentMessageFrame(props: {
 }
 
 /** 复制与修改共用当前消息操作区。复制不改变会话状态。 */
-function AgentMessageActions(props: {
+export function AgentMessageActions(props: {
   on_fork?: (() => void) | undefined;
   fork_disabled?: boolean | undefined;
   entry: UserEntry | AssistantEntry;
   t: Translate;
-  disabled: boolean;
+  disabled?: boolean | undefined; // 仅控制修订按钮可用性，纯复制入口可省略
   on_edit?: ((entry: UserEntry | AssistantEntry) => void) | undefined;
 }): JSX.Element {
   const copy_text = get_agent_copy_text(props.entry);

@@ -1,4 +1,4 @@
-import type { JSX } from "react";
+import type { JSX, ReactNode } from "react";
 import type { AgentEntry, AgentEntryStatus } from "@shared/agent";
 import { useI18n, type LocaleKey } from "@frontend/app/locale/locale-context";
 import {
@@ -7,17 +7,23 @@ import {
 } from "@frontend/app/session/agent/agent-chat-context";
 import { useAgentElapsed } from "@frontend/features/agent/agent-elapsed";
 
-type RoundEntry = Extract<AgentEntry, { kind: "user_message"; delivery: "round" }>;
+type RoundEntry = Extract<AgentEntry, { kind: "user_message"; delivery: "round" }>; // 仅回合起始条目承载状态与均速
 
 const ROUND_LABEL_KEYS: Readonly<Record<AgentEntryStatus, LocaleKey>> = Object.freeze({
   running: "agent_page.round.running",
   success: "agent_page.round.success",
   error: "agent_page.round.error",
   stopped: "agent_page.round.stopped",
-});
+}); // 回合四态对应的底部状态文案键
 
 /** 回合条目提供终态与均速，运行中的状态条持有时钟和实时速度订阅。 */
-export function AgentRoundFooter({ user }: { user: RoundEntry }): JSX.Element {
+export function AgentRoundFooter({
+  user,
+  live_speed,
+}: {
+  user: RoundEntry;
+  live_speed?: ReactNode; // 子代理等局部时间线注入独立速度订阅，缺省订阅主会话
+}): JSX.Element {
   const { t } = useI18n();
   const active = user.status === "running";
   const duration = useAgentElapsed(user.createdAt, active, user.endedAt ?? undefined);
@@ -31,7 +37,11 @@ export function AgentRoundFooter({ user }: { user: RoundEntry }): JSX.Element {
         {t(ROUND_LABEL_KEYS[user.status], { duration })}
       </small>
       {active ? (
-        <AgentRoundLiveSpeed round_id={user.id} />
+        live_speed !== undefined ? (
+          live_speed
+        ) : (
+          <AgentRoundLiveSpeed round_id={user.id} />
+        )
       ) : (
         <AgentRoundSpeed speed={user.averageTokensPerSecond} />
       )}
@@ -48,7 +58,7 @@ function AgentRoundLiveSpeed({ round_id }: { round_id: string }): JSX.Element | 
 }
 
 /** 实时值与均速共用格式，空值连同分隔符一起省略。 */
-function AgentRoundSpeed({ speed }: { speed: number | null }): JSX.Element | null {
+export function AgentRoundSpeed({ speed }: { speed: number | null }): JSX.Element | null {
   if (speed === null) return null;
   return (
     <small className="agent-round-footer__speed">

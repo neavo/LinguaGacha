@@ -1,5 +1,12 @@
 import type { JsonRecord } from "../domain/json";
-import type { AgentEntry, AgentEntryStatus } from "./agent";
+import type {
+  AgentChatModelBinding,
+  AgentContextSnapshot,
+  AgentEntry,
+  AgentEntryStatus,
+  AgentTokenSpeedSnapshot,
+  AgentUsageSnapshot,
+} from "./agent";
 
 export const AGENT_SUBAGENT_PERSONA_IDS = ["yuzu", "serena", "rin", "ruri"] as const; // 固定四位角色池，同时决定最大并发槽数
 export type AgentSubagentPersonaId = (typeof AGENT_SUBAGENT_PERSONA_IDS)[number];
@@ -26,8 +33,16 @@ export type AgentSubagentSummary = AgentSubagentIdentity & {
   activity: string | null; // 运行中的简短动态（子工具名或最新脚本尾行）
 };
 
-/** 按需拉取的单个子代理完整只读时间线快照。 */
-export type AgentSubagentSnapshot = JsonRecord & {
+/** 单个子代理运行期可独立刷新的指标切片，定向派发给已打开的只读视图。 */
+export type AgentSubagentMetrics = JsonRecord & {
+  context: AgentContextSnapshot; // 子代理自身的上下文窗口占用
+  usage: AgentUsageSnapshot; // 子代理自身的累计模型消耗
+  tokenSpeed: AgentTokenSpeedSnapshot; // 运行中实时生成速度，终态为 null
+};
+
+/** 按需拉取的单个子代理完整只读时间线与指标快照。 */
+export type AgentSubagentSnapshot = AgentSubagentMetrics & {
   chatId: string; // 所属主对话身份，校验跨会话一致性
+  model: AgentChatModelBinding | null; // 启动子代理时生效的模型与思考等级绑定
   entries: AgentEntry[]; // 按顺序投影的完整只读条目列表
 };

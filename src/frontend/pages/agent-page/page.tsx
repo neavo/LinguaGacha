@@ -20,14 +20,12 @@ import { Tooltip, TooltipContent, TooltipTarget, TooltipTrigger } from "@fronten
 import { AppConfirmDialog } from "@frontend/widgets/app-alert-dialog";
 import { AgentConversation } from "./agent-conversation";
 import { AgentPreviewPage } from "./agent-preview";
-import { AgentSubagentView } from "./agent-subagent-view";
 import { AgentFileContext } from "./agent-file-context";
 import { useAgentPreviews } from "./use-agent-previews";
 import "@frontend/widgets/inline-action-button.css";
 import "./agent-documents.css";
 
 const CONVERSATION_TAB = "conversation";
-const SUBAGENT_TAB = "__subagent__"; // 只读子代理视图的独立面板值，复用 Tabs 原生保活与 flex 占满高度
 
 /** 对话身份决定全部页内资源的生命周期。 */
 export function AgentPage({
@@ -86,12 +84,13 @@ function AgentPages({
   const { agent_input_request, navigate_to_route } = useAppNavigation();
   const state = useAgentPreviews(chat_id);
   const { open_file, select } = state;
-  const viewing_subagent = active && active_subagent_id !== null; // 切离对话路由时卸载只读子代理视图，确保及时释放订阅
-  const conversation_active = active && state.selected === null && !viewing_subagent;
+  const conversation_panel_active = active && state.selected === null; // 对话壳层（含子代理视口）处于前台
+  const viewing_subagent = conversation_panel_active && active_subagent_id !== null; // 切离对话或打开预览时退出只读子代理视口，及时释放订阅
+  const main_conversation_active = conversation_panel_active && !viewing_subagent; // 主对话本体处于前台，驱动顶栏待回复提醒
   const return_to_agent = active ? undefined : () => navigate_to_route("agent");
-  // 非对话路由下顶栏标签与待回复提醒仍需立即可见，仅延后挂载沉重的对话流并在首次激活后保活。
-  const [conversation_mounted, set_conversation_mounted] = useState(conversation_active);
-  if (conversation_active && !conversation_mounted) set_conversation_mounted(true);
+  // 非对话路由下顶栏标签与待回复提醒仍需立即可见，仅延后挂载沉重的对话壳层并在首次激活后保活。
+  const [conversation_mounted, set_conversation_mounted] = useState(conversation_panel_active);
+  if (conversation_panel_active && !conversation_mounted) set_conversation_mounted(true);
   const context = useMemo(
     () => ({
       open_file: (...args: Parameters<typeof open_file>) => {
@@ -145,7 +144,7 @@ function AgentPages({
             on_select_subagent?.(null);
             return_to_agent?.();
           }}
-          data-needs-response={pendingQuestion && !conversation_active ? "" : undefined}
+          data-needs-response={pendingQuestion && !main_conversation_active ? "" : undefined}
         >
           <MessageSquareText aria-hidden="true" />
           <span className="agent-pages__filename">{t("agent_page.document.conversation")}</span>
@@ -192,7 +191,7 @@ function AgentPages({
     <Tabs
       ref={root}
       className="agent-pages"
-      value={viewing_subagent ? SUBAGENT_TAB : (state.selected ?? CONVERSATION_TAB)}
+      value={state.selected ?? CONVERSATION_TAB}
       onValueChange={(value) => {
         on_select_subagent?.(null);
         select(value === CONVERSATION_TAB ? null : String(value));
@@ -201,25 +200,16 @@ function AgentPages({
       {tabHost ? createPortal(tabs, tabHost) : tabs}
       <TabsContent className="agent-pages__panel" value={CONVERSATION_TAB} keepMounted>
         {conversation_mounted ? (
-          <AgentFileContext value={conversation_active ? context : inactive_context}>
+          <AgentFileContext value={conversation_panel_active ? context : inactive_context}>
             <AgentConversation
-              active={conversation_active}
+              active={conversation_panel_active}
               chat_id={chat_id}
+              active_subagent_id={viewing_subagent ? active_subagent_id : null}
               on_open_subagent={on_select_subagent}
             />
           </AgentFileContext>
         ) : null}
       </TabsContent>
-      {viewing_subagent ? (
-        <TabsContent className="agent-pages__panel" value={SUBAGENT_TAB}>
-          <AgentFileContext value={context}>
-            <AgentSubagentView
-              key={`${chat_id}:${active_subagent_id}`}
-              subagent_id={active_subagent_id}
-            />
-          </AgentFileContext>
-        </TabsContent>
-      ) : null}
       {state.documents.map((document) => (
         <TabsContent
           className="agent-pages__panel"

@@ -69,13 +69,14 @@ export function useAgentFollowLatest(initial_following: boolean): AgentFollowLat
     last_scroll_top_ref.current = target.scrollTop;
   }, []);
 
-  /** 显式激活跟随并立即归底；空目标允许按钮在 DOM 更新前触发。 */
+  /** 显式激活跟随并立即归底；空目标允许按钮在 DOM 更新前触发并清除旧视口方向基线。 */
   const activate = useCallback(
     (target: HTMLElement | null): void => {
       clear_pending_follow();
       following_ref.current = true;
       set_following(true);
       if (target !== null) write_scroll_end(target);
+      else last_scroll_top_ref.current = null;
     },
     [clear_pending_follow, write_scroll_end],
   );

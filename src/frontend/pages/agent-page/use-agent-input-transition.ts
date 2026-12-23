@@ -25,6 +25,7 @@ export function useAgentInputTransition(
   question: AgentPendingQuestion | null,
   composer: RefObject<AgentComposerHandle | null>,
   active_page = true,
+  suppress_question = false,
 ): AgentInputTransition {
   const region_ref = useRef<HTMLDivElement>(null);
   const area_ref = useRef<HTMLDivElement>(null);
@@ -32,13 +33,21 @@ export function useAgentInputTransition(
   const composer_slot_ref = useRef<HTMLDivElement>(null);
   const question_ref = useRef<HTMLDivElement>(null);
   const title_ref = useRef<HTMLHeadingElement>(null);
-  // 离场完成前保留卡片和输入锁，结束后随布局一起恢复输入。
-  const [retained_question, set_retained_question] = useState(question);
-  if (active_page && question !== null && question !== retained_question) {
-    set_retained_question(question);
+  const effective_question = suppress_question ? null : question; // 子代理视角屏蔽主对话待决策卡片，但不丢失原事实
+  // 离场完成前保留卡片和输入锁，结束后随布局一起恢复输入；切入子代理时立即收敛。
+  const [retained_question, set_retained_question] = useState(effective_question);
+  if (suppress_question && retained_question !== null) {
+    set_retained_question(null);
+  } else if (
+    active_page &&
+    effective_question !== null &&
+    effective_question !== retained_question
+  ) {
+    set_retained_question(effective_question);
   }
   const animations_ref = useRef<Animation[]>([]); // 当前过渡统一登记和回收的动画
   const initialized_ref = useRef(false); // 首次挂载与 StrictMode 重放直接恢复布局
+  const prev_suppressed_ref = useRef(suppress_question); // 主/子代理切换边界跳过底栏变形动画
   const restore_focus_ref = useRef(false); // 离场区域请求在输入恢复后归还焦点
 
   useLayoutEffect(() => {
@@ -49,6 +58,9 @@ export function useAgentInputTransition(
     const panel = question_ref.current;
     if (!region || !area || !status || !composer_slot || !panel) return;
 
+    const suppression_changed = prev_suppressed_ref.current !== suppress_question;
+    prev_suppressed_ref.current = suppress_question;
+
     if (!active_page) {
       cancel_animations(animations_ref.current);
       region.style.removeProperty("height");
@@ -57,14 +69,14 @@ export function useAgentInputTransition(
       restore_focus_ref.current = false;
       return;
     }
-    const opening = question !== null;
+    const opening = effective_question !== null;
     const active = document.activeElement;
     const focus_in_input =
       active !== null && (composer_slot.contains(active) || status.contains(active));
     const focus_in_panel = active !== null && panel.contains(active);
     if (opening) {
       restore_focus_ref.current = false;
-    } else if (focus_in_panel) {
+    } else if (focus_in_panel && !suppress_question) {
       restore_focus_ref.current = true;
     }
 
@@ -107,8 +119,8 @@ export function useAgentInputTransition(
     if (opening && focus_in_input) {
       title_ref.current?.focus({ preventScroll: true });
     }
-    // 首次恢复和未参与布局的页面直接呈现稳定状态。
-    if (!initialized_ref.current || start.region === 0) {
+    // 首次恢复、未参与布局或主/子代理切换时直接同步定态，避免无意义的底栏变形动画。
+    if (!initialized_ref.current || start.region === 0 || suppression_changed) {
       initialized_ref.current = true;
       finish();
       return;
@@ -192,12 +204,13 @@ export function useAgentInputTransition(
       { height: `${end.region}px` },
     ]).onfinish = finish;
     return stop_observing;
-  }, [question, composer, active_page]);
+  }, [effective_question, composer, active_page, suppress_question]);
 
   useEffect(() => {
     if (
       !active_page ||
-      question !== null ||
+      suppress_question ||
+      effective_question !== null ||
       retained_question !== null ||
       !restore_focus_ref.current
     )
@@ -210,7 +223,7 @@ export function useAgentInputTransition(
       composer.current?.focus();
     }
     restore_focus_ref.current = false;
-  }, [question, retained_question, composer, active_page]);
+  }, [effective_question, retained_question, composer, active_page, suppress_question]);
 
   useLayoutEffect(
     () => () => {
@@ -227,8 +240,8 @@ export function useAgentInputTransition(
     composer_slot_ref,
     question_ref,
     title_ref,
-    visible_question: question ?? retained_question,
-    locked: question !== null || retained_question !== null,
+    visible_question: effective_question ?? retained_question,
+    locked: effective_question !== null || retained_question !== null,
   };
 }
 

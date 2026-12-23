@@ -25,7 +25,11 @@ import type {
   AgentUsageSnapshot,
   AgentEntry,
 } from "@shared/agent";
-import type { AgentSubagentSnapshot, AgentSubagentSummary } from "@shared/agent-subagent";
+import type {
+  AgentSubagentMetrics,
+  AgentSubagentSnapshot,
+  AgentSubagentSummary,
+} from "@shared/agent-subagent";
 
 import { is_json_record, type JsonRecord } from "@domain/json";
 import { createAgentApi } from "@frontend/app/desktop/scoped-api";
@@ -110,6 +114,7 @@ type PendingInputCommand = {
 export type AgentSubagentStreamEvent =
   | { type: "upsert"; entry: AgentEntry }
   | { type: "replace"; entries: AgentEntry[] }
+  | { type: "metrics"; metrics: AgentSubagentMetrics }
   | { type: "resync" };
 
 type StoreSlice =
@@ -717,6 +722,12 @@ export class AgentChatStore {
         this.queue_subagent_event(change.subagentId, {
           type: "replace",
           entries: change.entries,
+        });
+        break;
+      case "subagent_metrics":
+        this.queue_subagent_event(change.subagentId, {
+          type: "metrics",
+          metrics: change.metrics,
         });
         break;
       case "completed_round":

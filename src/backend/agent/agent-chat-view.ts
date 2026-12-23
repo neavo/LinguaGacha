@@ -33,6 +33,13 @@ import {
   type AgentSubagentStartData,
 } from "./agent-subagent";
 
+const EMPTY_CONVERSATION_USAGE: AgentUsageSnapshot = Object.freeze({
+  input: 0,
+  output: 0,
+  cacheRead: 0,
+  cacheWrite: 0,
+}); // 尚未产生用量文档时的冻结零值快照
+
 /** 流式与正式响应使用同一任务身份，人工修订使用条目身份。 */
 export const assistant_entry_id = (task: number | undefined, entry: number): string =>
   `assistant:${task ?? `entry:${entry}`}`;
@@ -361,6 +368,11 @@ export class AgentChatView {
   public tool_entry_id(callId: string): string | undefined {
     const id = this.toolCalls.get(callId)?.entry.id;
     return id !== undefined && this.rows.has(id) ? id : undefined;
+  }
+
+  /** 读取单个主分支或子会话已结算的累计消耗，未计入前返回零值。 */
+  public read_conversation_usage(conversationId: ConversationId): AgentUsageSnapshot {
+    return this.totals.get(conversationId) ?? EMPTY_CONVERSATION_USAGE;
   }
 
   /** 读取当前公开分支上工具条目的可见图片，分支切换或无图时返回 `undefined`。 */

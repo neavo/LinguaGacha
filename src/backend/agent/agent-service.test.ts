@@ -114,6 +114,7 @@ type FakeMode =
   | "tool_compaction"
   | "overflow"
   | "length"
+  | "subagent"
   | "tools";
 
 const { initial_state, fake_state } = vi.hoisted(() => {
@@ -352,6 +353,27 @@ function create_fake_response(context: TranscriptContext): FauxResponseStep {
           fauxToolCall("workspace_run", { script: FAKE_SCRIPT }, { id: "tool-compaction-query" }),
           { stopReason: "toolUse" },
         );
+  }
+  if (fake_state.mode === "subagent") {
+    const is_sub =
+      getCurrentSystemPrompt(context.messages)?.includes("subagent-prompt-fixture") === true;
+    if (is_sub) {
+      return fauxAssistantMessage("subagent-output-".repeat(20));
+    }
+    const tool_results = context.messages.filter((m) => m.role === "toolResult").length;
+    if (tool_results === 0) {
+      return fauxAssistantMessage(
+        fauxToolCall("workspace_run", { script: FAKE_SCRIPT }, { id: "prep-1" }),
+        { stopReason: "toolUse" },
+      );
+    }
+    if (tool_results === 1) {
+      return fauxAssistantMessage(
+        fauxToolCall("subagent", { prompt: "核对子任务" }, { id: "sub-call-1" }),
+        { stopReason: "toolUse" },
+      );
+    }
+    return fauxAssistantMessage("主控汇总完成");
   }
   if (after_tool) {
     if (fake_state.mode === "tools") return fauxAssistantMessage("查询完成");
@@ -1511,6 +1533,58 @@ describe("AgentService", () => {
     controller.abort();
     await expect(pending).resolves.toMatchObject({ status: "stopped" });
     expect(service.get_snapshot().state).toBe("idle");
+  });
+
+  it("子代理独立测速推送 subagent_metrics 且运行中切模不污染当前轮次子代理模型绑定", async () => {
+    const { service, publish } = await create_service({ catalog: next_model_catalog });
+    // 1. 先完成首轮建立对话历史，使运行中允许切换下一轮模型。
+    await service.send_message({ text: "初始化对话" });
+    await wait_for_idle(service);
+
+    // 2. 第二轮挂起首个工具后切换对话模型为 next，再放行让同轮派发子代理并流式输出。
+    fake_state.mode = "subagent";
+    fake_state.hold_tool_execution = true;
+    fake_state.stream_token_size = 4;
+    fake_state.stream_tokens_per_second = 500;
+    publish.mockClear();
+
+    await service.send_message({ text: "执行并派发子代理" });
+    await vi.waitFor(() => expect(fake_state.release_tool_execution).toBeTypeOf("function"));
+    await service.select_model({ entry_id: "next", thinking_level: "HIGH" });
+    expect(service.get_snapshot().model).toEqual({ id: "next", thinkingLevel: "HIGH" });
+
+    fake_state.release_tool_execution!();
+    await wait_for_idle(service);
+
+    const sub = service.get_snapshot().subagents[0];
+    expect(sub).toBeDefined();
+    const changes = change_calls(publish).map(([, change]) => change);
+    const sub_metrics = changes.filter(
+      (c): c is Extract<PublishedChange, { type: "subagent_metrics" }> =>
+        c.type === "subagent_metrics" && c.subagentId === sub!.id,
+    );
+    expect(sub_metrics.length).toBeGreaterThan(0);
+    expect(sub_metrics.some((c) => c.metrics.tokenSpeed?.roundId === `sub:${sub!.id}:prompt`)).toBe(
+      true,
+    );
+    // 主控实时速度通道绝不出现子代理回合身份。
+    const main_speeds = changes.filter(
+      (c): c is Extract<PublishedChange, { type: "token_speed" }> => c.type === "token_speed",
+    );
+    expect(main_speeds.every((c) => c.tokenSpeed?.roundId !== `sub:${sub!.id}:prompt`)).toBe(true);
+
+    // 子代理起始模型严格沿用本轮固化的 active 配置，且终态快照清零实时速度并落盘均速。
+    const snapshot = await service.read_subagent_snapshot(sub!.id);
+    expect(snapshot.model).toEqual({ id: "active", thinkingLevel: "OFF" });
+    expect(snapshot.tokenSpeed).toBeNull();
+    expect(snapshot.context.tokens).toBeGreaterThan(0);
+    expect(snapshot.usage.output).toBeGreaterThan(0);
+    const round = snapshot.entries[0];
+    expect(round?.kind === "user_message" && round.delivery === "round").toBe(true);
+    if (round?.kind === "user_message" && round.delivery === "round") {
+      expect(round.status).toBe("success");
+      expect(round.averageTokensPerSecond).toBeGreaterThan(0);
+    }
   });
 
   /** 在内存数据库中打开真实会话，工作区、供应商和批量任务由用例控制。 */

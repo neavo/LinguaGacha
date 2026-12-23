@@ -68,14 +68,6 @@ export function useAgentSubagentActivity(subagent_id: string | undefined): strin
   return useSyncExternalStore(store.subscribe_subagents, read, read);
 }
 
-/** 暴露只读子代理查询与流式增量订阅入口，供子代理视图按需使用。 */
-export function useAgentSubagentStore(): Pick<
-  AgentChatStore,
-  "read_subagent" | "subscribe_subagent_events"
-> {
-  return use_agent_store();
-}
-
 /** 订阅时间线顺序和操作状态，消息正文通过条目订阅更新。 */
 export function useAgentTimeline(): AgentTimelineSlice {
   const store = use_agent_store();

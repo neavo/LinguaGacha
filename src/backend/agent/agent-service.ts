@@ -56,7 +56,11 @@ import {
   type AgentSkillSnapshot,
   type AgentUsageSnapshot,
 } from "../../shared/agent";
-import type { AgentSubagentSnapshot, AgentSubagentSummary } from "../../shared/agent-subagent";
+import type {
+  AgentSubagentMetrics,
+  AgentSubagentSnapshot,
+  AgentSubagentSummary,
+} from "../../shared/agent-subagent";
 import * as AppErrors from "../../shared/error";
 import { format_i18n_message } from "../../shared/i18n";
 import type { AppPathService } from "../app/app-path-service";
@@ -81,7 +85,7 @@ import { format_agent_workspace_contract_prompt } from "./workspace/contract";
 import { create_agent_workspace_run_tool } from "./tools/workspace-run";
 import { create_agent_subagent_tool } from "./tools/subagent";
 import { AGENT_WORKSPACE_SUBAGENTS_ROOT } from "./workspace/runtime/policy";
-import { AgentSubagentPool } from "./agent-subagent";
+import { AgentSubagentPool, subagent_round_entry_id } from "./agent-subagent";
 import { format_agent_skills_for_system_prompt } from "./agent-skills";
 import {
   insert_agent_personality,
@@ -169,6 +173,13 @@ type QueuedInterrupt = {
 
 type AgentWork = () => Promise<void>;
 
+/** 单个会话（主控或运行中子代理）共用的实时测速槽位。 */
+type SpeedTrackerSlot = {
+  tracker: AgentTokenSpeed; // 滑动窗口速率与整轮均速统计器
+  updated_at: number | null; // 上次节流发布实时速率的单调时间戳
+  snapshot: AgentTokenSpeedSnapshot; // 当前对外公开的实时速度快照，空闲时为 null
+};
+
 /** 调度循环持有租约，轮次各自持有取消信号。 */
 type AgentRun = {
   execution: AgentExecution;
@@ -211,9 +222,13 @@ export class AgentService {
   private readonly unsubscribe_skills: () => void;
   private readonly questions: AgentQuestionCoordinator;
   private readonly subagent_pool = new AgentSubagentPool(); // 单工程 4 槽随机角色并发硬门闩
-  private readonly token_speed = new AgentTokenSpeed();
-  private token_speed_snapshot: AgentTokenSpeedSnapshot = null;
-  private token_speed_updated_at: number | null = null;
+  private readonly main_speed: SpeedTrackerSlot = {
+    tracker: new AgentTokenSpeed(),
+    updated_at: null,
+    snapshot: null,
+  }; // 主会话实时测速槽，跨轮次复用并在每轮启动与关闭时重置
+  private readonly subagent_speeds = new Map<string, SpeedTrackerSlot>(); // 仅活跃子代理持有的独立测速槽，结算即释放
+  private readonly published_subagent_metrics = new Map<string, AgentSubagentMetrics>(); // 仅缓存活跃子代理已广播指标用于变更消重
   private run_outputs: AgentRunOutputSnapshot = EMPTY_AGENT_RUN_OUTPUTS; // 冻结映射，仅属运行态；按条目 ID 隔离主控与并发子代理尾行。
   private completed_round: AgentCompletedRoundSnapshot | null = null; // 收尾前暂存结果，随空闲状态一起发布。
   private readonly store: AgentChatStorage;
@@ -306,14 +321,18 @@ export class AgentService {
     return image;
   }
 
-  /** 按需读取单个活跃或历史子代理的只读时间线快照。 */
+  /** 按需读取单个活跃或历史子代理的只读时间线与指标快照。 */
   public async read_subagent_snapshot(id: string | null): Promise<AgentSubagentSnapshot> {
     if (!id) throw new AppErrors.AppError("request.validation_failed");
     this.assert_available();
     const chatId = this.chat_id;
     const chat = this.chat;
     if (chat === null) throw new AppErrors.AppError("file.not_found");
-    const snapshot = await chat.read_subagent_snapshot(chatId, id);
+    const snapshot = await chat.read_subagent_snapshot(
+      chatId,
+      id,
+      this.subagent_speeds.get(id)?.snapshot ?? null,
+    );
     this.assert_chat_identity(chatId);
     return structuredClone(snapshot);
   }
@@ -454,7 +473,7 @@ export class AgentService {
       doing: chat?.state.doing ?? null,
       context: chat?.context ?? EMPTY_AGENT_CONTEXT,
       usage: chat?.usage ?? EMPTY_AGENT_USAGE,
-      tokenSpeed: this.token_speed_snapshot,
+      tokenSpeed: this.main_speed.snapshot,
       runOutput: this.run_outputs,
       subagents: this.read_subagents(),
       completedRound: this.run === null ? this.completed_round : null,
@@ -908,7 +927,7 @@ export class AgentService {
           const resolved = this.prepare_model(chat);
           execution.roundId = round.id;
           execution.phase = "running";
-          this.token_speed_snapshot =
+          this.main_speed.snapshot =
             round.averageTokensPerSecond === null
               ? null
               : {
@@ -1253,9 +1272,9 @@ export class AgentService {
     options: AgentSubmitOptions = {},
   ): ReturnType<AgentChat["submit"]> {
     execution.phase = "running";
-    this.token_speed.reset();
-    this.token_speed_updated_at = null;
-    this.token_speed_snapshot = null;
+    this.main_speed.tracker.reset();
+    this.main_speed.updated_at = null;
+    this.main_speed.snapshot = null;
     const submission = await chat.submit(message, prepared, execution, "round", options);
     this.runtime_gate.update_agent_round_started_at(performance.now());
     return submission;
@@ -1294,8 +1313,12 @@ export class AgentService {
       // 失败或停止后，即便会话已封闭也要释放等待回填的 MCP 请求，防止下一轮接管。
       if (status !== "success") await this.options.acp?.streams.close_session(chat_id, true);
       if (chat.sealed) return;
-      await chat.finish_round(execution, status, this.token_speed.finish_round(performance.now()));
-      this.token_speed_snapshot = null;
+      await chat.finish_round(
+        execution,
+        status,
+        this.main_speed.tracker.finish_round(performance.now()),
+      );
+      this.main_speed.snapshot = null;
 
       const interrupt = run.interrupt;
       const selected = interrupt === null ? null : await interrupt.reservation.catch(() => null);
@@ -1441,7 +1464,7 @@ export class AgentService {
       log,
       images: this.images,
       onChange: () => this.publish_snapshot(),
-      onModelEvent: (event) => this.observe_model(event),
+      onModelEvent: (event, subagentId) => this.observe_model(event, subagentId),
       onCloseProviderSession: async (sessionId) => {
         await this.options.acp?.streams.close_provider_session(sessionId);
       },
@@ -1638,6 +1661,14 @@ export class AgentService {
           // 目录创建为异步边界，真正启动子会话前再次核对运行身份与取消信号。
           this.assert_execution(execution);
           signal.throwIfAborted();
+          // 遵循执行内配置固定：固化当前轮次实际生效的模型绑定，不受运行中切模影响。
+          const active_model: AgentChatModelBinding | null =
+            this.model_config === null
+              ? null
+              : {
+                  id: this.model_config.id,
+                  thinkingLevel: this.model_config.thinking.level,
+                };
           return await this.require_chat().run_subagent({
             prompt,
             api,
@@ -1645,6 +1676,8 @@ export class AgentService {
             workDir,
             workDirAbs,
             signal,
+            model: active_model,
+            finishSpeed: (subagentId) => this.finish_subagent_speed(subagentId),
           });
         } finally {
           lease.release();
@@ -1652,11 +1685,29 @@ export class AgentService {
       }),
     ];
   }
-  /** 每个可见增量参与速度统计，公开速度按时间窗口合并。 */
-  private observe_model(event: AssistantMessageEvent): void {
+  /** 每个可见增量参与对应会话的测速统计，主控与并发子代理共用同一套采样与发布节奏。 */
+  private observe_model(event: AssistantMessageEvent, subagent_id: string | null): void {
     const execution = this.execution;
-    if (execution === null || execution.controller.signal.aborted || execution.roundId === null)
+    if (execution === null || execution.controller.signal.aborted) return;
+    if (subagent_id === null) {
+      if (execution.roundId === null) return;
+      this.observe_speed_slot(this.main_speed, execution.roundId, event);
       return;
+    }
+    let slot = this.subagent_speeds.get(subagent_id);
+    if (slot === undefined) {
+      slot = { tracker: new AgentTokenSpeed(), updated_at: null, snapshot: null };
+      this.subagent_speeds.set(subagent_id, slot);
+    }
+    this.observe_speed_slot(slot, subagent_round_entry_id(subagent_id), event);
+  }
+
+  /** 将流式模型事件馈入单个测速槽，按时间窗口合并发布实时速率。 */
+  private observe_speed_slot(
+    slot: SpeedTrackerSlot,
+    round_id: string,
+    event: AssistantMessageEvent,
+  ): void {
     if (
       event.type === "text_delta" ||
       event.type === "thinking_delta" ||
@@ -1665,27 +1716,38 @@ export class AgentService {
       const content = event.partial.content[event.contentIndex];
       const now = performance.now();
       if (!(content?.type === "thinking" && content.redacted))
-        this.token_speed.record(event.delta, now);
+        slot.tracker.record(event.delta, now);
       if (
-        this.token_speed_updated_at === null ||
-        now - this.token_speed_updated_at >= AGENT_TOKEN_SPEED_PUBLISH_INTERVAL_MS
+        slot.updated_at === null ||
+        now - slot.updated_at >= AGENT_TOKEN_SPEED_PUBLISH_INTERVAL_MS
       ) {
-        this.token_speed_updated_at = now;
-        const speed = this.token_speed.measure(now);
-        if (speed !== null)
-          this.token_speed_snapshot = {
-            roundId: execution.roundId,
+        slot.updated_at = now;
+        const speed = slot.tracker.measure(now);
+        if (speed !== null) {
+          slot.snapshot = {
+            roundId: round_id,
             tokensPerSecond: Number(speed.toFixed(AGENT_TOKEN_SPEED_DECIMAL_PLACES)),
           };
+        }
         this.publish_snapshot();
       }
     } else if (event.type === "done" || event.type === "error") {
       const message = event.type === "done" ? event.message : event.error;
-      this.token_speed.finish_response(performance.now(), message.usage.output);
-      this.token_speed_updated_at = null;
+      slot.tracker.finish_response(performance.now(), message.usage.output);
+      slot.updated_at = null;
     }
   }
-  /** 投影直接提供条目变化。这里只比较会话控制字段。 */
+
+  /** 结算单只子代理的最终平均生成速度并回收其运行态测速槽。 */
+  private finish_subagent_speed(subagent_id: string): number | null {
+    const slot = this.subagent_speeds.get(subagent_id);
+    if (slot === undefined) return null;
+    const average = slot.tracker.finish_round(performance.now());
+    this.subagent_speeds.delete(subagent_id);
+    return average;
+  }
+
+  /** 投影直接提供条目变化。这里只比较会话控制字段与活跃子代理指标。 */
   private publish_snapshot(force = false): void {
     if (this.disposed || (this.chat === null && this.pending_chat_id === null)) return;
     const fields = this.read_fields();
@@ -1693,6 +1755,7 @@ export class AgentService {
     const timeline = this.chat?.view.take_change();
     const subagent_deltas = this.chat?.view.take_subagent_changes() ?? [];
     if (force || previous === null || previous.chatId !== fields.chatId || timeline?.replace) {
+      this.published_subagent_metrics.clear();
       this.revision++;
       const event: AgentChatEvent = {
         type: "snapshot_seed",
@@ -1730,6 +1793,32 @@ export class AgentService {
             });
           }
         }
+      }
+      const chat = this.chat;
+      if (chat !== null && chat.view.liveSubagents.size > 0) {
+        const live_ids = new Set<string>();
+        for (const subView of chat.view.liveSubagents.values()) {
+          live_ids.add(subView.id);
+          const metrics: AgentSubagentMetrics = {
+            context: subView.context,
+            usage: chat.view.read_conversation_usage(subView.conversationId),
+            tokenSpeed: this.subagent_speeds.get(subView.id)?.snapshot ?? null,
+          };
+          if (!isDeepStrictEqual(metrics, this.published_subagent_metrics.get(subView.id))) {
+            // `context / usage / tokenSpeed` 均为不可变值快照，无需深拷贝即可安全缓存与广播。
+            this.published_subagent_metrics.set(subView.id, metrics);
+            changes.push({
+              type: "subagent_metrics",
+              subagentId: subView.id,
+              metrics,
+            });
+          }
+        }
+        for (const id of this.published_subagent_metrics.keys()) {
+          if (!live_ids.has(id)) this.published_subagent_metrics.delete(id);
+        }
+      } else {
+        this.published_subagent_metrics.clear();
       }
       if (fields.completedRound !== previous.completedRound)
         changes.push({ type: "completed_round", completedRound: fields.completedRound });
@@ -1863,8 +1952,11 @@ export class AgentService {
     this.workspace.cancel_uploads();
     this.workspace.invalidate_links();
     this.questions.reset();
-    this.token_speed.reset();
-    this.token_speed_snapshot = null;
+    this.main_speed.tracker.reset();
+    this.main_speed.updated_at = null;
+    this.main_speed.snapshot = null;
+    this.subagent_speeds.clear();
+    this.published_subagent_metrics.clear();
     this.run_outputs = EMPTY_AGENT_RUN_OUTPUTS;
     this.completed_round = null;
     try {
@@ -1932,8 +2024,15 @@ export class AgentService {
     if (execution.stop_reason !== null) return;
     execution.stop_reason = reason;
     chat?.log.request_stop(reason);
-    this.token_speed.finish_round(performance.now());
-    this.token_speed_snapshot = null;
+    const now = performance.now();
+    this.main_speed.tracker.finish_round(now);
+    this.main_speed.snapshot = null;
+    // 停止瞬间先清空各子代理实时速度显示，保留累计统计供子会话结算写入终态均速。
+    for (const slot of this.subagent_speeds.values()) {
+      slot.tracker.finish_response(now);
+      slot.updated_at = null;
+      slot.snapshot = null;
+    }
     execution.controller.abort();
     this.questions.reset();
     if (chat !== null) {

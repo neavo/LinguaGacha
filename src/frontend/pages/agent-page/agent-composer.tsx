@@ -28,6 +28,7 @@ type AgentComposerProps = {
   placeholder: string;
   ref?: Ref<AgentComposerHandle>;
   locked?: boolean;
+  disabled?: boolean; // 只读视图下整块禁用输入与全部操作栏，保留主对话草稿和模型用量悬浮提示
   language_control: ReactNode;
   skills: readonly AgentSkillSnapshot[];
   instructions?: readonly AgentMentionInstruction[];
@@ -60,7 +61,8 @@ const AGENT_UNAVAILABLE_REASON_KEYS = Object.freeze({
 export function AgentComposer(props: AgentComposerProps): JSX.Element {
   const { t } = useI18n();
   const open_external_link = useExternalLink();
-  const locked = props.locked === true;
+  const disabled = props.disabled === true; // 只读视图整块视觉与交互禁用
+  const locked = props.locked === true || disabled; // 统一驱动按钮与编辑交互锁定
   const { command, compacting } = props;
   const running = props.state !== "idle";
   const stopping = props.state === "stopping";
@@ -79,6 +81,7 @@ export function AgentComposer(props: AgentComposerProps): JSX.Element {
       ref={props.ref}
       on_files={props.on_files}
       read_only={editor_read_only}
+      disabled={disabled}
       skills={props.skills}
       instructions={props.instructions}
       input_state={props.input_state}
@@ -145,6 +148,7 @@ export function AgentComposer(props: AgentComposerProps): JSX.Element {
                 type="button"
                 size="sm"
                 variant="ghost"
+                disabled={locked}
                 onClick={() => void open_external_link(AGENT_HELP_URL)}
               >
                 <BadgeHelp aria-hidden="true" />

@@ -10,7 +10,14 @@ import {
   type ToolTaskInput,
 } from "@earendil-works/pi-durable";
 import { is_json_record, type JsonRecord } from "../../domain/json";
-import type { AgentEntry, AgentToolEntry } from "../../shared/agent";
+import { MODEL_THINKING_LEVELS, type ModelThinkingLevel } from "../../domain/model";
+import type {
+  AgentChatModelBinding,
+  AgentContextSnapshot,
+  AgentEntry,
+  AgentEntryStatus,
+  AgentToolEntry,
+} from "../../shared/agent";
 import {
   AGENT_SUBAGENT_MAX_CONCURRENCY,
   AGENT_SUBAGENT_PERSONA_IDS,
@@ -19,6 +26,7 @@ import {
 } from "../../shared/agent-subagent";
 import { SUPPORTED_RASTER_IMAGE_MIMES } from "../../shared/image-formats";
 import { JsonTool } from "../../shared/utils/json-tool";
+import { read_agent_chat_context } from "./agent-chat-context";
 import {
   project_assistant_message_parts,
   read_agent_tool_calls,
@@ -27,8 +35,16 @@ import {
 import { AgentToolError } from "./tool-definition";
 
 export const AGENT_SUBAGENT_START_ENTRY_KIND = "linguagacha.subagent.start"; // 子会话首条持久化条目类型，用于重启与分叉重建关联
+export const AGENT_SUBAGENT_END_ENTRY_KIND = "linguagacha.subagent.end"; // 子会话结束时落盘的终态与均速条目，不修改主会话 AgentChatDoc
 export const AGENT_SUBAGENT_MAX_TURNS = 30; // 宿主硬上限，防止子代理在隔离会话内死循环
 export const AGENT_SUBAGENT_RESULT_MAX_BYTES = 16 * 1024; // 超过阈值时截断并将完整正文落盘至专属目录
+
+const THINKING_LEVEL_SET: ReadonlySet<string> = new Set(MODEL_THINKING_LEVELS); // 校验持久化模型绑定的合法思考等级
+const TERMINAL_STATUS_SET: ReadonlySet<string> = new Set(["success", "error", "stopped"]); // 子代理允许落盘的合法终态集合
+const EMPTY_SUBAGENT_CONTEXT: AgentContextSnapshot = Object.freeze({
+  tokens: null,
+  compactable: false,
+}); // 尚无模型消息时的冻结空上下文快照
 
 /** 随子会话首条条目持久化，替代主会话双写，支撑重启与分叉重建。 */
 export type AgentSubagentStartData = Readonly<{
@@ -39,7 +55,24 @@ export type AgentSubagentStartData = Readonly<{
   assistantEntryId: EntryId;
   prompt: string;
   createdAt: number;
+  model: AgentChatModelBinding | null;
 }>;
+
+/** 随子会话结算落盘的终态事实，供离线回看准确展示状态、耗时与生成均速。 */
+export type AgentSubagentEndData = Readonly<{
+  status: Exclude<AgentEntryStatus, "running">;
+  endedAt: number;
+  averageTokensPerSecond: number | null;
+}>;
+
+/** 校验并还原持久化载荷中的模型绑定；缺省或字段无效时回退 null。 */
+function read_model_binding(value: unknown): AgentChatModelBinding | null {
+  if (!is_json_record(value)) return null;
+  const { id, thinkingLevel } = value;
+  if (typeof id !== "string" || id === "" || typeof thinkingLevel !== "string") return null;
+  if (!THINKING_LEVEL_SET.has(thinkingLevel)) return null;
+  return { id, thinkingLevel: thinkingLevel as ModelThinkingLevel };
+}
 
 /** 读取并校验子会话起始元数据；非子代理起始条目返回 `undefined`。 */
 export function read_agent_subagent_start(
@@ -56,6 +89,7 @@ export function read_agent_subagent_start(
     assistantEntryId,
     prompt,
     createdAt,
+    model,
   } = entry.data;
   if (
     !is_agent_subagent_persona_id(persona) ||
@@ -78,7 +112,39 @@ export function read_agent_subagent_start(
     assistantEntryId: assistantEntryId as EntryId,
     prompt,
     createdAt,
+    model: read_model_binding(model),
   };
+}
+
+/** 读取并校验子会话终态条目；非终态条目返回 `undefined`。 */
+export function read_agent_subagent_end(
+  entry: EntryRecord | undefined,
+): AgentSubagentEndData | undefined {
+  if (entry?.kind !== AGENT_SUBAGENT_END_ENTRY_KIND || !is_json_record(entry.data)) {
+    return undefined;
+  }
+  const { status, endedAt, averageTokensPerSecond } = entry.data;
+  if (
+    typeof status !== "string" ||
+    !TERMINAL_STATUS_SET.has(status) ||
+    typeof endedAt !== "number" ||
+    !Number.isFinite(endedAt)
+  ) {
+    return undefined;
+  }
+  return {
+    status: status as Exclude<AgentEntryStatus, "running">,
+    endedAt,
+    averageTokensPerSecond:
+      typeof averageTokensPerSecond === "number" && Number.isFinite(averageTokensPerSecond)
+        ? averageTokensPerSecond
+        : null,
+  };
+}
+
+/** 构造子代理唯一委派轮次的条目身份，供后端测速与时间线投影共用。 */
+export function subagent_round_entry_id(subagent_id: string): string {
+  return `sub:${subagent_id}:prompt`;
 }
 
 /** 计算子代理在主对话时间线上对应的工具条目身份。 */
@@ -162,10 +228,14 @@ function subagent_tool_entry_id(
 /** 单个子会话的只读时间线投影器：既供运行中实时流式刷新，也供历史按需投影。 */
 export class AgentSubagentView {
   public readonly id: string; // 子会话 ID 的字符串表示，用于前后端接口路由
+  private readonly roundId: string; // 唯一委派轮次的条目身份，对齐实时测速与底部回合状态条
   public readonly conversationId: ConversationId; // 子会话对应的持久化对话身份
   public readonly start: AgentSubagentStartData; // 子会话起始委派元数据
   public live: Readonly<LiveState> = {}; // 子会话内存态流式进度
   private readonly records = new Map<number, EntryRecord>(); // 本子会话已观测条目，供日志回溯工具调用
+  private orderedRecords: EntryRecord[] = []; // 按 SDK 身份递增维护的完整子会话条目，用于推导上下文用量
+  private cachedContext: AgentContextSnapshot = EMPTY_SUBAGENT_CONTEXT; // 缓存推导后的上下文占用，避免未变更时重算
+  private contextDirty = false; // 收到影响上下文的模型或编辑条目后置脏
   private readonly rows = new Map<string, SubRow>(); // 公开条目索引
   private readonly toolCalls = new Map<string, SubToolMeta>(); // `callId` 到待匹配工具元信息的映射
   private readonly activeToolTasks = new Map<number, SubActiveTool>(); // 进行中的 SDK 工具任务
@@ -176,20 +246,21 @@ export class AgentSubagentView {
   private liveMessage: AssistantMessage | undefined; // 上次投影的流式消息引用，用于引用短路
   private replace = false; // 发生删除或非尾部重排时要求整批替换
 
-  /** 以 `linguagacha.subagent.start` 元数据建立首条委派指令条目。 */
+  /** 以 `linguagacha.subagent.start` 元数据建立首条运行中委派轮次条目。 */
   public constructor(conversationId: ConversationId, start: AgentSubagentStartData) {
     this.conversationId = conversationId;
     this.id = String(conversationId);
+    this.roundId = subagent_round_entry_id(this.id);
     this.start = start;
     this.put(
       {
         kind: "user_message",
-        id: `sub:${conversationId}:prompt`,
+        id: this.roundId,
         delivery: "round",
         text: start.prompt,
         createdAt: start.createdAt,
-        status: "success",
-        endedAt: start.createdAt,
+        status: "running",
+        endedAt: null,
         averageTokensPerSecond: null,
       },
       0,
@@ -202,6 +273,33 @@ export class AgentSubagentView {
   /** 按顺序物化全部公开条目，供按需快照与整批替换使用。 */
   public get entries(): AgentEntry[] {
     return this.order.map((id) => this.rows.get(id)!.entry);
+  }
+
+  /** 按需计算并缓存子代理自身的上下文窗口占用，与主对话采用同一推导规则。 */
+  public get context(): AgentContextSnapshot {
+    if (this.contextDirty) {
+      const next = read_agent_chat_context(this.orderedRecords);
+      this.cachedContext = { tokens: next.tokens, compactable: false };
+      this.contextDirty = false;
+    }
+    return this.cachedContext;
+  }
+
+  /** 将终态结果、结束时间与回合均速写入首条委派轮次条目。 */
+  public apply_end(end: AgentSubagentEndData): void {
+    this.put(
+      {
+        kind: "user_message",
+        id: this.roundId,
+        delivery: "round",
+        text: this.start.prompt,
+        createdAt: this.start.createdAt,
+        status: end.status,
+        endedAt: end.endedAt,
+        averageTokensPerSecond: end.averageTokensPerSecond,
+      },
+      0,
+    );
   }
 
   /** 读取子代理内指定工具条目的图片，供详情弹窗图片标签页展示。 */
@@ -234,10 +332,30 @@ export class AgentSubagentView {
   /** 批量导入历史记录并一次性排序，供 `GET /api/agent/subagent` 离线重建。 */
   public load_records(entries: readonly EntryRecord[]): void {
     const sorted = [...entries].sort((a, b) => a.id - b.id);
+    this.orderedRecords = sorted;
+    this.contextDirty = sorted.length > 0;
+    let persistedEnd: AgentSubagentEndData | undefined;
+    let lastTimestamp: number | undefined;
     for (const record of sorted) {
       this.records.set(record.id, record);
+      const end = read_agent_subagent_end(record);
+      if (end !== undefined) {
+        persistedEnd = end;
+        continue;
+      }
+      for (const message of record.model ?? []) {
+        if (typeof message.timestamp === "number") lastTimestamp = message.timestamp;
+      }
       this.read_record(record);
     }
+    // 进程异常中断可能缺失终态条目，离线回看统一按最后模型时间戳兜底为 stopped。
+    this.apply_end(
+      persistedEnd ?? {
+        status: "stopped",
+        endedAt: lastTimestamp ?? this.start.createdAt,
+        averageTokensPerSecond: null,
+      },
+    );
     this.changed.clear();
     this.replace = false;
   }
@@ -248,8 +366,10 @@ export class AgentSubagentView {
     const pendingEntries: EntryRecord[] = [];
     for (const change of publication.changes) {
       if (change.type === "entry" && change.value.conversationId === this.conversationId) {
-        this.records.set(change.value.id, change.value);
-        pendingEntries.push(change.value);
+        if (!this.records.has(change.value.id)) {
+          this.records.set(change.value.id, change.value);
+          pendingEntries.push(change.value);
+        }
       } else if (
         change.type === "task" &&
         change.value.conversationId === this.conversationId &&
@@ -268,8 +388,19 @@ export class AgentSubagentView {
         started.push(task);
       }
     }
-    pendingEntries.sort((a, b) => a.id - b.id);
-    for (const record of pendingEntries) this.read_record(record);
+    if (pendingEntries.length > 0) {
+      pendingEntries.sort((a, b) => a.id - b.id);
+      for (const record of pendingEntries) {
+        this.orderedRecords.push(record);
+        const end = read_agent_subagent_end(record);
+        if (end !== undefined) {
+          this.apply_end(end);
+        } else {
+          this.read_record(record);
+          this.contextDirty = true; // 仅非终态的模型/编辑记录影响上下文 token 占用
+        }
+      }
+    }
     this.read_active_tools();
     return started;
   }

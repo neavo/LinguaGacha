@@ -67,19 +67,24 @@ vi.mock("@frontend/app/session/project-session-ui-state-context", () => ({
     set_page_ui_state: mocks.set,
   }),
 }));
-vi.mock("./agent-subagent-view", () => ({
-  AgentSubagentView: ({ subagent_id }: { subagent_id: string }) => (
-    <div data-testid="subagent-view">{subagent_id}</div>
-  ),
-}));
 vi.mock("./agent-conversation", () => ({
-  AgentConversation: function Conversation(): JSX.Element {
+  AgentConversation: function Conversation({
+    active,
+    active_subagent_id,
+  }: {
+    active?: boolean;
+    active_subagent_id?: string | null;
+  }): JSX.Element {
     useEffect(() => {
       mocks.mounts();
       return () => mocks.unmounts();
     }, []);
     return (
-      <div>
+      <div
+        data-testid="agent-conversation"
+        data-active={String(active ?? true)}
+        data-subagent-id={active_subagent_id ?? ""}
+      >
         <textarea defaultValue="草稿" />
         {mocks.draft_image && (
           <AgentMentionToken
@@ -276,7 +281,7 @@ describe("AgentPage", () => {
     }
   });
 
-  it("子代理使用同级 TabsContent 切换而不嵌套内层面板，切入切出保持主对话保活", async () => {
+  it("子代理与主对话共用单一保活面板，切入切出透传子代理身份且切离路由时清空释放", async () => {
     const on_select = vi.fn();
     await act(async () =>
       root.render(
@@ -286,9 +291,11 @@ describe("AgentPage", () => {
       ),
     );
     const conv_panel = container.querySelector<HTMLElement>('[role="tabpanel"]')!;
+    const conversation = () =>
+      container.querySelector<HTMLElement>('[data-testid="agent-conversation"]')!;
     expect(conv_panel.className).toContain("flex-1");
-    expect(conv_panel.querySelector(".agent-pages__panel")).toBeNull();
     expect(conv_panel.hidden).toBe(false);
+    expect(conversation().dataset.subagentId).toBe("");
 
     await act(async () =>
       root.render(
@@ -297,15 +304,14 @@ describe("AgentPage", () => {
         </ProjectScopeContext>,
       ),
     );
+    expect(mocks.mounts).toHaveBeenCalledOnce();
     expect(mocks.unmounts).not.toHaveBeenCalled();
-    const panels = [...container.querySelectorAll<HTMLElement>('[role="tabpanel"]')];
-    expect(panels).toHaveLength(2);
-    expect(panels[0]!.hidden).toBe(true);
-    expect(panels[1]!.hidden).toBe(false);
-    expect(panels[1]!.className).toContain("flex-1");
-    expect(panels[1]!.querySelector('[data-testid="subagent-view"]')?.textContent).toBe("42");
+    expect(container.querySelectorAll('[role="tabpanel"]')).toHaveLength(1);
+    expect(conv_panel.hidden).toBe(false);
+    expect(conversation().dataset.active).toBe("true");
+    expect(conversation().dataset.subagentId).toBe("42");
 
-    // 切离对话路由时卸载只读子代理视图以释放订阅，主对话仍保持挂载。
+    // 切离对话路由时停止传入子代理身份以便卸载只读视口并释放订阅，主对话壳层继续保活。
     await act(async () =>
       root.render(
         <ProjectScopeContext value={{ projectId: "project-1" }}>
@@ -313,7 +319,8 @@ describe("AgentPage", () => {
         </ProjectScopeContext>,
       ),
     );
-    expect(container.querySelector('[data-testid="subagent-view"]')).toBeNull();
+    expect(conversation().dataset.active).toBe("false");
+    expect(conversation().dataset.subagentId).toBe("");
     expect(mocks.unmounts).not.toHaveBeenCalled();
   });
 });
