@@ -37,6 +37,20 @@ describe("subagent 工具契约", () => {
     expect(ok.isError).toBeUndefined();
     expect(ok.details).toEqual(completed);
 
+    // `turn_limit` 与 `stopped` 作为结构化终态交主代理回收，不标记工具错误。
+    for (const status of ["turn_limit", "stopped"] as const) {
+      const non_error = {
+        status,
+        agent: "serena" as const,
+        work_dir: `work/subagents/serena-${status}`,
+        result: "已阶段性收敛",
+      };
+      run.mockResolvedValueOnce(non_error);
+      const res = await tool.execute({ prompt: "核对设定" }, FAKE_API, FAKE_CONTEXT);
+      expect(res.isError).toBeUndefined();
+      expect(res.details).toEqual(non_error);
+    }
+
     // 子代理失败时向模型显式标记 isError: true，并保留失败原因与专属目录。
     const failed = {
       status: "failed" as const,

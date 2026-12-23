@@ -26,7 +26,7 @@ const {
 const STDOUT_KIB = inlineStdoutBytes / 1024; // 内联 stdout 预览配额（KiB）
 const STDERR_KIB = inlineStderrBytes / 1024; // 内联 stderr 预览配额（KiB）
 
-/** 执行程序并刷新技能事实，随后投影模型可见的执行记录与图片。 */
+/** 注册 `workspace_run` 工具：执行工作区脚本、按需刷新技能并投影执行记录与图片。 */
 export function create_agent_workspace_run_tool(options: {
   run: (
     request: Readonly<{
@@ -41,10 +41,11 @@ export function create_agent_workspace_run_tool(options: {
   restricted?: boolean; // 子代理受限模式：收窄权限说明与接口声明，跳过技能刷新
 }): ToolRegistration {
   const restricted = options.restricted === true;
+  // 按运行模式构造目录权限表：受限子代理仅可写专属目录，并只读主代理指定的 `work/` 文件。
   const directory_rows = restricted
     ? [
         "|`ws.workDirectory`|读写|当前子代理专属目录（脚本与日志位于其下 `runs/`），所有输出一律写于此|",
-        "|`work/` 中主控指定的交接文件|只读|主控预先准备的分片或锚点文件，禁止修改专属目录外的 `work/`|",
+        `|\`${AGENT_WORKSPACE_WORK_ROOT}/\` 中主代理指定的文件|只读|主代理预先准备的输入或参考文件，禁止修改专属目录外的 \`${AGENT_WORKSPACE_WORK_ROOT}/\`|`,
         "|`uploads/`|只读|用户在当前对话中上传的文件|",
         "|`sources/<file_path>` 与快照数据集|只读|本次脚本开始时的工程原稿与数据|",
         "|`ws.userSkillDirectory`|只读|应用级共享用户技能根目录|",
@@ -56,6 +57,7 @@ export function create_agent_workspace_run_tool(options: {
         "|`uploads/`|只读|用户在当前对话中上传的文件|",
         "|`sources/<file_path>` 与快照数据集|只读|本次脚本开始时的工程原稿与数据|",
       ];
+  // 受限子代理不具备暂存生成能力，仅保留只读的交付目录计算说明。
   const project_notes = restricted
     ? [
         "- `getOutputPaths(directory?)`：计算交付目录；传入 `directory` 时须为本机绝对路径（相对路径报错）。",
@@ -166,9 +168,8 @@ export function create_agent_workspace_run_tool(options: {
       { additionalProperties: false },
     ),
     execute: async (params, api, context) => {
-      const signal = context.abortSignal;
-      // SDK 未提供 signal 时仍传入永不取消的标准信号，服务端口无需处理双态。
-      const effective_signal = signal ?? new AbortController().signal;
+      // SDK 未提供 signal 时回落永不取消信号，服务端口无需处理双态。
+      const effective_signal = context.abortSignal ?? new AbortController().signal;
       effective_signal.throwIfAborted();
       const outcome = await options
         .run(
@@ -199,6 +200,7 @@ export function create_agent_workspace_run_tool(options: {
       }
       if (!outcome.ok) throw outcome.error;
       const { execution, images } = outcome.value;
+      // 原始图像字节走多模态 `output` 返回，结构化 `details` 仅保留轻量路径与尺寸元信息。
       const result = agent_tool_result({
         ...execution,
         ...(images.length === 0

@@ -3,7 +3,7 @@ name: glossary
 description: 查询、解释、提取、检查、修改或整理术语规则时使用
 ---
 
-本技能管理工程 `glossary` 术语规则，同时加载 `writing-guide` 作为译名与表达依据。按任务形态选择执行章节（子代理仅遵循「规则判据」、取证方法与「取证脚本」）：
+本技能管理工程 `glossary` 术语规则，同时加载 `writing-guide` 作为译名与表达依据。按任务形态选择执行章节：
 
 |任务形态|执行章节|
 |---|---|
@@ -99,7 +99,7 @@ description: 查询、解释、提取、检查、修改或整理术语规则时�
 
 # 提取与整理
 
-仅在提取术语、发现遗漏或系统整理术语规则时由主控主持执行，全程遵循上方「规则判据」。
+仅在提取术语、发现遗漏或系统整理术语规则时执行本节，全程遵循上方「规则判据」。
 
 ## 任务范围与循环约定
 
@@ -112,15 +112,9 @@ description: 查询、解释、提取、检查、修改或整理术语规则时�
 |变更提交|循环轮次内暂存变更方案，全部轮次验收通过后在交付阶段合并一次 `workspace_apply` 提交|
 |领域种子示例|`检索姓名和称谓中的「ヴァレン」，结合语境核验家族归属、称谓指向与固定译名。`|
 
-按系统指令「并行与隔离调查」启用 `subagent` 时的本流程分工：
-
-- **种子分桶**：按实体域、命名体系或线索族聚为 2–4 个互斥桶（同一实体、别名、家族与词根派生系列必须同桶），并向子代理提供当前已确认的相关实体与译名锚点（或只读锚点文件）；分散采样轮直接遵循系统指令的采样防深挖约定。
-- **子代理加载与产出**：同时加载 `writing-guide`（`references/translation.md`）并遵循主控交代的格式阶段例外；产出候选实体、关系证据、边界反例、建议词根与新种子。
-- **主控独占收口**：跨桶实体合并、译名体系统一、`analyzeRelations`、词根全局精简、关系图更新与双方向最终集合验收。
-
 ## 调查与建模
 
-循环入口与后续种子调查均按下文取证、判断和验收，相关模式可以合批调查。主控汇总每轮结果，将证据位置、对象结论、实际处理范围和未决事项按轮号保存到业务工作材料，并同步更新关系图与规则方案。
+循环入口与后续种子调查均按下文取证、判断和验收，相关模式可以合批调查。每轮将证据位置、对象结论、实际处理范围和未决事项按轮号保存到业务工作材料，并同步更新关系图与规则方案。
 
 ### 种子探查
 
@@ -141,7 +135,7 @@ description: 查询、解释、提取、检查、修改或整理术语规则时�
 
 - **条目原文与姓名**：用本包 `matchLiterals` 在 `src`、`name_src` 上取得连续字面命中，按判断目的选择计数或完整位置并核对完整性。
 - **条目语境**：用 `@lg/project` 的 `queryItemContexts` 合批查询必要语境，缺少结构信息时按 `sources/<file_path>` 读取原稿补证。
-- **原稿断词与图像核验**：调查存在跨行断词、多栏、连字或扫描版面的原稿时，先用脚本提取各页文本并修复断词保存到工作目录，再传入 `matchLiterals` 核验命中、页码分布与局部语境；阅读顺序、地图标注或断词含糊时，通过 `ws.emitImage` 查看原稿图像核验，记录文件、原页码和必要的区域位置。
+- **原稿断词与图像核验**：调查存在跨行断词、多栏、连字或扫描版面的原稿时，先用脚本提取各页文本并修复断词保存到 `work/`，再传入 `matchLiterals` 核验命中、页码分布与局部语境；阅读顺序、地图标注或断词含糊时，通过 `ws.emitImage` 查看原稿图像核验，记录文件、原页码和必要的区域位置。
 - **关系图与规则方案**：对象记录、Mermaid 实体关系图与规则方案共用同一份事实依据，随身份、关系、译名和覆盖变化同步更新：
   - 节点表示已确认实体，标签使用当前译名并保留辨认所需的原名或别名；已确认但没有关系的实体使用孤立节点。
   - 连线表示工程证据支持的关系与方向，节点和连线均关联对象记录与证据；未确认关系加入待查记录。
@@ -169,24 +163,22 @@ description: 查询、解释、提取、检查、修改或整理术语规则时�
 
 # 取证脚本
 
-本包脚本通过 `@lg-skill/glossary/scripts/<文件名>` 导入，数据集优先通过 `ws.iterDataset` / `ws.readDataset` 读取；脚本返回普通对象，完整结果按需保存到当前工作目录（主控写 `work/`，子代理写 `ws.workDirectory`），当前输出只选择待判断的证据。快照或模式变化后重新取得受影响结果。
+本包脚本通过 `@lg-skill/glossary/scripts/<文件名>` 导入，数据集优先通过 `ws.iterDataset` / `ws.readDataset` 读取；脚本返回普通对象，完整结果按需保存到 `work/`，当前输出只选择待判断的证据。快照或模式变化后重新取得受影响结果。
 
 ## 字面命中与邻近语境
 
 ```js
-import path from 'node:path';
 import { writeFile } from 'node:fs/promises';
 import { queryItemContexts } from '@lg/project';
 import { matchLiterals } from '@lg-skill/glossary/scripts/match-literals.mjs';
 
-const outDir = ws.workDirectory ?? 'work';
 const evidence = await matchLiterals(ws.iterDataset('items'), {
   patterns: [{ key: 'candidate', text: 'セラ', case_sensitive: false }],
 });
-await writeFile(path.join(outDir, 'literal-evidence.json'), JSON.stringify(evidence));
+await writeFile('work/literal-evidence.json', JSON.stringify(evidence));
 const ids = [...new Set(evidence.patterns.flatMap(pattern => pattern.matches.map(match => match.item_id)))];
 const contexts = await queryItemContexts(ws.iterDataset('items'), ids);
-await writeFile(path.join(outDir, 'literal-contexts.json'), JSON.stringify(contexts));
+await writeFile('work/literal-contexts.json', JSON.stringify(contexts));
 console.log({ scanned: evidence.scanned_item_count, matched: evidence.matched_item_count });
 ```
 

@@ -4,7 +4,7 @@ import { AGENT_SUBAGENT_MAX_CONCURRENCY } from "../../../shared/agent-subagent";
 import type { AgentSubagentToolResult } from "../agent-subagent";
 import { agent_tool_result, AgentToolError, define_agent_tool } from "../tool-definition";
 
-/** 模型可见的单一参数 Schema：要求主控在 `prompt` 中一次交代完整上下文。 */
+/** 模型可见的单一参数 Schema：要求主代理在 `prompt` 中一次交代完整上下文。 */
 const SUBAGENT_SCHEMA = Type.Object(
   {
     prompt: Type.String({
@@ -15,7 +15,7 @@ const SUBAGENT_SCHEMA = Type.Object(
   { additionalProperties: false },
 );
 
-/** 注册通用子代理工具：按用户、系统流程或技能允许派发，单工程并发受上限约束。 */
+/** 注册通用子代理工具：仅按用户或已加载技能要求派发，单工程并发受上限约束。 */
 export function create_agent_subagent_tool(
   run: (
     prompt: string,
@@ -31,15 +31,15 @@ export function create_agent_subagent_tool(
       "",
       "### 调用规则",
       "",
-      "- **禁止自主调用**：仅当用户明确要求或已加载技能流程明确要求调用 `subagent` 时允许使用",
+      "- **禁止自主调用**：仅当用户明确要求或已加载技能流程明确要求调用 `subagent` 时允许使用。",
       `- **并发上限**：单工程同时最多运行 ${AGENT_SUBAGENT_MAX_CONCURRENCY} 个子代理；超限直接返回 \`subagent_concurrency_limit\` 错误，须分批派发。`,
       "- **并行约束**：同轮并行派发多个 `subagent` 时，勿混调 `workspace_run`、`workspace_apply` 等串行工具，否则整轮退化为串行。",
       "- **上下文隔离**：子代理看不到主对话与其他子代理记录，须在 `prompt` 中一次写全目标、路径、约束和回报要求。",
       "",
       "### 能力与边界",
       "",
-      "- **可用能力**：`read_skill` 与受限 `workspace_run`（只读快照、原稿与主控指定的 `work/` 交接文件，看图及内置只读/本地能力），仅可写入专属目录 `work_dir`。",
-      "- **禁止事项**：不可写 `.lg` 与 `changes/`、不可联系用户、不可嵌套调用 `subagent`；主控须核验结论与产物后再提交或交付。",
+      "- **可用能力**：`read_skill` 与受限 `workspace_run`（只读快照、原稿与主代理指定的 `work/` 文件，看图及内置只读/本地能力），仅可写入专属目录 `work_dir`。",
+      "- **禁止事项**：不可写 `.lg` 与 `changes/`、不可联系用户、不可嵌套调用 `subagent`；主代理须核验结论与产物后再提交或交付。",
       "",
       "### 回执字段",
       "",
@@ -59,7 +59,7 @@ export function create_agent_subagent_tool(
       const outcome = await run(prompt, api, signal);
       return {
         ...agent_tool_result(outcome),
-        // `turn_limit` / `stopped` 作为结构化终态交主控回收，仅运行失败置工具错误。
+        // `turn_limit` / `stopped` 作为结构化终态交主代理回收，仅运行失败置工具错误。
         ...(outcome.status === "failed" ? { isError: true } : {}),
       };
     },

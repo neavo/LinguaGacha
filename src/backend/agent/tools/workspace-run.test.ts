@@ -27,6 +27,29 @@ describe("workspace_run", () => {
       const realQuery: typeof queryItemContexts = Project.queryItemContexts;
       const describedQuery: typeof Project.queryItemContexts = realQuery;`,
     ]);
+
+    // 受限子代理模式：验证嵌入的 `@lg/project` 与 `ws` 声明可编译且已移除写回与状态接口。
+    const restricted_tool = create_agent_workspace_run_tool({
+      run: async () => ({ images: [], execution: workspace_execution() }),
+      restricted: true,
+    });
+    const ts_blocks = [...restricted_tool.description.matchAll(/```ts\n([\s\S]*?)\n```/gu)].map(
+      (m) => m[1]!,
+    );
+    const restricted_project = ts_blocks.find((b) => b.includes("ProjectSourceInspection"))!;
+    const restricted_ws = ts_blocks.find((b) => b.includes("declare const ws:"))!;
+    check_typescript([
+      `${restricted_project.replace("declare module '@lg/project'", "declare namespace RestrictedProject")}
+      ${restricted_ws}
+      const workDir: string = ws.workDirectory;
+      void workDir;
+      // @ts-expect-error 受限模式不暴露暂存生成接口。
+      RestrictedProject.generateFiles;
+      // @ts-expect-error 受限模式不暴露工程变更写入接口。
+      ws.writeChanges;
+      // @ts-expect-error 受限模式不暴露主会话阶段汇报接口。
+      ws.setDoing;`,
+    ]);
   });
 
   it("输出图片作为 image content 返回且不入 details，校验超时并保留取消前成功结果", async () => {
@@ -139,5 +162,14 @@ describe("workspace_run", () => {
       cause: script_err,
       errors: [script_err, refresh_err],
     });
+
+    // 受限子代理模式不传 `refresh_skills`，脚本可正常返回而不触发技能刷新。
+    const restricted = create_agent_workspace_run_tool({
+      run: async () => ({ images: [], execution: workspace_execution() }),
+      restricted: true,
+    });
+    await expect(
+      restricted.execute({ script: "1;" }, ...agent_tool_call("sub")),
+    ).resolves.toHaveProperty("details", workspace_execution());
   });
 });
