@@ -107,6 +107,7 @@ import {
   AGENT_SUBAGENT_RESULT_MAX_BYTES,
   AGENT_SUBAGENT_START_ENTRY_KIND,
   AgentSubagentView,
+  read_agent_subagent_end,
   read_agent_subagent_start,
   truncate_utf8_text,
   type AgentSubagentEndData,
@@ -853,7 +854,7 @@ export class AgentChat {
         ),
       (record) => this.view.records.set(record.id, record),
     );
-    // 历史子代理只扫描首条起始元数据以恢复头像关联与最新批次，完整正文留到用户点击时按需读取。
+    // 历史子代理只扫描首条起始元数据与末条终态条目，完整正文留到用户点击时按需读取。
     for (const subId of subagentIds) {
       const first = await storage.scanEntries(
         { conversationId: subId, order: "ascending" },
@@ -862,7 +863,16 @@ export class AgentChat {
         BACKGROUND_CONTEXT,
       );
       const start = read_agent_subagent_start(first.items[0]);
-      if (start !== undefined) this.view.register_subagent_start(subId, start);
+      if (start === undefined) continue;
+      this.view.register_subagent_start(subId, start);
+      const last = await storage.scanEntries(
+        { conversationId: subId, order: "descending" },
+        1,
+        undefined,
+        BACKGROUND_CONTEXT,
+      );
+      const end = read_agent_subagent_end(last.items[0]);
+      if (end !== undefined) this.view.register_subagent_end(subId, end);
     }
     const allTreeIds = [...this.view.conversations.keys(), ...subagentIds];
     for (const id of allTreeIds) {
@@ -1387,6 +1397,7 @@ export class AgentChat {
   /** 在调用方工具任务所有权下运行一次性子代理会话，完成后释放独占资源并返回结构化结果。 */
   public async run_subagent(options: {
     prompt: string;
+    batchIndex: number;
     api: ToolExecutionApi;
     persona: AgentSubagentPersonaId;
     workDir: string;
@@ -1396,7 +1407,8 @@ export class AgentChat {
     finishSpeed?: (subagentId: string) => number | null;
   }): Promise<AgentSubagentToolResult> {
     this.assert_usable();
-    const { prompt, api, persona, workDir, workDirAbs, signal, model, finishSpeed } = options;
+    const { prompt, batchIndex, api, persona, workDir, workDirAbs, signal, model, finishSpeed } =
+      options;
     signal.throwIfAborted();
     const taskRecord = await api.getTask(api.taskId, withAbortSignal(signal, BACKGROUND_CONTEXT));
     const taskInput = taskRecord?.input as ToolTaskInput | undefined;
@@ -1408,6 +1420,7 @@ export class AgentChat {
       persona,
       workDir,
       toolCallId: api.callId,
+      batchIndex,
       parentConversationId: api.conversationId,
       assistantEntryId: taskInput.assistant,
       prompt,
@@ -1542,6 +1555,7 @@ export class AgentChat {
         averageTokensPerSecond: finishSpeed?.(subView.id) ?? null,
       };
       // 在摘除活跃视图前落盘终态与均速，使前端在途视图收到终帧且重开后一致回放。
+      let endCommitted = false; // 记录终态条目是否已成功落盘，未落盘时由内存回落兜底
       if (!this.closed && !this.sealed) {
         try {
           await this.harness.commit(async (tx) => {
@@ -1551,12 +1565,14 @@ export class AgentChat {
             });
           }, BACKGROUND_CONTEXT);
           await this.flush();
+          endCommitted = true;
         } catch (error) {
-          subView.apply_end(endData);
           this.report_failure("cleanup", error);
         }
-      } else {
+      }
+      if (!endCommitted) {
         subView.apply_end(endData);
+        this.view.register_subagent_end(subConv.id, endData);
       }
       this.subagentLiveObservations.get(subConv.id)?.();
       this.subagentLiveObservations.delete(subConv.id);

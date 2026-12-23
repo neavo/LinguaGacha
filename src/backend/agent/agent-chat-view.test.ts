@@ -406,3 +406,199 @@ it("切换分支时只显示当前分支可见工具与合法回执图片", () =
   view.refresh(main_id, state);
   expect(view.read_tool_image("tool:2:call-1", 0)?.data).toBe(pngA);
 });
+
+it("subagent 1:N 平铺投影：无占位闪烁、按 batchIndex 稳定排序、先完先定格耗时、零子会话回退普通报错行", () => {
+  const main_id = cid(1);
+  const sub_a = cid(10);
+  const sub_b = cid(11);
+  const sub_c = cid(12);
+  const state = AgentChatDoc.definition.initial(null);
+  state.inputs = { input: { roundId: "round", message: { text: "核对" }, delivery: "round" } };
+  state.rounds.round = {
+    status: "running",
+    checkpoint: eid(0),
+    endedAt: null,
+    averageTokensPerSecond: null,
+  };
+
+  const view = new AgentChatView();
+  view.observe({
+    seq: 1 as Seq,
+    changes: [
+      { type: "conversation", value: { id: main_id } },
+      { type: "submission", value: sub(1, "input", 1) },
+      {
+        type: "entry",
+        value: entry(1, { role: "user", content: "核对", timestamp: 10 }, { kind: "pi.user" }),
+      },
+      {
+        type: "entry",
+        value: entry(
+          2,
+          fauxAssistantMessage(
+            [
+              fauxToolCall("subagent", { prompts: ["片1", "片2"] }, { id: "batch-1" }),
+              fauxToolCall("subagent", { prompts: ["片3"] }, { id: "batch-2" }),
+              fauxToolCall("subagent", { prompts: [] }, { id: "bad-batch" }),
+            ],
+            { stopReason: "toolUse", timestamp: 20 },
+          ),
+          { kind: "pi.assistant" },
+        ),
+      },
+      {
+        type: "task",
+        value: {
+          id: tid(10),
+          conversationId: main_id,
+          kind: "pi.tool",
+          version: 4,
+          input: { kind: "model", assistant: eid(2), callId: "batch-1" },
+          background: false,
+          abortRequested: false,
+          startedAt: 25,
+          state: { status: "running", checkpoint: { phase: "call" } },
+        },
+      },
+    ],
+  });
+  view.refresh(main_id, state);
+  view.take_change();
+  // `subagent` 运行中不插入临时占位行。
+  expect(view.entries).toHaveLength(1);
+
+  // 故意乱序登记 batchIndex=1 再登记 batchIndex=0，最终顺序按 batchIndex 升序。
+  view.register_subagent_start(sub_b, {
+    persona: "serena",
+    workDir: "work/subagents/serena-2",
+    toolCallId: "batch-1",
+    batchIndex: 1,
+    parentConversationId: main_id,
+    assistantEntryId: eid(2),
+    prompt: "片2",
+    createdAt: 32,
+    model: null,
+  });
+  view.register_subagent_start(sub_a, {
+    persona: "yuzu",
+    workDir: "work/subagents/yuzu-1",
+    toolCallId: "batch-1",
+    batchIndex: 0,
+    parentConversationId: main_id,
+    assistantEntryId: eid(2),
+    prompt: "片1",
+    createdAt: 30,
+    model: null,
+  });
+  view.refresh(main_id, state);
+  const startDelta = view.take_change();
+  // 同批乱序到达在单次 refresh 中按 batchIndex 升序尾插，保持纯增量而不触发整表替换。
+  expect(startDelta.replace).toBe(false);
+
+  expect(view.entries.slice(1)).toMatchObject([
+    {
+      id: "tool:2:batch-1:10",
+      toolName: "subagent",
+      subagent: { id: "10", persona: "yuzu" },
+      status: "running",
+      createdAt: 30,
+      endedAt: null,
+    },
+    {
+      id: "tool:2:batch-1:11",
+      toolName: "subagent",
+      subagent: { id: "11", persona: "serena" },
+      status: "running",
+      createdAt: 32,
+      endedAt: null,
+    },
+  ]);
+  expect(view.subagents.map((s) => s.id)).toEqual(["10", "11"]);
+
+  // batchIndex=1 率先完成，立刻原位定格为 success 且只发增量更新。
+  view.register_subagent_end(sub_b, {
+    status: "success",
+    endedAt: 80,
+    averageTokensPerSecond: 40,
+  });
+  view.refresh(main_id, state);
+  const delta = view.take_change();
+  expect(delta.replace).toBe(false);
+  expect(delta.entries).toMatchObject([
+    { id: "tool:2:batch-1:11", status: "success", endedAt: 80 },
+  ]);
+  expect(view.subagents.map((s) => ({ id: s.id, status: s.status, endedAt: s.endedAt }))).toEqual([
+    { id: "10", status: "running", endedAt: null },
+    { id: "11", status: "success", endedAt: 80 },
+  ]);
+
+  // 父工具任务结束但 batchIndex=0 缺失终态条目时，自动脱离 running 兜底为 stopped。
+  view.observe({
+    seq: 2 as Seq,
+    changes: [
+      {
+        type: "task",
+        value: {
+          id: tid(10),
+          conversationId: main_id,
+          kind: "pi.tool",
+          version: 4,
+          input: { kind: "model", assistant: eid(2), callId: "batch-1" },
+          background: false,
+          abortRequested: false,
+          startedAt: 25,
+          state: { status: "terminal", outcome: { status: "completed", result: null } },
+        },
+      },
+    ],
+  });
+  view.refresh(main_id, state);
+  expect(view.entries.find((e) => e.id === "tool:2:batch-1:10")).toMatchObject({
+    status: "stopped",
+    endedAt: null,
+  });
+
+  // 第二批启动后，右侧列表切换为最新已启动批次；零子会话参数错误回退为普通 error 工具行。
+  view.register_subagent_start(sub_c, {
+    persona: "rin",
+    workDir: "work/subagents/rin-3",
+    toolCallId: "batch-2",
+    batchIndex: 0,
+    parentConversationId: main_id,
+    assistantEntryId: eid(2),
+    prompt: "片3",
+    createdAt: 90,
+    model: null,
+  });
+  view.observe({
+    seq: 3 as Seq,
+    changes: [
+      {
+        type: "entry",
+        value: entry(
+          3,
+          {
+            role: "toolResult",
+            toolCallId: "bad-batch",
+            toolName: "subagent",
+            content: [{ type: "text", text: '{"code":"invalid_subagent_prompt"}' }],
+            isError: true,
+            timestamp: 95,
+            durationMs: 1,
+          },
+          { kind: "pi.toolResult" },
+        ),
+      },
+    ],
+  });
+  view.refresh(main_id, state);
+  expect(view.subagents.map((s) => s.id)).toEqual(["12"]);
+  const fallbackRow = view.entries.find((e) => e.id === "tool:2:bad-batch");
+  expect(fallbackRow).toMatchObject({
+    kind: "tool_call",
+    toolName: "subagent",
+    status: "error",
+    output: ['{"code":"invalid_subagent_prompt"}'],
+  });
+  expect(fallbackRow?.kind === "tool_call" ? fallbackRow.subagent : undefined).toBeUndefined();
+});

@@ -9,7 +9,7 @@ description: 翻译、审校、分析或修改独立图片、漫画、用户指�
 
 阶段例外（调整公共流程以集中核对整页原图与译图）：
 
-- **写回 QA 前不主动看图**：识字图集经 `batch_llm_request` 消费；总页数 `> 20` 的整册 QA 派发并行 `subagent` 做有限范围快速检查。写回 QA 前跳过 `glossary` 原稿图像核验，将 `translation` 的「可见文本补漏」移至整册 QA。
+- **写回 QA 前不主动看图**：识字图集经 `batch_llm_request` 消费；总页数 `> 20` 的整册 QA 按批调用 `subagent` 做有限范围快速检查。写回 QA 前跳过 `glossary` 原稿图像核验，将 `translation` 的「可见文本补漏」移至整册 QA。
 - **翻校暂定**：翻译与纯文本审校期间不启用初始 `EXCLUDED` 的无框文字；依赖画面的称谓、指代、场景与特殊读音先暂定或记未决，留待整册 QA 核实（已有工程保留既定结果）。
 - **QA 只看一次整页对照图**：整册 QA 每页仅看一次整页对照图并结合快照 `src` 快速裁决，严禁二次翻查原图或识字图集，严禁自写脚本对任何图片做局部裁剪、重新拼图或缩放。
 - **流程终点**：仅翻译或审校按 `translation` 结束并说明待视觉核实项；需生成或交付译图时按 `project-operation` 进入「写回与验证」。
@@ -149,10 +149,14 @@ console.log({ targets: targets.map(({ asset_path, report }) => ({ asset_path, ..
 |总页数|`qaPlan.mode`|执行与收拢|
 |---|---|---|
 |`<= 20`|`direct`|主代理不派子代理，按 `qaPlan.pages` 直查后进入「合批提交」|
-|`> 20`|`subagents`|主代理按 `qaPlan.shards`（每片 `10–30` 页）分批并行派发 `subagent`（每批 `<= 4` 只），收回产物调 `image.mergeQa` 收拢后进入「合批提交」|
+|`> 20`|`subagents`|将 `qaPlan.shards`（每片 `10–30` 页）按每批 `<= 4` 片组为 `prompts` 调用 `subagent({ prompts })` 并行派发（超过 `4` 片分多批调用），收齐全部回执后进入「子代理收拢与免复验」|
 
-- 派发 `subagent` 前，先将待核线索与暂定项写入 `work/image/qa-notes.json`。
-- 每只 `prompt` 保持简短，仅交代：**这是一次有限范围的快速检查**（仅排查本分片明显问题、每页只看一次对照图、不做精雕细琢）、`work/image/qa-plan.json` 与 `shardId`、`work/image/qa-notes.json`、目标语言与称谓要点、产物路径 `${ws.workDirectory}/qa-result.json`，以及先调用 `read_skill("image")`。**勿在 `prompt` 中复述本技能规则**，也**无需传递 `import-plan.json` 或 `preparedDir`**。
+派发前先将待核线索与暂定项写入 `work/image/qa-notes.json`。`prompts` 中每条指令保持简短，仅写明四项：
+
+- **任务边界**：有限范围快速检查（仅排查本分片明显问题、每页只看一次对照图、不做精雕细琢）
+- **输入信息**：`work/image/qa-plan.json`、对应 `shardId`、`work/image/qa-notes.json`、目标语言与称谓要点
+- **产物要求**：结果写至子代理 `ws.workDirectory` 下的 `qa-result.json`
+- **规则入口**：先调 `read_skill("image")`；勿在指令中复述本技能规则，也无需传 `import-plan.json` 或 `preparedDir`
 
 ### 2. 快速核验流程
 
@@ -186,12 +190,15 @@ console.log({ targets: targets.map(({ asset_path, report }) => ({ asset_path, ..
 
 ### 3. 子代理收拢与免复验
 
-仅 `subagents` 执行。收回产物后调 `image.mergeQa('work/image/qa-plan.json', resultFiles)`：全部 `completed` 且 `merged.complete === true` 时**免二次看首轮对照图**，纯文本核对跨分片称谓与术语无冲突后，直接按 `itemUpdates`、`repairsByAsset` 与各条 `postTranslations` 进入「合批提交」；仅遇下表情况局部介入：
+仅 `subagents` 执行。收齐全部批派发回执 `results` 后，仅收集 `status === 'completed'` 项的 `${work_dir}/qa-result.json` 调用 `image.mergeQa('work/image/qa-plan.json', resultFiles)`（异常结束项先按表补派，不将未产出文件的路径传入 `mergeQa`）：
+
+- **免二次看图**：全部项 `status === 'completed'` 且 `merged.complete === true` 时，免二次看首轮对照图；纯文本核对跨分片称谓与术语无冲突后，直接按 `itemUpdates`、`repairsByAsset` 与各条 `postTranslations` 进入「合批提交」。
+- **局部介入**：仅遇下表情况时针对受影响分片或页面处理：
 
 |特殊情况|处理方式|
 |---|---|
-|子代理异常结束（`failed`/`turn_limit`/`stopped`）或 `missingPages` 非空|整片失败重派；局部缺页复用 `planQa` 分流补查，不重做已完成分片|
-|`itemConflicts`/`issues`/`unresolved` 非空，或跨分片称谓/术语冲突|仅处理争议条目，并对标记需画多边形、补录漏检或重划格界的页面由主代理按「修复资产」定点处理；确需看图仲裁时仍只看整页对照图|
+|存在异常结束项（`failed`/`turn_limit`/`stopped`）或 `missingPages` 非空|仅将失败分片重新组为 `prompts` 补派 `subagent`；局部缺页复用 `planQa` 分流补查，不重做已完成分片|
+|`itemConflicts`/`issues`/`unresolved` 非空，或跨分片称谓/术语冲突|仅处理争议条目；需画多边形、补录漏检或重划格界的页面由主代理按「修复资产」定点处理；确需看图仲裁时仍只看整页对照图|
 |改包接口报错|仅对报错页重新处理|
 |通道不支持图像或用户停止|停止看图 QA 并如实报告|
 

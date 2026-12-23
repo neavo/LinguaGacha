@@ -19,7 +19,6 @@ import type {
   AgentToolEntry,
 } from "../../shared/agent";
 import {
-  AGENT_SUBAGENT_MAX_CONCURRENCY,
   AGENT_SUBAGENT_PERSONA_IDS,
   is_agent_subagent_persona_id,
   type AgentSubagentPersonaId,
@@ -32,7 +31,6 @@ import {
   read_agent_tool_calls,
   read_agent_tool_result_status,
 } from "./agent-message";
-import { AgentToolError } from "./tool-definition";
 
 export const AGENT_SUBAGENT_START_ENTRY_KIND = "linguagacha.subagent.start"; // 子会话首条持久化条目类型，用于重启与分叉重建关联
 export const AGENT_SUBAGENT_END_ENTRY_KIND = "linguagacha.subagent.end"; // 子会话结束时落盘的终态与均速条目，不修改主会话 AgentChatDoc
@@ -51,6 +49,7 @@ export type AgentSubagentStartData = Readonly<{
   persona: AgentSubagentPersonaId;
   workDir: string;
   toolCallId: string;
+  batchIndex: number; // 对应单次 `subagent` 批派发中的输入下标，稳定排序主时间线与右侧列表
   parentConversationId: ConversationId;
   assistantEntryId: EntryId;
   prompt: string;
@@ -85,6 +84,7 @@ export function read_agent_subagent_start(
     persona,
     workDir,
     toolCallId,
+    batchIndex,
     parentConversationId,
     assistantEntryId,
     prompt,
@@ -97,6 +97,9 @@ export function read_agent_subagent_start(
     workDir === "" ||
     typeof toolCallId !== "string" ||
     toolCallId === "" ||
+    typeof batchIndex !== "number" ||
+    !Number.isInteger(batchIndex) ||
+    batchIndex < 0 ||
     typeof parentConversationId !== "number" ||
     typeof assistantEntryId !== "number" ||
     typeof prompt !== "string" ||
@@ -108,6 +111,7 @@ export function read_agent_subagent_start(
     persona,
     workDir,
     toolCallId,
+    batchIndex,
     parentConversationId: parentConversationId as ConversationId,
     assistantEntryId: assistantEntryId as EntryId,
     prompt,
@@ -147,42 +151,18 @@ export function subagent_round_entry_id(subagent_id: string): string {
   return `sub:${subagent_id}:prompt`;
 }
 
-/** 计算子代理在主对话时间线上对应的工具条目身份。 */
-export function subagent_main_tool_entry_id(assistantEntryId: EntryId, toolCallId: string): string {
-  return `tool:${assistantEntryId}:${toolCallId}`;
-}
-
-/** 子代理并发槽租约：持有随机分配的角色，任务结束必须归还。 */
-export type AgentSubagentSlotLease = Readonly<{
-  persona: AgentSubagentPersonaId;
-  release: () => void;
-}>;
-
-/** 四槽随机角色硬门闩：单工程同时最多运行 4 只且不重样，满槽直接抛出并发上限工具错误。 */
-export class AgentSubagentPool {
-  private readonly available = new Set<AgentSubagentPersonaId>(AGENT_SUBAGENT_PERSONA_IDS); // 当前尚未占用的角色池
-
-  /** 随机认领一位空闲角色；满槽抛出 `subagent_concurrency_limit` 工具错误。 */
-  public acquire(): AgentSubagentSlotLease {
-    if (this.available.size === 0) {
-      throw new AgentToolError({
-        code: "subagent_concurrency_limit",
-        limit: AGENT_SUBAGENT_MAX_CONCURRENCY,
-      });
-    }
-    const list = [...this.available];
-    const persona = list[Math.floor(Math.random() * list.length)]!;
-    this.available.delete(persona);
-    let released = false;
-    return {
-      persona,
-      release: () => {
-        if (released) return;
-        released = true;
-        this.available.add(persona);
-      },
-    };
+/** 从固定四角色池中无放回随机抽取 `count` 位不重样角色，供单次批派发分配。 */
+export function pick_subagent_personas(count: number): AgentSubagentPersonaId[] {
+  if (!Number.isInteger(count) || count < 1 || count > AGENT_SUBAGENT_PERSONA_IDS.length) {
+    throw new RangeError(`Invalid subagent persona count: ${count}`);
   }
+  const pool = [...AGENT_SUBAGENT_PERSONA_IDS];
+  // 局部 Fisher-Yates 洗牌：仅需前 `count` 个槽位即可保证均匀无放回。
+  for (let index = 0; index < count; index++) {
+    const pick = index + Math.floor(Math.random() * (pool.length - index));
+    [pool[index], pool[pick]] = [pool[pick]!, pool[index]!];
+  }
+  return pool.slice(0, count);
 }
 
 const SUBAGENT_UNCOMMITTED_ORDER = Number.MAX_SAFE_INTEGER; // 流式草稿恒排在已提交条目之后
@@ -613,7 +593,7 @@ export function truncate_utf8_text(
   return { text: buffer.subarray(0, end).toString("utf8"), truncated: true };
 }
 
-/** 子代理最终交付给主控模型的结构化回执。 */
+/** 单只子代理最终交付给主控模型的结构化回执。 */
 export type AgentSubagentToolResult = JsonRecord & {
   status: "completed" | "failed" | "stopped" | "turn_limit";
   agent: AgentSubagentPersonaId;

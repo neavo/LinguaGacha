@@ -115,6 +115,7 @@ type FakeMode =
   | "overflow"
   | "length"
   | "subagent"
+  | "subagent_partial_failure"
   | "tools";
 
 const { initial_state, fake_state } = vi.hoisted(() => {
@@ -150,6 +151,7 @@ const { initial_state, fake_state } = vi.hoisted(() => {
     release_auth: null as (() => void) | null,
     stream_token_size: 10_000,
     stream_tokens_per_second: undefined as number | undefined,
+    last_subagent_batch_result: null as { isError: boolean; results: JsonRecord[] } | null,
   });
   return { initial_state, fake_state: initial_state() };
 });
@@ -369,11 +371,30 @@ function create_fake_response(context: TranscriptContext): FauxResponseStep {
     }
     if (tool_results === 1) {
       return fauxAssistantMessage(
-        fauxToolCall("subagent", { prompt: "核对子任务" }, { id: "sub-call-1" }),
+        fauxToolCall("subagent", { prompts: ["核对子任务"] }, { id: "sub-call-1" }),
         { stopReason: "toolUse" },
       );
     }
     return fauxAssistantMessage("主控汇总完成");
+  }
+  if (fake_state.mode === "subagent_partial_failure") {
+    const is_sub =
+      getCurrentSystemPrompt(context.messages)?.includes("subagent-prompt-fixture") === true;
+    if (is_sub) return fauxAssistantMessage("第二只子代理完成");
+    const tool_result = context.messages.find((m) => m.role === "toolResult");
+    if (tool_result === undefined) {
+      return fauxAssistantMessage(
+        fauxToolCall("subagent", { prompts: ["失败任务", "正常任务"] }, { id: "sub-partial-1" }),
+        { stopReason: "toolUse" },
+      );
+    }
+    const text = tool_result.content.find((p) => p.type === "text")?.text ?? "{}";
+    const parsed = JSON.parse(text) as { results: JsonRecord[] };
+    fake_state.last_subagent_batch_result = {
+      isError: tool_result.isError === true,
+      results: parsed.results,
+    };
+    return fauxAssistantMessage("部分失败已回收");
   }
   if (after_tool) {
     if (fake_state.mode === "tools") return fauxAssistantMessage("查询完成");
@@ -1585,6 +1606,29 @@ describe("AgentService", () => {
       expect(round.status).toBe("success");
       expect(round.averageTokensPerSecond).toBeGreaterThan(0);
     }
+  });
+
+  it("批派发中单只目录创建故障被隔离为该项 failed，不打断同批其他子代理完成", async () => {
+    const { service, workspace } = await create_service();
+    let dir_calls = 0;
+    workspace.ensure_subagent_directory.mockImplementation(async (workDir: string) => {
+      dir_calls += 1;
+      if (dir_calls === 1) throw new Error("mkdir EACCES");
+      return `/virtual/ws/${workDir}`;
+    });
+    fake_state.mode = "subagent_partial_failure";
+
+    await service.send_message({ text: "批派发隔离验证" });
+    await wait_for_idle(service);
+
+    const snapshot = service.get_snapshot();
+    // 第 1 只建目录失败不创建子会话，第 2 只照常启动并完成。
+    expect(snapshot.subagents).toHaveLength(1);
+    expect(snapshot.subagents[0]!.status).toBe("success");
+    expect(fake_state.last_subagent_batch_result).toMatchObject({
+      isError: false,
+      results: [{ status: "failed", error: "mkdir EACCES" }, { status: "completed" }],
+    });
   });
 
   /** 在内存数据库中打开真实会话，工作区、供应商和批量任务由用例控制。 */

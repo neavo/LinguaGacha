@@ -22,7 +22,7 @@ import type { ModelConfig } from "../../domain/model";
 import type { BatchTranslationSelection } from "../../domain/batch-translation";
 import type { ModelProviderCatalogReader } from "../llm/model-capability";
 import { create_agent_batch_item_translation_tool } from "./tools/batch-item-translation";
-import type { ConversationId, Storage } from "@earendil-works/pi-durable";
+import type { ConversationId, Storage, ToolExecutionApi } from "@earendil-works/pi-durable";
 import { type AssistantMessageEvent } from "@earendil-works/pi-ai";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { isDeepStrictEqual } from "node:util";
@@ -85,7 +85,11 @@ import { format_agent_workspace_contract_prompt } from "./workspace/contract";
 import { create_agent_workspace_run_tool } from "./tools/workspace-run";
 import { create_agent_subagent_tool } from "./tools/subagent";
 import { AGENT_WORKSPACE_SUBAGENTS_ROOT } from "./workspace/runtime/policy";
-import { AgentSubagentPool, subagent_round_entry_id } from "./agent-subagent";
+import {
+  pick_subagent_personas,
+  subagent_round_entry_id,
+  type AgentSubagentToolResult,
+} from "./agent-subagent";
 import { format_agent_skills_for_system_prompt } from "./agent-skills";
 import {
   insert_agent_personality,
@@ -221,7 +225,6 @@ export class AgentService {
   private readonly log_manager: AgentServiceOptions["logManager"];
   private readonly unsubscribe_skills: () => void;
   private readonly questions: AgentQuestionCoordinator;
-  private readonly subagent_pool = new AgentSubagentPool(); // 单工程 4 槽随机角色并发硬门闩
   private readonly main_speed: SpeedTrackerSlot = {
     tracker: new AgentTokenSpeed(),
     updated_at: null,
@@ -1650,40 +1653,75 @@ export class AgentService {
         refresh_skills: () => this.skills.refresh(),
       }),
       create_agent_workspace_apply_tool(this.workspace),
-      create_agent_subagent_tool(async (prompt, api, signal) => {
-        const execution = this.require_execution();
-        this.runtime_gate.assert_agent_runtime(execution.lease);
-        const lease = this.subagent_pool.acquire();
+      create_agent_subagent_tool((prompts, api, signal) =>
+        this.run_subagent_batch(prompts, api, signal),
+      ),
+    ];
+  }
+
+  /** 在单次 `subagent` 调用内并发派发 1–4 只子代理，隔离单只非取消故障并在取消时待全批收尾。 */
+  private async run_subagent_batch(
+    prompts: readonly string[],
+    api: ToolExecutionApi,
+    signal: AbortSignal,
+  ): Promise<AgentSubagentToolResult[]> {
+    const execution = this.require_execution();
+    this.runtime_gate.assert_agent_runtime(execution.lease);
+    const personas = pick_subagent_personas(prompts.length); // 同批不重样角色分配
+    // 遵循执行内配置固定：整批固化当前轮次实际生效的模型绑定，不受运行中切模影响。
+    const active_model: AgentChatModelBinding | null =
+      this.model_config === null
+        ? null
+        : {
+            id: this.model_config.id,
+            thinkingLevel: this.model_config.thinking.level,
+          };
+    const settled = await Promise.allSettled(
+      prompts.map(async (prompt, batchIndex): Promise<AgentSubagentToolResult> => {
+        const persona = personas[batchIndex]!;
+        const workDir = `${AGENT_WORKSPACE_SUBAGENTS_ROOT}/${persona}-${random_id().slice(0, 8)}`;
         try {
-          const short_id = random_id().slice(0, 8);
-          const workDir = `${AGENT_WORKSPACE_SUBAGENTS_ROOT}/${lease.persona}-${short_id}`;
           const workDirAbs = await this.workspace.ensure_subagent_directory(workDir);
           // 目录创建为异步边界，真正启动子会话前再次核对运行身份与取消信号。
           this.assert_execution(execution);
           signal.throwIfAborted();
-          // 遵循执行内配置固定：固化当前轮次实际生效的模型绑定，不受运行中切模影响。
-          const active_model: AgentChatModelBinding | null =
-            this.model_config === null
-              ? null
-              : {
-                  id: this.model_config.id,
-                  thinkingLevel: this.model_config.thinking.level,
-                };
           return await this.require_chat().run_subagent({
             prompt,
+            batchIndex,
             api,
-            persona: lease.persona,
+            persona,
             workDir,
             workDirAbs,
             signal,
             model: active_model,
             finishSpeed: (subagentId) => this.finish_subagent_speed(subagentId),
           });
-        } finally {
-          lease.release();
+        } catch (error) {
+          if (
+            is_agent_cancellation(error, signal) ||
+            is_agent_cancellation(error, execution.controller.signal)
+          ) {
+            throw error;
+          }
+          // 单只非取消异常收敛为该项失败回执，避免提前打断同批其他运行中的子代理。
+          return {
+            status: "failed",
+            agent: persona,
+            work_dir: workDir,
+            result: "",
+            error: error instanceof Error ? error.message : String(error),
+          };
         }
       }),
-    ];
+    );
+    // 取消时等待全批子会话完成终态落盘与进程回收后再统一上抛取消信号。
+    signal.throwIfAborted();
+    const results: AgentSubagentToolResult[] = [];
+    for (const outcome of settled) {
+      if (outcome.status === "fulfilled") results.push(outcome.value);
+      else throw outcome.reason;
+    }
+    return results;
   }
   /** 每个可见增量参与对应会话的测速统计，主控与并发子代理共用同一套采样与发布节奏。 */
   private observe_model(event: AssistantMessageEvent, subagent_id: string | null): void {
