@@ -1,4 +1,4 @@
-"""文字版式测量、无框分组、气泡文字间距分组与漫画阅读顺序。"""
+"""文字版式测量、无框分组与漫画阅读顺序。"""
 
 import math
 from dataclasses import dataclass
@@ -39,13 +39,9 @@ ALIGN_WIDTH_SPAN_RATIO = 2.5  # 长短行宽差下限，以中位行高为单位
 ALIGN_LEFT_MAX_RATIO = 0.8  # 左缘偏差上限。
 ALIGN_CENTER_MIN_RATIO = 1.2  # 中心偏差下限，避免把居中短句判作左对齐。
 ALIGN_CENTER_TO_LEFT_RATIO = 2.2  # 中心偏差至少为左缘偏差的倍数。
-
-# 气泡内文字空间关系分组阈值（以两行外扩框短边的平均值作为字号尺度）。
-BUBBLE_INLINE_GAP_RATIO = 0.5  # 沿阅读方向的行内间距上限。
-BUBBLE_VERTICAL_COL_GAP_RATIO = 0.75  # 竖排文字的列间距上限。
-BUBBLE_HORIZONTAL_ROW_GAP_RATIO = 0.5  # 横排文字的行间距上限。
-# 拆出的每个新子组最小累计长宽比跨度；严禁调高至 1.8 以上，否则误合并短句连体泡。
-BUBBLE_SPLIT_MIN_SPAN = 1.5
+ALIGN_FULL_PARAGRAPH_MIN_LINES = 3  # 满行宽段落左对齐判定的最少行数，排除双行居中标题。
+ALIGN_FULL_PARAGRAPH_MIN_WIDTH_RATIO = 20  # 满行宽段落中位行宽相对行高的最低倍数。
+ALIGN_FULL_PARAGRAPH_LEFT_MAX_RATIO = 0.5  # 满行宽段落的严格左缘偏差上限。
 
 # 无框竖排旁注贴靠归并阈值，使紧贴主体右侧的窄小假名在扫描期并入同一区域。
 UNFRAMED_RUBY_MAX_TILT = math.radians(10)  # 主体与旁注允许的最大倾角差。
@@ -194,18 +190,25 @@ def join_text_fragments(fragments):
 
 
 def _left_aligned(rows):
-    """只在行长差异明显、左缘比中心更齐时采用左对齐。"""
+    """行长参差时按左缘显著优于中心判左对齐；多行满宽正文段按严格左缘齐整判左对齐。"""
     left, top, right, bottom = np.asarray(rows).T
-    height = max(ALIGN_MIN_HEIGHT, np.median(bottom - top))
-    if np.ptp(right - left) < height * ALIGN_WIDTH_SPAN_RATIO:
-        return False
+    height = max(ALIGN_MIN_HEIGHT, np.median(bottom - top))  # 段落中位行高，用于归一化容差。
+    widths = right - left  # 各行宽度数组，用于判断行长跨度与满宽段落特征。
     center = (left + right) / 2
-    left_error = np.max(np.abs(left - np.median(left)))
-    center_error = np.max(np.abs(center - np.median(center)))
-    return left_error <= max(
-        ALIGN_MIN_HEIGHT, height * ALIGN_LEFT_MAX_RATIO
-    ) and center_error >= max(
-        left_error * ALIGN_CENTER_TO_LEFT_RATIO, height * ALIGN_CENTER_MIN_RATIO
+    left_error = np.max(np.abs(left - np.median(left)))  # 各行左缘相对中位数的最大偏移。
+    center_error = np.max(np.abs(center - np.median(center)))  # 各行水平中心相对中位数的最大偏移。
+    if np.ptp(widths) < height * ALIGN_WIDTH_SPAN_RATIO:
+        return bool(
+            len(rows) >= ALIGN_FULL_PARAGRAPH_MIN_LINES
+            and np.median(widths) >= height * ALIGN_FULL_PARAGRAPH_MIN_WIDTH_RATIO
+            and left_error
+            <= max(ALIGN_MIN_HEIGHT, height * ALIGN_FULL_PARAGRAPH_LEFT_MAX_RATIO)
+            and left_error <= center_error
+        )
+    return bool(
+        left_error <= max(ALIGN_MIN_HEIGHT, height * ALIGN_LEFT_MAX_RATIO)
+        and center_error
+        >= max(left_error * ALIGN_CENTER_TO_LEFT_RATIO, height * ALIGN_CENTER_MIN_RATIO)
     )
 
 
@@ -317,49 +320,6 @@ def _connected_lines(lines, adjacent):
     for index, line in enumerate(lines):
         groups.setdefault(find(index), []).append(line)
     return list(groups.values())
-
-
-def group_bubble_lines(lines):
-    """在轮廓格内按两行平均字号判断间距，按本格的书写方向排列文字组。"""
-    if len(lines) < 2:
-        return [lines]
-    direction = text_direction(lines)
-    vertical = direction == "vertical-rl"
-    bounds = [box_bounds(line["box"]) for line in lines]
-    shorts = [min(box_size(line["box"])) for line in lines]
-    cross_limit = (
-        BUBBLE_VERTICAL_COL_GAP_RATIO if vertical else BUBBLE_HORIZONTAL_ROW_GAP_RATIO
-    )
-
-    def adjacent(left, right):
-        """注音与正文纵向重叠，右缘间距也在竖排列距内，无需再次识别注音。"""
-        ax, ay, ar, ab = bounds[left]
-        bx, by, br, bb = bounds[right]
-        scale = (shorts[left] + shorts[right]) / 2
-        dx = max(ax, bx) - min(ar, br)
-        dy = max(ay, by) - min(ab, bb)
-        inline, cross = (dy, dx) if vertical else (dx, dy)
-        return (
-            inline <= BUBBLE_INLINE_GAP_RATIO * scale and cross <= cross_limit * scale
-        )
-
-    chunks = _connected_lines(lines, adjacent)
-
-    def chunk_span(chunk):
-        """累加组内各框长宽比，以纯几何方式度量有效文字跨度。"""
-        total = 0.0
-        for line in chunk:
-            width, height = box_size(line["box"])
-            total += max(width, height) / max(1.0, min(width, height))
-        return total
-
-    # 拦截问叹号、省略号或单字残片被单独切出；原本独立的单字气泡在入口已放行不受影响。
-    if len(chunks) == 1 or any(
-        chunk_span(chunk) < BUBBLE_SPLIT_MIN_SPAN for chunk in chunks
-    ):
-        return [lines]
-    # 距离场把等距像素留给先到的组。先按空间排序，避免检测顺序改变格界。
-    return [chunks[i] for i in line_group_order(chunks, direction)]
 
 
 @dataclass(slots=True)

@@ -34,7 +34,7 @@ import {
   type OutputFolderOpener,
 } from "../file/translation-file-generation-service";
 import type { LogManager, LogWriter } from "../log/log-manager";
-import { LLMClient } from "../llm/llm-client";
+import { LLMClient, type ImageToJpegConverter } from "../llm/llm-client";
 import { PiModelCatalog } from "../llm/pi-model-catalog";
 import { ModelService } from "../model/model-service";
 import { ChatGPTAuthService } from "../auth/chatgpt-auth-service";
@@ -77,6 +77,7 @@ export interface BackendServicesOptions {
   publishEvent: (topic: string, payload: JsonRecord) => void; // 公开事件的传输方式归入口层选择。
   openOutputFolder: OutputFolderOpener; // GUI 专用副作用，CLI 注入空实现
   workerExecution: BackendWorkerExecution; // 入口层注入的 Backend worker 执行配置
+  convertImageToJpeg?: ImageToJpegConverter; // 可选发送副本转码能力，避免共享层依赖 Agent 模块
 }
 
 export interface BackendAppServices {
@@ -182,6 +183,7 @@ export class BackendServices<Agent extends ProjectAgentLifecycle = ProjectAgentL
       catalog: this.modelCatalog,
       providers: this.modelProviders,
       auth: this.modelAuth,
+      ...(options.convertImageToJpeg ? { convertImageToJpeg: options.convertImageToJpeg } : {}),
     });
     this.game_prepare_worker = new GamePrepareWorker(
       workerExecution.kind === "in_process" ? null : workerExecution.gamePrepareWorkerEntryUrl,

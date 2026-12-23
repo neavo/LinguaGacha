@@ -1,35 +1,63 @@
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
-const DETAIL_MAX_CHARS = 240; // 单条原始错误或异常正文在摘要中的最大展示长度，供主控判断且不刷屏。
-const PROBE_MIN_SHEETS = 5; // 总图集数达到该值（> 4 张）时拆分探针与余量两份清单。
-const SESSION_FILE = "session.json"; // 识字会话索引文件名，统一承接单批与多批扫描目录映射。
+import {
+  SESSION_FILE,
+  format_manifest,
+  publish_batch_session,
+  read_batch_entries,
+  read_image_block,
+} from "./batch.mjs";
 
-/** 压缩空白并截断原始文本，便于主控直接结合语义裁决异常原因。 */
-function summarize_detail(text) {
-  if (typeof text !== "string") return null;
-  const compact = text.replace(/\s+/gu, " ").trim();
-  if (!compact) return null;
-  return compact.length <= DETAIL_MAX_CHARS ? compact : `${compact.slice(0, DETAIL_MAX_CHARS)}…`;
+// 识字系统提示词：固定前缀利于自动缓存；不提及简繁区分，避免跨体字干扰。
+const RECOGNITION_SYSTEM_PROMPT = [
+  "你是漫画与图片文本的视觉识字转写器。",
+  "每张图集包含多个带顶部编号栏（如 c01、c02）的切片；切片外围已做浅灰或深炭灰淡化遮罩，请忽略淡化边缘，仅转写内部清晰文字。",
+  '未收到图片时，仅回复：{"_error":"no_image"}',
+  "",
+  "请按以下规则逐字转写每个切片的可见文字：",
+  "1. 按阅读顺序完整抄写全部可见行或列（竖排由右向左），不得遗漏首尾行、不得翻译、不得意译或编造文字。",
+  "2. 严格保留原图文字体系、字形、拼写、大小写、标点与附加符号（如变音符、日语浊点/半浊点与小假名 っ/ッ），禁止自行替换字形。",
+  "3. 将同一自然段内的物理折行合并为连续文本（按空格分词的语言在词间补空格，无空格语言直接相连）；明显分段处可保留 \\n。",
+  "4. 日语汉字旁的细小振假名（ルビ）：常规字典读音一律不输出，只转写主体汉字且不加括号（如 学校 旁注 がっこう -> 学校）；仅当旁注赋予不同含义、外来词或双关读法时，才写作 主体(读音)（如 宇宙 旁注 そら -> 宇宙(そら)，仲間 旁注 フレンド -> 仲間(フレンド)）。",
+  '5. 手写或艺术化的感叹词、语气词、符号与拟声词（如 !?、♡、手写拟声）属于有效文字，须照实转写；仅当切片完全是无字画面、线条或噪点时才返回 ""。',
+  "",
+  "不要过度思考，仅输出严格合法的 JSON 对象，不加代码块或多余说明，键必须与给定切片编号完全一致：",
+  '{"c01":"转写文本","c02":""}',
+].join("\n");
+
+/** 中日文与全角标点跨行直接相连，其余语言（含空格分词的拉丁/谚文）按词界补空格；与 layout.py 一致。 */
+function is_cjk_join_char(character) {
+  const code = character.codePointAt(0);
+  return (
+    (code >= 0x3000 && code <= 0x30ff) ||
+    (code >= 0x3400 && code <= 0x9fff) ||
+    (code >= 0xf900 && code <= 0xfaff) ||
+    (code >= 0xff00 && code <= 0xffef)
+  );
 }
 
-/** 剥离模型偶发包裹的 Markdown 代码块围栏并解析为普通 JSON 对象。 */
-function parse_sheet_json(text) {
-  const trimmed = typeof text === "string" ? text.trim() : "";
-  if (!trimmed) return { ok: false, reason: "empty_response", rawText: trimmed };
-  const fenced = trimmed.match(/^```(?:[a-zA-Z0-9_-]+)?\s*([\s\S]*?)\s*```$/u);
-  const body = fenced ? fenced[1].trim() : trimmed;
-  let value;
-  try {
-    value = JSON.parse(body);
-  } catch {
-    return { ok: false, reason: "invalid_json", rawText: trimmed };
+/** 折叠非密集切片中模型偶发吐出的物理换行，避免进入批译后锁死排版引擎自动折行。 */
+function collapse_line_wraps(text) {
+  let result = "";
+  for (const raw of text.split(/\r?\n/u)) {
+    const piece = raw.trim();
+    if (!piece) continue;
+    if (!result) {
+      result = piece;
+      continue;
+    }
+    const left = [...result].at(-1);
+    const right = [...piece][0];
+    const needsSpace =
+      !is_cjk_join_char(left) &&
+      !is_cjk_join_char(right) &&
+      !"([{'\"-–—".includes(left) &&
+      !".,;:!?)]}'\"".includes(right);
+    result = needsSpace ? `${result} ${piece}` : `${result}${piece}`;
   }
-  if (!value || typeof value !== "object" || Array.isArray(value)) {
-    return { ok: false, reason: "invalid_json_type", rawText: trimmed };
-  }
-  return { ok: true, value, rawText: trimmed };
+  return result;
 }
 
 /** 归一化并校验扫描目录列表，统一单批与多批入参并拒绝重复目录。 */
@@ -55,27 +83,7 @@ function normalize_scan_dirs(scanDirs) {
   return normalized;
 }
 
-/** 生成符合 `batch_llm_request` 路径基准的 POSIX `input_file` 路径（跨盘符时保持绝对路径）。 */
-function format_input_path(requestsDir, inputFile) {
-  return path.relative(requestsDir, inputFile).replaceAll("\\", "/");
-}
-
-/** 构造统一的 `batch_llm_request` 请求清单 JSON 文本（覆盖全量、探针、余量与重试）。 */
-function format_manifest(requestsDir, sheetIds, sheets) {
-  return JSON.stringify(
-    {
-      format: "messages",
-      requests: sheetIds.map((id) => ({
-        id,
-        input_file: format_input_path(requestsDir, sheets[id].inputFile),
-      })),
-    },
-    null,
-    2,
-  );
-}
-
-/** 通过临时文件原子落盘，避免中断产生半截 JSON。 */
+/** 通过临时文件原子落盘，避免中断产生半截重试清单 JSON。 */
 function write_text_atomic(target, content) {
   const temp = `${target}.${randomUUID()}.tmp`;
   try {
@@ -87,9 +95,8 @@ function write_text_atomic(target, content) {
 }
 
 /** 原子写出合并重试请求清单；若最近一次清单与本次完全一致则直接复用，避免重复调用产生垃圾副本。 */
-function write_retry_manifest(requestsDir, sheetIds, sheets) {
-  mkdirSync(requestsDir, { recursive: true });
-  const content = format_manifest(requestsDir, sheetIds, sheets);
+function write_retry_manifest(requestsDir, sheetIds) {
+  const content = format_manifest(sheetIds);
   let attempt = 1;
   while (existsSync(path.join(requestsDir, `retry-${attempt}.json`))) attempt++;
   if (attempt > 1) {
@@ -102,21 +109,14 @@ function write_retry_manifest(requestsDir, sheetIds, sheets) {
 }
 
 /**
- * 汇总单个或多个扫描目录的识字图集索引，原子创建统一识字会话与 `batch_llm_request` 请求清单。
- * 清单直接引用各扫描目录的原始输入文件（零拷贝），单批与多批共享同一套契约。
+ * 汇总单个或多个扫描目录的识字图集索引，直接读取磁盘图集编码为 `batch_llm_request` 请求载荷，
+ * 并原子发布统一识字会话与清单（超过 4 张自动附带探针与余量清单）。
  */
 export function createRecognition(scanDirs, directory) {
   const dirs = normalize_scan_dirs(scanDirs);
-  if (typeof directory !== "string" || !directory.trim()) {
-    throw new Error("Recognition session directory must be a non-empty path");
-  }
-  const target = path.resolve(directory);
-  if (existsSync(target)) {
-    throw new Error("Recognition work directory already exists");
-  }
-
   const batches = []; // 按传入顺序记录各扫描目录及图集张数。
-  const sheets = {}; // 全局顺序请求编号 `s0001..sNNNN` -> 批次下标、原图集编号、输入文件路径与切片映射。
+  const sheets = {}; // 全局顺序请求编号 `s0001..sNNNN` -> 批次下标、原图集编号与切片映射。
+  const requests = []; // 待发布到 `inputs/<id>.json` 的请求载荷列表。
   let nextIndex = 0;
 
   for (let batchIndex = 0; batchIndex < dirs.length; batchIndex++) {
@@ -136,77 +136,47 @@ export function createRecognition(scanDirs, directory) {
 
     for (const sourceSheetId of sourceIds) {
       const info = sourceSheets[sourceSheetId];
-      const absInputFile = path.resolve(recognizeDir, info.inputFile);
-      if (!existsSync(absInputFile)) {
-        throw new Error(`Missing recognition input file: ${absInputFile}`);
+      if (typeof info?.sheetFile !== "string" || !info.sheetFile.trim()) {
+        throw new Error(`Invalid recognition sheet entry: ${sourceSheetId}`);
       }
+      const tiles = info.tiles ?? {};
+      const imageBlock = read_image_block(
+        path.resolve(recognizeDir, info.sheetFile),
+        "recognition sheet image",
+      );
       nextIndex++;
-      const sheetId = `s${String(nextIndex).padStart(4, "0")}`;
-      sheets[sheetId] = {
-        batchIndex,
-        sourceSheetId,
-        inputFile: absInputFile,
-        tiles: info.tiles ?? {},
-      };
+      const requestId = `s${String(nextIndex).padStart(4, "0")}`;
+      sheets[requestId] = { batchIndex, sourceSheetId, tiles };
+      requests.push({
+        id: requestId,
+        payload: {
+          messages: [
+            { role: "system", content: RECOGNITION_SYSTEM_PROMPT },
+            {
+              role: "user",
+              content: [
+                { type: "text", text: `切片编号：${Object.keys(tiles).join(",")}` },
+                imageBlock,
+              ],
+            },
+          ],
+        },
+      });
     }
   }
 
-  const sheetIds = Object.keys(sheets);
-  const stage = path.join(path.dirname(target), `.${path.basename(target)}-${randomUUID()}`);
-  try {
-    mkdirSync(stage, { recursive: true });
-    writeFileSync(
-      path.join(stage, SESSION_FILE),
-      JSON.stringify({ batches, sheets }, null, 2),
-      "utf8",
-    );
-
-    let requestFile = null;
-    let probeRequestFile = null;
-    let restRequestFile = null;
-    if (sheetIds.length > 0) {
-      const stageRequestsDir = path.join(stage, "requests");
-      const finalRequestsDir = path.join(target, "requests"); // 相对路径按最终发布目录计算。
-      mkdirSync(stageRequestsDir, { recursive: true });
-      const write_stage_manifest = (name, ids) => {
-        writeFileSync(
-          path.join(stageRequestsDir, name),
-          format_manifest(finalRequestsDir, ids, sheets),
-          "utf8",
-        );
-        return path.join(finalRequestsDir, name);
-      };
-      requestFile = write_stage_manifest("all.json", sheetIds);
-      if (sheetIds.length >= PROBE_MIN_SHEETS) {
-        probeRequestFile = write_stage_manifest("probe.json", sheetIds.slice(0, 1));
-        restRequestFile = write_stage_manifest("rest.json", sheetIds.slice(1));
-      }
-    }
-
-    renameSync(stage, target);
-    return {
-      directory: target,
-      sheets: sheetIds.length,
-      requestFile,
-      probeRequestFile,
-      restRequestFile,
-      batches,
-    };
-  } finally {
-    rmSync(stage, { recursive: true, force: true });
-  }
+  const published = publish_batch_session(directory, "Recognition session", {
+    requests,
+    session: { batches, sheets },
+  });
+  return { ...published, sheets: requests.length, batches };
 }
 
 /**
  * 解析并合并一份或多份 `batch_llm_request` 结果索引，按原扫描目录分发有效区域并按需生成统一重试清单。
- * 脚本仅做确定性协议解析并保留原始错误或异常回复摘要，是否回退主控由主控结合 `issues` 语义裁决。
+ * 脚本仅做确定性协议解析并保留原始错误或异常回复摘要，是否回退主控由主控结合 `noImage` 与 `issues` 裁决。
  */
 export function readRecognition(directory, resultFiles) {
-  const files = typeof resultFiles === "string" ? [resultFiles] : resultFiles;
-  if (!Array.isArray(files) || files.length === 0) {
-    throw new Error("Expected one or more batch_llm_request result files");
-  }
-
   const root = path.resolve(directory);
   const sessionPath = path.join(root, SESSION_FILE);
   const session = JSON.parse(readFileSync(sessionPath, "utf8"));
@@ -214,85 +184,44 @@ export function readRecognition(directory, resultFiles) {
     throw new Error(`Invalid image recognition session: ${sessionPath}`);
   }
   const sheets = session.sheets;
-  const sheetIds = Object.keys(sheets);
+  const requestIds = Object.keys(sheets);
 
-  const latestBySheet = new Map(); // 已提交图集的最新批次状态、原因与摘要。
+  const latestByRequest = new Map(); // 已提交图集的最新批次状态、原因与摘要。
   const resolvedText = new Map(); // 跨批累积的合法区域原文（`batchIndex/pageId/regionId` -> 字符串）。
 
-  for (const file of files) {
-    const resultPath = path.resolve(file);
-    const resultDir = path.dirname(resultPath);
-    const batch = JSON.parse(readFileSync(resultPath, "utf8"));
-    if (!Array.isArray(batch.requests)) {
-      throw new Error(`Invalid batch_llm_request result index: ${resultPath}`);
-    }
-    for (const entry of batch.requests) {
-      const sheet = sheets[entry.id];
-      if (!sheet) {
-        throw new Error(`Unknown recognition sheet ID in result file: ${entry.id}`);
-      }
-      if (entry.status === "unfinished" || !entry.result_file) {
-        const failed = entry.status === "failed";
-        latestBySheet.set(entry.id, {
-          status: failed ? "failed" : "unfinished",
-          reason: failed ? "missing_result_file" : "unfinished",
-          detail: null,
-        });
-        continue;
-      }
-
-      const item = JSON.parse(readFileSync(path.resolve(resultDir, entry.result_file), "utf8"));
-      if (item.status !== "succeeded" || item.response?.format !== "messages") {
-        latestBySheet.set(entry.id, {
-          status: "failed",
-          reason: "request_failed",
-          detail: summarize_detail(typeof item.error === "string" ? item.error : "request_failed"),
-        });
-        continue;
-      }
-
-      const parsed = parse_sheet_json(item.response.text);
-      if (parsed.ok && parsed.value._error === "no_image") {
-        latestBySheet.set(entry.id, {
-          status: "succeeded",
-          reason: "no_image",
-          detail: summarize_detail(parsed.rawText),
-        });
-        continue;
-      }
-      if (!parsed.ok) {
-        latestBySheet.set(entry.id, {
-          status: "succeeded",
-          reason: parsed.reason,
-          detail: summarize_detail(parsed.rawText),
-        });
-        continue;
-      }
-
-      // 合法 JSON 对象中逐键采纳字符串结果，后序批次可补齐前序缺失键并覆盖旧值。
-      const missingKeys = [];
-      for (const [cid, tile] of Object.entries(sheet.tiles)) {
-        const value = parsed.value[cid];
-        if (typeof value === "string") {
-          resolvedText.set(`${sheet.batchIndex}/${tile.pageId}/${tile.regionId}`, value);
-        } else {
-          missingKeys.push(cid);
-        }
-      }
-      latestBySheet.set(entry.id, {
-        status: "succeeded",
-        reason: missingKeys.length > 0 ? "missing_or_invalid_key" : null,
-        detail:
-          missingKeys.length > 0 ? `missing or invalid keys: ${missingKeys.join(", ")}` : null,
+  for (const entry of read_batch_entries(resultFiles, new Set(requestIds), "recognition sheet")) {
+    if (entry.reason !== null) {
+      latestByRequest.set(entry.id, {
+        status: entry.status,
+        reason: entry.reason,
+        detail: entry.detail,
       });
+      continue;
     }
+
+    // 合法 JSON 对象中逐键采纳字符串结果，后序批次可补齐前序缺失键并覆盖旧值。
+    const sheet = sheets[entry.id];
+    const missingKeys = []; // 本图集中缺失或非字符串类型的切片编号。
+    for (const [cid, tile] of Object.entries(sheet.tiles)) {
+      const value = entry.value[cid];
+      if (typeof value === "string") {
+        resolvedText.set(`${sheet.batchIndex}/${tile.pageId}/${tile.regionId}`, value);
+      } else {
+        missingKeys.push(cid);
+      }
+    }
+    latestByRequest.set(entry.id, {
+      status: "succeeded",
+      reason: missingKeys.length > 0 ? "missing_or_invalid_key" : null,
+      detail: missingKeys.length > 0 ? `missing or invalid keys: ${missingKeys.join(", ")}` : null,
+    });
   }
 
   // 与创建会话时的扫描目录列表 1:1 对应，避免调用方依赖路径字符串键查表。
   const batchResults = session.batches.map((item) => ({
     directory: item.directory,
-    sheetsTotal: item.sheets,
-    sheetsResolved: 0,
+    totalSheets: item.sheets,
+    resolvedSheets: 0,
     recognized: 0,
     droppedEmpty: { unframed: 0, bubble: 0 },
     selected: [],
@@ -301,17 +230,17 @@ export function readRecognition(directory, resultFiles) {
   const droppedEmptyBubbles = []; // 全局被判空气泡明细，供主控排查连体子格或异常空页。
   const issues = []; // 未完全结算的异常图集摘要。
   const unresolved = []; // 缺失有效文本的区域明细，严禁填占位符。
-  const retrySheetIds = []; // 跨批次汇总的待补跑图集编号。
+  const retryRequestIds = []; // 跨批次汇总的待补跑图集请求编号。
   let recognized = 0; // 全局有效非空区域总数。
-  let sheetsResolved = 0; // 全局已完整解出全部切片的图集数。
+  let resolvedSheets = 0; // 全局已完整解出全部切片的图集数。
   let pendingSheets = 0; // 尚未出现在任何结果文件中的图集数（如仅检查探针时）。
 
-  for (const sheetId of sheetIds) {
-    const sheet = sheets[sheetId];
+  for (const requestId of requestIds) {
+    const sheet = sheets[requestId];
     const targetBatch = batchResults[sheet.batchIndex];
     const batchDirectory = targetBatch.directory; // 从唯一事实来源 `session.batches` 读取所属扫描目录。
     const tiles = Object.values(sheet.tiles);
-    const state = latestBySheet.get(sheetId);
+    const state = latestByRequest.get(requestId);
     if (!state) {
       pendingSheets++;
       continue;
@@ -321,7 +250,11 @@ export function readRecognition(directory, resultFiles) {
     for (const tile of tiles) {
       const key = `${sheet.batchIndex}/${tile.pageId}/${tile.regionId}`;
       if (!isNoImage && resolvedText.has(key)) {
-        const text = resolvedText.get(key).trim();
+        const rawText = resolvedText.get(key);
+        const text =
+          tile.dense === true
+            ? rawText.replace(/\r\n?/gu, "\n").trim()
+            : collapse_line_wraps(rawText);
         if (text) {
           targetBatch.selected.push({
             pageId: tile.pageId,
@@ -337,7 +270,7 @@ export function readRecognition(directory, resultFiles) {
             directory: batchDirectory,
             pageId: tile.pageId,
             regionId: tile.regionId,
-            sheetId,
+            requestId,
             sourceSheetId: sheet.sourceSheetId,
           });
         } else {
@@ -351,43 +284,44 @@ export function readRecognition(directory, resultFiles) {
           pageId: tile.pageId,
           regionId: tile.regionId,
           kind: tile.kind,
-          sheetId,
+          requestId,
           sourceSheetId: sheet.sourceSheetId,
           reason: state.reason ?? "missing_or_invalid_key",
         });
       }
     }
     if (sheetComplete) {
-      targetBatch.sheetsResolved++;
-      sheetsResolved++;
+      targetBatch.resolvedSheets++;
+      resolvedSheets++;
     } else {
       issues.push({
-        sheetId,
-        directory: batchDirectory,
-        sourceSheetId: sheet.sourceSheetId,
+        requestId,
         status: state.status,
         reason: state.reason ?? "missing_or_invalid_key",
         detail: state.detail,
+        directory: batchDirectory,
+        sourceSheetId: sheet.sourceSheetId,
       });
-      retrySheetIds.push(sheetId);
+      retryRequestIds.push(requestId);
     }
   }
 
   // 命中丢图哨兵属于通道能力问题，不生成局部补跑清单，交主控整体回退或停止。
-  const hasNoImageSentinel = issues.some((issue) => issue.reason === "no_image");
+  const noImage = issues.some((issue) => issue.reason === "no_image");
   const retryRequestFile =
-    !hasNoImageSentinel && retrySheetIds.length > 0
-      ? write_retry_manifest(path.join(root, "requests"), retrySheetIds, sheets)
+    !noImage && retryRequestIds.length > 0
+      ? write_retry_manifest(path.join(root, "requests"), retryRequestIds)
       : null;
 
   return {
-    status: pendingSheets === 0 && issues.length === 0 ? "complete" : "partial",
-    sheetsTotal: sheetIds.length,
-    sheetsResolved,
+    complete: pendingSheets === 0 && issues.length === 0,
+    totalSheets: requestIds.length,
+    resolvedSheets,
     pendingSheets,
     recognized,
     droppedEmpty,
     droppedEmptyBubbles,
+    noImage,
     issues,
     unresolved,
     retryRequestFile,

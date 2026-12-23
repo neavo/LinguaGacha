@@ -2,7 +2,11 @@ import { describe, expect, it } from "vitest";
 
 import type { JsonRecord } from "../../domain/json";
 import { NO_KEY_REQUIRED } from "../../domain/model";
-import { read_model_request_snapshot, resolve_one_shot_generation_options } from "./llm-request";
+import {
+  read_model_request_snapshot,
+  requires_jpeg_request_images,
+  resolve_one_shot_generation_options,
+} from "./llm-request";
 
 const IDENTITY = { user_agent: "test" };
 
@@ -195,5 +199,26 @@ describe("LLM 请求策略", () => {
       if (level === "HIGH") expect(opts).not.toHaveProperty("temperature");
       else expect(opts.temperature).toBe(0.3);
     }
+  });
+
+  it("仅命中 Vercel 供应商标识或官方网关主机时要求发送 JPEG 图片", () => {
+    expect(
+      requires_jpeg_request_images({
+        provider: "vercel-ai-gateway",
+        baseUrl: "https://proxy.example/v1",
+      }),
+    ).toBe(true);
+    expect(
+      requires_jpeg_request_images({
+        provider: "openai-compatible",
+        baseUrl: "https://ai-gateway.vercel.sh/v1",
+      }),
+    ).toBe(true);
+    expect(
+      requires_jpeg_request_images({
+        provider: "openai-compatible",
+        baseUrl: "https://ai-gateway.vercel.sh.example/v1",
+      }),
+    ).toBe(false);
   });
 });

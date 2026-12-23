@@ -1,6 +1,5 @@
-"""V4.1 自适应掩码高清跨页图集构建与索引生成。"""
+"""自适应掩码高清跨页 WebP 识字图集构建与索引生成。"""
 
-import base64
 import json
 from pathlib import Path
 
@@ -46,26 +45,13 @@ OUTSIDE_KEEP_WEIGHT = 0.15  # 外围像素保留权重，彻底压制邻泡残�
 DENSE_MIN_LINES = 18  # 行数达到该值视为高密长文本块，独占高清图集。
 DENSE_AREA_RATIO = 0.25  # 占页面积超过该比例且行数达到下限时也视为高密块。
 DENSE_AREA_MIN_LINES = 10  # 与占页面积比例联合触发高密独占的最低行数。
-DENSE_MAX_EDGE = 1600  # 高密独占图集最大边长（像素）。
+SHEET_MAX_EDGE = 1600  # 图集画布最长边上限，对齐看图宿主 AGENT_IMAGE_MAX_EDGE 以支持原字节直通。
 
-JPEG_QUALITY = 85  # JPEG 编码质量；避免网关将 WebP 转 PNG 导致载荷膨胀。
+SHEET_WEBP_QUALITY = 75  # 对齐看图宿主首档质量，尺寸和体积达标时可复用原字节。
 
 CANVAS_BG_BGR = (245, 245, 245)  # 图集画布浅灰底色。
 BUBBLE_HEADER_BGR = (140, 70, 20)  # 气泡切片深蓝顶栏。
 UNFRAMED_HEADER_BGR = (30, 110, 210)  # 无框切片暖橙顶栏。
-
-# 无答案泄漏 + 强注音禁令识字提示词；不提及简繁区分，避免跨体字干扰。
-PROMPT_TEMPLATE = (
-    "Transcribe comic text from each labeled tile verbatim.\n"
-    'If no image is visible, reply ONLY: {"_error":"no_image"}\n'
-    "Ignore faded gray/charcoal masked edges. Transcribe ONLY crisp inner text.\n"
-    "- Copy EVERY visible line/column verbatim in reading order (vertical CJK columns right-to-left); never skip opening lines, paraphrase, or invent characters.\n"
-    "- Preserve original script, spelling, punctuation, diacritics, Hangul, Kana (゛/゜/っ/ッ), and Kanji.\n"
-    "- Join line wraps within a tile into one string (space for Latin/Korean, none for CJK).\n"
-    "- Japanese furigana (tiny side kana next to kanji): NEVER output ordinary dictionary readings—transcribe ONLY the main kanji text without parentheses (e.g., 学校 with がっこう -> 学校, 彼女 with かのじょ -> 彼女). ONLY add base(reading) when the side reading gives a completely different meaning, foreign word, or pun (e.g., 宇宙 with そら -> 宇宙(そら), 仲間 with フレンド -> 仲間(フレンド)).\n"
-    '- Stylized/handwritten exclamations, moans, symbols, or SFX (e.g. !?, ん♡) ARE real text—transcribe them. Return "" ONLY if a tile has purely non-text artwork/lines/noise.\n'
-    "Return ONLY a valid JSON object for IDs: {ids}"
-)
 
 
 def _read_area_mask(root, page_id, candidate):
@@ -136,7 +122,7 @@ def _build_tile(image, root, page_id, page_w, page_h, candidate):
         pad = min(
             BUBBLE_DET_PAD_MAX,
             max(BUBBLE_DET_PAD_MIN, round(font_px * BUBBLE_DET_PAD_RATIO)),
-        )
+        )  # 亮区按中位字号自适应外扩像素。
     else:
         pad = max(UNFRAMED_DET_PAD_MIN, round(font_px * UNFRAMED_DET_PAD_RATIO))
 
@@ -147,7 +133,7 @@ def _build_tile(image, root, page_id, page_w, page_h, candidate):
     wy1 = min(page_h, max(ay + ah, dy1) + pad + TILE_CROP_MARGIN)
     wh, ww = wy1 - wy0, wx1 - wx0
 
-    det_mask = np.zeros((wh, ww), np.uint8)
+    det_mask = np.zeros((wh, ww), np.uint8)  # 局部窗口内的文字检测框并集掩码。
     for line in lines:
         pts = np.asarray(line["box"], np.int32) - [wx0, wy0]
         cv2.fillConvexPoly(det_mask, pts, 255)
@@ -187,7 +173,9 @@ def _build_tile(image, root, page_id, page_w, page_h, candidate):
 
     ch, cw = masked.shape[:2]
     if is_dense:
-        scale = min(1.0, DENSE_MAX_EDGE / max(1, ch, cw))
+        max_w = SHEET_MAX_EDGE - 2 * SHEET_GAP
+        max_h = SHEET_MAX_EDGE - HEADER_HEIGHT - 2 * SHEET_GAP
+        scale = min(1.0, max_w / max(1, cw), max_h / max(1, ch))
     else:
         scale = max(MIN_SCALE, min(MAX_UPSCALE, TARGET_FONT_PX / max(1.0, font_px)))
         if (
@@ -200,22 +188,21 @@ def _build_tile(image, root, page_id, page_w, page_h, candidate):
         max_h = SHEET_MAX_HEIGHT - HEADER_HEIGHT - 2 * SHEET_GAP
         scale = min(scale, max_w / max(1, cw), max_h / max(1, ch))
 
-    nw, nh = max(1, round(cw * scale)), max(1, round(ch * scale))
+    nw = max(1, min(max_w, round(cw * scale)))
+    nh = max(1, min(max_h, round(ch * scale)))
     interp = cv2.INTER_CUBIC if scale > 1.0 else cv2.INTER_AREA
     return cv2.resize(masked, (nw, nh), interpolation=interp), is_dense
 
 
 class _SheetPacker:
-    """流式 Shelf 装箱器：满一张即落盘 JPEG 与批量请求输入文件，控制整册峰值内存。"""
+    """流式 Shelf 装箱器：满一张即落盘 WebP 图集，控制整册峰值内存。"""
 
     def __init__(self, recognize_dir: Path):
         """初始化输出目录、索引容器与当前页装箱游标。"""
         self.recognize_dir = recognize_dir
         self.sheets_dir = recognize_dir / "sheets"
-        self.inputs_dir = recognize_dir / "inputs"
         self.sheets_dir.mkdir(parents=True, exist_ok=True)
-        self.inputs_dir.mkdir(parents=True, exist_ok=True)
-        self.sheets_meta = {}  # sheetId -> { sheetFile, inputFile, tiles }。
+        self.sheets_meta = {}  # sheetId -> { sheetFile, tiles }。
         self.sheet_index = 0  # 已落盘图集递增序号。
         self._reset()
 
@@ -229,47 +216,17 @@ class _SheetPacker:
         self.tile_count = 0  # 当前在建图集已放切片数。
 
     def _emit_sheet(self, canvas, tiles):
-        """将已排版图集编码为 JPEG 并同步写出对应 `batch_llm_request` 输入 JSON。"""
+        """将已排版图集编码为 WebP 落盘并登记切片索引。"""
         self.sheet_index += 1
         sheet_id = f"s{self.sheet_index:04d}"
         ok, encoded = cv2.imencode(
-            ".jpg", canvas, [cv2.IMWRITE_JPEG_QUALITY, JPEG_QUALITY]
+            ".webp", canvas, [cv2.IMWRITE_WEBP_QUALITY, SHEET_WEBP_QUALITY]
         )
         if not ok:
             raise ValueError(f"Failed to encode recognition sheet: {sheet_id}")
-        raw_bytes = encoded.tobytes()
-
-        sheet_rel = f"sheets/{sheet_id}.jpg"
-        input_rel = f"inputs/{sheet_id}.json"
-        (self.recognize_dir / sheet_rel).write_bytes(raw_bytes)
-
-        ids = ",".join(tiles.keys())
-        payload = {
-            "messages": [
-                {
-                    "role": "user",
-                    "content": [
-                        {
-                            "type": "image",
-                            "mime_type": "image/jpeg",
-                            "data": base64.b64encode(raw_bytes).decode("ascii"),
-                        },
-                        {
-                            "type": "text",
-                            "text": PROMPT_TEMPLATE.replace("{ids}", ids),
-                        },
-                    ],
-                }
-            ]
-        }
-        (self.recognize_dir / input_rel).write_text(
-            json.dumps(payload, ensure_ascii=False), encoding="utf-8"
-        )
-        self.sheets_meta[sheet_id] = {
-            "sheetFile": sheet_rel,
-            "inputFile": input_rel,
-            "tiles": tiles,
-        }
+        sheet_rel = f"sheets/{sheet_id}.webp"
+        (self.recognize_dir / sheet_rel).write_bytes(encoded.tobytes())
+        self.sheets_meta[sheet_id] = {"sheetFile": sheet_rel, "tiles": tiles}
 
     def flush(self):
         """将当前缓冲区中的普通切片合成为一张图集并落盘。"""
@@ -334,7 +291,7 @@ class _SheetPacker:
 
 
 def build_recognition_pack(root: Path, pages, *, load_image):
-    """按页序生成跨页高清识字图集、输入载荷与索引；批量请求清单交由 Node 侧统一编排。"""
+    """按页序生成跨页高清 WebP 识字图集与索引；批量请求载荷与清单交由 Node 侧统一构建。"""
     recognize_dir = root / "recognize"
     recognize_dir.mkdir(parents=True, exist_ok=True)
     packer = _SheetPacker(recognize_dir)
@@ -351,8 +308,8 @@ def build_recognition_pack(root: Path, pages, *, load_image):
             meta = {
                 "pageId": page_id,
                 "regionId": candidate["regionId"],
-                "group": candidate["group"],
                 "kind": candidate["kind"],
+                "dense": is_dense,
             }
             packer.add(meta, tile, is_dense)
     packer.flush()

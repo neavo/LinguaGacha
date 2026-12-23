@@ -68,6 +68,7 @@ INSPECT_GRID_MAJOR = 100  # 刻度参考图主网格间距（归一化单位）�
 INSPECT_GRID_MINOR = 50  # 刻度参考图辅助网格间距（归一化单位）。
 STROKE_CLOSE_RADIUS = 1  # 只闭合纯色底笔画内的像素级缺口，保留字间空隙。
 BUBBLE_OVERMASK_RATIO = 0.85  # 笔画占比过高时，模型可能误选了泡底或光晕。
+PARTIAL_BUBBLE_CONTAIN_RATIO = 0.90  # 早到小框几乎完全落入后续大框的面积占比门槛，用于识别半截重复残框。
 EDIT_RING_RADIUS = 6  # 采样无框笔画或手工选区外环背景的半径（像素）。
 RIDE_STROKE_DILATE = 1  # 骑泡无框真实笔画保护外扩像素，覆盖抗锯齿边缘。
 RECLAIM_COLOR_TOL = 20  # 消字后气泡同色回补的通道色差容差。
@@ -275,8 +276,8 @@ class _RawBubble:
     hits: set[int]  # 当前占有像素覆盖的 OCR 下标集合。
 
 
-def _scan_bubble_masks(raw_masks, supports, shape):
-    """清理单泡碎片与无字空泡、执行嵌套独立小泡让渡，再沿气泡外边界统一内缩。"""
+def _scan_bubble_masks(raw_masks, supports, raw_records, shape):
+    """清理单泡碎片与无字空泡、执行嵌套小泡与半截重复残框的对称让渡，再沿气泡外边界统一内缩。"""
     raw_occupied = np.zeros(shape, np.uint16)  # 原始未内缩气泡占位编号图。
     raw_bubbles: dict[int, _RawBubble] = {}
     for owner, (_, raw_mask) in enumerate(raw_masks, 1):
@@ -292,15 +293,33 @@ def _scan_bubble_masks(raw_masks, supports, shape):
         existing = raw_occupied[roi]
         sub_mask = sub > 0
         j_area = int(np.count_nonzero(sub_mask))
-        # 仅当双方各自承托独立文字且新泡更小时，将交集让渡给嵌套小泡，避免撕裂连体泡重复子框。
-        yielded = {
-            int(prev)
-            for prev in np.unique(existing[sub_mask])
-            if prev
-            and j_area < raw_bubbles[int(prev)].area
-            and (hit_ids - raw_bubbles[int(prev)].hits)
-            and (raw_bubbles[int(prev)].hits - hit_ids)
-        }
+        # 两种对称让渡：
+        # 1) 嵌套独立小泡：新泡更小，且双方各自承托独立文字，保留内嵌小泡边界；
+        # 2) 半截重复残框：旧泡更小、几乎完全落入新泡内、文字被新泡真包含且切穿新泡独有文字核，
+        #    交由完整大泡整片收回，再由下游 `partition.split_bubble` 沿物理轮廓分格。
+        yielded = set()
+        for prev_raw in np.unique(existing[sub_mask]):
+            prev = int(prev_raw)
+            if not prev:
+                continue
+            item = raw_bubbles[prev]
+            extra_hits = hit_ids - item.hits
+            if not extra_hits:
+                continue
+            prev_only = item.hits - hit_ids
+            if j_area < item.area and prev_only:
+                yielded.add(prev)
+            elif (
+                item.area < j_area
+                and not prev_only
+                and int(np.count_nonzero((existing == prev) & sub_mask))
+                >= item.area * PARTIAL_BUBBLE_CONTAIN_RATIO
+            ):
+                extra_cores = partition.core_mask(
+                    sub_mask.shape, [raw_records[i] for i in extra_hits], (bx, by)
+                )
+                if np.any((existing == prev) & (extra_cores > 0)):
+                    yielded.add(prev)
         claim_mask = sub_mask & (
             (existing == 0)
             if not yielded
@@ -349,13 +368,18 @@ def _scan_bubble_masks(raw_masks, supports, shape):
                 continue
             nx, ny, nw, nh = cv2.boundingRect(p_cleaned)
             p_sub = p_cleaned[ny : ny + nh, nx : nx + nw]
+            new_hits = partition.covered_ocr_ids(
+                p_sub, (px + nx, py + ny), supports, item.hits
+            )
+            if not new_hits:
+                raw_occupied[p_roi][p_cleaned > 0] = 0
+                del raw_bubbles[prev]
+                continue
             raw_bubbles[prev] = _RawBubble(
                 inset=item.inset,
                 box=(px + nx, py + ny, nw, nh),
                 area=int(np.count_nonzero(p_sub)),
-                hits=partition.covered_ocr_ids(
-                    p_sub, (px + nx, py + ny), supports, item.hits
-                ),
+                hits=new_hits,
             )
 
     occupied = np.zeros(shape, np.uint16)  # 外缘内缩后的最终气泡归属编号图。
@@ -391,7 +415,7 @@ def _scan_bubble_masks(raw_masks, supports, shape):
 
 
 def scan_page(spec, root, runtime):
-    """执行单页文字检测、气泡分割、轮廓加文字间距分格与无框归并。"""
+    """执行单页文字检测、气泡分割、轮廓分格与无框归并。"""
     page_id = spec["pageId"]
     image, orientation = load_source_image(root / spec["original"])
     image, _ = _inference_view(image)
@@ -407,6 +431,7 @@ def scan_page(spec, root, runtime):
     occupied, bubble_masks = _scan_bubble_masks(
         postprocess(raw, proto, (height, width), tensor.shape[2:]),
         supports,
+        raw_records,
         (height, width),
     )
 
@@ -489,7 +514,7 @@ def scan_page(spec, root, runtime):
 
 
 def scan(args, runtime):
-    """整批共享检测与气泡分割会话，扫描结束后生成跨页 V4.1 识字图集与索引。"""
+    """整批共享检测与气泡分割会话，扫描结束后生成跨页 WebP 识字图集与索引。"""
     root = Path(args["output"])
     results = _run_pages(
         args["pages"],

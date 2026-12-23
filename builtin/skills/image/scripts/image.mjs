@@ -7,6 +7,7 @@ import { edit_regions, prepare_book, repartition, set_image_bubble_layout } from
 
 export { render } from "./render.mjs";
 export { createRecognition, readRecognition } from "./recognition.mjs";
+export { createQaInspection, readQaInspection } from "./qa.mjs";
 export { missing_models, prepare_models } from "./models.mjs";
 
 // 两个技能共用 uv 环境。升级 ORT 或 OCR 时，同步更新 `media/scripts/media.mjs` 中相同包的版本。

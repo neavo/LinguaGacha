@@ -71,10 +71,10 @@ import { read_agent_compaction_result, type AgentCompactionResult } from "./agen
 import { AgentChatView, assistant_entry_id } from "./agent-chat-view";
 import { AGENT_KEEP_RECENT_TOKENS, read_agent_chat_context } from "./agent-chat-context";
 import type { AgentImageService } from "./agent-image-service";
+import { requires_jpeg_request_images } from "../llm/llm-request";
 import {
   narrow_request_image_limit,
   prepare_request_images,
-  requires_jpeg_request_images,
   resolve_request_image_limit,
   type AgentRequestImageLimit,
 } from "./agent-request-image-budget";

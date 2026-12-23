@@ -7,23 +7,31 @@ import {
   build_model_request_snapshot,
   read_request_connection,
   read_request_timeout_ms,
+  requires_jpeg_request_images,
   type ModelRequestSnapshot,
 } from "./llm-request";
 import { resolve_one_shot_pi_request } from "./llm-pi";
 import { resolve_connection_capability, type ModelProviderCatalogReader } from "./model-capability";
 import type { PiModelCatalogReader } from "./pi-model-catalog";
-import type { LLMRequestBody, LLMClientPort, LLMRequestResult } from "./llm-types";
+import type { LLMMessage, LLMRequestBody, LLMClientPort, LLMRequestResult } from "./llm-types";
 import type { ChatGPTAuthService } from "../auth/chatgpt-auth-service";
 import { AppError } from "../../shared/error";
 import { observe_chatgpt_request } from "./chatgpt-request";
 
 import type { AcpService } from "../acp/acp-service";
 
+/** 将单张非 JPEG 图片透明转为发送用 Base64 JPEG，复用宿主转码与缓存。 */
+export type ImageToJpegConverter = (
+  image: Readonly<{ type: "image"; data: string; mimeType: string }>,
+  signal: AbortSignal,
+) => Promise<string>;
+
 /** 构造 OneShot LLMClient 所需的依赖注入项。 */
 interface LLMClientOptions {
   providers: ModelProviderCatalogReader;
   acp?: Pick<AcpService, "complete_one_shot">;
   auth?: Pick<ChatGPTAuthService, "bind" | "resolve">;
+  convertImageToJpeg?: ImageToJpegConverter; // 可选 WebP 发送副本转码回调，命中 Vercel 网关时透明启用
   userAgent: string; // 由应用元信息层注入，LLMClient 不读取 version.txt
   catalog: PiModelCatalogReader;
 }
@@ -113,9 +121,15 @@ export class LLMClient implements LLMClientPort {
         });
         return await this.options.acp.complete_one_shot(snapshot, body.messages, request_signal);
       }
-      const request = resolve_one_shot_pi_request(
+      const messages = await prepare_request_messages(
         snapshot,
         body.messages,
+        request_signal,
+        this.options.convertImageToJpeg,
+      );
+      const request = resolve_one_shot_pi_request(
+        snapshot,
+        messages,
         request_signal,
         capability,
         on_effective_model,
@@ -193,6 +207,52 @@ export class LLMClient implements LLMClientPort {
       clearTimeout(timer);
     }
   }
+}
+
+/** 仅在向 Vercel 网关发送 WebP 时透明转为 JPEG，避免网关转成 PNG 放大请求体且不修改原消息。 */
+async function prepare_request_messages(
+  snapshot: ModelRequestSnapshot,
+  messages: LLMMessage[],
+  signal: AbortSignal,
+  convert?: ImageToJpegConverter,
+): Promise<LLMMessage[]> {
+  if (
+    !convert ||
+    !requires_jpeg_request_images({
+      provider: snapshot.provider_id_pi || snapshot.provider,
+      baseUrl: snapshot.endpoint.base_url,
+    })
+  ) {
+    return messages;
+  }
+  const has_webp = messages.some(
+    (message) =>
+      message.role === "user" &&
+      Array.isArray(message.content) &&
+      message.content.some((part) => part.type === "image" && part.mime_type === "image/webp"),
+  );
+  if (!has_webp) return messages; // 不含 WebP 时直接复用原引用，避免纯文本与 JPEG 请求额外分配
+  const converted: LLMMessage[] = []; // 浅拷贝消息数组，确保不修改调用方持有的原始消息对象
+  for (const message of messages) {
+    if (message.role !== "user" || !Array.isArray(message.content)) {
+      converted.push(message);
+      continue;
+    }
+    const content = [];
+    for (const part of message.content) {
+      if (part.type === "image" && part.mime_type === "image/webp") {
+        const data = await convert(
+          { type: "image", data: part.data, mimeType: part.mime_type },
+          signal,
+        );
+        content.push({ type: "image" as const, mime_type: "image/jpeg", data });
+      } else {
+        content.push(part);
+      }
+    }
+    converted.push({ role: "user", content });
+  }
+  return converted;
 }
 
 /** 从单次 HTTP 响应中提取的状态与重试等待信息。 */
