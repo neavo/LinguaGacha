@@ -44,6 +44,7 @@ export function create_agent_workspace_run_tool(options: {
   const directory_rows = restricted
     ? [
         "|`ws.workDirectory`|读写|当前子代理专属目录（脚本与日志位于其下 `runs/`），所有输出一律写于此|",
+        "|`work/` 中主控指定的交接文件|只读|主控预先准备的分片或锚点文件，禁止修改专属目录外的 `work/`|",
         "|`uploads/`|只读|用户在当前对话中上传的文件|",
         "|`sources/<file_path>` 与快照数据集|只读|本次脚本开始时的工程原稿与数据|",
         "|`ws.userSkillDirectory`|只读|应用级共享用户技能根目录|",

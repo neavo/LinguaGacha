@@ -1,9 +1,9 @@
 ---
 name: text-preserve
-description: 查询、解释、提取、检查、修改或整理文本保护规则，或判断控制符、占位符、标签等是否需要保护时使用
+description: 查询、解释、提取、检查、修改或整理文本保护规则时使用
 ---
 
-本技能管理工程 `text_preserve` 文本保护规则。按任务形态选择执行章节：
+本技能管理工程 `text_preserve` 文本保护规则。按任务形态选择执行章节（子代理仅遵循「规则判据」、取证方法与「取证脚本」）：
 
 |任务形态|执行章节|
 |---|---|
@@ -48,23 +48,28 @@ description: 查询、解释、提取、检查、修改或整理文本保护规�
 
 # 提取与整理
 
-仅在提取保护结构、发现遗漏或系统整理保护规则时执行本节，全程遵循上方「规则判据」。
+仅在提取保护结构、发现遗漏或系统整理保护规则时由主控主持执行，全程遵循上方「规则判据」。
 
 ## 任务范围与循环约定
 
 - **覆盖范围**：用户未限定范围时覆盖当前工程全文；用户指定问题时围绕该问题及其必要关联开展调查。
-- **分析方式**：用 `workspace_run` 脚本执行全量检索、统计与特征筛选；在当前对话中阅读分散采样与脚本命中的语境完成语义判断，仅在用户明确要求逐条通读时才逐条分析。
-- **自启发循环**：遵循系统指令「自启发循环」与「种子账本」规范，本流程的具体约定如下：
+- **自启发循环**：遵循系统指令「自启发循环」，本流程的基本约定如下：
 
 |要素|本流程约定|
 |---|---|
-|循环入口|从至少 3 个不连续的内容区域中分散采样至少一个业务单元作为本轮数据集|
-|变更提交|循环轮次内准备变更数据但暂不提交；全部轮次验收通过后在「交付」阶段合并一次 `workspace_apply` 提交|
+|循环入口|从至少 3 个不连续的内容区域分散采样至少一个业务单元作为本轮数据集|
+|变更提交|循环轮次内暂存变更方案，全部轮次验收通过后在交付阶段与 `quality_rules.text_preserve` 模式合并一次 `workspace_apply` 提交|
 |领域种子示例|`检索与已确认占位符 {name} 相似的花括号片段，结合来源格式与语境核验替换用途、参数变体与自然语言边界。`|
+
+按系统指令「并行与隔离调查」启用 `subagent` 时的本流程分工：
+
+- **高门槛与分桶**：单格式、结构类型少或待核验量小的工程由主控直接完成；仅在多格式混合、大文本或存在多个独立语法家族时派发 2–4 路——入口轮按文件格式或分散区段切分，种子轮按独立语法家族分桶（同一定界符家族的全部变体如 `<br>`、`<br/>`、`<color=...>` 必须同桶）。
+- **子代理产出**：运行 `scanPatterns` 与反例语境核验，产出候选结构、安全表达式建议、自然语言反例与新种子。
+- **主控独占收口**：统一核验跨桶正则的包含、重叠与重复写法，维护覆盖关系图并验收最终集合。
 
 ## 调查与建模
 
-循环入口与后续种子调查均按下文取证、判断和验收，相关模式可以合批调查。将证据位置、对象结论、实际处理范围和未决事项按轮号保存到业务工作材料，并同步关系图与规则方案。
+循环入口与后续种子调查均按下文取证、判断和验收，相关模式可以合批调查。主控汇总每轮结果，将证据位置、对象结论、实际处理范围和未决事项按轮号保存到业务工作材料，并同步更新关系图与规则方案。
 
 ### 种子探查
 
@@ -117,18 +122,20 @@ description: 查询、解释、提取、检查、修改或整理文本保护规�
 
 # 取证脚本
 
-本包脚本通过 `@lg-skill/text-preserve/scripts/scan-patterns.mjs` 导入，数据集优先通过 `ws.iterDataset` / `ws.readDataset` 读取；需要限制调查范围时传入按范围筛选后的条目流并保存扫描范围。
+本包脚本通过 `@lg-skill/text-preserve/scripts/scan-patterns.mjs` 导入，数据集优先通过 `ws.iterDataset` / `ws.readDataset` 读取；完整结果按需保存到当前工作目录（主控写 `work/`，子代理写 `ws.workDirectory`），限制调查范围时传入筛选后的条目流并保存扫描范围。
 
 ## 正则安全扫描
 
 ```js
+import path from 'node:path';
 import { writeFile } from 'node:fs/promises';
 import { scanPatterns } from '@lg-skill/text-preserve/scripts/scan-patterns.mjs';
 
+const outDir = ws.workDirectory ?? 'work';
 const evidence = await scanPatterns(ws.iterDataset('items'), {
   patterns: [{ key: 'player', source: String.raw`\{player_name\}` }],
 });
-await writeFile('work/preserve-evidence.json', JSON.stringify(evidence));
+await writeFile(path.join(outDir, 'preserve-evidence.json'), JSON.stringify(evidence));
 console.log(evidence.patterns.map(({ key, error, match_count, zero_length_match_count }) => ({
   key, error, match_count, zero_length_match_count,
 })));
