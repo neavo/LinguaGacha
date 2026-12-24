@@ -2,15 +2,13 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { index_project_items } from "./pages.mjs";
 
-const SHARD_MIN_IMAGES = 10; // 同目录/同资产相邻小片合并与启用多片并行的图数门槛。
-const SHARD_MAX_IMAGES = 25; // 单片预览图上限，控制大包 TTFB 与重试成本。
-const SHARD_MAX_WORKLOAD = 260; // 单片工作量上限（图数×4 + 区域数），避免高密页失衡。
-const IMAGE_WEIGHT = 4; // 每张预览图折算的区域数。
+const SHARD_TARGET_PAGES = 10; // 每组目标页数。
+const SHARD_MAX_PAGES = 15; // 单组页数上限；超出时资产内均分，相邻合并也不超过该值。
+const SHARD_MIN_PAGES = 5; // 低于该页数视为过碎残片，不单独成组（整批不足该页数除外）。
 const QA_BATCH_MAX_IMAGES = 5; // 每批最多并发查看 5 张 QA 预览图，防止视觉稀释放水。
 const QA_SPREAD_BATCH_MAX_IMAGES = 3; // 含宽幅双页跨页时进一步收紧单批画幅。
 const SPREAD_ASPECT_RATIO = 1.4; // 单页宽高比达到该值视为宽幅双页，降低同批画幅密度。
 const BATCH_TEXT_MAX_BYTES = 14 * 1024; // 留足余量低于 `workspace_run` 16 KiB stdout 截断上限。
-const MIN_PREFIX_CLUSTER_AVG = 3; // 同目录文件名按前缀聚类的平均簇长下限。
 
 const SMALL_FONT_THRESHOLD = 12; // 渲染报告统计与新增低字号对比门槛。
 const EXTREME_SMALL_FONT_THRESHOLD = 8; // 绝对极低字号硬门槛，无论首轮是否存在都触发客观复核。
@@ -40,71 +38,22 @@ const read_json = (input) =>
 /** 构造资产与页编号的复合键，使用 NUL 分隔避免与路径字符冲突。 */
 const page_key = (assetPath, pageId) => `${assetPath}\0${pageId}`;
 
-/** 去掉末尾页码、跨页范围和紧邻分隔符，保留前面的章节前缀。 */
-function page_prefix(file) {
-  return path.posix
-    .parse(file)
-    .name.replace(/[\s._-]*\d+(?:[-~]\d+)?$/u, "")
-    .replace(/[\s._-]+$/u, "")
-    .toLowerCase();
-}
-
-/** 按自然顺序将相邻同键元素聚合为连续分组。 */
-function group_adjacent(items, getKey) {
+/** 将连续页序列均分为 `count` 组，前 `pages.length % count` 组多 1 页，避免切出孤儿尾页。 */
+function split_pages_evenly(pages, count) {
+  const size = Math.floor(pages.length / count); // 每组基准页数。
+  const extra = pages.length % count; // 需多分配 1 页的前置组数。
   const groups = [];
-  for (const item of items) {
-    const key = getKey(item);
-    const last = groups.at(-1);
-    if (last && last.key === key) last.items.push(item);
-    else groups.push({ key, items: [item] });
+  for (let i = 0, offset = 0; i < count; i++) {
+    const length = size + (i < extra ? 1 : 0);
+    groups.push(pages.slice(offset, offset + length));
+    offset += length;
   }
   return groups;
 }
 
-/** 单页不能跨分片。每次取页前同时检查图数与区域负担，避免稀疏页集中到末片。 */
-function split_by_workload(pages, splitSingleGroup) {
-  const images = pages.reduce((sum, page) => sum + page.qaFiles.length, 0);
-  const load = pages.reduce((sum, page) => sum + page_workload(page), 0);
-  const count = Math.max(
-    Math.ceil(images / SHARD_MAX_IMAGES),
-    Math.ceil(load / SHARD_MAX_WORKLOAD),
-  );
-  // 单组且预览图数超过单片下限时，按图数拆出多片供并行处理。
-  const target =
-    load / (splitSingleGroup && count === 1 ? Math.ceil(images / SHARD_MIN_IMAGES) : count);
-  const blocks = [];
-  for (const page of pages) {
-    const weight = page_workload(page);
-    let block = blocks.at(-1);
-    if (
-      !block ||
-      block.images + page.qaFiles.length > SHARD_MAX_IMAGES ||
-      block.load + weight > SHARD_MAX_WORKLOAD ||
-      block.load + weight / 2 >= target
-    ) {
-      block = { pages: [], images: 0, load: 0 };
-      blocks.push(block);
-    }
-    block.pages.push(page);
-    block.images += page.qaFiles.length;
-    block.load += weight;
-  }
-  return blocks;
-}
-
-/** 条漫按实际预览图数计费，密集页另计区域数。 */
-const page_workload = (page) => page.qaFiles.length * IMAGE_WEIGHT + page.entries.length;
-
-/** 从报告 `path` 中剥离资产前缀，还原相对页路径供文件聚类使用。 */
-function extract_relative_path(assetPath, fullPath) {
-  const prefix = `${assetPath.replaceAll("\\", "/").replace(/\.image$/iu, "")}/`;
-  const normalized = String(fullPath ?? "").replaceAll("\\", "/");
-  return normalized.startsWith(prefix) ? normalized.slice(prefix.length) : normalized;
-}
-
 /** 统一从 `planQa` 产物读取全部非空分片。 */
 function read_plan_shards(plan) {
-  const shards = Array.isArray(plan?.shards) && plan.shards.length ? plan.shards : null;
+  const shards = Array.isArray(plan?.shards) && plan.shards.length ? plan.shards : null; // 非空分片列表。
   if (!shards || shards.some((s) => !Array.isArray(s?.pages) || !s.pages.length)) {
     throw new Error("Invalid QA plan: expected non-empty shards");
   }
@@ -116,8 +65,8 @@ function read_report_pages(input, requireQa = false) {
   const data = read_json(input);
   if (!requireQa && Array.isArray(data?.shards))
     return read_plan_shards(data).flatMap((s) => s.pages);
-  const targets = Array.isArray(data) ? data : [data];
-  const pages = [];
+  const targets = Array.isArray(data) ? data : [data]; // 统一归一化为目标数组。
+  const pages = []; // 汇总后的标准化页面列表。
   for (const target of targets) {
     const reportPath = target?.report?.path;
     if (requireQa && (!is_non_empty_string(target?.qa_path) || !is_non_empty_string(reportPath))) {
@@ -130,14 +79,15 @@ function read_report_pages(input, requireQa = false) {
       throw new Error(`Invalid image report: ${reportPath ?? target}`);
     }
     for (const file of report.files) {
-      const qaFiles = requireQa ? file.qaFiles.map((rel) => path.resolve(target.qa_path, rel)) : [];
+      const qaFiles = requireQa
+        ? (file.qaFiles ?? []).map((rel) => path.resolve(target.qa_path, rel))
+        : []; // 看图模式下的绝对 QA 预览图路径列表。
       if (requireQa && !qaFiles.length) {
         throw new Error(`Missing QA preview path in report for page: ${file.pageId}`);
       }
       pages.push({
         asset_path: report.asset_path,
         pageId: file.pageId,
-        relativePath: extract_relative_path(report.asset_path, file.path),
         path: file.path,
         width: file.width,
         height: file.height,
@@ -184,79 +134,50 @@ export function find_extreme_small_font_ids(entries) {
   return flagged;
 }
 
-/** 构建单个分片摘要对象。 */
-function build_shard_record(shardId, pages) {
-  const imageCount = pages.reduce((sum, page) => sum + page.qaFiles.length, 0);
-  const regionCount = pages.reduce((sum, page) => sum + (page.entries?.length ?? 0), 0);
-  const workload = imageCount * IMAGE_WEIGHT + regionCount;
-  return {
-    shardId,
-    pageCount: pages.length,
-    imageCount,
-    regionCount,
-    workload,
-    assets: [...new Set(pages.map((page) => page.asset_path))],
-    pages,
-  };
-}
-
 /**
  * 从渲染报告生成子代理 QA 分片计划：
- * - 按资产与目录聚类，不跨资产硬拼；
- * - 按工作量（图数 + 区域密度）均衡切分并按重→轻（LPT）排序，减少最后一片的等待时间。
+ * - 按连续资产聚合，超过 `SHARD_MAX_PAGES` 的资产按约 10 页/组在资产内均分；
+ * - 合并相邻小组并消除低于 `SHARD_MIN_PAGES` 的过碎残片，大组优先启动以缩短并发长尾。
  */
 export function planQa(targets) {
-  const pages = read_report_pages(targets, true);
-  const totalImages = pages.reduce((sum, page) => sum + page.qaFiles.length, 0);
+  const pages = read_report_pages(targets, true); // 全部待检页面。
+  const totalImages = pages.reduce((sum, page) => sum + page.qaFiles.length, 0); // 全部预览图切片总数。
 
-  const entries = pages.map((page) => {
-    const file = page.relativePath;
-    return {
-      page,
-      directory: page.asset_path + "\0" + path.posix.dirname(file),
-      prefix: page_prefix(file),
-    };
-  });
-  const clusters = group_adjacent(entries, (entry) => entry.directory).flatMap(({ items }) => {
-    const groups = group_adjacent(items, (entry) => entry.prefix);
-    return items.length / groups.length < MIN_PREFIX_CLUSTER_AVG ? [{ items }] : groups;
-  });
+  const assets = []; // 按连续 `asset_path` 聚合的资产页组。
+  for (const page of pages) {
+    const last = assets.at(-1);
+    if (last && last[0].asset_path === page.asset_path) last.push(page);
+    else assets.push([page]);
+  }
+  const initial = assets.flatMap((group) =>
+    group.length <= SHARD_MAX_PAGES
+      ? [group]
+      : split_pages_evenly(group, Math.max(2, Math.round(group.length / SHARD_TARGET_PAGES))),
+  ); // 资产内均分后的初始分块。
 
-  const blocks = clusters.flatMap(({ items }) =>
-    split_by_workload(
-      items.map(({ page }) => page),
-      clusters.length === 1,
-    ),
-  );
-  // 相邻小片优先在目录内合并，再尝试同一资产；超过单角色门槛时至少保留两片供并行处理。
-  const minBlocks = totalImages > SHARD_MIN_IMAGES ? 2 : 1;
-  for (const sameDirectory of [true, false]) {
-    for (let i = 1; i < blocks.length && blocks.length > minBlocks;) {
-      const left = blocks[i - 1];
-      const right = blocks[i];
-      const a = left.pages.at(-1);
-      const b = right.pages[0];
-      if (
-        a.asset_path !== b.asset_path ||
-        (sameDirectory &&
-          path.posix.dirname(a.relativePath) !== path.posix.dirname(b.relativePath)) ||
-        Math.min(left.images, right.images) >= SHARD_MIN_IMAGES ||
-        left.images + right.images > SHARD_MAX_IMAGES ||
-        left.load + right.load > SHARD_MAX_WORKLOAD
-      ) {
-        i++;
-        continue;
-      }
-      left.pages.push(...right.pages);
-      left.images += right.images;
-      left.load += right.load;
-      blocks.splice(i, 1);
+  // 合并相邻小组；若超上限且任一侧为过碎残片则一分为二（总长必在 16~19，均分为 8~10）。
+  const blocks = []; // 归并后的最终页组列表。
+  for (const group of initial) {
+    const prev = blocks.at(-1);
+    if (prev && prev.length + group.length <= SHARD_MAX_PAGES) {
+      prev.push(...group);
+    } else if (prev && (prev.length < SHARD_MIN_PAGES || group.length < SHARD_MIN_PAGES)) {
+      blocks.splice(-1, 1, ...split_pages_evenly([...prev, ...group], 2));
+    } else {
+      blocks.push(group);
     }
   }
-  // 稳定降序让重片先启动，等重时保留原顺序。
+
+  // 按页数稳定降序编号，大组优先占用并发槽。
   const shards = blocks
-    .sort((a, b) => b.load - a.load)
-    .map((block, index) => build_shard_record(`s${index + 1}`, block.pages));
+    .sort((a, b) => b.length - a.length)
+    .map((group, index) => ({
+      shardId: `s${index + 1}`,
+      pageCount: group.length,
+      imageCount: group.reduce((sum, page) => sum + page.qaFiles.length, 0),
+      assets: [...new Set(group.map((page) => page.asset_path))],
+      pages: group,
+    }));
 
   return {
     totalPages: pages.length,
@@ -286,22 +207,26 @@ function page_text(page, index, total) {
 
 /** 按字节上限切分超长单页文本：优先在行尾断开避免腰斩条目，仅单行超限时按码点切分。 */
 function split_text_chunks(text, maxBytes) {
-  const chunks = [];
-  let current = "";
-  let currentBytes = 0;
+  const chunks = []; // 切分后的文本块列表。
+  let current = ""; // 当前正在累积的文本块。
+  let currentBytes = 0; // 当前文本块的 UTF-8 字节数。
 
   /** 追加片段，超出上限时先切出当前块。 */
   const push_piece = (piece, separator) => {
-    const prefix = current ? separator : "";
-    const pieceBytes = Buffer.byteLength(prefix + piece);
-    if (current && currentBytes + pieceBytes > maxBytes) {
+    const pieceBytes = Buffer.byteLength(piece);
+    const sepBytes = Buffer.byteLength(separator);
+    if (current && currentBytes + sepBytes + pieceBytes > maxBytes) {
       chunks.push(current);
       current = "";
       currentBytes = 0;
     }
-    const next = current ? `${current}${separator}${piece}` : piece;
-    current = next;
-    currentBytes = Buffer.byteLength(next);
+    if (current) {
+      current += separator + piece;
+      currentBytes += sepBytes + pieceBytes;
+    } else {
+      current = piece;
+      currentBytes = pieceBytes;
+    }
   };
 
   for (const line of text.split("\n")) {
@@ -323,14 +248,16 @@ function split_text_chunks(text, maxBytes) {
 
 /** 将分片页面切成图文同步批次：控图数密度（常规 <= 5、含宽幅双页 <= 3）且文本 <= 14 KiB。 */
 function build_qa_batches(pages) {
-  const batches = [];
+  const batches = []; // 按消费顺序排列的图文批次列表。
+  let batchHasSpread = false; // 当前末批是否已包含宽幅双页。
+
   /** 续图和续文也占用独立批次，调用方按数组顺序消费。 */
   function start_batch() {
+    batchHasSpread = false;
     const batch = {
       index: batches.length + 1,
       pageCount: 0,
       imageCount: 0,
-      hasSpread: false,
       imageFiles: [],
       compactText: "",
     };
@@ -342,11 +269,10 @@ function build_qa_batches(pages) {
     const text = page_text(page, index, pages.length);
     const textBytes = Buffer.byteLength(text);
     const files = page.qaFiles;
-    const isSpread = page.width / page.height >= SPREAD_ASPECT_RATIO;
+    const isSpread = page.width / page.height >= SPREAD_ASPECT_RATIO; // 是否为宽幅双页跨页。
 
     let batch = batches.at(-1);
-    const nextHasSpread = Boolean(batch?.hasSpread || isSpread);
-    const limit = nextHasSpread ? QA_SPREAD_BATCH_MAX_IMAGES : QA_BATCH_MAX_IMAGES;
+    const limit = batchHasSpread || isSpread ? QA_SPREAD_BATCH_MAX_IMAGES : QA_BATCH_MAX_IMAGES; // 当前批次允许的最大预览图数。
     if (
       !batch?.pageCount ||
       batch.imageCount + files.length > limit ||
@@ -361,7 +287,7 @@ function build_qa_batches(pages) {
       batch.imageFiles.push(...files.slice(offset, offset + pageLimit));
       batch.imageCount = batch.imageFiles.length;
       batch.pageCount++;
-      batch.hasSpread ||= isSpread;
+      batchHasSpread ||= isSpread;
       if (offset + pageLimit < files.length) {
         batch.compactText = `=== ${page.path} | pageId=${page.pageId} | slices ${offset + 1}-${offset + pageLimit}/${files.length} (续段见下批) ===`;
       }
@@ -377,7 +303,7 @@ function build_qa_batches(pages) {
       batch.compactText = chunk;
     }
   }
-  return batches.map(({ hasSpread: _hasSpread, ...batch }) => batch);
+  return batches;
 }
 
 /**
@@ -390,9 +316,9 @@ export function readQaShard(planInput, shardId, items) {
   const shard = shards.find((item) => item.shardId === shardId);
   if (!shard) throw new Error(`Unknown QA shardId: ${shardId}`);
 
-  const itemByKey = index_project_items(items, new Set(shard.assets));
+  const itemByKey = index_project_items(items, new Set(shard.assets)); // 按 `(file_path, row_number)` 建立的工程条目索引。
 
-  let unboundEntries = 0;
+  let unboundEntries = 0; // 未匹配到工程快照条目的区域计数。
   const pages = shard.pages.map((page) => ({
     ...page,
     entries: page.entries.map((entry) => {
@@ -431,9 +357,9 @@ function qa_result_source(filePath) {
  * 校验页面覆盖、冲突与 `pageId`/`regionId` 真实性；任一缺口均使 `complete` 为 `false`。
  */
 export function mergeQa(planInput, resultFiles) {
-  const expectedPages = read_plan_shards(read_json(planInput)).flatMap((s) => s.pages);
-  const expectedPaths = new Set(expectedPages.map((page) => page.path));
-  const regionIdsByPage = new Map(); // page_key -> Set<regionId>
+  const expectedPages = read_plan_shards(read_json(planInput)).flatMap((s) => s.pages); // 计划中应检的全部页面。
+  const expectedPaths = new Set(expectedPages.map((page) => page.path)); // 计划页路径集合，用于校验覆盖率。
+  const regionIdsByPage = new Map(); // `page_key -> Set<regionId>`，用于校验改包与未决项的区域真实性。
   for (const page of expectedPages) {
     regionIdsByPage.set(
       page_key(page.asset_path, page.pageId),
@@ -687,8 +613,8 @@ export function mergeQa(planInput, resultFiles) {
  * 命中口径：`repaired` ∪ `failure` ∪ `new_small_font`（新落入 `<= 12`）∪ `extreme_small_font`（`<= 8` 或相对同页中位数骤降）。
  */
 export function diffQaReports(baselineInput, currentTargets, repairedPages) {
-  const baselinePages = read_report_pages(baselineInput);
-  const currentPages = read_report_pages(currentTargets);
+  const baselinePages = read_report_pages(baselineInput); // 首轮基线页面列表。
+  const currentPages = read_report_pages(currentTargets); // 最新渲染报告页面列表。
 
   const smallRegions = new Set(); // 首轮基线中已处于低字号（`<= 12`）的区域键集合。
   for (const page of baselinePages) {
