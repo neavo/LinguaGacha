@@ -20,11 +20,11 @@ from PIL import Image
 
 # 隔离模式不含脚本目录，从技能目录导入同包模块。
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import annotate
 import fill
 import layout
 import ocr
 import partition
-import recognize
 import repair
 
 if TYPE_CHECKING:
@@ -68,7 +68,9 @@ INSPECT_GRID_MAJOR = 100  # 刻度参考图主网格间距（归一化单位）�
 INSPECT_GRID_MINOR = 50  # 刻度参考图辅助网格间距（归一化单位）。
 STROKE_CLOSE_RADIUS = 1  # 只闭合纯色底笔画内的像素级缺口，保留字间空隙。
 BUBBLE_OVERMASK_RATIO = 0.85  # 笔画占比过高时，模型可能误选了泡底或光晕。
-PARTIAL_BUBBLE_CONTAIN_RATIO = 0.90  # 早到小框几乎完全落入后续大框的面积占比门槛，用于识别半截重复残框。
+PARTIAL_BUBBLE_CONTAIN_RATIO = (
+    0.90  # 早到小框几乎完全落入后续大框的面积占比门槛，用于识别半截重复残框。
+)
 EDIT_RING_RADIUS = 6  # 采样无框笔画或手工选区外环背景的半径（像素）。
 RIDE_STROKE_DILATE = 1  # 骑泡无框真实笔画保护外扩像素，覆盖抗锯齿边缘。
 RECLAIM_COLOR_TOL = 20  # 消字后气泡同色回补的通道色差容差。
@@ -514,7 +516,7 @@ def scan_page(spec, root, runtime):
 
 
 def scan(args, runtime):
-    """整批共享检测与气泡分割会话，扫描结束后生成跨页 WebP 识字图集与索引。"""
+    """整批共享检测与气泡分割会话，扫描结束后生成整页轻标注图。"""
     root = Path(args["output"])
     results = _run_pages(
         args["pages"],
@@ -525,18 +527,18 @@ def scan(args, runtime):
     (root / "scan.json").write_text(
         json.dumps(pages, ensure_ascii=False), encoding="utf-8"
     )
-    pack_info = recognize.build_recognition_pack(
+    preview_info = annotate.build_scan_previews(
         root,
         pages,
-        load_image=lambda page: _inference_view(
+        load_image=lambda page: _matte_checker(
             load_source_image(root / page["original"], orientation=page["orientation"])[
                 0
             ]
-        )[0],
+        ),
     )
     return {
         "pages": [diagnostics for _, diagnostics in results],
-        **pack_info,
+        **preview_info,
     }
 
 

@@ -1,52 +1,43 @@
-import { readFileSync } from "node:fs";
 import path from "node:path";
 
-const QA_SUBAGENT_THRESHOLD = 20; // 总页数超过该值时派发并行子代理执行有限范围快速检查。
-const QA_MIN_PAGES_PER_SHARD = 10; // 单只子代理最少页数，避免切碎增加调度开销。
-const QA_MAX_PAGES_PER_SHARD = 30; // 单只子代理软上限，匹配图片预算并收敛失败重试半径。
-const QA_MAX_CONCURRENCY = 4; // 对齐单工程子代理并发槽上限。
-const QA_IMAGE_BATCH_SIZE = 10; // 单次并发 `emitImage` 上限，与视觉 QA 看图批次对齐。
-const QA_BATCH_TEXT_MAX_BYTES = 14 * 1024; // 留足余量低于 `workspace_run` 16 KiB 内联 stdout 截断上限。
+import {
+  buildImageBatches,
+  index_items,
+  read_results,
+  is_non_empty_string,
+  is_record,
+  planShards,
+  read_json,
+  read_plan_shards,
+  read_shard,
+} from "./shards.mjs";
+
+const QA_IMAGE_BATCH_SIZE = 10; // 阶段二每批最多并发查看 10 张整页对照图。
 const SMALL_FONT_THRESHOLD = 12; // 渲染报告统计和跨轮对比使用同一低字号门槛。
+const QA_SINGLE_REPAIR_ACTIONS = new Set(["splitBubble", "mergeBubble"]); // 参数为单个目标对象的轻量改包动作。
 // 允许在 `qa-result.json` 中声明的轻量改包动作（需定位画多边形或重划格界的问题记入 `unresolved` 交主代理处理）。
 const QA_REPAIR_ACTIONS = new Set([
-  "splitBubble",
-  "mergeBubble",
+  ...QA_SINGLE_REPAIR_ACTIONS,
   "editRegions",
   "setFontSizes",
   "setAngles",
   "setTextColors",
 ]);
 
-/** 判断值是否为普通键值对象（排除 null 与数组）。 */
-const is_record = (value) => Boolean(value) && typeof value === "object" && !Array.isArray(value);
-/** 判断值是否为非空白字符串。 */
-const is_non_empty_string = (value) => typeof value === "string" && value.trim() !== "";
 /** 构造资产与页编号的复合键，使用 NUL 分隔避免与路径字符冲突。 */
 const page_key = (assetPath, pageId) => `${assetPath}\0${pageId}`;
 
-/** 计划与报告均可直接传对象，或传工作区内已保存的 JSON 路径。 */
-function read_json(input) {
-  return typeof input === "string" ? JSON.parse(readFileSync(input, "utf8")) : input;
-}
-
-/** 直查计划本身就是唯一分片，收拢和跨轮对比均按原页序展开。 */
-function read_shards(plan) {
-  const shards = plan?.mode === "subagents" ? plan.shards : plan?.mode === "direct" ? [plan] : null;
-  if (
-    !Array.isArray(shards) ||
-    !shards.length ||
-    shards.some((s) => !Array.isArray(s?.pages) || !s.pages.length)
-  ) {
-    throw new Error("Invalid QA plan: expected non-empty pages or shards from planQa");
-  }
-  return shards;
+/** 从报告 `path` 中剥离资产前缀，还原与阶段一一致的相对页路径供文件聚类使用。 */
+function extract_relative_path(assetPath, fullPath) {
+  const prefix = `${assetPath.replaceAll("\\", "/").replace(/\.image$/iu, "")}/`;
+  const normalized = String(fullPath ?? "").replaceAll("\\", "/");
+  return normalized.startsWith(prefix) ? normalized.slice(prefix.length) : normalized;
 }
 
 /** 首轮可复用计划。只有看图时需要从渲染结果拼出绝对路径，交付报告没有 `qa_path`。 */
 function read_report_pages(input, requireQa = false) {
   const data = read_json(input);
-  if (!requireQa && data?.mode) return read_shards(data).flatMap((s) => s.pages);
+  if (!requireQa && data?.mode) return read_plan_shards(data, "QA").flatMap((s) => s.pages);
   const targets = Array.isArray(data) ? data : [data];
   const pages = [];
   for (const target of targets) {
@@ -64,6 +55,7 @@ function read_report_pages(input, requireQa = false) {
       pages.push({
         asset_path: report.asset_path,
         pageId: file.pageId,
+        relativePath: extract_relative_path(report.asset_path, file.path),
         path: file.path,
         ...(requireQa && { qaFile: path.resolve(target.qa_path, file.qa) }),
         entries: file.entries ?? [],
@@ -83,58 +75,36 @@ export function is_small_font_entry(entry) {
   );
 }
 
-/**
- * 读取一组 QA 渲染报告，按总页数决定主代理直查（`<= 20`）或并行子代理分片（`> 20`）。
- * 连续均分为每片 10–30 页。分片数可超过并发上限，由调用方分批派发。
- */
+/** 从渲染报告生成整册 QA 计划，沿用识图阶段的文件分组和页序。 */
 export function planQa(targets) {
   const pages = read_report_pages(targets, true);
-  if (pages.length <= QA_SUBAGENT_THRESHOLD) {
-    return { mode: "direct", totalPages: pages.length, pages, shards: [] };
-  }
+  return planShards(pages, (page) => page.asset_path);
+}
 
-  // 每片至少 10 页时尽量占满并发槽，超过单片预算时增加分片。
-  const shardCount = Math.max(
-    Math.min(QA_MAX_CONCURRENCY, Math.floor(pages.length / QA_MIN_PAGES_PER_SHARD)),
-    Math.ceil(pages.length / QA_MAX_PAGES_PER_SHARD),
-  );
-  const baseSize = Math.floor(pages.length / shardCount); // 每片基础页数。
-  const extra = pages.length % shardCount; // 前 `extra` 片各多分配 1 页以均匀消余。
-  const shards = []; // 按连续页序切出的并行子代理分片列表。
-  for (let index = 0, offset = 0; index < shardCount; index++) {
-    const size = baseSize + (index < extra ? 1 : 0);
-    const slice = pages.slice(offset, offset + size);
-    offset += size;
-    shards.push({
-      shardId: `s${index + 1}`,
-      pageCount: slice.length,
-      assets: [...new Set(slice.map((page) => page.asset_path))],
-      pages: slice,
-    });
+/** 单行保留完整页号和转义后的原译文，便于对照图片定位。 */
+function page_text(page, index, total) {
+  const lines = [
+    `=== [${index + 1}/${total}] ${page.path} | asset=${page.asset_path} | pageId=${page.pageId} ===`,
+  ];
+  for (const entry of page.entries) {
+    const flags = [entry.kind, entry.status ?? "UNBOUND", entry.output];
+    if (entry.fontSize !== undefined) flags.push(`fs=${entry.fontSize}`);
+    if (entry.reason) flags.push(`ERR=${entry.reason}`);
+    lines.push(
+      `  #${entry.item_id ?? "?"} ${entry.regionId} [${flags.join("|")}] src=${JSON.stringify(entry.src)} => dst=${JSON.stringify(entry.dst)}`,
+    );
   }
-  return { mode: "subagents", totalPages: pages.length, shards };
+  return lines.join("\n");
 }
 
 /**
  * 一次性读取并绑定单个 QA 分片（或 `direct` 计划）与工程 `items` 快照。
- * 严格按 `(file_path, row_number)` 关联，并按「<= 10 页且 <= 14 KiB」切分图文同步批次，避免撞 16 KiB stdout 截断。
+ * 严格按 `(file_path, row_number)` 关联，并按「<= 10 页且 <= 14 KiB」切分图文同步批次。
  */
 export function readQaShard(planInput, shardId, items) {
-  if (!Array.isArray(items)) {
-    throw new Error("Expected project items array from ws.readDataset('items')");
-  }
-  const plan = read_json(planInput);
-  const shards = read_shards(plan);
-  const shard = plan.mode === "direct" ? plan : shards.find((s) => s.shardId === shardId);
-  if (!shard) throw new Error(`Unknown QA shardId: ${shardId}`);
-
+  const shard = read_shard(planInput, shardId, "QA");
   const assetSet = new Set(shard.pages.map((page) => page.asset_path));
-  const itemByKey = new Map(); // `${file_path}\0${row_number}` -> 工程条目快照，避免跨资产 `row` 串表。
-  for (const item of items) {
-    if (is_record(item) && assetSet.has(item.file_path) && Number.isInteger(item.row_number)) {
-      itemByKey.set(`${item.file_path}\0${item.row_number}`, item);
-    }
-  }
+  const itemByKey = index_items(items, assetSet);
 
   let unboundEntries = 0;
   const pages = shard.pages.map((page) => ({
@@ -157,129 +127,37 @@ export function readQaShard(planInput, shardId, items) {
     pageCount: pages.length,
     unboundEntries,
     pages,
-    batches: qa_batches(pages),
+    batches: buildImageBatches(pages, {
+      maxPages: QA_IMAGE_BATCH_SIZE,
+      formatPage: page_text,
+      getImage: (page) => page.qaFile,
+    }),
   };
-}
-
-/** 单行保留完整页号和转义后的原译文，便于对照图片定位。 */
-function page_text(page, index, total) {
-  const lines = [
-    `=== [${index + 1}/${total}] ${page.path} | asset=${page.asset_path} | pageId=${page.pageId} ===`,
-  ];
-  for (const entry of page.entries) {
-    const flags = [entry.kind, entry.status ?? "UNBOUND", entry.output];
-    if (entry.fontSize !== undefined) flags.push(`fs=${entry.fontSize}`);
-    if (entry.reason) flags.push(`ERR=${entry.reason}`);
-    lines.push(
-      `  #${entry.item_id ?? "?"} ${entry.regionId} [${flags.join("|")}] src=${JSON.stringify(entry.src)} => dst=${JSON.stringify(entry.dst)}`,
-    );
-  }
-  return lines.join("\n");
-}
-
-/** 优先整页切批。超长页按 UTF-8 预算续传文字，图片只随首段发送。 */
-function qa_batches(pages) {
-  const batches = [];
-  // 续批不重复计页，下一页另起一批。
-  function start_batch() {
-    const batch = { index: batches.length + 1, pageCount: 0, imageFiles: [], compactText: "" };
-    batches.push(batch);
-    return batch;
-  }
-  for (const [index, page] of pages.entries()) {
-    const text = page_text(page, index, pages.length);
-    const textBytes = Buffer.byteLength(text);
-    let batch = batches.at(-1);
-    if (
-      !batch?.pageCount ||
-      batch.pageCount >= QA_IMAGE_BATCH_SIZE ||
-      Buffer.byteLength(batch.compactText) + 1 + textBytes > QA_BATCH_TEXT_MAX_BYTES
-    ) {
-      batch = start_batch();
-    }
-    batch.imageFiles.push(page.qaFile);
-    batch.pageCount++;
-    if (textBytes <= QA_BATCH_TEXT_MAX_BYTES) {
-      batch.compactText += (batch.compactText ? "\n" : "") + text;
-      continue;
-    }
-
-    // 按码点切分，避免截断多字节字符或丢失超长单条译文。
-    let bytes = 0;
-    for (const char of text) {
-      const size = Buffer.byteLength(char);
-      if (bytes + size > QA_BATCH_TEXT_MAX_BYTES) {
-        batch = start_batch();
-        bytes = 0;
-      }
-      batch.compactText += char;
-      bytes += size;
-    }
-  }
-  return batches;
 }
 
 /** 汇总分片结果，缺页、冲突、未决或无效输入均须主代理介入。 */
 export function mergeQa(planInput, resultFiles) {
-  const expectedPages = read_shards(read_json(planInput)).flatMap((s) => s.pages); // 计划中必须覆盖的全部页面。
-  const files = typeof resultFiles === "string" ? [resultFiles] : resultFiles;
-  if (!Array.isArray(files)) throw new Error("Expected QA result file path or array of paths");
-
-  const expectedPaths = new Set(expectedPages.map((page) => page.path)); // 合法页面路径索引。
-  // 页号只在所属资产内有效。用原值查找，避免数字或截断字符串误匹配。
+  const expectedPages = read_plan_shards(read_json(planInput), "QA").flatMap((s) => s.pages);
   const pageIdsByAsset = new Map();
   for (const page of expectedPages) {
     if (!pageIdsByAsset.has(page.asset_path)) pageIdsByAsset.set(page.asset_path, new Set());
     pageIdsByAsset.get(page.asset_path).add(page.pageId);
   }
-  const reviewedPaths = new Set(); // 已确认完成审查的页面路径集合。
-  const updatesById = new Map(); // `item_id` -> 首次收录的条目更新及来源分片。
-  const itemConflicts = []; // 条目冲突明细，交主代理仲裁。
-  const repairsByAsset = {}; // 按 `asset_path` 归类的待执行改包指令列表。
-  const acceptedMinor = []; // 汇总的轻微瑕疵放行摘要。
-  const unresolved = []; // 须由主代理仲裁的未决项（绝不静默丢弃）。
-  const issues = []; // 结果文件解析、字段格式或契约异常记录。
-  let repairActions = 0; // 跨资产有效改包动作总数。
+  const reviewedPaths = new Set();
+  const updatesById = new Map();
+  const itemConflicts = [];
+  const repairsByAsset = {};
+  const acceptedMinor = [];
+  const unresolved = [];
+  const issues = [];
+  let repairActions = 0;
 
-  for (const file of files) {
-    const filePath = path.resolve(file);
-    let data;
-    try {
-      data = JSON.parse(readFileSync(filePath, "utf8"));
-    } catch (error) {
-      issues.push({
-        file: filePath,
-        reason: "invalid_json",
-        detail: error instanceof Error ? error.message : String(error),
-      });
-      continue;
-    }
-    if (!is_record(data)) {
-      issues.push({ file: filePath, reason: "invalid_result_object" });
-      continue;
-    }
-    const source = is_non_empty_string(data.shardId) ? data.shardId.trim() : filePath; // 冲突与异常归属标识。
-
-    /** 可选列表缺省时没有待处理项，类型错误则记入当前分片的问题。 */
-    function read_list(field) {
-      const value = data[field];
-      if (value === undefined) return [];
-      if (Array.isArray(value)) return value;
-      issues.push({ file: filePath, source, reason: `invalid_${field}` });
-      return [];
-    }
-
-    if (!Array.isArray(data.reviewedPages)) {
-      issues.push({ file: filePath, source, reason: "missing_reviewed_pages" });
-    } else {
-      for (const pagePath of data.reviewedPages) {
-        if (typeof pagePath === "string" && expectedPaths.has(pagePath))
-          reviewedPaths.add(pagePath);
-        else issues.push({ file: filePath, source, reason: "unknown_reviewed_page", pagePath });
-      }
-    }
-
-    // 校验条目更新：`item_id` 对齐工程正整数主键，且至少修改 `dst` 或 `status` 之一。
+  for (const { filePath, source, read_list } of read_results(
+    resultFiles,
+    expectedPages,
+    reviewedPaths,
+    issues,
+  )) {
     for (const update of read_list("itemUpdates")) {
       if (
         !is_record(update) ||
@@ -290,7 +168,6 @@ export function mergeQa(planInput, resultFiles) {
         issues.push({ file: filePath, source, reason: "invalid_item_update", update });
         continue;
       }
-      // 同一条目只比较实际写入字段，说明文字不同不算冲突。
       const existing = updatesById.get(update.item_id);
       if (!existing) updatesById.set(update.item_id, { update, source });
       else if (existing.update.dst !== update.dst || existing.update.status !== update.status) {
@@ -302,17 +179,16 @@ export function mergeQa(planInput, resultFiles) {
       }
     }
 
-    // 校验改包动作白名单、载荷与目标 `(asset_path, pageId)` 合法性，提前拦截截断或错位页编号。
     for (const repair of read_list("packageRepairs")) {
-      // 分格动作只接收单个对象，其余动作逐项检查，任一页无效则整条退回。
       const { action, params, asset_path } = repair ?? {};
+      const single = QA_SINGLE_REPAIR_ACTIONS.has(action);
       const edits = Array.isArray(params) ? params : [params];
       if (
         !is_non_empty_string(asset_path) ||
         !QA_REPAIR_ACTIONS.has(action) ||
         !edits.length ||
         !edits.every(is_record) ||
-        (Array.isArray(params) && (action === "splitBubble" || action === "mergeBubble"))
+        (single && Array.isArray(params))
       ) {
         issues.push({ file: filePath, source, reason: "invalid_package_repair", repair });
         continue;
@@ -331,7 +207,12 @@ export function mergeQa(planInput, resultFiles) {
         });
         continue;
       }
-      (repairsByAsset[asset_path] ??= []).push({ ...repair, source });
+      // 批量改包接口均要求数组参数，单对象输入在此统一归一化，避免主代理透传时报错。
+      (repairsByAsset[asset_path] ??= []).push({
+        ...repair,
+        params: single ? params : edits,
+        source,
+      });
       repairActions++;
     }
 
@@ -339,7 +220,6 @@ export function mergeQa(planInput, resultFiles) {
       if (is_non_empty_string(note)) acceptedMinor.push(note.trim());
     }
 
-    // 纯文本和资产级问题无需页号，页级问题必须能定位到对应资产。
     for (const entry of read_list("unresolved")) {
       if (is_non_empty_string(entry)) {
         unresolved.push({ issue: entry.trim(), source });
@@ -365,7 +245,6 @@ export function mergeQa(planInput, resultFiles) {
     }
   }
 
-  // 冲突 `item_id` 留待主代理按 `itemConflicts` 仲裁，不自动落入可提交列表。
   const conflictedIds = new Set(itemConflicts.map(({ item_id }) => item_id));
   const itemUpdates = [...updatesById.entries()]
     .filter(([id]) => !conflictedIds.has(id))
@@ -377,7 +256,7 @@ export function mergeQa(planInput, resultFiles) {
       pageId,
       path: pagePath,
       qaFile,
-    })); // 未被任何结果文件覆盖的目标页。
+    }));
 
   return {
     complete:
@@ -411,7 +290,6 @@ export function diffQaReports(baselineInput, currentTargets, repairedPages) {
   const baselinePages = read_report_pages(baselineInput);
   const currentPages = read_report_pages(currentTargets);
 
-  // 只需记住首轮已是低字号的区域，跨页重复的 `regionId` 不共用状态。
   const smallRegions = new Set();
   for (const page of baselinePages) {
     const key = page_key(page.asset_path, page.pageId);

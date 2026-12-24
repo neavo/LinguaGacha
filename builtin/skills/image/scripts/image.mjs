@@ -6,7 +6,12 @@ import * as sdk from "@lg/image";
 import { edit_regions, prepare_book, repartition, set_image_bubble_layout } from "./pages.mjs";
 
 export { render } from "./render.mjs";
-export { createRecognition, readRecognition } from "./recognition.mjs";
+export {
+  planRecognize,
+  readRecognizeShard,
+  mergeRecognize,
+  buildImportUpdates,
+} from "./recognize.mjs";
 export { planQa, readQaShard, mergeQa, diffQaReports } from "./qa.mjs";
 export { missing_models, prepare_models } from "./models.mjs";
 

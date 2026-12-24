@@ -56,7 +56,7 @@ export async function scan(sources, directory, device = "auto") {
     return {
       directory: target,
       pages: scanned.pages,
-      sheets: scanned.sheets,
+      annotatedPages: scanned.annotatedPages,
       ...(scanned.runtime ? { runtime: scanned.runtime } : {}),
     };
   } finally {
