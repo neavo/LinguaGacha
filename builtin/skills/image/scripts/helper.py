@@ -417,10 +417,10 @@ def _scan_bubble_masks(raw_masks, supports, raw_records, shape):
 
 
 def scan_page(spec, root, runtime):
-    """执行单页文字检测、气泡分割、轮廓分格与无框归并。"""
+    """执行单页文字检测、气泡分割、轮廓分格、无框归并及识图预览生成。"""
     page_id = spec["pageId"]
-    image, orientation = load_source_image(root / spec["original"])
-    image, _ = _inference_view(image)
+    original, orientation = load_source_image(root / spec["original"])  # 旋正原图。
+    image, _ = _inference_view(original)  # 供分割与检测共享的 3 通道 BGR 推理视图。
     height, width = image.shape[:2]
     # 同页并发提交气泡分割与文字检测，让主通道推理与本页 CPU 后处理无缝重叠。
     tensor = model_input(image)
@@ -473,18 +473,15 @@ def scan_page(spec, root, runtime):
         sub = np.zeros((y1 - y0, x1 - x0), np.uint8)
         for pts in boxes:
             cv2.fillConvexPoly(sub, pts - [x0, y0], 255)
-        # 欧氏距离场替代大半径椭圆核膨胀，与圆形外扩等价且耗时与半径无关。
-        dist = cv2.distanceTransform(
-            (sub == 0).astype(np.uint8), cv2.DIST_L2, cv2.DIST_MASK_PRECISE
-        )
-        dilated = (dist <= padding + 0.5).astype(np.uint8) * 255
+        dilated = fill.dilate_circle(sub, padding)
         groups.append(("unframed", members, (x0, y0), dilated))
     detected_order = {id(record): index for index, record in enumerate(detected)}
     groups.sort(
         key=lambda group: min(detected_order[id(record)] for record in group[1])
     )
 
-    candidates = []
+    candidates = []  # 分格后的最终候选区清单。
+    preview_masks = {}  # 按 `regionId` 缓存内存紧裁气泡掩码，避免预览阶段回读磁盘。
     for index, (kind, members, origin, selection) in enumerate(groups, 1):
         group_id = f"r{index:04d}"
         direction = layout.text_direction(members)
@@ -499,47 +496,58 @@ def scan_page(spec, root, runtime):
             rid = f"{group_id}-{child}" if parts else group_id
             candidate = layout.build_candidate(rid, group_id, kind, lines)
             x, y, w, h = cv2.boundingRect(area)
+            cropped = area[y : y + h, x : x + w]
             save(
                 root / "areas" / page_id / f"{rid}.png",
-                area[y : y + h, x : x + w],
+                cropped,
                 parameters=_MASK_PNG_PARAMS,
             )
+            if kind == "bubble":
+                preview_masks[rid] = cropped
             candidates.append({**candidate, "area": [ox + x, oy + y, w, h]})
+    del image  # 4 通道透明图推理视图已用毕，提前释放再铺棋盘格生成预览。
     page = dict(
         spec, width=width, height=height, orientation=orientation, candidates=candidates
     )
-    return page, {
-        "pageId": page_id,
-        "relativePath": page["relativePath"],
-        "regionsCount": len(candidates),
-    }
+    # 零候选页跳过透明棋盘格铺底，直接输出空预览索引。
+    preview_image = _matte_checker(original) if candidates else None
+    preview_entry = annotate.build_page_preview(
+        root, page, preview_image, preview_masks
+    )
+    return (
+        page,
+        {
+            "pageId": page_id,
+            "relativePath": page["relativePath"],
+            "regionsCount": len(candidates),
+        },
+        preview_entry,
+    )
 
 
 def scan(args, runtime):
-    """整批共享检测与气泡分割会话，扫描结束后逐页生成参考图与切片图集。"""
+    """整批共享检测与气泡分割会话，单页流水线并发完成检测与预览生成。"""
     root = Path(args["output"])
+    annotated_dir = root / annotate.ANNOTATED_DIR  # 预览与索引输出目录。
+    annotated_dir.mkdir(parents=True, exist_ok=True)
     results = _run_pages(
         args["pages"],
         lambda page: scan_page(page, root, runtime),
         max_workers=_INFERENCE_PAGE_WORKERS,
     )
-    pages = [page for page, _ in results]
+    pages = [page for page, _, _ in results]  # 按输入页序汇总的扫描元数据。
+    preview_entries = [entry for _, _, entry in results]  # 按页序汇总的预览索引条目。
     (root / "scan.json").write_text(
         json.dumps(pages, ensure_ascii=False), encoding="utf-8"
     )
-    preview_info = annotate.build_scan_previews(
-        root,
-        pages,
-        load_mask=_read_candidate_mask,
-        load_image=lambda page: _matte_checker(
-            load_source_image(root / page["original"], orientation=page["orientation"])[
-                0
-            ]
-        ),
+    (annotated_dir / "index.json").write_text(
+        json.dumps({"pages": preview_entries}, ensure_ascii=False, indent=2),
+        encoding="utf-8",
     )
     return {
-        "pages": [diagnostics for _, diagnostics in results],
-        **preview_info,
+        "pages": [diagnostics for _, diagnostics, _ in results],
+        "annotatedPages": sum(1 for entry in preview_entries if entry["refFile"]),
+        "sheetCount": sum(len(entry["sheetFiles"]) for entry in preview_entries),
     }
 
 

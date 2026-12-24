@@ -1,12 +1,13 @@
 """单页轻参考大图与邻框扣减高清切片图集生成，供阶段一并发识图兼翻译消费。"""
 
-import json
 from pathlib import Path
 
 import cv2
 import fill
 import layout
 import numpy as np
+
+ANNOTATED_DIR = "annotated"  # 扫描目录下存放参考图、切片图集与索引的子目录名。
 
 REF_MAX_EDGE = 1152  # 参考大图仅提供整页分镜与语境，压缩长边控体积。
 REF_WEBP_QUALITY = 75  # 参考大图 WebP 质量。
@@ -18,18 +19,18 @@ BANNER_CHAR_PX = 10  # OpenCV 0.52 号字体平均单字符像素宽度估算。
 
 # 单页独立装箱切片参数（经对照实测确定）。
 SHEET_MIN_WIDTH = 480  # 窄切片也要为页眉留出空间。
-SHEET_WIDTH = 1280  # 常规切片图集最大画布宽度。
-SHEET_MAX_HEIGHT = 1500  # 常规切片图集最大画布高度。
+# 切片图集最终成品（含页眉）的最大边长，对齐全局 `AGENT_IMAGE_MAX_EDGE`。
+SHEET_MAX_EDGE = 1600
+SHEET_BODY_MAX_HEIGHT = SHEET_MAX_EDGE - PAGE_BANNER_H  # 扣除页眉后的内容区最大高度。
 SHEET_MAX_TILES = 20  # 约九成漫画页可收入单张图集，避免多图膨胀载荷。
 SHEET_GAP = 8  # 切片之间与画布外缘的像素间距。
 HEADER_HEIGHT = 26  # 切片顶部编号色栏高度。
 MIN_TILE_BOX_WIDTH = 64  # 普通切片最小显示宽度，确保短号顶栏完整可见。
 DENSE_MIN_BOX_WIDTH = 120  # 高密块切片最小宽度，容纳 `DENSE` 顶栏标记。
-SHEET_MAX_EDGE = 1600  # 独占高密块切片的最大边长。
 
 MIN_FONT_SAMPLE_PX = 2.0  # 参与字高估计的最小行框短边像素。
 DEFAULT_FONT_PX = 20.0  # 无法估计行高时的默认字高回退值。
-TARGET_FONT_PX = 28.0  # 目标字高（像素），条漫与小字自动放大至此基线。
+TARGET_FONT_PX = 36.0  # 目标字高（像素），兼顾小字放大与繁体/密排笔画辨识。
 MAX_UPSCALE = 3.5  # 小字放大倍率上限，抑制过度插值模糊。
 MIN_SCALE = 0.5  # 超大标题缩小倍率下限。
 MIN_BUBBLE_TILE_EDGE = 96  # 气泡缩小后的最小短边像素。
@@ -44,11 +45,10 @@ UNFRAMED_DET_PAD_MIN = 6  # 无框文字外扩下限（像素）。
 NEIGHBOR_GUARD_RADIUS = 2  # 扣减邻框文字区时的安全外扩像素，斩断紧邻气泡渗字。
 TILE_CROP_MARGIN = 6  # 切片有效区四周额外留白像素。
 
-DARK_BG_LUMA_THRESHOLD = 95.0  # 低于该亮度视为暗底文字，外围向暗色淡化。
+DARK_BG_LUMA_THRESHOLD = 95.0  # 低于该亮度视为暗底文字，非保留区填暗色纯底。
 DEFAULT_LUMA = 200.0  # 无保留像素时的默认亮度回退值。
-DARK_FADE_TARGET = 35.0  # 暗底外围淡化目标灰度。
-LIGHT_FADE_TARGET = 225.0  # 亮底外围淡化目标灰度。
-OUTSIDE_KEEP_WEIGHT = 0.15  # 严格压低外围权重，防止邻区干扰字诱发错抄。
+DARK_MASK_FILL = 35  # 暗底非保留区纯色遮蔽灰度。
+LIGHT_MASK_FILL = 225  # 亮底非保留区纯色遮蔽灰度。
 
 DENSE_MIN_LINES = 18  # 达到该行数的长段正文标记为高密块，独占切片并保留段落换行。
 DENSE_AREA_RATIO = 0.25  # 占页面积超过该比例且行数达到下限时也视为高密块。
@@ -81,7 +81,7 @@ def _is_dense_candidate(candidate, page_w, page_h):
 
 def _estimate_font_px(candidate):
     """以候选区全部 OCR 行框短边中位数估计原文字号像素。"""
-    samples = []
+    samples = []  # 有效行框的短边像素采样。
     for line in candidate["lines"]:
         pts = np.asarray(line["box"], np.float32).reshape(-1, 2)
         if len(pts) >= 4:
@@ -114,8 +114,8 @@ def _place_tag_rect(
         (x1, y0),  # 右侧外缘
         (x0 + 1, y0 + 1),  # 兜底：框内左上
     ]
-    best = None
-    best_cost = None
+    best = None  # 代价最低的候补角标位置。
+    best_cost = None  # 当前最优候补位置的重叠惩罚分。
     for cx, cy in candidates:
         rx0 = max(0, min(img_w - tag_w, cx))
         ry0 = max(0, min(img_h - tag_h, cy))
@@ -150,9 +150,8 @@ def _ascii_banner_text(text: str, max_chars: int) -> str:
 def add_top_banner(image, text: str):
     """在预览图顶部附加高对比页眉条，供参考大图、切片图集与 QA 图共用。"""
     h, w = image.shape[:2]
-    max_chars = min(
-        BANNER_MAX_CHARS, max(16, (w - 16) // BANNER_CHAR_PX)
-    )  # 按画布宽度限制字符数，防窄图右缘裁字。
+    # 按画布宽度限制字符数，防止窄图右缘裁字。
+    max_chars = min(BANNER_MAX_CHARS, max(16, (w - 16) // BANNER_CHAR_PX))
     out = np.full((h + PAGE_BANNER_H, w, 3), BANNER_BG_BGR, dtype=np.uint8)
     out[PAGE_BANNER_H:, :] = image
     cv2.putText(
@@ -179,7 +178,7 @@ def _encode_webp(file_path: Path, image, quality: int):
 def _build_reference_image(image, page):
     """生成轻量整页参考大图（含外缘避让角标与顶部页眉）。"""
     page_h, page_w = page["height"], page["width"]
-    scale = min(1.0, REF_MAX_EDGE / max(page_h, page_w))
+    scale = min(1.0, REF_MAX_EDGE / max(page_h, page_w))  # 仅缩小超长页，不放大原图。
     canvas = (
         cv2.resize(
             image,
@@ -192,12 +191,13 @@ def _build_reference_image(image, page):
     ch, cw = canvas.shape[:2]
     candidates = page["candidates"]
 
+    # 预投影文字核与候选区外框，供角标避让算法避免遮字或误落邻泡。
     core_occupied = [
         tuple(round(v * scale) for v in layout.box_bounds(line["coreBox"]))
         for candidate in candidates
         for line in candidate["lines"]
     ]
-    area_boxes = []
+    area_boxes = []  # 各候选区在参考图画布上的缩放外接框。
     for candidate in candidates:
         ax, ay, aw, ah = candidate["area"]
         x0 = max(0, min(cw - 1, round(ax * scale)))
@@ -206,7 +206,7 @@ def _build_reference_image(image, page):
         y1 = max(y0 + 1, min(ch - 1, round((ay + ah - 1) * scale)))
         area_boxes.append((x0, y0, x1, y1))
 
-    tag_occupied = []
+    tag_occupied = []  # 已落位的短号角标框，防后续角标重叠。
     for idx, (candidate, box) in enumerate(zip(candidates, area_boxes, strict=True)):
         num = idx + 1
         color = (
@@ -242,11 +242,11 @@ def _build_reference_image(image, page):
 
 
 def _crop_region_tile(image, page, candidate, is_dense, area_mask):
-    """裁出单个候选区高清切片：扣减邻框文字区、严格淡化外围并按目标字高放大锐化。"""
+    """裁出单个候选区高清切片：扣减邻框文字区、纯色遮蔽外围并按目标字高放大锐化。"""
     page_h, page_w = page["height"], page["width"]
     lines = candidate["lines"]
     ax, ay, aw, ah = candidate["area"]
-    font_px = _estimate_font_px(candidate)
+    font_px = _estimate_font_px(candidate)  # 估计原文字高，用于计算外扩半径与缩放比。
 
     all_pts = np.asarray(
         [pt for line in lines for pt in line["box"]], np.int32
@@ -254,6 +254,7 @@ def _crop_region_tile(image, page, candidate, is_dense, area_mask):
     dx0, dy0 = int(all_pts[:, 0].min()), int(all_pts[:, 1].min())
     dx1, dy1 = int(all_pts[:, 0].max()) + 1, int(all_pts[:, 1].max()) + 1
 
+    # 气泡外扩设上限贴合泡缘；无框大字不封顶，依赖距离场外扩控制耗时。
     if candidate["kind"] == "bubble":
         pad = min(
             BUBBLE_DET_PAD_MAX,
@@ -262,27 +263,29 @@ def _crop_region_tile(image, page, candidate, is_dense, area_mask):
     else:
         pad = max(UNFRAMED_DET_PAD_MIN, round(font_px * UNFRAMED_DET_PAD_RATIO))
 
+    # 在包含检测框与候选区的局部窗口内计算掩码，避免整页分配。
     wx0 = max(0, min(ax, dx0) - pad - TILE_CROP_MARGIN)
     wy0 = max(0, min(ay, dy0) - pad - TILE_CROP_MARGIN)
     wx1 = min(page_w, max(ax + aw, dx1) + pad + TILE_CROP_MARGIN)
     wy1 = min(page_h, max(ay + ah, dy1) + pad + TILE_CROP_MARGIN)
     wh, ww = wy1 - wy0, wx1 - wx0
 
-    det_mask = np.zeros((wh, ww), np.uint8)
+    det_mask = np.zeros((wh, ww), np.uint8)  # 当前候选区全部 OCR 文字检测框掩码。
     for line in lines:
         pts = np.asarray(line["box"], np.int32) - [wx0, wy0]
         cv2.fillConvexPoly(det_mask, pts, 255)
 
+    # 气泡保留区须同时落在微扩后的气泡轮廓内，防止外扩越过泡框带入画稿或邻泡。
     if candidate["kind"] == "bubble":
         bmask = np.zeros((wh, ww), np.uint8)
         by0, bx0 = ay - wy0, ax - wx0
         bmask[by0 : by0 + ah, bx0 : bx0 + aw] = area_mask
         keep = (
-            cv2.dilate(det_mask, fill.ellipse(pad))
+            fill.dilate_circle(det_mask, pad)
             & cv2.dilate(bmask, fill.ellipse(BUBBLE_MASK_DILATE_RADIUS))
         ) | det_mask
     else:
-        keep = cv2.dilate(det_mask, fill.ellipse(pad))
+        keep = fill.dilate_circle(det_mask, pad)
 
     # 扣减其他候选区的文字框，彻底阻断紧邻气泡或旁白顶底行渗入当前切片。
     other_det = np.zeros((wh, ww), np.uint8)
@@ -310,24 +313,22 @@ def _crop_region_tile(image, page, candidate, is_dense, area_mask):
     cy1 = min(wh, ky + kh + TILE_CROP_MARGIN)
 
     crop = image[wy0 + cy0 : wy0 + cy1, wx0 + cx0 : wx0 + cx1]
-    keep_crop = keep[cy0:cy1, cx0:cx1] > 0
+    keep_crop = keep[cy0:cy1, cx0:cx1] > 0  # 紧裁切片内的有效保留区布尔掩码。
 
+    # 整块转灰度再按掩码取中位亮度，比先花式索引 3 通道再转灰度显著更快；外围原地填纯色遮蔽。
     gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
     med_luma = float(np.median(gray[keep_crop])) if np.any(keep_crop) else DEFAULT_LUMA
-    fade_target = (
-        DARK_FADE_TARGET if med_luma < DARK_BG_LUMA_THRESHOLD else LIGHT_FADE_TARGET
-    )
-    blended = crop.astype(np.float32)
-    blended[~keep_crop] = blended[~keep_crop] * OUTSIDE_KEEP_WEIGHT + fade_target * (
-        1.0 - OUTSIDE_KEEP_WEIGHT
-    )
-    masked = np.clip(blended, 0, 255).astype(np.uint8)
+    mask_fill = DARK_MASK_FILL if med_luma < DARK_BG_LUMA_THRESHOLD else LIGHT_MASK_FILL
+    masked = crop.copy()
+    masked[~keep_crop] = mask_fill
 
+    # 按画布净空上限约束最大缩放比，算术上保证含页眉与顶栏的成品图集长边不超过 `SHEET_MAX_EDGE`。
     ch, cw = masked.shape[:2]
+    max_w = SHEET_MAX_EDGE - 2 * SHEET_GAP
+    max_h = SHEET_BODY_MAX_HEIGHT - HEADER_HEIGHT - 2 * SHEET_GAP
+    fit_scale = min(max_w / max(1, cw), max_h / max(1, ch))
     if is_dense:
-        max_w = SHEET_MAX_EDGE - 2 * SHEET_GAP
-        max_h = SHEET_MAX_EDGE - PAGE_BANNER_H - HEADER_HEIGHT - 2 * SHEET_GAP
-        scale = min(1.0, max_w / max(1, cw), max_h / max(1, ch))
+        scale = min(1.0, fit_scale)
     else:
         scale = max(MIN_SCALE, min(MAX_UPSCALE, TARGET_FONT_PX / max(1.0, font_px)))
         if (
@@ -336,15 +337,14 @@ def _crop_region_tile(image, page, candidate, is_dense, area_mask):
             and min(cw, ch) * scale < MIN_BUBBLE_TILE_EDGE
         ):
             scale = min(1.0, MIN_BUBBLE_TILE_EDGE / max(1, min(cw, ch)))
-        max_w = SHEET_WIDTH - 2 * SHEET_GAP
-        max_h = SHEET_MAX_HEIGHT - HEADER_HEIGHT - 2 * SHEET_GAP
-        scale = min(scale, max_w / max(1, cw), max_h / max(1, ch))
+        scale = min(scale, fit_scale)
 
     nw = max(1, min(max_w, round(cw * scale)))
     nh = max(1, min(max_h, round(ch * scale)))
     interp = cv2.INTER_CUBIC if scale > 1.0 else cv2.INTER_AREA
     resized = cv2.resize(masked, (nw, nh), interpolation=interp)
 
+    # 显著放大时叠加轻度反锐化掩模，抑制三次插值导致的细密笔画粘连。
     if scale > SHARPEN_MIN_SCALE:
         blurred = cv2.GaussianBlur(resized, (0, 0), 1.0)
         resized = cv2.addWeighted(resized, 1.35, blurred, -0.35, 0)
@@ -386,17 +386,17 @@ def _draw_sheet(items, relative_path, index):
 
 def _pack_page_sheets(tiles):
     """按页内编号逐行排放，遇到高密区时单独出图，避免缩小正文。"""
-    items = []
-    x = y = bottom = SHEET_GAP
+    items = []  # 当前图集已落位的 `(tile, x, y, box_w)` 列表。
+    x = y = bottom = SHEET_GAP  # 当前行光标与本行底部纵坐标。
     for tile in tiles:
         h, w = tile["img"].shape[:2]
         w = max(DENSE_MIN_BOX_WIDTH if tile["dense"] else MIN_TILE_BOX_WIDTH, w)
-        if x + w + SHEET_GAP > SHEET_WIDTH:
-            x, y = SHEET_GAP, bottom
+        if x + w + SHEET_GAP > SHEET_MAX_EDGE:
+            x, y = SHEET_GAP, bottom  # 当前行宽不足，折到下一行。
         if items and (
             tile["dense"]
             or len(items) >= SHEET_MAX_TILES
-            or y + HEADER_HEIGHT + h + SHEET_GAP > SHEET_MAX_HEIGHT
+            or y + HEADER_HEIGHT + h + SHEET_GAP > SHEET_BODY_MAX_HEIGHT
         ):
             yield items
             items = []
@@ -411,67 +411,53 @@ def _pack_page_sheets(tiles):
         yield items
 
 
-def build_scan_previews(root: Path, pages, *, load_image, load_mask):
-    """按页序生成参考大图与高清切片图集，并落盘 `annotated/index.json`。"""
-    annotated_dir = root / "annotated"
-    annotated_dir.mkdir(parents=True, exist_ok=True)
-    index_pages = []
-    annotated_count = 0
-    sheet_count = 0
+def build_page_preview(root: Path, page, image, bubble_masks):
+    """为单页写出参考大图与高清切片图集，返回写入 `annotated/index.json` 的页条目。"""
+    page_id = page["pageId"]
+    candidates = page["candidates"]
+    entry = {
+        "pageId": page_id,
+        "relativePath": page["relativePath"],
+        "refFile": None,
+        "sheetFiles": [],
+        "regions": [],
+    }  # 写入 `annotated/index.json` 的单页索引条目。
+    if not candidates:
+        return entry
 
-    for page in pages:
-        page_id = page["pageId"]
-        candidates = page["candidates"]
-        entry = {
-            "pageId": page_id,
-            "relativePath": page["relativePath"],
-            "refFile": None,
-            "sheetFiles": [],
-            "regions": [],
-        }
-        index_pages.append(entry)
-        if not candidates:
-            continue
-
-        image = load_image(page)
-        page_h, page_w = page["height"], page["width"]
-
-        ref_rel = f"annotated/{page_id}.ref.webp"
-        _encode_webp(
-            root / ref_rel, _build_reference_image(image, page), REF_WEBP_QUALITY
-        )
-        entry["refFile"] = ref_rel
-
-        tiles = []
-        for num, candidate in enumerate(candidates, 1):
-            dense = _is_dense_candidate(candidate, page_w, page_h)
-            region = {
-                "num": num,
-                "regionId": candidate["regionId"],
-                "kind": candidate["kind"],
-                "direction": candidate["direction"],
-                "dense": dense,
-            }
-            entry["regions"].append(region)
-            mask = (
-                load_mask(root, page_id, candidate)
-                if candidate["kind"] == "bubble"
-                else None
-            )
-            tile = _crop_region_tile(image, page, candidate, dense, mask)
-            tiles.append({**region, "img": tile})
-
-        for sheet_idx, items in enumerate(_pack_page_sheets(tiles), 1):
-            sheet_img = _draw_sheet(items, page["relativePath"], sheet_idx)
-            sheet_rel = f"annotated/{page_id}.s{sheet_idx}.webp"
-            _encode_webp(root / sheet_rel, sheet_img, SHEET_WEBP_QUALITY)
-            entry["sheetFiles"].append(sheet_rel)
-            sheet_count += 1
-
-        annotated_count += 1
-
-    (annotated_dir / "index.json").write_text(
-        json.dumps({"pages": index_pages}, ensure_ascii=False, indent=2),
-        encoding="utf-8",
+    (root / ANNOTATED_DIR).mkdir(parents=True, exist_ok=True)
+    page_h, page_w = page["height"], page["width"]
+    ref_rel = f"{ANNOTATED_DIR}/{page_id}.ref.webp"  # 落盘与索引共用同一相对路径。
+    _encode_webp(
+        root / ref_rel,
+        _build_reference_image(image, page),
+        REF_WEBP_QUALITY,
     )
-    return {"annotatedPages": annotated_count, "sheetCount": sheet_count}
+    entry["refFile"] = ref_rel
+
+    tiles = []  # 本页待装箱的切片及其编号元数据。
+    for num, candidate in enumerate(candidates, 1):
+        dense = _is_dense_candidate(candidate, page_w, page_h)
+        region = {
+            "num": num,
+            "regionId": candidate["regionId"],
+            "kind": candidate["kind"],
+            "direction": candidate["direction"],
+            "dense": dense,
+        }
+        entry["regions"].append(region)
+        mask = (
+            bubble_masks[candidate["regionId"]]
+            if candidate["kind"] == "bubble"
+            else None
+        )
+        tile = _crop_region_tile(image, page, candidate, dense, mask)
+        tiles.append({**region, "img": tile})
+
+    for sheet_idx, items in enumerate(_pack_page_sheets(tiles), 1):
+        sheet_img = _draw_sheet(items, page["relativePath"], sheet_idx)
+        sheet_rel = f"{ANNOTATED_DIR}/{page_id}.s{sheet_idx}.webp"
+        _encode_webp(root / sheet_rel, sheet_img, SHEET_WEBP_QUALITY)
+        entry["sheetFiles"].append(sheet_rel)
+
+    return entry
