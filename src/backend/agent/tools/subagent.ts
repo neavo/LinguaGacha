@@ -20,7 +20,7 @@ const SUBAGENT_SCHEMA = Type.Object(
   { additionalProperties: false },
 );
 
-/** 注册通用子代理工具：单次调用内按固定并发槽滑动调度，多次调用顺序排队以守住单工程并发上限。 */
+/** 注册通用子代理工具：单次调用内按本轮模型并发上限滑动调度（不超过角色池容量），多次调用顺序排队以守住单工程并发上限。 */
 export function create_agent_subagent_tool(
   run: (
     prompts: readonly string[],
