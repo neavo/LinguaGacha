@@ -78,6 +78,15 @@ def ellipse(radius):
     )
 
 
+def dilate_circle(mask, radius):
+    """以欧氏距离场执行与圆形核近似等价的二值外扩，复杂度与半径无关。"""
+    dist = cv2.distanceTransform(
+        (mask == 0).astype(np.uint8), cv2.DIST_L2, cv2.DIST_MASK_PRECISE
+    )
+    # +0.5 对齐离散椭圆核半像素边界；适用于中大半径外扩，1~2px 精细核仍用 `ellipse`。
+    return (dist <= radius + 0.5).astype(np.uint8) * 255
+
+
 def fill_holes(mask):
     """填满封闭孔洞，保留外轮廓凹陷与连通外部的字间背景。"""
     contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
