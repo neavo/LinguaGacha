@@ -21,26 +21,40 @@ export function build_cli_help(): string {
         : "./LinguaGacha.AppImage --cli";
   return `无人值守 | Unattended CLI
 
+translate - 翻译文件或目录 | Translate a file or directory:
   ${executable} translate -i <path> -t <code> [-o <dir>] [-c <file>]
-  ${executable} run -p <text> -t <code> [-o <dir>] [-c <file>]
 
-  -i, --input            translate 必填，指定一个文件或目录
-                         Required for translate. Specify one file or directory.
-  -p, --prompt           run 必填，直接传入提示词文本
-                         Required for run. Pass the prompt as text.
-  -t, --target-language  两个命令都必填，目标语言不能为 ALL
-                         Both commands require a target language other than ALL.
-  -o, --output           交付父目录。translate 默认用输入的父目录，run 默认用当前目录。
-                         Output parent. Defaults to the input's parent for translate
-                         and the current directory for run.
+  -i, --input            必填，指定一个文件或目录
+                         Required. Specify one file or directory.
+  -t, --target-language  必填，目标语言，不能为 ALL
+                         Required. Target language other than ALL.
+  -o, --output           输出目录，默认使用输入所在目录
+                         Output directory. Defaults to the input's parent.
   -c, --config           只读配置文件，默认使用 userdata/config.json
                          Read-only settings file. Defaults to userdata/config.json.
+
+  示例 | Examples:
+    ${executable} translate -i ./manga -t ZH
+    ${executable} translate -i ./game -t EN -o ./out -c ./config.json
+
+run - 按提示词执行任务 | Run with a custom prompt:
+  ${executable} run -p <text> -t <code> [-o <dir>] [-c <file>]
+
+  -p, --prompt           必填，直接传入提示词文本
+                         Required. Pass the prompt as text.
+  -t, --target-language  必填，目标语言，不能为 ALL
+                         Required. Target language other than ALL.
+  -o, --output           输出目录，默认使用当前目录
+                         Output directory. Defaults to the current directory.
+  -c, --config           只读配置文件，默认使用 userdata/config.json
+                         Read-only settings file. Defaults to userdata/config.json.
+
+  示例 | Examples:
+    ${executable} run -p "列出可用的翻译步骤" -t ZH
+
+全局选项 | Global options:
   -h, --help             查看帮助 | Show help
   -v, --version          查看版本 | Show version
-
-  ${executable} translate -i ./manga -t ZH
-  ${executable} translate -i ./game -t EN -o ./out -c ./config.json
-  ${executable} run -p "列出可用的翻译步骤" -t ZH
 
 translate 启动提示词 | Default translate startup prompt:
 
