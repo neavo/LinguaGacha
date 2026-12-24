@@ -111,6 +111,7 @@ export function create_agent_workspace_run_tool(
         : "|`@lg/project`|来源识别、条目邻近语境、原生产物暂存生成与交付目录计算|",
       "|`@lg/utils/downloader`|`download({ target_path, urls, sha256?, on_progress? })` 镜像测速、断点续传与摘要校验下载|",
       "|`@lg/utils/literal-matcher`|`compileLiteralPatterns` / `normalizeLiteralText` 多字面量批量匹配|",
+      "|`@lg/utils/json`|`JsonTool`（`parseStrict` / `stringifyStrict` / `repairParse`）严格解析、序列化与破损 JSON 容错修复|",
       "|`@lg/search`|联网网页搜索（可用性与接口声明见系统提示 `# 网页搜索`）|",
       "|`@lg/pdf`|`printPdf(html)` 将静态 HTML 打印为 PDF 字节|",
       "|`@lg/media`|`.media` 数据包校验与结构工具（`describe_package()` 按需查看包结构）|",

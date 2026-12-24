@@ -1,20 +1,15 @@
 import { expect, it, vi } from "vitest";
 import { BACKGROUND_CONTEXT, withAbortSignal } from "@earendil-works/chord/context";
 import type { ToolExecutionApi } from "@earendil-works/pi-durable";
-import { AGENT_SUBAGENT_MAX_CONCURRENCY } from "../../../shared/agent-subagent";
 import { create_agent_subagent_tool } from "./subagent";
 
 const api = {} as ToolExecutionApi;
 
-it("串行受理批次，拒绝越界、空白和已取消的委派", async () => {
+it("串行受理批次，拒绝空数组、空白指令与已取消请求", async () => {
   const run = vi.fn();
   const tool = create_agent_subagent_tool(run);
   expect(tool.executionMode).toBe("sequential"); // 不同批次不能争用同一角色
-  for (const prompts of [
-    [],
-    ["核对", "  "],
-    Array.from({ length: AGENT_SUBAGENT_MAX_CONCURRENCY + 1 }, () => "核对"),
-  ]) {
+  for (const prompts of [[], ["核对", "  "]]) {
     await expect(tool.execute({ prompts }, api, BACKGROUND_CONTEXT)).rejects.toMatchObject({
       details: { code: "invalid_subagent_prompt" },
     });

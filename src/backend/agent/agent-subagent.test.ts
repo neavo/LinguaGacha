@@ -9,8 +9,8 @@ import {
   truncate_utf8_text,
 } from "./agent-subagent";
 
-it("满批派发时每个角色只分配一次", () => {
-  const picked = pick_subagent_personas(AGENT_SUBAGENT_PERSONA_IDS.length);
+it("任务多于角色时只分配可用角色且不重复", () => {
+  const picked = pick_subagent_personas(AGENT_SUBAGENT_PERSONA_IDS.length + 1);
   expect(new Set(picked)).toEqual(new Set(AGENT_SUBAGENT_PERSONA_IDS));
 });
 

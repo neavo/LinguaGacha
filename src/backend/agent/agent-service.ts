@@ -57,10 +57,11 @@ import {
   type AgentSkillSnapshot,
   type AgentUsageSnapshot,
 } from "../../shared/agent";
-import type {
-  AgentSubagentMetrics,
-  AgentSubagentSnapshot,
-  AgentSubagentSummary,
+import {
+  type AgentSubagentMetrics,
+  type AgentSubagentPersonaId,
+  type AgentSubagentSnapshot,
+  type AgentSubagentSummary,
 } from "../../shared/agent-subagent";
 import * as AppErrors from "../../shared/error";
 import { format_i18n_message } from "../../shared/i18n";
@@ -1608,7 +1609,7 @@ export class AgentService {
     ];
   }
 
-  /** 在单次 `subagent` 调用内并发派发 1–4 只子代理，隔离单只非取消故障并在取消时待全批收尾。 */
+  /** 按空闲角色派发任务，取消后停止派发并等待已启动的任务收尾。 */
   private async run_subagent_batch(
     prompts: readonly string[],
     api: ToolExecutionApi,
@@ -1616,45 +1617,56 @@ export class AgentService {
   ): Promise<AgentSubagentToolResult[]> {
     const execution = this.require_execution();
     this.runtime_gate.assert_agent_runtime(execution.lease);
-    const personas = pick_subagent_personas(prompts.length); // 同批不重样角色分配
     // 运行中切模只影响下一轮，子会话必须沿用本轮实际生效的配置。
     const { id, thinking } = this.model_config!;
     const model = { id, thinkingLevel: thinking.level };
-    const jobs = prompts.map((prompt, batchIndex) => {
-      const persona = personas[batchIndex]!;
-      const workDir = `${AGENT_WORKSPACE_SUBAGENTS_ROOT}/${persona}-${random_id()}`;
-      return { prompt, batchIndex, persona, workDir };
-    });
-    // 取消也要等全批完成终态落盘与进程回收，普通故障只影响对应的结果。
-    const settled = await Promise.allSettled(
-      jobs.map(async (job) => {
-        const workDirAbs = await this.workspace.ensure_subagent_directory(job.workDir);
-        this.assert_execution(execution);
-        signal.throwIfAborted();
-        return this.require_chat().run_subagent({
-          ...job,
-          api,
-          workDirAbs,
-          signal,
-          model,
-          finishSpeed: (subagentId) => this.finish_subagent_speed(subagentId),
-        });
-      }),
-    );
+    const personas = pick_subagent_personas(prompts.length); // 本批激活的独立角色槽位列表（至多 4 个）。
+    // 每位角色独占一条执行循环。共享迭代器同步取下一项，回执按输入下标写回。
+    const pending = prompts.entries(); // 共享任务队列迭代器，供各角色槽拉取下一项。
+    const results = Array.from<AgentSubagentToolResult>({ length: prompts.length }); // 与输入下标严格对齐的回执数组。
+    let cancelError: unknown; // 首个取消异常，待全部在途槽位收尾后统一抛出。
+
+    /** 单角色工作循环：串行认领队首指令，单条普通故障就地记入回执，取消时立即停领。 */
+    const runWorker = async (persona: AgentSubagentPersonaId): Promise<void> => {
+      for (const [batchIndex, prompt] of pending) {
+        if (signal.aborted || cancelError !== undefined) return;
+        const workDir = `${AGENT_WORKSPACE_SUBAGENTS_ROOT}/${persona}-${random_id()}`;
+        try {
+          const workDirAbs = await this.workspace.ensure_subagent_directory(workDir);
+          this.assert_execution(execution);
+          signal.throwIfAborted();
+          results[batchIndex] = await this.require_chat().run_subagent({
+            prompt,
+            batchIndex,
+            persona,
+            workDir,
+            api,
+            workDirAbs,
+            signal,
+            model,
+            finishSpeed: (subagentId) => this.finish_subagent_speed(subagentId),
+          });
+        } catch (error) {
+          if (is_agent_cancellation(error, execution.controller.signal)) {
+            cancelError ??= error;
+            return;
+          }
+          results[batchIndex] = {
+            status: "failed",
+            agent: persona,
+            work_dir: workDir,
+            result: "",
+            error: error instanceof Error ? error.message : String(error),
+          };
+        }
+      }
+    };
+
+    // 取消也要等全部在途槽位完成终态落盘与进程回收，普通故障只影响对应的结果。
+    await Promise.all(personas.map(runWorker));
+    if (cancelError !== undefined) throw cancelError;
     signal.throwIfAborted();
-    return settled.map((outcome, index) => {
-      if (outcome.status === "fulfilled") return outcome.value;
-      const error: unknown = outcome.reason;
-      if (is_agent_cancellation(error, execution.controller.signal)) throw error;
-      const { persona, workDir } = jobs[index]!;
-      return {
-        status: "failed",
-        agent: persona,
-        work_dir: workDir,
-        result: "",
-        error: error instanceof Error ? error.message : String(error),
-      };
-    });
+    return results;
   }
 
   /** 每个可见增量参与对应会话的测速统计，主控与并发子代理共用同一套采样与发布节奏。 */

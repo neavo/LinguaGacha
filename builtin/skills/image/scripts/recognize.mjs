@@ -1,20 +1,24 @@
+import { randomUUID } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
-
-import { read_image_package_manifest, select_image_regions } from "@lg/image";
+import { index_project_items } from "./pages.mjs";
 
 import {
-  buildImageBatches,
-  index_items,
-  read_results,
-  is_non_empty_string,
-  is_record,
-  planShards,
-  read_json,
-  read_plan_shards,
-  read_shard,
-} from "./shards.mjs";
+  read_image_package_manifest,
+  resolve_raster_image_mime,
+  select_image_regions,
+} from "@lg/image";
+import { JsonTool } from "@lg/utils/json";
 
-const RECOGNIZE_BATCH_MAX_PAGES = 3; // 阶段一每批固定最多查看 3 页整页标注图，控制单轮视觉密度。
+const SESSION_FILE = "session.json"; // 单页并发识图会话元数据。
+const PROBE_MIN_REQUESTS = 5; // 候选页数超过 4 页时拆分 1 页探针清单，提前拦截纯文本模型或拒图通道。
+const DETAIL_MAX_CHARS = 200; // 异常详情最大摘要长度。
+
+/** 判断值是否为普通键值对象（排除 null 与数组）。 */
+const is_record = (value) => Boolean(value) && typeof value === "object" && !Array.isArray(value);
+
+/** 判断值是否为非空白字符串。 */
+const is_non_empty_string = (value) => typeof value === "string" && value.trim() !== "";
 
 /** 中日文与全角标点跨行直接相连，其余语言按词界补空格；与 layout.py 一致。 */
 function is_cjk_join_char(character) {
@@ -30,7 +34,7 @@ function is_cjk_join_char(character) {
 /** 折叠非高密区域中偶发的物理换行，避免锁死排版引擎自动折行。 */
 function collapse_line_wraps(text) {
   let result = "";
-  for (const raw of text.split(/\r?\n/u)) {
+  for (const raw of text.split(/[\r\n]+/u)) {
     const piece = raw.trim();
     if (!piece) continue;
     if (!result) {
@@ -49,238 +53,409 @@ function collapse_line_wraps(text) {
   return result;
 }
 
-/** 按扫描顺序建立识图计划。只有明确没有候选区的页面可以跳过。 */
-export function planRecognize(scans) {
-  if (!Array.isArray(scans) || !scans.length) throw new Error("Expected one or more scan results");
-  const names = new Set();
-  const pageIds = new Set();
-  const candidatePages = [];
-  const batchSummaries = [];
-  let skippedEmptyPages = 0;
+/** 压缩空白并截断原始文本，便于主代理定位单页失败原因。 */
+function summarize_detail(text) {
+  if (typeof text !== "string") return null;
+  const compact = text.replace(/\s+/gu, " ").trim();
+  if (!compact) return null;
+  return compact.length <= DETAIL_MAX_CHARS ? compact : `${compact.slice(0, DETAIL_MAX_CHARS)}…`;
+}
 
-  for (const [batchIndex, { name, scan }] of scans.entries()) {
-    if (!is_non_empty_string(name) || names.has(name))
-      throw new Error(`Invalid or duplicate scan name: ${name}`);
-    names.add(name);
-    const directory = path.resolve(scan.directory);
-    const indexPath = path.join(directory, "annotated", "index.json");
-    const index = read_json(indexPath);
-    if (!Array.isArray(index?.pages)) {
-      throw new Error(`Invalid annotated scan index: ${indexPath}`);
-    }
-    let batchCandidates = 0;
-    for (const page of index.pages) {
-      if (
-        !Array.isArray(page.regions) ||
-        !is_non_empty_string(page.pageId) ||
-        pageIds.has(page.pageId)
-      ) {
-        throw new Error(`Invalid or duplicate page in ${indexPath}: ${page.pageId}`);
-      }
-      pageIds.add(page.pageId);
-      if (!page.regions.length) {
-        skippedEmptyPages++;
-        continue;
-      }
-      if (!is_non_empty_string(page.annotatedFile))
-        throw new Error(`Missing annotated preview: ${page.pageId}`);
-      batchCandidates++;
-      candidatePages.push({
-        batchIndex,
-        batchName: name,
-        pageId: page.pageId,
-        relativePath: page.relativePath,
-        path: `${name}/${page.relativePath}`,
-        annotatedFile: path.resolve(directory, page.annotatedFile),
-        regions: page.regions,
-      });
-    }
-    batchSummaries.push({
-      name,
-      directory,
-      totalPages: index.pages.length,
-      candidatePages: batchCandidates,
-    });
-  }
-
-  const sharded = planShards(candidatePages, (page) => page.batchName);
+/** 读取静态图文件并按原字节编码为 `batch_llm_request` 图像内容块。 */
+function read_image_block(filePath) {
+  if (!existsSync(filePath)) throw new Error(`Missing recognize image: ${filePath}`);
+  const mimeType = resolve_raster_image_mime(filePath);
+  if (!mimeType) throw new Error(`Unsupported recognize image format: ${filePath}`);
   return {
-    ...sharded,
-    skippedEmptyPages,
-    batches: batchSummaries,
+    type: "image",
+    mime_type: mimeType,
+    data: readFileSync(filePath).toString("base64"),
   };
 }
 
-/** 格式化单页紧凑候选摘要：保留完整 `pageId`、页内短号与高密标记，省略阶段一不消费的 `regionId`。 */
-function format_recognize_page(page, index, total) {
-  const lines = [`=== [${index + 1}/${total}] ${page.path} | pageId=${page.pageId} ===`];
+/** 构造共享系统提示词：固定四段式结构吃满前缀缓存，并采用原生跨协议 JSONL 逐行输出。 */
+function build_system_prompt({ targetLanguage, context }) {
+  const target = is_non_empty_string(targetLanguage) ? targetLanguage.trim() : "目标语言";
+  const lines = [
+    `你是一名专业漫画与图片视觉识字及${target}译者。`,
+    `你的任务是将每页给定编号区域的文字忠实转写为 \`src\`，并自然流畅地翻译为${target} \`dst\`。`,
+    "",
+    "### 图像与区域约定",
+    "每页附带两类图片，编号（1、2、3…）严格一一对应：",
+    "- `REF`（整页参考大图）：用于判断气泡归属、说话语气与阅读顺序，并区分正文与装饰/广告/误检。",
+    "- `CROPS`（高清切片图集）：每个切片顶部有蓝栏（`bubble`）或橙栏（`unframed`）编号，外围已做淡化遮罩。认字严格以对应编号切片内部的清晰文字为准，忽略淡化边缘，严禁脱离切片脑补。",
+    '- 未收到图片时，仅输出一行：`{"_error":"no_image"}`',
+    "",
+    "### 筛选与翻译要求",
+    "1. **蓝栏（`bubble`）默认保留**：包含有效文字的对白、独白、心声、旁白框、章节或作品标题、人物简介与剧情梗概均须保留；仅当切片纯属无字画面误检或纯拟声/装饰字时才跳过。",
+    "2. **橙栏（`unframed`）严格筛选**：仅保留有助剧情、笑点或场景理解的标题、时间地点、手写吐槽、角色名牌、关键屏幕/纸条/脚注；以下一律跳过：杂志栏眉、编者导语、单行本/连载广告、版权免责声明、页码、水印、无框手绘拟声（动作/音效字）、菜单/价目/海报/物品封面字、游戏或软件界面杂项（HUD/队名/数值）、背景无关杂字及无字画面误检。",
+    "3. **转写（`src`）**：按正确阅读顺序忠实转写切片文字，保留原文字体系、浊点/小假名、标点与星号；常规读音的振假名一律不输出，仅汉字与读音表达不同含义的创意注音写为 `主体(读音)`；普通区合并为单行禁加 `\\n`，仅标注 `dense` 时保留段落换行。",
+    `4. **翻译（\`dst\`）**：忠实原意、贴合角色口吻与语境，自然流畅地译为${target}；即使原文包含粗俗、露骨或过激描写也须如实翻译，不得回避或淡化；只写最终译文，禁加括号注释（如 \`(音译)\`）或自我修正；普通区严禁包含换行符 \`\\n\`，省略号统一用 \`……\`，原文句末无句逗号不补。`,
+    "",
+    "### 输出格式",
+    "以严格 `JSONL` 格式按给定编号顺序逐号输出每一行（严禁漏号、重号、增号、合并编号、代码块、解释文字或行尾逗号）：",
+    '- 跳过项：`{"id":1,"skip":true}`',
+    '- 保留项：`{"id":2,"src":"原文","dst":"译文"}`',
+  ];
+  if (is_non_empty_string(context)) {
+    lines.push("", "### 参考背景与术语约定", "译名保持一致，按语境适用：", context.trim());
+  }
+  return lines.join("\n");
+}
+
+/** 格式化单页用户提示词：列出完整 1..N 编号及类型/方向/高密标记。 */
+function format_page_prompt(page) {
   const items = page.regions.map((region) => {
     const dir = region.direction === "vertical-rl" ? "V" : "H";
     const dense = region.dense ? ",dense" : "";
     return `${region.num}[${region.kind},${dir}${dense}]`;
   });
-  for (let i = 0; i < items.length; i += 8) {
-    lines.push(`  ${items.slice(i, i + 8).join(" ")}`);
-  }
-  return lines.join("\n");
+  return [
+    `页面：${page.path}`,
+    `全部编号（共 ${page.regions.length} 个，须逐号输出为 ${page.regions.length} 行 JSONL）：`,
+    items.join(" "),
+  ].join("\n");
+}
+
+/** 按会话目录布局生成 `batch_llm_request` 清单 JSON。 */
+function format_manifest(ids) {
+  return JSON.stringify(
+    {
+      format: "messages",
+      requests: ids.map((id) => ({ id, input_file: `../inputs/${id}.json` })),
+    },
+    null,
+    2,
+  );
 }
 
 /**
- * 读取单个识图翻译分片（`direct` 模式传 `null`），按 `<= 3` 页、`<= 14 KiB` 切批。
+ * 为扫描结果逐页打包 `batch_llm_request` 请求文件（每页 1 参考大图 + 1..N 高清切片图集）。
+ * 候选页超过 4 页时自动拆出 1 页探针 `probe.json` 与余量 `rest.json`。
  */
-export function readRecognizeShard(planInput, shardId) {
-  const shard = read_shard(planInput, shardId, "recognize", { allowEmpty: true });
-  const pages = shard.pages;
+export function prepareRecognize(scans, workDir, options = {}) {
+  if (!Array.isArray(scans) || !scans.length) throw new Error("Expected one or more scan results");
+  const { targetLanguage = "", context = "" } = options;
+  const targetDir = path.resolve(workDir);
+  if (existsSync(targetDir))
+    throw new Error(`Recognize work directory already exists: ${targetDir}`);
+
+  const systemPrompt = build_system_prompt({ targetLanguage, context });
+  const stageDir = path.join(
+    path.dirname(targetDir),
+    `.${path.basename(targetDir)}-${randomUUID()}`,
+  ); // 临时暂存目录，全部写完后原子改名发布。
+  const inputsDir = path.join(stageDir, "inputs");
+  const manifestsDir = path.join(stageDir, "manifests");
+
+  const names = new Set(); // 资产主名去重集合。
+  const batches = [];
+  const pages = [];
+  let skippedEmptyPages = 0; // 零候选页数，直接跳过识图。
+  let probeFile = null; // 探针请求清单路径（页数达门槛时生成）。
+  let requestFile = null; // 主请求清单路径（余量或全量）。
+
+  try {
+    mkdirSync(inputsDir, { recursive: true });
+    mkdirSync(manifestsDir);
+    for (const [batchIndex, { name, scan }] of scans.entries()) {
+      if (!is_non_empty_string(name) || names.has(name)) {
+        throw new Error(`Invalid or duplicate scan name: ${name}`);
+      }
+      names.add(name);
+      const directory = path.resolve(scan.directory);
+      const indexPath = path.join(directory, "annotated", "index.json");
+      if (!existsSync(indexPath)) throw new Error(`Missing annotated scan index: ${indexPath}`);
+      const index = JSON.parse(readFileSync(indexPath, "utf8"));
+      if (!Array.isArray(index?.pages))
+        throw new Error(`Invalid annotated scan index: ${indexPath}`);
+
+      const pageIds = new Set(); // 页编号在单个扫描包内唯一。
+      let candidatePages = 0;
+      for (const page of index.pages) {
+        if (
+          !Array.isArray(page.regions) ||
+          !is_non_empty_string(page.pageId) ||
+          pageIds.has(page.pageId)
+        ) {
+          throw new Error(`Invalid or duplicate page in ${indexPath}: ${page.pageId}`);
+        }
+        pageIds.add(page.pageId);
+        if (!page.regions.length) {
+          skippedEmptyPages++;
+          continue;
+        }
+        if (
+          !is_non_empty_string(page.refFile) ||
+          !Array.isArray(page.sheetFiles) ||
+          !page.sheetFiles.length
+        ) {
+          throw new Error(`Missing reference or sheet images for page: ${page.pageId}`);
+        }
+
+        candidatePages++;
+        const requestId = `p${String(pages.length + 1).padStart(4, "0")}`;
+        const refFile = path.resolve(directory, page.refFile);
+        const sheetFiles = page.sheetFiles.map((file) => path.resolve(directory, file));
+        const pageMeta = {
+          requestId,
+          batchIndex,
+          batchName: name,
+          pageId: page.pageId,
+          path: `${name}/${page.relativePath}`,
+          refFile,
+          sheetFiles,
+          regions: page.regions,
+        };
+        pages.push(pageMeta);
+
+        const content = [
+          { type: "text", text: `${format_page_prompt(pageMeta)}\n[图1: REF 参考大图]` },
+          read_image_block(refFile),
+        ];
+        for (const [sheetIndex, sheetFile] of sheetFiles.entries()) {
+          content.push({
+            type: "text",
+            text: `[图${sheetIndex + 2}: CROPS ${sheetIndex + 1} 高清切片图集]`,
+          });
+          content.push(read_image_block(sheetFile));
+        }
+        const payload = {
+          messages: [
+            { role: "system", content: systemPrompt },
+            { role: "user", content },
+          ],
+        };
+        writeFileSync(path.join(inputsDir, `${requestId}.json`), JSON.stringify(payload));
+      }
+
+      batches.push({
+        name,
+        directory,
+        totalPages: index.pages.length,
+        candidatePages,
+      });
+    }
+
+    const ids = pages.map((page) => page.requestId);
+    if (ids.length >= PROBE_MIN_REQUESTS) {
+      probeFile = path.join(targetDir, "manifests", "probe.json");
+      requestFile = path.join(targetDir, "manifests", "rest.json");
+      writeFileSync(path.join(manifestsDir, "probe.json"), format_manifest([ids[0]]));
+      writeFileSync(path.join(manifestsDir, "rest.json"), format_manifest(ids.slice(1)));
+    } else if (ids.length > 0) {
+      requestFile = path.join(targetDir, "manifests", "all.json");
+      writeFileSync(path.join(manifestsDir, "all.json"), format_manifest(ids));
+    }
+
+    writeFileSync(
+      path.join(stageDir, SESSION_FILE),
+      JSON.stringify({ targetLanguage, skippedEmptyPages, batches, pages }, null, 2),
+    );
+    renameSync(stageDir, targetDir);
+  } finally {
+    rmSync(stageDir, { recursive: true, force: true });
+  }
+
   return {
-    shardId: shard.shardId ?? "direct",
-    assets: [...new Set(pages.map((page) => page.batchName))],
-    pageCount: pages.length,
-    pages,
-    batches: buildImageBatches(pages, {
-      maxPages: RECOGNIZE_BATCH_MAX_PAGES,
-      formatPage: format_recognize_page,
-      getImage: (page) => page.annotatedFile,
-    }),
+    directory: targetDir,
+    totalPages: pages.length,
+    skippedEmptyPages,
+    probeFile,
+    requestFile,
+    batches,
   };
 }
 
+/** 逐行解析并校验单页 JSONL 响应：严格解析优先、破损行自动走 `JsonTool.repairParse` 容错，坏行/重号/越界/缺号只触发该页续跑。 */
+async function parse_page_jsonl(text, page) {
+  const trimmed = typeof text === "string" ? text.trim() : "";
+  if (!trimmed) return { ok: false, reason: "empty_response", detail: null };
+  const lines = trimmed
+    .split(/\r?\n/u)
+    .map((line) => line.trim())
+    .filter((line) => line !== "" && !line.startsWith("```"));
+  if (!lines.length) return { ok: false, reason: "empty_response", detail: null };
+
+  const regionByNum = new Map(page.regions.map((region) => [region.num, region])); // 页内短号到区域元数据的索引。
+  const seen = new Set(); // 已校验的短号集合，用于检测重号与缺号。
+  const kept = new Map(); // 保留区域的 `regionId -> { src, dst }` 映射。
+
+  for (const [index, line] of lines.entries()) {
+    let record;
+    try {
+      record = await JsonTool.repairParse(line);
+    } catch {
+      return {
+        ok: false,
+        reason: "invalid_jsonl",
+        detail: `line ${index + 1}: ${summarize_detail(line)}`,
+      };
+    }
+    // `jsonrepair` 会将纯文本废话包装成合法 JSON 字符串，必须显式校验普通对象。
+    if (!is_record(record)) {
+      return {
+        ok: false,
+        reason: "invalid_jsonl_line",
+        detail: `line ${index + 1}: expected object`,
+      };
+    }
+    if (record._error === "no_image") return { ok: false, noImage: true, reason: "no_image" };
+
+    const id = record.id;
+    const region = Number.isInteger(id) ? regionByNum.get(id) : undefined;
+    if (!region) {
+      return {
+        ok: false,
+        reason: "unknown_id",
+        detail: `line ${index + 1}: unexpected id ${JSON.stringify(id)}`,
+      };
+    }
+    if (seen.has(id)) {
+      return { ok: false, reason: "duplicate_id", detail: `duplicate region #${id}` };
+    }
+    seen.add(id);
+
+    if (record.skip === true) continue;
+    const { src, dst } = record;
+    if (!is_non_empty_string(src) || !is_non_empty_string(dst)) {
+      return {
+        ok: false,
+        reason: "invalid_entry",
+        detail: `invalid text for region #${id}`,
+      };
+    }
+    // 高密区保留段落，普通区交由排版引擎重新断行。
+    const clean = (value) =>
+      region.dense ? value.replace(/\r\n?/gu, "\n").trim() : collapse_line_wraps(value);
+    kept.set(region.regionId, { src: clean(src), dst: clean(dst) });
+  }
+
+  if (seen.size !== page.regions.length) {
+    const missing = page.regions
+      .filter((region) => !seen.has(region.num))
+      .map((region) => `#${region.num}`);
+    return {
+      ok: false,
+      reason: "missing_ids",
+      detail: `missing ${missing.slice(0, 8).join(", ")}`,
+    };
+  }
+  return { ok: true, kept };
+}
+
+/** 按索引读取一页。损坏的结果只影响本页，保留可用于排查的错误摘要。 */
+async function read_page_result(page, item, indexDir) {
+  if (!item.result_file) return { ok: false, reason: item.status ?? "unfinished" };
+  let payload;
+  try {
+    payload = JSON.parse(readFileSync(path.resolve(indexDir, item.result_file), "utf8"));
+  } catch (error) {
+    return { ok: false, reason: "unreadable_result", detail: summarize_detail(error.message) };
+  }
+  if (item.status !== "succeeded") {
+    return {
+      ok: false,
+      reason: item.status,
+      detail: summarize_detail(payload?.error?.message ?? payload?.error),
+    };
+  }
+  return await parse_page_jsonl(payload?.response?.text, page);
+}
+
 /**
- * 校验并合拢全部识图翻译分片产物，还原真实 `regionId` 并按原扫描批分发 `selected` 与 `translations`。
- * 缺页、未知或截断 `pageId`、越界短号、空原文、翻译模式下空译文或分片冲突均使 `complete` 为 `false`。
+ * 汇总一次或多次 `batch_llm_request` 结果索引（探针 + 余量 + 续跑），按页严格校验并自动产出失败页续跑清单。
  */
-export function mergeRecognize(planInput, resultFiles, options = {}) {
-  const { translate = true } = options;
-  const plan = read_json(planInput);
-  const expectedPages = read_plan_shards(plan, "recognize", { allowEmpty: true }).flatMap(
-    (s) => s.pages,
-  );
-  const expectedById = new Map(expectedPages.map((page) => [page.pageId, page]));
-  const reviewedPaths = new Set();
-  // 保留首份裁决供后续每份结果比对，存在争议的区域不参与封包。
-  const decisions = new Map();
-  const disputed = new Set();
-  const conflicts = [];
-  const missed = [];
-  const notes = [];
-  const issues = [];
+export async function collectRecognize(sessionDir, resultFiles) {
+  const dir = path.resolve(sessionDir);
+  const sessionPath = path.join(dir, SESSION_FILE);
+  if (!existsSync(sessionPath)) throw new Error(`Missing recognize session: ${sessionPath}`);
+  const session = JSON.parse(readFileSync(sessionPath, "utf8"));
+  const { batches, pages } = session;
 
-  for (const { filePath, source, data, read_list } of read_results(
-    resultFiles,
-    expectedPages,
-    reviewedPaths,
-    issues,
-  )) {
-    if (data.pages !== undefined && !is_record(data.pages)) {
-      issues.push({ file: filePath, source, reason: "invalid_pages" });
-    } else if (is_record(data.pages)) {
-      for (const [pageId, pageRegions] of Object.entries(data.pages)) {
-        const page = expectedById.get(pageId);
-        if (!page) {
-          issues.push({ file: filePath, source, reason: "unknown_page_id", pageId });
-          continue;
-        }
-        if (!is_record(pageRegions)) {
-          issues.push({ file: filePath, source, reason: "invalid_page_regions", pageId });
-          continue;
-        }
-        // 短号由标注脚本按页内顺序从 1 连续分配。
-        for (const [numKey, entry] of Object.entries(pageRegions)) {
-          const region = page.regions[Number(numKey) - 1];
-          if (!region || String(region.num) !== numKey) {
-            issues.push({
-              file: filePath,
-              source,
-              reason: "unknown_region_num",
-              pageId,
-              num: numKey,
-            });
-            continue;
-          }
-          if (!is_record(entry) || !is_non_empty_string(entry.src)) {
-            issues.push({ file: filePath, source, reason: "empty_src", pageId, num: numKey });
-            continue;
-          }
-          const text = entry.src.replace(/\r\n?/gu, "\n").trim();
-          const src = region.dense ? text : collapse_line_wraps(text);
-          if (translate && !is_non_empty_string(entry.dst)) {
-            issues.push({ file: filePath, source, reason: "empty_dst", pageId, num: numKey });
-            continue;
-          }
-          const dst = translate ? entry.dst.replace(/\r\n?/gu, "\n").trim() : "";
+  const files = typeof resultFiles === "string" ? [resultFiles] : resultFiles;
+  if (!Array.isArray(files)) throw new Error("Expected result file path or array of paths");
 
-          const incoming = { src, dst, source };
-          const key = `${pageId}/${region.regionId}`;
-          const existing = decisions.get(key);
-          if (!existing) decisions.set(key, incoming);
-          else if (existing.src !== src || existing.dst !== dst) {
-            conflicts.push({
-              pageId,
-              path: page.path,
-              regionId: region.regionId,
-              existing,
-              incoming,
-            });
-            disputed.add(key);
-          }
-        }
-      }
+  const pageById = new Map(pages.map((page) => [page.requestId, page]));
+  const states = new Map(); // 已校验成功的页面不再被旧失败覆盖。
+  for (const file of files) {
+    const indexPath = path.resolve(file);
+    const index = JSON.parse(readFileSync(indexPath, "utf8"));
+    const indexDir = path.dirname(indexPath);
+    if (!Array.isArray(index?.requests)) {
+      throw new Error(`Invalid batch_llm_request result index: ${indexPath}`);
     }
-
-    for (const entry of read_list("missed")) {
-      if (!is_record(entry) || !expectedById.has(entry.pageId)) {
-        issues.push({ file: filePath, source, reason: "invalid_missed_entry", entry });
-      } else missed.push({ ...entry, source });
-    }
-    for (const note of read_list("notes")) {
-      if (is_non_empty_string(note)) notes.push(note.trim());
+    for (const item of index.requests) {
+      const page = pageById.get(item?.id);
+      if (!page || states.get(item.id)?.ok) continue;
+      states.set(item.id, await read_page_result(page, item, indexDir));
     }
   }
 
-  const batchOutputs = plan.batches.map(({ name, directory }) => ({
+  const noImage = [...states.values()].some((state) => state.noImage); // 任一页声明拒图即中止。
+  // 仅检查探针时其余页尚未发出，不应把它们写入续跑清单。
+  const probeOnly =
+    pages.length >= PROBE_MIN_REQUESTS && states.size === 1 && states.has(pages[0].requestId);
+  const batchOutputs = batches.map(({ name, directory }) => ({
     name,
     directory,
     selected: [],
     translations: [],
   }));
-
-  // 严格按计划中的原页序与区域顺序还原，不受分片文件顺序或 JSON 键序影响。
+  const failedPages = [];
+  let succeededPages = 0;
   let selectedRegions = 0;
-  for (const page of expectedPages) {
+  let prunedRegions = 0;
+
+  for (const page of pages) {
+    const state = states.get(page.requestId);
+    if (probeOnly && !state) continue;
+    if (!state?.ok) {
+      failedPages.push({
+        requestId: page.requestId,
+        batchName: page.batchName,
+        pageId: page.pageId,
+        path: page.path,
+        refFile: page.refFile,
+        sheetFiles: page.sheetFiles,
+        reason: state?.reason ?? "missing_result",
+        detail: state?.detail ?? null,
+      });
+      continue;
+    }
+    succeededPages++;
     const targetBatch = batchOutputs[page.batchIndex];
     for (const region of page.regions) {
-      const key = `${page.pageId}/${region.regionId}`;
-      const decision = decisions.get(key);
-      if (!decision || disputed.has(key)) continue;
-      const selected = { pageId: page.pageId, regionId: region.regionId, message: decision.src };
+      const picked = state.kept.get(region.regionId);
+      if (!picked) {
+        prunedRegions++;
+        continue;
+      }
+      const selected = { pageId: page.pageId, regionId: region.regionId, message: picked.src };
       targetBatch.selected.push(selected);
-      targetBatch.translations.push({ ...selected, kind: region.kind, dst: decision.dst });
+      targetBatch.translations.push({ ...selected, kind: region.kind, dst: picked.dst });
       selectedRegions++;
     }
   }
 
-  const missingPages = expectedPages
-    .filter((page) => !reviewedPaths.has(page.path))
-    .map(({ batchName, pageId, path: pagePath, annotatedFile }) => ({
-      batchName,
-      pageId,
-      path: pagePath,
-      annotatedFile,
-    }));
+  let retryFile = null;
+  if (!noImage && failedPages.length > 0) {
+    retryFile = path.join(dir, "manifests", `retry-${randomUUID()}.json`);
+    writeFileSync(retryFile, format_manifest(failedPages.map((page) => page.requestId)));
+  }
 
   return {
-    complete: missingPages.length === 0 && conflicts.length === 0 && issues.length === 0,
+    complete: succeededPages === pages.length,
+    noImage,
     stats: {
-      totalPages: expectedPages.length,
-      reviewedPages: expectedPages.length - missingPages.length,
-      missingPages: missingPages.length,
+      totalPages: pages.length,
+      succeededPages,
+      failedPages: failedPages.length,
       selectedRegions,
-      missed: missed.length,
+      prunedRegions,
     },
-    missingPages,
-    conflicts,
-    issues,
-    missed,
-    notes,
+    retryFile,
+    failedPages,
     batches: batchOutputs,
   };
 }
@@ -289,12 +464,12 @@ export function mergeRecognize(planInput, resultFiles, options = {}) {
  * 读取已封包目录的 `items.json` 真实行号，与工程最新 `items` 快照按 `(file_path, row_number)` 对齐，
  * 生成可直接写入 `items.updates` 的回填列表。跳过备用整泡，保留继承的非空译文。
  */
-export function buildImportUpdates(packedBatches, merged, projectItems, options = {}) {
-  const { translate = true } = options;
+export function buildImportUpdates(packedBatches, merged, projectItems) {
   if (!Array.isArray(packedBatches)) throw new Error("Expected packedBatches array");
-  if (!Array.isArray(merged?.batches))
-    throw new Error("Expected merged recognize result with batches");
-  const itemByKey = index_items(
+  if (!Array.isArray(merged?.batches)) {
+    throw new Error("Expected recognize result with batches");
+  }
+  const itemByKey = index_project_items(
     projectItems,
     new Set(packedBatches.map((batch) => batch.asset_path)),
   );
@@ -313,7 +488,7 @@ export function buildImportUpdates(packedBatches, merged, projectItems, options 
     }
     const mergedBatch = merged.batches.find((batch) => batch.name === packed.name);
     if (!mergedBatch) {
-      throw new Error(`No matching merged batch for packedBatches[${index}] (${assetPath})`);
+      throw new Error(`No matching recognize batch for packedBatches[${index}] (${assetPath})`);
     }
 
     const { book, records } = read_image_package_manifest(path.resolve(preparedDir, "package"));
@@ -341,7 +516,7 @@ export function buildImportUpdates(packedBatches, merged, projectItems, options 
       if (
         item.src !== record.message ||
         record.message !== entry.message ||
-        (translate && !is_non_empty_string(entry.dst))
+        !is_non_empty_string(entry.dst)
       ) {
         mismatched.push({
           asset_path: assetPath,
@@ -354,27 +529,18 @@ export function buildImportUpdates(packedBatches, merged, projectItems, options 
       }
 
       totalMatched++;
-      if (translate) {
-        // 替换资产也会继承 `EXCLUDED` 和旧译文。保留译文，单独启用本轮选中的条目。
-        if (is_non_empty_string(item.dst)) {
-          if (item.status === "PROCESSED") skippedInherited++;
-          else updates.push({ item_id: item.item_id, fp: item.fp, status: "PROCESSED" });
-          continue;
-        }
-        updates.push({
-          item_id: item.item_id,
-          fp: item.fp,
-          dst: entry.dst,
-          status: "PROCESSED",
-        });
-      } else if (activeRegions.get(regionKey).kind === "unframed" && item.status === "EXCLUDED") {
-        // 仅导入不翻译时，把选中入包的 unframed 条目从初始 EXCLUDED 翻正为 NONE。
-        updates.push({
-          item_id: item.item_id,
-          fp: item.fp,
-          status: "NONE",
-        });
+      // 替换资产也会继承 `EXCLUDED` 和旧译文。保留译文，单独启用本轮选中的条目。
+      if (is_non_empty_string(item.dst)) {
+        if (item.status === "PROCESSED") skippedInherited++;
+        else updates.push({ item_id: item.item_id, fp: item.fp, status: "PROCESSED" });
+        continue;
       }
+      updates.push({
+        item_id: item.item_id,
+        fp: item.fp,
+        dst: entry.dst,
+        status: "PROCESSED",
+      });
     }
     // 反向核对选区，避免拿错包时只遍历包内记录却报告全部匹配。
     for (const { pageId, regionId } of transByKey.values()) {

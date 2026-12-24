@@ -394,11 +394,13 @@ it.each(["user", "builtin"])(
     import { title } from './helper.mjs';
     import { queryItemContexts } from '@lg/project';
     import { compileLiteralPatterns } from '@lg/utils/literal-matcher';
+    import { JsonTool } from '@lg/utils/json';
     export async function inspect() {
       await writeFile('work/items.jsonl', JSON.stringify({item_id:1,file_path:'a',src:'Straße'}));
       const contexts = await queryItemContexts([JSON.parse(await readFile('work/items.jsonl', 'utf8'))], [1]);
       const matcher = compileLiteralPatterns([{key:'street',text:'STRASSE',case_sensitive:false}]);
-      if (contexts.items.length !== 1 || !matcher.matches(contexts.items[0].src)) throw new Error('Item contexts or text import failed');
+      const repaired = await JsonTool.repairParse('{"id":1,"src":"a","dst":"b"');
+      if (contexts.items.length !== 1 || !matcher.matches(contexts.items[0].src) || repaired?.dst !== 'b') throw new Error('Item contexts, text, or json import failed');
       const bytes = await printPdf("<p>" + title + "</p>");
       await writeFile('work/fixture.pdf', bytes);
       return {type:'heading',path:'work/fixture.pdf'};

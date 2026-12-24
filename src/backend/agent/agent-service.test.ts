@@ -27,6 +27,7 @@ import {
   type AgentChatEvent,
   type AgentChatModelBinding,
 } from "../../shared/agent";
+import { AGENT_SUBAGENT_MAX_CONCURRENCY } from "../../shared/agent-subagent";
 import { AppError } from "../../shared/error";
 import type { LogAppendPayload } from "../../shared/log";
 import { uploaded_file } from "../../test/agent-upload-fixture";
@@ -1567,41 +1568,58 @@ describe("AgentService", () => {
     );
   });
 
-  it("目录创建失败只影响对应委派，主控按输入顺序收到各项结果", async () => {
+  it("单项失败后空闲角色继续接单，其他任务仍在运行，回执按输入顺序返回", async () => {
     const { service, workspace } = await create_service();
-    workspace.ensure_subagent_directory.mockRejectedValueOnce(new Error("mkdir EACCES"));
+    const prompts = Array.from(
+      { length: AGENT_SUBAGENT_MAX_CONCURRENCY + 1 },
+      (_, i) => "任务" + i,
+    );
+    // 仅让首项建目录失败，其余角色挂起，验证队尾无需等待整批结束。
+    const first = Promise.withResolvers<string>();
+    const rest = Promise.withResolvers<string>();
+    const mkdir = workspace.ensure_subagent_directory;
+    mkdir.mockImplementationOnce(() => first.promise).mockImplementation(() => rest.promise);
     fake_state.respond = (context) => {
-      if (read_last_user_text(context) === "乙") return fauxAssistantMessage("已完成");
+      const task = read_last_user_text(context);
+      if (task !== "派发") return fauxAssistantMessage(task);
       if (context.messages.some((m) => m.role === "toolResult"))
         return fauxAssistantMessage("汇总");
-      return fauxAssistantMessage(fauxToolCall("subagent", { prompts: ["甲", "乙"] }), {
-        stopReason: "toolUse",
-      });
+      return fauxAssistantMessage(fauxToolCall("subagent", { prompts }), { stopReason: "toolUse" });
     };
     await service.send_message({ text: "派发" });
+    try {
+      await vi.waitFor(() => expect(mkdir).toHaveBeenCalledTimes(AGENT_SUBAGENT_MAX_CONCURRENCY));
+      first.reject(new Error("mkdir EACCES"));
+      await vi.waitFor(() => expect(mkdir).toHaveBeenCalledTimes(prompts.length));
+    } finally {
+      rest.resolve("/virtual/ws");
+    }
     await wait_for_idle(service);
-
-    expect(service.get_snapshot().subagents).toMatchObject([{ status: "success" }]);
     const result = fake_state.model_contexts.at(-1)!.find((m) => m.role === "toolResult")!;
-    expect(result.isError).toBe(false);
-    const text = result.content.find((p) => p.type === "text")!.text;
-    expect(JSON.parse(text)).toMatchObject({
-      results: [
-        { status: "failed", error: "mkdir EACCES" },
-        { status: "completed", result: "已完成" },
-      ],
-    });
+    const { results } = JSON.parse(result.content.find((p) => p.type === "text")!.text) as {
+      results: { agent: string }[];
+    };
+    expect(results).toMatchObject([
+      { status: "failed", error: "mkdir EACCES" },
+      ...prompts.slice(1).map((result) => ({ status: "completed", result })),
+    ]);
+    expect(new Set(results.slice(1).map((item) => item.agent)).size).toBe(
+      AGENT_SUBAGENT_MAX_CONCURRENCY,
+    );
+    expect(results.at(-1)!.agent).toBe(results[0]!.agent);
   });
 
   it("并发子代理隔离脚本权限与输出，停止时保留同批已完成的结果", async () => {
     const { service, workspace } = await create_service();
+    const slow = Array.from({ length: AGENT_SUBAGENT_MAX_CONCURRENCY }, (_, i) => "慢任务" + i);
+    const prompts = ["快任务", ...slow, "待启动"];
     fake_state.respond = (context) => {
       const task = read_last_user_text(context);
       if (task === "快任务" || context.messages.some((m) => m.role === "toolResult"))
         return fauxAssistantMessage("完成");
       const next =
         task === "派发"
-          ? fauxToolCall("subagent", { prompts: ["甲", "快任务", "乙"] })
+          ? fauxToolCall("subagent", { prompts })
           : fauxToolCall("workspace_run", { script: task });
       return fauxAssistantMessage(next, { stopReason: "toolUse" });
     };
@@ -1611,17 +1629,14 @@ describe("AgentService", () => {
       throw signal.reason;
     });
     await service.send_message({ text: "派发" });
-    // 两路脚本同时挂起，快任务独立结算。按工具条目核对尾行，避免依赖随机角色顺序。
+    // 快任务的角色已被复用，旧结果只保留在时间线，侧栏展示当前运行的任务。
     const snapshot = await vi.waitFor(() => {
       const current = service.get_snapshot();
-      expect(current.entries.filter((e) => e.kind === "tool_call")).toMatchObject([
-        { status: "running" },
-        { status: "success" },
-        { status: "running" },
+      expect(current.entries.filter((e) => e.kind === "tool_call").map((e) => e.status)).toEqual([
+        "success",
+        ...slow.map(() => "running"),
       ]);
-      expect(new Set(Object.values(current.runOutput).map((o) => o.line))).toEqual(
-        new Set(["甲", "乙"]),
-      );
+      expect(new Set(Object.values(current.runOutput).map((o) => o.line))).toEqual(new Set(slow));
       return current;
     });
     const dirs = new Set<string>();
@@ -1630,7 +1645,7 @@ describe("AgentService", () => {
       expect(request.doing).toBeUndefined();
       expect(request.onFilesGenerated).toBeUndefined();
     }
-    expect(dirs.size).toBe(2);
+    expect(dirs.size).toBe(slow.length);
     for (const sub of snapshot.subagents.filter((s) => s.status === "running")) {
       const child = await service.read_subagent_snapshot(sub.id);
       const tool = child.entries.find((e) => e.kind === "tool_call")!;
@@ -1642,11 +1657,12 @@ describe("AgentService", () => {
     await wait_for_idle(service);
     const stopped = service.get_snapshot();
     expect(stopped.runOutput).toEqual({});
-    for (const sub of snapshot.subagents) {
-      const status = sub.status === "success" ? "success" : "stopped";
-      expect(stopped.subagents.find((s) => s.id === sub.id)?.status).toBe(status);
-      const child = await service.read_subagent_snapshot(sub.id);
-      expect(child.entries[0]).toMatchObject({ status, endedAt: expect.any(Number) });
+    expect(workspace.ensure_subagent_directory).toHaveBeenCalledTimes(prompts.length - 1);
+    const rows = stopped.entries.filter((e) => e.kind === "tool_call");
+    expect(rows.map((e) => e.status)).toEqual(["success", ...slow.map(() => "stopped")]);
+    for (const row of rows) {
+      const child = await service.read_subagent_snapshot(row.subagent!.id);
+      expect(child.entries[0]).toMatchObject({ status: row.status, endedAt: expect.any(Number) });
     }
   });
 

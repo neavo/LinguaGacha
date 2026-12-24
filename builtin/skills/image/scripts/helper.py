@@ -516,7 +516,7 @@ def scan_page(spec, root, runtime):
 
 
 def scan(args, runtime):
-    """整批共享检测与气泡分割会话，扫描结束后生成整页轻标注图。"""
+    """整批共享检测与气泡分割会话，扫描结束后逐页生成参考图与切片图集。"""
     root = Path(args["output"])
     results = _run_pages(
         args["pages"],
@@ -530,6 +530,7 @@ def scan(args, runtime):
     preview_info = annotate.build_scan_previews(
         root,
         pages,
+        load_mask=_read_candidate_mask,
         load_image=lambda page: _matte_checker(
             load_source_image(root / page["original"], orientation=page["orientation"])[
                 0
@@ -1615,8 +1616,7 @@ def _prepare_page(page, selected, *, root, output, args, runtime):
     if "readingDirection" in args:
         groups = layout.order_page_groups(
             groups,
-            page["width"],
-            page["height"],
+            inference,
             args["readingDirection"],
             page_id in args.get("spreadPageIds", ()),
         )
@@ -2296,32 +2296,48 @@ QA_MARK_STYLES = {
 }
 
 
-def _qa_preview(original, translated, qa):
-    """左侧保留原图，右侧只标出仍显示原图的区域。"""
-    height, width = original.shape[:2]
-    unchanged = translated is original
-    if original.shape[2] == 4:
-        original = _matte_checker(original)
-    if not unchanged and translated.shape[2] == 4:
-        translated = _matte_checker(translated)
-    scale = min(1, qa["maxEdge"] / max(2 * width, height))
+def _qa_preview(original, translated, qa, *, y0, y1, label):
+    """左侧保留原图，右侧标出未译/失败/极低字号区域；顶部附加高对比页眉条。"""
+    height, width = y1 - y0, original.shape[1]
+    scale = min(
+        1,
+        qa["maxEdge"] / (2 * width),
+        (qa["maxEdge"] - annotate.PAGE_BANNER_H) / height,
+    )
     size = (max(1, int(width * scale)), max(1, int(height * scale)))
-    if scale < 1:
-        original = cv2.resize(original, size, interpolation=cv2.INTER_AREA)
-        if not unchanged:
-            translated = cv2.resize(translated, size, interpolation=cv2.INTER_AREA)
-    if unchanged:
-        translated = original.copy() if qa["marks"] else original
-    marks = sorted(qa["marks"], key=lambda m: QA_MARK_STYLES[m["level"]][0])
+
+    def preview_slice(image):
+        """先切段再铺透明底和缩放，避免为整张条漫分配临时图。"""
+        part = _matte_checker(image[y0:y1])
+        return (
+            cv2.resize(part, size, interpolation=cv2.INTER_AREA) if scale < 1 else part
+        )
+
+    left = preview_slice(original)
+    right = left if translated is original else preview_slice(translated)
+    concat = np.concatenate((left, right), axis=1)
+    seg_trans = concat[
+        :, size[0] :
+    ]  # 只在拼图右半绘制，避免标记写回相邻切段共用的像素。
+    # 仅保留与当前纵向切段有交集的标记框，并将纵坐标平移到切段局部空间。
+    visible_marks = []
+    for mark in qa["marks"]:
+        mx, my, mw, mh = mark["box"]
+        by0 = max(y0, my)
+        by1 = min(y1, my + mh)
+        if by1 <= by0:
+            continue
+        visible_marks.append({**mark, "box": [mx, by0 - y0, mw, by1 - by0]})
+    marks = sorted(visible_marks, key=lambda m: QA_MARK_STYLES[m["level"]][0])
     for mark in marks:
         _, color, thickness, font_scale = QA_MARK_STYLES[mark["level"]]
         x, y, w, h = mark["box"]
         start = (round(x * scale), round(y * scale))
         end = (round((x + w - 1) * scale), round((y + h - 1) * scale))
-        cv2.rectangle(translated, start, end, color, thickness, cv2.LINE_AA)
+        cv2.rectangle(seg_trans, start, end, color, thickness, cv2.LINE_AA)
         # 重分格编号含哈希，按实际字宽避开右缘。框顶空间不足时把标签放在框内。
-        label = mark["regionId"]
-        (label_width, label_height), baseline = cv2.getTextSize(label, 0, font_scale, 1)
+        tag = mark["regionId"]
+        (label_width, label_height), baseline = cv2.getTextSize(tag, 0, font_scale, 1)
         lx = max(0, min(start[0], size[0] - label_width))
         ly = (
             start[1] - baseline
@@ -2329,9 +2345,9 @@ def _qa_preview(original, translated, qa):
             else start[1] + label_height
         )
         _draw_outlined_text(
-            translated, label, (lx, min(ly, size[1] - baseline)), font_scale, color
+            seg_trans, tag, (lx, min(ly, size[1] - baseline)), font_scale, color
         )
-    return np.concatenate((original, translated), axis=1)
+    return annotate.add_top_banner(concat, label)
 
 
 def _save_output_image(file, image):
@@ -2405,12 +2421,20 @@ def _write_text_output(root, job, sheets):
             if qa is not None and output.suffix.lower() not in (".png", ".bmp"):
                 translated, _ = load_source_image(output)
     if qa is not None:
-        save(
-            qa["path"],
-            _qa_preview(original, translated, qa),
-            ".webp",
-            [cv2.IMWRITE_WEBP_QUALITY, QA_WEBP_QUALITY],
-        )
+        for seg in qa["segments"]:
+            save(
+                seg["path"],
+                _qa_preview(
+                    original,
+                    translated,
+                    qa,
+                    y0=seg["y0"],
+                    y1=seg["y1"],
+                    label=seg["label"],
+                ),
+                ".webp",
+                [cv2.IMWRITE_WEBP_QUALITY, QA_WEBP_QUALITY],
+            )
 
 
 def _preload_sheets(pages):

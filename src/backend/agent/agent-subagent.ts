@@ -110,11 +110,11 @@ export function subagent_round_entry_id(subagent_id: string): string {
   return `sub:${subagent_id}:prompt`;
 }
 
-/** 批次大小由工具入口校验，同批派发从角色池随机抽取且不重复。 */
+/** 每位角色只分配一次，超过角色池容量的任务排队等待。 */
 export function pick_subagent_personas(count: number): AgentSubagentPersonaId[] {
   const pool = [...AGENT_SUBAGENT_PERSONA_IDS];
   return Array.from(
-    { length: count },
+    { length: Math.min(count, pool.length) },
     () => pool.splice(Math.floor(Math.random() * pool.length), 1)[0]!,
   );
 }

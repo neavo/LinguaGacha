@@ -54,6 +54,12 @@ UNFRAMED_RUBY_MIN_OVERLAP = 0.80  # 旁注与主体的最低纵向重叠比例�
 MARGIN_STRIP_EDGE_RATIO = 1 / 8  # 左/右页边带相对单页宽度的占比。
 MARGIN_STRIP_MIN_HEIGHT_RATIO = 1 / 3  # 长栏最低高度占页高比例。
 
+# 仅在已指定阅读方向时推断双页。中缝要有连续留白，减少横幅和分栏误判。
+AUTO_SPREAD_MIN_ASPECT = 1.5  # 自动推断双页所需的最小宽高比。
+AUTO_SPREAD_GUTTER_HALF = 0.01  # 检查中轴两侧各 1% 的窄带。
+AUTO_SPREAD_PAPER_LUMA = 220  # 视为留白纸底的最低灰度值。
+AUTO_SPREAD_PAPER_RATIO = 0.90  # 容许少量网点、污迹或跨页笔画。
+
 
 def box_size(box):
     """按边的倾角区分横纵，避免倾斜长行的外接框虚增字高。"""
@@ -192,11 +198,17 @@ def join_text_fragments(fragments):
 def _left_aligned(rows):
     """行长参差时按左缘显著优于中心判左对齐；多行满宽正文段按严格左缘齐整判左对齐。"""
     left, top, right, bottom = np.asarray(rows).T
-    height = max(ALIGN_MIN_HEIGHT, np.median(bottom - top))  # 段落中位行高，用于归一化容差。
+    height = max(
+        ALIGN_MIN_HEIGHT, np.median(bottom - top)
+    )  # 段落中位行高，用于归一化容差。
     widths = right - left  # 各行宽度数组，用于判断行长跨度与满宽段落特征。
     center = (left + right) / 2
-    left_error = np.max(np.abs(left - np.median(left)))  # 各行左缘相对中位数的最大偏移。
-    center_error = np.max(np.abs(center - np.median(center)))  # 各行水平中心相对中位数的最大偏移。
+    left_error = np.max(
+        np.abs(left - np.median(left))
+    )  # 各行左缘相对中位数的最大偏移。
+    center_error = np.max(
+        np.abs(center - np.median(center))
+    )  # 各行水平中心相对中位数的最大偏移。
     if np.ptp(widths) < height * ALIGN_WIDTH_SPAN_RATIO:
         return bool(
             len(rows) >= ALIGN_FULL_PARAGRAPH_MIN_LINES
@@ -327,7 +339,9 @@ class _UnframedLine:
     """每个无框片段只测量一次，供同页两两比较。"""
 
     core: np.ndarray  # 文字核用于测距，外扩框只提供字号尺度和背景。
-    bounds: tuple[float, float, float, float]  # 外扩框轴对齐外接边界 `(x0, y0, x1, y1)`。
+    bounds: tuple[
+        float, float, float, float
+    ]  # 外扩框轴对齐外接边界 `(x0, y0, x1, y1)`。
     area: float  # 文字核像素面积，用于重叠合并判定。
     short: float  # 外扩框短边（估算字号尺度）。
     long: float  # 外扩框长边，用于加权计算共同阅读轴。
@@ -411,9 +425,7 @@ def _is_vertical_ruby_pair(a, b, gray):
             or sh < sw
             or sw > width * UNFRAMED_RUBY_MAX_WIDTH_RATIO
             or not (
-                (left + right) / 2
-                <= sx0
-                <= right + width * UNFRAMED_RUBY_MAX_GAP_RATIO
+                (left + right) / 2 <= sx0 <= right + width * UNFRAMED_RUBY_MAX_GAP_RATIO
             )
         ):
             continue
@@ -474,16 +486,36 @@ def group_unframed(records, image):
     )
 
 
-def order_page_groups(groups, width, height, direction, is_spread):
-    """以准备阶段的整组为单位排列翻译记录，不依赖区域编号格式，也不移动物理区域。"""
+def _infer_wide_spread(rects, image):
+    """左右均有独立文字且装订位置留白时才推断为双页。"""
+    height, width = image.shape[:2]
+    if width / height < AUTO_SPREAD_MIN_ASPECT:
+        return False
+    mid = width // 2
+    radius = max(1, round(width * AUTO_SPREAD_GUTTER_HALF))
+    if not any(x1 <= mid - radius for _, _, x1, _ in rects):
+        return False
+    if not any(x0 >= mid + radius for x0, _, _, _ in rects):
+        return False
+    gutter = cv2.cvtColor(image[:, mid - radius : mid + radius], cv2.COLOR_BGR2GRAY)
+    return np.mean(gutter >= AUTO_SPREAD_PAPER_LUMA) >= AUTO_SPREAD_PAPER_RATIO
+
+
+def order_page_groups(groups, image, direction, is_spread):
+    """仅调整翻译条目的组序，显式跨页优先于画面推断，物理区域保持原位。"""
+    height, width = image.shape[:2]
     rects = []
     for entries in groups:
         x, y, w, h = box_union([region["box"] for region, _ in entries])
         rects.append((x, y, x + w, y + h))
 
+    effective_spread = is_spread or _infer_wide_spread(
+        rects, image
+    )  # 显式跨页优先，否则按宽幅留白中缝兜底分半。
+
     # 杂志页边出版长栏纵贯多个分镜，先暂移出主切分集合（连同同侧 1/8 带内纵向重叠的小附着框），
     # 排完正文后按原扫描序附于页末，避免长栏阻断 XY-cut 行切分。
-    page_width = width / 2 if is_spread else width
+    page_width = width / 2 if effective_spread else width
     left_edge = page_width * MARGIN_STRIP_EDGE_RATIO
     right_edge = width - left_edge
     min_strip_height = height * MARGIN_STRIP_MIN_HEIGHT_RATIO
@@ -531,9 +563,13 @@ def order_page_groups(groups, width, height, direction, is_spread):
                 return [i for block in blocks for i in cut(block)]
         return sorted(ids)
 
-    main_ids = [i for i in range(len(groups)) if i not in margin_ids]  # 参与主分镜 XY-cut 的正文组下标。
-    trailing_ids = [i for i in range(len(groups)) if i in margin_ids]  # 排完正文后按原扫描序附于页末的边栏下标。
-    if is_spread:
+    main_ids = [
+        i for i in range(len(groups)) if i not in margin_ids
+    ]  # 参与主分镜 XY-cut 的正文组下标。
+    trailing_ids = [
+        i for i in range(len(groups)) if i in margin_ids
+    ]  # 排完正文后按原扫描序附于页末的边栏下标。
+    if effective_spread:
         # 以组中心确定所属半页，先读完一页再进入另一页。
         halves = [[], []]
         for i in main_ids:
