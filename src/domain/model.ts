@@ -89,7 +89,7 @@ export type ModelThresholdConfig = {
   input_token_limit: number; // 输入 token 限制
   output_token_limit: number; // 输出 token 限制
   rpm_limit: number; // 每分钟请求数限制，0 表示按并发额度控制默认发起节奏。
-  concurrency_limit: number; // 并发限制；0 时由批量请求调度器决定。
+  concurrency_limit: number; // 并发限制；0 表示自动（批量任务由请求池动态探测，子代理沿用默认上限）。
 };
 
 export type ModelThinkingConfig = {

@@ -10,7 +10,7 @@ import type {
 
 export const AGENT_SUBAGENT_PERSONA_IDS = ["yuzu", "serena", "rin", "ruri"] as const; // 固定四位角色池，同时决定最大并发槽数
 export type AgentSubagentPersonaId = (typeof AGENT_SUBAGENT_PERSONA_IDS)[number];
-export const AGENT_SUBAGENT_MAX_CONCURRENCY = AGENT_SUBAGENT_PERSONA_IDS.length; // 单工程最大并发子代理数（与主控共 5 个）
+export const AGENT_SUBAGENT_MAX_CONCURRENCY = AGENT_SUBAGENT_PERSONA_IDS.length; // 单工程子代理并发硬顶，与固定角色池容量一致
 
 /** 主对话工具条目与工作区选中态共用的子代理身份，供历史回看直达与组头展示。 */
 export type AgentSubagentIdentity = JsonRecord & {
