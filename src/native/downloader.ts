@@ -130,8 +130,9 @@ export async function download(options: DownloadOptions): Promise<void> {
     } finally {
       for (const controller of controllers) controller.abort(STOP_PROBE);
     }
-    options.signal?.throwIfAborted();
-    default_native_fs.rename(temporary_path, options.target_path);
+    await default_native_fs.rename_async(temporary_path, options.target_path, {
+      signal: options.signal,
+    });
     return;
   }
 

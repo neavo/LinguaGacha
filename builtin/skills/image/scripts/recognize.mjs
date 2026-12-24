@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { index_project_items } from "./pages.mjs";
+import { index_project_items, publish_directory } from "./pages.mjs";
 
 import {
   read_image_package_manifest,
@@ -130,7 +130,7 @@ function format_manifest(ids) {
  * 为扫描结果逐页打包 `batch_llm_request` 请求文件（每页 1 参考大图 + 1..N 高清切片图集）。
  * 候选页超过 4 页时自动拆出 1 页探针 `probe.json` 与余量 `rest.json`。
  */
-export function prepareRecognize(scans, workDir, options = {}) {
+export async function prepareRecognize(scans, workDir, options = {}) {
   if (!Array.isArray(scans) || !scans.length) throw new Error("Expected one or more scan results");
   const { targetLanguage = "", context = "" } = options;
   const targetDir = path.resolve(workDir);
@@ -138,12 +138,6 @@ export function prepareRecognize(scans, workDir, options = {}) {
     throw new Error(`Recognize work directory already exists: ${targetDir}`);
 
   const systemPrompt = build_system_prompt({ targetLanguage, context });
-  const stageDir = path.join(
-    path.dirname(targetDir),
-    `.${path.basename(targetDir)}-${randomUUID()}`,
-  ); // 临时暂存目录，全部写完后原子改名发布。
-  const inputsDir = path.join(stageDir, "inputs");
-  const manifestsDir = path.join(stageDir, "manifests");
 
   const names = new Set(); // 资产主名去重集合。
   const batches = [];
@@ -152,8 +146,10 @@ export function prepareRecognize(scans, workDir, options = {}) {
   let probeFile = null; // 探针请求清单路径（页数达门槛时生成）。
   let requestFile = null; // 主请求清单路径（余量或全量）。
 
-  try {
-    mkdirSync(inputsDir, { recursive: true });
+  await publish_directory(targetDir, (stageDir) => {
+    const inputsDir = path.join(stageDir, "inputs");
+    const manifestsDir = path.join(stageDir, "manifests");
+    mkdirSync(inputsDir);
     mkdirSync(manifestsDir);
     for (const [batchIndex, { name, scan }] of scans.entries()) {
       if (!is_non_empty_string(name) || names.has(name)) {
@@ -249,10 +245,7 @@ export function prepareRecognize(scans, workDir, options = {}) {
       path.join(stageDir, SESSION_FILE),
       JSON.stringify({ targetLanguage, skippedEmptyPages, batches, pages }, null, 2),
     );
-    renameSync(stageDir, targetDir);
-  } finally {
-    rmSync(stageDir, { recursive: true, force: true });
-  }
+  });
 
   return {
     directory: targetDir,

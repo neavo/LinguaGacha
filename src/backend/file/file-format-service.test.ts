@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import iconv from "iconv-lite";
 import { describe, expect, it, vi } from "vitest";
+import { spy_rename } from "../../test/native-fs-fixture";
 
 import { NativeFs } from "../../native/native-fs";
 import { evb_fixture } from "../../test/evb-fixture";
@@ -214,11 +215,10 @@ describe("FileFormatService", () => {
         await handle.write(Buffer.from([255]), 0, 1, member.offset);
         native.write_file_sync(path.join(sub, "main.gdc"), "old loser");
       } else {
-        const rename = native.rename.bind(native);
-        spy = vi.spyOn(native, "rename").mockImplementation((from, to) => {
+        spy = spy_rename(native, async (from, to, move) => {
           if (from.includes(path.sep + "stage" + path.sep) && to.endsWith("project.binary"))
             throw new Error("commit failed");
-          rename(from, to);
+          await move();
         });
       }
       const before = native.read_file(sub_pack);

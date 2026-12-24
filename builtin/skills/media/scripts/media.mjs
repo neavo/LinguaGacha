@@ -1,8 +1,9 @@
-import { access, copyFile, mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { access, copyFile, mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import * as generic from "@lg/generic";
 import * as sdk from "@lg/media";
 import { npm } from "@lg/npm";
+import { remove, rename } from "@lg/utils/fs";
 
 import * as pipeline from "./inference.mjs";
 import { inspect } from "./ffmpeg.mjs";
@@ -58,7 +59,7 @@ export async function save(file, value) {
     await writeFile(temporary, JSON.stringify(value, null, 2));
     await rename(temporary, file);
   } finally {
-    await rm(temporary, { force: true });
+    await remove(temporary, { force: true });
   }
 }
 
@@ -99,18 +100,18 @@ async function detect(source, directory, manifestFile, manifest, options) {
   const crops = path.join(directory, "text");
   const backup = path.join(directory, "text.previous");
   // 清单发布失败时恢复旧裁图，避免原区间编号指向新图片。
-  await rm(backup, { recursive: true, force: true });
+  await remove(backup, { recursive: true, force: true });
   const hadCrops = await exists(crops);
   if (hadCrops) await rename(crops, backup);
   try {
     await rename(staging, crops);
     await commit_manifest(manifestFile, manifest, { text });
   } catch (error) {
-    await rm(crops, { recursive: true, force: true });
+    await remove(crops, { recursive: true, force: true });
     if (hadCrops) await rename(backup, crops);
     throw error;
   }
-  await rm(backup, { recursive: true, force: true });
+  await remove(backup, { recursive: true, force: true });
   return runtime;
 }
 
@@ -238,7 +239,7 @@ export async function sheets(directory, { ids } = {}) {
   if (!text) throw new Error("没有文字区间");
   const wanted = ids ? new Set(ids) : null;
   const out = path.join(directory, "sheets");
-  await rm(out, { recursive: true, force: true });
+  await remove(out, { recursive: true, force: true });
   return pipeline.sheets(
     text
       .filter((region) => !wanted || wanted.has(region.id))
@@ -354,7 +355,7 @@ export async function pack(directory, output) {
     manifest.video,
   );
   const packageDirectory = path.join(directory, ".package");
-  await rm(packageDirectory, { recursive: true, force: true });
+  await remove(packageDirectory, { recursive: true, force: true });
   try {
     await save(path.join(packageDirectory, "media.json"), manifest);
     await save(path.join(packageDirectory, "items.json"), items);
@@ -366,6 +367,6 @@ export async function pack(directory, output) {
     const result = await generic.pack(packageDirectory, output);
     return { package: result.output_path, items: items.length, members: result.members };
   } finally {
-    await rm(packageDirectory, { recursive: true, force: true });
+    await remove(packageDirectory, { recursive: true, force: true });
   }
 }

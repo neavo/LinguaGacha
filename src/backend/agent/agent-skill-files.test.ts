@@ -47,6 +47,14 @@ describe("技能文件", () => {
     await change_skill_file(f.root, { operation: "create_directory", path: "references" });
     await change_skill_file(f.root, { operation: "create_file", path: "references/note.md" });
     write_skill_file(skill_existing_path(f.root, "references/note.md"), "  text\n\n");
+    await expect(
+      change_skill_file(f.root, {
+        operation: "move",
+        path: "references/note.md",
+        destination: "a.md",
+      }),
+    ).rejects.toMatchObject({ code: "file.already_exists" });
+    expect(fs.readFileSync(path.join(f.root, "a.md"), "utf8")).toBe("");
     await change_skill_file(f.root, {
       operation: "move",
       path: "references/note.md",

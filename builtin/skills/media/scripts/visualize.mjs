@@ -1,7 +1,8 @@
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { existsSync, realpathSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { remove, rename } from "@lg/utils/fs";
 import { execute, ffmpeg_path, inspect } from "./ffmpeg.mjs";
 import { python } from "./inference.mjs";
 import { locate_source, read_package_manifest } from "./media.mjs";
@@ -62,6 +63,6 @@ export async function visualize({ source, bilingual, fonts, output }) {
     await rename(temporary, output); // 同一文件系统原子替换，检查失败时旧成片仍在。
     return { ...result, output };
   } finally {
-    await rm(directory, { recursive: true, force: true });
+    await remove(directory, { recursive: true, force: true });
   }
 }

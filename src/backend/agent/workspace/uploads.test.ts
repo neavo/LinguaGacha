@@ -1,7 +1,8 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
+import { spy_rename } from "../../../test/native-fs-fixture";
 
 import { NativeFs } from "../../../native/native-fs";
 import type { AgentFileAttachment } from "../../../shared/agent";
@@ -12,12 +13,15 @@ afterEach(() => {
   for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true });
 });
 
-function store() {
+/** 每个上传目录只归本次用例所有。 */
+function store(save?: (file: AgentFileAttachment) => Promise<void>) {
+  const native = new NativeFs();
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "lg-uploads-"));
   roots.push(root);
-  return { root, uploads: new AgentUploadStore(root, new NativeFs()) };
+  return { root, native, uploads: new AgentUploadStore(root, native, [], save) };
 }
 
+/** 按给定分块模拟请求体。 */
 function stream(...chunks: Uint8Array[]): ReadableStream<Uint8Array> {
   return new ReadableStream({
     start(controller) {
@@ -69,11 +73,25 @@ it("原样保存任意字节、空文件与跨分块图片头，隔离同名并�
   await restored.close();
 });
 
+it("重命名期间取消上传，回收已落盘文件且不登记附件", async () => {
+  const controller = new AbortController();
+  const save = vi.fn();
+  const { root, native, uploads } = store(save);
+  spy_rename(native, async (_from, _to, move) => {
+    await move();
+    controller.abort(new Error("cancel upload"));
+  });
+  await expect(uploads.upload("late.bin", stream(), controller.signal)).rejects.toThrow(
+    "cancel upload",
+  );
+  expect(save).not.toHaveBeenCalled();
+  expect(fs.readdirSync(path.join(root, "uploads"))).toEqual([]);
+});
+
 it("登记失败回收文件并支持重试，登记期间关闭等待收尾且保留已提交文件", async () => {
-  const { root } = store();
   let fail = true;
   const records: AgentFileAttachment[] = [];
-  const uploads = new AgentUploadStore(root, new NativeFs(), [], async (file) => {
+  const { root, uploads } = store(async (file) => {
     if (fail) throw new Error("登记失败");
     records.push(file);
   });
@@ -87,10 +105,9 @@ it("登记失败回收文件并支持重试，登记期间关闭等待收尾且�
   expect(new AgentUploadStore(root, new NativeFs(), records).find_by_path(file.path)).toEqual(file);
 
   // 登记期间 close 等待提交收尾，已提交文件重开可读。
-  const { root: root2 } = store();
   const saving = Promise.withResolvers<AgentFileAttachment>();
   const saved = Promise.withResolvers<void>();
-  const u2 = new AgentUploadStore(root2, new NativeFs(), [], async (f) => {
+  const { root: root2, uploads: u2 } = store(async (f) => {
     saving.resolve(f);
     await saved.promise;
   });

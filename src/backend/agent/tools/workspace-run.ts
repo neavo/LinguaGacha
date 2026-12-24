@@ -93,6 +93,7 @@ export function create_agent_workspace_run_tool(
         ? "|`@lg/project`|来源识别、条目邻近语境与交付目录计算|"
         : "|`@lg/project`|来源识别、条目邻近语境、原生产物暂存生成与交付目录计算|",
       "|`@lg/utils/downloader`|`download({ target_path, urls, sha256?, on_progress? })` 镜像测速、断点续传与摘要校验下载|",
+      "|`@lg/utils/fs`|`rename(source, destination, options?)` / `remove(target, options?)` 异步重命名与删除，支持 Windows 占用重试和长路径。发布新产物时给 `rename` 传 `{ overwrite: false }` 防止脚本间同名覆盖|",
       "|`@lg/utils/literal-matcher`|`compileLiteralPatterns` / `normalizeLiteralText` 多字面量批量匹配|",
       "|`@lg/utils/json`|`JsonTool`（`parseStrict` / `stringifyStrict` / `repairParse`）JSON 解析、序列化与容错修复|",
       "|`@lg/search`|联网网页搜索（声明见 `# 网页搜索`）|",

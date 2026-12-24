@@ -1,7 +1,9 @@
-import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { remove } from "@lg/utils/fs";
 import { existsSync } from "node:fs";
 import path from "node:path";
 import { pixels } from "./inference.mjs";
+import { publish_directory } from "./pages.mjs";
 import { find_extreme_small_font_ids, is_small_font_entry } from "./qa.mjs";
 
 import {
@@ -96,11 +98,9 @@ export async function render({
 
   const target = path.resolve(output);
   if (existsSync(target)) throw new Error(`Image output directory already exists: ${target}`);
-  await mkdir(path.dirname(target), { recursive: true });
-  const stage = await mkdtemp(path.join(path.dirname(target), ".image-"));
-  const paths = { assetRoot, source, stage, previews, scratch: path.join(stage, "scratch") };
-  const files = [];
-  try {
+  return publish_directory(target, async (stage) => {
+    const paths = { assetRoot, source, stage, previews, scratch: path.join(stage, "scratch") };
+    const files = [];
     for (const batch of page_batches(pages, byPage, rows, sizes, paths)) {
       await mkdir(paths.scratch);
       const layoutPlans = batch.filter((plan) => plan.layout); // 本批存在待绘字区域的页
@@ -134,8 +134,8 @@ export async function render({
         }
         await pixels("text_output", { root: source, pages: composition });
       } finally {
-        await Promise.all(sheets.map((file) => rm(file, { force: true })));
-        await rm(paths.scratch, { recursive: true, force: true });
+        await Promise.all(sheets.map((file) => remove(file, { force: true })));
+        await remove(paths.scratch, { recursive: true, force: true });
       }
       for (const { report } of batch) {
         files.push(report);
@@ -168,7 +168,6 @@ export async function render({
       path.join(stage, "report.json"),
       JSON.stringify({ asset_path, files, summary }, null, 2),
     );
-    await rename(stage, target);
     return {
       ...(emitDeliver
         ? {
@@ -179,9 +178,7 @@ export async function render({
       ...(emitQa ? { qa_path: path.join(target, "qa") } : {}),
       report: { path: path.join(target, "report.json"), pages: files.length, summary },
     };
-  } finally {
-    await rm(stage, { recursive: true, force: true });
-  }
+  });
 }
 
 /** 按页数和预估素材体积限制在途批次，超出批次预算的单页仍按原有单页限制处理。 */

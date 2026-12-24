@@ -393,13 +393,16 @@ it.each(["user", "builtin"])(
     import { readFile, writeFile } from 'node:fs/promises';
     import { title } from './helper.mjs';
     import { queryItemContexts } from '@lg/project';
+    import { remove, rename } from '@lg/utils/fs';
     import { compileLiteralPatterns } from '@lg/utils/literal-matcher';
     import { JsonTool } from '@lg/utils/json';
     export async function inspect() {
-      await writeFile('work/items.jsonl', JSON.stringify({item_id:1,file_path:'a',src:'Straße'}));
+      await writeFile('work/items.tmp', JSON.stringify({item_id:1,file_path:'a',src:'Straße'}));
+      await rename('work/items.tmp', 'work/items.jsonl', { overwrite: false });
       const contexts = await queryItemContexts([JSON.parse(await readFile('work/items.jsonl', 'utf8'))], [1]);
       const matcher = compileLiteralPatterns([{key:'street',text:'STRASSE',case_sensitive:false}]);
       const repaired = await JsonTool.repairParse('{"id":1,"src":"a","dst":"b"');
+      await remove('work/items.jsonl');
       if (contexts.items.length !== 1 || !matcher.matches(contexts.items[0].src) || repaired?.dst !== 'b') throw new Error('Item contexts, text, or json import failed');
       const bytes = await printPdf("<p>" + title + "</p>");
       await writeFile('work/fixture.pdf', bytes);
@@ -426,6 +429,9 @@ it.each(["user", "builtin"])(
       if (error instanceof AgentWorkspaceRunError)
         throw new Error(JSON.stringify(error.execution), { cause: error });
       throw error;
+    });
+    await expect(readFile(path.join(workspace, "work/items.jsonl"))).rejects.toMatchObject({
+      code: "ENOENT",
     });
     await expect(readFile(path.join(workspace, "work/printed.pdf"))).rejects.toMatchObject({
       code: "ENOENT",
