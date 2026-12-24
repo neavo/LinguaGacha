@@ -23,7 +23,7 @@ export class CLIJsonStatusReporter {
   // 同类批次可并行，按 `run_id` 保存各自上次发布的计数和时间。
   private readonly batches = new Map<string, { status: string; counts: string; at: number }>();
   private phase: string | null = null; // 阶段清空也要通知调用方。
-  private last_line = ""; // 去重范围仅限同一工具连续输出的末行。
+  private last_output: AgentRunOutputSnapshot = {}; // 按工具条目与上次快照比较，已结束的脚本随快照替换释放。
   private summary?: string; // 单次任务最后一段可见正文，同时用于终态摘要。
 
   /** 所有事件从同一份启动参数读取命令名，写入端负责追加换行。 */
@@ -141,14 +141,14 @@ export class CLIJsonStatusReporter {
     this.write({ type: "progress", kind: "phase", phase });
   }
 
-  /** 脚本监视器已定时采样，这里直接发布新行。 */
-  private emit_script_output(output: AgentRunOutputSnapshot): void {
-    const line = output?.line.trim();
-    if (!output || !line) return;
-    const key = output.entryId + ":" + line;
-    if (this.last_line === key) return;
-    this.last_line = key;
-    this.write({ type: "progress", kind: "script_output", entry_id: output.entryId, line });
+  /** 脚本监视器已定时采样，按条目各自去重并支持并发脚本分别上报。 */
+  private emit_script_output(outputs: AgentRunOutputSnapshot): void {
+    for (const [entry_id, output] of Object.entries(outputs)) {
+      const line = output.line.trim();
+      if (line && line !== this.last_output[entry_id]?.line.trim())
+        this.write({ type: "progress", kind: "script_output", entry_id, line });
+    }
+    this.last_output = outputs;
   }
 
   /** 公共字段与时间戳只在序列化边界添加。 */

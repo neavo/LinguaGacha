@@ -1,6 +1,7 @@
 import { createPortal } from "react-dom";
 import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type JSX } from "react";
 import { FileText, Image, MessageSquareText, Plus, X } from "lucide-react";
+import type { AgentSubagentIdentity } from "@shared/agent-subagent";
 import { push_error_toast } from "@frontend/app/feedback/desktop-toast";
 import { useAppNavigation } from "@frontend/app/navigation/navigation-context";
 import { ProjectScopeContext } from "@frontend/app/navigation/project-scope-context";
@@ -30,7 +31,14 @@ const CONVERSATION_TAB = "conversation";
 export function AgentPage({
   tabHost,
   active = true,
-}: { tabHost?: HTMLElement; active?: boolean } = {}): JSX.Element {
+  active_subagent_id = null,
+  on_select_subagent,
+}: {
+  tabHost?: HTMLElement;
+  active?: boolean;
+  active_subagent_id?: string | null;
+  on_select_subagent?: ((target: AgentSubagentIdentity | null) => void) | undefined;
+} = {}): JSX.Element {
   const chat_id = useAgentChatId();
   // 首次恢复沿用当前组件，真正换对话时释放旧预览标签与编辑状态。
   const [identity, set_identity] = useState({ id: chat_id, generation: 0 });
@@ -45,6 +53,8 @@ export function AgentPage({
         chat_id={chat_id ?? ""}
         tabHost={tabHost}
         active={active}
+        active_subagent_id={active_subagent_id}
+        on_select_subagent={on_select_subagent}
         on_request_new_task={() => set_new_task_open(true)}
       />
       {new_task_open && <NewTaskDialog active={active} on_close={() => set_new_task_open(false)} />}
@@ -57,11 +67,15 @@ function AgentPages({
   chat_id,
   tabHost,
   active,
+  active_subagent_id,
+  on_select_subagent,
   on_request_new_task,
 }: {
   chat_id: string;
   tabHost: HTMLElement | undefined;
   active: boolean;
+  active_subagent_id: string | null;
+  on_select_subagent: ((target: AgentSubagentIdentity | null) => void) | undefined;
   on_request_new_task: () => void;
 }): JSX.Element {
   const { t } = useI18n();
@@ -69,20 +83,40 @@ function AgentPages({
   const { pendingQuestion } = useAgentControls();
   const { agent_input_request, navigate_to_route } = useAppNavigation();
   const state = useAgentPreviews(chat_id);
-  const { select } = state;
-  const conversation_active = active && state.selected === null;
-  const return_to_agent = active ? undefined : () => navigate_to_route("agent");
-  // 非对话路由下顶栏标签与待回复提醒仍需立即可见，仅延后挂载沉重的对话流并在首次激活后保活。
-  const [conversation_mounted, set_conversation_mounted] = useState(conversation_active);
-  if (conversation_active && !conversation_mounted) set_conversation_mounted(true);
+  const { open_file, select } = state;
+  const conversation_panel_active = active && state.selected === null; // 对话壳层（含子代理视口）处于前台
+  const viewing_subagent = conversation_panel_active && active_subagent_id !== null; // 切离对话或打开预览时退出只读子代理视口，及时释放订阅
+  const main_conversation_active = conversation_panel_active && !viewing_subagent; // 主对话本体处于前台，驱动顶栏待回复提醒
+  /** 明确选择对话或预览时，撤回此前因离页保存失败而未生效的子会话选择。 */
+  function return_to_agent(): void {
+    on_select_subagent?.(null);
+    if (!active) navigate_to_route("agent");
+  }
+  // 非对话路由下顶栏标签与待回复提醒仍需立即可见，仅延后挂载沉重的对话壳层并在首次激活后保活。
+  const [conversation_mounted, set_conversation_mounted] = useState(conversation_panel_active);
+  if (conversation_panel_active && !conversation_mounted) set_conversation_mounted(true);
   const context = useMemo(
-    () => ({ open_file: state.open_file, chat_id, active }),
-    [state.open_file, chat_id, active],
+    () => ({
+      open_file: (...args: Parameters<typeof open_file>) => {
+        on_select_subagent?.(null);
+        return open_file(...args);
+      },
+      chat_id,
+      active,
+    }),
+    [open_file, on_select_subagent, chat_id, active],
   );
   const inactive_context = useMemo(() => ({ ...context, active: false }), [context]);
   useEffect(() => {
-    if (agent_input_request) select(null);
-  }, [agent_input_request, select]);
+    if (agent_input_request) {
+      select(null);
+      on_select_subagent?.(null);
+    }
+  }, [agent_input_request, on_select_subagent, select]);
+  // 进入子会话也算主动选中对话，取消尚未完成的文档恢复对选中项的接管。
+  useEffect(() => {
+    if (active_subagent_id !== null) select(null);
+  }, [active_subagent_id, select]);
   const hide_tabs = !tabHost && state.documents.length === 0;
   // 关闭未选中的预览也会移除焦点所在的按钮，等标签与面板一起提交后再恢复焦点。
   const previous = useRef({ selected: state.selected, count: state.documents.length });
@@ -98,22 +132,22 @@ function AgentPages({
   const tabs = (
     <TabsList
       className="agent-pages__tabs"
-      data-inactive={!active || undefined}
+      data-inactive={!active || viewing_subagent || undefined}
       hidden={hide_tabs}
       activateOnFocus={false}
     >
+      <NewTaskButton on_click={on_request_new_task} />
       <span className="agent-pages__tab-group agent-pages__tab-group--conversation">
         <TabsTrigger
           className="agent-pages__tab"
           value={CONVERSATION_TAB}
           onClick={return_to_agent}
-          data-needs-response={pendingQuestion && !conversation_active ? "" : undefined}
+          data-needs-response={pendingQuestion && !main_conversation_active ? "" : undefined}
         >
           <MessageSquareText aria-hidden="true" />
-          <span className="agent-pages__filename">{t("agent_page.document.conversation")}</span>
+          <span className="agent-pages__filename">{t("agent_page.main_agent")}</span>
         </TabsTrigger>
       </span>
-      <NewTaskButton on_click={on_request_new_task} />
       {state.documents.map((document) => (
         <span className="agent-pages__tab-group" key={document.path}>
           <Tooltip>
@@ -122,7 +156,7 @@ function AgentPages({
                 <TabsTrigger
                   className="agent-pages__tab"
                   value={document.path}
-                  onClick={return_to_agent}
+                  onClick={active ? undefined : return_to_agent}
                 />
               }
             >
@@ -152,13 +186,21 @@ function AgentPages({
       ref={root}
       className="agent-pages"
       value={state.selected ?? CONVERSATION_TAB}
-      onValueChange={(value) => select(value === CONVERSATION_TAB ? null : String(value))}
+      onValueChange={(value) => {
+        if (viewing_subagent) on_select_subagent?.(null);
+        select(value === CONVERSATION_TAB ? null : String(value));
+      }}
     >
       {tabHost ? createPortal(tabs, tabHost) : tabs}
       <TabsContent className="agent-pages__panel" value={CONVERSATION_TAB} keepMounted>
         {conversation_mounted ? (
-          <AgentFileContext value={conversation_active ? context : inactive_context}>
-            <AgentConversation active={conversation_active} chat_id={chat_id} />
+          <AgentFileContext value={conversation_panel_active ? context : inactive_context}>
+            <AgentConversation
+              active={conversation_panel_active}
+              chat_id={chat_id}
+              active_subagent_id={viewing_subagent ? active_subagent_id : null}
+              on_open_subagent={on_select_subagent}
+            />
           </AgentFileContext>
         ) : null}
       </TabsContent>

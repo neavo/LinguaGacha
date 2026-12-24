@@ -1,6 +1,5 @@
 export const zh_cn_agent_page = {
   document: {
-    conversation: "对话",
     open: "打开",
     save_as: "另存为",
   },
@@ -141,6 +140,16 @@ export const zh_cn_agent_page = {
   tool: {
     input: "输入",
     output: "输出",
+  },
+  main_agent: "主代理",
+  subagent: {
+    title: "子代理",
+    personas: {
+      yuzu: "柚子",
+      serena: "瑟蕾娜",
+      rin: "凛",
+      ruri: "琉璃",
+    },
   },
   round: {
     no_message_text: "无消息正文",

@@ -23,7 +23,9 @@ import type {
   AgentRunOutputSnapshot,
   AgentCompletedRoundSnapshot,
   AgentUsageSnapshot,
+  AgentRunOutput,
 } from "@shared/agent";
+import type { AgentSubagentSnapshot, AgentSubagentSummary } from "@shared/agent-subagent";
 
 import { is_json_record, type JsonRecord } from "@domain/json";
 import { createAgentApi } from "@frontend/app/desktop/scoped-api";
@@ -68,6 +70,27 @@ export type AgentControlsSlice = Readonly<{
   command: AgentCommand;
 }>;
 
+export type AgentModelMetrics = Pick<AgentControlsSlice, "model" | "context" | "usage">; // 主对话与子会话底栏共用的低频模型/用量切片
+
+/** 主对话和子会话共用底栏。重复快照沿用原引用，测速变化只通知回合内的数字。 */
+export function same_model_metrics(a: AgentModelMetrics, b: AgentModelMetrics): boolean {
+  return (
+    a.model?.id === b.model?.id &&
+    a.model?.thinkingLevel === b.model?.thinkingLevel &&
+    a.context.tokens === b.context.tokens &&
+    a.context.compactable === b.context.compactable &&
+    a.usage.input === b.usage.input &&
+    a.usage.output === b.usage.output &&
+    a.usage.cacheRead === b.usage.cacheRead &&
+    a.usage.cacheWrite === b.usage.cacheWrite
+  );
+}
+
+/** 相同速度也可能来自新回合，比较时必须包含回合身份。 */
+export function same_token_speed(a: AgentTokenSpeedSnapshot, b: AgentTokenSpeedSnapshot): boolean {
+  return a?.roundId === b?.roundId && a?.tokensPerSecond === b?.tokensPerSecond;
+}
+
 export type AgentQueueSlice = Readonly<{ inputQueue: AgentInputQueueSnapshot }>;
 export type AgentSkillsSlice = Readonly<{ skills: readonly AgentSkillSnapshot[] }>;
 
@@ -105,8 +128,22 @@ type PendingInputCommand = {
   message: AgentMessageInput | null;
 };
 
-type StoreSlice = "speed" | "run_output" | "controls" | "queue" | "skills" | "input" | "countdown";
+/** 直接转发共享协议的子会话增量，完整主快照另行通知详情补拉。 */
+export type AgentSubagentStreamEvent =
+  | Extract<AgentChatChange, { subagentId: string }>
+  | { type: "resync" };
+
+type StoreSlice =
+  | "speed"
+  | "run_output"
+  | "subagents"
+  | "controls"
+  | "queue"
+  | "skills"
+  | "input"
+  | "countdown";
 type Listener = () => void;
+type SubagentEventListener = (event: AgentSubagentStreamEvent) => void;
 
 const EMPTY_CONTROLS: AgentControlsSlice = {
   state: "idle",
@@ -126,12 +163,14 @@ const EMPTY_SKILLS: AgentSkillsSlice = { skills: [] };
 
 /** renderer 侧唯一 Agent 会话镜像。后端事实经 `revision` 校验进入切片，提问倒计时独立发布。 */
 export class AgentChatStore {
-  private chat_id: string | null = null;
-  private token_speed: AgentTokenSpeedSnapshot = null;
-  private run_output: AgentRunOutputSnapshot = null;
+  private chat_id: string | null = null; // 当前工程活动对话身份，切换时重置草稿与待确认输入
+  private token_speed: AgentTokenSpeedSnapshot = null; // 主对话独立测速切片，高频刷新不触发控制区重绘
+  private run_output: AgentRunOutputSnapshot = {}; // 按工具条目隔离并行脚本的输出
+  private subagents: readonly AgentSubagentSummary[] = []; // 只保留入口摘要，详情由当前视口按需读取
   public readonly timeline = new AgentTimelineStore();
   private batching = false; // 快照与增量批次共用的跨切片通知屏障
   private readonly pendingSlices = new Set<StoreSlice>(); // 每个切片在批次结束时只通知一次
+  private readonly subagentListeners = new Set<SubagentEventListener>(); // 只有打开的详情订阅增量
   private controls = EMPTY_CONTROLS;
   private queue = EMPTY_QUEUE;
   private skills = EMPTY_SKILLS;
@@ -151,6 +190,7 @@ export class AgentChatStore {
   private readonly listeners: Record<StoreSlice, Set<Listener>> = {
     speed: new Set(),
     run_output: new Set(),
+    subagents: new Set(),
     controls: new Set(),
     queue: new Set(),
     skills: new Set(),
@@ -210,11 +250,40 @@ export class AgentChatStore {
   /** 速度变化只通知对应订阅者。 */
   public readonly subscribe_token_speed = (listener: Listener): (() => void) =>
     this.subscribe("speed", listener);
-  /** 返回运行中工具的日志末尾，供对应工具行与详情独立订阅。 */
+  /** 返回运行中工具的日志末尾映射，供对应工具行与详情独立订阅。 */
   public readonly get_run_output = (): AgentRunOutputSnapshot => this.run_output;
   /** 日志末尾变化只通知运行输出订阅者。 */
   public readonly subscribe_run_output = (listener: Listener): (() => void) =>
     this.subscribe("run_output", listener);
+  /** 直接返回主快照中的角色摘要，分支切换时随快照替换。 */
+  public readonly get_subagents = (): readonly AgentSubagentSummary[] => this.subagents;
+  /** 侧栏和工具块独立订阅摘要，避免主时间线随实时动态刷新。 */
+  public readonly subscribe_subagents = (listener: Listener): (() => void) =>
+    this.subscribe("subagents", listener);
+
+  /** 按需拉取任意活跃或历史子代理的完整只读时间线快照。 */
+  public async read_subagent(id: string): Promise<AgentSubagentSnapshot> {
+    const chatId = this.chat_id;
+    if (chatId === null) throw new AppError("runtime.cancelled");
+    const query = new URLSearchParams({ chatId, id });
+    return this.api.get<AgentSubagentSnapshot>(`/api/agent/subagent?${query}`);
+  }
+
+  /** 详情绑定主对话和子会话，切换工程或重置时旧订阅不会读到新对话。 */
+  public subscribe_subagent_events(
+    subagentId: string,
+    listener: SubagentEventListener,
+  ): () => void {
+    const chatId = this.chat_id;
+    const receive = (event: AgentSubagentStreamEvent): void => {
+      if (this.chat_id !== chatId) return;
+      if (event.type === "resync" || event.subagentId === subagentId) listener(event);
+    };
+    this.subagentListeners.add(receive);
+    return () => {
+      this.subagentListeners.delete(receive);
+    };
+  }
 
   /** 返回时间线缓存，供独立消息区订阅。 */
   public readonly get_timeline = this.timeline.read;
@@ -369,18 +438,11 @@ export class AgentChatStore {
     const next = { ...this.controls, ...patch };
     if (
       next.state === this.controls.state &&
-      next.model?.id === this.controls.model?.id &&
-      next.model?.thinkingLevel === this.controls.model?.thinkingLevel &&
+      same_model_metrics(next, this.controls) &&
       next.doing === this.controls.doing &&
       next.pendingQuestion === this.controls.pendingQuestion &&
       next.completedRound?.roundId === this.controls.completedRound?.roundId &&
       next.completedRound?.exported === this.controls.completedRound?.exported &&
-      next.context.tokens === this.controls.context.tokens &&
-      next.context.compactable === this.controls.context.compactable &&
-      next.usage.input === this.controls.usage.input &&
-      next.usage.output === this.controls.usage.output &&
-      next.usage.cacheRead === this.controls.usage.cacheRead &&
-      next.usage.cacheWrite === this.controls.usage.cacheWrite &&
       next.transport === this.controls.transport &&
       next.command === this.controls.command
     ) {
@@ -495,6 +557,7 @@ export class AgentChatStore {
       this.revision = snapshot.revision;
       this.set_token_speed(snapshot.tokenSpeed);
       this.set_run_output(snapshot.runOutput);
+      this.set_subagents(snapshot.subagents);
       this.timeline.replace(snapshot.entries);
       this.queue = { inputQueue: snapshot.inputQueue };
       this.skills = { skills: snapshot.skills };
@@ -516,31 +579,44 @@ export class AgentChatStore {
       this.batching = false;
     }
     this.notify_changes();
+    // 主快照不含子会话时间线，修订缺口后的详情需要单独补拉。
+    for (const listener of this.subagentListeners) listener({ type: "resync" });
   }
 
   /** 快照恢复与增量事件按回合身份和数值去重，保留切片引用稳定性。 */
   private set_token_speed(speed: AgentTokenSpeedSnapshot): void {
-    if (
-      speed?.roundId === this.token_speed?.roundId &&
-      speed?.tokensPerSecond === this.token_speed?.tokensPerSecond
-    )
-      return;
+    if (same_token_speed(speed, this.token_speed)) return;
     this.token_speed = speed;
     this.emit("speed");
   }
 
-  /** 内容相同时保留原引用，避免运行输出订阅者无效重渲染。 */
+  /** 传输总是返回整张表。逐条复用未变化的输出，其他工具增删时当前工具行无需重绘。 */
   private set_run_output(output: AgentRunOutputSnapshot): void {
-    const current = this.run_output;
-    if (
-      output?.entryId === current?.entryId &&
-      output?.stdout === current?.stdout &&
-      output?.stderr === current?.stderr &&
-      output?.line === current?.line
-    )
-      return;
-    this.run_output = output;
+    const next: Record<string, AgentRunOutput> = {};
+    let changed = Object.keys(this.run_output).length !== Object.keys(output).length;
+    for (const [id, item] of Object.entries(output)) {
+      const previous = this.run_output[id];
+      if (
+        previous !== undefined &&
+        previous.stdout === item.stdout &&
+        previous.stderr === item.stderr &&
+        previous.line === item.line
+      ) {
+        next[id] = previous;
+      } else {
+        next[id] = item;
+        changed = true;
+      }
+    }
+    if (!changed) return;
+    this.run_output = next;
     this.emit("run_output");
+  }
+
+  /** 角色摘要只影响工作区入口，工具行独立订阅当前子会话的动态。 */
+  private set_subagents(next: readonly AgentSubagentSummary[]): void {
+    this.subagents = next;
+    this.emit("subagents");
   }
 
   /** 顺序重放事件，遇到首个修订缺口交由快照恢复。 */
@@ -563,11 +639,21 @@ export class AgentChatStore {
     this.revision = event.revision;
     this.batching = true;
     try {
-      for (const change of event.changes) this.apply_change(change);
+      for (const change of event.changes) {
+        if (!("subagentId" in change)) this.apply_change(change);
+      }
     } finally {
       this.batching = false;
     }
     this.notify_changes();
+    // 直接重用传输批次，主会话各切片写齐后再按原顺序投递详情增量。
+    if (this.subagentListeners.size > 0) {
+      for (const change of event.changes) {
+        if ("subagentId" in change) {
+          for (const listener of this.subagentListeners) listener(change);
+        }
+      }
+    }
     return true;
   }
 
@@ -580,7 +666,7 @@ export class AgentChatStore {
   }
 
   /** 写入已校验的单项事实，订阅通知统一在批次结束后发出。 */
-  private apply_change(change: AgentChatChange): void {
+  private apply_change(change: Exclude<AgentChatChange, { subagentId: string }>): void {
     switch (change.type) {
       case "skills_changed":
         this.skills = { skills: change.skills };
@@ -591,6 +677,9 @@ export class AgentChatStore {
         break;
       case "run_output":
         this.set_run_output(change.runOutput);
+        break;
+      case "subagents":
+        this.set_subagents(change.subagents);
         break;
       case "completed_round":
         this.set_controls({ completedRound: change.completedRound });
@@ -955,6 +1044,7 @@ function assert_ack_revision(ack: AgentCommandAck): void {
   if (!is_revision(ack?.revision)) throw new TypeError("Invalid agent command acknowledgement.");
 }
 
+/** 待确认命令随对话隔离，重置后不能重发旧输入。 */
 function pending_input_key(chatId: string): string {
   return `${PENDING_INPUT_KEY}:${chatId}`;
 }

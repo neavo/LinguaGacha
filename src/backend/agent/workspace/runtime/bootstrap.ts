@@ -63,7 +63,9 @@ async function start_workspace_runtime(): Promise<void> {
       },
       fontsDirectory: start.fontsDirectory,
       emitImage: bind_emit_image(request_channel),
-      setDoing: bind_doing(request_channel),
+      ...(start.workDirectory === undefined
+        ? { setDoing: bind_doing(request_channel) }
+        : { workDirectory: start.workDirectory }),
     }),
   });
   process.channel?.unref();

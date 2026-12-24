@@ -37,6 +37,17 @@ export function load_agent_personality(
   );
 }
 
+/** 子代理精简系统指令随内置资源一起加载，缺失或为空时阻止启动。 */
+export function load_agent_subagent_prompt(
+  paths: AgentSystemPromptPaths,
+  native_fs: AgentSystemPromptNativeFs = default_native_fs,
+): string {
+  return load_prompt(
+    path.join(path.dirname(paths.get_agent_system_prompt_path()), "subagent.md"),
+    native_fs,
+  );
+}
+
 /** 默认人格和系统模板共用资源校验，读取失败保留路径与原始异常。 */
 function load_prompt(file_path: string, native_fs: AgentSystemPromptNativeFs): string {
   let system_prompt: string;

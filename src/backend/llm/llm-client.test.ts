@@ -3,11 +3,12 @@ import { createServer } from "node:http";
 import { afterEach, expect, it, vi } from "vitest";
 
 import type { JsonRecord } from "../../domain/json";
+import { AppError } from "../../shared/error";
 import { ProxyHttpClient } from "../../native/proxy-http-client";
 import { providers } from "../../test/model-provider-fixture";
 import { create_pi_model_catalog_fixture } from "../../test/pi-model-catalog-fixture";
 import { listen } from "../../test/proxy-test-support";
-import { LLMClient } from "./llm-client";
+import { LLMClient, type ImageToJpegConverter } from "./llm-client";
 import type { LLMRequestBody } from "./llm-types";
 
 const catalog = create_pi_model_catalog_fixture([]);
@@ -348,4 +349,74 @@ it("已取消请求不派发，外部取消与总时限均在迟到响应前结�
     expect(res.request_error).toBeUndefined();
     expect(res.response_error).toBeUndefined();
   }
+});
+
+/** 在 HTTP 边界观察真实协议载荷，转码不依赖图像宿主。 */
+function webp_request() {
+  const convert = vi.fn<ImageToJpegConverter>(async () => "SlBFRw==");
+  const client = new LLMClient({ providers, userAgent, catalog, convertImageToJpeg: convert });
+  const send = vi.fn<typeof fetch>(async () => completion("stop", { content: "ok" }));
+  vi.stubGlobal("fetch", send);
+  const body = request_body({ api_url: "https://ai-gateway.vercel.sh/v1" });
+  body.messages = [
+    {
+      role: "user",
+      content: [
+        { type: "text", text: "核对" },
+        { type: "image", mime_type: "image/webp", data: "V0VCUA==" },
+        { type: "image", mime_type: "image/png", data: "UE5H" },
+        { type: "image", mime_type: "image/jpeg", data: "SlBH" },
+      ],
+    },
+  ];
+  return { client, body, convert, send };
+}
+
+it("Vercel 只转换 WebP，切换网关后仍可重用原图", async () => {
+  const { client, body, convert, send } = webp_request();
+  const signal = new AbortController().signal;
+  const original = structuredClone(body.messages);
+  await client.request(body, signal);
+  expect(body.messages).toEqual(original);
+  await client.request({ ...request_body(), messages: body.messages }, signal);
+  expect(convert).toHaveBeenCalledOnce();
+  const sent = send.mock.calls.map(([, init]) => {
+    const { messages } = JSON.parse(init!.body as string) as { messages: { content: unknown }[] };
+    return messages.at(-1)!.content;
+  });
+  expect(sent[0]).toEqual([
+    { type: "text", text: "核对" },
+    { type: "image_url", image_url: { url: "data:image/jpeg;base64,SlBFRw==" } },
+    { type: "image_url", image_url: { url: "data:image/png;base64,UE5H" } },
+    { type: "image_url", image_url: { url: "data:image/jpeg;base64,SlBH" } },
+  ]);
+  expect(sent[1]).toContainEqual({
+    type: "image_url",
+    image_url: { url: "data:image/webp;base64,V0VCUA==" },
+  });
+});
+
+it("转码失败不重试，取消能打断转码，两者都不发 HTTP 请求", async () => {
+  const { client, body, convert, send } = webp_request();
+  const controller = new AbortController();
+  convert.mockRejectedValueOnce(new AppError("request.validation_failed"));
+  expect(await client.request(body, controller.signal)).toMatchObject({
+    retryable: false,
+    cancelled: false,
+    request_error: expect.anything(),
+  });
+
+  const started = Promise.withResolvers<void>();
+  convert.mockImplementationOnce(
+    (_image, signal) =>
+      new Promise((_resolve, reject) => {
+        signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+        started.resolve();
+      }),
+  );
+  const pending = client.request(body, controller.signal);
+  await started.promise;
+  controller.abort();
+  expect(await pending).toMatchObject({ cancelled: true, timeout: false });
+  expect(send).not.toHaveBeenCalled();
 });

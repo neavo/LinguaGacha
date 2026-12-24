@@ -182,6 +182,7 @@ export const zh_cn_app = {
     projects: "工程",
     projects_empty: "暂无工程",
     skills: "技能",
+    subagents: "子代理",
     workbench: "工作台",
     quality: "翻译质量",
     more: "更多",

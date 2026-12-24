@@ -1,6 +1,8 @@
-import type { AgentEntry, AgentRunOutputSnapshot, AgentTokenSpeedSnapshot } from "@shared/agent";
+import type { AgentEntry, AgentRunOutput, AgentTokenSpeedSnapshot } from "@shared/agent";
+import type { AgentSubagentSummary } from "@shared/agent-subagent";
 import { createAgentApi } from "@frontend/app/desktop/scoped-api";
 import { createContext, useCallback, useContext, useSyncExternalStore } from "react";
+import type { AgentTimelineStore } from "./agent-timeline-store";
 import type { AgentQuestionCountdownSnapshot } from "./agent-question-countdown";
 import type {
   AgentChatStore,
@@ -12,11 +14,17 @@ import type {
   AgentTimelineSlice,
 } from "./agent-chat-store";
 
-export type { AgentCommand, AgentTransportState } from "./agent-chat-store";
-export type { AgentInputState } from "./agent-chat-store";
+export { same_model_metrics, same_token_speed } from "./agent-chat-store";
+export type {
+  AgentInputState,
+  AgentModelMetrics,
+  AgentCommand,
+  AgentSubagentStreamEvent,
+  AgentTransportState,
+} from "./agent-chat-store";
 
-export const AgentChatStoreContext = createContext<AgentChatStore | null>(null);
-const unscoped_agent_api = createAgentApi();
+export const AgentChatStoreContext = createContext<AgentChatStore | null>(null); // 当前工程的 Agent 会话共享存储上下文
+const unscoped_agent_api = createAgentApi(); // 无工程上下文时使用的兜底无作用域 API 客户端
 
 /** 工作区的预览和上传沿用对话 Store 绑定的工程。 */
 export function useAgentApi(): ReturnType<typeof createAgentApi> {
@@ -29,9 +37,12 @@ export function useAgentChatId(): string | null {
   return useSyncExternalStore(store.subscribe_controls, store.get_chat_id, store.get_chat_id);
 }
 
-/** 高频测速只通知当前回合状态条的实时数字。 */
-export function useAgentTokenSpeed(): AgentTokenSpeedSnapshot {
-  const store = use_agent_store();
+export type AgentSpeedSource = Pick<AgentChatStore, "get_token_speed" | "subscribe_token_speed">;
+
+/** 主对话和子会话共用回合底栏，各自只订阅所属会话的速度。 */
+export function useAgentTokenSpeed(source?: AgentSpeedSource): AgentTokenSpeedSnapshot {
+  const chat = use_agent_store();
+  const store = source ?? chat;
   return useSyncExternalStore(
     store.subscribe_token_speed,
     store.get_token_speed,
@@ -40,13 +51,27 @@ export function useAgentTokenSpeed(): AgentTokenSpeedSnapshot {
 }
 
 /** 只有归属该条目的运行输出变化才让调用方重渲染，其余工具行恒为 `null`。 */
-export function useAgentRunOutput(entry_id: string): AgentRunOutputSnapshot {
+export function useAgentRunOutput(entry_id: string): AgentRunOutput | null {
+  const store = use_agent_store();
+  const read = useCallback(() => store.get_run_output()[entry_id] ?? null, [store, entry_id]);
+  return useSyncExternalStore(store.subscribe_run_output, read, read);
+}
+
+/** 工作区按角色摘要更新子代理入口。 */
+export function useAgentSubagents(): readonly AgentSubagentSummary[] {
+  const store = use_agent_store();
+  return useSyncExternalStore(store.subscribe_subagents, store.get_subagents, store.get_subagents);
+}
+
+/** 只读订阅单只运行中子代理的实时动态文案，供主时间线工具块按需更新。 */
+export function useAgentSubagentActivity(subagent_id: string | undefined): string | null {
   const store = use_agent_store();
   const read = useCallback(() => {
-    const output = store.get_run_output();
-    return output?.entryId === entry_id ? output : null;
-  }, [store, entry_id]);
-  return useSyncExternalStore(store.subscribe_run_output, read, read);
+    if (subagent_id === undefined) return null;
+    const item = store.get_subagents().find((candidate) => candidate.id === subagent_id);
+    return item?.status === "running" ? item.activity : null;
+  }, [store, subagent_id]);
+  return useSyncExternalStore(store.subscribe_subagents, read, read);
 }
 
 /** 订阅时间线顺序和操作状态，消息正文通过条目订阅更新。 */
@@ -57,7 +82,14 @@ export function useAgentTimeline(): AgentTimelineSlice {
 
 /** 单个条目只在自己的内容变化或被快照移除时更新。 */
 export function useAgentEntry(id: string | null): AgentEntry | undefined {
-  const { timeline } = use_agent_store();
+  return useTimelineEntry(use_agent_store().timeline, id);
+}
+
+/** 主对话与子会话的条目按各自的时间线索引订阅。 */
+export function useTimelineEntry(
+  timeline: AgentTimelineStore,
+  id: string | null,
+): AgentEntry | undefined {
   const subscribe = useCallback(
     (listener: () => void) => timeline.subscribe_entry(id, listener),
     [timeline, id],

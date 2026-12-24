@@ -206,6 +206,7 @@ class Binding {
     private readonly tools: Tool[],
     private readonly warm: boolean,
     readonly chat_id: string,
+    readonly session_id: string | undefined,
     private readonly open: OpenClient,
     private readonly version: string,
     private readonly remove: () => void,
@@ -471,7 +472,7 @@ class Binding {
 
 /** 同一 SDK 分支只增量发送消息，工程重开或上下文改写后重建 ACP 会话。 */
 export class AcpStreams {
-  private readonly bindings = new Map<string | symbol, Binding>(); // 带工具的流按对话登记，无工具流各自登记。
+  private readonly bindings = new Map<string | symbol, Binding>(); // 带工具的流按 Pi 会话登记，无工具流各自登记。
   private disposed = false; // 服务关闭标记，阻止释放后新建流
 
   /** 注入客户端租约入口、应用版本读取器与非致命错误上报器。 */
@@ -485,18 +486,20 @@ export class AcpStreams {
   stream(
     level: string,
     chat_id: string,
-    read_boundary: () => symbol,
+    read_boundary: (session_id?: string) => symbol,
   ): ProviderStreams["streamSimple"] {
     return (model, context, options) => {
       const writer = new Writer(model);
       void (async () => {
         const system = getCurrentSystemPrompt(context.messages);
         const tools = getCurrentTools(context.messages);
-        const warm = !!options?.sessionId && options.cacheRetention !== "none" && tools.length > 0;
-        const key = tools.length ? chat_id : Symbol();
+        const session_id = options?.sessionId;
+        const warm = !!session_id && options.cacheRetention !== "none" && tools.length > 0;
+        // 工程副本保留 Pi 的 `sessionId`，只有本机 `chatId` 能区分副本与原工程。
+        const key = tools.length ? JSON.stringify([chat_id, session_id]) : Symbol();
         const messages = context.messages.filter((m) => m.role !== "system");
-        const identity = tools.length ? JSON.stringify([options?.sessionId, warm, tools]) : "";
-        const boundary = read_boundary();
+        const identity = tools.length ? JSON.stringify([warm, tools]) : "";
+        const boundary = read_boundary(session_id);
         let recover: ReadonlySet<string> | undefined;
 
         for (;;) {
@@ -539,6 +542,7 @@ export class AcpStreams {
               tools,
               warm,
               chat_id,
+              session_id,
               this.open,
               this.version(),
               () => {
@@ -565,6 +569,15 @@ export class AcpStreams {
       })().catch((error: unknown) => writer.fail(error, !!options?.signal?.aborted));
       return writer.stream;
     };
+  }
+
+  /** 分叉和子代理结算只释放对应的 Pi 会话，保留同一对话的其他绑定。 */
+  async close_provider_session(chat_id: string, session_id: string) {
+    await this.close_bindings(
+      [...this.bindings.values()].filter(
+        (binding) => binding.chat_id === chat_id && binding.session_id === session_id,
+      ),
+    );
   }
 
   /** 释放指定对话的暖会话与临时流；`only_unfinished` 仅清理未完结或失败绑定，保留正常空闲暖会话。 */

@@ -1,4 +1,4 @@
-"""文字版式测量、无框分组、气泡文字间距分组与漫画阅读顺序。"""
+"""文字版式测量、无框分组与漫画阅读顺序。"""
 
 import math
 from dataclasses import dataclass
@@ -39,13 +39,9 @@ ALIGN_WIDTH_SPAN_RATIO = 2.5  # 长短行宽差下限，以中位行高为单位
 ALIGN_LEFT_MAX_RATIO = 0.8  # 左缘偏差上限。
 ALIGN_CENTER_MIN_RATIO = 1.2  # 中心偏差下限，避免把居中短句判作左对齐。
 ALIGN_CENTER_TO_LEFT_RATIO = 2.2  # 中心偏差至少为左缘偏差的倍数。
-
-# 气泡内文字空间关系分组阈值（以两行外扩框短边的平均值作为字号尺度）。
-BUBBLE_INLINE_GAP_RATIO = 0.5  # 沿阅读方向的行内间距上限。
-BUBBLE_VERTICAL_COL_GAP_RATIO = 0.75  # 竖排文字的列间距上限。
-BUBBLE_HORIZONTAL_ROW_GAP_RATIO = 0.5  # 横排文字的行间距上限。
-# 拆出的每个新子组最小累计长宽比跨度；严禁调高至 1.8 以上，否则误合并短句连体泡。
-BUBBLE_SPLIT_MIN_SPAN = 1.5
+ALIGN_FULL_PARAGRAPH_MIN_LINES = 3  # 满行宽段落左对齐判定的最少行数，排除双行居中标题。
+ALIGN_FULL_PARAGRAPH_MIN_WIDTH_RATIO = 20  # 满行宽段落中位行宽相对行高的最低倍数。
+ALIGN_FULL_PARAGRAPH_LEFT_MAX_RATIO = 0.5  # 满行宽段落的严格左缘偏差上限。
 
 # 无框竖排旁注贴靠归并阈值，使紧贴主体右侧的窄小假名在扫描期并入同一区域。
 UNFRAMED_RUBY_MAX_TILT = math.radians(10)  # 主体与旁注允许的最大倾角差。
@@ -57,6 +53,12 @@ UNFRAMED_RUBY_MIN_OVERLAP = 0.80  # 旁注与主体的最低纵向重叠比例�
 # 页边出版长栏暂移阈值，防止纵贯多格的杂志边栏打断 XY-cut 分镜排序。
 MARGIN_STRIP_EDGE_RATIO = 1 / 8  # 左/右页边带相对单页宽度的占比。
 MARGIN_STRIP_MIN_HEIGHT_RATIO = 1 / 3  # 长栏最低高度占页高比例。
+
+# 仅在已指定阅读方向时推断双页。中缝要有连续留白，减少横幅和分栏误判。
+AUTO_SPREAD_MIN_ASPECT = 1.5  # 自动推断双页所需的最小宽高比。
+AUTO_SPREAD_GUTTER_HALF = 0.01  # 检查中轴两侧各 1% 的窄带。
+AUTO_SPREAD_PAPER_LUMA = 220  # 视为留白纸底的最低灰度值。
+AUTO_SPREAD_PAPER_RATIO = 0.90  # 容许少量网点、污迹或跨页笔画。
 
 
 def box_size(box):
@@ -194,18 +196,31 @@ def join_text_fragments(fragments):
 
 
 def _left_aligned(rows):
-    """只在行长差异明显、左缘比中心更齐时采用左对齐。"""
+    """行长参差时按左缘显著优于中心判左对齐；多行满宽正文段按严格左缘齐整判左对齐。"""
     left, top, right, bottom = np.asarray(rows).T
-    height = max(ALIGN_MIN_HEIGHT, np.median(bottom - top))
-    if np.ptp(right - left) < height * ALIGN_WIDTH_SPAN_RATIO:
-        return False
+    height = max(
+        ALIGN_MIN_HEIGHT, np.median(bottom - top)
+    )  # 段落中位行高，用于归一化容差。
+    widths = right - left  # 各行宽度数组，用于判断行长跨度与满宽段落特征。
     center = (left + right) / 2
-    left_error = np.max(np.abs(left - np.median(left)))
-    center_error = np.max(np.abs(center - np.median(center)))
-    return left_error <= max(
-        ALIGN_MIN_HEIGHT, height * ALIGN_LEFT_MAX_RATIO
-    ) and center_error >= max(
-        left_error * ALIGN_CENTER_TO_LEFT_RATIO, height * ALIGN_CENTER_MIN_RATIO
+    left_error = np.max(
+        np.abs(left - np.median(left))
+    )  # 各行左缘相对中位数的最大偏移。
+    center_error = np.max(
+        np.abs(center - np.median(center))
+    )  # 各行水平中心相对中位数的最大偏移。
+    if np.ptp(widths) < height * ALIGN_WIDTH_SPAN_RATIO:
+        return bool(
+            len(rows) >= ALIGN_FULL_PARAGRAPH_MIN_LINES
+            and np.median(widths) >= height * ALIGN_FULL_PARAGRAPH_MIN_WIDTH_RATIO
+            and left_error
+            <= max(ALIGN_MIN_HEIGHT, height * ALIGN_FULL_PARAGRAPH_LEFT_MAX_RATIO)
+            and left_error <= center_error
+        )
+    return bool(
+        left_error <= max(ALIGN_MIN_HEIGHT, height * ALIGN_LEFT_MAX_RATIO)
+        and center_error
+        >= max(left_error * ALIGN_CENTER_TO_LEFT_RATIO, height * ALIGN_CENTER_MIN_RATIO)
     )
 
 
@@ -319,55 +334,14 @@ def _connected_lines(lines, adjacent):
     return list(groups.values())
 
 
-def group_bubble_lines(lines):
-    """在轮廓格内按两行平均字号判断间距，按本格的书写方向排列文字组。"""
-    if len(lines) < 2:
-        return [lines]
-    direction = text_direction(lines)
-    vertical = direction == "vertical-rl"
-    bounds = [box_bounds(line["box"]) for line in lines]
-    shorts = [min(box_size(line["box"])) for line in lines]
-    cross_limit = (
-        BUBBLE_VERTICAL_COL_GAP_RATIO if vertical else BUBBLE_HORIZONTAL_ROW_GAP_RATIO
-    )
-
-    def adjacent(left, right):
-        """注音与正文纵向重叠，右缘间距也在竖排列距内，无需再次识别注音。"""
-        ax, ay, ar, ab = bounds[left]
-        bx, by, br, bb = bounds[right]
-        scale = (shorts[left] + shorts[right]) / 2
-        dx = max(ax, bx) - min(ar, br)
-        dy = max(ay, by) - min(ab, bb)
-        inline, cross = (dy, dx) if vertical else (dx, dy)
-        return (
-            inline <= BUBBLE_INLINE_GAP_RATIO * scale and cross <= cross_limit * scale
-        )
-
-    chunks = _connected_lines(lines, adjacent)
-
-    def chunk_span(chunk):
-        """累加组内各框长宽比，以纯几何方式度量有效文字跨度。"""
-        total = 0.0
-        for line in chunk:
-            width, height = box_size(line["box"])
-            total += max(width, height) / max(1.0, min(width, height))
-        return total
-
-    # 拦截问叹号、省略号或单字残片被单独切出；原本独立的单字气泡在入口已放行不受影响。
-    if len(chunks) == 1 or any(
-        chunk_span(chunk) < BUBBLE_SPLIT_MIN_SPAN for chunk in chunks
-    ):
-        return [lines]
-    # 距离场把等距像素留给先到的组。先按空间排序，避免检测顺序改变格界。
-    return [chunks[i] for i in line_group_order(chunks, direction)]
-
-
 @dataclass(slots=True)
 class _UnframedLine:
     """每个无框片段只测量一次，供同页两两比较。"""
 
     core: np.ndarray  # 文字核用于测距，外扩框只提供字号尺度和背景。
-    bounds: tuple[float, float, float, float]  # 外扩框轴对齐外接边界 `(x0, y0, x1, y1)`。
+    bounds: tuple[
+        float, float, float, float
+    ]  # 外扩框轴对齐外接边界 `(x0, y0, x1, y1)`。
     area: float  # 文字核像素面积，用于重叠合并判定。
     short: float  # 外扩框短边（估算字号尺度）。
     long: float  # 外扩框长边，用于加权计算共同阅读轴。
@@ -451,9 +425,7 @@ def _is_vertical_ruby_pair(a, b, gray):
             or sh < sw
             or sw > width * UNFRAMED_RUBY_MAX_WIDTH_RATIO
             or not (
-                (left + right) / 2
-                <= sx0
-                <= right + width * UNFRAMED_RUBY_MAX_GAP_RATIO
+                (left + right) / 2 <= sx0 <= right + width * UNFRAMED_RUBY_MAX_GAP_RATIO
             )
         ):
             continue
@@ -514,16 +486,36 @@ def group_unframed(records, image):
     )
 
 
-def order_page_groups(groups, width, height, direction, is_spread):
-    """以准备阶段的整组为单位排列翻译记录，不依赖区域编号格式，也不移动物理区域。"""
+def _infer_wide_spread(rects, image):
+    """左右均有独立文字且装订位置留白时才推断为双页。"""
+    height, width = image.shape[:2]
+    if width / height < AUTO_SPREAD_MIN_ASPECT:
+        return False
+    mid = width // 2
+    radius = max(1, round(width * AUTO_SPREAD_GUTTER_HALF))
+    if not any(x1 <= mid - radius for _, _, x1, _ in rects):
+        return False
+    if not any(x0 >= mid + radius for x0, _, _, _ in rects):
+        return False
+    gutter = cv2.cvtColor(image[:, mid - radius : mid + radius], cv2.COLOR_BGR2GRAY)
+    return np.mean(gutter >= AUTO_SPREAD_PAPER_LUMA) >= AUTO_SPREAD_PAPER_RATIO
+
+
+def order_page_groups(groups, image, direction, is_spread):
+    """仅调整翻译条目的组序，显式跨页优先于画面推断，物理区域保持原位。"""
+    height, width = image.shape[:2]
     rects = []
     for entries in groups:
         x, y, w, h = box_union([region["box"] for region, _ in entries])
         rects.append((x, y, x + w, y + h))
 
+    effective_spread = is_spread or _infer_wide_spread(
+        rects, image
+    )  # 显式跨页优先，否则按宽幅留白中缝兜底分半。
+
     # 杂志页边出版长栏纵贯多个分镜，先暂移出主切分集合（连同同侧 1/8 带内纵向重叠的小附着框），
     # 排完正文后按原扫描序附于页末，避免长栏阻断 XY-cut 行切分。
-    page_width = width / 2 if is_spread else width
+    page_width = width / 2 if effective_spread else width
     left_edge = page_width * MARGIN_STRIP_EDGE_RATIO
     right_edge = width - left_edge
     min_strip_height = height * MARGIN_STRIP_MIN_HEIGHT_RATIO
@@ -571,9 +563,13 @@ def order_page_groups(groups, width, height, direction, is_spread):
                 return [i for block in blocks for i in cut(block)]
         return sorted(ids)
 
-    main_ids = [i for i in range(len(groups)) if i not in margin_ids]  # 参与主分镜 XY-cut 的正文组下标。
-    trailing_ids = [i for i in range(len(groups)) if i in margin_ids]  # 排完正文后按原扫描序附于页末的边栏下标。
-    if is_spread:
+    main_ids = [
+        i for i in range(len(groups)) if i not in margin_ids
+    ]  # 参与主分镜 XY-cut 的正文组下标。
+    trailing_ids = [
+        i for i in range(len(groups)) if i in margin_ids
+    ]  # 排完正文后按原扫描序附于页末的边栏下标。
+    if effective_spread:
         # 以组中心确定所属半页，先读完一页再进入另一页。
         halves = [[], []]
         for i in main_ids:

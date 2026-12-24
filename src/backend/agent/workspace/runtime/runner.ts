@@ -47,6 +47,7 @@ import { is_app_error } from "../../../../shared/error";
 export type AgentWorkspaceRunRequest = AgentExecutionRequest &
   Readonly<{
     scriptPath: string; // 同一执行的脚本与两路日志路径由 WorkspaceService 唯一确定
+    workDirectory?: string; // 仅子代理传入专属目录的绝对路径，运行时据此收窄 `ws` 能力。
     search?: SearchPort; // 本次执行的凭据留在宿主闭包中。
     renderImageText?: WorkspaceRenderImageTextPort;
     generateFiles?: WorkspaceGenerateFilesPort;
@@ -379,6 +380,9 @@ export class AgentWorkspaceRunner {
             skillDirectories: this.get_skill_directories(),
             uv: this.execution.uv,
             modelsDirectory: this.execution.modelsDirectory,
+            ...(run_request.workDirectory === undefined
+              ? {}
+              : { workDirectory: run_request.workDirectory }),
           });
           await owner.settle(signal);
         } catch (error) {

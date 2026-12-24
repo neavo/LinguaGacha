@@ -106,6 +106,26 @@ describe("AgentRuntimeLog", () => {
     expect(append).not.toHaveBeenCalled();
   });
 
+  it("并发子会话可复用相同的工具调用 ID，逆序回执各自匹配起点", () => {
+    const events: AgentLogContent[] = [];
+    const log = new AgentRuntimeLog(
+      { append: ({ content }) => events.push(content as AgentLogContent) },
+      "chat",
+    );
+    const call = { id: "same", name: "fixture_tool", arguments: {} };
+    const first = { subagent_id: "1", persona: "rin" } as const;
+    const second = { subagent_id: "2", persona: "ruri" } as const;
+    log.record_tool_start(call, 100, first);
+    log.record_tool_start(call, 300, second);
+    log.record_tool_result({}, tool_msg(call.id), undefined, second);
+    log.record_tool_result({}, tool_msg(call.id), undefined, first);
+    log.flush();
+    expect(events.filter((event) => event.event === "tool_end")).toMatchObject([
+      { ...second, started_at: new Date(300).toISOString() },
+      { ...first, started_at: new Date(100).toISOString() },
+    ]);
+  });
+
   it("完整工具结果只存一份并隔离突变，经 LogManager 落盘与详情读取一致", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime("2026-09-13T00:00:00.000Z");
@@ -186,9 +206,11 @@ describe("AgentRuntimeLog", () => {
       tool_msg("c1", { isError: true }),
       "user",
     );
-    log.record_tool_start({ id: "c2", name: "fixture_tool", arguments: {} }, Date.now());
+    const scope = { subagent_id: "4", persona: "rin" } as const;
+    log.record_tool_start({ id: "c2", name: "fixture_tool", arguments: {} }, Date.now(), scope);
     const err = new Error("工具故障", { cause: new Error("原因") });
     log.record_tool_diagnostic(7, {
+      scope,
       toolCallId: "c2",
       toolName: "fixture_tool",
       level: "error",
@@ -242,7 +264,7 @@ describe("AgentRuntimeLog", () => {
       {
         level: "error",
         error: { message: "工具故障", cause_chain: [{ message: "原因" }] },
-        content: { task_id: 7 },
+        content: { task_id: 7, ...scope },
       },
     ]);
   });

@@ -1,6 +1,7 @@
 import path from "node:path";
 import { setTimeout } from "node:timers/promises";
 import { is_json_record, type JsonRecord, type JsonValue } from "../../domain/json";
+import type { AgentRunOutput } from "../../shared/agent";
 import { default_native_fs } from "../../native/native-fs";
 import { AGENT_WORKSPACE_RUNTIME_POLICY } from "./workspace/runtime/policy";
 
@@ -61,14 +62,11 @@ export function read_agent_process_output(
   return { path: relative, bytes, content };
 }
 
-/** 运行中两路日志的末尾窗口，`line` 是最近增长那一路的最后一行。 */
-export type AgentProcessOutputTail = Readonly<{ stdout: string; stderr: string; line: string }>;
-
 /** 定时读取日志末尾供界面观察，中止时正常返回。不用 `fs.watch`，它在 Windows 上不可靠。 */
 export async function watch_agent_process_output(
   workspace: string,
   paths: Readonly<{ stdoutPath: string; stderrPath: string }>,
-  on_output: (output: AgentProcessOutputTail) => void,
+  on_output: (output: AgentRunOutput) => void,
   signal: AbortSignal,
 ): Promise<void> {
   const files = [paths.stdoutPath, paths.stderrPath].map((relative) =>

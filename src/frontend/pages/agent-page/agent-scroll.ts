@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 /** 吸收触控板微小位移与布局误差的底部容差。 */
 export const AGENT_SCROLL_BOTTOM_TOLERANCE_PX = 16;
 
+/** 允许触控板抖动，避免临近底部时误退出跟随。 */
 function is_near_scroll_end(target: HTMLElement): boolean {
   return (
     target.scrollHeight - target.scrollTop - target.clientHeight <= AGENT_SCROLL_BOTTOM_TOLERANCE_PX
@@ -69,13 +70,14 @@ export function useAgentFollowLatest(initial_following: boolean): AgentFollowLat
     last_scroll_top_ref.current = target.scrollTop;
   }, []);
 
-  /** 显式激活跟随并立即归底；空目标允许按钮在 DOM 更新前触发。 */
+  /** 显式激活跟随并立即归底；空目标允许按钮在 DOM 更新前触发并清除旧视口方向基线。 */
   const activate = useCallback(
     (target: HTMLElement | null): void => {
       clear_pending_follow();
       following_ref.current = true;
       set_following(true);
       if (target !== null) write_scroll_end(target);
+      else last_scroll_top_ref.current = null;
     },
     [clear_pending_follow, write_scroll_end],
   );
@@ -122,4 +124,32 @@ export function useAgentFollowLatest(initial_following: boolean): AgentFollowLat
     deactivate,
     handle_scroll,
   };
+}
+
+/** 主对话与子会话各自保留阅读位置，只观察当前正在跟随的视口。 */
+export function useAgentViewport(active: boolean, initial_following = true) {
+  const conversation_ref = useRef<HTMLElement>(null);
+  const content_ref = useRef<HTMLDivElement>(null);
+  const follow = useAgentFollowLatest(initial_following);
+  const { following, scroll_to_end, follow_content } = follow;
+  const [reset_revision, set_reset_revision] = useState(0); // 显式恢复跟随时同步复位思考折叠态
+
+  useLayoutEffect(() => {
+    const conversation = conversation_ref.current;
+    const content = content_ref.current;
+    if (!active || !following || conversation === null || content === null) return;
+    scroll_to_end(conversation);
+    const observer = new ResizeObserver(() => follow_content(conversation));
+    observer.observe(conversation);
+    observer.observe(content);
+    return () => observer.disconnect();
+  }, [active, following, scroll_to_end, follow_content]);
+
+  /** 按钮与快捷键共用此入口，不影响另一个视口的折叠态。 */
+  function resume(): void {
+    set_reset_revision((revision) => revision + 1);
+    follow.activate(conversation_ref.current);
+  }
+
+  return { ...follow, conversation_ref, content_ref, reset_revision, resume };
 }

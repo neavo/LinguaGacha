@@ -41,8 +41,6 @@ const MESSAGE_OVERHEAD = 64; // 单条消息外壳的 JSON 封装估值（字节
 const RETAIN_RATIO = 0.5; // 超限时从高水位回撤到的低水位留存比例
 const RETRY_RATIO = 0.75; // 自适应收紧时的折减比例
 const MISTRAL_IMAGE_LIMIT = "3051"; // Mistral 图片张数超限错误码
-const VERCEL_GATEWAY_PROVIDER = "vercel-ai-gateway"; // Vercel 官方网关供应商标识
-const VERCEL_GATEWAY_HOST = "ai-gateway.vercel.sh"; // Vercel 官方网关主机名
 
 // 覆盖代理改写为 HTTP 400 后的请求体超限，避免落入 `pi-ai` 误触全文摘要。
 const REQUEST_BODY_TOO_LARGE =
@@ -70,16 +68,6 @@ type PrepareRequestImagesOptions = Readonly<{
     convert: (image: Readonly<ImageContent>) => Promise<string>; // 将单张非 JPEG 原图转为 Base64 JPEG
   }>;
 }>;
-
-/** 自定义供应商也能直连官方网关，代理地址则依赖供应商标识。 */
-export function requires_jpeg_request_images(
-  model: Pick<Model<Api>, "provider" | "baseUrl">,
-): boolean {
-  return (
-    model.provider === VERCEL_GATEWAY_PROVIDER ||
-    URL.parse(model.baseUrl)?.hostname === VERCEL_GATEWAY_HOST
-  );
-}
 
 /** 同一条消息只在第一张被省略的图片处提示一次。 */
 function notice(count: number): string {

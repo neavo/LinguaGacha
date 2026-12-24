@@ -16,15 +16,21 @@ class TestAnimation {
   }
 }
 
-function Probe({ question }: { question: AgentPendingQuestion | null }): JSX.Element {
+function Probe({
+  question,
+  suppress_question = false,
+}: {
+  question: AgentPendingQuestion | null;
+  suppress_question?: boolean;
+}): JSX.Element {
   const composer = useRef<AgentComposerHandle>(null);
-  const layout = useAgentInputTransition(question, composer);
+  const layout = useAgentInputTransition(question, composer, true, suppress_question);
   return (
     <div ref={layout.region_ref} style={{ padding: 0 }}>
       <div ref={layout.area_ref}>
         <div ref={layout.status_ref} />
         <div ref={layout.question_ref}>
-          {layout.visible_question && <h2 ref={layout.title_ref}>{layout.visible_question.id}</h2>}
+          {layout.mounted_question && <h2 ref={layout.title_ref}>{layout.mounted_question.id}</h2>}
         </div>
         <div ref={layout.composer_slot_ref} />
         <button disabled={layout.locked}>发送</button>
@@ -65,11 +71,11 @@ describe("useAgentInputTransition", () => {
     vi.unstubAllGlobals();
   });
 
-  const render = (question: AgentPendingQuestion | null) =>
+  const render = (question: AgentPendingQuestion | null, suppress_question = false) =>
     act(async () =>
       root.render(
         <StrictMode>
-          <Probe question={question} />
+          <Probe question={question} suppress_question={suppress_question} />
         </StrictMode>,
       ),
     );
@@ -114,5 +120,27 @@ describe("useAgentInputTransition", () => {
     await act(async () => root.render(null));
     expect(animations.every((a) => a.onfinish === null)).toBe(true);
     expect(remove).toHaveBeenCalledWith("resize", expect.any(Function));
+  });
+
+  it("提问卡展开中切入子会话会立即取消过渡，返回时直接显示原问题", async () => {
+    await render(null);
+    await render(make_q("q-1"));
+    const region = container.firstElementChild as HTMLElement;
+    const entering = animations.splice(0);
+    expect(entering.length).toBeGreaterThan(0);
+
+    // 在提问卡展开过程中切入子代理，必须撤销旧过渡并立即恢复输入区布局。
+    await render(make_q("q-1"), true);
+    expect(entering.every((animation) => animation.onfinish === null)).toBe(true);
+    expect(animations).toHaveLength(0);
+    expect(region.dataset.question).toBe("false");
+    expect(container.querySelector("button")?.disabled).toBe(false);
+
+    // 返回主对话后仍要处理同一问题。
+    await render(make_q("q-1"), false);
+    expect(animations).toHaveLength(0);
+    expect(region.dataset.question).toBe("true");
+    expect(container.querySelector("h2")?.textContent).toBe("q-1");
+    expect(container.querySelector("button")?.disabled).toBe(true);
   });
 });

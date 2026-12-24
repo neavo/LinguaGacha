@@ -60,6 +60,11 @@ describe("AgentWorkspaceSnapshotStore", () => {
     fs.utimesSync(source, 1, 1);
     const original_time = fs.statSync(source).mtimeMs;
     f.revisions.files = 2;
+    // 全部等待者在快照刷新时取消，下一次准备仍应复用内容未变的磁盘原稿。
+    const pending = new AbortController();
+    const preparing = f.service.run(VALID_RUN, pending.signal);
+    pending.abort();
+    await expect(preparing).rejects.toBe(pending.signal.reason);
     await run_ws(f);
     expect(fs.statSync(source).mtimeMs).toBe(original_time);
     expect(f.read_asset_content).toHaveBeenCalledTimes(reads + 1);

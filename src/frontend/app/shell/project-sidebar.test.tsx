@@ -125,7 +125,7 @@ describe("ProjectSidebar", () => {
       "校对.lg",
       "最近.lg",
     ]);
-    expect(container.querySelector(".project-status-mark--temporary")).not.toBeNull();
+    expect(container.querySelector(".status-mark--dashed")).not.toBeNull();
 
     const idle = { agent: false, batchTranslation: false, projectWrite: false };
     project_state.activity = {

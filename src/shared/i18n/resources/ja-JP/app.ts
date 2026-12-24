@@ -193,6 +193,7 @@ export const ja_jp_app = {
     projects: "プロジェクト",
     projects_empty: "プロジェクトはありません",
     skills: "スキル",
+    subagents: "サブエージェント",
     workbench: "ワークベンチ",
     quality: "翻訳品質",
     more: "その他",

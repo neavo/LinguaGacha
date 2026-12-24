@@ -27,29 +27,44 @@ describe("workspace_run", () => {
       const realQuery: typeof queryItemContexts = Project.queryItemContexts;
       const describedQuery: typeof Project.queryItemContexts = realQuery;`,
     ]);
+
+    // 受限子代理模式：验证嵌入的 `@lg/project` 与 `ws` 声明可编译且已移除写回与状态接口。
+    const restricted_tool = create_agent_workspace_run_tool({
+      run: async () => ({ images: [], execution: workspace_execution() }),
+      restricted: true,
+    });
+    const ts_blocks = [...restricted_tool.description.matchAll(/```ts\n([\s\S]*?)\n```/gu)].map(
+      (m) => m[1]!,
+    );
+    const restricted_project = ts_blocks.find((b) => b.includes("ProjectSourceInspection"))!;
+    const restricted_ws = ts_blocks.find((b) => b.includes("declare const ws:"))!;
+    check_typescript([
+      `${restricted_project.replace("declare module '@lg/project'", "declare namespace RestrictedProject")}
+      ${restricted_ws}
+      const workDir: string = ws.workDirectory;
+      void workDir;
+      // @ts-expect-error 受限模式不暴露暂存生成接口。
+      RestrictedProject.generateFiles;
+      // @ts-expect-error 受限模式不暴露工程变更写入接口。
+      ws.writeChanges;
+      // @ts-expect-error 受限模式不暴露主会话阶段汇报接口。
+      ws.setDoing;`,
+    ]);
   });
 
   it("输出图片作为 image content 返回且不入 details，校验超时并保留取消前成功结果", async () => {
     const released = Promise.withResolvers<void>();
+    const image = (path: string, data: string) => ({
+      path,
+      image: { mimeType: "image/webp" as const, data, width: 100, height: 50 },
+    });
     const run = vi.fn<Parameters<typeof create_agent_workspace_run_tool>[0]["run"]>(async (req) => {
       if (req.callId === "abort-win") await released.promise;
-      return {
-        execution: workspace_execution(),
-        images:
-          req.callId === "image"
-            ? [
-                {
-                  path: "work/image.webp",
-                  image: {
-                    mimeType: "image/webp" as const,
-                    data: "aW1hZ2U=",
-                    width: 100,
-                    height: 50,
-                  },
-                },
-              ]
-            : [],
-      };
+      const images = [];
+      if (req.callId === "image") images.push(image("work/image.webp", "aW1hZ2U="));
+      if (req.callId === "multi-image")
+        images.push(image("work/a.webp", "YWJj"), image("work/b.webp", "ZGVm"));
+      return { execution: workspace_execution(), images };
     });
     const tool = create_agent_workspace_run_tool({ run, refresh_skills: async () => {} });
 
@@ -59,20 +74,30 @@ describe("workspace_run", () => {
       mimeType: "image/webp",
       data: "aW1hZ2U=",
     });
+    expect(img_res.output?.filter((part) => part.type === "text")).toHaveLength(1);
     expect(img_res.details).toMatchObject({
       images: [{ path: "work/image.webp", mime_type: "image/webp", width: 100, height: 50 }],
     });
     expect(JSON.stringify(img_res.details)).not.toContain("aW1hZ2U=");
 
-    await tool.execute({ script: "2;", timeout_seconds: 900 }, ...agent_tool_call("explicit"));
-    expect(run.mock.calls.map(([r]) => r)).toEqual([
-      {
-        script: "1;",
-        timeoutMs: AGENT_WORKSPACE_RUNTIME_POLICY.defaultTimeoutSeconds * 1000,
-        callId: "image",
-      },
-      { script: "2;", timeoutMs: 900_000, callId: "explicit" },
+    const multi_res = await tool.execute({ script: "1;" }, ...agent_tool_call("multi-image"));
+    expect(multi_res.output?.slice(1)).toEqual([
+      { type: "text", text: "[Image 1/2: work/a.webp]" },
+      { type: "image", mimeType: "image/webp", data: "YWJj" },
+      { type: "text", text: "[Image 2/2: work/b.webp]" },
+      { type: "image", mimeType: "image/webp", data: "ZGVm" },
     ]);
+    await tool.execute({ script: "2;", timeout_seconds: 900 }, ...agent_tool_call("explicit"));
+    expect(run.mock.calls[0]![0]).toMatchObject({
+      script: "1;",
+      timeoutMs: AGENT_WORKSPACE_RUNTIME_POLICY.defaultTimeoutSeconds * 1000,
+      callId: "image",
+    });
+    expect(run.mock.lastCall![0]).toMatchObject({
+      script: "2;",
+      timeoutMs: 900_000,
+      callId: "explicit",
+    });
     const { minTimeoutSeconds, maxTimeoutSeconds } = AGENT_WORKSPACE_RUNTIME_POLICY;
     for (const timeout_seconds of [minTimeoutSeconds - 1, maxTimeoutSeconds + 1]) {
       expect(() =>
@@ -91,7 +116,7 @@ describe("workspace_run", () => {
       { script: "3;" },
       ...agent_tool_call("abort-win", controller.signal),
     );
-    await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(3));
+    await vi.waitFor(() => expect(run.mock.lastCall?.[0].callId).toBe("abort-win"));
     controller.abort(new Error("stop"));
     released.resolve();
     await expect(pending).resolves.toHaveProperty("details", workspace_execution());

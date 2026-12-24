@@ -7,8 +7,36 @@
   background: var(--status-mark-color, var(--muted-foreground));
 }
 
-.status-mark--pulse {
+.status-mark[data-tone="running"] {
+  --status-mark-color: var(--primary);
   animation: status-mark-pulse 1s ease-out infinite;
+}
+
+.status-mark[data-tone="success"] {
+  --status-mark-color: var(--ui-success);
+}
+
+.status-mark[data-tone="error"] {
+  --status-mark-color: var(--ui-failure);
+}
+
+.status-mark[data-tone="muted"] {
+  --status-mark-color: color-mix(in srgb, var(--muted-foreground) 65%, transparent);
+}
+
+/* SVG 短线段在 Windows 高 DPI 下仍保持均匀的未激活轮廓。 */
+.status-mark--dashed {
+  display: block;
+  width: 10px;
+  height: 10px;
+  flex: 0 0 auto;
+  overflow: visible;
+  fill: none;
+  stroke: var(--muted-foreground);
+  stroke-width: 1.25;
+  stroke-dasharray: 1.4 2.2;
+  stroke-linecap: round;
+  pointer-events: none;
 }
 
 /* 直接读取状态色令牌，让 Chromium 连续插值阴影颜色与扩散半径。 */
@@ -24,7 +52,7 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .status-mark--pulse {
+  .status-mark[data-tone="running"] {
     animation: none;
     box-shadow: 0 0 0 3px color-mix(in srgb, var(--status-mark-color) 35%, transparent);
   }

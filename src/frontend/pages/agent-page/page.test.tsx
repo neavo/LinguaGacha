@@ -68,13 +68,23 @@ vi.mock("@frontend/app/session/project-session-ui-state-context", () => ({
   }),
 }));
 vi.mock("./agent-conversation", () => ({
-  AgentConversation: function Conversation(): JSX.Element {
+  AgentConversation: function Conversation({
+    active,
+    active_subagent_id,
+  }: {
+    active?: boolean;
+    active_subagent_id?: string | null;
+  }): JSX.Element {
     useEffect(() => {
       mocks.mounts();
       return () => mocks.unmounts();
     }, []);
     return (
-      <div>
+      <div
+        data-testid="agent-conversation"
+        data-active={String(active ?? true)}
+        data-subagent-id={active_subagent_id ?? ""}
+      >
         <textarea defaultValue="草稿" />
         {mocks.draft_image && (
           <AgentMentionToken
@@ -269,5 +279,40 @@ describe("AgentPage", () => {
     } finally {
       tab_host.remove();
     }
+  });
+
+  it("切入子会话会退出预览，切离对话释放详情并保留主对话草稿", async () => {
+    const on_select = vi.fn();
+    const show = (active: boolean, id: string | null) =>
+      act(async () =>
+        root.render(
+          <AgentPage active={active} active_subagent_id={id} on_select_subagent={on_select} />,
+        ),
+      );
+    await show(true, null);
+    const input = container.querySelector("textarea")!;
+    input.value = "编辑中";
+    await open_link("work/report.md");
+    const panel = input.closest<HTMLElement>('[role="tabpanel"]')!;
+    expect(panel.hidden).toBe(true);
+    await show(true, "42");
+    const conversation = container.querySelector<HTMLElement>(
+      '[data-testid="agent-conversation"]',
+    )!;
+    expect(panel.hidden).toBe(false);
+    expect(conversation.dataset.subagentId).toBe("42");
+    await click(tab("report.md"));
+    expect(on_select).toHaveBeenCalledWith(null);
+
+    await show(false, null);
+    expect(conversation.dataset.subagentId).toBe("");
+    expect(container.querySelector("textarea")?.value).toBe("编辑中");
+    expect(mocks.unmounts).not.toHaveBeenCalled();
+
+    // 功能页保存失败可能留下尚未激活的子会话选择。点击对话标签必须撤销它。
+    on_select.mockClear();
+    await click(tab("agent_page.main_agent"));
+    expect(on_select).toHaveBeenCalledWith(null);
+    expect(mocks.navigate).toHaveBeenCalledWith("agent");
   });
 });

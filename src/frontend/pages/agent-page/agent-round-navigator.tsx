@@ -177,7 +177,7 @@ function AgentRoundRail({
 
   return (
     <>
-      <nav className="agent-round-nav" aria-label={t("agent_page.document.conversation")}>
+      <nav className="agent-round-nav" aria-label={t("agent_page.main_agent")}>
         {visible_round_ids.map((round_id, offset) => {
           const round_number = start + offset + 1;
           const is_active = round_id === resolved_active_id;

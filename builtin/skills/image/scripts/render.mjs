@@ -2,6 +2,7 @@ import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promise
 import { existsSync } from "node:fs";
 import path from "node:path";
 import { pixels } from "./inference.mjs";
+import { find_extreme_small_font_ids, is_small_font_entry } from "./qa.mjs";
 
 import {
   AGENT_IMAGE_MAX_EDGE,
@@ -15,10 +16,37 @@ import {
 } from "@lg/image";
 
 const QA_SUFFIX = ".webp"; // 路径冲突检查和实际输出使用同一后缀，保留原扩展名以区分同名页。
-const MAX_BATCH_PAGES = 10; // 素材预算允许时，与 QA 分组对齐。
+const QA_WEBTOON_ASPECT_RATIO = 2.2; // 高度超过宽度 2.2 倍的条漫按宽度保底纵向切段，避免双拼缩成马赛克。
+const QA_WEBTOON_SEGMENT_RATIO = 2.0; // 单段条漫目标高宽比（双拼后近似 1:1，单侧保宽 >= 690px）。
+const QA_WEBTOON_OVERLAP_RATIO = 0.08; // 相邻切段留白重叠比例，防止腰斩边界文字行。
+const QA_WEBTOON_OVERLAP_MAX = 64; // 切段重叠像素上限。
+const MAX_BATCH_PAGES = 10; // 素材预算允许时，与渲染批预算对齐。
 const MAX_BATCH_BYTES = 64_000_000; // 单批预估素材与距离场载荷上限，防止撑大跨进程帧。
 const RENDER_MODES = new Set(["all", "qa", "deliver"]); // 允许的产出模式：全部、仅 QA 或仅交付。
-const SMALL_FONT_THRESHOLD = 12; // 报告低字号提示门槛，与技能 QA 挤压核查口径一致。
+
+/** 计算单页 QA 预览切段列表；普通页输出单张，超长条漫按宽度保底纵向切段。 */
+function plan_qa_segments(relativePath, reportPath, width, height) {
+  if (width <= 0 || height <= 0 || height / width <= QA_WEBTOON_ASPECT_RATIO) {
+    return [
+      { relative: `${relativePath}${QA_SUFFIX}`, y0: 0, y1: height, label: `QA | ${reportPath}` },
+    ];
+  }
+  const segH = Math.max(1, Math.round(width * QA_WEBTOON_SEGMENT_RATIO)); // 单段切图高度。
+  const overlap = Math.min(QA_WEBTOON_OVERLAP_MAX, Math.round(width * QA_WEBTOON_OVERLAP_RATIO)); // 段间重叠像素。
+  const step = Math.max(1, segH - overlap); // 相邻切段起始纵坐标步长。
+  const ranges = [];
+  for (let y0 = 0; y0 < height; y0 += step) {
+    const y1 = Math.min(height, y0 + segH);
+    ranges.push([y0, y1]);
+    if (y1 >= height) break;
+  }
+  return ranges.map(([y0, y1], index) => ({
+    relative: `${relativePath}.p${index + 1}${QA_SUFFIX}`,
+    y0,
+    y1,
+    label: `QA ${index + 1}/${ranges.length} | ${reportPath}`,
+  }));
+}
 
 /** 从同一份快照按模式生成译图、双语双拼图或 QA 对照图。所有目标页成功后才发布目录。 */
 export async function render({
@@ -55,16 +83,22 @@ export async function render({
   // 仅校验本次实际产出的路径冲突；QA 追加扩展名后可能产生译图目录里没有的文件与目录冲突。
   const outputPaths = emitDeliver ? new ProjectAssetPathIndex() : null;
   const qaPaths = emitQa ? new ProjectAssetPathIndex() : null;
-  for (const { relativePath } of pages) {
-    outputPaths?.add(`${assetRoot}/${relativePath}`);
-    qaPaths?.add(`${relativePath}${QA_SUFFIX}`);
+  const previews = new Map(); // 路径预检、报告与实际写图复用同一份切段计划。
+  for (const { pageId, relativePath, width, height } of pages) {
+    const reportPath = `${assetRoot}/${relativePath}`;
+    outputPaths?.add(reportPath);
+    if (qaPaths) {
+      const segments = plan_qa_segments(relativePath, reportPath, width, height);
+      previews.set(pageId, segments);
+      for (const seg of segments) qaPaths.add(seg.relative);
+    }
   }
 
   const target = path.resolve(output);
   if (existsSync(target)) throw new Error(`Image output directory already exists: ${target}`);
   await mkdir(path.dirname(target), { recursive: true });
   const stage = await mkdtemp(path.join(path.dirname(target), ".image-"));
-  const paths = { assetRoot, source, stage, scratch: path.join(stage, "scratch") };
+  const paths = { assetRoot, source, stage, previews, scratch: path.join(stage, "scratch") };
   const files = [];
   try {
     for (const batch of page_batches(pages, byPage, rows, sizes, paths)) {
@@ -113,14 +147,17 @@ export async function render({
       eraseOnly: 0, // 已完成但译文为空白、仅消字不写字的区域数。
       originals: 0, // 保持原图的区域数（主动保留加失败回退）。
       failures: 0, // 带失败 `reason` 的区域数。
-      smallFontCount: 0, // 实绘字号不大于低字号门槛的区域数。
+      smallFontCount: 0, // 实绘字号不大于低字号门槛（12）的区域数。
+      extremeSmallFontCount: 0, // 命中极低字号硬门槛（<= 8 或相对中位数骤降）的区域数。
     };
     for (const { entries } of files) {
+      const extremeIds = find_extreme_small_font_ids(entries);
       for (const entry of entries) {
         if (entry.output === "translated") {
           summary.translated++;
           if (entry.fontSize === undefined) summary.eraseOnly++;
-          else if (entry.fontSize <= SMALL_FONT_THRESHOLD) summary.smallFontCount++;
+          else if (is_small_font_entry(entry)) summary.smallFontCount++;
+          if (extremeIds.has(entry.regionId)) summary.extremeSmallFontCount++;
         } else {
           summary.originals++;
         }
@@ -168,7 +205,7 @@ function* page_batches(pages, byPage, rows, sizes, paths) {
 }
 
 /** 从当前版式确定报告条目与待绘字区域。 */
-function plan_page(page, records, rows, sizes, { assetRoot, scratch }, index) {
+function plan_page(page, records, rows, sizes, { assetRoot, scratch, previews }, index) {
   const regions = new Map(page.regions.map((region) => [region.regionId, region]));
   const entries = [];
   const byRegion = new Map();
@@ -213,18 +250,36 @@ function plan_page(page, records, rows, sizes, { assetRoot, scratch }, index) {
       bytes += Math.ceil((width * height * 4) / 3) * 4;
     }
   }
+  const reportPath = `${assetRoot}/${page.relativePath}`;
+  const qaSegments = previews.get(page.pageId);
   const report = {
     pageId: page.pageId,
-    path: `${assetRoot}/${page.relativePath}`,
-    qa: `${page.relativePath}${QA_SUFFIX}`,
+    path: reportPath,
+    width: page.width,
+    height: page.height,
+    ...(qaSegments && { qaFiles: qaSegments.map((seg) => seg.relative) }),
     entries,
   };
-  return { page, regions, candidates, layout, report, bytes, scratchBase };
+  return { page, regions, candidates, layout, report, qaSegments, bytes, scratchBase };
+}
+
+/** 保留原图的区域标注原因，已绘字区域只标出需要复核的极小字号。 */
+function qa_marks(entries, regions) {
+  const extremeIds = find_extreme_small_font_ids(entries); // 命中极低字号硬门槛的区域编号。
+  const marks = [];
+  for (const { regionId, output, reason } of entries) {
+    const extreme = extremeIds.has(regionId);
+    if (output !== "original" && !extreme) continue;
+    const level =
+      extreme || reason === "translation_incomplete" ? "warning" : reason ? "error" : "original";
+    marks.push({ regionId, box: regions.get(regionId).box, level });
+  }
+  return marks;
 }
 
 /** 宿主按批绘字，合成时直接读取包内原图与图集切片。 */
 async function prepare_composition(
-  { page, regions, candidates, report, scratchBase },
+  { page, regions, candidates, report, qaSegments, scratchBase },
   pagePaints,
   sheets,
   paths,
@@ -264,17 +319,14 @@ async function prepare_composition(
     ...(emitQa
       ? {
           qa: {
-            path: path.join(paths.stage, "qa", report.qa),
             maxEdge: AGENT_IMAGE_MAX_EDGE,
-            // 标记全部未出图区域：待译缺译文=warning，消字/排版失败=error，其余保留原图=original。
-            marks: report.entries
-              .filter(({ output }) => output === "original")
-              .map(({ regionId, reason }) => ({
-                regionId,
-                box: regions.get(regionId).box,
-                level:
-                  reason === "translation_incomplete" ? "warning" : reason ? "error" : "original",
-              })),
+            segments: qaSegments.map((seg) => ({
+              path: path.join(paths.stage, "qa", seg.relative),
+              y0: seg.y0,
+              y1: seg.y1,
+              label: seg.label,
+            })),
+            marks: qa_marks(report.entries, regions),
           },
         }
       : {}),
